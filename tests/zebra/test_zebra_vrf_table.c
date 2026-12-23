@@ -44,8 +44,12 @@ struct zebra_privs_t zserv_privs;
 uint32_t rt_table_main_id = RT_TABLE_MAIN;
 uint32_t rcvbufsize = 128 * 1024;
 
+/* how often zebra was told that its start is over, which lets the clients in */
+static unsigned int started;
+
 void zebra_main_router_started(void)
 {
+	started++;
 }
 
 void zebra_finalize(struct event *event)
@@ -291,6 +295,82 @@ static void table_of_none(void)
 }
 
 /*
+ * zebra has read the kernel, and the mark that says so waits behind what it
+ * read. VRFs end before the queue gets there: in the queue of its own, behind
+ * routes of a VRF that ends, and of one that stays.
+ */
+static void vrfs_end_at_the_start(void)
+{
+	static const struct {
+		const char *name;
+		bool routes, red_ends, red_comes_back, blue_ends;
+	} starts[] = {
+		{ "no VRF ends", true, false, false, false },
+		{ "a VRF ends", false, true, false, false },
+		{ "a VRF ends that has routes", true, true, false, false },
+		{ "a VRF gets a new device", true, true, true, false },
+		{ "two VRFs end", true, true, false, true },
+	};
+	char name[96];
+
+	for (size_t i = 0; i < array_size(starts); i++) {
+		started = 0;
+		device(RED, true);
+		device(BLUE, true);
+		queue_waits = true;
+		for (enum who who = DEF; starts[i].routes && who < VRFS; who++)
+			route(who, vrfs[who].table, true);
+		rib_add_finished_startup();
+		if (starts[i].red_ends)
+			device(RED, false);
+		if (starts[i].red_comes_back)
+			device(RED, true);
+		if (starts[i].blue_ends)
+			device(BLUE, false);
+		snprintfrr(name, sizeof(name), "start of zebra, %s: it is not over early",
+			   starts[i].name);
+		check(name, !started);
+		queue_waits = false;
+		settle();
+		snprintfrr(name, sizeof(name), "start of zebra, %s: it is over once",
+			   starts[i].name);
+		check(name, started == 1);
+		for (enum who who = RED; who < VRFS; who++)
+			if (zvrf_of(who))
+				device(who, false);
+	}
+}
+
+/* zebra -r: a VRF leaves its routes in the kernel */
+static bool routes_stay;
+
+/*
+ * zebra is told to end while the mark waits: its VRFs end, and events go on
+ * until the dataplane is done. No client is let in and nothing swept by then.
+ */
+static void zebra_ends_at_the_start(void)
+{
+	started = 0;
+	device(RED, true);
+	queue_waits = true;
+	route(DEF, RT_TABLE_MAIN, true);
+	route(RED, vrfs[RED].table, true);
+	rib_add_finished_startup();
+
+	atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
+	for (enum who who = DEF; who <= RED; who++) {
+		if (routes_stay)
+			SET_FLAG(zvrf_of(who)->flags, ZEBRA_VRF_RETAIN);
+		vrf_disable(vrf_lookup_by_id(vrfs[who].vrf_id));
+	}
+	queue_waits = false;
+	settle();
+	check(routes_stay ? "end of zebra at its start, its routes stay: the start is not finished"
+			  : "end of zebra at its start: the start is not finished",
+	      !started);
+}
+
+/*
  * Every order of four events, each sequence behind the one before: red and
  * blue come or go, the default VRF and blue have a route into red's table or
  * not, and red has one into the table of none.
@@ -413,6 +493,11 @@ int main(int argc, char **argv)
 	in_child("default beside red: ran to the end", default_beside_a_vrf);
 	in_child("blue beside red: ran to the end", vrf_beside_a_vrf);
 	in_child("table of none: ran to the end", table_of_none);
+	in_child("start of zebra: ran to the end", vrfs_end_at_the_start);
+	in_child("end of zebra at its start: ran to the end", zebra_ends_at_the_start);
+	routes_stay = true;
+	in_child("end of zebra at its start, its routes stay: ran to the end",
+		 zebra_ends_at_the_start);
 	in_child("every order: ran to the end", every_order);
 	printf("-- the queue waits\n");
 	queue_waits = true;
