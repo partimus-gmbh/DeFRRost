@@ -442,6 +442,19 @@ tests_zebra_test_zebra_evpn_full_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_full.py \
 	# end
+# who has a routing table, while VRFs and routes into it by its number come and go
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_vrf_table
+endif
+tests_zebra_test_zebra_vrf_table_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_vrf_table_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_vrf_table_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_vrf_table_SOURCES = tests/zebra/test_zebra_vrf_table.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_vrf_table.py \
+	# end
 # the order of a VRF's tables addressed by an explicit table id
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_otable
