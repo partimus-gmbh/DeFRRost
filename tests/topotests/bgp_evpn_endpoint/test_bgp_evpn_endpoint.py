@@ -42,6 +42,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.pimd]
 PES = ("pe1", "pe2", "pe3")
 MAC1 = "00:00:5e:00:53:01"
 MAC2 = "00:00:5e:00:53:02"
+MAC3 = "00:00:5e:00:53:03"
 RMAC = {
     "pe1": "00:00:5e:00:53:51",
     "pe2": "00:00:5e:00:53:52",
@@ -299,6 +300,58 @@ def test_address_goes_and_comes_back():
         pe1.cmd_raises("ip link set vx100 type vxlan local " + source)
         _expect(functools.partial(_vni, pe1, 100, "vtepIp"), source, "VNI 100")
         _expect(functools.partial(_next_hops, pe2, 2, MAC1), [source], "MAC of VNI 100")
+
+
+def test_address_and_bridge_change_together():
+    """VNI 200 is of the tenant red. Its device goes to a bridge of red and to
+    another address in one request, and back. pe2 has the VNI's multicast route
+    from the new address, and red's route to the host behind it, while the
+    bridge is red's: bgpd publishes no VNI whose bridge is another tenant's"""
+    tgen = get_topogen()
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    vpls = "/frr-services:services/vpls[name='bd200']/vrf"
+    host = "192.0.2.201"
+
+    def instance():
+        return tuple(_vni(pe1, 200, key) for key in ("vtepIp", "tenantVrf"))
+
+    def multicast_route():
+        return _imet_of(pe2, pe1, 200) or []
+
+    def host_route():
+        "The next hops of red's route to the host at pe2"
+        entries = _show(pe2, "show ip route vrf red %s/32" % host)
+        return [
+            hop.get("ip")
+            for routes in entries.values()
+            for route in routes
+            for hop in route.get("nexthops", [])
+        ]
+
+    tenant = {"frr-services:services": {"vpls": [{"name": "bd200", "vrf": "red"}]}}
+    edits_ok(pe1, [("merge", SERVICES, tenant)])
+    _expect(multicast_route, [], "VNI 200 of red, its bridge not in red")
+    _bridge(pe1, 201)
+    pe1.cmd_raises("ip link set br201 master red up")
+    _access(pe1, 201, MAC3)
+
+    pe1.cmd_raises("ip link set vx200 master br201 type vxlan local 10.0.0.31")
+    _expect(instance, ("10.0.0.31", "red"), "VNI 200 in red's bridge")
+    _expect(multicast_route, ["10.0.0.31"], "VNI 200 in red's bridge at pe2")
+    pe1.cmd_raises(
+        "ip neigh replace %s lladdr %s dev br201 nud reachable proto kernel"
+        % (host, MAC3)
+    )
+    _expect(host_route, ["10.0.0.31"], "red's route to the host at pe2")
+
+    pe1.cmd_raises("ip link set vx200 master br200 type vxlan local 10.0.0.11")
+    _expect(instance, ("10.0.0.11", "default"), "VNI 200 in the bridge before")
+    _expect(multicast_route, [], "VNI 200 in the bridge before at pe2")
+    _expect(host_route, [], "red's route to the host, the VNI left red")
+    edits_ok(pe1, [("delete", vpls, None)])
+    _expect(multicast_route, ["10.0.0.11"], "VNI 200 without a tenant at pe2")
+    pe1.cmd_raises("ip link del acc201")
+    pe1.cmd_raises("ip link del br201")
 
 
 def _pim_groups(pe):
