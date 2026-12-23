@@ -899,6 +899,8 @@ static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h,
 	struct nlmsgerr *err = (struct nlmsgerr *)NLMSG_DATA(h);
 	int errnum = err->error;
 	int msg_type = err->msg.nlmsg_type;
+	/* else the type is a number of generic netlink's, which can be the same */
+	bool rtnl = nl->proto == NETLINK_ROUTE;
 	bool expected;
 
 	if (nl_errno)
@@ -961,9 +963,8 @@ static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h,
 	 * link-local.  The kernel should have already deleted the neighbor so
 	 * do not log these as an error.
 	 */
-	if (msg_type == RTM_DELNEIGH
-	    || (is_cmd && msg_type == RTM_NEWROUTE
-		&& (-errnum == ESRCH || -errnum == ENETUNREACH))) {
+	if (rtnl && (msg_type == RTM_DELNEIGH || (is_cmd && msg_type == RTM_NEWROUTE &&
+						  (-errnum == ESRCH || -errnum == ENETUNREACH)))) {
 		/*
 		 * This is known to happen in some situations, don't log as
 		 * error.
@@ -974,8 +975,7 @@ static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h,
 				   nl_msg_type_to_str_sock(msg_type, nl->proto), msg_type,
 				   err->msg.nlmsg_seq, err->msg.nlmsg_pid);
 	} else {
-		if ((msg_type != RTM_GETNEXTHOP && msg_type != RTM_GETVLAN) ||
-		    !startup)
+		if (!rtnl || !startup || (msg_type != RTM_GETNEXTHOP && msg_type != RTM_GETVLAN))
 			flog_err(EC_ZEBRA_UNEXPECTED_MESSAGE,
 				 "%s error: %s, type=%s(%u), seq=%u, pid=%u", nl->name,
 				 safe_strerror(-errnum),
