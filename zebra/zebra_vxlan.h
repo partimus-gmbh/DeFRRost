@@ -46,6 +46,13 @@ extern bool zebra_evpn_model_mode(void);
 /* the VRF name of the underlay that is applied: in model mode with a domain declared, else NULL */
 extern const char *zebra_evpn_underlay_name(void);
 extern bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf);
+/*
+ * A full read is still to begin that announces and reads every L2 instance, so
+ * none that starts or changes in a pass is announced and none is read alone:
+ * none began for the EVPN VRF that is selected, or the pass is that of a
+ * request for everything and none runs.
+ */
+extern bool zebra_evpn_full_read_ahead(void);
 
 /*
  * Why EVPN is off, for a show, read only. The EVPN VRF is checked first:

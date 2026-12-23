@@ -57,7 +57,7 @@ for bgpd in ["a new bgpd", "bgpd outlived the last zebra"]:
         "first mode: no host is told",
         "first mode: bgpd has what it had",
         "first mode: a device comes, its VNI alone starts",
-        "first mode: a host behind its VNI",
+        "first mode: its host waits for the read of all",
         "first mode: all asked for, a VNI that starts",
         "first mode: all asked for, the one that is there",
         "first mode: all asked for, the end behind them",

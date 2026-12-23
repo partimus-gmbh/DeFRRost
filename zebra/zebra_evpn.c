@@ -812,6 +812,11 @@ void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp)
 	struct interface *vlan_if;
 	struct zebra_vxlan_vni *vni;
 
+	/* the full read brings the hosts of every instance */
+	if (zebra_evpn_full_read_ahead()) {
+		zebra_evpn_adv_schedule(zevpn, true /* replay */);
+		return;
+	}
 	zif = ifp->info;
 	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
 

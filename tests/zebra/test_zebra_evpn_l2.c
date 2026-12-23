@@ -1373,7 +1373,7 @@ static void first_mode_rows(void)
 	check_held("first mode: a device comes, its VNI alone starts",
 		   "101 none; 102 0 MACs, 0 VTEPs");
 	mac_told(12, 2);
-	check_hosts("first mode: a host behind its VNI", first, 102, "VNI, +2");
+	check_hosts("first mode: its host waits for the read of all", first, 102, "");
 	first = sent_count();
 	bgpd_ask_all();
 	/* the kernel's answer has the host of VNI 101 */
@@ -3829,6 +3829,7 @@ int main(int argc, char **argv)
 	unset_no_bgpd = true;
 	in_child("mode unset, the domain gone, no bgpd yet: ran to the end", unset_no_domain_rows);
 	state_the_mode();
+	bgpd_ask_all();
 	kernel_reads_end();
 
 	changes_all();
