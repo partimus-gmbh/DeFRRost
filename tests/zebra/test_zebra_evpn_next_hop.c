@@ -110,6 +110,16 @@ static uint64_t bgpd_restarts(void)
 	return monotime(NULL);
 }
 
+/* what a sweep may end in one turn */
+static unsigned int turn_rows = 1000;
+
+__typeof__(unsigned int(void)) __wrap_zebra_evpn_sweep_rows;
+
+unsigned int __wrap_zebra_evpn_sweep_rows(void)
+{
+	return turn_rows;
+}
+
 static void check(const char *name, const char *got, const char *want)
 {
 	bool ok = strmatch(got, want);
@@ -1573,6 +1583,27 @@ static void rmac_sweeps(const char *device)
 		sweep_wrote(device, family, "then the device was down", first);
 		route_hold(nh[0], false);
 		sweep_wrote(device, family, "then the route's leaves", gone_first);
+		zl3vni_remote_flush(zl3vni);
+		mac_writes[0] = '\0';
+
+		/*
+		 * a route had both next hops since, so only the segment's hold is old: the
+		 * second one ends as the first does, in the turn behind it
+		 */
+		segment_hold(nh[0], true);
+		segment_hold(nh[1], true);
+		restart = bgpd_restarts();
+		for (unsigned int j = 0; j < 2; j++) {
+			route_hold(nh[j], true);
+			route_hold(nh[j], false);
+		}
+		turn_rows = 1;
+		for (unsigned int j = 0; j < 3; j++)
+			zebra_evpn_stale_entries_cleanup(restart);
+		turn_rows = 1000;
+		snprintfrr(mac_writes, sizeof(mac_writes), "%zu next hops",
+			   zebra_neigh_db_count(zl3vni->nh_table));
+		sweep_wrote(device, family, "a sweep in turns leaves", "0 next hops");
 		zl3vni_remote_flush(zl3vni);
 		mac_writes[0] = '\0';
 

@@ -2221,12 +2221,17 @@ static void restore_flood(void)
 	zebra_vxlan_stale_hrep_add(bd_vx(), restored_vtep, BD_VNI);
 }
 
+static void restore_rmac(void)
+{
+	zebra_vxlan_stale_remote_mac_add(red_vx, &restored_rmac, restored_vtep, false, RED_L3VNI);
+}
+
 /* the kernel's forwarding entries, the first read of a full replay */
 static void restore_fdb(void)
 {
 	restore_flood();
 	zebra_vxlan_stale_remote_mac_add(bd_vx(), &restored_mac, restored_vtep, false, BD_VNI);
-	zebra_vxlan_stale_remote_mac_add(red_vx, &restored_rmac, restored_vtep, false, RED_L3VNI);
+	restore_rmac();
 }
 
 /* its neighbors, the second one: one is taken in only for a MAC that is there */
@@ -2477,6 +2482,17 @@ static void device_rows_settle(void)
 /* The second behind a row that came late: zebra's timer, run here once it is due */
 static struct event **late_timer;
 static void (*late_run)(struct event *);
+/* the next turn of a sweep, which waits behind what the main thread has to do */
+static struct event **turn_event;
+/* what a sweep may end in one turn */
+static unsigned int turn_rows = 1000;
+
+__typeof__(unsigned int(void)) __wrap_zebra_evpn_sweep_rows;
+
+unsigned int __wrap_zebra_evpn_sweep_rows(void)
+{
+	return turn_rows;
+}
 
 void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *master,
 			     void (*fn)(struct event *), void *arg, long t, struct event **tref)
@@ -2485,6 +2501,19 @@ void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_lo
 	if (strmatch(xref->funcname, "zebra_evpn_late_sweep")) {
 		assert(t == 1);
 		late_timer = tref;
+		late_run = fn;
+	}
+}
+
+__typeof__(_event_add_event) __real__event_add_event;
+__typeof__(_event_add_event) __wrap__event_add_event;
+
+void __wrap__event_add_event(const struct xref_eventsched *xref, struct event_loop *master,
+			     void (*fn)(struct event *), void *arg, int val, struct event **tref)
+{
+	__real__event_add_event(xref, master, fn, arg, val, tref);
+	if (strmatch(xref->funcname, "zebra_evpn_late_sweep")) {
+		turn_event = tref;
 		late_run = fn;
 	}
 }
@@ -2500,6 +2529,25 @@ static void second_over(void)
 		return;
 	event_cancel(late_timer);
 	late_run(NULL);
+}
+
+static bool turn_due(void)
+{
+	return turn_event && event_is_scheduled(*turn_event);
+}
+
+static void next_turn(void)
+{
+	if (!turn_due())
+		return;
+	event_cancel(turn_event);
+	late_run(NULL);
+}
+
+static void sweep_ends(void)
+{
+	while (turn_due())
+		next_turn();
 }
 
 static void restored_unsaid_rows(void)
@@ -2612,6 +2660,184 @@ static void restored_late_said_rows(void)
 	say_prefix();
 	second_over();
 	check_restored("restored late: said within the second, it stays", ALL_RESTORED);
+}
+
+/*
+ * Hosts of the VTEP zebra does not know, more than one turn ends. No host comes
+ * twice: zebra takes no row in whose delete is on its way.
+ */
+static void restore_hosts(unsigned int nr)
+{
+	static uint8_t host;
+	struct ethaddr mac = { .octet = { 0x02, 0, 0x09 } };
+
+	while (nr--) {
+		mac.octet[5] = ++host;
+		zebra_vxlan_stale_remote_mac_add(bd_vx(), &mac, restored_vtep, false, BD_VNI);
+	}
+}
+
+static void check_hosts(const char *name, unsigned long want)
+{
+	char got[32], wanted[32];
+
+	snprintfrr(got, sizeof(got), "%lu", hashcount(zebra_evpn_lookup(BD_VNI)->mac_table));
+	snprintfrr(wanted, sizeof(wanted), "%lu", want);
+	check(name, got, wanted);
+}
+
+/* the first turn at once, the others when the main thread is through with the rest */
+static void sweep_turns_rows(void)
+{
+	graceful_start();
+	turn_rows = 4;
+	grace_ends();
+	restore_hosts(9);
+	second_over();
+	check_hosts("a sweep in turns: the first turn ends its rows", 5);
+	check("a sweep in turns: the next one is due", turn_due() ? "due" : "not due", "due");
+	next_turn();
+	check_hosts("a sweep in turns: the second one its own", 1);
+	next_turn();
+	check_hosts("a sweep in turns: the third one the rest", 0);
+	check("a sweep in turns: there is no fourth one", turn_due() ? "due" : "not due",
+	      "not due");
+	restore_hosts(9);
+	second_over();
+	check_hosts("a sweep in turns: the next sweep the same", 5);
+	zebra_settle();
+	check_hosts("a sweep in turns: the main thread comes back to it by itself", 0);
+}
+
+/* the timer of the grace and a bgpd that is complete sweep the same way */
+static void sweep_turns_all_rows(void)
+{
+	graceful_start();
+	turn_rows = 4;
+	restore_hosts(9);
+	grace_ends();
+	check_hosts("a sweep in turns: the grace's ends no more in one", 5);
+	sweep_ends();
+	check_hosts("a sweep in turns: and all in the end", 0);
+	restore_hosts(9);
+	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+	check_hosts("a sweep in turns: that of a complete bgpd ends no more in one", 5);
+	sweep_ends();
+	check_hosts("a sweep in turns: and all in the end too", 0);
+}
+
+/* a turn of one row: it counts the rows of every kind, and none goes before the kinds it hangs on */
+static void sweep_turns_kinds_rows(void)
+{
+	/* the router MAC leaves with its last next hop */
+	static const char *const left[] = {
+		"flood MAC router-MAC next-hop",
+		"flood router-MAC next-hop",
+		"router-MAC next-hop",
+		"none",
+	};
+	char name[64];
+	struct ipaddr other;
+	unsigned int i;
+
+	graceful_start();
+	turn_rows = 1;
+	grace_ends();
+	restore_all();
+	assert(!str2ipaddr("10.1.0.31", &other));
+	zebra_vxlan_handle_kernel_neigh_update(if_lookup_by_name("svi", RED_ID), bridge, &other,
+					       &restored_mac, NUD_NOARP, true, false, false, false);
+	second_over();
+	check("a turn of one row: behind turn 1",
+	      zebra_neigh_db_count(zebra_evpn_lookup(BD_VNI)->neigh_table) == 1
+		      ? "one of two neighbors"
+		      : "not one",
+	      "one of two neighbors");
+	for (i = 0; i < array_size(left); i++) {
+		next_turn();
+		snprintfrr(name, sizeof(name), "a turn of one row: behind turn %u", i + 2);
+		check_restored(name, left[i]);
+	}
+}
+
+/*
+ * bgpd's session comes back and is complete: what it did not tell again goes,
+ * younger than any graceful start. A row that comes late between two turns
+ * starts the sweep of those, and what the first one left goes all the same.
+ */
+static void sweep_turns_older_rows(void)
+{
+	graceful_start();
+	turn_rows = 1;
+	grace_ends();
+	say_flood();
+	say_macip();
+	zebra_evpn_stale_entries_cleanup(monotime(NULL) + 10);
+	check("two sweeps: the first one goes on", turn_due() ? "due" : "not due", "due");
+	restore_hosts(1);
+	check("two sweeps: the second waits for a late row", late_due() ? "due" : "not due", "due");
+	second_over();
+	sweep_ends();
+	check_restored("two sweeps: what the first one wanted to end is gone", "none");
+	say_flood();
+	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+	sweep_ends();
+	check_restored("two sweeps: the next one asks for no more than its own time", "flood");
+}
+
+/* a row that comes between two turns has its second, before the grace's end too */
+static void sweep_turns_young_rows(void)
+{
+	graceful_start();
+	turn_rows = 4;
+	restore_hosts(9);
+	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+	restore_flood();
+	check("a row between two turns: the sweep waits with it", turn_due() ? "due" : "not due",
+	      "not due");
+	check("a row between two turns: it has a second", late_due() ? "due" : "not due", "due");
+	check_hosts("a row between two turns: the other rows wait too", 5);
+	say_flood();
+	second_over();
+	sweep_ends();
+	check_restored("a row between two turns: said within the second, it stays", "flood");
+	check_hosts("a row between two turns: the others are gone", 0);
+}
+
+/* the device and its instance end between two turns */
+static void sweep_turns_device_rows(void)
+{
+	graceful_start();
+	turn_rows = 4;
+	grace_ends();
+	restore_hosts(9);
+	second_over();
+	check("a device ends between two turns: one is due", turn_due() ? "due" : "not due", "due");
+	zebra_vxlan_if_del(bd_vx());
+	restore_rmac();
+	second_over();
+	sweep_ends();
+	check("a device ends between two turns: the sweep ends",
+	      turn_due() || late_due() ? "due" : "not due", "not due");
+	check("a device ends between two turns: the rows of another one go",
+	      hashcount(zl3vni_lookup(RED_L3VNI)->rmac_table) ? "there" : "gone", "gone");
+}
+
+/* zebra ends between two turns: it takes no row out of the kernel any more */
+static void sweep_turns_end_rows(void)
+{
+	graceful_start();
+	turn_rows = 4;
+	grace_ends();
+	restore_hosts(9);
+	second_over();
+	check("zebra ends between two turns: one is due", turn_due() ? "due" : "not due", "due");
+	atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
+	next_turn();
+	check_hosts("zebra ends between two turns: no row goes any more", 5);
+	check("zebra ends between two turns: no turn follows", turn_due() ? "due" : "not due",
+	      "not due");
+	atomic_store_explicit(&zrouter.in_shutdown, false, memory_order_relaxed);
 }
 
 /* before the grace is over its own timer sweeps */
@@ -2852,6 +3078,8 @@ static struct walked {
 	bool alone_mac, alone_rmac;
 	bool flood;
 	bool prefix;
+	/* zebra took a row in between two turns of a sweep, and the next turn came at once */
+	bool young, hurried;
 } walked;
 
 /* the MAC is a static one of the peer */
@@ -2873,9 +3101,44 @@ static bool next_word_writes(const struct zebra_mac *mac)
 	return !mac || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) || !mac->gr_refresh_time;
 }
 
+static void count_restored_mac(struct hash_bucket *bucket, void *arg)
+{
+	const struct zebra_mac *mac = bucket->data;
+	unsigned int *nr = arg;
+
+	*nr += CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) && !mac->gr_refresh_time;
+}
+
+static unsigned int count_restored_neighbors(struct zebra_neigh_db_head *neighbors)
+{
+	struct zebra_neigh *n;
+	unsigned int nr = 0;
+
+	frr_each (zebra_neigh_db, neighbors, n)
+		nr += CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) && !n->gr_refresh_time;
+	return nr;
+}
+
+/* the rows zebra took in and nobody said yet */
+static unsigned int count_restored(void)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(BD_VNI);
+	struct zebra_l3vni *l3 = zl3vni_lookup(RED_L3VNI);
+	const struct zebra_vtep *vtep = zebra_evpn_vtep_find(zevpn, &restored_vtep);
+	unsigned int nr = vtep && !vtep->gr_refresh_time;
+
+	hash_iterate(zevpn->mac_table, count_restored_mac, &nr);
+	hash_iterate(l3->rmac_table, count_restored_mac, &nr);
+	return nr + count_restored_neighbors(zevpn->neigh_table) +
+	       count_restored_neighbors(l3->nh_table);
+}
+
 /* as zebra_neigh_macfdb_update() has it for a row of a VXLAN device */
 static void read_macs(void)
 {
+	bool under_way = turn_due();
+	unsigned int before = count_restored();
+
 	if (kernel.mac) {
 		zebra_vxlan_stale_remote_mac_add(bd_vx(), &restored_mac, restored_vtep,
 						 peer_static, BD_VNI);
@@ -2889,10 +3152,14 @@ static void read_macs(void)
 	if (kernel.rmac)
 		zebra_vxlan_stale_remote_mac_add(red_vx, &restored_rmac, restored_vtep, false,
 						 RED_L3VNI);
+	walked.young |= under_way && count_restored() > before;
 }
 
 static void read_neighbors(void)
 {
+	bool under_way = turn_due();
+	unsigned int before = count_restored();
+
 	if (kernel.neigh)
 		zebra_vxlan_handle_kernel_neigh_update(bd_svi(), bridge, &restored_host,
 						       &restored_mac, NUD_NOARP, true, false,
@@ -2903,6 +3170,7 @@ static void read_neighbors(void)
 		zebra_vxlan_handle_kernel_neigh_update(red_l3svi, bridge, &restored_vtep,
 						       &restored_rmac, NUD_NOARP, true, false,
 						       false, false);
+	walked.young |= under_way && count_restored() > before;
 }
 
 static bool may_grace(void)
@@ -2913,13 +3181,28 @@ static bool may_grace(void)
 static void order_grace(void)
 {
 	walked.graced = true;
+	walked.young = false;
 	rib_sweep_route(NULL);
 }
 
 /* bgpd is complete: its sweep, whenever it comes */
 static void order_complete(void)
 {
+	walked.young = false;
 	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+}
+
+static void order_second_over(void)
+{
+	walked.young = false;
+	second_over();
+}
+
+/* the main thread is through with the rest: the sweep that was not at its end goes on */
+static void order_next_turn(void)
+{
+	walked.hurried |= walked.young;
+	next_turn();
 }
 
 static bool may_say(void)
@@ -3155,8 +3438,9 @@ struct order_event {
 	{ "the MACs' read", NULL, read_macs }, { "the neighbors' read", NULL, read_neighbors },   \
 		{ "the grace ends", may_grace, order_grace },                                     \
 		{ "bgpd is complete", NULL, order_complete },                                     \
+		{ "the second is over", late_due, order_second_over },                            \
 	{                                                                                         \
-		"the second is over", late_due, second_over                                       \
+		"the sweep goes on", turn_due, order_next_turn                                    \
 	}
 
 static const struct order_event mac_events[] = {
@@ -3206,6 +3490,8 @@ static void order_begin(void)
 	zevpn->flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
 	if (late_due())
 		event_cancel(late_timer);
+	if (turn_due())
+		event_cancel(turn_event);
 	zrouter.rib_sweep_time = 0;
 	device_rows_settle();
 	memset(&walked, 0, sizeof(walked));
@@ -3229,7 +3515,7 @@ static void order_state(char *buf, size_t size)
 	const uint8_t *byte;
 	int len;
 
-	len = snprintfrr(buf, size, "%d %d %d ", late_due(),
+	len = snprintfrr(buf, size, "%d %d %d %d ", late_due(), turn_due(),
 			 !!zfdb_dev_find(bd_vx(), BD_VNI, &restored_mac),
 			 !!zfdb_dev_find(red_vx, RED_L3VNI, &restored_rmac));
 	for (byte = (const uint8_t *)&kernel; byte < (const uint8_t *)(&kernel + 1); byte++)
@@ -3255,7 +3541,15 @@ static void order_state(char *buf, size_t size)
 				  !RB_EMPTY(host_rb_tree_entry, &n->host_rb));
 }
 
-enum order_rule { UNSAID_GOES, SAID_STAYS, HELD_ALONE, ENDED_MAC, HOST_TOLD, ORDER_RULES };
+enum order_rule {
+	UNSAID_GOES,
+	SAID_STAYS,
+	HELD_ALONE,
+	ENDED_MAC,
+	HOST_TOLD,
+	YOUNG_WAITS,
+	ORDER_RULES
+};
 
 static const char *const rule_names[] = {
 	[UNSAID_GOES] = "every row nobody said is gone",
@@ -3263,6 +3557,7 @@ static const char *const rule_names[] = {
 	[HELD_ALONE] = "no MAC is held for no neighbor",
 	[ENDED_MAC] = "a held MAC has nothing of a peer's",
 	[HOST_TOLD] = "a host that came here is this node's",
+	[YOUNG_WAITS] = "a row read between two turns of a sweep has its second",
 };
 
 /* What holds in every state, and with ended at the end of all */
@@ -3277,6 +3572,8 @@ static void order_rules(bool ended, const char **broken)
 	    CHECK_FLAG(mac->flags,
 		       ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW | ZEBRA_MAC_REMOTE_DP_STATIC))
 		broken[ENDED_MAC] = "a flag of the peer's";
+	if (walked.hurried)
+		broken[YOUNG_WAITS] = "a row";
 	if (!ended)
 		return;
 
@@ -3390,11 +3687,13 @@ static void every_order(const char *name, const struct order_event *events, unsi
 			order_rules(false, broken);
 			if (!walked.graced)
 				order_grace();
+			sweep_ends();
 			device_rows_settle();
 			for (i = 0; i < 2; i++) {
 				read_macs();
 				read_neighbors();
 				second_over();
+				sweep_ends();
 				device_rows_settle();
 			}
 			order_rules(true, broken);
@@ -3441,6 +3740,28 @@ static void every_order_l3_rows(void)
 {
 	graceful_start();
 	every_order("an L3VNI", l3_events, array_size(l3_events));
+}
+
+/* the same with a sweep that ends one row a turn: all else can come between two rows */
+static void every_order_mac_turns_rows(void)
+{
+	graceful_start();
+	turn_rows = 1;
+	every_order("a MAC, in turns", mac_events, array_size(mac_events));
+}
+
+static void every_order_flood_turns_rows(void)
+{
+	graceful_start();
+	turn_rows = 1;
+	every_order("a flood entry, in turns", flood_events, array_size(flood_events));
+}
+
+static void every_order_l3_turns_rows(void)
+{
+	graceful_start();
+	turn_rows = 1;
+	every_order("an L3VNI, in turns", l3_events, array_size(l3_events));
 }
 
 static int no_results(struct dplane_ctx_list_head *ctxs)
@@ -3564,6 +3885,14 @@ int main(int argc, char **argv)
 	in_child("restored late, the timer: the cases ran to their end", restored_late_timer_rows);
 	in_child("restored late, said: the cases ran to their end", restored_late_said_rows);
 	in_child("restored in time: the cases ran to their end", restored_in_time_rows);
+	in_child("a sweep in turns: the cases ran to their end", sweep_turns_rows);
+	in_child("a sweep in turns, all: the cases ran to their end", sweep_turns_all_rows);
+	in_child("a turn of one row: the cases ran to their end", sweep_turns_kinds_rows);
+	in_child("two sweeps: the cases ran to their end", sweep_turns_older_rows);
+	in_child("a row between two turns: the cases ran to their end", sweep_turns_young_rows);
+	in_child("a device ends between two turns: the cases ran to their end",
+		 sweep_turns_device_rows);
+	in_child("zebra ends between two turns: the cases ran to their end", sweep_turns_end_rows);
 	in_child("restored, neighbors last: the cases ran to their end",
 		 restored_neighbor_alone_rows);
 	in_child("restored, MACs last: the cases ran to their end", restored_mac_last_rows);
@@ -3586,6 +3915,12 @@ int main(int argc, char **argv)
 		 every_order_static_mac_rows);
 	in_child("every order, a flood entry: the cases ran to their end", every_order_flood_rows);
 	in_child("every order, an L3VNI: the cases ran to their end", every_order_l3_rows);
+	in_child("every order, a MAC, in turns: the cases ran to their end",
+		 every_order_mac_turns_rows);
+	in_child("every order, a flood entry, in turns: the cases ran to their end",
+		 every_order_flood_turns_rows);
+	in_child("every order, an L3VNI, in turns: the cases ran to their end",
+		 every_order_l3_turns_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

@@ -755,6 +755,7 @@ tests_zebra_test_zebra_evpn_member_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send
 	-Wl,--wrap=dplane_vtep_add -Wl,--wrap=dplane_vtep_delete \
 	-Wl,--wrap=dplane_rem_mac_add -Wl,--wrap=dplane_rem_mac_del \
 	-Wl,--wrap=dplane_rem_mac_net_del -Wl,--wrap=_event_add_timer \
+	-Wl,--wrap=_event_add_event -Wl,--wrap=zebra_evpn_sweep_rows \
 	-Wl,--wrap=dplane_tagged_enqueue \
 	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
@@ -786,7 +787,7 @@ tests_zebra_test_zebra_evpn_next_hop_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_se
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
 	-Wl,--wrap=dplane_rem_mac_add -Wl,--wrap=dplane_rem_mac_del \
 	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
-	-Wl,--wrap=clock_gettime
+	-Wl,--wrap=clock_gettime -Wl,--wrap=zebra_evpn_sweep_rows
 tests_zebra_test_zebra_evpn_next_hop_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

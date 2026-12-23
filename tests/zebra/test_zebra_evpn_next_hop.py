@@ -123,6 +123,7 @@ for device in ["own device", "svd"]:
             "a sweep ends a segment's, a route's is left",
             "then the device was down",
             "then the route's leaves",
+            "a sweep in turns leaves",
             "one of two read from the kernel leaves",
             "the other one read from the kernel leaves",
         ]:
