@@ -93,6 +93,9 @@ CASES = [
     "the end of the restart leaves what the next session said",
     "nothing is left of a bgpd that never comes back",
     "in every order of sessions the end of a stale time ends its own restart alone",
+    "zebra ends in a restart: no client that is away is left",
+    "zebra ends in a restart: no record and no sweep is left",
+    "zebra ends in a restart: the routes are left to the next zebra",
 ]
 
 for case in CASES:

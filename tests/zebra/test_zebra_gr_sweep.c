@@ -2012,6 +2012,87 @@ static void restart_nobody_asks_for(void)
 	client_over(next);
 }
 
+static int gr_allocated(void *arg, struct memgroup *mg, struct memtype *mt)
+{
+	size_t *n = arg;
+
+	if (mt && strmatch(mt->name, "GR"))
+		*n += atomic_load_explicit(&mt->n_alloc, memory_order_relaxed);
+	return 0;
+}
+
+/* how many records of clients and sweeps to come zebra has */
+static size_t gr_objects(void)
+{
+	size_t n = 0;
+
+	qmem_walk(gr_allocated, &n);
+	return n;
+}
+
+/* where the restart of a client is when zebra ends */
+enum end_of_zebra {
+	CLIENT_IS_AWAY,
+	TIME_IS_OVER,
+	QUEUE_CAME_TO_THE_END,
+	CLIENT_IS_COMPLETE,
+	QUEUE_CAME_TO_THE_SWEEPS,
+	NENDS_OF_ZEBRA,
+};
+
+/*
+ * zebra ends while a restart in two VRFs is under way: it has no record and no
+ * sweep behind that, and what it still had of the client's routes is left to
+ * the zebra that comes next.
+ */
+static void zebra_ends(void)
+{
+	bool freed = true, left = true, gone = true;
+
+	for (enum end_of_zebra end = 0; end < NENDS_OF_ZEBRA; end++) {
+		size_t before = gr_objects();
+		uint8_t route = 200 + end;
+		struct zserv *client = session_in(ZEBRA_ROUTE_BGP, 40 + end, true, false);
+		bool there, stale = end < CLIENT_IS_COMPLETE;
+
+		sends(client, route);
+		session_ends(client);
+		if (end == TIME_IS_OVER || end == QUEUE_CAME_TO_THE_END)
+			stale_time_ends(client);
+		if (!stale) {
+			client = session_in(ZEBRA_ROUTE_BGP, 40 + end, true, false);
+			says_complete(client, AFI_IP);
+			says_complete(client, AFI_IP6);
+		}
+		if (end == QUEUE_CAME_TO_THE_END || end == QUEUE_CAME_TO_THE_SWEEPS)
+			run_events_to("work_queue_run");
+		there = present(route);
+
+		atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
+		zebra_gr_stale_client_cleanup();
+		if (!stale) {
+			zserv_client_list_del(&zrouter.client_list, client);
+			zebra_gr_client_final_shutdown(client);
+		}
+		if (zrouter.mq->size)
+			run_events_to("work_queue_run");
+		if (gr_objects() != before) {
+			printf("  end %d: %zu objects left\n", end, gr_objects() - before);
+			freed = false;
+		}
+		gone = gone && !is_stale_client(client);
+		queue_runs();
+		if (present(route) != there) {
+			printf("  end %d: the route is swept\n", end);
+			left = false;
+		}
+		atomic_store_explicit(&zrouter.in_shutdown, false, memory_order_relaxed);
+	}
+	check("zebra ends in a restart: no client that is away is left", gone);
+	check("zebra ends in a restart: no record and no sweep is left", freed);
+	check("zebra ends in a restart: the routes are left to the next zebra", left);
+}
+
 static void default_vrf(void)
 {
 	struct vrf *def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
@@ -2060,6 +2141,7 @@ int main(int argc, char **argv)
 	restart_nobody_asks_for();
 	routes_by_their_vrf();
 	every_order_with_a_late_queue();
+	in_a_process(zebra_ends);
 
 	printf("end.\n");
 	return failed;
