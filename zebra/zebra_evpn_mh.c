@@ -3758,23 +3758,34 @@ void zebra_evpn_mh_print(struct vty *vty)
  * XXX: once single vxlan device model becomes available this will not be
  * necessary
  */
-/* called when a new vni is added or becomes oper up or becomes a bridge port */
+/*
+ * Whether an L2-VNI is "eligible" to be followed: bgpd has it and it has a
+ * local vtep-ip. Without one it gives the segments no originator, and none
+ * of them goes to bgpd.
+ */
+static bool zebra_evpn_es_may_be_base(struct zebra_evpn *zevpn, void *arg)
+{
+	return zebra_evpn_send_to_client_ok(zevpn) && !ipaddr_is_zero(&zevpn->local_vtep_ip);
+}
+
+/*
+ * called when a new vni is added or becomes oper up or becomes a bridge
+ * port, or its local vtep-ip is another one. A base that loses it gives way
+ * to another EVPN.
+ */
 void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 {
 	struct listnode *node;
 	struct zebra_evpn_es *es;
 
-	if (zmh_info->es_base_evpn) {
-		if (zmh_info->es_base_evpn != zevpn) {
-			/* unrelated EVPN; ignore it */
-			return;
-		}
-		/* check if the local vtep-ip has changed */
-	} else {
-		/* check if the EVPN can be used as base EVPN */
-		if (!zebra_evpn_send_to_client_ok(zevpn))
-			return;
-
+	/* unrelated EVPN; ignore it */
+	if (zmh_info->es_base_evpn && zmh_info->es_base_evpn != zevpn)
+		return;
+	if (!zebra_evpn_es_may_be_base(zevpn, NULL)) {
+		zebra_evpn_es_clear_base_evpn(zevpn);
+		return;
+	}
+	if (!zmh_info->es_base_evpn) {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 			zlog_debug("es base vni set to %d",
 					zevpn->vni);
@@ -3806,8 +3817,13 @@ void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 	}
 }
 
+static bool zebra_evpn_es_evpn_announced(struct zebra_evpn *zevpn, void *arg)
+{
+	return zebra_evpn_send_to_client_ok(zevpn);
+}
+
 /* called when a vni is removed or becomes oper down or is removed from a
- * bridge
+ * bridge, or lost its local vtep-ip
  */
 void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn)
 {
@@ -3833,13 +3849,14 @@ void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn)
 			zebra_evpn_es_re_eval_send_to_client(es,
 					true /* es_evi_re_reval */);
 		}
+		/*
+		 * Frames still go to the VNIs without an address, and no peer
+		 * hears of the segments any more: none stays blocked for one.
+		 */
+		if (zevpn_l2_find(zebra_evpn_es_evpn_announced, NULL))
+			for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+				zebra_evpn_es_run_df_election(es, __func__);
 	}
-}
-
-/* Whether an L2-VNI is "eligible" to be followed */
-static bool zebra_evpn_es_may_be_base(struct zebra_evpn *zevpn, void *arg)
-{
-	return zebra_evpn_send_to_client_ok(zevpn);
 }
 
 /* locate a base_evpn to follow for the purposes of common params like
