@@ -529,6 +529,8 @@ vtysh/vtysh_load.c
 vtysh/vtysh_load.h
 vtysh/vtysh_mdcli.c
 vtysh/vtysh_mdcli.h
+zebra/connected_rules.c
+zebra/connected_rules.h
 zebra/netlink_reply.c
 zebra/zebra_backend.h
 zebra/zebra_bd_tenant.c
