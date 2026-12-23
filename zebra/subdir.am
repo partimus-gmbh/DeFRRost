@@ -125,6 +125,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_mh.c \
 	zebra/zebra_evpn_mh_dp.c \
 	zebra/zebra_evpn_mh_dp_fsm.c \
+	zebra/zebra_evpn_mh_dp_show.c \
 	zebra/zebra_neigh.c \
 	zebra/zserv.c \
 	zebra/zebra_evpn_adapter.c \

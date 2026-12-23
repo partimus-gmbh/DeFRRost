@@ -350,6 +350,8 @@ extern void zebra_evpn_mh_reserve_stale_nhid(uint32_t nh_id);
 extern void zebra_evpn_mh_release_stale_nhid(uint32_t nh_id);
 extern void zebra_evpn_l2_nh_dplane_result(struct zebra_dplane_ctx *ctx);
 extern bool zebra_evpn_is_if_es_capable(struct zebra_if *zif);
+/* The interface has an ESI, or an ID and a system MAC to make one of */
+extern bool zebra_evpn_if_has_es_config(const struct zebra_if *zif);
 extern void zebra_evpn_if_init(struct zebra_if *zif);
 extern void zebra_evpn_if_cleanup(struct zebra_if *zif);
 extern void zebra_evpn_if_renamed(struct zebra_if *zif);

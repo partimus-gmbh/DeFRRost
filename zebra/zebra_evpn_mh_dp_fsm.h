@@ -666,6 +666,16 @@ extern void zevpn_dp_verdict(struct zevpn_dp_verdict *verdict, const struct zevp
 
 extern enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind);
 
+/* The devices of the segment that its verdict is about, a darr the caller frees. */
+extern ifindex_t *zevpn_dp_es_devices(const struct zevpn_dp_view *view,
+				      const struct zevpn_dp_es *es);
+
+/*
+ * The device of look, one of the last pass, has a filter that writes the mark,
+ * and this pass did not show both clears at the bridge it is in, or it is in none.
+ */
+extern bool zevpn_dp_uncleared(const struct zevpn_dp_view *view, const struct zebra_tc_look *look);
+
 #ifdef __cplusplus
 }
 #endif

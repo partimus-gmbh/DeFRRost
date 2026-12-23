@@ -12,12 +12,15 @@
 #include <stdint.h>
 
 #include "lib/ipaddr.h"
+#include "lib/json.h"
+#include "lib/vty.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 struct zebra_evpn_es;
+struct zevpn_dp_view;
 
 /*
  * init: before zebra asks for the kernel's qdiscs, so that no device they name
@@ -54,6 +57,18 @@ extern void zebra_evpn_mh_dp_start_bell(void);
 
 /* bgpd has the echo of its EVPN_REPLAY_SYNC: its peers came before it. */
 extern void zebra_evpn_mh_dp_echoed(void);
+
+/* All the loop knows, until the next event is handled. *now is the time of it. */
+extern void zebra_evpn_mh_dp_view(struct zevpn_dp_view *view, int64_t *now);
+
+/*
+ * The state of the segment's filters, with what it stands on, to json if there
+ * is one. Nothing for a segment that is not on this node.
+ */
+extern void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es *es,
+				     json_object *json);
+/* What the last pass saw, and the indexes. */
+extern void zebra_evpn_mh_dp_show(struct vty *vty, bool uj);
 
 /* The index of the VTEP in the mark of its frames, 0: it has none. */
 extern uint8_t zebra_evpn_mh_dp_index_of(const struct ipaddr *vtep);

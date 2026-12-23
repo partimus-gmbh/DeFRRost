@@ -333,15 +333,21 @@ static void dp_written(const struct zevpn_dp_write *write, int error)
 	dp_step(&event);
 }
 
-static void dp_pass_end(void)
+static struct zevpn_dp_view dp_view(void)
 {
-	struct zevpn_dp_loop_event event = { .kind = ZEVPN_DP_LOOP_DECIDED };
-	struct zevpn_dp_view view = {
+	return (struct zevpn_dp_view){
+		.facts = dp_facts(),
 		.evidence = &dp.evidence,
 		.indexes = &dp.indexes,
 		.pass = &dp.pass,
 		.loop = &dp.loop,
 	};
+}
+
+static void dp_pass_end(void)
+{
+	struct zevpn_dp_loop_event event = { .kind = ZEVPN_DP_LOOP_DECIDED };
+	struct zevpn_dp_view view;
 	struct zebra_evpn_es *es;
 	struct zevpn_dp_plan plan = {};
 	struct zevpn_dp_write *w;
@@ -361,7 +367,7 @@ static void dp_pass_end(void)
 		es->dp_changes.began = es->dp_changes.running;
 	dp.facts.stale = true;
 
-	view.facts = dp_facts();
+	view = dp_view();
 	event.index_due = zevpn_dp_index_step(&dp.indexes, view.facts, &dp.evidence, &dp.pass);
 	zevpn_dp_decide(&plan, &view, dp.now);
 	darr_foreach_p (plan.writes, w) {
@@ -605,6 +611,12 @@ void zebra_evpn_mh_dp_echoed(void)
 {
 	dp.echoed = true;
 	zebra_evpn_mh_dp_start_bell();
+}
+
+void zebra_evpn_mh_dp_view(struct zevpn_dp_view *view, int64_t *now)
+{
+	*view = dp_view();
+	*now = dp_now();
 }
 
 uint8_t zebra_evpn_mh_dp_index_of(const struct ipaddr *vtep)

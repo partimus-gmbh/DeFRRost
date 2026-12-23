@@ -1796,6 +1796,36 @@ static void judge_fini(struct judge *j)
 	darr_free(j->wants);
 }
 
+ifindex_t *zevpn_dp_es_devices(const struct zevpn_dp_view *view, const struct zevpn_dp_es *es)
+{
+	struct judge j = { .view = view, .es = es };
+	ifindex_t *devs;
+
+	judge_init(&j);
+	devs = j.devs;
+	j.devs = NULL;
+	judge_fini(&j);
+	return devs;
+}
+
+bool zevpn_dp_uncleared(const struct zevpn_dp_view *view, const struct zebra_tc_look *look)
+{
+	const struct zebra_tc_look *at_bridge;
+	const struct zebra_tc_seen *seen;
+	const struct zevpn_dp_dev *dev;
+	bool marks = false;
+
+	if (!look_good(look))
+		return false;
+	darr_foreach_p (look->own, seen)
+		marks |= row_marks(seen->id.row);
+	if (!marks)
+		return false;
+	dev = facts_dev(view->facts, look->ifindex);
+	at_bridge = dev ? pass_look(view->pass, dev_bridge(dev)) : NULL;
+	return !at_bridge || !look_good(at_bridge) || !look_cleared(at_bridge);
+}
+
 static bool judge_looks_old(struct judge *j)
 {
 	const struct zevpn_dp_loop *loop = j->view->loop;
