@@ -1533,6 +1533,8 @@ tests_bgpd_test_bgp_gr_evpn_wait_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_gr_evpn_wait_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_process_main_one \
 	-Wl,--wrap=bgp_zebra_update \
+	-Wl,--wrap=zclient_route_send \
+	-Wl,--wrap=bgp_distance_apply \
 	# end
 tests_bgpd_test_bgp_gr_evpn_wait_SOURCES = \
 	tests/bgpd/test_bgp_gr_evpn_wait.c \
