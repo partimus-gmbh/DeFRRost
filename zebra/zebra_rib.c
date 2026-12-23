@@ -4896,6 +4896,13 @@ static const char *rib_update_event2str(enum rib_update_event event)
 	return ret;
 }
 
+/* A route the kernel has of its own, also where it is the connected one of an address. */
+static bool rib_route_is_kernels(const struct route_entry *re)
+{
+	return re->type == ZEBRA_ROUTE_KERNEL ||
+	       CHECK_FLAG(re->status, ROUTE_ENTRY_KERNEL_CONNECTED);
+}
+
 /*
  * We now keep kernel routes, but we don't have any
  * trigger events for them when they are implicitly
@@ -4978,8 +4985,7 @@ static void rib_update_route_node(struct route_node *rn, rib_update_types_t type
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
 		if ((event == RIB_UPDATE_INTERFACE_DOWN ||
 		     event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED) &&
-		    re->type == ZEBRA_ROUTE_KERNEL &&
-		    types == rib_update_types_of(ZEBRA_ROUTE_KERNEL))
+		    rib_route_is_kernels(re) && types == rib_update_types_of(ZEBRA_ROUTE_KERNEL))
 			rib_update_handle_kernel_route_down_possibility(rn, re);
 		else if (rib_update_types_has(types, re->type)) {
 			SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
