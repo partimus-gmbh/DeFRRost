@@ -350,7 +350,9 @@ static bool lookup_finds_the_highest(uint32_t session_id)
  * order of its connection from the start on. The sessions of a life find each
  * other, also when their HELLOs come in another order than their connections,
  * unless the HELLOs of the two lives are mixed: a session cannot know then
- * whether the other life still has one of its id.
+ * whether the other life still has one of its id. It knows where those of one
+ * id come first and then those of the other, each in the order of the
+ * connections.
  */
 static void numbers_follow_the_connections(bool label_manager_first)
 {
@@ -360,7 +362,7 @@ static void numbers_follow_the_connections(bool label_manager_first)
 	for (unsigned int order = 0; order < 4 * 4 * 4 * 4; order++) {
 		unsigned int nth[4] = { order & 3, order >> 2 & 3, order >> 4 & 3, order >> 6 };
 		struct zserv *s[4];
-		bool mixed;
+		bool known;
 
 		if ((1 << nth[0] | 1 << nth[1] | 1 << nth[2] | 1 << nth[3]) != 0xf)
 			continue;
@@ -375,10 +377,10 @@ static void numbers_follow_the_connections(bool label_manager_first)
 			numbers = numbers && numbers_follow_the_list();
 			found = found && lookup_finds_the_highest(0) && lookup_finds_the_highest(1);
 		}
-		mixed = nth[0] / 2 != nth[1] / 2;
-		lives = lives && (mixed || (s[0]->generation == s[1]->generation &&
-					    s[2]->generation == s[3]->generation &&
-					    s[0]->generation != s[2]->generation));
+		known = nth[0] / 2 == nth[1] / 2 || (nth[0] + 2 == nth[1] && nth[2] + 2 == nth[3]);
+		lives = lives && (!known || (s[0]->generation == s[1]->generation &&
+					     s[2]->generation == s[3]->generation &&
+					     s[0]->generation != s[2]->generation));
 		for (unsigned int i = 0; i < array_size(s); i++)
 			unlist(s[i]);
 	}
