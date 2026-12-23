@@ -3365,6 +3365,48 @@ static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 	}
 }
 
+/* Nothing puts the filters of a segment's broadcast into the kernel, whatever is wanted. */
+static void zebra_evpn_es_filter_reason(const struct zevpn_role_answer *role, char *buf,
+					size_t size)
+{
+	strlcpy(buf, "no backend", size);
+	if (zevpn_role_too_many_peers(role))
+		snprintfrr(buf + strlen(buf), size - strlen(buf), ", %u peers, limit %d",
+			   role->peer_count, ES_VTEP_MAX_CNT);
+}
+
+static void zebra_evpn_es_filter_json(const struct zevpn_role_answer *role, json_object *json)
+{
+	json_object *json_filter = json_object_new_object();
+	json_object *json_vteps = json_object_new_array();
+	char reason[64];
+	unsigned int i;
+
+	zebra_evpn_es_filter_reason(role, reason, sizeof(reason));
+	json_object_string_add(json_filter, "state", "not enforced");
+	json_object_string_add(json_filter, "reason", reason);
+	json_object_string_add(json_filter, "dfReason", zevpn_role_reason_text(role->reason));
+	for (i = 0; i < role->peer_count && !zevpn_role_too_many_peers(role); i++)
+		json_object_array_add(json_vteps, json_object_new_stringf("%pIA", &role->peers[i]));
+	json_object_object_add(json_filter, "splitHorizonVteps", json_vteps);
+	json_object_object_add(json, "bumFilter", json_filter);
+	json_object_string_add(json, "redirect", "not enforced");
+}
+
+static void zebra_evpn_es_filter_show(const struct zevpn_role_answer *role, struct vty *vty)
+{
+	char reason[64];
+	unsigned int i;
+
+	zebra_evpn_es_filter_reason(role, reason, sizeof(reason));
+	vty_out(vty, " DF reason: %s\n", zevpn_role_reason_text(role->reason));
+	vty_out(vty, " BUM filter: not enforced, %s\n", reason);
+	vty_out(vty, " Split horizon VTEPs:");
+	for (i = 0; i < role->peer_count && !zevpn_role_too_many_peers(role); i++)
+		vty_out(vty, " %pIA", &role->peers[i]);
+	vty_out(vty, "\n Redirect: not enforced\n");
+}
+
 static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		struct zebra_evpn_es *es, json_object *json)
 {
@@ -3414,6 +3456,8 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 				    listcount(es->es_evi_list));
 		json_object_int_add(json, "macCount", listcount(es->mac_list));
 		json_object_int_add(json, "dfPreference", es->df_pref);
+		if (es->flags & ZEBRA_EVPNES_LOCAL)
+			zebra_evpn_es_filter_json(role, json);
 		if (event_is_scheduled(es->df_delay_timer))
 			json_object_string_add(
 				json, "dfDelayTimer",
@@ -3456,9 +3500,11 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 			vty_out(vty, " LACP bypass: on\n");
 		vty_out(vty, " VNI Count: %d\n", listcount(es->es_evi_list));
 		vty_out(vty, " MAC Count: %d\n", listcount(es->mac_list));
-		if (es->flags & ZEBRA_EVPNES_LOCAL)
+		if (es->flags & ZEBRA_EVPNES_LOCAL) {
 			vty_out(vty, " DF status: %s \n",
 				role->role == ZEVPN_ROLE_NOT_DF ? "non-df" : "df");
+			zebra_evpn_es_filter_show(role, vty);
+		}
 		if (event_is_scheduled(es->df_delay_timer))
 			vty_out(vty, " DF delay: %s\n",
 				event_timer_to_hhmmss(thread_buf,
