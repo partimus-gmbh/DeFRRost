@@ -676,7 +676,9 @@ void link_message(const struct link_says *says)
 		.vxlan_mode = says->single ? ZEVPN_VXLAN_MODE_SINGLE : ZEVPN_VXLAN_MODE_PER_VNI,
 		.vni_fact = says->single ? ZEVPN_FACT_NONE : ZEVPN_FACT_VALUE,
 		.vni = says->single ? 0 : says->vni,
-		.source_fact = says->source ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,
+		.source_fact = says->source_unread ? ZEVPN_FACT_UNKNOWN
+			       : says->source	   ? ZEVPN_FACT_VALUE
+						   : ZEVPN_FACT_NONE,
 		.udp_port_fact = ZEVPN_FACT_VALUE,
 		.udp_port = 4789,
 		.remote_fact = says->group ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,

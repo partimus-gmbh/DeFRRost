@@ -63,6 +63,8 @@ struct link_says {
 	/* a single VXLAN device, which has no VNI and no group of its own */
 	bool single;
 	const char *source;
+	/* the message does not say whether there is a local address */
+	bool source_unread;
 	const char *group;
 	/* the bridge it is a port of, or the VRF it is in */
 	ifindex_t in;

@@ -24,6 +24,8 @@
  * A router MAC has the next hops that zebra read from the kernel too, in
  * whatever order the two were read: its row goes to one of them when the one
  * it points to leaves.
+ * The next hop of a downstream VNI is sent from the address that the L3VNI
+ * which lends it the device was given, not from what the device says.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -130,6 +132,8 @@ static void check(const char *name, const char *got, const char *want)
 #define LATE_TABLE 1030
 #define DOWN_ID	   40
 #define DOWN_TABLE 1040
+#define BLUE_L3VNI 4002
+#define BLUE_VLAN  50
 #define VTEP	   "192.0.2.2"
 #define OTHER_VTEP "192.0.2.3"
 #define RMAC_A	   "02:00:00:00:02:0a"
@@ -1262,6 +1266,123 @@ static void rmac_rows(const char *device)
 	check(text, mac_writes, "-" NH_2_MAPPED);
 }
 
+/* a VNI of the remote VTEP that no L3VNI here has */
+#define DOWNSTREAM_VNI 9001
+
+/* bgpd's route of the VRF to prefix through VTEP, sent with DOWNSTREAM_VNI */
+static void downstream_add(vrf_id_t vrf_id, uint32_t table, const char *prefix)
+{
+	struct route_entry *re = zebra_rib_route_entry_new(vrf_id, ZEBRA_ROUTE_BGP, 0,
+							   ZEBRA_FLAG_EVPN_ROUTE, 0, table, 0, 0,
+							   200, 0);
+	struct nexthop_group *ng = nexthop_group_new();
+	mpls_label_t label;
+	struct nexthop *nh;
+	struct in_addr vtep;
+	struct prefix p;
+
+	str2prefix(prefix, &p);
+	inet_pton(AF_INET, VTEP, &vtep);
+	nh = nexthop_from_ipv4_ifindex(&vtep, NULL, 0, vrf_id);
+	nh->named_vrf_id = vrf_id;
+	SET_FLAG(nh->flags, NEXTHOP_FLAG_ONLINK | NEXTHOP_FLAG_EVPN);
+	prefix_str2mac(RMAC_A, &nh->rmac);
+	vni2label(DOWNSTREAM_VNI, &label);
+	nexthop_add_labels(nh, ZEBRA_LSP_EVPN, 1, &label);
+	nexthop_group_add_sorted(ng, nh);
+	rib_add_multipath(AFI_IP, SAFI_UNICAST, &p, NULL, re, ng, false, true);
+	queue_settle();
+}
+
+/* The device and the tunnel source of the route's next hop */
+static void downstream_check(vrf_id_t vrf_id, const char *prefix, const char *name,
+			     const char *want)
+{
+	char text[128], got[128] = "no route";
+	const struct nexthop *nh;
+	struct route_entry *re;
+	struct route_node *rn;
+	struct prefix p;
+
+	str2prefix(prefix, &p);
+	rn = route_node_lookup(zebra_vrf_table(AFI_IP, SAFI_UNICAST, vrf_id), &p);
+	if (rn) {
+		RNODE_FOREACH_RE (rn, re) {
+			nh = re->nhe->nhg.nexthop;
+			snprintfrr(got, sizeof(got), "%s %s",
+				   ifindex2ifname(nh->ifindex, nh->vrf_id),
+				   nexthop_tunnel_src_status2str(nh->tunnel_src_status));
+			if (nh->tunnel_src_status == NEXTHOP_TUNNEL_SRC_SET)
+				snprintfrr(got + strlen(got), sizeof(got) - strlen(got), " %pIA",
+					   &nh->tunnel_src);
+		}
+		route_unlock_node(rn);
+	}
+	snprintfrr(text, sizeof(text), "svd: downstream VNI: %s", name);
+	check(text, got, want);
+}
+
+/*
+ * Two L3VNIs on one single VXLAN device. RED is there when a message says
+ * nothing of the local address, so it keeps the one it was given. BLUE
+ * comes afterwards and was given none.
+ */
+static void downstream_rows(const char *device)
+{
+	struct zebra_vxlan_vni carried[] = {
+		{ .vni = RED_L3VNI, .access_vlan = RED_VLAN },
+		{ .vni = BLUE_L3VNI, .access_vlan = BLUE_VLAN },
+	};
+	struct interface *blue_svi = svi_new("svi-blue", BLUE_ID, BLUE_VLAN);
+	struct hash *vnis = zebra_vxlan_vni_table_create();
+	struct link_says says = { .name = "vx-both",
+				  .vni = RED_L3VNI,
+				  .single = true,
+				  .source_unread = true,
+				  .in = bridge->ifindex };
+	struct interface *vx;
+
+	declare_red();
+	vx = vxlan_new("vx-both", true, RED_L3VNI, RED_VLAN);
+	says.ifindex = vx->ifindex;
+	for (unsigned int i = 0; i < array_size(carried); i++)
+		(void)hash_get(vnis, &carried[i], zebra_vxlan_vni_alloc);
+	zebra_vxlan_if_vni_table_add_update(vx, vnis);
+	svi_up(red_svi, true);
+	svi_up(blue_svi, true);
+	vxlan_up(vx, true);
+
+	link_message(&says);
+	declare_red_and_blue();
+	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
+	assert(is_l3vni_oper_up(zl3vni_lookup(BLUE_L3VNI)));
+	downstream_add(RED_ID, RED_TABLE, "10.7.1.0/24");
+	downstream_add(BLUE_ID, BLUE_TABLE, "10.7.2.0/24");
+	downstream_check(RED_ID, "10.7.1.0/24", "an L3VNI from before an unread address keeps it",
+			 "vx-both set 192.0.2.1");
+	downstream_check(BLUE_ID, "10.7.2.0/24", "one bound after it has none",
+			 "vx-both no-local-address");
+
+	says.source_unread = false;
+	says.source = "192.0.2.7";
+	link_message(&says);
+	zebra_settle();
+	queue_settle();
+	downstream_check(RED_ID, "10.7.1.0/24", "a new address reaches the first one",
+			 "vx-both set 192.0.2.7");
+	downstream_check(BLUE_ID, "10.7.2.0/24", "a new address reaches the second one",
+			 "vx-both set 192.0.2.7");
+
+	says.source = NULL;
+	link_message(&says);
+	zebra_settle();
+	queue_settle();
+	downstream_check(RED_ID, "10.7.1.0/24", "no address reaches the first one",
+			 "vx-both no-local-address");
+	downstream_check(BLUE_ID, "10.7.2.0/24", "no address reaches the second one",
+			 "vx-both no-local-address");
+}
+
 /* the next hops of one router MAC in a sweep, for IPv4 and IPv6 VTEPs */
 static const char *const swept[][3] = {
 	{ "198.51.100.1", "198.51.100.2", "198.51.100.3" },
@@ -2035,6 +2156,7 @@ int main(int argc, char **argv)
 	in_child(SVD_DOWNSTREAM, rows, "");
 	in_child(OWN_DEVICE, rmac_rows, " of a router MAC");
 	in_child(SVD, rmac_rows, " of a router MAC");
+	in_child(SVD, downstream_rows, " of a downstream VNI");
 	in_child(OWN_DEVICE, rmac_sweeps, " of a sweep");
 	in_child(SVD, rmac_sweeps, " of a sweep");
 	in_child(OWN_DEVICE, rmac_reads, " of a read");

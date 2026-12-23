@@ -101,6 +101,17 @@ for device in ["own device", "svd"]:
     ]:
         TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
 
+for case in [
+    "downstream VNI: an L3VNI from before an unread address keeps it",
+    "downstream VNI: one bound after it has none",
+    "downstream VNI: a new address reaches the first one",
+    "downstream VNI: a new address reaches the second one",
+    "downstream VNI: no address reaches the first one",
+    "downstream VNI: no address reaches the second one",
+    "the cases of a downstream VNI ran to their end",
+]:
+    TestZebraEvpnNextHop.okfail("svd: %s" % case)
+
 for device in ["own device", "svd"]:
     for family in ["IPv4", "IPv6"]:
         for case in [
