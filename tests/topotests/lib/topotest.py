@@ -549,6 +549,9 @@ def run_and_expect(func, what, count=20, wait=3):
     waiting `wait` seconds between tries. By default it tries 20 times with
     3 seconds delay between tries.
 
+    A wait below 15 seconds in all is made one of 60 seconds. For a limit that
+    holds, use expect_within().
+
     Changing default count/wait values, please change them below also for
     `minimum_wait`, and `minimum_count`.
 
@@ -675,6 +678,52 @@ def run_and_expect_type(func, etype, count=20, wait=3, avalue=None):
         "'{}' failed after {:.2f} seconds".format(func_name, end_time - start_time)
     )
     return (False, result)
+
+
+def expect_within(func, what, limit, desc=None, wait=0.5):
+    """
+    Run `func` until it returns `what`, at most `limit` seconds by the clock,
+    and return that. Otherwise fail with what `func` returned last.
+
+    This is for a test whose subject is the time: the limit holds, however
+    short it is. For something that only comes soon use run_and_expect().
+
+    The time that `func` takes counts. A return after the limit is late, also
+    of a call from before it: when the state came to be is not known then. The
+    last call comes at the limit or after it, so the failure can tell what
+    came late from what did not come.
+
+    `desc` names what is waited for, by default the name of `func`.
+    `wait` is the time between two calls in seconds.
+    """
+    if desc is None:
+        named = func.func if isinstance(func, functools.partial) else func
+        desc = getattr(named, "__name__", repr(named))
+
+    start = time.monotonic()
+    tries = 0
+    while True:
+        result = func()
+        took = time.monotonic() - start
+        tries += 1
+        if took >= limit or result == what:
+            break
+        time.sleep(min(wait, limit - took))
+
+    if result != what:
+        raise AssertionError(
+            "{}: not within {} s, wanted {!r}, got {!r} after {:.2f} s and {} tries".format(
+                desc, limit, what, result, took, tries
+            )
+        )
+    if took > limit:
+        raise AssertionError(
+            "{}: late, not within {} s, got {!r} after {:.2f} s and {} tries".format(
+                desc, limit, result, took, tries
+            )
+        )
+    logger.debug("'{}' succeeded after {:.2f} seconds".format(desc, took))
+    return result
 
 
 def router_json_cmp_retry(router, cmd, data, exact=False, retry_timeout=10.0):

@@ -556,15 +556,19 @@ def test_show_follows_the_lower_link():
     pe1.cmd_raises("ip link add low401 type dummy")
     pe1.cmd_raises("ip link set low401 up")
     pe1.cmd_raises("ip link set vx400 type vxlan dev low401")
-    _expect(link, ("low401", "found", "mismatch"), "another lower link", count=10)
+    # nothing but the event of the link brings this, a later one must not pass
+    want = ("low401", "found", "mismatch")
+    topotest.expect_within(link, want, 10, "another lower link")
 
     before = _settled_adds(pe1)
     pe1.cmd_raises("ip link set low401 down")
     pe1.cmd_raises("ip link set low401 name low402")
     pe1.cmd_raises("ip link set low402 up")
-    _expect(link, ("low402", "found", "mismatch"), "the link renamed", count=10)
+    want = ("low402", "found", "mismatch")
+    topotest.expect_within(link, want, 10, "the link renamed")
     pe1.cmd_raises("ip link set low402 master underlay")
-    _expect(link, ("low402", "found", "match"), "the link in the VRF", count=10)
+    want = ("low402", "found", "match")
+    topotest.expect_within(link, want, 10, "the link in the VRF")
     assert _settled_adds(pe1) == before, "bgpd is not told of a lower link"
 
 
@@ -594,8 +598,9 @@ def test_packets_leave_in_the_declared_vrf():
         'python3 -c "import socket; s = socket.socket(socket.AF_PACKET, '
         "socket.SOCK_RAW); s.bind(('vx100', 0)); s.send(%s)\"" % frame
     )
-    _expect(
-        lambda: _received(pe2, "vx100") > before, True, "the frame at pe2", count=10
+    # the longer this looks, the more a packet of something else can pass for it
+    topotest.expect_within(
+        lambda: _received(pe2, "vx100") > before, True, 10, "the frame at pe2"
     )
 
 

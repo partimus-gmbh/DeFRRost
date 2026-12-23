@@ -15,14 +15,10 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edits_ok, typed_merge
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a VPN export without a label (r1/frr.conf:12)"
-    ),
-]
+pytestmark = [pytest.mark.bgpd]
 
 PREFIX = "198.51.100.1/32"
 
@@ -72,17 +68,21 @@ def test_export_rt_survives_router_id_change():
     assert success, f"Route was not imported before the router-ID change: {result}"
 
     step("Change RED's explicitly configured BGP router ID")
-    router.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65000 vrf RED
-          bgp router-id 192.168.2.10
-        """
+    edits_ok(
+        router,
+        [typed_merge(router, "RED", {"frr-bgp:bgp": {"router-id": "192.168.2.10"}})],
     )
+    vrfs = router.vtysh_cmd("show bgp vrfs json", isjson=True)["vrfs"]
+    assert vrfs["RED"]["routerId"] == "192.168.2.10", vrfs["RED"]
 
     step("Verify the configured export RT and imported route are preserved")
-    running_config = router.vtysh_cmd("show running-config")
-    assert "  rt vpn both 65000:100\n" in running_config, running_config
+    vpn = f"show bgp ipv4 vpn {PREFIX} json"
+    path = {"extendedCommunity": {"string": "RT:65000:100"}}
+    check_vpn = partial(
+        topotest.router_json_cmp, router, vpn, {"65000:6": {"paths": [path]}}
+    )
+    success, result = topotest.run_and_expect(check_vpn, None, count=30, wait=0.5)
+    assert success, f"RED does not export with its route target: {result}"
 
     success, result = topotest.run_and_expect(test_func, None, count=30, wait=0.5)
     assert success, f"Route disappeared after the router-ID change: {result}"

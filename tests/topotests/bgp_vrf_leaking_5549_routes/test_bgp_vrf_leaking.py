@@ -20,12 +20,7 @@ from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a VPN export without a label (pe1/bgpd.conf:26)"
-    ),
-]
+pytestmark = [pytest.mark.bgpd]
 
 
 def build_topo(tgen):

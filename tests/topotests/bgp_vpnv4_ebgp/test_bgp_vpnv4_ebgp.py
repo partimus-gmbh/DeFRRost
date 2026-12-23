@@ -32,17 +32,69 @@ from lib.bgpcheck import (
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok, typed_merge, vrf_xpath
 
 # Required to instantiate the topology builder class.
 
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: the route-map delay timer (r1/bgpd.conf:1)"
-    ),
-]
+pytestmark = [pytest.mark.bgpd]
+
+
+LEAKING = "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
+
+
+def bgp_merge(router, vrf, bgp):
+    "Merge bgp, data of the BGP instance of vrf, into router's configuration."
+    edits_ok(router, [typed_merge(router, vrf, {"frr-bgp:bgp": bgp})])
+
+
+def unicast(data):
+    "data of the IPv4 unicast table as data of the instance."
+    return {"address-family": {"ipv4-unicast": data}}
+
+
+def leaking(data):
+    "data of the leaking of the IPv4 unicast table as data of the instance."
+    return unicast({"vpn-leaking": data})
+
+
+def route_target(admin, local):
+    return {"as2": [{"global-admin": admin, "local-admin": local}]}
+
+
+def check_exported_with(router, prefix, *targets):
+    "router exports prefix with the route targets targets and no other."
+    text = " ".join("RT:" + target for target in targets)
+    path = {"extendedCommunity": {"string": text}}
+    expected = {"444:1": {"prefix": prefix, "paths": [path]}}
+    test_func = partial(
+        topotest.router_json_cmp,
+        router,
+        "show bgp ipv4 vpn {} json".format(prefix),
+        expected,
+    )
+    _, result = topotest.run_and_expect(test_func, None, count=15, wait=1)
+    assert result is None, "{}, {} not exported with {} alone: {}".format(
+        router.name, prefix, text, result
+    )
+
+
+def community_list(name, admin, local):
+    "The edit that adds the standard community list name: permit admin:local."
+    community = {"global-admin": admin, "local-admin": local}
+    entry = {"sequence": 5, "action": "permit", "community": [community]}
+    lists = [{"name": name, "type": "standard", "entry": [entry]}]
+    policy = "frr-bgp-policy:bgp-policy"
+    return ("merge", "/" + policy, {policy: {"community-list": lists}})
+
+
+def _vrf1_lacks(router, prefix):
+    output = json.loads(router.vtysh_cmd("show bgp vrf vrf1 ipv4 unicast json"))
+    if output.get("vrfName") != "vrf1" or "routes" not in output:
+        return "no table of vrf1: {}".format(output)
+    if prefix in output["routes"]:
+        return "{} in vrf1: {}".format(prefix, output["routes"][prefix])
+    return None
 
 
 def build_topo(tgen):
@@ -224,20 +276,20 @@ def test_protocols_convergence():
 
 def test_export_route_target_empty():
     """
-    Check that when removing 'rt vpn export' command, exported prefix is removed
+    Check that when removing the export route target, exported prefix is removed.
+    An export to the VPN needs a route target: it goes in the same commit.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     router = tgen.gears["r1"]
-    logger.info("r1, Remove 'rt vpn export 52:100' command")
-    router.vtysh_cmd(
-        """
-configure terminal
-router bgp 65500 vrf vrf1
- address-family ipv4 unicast
-  no rt vpn export 52:100
-"""
+    logger.info("r1, remove the export route target 52:100 and the export")
+    edits_ok(
+        router,
+        [
+            ("delete", vrf_xpath("vrf1", LEAKING + "/export-to-vpn"), None),
+            ("delete", vrf_xpath("vrf1", LEAKING + "/export-route-target"), None),
+        ],
     )
 
     prefix = "172.31.0.1/32"
@@ -255,7 +307,8 @@ router bgp 65500 vrf vrf1
 
 def test_export_route_target_with_routemap_with_export_route_target():
     """
-    Check that when removing 'rt vpn export' command, exported prefix is added back
+    Check that the prefix is exported again with the route target that the
+    export route-map adds to the configured one
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -290,13 +343,16 @@ def test_export_route_target_with_routemap_with_export_route_target():
             }
         },
     )
-    router.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65500 vrf vrf1
-        address-family ipv4 unicast
-        route-map vpn export RMAP
-        """
+    bgp_merge(
+        router,
+        "vrf1",
+        leaking(
+            {
+                "export-route-target": route_target(52, 200),
+                "export-route-map": "RMAP",
+                "export-to-vpn": True,
+            }
+        ),
     )
 
     prefix = "172.31.0.1/32"
@@ -310,11 +366,13 @@ def test_export_route_target_with_routemap_with_export_route_target():
     )
     success, _ = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert success, "{}, vpnv4 update {} still not present".format(router.name, prefix)
+    check_exported_with(router, prefix, "52:100", "52:200")
 
 
 def test_export_route_target_with_routemap_without_export_route_target():
     """
-    Check that when removing 'set extcommunity rt' command, prefix is removed
+    Check that when removing 'set extcommunity rt' command, prefix has the
+    configured route target again, which r2 does not import
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -328,16 +386,12 @@ def test_export_route_target_with_routemap_without_export_route_target():
     )
 
     prefix = "172.31.0.1/32"
-    logger.info("r1, check that exported prefix {} is removed".format(prefix))
-    test_func = partial(
-        check_show_bgp_vpn_prefix_not_found,
-        router,
-        "ipv4",
-        prefix,
-        "444:1",
-    )
-    success, _ = topotest.run_and_expect(test_func, None, count=15, wait=1)
-    assert success, "{}, vpnv4 update {} still present".format(router.name, prefix)
+    logger.info("r1, check that {} is exported with 52:200 again".format(prefix))
+    check_exported_with(router, prefix, "52:200")
+    # r2 imports 52:100 alone
+    test_func = partial(_vrf1_lacks, tgen.gears["r2"], prefix)
+    _, result = topotest.run_and_expect(test_func, None, count=15, wait=1)
+    assert result is None, "r2, {}".format(result)
 
 
 def test_export_route_target_with_default_command():
@@ -348,14 +402,22 @@ def test_export_route_target_with_default_command():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     router = tgen.gears["r1"]
-    logger.info("r1, detach route-map and re-add route target vpn export")
-    router.vtysh_cmd(
-        """
-configure terminal
-router bgp 65500 vrf vrf1
- address-family ipv4 unicast
-  rt vpn export 52:100
-"""
+    logger.info("r1, set the export route target 52:100 again")
+    old = LEAKING + "/export-route-target/as2[global-admin='52'][local-admin='200']"
+    edits_ok(
+        router,
+        [
+            ("delete", vrf_xpath("vrf1", old), None),
+            typed_merge(
+                router,
+                "vrf1",
+                {
+                    "frr-bgp:bgp": leaking(
+                        {"export-route-target": route_target(52, 100)}
+                    )
+                },
+            ),
+        ],
     )
     prefix = "172.31.0.1/32"
     logger.info("r1, check that exported prefix {} is added back".format(prefix))
@@ -368,11 +430,12 @@ router bgp 65500 vrf vrf1
     )
     success, _ = topotest.run_and_expect(test_func, None, count=15, wait=1)
     assert success, "{}, vpnv4 update {} still not present".format(router.name, prefix)
+    check_exported_with(router, prefix, "52:100")
 
 
 def test_export_suppress_route_target_with_route_map_command():
     """
-    Add back route target with 'rt vpn export' command
+    Remove the route target with the export route-map
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -380,6 +443,18 @@ def test_export_suppress_route_target_with_route_map_command():
     router = tgen.gears["r1"]
     logger.info("r1, add an extended comm-list to delete 52:100")
 
+    entry = {
+        "sequence": 5,
+        "action": "permit",
+        "route-target": route_target(52, 100),
+    }
+    lists = [{"name": "1", "type": "standard", "entry": [entry]}]
+    edit_ok(
+        router,
+        "merge",
+        "/frr-bgp-policy:bgp-policy",
+        {"frr-bgp-policy:bgp-policy": {"extended-community-list": lists}},
+    )
     edit_ok(
         router,
         "merge",
@@ -406,12 +481,6 @@ def test_export_suppress_route_target_with_route_map_command():
                 ]
             }
         },
-    )
-    router.vtysh_cmd(
-        """
-        configure terminal
-        bgp extcommunity-list 1 permit rt 52:100
-        """
     )
     prefix = "172.31.0.1/32"
     logger.info("r1, check that exported prefix {} is removed".format(prefix))
@@ -485,14 +554,7 @@ def test_adj_rib_out_label_change():
         pytest.skip(tgen.errors)
 
     logger.info("Changing VPN label value to export")
-    dump = tgen.gears["r1"].vtysh_cmd(
-        """
-configure terminal
- router bgp 65500 vrf vrf1
-  address-family ipv4 unicast
-   label vpn export 102
-"""
-    )
+    bgp_merge(tgen.gears["r1"], "vrf1", leaking({"export-label": 102}))
     # Check BGP IPv4 route entry for 172.31.0.1 on r1
     logger.info("Checking BGP IPv4 routes for convergence on r1")
     router = tgen.gears["r2"]
@@ -521,14 +583,9 @@ def test_adj_rib_in_label_change():
     logger.info("Enable soft-reconfiguration inbound on r2")
 
     r2 = tgen.gears["r2"]
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65501
- address-family ipv4 vpn
-  neighbor 192.168.0.1 soft-reconfiguration inbound
-"""
-    )
+    vpn = {"keep-pre-policy-routes": True}
+    peer = {"address": "192.168.0.1", "address-family": {"ipv4-vpn": vpn}}
+    bgp_merge(r2, "default", {"neighbor": [peer]})
 
     logger.info("Applying a deny-all route-map to input on r2")
     edit_ok(
@@ -543,14 +600,8 @@ router bgp 65501
             }
         },
     )
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65501
-        address-family ipv4 vpn
-        neighbor 192.168.0.1 route-map DENY-ALL in
-        """
-    )
+    vpn["import-route-map"] = "DENY-ALL"
+    bgp_merge(r2, "default", {"neighbor": [peer]})
 
     # check that 172.31.0.1 should not be present
     logger.info("Check that received update 172.31.0.1 is not present")
@@ -579,14 +630,9 @@ def test_adj_rib_in_label_change_remove_rmap():
     logger.info("Removing the deny-all route-map from input on r2")
 
     r2 = tgen.gears["r2"]
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65501
- address-family ipv4 vpn
-  no neighbor 192.168.0.1 route-map DENY-ALL in
-"""
-    )
+    peer = "/frr-bgp:bgp/neighbor[address='192.168.0.1']"
+    vpn = "/address-family/ipv4-vpn"
+    edit_ok(r2, "delete", vrf_xpath("default", peer + vpn + "/import-route-map"))
     # Check BGP IPv4 route entry for 172.31.0.1 on r1
     logger.info(
         "Checking that 172.31.0.1 BGP update is present and has valid label on r2"
@@ -662,14 +708,8 @@ def test_aggregated_suppress_aggregate_r1():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65500 vrf vrf1
-        address-family ipv4 unicast
-        no aggregate-address 172.31.1.0/24
-        """
-    )
+    aggregate = "/frr-bgp:bgp/address-family/ipv4-unicast/aggregate"
+    edit_ok(r1, "delete", vrf_xpath("vrf1", aggregate + "[prefix='172.31.1.0/24']"))
 
     r1 = tgen.gears["r1"]
     logger.info("Checking 172.31.1.0/24 VPN prefix is hot present on R1")
@@ -696,14 +736,8 @@ def test_aggregated_suppressed_networks_not_exported_on_r1():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65500 vrf vrf1
-        address-family ipv4 unicast
-        aggregate-address 172.31.1.0/24 summary-only
-        """
-    )
+    aggregate = {"prefix": "172.31.1.0/24", "summary-only": True}
+    bgp_merge(r1, "vrf1", unicast({"aggregate": [aggregate]}))
 
     for prefix in ("172.31.1.1/32", "172.31.1.2/32", "172.31.1.3/32"):
         logger.info(f"Checking {prefix} VPN prefix is not on R1")
@@ -760,22 +794,18 @@ def test_export_route_map_match_community_from_ce():
             }
         },
     )
-    r100.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65500
-        no bgp network import-check
-        address-family ipv4 unicast
-        network 198.51.100.1/32
-        neighbor 172.31.2.1 route-map CE_OUT out
-        """
-    )
+    bgp = unicast({"network": [{"prefix": "198.51.100.1/32"}]})
+    bgp["network-requires-rib-route"] = False
+    export = {"ipv4-unicast": {"export-route-map": "CE_OUT"}}
+    bgp["neighbor"] = [{"address": "172.31.2.1", "address-family": export}]
+    bgp_merge(r100, "default", bgp)
 
     router = tgen.gears["r1"]
     logger.info("r1, export 198.51.100.1/32 only if it has community 65500:100")
     edits_ok(
         router,
         [
+            community_list("CE_COMM", 65500, 100),
             (
                 "merge",
                 "/frr-filter:lib",
@@ -847,15 +877,7 @@ def test_export_route_map_match_community_from_ce():
             ),
         ],
     )
-    router.vtysh_cmd(
-        """
-        configure terminal
-        bgp community-list standard CE_COMM permit 65500:100
-        router bgp 65500 vrf vrf1
-        address-family ipv4 unicast
-        route-map vpn export RMAP_CE
-        """
-    )
+    bgp_merge(router, "vrf1", leaking({"export-route-map": "RMAP_CE"}))
 
     prefix = "198.51.100.1/32"
     logger.info("r1, check that exported prefix {} is present".format(prefix))
@@ -951,22 +973,17 @@ def test_import_route_map_match_community_from_vpn():
             }
         },
     )
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        bgp route-map delay-timer 1
-        router bgp 65501 vrf vrf1
-        no bgp network import-check
-        address-family ipv4 unicast
-        network 198.51.100.2/32 route-map SET_IMP_COMM
-        """
-    )
+    network = {"prefix": "198.51.100.2/32", "route-map": "SET_IMP_COMM"}
+    bgp = unicast({"network": [network]})
+    bgp["network-requires-rib-route"] = False
+    bgp_merge(r2, "vrf1", bgp)
 
     router = tgen.gears["r1"]
     logger.info("r1, import 198.51.100.2/32 only if it has community 65501:200")
     edits_ok(
         router,
         [
+            community_list("IMP_COMM", 65501, 200),
             (
                 "merge",
                 "/frr-filter:lib",
@@ -1038,15 +1055,7 @@ def test_import_route_map_match_community_from_vpn():
             ),
         ],
     )
-    router.vtysh_cmd(
-        """
-        configure terminal
-        bgp community-list standard IMP_COMM permit 65501:200
-        router bgp 65500 vrf vrf1
-        address-family ipv4 unicast
-        route-map vpn import RMAP_IMP
-        """
-    )
+    bgp_merge(router, "vrf1", leaking({"import-route-map": "RMAP_IMP"}))
 
     prefix = "198.51.100.2/32"
     logger.info("r1, check that {} is imported into vrf1".format(prefix))
@@ -1059,15 +1068,6 @@ def test_import_route_map_match_community_from_vpn():
     )
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "{}, {} not imported into vrf1".format(router.name, prefix)
-
-
-def _vrf1_lacks(router, prefix):
-    output = json.loads(router.vtysh_cmd("show bgp vrf vrf1 ipv4 unicast json"))
-    if output.get("vrfName") != "vrf1" or "routes" not in output:
-        return "no table of vrf1: {}".format(output)
-    if prefix in output["routes"]:
-        return "{} in vrf1: {}".format(prefix, output["routes"][prefix])
-    return None
 
 
 def test_import_route_map_community_removed_from_vpn():

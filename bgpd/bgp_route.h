@@ -992,6 +992,8 @@ extern bool bgp_adj_in_kept(struct peer *peer, afi_t afi, safi_t safi);
  */
 extern bool bgp_adj_in_slot_stores(const struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi);
+/* pi is a route peer sent in the family of its RIB, not a copy of one of another RIB. */
+extern bool bgp_path_sent_by(const struct bgp_path_info *pi, const struct peer *peer);
 extern void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_set_stale_route(struct peer *peer, afi_t afi, safi_t safi);
 extern bool bgp_outbound_policy_exists(struct peer *peer, struct bgp_filter *filter);
