@@ -2229,16 +2229,28 @@ static void restore_flood(void)
 	zebra_vxlan_stale_hrep_add(bd_vx(), restored_vtep, BD_VNI);
 }
 
-static void restore_all(void)
+/* the kernel's forwarding entries, the first read of a full replay */
+static void restore_fdb(void)
 {
 	restore_flood();
 	zebra_vxlan_stale_remote_mac_add(bd_vx(), &restored_mac, restored_vtep, false, BD_VNI);
+	zebra_vxlan_stale_remote_mac_add(red_vx, &restored_rmac, restored_vtep, false, RED_L3VNI);
+}
+
+/* its neighbors, the second one: one is taken in only for a MAC that is there */
+static void restore_neighbors(void)
+{
 	zebra_vxlan_handle_kernel_neigh_update(if_lookup_by_name("svi", RED_ID), bridge,
 					       &restored_host, &restored_mac, NUD_NOARP, true,
 					       false, false, false);
-	zebra_vxlan_stale_remote_mac_add(red_vx, &restored_rmac, restored_vtep, false, RED_L3VNI);
 	zebra_vxlan_handle_kernel_neigh_update(red_l3svi, bridge, &restored_vtep, &restored_rmac,
 					       NUD_NOARP, true, false, false, false);
+}
+
+static void restore_all(void)
+{
+	restore_fdb();
+	restore_neighbors();
 }
 
 /* bgpd's words for the kinds */
@@ -2398,6 +2410,53 @@ static void restored_late_said_rows(void)
 	check_restored("restored late: said while the read runs, it stays", ALL_RESTORED);
 }
 
+/* the neighbors cannot be read: what the forwarding entries' read took in has no other end */
+static void restored_read_failed_rows(void)
+{
+	graceful_start();
+	kernel_reads_end();
+	rib_sweep_route(NULL);
+	bgpd_ask_all();
+	restore_fdb();
+	kernel_reads_end_failing(DPLANE_OP_NEIGH_READ);
+	check_restored("restored, a read failed: the end of the reads removes what came", "none");
+	bgpd_ask_all();
+	restore_all();
+	kernel_reads_end();
+	check_restored("restored, a read failed: the next one takes in the rest and it goes",
+		       "none");
+}
+
+/* the grace ends between the two reads: a sweep then would leave the neighbor's row for good */
+static void restored_read_long_rows(void)
+{
+	graceful_start();
+	kernel_reads_end();
+	bgpd_ask_all();
+	restore_fdb();
+	rib_sweep_route(NULL);
+	check_restored("restored, a read out for long: the end of the grace waits for it",
+		       "flood MAC router-MAC");
+	restore_neighbors();
+	kernel_reads_end();
+	check_restored("restored, a read out for long: its end removes all of it", "none");
+}
+
+/* the kernel tells rows with zebra's marks after the grace, no read is out */
+static void restored_foreign_rows(void)
+{
+	graceful_start();
+	kernel_reads_end();
+	rib_sweep_route(NULL);
+	restore_all();
+	zebra_settle();
+	check_restored("a foreign row after the grace: taken in, it stays until a sweep",
+		       ALL_RESTORED);
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_restored("a foreign row after the grace: the next read's end removes it", "none");
+}
+
 static int no_results(struct dplane_ctx_list_head *ctxs)
 {
 	return 0;
@@ -2514,6 +2573,10 @@ int main(int argc, char **argv)
 		 restored_flood_deleted_rows);
 	in_child("restored late: the cases ran to their end", restored_late_rows);
 	in_child("restored late, said: the cases ran to their end", restored_late_said_rows);
+	in_child("restored, a read failed: the cases ran to their end", restored_read_failed_rows);
+	in_child("restored, a read out for long: the cases ran to their end",
+		 restored_read_long_rows);
+	in_child("a foreign row: the cases ran to their end", restored_foreign_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

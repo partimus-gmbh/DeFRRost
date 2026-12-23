@@ -324,5 +324,14 @@ for case in [
     "restored late: the cases ran to their end",
     "restored late: said while the read runs, it stays",
     "restored late, said: the cases ran to their end",
+    "restored, a read failed: the end of the reads removes what came",
+    "restored, a read failed: the next one takes in the rest and it goes",
+    "restored, a read failed: the cases ran to their end",
+    "restored, a read out for long: the end of the grace waits for it",
+    "restored, a read out for long: its end removes all of it",
+    "restored, a read out for long: the cases ran to their end",
+    "a foreign row after the grace: taken in, it stays until a sweep",
+    "a foreign row after the grace: the next read's end removes it",
+    "a foreign row: the cases ran to their end",
 ]:
     TestZebraEvpnMember.okfail(case)

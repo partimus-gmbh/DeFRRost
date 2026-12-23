@@ -17,7 +17,9 @@ address, so nobody says these rows again.
 - bgpd is back before the grace ends: the rows of 10.0.0.9 go with its end;
 - bgpd is back after the grace: they go once zebra has read them;
 - a bridge domain is declared, or its device comes, after the grace: the same
-  for the rows its device has.
+  for the rows its device has;
+- bgpd stays away: they go with the end of the grace, also where the kernel has
+  so many routes that zebra has its configuration before it has read them all.
 
 What r2 announces stays in each case. A route of protocol bgp nobody claims
 shows that the grace is over: its end removes the route.
@@ -345,6 +347,56 @@ def test_bgpd_back_within_the_grace(tgen):
     expect(check_grace_over, r1)
     expect(check_rows_gone, r1, 100, count=20)
     assert check_all_rows(r1, LIVE, 100) is None
+
+
+def write_kernel_routes(router, count):
+    """That many routes in the kernel, of a protocol no daemon has. zebra is
+    away: it stops when it loses events of the kernel, and so many at once are
+    more than its socket holds."""
+    path = "/tmp/%s-routes" % router.name
+    router.cmd_raises(
+        "awk 'BEGIN { for (n = 0; n < %d; n++) printf(\"route add blackhole"
+        ' 10.%%d.%%d.%%d/32 proto 99\\n", 64 + n / 65536,'
+        " n / 256 %% 256, n %% 256) }' > %s" % (count, path)
+    )
+    router.cmd_raises("ip -batch %s" % path)
+    router.cmd_raises("rm %s" % path)
+
+
+@pytest.mark.parametrize(
+    "kernel_routes", [0, 100000], ids=["few-routes", "many-routes"]
+)
+def test_without_bgpd(tgen, kernel_routes):
+    """bgpd does not come back. The declaration is there without it: zebra takes
+    the rows in and removes at the end of the grace what nobody said, 10.0.0.2's
+    too. That comes back with bgpd."""
+    r1 = tgen.gears["r1"]
+    r1.net.killRouterDaemons(["zebra"])
+    r1.net.killRouterDaemons(["bgpd"])
+    for leftover in (100, 200):
+        delete_rows(r1, leftover)
+    write_dead_rows(r1, 100)
+    if kernel_routes:
+        write_kernel_routes(r1, kernel_routes)
+    grace_marker(r1)
+    r1.net.daemons_options["zebra"] = "-K10"
+    try:
+        start(r1, "zebra")
+        expect(check_grace_over, r1, count=120)
+        topotest.logger.info(
+            "%d routes, the grace is over: %s of %s is left",
+            kernel_routes,
+            sorted(rows_of(r1, DEAD, 100)),
+            DEAD,
+        )
+        expect(check_rows_gone, r1, 100, count=20)
+    finally:
+        if kernel_routes:
+            r1.net.killRouterDaemons(["zebra"])
+            r1.cmd_raises("ip route flush proto 99")
+            start(r1, "zebra")
+        start(r1, "bgpd")
+    expect(check_live_known, r1, 100)
 
 
 def test_bgpd_back_after_the_grace(tgen):
