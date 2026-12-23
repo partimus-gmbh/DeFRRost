@@ -52,6 +52,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_label.h"
+#include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mpath.h"
@@ -6133,6 +6134,358 @@ static void one_med_case(void)
 }
 
 /*
+ * RED takes an aggregate over what it has, and its first contributors that it
+ * suppresses change the rest while it goes through them. X, 10.30.1.0/24, is
+ * RED's own, and so is Y, 10.30.130.0/24, of the MED 10. BLUE has Z of the
+ * MED 20. Each imports the other's route: BLUE's aggregate 10.30.128.0/17, which
+ * needs one MED, suppresses neither. Once RED suppresses Y, BLUE loses its
+ * import, suppresses Z, and RED loses the import of Z. RED's import map denies
+ * BLUE's own summary, which has no MED. X and Z carry the same AS path and
+ * communities, Y has others, and Z alone has the origin incomplete.
+ */
+#define SUMMED_X      "10.30.1.0/24"
+#define SUMMED_Y      "10.30.130.0/24"
+#define SUMMED_APART  "10.30.140.0/24"
+#define SUMMED_BEFORE "10.30.129.0/24"
+#define BLUE_SUMMARY_HALF                                                                         \
+	"\"aggregate\":[{\"prefix\":\"10.30.128.0/17\",\"summary-only\":true,"                    \
+	"\"matching-med-only\":true}]"
+#define RED_SUMMARY_ONLY "\"aggregate\":[{\"prefix\":\"10.30.0.0/15\",\"summary-only\":true}]"
+#define RED_SUMMARY_SET                                                                           \
+	"\"aggregate\":[{\"prefix\":\"10.30.0.0/15\",\"summary-only\":true,\"as-set\":true}]"
+#define RED_SUMMARY_UPA                                                                           \
+	"\"aggregate\":[{\"prefix\":\"10.30.0.0/15\",\"summary-only\":true,"                      \
+	"\"unreachable-prefix-announcement\":{\"enabled\":true}}]"
+
+static struct bgp_path_info *summed_x, *summed_y, *summed_z;
+
+enum summed_marks {
+	SUMMED_ASPATH = 1 << 0,
+	SUMMED_COMMUNITY = 1 << 1,
+	SUMMED_LCOMMUNITY = 1 << 2,
+	SUMMED_ECOMMUNITY = 1 << 3,
+	SUMMED_ALL = (1 << 4) - 1,
+};
+
+/* A route of a CE of bgp, with the AS path and communities of X, or of Y. */
+static struct bgp_path_info *summed_route(struct bgp *bgp, const char *prefix, uint32_t med,
+					  uint8_t origin, bool as_x)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct attr attr;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	dest = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &p);
+	bgp_attr_default_set(&attr, bgp, origin);
+	aspath_unintern(&attr.aspath);
+	attr.aspath = aspath_str2aspath(as_x ? "65011" : "65012", ASNOTATION_PLAIN);
+	attr.nexthop.s_addr = htonl(0xc0000209);
+	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+	attr.mp_nexthop_len = 0;
+	bgp_attr_set_med(&attr, med);
+	bgp_attr_set_community(&attr, community_str2com(as_x ? "65011:7" : "65012:7"));
+	bgp_attr_set_lcommunity(&attr, lcommunity_str2com(as_x ? "65011:7:7" : "65012:7:7"));
+	bgp_attr_set_ecommunity(&attr, ecommunity_str2com(as_x ? "65011:7" : "65012:7",
+							  ECOMMUNITY_SITE_ORIGIN, 0));
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, bgp->peer_self,
+		       bgp_attr_intern(&attr), dest);
+	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
+	bgp_path_info_add(dest, pi);
+	bgp_dest_unlock_node(dest);
+	vpn_leak_from_vrf_update(def, bgp, pi);
+	bgp_process(bgp, dest, pi, AFI_IP, SAFI_UNICAST);
+	return pi;
+}
+
+/* What the summary has of X's AS path and communities. */
+static unsigned int summed_marks(void)
+{
+	struct bgp_path_info *pi = red_summary();
+	unsigned int marks = 0;
+
+	if (!pi)
+		return 0;
+	if (strstr(pi->attr->aspath->str, "65011"))
+		marks |= SUMMED_ASPATH;
+	if (bgp_attr_get_community(pi->attr) &&
+	    strstr(community_str(bgp_attr_get_community(pi->attr), false), "65011:7"))
+		marks |= SUMMED_COMMUNITY;
+	if (bgp_attr_get_lcommunity(pi->attr) &&
+	    strstr(lcommunity_str(bgp_attr_get_lcommunity(pi->attr), false), "65011:7:7"))
+		marks |= SUMMED_LCOMMUNITY;
+	if (bgp_attr_get_ecommunity(pi->attr) &&
+	    strstr(ecommunity_str(bgp_attr_get_ecommunity(pi->attr)), "65011:7"))
+		marks |= SUMMED_ECOMMUNITY;
+	return marks;
+}
+
+/* RED's aggregate 10.30.0.0/15. */
+static struct bgp_aggregate *red_aggregate(struct prefix *p)
+{
+	struct bgp_aggregate *aggregate;
+	struct bgp_dest *dest;
+
+	assert(str2prefix("10.30.0.0/15", p));
+	dest = bgp_node_lookup(red->aggregate[AFI_IP][SAFI_UNICAST], p);
+	assert(dest);
+	aggregate = bgp_dest_get_bgp_aggregate_info(dest);
+	bgp_dest_unlock_node(dest);
+	return aggregate;
+}
+
+/* The import of Z in RED. */
+static struct bgp_path_info *summed_import(const char *z_prefix)
+{
+	return path_in(red, z_prefix, BGP_ROUTE_IMPORTED);
+}
+
+/* RED has X, Y and the import of Z, in this order of its walk, and no aggregate. */
+static void summed_setup(const char *z_prefix)
+{
+	covering_setup(BLUE_LEAKS, BLUE_SUMMARY_HALF, "0");
+	unicast[I_RED] = "";
+	tree_setup();
+	summed_x = summed_route(red, SUMMED_X, 10, BGP_ORIGIN_IGP, true);
+	summed_y = summed_route(red, SUMMED_Y, 10, BGP_ORIGIN_IGP, false);
+	summed_z = summed_route(blue, z_prefix, 20, BGP_ORIGIN_INCOMPLETE, true);
+	run_queues();
+}
+
+static void summed_before(const char *z_prefix)
+{
+	probe_due("before it", "the import of Z", !!summed_import(z_prefix), true);
+	probe_due("before it", "Y before the import of Z",
+		  bgp_dest_get_bgp_path_info(summed_y->net) == summed_y, true);
+	probe_due("before it", "Z suppressed", bgp_path_suppressed(summed_z), false);
+}
+
+static void summed_aggregate(const char *red_unicast)
+{
+	unicast[I_RED] = red_unicast;
+	tree_setup();
+}
+
+/* X and Y are what RED's aggregate has left, then X goes. */
+static void summed_checked(const char *z_prefix)
+{
+	probe_due("after it", "the import of Z", !!summed_import(z_prefix), false);
+	probe_due("after it", "RED's routes counted by its aggregate, too many",
+		  aggregate_miscounted(red, "10.30.0.0/15"), 0);
+	probe_due("after it", "the summary", !!red_summary(), true);
+	probe_due("after it", "the origin of the summary",
+		  red_summary() ? red_summary()->attr->origin : BGP_ORIGIN_UNSPECIFIED,
+		  BGP_ORIGIN_IGP);
+	run_queues();
+	ce_route_lost(red, summed_x);
+	run_queues();
+	probe_due("without X", "Y suppressed", bgp_path_suppressed(summed_y), true);
+	probe_due("without X", "the summary", !!red_summary(), true);
+	probe_due("without X", "what the summary has of X", summed_marks(), 0);
+}
+
+static void summed_end(void)
+{
+	run_queues();
+	ce_route_lost(red, summed_y);
+	ce_route_lost(blue, summed_z);
+	covering_end();
+}
+
+static void summed_case(const char *z_prefix, const char *red_unicast, const char *name)
+{
+	summed_setup(z_prefix);
+	probe_call(name);
+	summed_before(z_prefix);
+	summed_aggregate(red_unicast);
+	if (strstr(red_unicast, "as-set"))
+		probe_due("after it", "what the summary has of X", summed_marks(), SUMMED_ALL);
+	summed_checked(z_prefix);
+	probe_end_case("an aggregate over routes that go meanwhile", name);
+	summed_end();
+}
+
+/*
+ * RED's import map gives every route the MED 10: RED's aggregate, which needs
+ * one MED, has it. A route of another MED then ends the summary.
+ */
+static void summed_med_case(void)
+{
+	struct bgp_path_info *other;
+
+	summed_setup(SUMMED_Y);
+	assert(route_map_add_set(covering_permit, "metric", "10") == RMAP_COMPILE_SUCCESS);
+	ce_route_med(blue, summed_z, 30);
+	run_queues();
+	probe_call("one MED");
+	summed_before(SUMMED_Y);
+	probe_due("before it", "the MED of the import of Z",
+		  summed_import(SUMMED_Y) ? summed_import(SUMMED_Y)->attr->med : 0, 10);
+	summed_aggregate(RED_ONE_MED);
+	probe_due("after it", "the import of Z", !!summed_import(SUMMED_Y), false);
+	probe_due("after it", "RED's routes counted by its aggregate, too many",
+		  aggregate_miscounted(red, "10.30.0.0/15"), 0);
+	probe_due("after it", "the summary", !!red_summary(), true);
+	run_queues();
+	other = ce_route(red, "10.30.2.0/24", 50);
+	probe_due("with a route of another MED", "the summary", !!red_summary(), false);
+	probe_due("with a route of another MED", "Y suppressed", bgp_path_suppressed(summed_y),
+		  false);
+	probe_due("with a route of another MED", "RED's routes counted by its aggregate, too many",
+		  aggregate_miscounted(red, "10.30.0.0/15"), 0);
+	probe_end_case("an aggregate over routes that go meanwhile", "one MED");
+	run_queues();
+	ce_route_lost(red, other);
+	ce_route_lost(red, summed_x);
+	summed_end();
+}
+
+/* RED announces what its aggregate loses as unreachable, Z among it. */
+static void summed_upa_case(void)
+{
+	struct prefix p;
+
+	summed_setup(SUMMED_APART);
+	probe_call("announced as unreachable");
+	summed_before(SUMMED_APART);
+	summed_aggregate(RED_SUMMARY_UPA);
+	probe_due("after it", "Z announced as unreachable",
+		  !!red_path_of(SUMMED_APART, red->peer_self, BGP_PATH_UPA), true);
+	probe_due("after it", "the routes counted", red_aggregate(&p)->count, 2);
+	ce_route_lost(red, summed_x);
+	run_queues();
+	probe_due("without X", "X announced as unreachable",
+		  !!red_path_of(SUMMED_X, red->peer_self, BGP_PATH_UPA), true);
+	probe_due("without X", "the routes counted", red_aggregate(&p)->count, 1);
+	probe_due("without X", "the summary", !!red_summary(), true);
+	probe_end_case("an aggregate over routes that go meanwhile", "announced as unreachable");
+	summed_end();
+}
+
+/*
+ * The aggregate goes, which frees Y: BLUE imports it again and frees Z, RED
+ * imports that. An aggregate that goes takes no route in.
+ */
+static void summed_gone_case(void)
+{
+	struct bgp_path_info *pi;
+
+	summed_setup(SUMMED_BEFORE);
+	summed_aggregate(RED_SUMMARY_ONLY);
+	run_queues();
+	probe_call("RED's aggregate goes");
+	probe_due("before it", "the import of Z", !!summed_import(SUMMED_BEFORE), false);
+	probe_due("before it", "Y suppressed", bgp_path_suppressed(summed_y), true);
+	summed_aggregate("");
+	run_queues();
+	pi = summed_import(SUMMED_BEFORE);
+	probe_due("after it", "the import of Z", !!pi, true);
+	probe_due("after it", "the import of Z suppressed", pi && bgp_path_suppressed(pi), false);
+	probe_due("after it", "Y suppressed", bgp_path_suppressed(summed_y), false);
+	probe_end_case("an aggregate over routes that go meanwhile", "the aggregate goes");
+	ce_route_lost(red, summed_x);
+	summed_end();
+}
+
+/* RED's aggregate goes over its routes once more, as an edit of its route-map does. */
+static void summed_again_case(void)
+{
+	struct bgp_aggregate *aggregate;
+	struct prefix p;
+
+	summed_setup(SUMMED_Y);
+	summed_aggregate(RED_SUMMARY_SET);
+	run_queues();
+	probe_call("the same aggregate again");
+	aggregate = red_aggregate(&p);
+	bgp_aggregate_route(red, &p, AFI_IP, SAFI_UNICAST, aggregate);
+	probe_due("after it", "what the summary has of X", summed_marks(), SUMMED_ALL);
+	summed_checked(SUMMED_Y);
+	probe_end_case("an aggregate over routes that go meanwhile", "the same aggregate again");
+	summed_end();
+}
+
+/*
+ * The route-map of RED's aggregate denies a summary of the origin incomplete,
+ * which one contributor has. Without that one it permits the summary.
+ */
+static void summed_denied_case(void)
+{
+	struct route_map *map = route_map_get("SUMMARY-IGP");
+	struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+	struct bgp_path_info *incomplete;
+	struct bgp_aggregate *aggregate;
+	struct prefix p;
+
+	assert(route_map_add_match(index, "origin", "igp", RMAP_EVENT_MATCH_ADDED) ==
+	       RMAP_COMPILE_SUCCESS);
+	covering_setup(BLUE_LEAKS_NO_IMPORT, "", NULL);
+	summed_aggregate("\"aggregate\":[{\"prefix\":\"10.30.0.0/15\"}]");
+	aggregate = red_aggregate(&p);
+	aggregate->rmap.name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, "SUMMARY-IGP");
+	aggregate->rmap.map = map;
+	route_map_counter_increment(map);
+	summed_x = summed_route(red, SUMMED_X, 10, BGP_ORIGIN_IGP, true);
+	incomplete = summed_route(red, SUMMED_Y, 10, BGP_ORIGIN_INCOMPLETE, false);
+	run_queues();
+	probe_call("a summary that its route-map denies for one route, that one withdrawn");
+	probe_due("before it", "the summary", !!red_summary(), false);
+	probe_due("before it", "RED's routes counted by its aggregate, too many",
+		  aggregate_miscounted(red, "10.30.0.0/15"), 0);
+	ce_route_lost(red, incomplete);
+	run_queues();
+	probe_due("after it", "RED's routes counted by its aggregate, too many",
+		  aggregate_miscounted(red, "10.30.0.0/15"), 0);
+	probe_due("after it", "the summary", !!red_summary(), true);
+	probe_end_case("an aggregate over routes that go meanwhile", "denied by its route-map");
+	ce_route_lost(red, summed_x);
+	run_queues();
+	covering_end();
+	route_map_index_delete(index, 0);
+}
+
+/*
+ * Z gets another MED. Its import leaves RED's aggregate, which has one MED
+ * then and suppresses X and Y, BLUE suppresses Z, and all of that is taken
+ * back as the import comes with its new MED.
+ */
+static void summed_changed_case(void)
+{
+	summed_setup(SUMMED_Y);
+	summed_aggregate(RED_ONE_MED);
+	run_queues();
+	probe_call("a contributor with another MED");
+	summed_before(SUMMED_Y);
+	probe_due("before it", "the summary", !!red_summary(), false);
+	ce_route_med(blue, summed_z, 30);
+	probe_due("after it", "RED's routes counted by its aggregate, too many",
+		  aggregate_miscounted(red, "10.30.0.0/15"), 0);
+	run_queues();
+	probe_due("after it", "the import of Z", !!summed_import(SUMMED_Y), true);
+	probe_due("after it", "the summary", !!red_summary(), false);
+	probe_due("after it", "Y suppressed", bgp_path_suppressed(summed_y), false);
+	probe_end_case("an aggregate over routes that go meanwhile",
+		       "a contributor with another MED");
+	ce_route_lost(red, summed_x);
+	summed_end();
+}
+
+static void summed_cases(void)
+{
+	summed_case(SUMMED_Y, RED_SUMMARY_ONLY, "one prefix");
+	summed_case(SUMMED_APART, RED_SUMMARY_ONLY, "another prefix");
+	summed_case(SUMMED_Y, RED_SUMMARY_SET, "one prefix, the AS set");
+	summed_case(SUMMED_APART, RED_SUMMARY_SET, "another prefix, the AS set");
+	summed_med_case();
+	summed_changed_case();
+	summed_upa_case();
+	summed_gone_case();
+	summed_again_case();
+	summed_denied_case();
+}
+
+/*
  * RED stops importing own_p, of which it has four imports that its aggregate
  * covers: the best one has another MED and stops the summary. The first one
  * removed changes the aggregate, which suppresses the other ones: their order
@@ -6228,8 +6581,6 @@ static void red_withdraw_ids(const char *prefix, uint32_t first, uint32_t last)
 		bgp_withdraw(red_peer, &p, id, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP,
 			     BGP_ROUTE_NORMAL, NULL, NULL, 0);
 }
-
-#define RED_SUMMARY_ONLY "\"aggregate\":[{\"prefix\":\"10.30.0.0/15\",\"summary-only\":true}]"
 
 enum walk_event {
 	WALK_CLEARING,
@@ -7459,6 +7810,8 @@ int main(void)
 	copy_audit("an import that leads back to its own path");
 	one_med_case();
 	copy_audit("an aggregate of one MED");
+	summed_cases();
+	copy_audit("an aggregate over routes that go meanwhile");
 	drained_siblings_case();
 	copy_audit("the drain of a target");
 	walked_siblings_cases();
