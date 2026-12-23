@@ -129,6 +129,16 @@ DECLARE_HOOK(zebra_tc_reads_done, (), ());
 DECLARE_HOOK(zebra_tc_read_ended, (), ());
 void zebra_tc_reads_terminate(void);
 
+/*
+ * The read of the qdiscs at startup, for who asks which devices can have
+ * filters of an earlier run of zebra: each one with a qdisc for them (a clsact
+ * or a plain ingress qdisc) is told, then the end of the read. done false: it
+ * failed, some devices may not have been told. It is read again, and tells all
+ * of them again.
+ */
+DECLARE_HOOK(zebra_tc_qdisc_listed, (ifindex_t ifindex), (ifindex));
+DECLARE_HOOK(zebra_tc_qdiscs_listed, (bool done), (done));
+
 /* master pthread: the end of the read of the kernel's qdiscs */
 void zebra_tc_qdisc_read_result(struct zebra_dplane_ctx *ctx);
 
