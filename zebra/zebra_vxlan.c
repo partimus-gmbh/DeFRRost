@@ -1642,6 +1642,9 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni,
 
 			/* install rmac in kernel */
 			zl3vni_rmac_install(zl3vni, zrmac);
+		} else if (!listcount(zrmac->nh_list)) {
+			/* the first claim of one read from the kernel, which can have lost it since */
+			zl3vni_rmac_install(zl3vni, zrmac);
 		}
 
 		vtep = XCALLOC(MTYPE_EVPN_VTEP, sizeof(struct ipaddr));
@@ -1656,13 +1659,18 @@ static int zl3vni_remote_rmac_add(struct zebra_l3vni *zl3vni,
 	return 0;
 }
 
-/* a next hop of the L3VNI is behind the router MAC, bgpd's word or the kernel's */
-static bool zl3vni_rmac_has_nh(struct zebra_l3vni *zl3vni, const struct zebra_mac *zrmac)
+/*
+ * A next hop of the L3VNI is behind the router MAC, bgpd's word or the
+ * kernel's; claimed: one that a route or a segment has.
+ */
+static bool zl3vni_rmac_has_nh(struct zebra_l3vni *zl3vni, const struct zebra_mac *zrmac,
+			       bool claimed)
 {
 	const struct zebra_neigh *n;
 
 	frr_each (zebra_neigh_db, zl3vni->nh_table, n)
-		if (!memcmp(&n->emac, &zrmac->macaddr, ETH_ALEN))
+		if (!memcmp(&n->emac, &zrmac->macaddr, ETH_ALEN) &&
+		    (!claimed || !RB_EMPTY(host_rb_tree_entry, &n->host_rb)))
 			return true;
 	return false;
 }
@@ -1701,7 +1709,7 @@ static void zl3vni_rmac_nh_left(struct zebra_l3vni *zl3vni, struct zebra_mac *zr
 		zl3vni_rmac_install(zl3vni, zrmac);
 	}
 
-	if (first || zl3vni_rmac_has_nh(zl3vni, zrmac))
+	if (first || zl3vni_rmac_has_nh(zl3vni, zrmac, false))
 		return;
 
 	/* uninstall from kernel */
@@ -1975,6 +1983,8 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 		 * prefix route.
 		 */
 		if (is_zero_mac(rmac)) {
+			if (RB_EMPTY(host_rb_tree_entry, &nh->host_rb))
+				zl3vni_nh_install(zl3vni, nh);
 			rb_find_or_add_host(&nh->host_rb, holder);
 			return 0;
 		}
@@ -2009,6 +2019,9 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 		zl3vni_nh_install(zl3vni, nh);
 	} else {
 		nh->gr_refresh_time = monotime(NULL);
+		/* the first claim of one read from the kernel, which can have lost it since */
+		if (RB_EMPTY(host_rb_tree_entry, &nh->host_rb) && !is_zero_mac(rmac))
+			zl3vni_nh_install(zl3vni, nh);
 	}
 
 	rb_find_or_add_host(&nh->host_rb, holder);
@@ -2736,20 +2749,27 @@ static int zl3vni_send_del_to_client(struct zebra_l3vni *zl3vni)
 
 static void zl3vni_rmac_install_iter(struct hash_bucket *bucket, void *arg)
 {
-	zl3vni_rmac_install(arg, bucket->data);
+	struct zebra_mac *zrmac = bucket->data;
+	struct zebra_l3vni *zl3vni = arg;
+
+	if (listcount(zrmac->nh_list) || zl3vni_rmac_has_nh(zl3vni, zrmac, true))
+		zl3vni_rmac_install(zl3vni, zrmac);
 }
 
 /*
  * Write what the L3VNI has of its remote VTEPs to its devices: the next hops
  * to the SVI, on a single VXLAN device to that one too, the router MACs to the
  * VXLAN device. The kernel drops them from a device that goes down, and takes
- * none for one that is down.
+ * none for one that is down. What was read from the kernel and no route or
+ * segment has claimed is left out: the claim writes it.
  */
 static void zl3vni_remote_install(struct zebra_l3vni *zl3vni)
 {
 	struct zebra_neigh *n;
 
 	frr_each (zebra_neigh_db, zl3vni->nh_table, n) {
+		if (RB_EMPTY(host_rb_tree_entry, &n->host_rb))
+			continue;
 		/* a segment's next hop whose router MAC no route has named yet */
 		if (!is_zero_mac(&n->emac))
 			zl3vni_nh_install(zl3vni, n);
@@ -2826,8 +2846,8 @@ static void zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 	 * If we are doing stale cleanup but this RMAC is not
 	 * marked stale, or a next hop that stays has it, then do not delete it
 	 */
-	if (wctx->gr_stale_cleanup &&
-	    (zrmac->gr_refresh_time >= wctx->gr_cleanup_time || zl3vni_rmac_has_nh(zl3vni, zrmac)))
+	if (wctx->gr_stale_cleanup && (zrmac->gr_refresh_time >= wctx->gr_cleanup_time ||
+				       zl3vni_rmac_has_nh(zl3vni, zrmac, false)))
 		return;
 
 	zl3vni_rmac_uninstall(zl3vni, zrmac);
