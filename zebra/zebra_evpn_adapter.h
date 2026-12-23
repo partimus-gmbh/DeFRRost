@@ -231,9 +231,11 @@ struct zevpn_dev_stats {
 extern const struct zevpn_dev_stats *zevpn_dev_stats(void);
 
 /*
- * A record was made, it ended, or it is that of another device now. zebra's
- * interface is still the one before: whoever is told looks behind the message. A
- * master that comes or goes is told alone, not the devices it had.
+ * What a record says that decides on a device's place in a bridge is another
+ * thing than before: it was made, it ended or is that of another device now, its
+ * name, its kind, its attachment, its slave type, or the mode of a VXLAN device.
+ * zebra's interface is still the one before: whoever is told looks behind the
+ * message. A master that comes or goes is told alone, not the devices it had.
  */
 DECLARE_HOOK(zevpn_dev_changed, (ifindex_t ifindex, const struct zevpn_dev_intake *in),
 	     (ifindex, in));

@@ -1494,7 +1494,10 @@ struct zevpn_dev_intake zevpn_dev_intake(const struct zebra_dplane_ctx *ctx)
 	in.has_record = out.has_record;
 	if (out.has_record)
 		in.after = dev_find(ev.ifindex)->rec;
-	if (in.had_record != in.has_record || in.before.incarnation != in.after.incarnation)
+	if (in.had_record != in.has_record || in.before.incarnation != in.after.incarnation ||
+	    CHECK_FLAG(in.changes, ZEVPN_DEV_CHG_ATTACHMENT | ZEVPN_DEV_CHG_KIND |
+					   ZEVPN_DEV_CHG_NAME | ZEVPN_DEV_CHG_SLAVE_TYPE |
+					   ZEVPN_DEV_CHG_VXLAN_MODE))
 		hook_call(zevpn_dev_changed, ev.ifindex, &in);
 	return in;
 }
