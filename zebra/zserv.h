@@ -73,6 +73,7 @@ struct client_gr_info {
 /* For managing client list */
 PREDECL_LIST(zserv_client_list);
 PREDECL_LIST(zserv_stale_client_list);
+PREDECL_DLIST(zserv_waiting_list);
 
 /* Client structure. */
 struct zserv {
@@ -137,6 +138,9 @@ struct zserv {
 
 	/* Event for message processing, for the main pthread */
 	struct event *t_process;
+
+	/* in line for room in the meta queue, for the main pthread */
+	struct zserv_waiting_list_item waiting_item;
 
 	/* Event for the main pthread */
 	struct event *t_cleanup;
@@ -277,6 +281,7 @@ struct zserv {
 /* Declare the list operations */
 DECLARE_LIST(zserv_client_list, struct zserv, client_list_entry);
 DECLARE_LIST(zserv_stale_client_list, struct zserv, stale_client_list_entry);
+DECLARE_DLIST(zserv_waiting_list, struct zserv, waiting_item);
 
 #define ZAPI_HANDLER_ARGS                                                      \
 	struct zserv *client, struct zmsghdr *hdr, struct stream *msg,         \
@@ -397,6 +402,12 @@ struct zserv *zserv_find_client_session(uint8_t proto, unsigned short instance,
 extern struct zserv *zserv_acquire_client(uint8_t proto,
 					  unsigned short instance,
 					  uint32_t session_id);
+
+/*
+ * The meta queue got shorter: the client that waits longest for room in it
+ * goes on. For the main pthread.
+ */
+extern void zserv_wake_waiting(void);
 
 /*
  * Release a client object that was acquired with the acquire_client() api.

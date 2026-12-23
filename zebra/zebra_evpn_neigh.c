@@ -129,6 +129,7 @@ int zebra_evpn_rem_neigh_install(struct zebra_evpn *zevpn,
 		flags |= DPLANE_NTF_ROUTER;
 	ZEBRA_NEIGH_SET_ACTIVE(n);
 
+	n->written_to = vlan_if->ifindex;
 	dplane_rem_neigh_add(vlan_if, &n->ip, &n->emac, flags, was_static);
 
 	return ret;
@@ -963,23 +964,18 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
 }
 
 /*
- * Uninstall remote neighbor from the kernel.
+ * Uninstall remote neighbor from the kernel, where zebra wrote it. The SVI of
+ * now can be another interface, or none.
  */
 int zebra_evpn_neigh_uninstall(struct zebra_evpn *zevpn, struct zebra_neigh *n)
 {
 	struct interface *vlan_if;
 
-	if (!(n->flags & ZEBRA_NEIGH_REMOTE))
+	if (!(n->flags & ZEBRA_NEIGH_REMOTE) || n->written_to == IFINDEX_INTERNAL)
 		return 0;
 
-	/*
-	 * Without a VLAN no SVI is found and nothing is written: what is there
-	 * was written before the bridge began to filter, when it was the SVI.
-	 */
-	if (zebra_evpn_vlan_unmapped(zevpn))
-		vlan_if = zevpn_l2_dev_facts(zevpn).br_ifp;
-	else
-		vlan_if = zevpn_map_to_svi(zevpn, false);
+	vlan_if = if_lookup_by_index_per_ns(zebra_ns_get(), n->written_to);
+	n->written_to = IFINDEX_INTERNAL;
 	if (!vlan_if)
 		return -1;
 
@@ -1719,7 +1715,8 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 	return 0;
 }
 
-static void zebra_evpn_stale_remote_neigh_add(struct zebra_evpn *zevpn, const struct ipaddr *ip,
+static void zebra_evpn_stale_remote_neigh_add(struct zebra_evpn *zevpn,
+					      const struct interface *ifp, const struct ipaddr *ip,
 					      const struct ethaddr *macaddr, bool is_router)
 {
 	struct zebra_neigh *n = NULL;
@@ -1750,6 +1747,7 @@ static void zebra_evpn_stale_remote_neigh_add(struct zebra_evpn *zevpn, const st
 	/* Set "remote" forwarding info. */
 	SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
 	ZEBRA_NEIGH_SET_ACTIVE(n);
+	n->written_to = ifp->ifindex;
 	n->r_vtep_ip = zmac->fwd_info.r_vtep_ip;
 
 	if (is_router)
@@ -1773,7 +1771,7 @@ int zebra_evpn_remote_neigh_update(struct zebra_evpn *zevpn, struct interface *i
 	n = zebra_evpn_neigh_lookup(zevpn, ip);
 	if (!n) {
 		if (zrouter.graceful_restart)
-			zebra_evpn_stale_remote_neigh_add(zevpn, ip, macaddr, is_router);
+			zebra_evpn_stale_remote_neigh_add(zevpn, ifp, ip, macaddr, is_router);
 		return 0;
 	}
 
@@ -1798,6 +1796,7 @@ int zebra_evpn_remote_neigh_update(struct zebra_evpn *zevpn, struct interface *i
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_LOCAL_FLAGS);
 		SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
 		ZEBRA_NEIGH_SET_ACTIVE(n);
+		n->written_to = ifp->ifindex;
 		n->r_vtep_ip = zmac->fwd_info.r_vtep_ip;
 	}
 
@@ -2282,6 +2281,10 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 					do_dad = true;
 			}
 		}
+
+		/* a local one is zebra's in the kernel where an ES peer made it static */
+		if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))
+			n->written_to = old_static ? n->ifindex : IFINDEX_INTERNAL;
 
 		/* Set "remote" forwarding info. */
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_LOCAL_FLAGS);

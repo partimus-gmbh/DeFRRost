@@ -515,24 +515,50 @@ static void zserv_client_event(struct zserv *client,
 /* Main thread lifecycle ---------------------------------------------------- */
 
 /*
+ * The clients whose messages zebra has not taken, since the meta queue is
+ * full or another client is before them, in the order they came. For the
+ * main pthread only.
+ *
+ * While there is room, the event of the first one is scheduled: whoever
+ * makes room and whoever leaves the line calls zserv_wake_waiting().
+ */
+static struct zserv_waiting_list_head waiting_clients = INIT_DLIST(waiting_clients);
+
+/* How many messages the meta queue has room for. */
+static uint32_t zserv_meta_queue_room(void)
+{
+	uint32_t limit = atomic_load_explicit(&zrouter.packets_to_process, memory_order_relaxed);
+	uint32_t size = zebra_rib_meta_queue_size();
+
+	return size < limit ? limit - size : 0;
+}
+
+void zserv_wake_waiting(void)
+{
+	struct zserv *client = zserv_waiting_list_first(&waiting_clients);
+
+	if (client && zserv_meta_queue_room())
+		zserv_event(client, ZSERV_PROCESS_MESSAGES);
+}
+
+/*
  * Read and process messages from a client.
  *
  * This task runs on the main pthread. It is scheduled by client pthreads when
- * they have new messages available on their input queues. The client is passed
+ * they have new messages available on their input queues, and by
+ * zserv_wake_waiting() for a client that waits for room. The client is passed
  * as the task argument.
  *
  * Each message is popped off the client's input queue and the action associated
- * with the message is executed. This proceeds until an error occurs, or the
- * processing limit is reached.
+ * with the message is executed. This proceeds until the input queue is empty or
+ * as many messages were taken as the meta queue has room for.
  *
- * The client's I/O thread can push at most zrouter.packets_to_process messages
- * onto the input buffer before notifying us there are packets to read. As long
- * as we always process zrouter.packets_to_process messages here, then we can
- * rely on the read thread to handle queuing this task enough times to process
- * everything on the input queue.
+ * A client with messages left waits in line, behind those that wait already.
+ * Nobody looks at it again until it is the first and there is room. A client
+ * with new messages does not pass the line either.
  *
- * If the client ibuf always schedules a wakeup to the client IO to read more
- * items from the socked buffer. This way we ensure
+ * The client's I/O thread stops reading when its input queue holds
+ * zrouter.packets_to_process messages. It is started again here:
  *  - Client IO thread always tries to read the socket buffer and add more
  *    items to the ibuf_fifo (until max limit)
  *  - a change of the setting rib zapi-packets is taken into account.
@@ -540,41 +566,37 @@ static void zserv_client_event(struct zserv *client,
 static void zserv_process_messages(struct event *event)
 {
 	struct zserv *client = EVENT_ARG(event);
+	struct zserv *first = zserv_waiting_list_first(&waiting_clients);
 	struct stream *msg;
 	struct stream_fifo *cache = stream_fifo_new();
-	uint32_t p2p = zrouter.packets_to_process;
-	bool need_resched = false;
-	uint32_t meta_queue_size = zebra_rib_meta_queue_size();
+	uint32_t room = 0;
+	bool left;
 
-	if (meta_queue_size < p2p)
-		p2p = p2p - meta_queue_size;
-	else
-		p2p = 0;
+	if (!first || first == client)
+		room = zserv_meta_queue_room();
 
 	frr_with_mutex (&client->ibuf_mtx) {
 		uint32_t i;
-		for (i = 0; i < p2p && stream_fifo_head(client->ibuf_fifo);
-		     ++i) {
+		for (i = 0; i < room && stream_fifo_head(client->ibuf_fifo); ++i) {
 			msg = stream_fifo_pop(client->ibuf_fifo);
 			stream_fifo_push(cache, msg);
 		}
 
-		/* Need to reschedule processing work if there are still
-		 * packets in the fifo.
-		 */
-		if (stream_fifo_head(client->ibuf_fifo))
-			need_resched = true;
+		left = stream_fifo_head(client->ibuf_fifo) != NULL;
 	}
 
-	/* Process the batch of messages */
-	if (stream_fifo_head(cache))
+	/* Process the batch of messages, that was the client's turn */
+	if (stream_fifo_head(cache)) {
+		if (zserv_waiting_list_anywhere(client))
+			zserv_waiting_list_del(&waiting_clients, client);
 		zserv_handle_commands(client, cache);
+	}
 
 	stream_fifo_free(cache);
 
-	/* Reschedule ourselves if necessary */
-	if (need_resched)
-		zserv_event(client, ZSERV_PROCESS_MESSAGES);
+	if (left && !zserv_waiting_list_anywhere(client))
+		zserv_waiting_list_add_tail(&waiting_clients, client);
+	zserv_wake_waiting();
 
 	/* Ensure to include the read socket in the select/poll/etc.. */
 	zserv_client_event(client, ZSERV_CLIENT_READ);
@@ -779,6 +801,10 @@ static void zserv_close_session(struct zserv *client)
 		event_cancel_event(zrouter.master, client);
 		event_cancel(&client->t_cleanup);
 		event_cancel(&client->t_process);
+		if (zserv_waiting_list_anywhere(client)) {
+			zserv_waiting_list_del(&waiting_clients, client);
+			zserv_wake_waiting();
+		}
 
 		/* destroy pthread */
 		frr_pthread_destroy(client->pthread);
