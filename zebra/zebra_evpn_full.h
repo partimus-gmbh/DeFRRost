@@ -31,6 +31,12 @@
  *   session that the running read does not read for (it reads for one gone
  *   since, or for none) needs a read after that one: the requester did not
  *   get its adds.
+ * - zevpn_book_next() alone says when a read begins: one for each selection of
+ *   the EVPN VRF, also when nobody asked, and one more for each request that no
+ *   later read answers. A read of one instance that the kernel refused for good
+ *   is such a request, of zebra itself (zevpn_book_refused()). It is asked
+ *   wherever one of these can have changed, so nobody has to remember that a
+ *   read was put off.
  * - Each request gets its DONE at the end of the read that answers it,
  *   whatever comes after: a request that needs a later read keeps only
  *   itself waiting, and one more read follows.
@@ -125,6 +131,10 @@ struct zevpn_full_book {
 	bool running;
 	/* the number of the last read that began: the stamp of a request */
 	uint32_t sent;
+	/* the number of the selection that read was for, 0: none began */
+	uint64_t read_for;
+	/* the kernel refused to read one instance's hosts since that read began */
+	bool refused;
 	/* the kernel reads of the running read not ended yet */
 	unsigned int inflight;
 	/* the retries of a failed kernel read left to the running read */
@@ -137,18 +147,19 @@ struct zevpn_full_book {
 extern uint32_t zevpn_book_stamp(const struct zevpn_full_book *book);
 
 /*
- * A full read is wanted for client: by a request (zevpn_book_request()),
- * or because EVPN went on (no request: id 0 answers it unless a request
- * of client waits for the same read or a later one). The parked requests
- * join, each for its own session. True when the caller must run a read
- * now (zevpn_book_begin(), the adds, the kernel reads); false when one
- * runs: the wanted read is that one or one that follows it.
+ * Is a full read due now? selection is the number of the selected EVPN VRF, 0
+ * while EVPN is off, ready whether zebra has read its configuration. True: the
+ * caller runs one (zevpn_book_begin(), the adds, the kernel reads). While one
+ * runs none is due, its end asks again.
  */
-extern bool zevpn_book_start(struct zevpn_full_book *book, const void *client, uint32_t stamp);
+extern bool zevpn_book_next(const struct zevpn_full_book *book, uint64_t selection, bool ready);
 
-/* A request id of client with its stamp: as zevpn_book_start(). */
-extern bool zevpn_book_request(struct zevpn_full_book *book, uint32_t id, const void *client,
+/* The request id of client with its stamp waits for a read. */
+extern void zevpn_book_request(struct zevpn_full_book *book, uint32_t id, const void *client,
 			       uint32_t stamp);
+
+/* The kernel refused to read the hosts of one instance: a full read brings them. */
+extern void zevpn_book_refused(struct zevpn_full_book *book);
 
 /*
  * A request of client while EVPN is off: kept for the next read, and its
@@ -189,10 +200,13 @@ extern void zevpn_book_sync(struct zevpn_full_book *book, const void *client, ui
 extern bool zevpn_book_take_sync(struct zevpn_full_book *book, const void *live, uint32_t *id);
 
 /*
- * A read for client in the EVPN VRF vrf_id starts: its adds are sent from
- * now, it has a new number, its DONEs name vrf_id.
+ * A read for client in the EVPN VRF vrf_id, the selection of that number,
+ * starts: its adds are sent from now, it has a new number, its DONEs name
+ * vrf_id. The parked requests join, each for its own session. Of a read that
+ * no request of client waits for, client is told with id 0.
  */
-extern void zevpn_book_begin(struct zevpn_full_book *book, const void *client, vrf_id_t vrf_id);
+extern void zevpn_book_begin(struct zevpn_full_book *book, const void *client, vrf_id_t vrf_id,
+			     uint64_t selection);
 
 /* The number a kernel read of the running read carries, 0 while none runs. */
 extern uint32_t zevpn_book_read_id(const struct zevpn_full_book *book);
@@ -220,10 +234,10 @@ extern bool zevpn_book_reads_done(const struct zevpn_full_book *book);
 
 /*
  * The read ended (its kernel reads done): the DONEs of the requests it
- * answers are queued (complete as book->complete). True: requests wait for
- * a later read, one more must run now (zevpn_book_begin() again).
+ * answers are queued (complete as book->complete). The others wait on:
+ * zevpn_book_next().
  */
-extern bool zevpn_book_end(struct zevpn_full_book *book);
+extern void zevpn_book_end(struct zevpn_full_book *book);
 
 /*
  * EVPN went off: the read stops, its waiting requests are parked and their

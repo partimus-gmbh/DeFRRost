@@ -86,7 +86,7 @@ def tgen(request):
     expect(check_backend, r1)
     merge_default_bgp(r1, MODEL_BGP)
     edits_ok(r1, vrf_edits("merge", services((100, 300))))
-    expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
+    expect(check_evpn_on, r1, declaredDomain=True)
     yield tgen
     tgen.stop_topology()
 

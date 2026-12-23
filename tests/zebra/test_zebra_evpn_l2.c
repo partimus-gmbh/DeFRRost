@@ -12,7 +12,7 @@
  * - the order of what bgpd is told, in one commit and in a full read;
  * - the devices: one that goes, a second one, one zebra may not use, one
  *   that is told late, and the VLAN an instance has back from one before it;
- * - the first word of the mode, by a bgpd that is new and by one that
+ * - zebra's start, in front of a bgpd that is new and of one that
  *   outlived the last zebra;
  * - the Linux VRF of a tenant changed alone;
  * - what a segment's port is told while its base changes;
@@ -247,7 +247,7 @@ static void declare_json(const char *json)
 static void declare_as(const char *domain, const char *underlay, bool transport, const char *l3vpn,
 		       const char *vpls)
 {
-	char json[2048];
+	static char json[1 << 15];
 
 	snprintfrr(json, sizeof(json), DECLARED_JSON, l3vpn, domain, underlay,
 		   transport ? "enable" : "disable", vpls);
@@ -1012,16 +1012,6 @@ static struct zserv *bgpd_session(void)
 	return zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 }
 
-static void state_the_mode(void)
-{
-	struct zmsghdr hdr = { .command = ZEBRA_EVPN_MODE };
-	struct stream *s = stream_new(16);
-
-	stream_putc(s, ZAPI_EVPN_MODE_MODEL);
-	zebra_vxlan_evpn_mode(bgpd_session(), &hdr, s, zebra_vrf_lookup_by_id(VRF_DEFAULT));
-	stream_free(s);
-}
-
 static void mac_gone(vlanid_t vid, uint8_t host)
 {
 	struct ethaddr mac = host_mac(host);
@@ -1038,12 +1028,6 @@ static void neigh_told(struct interface *svi, uint8_t host)
 	ip.ipaddr_v4.s_addr = htonl(0x0a010000 | host);
 	zebra_vxlan_handle_kernel_neigh_update(svi, bridge, &ip, &mac, NUD_REACHABLE, false, false,
 					       false, false);
-}
-
-static void bgpd_back(void)
-{
-	bgpd_connect();
-	state_the_mode();
 }
 
 #define HOST_1	   "+1, +1 10.1.0.1"
@@ -1126,7 +1110,7 @@ static void hosts_gap_rows(void)
 		vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
 	if (gap == GAP_NO_CLIENT) {
 		check_hosts("hosts, no bgpd: nothing is told", first, 101, "");
-		bgpd_back();
+		bgpd_connect();
 		bgpd_ask_all();
 		kernel_reads_end();
 	}
@@ -1242,7 +1226,7 @@ static void hosts_new_bgpd_rows(void)
 	zebra_settle();
 	bgpd_close(bgpd_session(), false);
 	mac_told(11, 2);
-	bgpd_back();
+	bgpd_connect();
 	mac_told(11, 3);
 	zebra_settle();
 	first = sent_count();
@@ -1266,7 +1250,7 @@ static void hosts_first_ask_rows(void)
 	made_again();
 	mac_told(11, 1);
 	zebra_settle();
-	bgpd_back();
+	bgpd_connect();
 	mac_told(11, 2);
 	zebra_settle();
 	first = sent_count();
@@ -1337,55 +1321,6 @@ static void replay_hosts_rows(void)
 	kernel_reads_end();
 	check_bgpd_has("full read: both have their host", 101, "there: 02:00:00:00:01:01");
 	check_hosts("full read: twice asked for, twice told", first, 102, "VNI, +2, VNI, +2");
-}
-
-/* ------------------------------------------------------------------ */
-/* the first word of the mode                                         */
-/* ------------------------------------------------------------------ */
-
-/* bgpd outlived the last zebra: it has a binding and a host of it */
-static bool bgpd_outlived;
-
-/* Run before the mode is stated. */
-static void first_mode_rows(void)
-{
-	struct zserv *was = bgpd_session();
-	unsigned int first;
-
-	vxlan_new("vx101", 101, 11, false);
-	host_port = port_new();
-	bgpd_evpn_set("default");
-	if (bgpd_outlived) {
-		bgpd_disconnect(was);
-		bgpd_bd_outlived(101, VRF_DEFAULT, "02:00:00:00:01:07");
-		bgpd_connect();
-	}
-	declare(BD("bd1", "101") "," BD("bd2", "102"));
-	first = sent_count();
-	state_the_mode();
-	check_held("first mode: no instance", "101 none; 102 none");
-	check_told("first mode: nothing is told of one", first, "");
-	mac_told(11, 1);
-	check_hosts("first mode: no host is told", first, 101, "");
-	check_bgpd_has("first mode: bgpd has what it had", 101,
-		       bgpd_outlived ? "stale: 02:00:00:00:01:07" : "none");
-	vxlan_new("vx102", 102, 12, false);
-	check_held("first mode: a device comes, its VNI alone starts",
-		   "101 none; 102 0 MACs, 0 VTEPs");
-	mac_told(12, 2);
-	check_hosts("first mode: a host behind its VNI", first, 102, "VNI, +2");
-	first = sent_count();
-	bgpd_ask_all();
-	/* the kernel's answer has the host of VNI 101 */
-	mac_told(11, 1);
-	kernel_reads_end();
-	check_hosts("first mode: all asked for, a VNI that starts", first, 101, "VNI, +1");
-	check_hosts("first mode: all asked for, the one that is there", first, 102, "VNI, +2");
-	check_before("first mode: all asked for, the end behind them",
-		     sent_pos(first, ZEBRA_VNI_ADD, 101),
-		     sent_pos(first, ZEBRA_EVPN_REPLAY_DONE, 0));
-	bgpd_sync();
-	check_bgpd_has("first mode: in step", 101, "there: 02:00:00:00:01:01");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1831,36 +1766,6 @@ static void base_address_rows(void)
 	      segment_df(zif), "forwards");
 }
 
-/* The underlay VRF has another name, no commit followed, and bgpd asks for all. */
-static void replay_underlay_renamed_rows(void)
-{
-	const struct zebra_evpn *zevpn;
-	unsigned int first;
-
-	devices_make(false);
-	host_port = port_new();
-	declare_as("dc", "U", true, "", BD("bd1", "101") "," BD("bd2", "102"));
-	kernel_reads_end();
-	mac_told(11, 1);
-	zebra_settle();
-	zevpn = zebra_evpn_lookup(101);
-	vrf_device("U2", U_ID, 1060);
-	first = sent_count();
-	bgpd_ask_all();
-	kernel_reads_end();
-	check_told("underlay renamed, all asked for: both are announced, none ends", first,
-		   "start 101, start 102");
-	check_hosts("underlay renamed, all asked for: with its host", first, 101, "VNI, +1");
-	check("underlay renamed, all asked for: it is the same instance",
-	      zebra_evpn_lookup(101) == zevpn ? "yes" : "no", "yes");
-	check("underlay renamed, all asked for: the selection stays",
-	      zebra_vrf_get_evpn_id() == U_ID ? "yes" : "no", "yes");
-}
-
-/* ------------------------------------------------------------------ */
-/* the domain goes, and EVPN while it is off                          */
-/* ------------------------------------------------------------------ */
-
 /* the answers to requests for all from first on, "DONE vrf 0 all vni 0 ..." without their start */
 static void check_dones(const char *name, unsigned int first, const char *want)
 {
@@ -1882,6 +1787,159 @@ static void check_dones(const char *name, unsigned int first, const char *want)
 	}
 	check(name, got, want);
 }
+
+/* The full reads zebra asked for that are out: two kernel reads each */
+static void check_kernel_reads(const char *name, unsigned int want)
+{
+	char got[32], wanted[32];
+
+	zebra_settle();
+	snprintfrr(got, sizeof(got), "%u", kernel_reads_out());
+	snprintfrr(wanted, sizeof(wanted), "%u", want);
+	check(name, got, wanted);
+}
+
+/*
+ * The underlay VRF has another name, no commit followed, and bgpd asks for all:
+ * zebra takes the VRFs of now, also when the name is back.
+ */
+static void replay_underlay_renamed_rows(void)
+{
+	unsigned int first;
+
+	devices_make(false);
+	host_port = port_new();
+	declare_as("dc", "U", true, "", BD("bd1", "101") "," BD("bd2", "102"));
+	kernel_reads_end();
+	mac_told(11, 1);
+	zebra_settle();
+	host_reads_end(0);
+	vrf_device("U2", U_ID, 1060);
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_told("underlay renamed, all asked for: no VRF has the name, both end", first,
+		   "end 101, end 102");
+	check("underlay renamed, all asked for: EVPN is off", zebra_evpn_on() ? "on" : "off",
+	      "off");
+	check_dones("underlay renamed, all asked for: the answer", first,
+		    "done incomplete not ready");
+	vrf_device("U", U_ID, 1060);
+	first = sent_count();
+	bgpd_ask_all();
+	check_kernel_reads("underlay named back, all asked for: one read", 2);
+	kernel_reads_end();
+	check_kernel_reads("underlay named back, all asked for: no second one", 0);
+	check("underlay named back, all asked for: no bridge domain is read alone",
+	      host_reads_end(0) ? "read" : "no read", "no read");
+	check_told("underlay named back, all asked for: both start", first, "start 101, start 102");
+	check_dones("underlay named back, all asked for: both requests are answered", first,
+		    "done, done");
+}
+
+/* ------------------------------------------------------------------ */
+/* the first read of a selection                                      */
+/* ------------------------------------------------------------------ */
+
+/* zebra's configuration is read: what zebra/main.c does then */
+static void configuration_read(void)
+{
+	zrouter.mgmt_config_ready = true;
+	zebra_vxlan_evpn_replay_sync_flush();
+}
+
+/* No bgpd is there: the tables are read once for each underlay, behind the configuration. */
+static void nobody_asks_rows(void)
+{
+	struct interface *vx;
+
+	vxlan_new("vx101", 101, 11, false);
+	bgpd_disconnect(bgpd_session());
+	zrouter.mgmt_config_ready = false;
+	declare_as("dc", "U", true, "", BD("bd1", "101") "," BD("bd2", "102"));
+	check_kernel_reads("nobody asks: a commit in front of the whole configuration", 0);
+	vx = vxlan_new("vx102", 102, 12, false);
+	check_held("nobody asks: a device comes, its VNI has an instance",
+		   "101 none; 102 0 MACs, 0 VTEPs");
+	vxlan_up(vx, false);
+	vxlan_up(vx, true);
+	check("nobody asks: it goes down and up, its VNI is not read alone",
+	      host_reads_end(0) ? "read" : "no read", "no read");
+	configuration_read();
+	check_kernel_reads("nobody asks: the configuration is read", 2);
+	kernel_reads_end();
+	check_kernel_reads("nobody asks: one read is enough", 0);
+	configuration_read();
+	check_kernel_reads("nobody asks: mgmtd says so again", 0);
+	vxlan_up(vx, false);
+	vxlan_up(vx, true);
+	check("nobody asks: a device comes up later, its VNI is read alone",
+	      host_reads_end(0) ? "read" : "no read", "read");
+	declare(BD("bd1", "101") "," BD("bd2", "102"));
+	check_kernel_reads("nobody asks: another underlay", 2);
+	kernel_reads_end();
+	check_kernel_reads("nobody asks: another underlay, one read", 0);
+	check_held("nobody asks: another underlay, both are there", BOTH_NEW);
+}
+
+#define MANY_BDS 100
+
+/* bgpd asks for everything between a commit and the end of the configuration. */
+static void many_asked_early_rows(void)
+{
+	static char vpls[1 << 14];
+	unsigned int i;
+	char name[16];
+
+	for (i = 0; i < MANY_BDS; i++) {
+		snprintfrr(name, sizeof(name), "vxm%u", i);
+		vxlan_new(name, 1000 + i, 100 + i, false);
+		csnprintfrr(vpls, sizeof(vpls), "%s" BD_JSON("bd%u", "", "dc", "%u", ""),
+			    i ? "," : "", i, 1000 + i);
+	}
+	zrouter.mgmt_config_ready = false;
+	declare_as("dc", "U", true, "", vpls);
+	check_kernel_reads("asked early: the commit", 0);
+	bgpd_ask_all();
+	check_kernel_reads("asked early: the request is kept", 0);
+	configuration_read();
+	check_kernel_reads("asked early: the configuration is read, one read", 2);
+	kernel_reads_end();
+	check_kernel_reads("asked early: no second one", 0);
+	check("asked early: no bridge domain is read alone",
+	      host_reads_end(0) ? "read" : "no read", "no read");
+	for (i = 0; i < MANY_BDS && zebra_evpn_lookup(1000 + i); i++)
+		;
+	check("asked early: every one has its instance", i == MANY_BDS ? "yes" : "no", "yes");
+}
+
+/*
+ * bgpd is connected and has asked for nothing when the tables are read for a
+ * new underlay: it is told of that read.
+ */
+static void silent_bgpd_rows(void)
+{
+	unsigned int first = sent_count();
+
+	vxlan_new("vx101", 101, 11, false);
+	zrouter.mgmt_config_ready = false;
+	declare_as("dc", "U", true, "", BD("bd1", "101"));
+	check_kernel_reads("bgpd is silent: the commit", 0);
+	configuration_read();
+	check_kernel_reads("bgpd is silent: the configuration is read", 2);
+	kernel_reads_end();
+	check_dones("bgpd is silent: it is told of the read", first, "done unasked");
+	first = sent_count();
+	bgpd_ask_all();
+	check_kernel_reads("bgpd is silent: then it asks for all, one more read", 2);
+	kernel_reads_end();
+	check_dones("bgpd is silent: that answers it", first, "done");
+	check_kernel_reads("bgpd is silent: no third one", 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* the domain goes, and EVPN while it is off                          */
+/* ------------------------------------------------------------------ */
 
 /* The domain is removed under a full read that runs, and declared again. */
 static void domain_gone_rows(void)
@@ -1989,6 +2047,20 @@ static void host_read_fails_rows(void)
 	check_reads("host read fails: no more reads", 0);
 }
 
+/* The same without a bgpd: the hosts are read again for zebra itself. */
+static void host_read_fails_nobody_rows(void)
+{
+	both_told(false);
+	host_reads_end(0);
+	bgpd_disconnect(bgpd_session());
+	declare_as("dc2", "default", true, "", DC2_BDS);
+	check("host read fails, no bgpd: the new instances are read",
+	      host_reads_end(EINVAL) ? "read" : "no read", "read");
+	check_reads("host read fails, no bgpd: all MACs and all neighbors, once", 2);
+	kernel_reads_end();
+	check_reads("host read fails, no bgpd: no more reads", 0);
+}
+
 /* What ends without another read */
 static void host_read_ends_rows(void)
 {
@@ -2068,52 +2140,98 @@ static void off_shows(const char *when)
 	}
 }
 
-static bool unset_no_bgpd;
-
-/*
- * Run before the mode is stated: a commit takes the domain away, bgpd is
- * connected or was never there.
- */
-static void unset_no_domain_rows(void)
+/* A commit takes the domain away in front of zebra's start. */
+static void start_no_domain_rows(void)
 {
 	unsigned int first;
 
 	vxlan_new("vx101", 101, 11, false);
 	host_port = port_new();
-	if (unset_no_bgpd)
-		bgpd_disconnect(bgpd_session());
-	else
-		bgpd_evpn_set("default");
+	bgpd_disconnect(bgpd_session());
 	declare(BD("bd1", "101"));
 	zebra_settle();
-	first = sent_count();
 	declare_json(NO_DOMAIN_JSON);
-	check("mode unset, the domain gone: no domain", zevpn_domain_declared() ? "one" : "none",
+	check("start, the domain gone: no domain", zevpn_domain_declared() ? "one" : "none",
 	      "none");
 	/* what reads the domain: a second such commit, the kernel, the shows */
 	declare_json(NO_DOMAIN_JSON);
 	mac_told(11, 1);
 	vxlan_new("vx102", 102, 12, false);
 	zebra_settle();
-	off_shows("the domain gone, the mode unset");
-	check_held("mode unset, the domain gone: no instance", "101 none; 102 none");
-	check("mode unset, the domain gone: nothing is sent",
-	      sent_count() == first ? "nothing" : "a message", "nothing");
-	if (unset_no_bgpd) {
-		bgpd_connect();
-		bgpd_evpn_set("default");
-	}
-	first = sent_count();
-	state_the_mode();
-	check_held("mode unset, the domain gone: the mode comes, no instance",
-		   "101 none; 102 none");
-	check_told("mode unset, the domain gone: the mode comes, nothing is told", first, "");
-	check("mode unset, the domain gone: the mode comes, EVPN is off",
+	off_shows("the domain gone, zebra starts");
+	check_held("start, the domain gone: no instance", "101 none; 102 none");
+	zebra_evpn_start();
+	check_held("start, the domain gone: zebra has started, no instance", "101 none; 102 none");
+	check("start, the domain gone: zebra has started, EVPN is off",
 	      zebra_evpn_on() ? "on" : "off", "off");
+	check_kernel_reads("start, the domain gone: nothing is read", 0);
+	bgpd_connect();
+	bgpd_evpn_set("default");
+	first = sent_count();
 	declare(BD("bd1", "101"));
-	check_told("mode unset, the domain gone: declared again, it starts", first, "start 101");
-	check_held("mode unset, the domain gone: declared again, one instance",
+	check_told("start, the domain gone: declared again, it starts", first, "start 101");
+	check_held("start, the domain gone: declared again, one instance",
 		   "101 0 MACs, 0 VTEPs; 102 none");
+}
+
+/* ------------------------------------------------------------------ */
+/* zebra's start                                                      */
+/* ------------------------------------------------------------------ */
+
+/* bgpd outlived the last zebra: it has a binding and a host of it */
+static bool bgpd_outlived;
+/* mgmtd says that the configuration is whole only behind the start */
+static bool configured_late;
+
+/* Run before zebra has started. */
+static void start_rows(void)
+{
+	unsigned int first;
+
+	vxlan_new("vx101", 101, 11, false);
+	host_port = port_new();
+	bgpd_disconnect(bgpd_session());
+	if (bgpd_outlived)
+		bgpd_bd_outlived(101, VRF_DEFAULT, "02:00:00:00:01:07");
+	zrouter.mgmt_config_ready = !configured_late;
+	declare(BD("bd1", "101") "," BD("bd2", "102"));
+	mac_told(11, 1);
+	vxlan_new("vx102", 102, 12, false);
+	check_held("start: in front of it no instance", "101 none; 102 none");
+	check("start: in front of it no EVPN VRF", zebra_evpn_on() ? "on" : "off", "off");
+	check("start: the show says why",
+	      strstr(show_by("show evpn domain json"), "\"reason\":\"zebra is starting\"") ? "yes"
+											   : "no",
+	      "yes");
+	check_kernel_reads("start: in front of it nothing is read", 0);
+	zebra_evpn_start();
+	check("start: the EVPN VRF is selected", zebra_evpn_on() ? "on" : "off", "on");
+	if (configured_late) {
+		check_kernel_reads("start: the configuration is not whole yet", 0);
+		configuration_read();
+	}
+	check_kernel_reads("start: one read of all", 2);
+	check("start: no VNI is read alone", host_reads_end(0) ? "read" : "no read", "no read");
+	mac_told(11, 1);
+	mac_told(12, 2);
+	kernel_reads_end();
+	check_held("start: the instances and their hosts, without a bgpd",
+		   "101 1 MACs, 0 VTEPs; 102 1 MACs, 0 VTEPs");
+	bgpd_connect();
+	bgpd_evpn_set("default");
+	check_bgpd_has("start: bgpd has what it had", 101,
+		       bgpd_outlived ? "stale: 02:00:00:00:01:07" : "none");
+	first = sent_count();
+	bgpd_ask_all();
+	check_kernel_reads("start: bgpd asks for all, one more read", 2);
+	kernel_reads_end();
+	check_hosts("start: all asked for, the first VNI", first, 101, "VNI, +1");
+	check_hosts("start: all asked for, the other one", first, 102, "VNI, +2");
+	check_before("start: all asked for, the end behind them",
+		     sent_pos(first, ZEBRA_VNI_ADD, 101),
+		     sent_pos(first, ZEBRA_EVPN_REPLAY_DONE, 0));
+	bgpd_sync();
+	check_bgpd_has("start: in step", 101, "there: 02:00:00:00:01:01");
 }
 
 /* A local segment is the first one while EVPN is off: detection of duplicates is off with it. */
@@ -2191,7 +2309,7 @@ static void bgpd_gone_rows(void)
 	check_held("bgpd gone: the host stays, what it told does not",
 		   "101 1 MACs, 0 VTEPs; 102 0 MACs, 0 VTEPs");
 	first = sent_count();
-	bgpd_back();
+	bgpd_connect();
 	bgpd_ask_all();
 	kernel_reads_end();
 	check_hosts("bgpd gone: the next one has the host", first, 101, "VNI, +1");
@@ -2640,7 +2758,7 @@ static void ep_filter_session_rows(void)
 	zebra_l2_vxlanif_update_access_vlan(if_lookup_by_name(ep_l3.name, VRF_DEFAULT), 10);
 	ep_filters(705, RED_ID, true);
 	bgpd_close(bgpd_session(), true);
-	bgpd_back();
+	bgpd_connect();
 	bgpd_ask_all();
 	kernel_reads_end();
 	first = sent_count();
@@ -2661,7 +2779,7 @@ static void ep_filter_late_close_rows(void)
 	ep_devices();
 	ep_declare(true, "");
 	zebra_l2_vxlanif_update_access_vlan(if_lookup_by_name(ep_l3.name, VRF_DEFAULT), 10);
-	bgpd_back();
+	bgpd_connect();
 	bgpd_ask_all();
 	kernel_reads_end();
 	zebra_settle();
@@ -3466,7 +3584,7 @@ static void ep_session_rows(void)
 	link_message(&ep_101);
 	link_message(&ep_l3);
 	check_pim("session: without a bgpd PIM follows at once", 2, EP_B "*1");
-	bgpd_back();
+	bgpd_connect();
 	first = sent_count();
 	bgpd_ask_all();
 	kernel_reads_end();
@@ -3682,16 +3800,15 @@ int main(int argc, char **argv)
 	zrouter.mgmt_config_ready = true;
 	declare("");
 	printf("-- a new bgpd\n");
-	in_child("first mode, a new bgpd: ran to the end", first_mode_rows);
+	in_child("start, a new bgpd: ran to the end", start_rows);
 	printf("-- a bgpd that outlived the last zebra\n");
 	bgpd_outlived = true;
-	in_child("first mode, bgpd outlived the last zebra: ran to the end", first_mode_rows);
-	printf("-- the mode unset, a bgpd\n");
-	in_child("mode unset, the domain gone, a bgpd: ran to the end", unset_no_domain_rows);
-	printf("-- the mode unset, no bgpd yet\n");
-	unset_no_bgpd = true;
-	in_child("mode unset, the domain gone, no bgpd yet: ran to the end", unset_no_domain_rows);
-	state_the_mode();
+	in_child("start, bgpd outlived the last zebra: ran to the end", start_rows);
+	printf("-- the configuration is whole behind the start\n");
+	configured_late = true;
+	in_child("start, the configuration late: ran to the end", start_rows);
+	in_child("start, the domain gone: ran to the end", start_no_domain_rows);
+	zebra_evpn_start();
 	kernel_reads_end();
 
 	changes_all();
@@ -3741,9 +3858,13 @@ int main(int argc, char **argv)
 	no_address_first = true;
 	in_child("no address, the device without one first: ran to the end", base_address_rows);
 	in_child("underlay renamed, all asked for: ran to the end", replay_underlay_renamed_rows);
+	in_child("nobody asks: ran to the end", nobody_asks_rows);
+	in_child("asked early: ran to the end", many_asked_early_rows);
+	in_child("bgpd is silent: ran to the end", silent_bgpd_rows);
 	in_child("domain gone: ran to the end", domain_gone_rows);
 	in_child("read fails: ran to the end", read_fails_rows);
 	in_child("host read fails: ran to the end", host_read_fails_rows);
+	in_child("host read fails, no bgpd: ran to the end", host_read_fails_nobody_rows);
 	in_child("host read ends: ran to the end", host_read_ends_rows);
 	in_child("off: ran to the end", off_rows);
 	in_child("bgpd gone: ran to the end", bgpd_gone_rows);

@@ -585,7 +585,6 @@ def _expect_all_declared(pe):
 DOMAIN_ON = {
     "state": "on",
     "reason": None,
-    "mode": "model",
     "evpnVrf.selection": "live",
     "evpnVrf.name": UNDERLAY_VRF,
     "evpnVrf.isUnderlay": True,
@@ -802,17 +801,45 @@ def _expect_underlay_works(tgen):
         assert success, f"{name}: VNI {VNI} has no remote VTEP: {last}"
 
 
+def _zebra_log(pe):
+    return pe.cmd_raises(f"cat {pe.gearlogdir}/zebra.log")
+
+
+def _watch_replay(pe):
+    """Where zebra's log is before a commit that moves the underlay."""
+    pe.vtysh_cmd("debug zebra vxlan")
+    return len(_zebra_log(pe))
+
+
+def _expect_replay_ended(pe, begin):
+    """bgpd took the answer of the full replay it asked for when it moved to
+    the new underlay, whichever of the two daemons moved first: it sends
+    zebra the SYNC then, and zebra echoes it."""
+
+    def missing():
+        log = _zebra_log(pe)[begin:]
+        for text in ("Recv EVPN_REPLAY_SYNC id", "Send EVPN_REPLAY_SYNC id"):
+            if text not in log:
+                return f"{pe.name}: no '{text}' since the move"
+        return None
+
+    _, result = topotest.run_and_expect(missing, None, count=60, wait=1)
+    assert result is None, result
+
+
 def test_underlay_default_named():
     """underlay-vrf default: EVPN moves to the default VRF in zebra and to
     the default instance in bgpd, the session of the underlay instance goes
-    with the commit."""
+    with the commit. The full replay bgpd asks for is answered."""
     tgen = _routers_have_failure()
 
+    begin = {name: _watch_replay(tgen.gears[name]) for name in PE_CONFIG}
     for name in PE_CONFIG:
         _set_underlay(tgen.gears[name], "default")
     for name in PE_CONFIG:
         pe = tgen.gears[name]
         _expect_evpn(pe, _evpn_in("default"))
+        _expect_replay_ended(pe, begin[name])
         assert not _bgp_established(pe, PE_CONFIG[name]["peer_ip"])
 
 
@@ -831,11 +858,15 @@ def test_underlay_unset_refused():
 
 def test_underlay_named_again():
     """underlay-vrf back to the vrf entry underlay with its session: EVPN
-    starts again in its VRF and the VNI learns the remote VTEP."""
+    starts again in its VRF, the full replay bgpd asks for is answered, and
+    the VNI learns the remote VTEP."""
     tgen = _routers_have_failure()
 
+    begin = {name: _watch_replay(tgen.gears[name]) for name in PE_CONFIG}
     for name in PE_CONFIG:
         _set_underlay(tgen.gears[name], UNDERLAY_VRF)
+    for name in PE_CONFIG:
+        _expect_replay_ended(tgen.gears[name], begin[name])
     _expect_underlay_works(tgen)
 
 

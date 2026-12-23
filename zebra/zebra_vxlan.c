@@ -102,23 +102,20 @@ static int zl3vni_rmac_uninstall(struct zebra_l3vni *zl3vni,
 static void *zl3vni_alloc(void *p);
 
 /*
- * The EVPN mode the connected bgpd stated (ZEBRA_EVPN_MODE): unset from
- * zebra's start to the first accepted model mode, then model, kept across
- * a disconnect. Written only by zebra_evpn_mode_set().
+ * zebra has read the kernel at its start. Nothing of the declaration is applied
+ * before, and no client is connected. Written only by zebra_evpn_start().
  */
-static enum zapi_evpn_mode zevpn_mode = ZAPI_EVPN_MODE_UNSET;
+static bool zevpn_started;
 /*
- * What frr-services declares beside the domain and its inventory
- * (zebra_evpn_domain.h), written only by zebra_evpn_services_declare() in
- * every mode, applied in model mode only: the domain's DAD, and the first
- * path not applied while the mode is unset, which zebra logs.
+ * The domain's duplicate address detection, declared beside the domain and its
+ * inventory (zebra_evpn_domain.h). Written only by
+ * zebra_evpn_services_declare(), also before zebra has started.
  */
 static struct zsvc_dad zevpn_declared_dad = {
 	.detect = true,
 	.max_moves = ZSVC_DAD_MAX_MOVES,
 	.detection_time = ZSVC_DAD_DETECTION_TIME,
 };
-static char zevpn_mode_owned[XPATH_MAXLEN];
 /*
  * The path of the declared domain's DAD set, with the domain's key, and why
  * it is not applied (zebra_evpn_dad_not_applied()).
@@ -130,12 +127,12 @@ static char zevpn_dad_path[XPATH_MAXLEN];
  * zebra/zebra_evpn_full.h.
  */
 static struct zevpn_full_book zevpn_full;
-static void zevpn_full_done(struct zebra_vrf *zvrf);
+static void zevpn_full_done(void);
 static void zevpn_host_read_done(const struct zebra_dplane_ctx *ctx);
 static void zevpn_model_settings_apply(void);
-static const char *zevpn_mode2str(enum zapi_evpn_mode mode);
 static const char *zevpn_scope2str(uint8_t scope);
 static void zevpn_replays_flush(void);
+static bool zevpn_ready(void);
 static unsigned int zebra_vxlan_sg_hash_key_make(const void *p);
 static bool zebra_vxlan_sg_hash_eq(const void *p1, const void *p2);
 static void zebra_vxlan_sg_do_deref(struct zebra_vrf *zvrf,
@@ -1258,6 +1255,7 @@ static int zl3vni_rmac_uninstall(struct zebra_l3vni *zl3vni,
 	const struct interface *br_ifp;
 	struct ipaddr row = zl3vni_rmac_row(zl3vni, zrmac);
 	vlanid_t vid;
+	bool no_vlan = false;
 	enum zebra_dplane_result res;
 
 	if (!(CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE))
@@ -1297,12 +1295,22 @@ static int zl3vni_rmac_uninstall(struct zebra_l3vni *zl3vni,
 	br_zif = (const struct zebra_if *)br_ifp->info;
 	if (!br_zif || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
 		vid = 0;
+	else
+		no_vlan = !vid && IS_ZEBRA_VXLAN_IF_SVD(zif);
 
 	frrtrace(5, frr_zebra, evpn_dplane_remote_rmac_del, zrmac, &row, vni->vni, vid,
 		 zl3vni->binding->vxlan_if);
 
-	res = dplane_rem_mac_del(zl3vni->binding->vxlan_if, br_ifp, vid, &zrmac->macaddr, vni->vni,
-				 &row);
+	/*
+	 * On a single device a delete without a VLAN would reach the VLANs of
+	 * other VNIs, see zebra_evpn_rem_mac_uninstall(): FPM alone is told.
+	 */
+	if (no_vlan)
+		res = dplane_rem_mac_net_del(zl3vni->binding->vxlan_if, br_ifp, &zrmac->macaddr,
+					     vni->vni, &row);
+	else
+		res = dplane_rem_mac_del(zl3vni->binding->vxlan_if, br_ifp, vid, &zrmac->macaddr,
+					 vni->vni, &row);
 	if (res != ZEBRA_DPLANE_REQUEST_FAILURE)
 		return 0;
 	else
@@ -2596,6 +2604,8 @@ struct l3vni_walk_ctx {
 	struct zebra_l3vni *zl3vni;
 	bool gr_stale_cleanup;
 	uint64_t gr_cleanup_time;
+	/* as in struct l2vni_walk_ctx */
+	unsigned int *left;
 };
 
 /*
@@ -2614,7 +2624,7 @@ static void zl3vni_nh_release_client(struct zebra_neigh *n, uint64_t cleanup_tim
 }
 
 /* delete and uninstall rmac hash entry */
-static void zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
+static int zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 {
 	struct zebra_mac *zrmac = NULL;
 	struct zebra_l3vni *zl3vni = NULL;
@@ -2623,17 +2633,22 @@ static void zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 	zrmac = (struct zebra_mac *)bucket->data;
 	zl3vni = wctx->zl3vni;
 
+	if (zebra_evpn_sweep_turn_over(wctx->left))
+		return HASHWALK_ABORT;
+
 	/*
 	 * If we are doing stale cleanup but this RMAC is not
 	 * marked stale, or a next hop that stays has it, then do not delete it
 	 */
 	if (wctx->gr_stale_cleanup &&
 	    (zrmac->gr_refresh_time >= wctx->gr_cleanup_time || listcount(zrmac->nh_list)))
-		return;
+		return HASHWALK_CONTINUE;
+	zebra_evpn_sweep_row_ends(wctx->left);
 
 	zl3vni_rmac_uninstall(zl3vni, zrmac);
 
 	zl3vni_rmac_del(zl3vni, zrmac);
+	return HASHWALK_CONTINUE;
 }
 
 /* delete and uninstall nh hash entry */
@@ -2642,6 +2657,10 @@ static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_n
 	struct zebra_l3vni *zl3vni = NULL;
 
 	zl3vni = (struct zebra_l3vni *)wctx->zl3vni;
+
+	/* before its holds end: without them its own age would decide in the next turn */
+	if (zebra_evpn_sweep_turn_over(wctx->left))
+		return;
 
 	/*
 	 * A stale cleanup leaves a next hop that somebody still has, and one
@@ -2656,6 +2675,7 @@ static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_n
 			return;
 		}
 	}
+	zebra_evpn_sweep_row_ends(wctx->left);
 
 	zl3vni_nh_uninstall(zl3vni, n);
 	zl3vni_nh_del(zl3vni, n);
@@ -2667,7 +2687,7 @@ void zl3vni_remote_flush(struct zebra_l3vni *zl3vni)
 	struct l3vni_walk_ctx wctx = { .zl3vni = zl3vni };
 	struct zebra_neigh *n;
 
-	hash_iterate(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &wctx);
+	hash_walk(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &wctx);
 	frr_each_safe (zebra_neigh_db, zl3vni->nh_table, n)
 		zl3vni_del_nh_hash_entry(&wctx, n);
 }
@@ -4103,16 +4123,6 @@ void zebra_vxlan_print_vni(struct vty *vty, vni_t vni, bool use_json, json_objec
 	}
 }
 
-/*
- * What the mode ignores, as zebra logs it: the records exist whether or
- * not EVPN is on, so the report is there in both states.
- */
-static void zevpn_ignored_json(json_object *json)
-{
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL && zevpn_mode_owned[0])
-		json_object_string_add(json, "servicesEvpnIgnored", zevpn_mode_owned);
-}
-
 /* Display all global details for EVPN */
 void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 {
@@ -4126,11 +4136,8 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		json = json_object_new_object();
 
 	if (!zebra_evpn_on()) {
-		/* EVPN off: only what the mode ignores, {} if nothing */
-		if (uj) {
-			zevpn_ignored_json(json);
+		if (uj)
 			vty_json(vty, json);
-		}
 		return;
 	}
 
@@ -4144,14 +4151,11 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		json_object_int_add(json, "numVnis", num_vnis);
 		json_object_int_add(json, "numL2Vnis", num_l2vnis);
 		json_object_int_add(json, "numL3Vnis", num_l3vnis);
-		/* what has EVPN on, see zebra_evpn_on() */
-		json_object_string_add(json, "evpnMode", zevpn_mode2str(zevpn_mode));
 		/* the VRF that holds the EVPN objects */
 		json_object_string_add(json, "evpnVrf", zvrf_name(zvrf));
 		json_object_boolean_add(json, "declaredDomain", zevpn_domain_declared());
 		json_object_boolean_add(json, "declaredVxlanEnabled", zevpn_domain_transport());
 		json_object_string_add(json, "declaredUnderlayVrf", zebra_evpn_underlay_name());
-		zevpn_ignored_json(json);
 		if (zebra_evpn_dad_not_applied()) {
 			json_object *json_na = json_object_new_array();
 			json_object *json_one = json_object_new_object();
@@ -4676,8 +4680,6 @@ int zebra_vxlan_check_readd_vtep(struct interface *ifp, vni_t vni, struct ipaddr
 	if (!zvtep)
 		return 0;
 
-	zvtep->gr_refresh_time = monotime(NULL);
-
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("Del MAC for remote VTEP %pIA intf %s(%u) VNI %u - readd", vtep_ip,
 			   ifp->name, ifp->ifindex, vni);
@@ -5072,6 +5074,7 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 	struct zebra_if *zif;
 	struct zebra_vtep *zvtep;
 	struct zebra_vrf *zvrf;
+	bool restored;
 
 	if (!zebra_evpn_on()) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -5126,6 +5129,7 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 				   __func__, vtep_ip, vni, zvtep->flood_control, flood_control);
 
 		/* Refresh entry */
+		restored = zebra_evpn_is_restored(zvtep->gr_refresh_time);
 		zvtep->gr_refresh_time = monotime(NULL);
 
 		/* If the remote VTEP already exists check if
@@ -5140,6 +5144,12 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 				zebra_evpn_vtep_uninstall(zevpn, vtep_ip);
 			zvtep->flood_control = flood_control;
 			zebra_evpn_vtep_install(zevpn, zvtep);
+		} else if (restored) {
+			/* the kernel's row as the settings of now want it */
+			if (zebra_evpn_flooding_head_end(zevpn))
+				zebra_evpn_vtep_install(zevpn, zvtep);
+			else
+				zebra_evpn_vtep_uninstall(zevpn, vtep_ip);
 		}
 	} else {
 		if (IS_ZEBRA_DEBUG_KERNEL)
@@ -5535,7 +5545,7 @@ void zebra_vxlan_evpn_replay_reads_fail(bool fail)
 
 void zebra_vxlan_evpn_declared_set(bool domain, const char *underlay)
 {
-	zevpn_mode = ZAPI_EVPN_MODE_MODEL;
+	zevpn_started = true;
 	zevpn_domain_declared_set(domain, underlay);
 }
 
@@ -5544,7 +5554,6 @@ void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx)
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
 	uint32_t read = dplane_ctx_get_evpn_replay_read(ctx);
 	bool ok = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS && !zevpn_reads_fail;
-	struct zebra_vrf *zvrf;
 
 	/* the read's own result comes after the entries it produced */
 	switch (zevpn_book_read_done(&zevpn_full, read, ok)) {
@@ -5562,9 +5571,8 @@ void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx)
 			  dplane_op2str(op));
 		break;
 	}
-	zvrf = zebra_vrf_get_evpn();
-	if (zvrf && zevpn_book_reads_done(&zevpn_full))
-		zevpn_full_done(zvrf);
+	if (zevpn_book_reads_done(&zevpn_full))
+		zevpn_full_done();
 }
 
 /*
@@ -5588,8 +5596,7 @@ void zebra_vxlan_evpn_replay_sync_flush(void)
 	/* the DONEs that waited for the IRB work */
 	zevpn_dones_flush();
 	zvrf = zebra_vrf_get_evpn();
-	if (!zvrf || !darr_len(zevpn_full.syncs) || !zrouter.mgmt_config_ready ||
-	    !zebra_evpn_adv_idle())
+	if (!zvrf || !darr_len(zevpn_full.syncs) || !zevpn_ready() || !zebra_evpn_adv_idle())
 		return;
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	if (!zevpn_book_take_sync(&zevpn_full, client, &id))
@@ -5625,7 +5632,7 @@ stream_failure:
 
 const char *zebra_evpn_underlay_name(void)
 {
-	return zevpn_mode == ZAPI_EVPN_MODE_MODEL ? zevpn_domain_underlay() : NULL;
+	return zevpn_started ? zevpn_domain_underlay() : NULL;
 }
 
 /*
@@ -5646,9 +5653,9 @@ bool zebra_evpn_on(void)
 	return zebra_vrf_get_evpn() != NULL;
 }
 
-bool zebra_evpn_model_mode(void)
+bool zebra_evpn_started(void)
 {
-	return zevpn_mode == ZAPI_EVPN_MODE_MODEL;
+	return zevpn_started;
 }
 
 bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf)
@@ -5663,10 +5670,7 @@ void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 	const char *name = zevpn_domain_underlay();
 	const struct vrf *underlay = name ? vrf_lookup_by_name(name) : NULL;
 
-	*why = (struct zebra_evpn_why){
-		.model = zevpn_mode == ZAPI_EVPN_MODE_MODEL,
-		.mode = zevpn_mode2str(zevpn_mode),
-	};
+	*why = (struct zebra_evpn_why){};
 	if (selected) {
 		why->vrf = vrf_lookup_by_info(selected);
 		why->selection = why->vrf ? ZEBRA_EVPN_SEL_LIVE : ZEBRA_EVPN_SEL_UNLISTED;
@@ -5680,8 +5684,8 @@ void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 		return;
 	if (!name)
 		why->reason = "no domain";
-	else if (zevpn_mode == ZAPI_EVPN_MODE_UNSET)
-		why->reason = "mode unset";
+	else if (!zevpn_started)
+		why->reason = "zebra is starting";
 	else if (!underlay || !vrf_is_enabled(underlay))
 		why->reason = "underlay VRF not active";
 	else if (!zevpn_underlay_zvrf())
@@ -5693,9 +5697,8 @@ void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 /*
  * The client of zebra's EVPN messages: bgpd's asynchronous session of
  * instance 0 (zserv_find_client(ZEBRA_ROUTE_BGP, 0)), which gets the
- * VNIs, the MACs and the replay answers. Only it states the EVPN mode and
- * asks for replays: a bgpd -I N or the synchronous label-manager session
- * cannot switch what another receives.
+ * VNIs, the MACs and the replay answers. Only it asks for replays: a
+ * bgpd -I N or the synchronous label-manager session gets none of them.
  */
 static bool zevpn_client_owns(const struct zserv *client)
 {
@@ -5716,17 +5719,6 @@ bool zebra_evpn_vni_admitted(vni_t vni)
 	return zevpn_domain_transport() && zevpn_l2_entry_applied(vni);
 }
 
-static const char *zevpn_mode2str(enum zapi_evpn_mode mode)
-{
-	switch (mode) {
-	case ZAPI_EVPN_MODE_MODEL:
-		return "model";
-	case ZAPI_EVPN_MODE_UNSET:
-		break;
-	}
-	return "unset";
-}
-
 static const char *zevpn_scope2str(uint8_t scope)
 {
 	switch (scope) {
@@ -5738,6 +5730,29 @@ static const char *zevpn_scope2str(uint8_t scope)
 		return "ip-vrf";
 	}
 	return "invalid";
+}
+
+/* The number of the selected EVPN VRF, 0 while EVPN is off */
+static uint64_t zevpn_selection(void)
+{
+	return zebra_evpn_on() ? zebra_evpn_selection_number() : 0;
+}
+
+/*
+ * What zebra reads is told as the configured state: no full read begins, and
+ * no request is answered, before zebra has read its configuration.
+ */
+static bool zevpn_ready(void)
+{
+	return zrouter.mgmt_config_ready;
+}
+
+/* The pass that runs is that of a request for everything, and no full read runs */
+static bool zevpn_pass_before_read;
+
+bool zebra_evpn_full_read_ahead(void)
+{
+	return zevpn_pass_before_read || zevpn_full.read_for != zevpn_selection();
 }
 
 static void zevpn_subnets_resend_one(struct zebra_evpn *zevpn, void *arg)
@@ -5760,7 +5775,8 @@ static void zevpn_full_run(struct zebra_vrf *zvrf)
 	zevpn_l2_run_all(carriers);
 
 	/* the VNI and ES adds of this read go out from here */
-	zevpn_book_begin(&zevpn_full, zserv_find_client(ZEBRA_ROUTE_BGP, 0), zvrf_id(zvrf));
+	zevpn_book_begin(&zevpn_full, zserv_find_client(ZEBRA_ROUTE_BGP, 0), zvrf_id(zvrf),
+			 zevpn_selection());
 
 	zevpn_l3_replay(carriers);
 	zevpn_l2_replay();
@@ -5779,31 +5795,27 @@ static void zevpn_full_run(struct zebra_vrf *zvrf)
 	zevpn_full_read(DPLANE_OP_FDB_READ);
 	zevpn_full_read(DPLANE_OP_NEIGH_READ);
 	if (zevpn_book_reads_done(&zevpn_full))
-		zevpn_full_done(zvrf);
+		zevpn_full_done();
 }
 
 /*
- * The read ended: the DONEs of the requests it answers, then one more read
- * where requests wait for a later one.
+ * A full read begins if one is due: the one place, asked behind everything
+ * that can make one due. That is a pass for a commit or a VRF event, the end of
+ * the configuration, a request for everything, the end of a full read and the
+ * end of the second behind a refused read of one VNI.
  */
-static void zevpn_full_done(struct zebra_vrf *zvrf)
+static void zevpn_full_next(void)
 {
-	bool more = zevpn_book_end(&zevpn_full);
+	if (zevpn_book_next(&zevpn_full, zevpn_selection(), zevpn_ready()))
+		zevpn_full_run(zebra_vrf_get_evpn());
+}
 
+/* The read ended: the DONEs of the requests it answers, then the next one if one is due. */
+static void zevpn_full_done(void)
+{
+	zevpn_book_end(&zevpn_full);
 	zevpn_dones_flush();
-	if (more)
-		zevpn_full_run(zvrf);
-}
-
-/*
- * The replay nobody asked for that EVPN going on starts, for client: the session that gets zebra's EVPN messages,
- * answered with id 0. The requests kept while EVPN was off join it. A read
- * that runs has sent its adds before this, so one more follows it.
- */
-static void zebra_evpn_replay_all(struct zebra_vrf *zvrf, struct zserv *client)
-{
-	if (zevpn_book_start(&zevpn_full, client, zevpn_book_stamp(&zevpn_full)))
-		zevpn_full_run(zvrf);
+	zevpn_full_next();
 }
 
 /*
@@ -5821,15 +5833,11 @@ static uint32_t zevpn_host_read_stamp;
 
 static void zevpn_host_reads_replace(struct event *event)
 {
-	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-
-	/*
-	 * EVPN is off or there is no bgpd: their start reads everything, as a
-	 * full read did that began since.
-	 */
-	if (!zebra_evpn_on() || !client || zevpn_book_stamp(&zevpn_full) != zevpn_host_read_stamp)
+	/* EVPN is off: its start reads everything, as a full read did that began since */
+	if (!zebra_evpn_on() || zevpn_book_stamp(&zevpn_full) != zevpn_host_read_stamp)
 		return;
-	zebra_evpn_replay_all(zebra_vrf_get_evpn(), client);
+	zevpn_book_refused(&zevpn_full);
+	zevpn_full_next();
 }
 
 /* A read of all MACs behind a VXLAN device's VLAN or of all neighbors of an SVI */
@@ -5861,21 +5869,6 @@ static void zevpn_host_read_done(const struct zebra_dplane_ctx *ctx)
 }
 
 /*
- * A ZEBRA_EVPN_REPLAY request is kept until zebra has read its
- * configuration (zrouter.mgmt_config_ready), as the EVPN_REPLAY_SYNC echo
- * is: the state replayed before it is not the configured one.
- */
-static bool zevpn_replay_all_pending(void)
-{
-	const struct zevpn_full_req *req;
-
-	darr_foreach_p (zevpn_full.held, req)
-		if (req->scope == ZAPI_EVPN_REPLAY_ALL)
-			return true;
-	return false;
-}
-
-/*
  * Scope IP-VRF, of the VRF named (by name: a VRF id may be reused): its
  * L3VNI if its VNI is the one asked (0: any), it is admitted and oper up,
  * then the subnet prefixes of every L2VNI linked to it. The prefixes go
@@ -5903,15 +5896,14 @@ static void zevpn_replay_ipvrf(const struct zevpn_full_req *req)
 }
 
 /*
- * Answer one request. Scope all: the full
- * read if EVPN is on (joined to one that runs); if it is off a DONE "not
+ * Answer one request. Scope all: it waits for the full read that answers it,
+ * which the caller's zevpn_full_next() begins; while EVPN is off a DONE "not
  * ready" at once, and the request kept until EVPN goes on. An object:
  * what zebra's tables hold for it, then its DONE behind the IRB work it
  * queued; an object not admitted or absent gets the DONE alone.
  */
 static void zevpn_replay_answer(const struct zevpn_full_req *req)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
 	struct zebra_evpn *zevpn = NULL;
 
 	switch (req->scope) {
@@ -5928,8 +5920,7 @@ static void zevpn_replay_answer(const struct zevpn_full_req *req)
 		 * after the request came, else one more read follows: the
 		 * requester may have dropped the adds it got before it asked.
 		 */
-		if (zevpn_book_request(&zevpn_full, req->id, req->client, req->stamp))
-			zevpn_full_run(zvrf);
+		zevpn_book_request(&zevpn_full, req->id, req->client, req->stamp);
 		return;
 	case ZAPI_EVPN_REPLAY_L2VNI:
 		if (zebra_evpn_vni_admitted(req->vni))
@@ -5945,20 +5936,21 @@ static void zevpn_replay_answer(const struct zevpn_full_req *req)
 }
 
 /*
- * Answer the requests kept while the configuration was not read: those of
+ * The configuration is read: answer the requests kept until then, those of
  * the session that gets zebra's EVPN messages now, none of a session gone
- * since.
+ * since. Without one the tables are read all the same.
  */
 static void zevpn_replays_flush(void)
 {
 	struct zevpn_full_req *reqs, *req;
 
-	if (!zrouter.mgmt_config_ready || !darr_len(zevpn_full.held))
+	if (!zevpn_ready())
 		return;
 	reqs = zevpn_book_take_held(&zevpn_full, zserv_find_client(ZEBRA_ROUTE_BGP, 0));
 	darr_foreach_p (reqs, req)
 		zevpn_replay_answer(req);
 	darr_free(reqs);
+	zevpn_full_next();
 }
 
 /*
@@ -5995,7 +5987,8 @@ static void zevpn_subnets_end_misplaced(void)
 }
 
 /*
- * The pass after a change of what is declared, of the mode, or of a VRF:
+ * The pass at zebra's start, after a change of what is declared or of a VRF, and
+ * for a request for everything:
  * the EVPN VRF, the L3 instances and the L2 instances as the declaration
  * and the VRFs of now ask for them. The EVPN VRF that is selected goes off
  * with all it holds where it is not the one asked for, and the one asked
@@ -6009,13 +6002,13 @@ static void zevpn_subnets_end_misplaced(void)
  * - the L3 instances that start or get a VRF;
  * - the settings and tenants of those that stay (flooding, subnets, DAD);
  * - the L2 instances that start, each with a read of its own. In an EVPN VRF
- *   that is new its full read makes them, with replay or a request kept
- *   while EVPN was off;
+ *   that is new its full read makes them;
  * - what is left of all that for the ports of the segments.
- * replay is false at the statement of the mode: the bgpd that stated it
- * asks for the full replay itself.
+ * The caller asks zevpn_full_next() behind it. for_all: the pass is that of a
+ * request for everything. Unless a full read runs one follows, so no L2
+ * instance is announced or read alone (zebra_evpn_full_read_ahead()).
  */
-static void zebra_evpn_model_change(bool replay)
+static void zebra_evpn_model_change(bool for_all)
 {
 	struct zebra_vrf *held = zebra_vrf_get_evpn(), *asked = zevpn_underlay_zvrf();
 	bool moved = held != asked;
@@ -6033,14 +6026,13 @@ static void zebra_evpn_model_change(bool replay)
 	zevpn_l3_run_ends(&l3);
 	if (moved)
 		zevpn_domain_select(asked);
+	zevpn_pass_before_read = for_all && !zevpn_full.running;
 	zevpn_subnets_end_misplaced();
 	zevpn_l3_run_starts(&l3);
 	zevpn_model_settings_apply();
 	zevpn_l2_pass_starts(&l2, !moved);
 	zebra_evpn_es_ports_release();
-	if (asked && moved &&
-	    ((replay && !zevpn_replay_all_pending()) || darr_len(zevpn_full.parked)))
-		zebra_evpn_replay_all(asked, zserv_find_client(ZEBRA_ROUTE_BGP, 0));
+	zevpn_pass_before_read = false;
 }
 
 /*
@@ -6053,7 +6045,7 @@ static void zevpn_tenant_follow(struct zebra_evpn *zevpn, void *arg)
 	struct interface *svi = zevpn->binding->svi_if;
 
 	if (svi && zebra_evpn_svi_bind(zevpn, svi) && zevpn->binding->vxlan_if &&
-	    if_is_operative(zevpn->binding->vxlan_if))
+	    if_is_operative(zevpn->binding->vxlan_if) && !zebra_evpn_full_read_ahead())
 		zebra_evpn_send_add_to_client(zevpn);
 	zebra_evpn_l3vni_membership_sync(zevpn);
 	zebra_evpn_subnets_sync(zevpn);
@@ -6083,7 +6075,7 @@ void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn)
 {
 	const struct zevpn_inst_entry *e = zevpn_l2_entry_applied(zevpn->vni);
 
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
+	if (!zevpn_started)
 		return;
 	zevpn->flood_ctrl = e && e->flood_disable ? VXLAN_FLOOD_DISABLED
 						  : VXLAN_FLOOD_INHERIT_GLOBAL;
@@ -6104,7 +6096,7 @@ bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn)
 }
 
 /*
- * In model mode zebra takes flooding, subnet advertisement and DAD from
+ * zebra takes flooding, subnet advertisement and DAD from
  * the tree (resolved by zebra_services_resolve), never from bgpd's messages: the global
  * flooding is head-end replication, a bridge domain's disable overrides
  * it per VNI; DAD as one set on the EVPN VRF.
@@ -6115,7 +6107,7 @@ static void zevpn_model_settings_apply(void)
 	const struct zsvc_dad *dad = &zevpn_declared_dad;
 	bool global_changed;
 
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL || !zvrf)
+	if (!zvrf)
 		return;
 	global_changed = zvrf->vxlan_flood_ctrl != VXLAN_FLOOD_HEAD_END_REPL;
 	zvrf->vxlan_flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
@@ -6129,8 +6121,8 @@ static bool zevpn_dad_not_applied_said;
 
 bool zebra_evpn_dad_not_applied(void)
 {
-	return zevpn_mode == ZAPI_EVPN_MODE_MODEL && zevpn_domain_declared() &&
-	       zevpn_declared_dad.detect && !zebra_evpn_mh_do_dup_addr_detect();
+	return zevpn_started && zevpn_domain_declared() && zevpn_declared_dad.detect &&
+	       !zebra_evpn_mh_do_dup_addr_detect();
 }
 
 void zebra_evpn_dad_applied_check(void)
@@ -6143,30 +6135,11 @@ void zebra_evpn_dad_applied_check(void)
 	zevpn_dad_not_applied_said = not_applied;
 }
 
-/* What the unset mode does not apply of the tree, said once per commit or mode change. */
-static void zevpn_mode_owned_log(void)
+void zebra_evpn_start(void)
 {
-	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL || !zevpn_mode_owned[0])
-		return;
-	zlog_notice("frr-services: EVPN mode %s, %s and the EVPN settings only a model bgpd applies are ignored",
-		    zevpn_mode2str(zevpn_mode), zevpn_mode_owned);
-}
-
-/*
- * The connected bgpd stated the model mode: unset to model, once in
- * zebra's life. The declaration stored while unset applies (went on if a
- * domain is declared and its underlay VRF is active).
- */
-static void zebra_evpn_mode_set(enum zapi_evpn_mode mode)
-{
-	if (zevpn_mode == mode)
-		return;
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("EVPN mode %s, was %s", zevpn_mode2str(mode),
-			   zevpn_mode2str(zevpn_mode));
-	zevpn_mode = mode;
+	zevpn_started = true;
 	zebra_evpn_model_change(false);
-	zevpn_mode_owned_log();
+	zevpn_full_next();
 	zebra_evpn_dad_applied_check();
 }
 
@@ -6176,20 +6149,18 @@ void zebra_evpn_services_declare(struct zebra_evpn_decl *decl)
 
 	zevpn_declared_dad = decl->dad;
 	strlcpy(zevpn_dad_path, decl->dad_path, sizeof(zevpn_dad_path));
-	strlcpy(zevpn_mode_owned, decl->mode_owned, sizeof(zevpn_mode_owned));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: domain %s%s, underlay VRF %s, EVPN mode %s",
+		zlog_debug("frr-services: domain %s%s, underlay VRF %s%s",
 			   underlay ? "declared" : "none",
 			   !underlay || zevpn_domain_transport() ? "" : " (vxlan disabled)",
-			   underlay ? underlay : "-", zevpn_mode2str(zevpn_mode));
+			   underlay ? underlay : "-", zevpn_started ? "" : ", zebra is starting");
 	zebra_evpn_dad_applied_check();
-	/* applied in model mode only, kept for a later mode change */
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
-		zevpn_mode_owned_log();
-	else
-		/* also after an edit that changes none of it: a pass over what is as it should be sends nothing */
-		zebra_evpn_model_change(true);
+	/* also after an edit that changes none of it: a pass over what is as it should be sends nothing */
+	if (zevpn_started) {
+		zebra_evpn_model_change(false);
+		zevpn_full_next();
+	}
 	zevpn_domain_settle();
 }
 
@@ -6198,11 +6169,12 @@ void zebra_evpn_vrf_state_changed(void)
 	struct zebra_vrf *held = zebra_vrf_get_evpn(), *asked = zevpn_underlay_zvrf();
 	struct zevpn_l3_run run;
 
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
+	if (!zevpn_started)
 		return;
 	/* whichever VRF it is: the kernel may have renamed another one before */
 	if (held != asked) {
-		zebra_evpn_model_change(true);
+		zebra_evpn_model_change(false);
+		zevpn_full_next();
 		return;
 	}
 	zevpn_l3_run_plan(&run, held, asked);
@@ -6210,32 +6182,6 @@ void zebra_evpn_vrf_state_changed(void)
 	zevpn_subnets_end_misplaced();
 	zevpn_l3_run_starts(&run);
 	zevpn_tenants_follow();
-}
-
-void zebra_vxlan_evpn_mode(ZAPI_HANDLER_ARGS)
-{
-	uint8_t mode;
-
-	STREAM_GETC(msg, mode);
-	/* only the client zebra sends EVPN messages to */
-	if (!zevpn_client_owns(client)) {
-		zlog_warn("EVPN_MODE from %s instance %u%s ignored: not the client of zebra's EVPN messages",
-			  zebra_route_string(client->proto), client->instance,
-			  client->synchronous ? " (synchronous)" : "");
-		return;
-	}
-	if (mode != ZAPI_EVPN_MODE_MODEL) {
-		zlog_warn("EVPN_MODE %u from %s is unknown, ignored", mode,
-			  zebra_route_string(client->proto));
-		return;
-	}
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Recv EVPN_MODE %s from %s", zevpn_mode2str(mode),
-			   zebra_route_string(client->proto));
-	zebra_evpn_mode_set(mode);
-
-stream_failure:
-	return;
 }
 
 void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS)
@@ -6278,13 +6224,19 @@ void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS)
 		zlog_debug("Recv EVPN_REPLAY scope %s VNI %u VRF %s id %u from %s%s",
 			   zevpn_scope2str(req.scope), req.vni, req.vrf, req.id,
 			   zebra_route_string(client->proto),
-			   zrouter.mgmt_config_ready ? ""
-						     : ", kept until the configuration is read");
-	if (!zrouter.mgmt_config_ready) {
+			   zevpn_ready() ? "" : ", kept until the configuration is read");
+	/*
+	 * An answer about everything is one about the declaration and the VRFs of
+	 * now: a renamed VRF is told by no event. The stamp was taken before, so
+	 * a read that follows the pass is behind the request.
+	 */
+	if (req.scope == ZAPI_EVPN_REPLAY_ALL)
+		zebra_evpn_model_change(true);
+	if (zevpn_ready())
+		zevpn_replay_answer(&req);
+	else
 		zevpn_book_hold(&zevpn_full, &req);
-		return;
-	}
-	zevpn_replay_answer(&req);
+	zevpn_full_next();
 
 stream_failure:
 	return;
@@ -6693,11 +6645,13 @@ void zebra_vxlan_sg_replay(ZAPI_HANDLER_ARGS)
 
 
 /* What bgpd told of the L2 instances goes, of a stale sweep what it did not tell again. */
-static void zebra_evpn_l2_cfg_cleanup(bool stale_cleanup, uint64_t gr_cleanup_time)
+static void zebra_evpn_l2_cfg_cleanup(bool stale_cleanup, uint64_t gr_cleanup_time,
+				      unsigned int *left)
 {
 	struct l2vni_walk_ctx wctx = {
 		.gr_stale_cleanup = stale_cleanup,
 		.gr_cleanup_time = gr_cleanup_time,
+		.left = left,
 	};
 
 	zevpn_l2_walk(zebra_evpn_cfg_cleanup, &wctx);
@@ -6705,7 +6659,7 @@ static void zebra_evpn_l2_cfg_cleanup(bool stale_cleanup, uint64_t gr_cleanup_ti
 
 /* The same of the L3VNI of a specific VRF */
 static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanup,
-				       uint64_t gr_cleanup_time)
+				       uint64_t gr_cleanup_time, unsigned int *left)
 {
 	struct zebra_l3vni *zl3vni = NULL;
 
@@ -6720,26 +6674,86 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 		l3wctx.zl3vni = zl3vni;
 		l3wctx.gr_stale_cleanup = stale_cleanup;
 		l3wctx.gr_cleanup_time = gr_cleanup_time;
+		l3wctx.left = left;
 
 		/* the next hops that bgpd did not tell again */
 		frr_each_safe (zebra_neigh_db, zl3vni->nh_table, n)
 			zl3vni_del_nh_hash_entry(&l3wctx, n);
 		/* and the router MACs, but those of a next hop that stays */
-		hash_iterate(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &l3wctx);
+		hash_walk(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &l3wctx);
 	}
 }
 
 /*
- * Cleanup stale EVPN entries in VRF
+ * A stale sweep that is not at its end. It ends zebra_evpn_sweep_rows() rows in
+ * one turn of the main thread, and the next turn waits behind the events that
+ * are there by then. Each turn starts over and asks every row anew, so it
+ * knows nothing of the one before that could be wrong by now: what bgpd said
+ * meanwhile stays, and an instance or a device that ended has no rows.
+ */
+static struct {
+	/* a row nobody said since goes: the latest time any start asked for, 0 at the end */
+	uint64_t up_to;
+	struct event *turn;
+} zevpn_sweep;
+
+/*
+ * zebra takes rows in for as long as it runs after a graceful start: a device,
+ * a bridge domain or bgpd can come after the grace, whose sweep is over then.
+ * What came later is swept a second after its first row. That needs no word
+ * from the reads: no row waits for another one, and what a read brings behind
+ * the sweep starts the second again. What a sweep left over then waits with it:
+ * its next turn would not know such a row from an old one.
+ */
+#define ZEVPN_LATE_SWEEP_SEC 1
+static struct event *zevpn_late_sweep_timer;
+
+/* The second is over, or a sweep goes on */
+static void zebra_evpn_late_sweep(struct event *event)
+{
+	if (!zebra_router_in_shutdown())
+		zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+}
+
+/*
+ * An entry read from the kernel at a graceful start is nobody's until its
+ * owner says it: older than any sweep. The kernel's row can go unnoticed
+ * before that, so the first word on it writes the row, changed or not.
+ */
+void zebra_evpn_restored(uint64_t *refreshed)
+{
+	*refreshed = 0;
+	if (zebra_router_in_shutdown())
+		return;
+	/* the sweep of the grace is still to come and takes it, unless one is under way */
+	if (!zrouter.rib_sweep_time && !event_is_scheduled(zevpn_sweep.turn))
+		return;
+	event_cancel(&zevpn_sweep.turn);
+	event_add_timer(zrouter.master, zebra_evpn_late_sweep, NULL, ZEVPN_LATE_SWEEP_SEC,
+			&zevpn_late_sweep_timer);
+}
+
+bool zebra_evpn_is_restored(uint64_t refreshed)
+{
+	return !refreshed;
+}
+
+/*
+ * Cleanup stale EVPN entries in all VRFs: the first turn of a sweep, or the
+ * next one of the sweep under way, which then asks for the later of both times.
  */
 void zebra_evpn_stale_entries_cleanup(uint64_t gr_cleanup_time)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
+	unsigned int left = zebra_evpn_sweep_rows();
+
+	zevpn_sweep.up_to = MAX(zevpn_sweep.up_to, gr_cleanup_time);
+	gr_cleanup_time = zevpn_sweep.up_to;
 
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("EVPN-GR: Cleaning up stale entries in all VRFs");
-	zebra_evpn_l2_cfg_cleanup(true, gr_cleanup_time);
+	zebra_evpn_l2_cfg_cleanup(true, gr_cleanup_time, &left);
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		if (IS_ZEBRA_DEBUG_EVENT)
@@ -6750,8 +6764,15 @@ void zebra_evpn_stale_entries_cleanup(uint64_t gr_cleanup_time)
 
 		zvrf = vrf->info;
 		if (zvrf)
-			zebra_evpn_vrf_cfg_cleanup(zvrf, true, gr_cleanup_time);
+			zebra_evpn_vrf_cfg_cleanup(zvrf, true, gr_cleanup_time, &left);
 	}
+
+	if (zebra_evpn_sweep_turn_over(&left)) {
+		event_add_event(zrouter.master, zebra_evpn_late_sweep, NULL, 0, &zevpn_sweep.turn);
+		return;
+	}
+	event_cancel(&zevpn_sweep.turn);
+	zevpn_sweep.up_to = 0;
 }
 
 /* Cleanup BGP EVPN configuration upon client disconnect */
@@ -6768,12 +6789,12 @@ static int zebra_evpn_bgp_cfg_clean_up(struct zserv *client)
 	zsvc_irb_devices_schedule();
 	/* a source change no event took up yet is settled here */
 	zevpn_source_settle();
-	zebra_evpn_l2_cfg_cleanup(false, 0);
+	zebra_evpn_l2_cfg_cleanup(false, 0, NULL);
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		zvrf = vrf->info;
 		if (zvrf)
-			zebra_evpn_vrf_cfg_cleanup(zvrf, false, 0);
+			zebra_evpn_vrf_cfg_cleanup(zvrf, false, 0, NULL);
 	}
 
 	return 0;
@@ -7083,7 +7104,16 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 	}
 
 	zvtep = zebra_evpn_vtep_find(zevpn, &vtep_ip);
-	if (!zvtep) {
+	if (zvtep) {
+		if (!zebra_evpn_flooding_head_end(zevpn)) {
+			zebra_evpn_vtep_uninstall(zevpn, &vtep_ip);
+			return;
+		}
+		if (zvtep->flood_control == VXLAN_FLOOD_HEAD_END_REPL)
+			return;
+		/* only a MAC route has named the VTEP: the row still waits for its owner's word */
+		zvtep->flood_control = VXLAN_FLOOD_HEAD_END_REPL;
+	} else {
 		/* Remote VTEP will be installed in kernel only if
 		 * flood_control type is VXLAN_FLOOD_HEAD_END_REPL. So
 		 * if we found the remote neigh with 0 MAC, then it's
@@ -7101,6 +7131,7 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 			zlog_debug("EVPN-GR: Added stale HREP entry for %pIA, vni %u", &vtep_ip,
 				   vni);
 	}
+	zebra_evpn_restored(&zvtep->gr_refresh_time);
 }
 
 void zebra_vxlan_stale_remote_mac_add_l3vni(struct zebra_l3vni *zl3vni, struct ethaddr *macaddr,
@@ -7128,6 +7159,7 @@ void zebra_vxlan_stale_remote_mac_add_l3vni(struct zebra_l3vni *zl3vni, struct e
 		return;
 	}
 
+	zebra_evpn_restored(&zrmac->gr_refresh_time);
 	/* the destination of the kernel's row, bgpd has not sent a next hop yet */
 	zrmac->fwd_info.r_vtep_ip = vtep_ip;
 	SET_FLAG(zrmac->flags, ZEBRA_MAC_RMAC_RESTORED);
@@ -7153,6 +7185,7 @@ static void zl3vni_stale_remote_nh_read_add(struct zebra_l3vni *zl3vni, struct i
 			   macaddr, zl3vni->vni);
 		return;
 	}
+	zebra_evpn_restored(&n->gr_refresh_time);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("EVPN-GR: Added stale remote NH entry: IP %pIA MAC %pEA, L3VNI %u", ip,

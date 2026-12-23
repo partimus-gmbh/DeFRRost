@@ -110,6 +110,16 @@ static uint64_t bgpd_restarts(void)
 	return monotime(NULL);
 }
 
+/* what a sweep may end in one turn */
+static unsigned int turn_rows = 1000;
+
+__typeof__(unsigned int(void)) __wrap_zebra_evpn_sweep_rows;
+
+unsigned int __wrap_zebra_evpn_sweep_rows(void)
+{
+	return turn_rows;
+}
+
 static void check(const char *name, const char *got, const char *want)
 {
 	bool ok = strmatch(got, want);
@@ -1576,6 +1586,27 @@ static void rmac_sweeps(const char *device)
 		zl3vni_remote_flush(zl3vni);
 		mac_writes[0] = '\0';
 
+		/*
+		 * a route had both next hops since, so only the segment's hold is old: the
+		 * second one ends as the first does, in the turn behind it
+		 */
+		segment_hold(nh[0], true);
+		segment_hold(nh[1], true);
+		restart = bgpd_restarts();
+		for (unsigned int j = 0; j < 2; j++) {
+			route_hold(nh[j], true);
+			route_hold(nh[j], false);
+		}
+		turn_rows = 1;
+		for (unsigned int j = 0; j < 3; j++)
+			zebra_evpn_stale_entries_cleanup(restart);
+		turn_rows = 1000;
+		snprintfrr(mac_writes, sizeof(mac_writes), "%zu next hops",
+			   zebra_neigh_db_count(zl3vni->nh_table));
+		sweep_wrote(device, family, "a sweep in turns leaves", "0 next hops");
+		zl3vni_remote_flush(zl3vni);
+		mac_writes[0] = '\0';
+
 		/* two next hops from before zebra's start, which no route has told yet */
 		assert(str2ipaddr(nh[0], &row) == 0);
 		device_rows_settle();
@@ -1763,6 +1794,27 @@ static void kernel_read(struct zebra_l3vni *zl3vni, struct interface *vx, const 
 			kernel_reads(f->nh[i]);
 	}
 	mac_writes[0] = '\0';
+}
+
+/*
+ * The L3VNI's VLAN is gone when a router MAC ends: a delete without a VLAN
+ * takes the MAC from all VLANs of the port. On a single device those are the
+ * VLANs of other VNIs.
+ */
+static void rmac_no_vlan(const char *device)
+{
+	struct interface *vx;
+
+	declare_red();
+	vx = vxlan_new("vx-no-vlan", is_svd(device), RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	vxlan_up(vx, true);
+	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
+
+	rmac_step(device, "no VLAN: a route's next hop", NH_1, RMAC_A, "=" NH_1);
+	zebra_vxlan_if_vni_find(vx->info, RED_L3VNI)->access_vlan = 0;
+	zevpn_set_vid(zl3vni_lookup(RED_L3VNI)->binding, 0);
+	rmac_step(device, "no VLAN: it leaves", NH_1, NULL, is_svd(device) ? "" : "-" NH_1);
 }
 
 static void rmac_reads(const char *device)
@@ -2233,6 +2285,8 @@ int main(int argc, char **argv)
 	in_child(SVD, rmac_sweeps, " of a sweep");
 	in_child(OWN_DEVICE, rmac_sweep_forms, " of two forms");
 	in_child(SVD, rmac_sweep_forms, " of two forms");
+	in_child(OWN_DEVICE, rmac_no_vlan, " of no VLAN");
+	in_child(SVD, rmac_no_vlan, " of no VLAN");
 	in_child(OWN_DEVICE, rmac_reads, " of a read");
 	in_child(SVD, rmac_reads, " of a read");
 	in_child(OWN_DEVICE, down_rows, " of a down");
