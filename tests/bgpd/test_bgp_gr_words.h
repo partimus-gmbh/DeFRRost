@@ -16,6 +16,7 @@ extern enum zclient_send_status
 __wrap_zclient_capabilities_send(uint32_t cmd, struct zclient *zclient, struct zapi_cap *api);
 extern enum zclient_send_status __wrap_zclient_route_send(uint8_t cmd, struct zclient *zclient,
 							  struct zapi_route *api);
+extern void __wrap_bgp_send_delayed_eor(struct bgp *bgp);
 extern uint8_t __wrap_bgp_distance_apply(const struct prefix *p, struct bgp_path_info *path,
 					 afi_t afi, safi_t safi, struct bgp *bgp);
 

@@ -30,6 +30,16 @@ for case in [
     "a table is complete behind its routes in the queue",
     "a route that waits stays in front of the word",
     "a table whose routes are held is complete behind them",
+    "a neighbor without a wait gets End-of-RIB at once",
+    "a neighbor gets End-of-RIB behind the wait",
+    "a neighbor that is there before a wait opens",
+    "no wait opens in the startup window",
+    "End-of-RIB of EVPN goes behind the type 5 routes",
+    "a leaked route can be a type 5 route",
+    "End-of-RIB of the VPN goes behind the exports",
+    "a tenant that is deleted holds nothing back",
+    "the neighbors of all instances are asked behind the restart",
+    "End-of-RIB is configured when all has ended",
     "an instance that ends owes nothing",
 ]:
     TestBgpGrWords.onesimple("gr words, %s: OK" % case)

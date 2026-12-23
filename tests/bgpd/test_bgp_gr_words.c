@@ -2,7 +2,7 @@
 /*
  * What zebra hears of a graceful restart: the record of an instance, that a
  * table waits, and that it is complete. In which order, and what of it again
- * when zebra or the VRF is a new one.
+ * when zebra or the VRF is a new one. And when a neighbor gets End-of-RIB.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -23,6 +23,7 @@
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
@@ -97,6 +98,43 @@ uint8_t __wrap_bgp_distance_apply(const struct prefix *p, struct bgp_path_info *
 	return 0;
 }
 
+/* the families a neighbor of an instance still waits for End-of-RIB of */
+static const struct {
+	afi_t afi;
+	safi_t safi;
+	const char *name;
+} families[] = {
+	{ AFI_IP, SAFI_UNICAST, "ipv4" },
+	{ AFI_IP, SAFI_MPLS_VPN, "vpn4" },
+	{ AFI_L2VPN, SAFI_EVPN, "evpn" },
+};
+static bool waits[2][array_size(families)];
+
+/* the neighbors of bgp are asked: what may go goes, once in a session */
+void __wrap_bgp_send_delayed_eor(struct bgp *bgp)
+{
+	bool *family = waits[bgp == &red];
+
+	for (size_t i = 0; i < array_size(families); i++) {
+		size_t len = strlen(heard);
+
+		if (!family[i] || !BGP_SEND_EOR(bgp, families[i].afi, families[i].safi))
+			continue;
+		family[i] = false;
+		snprintfrr(heard + len, sizeof(heard) - len, "%seor/%s@%u", len ? " " : "",
+			   families[i].name, bgp->vrf_id);
+	}
+}
+
+/* a neighbor of bgp comes up with a family, and nothing is to be sent to it */
+static void neighbor_comes(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	for (size_t i = 0; i < array_size(families); i++)
+		if (families[i].afi == afi && families[i].safi == safi)
+			waits[bgp == &red][i] = true;
+	bgp_send_delayed_eor(bgp);
+}
+
 static bool stop;
 
 static void stop_now(struct event *e)
@@ -167,15 +205,16 @@ static void begin(const char *name)
 	red_vrf.vrf_id = red.vrf_id = 3;
 	red.main_zebra_update_hold = 0;
 	fails_at = 0;
+	memset(waits, 0, sizeof(waits));
 	heard[0] = '\0';
 }
 
-/* zebra heard want since the last look */
+/* zebra and the neighbors heard want since the last look */
 static void zebra_hears(const char *when, const char *want)
 {
 	turn();
 	if (strcmp(heard, want)) {
-		printf("gr words, %s: %s zebra hears \"%s\", not \"%s\"\n", the_case, when, heard,
+		printf("gr words, %s: %s is heard \"%s\", not \"%s\"\n", the_case, when, heard,
 		       want);
 		the_case_failed = 1;
 	}
@@ -512,6 +551,134 @@ static void behind_the_routes(void)
 		bgp_dest_unlock_node(dest[i]);
 }
 
+static void window_ends(struct event *e)
+{
+}
+
+/* bgpd restarts alone, and no wait of it opens later but in a startup window */
+static void begin_alone(const char *name)
+{
+	begin(name);
+	UNSET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
+}
+
+static void what_a_neighbor_hears(void)
+{
+	uint16_t *red_flags = &red.af_flags[AFI_IP][SAFI_UNICAST];
+	uint16_t *red_type5 = &red.af_flags[AFI_L2VPN][SAFI_EVPN];
+	struct list *names = list_new();
+
+	listnode_add(names, (void *)VRF_DEFAULT_NAME);
+
+	begin_alone("a neighbor without a wait gets End-of-RIB at once");
+	neighbor_comes(&dflt, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&dflt, AFI_IP, SAFI_MPLS_VPN);
+	neighbor_comes(&dflt, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("at the session", "eor/ipv4@0 eor/vpn4@0 eor/evpn@0");
+	end();
+
+	begin_alone("a neighbor gets End-of-RIB behind the wait");
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "");
+	red.gr_info[AFI_IP][SAFI_UNICAST].select_defer_over = true;
+	bgp_process_gr_deferral_complete(&red, AFI_IP, SAFI_UNICAST);
+	due("End-of-RIB in front of what the end queued", heard[0], false);
+	zebra_hears("behind the wait", "eor/ipv4@3 complete/ipv4@3");
+	end();
+
+	begin_alone("a neighbor that is there before a wait opens");
+	event_add_timer(master, window_ends, NULL, 3600, &red.t_startup);
+	neighbor_comes(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the startup window", "");
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "");
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("behind the wait", "eor/ipv4@3 complete/ipv4@3");
+	end();
+
+	begin_alone("no wait opens in the startup window");
+	neighbor_comes(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the startup window", "");
+	event_cancel(&red.t_startup);
+	bgp_gr_evpn_wait_check();
+	zebra_hears("behind it", "eor/ipv4@3");
+	end();
+
+	SET_FLAG(*red_type5, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
+	begin_alone("End-of-RIB of EVPN goes behind the type 5 routes");
+	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&dflt, AFI_L2VPN, SAFI_EVPN);
+	ends(&dflt, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("at the end of EVPN", "complete/evpn@0");
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end of the tenant", "complete/ipv4@3 eor/evpn@0");
+	end();
+	*red_type5 = 0;
+
+	SET_FLAG(*red_type5, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
+	red.vpn_policy[AFI_IP].import_vrf = names;
+	begin_alone("a leaked route can be a type 5 route");
+	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
+	wait_opens(&dflt, AFI_IP, SAFI_UNICAST);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&dflt, AFI_L2VPN, SAFI_EVPN);
+	ends(&dflt, AFI_L2VPN, SAFI_EVPN);
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end of the tenant", "complete/evpn@0");
+	ends(&dflt, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end of its source", "complete/ipv4@0 complete/ipv4@3 eor/evpn@0");
+	end();
+	*red_type5 = 0;
+	red.vpn_policy[AFI_IP].import_vrf = NULL;
+
+	SET_FLAG(*red_flags, BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT);
+	begin_alone("End-of-RIB of the VPN goes behind the exports");
+	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&dflt, AFI_IP, SAFI_MPLS_VPN);
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end of the source", "complete/ipv4@3");
+	ends(&dflt, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("at the end of EVPN", "eor/vpn4@0 complete/evpn@0");
+	end();
+	*red_flags = 0;
+
+	SET_FLAG(*red_type5, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
+	begin_alone("a tenant that is deleted holds nothing back");
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&dflt, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("in the wait", "");
+	SET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	bgp_gr_words_instance_ends(&red);
+	zebra_hears("behind its end", "eor/evpn@0");
+	UNSET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	end();
+	*red_type5 = 0;
+
+	begin("the neighbors of all instances are asked behind the restart");
+	wait_opens(&dflt, AFI_IP, SAFI_UNICAST);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&dflt, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&red, AFI_IP, SAFI_UNICAST);
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end of one", "complete/ipv4@3");
+	ends(&dflt, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end of the last", "eor/ipv4@3 eor/ipv4@0 complete/ipv4@0");
+	end();
+
+	begin_alone("End-of-RIB is configured when all has ended");
+	(void)bgp_instance_gr_disable_eor_set(&red);
+	neighbor_comes(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("without it", "");
+	(void)bgp_instance_gr_disable_eor_unset(&red);
+	zebra_hears("with it", "eor/ipv4@3");
+	end();
+
+	list_delete(&names);
+}
+
 static void an_instance_ends(void)
 {
 	begin("an instance that ends owes nothing");
@@ -544,6 +711,7 @@ int main(void)
 	another_evpn_instance();
 	behind_the_sources();
 	behind_the_routes();
+	what_a_neighbor_hears();
 	an_instance_ends();
 
 	begin("");
