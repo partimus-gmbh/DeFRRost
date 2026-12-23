@@ -7,8 +7,15 @@
  * whose transport is VXLAN. What the modules take and what they refuse: a
  * document read as a whole, for every state of the domain an entry names,
  * and an accepted configuration that one commit edits.
+ *
+ * What the answer costs: the condition of one entry takes the same time
+ * however many bridge domains there are, and the validation of all of them
+ * grows with their number, not with its square. Only times of one run are
+ * compared, each the shortest of several.
  */
 #include <zebra.h>
+
+#include <time.h>
 
 #include "memory.h"
 #include "yang.h"
@@ -189,6 +196,115 @@ static void run_edit(const struct edit_case *c)
 	lyd_free_all(tree);
 }
 
+/* n bridge domains and one tenant, all in the domain "dc" */
+static struct lyd_node *bridge_domains(unsigned int n)
+{
+	size_t len = 64 + n * 128, at;
+	char *vpls = XMALLOC(MTYPE_TMP, len);
+	struct lyd_node *tree;
+
+	at = snprintfrr(vpls, len, ",\"vpls\":[");
+	for (unsigned int i = 1; i <= n; i++)
+		at += snprintfrr(vpls + at, len - at,
+				 "%s{\"name\":\"b%u\"," ENTRY("\"vni\":%u") "}", i > 1 ? "," : "",
+				 i, i);
+	snprintfrr(vpls + at, len - at, "]");
+	tree = document(VXLAN, vpls, L3VPN("\"l3vni\":1000000"));
+	XFREE(MTYPE_TMP, vpls);
+	return tree;
+}
+
+static uint64_t cpu_ns(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+	return ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+}
+
+#define ROUNDS 5
+
+/* the time of the conditions of the node at path, 0 when one does not hold */
+static uint64_t condition_ns(const struct lyd_node *tree, const char *path)
+{
+	uint64_t start, took, best = UINT64_MAX;
+	struct lyd_node *node = NULL;
+	struct lysc_when **whens;
+	ly_bool holds;
+
+	if (lyd_find_path(tree, path, 0, &node) || !node)
+		return 0;
+	whens = lysc_node_when(node->schema);
+	if (!LYA_COUNT(whens))
+		return 0;
+	for (unsigned int round = 0; round < ROUNDS; round++) {
+		start = cpu_ns();
+		for (unsigned int i = 0; i < 100; i++) {
+			for (LYA_COUNT_T w = 0; w < LYA_COUNT(whens); w++) {
+				holds = 0;
+				if (lyd_eval_xpath4(node, tree, node->schema->module,
+						    lyxp_get_expr(whens[w]->cond),
+						    LY_VALUE_SCHEMA_RESOLVED, whens[w]->prefixes,
+						    NULL, NULL, NULL, NULL, NULL, &holds) ||
+				    !holds)
+					return 0;
+			}
+		}
+		took = cpu_ns() - start;
+		best = MIN(best, took);
+	}
+	return best;
+}
+
+/* the time of the validation of n bridge domains, 0 when they are refused */
+static uint64_t validation_ns(unsigned int n)
+{
+	uint64_t start, took, best = UINT64_MAX;
+
+	for (unsigned int round = 0; round < ROUNDS; round++) {
+		struct lyd_node *tree = bridge_domains(n);
+		bool ok;
+
+		start = cpu_ns();
+		ok = valid(&tree);
+		took = cpu_ns() - start;
+		lyd_free_all(tree);
+		if (!ok)
+			return 0;
+		best = MIN(best, took);
+	}
+	return best;
+}
+
+/* four times the bridge domains take less than limit times the time */
+static void check_growth(const char *name, uint64_t few, uint64_t many, unsigned int limit)
+{
+	bool ok = few && many && many < limit * few;
+
+	printf("   %s: %" PRIu64 " us, with four times the bridge domains %" PRIu64 " us\n", name,
+	       few / 1000, many / 1000);
+	result("cost", name, ok);
+}
+
+#define FEW 2000
+
+static void run_costs(void)
+{
+	static const char *const vni = VPLS_DC "/evpn/vni";
+	static const char *const l3vni = L3VPN_DC "/evpn/l3vni";
+	struct lyd_node *few = bridge_domains(FEW), *many = bridge_domains(4 * FEW);
+
+	/* the same work: 1, a walk of the bridge domains: 4 */
+	check_growth("the condition of a vni", condition_ns(few, vni), condition_ns(many, vni), 2);
+	check_growth("the condition of an l3vni", condition_ns(few, l3vni),
+		     condition_ns(many, l3vni), 2);
+	lyd_free_all(few);
+	lyd_free_all(many);
+
+	/* in proportion: 4, with the square: 16 */
+	check_growth("the validation of all vnis", validation_ns(FEW), validation_ns(4 * FEW), 8);
+}
+
 int main(int argc, char **argv)
 {
 	yang_init(true, false, false);
@@ -199,6 +315,7 @@ int main(int argc, char **argv)
 		run_document(&doc_cases[i]);
 	for (size_t i = 0; i < array_size(edit_cases); i++)
 		run_edit(&edit_cases[i]);
+	run_costs();
 
 	yang_terminate();
 	return fail;
