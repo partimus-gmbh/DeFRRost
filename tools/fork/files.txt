@@ -145,6 +145,8 @@ lib/mgmt_be_daemon.c
 lib/mgmt_be_daemon.h
 lib/model_driven.c
 lib/model_driven.h
+lib/nhg_numbers.c
+lib/nhg_numbers.h
 lib/policy_hold.c
 lib/policy_hold.h
 lib/policy_hold_engines.h
