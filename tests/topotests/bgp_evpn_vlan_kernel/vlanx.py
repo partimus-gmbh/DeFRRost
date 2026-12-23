@@ -25,8 +25,9 @@ JSON object: the kernel release and one record per step.
   record has the rows, the number of messages, the error at the end and
   whether a message had NLM_F_DUMP_INTR. It keeps the answer itself in
   "bytes": each netlink message in base64, the end mark or the error too.
-- read_plain PORT: the same request as zebra sends it, on a socket without
-  strict checking and with no attribute, so without statistics.
+- read_plain PORT: the same request on a socket without strict checking.
+- read_zebra PORT: the request as zebra sends it, without strict checking
+  and with the attribute that asks for statistics.
 - read_then PORT CMD...: the same request, but CMD runs after the first
   message of the answer was taken. The rest of the answer follows, then
   the messages CMD caused.
@@ -38,7 +39,9 @@ JSON object: the kernel release and one record per step.
   one reads the port again as long as a message names it. The record
   counts what the answers were worth, see storm().
 - pairs SEED BURSTS MOVES FULL: the same changes without a pause, and this
-  process reads the port twice in a row all the time, see pairs().
+  process reads the port twice in a row as zebra does, see pairs().
+
+The record of a read has the microseconds it took in "usec".
 
 A row is [first VLAN, last VLAN, flags, state, first VNI or null].
 """
@@ -52,6 +55,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 
 RTM_NEWLINK, RTM_DELLINK, RTM_GETLINK, RTM_SETLINK = 16, 17, 18, 19
 RTM_NEWVLAN, RTM_DELVLAN, RTM_GETVLAN = 112, 113, 114
@@ -68,6 +72,7 @@ IFLA_MASTER, IFLA_TXQLEN, IFLA_AF_SPEC, IFLA_EXT_MASK = 10, 13, 26, 29
 RTEXT_FILTER_BRVLAN = 2
 IFLA_BRIDGE_VLAN_INFO, IFLA_BRIDGE_VLAN_TUNNEL_INFO = 2, 3
 BRIDGE_VLANDB_ENTRY = 1
+DUMP_FLAGS, DUMPF_STATS = 1, 1
 ENTRY_INFO, ENTRY_RANGE, ENTRY_STATE, ENTRY_TUNNEL = 1, 2, 3, 4
 TINFO_ID, TINFO_VID, TINFO_FLAGS = 1, 2, 3
 VINFO_RANGE_BEGIN, VINFO_RANGE_END = 8, 16
@@ -171,7 +176,8 @@ def link_vlans(body):
 class Request:
     """One request at a time, with its own sequence number."""
 
-    def __init__(self, strict=True):
+    def __init__(self, strict=True, stats=False):
+        self.stats = stats
         self.s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
         if strict:
             self.s.setsockopt(SOL_NETLINK, NETLINK_GET_STRICT_CHK, 1)
@@ -179,6 +185,7 @@ class Request:
         self.s.settimeout(TIMEOUT_S)
         self.seq = 0
         self.taken = []
+        self.usec = 0
 
     def send(self, typ, flags, body):
         self.seq += 1
@@ -190,9 +197,10 @@ class Request:
     def dump(self, typ, body, between=None):
         """The bodies of a dump, its error and its interrupted mark. What
         between does happens after the first message was taken. The
-        datagrams are in taken."""
+        datagrams are in taken, the time from the request to the end in usec."""
         out, intr = [], False
         self.taken = []
+        began = time.monotonic_ns()
         self.send(typ, NLM_F_DUMP, body)
         while True:
             self.taken.append(self.s.recv(1 << 20))
@@ -202,6 +210,7 @@ class Request:
                 intr = intr or bool(fl & NLM_F_DUMP_INTR)
                 if t in (NLMSG_DONE, NLMSG_ERROR):
                     err = struct.unpack_from("i", b)[0] if len(b) >= 4 else 0
+                    self.usec = (time.monotonic_ns() - began) // 1000
                     return out, -err, intr
                 out.append(b)
             if between:
@@ -211,6 +220,8 @@ class Request:
     def port(self, ifindex, between=None):
         """RTM_GETVLAN for one interface."""
         body = struct.pack("BBHI", AF_BRIDGE, 0, 0, ifindex)
+        if self.stats:
+            body += attr(DUMP_FLAGS, struct.pack("I", DUMPF_STATS))
         msgs, err, intr = self.dump(RTM_GETVLAN, body, between)
         rows = [r for b in msgs for r in vlan_rows(b)]
         named = sorted({struct.unpack_from("I", b, 4)[0] for b in msgs})
@@ -223,8 +234,9 @@ class Request:
         }
 
     def port_bytes(self, ifindex, between=None):
-        """The same, with the kernel's messages as they came."""
+        """The same, with the kernel's messages as they came and the time."""
         ans = self.port(ifindex, between)
+        ans["usec"] = self.usec
         ans["bytes"] = [
             base64.b64encode(m).decode() for d in self.taken for m in whole_messages(d)
         ]
@@ -264,6 +276,10 @@ class Request:
         for _, _, _, b in messages(self.s.recv(1 << 20)):
             if struct.unpack_from("i", b)[0]:
                 raise RuntimeError("the marker could not be set")
+
+
+def as_zebra():
+    return Request(strict=False, stats=True)
 
 
 class Listener:
@@ -543,6 +559,8 @@ def step(req, lis, verb, args):
         return req.port_bytes(index(args[0]))
     if verb == "read_plain":
         return Request(strict=False).port_bytes(index(args[0]))
+    if verb == "read_zebra":
+        return as_zebra().port_bytes(index(args[0]))
     if verb == "tunnel":
         return {"errno": req.tunnel(index("vx0"), *args)}
     if verb == "read_then":
@@ -557,7 +575,7 @@ def step(req, lis, verb, args):
     if verb == "storm":
         return storm(req, lis, *args)
     if verb == "pairs":
-        ans = pairs(Request(strict=False), *args)
+        ans = pairs(as_zebra(), *args)
         lis.reopen()
         return ans
     raise ValueError(verb)

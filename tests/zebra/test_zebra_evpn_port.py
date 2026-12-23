@@ -13,6 +13,7 @@ class TestZebraEvpnPort(frrtest.TestMultiOut):
 CASES = [
     "kernel: a port without a VLAN is read and has none",
     "kernel: VLANs with VNIs, ranges, a PVID and two states",
+    "kernel: VNI 1 behind a VLAN without a VNI, each VLAN with its statistics",
     "kernel: a VLAN with the tunnel id 0 makes the whole port unreadable",
     "kernel: an answer cut at any byte is unreadable",
     "kernel: an answer with any bit changed gives VLANs that rise or nothing",

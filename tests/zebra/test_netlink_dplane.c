@@ -3174,6 +3174,8 @@ static struct pv_msg pv_msg_of(ifindex_t ifindex, int read, int msg)
 static void port_vlans(struct fake_sock *f, const struct nlmsghdr *h)
 {
 	const struct br_vlan_msg *bvm = NLMSG_DATA(h);
+	const struct rtattr *a =
+		(const struct rtattr *)((const char *)h + NLMSG_SPACE(sizeof(*bvm)));
 	const struct pv_kernel_port *p = NULL;
 	int read = 0;
 
@@ -3181,9 +3183,15 @@ static void port_vlans(struct fake_sock *f, const struct nlmsghdr *h)
 		fk_default(f, h);
 		return;
 	}
-	/* one port's whole table, and no attribute that asks for more */
-	assert((h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP);
-	assert(h->nlmsg_len == NLMSG_LENGTH(sizeof(*bvm)) && bvm->family == AF_BRIDGE);
+	/*
+	 * One port's whole table, with statistics: only then no VLAN without a
+	 * VNI is joined with one of VNI 1.
+	 */
+	assert((h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP && bvm->family == AF_BRIDGE);
+	assert(h->nlmsg_len == NLMSG_SPACE(sizeof(*bvm)) + RTA_LENGTH(sizeof(uint32_t)));
+	assert(a->rta_type == BRIDGE_VLANDB_DUMP_FLAGS &&
+	       a->rta_len == RTA_LENGTH(sizeof(uint32_t)));
+	assert(*(const uint32_t *)RTA_DATA(a) == BRIDGE_VLANDB_DUMPF_STATS);
 	for (int i = 0; i < pv_nasked; i++)
 		read += pv_asked[i] == (ifindex_t)bvm->ifindex;
 	pv_asked[pv_nasked++] = bvm->ifindex;

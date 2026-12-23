@@ -30,6 +30,10 @@ external VXLAN device vx0 and a dummy d0 in br0.
 - A tunnel ID is any 32-bit number to the kernel, 0 and those above a VNI
   included, and a range of the answer goes over that border. Only one that
   another VLAN of the port has is refused.
+- VLANs that are alike are one range of the answer, and for that the kernel
+  takes a VLAN without a tunnel ID as one with 0: VNI 1 behind such a VLAN
+  is lost, and 2, 3 and so on behind it. With statistics, as zebra asks,
+  each VLAN is told alone and is right.
 - The error of a refused or broken answer is in its end mark.
 
 Each case writes what the kernel did to CASE.json in the test's log
@@ -117,6 +121,15 @@ def vids(ans):
     return [v for r in ans["rows"] for v in range(r[0], r[1] + 1)]
 
 
+def each(ans):
+    """The rows of an answer with every VLAN alone."""
+    return [
+        [v, v, r[2], r[3], None if r[4] is None else r[4] + v - r[0]]
+        for r in ans["rows"]
+        for v in range(r[0], r[1] + 1)
+    ]
+
+
 def full(ans):
     """Whether an answer has the FULL scattered mappings and no others."""
     want = [[v, v, 0, FORWARDING, vni_of(v)] for v in range(2, FULL + 2)]
@@ -194,8 +207,9 @@ def test_answer_of_no_port(logdir):
 
 
 def test_answer_to_a_plain_request(logdir):
-    """The request without strict checking and without an attribute is about
-    the one interface too, and its answer is the same."""
+    """The request without strict checking is about the one interface too,
+    and its answer is the same. With statistics it is the same VLAN by
+    VLAN."""
     r = run(
         logdir,
         "plain",
@@ -212,6 +226,16 @@ def test_answer_to_a_plain_request(logdir):
             sh("ip link set vx0 nomaster"),
             ["read_plain", "vx0"],
             ["read_plain", 9999],
+            ["read_zebra", "vx0"],
+            ["read_zebra", 9999],
+            sh("ip link set vx0 master br0"),
+            sh("bridge link set dev vx0 vlan_tunnel on"),
+            ["read_zebra", "vx0"],
+            ["fill", 2000, 100],
+            sh("bridge vlan add dev vx0 vid 10-12"),
+            sh("bridge vlan add dev vx0 vid 10-12 tunnel_info id 1010-1012"),
+            sh("bridge vlan add dev vx0 vid 20 pvid"),
+            ["read_zebra", "vx0"],
         ],
     )
     # not the number of messages: it grows with what the socket read before
@@ -224,14 +248,55 @@ def test_answer_to_a_plain_request(logdir):
     for strict, plain in ((r[4], r[5]), (r[7], r[8])):
         assert [strict[k] for k in keys] == [plain[k] for k in keys]
         assert types(plain) == [RTM_NEWVLAN] * plain["messages"] + [NLMSG_DONE]
-    for rec, want in ((r[10], errno.EINVAL), (r[11], errno.ENODEV)):
+    for rec, want in (
+        (r[10], errno.EINVAL),
+        (r[11], errno.ENODEV),
+        (r[12], errno.EINVAL),
+        (r[13], errno.ENODEV),
+    ):
         assert (rec["rows"], rec["errno"], types(rec)) == ([], want, [NLMSG_DONE])
+    assert (r[16]["rows"], r[16]["messages"], r[16]["errno"]) == ([], 1, 0)
+    assert r[21]["rows"] == each(r[8]) and r[21]["messages"] > 1
+    assert (r[21]["errno"], r[21]["intr"], r[21]["named"]) == (0, False, ["vx0"])
+    assert types(r[21]) == [RTM_NEWVLAN] * r[21]["messages"] + [NLMSG_DONE]
+
+
+def test_vni_1_behind_a_vlan_without_one(logdir):
+    """Without statistics the VNIs 1, 2 and 3 are lost."""
+    r = run(
+        logdir,
+        "vni-one",
+        [
+            sh("bridge vlan add dev vx0 vid 9-15"),
+            sh("bridge vlan add dev vx0 vid 10-12 tunnel_info id 1-3"),
+            sh("bridge vlan add dev vx0 vid 14 pvid"),
+            ["read_plain", "vx0"],
+            ["read_zebra", "vx0"],
+        ],
+    )
+    end = [
+        [13, 13, 0, FORWARDING, None],
+        [14, 14, PVID, FORWARDING, None],
+        [15, 15, 0, FORWARDING, None],
+    ]
+    assert r[4]["errno"] == 0
+    assert (
+        r[4]["rows"]
+        == [
+            [9, 9, 0, FORWARDING, None],
+            [10, 10, 0, FORWARDING, 1],
+            [11, 11, 0, FORWARDING, 2],
+            [12, 12, 0, FORWARDING, 3],
+        ]
+        + end
+    )
+    assert r[3]["rows"] == [[9, 12, 0, FORWARDING, None]] + end
 
 
 def test_answer_of_a_device_for_one_vni(logdir):
     """A device for one VNI has VLANs and no mapping, and a bridge without
     filtering keeps and tells the VLANs of its ports as well."""
-    read = ["read_plain", "vx7"]
+    read = ["read_zebra", "vx7"]
     r = run(
         logdir,
         "one-vni",
@@ -274,6 +339,7 @@ def test_tunnel_ids_that_are_no_vni(logdir):
             sh("bridge vlan add dev vx0 vid 10-20"),
             ["tunnel", 10, 16777214, 13, 16777217],
             ["read_plain", "vx0"],
+            ["read_zebra", "vx0"],
         ],
     )
     taken = errno.EEXIST
@@ -292,6 +358,7 @@ def test_tunnel_ids_that_are_no_vni(logdir):
         [10, 13, 0, FORWARDING, 16777214],
         [14, 20, 0, FORWARDING, None],
     ]
+    assert r[14]["errno"] == 0 and r[14]["rows"] == each(r[13])
 
 
 def test_tunnel_switch(logdir):
@@ -481,6 +548,38 @@ def test_many_mappings(logdir):
     assert live[1] and live[1] != [2340]
     assert full(r[11]) and r[11]["errno"] == 0 and r[11]["messages"] > 1
     assert r[16]["rows"] == [[2, 4001, 0, FORWARDING, 100002]]
+
+
+def test_many_mappings_as_zebra_asks(logdir):
+    """The answer with statistics is right at any size too. The times of
+    both requests are in the test's log directory."""
+    reads = [["read_plain", "vx0"], ["read_zebra", "vx0"]] * 3
+    r = run(
+        logdir,
+        "many-zebra",
+        [["fill", FULL]]
+        + reads
+        + [
+            sh("bridge vlan del dev vx0 vid 2-4094"),
+            sh("bridge vlan add dev vx0 vid 2-4001"),
+            sh("bridge vlan add dev vx0 vid 2-4001 tunnel_info id 100002-104001"),
+        ]
+        + reads,
+    )
+    for scattered in r[1:7]:
+        assert full(scattered) and scattered["errno"] == 0
+    row = [[2, 4001, 0, FORWARDING, 100002]]
+    for plain, zebra in zip(r[10::2], r[11::2]):
+        assert (plain["rows"], plain["errno"]) == (row, 0)
+        assert (zebra["rows"], zebra["errno"]) == (each(plain), 0)
+    for i, what in ((1, "scattered"), (10, "one range")):
+        logger.info(
+            "usec for %d VLANs, %s: %s without statistics, %s with",
+            FULL,
+            what,
+            [rec["usec"] for rec in r[i : i + 6 : 2]],
+            [rec["usec"] for rec in r[i + 1 : i + 6 : 2]],
+        )
 
 
 @pytest.mark.parametrize(
