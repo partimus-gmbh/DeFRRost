@@ -6497,6 +6497,109 @@ static unsigned int suppressed_of(struct bgp_dest *dest)
 	return n;
 }
 
+/* The paths of dest that have a history of flaps. */
+static unsigned int flaps_known(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+	unsigned int n = 0;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		n += pi->extra && pi->extra->damp_info;
+	return n;
+}
+
+static unsigned int damped_of(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+	unsigned int n = 0;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		n += suppressed(pi);
+	return n;
+}
+
+/*
+ * The base has n paths of a prefix that all flapped, in the order of their
+ * ids in the list, the first one with another MED, and an operator clears the
+ * dampening of the prefix. Two flaps suppress a path, one is only remembered.
+ * The first path has two and the others have rest_flaps. What the clear makes
+ * usable goes into the aggregate at once, which frees the others where the
+ * MEDs differ. The clear forgets the flaps of every path.
+ */
+#define DAMPING_TWO_FLAPS                                                                         \
+	"\"dampening\":{\"enabled\":true,\"half-life\":1,\"reuse-threshold\":750,"                \
+	"\"suppress-threshold\":1200,\"max-suppress-time\":1}"
+
+static void walked_dampening_case(unsigned int n, unsigned int rest_flaps, const char *name)
+{
+	struct bgp_path_info *pi, *next;
+	unsigned int i, flap;
+	struct bgp_dest *dest;
+	struct prefix p;
+	struct vty *vty;
+
+	def_unicast = RED_ONE_MED "," DAMPING_TWO_FLAPS;
+	tree_setup();
+	session_up(peer2, true);
+	for (i = 0; i < n; i++)
+		red_receive_path(peer2, "10.30.5.0/24", i, i ? 100 : 0, 100, BGP_ORIGIN_IGP,
+				 "65010", NULL);
+	run_queues();
+	assert(str2prefix("10.30.5.0/24", &p));
+	dest = bgp_node_lookup(def->rib[AFI_IP][SAFI_UNICAST], &p);
+	assert(dest);
+	for (i = 0; i < n; i++) {
+		pi = tied_path(dest, i);
+		for (flap = 0; flap < (i ? rest_flaps : 2); flap++) {
+			bgp_damp_withdraw(pi, dest, AFI_IP, SAFI_UNICAST, 0);
+			bgp_damp_update(pi, dest, AFI_IP, SAFI_UNICAST);
+		}
+	}
+	run_queues();
+	for (i = n; i > 0; i--)
+		bgp_process(def, dest, tied_path(dest, i - 1), AFI_IP, SAFI_UNICAST);
+
+	probe_call(name);
+	for (pi = bgp_dest_get_bgp_path_info(dest), i = 0; pi; pi = pi->next, i++)
+		probe_due("before it", "the path at its place", pi->addpath_rx_id, i);
+	probe_due("before it", "the paths", i, n);
+	probe_due("before it", "the paths whose flaps are known", flaps_known(dest), n);
+	probe_due("before it", "the paths the dampening suppresses", damped_of(dest),
+		  rest_flaps == 2 ? n : 1);
+	probe_due("before it", "the paths the summary suppresses", suppressed_of(dest),
+		  rest_flaps == 2 ? 0 : n - 1);
+	vty = vty_new();
+	vty->type = VTY_TERM;
+	vty->node = ENABLE_NODE;
+	probe_due("the clear", "its answer",
+		  cmd_execute(vty, "clear ip bgp dampening 10.30.5.0/24", NULL, 0), CMD_SUCCESS);
+	vty_close(vty);
+	probe_due("after it", "the paths whose flaps are known", flaps_known(dest), 0);
+	probe_due("after it", "the paths the dampening suppresses", damped_of(dest), 0);
+	probe_due("after it", "the paths the summary suppresses", suppressed_of(dest), 0);
+	probe_end_case("a walk over the paths of a prefix", name);
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = next) {
+		next = pi->next;
+		if (pi->extra && pi->extra->damp_info)
+			bgp_damp_info_free(pi->extra->damp_info, NULL, 0);
+		bgp_withdraw(peer2, &p, pi->addpath_rx_id, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP,
+			     BGP_ROUTE_NORMAL, NULL, NULL, 0);
+	}
+	bgp_dest_unlock_node(dest);
+	run_queues();
+	session_up(peer2, false);
+	tree_reset();
+	run_queues();
+}
+
+static void walked_dampening_cases(void)
+{
+	walked_dampening_case(3, 1, "the clear of its dampening, one of 3 paths suppressed");
+	walked_dampening_case(4, 1, "the clear of its dampening, one of 4 paths suppressed");
+	walked_dampening_case(3, 2, "the clear of its dampening, all 3 paths suppressed");
+}
+
 /* The aggregate goes: every path of TIED_PREFIX is free again, and selected. */
 static void tied_aggregate_gone(const char *red_unicast)
 {
@@ -7277,6 +7380,7 @@ int main(void)
 	drained_siblings_case();
 	copy_audit("the drain of a target");
 	walked_siblings_cases();
+	walked_dampening_cases();
 	copy_audit("a walk over the paths of a prefix");
 	path_walk_case();
 	freed_oldest_case();
