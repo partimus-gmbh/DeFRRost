@@ -5970,6 +5970,24 @@ static bool evpn_type2_mac_is_host(const struct ethaddr *mac)
 }
 
 /*
+ * The part of an UPDATE's attributes that one of its routes gives them: the
+ * Ethernet segment a MAC/IP route names in its NLRI, and whether that segment
+ * is a local one. NULL: the route names none. evpn_nlri_walk() takes it back
+ * before every route, the routes of the UPDATE share attr.
+ */
+static void evpn_nlri_attr_segment_set(struct attr *attr, const esi_t *esi)
+{
+	uint16_t es_flags = bgp_attr_get_es_flags(attr);
+
+	bgp_attr_set_esi(attr, esi);
+	if (esi && bgp_evpn_is_esi_local_and_non_bypass(esi))
+		SET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
+	else
+		UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
+	bgp_attr_set_es_flags(attr, es_flags);
+}
+
+/*
  * Process received EVPN type-2 route (advertise or withdraw).
  * Returns EVPN_NLRI_MALFORMED with err set when the route is malformed.
  */
@@ -5988,7 +6006,6 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	uint8_t num_labels = 0;
 	uint32_t eth_tag;
 	esi_t esi;
-	uint16_t es_flags;
 
 	/* Type-2 route should be either 33, 37 or 49 bytes or an
 	 * additional 3 bytes if there is a second label (VNI):
@@ -6105,15 +6122,7 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	}
 
 	if (attr) {
-		bgp_attr_set_esi(attr, &esi);
-
-		es_flags = bgp_attr_get_es_flags(attr);
-		if (bgp_evpn_is_esi_local_and_non_bypass(bgp_attr_get_esi(attr)))
-			SET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
-		else
-			UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
-		bgp_attr_set_es_flags(attr, es_flags);
-
+		evpn_nlri_attr_segment_set(attr, &esi);
 		bgp_update(peer, (struct prefix *)&p, addpath_id, attr, afi,
 			   safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd,
 			   &label[0], num_labels, 0, NULL, NULL);
@@ -7828,7 +7837,9 @@ struct evpn_nlri_validation {
  * at bgp_nlri_parse_evpn()) is counted, logged and noted in validation.
  * EVPN_NLRI_APPLY has the processors run bgp_update() / bgp_withdraw()
  * against the shared parent attr and skips the malformed routes, which the
- * validation of the UPDATE reported.
+ * validation of the UPDATE reported. Every route starts with the attributes
+ * as the UPDATE has them, whatever the route before it was: the one part a
+ * processor writes is that of evpn_nlri_attr_segment_set().
  *
  * Returns BGP_NLRI_PARSE_OK, or another error code for an NLRI field that
  * cannot be walked (evpn_nlri_next()).
@@ -7855,6 +7866,9 @@ static int evpn_nlri_walk(struct peer *peer, struct attr *attr, const struct bgp
 		ret = evpn_nlri_next(&pnt, lim, addpath, &addpath_id, &rtype, &psize);
 		if (ret != BGP_NLRI_PARSE_OK)
 			return ret;
+
+		if (route_attr)
+			evpn_nlri_attr_segment_set(route_attr, NULL);
 
 		memset(&err, 0, sizeof(err));
 		switch (rtype) {
