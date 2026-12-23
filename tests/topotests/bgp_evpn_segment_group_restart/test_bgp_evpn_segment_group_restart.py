@@ -553,6 +553,7 @@ def test_the_configuration_loads():
 def test_the_show_names_the_numbers():
     """The show says from which numbers bgpd takes those of its groups, the ones
     zebra named, and the groups have numbers of them."""
+    _learn(LOW_FIRST)
     rows = _r1().vtysh_cmd("show bgp l2vpn evpn es-vrf json", isjson=True)
     assert rows, "no segment in a tenant"
     for row in rows:
