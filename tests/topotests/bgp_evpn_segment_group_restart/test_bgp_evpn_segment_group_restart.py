@@ -25,6 +25,7 @@ never there. While none is up, red waits for none.
 """
 
 import collections
+import itertools
 import json
 import os
 import signal
@@ -207,14 +208,23 @@ def _passes(seconds):
 # what the leaves send
 
 
-def _routes(learned):
+def _prefixes(last):
+    "The networks of a tenant that only one leaf has, by the end of its address."
+    return "10.200.%d.0/24" % last, "2001:db8:200:%d::/64" % last
+
+
+def _routes(learned, gone=(), prefixes=False):
     """Of each leaf of a segment the A-D route of the segment, and for each
-    tenant the A-D route of its bridge domain and the MAC/IP routes of the host."""
+    tenant the A-D route of its bridge domain and the MAC/IP routes of the host.
+    The leaves gone have none. With
+    prefixes each leaf has an IP Prefix route of its own too, for each family."""
     routes = []
     for name, segment in SEGMENTS.items():
         tenants = [TENANTS[row.tenant] for row in learned if row.segment == name]
         esi = wire.esi_bytes(segment.esi)
         for vtep in segment.vteps if tenants else ():
+            if vtep in gone:
+                continue
             last = int(vtep.rsplit(".", 1)[1])
             rd = "10.255.0.%d:1" % last
             targets = b"".join(
@@ -240,6 +250,11 @@ def _routes(learned):
                         esi=esi,
                     )
                     routes.append((rd, nlri, target, vtep))
+                for prefix in _prefixes(last) if prefixes else ():
+                    nlri = wire.type5_nlri(rd, prefix, tenant.l3vni)
+                    own = wire.rt_ec(ASN, tenant.l3vni)
+                    own += wire.router_mac_ec("02:aa:00:00:00:%02d" % last)
+                    routes.append((rd, nlri, own, vtep))
     return [
         {
             "rd": rd,
@@ -256,12 +271,13 @@ def _of(node, learned):
     return [row for row in learned if SEGMENTS[row.segment].node == node]
 
 
-def _send(node, learned):
-    "The routes of node alone, by updates of the session that is there."
+def _send(node, learned, **options):
+    """The routes of node alone, by updates of the session that is there. The
+    options are those of _routes()."""
     injector = injectors[node]
     loaded = injector.routes + ".loaded"
     with open(injector.routes, "w", encoding="utf-8") as f:
-        f.write(json.dumps(_routes(learned)))
+        f.write(json.dumps(_routes(learned, **options)))
     if os.path.exists(loaded):
         os.unlink(loaded)
     injector.proc.send_signal(signal.SIGUSR1)
@@ -275,8 +291,8 @@ def _received(node):
     return peer.get("pfxRcd") if peer.get("state") == "Established" else None
 
 
-def _has(node, learned, count=90):
-    want = len(_routes(_of(node, learned)))
+def _has(node, learned, count=90, **options):
+    want = len(_routes(_of(node, learned), **options))
     _expect(lambda: _received(node), want, "the routes of " + node, count=count)
 
 
@@ -288,24 +304,34 @@ def _flows(learned):
     return [Flow(*row, family) for row in learned for family in FAMILIES]
 
 
-def _packets(since):
-    """The packets from the time since on: for each flow the VTEP and the VNI
-    each came to, with the times."""
+def _arrivals(since):
+    """The packets from the time since on: for each flow the time, the VTEP and the
+    VNI it came to, and the turn of the sender."""
     flows = {
         (tenant.senders[i], segment.hosts[i]): Flow(name, where, family)
         for name, tenant in TENANTS.items()
         for where, segment in SEGMENTS.items()
         for i, family in enumerate(FAMILIES)
     }
-    found = collections.defaultdict(lambda: collections.defaultdict(list))
+    found = collections.defaultdict(list)
     for node in SESSION:
         with open(_record(node), encoding="utf-8") as f:
             lines = f.read().split("\n")[:-1]
         for line in lines:
-            when, vtep, vni, source, destination = line.split()
+            when, vtep, vni, source, destination, turn = line.split()
             if float(when) >= since and (source, destination) in flows:
                 flow = flows[(source, destination)]
-                found[flow][(vtep, int(vni))].append(float(when))
+                found[flow].append((float(when), (vtep, int(vni)), int(turn)))
+    return found
+
+
+def _packets(since):
+    """The packets from the time since on: for each flow the VTEP and the VNI
+    each came to, with the times."""
+    found = collections.defaultdict(lambda: collections.defaultdict(list))
+    for flow, arrivals in _arrivals(since).items():
+        for when, place, _ in arrivals:
+            found[flow][place].append(when)
     return found
 
 
@@ -315,11 +341,14 @@ def _own(flow):
     return {(vtep, l3vni) for vtep in SEGMENTS[flow.segment].vteps}
 
 
-def _forwards(learned):
-    "None while the packets of the last second went to the own leaves, to each."
+def _forwards(learned, gone=()):
+    """None while the packets of the last second went to the own leaves, to each
+    but those gone."""
     packets = _packets(time.time() - 1)
     for flow in _flows(learned):
-        if set(packets[flow]) != _own(flow):
+        if set(packets[flow]) != {
+            place for place in _own(flow) if place[0] not in gone
+        }:
             return "%s: %s" % (flow, sorted(packets[flow]))
     return None
 
@@ -342,6 +371,27 @@ def _astray(learned, since):
     return report
 
 
+def _lost(learned, since, gone):
+    """Of the packets to the hosts of learned since the time since, those that came
+    to no leaf of the segment but to one of gone or to none at all: how many, of
+    how many, and when the last one was sent."""
+    lost = sent = last = 0
+    for flow in _flows(learned):
+        good = {place for place in _own(flow) if place[0] not in gone}
+        came = {}
+        for when, place, turn in _arrivals(since).get(flow, ()):
+            if place in good:
+                came[turn] = when
+        assert came, "no packet of %s came" % (flow,)
+        sent += max(came) - min(came) + 1
+        # the next one that came was sent one turn after the last lost one
+        for before, after in itertools.pairwise(sorted(came)):
+            if after - before > 1:
+                lost += after - before - 1
+                last = max(last, came[after] - since)
+    return lost, sent, last
+
+
 def _groups(when):
     "For the log: the groups of the segments."
     text = _r1().vtysh_cmd("show bgp l2vpn evpn es-vrf json")
@@ -362,9 +412,10 @@ def _selected(flow):
     return any("bestpath" in path for path in out.get("paths", []))
 
 
-def _learn(learned, without_restart=()):
+def _learn(learned, without_restart=(), **options):
     """r1 learns the segments one after the other. The nodes without_restart do
-    not have the Graceful Restart capability."""
+    not have the Graceful Restart capability. The options are those of
+    _routes()."""
     tgen = get_topogen()
     for node, address in SESSION.items():
         injectors[node] = exabgp6_peer.Peer(
@@ -382,8 +433,8 @@ def _learn(learned, without_restart=()):
     for count, row in enumerate(learned):
         there = learned[: count + 1]
         node = SEGMENTS[row.segment].node
-        _send(node, _of(node, there))
-        _has(node, there)
+        _send(node, _of(node, there), **options)
+        _has(node, there, **options)
         _expect(lambda there=there: _forwards(there), None, "the packets")
     _groups("before the restart")
 
@@ -399,13 +450,14 @@ def _start():
     start_router_daemons(get_topogen(), "r1", ["bgpd"])
 
 
-def _finish(learned, since):
-    "The routes are selected again. No packet since since went astray."
+def _finish(learned, since, gone=()):
+    """The routes are selected again. No packet since since went astray. The
+    leaves gone are not there any more."""
     for flow in _flows(learned):
         _expect(lambda flow=flow: _selected(flow), True, "%s is selected" % (flow,))
     _groups("after the restart")
     _passes(2)
-    _expect(lambda: _forwards(learned), None, "the packets in the end")
+    _expect(lambda: _forwards(learned, gone), None, "the packets in the end")
     astray = _astray(learned, since)
     assert not astray, "\n".join(astray)
 
@@ -478,26 +530,71 @@ def _c1_is_up_for_long():
     _expect(says_no, False, "c1 says that it did not restart")
 
 
-def test_a_neighbor_of_the_tenant_is_down():
-    """The leaves are there again, and c1. The routes of red wait for the other
-    neighbor in red, until the time of the wait is over."""
-    _learn(HIGH_FIRST)
+@pytest.fixture(name="c1")
+def fixture_c1():
+    "c1 is there for the test."
     _c1_link("up")
-    try:
-        _c1_is_up_for_long()
-        since = _restart()
-        # c1 comes when bgpd has its configuration, so bgpd knows of the other
-        _c1_link("down")
-        _start()
-        for node in SESSION:
-            _has(node, HIGH_FIRST)
-        _c1_link("up")
-        _expect(_c1_restarts, False, "c1 is there and did not restart")
-        for node in SESSION:
-            injectors[node].end_of_rib()
-        _finish(HIGH_FIRST, since)
-    finally:
-        _c1_link("down")
+    yield
+    _c1_link("down")
+
+
+def _start_with_one_neighbor_down(learned, **options):
+    """bgpd starts, and the leaves are there again, and c1. The routes of red
+    wait for the other neighbor in red, until the time of the wait is over. The
+    time at which the last leaf says that this is all."""
+    # c1 comes when bgpd has its configuration, so bgpd knows of the other
+    _c1_link("down")
+    _start()
+    for node in SESSION:
+        _has(node, learned, **options)
+    _c1_link("up")
+    _expect(_c1_restarts, False, "c1 is there and did not restart")
+    said = time.time()
+    for node in SESSION:
+        injectors[node].end_of_rib()
+    return said
+
+
+@pytest.mark.usefixtures("c1")
+def test_a_neighbor_of_the_tenant_is_down():
+    "The routes of red wait behind those of the leaves."
+    _learn(HIGH_FIRST)
+    _c1_is_up_for_long()
+    since = _restart()
+    _start_with_one_neighbor_down(HIGH_FIRST)
+    _finish(HIGH_FIRST, since)
+
+
+@pytest.mark.usefixtures("c1")
+@pytest.mark.parametrize("when", ["bgpd-away", "tenant-waits"])
+def test_a_leaf_of_a_segment_fails(when):
+    """One of the two leaves of a segment is gone, and its routes. r1 learns the
+    segments in the order from before. The packets go to the other leaf when
+    bgpd has the word of the leaves, although red still waits. The leaves have
+    networks of their own in red, whose kept routes hold them as next hops:
+    without those the kernel passes over a leaf that has no neighbor entry."""
+    leaf = SEGMENTS["low"].vteps[0]
+    low = LOW_FIRST[:1]
+    _learn(LOW_FIRST, prefixes=True)
+    _c1_is_up_for_long()
+    since = _restart()
+    if when == "bgpd-away":
+        _send("p1", low, gone=(leaf,), prefixes=True)
+        told = _start_with_one_neighbor_down(LOW_FIRST, gone=(leaf,), prefixes=True)
+    else:
+        _start_with_one_neighbor_down(LOW_FIRST, prefixes=True)
+        _passes(4)
+        told = time.time()
+        _send("p1", low, gone=(leaf,), prefixes=True)
+        _has("p1", LOW_FIRST, gone=(leaf,), prefixes=True)
+    _passes(4)
+    waits = [flow for flow in _flows(low) if not _selected(flow)]
+    assert waits == _flows(low), "red waits only for %s" % waits
+    _finish(LOW_FIRST, since, gone=(leaf,))
+    lost, sent, last = _lost(low, told, (leaf,))
+    report = "%d of %d packets lost, the last after %.1f s" % (lost, sent, last)
+    logger.info("%s: %s", when, report)
+    assert last < 2, report
 
 
 def test_a_neighbor_without_graceful_restart():
