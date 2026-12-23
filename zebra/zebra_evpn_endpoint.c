@@ -129,7 +129,7 @@ static void decide_vrf(struct zevpn_ep *ep, const struct zevpn_ep_facts *f)
 		return;
 
 	at = f->record(ep->link, f->arg);
-	for (int steps = 0; at && steps <= ZEVPN_EP_MASTERS_MAX; steps++) {
+	for (int masters = 0; at; masters++) {
 		if (at->kind == ZEBRA_IF_VRF) {
 			ep->vrf_known = true;
 			ep->vrf = at->ifindex;
@@ -140,6 +140,8 @@ static void decide_vrf(struct zevpn_ep *ep, const struct zevpn_ep_facts *f)
 			ep->vrf = VRF_DEFAULT;
 			return;
 		}
+		if (masters == ZEVPN_EP_MASTERS_MAX)
+			return;
 		at = master_of(f, at);
 	}
 }
