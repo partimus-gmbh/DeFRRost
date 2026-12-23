@@ -60,6 +60,7 @@ CHECKS += [
     )
 ]
 CHECKS += [
+    "the copies of one host under a summary: strip-symmetric takes all",
     "a host that moved to a local segment",
     "a host that moved to a local segment: strip-symmetric",
     "accept-symmetric while it is there",

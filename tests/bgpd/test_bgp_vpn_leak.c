@@ -6161,6 +6161,217 @@ static void drained_siblings_case(void)
 	session_up(peer3, false);
 }
 
+/* RED's neighbor sends a path of prefix, with the path id given. */
+static void red_receive_id(const char *prefix, uint32_t id, uint32_t med, uint32_t local_pref,
+			   uint8_t origin, const char *aspath)
+{
+	struct attr attr;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	bgp_attr_default_set(&attr, red, origin);
+	aspath_unintern(&attr.aspath);
+	attr.aspath = aspath_intern(aspath_str2aspath(aspath, ASNOTATION_PLAIN));
+	attr.nexthop = red_peer->connection->su.sin.sin_addr;
+	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+	attr.mp_nexthop_len = 0;
+	bgp_attr_set_med(&attr, med);
+	attr.local_pref = local_pref;
+	bgp_attr_set(&attr, BGP_ATTR_LOCAL_PREF);
+	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
+	attr.attr_intern_reuse.parsed_attr = &attr;
+	bgp_update(red_peer, &p, id, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP,
+		   BGP_ROUTE_NORMAL, NULL, NULL, 0, 0, NULL, NULL);
+	bgp_attr_unintern_sub(&attr);
+}
+
+static void red_withdraw_ids(const char *prefix, uint32_t first, uint32_t last)
+{
+	struct prefix p;
+	uint32_t id;
+
+	assert(str2prefix(prefix, &p));
+	for (id = first; id <= last; id++)
+		bgp_withdraw(red_peer, &p, id, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP,
+			     BGP_ROUTE_NORMAL, NULL, NULL, 0);
+}
+
+#define RED_SUMMARY_ONLY "\"aggregate\":[{\"prefix\":\"10.30.0.0/15\",\"summary-only\":true}]"
+
+enum walk_event {
+	WALK_CLEARING,
+	WALK_CLEAR_QUEUE,
+	WALK_STALE,
+	WALK_LLGR,
+};
+
+/* The live paths of the list of dest, those of them not long-lived stale for WALK_LLGR. */
+static unsigned int walk_missed(struct bgp_dest *dest, enum walk_event event)
+{
+	struct bgp_path_info *pi;
+	struct community *com;
+	unsigned int n = 0;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		com = bgp_attr_get_community(pi->attr);
+		if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) ||
+		    (event == WALK_LLGR && com && community_include(com, COMMUNITY_LLGR_STALE)))
+			continue;
+		n++;
+	}
+	return n;
+}
+
+/* The queue of the destinations that a clear of the routes of from walks. */
+static void run_clear_queue(struct peer *from)
+{
+	struct event ev = { .arg = from->clear_node_queue,
+			    .master = bm->master,
+			    .yield = ULONG_MAX };
+
+	monotime(&ev.real);
+	assert(!work_queue_empty(from->clear_node_queue));
+	while (!work_queue_empty(from->clear_node_queue)) {
+		event_cancel(&from->clear_node_queue->event);
+		work_queue_run(&ev);
+	}
+}
+
+/*
+ * RED's neighbor sends n paths of a prefix, the first one with another MED,
+ * and an event of its session walks them: the clearing of a session that
+ * went, alone or in a batch, the end of its stale routes or the long-lived
+ * stale mark. The first path the walk takes can
+ * bring the summary, which suppresses the others. The walk takes them all.
+ */
+static void walked_siblings_case(enum walk_event event, unsigned int n, const char *aggregate,
+				 const char *name)
+{
+	struct bgp_clearing_info *cinfo;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	unsigned int i;
+
+	covering_setup(BLUE_LEAKS_NO_IMPORT, "", NULL);
+	unicast[I_RED] = aggregate;
+	more[I_RED] = RED_NEIGHBOR;
+	tree_setup();
+	red_peer = lookup(red, "192.0.2.9");
+	assert(red_peer);
+	session_up(red_peer, true);
+	for (i = 0; i < n; i++)
+		red_receive_id("10.30.4.0/24", i, i ? 100 : 0, 100, BGP_ORIGIN_IGP, "65010");
+	run_queues();
+	pi = red_path_of("10.30.4.0/24", red_peer, 0);
+	assert(pi);
+	dest = pi->net;
+	probe_call(name);
+	probe_due("before it", "the paths", walk_missed(dest, event), n);
+	probe_due("before it", "the MED of the first path",
+		  bgp_dest_get_bgp_path_info(dest)->attr->med, 0);
+	switch (event) {
+	case WALK_CLEARING:
+		bgp_clearing_batch_begin(red);
+		assert(bgp_clearing_batch_add_peer(red, red_peer));
+		cinfo = bgp_clearing_info_first(&red->clearing_list);
+		assert(cinfo);
+		bgp_clear_route_batch(cinfo);
+		break;
+	case WALK_CLEAR_QUEUE:
+		bgp_clear_route_remove(red_peer, AFI_IP, SAFI_UNICAST);
+		run_clear_queue(red_peer);
+		break;
+	case WALK_STALE:
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			bgp_path_info_set_flag(dest, pi, BGP_PATH_STALE);
+		bgp_clear_stale_route(red_peer, AFI_IP, SAFI_UNICAST);
+		break;
+	case WALK_LLGR:
+		bgp_set_llgr_stale(red_peer, AFI_IP, SAFI_UNICAST);
+		break;
+	}
+	probe_due("after it", "the paths missed", walk_missed(dest, event), 0);
+	probe_due("after it", "the summary", !!red_summary(),
+		  event == WALK_LLGR && !strcmp(aggregate, RED_SUMMARY_ONLY));
+	probe_end_case("a walk over the paths of a prefix", name);
+	/* what the walk left */
+	red_withdraw_ids("10.30.4.0/24", 0, n - 1);
+	run_queues();
+	session_up(red_peer, false);
+	covering_end();
+}
+
+/* RED's route of prefix that the kernel has, redistributed. */
+static void red_kernel_route(const char *prefix, uint32_t metric)
+{
+	union g_addr nexthop = { .ipv4.s_addr = htonl(0xc000020a) };
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	bgp_redistribute_add(red, &p, &nexthop, 0, NEXTHOP_TYPE_IPV4, 0, BLACKHOLE_UNSPEC, metric,
+			     ZEBRA_ROUTE_KERNEL, 0, 0, 0, NULL);
+}
+
+/*
+ * RED has a prefix as a network, from its neighbor and redistributed, in the
+ * order of the list, the network with another MED, and its VRF goes down:
+ * the walk that takes the first and the last one passes the second.
+ */
+static void walked_own_case(void)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	unsigned int own = 0;
+
+	covering_setup(BLUE_LEAKS_NO_IMPORT, "", NULL);
+	unicast[I_RED] = RED_ONE_MED "," REDIST_KERNEL;
+	more[I_RED] = RED_NEIGHBOR;
+	tree_setup();
+	red_peer = lookup(red, "192.0.2.9");
+	assert(red_peer);
+	session_up(red_peer, true);
+	red_kernel_route("10.30.4.0/24", 100);
+	red_receive_id("10.30.4.0/24", 0, 100, 100, BGP_ORIGIN_IGP, "65010");
+	unicast[I_RED] = RED_ONE_MED "," REDIST_KERNEL "," NETWORKS(NETWORK("10.30.4.0/24"));
+	tree_setup();
+	pi = red_path_of("10.30.4.0/24", red_peer, 0);
+	assert(pi);
+	dest = pi->net;
+	run_queues();
+	/* the neighbor's path changes, then the network: both wait for the selection */
+	red_receive_id("10.30.4.0/24", 0, 100, 50, BGP_ORIGIN_IGP, "65010");
+	pi = red_path("10.30.4.0/24", BGP_ROUTE_STATIC);
+	assert(pi);
+	bgp_process(red, dest, pi, AFI_IP, SAFI_UNICAST);
+	probe_call("RED's VRF goes down");
+	pi = bgp_dest_get_bgp_path_info(dest);
+	probe_due("before it", "the network is first", pi->sub_type == BGP_ROUTE_STATIC, true);
+	probe_due("before it", "the neighbor's path is next",
+		  pi->next && pi->next->peer == red_peer, true);
+	bgp_purge_static_redist_routes(red);
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		own += pi->peer == red->peer_self && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
+	probe_due("after it", "RED's own paths", own, 0);
+	probe_end_case("a walk over the paths of a prefix", "RED's own ones, its VRF down");
+	red_withdraw_ids("10.30.4.0/24", 0, 0);
+	run_queues();
+	session_up(red_peer, false);
+	covering_end();
+}
+
+static void walked_siblings_cases(void)
+{
+	walked_siblings_case(WALK_CLEARING, 3, RED_ONE_MED, "a clearing, 3 paths, one MED");
+	walked_siblings_case(WALK_CLEARING, 4, RED_ONE_MED, "a clearing, 4 paths, one MED");
+	walked_siblings_case(WALK_CLEARING, 3, RED_SUMMARY_ONLY, "a clearing, 3 paths, any MED");
+	walked_siblings_case(WALK_CLEARING, 4, RED_SUMMARY_ONLY, "a clearing, 4 paths, any MED");
+	walked_siblings_case(WALK_CLEAR_QUEUE, 3, RED_ONE_MED, "a queued clear, 3 paths");
+	walked_siblings_case(WALK_CLEAR_QUEUE, 4, RED_ONE_MED, "a queued clear, 4 paths");
+	walked_siblings_case(WALK_STALE, 4, RED_ONE_MED, "the end of stale routes, 4 paths");
+	walked_siblings_case(WALK_LLGR, 4, RED_ONE_MED, "the long-lived stale mark, 4 paths");
+	walked_own_case();
+}
+
 /*
  * The end of an instance that imports: from the start of its end on it has
  * no import, also when its RD goes, which decides the accept-own routes
@@ -6409,6 +6620,8 @@ int main(void)
 	copy_audit("an aggregate of one MED");
 	drained_siblings_case();
 	copy_audit("the drain of a target");
+	walked_siblings_cases();
+	copy_audit("a walk over the paths of a prefix");
 	reap_selection_cases();
 	reap_clearing_cases();
 	copy_audit("the reap of a VPN path");
