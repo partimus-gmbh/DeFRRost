@@ -29,6 +29,8 @@ TestBgpGrTimers.okfail("instance that ended: no selection deferral starts")
 TestBgpGrTimers.okfail("instance that ended: no wait is open")
 TestBgpGrTimers.okfail("instance that ended: no tier-2 selection deferral starts")
 TestBgpGrTimers.okfail("instance that ended: no tier-2 wait is open")
+TestBgpGrTimers.okfail("selection deferral that expires: the wait ended")
+TestBgpGrTimers.okfail("selection deferral that expires: its argument is freed")
 
 for timer in ["restart timer", "long-lived stale timer"]:
     TestBgpGrTimers.okfail("configured neighbor, %s: waits" % timer)
