@@ -498,6 +498,7 @@ struct dplane_tc_qdisc_notify_info {
 	int kind; /* enum tc_qdisc_kind */
 	ifindex_t ifindex;
 	uint32_t major_handle; /* TC_H_MAJ(tcm->tcm_handle) */
+	bool has_block;
 	enum dplane_tc_qdisc_notify_e notify_type;
 };
 
@@ -4395,6 +4396,13 @@ const struct tc_filter *dplane_ctx_tc_filter_notify_get_filter(const struct zebr
 	return &ctx->u.tc_filter_notify.filter;
 }
 
+bool dplane_ctx_tc_qdisc_notify_has_block(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.tc_qdisc_notify.has_block;
+}
+
 enum dplane_tc_qdisc_notify_e dplane_ctx_tc_qdisc_notify_get_type(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -7409,7 +7417,7 @@ enum zebra_dplane_result dplane_port_vlan_read(const struct dplane_port_vlan_ask
 
 enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_notify_e notify_type,
 							bool startup, int kind, ifindex_t ifindex,
-							uint32_t major_handle)
+							uint32_t major_handle, bool has_block)
 {
 	struct zebra_dplane_ctx *ctx;
 
@@ -7421,6 +7429,7 @@ enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_not
 	ctx->u.tc_qdisc_notify.kind = kind;
 	ctx->u.tc_qdisc_notify.ifindex = ifindex;
 	ctx->u.tc_qdisc_notify.major_handle = major_handle;
+	ctx->u.tc_qdisc_notify.has_block = has_block;
 	ctx->u.tc_qdisc_notify.notify_type = notify_type;
 
 	dplane_provider_enqueue_to_zebra(ctx);

@@ -27,6 +27,7 @@ DEFINE_MTYPE_STATIC(ZEBRA, TC_FILTER, "TC filter");
 
 DEFINE_HOOK(zebra_tc_filter_event, (const struct zebra_tc_filter_event *event), (event));
 DEFINE_HOOK(zebra_tc_ingress_deleted, (ifindex_t ifindex), (ifindex));
+DEFINE_HOOK(zebra_tc_ingress_added, (ifindex_t ifindex), (ifindex));
 DEFINE_HOOK(zebra_tc_result, (const struct zebra_tc_result *result), (result));
 DEFINE_HOOK(zebra_tc_filter_read_done, (ifindex_t ifindex, bool done), (ifindex, done));
 DEFINE_HOOK(zebra_tc_reads_done, (), ());

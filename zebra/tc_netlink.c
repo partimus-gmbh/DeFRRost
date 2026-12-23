@@ -861,7 +861,8 @@ int netlink_qdisc_change(struct nlmsghdr *h, int startup, void *arg)
 	 * thread.
 	 */
 	dplane_tc_qdisc_notify_enqueue(notify_type, !!startup, kind, tcm->tcm_ifindex,
-				       TC_H_MAJ(tcm->tcm_handle));
+				       TC_H_MAJ(tcm->tcm_handle),
+				       tb[TCA_INGRESS_BLOCK] || tb[TCA_EGRESS_BLOCK]);
 
 	return 0;
 }

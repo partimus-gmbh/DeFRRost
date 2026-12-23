@@ -676,6 +676,8 @@ enum tc_flower_action dplane_ctx_tc_filter_get_action(const struct zebra_dplane_
 int dplane_ctx_tc_qdisc_notify_get_kind(const struct zebra_dplane_ctx *ctx);
 ifindex_t dplane_ctx_tc_qdisc_notify_get_ifindex(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_tc_qdisc_notify_get_major_handle(const struct zebra_dplane_ctx *ctx);
+/* a hook of it has the filters of a shared block */
+bool dplane_ctx_tc_qdisc_notify_has_block(const struct zebra_dplane_ctx *ctx);
 enum dplane_tc_qdisc_notify_e
 dplane_ctx_tc_qdisc_notify_get_type(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_tc_filter_notify_is_deleted(const struct zebra_dplane_ctx *ctx);
@@ -1158,7 +1160,7 @@ dplane_tc_filter_update(struct zebra_tc_filter *filter);
  */
 enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_notify_e notify_type,
 							bool startup, int kind, ifindex_t ifindex,
-							uint32_t major_handle);
+							uint32_t major_handle, bool has_block);
 
 /*
  * Enqueue a kernel TC filter notification, decoded by the dplane, to the
