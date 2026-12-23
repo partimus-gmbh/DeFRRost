@@ -57,5 +57,12 @@ for check in [
     "another L3VNI in the place of RED's: no route of the first one's route target stays",
     "another L3VNI in the place of RED's: no route of the first one's route target comes in",
     "RED's instance ended after that, a route of the first L3VNI's route target reads no instance",
+    "a commit that removes the subnet's last bridge domain withdraws its route",
+    "zebra's late delete of that subnet leaves no route",
+    "a commit that replaces the L3VNI too withdraws the route",
+    "zebra's add of the other L3VNI does not announce the subnet again",
+    "zebra's late delete of the subnet after it leaves no route",
+    "a commit that replaces the L3VNI alone announces the subnet under the other one",
+    "a subnet two bridge domains have stays when a commit removes one",
 ]:
     TestBgpModelEvpnL3vni.okfail(check)

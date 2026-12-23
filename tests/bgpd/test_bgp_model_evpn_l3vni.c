@@ -31,6 +31,8 @@
  *   RED imports by the new one's route target alone, and no route target
  *   leads to RED's instance after its end;
  * - the instance made again, the IP-VRF ended in every published state;
+ * - a subnet whose bridge domain a commit ends before zebra says so, with the
+ *   L3VNI replaced by the same commit and without;
  * - the instance lookups of a connect, a DONE and an echo do not grow with
  *   the number of IP-VRFs.
  */
@@ -72,6 +74,8 @@ static int failed;
 /* the tree of the next commit: RED's L3VNI (0: no IP-VRF), BLUE and GREEN beside RED */
 static vni_t red_l3vni;
 static bool three;
+/* and the bridge domains of RED, bd200 (VNI 200) and bd300 (VNI 300) */
+static bool bd200, bd300;
 
 /* the connection to zebra, and the requests of replays sent over it */
 static bool connected = true;
@@ -197,24 +201,41 @@ static void tenant_text(char *text, size_t size, const char *name, vni_t l3vni)
 		   name, name, ipvrf);
 }
 
+/* The bridge domains of RED, bd200 and bd300 as far as the tree has them. */
+static void vpls_text(char *text, size_t size)
+{
+	static const char entry[] = "%s{"
+				    "\"name\":\"bd%u\",\"vrf\":\"RED\",\"domain\":[{"
+				    "\"name\":\"dc\",\"evpn\":{"
+				    "\"vni\":%u}}]}";
+	int len = 0;
+
+	text[0] = '\0';
+	if (bd200)
+		len = snprintfrr(text, size, entry, "", 200, 200);
+	if (bd300)
+		snprintfrr(text + len, size - len, entry, bd200 ? "," : "", 300, 300);
+}
+
 static void commit(void)
 {
-	char red_text[512], blue_text[512] = "", green_text[512] = "";
-	char text[2048];
+	char red_text[512], blue_text[512] = "", green_text[512] = "", bds_text[512];
+	char text[2560];
 
 	tenant_text(red_text, sizeof(red_text), "RED", red_l3vni);
 	if (three) {
 		tenant_text(blue_text, sizeof(blue_text), "BLUE", 5000);
 		tenant_text(green_text, sizeof(green_text), "GREEN", 6000);
 	}
+	vpls_text(bds_text, sizeof(bds_text));
 	snprintfrr(text, sizeof(text),
 		   "{\"frr-services:services\":{"
 		   "\"domain\":[{"
 		   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
-		   "\"vxlan\":{}}}]},\"frr-vrf:vrf\":[{"
+		   "\"vxlan\":{}}}],\"vpls\":[%s]},\"frr-vrf:vrf\":[{"
 		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		   "\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"}}%s%s%s]}",
-		   red_text, blue_text, green_text);
+		   bds_text, red_text, blue_text, green_text);
 	if (model_committed(text))
 		return;
 	printf("refused: %s\n", model_refusal());
@@ -416,6 +437,7 @@ static void red_link(vrf_id_t id)
 static void fresh(void)
 {
 	three = false;
+	bd200 = bd300 = false;
 	red_l3vni = 4000;
 	given("the empty configuration", model_committed(NULL) && !red());
 	vrf_gone("RED");
@@ -868,6 +890,118 @@ static void replaced_cases(void)
 	drain(base);
 }
 
+/* zebra's add of the bridge domain vni, its SVI in RED. */
+static void add_bd(vni_t vni)
+{
+	struct in_addr mcast = {};
+	struct ipaddr originator;
+
+	str2ipaddr("10.0.0.1", &originator);
+	bgp_model_evpn_vni_add(base, vni, &originator, RED_ID, mcast, (ifindex_t)vni + 1000);
+}
+
+/* The subnet of every case. */
+#define SUBNET "192.0.2.0/24"
+
+/*
+ * zebra's word on the subnet of the bridge domain vni, in RED: bgpd takes it as
+ * the handler of the message does (bgp_zebra_process_local_ip_prefix()).
+ */
+static void subnet(vni_t vni, bool up)
+{
+	struct prefix p;
+
+	str2prefix(SUBNET, &p);
+	bgp_evpn_zebra_prefix_seen(red(), &p, up);
+	if (up)
+		bgp_evpn_advertise_type5_route(red(), NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
+	else
+		bgp_evpn_type5_unsourced_withdraw(red(), &p);
+}
+
+/* The IP prefix routes of the subnet that bgpd announces, whatever their RD. */
+static unsigned int subnet_routes(void)
+{
+	struct bgp_path_info *pi;
+	struct prefix_evpn evp;
+	struct bgp_table *table;
+	struct bgp_dest *dest;
+	struct bgp_rd_iter it;
+	unsigned int n = 0;
+	struct prefix p;
+
+	str2prefix(SUBNET, &p);
+	build_type5_prefix_from_ip_prefix(&evp, &p);
+	for (table = bgp_rd_first(&it, base->rib[AFI_L2VPN][SAFI_EVPN]); table;
+	     table = bgp_rd_next(&it)) {
+		dest = bgp_node_lookup(table, (struct prefix *)&evp);
+		if (!dest)
+			continue;
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+				n++;
+		bgp_dest_unlock_node(dest);
+	}
+	return n;
+}
+
+/* RED published with bd200, whose subnet is announced. */
+static void live_subnet(void)
+{
+	live();
+	bd200 = true;
+	commit();
+	add_bd(200);
+	subnet(200, true);
+	given("the subnet of bd200 announced", subnet_routes() == 1);
+}
+
+/*
+ * A subnet's IP prefix route lives as long as a bridge domain of the tenant
+ * has the subnet. One commit ends the bridge domain in bgpd, zebra says so
+ * later: with its own commit, whatever else that commit changes.
+ */
+static void subnet_cases(void)
+{
+	live_subnet();
+	bd200 = false;
+	commit();
+	check("a commit that removes the subnet's last bridge domain withdraws its route",
+	      subnet_routes() == 0);
+	subnet(200, false);
+	check("zebra's late delete of that subnet leaves no route", subnet_routes() == 0);
+
+	live_subnet();
+	bd200 = false;
+	commit_l3vni(4001);
+	check("a commit that replaces the L3VNI too withdraws the route", subnet_routes() == 0);
+	del(4000, RED_ID);
+	add(4001, RED_ID);
+	given("RED holds the other L3VNI", holds("RED", 4001));
+	check("zebra's add of the other L3VNI does not announce the subnet again",
+	      subnet_routes() == 0);
+	subnet(200, false);
+	check("zebra's late delete of the subnet after it leaves no route", subnet_routes() == 0);
+
+	live_subnet();
+	commit_l3vni(4001);
+	del(4000, RED_ID);
+	add(4001, RED_ID);
+	given("RED holds the other L3VNI", holds("RED", 4001));
+	check("a commit that replaces the L3VNI alone announces the subnet under the other one",
+	      subnet_routes() == 1);
+
+	live_subnet();
+	bd300 = true;
+	commit();
+	add_bd(300);
+	subnet(300, true);
+	bd200 = false;
+	commit();
+	check("a subnet two bridge domains have stays when a commit removes one",
+	      subnet_routes() == 1);
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -884,6 +1018,7 @@ int main(int argc, char **argv)
 	lookup_cases();
 	lost_cases();
 	replaced_cases();
+	subnet_cases();
 
 	zlog_target_replace(&capture, NULL);
 	model_committed(NULL);
