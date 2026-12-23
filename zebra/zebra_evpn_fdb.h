@@ -400,8 +400,8 @@ extern void zfdb_dev_table_kick(struct zfdb_dev_table *table, const struct zfdb_
 /* The same for each object of the device's VNI */
 extern void zfdb_dev_table_kick_vni(struct zfdb_dev_table *table, ifindex_t ifindex,
 				    int64_t incarnation, vni_t vni);
-/* Send the operation of one key now, if it is due */
-extern void zfdb_dev_table_send_key(struct zfdb_dev_table *table, const struct zfdb_dev_key *key);
+/* A kick, and the operation is sent now: something else goes behind it */
+extern void zfdb_dev_table_write(struct zfdb_dev_table *table, const struct zfdb_dev_key *key);
 /* Send all that is due */
 extern void zfdb_dev_table_send_due(struct zfdb_dev_table *table);
 /* The timer: send what has been on hold for long enough, the oldest first */

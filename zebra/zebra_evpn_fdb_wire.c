@@ -299,10 +299,8 @@ void zfdb_dev_write(const struct interface *ifp, vni_t vni, const struct ethaddr
 	struct zfdb_dev_table *table = table_get();
 	struct zfdb_dev_key key = key_of(ifp, vni, mac);
 
-	if (!table || !key.incarnation)
-		return;
-	zfdb_dev_table_kick(table, &key);
-	zfdb_dev_table_send_key(table, &key);
+	if (table && key.incarnation)
+		zfdb_dev_table_write(table, &key);
 }
 
 void zfdb_dev_send_due(void)
