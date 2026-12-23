@@ -13,6 +13,7 @@
 #define _FRR_TEST_BGP_EVPN_LOCAL_DEFERRED_H
 
 #include "prefix.h"
+#include "zclient.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_route.h"
@@ -21,8 +22,11 @@ extern int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp
 					  safi_t safi, struct bgp_path_info *p, struct peer *peer,
 					  int connected, const struct prefix *orig_prefix,
 					  struct bgp_path_info *source_bpi);
-extern void __wrap_bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *info,
-					   struct bgp *of, bool install, struct evpn_bd *vpn,
-					   bool is_sync);
+extern enum zclient_send_status __wrap_evpn_zebra_install(struct bgp *of, struct evpn_bd *vpn,
+							  const struct prefix_evpn *p,
+							  struct bgp_path_info *pi);
+extern enum zclient_send_status __wrap_evpn_zebra_uninstall(struct bgp *of, struct evpn_bd *vpn,
+							    const struct prefix_evpn *p,
+							    struct bgp_path_info *pi, bool is_sync);
 
 #endif /* _FRR_TEST_BGP_EVPN_LOCAL_DEFERRED_H */
