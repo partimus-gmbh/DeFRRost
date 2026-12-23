@@ -282,6 +282,8 @@ tests/bgpd/test_bgp_gr_evpn_wait.c
 tests/bgpd/test_bgp_gr_evpn_wait.h
 tests/bgpd/test_bgp_gr_table.c
 tests/bgpd/test_bgp_gr_timers.c
+tests/bgpd/test_bgp_gr_words.c
+tests/bgpd/test_bgp_gr_words.h
 tests/bgpd/test_bgp_instance_cfg_rules.c
 tests/bgpd/test_bgp_instance_cfg_rules.h
 tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.c

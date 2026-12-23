@@ -1823,6 +1823,22 @@ tests_bgpd_test_bgp_gr_table_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_gr_table_SOURCES = tests/bgpd/test_bgp_gr_table.c
 EXTRA_DIST += tests/bgpd/test_bgp_gr_table.py
 
+# what zebra hears of a graceful restart
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_gr_words
+endif
+tests_bgpd_test_bgp_gr_words_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_gr_words_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_gr_words_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_words_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=zclient_capabilities_send \
+	# end
+tests_bgpd_test_bgp_gr_words_SOURCES = \
+	tests/bgpd/test_bgp_gr_words.c \
+	tests/bgpd/test_bgp_gr_words.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_gr_words.py
+
 # the slot of a destination in the queue to zebra: its table, and a host
 # through every sequence of changes with bgpd and zebra as models
 if BGPD

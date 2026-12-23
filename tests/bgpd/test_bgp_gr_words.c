@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What zebra hears of a graceful restart: the record of an instance, that a
+ * table waits, and that it is complete. In which order, and what of it again
+ * when zebra or the VRF is a new one.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "frrevent.h"
+#include "linklist.h"
+#include "memory.h"
+#include "printfrr.h"
+#include "privs.h"
+#include "vrf.h"
+#include "zclient.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_zebra.h"
+
+#include "tests/bgpd/test_bgp_gr_words.h"
+
+/* need these to link in libbgp */
+struct zebra_privs_t bgpd_privs = {};
+
+static struct event_loop *master;
+static struct bgp_master test_bm;
+static struct bgp dflt, red;
+static struct vrf red_vrf;
+static struct peer neighbor;
+static struct zclient session;
+static int failed;
+
+/* what zebra heard, one word for each message */
+static char heard[1024];
+/* the message that fails and takes the connection with it, counted from 1 */
+static int fails_at;
+
+enum zclient_send_status __wrap_zclient_capabilities_send(uint32_t cmd, struct zclient *zclient,
+							  struct zapi_cap *api)
+{
+	static const char *const says[] = {
+		[ZEBRA_CLIENT_GR_CAPABILITIES] = "record",
+		[ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE] = "complete",
+		[ZEBRA_CLIENT_ROUTE_UPDATE_PENDING] = "waits",
+		[ZEBRA_CLIENT_GR_DISABLE] = "no-record",
+	};
+	size_t len = strlen(heard);
+
+	if (fails_at && !--fails_at) {
+		session.sock = -1;
+		return ZCLIENT_SEND_FAILURE;
+	}
+	snprintfrr(heard + len, sizeof(heard) - len, "%s%s", len ? " " : "", says[api->cap]);
+	len = strlen(heard);
+	if (api->cap == ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE ||
+	    api->cap == ZEBRA_CLIENT_ROUTE_UPDATE_PENDING)
+		snprintfrr(heard + len, sizeof(heard) - len, "/%s",
+			   api->afi == AFI_IP	 ? "ipv4"
+			   : api->afi == AFI_IP6 ? "ipv6"
+						 : "evpn");
+	len = strlen(heard);
+	snprintfrr(heard + len, sizeof(heard) - len, "@%u", api->vrf_id);
+	return ZCLIENT_SEND_SUCCESS;
+}
+
+static bool stop;
+
+static void stop_now(struct event *e)
+{
+	stop = true;
+}
+
+/* everything that is asked for in this moment runs */
+static void turn(void)
+{
+	struct event event;
+
+	stop = false;
+	event_add_timer_msec(master, stop_now, NULL, 1, NULL);
+	while (!stop && event_fetch(master, &event))
+		event_call(&event);
+}
+
+static const char *the_case;
+static int the_case_failed;
+
+static void instance(struct bgp *bgp, const char *name, enum bgp_instance_type type,
+		     vrf_id_t vrf_id)
+{
+	afi_t afi;
+	safi_t safi;
+
+	memset(bgp, 0, sizeof(*bgp));
+	bgp->name_pretty = XSTRDUP(MTYPE_TMP, name);
+	bgp->inst_type = type;
+	bgp->vrf_id = vrf_id;
+	bgp->peer = list_new();
+	bgp->select_defer_time = 3600;
+	/* its own and that of the VRF it is linked to */
+	bgp->lock = 2;
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
+	listnode_add(bm->bgp, bgp);
+}
+
+/* two restarters whose waits did not open yet, and a zebra that knows nothing of them */
+static void begin(const char *name)
+{
+	struct bgp *all[] = { &dflt, &red };
+
+	the_case = name;
+	the_case_failed = 0;
+	turn();
+	for (size_t i = 0; i < array_size(all); i++) {
+		afi_t afi;
+		safi_t safi;
+
+		FOREACH_AFI_SAFI_GR (afi, safi)
+			bgp_gr_info_timers_cancel(&all[i]->gr_info[afi][safi]);
+		memset(all[i]->gr_info, 0, sizeof(all[i]->gr_info));
+		all[i]->gr_route_sync_pending = false;
+		all[i]->global_gr_present_state = GLOBAL_GR;
+		all[i]->present_zebra_gr_state = ZEBRA_GR_DISABLE;
+		list_delete_all_node(all[i]->peer);
+	}
+	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
+	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
+	bm->bgp_evpn = &dflt;
+	bgp_zclient = &session;
+	session.sock = 1;
+	red_vrf.vrf_id = red.vrf_id = 3;
+	fails_at = 0;
+	heard[0] = '\0';
+}
+
+/* zebra heard want since the last look */
+static void zebra_hears(const char *when, const char *want)
+{
+	turn();
+	if (strcmp(heard, want)) {
+		printf("gr words, %s: %s zebra hears \"%s\", not \"%s\"\n", the_case, when, heard,
+		       want);
+		the_case_failed = 1;
+	}
+	heard[0] = '\0';
+}
+
+static void due(const char *what, bool got, bool want)
+{
+	if (got == want)
+		return;
+	printf("gr words, %s: %s is %s, not %s\n", the_case, what, got ? "true" : "false",
+	       want ? "true" : "false");
+	the_case_failed = 1;
+}
+
+static void end(void)
+{
+	printf("gr words, %s: %s\n", the_case, the_case_failed ? "failed" : "OK");
+	if (the_case_failed)
+		failed = 1;
+}
+
+/* the wait of a table for its neighbors opens */
+static void wait_opens(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	due("the wait opens", bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_NEIGHBOR, true), true);
+}
+
+/* and ends, with nothing left to select */
+static void ends(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	bgp->gr_info[afi][safi].select_defer_over = true;
+	bgp_process_gr_deferral_complete(bgp, afi, safi);
+	due("the table is complete", bgp->gr_info[afi][safi].route_sync_tier2, true);
+}
+
+/* RED goes and comes with another number, as zebra tells it */
+static void red_comes_back(vrf_id_t vrf_id)
+{
+	bgp_vrf_unlink(&red, &red_vrf);
+	zebra_hears("without the VRF", "");
+	red_vrf.vrf_id = vrf_id;
+	bgp_vrf_link(&red, &red_vrf);
+	due("zebra is told", bgp_instance_gr_tell_zebra(&red), true);
+}
+
+static void who_has_a_record(void)
+{
+	begin("an instance has a record by its mode or by a neighbor");
+	due("zebra is told", bgp_instance_gr_tell_zebra(&red), true);
+	zebra_hears("by the mode", "record@3");
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("the second time", "");
+	red.global_gr_present_state = GLOBAL_HELPER;
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("as a helper", "no-record@3");
+	SET_FLAG(neighbor.flags, PEER_FLAG_GRACEFUL_RESTART);
+	listnode_add(red.peer, &neighbor);
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("by a neighbor", "record@3");
+	red.global_gr_present_state = GLOBAL_GR;
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("by both", "");
+	list_delete_all_node(red.peer);
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("without the neighbor", "");
+	end();
+
+	begin("without a connection or a VRF nothing is told and nothing fails");
+	session.sock = -1;
+	due("zebra is told", bgp_instance_gr_tell_zebra(&red), true);
+	due("the record is there", red.present_zebra_gr_state == ZEBRA_GR_ENABLE, false);
+	session.sock = 1;
+	red.vrf_id = VRF_UNKNOWN;
+	due("zebra is told", bgp_instance_gr_tell_zebra(&red), true);
+	zebra_hears("without the VRF", "");
+	due("the record is there", red.present_zebra_gr_state == ZEBRA_GR_ENABLE, false);
+	red.vrf_id = 3;
+	fails_at = 1;
+	due("a message that fails", bgp_instance_gr_tell_zebra(&red), false);
+	due("the record is there", red.present_zebra_gr_state == ZEBRA_GR_ENABLE, false);
+	end();
+}
+
+static void a_wait(void)
+{
+	begin("a table waits only behind the record");
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("without a record", "");
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("with the record", "record@3 waits/ipv4@3");
+	wait_opens(&red, AFI_IP6, SAFI_UNICAST);
+	zebra_hears("in the relation", "waits/ipv6@3");
+	wait_opens(&red, AFI_IP, SAFI_UNREACH);
+	zebra_hears("of a table zebra does not have", "");
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end", "complete/ipv4@3");
+	ends(&red, AFI_IP, SAFI_UNREACH);
+	zebra_hears("of a table zebra does not have", "");
+	end();
+
+	begin("the mode goes and comes in a wait");
+	bgp_instance_gr_tell_zebra(&red);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "record@3 waits/ipv4@3");
+	red.global_gr_present_state = GLOBAL_HELPER;
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("without the mode", "no-record@3");
+	red.global_gr_present_state = GLOBAL_GR;
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("with the mode", "record@3 waits/ipv4@3");
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end", "complete/ipv4@3");
+	end();
+}
+
+static void a_new_relation(void)
+{
+	begin("a VRF comes back in a wait");
+	bgp_instance_gr_tell_zebra(&red);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "record@3 waits/ipv4@3");
+	red_comes_back(5);
+	zebra_hears("with the VRF", "record@5 waits/ipv4@5");
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end", "complete/ipv4@5");
+	end();
+
+	begin("a VRF comes back behind the wait");
+	bgp_instance_gr_tell_zebra(&red);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "record@3 waits/ipv4@3 complete/ipv4@3");
+	red_comes_back(5);
+	zebra_hears("with the VRF", "record@5");
+	end();
+
+	begin("the wait ends while the VRF is away");
+	bgp_instance_gr_tell_zebra(&red);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "record@3 waits/ipv4@3");
+	bgp_vrf_unlink(&red, &red_vrf);
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("without the VRF", "");
+	red_vrf.vrf_id = 5;
+	bgp_vrf_link(&red, &red_vrf);
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("with the VRF", "record@5 waits/ipv4@5 complete/ipv4@5");
+	end();
+
+	begin("the connection breaks at the last message");
+	bgp_instance_gr_tell_zebra(&red);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "record@3 waits/ipv4@3");
+	fails_at = 1;
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("without a connection", "");
+	red_comes_back(5);
+	zebra_hears("while zebra is away", "");
+	session.sock = 1;
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("with the next zebra", "record@5 waits/ipv4@5 complete/ipv4@5");
+	end();
+}
+
+static void another_evpn_instance(void)
+{
+	begin("the EVPN instance changes in its wait");
+	bgp_instance_gr_tell_zebra(&dflt);
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("at the start", "record@0 record@3");
+	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
+	wait_opens(&red, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("in the wait", "waits/evpn@0");
+	bm->bgp_evpn = &red;
+	bgp_gr_evpn_wait_check();
+	zebra_hears("behind the commit", "waits/evpn@3");
+	ends(&dflt, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("at the end of the one that was", "complete/evpn@0");
+	ends(&red, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("at the end of the one that is", "complete/evpn@3");
+	end();
+}
+
+int main(void)
+{
+	master = event_master_create(NULL);
+	bm = &test_bm;
+	bm->master = master;
+	bm->bgp = list_new();
+	instance(&dflt, "VRF default", BGP_INSTANCE_TYPE_DEFAULT, VRF_DEFAULT);
+	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3);
+	red_vrf.info = &red;
+
+	who_has_a_record();
+	a_wait();
+	a_new_relation();
+	another_evpn_instance();
+
+	begin("");
+	return failed;
+}
