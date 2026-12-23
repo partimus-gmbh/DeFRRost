@@ -372,7 +372,8 @@ extern enum bgp_cfg_result bgp_instance_client_to_client_reflection_unset(struct
 /* CLI: bgp default local-preference (0-4294967295) */
 /*
  * Nothing is called when local_pref is the value in place. Else it is
- * stored and bgp_clear_named_soft_in() is called.
+ * stored, the VPN exports and imports whose route-map adds to it are decided
+ * again, and bgp_clear_named_soft_in() is called.
  */
 extern enum bgp_cfg_result bgp_instance_default_local_preference_set(struct bgp *bgp,
 								     uint32_t local_pref,

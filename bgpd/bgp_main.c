@@ -307,6 +307,19 @@ static int bgp_vrf_delete(struct vrf *vrf)
 	return 0;
 }
 
+/*
+ * bgp got or lost its VRF: it is the source of the accept-own routes that
+ * carry its RD, whichever instance imports them, and a source without a VRF
+ * gives no import.
+ */
+static void bgp_vrf_source_changed(struct bgp *bgp)
+{
+	afi_t afi;
+
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+		vpn_leak_rd_changed(afi, NULL, vpn_policy_rd(bgp, afi));
+}
+
 static int bgp_vrf_enable(struct vrf *vrf)
 {
 	struct bgp *bgp;
@@ -346,6 +359,8 @@ static int bgp_vrf_enable(struct vrf *vrf)
 				    bgp_get_default(), bgp);
 		vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP6,
 				    bgp_get_default(), bgp);
+		/* last: the other instances decide with all the instance has now */
+		bgp_vrf_source_changed(bgp);
 	}
 
 	return 0;
@@ -396,6 +411,7 @@ static int bgp_vrf_disable(struct vrf *vrf)
 		bgp_connected_drop(bgp);
 		bgp_vrf_unlink(bgp, vrf);
 		hook_call(bgp_hook_vrf_update, vrf, false);
+		bgp_vrf_source_changed(bgp);
 	}
 
 	/* Note: This is a callback, the VRF will be deleted by the caller. */

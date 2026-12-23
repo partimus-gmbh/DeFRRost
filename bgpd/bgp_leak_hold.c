@@ -37,6 +37,11 @@ struct vpn_leak_hold_rec {
 	/* the directions to install, bit (1 << dir) */
 	uint8_t install;
 	/*
+	 * the export was installed, drained or switched off as a whole: only
+	 * then does the label in zebra follow
+	 */
+	bool export_touched;
+	/*
 	 * The prefixes of the unicast table whose routes are to be exported
 	 * one by one (struct prefix, copies), where the family is not
 	 * installed whole: a one-route edit records its route, not the family.
@@ -278,6 +283,8 @@ void vpn_leak_hold_note(struct bgp *bgp, afi_t afi, enum vpn_policy_direction di
 	rec = vpn_leak_hold_rec_get(bgp, afi);
 	if (install)
 		rec->install |= 1 << dir;
+	if (dir == BGP_VPN_POLICY_DIR_TOVPN)
+		rec->export_touched = true;
 	/* the prune is the family's, see vpn_leak_interest_shrinks() */
 	if (shrinks && dir == BGP_VPN_POLICY_DIR_FROMVPN)
 		vpn_leak_interest_shrinks(afi);
@@ -394,20 +401,14 @@ static void vpn_leak_hold_import_vpn_routes(struct list *routes, afi_t afi, stru
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
 	struct listnode *node;
-	struct peer *orig_peer;
 
 	for (ALL_LIST_ELEMENTS_RO(routes, node, route)) {
 		dest = bgp_safi_node_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], SAFI_MPLS_VPN,
 					    &route->p, &route->prd);
 		if (!dest)
 			continue;
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			/* as vpn_leak_to_vrf_update_all() hands it */
-			orig_peer = pi->peer;
-			if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->peer_orig)
-				orig_peer = pi->extra->vrfleak->peer_orig;
-			vpn_leak_to_vrf_update(bgp_vpn, pi, &route->prd, orig_peer);
-		}
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			vpn_leak_to_vrf_update(bgp_vpn, pi, &route->prd, vpn_leak_policy_peer(pi));
 		bgp_dest_unlock_node(dest);
 	}
 }
@@ -601,12 +602,15 @@ void vpn_leak_hold_release(void)
 
 	/*
 	 * the VRF label in zebra follows the
-	 * final policy of every family the hold saw, also one whose export
-	 * was switched off (no install ran for it): what zebra should hold is
-	 * computed and sent where it differs
+	 * final policy of every family whose export the hold touched, also one
+	 * that was switched off (no install ran for it): what zebra should hold
+	 * is computed and sent where it differs. It depends on the device of
+	 * the VRF as the validity of the exports does, so it changes with them:
+	 * a hold that saw an import or a single route leaves the exports as
+	 * they are, and the label they are announced with
 	 */
 	for (ALL_LIST_ELEMENTS_RO(recs, node, rec))
-		if (vpn_leak_hold_rec_alive(rec))
+		if (rec->export_touched && vpn_leak_hold_rec_alive(rec))
 			bgp_vpn_label_zebra_reconcile(rec->bgp, rec->afi);
 
 	/*

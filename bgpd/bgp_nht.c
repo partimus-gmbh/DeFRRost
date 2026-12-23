@@ -1788,6 +1788,9 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		    || CHECK_FLAG(path->flags, BGP_PATH_HISTORY))
 			continue;
 
+		/* the next hop says nothing about what a leaked copy forwards through */
+		bnc_is_valid_nexthop = bnc_is_valid_nexthop && vpn_leak_copy_forwards(path);
+
 		/* Copy the metric to the path. Will be used for bestpath
 		 * computation */
 		bgp_path_igpmetric_take(path, bnc);
