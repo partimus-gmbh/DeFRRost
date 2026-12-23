@@ -171,21 +171,33 @@ def test_start(tgen):
 
 
 def test_segments_keep_their_rds_over_a_restart(tgen):
-    """hostbond1 ends and comes again: zebra has it behind hostbond2 now. bgpd
-    is killed and started, and zebra tells it of both in its own order. r2
-    sees the RDs it saw before."""
+    """Both segments end, whichever of them the start had first. hostbond1
+    comes first, hostbond2 behind it, then hostbond1 ends and comes again:
+    bgpd had hostbond1 first, zebra has it behind hostbond2. bgpd is killed
+    and started, and zebra tells it of both in its own order. r2 sees the RDs
+    it saw before."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    segment_of(r1, 1, False)
 
-    def segment_ended():
-        got = rds_by_kind(r2)
-        if got is None:
-            return "no answer of r2's bgpd"
-        return got.get("es " + esi(1)) or got.get("ead-es " + esi(1))
+    def end(number):
+        def segment_ended():
+            got = rds_by_kind(r2)
+            if got is None:
+                return "no answer of r2's bgpd"
+            return got.get("es " + esi(number)) or got.get("ead-es " + esi(number))
 
-    expect(segment_ended, "hostbond1 ended")
-    segment_of(r1, 1, True)
-    expect(segment_under(r2, 1), "hostbond1 again")
+        segment_of(r1, number, False)
+        expect(segment_ended, "hostbond%d ended" % number)
+
+    def make(number):
+        segment_of(r1, number, True)
+        expect(segment_under(r2, number), "hostbond%d again" % number)
+
+    end(1)
+    end(2)
+    make(1)
+    make(2)
+    end(1)
+    make(1)
     kinds = ["%s %s" % (kind, esi(n)) for kind in ("es", "ead-es") for n in (1, 2)]
     got = rds_by_kind(r2)
     before = {kind: got.get(kind) for kind in kinds}
