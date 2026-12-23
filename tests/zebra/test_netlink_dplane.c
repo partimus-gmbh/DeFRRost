@@ -4792,15 +4792,28 @@ static void fdb_dev_together_many(void)
 }
 
 /* A provider in front of the kernel, and one behind it that counts what passes. */
-static enum { FRONT_PASS, FRONT_SKIP, FRONT_FAIL } front;
+static enum {
+	FRONT_PASS,
+	FRONT_SKIP,
+	FRONT_FAIL,
+	/* the end of a group, and the removal of a VXLAN device's row */
+	FRONT_SKIP_ENDS,
+} front;
 static int behind;
+
+static bool front_skips_end(struct zebra_dplane_ctx *ctx)
+{
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
+		return dplane_ctx_get_fdb_dev(ctx)->wish.to == ZFDB_DEV_TO_NONE;
+	return dplane_ctx_get_op(ctx) == DPLANE_OP_NH_FDB_DELETE;
+}
 
 static int front_process(struct zebra_dplane_provider *prov)
 {
 	struct zebra_dplane_ctx *ctx;
 
 	while ((ctx = dplane_provider_dequeue_in_ctx(prov))) {
-		if (front == FRONT_SKIP)
+		if (front == FRONT_SKIP || (front == FRONT_SKIP_ENDS && front_skips_end(ctx)))
 			dplane_ctx_set_skip_kernel(ctx);
 		if (front == FRONT_FAIL)
 			dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
@@ -4820,6 +4833,19 @@ static int behind_process(struct zebra_dplane_provider *prov)
 	return 0;
 }
 
+static void other_providers(void)
+{
+	static bool there;
+
+	if (there)
+		return;
+	there = true;
+	dplane_provider_register("front", DPLANE_PRIO_PRE_KERNEL, DPLANE_PROV_FLAGS_DEFAULT, NULL,
+				 front_process, NULL, NULL, NULL);
+	dplane_provider_register("behind", DPLANE_PRIO_POSTPROCESS, DPLANE_PROV_FLAGS_DEFAULT,
+				 NULL, behind_process, NULL, NULL, NULL);
+}
+
 /*
  * The answer does not pass the providers behind the kernel. A question
  * that a provider in front keeps from the kernel, or fails, comes back
@@ -4832,10 +4858,7 @@ static void port_vlans_other_providers(void)
 						       { .ifindex = 9, .msgs = 1 } };
 	struct zebra_dplane_ctx *r[1];
 
-	dplane_provider_register("front", DPLANE_PRIO_PRE_KERNEL, DPLANE_PROV_FLAGS_DEFAULT, NULL,
-				 front_process, NULL, NULL, NULL);
-	dplane_provider_register("behind", DPLANE_PRIO_POSTPROCESS, DPLANE_PROV_FLAGS_DEFAULT,
-				 NULL, behind_process, NULL, NULL, NULL);
+	other_providers();
 	for (front = FRONT_PASS; front <= FRONT_FAIL; front++) {
 		struct dplane_port_vlan *p;
 
@@ -4926,6 +4949,48 @@ static void fdb_dev_other_providers(void)
 	front = FRONT_PASS;
 }
 
+/*
+ * What does not go to the kernel keeps its place among the operations that
+ * do: a group ends what was collected, and an operation on a MAC is behind
+ * the one in front of it on the same MAC.
+ */
+static void fdb_dev_skipped_order(void)
+{
+	struct zebra_dplane_ctx *r[5];
+
+	other_providers();
+	front = FRONT_SKIP_ENDS;
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_send(1, 3, false);
+	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_many_send(2, 3, false);
+	gate_open();
+	take_results(r, 4);
+	assert(fdb_answer(r[1], 1).outcome == ZFDB_DEV_STANDS);
+	assert(dplane_ctx_get_op(r[2]) == DPLANE_OP_NH_FDB_DELETE);
+	assert(fdb_answer(r[3], 2).outcome == ZFDB_DEV_STANDS);
+	assert(fdb_nmany == 2 && fdb_many[0].send < fdb_many[1].send);
+	free_results(r, 4);
+
+	/* the removal of MAC 2 is skipped, then it has a VTEP and none again */
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_send(1, 3, false);
+	fdb_many_send(2, 0, true);
+	fdb_many_send(2, 3, false);
+	fdb_many_send(2, 0, true);
+	gate_open();
+	take_results(r, 5);
+	assert(fdb_answer(r[1], 1).outcome == ZFDB_DEV_STANDS);
+	assert(fdb_answer(r[2], 2).outcome == ZFDB_DEV_NO_KERNEL);
+	assert(fdb_answer(r[3], 2).outcome == ZFDB_DEV_STANDS);
+	assert(fdb_answer(r[4], 2).outcome == ZFDB_DEV_NO_KERNEL);
+	assert(fdb_nmany == 2 && fdb_macs[2].vtep == 3);
+	free_results(r, 5);
+	front = FRONT_PASS;
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -5000,6 +5065,7 @@ static const struct {
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },
+	{ "fdb_dev_skipped_order", fdb_dev_skipped_order },
 };
 
 /* All scenarios in order, or the one named by the argument. */
