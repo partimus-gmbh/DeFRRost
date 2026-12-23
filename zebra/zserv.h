@@ -162,6 +162,9 @@ struct zserv {
 
 	bool notify_owner;
 
+	/* it asked for the multicast groups of the VXLAN devices: told every change */
+	bool vxlan_sg_asked;
+
 	/* Indicates if client is synchronous. */
 	bool synchronous;
 

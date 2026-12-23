@@ -2135,21 +2135,6 @@ static void segment_off(const char *when)
 	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "detects");
 }
 
-/* pimd goes, with the groups of the default VRF asked for or not */
-static void pim_gone(const char *name)
-{
-	struct zebra_vrf *def = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-	struct zserv pim = { .proto = ZEBRA_ROUTE_PIM };
-	const struct hookent *he;
-
-	SET_FLAG(def->flags, ZEBRA_PIM_SEND_VXLAN_SG);
-	/* zserv.c alone can call its hook by name */
-	for (he = _hook_zserv_client_close.entries; he; he = he->next)
-		((int (*)(struct zserv *))he->hookfn)(&pim);
-	check(name, CHECK_FLAG(def->flags, ZEBRA_PIM_SEND_VXLAN_SG) ? "told on" : "told no more",
-	      "told no more");
-}
-
 /* The segments are of no VRF: at zebra's end they go with the default one, EVPN is off by then. */
 static void segments_end(void)
 {
@@ -2172,16 +2157,13 @@ static void off_rows(void)
 {
 	off_shows("no domain yet");
 	segment_off("no domain yet");
-	pim_gone("off: pimd goes, no domain yet");
 	segments_end();
 	check("off: no instance is found", zebra_evpn_lookup(101) ? "one" : "none", "none");
 	both_told(false);
 	host_port = port_new();
 	mac_told(11, 1);
-	pim_gone("on: pimd goes");
 	declare_json(NO_DOMAIN_JSON);
 	off_shows("the domain gone");
-	pim_gone("off: pimd goes, the domain gone");
 	/* the domain is there, its underlay is not active */
 	vrf_device_gone("U");
 	declare_as("dc", "U", true, L3VPN_JSON("dc"), RED_BD("bd1", "101"));
