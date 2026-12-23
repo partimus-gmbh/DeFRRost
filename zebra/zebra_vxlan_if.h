@@ -27,6 +27,7 @@ extern "C" {
 #endif
 
 struct zebra_vxlan_if_update_ctx;
+struct zevpn_l2_carrier;
 
 extern void *zebra_vxlan_vni_alloc(void *p);
 extern void zebra_vxlan_vni_free(void *arg);
@@ -92,7 +93,8 @@ extern int zebra_vxlan_if_update(struct interface *ifp,
 extern int zebra_vxlan_if_add(struct interface *ifp);
 /*
  * Device ifp no longer carries vni, or it is freed (freed, every VNI):
- * the L2 instances bound to it end, in every table.
+ * the L2 instances bound to it end. A device left alone with a VNI then
+ * binds it, except where the caller looks for it itself (not freed).
  */
 extern void zevpn_device_end(struct interface *ifp, vni_t vni, bool freed);
 
@@ -131,6 +133,10 @@ extern void zebra_vxlan_vni_carriers_walk(vni_t vni, const struct interface *exc
 						       struct zebra_vxlan_vni *vnip, void *arg),
 					  void *arg);
 extern struct interface *zebra_vxlan_vni_device(vni_t vni, const struct interface *except);
+/* The same for all VNIs at once, by one walk over the devices, in the order of the VNIs (darr) */
+extern struct zevpn_l2_carrier *zebra_vxlan_carriers_all(void);
+/* c, a VNI, is carried by ifp alone */
+extern void zebra_vxlan_carrier_set(struct zevpn_l2_carrier *c, const struct interface *ifp);
 
 /*
  * The endpoint a VXLAN device sends from: the VRF its underlay lookups

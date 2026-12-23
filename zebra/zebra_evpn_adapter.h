@@ -54,14 +54,6 @@ extern void zevpn_set_bridge(const struct zevpn_binding *binding, struct interfa
 extern void zevpn_set_vid(const struct zevpn_binding *binding, vlanid_t vid);
 extern void zevpn_set_svi(const struct zevpn_binding *binding, struct interface *ifp);
 extern void zevpn_set_macvlan(const struct zevpn_binding *binding, struct interface *ifp);
-/* The EVPN table an L2 instance was put in, which releases it */
-struct hash;
-extern void zevpn_set_table(const struct zevpn_binding *binding, struct hash *table);
-/*
- * bgpd holds one instance of a VNI, the selected table's: whether zevpn
- * was put in that table. Nothing of another is sent to bgpd.
- */
-extern bool zevpn_bgp_holds(const struct zebra_evpn *zevpn);
 /* The instance is withdrawn because its VLAN became unmapped */
 extern void zevpn_mark_unmapped(const struct zevpn_binding *binding);
 /*
@@ -74,10 +66,9 @@ extern void zevpn_bridge_settle(const struct interface *br_ifp);
 
 /*
  * The L2 instances that end with device ifp: those bound to it with VNI
- * vni, or with any VNI at the interface free hook (freed), in every
- * table. zevpn_end_rule() decides on the facts of every binding gathered
- * before the first end. Each with its answer, those answered first before
- * the one answered last: a darr the caller frees.
+ * vni, or with any VNI at the interface free hook (freed).
+ * zevpn_end_rule() decides on the facts of every binding, gathered before
+ * the first end. Each with its answer: a darr the caller frees.
  */
 struct zevpn_end_item;
 extern struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni_t vni, bool freed);
@@ -91,13 +82,10 @@ extern struct zevpn_end_item *zevpn_device_ends(const struct interface *ifp, vni
  */
 extern void zevpn_free_walk(const struct interface *ifp);
 
-struct zebra_vrf;
-/* The only writer of zrouter.evpn_vrf, then zevpn_source_settle() */
-extern void zevpn_evpn_vrf_set(struct zebra_vrf *zvrf);
 /*
- * Whether EVPN is on may have changed: the selection takes a new change
- * mark where the source of the pulls (the effective EVPN table, EVPN on)
- * changed since the last settle.
+ * The selection of the EVPN VRF may have changed (zevpn_domain_select()): it
+ * takes a new change mark where the source of the pulls (its number, EVPN
+ * on) changed since the last settle.
  */
 extern void zevpn_source_settle(void);
 

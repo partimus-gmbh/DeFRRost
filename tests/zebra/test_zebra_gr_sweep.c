@@ -22,6 +22,7 @@
 #include "zebra/rib.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nhg.h"
@@ -68,16 +69,21 @@ static void check(const char *name, bool ok)
 static struct zserv sessions[64];
 static unsigned int nsessions;
 
-/* a client says it has graceful restart in the default VRF */
-static void gr_capable(struct zserv *client)
+/* a client says it has graceful restart in the VRF vrf_id */
+static void gr_capable_in(struct zserv *client, vrf_id_t vrf_id)
 {
 	struct stream *s = stream_new(64);
 
 	stream_putl(s, ZEBRA_CLIENT_GR_CAPABILITIES);
 	stream_putl(s, 120); /* the stale removal time */
-	stream_putl(s, VRF_DEFAULT);
+	stream_putl(s, vrf_id);
 	zread_client_capabilities(client, NULL, s, NULL);
 	stream_free(s);
+}
+
+static void gr_capable(struct zserv *client)
+{
+	gr_capable_in(client, VRF_DEFAULT);
 }
 
 /* client is a session after its hello, which takes over a restart of its client */
@@ -497,12 +503,18 @@ static void restored_mac(void)
 	struct ethaddr sent = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x11 } };
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
 	struct interface vxlan = { .name = "vxlan1" };
-	struct zebra_evpn *zevpn = zebra_evpn_add(4444);
-	const struct zevpn_binding *unbound = zevpn->binding;
-	struct zevpn_binding bound = *unbound;
+	struct zebra_evpn *zevpn;
+	const struct zevpn_binding *unbound;
+	struct zevpn_binding bound;
 	time_t before = monotime(NULL);
 	struct zebra_mac *mac;
 
+	/* EVPN on in the default VRF */
+	zevpn_domain_declared_set(true, VRF_DEFAULT_NAME);
+	zevpn_domain_select(&zvrf_default);
+	zevpn = zebra_evpn_add(4444);
+	unbound = zevpn->binding;
+	bound = *unbound;
 	vtep.ipaddr_v4.s_addr = htonl(0xc0000204);
 	bound.vxlan_if = &vxlan;
 	zevpn->binding = &bound;
@@ -800,6 +812,78 @@ static void every_order(void)
 		      !rib_session_is_stale(RIB_SESSION_ZEBRA, UINT32_MAX - 1));
 }
 
+static void vrf_with_routes(struct zebra_vrf *zvrf, const char *name, vrf_id_t vrf_id,
+			    uint32_t table_id)
+{
+	zvrf->vrf = vrf_get(vrf_id, name);
+	zvrf->vrf->info = zvrf;
+	zvrf->table_id = table_id;
+	zebra_mpls_init_tables(zvrf);
+	zebra_vxlan_init_tables(zvrf);
+	zvrf->table[AFI_IP][SAFI_UNICAST] = zebra_router_get_table(zvrf, table_id, AFI_IP,
+								   SAFI_UNICAST);
+}
+
+/*
+ * bgpd restarts with graceful restart in the EVPN VRF underlay and does not
+ * send a route again that it imported from there into the tenant's VRF,
+ * where it has none. EVPN is on, or goes off while bgpd is away. Whether the
+ * route is gone behind the sweep that was scheduled for underlay.
+ */
+static bool imported_route_goes(struct zebra_vrf *underlay, struct zebra_vrf *tenant, bool on)
+{
+	vrf_id_t vrf_id = zvrf_id(underlay);
+	struct prefix p = prefix_of(77);
+	struct zserv *old, *next;
+	struct route_entry *re;
+	struct route_node *rn;
+	rib_dest_t *dest;
+	bool gone;
+
+	zevpn_domain_select(underlay);
+	old = session(ZEBRA_ROUTE_BGP, 0);
+	gr_capable_in(old, vrf_id);
+	re = entry(ZEBRA_ROUTE_BGP, 0, 0, old->generation);
+	re->vrf_id = zvrf_id(tenant);
+	re->uptime = NOW;
+	rn = srcdest_rnode_get(tenant->table[AFI_IP][SAFI_UNICAST], &p, NULL);
+	dest = rib_dest_from_rnode(rn);
+	if (!dest)
+		dest = zebra_rib_create_dest(rn);
+	re_list_add_head(&dest->routes, re);
+	session_ends(old);
+
+	if (!on)
+		zevpn_domain_select(NULL);
+	next = session(ZEBRA_ROUTE_BGP, 0);
+	gr_capable_in(next, vrf_id);
+	zebra_gr_process_client(AFI_L2VPN, vrf_id, ZEBRA_ROUTE_BGP, 0, old->generation, NOW + 1,
+				false);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	gone = CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED);
+	meta_queue_free(zrouter.mq, tenant);
+	re_list_del(&dest->routes, re);
+	zebra_rib_route_entry_free(re);
+	zserv_client_list_del(&zrouter.client_list, next);
+	return gone;
+}
+
+static void evpn_off_over_a_restart(void)
+{
+	static struct zebra_vrf zvrf_u, zvrf_red;
+
+	vrf_with_routes(&zvrf_u, "U", 60, 1060);
+	vrf_with_routes(&zvrf_red, "RED", 10, 1010);
+	check("bgpd's restart sweeps what it imported from the default VRF",
+	      imported_route_goes(&zvrf_default, &zvrf_red, true));
+	check("the same where EVPN went off while bgpd was away",
+	      imported_route_goes(&zvrf_default, &zvrf_red, false));
+	check("bgpd's restart sweeps what it imported from another underlay",
+	      imported_route_goes(&zvrf_u, &zvrf_red, true));
+	check("not where EVPN went off while bgpd was away: the sweep of that VRF does nothing",
+	      !imported_route_goes(&zvrf_u, &zvrf_red, false));
+}
+
 static void default_vrf(void)
 {
 	struct vrf *def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
@@ -837,6 +921,7 @@ int main(int argc, char **argv)
 	sweep_beside_a_replay();
 	every_order_of_two_sessions();
 	restored_mac();
+	evpn_off_over_a_restart();
 
 	printf("end.\n");
 	return failed;

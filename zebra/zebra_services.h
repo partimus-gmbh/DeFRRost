@@ -288,33 +288,6 @@ struct zapi_svc_vrrp_state;
 extern void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_state *st);
 
 /*
- * The L3VNI of a VRF, by VRF name: the l3vni of a vrf entry's l3vpn block
- * (realized in model mode while EVPN is on, the domain's vxlan is enabled
- * and the VRF is active).
- */
-struct zsvc_l3vni {
-	char vrf[VRF_NAMSIZ + 1];
-	vni_t vni;
-};
-
-enum zsvc_l3op_kind {
-	ZSVC_L3OP_REMOVE, /* take the realization back */
-	ZSVC_L3OP_ADD,	  /* realize */
-};
-
-struct zsvc_l3op {
-	enum zsvc_l3op_kind kind;
-	struct zsvc_l3vni l3;
-};
-
-/*
- * The l3vnis declared in the tree of any node of it (may be NULL): per vrf
- * entry with l3vpn/domain/evpn/l3vni, its Linux VRF and the VNI. A darr the
- * caller frees.
- */
-extern struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *tree);
-
-/*
  * The inventory of the EVPN instances declared in the tree of any node of
  * it (NULL: a tree without a domain), a darr the caller frees, in the
  * tree's order: an L2 entry per vpls/domain entry with evpn/vni, its
@@ -325,14 +298,6 @@ extern struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *tree);
  * The incarnations are 0.
  */
 extern struct zevpn_inst_entry *zsvc_inventory_build(const struct lyd_node *tree);
-
-/*
- * The operations that take realized (darr) to wanted (darr), in this order:
- * every removal, then every add (a swap of two VRFs' L3VNIs never meets
- * itself). An entry is the same when VRF name and VNI match. Appended to *ops (darr).
- */
-extern void zsvc_l3vni_plan(const struct zsvc_l3vni *realized, const struct zsvc_l3vni *wanted,
-			    struct zsvc_l3op **ops);
 
 /*
  * The first node the tree of tree (any node of it, may be NULL) writes below

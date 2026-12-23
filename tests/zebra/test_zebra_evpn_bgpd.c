@@ -52,12 +52,29 @@ struct tenant {
 	bool absent;
 };
 
+struct cached_host {
+	char text[96];
+	/* told on a stale binding, no VNI_ADD since */
+	bool early;
+	/* told since the last full replay was asked */
+	bool seen;
+};
+
+/* A bridge domain's VNI that zebra bound */
+struct bound_bd {
+	vni_t vni;
+	vrf_id_t tenant;
+	bool stale;
+	struct cached_host *hosts; /* darr */
+};
+
 static struct {
 	const struct zserv *session;
 	bool evpn_on;
 	char underlay[VRF_NAMSIZ];
 	struct known_vrf *vrfs; /* darr */
 	struct tenant *tenants; /* darr */
+	struct bound_bd *bds;	/* darr */
 	/* the full replay asked last and not answered, 0 for none */
 	uint32_t replay;
 	/* the SYNC due for the replay taken last, and the one sent, 0 for none */
@@ -67,6 +84,7 @@ static struct {
 } bgpd;
 
 static struct sent *sent; /* darr */
+void (*sent_hook)(const struct sent *m);
 /* the prefixes held per VRF id, whoever listens */
 static struct {
 	vrf_id_t vrf_id;
@@ -218,6 +236,86 @@ static void got_prefix(vrf_id_t vrf_id, const struct prefix *p, bool add)
 	found->seen = true;
 }
 
+static struct bound_bd *bd_of(vni_t vni)
+{
+	struct bound_bd *bd;
+
+	darr_foreach_p (bgpd.bds, bd)
+		if (bd->vni == vni)
+			return bd;
+	return NULL;
+}
+
+static struct bound_bd *bd_add(vni_t vni, vrf_id_t tenant)
+{
+	struct bound_bd *bd = darr_append(bgpd.bds);
+
+	*bd = (struct bound_bd){ .vni = vni, .tenant = tenant };
+	return bd;
+}
+
+static void bd_end(struct bound_bd *bd)
+{
+	darr_free(bd->hosts);
+	darr_remove(bgpd.bds, bd - bgpd.bds);
+}
+
+static void got_vni_add(vni_t vni, vrf_id_t tenant)
+{
+	struct bound_bd *bd = bd_of(vni);
+	struct cached_host *h;
+
+	if (bd && bd->stale && bd->tenant != tenant) {
+		bd_end(bd);
+		bd = NULL;
+	}
+	if (!bd)
+		bd = bd_add(vni, tenant);
+	bd->tenant = tenant;
+	bd->stale = false;
+	darr_foreach_p (bd->hosts, h)
+		h->early = false;
+}
+
+static void got_vni_del(vni_t vni)
+{
+	struct bound_bd *bd = bd_of(vni);
+
+	if (bd)
+		bd_end(bd);
+}
+
+/* The length of a host's MAC and address, without its flags */
+static size_t host_len(const char *host)
+{
+	const char *sticky = strstr(host, " sticky"), *proxy = strstr(host, " proxy");
+
+	return sticky ? (size_t)(sticky - host) : proxy ? (size_t)(proxy - host) : strlen(host);
+}
+
+static void got_host(vni_t vni, const char *host, bool add)
+{
+	struct bound_bd *bd = bd_of(vni);
+	struct cached_host *h, *found = NULL;
+	size_t len = host_len(host);
+
+	if (!bd)
+		return;
+	darr_foreach_p (bd->hosts, h)
+		if (host_len(h->text) == len && !strncmp(h->text, host, len))
+			found = h;
+	if (!add) {
+		if (found)
+			darr_remove(bd->hosts, found - bd->hosts);
+		return;
+	}
+	if (!found)
+		found = darr_append(bd->hosts);
+	strlcpy(found->text, host, sizeof(found->text));
+	found->early = bd->stale;
+	found->seen = true;
+}
+
 /* The DONE of a full replay: only the one asked last, of the underlay as bgpd knows it, counts. */
 static void got_done_all(vrf_id_t vrf_id, bool ready, uint32_t id)
 {
@@ -236,12 +334,23 @@ static void got_done_all(vrf_id_t vrf_id, bool ready, uint32_t id)
 /* The echo of the SYNC sent last sweeps what the replay left out. */
 static void got_sync(uint32_t id)
 {
+	struct bound_bd *bd;
 	struct tenant *t;
-	unsigned int i;
+	unsigned int i, j;
 
 	if (!id || id != bgpd.sync)
 		return;
 	bgpd.sync = 0;
+	for (i = darr_len(bgpd.bds); i > 0; i--) {
+		bd = &bgpd.bds[i - 1];
+		if (bd->stale) {
+			bd_end(bd);
+			continue;
+		}
+		for (j = darr_len(bd->hosts); j > 0; j--)
+			if (!bd->hosts[j - 1].seen)
+				darr_remove(bd->hosts, j - 1);
+	}
 	darr_foreach_p (bgpd.tenants, t) {
 		if (t->published && t->published != t->bound)
 			t->published = 0;
@@ -267,8 +376,39 @@ static void wire_prefix(vrf_id_t vrf_id, const char *text, bool add)
 	}
 }
 
+/* The body of a MACIP_ADD (add) or MACIP_DEL */
+static void host_text(struct stream *msg, struct sent *m, bool add)
+{
+	struct ipaddr ip = {};
+	struct ethaddr mac;
+	uint32_t len;
+	uint8_t flags = 0;
+
+	STREAM_GETL(msg, m->vni);
+	STREAM_GET(&mac, msg, sizeof(mac));
+	STREAM_GETL(msg, len);
+	if (len) {
+		ip.ipa_type = len == IPV4_MAX_BYTELEN ? IPADDR_V4 : IPADDR_V6;
+		STREAM_GET(&ip.ip.addr, msg, len);
+	}
+	if (add)
+		STREAM_GETC(msg, flags);
+	snprintfrr(m->host, sizeof(m->host), "%pEA", &mac);
+	if (len)
+		snprintfrr(m->host + strlen(m->host), sizeof(m->host) - strlen(m->host), " %pIA",
+			   &ip);
+	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY))
+		strlcat(m->host, " sticky", sizeof(m->host));
+	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT))
+		strlcat(m->host, " proxy", sizeof(m->host));
+	return;
+stream_failure:
+	printf("cannot read a host\n");
+	exit(1);
+}
+
 /* The body of a VNI_ADD */
-static void vni_add_text(struct stream *msg, struct sent *m)
+static void vni_add_text(struct stream *msg, struct sent *m, vrf_id_t *tenant_id)
 {
 	struct ipaddr vtep;
 	vrf_id_t tenant;
@@ -283,6 +423,7 @@ static void vni_add_text(struct stream *msg, struct sent *m)
 	snprintfrr(m->text, sizeof(m->text),
 		   "VNI_ADD vrf %u vni %u ip %pIA tenant %u group %pI4 svi %d", m->vrf_id, m->vni,
 		   &vtep, tenant, &group, svi);
+	*tenant_id = tenant;
 stream_failure:
 	return;
 }
@@ -315,6 +456,7 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 	struct sent *m = darr_append(sent);
 	char name[VRF_NAMSIZ], text[PREFIX_STRLEN];
 	uint8_t complete, scope, ready;
+	vrf_id_t tenant = VRF_UNKNOWN;
 	struct vrf_data data;
 	struct zmsghdr hdr;
 	struct prefix p;
@@ -341,11 +483,21 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 			got_vrf_delete(hdr.vrf_id);
 		break;
 	case ZEBRA_VNI_ADD:
-		vni_add_text(msg, m);
+		vni_add_text(msg, m, &tenant);
+		if (heard)
+			got_vni_add(m->vni, tenant);
 		break;
 	case ZEBRA_VNI_DEL:
 		STREAM_GETL(msg, m->vni);
 		snprintfrr(m->text, sizeof(m->text), "VNI_DEL vrf %u vni %u", hdr.vrf_id, m->vni);
+		if (heard)
+			got_vni_del(m->vni);
+		break;
+	case ZEBRA_MACIP_ADD:
+	case ZEBRA_MACIP_DEL:
+		host_text(msg, m, hdr.command == ZEBRA_MACIP_ADD);
+		if (heard)
+			got_host(m->vni, m->host, hdr.command == ZEBRA_MACIP_ADD);
 		break;
 	case ZEBRA_L3VNI_ADD:
 		l3vni_add_text(msg, m);
@@ -391,6 +543,8 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 			got_sync(id);
 		break;
 	}
+	if (sent_hook)
+		sent_hook(m);
 	stream_free(msg);
 	return 0;
 
@@ -495,6 +649,7 @@ struct zserv *bgpd_connect(void)
 	static struct zserv sessions[16];
 	static unsigned int n;
 	struct zserv *client;
+	struct bound_bd *bd;
 	struct tenant *t;
 
 	assert(n < array_size(sessions));
@@ -510,6 +665,8 @@ struct zserv *bgpd_connect(void)
 		t->bound = 0;
 		t->absent = false;
 	}
+	darr_foreach_p (bgpd.bds, bd)
+		bd->stale = true;
 	bgpd.replay = 0;
 	/* the VRF inventory of the hello */
 	zebra_vrf_update_all(client);
@@ -591,11 +748,16 @@ static void ask(uint8_t scope, vni_t vni, const char *vrf, uint32_t id)
 void bgpd_ask_all(void)
 {
 	struct cached_prefix *c;
+	struct cached_host *h;
+	struct bound_bd *bd;
 	struct tenant *t;
 
 	darr_foreach_p (bgpd.tenants, t)
 		darr_foreach_p (t->prefixes, c)
 			c->seen = false;
+	darr_foreach_p (bgpd.bds, bd)
+		darr_foreach_p (bd->hosts, h)
+			h->seen = false;
 	/* the echo of the SYNC before sweeps nothing */
 	bgpd.sync = 0;
 	bgpd.sync_due = false;
@@ -606,6 +768,11 @@ void bgpd_ask_all(void)
 void bgpd_ask_ipvrf(const char *vrf, vni_t vni)
 {
 	ask(ZAPI_EVPN_REPLAY_IPVRF, vni, vrf, ++bgpd.last_id);
+}
+
+void bgpd_ask_l2vni(vni_t vni)
+{
+	ask(ZAPI_EVPN_REPLAY_L2VNI, vni, NULL, ++bgpd.last_id);
 }
 
 void bgpd_sync(void)
@@ -644,6 +811,29 @@ void bgpd_holds_text(const char *vrf, char *buf, size_t size)
 			   &c->p);
 	if (!buf[0])
 		strlcpy(buf, "-", size);
+}
+
+void bgpd_bd_text(vni_t vni, char *buf, size_t size)
+{
+	const struct bound_bd *bd = bd_of(vni);
+	const struct cached_host *h;
+
+	strlcpy(buf, !bd ? "none" : bd->stale ? "stale" : "there", size);
+	if (!bd)
+		return;
+	darr_foreach_p (bd->hosts, h)
+		snprintfrr(buf + strlen(buf), size - strlen(buf), "%s%s%s",
+			   h == bd->hosts ? ": " : ", ", h->text, h->early ? " early" : "");
+}
+
+void bgpd_bd_outlived(vni_t vni, vrf_id_t tenant, const char *host)
+{
+	struct bound_bd *bd = bd_add(vni, tenant);
+	struct cached_host *h = darr_append(bd->hosts);
+
+	bd->stale = true;
+	*h = (struct cached_host){};
+	strlcpy(h->text, host, sizeof(h->text));
 }
 
 bool bgpd_bound(const char *vrf)

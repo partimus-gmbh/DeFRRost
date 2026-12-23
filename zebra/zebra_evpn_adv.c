@@ -25,6 +25,7 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
@@ -124,8 +125,7 @@ static void zebra_evpn_adv_hold_send(struct zebra_evpn *zevpn, const struct etha
 	uint n = darr_len(ips), off = 0;
 	struct stream *s;
 
-	/* bgpd holds no other instance of the VNI than the selected one */
-	if (!client || !zevpn_bgp_holds(zevpn))
+	if (!client)
 		return;
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("Send IRB HOLD VNI %u MAC %pEA%s addresses %u to %s", zevpn->vni, mac,
@@ -450,6 +450,16 @@ static void zebra_evpn_adv_withdraw_local(struct zebra_evpn *zevpn)
 		hash_iterate(zevpn->mac_table, zebra_evpn_adv_withdraw_mac_cb, zevpn);
 }
 
+bool zebra_evpn_adv_mac_ip_changed(struct zebra_evpn *zevpn)
+{
+	bool off = !zsvc_vni_mac_ip_advertise(zevpn->vni);
+
+	if (off == zevpn->adv.mac_ip_off)
+		return false;
+	zevpn->adv.mac_ip_off = off;
+	return true;
+}
+
 /*
  * domain/evpn/mac-ip/advertise switches every MAC/IP route of the bridge
  * domain, learned hosts included: withdraw them all, or replay them.
@@ -458,11 +468,11 @@ static void zebra_evpn_adv_withdraw_local(struct zebra_evpn *zevpn)
  */
 static bool zebra_evpn_adv_mac_ip_switch(struct zebra_evpn *zevpn)
 {
-	bool off = !zsvc_vni_mac_ip_advertise(zevpn->vni);
+	bool off;
 
-	if (off == zevpn->adv.mac_ip_off)
+	if (!zebra_evpn_adv_mac_ip_changed(zevpn))
 		return false;
-	zevpn->adv.mac_ip_off = off;
+	off = zevpn->adv.mac_ip_off;
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: MAC/IP advertisement %s", zevpn->vni,
 			   off ? "disabled" : "enabled");
@@ -611,23 +621,18 @@ void zebra_evpn_adv_schedule_vni(vni_t vni, bool commit)
 		adv_commit = true;
 }
 
-static void zebra_evpn_adv_schedule_hash_cb(struct hash_bucket *bucket, void *arg)
+static void zebra_evpn_adv_schedule_one(struct zebra_evpn *zevpn, void *arg)
 {
-	zebra_evpn_adv_schedule(bucket->data, false);
+	zebra_evpn_adv_schedule(zevpn, false);
 }
 
 void zebra_evpn_adv_schedule_all(bool commit)
 {
-	struct zebra_vrf *zvrf;
-
 	if (adv_terminating)
 		return;
-	zvrf = zebra_vrf_get_evpn();
-	if (!zvrf || !zvrf->evpn_table || !is_evpn_enabled())
-		return;
-	hash_iterate(zvrf->evpn_table, zebra_evpn_adv_schedule_hash_cb, NULL);
+	zevpn_l2_walk(zebra_evpn_adv_schedule_one, NULL);
 	/* for the debug log: only work the commit itself queued */
-	if (commit && hashcount(zvrf->evpn_table))
+	if (commit && zevpn_domain_l2_count())
 		adv_commit = true;
 }
 

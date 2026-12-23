@@ -58,14 +58,20 @@ struct sent {
 	vni_t vni;
 	/* the command, the VRF of the header and the body */
 	char text[256];
+	/* a host, "2:0:0:0:0:1[ 10.1.0.5][ sticky][ proxy]", of the messages about one */
+	char host[96];
 };
+
+/* called for each message once it is recorded, NULL: nothing */
+extern void (*sent_hook)(const struct sent *m);
 
 /* the messages so far, sent_at(i) for i below it */
 extern unsigned int sent_count(void);
 extern const struct sent *sent_at(unsigned int i);
 /*
  * The EVPN messages from the first one on, joined by "; ": those of a
- * VRF, a VNI, an L3VNI, a prefix and the replay. Others are left out.
+ * VRF, a VNI, an L3VNI, a prefix and the replay. Others are left out, those
+ * of a host too.
  */
 extern void sent_text(unsigned int first, char *buf, size_t size);
 
@@ -85,6 +91,7 @@ extern void bgpd_ipvrf_set(const char *vrf, vni_t l3vni);
 /* bgpd's requests, given to zebra's handlers. bgpd_sync(): of the full replay it took last. */
 extern void bgpd_ask_all(void);
 extern void bgpd_ask_ipvrf(const char *vrf, vni_t vni);
+extern void bgpd_ask_l2vni(vni_t vni);
 extern void bgpd_sync(void);
 
 /*
@@ -92,6 +99,18 @@ extern void bgpd_sync(void);
  * its prefixes, as "L3VNI 4001, 10.1.0.0/24", "-" for nothing.
  */
 extern void bgpd_holds_text(const char *vrf, char *buf, size_t size);
+/*
+ * What bgpd has of a bridge domain's VNI, of any VNI zebra tells: "none", or
+ * its binding, "there" or "stale" (the word of another session, or of a zebra
+ * before), and its hosts in the order they came. A host zebra tells without a
+ * binding is dropped, one it tells on a stale binding is taken, and marked
+ * "early". A VNI_ADD over a stale binding of another tenant ends its hosts,
+ * one that fits keeps them until the SYNC sweeps what no message told since
+ * the full replay was asked.
+ */
+extern void bgpd_bd_text(vni_t vni, char *buf, size_t size);
+/* a bgpd that outlived the last zebra: a stale binding of vni for the tenant, with one host */
+extern void bgpd_bd_outlived(vni_t vni, vrf_id_t tenant, const char *host);
 /* whether zebra's binding of the VRF's IP-VRF is there, apart from what is published */
 extern bool bgpd_bound(const char *vrf);
 /* whether a full replay asked is not answered yet */

@@ -26,6 +26,7 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
@@ -318,8 +319,11 @@ int zebra_evpn_neigh_send_add_to_client(const struct zebra_neigh *n)
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_SVI_IP))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_SVI_IP);
 
-	/* bgpd holds no other instance of the VNI than the selected one */
-	if (!zevpn_bgp_holds(n->zevpn))
+	/*
+	 * bgpd takes no host before its VNI: the VNI's announcement sends the
+	 * hosts (zebra_evpn_send_add_to_client())
+	 */
+	if (!zebra_evpn_send_to_client_ok(n->zevpn))
 		return 0;
 	return zebra_evpn_macip_send_msg_to_client(n->zevpn->vni, &n->emac, &n->ip, flags,
 						   zebra_evpn_neigh_arp_nd(n), n->loc_seq,
@@ -339,8 +343,6 @@ int zebra_evpn_neigh_send_del_to_client(struct zebra_neigh *n, int state, bool f
 			return 0;
 	}
 
-	if (!zevpn_bgp_holds(n->zevpn))
-		return 0;
 	return zebra_evpn_macip_send_msg_to_client(n->zevpn->vni, &n->emac, &n->ip, 0, 0, 0, state,
 						   NULL, ZEBRA_MACIP_DEL);
 }
@@ -2412,9 +2414,8 @@ static void zebra_evpn_neigh_arp_nd_resend(struct zebra_evpn *zevpn)
 	}
 }
 
-static void zebra_evpn_neigh_arp_nd_reconcile_evpn(struct hash_bucket *bucket, void *arg)
+static void zebra_evpn_neigh_arp_nd_reconcile_evpn(struct zebra_evpn *zevpn, void *arg)
 {
-	struct zebra_evpn *zevpn = bucket->data;
 	bool hosts = zsvc_vni_arp_nd_hosts(zevpn->vni);
 
 	if (hosts == zevpn->arp_nd_hosts)
@@ -2431,10 +2432,7 @@ static void zebra_evpn_neigh_arp_nd_reconcile_evpn(struct hash_bucket *bucket, v
  */
 void zebra_evpn_neigh_arp_nd_reconcile(void)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
-
-	if (zvrf && zvrf->evpn_table)
-		hash_iterate(zvrf->evpn_table, zebra_evpn_neigh_arp_nd_reconcile_evpn, NULL);
+	zevpn_l2_walk(zebra_evpn_neigh_arp_nd_reconcile_evpn, NULL);
 }
 
 void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn,

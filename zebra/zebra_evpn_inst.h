@@ -10,7 +10,8 @@
  * - the plan of a commit: the actions that take the inventory of the last
  *   commit to the inventory of this one, and the numbering of the new
  *   inventory's incarnations;
- * - the plan of the L3 instances' bindings to their tenants' VRFs.
+ * - the plan of the L3 instances' bindings to their tenants' VRFs;
+ * - the plan of the L2 instances: which end and which start.
  *
  * Every state, event and action holds its values by copy: none points into
  * the tree, an inventory or a result of another step.
@@ -67,6 +68,9 @@ struct zevpn_inst_entry {
 	char tenant[ZEVPN_INST_NAMSIZ];
 	/* realization: the tenant's Linux VRF (L2), the vrf entry's (L3) */
 	char linux_vrf[ZEVPN_INST_NAMSIZ];
+	/* settings (L2): remote VTEPs get no flooded frames, the subnets are announced */
+	bool flood_disable;
+	bool subnet;
 	/* changes exactly when a fixed value changes or the key is new, 0 until numbered */
 	uint64_t incarnation;
 };
@@ -310,6 +314,96 @@ struct zevpn_l3_plan {
 extern void zevpn_l3_plan(const struct zevpn_l3_elem *set, unsigned int n_set,
 			  const struct zevpn_l3_world *world, struct zevpn_l3_plan *plan);
 extern void zevpn_l3_plan_free(struct zevpn_l3_plan *plan);
+
+/*
+ * The L2 instances, a comparison of the instances zebra holds with those
+ * that should be. It takes no event and remembers no action of another run.
+ */
+
+/* What carries a VNI, all VXLAN devices with it counted. */
+enum zevpn_l2_carrier_kind {
+	ZEVPN_L2_CARRIER_NONE = 0,
+	/* one device, which zebra may use */
+	ZEVPN_L2_CARRIER_ONE,
+	/* one device, which zebra may not use */
+	ZEVPN_L2_CARRIER_FOREIGN,
+	ZEVPN_L2_CARRIER_SEVERAL,
+};
+
+struct zevpn_l2_carrier {
+	vni_t vni;
+	enum zevpn_l2_carrier_kind kind;
+	/* ONE: the device, which the plan compares and never reads */
+	const void *device;
+};
+
+/* The one with vni of n carriers in the order of their VNIs, NULL if none. */
+extern const struct zevpn_l2_carrier *zevpn_l2_carrier_find(const struct zevpn_l2_carrier *carriers,
+							    unsigned int n, vni_t vni);
+
+/* One L2 instance of the set. */
+struct zevpn_l2_elem {
+	struct zevpn_inst_key key;
+	vni_t vni;
+	/* of its entry when it started */
+	uint64_t incarnation;
+	/* the number of the selection it started under */
+	uint64_t selection;
+	const void *device;
+};
+
+enum zevpn_l2_run {
+	/* the run that takes the selection asked for */
+	ZEVPN_L2_RUN_PASS,
+	/* the L2 instances alone, all of them or one VNI: the selection held stays */
+	ZEVPN_L2_RUN_ALL,
+	ZEVPN_L2_RUN_VNI,
+};
+
+/* What a run finds. */
+struct zevpn_l2_world {
+	enum zevpn_l2_run run;
+	/* RUN_VNI: no other VNI is looked at */
+	vni_t vni;
+	/* the applied inventory (n_entries), its L3 entries are passed over */
+	const struct zevpn_inst_entry *entries;
+	unsigned int n_entries;
+	/* in the order of the VNIs, a VNI once (n_carriers); a VNI not there has none */
+	const struct zevpn_l2_carrier *carriers;
+	unsigned int n_carriers;
+	/* the EVPN VRF selected and the one the declaration asks for, no object for none */
+	struct zevpn_vrf_ref held;
+	struct zevpn_vrf_ref asked;
+	/* the number of the selection held, not 0 where there is one */
+	uint64_t held_number;
+	/* the transport's admin-state is enable */
+	bool transport;
+	/* zebra ends: no selection counts */
+	bool ending;
+};
+
+/* The elements that end, then those that start, each in the order of the VNIs (darr). */
+struct zevpn_l2_plan {
+	struct zevpn_l2_elem *ends;
+	/* selection 0: the one asked for, which has no number yet */
+	struct zevpn_l2_elem *starts;
+};
+
+/*
+ * The plan from the set (n_set elements, in the order of the VNIs, a VNI
+ * once) to the world. The run says which selection counts, no caller does.
+ * An instance should be there for an entry whose VNI has one device zebra
+ * may use, while a selection counts and the transport is on.
+ * - an element that should not be there ends, and one whose incarnation,
+ *   selection or device is another one;
+ * - what should be there and is not after the ends starts.
+ * Of two entries with one VNI (a commit refuses them) the first in the
+ * order of the keys has it. The plan's arrays are the caller's:
+ * zevpn_l2_plan_free().
+ */
+extern void zevpn_l2_plan(const struct zevpn_l2_elem *set, unsigned int n_set,
+			  const struct zevpn_l2_world *world, struct zevpn_l2_plan *plan);
+extern void zevpn_l2_plan_free(struct zevpn_l2_plan *plan);
 
 /*
  * The VLAN of a VNI on the VXLAN device that carries the VNI. Two facts of

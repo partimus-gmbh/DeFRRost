@@ -9,7 +9,6 @@
 #include <zebra.h>
 
 #include "darr.h"
-#include "hash.h"
 #include "if.h"
 #include "json.h"
 #include "log.h"
@@ -24,6 +23,7 @@
 /* the memory group ZEBRA */
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_router.h"
@@ -36,19 +36,39 @@
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_DOMAIN, "EVPN domain");
 
+static int l2_set_cmp(const struct zebra_evpn *a, const struct zebra_evpn *b)
+{
+	return numcmp(a->vni, b->vni);
+}
+
+DECLARE_RBTREE_UNIQ(zevpn_l2_set, struct zebra_evpn, set_item, l2_set_cmp);
+
 /*
- * The declared domain: copies of its values, no pointer into the tree, to
- * a VRF, an interface or an instance. Its state is not stored: the show
- * computes it at each read.
+ * The declared domain: copies of its values, no pointer into the tree. With
+ * them what zebra holds under it: the EVPN VRF and the L2 instances. Its
+ * state is not stored: the show computes it at each read.
  */
 struct zebra_evpn_domain {
 	char name[ZEVPN_INST_NAMSIZ];
+	/*
+	 * The last commit has it. One that has it no more leaves it here,
+	 * with no entry, until its pass has ended what it holds
+	 * (zevpn_domain_settle()).
+	 */
+	bool declared;
 	/* the transport's admin-state is enable */
 	bool enabled;
 	/* the Linux VRF of the underlay, as zsvc_underlay_vrf() reads it */
 	char underlay[ZEVPN_INST_NAMSIZ];
 	/* the declared instances, in the tree's order (darr) */
 	struct zevpn_inst_entry *inventory;
+	/* those of kind L2 in the order of their VNIs, a VNI once (darr) */
+	const struct zevpn_inst_entry **l2_by_vni;
+	/* the EVPN VRF, NULL while EVPN is off, and the number of its selection */
+	struct zebra_vrf *selected;
+	uint64_t selection;
+	/* the L2 instances, a VNI once */
+	struct zevpn_l2_set_head l2[1];
 };
 
 /* At most one: validation allows one domain. */
@@ -59,6 +79,12 @@ static struct zebra_evpn_domain *zevpn_domain;
  * removed or replaced, so within one zebra a value is never given twice.
  */
 static uint64_t zevpn_incarnation_next = 1;
+/*
+ * The number of the last selection. It outlives the object as the
+ * incarnations do: what is queued under a domain that was removed must not
+ * pass for what is told under the one declared after it.
+ */
+static uint64_t zevpn_selection_last;
 
 static const char *const zevpn_act_names[] = {
 	[ZEVPN_ACT_WITHDRAW] = "withdraw", [ZEVPN_ACT_RETIRE] = "retire",
@@ -66,12 +92,68 @@ static const char *const zevpn_act_names[] = {
 	[ZEVPN_ACT_ANNOUNCE] = "announce",
 };
 
+static struct zebra_evpn_domain *zevpn_domain_get(void)
+{
+	if (!zevpn_domain) {
+		zevpn_domain = XCALLOC(MTYPE_ZEVPN_DOMAIN, sizeof(*zevpn_domain));
+		zevpn_l2_set_init(zevpn_domain->l2);
+	}
+	return zevpn_domain;
+}
+
+/* What it holds ended before, by the plan of its instances and the pass */
 static void zevpn_domain_free(void)
 {
 	if (!zevpn_domain)
 		return;
+	assert(!zevpn_domain->selected && !zevpn_l2_set_count(zevpn_domain->l2));
+	zevpn_l2_set_fini(zevpn_domain->l2);
+	darr_free(zevpn_domain->l2_by_vni);
 	darr_free(zevpn_domain->inventory);
 	XFREE(MTYPE_ZEVPN_DOMAIN, zevpn_domain);
+}
+
+static int l2_by_vni_cmp(const void *a, const void *b)
+{
+	const struct zevpn_inst_entry *const *x = a, *const *y = b;
+	int r = numcmp((*x)->vni, (*y)->vni);
+
+	return r ? r : zevpn_inst_key_cmp(&(*x)->key, &(*y)->key);
+}
+
+/* The index of the L2 entries: of two with one VNI the first by its key has it. */
+static void l2_index_build(struct zebra_evpn_domain *dom)
+{
+	const struct zevpn_inst_entry *e, **index = NULL;
+	unsigned int i, n = 0;
+
+	darr_foreach_p (dom->inventory, e)
+		if (e->key.kind == ZEVPN_INST_L2)
+			*darr_append(index) = e;
+	if (darr_len(index) > 1)
+		qsort(index, darr_len(index), sizeof(*index), l2_by_vni_cmp);
+	for (i = 0; i < darr_len(index); i++)
+		if (!n || index[n - 1]->vni != index[i]->vni)
+			index[n++] = index[i];
+	darr_setlen(index, n);
+	darr_free(dom->l2_by_vni);
+	dom->l2_by_vni = index;
+}
+
+static const struct zevpn_inst_entry *l2_entry_of(const struct zebra_evpn_domain *dom, vni_t vni)
+{
+	unsigned int lo = 0, hi = darr_len(dom->l2_by_vni), mid;
+
+	while (lo < hi) {
+		mid = lo + (hi - lo) / 2;
+		if (dom->l2_by_vni[mid]->vni == vni)
+			return dom->l2_by_vni[mid];
+		if (dom->l2_by_vni[mid]->vni < vni)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return NULL;
 }
 
 void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *dom, bool enabled)
@@ -92,18 +174,111 @@ void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *do
 				   a->linux_vrf[0] ? a->linux_vrf : "-");
 	darr_free(acts);
 
-	if (!dom) {
-		darr_free(after);
-		zevpn_domain_free();
+	if (!dom && !zevpn_domain)
 		return;
-	}
-	if (!zevpn_domain)
-		zevpn_domain = XCALLOC(MTYPE_ZEVPN_DOMAIN, sizeof(*zevpn_domain));
+	zevpn_domain_get();
 	darr_free(zevpn_domain->inventory);
-	strlcpy(zevpn_domain->name, yang_dnode_get_string(dom, "name"), sizeof(zevpn_domain->name));
-	zevpn_domain->enabled = enabled;
-	zsvc_underlay_vrf(dom, zevpn_domain->underlay, sizeof(zevpn_domain->underlay));
 	zevpn_domain->inventory = after;
+	l2_index_build(zevpn_domain);
+	zevpn_domain->declared = dom != NULL;
+	zevpn_domain->enabled = dom && enabled;
+	if (!dom)
+		return;
+	strlcpy(zevpn_domain->name, yang_dnode_get_string(dom, "name"), sizeof(zevpn_domain->name));
+	zsvc_underlay_vrf(dom, zevpn_domain->underlay, sizeof(zevpn_domain->underlay));
+}
+
+void zevpn_domain_settle(void)
+{
+	if (zevpn_domain && !zevpn_domain->declared)
+		zevpn_domain_free();
+}
+
+void zevpn_domain_declared_set(bool declared, const char *underlay)
+{
+	struct zebra_evpn_domain *dom = zevpn_domain_get();
+
+	dom->declared = declared;
+	strlcpy(dom->underlay, underlay, sizeof(dom->underlay));
+}
+
+bool zevpn_domain_declared(void)
+{
+	return zevpn_domain && zevpn_domain->declared;
+}
+
+bool zevpn_domain_transport(void)
+{
+	return zevpn_domain && zevpn_domain->enabled;
+}
+
+const char *zevpn_domain_underlay(void)
+{
+	return zevpn_domain_declared() ? zevpn_domain->underlay : NULL;
+}
+
+struct zebra_vrf *zebra_vrf_get_evpn(void)
+{
+	return zevpn_domain ? zevpn_domain->selected : NULL;
+}
+
+vrf_id_t zebra_vrf_get_evpn_id(void)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+
+	return zvrf ? zvrf_id(zvrf) : VRF_DEFAULT;
+}
+
+uint64_t zebra_evpn_selection_number(void)
+{
+	return zevpn_domain ? zevpn_domain->selection : 0;
+}
+
+void zevpn_domain_select(struct zebra_vrf *zvrf)
+{
+	if (zebra_vrf_get_evpn() == zvrf)
+		return;
+	assert(zevpn_domain);
+	zevpn_domain->selected = zvrf;
+	zevpn_domain->selection = ++zevpn_selection_last;
+	zevpn_source_settle();
+}
+
+struct zebra_evpn *zevpn_domain_l2_find(vni_t vni)
+{
+	struct zebra_evpn key = { .vni = vni };
+
+	return zevpn_domain ? zevpn_l2_set_find(zevpn_domain->l2, &key) : NULL;
+}
+
+struct zebra_evpn *zevpn_domain_l2_first(void)
+{
+	return zevpn_domain ? zevpn_l2_set_first(zevpn_domain->l2) : NULL;
+}
+
+struct zebra_evpn *zevpn_domain_l2_next(struct zebra_evpn *zevpn)
+{
+	return zevpn_l2_set_next(zevpn_domain->l2, zevpn);
+}
+
+unsigned int zevpn_domain_l2_count(void)
+{
+	return zevpn_domain ? zevpn_l2_set_count(zevpn_domain->l2) : 0;
+}
+
+void zevpn_domain_l2_add(struct zebra_evpn *zevpn)
+{
+	struct zebra_evpn *had;
+
+	/* under a selection only: the plan starts none without */
+	assert(zebra_vrf_get_evpn());
+	had = zevpn_l2_set_add(zevpn_domain->l2, zevpn);
+	assert(!had);
+}
+
+void zevpn_domain_l2_del(struct zebra_evpn *zevpn)
+{
+	zevpn_l2_set_del(zevpn_domain->l2, zevpn);
 }
 
 const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport)
@@ -114,55 +289,37 @@ const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport)
 	return applied ? zevpn_domain->inventory : NULL;
 }
 
+const struct zevpn_inst_entry *zevpn_l2_entry_applied(vni_t vni)
+{
+	return zevpn_domain && zebra_evpn_model_mode() ? l2_entry_of(zevpn_domain, vni) : NULL;
+}
+
 void zevpn_domain_terminate(void)
 {
 	zevpn_domain_free();
 }
 
-/* The owner the services' declaration gives a bridge domain's VNI. */
-static void zevpn_l2_owner(const struct zevpn_inst_entry *e, char *buf, size_t size)
-{
-	if (e->tenant[0])
-		snprintfrr(buf, size, "vpls %s vrf %s", e->key.entry, e->tenant);
-	else
-		snprintfrr(buf, size, "vpls %s", e->key.entry);
-}
-
 const struct zevpn_inst_key *zevpn_domain_key_of(enum zevpn_inst_kind kind, vni_t vni)
 {
-	const struct zevpn_inst_entry *e, *found = NULL;
-	char owner[160], best[160];
+	const struct zevpn_inst_entry *e;
 
 	if (!zevpn_domain)
 		return NULL;
-	darr_foreach_p (zevpn_domain->inventory, e) {
-		if (e->key.kind != kind || e->vni != vni)
-			continue;
-		if (kind == ZEVPN_INST_L3)
-			return &e->key;
-		zevpn_l2_owner(e, owner, sizeof(owner));
-		if (found && strcmp(owner, best) >= 0)
-			continue;
-		found = e;
-		strlcpy(best, owner, sizeof(best));
+	if (kind == ZEVPN_INST_L2) {
+		e = l2_entry_of(zevpn_domain, vni);
+		return e ? &e->key : NULL;
 	}
-	return found ? &found->key : NULL;
+	darr_foreach_p (zevpn_domain->inventory, e)
+		if (e->key.kind == kind && e->vni == vni)
+			return &e->key;
+	return NULL;
 }
 
 /*
  * The show: the domain's state and each declared instance's, computed now
- * from today's tables and devices, and the instances zebra holds that no
- * entry declares or that sit outside the EVPN VRF's table. It reads the
- * EVPN VRF only through the check of zebra_evpn_off_reason(), takes the
- * selected table from the VRF that check found, and writes nothing.
+ * from the instances and the devices. It reads the EVPN VRF only through the
+ * check of zebra_evpn_off_reason() and writes nothing.
  */
-
-/* The facts of the selection the entry states read. */
-struct zevpn_show_ctx {
-	const struct zebra_evpn_why *why;
-	/* the zebra_vrf of the live selection, NULL otherwise */
-	const struct zebra_vrf *sel;
-};
 
 /* One declared instance's local state, with the facts beside it. */
 struct zevpn_entry_state {
@@ -170,7 +327,7 @@ struct zevpn_entry_state {
 	const char *reason;
 	/* with "several carriers" */
 	unsigned int carriers;
-	/* L2: an instance in the selected table */
+	/* L2: it has an instance */
 	bool has_instance;
 	bool ready;
 	/* L2: not compared, same or different, with the instance's VRF */
@@ -199,16 +356,6 @@ static const char *zevpn_domain_reason(const struct zebra_evpn_why *why)
 	return why->on ? NULL : why->reason;
 }
 
-/* The L2 instance of vni in the live selection's table, NULL if none. */
-static const struct zebra_evpn *zevpn_l2_instance(const struct zebra_vrf *sel, vni_t vni)
-{
-	struct zebra_evpn key = { .vni = vni };
-
-	if (!sel || !sel->evpn_table)
-		return NULL;
-	return hash_lookup(sel->evpn_table, &key);
-}
-
 /* The facts beside an L2 entry's state, in every mode. */
 static void zevpn_l2_facts(const struct zevpn_inst_entry *e, const struct zebra_evpn *zevpn,
 			   struct zevpn_entry_state *st)
@@ -227,18 +374,20 @@ static void zevpn_l2_facts(const struct zevpn_inst_entry *e, const struct zebra_
 	st->tenant_cmp = zevpn->vrf_id == tenant->vrf_id ? "same" : "different";
 }
 
-static void zevpn_l2_state(const struct zevpn_show_ctx *ctx, const struct zevpn_inst_entry *e,
+static void zevpn_l2_state(const struct zebra_evpn_why *why, const struct zevpn_inst_entry *e,
 			   struct zevpn_entry_state *st)
 {
-	const struct zebra_evpn *zevpn = zevpn_l2_instance(ctx->sel, e->vni);
+	const struct zebra_evpn *zevpn = why->selection == ZEBRA_EVPN_SEL_LIVE
+						 ? zebra_evpn_lookup(e->vni)
+						 : NULL;
 	const struct zebra_if *zif;
 	struct zebra_vni_carriers c;
 
 	zevpn_l2_facts(e, zevpn, st);
-	st->reason = zevpn_domain_reason(ctx->why);
+	st->reason = zevpn_domain_reason(why);
 	if (st->reason)
 		return;
-	if (!ctx->why->model) {
+	if (!why->model) {
 		st->reason = "declaration not applied";
 		return;
 	}
@@ -265,12 +414,12 @@ static void zevpn_l2_state(const struct zevpn_show_ctx *ctx, const struct zevpn_
 		st->reason = "sole carrier linked in another namespace";
 		return;
 	}
-	if (ctx->why->selection == ZEBRA_EVPN_SEL_NONE) {
+	if (why->selection == ZEBRA_EVPN_SEL_NONE) {
 		st->reason = "no EVPN VRF";
 		return;
 	}
 	if (!zevpn) {
-		st->reason = "no instance in the selected table";
+		st->reason = "no instance";
 		return;
 	}
 	if (!if_is_operative(c.ifp[0])) {
@@ -285,17 +434,17 @@ static void zevpn_l2_state(const struct zevpn_show_ctx *ctx, const struct zevpn_
 		st->reason = "no access VLAN";
 }
 
-static void zevpn_l3_state(const struct zevpn_show_ctx *ctx, const struct zevpn_inst_entry *e,
+static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_inst_entry *e,
 			   struct zevpn_entry_state *st)
 {
 	struct vrf *vrf;
 	struct zebra_l3vni *zl3vni;
 	enum zl3vni_down_reason down;
 
-	st->reason = zevpn_domain_reason(ctx->why);
+	st->reason = zevpn_domain_reason(why);
 	if (st->reason)
 		return;
-	if (!ctx->why->model) {
+	if (!why->model) {
 		st->reason = "declaration not applied";
 		return;
 	}
@@ -318,81 +467,6 @@ static void zevpn_l3_state(const struct zevpn_show_ctx *ctx, const struct zevpn_
 		st->reason = "Linux VRF not found by its id";
 	else
 		st->reason = "Linux VRF not taken up yet";
-}
-
-/* An instance zebra holds outside the inventory or the selected table. */
-struct zevpn_stray {
-	enum zevpn_inst_kind kind;
-	vni_t vni;
-	char vrf[VRF_NAMSIZ + 16];
-	bool outside;
-	bool undeclared;
-};
-
-struct zevpn_stray_walk {
-	const struct zebra_vrf *table;
-	const char *table_vrf;
-	const struct zebra_vrf *sel;
-	struct zevpn_stray **strays;
-};
-
-static int zevpn_l2_stray(struct hash_bucket *bucket, void *arg)
-{
-	const struct zebra_evpn *zevpn = bucket->data;
-	struct zevpn_stray_walk *w = arg;
-	struct zevpn_stray s = { .kind = ZEVPN_INST_L2, .vni = zevpn->vni };
-
-	s.outside = w->table != w->sel;
-	s.undeclared = !zevpn_domain_key_of(ZEVPN_INST_L2, zevpn->vni);
-	if (!s.outside && !s.undeclared)
-		return HASHWALK_CONTINUE;
-	strlcpy(s.vrf, w->table_vrf, sizeof(s.vrf));
-	*darr_append(*w->strays) = s;
-	return HASHWALK_CONTINUE;
-}
-
-static int zevpn_l3_stray(struct hash_bucket *bucket, void *arg)
-{
-	const struct zebra_l3vni *zl3vni = bucket->data;
-	struct zevpn_stray_walk *w = arg;
-	struct zevpn_stray s = { .kind = ZEVPN_INST_L3, .vni = zl3vni->vni, .undeclared = true };
-
-	if (zevpn_domain_key_of(ZEVPN_INST_L3, zl3vni->vni))
-		return HASHWALK_CONTINUE;
-	zevpn_name_of_vrf(zl3vni->vrf_id, s.vrf, sizeof(s.vrf));
-	*darr_append(*w->strays) = s;
-	return HASHWALK_CONTINUE;
-}
-
-static void zevpn_l2_strays_of(struct vrf *vrf, struct zevpn_stray_walk *w)
-{
-	const struct zebra_vrf *zvrf = vrf->info;
-
-	if (!zvrf || !zvrf->evpn_table)
-		return;
-	w->table = zvrf;
-	w->table_vrf = vrf->name[0] ? vrf->name : "-";
-	hash_walk(zvrf->evpn_table, zevpn_l2_stray, w);
-}
-
-/*
- * Every VRF of vrfs_by_name and of vrfs_by_id once: a VRF of the ID list
- * is skipped exactly when the name list answers it for its name.
- */
-static struct zevpn_stray *zevpn_strays(const struct zebra_vrf *sel)
-{
-	struct zevpn_stray *strays = NULL;
-	struct zevpn_stray_walk w = { .sel = sel, .strays = &strays };
-	struct vrf *vrf;
-
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name)
-		zevpn_l2_strays_of(vrf, &w);
-	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
-		if (!vrf->name[0] || vrf_lookup_by_name(vrf->name) != vrf)
-			zevpn_l2_strays_of(vrf, &w);
-	if (zrouter.l3vni_table)
-		hash_walk(zrouter.l3vni_table, zevpn_l3_stray, &w);
-	return strays;
 }
 
 static const char *zevpn_kind_name(enum zevpn_inst_kind kind)
@@ -454,32 +528,6 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 	json_object_array_add(json_list, j);
 }
 
-static void zevpn_show_strays(struct vty *vty, json_object *json, const struct zevpn_stray *strays)
-{
-	json_object *list = json ? json_object_new_array() : NULL, *j;
-	const struct zevpn_stray *s;
-
-	if (!json && darr_len(strays))
-		vty_out(vty, "Instances outside the inventory or the EVPN VRF:\n");
-	darr_foreach_p (strays, s) {
-		if (!json) {
-			vty_out(vty, "  %s VNI %u in VRF %s:%s%s\n", zevpn_kind_name(s->kind),
-				s->vni, s->vrf, s->outside ? " outside the EVPN VRF" : "",
-				s->undeclared ? " undeclared" : "");
-			continue;
-		}
-		j = json_object_new_object();
-		json_object_string_add(j, "kind", zevpn_kind_name(s->kind));
-		json_object_int_add(j, "vni", s->vni);
-		json_object_string_add(j, "vrf", s->vrf);
-		json_object_boolean_add(j, "outsideEvpnVrf", s->outside);
-		json_object_boolean_add(j, "undeclared", s->undeclared);
-		json_object_array_add(list, j);
-	}
-	if (json)
-		json_object_object_add(json, "strays", list);
-}
-
 /* The domain's lines: state, mode, the selected VRF, the client. */
 static void zevpn_show_domain(struct vty *vty, json_object *json, const struct zebra_evpn_why *why)
 {
@@ -507,8 +555,6 @@ static void zevpn_show_domain(struct vty *vty, json_object *json, const struct z
 		if (why->selection == ZEBRA_EVPN_SEL_LIVE)
 			vty_out(vty, " (ID %u)%s", why->vrf->vrf_id,
 				underlay ? ", the underlay" : ", not the underlay");
-		else if (why->selection == ZEBRA_EVPN_SEL_NONE)
-			vty_out(vty, ", the default VRF's tables read");
 		vty_out(vty, "\n  bgpd %s\n", bgp ? "connected" : "not connected");
 		return;
 	}
@@ -531,8 +577,6 @@ static void zevpn_show_domain(struct vty *vty, json_object *json, const struct z
 		json_object_int_add(j, "id", why->vrf->vrf_id);
 		json_object_boolean_add(j, "isUnderlay", underlay);
 	}
-	if (why->selection == ZEBRA_EVPN_SEL_NONE)
-		json_object_boolean_add(j, "readsDefaultTables", true);
 	json_object_object_add(json, "evpnVrf", j);
 	json_object_boolean_add(json, "bgpConnected", bgp);
 }
@@ -540,16 +584,12 @@ static void zevpn_show_domain(struct vty *vty, json_object *json, const struct z
 void zebra_evpn_domain_show(struct vty *vty, bool uj)
 {
 	struct zebra_evpn_why why;
-	struct zevpn_show_ctx ctx = { .why = &why };
 	json_object *json = NULL, *list = NULL;
 	const struct zevpn_inst_entry *e;
 	struct zevpn_entry_state st;
-	struct zevpn_stray *strays;
 
 	/* the check of the selection comes before any other read */
 	zebra_evpn_off_reason(&why);
-	if (why.selection == ZEBRA_EVPN_SEL_LIVE)
-		ctx.sel = why.vrf->info;
 	if (uj) {
 		json = json_object_new_object();
 		list = json_object_new_array();
@@ -561,16 +601,13 @@ void zebra_evpn_domain_show(struct vty *vty, bool uj)
 		darr_foreach_p (zevpn_domain->inventory, e) {
 			memset(&st, 0, sizeof(st));
 			if (e->key.kind == ZEVPN_INST_L2)
-				zevpn_l2_state(&ctx, e, &st);
+				zevpn_l2_state(&why, e, &st);
 			else
-				zevpn_l3_state(&ctx, e, &st);
+				zevpn_l3_state(&why, e, &st);
 			zevpn_show_entry(vty, list, e, &st);
 		}
 	if (json)
 		json_object_object_add(json, "instances", list);
-	strays = zevpn_strays(ctx.sel);
-	zevpn_show_strays(vty, json, strays);
-	darr_free(strays);
 	if (json)
 		vty_json(vty, json);
 }
