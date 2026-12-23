@@ -6830,8 +6830,8 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 		/*
 		 * The EVPN state belongs to bgpd's asynchronous session: it
 		 * sends the remote MACs and VTEPs. The synchronous one (the
-		 * label manager) owns none of it: its close, a GR-less client
-		 * by DYNAMIC_CLIENT_GR_DISABLED(), would clean it all up while
+		 * label manager) owns none of it: its close, a client without
+		 * graceful restart, would clean it all up while
 		 * the owner is alive (and it can close after a restarted
 		 * bgpd's new session had its replay).
 		 */
@@ -6842,13 +6842,20 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 			return 0;
 		/* what it asked for and did not get yet goes with it, nothing of another session */
 		zevpn_book_client_gone(&zevpn_full, client);
-		if (DYNAMIC_CLIENT_GR_DISABLED(client)) {
+		if (!zebra_gr_keeps_evpn_state(client)) {
 			if (IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug(
-					"EVPN-GR: client bgp has GR disabled. Cleaning up EVPN entries");
+					"EVPN-GR: client bgp has GR disabled in the EVPN VRF. Cleaning up EVPN entries");
 
-			/* bgpd is there again: only what this session said goes */
-			if (zserv_find_client(client->proto, client->instance)) {
+			/*
+			 * Only what this session said goes when bgpd is there again,
+			 * or a later session of it was, whose restart zebra waits
+			 * for. And when it has graceful restart in a tenant: a route
+			 * that is kept there keeps its next hop.
+			 */
+			if (zserv_find_client(client->proto, client->instance) ||
+			    zebra_gr_is_older_than_stale(client) ||
+			    !DYNAMIC_CLIENT_GR_DISABLED(client)) {
 				zebra_evpn_stale_entries_cleanup(zserv_client_number(client));
 				return 0;
 			}

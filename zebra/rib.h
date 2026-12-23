@@ -488,8 +488,9 @@ struct rib_sweep {
 	enum rib_sweep_safis safis;
 	/* whether it is for the routes of vrf_id, NULL: for those of each VRF */
 	bool (*of_vrf)(const struct rib_sweep *sweep, vrf_id_t vrf_id);
-	/* the one VRF, where of_vrf asks for it */
+	/* what of_vrf asks for: one VRF, or something of the caller */
 	vrf_id_t vrf_id;
+	const void *arg;
 };
 
 /* Take the routes, at most max of them if that is not 0. Returns how many went. */

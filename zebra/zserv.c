@@ -44,7 +44,7 @@
 #include "lib/json.h"
 
 #include "zebra/debug.h"          /* for various debugging macros */
-#include "zebra/rib.h"            /* for rib_sweep_client */
+#include "zebra/rib.h"            /* for zebra_rib_* */
 #include "zebra/zapi_msg.h"       /* for zserv_handle_commands */
 #include "zebra/zebra_vrf.h"      /* for zebra_vrf_lookup_by_id, zvrf */
 #include "zebra/zserv.h"          /* for zserv */
@@ -663,18 +663,15 @@ DEFINE_KOOH(zserv_client_close, (struct zserv *client), (client));
  * - The VRF labels of the client's protocol go with its MPLS entries,
  *   graceful restart or not: graceful restart keeps routes stale, no
  *   MPLS entry (zebra_mpls_cleanup_zclient_labels() removes them all)
- * - Gracefully close socket, the routes and NHGs of a client without
- *   graceful restart removed
+ * - Gracefully close socket, the routes removed that no graceful restart of
+ *   the client keeps (zebra_gr_kinds[]), and the NHGs of a client without
+ *   graceful restart
  * - A client with graceful restart goes onto the stale client list, where
  *   its successor finds it
  */
 static void zserv_client_end(struct zserv *client)
 {
-	struct rib_sweep sweep = {
-		.proto = client->proto,
-		.instance = client->instance,
-		.cut = zserv_client_number(client),
-	};
+	bool restarts = !DYNAMIC_CLIENT_GR_DISABLED(client);
 
 	/* the hooks take what is applied */
 	mpls_zapi_labels_client_gone(client);
@@ -690,16 +687,12 @@ static void zserv_client_end(struct zserv *client)
 
 		close(client->sock);
 
-		if (DYNAMIC_CLIENT_GR_DISABLED(client)) {
-			if (!client->synchronous) {
-				rib_sweep_client_queued(&sweep);
-				nroutes = rib_sweep_client(&sweep, 0);
-			}
-			zlog_notice(
-				"client %d disconnected %lu %s routes removed from the rib",
-				client->sock, nroutes,
-				zebra_route_string(client->proto));
+		if (!client->synchronous && !(restarts && zebra_router_in_shutdown()))
+			nroutes = zebra_gr_client_routes_end(client);
+		zlog_notice("client %d disconnected %lu %s routes removed from the rib",
+			    client->sock, nroutes, zebra_route_string(client->proto));
 
+		if (!restarts) {
 			/* Not worrying about instance for now */
 			if (!client->synchronous)
 				nnhgs = zebra_nhg_score_proto(client->proto);
@@ -715,17 +708,12 @@ static void zserv_client_end(struct zserv *client)
 	 * If any instance are graceful restart enabled,
 	 * client is not deleted
 	 */
-	if (DYNAMIC_CLIENT_GR_DISABLED(client) || zebra_router_in_shutdown())
+	if (!restarts || zebra_router_in_shutdown())
 		return;
 	/* Handle cases where client has GR instance. */
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("%s: client %s restart enabled", __func__,
 			   zebra_route_string(client->proto));
-
-	/* nobody says that another family is complete, so nobody would end it */
-	sweep.safis = RIB_SWEEP_NOT_UNICAST;
-	rib_sweep_client_queued(&sweep);
-	rib_sweep_client(&sweep, 0);
 	client->gr_stale = zebra_gr_client_disconnect(client);
 }
 
