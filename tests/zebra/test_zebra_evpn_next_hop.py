@@ -79,3 +79,25 @@ for device in ["own device", "svd"]:
                 "%s: router MAC, %s: %s" % (device, family, case)
             )
     TestZebraEvpnNextHop.okfail("%s: the cases of a sweep ran to their end" % device)
+
+for case in [
+    "a route of the first",
+    "a route of the second too",
+    "the first one's is gone",
+    "the second one's is gone too",
+    "both were down",
+    "both were down, the first one's is gone",
+    "both were down, the second one's is gone too",
+    "each has a router MAC of its own",
+    "a router MAC of its own, the first was down",
+    "the show has both",
+    "the second one's router MAC changes",
+    "a router MAC of its own, the second one's is gone",
+    "the first tenant has no device",
+    "the first tenant is on the second device",
+    "the first tenant has left the second device",
+    "the first tenant is back",
+    "the first tenant is back, its route is gone",
+    "the cases ran to their end",
+]:
+    TestZebraEvpnNextHop.okfail("two devices: %s" % case)

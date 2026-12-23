@@ -19,6 +19,7 @@
  * that no entry names leaves with the sweep.
  * An entry has the router MAC its route came with, also when it takes the
  * place of one with another.
+ * Two tenants on two single VXLAN devices have a neighbor each.
  * A next hop that a sweep ends leaves its router MAC like a withdrawn one.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -96,7 +97,9 @@ static void check(const char *name, const char *got, const char *want)
 
 #define RED_L3VNI  4001
 #define OTHER_VNI  4002
+#define BLUE_L3VNI 4002
 #define RED_VLAN   40
+#define BLUE_VLAN  50
 #define RED_ID	   10
 #define RED_TABLE  1010
 #define BLUE_ID	   20
@@ -105,6 +108,9 @@ static void check(const char *name, const char *got, const char *want)
 #define OTHER_VTEP "192.0.2.3"
 #define RMAC_A	   "02:00:00:00:02:0a"
 #define RMAC_B	   "02:00:00:00:02:0b"
+#define P1	   "10.2.0.0/24"
+#define P2	   "10.3.0.0/24"
+#define P3	   "10.4.0.0/24"
 #define GATEWAY	   "10.3.0.2" /* in P2 */
 
 /*
@@ -246,6 +252,21 @@ static void vrf_device(const char *name, vrf_id_t vrf_id, uint32_t table)
 	zebra_vrf_device_table(vrf, table);
 }
 
+/* the SVI of the VLAN vid on the bridge */
+static struct interface *svi_new(const char *name, vrf_id_t vrf_id, vlanid_t vid)
+{
+	struct interface *svi = dev_new(name, ZEBRA_IF_VLAN, vrf_id);
+	struct zebra_if *zif = svi->info;
+
+	zif->link = bridge;
+	zif->link_ifindex = bridge->ifindex;
+	zif->l2info.vl.vid = vid;
+	svi->hw_addr[0] = 0x02;
+	svi->hw_addr[5] = vid;
+	svi->hw_addr_len = ETH_ALEN;
+	return svi;
+}
+
 static void devices_make(void)
 {
 	struct vrf *vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
@@ -263,14 +284,7 @@ static void devices_make(void)
 	zif->l2info.br.bridge.vlan_aware = true;
 	zebra_l2_bridge_if_add(bridge);
 
-	red_svi = dev_new("svi-l3", ZEBRA_IF_VLAN, RED_ID);
-	zif = red_svi->info;
-	zif->link = bridge;
-	zif->link_ifindex = bridge->ifindex;
-	zif->l2info.vl.vid = RED_VLAN;
-	red_svi->hw_addr[0] = 0x02;
-	red_svi->hw_addr[5] = RED_VLAN;
-	red_svi->hw_addr_len = ETH_ALEN;
+	red_svi = svi_new("svi-l3", RED_ID, RED_VLAN);
 }
 
 static void set_up(struct interface *ifp, bool up)
@@ -358,15 +372,28 @@ static void declare_json(const char *json)
 	lyd_free_all(tree);
 }
 
-static void declare_red(void)
+#define TENANT_JSON(name, l3vni)                                                                  \
+	"{\"name\":\"" name "\",\"type\":\"tenant\",\"frr-services:l3vpn\":{\"domain\":[{"        \
+	"\"name\":\"dc\",\"evpn\":{\"l3vni\":" l3vni "}}]}}"
+
+static void declare_tenants(const char *tenants)
 {
-	char json[512];
+	char json[768];
 
 	snprintfrr(json, sizeof(json), "{\"frr-vrf:vrf\":[%s,%s],\"frr-services:services\":%s}",
-		   "{\"name\":\"default\",\"type\":\"shared\"}",
-		   "{\"name\":\"RED\",\"type\":\"tenant\",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]}}",
+		   "{\"name\":\"default\",\"type\":\"shared\"}", tenants,
 		   "{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}]}");
 	declare_json(json);
+}
+
+static void declare_red(void)
+{
+	declare_tenants(TENANT_JSON("RED", "4001"));
+}
+
+static void declare_red_and_blue(void)
+{
+	declare_tenants(TENANT_JSON("RED", "4001") "," TENANT_JSON("BLUE", "4002"));
 }
 
 /* zebra works off its queue, the entries and what they queue in turn */
@@ -536,6 +563,22 @@ static void route_del(const char *prefix)
 	route_del_in(RED_ID, RED_TABLE, prefix);
 }
 
+/* bgpd's route of the tenant of svi, whose table is table, to P1 through VTEP */
+static void tenant_add(struct interface *svi, uint32_t table, const char *rmac)
+{
+	vrf_id_t tenant = svi->vrf->vrf_id;
+	struct route_entry *re = zebra_rib_route_entry_new(tenant, ZEBRA_ROUTE_BGP, 0,
+							   ZEBRA_FLAG_EVPN_ROUTE, 0, table, 0, 0,
+							   200, 0);
+	struct nexthop_group *ng = nexthop_group_new();
+	struct prefix p;
+
+	str2prefix(P1, &p);
+	nexthop_group_add_sorted(ng, evpn_nexthop(VTEP, svi, tenant, rmac));
+	rib_add_multipath(AFI_IP, SAFI_UNICAST, &p, NULL, re, ng, false, true);
+	queue_settle();
+}
+
 /* The router MACs that the entry of bgpd's route to prefix in RED holds, joined by " " */
 static void check_entry(const char *device, const char *name, const char *prefix, const char *want)
 {
@@ -619,6 +662,38 @@ static void segment_next_hop(bool add)
 }
 
 /*
+ * What "show evpn next-hops" says of VTEP in JSON without its white space,
+ * for vni 0 of the single VXLAN devices. The caller frees it.
+ */
+static char *next_hop_show(vni_t vni)
+{
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+	struct vty *vty = vty_new();
+	char *out, *to;
+
+	vty->type = VTY_TERM;
+	inet_pton(AF_INET, VTEP, &vtep.ipaddr_v4);
+	zebra_vxlan_print_specific_nh_l3vni(vty, vni, &vtep, true);
+	out = to = buffer_getstr(vty->obuf);
+	for (const char *from = out; *from; from++)
+		if (!isspace((unsigned char)*from))
+			*to++ = *from;
+	*to = '\0';
+	vty_close(vty);
+	return out;
+}
+
+/* zebra has a neighbor VTEP of a single VXLAN device */
+static bool svd_shown(void)
+{
+	char *out = next_hop_show(0);
+	bool shown = strstr(out, "routerMac");
+
+	XFREE(MTYPE_TMP, out);
+	return shown;
+}
+
+/*
  * The next hop of VTEP with its MAC and its prefixes, and the router MACs of
  * RED's L3VNI. Of an L3VNI that is up also where the kernel has it otherwise.
  */
@@ -643,7 +718,7 @@ static void next_hop_text(const char *device, char *got, size_t size)
 			   "%pIA %pEA for %u prefixes%s%s, ", &nh->ip, &nh->emac, prefixes,
 			   up && !kernel_find(red_svi, true, &nh->emac) ? ", none on the SVI" : "",
 			   is_svd(device) && prefixes &&
-					   (!nh->svd_refs ||
+					   (!svd_shown() ||
 					    (up && !kernel_find(vx, true, &nh->emac)))
 				   ? ", none on the device"
 				   : "");
@@ -656,25 +731,13 @@ static void next_hop_text(const char *device, char *got, size_t size)
 		snprintfrr(got + strlen(got), size - strlen(got), ", %u in the kernel", macs);
 }
 
-/* What "show evpn next-hops" says of VTEP in JSON, for vni 0 of the single VXLAN device */
 static void check_show(const char *device, const char *name, vni_t vni, const char *want)
 {
-	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
-	struct vty *vty = vty_new();
-	char title[128], *out, *to;
+	char title[128], *out = next_hop_show(vni);
 
-	vty->type = VTY_TERM;
-	inet_pton(AF_INET, VTEP, &vtep.ipaddr_v4);
-	zebra_vxlan_print_specific_nh_l3vni(vty, vni, &vtep, true);
-	out = to = buffer_getstr(vty->obuf);
-	for (const char *from = out; *from; from++)
-		if (!isspace((unsigned char)*from))
-			*to++ = *from;
-	*to = '\0';
 	snprintfrr(title, sizeof(title), "%s: %s", device, name);
 	check(title, out, want);
 	XFREE(MTYPE_TMP, out);
-	vty_close(vty);
 }
 
 #define SHOWN(refs) "{\"ip\":\"" VTEP "\",\"routerMac\":\"" RMAC_A "\",\"refCount\":" refs
@@ -692,9 +755,6 @@ static void check_next_hop(const char *device, const char *name, const char *wan
 #define TWO(rmac)   VTEP " " rmac " for 2 prefixes, 1 router MACs"
 #define THREE(rmac) VTEP " " rmac " for 3 prefixes, 1 router MACs"
 #define NOTHING	    "0 router MACs"
-#define P1	    "10.2.0.0/24"
-#define P2	    "10.3.0.0/24"
-#define P3	    "10.4.0.0/24"
 
 /* what the RIB has of P1 and P2, and which of them the L3VNI was told since its device came */
 struct model {
@@ -929,7 +989,8 @@ static void rows(const char *device)
 	check_show(device, "the show has the paths of both routes", RED_L3VNI,
 		   SHOWN("1") ",\"prefixList\":[{\"prefix\":\"" P1 "\",\"pathCount\":2}]}");
 	if (svd)
-		check_show(device, "the show has the device's paths", 0, SHOWN("2") "}");
+		check_show(device, "the show has the device's paths", 0,
+			   "{\"vx-l3\":" SHOWN("2") "}}");
 	route_del(P1);
 	check_next_hop(device, "the leaked route is left", ONE(RMAC_A));
 	route_del_in(BLUE_ID, BLUE_TABLE, P1);
@@ -1168,6 +1229,116 @@ static void rmac_sweeps(const char *device)
 	}
 }
 
+/* the neighbor VTEP on the single VXLAN devices of RED and of BLUE */
+static void check_devices(const char *name, const struct interface *const vx[2], const char *want)
+{
+	char title[128], got[128] = "";
+
+	for (unsigned int i = 0; i < 2; i++) {
+		const struct kernel_row *row = kernel_find(vx[i], true, NULL);
+
+		snprintfrr(got + strlen(got), sizeof(got) - strlen(got), i ? ", " : "");
+		if (row)
+			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%pEA", &row->mac);
+		else
+			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "none");
+	}
+	snprintfrr(title, sizeof(title), "two devices: %s", name);
+	check(title, got, want);
+}
+
+/* The single VXLAN device vx has the VNIs of these tenants and no other */
+static void device_carries(struct interface *vx, bool red, bool blue)
+{
+	struct zebra_vxlan_vni of_red = { .vni = RED_L3VNI, .access_vlan = RED_VLAN };
+	struct zebra_vxlan_vni of_blue = { .vni = BLUE_L3VNI, .access_vlan = BLUE_VLAN };
+	struct hash *vnis = zebra_vxlan_vni_table_create();
+
+	if (red)
+		(void)hash_get(vnis, &of_red, zebra_vxlan_vni_alloc);
+	if (blue)
+		(void)hash_get(vnis, &of_blue, zebra_vxlan_vni_alloc);
+	zebra_vxlan_if_vni_table_add_update(vx, vnis);
+}
+
+/* a device that was down has lost all, and gets it from zebra */
+static void device_bounce(struct interface *vx)
+{
+	vxlan_up(vx, false);
+	vxlan_up(vx, true);
+}
+
+/*
+ * RED's L3VNI is on one single VXLAN device and BLUE's on another. Both have
+ * routes through VTEP: each device has the neighbor with the router MAC of
+ * its own tenant, as long as that has a route.
+ */
+static void device_rows(const char *device)
+{
+	struct interface *red = vxlan_new("vx-red", true, RED_L3VNI, RED_VLAN);
+	struct interface *blue = vxlan_new("vx-blue", true, BLUE_L3VNI, BLUE_VLAN);
+	struct interface *blue_svi = svi_new("svi-blue", BLUE_ID, BLUE_VLAN);
+	const struct interface *const vx[] = { red, blue };
+
+	svi_up(red_svi, true);
+	svi_up(blue_svi, true);
+	declare_red_and_blue();
+	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
+	assert(is_l3vni_oper_up(zl3vni_lookup(BLUE_L3VNI)));
+
+	tenant_add(red_svi, RED_TABLE, RMAC_A);
+	check_devices("a route of the first", vx, RMAC_A ", none");
+	tenant_add(blue_svi, BLUE_TABLE, RMAC_A);
+	check_devices("a route of the second too", vx, RMAC_A ", " RMAC_A);
+	route_del_in(RED_ID, RED_TABLE, P1);
+	check_devices("the first one's is gone", vx, "none, " RMAC_A);
+	route_del_in(BLUE_ID, BLUE_TABLE, P1);
+	check_devices("the second one's is gone too", vx, "none, none");
+
+	tenant_add(red_svi, RED_TABLE, RMAC_A);
+	tenant_add(blue_svi, BLUE_TABLE, RMAC_A);
+	device_bounce(red);
+	device_bounce(blue);
+	check_devices("both were down", vx, RMAC_A ", " RMAC_A);
+	route_del_in(RED_ID, RED_TABLE, P1);
+	check_devices("both were down, the first one's is gone", vx, "none, " RMAC_A);
+	route_del_in(BLUE_ID, BLUE_TABLE, P1);
+	check_devices("both were down, the second one's is gone too", vx, "none, none");
+
+	tenant_add(red_svi, RED_TABLE, RMAC_A);
+	tenant_add(blue_svi, BLUE_TABLE, RMAC_B);
+	check_devices("each has a router MAC of its own", vx, RMAC_A ", " RMAC_B);
+	device_bounce(red);
+	check_devices("a router MAC of its own, the first was down", vx, RMAC_A ", " RMAC_B);
+	check_show("two devices", "the show has both", 0,
+		   "{\"vx-red\":" SHOWN("1") "},\"vx-blue\":{\"ip\":\"" VTEP
+					     "\",\"routerMac\":\"" RMAC_B "\",\"refCount\":1}}");
+	tenant_add(blue_svi, BLUE_TABLE, RMAC_A);
+	check_devices("the second one's router MAC changes", vx, RMAC_A ", " RMAC_A);
+	tenant_add(blue_svi, BLUE_TABLE, RMAC_B);
+	route_del_in(BLUE_ID, BLUE_TABLE, P1);
+	device_bounce(red);
+	check_devices("a router MAC of its own, the second one's is gone", vx, RMAC_A ", none");
+
+	/* RED's L3VNI moves to BLUE's device, bgpd sends its routes again then */
+	tenant_add(blue_svi, BLUE_TABLE, RMAC_A);
+	device_carries(red, false, false);
+	check_devices("the first tenant has no device", vx, "none, " RMAC_A);
+	device_carries(blue, true, true);
+	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
+	tenant_add(red_svi, RED_TABLE, RMAC_A);
+	route_del_in(BLUE_ID, BLUE_TABLE, P1);
+	check_devices("the first tenant is on the second device", vx, "none, " RMAC_A);
+	device_carries(blue, false, true);
+	check_devices("the first tenant has left the second device", vx, "none, none");
+	device_carries(red, true, false);
+	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
+	tenant_add(red_svi, RED_TABLE, RMAC_A);
+	check_devices("the first tenant is back", vx, RMAC_A ", none");
+	route_del_in(RED_ID, RED_TABLE, P1);
+	check_devices("the first tenant is back, its route is gone", vx, "none, none");
+}
+
 /* The devices of one run stay: each kind runs in a child of its own. */
 static void in_child(const char *device, void (*cases)(const char *device), const char *what)
 {
@@ -1244,6 +1415,7 @@ int main(int argc, char **argv)
 	in_child(SVD_DOWNSTREAM, rows, "");
 	in_child(OWN_DEVICE, rmac_sweeps, " of a sweep");
 	in_child(SVD, rmac_sweeps, " of a sweep");
+	in_child("two devices", device_rows, "");
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);
