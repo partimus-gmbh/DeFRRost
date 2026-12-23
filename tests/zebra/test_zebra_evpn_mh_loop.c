@@ -10,7 +10,8 @@
  * Then zebra's functions run beside that kernel as their caller will run them:
  * a look in its three steps, a write that runs and answers, and the time
  * between. Worlds are contents: what the devices have when a pass begins.
- * Paths are orders: what somebody does between two steps. After each step these are judged, by
+ * Paths are orders: what somebody does between two steps, some of them written
+ * down, the others all up to a length. After each step these are judged, by
  * number in the text of a failure:
  *
  *  1 a state is said when it holds, and "enforced" keeps the promise
@@ -3620,6 +3621,85 @@ static void path_no_segment_left(struct sys *s)
 	settle(s);
 }
 
+/* the marker's device goes to a bridge without a segment. That bridge is asked too */
+static void path_marker_moves(struct sys *s)
+{
+	run_begin(s, true, 2, 3, 0);
+	mdl_link_make(&s->k, OTHER_BR, MDL_BRIDGE, false);
+	hear(s);
+	s->writes_of[VX] = REFUSED;
+	rival_move(s, VX, OTHER_BR);
+	run_for(s, 5 * SEC);
+	s->writes_of[VX] = RUNS;
+	settle(s);
+}
+
+static void path_first_writes(struct sys *s)
+{
+	run_begin(s, true, 2, 3, 0);
+}
+
+/* somebody deletes the clear whenever it is there, for more than two minutes */
+static void path_rival_never_stops(struct sys *s)
+{
+	int64_t until;
+
+	run_begin(s, true, 2, 3, 0);
+	until = s->now + 130 * (int64_t)SEC;
+	while (s->now < until && (!red || fault != FAULT_NONE)) {
+		if (mdl_row_find(&s->k.hooks[BR], MDL_CLEAR_IN, 0))
+			rival_take(s, BR, row(MDL_CLEAR_IN));
+		sys_step(s);
+	}
+	settle(s);
+}
+
+/* the same with writes that never get into the queue */
+static void path_never_queued(struct sys *s)
+{
+	run_begin(s, true, 2, 3, 0);
+	s->writes_of[PORT] = UNQUEUED;
+	rival_take(s, PORT, row(MDL_JUMP));
+	run_for(s, 130 * (int64_t)SEC);
+	s->writes_of[PORT] = RUNS;
+	settle(s);
+}
+
+/* more peers than indexes, all of which are in use */
+static void path_no_free_index(struct sys *s)
+{
+	run_begin(s, true, 2, 3, 4);
+	s->node.es[0].peers[s->node.es[0].peer_count++] = vtep(5);
+	change(s);
+	run_for(s, 100 * (int64_t)SEC);
+	peers_set(&s->node.es[0], 5, 3, 4);
+	change(s);
+	settle(s);
+}
+
+/* a write answers when the next pass has been due for a second */
+static void path_late_answer(struct sys *s)
+{
+	run_begin(s, true, 2, 3, 0);
+	s->slow = 31 * (int64_t)SEC;
+	rival_take(s, PORT, row(MDL_JUMP));
+	run_for(s, 40 * (int64_t)SEC);
+	s->slow = 0;
+	settle(s);
+}
+
+/* an answer does not come: after a minute nothing is known */
+static void path_no_answer(struct sys *s)
+{
+	run_begin(s, true, 2, 3, 0);
+	rival_take(s, PORT, row(MDL_JUMP));
+	until_decided(s);
+	s->now += 59 * (int64_t)SEC;
+	judge_verdict(s);
+	s->now += 2 * (int64_t)SEC;
+	judge_verdict(s);
+}
+
 /* the old drop of a node that is the forwarder now, with no word of its configuration */
 static void path_no_configuration(struct sys *s)
 {
@@ -3740,6 +3820,63 @@ static void path_two_histories(struct sys *s)
 	}
 }
 
+/* an event every ten seconds */
+static void path_bells(struct sys *s)
+{
+	unsigned int i;
+
+	run_begin(s, true, 2, 3, 0);
+	for (i = 0; i < 6; i++) {
+		s->now += 10 * SEC;
+		bell(s, PORT);
+		steps(s, 4);
+	}
+	settle(s);
+}
+
+/* a filter comes behind the ingress question of the last look at a device that leaves the list */
+static void path_behind_the_question(struct sys *s)
+{
+	run_begin(s, true, 2, 3, 0);
+	mdl_link_make(&s->k, OTHER_VX, MDL_VXLAN, true);
+	mdl_link_move(&s->k, OTHER_VX, BR);
+	hear(s);
+	settle(s);
+	rival_move(s, OTHER_VX, 0);
+	until_decided(s);
+	until_looks(s);
+	while (s->looked < s->list_count && s->looks[s->looked].ifindex != OTHER_VX &&
+	       (!red || fault != FAULT_NONE))
+		sys_step(s);
+	steps(s, 2);
+	mdl_place_set(&s->k, OTHER_VX, ZEBRA_TC_PLACE_CLSACT, false, false);
+	put(&s->k, OTHER_VX, row(MDL_MARKER));
+	s->pure = false;
+	settle(s);
+	/* it stays there until the device comes into a segment's bridge again */
+	rival_move(s, OTHER_VX, BR);
+	settle(s);
+}
+
+/* the clear is damaged while nobody can say which bridge a device with a marker is in */
+static void path_unplaced_device(struct sys *s)
+{
+	run_begin(s, true, 2, 3, 0);
+	mdl_link_make(&s->k, OTHER_VX, MDL_VXLAN, true);
+	mdl_link_move(&s->k, OTHER_VX, BR);
+	hear(s);
+	settle(s);
+	s->unplaced[OTHER_VX] = true;
+	s->looks_of[OTHER_VX] = REFUSED;
+	hear(s);
+	rival_put(s, BR, clear_that_marks());
+	run_for(s, 5 * SEC);
+	s->unplaced[OTHER_VX] = false;
+	s->looks_of[OTHER_VX] = RUNS;
+	hear(s);
+	settle(s);
+}
+
 typedef void (*path_fn)(struct sys *s);
 
 static const struct {
@@ -3776,11 +3913,21 @@ static const struct {
 	{ "vxlan elsewhere", path_vxlan_elsewhere },
 	{ "clear on vxlan", path_clear_on_vxlan },
 	{ "no segment left", path_no_segment_left },
+	{ "marker moves", path_marker_moves },
+	{ "first writes", path_first_writes },
+	{ "rival never stops", path_rival_never_stops },
+	{ "never queued", path_never_queued },
+	{ "no free index", path_no_free_index },
+	{ "late answer", path_late_answer },
+	{ "no answer", path_no_answer },
 	{ "no configuration", path_no_configuration },
 	{ "old drop without peer", path_old_drop_without_peer },
 	{ "start bridge unread", path_start_bridge_unread },
 	{ "own drop", path_own_drop },
 	{ "two histories", path_two_histories },
+	{ "bells", path_bells },
+	{ "behind the question", path_behind_the_question },
+	{ "unplaced device", path_unplaced_device },
 };
 
 /* The path keeps every condition. */
@@ -3859,6 +4006,7 @@ static const struct {
 	{ FAULT_NO_CHAIN, 5, path_other_chain, "a delete does not name the chain" },
 	{ FAULT_WRONG_PARENT, 5, path_place_changes,
 	  "a delete on a plain ingress qdisc names the ingress" },
+	{ FAULT_FIRST_ANSWER, 6, path_first_writes, "the next look goes with the first answer" },
 	{ FAULT_CLEAR_NEVER, 7, path_clear_marks, "a wrong clear is never repaired" },
 	{ FAULT_SECOND_INDEX_STAYS, 7, path_second_index, "a second index of an address stays" },
 	{ FAULT_CLEAR_WAITS_ELSEWHERE, 7, path_vxlan_elsewhere,
@@ -3867,6 +4015,12 @@ static const struct {
 	  "a clear on a VXLAN device waits for markers" },
 	{ FAULT_UNDECIDED_FOR_EVER, 7, path_no_segment_left,
 	  "a marker without a segment stays undecided" },
+	{ FAULT_LOOK_SETS_BACK, 8, path_rival_never_stops,
+	  "a look sets the count of the tries back" },
+	{ FAULT_UNQUEUED_NOT_COUNTED, 8, path_never_queued,
+	  "a write that was not queued is not counted" },
+	{ FAULT_INDEX_DUE_AGAIN, 8, path_no_free_index,
+	  "an index that is still held asks for a pass each second" },
 	{ FAULT_NO_HOLD, 9, path_old_drop, "the start keeps nothing" },
 	{ FAULT_START_WITHOUT_CONFIG, 9, path_no_configuration,
 	  "the sixty seconds run without a configuration" },
@@ -3881,6 +4035,11 @@ static const struct {
 	  "the start keeps a marker on an access port" },
 	{ FAULT_OLD_BY_LATER, 9, path_two_histories, "a later look makes a drop an old one" },
 	{ FAULT_OLD_NEVER, 9, path_old_drop, "no drop is an old one" },
+	{ FAULT_BELL_SETS_BACK, 11, path_bells, "a bell sets the thirty seconds back" },
+	{ FAULT_BRIDGE_LEFT_OUT, 11, path_marker_moves,
+	  "the bridge of a marker that moved is not asked" },
+	{ FAULT_PORT_LEFT_OUT, 11, path_port_leaves,
+	  "the port of a segment without a bridge is not asked" },
 };
 
 static void every_fault(void)
@@ -4556,6 +4715,273 @@ static bool world_indexes(void)
 	return true;
 }
 
+/* every so many of the paths of two and of three acts is run */
+#define TWO_ACTS_STEP	1201
+#define THREE_ACTS_STEP 3001
+/* and of these every so many second acts */
+#define SECOND_ACT_STEP 211
+
+/* ---- paths of others, all of them up to a length ---- */
+
+/* the acts of somebody else, or of fate, between two steps */
+enum {
+	/* one for each key: its filter goes, its filter has another content */
+	ACT_TAKE,
+	ACT_OTHER = ACT_TAKE + array_size(keys),
+	ACT_BARE_BR = ACT_OTHER + array_size(keys),
+	ACT_BARE_VX,
+	ACT_BARE_PORT,
+	ACT_PLAIN_BR,
+	ACT_PLAIN_VX,
+	ACT_PLAIN_PORT,
+	ACT_BLOCK_BR,
+	/* out of the bridge, or into it */
+	ACT_MOVE_VX,
+	ACT_MOVE_PORT,
+	/* another device under the number */
+	ACT_NEW_VX,
+	ACT_NEW_PORT,
+	ACT_NUMBER_REUSED,
+	ACT_ROLE,
+	ACT_PEER_GOES,
+	ACT_PEER_REPLACED,
+	ACT_STRAY_MARKER,
+	ACT_STRAY_CLEAR,
+	ACT_FOREIGN,
+	/* what becomes of the next request */
+	ACT_REFUSED,
+	ACT_SKIPPED,
+	ACT_UNQUEUED,
+	ACT_RESTART,
+	/* zebra hears nothing from here on */
+	ACT_DEAF,
+	ACTS,
+};
+
+static bool act_again(struct sys *s, ifindex_t d, enum mdl_kind kind, ifindex_t master)
+{
+	mdl_link_make(&s->k, d, kind, kind == MDL_VXLAN);
+	mdl_link_move(&s->k, d, master);
+	s->disturbed = s->passes;
+	hear(s);
+	return true;
+}
+
+static bool act_place(struct sys *s, ifindex_t d, enum zebra_tc_place place, bool shared)
+{
+	if (s->k.topo.links[d].kind == MDL_NO_DEVICE ||
+	    (s->k.hooks[d].place == place && s->k.hooks[d].shared_ingress == shared))
+		return false;
+	rival_place(s, d, place, shared, false);
+	return true;
+}
+
+/* False: it would change nothing. */
+static bool act_do(struct sys *s, unsigned int act)
+{
+	struct mdl_es *es = &s->node.es[0];
+
+	if (act < ACT_BARE_BR) {
+		unsigned int key = act % array_size(keys);
+		ifindex_t at = keys[key].at;
+		struct mdl_filter f = key_filter(key, act < ACT_OTHER ? RIGHT : OTHER, 0);
+
+		if (!mdl_row_find(&s->k.hooks[at], keys[key].which, keys[key].index))
+			return false;
+		if (act < ACT_OTHER)
+			rival_take(s, at, f);
+		else
+			rival_put(s, at, f);
+		return true;
+	}
+	switch (act) {
+	case ACT_BARE_BR:
+	case ACT_BARE_VX:
+	case ACT_BARE_PORT:
+		return act_place(s, BR + (act - ACT_BARE_BR), ZEBRA_TC_PLACE_NONE, false);
+	case ACT_PLAIN_BR:
+	case ACT_PLAIN_VX:
+	case ACT_PLAIN_PORT:
+		return act_place(s, BR + (act - ACT_PLAIN_BR), ZEBRA_TC_PLACE_INGRESS, false);
+	case ACT_BLOCK_BR:
+		return act_place(s, BR, ZEBRA_TC_PLACE_CLSACT, true);
+	case ACT_MOVE_VX:
+		rival_move(s, VX, s->k.topo.links[VX].master ? 0 : BR);
+		return true;
+	case ACT_MOVE_PORT:
+		rival_move(s, PORT, s->k.topo.links[PORT].master ? 0 : BR);
+		return true;
+	case ACT_NEW_VX:
+		return act_again(s, VX, MDL_VXLAN, BR);
+	case ACT_NEW_PORT:
+		return act_again(s, PORT, MDL_BOND, BR);
+	case ACT_NUMBER_REUSED:
+		return act_again(s, VX, MDL_PLAIN, 0);
+	case ACT_ROLE:
+		es->not_df = !es->not_df;
+		change(s);
+		return true;
+	case ACT_PEER_GOES:
+		if (es->peer_count == 1)
+			peers_set(es, 2, 3, 0);
+		else
+			es->peer_count = 1;
+		change(s);
+		return true;
+	case ACT_PEER_REPLACED:
+		es->peers[0] = vtep(ipaddr_is_same(&es->peers[0], peer(2)) ? 4 : 2);
+		change(s);
+		return true;
+	case ACT_STRAY_MARKER:
+		rival_put(s, ACC, mdl_row_make(MDL_PEER_MARKER, 1, peer(4)));
+		return true;
+	case ACT_STRAY_CLEAR:
+		rival_put(s, ACC, clear_that_marks());
+		return true;
+	case ACT_FOREIGN:
+		foreign_set(&s->k, 1);
+		bell(s, PORT);
+		return true;
+	case ACT_REFUSED:
+	case ACT_SKIPPED:
+	case ACT_UNQUEUED:
+		s->next = REFUSED + (act - ACT_REFUSED);
+		return true;
+	case ACT_RESTART:
+		zebra_start(s);
+		return true;
+	case ACT_DEAF:
+		if (s->deaf)
+			return false;
+		s->deaf = true;
+		return true;
+	}
+	return false;
+}
+
+/* what is in zebra's way goes again, and it hears of all */
+static void heal(struct sys *s)
+{
+	struct mdl_filter f = row(MDL_JUMP);
+	ifindex_t d;
+
+	s->deaf = false;
+	for (d = BR; d <= PORT; d++)
+		if (s->k.hooks[d].place == ZEBRA_TC_PLACE_INGRESS || s->k.hooks[d].shared_ingress)
+			rival_place(s, d, ZEBRA_TC_PLACE_NONE, false, false);
+	f.key.pref = 5;
+	f.key.handle = 1;
+	take(&s->k, PORT, f);
+	hear(s);
+}
+
+static struct {
+	unsigned int at;
+	unsigned int act;
+} acts_done[3];
+
+static unsigned long searched[3];
+
+/*
+ * From here on: up to window steps, one of the acts behind each, and so on for
+ * the acts that are left. Each path then runs to its end.
+ */
+static bool search(const struct sys *from, unsigned int done, unsigned int count,
+		   const unsigned int window[], const unsigned int stride[])
+{
+	struct sys *s = malloc(sizeof(*s)), *t = malloc(sizeof(*t));
+	unsigned int at, act, i;
+
+	sys_copy(s, from);
+	for (at = 0; at < window[done] && !red; at++) {
+		for (act = 0; act < ACTS && !red; act++) {
+			/* a part of the longer ones */
+			if (searched[done]++ % stride[done])
+				continue;
+			sys_copy(t, s);
+			acts_done[done].at = at;
+			acts_done[done].act = act;
+			if (act_do(t, act)) {
+				if (done + 1 < count) {
+					search(t, done + 1, count, window, stride);
+				} else {
+					worlds++;
+					settled++;
+					steps(t, 1);
+					heal(t);
+					settle(t);
+				}
+			}
+			if (red && done + 1 == count) {
+				printf("acts");
+				for (i = 0; i < count; i++)
+					printf(" %u after %u", acts_done[i].act, acts_done[i].at);
+				printf(": %s\n", red_text);
+			}
+			zebra_fini(t);
+		}
+		sys_step(s);
+		if (red && at < window[done]) {
+			printf("acts");
+			for (i = 0; i < done; i++)
+				printf(" %u after %u", acts_done[i].act, acts_done[i].at);
+			printf(", then %u: %s\n", at, red_text);
+			break;
+		}
+	}
+	zebra_fini(s);
+	free(s);
+	free(t);
+	return !red;
+}
+
+/* before zebra's first pass, or when all is in place */
+static void search_base(struct sys *s, bool not_df, bool settled_before, bool again)
+{
+	struct mdl_node node = node_of(not_df, 2, 3, 0);
+
+	run_again(s, true, &node);
+	if (!again) {
+		sys_init(s, &node);
+		s->routed[0] = true;
+	}
+	zebra_start(s);
+	if (settled_before)
+		settle(s);
+}
+
+static bool searches(unsigned int count, const unsigned int window[], const unsigned int stride[])
+{
+	static struct sys s;
+	unsigned int kind;
+
+	red = 0;
+	for (kind = 0; kind < 6 && !red; kind++) {
+		search_base(&s, kind & 1, kind / 2 == 1, kind / 2 == 2);
+		if (!search(&s, 0, count, window, stride))
+			printf("from the start %u, of %u acts\n", kind, count);
+		zebra_fini(&s);
+	}
+	return !red;
+}
+
+static bool one_act(void)
+{
+	return searches(1, (const unsigned int[]){ 90 }, (const unsigned int[]){ 1 });
+}
+
+static bool two_acts(void)
+{
+	return searches(2, (const unsigned int[]){ 60, 24 },
+			(const unsigned int[]){ 1, TWO_ACTS_STEP });
+}
+
+static bool three_acts(void)
+{
+	return searches(3, (const unsigned int[]){ 40, 14, 14 },
+			(const unsigned int[]){ 1, SECOND_ACT_STEP, THREE_ACTS_STEP });
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -4575,6 +5001,9 @@ int main(void)
 	check("worlds: each look and each fact", world_surroundings());
 	check("worlds: markers and clears of two bridges", world_bridges());
 	check("worlds: indexes of two devices", world_indexes());
+	check("search: one act of others", one_act());
+	check("search: two acts of others", two_acts());
+	check("search: three acts of others", three_acts());
 	every_fault();
 	printf("%lu worlds, %lu to their end, %lu passes, %lu steps, %lu verdicts\n", worlds,
 	       settled, passes_seen, steps_seen, verdicts_seen);
