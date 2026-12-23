@@ -109,7 +109,7 @@ static bool bgp_conditional_adv_table(struct bgp_table *table, safi_t rib_safi, 
 				break;
 
 			bgp_adj_out_unset_subgroup(dest, subgrp,
-						   bgp_addpath_id_for_peer(peer, afi, rib_safi,
+						   bgp_addpath_id_for_peer(peer, afi, safi,
 									   &pi->tx_addpath));
 		}
 	}
