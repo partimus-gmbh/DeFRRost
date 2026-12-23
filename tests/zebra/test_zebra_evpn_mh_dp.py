@@ -12,6 +12,7 @@ class TestZebraEvpnMhDp(frrtest.TestMultiOut):
 # the checks of test_zebra_evpn_mh_dp.c, in the order it runs them
 for case in [
     "role: every input with up to two peers",
+    "role: the address in the first election",
     "role: nine to twelve peers",
     "role: two nodes, one forwards",
     "role: three nodes, one forwards",

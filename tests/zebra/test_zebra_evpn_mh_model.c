@@ -440,7 +440,10 @@ bool mdl_es_active(const struct mdl_topo *t, const struct mdl_node *node, const 
 	ifindex_t bridge;
 	unsigned int i;
 
-	if (!es->port || es->bypass || !node->originator || t->links[es->port].kind != MDL_BOND)
+	if (!es->port || es->bypass || t->links[es->port].kind != MDL_BOND)
+		return false;
+	/* a node without an address closes the port while the first election waits */
+	if (!node->originator && !es->not_df)
 		return false;
 	bridge = mdl_bridge_of(t, es->port);
 	if (!bridge)

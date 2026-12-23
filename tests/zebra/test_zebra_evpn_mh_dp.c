@@ -218,7 +218,7 @@ static bool role_right(const struct zevpn_role_facts *f, const struct zevpn_role
 		role = ZEVPN_ROLE_NOT_DF;
 		reason = ZEVPN_ROLE_DOWN;
 	}
-	if (!addr_last(&f->originator)) {
+	if (!addr_last(&f->originator) && !f->delay) {
 		role = ZEVPN_ROLE_DF;
 		reason = ZEVPN_ROLE_NOT_READY;
 	}
@@ -302,6 +302,38 @@ static bool every_input(void)
 				return false;
 		}
 	return true;
+}
+
+/*
+ * The address goes with its VRF and one comes in the next, and the wait of the
+ * first election ends: every order of six, with and without an address before.
+ */
+static bool first_election(void)
+{
+	bool ok = true;
+
+	for (unsigned int n = 0; ok && n < 2 * 4096; n++) {
+		struct zevpn_role_facts f = { .local = true,
+					      .up = true,
+					      .delay = true,
+					      .originator = addr(n % 2 ? 5 : 0),
+					      .df_pref = 2 };
+		struct zevpn_es_port told = {};
+		struct zevpn_role_answer role;
+		unsigned int order = n / 2;
+
+		for (unsigned int i = 0; ok && i <= 6; i++, order /= 4) {
+			decide(&f, &role);
+			zevpn_es_port_step(&told, &role, 3, 1, 0);
+			/* it is closed while it waits, and no longer, also without an address */
+			ok = told.non_df == f.delay && !told.peer_count;
+			if (order % 4 == 3)
+				f.delay = false;
+			else
+				f.originator = addr(order % 4 ? 4 + order % 4 : 0);
+		}
+	}
+	return ok;
 }
 
 /* Nine to twelve peers, one of another kind at each place, one more that leaves or not */
@@ -510,7 +542,7 @@ static bool world_right(const struct world *w)
 
 	if (!w->bridge || !w->device)
 		return true;
-	want.non_df = filters && (!w->up || w->delay || stronger);
+	want.non_df = w->local && !w->bypass && (w->delay || (w->ready && (!w->up || stronger)));
 	want.backup_nhg = w->local && w->group ? 77 : 0;
 	if (filters && w->peer[0])
 		want.peers[want.peer_count++] = addr(7);
@@ -3551,6 +3583,7 @@ int main(void)
 	happenings_make();
 
 	check("role: every input with up to two peers", every_input());
+	check("role: the address in the first election", first_election());
 	check("role: nine to twelve peers", many_peers());
 	check("role: two nodes, one forwards", two_nodes());
 	check("role: three nodes, one forwards", three_nodes());

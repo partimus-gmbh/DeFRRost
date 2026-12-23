@@ -548,7 +548,12 @@ static bool wish_of_nodes(void)
 	indexes.of[2] = addr(0);
 	NEED(WISH(PORT) == 3 && WISH(VX) == 2);
 
+	/* no address: closed while the first election waits, then nothing */
 	node.originator = false;
+	node.es[0].peer_count = 0;
+	node.es[0].not_df = true;
+	NEED(WISH(PORT) == 2 && WISH(VX) == 1 && WISH(BR) == 2);
+	node.es[0].not_df = false;
 	for (i = 1, count = 0; i < MDL_DEVS; i++)
 		count += WISH(i);
 	NEED(!count);
@@ -1001,8 +1006,10 @@ static struct zevpn_role_answer role_told(const struct mdl_node *node, const str
 		role.reason = ZEVPN_ROLE_BYPASS;
 		return role;
 	}
+	/* closed without an address: the first election waits */
 	if (!node->originator) {
-		role.reason = ZEVPN_ROLE_NOT_READY;
+		role.role = es->not_df ? ZEVPN_ROLE_NOT_DF : ZEVPN_ROLE_DF;
+		role.reason = es->not_df ? ZEVPN_ROLE_DELAY : ZEVPN_ROLE_NOT_READY;
 		return role;
 	}
 	role.role = es->not_df ? ZEVPN_ROLE_NOT_DF : ZEVPN_ROLE_DF;
@@ -2315,7 +2322,7 @@ static uint32_t rows_right(const struct sys *s, unsigned int e)
 	if (es->bypass)
 		rows |= ROW(BYPASS);
 	/* what the role says, and that says bypass first */
-	else if (!s->node.originator)
+	else if (!s->node.originator && !es->not_df)
 		rows |= ROW(NO_ORIGINATOR);
 	else if (es->peer_count > MDL_PEERS_FILTERED)
 		rows |= ROW(TOO_MANY_PEERS);
@@ -4355,6 +4362,7 @@ static struct mdl_node node_kind(unsigned int kind)
 		break;
 	case 3:
 		node.originator = false;
+		peers_set(&node.es[0], 0, 0, 0);
 		break;
 	case 4:
 		/* others than those of the filters */
