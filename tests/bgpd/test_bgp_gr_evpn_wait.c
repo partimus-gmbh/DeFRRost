@@ -687,9 +687,13 @@ static bool table_waits_for_zebra(void)
 		table.import != table.answered);
 }
 
+/* how often zebra was told that a table waits */
+static unsigned int pending_said;
+
 int __wrap_bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 			    enum zserv_client_capabilities type)
 {
+	pending_said += type == ZEBRA_CLIENT_ROUTE_UPDATE_PENDING;
 	if (!table.runs || bgp != &red || afi != AFI_IP || safi != SAFI_UNICAST)
 		return BGP_GR_SUCCESS;
 
@@ -1278,6 +1282,25 @@ int main(void)
 	bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
 	due("RED IPv4 complete after the EVPN wait", completed(&red, AFI_IP, SAFI_UNICAST), true);
 	due("RED IPv6 complete after the EVPN wait", completed(&red, AFI_IP6, SAFI_UNICAST), true);
+	end();
+
+	begin("a later load opens no wait again, no neighbor");
+	reset();
+	bgp_gr_peerless_start(&blue);
+	pending_said = 0;
+	bgp_gr_peerless_start(&blue);
+	due("zebra hears of a new wait", pending_said, false);
+	due("BLUE IPv4 complete", completed(&blue, AFI_IP, SAFI_UNICAST), true);
+	end();
+
+	begin("a load ends the wait for neighbors that are shut now");
+	reset();
+	bgp_gr_start_all_deferral_timers(&blue);
+	due("BLUE IPv4 complete", completed(&blue, AFI_IP, SAFI_UNICAST), false);
+	bgp_gr_peerless_start(&blue);
+	due("BLUE IPv4 complete", completed(&blue, AFI_IP, SAFI_UNICAST), true);
+	due("BLUE IPv4 waits for its timer",
+	    event_is_scheduled(blue.gr_info[AFI_IP][SAFI_UNICAST].t_select_deferral), false);
 	end();
 
 	begin("a route that goes in an open wait leaves its timer");

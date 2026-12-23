@@ -20,6 +20,8 @@ for case in [
     "the end of the EVPN wait leaves a table whose own wait is open",
     "an EVPN wait that never opened has not ended",
     "a peerless instance holds its tables until the EVPN wait ends",
+    "a later load opens no wait again, no neighbor",
+    "a load ends the wait for neighbors that are shut now",
     "a route that goes in an open wait leaves its timer",
     "a route that goes in an open wait leaves its timer, fib suppress",
     "a route the kernel got in an open wait leaves its timer",
