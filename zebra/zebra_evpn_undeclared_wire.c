@@ -12,6 +12,7 @@
 #include "frrevent.h"
 #include "json.h"
 #include "log.h"
+#include "memory.h"
 #include "vty.h"
 
 #include "zebra/zebra_evpn_adapter.h"
@@ -19,6 +20,8 @@
 #include "zebra/zebra_evpn_undeclared.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_router.h"
+
+DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_UNDECLARED, "EVPN undeclared VNIs");
 
 /* a look comes so many seconds behind a bell */
 #define LOOK_DELAY 10
@@ -36,20 +39,20 @@ struct carrier {
 	char device[IFNAMSIZ];
 };
 
-/* The list and what it comes from. All are darrs */
+/* The list and what it comes from. All but the list are darrs */
 struct undeclared {
 	/* by VNI, the devices of one in the order of their indexes */
 	struct carrier *carriers;
 	/* the VNIs of the last commit, and those carried that are none of them */
 	vni_t *declared;
-	vni_t *vnis;
+	struct zevpn_vnis vnis;
 	/* the devices whose VNIs zebra cannot tell */
 	struct carrier *unknown;
 };
 
 /* what the last look left: the VNIs that wait for the next one, and all it has logged */
-static vni_t *vnis_waiting;
-static vni_t *vnis_logged;
+static struct zevpn_vnis vnis_waiting;
+static struct zevpn_vnis vnis_logged;
 static struct event *t_look;
 
 /* what a read of the services tree walks */
@@ -99,11 +102,31 @@ static vni_t *vnis_room(size_t n)
 	return vnis;
 }
 
+/*
+ * The only writer of a list or set that is kept. The pure functions fill room
+ * for the most there can be: what stays is a copy as large as what they gave,
+ * and nothing for none.
+ */
+static void vnis_keep(struct zevpn_vnis *kept, const struct zevpn_vnis *vnis)
+{
+	XFREE(MTYPE_ZEVPN_UNDECLARED, kept->vni);
+	kept->n = vnis->n;
+	if (!vnis->n)
+		return;
+	kept->vni = XMALLOC(MTYPE_ZEVPN_UNDECLARED, vnis->n * sizeof(*vnis->vni));
+	memcpy(kept->vni, vnis->vni, vnis->n * sizeof(*vnis->vni));
+}
+
+static void vnis_drop(struct zevpn_vnis *kept)
+{
+	vnis_keep(kept, &(struct zevpn_vnis){});
+}
+
 static void undeclared_free(struct undeclared *u)
 {
 	darr_free(u->carriers);
 	darr_free(u->declared);
-	darr_free(u->vnis);
+	vnis_drop(&u->vnis);
 	darr_free(u->unknown);
 }
 
@@ -181,7 +204,7 @@ static void undeclared_now(struct undeclared *u)
 {
 	const struct zevpn_inst_entry *inventory = zevpn_inventory_declared(), *e;
 	struct zevpn_vnis carried, declared, list;
-	vni_t *vnis = NULL;
+	vni_t *vnis = NULL, *room;
 	struct carrier *c;
 
 	memset(u, 0, sizeof(*u));
@@ -197,22 +220,22 @@ static void undeclared_now(struct undeclared *u)
 
 	carried = vnis_of(vnis);
 	declared = vnis_of(u->declared);
-	u->vnis = vnis_room(carried.n);
-	list = vnis_of(u->vnis);
+	room = vnis_room(carried.n);
+	list = vnis_of(room);
 	zevpn_undeclared(&carried, &declared, &list);
-	if (u->vnis)
-		darr_setlen(u->vnis, list.n);
+	vnis_keep(&u->vnis, &list);
+	darr_free(room);
 	darr_free(vnis);
 }
 
 /* The place of the first VNI above vni in a list that rises */
-static size_t vnis_above(const vni_t *vnis, vni_t vni)
+static size_t vnis_above(const struct zevpn_vnis *vnis, vni_t vni)
 {
-	size_t lo = 0, hi = darr_len(vnis), mid;
+	size_t lo = 0, hi = vnis->n, mid;
 
 	while (lo < hi) {
 		mid = lo + (hi - lo) / 2;
-		if (vnis[mid] > vni)
+		if (vnis->vni[mid] > vni)
 			hi = mid;
 		else
 			lo = mid + 1;
@@ -289,36 +312,29 @@ static void lines_log(const struct undeclared *u, const struct zevpn_vnis *lines
 
 static void undeclared_look(struct event *event)
 {
-	struct zevpn_vnis list, declared, waiting, logged;
 	struct zevpn_undeclared_step step = {};
-	vni_t *lines, *new_waiting, *new_logged;
+	struct zevpn_vnis declared;
 	struct undeclared u;
+	vni_t *lines, *waiting, *logged;
 
 	undeclared_now(&u);
-	list = vnis_of(u.vnis);
 	declared = vnis_of(u.declared);
-	waiting = vnis_of(vnis_waiting);
-	logged = vnis_of(vnis_logged);
-	lines = vnis_room(list.n);
-	new_waiting = vnis_room(list.n);
-	new_logged = vnis_room(list.n + logged.n);
+	lines = vnis_room(u.vnis.n);
+	waiting = vnis_room(u.vnis.n);
+	logged = vnis_room(u.vnis.n + vnis_logged.n);
 	step.lines.vni = lines;
-	step.waiting.vni = new_waiting;
-	step.logged.vni = new_logged;
-	zevpn_undeclared_look(&list, &declared, &waiting, &logged, zrouter.mgmt_config_ready,
-			      zevpn_domain_declared(), &step);
+	step.waiting.vni = waiting;
+	step.logged.vni = logged;
+	zevpn_undeclared_look(&u.vnis, &declared, &vnis_waiting, &vnis_logged,
+			      zrouter.mgmt_config_ready, zevpn_domain_declared(), &step);
 	if (step.lines.n)
 		lines_log(&u, &step.lines);
 
-	if (new_waiting)
-		darr_setlen(new_waiting, step.waiting.n);
-	if (new_logged)
-		darr_setlen(new_logged, step.logged.n);
-	darr_free(vnis_waiting);
-	darr_free(vnis_logged);
-	vnis_waiting = new_waiting;
-	vnis_logged = new_logged;
+	vnis_keep(&vnis_waiting, &step.waiting);
+	vnis_keep(&vnis_logged, &step.logged);
 	darr_free(lines);
+	darr_free(waiting);
+	darr_free(logged);
 	undeclared_free(&u);
 	if (step.again)
 		zevpn_undeclared_bell();
@@ -336,16 +352,16 @@ static void show_text(struct vty *vty, const struct undeclared *u)
 	char *text = NULL;
 	size_t count;
 
-	if (darr_len(u->vnis))
-		vty_out(vty, "Undeclared VNIs: %u\n", darr_len(u->vnis));
-	for (unsigned int i = 0; i < darr_len(u->vnis) && i < TEXT_VNIS; i++) {
-		devices = carriers_of(u, u->vnis[i], &count);
+	if (u->vnis.n)
+		vty_out(vty, "Undeclared VNIs: %zu\n", u->vnis.n);
+	for (size_t i = 0; i < u->vnis.n && i < TEXT_VNIS; i++) {
+		devices = carriers_of(u, u->vnis.vni[i], &count);
 		devices_text(&text, devices, count, TEXT_DEVICES);
-		vty_out(vty, "  %u on %s\n", u->vnis[i], text);
+		vty_out(vty, "  %u on %s\n", u->vnis.vni[i], text);
 		darr_free(text);
 	}
-	if (darr_len(u->vnis) > TEXT_VNIS)
-		vty_out(vty, "  and %u more\n", darr_len(u->vnis) - TEXT_VNIS);
+	if (u->vnis.n > TEXT_VNIS)
+		vty_out(vty, "  and %zu more\n", u->vnis.n - TEXT_VNIS);
 	if (darr_len(u->unknown)) {
 		devices_text(&text, u->unknown, darr_len(u->unknown), TEXT_DEVICES);
 		vty_out(vty, "VXLAN devices whose VNIs are not known: %s\n", text);
@@ -358,18 +374,17 @@ static void show_json(struct json_object *json, const struct undeclared *u)
 	struct json_object *vnis, *entry, *names;
 	const struct carrier *devices, *c;
 	size_t count;
-	vni_t *vni;
 
-	if (darr_len(u->vnis)) {
+	if (u->vnis.n) {
 		vnis = json_object_new_array();
-		darr_foreach_p (u->vnis, vni) {
+		for (size_t v = 0; v < u->vnis.n; v++) {
 			entry = json_object_new_object();
 			names = json_object_new_array();
-			devices = carriers_of(u, *vni, &count);
+			devices = carriers_of(u, u->vnis.vni[v], &count);
 			for (size_t i = 0; i < count; i++)
 				json_object_array_add(names,
 						      json_object_new_string(devices[i].device));
-			json_object_int_add(entry, "vni", *vni);
+			json_object_int_add(entry, "vni", u->vnis.vni[v]);
 			json_object_object_add(entry, "devices", names);
 			json_object_array_add(vnis, entry);
 		}
@@ -413,9 +428,9 @@ void zevpn_undeclared_read(void)
 
 vni_t zevpn_undeclared_read_above(vni_t vni)
 {
-	size_t i = vnis_above(tree_list.vnis, vni);
+	size_t i = vnis_above(&tree_list.vnis, vni);
 
-	return i < darr_len(tree_list.vnis) ? tree_list.vnis[i] : 0;
+	return i < tree_list.vnis.n ? tree_list.vnis.vni[i] : 0;
 }
 
 bool zevpn_undeclared_read_has(vni_t vni)
@@ -443,7 +458,7 @@ const char *zevpn_undeclared_read_device(vni_t vni, const char *device)
 void zevpn_undeclared_terminate(void)
 {
 	event_cancel(&t_look);
-	darr_free(vnis_waiting);
-	darr_free(vnis_logged);
+	vnis_drop(&vnis_waiting);
+	vnis_drop(&vnis_logged);
 	undeclared_free(&tree_list);
 }
