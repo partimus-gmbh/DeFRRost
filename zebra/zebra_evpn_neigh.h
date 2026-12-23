@@ -76,6 +76,9 @@ struct zebra_neigh {
 	 */
 	struct zebra_neigh *svd_nh;
 
+	/* Of an L3VNI's next hop whose router MAC the L3VNI does not have: in nh_waiting */
+	struct zebra_neigh_wait_item wait_item;
+
 	uint32_t flags;
 #define ZEBRA_NEIGH_LOCAL 0x01
 #define ZEBRA_NEIGH_REMOTE 0x02
@@ -177,6 +180,16 @@ static inline uint32_t zebra_neigh_hash(const struct zebra_neigh *n)
 
 
 DECLARE_HASH(zebra_neigh_db, struct zebra_neigh, znd_item, zebra_neigh_cmp, zebra_neigh_hash);
+
+/* by router MAC, a router MAC that comes finds those behind it without a look at the others */
+static inline int zebra_neigh_wait_cmp(const struct zebra_neigh *a, const struct zebra_neigh *b)
+{
+	int ret = memcmp(&a->emac, &b->emac, ETH_ALEN);
+
+	return ret ? ret : ipaddr_cmp(&a->ip, &b->ip);
+}
+
+DECLARE_RBTREE_UNIQ(zebra_neigh_wait, struct zebra_neigh, wait_item, zebra_neigh_wait_cmp);
 
 /*
  * Context for neighbor hash walk - used by callbacks.
