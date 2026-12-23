@@ -380,7 +380,9 @@ static void switched_off_in_the_restart(void)
 	stream_putl(s, VRF_DEFAULT);
 	zread_client_capabilities(client, NULL, s, NULL);
 	stream_free(s);
-	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	/* each family in an event of its own */
+	for (unsigned int i = 0; i < ZEBRA_GR_NFAMILIES; i++)
+		run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("graceful restart switched off in a restart: what was not sent again goes",
 	      !present(41));
 	check("graceful restart switched off in a restart: what was sent again stays", present(40));
@@ -510,7 +512,8 @@ static void switched_off_behind_a_complete_family(void)
 	client = session(ZEBRA_ROUTE_BGP, 33);
 	says_complete(client, AFI_IP);
 	gr_says(client, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
-	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	for (unsigned int i = 0; i <= ZEBRA_GR_NFAMILIES; i++)
+		run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("a sweep that waits in the queue needs no record", !present(47));
 }
 
@@ -1042,66 +1045,6 @@ static void vrf_with_routes(struct zebra_vrf *zvrf, const char *name, vrf_id_t v
 								   SAFI_UNICAST);
 }
 
-/*
- * bgpd restarts with graceful restart in the EVPN VRF underlay and does not
- * send a route again that it imported from there into the tenant's VRF,
- * where it has none. EVPN is on, or goes off while bgpd is away. Whether the
- * route is gone behind the sweep that was scheduled for underlay.
- */
-static bool imported_route_goes(struct zebra_vrf *underlay, struct zebra_vrf *tenant, bool on)
-{
-	vrf_id_t vrf_id = zvrf_id(underlay);
-	struct prefix p = prefix_of(77);
-	struct zserv *old, *next;
-	struct route_entry *re;
-	struct route_node *rn;
-	rib_dest_t *dest;
-	bool gone;
-
-	zevpn_domain_select(underlay);
-	old = session(ZEBRA_ROUTE_BGP, 0);
-	gr_capable_in(old, vrf_id);
-	re = entry(ZEBRA_ROUTE_BGP, 0, 0, zserv_client_number(old));
-	re->vrf_id = zvrf_id(tenant);
-	re->uptime = NOW;
-	rn = srcdest_rnode_get(tenant->table[AFI_IP][SAFI_UNICAST], &p, NULL);
-	dest = rib_dest_from_rnode(rn);
-	if (!dest)
-		dest = zebra_rib_create_dest(rn);
-	re_list_add_head(&dest->routes, re);
-	session_ends(old);
-
-	if (!on)
-		zevpn_domain_select(NULL);
-	next = session(ZEBRA_ROUTE_BGP, 0);
-	gr_capable_in(next, vrf_id);
-	zebra_gr_process_client(AFI_L2VPN, vrf_id, ZEBRA_ROUTE_BGP, 0, zserv_client_number(old), 0,
-				false);
-	run_events_to("zebra_gr_delete_stale_route_table_afi");
-	gone = CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED);
-	meta_queue_free(zrouter.mq, tenant);
-	re_list_del(&dest->routes, re);
-	zebra_rib_route_entry_free(re);
-	zserv_client_list_del(&zrouter.client_list, next);
-	return gone;
-}
-
-static void evpn_off_over_a_restart(void)
-{
-	static struct zebra_vrf zvrf_u, zvrf_red;
-
-	vrf_with_routes(&zvrf_u, "U", 60, 1060);
-	vrf_with_routes(&zvrf_red, "RED", 10, 1010);
-	check("bgpd's restart sweeps what it imported from the default VRF",
-	      imported_route_goes(&zvrf_default, &zvrf_red, true));
-	check("the same where EVPN went off while bgpd was away",
-	      imported_route_goes(&zvrf_default, &zvrf_red, false));
-	check("bgpd's restart sweeps what it imported from another underlay",
-	      imported_route_goes(&zvrf_u, &zvrf_red, true));
-	check("not where EVPN went off while bgpd was away: the sweep of that VRF does nothing",
-	      !imported_route_goes(&zvrf_u, &zvrf_red, false));
-}
-
 static bool is_stale_client(const struct zserv *client)
 {
 	struct zserv *stale;
@@ -1465,8 +1408,8 @@ static void table_gets_a_vrf(void)
 }
 
 /*
- * bgpd has graceful restart in the EVPN VRF alone: what it imported from there
- * into other VRFs goes with that restart, in every table.
+ * bgpd has graceful restart in the EVPN VRF and in BLUE: what it imported from
+ * there is kept in BLUE alone, for BLUE's own restart.
  */
 static void imports_in_tables_of_a_number(void)
 {
@@ -1476,15 +1419,51 @@ static void imports_in_tables_of_a_number(void)
 	client = session_in(ZEBRA_ROUTE_BGP, 0, false, true);
 	sends_route(client, RED_ID, OWN_TABLE, 107);
 	sends_route(client, BLUE_ID, OWN_TABLE, 108);
-	session_ends(client);
+	session_closes(client);
+	check("an import in a table of no VRF goes with the session",
+	      !entry_in(OWN_TABLE, SAFI_UNICAST, 107));
 	client = session_in(ZEBRA_ROUTE_BGP, 0, false, true);
 	complete_in(client, VRF_DEFAULT, AFI_L2VPN);
-	check("an import in a table of no VRF goes with the EVPN VRF's restart",
-	      !entry_in(OWN_TABLE, SAFI_UNICAST, 107));
 	check("not one of a VRF with graceful restart of its own",
 	      entry_in(OWN_TABLE, SAFI_UNICAST, 108));
+	complete_in(client, BLUE_ID, AFI_IP);
+	check("that goes with the restart of its VRF", !entry_in(OWN_TABLE, SAFI_UNICAST, 108));
 	client_over(client);
 	zevpn_domain_select(NULL);
+}
+
+/*
+ * bgpd has graceful restart in the EVPN VRF underlay alone and ends. EVPN is on,
+ * or went off before. Whether an import into RED is gone.
+ */
+static bool import_goes(struct zebra_vrf *underlay, bool on)
+{
+	struct zserv *client = plain_session(ZEBRA_ROUTE_BGP, 0);
+	bool gone;
+
+	zevpn_domain_select(underlay);
+	gr_capable_in(client, zvrf_id(underlay));
+	sends_route(client, RED_ID, RED_TABLE, 77);
+	if (!on)
+		zevpn_domain_select(NULL);
+	session_closes(client);
+	gone = !entry_in(RED_TABLE, SAFI_UNICAST, 77);
+	queue_is_emptied();
+	stale_time_over(client);
+	queue_is_emptied();
+	zevpn_domain_select(NULL);
+	return gone;
+}
+
+static void imports_without_a_restart(void)
+{
+	static struct zebra_vrf zvrf_u;
+
+	vrf_with_routes(&zvrf_u, "U", 60, 1060);
+	check("an import goes with the session, the EVPN VRF alone restarts",
+	      import_goes(&zvrf_default, true) && import_goes(&zvrf_u, true));
+	check("the same where EVPN went off before",
+	      import_goes(&zvrf_default, false) && import_goes(&zvrf_u, false));
 }
 
 /* no client says that its multicast routes are complete: a restart keeps none */
@@ -1657,8 +1636,8 @@ static bool kind_kept(enum kind kind, unsigned int restarts)
 		return restarts & IN_EVPN_VRF;
 	case RED_ROUTE:
 	case RED_ROUTE_IN_BLUE:
-		/* without a restart of its own the tenant's imports are kept with the EVPN VRF */
-		return restarts != 0;
+		/* also what bgpd imported from the EVPN VRF */
+		return restarts & IN_RED;
 	case MULTICAST_ROUTE:
 	case NKINDS:
 		break;
@@ -1891,6 +1870,7 @@ static void routes_by_their_vrf(void)
 	tables_of_a_number();
 	table_gets_a_vrf();
 	imports_in_tables_of_a_number();
+	imports_without_a_restart();
 	only_unicast_is_kept();
 	old_session_closes_last();
 	restart_in_one_vrf();
@@ -1960,7 +1940,6 @@ int main(int argc, char **argv)
 	sweep_beside_a_replay();
 	in_a_process(every_order_of_two_sessions);
 	restored_mac();
-	evpn_off_over_a_restart();
 	vrf_ends_with_the_stale_time();
 	restart_taken_up_again();
 	routes_by_their_vrf();
