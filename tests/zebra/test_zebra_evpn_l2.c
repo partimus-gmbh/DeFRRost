@@ -1445,9 +1445,9 @@ static void subnet_off_rows(void)
 	sent_hook = NULL;
 	check_told("subnets off: no bridge domain ends or starts", first, "");
 	check_members("subnets off: a member of its tenant's L3VNI when it comes", 1);
-	check_before("subnets off: the subnet goes behind the L3VNI",
-		     sent_pos(first, ZEBRA_L3VNI_ADD, RED_L3VNI),
-		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0));
+	check_before("subnets off: the subnet goes before the L3VNI comes",
+		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0),
+		     sent_pos(first, ZEBRA_L3VNI_ADD, RED_L3VNI));
 	check("subnets off: it is gone", bgpd_sent_prefix(RED_ID, "10.1.0.0/24") ? "no" : "yes",
 	      "yes");
 }
@@ -1595,7 +1595,7 @@ static unsigned int sent_times(unsigned int first, uint16_t command)
 
 #define ROUTED_BD2 BD_JSON("bd2", "\"vrf\":\"RED\",", "dc", "102", SUBNET_JSON)
 
-/* Two bridge domains have one subnet: it goes with the last of them. */
+/* Two bridge domains have one subnet: each ends its own. */
 static void order_shared_rows(void)
 {
 	unsigned int first;
@@ -1610,15 +1610,23 @@ static void order_shared_rows(void)
 	zebra_settle();
 	check_told("order, a shared subnet: one ends", first, "end 101");
 	check("order, a shared subnet: the other one keeps it",
-	      sent_times(first, ZEBRA_IP_PREFIX_ROUTE_DEL) ? "no" : "yes", "yes");
+	      sent_times(first, ZEBRA_IP_PREFIX_ROUTE_DEL) == 1 &&
+			      bgpd_sent_prefix(RED_ID, "10.1.0.0/24")
+		      ? "yes"
+		      : "no",
+	      "yes");
 	declare_as("dc", "default", true, L3VPN_JSON("dc"), ROUTED_BD "," ROUTED_BD2);
 	zebra_settle();
 	first = sent_count();
 	declare_as("dc", "default", true, "", "");
 	zebra_settle();
 	check_told("order, a shared subnet: both end", first, "end 101, end 102");
-	check("order, a shared subnet: it goes once",
-	      sent_times(first, ZEBRA_IP_PREFIX_ROUTE_DEL) == 1 ? "yes" : "no", "yes");
+	check("order, a shared subnet: each ends its own",
+	      sent_times(first, ZEBRA_IP_PREFIX_ROUTE_DEL) == 2 &&
+			      !bgpd_sent_prefix(RED_ID, "10.1.0.0/24")
+		      ? "yes"
+		      : "no",
+	      "yes");
 	check_before("order, a shared subnet: before the L3VNI",
 		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0),
 		     sent_pos(first, ZEBRA_L3VNI_DEL, RED_L3VNI));

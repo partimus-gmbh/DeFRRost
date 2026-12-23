@@ -179,17 +179,20 @@ void zebra_evpn_l3vni_membership_sync(struct zebra_evpn *zevpn);
 void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn);
 /*
  * Withdraw the subnets BGP has of a VNI that zebra_evpn_in_owner_vrf()
- * refuses now. A pass does it before an L3VNI is announced: BGP originates
- * what it has of a VRF with that VRF's L3VNI.
+ * refuses now, or that announces none any more by the declaration. A pass
+ * does it before an L3VNI is announced: BGP originates what it has of the
+ * tenant with its L3VNI.
  */
-void zebra_evpn_subnets_end_misplaced(struct zebra_evpn *zevpn);
+void zebra_evpn_subnets_end_undue(struct zebra_evpn *zevpn);
+/* Whether the applied inventory lets the VNI announce its subnets. */
+bool zebra_evpn_subnets_declared(const struct zebra_evpn *zevpn);
 /* Send BGP every subnet prefix it has of the VNI again (a replay). */
 void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn);
 /*
  * Replay one L2VNI to BGP from zebra's tables (ZEBRA_EVPN_REPLAY of the
- * instance) if zebra announces it (its VXLAN device is
- * up and in a bridge): the VNI, its READY ES-EVIs, its local MACs and
- * neighbors, its IRB routes and holds (scheduled), its subnet prefixes.
+ * instance): its subnet prefixes, then, if zebra announces it (its VXLAN
+ * device is up and in a bridge), the VNI, its READY ES-EVIs, its local MACs
+ * and neighbors, its IRB routes and holds (scheduled).
  */
 void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn);
 struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp,

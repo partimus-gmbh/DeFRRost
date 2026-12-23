@@ -120,18 +120,17 @@ extern int bgp_model_evpn_l3vni_del(const struct zapi_evpn_name *name, vrf_id_t 
 /*
  * The VRF of the tenant instance bgp_vrf goes away (model mode, before the
  * instance gives up its VRF id). What bgpd holds of zebra's state of that
- * VRF cannot be kept current while it is away: zebra's deletes name the
- * VRF's id, which no instance has then. So the instance gives it up first:
- * its L3VNI is unpublished (its routes withdrawn, its imports uninstalled).
- * zebra's prefixes of the VRF are dropped after it, in either mode
- * (bgp_vrf_disable()).
+ * VRF cannot be kept current while it is away. So the instance gives it up
+ * first: its L3VNI is unpublished (its routes withdrawn, its imports
+ * uninstalled). The subnets are the bridge domains', zebra's deletes find
+ * them by name.
  */
 extern void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf);
 
 /*
  * The VRF of the tenant instance bgp_vrf is back (model mode, after the
  * instance took its VRF id): the replay of its IP-VRF is asked, which
- * sends the L3VNI and zebra's whole set of the VRF's prefixes again.
+ * sends the L3VNI again.
  */
 extern void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf);
 
@@ -196,6 +195,29 @@ extern int bgp_model_evpn_vni_del(struct bgp *bgp, const struct zapi_evpn_name *
  * add it did not bring is gone with the old zebra. None of vpns is freed.
  */
 extern void bgp_model_evpn_vnis_synced(struct bgp *bgp, struct evpn_bd **vpns, bool complete);
+
+/*
+ * zebra's word on a subnet of the bridge domain name: its object has the
+ * subnet from an add to the delete, and its end takes it along. No VRF is
+ * asked for: zebra's delete can come when the tenant's VRF is gone.
+ */
+extern void bgp_model_evpn_subnet(const struct zapi_evpn_name *name, const struct prefix *p,
+				  bool add);
+
+/*
+ * The echo of zebra's full replay: the subnets an earlier zebra told and
+ * this one did not go, of every bridge domain that is declared.
+ */
+extern void bgp_model_evpn_subnets_synced(void);
+
+/*
+ * Whether a bridge domain of the tenant of the instance bgp_vrf has the
+ * subnet p, and func called with each subnet they have (more than once
+ * where two have it). func changes none.
+ */
+extern bool bgp_model_evpn_ipvrf_has_subnet(const struct bgp *bgp_vrf, const struct prefix *p);
+extern void bgp_model_evpn_ipvrf_subnets(struct bgp *bgp_vrf,
+					 void (*func)(struct bgp *bgp_vrf, const struct prefix *p));
 
 /*
  * The echo of zebra's full replay for the tenant instance bgp_vrf that

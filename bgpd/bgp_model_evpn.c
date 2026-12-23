@@ -75,6 +75,13 @@ enum mevpn_reason {
 PREDECL_HASH(mevpn_bds);
 PREDECL_SKIPLIST_UNIQ(mevpn_bds_tenant);
 
+/* A subnet of a bridge domain that zebra told (advertise-subnet-prefix-route). */
+struct mevpn_subnet {
+	struct prefix p;
+	/* an earlier zebra told it, the one of now did not yet */
+	bool stale;
+};
+
 /* The object of one bridge domain in the domain: an L2VNI (MAC-VRF). */
 struct mevpn_bd {
 	struct mevpn_bds_item item;
@@ -135,6 +142,14 @@ struct mevpn_bd {
 	/* the RD whose index another holder has, and who */
 	char conflict_rd[RD_ADDRSTRLEN];
 	char conflict_holder[80];
+
+	/*
+	 * The subnets it announces into its tenant (darr), published or not:
+	 * the SVI has them while the VXLAN device is down. They end with the
+	 * object. The IP-VRF of the tenant announces a prefix while one
+	 * bridge domain of the tenant has it.
+	 */
+	struct mevpn_subnet *subnets;
 
 	/* a replay of the object is to be asked */
 	bool replay_wanted;
@@ -1489,7 +1504,7 @@ static void mevpn_ipvrfs_absent_mark(uint32_t id)
 			mevpn_ipvrf_replay_ended(ip, "full replay", id);
 }
 
-/* Ask zebra for the replay of ip's VRF: its L3VNI add and its subnet prefixes. */
+/* Ask zebra for the replay of ip: its L3VNI add. The subnets come with their bridge domains. */
 static void mevpn_ipvrf_request(struct mevpn_ipvrf *ip)
 {
 	struct zapi_evpn_name name;
@@ -2428,6 +2443,48 @@ void bgp_model_evpn_reserve(const struct lyd_node *new)
 	bgp_rd_index_reserve_end();
 }
 
+/* The running instance of the IP-VRF bd announces its subnets into, NULL for none. */
+static struct bgp *mevpn_subnets_instance(const struct mevpn_bd *bd)
+{
+	const struct mevpn_ipvrf *ip = bd->tenant[0] ? mevpn_ipvrf_find(bd->vrf) : NULL;
+
+	return ip && !strcmp(ip->tenant, bd->tenant) ? mevpn_ipvrf_instance(ip) : NULL;
+}
+
+static int mevpn_subnet_idx(const struct mevpn_bd *bd, const struct prefix *p)
+{
+	for (unsigned int i = 0; i < darr_len(bd->subnets); i++)
+		if (prefix_same(&bd->subnets[i].p, p))
+			return i;
+	return -1;
+}
+
+/*
+ * bd has the subnet i no more. It leaves the set first: the route goes
+ * unless another bridge domain of the tenant or default-originate has it.
+ */
+static void mevpn_subnet_end(struct mevpn_bd *bd, unsigned int i, struct bgp *bgp_vrf)
+{
+	struct prefix p = bd->subnets[i].p;
+
+	darr_remove(bd->subnets, i);
+	if (bgp_vrf)
+		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
+}
+
+/*
+ * bd ends with its subnets, while its tenant still has the L3VNI and the RD
+ * their routes are withdrawn under.
+ */
+static void mevpn_subnets_end(struct mevpn_bd *bd)
+{
+	struct bgp *bgp_vrf = darr_len(bd->subnets) ? mevpn_subnets_instance(bd) : NULL;
+
+	while (darr_len(bd->subnets))
+		mevpn_subnet_end(bd, darr_len(bd->subnets) - 1, bgp_vrf);
+	darr_free(bd->subnets);
+}
+
 static void mevpn_free(struct mevpn_bd *bd, const struct mevpn_at *at)
 {
 	/* not live now: freed */
@@ -2445,6 +2502,7 @@ static void mevpn_retire(struct mevpn_bd *bd, struct bgp *base)
 {
 	struct mevpn_at at = mevpn_at_of(base, bd);
 
+	mevpn_subnets_end(bd);
 	mevpn_bind(bd, BGP_EVPN_BD_IN_RETIRE, &at);
 }
 
@@ -2747,6 +2805,7 @@ void bgp_model_evpn_terminate(void)
 	while ((bd = mevpn_bds_pop(&mevpn.bds))) {
 		event_cancel(&bd->t_held);
 		mevpn_claim_release(bd);
+		darr_free(bd->subnets);
 		if (bd->tenant[0])
 			mevpn_bds_tenant_del(&mevpn.bds_by_tenant, bd);
 		XFREE(MTYPE_BGP_MODEL_EVPN_BD, bd);
@@ -2979,8 +3038,102 @@ bool bgp_model_evpn_replay_all_done(vrf_id_t vrf_id, uint8_t ready, bool complet
 	return true;
 }
 
+void bgp_model_evpn_subnet(const struct zapi_evpn_name *name, const struct prefix *p, bool add)
+{
+	struct mevpn_bd *bd = mevpn_of_name(name);
+	struct bgp *bgp_vrf;
+	int i;
+
+	if (!bd) {
+		mevpn_dropped_log(add ? "subnet ADD" : "subnet DEL", name);
+		return;
+	}
+	bgp_vrf = mevpn_subnets_instance(bd);
+	i = mevpn_subnet_idx(bd, p);
+	if (!add) {
+		if (i >= 0)
+			mevpn_subnet_end(bd, i, bgp_vrf);
+		return;
+	}
+	if (i >= 0)
+		bd->subnets[i].stale = false;
+	else
+		*darr_append(bd->subnets) = (struct mevpn_subnet){ .p = *p };
+	/* its L3VNI's add announces it where that comes later */
+	if (bgp_vrf)
+		bgp_evpn_advertise_type5_route(bgp_vrf, NULL, p, NULL, family2afi(p->family),
+					       SAFI_UNICAST, 0);
+}
+
+void bgp_model_evpn_subnets_synced(void)
+{
+	struct bgp *bgp_vrf;
+	struct mevpn_bd *bd;
+	unsigned int i;
+
+	if (!mevpn.inited)
+		return;
+	frr_each (mevpn_bds, &mevpn.bds, bd) {
+		if (!darr_len(bd->subnets))
+			continue;
+		bgp_vrf = mevpn_subnets_instance(bd);
+		for (i = darr_len(bd->subnets); i > 0; i--) {
+			if (!bd->subnets[i - 1].stale)
+				continue;
+			if (bgp_debug_zebra(NULL))
+				zlog_debug("vpls %s: subnet %pFX gone with the old zebra",
+					   bd->vpls, &bd->subnets[i - 1].p);
+			mevpn_subnet_end(bd, i - 1, bgp_vrf);
+		}
+	}
+}
+
+/* The first bridge domain of the tenant of ip, and the one behind bd. */
+static struct mevpn_bd *mevpn_tenant_first(const struct mevpn_ipvrf *ip)
+{
+	struct mevpn_bd key = {}, *bd;
+
+	strlcpy(key.tenant, ip->tenant, sizeof(key.tenant));
+	bd = mevpn_bds_tenant_find_gteq(&mevpn.bds_by_tenant, &key);
+	return bd && !strcmp(bd->tenant, ip->tenant) ? bd : NULL;
+}
+
+static struct mevpn_bd *mevpn_tenant_next(const struct mevpn_ipvrf *ip, struct mevpn_bd *bd)
+{
+	bd = mevpn_bds_tenant_next(&mevpn.bds_by_tenant, bd);
+	return bd && !strcmp(bd->tenant, ip->tenant) ? bd : NULL;
+}
+
+bool bgp_model_evpn_ipvrf_has_subnet(const struct bgp *bgp_vrf, const struct prefix *p)
+{
+	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
+	struct mevpn_bd *bd;
+
+	if (!ip)
+		return false;
+	for (bd = mevpn_tenant_first(ip); bd; bd = mevpn_tenant_next(ip, bd))
+		if (mevpn_subnet_idx(bd, p) >= 0)
+			return true;
+	return false;
+}
+
+void bgp_model_evpn_ipvrf_subnets(struct bgp *bgp_vrf,
+				  void (*func)(struct bgp *bgp_vrf, const struct prefix *p))
+{
+	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
+	const struct mevpn_subnet *subnet;
+	struct mevpn_bd *bd;
+
+	if (!ip)
+		return;
+	for (bd = mevpn_tenant_first(ip); bd; bd = mevpn_tenant_next(ip, bd))
+		darr_foreach_p (bd->subnets, subnet)
+			func(bgp_vrf, &subnet->p);
+}
+
 void bgp_model_evpn_zebra_connected(void)
 {
+	struct mevpn_subnet *subnet;
 	struct mevpn_ipvrf *ip;
 	struct mevpn_bd *bd;
 	struct mevpn_at at;
@@ -3010,6 +3163,9 @@ void bgp_model_evpn_zebra_connected(void)
 		 */
 		at = mevpn_at_of(base, bd);
 		mevpn_bind(bd, BGP_EVPN_BD_IN_ZEBRA_UP, &at);
+		/* every object's, also of one that is not published */
+		darr_foreach_p (bd->subnets, subnet)
+			subnet->stale = true;
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		ip->replay_wanted = false;
@@ -3319,15 +3475,12 @@ void bgp_model_evpn_ipvrf_bds(struct bgp *bgp_vrf,
 {
 	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
 	struct bgp *base = mevpn_base();
-	struct mevpn_bd key = {}, *bd;
+	struct mevpn_bd *bd;
 	struct evpn_bd *vpn;
 
 	if (!ip || !base)
 		return;
-	strlcpy(key.tenant, ip->tenant, sizeof(key.tenant));
-	for (bd = mevpn_bds_tenant_find_gteq(&mevpn.bds_by_tenant, &key);
-	     bd && !strcmp(bd->tenant, ip->tenant);
-	     bd = mevpn_bds_tenant_next(&mevpn.bds_by_tenant, bd)) {
+	for (bd = mevpn_tenant_first(ip); bd; bd = mevpn_tenant_next(ip, bd)) {
 		/* one the commit has not made yet gets its link with its SVI */
 		vpn = evpn_bd_lookup(base, bd->vni);
 		if (vpn)

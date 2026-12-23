@@ -5856,30 +5856,17 @@ static struct zebra_l3vni *zl3vni_of_name(const struct zapi_evpn_name *name)
 	return zapi_evpn_name_same(&own, name) ? zl3vni : NULL;
 }
 
-static void zevpn_tenant_subnets_resend_one(struct zebra_evpn *zevpn, void *arg)
-{
-	const struct zapi_evpn_name *name = arg;
-
-	if (!strcmp(zevpn->tenant, name->entry))
-		zebra_evpn_subnets_resend(zevpn);
-}
-
 /*
- * What zebra has of an IP-VRF: its L3VNI if it is admitted and oper up,
- * then the subnet prefixes of every L2VNI of its vrf entry, whether the
- * L3VNI is up or not: a BGP instance that came after them dropped them, and
- * the L3VNI's coming up sends the L3VNI alone.
+ * What zebra has of an IP-VRF: its L3VNI, if it is admitted and oper up.
+ * The subnets are the bridge domains', each one's replay brings its own.
  */
 static void zevpn_replay_ipvrf(const struct zapi_evpn_name *name)
 {
 	struct zebra_l3vni *zl3vni = zl3vni_of_name(name);
-	struct zapi_evpn_name asked = *name;
 
-	if (!zebra_evpn_on())
-		return;
-	if (zl3vni && zebra_evpn_l3vni_admitted(zl3vni->vni) && is_l3vni_oper_up(zl3vni))
+	if (zl3vni && zebra_evpn_on() && zebra_evpn_l3vni_admitted(zl3vni->vni) &&
+	    is_l3vni_oper_up(zl3vni))
 		zl3vni_send_add_to_client(zl3vni);
-	zevpn_l2_walk(zevpn_tenant_subnets_resend_one, &asked);
 }
 
 /*
@@ -5968,14 +5955,14 @@ static void zevpn_segments_went_off(void)
 	zebra_evpn_remote_es_cleanup(RIB_CUT_ALL, NULL);
 }
 
-static void zevpn_subnets_end_misplaced_one(struct zebra_evpn *zevpn, void *arg)
+static void zevpn_subnets_end_undue_one(struct zebra_evpn *zevpn, void *arg)
 {
-	zebra_evpn_subnets_end_misplaced(zevpn);
+	zebra_evpn_subnets_end_undue(zevpn);
 }
 
-static void zevpn_subnets_end_misplaced(void)
+static void zevpn_subnets_end_undue(void)
 {
-	zevpn_l2_walk(zevpn_subnets_end_misplaced_one, NULL);
+	zevpn_l2_walk(zevpn_subnets_end_undue_one, NULL);
 }
 
 /*
@@ -5990,7 +5977,8 @@ static void zevpn_subnets_end_misplaced(void)
  *   off, whose full read stops;
  * - the L3 instances that lose their VRF or end;
  * - the selection;
- * - the subnets of the L2 instances that are not in their tenant's VRF;
+ * - the subnets of the L2 instances that are not in their tenant's VRF or
+ *   announce none any more;
  * - the L3 instances that start or get a VRF;
  * - the settings and tenants of those that stay (flooding, subnets, DAD);
  * - the L2 instances that start, each with a read of its own. In an EVPN VRF
@@ -6019,7 +6007,7 @@ static void zebra_evpn_model_change(bool for_all)
 	if (moved)
 		zevpn_domain_select(asked);
 	zevpn_pass_before_read = for_all && !zevpn_full.running;
-	zevpn_subnets_end_misplaced();
+	zevpn_subnets_end_undue();
 	zevpn_l3_run_starts(&l3);
 	zevpn_model_settings_apply();
 	zevpn_l2_pass_starts(&l2, !moved);
@@ -6072,6 +6060,13 @@ void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn)
 	zevpn->flood_ctrl = e && e->flood_disable ? VXLAN_FLOOD_DISABLED
 						  : VXLAN_FLOOD_INHERIT_GLOBAL;
 	zevpn->advertise_subnet = e && e->subnet;
+}
+
+bool zebra_evpn_subnets_declared(const struct zebra_evpn *zevpn)
+{
+	const struct zevpn_inst_entry *e = zevpn_l2_entry_applied(zevpn->vni);
+
+	return e && e->subnet;
 }
 
 bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn)
@@ -6171,7 +6166,7 @@ void zebra_evpn_vrf_state_changed(void)
 	}
 	zevpn_l3_run_plan(&run, held, asked);
 	zevpn_l3_run_ends(&run);
-	zevpn_subnets_end_misplaced();
+	zevpn_subnets_end_undue();
 	zevpn_l3_run_starts(&run);
 	zevpn_tenants_follow();
 }

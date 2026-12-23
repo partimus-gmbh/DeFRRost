@@ -38,6 +38,8 @@ struct known_vrf {
 
 struct cached_prefix {
 	struct prefix p;
+	/* the bridge domain that has it */
+	vni_t vni;
 	/* sent since the last full replay was asked */
 	bool seen;
 };
@@ -97,9 +99,10 @@ static struct {
 
 static struct sent *sent; /* darr */
 void (*sent_hook)(const struct sent *m);
-/* the prefixes held per VRF id, whoever listens */
+/* the prefixes held per VRF id and bridge domain, whoever listens */
 static struct {
 	vrf_id_t vrf_id;
+	vni_t vni;
 	char text[PREFIX_STRLEN];
 } *on_wire; /* darr */
 
@@ -226,7 +229,7 @@ static void got_l3vni_del(vrf_id_t vrf_id, vni_t vni)
 		instance->published = 0;
 }
 
-static void got_prefix(vrf_id_t vrf_id, const struct prefix *p, bool add)
+static void got_prefix(vrf_id_t vrf_id, vni_t vni, const struct prefix *p, bool add)
 {
 	struct tenant *t = instance_of(vrf_id);
 	struct cached_prefix *c, *found = NULL;
@@ -234,7 +237,7 @@ static void got_prefix(vrf_id_t vrf_id, const struct prefix *p, bool add)
 	if (!t)
 		return;
 	darr_foreach_p (t->prefixes, c)
-		if (prefix_same(&c->p, p))
+		if (c->vni == vni && prefix_same(&c->p, p))
 			found = c;
 	if (!add) {
 		if (found)
@@ -244,6 +247,7 @@ static void got_prefix(vrf_id_t vrf_id, const struct prefix *p, bool add)
 	if (!found) {
 		found = darr_append(t->prefixes);
 		found->p = *p;
+		found->vni = vni;
 	}
 	found->seen = true;
 }
@@ -372,16 +376,18 @@ static void got_sync(uint32_t id)
 	}
 }
 
-static void wire_prefix(vrf_id_t vrf_id, const char *text, bool add)
+static void wire_prefix(vrf_id_t vrf_id, vni_t vni, const char *text, bool add)
 {
 	unsigned int i;
 
 	for (i = 0; i < darr_len(on_wire); i++)
-		if (on_wire[i].vrf_id == vrf_id && strmatch(on_wire[i].text, text))
+		if (on_wire[i].vrf_id == vrf_id && on_wire[i].vni == vni &&
+		    strmatch(on_wire[i].text, text))
 			break;
 	if (add && i == darr_len(on_wire)) {
 		darr_append(on_wire);
 		on_wire[i].vrf_id = vrf_id;
+		on_wire[i].vni = vni;
 		strlcpy(on_wire[i].text, text, sizeof(on_wire[i].text));
 	} else if (!add && i < darr_len(on_wire)) {
 		darr_remove(on_wire, i);
@@ -624,13 +630,14 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 	case ZEBRA_IP_PREFIX_ROUTE_ADD:
 	case ZEBRA_IP_PREFIX_ROUTE_DEL:
 		add = hdr.command == ZEBRA_IP_PREFIX_ROUTE_ADD;
+		name_read(msg, m, ZAPI_EVPN_L2);
 		STREAM_GET(&p, msg, sizeof(p));
 		prefix2str(&p, text, sizeof(text));
 		snprintfrr(m->text, sizeof(m->text), "PREFIX_%s vrf %u %s", add ? "ADD" : "DEL",
 			   hdr.vrf_id, text);
-		wire_prefix(hdr.vrf_id, text, add);
+		wire_prefix(hdr.vrf_id, m->vni, text, add);
 		if (heard)
-			got_prefix(hdr.vrf_id, &p, add);
+			got_prefix(hdr.vrf_id, m->vni, &p, add);
 		break;
 	case ZEBRA_LOCAL_ES_EVI_ADD:
 	case ZEBRA_LOCAL_ES_EVI_DEL:
@@ -1165,6 +1172,7 @@ void bgpd_holds_text(const char *vrf, char *buf, size_t size)
 {
 	const struct tenant *t = tenant_of(vrf);
 	const struct cached_prefix *c;
+	char p[PREFIX_STRLEN];
 
 	buf[0] = '\0';
 	if (!t || !t->instance) {
@@ -1173,9 +1181,13 @@ void bgpd_holds_text(const char *vrf, char *buf, size_t size)
 	}
 	if (t->published)
 		snprintfrr(buf, size, "L3VNI %u", t->published);
-	darr_foreach_p (t->prefixes, c)
-		snprintfrr(buf + strlen(buf), size - strlen(buf), "%s%pFX", buf[0] ? ", " : "",
-			   &c->p);
+	darr_foreach_p (t->prefixes, c) {
+		snprintfrr(p, sizeof(p), "%pFX", &c->p);
+		/* one route for the bridge domains that have it */
+		if (!strstr(buf, p))
+			snprintfrr(buf + strlen(buf), size - strlen(buf), "%s%s",
+				   buf[0] ? ", " : "", p);
+	}
 	if (!buf[0])
 		strlcpy(buf, "-", size);
 }

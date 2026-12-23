@@ -5561,34 +5561,28 @@ static int install_uninstall_evpn_route(struct bgp *bgp, afi_t afi, safi_t safi,
 }
 
 /*
- * The type-5 routes of the prefixes zebra gave bgp_vrf (advertise-subnet):
- * they are in no BGP table of the VRF, zebra_prefixes is their source.
+ * The type-5 routes of the subnets of the tenant's bridge domains: they are
+ * in no BGP table of the VRF, the bridge domains are their source
+ * (bgp_model_evpn_ipvrf_subnets()).
  */
-static void bgp_evpn_zebra_prefixes_advertise(struct bgp *bgp_vrf, bool advertise)
+static void bgp_evpn_subnet_advertise(struct bgp *bgp_vrf, const struct prefix *p)
 {
-	struct prefix *p;
+	bgp_evpn_advertise_type5_route(bgp_vrf, NULL, p, NULL, family2afi(p->family), SAFI_UNICAST,
+				       0);
+}
 
-	if (!bgp_vrf->evpn_info)
-		return;
-
-	darr_foreach_p (bgp_vrf->evpn_info->zebra_prefixes, p) {
-		afi_t afi = p->family == AF_INET ? AFI_IP : AFI_IP6;
-
-		if (advertise)
-			bgp_evpn_advertise_type5_route(bgp_vrf, NULL, p, NULL, afi, SAFI_UNICAST,
-						       0);
-		else
-			bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, p, afi, SAFI_UNICAST);
-	}
+static void bgp_evpn_subnet_withdraw(struct bgp *bgp_vrf, const struct prefix *p)
+{
+	bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, p, family2afi(p->family), SAFI_UNICAST);
 }
 
 /*
  * delete and withdraw all ipv4 and ipv6 routes in the vrf table as type-5
- * routes, and those of zebra's prefixes
+ * routes, and those of the subnets
  */
 static void delete_withdraw_vrf_routes(struct bgp *bgp_vrf)
 {
-	bgp_evpn_zebra_prefixes_advertise(bgp_vrf, false);
+	bgp_model_evpn_ipvrf_subnets(bgp_vrf, bgp_evpn_subnet_withdraw);
 
 	/* Delete ipv4 default route and withdraw from peers */
 	if (evpn_default_originate_set(bgp_vrf, AFI_IP, SAFI_UNICAST))
@@ -5619,7 +5613,7 @@ static void delete_withdraw_vrf_routes(struct bgp *bgp_vrf)
 
 /*
  * update and advertise all ipv4 and ipv6 routes in thr vrf table as type-5
- * routes, and those of zebra's prefixes, every attribute from its source.
+ * routes, and those of the subnets, every attribute from its source.
  * Every source is replayed, bgp_evpn_advertise_type5_route() decides for
  * each whether the VRF originates its route now (bgp_evpn_type5_label()).
  */
@@ -5641,7 +5635,7 @@ void update_advertise_vrf_routes(struct bgp *bgp_vrf)
 	if (advertise_type5_routes_bestpath(bgp_vrf, AFI_IP6, SAFI_MPLS_VPN))
 		bgp_evpn_advertise_type5_routes(bgp_vrf, AFI_IP6, SAFI_MPLS_VPN);
 
-	bgp_evpn_zebra_prefixes_advertise(bgp_vrf, true);
+	bgp_model_evpn_ipvrf_subnets(bgp_vrf, bgp_evpn_subnet_advertise);
 
 	/* update all ipv4 routes */
 	if (advertise_type5_routes_bestpath(bgp_vrf, AFI_IP, SAFI_UNICAST) ||
@@ -9615,40 +9609,10 @@ static void bgp_evpn_vni_zebra_lost(struct hash_bucket *bucket, void *arg)
  *   routes, which use the groups.
  * The adds find the VNIs live and unchanged, so mark them.
  */
-static int bgp_evpn_prefix_idx(const struct prefix *ps, const struct prefix *p)
-{
-	for (uint i = 0; i < darr_len(ps); i++)
-		if (prefix_same(&ps[i], p))
-			return i;
-	return -1;
-}
-
-/* zebra added (or deleted) a type-5 prefix of bgp_vrf. */
-void bgp_evpn_zebra_prefix_seen(struct bgp *bgp_vrf, const struct prefix *p, bool add)
-{
-	struct bgp_evpn_info *info = bgp_vrf->evpn_info;
-	int i;
-
-	if (!info)
-		return;
-	i = bgp_evpn_prefix_idx(info->zebra_stale, p);
-	if (i >= 0)
-		darr_remove(info->zebra_stale, i);
-	i = bgp_evpn_prefix_idx(info->zebra_prefixes, p);
-	if (add && i < 0)
-		*darr_append(info->zebra_prefixes) = *p;
-	else if (!add && i >= 0)
-		darr_remove(info->zebra_prefixes, i);
-}
-
 bool bgp_evpn_type5_unsourced_published(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
 {
-	const struct prefix *zp;
-
-	if (bgp_vrf->evpn_info)
-		darr_foreach_p (bgp_vrf->evpn_info->zebra_prefixes, zp)
-			if (prefix_same(zp, p))
-				return true;
+	if (bgp_model_evpn_ipvrf_has_subnet(bgp_vrf, p))
+		return true;
 	return p->prefixlen == 0 && evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST);
 }
 
@@ -9661,46 +9625,12 @@ void bgp_evpn_type5_unsourced_withdraw(struct bgp *bgp_vrf, const struct prefix 
 	bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, p, afi, SAFI_UNICAST);
 }
 
-void bgp_evpn_zebra_prefixes_drop(struct bgp *bgp_vrf)
-{
-	struct bgp_evpn_info *info = bgp_vrf->evpn_info;
-
-	if (!info)
-		return;
-	if (bgp_debug_zebra(NULL) && darr_len(info->zebra_prefixes))
-		zlog_debug("%s: %u prefixes of zebra dropped, the VRF is away",
-			   bgp_vrf->name_pretty, darr_len(info->zebra_prefixes));
-	darr_free(info->zebra_prefixes);
-	darr_free(info->zebra_stale);
-}
-
-/* zebra's replay is complete: withdraw the type-5 prefixes it left out. */
-static void bgp_evpn_zebra_prefix_sweep(struct bgp *bgp_vrf)
-{
-	struct bgp_evpn_info *info = bgp_vrf->evpn_info;
-	struct prefix p;
-
-	while (info && darr_len(info->zebra_stale)) {
-		p = info->zebra_stale[0];
-		if (bgp_debug_zebra(NULL))
-			zlog_debug("%s: prefix %pFX gone with the old zebra", bgp_vrf->name_pretty,
-				   &p);
-		bgp_evpn_zebra_prefix_seen(bgp_vrf, &p, false);
-		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
-	}
-}
-
 void bgp_evpn_zebra_connected(struct bgp *bgp)
 {
 	SET_FLAG(bgp->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
-	if (bgp->evpn_info) {
-		/* the SYNC of an earlier session is echoed to nobody */
+	/* the SYNC of an earlier session is echoed to nobody */
+	if (bgp->evpn_info)
 		bgp->evpn_info->zebra_sync_id = 0;
-		darr_free(bgp->evpn_info->zebra_stale);
-		for (uint i = 0; i < darr_len(bgp->evpn_info->zebra_prefixes); i++)
-			*darr_append(bgp->evpn_info->zebra_stale) =
-				bgp->evpn_info->zebra_prefixes[i];
-	}
 	if (bgp != bgp_get_evpn())
 		return;
 	if (bgp->evpn_bd_hash)
@@ -9799,7 +9729,7 @@ void bgp_evpn_zebra_sync_forget(struct bgp *bgp)
  * counts: another one answers a SYNC of an earlier zebra session, or none.
  * Drop the L2VNIs and L3VNIs it did not announce, the local MACs and
  * neighbors of the others it did not send if it read them completely, the
- * type-5 prefixes it did not advertise, and the local ESs and ES-EVIs.
+ * subnets it did not tell, and the local ESs and ES-EVIs.
  */
 void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 {
@@ -9823,9 +9753,10 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 	bgp_model_evpn_vnis_synced(bgp, vpns, complete);
 	darr_free(vpns);
 
+	bgp_model_evpn_subnets_synced();
+
 	/* the end of an automatic instance's L3VNI deletes the instance */
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, next, bgp_vrf)) {
-		bgp_evpn_zebra_prefix_sweep(bgp_vrf);
 		if (!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC))
 			continue;
 		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
@@ -10056,8 +9987,6 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 
 	if (bgp->evpn_info) {
 		ecommunity_free(&bgp->evpn_info->soo);
-		darr_free(bgp->evpn_info->zebra_prefixes);
-		darr_free(bgp->evpn_info->zebra_stale);
 		XFREE(MTYPE_BGP_EVPN_INFO, bgp->evpn_info);
 	}
 

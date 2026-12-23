@@ -4123,37 +4123,22 @@ static int bgp_zebra_process_local_macip(ZAPI_CALLBACK_ARGS)
 
 static int bgp_zebra_process_local_ip_prefix(ZAPI_CALLBACK_ARGS)
 {
-	struct stream *s = NULL;
-	struct bgp *bgp_vrf = NULL;
+	struct stream *s = zclient->ibuf;
+	struct zapi_evpn_name name;
 	struct prefix p;
 
-	memset(&p, 0, sizeof(p));
-	s = zclient->ibuf;
-	stream_get(&p, s, sizeof(struct prefix));
-
-	bgp_vrf = bgp_lookup_by_vrf_id(vrf_id);
-	if (!bgp_vrf)
-		return 0;
+	if (!bgp_zebra_evpn_name_read(s, ZAPI_EVPN_L2, "subnet", &name) ||
+	    !stream_get2(&p, s, sizeof(p)) || !family2afi(p.family))
+		return -1;
 
 	frrtrace(3, frr_bgp, bgp_zebra_process_local_ip_prefix_zrecv, &p, cmd, vrf_id);
 	if (bgp_debug_zebra(&p))
-		zlog_debug("Recv prefix %pFX %s on vrf %s", &p,
+		zlog_debug("Recv prefix %pFX %s on vrf %s of vpls %s", &p,
 			   (cmd == ZEBRA_IP_PREFIX_ROUTE_ADD) ? "ADD" : "DEL",
-			   vrf_id_to_name(vrf_id));
+			   vrf_id_to_name(vrf_id), name.entry);
 
-	bgp_evpn_zebra_prefix_seen(bgp_vrf, &p, cmd == ZEBRA_IP_PREFIX_ROUTE_ADD);
-	if (cmd == ZEBRA_IP_PREFIX_ROUTE_ADD) {
-
-		if (p.family == AF_INET)
-			bgp_evpn_advertise_type5_route(bgp_vrf, NULL, &p, NULL, AFI_IP,
-						       SAFI_UNICAST, 0);
-		else
-			bgp_evpn_advertise_type5_route(bgp_vrf, NULL, &p, NULL, AFI_IP6,
-						       SAFI_UNICAST, 0);
-
-	} else {
-		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
-	}
+	/* the bridge domain has the subnet: the VRF of the header is not asked for */
+	bgp_model_evpn_subnet(&name, &p, cmd == ZEBRA_IP_PREFIX_ROUTE_ADD);
 	return 0;
 }
 

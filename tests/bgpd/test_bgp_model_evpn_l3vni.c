@@ -472,7 +472,6 @@ static void away(void)
 
 	bgp_model_evpn_vrf_away(bgp);
 	bgp_evpn_instance_down(bgp);
-	bgp_evpn_zebra_prefixes_drop(bgp);
 	bgp_vrf_unlink(bgp, vrf);
 }
 
@@ -972,29 +971,14 @@ static void del_bd(vni_t vni)
 /* The subnet of a case. */
 static const char *subnet_prefix = "192.0.2.0/24";
 
-/*
- * zebra's word on the subnet of the bridge domain vni, in the VRF of the id: bgpd
- * takes it as the handler of the message does (bgp_zebra_process_local_ip_prefix()),
- * which finds the instance by that id or drops the message.
- */
-static void subnet_in(vrf_id_t vrf_id, vni_t vni, bool up)
-{
-	struct bgp *bgp_vrf = bgp_lookup_by_vrf_id(vrf_id);
-	struct prefix p;
-
-	if (!bgp_vrf)
-		return;
-	str2prefix(subnet_prefix, &p);
-	bgp_evpn_zebra_prefix_seen(bgp_vrf, &p, up);
-	if (up)
-		bgp_evpn_advertise_type5_route(bgp_vrf, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
-	else
-		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
-}
-
+/* zebra's word on the subnet of the bridge domain vni. */
 static void subnet(vni_t vni, bool up)
 {
-	subnet_in(RED_ID, vni, up);
+	struct zapi_evpn_name name = name_of_bd(vni);
+	struct prefix p;
+
+	str2prefix(subnet_prefix, &p);
+	bgp_model_evpn_subnet(&name, &p, up);
 }
 
 /* The IP prefix routes of the subnet that bgpd announces, whatever their RD. */
@@ -1176,14 +1160,14 @@ static void subnet_vrf_cases(void)
 	del(4000, RED_ID);
 	away();
 	vrf_gone("RED");
-	subnet_in(RED_ID, 200, false);
+	subnet(200, false);
 	check("the subnet is not announced while its VRF is away", subnet_routes() == 0);
 	vrf_get(RED_ID_NEXT, "RED");
 	red_link(RED_ID_NEXT);
 	add(4000, RED_ID_NEXT);
 	given("RED holds its L3VNI in the new VRF", holds("RED", 4000));
 	check("the VRF back without the SVI, the subnet is not announced", subnet_routes() == 0);
-	subnet_in(RED_ID_NEXT, 200, true);
+	subnet(200, true);
 	check("the SVI in the new VRF, the subnet is announced", subnet_routes() == 1);
 }
 

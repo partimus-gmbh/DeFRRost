@@ -572,9 +572,9 @@ static void check_red(const char *name, const char *want)
 
 /*
  * A bridge domain's prefix is sent while RED has no BGP instance. The
- * instance comes with its IP-VRF while the L3VNI's SVI is down: its
- * request, which the case makes as bgpd does, brings the prefix. The SVI's
- * up brings the L3VNI alone.
+ * instance comes with its IP-VRF while the L3VNI's SVI is down: the
+ * bridge domain's request, which the case makes as bgpd does, brings the
+ * prefix. The SVI's up brings the L3VNI alone.
  */
 static void late_tenant(void)
 {
@@ -601,14 +601,19 @@ static void late_tenant(void)
 
 	first = sent_count();
 	bgpd_ask_ipvrf("RED", RED_L3VNI);
-	check_sent("late tenant: the request brings the prefix and no L3VNI", first,
-		   "PREFIX_ADD vrf 10 10.1.0.0/24; DONE vrf 0 ip-vrf vni 4001");
+	check_sent("late tenant: the request brings no L3VNI that is down", first,
+		   "DONE vrf 0 ip-vrf vni 4001");
+	first = sent_count();
+	bgpd_ask_l2(100);
+	zebra_settle();
+	check_sent("late tenant: the bridge domain's request brings the prefix", first,
+		   "PREFIX_ADD vrf 10 10.1.0.0/24; DONE vrf 0 l2vni vni 100");
 	check_red("late tenant: the instance has the prefix", "10.1.0.0/24");
 
 	first = sent_count();
 	bgpd_ask_ipvrf("RED", 5555);
-	check_sent("late tenant: a request for another L3VNI brings the same", first,
-		   "PREFIX_ADD vrf 10 10.1.0.0/24; DONE vrf 0 ip-vrf vni 5555");
+	check_sent("late tenant: a request for another L3VNI brings nothing", first,
+		   "DONE vrf 0 ip-vrf vni 5555");
 
 	first = sent_count();
 	svi_up(l3svi, true);
@@ -616,16 +621,14 @@ static void late_tenant(void)
 	check_red("late tenant: the instance has the L3VNI and the prefix",
 		  "L3VNI 4001, 10.1.0.0/24");
 
-	/* up: the L3VNI first */
 	first = sent_count();
 	bgpd_ask_ipvrf("RED", RED_L3VNI);
-	snprintfrr(want, sizeof(want),
-		   "%s; PREFIX_ADD vrf 10 10.1.0.0/24; DONE vrf 0 ip-vrf vni 4001", add);
-	check_sent("late tenant: a request while the L3VNI is up brings it first", first, want);
+	snprintfrr(want, sizeof(want), "%s; DONE vrf 0 ip-vrf vni 4001", add);
+	check_sent("late tenant: a request while the L3VNI is up brings it", first, want);
 	first = sent_count();
 	bgpd_ask_ipvrf("RED", 5555);
 	check_sent("late tenant: a request for another L3VNI leaves the one that is up out", first,
-		   "PREFIX_ADD vrf 10 10.1.0.0/24; DONE vrf 0 ip-vrf vni 5555");
+		   "DONE vrf 0 ip-vrf vni 5555");
 
 	/* the request while a full replay reads the kernel */
 	bgpd_ask_all();
@@ -769,6 +772,10 @@ static void late_tenant_two_domains(void)
 	bgpd_instance_set("RED", true);
 	bgpd_ipvrf_set("RED", RED_L3VNI);
 	bgpd_ask_ipvrf("RED", RED_L3VNI);
+	bgpd_ask_l2(100);
+	zebra_settle();
+	bgpd_ask_l2(101);
+	zebra_settle();
 	check_red("one prefix of two bridge domains is held once", "10.1.0.0/24");
 	declare_red(RED_L3_JSON("4001"), RED_BD_JSON("bd101", "101"));
 	check_red("one of the two bridge domains gone, the prefix stays", "10.1.0.0/24");
