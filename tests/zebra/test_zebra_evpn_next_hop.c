@@ -334,6 +334,13 @@ static void vxlan_up(struct interface *vx, bool up)
 		zebra_vxlan_if_down(vx);
 }
 
+/* a device that was down has lost all, and gets it from zebra */
+static void device_bounce(struct interface *vx)
+{
+	vxlan_up(vx, false);
+	vxlan_up(vx, true);
+}
+
 /*
  * An operative VXLAN device in the bridge that carries vni on the VLAN vid
  * and nothing else: one of a single VNI, or a single VXLAN device (svd).
@@ -1095,6 +1102,18 @@ static void rows(const char *device)
 	kernel_has_next_hop(vx);
 	check_next_hop(device, "a next hop read from the kernel",
 		       VTEP " " RMAC_A " for 0 prefixes, 1 router MACs");
+	svi_up(red_svi, false);
+	svi_up(red_svi, true);
+	device_bounce(vx);
+	check_next_hop(device, "read from the kernel, both devices were down",
+		       VTEP " " RMAC_A
+			    " for 0 prefixes, none on the SVI, 1 router MACs, 0 in the kernel");
+	route_add(P1, RMAC_A, 1);
+	check_next_hop(device, "both devices were down, a route names it", ONE(RMAC_A));
+	route_del(P1);
+	check_next_hop(device, "both devices were down, the route is gone", NOTHING);
+
+	kernel_has_next_hop(vx);
 	zebra_evpn_stale_entries_cleanup(monotime(NULL) + 1);
 	check_next_hop(device, "a sweep, no route has named it", NOTHING);
 }
@@ -1295,13 +1314,6 @@ static void device_carries(struct interface *vx, bool red, bool blue)
 	if (blue)
 		(void)hash_get(vnis, &of_blue, zebra_vxlan_vni_alloc);
 	zebra_vxlan_if_vni_table_add_update(vx, vnis);
-}
-
-/* a device that was down has lost all, and gets it from zebra */
-static void device_bounce(struct interface *vx)
-{
-	vxlan_up(vx, false);
-	vxlan_up(vx, true);
 }
 
 /*

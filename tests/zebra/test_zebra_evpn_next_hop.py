@@ -60,6 +60,9 @@ for device in ["own device", "svd", "svd, another VNI"]:
         "a static route lost its way and is gone",
         "every sequence of four events",
         "a next hop read from the kernel",
+        "read from the kernel, both devices were down",
+        "both devices were down, a route names it",
+        "both devices were down, the route is gone",
         "a sweep, no route has named it",
         "the cases ran to their end",
     ]:
