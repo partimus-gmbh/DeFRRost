@@ -467,6 +467,8 @@ for case in [
     "filters: bgpd has the L3VNI",
     "filters: the one that is no SVI gets another MAC, bgpd has it no more",
     "filters, a router MAC: ran to the end",
+    "filters: another bgpd does not have the L3VNI",
+    "filters, another bgpd: ran to the end",
     "other SVI: a VLAN interface of BLUE",
     "other SVI: a VLAN interface for the L3VNI",
     "other SVI: the new address goes out with the SVI and the tenant of now",

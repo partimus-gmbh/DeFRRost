@@ -2645,6 +2645,25 @@ static void ep_filter_mac_rows(void)
 		      RED_L3VNI, "");
 }
 
+/* A bgpd that came since was never told of the L3VNI, so nothing is withdrawn from it. */
+static void ep_filter_session_rows(void)
+{
+	unsigned int first;
+
+	ep_devices();
+	ep_declare(true, "");
+	zebra_l2_vxlanif_update_access_vlan(if_lookup_by_name(ep_l3.name, VRF_DEFAULT), 10);
+	ep_filters(705, RED_ID, true);
+	bgpd_close(bgpd_session(), true);
+	bgpd_back();
+	bgpd_ask_all();
+	kernel_reads_end();
+	first = sent_count();
+	ep_l3.source = EP_B;
+	link_message(&ep_l3);
+	check_ep("filters: another bgpd does not have the L3VNI", first, "");
+}
+
 /*
  * A bridge stops filtering VLANs, so it is the SVI itself, and the next
  * message of its port ends early with another address in it.
@@ -3241,6 +3260,7 @@ int main(int argc, char **argv)
 	ep_filter_change = IFF_PROMISC;
 	in_child("filters, messages end early: ran to the end", ep_filter_rows);
 	in_child("filters, a router MAC: ran to the end", ep_filter_mac_rows);
+	in_child("filters, another bgpd: ran to the end", ep_filter_session_rows);
 	in_child("other SVI: ran to the end", ep_other_svi_rows);
 	in_child("segment: ran to the end", ep_segment_rows);
 	printf("-- without a bgpd\n");

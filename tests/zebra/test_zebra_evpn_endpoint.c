@@ -60,6 +60,7 @@ enum fault {
 	FAULT_BIND_TAKES_PAIR,
 	FAULT_SENDER_DOES_NOT_ASK,
 	FAULT_LATE_BRIDGE_WAKES_NOBODY,
+	FAULT_UP_FOR_TOLD,
 	/* the segments */
 	FAULT_BASE_KEPT,
 	FAULT_BASE_WITHOUT_SOURCE,
@@ -99,6 +100,7 @@ static const char *const fault_names[FAULTS] = {
 	[FAULT_BIND_TAKES_PAIR] = "a bind takes the pair before the bridge is settled",
 	[FAULT_SENDER_DOES_NOT_ASK] = "a sender does not ask whether a pair is held",
 	[FAULT_LATE_BRIDGE_WAKES_NOBODY] = "a bridge that is seen late wakes nobody",
+	[FAULT_UP_FOR_TOLD] = "a withdrawal asks whether the instance is up",
 	[FAULT_BASE_KEPT] = "the base is kept without a source",
 	[FAULT_BASE_WITHOUT_SOURCE] = "an instance without a source becomes the base",
 	[FAULT_BASE_LOSES_SOURCE] = "one that loses its source next becomes the base",
@@ -780,7 +782,7 @@ static bool look(unsigned int i, enum zevpn_ep_announcer announcer, bool bind)
 		.settled = settled(i) || on(FAULT_NO_WAIT) || (bind && on(FAULT_BIND_TAKES_PAIR)),
 		.up = is_up(i),
 		/* the mark of an L2 instance outlives the session */
-		.told = is_l3(i) ? in->told : in->ready,
+		.told = (is_l3(i) ? in->told : in->ready) && (is_up(i) || !on(FAULT_UP_FOR_TOLD)),
 		.selected = w->selected,
 		.single = walk->single,
 		.announcer = announcer,
@@ -1825,6 +1827,7 @@ static const struct walk walks[] = {
 		.groups = SET(GRP_G) | SET(GRP_H),
 		.bridges = ALL_BRIDGES,
 		.filters = true,
+		.finds = FIND(FAULT_UP_FOR_TOLD),
 	},
 	{
 		.name = "an L3 instance whose bridge begins to filter VLANs",
@@ -1836,6 +1839,7 @@ static const struct walk walks[] = {
 		.groups = SET(GRP_NONE),
 		.bridges = ALL_BRIDGES,
 		.filters = true,
+		.finds = FIND(FAULT_UP_FOR_TOLD),
 	},
 };
 
@@ -2444,6 +2448,74 @@ static void settled_table(void)
 	}
 }
 
+/*
+ * Every look at an instance whose bridge is settled: what bgpd has with another
+ * pair is withdrawn or told anew, whatever the instance may do, and nothing
+ * else is withdrawn. Returns the number of looks.
+ */
+static unsigned int looks(void)
+{
+	static const uint8_t nows[] = { SRC_NONE, SRC_A, SRC_B };
+	unsigned int cases = 0;
+
+	for (unsigned int bits = 0; bits < SET(6); bits++)
+		for (unsigned int n = 0; n < array_size(nows); n++)
+			for (enum zevpn_ep_announcer a = ZEVPN_EP_BY_LOOK; a <= ZEVPN_EP_BY_UP;
+			     a++) {
+				bool l3 = bits & 1, bound = bits & 2, up = bits & 4;
+				bool selected = bits & 8, told = bits & 16;
+				uint8_t group = bits & 32 && !l3 ? GRP_H : GRP_NONE;
+				struct zevpn_ep_pair held = {
+					.held = true,
+					.source = sources[SRC_A],
+					.group = groups[GRP_NONE],
+				};
+				struct zevpn_ep ep = {
+					.source_fact = nows[n] ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,
+					.source = sources[nows[n]],
+					.group_fact = group ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE,
+					.group = groups[group],
+				};
+				struct zevpn_ep_state state = {
+					.kind = l3 ? ZEVPN_INST_L3 : ZEVPN_INST_L2,
+					.bound = bound,
+					.settled = bound,
+					.up = up,
+					.told = told,
+					.selected = selected,
+					.announcer = a,
+				};
+				struct zevpn_ep_look l = zevpn_ep_effects(&held, &ep, &state);
+				bool can = bound && up && selected;
+				bool differs = !bound || nows[n] != SRC_A || group;
+				bool withdraws = l.count && l.effects[0] == ZEVPN_EP_WITHDRAW;
+				bool announces = false;
+
+				cases++;
+				for (unsigned int e = 0; e < l.count; e++) {
+					must("a withdrawal is the first effect",
+					     !e || l.effects[e] != ZEVPN_EP_WITHDRAW);
+					if (l.effects[e] == ZEVPN_EP_ANNOUNCE)
+						announces = true;
+				}
+				must("a look without a difference has no effect",
+				     differs || !l.count);
+				must("nothing is withdrawn that bgpd does not have",
+				     told || !withdraws);
+				must("an L3 instance that bgpd has goes before each other pair",
+				     !l3 || withdraws == (told && differs));
+				must("an L2 instance that bgpd has goes if it cannot be told anew",
+				     l3 || withdraws == (told && differs && !can));
+				must("one that may be announced is, by the look alone",
+				     !can || announces == (differs && a == ZEVPN_EP_BY_LOOK));
+				must("one that cannot be is asked again only if it was withdrawn",
+				     can || !announces ||
+					     (l3 && withdraws && bound && selected &&
+					      a == ZEVPN_EP_BY_LOOK));
+			}
+	return cases;
+}
+
 static void decide_check(const char *name)
 {
 	if (broken)
@@ -2465,6 +2537,8 @@ static void endpoint_of_now(void)
 	decide_check("endpoint: no device, no record, another kind");
 	settled_table();
 	decide_check("bridge: settled when the record, the interface and the instance name one");
+	fprintf(stderr, "look: %u cases\n", looks());
+	decide_check("look: what bgpd was told decides what is withdrawn");
 	for (fault = FAULT_RMACS_END; fault < FAULTS; fault++) {
 		broken = NULL;
 		decide_links();
