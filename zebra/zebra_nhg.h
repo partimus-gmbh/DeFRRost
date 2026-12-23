@@ -392,6 +392,18 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t insta
  */
 void zebra_nhg_proto_release(struct nhg_hash_entry *nhe);
 
+/* The VTEP that a next hop over an SVI goes to, false for any other next hop. */
+bool nexthop_leaf(const struct nexthop *nh, struct ipaddr *vtep_ip);
+
+/*
+ * bgpd needs the leaf no more, a next hop over the SVI ifp of a tenant. Its
+ * groups over it that no session of it holds and that a route is on go on
+ * without the leaf, as long as bgpd needs another member of them, see
+ * nhg_kept_left(). needed: whether it needs that member.
+ */
+void zebra_nhg_leaf_gone(struct interface *ifp, const struct ipaddr *leaf,
+			 bool (*needed)(const struct nexthop *nh, void *arg), void *arg);
+
 /*
  * Del NHE.
  *

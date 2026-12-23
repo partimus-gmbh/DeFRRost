@@ -520,6 +520,12 @@ int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip
 				   const struct prefix *host_prefix, const struct zserv *client);
 
 /*
+ * bgpd's own hold on the next hop vtep_ip of a tenant ended. Behind the words
+ * that wait already zebra looks at it once (zebra_vxlan_evpn_leaf_look()).
+ */
+void zebra_rib_queue_evpn_leaf_look(vrf_id_t tenant, const struct ipaddr *vtep_ip);
+
+/*
  * How many paths of holder's route go through vtep in the VRF vrf_id: read
  * from the live entries of the RIB when asked, bgpd's own hold is one. rmac,
  * unless it is NULL, gets the router MAC of the first one of the RIB, of the

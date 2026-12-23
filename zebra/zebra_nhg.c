@@ -7,6 +7,7 @@
 #include <zebra.h>
 #include <linux/if.h>
 
+#include "lib/darr.h"
 #include "lib/nexthop.h"
 #include "lib/nexthop_group_private.h"
 #include "lib/routemap.h"
@@ -4916,6 +4917,101 @@ struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type)
 			   zebra_route_string(nhe->type));
 
 	return nhe;
+}
+
+bool nexthop_leaf(const struct nexthop *nh, struct ipaddr *vtep_ip)
+{
+	memset(vtep_ip, 0, sizeof(*vtep_ip));
+	if (nh->type == NEXTHOP_TYPE_IPV4_IFINDEX) {
+		vtep_ip->ipa_type = IPADDR_V4;
+		vtep_ip->ipaddr_v4 = nh->gate.ipv4;
+	} else if (nh->type == NEXTHOP_TYPE_IPV6_IFINDEX) {
+		vtep_ip->ipa_type = IPADDR_V6;
+		vtep_ip->ipaddr_v6 = nh->gate.ipv6;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static bool nexthop_is_leaf(const struct nexthop *nh, const struct ipaddr *leaf)
+{
+	struct ipaddr vtep_ip;
+
+	return nh && nexthop_leaf(nh, &vtep_ip) && ipaddr_is_same(&vtep_ip, leaf);
+}
+
+/* One group with the leaf, which is written anew if it goes on without it */
+static void zebra_nhg_leaf_left(uint32_t id, const struct ipaddr *leaf,
+				bool (*needed)(const struct nexthop *nh, void *arg), void *arg)
+{
+	struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
+	/* a member is named by its place in the group, from 1 on */
+	struct nhg_kept_member members[MULTIPATH_NUM];
+	uint16_t count = 0, left, next = 0;
+	uint32_t place = 0, gone = 0;
+	struct nexthop_group *nhg;
+	struct nexthop *nh, *kept;
+
+	/* the groups of other daemons are nothing bgpd says something of */
+	if (!nhe || !zebra_evpn_owner(nhe->type, nhe->zapi_instance))
+		return;
+
+	for (ALL_NEXTHOPS(nhe->nhg, nh)) {
+		if (count == array_size(members))
+			return;
+		members[count].id = ++place;
+		members[count++].held = needed(nh, arg);
+		if (nexthop_is_leaf(nh, leaf))
+			gone = place;
+	}
+	left = nhg_kept_left(CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD),
+			     nhe->refcnt && !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEP_AROUND),
+			     members, count, gone);
+	if (left == count)
+		return;
+
+	nhg = nexthop_group_new();
+	nhg->nhgr = nhe->nhg.nhgr;
+	place = 0;
+	for (ALL_NEXTHOPS(nhe->nhg, nh)) {
+		if (++place != members[next].id)
+			continue;
+		kept = nexthop_dup(nh, NULL);
+		UNSET_FLAG(kept->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST | NEXTHOP_FLAG_FIB);
+		nexthop_group_add_sorted(nhg, kept);
+		if (++next == left)
+			break;
+	}
+	if (IS_ZEBRA_DEBUG_NHG)
+		zlog_debug("%s: %pNG goes on without %pIA, %u of %u left", __func__, nhe, leaf,
+			   left, count);
+	/* as if the session that said it last had said it so, before its end */
+	nhe = zebra_nhg_proto_add(id, nhe->type, nhe->zapi_instance, nhe->zapi_session,
+				  nhe->session, nhg, AFI_UNSPEC);
+	if (nhe)
+		zebra_nhg_proto_release(nhe);
+	nexthop_group_delete(&nhg);
+}
+
+void zebra_nhg_leaf_gone(struct interface *ifp, const struct ipaddr *leaf,
+			 bool (*needed)(const struct nexthop *nh, void *arg), void *arg)
+{
+	struct zebra_if *zif = ifp->info;
+	struct nhg_connected *member, *group;
+	uint32_t *ids = NULL, *id;
+
+	/* the trees change with each group that is written */
+	frr_each (nhg_connected_tree, &zif->nhg_dependents, member) {
+		if (!nexthop_is_leaf(member->nhe->nhg.nexthop, leaf))
+			continue;
+		frr_each (nhg_connected_tree, &member->nhe->nhg_dependents, group)
+			if (PROTO_OWNED(group->nhe))
+				*darr_append(ids) = group->nhe->id;
+	}
+	darr_foreach_p (ids, id)
+		zebra_nhg_leaf_left(*id, leaf, needed, arg);
+	darr_free(ids);
 }
 
 struct nhg_session_iter {

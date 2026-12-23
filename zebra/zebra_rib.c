@@ -207,6 +207,7 @@ struct wq_evpn_wrapper {
 #define WQ_EVPN_WRAPPER_TYPE_REM_MACIP    0x03
 #define WQ_EVPN_WRAPPER_TYPE_REM_VTEP     0x04
 #define WQ_EVPN_WRAPPER_TYPE_NEXT_HOP	  0x05
+#define WQ_EVPN_WRAPPER_TYPE_LEAF	  0x06
 
 enum wq_label_types {
 	WQ_LABEL_FTN_UNINSTALL,
@@ -2595,7 +2596,7 @@ static void process_subq_evpn(struct listnode *lnode)
 		return;
 
 	if (w->type != WQ_EVPN_WRAPPER_TYPE_VRFROUTE && w->type != WQ_EVPN_WRAPPER_TYPE_NEXT_HOP &&
-	    w->selection != zebra_evpn_selection_number()) {
+	    w->type != WQ_EVPN_WRAPPER_TYPE_LEAF && w->selection != zebra_evpn_selection_number()) {
 		/*
 		 * Remote state (REM_*) told to an EVPN VRF that is not
 		 * selected any more: that state ended with the selection.
@@ -2605,6 +2606,8 @@ static void process_subq_evpn(struct listnode *lnode)
 				   w->add_p ? "add" : "delete");
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_NEXT_HOP) {
 		rib_evpn_next_hop_settle(w);
+	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_LEAF) {
+		zebra_vxlan_evpn_leaf_look(w->vrf_id, &w->ip);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_VRFROUTE) {
 		/* bgpd's own hold on it, for a segment: no table of the RIB */
 		struct evpn_nh_holder holder = { .p = w->prefix, .vrf_id = VRF_UNKNOWN };
@@ -3857,6 +3860,25 @@ int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip
 	}
 
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
+}
+
+void zebra_rib_queue_evpn_leaf_look(vrf_id_t tenant, const struct ipaddr *vtep_ip)
+{
+	struct wq_evpn_wrapper *w;
+
+	/* no queue: zebra ends */
+	if (!zrouter.ribq)
+		return;
+
+	w = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(struct wq_evpn_wrapper));
+	w->type = WQ_EVPN_WRAPPER_TYPE_LEAF;
+	w->vrf_id = tenant;
+	w->ip = *vtep_ip;
+
+	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+		zlog_debug("%s: %pIA in VRF %u enqueued", __func__, vtep_ip, tenant);
+
+	mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
 /*

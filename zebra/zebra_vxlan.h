@@ -301,6 +301,12 @@ extern void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr
 					   const struct evpn_nh_holder *holder, uint32_t session);
 extern void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
 					   const struct evpn_nh_holder *holder);
+/*
+ * bgpd's own hold on the next hop vtep_ip of a tenant ended a moment ago: if it
+ * has none again, the groups that are kept for their routes alone go on without
+ * that member.
+ */
+extern void zebra_vxlan_evpn_leaf_look(vrf_id_t tenant, const struct ipaddr *vtep_ip);
 extern int zebra_vxlan_clear_dup_detect_vni_mac(struct zebra_vrf *zvrf,
 						vni_t vni,
 						struct ethaddr *macaddr,
