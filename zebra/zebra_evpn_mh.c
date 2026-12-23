@@ -3836,12 +3836,10 @@ void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn)
 	}
 }
 
-/* Locate an "eligible" L2-VNI to follow */
-static void zebra_evpn_es_get_one_base_evpn_cb(struct zebra_evpn *zevpn, void *data)
+/* Whether an L2-VNI is "eligible" to be followed */
+static bool zebra_evpn_es_may_be_base(struct zebra_evpn *zevpn, void *arg)
 {
-	/* the first that is eligible */
-	if (!zmh_info->es_base_evpn)
-		zebra_evpn_es_set_base_evpn(zevpn);
+	return zebra_evpn_send_to_client_ok(zevpn);
 }
 
 /* locate a base_evpn to follow for the purposes of common params like
@@ -3849,7 +3847,10 @@ static void zebra_evpn_es_get_one_base_evpn_cb(struct zebra_evpn *zevpn, void *d
  */
 static void zebra_evpn_es_get_one_base_evpn(void)
 {
-	zevpn_l2_walk(zebra_evpn_es_get_one_base_evpn_cb, NULL);
+	struct zebra_evpn *zevpn = zevpn_l2_find(zebra_evpn_es_may_be_base, NULL);
+
+	if (zevpn)
+		zebra_evpn_es_set_base_evpn(zevpn);
 }
 
 /*****************************************************************************

@@ -38,6 +38,16 @@ void zevpn_l2_walk(void (*func)(struct zebra_evpn *zevpn, void *arg), void *arg)
 	}
 }
 
+struct zebra_evpn *zevpn_l2_find(bool (*match)(struct zebra_evpn *zevpn, void *arg), void *arg)
+{
+	struct zebra_evpn *zevpn;
+
+	for (zevpn = zevpn_domain_l2_first(); zevpn; zevpn = zevpn_domain_l2_next(zevpn))
+		if (match(zevpn, arg))
+			return zevpn;
+	return NULL;
+}
+
 static struct zevpn_l2_elem l2_elem_of(const struct zebra_evpn *zevpn)
 {
 	return (struct zevpn_l2_elem){

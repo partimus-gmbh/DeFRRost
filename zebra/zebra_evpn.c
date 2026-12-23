@@ -299,16 +299,14 @@ struct zebra_evpn_subnet_find {
 	const struct zebra_evpn *self;
 	vrf_id_t vrf_id;
 	const struct prefix *p;
-	bool found;
 };
 
-static void zebra_evpn_subnet_find_one(struct zebra_evpn *zevpn, void *arg)
+static bool zebra_evpn_subnet_is_held(struct zebra_evpn *zevpn, void *arg)
 {
-	struct zebra_evpn_subnet_find *find = arg;
+	const struct zebra_evpn_subnet_find *find = arg;
 
-	if (zevpn != find->self && zevpn->subnets_vrf_id == find->vrf_id &&
-	    zebra_evpn_prefix_in(zevpn->subnets, find->p))
-		find->found = true;
+	return zevpn != find->self && zevpn->subnets_vrf_id == find->vrf_id &&
+	       zebra_evpn_prefix_in(zevpn->subnets, find->p);
 }
 
 /*
@@ -321,8 +319,7 @@ static bool zebra_evpn_subnet_held_elsewhere(const struct zebra_evpn *self, vrf_
 {
 	struct zebra_evpn_subnet_find find = { .self = self, .vrf_id = vrf_id, .p = p };
 
-	zevpn_l2_walk(zebra_evpn_subnet_find_one, &find);
-	return find.found;
+	return zevpn_l2_find(zebra_evpn_subnet_is_held, &find) != NULL;
 }
 
 void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)

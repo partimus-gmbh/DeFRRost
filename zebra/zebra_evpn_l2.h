@@ -26,6 +26,9 @@ struct zebra_vrf;
 
 /* Every instance, in the order of the VNIs; func may end the one it is given. */
 extern void zevpn_l2_walk(void (*func)(struct zebra_evpn *zevpn, void *arg), void *arg);
+/* The first instance in that order that match says yes to, NULL: none. The rest is not visited. */
+extern struct zebra_evpn *zevpn_l2_find(bool (*match)(struct zebra_evpn *zevpn, void *arg),
+					void *arg);
 
 /*
  * The run of a pass, in two parts around the ends of the L3 instances and
