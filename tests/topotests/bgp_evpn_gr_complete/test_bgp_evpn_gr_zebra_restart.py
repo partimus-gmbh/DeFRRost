@@ -20,6 +20,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
@@ -53,6 +54,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 SIZE = Size(macs=5, nets=5)
 # r2's prefixes at r1: the MACs, a multicast route for each VNI, RED's networks
 EVPN = len(VNIS) * (SIZE.macs + 1) + 2
+BLUE = "/frr-vrf:vrf[name='BLUE']"
 
 
 @pytest.fixture(scope="module")
@@ -181,6 +183,33 @@ def test_kept_after_zebra_restarted(tgen, where):
     restart_zebra(r1)
     expect(r1_holds(r1, SIZE, gone=True), "after zebra's start", count=90)
     kept_without_bgpd(tgen)
+
+
+def test_kept_with_a_record_said_since(tgen):
+    """zebra starts again and BLUE, whose neighbor never comes, becomes a
+    restarter too. Then bgpd stops: the rows stay, vrf default was a restarter
+    all the time."""
+    r1 = tgen.gears["r1"]
+    restarter(tgen, "neighbor")
+    restart_zebra(r1)
+    expect(r1_holds(r1, SIZE, gone=True), "after zebra's start", count=90)
+    r1.cmd_raises("ip link add BLUE type vrf table 20")
+    r1.cmd_raises("ip link set BLUE up")
+    try:
+        bgp = {
+            "autonomous-system": 65000,
+            "router-id": "192.168.2.1",
+            "neighbor": [{"address": "192.168.2.2", "remote-as": 65000}],
+        }
+        entry = {"name": "BLUE", "type": "underlay", "frr-bgp:bgp": bgp}
+        edit_ok(r1, "merge", BLUE, {"frr-vrf:vrf": [entry]})
+        gr = {"graceful-restart": {"mode": "restarter"}}
+        edit_ok(r1, "merge", BLUE + "/frr-bgp:bgp", {"frr-bgp:bgp": gr})
+        expect(has_record(r1, "BLUE"), "BLUE is a restarter", count=20)
+        kept_without_bgpd(tgen)
+    finally:
+        edit_ok(r1, "remove", BLUE)
+        r1.cmd_raises("ip link del BLUE")
 
 
 def test_no_record_without_the_mode(tgen):
