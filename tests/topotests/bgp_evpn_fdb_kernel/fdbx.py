@@ -18,7 +18,8 @@ the rows of the MAC afterwards, the answer of a read).
 
 DEVICE is what vxlan0 is: single (the default, an external device whose rows
 name their VNI) or one (a device for VNI 100 alone), single6 or one6 for
-the same with IPv6 VTEPs.
+the same with IPv6 VTEPs. With "-full" behind it the device has room for
+one MAC.
 
 Every request is the netlink message zebra's netlink_macfdb_update_ctx()
 and netlink_neigh_update_msg_encode() build, plus NLM_F_ACK to read the
@@ -47,7 +48,7 @@ before it takes the read's answer.
 
 A dev step sends a request for the VXLAN device's row alone that names no
 VLAN and no bridge: put, create (create only) or delete, with a VTEP, a
-group or no destination at all.
+group or no destination at all. The VTEP "W" has the other address family.
 
 An ext step sends another writer's bridge-only write with
 NDA_FDB_EXT_ATTRS. A gone step waits for the row's DELNEIGH.
@@ -666,9 +667,11 @@ class Harness:
 
 def setup(device="single"):
     local, plen = "10.0.0.1", 24
+    device, _, full = device.partition("-")
     if device.endswith("6"):
         DSTS.update(DSTS6)
         local, plen = "2001:db8::1", 64
+    DSTS["W"] = "10.0.0.9" if ":" in local else "2001:db8::9"
     single = device.startswith("single")
     for c in [
         "ip link set lo up",
@@ -679,7 +682,8 @@ def setup(device="single"):
         " mcast_snooping 0 ageing_time 8640000",
         "ip link set br0 address 02:00:00:00:00:01",
         "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning %s"
-        % (local, "external" if single else "id %d" % VNI),
+        % (local, "external" if single else "id %d" % VNI)
+        + (" maxaddress 1" if full else ""),
         "ip link set vxlan0 master br0 addrgenmode none",
         "bridge link set dev vxlan0 vlan_tunnel %s" % ("on" if single else "off"),
         "bridge link set dev vxlan0 learning off",

@@ -65,7 +65,7 @@ import json
 import os
 import subprocess
 import sys
-from errno import EEXIST, EINVAL, ENOENT, EOPNOTSUPP
+from errno import EAFNOSUPPORT, EEXIST, EINVAL, ENOENT, ENOSPC, EOPNOTSUPP
 
 import pytest
 
@@ -1108,7 +1108,7 @@ def alone(device, steps, recs):
     """[errno, messages, rows] of each step. Every row and message names its
     VNI on a device for several and does not on one for a single VNI, and
     names no other port, VNI or link than the device has."""
-    a, b, vni = DEVICES[device]
+    a, b, vni = DEVICES[device.partition("-")[0]]
     names, out = {a: "A", b: "B"}, []
 
     def short(r):
@@ -1230,6 +1230,59 @@ def test_device_read_names_port_vni_and_link(logdir, device):
     (row,) = recs[1]["answer"]
     assert (row["port"], row["to_vni"], row["via"]) == (4790, 200, "und"), row
     assert (recs[2]["errno"], recs[2]["rows"]["device"]) == (0, []), recs[2]
+
+
+@pytest.mark.parametrize("device", ["single", "one"])
+@pytest.mark.parametrize("extra", ["port 4790", "vni 200", "via und"])
+def test_device_put_takes_a_foreign_port_vni_or_link_away(logdir, device, extra):
+    """A put over a row that names another port, VNI or link gives the row a
+    put on an empty key gives, for the same address and for another one."""
+    add = "bridge fdb add %s dev vxlan0 self dst %s src_vni 100 dynamic extern_learn "
+    steps = [["dev", "put", "A"], ["dev", "delete"]]
+    for dst in ("10.0.0.2", "10.0.0.3"):
+        steps += [["cmd", add % (M, dst) + extra], ["dev", "put", "A"]]
+        steps += [["dev", "delete"]]
+    name = "alone-extra-%s-%s" % (extra.split()[0], device)
+    _, recs = run(logdir, name, "none", steps, device)
+    assert [r.get("errno", r.get("rc")) for r in recs] == [0] * len(steps), recs
+    ((plain,), _, *rest) = [r["rows"]["device"] for r in recs]
+    for (found,), (row,), _ in (rest[:3], rest[3:]):
+        assert {"port", "to_vni", "via"} & set(found), found
+        assert row == plain, "over %s" % found
+
+
+@pytest.mark.parametrize("device", list(DEVICES))
+def test_device_create_only_refused_over_a_row(logdir, device):
+    """What a create only says that no key would take. An address of the
+    other family is refused for what it is, over a row too. A group that is
+    missing or is none for the FDB is told on an empty key only: over a row
+    the answer is that there is one. No refusal changes the row."""
+    ext_a = ("A", "ext")
+    table = [
+        (["dev", "create", "W"], EAFNOSUPPORT, [], None),
+        (["dev", "create", 99], EINVAL, [], None),
+        (["dev", "create", 20], EINVAL, [], None),
+        (["dev", "create", "A"], 0, [("NEW", ext_a)], ext_a),
+        (["dev", "create", "W"], EAFNOSUPPORT, [], ext_a),
+        (["dev", "create", 99], EEXIST, [], ext_a),
+        (["dev", "create", 20], EEXIST, [], ext_a),
+    ]
+    alone_run(logdir, "alone-refused", device, table)
+
+
+@pytest.mark.parametrize("device", ["single", "one"])
+def test_device_create_only_on_a_full_device(logdir, device):
+    "A full device refuses a new MAC and names the row of one it has."
+    ext_a = ("A", "ext")
+    other = "bridge fdb %s 00:00:5e:00:02:03 dev vxlan0 self dst 10.0.0.2 src_vni 100"
+    table = [
+        (["cmd", other % "add"], 0, [], None),
+        (["dev", "create", "A"], ENOSPC, [], None),
+        (["cmd", other % "del"], 0, [], None),
+        (["dev", "create", "A"], 0, [("NEW", ext_a)], ext_a),
+        (["dev", "create", "B"], EEXIST, [], ext_a),
+    ]
+    alone_run(logdir, "alone-full", device + "-full", table)
 
 
 @pytest.mark.parametrize("device", ["single", "one"])
