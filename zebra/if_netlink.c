@@ -1917,13 +1917,12 @@ int netlink_vlan_change(struct nlmsghdr *h, int startup, void *arg)
 	return 0;
 }
 
-/**
- * netlink_request_vlan() - Request vlan information from the kernel
- * @zns:	Zebra namespace
- * @family:	AF_* netlink family
- * @type:	RTM_* type
- *
- * Return:	Result status
+/*
+ * The VLANs of the bridge port t->arg, or those of every device if it is 0.
+ * The attribute asks for statistics, which zebra does not read. Without them
+ * the kernel tells VLANs that are alike as one range, and for that it takes a
+ * VLAN without a tunnel id as one with 0: VNI 1 behind it is then lost, and 2,
+ * 3 and so on behind that. With them each VLAN is told alone.
  */
 static int netlink_request_vlan(const struct netlink_table *t, struct netlink_read *rd)
 {
@@ -1939,6 +1938,7 @@ static int netlink_request_vlan(const struct netlink_table *t, struct netlink_re
 	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct br_vlan_msg));
 	req.bvm.family = t->family;
+	req.bvm.ifindex = t->arg;
 
 	if (!nl_attr_put32(&req.n, sizeof(req), BRIDGE_VLANDB_DUMP_FLAGS,
 			   BRIDGE_VLANDB_DUMPF_STATS)) {
@@ -1946,26 +1946,6 @@ static int netlink_request_vlan(const struct netlink_table *t, struct netlink_re
 			__func__);
 		return -1;
 	}
-
-	return netlink_request(t->nl, &req, rd);
-}
-
-/*
- * The VLANs of one port, the interface t->arg, without strict checking on
- * the socket and without the attribute that asks for statistics.
- */
-static int netlink_request_port_vlans(const struct netlink_table *t, struct netlink_read *rd)
-{
-	struct {
-		struct nlmsghdr n;
-		struct br_vlan_msg bvm;
-	} req = {};
-
-	req.n.nlmsg_type = t->type;
-	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
-	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(req.bvm));
-	req.bvm.family = t->family;
-	req.bvm.ifindex = t->arg;
 
 	return netlink_request(t->nl, &req, rd);
 }
@@ -1988,7 +1968,7 @@ void kernel_read_port_vlans(struct zebra_dplane_ctx *ctx)
 		.nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx)),
 		.dp_info = dp_info,
 		.seq = dp_info->seq,
-		.request = netlink_request_port_vlans,
+		.request = netlink_request_vlan,
 		.family = AF_BRIDGE,
 		.type = RTM_GETVLAN,
 		.filter = netlink_port_vlans_keep,
