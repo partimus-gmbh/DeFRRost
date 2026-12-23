@@ -146,6 +146,9 @@ static void connected_routes_changed(struct interface *ifp, struct connected_rou
 	if (subnet)
 		connected_route_tell(ifp, ZEBRA_ROUTE_CONNECT, &after->subnet, after->subnet_from,
 				     after->metric);
+	/* The kernel refuses a gateway whose subnet is not there yet */
+	if (subnet && after->subnet_from)
+		rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
 	if (host)
 		connected_route_tell(ifp, ZEBRA_ROUTE_LOCAL, &after->host, after->host_from, 0);
 
