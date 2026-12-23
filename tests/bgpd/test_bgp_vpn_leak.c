@@ -6939,6 +6939,77 @@ static void path_walk_case(void)
 	tied_end();
 }
 
+/* The locks taken on the paths of dest while a peer is watched: its paths, those of others. */
+static struct {
+	const struct bgp_dest *dest;
+	const struct peer *peer;
+	unsigned int own;
+	unsigned int others;
+} locks;
+
+struct bgp_path_info *__wrap_bgp_path_info_lock(struct bgp_path_info *path)
+{
+	if (locks.peer && path->net == locks.dest) {
+		if (path->peer == locks.peer)
+			locks.own++;
+		else
+			locks.others++;
+	}
+	return __real_bgp_path_info_lock(path);
+}
+
+/*
+ * A prefix has a path of each of many neighbors, and each neighbor's session
+ * goes: a walk for one of them runs once per neighbor over the whole table.
+ * It holds the paths of its neighbor and none of the others, and the search
+ * for the prefixes to clear, which changes no path, holds none at all.
+ */
+static void walked_peer_case(void)
+{
+	static const enum walk_event events[] = { WALK_CLEAR_QUEUE, WALK_STALE, WALK_LLGR };
+	static const char *const told[] = { "a queued clear", "the end of stale routes",
+					    "the long-lived stale mark" };
+	unsigned int i, id;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+
+	for (i = 0; i < array_size(events); i++) {
+		tied_setup(RED_EBGP_NEIGHBORS, "");
+		tied_neighbor(0, "192.0.2.9", "192.0.2.9");
+		tied_neighbor(1, "192.0.2.10", "192.0.2.10");
+		tied_neighbor(2, "192.0.2.11", "192.0.2.11");
+		for (id = 0; id < 3; id++)
+			tied_receive(id, id + 1, BGP_ORIGIN_IGP, "65009", NULL);
+		run_queues();
+		dest = tied_dest();
+		probe_call(told[i]);
+		probe_due("before it", "the paths", walk_missed(dest, events[i]), 3);
+		memset(&locks, 0, sizeof(locks));
+		locks.dest = dest;
+		locks.peer = tied_from[1];
+		if (events[i] == WALK_CLEAR_QUEUE) {
+			bgp_clear_route_remove(tied_from[1], AFI_IP, SAFI_UNICAST);
+			probe_due("after the search", "the locks taken", locks.own + locks.others,
+				  0);
+			run_clear_queue(tied_from[1]);
+		} else if (events[i] == WALK_STALE) {
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+				bgp_path_info_set_flag(dest, pi, BGP_PATH_STALE);
+			bgp_clear_stale_route(tied_from[1], AFI_IP, SAFI_UNICAST);
+		} else {
+			bgp_set_llgr_stale(tied_from[1], AFI_IP, SAFI_UNICAST);
+		}
+		locks.peer = NULL;
+		probe_due("after it", "a lock of the neighbor's path", locks.own > 0, true);
+		probe_due("after it", "the locks of the others' paths", locks.others, 0);
+		probe_due("after it", "the paths left as they were", walk_missed(dest, events[i]),
+			  2);
+		run_queues();
+		tied_end();
+	}
+	probe_end_case("a walk over the paths of a prefix", "for one neighbor of three");
+}
+
 /*
  * The order in which a selection takes the paths of a destination: a path
  * that is added goes to the head of the list, and so does a path that is
@@ -7394,6 +7465,7 @@ int main(void)
 	walked_dampening_cases();
 	copy_audit("a walk over the paths of a prefix");
 	path_walk_case();
+	walked_peer_case();
 	freed_oldest_case();
 	freed_best_per_as_case();
 	freed_stale_case();

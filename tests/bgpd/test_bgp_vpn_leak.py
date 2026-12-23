@@ -213,6 +213,7 @@ for case in [
     "a walk over the paths of a prefix, the clear of its dampening, all 3 paths suppressed",
     "the copy record, a walk over the paths of a prefix",
     "a walk over the paths of a prefix, each step changes another one",
+    "a walk over the paths of a prefix, for one neighbor of three",
     "the order of the paths of a prefix, freed, the oldest external path",
     "the order of the paths of a prefix, freed, the best path per AS",
     "the order of the paths of a prefix, freed, a stale best path",
