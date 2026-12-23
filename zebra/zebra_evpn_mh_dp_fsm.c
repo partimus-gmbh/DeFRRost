@@ -182,6 +182,23 @@ static unsigned int es_peers(const struct zevpn_dp_es *es)
 	return zevpn_role_too_many_peers(&es->role) ? 0 : es->role.peer_count;
 }
 
+static const struct zebra_tc_look *pass_look(const struct zevpn_dp_pass *pass, ifindex_t ifindex)
+{
+	unsigned int low = 0, high = pass->look_count;
+
+	while (low < high) {
+		unsigned int mid = low + (high - low) / 2;
+
+		if (pass->looks[mid].ifindex < ifindex)
+			low = mid + 1;
+		else
+			high = mid;
+	}
+	if (low == pass->look_count || pass->looks[low].ifindex != ifindex)
+		return NULL;
+	return &pass->looks[low];
+}
+
 static bool look_good(const struct zebra_tc_look *look)
 {
 	return !look->error && look->place != ZEBRA_TC_PLACE_UNKNOWN;
@@ -449,6 +466,51 @@ ifindex_t *zevpn_dp_list(const struct zevpn_dp_facts *facts,
 	return list;
 }
 
+/*
+ * The facts have put the device into the list, or made another one of it, since
+ * the pass asked: what it has nobody knows, so it can do everything.
+ */
+static bool dev_unasked(const struct zevpn_dp_facts *facts,
+			const struct zevpn_dp_evidence *evidence, const struct zevpn_dp_pass *pass,
+			ifindex_t ifindex)
+{
+	const struct zevpn_dp_evidence_dev *known = zevpn_dp_evidence_find(evidence, ifindex);
+	const struct zevpn_dp_dev *dev = facts_dev(facts, ifindex);
+	const struct zebra_tc_look *look = pass_look(pass, ifindex);
+
+	if (dev)
+		return !known || known->record != dev->record;
+	/* without a record nothing is kept of a device that was seen to have nothing */
+	return !known && !(look && look_good(look));
+}
+
+/* The device is in the bridge, is the bridge, or nobody knows where it is. */
+static bool dev_near(const struct zevpn_dp_facts *facts, ifindex_t ifindex, ifindex_t bridge)
+{
+	const struct zevpn_dp_dev *dev = facts_dev(facts, ifindex);
+
+	return ifindex == bridge || !dev || !dev->bridge_known || dev->bridge == bridge;
+}
+
+/*
+ * A device of the list, by the facts of now, that was not asked yet, near the
+ * bridge if one is given. IFINDEX_INTERNAL: none.
+ */
+static ifindex_t list_unasked(const struct zevpn_dp_facts *facts,
+			      const struct zevpn_dp_evidence *evidence,
+			      const struct zevpn_dp_pass *pass, ifindex_t bridge)
+{
+	ifindex_t *list = zevpn_dp_list(facts, evidence);
+	ifindex_t found = IFINDEX_INTERNAL;
+
+	for (unsigned int i = 0; i < darr_len(list) && found == IFINDEX_INTERNAL; i++)
+		if ((bridge == IFINDEX_INTERNAL || dev_near(facts, list[i], bridge)) &&
+		    dev_unasked(facts, evidence, pass, list[i]))
+			found = list[i];
+	darr_free(list);
+	return found;
+}
+
 /* ---- the indexes ---- */
 
 uint8_t zevpn_dp_index_of(const struct zevpn_dp_indexes *indexes, const struct ipaddr *vtep)
@@ -506,12 +568,15 @@ static bool index_used(const struct zevpn_dp_indexes *indexes, const struct zevp
 	return !vtep_none(vtep) && vtep_is_peer(facts, vtep);
 }
 
-static bool evidence_whole(const struct zevpn_dp_evidence *evidence)
+static bool evidence_whole(const struct zevpn_dp_facts *facts,
+			   const struct zevpn_dp_evidence *evidence,
+			   const struct zevpn_dp_pass *pass)
 {
 	for (unsigned int i = 0; i < darr_len(evidence->devs); i++)
 		if (!evidence->devs[i].seen)
 			return false;
-	return evidence->qdiscs == ZEVPN_DP_QDISCS_READ;
+	return evidence->qdiscs == ZEVPN_DP_QDISCS_READ &&
+	       list_unasked(facts, evidence, pass, IFINDEX_INTERNAL) == IFINDEX_INTERNAL;
 }
 
 /* The index that is free longest and has rested, 0: none. */
@@ -559,7 +624,7 @@ int64_t zevpn_dp_index_step(struct zevpn_dp_indexes *indexes, const struct zevpn
 			    const struct zevpn_dp_evidence *evidence,
 			    const struct zevpn_dp_pass *pass)
 {
-	bool whole = evidence_whole(evidence);
+	bool whole = evidence_whole(facts, evidence, pass);
 	int64_t due = 0;
 	unsigned int i;
 
@@ -642,23 +707,6 @@ static struct dp_dev *ctx_bridge(const struct dp_ctx *ctx, const struct zevpn_dp
 	ifindex_t bridge = dev_bridge(dev);
 
 	return bridge == IFINDEX_INTERNAL ? NULL : ctx_dev(ctx, bridge);
-}
-
-static const struct zebra_tc_look *pass_look(const struct zevpn_dp_pass *pass, ifindex_t ifindex)
-{
-	unsigned int low = 0, high = pass->look_count;
-
-	while (low < high) {
-		unsigned int mid = low + (high - low) / 2;
-
-		if (pass->looks[mid].ifindex < ifindex)
-			low = mid + 1;
-		else
-			high = mid;
-	}
-	if (low == pass->look_count || pass->looks[low].ifindex != ifindex)
-		return NULL;
-	return &pass->looks[low];
 }
 
 static int key_cmp(const struct zebra_tc_key *a, const struct zebra_tc_key *b)
@@ -967,15 +1015,14 @@ static bool clear_waits(const struct dp_ctx *ctx, ifindex_t bridge, ifindex_t *w
 		return true;
 	for (unsigned int i = 0; i < darr_len(evidence->devs); i++) {
 		const struct zevpn_dp_evidence_dev *known = &evidence->devs[i];
-		const struct zevpn_dp_dev *dev = facts_dev(ctx->view->facts, known->ifindex);
 
-		if (!known->mark)
+		if (!known->mark || !dev_near(ctx->view->facts, known->ifindex, bridge))
 			continue;
 		*who = known->ifindex;
-		if (known->ifindex == bridge || !dev || !dev->bridge_known || dev->bridge == bridge)
-			return true;
+		return true;
 	}
-	return false;
+	*who = list_unasked(ctx->view->facts, evidence, ctx->view->pass, bridge);
+	return *who != IFINDEX_INTERNAL;
 }
 
 static enum dp_fate clear_fate(const struct dp_ctx *ctx, const struct dp_dev *dev, bool wanted,
@@ -1207,12 +1254,14 @@ bool zevpn_dp_start_peers(const struct zevpn_dp_facts *facts,
 	for (unsigned int i = 0; i < facts->es_count; i++) {
 		const struct zevpn_dp_es *es = &facts->ess[i];
 		const struct zevpn_dp_evidence_dev *port;
+		const struct zevpn_dp_dev *dev;
 
 		if (es->port == IFINDEX_INTERNAL || es->peer_routed ||
 		    es->role.reason == ZEVPN_ROLE_BYPASS)
 			continue;
 		port = zevpn_dp_evidence_find(evidence, es->port);
-		if (!port || !port->seen || port->old_drop)
+		dev = facts_dev(facts, es->port);
+		if (!port || !port->seen || port->old_drop || (dev && dev->record != port->record))
 			return false;
 	}
 	return true;
