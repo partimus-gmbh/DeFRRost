@@ -1364,6 +1364,94 @@ static void startup_no_tunnel_read(void)
 	refused_errno = 0;
 }
 
+static int log_errors;
+
+static void log_count_errors(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
+{
+	for (size_t i = 0; i < nmsgs; i++)
+		log_errors += zlog_msg_prio(msgs[i]) <= LOG_ERR;
+}
+
+static int request_one_byte(const struct netlink_table *t, struct netlink_read *rd)
+{
+	struct {
+		struct nlmsghdr n;
+		uint8_t family;
+	} req = {};
+
+	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(req.family));
+	req.n.nlmsg_type = t->type;
+	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
+	req.family = PF_BRIDGE;
+	return netlink_request(t->nl, &req, rd);
+}
+
+/* The kernel refuses the dump of refused_type, and says why in words too. */
+static void table_refused_in_words(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	struct {
+		struct nlmsgerr e;
+		struct nlattr a;
+		char text[8];
+	} m = { .e = { .error = -refused_errno, .msg = *h },
+		.a = { .nla_len = sizeof(m.a) + sizeof(m.text), .nla_type = NLMSGERR_ATTR_MSG },
+		.text = "no port" };
+
+	assert(h->nlmsg_type == refused_type);
+	fk_reply(f, NLMSG_ERROR, NLM_F_CAPPED | NLM_F_ACK_TLVS, h->nlmsg_seq, &m, sizeof(m));
+}
+
+/*
+ * The kernel refuses a dump of VLANs with an error message, as for a port
+ * that has just left its bridge: the read has the errno and zebra logs no
+ * error, its asker tells of it. A refused neighbor dump is logged, the
+ * errno and the kernel's words. Of a dump of VLANs at the start, for which
+ * nobody else tells the words, these are.
+ */
+static void vlan_read_refused_quietly(void)
+{
+	struct zebra_ns *zns = zebra_ns_get();
+	static struct zlog_target target = { .prio_min = LOG_ERR, .logfn = log_count_errors };
+	static const struct {
+		uint16_t type;
+		bool startup;
+		int errors;
+	} dumps[] = {
+		{ RTM_GETNEIGH, false, 2 },
+		{ RTM_GETVLAN, false, 0 },
+		{ RTM_GETVLAN, true, 1 },
+	};
+	struct zebra_dplane_info dp_info;
+	int errors[array_size(dumps)];
+
+	zebra_dplane_info_from_zns(&dp_info, zns, true);
+	zlog_target_replace(NULL, &target);
+	for (size_t i = 0; i < array_size(dumps); i++) {
+		const struct netlink_table t = {
+			.what = "a table",
+			.nl = &zns->netlink_cmd,
+			.dp_info = &dp_info,
+			.seq = netlink_seq_reserve(&zns->netlink_cmd, NETLINK_TABLE_TRIES),
+			.request = request_one_byte,
+			.type = dumps[i].type,
+			.filter = no_entry,
+			.startup = dumps[i].startup,
+		};
+
+		refused_type = dumps[i].type;
+		refused_family = 0;
+		refused_errno = EINVAL;
+		fk_clear(table_refused_in_words);
+		log_errors = 0;
+		assert(netlink_table_read(&t) == -EINVAL);
+		errors[i] = log_errors;
+	}
+	zlog_target_replace(&target, NULL);
+	refused_errno = 0;
+	for (size_t i = 0; i < array_size(dumps); i++)
+		assert(errors[i] == dumps[i].errors);
+}
+
 static int netconfs;
 
 static void netconf_interrupted_once(struct fake_sock *f, const struct nlmsghdr *h)
@@ -3022,6 +3110,7 @@ static const struct {
 	{ "startup_neigh_read", startup_neigh_read },
 	{ "startup_absent_tables", startup_absent_tables },
 	{ "startup_no_tunnel_read", startup_no_tunnel_read },
+	{ "vlan_read_refused_quietly", vlan_read_refused_quietly },
 	{ "netconf_read", netconf_read },
 	{ "gate_reached_first", gate_reached_first },
 	{ "link_masters", link_masters },
