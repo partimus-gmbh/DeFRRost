@@ -24,9 +24,8 @@ broken by the lower IPv6 address.
   redirect-off: leaf2 is the DF and BUM from h4 and from h1 reaches hm
   once through it, h4 and h1 still reach hm.
 
-The tests marked mh_df_dataplane need the dataplane to enforce the DF
-role and local bias, and are collected only with -m mh_df_dataplane.
-Each test checks the state it starts from and restores what it changes,
+The test marked mh_df_dataplane needs a redirect at port loss, and is
+collected only with -m mh_df_dataplane. Each test checks the state it starts from and restores what it changes,
 so one that fails does not decide the ones after it.
 """
 
@@ -103,7 +102,6 @@ def test_bum_from_remote_reaches(kind):
     case_bum_from_remote_reaches(_tgen(), ES_LEAVES, kind)
 
 
-@pytest.mark.mh_df_dataplane
 @pytest.mark.parametrize("kind", sorted(BUM))
 def test_bum_from_remote_once(kind):
     "BUM from h4 reaches hm once, through leaf1."
@@ -116,7 +114,6 @@ def test_hm_bum_reaches_others(via):
     case_hm_bum_reaches_others(_tgen(), ES_LEAVES, via)
 
 
-@pytest.mark.mh_df_dataplane
 @pytest.mark.parametrize("via", ES_LEAVES)
 def test_local_bias(via):
     "BUM from hm through via does not come back through the other leaf."
@@ -129,7 +126,6 @@ def test_local_port_bum(leaf):
     case_local_port_bum(_tgen(), ES_LEAVES, leaf)
 
 
-@pytest.mark.mh_df_dataplane
 @pytest.mark.parametrize("leaf", ES_LEAVES)
 def test_local_port_bum_once(leaf):
     "BUM of the single-homed host of leaf reaches hm only through leaf."
@@ -142,7 +138,6 @@ def test_node_frames(leaf):
     case_node_frames(_tgen(), ES_LEAVES, leaf)
 
 
-@pytest.mark.mh_df_dataplane
 @pytest.mark.parametrize("leaf", ES_LEAVES)
 def test_node_frames_once(leaf):
     "BUM from leaf's SVI reaches hm only through leaf."
@@ -154,7 +149,6 @@ def test_df_role_by_preference():
     case_df_role_by_preference(_tgen(), ES_LEAVES, STEPS)
 
 
-@pytest.mark.mh_df_dataplane
 def test_bum_follows_df():
     "BUM from h4 reaches hm once, through the DF of each preference step."
     case_bum_follows_df(_tgen(), ES_LEAVES, STEPS)

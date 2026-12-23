@@ -3,17 +3,15 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-Tests marked mh_df_dataplane check what the Linux dataplane does with the
-DF role of an all-active Ethernet segment: no BUM from VXLAN on the
-segment from a leaf that is not its DF, none from a VTEP of the same
-segment (local bias), and known unicast past a leaf whose segment port
-is down. They are collected only when the marker expression (-m) names
-the marker.
+Tests marked mh_df_dataplane check what zebra does not have the Linux
+dataplane do for an all-active Ethernet segment: known unicast past a leaf
+whose segment port is down, and with a VXLAN device for one VNI the DF role.
+They are collected only when the marker expression (-m) names the marker.
 """
 
 MARKERS = {
-    "mh_df_dataplane": "the Linux dataplane enforces the DF role, local bias "
-    "and the redirect at port loss of an all-active Ethernet segment",
+    "mh_df_dataplane": "the redirect at port loss of an all-active Ethernet "
+    "segment, and its DF role with a VXLAN device for one VNI",
 }
 
 

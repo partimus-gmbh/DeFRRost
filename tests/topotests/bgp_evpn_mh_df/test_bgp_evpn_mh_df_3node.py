@@ -21,8 +21,6 @@ a VTEP without the segment (mh_df_common.py has the topology).
   preference, is the DF, BUM from h4 and from h1 reaches hm once,
   through leaf2, and leaf3 still puts none on the segment.
 
-The tests marked mh_df_dataplane need the dataplane to enforce the DF
-role and local bias, and are collected only with -m mh_df_dataplane.
 Each test checks the state it starts from and restores what it changes,
 so one that fails does not decide the ones after it.
 """
@@ -96,7 +94,6 @@ def test_bum_from_remote_reaches(kind):
     case_bum_from_remote_reaches(_tgen(), ES_LEAVES, kind)
 
 
-@pytest.mark.mh_df_dataplane
 @pytest.mark.parametrize("kind", sorted(BUM))
 def test_bum_from_remote_once(kind):
     "BUM from h4 reaches hm once, through leaf1."
@@ -109,7 +106,6 @@ def test_hm_bum_reaches_others(via):
     case_hm_bum_reaches_others(_tgen(), ES_LEAVES, via)
 
 
-@pytest.mark.mh_df_dataplane
 @pytest.mark.parametrize("via", ES_LEAVES)
 def test_local_bias(via):
     "BUM from hm through via comes back through neither other leaf."
@@ -122,7 +118,6 @@ def test_local_port_bum(leaf):
     case_local_port_bum(_tgen(), ES_LEAVES, leaf)
 
 
-@pytest.mark.mh_df_dataplane
 @pytest.mark.parametrize("leaf", ES_LEAVES)
 def test_local_port_bum_once(leaf):
     "BUM of the single-homed host of leaf reaches hm only through leaf."
@@ -134,7 +129,6 @@ def test_df_role_by_preference():
     case_df_role_by_preference(_tgen(), ES_LEAVES, STEPS)
 
 
-@pytest.mark.mh_df_dataplane
 def test_bum_follows_df():
     "BUM from h4 reaches hm once, through the DF of each preference step."
     case_bum_follows_df(_tgen(), ES_LEAVES, STEPS)
@@ -146,7 +140,6 @@ def test_port_down_takeover():
     case_port_down_takeover(_tgen(), ES_LEAVES, "member")
 
 
-@pytest.mark.mh_df_dataplane
 def test_port_down_once():
     """leaf1's member of the segment down: BUM from h4 and h1 reaches hm
     once, through leaf2."""

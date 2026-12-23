@@ -20,8 +20,9 @@ without the segment (mh_df_common.py has the topology).
 Local bias is not checked on this device: how a leaf tells the VTEP a
 frame came from without tunnel metadata is not decided.
 
-The tests marked mh_df_dataplane need the dataplane to enforce the DF
-role, and are collected only with -m mh_df_dataplane. Each test checks
+The tests marked mh_df_dataplane need filters for a VXLAN device of one
+VNI or a redirect at port loss, and are collected only with
+-m mh_df_dataplane. Each test checks
 the state it starts from and restores what it changes, so one that
 fails does not decide the ones after it.
 """

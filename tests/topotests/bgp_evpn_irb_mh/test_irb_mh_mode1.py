@@ -155,7 +155,6 @@ def test_bum_duplicates():
     case_bum(_tgen(), "mode 1")
 
 
-@pytest.mark.mh_df_dataplane
 def test_bum_once():
     """Each broadcast of h2 reaches hm once, not again through leaf1 (local
     bias)."""
