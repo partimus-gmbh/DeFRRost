@@ -26,12 +26,14 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_vxlan_private.h"
 #include "zebra/zserv.h"
 
 /* what zebra/main.c has for the rest of zebra */
@@ -1524,9 +1526,22 @@ static void old_session_closes_last(void)
 /*
  * One of each kind of state that a session of bgpd can leave in zebra: routes of
  * the EVPN VRF and of RED, in the table of the VRF and in BLUE's, a multicast
- * route, a host and a peer of a segment. RED gives its routes to bgpd's imports.
+ * route, a host, an address to flood to, a leaf that a segment has as a next hop
+ * in RED, the router MAC of another one and a peer of a segment. RED gives its
+ * routes to bgpd's imports.
  */
-enum kind { MAIN_ROUTE, RED_ROUTE, RED_ROUTE_IN_BLUE, MULTICAST_ROUTE, HOST, PEER, NKINDS };
+enum kind {
+	MAIN_ROUTE,
+	RED_ROUTE,
+	RED_ROUTE_IN_BLUE,
+	MULTICAST_ROUTE,
+	HOST,
+	FLOOD_ADDRESS,
+	NEXT_HOP,
+	ROUTER_MAC,
+	PEER,
+	NKINDS
+};
 
 static const char *const kind_names[NKINDS] = {
 	"a route of the EVPN VRF",
@@ -1534,10 +1549,15 @@ static const char *const kind_names[NKINDS] = {
 	"a route of a tenant in another table",
 	"a multicast route",
 	"a host",
+	"an address to flood to",
+	"a next hop of a tenant",
+	"a router MAC of a tenant",
 	"a peer of a segment",
 };
 
 static struct zebra_evpn *kinds_evpn;
+static struct zebra_l3vni *kinds_l3vni;
+static struct interface kinds_vxlan = { .name = "vxlan2" };
 static const esi_t kinds_segment = { .val = { 0x03, 0, 0, 0x5e, 0, 0x53, 0xab, 0, 0, 1 } };
 
 static uint8_t kind_n(enum kind kind, unsigned int item)
@@ -1558,8 +1578,45 @@ static struct ethaddr kind_mac(enum kind kind, unsigned int item)
 	return (struct ethaddr){ .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, kind_n(kind, item) } };
 }
 
+/* The instances of the hosts and of RED. RED's has a device that zebra never writes to. */
+static void kinds_instances(vni_t vni, vni_t l3vni)
+{
+	static struct zebra_if vxlan_info, bridge_info;
+	static struct interface bridge = { .name = "br", .info = &bridge_info };
+	static struct zevpn_binding bound;
+
+	kinds_vxlan.info = &vxlan_info;
+	kinds_vxlan.flags = IFF_UP | IFF_RUNNING;
+	vxlan_info.brslave_info.br_if = &bridge;
+	vxlan_info.zif_type = ZEBRA_IF_VXLAN;
+	vxlan_info.l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
+	kinds_evpn = zebra_evpn_add(vni);
+	kinds_l3vni = zl3vni_add(l3vni);
+	bound = *kinds_l3vni->binding;
+	bound.vxlan_if = &kinds_vxlan;
+	kinds_l3vni->binding = &bound;
+	kinds_l3vni->vrf_id = RED_ID;
+	zvrf_red_table.l3vni = l3vni;
+}
+
+/* zebra takes an address to flood to for an instance with a device, there is no dataplane here */
+static void says_flood_address(struct zserv *client, struct ipaddr *vtep)
+{
+	const struct zevpn_binding *unbound = kinds_evpn->binding;
+	struct zevpn_binding bound = *unbound;
+
+	bound.vxlan_if = &kinds_vxlan;
+	kinds_evpn->binding = &bound;
+	zebra_vxlan_remote_vtep_add(VRF_DEFAULT, kinds_evpn->vni, vtep, VXLAN_FLOOD_DISABLED,
+				    zserv_client_number(client));
+	kinds_evpn->binding = unbound;
+}
+
 static void says_kind(struct zserv *client, enum kind kind, unsigned int item)
 {
+	/* the segment's own hold on a next hop, not that of a route */
+	struct evpn_nh_holder holder = { .p = prefix_of(kind_n(kind, item)),
+					 .vrf_id = VRF_UNKNOWN };
 	struct ipaddr vtep = kind_vtep(kind, item);
 	struct ethaddr mac = kind_mac(kind, item);
 
@@ -1582,6 +1639,14 @@ static void says_kind(struct zserv *client, enum kind kind, unsigned int item)
 		zebra_evpn_rcv_remote_add(kinds_evpn, &mac, NULL, 0, 0, 0, &vtep, zero_esi, &vtep,
 					  zserv_client_number(client));
 		break;
+	case FLOOD_ADDRESS:
+		says_flood_address(client, &vtep);
+		break;
+	case NEXT_HOP:
+	case ROUTER_MAC:
+		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &holder,
+					       zserv_client_number(client));
+		break;
 	case PEER:
 		zebra_evpn_remote_es_add(&kinds_segment, &vtep, true, 0, 0,
 					 zserv_client_number(client));
@@ -1597,6 +1662,7 @@ static bool kind_there(enum kind kind, unsigned int item)
 	const struct zebra_evpn_es_vtep *es_vtep;
 	struct ipaddr vtep = kind_vtep(kind, item);
 	struct ethaddr mac = kind_mac(kind, item);
+	struct zebra_neigh next_hop = { .ip = vtep };
 	const struct listnode *node;
 
 	switch (kind) {
@@ -1610,6 +1676,12 @@ static bool kind_there(enum kind kind, unsigned int item)
 		return entry_in(RT_TABLE_MAIN, SAFI_MULTICAST, kind_n(kind, item));
 	case HOST:
 		return zebra_evpn_rcv_names(kinds_evpn, &mac, NULL, RIB_CUT_NONE);
+	case FLOOD_ADDRESS:
+		return zebra_evpn_vtep_find(kinds_evpn, &vtep);
+	case NEXT_HOP:
+		return zebra_neigh_db_find(kinds_l3vni->nh_table, &next_hop);
+	case ROUTER_MAC:
+		return zl3vni_rmac_lookup(kinds_l3vni, &mac);
 	case PEER:
 		if (es)
 			for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
@@ -1632,6 +1704,9 @@ static bool kind_kept(enum kind kind, unsigned int restarts)
 	switch (kind) {
 	case MAIN_ROUTE:
 	case HOST:
+	case FLOOD_ADDRESS:
+	case NEXT_HOP:
+	case ROUTER_MAC:
 	case PEER:
 		return restarts & IN_EVPN_VRF;
 	case RED_ROUTE:
@@ -1708,7 +1783,7 @@ static void every_kind(void)
 	bool closes = true, completes = true;
 
 	zevpn_domain_select(&zvrf_default);
-	kinds_evpn = zebra_evpn_add(5555);
+	kinds_instances(5555, 5557);
 	for (unsigned int i = 0; i < 4 * NENDS; i++) {
 		unsigned int restarts = i % 4;
 		enum ends ends = i / 4;
@@ -1835,7 +1910,7 @@ static void bgpd_never_comes_back(void)
 
 	zrouter.ribq->spec.hold = 0;
 	zevpn_domain_select(&zvrf_default);
-	kinds_evpn = zebra_evpn_add(5556);
+	kinds_instances(5556, 5558);
 	n = each_order_of_lives(steps, 0, 0, 0, &wrong);
 	printf("  %u orders, %u wrong\n", n, wrong);
 	check("nothing is left of a bgpd that never comes back", n == 15 * 64 && !wrong);
