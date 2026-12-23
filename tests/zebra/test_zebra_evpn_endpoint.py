@@ -35,6 +35,8 @@ CASES = [
     "walk: an L2 instance that goes from device to device",
     "walk: an L3 instance and a router MAC",
     "walk: an L2 and an L3 instance on a single device",
+    "walk: an L2 instance whose bridge begins to filter VLANs",
+    "walk: an L3 instance whose bridge begins to filter VLANs",
     "fault: an unknown source is taken as none",
     "fault: the pair is replaced before PIM's entry is given back",
     "fault: an IPv6 source is a pair for PIM",
