@@ -63,13 +63,7 @@ from lib.topojson import build_config_from_json
 from lib import bgp_copies
 
 
-pytestmark = [
-    pytest.mark.bgpd,
-    pytest.mark.staticd,
-    pytest.mark.skip(
-        reason="needs a form the model refuses by decision: a route-map naming community-list COMM, which does not exist, and deleting bound route-maps"
-    ),
-]
+pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
 # Global variables
 NETWORK1_1 = {"ipv4": "11.11.11.1/32", "ipv6": "11:11::1/128"}
@@ -1202,7 +1196,9 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
         )
 
     for addr_type in ADDR_TYPES:
-        step("Delete/Re-add prefix-list ABC.")
+        # The route-maps and lists are in use, so they cannot be deleted: they stop
+        # permitting the prefix and permit it again.
+        step("Deny/permit again in prefix-list ABC.")
 
         input_dict_pf = {
             "r1": {
@@ -1212,8 +1208,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                             {
                                 "seqid": 10,
                                 "network": NETWORK1_1[addr_type],
-                                "action": "permit",
-                                "delete": True,
+                                "action": "deny",
                             }
                         ]
                     }
@@ -1242,7 +1237,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
 
         input_dict_pf["r1"]["prefix_lists"][addr_type][
             "pflist_ABC_{}".format(addr_type)
-        ][0]["delete"] = False
+        ][0]["action"] = "permit"
 
         result = create_prefix_lists(tgen, input_dict_pf)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
@@ -1254,7 +1249,7 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
             tc_name, result
         )
 
-        step("Delete/Re-add community-list COMM.")
+        step("Change community-list COMM to another value and back.")
 
         input_dict_cl = {
             "r1": {
@@ -1265,7 +1260,13 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
                         "name": "COMM",
                         "value": "100:100",
                         "delete": True,
-                    }
+                    },
+                    {
+                        "community_type": "expanded",
+                        "action": "permit",
+                        "name": "COMM",
+                        "value": "500:500",
+                    },
                 ]
             }
         }
@@ -1293,21 +1294,21 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
             tc_name, result
         )
 
-        step("Delete/Re-add route-map XYZ.")
+        step("Deny/permit again in route-map XYZ.")
 
         input_dict_rm = {
             "r1": {
                 "route_maps": {
                     "rmap_XYZ_{}".format(addr_type): [
                         {
-                            "action": "permit",
+                            "action": "deny",
+                            "seq_id": 10,
                             "match": {
                                 addr_type: {
                                     "prefix_lists": "pflist_ABC_{}".format(addr_type)
                                 }
                             },
                             "set": {"community": {"num": "100:100"}},
-                            "delete": True,
                         }
                     ]
                 }
@@ -1326,8 +1327,8 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
         )
 
         input_dict_rm["r1"]["route_maps"]["rmap_XYZ_{}".format(addr_type)][0][
-            "delete"
-        ] = False
+            "action"
+        ] = "permit"
 
         result = create_route_maps(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
@@ -1339,17 +1340,17 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
             tc_name, result
         )
 
-        step("Delete/Re-add route-map IMP.")
+        step("Deny/permit again in route-map IMP.")
 
         input_dict_rm2 = {
             "r1": {
                 "route_maps": {
                     "rmap_IMP_{}".format(addr_type): [
                         {
-                            "action": "permit",
+                            "action": "deny",
+                            "seq_id": 10,
                             "match": {"community_list": {"id": "COMM"}},
                             "set": {"community": {"num": "none"}},
-                            "delete": True,
                         }
                     ]
                 }
@@ -1368,8 +1369,8 @@ def test_dynamic_imported_matching_prefix_based_on_community_list_p0(request):
         )
 
         input_dict_rm2["r1"]["route_maps"]["rmap_IMP_{}".format(addr_type)][0][
-            "delete"
-        ] = False
+            "action"
+        ] = "permit"
 
         result = create_route_maps(tgen, input_dict_rm2)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
@@ -1795,10 +1796,10 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
                 "route_maps": {
                     "rmap_IMP_{}".format(addr_type): [
                         {
-                            "action": "permit",
+                            "action": "deny",
+                            "seq_id": 10,
                             "match": {"community_list": {"id": "COMM"}},
                             "set": {"community": {"num": "500:500"}},
-                            "delete": True,
                         }
                     ]
                 }
@@ -1826,8 +1827,8 @@ def test_routemap_operatons_with_dynamic_import_p0(request):
         )
 
         input_dict_rm["r1"]["route_maps"]["rmap_IMP_{}".format(addr_type)][0][
-            "delete"
-        ] = False
+            "action"
+        ] = "permit"
 
         result = create_route_maps(tgen, input_dict_rm)
         assert result is True, "Testcase {} : Failed \n Error: {}".format(
