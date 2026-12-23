@@ -12,7 +12,11 @@
  *   and can be the last that held them. The routes after it, in the same
  *   NLRI field or in the other one of the UPDATE, must not take what is
  *   freed;
- * - after the refusal the session ends: the rest of the field is not taken;
+ * - after the refusal the session ends: the rest of the field is not taken,
+ *   nor is an UPDATE that was already read. A withdrawal still is;
+ * - with a limit that only warns every route is taken;
+ * - a field that cannot be read to its end leaves the routes before the
+ *   error with their attributes, and nothing else holds these;
  * - a route stored before the policy (Adj-RIB-In) takes no part of the
  *   attributes away from the route itself or from those after it.
  *
@@ -117,6 +121,8 @@ static struct bgp *bgp;
 static struct peer *peer;
 static int notifications;
 static bool case_failed;
+/* the last octet of MP_REACH_NLRI is missing */
+static bool cut_reach;
 
 int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
 				   safi_t safi, struct bgp_path_info *p, struct peer *from,
@@ -200,11 +206,12 @@ static void put_routes(struct stream *s, const struct routes *routes)
 
 /*
  * The neighbor sends one UPDATE with the given MED: field are the IPv4
- * unicast routes of its NLRI field, reach those of MP_REACH_NLRI. With
- * extras it carries AIGP and a tunnel encapsulation too.
+ * unicast routes of its NLRI field, reach those of MP_REACH_NLRI, unreach
+ * those of MP_UNREACH_NLRI. With extras it carries AIGP and a tunnel
+ * encapsulation too.
  */
 static void receive(uint32_t med, bool extras, const struct routes *field,
-		    const struct routes *reach)
+		    const struct routes *reach, const struct routes *unreach)
 {
 	static const uint8_t start[] = {
 		0x40, 1, 1, 0,		   /* ORIGIN igp */
@@ -248,6 +255,18 @@ static void receive(uint32_t med, bool extras, const struct routes *field,
 		assert(size < 256);
 		stream_putc_at(s, len_at, size);
 	}
+	if (unreach->count) {
+		stream_putc(s, 0x80);
+		stream_putc(s, BGP_ATTR_MP_UNREACH_NLRI);
+		len_at = stream_get_endp(s);
+		stream_putc(s, 0);
+		stream_putw(s, families[unreach->family].wire_afi);
+		stream_putc(s, families[unreach->family].wire_safi);
+		put_routes(s, unreach);
+		size = stream_get_endp(s) - len_at - 1;
+		assert(size < 256);
+		stream_putc_at(s, len_at, size);
+	}
 	assert(bgp_attr_parse(peer->connection, &attr, stream_get_endp(s), &mp_update,
 			      &mp_withdraw, field->count) == BGP_ATTR_PARSE_PROCEED);
 
@@ -264,7 +283,15 @@ static void receive(uint32_t med, bool extras, const struct routes *field,
 	}
 	if (reach->count) {
 		assert(mp_update.nlri);
-		bgp_nlri_parse(peer, &attr, &mp_update, false);
+		mp_update.length -= cut_reach;
+		due("the field is read to its end",
+		    bgp_nlri_parse(peer, &attr, &mp_update, false) == BGP_NLRI_PARSE_OK ||
+			    CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW),
+		    !cut_reach);
+	}
+	if (unreach->count) {
+		assert(mp_withdraw.nlri);
+		bgp_nlri_parse(peer, &attr, &mp_withdraw, true);
 	}
 	bgp_attr_unintern_sub(&attr);
 	stream_free(fields);
@@ -306,12 +333,44 @@ static void refused_first(enum wire_family fam)
 	const struct routes more = { fam, 2, 3 };
 
 	enable(fam, 1);
-	receive(10, false, &none, &fill);
+	receive(10, false, &none, &fill, &none);
 	due("routes of the first UPDATE", counted(fam), 1);
 	due("NOTIFICATIONs before the limit is passed", notifications, 0);
-	receive(20, false, &none, &more);
+	receive(20, false, &none, &more, &none);
 	due("NOTIFICATIONs", notifications, 1);
 	due("routes counted after the refusal", counted(fam), 1);
+	due("interned attributes after the refusal", attr_count(), 1);
+}
+
+/* An UPDATE that was read before the session is down: nothing of it is taken. */
+static void after_refused(enum wire_family fam)
+{
+	const struct routes fill = { fam, 1, 1 };
+	const struct routes refused = { fam, 2, 1 };
+	const struct routes later = { fam, 3, 2 };
+
+	enable(fam, 1);
+	receive(10, false, &none, &fill, &none);
+	receive(20, false, &none, &refused, &none);
+	due("NOTIFICATIONs", notifications, 1);
+	receive(30, false, &none, &later, &none);
+	due("routes counted after the later UPDATE", counted(fam), 1);
+	due("NOTIFICATIONs after the later UPDATE", notifications, 1);
+}
+
+/* The limit only warns: it is passed, and every route is taken. */
+static void warning_only(enum wire_family fam)
+{
+	const struct routes fill = { fam, 1, 1 };
+	const struct routes more = { fam, 2, 3 };
+
+	enable(fam, 1);
+	SET_FLAG(peer->af_flags[families[fam].afi][families[fam].safi],
+		 PEER_FLAG_MAX_PREFIX_WARNING);
+	receive(10, false, &none, &fill, &none);
+	receive(20, false, &none, &more, &none);
+	due("NOTIFICATIONs", notifications, 0);
+	due("routes counted", counted(fam), 4);
 }
 
 /*
@@ -326,11 +385,56 @@ static void refused_in_field(enum wire_family fam)
 
 	enable(UNICAST, 1);
 	enable(fam, 0);
-	receive(10, false, &fill, &none);
+	receive(10, false, &fill, &none, &none);
 	due("routes of the first UPDATE", counted(UNICAST), 1);
-	receive(20, false, &refused, &reach);
+	receive(20, false, &refused, &reach, &none);
 	due("NOTIFICATIONs", notifications, 1);
 	due("IPv4 unicast routes counted after the refusal", counted(UNICAST), 1);
+}
+
+/*
+ * An IPv4 unicast route of the NLRI field is refused, and MP_UNREACH_NLRI of
+ * the same UPDATE withdraws two routes: both go.
+ */
+static void withdrawn_beside_refused(enum wire_family fam)
+{
+	const struct routes fill = { UNICAST, 11, 1 };
+	const struct routes refused = { UNICAST, 12, 1 };
+	const struct routes two = { fam, 1, 2 };
+
+	enable(fam, 0);
+	enable(UNICAST, fam == UNICAST ? 3 : 1);
+	receive(10, false, &none, &two, &none);
+	receive(10, false, &fill, &none, &none);
+	due("NOTIFICATIONs before the limit is passed", notifications, 0);
+	receive(20, false, &refused, &none, &two);
+	due("NOTIFICATIONs", notifications, 1);
+	due("routes left of the withdrawn ones", counted(fam), fam == UNICAST ? 1 : 0);
+}
+
+/*
+ * MP_REACH_NLRI ends inside its third route: the two before it are stored
+ * and are the only ones that hold the attributes.
+ */
+static void cut_field(enum wire_family fam)
+{
+	const struct routes three = { fam, 1, 3 };
+	struct bgp_table *rib = bgp->rib[families[fam].afi][bgp_rib_safi(families[fam].safi)];
+	const struct bgp_path_info *pi;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+
+	enable(fam, 0);
+	cut_reach = true;
+	receive(10, false, &none, &three, &none);
+	due("routes stored", counted(fam), 2);
+	due("interned attributes", attr_count(), 1);
+	for (dest = bgp_rib_first(&it, rib); dest; dest = bgp_rib_next(&it)) {
+		pi = bgp_dest_get_bgp_path_info(dest);
+		if (pi)
+			due("references of the attributes", pi->attr->refcnt, 2);
+	}
+	bgp_rib_iter_done(&it);
 }
 
 /* What the attributes of a stored route have of the UPDATE. */
@@ -363,7 +467,7 @@ static void extras(enum wire_family fam, bool kept)
 	enable(fam, 0);
 	if (kept)
 		SET_FLAG(peer->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG);
-	receive(10, true, &none, &two);
+	receive(10, true, &none, &two, &none);
 
 	for (dest = bgp_rib_first(&it, bgp->rib[afi][bgp_rib_safi(safi)]); dest;
 	     dest = bgp_rib_next(&it)) {
@@ -415,6 +519,7 @@ int main(void)
 {
 	static const enum wire_family single[] = { UNICAST, LABELED, LABELED6, VPN, FLOWSPEC, EVPN };
 	static const enum wire_family beside[] = { LABELED6, VPN, FLOWSPEC, EVPN };
+	static const enum wire_family withdrawn[] = { UNICAST, LABELED6, VPN, FLOWSPEC, EVPN };
 	as_t asn = ASN;
 	int failed = 0;
 	unsigned int i;
@@ -455,6 +560,19 @@ int main(void)
 	for (i = 0; i < array_size(single); i++)
 		failed += !run(extras_kept, single[i],
 			       "every route has the attributes of its UPDATE, Adj-RIB-In kept");
+
+	for (i = 0; i < array_size(single); i++)
+		failed += !run(after_refused, single[i],
+			       "nothing is taken of an UPDATE after the refusal");
+	for (i = 0; i < array_size(withdrawn); i++)
+		failed += !run(withdrawn_beside_refused, withdrawn[i],
+			       "a withdrawal is taken beside a refused route");
+	for (i = 0; i < array_size(single); i++)
+		failed += !run(warning_only, single[i],
+			       "every route is taken over a limit that only warns");
+	for (i = 0; i < array_size(single); i++)
+		failed += !run(cut_field, single[i],
+			       "a field cut short leaves the attributes to the stored routes");
 
 	printf("failures: %d\n", failed);
 	return failed != 0;
