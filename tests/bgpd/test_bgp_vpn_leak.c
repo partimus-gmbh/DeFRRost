@@ -2493,6 +2493,42 @@ static void oracle_sequences(void)
 }
 
 /*
+ * The match of the rpki module, by a stand-in: a validator says invalid of
+ * every prefix or of none.
+ */
+static bool rpki_def_invalid, rpki_red_invalid;
+
+static enum route_map_cmd_result_t rpki_match(void *rule, const struct prefix *prefix, void *object)
+{
+	const struct bgp *bgp = bgp_path_rpki_bgp(object);
+
+	return (bgp == def && rpki_def_invalid) || (bgp == red && rpki_red_invalid) ? RMAP_MATCH
+										    : RMAP_NOMATCH;
+}
+
+static void *rpki_match_compile(const char *arg)
+{
+	return XSTRDUP(MTYPE_TMP, arg);
+}
+
+static void rpki_match_free(void *rule)
+{
+	XFREE(MTYPE_TMP, rule);
+}
+
+static const struct route_map_rule_cmd rpki_match_cmd = { "rpki", rpki_match, rpki_match_compile,
+							  rpki_match_free };
+
+static void rpki_match_install(void)
+{
+	static bool installed;
+
+	if (!installed)
+		route_map_install_match(&rpki_match_cmd);
+	installed = true;
+}
+
+/*
  * The oracle of the imports. Five instances import: RED by route target,
  * BLUE by route target, GREEN by name (from RED), PURPLE (AS 65002) by
  * route target and through an import map, and the default instance. The
@@ -2558,13 +2594,13 @@ static struct {
 	/* GREEN names RED, which then exports to GREEN alone and imports nothing */
 	bool green;
 	bool purple;
-	/* PURPLE's import map: none, one that denies, one that permits */
+	/* PURPLE's import map: none, one that denies, permits, denies what is invalid */
 	int purple_map;
 	bool base;
 } imp;
 
 static struct bgp *imp_purple;
-static struct route_map *imp_maps[3];
+static struct route_map *imp_maps[4];
 static struct prefix imp_p;
 static struct prefix_rd imp_rd;
 /* the imports compared, so a run that compares none shows */
@@ -2766,6 +2802,9 @@ static bool imp_wants(const struct bgp *to, const struct bgp_path_info *pi)
 		       : imp.blue == 3 ? rt == 2
 				       : false;
 	assert(to == imp_purple);
+	/* the validator of the instance the route came to */
+	if (imp.purple_map == 3 && (source ? rpki_red_invalid : rpki_def_invalid))
+		return false;
 	return imp.purple && imp.purple_map != 1 && !(rcv && rcv->loops);
 }
 
@@ -2864,19 +2903,26 @@ static void imp_receive(int n)
 	struct attr attr;
 	struct bgp_attr_section section;
 	mpls_label_t label;
+	bool other = false;
 	char rt[16];
 
 	encode_label(100 + n, &label);
 	bgp_set_valid_label(&label);
-	if (!rcv->there) {
-		/* the path kept as history goes with its withdrawal here */
-		pi = imp_path(n);
+	/*
+	 * The path kept as history goes with its withdrawal here, or before the
+	 * route comes back with or without accept-own, as another path.
+	 */
+	pi = imp_path(n);
+	if (pi && CHECK_FLAG(pi->flags, BGP_PATH_HISTORY))
+		other = !!CHECK_FLAG(pi->flags, BGP_PATH_ACCEPT_OWN) != rcv->own;
+	if (!rcv->there || other) {
 		if (pi && CHECK_FLAG(pi->flags, BGP_PATH_HISTORY))
 			bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_HISTORY);
 		bgp_withdraw(from, &imp_p, 0, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
 			     BGP_ROUTE_NORMAL, &imp_rd, &label, 1);
-		return;
 	}
+	if (!rcv->there)
+		return;
 	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
 	vpn_next_hop(&attr, 0xc000020a + n);
 	if (rcv->own) {
@@ -2922,21 +2968,39 @@ static void imp_commit(void)
 	tree_setup();
 }
 
-/* RED's VRF comes or goes, with the walks that go with it. */
+/*
+ * RED's VRF comes or goes, with what bgpd's callbacks for it do, in their
+ * order: the end drains, the start installs, and each asks last for the
+ * accept-own routes that have RED as their source.
+ */
 static void imp_red_known(bool known)
 {
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, red);
 	imp.red_known = known;
-	red->vrf_id = known ? FAKE_VRF_ID : VRF_UNKNOWN;
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, red);
+	if (known) {
+		red->vrf_id = FAKE_VRF_ID;
+		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, red);
+	} else {
+		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, red);
+		red->vrf_id = VRF_UNKNOWN;
+	}
+	vpn_leak_rd_changed(AFI_IP, NULL, vpn_policy_rd(red, AFI_IP));
 }
 
-/* The events that also run inside a hold. */
-#define IMP_HELD_EVENTS 13
+static void imp_event(unsigned int ev);
+
+/* An event that also runs inside a hold: not 14, 15 and the hold itself. */
+static void imp_held_event(void)
+{
+	unsigned int ev = frr_weak_random() % 16;
+
+	imp_event(ev < 14 ? ev : ev + 2);
+}
+
 static void imp_event(unsigned int ev)
 {
+	struct prefix covers;
 	struct imp_received *rcv;
 	struct bgp_path_info *pi;
 	int n = frr_weak_random() % 2;
@@ -2997,7 +3061,7 @@ static void imp_event(unsigned int ev)
 	case 11:
 		/* the import map of PURPLE, by the writer of the policy */
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, imp_purple);
-		imp.purple_map = (imp.purple_map + 1 + n) % 3;
+		imp.purple_map = (imp.purple_map + 1 + n) % 4;
 		imp_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] =
 			imp_maps[imp.purple_map];
 		vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, imp_purple);
@@ -3008,12 +3072,7 @@ static void imp_event(unsigned int ev)
 		imp_commit();
 		return;
 	case 13:
-		/*
-		 * RED's VRF. The other importers of an accept-own route under
-		 * RED's RD are not asked again by it: they are here.
-		 */
 		imp_red_known(!imp.red_known);
-		imp_import_all();
 		return;
 	case 14:
 		/* a path kept as history after its withdrawal, or back from it */
@@ -3033,15 +3092,26 @@ static void imp_event(unsigned int ev)
 		imp_import_all();
 		return;
 	case 16:
+		/* the base's validator answers otherwise, for a prefix over all */
+		rpki_def_invalid = !rpki_def_invalid;
+		assert(str2prefix("10.21.0.0/16", &covers));
+		bgp_revalidate_vpn_policies(def, AFI_IP, &covers);
+		return;
+	case 17:
+		/* RED's, for all it knows */
+		rpki_red_invalid = !rpki_red_invalid;
+		vpn_leak_map_input_changed(BGP_VPN_MAP_RPKI);
+		return;
+	case 18:
 		vpn_leak_hold_take();
-		imp_event(frr_weak_random() % IMP_HELD_EVENTS);
-		imp_event(frr_weak_random() % IMP_HELD_EVENTS);
-		imp_event(frr_weak_random() % IMP_HELD_EVENTS);
+		imp_held_event();
+		imp_held_event();
+		imp_held_event();
 		vpn_leak_hold_release();
 		return;
 	}
 }
-#define IMP_EVENTS    17
+#define IMP_EVENTS    19
 #define IMP_SEQUENCES 60
 
 /* The events that only update paths: no drain, no hold. */
@@ -3129,8 +3199,9 @@ static unsigned int imp_flagged_wanted(void)
 
 static void import_sequences(void)
 {
-	static const char *const map_names[] = { NULL, "PURPLE-DENY", "PURPLE-PERMIT" };
-	static const enum route_map_type map_types[] = { 0, RMAP_DENY, RMAP_PERMIT };
+	static const char *const map_names[] = { NULL, "PURPLE-DENY", "PURPLE-PERMIT",
+						 "PURPLE-NOT-INVALID" };
+	static const enum route_map_type map_types[] = { 0, RMAP_DENY, RMAP_PERMIT, RMAP_DENY };
 	unsigned int seed = 20261222, failed = 0, kept = 0;
 	char after[80];
 
@@ -3138,6 +3209,10 @@ static void import_sequences(void)
 		imp_maps[i] = route_map_get(map_names[i]);
 		route_map_index_get(imp_maps[i], map_types[i], 10);
 	}
+	rpki_match_install();
+	assert(route_map_add_match(route_map_index_get(imp_maps[3], RMAP_DENY, 10), "rpki",
+				   "invalid", RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
+	route_map_index_get(imp_maps[3], RMAP_PERMIT, 20);
 	assert(str2prefix("10.21.2.0/24", &imp_p) && str2prefix_rd("65001:7", &imp_rd));
 	made[I_PURPLE] = true;
 	made[I_ORANGE] = false;
@@ -3154,6 +3229,7 @@ static void import_sequences(void)
 	srandom(seed);
 	for (unsigned int n = 0; n < IMP_SEQUENCES; n++) {
 		memset(&imp, 0, sizeof(imp));
+		rpki_def_invalid = rpki_red_invalid = false;
 		imp.network = imp.red_exports = imp.red_known = true;
 		imp.blue = 1;
 		export_walks = import_walks = true;
@@ -3183,6 +3259,7 @@ static void import_sequences(void)
 		for (unsigned int i = 0; i < IMP_TARGETS; i++)
 			failed += imp_left(imp_target(i)) != 0;
 	}
+	rpki_def_invalid = rpki_red_invalid = false;
 	imp.blue = 0;
 	imp.green = imp.purple = imp.base = false;
 	imp_commit();
@@ -4591,33 +4668,9 @@ static void next_hop_answered_away_case(void)
  * the default instance's, for RED's network RED's own. A change at a
  * validator for a prefix passes the sources that validator answers for,
  * whatever instance exports them, and no other. When every answer may have
- * changed, every source of an export whose map asks is passed. The match is a stand-in for the one
- * of the rpki module, a validator says invalid of every prefix or of none.
+ * changed, every source of an export whose map asks is passed.
  */
 #define LABEL_BLUE "\"export-label\":101"
-
-static bool rpki_def_invalid, rpki_red_invalid;
-
-static enum route_map_cmd_result_t rpki_match(void *rule, const struct prefix *prefix, void *object)
-{
-	const struct bgp *bgp = bgp_path_rpki_bgp(object);
-
-	return (bgp == def && rpki_def_invalid) || (bgp == red && rpki_red_invalid) ? RMAP_MATCH
-										    : RMAP_NOMATCH;
-}
-
-static void *rpki_match_compile(const char *arg)
-{
-	return XSTRDUP(MTYPE_TMP, arg);
-}
-
-static void rpki_match_free(void *rule)
-{
-	XFREE(MTYPE_TMP, rule);
-}
-
-static const struct route_map_rule_cmd rpki_match_cmd = { "rpki", rpki_match, rpki_match_compile,
-							  rpki_match_free };
 
 /* The passes of the export while the change of bgp's validator for prefix is taken. */
 static uint64_t rpki_changed(struct bgp *bgp, const char *prefix)
@@ -4649,7 +4702,7 @@ static void rpki_answer_case(void)
 	struct type5_import im, blue_im;
 	struct bgp_path_info *network;
 
-	route_map_install_match(&rpki_match_cmd);
+	rpki_match_install();
 	assert(route_map_add_match(deny, "rpki", "invalid", RMAP_EVENT_MATCH_ADDED) ==
 	       RMAP_COMPILE_SUCCESS);
 	route_map_index_get(map, RMAP_PERMIT, 20);
