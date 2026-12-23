@@ -1969,6 +1969,8 @@ int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_d
  * The local path of dest in a table of one object (a VNI's MAC or IP
  * table), where every local path is the owner's. In the global table an
  * RD and a prefix name no local path: bgp_evpn_published_path().
+ * A path that is withdrawn is none, also while its selection waits and
+ * keeps it in the table: nothing announces it again.
  */
 static struct bgp_path_info *bgp_evpn_route_get_local_path(struct bgp *bgp, struct bgp_dest *dest,
 							   uint32_t addpath_id)
@@ -1976,7 +1978,8 @@ static struct bgp_path_info *bgp_evpn_route_get_local_path(struct bgp *bgp, stru
 	struct bgp_path_info *pi = NULL;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (bgp_evpn_is_path_local(bgp, pi) && pi->addpath_rx_id == addpath_id)
+		if (bgp_evpn_is_path_local(bgp, pi) && pi->addpath_rx_id == addpath_id &&
+		    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			return pi;
 	}
 
