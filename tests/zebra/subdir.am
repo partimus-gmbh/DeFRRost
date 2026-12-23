@@ -697,6 +697,21 @@ tests_zebra_test_zebra_evpn_undeclared_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_undeclared.py \
 	# end
+# what that list costs. The .c includes the file under test: the compiler has it
+# call the counter of the test in each basic block
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_undeclared_wire
+endif
+tests_zebra_test_zebra_evpn_undeclared_wire_CFLAGS = $(TESTS_CFLAGS) -fsanitize-coverage=trace-pc
+tests_zebra_test_zebra_evpn_undeclared_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_undeclared_wire_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_undeclared_wire_SOURCES = \
+	tests/zebra/test_zebra_evpn_undeclared_wire.c \
+	zebra/zebra_evpn_undeclared.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_undeclared_wire.py \
+	# end
 # the adapter of zebra's EVPN instances, all of zebra but its main()
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_adapter

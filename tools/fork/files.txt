@@ -516,6 +516,7 @@ tests/zebra/test_zebra_evpn_port.h
 tests/zebra/test_zebra_evpn_port_loop.c
 tests/zebra/test_zebra_evpn_req.c
 tests/zebra/test_zebra_evpn_undeclared.c
+tests/zebra/test_zebra_evpn_undeclared_wire.c
 tests/zebra/test_zebra_gr_sweep.c
 tests/zebra/test_zebra_l2_ports.c
 tests/zebra/test_zebra_l2_ports.h
