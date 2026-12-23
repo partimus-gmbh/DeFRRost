@@ -3564,12 +3564,15 @@ static void port_vlans_wait_in_queue(void)
 static struct {
 	const char *kind; /* NULL: no qdisc, place_err says why */
 	int place_err;
-	bool silent; /* an acknowledgement and nothing else */
+	/* what comes for the place: an acknowledgement alone, or nothing at all */
+	bool silent;
+	bool mute;
 	bool shared[2];
 	/* the hook's filters: an error, how many dumps are interrupted, a stray device */
 	int hook_err[2];
 	int interrupted[2];
 	bool stray[2];
+	bool empty[2];
 	int write_err;
 } tck;
 
@@ -3601,6 +3604,8 @@ static void tck_place(struct fake_sock *f, const struct nlmsghdr *h)
 	struct tcmsg *t = NLMSG_DATA(&m.n);
 
 	assert((h->nlmsg_flags & (NLM_F_ECHO | NLM_F_ACK)) == (NLM_F_ECHO | NLM_F_ACK));
+	if (tck.mute)
+		return;
 	if (!tck.kind) {
 		fk_error(f, h, h->nlmsg_seq, tck.place_err);
 		return;
@@ -3633,7 +3638,9 @@ static void tck_filters(struct fake_sock *f, const struct nlmsghdr *h)
 		return;
 	}
 	assert(netlink_tc_own_put(&own, asked->tcm_ifindex + tck.stray[hook], &m, sizeof(m)));
-	fk_reply(f, RTM_NEWTFILTER, NLM_F_MULTI, h->nlmsg_seq, t, m.n.nlmsg_len - NLMSG_HDRLEN);
+	if (!tck.empty[hook])
+		fk_reply(f, RTM_NEWTFILTER, NLM_F_MULTI, h->nlmsg_seq, t,
+			 m.n.nlmsg_len - NLMSG_HDRLEN);
 	fk_done(f, h->nlmsg_seq, tck.interrupted[hook]-- > 0 ? NLM_F_DUMP_INTR : 0);
 }
 
@@ -3751,6 +3758,10 @@ static void tc_look_places(void)
 	tck_reset(NULL);
 	tck.place_err = -ENODEV;
 	assert(!tc_look_once(&look) && look.place == ZEBRA_TC_PLACE_NO_DEVICE);
+	/* a qdisc that was deleted: the kernel says that the get went well, no more */
+	tck_reset("clsact");
+	tck.silent = true;
+	assert(!tc_look_once(&look) && look.place == ZEBRA_TC_PLACE_NONE);
 	assert(!tck_asked[0] && !tck_asked[1]);
 
 	tck_reset("ingress");
@@ -3765,14 +3776,22 @@ static void tc_look_places(void)
 		assert(look.shared_ingress == tck.shared[0] && look.shared_egress == tck.shared[1]);
 		assert(tck_asked[0] == !tck.shared[0] && tck_asked[1] == !tck.shared[1]);
 	}
+
+	/* a dump without a filter: there is none at that hook */
+	for (int hook = 0; hook < 2; hook++) {
+		tck_reset("clsact");
+		tck.empty[hook] = true;
+		assert(!tc_look_once(&look) && look.place == ZEBRA_TC_PLACE_CLSACT);
+		assert(tck_asked[0] == 1 && tck_asked[1] == 1 && !look.others_count);
+	}
 }
 
 /* No part of a look that failed counts as an answer. */
 static void tc_look_fails(void)
 {
 	tck_reset("clsact");
-	tck.silent = true;
-	assert(tc_look_once(NULL) == ENODATA && !tck_asked[0]);
+	tck.mute = true;
+	assert(tc_look_once(NULL) == EIO && !tck_asked[0]);
 	tck_reset(NULL);
 	tck.place_err = -EPERM;
 	assert(tc_look_once(NULL) == EPERM && !tck_asked[0]);
