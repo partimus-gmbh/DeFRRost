@@ -1897,6 +1897,46 @@ static void restart_taken_up_again(void)
 	check("that goes with its own time", !is_stale_client(next));
 }
 
+static bool has_a_record(struct zserv *client)
+{
+	return !TAILQ_EMPTY(&client->gr_info_queue);
+}
+
+/*
+ * The client comes back without graceful restart: the restart of the session
+ * before it goes on, and ends with its own end. The next one would be nobody's.
+ */
+static void restart_nobody_asks_for(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 34), *next;
+
+	session_ends(old);
+	next = plain_session(ZEBRA_ROUTE_BGP, 34);
+	zebra_gr_client_reconnect(next);
+	check("the restart goes on when the client comes back without graceful restart",
+	      has_a_record(next) && stale_time_runs(next));
+	stale_time_over(next);
+	check("the record ends with the stale time when the session did not ask for it",
+	      !has_a_record(next));
+	client_over(next);
+
+	old = session(ZEBRA_ROUTE_BGP, 35);
+	session_ends(old);
+	next = plain_session(ZEBRA_ROUTE_BGP, 35);
+	zebra_gr_client_reconnect(next);
+	says_complete(next, AFI_IP);
+	says_complete(next, AFI_IP6);
+	check("the same when the session says that all is complete", !has_a_record(next));
+	client_over(next);
+
+	old = session(ZEBRA_ROUTE_BGP, 36);
+	session_ends(old);
+	next = session(ZEBRA_ROUTE_BGP, 36);
+	stale_time_over(next);
+	check("the record of a session that asked for it stays", has_a_record(next));
+	client_over(next);
+}
+
 static void default_vrf(void)
 {
 	struct vrf *def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
@@ -1942,6 +1982,7 @@ int main(int argc, char **argv)
 	restored_mac();
 	vrf_ends_with_the_stale_time();
 	restart_taken_up_again();
+	restart_nobody_asks_for();
 	routes_by_their_vrf();
 	every_order_with_a_late_queue();
 
