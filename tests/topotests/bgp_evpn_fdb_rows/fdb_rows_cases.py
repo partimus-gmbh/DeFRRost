@@ -537,6 +537,46 @@ def test_a_segment_between_two_vteps_at_once(leaves, device):
     behind(leaf1, mac, 100, device, leaf3)
 
 
+def device_row(leaf, mac, device, vni, target, marks):
+    "Somebody writes a row of mac on the VXLAN device alone, marked like zebra's."
+    source = " src_vni %d" % vni if device == "vxlan0" else ""
+    run(
+        leaf,
+        "bridge fdb add %s dev %s self %s%s %s" % (mac, device, target, source, marks),
+    )
+
+
+def test_a_static_leftover_of_a_local_mac(leaves, device):
+    """The VXLAN device has a static row to leaf2 for a host of leaf1's port. It
+    is a leftover: the row goes, the host stays, and leaf2 keeps its route."""
+    leaf1, leaf2, _ = leaves
+    mac = "00:00:5e:00:53:20"
+    speak(leaf1, mac)
+    here(leaf1, mac, 100, device)
+    expect(is_behind(leaf2, mac, 100, remoteVtep=LO["leaf1"]), "leaf2 knows %s" % mac)
+    device_row(leaf1, mac, device, 100, "dst " + LO["leaf2"], "static sticky")
+    stays(is_here(leaf1, mac, 100, intf="p1"), "%s on p1" % mac)
+    stays(is_behind(leaf2, mac, 100, remoteVtep=LO["leaf1"]), "leaf2's %s" % mac, 2)
+    topotest.expect_within(
+        rows_are(leaf1, mac, 100, device, local_rows("p1")), None, 10, "the row goes"
+    )
+
+
+def test_a_group_leftover_of_a_local_mac(leaves, device):
+    """The same with a row to the group of the segment es2, as one that was there
+    before zebra started."""
+    leaf1, _, _ = leaves
+    mac = "00:00:5e:00:53:21"
+    speak(leaf1, mac)
+    here(leaf1, mac, 100, device)
+    group = segment(leaf1, "es2")["nexthopGroup"]
+    device_row(leaf1, mac, device, 100, "nhid %d" % group, "dynamic extern_learn")
+    topotest.expect_within(
+        rows_are(leaf1, mac, 100, device, local_rows("p1")), None, 10, "the row goes"
+    )
+    stays(is_here(leaf1, mac, 100, intf="p1"), "%s on p1" % mac, 2)
+
+
 def test_a_mark_too_many_goes_with_the_next_change(leaves, device):
     """Somebody made the bridge's row of a peer's host static. The host moves
     to another peer: its rows are as if there had been none before."""

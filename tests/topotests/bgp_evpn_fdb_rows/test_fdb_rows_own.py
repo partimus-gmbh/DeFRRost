@@ -40,6 +40,8 @@ from fdb_rows_cases import (  # noqa: E402, F401
     test_a_host_comes_while_the_peers_row_is_written,
     test_a_host_goes_while_its_leftover_is_removed,
     test_a_segment_between_two_vteps_at_once,
+    test_a_static_leftover_of_a_local_mac,
+    test_a_group_leftover_of_a_local_mac,
     test_a_mark_too_many_goes_with_the_next_change,
     test_an_operators_row_on_the_vxlan_port,
     test_a_vni_changes_its_device,
