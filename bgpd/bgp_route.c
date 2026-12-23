@@ -6446,6 +6446,18 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	bgp_update_rx_note_prefix(peer, p);
 
 	/*
+	 * A maximum-prefix limit ended the session (never one that only
+	 * warns), and what was read before that is still handled: the neighbor
+	 * gets no route any more, in no family. Withdrawals are taken, and a
+	 * replay of stored routes is none of the neighbor's.
+	 */
+	if (!soft_reconfig && CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW)) {
+		if (p_evpn)
+			evpn_overlay_free(p_evpn);
+		return;
+	}
+
+	/*
 	 * The RIB of the wire family (bgp_rib_safi()): from here on safi is
 	 * the RIB's, and a setting read with it is one of the slot of the
 	 * RIB (bgp_cfg_safi(BGP_CFG_RX_PATH)); what the neighbor has set for
@@ -8929,14 +8941,8 @@ int bgp_nlri_parse_ip(struct peer *peer, struct attr *attr,
 				   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, NULL,
 				   NULL, 0, 0, NULL, NULL);
 		else
-			bgp_withdraw(peer, &p, addpath_id, afi, safi,
-				     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, NULL,
-				     NULL, 0);
-
-		/* Do not send BGP notification twice when maximum-prefix count
-		 * overflow. */
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW))
-			return BGP_NLRI_PARSE_ERROR_PREFIX_OVERFLOW;
+			bgp_withdraw(peer, &p, addpath_id, afi, safi, ZEBRA_ROUTE_BGP,
+				     BGP_ROUTE_NORMAL, NULL, NULL, 0);
 	}
 
 	/* Packet length consistency check. */

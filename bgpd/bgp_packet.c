@@ -2908,11 +2908,12 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 			nlri_ret = BGP_NLRI_PARSE_ERROR;
 		}
 
-		if (nlri_ret < BGP_NLRI_PARSE_OK
-		    && nlri_ret != BGP_NLRI_PARSE_ERROR_PREFIX_OVERFLOW) {
+		if (nlri_ret < BGP_NLRI_PARSE_OK) {
 			flog_err(EC_BGP_UPDATE_RCV,
 				 "%s [Error] Error parsing NLRI", peer->host);
-			if (peer_established(connection))
+			/* one NOTIFICATION: the maximum-prefix limit has sent its own */
+			if (peer_established(connection) &&
+			    !CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW))
 				bgp_notify_send(connection, BGP_NOTIFY_UPDATE_ERR,
 						(i == NLRI_WITHDRAW || i == NLRI_UPDATE)
 							? BGP_NOTIFY_UPDATE_INVAL_NETWORK
