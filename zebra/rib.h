@@ -202,6 +202,12 @@ struct route_entry {
 	 */
 	uint32_t session;
 
+	/*
+	 * When zebra got the entry, of zebra_router_get_next_sequence(). What
+	 * a device lost before that took nothing from it.
+	 */
+	uint32_t given_at;
+
 	struct re_opaque *opaque;
 };
 

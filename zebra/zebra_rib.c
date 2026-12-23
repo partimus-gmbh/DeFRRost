@@ -1696,6 +1696,7 @@ static void zebra_rib_fixup_system(struct route_node *rn)
 }
 
 static bool rib_route_is_kernels(const struct route_entry *re);
+static void rib_answer_done(struct route_node *rn, const struct route_entry *dropped);
 
 /* Route comparison logic, with various special cases. */
 static bool rib_compare_routes(const struct route_entry *re1, const struct route_entry *re2,
@@ -2116,10 +2117,26 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 	}
 
 	if (op == DPLANE_OP_ROUTE_INSTALL || op == DPLANE_OP_ROUTE_UPDATE) {
-		if (status == ZEBRA_DPLANE_REQUEST_SUCCESS) {
+		/* it was taken, and dropped since with its nexthops */
+		bool dropped = re && status == ZEBRA_DPLANE_REQUEST_SUCCESS &&
+			       zebra_nhg_lost_since(re->nhe, seq);
+
+		if (dropped) {
+			UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED | ROUTE_ENTRY_FAILED);
+			if (old_re)
+				UNSET_FLAG(old_re->status,
+					   ROUTE_ENTRY_INSTALLED | ROUTE_ENTRY_FAILED);
+		} else if (status == ZEBRA_DPLANE_REQUEST_SUCCESS) {
 			if (re) {
 				UNSET_FLAG(re->status, ROUTE_ENTRY_FAILED);
 				SET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
+				/*
+				 * It took the place of any other of zebra's,
+				 * also of one that a refused request left.
+				 */
+				RNODE_FOREACH_RE (rn, rib)
+					if (rib != re && !RIB_SYSTEM_ROUTE(rib))
+						UNSET_FLAG(rib->status, ROUTE_ENTRY_INSTALLED);
 			}
 			/*
 			 * On an update operation from the same route type
@@ -2219,6 +2236,7 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 			if (re) {
 				SET_FLAG(re->status, ROUTE_ENTRY_FAILED);
 				UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
+				zebra_nhg_route_refused(re->nhe);
 			} if (old_re)
 				SET_FLAG(old_re->status, ROUTE_ENTRY_FAILED);
 			if (re)
@@ -2230,6 +2248,7 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 				  VRF_LOGNAME(vrf), dplane_ctx_get_vrf(ctx),
 				  dplane_ctx_get_table(ctx), rn);
 		}
+		rib_answer_done(rn, dropped ? re : NULL);
 	} else if (op == DPLANE_OP_ROUTE_DELETE) {
 		rt_delete = true;
 		if (re)
@@ -4691,6 +4710,7 @@ struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type, uint16_
 	re->session = RIB_SESSION_ZEBRA;
 	re->tag = tag;
 	re->nhe_id = nhe_id;
+	re->given_at = zebra_router_get_next_sequence();
 
 	return re;
 }
@@ -4929,7 +4949,7 @@ static void rib_update_handle_kernel_route_down_possibility(struct nhg_walk *wal
 	const struct prefix *p;
 	const struct prefix_ipv6 *src_p;
 
-	if (zebra_nhg_kernel_keeps_its_route(walk, re->nhe, rn->p.family))
+	if (zebra_nhg_kernel_keeps_its_route(walk, re->nhe, rn->p.family, re->given_at))
 		return;
 
 	srcdest_rnode_prefixes(rn, &p, (const struct prefix **)&src_p);
@@ -4944,19 +4964,66 @@ static void rib_update_handle_kernel_route_down_possibility(struct nhg_walk *wal
 static bool rib_route_went_with_device(struct nhg_walk *walk, const struct route_entry *re)
 {
 	return !RIB_SYSTEM_ROUTE(re) && CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED) &&
-	       !zebra_nhg_kernel_keeps_route(walk, re->nhe);
+	       !zebra_nhg_kernel_keeps_route(walk, re->nhe, re->dplane_sequence);
 }
 
-/* The route is not in the kernel, and there is a device for it to go over again */
-static bool rib_route_is_missing(struct nhg_walk *walk, const struct route_node *rn,
-				 const struct route_entry *re)
+/* The entry is not in the kernel nor on its way there, and has a device to go over */
+static bool rib_route_can_come(struct nhg_walk *walk, const struct route_entry *re)
 {
-	const struct route_entry *fib = rib_dest_from_rnode(rn)->selected_fib;
-
-	return !RIB_SYSTEM_ROUTE(re) && (!fib || fib == re) &&
-	       !CHECK_FLAG(re->status,
+	return !CHECK_FLAG(re->status,
 			   ROUTE_ENTRY_INSTALLED | ROUTE_ENTRY_QUEUED | ROUTE_ENTRY_REMOVED) &&
 	       zebra_nhg_has_way_out(walk, re->nhe);
+}
+
+/*
+ * Whether rib_process() takes the entry in place of the one in the FIB, by the
+ * same rules. To look at the prefix for an entry it does not take is to send
+ * the one in the FIB again, for ever where the kernel refuses that.
+ */
+static bool rib_route_beats(struct route_entry *re, struct route_entry *fib)
+{
+	if (!nexthop_group_active_nexthop_num(&fib->nhe->nhg))
+		return true;
+	if (CHECK_FLAG(re->flags, ZEBRA_FLAG_FIB_OVERRIDE) !=
+	    CHECK_FLAG(fib->flags, ZEBRA_FLAG_FIB_OVERRIDE))
+		return CHECK_FLAG(re->flags, ZEBRA_FLAG_FIB_OVERRIDE);
+	return rib_choose_best(fib, re) == re;
+}
+
+/* The route is not in the kernel and could be, and gives way to no other entry. */
+static bool rib_route_is_missing(struct nhg_walk *walk, const struct route_node *rn,
+				 struct route_entry *re)
+{
+	struct route_entry *fib = rib_dest_from_rnode(rn)->selected_fib;
+
+	if (RIB_SYSTEM_ROUTE(re) || !rib_route_can_come(walk, re))
+		return false;
+	return !fib || fib == re || rib_route_beats(re, fib);
+}
+
+/*
+ * A request for the prefix is answered, and dropped is the entry it was for
+ * when the kernel dropped it since (NULL: it did not). What was on its way when
+ * a device came back or went was left out then, it is looked at now. A refused
+ * entry waits for its nexthops, see zebra_nhg_route_refused().
+ */
+static void rib_answer_done(struct route_node *rn, const struct route_entry *dropped)
+{
+	const rib_dest_t *dest = rib_dest_from_rnode(rn);
+	struct route_entry *re;
+	struct nhg_walk walk;
+	bool missing = false;
+
+	if (!dest)
+		return;
+	zebra_nhg_walk_start(&walk);
+	RNODE_FOREACH_RE (rn, re)
+		if ((re == dropped || re != dest->selected_fib) &&
+		    rib_route_is_missing(&walk, rn, re))
+			missing = true;
+	zebra_nhg_walk_end(&walk);
+	if (missing)
+		rib_queue_add(rn);
 }
 
 /* Schedule route nodes to be processed if they match the types */
@@ -4964,12 +5031,13 @@ static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 				  rib_update_types_t types, enum rib_update_event event)
 {
 	struct route_entry *re, *next;
-	bool re_changed = false;
+	bool re_changed = false, went = false;
 
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
-		if (event == RIB_UPDATE_INTERFACE_DOWN && rib_route_went_with_device(walk, re))
+		if (event == RIB_UPDATE_INTERFACE_DOWN && rib_route_went_with_device(walk, re)) {
 			UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
-		else if (event == RIB_UPDATE_KERNEL && rib_route_is_missing(walk, rn, re))
+			went = true;
+		} else if (event == RIB_UPDATE_KERNEL && rib_route_is_missing(walk, rn, re))
 			re_changed = true;
 		else if ((event == RIB_UPDATE_INTERFACE_DOWN ||
 			  event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED) &&
@@ -4983,6 +5051,11 @@ static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 			re_changed = true;
 		}
 	}
+
+	/* another entry can take its place, or it has another device itself */
+	if (went)
+		RNODE_FOREACH_RE (rn, re)
+			re_changed = re_changed || rib_route_is_missing(walk, rn, re);
 
 	if (re_changed)
 		rib_queue_add(rn);
@@ -5076,28 +5149,14 @@ static void rib_early_routes_dropped(struct nhg_walk *walk, enum rib_update_even
 		if (ere->deletion || ere->dropped || !rib_route_is_kernels(re))
 			continue;
 		nhe = re->nhe_id ? zebra_nhg_lookup_id(re->nhe_id) : ere->re_nhe;
-		if (!nhe || zebra_nhg_kernel_keeps_its_route(walk, nhe, ere->p.family))
+		if (!nhe ||
+		    zebra_nhg_kernel_keeps_its_route(walk, nhe, ere->p.family, re->given_at))
 			continue;
 		ere->dropped = true;
 		rib_delete(ere->afi, ere->safi, re->vrf_id, re->type, re->instance, re->flags,
 			   &ere->p, ere->src_p_provided ? &ere->src_p : NULL, nhe->nhg.nexthop, 0,
 			   re->table, re->metric, re->distance, true);
 	}
-}
-
-/* The walk for the devices that lost their last IPv4 address is done. */
-static void rib_ipv4_lost_done(void)
-{
-	struct interface *ifp;
-	struct zebra_if *zif;
-	struct vrf *vrf;
-
-	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
-		FOR_ALL_INTERFACES (vrf, ifp) {
-			zif = ifp->info;
-			if (zif)
-				zif->ipv4_lost = false;
-		}
 }
 
 static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_update_types_t types)
@@ -5115,8 +5174,6 @@ static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_upd
 	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables)
 		rib_update_table_types(&walk, zrt->table, event, types);
 	zebra_nhg_walk_end(&walk);
-	if (event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED)
-		rib_ipv4_lost_done();
 }
 
 void rib_update_handle_vrf_all(enum rib_update_event event, int rtype)

@@ -48,6 +48,11 @@ CARRIER = [
 
 LINK_LOCAL = ["a link-local address asks for none"]
 
+MADE_ROUTES = [
+    "a subnet's route that somebody made asks for a walk",
+    "a route through a gateway asks for none",
+]
+
 FROM_A_PREFIX = [
     "a route from a prefix is one beside the other",
     "it goes with the kernel's",
@@ -119,7 +124,11 @@ for family in ["IPv4", "IPv6"]:
         TestZebraConnectedRib.okfail("%s: %s" % (family, case))
     for case in CARRIER + ["an address with a subnet asks for a walk"]:
         TestZebraConnectedRib.okfail("%s: %s" % (family, case))
-    for case in LINK_LOCAL + FROM_A_PREFIX if family == "IPv6" else []:
+    for case in LINK_LOCAL if family == "IPv6" else []:
+        TestZebraConnectedRib.okfail("%s: %s" % (family, case))
+    for case in MADE_ROUTES:
+        TestZebraConnectedRib.okfail("%s: %s" % (family, case))
+    for case in FROM_A_PREFIX if family == "IPv6" else []:
         TestZebraConnectedRib.okfail("%s: %s" % (family, case))
     TestZebraConnectedRib.okfail(
         "%s: every order: a connected route for each the kernel has, or the address's"
@@ -149,5 +158,14 @@ for family in ["IPv4", "IPv6"]:
                     "%s: a route %s%s, %s: it %s"
                     % (family, route, waits, loss, "stays" if kept else "goes")
                 )
+    for start in (
+        ["both have an address", "eth0 has none", "none has one"]
+        if family == "IPv4"
+        else []
+    ):
+        TestZebraConnectedRib.okfail(
+            "%s: a route over two interfaces, given while %s, through all that happens"
+            % (family, start)
+        )
 
 TestZebraConnectedRib.exit_cleanly()

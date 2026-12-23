@@ -1148,8 +1148,10 @@ static struct nhg_ctx *nhg_ctx_init(uint32_t id, struct nexthop *nh, struct nh_g
 }
 
 static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fib_event event);
+static bool nhg_dropped_by_kernel(uint32_t id);
 static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_hash_entry *member);
 static void nhg_fib_member_lost(struct nhg_hash_entry *nhe);
+static void nhg_fib_gone(struct nhg_hash_entry *nhe);
 
 static void zebra_nhg_set_valid(struct nhg_hash_entry *nhe, bool valid)
 {
@@ -1347,6 +1349,8 @@ static void zebra_nhg_handle_kernel_state_change(struct nhg_hash_entry *nhe,
 			"Kernel %s a nexthop group with ID (%pNG) that we are still using for a route, sending it back down",
 			(is_delete ? "deleted" : "updated"), nhe);
 
+		if (is_delete)
+			nhg_fib_gone(nhe);
 		nhg_fib_event(nhe, is_delete ? NHG_FIB_LOST : NHG_FIB_OUTDATED);
 		zebra_nhg_install_kernel(nhe, ZEBRA_ROUTE_MAX);
 	} else
@@ -3991,6 +3995,7 @@ static void nhg_fib_send(struct nhg_hash_entry *nhe)
 	} else
 		frrtrace(2, frr_zebra, zebra_nhg_install_kernel, nhe, 2);
 
+	nhg_fib_hold(&nhe->fib, members, count);
 	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
 	if (count) {
 		nhe->fib.members = XMALLOC(MTYPE_NHG_FIB_MEMBERS, count * sizeof(members[0]));
@@ -4017,6 +4022,26 @@ static void nhg_fib_send(struct nhg_hash_entry *nhe)
 	}
 }
 
+/* The kernel has the object without a gap, also when zebra takes it for lost. */
+static bool nhg_fib_is_there(struct nhg_hash_entry *nhe)
+{
+	if (zebra_nhg_depends_is_empty(nhe))
+		return !nhg_dropped_by_kernel(nhe->id);
+	return nhg_fib_holds(&nhe->fib, nhg_dropped_by_kernel);
+}
+
+static bool nhg_any(uint32_t id)
+{
+	return true;
+}
+
+/* Somebody deleted the object, whatever its devices are. */
+static void nhg_fib_gone(struct nhg_hash_entry *nhe)
+{
+	nhg_fib_holds(&nhe->fib, nhg_any);
+	nhe->fib.lost_at = zebra_router_get_next_sequence();
+}
+
 /*
  * Something happened to what the dataplane has of the entry: take its state
  * over it and send the entry when it is to be sent. What is left to do is
@@ -4035,14 +4060,20 @@ static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fi
 
 		named = nhg_fib_named(&nhe->fib, members, count);
 		usable = usable && (count || zebra_nhg_depends_is_empty(nhe));
+		if (event == NHG_FIB_ACCEPTED && state.queued)
+			nhg_fib_taken(&nhe->fib, members, count);
+	} else if (event == NHG_FIB_LOST && !nhg_fib_is_there(nhe)) {
+		nhe->fib.lost_at = zebra_router_get_next_sequence();
 	}
 
 	action = nhg_fib_step(&state, event, usable, named);
 	/* every route asks for its group, which by itself changes nothing */
 	if (event != NHG_FIB_WANTED)
 		nhg_fib_set_state(nhe, &state);
-	if (event == NHG_FIB_FORGOTTEN)
+	if (event == NHG_FIB_FORGOTTEN) {
+		nhg_fib_holds(&nhe->fib, nhg_any);
 		nhe->fib.request = 0;
+	}
 	if (action == NHG_FIB_SEND)
 		nhg_fib_send(nhe);
 	return action;
@@ -4154,18 +4185,47 @@ struct interface *zebra_nhg_walk_interface(struct nhg_walk *walk, const struct n
 	return device->ifp;
 }
 
+/* seq is a number zebra_router_get_next_sequence() gave before it gave the other. 0: never */
+static bool sequence_is_before(uint32_t seq, uint32_t other)
+{
+	return other && (int32_t)(seq - other) < 0;
+}
+
 /*
- * Whether the kernel keeps a route through the entry as its devices are now.
- * A route goes with the last of its nexthops, and only IPv6 tells of it. What
- * a route carries itself stays without a carrier, unlike nexthop objects
- * (fib_sync_down_dev() in net/ipv4/fib_semantics.c, fib6_ifdown() in
- * net/ipv6/route.c).
+ * The kernel dropped, or may have dropped, what the entry has there after the
+ * request for a route with this number: it has the route no more by it.
  */
-bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe)
+bool zebra_nhg_lost_since(struct nhg_hash_entry *nhe, uint32_t asked)
+{
+	return sequence_is_before(asked, zebra_nhg_resolve(nhe)->fib.lost_at);
+}
+
+/*
+ * The kernel refused a route by the entry, it may not have had the object yet.
+ * The routes that are missing are asked for when it takes it.
+ */
+void zebra_nhg_route_refused(struct nhg_hash_entry *nhe)
+{
+	zebra_nhg_resolve(nhe)->fib.route_refused = true;
+}
+
+/*
+ * Whether the kernel has a route through the entry still, that it was asked
+ * for with this number. A route goes with the last of its nexthops, and only
+ * IPv6 tells of it. What a route carries itself stays without a carrier,
+ * unlike nexthop objects (fib_sync_down_dev() in net/ipv4/fib_semantics.c,
+ * fib6_ifdown() in net/ipv6/route.c).
+ */
+bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *nhe, uint32_t asked)
 {
 	bool objects = g_nexthops_enabled && (!proto_nexthops_only || PROTO_OWNED(nhe));
 	const struct interface *ifp;
 	const struct nexthop *nexthop;
+
+	if (!zebra_nhg_lost_since(nhe, asked))
+		return true;
+	if (objects)
+		return false;
 
 	for (ALL_NEXTHOPS(nhe->nhg, nexthop)) {
 		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_RECURSIVE))
@@ -4174,7 +4234,7 @@ bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, const struct nhg_hash_e
 			return true;
 
 		ifp = zebra_nhg_walk_interface(walk, nexthop);
-		if (!device_keeps_nexthop(ifp, objects))
+		if (!device_keeps_nexthop(ifp, false))
 			continue;
 		/*
 		 * Zebra takes ACTIVE from the nexthops of a device that is not
@@ -4189,12 +4249,13 @@ bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, const struct nhg_hash_e
 /*
  * Whether the kernel keeps a route of its own, for a prefix of the family,
  * through the entry. It goes with the last of its nexthops, those of an object
- * with the object. Only an IPv4 route that carries its nexthops itself goes
- * with the last IPv4 address of their device too: it can be there without one
- * when nobody took one away (fib_inetaddr_event() in net/ipv4/fib_frontend.c).
+ * with the object. A nexthop that an IPv4 route carries itself goes with the
+ * last IPv4 address of its device too, until an address or the link comes
+ * back. Nothing was taken from a route given after that, or over a device that
+ * never had one (fib_inetaddr_event() in net/ipv4/fib_frontend.c).
  */
 bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe,
-				      int family)
+				      int family, uint32_t given_at)
 {
 	bool object = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_RECEIVED_FROM_EXTERNAL);
 	const struct zebra_if *zif;
@@ -4209,7 +4270,8 @@ bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_ha
 		if (!device_keeps_nexthop(ifp, object))
 			continue;
 		zif = ifp->info;
-		if (family != AF_INET || object || !zif || !zif->ipv4_lost ||
+		if (family != AF_INET || object || !zif ||
+		    !sequence_is_before(given_at, zif->ipv4_lost_at) ||
 		    if_has_connected_with_family(ifp, AF_INET))
 			return true;
 	}
@@ -4247,6 +4309,16 @@ static void nhg_fib_member_lost(struct nhg_hash_entry *nhe)
 			       NEXTHOP_GROUP_REINSTALL;
 	bool current = (nhe->flags & about) == NEXTHOP_GROUP_INSTALLED;
 	struct nhg_fib_member members[MULTIPATH_NUM];
+
+	if (!nhg_fib_is_there(nhe)) {
+		/* no member is left of those the kernel had, others may be there */
+		bool known = CHECK_FLAG(nhe->flags, about);
+
+		nhg_fib_event(nhe, NHG_FIB_LOST);
+		if (known)
+			nhg_fib_event(nhe, NHG_FIB_WANTED);
+		return;
+	}
 
 	nhg_fib_check_members(nhe);
 	if (!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_REINSTALL))
@@ -4386,6 +4458,9 @@ void zebra_nhg_dplane_result(struct zebra_dplane_ctx *ctx)
 					   __func__, nhe);
 			break;
 		case NHG_FIB_TELL_INSTALLED:
+			if (nhe->fib.route_refused)
+				rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+			nhe->fib.route_refused = false;
 			zebra_nhg_handle_install(nhe, true);
 
 			/* If daemon nhg, send it an update */
