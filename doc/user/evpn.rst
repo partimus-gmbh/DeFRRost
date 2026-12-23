@@ -589,9 +589,10 @@ is created again).
 
 A domain is known by its name. A commit that renames it removes one domain
 and adds another: each VNI of its bridge domains and each of its L3VNIs goes
-down and comes up once. On the router that is renamed the MACs, neighbors
-and VTEPs learned from its peers are deleted from the kernel and installed
-again, which interrupts its traffic to them. In a test with two bridge
+down and comes up once. The routes of the router's Ethernet segments are
+withdrawn once and sent again. On the router that is renamed the MACs,
+neighbors and VTEPs learned from its peers are deleted from the kernel and
+installed again, which interrupts its traffic to them. In a test with two bridge
 domains and one peer these entries were gone for about 50 milliseconds. More
 VNIs and routes take longer, so rename a domain in a maintenance window.
 
@@ -2850,6 +2851,10 @@ Some high-level config considerations:
 
 * The local VTEP-IP should always be set to a reachable IP on the lo device.
 * The local VTEP-IP can be either an IPv4 or IPv6 address.
+* A node with Ethernet segments uses one local VTEP-IP for all its VXLAN
+  devices. The other nodes of a segment keep a flooded frame off it by
+  comparing the frame's source address with the one address in the node's
+  segment routes, so a frame from another address goes to the segment again.
 * An L3VNI should always have an SVI (aka the L3-SVI).
 * The L3-SVI must be in the L3VNI's VRF. Zebra keeps an L3VNI whose SVI is in
   another VRF down (``vrf-mismatch``) and logs a warning when the SVI gets
