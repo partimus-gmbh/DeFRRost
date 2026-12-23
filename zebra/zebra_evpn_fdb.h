@@ -163,7 +163,7 @@ enum zfdb_dev_answer_kind {
 
 struct zfdb_dev_answer {
 	enum zfdb_dev_answer_kind kind;
-	/* the errno of an error, above 0 */
+	/* the errno of an error, or why an answer is lost, 0 if that is not known */
 	int err;
 	struct zfdb_dev_row row;
 };

@@ -5224,18 +5224,24 @@ struct fdb_dev_run {
  * The kernel's errno, never whether the socket's reader takes it for a
  * failure: that one lets some pass.
  */
-static void fdb_dev_said(void *owner, struct nlmsghdr *h, int err)
+static bool fdb_dev_said(void *owner, struct nlmsghdr *h, int err)
 {
 	struct fdb_dev_run *run = owner;
 
 	if (err) {
 		run->answer.kind = ZFDB_DEV_ANSWER_ERROR;
 		run->answer.err = err;
-	} else if (run->msg != ZFDB_DEV_MSG_LOOK) {
+	} else if (run->msg != ZFDB_DEV_MSG_LOOK && h->nlmsg_type == NLMSG_ERROR) {
 		run->answer.kind = ZFDB_DEV_ANSWER_TAKEN;
-	} else if (netlink_fdb_dev_row(h, &run->set->key, &run->answer.row)) {
+	} else if (run->msg == ZFDB_DEV_MSG_LOOK &&
+		   netlink_fdb_dev_row(h, &run->set->key, &run->answer.row)) {
 		run->answer.kind = ZFDB_DEV_ANSWER_ROW;
+	} else {
+		/* it stays lost, a write is not taken by silence behind this */
+		run->answer.err = EBADMSG;
+		return false;
 	}
+	return true;
 }
 
 static void fdb_dev_log(const struct fdb_dev_run *run)
@@ -5263,7 +5269,8 @@ static bool fdb_dev_round(struct nlsock *nl, struct fdb_dev_run *runs, size_t n)
 	struct netlink_batch_msg msgs[FDB_DEV_TOGETHER];
 	struct nlmsghdr *last = NULL;
 	size_t len = 0, asked = 0, i;
-	bool more = false, all;
+	bool more = false;
+	int ret = 0;
 
 	for (i = 0; i < n; i++) {
 		struct fdb_dev_run *run = &runs[i];
@@ -5289,11 +5296,16 @@ static bool fdb_dev_round(struct nlsock *nl, struct fdb_dev_run *runs, size_t n)
 
 	if (last && last->nlmsg_type != RTM_GETNEIGH)
 		last->nlmsg_flags |= NLM_F_ACK;
-	all = asked && netlink_talk_together(nl, buf, len, msgs, asked, fdb_dev_said) == 0;
-	for (i = 0; all && i < asked; i++) {
+	if (asked)
+		ret = netlink_talk_together(nl, buf, len, msgs, asked, fdb_dev_said);
+	for (i = 0; i < asked; i++) {
 		struct fdb_dev_run *run = msgs[i].owner;
 
-		if (run->answer.kind == ZFDB_DEV_ANSWER_LOST && run->msg != ZFDB_DEV_MSG_LOOK)
+		if (run->answer.kind != ZFDB_DEV_ANSWER_LOST || run->answer.err)
+			continue;
+		if (ret)
+			run->answer.err = -ret;
+		else if (run->msg != ZFDB_DEV_MSG_LOOK)
 			run->answer.kind = ZFDB_DEV_ANSWER_TAKEN;
 	}
 

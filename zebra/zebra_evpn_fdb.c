@@ -183,8 +183,7 @@ static enum zfdb_dev_msg op_end(struct zfdb_dev_operation *op, enum zfdb_dev_out
 static enum zfdb_dev_msg op_not_known(struct zfdb_dev_operation *op,
 				      const struct zfdb_dev_answer *answer)
 {
-	return op_end(op, ZFDB_DEV_NOT_KNOWN,
-		      answer->kind == ZFDB_DEV_ANSWER_ERROR ? answer->err : 0);
+	return op_end(op, ZFDB_DEV_NOT_KNOWN, answer->err);
 }
 
 static bool answer_absent(const struct zfdb_dev_answer *answer)
