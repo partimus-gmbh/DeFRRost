@@ -20,6 +20,10 @@ for case in [
     "the wait ends while the VRF is away",
     "the connection breaks at the last message",
     "the EVPN instance changes in its wait",
+    "a table is complete behind its routes in the queue",
+    "a route that waits stays in front of the word",
+    "a table whose routes are held is complete behind them",
+    "an instance that ends owes nothing",
 ]:
     TestBgpGrWords.onesimple("gr words, %s: OK" % case)
 

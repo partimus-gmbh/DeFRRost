@@ -15,10 +15,13 @@
 #include "printfrr.h"
 #include "privs.h"
 #include "vrf.h"
+#include "workqueue.h"
 #include "zclient.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -70,6 +73,30 @@ enum zclient_send_status __wrap_zclient_capabilities_send(uint32_t cmd, struct z
 	return ZCLIENT_SEND_SUCCESS;
 }
 
+/* the socket is full behind the next message: the queue to zebra waits */
+static bool buffer_full;
+
+/* a route, named by the last byte of its address */
+enum zclient_send_status __wrap_zclient_route_send(uint8_t cmd, struct zclient *zclient,
+						   struct zapi_route *api)
+{
+	size_t len = strlen(heard);
+
+	snprintfrr(heard + len, sizeof(heard) - len, "%sroute/%u@%u", len ? " " : "",
+		   api->prefix.u.val[3], api->vrf_id);
+	if (!buffer_full)
+		return ZCLIENT_SEND_SUCCESS;
+	buffer_full = false;
+	return ZCLIENT_SEND_BUFFERED;
+}
+
+/* the tables of the configured distances are not made here */
+uint8_t __wrap_bgp_distance_apply(const struct prefix *p, struct bgp_path_info *path, afi_t afi,
+				  safi_t safi, struct bgp *bgp)
+{
+	return 0;
+}
+
 static bool stop;
 
 static void stop_now(struct event *e)
@@ -77,13 +104,13 @@ static void stop_now(struct event *e)
 	stop = true;
 }
 
-/* everything that is asked for in this moment runs */
+/* everything that is asked for runs, what stands in the selection queue too */
 static void turn(void)
 {
 	struct event event;
 
 	stop = false;
-	event_add_timer_msec(master, stop_now, NULL, 1, NULL);
+	event_add_timer_msec(master, stop_now, NULL, 30, NULL);
 	while (!stop && event_fetch(master, &event))
 		event_call(&event);
 }
@@ -107,6 +134,8 @@ static void instance(struct bgp *bgp, const char *name, enum bgp_instance_type t
 	bgp->lock = 2;
 	FOREACH_AFI_SAFI_GR (afi, safi)
 		bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
+	bgp_process_queue_init(bgp);
+	bgp->process_queue->spec.hold = 1;
 	listnode_add(bm->bgp, bgp);
 }
 
@@ -136,6 +165,7 @@ static void begin(const char *name)
 	bgp_zclient = &session;
 	session.sock = 1;
 	red_vrf.vrf_id = red.vrf_id = 3;
+	red.main_zebra_update_hold = 0;
 	fails_at = 0;
 	heard[0] = '\0';
 }
@@ -330,12 +360,100 @@ static void another_evpn_instance(void)
 	end();
 }
 
+/* a route of RED goes into the queue to zebra, early as one that others resolve by */
+static void route_queued(struct bgp_dest *dest, struct bgp_path_info *path, bool early)
+{
+	COND_FLAG(dest->flags, BGP_NODE_ZEBRA_ANNOUNCE_EARLY, early);
+	bgp_zebra_route_install(dest, path, &red, true, NULL, false);
+}
+
+static void behind_the_routes(void)
+{
+	struct peer peer = { .bgp = &red, .sort = BGP_PEER_EBGP, .ttl = BGP_DEFAULT_TTL };
+	struct attr attr = { .nexthop.s_addr = htonl(0x0a000001) };
+	struct bgp_dest *dest[3];
+
+	for (size_t i = 0; i < array_size(dest); i++) {
+		struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+
+		p.u.prefix4.s_addr = htonl(0x0a000100 + i);
+		dest[i] = bgp_node_get(red.rib[AFI_IP][SAFI_UNICAST], &p);
+	}
+
+	struct bgp_path_info path[] = {
+		{ .type = ZEBRA_ROUTE_BGP, .peer = &peer, .attr = &attr, .net = dest[0], .lock = 1 },
+		{ .type = ZEBRA_ROUTE_BGP, .peer = &peer, .attr = &attr, .net = dest[1], .lock = 1 },
+		{ .type = ZEBRA_ROUTE_BGP, .peer = &peer, .attr = &attr, .net = dest[2], .lock = 1 },
+	};
+
+	begin("a table is complete behind its routes in the queue");
+	bgp_instance_gr_tell_zebra(&red);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "record@3 waits/ipv4@3");
+	buffer_full = true;
+	for (size_t i = 0; i < array_size(dest); i++)
+		route_queued(dest[i], &path[i], false);
+	zebra_hears("until the socket is full", "route/0@3");
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end", "route/1@3 route/2@3 complete/ipv4@3");
+	end();
+
+	begin("a route that waits stays in front of the word");
+	bgp_instance_gr_tell_zebra(&red);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "record@3 waits/ipv4@3");
+	buffer_full = true;
+	for (size_t i = 0; i < array_size(dest); i++)
+		route_queued(dest[i], &path[i], true);
+	zebra_hears("until the socket is full", "route/0@3");
+	buffer_full = true;
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("until it is full again", "route/1@3");
+	/* selected again, and no early one any more */
+	route_queued(dest[2], &path[2], false);
+	zebra_hears("when it goes on", "route/2@3 complete/ipv4@3");
+	end();
+
+	begin("a table whose routes are held is complete behind them");
+	bgp_instance_gr_tell_zebra(&red);
+	bm->bgp_evpn = &red;
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	wait_opens(&red, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("in the wait", "record@3 waits/ipv4@3 waits/evpn@3");
+	red.main_zebra_update_hold = 1;
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	ends(&red, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("while they are held", "complete/evpn@3");
+	bgp_add_eoiu_mark(&red);
+	zebra_hears("when they go", "complete/ipv4@3");
+	end();
+
+	for (size_t i = 0; i < array_size(dest); i++)
+		bgp_dest_unlock_node(dest[i]);
+}
+
+static void an_instance_ends(void)
+{
+	begin("an instance that ends owes nothing");
+	bgp_instance_gr_tell_zebra(&red);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "record@3 waits/ipv4@3");
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	bgp_gr_words_instance_ends(&red);
+	bgp_process_queue_cancel(&red);
+	zebra_hears("behind its end", "");
+	end();
+}
+
 int main(void)
 {
 	master = event_master_create(NULL);
 	bm = &test_bm;
 	bm->master = master;
 	bm->bgp = list_new();
+	zebra_announce_init(&bm->zebra_announce_head);
+	zebra_announce_init(&bm->zebra_announce_early_head);
+	peer_connection_fifo_init(&bm->connection_fifo);
 	instance(&dflt, "VRF default", BGP_INSTANCE_TYPE_DEFAULT, VRF_DEFAULT);
 	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3);
 	red_vrf.info = &red;
@@ -344,6 +462,8 @@ int main(void)
 	a_wait();
 	a_new_relation();
 	another_evpn_instance();
+	behind_the_routes();
+	an_instance_ends();
 
 	begin("");
 	return failed;
