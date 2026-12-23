@@ -10,7 +10,9 @@
  * - an entry with another router MAC;
  * - an entry older than the L3VNI's last start, which it was not counted in.
  * - an entry that a graceful restart's sweep finds with an old next hop.
- * - an entry in the table of another VRF, and bgpd's word for a segment.
+ * - an entry in the table of another VRF, and bgpd's word for a segment;
+ * - an entry beside a static route that resolves through another one of bgpd:
+ *   what it resolved to is no next hop bgpd named for the prefix of both.
  * A device that goes down takes what zebra wrote to it out of the kernel, and
  * the L3VNI that comes up has it there again without a word of bgpd.
  * The last entry gone, nothing is left, and a next hop read from the kernel
@@ -99,6 +101,7 @@ static void check(const char *name, const char *got, const char *want)
 #define VTEP	   "192.0.2.2"
 #define RMAC_A	   "02:00:00:00:02:0a"
 #define RMAC_B	   "02:00:00:00:02:0b"
+#define GATEWAY	   "10.3.0.2" /* in P2 */
 
 /*
  * What the kernel has of zebra's writes: a neighbor of VTEP (an SVI's, a
@@ -408,6 +411,90 @@ static void route_add(const char *prefix, const char *rmac, uint32_t metric)
 	route_add_in(RED_ID, RED_TABLE, prefix, rmac, metric);
 }
 
+static struct route_table *red_table(void)
+{
+	return zebra_vrf_lookup_table_with_table_id(AFI_IP, SAFI_UNICAST, RED_ID, RED_TABLE);
+}
+
+/* The dataplane's answer that the kernel has the route: others resolve through it from then on */
+static void route_installed(const char *prefix)
+{
+	struct route_node *rn;
+	struct prefix p;
+	rib_dest_t *dest;
+
+	str2prefix(prefix, &p);
+	rn = route_node_lookup(red_table(), &p);
+	assert(rn);
+	dest = rib_dest_from_rnode(rn);
+	if (dest && dest->selected_fib) {
+		UNSET_FLAG(dest->selected_fib->status, ROUTE_ENTRY_QUEUED);
+		SET_FLAG(dest->selected_fib->status, ROUTE_ENTRY_INSTALLED);
+	}
+	route_unlock_node(rn);
+}
+
+/* staticd's route of RED to prefix over GATEWAY, as its message makes it */
+static void static_add(const char *prefix)
+{
+	struct route_entry *re = zebra_rib_route_entry_new(RED_ID, ZEBRA_ROUTE_STATIC, 0,
+							   ZEBRA_FLAG_ALLOW_RECURSION, 0,
+							   RED_TABLE, 0, 0, 1, 0);
+	struct nexthop_group *ng = nexthop_group_new();
+	struct in_addr gateway;
+	struct prefix p;
+
+	str2prefix(prefix, &p);
+	inet_pton(AF_INET, GATEWAY, &gateway);
+	nexthop_group_add_sorted(ng, nexthop_from_ipv4(&gateway, NULL, RED_ID));
+	rib_add_multipath(AFI_IP, SAFI_UNICAST, &p, NULL, re, ng, false, true);
+	queue_settle();
+}
+
+static void static_del(const char *prefix)
+{
+	struct prefix p;
+
+	str2prefix(prefix, &p);
+	rib_delete(AFI_IP, SAFI_UNICAST, RED_ID, ZEBRA_ROUTE_STATIC, 0, 0, &p, NULL, NULL, 0,
+		   RED_TABLE, 0, 1, false);
+	queue_settle();
+}
+
+/* zebra resolves the static routes of RED again, in place */
+static void static_resolve(void)
+{
+	rib_update_table(red_table(), RIB_UPDATE_OTHER, ZEBRA_ROUTE_STATIC);
+	queue_settle();
+}
+
+/* What the static route to prefix resolved to */
+static void check_resolved(const char *device, const char *name, const char *prefix,
+			   const char *want)
+{
+	char title[128], got[128] = "no static route";
+	const struct nexthop *nh;
+	struct route_entry *re;
+	struct route_node *rn;
+	struct prefix p;
+
+	str2prefix(prefix, &p);
+	rn = route_node_lookup(red_table(), &p);
+	RNODE_FOREACH_RE (rn, re) {
+		if (re->type != ZEBRA_ROUTE_STATIC || CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			continue;
+		nh = re->nhe->nhg.nexthop->resolved;
+		if (nh)
+			snprintfrr(got, sizeof(got), "%pI4 %pEA", &nh->gate.ipv4, &nh->rmac);
+		else
+			snprintfrr(got, sizeof(got), "nothing");
+	}
+	if (rn)
+		route_unlock_node(rn);
+	snprintfrr(title, sizeof(title), "%s: %s", device, name);
+	check(title, got, want);
+}
+
 static void route_del_in(vrf_id_t vrf_id, uint32_t table, const char *prefix)
 {
 	struct prefix p;
@@ -512,6 +599,7 @@ static void check_next_hop(const char *device, const char *name, const char *wan
 }
 
 #define ONE(rmac)   VTEP " " rmac " for 1 prefixes, 1 router MACs"
+#define TWO(rmac)   VTEP " " rmac " for 2 prefixes, 1 router MACs"
 #define THREE(rmac) VTEP " " rmac " for 3 prefixes, 1 router MACs"
 #define NOTHING	    "0 router MACs"
 #define P1	    "10.2.0.0/24"
@@ -524,9 +612,23 @@ struct model {
 	const char *nh_rmac;
 	bool vxlan_down;
 	bool svi_down;
+	/* a static route to P1 through P2: the L3VNI has nothing for it */
+	bool has_static;
 };
 
-enum step { ADD_A, ADD_B, DEL, ADD_2, DEL_2, NEW_DEVICE, SWEEP, VXLAN_FLIPS, SVI_FLIPS, EVENTS };
+enum step {
+	ADD_A,
+	ADD_B,
+	DEL,
+	ADD_2,
+	DEL_2,
+	STATIC_FLIPS,
+	NEW_DEVICE,
+	SWEEP,
+	VXLAN_FLIPS,
+	SVI_FLIPS,
+	EVENTS
+};
 
 static void model_route(struct model *m, unsigned int i, const char *rmac)
 {
@@ -556,11 +658,19 @@ static void event_run(enum step event, struct interface **vx, bool svd, struct m
 		break;
 	case ADD_2:
 		route_add(P2, RMAC_A, 1);
+		route_installed(P2);
 		model_route(m, 1, RMAC_A);
 		break;
 	case DEL_2:
 		route_del(P2);
 		model_route(m, 1, NULL);
+		break;
+	case STATIC_FLIPS:
+		m->has_static = !m->has_static;
+		if (m->has_static)
+			static_add(P1);
+		else
+			static_del(P1);
 		break;
 	case NEW_DEVICE:
 		vxlan_free(*vx);
@@ -610,6 +720,8 @@ static void sequences(const char *device, struct interface **vx, bool svd)
 				printf("  sequence %u, event %u\n    got:  %s\n    want: %s\n", s,
 				       i, got, want);
 		}
+		if (m.has_static)
+			static_del(P1);
 		route_del(P1);
 		route_del(P2);
 		if (m.vxlan_down)
@@ -728,6 +840,35 @@ static void rows(const char *device)
 	segment_next_hop(true);
 	zebra_evpn_stale_entries_cleanup(monotime(NULL) + 1);
 	check_next_hop(device, "a sweep, only a segment had named it", NOTHING);
+
+	/* a static route to P1, through bgpd's route to P2 */
+	route_add(P2, RMAC_A, 1);
+	route_installed(P2);
+	route_add(P1, RMAC_A, 1);
+	static_add(P1);
+	check_resolved(device, "a static route resolves through a route of bgpd", P1,
+		       VTEP " " RMAC_A);
+	route_add(P2, RMAC_B, 1);
+	route_add(P1, RMAC_B, 1);
+	check_resolved(device, "the static route is as it was", P1, VTEP " " RMAC_A);
+	check_next_hop(device, "beside a static route, another router MAC", TWO(RMAC_B));
+	route_del(P1);
+	check_next_hop(device, "beside a static route, the route is gone", ONE(RMAC_B));
+	static_del(P1);
+	check_next_hop(device, "the static route is gone", ONE(RMAC_B));
+	route_del(P2);
+	check_next_hop(device, "the static route's way is gone", NOTHING);
+
+	route_add(P2, RMAC_A, 1);
+	route_installed(P2);
+	route_add(P1, RMAC_A, 1);
+	static_add(P1);
+	route_del(P1);
+	route_del(P2);
+	static_resolve();
+	check_resolved(device, "a static route has lost its way", P1, "nothing");
+	static_del(P1);
+	check_next_hop(device, "a static route lost its way and is gone", NOTHING);
 
 	sequences(device, &vx, svd);
 
