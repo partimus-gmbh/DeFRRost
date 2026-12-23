@@ -48,6 +48,7 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -1990,6 +1991,54 @@ static void off_shows(const char *when)
 	}
 }
 
+static bool unset_no_bgpd;
+
+/*
+ * Run before the mode is stated: a commit takes the domain away, bgpd is
+ * connected or was never there.
+ */
+static void unset_no_domain_rows(void)
+{
+	unsigned int first;
+
+	vxlan_new("vx101", 101, 11, false);
+	host_port = port_new();
+	if (unset_no_bgpd)
+		bgpd_disconnect(bgpd_session());
+	else
+		bgpd_evpn_set("default");
+	declare(BD("bd1", "101"));
+	zebra_settle();
+	first = sent_count();
+	declare_json(NO_DOMAIN_JSON);
+	check("mode unset, the domain gone: no domain", zevpn_domain_declared() ? "one" : "none",
+	      "none");
+	/* what reads the domain: a second such commit, the kernel, the shows */
+	declare_json(NO_DOMAIN_JSON);
+	mac_told(11, 1);
+	vxlan_new("vx102", 102, 12, false);
+	zebra_settle();
+	off_shows("the domain gone, the mode unset");
+	check_held("mode unset, the domain gone: no instance", "101 none; 102 none");
+	check("mode unset, the domain gone: nothing is sent",
+	      sent_count() == first ? "nothing" : "a message", "nothing");
+	if (unset_no_bgpd) {
+		bgpd_connect();
+		bgpd_evpn_set("default");
+	}
+	first = sent_count();
+	state_the_mode();
+	check_held("mode unset, the domain gone: the mode comes, no instance",
+		   "101 none; 102 none");
+	check_told("mode unset, the domain gone: the mode comes, nothing is told", first, "");
+	check("mode unset, the domain gone: the mode comes, EVPN is off",
+	      zebra_evpn_on() ? "on" : "off", "off");
+	declare(BD("bd1", "101"));
+	check_told("mode unset, the domain gone: declared again, it starts", first, "start 101");
+	check_held("mode unset, the domain gone: declared again, one instance",
+		   "101 0 MACs, 0 VTEPs; 102 none");
+}
+
 /* A local segment is the first one while EVPN is off: detection of duplicates is off with it. */
 static void segment_off(const char *when)
 {
@@ -2809,6 +2858,11 @@ int main(int argc, char **argv)
 	printf("-- a bgpd that outlived the last zebra\n");
 	bgpd_outlived = true;
 	in_child("first mode, bgpd outlived the last zebra: ran to the end", first_mode_rows);
+	printf("-- the mode unset, a bgpd\n");
+	in_child("mode unset, the domain gone, a bgpd: ran to the end", unset_no_domain_rows);
+	printf("-- the mode unset, no bgpd yet\n");
+	unset_no_bgpd = true;
+	in_child("mode unset, the domain gone, no bgpd yet: ran to the end", unset_no_domain_rows);
 	state_the_mode();
 	kernel_reads_end();
 
