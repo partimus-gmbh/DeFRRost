@@ -4303,6 +4303,15 @@ static int fdb_nmany;
 static uint8_t fdb_many_lose;
 /* the row of this MAC comes without its end, 0: none */
 static uint8_t fdb_many_cut;
+/* what comes in place of the answer to this MAC's next message, or in front of it */
+static uint8_t fdb_many_odd;
+static enum fdb_odd {
+	ODD_OVERRUN,	   /* its number on a message that says that some were lost */
+	ODD_OTHER_ROW,	   /* its number on the row of another MAC */
+	ODD_OVERRUN_ALONE, /* in front of it: some were lost, nobody's number */
+	ODD_REMNANT,	   /* in front of it: bytes that are no message */
+	ODD_N,
+} fdb_many_odd_kind;
 
 static void fdb_many_row(struct fake_sock *f, uint32_t seq, uint8_t mac)
 {
@@ -4316,6 +4325,30 @@ static void fdb_many_row(struct fake_sock *f, uint32_t seq, uint8_t mac)
 	fdb_reply_row(f, seq, hex);
 	if (mac == fdb_many_cut)
 		fk_cut(f);
+}
+
+/* True if the message has no other answer */
+static bool fdb_many_odd_answer(struct fake_sock *f, uint32_t seq)
+{
+	switch (fdb_many_odd_kind) {
+	case ODD_OVERRUN:
+		fk_reply(f, NLMSG_OVERRUN, 0, seq, NULL, 0);
+		return true;
+	case ODD_OTHER_ROW:
+		fdb_macs[FDB_MACS - 1].vtep = 3;
+		fdb_many_row(f, seq, FDB_MACS - 1);
+		return true;
+	case ODD_OVERRUN_ALONE:
+		fk_reply(f, NLMSG_OVERRUN, 0, 0, NULL, 0);
+		return false;
+	case ODD_REMNANT:
+		fk_reply(f, NLMSG_NOOP, 0, 0, NULL, 0);
+		((struct nlmsghdr *)f->dgram[(f->tail + FK_DGRAMS - 1) % FK_DGRAMS])->nlmsg_len = 4;
+		return false;
+	case ODD_N:
+		break;
+	}
+	return false;
 }
 
 static void fdb_many_kernel(struct fake_sock *f, const struct nlmsghdr *h)
@@ -4352,6 +4385,11 @@ static void fdb_many_kernel(struct fake_sock *f, const struct nlmsghdr *h)
 		fdb_many_lose = 0;
 		return;
 	}
+	if (mac == fdb_many_odd) {
+		fdb_many_odd = 0;
+		if (fdb_many_odd_answer(f, h->nlmsg_seq))
+			return;
+	}
 	row = &fdb_macs[mac];
 	if (h->nlmsg_type == RTM_NEWNEIGH) {
 		if (row->vtep && (h->nlmsg_flags & NLM_F_EXCL))
@@ -4382,6 +4420,7 @@ static void fdb_many_reset(void)
 	fdb_nmany = 0;
 	fdb_many_lose = 0;
 	fdb_many_cut = 0;
+	fdb_many_odd = 0;
 }
 
 /* The row of the MAC to 10.0.0.vtep, 0: none, with the MAC as the request's number */
@@ -4664,6 +4703,68 @@ static void fdb_dev_together_lost(void)
 	free_results(r, 4);
 }
 
+/*
+ * Only a usable answer to the last message says that all in front of it were
+ * worked on. What comes with the number of a message and is none is no "taken"
+ * of that message either, and behind bytes that are no message or a word that
+ * some were lost an error can be missing.
+ */
+static void fdb_dev_together_unusable(void)
+{
+	struct zebra_dplane_ctx *r[4];
+
+	/* the last is a create, or the look of a removal, behind a create and a delete */
+	for (int look = 0; look < 2; look++)
+		for (int kind = 0; kind < ODD_N; kind++) {
+			fdb_many_reset();
+			fdb_macs[2].vtep = 2;
+			gate_hold();
+			fdb_many_odd = 3;
+			fdb_many_odd_kind = kind;
+			fdb_many_send(1, 3, false);
+			fdb_many_send(2, 0, true);
+			fdb_many_send(3, look ? 0 : 3, false);
+			gate_open();
+			take_results(r, 4);
+			for (int i = 1; i <= 3; i++)
+				assert(fdb_many_outcome(r, 4, i) == ZFDB_DEV_NOT_KNOWN);
+			free_results(r, 4);
+		}
+
+	/* it is another one's than the last: that one alone is not known */
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_odd = 1;
+	fdb_many_odd_kind = ODD_OTHER_ROW;
+	for (int i = 1; i <= 3; i++)
+		fdb_many_send(i, 3, false);
+	gate_open();
+	take_results(r, 4);
+	for (int i = 1; i <= 3; i++)
+		assert(fdb_many_outcome(r, 4, i) ==
+		       (i == 1 ? ZFDB_DEV_NOT_KNOWN : ZFDB_DEV_STANDS));
+	free_results(r, 4);
+}
+
+/* An operation that lost its answer names the error of the socket */
+static void fdb_dev_lost_errno(void)
+{
+	struct zebra_dplane_ctx *r[3];
+
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_lose = 2;
+	fdb_many_send(1, 3, false);
+	fdb_many_send(2, 3, false);
+	gate_open();
+	take_results(r, 3);
+	fk_recvmsg_fail_at = 0;
+	assert(fdb_answer(r[1], 1).outcome == ZFDB_DEV_NOT_KNOWN);
+	assert(fdb_answer(r[1], 1).err == ENOBUFS);
+	assert(fdb_answer(r[2], 2).err == ENOBUFS);
+	free_results(r, 3);
+}
+
 /* More operations than one call takes, or one round of the provider */
 static void fdb_dev_together_many(void)
 {
@@ -4893,6 +4994,8 @@ static const struct {
 	{ "fdb_dev_together", fdb_dev_together },
 	{ "fdb_dev_together_order", fdb_dev_together_order },
 	{ "fdb_dev_together_lost", fdb_dev_together_lost },
+	{ "fdb_dev_together_unusable", fdb_dev_together_unusable },
+	{ "fdb_dev_lost_errno", fdb_dev_lost_errno },
 	{ "fdb_dev_together_many", fdb_dev_together_many },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
