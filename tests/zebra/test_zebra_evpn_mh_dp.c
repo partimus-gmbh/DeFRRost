@@ -77,6 +77,7 @@ enum fault {
 	FAULT_NO_START,
 	FAULT_EVERY_DROP_OLD,
 	FAULT_FAILED_LOOK_SHOWS_NONE,
+	FAULT_NEWCOMER_IGNORED,
 	/* the loop */
 	FAULT_LOOK_BESIDE_WRITE,
 	FAULT_LOOK_SETS_BACK,
@@ -1317,7 +1318,7 @@ static struct zevpn_dp_evidence index_evidence(const struct found *f)
 static int64_t index_step(struct zevpn_dp_indexes *t, const struct found *f, int64_t now,
 			  const struct zebra_tc_look *looks, unsigned int look_count)
 {
-	struct zevpn_dp_es es = { .port = 1 };
+	struct zevpn_dp_es es = {};
 	struct zevpn_dp_facts facts = { .ess = &es, .es_count = 1 };
 	struct zevpn_dp_pass pass = { now - 1000, now, looks, look_count };
 	struct zevpn_dp_evidence e;
@@ -1564,7 +1565,7 @@ static bool index_taken_over(void)
 /* While the read of the qdiscs is out nothing is given, and markers are taken over. */
 static bool index_qdiscs_not_read(void)
 {
-	struct zevpn_dp_es es = { .port = 1, .role = { .peer_count = 2 } };
+	struct zevpn_dp_es es = { .role = { .peer_count = 2 } };
 	const struct zevpn_dp_facts facts = { .ess = &es, .es_count = 1 };
 	struct zebra_tc_look look = marker_look(5, 1);
 	struct zevpn_dp_evidence e = { .qdiscs = ZEVPN_DP_QDISCS_FAILED };
@@ -1606,6 +1607,10 @@ struct scene {
 	struct zebra_tc_look looks[DEVS];
 	/* seen since the start, or this is its first look */
 	bool looked[DEVS];
+	/* came into its bridge during the pass, which did not ask it */
+	ifindex_t arrived;
+	/* was made anew behind its look */
+	ifindex_t remade;
 	struct zevpn_dp_indexes indexes;
 	struct zevpn_dp_evidence evidence;
 	struct zevpn_dp_loop loop;
@@ -1711,6 +1716,8 @@ static void scene_enter(struct scene *s)
 			.bridge = s->devs[i].kind == ZEVPN_DP_KIND_BRIDGE && s->devs[i].record,
 		};
 
+		if (s->arrived == BR + (ifindex_t)i)
+			continue;
 		zevpn_dp_evidence_step(&s->evidence, &event);
 		event.kind = ZEVPN_DP_EVIDENCE_LOOK;
 		event.look = &empty;
@@ -1744,16 +1751,25 @@ static void view_make(struct seen_by *v, const struct scene *s)
 {
 	memset(v, 0, sizeof(*v));
 	for (unsigned int i = 0; i < DEVS; i++) {
-		if (s->devs[i].record)
-			v->devs[v->facts.dev_count++] = s->devs[i];
-		v->looks[i] = s->looks[i];
+		struct zevpn_dp_dev dev = s->devs[i];
+
+		if (s->remade == dev.ifindex)
+			dev.record += 100;
+		if (dev.record && !(fault == FAULT_NEWCOMER_IGNORED && s->arrived == dev.ifindex))
+			v->devs[v->facts.dev_count++] = dev;
+		if (s->arrived == dev.ifindex)
+			continue;
+		v->looks[v->pass.look_count] = s->looks[i];
 		if (fault == FAULT_FAILED_LOOK_SHOWS_NONE)
-			v->looks[i].error = 0;
+			v->looks[v->pass.look_count].error = 0;
+		v->pass.look_count++;
 	}
 	v->facts.devs = v->devs;
 	v->facts.ess = &s->es;
 	v->facts.es_count = 1;
-	v->pass = (struct zevpn_dp_pass){ s->now - 1000, s->now, v->looks, DEVS };
+	v->pass.began = s->now - 1000;
+	v->pass.ended = s->now;
+	v->pass.looks = v->looks;
 	v->evidence.qdiscs = s->evidence.qdiscs;
 	for (unsigned int i = 0; i < darr_len(s->evidence.devs); i++) {
 		darr_push(v->evidence.devs, s->evidence.devs[i]);
@@ -1880,6 +1896,63 @@ static bool plan_broken_clear(void)
 	show(&lost, VX_2, ZEBRA_TC_ROW_MARKER, IN, 0, 0);
 	lost.devs[VX_2 - BR].bridge_known = false;
 	return plan_is(&lost, "") && ok;
+}
+
+/* A clear is damaged, no marker is there, and a VXLAN device was not asked. */
+static struct scene scene_newcomer(ifindex_t arrived, ifindex_t remade)
+{
+	struct scene s = scene_bare();
+
+	show_clears(&s);
+	show_port(&s);
+	damage_clear(&s);
+	s.arrived = arrived;
+	s.remade = remade;
+	return s;
+}
+
+/* It can have markers, so the clear waits for the pass that asks it. */
+static bool plan_newcomer(void)
+{
+	struct scene arrived = scene_newcomer(VX_2, 0), remade = scene_newcomer(0, VX),
+		     none = scene_newcomer(0, 0), no_es = scene_newcomer(VX_2, 0);
+	bool ok = plan_is(&arrived, "");
+
+	ok = plan_is(&remade, "") && ok;
+	ok = plan_is(&none, "del br clear in") && ok;
+	/* no pass asks the VXLAN devices of a bridge without a segment */
+	no_es.es.port = IFINDEX_INTERNAL;
+	return plan_is(&no_es,
+		       "del br clear in, del br clear out, del port jump, del port bias-drop 1, del port bias-drop 2, del port non-df-drop") &&
+	       ok;
+}
+
+/* And it can use every index: none is given before it was asked. */
+static bool index_newcomer(ifindex_t arrived, ifindex_t remade)
+{
+	struct scene s = scene_right();
+	const struct ipaddr third = addr(33);
+	struct seen_by v;
+	bool given;
+
+	s.arrived = arrived;
+	s.remade = remade;
+	s.es.role.peers[s.es.role.peer_count++] = third;
+	s.indexes.idx[3].free_since = SEC;
+	s.indexes.idx[3].free_passes = 2;
+	scene_enter(&s);
+	view_make(&v, &s);
+	zevpn_dp_index_step(&s.indexes, &v.facts, &v.evidence, &v.pass);
+	given = zevpn_dp_index_of(&s.indexes, &third) == 3;
+	darr_free(v.evidence.devs);
+	scene_fini(&s);
+	return given;
+}
+
+static bool index_newcomers(void)
+{
+	return index_newcomer(0, 0) && index_newcomer(ACC, 0) && !index_newcomer(VX_2, 0) &&
+	       !index_newcomer(PORT, 0) && !index_newcomer(0, VX);
 }
 
 /* It waits for nobody there: no mark of the bridge comes by it. */
@@ -3461,6 +3534,8 @@ int main(void)
 	check("plan: the filters come in", plan_steps_in());
 	check("plan: a broken clear", plan_broken_clear());
 	check("plan: a clear on a device that is no bridge", plan_clear_elsewhere());
+	check("plan: a device that came during the pass", plan_newcomer());
+	check("index: a device that came during the pass", index_newcomers());
 	check("plan: a gateway's drop stays", plan_gateway_drop());
 	check("plan: the drop of the run before, in the start", plan_start_drop());
 	check("plan: what nobody wants yet, in the start", plan_start_unwanted());
@@ -3551,6 +3626,8 @@ int main(void)
 		    index_taken_over);
 	check_fault("fault: a clear does not wait for the markers", FAULT_CLEAR_AT_ONCE,
 		    plan_broken_clear);
+	check_fault("fault: a device that came during the pass is ignored", FAULT_NEWCOMER_IGNORED,
+		    plan_newcomer);
 	check_fault("fault: the start holds nothing", FAULT_NO_START, plan_start_drop);
 	check_fault("fault: the start holds the drop of this run", FAULT_EVERY_DROP_OLD,
 		    plan_start_drop);
