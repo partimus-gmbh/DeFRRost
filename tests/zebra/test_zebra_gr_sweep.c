@@ -69,16 +69,21 @@ static void check(const char *name, bool ok)
 static struct zserv sessions[64];
 static unsigned int nsessions;
 
-/* a client says it has graceful restart in the VRF vrf_id */
-static void gr_capable_in(struct zserv *client, vrf_id_t vrf_id)
+/* a client says that it has graceful restart in the VRF vrf_id, or has not */
+static void gr_says(struct zserv *client, vrf_id_t vrf_id, enum zserv_client_capabilities cap)
 {
 	struct stream *s = stream_new(64);
 
-	stream_putl(s, ZEBRA_CLIENT_GR_CAPABILITIES);
+	stream_putl(s, cap);
 	stream_putl(s, 120); /* the stale removal time */
 	stream_putl(s, vrf_id);
 	zread_client_capabilities(client, NULL, s, NULL);
 	stream_free(s);
+}
+
+static void gr_capable_in(struct zserv *client, vrf_id_t vrf_id)
+{
+	gr_says(client, vrf_id, ZEBRA_CLIENT_GR_CAPABILITIES);
 }
 
 static void gr_capable(struct zserv *client)
@@ -161,14 +166,20 @@ static void routes_complete(struct zserv *client)
 	run_events_to("zebra_gr_delete_stale_route_table_afi");
 }
 
-/* the stale time of a client's restart is over */
-static void stale_time_over(struct zserv *client)
+/* the stale time of a client's restart is over, zebra's queue waits */
+static void stale_time_ends(struct zserv *client)
 {
 	struct client_gr_info *info = TAILQ_FIRST(&client->gr_info_queue);
 	void (*expiry)(struct event *e) = info->t_stale_removal->func;
 
 	event_cancel(&info->t_stale_removal);
 	event_execute(zrouter.master, expiry, info, 0, NULL);
+}
+
+/* the same, and the queue comes to it */
+static void stale_time_over(struct zserv *client)
+{
+	stale_time_ends(client);
 	run_events_to("zebra_gr_delete_stale_info_client");
 }
 
@@ -922,6 +933,184 @@ static void vrf_ends_with_the_stale_time(void)
 	check("the VRF ends before that: nothing is left of the client", !is_stale_client(client));
 }
 
+/* the timer of the client's restart runs, in every VRF */
+static bool stale_time_runs(const struct zserv *client)
+{
+	const struct client_gr_info *info;
+
+	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info)
+		if (!event_is_scheduled(info->t_stale_removal))
+			return false;
+	return !TAILQ_EMPTY(&client->gr_info_queue);
+}
+
+static void end_round(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* zebra comes to all that is in its queue, and to what is due behind that */
+static void queue_runs(void)
+{
+	for (int round = 0; round < 3 || zrouter.mq->size; round++) {
+		struct event ev;
+		bool done = false;
+
+		event_add_event(zrouter.master, end_round, &done, 0, NULL);
+		while (!done && event_fetch(zrouter.master, &ev))
+			event_call(&ev);
+	}
+}
+
+/*
+ * The sessions of one client end and start again while the queue is behind:
+ * the end of a stale time waits in it until QUEUE_RUNS. It ends the restart
+ * whose time was over, and no later one.
+ */
+enum late_event { NEXT_STARTS, IT_ENDS, ITS_TIME_IS_OVER, QUEUE_RUNS, VRF_IS_FLUSHED, NLATE };
+#define NLATE_EVENTS 7
+#define ROUTE_LATE   21
+
+struct late {
+	/* the session of now */
+	struct zserv *client;
+	/* it is there, or its restart is, whose time is over */
+	bool live, stale, over;
+	/* the sweep of its routes was in the queue of a VRF that ended */
+	bool flushed;
+};
+
+static struct zserv late_sessions[2];
+
+static bool late_event_possible(const struct late *l, enum late_event ev)
+{
+	const struct client_gr_info *info = TAILQ_FIRST(&l->client->gr_info_queue);
+
+	switch (ev) {
+	case NEXT_STARTS:
+		return !l->live;
+	case IT_ENDS:
+		return l->live;
+	case ITS_TIME_IS_OVER:
+		return info && event_is_scheduled(info->t_stale_removal);
+	case QUEUE_RUNS:
+	case VRF_IS_FLUSHED:
+		return true;
+	case NLATE:
+		break;
+	}
+	return false;
+}
+
+static void late_starts(struct late *l)
+{
+	l->client = &late_sessions[l->client == &late_sessions[0]];
+	says_hello(l->client, ZEBRA_ROUTE_ISIS, 9);
+	sends(l->client, ROUTE_LATE);
+	l->live = true;
+	l->stale = l->over = l->flushed = false;
+}
+
+static void late_event_happens(struct late *l, enum late_event ev)
+{
+	switch (ev) {
+	case NEXT_STARTS:
+		late_starts(l);
+		break;
+	case IT_ENDS:
+		session_ends(l->client);
+		l->live = false;
+		l->stale = true;
+		break;
+	case ITS_TIME_IS_OVER:
+		stale_time_ends(l->client);
+		l->over = l->stale;
+		break;
+	case QUEUE_RUNS:
+		queue_runs();
+		if (l->over)
+			l->stale = false;
+		break;
+	case VRF_IS_FLUSHED:
+		meta_queue_free(zrouter.mq, &zvrf_default);
+		l->flushed = l->flushed || l->over;
+		break;
+	case NLATE:
+		break;
+	}
+}
+
+/* what is wrong, NULL: nothing */
+static const char *late_wrong(const struct late *l)
+{
+	if (is_stale_client(l->client) != l->stale)
+		return l->stale ? "the restart is ended before its time" : "the restart stays";
+	if (l->stale && stale_time_runs(l->client) == l->over)
+		return "the timer of the restart";
+	if ((l->live || (l->stale && !l->over)) && !present(ROUTE_LATE))
+		return "a route is swept before its time";
+	if (l->over && !l->stale && !l->flushed && present(ROUTE_LATE))
+		return "a route stays";
+	return NULL;
+}
+
+static void every_order_with_a_late_queue(void)
+{
+	static const char *const names[NLATE] = { "next session", "end", "time over", "queue",
+						  "VRF flushed" };
+	unsigned int hold = zrouter.ribq->spec.hold, norders = 1, ran = 0;
+	const char *wrong = NULL;
+
+	zrouter.ribq->spec.hold = 0;
+	for (int i = 0; i < NLATE_EVENTS; i++)
+		norders *= NLATE;
+	for (unsigned int order = 0; order < norders && !wrong; order++) {
+		struct late l = {};
+		unsigned int left = order;
+		int i;
+
+		late_starts(&l);
+		for (i = 0; i < NLATE_EVENTS && !wrong; i++, left /= NLATE) {
+			if (!late_event_possible(&l, left % NLATE))
+				break;
+			late_event_happens(&l, left % NLATE);
+			wrong = late_wrong(&l);
+		}
+		ran += i == NLATE_EVENTS;
+		if (wrong) {
+			printf("  %s after", wrong);
+			for (left = order; i > 0; i--, left /= NLATE)
+				printf(" %s,", names[left % NLATE]);
+			printf("\n");
+		}
+		order_session_over(l.client, l.live);
+		queue_runs();
+	}
+	zrouter.ribq->spec.hold = hold;
+	printf("  %u orders of sessions before a late queue\n", ran);
+	check("in every order of sessions the end of a stale time ends its own restart alone",
+	      !wrong && ran > 1000);
+}
+
+/* the client gives graceful restart up in the VRF and takes it again while the end waits */
+static void restart_taken_up_again(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 9), *next;
+
+	session_ends(old);
+	stale_time_ends(old);
+	next = session(ZEBRA_ROUTE_BGP, 9);
+	gr_says(next, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+	gr_capable(next);
+	session_ends(next);
+	run_events_to("zebra_gr_delete_stale_info_client");
+	check("the end of a stale time leaves what the client said anew",
+	      is_stale_client(next) && stale_time_runs(next));
+	if (is_stale_client(next))
+		stale_time_over(next);
+	check("that goes with its own time", !is_stale_client(next));
+}
+
 static void default_vrf(void)
 {
 	struct vrf *def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
@@ -961,6 +1150,8 @@ int main(int argc, char **argv)
 	restored_mac();
 	evpn_off_over_a_restart();
 	vrf_ends_with_the_stale_time();
+	restart_taken_up_again();
+	every_order_with_a_late_queue();
 
 	printf("end.\n");
 	return failed;
