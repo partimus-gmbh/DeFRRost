@@ -442,17 +442,27 @@ struct zfdb_dev_do zfdb_dev_step(struct zfdb_dev_obj *obj, const struct zfdb_dev
 
 /* ---- the table ---- */
 
-static int entry_cmp(const struct zfdb_dev_entry *a, const struct zfdb_dev_entry *b)
+static int key_cmp(const struct zfdb_dev_key *a, const struct zfdb_dev_key *b)
 {
-	int ret = numcmp(a->key.ifindex, b->key.ifindex);
+	int ret = numcmp(a->ifindex, b->ifindex);
 
 	if (!ret)
-		ret = numcmp(a->key.incarnation, b->key.incarnation);
+		ret = numcmp(a->incarnation, b->incarnation);
 	if (!ret)
-		ret = numcmp(a->key.vni, b->key.vni);
+		ret = numcmp(a->vni, b->vni);
 	if (!ret)
-		ret = memcmp(&a->key.mac, &b->key.mac, sizeof(a->key.mac));
+		ret = memcmp(&a->mac, &b->mac, sizeof(a->mac));
 	return ret;
+}
+
+bool zfdb_dev_key_same(const struct zfdb_dev_key *a, const struct zfdb_dev_key *b)
+{
+	return !key_cmp(a, b);
+}
+
+static int entry_cmp(const struct zfdb_dev_entry *a, const struct zfdb_dev_entry *b)
+{
+	return key_cmp(&a->key, &b->key);
 }
 
 static int entry_held_cmp(const struct zfdb_dev_entry *a, const struct zfdb_dev_entry *b)

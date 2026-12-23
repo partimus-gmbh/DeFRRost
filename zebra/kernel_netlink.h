@@ -331,6 +331,20 @@ struct netlink_batch_msg {
  */
 extern const struct netlink_batch_msg *netlink_batch_msg_of(const struct netlink_batch_msg *msgs,
 							    size_t n, uint32_t seq, size_t *hint);
+/*
+ * Send n requests in one call that do not depend on each other's answers, the
+ * messages msgs of buf, and read what the kernel says to them. The kernel works
+ * on them in their order. One without NLM_F_ACK that it takes has no answer,
+ * so the last one has to have one: a GET, or a command with NLM_F_ACK.
+ * said() gets each answer with the owner of its message and the errno of an
+ * error (a positive value, else 0). It tells of errors, none is an error line.
+ * 0 once the last request has its answer, and every other one that said() did
+ * not hear of was taken. Else a negative errno: the answers that are missing
+ * are lost.
+ */
+extern int netlink_talk_together(struct nlsock *nl, void *buf, size_t len,
+				 const struct netlink_batch_msg *msgs, size_t n,
+				 void (*said)(void *owner, struct nlmsghdr *h, int err));
 extern int netlink_talk_filter(struct nlmsghdr *h, int startup, void *arg);
 /*
  * Send n and read its reply, as expect says (NETLINK_EXPECT_ONE: a GET's

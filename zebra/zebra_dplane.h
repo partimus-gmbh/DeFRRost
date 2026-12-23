@@ -1287,6 +1287,8 @@ struct dplane_tc_own *dplane_ctx_get_tc_own(struct zebra_dplane_ctx *ctx);
  * The VXLAN device's row of a MAC and what it is to be. The kernel provider
  * looks and writes until it is so, zfdb_dev_next() says how. What was queued
  * before is in the kernel first, and what is queued behind comes after it.
+ * Only entries of the bridge and neighbors are passed by the operations that
+ * go with one in front of them, see kernel_dplane_process_func().
  */
 struct dplane_fdb_dev {
 	struct zfdb_dev_key key;

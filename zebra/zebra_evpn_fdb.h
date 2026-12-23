@@ -250,6 +250,8 @@ struct zfdb_dev_key {
 	struct ethaddr mac;
 };
 
+extern bool zfdb_dev_key_same(const struct zfdb_dev_key *a, const struct zfdb_dev_key *b);
+
 /* The pause behind a failure doubles from ZEVPN_PACE_HOLD_FIRST up to here */
 #define ZFDB_DEV_PAUSE_MAX 10000000
 
