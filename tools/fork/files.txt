@@ -507,6 +507,8 @@ tests/zebra/test_zebra_evpn_port.h
 tests/zebra/test_zebra_evpn_port_loop.c
 tests/zebra/test_zebra_evpn_req.c
 tests/zebra/test_zebra_gr_sweep.c
+tests/zebra/test_zebra_l2_ports.c
+tests/zebra/test_zebra_l2_ports.h
 tests/zebra/test_zebra_nhg_fib.c
 tests/zebra/test_zebra_nhg_fib.h
 tests/zebra/test_zebra_nhg_fib_state.c
@@ -525,6 +527,7 @@ tests/zebra/test_zebra_tc_ident.c
 tests/zebra/test_zebra_tc_ident.h
 tests/zebra/test_zebra_vrf_inventory.c
 tests/zebra/test_zebra_vrf_settings.c
+tests/zebra/test_zebra_vrf_table.c
 tests/zebra/test_zebra_vrf_told.c
 tests/zebra/test_zebra_vrrp_inst.c
 tests/zebra/test_zebra_vxlan_sg.c

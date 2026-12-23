@@ -294,7 +294,7 @@ static struct interface *vxlan_dev(const char *name, bool single)
 	inet_pton(AF_INET, "192.0.2.1", &zif->l2info.vxl.vtep_ip.ipaddr_v4);
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bridge->ifindex;
-	zif->brslave_info.br_if = bridge;
+	zebra_l2_port_bridge_set(zif, bridge);
 	zif->l2info.vxl.vni_info.iftype = single ? ZEBRA_VXLAN_IF_SVD : ZEBRA_VXLAN_IF_VNI;
 	set_up(vx, true);
 	return vx;
@@ -920,7 +920,7 @@ static struct interface *port_new(void)
 
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bridge->ifindex;
-	zif->brslave_info.br_if = bridge;
+	zebra_l2_port_bridge_set(zif, bridge);
 	set_up(port, true);
 	return port;
 }
@@ -1568,7 +1568,7 @@ static void device_bridge_late_rows(void)
 	unsigned int first;
 
 	zif->brslave_info.bridge_ifindex = IFINDEX_INTERNAL;
-	zif->brslave_info.br_if = NULL;
+	zebra_l2_port_bridge_set(zif, NULL);
 	zif->l2info.vxl.vni_info.vni.vni = 101;
 	declare(BD("bd1", "101"));
 	kernel_reads_end();
@@ -2650,6 +2650,226 @@ static void ep_filter_session_rows(void)
 }
 
 /*
+ * bgpd starts again, and zebra sees the end of its old session after the new
+ * one had its replay: the new one has the L3VNI, whatever the old one's end is.
+ */
+static void ep_filter_late_close_rows(void)
+{
+	struct zserv *before = bgpd_session();
+	unsigned int first;
+
+	ep_devices();
+	ep_declare(true, "");
+	zebra_l2_vxlanif_update_access_vlan(if_lookup_by_name(ep_l3.name, VRF_DEFAULT), 10);
+	bgpd_back();
+	bgpd_ask_all();
+	kernel_reads_end();
+	zebra_settle();
+	ep_filters(705, RED_ID, true);
+	bgpd_close(before, true);
+	first = sent_count();
+	ep_l3.source = EP_B;
+	link_message(&ep_l3);
+	check_ep("filters: the old bgpd closes late, the L3VNI is withdrawn from the new one",
+		 first, "-4001");
+}
+
+/* The other order: the new session has asked for nothing yet, so it was told of nothing. */
+static void ep_filter_early_hello_rows(void)
+{
+	unsigned int first;
+
+	ep_devices();
+	ep_declare(true, "");
+	zebra_l2_vxlanif_update_access_vlan(if_lookup_by_name(ep_l3.name, VRF_DEFAULT), 10);
+	ep_filters(705, RED_ID, true);
+	first = sent_count();
+	bgpd_connect();
+	ep_l3.source = EP_B;
+	link_message(&ep_l3);
+	check_ep("filters: what the old bgpd was told is not withdrawn from the new one", first,
+		 "");
+}
+
+/*
+ * The rows of remote hosts the kernel has: the VXLAN device's by VNI, its
+ * bridge's by the VLAN on the port, and the neighbors by their device. All are
+ * of one MAC and one address.
+ */
+enum row_kind { ROW_DEVICE, ROW_BRIDGE, ROW_NEIGH };
+
+static struct row {
+	enum row_kind kind;
+	const struct interface *ifp;
+	uint32_t key;
+} rows[16];
+static unsigned int nr_rows;
+
+static void row_end(enum row_kind kind, const struct interface *ifp, uint32_t key, bool any)
+{
+	unsigned int i, n = 0;
+
+	for (i = 0; i < nr_rows; i++)
+		if (rows[i].kind != kind || rows[i].ifp != ifp || (!any && rows[i].key != key))
+			rows[n++] = rows[i];
+	nr_rows = n;
+}
+
+static void row_new(enum row_kind kind, const struct interface *ifp, uint32_t key)
+{
+	row_end(kind, ifp, key, false);
+	assert(nr_rows < array_size(rows));
+	rows[nr_rows++] = (struct row){ .kind = kind, .ifp = ifp, .key = key };
+}
+
+enum zebra_dplane_result __wrap_dplane_rem_mac_add(const struct interface *ifp,
+						   const struct interface *bridge_ifp,
+						   vlanid_t vid, const struct ethaddr *mac,
+						   vni_t vni, struct ipaddr *vtep_ip, bool sticky,
+						   uint32_t nhg_id, bool was_static)
+{
+	row_new(ROW_DEVICE, ifp, vni);
+	row_new(ROW_BRIDGE, ifp, vid);
+	return __real_dplane_rem_mac_add(ifp, bridge_ifp, vid, mac, vni, vtep_ip, sticky, nhg_id,
+					 was_static);
+}
+
+/* a delete without a VLAN is one of every VLAN of the port, where the bridge filters */
+enum zebra_dplane_result __wrap_dplane_rem_mac_del(const struct interface *ifp,
+						   const struct interface *bridge_ifp,
+						   vlanid_t vid, const struct ethaddr *mac,
+						   vni_t vni, struct ipaddr *vtep_ip)
+{
+	const struct zebra_if *br_zif = bridge_ifp->info;
+
+	row_end(ROW_DEVICE, ifp, vni, false);
+	row_end(ROW_BRIDGE, ifp, vid, !vid && IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif));
+	return __real_dplane_rem_mac_del(ifp, bridge_ifp, vid, mac, vni, vtep_ip);
+}
+
+enum zebra_dplane_result __wrap_dplane_rem_mac_net_del(const struct interface *ifp,
+						       const struct interface *bridge_ifp,
+						       const struct ethaddr *mac, vni_t vni,
+						       const struct ipaddr *vtep_ip)
+{
+	row_end(ROW_DEVICE, ifp, vni, false);
+	return __real_dplane_rem_mac_net_del(ifp, bridge_ifp, mac, vni, vtep_ip);
+}
+
+enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
+						     const struct ipaddr *ip,
+						     const struct ethaddr *mac, uint32_t flags,
+						     bool was_static)
+{
+	row_new(ROW_NEIGH, ifp, 0);
+	return __real_dplane_rem_neigh_add(ifp, ip, mac, flags, was_static);
+}
+
+enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *ifp,
+							const struct ipaddr *ip)
+{
+	row_end(ROW_NEIGH, ifp, 0, false);
+	return __real_dplane_rem_neigh_delete(ifp, ip);
+}
+
+/* "VNI 101 on ep101, VLAN 0 on ep101, neighbor on epbr701", in the order they came */
+static void check_rows(const char *name, const char *want)
+{
+	char got[256] = "";
+	unsigned int i;
+
+	for (i = 0; i < nr_rows; i++) {
+		size_t n = strlen(got);
+
+		snprintfrr(got + n, sizeof(got) - n, "%s", n ? ", " : "");
+		n = strlen(got);
+		if (rows[i].kind == ROW_NEIGH)
+			snprintfrr(got + n, sizeof(got) - n, "neighbor on %s", rows[i].ifp->name);
+		else
+			snprintfrr(got + n, sizeof(got) - n, "%s %u on %s",
+				   rows[i].kind == ROW_DEVICE ? "VNI" : "VLAN", rows[i].key,
+				   rows[i].ifp->name);
+	}
+	check(name, got, want);
+}
+
+/* bgpd tells a host with an address behind 192.0.2.2, or that it is gone */
+static void remote_host(vni_t vni, bool there)
+{
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 }, ip = { .ipa_type = IPADDR_V4 }, no_ip = {};
+	const struct zserv *client = bgpd_session();
+	esi_t no_esi = {};
+
+	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
+	inet_pton(AF_INET, "10.1.0.9", &ip.ipaddr_v4);
+	if (there) {
+		zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, vni, &vtep,
+						  VXLAN_FLOOD_HEAD_END_REPL, client);
+		/* its MAC route, then the one with the address */
+		zebra_rib_queue_evpn_rem_macip_add(vni, &remote_mac, &no_ip, 0, 0, 0, &vtep,
+						   &no_esi, &vtep, client);
+		zebra_rib_queue_evpn_rem_macip_add(vni, &remote_mac, &ip, 0, 0, 0, &vtep, &no_esi,
+						   &vtep, client);
+	} else {
+		zebra_rib_queue_evpn_rem_macip_del(vni, &remote_mac, &no_ip, &vtep, client);
+		zebra_rib_queue_evpn_rem_macip_del(vni, &remote_mac, &ip, &vtep, client);
+	}
+	queue_settle();
+}
+
+/*
+ * A bridge without a filter has remote hosts of a VNI, then it begins to
+ * filter and the VNI has no VLAN. Its rows have none either, and no SVI is
+ * found any more: they go with whatever ends them, none is left to nobody.
+ */
+enum rows_end { END_ADDRESS, END_DOWN, END_UNDECLARED, END_WITHDRAWN, END_VLAN, ROWS_ENDS };
+
+static const char *const rows_end_name[ROWS_ENDS] = {
+	[END_ADDRESS] = "another address",     [END_DOWN] = "the device goes down",
+	[END_UNDECLARED] = "it is undeclared", [END_WITHDRAWN] = "bgpd withdraws the host",
+	[END_VLAN] = "it gets a VLAN",
+};
+static enum rows_end rows_end;
+
+static void ep_filter_host_rows(void)
+{
+	char name[96];
+
+	ep_devices();
+	ep_declare(false, BD("bd1", "101"));
+	nr_rows = 0;
+	remote_host(101, true);
+	check_rows("filter, hosts: the kernel has the remote host",
+		   "VNI 101 on ep101, VLAN 0 on ep101, neighbor on epbr701");
+	ep_filters(701, RED_ID, true);
+
+	switch (rows_end) {
+	case END_ADDRESS:
+		ep_101.source = EP_B;
+		link_message(&ep_101);
+		break;
+	case END_DOWN:
+		ep_101.down = true;
+		link_message(&ep_101);
+		break;
+	case END_UNDECLARED:
+		ep_declare(false, "");
+		break;
+	case END_WITHDRAWN:
+		remote_host(101, false);
+		break;
+	case END_VLAN:
+		zebra_l2_vxlanif_update_access_vlan(if_lookup_by_name("ep101", VRF_DEFAULT), 10);
+		break;
+	case ROWS_ENDS:
+		break;
+	}
+	snprintfrr(name, sizeof(name), "filter, hosts: %s, no row is left behind",
+		   rows_end_name[rows_end]);
+	check_rows(name, rows_end == END_VLAN ? "VNI 101 on ep101, VLAN 10 on ep101" : "");
+}
+
+/*
  * A bridge stops filtering VLANs, so it is the SVI itself, and the next
  * message of its port ends early with another address in it.
  */
@@ -2873,6 +3093,38 @@ static void ep_source(const struct interface *vx, vni_t vni, bool single, const 
 				  .in = bridge->ifindex };
 
 	link_message(&says);
+}
+
+/*
+ * Remote hosts when the bridge begins to filter, on a single device, whose port has the VLANs of its other VNIs: the
+ * same MAC in one of those stays.
+ */
+static void ep_filter_single_host_rows(void)
+{
+	struct zebra_if *br_zif = bridge->info;
+	struct hash *vnis = zebra_vxlan_vni_table_create();
+	struct zebra_vxlan_vni carried = { .vni = 101 };
+	struct interface *vx;
+
+	br_zif->l2info.br.bridge.vlan_aware = false;
+	set_up(bridge, true);
+	vx = vxlan_dev("vxs", true);
+	link_told(vx);
+	zebra_vxlan_if_add(vx);
+	(void)hash_get(vnis, &carried, zebra_vxlan_vni_alloc);
+	carried = (struct zebra_vxlan_vni){ .vni = 102, .access_vlan = 12 };
+	(void)hash_get(vnis, &carried, zebra_vxlan_vni_alloc);
+	zebra_vxlan_if_vni_table_add_update(vx, vnis);
+	ep_declare(false, BD("bd1", "101") "," BD("bd2", "102"));
+	nr_rows = 0;
+	remote_host(101, true);
+	br_zif->l2info.br.bridge.vlan_aware = true;
+	remote_host(102, true);
+	check_rows("filter, hosts, a single device: the kernel has both",
+		   "VNI 101 on vxs, VLAN 0 on vxs, neighbor on br, VNI 102 on vxs, VLAN 12 on vxs");
+	ep_source(vx, 101, true, EP_B);
+	check_rows("filter, hosts, a single device: the other VNI keeps its rows",
+		   "VLAN 0 on vxs, VNI 102 on vxs, VLAN 12 on vxs");
 }
 
 /* Another case of the segment, with a bgpd or without one */
@@ -3394,6 +3646,11 @@ int main(int argc, char **argv)
 	in_child("filters, messages end early: ran to the end", ep_filter_rows);
 	in_child("filters, a router MAC: ran to the end", ep_filter_mac_rows);
 	in_child("filters, another bgpd: ran to the end", ep_filter_session_rows);
+	in_child("filters, a late close: ran to the end", ep_filter_late_close_rows);
+	in_child("filters, an early hello: ran to the end", ep_filter_early_hello_rows);
+	for (rows_end = 0; rows_end < ROWS_ENDS; rows_end++)
+		in_child("filter, hosts: ran to the end", ep_filter_host_rows);
+	in_child("filter, hosts, a single device: ran to the end", ep_filter_single_host_rows);
 	in_child("other SVI: ran to the end", ep_other_svi_rows);
 	in_child("segment: ran to the end", ep_segment_rows);
 	printf("-- without a bgpd\n");

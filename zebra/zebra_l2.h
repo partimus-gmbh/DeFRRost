@@ -10,6 +10,7 @@
 #include <zebra.h>
 
 #include "if.h"
+#include "typesafe.h"
 #include "vlan.h"
 #include "vxlan.h"
 #include "zebra/zebra_vrf.h"
@@ -29,8 +30,11 @@ extern "C" {
 /* zebra L2 interface information - bridge slave (linkage to bridge) */
 struct zebra_l2info_brslave {
 	ifindex_t bridge_ifindex; /* Bridge Master */
-	struct interface *br_if;  /* Pointer to master */
+	struct interface *br_if;  /* Pointer to master, see zebra_l2_port_bridge_set() */
 };
+
+/* the ports of a bridge, by ifindex */
+PREDECL_RBTREE_NONUNIQ(zebra_brports);
 
 struct zebra_l2info_bond {
 	struct list *mbr_zifs; /* slaves using this bond as a master */
@@ -210,10 +214,11 @@ struct zebra_vxlan_vlan_array {
 #define IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(zif)                                     \
 	((zif)->l2info.br.bridge.vlan_aware == 1)
 
-extern void zebra_l2_map_slave_to_bridge(struct zebra_l2info_brslave *br_slave,
-					 struct zebra_ns *zns);
-extern void
-zebra_l2_unmap_slave_from_bridge(struct zebra_l2info_brslave *br_slave);
+extern void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if);
+extern void zebra_l2_bridge_ports_release(struct zebra_if *br_zif);
+extern void zebra_l2_bridge_port_walk(struct interface *br_if,
+				      int (*func)(struct interface *ifp, void *arg), void *arg);
+extern void zebra_l2_map_slave_to_bridge(struct zebra_if *zif, struct zebra_ns *zns);
 extern void
 zebra_l2_bridge_add_update(struct interface *ifp,
 			   const struct zebra_l2info_bridge *bridge_info);

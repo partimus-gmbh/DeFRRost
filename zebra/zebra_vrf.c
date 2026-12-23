@@ -223,9 +223,71 @@ static int zebra_vrf_enable(struct vrf *vrf)
 	return 0;
 }
 
+static struct other_route_table *other_table_find(struct zebra_vrf *zvrf, afi_t afi, safi_t safi,
+						  uint32_t table_id)
+{
+	struct other_route_table key = { .afi = afi, .safi = safi, .table_id = table_id };
+
+	return otable_find(&zvrf->other_tables, &key);
+}
+
+/* zvrf has the table by its number from now on, and gives it back at its end. */
+static void other_table_add(struct zebra_vrf *zvrf, afi_t afi, safi_t safi, uint32_t table_id,
+			    struct route_table *table)
+{
+	struct other_route_table *otable = XCALLOC(MTYPE_OTHER_TABLE, sizeof(*otable));
+
+	otable->afi = afi;
+	otable->safi = safi;
+	otable->table_id = table_id;
+	otable->table = table;
+	otable_add(&zvrf->other_tables, otable);
+}
+
+/*
+ * The VRF goes down: its number is good for nothing any more, so the routes it
+ * has in tables by their number leave them, and the kernel. A table can be
+ * another VRF's own.
+ */
+static void other_tables_routes_end(struct zebra_vrf *zvrf)
+{
+	struct other_route_table *otable;
+	struct route_entry *re, *next;
+	struct rib_table_info *info;
+	struct route_node *rn;
+	rib_dest_t *dest;
+
+	frr_each (otable, &zvrf->other_tables, otable) {
+		/* one that is no VRF's own and that this VRF made */
+		info = route_table_get_info(otable->table);
+		if (info->zvrf == zvrf)
+			info->zvrf = vrf_info_lookup(VRF_DEFAULT);
+
+		for (rn = route_top(otable->table); rn; rn = srcdest_route_next(rn)) {
+			bool gone = false;
+
+			dest = rib_dest_from_rnode(rn);
+			if (!dest)
+				continue;
+			RNODE_FOREACH_RE_SAFE (rn, re, next) {
+				if (re->vrf_id != zvrf_id(zvrf))
+					continue;
+				if (dest->selected_fib == re && !RIB_SYSTEM_ROUTE(re))
+					rib_uninstall_kernel(rn, re);
+				rib_unlink(rn, re);
+				gone = true;
+			}
+			/* another VRF's route takes the place, or the node goes */
+			if (gone && !rib_gc_dest(rn))
+				rib_queue_add(rn);
+		}
+	}
+}
+
 /* update the VRF ID of a routing table and their routing entries */
 static void zebra_vrf_disable_update_vrfid(struct zebra_vrf *zvrf, afi_t afi, safi_t safi)
 {
+	struct zebra_vrf *zvrf_default = vrf_info_lookup(VRF_DEFAULT);
 	struct route_table *table = zvrf->table[afi][safi];
 	struct rib_table_info *info;
 	struct route_entry *re, *nre;
@@ -242,12 +304,10 @@ static void zebra_vrf_disable_update_vrfid(struct zebra_vrf *zvrf, afi_t afi, sa
 	 * associated with the default VRF.
 	 */
 	info = route_table_get_info(table);
-	info->zvrf = vrf_info_lookup(VRF_DEFAULT);
+	info->zvrf = zvrf_default;
 
 	/* every route, the source-specific ones under their destination too */
 	rn = route_top(table);
-	if (rn)
-		empty_table = false;
 	while (rn) {
 		if (!rn->info) {
 			rn = srcdest_route_next(rn);
@@ -288,11 +348,17 @@ static void zebra_vrf_disable_update_vrfid(struct zebra_vrf *zvrf, afi_t afi, sa
 	}
 
 	zvrf->table[afi][safi] = NULL;
-	if (empty_table)
+	if (empty_table) {
+		zebra_router_release_table(zvrf, zvrf->table_id, afi, safi);
+		return;
+	}
+
+	/* the routes it keeps are those of a table of none now, the default VRF has it */
+	if (other_table_find(zvrf_default, afi, safi, zvrf->table_id))
 		zebra_router_release_table(zvrf, zvrf->table_id, afi, safi);
 	else
-		/* the routes it keeps are those of a table of none now */
-		zebra_redistribute_table_announce(table);
+		other_table_add(zvrf_default, afi, safi, zvrf->table_id, table);
+	zebra_redistribute_table_announce(table);
 }
 
 /* Callback upon disabling a VRF. */
@@ -346,18 +412,22 @@ static int zebra_vrf_disable(struct vrf *vrf)
 	/* clean-up work queues */
 	meta_queue_free(zrouter.mq, zvrf);
 
+	if (vrf->vrf_id != VRF_DEFAULT && !zebra_router_in_shutdown())
+		other_tables_routes_end(zvrf);
+
 	/* Cleanup (free) routing tables and NHT tables. */
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		/*
-		 * Set the table pointer to NULL as that
-		 * we no-longer need a copy of it, nor do we
-		 * own this data, the zebra_router structure
-		 * owns these tables.  Once we've cleaned up the
-		 * table, see rib_close_table above
-		 * we no-longer need this pointer.
+		 * The zebra_router structure owns these tables, the
+		 * VRF gives each one back that it took when it was
+		 * enabled. Once we've cleaned up the table, see
+		 * rib_close_table above, we no-longer need this
+		 * pointer.
 		 */
 		for (safi = SAFI_UNICAST; safi <= SAFI_MULTICAST; safi++) {
-			if (!zvrf->table[afi][safi] || vrf->vrf_id == VRF_DEFAULT) {
+			if (!zvrf->table[afi][safi])
+				continue;
+			if (vrf->vrf_id == VRF_DEFAULT) {
 				zebra_router_release_table(zvrf, zvrf->table_id, afi, safi);
 				zvrf->table[afi][safi] = NULL;
 				continue;
@@ -394,8 +464,7 @@ static int zebra_vrf_delete(struct vrf *vrf)
 
 	otable = otable_pop(&zvrf->other_tables);
 	while (otable) {
-		zebra_router_release_table(zvrf, otable->table_id,
-					   otable->afi, otable->safi);
+		zebra_router_release_table(zvrf, otable->table_id, otable->afi, otable->safi);
 		XFREE(MTYPE_OTHER_TABLE, otable);
 
 		otable = otable_pop(&zvrf->other_tables);
@@ -428,7 +497,7 @@ struct route_table *zebra_vrf_lookup_table_with_table_id(afi_t afi, safi_t safi,
 							 uint32_t table_id)
 {
 	struct zebra_vrf *zvrf = vrf_info_lookup(vrf_id);
-	struct other_route_table ort, *otable;
+	struct other_route_table *otable;
 
 	if (!zvrf)
 		return NULL;
@@ -439,11 +508,7 @@ struct route_table *zebra_vrf_lookup_table_with_table_id(afi_t afi, safi_t safi,
 	if (table_id == zvrf->table_id)
 		return zebra_vrf_table(afi, safi, vrf_id);
 
-	ort.afi = afi;
-	ort.safi = safi;
-	ort.table_id = table_id;
-	otable = otable_find(&zvrf->other_tables, &ort);
-
+	otable = other_table_find(zvrf, afi, safi, table_id);
 	if (otable)
 		return otable->table;
 
@@ -455,7 +520,6 @@ struct route_table *zebra_vrf_get_table_with_table_id(afi_t afi, safi_t safi,
 						      uint32_t table_id)
 {
 	struct zebra_vrf *zvrf = vrf_info_lookup(vrf_id);
-	struct other_route_table *otable;
 	struct route_table *table;
 
 	if (!zvrf)
@@ -474,12 +538,7 @@ struct route_table *zebra_vrf_get_table_with_table_id(afi_t afi, safi_t safi,
 	/* Create it as an `other` table */
 	table = zebra_router_get_table(zvrf, table_id, afi, safi);
 
-	otable = XCALLOC(MTYPE_OTHER_TABLE, sizeof(*otable));
-	otable->afi = afi;
-	otable->safi = safi;
-	otable->table_id = table_id;
-	otable->table = table;
-	otable_add(&zvrf->other_tables, otable);
+	other_table_add(zvrf, afi, safi, table_id, table);
 
 done:
 	return table;
