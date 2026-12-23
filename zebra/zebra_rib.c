@@ -4921,9 +4921,9 @@ static bool rib_route_is_kernels(const struct route_entry *re)
  * entire table on a down event let's look at
  * the few kernel routes we may have
  */
-static void
-rib_update_handle_kernel_route_down_possibility(struct route_node *rn,
-						struct route_entry *re)
+static void rib_update_handle_kernel_route_down_possibility(struct nhg_walk *walk,
+							    struct route_node *rn,
+							    struct route_entry *re)
 {
 	struct nexthop *nexthop = NULL;
 	bool alive = false;
@@ -4935,8 +4935,7 @@ rib_update_handle_kernel_route_down_possibility(struct route_node *rn,
 			break;
 		}
 
-		struct interface *ifp = if_lookup_by_index(nexthop->ifindex,
-							   nexthop->vrf_id);
+		struct interface *ifp = zebra_nhg_walk_interface(walk, nexthop);
 
 		if (!ifp || !if_is_up(ifp)) {
 			/* interface is not up, not alive */
@@ -4990,40 +4989,41 @@ rib_update_handle_kernel_route_down_possibility(struct route_node *rn,
  * The kernel dropped the route with the link of its last nexthop. Its daemon
  * need not notice, and need not be there.
  */
-static bool rib_route_went_with_device(const struct route_entry *re)
+static bool rib_route_went_with_device(struct nhg_walk *walk, const struct route_entry *re)
 {
 	return !RIB_SYSTEM_ROUTE(re) && CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED) &&
-	       !zebra_nhg_kernel_keeps_route(re->nhe);
+	       !zebra_nhg_kernel_keeps_route(walk, re->nhe);
 }
 
 /* The route is not in the kernel, and there is a device for it to go over again */
-static bool rib_route_is_missing(const struct route_node *rn, const struct route_entry *re)
+static bool rib_route_is_missing(struct nhg_walk *walk, const struct route_node *rn,
+				 const struct route_entry *re)
 {
 	const struct route_entry *fib = rib_dest_from_rnode(rn)->selected_fib;
 
 	return !RIB_SYSTEM_ROUTE(re) && (!fib || fib == re) &&
 	       !CHECK_FLAG(re->status,
 			   ROUTE_ENTRY_INSTALLED | ROUTE_ENTRY_QUEUED | ROUTE_ENTRY_REMOVED) &&
-	       zebra_nhg_has_way_out(re->nhe);
+	       zebra_nhg_has_way_out(walk, re->nhe);
 }
 
 /* Schedule route nodes to be processed if they match the types */
-static void rib_update_route_node(struct route_node *rn, rib_update_types_t types,
-				  enum rib_update_event event)
+static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
+				  rib_update_types_t types, enum rib_update_event event)
 {
 	struct route_entry *re, *next;
 	bool re_changed = false;
 
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
-		if (event == RIB_UPDATE_INTERFACE_DOWN && rib_route_went_with_device(re))
+		if (event == RIB_UPDATE_INTERFACE_DOWN && rib_route_went_with_device(walk, re))
 			UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
-		else if (event == RIB_UPDATE_KERNEL && rib_route_is_missing(rn, re))
+		else if (event == RIB_UPDATE_KERNEL && rib_route_is_missing(walk, rn, re))
 			re_changed = true;
 		else if ((event == RIB_UPDATE_INTERFACE_DOWN ||
 			  event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED) &&
 			 rib_route_is_kernels(re) &&
 			 types == rib_update_types_of(ZEBRA_ROUTE_KERNEL))
-			rib_update_handle_kernel_route_down_possibility(rn, re);
+			rib_update_handle_kernel_route_down_possibility(walk, rn, re);
 		else if (rib_update_types_has(types, re->type) ||
 			 (rib_route_is_kernels(re) &&
 			  rib_update_types_has(types, ZEBRA_ROUTE_KERNEL))) {
@@ -5037,8 +5037,8 @@ static void rib_update_route_node(struct route_node *rn, rib_update_types_t type
 }
 
 /* Schedule routes of a particular table (address-family) based on event. */
-static void rib_update_table_types(struct route_table *table, enum rib_update_event event,
-				   rib_update_types_t types)
+static void rib_update_table_types(struct nhg_walk *walk, struct route_table *table,
+				   enum rib_update_event event, rib_update_types_t types)
 {
 	struct route_node *rn;
 
@@ -5079,11 +5079,12 @@ static void rib_update_table_types(struct route_table *table, enum rib_update_ev
 		case RIB_UPDATE_INTERFACE_DOWN:
 		case RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED:
 		case RIB_UPDATE_KERNEL:
-			rib_update_route_node(rn, rib_update_types_of(ZEBRA_ROUTE_KERNEL), event);
+			rib_update_route_node(walk, rn, rib_update_types_of(ZEBRA_ROUTE_KERNEL),
+					      event);
 			break;
 		case RIB_UPDATE_RMAP_CHANGE:
 		case RIB_UPDATE_OTHER:
-			rib_update_route_node(rn, types, event);
+			rib_update_route_node(walk, rn, types, event);
 			break;
 		case RIB_UPDATE_MAX:
 			break;
@@ -5093,20 +5094,27 @@ static void rib_update_table_types(struct route_table *table, enum rib_update_ev
 
 void rib_update_table(struct route_table *table, enum rib_update_event event, int rtype)
 {
-	rib_update_table_types(table, event, rib_update_types_of(rtype));
+	struct nhg_walk walk;
+
+	zebra_nhg_walk_start(&walk);
+	rib_update_table_types(&walk, table, event, rib_update_types_of(rtype));
+	zebra_nhg_walk_end(&walk);
 }
 
 static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_update_types_t types)
 {
 	struct zebra_router_table *zrt;
+	struct nhg_walk walk;
 
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("%s: Handling VRF (ALL) event %s", __func__,
 			   rib_update_event2str(event));
 
+	zebra_nhg_walk_start(&walk);
 	/* Just iterate over all the route tables, rather than vrf lookups */
 	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables)
-		rib_update_table_types(zrt->table, event, types);
+		rib_update_table_types(&walk, zrt->table, event, types);
+	zebra_nhg_walk_end(&walk);
 }
 
 /* Whether the kernel can still have a route of its own for p with the nexthops nhg. */
