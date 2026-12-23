@@ -96,6 +96,7 @@ static void bgp_connect_timer(struct event *event);
 static void bgp_holdtime_timer(struct event *event);
 static void bgp_delayopen_timer(struct event *event);
 static void bgp_graceful_deferral_timer_expire(struct event *event);
+static void bgp_gr_fib_install_timer_expire(struct event *event);
 static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
 				     struct graceful_restart_info *gr_info);
 
@@ -996,6 +997,9 @@ bool bgp_gr_timer_start(struct bgp *bgp, afi_t afi, safi_t safi, struct event **
 	if (timer == &gr_info->t_route_select)
 		event_add_timer(bm->master, bgp_route_select_timer_expire, info,
 				BGP_ROUTE_SELECT_DELAY, timer);
+	else if (timer == &gr_info->t_fib_install)
+		event_add_timer(bm->master, bgp_gr_fib_install_timer_expire, info,
+				bgp->select_defer_time, timer);
 	else
 		event_add_timer(bm->master, bgp_graceful_deferral_timer_expire, info,
 				bgp->select_defer_time, timer);
@@ -1007,6 +1011,7 @@ void bgp_gr_info_timers_cancel(struct graceful_restart_info *gr_info)
 {
 	bgp_gr_timer_cancel(&gr_info->t_select_deferral);
 	bgp_gr_timer_cancel(&gr_info->t_select_deferral_tier2);
+	bgp_gr_timer_cancel(&gr_info->t_fib_install);
 	bgp_gr_timer_cancel(&gr_info->t_route_select);
 }
 
@@ -1058,7 +1063,6 @@ static void bgp_graceful_deferral_timer_expire(struct event *event)
 	afi_t afi;
 	safi_t safi;
 	struct bgp *bgp;
-	bool multihop_eors_pending = false;
 	bool tier2_gr;
 
 	info = EVENT_ARG(event);
@@ -1078,17 +1082,6 @@ static void bgp_graceful_deferral_timer_expire(struct event *event)
 	else
 		bgp->gr_info[afi][safi].select_defer_over = true;
 
-	/* Check if graceful restart deferral completion is needed */
-	if (BGP_SUPPRESS_FIB_ENABLED(bgp) &&
-	    bgp_gr_check_all_eors(bgp, afi, safi, &multihop_eors_pending) &&
-	    !bgp->gr_info[afi][safi].gr_deferred && bgp->gr_route_sync_pending) {
-		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%s: Triggering GR deferral completion from timer expiry for %s",
-				   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
-		bgp_process_gr_deferral_complete(bgp, afi, safi);
-		return;
-	}
-
 	/* Best path selection */
 	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 		zlog_debug("%s: Starting %s deferred path selection for %s, #routes %d -- timeout",
@@ -1099,6 +1092,22 @@ static void bgp_graceful_deferral_timer_expire(struct event *event)
 		 bgp->gr_info[afi][safi].gr_deferred);
 
 	bgp_do_deferred_path_selection(bgp, afi, safi);
+}
+
+/* zebra has not answered for every route of a table, and is waited for no more */
+static void bgp_gr_fib_install_timer_expire(struct event *event)
+{
+	struct afi_safi_info *info = EVENT_ARG(event);
+	struct bgp *bgp = info->bgp;
+	afi_t afi = info->afi;
+	safi_t safi = info->safi;
+
+	XFREE(MTYPE_TMP, info);
+	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+		zlog_debug("%s: %u routes of %s are not installed in time", bgp->name_pretty,
+			   bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt,
+			   get_afi_safi_str(afi, safi, false));
+	bgp_gr_installation_wait_over(bgp, afi, safi);
 }
 
 static bool bgp_update_delay_applicable(struct bgp *bgp)
@@ -1785,15 +1794,8 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 			zlog_debug("%s: GR check path select for %s, gr_deferred=%u",
 				   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
 				   bgp->gr_info[afi][safi].gr_deferred);
-		/*
-		 * Turn off t_select_deferral if wfi feature is not enabled or
-		 * if there are no routes for deferred calculation or if
-		 * the incoming safi does not support wfi feature.
-		 */
-		if (!BGP_SUPPRESS_FIB_ENABLED(bgp) || !bgp->gr_info[afi][safi].gr_deferred ||
-		    !bgp_fibupd_safi(safi)) {
-			bgp_gr_timer_cancel(&gr_info->t_select_deferral);
-		}
+		/* no directly connected neighbor is waited for any more */
+		bgp_gr_timer_cancel(&gr_info->t_select_deferral);
 
 		/*
 		 * If there are no pending EORs from multihop peers
@@ -1919,29 +1921,13 @@ static void bgp_gr_evaluate_mix_peer_type(struct bgp *bgp)
 static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
 				     struct graceful_restart_info *gr_info)
 {
-	if (!bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral))
+	/* no wait opens in an instance that ends, it would have no timer */
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 		return;
 
-	/*
-	 * This opens the wait of the table, once: one that ended while no
-	 * neighbor with the family was up opens here too, so what that end left
-	 * is taken back. route_sync* must be cleared, or zebra never gets the
-	 * matching UPDATE_COMPLETE, and a running tier-2 timer would end the new
-	 * wait before the multihop End-of-RIB.
-	 */
-	bgp_gr_timer_cancel(&gr_info->t_select_deferral_tier2);
-
-	gr_info->select_defer_over = false;
-	gr_info->select_defer_over_tier2 = false;
-	gr_info->select_defer_tier2_required = false;
-	gr_info->route_sync = false;
-	gr_info->route_sync_tier2 = false;
-
-	gr_info->af_enabled = true;
-	bgp->gr_route_sync_pending = true;
-
-	/* Inform zebra */
-	bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+	/* also one that ended while no neighbor with the family was up */
+	bgp_gr_table_open(bgp, afi, safi);
+	(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral);
 
 	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 		zlog_debug("%s: Started path-select deferral timer for %s, duration %ds",
