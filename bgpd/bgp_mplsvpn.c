@@ -1184,6 +1184,36 @@ bool bgp_path_has_l3vpn_labels(const struct bgp_path_info *path)
 	       !bgp_path_forwards_by_evpn(path);
 }
 
+/*
+ * A path of the VPN table of bgp_vpn that a peer sent, whatever subtype
+ * its admission gave it (an accept-own route is stored as imported), or the
+ * projection of an EVPN route a peer sent, which the retain rule keeps as
+ * it admits it: not one of this router (a static, an aggregate, a leak of
+ * a local instance).
+ */
+static bool vpn_leak_path_received(struct bgp *bgp_vpn, const struct bgp_path_info *bpi)
+{
+	if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED) || !bpi->peer ||
+	    bpi->peer == bgp_vpn->peer_self || bpi->type != ZEBRA_ROUTE_BGP)
+		return false;
+	if (bpi->extra && bpi->extra->vrfleak && bpi->extra->vrfleak->bgp_orig)
+		return false;
+	return bpi->sub_type == BGP_ROUTE_NORMAL || bpi->sub_type == BGP_ROUTE_IMPORTED;
+}
+
+/*
+ * The copy that is written into safi is the import of a VPN path that a peer
+ * sent, and it forwards through no other VRF: from, the source it was given,
+ * is the default instance.
+ */
+static bool leak_import_of_received(safi_t safi, const struct bgp_path_info *source_bpi,
+				    const struct bgp *from)
+{
+	return safi == SAFI_UNICAST && from->inst_type == BGP_INSTANCE_TYPE_DEFAULT &&
+	       is_pi_family_vpn(source_bpi) &&
+	       vpn_leak_path_received(bgp_dest_table(source_bpi->net)->bgp, source_bpi);
+}
+
 static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
 				      struct attr *new_attr, afi_t afi,
 				      safi_t safi,
@@ -1215,12 +1245,17 @@ static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
 
 	/*
 	 * The nexthop is invalid if its VRF device is down, or not known: a
-	 * copy leaked through the source's VRF forwards through it. The
-	 * default VRF has no such device.
+	 * copy leaked through the source's VRF forwards through it. For the
+	 * default VRF that is the loopback, which counts where it is known: an
+	 * export of the default instance has a label in zebra only while it is
+	 * up. An import of a route that a peer sent forwards to the peer's next
+	 * hop by the peer's label, whatever the loopback is.
 	 */
-	ifp = if_get_vrf_loopback(bgp_nexthop->vrf_id);
-	if (ifp ? !if_is_up(ifp) : bgp_nexthop->vrf_id != VRF_DEFAULT)
-		return false;
+	if (!leak_import_of_received(safi, source_bpi, bgp_nexthop)) {
+		ifp = if_get_vrf_loopback(bgp_nexthop->vrf_id);
+		if (ifp ? !if_is_up(ifp) : bgp_nexthop->vrf_id != VRF_DEFAULT)
+			return false;
+	}
 
 	/*
 	 * No nexthop tracking for redistributed routes, for routes leaked
@@ -3711,23 +3746,6 @@ bool vpn_path_is_accept_own_admission(const struct bgp_path_info *pi)
 	       !vpn_path_is_evpn_projection(pi) &&
 	       bgp_attr_exists(pi->attr, BGP_ATTR_COMMUNITIES) &&
 	       community_include(bgp_attr_get_community(pi->attr), COMMUNITY_ACCEPT_OWN);
-}
-
-/*
- * A path of the VPN table of bgp_vpn that a peer sent, whatever subtype
- * its admission gave it (an accept-own route is stored as imported), or the
- * projection of an EVPN route a peer sent, which the retain rule keeps as
- * it admits it: not one of this router (a static, an aggregate, a leak of
- * a local instance).
- */
-static bool vpn_leak_path_received(struct bgp *bgp_vpn, const struct bgp_path_info *bpi)
-{
-	if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED) || !bpi->peer ||
-	    bpi->peer == bgp_vpn->peer_self || bpi->type != ZEBRA_ROUTE_BGP)
-		return false;
-	if (bpi->extra && bpi->extra->vrfleak && bpi->extra->vrfleak->bgp_orig)
-		return false;
-	return bpi->sub_type == BGP_ROUTE_NORMAL || bpi->sub_type == BGP_ROUTE_IMPORTED;
 }
 
 /* A received path admitted by accept-own whose condition no longer holds. */
