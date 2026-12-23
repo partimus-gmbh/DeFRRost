@@ -94,8 +94,8 @@ static void gr_capable(struct zserv *client)
 	gr_capable_in(client, VRF_DEFAULT);
 }
 
-/* client is a session after its hello, which takes over a restart of its client */
-static void says_hello(struct zserv *client, uint8_t proto, unsigned short instance)
+/* client is a session after its hello */
+static void says_hello_only(struct zserv *client, uint8_t proto, unsigned short instance)
 {
 	memset(client, 0, sizeof(*client));
 	client->stale_up_to = RIB_CUT_NONE;
@@ -107,6 +107,12 @@ static void says_hello(struct zserv *client, uint8_t proto, unsigned short insta
 	TAILQ_INIT(&client->gr_info_queue);
 	zserv_client_connected(client);
 	zserv_client_identified(client);
+}
+
+/* the same with graceful restart: it takes over a restart of its client */
+static void says_hello(struct zserv *client, uint8_t proto, unsigned short instance)
+{
+	says_hello_only(client, proto, instance);
 	zebra_gr_client_reconnect(client);
 	gr_capable(client);
 }
@@ -119,6 +125,25 @@ static struct zserv *session(uint8_t proto, unsigned short instance)
 	client = &sessions[nsessions++];
 	says_hello(client, proto, instance);
 	return client;
+}
+
+/* one without graceful restart */
+static struct zserv *plain_session(uint8_t proto, unsigned short instance)
+{
+	struct zserv *client;
+
+	assert(nsessions < array_size(sessions));
+	client = &sessions[nsessions++];
+	says_hello_only(client, proto, instance);
+	return client;
+}
+
+/* zebra sees the end of the connection. A user of the session holds the object. */
+static void session_closes(struct zserv *client)
+{
+	client->ended = false;
+	client->busy_count = 1;
+	zserv_close_client(client);
 }
 
 /* the second in which everything happens but where a case says otherwise */
@@ -1165,6 +1190,263 @@ static void every_order_with_a_late_queue(void)
 	      !wrong && ran > 1000);
 }
 
+/* the VRFs of the routes that go by their VRF: each with a table of its own */
+#define RED_ID	   21
+#define RED_TABLE  1021
+#define BLUE_ID	   22
+#define BLUE_TABLE 1022
+/* the number of a table no VRF has */
+#define OWN_TABLE 2000
+
+static struct zebra_vrf zvrf_red_table, zvrf_blue_table;
+
+/* nothing of the queue is processed any more */
+static void queue_is_emptied(void)
+{
+	meta_queue_free(zrouter.mq, &zvrf_default);
+	meta_queue_free(zrouter.mq, &zvrf_red_table);
+	meta_queue_free(zrouter.mq, &zvrf_blue_table);
+}
+
+/* client sends the route n of the VRF for the table of that number, zebra queues it */
+static void queues_route(struct zserv *client, vrf_id_t vrf_id, uint32_t table_id, safi_t safi,
+			 uint8_t n)
+{
+	struct route_entry *re = zebra_rib_route_entry_new(vrf_id, client->proto, client->instance,
+							   0, no_nexthops.id, table_id, 0, 0, 0, 0);
+	struct prefix p = prefix_of(n);
+
+	re->session = zserv_client_number(client);
+	rib_add_multipath_nhe(AFI_IP, safi, &p, NULL, re, NULL, false, false);
+}
+
+static struct route_entry *entry_in(uint32_t table_id, safi_t safi, uint8_t n)
+{
+	struct route_table *in = zebra_router_find_table(&zvrf_default, table_id, AFI_IP, safi);
+	struct route_entry *re, *found = NULL;
+	struct prefix p = prefix_of(n);
+	struct route_node *rn;
+
+	rn = in ? srcdest_rnode_lookup(in, &p, NULL) : NULL;
+	if (!rn)
+		return NULL;
+	RNODE_FOREACH_RE (rn, re)
+		if (!CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			found = re;
+	route_unlock_node(rn);
+	return found;
+}
+
+/* the queue comes to the routes that wait in it, their next hops are nobody's */
+static void routes_enter(uint32_t table_id, safi_t safi, uint8_t first, uint8_t last)
+{
+	run_events_to("work_queue_run");
+	for (uint8_t n = first; n <= last; n++) {
+		struct route_entry *re = entry_in(table_id, safi, n);
+
+		if (!re)
+			continue;
+		/* zebra lets go of a group without a nexthop when it processes the route */
+		re->nhe = &no_nexthops;
+		re->nhe_id = no_nexthops.id;
+	}
+	queue_is_emptied();
+}
+
+static void sends_route(struct zserv *client, vrf_id_t vrf_id, uint32_t table_id, uint8_t n)
+{
+	queues_route(client, vrf_id, table_id, SAFI_UNICAST, n);
+	routes_enter(table_id, SAFI_UNICAST, n, n);
+}
+
+/* client has sent all its routes of the family in the VRF, and zebra sweeps */
+static void complete_in(struct zserv *client, vrf_id_t vrf_id, afi_t afi)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	stream_putl(s, afi);
+	stream_putl(s, afi == AFI_L2VPN ? SAFI_EVPN : SAFI_UNICAST);
+	stream_putl(s, vrf_id);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	queue_is_emptied();
+}
+
+/* the client's session in the VRFs with graceful restart: red, blue or both */
+static struct zserv *session_in(uint8_t proto, unsigned short instance, bool red, bool blue)
+{
+	struct zserv *client = session(proto, instance);
+
+	if (red)
+		gr_capable_in(client, RED_ID);
+	if (blue)
+		gr_capable_in(client, BLUE_ID);
+	return client;
+}
+
+/* nothing is left of the client */
+static void client_over(struct zserv *client)
+{
+	order_session_over(client, true);
+	queue_is_emptied();
+}
+
+/*
+ * A route map puts routes into tables by a number, of no VRF or of another one:
+ * they go with the end of the restart in their own VRF, wherever they are.
+ */
+static void tables_of_a_number(void)
+{
+	struct zserv *client = session_in(ZEBRA_ROUTE_BGP, 20, true, true);
+
+	sends_route(client, VRF_DEFAULT, OWN_TABLE, 101);
+	sends_route(client, VRF_DEFAULT, OWN_TABLE, 102);
+	sends_route(client, RED_ID, BLUE_TABLE, 103);
+	sends_route(client, RED_ID, BLUE_TABLE, 104);
+	sends_route(client, BLUE_ID, BLUE_TABLE, 105);
+	check("the routes are in the tables of their numbers",
+	      entry_in(OWN_TABLE, SAFI_UNICAST, 101) && entry_in(OWN_TABLE, SAFI_UNICAST, 102) &&
+		      entry_in(BLUE_TABLE, SAFI_UNICAST, 103) &&
+		      entry_in(BLUE_TABLE, SAFI_UNICAST, 104) &&
+		      entry_in(BLUE_TABLE, SAFI_UNICAST, 105));
+	session_ends(client);
+	client = session_in(ZEBRA_ROUTE_BGP, 20, true, true);
+	sends_route(client, VRF_DEFAULT, OWN_TABLE, 102);
+	sends_route(client, RED_ID, BLUE_TABLE, 104);
+
+	complete_in(client, VRF_DEFAULT, AFI_IP);
+	check("a route in a table of no VRF goes with the restart",
+	      !entry_in(OWN_TABLE, SAFI_UNICAST, 101));
+	check("a route in a table of no VRF that is sent again stays",
+	      entry_in(OWN_TABLE, SAFI_UNICAST, 102));
+	complete_in(client, BLUE_ID, AFI_IP);
+	check("the end of a VRF's restart takes its routes",
+	      !entry_in(BLUE_TABLE, SAFI_UNICAST, 105));
+	check("it leaves those of another VRF in its table",
+	      entry_in(BLUE_TABLE, SAFI_UNICAST, 103));
+	complete_in(client, RED_ID, AFI_IP);
+	check("a route in the table of another VRF goes with the restart of its own",
+	      !entry_in(BLUE_TABLE, SAFI_UNICAST, 103));
+	check("a route in the table of another VRF that is sent again stays",
+	      entry_in(BLUE_TABLE, SAFI_UNICAST, 104));
+	client_over(client);
+}
+
+/*
+ * A table that one VRF used by its number becomes another VRF's own: the
+ * routes that are in it already are still found by the VRF they are of.
+ */
+static void table_gets_a_vrf(void)
+{
+	struct zserv *client = session_in(ZEBRA_ROUTE_BGP, 21, true, false);
+	struct rib_table_info *info;
+
+	sends_route(client, RED_ID, OWN_TABLE + 1, 106);
+	info = rib_table_info(
+		zebra_router_find_table(&zvrf_default, OWN_TABLE + 1, AFI_IP, SAFI_UNICAST));
+	info->zvrf = &zvrf_blue_table;
+	session_ends(client);
+	client = session_in(ZEBRA_ROUTE_BGP, 21, true, false);
+	complete_in(client, RED_ID, AFI_IP);
+	check("a route goes with its VRF's restart when its table is another VRF's by then",
+	      !entry_in(OWN_TABLE + 1, SAFI_UNICAST, 106));
+	client_over(client);
+}
+
+/*
+ * bgpd has graceful restart in the EVPN VRF alone: what it imported from there
+ * into other VRFs goes with that restart, in every table.
+ */
+static void imports_in_tables_of_a_number(void)
+{
+	struct zserv *client;
+
+	zevpn_domain_select(&zvrf_default);
+	client = session_in(ZEBRA_ROUTE_BGP, 0, false, true);
+	sends_route(client, RED_ID, OWN_TABLE, 107);
+	sends_route(client, BLUE_ID, OWN_TABLE, 108);
+	session_ends(client);
+	client = session_in(ZEBRA_ROUTE_BGP, 0, false, true);
+	complete_in(client, VRF_DEFAULT, AFI_L2VPN);
+	check("an import in a table of no VRF goes with the EVPN VRF's restart",
+	      !entry_in(OWN_TABLE, SAFI_UNICAST, 107));
+	check("not one of a VRF with graceful restart of its own",
+	      entry_in(OWN_TABLE, SAFI_UNICAST, 108));
+	client_over(client);
+	zevpn_domain_select(NULL);
+}
+
+/* no client says that its multicast routes are complete: a restart keeps none */
+static void only_unicast_is_kept(void)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 22);
+
+	sends_route(client, VRF_DEFAULT, RT_TABLE_MAIN, 109);
+	queues_route(client, VRF_DEFAULT, RT_TABLE_MAIN, SAFI_MULTICAST, 110);
+	routes_enter(RT_TABLE_MAIN, SAFI_MULTICAST, 110, 110);
+	check("a multicast route is there", entry_in(RT_TABLE_MAIN, SAFI_MULTICAST, 110));
+	session_closes(client);
+	check("graceful restart keeps a unicast route", entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 109));
+	check("graceful restart keeps no multicast route",
+	      !entry_in(RT_TABLE_MAIN, SAFI_MULTICAST, 110));
+	queue_is_emptied();
+	stale_time_over(client);
+	queue_is_emptied();
+}
+
+/*
+ * A daemon without graceful restart is there again when zebra sees the end of
+ * its old session: that takes what the old one said, also what still waits in
+ * the queue, and nothing of the new one's.
+ */
+static void old_session_closes_last(void)
+{
+	struct zserv *old = plain_session(ZEBRA_ROUTE_ISIS, 23), *new;
+
+	sends_route(old, VRF_DEFAULT, RT_TABLE_MAIN, 111);
+	sends_route(old, VRF_DEFAULT, RT_TABLE_MAIN, 112);
+	sends_route(old, RED_ID, BLUE_TABLE, 113);
+	new = plain_session(ZEBRA_ROUTE_ISIS, 23);
+	sends_route(new, VRF_DEFAULT, RT_TABLE_MAIN, 112);
+	sends_route(new, RED_ID, BLUE_TABLE, 114);
+	queues_route(old, VRF_DEFAULT, RT_TABLE_MAIN, SAFI_UNICAST, 115);
+	queues_route(new, VRF_DEFAULT, RT_TABLE_MAIN, SAFI_UNICAST, 116);
+	session_closes(old);
+	check("an old session that closes last takes its routes",
+	      !entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 111) &&
+		      !entry_in(BLUE_TABLE, SAFI_UNICAST, 113));
+	check("an old session that closes last leaves the routes of the new one",
+	      entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 112) &&
+		      entry_in(BLUE_TABLE, SAFI_UNICAST, 114));
+	routes_enter(RT_TABLE_MAIN, SAFI_UNICAST, 111, 116);
+	check("its routes that wait in the queue go with it",
+	      !entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 115));
+	check("a route of the new session that waits in the queue stays",
+	      entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 116));
+	session_closes(new);
+	check("the last session takes the rest",
+	      !entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 112) &&
+		      !entry_in(BLUE_TABLE, SAFI_UNICAST, 114) &&
+		      !entry_in(RT_TABLE_MAIN, SAFI_UNICAST, 116));
+	queue_is_emptied();
+}
+
+/* each case with routes of several VRFs and tables, through zebra's queue */
+static void routes_by_their_vrf(void)
+{
+	vrf_with_routes(&zvrf_red_table, "red-t", RED_ID, RED_TABLE);
+	vrf_with_routes(&zvrf_blue_table, "blue-t", BLUE_ID, BLUE_TABLE);
+	zvrf_default.table[AFI_IP][SAFI_MULTICAST] =
+		zebra_router_get_table(&zvrf_default, RT_TABLE_MAIN, AFI_IP, SAFI_MULTICAST);
+	tables_of_a_number();
+	table_gets_a_vrf();
+	imports_in_tables_of_a_number();
+	only_unicast_is_kept();
+	old_session_closes_last();
+}
+
 /* the client gives graceful restart up in the VRF and takes it again while the end waits */
 static void restart_taken_up_again(void)
 {
@@ -1227,6 +1509,7 @@ int main(int argc, char **argv)
 	evpn_off_over_a_restart();
 	vrf_ends_with_the_stale_time();
 	restart_taken_up_again();
+	routes_by_their_vrf();
 	every_order_with_a_late_queue();
 
 	printf("end.\n");

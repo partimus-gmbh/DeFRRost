@@ -29,6 +29,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_mpls.h"
+#include "zebra/zebra_nhg.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -1092,6 +1093,53 @@ static void an_older_session_is_not_heard(void)
 	check("a session without a successor is heard", again);
 }
 
+static void queue_label(struct zserv *client, uint16_t command, mpls_label_t label)
+{
+	struct zapi_labels zl = { .type = ZEBRA_LSP_BGP, .local_label = label, .nexthop_num = 1 };
+	struct stream_fifo *fifo = stream_fifo_new();
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+
+	zl.nexthops[0].type = NEXTHOP_TYPE_IPV4;
+	zl.nexthops[0].gate.ipv4.s_addr = htonl(0xc0000202);
+	zl.nexthops[0].label_num = 1;
+	zl.nexthops[0].labels[0] = label;
+	zapi_labels_encode(s, command, &zl);
+	stream_fifo_push(fifo, s);
+	zserv_handle_commands(client, fifo);
+	stream_fifo_free(fifo);
+}
+
+/*
+ * What a daemon said of a label waits in zebra's queue when its session ends:
+ * the end takes the entries that are there, and an add that comes to its turn
+ * later would make one that nobody ends. A delete is done, and what the next
+ * session said is its own. Graceful restart keeps no label either.
+ */
+static void queued_labels_of_a_closed_session(bool graceful)
+{
+	struct zserv *old = live_session(ZEBRA_ROUTE_BGP, 15, 0, false), *new;
+	uint32_t queued = zebra_rib_meta_queue_size(), all;
+
+	if (graceful)
+		gr_capable(old);
+	mpls_enabled = true;
+	queue_label(old, ZEBRA_MPLS_LABELS_DELETE, 1001);
+	queue_label(old, ZEBRA_MPLS_LABELS_ADD, 1002);
+	queue_label(old, ZEBRA_MPLS_LABELS_REPLACE, 1003);
+	new = live_session(ZEBRA_ROUTE_BGP, 15, 0, false);
+	queue_label(new, ZEBRA_MPLS_LABELS_ADD, 1002);
+	all = zebra_rib_meta_queue_size() - queued;
+	zserv_close_client(old);
+	check(graceful ? "the labels a session queued go with its graceful end"
+		       : "the labels a session queued go with its end",
+	      all == 4 && zebra_rib_meta_queue_size() - queued == 2);
+	if (graceful)
+		unstale(old);
+	unlist(new);
+	mpls_enabled = false;
+	meta_queue_free(zrouter.mq, zebra_vrf_lookup_by_id(VRF_DEFAULT));
+}
+
 static void vrf_label_goes_with_its_session(void)
 {
 	struct vrf *red = vrf_get(10, "red");
@@ -1141,6 +1189,10 @@ int main(int argc, char **argv)
 	three_lives();
 	gr_to_the_next_asynchronous_session();
 	queued_remote_work_of_a_closed_session();
+	/* zebra has no next-hop group */
+	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test");
+	queued_labels_of_a_closed_session(true);
+	queued_labels_of_a_closed_session(false);
 
 	hook_register(zserv_client_close, record_close);
 	sibling_closes_with_a_session(true, 11);
