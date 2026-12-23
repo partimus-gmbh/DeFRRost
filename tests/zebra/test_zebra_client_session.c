@@ -75,7 +75,7 @@ static struct zserv *session(uint8_t proto, unsigned short instance, uint32_t se
 	client->sock = -1;
 	client->ended = true;
 	TAILQ_INIT(&client->gr_info_queue);
-	zserv_client_list_add_tail(&zrouter.client_list, client);
+	zserv_client_connected(client);
 	return client;
 }
 

@@ -171,7 +171,7 @@ static void says_hello(struct zserv *client, uint32_t session_id, bool synchrono
 
 	client->sock = -1;
 	TAILQ_INIT(&client->gr_info_queue);
-	zserv_client_list_add_tail(&zrouter.client_list, client);
+	zserv_client_connected(client);
 
 	zclient_create_header(s, ZEBRA_HELLO, VRF_DEFAULT);
 	stream_putc(s, ZEBRA_ROUTE_BGP);

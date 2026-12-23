@@ -435,6 +435,21 @@ extern void zserv_release_client(struct zserv *client);
 extern void zserv_close_client(struct zserv *client);
 
 /*
+ * A session is there: its daemon connected. It is the last of the client list
+ * from now on, which is in the order of the connections.
+ */
+extern void zserv_client_connected(struct zserv *client);
+
+/*
+ * The number that what the session client says is marked with
+ * (rib_session_is_stale()).
+ */
+static inline uint32_t zserv_client_number(const struct zserv *client)
+{
+	return client->generation;
+}
+
+/*
  * The session said who it is (its HELLO named a protocol): it joins the
  * sessions of the daemon's life of the same protocol and instance, or
  * starts a new life when that life has a session of its session id

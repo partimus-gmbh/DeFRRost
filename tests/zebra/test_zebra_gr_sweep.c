@@ -104,7 +104,7 @@ static void says_hello(struct zserv *client, uint8_t proto, unsigned short insta
 	/* zebra never frees it: the delete of an unreleased one waits */
 	client->ended = true;
 	TAILQ_INIT(&client->gr_info_queue);
-	zserv_client_list_add_tail(&zrouter.client_list, client);
+	zserv_client_connected(client);
 	zserv_client_identified(client);
 	zebra_gr_client_reconnect(client);
 	gr_capable(client);
@@ -232,7 +232,8 @@ static void link_entry(uint8_t n, struct route_entry *re)
 /* the client sends the route n */
 static void sends(struct zserv *client, uint8_t n)
 {
-	struct route_entry *re = entry(client->proto, client->instance, 0, client->generation);
+	struct route_entry *re = entry(client->proto, client->instance, 0,
+				       zserv_client_number(client));
 
 	re->uptime = NOW;
 	link_entry(n, re);
@@ -926,7 +927,7 @@ static bool imported_route_goes(struct zebra_vrf *underlay, struct zebra_vrf *te
 	zevpn_domain_select(underlay);
 	old = session(ZEBRA_ROUTE_BGP, 0);
 	gr_capable_in(old, vrf_id);
-	re = entry(ZEBRA_ROUTE_BGP, 0, 0, old->generation);
+	re = entry(ZEBRA_ROUTE_BGP, 0, 0, zserv_client_number(old));
 	re->vrf_id = zvrf_id(tenant);
 	re->uptime = NOW;
 	rn = srcdest_rnode_get(tenant->table[AFI_IP][SAFI_UNICAST], &p, NULL);
@@ -940,8 +941,8 @@ static bool imported_route_goes(struct zebra_vrf *underlay, struct zebra_vrf *te
 		zevpn_domain_select(NULL);
 	next = session(ZEBRA_ROUTE_BGP, 0);
 	gr_capable_in(next, vrf_id);
-	zebra_gr_process_client(AFI_L2VPN, vrf_id, ZEBRA_ROUTE_BGP, 0, old->generation, NOW + 1,
-				false);
+	zebra_gr_process_client(AFI_L2VPN, vrf_id, ZEBRA_ROUTE_BGP, 0, zserv_client_number(old),
+				NOW + 1, false);
 	run_events_to("zebra_gr_delete_stale_route_table_afi");
 	gone = CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED);
 	meta_queue_free(zrouter.mq, tenant);

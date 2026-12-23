@@ -177,7 +177,7 @@ int32_t zebra_gr_client_disconnect(struct zserv *client)
 	}
 
 	client->restart_time = monotime(&tv);
-	client->stale_up_to = rib_cut_raise(client->stale_up_to, client->generation);
+	client->stale_up_to = rib_cut_raise(client->stale_up_to, zserv_client_number(client));
 
 	/*
 	 * For all the GR instances the state is stale from now on. Start the

@@ -931,6 +931,13 @@ static void zserv_handle_client_fail(struct event *event)
 	zserv_close_client(client);
 }
 
+void zserv_client_connected(struct zserv *client)
+{
+	frr_with_mutex (&client_mutex) {
+		zserv_client_list_add_tail(&zrouter.client_list, client);
+	}
+}
+
 /*
  * Create a new client.
  *
@@ -974,10 +981,7 @@ static struct zserv *zserv_client_create(int sock)
 		vrf_bitmap_init(&client->neighinfo[afi]);
 	}
 
-	/* Add this client to linked list. */
-	frr_with_mutex (&client_mutex) {
-		zserv_client_list_add_tail(&zrouter.client_list, client);
-	}
+	zserv_client_connected(client);
 
 	struct frr_pthread_attr zclient_pthr_attrs = {
 		.start = frr_pthread_attr_default.start,

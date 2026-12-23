@@ -497,7 +497,7 @@ static void bgp_session(void)
 	bgp.sock = -1;
 	bgp.ended = true;
 	TAILQ_INIT(&bgp.gr_info_queue);
-	zserv_client_list_add_tail(&zrouter.client_list, &bgp);
+	zserv_client_connected(&bgp);
 }
 
 static double seconds(void)
