@@ -34,6 +34,7 @@ CASES = [
     "marks: a mark that two actions write is told as that of neither",
     "heads: one before its filters is none, one alone is somebody else's filter",
     "others: the first 16 are told, the rest counted with those that can mark",
+    "heads: one of another protocol or kind is none of the filter's",
     "clients: an add is refused in the ranges, a delete where it can name a row",
 ]
 
