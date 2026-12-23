@@ -189,6 +189,7 @@ static void every_order(void)
 		orders *= HAPPENINGS;
 		for (int order = 0; order < orders; order++) {
 			char what[128] = "a wait can end after";
+			bool heard = false;
 
 			reset();
 			for (int i = 0, rest = order; i < length; i++, rest /= HAPPENINGS) {
@@ -206,6 +207,7 @@ static void every_order(void)
 					gr_info->select_defer_over = true;
 					bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN,
 									 SAFI_EVPN);
+					heard = true;
 					break;
 				case ROUTE_GOES:
 					route_goes(&evpn, AFI_L2VPN, SAFI_EVPN, false);
@@ -215,6 +217,10 @@ static void every_order(void)
 				}
 			}
 			due(what, waits_can_end(&evpn), true);
+			/* no neighbor sends another End-of-RIB: only the timer would end it */
+			strlcat(what, ", the timer runs", sizeof(what));
+			if (heard)
+				due(what, event_is_scheduled(gr_info->t_select_deferral), false);
 		}
 	}
 }
