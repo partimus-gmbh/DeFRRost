@@ -27,7 +27,10 @@
  * - the checks that would fail first in APPLY refuse in VALIDATE:
  *   match rpki without its rule (bgpd without -M rpki), and taken once a
  *   rule "rpki" is installed; match script exactly where scripting is not
- *   built; two clauses that install one rule in one entry.
+ *   built; two clauses that install one rule in one entry;
+ * - every rule bgpd installs says what it reads beside the route and the
+ *   objects it names, and bgp_vpn_map_reads() finds each input that the VPN
+ *   policies follow, wherever in a map the rule stands.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -55,6 +58,7 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_route.h"
@@ -901,6 +905,286 @@ static void label_encapsulation_case(void)
 }
 
 /* the modules of bgpd that hold route-maps, with their callbacks */
+/*
+ * What a rule reads that changes without the route, the map or an object the
+ * rule names. The first three have their question, bgp_vpn_map_reads(): who
+ * changes one asks the VPN policies that read it. For the others nobody asks
+ * a VPN policy again, or the routes of the neighbor go and come with them.
+ */
+#define READS_GROUP	 (1U << 0) /* the name of the peer's group */
+#define READS_LOCAL_PREF (1U << 1) /* the default local preference */
+#define READS_RPKI	 (1U << 2) /* the validator */
+#define READS_SELECTION	 (1U << 3) /* the selected path, its multipaths */
+#define READS_METRIC	 (1U << 4) /* the metric of the next hop */
+#define READS_RTT	 (1U << 5)
+#define READS_RANDOM	 (1U << 6)
+#define READS_INTERFACE	 (1U << 7) /* the index of a name */
+#define READS_NEIGHBOR	 (1U << 8) /* addresses, AS numbers, flags */
+#define READS_SCRIPT	 (1U << 9)
+#define READS_ALIAS	 (1U << 10) /* the aliases of communities */
+#define READS_VRF_NAME	 (1U << 11)
+#define READS_ASKED	 (READS_GROUP | READS_LOCAL_PREF | READS_RPKI)
+
+static const struct {
+	bool set;
+	const char *rule;
+	const char *arg;
+	unsigned int reads;
+	/* where bgp_vpn_map_reads() says yes and the rule does not come to it */
+	unsigned int too_often;
+} reads_rows[] = {
+	{ false, "peer", "GOLD", READS_GROUP | READS_NEIGHBOR },
+	{ false, "peer", "192.0.2.1", READS_NEIGHBOR, READS_GROUP },
+	{ false, "peer", "local", 0, READS_GROUP },
+	{ false, "src-peer", "GOLD", READS_GROUP | READS_NEIGHBOR },
+	{ false, "src-peer", "192.0.2.1", READS_NEIGHBOR, READS_GROUP },
+	{ false, "alias", "A", READS_ALIAS },
+	{ false, "local-preference", "100", 0 },
+	{ false, "script", "S", READS_SCRIPT },
+	{ false, "ip address", "L", 0 },
+	{ false, "ip next-hop", "L", 0 },
+	{ false, "ip route-source", "L", READS_NEIGHBOR },
+	{ false, "ip address prefix-list", "L", 0 },
+	{ false, "ip next-hop prefix-list", "L", 0 },
+	{ false, "ip next-hop type", "blackhole", 0 },
+	{ false, "ip next-hop address", "192.0.2.1", 0 },
+	{ false, "ip route-source prefix-list", "L", READS_NEIGHBOR },
+	{ false, "ipv6 address", "L", 0 },
+	{ false, "ipv6 next-hop", "L", 0 },
+	{ false, "ipv6 next-hop address", "2001:db8::1", 0 },
+	{ false, "ipv6 next-hop prefix-list", "L", 0 },
+	{ false, "ipv6 address prefix-list", "L", 0 },
+	{ false, "ipv6 next-hop type", "blackhole", 0 },
+	{ false, "source-protocol", "bgp", 0 },
+	{ false, "as-path", "L", 0 },
+	{ false, "as-path-count", "3", 0 },
+	{ false, "community", "L", 0 },
+	{ false, "large-community", "L", 0 },
+	{ false, "extcommunity", "L", 0 },
+	{ false, "community-limit", "3", 0 },
+	{ false, "extcommunity-limit", "3", 0 },
+	{ false, "metric", "10", 0 },
+	{ false, "origin", "igp", 0 },
+	{ false, "probability", "50", READS_RANDOM },
+	{ false, "interface", "eth0", READS_INTERFACE },
+	{ false, "tag", "10", 0 },
+	{ false, "mac address", "L", 0 },
+	{ false, "evpn vni", "10", 0 },
+	{ false, "evpn l2vni", "10", 0 },
+	{ false, "evpn l3vni", "10", 0 },
+	{ false, "evpn rt2-mpls-label1", "10", 0 },
+	{ false, "evpn rt2-mpls-label2", "10", 0 },
+	{ false, "evpn rt5-mpls-label", "10", 0 },
+	{ false, "evpn route-type", "prefix", 0 },
+	{ false, "evpn rd", "65001:1", 0 },
+	{ false, "evpn default-route", NULL, 0 },
+	{ false, "source-vrf", "RED", READS_VRF_NAME },
+	/* what a neighbor sent, no question to the validator */
+	{ false, "rpki-extcommunity", "valid", 0 },
+	{ false, "vpn dataplane", "mpls", 0 },
+	{ false, "rpki", "invalid", READS_RPKI },
+	{ false, "aspa", "invalid", READS_RPKI },
+
+	{ true, "local-preference", "100", 0 },
+	{ true, "local-preference", "+10", READS_LOCAL_PREF },
+	{ true, "local-preference", "-10", READS_LOCAL_PREF },
+	{ true, "local-preference", "rtt", READS_RTT },
+	{ true, "local-preference", "+rtt", READS_RTT | READS_LOCAL_PREF },
+	{ true, "local-preference", "-rtt", READS_RTT | READS_LOCAL_PREF },
+	{ true, "local-preference", "igp", READS_METRIC },
+	{ true, "local-preference", "+igp", READS_METRIC | READS_LOCAL_PREF },
+	{ true, "local-preference", "-aigp", READS_LOCAL_PREF },
+	{ true, "weight", "10", 0 },
+	{ true, "weight", "+rtt", READS_RTT },
+	{ true, "weight", "igp", READS_METRIC },
+	{ true, "metric", "10", 0 },
+	{ true, "metric", "+10", 0 },
+	{ true, "metric", "-10", 0 },
+	{ true, "metric", "rtt", READS_RTT },
+	{ true, "metric", "igp", READS_METRIC },
+	{ true, "metric", "aigp", 0 },
+	{ true, "distance", "10", 0 },
+	{ true, "aigp-metric", "10", 0 },
+	{ true, "aigp-metric", "igp-metric", READS_METRIC },
+	{ true, "evpn gateway-ip ipv4", "192.0.2.1", 0 },
+	{ true, "evpn gateway-ip ipv6", "2001:db8::1", 0 },
+	{ true, "extcommunity evpn rmac", "00:00:5e:00:53:01", 0 },
+	{ true, "evpn l2vni", "10", 0 },
+	{ true, "evpn l3vni", "10", 0 },
+	{ true, "evpn rt2-mpls-label1", "10", 0 },
+	{ true, "evpn rt2-mpls-label2", "10", 0 },
+	{ true, "evpn rt5-mpls-label", "10", 0 },
+	{ true, "table", "10", 0 },
+	{ true, "sr-te color", "10", 0 },
+	{ true, "ip next-hop", "192.0.2.1", 0 },
+	{ true, "ip next-hop", "peer-address", READS_NEIGHBOR },
+	{ true, "ip next-hop", "unchanged", 0 },
+	{ true, "label-index", "10", 0 },
+	{ true, "as-path prepend", "65001", 0 },
+	{ true, "as-path exclude", "65001", READS_NEIGHBOR },
+	{ true, "as-path replace", "65001", READS_NEIGHBOR },
+	{ true, "origin", "igp", 0 },
+	{ true, "atomic-aggregate", NULL, 0 },
+	{ true, "aggregator as", "65001 192.0.2.1", 0 },
+	{ true, "community", "65001:1", 0 },
+	{ true, "comm-list-delete", "L delete", 0 },
+	{ true, "comm-list-add", "L add", 0 },
+	{ true, "comm-list-replace", "L replace", 0 },
+	{ true, "extended-comm-list", "L delete", 0 },
+	{ true, "large-community", "65001:1:1", 0 },
+	{ true, "large-comm-list", "L delete", 0 },
+	{ true, "ipv4 vpn next-hop", "192.0.2.1", 0 },
+	{ true, "ipv6 vpn next-hop", "2001:db8::1", 0 },
+	{ true, "originator-id", "192.0.2.1", 0 },
+	{ true, "extcommunity rt", "65001:1", 0 },
+	{ true, "extcommunity nt", "192.0.2.1:0", 0 },
+	{ true, "extcommunity soo", "65001:1", 0 },
+	{ true, "extcommunity color", "10", 0 },
+	{ true, "extcommunity", "none", 0 },
+	{ true, "extcommunity bandwidth", "100", READS_NEIGHBOR },
+	{ true, "extcommunity bandwidth", "cumulative", READS_NEIGHBOR | READS_SELECTION },
+	{ true, "extcommunity bandwidth", "num-multipaths", READS_NEIGHBOR | READS_SELECTION },
+	{ true, "tag", "10", 0 },
+	{ true, "l3vpn next-hop encapsulation", "gre", 0 },
+	{ true, "ipv6 next-hop global", "2001:db8::1", 0 },
+	{ true, "ipv6 next-hop prefer-global", NULL, 0 },
+	{ true, "ipv6 next-hop local", "fe80::1", 0 },
+	{ true, "ipv6 next-hop peer-address", NULL, READS_NEIGHBOR },
+};
+
+static const struct {
+	enum bgp_vpn_map_input input;
+	unsigned int bit;
+} reads_inputs[] = {
+	{ BGP_VPN_MAP_PEER_GROUP, READS_GROUP },
+	{ BGP_VPN_MAP_LOCAL_PREF, READS_LOCAL_PREF },
+	{ BGP_VPN_MAP_RPKI, READS_RPKI },
+};
+
+static const struct route_map_rule_cmd stub_aspa_cmd = {
+	"aspa",
+	stub_match,
+	stub_compile,
+	stub_free,
+};
+
+struct reads_walk {
+	bool set;
+	bool ok;
+	unsigned int rules;
+};
+
+static void reads_rule_has_row(const struct route_map_rule_cmd *cmd, void *arg)
+{
+	struct reads_walk *walk = arg;
+	size_t r;
+
+	walk->rules++;
+	for (r = 0; r < array_size(reads_rows); r++)
+		if (reads_rows[r].set == walk->set && strmatch(reads_rows[r].rule, cmd->str))
+			return;
+	printf("   %s %s: nobody said what it reads\n", walk->set ? "set" : "match", cmd->str);
+	walk->ok = false;
+}
+
+/* What bgp_vpn_map_reads() says of map, as READS_ bits. */
+static unsigned int map_reads(const struct route_map *map)
+{
+	unsigned int said = 0;
+	size_t i;
+
+	for (i = 0; i < array_size(reads_inputs); i++)
+		if (bgp_vpn_map_reads(map, reads_inputs[i].input))
+			said |= reads_inputs[i].bit;
+	return said;
+}
+
+static bool reads_rule_add(struct route_map_index *entry, size_t r)
+{
+	enum rmap_compile_rets ret;
+
+	if (reads_rows[r].set)
+		ret = route_map_add_set(entry, reads_rows[r].rule, reads_rows[r].arg);
+	else
+		ret = route_map_add_match(entry, reads_rows[r].rule, reads_rows[r].arg,
+					  RMAP_EVENT_MATCH_ADDED);
+	if (ret != RMAP_COMPILE_SUCCESS)
+		printf("   %s %s %s: not taken (%d)\n", reads_rows[r].set ? "set" : "match",
+		       reads_rows[r].rule, reads_rows[r].arg ? reads_rows[r].arg : "", ret);
+	return ret == RMAP_COMPILE_SUCCESS;
+}
+
+/* The rule of row r in a map of two entries, in the one numbered place. */
+static bool reads_row_in_place(size_t r, unsigned int place)
+{
+	unsigned int want = (reads_rows[r].reads | reads_rows[r].too_often) & READS_ASKED, said;
+	struct route_map *map = route_map_get("READS");
+	bool ok = true;
+	int seq;
+
+	for (seq = 10; seq <= 30; seq += 10) {
+		struct route_map_index *entry = route_map_index_get(map, RMAP_PERMIT, seq);
+
+		if ((unsigned int)seq == place)
+			ok = reads_rule_add(entry, r);
+	}
+	said = map_reads(map);
+	if (ok && said != want) {
+		printf("   %s %s %s in entry %u: said %#x, want %#x\n",
+		       reads_rows[r].set ? "set" : "match", reads_rows[r].rule,
+		       reads_rows[r].arg ? reads_rows[r].arg : "", place, said, want);
+		ok = false;
+	}
+	route_map_delete(map);
+	return ok;
+}
+
+static void vpn_map_reads_cases(void)
+{
+	struct reads_walk match = { .set = false, .ok = true }, set = { .set = true, .ok = true };
+	struct route_map_index *entry;
+	unsigned int rows = 0, place;
+	struct route_map *map;
+	bool ok = true;
+	size_t r;
+
+	/* bgp_rpki.c is a module: runtime_cases() installed the stand-in of its other rule */
+	route_map_install_match(&stub_aspa_cmd);
+	printf("   optional rules: rpki stand-in, aspa stand-in, script %s\n",
+	       route_map_rule_cmd_find(false, "script") ? "built" : "not built");
+
+	route_map_rule_cmd_walk(false, reads_rule_has_row, &match);
+	route_map_rule_cmd_walk(true, reads_rule_has_row, &set);
+	printf("   %u match rules, %u set rules\n", match.rules, set.rules);
+	check("bgpd: every rule says what it reads beside the route",
+	      match.ok && set.ok && match.rules && set.rules);
+
+	for (r = 0; r < array_size(reads_rows); r++) {
+		if (!route_map_rule_cmd_find(reads_rows[r].set, reads_rows[r].rule)) {
+			printf("   %s %s: not installed\n", reads_rows[r].set ? "set" : "match",
+			       reads_rows[r].rule);
+			ok &= strmatch(reads_rows[r].rule, "script");
+			continue;
+		}
+		rows++;
+		for (place = 10; place <= 30; place += 10)
+			ok &= reads_row_in_place(r, place);
+	}
+	printf("   %u rows in 3 places\n", rows);
+	check("bgpd: a VPN policy's map is found to read what a rule of it reads", ok);
+
+	check("bgpd: no map and an empty map read nothing",
+	      map_reads(NULL) == 0 && map_reads(route_map_get("READS")) == 0);
+	map = route_map_get("READS");
+	entry = route_map_index_get(map, RMAP_PERMIT, 10);
+	ok = map_reads(map) == 0;
+	entry = route_map_index_get(map, RMAP_PERMIT, 20);
+	entry->nextrm = XSTRDUP(MTYPE_ROUTE_MAP_NAME, "CALLED");
+	ok &= map_reads(map) == READS_ASKED;
+	check("bgpd: a map that calls another reads everything", ok);
+	route_map_delete(map);
+}
+
 static const struct frr_yang_module_info *const modules[] = {
 	&frr_filter_info,
 	&frr_route_map_info,
@@ -944,6 +1228,7 @@ int main(void)
 	label_set_cases();
 	label_set_elsewhere_case();
 	label_encapsulation_case();
+	vpn_map_reads_cases();
 
 	printf("end.\n");
 	/* a leak report at exit ends the program without a flush */
