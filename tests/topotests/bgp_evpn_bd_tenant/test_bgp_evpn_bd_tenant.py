@@ -529,7 +529,10 @@ def test_zebra_restarts_with_the_same_state(tgen):
     expect(routed(tgen, 100, "default", DEFAULT_L3VNI), "bd100 after the restart")
     expect(routed(tgen, 200, "RED", RED_L3VNI), "bd200 after the restart")
     after = {vni: host_path(tgen, vni)["lastUpdate"]["epoch"] for vni in HOSTS}
-    assert after == before, "r2 got the hosts' routes again"
+    # bgpd makes the epoch from two clocks whose seconds begin at different
+    # times, so it differs by one with nothing sent
+    again = [vni for vni in HOSTS if abs(after[vni] - before[vni]) > 1]
+    assert not again, "r2 got the hosts' routes again: %s, %s" % (before, after)
 
 
 @pytest.mark.parametrize(
