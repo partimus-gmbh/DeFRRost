@@ -692,7 +692,7 @@ tests_zebra_test_zebra_evpn_undeclared_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_undeclared_LDADD = $(ALL_TESTS_LDADD)
 tests_zebra_test_zebra_evpn_undeclared_SOURCES = \
 	tests/zebra/test_zebra_evpn_undeclared.c \
-	tests/zebra/test_zebra_evpn_undeclared.h \
+	zebra/zebra_evpn_undeclared.c \
 	# end
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_undeclared.py \

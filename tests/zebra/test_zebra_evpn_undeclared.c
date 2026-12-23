@@ -20,7 +20,7 @@
 
 #include "printfrr.h"
 
-#include "tests/zebra/test_zebra_evpn_undeclared.h"
+#include "zebra/zebra_evpn_undeclared.h"
 
 #define VNIS  3
 #define LOOKS 4
