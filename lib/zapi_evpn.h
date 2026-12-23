@@ -98,6 +98,37 @@ extern void zapi_evpn_name_encode(struct stream *s, const struct zapi_evpn_name 
  */
 extern bool zapi_evpn_name_decode(struct stream *s, struct zapi_evpn_name *name);
 
+/*
+ * bgpd's request for zebra's EVPN state (ZEBRA_EVPN_REPLAY): all of it, or
+ * what zebra has of one instance. id is echoed in the end of the replay,
+ * 0 for a request nobody waits for.
+ */
+struct zapi_evpn_replay {
+	uint8_t scope; /* enum zapi_evpn_replay_scope */
+	/* ZAPI_EVPN_REPLAY_INSTANCE */
+	struct zapi_evpn_name name;
+	uint32_t id;
+};
+
+/*
+ * The end of a replay (ZEBRA_EVPN_REPLAY_DONE), with the scope, the name
+ * and the id of the request, id 0 for a replay nobody asked for.
+ */
+struct zapi_evpn_replay_done {
+	/* the kernel was read whole */
+	bool complete;
+	/* else EVPN is off, and zebra keeps the request until it goes on */
+	bool ready;
+	struct zapi_evpn_replay request;
+};
+
+/* The body of each message, behind its header. The decoders are false for one that is none. */
+extern void zapi_evpn_replay_encode(struct stream *s, const struct zapi_evpn_replay *request);
+extern bool zapi_evpn_replay_decode(struct stream *s, struct zapi_evpn_replay *request);
+extern void zapi_evpn_replay_done_encode(struct stream *s,
+					 const struct zapi_evpn_replay_done *done);
+extern bool zapi_evpn_replay_done_decode(struct stream *s, struct zapi_evpn_replay_done *done);
+
 /* The longest text of zapi_evpn_name_str(), with its end. */
 #define ZAPI_EVPN_NAME_STRLEN (3 * ZAPI_EVPN_NAMSIZ + 64)
 

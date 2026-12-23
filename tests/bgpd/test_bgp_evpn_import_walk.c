@@ -171,9 +171,27 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return true;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
+}
+
+/* zebra's name of the bridge domain bd100, one name at a time. */
+static const struct zapi_evpn_name *bd_name(void)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l2(&name, "dc", "bd100", "RED", L2VNI);
+	return &name;
+}
+
+/* zebra's name of the L3VNI of the vrf entry, one name at a time. */
+static const struct zapi_evpn_name *l3_name(const char *entry, vni_t vni)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l3(&name, "dc", entry, vni);
+	return &name;
 }
 
 /* Next hop tracking: the first VTEP is reachable while the program says so. */
@@ -1094,14 +1112,15 @@ static void l3vni_message(void)
 	if (now.no_l3vni) {
 		if (red->l3vni == OTHER_L3VNI)
 			bgp_evpn_local_l3vni_del_bgp(red, OTHER_L3VNI);
-		bgp_model_evpn_l3vni_del(L3VNI, RED_ID);
+		bgp_model_evpn_l3vni_del(l3_name("RED", L3VNI), RED_ID);
 		return;
 	}
 	/* the commit gives RED one L3VNI, another one takes its place without a delete */
 	if (!now.other_l3vni && red->l3vni == OTHER_L3VNI)
 		bgp_evpn_local_l3vni_add(L3VNI, RED_ID, &svi, &vrr, &itself, 0, ifindex, false);
 	if (!now.other_l3vni || !red->l3vni)
-		bgp_model_evpn_l3vni_add(L3VNI, RED_ID, &svi, &vrr, &itself, ifindex, false);
+		bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &svi, &vrr, &itself,
+					 ifindex, false);
 	if (now.other_l3vni)
 		bgp_evpn_local_l3vni_add(OTHER_L3VNI, RED_ID, &svi, &vrr, &itself, 0, ifindex,
 					 false);
@@ -1157,7 +1176,8 @@ static void own_tunnel_set(uint8_t to)
 		return;
 	now.own_tunnel = to;
 	str2ipaddr(to ? NEIGHBOR : ITSELF, &address);
-	bgp_model_evpn_l3vni_add(BLUE_L3VNI, BLUE_ID, &mac, &mac, &address, SVI + 10, false);
+	bgp_model_evpn_l3vni_add(l3_name("BLUE", BLUE_L3VNI), BLUE_ID, &mac, &mac, &address,
+				 SVI + 10, false);
 	if (!to)
 		return;
 	now.there[FIRST] = now.there[FIRST_AD] = false;
@@ -1283,8 +1303,8 @@ static void domain_message(void)
 	struct ipaddr vtep;
 
 	str2ipaddr(ITSELF, &vtep);
-	bgp_model_evpn_vni_add(base, L2VNI, &vtep, now.svi_outside ? VRF_DEFAULT : RED_ID, mcast,
-			       1100);
+	bgp_model_evpn_vni_add(base, bd_name(), &vtep, now.svi_outside ? VRF_DEFAULT : RED_ID,
+			       mcast, 1100);
 }
 
 /* zebra has bd100 no more, or again. Its hosts go with it, and its part of the segments. */
@@ -1294,7 +1314,7 @@ static void no_domain_set(uint8_t to)
 		return;
 	now.no_domain = to;
 	if (to) {
-		bgp_model_evpn_vni_del(base, L2VNI);
+		bgp_model_evpn_vni_del(base, bd_name());
 		memset(told.host, 0, sizeof(told.host));
 		now.doubt_over = false;
 		return;

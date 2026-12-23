@@ -164,9 +164,27 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return true;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
+}
+
+/* zebra's name of the bridge domain bd100 of the vrf entry tenant, one name at a time. */
+static const struct zapi_evpn_name *bd_name(const char *tenant)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l2(&name, "dc", "bd100", tenant, L2VNI);
+	return &name;
+}
+
+/* zebra's name of the L3VNI of the vrf entry, one name at a time. */
+static const struct zapi_evpn_name *l3_name(const char *entry, vni_t vni)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l3(&name, "dc", entry, vni);
+	return &name;
 }
 
 int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
@@ -636,12 +654,14 @@ static vni_t label_of(const struct bgp_path_info *pi)
 
 static void l3vni_add_on(vni_t l3vni, vrf_id_t vrf_id, ifindex_t svi_ifindex)
 {
+	const char *entry = vrf_id == VRF_DEFAULT ? "default" : vrf_id == RED_ID ? "RED" : "BLUE";
 	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, vrf_id } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, vrf_id } };
 	struct ipaddr originator;
 
 	str2ipaddr("192.0.2.1", &originator);
-	bgp_model_evpn_l3vni_add(l3vni, vrf_id, &svi, &vrr, &originator, svi_ifindex, false);
+	bgp_model_evpn_l3vni_add(l3_name(entry, l3vni), vrf_id, &svi, &vrr, &originator,
+				 svi_ifindex, false);
 }
 
 static void l3vni_add(vni_t l3vni, vrf_id_t vrf_id)
@@ -652,7 +672,7 @@ static void l3vni_add(vni_t l3vni, vrf_id_t vrf_id)
 /* RED loses its L3VNI and gets it again: it asks for every route it imports. */
 static void red_asks_again(void)
 {
-	bgp_model_evpn_l3vni_del(L3VNI, RED_ID);
+	bgp_model_evpn_l3vni_del(l3_name("RED", L3VNI), RED_ID);
 	drain_all();
 	l3vni_add(L3VNI, RED_ID);
 	drain_all();
@@ -1138,7 +1158,7 @@ static void no_vrf_id_cases(void)
 		withdraw(&r);
 
 		f = usable[j];
-		bgp_model_evpn_l3vni_del(L3VNI, RED_ID);
+		bgp_model_evpn_l3vni_del(l3_name("RED", L3VNI), RED_ID);
 		red->vrf_id = VRF_UNKNOWN;
 		receive(&r);
 		drain_all();
@@ -1200,8 +1220,8 @@ static void own_mac_cases(void)
 			check(name, !!copy_in(red, &r));
 			drain_all();
 
-			bgp_model_evpn_l3vni_add(L3VNI, RED_ID, &svi, &vrr, &originator, 1000,
-						 false);
+			bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &svi, &vrr,
+						 &originator, 1000, false);
 			snprintfrr(name, sizeof(name), "%s, %s: the tenant takes its router MAC",
 				   kinds[i]->name, family);
 			check(name, !copy_in(red, &r));
@@ -2144,7 +2164,7 @@ static void segment_event_cases(void)
 				ad_route_set(&esi, &far_vtep, false);
 			}
 			if (i == 3)
-				bgp_model_evpn_l3vni_del(L3VNI, RED_ID);
+				bgp_model_evpn_l3vni_del(l3_name("RED", L3VNI), RED_ID);
 			if (i == 4)
 				bgp_evpn_nh_finish(red);
 			rmac_event_run();
@@ -2367,7 +2387,7 @@ static void start(const struct setup *setup)
 	blue = bgp_lookup_by_vrf_id(BLUE_ID);
 	given("the instances", base && red && blue);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(base, L2VNI, &vtep, setup->tenant_id, mcast, 1100);
+	bgp_model_evpn_vni_add(base, bd_name(setup->tenant), &vtep, setup->tenant_id, mcast, 1100);
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	l3vni_add(L3VNI, RED_ID);

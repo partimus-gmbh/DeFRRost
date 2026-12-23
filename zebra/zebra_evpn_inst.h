@@ -345,6 +345,8 @@ extern const struct zevpn_l2_carrier *zevpn_l2_carrier_find(const struct zevpn_l
 struct zevpn_l2_elem {
 	struct zevpn_inst_key key;
 	vni_t vni;
+	/* of its entry, "" for none */
+	char tenant[ZEVPN_INST_NAMSIZ];
 	/* of its entry when it started */
 	uint64_t incarnation;
 	/* the number of the selection it started under */

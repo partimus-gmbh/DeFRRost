@@ -52,7 +52,6 @@ for case in [
     "late tenant: the instance starts empty",
     "late tenant: the request brings the prefix and no L3VNI",
     "late tenant: the instance has the prefix",
-    "late tenant: a request for any L3VNI brings the same",
     "late tenant: a request for another L3VNI brings the same",
     "late tenant: the SVI's up brings the L3VNI",
     "late tenant: the instance has the L3VNI and the prefix",

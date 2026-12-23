@@ -17,6 +17,7 @@
 #include "table.h"
 #include "vlan.h"
 #include "vxlan.h"
+#include "zapi_evpn.h"
 #include <linux/neighbour.h>
 
 #include "zebra/zebra_router.h"
@@ -250,6 +251,19 @@ void zebra_evpn_print_one_detail(struct zebra_evpn *zevpn, void *data)
 
 	if (!use_json)
 		vty_out(vty, "\n");
+}
+
+void zebra_evpn_name(const struct zebra_evpn *zevpn, struct zapi_evpn_name *name)
+{
+	zapi_evpn_name_l2(name, zevpn->key.domain, zevpn->key.entry, zevpn->tenant, zevpn->vni);
+}
+
+void zebra_evpn_name_put(struct stream *s, const struct zebra_evpn *zevpn)
+{
+	struct zapi_evpn_name name;
+
+	zebra_evpn_name(zevpn, &name);
+	zapi_evpn_name_encode(s, &name);
 }
 
 static int ip_prefix_send_to_client(vrf_id_t vrf_id, struct prefix *p,
@@ -849,10 +863,10 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 
 	svi_index = zevpn->binding->svi_if ? zevpn->binding->svi_if->ifindex : 0;
 
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 
 	zclient_create_header(s, ZEBRA_VNI_ADD, zebra_vrf_get_evpn_id());
-	stream_putl(s, zevpn->vni);
+	zebra_evpn_name_put(s, zevpn);
 	source = zevpn->pair.source;
 	if (IS_IPADDR_NONE(&source)) {
 		SET_IPADDR_V4(&source);
@@ -927,11 +941,10 @@ int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn)
 	if (!client)
 		return 0;
 
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
-	stream_reset(s);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 
 	zclient_create_header(s, ZEBRA_VNI_DEL, zebra_vrf_get_evpn_id());
-	stream_putl(s, zevpn->vni);
+	zebra_evpn_name_put(s, zevpn);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));

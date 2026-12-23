@@ -25,6 +25,7 @@
 #include "vrf.h"
 #include "vxlan.h"
 #include "yang.h"
+#include "zapi_evpn.h"
 #include "zclient.h"
 
 #include "zebra/zebra_services_resolve.h"
@@ -389,6 +390,28 @@ static struct mevpn_bd *mevpn_find(vni_t vni)
 	return mevpn_bds_find(&mevpn.bds, &key);
 }
 
+/* The name bd has in every message about it. */
+static void mevpn_bd_name(const struct mevpn_bd *bd, struct zapi_evpn_name *name)
+{
+	zapi_evpn_name_l2(name, bd->domain, bd->vpls, bd->tenant, bd->vni);
+}
+
+/*
+ * The object name names, NULL for none. The object that has the VNI now is
+ * another one where a part of its name differs: the message is of an
+ * instance that ended, or of one this daemon's commit has not made yet.
+ */
+static struct mevpn_bd *mevpn_of_name(const struct zapi_evpn_name *name)
+{
+	struct mevpn_bd *bd = name->kind == ZAPI_EVPN_L2 ? mevpn_find(name->wire.vni) : NULL;
+	struct zapi_evpn_name own;
+
+	if (!bd)
+		return NULL;
+	mevpn_bd_name(bd, &own);
+	return zapi_evpn_name_same(&own, name) ? bd : NULL;
+}
+
 /* The VNI of the EVPN instance that bd's object publishes through, NULL if none. */
 static struct evpn_bd *mevpn_vpn(const struct mevpn_bd *bd, struct bgp **bgpp)
 {
@@ -488,7 +511,7 @@ static void mevpn_request_all(void)
 		bgp_evpn_zebra_sync_forget(mevpn_base());
 	mevpn.replay_all = mevpn_next_id();
 	mevpn.replay_all_moved = false;
-	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_ALL, 0, NULL, mevpn.replay_all);
+	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_ALL, NULL, mevpn.replay_all);
 }
 
 /*
@@ -498,12 +521,15 @@ static void mevpn_request_all(void)
  */
 static void mevpn_request_object(struct mevpn_bd *bd)
 {
+	struct zapi_evpn_name name;
+
 	bd->replay_wanted = false;
 	if (!mevpn.on || !bgp_zebra_evpn_connected())
 		return;
 	mevpn_bind_request(bd, BGP_EVPN_BD_IN_SENT);
 	bd->replay_pending = mevpn_next_id();
-	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_L2VNI, bd->vni, NULL, bd->replay_pending);
+	mevpn_bd_name(bd, &name);
+	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_INSTANCE, &name, bd->replay_pending);
 }
 
 static const char *mevpn_reason_text(enum mevpn_reason reason)
@@ -1149,17 +1175,27 @@ static struct mevpn_ipvrf *mevpn_ipvrf_find(const char *vrf)
 	return mevpn_ipvrfs_find(&mevpn_ipvrfs_list, &key);
 }
 
-/* The IP-VRF of l3vni whose replay request id is pending; NULL if none. */
-static struct mevpn_ipvrf *mevpn_ipvrf_of_request(vni_t l3vni, uint32_t id)
+/* The name ip has in every message about it: its entry is the vrf entry. */
+static void mevpn_ipvrf_name(const struct mevpn_ipvrf *ip, struct zapi_evpn_name *name)
 {
-	struct mevpn_ipvrf key = { .l3vni = l3vni }, *ip;
+	zapi_evpn_name_l3(name, ip->domain, ip->tenant, ip->l3vni);
+}
 
-	if (!mevpn.inited || !id)
+/* The IP-VRF name names, NULL for none, as mevpn_of_name(). */
+static struct mevpn_ipvrf *mevpn_ipvrf_of_name(const struct zapi_evpn_name *name)
+{
+	struct mevpn_ipvrf key = { .l3vni = name->wire.vni }, *ip;
+	struct zapi_evpn_name own;
+
+	if (!mevpn.inited || name->kind != ZAPI_EVPN_L3)
 		return NULL;
 	for (ip = mevpn_ipvrfs_l3vni_find_gteq(&mevpn_ipvrfs_by_l3vni, &key);
-	     ip && ip->l3vni == l3vni; ip = mevpn_ipvrfs_l3vni_next(&mevpn_ipvrfs_by_l3vni, ip))
-		if (ip->replay_pending == id)
+	     ip && ip->l3vni == key.l3vni;
+	     ip = mevpn_ipvrfs_l3vni_next(&mevpn_ipvrfs_by_l3vni, ip)) {
+		mevpn_ipvrf_name(ip, &own);
+		if (zapi_evpn_name_same(&own, name))
 			return ip;
+	}
 	return NULL;
 }
 
@@ -1456,12 +1492,14 @@ static void mevpn_ipvrfs_absent_mark(uint32_t id)
 /* Ask zebra for the replay of ip's VRF: its L3VNI add and its subnet prefixes. */
 static void mevpn_ipvrf_request(struct mevpn_ipvrf *ip)
 {
+	struct zapi_evpn_name name;
+
 	ip->replay_wanted = false;
 	if (!mevpn.on || !bgp_zebra_evpn_connected())
 		return;
 	ip->replay_pending = mevpn_next_id();
-	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_IPVRF, ip->l3vni, ip->vrf,
-				      ip->replay_pending);
+	mevpn_ipvrf_name(ip, &name);
+	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_INSTANCE, &name, ip->replay_pending);
 }
 
 /*
@@ -2729,9 +2767,9 @@ void bgp_model_evpn_terminate(void)
 /* zebra's messages                                                   */
 /* ------------------------------------------------------------------ */
 
-bool bgp_model_evpn_vni_live(vni_t vni)
+bool bgp_model_evpn_live(const struct zapi_evpn_name *name)
 {
-	struct mevpn_bd *bd = mevpn_find(vni);
+	struct mevpn_bd *bd = mevpn_of_name(name);
 
 	return bd && mevpn_live(bd);
 }
@@ -2743,24 +2781,44 @@ bool bgp_model_evpn_vni_stale(vni_t vni)
 	return bd && bd->bind.bind == BGP_EVPN_BD_STALE;
 }
 
+bool bgp_model_evpn_vni_name(vni_t vni, struct zapi_evpn_name *name)
+{
+	struct mevpn_bd *bd = mevpn_find(vni);
+
+	if (bd)
+		mevpn_bd_name(bd, name);
+	return bd != NULL;
+}
+
 /*
- * The object a VNI message of zebra is of: the one of the VNI, where the
- * message's instance is the EVPN instance; an add also needs EVPN on.
+ * The object a VNI message of zebra is of: the one of its name, where the
+ * header's instance is the EVPN instance; an add also needs EVPN on.
  * zebra names the underlay in the header of every VNI message, the SVI's
  * VRF decides whether the add fits the object, not whose it is. NULL: the
  * message is dropped. at is where the object's binding acts.
  */
-static struct mevpn_bd *mevpn_of_message(struct bgp *bgp, vni_t vni, bool add, struct mevpn_at *at)
+static struct mevpn_bd *mevpn_of_message(struct bgp *bgp, const struct zapi_evpn_name *name,
+					 bool add, struct mevpn_at *at)
 {
 	struct bgp *base = mevpn_base();
 	struct mevpn_bd *bd;
 
 	if (!bgp || !base || bgp != base || (add && !mevpn.on))
 		return NULL;
-	bd = mevpn_find(vni);
+	bd = mevpn_of_name(name);
 	if (bd)
 		*at = mevpn_at_of(base, bd);
 	return bd;
+}
+
+/* zebra's message what of the instance name finds no object of that name. */
+static void mevpn_dropped_log(const char *what, const struct zapi_evpn_name *name)
+{
+	char buf[ZAPI_EVPN_NAME_STRLEN];
+
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Rx %s of %s dropped, it is not declared", what,
+			   zapi_evpn_name_str(name, buf, sizeof(buf)));
 }
 
 /*
@@ -2774,17 +2832,15 @@ static struct mevpn_bd *mevpn_of_message(struct bgp *bgp, vni_t vni, bool add, s
  * with them. Without its RD it goes live and imports, it originates
  * nothing.
  */
-int bgp_model_evpn_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *vtep, vrf_id_t tenant_vrf_id,
-			   struct in_addr mcast_grp, ifindex_t svi_ifindex)
+int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *name, struct ipaddr *vtep,
+			   vrf_id_t tenant_vrf_id, struct in_addr mcast_grp, ifindex_t svi_ifindex)
 {
 	struct mevpn_at at;
-	struct mevpn_bd *bd = mevpn_of_message(bgp, vni, true, &at);
+	struct mevpn_bd *bd = mevpn_of_message(bgp, name, true, &at);
 	enum bgp_evpn_bd_bind was;
 
 	if (!bd) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Rx VNI ADD of VNI %u dropped, no bridge domain declares it",
-				   vni);
+		mevpn_dropped_log("VNI ADD", name);
 		return 0;
 	}
 	was = mevpn_bind_current(bd, &at);
@@ -2801,15 +2857,13 @@ int bgp_model_evpn_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *vtep, vrf_
  * it does not have, and what it learns after its next add follows that
  * add.
  */
-int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni)
+int bgp_model_evpn_vni_del(struct bgp *bgp, const struct zapi_evpn_name *name)
 {
 	struct mevpn_at at;
-	struct mevpn_bd *bd = mevpn_of_message(bgp, vni, false, &at);
+	struct mevpn_bd *bd = mevpn_of_message(bgp, name, false, &at);
 
 	if (!bd) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Rx VNI DEL of VNI %u dropped, no bridge domain declares it",
-				   vni);
+		mevpn_dropped_log("VNI DEL", name);
 		return 0;
 	}
 	return mevpn_bind(bd, BGP_EVPN_BD_IN_DEL, &at);
@@ -3030,20 +3084,15 @@ bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp)
 	return false;
 }
 
-int bgp_model_evpn_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_rmac,
-			     struct ethaddr *vrr_rmac, struct ipaddr *originator,
-			     ifindex_t svi_ifindex, bool is_anycast_mac)
+int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
+			     struct ethaddr *svi_rmac, struct ethaddr *vrr_rmac,
+			     struct ipaddr *originator, ifindex_t svi_ifindex, bool is_anycast_mac)
 {
-	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
-	struct mevpn_ipvrf *ip = vrf ? mevpn_ipvrf_find(vrf->name) : NULL;
+	struct mevpn_ipvrf *ip = mevpn.on ? mevpn_ipvrf_of_name(name) : NULL;
 	struct mevpn_ipvrf_at at;
 
-	if (!ip || !mevpn.on || ip->l3vni != l3vni) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Rx L3VNI ADD VRF %s VNI %u dropped, %s",
-				   vrf_id_to_name(vrf_id), l3vni,
-				   ip && mevpn.on ? "the IP-VRF declares another L3VNI"
-						  : "no IP-VRF is declared");
+	if (!ip) {
+		mevpn_dropped_log("L3VNI ADD", name);
 		return 0;
 	}
 	at.bgp_vrf = mevpn_ipvrf_instance(ip);
@@ -3068,36 +3117,35 @@ int bgp_model_evpn_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	return 0;
 }
 
-int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
+/*
+ * zebra has ip's L3VNI no more, which it had in the VRF vrf_id: the
+ * observation ends, and the publication where that is the VRF of ip's
+ * instance.
+ */
+static int mevpn_ipvrf_gone(struct mevpn_ipvrf *ip, vrf_id_t vrf_id)
 {
 	struct bgp *bgp = bgp_lookup_by_vrf_id(vrf_id);
-	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
-	struct mevpn_ipvrf *ip = NULL;
 	struct mevpn_ipvrf_at at;
 
-	if (bgp)
-		ip = mevpn_ipvrf_of(bgp);
-	else if (vrf)
-		ip = mevpn_ipvrf_find(vrf->name);
+	/* the instance at hand, where it is ip's, saves the search of the instances */
+	at.bgp_vrf = bgp && mevpn_ipvrf_instance_runs(bgp) && mevpn_ipvrf_of(bgp) == ip
+			     ? bgp
+			     : mevpn_ipvrf_instance(ip);
+	return mevpn_ipvrf_bind(ip,
+				bgp && at.bgp_vrf == bgp ? BGP_EVPN_LINK_IN_DEL_FIT
+							 : BGP_EVPN_LINK_IN_DEL_UNFIT,
+				&at);
+}
+
+int bgp_model_evpn_l3vni_del(const struct zapi_evpn_name *name, vrf_id_t vrf_id)
+{
+	struct mevpn_ipvrf *ip = mevpn_ipvrf_of_name(name);
+
 	if (!ip) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Rx L3VNI DEL VRF %s VNI %u dropped, no IP-VRF is declared",
-				   vrf_id_to_name(vrf_id), l3vni);
+		mevpn_dropped_log("L3VNI DEL", name);
 		return 0;
 	}
-	if (ip->l3vni == l3vni) {
-		at.bgp_vrf = bgp && mevpn_ipvrf_instance_runs(bgp) ? bgp : mevpn_ipvrf_instance(ip);
-		if (bgp && at.bgp_vrf == bgp)
-			return mevpn_ipvrf_bind(ip, BGP_EVPN_LINK_IN_DEL_FIT, &at);
-		mevpn_ipvrf_bind(ip, BGP_EVPN_LINK_IN_DEL_UNFIT, &at);
-	}
-	/*
-	 * An L3VNI that is no publication of ip; a late delete of one the
-	 * instance no longer holds acts on nothing.
-	 */
-	if (!bgp || bgp->l3vni != l3vni)
-		return 0;
-	return bgp_evpn_local_l3vni_del_bgp(bgp, l3vni);
+	return mevpn_ipvrf_gone(ip, vrf_id);
 }
 
 void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf)
@@ -3126,8 +3174,15 @@ void bgp_model_evpn_ipvrf_synced(struct bgp *bgp_vrf)
 		mevpn_ipvrf_bind(ip, BGP_EVPN_LINK_IN_SYNC, &at);
 	else
 		mevpn_l3vni_gone_log(bgp_vrf);
-	/* then as zebra's delete of the L3VNI: the observation ends where the id leads to it */
-	bgp_model_evpn_l3vni_del(l3vni, vrf_id);
+	/*
+	 * then as zebra's delete of the L3VNI, where the instance's id leads
+	 * to it: an add since that names another VRF is the new zebra's word.
+	 * An L3VNI of no IP-VRF goes too.
+	 */
+	if (!ip)
+		bgp_evpn_local_l3vni_del_bgp(bgp_vrf, l3vni);
+	else if (bgp_lookup_by_vrf_id(vrf_id) == bgp_vrf)
+		mevpn_ipvrf_gone(ip, vrf_id);
 }
 
 void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf)
@@ -3280,23 +3335,25 @@ void bgp_model_evpn_ipvrf_bds(struct bgp *bgp_vrf,
 	}
 }
 
-void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_t id)
+void bgp_model_evpn_replay_done(const struct zapi_evpn_name *name, bool ready, uint32_t id)
 {
 	/*
 	 * The object's replay is no longer pending where the DONE answers its
-	 * last request: a DONE of a request of an earlier object of the VNI,
+	 * last request: a DONE of a request of an earlier object of the name,
 	 * or of an earlier request of this one, leaves it pending.
 	 */
-	struct mevpn_bd *bd = scope == ZAPI_EVPN_REPLAY_L2VNI ? mevpn_find(vni) : NULL;
-	struct mevpn_ipvrf *ip = scope == ZAPI_EVPN_REPLAY_IPVRF ? mevpn_ipvrf_of_request(vni, id)
-								 : NULL;
+	struct mevpn_bd *bd = mevpn_of_name(name);
+	struct mevpn_ipvrf *ip = mevpn_ipvrf_of_name(name);
+	char buf[ZAPI_EVPN_NAME_STRLEN];
 
-	if (bd && id && bd->replay_pending == id)
-		bd->replay_pending = 0;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("EVPN replay %u of %s VNI %u done", id,
-			   scope == ZAPI_EVPN_REPLAY_IPVRF ? "IP-VRF" : "L2VNI", vni);
-	if (ip) {
+		zlog_debug("EVPN replay %u of %s done", id,
+			   zapi_evpn_name_str(name, buf, sizeof(buf)));
+	if (!id)
+		return;
+	if (bd && bd->replay_pending == id)
+		bd->replay_pending = 0;
+	if (ip && ip->replay_pending == id) {
 		ip->replay_pending = 0;
 		if (ready)
 			mevpn_ipvrf_replay_ended(ip, "replay", id);
@@ -3310,7 +3367,9 @@ void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_
  * counters (show zebra client json) and in zebra's debug log, its DONE with
  * the id given (0 without one): a test's ids are MEVPN_REPLAY_ID_TEST and
  * up, which no request of bgpd's own carries, and it finds the DONE of its
- * request.
+ * request. An instance bgpd does not have is asked for under a name of the
+ * domain "-": zebra ends that request at its place among bgpd's messages,
+ * as it ends each request.
  */
 DEFUN_HIDDEN (test_bgp_evpn_zebra_replay,
 	      test_bgp_evpn_zebra_replay_cmd,
@@ -3329,18 +3388,30 @@ DEFUN_HIDDEN (test_bgp_evpn_zebra_replay,
 {
 	/* test bgp evpn zebra-replay WHAT [VALUE] [id ID]: the keyword is argv[4] */
 	const char *what = argv[4]->text;
+	const struct mevpn_ipvrf *ip;
+	struct zapi_evpn_name name;
 	uint32_t id = 0;
+	vni_t vni;
 	int idx = 0;
 
 	if (argv_find(argv, argc, "id", &idx))
 		id = strtoul(argv[idx + 1]->arg, NULL, 10);
-	if (strmatch(what, "vni"))
-		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_L2VNI,
-					      strtoul(argv[5]->arg, NULL, 10), NULL, id);
-	else if (strmatch(what, "vrf"))
-		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_IPVRF, 0, argv[5]->arg, id);
-	else
-		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_ALL, 0, NULL, id);
+	if (strmatch(what, "all")) {
+		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_ALL, NULL, id);
+		return CMD_SUCCESS;
+	}
+	if (strmatch(what, "vni")) {
+		vni = strtoul(argv[5]->arg, NULL, 10);
+		if (!bgp_model_evpn_vni_name(vni, &name))
+			zapi_evpn_name_l2(&name, "-", "-", "", vni);
+	} else {
+		ip = mevpn_ipvrf_find(argv[5]->arg);
+		if (ip)
+			mevpn_ipvrf_name(ip, &name);
+		else
+			zapi_evpn_name_l3(&name, "-", "-", 0);
+	}
+	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_INSTANCE, &name, id);
 	return CMD_SUCCESS;
 }
 #endif /* DEV_BUILD */

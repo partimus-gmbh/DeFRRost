@@ -68,8 +68,8 @@ static void dones_of(struct zevpn_full_book *book, const void *live, bool ready,
 	struct zevpn_full_done *dones = zevpn_book_take_dones(book, live), *d;
 
 	darr_foreach_p (dones, d)
-		if (d->ready == ready)
-			*darr_append(*ids) = d->id;
+		if (d->done.ready == ready)
+			*darr_append(*ids) = d->done.request.id;
 	darr_free(dones);
 }
 
@@ -349,13 +349,13 @@ static void parked_of_a_gone_client(void)
 static void hold(struct zevpn_full_book *book, const void *client, uint8_t scope, uint32_t id)
 {
 	struct zevpn_full_req req = {
-		.scope = scope,
-		.vni = scope == ZAPI_EVPN_REPLAY_ALL ? 0 : 100,
-		.id = id,
+		.request = { .scope = scope, .id = id },
 		.stamp = zevpn_book_stamp(book),
 		.client = client,
 	};
 
+	if (scope == ZAPI_EVPN_REPLAY_INSTANCE)
+		zapi_evpn_name_l2(&req.request.name, "dc", "bd100", "RED", 100);
 	zevpn_book_hold(book, &req);
 }
 
@@ -371,11 +371,11 @@ static void held_client_gone(void)
 	bool ok;
 
 	hold(&book, A, ZAPI_EVPN_REPLAY_ALL, 5);
-	hold(&book, A, ZAPI_EVPN_REPLAY_L2VNI, 6);
+	hold(&book, A, ZAPI_EVPN_REPLAY_INSTANCE, 6);
 	zevpn_book_client_gone(&book, A);
 	ok = darr_len(book.held) == 0;
 	/* the same without the close seen yet: no live session takes them */
-	hold(&book, A, ZAPI_EVPN_REPLAY_IPVRF, 7);
+	hold(&book, A, ZAPI_EVPN_REPLAY_INSTANCE, 7);
 	reqs = zevpn_book_take_held(&book, NULL);
 	ok = ok && darr_len(reqs) == 0 && darr_len(book.held) == 0;
 	darr_free(reqs);
@@ -396,18 +396,17 @@ static void held_client_replaced(void)
 	bool ok;
 
 	hold(&book, A, ZAPI_EVPN_REPLAY_ALL, 5);
-	hold(&book, A, ZAPI_EVPN_REPLAY_L2VNI, 1);
-	hold(&book, B, ZAPI_EVPN_REPLAY_L2VNI, 1);
+	hold(&book, A, ZAPI_EVPN_REPLAY_INSTANCE, 1);
+	hold(&book, B, ZAPI_EVPN_REPLAY_INSTANCE, 1);
 	reqs = zevpn_book_take_held(&book, B);
-	ok = darr_len(reqs) == 1 && reqs[0].client == B && reqs[0].id == 1;
-	ok = ok && reqs[0].scope == ZAPI_EVPN_REPLAY_L2VNI && darr_len(book.held) == 0;
+	ok = darr_len(reqs) == 1 && reqs[0].client == B && reqs[0].request.id == 1;
+	ok = ok && reqs[0].request.scope == ZAPI_EVPN_REPLAY_INSTANCE && darr_len(book.held) == 0;
 	darr_free(reqs);
 	/* a DONE prepared for A before B connected goes to nobody */
 	zevpn_book_done(&book, &(struct zevpn_full_done){
-				       .scope = ZAPI_EVPN_REPLAY_L2VNI,
-				       .vni = 100,
-				       .ready = true,
-				       .id = 1,
+				       .done.request.scope = ZAPI_EVPN_REPLAY_INSTANCE,
+				       .done.request.id = 1,
+				       .done.ready = true,
 				       .client = A,
 			       });
 	dones_of(&book, B, true, &ids);
@@ -573,7 +572,7 @@ static bool dones_are(struct zevpn_full_book *book, const void *live, const uint
 	bool ok = darr_len(dones) == n;
 
 	for (unsigned int i = 0; ok && i < n; i++)
-		ok = dones[i].id == want[i] && dones[i].vrf_id == vrfs[i];
+		ok = dones[i].done.request.id == want[i] && dones[i].vrf_id == vrfs[i];
 	darr_free(dones);
 	return ok;
 }
@@ -836,23 +835,23 @@ static void witness_done(struct world *w, const struct zevpn_full_done *done)
 	struct ask *ask = NULL;
 	unsigned int i;
 
-	if (done->ready)
+	if (done->done.ready)
 		w->owed = 0;
-	if (done->ready && (done->vrf_id != w->read_vrf || done->complete == w->read_bad))
+	if (done->done.ready && (done->vrf_id != w->read_vrf || done->done.complete == w->read_bad))
 		broken(w, RULE_VRF, "ready for VRF %u %s, the read was of VRF %u and %s",
-		       done->vrf_id, done->complete ? "complete" : "incomplete", w->read_vrf,
+		       done->vrf_id, done->done.complete ? "complete" : "incomplete", w->read_vrf,
 		       w->read_bad ? "failed" : "did not fail");
-	if (!done->id)
+	if (!done->done.request.id)
 		return;
 	for (i = 0; i < w->n_asks; i++)
-		if (w->asks[i].id == done->id)
+		if (w->asks[i].id == done->done.request.id)
 			ask = &w->asks[i];
 	if (!ask || ask->session != w->session) {
 		broken(w, RULE_OWNER, "session %u got the answer of request %u", w->session,
-		       done->id);
+		       done->done.request.id);
 		return;
 	}
-	if (!done->ready) {
+	if (!done->done.ready) {
 		ask->not_ready++;
 		return;
 	}
@@ -976,11 +975,11 @@ static void world_read_end(struct world *w)
 static void world_answer(struct world *w, const struct zevpn_full_req *req)
 {
 	if (!w->held) {
-		zevpn_book_park(&w->book, req->id, req->client, w->held);
+		zevpn_book_park(&w->book, req->request.id, req->client, w->held);
 		world_dones_flush(w);
 		return;
 	}
-	zevpn_book_request(&w->book, req->id, req->client, req->stamp);
+	zevpn_book_request(&w->book, req->request.id, req->client, req->stamp);
 }
 
 /* zevpn_replays_flush() */
@@ -1098,8 +1097,7 @@ static void world_refused(struct world *w)
 static void world_all(struct world *w, uint32_t id)
 {
 	const struct zevpn_full_req req = {
-		.scope = ZAPI_EVPN_REPLAY_ALL,
-		.id = id,
+		.request = { .scope = ZAPI_EVPN_REPLAY_ALL, .id = id },
 		.stamp = zevpn_book_stamp(&w->book),
 		.client = w->live,
 	};

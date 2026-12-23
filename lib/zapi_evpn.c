@@ -9,6 +9,7 @@
 
 #include "stream.h"
 #include "zapi_evpn.h"
+#include "zclient.h"
 
 static void name_part_set(char *part, const char *value)
 {
@@ -95,6 +96,51 @@ bool zapi_evpn_name_decode(struct stream *s, struct zapi_evpn_name *name)
 		return false;
 	name->wire.encap = encap;
 	return stream_getl2(s, &name->wire.vni);
+}
+
+void zapi_evpn_replay_encode(struct stream *s, const struct zapi_evpn_replay *request)
+{
+	stream_putc(s, request->scope);
+	if (request->scope == ZAPI_EVPN_REPLAY_INSTANCE)
+		zapi_evpn_name_encode(s, &request->name);
+	stream_putl(s, request->id);
+}
+
+bool zapi_evpn_replay_decode(struct stream *s, struct zapi_evpn_replay *request)
+{
+	memset(request, 0, sizeof(*request));
+	if (!stream_getc2(s, &request->scope))
+		return false;
+	switch (request->scope) {
+	case ZAPI_EVPN_REPLAY_ALL:
+		break;
+	case ZAPI_EVPN_REPLAY_INSTANCE:
+		if (!zapi_evpn_name_decode(s, &request->name))
+			return false;
+		break;
+	default:
+		return false;
+	}
+	return stream_getl2(s, &request->id);
+}
+
+void zapi_evpn_replay_done_encode(struct stream *s, const struct zapi_evpn_replay_done *done)
+{
+	stream_putc(s, done->complete);
+	stream_putc(s, done->ready);
+	zapi_evpn_replay_encode(s, &done->request);
+}
+
+bool zapi_evpn_replay_done_decode(struct stream *s, struct zapi_evpn_replay_done *done)
+{
+	uint8_t complete, ready;
+
+	memset(done, 0, sizeof(*done));
+	if (!stream_getc2(s, &complete) || !stream_getc2(s, &ready))
+		return false;
+	done->complete = complete;
+	done->ready = ready;
+	return zapi_evpn_replay_decode(s, &done->request);
 }
 
 const char *zapi_evpn_name_str(const struct zapi_evpn_name *name, char *buf, size_t size)

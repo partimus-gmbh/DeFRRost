@@ -23,6 +23,7 @@
 
 #include "lib/vrf.h"
 #include "lib/vxlan.h"
+#include "lib/zapi_evpn.h"
 
 #include "zebra/interface.h"
 #include "zebra/zebra_dplane.h"
@@ -157,11 +158,17 @@ extern void bgpd_instance_set(const char *vrf, bool there);
 /* l3vni 0: not declared */
 extern void bgpd_ipvrf_set(const char *vrf, vni_t l3vni);
 
-/* bgpd's requests, given to zebra's handlers. bgpd_sync(): of the full replay it took last. */
+/*
+ * bgpd's requests, given to zebra's handlers. bgpd_ask_l2(): of the bridge
+ * domain that zebra's inventory has with the VNI, bgpd_ask_ipvrf(): of the
+ * vrf entry with the L3VNI vni, both daemons have one configuration.
+ * bgpd_ask_name(): of any name. bgpd_sync(): of the full replay it took last.
+ */
 extern void bgpd_ask_all(void);
 extern void bgpd_ask_ipvrf(const char *vrf, vni_t vni);
 extern void bgpd_ask_l2vni(vni_t vni);
 extern void bgpd_ask_l2(vni_t vni);
+extern void bgpd_ask_name(const struct zapi_evpn_name *name);
 extern void bgpd_sync(void);
 
 /*

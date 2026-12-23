@@ -21,6 +21,8 @@
 #include "zebra/zebra_evpn_base.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 
+struct zapi_evpn_name;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -141,6 +143,14 @@ static inline void zebra_evpn_sweep_row_ends(unsigned int *left)
 		(*left)--;
 }
 
+/*
+ * The name of the instance in every message to bgpd about it, from what the
+ * instance holds, and that name at the end of s. A message with it has a
+ * buffer of ZAPI_EVPN_NAME_MAX beside the rest of it.
+ */
+void zebra_evpn_name(const struct zebra_evpn *zevpn, struct zapi_evpn_name *name);
+void zebra_evpn_name_put(struct stream *s, const struct zebra_evpn *zevpn);
+
 void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt);
 /* zevpn_l2_walk() of the shows of all VNIs: arg the vty and the json, struct zebra_evpn_show in detail */
 void zebra_evpn_print_one(struct zebra_evpn *zevpn, void *arg);
@@ -176,8 +186,8 @@ void zebra_evpn_subnets_end_misplaced(struct zebra_evpn *zevpn);
 /* Send BGP every subnet prefix it has of the VNI again (a replay). */
 void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn);
 /*
- * Replay one L2VNI to BGP from zebra's tables (ZEBRA_EVPN_REPLAY of scope
- * l2vni) if zebra announces it (its VXLAN device is
+ * Replay one L2VNI to BGP from zebra's tables (ZEBRA_EVPN_REPLAY of the
+ * instance) if zebra announces it (its VXLAN device is
  * up and in a bridge): the VNI, its READY ES-EVIs, its local MACs and
  * neighbors, its IRB routes and holds (scheduled), its subnet prefixes.
  */

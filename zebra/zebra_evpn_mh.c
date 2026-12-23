@@ -20,6 +20,7 @@
 #include "table.h"
 #include "vlan.h"
 #include "vxlan.h"
+#include "zapi_evpn.h"
 
 #include "zebra/zebra_router.h"
 #include "zebra/debug.h"
@@ -2984,13 +2985,13 @@ static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 	if (!client)
 		return 0;
 
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 
 	zclient_create_header(s,
 			add ? ZEBRA_LOCAL_ES_EVI_ADD : ZEBRA_LOCAL_ES_EVI_DEL,
 			zebra_vrf_get_evpn_id());
 	stream_put(s, &es->esi, sizeof(esi_t));
-	stream_putl(s, zevpn->vni);
+	zebra_evpn_name_put(s, zevpn);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));

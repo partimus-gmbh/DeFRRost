@@ -61,13 +61,24 @@
 struct bgp;
 struct bgp_model_change;
 struct evpn_bd;
+struct zapi_evpn_name;
 
 /*
- * Whether the object of a bridge domain with vni is live (model mode):
- * zebra's MAC/IP, ES-EVI and IRB hold messages of another VNI are
- * dropped, the replay of the object brings them when it goes live.
+ * Every message of zebra about an instance names it (zapi_evpn.h). It is
+ * of the object of exactly this name, or it is dropped and nothing
+ * remembers it: an object asks for its replay when it is made, and what
+ * zebra has of an object that ended went with it.
  */
-extern bool bgp_model_evpn_vni_live(vni_t vni);
+
+/*
+ * Whether the bridge domain of this name is live: zebra's MAC/IP, ES-EVI
+ * and IRB hold messages of another one are dropped, the replay of the
+ * object brings them when it goes live.
+ */
+extern bool bgp_model_evpn_live(const struct zapi_evpn_name *name);
+
+/* The name of the bridge domain that has vni now, false for none. */
+extern bool bgp_model_evpn_vni_name(vni_t vni, struct zapi_evpn_name *name);
 
 /*
  * Whether it is live by the word of the zebra before alone: this one has not
@@ -95,15 +106,16 @@ extern bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp);
  * vrf entry's VRF and the vrf entry's instance runs; it originates IP prefix
  * routes only while its RD also has its index (else it imports only).
  *
- * zebra's L3VNI add and delete (model mode): the object of the VRF takes
- * the binding and publishes it where the checks pass, else the message is
- * dropped (no object, another L3VNI than the declared one). rt2 send of the
- * tree, not zebra's filter, decides the L3 attributes of the RT-2.
+ * zebra's L3VNI add and delete (model mode): the object of the name takes
+ * the binding and publishes it where the checks pass, no object: the
+ * message is dropped. vrf_id is the VRF zebra has the L3VNI in. rt2 send of
+ * the tree, not zebra's filter, decides the L3 attributes of the RT-2.
  */
-extern int bgp_model_evpn_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_rmac,
-				    struct ethaddr *vrr_rmac, struct ipaddr *originator,
-				    ifindex_t svi_ifindex, bool is_anycast_mac);
-extern int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id);
+extern int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
+				    struct ethaddr *svi_rmac, struct ethaddr *vrr_rmac,
+				    struct ipaddr *originator, ifindex_t svi_ifindex,
+				    bool is_anycast_mac);
+extern int bgp_model_evpn_l3vni_del(const struct zapi_evpn_name *name, vrf_id_t vrf_id);
 
 /*
  * The VRF of the tenant instance bgp_vrf goes away (model mode, before the
@@ -167,14 +179,14 @@ extern bool bgp_model_evpn_vni_rd_none(vni_t vni, char *buf, size_t size);
 extern bool bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t size);
 
 /*
- * zebra's VNI add and delete (model mode): the object of the VNI takes
+ * zebra's VNI add and delete (model mode): the object of the name takes
  * the binding and goes live where its checks pass; no object: the
  * message is dropped. The return value is the one of the ZAPI callback.
  */
-extern int bgp_model_evpn_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *vtep,
-				  vrf_id_t tenant_vrf_id, struct in_addr mcast_grp,
-				  ifindex_t svi_ifindex);
-extern int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni);
+extern int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *name,
+				  struct ipaddr *vtep, vrf_id_t tenant_vrf_id,
+				  struct in_addr mcast_grp, ifindex_t svi_ifindex);
+extern int bgp_model_evpn_vni_del(struct bgp *bgp, const struct zapi_evpn_name *name);
 
 /*
  * The echo of zebra's full replay (bgp_evpn_zebra_replay_synced()) for the
@@ -212,12 +224,13 @@ extern void bgp_model_evpn_ipvrf_bds(struct bgp *bgp_vrf,
 
 /*
  * zebra ended the replay of one object (ZEBRA_EVPN_REPLAY_DONE of scope
- * l2vni or ip-vrf, enum zapi_evpn_replay_scope): the object's replay is no
- * longer pending; nothing is swept, the object held no local state. An
- * IP-VRF the DONE (ready) finds without its L3VNI is not asked again until
- * zebra sends the L3VNI's add.
+ * instance, enum zapi_evpn_replay_scope): the object's replay is no longer
+ * pending; nothing is swept, the object held no local state. zebra ends
+ * the request for an instance it does not have too. An IP-VRF the DONE
+ * (ready) finds without its L3VNI is not asked again until zebra sends the
+ * L3VNI's add.
  */
-extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_t id);
+extern void bgp_model_evpn_replay_done(const struct zapi_evpn_name *name, bool ready, uint32_t id);
 
 /*
  * zebra ended a full replay (scope all) with ready, complete and the

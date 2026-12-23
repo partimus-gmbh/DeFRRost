@@ -606,10 +606,6 @@ static void late_tenant(void)
 	check_red("late tenant: the instance has the prefix", "10.1.0.0/24");
 
 	first = sent_count();
-	bgpd_ask_ipvrf("RED", 0);
-	check_sent("late tenant: a request for any L3VNI brings the same", first,
-		   "PREFIX_ADD vrf 10 10.1.0.0/24; DONE vrf 0 ip-vrf vni 0");
-	first = sent_count();
 	bgpd_ask_ipvrf("RED", 5555);
 	check_sent("late tenant: a request for another L3VNI brings the same", first,
 		   "PREFIX_ADD vrf 10 10.1.0.0/24; DONE vrf 0 ip-vrf vni 5555");
@@ -620,7 +616,7 @@ static void late_tenant(void)
 	check_red("late tenant: the instance has the L3VNI and the prefix",
 		  "L3VNI 4001, 10.1.0.0/24");
 
-	/* up: the L3VNI first, for the one asked for or any */
+	/* up: the L3VNI first */
 	first = sent_count();
 	bgpd_ask_ipvrf("RED", RED_L3VNI);
 	snprintfrr(want, sizeof(want),

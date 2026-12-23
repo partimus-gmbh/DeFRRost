@@ -507,6 +507,7 @@ void zevpn_l2_plan(const struct zevpn_l2_elem *set, unsigned int n_set,
 		if (due.device) {
 			due.key = e->key;
 			due.vni = e->vni;
+			strlcpy(due.tenant, e->tenant, sizeof(due.tenant));
 			due.incarnation = e->incarnation;
 			due.selection = selection;
 		}

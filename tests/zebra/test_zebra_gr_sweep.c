@@ -1681,7 +1681,7 @@ static void kinds_instances(vni_t vni, vni_t l3vni)
 	vxlan_info.zif_type = ZEBRA_IF_VXLAN;
 	vxlan_info.l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	kinds_evpn = zebra_evpn_add(vni);
-	kinds_l3vni = zl3vni_add(l3vni);
+	kinds_l3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, l3vni);
 	bound = *kinds_l3vni->binding;
 	bound.vxlan_if = &kinds_vxlan;
 	kinds_l3vni->binding = &bound;

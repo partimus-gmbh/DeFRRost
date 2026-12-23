@@ -13,6 +13,7 @@
 
 #include "stream.h"
 #include "zapi_evpn.h"
+#include "zclient.h"
 
 static bool all_ok = true;
 
@@ -191,6 +192,75 @@ static void test_refused(void)
 	stream_free(s);
 }
 
+static bool replay_same(const struct zapi_evpn_replay *a, const struct zapi_evpn_replay *b)
+{
+	return a->scope == b->scope && a->id == b->id &&
+	       (a->scope == ZAPI_EVPN_REPLAY_ALL || zapi_evpn_name_same(&a->name, &b->name));
+}
+
+/* Whether the request, or the end of its replay, comes back whole and not from a part of it. */
+static bool replay_through(const struct zapi_evpn_replay *request, bool complete, bool ready,
+			   bool is_done)
+{
+	struct stream *s = stream_new(ZAPI_EVPN_NAME_MAX + 16), *cut;
+	struct zapi_evpn_replay_done done = { .complete = complete, .ready = ready }, back;
+	bool ok = true;
+
+	done.request = *request;
+	if (is_done)
+		zapi_evpn_replay_done_encode(s, &done);
+	else
+		zapi_evpn_replay_encode(s, request);
+	for (size_t len = 0; len <= stream_get_endp(s); len++) {
+		bool whole = len == stream_get_endp(s), read;
+
+		cut = stream_new(ZAPI_EVPN_NAME_MAX + 16);
+		stream_put(cut, STREAM_DATA(s), len);
+		read = is_done ? zapi_evpn_replay_done_decode(cut, &back)
+			       : zapi_evpn_replay_decode(cut, &back.request);
+		ok &= read == whole;
+		if (whole)
+			ok &= replay_same(&back.request, request) && STREAM_READABLE(cut) == 0 &&
+			      (!is_done || (back.complete == complete && back.ready == ready));
+		stream_free(cut);
+	}
+	stream_free(s);
+	return ok;
+}
+
+static void test_replay(void)
+{
+	struct zapi_evpn_replay requests[3] = {
+		{ .scope = ZAPI_EVPN_REPLAY_ALL, .id = 1 },
+		{ .scope = ZAPI_EVPN_REPLAY_INSTANCE, .id = 0xf0000000 },
+		{ .scope = ZAPI_EVPN_REPLAY_INSTANCE, .id = 0 },
+	}, back;
+	bool asked = true, ended = true, scopes = true;
+	struct stream *s;
+
+	zapi_evpn_name_l2(&requests[1].name, "evpn1", "bd100", "", 100);
+	zapi_evpn_name_l3(&requests[2].name, "evpn1", "RED", 4000);
+	for (size_t k = 0; k < array_size(requests); k++) {
+		asked &= replay_through(&requests[k], false, false, false);
+		for (unsigned int bits = 0; bits < 4; bits++)
+			ended &= replay_through(&requests[k], bits & 1, bits & 2, true);
+	}
+	result("replay: a request is whole or none", asked);
+	result("replay: the end of one is whole or none", ended);
+
+	for (unsigned int scope = 0; scope <= UINT8_MAX; scope++) {
+		s = stream_new(ZAPI_EVPN_NAME_MAX + 16);
+		stream_putc(s, scope);
+		if (scope != ZAPI_EVPN_REPLAY_ALL)
+			zapi_evpn_name_encode(s, &requests[1].name);
+		stream_putl(s, 7);
+		scopes &= zapi_evpn_replay_decode(s, &back) ==
+			  (scope == ZAPI_EVPN_REPLAY_ALL || scope == ZAPI_EVPN_REPLAY_INSTANCE);
+		stream_free(s);
+	}
+	result("replay: a scope that is none is refused", scopes);
+}
+
 int main(int argc, char **argv)
 {
 	test_pairs();
@@ -198,5 +268,6 @@ int main(int argc, char **argv)
 	test_longest();
 	test_cut();
 	test_refused();
+	test_replay();
 	return all_ok ? 0 : 1;
 }

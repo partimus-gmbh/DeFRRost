@@ -283,7 +283,7 @@ static void zevpn_l3_make(const struct zevpn_l3_action *act)
 
 	item.elem.entry.key = act->key;
 	item.elem.entry.vni = act->vni;
-	item.zl3vni = zl3vni_add(act->vni);
+	item.zl3vni = zl3vni_add(&act->key, act->vni);
 	for (i = 0; i < darr_len(zevpn_l3_set); i++)
 		if (zevpn_inst_key_cmp(&zevpn_l3_set[i].elem.entry.key, &act->key) > 0)
 			break;

@@ -3949,12 +3949,12 @@ static void renamed_segment_rows(void)
 	both_told(renamed_svd);
 	first = sent_count();
 	ep_segment();
-	check_segment_sent("renamed, a segment: before, it is told", first, "segment, evi");
+	check_segment_sent("renamed, a segment: before, it is told", first, "segment, evi 101");
 	check_base("renamed, a segment: before, the base", "101 192.0.2.1");
 	first = sent_count();
 	declare_as("dc2", "default", true, "", DC2_BDS);
 	check_segment_sent("renamed, a segment: it goes once and comes once", first,
-			   "no evi, end 101, no segment, end 102, start 101, segment, evi, start 102");
+			   "no evi 101, end 101, no segment, end 102, start 101, segment, evi 101, start 102");
 	check_base("renamed, a segment: the base again", "101 192.0.2.1");
 	check("renamed, a segment: its peer still forwards", ep_df(), "blocks");
 	check_held("renamed, a segment: both VNIs are new", BOTH_NEW);
@@ -4314,6 +4314,7 @@ static void ep_many_rows(void)
 
 		(void)hash_get(zif->l2info.vxl.vni_info.vni_table, &tmp, zebra_vxlan_vni_alloc);
 		zevpn = zebra_evpn_add(10000 + i);
+		zevpn->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "many" };
 		zevpn_vxlan_if_set(zevpn, vx, true);
 		zevpn_bridge_if_set(zevpn, bridge, true);
 		zebra_evpn_send_add_to_client(zevpn);

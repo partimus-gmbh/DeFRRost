@@ -22,6 +22,9 @@ for line in (
     "refused: a kind that is none",
     "refused: an encapsulation that is not built",
     "refused: a string with a NUL in it",
+    "replay: a request is whole or none",
+    "replay: the end of one is whole or none",
+    "replay: a scope that is none is refused",
 ):
     TestZapiEvpn.okfail(line)
 TestZapiEvpn.exit_cleanly()
