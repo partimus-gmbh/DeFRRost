@@ -26,6 +26,7 @@ the state it starts from and restores what it changes, so one that
 fails does not decide the ones after it.
 """
 
+import functools
 import os
 import sys
 
@@ -57,6 +58,7 @@ from mh_df_common import (
     start,
     stop,
 )
+from mh_df_filters import state
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -94,6 +96,18 @@ def test_convergence():
 def test_bum_from_remote_reaches(kind):
     "BUM from h4 reaches h1 and h2 once and hm at least once."
     case_bum_from_remote_reaches(_tgen(), ES_LEAVES, kind)
+
+
+def test_the_state_of_the_filters():
+    "zebra has no filter for a VXLAN device of one VNI, and says so."
+    tgen = _tgen()
+    for name in ES_LEAVES:
+        topotest.expect_within(
+            functools.partial(state, tgen.gears[name]),
+            ("not enforced", "per-VNI device vxlan100 unsupported"),
+            60,
+            "%s: the state of the segment's filters" % name,
+        )
 
 
 @pytest.mark.mh_df_dataplane

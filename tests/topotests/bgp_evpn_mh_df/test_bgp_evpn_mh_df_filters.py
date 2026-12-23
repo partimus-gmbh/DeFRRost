@@ -20,8 +20,6 @@ The tc filters zebra keeps for an all-active Ethernet segment of two leaves
   gone behind the restart.
 """
 
-import functools
-import json
 import os
 import sys
 
@@ -37,7 +35,6 @@ from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.topogen import get_topogen
 
 from mh_df_common import (
-    ES_IF,
     case_bum_from_remote_once,
     host_port,
     ready,
@@ -47,29 +44,21 @@ from mh_df_common import (
     start,
     stop,
 )
+from mh_df_filters import (
+    ES_IF,
+    ES_LEAVES,
+    MARKER,
+    NON_DF_DROP,
+    OF_DF,
+    OF_NON_DF,
+    SOON_CLSACT,
+    START,
+    filters,
+    filters_are,
+    settled,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
-
-ES_LEAVES = ("leaf1", "leaf2")
-
-# (device, hook, chain, preference) of each filter: the one peer has one index
-MARKER = ("vxlan0", "ingress", 0, 17)
-PEER_MARKER = ("vxlan0", "ingress", 0, 18)
-JUMP = (ES_IF, "egress", 0, 20)
-BIAS_DROP = (ES_IF, "egress", 17, 20)
-NON_DF_DROP = (ES_IF, "egress", 17, 21)
-CLEARS = (("bridge", "ingress", 0, 22), ("bridge", "egress", 0, 22))
-OF_DF = sorted((MARKER, PEER_MARKER, JUMP, BIAS_DROP) + CLEARS)
-OF_NON_DF = sorted(OF_DF + [NON_DF_DROP])
-
-# A change of the kernel's filters by hand is an event: a pass or two behind it.
-# But a device that needs writes again and again, as in the cases here, is held
-# for up to 10 s between two of them.
-SOON = 12
-# the clsact first, then its filters: each of the two can be held
-SOON_CLSACT = 24
-# behind a restart: the start of zebra and bgpd, then 3 s in which all is there
-START = 60
 
 
 def setup_module(mod):
@@ -84,35 +73,6 @@ def teardown_module(_mod):
 
 def _tgen():
     return running(ES_LEAVES)
-
-
-def filters(leaf):
-    "The filters at the hooks of the leaf's bridge, VXLAN device and access ports."
-    found = []
-    for dev in ("bridge", "vxlan0", ES_IF, host_port(leaf.name)):
-        for hook in ("ingress", "egress"):
-            raw = leaf.cmd_raises("tc -j filter show dev %s %s" % (dev, hook)).strip()
-            for entry in json.loads(raw) if raw else []:
-                # the head of a preference has no options
-                if entry.get("options"):
-                    found.append((dev, hook, entry.get("chain", 0), entry["pref"]))
-    return sorted(found)
-
-
-def filters_are(leaf, want, limit=SOON):
-    topotest.expect_within(
-        functools.partial(filters, leaf),
-        want,
-        limit,
-        "%s: the filters of the segment" % leaf.name,
-    )
-
-
-def settled(tgen):
-    "leaf1 is the DF, and both leaves have their filters."
-    ready(tgen, ES_LEAVES)
-    filters_are(tgen.gears["leaf1"], OF_DF, START)
-    filters_are(tgen.gears["leaf2"], OF_NON_DF, START)
 
 
 def test_filters_of_the_roles():

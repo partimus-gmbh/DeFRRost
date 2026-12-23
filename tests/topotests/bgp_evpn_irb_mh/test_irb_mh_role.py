@@ -116,16 +116,17 @@ def restart_zebra(leaf, late):
 
 
 def filters_shown(leaf, reason, vteps):
-    """The state of the segment's broadcast filters: no backend installs them
-    yet, and it says so beside the role's reason and the nodes to filter."""
+    """The state of the segment's broadcast filters beside the role's reason and
+    the nodes to filter."""
     es = evpn_zebra_es(leaf, ESI)
     want = {
-        "state": "not enforced",
-        "reason": "no backend",
+        "state": "enforced",
+        "reason": None,
         "dfReason": reason,
-        "splitHorizonVteps": vteps,
+        "splitHorizonVteps": [{"vtep": vtep, "index": 1} for vtep in vteps],
     }
-    got = es.get("bumFilter")
+    found = es.get("bumFilter", {})
+    got = {key: found.get(key) for key in want}
     if got != want:
         return "%s: bumFilter %s, expected %s" % (leaf.name, got, want)
     if es.get("redirect") != "not enforced":
@@ -134,8 +135,8 @@ def filters_shown(leaf, reason, vteps):
 
 
 def test_filters_shown():
-    """The show says why a leaf has its role, and that nothing keeps the
-    overlay's broadcast off the port."""
+    """The show says why a leaf has its role, and that the filters for it are in
+    the kernel."""
     tgen = get_topogen()
     leaf1, leaf2 = (tgen.gears[n] for n in ("leaf1", "leaf2"))
     lo1, lo2 = [LEAF_LO["leaf1"]], [LEAF_LO["leaf2"]]
