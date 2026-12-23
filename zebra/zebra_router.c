@@ -110,10 +110,13 @@ struct route_table *zebra_router_get_table(struct zebra_vrf *zvrf,
 	struct rib_table_info *info;
 
 	zrt = zebra_router_find_zrt(zvrf, tableid, afi, safi);
-	if (zrt)
+	if (zrt) {
+		zrt->users++;
 		return zrt->table;
+	}
 
 	zrt = XCALLOC(MTYPE_ZEBRA_RT_TABLE, sizeof(*zrt));
+	zrt->users = 1;
 	zrt->tableid = tableid;
 	zrt->afi = afi;
 	zrt->safi = safi;
@@ -173,14 +176,27 @@ static void zebra_router_free_table(struct zebra_router_table *zrt)
 	XFREE(MTYPE_ZEBRA_RT_TABLE, zrt);
 }
 
-void zebra_router_release_table(struct zebra_vrf *zvrf, uint32_t tableid,
-				afi_t afi, safi_t safi)
+bool zebra_router_release_table(struct zebra_vrf *zvrf, uint32_t tableid, afi_t afi, safi_t safi)
 {
-	struct zebra_router_table *zrt;
+	struct zebra_router_table *zrt = zebra_router_find_zrt(zvrf, tableid, afi, safi);
+	struct zebra_vrf *zvrf_default;
+	struct rib_table_info *info;
 
-	zrt = zebra_router_find_zrt(zvrf, tableid, afi, safi);
-	if (zrt)
-		zebra_router_free_table(zrt);
+	assert(zrt && zrt->users);
+	info = route_table_get_info(zrt->table);
+	if (--zrt->users) {
+		zvrf_default = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+		/* at the end of zebra the default VRF can be the one that goes */
+		if (info->zvrf == zvrf)
+			info->zvrf = zvrf == zvrf_default ? NULL : zvrf_default;
+		return true;
+	}
+
+	/* no node of it stays in the queue, whichever VRF had the table */
+	info->zvrf = zvrf;
+	meta_queue_free(zrouter.mq, zvrf);
+	zebra_router_free_table(zrt);
+	return false;
 }
 
 uint32_t zebra_router_get_next_sequence(void)
