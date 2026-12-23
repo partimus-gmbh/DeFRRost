@@ -247,6 +247,7 @@ frr_northbound*
 /zebra/test_zebra_vrf_table
 /zebra/test_zebra_vrf_told
 /zebra/test_zebra_connected
+/zebra/test_zebra_connected_rib
 /zebra/test_zebra_errors
 /zebra/test_zebra_nhg_fib
 /zebra/test_zebra_nhg_fib_state
