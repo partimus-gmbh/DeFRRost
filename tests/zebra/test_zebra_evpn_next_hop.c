@@ -132,6 +132,7 @@ static void check(const char *name, const char *got, const char *want)
 #define OTHER_VTEP "192.0.2.3"
 #define RMAC_A	   "02:00:00:00:02:0a"
 #define RMAC_B	   "02:00:00:00:02:0b"
+#define NO_RMAC	   "00:00:00:00:00:00"
 #define P1	   "10.2.0.0/24"
 #define P2	   "10.3.0.0/24"
 #define P3	   "10.4.0.0/24"
@@ -1120,6 +1121,16 @@ static void rows(const char *device)
 	route_del(P1);
 	check_next_hop(device, "both devices were down, the route is gone", NOTHING);
 
+	/* bgpd's word without a router MAC: zebra has it from the kernel */
+	kernel_has_next_hop(vx);
+	route_add(P1, NO_RMAC, 1);
+	check_next_hop(device, "read from the kernel, a route without a router MAC names it",
+		       ONE(RMAC_A));
+	device_bounce(vx);
+	check_next_hop(device, "named without a router MAC, the device was down", ONE(RMAC_A));
+	route_del(P1);
+	check_next_hop(device, "named without a router MAC, the route is gone", NOTHING);
+
 	kernel_has_next_hop(vx);
 	zebra_evpn_stale_entries_cleanup(monotime(NULL) + 1);
 	check_next_hop(device, "a sweep, no route has named it", NOTHING);
@@ -1290,8 +1301,6 @@ static void rmac_sweeps(const char *device)
 		zl3vni_remote_flush(zl3vni);
 	}
 }
-
-#define NO_RMAC "00:00:00:00:00:00"
 
 /* next hops behind one router MAC, and the destination a row has for each */
 static const struct family {

@@ -63,6 +63,9 @@ for device in ["own device", "svd", "svd, another VNI"]:
         "read from the kernel, both devices were down",
         "both devices were down, a route names it",
         "both devices were down, the route is gone",
+        "read from the kernel, a route without a router MAC names it",
+        "named without a router MAC, the device was down",
+        "named without a router MAC, the route is gone",
         "a sweep, no route has named it",
         "the cases ran to their end",
     ]:
