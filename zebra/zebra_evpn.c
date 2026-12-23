@@ -99,6 +99,8 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 			vty_out(vty, " VxLAN interface: unknown\n");
 		else
 			json_object_string_add(json, "vxlanInterface", "unknown");
+		zevpn_ep_show(zevpn->binding, zl3vni_down_reason2str(ZL3VNI_NO_VXLAN_DEVICE), vty,
+			      json);
 		return;
 	}
 	num_macs = num_valid_macs(zevpn);
@@ -124,6 +126,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 		json_object_int_add(json, "numMacs", num_macs);
 		json_object_int_add(json, "numArpNd", num_neigh);
 	}
+	zevpn_ep_show(zevpn->binding, NULL, vty, json);
 	if (!zevpn->vteps) {
 		if (json == NULL)
 			vty_out(vty, " No remote VTEPs known for this VNI\n");

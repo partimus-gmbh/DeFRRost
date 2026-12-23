@@ -83,11 +83,16 @@ extern void zevpn_bridge_settle(const struct interface *br_ifp);
  * called at any time and does nothing without a difference.
  * zevpn_ep_link_message(): zebra is through with a link message of the
  * VXLAN device ifindex, each instance on it has a look.
+ * zevpn_ep_show(): the endpoint of now as the object "endpoint" of json, or
+ * as text if that is NULL. no_device is the reason why the instance has no
+ * device, if it has none.
  */
 extern struct zevpn_ep zevpn_ep_now(const struct zevpn_binding *binding);
 extern bool zevpn_ep_bridge_settled(const struct zevpn_binding *binding);
 extern bool zevpn_ep_look(const struct zevpn_binding *binding, enum zevpn_ep_announcer announcer);
 extern void zevpn_ep_link_message(ifindex_t ifindex);
+extern void zevpn_ep_show(const struct zevpn_binding *binding, const char *no_device,
+			  struct vty *vty, struct json_object *json);
 
 /*
  * The L2 instances that end with device ifp: those bound to it with VNI

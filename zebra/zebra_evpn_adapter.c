@@ -9,13 +9,16 @@
 
 #include "lib/darr.h"
 #include "lib/jhash.h"
+#include "lib/json.h"
 #include "lib/memory.h"
+#include "lib/vty.h"
 
 #include "zebra/interface.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_binding.h"
+#include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_req.h"
 #include "zebra/zebra_nhg.h"
@@ -158,11 +161,17 @@ struct zevpn_ep zevpn_ep_now(const struct zevpn_binding *binding)
 {
 	const struct interface *ifp = binding->vxlan_if;
 	const struct zebra_if *zif = ifp ? ifp->info : NULL;
+	const char *declared = zebra_evpn_underlay_name();
+	const struct vrf *underlay = declared ? zevpn_vrf_usable(declared) : NULL;
 	const struct zebra_vxlan_vni *vnip;
 	struct zevpn_ep_facts f = {
 		.kind = binding->kind,
 		.vni = binding_vni(binding),
 		.device = ifp ? record_index(ifp) : 0,
+		.declared = underlay   ? ZEVPN_EP_DECLARED_VRF
+			    : declared ? ZEVPN_EP_DECLARED_UNUSABLE
+				       : ZEVPN_EP_DECLARED_NONE,
+		.declared_vrf = underlay ? underlay->vrf_id : VRF_DEFAULT,
 		.record = dev_record,
 	};
 
@@ -299,6 +308,132 @@ void zevpn_ep_link_message(ifindex_t ifindex)
 	frr_each (zevpn_bindings, &bindings, b)
 		if (b->vxlan_if && b->vxlan_if->ifindex == ifindex)
 			zevpn_ep_look(b, ZEVPN_EP_BY_LOOK);
+}
+
+static const char *fact_state(enum zevpn_fact fact)
+{
+	switch (fact) {
+	case ZEVPN_FACT_UNKNOWN:
+		return "unknown";
+	case ZEVPN_FACT_NONE:
+		return "none";
+	case ZEVPN_FACT_VALUE:
+		return "set";
+	}
+	return "unknown";
+}
+
+static const char *link_state(enum zevpn_ep_link link)
+{
+	switch (link) {
+	case ZEVPN_EP_LINK_NONE:
+		return "none";
+	case ZEVPN_EP_LINK_FOUND:
+		return "found";
+	case ZEVPN_EP_LINK_UNSEEN:
+		return "unseen";
+	case ZEVPN_EP_LINK_UNREAD:
+		return "unknown";
+	case ZEVPN_EP_LINK_OTHER_NS:
+		return "otherNamespace";
+	}
+	return "unknown";
+}
+
+static const char *underlay_verdict(enum zevpn_ep_underlay underlay)
+{
+	switch (underlay) {
+	case ZEVPN_EP_UNDERLAY_NOT_DECLARED:
+		return "notDeclared";
+	case ZEVPN_EP_UNDERLAY_MATCH:
+		return "match";
+	case ZEVPN_EP_UNDERLAY_MISMATCH:
+		return "mismatch";
+	case ZEVPN_EP_UNDERLAY_UNKNOWN:
+		return "unknown";
+	}
+	return "unknown";
+}
+
+static void ep_show_json(const struct zevpn_ep *ep, const struct zevpn_dev_record *link,
+			 const char *declared, json_object *json)
+{
+	json_object_string_add(json, "sourceState", fact_state(ep->source_fact));
+	if (ep->source_fact == ZEVPN_FACT_VALUE)
+		json_object_string_addf(json, "source", "%pIA", &ep->source);
+	json_object_string_add(json, "udpPortState", fact_state(ep->udp_port_fact));
+	if (ep->udp_port_fact == ZEVPN_FACT_VALUE)
+		json_object_int_add(json, "udpPort", ep->udp_port);
+	json_object_string_add(json, "groupState", fact_state(ep->group_fact));
+	if (ep->group_fact == ZEVPN_FACT_VALUE)
+		json_object_string_addf(json, "group", "%pI4", &ep->group);
+	json_object_string_add(json, "linkState", link_state(ep->link_state));
+	if (link)
+		json_object_string_add(json, "link", link->name);
+	if (ep->link)
+		json_object_int_add(json, "linkIfindex", ep->link);
+	if (ep->vrf_known)
+		json_object_string_add(json, "underlayVrf", vrf_id_to_name(ep->vrf));
+	if (declared)
+		json_object_string_add(json, "declaredUnderlayVrf", declared);
+	json_object_string_add(json, "underlay", underlay_verdict(ep->underlay));
+}
+
+static void ep_show_text(const struct zevpn_ep *ep, const struct zevpn_dev_record *link,
+			 const char *declared, struct vty *vty)
+{
+	vty_out(vty, "   Source: ");
+	if (ep->source_fact == ZEVPN_FACT_VALUE)
+		vty_out(vty, "%pIA", &ep->source);
+	else
+		vty_out(vty, "%s", fact_state(ep->source_fact));
+	vty_out(vty, ", UDP port: ");
+	if (ep->udp_port_fact == ZEVPN_FACT_VALUE)
+		vty_out(vty, "%u", ep->udp_port);
+	else
+		vty_out(vty, "%s", fact_state(ep->udp_port_fact));
+	vty_out(vty, ", group: ");
+	if (ep->group_fact == ZEVPN_FACT_VALUE)
+		vty_out(vty, "%pI4\n", &ep->group);
+	else
+		vty_out(vty, "%s\n", fact_state(ep->group_fact));
+	vty_out(vty, "   Lower link: ");
+	if (link)
+		vty_out(vty, "%s (%d)\n", link->name, ep->link);
+	else if (ep->link)
+		vty_out(vty, "%s (%d)\n", link_state(ep->link_state), ep->link);
+	else
+		vty_out(vty, "%s\n", link_state(ep->link_state));
+	vty_out(vty, "   Underlay VRF: %s, declared: %s, %s\n",
+		ep->vrf_known ? vrf_id_to_name(ep->vrf) : "unknown", declared ? declared : "none",
+		underlay_verdict(ep->underlay));
+}
+
+void zevpn_ep_show(const struct zevpn_binding *binding, const char *no_device, struct vty *vty,
+		   json_object *json)
+{
+	const char *device = binding->vxlan_if ? binding->vxlan_if->name : NULL;
+	const char *declared = zebra_evpn_underlay_name();
+	struct zevpn_ep ep = zevpn_ep_now(binding);
+	/* by the record: also a lower link that zebra has under another name so far */
+	const struct zevpn_dev_record *link = ep.link_state == ZEVPN_EP_LINK_FOUND
+						      ? dev_record(ep.link, NULL)
+						      : NULL;
+	json_object *json_ep;
+
+	if (!json) {
+		vty_out(vty, " Endpoint: %s%s\n", device ? device : "no VXLAN device, ",
+			device ? "" : no_device);
+		ep_show_text(&ep, link, declared, vty);
+		return;
+	}
+	json_ep = json_object_new_object();
+	if (device)
+		json_object_string_add(json_ep, "device", device);
+	else
+		json_object_string_add(json_ep, "noDeviceReason", no_device);
+	ep_show_json(&ep, link, declared, json_ep);
+	json_object_object_add(json, "endpoint", json_ep);
 }
 
 static void vxlan_write(struct zevpn_binding *b, struct interface *ifp)

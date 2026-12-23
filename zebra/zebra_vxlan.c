@@ -923,6 +923,8 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		json_object_int_add(json, "numArpNd", zebra_neigh_db_count(zl3vni->nh_table));
 		json_object_object_add(json, "l2Vnis", json_evpn_list);
 	}
+	zevpn_ep_show(zl3vni->binding, zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)), vty,
+		      json);
 }
 
 /* print a L3 VNI hash entry */
