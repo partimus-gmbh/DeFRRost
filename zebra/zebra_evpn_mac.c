@@ -2281,9 +2281,11 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 			zebra_evpn_mac_clear_sync_info(mac);
 			zebra_evpn_mac_send_del_to_client(mac, false);
 			if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY)) {
+				/* a MAC of a local ES is linked to no port */
 				zlog_warn("Received remote mac add for MAC %pEA VNI %u VTEP %pIA, "
 					  "but it is already learnt as local sticky MAC on Intf %s",
-					  macaddr, zevpn->vni, vtep_ip, mac->ifp->name);
+					  macaddr, zevpn->vni, vtep_ip,
+					  mac->ifp ? mac->ifp->name : "-");
 			}
 		}
 
