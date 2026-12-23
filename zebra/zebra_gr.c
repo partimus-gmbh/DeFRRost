@@ -183,12 +183,11 @@ static void zebra_gr_event_in_vrf(struct client_gr_info *info, enum zebra_gr_eve
 			   zebra_evpn_owner(client->proto, client->instance);
 	struct zebra_gr_todo todo = zebra_gr_record_step(&info->record, event, family, guards_evpn);
 
-	/* behind all that is in the queue, the record need not be there then */
+	/* behind all that is in the queue. No sweep needs the record, it can have ended by then */
 	for (family = 0; family < ZEBRA_GR_NFAMILIES; family++)
 		if (CHECK_FLAG(todo.sweep, 1 << family) && zebra_vrf_lookup_by_id(info->vrf_id))
 			rib_add_gr_run(zebra_gr_afis[family], info->vrf_id, client->proto,
-				       client->instance, client->stale_up_to, 0,
-				       event == ZEBRA_GR_DISABLED);
+				       client->instance, client->stale_up_to, 0);
 
 	if (todo.timer_starts) {
 		info->stale_over = 0;
@@ -200,7 +199,7 @@ static void zebra_gr_event_in_vrf(struct client_gr_info *info, enum zebra_gr_eve
 	if (todo.end_waits) {
 		info->stale_over = ++stale_times_over;
 		rib_add_gr_run(0, info->vrf_id, client->proto, client->instance, RIB_CUT_NONE,
-			       info->stale_over, false);
+			       info->stale_over);
 	}
 	if (todo.ends) {
 		bool away = info->record.away;
@@ -554,10 +553,10 @@ static struct zebra_vrf *zebra_gr_evpn_vrf(void)
 /* Whose record of a VRF keeps a kind of state when the session ends that said it. */
 enum zebra_gr_keeper {
 	GR_KEPT_BY_NOBODY,
+	/* that of the VRF it is in, wherever bgpd imported it from */
+	GR_KEPT_BY_ITS_VRF,
 	/* that of the EVPN VRF, which only bgpd has */
 	GR_KEPT_BY_EVPN_VRF,
-	/* that of the VRF it is in, or that of the EVPN VRF: bgpd imports from there */
-	GR_KEPT_BY_ITS_VRF_OR_EVPN_VRF,
 };
 
 /*
@@ -577,8 +576,8 @@ static const struct zebra_gr_kind {
 } zebra_gr_kinds[] = {
 	{
 		.name = "unicast routes",
-		.keeper = GR_KEPT_BY_ITS_VRF_OR_EVPN_VRF,
-		.ended_by = 1 << ZEBRA_GR_IPV4 | 1 << ZEBRA_GR_IPV6 | 1 << ZEBRA_GR_EVPN,
+		.keeper = GR_KEPT_BY_ITS_VRF,
+		.ended_by = 1 << ZEBRA_GR_IPV4 | 1 << ZEBRA_GR_IPV6,
 		.routes = true,
 		.safis = RIB_SWEEP_UNICAST,
 	},
@@ -599,14 +598,19 @@ static const struct zebra_gr_kind {
 /* Whether a record of the client, whose session ends, keeps a kind of state in the VRF. */
 static bool zebra_gr_is_kept(struct zserv *client, enum zebra_gr_keeper keeper, vrf_id_t vrf_id)
 {
-	struct zebra_vrf *evpn = zebra_gr_evpn_vrf();
+	struct zebra_vrf *evpn;
 
-	if (keeper == GR_KEPT_BY_NOBODY)
-		return false;
-	if (keeper == GR_KEPT_BY_ITS_VRF_OR_EVPN_VRF && zebra_gr_client_info_find(client, vrf_id))
-		return true;
-	return evpn && zebra_evpn_owner(client->proto, client->instance) &&
-	       zebra_gr_client_info_find(client, zvrf_id(evpn));
+	switch (keeper) {
+	case GR_KEPT_BY_NOBODY:
+		break;
+	case GR_KEPT_BY_ITS_VRF:
+		return zebra_gr_client_info_find(client, vrf_id);
+	case GR_KEPT_BY_EVPN_VRF:
+		evpn = zebra_gr_evpn_vrf();
+		return evpn && zebra_evpn_owner(client->proto, client->instance) &&
+		       zebra_gr_client_info_find(client, zvrf_id(evpn));
+	}
+	return false;
 }
 
 bool zebra_gr_keeps_evpn_state(struct zserv *client)
@@ -655,16 +659,6 @@ static bool zebra_gr_is_the_vrf(const struct rib_sweep *sweep, vrf_id_t vrf_id)
 	return vrf_id == sweep->vrf_id;
 }
 
-/*
- * What bgpd imported from the EVPN VRF into another one: with graceful restart
- * of its own there the end of that restart sweeps it.
- */
-static bool zebra_gr_is_import_vrf(const struct rib_sweep *sweep, vrf_id_t vrf_id)
-{
-	return vrf_id != sweep->vrf_id &&
-	       !zebra_gr_enabled_for_vrf(sweep->proto, sweep->instance, vrf_id);
-}
-
 /* The stale time is over: all goes that the client did not send again. */
 static void zebra_gr_route_stale_delete_timer_expiry(struct event *event)
 {
@@ -708,12 +702,8 @@ static void zebra_gr_delete_stale_info_client(struct event *event)
 /* Helper: return whether we should reschedule based on live info state. */
 static bool zebra_gr_should_reschedule(const struct zebra_gr_afi_clean *gac)
 {
-	struct zserv *client;
-	struct client_gr_info *info;
-
-	client = zebra_gr_client_of(gac->proto, gac->instance);
-	info = client ? zebra_gr_client_info_find(client, gac->vrf_id) : NULL;
-	return info && !info->do_delete;
+	return zebra_gr_enabled_for_vrf(gac->proto, gac->instance, gac->vrf_id) &&
+	       !zebra_router_in_shutdown();
 }
 
 /* A family of the client is complete in the VRF, or its stale time is over: sweep what that ends. */
@@ -727,6 +717,8 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 		.instance = gac->instance,
 		.cut = gac->stale_up_to,
 		.vrf_id = gac->vrf_id,
+		.afi = gac->afi,
+		.of_vrf = zebra_gr_is_the_vrf,
 	};
 	unsigned long max = 0;
 
@@ -737,18 +729,13 @@ static void zebra_gr_delete_stale_route_table_afi(struct event *event)
 
 	frrtrace(2, frr_zebra, gr_delete_stale_route_table_afi, zvrf->vrf->name, gac->afi);
 
-	if (family == ZEBRA_GR_EVPN) {
-		/* the EVPN state and its imports are its owner's to sweep */
-		if (zvrf != zebra_gr_evpn_vrf() || !zebra_evpn_owner(gac->proto, gac->instance))
-			goto done;
-		sweep.of_vrf = zebra_gr_is_import_vrf;
-	} else {
-		sweep.afi = gac->afi;
-		sweep.of_vrf = zebra_gr_is_the_vrf;
-		/* many routes go in turns, unless nothing is left that would wait for them */
-		if (zebra_gr_should_reschedule(gac))
-			max = ZEBRA_MAX_STALE_ROUTE_COUNT;
-	}
+	/* the EVPN state is its owner's to sweep */
+	if (family == ZEBRA_GR_EVPN &&
+	    (zvrf != zebra_gr_evpn_vrf() || !zebra_evpn_owner(gac->proto, gac->instance)))
+		goto done;
+	/* many routes go in turns, unless nothing is left that would wait for them */
+	if (zebra_gr_should_reschedule(gac))
+		max = ZEBRA_MAX_STALE_ROUTE_COUNT;
 
 	for (size_t i = 0; i < array_size(zebra_gr_kinds); i++) {
 		const struct zebra_gr_kind *kind = &zebra_gr_kinds[i];
@@ -773,12 +760,9 @@ done:
 }
 
 void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-			     int64_t stale_up_to, uint64_t stale_over, bool with_record)
+			     int64_t stale_up_to, uint64_t stale_over)
 {
 	struct zebra_gr_afi_clean *gac;
-
-	if (with_record && !zebra_gr_enabled_for_vrf(proto, instance, vrf_id))
-		return;
 
 	gac = XCALLOC(MTYPE_ZEBRA_GR, sizeof(*gac));
 	gac->vrf_id = vrf_id;

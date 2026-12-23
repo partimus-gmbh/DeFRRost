@@ -588,7 +588,7 @@ static void another_protocols_restart_keeps_evpn_state(void)
 
 	ospf = session(ZEBRA_ROUTE_OSPF, 0, 0, false);
 	gr_capable(ospf);
-	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_OSPF, 0, 100, 0, false);
+	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_OSPF, 0, 100, 0);
 	run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("another protocol's graceful restart keeps bgpd's remote MACs",
 	      zebra_evpn_mac_lookup(zevpn, &addr) == mac);
@@ -596,7 +596,7 @@ static void another_protocols_restart_keeps_evpn_state(void)
 
 	bgp = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 	gr_capable(bgp);
-	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 100, 0, false);
+	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 100, 0);
 	run_events_to("zebra_gr_delete_stale_route_table_afi");
 	check("bgpd's own graceful restart sweeps its remote MACs it did not refresh",
 	      !zebra_evpn_mac_lookup(zevpn, &addr));

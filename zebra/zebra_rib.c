@@ -3309,7 +3309,6 @@ struct meta_q_gr_run {
 	int64_t stale_up_to;
 	/* the stale time that is over (client_gr_info), 0: a sweep of routes */
 	uint64_t stale_over;
-	bool with_record;
 };
 
 static void process_subq_gr_run(struct listnode *lnode)
@@ -3317,7 +3316,7 @@ static void process_subq_gr_run(struct listnode *lnode)
 	struct meta_q_gr_run *gr_run = listgetdata(lnode);
 
 	zebra_gr_process_client(gr_run->afi, gr_run->vrf_id, gr_run->proto, gr_run->instance,
-				gr_run->stale_up_to, gr_run->stale_over, gr_run->with_record);
+				gr_run->stale_up_to, gr_run->stale_over);
 
 	XFREE(MTYPE_WQ_WRAPPER, gr_run);
 }
@@ -4743,7 +4742,7 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 }
 
 int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-		   int64_t stale_up_to, uint64_t stale_over, bool with_record)
+		   int64_t stale_up_to, uint64_t stale_over)
 {
 	struct meta_q_gr_run *gr_run;
 
@@ -4755,7 +4754,6 @@ int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
 	gr_run->instance = instance;
 	gr_run->stale_up_to = stale_up_to;
 	gr_run->stale_over = stale_over;
-	gr_run->with_record = with_record;
 
 	return mq_add_handler(gr_run, rib_meta_queue_gr_run_add);
 }
