@@ -900,7 +900,6 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
 		}
 
 		n->uptime = monotime(NULL);
-		n->gr_refresh_time = monotime(NULL);
 	}
 
 	/* update the neigh seq. we don't bother with the mac seq as
@@ -1444,8 +1443,6 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 		n->ifindex = ifp->ifindex;
 		created = true;
 	} else {
-		n->gr_refresh_time = monotime(NULL);
-
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
 			bool mac_different;
 			bool cur_is_router;
@@ -1749,6 +1746,7 @@ static void zebra_evpn_stale_remote_neigh_add(struct zebra_evpn *zevpn,
 	ZEBRA_NEIGH_SET_ACTIVE(n);
 	n->written_to = ifp->ifindex;
 	n->r_vtep_ip = zmac->fwd_info.r_vtep_ip;
+	zebra_evpn_restored(&n->gr_refresh_time);
 
 	if (is_router)
 		SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
@@ -2189,6 +2187,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 	bool is_dup_detect = false;
 	bool is_router;
 	bool is_old_mac_dup = false;
+	bool restored = false;
 
 	assert(mac);
 	is_router = zebra_evpn_rcv_router(zevpn, ipaddr, flags, arp_nd);
@@ -2199,10 +2198,11 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 	n = zebra_evpn_neigh_lookup(zevpn, ipaddr);
 	if (n) {
 		/* Refresh entry */
+		restored = zebra_evpn_is_restored(n->gr_refresh_time);
 		n->gr_refresh_time = monotime(NULL);
 	}
 
-	if (!n || !CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) ||
+	if (!n || restored || !CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) ||
 	    is_router != !!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG) ||
 	    (memcmp(&n->emac, &mac->macaddr, sizeof(struct ethaddr)) != 0) ||
 	    !ipaddr_is_same(&n->r_vtep_ip, vtep_ip) || seq != n->rem_seq)
@@ -2377,7 +2377,6 @@ struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const str
 	if (!n) {
 		n = zebra_evpn_neigh_add(zevpn, ip, &mac->macaddr, mac, 0);
 	} else {
-		n->gr_refresh_time = monotime(NULL);
 		/* the set's address is no host's that moves: no duplicate */
 		zebra_evpn_neigh_dad_clear(n);
 		zebra_evpn_neigh_local_release(zevpn, n);

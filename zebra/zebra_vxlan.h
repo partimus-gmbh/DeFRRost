@@ -349,6 +349,9 @@ extern void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipadd
 				       vni_t vni);
 extern void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethaddr *macaddr,
 					     struct ipaddr vtep_ip, bool sticky, vni_t vni);
+/* The gr_refresh_time of an entry taken in from the kernel: nobody has said it yet. */
+extern void zebra_evpn_restored(uint64_t *refreshed);
+extern bool zebra_evpn_is_restored(uint64_t refreshed);
 extern void zebra_evpn_stale_entries_cleanup(uint64_t gr_cleanup_time);
 #ifdef __cplusplus
 }

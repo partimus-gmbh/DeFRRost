@@ -1397,7 +1397,8 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 			}
 
 			zebra_evpn_vtep_install(zevpn, zvtep);
-		} else {
+		} else if (!zebra_evpn_is_restored(zvtep->gr_refresh_time)) {
+			/* of a flood entry the kernel had only the type-3 route is the word */
 			zvtep->gr_refresh_time = monotime(NULL);
 		}
 	}

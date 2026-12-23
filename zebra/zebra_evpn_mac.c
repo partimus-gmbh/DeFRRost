@@ -1934,7 +1934,6 @@ struct zebra_mac *zebra_evpn_proc_sync_mac_update(struct zebra_evpn *zevpn,
 		bool remote_gw;
 
 		mac->uptime = monotime(NULL);
-		mac->gr_refresh_time = monotime(NULL);
 
 		old_flags = mac->flags;
 		sticky = !!CHECK_FLAG(old_flags, ZEBRA_MAC_STICKY);
@@ -2210,6 +2209,7 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 	bool old_es_present;
 	bool old_remote_vtep;
 	bool new_es_present;
+	bool restored = false;
 
 	sticky = !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
 	remote_gw = !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW);
@@ -2217,6 +2217,7 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 	mac = zebra_evpn_mac_lookup(zevpn, macaddr);
 	if (mac) {
 		/* Refresh the timestamp */
+		restored = zebra_evpn_is_restored(mac->gr_refresh_time);
 		mac->gr_refresh_time = monotime(NULL);
 	}
 
@@ -2235,7 +2236,7 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 	 * If so, that needs to be updated first. Note that client could
 	 * install MAC and MACIP separately or just install the latter.
 	 */
-	if (!mac || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ||
+	if (!mac || restored || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ||
 	    sticky != !!CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY) ||
 	    remote_gw != !!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW) ||
 	    !ipaddr_is_same(&mac->fwd_info.r_vtep_ip, vtep_ip) ||
@@ -2410,8 +2411,6 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 		zebra_evpn_mac_sticky_set(mac, sticky);
 		inform_client = true;
 	} else {
-		mac->gr_refresh_time = monotime(NULL);
-
 		if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_MAC) {
 			char mac_buf[MAC_BUF_SIZE];
 
@@ -2725,8 +2724,7 @@ static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
 		return;
 	}
 
-	/* the kernel had it before, no client has sent it: older than any sweep */
-	mac->gr_refresh_time = 0;
+	zebra_evpn_restored(&mac->gr_refresh_time);
 
 	/* Set "remote" forwarding info. */
 	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);

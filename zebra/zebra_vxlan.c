@@ -4676,8 +4676,6 @@ int zebra_vxlan_check_readd_vtep(struct interface *ifp, vni_t vni, struct ipaddr
 	if (!zvtep)
 		return 0;
 
-	zvtep->gr_refresh_time = monotime(NULL);
-
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("Del MAC for remote VTEP %pIA intf %s(%u) VNI %u - readd", vtep_ip,
 			   ifp->name, ifp->ifindex, vni);
@@ -5072,6 +5070,7 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 	struct zebra_if *zif;
 	struct zebra_vtep *zvtep;
 	struct zebra_vrf *zvrf;
+	bool restored;
 
 	if (!zebra_evpn_on()) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -5126,6 +5125,7 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 				   __func__, vtep_ip, vni, zvtep->flood_control, flood_control);
 
 		/* Refresh entry */
+		restored = zebra_evpn_is_restored(zvtep->gr_refresh_time);
 		zvtep->gr_refresh_time = monotime(NULL);
 
 		/* If the remote VTEP already exists check if
@@ -5140,6 +5140,12 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 				zebra_evpn_vtep_uninstall(zevpn, vtep_ip);
 			zvtep->flood_control = flood_control;
 			zebra_evpn_vtep_install(zevpn, zvtep);
+		} else if (restored) {
+			/* the kernel's row as the settings of now want it */
+			if (zebra_evpn_flooding_head_end(zevpn))
+				zebra_evpn_vtep_install(zevpn, zvtep);
+			else
+				zebra_evpn_vtep_uninstall(zevpn, vtep_ip);
 		}
 	} else {
 		if (IS_ZEBRA_DEBUG_KERNEL)
@@ -6730,6 +6736,21 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 }
 
 /*
+ * An entry read from the kernel at a graceful start is nobody's until its
+ * owner says it: older than any sweep. The kernel's row can go unnoticed
+ * before that, so the first word on it writes the row, changed or not.
+ */
+void zebra_evpn_restored(uint64_t *refreshed)
+{
+	*refreshed = 0;
+}
+
+bool zebra_evpn_is_restored(uint64_t refreshed)
+{
+	return !refreshed;
+}
+
+/*
  * Cleanup stale EVPN entries in VRF
  */
 void zebra_evpn_stale_entries_cleanup(uint64_t gr_cleanup_time)
@@ -7083,7 +7104,16 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 	}
 
 	zvtep = zebra_evpn_vtep_find(zevpn, &vtep_ip);
-	if (!zvtep) {
+	if (zvtep) {
+		if (!zebra_evpn_flooding_head_end(zevpn)) {
+			zebra_evpn_vtep_uninstall(zevpn, &vtep_ip);
+			return;
+		}
+		if (zvtep->flood_control == VXLAN_FLOOD_HEAD_END_REPL)
+			return;
+		/* only a MAC route has named the VTEP: the row still waits for its owner's word */
+		zvtep->flood_control = VXLAN_FLOOD_HEAD_END_REPL;
+	} else {
 		/* Remote VTEP will be installed in kernel only if
 		 * flood_control type is VXLAN_FLOOD_HEAD_END_REPL. So
 		 * if we found the remote neigh with 0 MAC, then it's
@@ -7101,6 +7131,7 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 			zlog_debug("EVPN-GR: Added stale HREP entry for %pIA, vni %u", &vtep_ip,
 				   vni);
 	}
+	zebra_evpn_restored(&zvtep->gr_refresh_time);
 }
 
 void zebra_vxlan_stale_remote_mac_add_l3vni(struct zebra_l3vni *zl3vni, struct ethaddr *macaddr,
@@ -7128,6 +7159,7 @@ void zebra_vxlan_stale_remote_mac_add_l3vni(struct zebra_l3vni *zl3vni, struct e
 		return;
 	}
 
+	zebra_evpn_restored(&zrmac->gr_refresh_time);
 	/* the destination of the kernel's row, bgpd has not sent a next hop yet */
 	zrmac->fwd_info.r_vtep_ip = vtep_ip;
 	SET_FLAG(zrmac->flags, ZEBRA_MAC_RMAC_RESTORED);
@@ -7153,6 +7185,7 @@ static void zl3vni_stale_remote_nh_read_add(struct zebra_l3vni *zl3vni, struct i
 			   macaddr, zl3vni->vni);
 		return;
 	}
+	zebra_evpn_restored(&n->gr_refresh_time);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("EVPN-GR: Added stale remote NH entry: IP %pIA MAC %pEA, L3VNI %u", ip,
