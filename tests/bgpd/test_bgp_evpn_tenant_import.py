@@ -22,6 +22,16 @@ FORMS = [
     "MAC/IP with a broadcast router MAC",
     "MAC/IP of GRE alone",
     "MAC/IP of MPLS alone",
+    "MAC/IP of GRE and VXLAN",
+    "MAC/IP of GRE and MPLS",
+    "MAC/IP of GRE in a community that is not transitive",
+    "MAC/IP of VXLAN with the attribute of GRE",
+    "MAC/IP of GRE with the attribute of VXLAN",
+    "IP prefix of GRE and VXLAN",
+    "IP prefix of GRE and MPLS",
+    "IP prefix of VXLAN in a community that is not transitive",
+    "IP prefix with the attribute of VXLAN alone",
+    "IP prefix with a gateway IP and no encapsulation",
     "IP prefix with a label and a router MAC",
     "IP prefix of VXLAN and MPLS",
     "IP prefix with a gateway IP",
@@ -38,6 +48,15 @@ FORMS = [
     "IP prefix with an ESI and a gateway IP",
 ]
 
+# treated as withdrawn at their receipt: no event makes the import ask for them
+WITHDRAWN = [
+    "IP prefix with a multicast router MAC",
+    "IP prefix with nothing to forward by",
+    "IP prefix with an ESI and a gateway IP",
+]
+
+FAMILIES = ("IPv4", "IPv6")
+
 for form in FORMS:
     for family in ("IPv4", "IPv6"):
         for when in (
@@ -49,7 +68,17 @@ for form in FORMS:
         ):
             TestBgpEvpnTenantImport.okfail("%s, %s, %s:" % (form, family, when))
 TestBgpEvpnTenantImport.okfail("the bridge domain has its copy of every MAC/IP route:")
-for family in ("IPv4", "IPv6"):
+for form in FORMS:
+    for family in FAMILIES:
+        for when in (
+            "its next hop comes back",
+            "the import route target comes back",
+            "the tenant strips",
+            "the tenant accepts again",
+        ):
+            if form not in WITHDRAWN:
+                TestBgpEvpnTenantImport.okfail("%s, %s, %s:" % (form, family, when))
+for family in FAMILIES:
     for step in (
         "a second label",
         "then zero",
@@ -63,18 +92,92 @@ for tenant in ("RED", "BLUE"):
         TestBgpEvpnTenantImport.okfail(
             "%s without a VRF id: the %s route in the other tenant:" % (tenant, kind)
         )
+for kind in ("MAC/IP", "IP prefix"):
+    for check in (
+        "the VRF id goes: the %s route withdrawn:",
+        "the VRF id goes: the %s route has no label of the tenant now:",
+        "the L3VNI comes with the VRF id: the %s route:",
+    ):
+        TestBgpEvpnTenantImport.okfail(check % kind)
 for kept in ("without", "with"):
     for kind in ("MAC/IP", "IP prefix"):
         TestBgpEvpnTenantImport.okfail(
             "nothing changed: the copy of the %s route %s a kept community:"
             % (kind, kept)
         )
-for family in ("IPv4", "IPv6"):
+for kind in ("MAC/IP", "IP prefix", "IP prefix with a gateway IP and a router MAC"):
+    for family in FAMILIES:
+        for case in (
+            "the router MAC of the copy",
+            "its router MAC becomes local",
+            "its router MAC is not local again",
+            "the tenant takes its router MAC",
+            "the tenant has another one again",
+        ):
+            TestBgpEvpnTenantImport.okfail("%s, %s: %s:" % (kind, family, case))
+for kind in ("MAC/IP", "IP prefix"):
+    for case in (
+        "the %s route with another label and router MAC:",
+        "the %s route without a router MAC:",
+        "a second end of the %s route's copy:",
+    ):
+        TestBgpEvpnTenantImport.okfail("removed and not reaped: " + case % kind)
+for kind in ("MAC/IP", "IP prefix"):
+    for order in ("before the other", "after the other"):
+        for case in (
+            "it is imported",
+            "the other is not",
+            "it stays when the other goes",
+            "no copy when it goes",
+        ):
+            TestBgpEvpnTenantImport.okfail(
+                "two paths, the usable %s route %s: %s:" % (kind, order, case)
+            )
+for kind in ("MAC/IP", "IP prefix"):
+    for case in (
+        "the %s route loses the tenant's route target:",
+        "the %s route has the tenant's route target again:",
+    ):
+        TestBgpEvpnTenantImport.okfail(case % kind)
+for case in (
+    "a policy sets the router MAC of a route without one:",
+    "the router MAC a policy replaced becomes local:",
+    "the router MAC a policy set becomes local:",
+    "the router MAC a policy set is not local again:",
+    "a policy takes the router MAC:",
+    "a policy sets a group router MAC on a route with a gateway IP:",
+    "a policy sets a gateway IP of zero:",
+    "a policy takes the second label:",
+    "a policy sets the second label to zero:",
+    "a policy sets the second label of a route of GRE and VXLAN to zero:",
+    "a policy changes, no route stored: the copy is that of the policy before:",
+    "a policy changes, no route stored: the neighbor sends the route again:",
+    "a policy refuses the route:",
+    "a policy changes, the route stored: it sets another router MAC:",
+    "a policy changes, the route stored: it takes the router MAC:",
+    "a policy changes, the route stored: there is none:",
+):
+    TestBgpEvpnTenantImport.okfail(case)
+for family in FAMILIES:
     for case in (
         "the host's router MAC",
         "the host has another router MAC",
         "the host has none now",
         "a host with a router MAC after one without",
+        "a host with a router MAC after one with a group MAC",
+        "the first router MAC stays",
+        "its host goes, another has one",
+        "the host moves to another one",
     ):
         TestBgpEvpnTenantImport.okfail("a segment's next hop, %s: %s:" % (family, case))
+    for case in (
+        "used",
+        "the segment leaves the tenant",
+        "the segment joins the tenant",
+        "the groups off",
+        "the groups off, a host without a router MAC",
+        "the groups on",
+        "the groups on, a host without a router MAC",
+    ):
+        TestBgpEvpnTenantImport.okfail("a segment's group, %s: %s:" % (family, case))
 TestBgpEvpnTenantImport.onesimple("end.")

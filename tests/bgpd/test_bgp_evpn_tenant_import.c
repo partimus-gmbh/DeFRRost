@@ -26,10 +26,18 @@
  * - an IP prefix route without an encapsulation belongs in the VPN table.
  * The bridge domain has its copy of every MAC/IP route.
  *
+ * Each form again after the events that make the import ask once more: its
+ * next hop comes back, the import route target comes back, the tenant strips
+ * the symmetric attributes and accepts them again. A tenant that strips has
+ * no MAC/IP route, and the IP prefix routes as before.
+ *
  * Then the labels of a copy through a sequence of UPDATEs that differ in the
- * labels alone, a tenant without a VRF id beside one that has it, a tenant
- * that asks again and nothing changed, and the router MAC bgpd has for the
- * next hop of an Ethernet segment's hosts.
+ * labels alone, a tenant without a VRF id, a tenant that asks again and
+ * nothing changed, a router MAC that is this node's, the router MAC of a
+ * route with a gateway IP, a copy that is removed and not reaped, two paths
+ * of one host, a route that loses the tenant's route target, an inbound
+ * policy that changes what the import reads, and the router MAC bgpd has for
+ * the next hop of an Ethernet segment's hosts.
  */
 
 #include <zebra.h>
@@ -38,6 +46,7 @@
 #include "frrevent.h"
 #include "hash.h"
 #include "printfrr.h"
+#include "routemap.h"
 #include "stream.h"
 #include "vrf.h"
 #include "workqueue.h"
@@ -49,10 +58,12 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
@@ -68,6 +79,9 @@
 #define L3VNI	   4000
 #define BLUE_L3VNI 4001
 #define NEIGHBOR   "192.0.2.2"
+#define OTHER_VTEP "192.0.2.3"
+#define POLICY	   "IMPORT"
+#define ROUTES_RT  "65001:100 65001:4000"
 #define MAX_ENCAPS 2
 #define FAMILIES   2
 /* the one route target of both tenants */
@@ -107,6 +121,14 @@ struct form {
 	const struct ethaddr *rmac;
 	/* the tunnel types of its encapsulation communities, -1: none */
 	int encaps[MAX_ENCAPS];
+	/* these communities are not transitive: none of them counts */
+	bool not_transitive;
+	/* the tunnel type of its Tunnel Encapsulation attribute, 0: without */
+	uint16_t attribute;
+	/* its BGP next hop, NULL: the neighbor */
+	const char *nexthop;
+	/* without the route target of the tenants */
+	bool foreign;
 	const esi_t *esi;
 	bool gateway;
 	/* a site of origin, a community that a copy keeps */
@@ -119,9 +141,15 @@ struct route {
 	const struct form *form;
 	uint8_t number;
 	bool v6;
+	/* another route distinguisher for the same host or prefix */
+	bool other_rd;
 };
 
 static esi_t far_esi;
+/* a MAC of this node, NULL: none that a route has */
+static const struct ethaddr *local_mac;
+/* the withdrawals of a tenant's copies from the VPN table */
+static unsigned int withdrawals;
 
 /* The stand-ins. */
 
@@ -145,7 +173,14 @@ int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nextho
 
 bool __wrap_bgp_mac_exist(const struct ethaddr *mac)
 {
-	return false;
+	return local_mac && !memcmp(mac, local_mac, ETH_ALEN);
+}
+
+void __wrap_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
+				       struct bgp_path_info *path_vrf)
+{
+	withdrawals++;
+	__real_vpn_leak_from_vrf_withdraw(to_bgp, from_bgp, path_vrf);
 }
 
 /* The frame. */
@@ -202,7 +237,7 @@ static void address_of(const struct route *r, struct prefix *p)
 
 static void key_of(const struct route *r, struct prefix_evpn *evp, struct prefix_rd *prd)
 {
-	uint32_t number = htonl(r->form->prefix_route ? L3VNI : L2VNI);
+	uint32_t number = htonl((r->form->prefix_route ? L3VNI : L2VNI) + r->other_rd);
 	struct ipaddr ip = {};
 	struct prefix p;
 
@@ -224,7 +259,7 @@ static void key_of(const struct route *r, struct prefix_evpn *evp, struct prefix
 			(struct ethaddr){ .octet = { 0x02, 0, 0, r->v6, 4, r->number } };
 		evp->prefix.macip_addr.ip = ip;
 	}
-	/* type 0: 65001:100 of the bridge domain, 65001:4000 of the IP-VRF */
+	/* type 0: 65001:100 of the bridge domain, 65001:4000 of the IP-VRF, or one more */
 	memset(prd, 0, sizeof(*prd));
 	prd->family = AF_UNSPEC;
 	prd->prefixlen = 64;
@@ -286,13 +321,15 @@ static void put_communities(struct stream *s, const struct form *f)
 {
 	if (!f->prefix_route)
 		put_as_community(s, ECOMMUNITY_ROUTE_TARGET, L2VNI);
-	put_as_community(s, ECOMMUNITY_ROUTE_TARGET, L3VNI);
+	if (!f->foreign)
+		put_as_community(s, ECOMMUNITY_ROUTE_TARGET, L3VNI);
 	if (f->site)
 		put_as_community(s, ECOMMUNITY_SITE_ORIGIN, 77);
 	for (size_t i = 0; i < array_size(f->encaps); i++) {
 		if (f->encaps[i] < 0)
 			continue;
-		stream_putc(s, ECOMMUNITY_ENCODE_OPAQUE);
+		stream_putc(s, f->not_transitive ? ECOMMUNITY_ENCODE_OPAQUE_NON_TRANS
+						 : ECOMMUNITY_ENCODE_OPAQUE);
 		stream_putc(s, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP);
 		stream_putl(s, 0);
 		stream_putw(s, f->encaps[i]);
@@ -330,13 +367,22 @@ static void put_attributes(struct stream *s, const struct route *r)
 	put_communities(s, r->form);
 	stream_putc_at(s, at, stream_get_endp(s) - at - 1);
 
+	if (r->form->attribute) {
+		stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS);
+		stream_putc(s, BGP_ATTR_ENCAP);
+		stream_putc(s, 4);
+		stream_putw(s, r->form->attribute);
+		/* no sub-TLV */
+		stream_putw(s, 0);
+	}
+
 	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL);
 	stream_putc(s, BGP_ATTR_MP_REACH_NLRI);
 	at = stream_get_endp(s);
 	stream_putc(s, 0);
 	stream_putw(s, IANA_AFI_L2VPN);
 	stream_putc(s, IANA_SAFI_EVPN);
-	inet_pton(AF_INET, NEIGHBOR, &nexthop);
+	inet_pton(AF_INET, r->form->nexthop ? r->form->nexthop : NEIGHBOR, &nexthop);
 	stream_putc(s, 4);
 	stream_put_in_addr(s, &nexthop);
 	stream_putc(s, 0);
@@ -363,7 +409,8 @@ static void receive(const struct route *r)
 	bgp_attr_unintern_sub(&attr);
 }
 
-static void withdraw(const struct route *r)
+/* Its removed paths are not reaped yet. */
+static void withdraw_unreaped(const struct route *r)
 {
 	struct stream *s = from->connection->curr;
 	struct bgp_nlri nlri = { .afi = AFI_L2VPN, .safi = SAFI_EVPN };
@@ -374,6 +421,11 @@ static void withdraw(const struct route *r)
 	nlri.length = stream_get_endp(s);
 	given("the EVPN NLRI of a withdrawal parses",
 	      bgp_nlri_parse_evpn(from, NULL, &nlri, true) == BGP_NLRI_PARSE_OK);
+}
+
+static void withdraw(const struct route *r)
+{
+	withdraw_unreaped(r);
 	drain_all();
 }
 
@@ -415,6 +467,24 @@ static struct bgp_path_info *copy_in(struct bgp *tenant, const struct route *r)
 	return live_path(bgp_node_lookup(tenant->rib[family2afi(p.family)][SAFI_UNICAST], &p));
 }
 
+/* The copy in RED of the path of r, which may be one of several paths of its host. */
+static struct bgp_path_info *copy_of_path(const struct route *r)
+{
+	struct bgp_path_info *pi, *found = NULL, *parent = received(r);
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	address_of(r, &p);
+	dest = bgp_node_lookup(red->rib[family2afi(p.family)][SAFI_UNICAST], &p);
+	for (pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi; pi = pi->next)
+		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && pi->extra && pi->extra->vrfleak &&
+		    pi->extra->vrfleak->parent == parent)
+			found = pi;
+	if (dest)
+		bgp_dest_unlock_node(dest);
+	return parent ? found : NULL;
+}
+
 /* The copy of the MAC/IP route r in bd100. */
 static struct bgp_path_info *copy_in_domain(const struct route *r)
 {
@@ -452,6 +522,53 @@ static void red_asks_again(void)
 	drain_all();
 	l3vni_add(L3VNI, RED_ID);
 	drain_all();
+}
+
+/* The next hop of a received path goes or comes back, as next hop tracking acts on it. */
+static void nexthop_set(const struct route *r, bool up)
+{
+	struct bgp_path_info *pi = received(r);
+	const struct prefix *p;
+
+	given("a received route whose next hop changes", !!pi);
+	p = bgp_dest_get_prefix(pi->net);
+	if (up) {
+		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
+		bgp_evpn_import_route(base, AFI_L2VPN, SAFI_EVPN, p, pi);
+	} else {
+		bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
+		bgp_evpn_unimport_route(base, AFI_L2VPN, SAFI_EVPN, p, pi);
+	}
+}
+
+/* The import route target of RED: the committed one, or one that no route has. */
+static void import_rt_set(bool own)
+{
+	struct bgp_evpn_rt_config *want = bgp_evpn_rt_config_new();
+	const struct bgp_evpn_cfgd_rt rt = {
+		.type = BGP_EVPN_CFGD_RT_TYPE_AS2,
+		.payload.as2_rt = { .as = 65001, .local_admin = own ? L3VNI : 9 },
+	};
+
+	bgp_evpn_cfgd_rt_slu_add(&want->cfgd_import, bgp_evpn_cfgd_rt_dup(&rt));
+	bgp_evpn_vrf_rt_policy_apply(red, want, false, false);
+	bgp_evpn_rt_config_free(want);
+}
+
+/* RED strips the symmetric attributes of MAC/IP routes, or accepts them. */
+static void strip_set(bool strip)
+{
+	red->evpn_info->rt2_strip_symmetric = strip;
+	bgp_evpn_vrf_rt2_receive_apply(red);
+}
+
+/* mac becomes one of this node, or (NULL) the one before is none any more. */
+static void local_mac_set(const struct ethaddr *mac)
+{
+	const struct ethaddr *changed = mac ? mac : local_mac;
+
+	local_mac = mac;
+	bgp_evpn_self_mac_changed(changed);
 }
 
 /* The forms. */
@@ -534,6 +651,71 @@ static const struct form forms[] = {
 	  .l3label = L3VNI,
 	  .rmac = &peer_rmac,
 	  .encaps = { BGP_ENCAP_TYPE_MPLS, -1 },
+	  .due = NOT_IMPORTED },
+	{ .name = "MAC/IP of GRE and VXLAN",
+	  .labels = 2,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .encaps = { BGP_ENCAP_TYPE_GRE, BGP_ENCAP_TYPE_VXLAN },
+	  .due = IMPORTED },
+	{ .name = "MAC/IP of GRE and MPLS",
+	  .labels = 2,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .encaps = { BGP_ENCAP_TYPE_GRE, BGP_ENCAP_TYPE_MPLS },
+	  .due = NOT_IMPORTED },
+	{ .name = "MAC/IP of GRE in a community that is not transitive",
+	  .labels = 2,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .encaps = { BGP_ENCAP_TYPE_GRE, -1 },
+	  .not_transitive = true,
+	  .due = IMPORTED },
+	{ .name = "MAC/IP of VXLAN with the attribute of GRE",
+	  .labels = 2,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .encaps = VXLAN,
+	  .attribute = BGP_ENCAP_TYPE_GRE,
+	  .due = IMPORTED },
+	{ .name = "MAC/IP of GRE with the attribute of VXLAN",
+	  .labels = 2,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .encaps = { BGP_ENCAP_TYPE_GRE, -1 },
+	  .attribute = BGP_ENCAP_TYPE_VXLAN,
+	  .due = NOT_IMPORTED },
+	{ .name = "IP prefix of GRE and VXLAN",
+	  .prefix_route = true,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .encaps = { BGP_ENCAP_TYPE_GRE, BGP_ENCAP_TYPE_VXLAN },
+	  .due = IMPORTED },
+	{ .name = "IP prefix of GRE and MPLS",
+	  .prefix_route = true,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .encaps = { BGP_ENCAP_TYPE_GRE, BGP_ENCAP_TYPE_MPLS },
+	  .due = NOT_IMPORTED },
+	{ .name = "IP prefix of VXLAN in a community that is not transitive",
+	  .prefix_route = true,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .encaps = VXLAN,
+	  .not_transitive = true,
+	  .due = NOT_IMPORTED },
+	{ .name = "IP prefix with the attribute of VXLAN alone",
+	  .prefix_route = true,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .encaps = NO_ENCAP,
+	  .attribute = BGP_ENCAP_TYPE_VXLAN,
+	  .due = NOT_IMPORTED },
+	{ .name = "IP prefix with a gateway IP and no encapsulation",
+	  .prefix_route = true,
+	  .l3label = L3VNI,
+	  .encaps = NO_ENCAP,
+	  .gateway = true,
 	  .due = NOT_IMPORTED },
 	{ .name = "IP prefix with a label and a router MAC",
 	  .prefix_route = true,
@@ -674,6 +856,47 @@ static void form_cases(void)
 	check("the bridge domain has its copy of every MAC/IP route", in_domain);
 }
 
+/* What makes the import ask again, and each form after it. */
+static void event_cases(void)
+{
+	for (size_t i = 0; i < array_size(forms); i++)
+		for (int v6 = 0; v6 < FAMILIES; v6++) {
+			/* a host or prefix of its own, see form_cases() */
+			const struct route r = { &forms[i], i + 51, v6 };
+			char name[200];
+
+			if (forms[i].due == WITHDRAWN)
+				continue;
+			receive(&r);
+			drain_all();
+			nexthop_set(&r, false);
+			given("no copy of a route without its next hop", !copy_in(red, &r));
+			drain_all();
+			nexthop_set(&r, true);
+			form_check(&r, "its next hop comes back");
+			drain_all();
+
+			import_rt_set(false);
+			given("no copy by another route target", !copy_in(red, &r));
+			drain_all();
+			import_rt_set(true);
+			form_check(&r, "the import route target comes back");
+			drain_all();
+
+			strip_set(true);
+			snprintfrr(name, sizeof(name), "%s, %s, the tenant strips", forms[i].name,
+				   v6 ? "IPv6" : "IPv4");
+			check(name, !!copy_in(red, &r) ==
+					    (forms[i].prefix_route && forms[i].due == IMPORTED));
+			drain_all();
+			strip_set(false);
+			form_check(&r, "the tenant accepts again");
+			drain_all();
+			withdraw(&r);
+			given("nothing left of a withdrawn route", !received(&r));
+		}
+}
+
 /* UPDATEs of one host that differ in nothing but their labels. */
 static void label_cases(void)
 {
@@ -738,6 +961,389 @@ static void no_vrf_id_cases(void)
 			pairs[i].without->vrf_id = vrf_id;
 			withdraw(&r);
 		}
+
+	/* what a tenant without a VRF id has is removed all the same */
+	for (size_t j = 0; j < array_size(usable); j++) {
+		struct form f = usable[j];
+		const struct route r = { &f, 205 };
+		const char *kind = usable[j].name;
+
+		receive(&r);
+		drain_all();
+		red->vrf_id = VRF_UNKNOWN;
+		withdraw(&r);
+		snprintfrr(name, sizeof(name), "the VRF id goes: the %s route withdrawn", kind);
+		check(name, !copy_in(red, &r));
+		red->vrf_id = RED_ID;
+
+		receive(&r);
+		drain_all();
+		given("a copy again", !!copy_in(red, &r));
+		red->vrf_id = VRF_UNKNOWN;
+		/* the labels alone change: no end under old communities comes first */
+		f.labels = 1;
+		f.l3label = 0;
+		receive(&r);
+		snprintfrr(name, sizeof(name),
+			   "the VRF id goes: the %s route has no label of the tenant now", kind);
+		check(name, !copy_in(red, &r));
+		red->vrf_id = RED_ID;
+		withdraw(&r);
+
+		f = usable[j];
+		bgp_model_evpn_l3vni_del(L3VNI, RED_ID);
+		red->vrf_id = VRF_UNKNOWN;
+		receive(&r);
+		drain_all();
+		given("no copy without an L3VNI", !copy_in(red, &r));
+		red->vrf_id = RED_ID;
+		l3vni_add(L3VNI, RED_ID);
+		snprintfrr(name, sizeof(name), "the L3VNI comes with the VRF id: the %s route",
+			   kind);
+		check(name, !!copy_in(red, &r));
+		withdraw(&r);
+	}
+}
+
+/*
+ * A route whose router MAC is one of this node is not imported, with a
+ * gateway IP or without. The MAC of a route with a gateway IP is not used:
+ * the copy has none.
+ */
+static void own_mac_cases(void)
+{
+	static const struct form of_gateway = {
+		.name = "IP prefix with a gateway IP and a router MAC",
+		.prefix_route = true,
+		.l3label = L3VNI,
+		.rmac = &peer_rmac,
+		.encaps = VXLAN,
+		.gateway = true,
+	};
+	static const struct form *const kinds[] = { &usable[0], &usable[1], &of_gateway };
+	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, RED_ID } };
+	struct ethaddr vrr = peer_rmac;
+	struct ipaddr originator;
+
+	str2ipaddr("192.0.2.1", &originator);
+	for (size_t i = 0; i < array_size(kinds); i++)
+		for (int v6 = 0; v6 < FAMILIES; v6++) {
+			const struct route r = { kinds[i], 206, v6 };
+			const char *family = v6 ? "IPv6" : "IPv4";
+			struct bgp_path_info *copy;
+			char name[200];
+
+			receive(&r);
+			drain_all();
+			copy = copy_in(red, &r);
+			given("a copy of a usable route", !!copy);
+			snprintfrr(name, sizeof(name), "%s, %s: the router MAC of the copy",
+				   kinds[i]->name, family);
+			check(name, !memcmp(bgp_attr_get_rmac(copy->attr),
+					    kinds[i]->gateway ? &zero_rmac : &peer_rmac, ETH_ALEN));
+
+			local_mac_set(&peer_rmac);
+			snprintfrr(name, sizeof(name), "%s, %s: its router MAC becomes local",
+				   kinds[i]->name, family);
+			check(name, !copy_in(red, &r));
+			drain_all();
+			local_mac_set(NULL);
+			snprintfrr(name, sizeof(name), "%s, %s: its router MAC is not local again",
+				   kinds[i]->name, family);
+			check(name, !!copy_in(red, &r));
+			drain_all();
+
+			bgp_model_evpn_l3vni_add(L3VNI, RED_ID, &svi, &vrr, &originator, 1000,
+						 false);
+			snprintfrr(name, sizeof(name), "%s, %s: the tenant takes its router MAC",
+				   kinds[i]->name, family);
+			check(name, !copy_in(red, &r));
+			drain_all();
+			l3vni_add(L3VNI, RED_ID);
+			snprintfrr(name, sizeof(name), "%s, %s: the tenant has another one again",
+				   kinds[i]->name, family);
+			check(name, !!copy_in(red, &r));
+			drain_all();
+			withdraw(&r);
+		}
+}
+
+/* A copy that is removed and not reaped yet, and what comes next. */
+static void unreaped_cases(void)
+{
+	for (size_t j = 0; j < array_size(usable); j++) {
+		const char *kind = usable[j].name;
+		struct form f = usable[j];
+		const struct route r = { &f, 207 };
+		struct bgp_path_info *copy;
+		char name[200];
+
+		receive(&r);
+		drain_all();
+		withdraw_unreaped(&r);
+		given("a withdrawn copy", !copy_in(red, &r));
+		f.l3label = 5000;
+		f.rmac = &other_rmac;
+		receive(&r);
+		copy = copy_in(red, &r);
+		snprintfrr(name, sizeof(name),
+			   "removed and not reaped: the %s route with another label and router MAC",
+			   kind);
+		check(name, copy && label_of(copy) == 5000 &&
+				    !memcmp(bgp_attr_get_rmac(copy->attr), &other_rmac, ETH_ALEN));
+		drain_all();
+
+		withdraw_unreaped(&r);
+		f.rmac = NULL;
+		receive(&r);
+		snprintfrr(name, sizeof(name),
+			   "removed and not reaped: the %s route without a router MAC", kind);
+		check(name, !copy_in(red, &r));
+		drain_all();
+
+		f = usable[j];
+		receive(&r);
+		drain_all();
+		given("a copy at rest", !!copy_in(red, &r));
+		nexthop_set(&r, false);
+		given("the end of a copy", !copy_in(red, &r));
+		withdrawals = 0;
+		withdraw_unreaped(&r);
+		snprintfrr(name, sizeof(name),
+			   "removed and not reaped: a second end of the %s route's copy", kind);
+		check(name, !withdrawals && !copy_in(red, &r));
+		drain_all();
+	}
+}
+
+/*
+ * Two paths of one host or prefix, under two route distinguishers. A tenant
+ * has the copy of the one it can use, whichever came first and whichever goes.
+ */
+static void two_path_cases(void)
+{
+	for (size_t j = 0; j < array_size(usable); j++)
+		for (int bad_first = 0; bad_first < 2; bad_first++) {
+			const char *order = bad_first ? "after the other" : "before the other";
+			struct form without = usable[j];
+			const struct route good = { &usable[j], 208 };
+			const struct route bad = { &without, 208, .other_rd = true };
+			char name[200];
+
+			without.rmac = NULL;
+			receive(bad_first ? &bad : &good);
+			drain_all();
+			receive(bad_first ? &good : &bad);
+			drain_all();
+			given("two paths", received(&good) && received(&bad));
+			snprintfrr(name, sizeof(name), "two paths, the usable %s route %s: %s",
+				   usable[j].name, order, "it is imported");
+			check(name, !!copy_of_path(&good));
+			snprintfrr(name, sizeof(name), "two paths, the usable %s route %s: %s",
+				   usable[j].name, order, "the other is not");
+			check(name, !copy_of_path(&bad));
+
+			withdraw(&bad);
+			snprintfrr(name, sizeof(name), "two paths, the usable %s route %s: %s",
+				   usable[j].name, order, "it stays when the other goes");
+			check(name, !!copy_of_path(&good));
+			receive(&bad);
+			drain_all();
+			withdraw(&good);
+			snprintfrr(name, sizeof(name), "two paths, the usable %s route %s: %s",
+				   usable[j].name, order, "no copy when it goes");
+			check(name, !copy_in(red, &good));
+			withdraw(&bad);
+		}
+}
+
+/* An UPDATE takes the route target of the tenants from a route, the next one brings it. */
+static void route_target_cases(void)
+{
+	for (size_t j = 0; j < array_size(usable); j++) {
+		struct form f = usable[j];
+		const struct route r = { &f, 209 };
+		char name[200];
+
+		receive(&r);
+		given("a copy by the route target", !!copy_in(red, &r));
+		drain_all();
+		f.foreign = true;
+		receive(&r);
+		snprintfrr(name, sizeof(name), "the %s route loses the tenant's route target",
+			   usable[j].name);
+		check(name, !copy_in(red, &r));
+		drain_all();
+		f.foreign = false;
+		receive(&r);
+		snprintfrr(name, sizeof(name), "the %s route has the tenant's route target again",
+			   usable[j].name);
+		check(name, !!copy_in(red, &r));
+		withdraw(&r);
+	}
+}
+
+/* The neighbor's inbound route-map: the clauses up to one without a name, or (NULL) none. */
+struct clause {
+	const char *set;
+	const char *value;
+};
+
+static void policy_set(enum route_map_type type, const struct clause *clauses)
+{
+	struct bgp_filter *filter = &from->filter[AFI_L2VPN][SAFI_EVPN];
+	static char map_name[] = POLICY;
+	struct route_map_index *index;
+
+	if (ROUTE_MAP_IN(filter)) {
+		route_map_delete(ROUTE_MAP_IN(filter));
+		ROUTE_MAP_IN(filter) = NULL;
+		ROUTE_MAP_IN_NAME(filter) = NULL;
+	}
+	if (!clauses)
+		return;
+	ROUTE_MAP_IN(filter) = route_map_get(map_name);
+	ROUTE_MAP_IN_NAME(filter) = map_name;
+	index = route_map_index_get(ROUTE_MAP_IN(filter), type, 10);
+	for (; clauses->set; clauses++)
+		given("a clause of the route-map",
+		      route_map_add_set(index, clauses->set, clauses->value) ==
+			      RMAP_COMPILE_SUCCESS);
+}
+
+/* The policy changes and the neighbor's routes are stored: they go through it again. */
+static void stored_replay(void)
+{
+	given("the replay", bgp_soft_reconfig_in(from, AFI_L2VPN, SAFI_EVPN));
+	drain_all();
+}
+
+static bool copy_has(const struct route *r, vni_t label, const struct ethaddr *rmac)
+{
+	const struct bgp_path_info *copy = copy_in(red, r);
+
+	return copy && label_of(copy) == label &&
+	       !memcmp(bgp_attr_get_rmac(copy->attr), rmac, ETH_ALEN);
+}
+
+static const struct clause none[] = { {} };
+static const struct clause other_mac[] = { { "extcommunity evpn rmac", "02:00:00:00:03:02" }, {} };
+static const struct clause group_mac[] = { { "extcommunity evpn rmac", "01:00:5e:00:00:01" }, {} };
+/* the route targets come back, the router MAC does not */
+static const struct clause zero_gateway[] = { { "evpn gateway-ip ipv4", "0.0.0.0" }, {} };
+static const struct clause no_mac[] = { { "extcommunity", "none" },
+					{ "extcommunity rt", ROUTES_RT },
+					{} };
+
+/* The import reads what the inbound policy left, not what the neighbor sent. */
+static void policy_cases(void)
+{
+	static const struct clause no_label[] = { { "evpn rt2-mpls-label2", "none" }, {} };
+	static const struct clause zero_label[] = { { "evpn rt2-mpls-label2", "0" }, {} };
+	struct form f = usable[0], gateway = usable[1];
+	const struct route host = { &f, 210 }, via = { &gateway, 210 };
+
+	policy_set(RMAP_PERMIT, other_mac);
+	f.rmac = NULL;
+	receive(&host);
+	check("a policy sets the router MAC of a route without one",
+	      copy_has(&host, L3VNI, &other_rmac));
+	withdraw(&host);
+	f.rmac = &peer_rmac;
+	receive(&host);
+	drain_all();
+	local_mac_set(&peer_rmac);
+	check("the router MAC a policy replaced becomes local",
+	      copy_has(&host, L3VNI, &other_rmac));
+	drain_all();
+	local_mac_set(&other_rmac);
+	check("the router MAC a policy set becomes local", !copy_in(red, &host));
+	drain_all();
+	local_mac_set(NULL);
+	check("the router MAC a policy set is not local again",
+	      copy_has(&host, L3VNI, &other_rmac));
+	withdraw(&host);
+
+	policy_set(RMAP_PERMIT, no_mac);
+	receive(&host);
+	given("the route a policy took its communities from", !!received(&host));
+	check("a policy takes the router MAC", !copy_in(red, &host));
+	withdraw(&host);
+
+	policy_set(RMAP_PERMIT, group_mac);
+	gateway.gateway = true;
+	receive(&via);
+	check("a policy sets a group router MAC on a route with a gateway IP",
+	      copy_has(&via, L3VNI, &zero_rmac));
+	withdraw(&via);
+
+	/* it stands for a gateway that nothing resolves, not for a route without one */
+	gateway.gateway = false;
+	policy_set(RMAP_PERMIT, zero_gateway);
+	receive(&via);
+	given("the route a policy gave a gateway IP of zero", !!received(&via));
+	check("a policy sets a gateway IP of zero", !copy_in(red, &via));
+	withdraw(&via);
+
+	policy_set(RMAP_PERMIT, no_label);
+	receive(&host);
+	check("a policy takes the second label", !copy_in(red, &host));
+	withdraw(&host);
+
+	policy_set(RMAP_PERMIT, zero_label);
+	receive(&host);
+	check("a policy sets the second label to zero", !copy_in(red, &host));
+	withdraw(&host);
+	/*
+	 * The setter writes an MPLS label where another tunnel type comes
+	 * before VXLAN in the communities: the octets are those of VNI 1.
+	 */
+	f.encaps[0] = BGP_ENCAP_TYPE_GRE;
+	f.encaps[1] = BGP_ENCAP_TYPE_VXLAN;
+	receive(&host);
+	check("a policy sets the second label of a route of GRE and VXLAN to zero",
+	      copy_has(&host, 1, &peer_rmac));
+	withdraw(&host);
+	policy_set(RMAP_PERMIT, NULL);
+}
+
+/* The policy changes under a route: with a stored one at once, else by the next UPDATE. */
+static void policy_change_cases(void)
+{
+	uint64_t *const flags = &from->af_flags[AFI_L2VPN][SAFI_EVPN];
+	const struct route host = { &usable[0], 216 };
+
+	receive(&host);
+	drain_all();
+	policy_set(RMAP_PERMIT, other_mac);
+	red_asks_again();
+	check("a policy changes, no route stored: the copy is that of the policy before",
+	      copy_has(&host, L3VNI, &peer_rmac));
+	receive(&host);
+	check("a policy changes, no route stored: the neighbor sends the route again",
+	      copy_has(&host, L3VNI, &other_rmac));
+	policy_set(RMAP_DENY, none);
+	receive(&host);
+	check("a policy refuses the route", !copy_in(red, &host));
+	drain_all();
+	policy_set(RMAP_PERMIT, NULL);
+
+	SET_FLAG(*flags, PEER_FLAG_SOFT_RECONFIG);
+	receive(&host);
+	drain_all();
+	policy_set(RMAP_PERMIT, other_mac);
+	stored_replay();
+	check("a policy changes, the route stored: it sets another router MAC",
+	      copy_has(&host, L3VNI, &other_rmac));
+	policy_set(RMAP_PERMIT, no_mac);
+	stored_replay();
+	check("a policy changes, the route stored: it takes the router MAC", !copy_in(red, &host));
+	policy_set(RMAP_PERMIT, NULL);
+	stored_replay();
+	check("a policy changes, the route stored: there is none",
+	      copy_has(&host, L3VNI, &peer_rmac));
+	withdraw(&host);
+	UNSET_FLAG(*flags, PEER_FLAG_SOFT_RECONFIG);
 }
 
 /* The tenant asks for its routes and nothing changed: no copy is written again. */
@@ -769,16 +1375,124 @@ static void nothing_changed_cases(void)
 		}
 }
 
-/* The router MAC that bgpd holds for the neighbor's tunnel address in RED. */
-static const struct ethaddr *nexthop_rmac(bool v6)
+/* The router MAC that bgpd holds for the tunnel address vtep in RED. */
+static const struct ethaddr *vtep_rmac(const char *vtep, bool v6)
 {
+	char mapped[INET6_ADDRSTRLEN];
 	const struct bgp_evpn_nh *nh;
 	struct bgp_evpn_nh key = {};
 
 	/* the next hop of an IPv6 host is the IPv4 one, mapped */
-	given("a next hop", str2ipaddr(v6 ? "::ffff:" NEIGHBOR : NEIGHBOR, &key.ip) == 0);
+	snprintfrr(mapped, sizeof(mapped), "::ffff:%s", vtep);
+	given("a next hop", str2ipaddr(v6 ? mapped : vtep, &key.ip) == 0);
 	nh = hash_lookup(red->evpn_nh_table, &key);
 	return nh ? &nh->rmac : &zero_rmac;
+}
+
+static const struct ethaddr *nexthop_rmac(bool v6)
+{
+	return vtep_rmac(NEIGHBOR, v6);
+}
+
+/* Three hosts of the segment esi, and which of them the next hop has its router MAC from. */
+static void segment_choice_cases(esi_t *esi, bool v6)
+{
+	struct form f[3] = { usable[0], usable[0], usable[0] };
+	const struct route host[3] = { { &f[0], 211, v6 }, { &f[1], 212, v6 }, { &f[2], 213, v6 } };
+	const char *family = v6 ? "IPv6" : "IPv4";
+	char name[200];
+
+	for (size_t i = 0; i < array_size(f); i++)
+		f[i].esi = esi;
+
+	f[0].rmac = &multicast_rmac;
+	receive(&host[0]);
+	drain_all();
+	receive(&host[1]);
+	snprintfrr(name, sizeof(name),
+		   "a segment's next hop, %s: a host with a router MAC after one with a group MAC",
+		   family);
+	check(name, !memcmp(nexthop_rmac(v6), &peer_rmac, ETH_ALEN));
+	drain_all();
+	withdraw(&host[0]);
+	withdraw(&host[1]);
+
+	f[0].rmac = &peer_rmac;
+	f[1].rmac = NULL;
+	f[2].rmac = &other_rmac;
+	for (size_t i = 0; i < array_size(host); i++) {
+		receive(&host[i]);
+		drain_all();
+	}
+	snprintfrr(name, sizeof(name), "a segment's next hop, %s: the first router MAC stays",
+		   family);
+	check(name, !memcmp(nexthop_rmac(v6), &peer_rmac, ETH_ALEN));
+	withdraw(&host[0]);
+	snprintfrr(name, sizeof(name), "a segment's next hop, %s: its host goes, another has one",
+		   family);
+	check(name, !memcmp(nexthop_rmac(v6), &other_rmac, ETH_ALEN));
+
+	f[2].nexthop = OTHER_VTEP;
+	receive(&host[2]);
+	snprintfrr(name, sizeof(name), "a segment's next hop, %s: the host moves to another one",
+		   family);
+	check(name, is_zero_mac(nexthop_rmac(v6)) &&
+			    !memcmp(vtep_rmac(OTHER_VTEP, v6), &other_rmac, ETH_ALEN));
+	drain_all();
+	withdraw(&host[2]);
+	withdraw(&host[1]);
+}
+
+/* A copy says whether its next hop is the group of its host's segment. */
+static bool copy_uses_group(const struct route *r)
+{
+	const struct bgp_path_info *copy = copy_in(red, r);
+
+	given("a copy of the host of a segment", !!copy);
+	return CHECK_FLAG(bgp_attr_get_es_flags(copy->attr), ATTR_ES_L3_NHG_USE);
+}
+
+/* The segment joins RED and leaves it, and the groups are off and on again. */
+static void segment_group_cases(esi_t *esi, bool v6)
+{
+	struct form f = usable[0], without = usable[0];
+	const struct route r = { &f, 214, v6 }, bad = { &without, 215, v6 };
+	const char *family = v6 ? "IPv6" : "IPv4";
+	char name[200];
+
+	f.esi = without.esi = esi;
+	without.rmac = NULL;
+	receive(&r);
+	receive(&bad);
+	drain_all();
+	snprintfrr(name, sizeof(name), "a segment's group, %s: used", family);
+	check(name, copy_uses_group(&r));
+	bgp_evpn_local_es_evi_del(base, esi, L2VNI);
+	drain_all();
+	snprintfrr(name, sizeof(name), "a segment's group, %s: the segment leaves the tenant",
+		   family);
+	check(name, !copy_uses_group(&r));
+	bgp_evpn_local_es_evi_add(base, esi, L2VNI);
+	drain_all();
+	snprintfrr(name, sizeof(name), "a segment's group, %s: the segment joins the tenant",
+		   family);
+	check(name, copy_uses_group(&r));
+	bgp_evpn_mh_use_l3nhg_change(false);
+	drain_all();
+	snprintfrr(name, sizeof(name), "a segment's group, %s: the groups off", family);
+	check(name, !copy_uses_group(&r));
+	snprintfrr(name, sizeof(name),
+		   "a segment's group, %s: the groups off, a host without a router MAC", family);
+	check(name, !copy_in(red, &bad));
+	bgp_evpn_mh_use_l3nhg_change(true);
+	drain_all();
+	snprintfrr(name, sizeof(name), "a segment's group, %s: the groups on", family);
+	check(name, copy_uses_group(&r));
+	snprintfrr(name, sizeof(name),
+		   "a segment's group, %s: the groups on, a host without a router MAC", family);
+	check(name, !copy_in(red, &bad));
+	withdraw(&bad);
+	withdraw(&r);
 }
 
 /*
@@ -835,6 +1549,8 @@ static void segment_rmac_cases(void)
 		drain_all();
 		withdraw(&first);
 		withdraw(&second);
+		segment_choice_cases(&esi, v6);
+		segment_group_cases(&esi, v6);
 	}
 	bgp_evpn_local_es_evi_del(base, &esi, L2VNI);
 	bgp_evpn_local_es_del(base, &esi);
@@ -883,6 +1599,8 @@ static void start(void)
 	str2sockunion(NEIGHBOR, &su);
 	from = peer_lookup(base, &su);
 	given("the neighbor", !!from);
+	/* what zebra says at the connect */
+	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1999 });
 	/* what its session would have brought */
 	from->connection->status = Established;
 	from->connection->curr = stream_new(BGP_MAX_PACKET_SIZE);
@@ -915,9 +1633,16 @@ int main(int argc, char **argv)
 	start();
 
 	form_cases();
+	event_cases();
 	label_cases();
 	no_vrf_id_cases();
 	nothing_changed_cases();
+	own_mac_cases();
+	unreaped_cases();
+	two_path_cases();
+	route_target_cases();
+	policy_cases();
+	policy_change_cases();
 	segment_rmac_cases();
 
 	stop();
