@@ -358,7 +358,7 @@ static struct nhg_hash_entry *group_add(uint32_t id, unsigned int mask)
 	struct nexthop_group *nhg = nexthops(mask);
 	struct nhg_hash_entry *nhe;
 
-	nhe = zebra_nhg_proto_add(id, ZEBRA_ROUTE_SHARP, 0, 0, nhg, AFI_IP);
+	nhe = zebra_nhg_proto_add(id, ZEBRA_ROUTE_SHARP, 0, 0, 1, nhg, AFI_IP);
 	nexthop_group_delete(&nhg);
 	assert(nhe);
 	return nhe;
@@ -1098,7 +1098,7 @@ static bool taken_back_after_a_session(void)
 	group_add(GROUP_ID, READ_MASK);
 	group_route_add(GROUP_ID);
 	ok = settle();
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
 	ok = ok && group_stays(GROUP_ID, READ_MASK);
 	group_add(GROUP_ID, READ_MASK);
 	ok = ok && group_stays(GROUP_ID, READ_MASK);
@@ -1135,9 +1135,9 @@ static bool second_session_ends(void)
 	group_add(GROUP_ID, READ_MASK);
 	group_route_add(GROUP_ID);
 	ok = settle();
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
 	ok = ok &&
 	     expect(route.re->nhe == zebra_nhg_lookup_id(GROUP_ID),
 		    "the route's group is the one zebra has") &&
@@ -1156,8 +1156,8 @@ static bool session_ends_without_the_group(void)
 	start_held();
 	read_from_kernel(GROUP_ID);
 	group_route_add(GROUP_ID);
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
 	ok = expect(route.re->nhe == zebra_nhg_lookup_id(GROUP_ID),
 		    "the route's group is the one zebra has") &&
 	     group_stays(GROUP_ID, READ_MASK);
@@ -1229,7 +1229,7 @@ static bool one_order_of_holders(const enum holder_event *order, size_t depth, b
 			held = false;
 			break;
 		case SESSION_ENDS:
-			zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+			zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
 			held = false;
 			break;
 		case ROUTE_COMES:
@@ -1268,7 +1268,7 @@ static bool one_order_of_holders(const enum holder_event *order, size_t depth, b
 	}
 	if (used)
 		group_route_del();
-	zebra_nhg_score_proto(ZEBRA_ROUTE_SHARP);
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 1);
 	return all_goes();
 }
 

@@ -456,6 +456,9 @@ static inline uint32_t zserv_client_number(const struct zserv *client)
 	return client->number;
 }
 
+/* Whether the session with that number is still there. */
+extern bool zserv_session_is_open(uint32_t number);
+
 /*
  * Whether client is the session that a lookup of its protocol, instance and
  * session id finds, and none that connected behind it ended before and is kept

@@ -2188,6 +2188,7 @@ static void zread_nhg_del(ZAPI_HANDLER_ARGS)
 	nhe->type = api_nhg.proto;
 	nhe->zapi_instance = client->instance;
 	nhe->zapi_session = client->session_id;
+	nhe->session = zserv_client_number(client);
 
 	frrtrace(2, frr_zebra, zread_nhg_del, api_nhg.id, api_nhg.proto);
 
@@ -2240,6 +2241,7 @@ static void zread_nhg_add(ZAPI_HANDLER_ARGS)
 	nhe->type = api_nhg.proto;
 	nhe->zapi_instance = client->instance;
 	nhe->zapi_session = client->session_id;
+	nhe->session = zserv_client_number(client);
 
 	/* Take over the list(s) of nexthops */
 	nhe->nhg.nexthop = nhg->nexthop;

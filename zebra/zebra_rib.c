@@ -2700,10 +2700,15 @@ static void process_subq_nhg(struct listnode *lnode)
 						 ZAPI_NHG_REMOVE_FAIL);
 
 		} else {
-			newnhe = zebra_nhg_proto_add(nhe->id, nhe->type,
-						     nhe->zapi_instance,
-						     nhe->zapi_session,
-						     &nhe->nhg, 0);
+			newnhe = zebra_nhg_proto_add(nhe->id, nhe->type, nhe->zapi_instance,
+						     nhe->zapi_session, nhe->session, &nhe->nhg, 0);
+			/*
+			 * Its session can have ended meanwhile, with graceful
+			 * restart: a route that waits needs the group, nobody
+			 * else has it.
+			 */
+			if (newnhe && !zserv_session_is_open(nhe->session))
+				zebra_nhg_proto_release(newnhe);
 
 			/* Report error to daemon via ZAPI */
 			if (newnhe == NULL)

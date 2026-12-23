@@ -4701,8 +4701,8 @@ void zebra_nhg_set_resilience(uint16_t buckets, uint32_t idle_timer,
 }
 
 /* Add NHE from upper level proto */
-struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
-					   uint16_t instance, uint32_t session,
+struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t instance,
+					   uint32_t zapi_session, uint32_t session,
 					   struct nexthop_group *nhg, afi_t afi)
 {
 	struct nhg_hash_entry lookup;
@@ -4796,7 +4796,8 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 
 	/* Capture zapi client info */
 	new->zapi_instance = instance;
-	new->zapi_session = session;
+	new->zapi_session = zapi_session;
+	new->session = session;
 
 	zebra_nhg_set_valid_if_active(new);
 
@@ -4865,6 +4866,12 @@ static bool nhg_proto_let_go(struct nhg_hash_entry *nhe)
 	return true;
 }
 
+void zebra_nhg_proto_release(struct nhg_hash_entry *nhe)
+{
+	if (nhg_proto_let_go(nhe))
+		zebra_nhg_decrement_ref(nhe);
+}
+
 /* Delete NHE from upper level proto, caller must decrement ref */
 struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type)
 {
@@ -4911,62 +4918,50 @@ struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type)
 	return nhe;
 }
 
-struct nhg_score_proto_iter {
+struct nhg_session_iter {
 	int type;
+	uint16_t instance;
+	uint32_t session;
 	struct list *found;
 };
 
-static void zebra_nhg_score_proto_entry(struct hash_bucket *bucket, void *arg)
+static void zebra_nhg_of_session(struct hash_bucket *bucket, void *arg)
 {
-	struct nhg_hash_entry *nhe;
-	struct nhg_score_proto_iter *iter;
+	struct nhg_hash_entry *nhe = bucket->data;
+	struct nhg_session_iter *iter = arg;
 
-	nhe = (struct nhg_hash_entry *)bucket->data;
-	iter = arg;
+	/* Needs to match the client and outside zebra ID space */
+	if (nhe->type != iter->type || nhe->zapi_instance != iter->instance || !PROTO_OWNED(nhe) ||
+	    !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD) ||
+	    !rib_session_is_stale(nhe->session, iter->session))
+		return;
 
-	/* Needs to match type and outside zebra ID space */
-	if (nhe->type == iter->type && PROTO_OWNED(nhe)) {
-		if (IS_ZEBRA_DEBUG_NHG_DETAIL)
-			zlog_debug(
-				"%s: found nhe %p (%pNG), vrf %d, type %s after client disconnect",
-				__func__, nhe, nhe, nhe->vrf_id,
-				zebra_route_string(nhe->type));
-
-		/* Add to removal list */
-		listnode_add(iter->found, nhe);
-	}
+	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
+		zlog_debug("%s: found nhe %p (%pNG), vrf %d, type %s after client disconnect",
+			   __func__, nhe, nhe, nhe->vrf_id, zebra_route_string(nhe->type));
+	listnode_add(iter->found, nhe);
 }
 
-/* Remove specific by proto NHGs */
-unsigned long zebra_nhg_score_proto(int type)
+unsigned long zebra_nhg_session_ended(int type, uint16_t instance, uint32_t session)
 {
+	struct nhg_session_iter iter = {
+		.type = type,
+		.instance = instance,
+		.session = session,
+		.found = list_new(),
+	};
 	struct nhg_hash_entry *nhe;
-	struct nhg_score_proto_iter iter = {};
 	struct listnode *ln;
 	unsigned long count;
 
-	iter.type = type;
-	iter.found = list_new();
+	hash_iterate(zrouter.nhgs_id, zebra_nhg_of_session, &iter);
 
-	/* Find matching entries to remove */
-	hash_iterate(zrouter.nhgs_id, zebra_nhg_score_proto_entry, &iter);
+	/* the last reference, but for the routes that are kept on it */
+	for (ALL_LIST_ELEMENTS_RO(iter.found, ln, nhe))
+		zebra_nhg_proto_release(nhe);
 
-	/* Now remove them */
-	for (ALL_LIST_ELEMENTS_RO(iter.found, ln, nhe)) {
-		/*
-		 * This should be the last ref if we remove client routes too,
-		 * and thus should remove and free them.
-		 */
-		if (nhg_proto_let_go(nhe))
-			zebra_nhg_decrement_ref(nhe);
-		else if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-			zlog_debug("%s: nhe %u (%p) refcount %u, none of them its daemon's",
-				   __func__, nhe->id, nhe, nhe->refcnt);
-	}
-
-	count = iter.found->count;
+	count = listcount(iter.found);
 	list_delete(&iter.found);
-
 	return count;
 }
 

@@ -47,6 +47,12 @@ struct nhg_hash_entry {
 	uint16_t zapi_instance;
 	uint32_t zapi_session;
 
+	/*
+	 * The number of the session that said the group last (struct zserv's
+	 * number), RIB_SESSION_KERNEL for one no daemon said to this zebra.
+	 */
+	uint32_t session;
+
 	struct nexthop_group nhg;
 
 	/* If supported, a mapping of backup nexthops. */
@@ -371,12 +377,20 @@ zebra_nhg_rib_find_nhe(struct nhg_hash_entry *rt_nhe, afi_t rt_afi);
 /*
  * Add NHE. If already exists, Replace.
  *
+ * The daemon holds it from here on. session is the number of the one that said
+ * it: with the end of that the hold ends (zebra_nhg_session_ended()).
+ *
  * Returns allocated NHE on success, otherwise NULL.
  */
-struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
-					   uint16_t instance, uint32_t session,
-					   struct nexthop_group *nhg,
-					   afi_t afi);
+struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t instance,
+					   uint32_t zapi_session, uint32_t session,
+					   struct nexthop_group *nhg, afi_t afi);
+
+/*
+ * The daemon's hold on a group ends, if it has one: from then on the group is
+ * there for the routes on it alone. nhe can be gone behind it.
+ */
+void zebra_nhg_proto_release(struct nhg_hash_entry *nhe);
 
 /*
  * Del NHE.
@@ -388,12 +402,14 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type);
 
 /*
- * Remove specific by proto NHGs.
+ * The session of a daemon with that number ended, with graceful restart or
+ * without: the holds end that it and those before it took. A route that is kept
+ * for the restart keeps the group it is on, and what no route is on goes after
+ * the time zebra keeps an unused group. Nobody has to sweep groups.
  *
- * Called after client disconnect.
- *
+ * Returns the number of holds.
  */
-unsigned long zebra_nhg_score_proto(int type);
+unsigned long zebra_nhg_session_ended(int type, uint16_t instance, uint32_t session);
 
 /* Reference counter functions */
 extern void zebra_nhg_decrement_ref(struct nhg_hash_entry *nhe);
