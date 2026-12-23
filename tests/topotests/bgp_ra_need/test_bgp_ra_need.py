@@ -212,6 +212,14 @@ def setting(r1, value):
         merge(r1, {SETTING: value})
 
 
+def restart_mode(r1, value):
+    "The graceful restart of the instance, None to unset it."
+    if value is None:
+        edit_ok(r1, "remove", BGP + "/graceful-restart/mode")
+    else:
+        merge(r1, {"graceful-restart": {"mode": value}})
+
+
 def settle(r1):
     """Return when zebra has done all that bgpd asked so far: it does it in
     the order it is asked, and here is what bgpd asks after it."""
@@ -230,6 +238,7 @@ def restore(r1):
     for neighbor in tree.get("interface-neighbor", []):
         remove_unnumbered(r1, neighbor["interface"])
     setting(r1, None)
+    restart_mode(r1, None)
     for interface in (ETH0, ETH1, ETH2, OPERATOR):
         # the end of a neighbor that is alone on its interface ends them
         add_unnumbered(r1, interface)
@@ -465,10 +474,13 @@ def first_configuration_sent(r1):
     return None if states.get("bgpd") == "sent" else "bgpd: %s" % states
 
 
+@pytest.mark.parametrize("restarter", [True, False])
 @pytest.mark.parametrize("kind", ["unnumbered", "numbered"])
-def test_neighbor_goes_without_bgpd(r1, kind):
+def test_neighbor_goes_without_bgpd(r1, kind, restarter):
     """bgpd alone starts again, without a load of the configuration file, and
-    a neighbor was removed meanwhile: its advertisements end."""
+    a neighbor was removed meanwhile: its advertisements end. With graceful
+    restart zebra goes on while bgpd is away."""
+    restart_mode(r1, "restarter" if restarter else None)
     add(r1, kind)
     add_unnumbered(r1, ETH1)
     expect(partial(advertises_on, r1, ETH0, ETH1))
@@ -476,14 +488,15 @@ def test_neighbor_goes_without_bgpd(r1, kind):
     try:
         remove(r1, kind)
         add_unnumbered(r1, ETH2)
-        # zebra goes on while bgpd is away
-        assert advertises_on(r1, ETH0, ETH1) is None
+        if restarter:
+            assert advertises_on(r1, ETH0, ETH1) is None
     finally:
         error = r1.net.startRouterDaemons(["bgpd"], replay_config=False)
         assert error == "", error
     expect(partial(first_configuration_sent, r1))
     expect(partial(starts_on, r1, ETH2), count=90)
-    expect(partial(advertises_on, r1, ETH1, ETH2), count=20)
+    # a new bgpd waits before it ends what it did not start
+    expect(partial(advertises_on, r1, ETH1, ETH2), count=60)
 
 
 if __name__ == "__main__":
