@@ -29,9 +29,9 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 import pytest
-from lib import topotest
 from lib.common_config import kill_router_daemons
 from lib.topogen import Topogen
 
@@ -199,11 +199,15 @@ def brief(facts):
 
 
 def expect(fn, *args, within=10):
-    "Run fn(*args) until it answers None."
-    _, result = topotest.run_and_expect(
-        lambda: fn(*args), None, count=within * 5, wait=0.2
-    )
-    assert result is None, result
+    """Run fn(*args) until it answers None, no later than within seconds from now.
+    topotest.run_and_expect() makes 60 seconds of any time below 15."""
+    end = time.monotonic() + within
+    while True:
+        result = fn(*args)
+        if result is None:
+            return
+        assert time.monotonic() < end, "after %d s: %s" % (within, result)
+        time.sleep(0.2)
 
 
 def differs(router, dev, want=None):
@@ -374,6 +378,17 @@ def test_a_tunnel_id_that_is_no_vni(r1):
     sh(r1, "bridge vlan add dev vx0 vid 12")
     right(r1, "vx0")
     before = seen(port_of(r1, "vx0"))
+    index = show(r1)["vx0"]["ifindex"]
+
+    def told():
+        "How often the log says it of this device. Others had its name before."
+        out = r1.cmd(
+            "grep -c 'VLANs of vx0(%d) cannot be read' %s/zebra.log"
+            % (index, r1.gearlogdir)
+        )
+        return int(out.strip())
+
+    told_before = told()
 
     def unreadable():
         port = port_of(r1, "vx0")
@@ -388,8 +403,8 @@ def test_a_tunnel_id_that_is_no_vni(r1):
     port = port_of(r1, "vx0")
     assert port["askedAgain"]["why"] == "unreadable", port
     assert port["unreadable"]["what"] == "a tunnel id outside 1 to 16777215", port
-    log = r1.cmd("grep -c 'VLANs of vx0.*cannot be read' %s/zebra.log" % r1.gearlogdir)
-    assert int(log.strip()) == 1, "one line in the log, not %s" % log
+    lines = told() - told_before
+    assert lines == 1, "one line in the log, not %d" % lines
 
     sh(r1, "bridge vlan del dev vx0 vid 12")
     right(r1, "vx0")

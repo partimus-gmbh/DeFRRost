@@ -354,6 +354,8 @@ static void do_answer(struct world *w, const enum outcome got[PORTS], int64_t wa
 		for (int q = before + 1; q < l->questions; q++)
 			if (l->question[q].why == ZEVPN_PORT_WHY_UNREADABLE)
 				told = true;
+		expect((w->part[i].bad != ZEVPN_PORT_BAD_NONE) == (w->part[i].unreadable > 0),
+		       "unreadable answers since one was taken have their reason, whatever came behind them");
 		expect(out.tell_unreadable == (!told && any && got[i] == FAILED && i == 1),
 		       "the first unreadable answer behind one taken is told, no other");
 		if (any && got[i] == UNREACHED)

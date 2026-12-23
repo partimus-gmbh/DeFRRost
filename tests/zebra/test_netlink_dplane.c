@@ -85,6 +85,8 @@ struct fake_sock {
 	struct nlsock *nl;
 	char dgram[FK_DGRAMS][4096];
 	size_t dlen[FK_DGRAMS];
+	/* its end is cut off */
+	bool cut[FK_DGRAMS];
 	int head, tail;
 	struct fk_msg log[FK_LOG];
 	int nlog;
@@ -222,7 +224,17 @@ static void fk_reply(struct fake_sock *f, uint16_t type, uint16_t flags, uint32_
 	if (len)
 		memcpy(NLMSG_DATA(h), data, len);
 	f->dlen[f->tail] = NLMSG_SPACE(len);
+	f->cut[f->tail] = false;
 	f->tail = (f->tail + 1) % FK_DGRAMS;
+}
+
+/* The datagram queued last comes without its end. */
+static void fk_cut(struct fake_sock *f)
+{
+	int last = (f->tail + FK_DGRAMS - 1) % FK_DGRAMS;
+
+	f->dlen[last] = NLMSG_HDRLEN;
+	f->cut[last] = true;
 }
 
 static void fk_done(struct fake_sock *f, uint32_t seq, uint16_t flags)
@@ -434,6 +446,7 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags)
 	static ssize_t (*real)(int, struct msghdr *, int);
 	struct fake_sock *f = fk_of(fd);
 	struct sockaddr_nl *snl = msg->msg_name;
+	bool cut;
 	ssize_t n;
 
 	if (!f) {
@@ -447,13 +460,14 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags)
 		errno = fk_errno;
 		return -1;
 	}
+	cut = f->head != f->tail && f->cut[f->head];
 	n = fk_take(f, msg->msg_iov[0].iov_base, msg->msg_iov[0].iov_len, flags & MSG_PEEK);
 	pthread_mutex_unlock(&fk_mtx);
 	if (n >= 0) {
 		memset(snl, 0, sizeof(*snl));
 		snl->nl_family = AF_NETLINK;
 		msg->msg_namelen = sizeof(*snl);
-		msg->msg_flags = 0;
+		msg->msg_flags = cut ? MSG_TRUNC : 0;
 	}
 	return n;
 }
@@ -1462,20 +1476,31 @@ static void table_refused_in_words(struct fake_sock *f, const struct nlmsghdr *h
  * that has just left its bridge: the read has the errno and zebra logs no
  * error, its asker tells of it. A refused neighbor dump is logged, the
  * errno and the kernel's words. Of a dump of VLANs at the start, for which
- * nobody else tells the words, these are.
+ * nobody else tells the words, these are. A family of generic netlink can
+ * have the number of any of these types: its errors are logged as ever.
  */
 static void vlan_read_refused_quietly(void)
 {
 	struct zebra_ns *zns = zebra_ns_get();
 	static struct zlog_target target = { .prio_min = LOG_ERR, .logfn = log_count_errors };
 	static const struct {
+		bool generic;
 		uint16_t type;
 		bool startup;
+		int err;
 		int errors;
 	} dumps[] = {
-		{ RTM_GETNEIGH, false, 2 },
-		{ RTM_GETVLAN, false, 0 },
-		{ RTM_GETVLAN, true, 1 },
+		{ false, RTM_GETNEIGH, false, EINVAL, 2 },
+		{ false, RTM_GETVLAN, false, EINVAL, 0 },
+		{ false, RTM_GETVLAN, true, EINVAL, 1 },
+		{ false, RTM_GETNEXTHOP, true, EINVAL, 1 },
+		{ false, RTM_DELNEIGH, false, EINVAL, 1 },
+		{ false, RTM_NEWROUTE, false, ESRCH, 1 },
+		{ true, RTM_GETVLAN, false, EINVAL, 2 },
+		{ true, RTM_GETVLAN, true, EINVAL, 2 },
+		{ true, RTM_GETNEXTHOP, true, EINVAL, 2 },
+		{ true, RTM_DELNEIGH, false, EINVAL, 2 },
+		{ true, RTM_NEWROUTE, false, ESRCH, 2 },
 	};
 	struct zebra_dplane_info dp_info;
 	int errors[array_size(dumps)];
@@ -1483,23 +1508,25 @@ static void vlan_read_refused_quietly(void)
 	zebra_dplane_info_from_zns(&dp_info, zns, true);
 	zlog_target_replace(NULL, &target);
 	for (size_t i = 0; i < array_size(dumps); i++) {
+		struct nlsock *nl = dumps[i].generic ? &zns->ge_netlink_cmd : &zns->netlink_cmd;
 		const struct netlink_table t = {
 			.what = "a table",
-			.nl = &zns->netlink_cmd,
+			.nl = nl,
 			.dp_info = &dp_info,
-			.seq = netlink_seq_reserve(&zns->netlink_cmd, NETLINK_TABLE_TRIES),
+			.seq = netlink_seq_reserve(nl, 1),
 			.request = request_one_byte,
 			.type = dumps[i].type,
 			.filter = no_entry,
 			.startup = dumps[i].startup,
+			.once = true,
 		};
 
 		refused_type = dumps[i].type;
 		refused_family = 0;
-		refused_errno = EINVAL;
+		refused_errno = dumps[i].err;
 		fk_clear(table_refused_in_words);
 		log_errors = 0;
-		assert(netlink_table_read(&t) == -EINVAL);
+		assert(netlink_table_read(&t) == -dumps[i].err);
 		errors[i] = log_errors;
 	}
 	zlog_target_replace(&target, NULL);
@@ -3136,7 +3163,15 @@ static void link_families(void)
  * port, the read and the message, and an odd length: nothing on the way
  * to zebra looks into them. A request takes usec of the held clock.
  */
-enum pv_end { PV_DONE, PV_NO_END, PV_ERROR_IN_DONE, PV_ERROR };
+enum pv_end {
+	PV_DONE,
+	PV_NO_END,
+	PV_ERROR_IN_DONE,
+	PV_ERROR,
+	/* the last message without its end, then as PV_DONE and PV_ERROR */
+	PV_CUT,
+	PV_CUT_AND_ERROR
+};
 
 struct pv_kernel_port {
 	ifindex_t ifindex;
@@ -3205,8 +3240,11 @@ static void port_vlans(struct fake_sock *f, const struct nlmsghdr *h)
 
 		fk_reply(f, RTM_NEWVLAN, NLM_F_MULTI, h->nlmsg_seq, &m, PV_MSG_LEN);
 	}
+	if (read == p->bad_read && (p->end == PV_CUT || p->end == PV_CUT_AND_ERROR))
+		fk_cut(f);
 	switch (read == p->bad_read ? p->end : PV_DONE) {
 	case PV_DONE:
+	case PV_CUT:
 		fk_done(f, h->nlmsg_seq, 0);
 		break;
 	case PV_NO_END:
@@ -3215,6 +3253,7 @@ static void port_vlans(struct fake_sock *f, const struct nlmsghdr *h)
 		fk_done_err(f, h->nlmsg_seq, -p->err);
 		break;
 	case PV_ERROR:
+	case PV_CUT_AND_ERROR:
 		fk_error(f, h, h->nlmsg_seq, -p->err);
 		break;
 	}
@@ -3419,8 +3458,9 @@ static void port_vlans_time(void)
 }
 
 /*
- * A read that ends with an error, or without an end, has the errno and no
- * message, and says which of the two it was. It is not asked again, also for an errno that can pass, and no
+ * A read that ends with an error, without an end or with a part of it cut
+ * off has the errno and no message, and says if the errno is one the kernel
+ * reported. It is not asked again, also for an errno that can pass, and no
  * second read follows a first one that failed. The port behind it is read
  * as ever: what was left of the broken answer is off the socket.
  */
@@ -3440,6 +3480,9 @@ static void port_vlans_read_fails(void)
 		{ PV_ERROR, EINVAL, EINVAL, true },
 		{ PV_ERROR, EOPNOTSUPP, EOPNOTSUPP, true },
 		{ PV_ERROR, EBUSY, EBUSY, true },
+		{ PV_CUT, 0, EMSGSIZE, false },
+		{ PV_ERROR, EMSGSIZE, EMSGSIZE, true },
+		{ PV_CUT_AND_ERROR, EINVAL, EINVAL, true },
 	};
 	struct zebra_dplane_ctx *r[1];
 

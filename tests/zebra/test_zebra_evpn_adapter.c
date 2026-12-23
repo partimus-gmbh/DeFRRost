@@ -2163,6 +2163,7 @@ static void port_seen_and_asked_again(void)
 static void port_not_taken(void)
 {
 	int before;
+	char *show;
 	bool ok;
 
 	port_wait(30000000);
@@ -2212,7 +2213,7 @@ static void port_not_taken(void)
 	answer.ports[0].reads[1].answered = false;
 	port_back(1000);
 	check("port: a read without its end is told apart from an error with the same number",
-	      ok && port_is("pvx", "askedAgain", "why", "\"an answer without its end\"") &&
+	      ok && port_is("pvx", "askedAgain", "why", "\"an answer that is not whole\"") &&
 		      port_is("pvx", "error", NULL, NULL));
 	port_wait(1000000);
 	port_unread();
@@ -2221,6 +2222,13 @@ static void port_not_taken(void)
 	port_back(1000);
 	ok = port_is("pvx", "askedAgain", "why", "\"two reads that differ\"") &&
 	     port_is("pvx", "vlans", NULL, ROW("10", "1"));
+	show = device_show_by("show evpn device");
+	check("port: why answers could not be read is told until one is taken, whatever came behind them",
+	      port_is("pvx", "unreadable", "count", "1") &&
+		      port_is("pvx", "unreadable", "what",
+			      "\"a tunnel id outside 1 to 16777215\"") &&
+		      strstr(show, "unreadable 1 times: a tunnel id outside 1 to 16777215"));
+	XFREE(MTYPE_TMP, show);
 	port_wait(1000000);
 	port_answer(&vlan_20, 0, 1000);
 	check("port: two reads that differ are not taken, the next answer is",
@@ -2400,9 +2408,15 @@ static void port_refused(void)
 	      ok && port_is("pvx", "standing", NULL, "\"refused\"") && port_seen("pvx", NULL) &&
 		      question.count == before);
 	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, PORT_BR);
+	port_wait(60000000);
+	check("port: back in the bridge of its record it stays refused",
+	      port_is("pvx", "standing", NULL, "\"refused\"") && port_seen("pvx", NULL) &&
+		      question.count == before);
 	no_number = false;
+	rec_del(PORT_VX, "pvx");
+	rec_new(PORT_VX, "pvx", ZEBRA_IF_VXLAN, PORT_BR);
 	port_run();
-	check("port: back in the bridge of its record it is a port again, not seen yet",
+	check("port: a device made with numbers again is a port again, not seen yet",
 	      port_is("pvx", "standing", NULL, "\"current\"") && port_seen("pvx", NULL) &&
 		      port_asked(before, PORT_VX));
 	port_answer(&vlan_10, 0, 1000);
