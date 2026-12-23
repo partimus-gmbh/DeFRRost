@@ -3920,6 +3920,363 @@ static void tc_qdisc_events(void)
 	hook_unregister(zebra_tc_ingress_deleted, tcq_deleted_cb);
 }
 
+/* ---- the VXLAN device's row of a MAC ---- */
+
+/*
+ * What the kernel says to one message of an operation: an errno, a row, or
+ * nothing at all. A row is the answer of Linux 7.1.8 to a read by its key,
+ * recorded behind the netlink header.
+ */
+#define FDB_SILENT (-1)
+
+struct fdb_word {
+	int err;
+	const char *row;
+};
+
+/* a message that was sent, as far as it is about the row */
+struct fdb_asked {
+	uint16_t type;
+	uint16_t flags;
+	struct ndmsg ndm;
+	bool has[NDA_MAX + 1];
+	struct ethaddr mac;
+	struct ipaddr dst;
+	uint32_t group;
+	/* a read names the VNI in one attribute, a write in another */
+	uint32_t vni;
+	uint32_t src_vni;
+	uint8_t proto;
+};
+
+static struct fdb_asked fdb_asked[16];
+static int fdb_nasked;
+static const struct fdb_word *fdb_words;
+static int fdb_nwords;
+/* the answer carries the number of another request */
+static bool fdb_other_number;
+
+/* device 7, VNI 100, MAC 00:00:5e:00:02:02, without the times at the end */
+static const char fdb_row_address[] =
+	"0700000007000000020012010a00020000005e0002020000080001000a00000208000b0064000000";
+static const char fdb_row_sticky_group[] =
+	"0700000007000000420042010a00020000005e000202000008000d000a00000008000b0064000000";
+static const char fdb_row_own_path[] =
+	"0700000007000000020012010a00020000005e0002020000080001000a00000206000600270f000008000700090300000800080005000000";
+static const char fdb_row_v6_permanent[] =
+	"0700000007000000800002010a00020000005e00020200001400010020010db8000000000000000000000002";
+static const char fdb_row_v6_permanent_sticky[] =
+	"0700000007000000800042010a00020000005e00020200001400010020010db8000000000000000000000002";
+/* not recorded: the first one with another MAC */
+static const char fdb_row_other_mac[] =
+	"0700000007000000020012010a00020000005e0002030000080001000a00000208000b0064000000";
+/* not recorded: its address is 5 bytes long */
+static const char fdb_row_unreadable[] =
+	"0700000007000000020012010a00020000005e0002020000090001000a0000020000000008000b0064000000";
+
+static void fdb_note(const struct nlmsghdr *h)
+{
+	struct fdb_asked *a = &fdb_asked[fdb_nasked];
+	struct rtattr *tb[NDA_MAX + 1];
+	struct ndmsg *ndm = NLMSG_DATA(h);
+
+	assert(fdb_nasked < (int)array_size(fdb_asked));
+	fdb_nasked++;
+	memset(a, 0, sizeof(*a));
+	a->type = h->nlmsg_type;
+	a->flags = h->nlmsg_flags;
+	a->ndm = *ndm;
+	netlink_parse_rtattr(tb, NDA_MAX,
+			     (struct rtattr *)((char *)ndm + NLMSG_ALIGN(sizeof(*ndm))),
+			     h->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)));
+	for (int i = 0; i <= NDA_MAX; i++)
+		a->has[i] = tb[i];
+	assert(tb[NDA_LLADDR]);
+	memcpy(&a->mac, RTA_DATA(tb[NDA_LLADDR]), ETH_ALEN);
+	if (tb[NDA_DST]) {
+		a->dst.ipa_type = RTA_PAYLOAD(tb[NDA_DST]) == 4 ? IPADDR_V4 : IPADDR_V6;
+		memcpy(&a->dst.ip.addr, RTA_DATA(tb[NDA_DST]), RTA_PAYLOAD(tb[NDA_DST]));
+	}
+	if (tb[NDA_NH_ID])
+		a->group = *(uint32_t *)RTA_DATA(tb[NDA_NH_ID]);
+	if (tb[NDA_VNI])
+		a->vni = *(uint32_t *)RTA_DATA(tb[NDA_VNI]);
+	if (tb[NDA_SRC_VNI])
+		a->src_vni = *(uint32_t *)RTA_DATA(tb[NDA_SRC_VNI]);
+	if (tb[NDA_PROTOCOL])
+		a->proto = *(uint8_t *)RTA_DATA(tb[NDA_PROTOCOL]);
+}
+
+static void fdb_reply_row(struct fake_sock *f, uint32_t seq, const char *hex)
+{
+	uint8_t body[256];
+	size_t len = strlen(hex) / 2;
+	unsigned int byte;
+
+	assert(len <= sizeof(body));
+	for (size_t i = 0; i < len; i++) {
+		assert(sscanf(hex + 2 * i, "%2x", &byte) == 1);
+		body[i] = byte;
+	}
+	fk_reply(f, RTM_NEWNEIGH, 0, seq, body, len);
+}
+
+static void fdb_kernel(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	const struct ndmsg *ndm = NLMSG_DATA(h);
+	const struct fdb_word *word;
+	uint32_t seq = h->nlmsg_seq + (fdb_other_number ? 1000 : 0);
+
+	/* what names the bridge is no message of an operation */
+	if ((h->nlmsg_type != RTM_GETNEIGH && h->nlmsg_type != RTM_NEWNEIGH &&
+	     h->nlmsg_type != RTM_DELNEIGH) ||
+	    (ndm->ndm_flags & (NTF_SELF | NTF_MASTER)) != NTF_SELF ||
+	    (h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP) {
+		fk_default(f, h);
+		return;
+	}
+	assert(fdb_nasked < fdb_nwords);
+	word = &fdb_words[fdb_nasked];
+	fdb_note(h);
+	if (word->row)
+		fdb_reply_row(f, seq, word->row);
+	else if (word->err != FDB_SILENT)
+		fk_error(f, h, seq, -word->err);
+}
+
+static void fdb_reset(const struct fdb_word *words, int n)
+{
+	fk_clear(fdb_kernel);
+	fdb_nasked = 0;
+	fdb_words = words;
+	fdb_nwords = n;
+	fdb_other_number = false;
+}
+
+static const struct zfdb_dev_key fdb_key = {
+	.ifindex = 7,
+	.incarnation = 3,
+	.vni = 100,
+	.mac = { { 0x00, 0x00, 0x5e, 0x00, 0x02, 0x02 } },
+};
+
+static struct zfdb_dev_wish fdb_wish_address(const char *text)
+{
+	struct zfdb_dev_wish wish = { .to = ZFDB_DEV_TO_ADDRESS };
+
+	assert(str2ipaddr(text, &wish.vtep) == 0);
+	return wish;
+}
+
+static void fdb_send(const struct zfdb_dev_wish *wish, bool ours, uint32_t id)
+{
+	struct zebra_dplane_ctx *ctx = dplane_tagged_fdb_dev_ctx(&fdb_key, wish, ours, 1, id);
+
+	assert(ctx);
+	dplane_tagged_enqueue(&ctx);
+}
+
+/* The answer: its outcome, and a failed one is a failed context */
+static struct zfdb_dev_result fdb_answer(struct zebra_dplane_ctx *ctx, uint32_t id)
+{
+	const struct dplane_fdb_dev *op;
+
+	assert(dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET);
+	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == id);
+	op = dplane_ctx_get_fdb_dev(ctx);
+	assert(op->key.incarnation == 3 && op->key.vni == 100);
+	assert((dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_FAILURE) ==
+	       zfdb_dev_failed(op->result.outcome));
+	return op->result;
+}
+
+static struct zfdb_dev_result fdb_once(const struct zfdb_dev_wish *wish, bool ours,
+				       const struct fdb_word *words, int n)
+{
+	struct zebra_dplane_ctx *r[1];
+	struct zfdb_dev_result result;
+
+	fdb_reset(words, n);
+	fdb_send(wish, ours, 9);
+	take_results(r, 1);
+	result = fdb_answer(r[0], 9);
+	free_results(r, 1);
+	assert(fdb_nasked == n);
+	return result;
+}
+
+/* What each message carries: the key, no VLAN, no bridge, and its marks */
+static void fdb_dev_messages(void)
+{
+	static const struct fdb_word taken[] = { { 0 } };
+	static const struct fdb_word four[] = {
+		{ EEXIST },
+		{ 0, fdb_row_sticky_group },
+		{ 0 },
+		{ 0 },
+	};
+	static const struct fdb_word put[] = { { 0, fdb_row_address }, { 0 } };
+	const struct zfdb_dev_wish a = fdb_wish_address("10.0.0.3"),
+				   six = fdb_wish_address("2001:db8::3"),
+				   group = { .to = ZFDB_DEV_TO_GROUP,
+					     .group = 77,
+					     .is_static = true };
+	const struct fdb_asked *m = fdb_asked;
+
+	assert(!dplane_tagged_fdb_dev_ctx(&fdb_key, &a, false, 0, 1));
+
+	assert(fdb_once(&a, false, four, 4).outcome == ZFDB_DEV_STANDS);
+	assert(all_distinct(fk[FK_OUT].log, 4));
+	for (int i = 0; i < 4; i++) {
+		assert(m[i].ndm.ndm_family == AF_BRIDGE && m[i].ndm.ndm_ifindex == 7);
+		assert(!memcmp(&m[i].mac, &fdb_key.mac, ETH_ALEN));
+		assert(!m[i].has[NDA_VLAN] && !m[i].has[NDA_MASTER]);
+		assert(!(m[i].ndm.ndm_flags & NTF_MASTER));
+		if (i == 1)
+			assert(m[i].vni == 100 && !m[i].has[NDA_SRC_VNI]);
+		else
+			assert(m[i].src_vni == 100 && !m[i].has[NDA_VNI] &&
+			       m[i].proto == RTPROT_ZEBRA);
+	}
+	assert(m[0].type == RTM_NEWNEIGH &&
+	       m[0].flags == (NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL));
+	assert(m[0].ndm.ndm_state == NUD_REACHABLE &&
+	       m[0].ndm.ndm_flags == (NTF_SELF | NTF_EXT_LEARNED));
+	assert(ipaddr_is_same(&m[0].dst, &a.vtep) && !m[0].has[NDA_NH_ID]);
+	assert(m[1].type == RTM_GETNEIGH && m[1].flags == NLM_F_REQUEST);
+	/* a delete that names a destination would keep a row with another one */
+	assert(m[2].type == RTM_DELNEIGH && m[2].flags == (NLM_F_REQUEST | NLM_F_ACK));
+	assert(!m[2].has[NDA_DST] && !m[2].has[NDA_NH_ID]);
+	assert(m[3].type == RTM_NEWNEIGH && m[3].flags == m[0].flags);
+
+	assert(fdb_once(&a, true, put, 2).outcome == ZFDB_DEV_STANDS);
+	assert(m[1].type == RTM_NEWNEIGH &&
+	       m[1].flags == (NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE));
+
+	assert(fdb_once(&six, false, taken, 1).outcome == ZFDB_DEV_STANDS);
+	assert(ipaddr_is_same(&m[0].dst, &six.vtep));
+
+	assert(fdb_once(&group, false, taken, 1).outcome == ZFDB_DEV_STANDS);
+	assert(m[0].group == 77 && !m[0].has[NDA_DST]);
+	assert(m[0].ndm.ndm_state == (NUD_REACHABLE | NUD_NOARP) &&
+	       m[0].ndm.ndm_flags == (NTF_SELF | NTF_STICKY));
+}
+
+/* The row as the kernel tells it: what follows shows what was read */
+static void fdb_dev_rows(void)
+{
+	static const struct fdb_word same[] = { { 0, fdb_row_address } };
+	static const struct fdb_word path[] = { { 0, fdb_row_own_path }, { 0 } };
+	static const struct fdb_word group[] = { { 0, fdb_row_sticky_group } };
+	static const struct fdb_word other[] = { { 0, fdb_row_v6_permanent }, { 0 }, { 0 } };
+	static const struct fdb_word mac[] = { { 0, fdb_row_other_mac } };
+	static const struct fdb_word bad[] = { { 0, fdb_row_unreadable } };
+	const struct zfdb_dev_wish a = fdb_wish_address("10.0.0.2"),
+				   six = fdb_wish_address("2001:db8::2"),
+				   ten = { .to = ZFDB_DEV_TO_GROUP, .group = 10, .is_static = true };
+	static const struct fdb_word marked[] = { { 0, fdb_row_v6_permanent_sticky }, { 0 }, { 0 } };
+	struct zfdb_dev_wish six_static = six;
+	struct zfdb_dev_result result;
+
+	six_static.is_static = true;
+
+	assert(fdb_once(&a, true, same, 1).outcome == ZFDB_DEV_STANDS);
+	assert(fdb_once(&a, true, path, 2).outcome == ZFDB_DEV_STANDS);
+	assert(fdb_asked[1].flags & NLM_F_REPLACE);
+	assert(fdb_once(&ten, true, group, 1).outcome == ZFDB_DEV_STANDS);
+	/* the address is the wished one, the state and the marks are not */
+	result = fdb_once(&six, true, other, 3);
+	assert(result.outcome == ZFDB_DEV_STANDS && result.replaced);
+	assert(fdb_asked[1].type == RTM_DELNEIGH && fdb_asked[2].flags & NLM_F_EXCL);
+	/* the mark is right here, a row of zebra is not permanent */
+	result = fdb_once(&six_static, true, marked, 3);
+	assert(result.outcome == ZFDB_DEV_STANDS && !result.replaced);
+	/* neither says anything about the key */
+	assert(fdb_once(&a, true, mac, 1).outcome == ZFDB_DEV_NOT_KNOWN);
+	assert(fdb_once(&a, true, bad, 1).outcome == ZFDB_DEV_NOT_KNOWN);
+}
+
+/* The errno of the kernel decides, and none of them is an error line */
+static void fdb_dev_errors(void)
+{
+	static const struct fdb_word refused[] = { { ENOSPC }, { ENOENT } };
+	static const struct fdb_word refused_put[] = { { 0, fdb_row_address }, { EINVAL }, { 0 } };
+	static const struct fdb_word no_row[] = { { ENOENT } };
+	static const struct fdb_word gone[] = { { ENODEV } };
+	static const struct fdb_word left[] = { { 0, fdb_row_v6_permanent } };
+	static const struct fdb_word silent[] = { { FDB_SILENT } };
+	const struct zfdb_dev_wish none = {}, a = fdb_wish_address("10.0.0.3");
+	struct zfdb_dev_result result;
+	struct zebra_dplane_ctx *r[1];
+	static struct zlog_target target = { .prio_min = LOG_ERR, .logfn = log_count_errors };
+
+	log_errors = 0;
+	zlog_target_replace(NULL, &target);
+
+	result = fdb_once(&a, false, refused, 2);
+	assert(result.outcome == ZFDB_DEV_REFUSED && result.err == ENOSPC);
+	result = fdb_once(&a, true, refused_put, 3);
+	assert(result.outcome == ZFDB_DEV_REFUSED && result.err == EINVAL);
+	assert(fdb_once(&none, true, no_row, 1).outcome == ZFDB_DEV_NO_ROW);
+	assert(fdb_once(&none, false, no_row, 1).outcome == ZFDB_DEV_NO_ROW);
+	assert(fdb_once(&none, false, left, 1).outcome == ZFDB_DEV_LEFT);
+	/* the reader takes this errno of a delete for a success */
+	result = fdb_once(&none, true, gone, 1);
+	assert(result.outcome == ZFDB_DEV_NOT_KNOWN && result.err == ENODEV);
+
+	zlog_target_replace(&target, NULL);
+	assert(log_errors == 0);
+
+	assert(fdb_once(&a, false, silent, 1).outcome == ZFDB_DEV_NOT_KNOWN);
+
+	/* an answer to another request is none to this one */
+	fdb_reset(no_row, 1);
+	fdb_other_number = true;
+	fdb_send(&none, true, 9);
+	take_results(r, 1);
+	assert(fdb_answer(r[0], 9).outcome == ZFDB_DEV_NOT_KNOWN);
+	free_results(r, 1);
+}
+
+/*
+ * What is queued in front of the operation is in the kernel before it: the
+ * group its row names. What is queued behind goes behind it: the end of the
+ * group the row had. A read of a table waits for no write, as ever.
+ */
+static void fdb_dev_order(void)
+{
+	static const uint16_t types[] = {
+		RTM_NEWTFILTER,				    /* the gate */
+		RTM_NEWNEXTHOP, RTM_NEWNEIGH,		    /* a group, the bridge's row */
+		RTM_NEWNEIGH,	RTM_GETNEIGH, RTM_NEWNEIGH, /* an operation */
+		RTM_GETNEIGH,				    /* the table */
+		RTM_DELNEXTHOP, RTM_NEWNEIGH,		    /* a group, the bridge's row */
+		RTM_DELNEIGH,				    /* an operation */
+	};
+	static const struct fdb_word words[] = { { EEXIST }, { 0, fdb_row_address }, { 0 }, { 0 } };
+	const struct zfdb_dev_wish a = fdb_wish_address("10.0.0.3"), none = {};
+	const struct fk_msg *log = fk[FK_OUT].log;
+	struct zebra_dplane_ctx *r[8];
+
+	fdb_reset(words, array_size(words));
+	gate_hold();
+	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &tag_vtep, false, 0,
+				  false) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_send(&a, false, 1);
+	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &tag_vtep, false, 0,
+				  false) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_send(&none, true, 2);
+	gate_open();
+	take_results(r, 8);
+	assert(fk[FK_OUT].nlog == array_size(types));
+	for (size_t i = 0; i < array_size(types); i++)
+		assert(log[i].type == types[i]);
+	free_results(r, 8);
+}
+
 /* A provider in front of the kernel, and one behind it that counts what passes. */
 static enum { FRONT_PASS, FRONT_SKIP, FRONT_FAIL } front;
 static int behind;
@@ -4019,6 +4376,42 @@ static void tc_own_other_providers(void)
 	front = FRONT_PASS;
 }
 
+/*
+ * An operation the kernel took passes the providers behind it, as each write
+ * does, one that failed does not. The bridge's row is a context of its own:
+ * either can be refused alone. Without the kernel the operation says so.
+ */
+static void fdb_dev_other_providers(void)
+{
+	static const struct fdb_word taken[] = { { 0 } }, refused[] = { { ENOSPC }, { ENOENT } };
+	const struct zfdb_dev_wish a = fdb_wish_address("10.0.0.3");
+	struct zebra_dplane_ctx *r[2];
+
+	for (int i = 0; i < 2; i++) {
+		behind = 0;
+		fdb_reset(i ? refused : taken, i ? 2 : 1);
+		fdb_send(&a, false, 1);
+		assert(dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &tag_vtep, false,
+					  0, false) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		take_results(r, 2);
+		assert(behind == (i ? 1 : 2));
+		free_results(r, 2);
+	}
+	for (front = FRONT_SKIP; front <= FRONT_FAIL; front++) {
+		fdb_reset(NULL, 0);
+		fdb_send(&a, false, 1);
+		take_results(r, 1);
+		assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_FDB_DEV_SET);
+		assert(dplane_ctx_get_fdb_dev(r[0])->result.outcome ==
+		       (front == FRONT_SKIP ? ZFDB_DEV_NO_KERNEL : ZFDB_DEV_NOT_KNOWN));
+		assert((dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_SUCCESS) ==
+		       (front == FRONT_SKIP));
+		assert(!fk[FK_OUT].nlog);
+		free_results(r, 1);
+	}
+	front = FRONT_PASS;
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -4080,8 +4473,13 @@ static const struct {
 	{ "tc_writes", tc_writes },
 	{ "tc_request_routed", tc_request_routed },
 	{ "tc_qdisc_events", tc_qdisc_events },
+	{ "fdb_dev_messages", fdb_dev_messages },
+	{ "fdb_dev_rows", fdb_dev_rows },
+	{ "fdb_dev_errors", fdb_dev_errors },
+	{ "fdb_dev_order", fdb_dev_order },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
+	{ "fdb_dev_other_providers", fdb_dev_other_providers },
 };
 
 /* All scenarios in order, or the one named by the argument. */

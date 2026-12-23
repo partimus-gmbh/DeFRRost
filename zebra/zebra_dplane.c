@@ -54,7 +54,7 @@ DEFINE_MTYPE(ZEBRA, VLAN_CHANGE_ARR, "Vlan Change Array");
  * are made. The minor version (at least) should be updated when new APIs
  * are introduced.
  */
-static uint32_t zdplane_version = MAKE_FRRVERSION(5, 2, 0);
+static uint32_t zdplane_version = MAKE_FRRVERSION(5, 3, 0);
 
 /* Control for collection of extra interface info with route updates; a plugin
  * can enable the extra info via a dplane api.
@@ -617,6 +617,7 @@ struct zebra_dplane_ctx {
 		struct dplane_neigh_read_info neigh_read;
 		struct dplane_port_vlan_read_info port_vlan_read;
 		struct dplane_tc_own *tc_own;
+		struct dplane_fdb_dev fdb_dev;
 		struct dplane_tc_qdisc_notify_info tc_qdisc_notify;
 		struct dplane_tc_filter_notify_info tc_filter_notify;
 		struct dplane_tunnel_notify_info tunnel_notify;
@@ -1101,6 +1102,8 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 		zebra_tc_look_fini(&ctx->u.tc_own->look);
 		XFREE(MTYPE_DP_TC_OWN, ctx->u.tc_own);
 		break;
+	case DPLANE_OP_FDB_DEV_SET:
+		break;
 	}
 }
 
@@ -1459,6 +1462,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 		return "PORT_VLAN_READ";
 	case DPLANE_OP_TC_OWN:
 		return "TC_OWN";
+	case DPLANE_OP_FDB_DEV_SET:
+		return "FDB_DEV_SET";
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		return "TC_QDISC_NOTIFY";
 	case DPLANE_OP_TC_FILTER_NOTIFY:
@@ -4340,6 +4345,13 @@ struct dplane_tc_own *dplane_ctx_get_tc_own(struct zebra_dplane_ctx *ctx)
 	return ctx->u.tc_own;
 }
 
+struct dplane_fdb_dev *dplane_ctx_get_fdb_dev(struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.fdb_dev;
+}
+
 ifindex_t dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -6576,6 +6588,32 @@ struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifinde
 	return ctx;
 }
 
+struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_dev_key *key,
+						   const struct zfdb_dev_wish *wish, bool ours,
+						   uint8_t tag_class, uint32_t tag_id)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	if (tag_class == 0)
+		return NULL;
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = DPLANE_OP_FDB_DEV_SET;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->zd_tag_class = tag_class;
+	ctx->zd_tag_id = tag_id;
+	/* each message has an answer of its own */
+	dplane_ctx_ns_init_requests(ctx, zebra_ns_get(), ZFDB_DEV_MSG_MAX);
+
+	ctx->u.fdb_dev = (struct dplane_fdb_dev){
+		.key = *key,
+		.wish = *wish,
+		.ours = ours,
+		.result.outcome = ZFDB_DEV_NOT_KNOWN,
+	};
+	return ctx;
+}
+
 /*
  * Publish a tagged request: it is on the update list when this returns,
  * whatever the wake-up of the dataplane answers, and its result comes
@@ -8228,6 +8266,11 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 		zlog_debug("Dplane %s ask %d, ifindex %d", dplane_op2str(dplane_ctx_get_op(ctx)),
 			   ctx->u.tc_own->ask, ctx->u.tc_own->ifindex);
 		break;
+	case DPLANE_OP_FDB_DEV_SET:
+		zlog_debug("Dplane %s ifindex %d, VNI %u, MAC %pEA",
+			   dplane_op2str(dplane_ctx_get_op(ctx)), ctx->u.fdb_dev.key.ifindex,
+			   ctx->u.fdb_dev.key.vni, &ctx->u.fdb_dev.key.mac);
+		break;
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		zlog_debug("Dplane %s, ifindex %u, %s, major 0x%x, startup %d",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
@@ -8342,6 +8385,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 
 	case DPLANE_OP_MAC_INSTALL:
 	case DPLANE_OP_MAC_DELETE:
+	case DPLANE_OP_FDB_DEV_SET:
 		if (res != ZEBRA_DPLANE_REQUEST_SUCCESS)
 			atomic_fetch_add_explicit(&zdplane_info.dg_mac_errors,
 						  1, memory_order_relaxed);
@@ -8535,6 +8579,41 @@ static void kernel_dplane_process_if_speed(struct zebra_dplane_provider *prov,
 /*
  * Kernel provider callback
  */
+/* Send what the provider has collected and hand the contexts on, in their order */
+static void kernel_dplane_flush(struct zebra_dplane_provider *prov,
+				struct dplane_ctx_list_head *work_list)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	kernel_update_multi(work_list);
+
+	while ((ctx = dplane_ctx_list_pop(work_list)) != NULL) {
+		kernel_dplane_handle_result(ctx);
+
+		dplane_provider_enqueue_out_ctx(prov, ctx);
+	}
+}
+
+/*
+ * One operation is several messages, and each depends on the answer before
+ * it, so it is in no batch. What was queued in front of it goes first: a
+ * group its row names has to be there, and the row of a group that goes
+ * leaves before the group.
+ */
+static void kernel_dplane_process_fdb_dev(struct zebra_dplane_provider *prov,
+					  struct zebra_dplane_ctx *ctx,
+					  struct dplane_ctx_list_head *work_list)
+{
+	kernel_dplane_flush(prov, work_list);
+
+	kernel_fdb_dev_set(ctx);
+	dplane_ctx_set_status(ctx, zfdb_dev_failed(ctx->u.fdb_dev.result.outcome)
+					   ? ZEBRA_DPLANE_REQUEST_FAILURE
+					   : ZEBRA_DPLANE_REQUEST_SUCCESS);
+	kernel_dplane_handle_result(ctx);
+	dplane_provider_enqueue_out_ctx(prov, ctx);
+}
+
 static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 {
 	struct zebra_dplane_ctx *ctx;
@@ -8564,6 +8643,8 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 		 */
 		if (dplane_ctx_is_skip_kernel(ctx)) {
 			dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
+			if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
+				ctx->u.fdb_dev.result.outcome = ZFDB_DEV_NO_KERNEL;
 			dplane_ctx_list_add_tail(&work_list, ctx);
 			continue;
 		}
@@ -8590,19 +8671,15 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			kernel_dplane_process_port_vlan_read(ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_OWN)
 			kernel_dplane_process_tc_own(ctx);
+		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
+			kernel_dplane_process_fdb_dev(prov, ctx, &work_list);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_SPEED_GET)
 			kernel_dplane_process_if_speed(prov, ctx);
 		else
 			dplane_ctx_list_add_tail(&work_list, ctx);
 	}
 
-	kernel_update_multi(&work_list);
-
-	while ((ctx = dplane_ctx_list_pop(&work_list)) != NULL) {
-		kernel_dplane_handle_result(ctx);
-
-		dplane_provider_enqueue_out_ctx(prov, ctx);
-	}
+	kernel_dplane_flush(prov, &work_list);
 
 	/* Ensure that we'll run the work loop again if there's still
 	 * more work to do.
