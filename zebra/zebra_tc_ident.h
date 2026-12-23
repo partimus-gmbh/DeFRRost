@@ -237,7 +237,8 @@ struct zebra_tc_look {
 	ifindex_t ifindex;
 	/*
 	 * 0: the look is whole. Else an errno, and the rest is not to be used.
-	 * EBADMSG for an answer that could not be read, ENODATA for none.
+	 * EBADMSG for an answer that could not be read, EIO for one that did not
+	 * come, ENODATA if the kernel was not asked.
 	 */
 	int error;
 	enum zebra_tc_place place;

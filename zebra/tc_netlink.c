@@ -1635,7 +1635,9 @@ static int tc_own_talk(struct nlsock *nl, const struct zebra_dplane_info *dp_inf
 /*
  * What stands at the ingress place. The kernel's word that nothing does, or
  * that there is no such device, is an answer. The place comes as a message of
- * its own before the acknowledgement: that alone answers nothing.
+ * its own before the acknowledgement. That alone says that nothing stands there
+ * any more: a device that had a qdisc there keeps the place when it is deleted,
+ * and the kernel leaves an empty one out of what it tells.
  */
 static void tc_own_place(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
 			 struct tc_look_read *r)
@@ -1654,7 +1656,7 @@ static void tc_own_place(struct nlsock *nl, const struct zebra_dplane_info *dp_i
 	else if (err)
 		look->error = -err;
 	else if (look->place == ZEBRA_TC_PLACE_UNKNOWN && !look->error)
-		look->error = ENODATA;
+		look->place = ZEBRA_TC_PLACE_NONE;
 	else {
 		/* the acknowledgement, so that it is not left on the socket */
 		rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);

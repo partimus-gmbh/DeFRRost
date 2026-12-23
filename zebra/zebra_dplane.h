@@ -1253,8 +1253,7 @@ enum dplane_tc_own_ask {
 /*
  * The request and its answer. error: 0 or an errno. It is ENODATA from the
  * start and stays so when the kernel was not asked, because a provider before
- * it kept the context, or when the kernel said nothing: the status of such a
- * context can be success.
+ * it kept the context: the status of such a context can be success.
  *
  * What a write answers does not tell what is in the kernel: only a look does,
  * and one that is asked for behind the answer of a write shows that write.
