@@ -360,6 +360,86 @@ static void another_evpn_instance(void)
 	end();
 }
 
+/* RED's IPv4 table has ended, VRF default's not */
+static void red_waits_for_default(const char *name)
+{
+	begin(name);
+	bgp_instance_gr_tell_zebra(&dflt);
+	bgp_instance_gr_tell_zebra(&red);
+	wait_opens(&dflt, AFI_IP, SAFI_UNICAST);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "record@0 record@3 waits/ipv4@0 waits/ipv4@3");
+	ends(&red, AFI_IP, SAFI_UNICAST);
+}
+
+static void behind_the_sources(void)
+{
+	uint16_t *red_flags = &red.af_flags[AFI_IP][SAFI_UNICAST];
+	uint16_t *dflt_flags = &dflt.af_flags[AFI_IP][SAFI_UNICAST];
+	struct list *names = list_new();
+
+	listnode_add(names, (void *)VRF_DEFAULT_NAME);
+
+	red_waits_for_default("a table without an import waits for no other one");
+	zebra_hears("at the end", "complete/ipv4@3");
+	end();
+
+	red.vpn_policy[AFI_IP].import_vrf = names;
+	red_waits_for_default("a table is complete behind one it names");
+	zebra_hears("at its own end", "");
+	ends(&dflt, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end of its source", "complete/ipv4@0 complete/ipv4@3");
+	end();
+
+	red_waits_for_default("the import goes in the wait");
+	zebra_hears("at its own end", "");
+	red.vpn_policy[AFI_IP].import_vrf = NULL;
+	bgp_gr_evpn_wait_check();
+	zebra_hears("behind the commit", "complete/ipv4@3");
+	end();
+
+	SET_FLAG(*red_flags, BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+	red_waits_for_default("an import by target waits for no instance that exports nothing");
+	/* its own wait can open yet, and its routes with a label come by the VPN table */
+	bm->bgp_evpn = NULL;
+	zebra_hears("at the end", "complete/ipv4@3");
+	end();
+
+	SET_FLAG(*dflt_flags, BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT);
+	red_waits_for_default("an import by target waits for an instance that exports");
+	zebra_hears("at its own end", "");
+	ends(&dflt, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end of its source", "complete/ipv4@0 complete/ipv4@3");
+	end();
+
+	/* each waits for the own end of the other, not for its word */
+	SET_FLAG(*red_flags, BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT);
+	SET_FLAG(*dflt_flags, BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+	red_waits_for_default("two instances that import from each other end");
+	zebra_hears("at the end of one", "");
+	ends(&dflt, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end of both", "complete/ipv4@0 complete/ipv4@3");
+	end();
+	*red_flags = *dflt_flags = 0;
+
+	/* a labeled type 5 route comes by the VPN table */
+	SET_FLAG(*red_flags, BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+	begin("an import by target waits for the EVPN routes with a label");
+	bgp_instance_gr_tell_zebra(&dflt);
+	bgp_instance_gr_tell_zebra(&red);
+	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "record@0 record@3 waits/evpn@0 waits/ipv4@3");
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at its own end", "");
+	ends(&dflt, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("at the end of EVPN", "complete/evpn@0 complete/ipv4@3");
+	end();
+	*red_flags = 0;
+
+	list_delete(&names);
+}
+
 /* a route of RED goes into the queue to zebra, early as one that others resolve by */
 static void route_queued(struct bgp_dest *dest, struct bgp_path_info *path, bool early)
 {
@@ -462,6 +542,7 @@ int main(void)
 	a_wait();
 	a_new_relation();
 	another_evpn_instance();
+	behind_the_sources();
 	behind_the_routes();
 	an_instance_ends();
 
