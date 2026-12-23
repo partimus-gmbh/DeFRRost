@@ -2524,6 +2524,135 @@ static void restored_foreign_rows(void)
 	check_restored("a foreign row after the grace: the next read's end removes it", "none");
 }
 
+/* the kernel's own neighbor on the restored MAC, a second address of its host */
+static void local_neighbor_told(void)
+{
+	struct ipaddr second;
+
+	assert(!str2ipaddr("10.1.0.30", &second));
+	zebra_vxlan_handle_kernel_neigh_update(if_lookup_by_name("svi", RED_ID), bridge, &second,
+					       &restored_mac, NUD_REACHABLE, false, false, false,
+					       false);
+}
+
+/* the host of the restored MAC talks at a port of this node */
+static void host_talks_here(void)
+{
+	struct interface *port = if_lookup_by_name("host-port", VRF_DEFAULT);
+	struct zebra_if *zif;
+
+	if (!port) {
+		port = dev_new("host-port", ZEBRA_IF_OTHER, VRF_DEFAULT);
+		zif = port->info;
+		zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
+		zif->brslave_info.bridge_ifindex = bridge->ifindex;
+		zif->brslave_info.br_if = bridge;
+		set_up(port, true);
+	}
+	zebra_vxlan_local_mac_add_update(port, bridge, &restored_mac, BD_VLAN, false, false, false);
+}
+
+/* What zebra has the restored MAC for, and whether bgpd was told of it from first on */
+static void check_moved(const char *name, unsigned int first, const char *want)
+{
+	const struct zebra_mac *mac = zebra_evpn_mac_lookup(zebra_evpn_lookup(BD_VNI),
+							    &restored_mac);
+	bool told = false;
+	char got[80];
+
+	queue_settle();
+	zebra_settle();
+	for (; first < sent_count(); first++)
+		if (sent_at(first)->command == ZEBRA_MACIP_ADD)
+			told |= strmatch(sent_at(first)->host, "02:00:00:00:09:01");
+	snprintfrr(got, sizeof(got), "%s, %s",
+		   !mac					      ? "none"
+		   : CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)  ? "local"
+		   : CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ? "remote"
+							      : "held",
+		   told ? "told" : "not told");
+	check(name, got, want);
+}
+
+/*
+ * A peer's static MAC ends here, by the end of the grace or by the peer's own
+ * withdrawal, and its host talks at this node: with a neighbor of this node's
+ * own on the MAC, or without.
+ */
+static void static_mac_ends(bool restored, bool neighbor, const char *ended, const char *local)
+{
+	unsigned int first;
+
+	graceful_start();
+	if (restored)
+		zebra_vxlan_stale_remote_mac_add(bd_vx(), &restored_mac, restored_vtep, true,
+						 BD_VNI);
+	else
+		zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, 0, NULL, ZEBRA_MACIP_TYPE_STICKY,
+					 0, 0, &restored_vtep, zero_esi, &restored_vtep);
+	if (neighbor)
+		local_neighbor_told();
+	first = sent_count();
+	if (restored)
+		grace_ends();
+	else
+		zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep);
+	check_moved(ended, first, neighbor ? "held, not told" : "none, not told");
+	host_talks_here();
+	check_moved(local, first, "local, told");
+}
+
+static void static_mac_swept_rows(void)
+{
+	static_mac_ends(true, false, "a peer's static MAC, swept: it is gone",
+			"a peer's static MAC, swept: its host is told here");
+}
+
+static void static_mac_swept_held_rows(void)
+{
+	static_mac_ends(true, true,
+			"a peer's static MAC with a neighbor, swept: the neighbor holds it",
+			"a peer's static MAC with a neighbor, swept: its host is told here");
+}
+
+static void static_mac_withdrawn_rows(void)
+{
+	static_mac_ends(false, false, "a peer's static MAC, withdrawn: it is gone",
+			"a peer's static MAC, withdrawn: its host is told here");
+}
+
+static void static_mac_withdrawn_held_rows(void)
+{
+	static_mac_ends(false, true,
+			"a peer's static MAC with a neighbor, withdrawn: the neighbor holds it",
+			"a peer's static MAC with a neighbor, withdrawn: its host is told here");
+}
+
+/* the peer withdraws the MAC first, the address it said on it last */
+static void static_mac_address_last_rows(void)
+{
+	unsigned int first;
+
+	graceful_start();
+	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, 0, NULL, ZEBRA_MACIP_TYPE_STICKY, 0, 0,
+				 &restored_vtep, zero_esi, &restored_vtep);
+	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
+				 ZEBRA_MACIP_TYPE_STICKY, 0, 0, &restored_vtep, zero_esi,
+				 &restored_vtep);
+	local_neighbor_told();
+	first = sent_count();
+	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep);
+	check_moved("a peer's static MAC, its address withdrawn last: that one holds it first",
+		    first, "remote, not told");
+	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
+				 &restored_vtep);
+	check_moved("a peer's static MAC, its address withdrawn last: the neighbor holds it",
+		    first, "held, not told");
+	host_talks_here();
+	check_moved("a peer's static MAC, its address withdrawn last: its host is told here",
+		    first, "local, told");
+}
+
 static int no_results(struct dplane_ctx_list_head *ctxs)
 {
 	return 0;
@@ -2649,6 +2778,15 @@ int main(int argc, char **argv)
 	in_child("restored, a bridge domain's read ends last: the cases ran to their end",
 		 restored_single_read_last_rows);
 	in_child("a foreign row: the cases ran to their end", restored_foreign_rows);
+	in_child("a peer's static MAC, swept: the cases ran to their end", static_mac_swept_rows);
+	in_child("a peer's static MAC with a neighbor, swept: the cases ran to their end",
+		 static_mac_swept_held_rows);
+	in_child("a peer's static MAC, withdrawn: the cases ran to their end",
+		 static_mac_withdrawn_rows);
+	in_child("a peer's static MAC with a neighbor, withdrawn: the cases ran to their end",
+		 static_mac_withdrawn_held_rows);
+	in_child("a peer's static MAC, its address withdrawn last: the cases ran to their end",
+		 static_mac_address_last_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
