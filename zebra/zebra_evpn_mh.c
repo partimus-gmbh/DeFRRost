@@ -2792,10 +2792,9 @@ void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS)
 	struct ipaddr vtep_ip;
 	esi_t esi;
 
-	if (!is_evpn_enabled()) {
-		zlog_debug(
-			"%s: EVPN not enabled yet we received a es_add zapi call",
-			__func__);
+	if (!zebra_evpn_on_vrf(zvrf)) {
+		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+			zlog_debug("Recv remote ES VTEP zapi for non-EVPN VRF %u", zvrf_id(zvrf));
 		return;
 	}
 

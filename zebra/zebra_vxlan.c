@@ -4539,6 +4539,12 @@ void zebra_vxlan_remote_macip_del(ZAPI_HANDLER_ARGS)
 	size_t start;
 	char buf1[INET6_ADDRSTRLEN];
 
+	if (!zebra_evpn_on_vrf(zvrf)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("Recv MACIP DEL zapi for non-EVPN VRF %u", zvrf_id(zvrf));
+		return;
+	}
+
 	s = msg;
 	start = stream_get_getp(s);
 
