@@ -2555,9 +2555,8 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 			 ? bgp_path_info_mpath_attr(pi->net)
 			 : pi->attr;
 
-	if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT) &&
-	    peer->pmax_out[afi][safi] != 0 &&
-	    subgrp->pscount >= peer->pmax_out[afi][safi]) {
+	if (!bgp_adj_out_has_room(subgrp, dest,
+				  bgp_addpath_id_for_peer(peer, afi, safi, &pi->tx_addpath))) {
 		if (BGP_DEBUG(update, UPDATE_OUT) ||
 		    BGP_DEBUG(update, UPDATE_PREFIX)) {
 			zlog_debug("%s reached maximum prefix to be send (%u)",

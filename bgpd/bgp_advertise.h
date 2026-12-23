@@ -85,6 +85,9 @@ struct bgp_adj_out {
 
 	/* Advertisement information.  */
 	struct bgp_advertise *adv;
+
+	/* The neighbor has the route or gets it by adv: one of the subgroup's pscount. */
+	bool counted;
 };
 
 RB_HEAD(bgp_adj_out_rb, bgp_adj_out);
