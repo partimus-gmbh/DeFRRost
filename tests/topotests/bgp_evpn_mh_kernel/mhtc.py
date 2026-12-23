@@ -723,14 +723,17 @@ def case_delay(rounds=30):
     d.qdisc("qdisc")
     port.qdisc("qdisc")
     d.put("marker", r["marker"])
-    s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
-    s.setsockopt(socket.SOL_SOCKET, 75, 1)  # SO_RCVMARK
-    s.setsockopt(socket.SOL_SOCKET, 35, 1)  # SO_TIMESTAMPNS
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
-    s.bind(("bond0", 0))
-    s.settimeout(5)
 
-    def frame():
+    def tap():
+        s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0)
+        s.setsockopt(socket.SOL_SOCKET, 75, 1)  # SO_RCVMARK
+        s.setsockopt(socket.SOL_SOCKET, 35, 1)  # SO_TIMESTAMPNS
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
+        s.settimeout(5)
+        s.bind(("bond0", 3))
+        return s
+
+    def frame(s):
         """(time in ns, mark) of the next frame of the stream at bond0."""
         while True:
             b, anc, _, _ = s.recvmsg(2048, 256)
@@ -750,30 +753,38 @@ def case_delay(rounds=30):
             out.send(b)
 
     sender = aside({ALL_CPUS[-1]}, stream)
-    late, marked = [], []
+    late, marked, lost = [], [], []
     try:
         for _ in range(rounds):
             d.put("put", r["peer"])
+            # the stream can be faster than its reader: with the queue of the
+            # round before, a late frame could find it full
+            s = tap()
             n = 0
             while n < 100:
-                n += frame()[1] == peer_mark(1)
+                last, mark = frame(s)
+                n += mark == peer_mark(1)
             d.delete("delete", r["peer"])
             done = time.time_ns()
-            last, n = None, 0
-            # 50 ms of the stream behind the answer
+            # the last of the 100 may be the last of all: the stream can pause
+            # for longer than the delete takes. 50 ms of it behind the answer
+            n = 0
             while True:
-                at, mark = frame()
+                at, mark = frame(s)
                 if mark == peer_mark(1):
                     last, n = at, n + (at > done)
                 if at > done + 50000000:
                     break
-            late.append((last - done) // 1000 if last else None)
+            late.append((last - done) // 1000)
             marked.append(n)
+            # PACKET_STATISTICS: received, dropped
+            lost.append(struct.unpack("=II", s.getsockopt(263, 6, 8))[1])
+            s.close()
     finally:
         sender.kill()
         sender.join()
-    s.close()
-    d.st.update({"late_us": late, "marked_after": marked, "cpus": [cpus, ALL_CPUS]})
+    d.st.update({"late_us": late, "marked_after": marked, "lost": lost})
+    d.st["cpus"] = [cpus, ALL_CPUS]
     return [d.st]
 
 

@@ -11,8 +11,12 @@ VXLAN", bits 24 to 30 the peer VTEP's index, from its outer source
 address), drops at the ES port's egress on the mark and the group bit of
 the destination MAC, the clear of the mark at the SVI, and the bridge's
 backup port. No daemon runs: every case is mhkx.py, or mhtc.py for the tc
-messages themselves, in a fresh network namespace, on the single VXLAN device in external mode and on a per-VNI
-device, with an IPv4 or an IPv6 underlay.
+messages themselves, in a fresh network namespace, on the single VXLAN
+device in external mode and on a per-VNI device, with an IPv4 or an IPv6
+underlay. mhport.py has the port of a leaf that is closed or taken down,
+and the host behind it, mhvlan.py the port with a row per VLAN, mhswitch.py
+a switch below two leaves and mhsignal.py a host that is to use one of
+them.
 
 - flower's enc_src_ip matches the outer source on the single VXLAN
   device. skbedit writes the field under its mask, and with control
@@ -59,6 +63,56 @@ device, with an IPv4 or an IPv6 underlay.
   device goes. A device made at its index has no qdisc and no filter.
 - A port with mcast_to_unicast sends a copy without the group bit, which
   the drops do not see.
+- Only macvlan, macvtap and vxlan take protodown. Every other kind refuses
+  it, a reason too, and stays as it was: a veth, a bond, a member of one.
+- Protodown takes the carrier of the device itself. The far end of a
+  macvlan's lower device keeps its own. When the lower device comes up
+  again the macvlan has carrier with protodown still on, but not on
+  7.4.0-rc4.
+- A bond's member set down stays down when the bond or the bridge goes down
+  and up, and is up again once it is enslaved anew.
+- A host bond in active-backup mode uses the other leaf's link once it has
+  carrier, and stays there. Its ARP announcement can come too early for a
+  port that has just come up. A LACP host needs LACP's own time too, at
+  either rate, and with one system id on both leaves it has both links in
+  one bundle and loses nothing when one goes.
+- A bridge without STP turns a port that is set to blocking to forwarding
+  within the request, and says nothing. Listening and disabled stay, until
+  the port's link comes up: it forwards then, whatever it was set to. With
+  the kernel's STP a request for a state is refused.
+- A drop of everything at both hooks of a bond leaves LACP on its member
+  alone: the host keeps the link in its bundle, or as its active one, and
+  what it sends there is lost. The bridge learns nothing and a VLAN device
+  on the bond neither gets nor sends a frame. On the member itself the drop
+  ends LACP.
+- The drops stay through the port's link, which the bridge answers with
+  the forwarding state.
+- One filter per VLAN with the drops behind it compares the outer tag of
+  a frame, whatever the offload of tags is and whether the tag is beside
+  the frame or in it. An inner tag plays no part. A priority tag is VLAN 0,
+  and a frame of the native VLAN that has its tag is that VLAN's: each
+  needs its own row. An outer 802.1ad tag is no 802.1Q frame and goes with
+  the untagged ones. VLAN devices on the port and LLDP meet the rows too,
+  LACP on the member does not.
+- A frame that a socket sends on the port with the tag written into it
+  matches no VLAN: flower looks behind the tag then.
+- A put of a VLAN ID without the type of the frame is taken, and the filter
+  matches every 802.1Q frame.
+- A delete without a handle ends all VLANs' rows of a hook at once.
+- A filter without an action accepts, as one with an accepting action.
+- A drop for the mark can go on to a chain with one row per VLAN. There an
+  untagged frame is what is left behind the tagged ones.
+- A bridge without spanning tree moves a remote host to the port where a
+  frame with its source address comes in. A frame to an address that it has
+  at the same port goes nowhere. MVRP and topology changes are flooded like
+  any other frame and change nothing, a link that goes ends all addresses.
+- A socket on a trunk with a row per VLAN gets a tagged frame out only past
+  the filters, or by a redirect from the ingress of another device, where
+  the rows hold what is closed.
+- A host with LACP leaves the links whose LACP frames say "out of sync",
+  which a filter at the member's egress can write, and the links stay up.
+  With the short timeout written into the host's own frames a host at the
+  slow rate is as quick as one at the fast rate.
 
 Cases whose result is only recorded log it and assert nothing beyond what
 holds: enc_src_ip on a per-VNI device, skbedit with control "pipe", a
@@ -69,6 +123,7 @@ Each case writes what the kernel did to NAME.json in the test's log
 directory and to the log.
 """
 
+import errno
 import json
 import os
 import re
@@ -708,9 +763,383 @@ def test_mark_after_the_peer_markers_delete(logdir):
     "No frame carries the mark for long once the delete is answered."
     (st,) = run(logdir, "delay", "delay", script="mhtc.py")
     assert (st["put"], st["delete"]) == (0, 0)
-    assert len(st["late_us"]) == 30 and None not in st["late_us"]
+    assert len(st["late_us"]) == 30 and not any(st["lost"])
     logger.info("last marked frame, us after the answer: %s", st["late_us"])
     assert max(st["late_us"]) < 1000000
+
+
+TAKES_PROTODOWN = {"macvlan", "macvtap", "vxlan", "vxlan-external"}
+
+
+def test_protodown_by_kind(logdir):
+    "Which kinds of device take protodown, with and without a reason."
+    res = run(logdir, "protodown", "protodown", script="mhport.py")
+    there = {k: r for k, r in res.items() if "absent" not in r}
+    logger.info("kinds not there: %s", sorted(set(res) - set(there)))
+    assert {"veth", "dummy", "bridge", "bond", "vlan"} | TAKES_PROTODOWN <= set(there)
+    for kind, r in there.items():
+        took = [r["rc"], r["reason_rc"], r["off_rc"]]
+        if kind in TAKES_PROTODOWN:
+            assert took == [0, 0, 0], kind
+            assert r["after"] == {"protodown": True, "carrier": 0}, kind
+            assert r["off"] == {"protodown": False, "carrier": 1}, kind
+        else:
+            assert 0 not in took, kind
+            assert "not supported" in r["err"], kind
+            assert r["after"] == r["with_reason"] == r["off"] == r["before"], kind
+
+
+def test_protodown_of_a_bond_member(logdir):
+    "A bond member that refuses protodown, and one that takes it."
+    res = run(logdir, "protodown-member", "protodown-member", script="mhport.py")
+    up, held = {"protodown": False, "carrier": 1}, {"protodown": True, "carrier": 0}
+    assert len(res["refused"]["refused"]) == 1
+    assert (res["refused"]["bond"], res["refused"]["v0"]) == (1, up)
+    assert res["refused"]["v1"] == up
+    assert res["swapped"]["refused"] == []
+    # the bond loses its only link, the far end of that link does not
+    assert (res["taken"]["bond"], res["taken"]["m0"]) == (0, held)
+    assert res["taken"]["far"] == up
+    assert (res["down_up"]["bond"], res["down_up"]["m0"]) == (0, held)
+    # recorded: whether the lower device's carrier comes through protodown
+    for name, got in res["lower_flaps"].items():
+        assert [st["protodown"] for st in got] == [True] * 5, name
+        logger.info(
+            "protodown on, carrier back after a flap of %s: %s",
+            name,
+            [st["carrier"] for st in got],
+        )
+    assert res["off"]["m0"] == up
+    # another program's reason keeps it, and FRR's own is off then
+    assert "active reasons" in res["one_off"]["refused"][0]
+    assert res["one_off"]["m0"] == held
+    assert res["both_off"]["refused"] == []
+    assert (res["both_off"]["bond"], res["both_off"]["m0"]) == (1, up)
+
+
+def test_member_held_down(logdir):
+    "What a member that was set down survives, and what brings it up."
+    res = run(logdir, "held", "held", script="mhport.py")
+    up = {n: (st["up"], st["far_carrier"]) for n, st in res.items()}
+    # a bond set down leaves its member and the far end alone
+    assert up["bond_down"] == up["bond_up"] == (True, 1)
+    for name in ("held", "bond_flap", "bridge_flap", "released"):
+        assert up[name] == (False, 0), name
+    assert up["enslaved"] == (True, 1)
+
+
+HOSTS = {
+    "backup-plain": {"host": "active-backup", "leaf": "plain"},
+    "backup-bond": {"host": "active-backup", "leaf": "bond"},
+    "lacp-fast": {"host": "802.3ad", "rate": "fast"},
+    "lacp-slow": {"host": "802.3ad", "rate": "slow"},
+    "lacp-fast-one-id": {"host": "802.3ad", "rate": "fast", "one_id": True},
+    "lacp-slow-one-id": {"host": "802.3ad", "rate": "slow", "one_id": True},
+}
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_takeover(logdir, host):
+    "The host when the link of one leaf goes and the other's comes. Times recorded."
+    kind = HOSTS[host]
+    res = run(logdir, "takeover-%s" % host, "takeover", script="mhport.py", **kind)
+    for name, st in res.items():
+        logger.info(
+            "takeover %s %s: host's frames after %s ms, leaf's after %s ms, lost"
+            " (first, last, rounds) %s and %s, all of the host's %s, ARP sent %s,"
+            " arrived %s",
+            host,
+            name,
+            st["host_ms"],
+            st["leaf_ms"],
+            st["host_lost"],
+            st["leaf_lost"],
+            st["host_lost_all"],
+            st["arp_sent"],
+            st["arp_ms"],
+        )
+    at = {n: (st["host_flows"], st["seen_from"]) for n, st in res.items()}
+    one, two = ({"1": 8, "2": 0}, [1]), ({"1": 0, "2": 8}, [2])
+    assert at["start"] == one
+    # the far end of the port that is held has no carrier
+    assert res["start"]["carrier"]["e2"] == 0
+    assert at["takeover"] == two
+    assert res["takeover"]["carrier"]["e1"] == 0
+    # both links are up: the host stays, or has one bundle over both leaves
+    both = ({"1": 4, "2": 4}, [1, 2])
+    assert at["back"] == (both if kind.get("one_id") else two)
+    assert at["return"] == one
+    assert at["takeover_again"] == two
+    limit = 10000 if kind["host"] == "802.3ad" else 2000
+    for name in ("takeover", "return", "takeover_again"):
+        assert res[name]["host_ms"] < limit, name
+        assert res[name]["leaf_ms"] < limit, name
+
+
+@pytest.mark.parametrize("leaf", ["bond", "plain"])
+@pytest.mark.parametrize("state", ["blocking", "listening", "disabled"])
+def test_bridge_state_of_a_port(logdir, state, leaf):
+    "A port's bridge state set by hand, and what the port's link does to it."
+    name = "state-%s-%s" % (state, leaf)
+    res = run(logdir, name, "blocking", script="mhport.py", state=state, leaf=leaf)
+    got = {n: st["state"] for n, st in res.items()}
+    for n in ("set", "set_again", "set_third"):
+        assert res[n]["refused"] == [], n
+        assert got[n] == ("forwarding" if state == "blocking" else state), n
+    for n in ("link_down", "set_without_link", "far_down", "port_down"):
+        assert got[n] == "disabled", n
+    for n in ("link_up", "far_up", "port_up"):
+        assert got[n] == "forwarding", n
+    if state != "disabled":
+        assert len(res["set_without_link"]["refused"]) == 1
+    assert len(res["set_under_stp"]["refused"]) == 1
+    assert got["set_under_stp"] == "forwarding"
+
+
+@pytest.mark.parametrize(
+    "where,host,leaf",
+    [
+        ("b2", "802.3ad", "bond"),
+        ("bm2", "802.3ad", "bond"),
+        ("b2", "active-backup", "bond"),
+        ("b2", "active-backup", "plain"),
+    ],
+)
+def test_closed_port(logdir, where, host, leaf):
+    "Everything dropped at both hooks of a leaf's port, or of its member."
+    name = "closed-%s-%s-%s" % (where, host, leaf)
+    kind = {"where": where, "host": host, "leaf": leaf}
+    res = run(logdir, name, "closed", script="mhport.py", **kind)
+    lacp = host == "802.3ad"
+    before = {"1": 4, "2": 4} if lacp else {"1": 0, "2": 8}
+    for n in ("open", "opened"):
+        st = res[n]
+        assert st["host_flows"] == before, n
+        assert st["vlan_in"] == before["2"], n
+        assert (st["vlan_out"], st["vlan_out_errno"]) == (1, 0), n
+        assert (st["lldp_in_all"], st["lldp_in_lldp"], st["lldp_out"]) == (1, 1, 1), n
+        assert st["learned"] >= before["2"], n
+    st = res["closed"]
+    assert st["carrier"]["e2"] == st["carrier"]["b2"] == 1
+    assert (st["learned"], st["vlan_in"], st["vlan_out"]) == (0, 0, 0)
+    assert st["vlan_out_errno"] == errno.ENOBUFS
+    # a socket for all frames sits before the drop, one for a type behind it
+    assert (st["lldp_in_all"], st["lldp_in_lldp"]) == (1, 0)
+    # what the member sends does not meet the bond's drop
+    assert st["lldp_out"] == (1 if (where, leaf) == ("b2", "bond") else 0)
+    if where == "bm2":
+        # LACP ends and the host goes to the other leaf with everything
+        assert (st["bundle"], st["lacpdus"]["2"]) == (1, 0)
+        assert (st["host_flows"], st["host_ms"] < 6000) == ({"1": 8, "2": 0}, True)
+        logger.info("%s: in the bundle again after %s ms", name, res["opened"])
+        return
+    assert st["host_flows"] == {"1": before["1"], "2": 0}
+    assert st["host_ms"] is None
+    if lacp:
+        assert st["bundle"] == 2
+        assert st["lacpdus"]["2"] >= 4
+    # it is open at once
+    assert res["opened"]["host_ms"] < 500
+
+
+@pytest.mark.parametrize("leaf", ["bond", "plain"])
+def test_closed_port_after_its_link(logdir, leaf):
+    "The port's link goes and comes back: it forwards for the bridge, not for tc."
+    name = "closed-link-%s" % leaf
+    res = run(logdir, name, "closed-link", script="mhport.py", leaf=leaf)
+    assert res["seen"] and res["carrier"] and res["forwarding"]
+    assert res["dropped"] and res["passes"]
+    assert not res["closed_passed"]
+    assert res["learned"] == [False, True]
+
+
+def test_carrier_behind_an_unseen_loss(logdir):
+    """The bonding driver has two answers when a bond comes up before its member.
+    If it saw the member's loss, the carrier returns. If it did not, and picked
+    the aggregator while the member was down, none is active: the bond stays
+    without a carrier, with its member up and LACP settled, until the bond or
+    the member goes down once more."""
+    first, *others = run(logdir, "unseen-loss", "unseen-loss", script="mhport.py")
+    assert (first["seen"], first["back"]) == (1, True)
+    stuck = [st for st in others if not st["back"]]
+    assert [(st["way"], st["healed"]) for st in stuck] == [
+        ("member", True),
+        ("bond", True),
+    ]
+    for st in stuck:
+        assert st["seen"] == 0
+        assert st["after"] == {"carrier": 0, "aggregator": False, "member": "UP"}
+
+
+NATIVE, OPEN, SHUT = 1, 10, 20
+
+
+def passing(names):
+    return {"%s %s" % (kind, n) for kind in ("bc", "uc") for n in names}
+
+
+@pytest.mark.parametrize("offload", [True, False], ids=["offload", "no-offload"])
+@pytest.mark.parametrize("native", [False, True], ids=["closed", "open"])
+def test_port_closed_unless_opened(logdir, native, offload):
+    "One accepting row per open VLAN, at both hooks of a bond that is a trunk."
+    name = "closed-vlans-%s-%s" % (native, offload)
+    kind = {"native_open": native, "offload": offload}
+    res = run(logdir, name, "closed-vlans", script="mhvlan.py", **kind)
+    # a bond does not give up the offload of tags it sends
+    assert [r[:2] for r in res["refused"]] == ([] if offload else [["es0", "txvlan"]])
+    # the outer tag decides, and nothing else gets through
+    tagged, rest = ["open", "open-shut"], ["untagged", "priority", "native-tagged"]
+    got = passing(tagged + (rest + ["ad-open"] if native else []))
+    assert set(res["in"]) == got
+    for n in passing(["open-shut"]):
+        assert [t[1] for t in res["in"][n]] == [OPEN, SHUT]
+    learned = {(n, OPEN) for n in tagged}
+    if native:
+        learned |= {(n, NATIVE) for n in rest + ["ad-open"]}
+    assert {tuple(r) for r in res["learned"]} == learned
+    assert set(res["out"]) == passing(tagged + (["native"] if native else []))
+    # VLAN devices on the port, and what needs no tag, share the rows
+    assert res["in_v11"] == ["bc dev-open", "uc dev-open"]
+    assert res["in_v21"] == []
+    assert bool(res["in_v12"]) == native
+    assert res["lldp_in"] == native
+    own = {"dev11 on", "dev11 off"}
+    if native:
+        own |= {"sock untagged", "sock ad-open", "sock dev-ad", "lldp"}
+    assert set(res["out_own"]) == own
+    # a tag that a socket wrote into its frame is not seen as a VLAN's
+    for n in ("sock open", "sock shut", "dev21 on", "dev21 off"):
+        assert res["errno"][n] == errno.ENOBUFS, n
+    assert res["lacp"]
+
+
+def test_port_without_rows(logdir):
+    "The same frames without a row: all of them pass."
+    res = run(logdir, "open-vlans", "closed-vlans", script="mhvlan.py", rows=False)
+    assert len(res["in"]) == 16 and len(res["out"]) == 10
+    assert res["errno"] == {}
+    assert "sock open" in res["out_own"]
+
+
+def test_vlan_match_needs_the_type(logdir):
+    "A VLAN ID put without the type of the frame is taken and not kept."
+    res = run(logdir, "typeless", "typeless", script="mhvlan.py")
+    assert res == {"with": [0, 10], "without": [0, None]}
+
+
+@pytest.mark.parametrize("kind", ["own", "small", "none"])
+def test_rows_of_many_vlans(logdir, kind):
+    "4000 VLANs at both hooks of a port, in batches. The times are recorded."
+    name = "many-%s" % kind
+    res = run(logdir, name, "many", script="mhvlan.py", ports=1, kind=kind)
+    assert res["errors"] == {}
+    assert res["rows_read"] == 4002
+    # a delete without a handle ends the preference and no other
+    assert [[pref for pref, _ in hook] for hook in res["left"]] == [[18, 19]] * 2
+    logger.info("%s: %s", name, {k: v for k, v in res.items() if k != "left"})
+
+
+def test_rows_of_a_port_that_is_down(logdir):
+    """The rows stay while a bond loses its carrier or is taken down, they are
+    written and read there, and one delete a hook ends those of a preference."""
+    res = run(logdir, "port-down", "port-down", script="mhvlan.py")
+    rest = [[3, 3], [[5, 18, 19]] * 2]
+    full = [[4003, 4003], [[5, 17, 18, 19]] * 2]
+    back = res.pop("back")
+    assert back == {"seen": True, "held": rest}
+    for state, st in res.items():
+        assert st["seen"], state
+        assert st["kept"] == (rest if state == "UP" else full), state
+        assert st.get("ended", [0, 0]) == [0, 0], state
+        assert st["put"] == {} and st["held"] == full, state
+        assert st["message"] == [0, 0] and st["after_message"] == rest, state
+        assert st["command"] == [0, 0] and st["after_command"] == rest, state
+        assert st["again"] == ["ENOENT"] * 2, state
+        logger.info("%s: %s", state, {k: v for k, v in st.items() if k[-3:] == "_ms"})
+
+
+@pytest.mark.parametrize("native", ["forwarder", "none"])
+def test_drop_per_vlan_behind_the_mark(logdir, native):
+    "The non-forwarder's drop of an all-active segment, one row per VLAN."
+    name = "marked-%s" % native
+    res = run(logdir, name, "marked", script="mhvlan.py", native=native)
+    assert res["refused"] == []
+    # known unicast from the fabric and everything from a local port pass
+    want = {"uc %s %d" % (o, v) for o in ("p1", "p2", "o") for v in (10, 20, 100)}
+    want |= {"bc local %d" % v for v in (10, 20, 100)}
+    # peer 1 has sent its broadcast to the segment itself
+    want |= {"bc %s %d" % (o, v) for o in ("p2", "o") for v in (10, 100)}
+    if native == "none":
+        want -= {"bc p2 100", "bc o 100"}
+    assert set(res["came"]) == want
+
+
+@pytest.mark.parametrize("first", ["broadcast", "lost", "lost-unknown"])
+def test_switch_learns_anew(logdir, first):
+    "The new leaf sends a frame of each remote host to the switch below."
+    name = "announce-%s" % first
+    res = run(logdir, name, "announce", script="mhswitch.py", first=first)
+    assert res["before"] == {"old": 50, "new": 0, "h2": 0}
+    assert res["after"] == {"old": 0, "new": 50, "h2": 0}
+    lost = first != "broadcast"
+    assert res["moved"] == 1000 - lost
+    assert res["left"] == (1 if first == "lost" else 0)
+    # one frame to all. The others go to the first one's address: without
+    # that one they go to its old port, or everywhere
+    one = [999 if lost else 1, not lost]
+    assert res["seen"]["old"] == one
+    for host in ("h1", "h2"):
+        assert res["seen"][host] == ([0, False] if first == "lost" else one)
+    logger.info("%s: sent in %s ms", name, res["sent_ms"])
+
+
+def test_switch_without_the_protocols(logdir):
+    "MVRP and spanning tree frames, and the old port's link."
+    res = run(logdir, "signs", "signs", script="mhswitch.py")
+    assert res.pop("link") == {"left": [0, 0]}
+    assert len(res) == 4
+    for name, st in res.items():
+        want = {"left": [100, 100], "forwarded": {"old": 1, "h1": 1}}
+        assert st == want, name
+
+
+def test_frame_out_of_a_trunk_with_rows(logdir):
+    "Which way a leaf gets a tagged frame out through the rows of its port."
+    assert run(logdir, "send", "send", script="mhswitch.py") == {
+        "socket 10": False,
+        "socket 20": False,
+        "bypass 10": [10],
+        "bypass 20": [20],
+        "redirect 10": [10],
+        "redirect 20": False,
+    }
+
+
+SIGNALS = {
+    "sync-fast": {"signal": "sync", "rate": "fast"},
+    "sync-slow-short": {"signal": "sync", "rate": "slow", "short": True},
+    "down-fast": {"signal": "down", "rate": "fast"},
+    "down-backup": {"signal": "down", "host": "active-backup", "links": 1},
+}
+
+
+@pytest.mark.parametrize("signal", SIGNALS)
+def test_signal_to_the_host(logdir, signal):
+    "All flows of a host go to the leaf whose links do not carry the signal."
+    kind = SIGNALS[signal]
+    res = run(logdir, "signal-%s" % signal, "change", script="mhsignal.py", **kind)
+    assert res["start"]["host_ms"] is not None
+    for name in ("planned", "failure"):
+        (st,) = res[name]
+        logger.info("signal %s, %s: %s", signal, name, st)
+        # the slow rate alone takes much longer
+        for way in ("host_ms", "leaf_ms"):
+            assert st[way] is not None and st[way] < 10000, (name, way)
+    up = [1, 1] if kind["signal"] == "sync" else [0, 1]
+    assert res["planned"][0]["leaves_up"] == up
+    # a leaf that comes back with the signal gets nothing
+    for st in res["back"]:
+        assert st["nowhere_ms"] == 0 and st["leaves_up"] == [1, 1]
 
 
 if __name__ == "__main__":
