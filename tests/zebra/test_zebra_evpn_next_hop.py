@@ -101,3 +101,14 @@ for case in [
     "the cases ran to their end",
 ]:
     TestZebraEvpnNextHop.okfail("two devices: %s" % case)
+
+for case in [
+    "a route of a table",
+    "a VRF with its table comes",
+    "a VRF with its table came, the route is gone",
+    "the VRF with its table goes",
+    "the VRF with its table went, the route is replaced",
+    "the VRF with its table went, the route is gone",
+    "the cases of a table ran to their end",
+]:
+    TestZebraEvpnNextHop.okfail("own device: %s" % case)

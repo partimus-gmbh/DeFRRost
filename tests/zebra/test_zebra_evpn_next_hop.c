@@ -104,6 +104,8 @@ static void check(const char *name, const char *got, const char *want)
 #define RED_TABLE  1010
 #define BLUE_ID	   20
 #define BLUE_TABLE 1020
+#define LATE_ID	   30
+#define LATE_TABLE 1030
 #define VTEP	   "192.0.2.2"
 #define OTHER_VTEP "192.0.2.3"
 #define RMAC_A	   "02:00:00:00:02:0a"
@@ -1339,6 +1341,58 @@ static void device_rows(const char *device)
 	check_devices("the first tenant is back, its route is gone", vx, "none, none");
 }
 
+/* bgpd's route to P1 through VTEP in a table by its number, of vrf_id now: it comes or goes */
+static void table_route(vrf_id_t vrf_id, uint32_t table, bool add)
+{
+	struct nexthop_group *ng;
+	struct route_entry *re;
+	struct prefix p;
+
+	str2prefix(P1, &p);
+	if (!add) {
+		rib_delete(AFI_IP, SAFI_UNICAST, vrf_id, ZEBRA_ROUTE_BGP, 0, 0, &p, NULL, NULL, 0,
+			   table, 0, 0, false);
+		queue_settle();
+		return;
+	}
+	re = zebra_rib_route_entry_new(vrf_id, ZEBRA_ROUTE_BGP, 0,
+				       ZEBRA_FLAG_EVPN_ROUTE | ZEBRA_FLAG_TABLEID, 0, table, 0, 0,
+				       200, 0);
+	ng = nexthop_group_new();
+	nexthop_group_add_sorted(ng, evpn_nexthop(VTEP, red_svi, RED_ID, RMAC_A));
+	rib_add_multipath(AFI_IP, SAFI_UNICAST, &p, NULL, re, ng, false, true);
+	queue_settle();
+}
+
+/*
+ * A route of a table by its number stays when a VRF with the table comes or
+ * goes, and is one of the VRF or of the default one then. It holds its next
+ * hop through that, and lets go of it when it ends.
+ */
+static void table_rows(const char *device)
+{
+	(void)vxlan_new("vx-l3", is_svd(device), RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	declare_red();
+
+	table_route(VRF_DEFAULT, LATE_TABLE, true);
+	check_next_hop(device, "a route of a table", ONE(RMAC_A));
+	vrf_device("LATE", LATE_ID, LATE_TABLE);
+	queue_settle();
+	check_next_hop(device, "a VRF with its table comes", ONE(RMAC_A));
+	table_route(LATE_ID, LATE_TABLE, false);
+	check_next_hop(device, "a VRF with its table came, the route is gone", NOTHING);
+
+	table_route(BLUE_ID, BLUE_TABLE, true);
+	vrf_disable(vrf_lookup_by_id(BLUE_ID));
+	queue_settle();
+	check_next_hop(device, "the VRF with its table goes", ONE(RMAC_A));
+	table_route(VRF_DEFAULT, BLUE_TABLE, true);
+	check_next_hop(device, "the VRF with its table went, the route is replaced", ONE(RMAC_A));
+	table_route(VRF_DEFAULT, BLUE_TABLE, false);
+	check_next_hop(device, "the VRF with its table went, the route is gone", NOTHING);
+}
+
 /* The devices of one run stay: each kind runs in a child of its own. */
 static void in_child(const char *device, void (*cases)(const char *device), const char *what)
 {
@@ -1416,6 +1470,7 @@ int main(int argc, char **argv)
 	in_child(OWN_DEVICE, rmac_sweeps, " of a sweep");
 	in_child(SVD, rmac_sweeps, " of a sweep");
 	in_child("two devices", device_rows, "");
+	in_child(OWN_DEVICE, table_rows, " of a table");
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);
