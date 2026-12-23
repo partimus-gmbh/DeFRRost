@@ -229,6 +229,32 @@ for case in [
     "segments: two exchange their VNIs, the base is announced",
     "segments: all end, no base",
     "segments: ran to the end",
+]:
+    TestZebraEvpnL2.okfail(case)
+
+for first in ["the device with one", "the device without one"]:
+    for case in [
+        "no address: the base has one",
+        "no address: bgpd has the segment",
+        "no address: the peer forwards",
+        "no address: asked for all, the same base",
+        "no address: asked for all, the segment again",
+        "no address: the domain renamed, the same base",
+        "no address: the domain renamed, once gone and once back",
+        "no address: the domain renamed, the peer forwards",
+        "no address: the base ends, the one left has none",
+        "no address: the base ends, the segment does not stay blocked",
+        "no address: it starts again and is the base",
+        "no address: it starts again, bgpd has the segment",
+        "no address: the base ends, the next one that has one",
+        "no address: that one ends, the first is back",
+        "no address: the base loses its own",
+        "no address: the base loses its own, the segment does not stay blocked",
+        "no address, %s first: ran to the end" % first,
+    ]:
+        TestZebraEvpnL2.okfail(case)
+
+for case in [
     "underlay renamed, all asked for: both are announced, none ends",
     "underlay renamed, all asked for: with its host",
     "underlay renamed, all asked for: it is the same instance",

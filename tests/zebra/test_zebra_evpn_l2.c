@@ -1699,6 +1699,128 @@ static void order_segment_rows(void)
 	check_base("segments: all end, no base", "none");
 }
 
+/* A device of vni on the VLAN vid with the local address source, NULL: with none */
+static struct interface *vxlan_from(const char *name, vni_t vni, vlanid_t vid, const char *source)
+{
+	struct interface *vx = vxlan_dev(name, false);
+	struct zebra_if *zif = vx->info;
+
+	inet_pton(AF_INET, source ? source : "0.0.0.0", &zif->l2info.vxl.vtep_ip.ipaddr_v4);
+	zif->l2info.vxl.vni_info.vni.vni = vni;
+	zif->l2info.vxl.vni_info.vni.access_vlan = vid;
+	zebra_vxlan_if_add(vx);
+	return vx;
+}
+
+/* The kernel tells that a device has no local address any more. */
+static void vxlan_no_address(struct interface *vx)
+{
+	struct zebra_if *zif = vx->info;
+	struct zebra_vxlan_if_update_ctx ctx = {
+		.chgflags = ZEBRA_VXLIF_LOCAL_IP_CHANGE,
+		.old_vtep_ip = zif->l2info.vxl.vtep_ip,
+		.old_vni = zif->l2info.vxl.vni_info.vni,
+	};
+
+	SET_IPADDR_V4(&zif->l2info.vxl.vtep_ip);
+	zif->l2info.vxl.vtep_ip.ipaddr_v4.s_addr = INADDR_ANY;
+	zebra_vxlan_if_update(vx, &ctx);
+}
+
+/* What bgpd was told of the segment and its VNIs from first on */
+static void check_segment(const char *name, unsigned int first, const char *want)
+{
+	char got[128];
+
+	zebra_settle();
+	snprintfrr(got, sizeof(got), "+%u -%u segment, +%u -%u VNI",
+		   sent_times(first, ZEBRA_LOCAL_ES_ADD), sent_times(first, ZEBRA_LOCAL_ES_DEL),
+		   sent_times(first, ZEBRA_LOCAL_ES_EVI_ADD),
+		   sent_times(first, ZEBRA_LOCAL_ES_EVI_DEL));
+	check(name, got, want);
+}
+
+static const char *segment_df(const struct zebra_if *zif)
+{
+	return CHECK_FLAG(zif->es_info.es->flags, ZEBRA_EVPNES_NON_DF) ? "blocks" : "forwards";
+}
+
+/* The device of the VNI without an address is the first one of the kernel */
+static bool no_address_first;
+
+/*
+ * The lowest VNI has a device without a local address, the segment is on
+ * the VLAN of another one, and a peer of it is preferred.
+ */
+static void base_address_rows(void)
+{
+	static const char both[] = BD("bd1", "101") "," BD("bd2", "102");
+	const esi_t told = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
+	struct ipaddr peer = { .ipa_type = IPADDR_V4 };
+	struct interface *bond = port_new(), *vx;
+	struct zebra_if *zif = bond->info;
+	unsigned int first;
+	esi_t esi = told;
+
+	if (no_address_first)
+		vxlan_from("vx101", 101, 11, NULL);
+	vx = vxlan_from("vx102", 102, 12, "192.0.2.5");
+	if (!no_address_first)
+		vxlan_from("vx101", 101, 11, NULL);
+	zif->zif_type = ZEBRA_IF_BOND;
+	zebra_evpn_if_init(zif);
+	zebra_evpn_es_type0_esi_update(zif, &esi);
+	event_cancel(&zif->es_info.es->df_delay_timer);
+	zebra_evpn_vl_mbr_ref(12, zif);
+	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
+	zebra_evpn_remote_es_add(&esi, &peer, true, EVPN_MH_DF_ALG_PREF, 65535);
+
+	first = sent_count();
+	declare(both);
+	kernel_reads_end();
+	check_base("no address: the base has one", "102 192.0.2.5");
+	check_segment("no address: bgpd has the segment", first, "+1 -0 segment, +1 -0 VNI");
+	check("no address: the peer forwards", segment_df(zif), "blocks");
+
+	first = sent_count();
+	bgpd_ask_all();
+	kernel_reads_end();
+	check_base("no address: asked for all, the same base", "102 192.0.2.5");
+	check_segment("no address: asked for all, the segment again", first,
+		      "+1 -0 segment, +1 -0 VNI");
+
+	first = sent_count();
+	declare_as("dc2", "default", true, "",
+		   BD_JSON("bd1", "", "dc2", "101", "") "," BD_JSON("bd2", "", "dc2", "102", ""));
+	kernel_reads_end();
+	check_base("no address: the domain renamed, the same base", "102 192.0.2.5");
+	check_segment("no address: the domain renamed, once gone and once back", first,
+		      "+1 -1 segment, +1 -1 VNI");
+	check("no address: the domain renamed, the peer forwards", segment_df(zif), "blocks");
+
+	declare(both);
+	declare(BD("bd1", "101"));
+	check_base("no address: the base ends, the one left has none", "none");
+	check("no address: the base ends, the segment does not stay blocked", segment_df(zif),
+	      "forwards");
+	first = sent_count();
+	declare(both);
+	check_base("no address: it starts again and is the base", "102 192.0.2.5");
+	check_segment("no address: it starts again, bgpd has the segment", first,
+		      "+1 -0 segment, +1 -0 VNI");
+
+	vxlan_from("vx103", 103, 13, "192.0.2.6");
+	declare(BD("bd1", "101") "," BD("bd2", "102") "," BD("bd3", "103"));
+	declare(BD("bd1", "101") "," BD("bd3", "103"));
+	check_base("no address: the base ends, the next one that has one", "103 192.0.2.6");
+	declare(both);
+	check_base("no address: that one ends, the first is back", "102 192.0.2.5");
+	vxlan_no_address(vx);
+	check_base("no address: the base loses its own", "none");
+	check("no address: the base loses its own, the segment does not stay blocked",
+	      segment_df(zif), "forwards");
+}
+
 /* The underlay VRF has another name, no commit followed, and bgpd asks for all. */
 static void replay_underlay_renamed_rows(void)
 {
@@ -2053,6 +2175,11 @@ int main(int argc, char **argv)
 	in_child("freed: ran to the end", device_free_rows);
 	in_child("order, a shared subnet: ran to the end", order_shared_rows);
 	in_child("segments: ran to the end", order_segment_rows);
+	printf("-- the device with an address first\n");
+	in_child("no address, the device with one first: ran to the end", base_address_rows);
+	printf("-- the device without an address first\n");
+	no_address_first = true;
+	in_child("no address, the device without one first: ran to the end", base_address_rows);
 	in_child("underlay renamed, all asked for: ran to the end", replay_underlay_renamed_rows);
 	in_child("domain gone: ran to the end", domain_gone_rows);
 	in_child("read fails: ran to the end", read_fails_rows);
