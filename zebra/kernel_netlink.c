@@ -847,8 +847,11 @@ static bool netlink_error_is_expected(const struct nlsock *nl, const struct nlms
 			 */
 			return !startup;
 		case RTM_GETQDISC:
-			/* a look at a device that has none, or that is gone */
-			return -errnum == ENOENT || -errnum == ENODEV;
+			/*
+			 * a look at a device that has none, or that is gone. The
+			 * read of all devices, as at the start, asks for no device
+			 */
+			return !startup && (-errnum == ENOENT || -errnum == ENODEV);
 		case RTM_NEWTFILTER:
 			/* zebra's own, put where the key is free: who asked has the errno */
 			return !!(hdr->nlmsg_flags & NLM_F_EXCL);
