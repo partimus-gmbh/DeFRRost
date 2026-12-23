@@ -407,6 +407,7 @@ tests/lib/test_frrstr_xpath.c
 tests/lib/test_key_chain_refs.c
 tests/lib/test_keychain_model.c
 tests/lib/test_keychain_time.c
+tests/lib/test_linklist.c
 tests/lib/test_log_plan.c
 tests/lib/test_model_driven_node.c
 tests/lib/test_nb_first_node.c

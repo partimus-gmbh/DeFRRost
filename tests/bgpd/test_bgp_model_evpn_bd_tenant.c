@@ -736,6 +736,208 @@ static void gateway_cases(void)
 	bgp_evpn_resolve_overlay_index_unset(base);
 }
 
+/* The bridge domain the SVI hash has at svi, 0 for none. */
+static vni_t svi_holder(ifindex_t svi)
+{
+	struct evpn_bd key = { .svi_ifindex = svi };
+	const struct evpn_bd *vpn = hash_lookup(base->evpn_bd_svi_hash, &key);
+
+	return vpn ? vpn->vni : 0;
+}
+
+/* The host 10.10.100.11 of vni as zebra reports it. */
+static void host_add(vni_t vni)
+{
+	struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 3, 1 } };
+	struct ipaddr ip;
+	esi_t esi = {};
+
+	str2ipaddr("10.10.100.11", &ip);
+	given("the host added", bgp_evpn_local_macip_add(base, vni, &mac, &ip, 0, 0, 0, &esi) == 0);
+}
+
+/* bd100 and bd200 of RED, each with its SVI, the host in bd200 only. */
+static void fresh_red_two(void)
+{
+	fresh();
+	declare(100, "RED");
+	declare(200, "RED");
+	commit();
+	echo();
+	l3vni_add(&red);
+	add(100, RED_ID);
+	add(200, RED_ID);
+	bgp_evpn_resolve_overlay_index_set(base);
+	host_add(200);
+	given("both linked to RED", linked(100, &red) && linked(200, &red));
+	given("each has its SVI", svi_holder(SVI(100)) == 100 && svi_holder(SVI(200)) == 200);
+}
+
+/* An SVI passes from one bridge domain to another. */
+static void svi_cases(void)
+{
+	struct bgp_nexthop_cache *bnc;
+
+	/* zebra goes, bd100 loses its device, bd200 gets bd100's SVI, zebra is back */
+	fresh_red_two();
+	bnc = gateway_answer(SVI(100));
+	given("unknown behind bd100's SVI", !resolved(bnc));
+	connected = false;
+	reconnect();
+	l3vni_add(&red);
+	add_svi(200, SVI(100), RED_ID);
+	host_add(200);
+	given("bd100 still there", live(100) && linked(200, &red));
+	echo();
+	given("bd100 gone, bd200 there", !live(100) && live(200) && linked(200, &red));
+	check("zebra again, bd100's SVI is bd200's now, its add before the echo: bd200 has the SVI",
+	      svi_holder(SVI(100)) == 200);
+	check("zebra again, bd100's SVI is bd200's now, its add before the echo: its host is a gateway",
+	      resolved(bnc));
+	bnc_free(bnc);
+
+	fresh_red_two();
+	bnc = gateway_answer(SVI(100));
+	add_svi(200, SVI(100), RED_ID);
+	check("two bridge domains with one SVI: the first has it", svi_holder(SVI(100)) == 100);
+	add(200, RED_ID);
+	check("the second one goes back to its own SVI: the first keeps its own",
+	      svi_holder(SVI(100)) == 100 && svi_holder(SVI(200)) == 200);
+	add_svi(200, SVI(100), RED_ID);
+	del(100);
+	check("the first one deleted by zebra: the second has the SVI and its host is a gateway",
+	      svi_holder(SVI(100)) == 200 && resolved(bnc));
+	bnc_free(bnc);
+
+	fresh_red_two();
+	add_svi(100, SVI(200), RED_ID);
+	add_svi(200, SVI(100), RED_ID);
+	check("two bridge domains change their SVIs: each has the other's",
+	      svi_holder(SVI(100)) == 200 && svi_holder(SVI(200)) == 100);
+	bgp_evpn_resolve_overlay_index_unset(base);
+}
+
+/* what the walk of the SVIs expects: who has an SVI and who waits, in their order */
+struct svi_queue {
+	unsigned int n;
+	vni_t vnis[array_size(bds)];
+};
+
+static void svi_queue_drop(struct svi_queue *queue, vni_t vni)
+{
+	unsigned int kept = 0;
+
+	for (unsigned int i = 0; i < queue->n; i++)
+		if (queue->vnis[i] != vni)
+			queue->vnis[kept++] = queue->vnis[i];
+	queue->n = kept;
+}
+
+/*
+ * Every sequence of SVI_STEPS messages about three bridge domains: an add
+ * without an SVI or with one of two, or a delete. After each the first of
+ * those that have an SVI holds it, and the gateway behind the first SVI is
+ * what the question asked now says.
+ */
+#define SVI_STEPS 4
+
+static void svi_walk_case(void)
+{
+	const ifindex_t svis[] = { SVI(100), SVI(200) };
+	const unsigned int ops = array_size(bds) * (array_size(svis) + 2);
+	unsigned int sequences = 1, wrong_holder = 0, wrong_gateway = 0, gateways = 0;
+	unsigned int op, what, sequence;
+	struct svi_queue queues[array_size(svis)] = {};
+	struct bgp_nexthop_cache *bnc;
+	vni_t vni;
+
+	fresh_red_two();
+	declare(300, "RED");
+	commit();
+	/* the commit has set it as the tree has it */
+	bgp_evpn_resolve_overlay_index_set(base);
+	bnc = gateway_answer(svis[0]);
+	for (unsigned int i = 0; i < SVI_STEPS; i++)
+		sequences *= ops;
+	for (unsigned int s = 0; s < sequences; s++) {
+		for (size_t i = 0; i < array_size(bds); i++)
+			del(bds[i].vni);
+		memset(queues, 0, sizeof(queues));
+		if (hashcount(base->evpn_bd_svi_hash))
+			wrong_holder++;
+		sequence = s;
+		for (unsigned int step = 0; step < SVI_STEPS; step++, sequence /= ops) {
+			op = sequence % ops;
+			vni = bds[op % array_size(bds)].vni;
+			/* the SVI of that number, then none, then the delete */
+			what = op / array_size(bds);
+			for (size_t q = 0; q < array_size(svis); q++) {
+				/* an add with the SVI it has changes nothing */
+				if (what == q && live(vni) &&
+				    evpn_bd_lookup(base, vni)->svi_ifindex == svis[q])
+					continue;
+				svi_queue_drop(&queues[q], vni);
+				if (what == q)
+					queues[q].vnis[queues[q].n++] = vni;
+			}
+			if (what == array_size(svis) + 1) {
+				del(vni);
+			} else {
+				bool was_live = live(vni);
+
+				add_svi(vni, what < array_size(svis) ? svis[what] : 0, RED_ID);
+				if (vni == 200 && !was_live)
+					host_add(vni);
+			}
+			for (size_t q = 0; q < array_size(svis); q++)
+				if (svi_holder(svis[q]) != (queues[q].n ? queues[q].vnis[0] : 0))
+					wrong_holder++;
+			if (resolved(bnc) != bgp_evpn_is_gateway_ip_resolved(bnc))
+				wrong_gateway++;
+			gateways += resolved(bnc);
+		}
+	}
+	printf("%u sequences of %u messages about SVIs, %u wrong holders, %u wrong gateways, %u times resolved\n",
+	       sequences, SVI_STEPS, wrong_holder, wrong_gateway, gateways);
+	given("the gateway resolved in some sequences", gateways);
+	check("every sequence of messages: an SVI is held by the first that has it", !wrong_holder);
+	check("every sequence of messages: a gateway behind an SVI is looked at when its holder changes",
+	      !wrong_gateway);
+	bnc_free(bnc);
+	bgp_evpn_resolve_overlay_index_unset(base);
+}
+
+/*
+ * RED's VRF goes and is back under another number, in the order of
+ * bgp_vrf_disable() and bgp_vrf_enable(). zebra's word about bd100's SVI is
+ * still the one with the old number.
+ */
+static void vrf_number_case(void)
+{
+	struct vrf *vrf;
+	struct bgp *bgp;
+
+	fresh_red();
+	bgp = instance(&red);
+	vrf = vrf_lookup_by_name("RED");
+	bgp_model_evpn_vrf_away(bgp);
+	bgp_evpn_instance_down(bgp);
+	bgp_vrf_unlink(bgp, vrf);
+	vrf_gone("RED");
+	vrf = vrf_get(RED_ID_NEXT, "RED");
+	bgp_model_evpn_vrf_known(vrf);
+	bgp_vrf_link(bgp, vrf);
+	red.vrf_id = RED_ID_NEXT;
+	given("bd100 live, linked to none", live(100) && linked(100, NULL));
+	l3vni_add(&red);
+	given("RED's L3VNI published", bgp->l3vni == red.l3vni);
+	check("RED's VRF back under another number, its SVI last seen under the old one: linked to none",
+	      linked(100, NULL));
+	add(100, RED_ID_NEXT);
+	check("RED's VRF back under another number, its SVI seen under it: linked to RED",
+	      linked(100, &red));
+}
+
 /* The vrf entry RED has the Linux VRF BLUE, the entry BLUE the Linux VRF RED. */
 static void crossed_names_case(void)
 {
@@ -887,6 +1089,52 @@ static void walk_case(unsigned int tenants, unsigned int per_tenant)
 	}
 }
 
+/* the comparisons of an L3VNI's add that puts its bridge domains in order */
+static unsigned int compared;
+
+static int counted_cmp(void *a, void *b)
+{
+	compared++;
+	return evpn_bd_list_cmp(a, b);
+}
+
+/* The L3VNI of one tenant added after its many bridge domains. */
+static void order_case(unsigned int per_tenant)
+{
+	const struct evpn_bd *vpn, *last = NULL;
+	struct listnode *node;
+	struct tenant tenant;
+	bool ordered = true;
+	struct bgp *bgp;
+	char name[16];
+
+	fresh();
+	many_tenants = 1;
+	many_bds = per_tenant;
+	tenant = many_tenant(0, name);
+	vrf_get(tenant.vrf_id, tenant.name);
+	commit();
+	echo();
+	for (unsigned int b = 0; b < per_tenant; b++)
+		add(many_vni(0, b), tenant.vrf_id);
+	bgp = instance(&tenant);
+	bgp->l2vnis->cmp = counted_cmp;
+	l3vni_add(&tenant);
+	bgp->l2vnis->cmp = evpn_bd_list_cmp;
+	for (ALL_LIST_ELEMENTS_RO(bgp->l2vnis, node, vpn)) {
+		ordered = ordered && (!last || last->vni < vpn->vni);
+		last = vpn;
+	}
+	printf("an L3VNI added, %u bridge domains: %u comparisons\n", per_tenant, compared);
+	check("many bridge domains: an L3VNI's add links them in their order",
+	      ordered && listcount(bgp->l2vnis) == per_tenant);
+	check("many bridge domains: an L3VNI's add compares each once at most",
+	      compared <= per_tenant);
+	given("the empty configuration", model_committed(NULL));
+	base = NULL;
+	vrf_gone(name);
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -897,10 +1145,14 @@ int main(int argc, char **argv)
 	connect_cases();
 	connect_l3vni_cases();
 	gateway_cases();
+	svi_cases();
+	svi_walk_case();
+	vrf_number_case();
 	crossed_names_case();
 	remade_cases();
 	by_hand_cases();
 	walk_case(100, 40);
+	order_case(4000);
 
 	/* bgpd ends with links in place */
 	fresh_red();
