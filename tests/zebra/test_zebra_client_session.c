@@ -1091,6 +1091,26 @@ static void an_older_session_is_not_heard(void)
 	check("an older session is not heard about routes, groups and EVPN", late);
 	check("the newest session is heard", newest);
 	check("a session without a successor is heard", again);
+
+	/* the newer one ended first, and zebra keeps what it said for its restart */
+	for (unsigned int old_first = 0; old_first < 2; old_first++) {
+		old = connection();
+		new = connection();
+		if (old_first)
+			hello(old, ZEBRA_ROUTE_BGP, 0, 0, false);
+		hello(new, ZEBRA_ROUTE_BGP, 0, 0, false);
+		gr_capable(new);
+		goes_for_a_restart(new);
+		if (!old_first) {
+			hello(old, ZEBRA_ROUTE_BGP, 0, 0, false);
+			zebra_gr_client_reconnect(old);
+		}
+		late = late && stale_listed(new) && !heard(old, ZEBRA_ROUTE_ADD);
+		if (stale_listed(new))
+			unstale(new);
+		unlist(old);
+	}
+	check("an older session is not heard behind the end of the newer one", late);
 }
 
 static void queue_label(struct zserv *client, uint16_t command, mpls_label_t label)

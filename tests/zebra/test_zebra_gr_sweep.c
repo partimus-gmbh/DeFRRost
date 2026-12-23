@@ -78,7 +78,8 @@ static void gr_says(struct zserv *client, vrf_id_t vrf_id, enum zserv_client_cap
 	struct stream *s = stream_new(64);
 
 	stream_putl(s, cap);
-	stream_putl(s, 120); /* the stale removal time */
+	if (cap == ZEBRA_CLIENT_GR_CAPABILITIES)
+		stream_putl(s, 120); /* the stale removal time */
 	stream_putl(s, vrf_id);
 	zread_client_capabilities(client, NULL, s, NULL);
 	stream_free(s);
@@ -423,6 +424,105 @@ static void older_session_ends_last(void)
 		      WEXITSTATUS(status) == 0);
 }
 
+static void says_complete(struct zserv *client, afi_t afi)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	stream_putl(s, afi);
+	stream_putl(s, SAFI_UNICAST);
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+}
+
+static bool stale_time_runs(const struct zserv *client);
+static bool is_stale_client(const struct zserv *client);
+static void queue_runs(void);
+
+/*
+ * The end of an old session is seen behind the hello of the next one, which has
+ * graceful restart as well and said that all its routes are complete, or not
+ * yet: the restart is the next one's, there is one record and one stale time.
+ */
+static void old_session_ends_beside_the_next(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 30), *new;
+
+	zrouter.ribq->spec.hold = 0;
+	sends(old, 45);
+	new = session(ZEBRA_ROUTE_BGP, 30);
+	sends(new, 46);
+	says_complete(new, AFI_IP);
+	says_complete(new, AFI_IP6);
+	session_ends(old);
+	queue_runs();
+	check("an old session that ends behind a complete one: its routes go at once",
+	      !present(45) && present(46));
+	check("an old session that ends behind a complete one: no stale time runs",
+	      !is_stale_client(old) && !stale_time_runs(new));
+
+	old = session(ZEBRA_ROUTE_BGP, 31);
+	sends(old, 45);
+	new = session(ZEBRA_ROUTE_BGP, 31);
+	sends(new, 46);
+	session_ends(old);
+	check("an old session that ends in the wait of the next one: the stale time is the next one's",
+	      !is_stale_client(old) && stale_time_runs(new) && present(45));
+	says_complete(new, AFI_IP);
+	queue_runs();
+	check("an old session that ends in the wait of the next one: its routes go with that",
+	      !present(45) && present(46));
+}
+
+/* what the client said in one restart says nothing of the next one */
+static void nothing_complete_in_a_new_restart(void)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 32);
+
+	session_ends(client);
+	client = session(ZEBRA_ROUTE_BGP, 32);
+	says_complete(client, AFI_IP);
+	says_complete(client, AFI_IP6);
+	check("the stale time ends when both families are complete", !stale_time_runs(client));
+	session_ends(client);
+	client = session(ZEBRA_ROUTE_BGP, 32);
+	says_complete(client, AFI_IP);
+	check("a family that was complete in the last restart is waited for",
+	      stale_time_runs(client));
+}
+
+/* a sweep is on its way when the client gives graceful restart up */
+static void switched_off_behind_a_complete_family(void)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 33);
+
+	sends(client, 47);
+	session_ends(client);
+	client = session(ZEBRA_ROUTE_BGP, 33);
+	says_complete(client, AFI_IP);
+	gr_says(client, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("a sweep that waits in the queue needs no record", !present(47));
+}
+
+/* in a process of its own: whether zebra lives through every order */
+static void in_a_process(void (*cases)(void))
+{
+	pid_t pid = fork();
+	int status = 0;
+
+	if (pid == 0) {
+		struct rlimit no_core = {};
+
+		setrlimit(RLIMIT_CORE, &no_core);
+		cases();
+		_exit(failed);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status))
+		failed = 1;
+}
+
 /* two instances of one daemon end one after the other */
 static void two_instances(void)
 {
@@ -646,9 +746,8 @@ static void restored_mac(void)
 
 /*
  * Two sessions of one client, A and B, in every order: B may say hello before
- * the end of A is seen. Each sends the route both have, A one of its own too.
- * Not reached: a session that ends while the one before or after it is kept
- * stale beside it, zebra_gr_client_disconnect() asserts there is none.
+ * the end of A is seen, and end before that too. Each sends the route both
+ * have, A one of its own too.
  */
 enum order_event {
 	A_SENDS_BOTH,
@@ -678,8 +777,6 @@ struct order {
 	struct zserv *both, *own;
 	/* a sweep must have taken what the session sent */
 	bool a_over, b_over;
-	/* A ended before B's hello */
-	bool b_took_over;
 };
 
 static struct client_gr_info *order_timer(void)
@@ -694,8 +791,6 @@ static struct client_gr_info *order_timer(void)
 
 static bool order_event_possible(const struct order *o, enum order_event ev)
 {
-	bool stale = zserv_stale_client_list_count(&zrouter.stale_client_list);
-
 	if (o->done[ev] >= (ev == TIME_OVER ? 2 : 1))
 		return false;
 	switch (ev) {
@@ -704,14 +799,13 @@ static bool order_event_possible(const struct order *o, enum order_event ev)
 	case A_COMPLETE:
 		return o->a;
 	case A_ENDS:
-		return o->a && !stale;
+		return o->a;
 	case B_HELLO:
 		return true;
 	case B_SENDS_BOTH:
 	case B_COMPLETE:
-		return o->b;
 	case B_ENDS:
-		return o->b && !stale;
+		return o->b;
 	case TIME_OVER:
 		return order_timer() != NULL;
 	case NORDER_EVENTS:
@@ -737,12 +831,16 @@ static void order_event_happens(struct order *o, enum order_event ev)
 	case A_ENDS:
 		session_ends(&order_a);
 		o->a = false;
+		/* B is complete already: what A left goes now */
+		if (o->b && o->done[B_COMPLETE]) {
+			run_events_to("zebra_gr_delete_stale_route_table_afi");
+			o->a_over = true;
+		}
 		break;
 	case A_COMPLETE:
 		routes_complete(&order_a);
 		break;
 	case B_HELLO:
-		o->b_took_over = !o->a;
 		says_hello(&order_b, ZEBRA_ROUTE_ISIS, 7);
 		o->b = true;
 		break;
@@ -756,7 +854,7 @@ static void order_event_happens(struct order *o, enum order_event ev)
 		break;
 	case B_COMPLETE:
 		routes_complete(&order_b);
-		o->a_over = o->a_over || o->b_took_over;
+		o->a_over = o->a_over || !o->a;
 		break;
 	case TIME_OVER:
 		info = order_timer();
@@ -1053,7 +1151,7 @@ static void end_round(struct event *event)
 /* zebra comes to all that is in its queue, and to what is due behind that */
 static void queue_runs(void)
 {
-	for (int round = 0; round < 3 || zrouter.mq->size; round++) {
+	for (int idle = 0; idle < 3; idle = zrouter.mq->size ? 0 : idle + 1) {
 		struct event ev;
 		bool done = false;
 
@@ -1501,13 +1599,16 @@ int main(int argc, char **argv)
 	switched_off_in_the_restart();
 	one_family_complete();
 	older_session_ends_last();
+	in_a_process(old_session_ends_beside_the_next);
+	in_a_process(nothing_complete_in_a_new_restart);
+	in_a_process(switched_off_behind_a_complete_family);
 	two_instances();
 	large_instance();
 	zebra_restarted();
 	start_of_zebra();
 	kernel_names_a_route_again();
 	sweep_beside_a_replay();
-	every_order_of_two_sessions();
+	in_a_process(every_order_of_two_sessions);
 	restored_mac();
 	evpn_off_over_a_restart();
 	vrf_ends_with_the_stale_time();

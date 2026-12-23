@@ -51,6 +51,7 @@ CASES = [
     "an older session is not heard about routes, groups and EVPN",
     "the newest session is heard",
     "a session without a successor is heard",
+    "an older session is not heard behind the end of the newer one",
 ]
 
 for case in CASES:
