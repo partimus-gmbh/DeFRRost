@@ -401,6 +401,7 @@ static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 static void evpn_l2vni_fill_json(json_object *json_vni, struct evpn_bd *vpn,
 				 enum asnotation_mode asnotation)
 {
+	const char *ipvrf, *link_reason;
 	char none[160];
 
 	json_object_string_addf(json_vni, "vni", "%u", vpn->vni);
@@ -413,6 +414,10 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct evpn_bd *vpn,
 	json_object_string_addf(json_vni, "mcastGroup", "%pI4", &vpn->mcast_grp);
 	/* why the VNI is not live, its RD conflict */
 	bgp_model_evpn_vni_json(vpn->vni, json_vni);
+	/* the IP-VRF it is linked to, or why it is linked to none */
+	ipvrf = bgp_model_evpn_vni_ipvrf(vpn, &link_reason);
+	json_object_string_add(json_vni, "ipVrf", ipvrf);
+	json_object_string_add(json_vni, "ipVrfReason", link_reason);
 }
 
 /* Display information about an L3VNI (VRF) */
@@ -494,6 +499,7 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *json)
 {
 	char rd[RD_ADDRSTRLEN + 160], none[160];
+	const char *ipvrf, *link_reason;
 	char *soo_str = NULL;
 	struct bgp *bgp_evpn;
 	enum asnotation_mode asnotation;
@@ -519,6 +525,11 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 
 		vty_out(vty, "  Type: %s\n", "L2");
 		vty_out(vty, "  Tenant-Vrf: %s\n", vrf_id_to_name(vpn->tenant_vrf_id));
+		ipvrf = bgp_model_evpn_vni_ipvrf(vpn, &link_reason);
+		if (ipvrf[0])
+			vty_out(vty, "  IP-VRF: %s\n", ipvrf);
+		else
+			vty_out(vty, "  IP-VRF: none (%s)\n", link_reason);
 		vty_out(vty, "  RD: %s\n",
 			bgp_evpn_rd_text(rd, sizeof(rd), evpn_bd_held_rd(vpn), asnotation,
 					 evpn_bd_rd_none(vpn, none, sizeof(none))));

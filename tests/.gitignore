@@ -32,9 +32,11 @@ frr_northbound*
 /bgpd/test_bgp_model_evpn_claims
 /bgpd/test_bgp_model_evpn_rd_wait
 /bgpd/test_bgp_model_evpn_zebra
+/bgpd/test_bgp_model_evpn_bd_tenant
 /bgpd/test_bgp_model_evpn_l3vni
 /bgpd/test_bgp_evpn_local_macip
 /bgpd/test_bgp_evpn_bd_bind
+/bgpd/test_bgp_evpn_bd_link
 /bgpd/test_bgp_evpn_rt2_receive
 /bgpd/test_bgp_evpn_stored_routes
 /bgpd/test_bgp_evpn_link_bind
@@ -153,6 +155,7 @@ frr_northbound*
 /lib/test_heavy_wq
 /lib/test_idalloc
 /lib/test_link_state
+/lib/test_linklist
 /lib/test_memory
 /lib/test_mgmt_msg
 /lib/test_nb_key_quotes

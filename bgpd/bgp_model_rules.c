@@ -4539,17 +4539,16 @@ const struct lyd_node *bgp_model_bd_tenant(const struct lyd_node *vpls)
 {
 	const struct lyd_node *vrf = yang_dnode_get(vpls, "vrf");
 
-	return bgp_model_vrf_named(vpls,
-				   vrf ? yang_dnode_get_string(vrf, NULL) : BGP_MODEL_VRF_DEFAULT);
+	return vrf ? bgp_model_vrf_named(vpls, yang_dnode_get_string(vrf, NULL)) : NULL;
 }
 
 /*
  * The IP-VRF rules, of each vrf entry in the order of the tree
  * (evpn_ipvrf_validate()), then of each bridge domain: a domain entry's
  * advertise-subnet-prefix-route enable needs the l3vni of the entry of
- * the same domain of the VRF its SVI is in (bgp_model_bd_tenant()), whose
+ * the same domain of the vrf entry it names (bgp_model_bd_tenant()), whose
  * IP-VRF sends the subnet routes (never effective without it, so refused,
- * not pending).
+ * not pending). A bridge domain without a vrf has none.
  */
 static int evpn_ipvrfs_validate(const struct lyd_node *services, char *errmsg, size_t errmsg_len)
 {

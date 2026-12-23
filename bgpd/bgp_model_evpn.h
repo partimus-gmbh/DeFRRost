@@ -54,6 +54,7 @@
 #include "vxlan.h"
 #include "yang.h"
 
+#include "bgpd/bgp_evpn_bd_link.h"
 #include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_evpn_domain_status.h"
 
@@ -185,13 +186,21 @@ extern void bgp_model_evpn_vnis_synced(struct bgp *bgp, struct evpn_bd **vpns, b
 extern void bgp_model_evpn_ipvrf_synced(struct bgp *bgp_vrf);
 
 /*
- * Whether the L2VNI vni links to the IP-VRF of the instance bgp_vrf
- * (model mode): its bridge domain is bound to an SVI and its vrf entry is the
- * one of that IP-VRF. zebra names the default VRF for a VNI without an
- * SVI whichever vrf entry declares it; such a VNI links to no IP-VRF, as in
- * zebra (L2 only).
+ * Whether vpn is linked to an IP-VRF by the configuration and by what bgpd
+ * has published, or why not (bgp_evpn_bd_link.h). *bgp_vrf is the running
+ * instance of the IP-VRF of the vrf entry its bridge domain names, NULL for
+ * none. at_hand is an instance the caller has that may be it, NULL for none.
  */
-extern bool bgp_model_evpn_vni_links_to(vni_t vni, const struct bgp *bgp_vrf);
+extern enum bgp_evpn_bd_link_reason
+bgp_model_evpn_bd_link(const struct evpn_bd *vpn, struct bgp *at_hand, struct bgp **bgp_vrf);
+
+/*
+ * func called with each VNI bgpd has of the bridge domains whose vrf entry
+ * is the one of the IP-VRF of the instance bgp_vrf, by VNI. func makes and
+ * ends no bridge domain.
+ */
+extern void bgp_model_evpn_ipvrf_bds(struct bgp *bgp_vrf,
+				     void (*func)(struct evpn_bd *vpn, struct bgp *bgp_vrf));
 
 /*
  * zebra ended the replay of one object (ZEBRA_EVPN_REPLAY_DONE of scope
@@ -264,6 +273,12 @@ extern bool bgp_model_evpn_bd_kept(const struct lyd_node *old, const struct lyd_
  * commit's hold where one is held).
  */
 extern void bgp_model_evpn_router_id_changed(struct bgp *bgp);
+
+/*
+ * The vrf entry of the IP-VRF vpn is linked to, "" for none, and why it is
+ * linked to none (reason, a text of bgp_evpn_bd_link.h), decided now.
+ */
+extern const char *bgp_model_evpn_vni_ipvrf(const struct evpn_bd *vpn, const char **reason);
 
 /* the fields of the object of vni in a show json */
 extern void bgp_model_evpn_vni_json(vni_t vni, json_object *json);
