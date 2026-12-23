@@ -12,12 +12,12 @@ when the wait ends, also when another leaf announced it before.
 The wait takes select-defer-time, since one neighbor of r1 is not there.
 
 - moved: hv was behind r2 and moves to r1, where it goes on to speak to its
-  gateway, or speaks once. What r2 withdraws of it stays in the kernel of r1
-  until the wait ends, the tenant's host route among it: its requests in the
-  wait are not judged. So does its neighbor entry, and the kernel of r1 learns
-  no address of hv from what hv says in the wait: r1 announces the MAC address
-  when the wait ends. A host that is silent by then has no route for its
-  addresses until it speaks or r1 asks for it, so they are not judged.
+  gateway, or speaks once. What r2 withdraws of it leaves the kernel of r1 at
+  once, the tenant's host route and the neighbor entry too: its requests in
+  the wait are answered, and r1 learns its addresses from what it says once.
+  r1 announces it when the wait ends.
+- session_lost: bgpd of r2 is away for some seconds of the wait. That is no
+  word about its hosts: r1 goes on to send to them by r2.
 - segment: a new address of hm, on the segment of r1 and r2. r2 has seen it
   first. r2 loses its link to hm afterwards.
 """
@@ -45,8 +45,10 @@ from leaf_lib import (
     VTEP,
     advertised,
     announced,
+    begin,
     fabric_is_whole,
     host_vteps,
+    kill,
     neighbor_away,
     poll,
     restart,
@@ -104,8 +106,16 @@ def no_wait_is_open(r1):
     )
 
 
+def said_all(router, address):
+    "Whether the End-of-RIB of the neighbor's EVPN routes came."
+    entry = show(router, "bgp neighbors %s" % address).get(address, {})
+    received = entry.get("gracefulRestartInfo", {}).get("endOfRibRecv", {})
+    return received.get("l2VpnEvpn", False)
+
+
 def bgpd_waits(tgen, waits):
-    "bgpd of r1 starts again and waits for a neighbor that is not there, or not."
+    """bgpd of r1 starts again and waits for a neighbor that is not there, or not.
+    The other leaves have said all they have."""
     r1 = tgen.gears["r1"]
     if not waits:
         return
@@ -116,6 +126,11 @@ def bgpd_waits(tgen, waits):
             lambda: restarting(r1, "default", address),
             False,
             "r1: whether %s says that it restarts" % address,
+        )
+        poll(
+            lambda: said_all(r1, address),
+            True,
+            "r1: whether the End-of-RIB of %s came" % address,
         )
     assert ("default", "l2VpnEvpn") in waiting(r1), "r1: the tables that wait"
 
@@ -208,7 +223,7 @@ def test_moved(tgen, waits, speaks):
     seconds = (DEFER if waits else 0) + 10 if speaks == "on" else 1
     streams = {family: Stream(hv, GATEWAY[family], seconds) for family in FAMILIES}
     lost = {family: stream.lost() for family, stream in streams.items()}
-    if speaks == "on" and not waits:
+    if speaks == "on":
         late = {family: number for family, (number, _) in lost.items() if number > MOVE}
         assert not late, "hv: what it loses of %d requests to its gateway" % (
             seconds * 10
@@ -219,6 +234,41 @@ def test_moved(tgen, waits, speaks):
         "r3: the leaves that announce the MAC address of hv",
         count=DEFER + 20,
     )
-    if waits and speaks == "once":
-        return
     all_answer(tgen, addresses, [VTEP["r1"]], 60)
+
+
+def test_session_lost(tgen):
+    gears = tgen.gears
+    r1, r2 = gears["r1"], gears["r2"]
+    no_wait_is_open(r1)
+    fabric_is_whole(tgen, segment=False)
+    addresses = [HV[family] for family in FAMILIES]
+
+    def announced_by():
+        return [advertised(r1, address) for address in addresses]
+
+    def sent_to():
+        "Where r1 sends what goes to hv, by the kernel and by zebra's neighbors."
+        rows = show(r1, "evpn arp-cache vni 100")
+        return [
+            (host_vteps(r1, address), rows.get(address, {}).get("remoteVtep"))
+            for address in addresses
+        ]
+
+    # hv is behind r1 or r2, by the case before
+    sends_through(gears["hv"], "r2")
+    speaks_through(gears["hv"], "r2", addresses)
+    poll(announced_by, [[VTEP["r2"]]] * 2, "r1: the leaves that announce hv")
+    by_r2 = [([VTEP["r2"]], VTEP["r2"])] * 2
+    poll(sent_to, by_r2, "r1: where it sends what goes to hv")
+    bgpd_waits(tgen, True)
+    poll(announced_by, [[VTEP["r2"]]] * 2, "r1: the leaves that announce hv")
+    try:
+        kill(r2, "bgpd")
+        poll(announced_by, [[], []], "r1: the leaves that announce hv")
+        assert sent_to() == by_r2, "r1: where it sends what goes to hv, r2 is away"
+    finally:
+        begin(r2, "bgpd")
+    poll(announced_by, [[VTEP["r2"]]] * 2, "r1: the leaves that announce hv")
+    assert sent_to() == by_r2, "r1: where it sends what goes to hv, r2 is back"
+    assert ("default", "l2VpnEvpn") in waiting(r1), "r1: the tables that wait"
