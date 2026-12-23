@@ -884,6 +884,28 @@ void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 	zebra_evpn_acc_bd_free_on_deref(acc_bd);
 }
 
+static void zebra_evpn_acc_bd_bridge_take_cb(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_evpn_access_bd *acc_bd = bucket->data;
+	struct zebra_if *br_zif = arg;
+
+	if (acc_bd->bridge_zif || acc_bd->bridge_ifindex != br_zif->ifp->ifindex)
+		return;
+	acc_bd->bridge_zif = br_zif;
+	zebra_l2_bridge_if_vlan_access_bd_ref(acc_bd);
+}
+
+/*
+ * A bridge starts with an empty VLAN table: what its device has already goes
+ * into it. A renamed bridge is a new interface of the same device, its ports
+ * keep their VLANs and tell nothing again.
+ */
+void zebra_evpn_acc_bd_bridge_take(struct zebra_if *br_zif)
+{
+	if (zmh_info && zmh_info->evpn_vlan_table)
+		hash_iterate(zmh_info->evpn_vlan_table, zebra_evpn_acc_bd_bridge_take_cb, br_zif);
+}
+
 /* handle BridgeIf<->AccessBD cleanup */
 void zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,
 					 struct zebra_evpn_access_bd *acc_bd)
