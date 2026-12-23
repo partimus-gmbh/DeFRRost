@@ -17357,8 +17357,7 @@ static void bgp_peer_count_proc(struct bgp_dest *rn, struct peer_pcounts *pc)
 			pc->count[PCOUNT_ADJ_IN]++;
 
 	for (pi = bgp_dest_get_bgp_path_info(rn); pi; pi = pi->next) {
-
-		if (pi->peer != peer)
+		if (!bgp_path_sent_by(pi, peer))
 			continue;
 
 		pc->count[PCOUNT_ALL]++;
