@@ -3323,6 +3323,8 @@ static void meta_queue_resume(void)
 	/* not one that is plugged */
 	if (!work_queue_is_scheduled(zrouter.ribq))
 		return;
+	/* once: its turn must not move behind each further result */
+	meta_queue_blocked = false;
 	event_cancel(&zrouter.ribq->event);
 	event_add_event(zrouter.master, work_queue_run, zrouter.ribq, 0, &zrouter.ribq->event);
 }
