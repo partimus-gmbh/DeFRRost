@@ -1019,6 +1019,14 @@ void bgp_start_tier2_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi)
 	struct graceful_restart_info *gr_info = &(bgp->gr_info[afi][safi]);
 
 	/*
+	 * A tier that has ended does not open again in this wait, however often
+	 * the End-of-RIBs are looked at: a multihop peer that stays away would
+	 * hold the table back for as long as it is away.
+	 */
+	if (gr_info->select_defer_over_tier2 || gr_info->route_sync_tier2)
+		return;
+
+	/*
 	 * tier-2 deferral timer is already running
 	 */
 	if (event_is_scheduled(gr_info->t_select_deferral_tier2)) {
@@ -1032,15 +1040,6 @@ void bgp_start_tier2_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi)
 	if (!bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral_tier2))
 		return;
 
-	/*
-	 * This stage is open again. A previous cycle can leave
-	 * select_defer_over_tier2 set, which makes
-	 * BGP_GR_SELECT_DEFER_DONE() true as soon as directly connected
-	 * peers finish and sends UPDATE_COMPLETE before the multihop
-	 * End-of-RIB.
-	 */
-	gr_info->select_defer_over_tier2 = false;
-	gr_info->route_sync_tier2 = false;
 	gr_info->select_defer_tier2_required = true;
 
 	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
