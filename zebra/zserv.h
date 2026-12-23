@@ -64,6 +64,11 @@ struct client_gr_info {
 	/* Book keeping */
 	void *stale_client_ptr;
 	struct event *t_stale_removal;
+	/*
+	 * The stale time that is over, whose end waits in the meta queue. No two
+	 * have one number, 0: none since the timer was started last.
+	 */
+	uint64_t stale_over;
 	void *client_ptr;
 	time_t route_sync_done_time;
 
