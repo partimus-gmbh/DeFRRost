@@ -45,6 +45,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_network.h"
@@ -2003,6 +2004,7 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json, 
 						bgp->gr_route_sync_pending);
 			json_object_object_add(json, "grs", json_grs);
 		}
+		bgp_gr_words_show(vty, bgp, json);
 		json_object_int_add(json, "grRestartTime", bgp->restart_time);
 		json_object_int_add(json, "grStalePathTime", bgp->stalepath_time);
 		json_object_int_add(json, "grSelectDeferTime", bgp->select_defer_time);
@@ -2252,6 +2254,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp, json_ob
 				vty_out(vty, "Route sync with zebra %s\n",
 					bgp->gr_route_sync_pending ? "pending" : "completed");
 			}
+			bgp_gr_words_show(vty, bgp, NULL);
 			vty_out(vty, "GR Restart Time Configured: %ds\n", bgp->restart_time);
 			vty_out(vty, "GR Stale Path Time Configured: %ds\n", bgp->stalepath_time);
 			vty_out(vty, "GR Select Defer Time Configured: %ds\n",

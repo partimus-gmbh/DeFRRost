@@ -1019,6 +1019,24 @@ However, it MUST defer route selection for an address family until it either.
    that do not advertise the graceful restart capability).
 2. The Selection_Deferral_Timer timeout.
 
+The end of the wait is said to two others. zebra keeps the routes of the life
+before until it hears that a table is complete, and a neighbor keeps them until
+it gets End-of-RIB. Both throw away then what they did not get again, so both
+hear it behind the routes, those included that come from another table:
+
+- A VRF that imports routes from another one, by name or by route target, also
+  waits for that one. By route target every VRF that exports to the VPN counts.
+- A VRF that imports from the VPN also waits for L2VPN EVPN, whose labeled IP
+  prefix routes come that way.
+- End-of-RIB of L2VPN EVPN waits for the VRFs that advertise their unicast routes
+  as IP prefix routes.
+- End-of-RIB of the VPN waits for the VRFs that export to it, and for L2VPN EVPN.
+
+So a neighbor of one VRF that stays away can hold back End-of-RIB of L2VPN EVPN
+until the selection deferral timer of that VRF ends. The stale path time of the
+neighbors has to be longer. ``show bgp vrfs [VRFNAME] [json]`` names what a
+table waits for.
+
 .. _bgp-per-peer-graceful-restart:
 
 BGP Per Peer Graceful Restart
@@ -2842,6 +2860,13 @@ incoming/outgoing directions.
    evpn related basic info like l3vni, router-mac, vxlan-interface.
    User can get that information as JSON format when ``json`` keyword
    at the end of cli is presented.
+
+   For an instance that restarts gracefully the JSON format, and the output for
+   one VRF, also tell for each address family what is still to be said:
+   ``zebraWord`` that the table is complete, ``neighborWord`` End-of-RIB. Each is
+   ``none`` (nothing is held back), ``owed`` (it waits), ``marked`` or ``queued``
+   (it is on its way behind the routes). ``waitsFor`` is the first table it waits
+   for, by VRF and address family.
 
    .. code-block:: frr
 

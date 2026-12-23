@@ -72,6 +72,13 @@ extern bool bgp_gr_end_of_rib_may_go(struct bgp *bgp, afi_t afi, safi_t safi);
 /* An item goes with its queue. */
 extern void bgp_gr_item_free(struct bgp_gr_item *item);
 
+/*
+ * The words of bgp, and for each table the first one it waits for: into json as
+ * "gracefulRestartTables", or as lines without one. Nothing for an instance that
+ * does not restart gracefully and waits for none.
+ */
+extern void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json);
+
 /* bgp ends and owes nothing. */
 extern void bgp_gr_words_instance_ends(struct bgp *bgp);
 /* bgpd ends. */

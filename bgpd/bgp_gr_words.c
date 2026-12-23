@@ -7,7 +7,9 @@
 
 #include <zebra.h>
 
+#include "json.h"
 #include "memory.h"
+#include "vty.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_evpn.h"
@@ -17,6 +19,7 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_zebra.h"
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_GR_ITEM, "BGP graceful restart queue item");
@@ -552,6 +555,104 @@ void bgp_gr_words_ask(void)
 	if (bm->terminating)
 		return;
 	event_add_event(bm->master, words_look, NULL, 0, &bm->t_gr_words);
+}
+
+static const char *word_state_str(enum bgp_gr_word_state state)
+{
+	switch (state) {
+	case BGP_GR_WORD_NONE:
+		return "none";
+	case BGP_GR_WORD_OWED:
+		return "owed";
+	case BGP_GR_WORD_MARKED:
+		return "marked";
+	case BGP_GR_WORD_QUEUED:
+		return "queued";
+	}
+
+	return "unknown";
+}
+
+/* The first table that the neighbors' word waits for, bgp NULL: none. */
+static struct open_table first_open(struct bgp *bgp, afi_t afi, safi_t safi,
+				    const struct open_tables *open)
+{
+	const struct open_table self = { .bgp = bgp, .afi = afi, .safi = safi };
+	const struct open_table none = {};
+
+	if (!own_ended(bgp, afi, safi))
+		return self;
+	for (size_t i = 0; i < open->count; i++)
+		if ((open->table[i].waits || safi != SAFI_UNICAST) &&
+		    feeds(&open->table[i], bgp, afi, safi, BGP_GR_NEIGHBORS))
+			return open->table[i];
+	return none;
+}
+
+static const char *instance_name(const struct bgp *bgp)
+{
+	return bgp->name ? bgp->name : VRF_DEFAULT_NAME;
+}
+
+void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
+{
+	const bool restarter = bgp_gr_restarter(bgp);
+	json_object *json_tables = NULL;
+	struct open_tables open;
+	afi_t afi;
+	safi_t safi;
+
+	open_tables_find(&open);
+	if (json)
+		json_tables = json_object_new_array();
+	FOREACH_AFI_SAFI (afi, safi) {
+		if (!neighbors_have_word(afi, safi))
+			continue;
+
+		const struct graceful_restart_info *gr_info = info_of(bgp, afi, safi);
+		const struct open_table wait = first_open(bgp, afi, safi, &open);
+		const char *neighbors = word_state_str(gr_info->neighbor_word.state);
+		/* of an EVPN table that is not the EVPN instance's nobody is owed a word */
+		const char *zebra = zebra_has_table(afi, safi) && (zebra_knows_table(bgp, afi) ||
+								   gr_info->zebra_word.told)
+					    ? word_state_str(gr_info->zebra_word.state)
+					    : NULL;
+
+		if (!restarter && !wait.bgp && gr_info->zebra_word.state == BGP_GR_WORD_NONE &&
+		    gr_info->neighbor_word.state == BGP_GR_WORD_NONE)
+			continue;
+		if (json) {
+			json_object *json_table = json_object_new_object();
+			json_object *json_wait;
+
+			json_object_string_add(json_table, "addressFamily",
+					       get_afi_safi_str(afi, safi, true));
+			if (zebra)
+				json_object_string_add(json_table, "zebraWord", zebra);
+			json_object_string_add(json_table, "neighborWord", neighbors);
+			if (wait.bgp) {
+				json_wait = json_object_new_object();
+				json_object_string_add(json_wait, "vrf", instance_name(wait.bgp));
+				json_object_string_add(json_wait, "addressFamily",
+						       get_afi_safi_str(wait.afi, wait.safi, true));
+				json_object_object_add(json_table, "waitsFor", json_wait);
+			}
+			json_object_array_add(json_tables, json_table);
+			continue;
+		}
+		vty_out(vty, "Graceful restart of %s:", get_afi_safi_str(afi, safi, false));
+		if (zebra)
+			vty_out(vty, " end for zebra %s,", zebra);
+		vty_out(vty, " End-of-RIB %s", neighbors);
+		if (wait.bgp)
+			vty_out(vty, ", waits for %s of VRF %s",
+				get_afi_safi_str(wait.afi, wait.safi, false),
+				instance_name(wait.bgp));
+		vty_out(vty, "\n");
+	}
+	if (json)
+		json_object_object_add(json, "gracefulRestartTables", json_tables);
+	XFREE(MTYPE_TMP, open.table);
 }
 
 void bgp_gr_words_instance_ends(struct bgp *bgp)
