@@ -49,6 +49,7 @@ from gr_complete_lib import (
     selected,
     session_up,
     session_without_r_bit,
+    show,
     Size,
     start,
     start_bgpd,
@@ -73,6 +74,8 @@ SRC_BGP = "/frr-vrf:vrf[name='SRC']/frr-bgp:bgp"
 OPTIONS = pytest.mark.parametrize("options", ["", "-K"], ids=["plain", "restart-flag"])
 # what the restarts leave for the tests after them: {options: (zebra's log, r2's lines)}
 SEEN = {}
+# r1's instances while SRC waits: {options: {vrf: its show}}
+WAITS = {}
 
 
 @pytest.fixture(scope="module")
@@ -227,6 +230,7 @@ def restart(tgen, options):
     expect(heard.ended("default", "l2vpn"), "the wait of EVPN", count=60)
     topotest.sleep(5, "RED selects, and r1 sends its neighbors what it has")
     assert heard.ended("SRC", "ipv4")() is not None, "SRC's wait is over before"
+    WAITS[options] = show(r1, "show bgp vrfs json")["vrfs"]
     customer(r2, True)
     expect(customer_up(r1), "SRC's session", count=30)
     expect(selected(r1, SRC_NET, "SRC"), "the route of the customer", count=30)
@@ -357,6 +361,44 @@ def test_two_vrfs_that_import_from_each_other(tgen, options):
     heard, _ = restart(tgen, options)
     for vrf in ("SRC", "DST"):
         expect(heard.ended(vrf, "ipv4"), "the wait of %s" % vrf, count=30)
+
+
+@OPTIONS
+def test_show_names_what_a_table_waits_for(options):
+    """In SRC's wait nobody has heard of the end of a table that gets its routes,
+    and the show names it. Of the table of EVPN only r2 has not."""
+    assert options in WAITS, "the restart did not come to SRC's wait"
+
+    def row(vrf, family):
+        tables = WAITS[options][vrf]["gracefulRestartTables"]
+        return [table for table in tables if table["addressFamily"] == family][0]
+
+    src = {"vrf": "SRC", "addressFamily": "ipv4Unicast"}
+    for vrf in ("SRC", "DST", "RED"):
+        want = {"zebraWord": "owed", "neighborWord": "owed", "waitsFor": src}
+        got = row(vrf, "ipv4Unicast")
+        assert {key: got.get(key) for key in want} == want, "%s: %s" % (vrf, got)
+    evpn = row("default", "l2VpnEvpn")
+    assert (evpn["zebraWord"], evpn["neighborWord"]) == ("none", "owed"), evpn
+    assert evpn["waitsFor"]["vrf"] == "RED", evpn
+    vpn = row("default", "ipv4Vpn")
+    assert vpn["neighborWord"] == "owed" and "zebraWord" not in vpn, vpn
+    assert vpn["waitsFor"]["vrf"] in ("SRC", "DST"), vpn
+
+
+def test_show_has_nothing_left(tgen):
+    "Behind the last restart every word is given and no table waits."
+
+    def nothing_left():
+        vrfs = show(tgen.gears["r1"], "show bgp vrfs json")["vrfs"]
+        for vrf in ("SRC", "DST", "RED", "default"):
+            for table in vrfs[vrf]["gracefulRestartTables"]:
+                said = (table.get("zebraWord", "none"), table["neighborWord"])
+                if said != ("none", "none") or "waitsFor" in table:
+                    return "%s: %s" % (vrf, table)
+        return None
+
+    expect(nothing_left, "the show", count=10)
 
 
 def test_memory_leaks(tgen):
