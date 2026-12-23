@@ -8976,12 +8976,18 @@ void bgp_reimport_evpn_routes_upon_martian_change(
 }
 
 /*
- * Handle del of a local MACIP.
+ * The local type-2 path of dest: MAC/IP in the IP table, MAC-only in the MAC
+ * table. NULL at a destination of another route type: the IP table also has
+ * the VNI's own IMET and EAD per EVI routes, whose key and path hold no MAC
+ * and no IP of a host.
  */
-/* A local type-2 path: MAC/IP in the IP table, MAC-only in the MAC table. */
 static struct bgp_path_info *bgp_evpn_local_type2_path(struct bgp *bgp, struct bgp_dest *dest)
 {
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
 	struct bgp_path_info *pi;
+
+	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
+		return NULL;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
 		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
@@ -8990,6 +8996,9 @@ static struct bgp_path_info *bgp_evpn_local_type2_path(struct bgp *bgp, struct b
 	return NULL;
 }
 
+/*
+ * Handle del of a local MACIP.
+ */
 int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 			     struct ipaddr *ip, int state)
 {
