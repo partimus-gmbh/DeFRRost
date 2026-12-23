@@ -525,6 +525,16 @@ uint32_t zebra_nhg_id_key(const void *arg)
 	return nhe->id;
 }
 
+/*
+ * An EVPN nexthop is reached with the router MAC its route came with. Routes
+ * through one VTEP can have different ones, each keeps its own. Any other
+ * nexthop has none.
+ */
+static bool nexthop_same_rmac(const struct nexthop *nh1, const struct nexthop *nh2)
+{
+	return !memcmp(&nh1->rmac, &nh2->rmac, ETH_ALEN);
+}
+
 /* Helper with common nhg/nhe nexthop comparison logic */
 static bool nhg_compare_nexthops(const struct nexthop *nh1,
 				 const struct nexthop *nh2)
@@ -559,17 +569,7 @@ static bool nhg_compare_nexthops(const struct nexthop *nh1,
 	    != CHECK_FLAG(nh2->flags, NEXTHOP_FLAG_ACTIVE))
 		return false;
 
-	if (!nexthop_same(nh1, nh2))
-		return false;
-
-	/*
-	 * An EVPN nexthop is reached with the router MAC its route came with.
-	 * Routes through one VTEP can have different ones, each keeps its own.
-	 */
-	if (memcmp(&nh1->rmac, &nh2->rmac, ETH_ALEN))
-		return false;
-
-	return true;
+	return nexthop_same(nh1, nh2) && nexthop_same_rmac(nh1, nh2);
 }
 
 bool zebra_nhg_hash_equal(const void *arg1, const void *arg2)
@@ -3406,6 +3406,7 @@ void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vrf_id_t 
 	struct nhg_hash_entry *curr_nhe, *new_nhe;
 	afi_t rt_afi = family2afi(rn->p.family);
 	struct nexthop *nexthop;
+	vrf_id_t old_vrf_id = re->vrf_id;
 
 	re->vrf_id = vrf_id;
 
@@ -3454,6 +3455,7 @@ void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vrf_id_t 
 			   re->nhe, re->nhe, new_nhe, new_nhe);
 
 	route_entry_update_nhe(re, new_nhe);
+	rib_evpn_next_hops_moved(rn, re, old_vrf_id);
 
 	/*
 	 * Do not need the old / copied nhe anymore since it
@@ -3506,17 +3508,22 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 			 * then we know that we can skip both the old and new nexthops.
 			 */
 			if (!CHECK_FLAG(nhop->flags, NEXTHOP_FLAG_ACTIVE) &&
-			    nexthop_same_no_ifindex(nhop, old_nhop)) {
+			    nexthop_same_no_ifindex(nhop, old_nhop) &&
+			    nexthop_same_rmac(nhop, old_nhop)) {
 				if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 					zlog_debug("%s: (%s:%u:%u)%pRN new is not active going to the next one",
 						   __func__, vrf_name, vrf_id, table_id, rn);
 				nhop = nhop->next;
+			} else if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_EVPN)) {
+				/* not one of the new route, which would hold it from here on */
+				same = false;
+				break;
 			}
 			old_nhop = old_nhop->next;
 			continue;
 		}
 
-		if (nexthop_same(nhop, old_nhop)) {
+		if (nexthop_same(nhop, old_nhop) && nexthop_same_rmac(nhop, old_nhop)) {
 			struct nexthop *new_recursive, *old_recursive;
 
 			if (IS_ZEBRA_DEBUG_NHG_DETAIL)
@@ -3527,7 +3534,8 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 			old_recursive = old_nhop->resolved;
 
 			while (new_recursive && old_recursive) {
-				if (!nexthop_same(new_recursive, old_recursive)) {
+				if (!nexthop_same(new_recursive, old_recursive) ||
+				    !nexthop_same_rmac(new_recursive, old_recursive)) {
 					same = false;
 					break;
 				}
@@ -3568,7 +3576,7 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 		same = false;
 	else if (old_nhop) {
 		while (old_nhop) {
-			if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE))
+			if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_EVPN))
 				break;
 			old_nhop = old_nhop->next;
 		}
