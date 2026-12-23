@@ -299,6 +299,46 @@ static void beside_an_address(const struct family *f)
 	check(f->name, "none is left without addresses", !connected_routes(f));
 }
 
+/* zebra goes through the tables since a device went down, or lost its last IPv4 address */
+static void walk(enum rib_update_event event)
+{
+	rib_update_handle_vrf_all(event, ZEBRA_ROUTE_KERNEL);
+	settle();
+}
+
+/* What the kernel drops with a device, or with its last IPv4 address, it does not tell of. */
+static void dropped_in_silence(const struct family *f)
+{
+	bool ipv4 = f->af == AF_INET;
+
+	address(f, false, true);
+	kernel_route(f, LOW, true);
+	kernel_route(f, HIGH, true);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check(f->name, "the kernel's stay when another device goes down",
+	      connected_routes(f) == (BIT(LOW) | BIT(HIGH)));
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check(f->name, "the kernel's go with their device", !connected_routes(f) && !selected(f));
+	SET_FLAG(ifp->flags, IFF_UP);
+
+	kernel_route(f, LOW, true);
+	address(f, false, false);
+	walk(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED);
+	check(f->name,
+	      ipv4 ? "the kernel's goes with the last address" : "the kernel's stays without one",
+	      connected_routes(f) == (ipv4 ? 0 : BIT(LOW)));
+	kernel_route(f, LOW, false);
+
+	address(f, true, true);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check(f->name, "the route of an address goes with the address alone",
+	      connected_routes(f) == BIT(ASKED));
+	SET_FLAG(ifp->flags, IFF_UP);
+	address(f, true, false);
+}
+
 /* Only IPv6 has routes for packets from a prefix. */
 static void from_a_prefix(const struct family *f)
 {
@@ -436,6 +476,7 @@ int main(int argc, char **argv)
 	for (size_t i = 0; i < array_size(families); i++) {
 		two_kernel_routes(&families[i]);
 		beside_an_address(&families[i]);
+		dropped_in_silence(&families[i]);
 		if (families[i].af == AF_INET6)
 			from_a_prefix(&families[i]);
 		every_order(&families[i]);

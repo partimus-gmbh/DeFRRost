@@ -23,6 +23,7 @@ Each case runs with IPv4 (a primary and a secondary address) and with IPv6:
   comes back while it is away
 - the first address has no route of its own in the kernel (noprefixroute), and
   a route somebody adds for its subnet is the connected one until it is deleted
+  or goes with the link or the last address
 - one IPv4 address with two prefix lengths
 - IPv6 with duplicate address detection
 - a static route through the subnet, with one address and with two
@@ -369,6 +370,27 @@ def test_route_added_for_subnet(tgen, af):
     case.check("route added", case.a)
     case.ip("route del %s dev %s" % (subnet, case.ifname))
     case.check("route deleted", case.a)
+    case.done()
+
+
+@BOTH
+def test_route_added_goes_with_the_link(tgen, af):
+    """The address has no route of its own in the kernel. The one added by hand
+    goes with the link, and with the last address for IPv4. For IPv4 the kernel
+    tells of neither."""
+    case = Case(tgen, af)
+    subnet = str(ipaddress.ip_interface(case.a).network)
+    case.add(case.a, "noprefixroute")
+    case.ip("route add %s dev %s metric 100" % (subnet, case.ifname))
+    case.check("route added", case.a)
+    case.r1.cmd_raises("ip link set %s down" % case.ifname)
+    case.check("down", case.a)
+    case.r1.cmd_raises("ip link set %s up" % case.ifname)
+    case.check("up", case.a)
+    case.ip("route add %s dev %s metric 100" % (subnet, case.ifname))
+    case.check("route added again", case.a)
+    case.delete(case.a)
+    case.check("last address deleted")
     case.done()
 
 

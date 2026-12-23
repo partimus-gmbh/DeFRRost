@@ -30,6 +30,15 @@ CASES = [
     "none is left without addresses",
 ]
 
+DROPPED = [
+    "the kernel's stay when another device goes down",
+    "the kernel's go with their device",
+]
+WITHOUT_ADDRESS = {
+    "IPv4": "the kernel's goes with the last address",
+    "IPv6": "the kernel's stays without one",
+}
+
 FROM_A_PREFIX = [
     "a route from a prefix is one beside the other",
     "it goes with the kernel's",
@@ -46,7 +55,14 @@ for family in ["IPv4", "IPv6"]:
             "it is not connected after the last",
         ]:
             TestZebraConnectedRib.okfail("%s: %s: %s" % (family, order, case))
-    for case in CASES + (FROM_A_PREFIX if family == "IPv6" else []):
+    for case in CASES + DROPPED:
+        TestZebraConnectedRib.okfail("%s: %s" % (family, case))
+    for case in [
+        WITHOUT_ADDRESS[family],
+        "the route of an address goes with the address alone",
+    ]:
+        TestZebraConnectedRib.okfail("%s: %s" % (family, case))
+    for case in FROM_A_PREFIX if family == "IPv6" else []:
         TestZebraConnectedRib.okfail("%s: %s" % (family, case))
     TestZebraConnectedRib.okfail(
         "%s: every order: a connected route for each the kernel has, or the address's"
