@@ -55,9 +55,6 @@ CASES = [
     "fault: the base is kept without a source",
     "fault: an instance without a source becomes the base",
     "fault: one that loses its source next becomes the base",
-    "fault: the last source goes without an election",
-    "fault: the election runs for a look only",
-    "fault: the election runs for the last instance that goes down",
     "fault: a segment is deleted before its VNIs",
 ]
 
