@@ -287,11 +287,6 @@ enum zevpn_ep_base_answer zevpn_ep_base(const struct zevpn_ep_base_facts *facts)
 	return ZEVPN_EP_BASE_IS;
 }
 
-bool zevpn_ep_base_elects(const struct zevpn_ep_empty_facts *facts)
-{
-	return facts->announced || (facts->operative && facts->source_fact == ZEVPN_FACT_NONE);
-}
-
 /* ---- remote router MACs ---- */
 
 struct ipaddr zl3vni_rmac_dst(const struct ipaddr *source, const struct ipaddr *nexthop)

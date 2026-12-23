@@ -1,0 +1,650 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * A host of this node in the table of bd100, while the selection waits for
+ * the end of a graceful restart. A local route ends by zebra's word or by a
+ * selection that ran and took a peer's route, never by a selection that
+ * waits. The one that runs at the end of the wait judges it.
+ *
+ * The host is taken through every sequence of STEPS events:
+ *
+ * - the peer's route A comes and goes, B too, a second one under another
+ *   RD. A has the MAC mobility sequence number 2, B has 0;
+ * - zebra tells the host as local with the sequence number 1, or 3, or
+ *   tells that it is gone;
+ * - the wait opens, or ends with its walk.
+ *
+ * After each event the bridge domain's table and the global table hold the
+ * local route as due, and zebra has the row of the route that won: "row" is
+ * what it would hold, given what bgpd told it. Every sequence begins in the
+ * wait, with A selected before it or with no route. It runs for a MAC, for an address, for an address whose routes are
+ * all on one segment of this node, and for an address whose routes are all
+ * static, where the local one stays beside the peer's that won.
+ */
+
+#include <zebra.h>
+
+#include "frrevent.h"
+#include "ipaddr.h"
+#include "prefix.h"
+#include "printfrr.h"
+#include "sockunion.h"
+#include "stream.h"
+#include "vrf.h"
+#include "vxlan.h"
+#include "workqueue.h"
+#include "zclient.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_attr_evpn.h"
+#include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_path.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_zebra.h"
+
+#include "tests/bgpd/test_bgp_evpn_local_deferred.h"
+#include "tests/bgpd/test_bgp_model_evpn_zebra.h"
+#include "tests/bgpd/test_bgp_model_process.h"
+
+#define STEPS 5
+#define VNI   100
+
+/* The routes of the host, and none of them. */
+enum who { NONE, A, B, LOCAL };
+
+enum kind { K_MAC, K_ADDRESS, K_SEGMENT, K_STATIC, K_COUNT };
+
+static const char *const kind_names[K_COUNT] = {
+	"a MAC",
+	"an address",
+	"an address on a segment",
+	"a static address",
+};
+
+enum step {
+	S_A_COMES,
+	S_A_GOES,
+	S_B_COMES,
+	S_B_GOES,
+	S_LOCAL_1,
+	S_LOCAL_3,
+	S_LOCAL_GOES,
+	S_WAIT,
+	S_END,
+	S_COUNT
+};
+
+static const char *const step_names[S_COUNT] = {
+	[S_A_COMES] = "A comes",
+	[S_A_GOES] = "A goes",
+	[S_B_COMES] = "B comes",
+	[S_B_GOES] = "B goes",
+	[S_LOCAL_1] = "local, number 1",
+	[S_LOCAL_3] = "local, number 3",
+	[S_LOCAL_GOES] = "local goes",
+	[S_WAIT] = "wait",
+	[S_END] = "end",
+};
+
+static struct bgp *bgp;
+static struct peer *from;
+static struct evpn_bd *bd100;
+static esi_t segment;
+static struct ethaddr host_mac = { .octet = { 0x02, 0, 0, 0, 4, 1 } };
+static int failed;
+
+/* What is there, and what follows from the selections that ran. */
+static struct {
+	enum kind kind;
+	bool a, b;
+	/* the number of the local route, 0: there is none */
+	uint32_t local;
+	bool waits;
+	/* the route the last selection took */
+	enum who selected;
+	/* the row of zebra */
+	enum who row;
+} now;
+
+static char bad[512];
+/* the events of a sequence up to the one that went wrong */
+static size_t bad_steps;
+
+bool __wrap_bgp_zebra_evpn_connected(void)
+{
+	return true;
+}
+
+void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
+					  uint32_t id)
+{
+}
+
+int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
+				   safi_t safi, struct bgp_path_info *p, struct peer *peer,
+				   int connected, const struct prefix *orig_prefix,
+				   struct bgp_path_info *source_bpi)
+{
+	return 1;
+}
+
+static enum who who_is(const struct bgp_path_info *pi)
+{
+	if (!pi)
+		return NONE;
+	if (pi->sub_type != BGP_ROUTE_IMPORTED)
+		return LOCAL;
+	return bgp_attr_get_mm_seqnum(pi->attr) == 2 ? A : B;
+}
+
+/*
+ * A route with an address is one for the MAC too, in its own table: only the
+ * host's own row counts here. A word about a local route is about its peers
+ * on the segment: no row changes hands.
+ */
+void __wrap_bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *info,
+				    struct bgp *of, bool install, struct evpn_bd *vpn, bool is_sync)
+{
+	const struct prefix_evpn *p = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+	enum who who = who_is(info);
+
+	if (who == LOCAL || is_evpn_prefix_ipaddr_none(p) != (now.kind == K_MAC))
+		return;
+	/* a static row is configuration of this node, no peer takes it */
+	if (install && !(now.kind == K_STATIC && now.local))
+		now.row = who;
+	else if (!install && now.row != LOCAL)
+		now.row = NONE;
+}
+
+static void given(const char *what, bool holds)
+{
+	if (holds)
+		return;
+	printf("setup failed: %s\n", what);
+	exit(2);
+}
+
+static void drain(void)
+{
+	struct event ev = { .arg = bgp->process_queue, .master = bm->master };
+
+	while (bgp->process_queue && !work_queue_empty(bgp->process_queue)) {
+		event_cancel(&bgp->process_queue->event);
+		work_queue_run(&ev);
+	}
+}
+
+/* The host. */
+
+static struct ipaddr host_ip(void)
+{
+	struct ipaddr ip = {};
+
+	if (now.kind != K_MAC)
+		str2ipaddr("10.1.1.5", &ip);
+	return ip;
+}
+
+static const esi_t *host_esi(void)
+{
+	return now.kind == K_SEGMENT ? &segment : zero_esi;
+}
+
+/* The wire. */
+
+static void put_nlri(struct stream *s, enum who who)
+{
+	struct ipaddr ip = host_ip();
+	size_t bytes = now.kind == K_MAC ? 0 : 4;
+
+	stream_putc(s, BGP_EVPN_MAC_IP_ROUTE);
+	stream_putc(s, 8 + 10 + 4 + 1 + 6 + 1 + bytes + 3);
+	/* the RD 65002:1 or 65002:2 */
+	stream_putw(s, 0);
+	stream_putw(s, 65002);
+	stream_putl(s, who == A ? 1 : 2);
+	stream_put(s, host_esi(), ESI_BYTES);
+	stream_putl(s, 0);
+	stream_putc(s, 48);
+	stream_put(s, &host_mac, ETH_ALEN);
+	stream_putc(s, bytes * 8);
+	stream_put(s, &ip.ipaddr_v4, bytes);
+	stream_put3(s, VNI);
+}
+
+static void put_attributes(struct stream *s, enum who who)
+{
+	struct in_addr nexthop;
+	size_t at, start;
+
+	stream_putc(s, BGP_ATTR_FLAG_TRANS);
+	stream_putc(s, BGP_ATTR_ORIGIN);
+	stream_putc(s, 1);
+	stream_putc(s, BGP_ORIGIN_IGP);
+
+	stream_putc(s, BGP_ATTR_FLAG_TRANS);
+	stream_putc(s, BGP_ATTR_AS_PATH);
+	stream_putc(s, 0);
+
+	stream_putc(s, BGP_ATTR_FLAG_TRANS);
+	stream_putc(s, BGP_ATTR_LOCAL_PREF);
+	stream_putc(s, 4);
+	stream_putl(s, 100);
+
+	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS);
+	stream_putc(s, BGP_ATTR_EXT_COMMUNITIES);
+	stream_putc(s, 3 * ECOMMUNITY_SIZE);
+	stream_putc(s, ECOMMUNITY_ENCODE_AS);
+	stream_putc(s, ECOMMUNITY_ROUTE_TARGET);
+	stream_putw(s, 65001);
+	stream_putl(s, VNI);
+	stream_putc(s, ECOMMUNITY_ENCODE_OPAQUE);
+	stream_putc(s, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP);
+	stream_putl(s, 0);
+	stream_putw(s, BGP_ENCAP_TYPE_VXLAN);
+	stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
+	stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY);
+	stream_putc(s, now.kind == K_STATIC ? ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY_FLAG_STICKY : 0);
+	stream_putc(s, 0);
+	stream_putl(s, who == A ? 2 : 0);
+
+	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL);
+	stream_putc(s, BGP_ATTR_MP_REACH_NLRI);
+	at = stream_get_endp(s);
+	stream_putc(s, 0);
+	start = stream_get_endp(s);
+	stream_putw(s, IANA_AFI_L2VPN);
+	stream_putc(s, IANA_SAFI_EVPN);
+	inet_pton(AF_INET, "192.0.2.2", &nexthop);
+	stream_putc(s, 4);
+	stream_put_in_addr(s, &nexthop);
+	stream_putc(s, 0);
+	put_nlri(s, who);
+	stream_putc_at(s, at, stream_get_endp(s) - start);
+}
+
+static void receive(enum who who)
+{
+	struct stream *s = from->connection->curr;
+	struct bgp_nlri update = {}, withdraw = {};
+	struct attr attr = {};
+
+	stream_reset(s);
+	put_attributes(s, who);
+	given("the attributes of an UPDATE parse",
+	      bgp_attr_parse(from->connection, &attr, stream_get_endp(s), &update, &withdraw,
+			     false) == BGP_ATTR_PARSE_PROCEED);
+	given("the EVPN NLRI of an UPDATE parses",
+	      update.length && bgp_nlri_parse(from, &attr, &update, false) == BGP_NLRI_PARSE_OK);
+	bgp_attr_unintern_sub(&attr);
+}
+
+static void withdraw(enum who who)
+{
+	struct stream *s = from->connection->curr;
+	struct bgp_nlri nlri = { .afi = AFI_L2VPN, .safi = SAFI_EVPN };
+
+	stream_reset(s);
+	put_nlri(s, who);
+	nlri.nlri = STREAM_DATA(s);
+	nlri.length = stream_get_endp(s);
+	given("the EVPN NLRI of a withdrawal parses",
+	      bgp_nlri_parse(from, NULL, &nlri, true) == BGP_NLRI_PARSE_OK);
+}
+
+/* zebra. */
+
+static void local_tell(uint32_t number)
+{
+	struct ipaddr ip = host_ip();
+	esi_t esi = *host_esi();
+
+	now.local = number;
+	now.row = LOCAL;
+	bgp_evpn_local_macip_add(bgp, VNI, &host_mac, &ip,
+				 now.kind == K_STATIC ? ZEBRA_MACIP_TYPE_STICKY : 0, 0, number,
+				 &esi);
+}
+
+static void local_gone(void)
+{
+	struct ipaddr ip = host_ip();
+
+	now.local = 0;
+	if (now.row == LOCAL)
+		now.row = NONE;
+	bgp_evpn_local_macip_del(bgp, VNI, &host_mac, &ip, ZEBRA_NEIGH_ACTIVE);
+}
+
+/* The wait. */
+
+static void never(struct event *event)
+{
+}
+
+static void wait_open(void)
+{
+	event_add_timer(bm->master, never, NULL, 3600,
+			&bgp->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral);
+	now.waits = true;
+}
+
+static void wait_end(void)
+{
+	event_cancel(&bgp->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral);
+	now.waits = false;
+	bgp_do_deferred_path_selection(bgp, AFI_L2VPN, SAFI_EVPN);
+}
+
+/* The tables. */
+
+static struct prefix_evpn host_key(void)
+{
+	struct ipaddr ip = host_ip();
+	struct prefix_evpn p;
+
+	build_evpn_type2_prefix(&p, bd100->eth_tag, &host_mac, &ip);
+	return p;
+}
+
+static bool live(const struct bgp_path_info *pi)
+{
+	return pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
+}
+
+static bool local_in_bd(void)
+{
+	struct prefix_evpn p = host_key();
+	struct bgp_dest *dest = evpn_bd_node_lookup(bd100, &p, NULL);
+	bool found;
+
+	if (!dest)
+		return false;
+	found = live(bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_bd(bd100)));
+	bgp_dest_unlock_node(dest);
+	return found;
+}
+
+static bool local_in_global(void)
+{
+	struct prefix_evpn p = host_key();
+	struct bgp_dest *dest;
+	bool found;
+
+	dest = bgp_evpn_global_node_lookup(bgp->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN, &p,
+					   evpn_bd_held_rd(bd100), NULL);
+	if (!dest)
+		return false;
+	found = live(bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_bd(bd100)));
+	bgp_dest_unlock_node(dest);
+	return found;
+}
+
+/* Whether the selection of the host waits, and the route it took last. */
+static bool deferred(enum who *selected)
+{
+	struct prefix_evpn p = host_key();
+	struct bgp_dest *dest = evpn_bd_node_lookup(bd100, &p, NULL);
+	bool waits;
+
+	*selected = NONE;
+	if (!dest)
+		return false;
+	waits = CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
+	*selected = who_is(bgp_dest_selected(dest));
+	bgp_dest_unlock_node(dest);
+	return waits;
+}
+
+/* What is due. */
+
+static enum who winner(void)
+{
+	if (now.local && (now.kind == K_SEGMENT || !now.a || now.local == 3))
+		return LOCAL;
+	if (now.a)
+		return A;
+	return now.b ? B : NONE;
+}
+
+static void due(const char *what, long got, long want)
+{
+	size_t len = strlen(bad);
+
+	if (got != want)
+		snprintfrr(bad + len, sizeof(bad) - len, " %s: %ld, not %ld.", what, got, want);
+}
+
+static void check(enum step step, enum who row_before)
+{
+	enum who selected, row = row_before;
+
+	bool waits = deferred(&selected);
+
+	/* one that goes in the wait is none again until a selection runs, also if it comes back */
+	if (waits && ((now.selected == A && !now.a) || (now.selected == B && !now.b)))
+		now.selected = NONE;
+
+	if (!waits) {
+		now.selected = winner();
+		/* the selection ran: the route of a host that lost goes, a static one stays */
+		if (now.selected != LOCAL && now.kind != K_STATIC)
+			now.local = 0;
+		row = now.local ? LOCAL : now.selected;
+		due("selected", selected, now.selected);
+	} else if (step == S_LOCAL_1 || step == S_LOCAL_3) {
+		row = LOCAL;
+	} else if (step == S_LOCAL_GOES && row == LOCAL) {
+		/* a route taken before the wait is the best there is */
+		row = now.selected == LOCAL ? NONE : now.selected;
+	}
+	due("the local route in the bridge domain", local_in_bd(), !!now.local);
+	due("the local route in the global table", local_in_global(), !!now.local);
+	due("the row of zebra", now.row, row);
+}
+
+/* False: the event can not happen here. */
+static bool step_do(enum step step)
+{
+	enum who row = now.row;
+
+	switch (step) {
+	case S_A_COMES:
+	case S_B_COMES: {
+		bool *there = step == S_A_COMES ? &now.a : &now.b;
+
+		if (*there)
+			return false;
+		*there = true;
+		receive(step == S_A_COMES ? A : B);
+		break;
+	}
+	case S_A_GOES:
+	case S_B_GOES: {
+		bool *there = step == S_A_GOES ? &now.a : &now.b;
+
+		if (!*there)
+			return false;
+		*there = false;
+		withdraw(step == S_A_GOES ? A : B);
+		break;
+	}
+	case S_LOCAL_1:
+		local_tell(1);
+		break;
+	case S_LOCAL_3:
+		local_tell(3);
+		break;
+	case S_LOCAL_GOES:
+		if (!now.local)
+			return false;
+		local_gone();
+		break;
+	case S_WAIT:
+		if (now.waits)
+			return false;
+		wait_open();
+		break;
+	case S_END:
+		if (!now.waits)
+			return false;
+		wait_end();
+		break;
+	case S_COUNT:
+		assert(!"no such event");
+	}
+	drain();
+	check(step, row);
+	return true;
+}
+
+/*
+ * One sequence from an open wait, and back to nothing. What was selected
+ * before the wait began is nothing, or A.
+ */
+static bool sequence_run(const enum step *steps, bool selected_before)
+{
+	enum who selected;
+	bool taken = true;
+
+	if (selected_before)
+		step_do(S_A_COMES);
+	wait_open();
+	for (size_t i = 0; i < STEPS && taken && !bad[0]; i++) {
+		taken = step_do(steps[i]);
+		bad_steps = i + 1;
+	}
+	if (taken && !bad[0] && now.waits)
+		step_do(S_END);
+
+	if (now.waits)
+		wait_end();
+	local_gone();
+	if (now.a)
+		withdraw(A);
+	if (now.b)
+		withdraw(B);
+	drain();
+	now.a = now.b = false;
+	now.selected = now.row = NONE;
+	given("nothing left of a sequence",
+	      !deferred(&selected) && selected == NONE && !local_in_bd() && !local_in_global());
+	return taken;
+}
+
+static void sequence_cases(void)
+{
+	for (now.kind = 0; now.kind < K_COUNT; now.kind++) {
+		size_t total = 2, ran = 0, wrong = 0;
+		char first[1024] = "";
+
+		for (size_t i = 0; i < STEPS; i++)
+			total *= S_COUNT;
+		for (size_t number = 0; number < total; number++) {
+			enum step steps[STEPS];
+			bool selected_before = number % 2;
+			size_t rest = number / 2;
+
+			for (size_t i = 0; i < STEPS; i++, rest /= S_COUNT)
+				steps[i] = rest % S_COUNT;
+			if (sequence_run(steps, selected_before))
+				ran++;
+			if (!bad[0])
+				continue;
+			if (!wrong++) {
+				if (selected_before)
+					strlcat(first, "with A selected before: ", sizeof(first));
+				for (size_t i = 0; i < bad_steps; i++)
+					snprintfrr(first + strlen(first),
+						   sizeof(first) - strlen(first), "%s%s",
+						   i ? ", " : "", step_names[steps[i]]);
+				strlcat(first, ":", sizeof(first));
+				strlcat(first, bad, sizeof(first));
+			}
+			bad[0] = '\0';
+		}
+		given("sequences of the host", ran > 0);
+		printf("evpn local deferred, every sequence of events of %s: %s\n",
+		       kind_names[now.kind], wrong ? "failed" : "OK");
+		if (wrong) {
+			printf("  %zu of %zu sequences. The first: %s\n", wrong, ran, first);
+			failed = 1;
+		}
+	}
+}
+
+static void start(void)
+{
+	static const char *const tree[] = {
+		"{\"frr-services:services\":{\"domain\":[{",
+		"\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],",
+		"\"vpls\":[{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]},",
+		"\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{",
+		"\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{",
+		"\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{",
+		"\"admin-state\":\"enable\"}}}]}}]}",
+	};
+	char text[1024] = "";
+	struct in_addr mcast = {};
+	struct ipaddr vtep;
+	union sockunion su;
+
+	for (size_t i = 0; i < array_size(tree); i++)
+		strlcat(text, tree[i], sizeof(text));
+	if (!model_committed(text)) {
+		printf("refused: %s\n", model_refusal());
+		exit(2);
+	}
+	bgp = bgp_get_default();
+	given("the default instance", !!bgp);
+	str2ipaddr("192.0.2.1", &vtep);
+	bgp_model_evpn_vni_add(bgp, VNI, &vtep, VRF_DEFAULT, mcast, 1100);
+	bd100 = evpn_bd_lookup(bgp, VNI);
+	given("bd100 live", bd100 && evpn_bd_is_live(bd100) && evpn_bd_held_rd(bd100));
+	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &segment);
+	bgp_evpn_local_es_add(bgp, &segment, vtep, true, 32767, false);
+	given("a local segment", !!bgp_evpn_es_find(&segment));
+
+	str2sockunion("192.0.2.2", &su);
+	from = peer_lookup(bgp, &su);
+	given("the neighbor", !!from);
+	/* a session of this restarter with a neighbor that did not restart */
+	from->connection->status = Established;
+	from->connection->curr = stream_new(BGP_MAX_PACKET_SIZE);
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 1;
+	SET_FLAG(from->flags, PEER_FLAG_GRACEFUL_RESTART);
+	SET_FLAG(from->cap, PEER_CAP_AS4_RCV | PEER_CAP_AS4_ADV | PEER_CAP_RESTART_ADV |
+				    PEER_CAP_RESTART_RCV | PEER_CAP_GRACEFUL_RESTART_R_BIT_ADV);
+	drain();
+}
+
+int main(int argc, char **argv)
+{
+	/* each line out at once, also before an abort */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	model_process_startup();
+	start();
+
+	sequence_cases();
+
+	from->connection->status = Idle;
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
+	bgp_evpn_local_es_del(bgp, &segment);
+	drain();
+	model_committed(NULL);
+	model_process_shutdown();
+	return failed;
+}

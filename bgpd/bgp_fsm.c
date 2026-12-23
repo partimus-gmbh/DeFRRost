@@ -1019,6 +1019,14 @@ void bgp_start_tier2_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi)
 	struct graceful_restart_info *gr_info = &(bgp->gr_info[afi][safi]);
 
 	/*
+	 * A tier that has ended does not open again in this wait, however often
+	 * the End-of-RIBs are looked at: a multihop peer that stays away would
+	 * hold the table back for as long as it is away.
+	 */
+	if (gr_info->select_defer_over_tier2 || gr_info->route_sync_tier2)
+		return;
+
+	/*
 	 * tier-2 deferral timer is already running
 	 */
 	if (event_is_scheduled(gr_info->t_select_deferral_tier2)) {
@@ -1032,15 +1040,6 @@ void bgp_start_tier2_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi)
 	if (!bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral_tier2))
 		return;
 
-	/*
-	 * This stage is open again. A previous cycle can leave
-	 * select_defer_over_tier2 set, which makes
-	 * BGP_GR_SELECT_DEFER_DONE() true as soon as directly connected
-	 * peers finish and sends UPDATE_COMPLETE before the multihop
-	 * End-of-RIB.
-	 */
-	gr_info->select_defer_over_tier2 = false;
-	gr_info->route_sync_tier2 = false;
 	gr_info->select_defer_tier2_required = true;
 
 	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
@@ -1924,17 +1923,11 @@ static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
 		return;
 
 	/*
-	 * Arming this timer opens a selection-deferral cycle. The first
-	 * cycle leaves select_defer_over set, so a later End-of-RIB skips
-	 * bgp_gr_check_path_select() and routes stay unsorted until this
-	 * timer expires. route_sync* must be cleared too, or zebra never
-	 * gets the matching UPDATE_COMPLETE.
-	 *
-	 * A previous cycle can also leave the tier-2 timer running, with
-	 * select_defer_over_tier2 and select_defer_tier2_required still
-	 * set. That callback carries no cycle id, so it would mark this
-	 * cycle complete and zebra would get UPDATE_COMPLETE before the
-	 * new multihop End-of-RIB. Cancel the timer and drop its flags.
+	 * This opens the wait of the table, once: one that ended while no
+	 * neighbor with the family was up opens here too, so what that end left
+	 * is taken back. route_sync* must be cleared, or zebra never gets the
+	 * matching UPDATE_COMPLETE, and a running tier-2 timer would end the new
+	 * wait before the multihop End-of-RIB.
 	 */
 	bgp_gr_timer_cancel(&gr_info->t_select_deferral_tier2);
 
@@ -1960,7 +1953,10 @@ static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
 }
 
 /*
- * start the GR deferral timer for all GR supported afi-safis
+ * A load of the configuration has ended: the tables that wait for End-of-RIB
+ * begin to. A first tier that has ended stays so: its End-of-RIBs came before
+ * the load's end, or in an earlier wait, and no neighbor sends another one
+ * that would end the new wait.
  */
 void bgp_gr_start_all_deferral_timers(struct bgp *bgp)
 {
@@ -1970,7 +1966,7 @@ void bgp_gr_start_all_deferral_timers(struct bgp *bgp)
 
 	FOREACH_AFI_SAFI_GR (afi, safi) {
 		gr_info = &(bgp->gr_info[afi][safi]);
-		if (!event_is_scheduled(gr_info->t_select_deferral))
+		if (!gr_info->select_defer_over && !event_is_scheduled(gr_info->t_select_deferral))
 			bgp_start_deferral_timer(bgp, afi, safi, gr_info);
 	}
 }

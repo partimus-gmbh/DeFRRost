@@ -32,6 +32,10 @@ TestBgpGrTimers.okfail("instance that ended: no tier-2 wait is open")
 TestBgpGrTimers.okfail("selection deferral that expires: the wait ended")
 TestBgpGrTimers.okfail("selection deferral that expires: its argument is freed")
 
+for table in ["IPv4 Unicast", "L2VPN EVPN"]:
+    TestBgpGrTimers.okfail("two tiers, %s" % table)
+    TestBgpGrTimers.okfail("two tiers, %s, routes wait for their installation" % table)
+
 for timer in ["restart timer", "long-lived stale timer"]:
     TestBgpGrTimers.okfail("configured neighbor, %s: waits" % timer)
     TestBgpGrTimers.okfail("configured neighbor, %s: stays, and waits no more" % timer)

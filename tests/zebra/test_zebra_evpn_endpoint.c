@@ -65,9 +65,6 @@ enum fault {
 	FAULT_BASE_KEPT,
 	FAULT_BASE_WITHOUT_SOURCE,
 	FAULT_BASE_LOSES_SOURCE,
-	FAULT_NO_ELECTION,
-	FAULT_ELECTION_FOR_LOOK_ONLY,
-	FAULT_ELECTION_ALWAYS,
 	FAULT_SEGMENT_BEFORE_VNIS,
 	FAULT_WALKS_END,
 	/* router MACs */
@@ -104,9 +101,6 @@ static const char *const fault_names[FAULTS] = {
 	[FAULT_BASE_KEPT] = "the base is kept without a source",
 	[FAULT_BASE_WITHOUT_SOURCE] = "an instance without a source becomes the base",
 	[FAULT_BASE_LOSES_SOURCE] = "one that loses its source next becomes the base",
-	[FAULT_NO_ELECTION] = "the last source goes without an election",
-	[FAULT_ELECTION_FOR_LOOK_ONLY] = "the election runs for a look only",
-	[FAULT_ELECTION_ALWAYS] = "the election runs for the last instance that goes down",
 	[FAULT_SEGMENT_BEFORE_VNIS] = "a segment is deleted before its VNIs",
 	[FAULT_LEAVE_BY_FORM] = "the next hop that leaves is compared in the kernel's form",
 	[FAULT_ADD_SAME_FORM] = "an add with the same form does not change the choice",
@@ -283,9 +277,6 @@ struct world {
 	uint8_t originator;
 	uint8_t es_ready;
 	uint8_t told_es;
-	/* its peers make it a non-DF, and the flag it has */
-	uint8_t peers;
-	uint8_t non_df;
 	uint8_t pim[SOURCES][GROUPS];
 	/* one router MAC: the next hops as sent (a set), the chosen one, the row */
 	uint8_t nh_set;
@@ -309,7 +300,6 @@ struct walk {
 	uint8_t bridges;
 	/* the events beside messages */
 	bool rebinds;
-	bool peers;
 	bool lost_index;
 	bool filters;
 	/* the walk that has to find a fault */
@@ -333,14 +323,6 @@ static struct {
 	unsigned int adds[INSTANCES];
 	unsigned int new_pairs[INSTANCES];
 	struct instance last_add[INSTANCES];
-	/* the search for a base was asked by a look */
-	bool in_look;
-	/* every instance ends: which one is the last is up to the order */
-	bool all_end;
-	/* an election had an originator */
-	bool elected;
-	/* an instance without a source was announced for the first time */
-	bool without;
 } run;
 
 static bool is_l3(unsigned int i)
@@ -482,14 +464,6 @@ static bool same_pair(const struct instance *a, const struct instance *b)
 	return a->held == b->held && a->source == b->source && a->group == b->group;
 }
 
-static bool any_ready(void)
-{
-	for (unsigned int i = 0; i < walk->instances; i++)
-		if (w->inst[i].ready)
-			return true;
-	return false;
-}
-
 /* ---- messages to bgpd ---- */
 
 static void told_add(unsigned int i)
@@ -602,24 +576,10 @@ static void es_re_eval(void)
 		told_es_del();
 }
 
-static void election(void)
-{
-	if (w->originator)
-		run.elected = true;
-	w->non_df = w->originator ? w->peers : 0;
-}
-
 static void base_ask(unsigned int i);
 
-static void base_release(unsigned int i)
+static void base_release(void)
 {
-	const struct device *d = device_of(i);
-	struct zevpn_ep_empty_facts f = {
-		.operative = d && d->operative,
-		.source_fact = endpoint(i).source_fact,
-	};
-	bool elects;
-
 	w->base = 0;
 	for (unsigned int j = 0; j < walk->instances && !w->base; j++)
 		if (!is_l3(j))
@@ -628,18 +588,6 @@ static void base_release(unsigned int i)
 		return;
 	w->originator = SRC_NONE;
 	es_re_eval();
-	for (unsigned int j = 0; j < walk->instances; j++)
-		if (w->inst[j].ready && device_of(j) && device_of(j)->operative)
-			f.announced = true;
-	elects = zevpn_ep_base_elects(&f);
-	if (on(FAULT_NO_ELECTION))
-		elects = false;
-	if (on(FAULT_ELECTION_FOR_LOOK_ONLY))
-		elects = run.in_look;
-	if (on(FAULT_ELECTION_ALWAYS))
-		elects = true;
-	if (elects)
-		election();
 }
 
 static void base_ask(unsigned int i)
@@ -669,7 +617,7 @@ static void base_ask(unsigned int i)
 	case ZEVPN_EP_BASE_NONE:
 		break;
 	case ZEVPN_EP_BASE_RELEASE:
-		base_release(i);
+		base_release();
 		break;
 	case ZEVPN_EP_BASE_IS:
 		if (w->base != i + 1)
@@ -679,7 +627,6 @@ static void base_ask(unsigned int i)
 		if (w->originator == in->source)
 			break;
 		w->originator = in->source;
-		election();
 		if (w->es_ready)
 			told_es_add();
 		else
@@ -695,8 +642,6 @@ static void ready_set(unsigned int i, bool ready)
 	if (w->inst[i].ready == ready)
 		return;
 	w->inst[i].ready = ready;
-	if (ready && !w->inst[i].source)
-		run.without = true;
 	base_ask(i);
 	evi_re_eval(i);
 }
@@ -835,9 +780,7 @@ static bool look(unsigned int i, enum zevpn_ep_announcer announcer, bool bind)
 				rmac_write(true);
 			break;
 		case ZEVPN_EP_BASE:
-			run.in_look = true;
 			base_ask(i);
-			run.in_look = false;
 			break;
 		case ZEVPN_EP_ANNOUNCE:
 			in->svi = svi_now(i);
@@ -1000,7 +943,6 @@ struct step {
 		EV_REBIND,
 		EV_SELECT,
 		EV_SESSION,
-		EV_PEERS,
 		EV_NEXTHOP,
 		EV_NEXTHOP_GONE,
 		EV_RESTORED,
@@ -1130,7 +1072,6 @@ static void ev_tenant(unsigned int i)
 static void ev_select(void)
 {
 	if (w->selected) {
-		run.all_end = true;
 		for (unsigned int i = 0; i < walk->instances; i++) {
 			if (is_l3(i) && w->inst[i].tenant)
 				ev_tenant(i);
@@ -1289,24 +1230,13 @@ static void completed_base(void)
 {
 	const struct instance *in;
 	const struct device *d;
-	bool can = false, source_went = false, without = run.without;
+	bool can = false;
 
 	for (unsigned int i = 0; i < walk->instances; i++) {
 		in = &w->inst[i];
 		d = device_of(i);
 		if (in->ready && in->source && (!one_bridge(i) || d->source != SRC_NONE))
 			can = true;
-	}
-	/* the devices the instances were on when the event started */
-	for (unsigned int i = 0; i < walk->instances; i++) {
-		if (!start.inst[i].ready || !start.inst[i].device)
-			continue;
-		/* one without a source that outlives the base by a step runs the election */
-		if (!start.inst[i].source)
-			without = true;
-		d = &w->dev[start.inst[i].device - 1];
-		if (d->operative && d->record && d->indexed && d->source == SRC_NONE)
-			source_went = true;
 	}
 
 	must("completed: there is a base exactly if an announced instance has a source",
@@ -1320,19 +1250,6 @@ static void completed_base(void)
 	}
 	must("completed: bgpd has the segment with the originator",
 	     w->session != SESSION_LIVE || w->told_es == w->originator);
-
-	if (w->originator) {
-		must("completed: a segment with an originator is what its peers make it",
-		     w->non_df == w->peers);
-	} else if (!start.originator && !run.elected) {
-		must("completed: without an originator before and after the segment is as it was",
-		     w->non_df == start.non_df || !w->non_df);
-	} else if (any_ready() || (start.originator && source_went && !run.all_end)) {
-		must("completed: no segment stays a non-DF when the last source went", !w->non_df);
-	} else if (start.originator && !without && !run.all_end) {
-		must("completed: the last instance that goes down leaves the segment as it is",
-		     w->non_df == start.non_df);
-	}
 }
 
 static void completed_rmac(unsigned int i)
@@ -1424,7 +1341,6 @@ static bool can_come(const struct step *e)
 		 */
 		return !walk->filters || is_l3(0) || w->session != SESSION_LIVE;
 	case EV_SELECT:
-	case EV_PEERS:
 		return true;
 	case EV_NEXTHOP:
 		for (unsigned int i = 0; i < walk->instances; i++)
@@ -1504,10 +1420,6 @@ static void event_run(const struct step *e)
 		break;
 	case EV_SESSION:
 		ev_session();
-		break;
-	case EV_PEERS:
-		w->peers = !w->peers;
-		election();
 		break;
 	case EV_NEXTHOP:
 		ev_nexthop(l3, e->what, true);
@@ -1590,8 +1502,6 @@ static void events_make(void)
 	}
 	if (walk->filters)
 		event_add((struct step){ .kind = EV_FILTER });
-	if (walk->peers)
-		event_add((struct step){ .kind = EV_PEERS });
 	for (uint8_t n = NH_B4; l3 && n <= NH_MAPPED_B; n++) {
 		event_add((struct step){ .kind = EV_NEXTHOP, .what = n });
 		event_add((struct step){ .kind = EV_NEXTHOP_GONE, .what = n });
@@ -1716,7 +1626,6 @@ static const struct walk walks[] = {
 		.sources = ALL_SOURCES,
 		.groups = SET(GRP_G),
 		.bridges = ALL_BRIDGES,
-		.peers = true,
 		.lost_index = true,
 		.finds = FIND(FAULT_UNKNOWN_IS_NONE) | FIND(FAULT_BELL_BEFORE_HANDLER) |
 			 FIND(FAULT_NO_BELL) | FIND(FAULT_UP_WITHOUT_LOOK) |
@@ -1724,9 +1633,7 @@ static const struct walk walks[] = {
 			 FIND(FAULT_NO_WAIT) | FIND(FAULT_NUMBER_ALONE) |
 			 FIND(FAULT_BIND_TAKES_PAIR) | FIND(FAULT_SENDER_DOES_NOT_ASK) |
 			 FIND(FAULT_LATE_BRIDGE_WAKES_NOBODY) | FIND(FAULT_BASE_KEPT) |
-			 FIND(FAULT_BASE_WITHOUT_SOURCE) | FIND(FAULT_NO_ELECTION) |
-			 FIND(FAULT_ELECTION_FOR_LOOK_ONLY) | FIND(FAULT_ELECTION_ALWAYS) |
-			 FIND(FAULT_SEGMENT_BEFORE_VNIS),
+			 FIND(FAULT_BASE_WITHOUT_SOURCE) | FIND(FAULT_SEGMENT_BEFORE_VNIS),
 	},
 	{
 		.name = "an L2 instance, every source and group",
@@ -1750,7 +1657,6 @@ static const struct walk walks[] = {
 		.sources = SET(SRC_NONE) | SET(SRC_A) | SET(SRC_UNREAD),
 		.groups = SET(GRP_NONE),
 		.bridges = ALL_BRIDGES,
-		.peers = true,
 		.finds = FIND(FAULT_BASE_LOSES_SOURCE) | FIND(FAULT_NO_WAIT),
 	},
 	{
@@ -1774,9 +1680,7 @@ static const struct walk walks[] = {
 		.sources = SET(SRC_NONE) | SET(SRC_A) | SET(SRC_B),
 		.groups = SET(GRP_NONE),
 		.bridges = SET(BR_NONE) | SET(BR_X),
-		.peers = true,
-		.finds = FIND(FAULT_BASE_KEPT) | FIND(FAULT_BASE_WITHOUT_SOURCE) |
-			 FIND(FAULT_ELECTION_FOR_LOOK_ONLY),
+		.finds = FIND(FAULT_BASE_KEPT) | FIND(FAULT_BASE_WITHOUT_SOURCE),
 	},
 	{
 		.name = "an L2 instance that goes from device to device",

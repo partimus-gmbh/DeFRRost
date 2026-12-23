@@ -111,6 +111,20 @@ CHECKS += [
     "committed: the IP-VRF of a stripping tenant removed",
     "committed: the IP-VRF back without a value",
 ]
+CHECKS += [
+    "in one UPDATE behind %s%s" % (first, between)
+    for first in (
+        "a host on a local segment",
+        "a host on another segment",
+        "a host on no segment",
+        "an IP prefix route",
+        "an IP prefix route with a segment as overlay index",
+        "an EAD per EVI route",
+        "an IMET route",
+        "an Ethernet segment route",
+    )
+    for between in ("", " and an ignored route")
+]
 for what, sources in (
     (
         "BLUE imports from RED",
