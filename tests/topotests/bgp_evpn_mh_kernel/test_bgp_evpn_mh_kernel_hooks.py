@@ -11,7 +11,9 @@ No daemon runs, each case has a network namespace of its own.
 - A clsact whose ingress is a shared block: the ingress takes no filter by
   the device, the egress takes and shows one, and it can be deleted.
 - A plain ingress qdisc: a filter put for the egress stands at the ingress,
-  and a delete that names the ingress takes it out.
+  and a delete that names either hook takes it out.
+- A clsact that came into the place of a plain ingress qdisc: a delete that
+  names the egress leaves the filter with the same key at the ingress.
 """
 
 import json
@@ -77,3 +79,15 @@ def test_delete_on_a_plain_ingress_qdisc(tc, hook):
     assert handles(tc, "ingress") == [0x60030001]
     assert tc("filter del dev t0 %s %s flower" % (hook, KEY))[0] == 0
     assert handles(tc, "ingress") == []
+
+
+def test_delete_names_the_hook_it_means(tc):
+    """The answer to a look can be old: a delete for the egress, decided on a
+    plain ingress qdisc, takes nothing from the ingress of a clsact."""
+    assert tc("qdisc add dev t0 ingress")[0] == 0
+    assert tc("filter add dev t0 egress %s flower action continue" % KEY)[0] == 0
+    assert tc("qdisc del dev t0 ingress")[0] == 0
+    assert tc("qdisc add dev t0 clsact")[0] == 0
+    assert tc("filter add dev t0 ingress %s flower action continue" % KEY)[0] == 0
+    assert tc("filter del dev t0 egress %s flower" % KEY)[0] != 0
+    assert handles(tc, "ingress") == [0x60030001]
