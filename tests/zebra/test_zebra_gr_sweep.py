@@ -84,6 +84,10 @@ CASES = [
     "its routes that wait in the queue go with it",
     "a route of the new session that waits in the queue stays",
     "the last session takes the rest",
+    "a session leaves the routes of the VRF with graceful restart",
+    "a session leaves no route of a VRF without it",
+    "the end of a session leaves what the restart of its VRF will end",
+    "the end of the restart leaves what the next session said",
     "in every order of sessions the end of a stale time ends its own restart alone",
 ]
 

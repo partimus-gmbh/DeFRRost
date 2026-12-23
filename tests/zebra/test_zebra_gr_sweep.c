@@ -59,6 +59,14 @@ enum zebra_dplane_result __wrap_dplane_route_delete(struct route_node *rn, struc
 	return ZEBRA_DPLANE_REQUEST_SUCCESS;
 }
 
+__typeof__(dplane_get_in_queue_len) __wrap_dplane_get_in_queue_len;
+
+/* nothing takes from the dataplane's queue here, a full one would stop zebra's */
+uint32_t __wrap_dplane_get_in_queue_len(void)
+{
+	return 0;
+}
+
 static int failed;
 
 static void check(const char *name, bool ok)
@@ -69,7 +77,7 @@ static void check(const char *name, bool ok)
 }
 
 /* the session objects of the test, never freed */
-static struct zserv sessions[64];
+static struct zserv sessions[128];
 static unsigned int nsessions;
 
 /* a client says that it has graceful restart in the VRF vrf_id, or has not */
@@ -1534,6 +1542,252 @@ static void old_session_closes_last(void)
 	queue_is_emptied();
 }
 
+/*
+ * One of each kind of state that a session of bgpd can leave in zebra: routes of
+ * the EVPN VRF and of RED, in the table of the VRF and in BLUE's, a multicast
+ * route, a host and a peer of a segment. RED gives its routes to bgpd's imports.
+ */
+enum kind { MAIN_ROUTE, RED_ROUTE, RED_ROUTE_IN_BLUE, MULTICAST_ROUTE, HOST, PEER, NKINDS };
+
+static const char *const kind_names[NKINDS] = {
+	"a route of the EVPN VRF",
+	"a route of a tenant",
+	"a route of a tenant in another table",
+	"a multicast route",
+	"a host",
+	"a peer of a segment",
+};
+
+static struct zebra_evpn *kinds_evpn;
+static const esi_t kinds_segment = { .val = { 0x03, 0, 0, 0x5e, 0, 0x53, 0xab, 0, 0, 1 } };
+
+static uint8_t kind_n(enum kind kind, unsigned int item)
+{
+	return 120 + kind * 2 + item;
+}
+
+static struct ipaddr kind_vtep(enum kind kind, unsigned int item)
+{
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+
+	vtep.ipaddr_v4.s_addr = htonl(0xc0000200 | kind_n(kind, item));
+	return vtep;
+}
+
+static struct ethaddr kind_mac(enum kind kind, unsigned int item)
+{
+	return (struct ethaddr){ .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, kind_n(kind, item) } };
+}
+
+static void says_kind(struct zserv *client, enum kind kind, unsigned int item)
+{
+	struct ipaddr vtep = kind_vtep(kind, item);
+	struct ethaddr mac = kind_mac(kind, item);
+
+	switch (kind) {
+	case MAIN_ROUTE:
+		sends_route(client, VRF_DEFAULT, RT_TABLE_MAIN, kind_n(kind, item));
+		break;
+	case RED_ROUTE:
+		sends_route(client, RED_ID, RED_TABLE, kind_n(kind, item));
+		break;
+	case RED_ROUTE_IN_BLUE:
+		sends_route(client, RED_ID, BLUE_TABLE, kind_n(kind, item));
+		break;
+	case MULTICAST_ROUTE:
+		queues_route(client, VRF_DEFAULT, RT_TABLE_MAIN, SAFI_MULTICAST,
+			     kind_n(kind, item));
+		routes_enter(RT_TABLE_MAIN, SAFI_MULTICAST, kind_n(kind, item), kind_n(kind, item));
+		break;
+	case HOST:
+		zebra_evpn_rcv_remote_add(kinds_evpn, &mac, NULL, 0, 0, 0, &vtep, zero_esi, &vtep,
+					  zserv_client_number(client));
+		break;
+	case PEER:
+		zebra_evpn_remote_es_add(&kinds_segment, &vtep, true, 0, 0,
+					 zserv_client_number(client));
+		break;
+	case NKINDS:
+		break;
+	}
+}
+
+static bool kind_there(enum kind kind, unsigned int item)
+{
+	const struct zebra_evpn_es *es = zebra_evpn_es_find(&kinds_segment);
+	const struct zebra_evpn_es_vtep *es_vtep;
+	struct ipaddr vtep = kind_vtep(kind, item);
+	struct ethaddr mac = kind_mac(kind, item);
+	const struct listnode *node;
+
+	switch (kind) {
+	case MAIN_ROUTE:
+		return entry_in(RT_TABLE_MAIN, SAFI_UNICAST, kind_n(kind, item));
+	case RED_ROUTE:
+		return entry_in(RED_TABLE, SAFI_UNICAST, kind_n(kind, item));
+	case RED_ROUTE_IN_BLUE:
+		return entry_in(BLUE_TABLE, SAFI_UNICAST, kind_n(kind, item));
+	case MULTICAST_ROUTE:
+		return entry_in(RT_TABLE_MAIN, SAFI_MULTICAST, kind_n(kind, item));
+	case HOST:
+		return zebra_evpn_rcv_names(kinds_evpn, &mac, NULL, RIB_CUT_NONE);
+	case PEER:
+		if (es)
+			for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+				if (ipaddr_is_same(&es_vtep->vtep_ip, &vtep))
+					return true;
+		return false;
+	case NKINDS:
+		break;
+	}
+	return false;
+}
+
+/* the VRFs in which bgpd has graceful restart */
+#define IN_EVPN_VRF 1
+#define IN_RED	    2
+
+/* whether the end of a session leaves what it said for the restart */
+static bool kind_kept(enum kind kind, unsigned int restarts)
+{
+	switch (kind) {
+	case MAIN_ROUTE:
+	case HOST:
+	case PEER:
+		return restarts & IN_EVPN_VRF;
+	case RED_ROUTE:
+	case RED_ROUTE_IN_BLUE:
+		/* without a restart of its own the tenant's imports are kept with the EVPN VRF */
+		return restarts != 0;
+	case MULTICAST_ROUTE:
+	case NKINDS:
+		break;
+	}
+	return false;
+}
+
+static struct zserv *kinds_session(unsigned int restarts)
+{
+	struct zserv *client = plain_session(ZEBRA_ROUTE_BGP, 0);
+
+	zebra_gr_client_reconnect(client);
+	if (restarts & IN_EVPN_VRF)
+		gr_capable(client);
+	if (restarts & IN_RED)
+		gr_capable_in(client, RED_ID);
+	return client;
+}
+
+static void says_kinds(struct zserv *client, unsigned int items)
+{
+	for (enum kind kind = 0; kind < NKINDS; kind++)
+		for (unsigned int item = 0; item < items; item++)
+			says_kind(client, kind, item);
+}
+
+static void complete_everywhere(struct zserv *client, unsigned int restarts)
+{
+	if (restarts & IN_RED) {
+		complete_in(client, RED_ID, AFI_IP);
+		complete_in(client, RED_ID, AFI_IP6);
+	}
+	if (restarts & IN_EVPN_VRF) {
+		complete_in(client, VRF_DEFAULT, AFI_IP);
+		complete_in(client, VRF_DEFAULT, AFI_IP6);
+		complete_in(client, VRF_DEFAULT, AFI_L2VPN);
+	}
+}
+
+/* which of its sessions' ends zebra sees when */
+enum ends { ONE_SESSION, OLD_ENDS_LAST, NEW_ENDS_FIRST, NENDS };
+
+static bool kinds_are(const char *when, unsigned int restarts, enum ends ends, bool second)
+{
+	bool ok = true;
+
+	for (enum kind kind = 0; kind < NKINDS; kind++) {
+		bool first = ends == OLD_ENDS_LAST || kind_kept(kind, restarts);
+
+		if (kind_there(kind, 0) == first &&
+		    kind_there(kind, 1) == (second && kind_kept(kind, restarts)))
+			continue;
+		printf("  %s, restarts in %u, order %d: %s\n", when, restarts, ends,
+		       kind_names[kind]);
+		ok = false;
+	}
+	return ok;
+}
+
+/*
+ * Every kind, said twice in the old session and once in the next one, with
+ * graceful restart in no VRF, in the EVPN VRF, in the tenant's and in both: the
+ * end of the old session leaves what a restart of that VRF will end, and the
+ * end of the restart what the next session said.
+ */
+static void every_kind(void)
+{
+	bool closes = true, completes = true;
+
+	zevpn_domain_select(&zvrf_default);
+	kinds_evpn = zebra_evpn_add(5555);
+	for (unsigned int i = 0; i < 4 * NENDS; i++) {
+		unsigned int restarts = i % 4;
+		enum ends ends = i / 4;
+		struct zserv *old = kinds_session(restarts), *next;
+
+		says_kinds(old, 2);
+		if (ends == ONE_SESSION) {
+			session_closes(old);
+			queue_is_emptied();
+			closes = kinds_are("the end", restarts, ends, true) && closes;
+			next = kinds_session(restarts);
+			says_kinds(next, 1);
+		} else {
+			next = kinds_session(restarts);
+			says_kinds(next, 1);
+			if (ends == NEW_ENDS_FIRST)
+				session_closes(next);
+			session_closes(old);
+			queue_is_emptied();
+			closes = kinds_are("the end", restarts, ends, true) && closes;
+			if (ends == NEW_ENDS_FIRST) {
+				next = kinds_session(restarts);
+				says_kinds(next, 1);
+			}
+		}
+		complete_everywhere(next, restarts);
+		completes = kinds_are("the restart is over", restarts, OLD_ENDS_LAST, false) &&
+			    completes;
+		/* without graceful restart nothing is left for the next round */
+		gr_says(next, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+		gr_says(next, RED_ID, ZEBRA_CLIENT_GR_DISABLE);
+		queue_is_emptied();
+		session_closes(next);
+		queue_is_emptied();
+	}
+	check("the end of a session leaves what the restart of its VRF will end", closes);
+	check("the end of the restart leaves what the next session said", completes);
+	zevpn_domain_select(NULL);
+}
+
+/* ospfd restarts in one of two VRFs: it has graceful restart there only */
+static void restart_in_one_vrf(void)
+{
+	struct zserv *client = plain_session(ZEBRA_ROUTE_OSPF, 24);
+
+	gr_capable_in(client, RED_ID);
+	sends_route(client, RED_ID, RED_TABLE, 117);
+	sends_route(client, BLUE_ID, BLUE_TABLE, 118);
+	session_closes(client);
+	check("a session leaves the routes of the VRF with graceful restart",
+	      entry_in(RED_TABLE, SAFI_UNICAST, 117));
+	check("a session leaves no route of a VRF without it",
+	      !entry_in(BLUE_TABLE, SAFI_UNICAST, 118));
+	queue_is_emptied();
+	stale_time_over(client);
+	queue_is_emptied();
+}
+
 /* each case with routes of several VRFs and tables, through zebra's queue */
 static void routes_by_their_vrf(void)
 {
@@ -1546,6 +1800,8 @@ static void routes_by_their_vrf(void)
 	imports_in_tables_of_a_number();
 	only_unicast_is_kept();
 	old_session_closes_last();
+	restart_in_one_vrf();
+	in_a_process(every_kind);
 }
 
 /* the client gives graceful restart up in the VRF and takes it again while the end waits */

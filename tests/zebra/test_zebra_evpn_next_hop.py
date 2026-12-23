@@ -74,6 +74,8 @@ for device in ["own device", "svd", "svd, another VNI"]:
         "named without a router MAC, the device was down",
         "named without a router MAC, the route is gone",
         "a sweep, no route has named it",
+        "bgpd ended, the tenant's route keeps its next hop",
+        "bgpd ended, then the tenant's route is gone",
         "the cases ran to their end",
     ]:
         # a device of its own has no next hops of a single device

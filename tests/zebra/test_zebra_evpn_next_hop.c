@@ -974,6 +974,29 @@ static void sequences(const char *device, struct interface **vx, bool svd)
 	check(title, got, "0 bad");
 }
 
+/* bgpd's session ends, it has graceful restart in RED and not in the EVPN VRF */
+static void bgpd_ends_with_a_restart_in_red(void)
+{
+	struct zserv bgpd = {
+		.proto = ZEBRA_ROUTE_BGP,
+		.number = bgpd_restarts(),
+		.gr_instance_count = 1,
+	};
+	struct client_gr_info red = { .vrf_id = RED_ID, .client = &bgpd };
+	struct hookent *he;
+
+	TAILQ_INIT(&bgpd.gr_info_queue);
+	TAILQ_INSERT_TAIL(&bgpd.gr_info_queue, &red, gr_info);
+	/* hook_call() is private to the file that defines the hook */
+	for (he = _hook_zserv_client_close.entries; he; he = he->next) {
+		int (*fn)(struct zserv *client) = he->hookfn;
+
+		if (!he->has_arg)
+			fn(&bgpd);
+	}
+	queue_settle();
+}
+
 static void rows(const char *device)
 {
 	bool svd = is_svd(device);
@@ -1219,6 +1242,14 @@ static void rows(const char *device)
 	kernel_has_next_hop(vx);
 	zebra_evpn_stale_entries_cleanup(bgpd_restarts());
 	check_next_hop(device, "a sweep, no route has named it", NOTHING);
+
+	/* the tenant's routes stay for its restart, and what bgpd said of the EVPN VRF goes */
+	route_add(P1, RMAC_A, 1);
+	segment_next_hop(true);
+	bgpd_ends_with_a_restart_in_red();
+	check_next_hop(device, "bgpd ended, the tenant's route keeps its next hop", ONE(RMAC_A));
+	route_del(P1);
+	check_next_hop(device, "bgpd ended, then the tenant's route is gone", NOTHING);
 }
 
 /* the next hops of one router MAC, the last one is the IPv4-mapped form of the one before */
