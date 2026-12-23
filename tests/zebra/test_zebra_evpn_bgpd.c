@@ -885,14 +885,31 @@ void bgpd_disconnect(struct zserv *client)
 		bgpd.session = NULL;
 }
 
+/* bgpd has graceful restart in the EVPN VRF and says so, before anything of EVPN */
+static void bgpd_gr_capable(struct zserv *client)
+{
+	struct zebra_vrf *underlay = zebra_vrf_get_evpn();
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, ZEBRA_CLIENT_GR_CAPABILITIES);
+	/* the stale time */
+	stream_putl(s, 1000);
+	stream_putl(s, underlay ? zvrf_id(underlay) : VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+	assert(client->gr_instance_count);
+}
+
 void bgpd_close(struct zserv *client, bool gr)
 {
 	const struct hookent *he;
 
-	client->gr_instance_count = gr;
+	if (gr)
+		bgpd_gr_capable(client);
 	/* zserv.c alone can call its hook by name */
 	for (he = _hook_zserv_client_close.entries; he; he = he->next)
 		((int (*)(struct zserv *))he->hookfn)(client);
+	zebra_gr_client_final_shutdown(client);
 	bgpd_disconnect(client);
 }
 
