@@ -21,6 +21,7 @@ for device in ["own device", "svd", "svd, another VNI"]:
         "another router MAC, a later look",
         "the last one is gone",
         "one path was down, it has another router MAC",
+        "one path was down, it is gone",
         "the SVI was down",
         "the SVI was down, the route is replaced",
         "the SVI was down, the route is gone",

@@ -627,8 +627,8 @@ static void route_look(const char *prefix, const char *rmac)
 }
 
 /*
- * bgpd's route of RED to prefix through VTEP and, leaked from BLUE, through
- * another one, which is behind RMAC_A
+ * bgpd's route of RED to prefix through VTEP behind rmac, unless that is NULL,
+ * and, leaked from BLUE, through another one, which is behind RMAC_A
  */
 static void two_paths_add(const char *prefix, struct interface *other, const char *rmac)
 {
@@ -639,7 +639,8 @@ static void two_paths_add(const char *prefix, struct interface *other, const cha
 	struct prefix p;
 
 	str2prefix(prefix, &p);
-	nexthop_group_add_sorted(ng, evpn_nexthop(VTEP, red_svi, RED_ID, rmac));
+	if (rmac)
+		nexthop_group_add_sorted(ng, evpn_nexthop(VTEP, red_svi, RED_ID, rmac));
 	nexthop_group_add_sorted(ng, evpn_nexthop(OTHER_VTEP, other, BLUE_ID, RMAC_A));
 	rib_add_multipath(AFI_IP, SAFI_UNICAST, &p, NULL, re, ng, false, true);
 	queue_settle();
@@ -928,6 +929,14 @@ static void rows(const char *device)
 	rib_update_table(red_table(), RIB_UPDATE_OTHER, ZEBRA_ROUTE_BGP);
 	queue_settle();
 	check_entry(device, "one path was down, it has another router MAC", P1, RMAC_B " " RMAC_A);
+	route_del(P1);
+	svi_up(red_svi, false);
+	two_paths_add(P1, other, RMAC_B);
+	two_paths_add(P1, other, NULL);
+	svi_up(red_svi, true);
+	rib_update_table(red_table(), RIB_UPDATE_OTHER, ZEBRA_ROUTE_BGP);
+	queue_settle();
+	check_entry(device, "one path was down, it is gone", P1, RMAC_A);
 	route_del(P1);
 
 	route_add(P1, RMAC_A, 1);
