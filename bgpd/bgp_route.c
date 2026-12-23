@@ -4038,7 +4038,7 @@ bool subgroup_process_announce_selected(struct update_subgroup *subgrp,
 					afi_t afi, safi_t safi, uint32_t addpath_tx_id)
 {
 	const struct prefix *p;
-	struct peer *onlypeer, *peer;
+	struct peer *onlypeer;
 	struct attr attr = { 0 }, *pattr = &attr;
 	struct bgp *bgp;
 	bool advertise;
@@ -4046,7 +4046,6 @@ bool subgroup_process_announce_selected(struct update_subgroup *subgrp,
 
 	p = bgp_dest_get_prefix(dest);
 	bgp = SUBGRP_INST(subgrp);
-	peer = SUBGRP_PEER(subgrp);
 	onlypeer = ((SUBGRP_PCOUNT(subgrp) == 1) ? (SUBGRP_PFIRST(subgrp))->peer
 						 : NULL);
 
@@ -4082,26 +4081,6 @@ bool subgroup_process_announce_selected(struct update_subgroup *subgrp,
 						bgp_attr_flush(pattr);
 
 					announced = true;
-
-					/* Remove paths from Adj-RIB-Out if it's not a best (selected) path.
-					 * Why should we keep Adj-RIB-Out with stale paths?
-					 */
-					if (!bgp_addpath_encode_tx(peer, afi, safi)) {
-						struct bgp_adj_out *adj, *adj_next;
-
-						RB_FOREACH_SAFE (adj, bgp_adj_out_rb,
-								 &dest->adj_out, adj_next) {
-							if (adj->subgroup != subgrp)
-								continue;
-
-							if (!adj->adv &&
-							    adj->addpath_tx_id != addpath_tx_id) {
-								bgp_adj_out_unset_subgroup(dest,
-											   subgrp,
-											   adj->addpath_tx_id);
-							}
-						}
-					}
 				} else {
 					bgp_adj_out_unset_subgroup(dest, subgrp, addpath_tx_id);
 					bgp_attr_flush(pattr);
