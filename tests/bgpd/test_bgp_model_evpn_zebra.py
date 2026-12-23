@@ -21,6 +21,7 @@ for case in [
     "the next add in RED with zebra back asks the replay bd100 missed",
     "zebra connected again asks the full replay, bd100 stays live",
     "zebra's add and the echo of its replay keep bd100 live",
+    "the peers of the segments go at the connect, and in front of the SYNC once more",
     "the echo of a replay without bd100's add takes bd100 down",
     "RED gone, a commit takes bd100 down with wrong VRF",
     "RED known again asks bd100's replay, the reason is gone",
