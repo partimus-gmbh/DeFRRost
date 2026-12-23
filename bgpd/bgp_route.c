@@ -48,6 +48,7 @@
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_model.h"
@@ -7940,7 +7941,8 @@ static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
 	struct bgp_clear_node_queue *cnq = data;
 	struct bgp_dest *dest = cnq->dest;
 	struct peer *peer = wq->spec.data;
-	struct bgp_path_info *pi, *next;
+	struct bgp_path_walk walk;
+	struct bgp_path_info *pi;
 	struct bgp *bgp;
 	afi_t afi = bgp_dest_table(dest)->afi;
 	safi_t safi = bgp_dest_table(dest)->safi;
@@ -7954,8 +7956,8 @@ static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
 	/* It is possible that we have multiple paths for a prefix from a peer
 	 * if that peer is using AddPath.
 	 */
-	for (pi = bgp_dest_get_bgp_path_info(dest);
-	     (pi != NULL) && (next = pi->next, 1); pi = next) {
+	bgp_path_walk_start(&walk, dest);
+	while ((pi = bgp_path_walk_next(&walk))) {
 		if (pi->peer != peer)
 			continue;
 
@@ -8094,7 +8096,8 @@ static void bgp_clear_route_table(struct peer *peer, afi_t afi, safi_t safi,
 		return;
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		struct bgp_path_info *pi, *next;
+		struct bgp_path_walk walk;
+		struct bgp_path_info *pi;
 		struct bgp_adj_in *ain;
 		struct bgp_adj_in *ain_next;
 
@@ -8145,8 +8148,8 @@ static void bgp_clear_route_table(struct peer *peer, afi_t afi, safi_t safi,
 			assert(dest);
 		}
 
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = next) {
-			next = pi->next;
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
 			if (pi->peer != peer)
 				continue;
 
@@ -8165,6 +8168,7 @@ static void bgp_clear_route_table(struct peer *peer, afi_t afi, safi_t safi,
 				cnq->dest = dest;
 				cnq->disposition = disposition;
 				work_queue_add(peer->clear_node_queue, cnq);
+				bgp_path_walk_end(&walk);
 				break;
 			}
 		}
@@ -8337,7 +8341,8 @@ static int walk_batch_table_helper(struct bgp_clearing_info *cinfo, struct bgp_t
 	}
 
 	for (; dest; dest = bgp_rib_next(&it)) {
-		struct bgp_path_info *pi, *next;
+		struct bgp_path_walk walk;
+		struct bgp_path_info *pi;
 		struct bgp_adj_in *ain;
 		struct bgp_adj_in *ain_next;
 
@@ -8358,8 +8363,8 @@ static int walk_batch_table_helper(struct bgp_clearing_info *cinfo, struct bgp_t
 			assert(dest != NULL);
 		}
 
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = next) {
-			next = pi->next;
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
 			if (!bgp_clearing_batch_check_peer(cinfo, pi->peer))
 				continue;
 
@@ -8546,7 +8551,8 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 {
 	struct bgp_rd_iter rd_it;
 	struct bgp_dest *dest;
-	struct bgp_path_info *pi, *next;
+	struct bgp_path_walk walk;
+	struct bgp_path_info *pi;
 	struct bgp_table *table;
 
 	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN) {
@@ -8555,11 +8561,9 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 			struct bgp_dest *rm;
 
 			/* look for neighbor in tables */
-			for (rm = bgp_table_top(table); rm;
-			     rm = bgp_route_next(rm))
-				for (pi = bgp_dest_get_bgp_path_info(rm);
-				     (pi != NULL) && (next = pi->next, 1);
-				     pi = next) {
+			for (rm = bgp_table_top(table); rm; rm = bgp_route_next(rm)) {
+				bgp_path_walk_start(&walk, rm);
+				while ((pi = bgp_path_walk_next(&walk))) {
 					if (pi->peer != peer)
 						continue;
 					if (CHECK_FLAG(
@@ -8594,6 +8598,7 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 
 					bgp_rib_remove(rm, pi, peer, afi, safi);
 				}
+			}
 		}
 	} else {
 		/*
@@ -8604,9 +8609,9 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 		safi_t rib_safi = bgp_rib_safi(safi);
 
 		for (dest = bgp_table_top(peer->bgp->rib[afi][rib_safi]); dest;
-		     dest = bgp_route_next(dest))
-			for (pi = bgp_dest_get_bgp_path_info(dest);
-			     (pi != NULL) && (next = pi->next, 1); pi = next) {
+		     dest = bgp_route_next(dest)) {
+			bgp_path_walk_start(&walk, dest);
+			while ((pi = bgp_path_walk_next(&walk))) {
 				if (pi->peer != peer)
 					continue;
 				if (CHECK_FLAG(peer->af_sflags[afi][safi],
@@ -8633,6 +8638,7 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 
 				bgp_rib_remove(dest, pi, peer, afi, rib_safi);
 			}
+		}
 	}
 }
 
@@ -8743,16 +8749,16 @@ static void bgp_cleanup_table(struct bgp *bgp, struct bgp_table *table, afi_t af
 {
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
-	struct bgp_path_info *next;
+	struct bgp_path_walk walk;
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		if (dest->srv6_unicast)
 			bgp_srv6_unicast_unregister_route(dest);
 
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = next) {
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
 			const struct prefix *p = bgp_dest_get_prefix(dest);
 
-			next = pi->next;
 
 			/* Unimport EVPN routes from VRFs */
 			if (safi == SAFI_EVPN)
@@ -9407,7 +9413,8 @@ static void bgp_purge_af_static_redist_routes(struct bgp *bgp, afi_t afi,
 {
 	struct bgp_table *table;
 	struct bgp_dest *dest;
-	struct bgp_path_info *pi, *next;
+	struct bgp_path_walk walk;
+	struct bgp_path_info *pi;
 
 	/* Do not install the aggregate route if BGP is in the
 	 * process of termination.
@@ -9426,8 +9433,8 @@ static void bgp_purge_af_static_redist_routes(struct bgp *bgp, afi_t afi,
 		return;
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
-		     pi = next) {
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
 			if (pi->peer == bgp->peer_self &&
 			    ((pi->type == ZEBRA_ROUTE_BGP && pi->sub_type == BGP_ROUTE_STATIC) ||
 			     (pi->type != ZEBRA_ROUTE_BGP &&
@@ -10477,7 +10484,8 @@ static void aggr_toggle_suppressed(struct bgp_aggregate *aggregate, struct bgp *
 	struct bgp_table *table = bgp->rib[afi][safi];
 	const struct prefix *dest_p;
 	struct bgp_dest *dest, *top;
-	struct bgp_path_info *pi, *next;
+	struct bgp_path_walk walk;
+	struct bgp_path_info *pi;
 
 	/* We've found a different MED we must revert any suppressed routes. */
 	top = bgp_node_get(table, p);
@@ -10487,8 +10495,8 @@ static void aggr_toggle_suppressed(struct bgp_aggregate *aggregate, struct bgp *
 		if (dest_p->prefixlen <= p->prefixlen)
 			continue;
 
-		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
-		     pi = next) {
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
 			if (pi == leaving || !bgp_aggregate_counts(bgp, pi))
 				continue;
 
@@ -10570,7 +10578,8 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 	struct community *community = NULL;
 	struct ecommunity *ecommunity = NULL;
 	struct lcommunity *lcommunity = NULL;
-	struct bgp_path_info *pi, *next;
+	struct bgp_path_walk walk;
+	struct bgp_path_info *pi;
 	uint8_t atomic_aggregate = 0;
 
 	/* If the bgp instance is being deleted or self peer is deleted
@@ -10614,8 +10623,8 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 		if (dest_p->prefixlen <= p->prefixlen)
 			continue;
 
-		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
-		     pi = next) {
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
 			if (BGP_PATH_HOLDDOWN(pi))
 				continue;
 
@@ -10772,7 +10781,8 @@ void bgp_aggregate_delete(struct bgp *bgp, const struct prefix *p, afi_t afi,
 	struct bgp_table *table;
 	struct bgp_dest *top;
 	struct bgp_dest *dest;
-	struct bgp_path_info *pi, *next;
+	struct bgp_path_walk walk;
+	struct bgp_path_info *pi;
 
 	/* Withdraw all UPA routes if UPA was enabled on this aggregate */
 	if (aggregate && aggregate->upa_enabled) {
@@ -10793,8 +10803,8 @@ void bgp_aggregate_delete(struct bgp *bgp, const struct prefix *p, afi_t afi,
 		if (dest_p->prefixlen <= p->prefixlen)
 			continue;
 
-		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
-		     pi = next) {
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
 			if (!bgp_aggregate_counts(bgp, pi))
 				continue;
 
@@ -19145,8 +19155,8 @@ static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const ch
 	int ret;
 	struct prefix match;
 	struct bgp_dest *dest;
+	struct bgp_path_walk walk;
 	struct bgp_path_info *pi;
-	struct bgp_path_info *pi_temp;
 	struct bgp *bgp = bgp_clear_damp_instance(vty, view_name);
 
 	if (bgp == NULL)
@@ -19170,20 +19180,12 @@ static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const ch
 		return CMD_SUCCESS;
 	}
 
-	pi = bgp_dest_get_bgp_path_info(dest);
-	while (pi) {
-		if (!(pi->extra && pi->extra->damp_info)) {
-			pi = pi->next;
-			continue;
-		}
+	bgp_path_walk_start(&walk, dest);
+	while ((pi = bgp_path_walk_next(&walk))) {
+		struct bgp_damp_info *bdi = pi->extra ? pi->extra->damp_info : NULL;
 
-		pi_temp = pi->next;
-		struct bgp_damp_info *bdi = pi->extra->damp_info;
-
-		if (bdi->lastrecord != BGP_RECORD_UPDATE) {
-			pi = pi_temp;
+		if (!bdi || bdi->lastrecord != BGP_RECORD_UPDATE)
 			continue;
-		}
 
 		struct bgp_dest *bdi_dest = bdi->dest;
 		afi_t bdi_afi = bdi->afi;
@@ -19192,7 +19194,6 @@ static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const ch
 		/* the free clears the flags the pass reads */
 		bgp_damp_info_free(bdi, NULL, 1);
 		bgp_damp_path_released(bgp, bdi_dest, pi, bdi_afi, bdi_safi);
-		pi = pi_temp;
 	}
 
 	bgp_dest_unlock_node(dest);

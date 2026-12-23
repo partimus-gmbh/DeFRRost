@@ -45,6 +45,7 @@
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_rd_index.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_model.h"
@@ -5072,16 +5073,16 @@ static struct bgp_path_info *evpn_macip_copy_parent(const struct bgp_path_info *
 static void uninstall_macip_copies_in_vrf(struct bgp *bgp_vrf)
 {
 	static const afi_t afis[] = { AFI_IP, AFI_IP6 };
-	struct bgp_path_info *pi, *next, *parent;
+	struct bgp_path_info *pi, *parent;
 	const struct prefix_evpn *evp;
+	struct bgp_path_walk walk;
 	struct bgp_dest *dest;
 
 	for (size_t i = 0; i < array_size(afis); i++)
 		for (dest = bgp_table_top(bgp_vrf->rib[afis[i]][SAFI_UNICAST]); dest;
-		     dest = bgp_route_next(dest))
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = next) {
-				/* bgp_process() moves pi to the front of dest's paths */
-				next = pi->next;
+		     dest = bgp_route_next(dest)) {
+			bgp_path_walk_start(&walk, dest);
+			while ((pi = bgp_path_walk_next(&walk))) {
 				if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 					continue;
 				parent = evpn_macip_copy_parent(pi);
@@ -5090,6 +5091,7 @@ static void uninstall_macip_copies_in_vrf(struct bgp *bgp_vrf)
 				evp = (const struct prefix_evpn *)bgp_dest_get_prefix(parent->net);
 				uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, parent);
 			}
+		}
 }
 
 void bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf)
