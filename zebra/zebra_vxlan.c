@@ -102,23 +102,20 @@ static int zl3vni_rmac_uninstall(struct zebra_l3vni *zl3vni,
 static void *zl3vni_alloc(void *p);
 
 /*
- * The EVPN mode the connected bgpd stated (ZEBRA_EVPN_MODE): unset from
- * zebra's start to the first accepted model mode, then model, kept across
- * a disconnect. Written only by zebra_evpn_mode_set().
+ * zebra has read the kernel at its start. Nothing of the declaration is applied
+ * before, and no client is connected. Written only by zebra_evpn_start().
  */
-static enum zapi_evpn_mode zevpn_mode = ZAPI_EVPN_MODE_UNSET;
+static bool zevpn_started;
 /*
- * What frr-services declares beside the domain and its inventory
- * (zebra_evpn_domain.h), written only by zebra_evpn_services_declare() in
- * every mode, applied in model mode only: the domain's DAD, and the first
- * path not applied while the mode is unset, which zebra logs.
+ * The domain's duplicate address detection, declared beside the domain and its
+ * inventory (zebra_evpn_domain.h). Written only by
+ * zebra_evpn_services_declare(), also before zebra has started.
  */
 static struct zsvc_dad zevpn_declared_dad = {
 	.detect = true,
 	.max_moves = ZSVC_DAD_MAX_MOVES,
 	.detection_time = ZSVC_DAD_DETECTION_TIME,
 };
-static char zevpn_mode_owned[XPATH_MAXLEN];
 /*
  * The path of the declared domain's DAD set, with the domain's key, and why
  * it is not applied (zebra_evpn_dad_not_applied()).
@@ -133,7 +130,6 @@ static struct zevpn_full_book zevpn_full;
 static void zevpn_full_done(void);
 static void zevpn_host_read_done(const struct zebra_dplane_ctx *ctx);
 static void zevpn_model_settings_apply(void);
-static const char *zevpn_mode2str(enum zapi_evpn_mode mode);
 static const char *zevpn_scope2str(uint8_t scope);
 static void zevpn_replays_flush(void);
 static bool zevpn_ready(void);
@@ -4115,16 +4111,6 @@ void zebra_vxlan_print_vni(struct vty *vty, vni_t vni, bool use_json, json_objec
 	}
 }
 
-/*
- * What the mode ignores, as zebra logs it: the records exist whether or
- * not EVPN is on, so the report is there in both states.
- */
-static void zevpn_ignored_json(json_object *json)
-{
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL && zevpn_mode_owned[0])
-		json_object_string_add(json, "servicesEvpnIgnored", zevpn_mode_owned);
-}
-
 /* Display all global details for EVPN */
 void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 {
@@ -4138,11 +4124,8 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		json = json_object_new_object();
 
 	if (!zebra_evpn_on()) {
-		/* EVPN off: only what the mode ignores, {} if nothing */
-		if (uj) {
-			zevpn_ignored_json(json);
+		if (uj)
 			vty_json(vty, json);
-		}
 		return;
 	}
 
@@ -4156,14 +4139,11 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		json_object_int_add(json, "numVnis", num_vnis);
 		json_object_int_add(json, "numL2Vnis", num_l2vnis);
 		json_object_int_add(json, "numL3Vnis", num_l3vnis);
-		/* what has EVPN on, see zebra_evpn_on() */
-		json_object_string_add(json, "evpnMode", zevpn_mode2str(zevpn_mode));
 		/* the VRF that holds the EVPN objects */
 		json_object_string_add(json, "evpnVrf", zvrf_name(zvrf));
 		json_object_boolean_add(json, "declaredDomain", zevpn_domain_declared());
 		json_object_boolean_add(json, "declaredVxlanEnabled", zevpn_domain_transport());
 		json_object_string_add(json, "declaredUnderlayVrf", zebra_evpn_underlay_name());
-		zevpn_ignored_json(json);
 		if (zebra_evpn_dad_not_applied()) {
 			json_object *json_na = json_object_new_array();
 			json_object *json_one = json_object_new_object();
@@ -5553,7 +5533,7 @@ void zebra_vxlan_evpn_replay_reads_fail(bool fail)
 
 void zebra_vxlan_evpn_declared_set(bool domain, const char *underlay)
 {
-	zevpn_mode = ZAPI_EVPN_MODE_MODEL;
+	zevpn_started = true;
 	zevpn_domain_declared_set(domain, underlay);
 }
 
@@ -5640,7 +5620,7 @@ stream_failure:
 
 const char *zebra_evpn_underlay_name(void)
 {
-	return zevpn_mode == ZAPI_EVPN_MODE_MODEL ? zevpn_domain_underlay() : NULL;
+	return zevpn_started ? zevpn_domain_underlay() : NULL;
 }
 
 /*
@@ -5661,9 +5641,9 @@ bool zebra_evpn_on(void)
 	return zebra_vrf_get_evpn() != NULL;
 }
 
-bool zebra_evpn_model_mode(void)
+bool zebra_evpn_started(void)
 {
-	return zevpn_mode == ZAPI_EVPN_MODE_MODEL;
+	return zevpn_started;
 }
 
 bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf)
@@ -5678,10 +5658,7 @@ void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 	const char *name = zevpn_domain_underlay();
 	const struct vrf *underlay = name ? vrf_lookup_by_name(name) : NULL;
 
-	*why = (struct zebra_evpn_why){
-		.model = zevpn_mode == ZAPI_EVPN_MODE_MODEL,
-		.mode = zevpn_mode2str(zevpn_mode),
-	};
+	*why = (struct zebra_evpn_why){};
 	if (selected) {
 		why->vrf = vrf_lookup_by_info(selected);
 		why->selection = why->vrf ? ZEBRA_EVPN_SEL_LIVE : ZEBRA_EVPN_SEL_UNLISTED;
@@ -5695,8 +5672,8 @@ void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 		return;
 	if (!name)
 		why->reason = "no domain";
-	else if (zevpn_mode == ZAPI_EVPN_MODE_UNSET)
-		why->reason = "mode unset";
+	else if (!zevpn_started)
+		why->reason = "zebra is starting";
 	else if (!underlay || !vrf_is_enabled(underlay))
 		why->reason = "underlay VRF not active";
 	else if (!zevpn_underlay_zvrf())
@@ -5708,9 +5685,8 @@ void zebra_evpn_off_reason(struct zebra_evpn_why *why)
 /*
  * The client of zebra's EVPN messages: bgpd's asynchronous session of
  * instance 0 (zserv_find_client(ZEBRA_ROUTE_BGP, 0)), which gets the
- * VNIs, the MACs and the replay answers. Only it states the EVPN mode and
- * asks for replays: a bgpd -I N or the synchronous label-manager session
- * cannot switch what another receives.
+ * VNIs, the MACs and the replay answers. Only it asks for replays: a
+ * bgpd -I N or the synchronous label-manager session gets none of them.
  */
 static bool zevpn_client_owns(const struct zserv *client)
 {
@@ -5729,17 +5705,6 @@ bool zebra_evpn_vni_admitted(vni_t vni)
 	if (!zebra_evpn_on())
 		return false;
 	return zevpn_domain_transport() && zevpn_l2_entry_applied(vni);
-}
-
-static const char *zevpn_mode2str(enum zapi_evpn_mode mode)
-{
-	switch (mode) {
-	case ZAPI_EVPN_MODE_MODEL:
-		return "model";
-	case ZAPI_EVPN_MODE_UNSET:
-		break;
-	}
-	return "unset";
 }
 
 static const char *zevpn_scope2str(uint8_t scope)
@@ -6010,7 +5975,8 @@ static void zevpn_subnets_end_misplaced(void)
 }
 
 /*
- * The pass after a change of what is declared, of the mode, or of a VRF:
+ * The pass at zebra's start, after a change of what is declared or of a VRF, and
+ * for a request for everything:
  * the EVPN VRF, the L3 instances and the L2 instances as the declaration
  * and the VRFs of now ask for them. The EVPN VRF that is selected goes off
  * with all it holds where it is not the one asked for, and the one asked
@@ -6097,7 +6063,7 @@ void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn)
 {
 	const struct zevpn_inst_entry *e = zevpn_l2_entry_applied(zevpn->vni);
 
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
+	if (!zevpn_started)
 		return;
 	zevpn->flood_ctrl = e && e->flood_disable ? VXLAN_FLOOD_DISABLED
 						  : VXLAN_FLOOD_INHERIT_GLOBAL;
@@ -6118,7 +6084,7 @@ bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn)
 }
 
 /*
- * In model mode zebra takes flooding, subnet advertisement and DAD from
+ * zebra takes flooding, subnet advertisement and DAD from
  * the tree (resolved by zebra_services_resolve), never from bgpd's messages: the global
  * flooding is head-end replication, a bridge domain's disable overrides
  * it per VNI; DAD as one set on the EVPN VRF.
@@ -6129,7 +6095,7 @@ static void zevpn_model_settings_apply(void)
 	const struct zsvc_dad *dad = &zevpn_declared_dad;
 	bool global_changed;
 
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL || !zvrf)
+	if (!zvrf)
 		return;
 	global_changed = zvrf->vxlan_flood_ctrl != VXLAN_FLOOD_HEAD_END_REPL;
 	zvrf->vxlan_flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
@@ -6143,8 +6109,8 @@ static bool zevpn_dad_not_applied_said;
 
 bool zebra_evpn_dad_not_applied(void)
 {
-	return zevpn_mode == ZAPI_EVPN_MODE_MODEL && zevpn_domain_declared() &&
-	       zevpn_declared_dad.detect && !zebra_evpn_mh_do_dup_addr_detect();
+	return zevpn_started && zevpn_domain_declared() && zevpn_declared_dad.detect &&
+	       !zebra_evpn_mh_do_dup_addr_detect();
 }
 
 void zebra_evpn_dad_applied_check(void)
@@ -6157,30 +6123,11 @@ void zebra_evpn_dad_applied_check(void)
 	zevpn_dad_not_applied_said = not_applied;
 }
 
-/* What the unset mode does not apply of the tree, said once per commit or mode change. */
-static void zevpn_mode_owned_log(void)
+void zebra_evpn_start(void)
 {
-	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL || !zevpn_mode_owned[0])
-		return;
-	zlog_notice("frr-services: EVPN mode %s, %s and the EVPN settings only a model bgpd applies are ignored",
-		    zevpn_mode2str(zevpn_mode), zevpn_mode_owned);
-}
-
-/*
- * The connected bgpd stated the model mode: unset to model, once in
- * zebra's life. The declaration stored while unset applies (went on if a
- * domain is declared and its underlay VRF is active).
- */
-static void zebra_evpn_mode_set(enum zapi_evpn_mode mode)
-{
-	if (zevpn_mode == mode)
-		return;
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("EVPN mode %s, was %s", zevpn_mode2str(mode),
-			   zevpn_mode2str(zevpn_mode));
-	zevpn_mode = mode;
+	zevpn_started = true;
 	zebra_evpn_model_change(false);
-	zevpn_mode_owned_log();
+	zevpn_full_next();
 	zebra_evpn_dad_applied_check();
 }
 
@@ -6190,21 +6137,18 @@ void zebra_evpn_services_declare(struct zebra_evpn_decl *decl)
 
 	zevpn_declared_dad = decl->dad;
 	strlcpy(zevpn_dad_path, decl->dad_path, sizeof(zevpn_dad_path));
-	strlcpy(zevpn_mode_owned, decl->mode_owned, sizeof(zevpn_mode_owned));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("frr-services: domain %s%s, underlay VRF %s, EVPN mode %s",
+		zlog_debug("frr-services: domain %s%s, underlay VRF %s%s",
 			   underlay ? "declared" : "none",
 			   !underlay || zevpn_domain_transport() ? "" : " (vxlan disabled)",
-			   underlay ? underlay : "-", zevpn_mode2str(zevpn_mode));
+			   underlay ? underlay : "-", zevpn_started ? "" : ", zebra is starting");
 	zebra_evpn_dad_applied_check();
-	/* applied in model mode only, kept for a later mode change */
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
-		zevpn_mode_owned_log();
-	else
-		/* also after an edit that changes none of it: a pass over what is as it should be sends nothing */
+	/* also after an edit that changes none of it: a pass over what is as it should be sends nothing */
+	if (zevpn_started) {
 		zebra_evpn_model_change(false);
-	zevpn_full_next();
+		zevpn_full_next();
+	}
 	zevpn_domain_settle();
 }
 
@@ -6213,7 +6157,7 @@ void zebra_evpn_vrf_state_changed(void)
 	struct zebra_vrf *held = zebra_vrf_get_evpn(), *asked = zevpn_underlay_zvrf();
 	struct zevpn_l3_run run;
 
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
+	if (!zevpn_started)
 		return;
 	/* whichever VRF it is: the kernel may have renamed another one before */
 	if (held != asked) {
@@ -6226,32 +6170,6 @@ void zebra_evpn_vrf_state_changed(void)
 	zevpn_subnets_end_misplaced();
 	zevpn_l3_run_starts(&run);
 	zevpn_tenants_follow();
-}
-
-void zebra_vxlan_evpn_mode(ZAPI_HANDLER_ARGS)
-{
-	uint8_t mode;
-
-	STREAM_GETC(msg, mode);
-	/* only the client zebra sends EVPN messages to */
-	if (!zevpn_client_owns(client)) {
-		zlog_warn("EVPN_MODE from %s instance %u%s ignored: not the client of zebra's EVPN messages",
-			  zebra_route_string(client->proto), client->instance,
-			  client->synchronous ? " (synchronous)" : "");
-		return;
-	}
-	if (mode != ZAPI_EVPN_MODE_MODEL) {
-		zlog_warn("EVPN_MODE %u from %s is unknown, ignored", mode,
-			  zebra_route_string(client->proto));
-		return;
-	}
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Recv EVPN_MODE %s from %s", zevpn_mode2str(mode),
-			   zebra_route_string(client->proto));
-	zebra_evpn_mode_set(mode);
-
-stream_failure:
-	return;
 }
 
 void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS)

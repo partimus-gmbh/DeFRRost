@@ -50,36 +50,48 @@ def off_shows(when):
         TestZebraEvpnL2.okfail("off, %s: %s" % (when, show))
 
 
-for bgpd in ["a new bgpd", "bgpd outlived the last zebra"]:
-    for case in [
-        "first mode: no instance",
-        "first mode: nothing is told of one",
-        "first mode: no host is told",
-        "first mode: bgpd has what it had",
-        "first mode: a device comes, its VNI alone starts",
-        "first mode: its host waits for the read of all",
-        "first mode: all asked for, a VNI that starts",
-        "first mode: all asked for, the one that is there",
-        "first mode: all asked for, the end behind them",
-        "first mode: in step",
-        "first mode, %s: ran to the end" % bgpd,
-    ]:
+for start in ["a new bgpd", "bgpd outlived the last zebra", "the configuration late"]:
+    late = (
+        ["start: the configuration is not whole yet"]
+        if start == "the configuration late"
+        else []
+    )
+    for case in (
+        [
+            "start: in front of it no instance",
+            "start: in front of it no EVPN VRF",
+            "start: the show says why",
+            "start: in front of it nothing is read",
+            "start: the EVPN VRF is selected",
+        ]
+        + late
+        + [
+            "start: one read of all",
+            "start: no VNI is read alone",
+            "start: the instances and their hosts, without a bgpd",
+            "start: bgpd has what it had",
+            "start: bgpd asks for all, one more read",
+            "start: all asked for, the first VNI",
+            "start: all asked for, the other one",
+            "start: all asked for, the end behind them",
+            "start: in step",
+            "start, %s: ran to the end" % start,
+        ]
+    ):
         TestZebraEvpnL2.okfail(case)
 
-for bgpd in ["a bgpd", "no bgpd yet"]:
-    TestZebraEvpnL2.okfail("mode unset, the domain gone: no domain")
-    off_shows("the domain gone, the mode unset")
-    for case in [
-        "mode unset, the domain gone: no instance",
-        "mode unset, the domain gone: nothing is sent",
-        "mode unset, the domain gone: the mode comes, no instance",
-        "mode unset, the domain gone: the mode comes, nothing is told",
-        "mode unset, the domain gone: the mode comes, EVPN is off",
-        "mode unset, the domain gone: declared again, it starts",
-        "mode unset, the domain gone: declared again, one instance",
-        "mode unset, the domain gone, %s: ran to the end" % bgpd,
-    ]:
-        TestZebraEvpnL2.okfail(case)
+TestZebraEvpnL2.okfail("start, the domain gone: no domain")
+off_shows("the domain gone, zebra starts")
+for case in [
+    "start, the domain gone: no instance",
+    "start, the domain gone: zebra has started, no instance",
+    "start, the domain gone: zebra has started, EVPN is off",
+    "start, the domain gone: nothing is read",
+    "start, the domain gone: declared again, it starts",
+    "start, the domain gone: declared again, one instance",
+    "start, the domain gone: ran to the end",
+]:
+    TestZebraEvpnL2.okfail(case)
 
 for change in [
     "another tenant",

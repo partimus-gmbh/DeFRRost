@@ -865,7 +865,7 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 	zevpn->binding = zevpn_binding_start_l2(zevpn);
 	zevpn_domain_l2_add(zevpn);
 	zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
-	/* in model mode flooding and subnets from frr-services */
+	/* flooding and subnets from frr-services */
 	zebra_evpn_model_vni_settings(zevpn);
 
 	zebra_evpn_adv_init(zevpn);

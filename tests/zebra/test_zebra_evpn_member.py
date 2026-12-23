@@ -12,20 +12,20 @@ class TestZebraEvpnMember(frrtest.TestMultiOut):
 TENANTS = ["none", "default", "RED"]
 
 for case in [
-    "first mode: no instance before it",
-    "first mode: the last commit's instance",
-    "first mode: none of a commit before it",
-    "first mode: it is announced once",
-    "first mode: the cases ran to their end",
-    "first mode: no underlay, the instance is held",
-    "first mode: and not announced",
-    "first mode: the underlay comes, it is bound",
-    "first mode, no underlay: the cases ran to their end",
+    "start: no instance before it",
+    "start: the last commit's instance",
+    "start: none of a commit before it",
+    "start: it is announced once",
+    "start: the cases ran to their end",
+    "start: no underlay, the instance is held",
+    "start: and not announced",
+    "start: the underlay comes, it is bound",
+    "start, no underlay: the cases ran to their end",
 ]:
     TestZebraEvpnMember.okfail(case)
 
-TestZebraEvpnMember.okfail("a VNI nothing declares, the mode unset")
-TestZebraEvpnMember.okfail("a VNI nothing declares, in model mode")
+TestZebraEvpnMember.okfail("a VNI nothing declares, zebra starts")
+TestZebraEvpnMember.okfail("a VNI nothing declares, zebra has started")
 
 for tenant in TENANTS:
     for svi in ["none", "default", "RED", "unnamed"]:

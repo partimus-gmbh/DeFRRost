@@ -104,7 +104,7 @@ def tgen(request):
     expect(check_backend, r1, True)
     edits_ok(r1, vrf_edits("merge", services((100,), vrf="default")))
     merge_default_bgp(r1, MODEL_BGP)
-    expect(check_evpn_on, r1, evpnMode="model")
+    expect(check_evpn_on, r1)
     expect(check_l2_vnis, r1, [100])
     expect(check_session, tgen)
     expect(check_r1_at_r2, tgen, 100, True)
@@ -159,7 +159,7 @@ def test_sync_session_end_ends_both(tgen):
     expect(check_log, r1, "connection closed socket", 1, at)
     expect(check_log, r1, "client bgp has GR disabled. Cleaning up", 1, at)
     expect(lambda: None if bgp_clients(r1) == (1, 1) else bgp_clients(r1))
-    expect(check_evpn_on, r1, evpnMode="model")
+    expect(check_evpn_on, r1)
     expect(
         lambda: None
         if remote_vteps(r1, 100) == ["10.0.0.2"]

@@ -585,7 +585,6 @@ def _expect_all_declared(pe):
 DOMAIN_ON = {
     "state": "on",
     "reason": None,
-    "mode": "model",
     "evpnVrf.selection": "live",
     "evpnVrf.name": UNDERLAY_VRF,
     "evpnVrf.isUnderlay": True,

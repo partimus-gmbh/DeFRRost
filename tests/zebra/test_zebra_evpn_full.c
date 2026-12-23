@@ -731,8 +731,6 @@ struct world {
 	/* zebra */
 	struct zevpn_full_book book;
 	bool started, complete, ending;
-	/* a bgpd stated the mode, once in zebra's life */
-	bool mode;
 	/* the VRF the declaration and the VRFs of now ask for, the one selected; 0: none */
 	vrf_id_t asked, held;
 	/* the number of the selection, 0: none; the last one given */
@@ -1009,7 +1007,7 @@ static void world_l2_start(struct world *w, bool announce)
 /* zebra_evpn_model_change() */
 static void world_pass(struct world *w, bool for_all)
 {
-	vrf_id_t asked = w->mode && !w->ending ? w->asked : 0;
+	vrf_id_t asked = w->started && !w->ending ? w->asked : 0;
 
 	if (w->held == asked) {
 		if (asked)
@@ -1033,23 +1031,16 @@ static void world_pass(struct world *w, bool for_all)
 static void world_started(struct world *w)
 {
 	w->started = true;
+	world_pass(w, false);
+	world_next(w);
 }
 
 /* zebra_evpn_services_declare(), zebra_evpn_vrf_state_changed() */
 static void world_commit(struct world *w)
 {
-	if (w->mode)
+	if (w->started)
 		world_pass(w, false);
 	world_next(w);
-}
-
-/* A session, whose first word is the mode: zebra_evpn_mode_set() */
-static void world_connect(struct world *w)
-{
-	if (w->mode)
-		return;
-	w->mode = true;
-	world_pass(w, false);
 }
 
 /* An event of the device of a bridge domain: zebra_vxlan_if_up() and its siblings */
@@ -1226,7 +1217,6 @@ static bool world_event(struct world *w, enum happening ev)
 		w->live = w->live == A ? B : A;
 		w->session++;
 		w->sync_id = 0;
-		world_connect(w);
 		break;
 	case EV_OLD_GOES:
 		zevpn_book_client_gone(&w->book, w->old);
@@ -1278,9 +1268,9 @@ static uint64_t world_key(const struct world *w)
 	unsigned int i;
 
 #define WHOSE(c) ((c) == w->live ? 'l' : (c) == w->old ? 'o' : '-')
-	csnprintfrr(key, sizeof(key), "%d%d%d%d %u %u %d%d%d%d %d%c%d %d%d", w->started,
-		    w->complete, w->ending, w->mode, w->asked, w->held, w->read_for == w->moves,
-		    w->book.refused, !!w->live, !!w->old, w->book.running,
+	csnprintfrr(key, sizeof(key), "%d%d%d %u %u %d%d%d%d %d%c%d %d%d", w->started, w->complete,
+		    w->ending, w->asked, w->held, w->read_for == w->moves, w->book.refused,
+		    !!w->live, !!w->old, w->book.running,
 		    w->book.client ? WHOSE(w->book.client) : '-', w->owed != 0, w->sync_id != 0,
 		    darr_len(w->book.syncs));
 	csnprintfrr(key, sizeof(key), " %d%d%d%d%d%d", w->missing, w->unread, w->single,

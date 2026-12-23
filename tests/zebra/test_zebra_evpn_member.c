@@ -2169,33 +2169,23 @@ static void segment_moved_rows(void)
 	      zevpn && zebra_evpn_mac_lookup(zevpn, &mac) ? "taken" : "dropped", "taken");
 }
 
-static void state_the_mode(void)
-{
-	struct zmsghdr hdr = { .command = ZEBRA_EVPN_MODE };
-	struct stream *s = stream_new(16);
-
-	stream_putc(s, ZAPI_EVPN_MODE_MODEL);
-	zebra_vxlan_evpn_mode(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &hdr, s, zvrf_default());
-	stream_free(s);
-}
-
 /* The same while the underlay has no VRF */
-static void first_mode_off_rows(void)
+static void start_off_rows(void)
 {
 	unsigned int first;
 
 	red_devices();
 	declare_over_u(RED_L3_JSON("4001"), "");
 	first = sent_count();
-	state_the_mode();
-	check_l3("first mode: no underlay, the instance is held", RED_L3VNI, "held:");
-	check_sent("first mode: and not announced", first, "");
+	zebra_evpn_start();
+	check_l3("start: no underlay, the instance is held", RED_L3VNI, "held:");
+	check_sent("start: and not announced", first, "");
 	vrf_device("U", U_ID, 1060);
-	check_l3("first mode: the underlay comes, it is bound", RED_L3VNI, "in VRF 10:");
+	check_l3("start: the underlay comes, it is bound", RED_L3VNI, "in VRF 10:");
 }
 
-/* Commits before bgpd stated the mode, then the statement */
-static void first_mode_rows(void)
+/* Commits before zebra has started, then the start */
+static void start_rows(void)
 {
 	unsigned int first;
 
@@ -2204,12 +2194,12 @@ static void first_mode_rows(void)
 	declare_red(RED_L3_JSON("4001"), "");
 	declare_red(RED_JSON, "");
 	declare_red(RED_L3_JSON("4002"), "");
-	check_l3("first mode: no instance before it", 4002, "none");
+	check_l3("start: no instance before it", 4002, "none");
 	first = sent_count();
-	state_the_mode();
-	check_l3("first mode: the last commit's instance", 4002, "in VRF 10:");
-	check_l3("first mode: none of a commit before it", RED_L3VNI, "none");
-	check("first mode: it is announced once", sent_count() == first + 1 ? "yes" : "no", "yes");
+	zebra_evpn_start();
+	check_l3("start: the last commit's instance", 4002, "in VRF 10:");
+	check_l3("start: none of a commit before it", RED_L3VNI, "none");
+	check("start: it is announced once", sent_count() == first + 1 ? "yes" : "no", "yes");
 }
 
 /*
@@ -3496,15 +3486,15 @@ int main(int argc, char **argv)
 	devices_make();
 	zlog_target_replace(NULL, &refusal_target);
 
-	in_child("first mode: the cases ran to their end", first_mode_rows);
-	in_child("first mode, no underlay: the cases ran to their end", first_mode_off_rows);
+	in_child("start: the cases ran to their end", start_rows);
+	in_child("start, no underlay: the cases ran to their end", start_off_rows);
 
-	/* before anything states the model mode, which stays from then on */
+	/* in front of zebra's start, which stays from then on */
 	zevpn_domain_declared_set(true, VRF_DEFAULT_NAME);
 	zevpn_domain_select(zvrf_default());
-	undeclared("a VNI nothing declares, the mode unset");
+	undeclared("a VNI nothing declares, zebra starts");
 	zebra_vxlan_evpn_declared_set(false, VRF_DEFAULT_NAME);
-	undeclared("a VNI nothing declares, in model mode");
+	undeclared("a VNI nothing declares, zebra has started");
 	zevpn_domain_select(NULL);
 
 	declare(true, NULL, NULL);

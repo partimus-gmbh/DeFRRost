@@ -17,8 +17,7 @@
  *   auto-index of an RD refused by its path until the RD's row is built;
  *   a refusal of three users of one value names the first two by name,
  *   whatever the order of the tree.
- * - the L3VNIs frr-services declares, the order of their realization (removals before adds) and
- *   the first path that only a model bgpd's mode applies.
+ * - the L3VNIs frr-services declares, the order of their realization (removals before adds).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -219,7 +218,6 @@ static void not_built(const char *name, const char *json, const char *xpath)
  * domain's underlay-vrf with under, the domain's evpn with dom, the l3vpn
  * block of the tenant t1 with tenant, the bridge domain's evpn with bd, each
  * after the communities.
- * The rows a model bgpd's mode applies are apart from the others.
  */
 #define BUILT_TREE_WITH(node, under, dom, tenant, bd)                                                           \
 	TREE_RM1(VRF_DFLT_ENTRY                                                                                 \
@@ -241,8 +239,6 @@ static void not_built(const char *name, const char *json, const char *xpath)
 			"\"receive\":\"accept-symmetric\"},"                                      \
 			"\"resolve-gateway-ip\":\"enable\"",                                      \
 			BUILT_IPVRF, "," BUILT_BD ",\"advertise-subnet-prefix-route\":\"enable\"")
-/* Every built row that zebra applies in every mode (none that a model bgpd's mode applies). */
-#define EVERY_MODE_TREE BUILT_TREE_WITH("", "\"underlay-vrf\":\"default\",", "", "", "")
 
 /*
  * Of each row that is not built: a tree that writes it, the path of the
@@ -1043,49 +1039,6 @@ static void row_and_order_cases(void)
 	}
 }
 
-/* The first path only a model bgpd's mode applies on the tree of json: "" for none. */
-static void mode_owned_case(const char *name, const char *json, const char *want)
-{
-	struct lyd_node *tree = parsed(json);
-	char path[XPATH_MAXLEN] = "";
-	bool ok = tree != NULL;
-
-	if (tree && !zsvc_evpn_mode_owned(tree, path, sizeof(path)))
-		path[0] = '\0';
-	ok = ok && !strcmp(path, want);
-	if (!ok)
-		printf("got '%s' where '%s' was due\n", path, want);
-	check(name, ok);
-	lyd_free_all(tree);
-}
-
-static void mode_owned_cases(void)
-{
-	mode_owned_case("mode owned: a bridge domain's rd",
-			BD("\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":100}}"),
-			X_BD "/evpn/rd/as2/administrator");
-	mode_owned_case("mode owned: a vrf entry's l3vni", IPVRF("\"l3vni\":4001"),
-			X_IPVRF "/evpn/l3vni");
-	mode_owned_case("mode owned: the domain's DAD",
-			SVC(DOM_EVPN("\"duplicate-address-detection\":{\"max-moves\":10}")),
-			X_DOM "/evpn/duplicate-address-detection/max-moves");
-	mode_owned_case("mode owned: a bridge domain's advertise-subnet-prefix-route",
-			BD("\"advertise-subnet-prefix-route\":\"enable\""),
-			X_BD "/evpn/advertise-subnet-prefix-route");
-	mode_owned_case("mode owned: the domain's underlay-vrf",
-			TREE(VRF_DFLT_ENTRY ",{\"name\":\"u\",\"type\":\"underlay\"}",
-			     "\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"u\","
-			     "\"transport\":{\"vxlan\":{}}}]"),
-			X_DOM "/underlay-vrf");
-	mode_owned_case("mode owned: what zebra applies in every mode is none of it",
-			EVERY_MODE_TREE, "");
-	/* of every built row, the first one a model bgpd's mode applies is named */
-	mode_owned_case("mode: every built row, the node's rt2-irb-model first", BUILT_TREE,
-			X_SVC "/evpn/rt2-irb-model/send");
-	mode_owned_case("mode owned: the default of the node's rt2-irb-model is not written",
-			SVC("\"evpn\":{}," DOM_ONLY), "");
-}
-
 /*
  * The underlay's VRF.
  */
@@ -1277,7 +1230,6 @@ int main(int argc, char **argv)
 	rule_cases();
 	row_and_order_cases();
 	mac_cases();
-	mode_owned_cases();
 	underlay_cases();
 	inventory_cases();
 	irb_presence_cases();

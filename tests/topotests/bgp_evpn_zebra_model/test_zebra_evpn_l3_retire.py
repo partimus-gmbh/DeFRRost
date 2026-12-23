@@ -243,7 +243,7 @@ def test_l3_to_l2_takes_the_mcast_group(tgen):
     r1 = tgen.gears["r1"]
     edits_ok(r1, vrf_edits("merge", SERVICES))
     edit_ok(r1, "merge", vrf_xpath("GREEN"), GREEN_L3VNI)
-    expect(check_evpn_on, r1, evpnMode="model")
+    expect(check_evpn_on, r1)
     expect(check_vni_type, r1, 4003, "L3")
     at = log_length(r1)
     entries = zebra_allocations(r1, SG)
