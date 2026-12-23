@@ -30,6 +30,8 @@ CASES = [
     "answers: the drop of one unicast MAC is a gateway drop, of a group MAC not",
     "marks: a mask of the whole byte, of a part of it and of none",
     "marks: what cannot be read, two writes and a program are told as unreadable",
+    "marks: the one action that writes the mark is told beside others",
+    "marks: a mark that two actions write is told as that of neither",
     "heads: one before its filters is none, one alone is somebody else's filter",
     "others: the first 16 are told, the rest counted with those that can mark",
     "clients: an add is refused in the ranges, a delete where it can name a row",
