@@ -1736,6 +1736,9 @@ void kernel_tc_own(struct zebra_dplane_ctx *ctx)
 	if (!nl)
 		return;
 
+	/* a refused write is told to who asked: another may have come before it */
+	rd.errors_told = true;
+
 	switch (own->ask) {
 	case DPLANE_TC_OWN_LOOK:
 		own->look.ifindex = own->ifindex;
