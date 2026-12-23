@@ -48,6 +48,8 @@ bgpd/bgp_copy.c
 bgpd/bgp_copy.h
 bgpd/bgp_evpn_bd_bind.c
 bgpd/bgp_evpn_bd_bind.h
+bgpd/bgp_evpn_bd_link.c
+bgpd/bgp_evpn_bd_link.h
 bgpd/bgp_evpn_cfg.c
 bgpd/bgp_evpn_cfg.h
 bgpd/bgp_evpn_domain.c
@@ -251,6 +253,7 @@ tests/bgpd/test_bgp_copy_core.c
 tests/bgpd/test_bgp_copy_link.c
 tests/bgpd/test_bgp_copy_link.h
 tests/bgpd/test_bgp_evpn_bd_bind.c
+tests/bgpd/test_bgp_evpn_bd_link.c
 tests/bgpd/test_bgp_evpn_domain.c
 tests/bgpd/test_bgp_evpn_domain_status.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
