@@ -149,5 +149,14 @@ for family in ["IPv4", "IPv6"]:
                     "%s: a route %s%s, %s: it %s"
                     % (family, route, waits, loss, "stays" if kept else "goes")
                 )
+    for start in (
+        ["both have an address", "eth0 has none", "none has one"]
+        if family == "IPv4"
+        else []
+    ):
+        TestZebraConnectedRib.okfail(
+            "%s: a route over two interfaces, given while %s, through all that happens"
+            % (family, start)
+        )
 
 TestZebraConnectedRib.exit_cleanly()

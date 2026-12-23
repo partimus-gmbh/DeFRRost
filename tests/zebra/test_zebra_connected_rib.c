@@ -972,6 +972,137 @@ static void every_loss(const struct family *f)
 		}
 }
 
+/*
+ * What happens to a device, one thing after another, with an IPv4 route of the
+ * kernel's over both. The model is fib_sync_down_dev() and fib_sync_up() in
+ * net/ipv4/fib_semantics.c: a nexthop is dead from the loss of the link or of
+ * the last IPv4 address on, until the link or an address comes. It is alive
+ * where the route was given without an address. The route goes when both are
+ * dead. The kernel tells of none of it. To replace the route by the very same
+ * is nothing to it: it tells of nothing and a dead nexthop stays dead. Replaced
+ * by any other it has new nexthops, and all of them are alive
+ * (fib_table_insert() in net/ipv4/fib_trie.c).
+ */
+enum happens { LINK0, LINK1, ADDRESS0, ADDRESS1, GIVEN, HAPPENS };
+
+static const char *const happenings[] = {
+	[LINK0] = "link of eth0",	[LINK1] = "link of eth1", [ADDRESS0] = "address of eth0",
+	[ADDRESS1] = "address of eth1", [GIVEN] = "given again",
+};
+
+#define IN_A_ROW 5
+
+struct linux_nexthop {
+	struct interface *ifp;
+	bool up, address, dead;
+};
+
+static void nexthop_happens(struct linux_nexthop *nh, bool link)
+{
+	bool *what = link ? &nh->up : &nh->address;
+
+	*what = !*what;
+	if (!*what)
+		nh->dead = true;
+	else if (nh->up)
+		nh->dead = false;
+
+	if (!link) {
+		elsewhere(nh->ifp, nh->address);
+	} else if (nh->up) {
+		SET_FLAG(nh->ifp->flags, IFF_UP);
+		if_up(nh->ifp, true);
+	} else {
+		UNSET_FLAG(nh->ifp->flags, IFF_UP);
+		if_down(nh->ifp);
+	}
+	idle();
+}
+
+static bool one_row(const struct family *f, const bool *addresses, const enum happens *row)
+{
+	struct linux_nexthop nexthops[] = {
+		{ .ifp = ifp, .up = true, .address = addresses[0] },
+		{ .ifp = another, .up = true, .address = addresses[1] },
+	};
+	bool there = true, ok = true;
+
+	for (size_t i = 0; i < array_size(nexthops); i++)
+		if (nexthops[i].address)
+			elsewhere(nexthops[i].ifp, true);
+	idle();
+	route_told(f, BOTH, false);
+	idle();
+
+	for (size_t at = 0; at < IN_A_ROW && ok; at++) {
+		if (row[at] != GIVEN) {
+			nexthop_happens(&nexthops[row[at] == LINK1 || row[at] == ADDRESS1],
+					row[at] == LINK0 || row[at] == LINK1);
+			there = there && !(nexthops[0].dead && nexthops[1].dead);
+		} else if (!there && nexthops[0].up && nexthops[1].up) {
+			route_told(f, BOTH, false);
+			idle();
+			nexthops[0].dead = nexthops[1].dead = false;
+			there = true;
+		} else if (nexthops[0].up && nexthops[1].up) {
+			/* it is replaced by one that differs in what zebra does not look at */
+			route_told(f, BOTH, true);
+			idle();
+			nexthops[0].dead = nexthops[1].dead = false;
+		}
+		ok = !strcmp(routes(f), there ? "k 100 eth0 eth1" : "");
+		if (ok)
+			continue;
+		printf("  the kernel has %s, zebra \"%s\" after:", there ? "it" : "none",
+		       routes(f));
+		for (size_t i = 0; i <= at; i++)
+			printf("%s %s", i ? "," : "", happenings[row[i]]);
+		printf("\n");
+	}
+
+	if (routes(f)[0])
+		route_gone(f, BOTH);
+	for (size_t i = 0; i < array_size(nexthops); i++) {
+		if (!nexthops[i].up)
+			nexthop_happens(&nexthops[i], true);
+		if (nexthops[i].address)
+			nexthop_happens(&nexthops[i], false);
+	}
+	return ok;
+}
+
+static void losses_in_a_row(const struct family *f)
+{
+	static const struct {
+		const char *name;
+		bool addresses[2];
+	} starts[] = {
+		{ "both have an address", { true, true } },
+		{ "eth0 has none", { false, true } },
+		{ "none has one", { false, false } },
+	};
+	enum happens row[IN_A_ROW];
+	size_t all = 1;
+	char name[128];
+
+	for (size_t i = 0; i < IN_A_ROW; i++)
+		all *= HAPPENS;
+	for (size_t i = 0; i < array_size(starts); i++) {
+		bool ok = true;
+
+		/* the first row that is not so tells enough */
+		for (size_t n = 0; n < all && ok; n++) {
+			for (size_t at = 0, rest = n; at < IN_A_ROW; at++, rest /= HAPPENS)
+				row[at] = rest % HAPPENS;
+			ok = one_row(f, starts[i].addresses, row);
+		}
+		snprintfrr(name, sizeof(name),
+			   "a route over two interfaces, given while %s, through all that happens",
+			   starts[i].name);
+		check(f->name, name, ok);
+	}
+}
+
 static void main_tables(struct zebra_vrf *zvrf)
 {
 	zvrf->table_id = RT_TABLE_MAIN;
@@ -1032,6 +1163,7 @@ int main(int argc, char **argv)
 	main_tables(def->info);
 	/* nothing takes the requests, and the route queue is not to wait for that */
 	dplane_set_in_queue_limit(UINT32_MAX, true);
+	zrouter.ribq->spec.hold = 0;
 
 	ifp = if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME);
 	if_set_index(ifp, IFINDEX);
@@ -1055,6 +1187,8 @@ int main(int argc, char **argv)
 		another_interface(&families[i]);
 		dropped_while_it_waits(&families[i]);
 		every_loss(&families[i]);
+		if (families[i].af == AF_INET)
+			losses_in_a_row(&families[i]);
 	}
 
 	printf("end.\n");
