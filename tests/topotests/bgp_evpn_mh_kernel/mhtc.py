@@ -756,18 +756,20 @@ def case_delay(rounds=30):
             d.put("put", r["peer"])
             n = 0
             while n < 100:
-                n += frame()[1] == peer_mark(1)
+                last, mark = frame()
+                n += mark == peer_mark(1)
             d.delete("delete", r["peer"])
             done = time.time_ns()
-            last, n = None, 0
-            # 50 ms of the stream behind the answer
+            # the last of the 100 may be the last of all: the stream can pause
+            # for longer than the delete takes. 50 ms of it behind the answer
+            n = 0
             while True:
                 at, mark = frame()
                 if mark == peer_mark(1):
                     last, n = at, n + (at > done)
                 if at > done + 50000000:
                     break
-            late.append((last - done) // 1000 if last else None)
+            late.append((last - done) // 1000)
             marked.append(n)
     finally:
         sender.kill()
