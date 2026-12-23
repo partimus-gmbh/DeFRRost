@@ -683,6 +683,20 @@ tests_zebra_test_zebra_evpn_port_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_port.py \
 	# end
+# the VNIs of the kernel that nobody declares, and which of them a look logs, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_undeclared
+endif
+tests_zebra_test_zebra_evpn_undeclared_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_undeclared_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_undeclared_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_undeclared_SOURCES = \
+	tests/zebra/test_zebra_evpn_undeclared.c \
+	tests/zebra/test_zebra_evpn_undeclared.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_undeclared.py \
+	# end
 # the adapter of zebra's EVPN instances, all of zebra but its main()
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_adapter
