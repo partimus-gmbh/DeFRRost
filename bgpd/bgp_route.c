@@ -5032,8 +5032,12 @@ void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest)
 		}
 	}
 
-	/* Check if graceful restart deferral completion is needed */
-	if (!bgp->gr_info[afi][safi].gr_deferred &&
+	/*
+	 * Check if graceful restart deferral completion is needed. A wait that
+	 * is open ends by the End-of-RIB of the neighbors or by its timer, a
+	 * destination that needs no installation is no end of it.
+	 */
+	if (bgp->gr_info[afi][safi].select_defer_over && !bgp->gr_info[afi][safi].gr_deferred &&
 	    !bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt &&
 	    bgp->gr_route_sync_pending) {
 		struct graceful_restart_info *gr_info = &(bgp->gr_info[afi][safi]);
