@@ -763,7 +763,7 @@ def test_mark_after_the_peer_markers_delete(logdir):
     "No frame carries the mark for long once the delete is answered."
     (st,) = run(logdir, "delay", "delay", script="mhtc.py")
     assert (st["put"], st["delete"]) == (0, 0)
-    assert len(st["late_us"]) == 30
+    assert len(st["late_us"]) == 30 and not any(st["lost"])
     logger.info("last marked frame, us after the answer: %s", st["late_us"])
     assert max(st["late_us"]) < 1000000
 
