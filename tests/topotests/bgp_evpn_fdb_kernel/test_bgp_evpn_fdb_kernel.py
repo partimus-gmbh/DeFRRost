@@ -65,7 +65,7 @@ import json
 import os
 import subprocess
 import sys
-from errno import EEXIST, EINVAL
+from errno import EAFNOSUPPORT, EEXIST, EINVAL, ENOENT, ENOSPC, EOPNOTSUPP
 
 import pytest
 
@@ -138,9 +138,10 @@ def logdir(pytestconfig):
     return d
 
 
-def run(logdir, name, old, steps):
+def run(logdir, name, old, steps, device="single"):
     """The old row's steps, then steps, in a fresh namespace. Returns the
-    records of steps (the old row's are checked here)."""
+    records of steps (the old row's are checked here). device is what vxlan0
+    is, see fdbx.py."""
     ns = "fdbx%d-%d" % (os.getpid(), len(_runs))
     _runs.append(name)
     prog = OLD[old] + steps
@@ -156,6 +157,7 @@ def run(logdir, name, old, steps):
                 "-I",
                 os.path.join(CWD, "fdbx.py"),
                 json.dumps(prog),
+                device,
             ],
             capture_output=True,
             text=True,
@@ -1090,6 +1092,223 @@ def test_frame_with_half_a_pair(logdir, found):
     )
     to = A if found in ("extA", "deviceOnly") else B
     assert recs[-1]["to"] == [[to, 100]], recs[-1]
+
+
+# The device's row alone, on each form of VXLAN device. A row is (VTEP or
+# group, "sticky" or "ext" or the state of a row without a mark).
+DEVICES = {
+    "single": ("10.0.0.2", "10.0.0.3", 100),
+    "one": ("10.0.0.2", "10.0.0.3", None),
+    "single6": ("2001:db8::2", "2001:db8::3", 100),
+    "one6": ("2001:db8::2", "2001:db8::3", None),
+}
+
+
+def alone(device, steps, recs):
+    """[errno, messages, rows] of each step. Every row and message names its
+    VNI on a device for several and does not on one for a single VNI, and
+    names no other port, VNI or link than the device has."""
+    a, b, vni = DEVICES[device.partition("-")[0]]
+    names, out = {a: "A", b: "B"}, []
+
+    def short(r):
+        assert r.get("vni") == vni, r
+        assert not {"port", "to_vni", "via"} & set(r), r
+        mark = [m for m in ("sticky", "ext") if r[m]]
+        kind = mark[0] if mark else "static" if r["static"] else "dynamic"
+        assert r["static"] == (kind in ("sticky", "static")), r
+        to = r.get("dst", r.get("nh"))
+        return (names.get(to, to), kind)
+
+    for step, rec in zip(steps, recs):
+        assert rec["rows"]["bridge"] == [], rec
+        told = [(r["msg"], short(r)) for r in rec["ntf"]]
+        got = [rec.get("errno", rec.get("rc")), told]
+        rows_ = [short(r) for r in rec["rows"]["device"]]
+        if step == ["vread"]:
+            got = [None, [("READ", short(r)) for r in rec["answer"]]]
+        out.append(got + [rows_])
+    return out
+
+
+def alone_run(logdir, name, device, table):
+    """table: (step, errno, messages, the row afterwards or None)."""
+    steps = [list(row[0]) for row in table]
+    _, recs = run(logdir, "%s-%s" % (name, device), "none", steps, device)
+    bad = []
+    for (step, err, told, row), got in zip(table, alone(device, steps, recs)):
+        want = [err, told, [row] if row else []]
+        if got != want:
+            bad.append("%s: %s, expected %s" % (step, got, want))
+    assert not bad, "\n".join(bad)
+
+
+@pytest.mark.parametrize("device", list(DEVICES))
+def test_device_row_alone(logdir, device):
+    """Create only takes an empty key and changes nothing on any other. A
+    delete without a destination takes the row, whatever is in it, one that
+    names another destination takes nothing and says success. An address is
+    put over an address and a group over a group, a group over an address is
+    refused, an address over a group says success and changes nothing."""
+    ext_a, ext_b = ("A", "ext"), ("B", "ext")
+    st10, st11 = (10, "sticky"), (11, "sticky")
+    table = [
+        (["dev", "delete"], ENOENT, [], None),
+        (["dev", "create", "A"], 0, [("NEW", ext_a)], ext_a),
+        (["vread"], None, [("READ", ext_a)], ext_a),
+        (["dev", "create", "A"], EEXIST, [], ext_a),
+        (["dev", "create", "B"], EEXIST, [], ext_a),
+        (["dev", "create", 10], EEXIST, [], ext_a),
+        (["dev", "put", "B"], 0, [("NEW", ext_b)], ext_b),
+        (["dev", "delete", "A"], 0, [], ext_b),
+        (["dev", "put", 10], EOPNOTSUPP, [], ext_b),
+        (["dev", "delete"], 0, [("DEL", ext_b)], None),
+        (["dev", "create", 99], EINVAL, [], None),
+        (["dev", "create", 10, True], 0, [("NEW", st10)], st10),
+        (["vread"], None, [("READ", st10)], st10),
+        (["dev", "create", "A"], EEXIST, [], st10),
+        (["dev", "put", "A"], 0, [], st10),
+        (["dev", "put", 11, True], 0, [("NEW", st11)], st11),
+        (["dev", "put", 11], 0, [], st11),
+        (["dev", "delete", "A"], 0, [], st11),
+        (["dev", "delete"], 0, [("DEL", st11)], None),
+        (["dev", "delete"], ENOENT, [], None),
+    ]
+    alone_run(logdir, "alone", device, table)
+
+
+@pytest.mark.parametrize("device", ["single", "one"])
+def test_device_row_alone_across_events(logdir, device):
+    """A device that goes down loses a row that is not sticky, with a
+    message, and takes new ones while it is down. A group that goes takes
+    its rows without a message."""
+    ext, st, g10, g11 = ("A", "ext"), ("A", "sticky"), (10, "ext"), (11, "ext")
+    up, down = (["cmd", "ip link set vxlan0 " + s] for s in ("up", "down"))
+    table = [
+        (["dev", "create", "A"], 0, [("NEW", ext)], ext),
+        (down, 0, [("DEL", ext)], None),
+        (["dev", "create", "A"], 0, [("NEW", ext)], ext),
+        (up, 0, [], ext),
+        (["dev", "delete"], 0, [("DEL", ext)], None),
+        (["dev", "create", "A", True], 0, [("NEW", st)], st),
+        (down, 0, [], st),
+        (up, 0, [], st),
+        (["dev", "delete"], 0, [("DEL", st)], None),
+        (["dev", "create", 10], 0, [("NEW", g10)], g10),
+        (["cmd", "ip nexthop del id 10"], 0, [], None),
+        (["dev", "create", 11], 0, [("NEW", g11)], g11),
+        (["dev", "delete"], 0, [("DEL", g11)], None),
+    ]
+    alone_run(logdir, "alone-events", device, table)
+
+
+@pytest.mark.parametrize("device", ["single", "one"])
+def test_device_row_alone_over_a_foreign_row(logdir, device):
+    """A row without zebra's mark. Create only leaves it. A put of the same
+    address says success and gives it no mark. A delete without a
+    destination takes it."""
+    add = "bridge fdb add %s dev vxlan0 self dst 10.0.0.2 src_vni 100 " % M
+    static, dynamic = ("A", "static"), ("A", "dynamic")
+    table = [
+        (["cmd", add + "static"], 0, [("NEW", static)], static),
+        (["dev", "create", "A"], EEXIST, [], static),
+        (["dev", "put", "A"], 0, [], static),
+        (["dev", "delete"], 0, [("DEL", static)], None),
+        (["cmd", add + "dynamic"], 0, [("NEW", dynamic)], dynamic),
+        (["dev", "create", "B"], EEXIST, [], dynamic),
+        (["dev", "delete"], 0, [("DEL", dynamic)], None),
+    ]
+    alone_run(logdir, "alone-foreign", device, table)
+
+
+@pytest.mark.parametrize("device", ["single", "one"])
+def test_device_read_names_port_vni_and_link(logdir, device):
+    "A row with a port, a VNI and a link of its own: the read has all three."
+    add = "bridge fdb add %s dev vxlan0 self dst 10.0.0.2 src_vni 100" % M
+    steps = [["cmd", add + " port 4790 vni 200 via und"], ["vread"], ["dev", "delete"]]
+    _, recs = run(logdir, "alone-other-%s" % device, "none", steps, device)
+    (row,) = recs[1]["answer"]
+    assert (row["port"], row["to_vni"], row["via"]) == (4790, 200, "und"), row
+    assert (recs[2]["errno"], recs[2]["rows"]["device"]) == (0, []), recs[2]
+
+
+@pytest.mark.parametrize("device", ["single", "one"])
+@pytest.mark.parametrize("extra", ["port 4790", "vni 200", "via und"])
+def test_device_put_takes_a_foreign_port_vni_or_link_away(logdir, device, extra):
+    """A put over a row that names another port, VNI or link gives the row a
+    put on an empty key gives, for the same address and for another one."""
+    add = "bridge fdb add %s dev vxlan0 self dst %s src_vni 100 dynamic extern_learn "
+    steps = [["dev", "put", "A"], ["dev", "delete"]]
+    for dst in ("10.0.0.2", "10.0.0.3"):
+        steps += [["cmd", add % (M, dst) + extra], ["dev", "put", "A"]]
+        steps += [["dev", "delete"]]
+    name = "alone-extra-%s-%s" % (extra.split()[0], device)
+    _, recs = run(logdir, name, "none", steps, device)
+    assert [r.get("errno", r.get("rc")) for r in recs] == [0] * len(steps), recs
+    ((plain,), _, *rest) = [r["rows"]["device"] for r in recs]
+    for (found,), (row,), _ in (rest[:3], rest[3:]):
+        assert {"port", "to_vni", "via"} & set(found), found
+        assert row == plain, "over %s" % found
+
+
+@pytest.mark.parametrize("device", list(DEVICES))
+def test_device_create_only_refused_over_a_row(logdir, device):
+    """What a create only says that no key would take. An address of the
+    other family is refused for what it is, over a row too. A group that is
+    missing or is none for the FDB is told on an empty key only: over a row
+    the answer is that there is one. No refusal changes the row."""
+    ext_a = ("A", "ext")
+    table = [
+        (["dev", "create", "W"], EAFNOSUPPORT, [], None),
+        (["dev", "create", 99], EINVAL, [], None),
+        (["dev", "create", 20], EINVAL, [], None),
+        (["dev", "create", "A"], 0, [("NEW", ext_a)], ext_a),
+        (["dev", "create", "W"], EAFNOSUPPORT, [], ext_a),
+        (["dev", "create", 99], EEXIST, [], ext_a),
+        (["dev", "create", 20], EEXIST, [], ext_a),
+    ]
+    alone_run(logdir, "alone-refused", device, table)
+
+
+@pytest.mark.parametrize("device", ["single", "one"])
+def test_device_create_only_on_a_full_device(logdir, device):
+    "A full device refuses a new MAC and names the row of one it has."
+    ext_a = ("A", "ext")
+    other = "bridge fdb %s 00:00:5e:00:02:03 dev vxlan0 self dst 10.0.0.2 src_vni 100"
+    table = [
+        (["cmd", other % "add"], 0, [], None),
+        (["dev", "create", "A"], ENOSPC, [], None),
+        (["cmd", other % "del"], 0, [], None),
+        (["dev", "create", "A"], 0, [("NEW", ext_a)], ext_a),
+        (["dev", "create", "B"], EEXIST, [], ext_a),
+    ]
+    alone_run(logdir, "alone-full", device + "-full", table)
+
+
+@pytest.mark.parametrize("device", ["single", "one"])
+def test_device_delete_alone_keeps_the_bridge_row(logdir, device):
+    """The two rows go one by one. The delete for both rows stops at a
+    bridge without the row on this port, and the device keeps its own."""
+    steps = [
+        ["rem_add", False, "A"],
+        ["dev", "delete"],
+        ["dev", "create", "A"],
+        ["br_del"],
+        ["rem_del"],
+        ["dev", "delete"],
+    ]
+    _, recs = run(logdir, "alone-both-%s" % device, "none", steps, device)
+    got = [
+        (r["errno"], len(r["rows"]["bridge"]), len(r["rows"]["device"])) for r in recs
+    ]
+    assert got == [
+        (0, 1, 1),
+        (0, 1, 0),
+        (0, 1, 1),
+        (0, 0, 1),
+        (ENOENT, 0, 1),
+        (0, 0, 0),
+    ]
 
 
 if __name__ == "__main__":

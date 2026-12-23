@@ -18,6 +18,7 @@
 #include "zebra/rib.h"
 #include "zebra/zserv.h"
 #include "zebra/zebra_mpls.h"
+#include "zebra/zebra_evpn_fdb.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_tc_ident.h"
 #include "zebra/ge_netlink.h"
@@ -237,6 +238,9 @@ enum dplane_op_e {
 
 	/* one request about zebra's own tc filters at the hooks of a device */
 	DPLANE_OP_TC_OWN,
+
+	/* the VXLAN device's row of a MAC is to be as wished */
+	DPLANE_OP_FDB_DEV_SET,
 };
 
 /* Operational status of Bridge Ports */
@@ -1278,6 +1282,30 @@ struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifinde
 					      uint32_t tag_id);
 /* Request and answer of the context, which go with it. */
 struct dplane_tc_own *dplane_ctx_get_tc_own(struct zebra_dplane_ctx *ctx);
+
+/*
+ * The VXLAN device's row of a MAC and what it is to be. The kernel provider
+ * looks and writes until it is so, zfdb_dev_next() says how. What was queued
+ * before is in the kernel first, and what is queued behind comes after it.
+ */
+struct dplane_fdb_dev {
+	struct zfdb_dev_key key;
+	struct zfdb_dev_wish wish;
+	/* the last operation on the key ended with zebra's row there */
+	bool ours;
+	/* not known from the start: it stays so if nobody asked the kernel */
+	struct zfdb_dev_result result;
+};
+
+/*
+ * A tagged request for it, built for dplane_tagged_enqueue(): NULL for class
+ * 0. The answer is the context itself. A refused one and one whose end is not
+ * known are failed contexts, they do not pass the providers behind the kernel.
+ */
+struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_dev_key *key,
+						   const struct zfdb_dev_wish *wish, bool ours,
+						   uint8_t tag_class, uint32_t tag_id);
+struct dplane_fdb_dev *dplane_ctx_get_fdb_dev(struct zebra_dplane_ctx *ctx);
 
 /* Helper api to init an empty or new context for a MAC update */
 void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,
