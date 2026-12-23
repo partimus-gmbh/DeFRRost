@@ -34,6 +34,7 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_rnh.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -370,6 +371,110 @@ static void zebra_ends_at_the_start(void)
 	      !started);
 }
 
+/* How many destinations the table keeps without a route, the default ones apart */
+static unsigned int empty_destinations(uint32_t table)
+{
+	struct route_table *t = zebra_router_find_table(NULL, table, AFI_IP, SAFI_UNICAST);
+	struct route_node *rn;
+	unsigned int n = 0;
+
+	for (rn = t ? route_top(t) : NULL; rn; rn = route_next(rn))
+		if (rn->info && !is_default_prefix(&rn->p) &&
+		    !re_list_first(&rib_dest_from_rnode(rn)->routes))
+			n++;
+	return n;
+}
+
+/*
+ * blue's route is all that a node of red's table has. The node waits in the
+ * queue when blue ends. blue is configured, so it stays without its device,
+ * and its own tables stay with the default VRF: nothing on the way empties the
+ * queue.
+ */
+static void node_waits_when_its_route_ends(void)
+{
+	device(RED, true);
+	device(BLUE, true);
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+		for (safi_t safi = SAFI_UNICAST; safi <= SAFI_MULTICAST; safi++)
+			assert(zebra_vrf_get_table_with_table_id(afi, safi, VRF_DEFAULT,
+								 vrfs[BLUE].table));
+	SET_FLAG(vrf_lookup_by_name("blue")->status, VRF_CONFIGURED);
+	route(BLUE, 1010, true);
+	queue_waits = true;
+	rib_update_table(zebra_router_find_table(NULL, 1010, AFI_IP, SAFI_UNICAST),
+			 RIB_UPDATE_OTHER, ZEBRA_ROUTE_ALL);
+	check("a node waits: it is in the queue", zrouter.mq->size == 1);
+	device(BLUE, false);
+	check("a node waits: blue's route is gone with blue", routes_in(1010, VRFS) == 0);
+	queue_waits = false;
+	settle();
+	check("a node waits: nothing is left of it after the queue", !empty_destinations(1010));
+	route(RED, 1010, true);
+	check("a node waits: red's table takes a route", routes_in(1010, VRFS) == 1);
+	route(RED, 1010, false);
+
+	/* the same, and red ends before the queue runs */
+	device(BLUE, true);
+	route(BLUE, 1010, true);
+	queue_waits = true;
+	rib_update_table(zebra_router_find_table(NULL, 1010, AFI_IP, SAFI_UNICAST),
+			 RIB_UPDATE_OTHER, ZEBRA_ROUTE_ALL);
+	device(BLUE, false);
+	device(RED, false);
+	queue_waits = false;
+	settle();
+	check("a node waits: nothing is left of it when red ends before the queue runs",
+	      !empty_destinations(1010));
+}
+
+/* The next hop red's client asked about is resolved by a route. */
+static bool resolved(const struct rnh *rnh)
+{
+	return rnh->state;
+}
+
+/*
+ * blue has the default route of red's table, and a next hop of red hangs on
+ * it. It is looked at again when blue ends.
+ */
+static void next_hop_on_a_default_route(void)
+{
+	static struct zserv client = { .proto = ZEBRA_ROUTE_SHARP, .sock = -1 };
+	struct nexthop nh = { .type = NEXTHOP_TYPE_BLACKHOLE, .bh_type = BLACKHOLE_NULL };
+	struct prefix p, all;
+	struct route_node *rn;
+	struct route_entry *re;
+	struct rnh *rnh;
+
+	assert(str2prefix("192.0.2.9/32", &p) && str2prefix("0.0.0.0/0", &all));
+	device(RED, true);
+	device(BLUE, true);
+	nh.vrf_id = vrfs[BLUE].vrf_id;
+	rib_add(AFI_IP, SAFI_UNICAST, vrfs[BLUE].vrf_id, ZEBRA_ROUTE_STATIC, 0, ZEBRA_FLAG_TABLEID,
+		&all, NULL, &nh, 0, 1010, 0, 0, 1, 0, false, false);
+	settle();
+	rn = route_node_lookup(zebra_router_find_table(NULL, 1010, AFI_IP, SAFI_UNICAST), &all);
+	assert(rn);
+	/* the kernel took it */
+	RNODE_FOREACH_RE (rn, re) {
+		struct nexthop *hop;
+
+		UNSET_FLAG(re->status, ROUTE_ENTRY_QUEUED);
+		SET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
+		for (ALL_NEXTHOPS(re->nhe->nhg, hop))
+			SET_FLAG(hop->flags, NEXTHOP_FLAG_FIB);
+	}
+
+	rnh = zebra_add_rnh(&p, vrfs[RED].vrf_id, SAFI_UNICAST, &client, false, true);
+	assert(rnh);
+	zebra_evaluate_rnh(zvrf_of(RED), AFI_IP, 1, &p, SAFI_UNICAST);
+	check("a next hop on a default route: blue's route resolves it", resolved(rnh));
+	device(BLUE, false);
+	check("a next hop on a default route: it is not resolved without blue", !resolved(rnh));
+	route_unlock_node(rn);
+}
+
 /*
  * Every order of four events, each sequence behind the one before: red and
  * blue come or go, the default VRF and blue have a route into red's table or
@@ -498,6 +603,8 @@ int main(int argc, char **argv)
 	routes_stay = true;
 	in_child("end of zebra at its start, its routes stay: ran to the end",
 		 zebra_ends_at_the_start);
+	in_child("a node waits: ran to the end", node_waits_when_its_route_ends);
+	in_child("a next hop on a default route: ran to the end", next_hop_on_a_default_route);
 	in_child("every order: ran to the end", every_order);
 	printf("-- the queue waits\n");
 	queue_waits = true;
