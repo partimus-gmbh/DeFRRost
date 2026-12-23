@@ -2671,6 +2671,9 @@ static void zebra_evpn_local_es_update(struct zebra_if *zif)
 
 	if (!zebra_evpn_is_if_es_capable(zif))
 		return;
+	/* the configuration came first: zebra_evpn_if_init() follows when it is a bond */
+	if (!old_es && zif->zif_type != ZEBRA_IF_BOND)
+		return;
 
 	if (memcmp(&zif->es_info.esi, zero_esi, sizeof(*zero_esi))) {
 		esi = &zif->es_info.esi;
