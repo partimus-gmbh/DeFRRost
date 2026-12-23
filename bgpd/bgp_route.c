@@ -4835,7 +4835,8 @@ bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi)
 
 /*
  * Whether zebra is told now that the routes of a table are complete: its
- * wait ended and it waits for no EVPN wait. The L2VPN EVPN table of a
+ * wait ended, every path it deferred is selected and it waits for no EVPN
+ * wait. zebra sweeps what was not sent again then. The L2VPN EVPN table of a
  * restarter is the EVPN wait itself: it ends only after it opened, or when
  * it can no longer open.
  */
@@ -4843,7 +4844,8 @@ static bool bgp_gr_table_completes(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
 
-	if (gr_info->route_sync_tier2 || !BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi))
+	if (gr_info->route_sync_tier2 || !BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi) ||
+	    gr_info->gr_deferred)
 		return false;
 
 	if (afi == AFI_L2VPN && safi == SAFI_EVPN)
@@ -4856,8 +4858,8 @@ static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void);
 
 /*
  * A graceful restarter without a peer to wait for: the wait of every table
- * opens and ends at once. A table that holds imports of EVPN routes stays
- * pending until the EVPN wait has ended.
+ * opens and ends at once, and what the table deferred is selected. A table that
+ * holds imports of EVPN routes stays pending until the EVPN wait has ended.
  */
 void bgp_gr_peerless_start(struct bgp *bgp)
 {
@@ -4875,7 +4877,7 @@ void bgp_gr_peerless_start(struct bgp *bgp)
 	}
 
 	FOREACH_AFI_SAFI_GR (afi, safi)
-		bgp_process_gr_deferral_complete(bgp, afi, safi);
+		bgp_do_deferred_path_selection(bgp, afi, safi);
 }
 
 void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
