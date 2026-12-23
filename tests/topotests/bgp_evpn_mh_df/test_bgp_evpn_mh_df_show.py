@@ -51,8 +51,10 @@ from mh_df_filters import (
     OF_DF,
     OF_NON_DF,
     PEER_MARKER,
+    PERIOD,
     ROWS,
     SOON,
+    es_filter,
     evpn_zebra_es,
     filters_are,
     settled,
@@ -61,9 +63,6 @@ from mh_df_filters import (
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
-
-# a pass is due 30 s after the last one
-PERIOD = 30
 
 
 def setup_module(mod):
@@ -78,10 +77,6 @@ def teardown_module(_mod):
 
 def _tgen():
     return running(ES_LEAVES)
-
-
-def es_filter(leaf):
-    return leaf.vtysh_cmd("show evpn es-filter json", isjson=True)
 
 
 def shown_filters(leaf):

@@ -145,13 +145,9 @@ def topology(es_leaves):
     return build_topo
 
 
-def dataplane(leaf, on_segment):
-    """VRF t1, the bridge, vxlan0 with VNI 100 on VLAN 100, the SVI, the
-    host port and, on_segment, hostbond1 over the leaf's member."""
+def add_vxlan(leaf):
+    "leaf's VXLAN device with VNI 100 on VLAN 100, in the bridge."
     name = leaf.name
-    leaf.cmd_raises("ip link add t1 type vrf table 10")
-    leaf.cmd_raises("ip link set t1 up")
-    add_bridge(leaf)
     if UNDERLAY["device"] == "single":
         leaf.cmd_raises(
             "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning external"
@@ -174,19 +170,32 @@ def dataplane(leaf, on_segment):
         leaf.cmd_raises("bridge vlan del vid 1 dev %s" % dev)
         leaf.cmd_raises("bridge vlan add vid %d pvid untagged dev %s" % (VNI, dev))
         leaf.cmd_raises("ip link set %s up" % dev)
+
+
+def add_segment_bond(leaf):
+    "hostbond1 over the leaf's member, in the bridge."
+    leaf.cmd_raises("ip link add %s type bond mode active-backup miimon 100" % ES_IF)
+    leaf.cmd_raises("ip link set %s down" % member(leaf.name))
+    leaf.cmd_raises("ip link set %s master %s" % (member(leaf.name), ES_IF))
+    leaf.cmd_raises("ip link set %s up" % member(leaf.name))
+    access_port(leaf, ES_IF, VNI)
+
+
+def dataplane(leaf, on_segment):
+    """VRF t1, the bridge, vxlan0 with VNI 100 on VLAN 100, the SVI, the
+    host port and, on_segment, hostbond1 over the leaf's member."""
+    name = leaf.name
+    leaf.cmd_raises("ip link add t1 type vrf table 10")
+    leaf.cmd_raises("ip link set t1 up")
+    add_bridge(leaf)
+    add_vxlan(leaf)
     leaf.cmd_raises("bridge vlan add vid %d dev bridge self" % VNI)
     leaf.cmd_raises("ip link add link bridge name vlan%d type vlan id %d" % (VNI, VNI))
     leaf.cmd_raises("ip link set vlan%d master t1" % VNI)
     leaf.cmd_raises("ip addr add %s/24 dev vlan%d" % (SVI_IP[name], VNI))
     leaf.cmd_raises("ip link set vlan%d up" % VNI)
     if on_segment:
-        leaf.cmd_raises(
-            "ip link add %s type bond mode active-backup miimon 100" % ES_IF
-        )
-        leaf.cmd_raises("ip link set %s down" % member(name))
-        leaf.cmd_raises("ip link set %s master %s" % (member(name), ES_IF))
-        leaf.cmd_raises("ip link set %s up" % member(name))
-        access_port(leaf, ES_IF, VNI)
+        add_segment_bond(leaf)
     access_port(leaf, host_port(name), VNI)
 
 
@@ -226,7 +235,8 @@ def start(mod, es_leaves, family=4, device="single"):
         dataplane(tgen.gears[name], name in es_leaves)
     for name in es_leaves + (REMOTE, "spine"):
         tgen.gears[name].load_frr_config(
-            os.path.join(confdir, name, "frr.conf"), extra_daemons=[("bgpd", "--model")]
+            os.path.join(confdir, name, "frr.conf"),
+            extra_daemons=[("bgpd", "--model")],
         )
     hm_setup(tgen.gears["hm"], es_leaves)
     keep_learned_neighbors(tgen)
@@ -429,6 +439,26 @@ for seq in range(1, count + 1):
     s.send(frame.ljust(60, b"\0"))
 """
 
+# Sends a frame of MAGIC with tag every gap seconds until its standard input
+# closes, and says then how many it sent.
+STREAM = r"""
+import select, socket, struct, sys, time
+
+iface, dst, src = sys.argv[1], bytes.fromhex(sys.argv[2]), bytes.fromhex(sys.argv[3])
+magic, tag, gap = bytes.fromhex(sys.argv[4]), int(sys.argv[5]), float(sys.argv[6])
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind((iface, 0))
+begin, seq = time.monotonic(), 0
+while True:
+    wait = max(0, begin + seq * gap - time.monotonic())
+    if select.select([sys.stdin], [], [], wait)[0]:
+        break
+    seq += 1
+    frame = dst + src + struct.pack("!H", 0x88B5) + magic + struct.pack("!IH", tag, seq)
+    s.send(frame.ljust(60, b"\0"))
+print(seq, flush=True)
+"""
+
 _TAG = [0]
 
 
@@ -482,6 +512,16 @@ class Receiver:
         return self.seqs()
 
 
+def frames_settled(counts):
+    "Waits until none of the functions counts has said anything new for SETTLE seconds."
+    last, quiet_since = None, time.monotonic()
+    while time.monotonic() - quiet_since < SETTLE:
+        now = [count() for count in counts]
+        if now != last:
+            last, quiet_since = now, time.monotonic()
+        time.sleep(0.1)
+
+
 def send_frames(tgen, sender, iface, dst, points, witnesses, count=FRAMES):
     """Send count frames to dst from sender's iface and count them at points,
     [(node, iface)]. Waits until every point of witnesses (a subset of
@@ -521,12 +561,7 @@ def send_frames(tgen, sender, iface, dst, points, witnesses, count=FRAMES):
             if not short or time.monotonic() > deadline:
                 break
             time.sleep(0.1)
-        last, quiet_since = None, time.monotonic()
-        while time.monotonic() - quiet_since < SETTLE:
-            now = [r.seqs() for r in receivers]
-            if now != last:
-                last, quiet_since = now, time.monotonic()
-            time.sleep(0.1)
+        frames_settled([r.seqs for r in receivers])
     finally:
         got = {r.point: r.stop() for r in receivers}
     logger.info(
@@ -551,6 +586,50 @@ def send_frames(tgen, sender, iface, dst, points, witnesses, count=FRAMES):
             got,
         )
     return got
+
+
+class Stream:
+    """Broadcast from h4, one frame every GAP seconds, counted at each member
+    of hm, from now until stop()."""
+
+    GAP = 0.02
+
+    def __init__(self, tgen, es_leaves):
+        _TAG[0] += 1
+        self.points = hm_points(es_leaves)
+        self.receivers = [Receiver(tgen, n, ifc, _TAG[0]) for n, ifc in self.points]
+        host = HOST[REMOTE]
+        iface = host + "-eth0"
+        self.proc = tgen.gears[host].popen(
+            ["python3", "-I", "-S", "-c", STREAM, iface]
+            + [BROADCAST.replace(":", "")]
+            + [mac_of(tgen.gears[host], iface).replace(":", "")]
+            + [MAGIC.hex(), str(_TAG[0]), str(self.GAP)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.got, self.count = {}, 0
+
+    def stop(self):
+        "Ends it. The last frames have a moment to arrive."
+        out, err = self.proc.communicate(timeout=30)
+        frames_settled([r.seqs for r in self.receivers])
+        self.got = {r.point: r.stop() for r in self.receivers}
+        assert self.proc.returncode == 0, "the stream from h4: %s" % err
+        self.count = int(out)
+
+    def through(self, leaf):
+        "The numbers of the frames hm had through leaf."
+        return sorted(self.got[("hm", HM_MEMBER[leaf])])
+
+    def lost_and_doubled(self):
+        "For how many seconds hm had no copy of the frames, and more than one."
+        c = copies(self.got, self.points, self.count)
+        lost, doubled = c.count(0), sum(1 for n in c if n > 1)
+        logger.info("%d frames: %d lost, %d doubled", self.count, lost, doubled)
+        return lost * self.GAP, doubled * self.GAP
 
 
 def copies(got, points, count=FRAMES):

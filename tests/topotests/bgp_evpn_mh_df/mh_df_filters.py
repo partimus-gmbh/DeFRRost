@@ -36,6 +36,24 @@ SOON_CLSACT = 24
 # behind a restart: the start of zebra and bgpd, then 3 s in which all is there
 START = 60
 
+# the leaf that is DF and has no peer: only what the next peer or role needs
+OF_LONE_DF = sorted((MARKER,) + CLEARS)
+# what a new device costs: its clsact, its filters, for a bridge the markers
+NEW = 5
+# a pass is due 30 s after the last one
+PERIOD = 30
+
+# the handle of each, as tc takes it: the one peer has index 1
+HANDLES = {
+    MARKER: "0x60000001",
+    PEER_MARKER: "0x60010001",
+    JUMP: "0x60030001",
+    BIAS_DROP: "0x81000000/0xff000000",
+    NON_DF_DROP: "0x80000000/0x80000000",
+    CLEARS[0]: "0x60040001",
+    CLEARS[1]: "0x60040001",
+}
+
 # zebra's words for the filters
 ROWS = {
     MARKER: "marker",
@@ -48,10 +66,11 @@ ROWS = {
 }
 
 
-def filters(leaf):
-    "The filters at the hooks of the leaf's bridge, VXLAN device and access ports."
+def filters(leaf, devs=None):
+    """The filters at the hooks of devs, by default the leaf's bridge, VXLAN device
+    and access ports."""
     found = []
-    for dev in ("bridge", "vxlan0", ES_IF, host_port(leaf.name)):
+    for dev in devs or ("bridge", "vxlan0", ES_IF, host_port(leaf.name)):
         for hook in ("ingress", "egress"):
             raw = leaf.cmd_raises("tc -j filter show dev %s %s" % (dev, hook)).strip()
             for entry in json.loads(raw) if raw else []:
@@ -61,9 +80,9 @@ def filters(leaf):
     return sorted(found)
 
 
-def filters_are(leaf, want, limit=SOON):
+def filters_are(leaf, want, limit=SOON, devs=None):
     topotest.expect_within(
-        functools.partial(filters, leaf),
+        functools.partial(filters, leaf, devs),
         want,
         limit,
         "%s: the filters of the segment" % leaf.name,
@@ -75,6 +94,10 @@ def settled(tgen):
     ready(tgen, ES_LEAVES)
     filters_are(tgen.gears["leaf1"], OF_DF, START)
     filters_are(tgen.gears["leaf2"], OF_NON_DF, START)
+
+
+def es_filter(leaf):
+    return leaf.vtysh_cmd("show evpn es-filter json", isjson=True)
 
 
 def state(leaf):
