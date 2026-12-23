@@ -2147,9 +2147,10 @@ static void base_has_an_address(void)
 /*
  * An IP address that moves to a local host with another MAC twice, with the
  * EVPN VRF beside the default one: its settings of duplicate address
- * detection count, not those of the VRF the VXLAN device is in.
+ * detection count, not those of the VRF the VXLAN device is in. evpn: that
+ * VRF is selected still when the address moves.
  */
-static bool ip_moves_here_twice(bool detect_evpn, bool detect_default)
+static bool ip_moves_here_twice(bool detect_evpn, bool detect_default, bool evpn)
 {
 	struct ethaddr mac = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x31 } };
 	struct ipaddr ip = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = htonl(0x0a090909) };
@@ -2171,6 +2172,8 @@ static bool ip_moves_here_twice(bool detect_evpn, bool detect_default)
 	zevpn = zebra_evpn_add(7631);
 	bind_to(zevpn, vxlan_new(7631, 60, br));
 	zevpn_set_svi(zevpn->binding, br);
+	if (!evpn)
+		zevpn_domain_select(NULL);
 
 	zebra_evpn_local_neigh_update(zevpn, br, &ip, &mac, false, false, false);
 	for (int i = 0; i < 2; i++) {
@@ -2193,11 +2196,50 @@ static bool ip_moves_here_twice(bool detect_evpn, bool detect_default)
 static void duplicates_by_the_evpn_vrf(void)
 {
 	check("duplicates: on in the EVPN VRF alone, a moving IP address is found",
-	      ip_moves_here_twice(true, false));
+	      ip_moves_here_twice(true, false, true));
 	check("duplicates: off in the EVPN VRF alone, it is not",
-	      !ip_moves_here_twice(false, true));
-	check("duplicates: on in both, it is", ip_moves_here_twice(true, true));
-	check("duplicates: off in both, it is not", !ip_moves_here_twice(false, false));
+	      !ip_moves_here_twice(false, true, true));
+	check("duplicates: on in both, it is", ip_moves_here_twice(true, true, true));
+	check("duplicates: off in both, it is not", !ip_moves_here_twice(false, false, true));
+	check("duplicates: on in both and no EVPN VRF any more, it is not",
+	      !ip_moves_here_twice(true, true, false));
+}
+
+/*
+ * A local neighbor comes and goes whatever zebra has of the VRF the VXLAN
+ * device is in: nothing of it is asked.
+ */
+static void neighbor_without_the_devices_vrf(void)
+{
+	struct ethaddr mac = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x41 } };
+	struct ipaddr ip = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = htonl(0x0a090908) };
+	struct zebra_evpn *zevpn;
+	struct interface *br, *vx;
+	struct vrf *of_device;
+
+	bgp_session();
+	evpn_goes(true);
+	br = bridge_new();
+	vx = vxlan_new(7641, 60, br);
+	zevpn = zebra_evpn_add(7641);
+	bind_to(zevpn, vx);
+	zevpn_set_svi(zevpn->binding, br);
+	of_device = vx->vrf;
+	vx->vrf = vrf_get(7642, "ep-unknown");
+	assert(!vx->vrf->info);
+
+	zebra_evpn_local_neigh_update(zevpn, br, &ip, &mac, false, false, false);
+	check("neighbor: it comes, zebra has nothing of its device's VRF",
+	      zebra_evpn_neigh_lookup(zevpn, &ip));
+	zebra_evpn_neigh_del_ip(zevpn, &ip);
+	check("neighbor: and it goes",
+	      !zebra_evpn_neigh_lookup(zevpn, &ip) && !hashcount(zevpn->mac_table));
+
+	vx->vrf = of_device;
+	zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
+	zebra_evpn_vxlan_del(zevpn);
+	evpn_goes(false);
 }
 
 static unsigned int ra_key(const void *arg)
@@ -2249,6 +2291,7 @@ int main(int argc, char **argv)
 	base_has_an_address();
 	/* before a segment is made: the first one turns the detection off for good */
 	duplicates_by_the_evpn_vrf();
+	neighbor_without_the_devices_vrf();
 	register_refuses_none();
 	mark_over_evpn_off();
 	device_records();
