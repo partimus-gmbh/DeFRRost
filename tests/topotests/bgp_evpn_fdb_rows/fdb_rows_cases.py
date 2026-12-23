@@ -32,6 +32,7 @@ from fdb_rows_common import (  # noqa: E402
     LO,
     NO_ROWS,
     SPARE_VLAN,
+    arrive,
     carrier,
     comes,
     expect,
@@ -257,6 +258,86 @@ def test_from_a_segment_to_the_own_segment(leaves, device):
     here(leaf1, mac, 100, device, "es1", static=True)
     comes(leaf3, mac, until=is_behind(leaf1, mac, 100, remoteVtep=LO["leaf3"]))
     behind(leaf1, mac, 100, device, leaf3)
+
+
+def leaf1_alone_hears(leaves, mac, device):
+    """A host on the segment es1 that speaks to leaf1 alone. leaf2 has it from
+    leaf1, and leaf1 has that from leaf2."""
+    leaf1, leaf2, leaf3 = leaves
+    speak(leaf1, mac, port="es1")
+    expect(
+        is_here(
+            leaf1,
+            mac,
+            100,
+            intf="es1",
+            peerProxy=True,
+            peerActive=None,
+            localInactive=None,
+        ),
+        "leaf1 alone hears %s" % mac,
+    )
+    here(leaf1, mac, 100, device, "es1", static=True)
+    here(leaf2, mac, 100, "vxlan100", "es1", static=True)
+    expect(is_behind(leaf3, mac, 100, remoteEs=ESI["es1"]), "leaf3 has %s" % mac)
+
+
+def test_a_host_leaves_the_segment(leaves, device):
+    """A host on the segment es1 that leaf1 alone hears moves to leaf3's port.
+    It is there after its first word and after each later one: neither leaf of
+    the segment claims it back."""
+    leaf1, leaf2, leaf3 = leaves
+    mac = "00:00:5e:00:53:2a"
+    leaf1_alone_hears(leaves, mac, device)
+
+    def moved():
+        return (
+            is_here(leaf3, mac, 100, intf="p1")()
+            or is_behind(leaf1, mac, 100, remoteVtep=LO["leaf3"])()
+            or is_behind(leaf2, mac, 100, remoteVtep=LO["leaf3"])()
+        )
+
+    sequences = []
+    for word in ("first", "second", "third"):
+        speak(leaf3, mac)
+        topotest.expect_within(moved, None, 10, "%s at leaf3, %s word" % (mac, word))
+        stays(moved, "%s at leaf3 after its %s word" % (mac, word), 3)
+        sequences.append(zebra_mac(leaf3, mac, 100).get("localSequence"))
+    assert sequences == sequences[:1] * 3, "one move, not one for each word"
+    behind(leaf1, mac, 100, device, leaf3)
+    behind(leaf2, mac, 100, "vxlan100", leaf3)
+
+
+def test_frames_for_a_host_that_left_the_segment(leaves, device):
+    """The same move. The hosts behind the leaves of the segment reach the host
+    at leaf3, after one word of it, as they reach one that was always there."""
+    leaf1, leaf2, leaf3 = leaves
+    mac, settled = "00:00:5e:00:53:2b", "00:00:5e:00:53:2e"
+
+    def came(to):
+        return {
+            leaf.name: arrive(leaf, leaf3, to, sender)
+            for leaf, sender in (
+                (leaf1, "00:00:5e:00:53:2c"),
+                (leaf2, "00:00:5e:00:53:2d"),
+            )
+        }
+
+    speak(leaf3, settled)
+    for leaf in (leaf1, leaf2):
+        expect(
+            is_behind(leaf, settled, 100, remoteVtep=LO["leaf3"]),
+            "%s has %s behind leaf3" % (leaf.name, settled),
+        )
+    behind(leaf1, settled, 100, device, leaf3)
+    got = came(settled)
+    assert got == {"leaf1": 5, "leaf2": 5}, "the host that stayed, of 5: %s" % got
+
+    leaf1_alone_hears(leaves, mac, device)
+    speak(leaf3, mac)
+    topotest.sleep(5, "the leaves hear of the move, and of what follows it")
+    got = came(mac)
+    assert got == {"leaf1": 5, "leaf2": 5}, "the host that moved, of 5: %s" % got
 
 
 def test_static_then_learned(leaves, device):
