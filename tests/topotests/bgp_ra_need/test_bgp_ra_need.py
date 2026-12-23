@@ -13,6 +13,7 @@ extended next hop capability resolves.
     r1-eth1  2001:db8:2::1/64
     r1-eth2  2001:db8:3::1/64
     r1-eth3  2001:db8:4::1/64, the operator has router advertisements on
+    r1-eth4  2001:db8:5::1/64, under the device of a virtual router
 
 r1 is alone: what a neighbor needs does not depend on its session. What bgpd
 asked for is "bgpRAConfigured" of an interface in zebra. bgpd reaches zebra
@@ -24,12 +25,19 @@ The settings, each with its states:
 - extended-next-hop of a numbered neighbor unset, true and false, of an
   unnumbered one unset and true (false is refused there)
 - the operator's own advertisements on an interface off and on
+
+vrrpd asks zebra for advertisements too, on the device of an IPv6 virtual
+router while that is master. What one of the two asks for does not end what
+the other one asked for.
 """
 
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from functools import partial
 
 import pytest
@@ -39,7 +47,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import datastore, edit_ok, vrf_xpath
+from lib.mgmt_edit import config, datastore, edit_ok, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -56,12 +64,19 @@ NUMBERED, SECOND, REMOTE = "2001:db8:1::2", "2001:db8:1::3", "2001:db8:9::9"
 # a neighbor on the link of r1-eth2 without extended next hop
 PLAIN = "2001:db8:3::2"
 
+# the device of the virtual router and the interface it is on
+VIRTUAL, VIRTUAL_LINK = "r1-vrrp6-5", "r1-eth4"
+VRID = 5
+VIRTUAL_ADDRESS = "2001:db8:5::fe"
+# bgpd ends what an earlier bgpd left when it runs for 30 seconds
+SETTLED = 30
+
 RELAY_SOCKET = "/var/run/frr/zapi-relay.sock"
 RELAY = {}
 
 
 def setup_module(mod):
-    tgen = Topogen({"s%d" % number: ("r1",) for number in range(1, 5)}, mod.__name__)
+    tgen = Topogen({"s%d" % number: ("r1",) for number in range(1, 6)}, mod.__name__)
     tgen.start_topology()
     r1 = tgen.gears["r1"]
     RELAY["process"] = r1.popen(
@@ -78,7 +93,7 @@ def setup_module(mod):
     assert relay_says() == "join"
     r1.load_frr_config(
         os.path.join(CWD, "r1/frr.conf"),
-        extra_daemons=[("bgpd", "--model -z " + RELAY_SOCKET)],
+        extra_daemons=[("bgpd", "--model -z " + RELAY_SOCKET), "vrrpd"],
     )
     tgen.start_router()
 
@@ -106,6 +121,19 @@ def expect(func, count=40):
     "Poll func until it returns None, fail with its last answer."
     _, result = topotest.run_and_expect(func, None, count=count, wait=1)
     assert result is None, result
+
+
+def stays(func, seconds):
+    "func returns None now and each second until seconds have passed."
+    end = time.monotonic() + seconds
+
+    def held():
+        found = func()
+        assert found is None, found
+        return time.monotonic() >= end
+
+    done, _ = topotest.run_and_expect(held, True, count=2 * seconds + 60, wait=1)
+    assert done, "not watched for {} seconds".format(seconds)
 
 
 #
@@ -158,6 +186,27 @@ def resolved(r1, address):
 def advertises(r1, interface):
     "Whether zebra advertises on interface, for whomever."
     return "ndRouterAdvertisementsSent" in interfaces(r1)[interface]
+
+
+def goes_on(r1, interface):
+    "None when zebra advertises on interface, for whomever."
+    return None if advertises(r1, interface) else "nothing sent on " + interface
+
+
+def ended(r1, interface):
+    "None when zebra does not advertise on interface, for nobody."
+    return "still sent on " + interface if advertises(r1, interface) else None
+
+
+def zebra_log(r1):
+    return r1.net.getLog("log", "zebra") or ""
+
+
+def stops(r1, interface, since):
+    "What bgpd asked zebra to stop on interface after the first since octets of its log."
+    index = interfaces(r1)[interface]["index"]
+    asked = "IF %d RA disable from client bgp," % index
+    return [line for line in zebra_log(r1)[since:].splitlines() if asked in line]
 
 
 #
@@ -497,6 +546,203 @@ def test_neighbor_goes_without_bgpd(r1, kind, restarter):
     expect(partial(starts_on, r1, ETH2), count=90)
     # a new bgpd waits before it ends what it did not start
     expect(partial(advertises_on, r1, ETH1, ETH2), count=60)
+
+
+@contextmanager
+def restarted(r1):
+    """bgpd alone is killed and starts again after the body, and zebra has what
+    the new one asked for r1-eth2."""
+    r1.net.killRouterDaemons(["bgpd"])
+    try:
+        yield
+        add_unnumbered(r1, ETH2)
+    finally:
+        error = r1.net.startRouterDaemons(["bgpd"], replay_config=False)
+        assert error == "", error
+    expect(partial(first_configuration_sent, r1))
+    expect(partial(starts_on, r1, ETH2), count=90)
+
+
+def test_needed_over_a_restart_of_bgpd(r1):
+    """bgpd starts again with graceful restart, and zebra kept the
+    advertisements a numbered neighbor needs. The new bgpd learns only from
+    zebra's answer which interface that is: it asks for no stop there, not
+    before the answer and not later."""
+    # zebra logs each request for advertisements
+    r1.vtysh_cmd("debug zebra events")
+    restart_mode(r1, "restarter")
+    add_numbered(r1, NUMBERED)
+    expect(partial(resolved, r1, NUMBERED))
+    expect(partial(advertises_on, r1, ETH0))
+    since = len(zebra_log(r1))
+    with restarted(r1):
+        assert advertises_on(r1, ETH0) is None
+    expect(partial(resolved, r1, NUMBERED))
+
+    def kept():
+        found = stops(r1, ETH0, since)
+        return "\n".join(found) if found else advertises_on(r1, ETH0, ETH2)
+
+    stays(kept, SETTLED + 10)
+    # the log does tell a stop
+    remove_numbered(r1, NUMBERED)
+    expect(partial(advertises_on, r1, ETH2))
+    assert stops(r1, ETH0, since)
+
+
+#
+# Beside a virtual router of vrrpd
+#
+
+
+def virtual_router_state(r1):
+    routers = r1.vtysh_cmd("show vrrp json", isjson=True)
+    states = {router["vrid"]: router["v6"]["status"] for router in routers}
+    return states.get(VRID)
+
+
+def is_master(r1):
+    "None when the virtual router is master and advertised for."
+    state = virtual_router_state(r1)
+    if state != "Master":
+        return "the virtual router is {}".format(state)
+    return goes_on(r1, VIRTUAL)
+
+
+def interface_config(r1, interface, *lines):
+    text = "\n ".join(("interface " + interface,) + lines)
+    config(r1, "configure terminal\n%s\n" % text)
+
+
+def end_virtual_router(r1):
+    interface_config(r1, VIRTUAL_LINK, "no vrrp %d" % VRID)
+
+
+@pytest.fixture(name="virtual")
+def fixture_virtual(r1):
+    "r1 with an IPv6 virtual router that is master."
+    r1.cmd_raises(
+        "ip link add %s link %s address 00:00:5e:00:02:%02x type macvlan mode bridge"
+        % (VIRTUAL, VIRTUAL_LINK, VRID)
+    )
+    r1.cmd_raises("ip -6 addr add %s/64 dev %s nodad" % (VIRTUAL_ADDRESS, VIRTUAL))
+    r1.cmd_raises("ip link set %s up" % VIRTUAL)
+    interface_config(
+        r1,
+        VIRTUAL_LINK,
+        "vrrp %d version 3" % VRID,
+        "vrrp %d ipv6 %s" % (VRID, VIRTUAL_ADDRESS),
+    )
+    try:
+        expect(partial(is_master, r1))
+        yield r1
+    finally:
+        if virtual_router_state(r1):
+            end_virtual_router(r1)
+        expect(lambda: "still there" if virtual_router_state(r1) else None)
+        r1.run("ip link del " + VIRTUAL)
+
+
+def needs_virtual(r1, kind):
+    "A neighbor of kind needs the device of the virtual router."
+    if kind == "unnumbered":
+        add_unnumbered(r1, VIRTUAL)
+    else:
+        r1.cmd_raises("ip -6 route add %s/128 dev %s" % (REMOTE, VIRTUAL))
+        add_numbered(r1, REMOTE, remote_as=65001)
+        expect(partial(resolved, r1, REMOTE))
+    expect(partial(starts_on, r1, VIRTUAL))
+
+
+def leaves_virtual(r1, kind):
+    if kind == "unnumbered":
+        remove_unnumbered(r1, VIRTUAL)
+    else:
+        remove_numbered(r1, REMOTE)
+
+
+def test_virtual_router_alone(virtual):
+    "The advertisements of a virtual router last as long as it is master."
+    settle(virtual)
+    assert is_master(virtual) is None
+    end_virtual_router(virtual)
+    expect(partial(ended, virtual, VIRTUAL))
+
+
+@pytest.mark.parametrize("kind", ["unnumbered", "numbered"])
+def test_virtual_router_stays_when_neighbor_goes(virtual, kind):
+    needs_virtual(virtual, kind)
+    leaves_virtual(virtual, kind)
+    settle(virtual)
+    assert is_master(virtual) is None
+    end_virtual_router(virtual)
+    expect(partial(ended, virtual, VIRTUAL))
+
+
+def test_neighbor_stays_when_virtual_router_goes(virtual):
+    """An unnumbered neighbor on the device needs them the same when the
+    virtual router is gone, and vrrpd has turned the device off."""
+    needs_virtual(virtual, "unnumbered")
+    end_virtual_router(virtual)
+    expect(lambda: "still there" if virtual_router_state(virtual) else None)
+    settle(virtual)
+    assert starts_on(virtual, VIRTUAL) is None
+    assert goes_on(virtual, VIRTUAL) is None
+    leaves_virtual(virtual, "unnumbered")
+    expect(partial(ended, virtual, VIRTUAL))
+
+
+@pytest.mark.parametrize("kind", ["unnumbered", "numbered"])
+def test_virtual_router_stays_when_bgpd_ends(virtual, kind):
+    """bgpd ends in order and with it what it asked for. The virtual router on
+    the same device goes on advertising."""
+    needs_virtual(virtual, kind)
+    add_unnumbered(virtual, ETH1)
+    expect(partial(starts_on, virtual, ETH1))
+    bgpd = dict(virtual.net.listDaemons())["bgpd"]
+    try:
+        assert bgpd.signal(signal.SIGTERM), "bgpd ended before"
+        assert bgpd.wait(30), "bgpd did not end within 30 s of SIGTERM"
+        virtual.net.daemonsEndedByTest(["bgpd"])
+        # what bgpd asked last has reached zebra
+        expect(partial(ended, virtual, ETH1))
+        stays(partial(is_master, virtual), 5)
+    finally:
+        error = virtual.net.startRouterDaemons(["bgpd"], replay_config=False)
+        assert error == "", error
+        expect(partial(starts_on, virtual, ETH1), count=90)
+
+
+@pytest.mark.parametrize("restarter", [True, False])
+def test_virtual_router_over_a_restart_of_bgpd(virtual, restarter):
+    """bgpd is killed and starts again. A new bgpd ends what no neighbor needs
+    on every interface: the virtual router goes on advertising."""
+    restart_mode(virtual, "restarter" if restarter else None)
+    with restarted(virtual):
+        assert is_master(virtual) is None
+    assert is_master(virtual) is None
+    sent = interfaces(virtual)[VIRTUAL]["ndRouterAdvertisementsSent"]
+    stays(partial(is_master, virtual), SETTLED + 10)
+    assert interfaces(virtual)[VIRTUAL]["ndRouterAdvertisementsSent"] > sent
+
+
+def test_operator_setting_ends_beside_virtual_router(virtual):
+    """The operator's own setting and interval on the device end: the virtual
+    router goes on advertising, not less often than it asked for."""
+
+    def interval():
+        return interfaces(virtual)[VIRTUAL].get("ndRouterAdvertisementsIntervalSecs")
+
+    asked = interval()
+    interface_config(
+        virtual, VIRTUAL, "no ipv6 nd suppress-ra", "ipv6 nd ra-interval 77"
+    )
+    expect(lambda: None if interval() == 77 else interval())
+    interface_config(virtual, VIRTUAL, "no ipv6 nd ra-interval", "ipv6 nd suppress-ra")
+    expect(lambda: None if interval() != 77 else "still 77 s")
+    settle(virtual)
+    assert is_master(virtual) is None
+    assert interval() <= asked
 
 
 if __name__ == "__main__":
