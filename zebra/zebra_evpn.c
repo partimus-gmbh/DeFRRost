@@ -1160,6 +1160,8 @@ int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, int uninstall, struct l2vn
 		return -1;
 
 	for (zvtep = zevpn->vteps; zvtep; zvtep = zvtep_next) {
+		if (l2_wctx && zebra_evpn_sweep_turn_over(l2_wctx->left))
+			break;
 		zvtep_next = zvtep->next;
 		/*
 		 * Skip if we are doing stale cleanup, but this entry is not
@@ -1168,6 +1170,8 @@ int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, int uninstall, struct l2vn
 		if (l2_wctx && l2_wctx->gr_stale_cleanup &&
 		    (zvtep->gr_refresh_time >= l2_wctx->gr_cleanup_time))
 			continue;
+		if (l2_wctx)
+			zebra_evpn_sweep_row_ends(l2_wctx->left);
 
 		if (uninstall)
 			zebra_evpn_vtep_uninstall(zevpn, &zvtep->vtep_ip);
@@ -1550,6 +1554,17 @@ void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethad
 }
 
 /************************** EVPN BGP config management ************************/
+/*
+ * 5000 rows with their device rows are some 30 ms of the main thread. More of
+ * them in one go keep the sessions and the kernel's messages waiting.
+ */
+#define ZEBRA_EVPN_SWEEP_ROWS 5000
+
+unsigned int zebra_evpn_sweep_rows(void)
+{
+	return ZEBRA_EVPN_SWEEP_ROWS;
+}
+
 void zebra_evpn_cfg_cleanup(struct zebra_evpn *zevpn, void *ctxt)
 {
 	struct l2vni_walk_ctx *wctx = ctxt;

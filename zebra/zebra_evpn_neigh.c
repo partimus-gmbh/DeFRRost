@@ -999,6 +999,8 @@ void zebra_evpn_neigh_del_all(struct zebra_evpn *zevpn, int uninstall, int upd_c
 		bool hit_local = (flags & DEL_LOCAL_NEIGH) && (n->flags & ZEBRA_NEIGH_LOCAL);
 		bool hit_remote = (flags & DEL_REMOTE_NEIGH) && (n->flags & ZEBRA_NEIGH_REMOTE);
 
+		if (l2_wctx && zebra_evpn_sweep_turn_over(l2_wctx->left))
+			break;
 		if (!hit_local && !hit_remote)
 			continue;
 
@@ -1010,6 +1012,8 @@ void zebra_evpn_neigh_del_all(struct zebra_evpn *zevpn, int uninstall, int upd_c
 		    CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) &&
 		    (n->gr_refresh_time >= l2_wctx->gr_cleanup_time))
 			continue;
+		if (l2_wctx)
+			zebra_evpn_sweep_row_ends(l2_wctx->left);
 
 		if (upd_client && (n->flags & ZEBRA_NEIGH_LOCAL))
 			zebra_evpn_neigh_send_del_to_client(n, n->state, false /*force*/);

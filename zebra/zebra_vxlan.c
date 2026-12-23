@@ -2604,6 +2604,8 @@ struct l3vni_walk_ctx {
 	struct zebra_l3vni *zl3vni;
 	bool gr_stale_cleanup;
 	uint64_t gr_cleanup_time;
+	/* as in struct l2vni_walk_ctx */
+	unsigned int *left;
 };
 
 /*
@@ -2622,7 +2624,7 @@ static void zl3vni_nh_release_client(struct zebra_neigh *n, uint64_t cleanup_tim
 }
 
 /* delete and uninstall rmac hash entry */
-static void zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
+static int zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 {
 	struct zebra_mac *zrmac = NULL;
 	struct zebra_l3vni *zl3vni = NULL;
@@ -2631,17 +2633,22 @@ static void zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 	zrmac = (struct zebra_mac *)bucket->data;
 	zl3vni = wctx->zl3vni;
 
+	if (zebra_evpn_sweep_turn_over(wctx->left))
+		return HASHWALK_ABORT;
+
 	/*
 	 * If we are doing stale cleanup but this RMAC is not
 	 * marked stale, or a next hop that stays has it, then do not delete it
 	 */
 	if (wctx->gr_stale_cleanup &&
 	    (zrmac->gr_refresh_time >= wctx->gr_cleanup_time || listcount(zrmac->nh_list)))
-		return;
+		return HASHWALK_CONTINUE;
+	zebra_evpn_sweep_row_ends(wctx->left);
 
 	zl3vni_rmac_uninstall(zl3vni, zrmac);
 
 	zl3vni_rmac_del(zl3vni, zrmac);
+	return HASHWALK_CONTINUE;
 }
 
 /* delete and uninstall nh hash entry */
@@ -2650,6 +2657,10 @@ static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_n
 	struct zebra_l3vni *zl3vni = NULL;
 
 	zl3vni = (struct zebra_l3vni *)wctx->zl3vni;
+
+	/* before its holds end: without them its own age would decide in the next turn */
+	if (zebra_evpn_sweep_turn_over(wctx->left))
+		return;
 
 	/*
 	 * A stale cleanup leaves a next hop that somebody still has, and one
@@ -2664,6 +2675,7 @@ static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_n
 			return;
 		}
 	}
+	zebra_evpn_sweep_row_ends(wctx->left);
 
 	zl3vni_nh_uninstall(zl3vni, n);
 	zl3vni_nh_del(zl3vni, n);
@@ -2675,7 +2687,7 @@ void zl3vni_remote_flush(struct zebra_l3vni *zl3vni)
 	struct l3vni_walk_ctx wctx = { .zl3vni = zl3vni };
 	struct zebra_neigh *n;
 
-	hash_iterate(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &wctx);
+	hash_walk(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &wctx);
 	frr_each_safe (zebra_neigh_db, zl3vni->nh_table, n)
 		zl3vni_del_nh_hash_entry(&wctx, n);
 }
@@ -6633,11 +6645,13 @@ void zebra_vxlan_sg_replay(ZAPI_HANDLER_ARGS)
 
 
 /* What bgpd told of the L2 instances goes, of a stale sweep what it did not tell again. */
-static void zebra_evpn_l2_cfg_cleanup(bool stale_cleanup, uint64_t gr_cleanup_time)
+static void zebra_evpn_l2_cfg_cleanup(bool stale_cleanup, uint64_t gr_cleanup_time,
+				      unsigned int *left)
 {
 	struct l2vni_walk_ctx wctx = {
 		.gr_stale_cleanup = stale_cleanup,
 		.gr_cleanup_time = gr_cleanup_time,
+		.left = left,
 	};
 
 	zevpn_l2_walk(zebra_evpn_cfg_cleanup, &wctx);
@@ -6645,7 +6659,7 @@ static void zebra_evpn_l2_cfg_cleanup(bool stale_cleanup, uint64_t gr_cleanup_ti
 
 /* The same of the L3VNI of a specific VRF */
 static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanup,
-				       uint64_t gr_cleanup_time)
+				       uint64_t gr_cleanup_time, unsigned int *left)
 {
 	struct zebra_l3vni *zl3vni = NULL;
 
@@ -6660,28 +6674,45 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 		l3wctx.zl3vni = zl3vni;
 		l3wctx.gr_stale_cleanup = stale_cleanup;
 		l3wctx.gr_cleanup_time = gr_cleanup_time;
+		l3wctx.left = left;
 
 		/* the next hops that bgpd did not tell again */
 		frr_each_safe (zebra_neigh_db, zl3vni->nh_table, n)
 			zl3vni_del_nh_hash_entry(&l3wctx, n);
 		/* and the router MACs, but those of a next hop that stays */
-		hash_iterate(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &l3wctx);
+		hash_walk(zl3vni->rmac_table, zl3vni_del_rmac_hash_entry, &l3wctx);
 	}
 }
+
+/*
+ * A stale sweep that is not at its end. It ends zebra_evpn_sweep_rows() rows in
+ * one turn of the main thread, and the next turn waits behind the events that
+ * are there by then. Each turn starts over and asks every row anew, so it
+ * knows nothing of the one before that could be wrong by now: what bgpd said
+ * meanwhile stays, and an instance or a device that ended has no rows.
+ */
+static struct {
+	/* a row nobody said since goes: the latest time any start asked for, 0 at the end */
+	uint64_t up_to;
+	struct event *turn;
+} zevpn_sweep;
 
 /*
  * zebra takes rows in for as long as it runs after a graceful start: a device,
  * a bridge domain or bgpd can come after the grace, whose sweep is over then.
  * What came later is swept a second after its first row. That needs no word
  * from the reads: no row waits for another one, and what a read brings behind
- * the sweep starts the second again.
+ * the sweep starts the second again. What a sweep left over then waits with it:
+ * its next turn would not know such a row from an old one.
  */
 #define ZEVPN_LATE_SWEEP_SEC 1
 static struct event *zevpn_late_sweep_timer;
 
+/* The second is over, or a sweep goes on */
 static void zebra_evpn_late_sweep(struct event *event)
 {
-	zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
+	if (!zebra_router_in_shutdown())
+		zebra_evpn_stale_entries_cleanup(zrouter.startup_time);
 }
 
 /*
@@ -6692,9 +6723,12 @@ static void zebra_evpn_late_sweep(struct event *event)
 void zebra_evpn_restored(uint64_t *refreshed)
 {
 	*refreshed = 0;
-	/* the sweep of the grace is still to come, or none is wanted any more */
-	if (!zrouter.rib_sweep_time || zebra_router_in_shutdown())
+	if (zebra_router_in_shutdown())
 		return;
+	/* the sweep of the grace is still to come and takes it, unless one is under way */
+	if (!zrouter.rib_sweep_time && !event_is_scheduled(zevpn_sweep.turn))
+		return;
+	event_cancel(&zevpn_sweep.turn);
 	event_add_timer(zrouter.master, zebra_evpn_late_sweep, NULL, ZEVPN_LATE_SWEEP_SEC,
 			&zevpn_late_sweep_timer);
 }
@@ -6705,16 +6739,21 @@ bool zebra_evpn_is_restored(uint64_t refreshed)
 }
 
 /*
- * Cleanup stale EVPN entries in VRF
+ * Cleanup stale EVPN entries in all VRFs: the first turn of a sweep, or the
+ * next one of the sweep under way, which then asks for the later of both times.
  */
 void zebra_evpn_stale_entries_cleanup(uint64_t gr_cleanup_time)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
+	unsigned int left = zebra_evpn_sweep_rows();
+
+	zevpn_sweep.up_to = MAX(zevpn_sweep.up_to, gr_cleanup_time);
+	gr_cleanup_time = zevpn_sweep.up_to;
 
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("EVPN-GR: Cleaning up stale entries in all VRFs");
-	zebra_evpn_l2_cfg_cleanup(true, gr_cleanup_time);
+	zebra_evpn_l2_cfg_cleanup(true, gr_cleanup_time, &left);
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		if (IS_ZEBRA_DEBUG_EVENT)
@@ -6725,8 +6764,15 @@ void zebra_evpn_stale_entries_cleanup(uint64_t gr_cleanup_time)
 
 		zvrf = vrf->info;
 		if (zvrf)
-			zebra_evpn_vrf_cfg_cleanup(zvrf, true, gr_cleanup_time);
+			zebra_evpn_vrf_cfg_cleanup(zvrf, true, gr_cleanup_time, &left);
 	}
+
+	if (zebra_evpn_sweep_turn_over(&left)) {
+		event_add_event(zrouter.master, zebra_evpn_late_sweep, NULL, 0, &zevpn_sweep.turn);
+		return;
+	}
+	event_cancel(&zevpn_sweep.turn);
+	zevpn_sweep.up_to = 0;
 }
 
 /* Cleanup BGP EVPN configuration upon client disconnect */
@@ -6743,12 +6789,12 @@ static int zebra_evpn_bgp_cfg_clean_up(struct zserv *client)
 	zsvc_irb_devices_schedule();
 	/* a source change no event took up yet is settled here */
 	zevpn_source_settle();
-	zebra_evpn_l2_cfg_cleanup(false, 0);
+	zebra_evpn_l2_cfg_cleanup(false, 0, NULL);
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		zvrf = vrf->info;
 		if (zvrf)
-			zebra_evpn_vrf_cfg_cleanup(zvrf, false, 0);
+			zebra_evpn_vrf_cfg_cleanup(zvrf, false, 0, NULL);
 	}
 
 	return 0;

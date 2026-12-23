@@ -1426,14 +1426,17 @@ static bool zebra_evpn_check_mac_del_from_db(struct mac_walk_ctx *wctx, struct z
 /*
  * Free MAC hash entry (callback)
  */
-static void zebra_evpn_mac_del_hash_entry(struct hash_bucket *bucket, void *arg)
+static int zebra_evpn_mac_del_hash_entry(struct hash_bucket *bucket, void *arg)
 {
 	struct mac_walk_ctx *wctx = arg;
 	struct zebra_mac *mac = bucket->data;
 	bool uninstall;
 
+	if (zebra_evpn_sweep_turn_over(wctx->left))
+		return HASHWALK_ABORT;
 	if (!zebra_evpn_check_mac_del_from_db(wctx, mac, &uninstall))
-		return;
+		return HASHWALK_CONTINUE;
+	zebra_evpn_sweep_row_ends(wctx->left);
 
 	if (wctx->upd_client && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
 		zebra_evpn_mac_send_del_to_client(mac, false);
@@ -1449,7 +1452,7 @@ static void zebra_evpn_mac_del_hash_entry(struct hash_bucket *bucket, void *arg)
 
 	zebra_evpn_mac_del(wctx->zevpn, mac);
 
-	return;
+	return HASHWALK_CONTINUE;
 }
 
 /*
@@ -1471,9 +1474,10 @@ void zebra_evpn_mac_del_all(struct zebra_evpn *zevpn, int uninstall, int upd_cli
 	if (l2_wctx) {
 		wctx.gr_stale_cleanup = l2_wctx->gr_stale_cleanup;
 		wctx.gr_cleanup_time = l2_wctx->gr_cleanup_time;
+		wctx.left = l2_wctx->left;
 	}
 
-	hash_iterate(zevpn->mac_table, zebra_evpn_mac_del_hash_entry, &wctx);
+	hash_walk(zevpn->mac_table, zebra_evpn_mac_del_hash_entry, &wctx);
 }
 
 /*
