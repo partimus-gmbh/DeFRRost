@@ -655,6 +655,105 @@ static void late_tenant(void)
 	if_delete(&svi);
 }
 
+/* The place of the first message from first on that starts with text, the count for none */
+static unsigned int sent_place(unsigned int first, const char *text)
+{
+	unsigned int i;
+
+	for (i = first; i < sent_count(); i++)
+		if (!strncmp(sent_at(i)->text, text, strlen(text)))
+			break;
+	return i;
+}
+
+/* The request made behind the message first ends: its DONE waits for zebra's IRB work. */
+static void request_end(unsigned int first)
+{
+	for (int i = 0; i < 200 && sent_place(first, "DONE ") == sent_count(); i++)
+		zebra_settle();
+}
+
+/* A request whose name differs from the instance's in one part gets its end and nothing else. */
+static void other_name_asked(void)
+{
+	struct interface *svi = svi_new(RED_ID),
+			 *vx = vxlan_new("vx-l3", false, RED_L3VNI, L3_VLAN);
+	struct interface *l3svi = red_svi_new("svi-l3", L3_VLAN);
+	struct zapi_evpn_name l3, l2, names[6];
+	unsigned int first, i;
+	bool alone = true;
+	char got[512], own[2][512];
+
+	svi_up(l3svi, true);
+	declare_red(RED_L3_JSON("4001"), RED_BD_JSON("bd100", "100"));
+	zapi_evpn_name_l3(&l3, "dc", "RED", RED_L3VNI);
+	zapi_evpn_name_l2(&l2, "dc", "bd100", "RED", BD_VNI);
+	for (i = 0; i < array_size(names); i++)
+		names[i] = i < 2 ? l3 : l2;
+	names[0].domain[0] = 'x';
+	names[1].entry[0] = 'x';
+	names[2].domain[0] = 'x';
+	names[3].entry[0] = 'x';
+	names[4].tenant[0] = 'x';
+	names[5].tenant[0] = '\0';
+	for (i = 0; i < array_size(names); i++) {
+		first = sent_count();
+		bgpd_ask_name(&names[i]);
+		request_end(first);
+		sent_text(first, got, sizeof(got));
+		alone &= !strncmp(got, "DONE vrf 0 ", strlen("DONE vrf 0 "));
+	}
+	check("a request whose name differs in one part gets its DONE alone", alone ? "yes" : "no",
+	      "yes");
+	for (i = 0; i < 2; i++) {
+		first = sent_count();
+		bgpd_ask_name(i ? &l2 : &l3);
+		request_end(first);
+		sent_text(first, own[i], sizeof(own[i]));
+	}
+	check("a request for the L3VNI brings no subnet",
+	      strstr(own[0], "L3VNI_ADD ") && !strstr(own[0], "PREFIX_ADD") ? "yes" : own[0],
+	      "yes");
+	check("a request for the bridge domain brings its subnet, its device down", own[1],
+	      "PREFIX_ADD vrf 10 10.1.0.0/24; DONE vrf 0 l2vni vni 100");
+	declare_red(RED_JSON, "");
+	red_svi_free(l3svi);
+	vxlan_free(vx);
+	if_delete(&svi);
+}
+
+/*
+ * One commit ends the announcement of bd100's subnet, bd100 stays, and gives
+ * RED another L3VNI: a bgpd that has applied it announces what it has of the
+ * tenant when the L3VNI is added.
+ */
+static void subnet_off_with_l3vni(void)
+{
+	struct interface *svi = svi_new(RED_ID),
+			 *vx = vxlan_new("vx-l3", false, RED_L3VNI, L3_VLAN),
+			 *vx2 = vxlan_new("vx-l3b", false, 4002, L3_VLAN + 1);
+	struct interface *l3svi = red_svi_new("svi-l3", L3_VLAN),
+			 *l3svi2 = red_svi_new("svi-l3b", L3_VLAN + 1);
+	unsigned int first, gone, there;
+
+	svi_up(l3svi, true);
+	svi_up(l3svi2, true);
+	declare_red(RED_L3_JSON("4001"), RED_BD_JSON("bd100", "100"));
+	first = sent_count();
+	declare_red(RED_L3_JSON("4002"),
+		    "{\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}");
+	gone = sent_place(first, "PREFIX_DEL vrf 10 " SUBNET_TEXT);
+	there = sent_place(first, "L3VNI_ADD vrf 10 vni 4002");
+	check("a subnet that is announced no more ends in front of the other L3VNI's add",
+	      gone < there && there < sent_count() ? "yes" : "no", "yes");
+	declare_red(RED_JSON, "");
+	red_svi_free(l3svi2);
+	red_svi_free(l3svi);
+	vxlan_free(vx2);
+	vxlan_free(vx);
+	if_delete(&svi);
+}
+
 /* Two bridge domains with one prefix: the last one deletes it. */
 static void late_tenant_two_domains(void)
 {
@@ -4509,6 +4608,8 @@ int main(int argc, char **argv)
 	kernel_reads_end();
 	late_tenant();
 	late_tenant_two_domains();
+	subnet_off_with_l3vni();
+	other_name_asked();
 	late_tenant_evpn_off();
 	vlan_reference(false);
 	vlan_l2_to_l3(false);

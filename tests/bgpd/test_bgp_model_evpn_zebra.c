@@ -1656,6 +1656,40 @@ static void run_for(long ms)
 		event_call(&event);
 }
 
+/* The names that differ from bd100's in one part, each of which zebra could leave out. */
+static void other_name_cases(void)
+{
+	struct zapi_evpn_name names[5];
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(names); i++)
+		names[i] = name_of(100);
+	names[0].domain[0] = 'x';
+	names[1].entry[0] = 'x';
+	names[2].tenant[0] = 'x';
+	names[3].tenant[0] = '\0';
+	/* the L3VNI of a vrf entry bd100, which has no tenant */
+	names[4].kind = ZAPI_EVPN_L3;
+	names[4].tenant[0] = '\0';
+
+	fresh();
+	ok &= live(100);
+	for (size_t i = 0; i < array_size(names); i++) {
+		ok &= !bgp_model_evpn_live(&names[i]);
+		bgp_model_evpn_vni_del(base, &names[i]);
+		ok &= live(100);
+	}
+	check("a delete whose name differs in one part leaves bd100 live", ok);
+	del(100);
+	for (size_t i = 0; i < array_size(names); i++) {
+		add_named(base, &names[i], RED_ID);
+		ok &= !live(100);
+	}
+	check("an add whose name differs in one part leaves bd100 down", ok);
+	add(100, RED_ID);
+	check("the add of its own name makes it live", live(100));
+}
+
 /* The names of an instance that a commit changes: the tenant and the domain. */
 static void name_cases(void)
 {
@@ -1743,6 +1777,7 @@ int main(int argc, char **argv)
 	replay_open_cases();
 	membership_cases();
 	name_cases();
+	other_name_cases();
 	zlog_target_replace(&capture, NULL);
 
 	printf("end.\n");

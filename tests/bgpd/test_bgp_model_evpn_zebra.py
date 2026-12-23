@@ -116,5 +116,8 @@ for case in [
     "bd100 of another tenant asks its replay and waits for it",
     "the DONE of an instance zebra does not have ends the wait",
     "a full replay that was incomplete after it is asked again",
+    "a delete whose name differs in one part leaves bd100 live",
+    "an add whose name differs in one part leaves bd100 down",
+    "the add of its own name makes it live",
 ]:
     TestBgpModelEvpnZebra.okfail(case)

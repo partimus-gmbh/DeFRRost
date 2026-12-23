@@ -81,6 +81,8 @@ static bool three;
 static bool bd200, bd300;
 /* the name of the EVPN domain */
 static const char *domain = "dc";
+/* RED announces a default route of its own */
+static bool red_default;
 
 /* the connection to zebra, and the requests of replays sent over it */
 static bool connected = true;
@@ -196,13 +198,16 @@ static void debug_command(const char *line)
 /* The vrf entry of a tenant with its instance and, with an l3vni, its IP-VRF. */
 static void tenant_text(char *text, size_t size, const char *name, vni_t l3vni)
 {
-	char ipvrf[128] = "";
+	char ipvrf[256] = "";
 
 	if (l3vni)
 		snprintfrr(ipvrf, sizeof(ipvrf),
 			   ",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"%s\",\"evpn\":{"
-			   "\"l3vni\":%u}}]}",
-			   domain, l3vni);
+			   "\"l3vni\":%u%s}}]}",
+			   domain, l3vni,
+			   red_default && !strcmp(name, "RED")
+				   ? ",\"ip-prefix-routes\":{\"ipv4\":{\"originate-default-route\":\"enable\"}}"
+				   : "");
 	/* every line but the last ends with an opening brace */
 	snprintfrr(text, size,
 		   ",{"
@@ -964,8 +969,8 @@ static void del_bd(vni_t vni)
 	bgp_model_evpn_vni_del(base, &name);
 }
 
-/* The subnet of every case. */
-#define SUBNET "192.0.2.0/24"
+/* The subnet of a case. */
+static const char *subnet_prefix = "192.0.2.0/24";
 
 /*
  * zebra's word on the subnet of the bridge domain vni, in the VRF of the id: bgpd
@@ -979,7 +984,7 @@ static void subnet_in(vrf_id_t vrf_id, vni_t vni, bool up)
 
 	if (!bgp_vrf)
 		return;
-	str2prefix(SUBNET, &p);
+	str2prefix(subnet_prefix, &p);
 	bgp_evpn_zebra_prefix_seen(bgp_vrf, &p, up);
 	if (up)
 		bgp_evpn_advertise_type5_route(bgp_vrf, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
@@ -1003,7 +1008,7 @@ static unsigned int subnet_routes(void)
 	unsigned int n = 0;
 	struct prefix p;
 
-	str2prefix(SUBNET, &p);
+	str2prefix(subnet_prefix, &p);
 	build_type5_prefix_from_ip_prefix(&evp, &p);
 	for (table = bgp_rd_first(&it, base->rib[AFI_L2VPN][SAFI_EVPN]); table;
 	     table = bgp_rd_next(&it)) {
@@ -1016,6 +1021,64 @@ static unsigned int subnet_routes(void)
 		bgp_dest_unlock_node(dest);
 	}
 	return n;
+}
+
+/*
+ * What a subnet's route has beside it: a bgpd that outlives zebra, and the
+ * default route the tenant originates itself.
+ */
+static void subnet_life_cases(void)
+{
+	/* a bridge domain that is not published has its subnet all the same */
+	live();
+	bd200 = true;
+	commit();
+	subnet(200, true);
+	given("the subnet of bd200 announced", subnet_routes() == 1);
+	reconnect();
+	add(4000, RED_ID);
+	done();
+	check("zebra back without the subnet of an unpublished bridge domain, it waits for the echo",
+	      subnet_routes() == 1);
+	echo();
+	check("the echo ends the subnet zebra did not tell again", subnet_routes() == 0);
+
+	live();
+	bd200 = true;
+	commit();
+	subnet(200, true);
+	reconnect();
+	add(4000, RED_ID);
+	subnet(200, true);
+	done();
+	echo();
+	check("the echo leaves the subnet zebra told again", subnet_routes() == 1);
+
+	subnet_prefix = "0.0.0.0/0";
+	red_default = true;
+	live();
+	bd200 = true;
+	commit();
+	subnet(200, true);
+	given("one default route", subnet_routes() == 1);
+	bd200 = false;
+	commit();
+	check("a commit that removes a bridge domain with the default prefix leaves the tenant's own",
+	      subnet_routes() == 1);
+	red_default = false;
+	commit();
+	check("the tenant's own default route goes with its setting", subnet_routes() == 0);
+
+	live();
+	bd200 = true;
+	commit();
+	subnet(200, true);
+	given("the default prefix of bd200 announced", subnet_routes() == 1);
+	bd200 = false;
+	commit();
+	check("a commit that removes the only bridge domain with the default prefix withdraws it",
+	      subnet_routes() == 0);
+	subnet_prefix = "192.0.2.0/24";
 }
 
 /* RED published with bd200, whose subnet is announced. */
@@ -1143,6 +1206,7 @@ int main(int argc, char **argv)
 	subnet_cases();
 	subnet_unpublished_cases();
 	subnet_vrf_cases();
+	subnet_life_cases();
 	domain_cases();
 
 	zlog_target_replace(&capture, NULL);

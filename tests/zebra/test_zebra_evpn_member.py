@@ -65,6 +65,10 @@ for case in [
     "one prefix of two bridge domains is held once",
     "one of the two bridge domains gone, the prefix stays",
     "both bridge domains gone, the prefix goes",
+    "a subnet that is announced no more ends in front of the other L3VNI's add",
+    "a request whose name differs in one part gets its DONE alone",
+    "a request for the L3VNI brings no subnet",
+    "a request for the bridge domain brings its subnet, its device down",
     "bgpd's EVPN off: the late instance has nothing",
     "bgpd's EVPN on: the full replay brings both",
 ]:
