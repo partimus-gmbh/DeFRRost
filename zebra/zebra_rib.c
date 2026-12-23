@@ -5750,11 +5750,13 @@ static void rib_process_dplane_results(struct event *event)
 				break;
 
 			case DPLANE_OP_VLAN_INSTALL:
+				zevpn_port_bell(dplane_ctx_get_vlan_ifindex(ctx));
 				zebra_vlan_dplane_result(ctx);
 				zsvc_irb_devices_schedule();
 				break;
 
 			case DPLANE_OP_VLAN_DELETE:
+				zevpn_port_bell(dplane_ctx_get_vlan_ifindex(ctx));
 				zebra_if_bridge_vlans_del(ctx);
 				zsvc_irb_devices_schedule();
 				break;
@@ -5784,7 +5786,7 @@ static void rib_process_dplane_results(struct event *event)
 				zebra_tc_filter_read_result(ctx);
 				break;
 			case DPLANE_OP_PORT_VLAN_READ:
-				/* the messages of the answer go with the context */
+				zevpn_port_answer(ctx);
 				break;
 			} /* Dispatch by op code */
 
