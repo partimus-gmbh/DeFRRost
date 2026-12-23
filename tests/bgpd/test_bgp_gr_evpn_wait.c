@@ -12,6 +12,10 @@
  * RED has an L3VNI, BLUE has none) without a zebra connection: what bgpd
  * would tell zebra shows in the tables' graceful restart state, where
  * route_sync_tier2 is set when the table's route update complete goes out.
+ *
+ * An open wait ends by the End-of-RIB of the neighbors or by its timer. A
+ * route that goes, or that the kernel got, is no end of it: it must leave
+ * the timer alone, for with no End-of-RIB to come nothing else ends the wait.
  */
 
 #include <zebra.h>
@@ -19,12 +23,15 @@
 #include "frrevent.h"
 #include "linklist.h"
 #include "memory.h"
+#include "printfrr.h"
 #include "privs.h"
 #include "qobj.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vty.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
@@ -69,6 +76,7 @@ static void instance(struct bgp *bgp, const char *name, enum bgp_instance_type t
 	bgp->l3vni = l3vni;
 	bgp->peer = list_new();
 	bgp->global_gr_present_state = GLOBAL_GR;
+	bgp->select_defer_time = 3600;
 	listnode_add(bm->bgp, bgp);
 }
 
@@ -78,6 +86,12 @@ static void reset(void)
 	struct bgp *all[] = { &evpn, &red, &blue };
 
 	for (size_t i = 0; i < array_size(all); i++) {
+		afi_t afi;
+		safi_t safi;
+
+		FOREACH_AFI_SAFI_GR (afi, safi)
+			bgp_gr_info_timers_cancel(&all[i]->gr_info[afi][safi]);
+		UNSET_FLAG(all[i]->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
 		memset(all[i]->gr_info, 0, sizeof(all[i]->gr_info));
 		all[i]->gr_route_sync_pending = false;
 	}
@@ -101,10 +115,109 @@ static bool completed(struct bgp *bgp, afi_t afi, safi_t safi)
 	return bgp->gr_info[afi][safi].route_sync_tier2;
 }
 
+/* a destination of a table loses its best path, or the kernel got its route (pending) */
+static void route_goes(struct bgp *bgp, afi_t afi, safi_t safi, bool pending)
+{
+	struct bgp_table *table = bgp_table_init(bgp, afi, safi);
+	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+	struct bgp_dest *dest = bgp_node_get(table, &p);
+
+	if (pending) {
+		bgp_dest_increment_gr_fib_install_pending_count(dest);
+		SET_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING);
+	}
+	bgp_dest_decrement_gr_fib_install_pending_count(dest);
+	UNSET_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING);
+	bgp_dest_unlock_node(dest);
+	bgp_table_finish(&table);
+}
+
+/* no wait of bgp is open without a timer that ends it */
+static bool waits_can_end(struct bgp *bgp)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI_GR (afi, safi) {
+		if (bgp->gr_info[afi][safi].af_enabled &&
+		    !BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi) &&
+		    !BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi))
+			return false;
+	}
+	return true;
+}
+
+static void route_goes_in_open_wait(bool suppress, bool pending)
+{
+	struct bgp *bgp = &evpn;
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI_GR (afi, safi) {
+		char what[64];
+
+		reset();
+		if (suppress)
+			SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+		bgp_gr_start_all_deferral_timers(bgp);
+		route_goes(bgp, afi, safi, pending);
+		snprintfrr(what, sizeof(what), "the timer of %s",
+			   get_afi_safi_str(afi, safi, false));
+		due(what, BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi), true);
+		snprintfrr(what, sizeof(what), "%s complete", get_afi_safi_str(afi, safi, false));
+		due(what, completed(bgp, afi, safi), false);
+	}
+}
+
+/* what happens to the EVPN table around the start of bgpd */
+enum happening { LOAD_ENDS, END_OF_RIB, ROUTE_GOES, HAPPENINGS };
+
+/* every order of up to four of them, the same one more than once */
+static void every_order(void)
+{
+	static const char *const names[] = { "load ends", "End-of-RIB", "route goes" };
+	struct graceful_restart_info *gr_info = &evpn.gr_info[AFI_L2VPN][SAFI_EVPN];
+	int orders = 1;
+
+	for (int length = 1; length <= 4; length++) {
+		orders *= HAPPENINGS;
+		for (int order = 0; order < orders; order++) {
+			char what[128] = "a wait can end after";
+
+			reset();
+			for (int i = 0, rest = order; i < length; i++, rest /= HAPPENINGS) {
+				enum happening now = rest % HAPPENINGS;
+
+				strlcat(what, i ? ", " : ": ", sizeof(what));
+				strlcat(what, names[now], sizeof(what));
+				switch (now) {
+				case LOAD_ENDS:
+					bgp_gr_start_all_deferral_timers(&evpn);
+					break;
+				case END_OF_RIB:
+					/* nothing was deferred, so nothing is selected */
+					bgp_gr_timer_cancel(&gr_info->t_select_deferral);
+					gr_info->select_defer_over = true;
+					bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN,
+									 SAFI_EVPN);
+					break;
+				case ROUTE_GOES:
+					route_goes(&evpn, AFI_L2VPN, SAFI_EVPN, false);
+					break;
+				case HAPPENINGS:
+					break;
+				}
+			}
+			due(what, waits_can_end(&evpn), true);
+		}
+	}
+}
+
 int main(void)
 {
 	master = event_master_create(NULL);
 	bm = &test_bm;
+	bm->master = master;
 	bm->bgp = list_new();
 	instance(&evpn, "VRF default", BGP_INSTANCE_TYPE_DEFAULT, VRF_DEFAULT, 4000);
 	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3, 4001);
@@ -227,5 +340,30 @@ int main(void)
 	due("RED IPv6 complete after the EVPN wait", completed(&red, AFI_IP6, SAFI_UNICAST), true);
 	end();
 
+	begin("a route that goes in an open wait leaves its timer");
+	route_goes_in_open_wait(false, false);
+	end();
+
+	begin("a route that goes in an open wait leaves its timer, fib suppress");
+	route_goes_in_open_wait(true, false);
+	end();
+
+	begin("a route the kernel got in an open wait leaves its timer");
+	route_goes_in_open_wait(true, true);
+	end();
+
+	begin("the last route the kernel got completes a wait that ended");
+	reset();
+	SET_FLAG(blue.flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+	wait_done(&blue, AFI_IP, SAFI_UNICAST);
+	route_goes(&blue, AFI_IP, SAFI_UNICAST, true);
+	due("BLUE IPv4 complete", completed(&blue, AFI_IP, SAFI_UNICAST), true);
+	end();
+
+	begin("an open wait can end in every order of events");
+	every_order();
+	end();
+
+	reset();
 	return failed;
 }
