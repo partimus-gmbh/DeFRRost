@@ -516,9 +516,20 @@ enum connected_kernel_route connected_kernel_route_comes(vrf_id_t vrf_id, uint32
 							 const struct prefix *p,
 							 const struct nexthop *nh)
 {
+	enum connected_kernel_route what;
+	struct interface *ifp;
+	ifindex_t ifindex;
+
 	if (!connected_table(vrf_id, table_id))
 		return CONNECTED_KERNEL_KEEP;
-	return connected_kernel_route(vrf_lookup_by_id(vrf_id), p, connected_route_ifindex(nh));
+
+	ifindex = connected_route_ifindex(nh);
+	what = connected_kernel_route(vrf_lookup_by_id(vrf_id), p, ifindex);
+	ifp = ifindex ? if_lookup_by_index(ifindex, vrf_id) : NULL;
+	/* that of an address comes with it, any other brings its subnet by itself */
+	if (ifp && what != CONNECTED_KERNEL_DROP)
+		connected_subnet_comes(ifp);
+	return what;
 }
 
 /*
