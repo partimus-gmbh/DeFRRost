@@ -26,6 +26,9 @@ Each case runs with IPv4 (a primary and a secondary address) and with IPv6:
   or goes with the link or the last address
 - one IPv4 address with two prefix lengths
 - IPv6 with duplicate address detection
+- the first address has no route of its own in the kernel, and a route is added
+  while another interface has an address of the subnet that is not usable, over
+  two interfaces at once, or right before the link goes down
 - a static route through the subnet, with one address and with two
 
 r1 runs mgmtd, zebra and staticd. Each case has an interface of its own and
@@ -467,6 +470,113 @@ def test_duplicate_address_detection(tgen):
     case.r1.cmd_raises("ip link set %s up" % case.ifname)
     case.one_commit(case.line(case.a), case.line(case.b))
     case.check("both in one commit", case.a, case.b)
+    case.done()
+
+
+def another_interface(case):
+    "One more interface, a veth that is down."
+    name = case.ifname + "x"
+    case.r1.cmd_raises("ip link add %s type veth peer name %sp" % (name, name))
+    case.r1.cmd_raises("ip link set %sp up" % name)
+    return name
+
+
+@pytest.mark.parametrize("af,state", [(4, "down"), (6, "tentative")])
+def test_route_beside_unusable_address(tgen, af, state):
+    """Another interface has an address of the subnet that is not usable. The
+    route added by hand for the address without one is the connected route."""
+    case = Case(tgen, af)
+    subnet = str(ipaddress.ip_interface(case.a).network)
+    other = another_interface(case)
+    if state == "tentative":
+        # it looks for duplicates for longer than the test runs
+        sysctl = "sysctl -w net.ipv6.conf.%s." % other
+        case.r1.cmd_raises(sysctl + "accept_dad=1")
+        case.r1.cmd_raises(sysctl + "dad_transmits=1000")
+        case.r1.cmd_raises("ip link set %s up" % other)
+    case.ip("addr add %s dev %s" % (case.b, other))
+    case.add(case.a, "noprefixroute")
+    case.ip("route add %s dev %s metric 100" % (subnet, case.ifname))
+    case.check("route added", case.a)
+    case.ip("route del %s dev %s metric 100" % (subnet, case.ifname))
+    case.check("route deleted", case.a)
+    case.r1.cmd_raises("ip link del %s" % other)
+    case.done()
+
+
+def test_route_over_two_interfaces(tgen):
+    """The address has no route of its own in the kernel. A route over its
+    interface and another one is the kernel's, and goes when that deletes it."""
+    # the kernel takes no such route for IPv6
+    case = Case(tgen, 4)
+    subnet = str(ipaddress.ip_interface(case.a).network)
+    other = another_interface(case)
+    case.r1.cmd_raises("ip link set %s up" % other)
+    case.add(case.a, "noprefixroute")
+    route = "%s metric 100 nexthop dev %s nexthop dev %s" % (
+        subnet,
+        case.ifname,
+        other,
+    )
+
+    def expect(step, want):
+        def shown():
+            entries = json.loads(case.r1.vtysh_cmd("show ip route json")).get(
+                subnet, []
+            )
+            return [
+                (
+                    entry["protocol"],
+                    sorted(hop.get("interfaceName") for hop in entry["nexthops"]),
+                )
+                for entry in entries
+            ]
+
+        _, got = topotest.run_and_expect(shown, want, 40, 0.5)
+        if got != want:
+            case.wrong.append("%s: %s, not %s" % (step, got, want))
+
+    both = [("kernel", sorted([case.ifname, other]))]
+    case.ip("route add " + route)
+    expect("route added", both)
+    case.ip("route del " + route)
+    expect("route deleted", [])
+    case.ip("route add %s dev %s metric 100" % (subnet, case.ifname))
+    expect("route over one added", [("connected", [case.ifname])])
+    case.ip("route replace " + route)
+    expect("replaced by one over both", both)
+    case.ip("route del " + route)
+    expect("that is deleted", [])
+    case.r1.cmd_raises("ip link del %s" % other)
+    case.done()
+
+
+@BOTH
+def test_link_down_while_route_waits(tgen, af):
+    """The link goes down and comes up before zebra's queue comes to a route the
+    kernel told of. The kernel has dropped it, and tells nothing."""
+    case = Case(tgen, af)
+    subnet = str(ipaddress.ip_interface(case.a).network)
+    case.add(case.a, "noprefixroute")
+    case.check("address added", case.a)
+
+    def link_is(state):
+        def shown():
+            text = case.r1.vtysh_cmd("show interface %s json" % case.ifname)
+            return json.loads(text)[case.ifname]["administrativeStatus"]
+
+        case.r1.cmd_raises("ip link set %s %s" % (case.ifname, state))
+        _, got = topotest.run_and_expect(shown, state, 40, 0.5)
+        assert got == state, "zebra takes %s for %s" % (case.ifname, got)
+
+    case.r1.vtysh_cmd("zebra test metaq disable")
+    try:
+        case.ip("route add %s dev %s metric 100" % (subnet, case.ifname))
+        link_is("down")
+        link_is("up")
+    finally:
+        case.r1.vtysh_cmd("no zebra test metaq disable")
+    case.check("the queue goes on", case.a)
     case.done()
 
 

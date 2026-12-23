@@ -4,7 +4,8 @@
  * its own for, one for each metric. An address without a prefix route leaves
  * the subnet to them, any other address of it asks for the one connected
  * route. Kernel routes and addresses come and go in every order, for IPv4 and
- * IPv6, through the RIB itself.
+ * IPv6, through the RIB itself. A second interface has addresses of the subnet
+ * too, and the kernel has routes over both.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -64,8 +65,9 @@ static void check(const char *family, const char *name, bool ok)
 }
 
 #define IFINDEX 7
+#define ANOTHER 8
 
-static struct interface *ifp;
+static struct interface *ifp, *another;
 
 /* of a family: a subnet, an address that leaves it to the kernel, one that asks */
 struct family {
@@ -407,6 +409,265 @@ static void every_order(const struct family *f)
 	address(f, false, false);
 }
 
+/* The routes for the subnet in the RIB as text: k is a kernel route, c a connected one. */
+static const char *routes(const struct family *f)
+{
+	struct route_table *table = zebra_vrf_table(family2afi(f->af), SAFI_UNICAST, VRF_DEFAULT);
+	static char text[128];
+	struct prefix p = subnet_of(f);
+	struct route_node *rn = route_node_lookup(table, &p);
+	const struct nexthop *nh;
+	struct route_entry *re;
+	size_t at = 0;
+
+	text[0] = '\0';
+	if (!rn)
+		return text;
+	RNODE_FOREACH_RE (rn, re) {
+		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			continue;
+		at += snprintfrr(text + at, sizeof(text) - at, "%s%c %u", at ? ", " : "",
+				 re->type == ZEBRA_ROUTE_CONNECT ? 'c' : 'k', re->metric);
+		for (nh = re->nhe->nhg.nexthop; nh; nh = nh->next)
+			at += snprintfrr(text + at, sizeof(text) - at, " eth%d%s",
+					 nh->ifindex - IFINDEX,
+					 nh->type == NEXTHOP_TYPE_IFINDEX ? "" : " gateway");
+	}
+	route_unlock_node(rn);
+	return text;
+}
+
+static void check_routes(const struct family *f, const char *name, const char *want)
+{
+	const char *got = routes(f);
+
+	if (strcmp(got, want))
+		printf("  \"%s\", not \"%s\"\n", got, want);
+	check(f->name, name, !strcmp(got, want));
+}
+
+/* where a route of the kernel goes out */
+enum goes_out { ETH0, ETH1, BOTH, GATEWAY };
+
+static struct nexthop_group *nexthops_of(const struct family *f, enum goes_out way)
+{
+	struct nexthop_group *ng = nexthop_group_new();
+	struct prefix gate = subnet_of(f);
+
+	if (way == GATEWAY) {
+		assert(inet_pton(f->af, f->asks, &gate.u.prefix) == 1);
+		ng->nexthop = f->af == AF_INET ? nexthop_from_ipv4_ifindex(&gate.u.prefix4, NULL,
+									   IFINDEX, VRF_DEFAULT)
+					       : nexthop_from_ipv6_ifindex(&gate.u.prefix6,
+									   IFINDEX, VRF_DEFAULT);
+		return ng;
+	}
+	ng->nexthop = nexthop_from_ifindex(way == ETH1 ? ANOTHER : IFINDEX, VRF_DEFAULT);
+	if (way == BOTH) {
+		ng->nexthop->next = nexthop_from_ifindex(ANOTHER, VRF_DEFAULT);
+		ng->nexthop->next->prev = ng->nexthop;
+	}
+	return ng;
+}
+
+/* The kernel tells of a route, zebra's queue has not come to it. */
+static void route_told(const struct family *f, enum goes_out way, bool replace)
+{
+	struct route_entry *re = zebra_rib_route_entry_new(VRF_DEFAULT, ZEBRA_ROUTE_KERNEL, 0, 0,
+							   0, RT_TABLE_MAIN, LOW, 0, 0, 0);
+	struct nexthop_group *ng = nexthops_of(f, way);
+	struct prefix p = subnet_of(f);
+
+	rib_add_multipath(family2afi(f->af), SAFI_UNICAST, &p, NULL, re, ng, false, replace);
+	nexthop_group_delete(&ng);
+}
+
+static void route_over(const struct family *f, enum goes_out way, bool replace)
+{
+	route_told(f, way, replace);
+	settle();
+}
+
+/* It is deleted: of several nexthops zebra is handed none. */
+static void route_gone(const struct family *f, enum goes_out way)
+{
+	struct nexthop_group *ng = nexthops_of(f, way);
+	struct prefix p = subnet_of(f);
+
+	rib_delete(family2afi(f->af), SAFI_UNICAST, VRF_DEFAULT, ZEBRA_ROUTE_KERNEL, 0, 0, &p,
+		   NULL, way == BOTH ? NULL : ng->nexthop, 0, RT_TABLE_MAIN, LOW, 0, true);
+	nexthop_group_delete(&ng);
+	settle();
+}
+
+/* A connected route is one on link, out of one interface. */
+static void other_nexthops(const struct family *f)
+{
+	address(f, false, true);
+	route_over(f, BOTH, false);
+	check_routes(f, "a route with two nexthops is a kernel route", "k 100 eth0 eth1");
+	route_gone(f, BOTH);
+	check_routes(f, "a route with two nexthops goes with the kernel's", "");
+
+	route_over(f, GATEWAY, false);
+	check_routes(f, "a route through a gateway is a kernel route", "k 100 eth0 gateway");
+	route_gone(f, GATEWAY);
+	check_routes(f, "a route through a gateway goes with the kernel's", "");
+	route_over(f, ETH0, false);
+	route_gone(f, GATEWAY);
+	check_routes(f, "the connected route stays when one through a gateway goes", "c 100 eth0");
+
+	route_over(f, BOTH, true);
+	check_routes(f, "one with two nexthops takes the place of the connected route",
+		     "k 100 eth0 eth1");
+	route_over(f, ETH0, true);
+	check_routes(f, "the connected route takes its place again", "c 100 eth0");
+	route_gone(f, ETH0);
+	check_routes(f, "nothing is left of what was replaced", "");
+	address(f, false, false);
+}
+
+/* the kernel says that eth1 has the address that asks, with flags, or that it is gone */
+static void another_address(const struct family *f, int flags, bool comes)
+{
+	struct prefix p = subnet_of(f);
+
+	assert(inet_pton(f->af, f->asks, &p.u.prefix) == 1);
+	if (f->af == AF_INET && comes)
+		connected_add_ipv4(another, flags, &p.u.prefix4, p.prefixlen, NULL, NULL, ASKED);
+	else if (f->af == AF_INET)
+		connected_delete_ipv4(another, 0, &p.u.prefix4, p.prefixlen, NULL);
+	else if (comes)
+		connected_add_ipv6(another, flags, &p.u.prefix6, NULL, p.prefixlen, NULL, ASKED);
+	else
+		connected_delete_ipv6(another, &p.u.prefix6, NULL, p.prefixlen);
+	settle();
+}
+
+/* What another interface has of the subnet takes nothing from this one. */
+static void another_interface(const struct family *f)
+{
+	static const struct {
+		const char *name;
+		int flags;
+		bool down;
+		const char *own;
+	} states[] = {
+		{ "up", 0, false, "c 300 eth1" },
+		{ "down", 0, true, "" },
+		{ "tentative", ZEBRA_IFA_TENTATIVE, false, "" },
+		{ "a duplicate", ZEBRA_IFA_DADFAILED, false, "" },
+	};
+	char name[128], want[64];
+
+	for (size_t i = 0; i < array_size(states); i++) {
+		const char *sep = states[i].own[0] ? ", " : "";
+
+		if (states[i].down)
+			UNSET_FLAG(another->flags, IFF_UP);
+		address(f, false, true);
+		another_address(f, states[i].flags, true);
+		route_over(f, ETH0, false);
+		snprintfrr(name, sizeof(name), "eth1 has an address that is %s: eth0 is connected",
+			   states[i].name);
+		snprintfrr(want, sizeof(want), "c 100 eth0%s%s", sep, states[i].own);
+		check_routes(f, name, want);
+		route_gone(f, ETH0);
+		address(f, false, false);
+
+		/* a route somebody made, out of an interface without an address */
+		route_over(f, ETH0, false);
+		snprintfrr(name, sizeof(name), "eth1 has an address that is %s: eth0 has a route",
+			   states[i].name);
+		snprintfrr(want, sizeof(want), "k 100 eth0%s%s", sep, states[i].own);
+		check_routes(f, name, want);
+		another_address(f, 0, false);
+		snprintfrr(name, sizeof(name),
+			   "the address of eth1 that was %s goes: eth0 has its route",
+			   states[i].name);
+		check_routes(f, name, "k 100 eth0");
+		SET_FLAG(another->flags, IFF_UP);
+		if (!states[i].down) {
+			/* the kernel told of a route out of eth1 before the address */
+			route_told(f, ETH1, false);
+			another_address(f, states[i].flags, true);
+			snprintfrr(name, sizeof(name),
+				   "eth1 gets an address that is %s: a route out of it makes way",
+				   states[i].name);
+			snprintfrr(want, sizeof(want), "%s%sk 100 eth0", states[i].own, sep);
+			check_routes(f, name, want);
+			another_address(f, 0, false);
+		}
+		route_gone(f, ETH0);
+	}
+}
+
+/*
+ * A device goes down, or loses its last IPv4 address, while the route the
+ * kernel told of before waits in the queue.
+ */
+static void dropped_while_it_waits(const struct family *f)
+{
+	struct in_addr elsewhere = { .s_addr = htonl(0xcb007101) }; /* 203.0.113.1 */
+	bool ipv4 = f->af == AF_INET;
+
+	/* no IPv4 route goes over a device without an IPv4 address */
+	if (ipv4)
+		connected_add_ipv4(another, 0, &elsewhere, 24, NULL, NULL, ASKED);
+	address(f, false, true);
+	route_told(f, ETH0, false);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check_routes(f, "a route that waits goes with its device", "");
+	route_gone(f, ETH0);
+
+	SET_FLAG(ifp->flags, IFF_UP);
+	route_told(f, ETH0, false);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+	SET_FLAG(ifp->flags, IFF_UP);
+	settle();
+	check_routes(f, "it goes also when the device is up again by its turn", "");
+
+	route_told(f, ETH0, false);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+	SET_FLAG(ifp->flags, IFF_UP);
+	route_told(f, ETH0, false);
+	settle();
+	check_routes(f, "one told after that stays", "c 100 eth0");
+	route_gone(f, ETH0);
+
+	route_told(f, ETH1, false);
+	route_told(f, GATEWAY, false);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check_routes(f, "one that waits over another device stays", "k 100 eth1");
+	SET_FLAG(ifp->flags, IFF_UP);
+	route_gone(f, ETH1);
+
+	/* the kernel put the one over eth0 in the place of the other */
+	route_over(f, ETH1, false);
+	route_told(f, ETH0, true);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check_routes(f, "what the one that waits replaced does not come back", "");
+	SET_FLAG(ifp->flags, IFF_UP);
+
+	route_told(f, ETH0, false);
+	address(f, false, false);
+	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
+	settle();
+	check_routes(f,
+		     ipv4 ? "a route that waits goes with the last address"
+			  : "a route that waits stays without an address",
+		     ipv4 ? "" : "c 100 eth0");
+	route_gone(f, ETH0);
+	if (ipv4)
+		connected_delete_ipv4(another, 0, &elsewhere, 24, NULL);
+	settle();
+}
+
 static void main_tables(struct zebra_vrf *zvrf)
 {
 	zvrf->table_id = RT_TABLE_MAIN;
@@ -472,6 +733,10 @@ int main(int argc, char **argv)
 	if_set_index(ifp, IFINDEX);
 	ifp->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
 	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
+	another = if_get_by_name("eth1", VRF_DEFAULT, VRF_DEFAULT_NAME);
+	if_set_index(another, ANOTHER);
+	another->flags = ifp->flags;
+	SET_FLAG(another->status, ZEBRA_INTERFACE_ACTIVE);
 
 	for (size_t i = 0; i < array_size(families); i++) {
 		two_kernel_routes(&families[i]);
@@ -480,6 +745,9 @@ int main(int argc, char **argv)
 		if (families[i].af == AF_INET6)
 			from_a_prefix(&families[i]);
 		every_order(&families[i]);
+		other_nexthops(&families[i]);
+		another_interface(&families[i]);
+		dropped_while_it_waits(&families[i]);
 	}
 
 	printf("end.\n");

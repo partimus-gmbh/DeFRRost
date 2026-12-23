@@ -14,6 +14,7 @@
 #define _ZEBRA_CONNECTED_RULES_H
 
 #include "lib/if.h"
+#include "lib/nexthop.h"
 #include "lib/prefix.h"
 #include "lib/vrf.h"
 
@@ -23,7 +24,7 @@ extern "C" {
 
 /* what becomes of a route for a prefix that the kernel has of its own */
 enum connected_kernel_route {
-	/* no address is in the way: a kernel route */
+	/* no address of its interface has to do with it: a kernel route */
 	CONNECTED_KERNEL_KEEP,
 	/* it does for an address that asks for no route: the connected route */
 	CONNECTED_KERNEL_ADOPT,
@@ -59,7 +60,17 @@ extern bool connected_subnet_asked(const struct interface *ifp, const struct pre
 /* The metric the connected route has from ifc. */
 extern uint32_t connected_metric(const struct connected *ifc);
 
-/* The kernel has a route for p in vrf, out of the interface ifindex (0: of no single one). */
+/*
+ * The interface a route with the nexthops nh is on link of, 0: it goes through
+ * a gateway, or not out of one interface. Only one on link can be connected.
+ */
+extern ifindex_t connected_route_ifindex(const struct nexthop *nh);
+
+/*
+ * The kernel has a route for p in vrf, on link of the interface ifindex (0: of
+ * none). The addresses of that interface alone decide on it: those of another
+ * one ask for a route of their own, beside it.
+ */
 extern enum connected_kernel_route connected_kernel_route(struct vrf *vrf, const struct prefix *p,
 							  ifindex_t ifindex);
 

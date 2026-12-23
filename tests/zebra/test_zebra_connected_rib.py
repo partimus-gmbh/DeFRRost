@@ -47,6 +47,29 @@ FROM_A_PREFIX = [
     "the one from a prefix stays",
 ]
 
+OTHER_NEXTHOPS = [
+    "a route with two nexthops is a kernel route",
+    "a route with two nexthops goes with the kernel's",
+    "a route through a gateway is a kernel route",
+    "a route through a gateway goes with the kernel's",
+    "the connected route stays when one through a gateway goes",
+    "one with two nexthops takes the place of the connected route",
+    "the connected route takes its place again",
+    "nothing is left of what was replaced",
+]
+
+WAITING = [
+    "a route that waits goes with its device",
+    "it goes also when the device is up again by its turn",
+    "one told after that stays",
+    "one that waits over another device stays",
+    "what the one that waits replaced does not come back",
+]
+WAITING_WITHOUT_ADDRESS = {
+    "IPv4": "a route that waits goes with the last address",
+    "IPv6": "a route that waits stays without an address",
+}
+
 for family in ["IPv4", "IPv6"]:
     for order, stays in zip(ORDERS, STAYS):
         for case in [
@@ -68,5 +91,20 @@ for family in ["IPv4", "IPv6"]:
         "%s: every order: a connected route for each the kernel has, or the address's"
         % family
     )
+    for case in OTHER_NEXTHOPS:
+        TestZebraConnectedRib.okfail("%s: %s" % (family, case))
+    for state in ["up", "down", "tentative", "a duplicate"]:
+        for case in [
+            "eth1 has an address that is %s: eth0 is connected",
+            "eth1 has an address that is %s: eth0 has a route",
+            "the address of eth1 that was %s goes: eth0 has its route",
+        ] + (
+            ["eth1 gets an address that is %s: a route out of it makes way"]
+            if state != "down"
+            else []
+        ):
+            TestZebraConnectedRib.okfail("%s: %s" % (family, case % state))
+    for case in WAITING + [WAITING_WITHOUT_ADDRESS[family]]:
+        TestZebraConnectedRib.okfail("%s: %s" % (family, case))
 
 TestZebraConnectedRib.exit_cleanly()

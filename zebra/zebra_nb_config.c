@@ -22,6 +22,7 @@
 #include "zebra/interface.h"
 #include "zebra/connected.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zserv.h"
 #include "zebra/debug.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_vxlan.h"
@@ -144,6 +145,8 @@ int zebra_zapi_packets_modify(struct nb_cb_modify_args *args)
 		return NB_OK;
 
 	atomic_store_explicit(&zrouter.packets_to_process, packets, memory_order_relaxed);
+	/* a higher count makes room */
+	zserv_wake_waiting();
 
 	return NB_OK;
 }
