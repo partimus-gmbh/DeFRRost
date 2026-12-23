@@ -738,12 +738,6 @@ bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
 	return zebra_evpn_rcv_flags_static(zevpn, flags);
 }
 
-/*
- * The routes kept with the community under the policy now, through the
- * same step as a route update: a sync route of a local ES is synced unless
- * static, a route a local host beat competes again. A remote MAC is
- * installed again as well, sticky or not, unless frozen as duplicate.
- */
 static void zebra_evpn_rcv_gateway_mac(struct hash_bucket *bucket, void *arg)
 {
 	struct zebra_mac *mac = bucket->data;
@@ -752,10 +746,23 @@ static void zebra_evpn_rcv_gateway_mac(struct hash_bucket *bucket, void *arg)
 		zebra_evpn_mac_fwd_changed(mac);
 }
 
+/*
+ * The routes kept with the community under the policy now, through the
+ * same step as a route update: a sync route of a local ES is synced unless
+ * static, a route a local host beat competes again. A remote MAC is
+ * installed again as well, sticky or not, unless frozen as duplicate.
+ */
 static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 {
 	struct zebra_evpn_rcv_route **rs = NULL, **rp, *r;
 	const struct zebra_mac *done = NULL;
+
+	/*
+	 * Also one that a neighbor keeps without its route. In front of the
+	 * routes: those write their MACs' rows at once, which ends what this
+	 * asks for. Behind them it would have each row written again.
+	 */
+	hash_iterate(zevpn->mac_table, zebra_evpn_rcv_gateway_mac, NULL);
 
 	frr_each (zebra_evpn_rcv_bymac, &zevpn->rcv.bymac, r)
 		if (CHECK_FLAG(r->flags, ZEBRA_MACIP_TYPE_GW))
@@ -775,8 +782,6 @@ static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 		zebra_evpn_rem_mac_install(zevpn, mac, false /*was_static*/);
 	}
 	darr_free(rs);
-	/* also one that a neighbor keeps without its route */
-	hash_iterate(zevpn->mac_table, zebra_evpn_rcv_gateway_mac, NULL);
 }
 
 /*
