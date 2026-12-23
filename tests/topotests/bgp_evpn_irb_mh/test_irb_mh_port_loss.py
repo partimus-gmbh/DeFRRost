@@ -20,6 +20,10 @@ A leaf without the port sees no frame of the segment's hosts. It claims
 none of them as active there, so a host that goes silent leaves EVPN while
 the port is down, and one that lives on behind the other leaf stays. These
 tests use hosts of a MAC address alone, whose frames hm sends.
+
+The VXLAN device has a row of its own for a MAC on the network, beside the
+bridge's. It goes with the bridge's, when the port returns and when the
+segment is removed from the leaf meanwhile.
 """
 
 import json
@@ -52,6 +56,7 @@ from irb_mh_common import (
     check_es,
     check_es_both,
     config,
+    es_config,
     expect,
     hm_announce,
     host_paths,
@@ -117,6 +122,20 @@ def check_hm_port(leaf, port, state=None):
     return None
 
 
+def check_device_row(leaf, mac, present):
+    "leaf's VXLAN device has a row of its own for mac, to a nexthop group, or none."
+    out = json.loads(leaf.cmd_raises("bridge -j fdb show dev vxlan0"))
+    rows = [e for e in out if e["mac"] == mac and not e.get("master")]
+    if len(rows) != int(present) or any(not e.get("nhid") for e in rows):
+        return "%s: the device's rows of %s are %s, expected %s" % (
+            leaf.name,
+            mac,
+            rows,
+            "one to a group" if present else "none",
+        )
+    return None
+
+
 def hosts_reach_hm(tgen, leaf):
     "Every single-homed host of leaf reaches hm, IPv4 and IPv6."
     for name, host in sorted(HOSTS.items()):
@@ -161,11 +180,13 @@ def test_port_loss(leaf, lost):
         set_active(tgen, peer_of(leaf))
         hosts_reach_hm(tgen, leaf)
         expect(check_hm_port, node, "vxlan0")
+        expect(check_device_row, node, HM_MAC, True)
     finally:
         node.cmd_raises("ip link set %s up" % port)
 
     expect(check_es_both, tgen, count=60)
     expect(check_hm_port, node, ES_IF)
+    expect(check_device_row, node, HM_MAC, False)
     set_active(tgen, leaf)
     hm_announce(tgen)
     hosts_reach_hm(tgen, leaf)
@@ -248,6 +269,29 @@ def test_silent_host_is_withdrawn(ageing, lost):
         )
     finally:
         ports(tgen, lost, "up")
+    expect(check_es_both, tgen, count=60)
+
+
+def test_segment_removed_without_its_port(ageing):
+    """leaf1 lost its port, and leaf2 no longer sees a host that both leaves
+    had seen. leaf1 still holds the host when its segment is removed: no row
+    of the host is left on leaf1."""
+    tgen = _tgen()
+    mac = "02:00:00:aa:04:01"
+    leaf1 = tgen.gears["leaf1"]
+    host_at_leaf1(tgen, mac)
+    speak(tgen, "leaf2", mac)
+    expect(check_seen, tgen.gears["leaf2"], mac, True)
+    ports(tgen, ["leaf1"], "down")
+    try:
+        expect(check_device_row, leaf1, mac, True)
+        expect(check_advertised, tgen, mac, ["leaf2"], present=False, count=3 * AGEING)
+        expect(check_device_row, leaf1, mac, True, count=1)
+        es_config(leaf1, False)
+        expect(check_device_row, leaf1, mac, False, count=5)
+    finally:
+        es_config(leaf1, True)
+        ports(tgen, ["leaf1"], "up")
     expect(check_es_both, tgen, count=60)
 
 
