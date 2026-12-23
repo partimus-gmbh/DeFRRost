@@ -1295,6 +1295,20 @@ void zebra_evpn_if_cleanup(struct zebra_if *zif)
 		hash_iterate(zmh_info->evpn_vlan_table, zebra_evpn_acc_vl_ref_cleanup_cb, zif);
 }
 
+/*
+ * The device of zif goes on under another name: the segment on zif ends while
+ * the number of the device is known, so that the device loses what it was told.
+ * One that is gone from the kernel needs that not, zebra_evpn_if_cleanup() ends
+ * its segment.
+ */
+void zebra_evpn_if_renamed(struct zebra_if *zif)
+{
+	struct zebra_evpn_es *es = zif->es_info.es;
+
+	if (es)
+		zebra_evpn_local_es_del(&es);
+}
+
 /*****************************************************************************
  * L2 NH/NHG Management
  *   A L2 NH entry is programmed in the kernel for every ES-VTEP entry. This
