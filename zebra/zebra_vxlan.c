@@ -3580,13 +3580,18 @@ void zebra_vxlan_print_macs_vni(struct vty *vty, vni_t vni, bool use_json, bool 
 			vty_out(vty,
 				"Number of MACs (local and remote) known for this VNI: %u\n",
 				num_macs);
+			vty_out(vty, "Entries of the VXLAN device in work or refused: %u\n",
+				zfdb_dev_open(zevpn->binding->vxlan_if, vni));
 			vty_out(vty,
 				"Flags: N=sync-neighs, I=local-inactive, P=peer-active, X=peer-proxy\n");
 			vty_out(vty, "%-17s %-6s %-5s %-39s %-5s %s\n", "MAC", "Type", "Flags",
 				"Intf/Remote ES/VTEP", "VLAN", "Seq #'s");
 		}
-	} else
+	} else {
 		json_object_int_add(json, "numMacs", num_macs);
+		json_object_int_add(json, "numVxlanRowsOpen",
+				    zfdb_dev_open(zevpn->binding->vxlan_if, vni));
+	}
 
 	if (detail)
 		hash_iterate(zevpn->mac_table, zebra_evpn_print_mac_hash_detail,

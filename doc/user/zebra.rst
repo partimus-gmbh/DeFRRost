@@ -41,7 +41,8 @@ Besides the common invocation options (:ref:`common-invocation-options`), the
 .. option:: -r, --retain
 
    When program terminates, do not flush routes installed by *zebra* from the
-   kernel.
+   kernel. The entries of EVPN, those of remote MAC addresses in the bridges and
+   the VXLAN devices, are not retained.
 
 .. option:: -e X, --ecmp X
 

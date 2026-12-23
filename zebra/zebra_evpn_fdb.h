@@ -415,6 +415,9 @@ extern void zfdb_dev_table_stop(struct zfdb_dev_table *table);
 extern const struct zfdb_dev_obj *zfdb_dev_table_find(struct zfdb_dev_table *table,
 						      const struct zfdb_dev_key *key);
 extern size_t zfdb_dev_table_count(const struct zfdb_dev_table *table);
+/* How many objects of the device's VNI are not known to have their row, or none */
+extern unsigned int zfdb_dev_table_open(struct zfdb_dev_table *table, ifindex_t ifindex,
+					int64_t incarnation, vni_t vni);
 
 #ifdef __cplusplus
 }

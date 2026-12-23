@@ -592,6 +592,21 @@ void zfdb_dev_table_kick(struct zfdb_dev_table *table, const struct zfdb_dev_key
 	table->calls->wake(table->arg);
 }
 
+unsigned int zfdb_dev_table_open(struct zfdb_dev_table *table, ifindex_t ifindex,
+				 int64_t incarnation, vni_t vni)
+{
+	struct zfdb_dev_entry *entry = entry_find_from(table, ifindex, incarnation, vni);
+	unsigned int n = 0;
+
+	while (entry_of(entry, ifindex, incarnation) && entry->key.vni == vni) {
+		if (entry->obj.state != ZFDB_DEV_SETTLED ||
+		    entry->obj.last.outcome != ZFDB_DEV_STANDS)
+			n++;
+		entry = zfdb_dev_rows_next(&table->rows, entry);
+	}
+	return n;
+}
+
 void zfdb_dev_table_kick_vni(struct zfdb_dev_table *table, ifindex_t ifindex, int64_t incarnation,
 			     vni_t vni)
 {

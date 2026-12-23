@@ -24,6 +24,8 @@
 extern "C" {
 #endif
 
+struct json_object;
+struct vty;
 struct zebra_evpn_es;
 struct zebra_l3vni;
 struct zevpn_binding;
@@ -46,6 +48,15 @@ extern void zfdb_dev_send_due(void);
 /* The object of the MAC's row on the device, NULL if there is none */
 extern const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
 						const struct ethaddr *mac);
+
+/*
+ * The row for the show of a MAC, as "vxlanRow" of json or as a line of text:
+ * whether it stands, else what the kernel said and when it is tried again.
+ */
+extern void zfdb_dev_show(struct vty *vty, struct json_object *json, const struct interface *ifp,
+			  vni_t vni, const struct ethaddr *mac);
+/* How many MACs of the VNI have a row of the device in work or refused */
+extern unsigned int zfdb_dev_open(const struct interface *ifp, vni_t vni);
 
 /* The kernel's device of this incarnation is gone, its rows with it */
 extern void zfdb_dev_device_ended(ifindex_t ifindex, int64_t incarnation);

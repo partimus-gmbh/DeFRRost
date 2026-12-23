@@ -10,8 +10,10 @@
 #include "lib/debug.h"
 #include "lib/frrevent.h"
 #include "lib/hash.h"
+#include "lib/json.h"
 #include "lib/linklist.h"
 #include "lib/monotime.h"
+#include "lib/vty.h"
 
 #include "zebra/debug.h"
 #include "zebra/interface.h"
@@ -318,6 +320,66 @@ const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
 	struct zfdb_dev_key key = key_of(ifp, vni, mac);
 
 	return table && key.incarnation ? zfdb_dev_table_find(table, &key) : NULL;
+}
+
+/* ---- the show ---- */
+
+static const char *row_state(const struct zfdb_dev_obj *obj)
+{
+	if (!obj)
+		return "none";
+	if (obj->state == ZFDB_DEV_DUE || obj->state == ZFDB_DEV_OUT)
+		return "waiting";
+	return zfdb_dev_outcome_name(obj->last.outcome);
+}
+
+void zfdb_dev_show(struct vty *vty, struct json_object *json, const struct interface *ifp,
+		   vni_t vni, const struct ethaddr *mac)
+{
+	const struct zfdb_dev_obj *obj = zfdb_dev_find(ifp, vni, mac);
+	bool answered = obj && obj->last.outcome != ZFDB_DEV_OUTCOME_NONE;
+	int err = answered ? obj->last.err : 0;
+	int64_t now = now_usec();
+	int64_t since = answered ? (now - obj->since) / 1000000 : 0;
+	int64_t next = -1;
+	struct json_object *json_row;
+
+	if (obj && obj->state == ZFDB_DEV_HOLD)
+		next = obj->next_try > now ? (obj->next_try - now) / 1000 : 0;
+
+	if (json) {
+		json_row = json_object_new_object();
+		json_object_string_add(json_row, "state", row_state(obj));
+		if (err) {
+			json_object_int_add(json_row, "errno", err);
+			json_object_string_add(json_row, "error", safe_strerror(err));
+		}
+		if (answered)
+			json_object_int_add(json_row, "answeredSecondsAgo", since);
+		if (next >= 0)
+			json_object_int_add(json_row, "nextTryMsecs", next);
+		json_object_object_add(json, "vxlanRow", json_row);
+		return;
+	}
+
+	vty_out(vty, " VXLAN device's entry: %s", row_state(obj));
+	if (err)
+		vty_out(vty, " (%s)", safe_strerror(err));
+	if (answered)
+		vty_out(vty, ", answered %" PRId64 " s ago", since);
+	if (next >= 0)
+		vty_out(vty, ", next try in %" PRId64 " ms", next);
+	vty_out(vty, "\n");
+}
+
+unsigned int zfdb_dev_open(const struct interface *ifp, vni_t vni)
+{
+	struct zfdb_dev_table *table = table_get();
+	struct zfdb_dev_key key = key_of(ifp, vni, NULL);
+
+	return table && key.incarnation
+		       ? zfdb_dev_table_open(table, key.ifindex, key.incarnation, vni)
+		       : 0;
 }
 
 /* ---- the ends ---- */
