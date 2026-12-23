@@ -1549,6 +1549,34 @@ static void rmac_sweeps(const char *device)
 	}
 }
 
+/*
+ * Routes hold one next hop and the mapped form of a second, a segment the
+ * second as IPv4: that one is chosen, and it is the one the sweep ends.
+ */
+static void rmac_sweep_forms(const char *device)
+{
+	struct interface *vx;
+
+	declare_red();
+	vx = vxlan_new("vx-forms", is_svd(device), RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	vxlan_up(vx, true);
+	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
+
+	rmac_step(device, "a sweep, two forms: a route's next hop", NH_1, RMAC_A, "=" NH_1);
+	rmac_step(device, "a sweep, two forms: another route's, mapped", NH_2_MAPPED, RMAC_A,
+		  "=" NH_2);
+	mac_writes[0] = '\0';
+	segment_hold(NH_2, true);
+	sweep_wrote(device, "two forms", "a segment has the same as IPv4", "=" NH_2);
+	zebra_evpn_stale_entries_cleanup(bgpd_restarts());
+	sweep_wrote(device, "two forms", "the sweep ends the segment's, the first is chosen",
+		    "=" NH_1);
+	rmac_step(device, "a sweep, two forms: the mapped one leaves, the row stays", NH_2_MAPPED,
+		  NULL, "");
+	rmac_step(device, "a sweep, two forms: the last one leaves", NH_1, NULL, "-" NH_1);
+}
+
 /* next hops behind one router MAC, and the destination a row has for each */
 static const struct family {
 	const char *name;
@@ -2159,6 +2187,8 @@ int main(int argc, char **argv)
 	in_child(SVD, downstream_rows, " of a downstream VNI");
 	in_child(OWN_DEVICE, rmac_sweeps, " of a sweep");
 	in_child(SVD, rmac_sweeps, " of a sweep");
+	in_child(OWN_DEVICE, rmac_sweep_forms, " of two forms");
+	in_child(SVD, rmac_sweep_forms, " of two forms");
 	in_child(OWN_DEVICE, rmac_reads, " of a read");
 	in_child(SVD, rmac_reads, " of a read");
 	in_child(OWN_DEVICE, down_rows, " of a down");
