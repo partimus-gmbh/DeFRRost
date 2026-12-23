@@ -220,6 +220,93 @@ def test_bgp_table_map_deny_after_attribute_change():
     assert result is None, "10.0.0.1/32 should be installed again"
 
 
+def _restart_state(r1):
+    vrf = r1.vtysh_cmd("show bgp vrfs json", isjson=True).get("vrfs", {})
+    routes = r1.vtysh_cmd("show bgp ipv4 unicast json", isjson=True)
+    return {
+        "waits": vrf.get("default", {}).get("grRouteSyncPending"),
+        "routes": sorted(routes.get("routes", {})),
+    }
+
+
+def _admin_state(router, value):
+    entry = {"name": "default", "frr-bgp:bgp": {"admin-state": value}}
+    edit_ok(router, "merge", vrf_xpath("default"), {"frr-vrf:vrf": [entry]})
+
+
+def _startup_ends(router):
+    """
+    The window in which router says that it has just started begins again, with
+    the restart-time of its frr.conf, and ends.
+    """
+    path = os.path.join(router.gearlogdir, "bgpd.log")
+    router.vtysh_cmd("debug bgp graceful-restart")
+    _admin_state(router, "disable")
+    begins = os.path.getsize(path)
+    _admin_state(router, "enable")
+
+    def ended():
+        with open(path, encoding="utf-8", errors="replace") as log:
+            log.seek(begins)
+            return "VRF default: Startup timer expired" in log.read()
+
+    _, result = topotest.run_and_expect(ended, True, count=30, wait=1)
+    assert result is True, "%s: the end of its startup window" % router.name
+
+
+@pytest.mark.parametrize("fib", [False, True], ids=["at-once", "after-install"])
+def test_bgp_table_map_restart(fib):
+    """
+    zebra has no answer for a route that the table-map keeps from it, so a
+    graceful restart must not wait for one: the wait ends long before the 120
+    seconds that bound it. It opens only for a neighbor that has not just
+    started itself, so that window of r2 is over before.
+    """
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    _startup_ends(tgen.gears["r2"])
+    edit_ok(
+        r1,
+        "merge",
+        vrf_xpath("default"),
+        {
+            "frr-vrf:vrf": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "advertise-after-fib-install": fib,
+                        "graceful-restart": {
+                            "mode": "restarter",
+                            "preserve-forwarding-state": True,
+                        },
+                    },
+                }
+            ]
+        },
+    )
+    options = r1.net.daemons_options.get("bgpd", "")
+    r1.net.killRouterDaemons(["bgpd"])
+    r1.net.daemons_options["bgpd"] = options + " -K"
+    try:
+        error = r1.net.startRouterDaemons(["bgpd"])
+    finally:
+        r1.net.daemons_options["bgpd"] = options
+    assert not error, "r1: starting bgpd: %s" % error
+
+    topotest.expect_within(
+        lambda: _restart_state(r1),
+        {"waits": False, "routes": ["10.0.0.1/32", "10.0.0.2/32"]},
+        45,
+        "r1: the wait of the restart, and its routes",
+    )
+    fib_routes = r1.vtysh_cmd("show ip fib json", isjson=True)
+    assert "10.0.0.1/32" in fib_routes and "10.0.0.2/32" not in fib_routes
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))

@@ -38,6 +38,8 @@ for case in [
     "imports are selected behind the startup window without a load",
     "the end of the EVPN wait leaves a tenant still to open",
     "the end of the EVPN wait leaves a tenant being deleted",
+    "a table waits for the answer for a route zebra got",
+    "a table waits for no answer for a route its table map denies",
     "a table is complete when nothing holds it",
     "every route of a bridge domain is selected before EVPN is complete",
     "a table ends in every order, no neighbor",
