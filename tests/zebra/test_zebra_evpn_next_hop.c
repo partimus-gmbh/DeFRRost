@@ -1311,6 +1311,7 @@ static void rmac_source(const char *device, const char *name, struct interface *
  */
 static void rmac_rows(const char *device)
 {
+	uint32_t life_before, life;
 	struct interface *vx;
 	struct zebra_l3vni *zl3vni;
 	struct ethaddr mac;
@@ -1346,6 +1347,17 @@ static void rmac_rows(const char *device)
 			rmac_step(device, "the other router MAC goes", NH_2, NULL, "-" NH_2);
 		rmac_step(device, "the last one leaves, the row goes", NH_1, NULL, "-" NH_1);
 	}
+
+	/* a route of the life before leaves the queue behind one of this life */
+	life_before = bgpd_restarts();
+	life = bgp_session.number;
+	rmac_step(device, "bgpd is there again", NH_1, RMAC_A, "=" NH_1);
+	bgp_session.number = life_before;
+	rmac_step(device, "a late one of the life before is not chosen", NH_2, RMAC_A, "");
+	bgp_session.number = life;
+	rmac_step(device, "the one of this life leaves, the late one is left", NH_1, NULL,
+		  "=" NH_2);
+	rmac_step(device, "the late one leaves, the row goes", NH_2, NULL, "-" NH_2);
 
 	rmac_source(device, "no source and no router MAC, nothing is written", vx, NULL, "");
 	prefix_str2mac(RMAC_A, &mac);
