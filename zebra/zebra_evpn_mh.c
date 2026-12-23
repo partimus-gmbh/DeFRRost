@@ -675,6 +675,12 @@ void zebra_evpn_acc_bd_svi_set(struct zebra_if *vlan_zif,
 	}
 }
 
+/* The bridge has no interface between a rename's end of the old one and the new one */
+static const char *zebra_evpn_acc_bd_bridge_name(const struct zebra_evpn_access_bd *acc_bd)
+{
+	return acc_bd->bridge_zif ? acc_bd->bridge_zif->ifp->name : "-";
+}
+
 /* called when a EVPN-L2VNI is set or cleared against a BD */
 static void zebra_evpn_acc_bd_evpn_set(struct zebra_evpn_access_bd *acc_bd,
 				       struct zebra_evpn *zevpn,
@@ -684,9 +690,8 @@ static void zebra_evpn_acc_bd_evpn_set(struct zebra_evpn_access_bd *acc_bd,
 	struct listnode *node;
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("access vlan %d bridge %s l2-vni %u set",
-			   acc_bd->vid, acc_bd->bridge_zif->ifp->name,
-			   zevpn ? zevpn->vni : 0);
+		zlog_debug("access vlan %d bridge %s l2-vni %u set", acc_bd->vid,
+			   zebra_evpn_acc_bd_bridge_name(acc_bd), zevpn ? zevpn->vni : 0);
 
 	for (ALL_LIST_ELEMENTS_RO(acc_bd->mbr_zifs, node, zif)) {
 		if (!zif->es_info.es)
@@ -1080,8 +1085,7 @@ static void zebra_evpn_acc_vl_show_entry_detail(struct vty *vty,
 	if (json) {
 		zebra_evpn_acc_vl_json_fill(acc_bd, json, true);
 	} else {
-		vty_out(vty, "VLAN: %s.%u\n", acc_bd->bridge_zif->ifp->name,
-			acc_bd->vid);
+		vty_out(vty, "VLAN: %s.%u\n", zebra_evpn_acc_bd_bridge_name(acc_bd), acc_bd->vid);
 		vty_out(vty, " VxLAN Interface: %s\n",
 				acc_bd->vxlan_zif ?
 				acc_bd->vxlan_zif->ifp->name : "-");
@@ -1111,8 +1115,8 @@ static void zebra_evpn_acc_vl_show_entry(struct vty *vty,
 	if (json) {
 		zebra_evpn_acc_vl_json_fill(acc_bd, json, false);
 	} else {
-		snprintf(vlan_str, sizeof(vlan_str), "%s.%u", acc_bd->bridge_zif->ifp->name,
-			 acc_bd->vid);
+		snprintf(vlan_str, sizeof(vlan_str), "%s.%u",
+			 zebra_evpn_acc_bd_bridge_name(acc_bd), acc_bd->vid);
 		vty_out(vty, "%-21s %-15s %-8d %-15s %-15d %u\n", vlan_str,
 			acc_bd->vlan_zif ? acc_bd->vlan_zif->ifp->name : "-",
 			acc_bd->zevpn ? acc_bd->zevpn->vni : 0,
@@ -1227,12 +1231,16 @@ static void zebra_evpn_acc_vl_ref_cleanup_cb(struct hash_bucket *bucket, void *a
 	const struct zebra_if *zif = arg;
 
 	/*
-	 * These are caches of an interface that is going away. Both are
+	 * These are caches of an interface that is going away. All are
 	 * optional and are re-derived when the SVI/vxlan device reappears,
 	 * so simply dropping the reference is enough - and it is required,
 	 * since zebra_evpn_acc_bd_svi_set() only clears vlan_zif while the
-	 * SVI still has a parent bridge to look up.
+	 * SVI still has a parent bridge to look up. A bridge's interface
+	 * goes without its delete when the bridge is renamed: its device,
+	 * by whose index the entry is found, stays.
 	 */
+	if (acc_bd->bridge_zif == zif)
+		acc_bd->bridge_zif = NULL;
 	if (acc_bd->vlan_zif == zif)
 		acc_bd->vlan_zif = NULL;
 	if (acc_bd->vxlan_zif == zif)
