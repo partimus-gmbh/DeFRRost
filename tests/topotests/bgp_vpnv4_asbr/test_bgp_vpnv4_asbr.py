@@ -71,7 +71,7 @@ from lib.mgmt_edit import edit_ok
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.skip(
-        reason="needs a form the model refuses by decision: mpls bgp l3vpn-multi-domain-switching (r2/bgpd.conf:29)"
+        reason="its subject is l3vpn-multi-domain-switching on the AS border router, which the model refuses"
     ),
 ]
 
