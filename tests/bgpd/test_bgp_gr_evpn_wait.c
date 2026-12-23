@@ -1114,6 +1114,44 @@ static void table_map_and_answers(bool denied, bool had)
 	blue.rib[AFI_IP][SAFI_UNICAST] = bgp_table_init(&blue, AFI_IP, SAFI_UNICAST);
 }
 
+/*
+ * A selected route of each family that goes to zebra. zebra answers for a route
+ * of one of its tables, so a table of bgpd waits for those. A flowspec rule is
+ * none.
+ */
+static void family_and_answers(afi_t afi, safi_t safi)
+{
+	struct bgp_table *before = blue.rib[afi][safi];
+	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+	struct bgp_path_info path = { .type = ZEBRA_ROUTE_BGP };
+	bool answers = safi != SAFI_FLOWSPEC;
+	struct bgp_dest *dest;
+
+	reset();
+	SET_FLAG(blue.flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+	blue.rib[afi][safi] = bgp_table_init(&blue, afi, safi);
+	dest = bgp_node_get(blue.rib[afi][safi], &p);
+	path.net = dest;
+
+	/* the route is not served before the end of the update delay */
+	blue.main_zebra_update_hold = 1;
+	bgp_zebra_route_install(dest, &path, &blue, true, NULL, false);
+	blue.main_zebra_update_hold = 0;
+
+	due("the table waits for an answer",
+	    blue.gr_info[afi][safi].gr_route_fib_install_pending_cnt, answers);
+	due("the route waits for an answer",
+	    !!CHECK_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING), answers);
+	due("the route is advertised", bgp_check_advertise(&blue, dest, safi), !answers);
+	due("the route is held back without the answer", bgp_check_withdrawal(&blue, dest, safi),
+	    answers);
+
+	bgp_zebra_update_fib_install_pending(dest, &blue, false);
+	bgp_dest_unlock_node(dest);
+	bgp_table_finish(&blue.rib[afi][safi]);
+	blue.rib[afi][safi] = before;
+}
+
 int main(void)
 {
 	master = event_master_create(NULL);
@@ -1325,6 +1363,16 @@ int main(void)
 	begin("a table waits for no answer for a route its table map denies");
 	table_map_and_answers(true, false);
 	table_map_and_answers(true, true);
+	end();
+
+	begin("a route waits for an answer where zebra gives one");
+	family_and_answers(AFI_IP, SAFI_UNICAST);
+	family_and_answers(AFI_IP, SAFI_MULTICAST);
+	end();
+
+	begin("a flowspec rule waits for no answer");
+	family_and_answers(AFI_IP, SAFI_FLOWSPEC);
+	family_and_answers(AFI_IP6, SAFI_FLOWSPEC);
 	end();
 
 	begin("a table is complete when nothing holds it");
