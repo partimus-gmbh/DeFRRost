@@ -14,10 +14,10 @@
  *   route's VNI.
  * - Else none, also in a VRF without an L3VNI: the nexthop is inactive
  *   rather than sent through a device no L3VNI lends it.
- * - The device's local address is the tunnel source when it is of the
- *   remote VTEP's family. Without a local address, or with one of the
- *   other family, the nexthop is sent without a tunnel source (the kernel
- *   chooses one) and the status tells why.
+ * - The source the offering L3VNI holds, its device's local address, is the
+ *   tunnel source when it is of the remote VTEP's family. Without one, or
+ *   with one of the other family, the nexthop is sent without a tunnel
+ *   source (the kernel chooses one) and the status tells why.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -47,7 +47,7 @@ enum dvni_device {
 struct dvni_src_candidate {
 	/* the rule offers a device */
 	bool offered;
-	/* the family of that device's local address, AF_UNSPEC without one */
+	/* the family of the source the offering L3VNI holds, AF_UNSPEC without one */
 	int local_family;
 };
 
@@ -79,7 +79,7 @@ extern struct dvni_src_outcome dvni_src_decide(const struct dvni_src_facts *fact
 struct dvni_src_device {
 	ifindex_t ifindex;
 	vrf_id_t vrf_id;
-	/* the device's local address, IPADDR_NONE without one */
+	/* the source its L3VNI holds, IPADDR_NONE without one */
 	struct ipaddr source;
 };
 

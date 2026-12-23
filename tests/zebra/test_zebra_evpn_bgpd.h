@@ -24,6 +24,7 @@
 #include "lib/vrf.h"
 #include "lib/vxlan.h"
 
+#include "zebra/interface.h"
 #include "zebra/zebra_dplane.h"
 
 struct stream;
@@ -43,6 +44,47 @@ extern uint32_t __wrap_dplane_ctx_get_evpn_replay_read(const struct zebra_dplane
 extern void __wrap_zebra_nhg_svd_changed(const struct interface *ifp);
 extern void __real_zebra_nhg_svd_changed(const struct interface *ifp);
 extern unsigned int svd_notices(void);
+
+/*
+ * The record of the VXLAN device vx, which a program makes by hand, says
+ * what the interface has now (in: in the bridge of this index instead, 0
+ * for none), as the link message in front of its handler gives it.
+ */
+extern void link_told(const struct interface *vx);
+extern void link_told_in(const struct interface *vx, ifindex_t in);
+/* the kernel has the device no more */
+extern void link_gone(const struct interface *vx);
+
+/* A link message of the kernel as zebra takes it, of a VXLAN device for one VNI or of a bridge */
+struct link_says {
+	const char *name;
+	ifindex_t ifindex;
+	/* 0: a bridge, else the VNI, the local address and the group, NULL for none */
+	vni_t vni;
+	/* a single VXLAN device, which has no VNI and no group of its own */
+	bool single;
+	const char *source;
+	/* the message does not say whether there is a local address */
+	bool source_unread;
+	const char *group;
+	/* its lower link was read, which one, 0 for none, and that it is in another namespace */
+	bool link_read;
+	ifindex_t link;
+	bool link_other_ns;
+	/* the bridge it is a port of, or the VRF it is in */
+	ifindex_t in;
+	vrf_id_t vrf_id;
+	bool down;
+	/* the flags the message says are changed */
+	uint64_t change;
+};
+extern void link_message(const struct link_says *says);
+
+/*
+ * The record alone of a device of kind at ifindex, in the VRF whose device
+ * has the index vrf (0: in the default one). name NULL: it is gone.
+ */
+extern void link_record(const char *name, ifindex_t ifindex, enum zebra_iftype kind, ifindex_t vrf);
 
 /* The reads zebra asked for end well, those it asks for then too. */
 extern void kernel_reads_end(void);

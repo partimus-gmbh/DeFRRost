@@ -97,6 +97,11 @@ struct zebra_mac {
 #define ZEBRA_MAC_IRB_ANYCAST 0x2000
 /* The dataplane holds the remote MAC static (sticky), see rem_mac_install */
 #define ZEBRA_MAC_REMOTE_DP_STATIC 0x4000
+/*
+ * A remote router MAC read back from the kernel: r_vtep_ip is the
+ * destination of its row, no next hop. The first next hop clears it.
+ */
+#define ZEBRA_MAC_RMAC_RESTORED 0x8000
 
 #define ZEBRA_MAC_ALL_LOCAL_FLAGS (ZEBRA_MAC_LOCAL | ZEBRA_MAC_LOCAL_INACTIVE)
 #define ZEBRA_MAC_ALL_PEER_FLAGS                                               \
@@ -203,9 +208,12 @@ struct mac_walk_ctx {
 	uint32_t json_counter;
 };
 
+struct zebra_l3vni;
+
 struct rmac_walk_ctx {
 	struct vty *vty;
 	struct json_object *json;
+	const struct zebra_l3vni *zl3vni;
 };
 
 /**************************** SYNC MAC handling *****************************/
@@ -313,16 +321,13 @@ void zebra_evpn_rem_mac_del(struct zebra_evpn *zevi, struct zebra_mac *mac);
 void zebra_evpn_print_dad_mac_hash(struct hash_bucket *bucket, void *ctxt);
 void zebra_evpn_print_dad_mac_hash_detail(struct hash_bucket *bucket,
 					  void *ctxt);
-int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vrf *zvrf,
-				    const struct ethaddr *macaddr, struct ipaddr *vtep_ip,
-				    uint8_t flags, uint32_t seq, const esi_t *esi);
+int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
+				    struct ipaddr *vtep_ip, uint8_t flags, uint32_t seq,
+				    const esi_t *esi);
 
-int zebra_evpn_add_update_local_mac(struct zebra_vrf *zvrf,
-				    struct zebra_evpn *zevpn,
-				    struct interface *ifp,
-				    const struct ethaddr *macaddr, vlanid_t vid,
-				    bool sticky, bool local_inactive,
-				    bool dp_static, struct zebra_mac *mac);
+int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *ifp,
+				    const struct ethaddr *macaddr, vlanid_t vid, bool sticky,
+				    bool local_inactive, bool dp_static, struct zebra_mac *mac);
 int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac, bool clear_static);
 void zebra_evpn_mac_ifp_del(struct interface *ifp);
 void zebra_evpn_mac_clear_fwd_info(struct zebra_mac *zmac);

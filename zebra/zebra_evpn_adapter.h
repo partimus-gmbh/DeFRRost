@@ -27,6 +27,7 @@
 /* enum zevpn_inst_kind */
 #include "zebra/zebra_evpn_inst.h"
 #include "zebra/zebra_evpn_device.h"
+#include "zebra/zebra_evpn_endpoint.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,6 +49,8 @@ extern void zevpn_binding_end(const struct zevpn_binding **binding);
 /*
  * The only writers of a binding's fields. A write of the VXLAN device,
  * the bridge or the VLAN with another value takes a new change mark.
+ * Another VXLAN device also has a look (zevpn_ep_look()), which announces
+ * nothing: who binds an instance does that afterwards.
  */
 extern void zevpn_set_vxlan(const struct zevpn_binding *binding, struct interface *ifp);
 extern void zevpn_set_bridge(const struct zevpn_binding *binding, struct interface *ifp);
@@ -60,9 +63,36 @@ extern void zevpn_mark_unmapped(const struct zevpn_binding *binding);
  * The facts of the L2 bindings whose device is a port of bridge br_ifp,
  * or which name it, may have changed outside their writes (the bridge's
  * VLAN filtering, its link going or coming): each takes a new change
- * mark where what its pull answers changed.
+ * mark where what its pull answers changed. An instance of either kind
+ * whose device waited for this bridge is bound to it.
  */
 extern void zevpn_bridge_settle(const struct interface *br_ifp);
+
+/*
+ * The endpoint of an instance (zebra_evpn_endpoint.h): from which address
+ * its tunnels start and to which group it floods. What its users were
+ * given is the pair the instance holds, what the records of the devices
+ * say now is computed when somebody asks.
+ *
+ * zevpn_ep_now(): the endpoint of now.
+ * zevpn_ep_bridge_settled(): whether the bridge of its device is settled,
+ * else no look touches the pair.
+ * zevpn_ep_look(): compares the pair with the endpoint of now and has the
+ * effects of a difference, true if the pair is another one. announcer says
+ * who announces the instance then. It is the one writer of the pair, can be
+ * called at any time and does nothing without a difference.
+ * zevpn_ep_link_message(): zebra is through with a link message of the
+ * VXLAN device ifindex, each instance on it has a look.
+ * zevpn_ep_show(): the endpoint of now as the object "endpoint" of json, or
+ * as text if that is NULL. no_device is the reason why the instance has no
+ * device, if it has none.
+ */
+extern struct zevpn_ep zevpn_ep_now(const struct zevpn_binding *binding);
+extern bool zevpn_ep_bridge_settled(const struct zevpn_binding *binding);
+extern bool zevpn_ep_look(const struct zevpn_binding *binding, enum zevpn_ep_announcer announcer);
+extern void zevpn_ep_link_message(ifindex_t ifindex);
+extern void zevpn_ep_show(const struct zevpn_binding *binding, const char *no_device,
+			  struct vty *vty, struct json_object *json);
 
 /*
  * The L2 instances that end with device ifp: those bound to it with VNI

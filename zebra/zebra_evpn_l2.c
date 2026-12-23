@@ -113,8 +113,6 @@ void zebra_evpn_vxlan_del(struct zebra_evpn *zevpn)
 	zevpn_set_vid(zevpn->binding, 0);
 	zevpn_vxlan_if_set(zevpn, zevpn->binding->vxlan_if, false /* set */);
 	zevpn_bridge_if_set(zevpn, zevpn->binding->bridge_if, false /* set */);
-	/* the reference to the group of its flooded frames */
-	zebra_vxlan_sg_deref(&zevpn->local_vtep_ip, zevpn->mcast_grp);
 	zebra_evpn_del(zevpn);
 }
 
@@ -141,7 +139,6 @@ static void l2_start(const struct zevpn_l2_elem *elem, bool announce)
 	/* a device of the walk this run made */
 	struct interface *ifp = (struct interface *)elem->device;
 	struct zebra_if *zif = ifp->info;
-	struct zebra_l2info_vxlan *vxl = &zif->l2info.vxl;
 	struct zebra_vxlan_vni *vnip = zebra_vxlan_if_vni_find(zif, elem->vni);
 	struct interface *br_if = zif->brslave_info.br_if, *vlan_if;
 	struct zebra_evpn *zevpn = zebra_evpn_add(elem->vni);
@@ -150,8 +147,6 @@ static void l2_start(const struct zevpn_l2_elem *elem, bool announce)
 	zevpn->incarnation = elem->incarnation;
 	zevpn->selection = elem->selection;
 
-	/* the device's address and group */
-	zebra_evpn_device_addr_set(zevpn, &vxl->vtep_ip, vnip->mcast_grp);
 	zevpn_vxlan_if_set(zevpn, ifp, true /* set */);
 	zevpn_bridge_if_set(zevpn, br_if, true /* set */);
 	vlan_if = zvni_map_to_svi(vnip->access_vlan, br_if);
@@ -163,10 +158,10 @@ static void l2_start(const struct zevpn_l2_elem *elem, bool announce)
 		zlog_debug("L2-VNI %u of %s/%s starts: VRF %s intf %s(%u) VLAN %u local IP %pIA mcast_grp %pI4 master %u",
 			   elem->vni, elem->key.domain, elem->key.entry,
 			   vlan_if ? vlan_if->vrf->name : VRF_DEFAULT_NAME, ifp->name,
-			   ifp->ifindex, vnip->access_vlan, &vxl->vtep_ip, &vnip->mcast_grp,
-			   zif->brslave_info.bridge_ifindex);
+			   ifp->ifindex, vnip->access_vlan, &zevpn->pair.source,
+			   &zevpn->pair.group, zif->brslave_info.bridge_ifindex);
 	frrtrace(4, frr_zebra, zevpn_build_l2vni_hash, elem->vni, ifp->name, ifp->ifindex,
-		 &vxl->vtep_ip);
+		 &zevpn->pair.source);
 	if (!announce)
 		return;
 	if (l2_announceable(ifp)) {
@@ -281,12 +276,8 @@ void zevpn_l2_device_end(const struct interface *ifp, vni_t vni, bool freed)
 static void l2_replay_one(struct zebra_evpn *zevpn, void *arg)
 {
 	struct interface *ifp = zevpn->binding->vxlan_if;
-	struct zebra_if *zif = ifp->info;
-	struct zebra_vxlan_vni *vnip = zebra_vxlan_if_vni_find(zif, zevpn->vni);
 	bool announced = zebra_evpn_send_to_client_ok(zevpn);
 
-	/* with what its device has now, not what it had when the instance was made */
-	zebra_evpn_device_addr_set(zevpn, &zif->l2info.vxl.vtep_ip, vnip->mcast_grp);
 	/* a first add sends the hosts itself, no host goes without an add */
 	if (l2_announceable(ifp) && zebra_evpn_send_add_to_client(zevpn) && announced) {
 		zebra_evpn_send_mac_list_to_client(zevpn);

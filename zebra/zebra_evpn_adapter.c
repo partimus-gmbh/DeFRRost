@@ -9,18 +9,24 @@
 
 #include "lib/darr.h"
 #include "lib/jhash.h"
+#include "lib/json.h"
 #include "lib/memory.h"
+#include "lib/vty.h"
 
 #include "zebra/interface.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_binding.h"
+#include "zebra/zebra_evpn_l3.h"
+#include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_req.h"
+#include "zebra/zebra_nhg.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
+#include "zebra/zebra_vxlan_private.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_BINDING, "EVPN instance binding");
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_REQ_ID, "EVPN tagged request id");
@@ -133,13 +139,323 @@ static void field_written(struct zevpn_binding *binding, enum zevpn_mark_field f
 		binding->mark = ans.value;
 }
 
+/* ---- the endpoint ---- */
+
+/* no interface of the kernel has it, so it has no record */
+#define IFINDEX_LOST (-1)
+
+static const struct zevpn_dev_record *dev_record(ifindex_t ifindex, void *arg);
+
+static vni_t binding_vni(const struct zevpn_binding *b)
+{
+	return b->kind == ZEVPN_INST_L2 ? b->inst.l2->vni : b->inst.l3->vni;
+}
+
+/* An interface that zebra renamed can be without its index until the next message */
+static ifindex_t record_index(const struct interface *ifp)
+{
+	return ifp->ifindex ? ifp->ifindex : IFINDEX_LOST;
+}
+
+struct zevpn_ep zevpn_ep_now(const struct zevpn_binding *binding)
+{
+	const struct interface *ifp = binding->vxlan_if;
+	const struct zebra_if *zif = ifp ? ifp->info : NULL;
+	const char *declared = zebra_evpn_underlay_name();
+	const struct vrf *underlay = declared ? zevpn_vrf_usable(declared) : NULL;
+	const struct zebra_vxlan_vni *vnip;
+	struct zevpn_ep_facts f = {
+		.kind = binding->kind,
+		.vni = binding_vni(binding),
+		.device = ifp ? record_index(ifp) : 0,
+		.declared = underlay   ? ZEVPN_EP_DECLARED_VRF
+			    : declared ? ZEVPN_EP_DECLARED_UNUSABLE
+				       : ZEVPN_EP_DECLARED_NONE,
+		.declared_vrf = underlay ? underlay->vrf_id : VRF_DEFAULT,
+		.record = dev_record,
+	};
+
+	/* the table of the interface, whose form can be behind the record */
+	if (zif && zif->zif_type == ZEBRA_IF_VXLAN && IS_ZEBRA_VXLAN_IF_SVD(zif) &&
+	    VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table) {
+		vnip = zebra_vxlan_if_vni_find(zif, f.vni);
+		f.table = vnip ? ZEVPN_EP_TABLE_VNI : ZEVPN_EP_TABLE_NO_VNI;
+		if (vnip)
+			f.table_group = vnip->mcast_grp;
+	}
+	return zevpn_ep_decide(&f);
+}
+
+bool zevpn_ep_bridge_settled(const struct zevpn_binding *binding)
+{
+	const struct interface *ifp = binding->vxlan_if;
+	const struct zebra_if *zif = ifp ? ifp->info : NULL;
+	const struct zevpn_dev_record *record;
+	struct zevpn_ep_bridges bridges = {};
+
+	if (!zif)
+		return false;
+	record = dev_record(record_index(ifp), NULL);
+	bridges.has_record = record;
+	if (record)
+		bridges.record = zevpn_ep_record_bridge(record);
+	bridges.number = zif->brslave_info.bridge_ifindex;
+	if (zif->brslave_info.br_if)
+		bridges.pointer = zif->brslave_info.br_if->ifindex;
+	if (binding->bridge_if)
+		bridges.bound = binding->bridge_if->ifindex;
+	return zevpn_ep_settled(&bridges);
+}
+
+/* Whether the instance may be announced, but for the pair it has to hold */
+static bool up_but_for_pair(const struct zevpn_binding *b)
+{
+	const struct zebra_if *zif;
+
+	if (b->kind == ZEVPN_INST_L3)
+		return zl3vni_up_but_for_pair(b->inst.l3);
+	zif = b->vxlan_if ? b->vxlan_if->info : NULL;
+	return zebra_evpn_on() && zif && zif->brslave_info.br_if && if_is_operative(b->vxlan_if);
+}
+
+static bool device_is_single(const struct interface *ifp)
+{
+	const struct zevpn_dev_record *record = ifp ? dev_record(record_index(ifp), NULL) : NULL;
+
+	return record && record->facts.vxlan_mode == ZEVPN_VXLAN_MODE_SINGLE;
+}
+
+static void announce_by_look(const struct zevpn_binding *b)
+{
+	bool announced;
+
+	if (b->kind == ZEVPN_INST_L3) {
+		if (zl3vni_oper_up(b->inst.l3))
+			zebra_vxlan_process_l3vni_oper_up(b->inst.l3);
+		return;
+	}
+	announced = zebra_evpn_send_to_client_ok(b->inst.l2);
+	/* the IRB routes follow a first add, its hosts go with it */
+	if (zebra_evpn_send_add_to_client(b->inst.l2) && !announced)
+		zebra_evpn_adv_schedule(b->inst.l2, true /* replay */);
+}
+
+/* A look. device: the one the instance has, or had until now. */
+static bool ep_look(const struct zevpn_binding *b, enum zevpn_ep_announcer announcer,
+		    const struct interface *device)
+{
+	struct zevpn_ep_pair *pair = b->kind == ZEVPN_INST_L2 ? &b->inst.l2->pair
+							      : &b->inst.l3->pair;
+	struct zevpn_ep ep = zevpn_ep_now(b);
+	struct zevpn_ep_state state = {
+		.kind = b->kind,
+		.bound = b->vxlan_if,
+		.settled = zevpn_ep_bridge_settled(b),
+		.up = up_but_for_pair(b),
+		.selected = zebra_evpn_on(),
+		.single = device_is_single(device),
+		.announcer = announcer,
+	};
+	struct zevpn_ep_look look = zevpn_ep_effects(pair, &ep, &state);
+
+	if (look.changed && IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("%s-VNI %u intf %s: local IP %pIA to %pIA, group %pI4 to %pI4%s",
+			   b->kind == ZEVPN_INST_L2 ? "L2" : "L3", binding_vni(b),
+			   b->vxlan_if ? b->vxlan_if->name : "none", &look.before.source,
+			   &look.now.source, &look.before.group, &look.now.group,
+			   look.now.held ? "" : ", none held");
+
+	for (unsigned int i = 0; i < look.count; i++) {
+		switch (look.effects[i]) {
+		case ZEVPN_EP_L3_WITHDRAW:
+			zebra_vxlan_process_l3vni_oper_down(b->inst.l3);
+			break;
+		case ZEVPN_EP_PIM_LEAVE:
+			zebra_vxlan_sg_deref(&look.before.source, look.before.group);
+			break;
+		case ZEVPN_EP_PIM_JOIN:
+			zebra_vxlan_sg_ref(&look.now.source, look.now.group);
+			break;
+		case ZEVPN_EP_REPLACE:
+			*pair = look.now;
+			break;
+		case ZEVPN_EP_RMACS:
+			zl3vni_rmacs_source_changed(b->inst.l3, &look.before.source);
+			break;
+		case ZEVPN_EP_BASE:
+			zebra_evpn_es_set_base_evpn(b->inst.l2);
+			break;
+		case ZEVPN_EP_ANNOUNCE:
+			announce_by_look(b);
+			break;
+		case ZEVPN_EP_NEXTHOPS:
+			zebra_nhg_svd_changed(device);
+			break;
+		}
+	}
+	return look.changed;
+}
+
+bool zevpn_ep_look(const struct zevpn_binding *binding, enum zevpn_ep_announcer announcer)
+{
+	return ep_look(binding, announcer, binding->vxlan_if);
+}
+
+void zevpn_ep_link_message(ifindex_t ifindex)
+{
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b)
+		if (b->vxlan_if && b->vxlan_if->ifindex == ifindex)
+			zevpn_ep_look(b, ZEVPN_EP_BY_LOOK);
+}
+
+static const char *fact_state(enum zevpn_fact fact)
+{
+	switch (fact) {
+	case ZEVPN_FACT_UNKNOWN:
+		return "unknown";
+	case ZEVPN_FACT_NONE:
+		return "none";
+	case ZEVPN_FACT_VALUE:
+		return "set";
+	}
+	return "unknown";
+}
+
+static const char *link_state(enum zevpn_ep_link link)
+{
+	switch (link) {
+	case ZEVPN_EP_LINK_NONE:
+		return "none";
+	case ZEVPN_EP_LINK_FOUND:
+		return "found";
+	case ZEVPN_EP_LINK_UNSEEN:
+		return "unseen";
+	case ZEVPN_EP_LINK_UNREAD:
+		return "unknown";
+	case ZEVPN_EP_LINK_OTHER_NS:
+		return "otherNamespace";
+	}
+	return "unknown";
+}
+
+static const char *underlay_verdict(enum zevpn_ep_underlay underlay)
+{
+	switch (underlay) {
+	case ZEVPN_EP_UNDERLAY_NOT_DECLARED:
+		return "notDeclared";
+	case ZEVPN_EP_UNDERLAY_MATCH:
+		return "match";
+	case ZEVPN_EP_UNDERLAY_MISMATCH:
+		return "mismatch";
+	case ZEVPN_EP_UNDERLAY_UNKNOWN:
+		return "unknown";
+	}
+	return "unknown";
+}
+
+static void ep_show_json(const struct zevpn_ep *ep, const struct zevpn_dev_record *link,
+			 const char *declared, json_object *json)
+{
+	json_object_string_add(json, "sourceState", fact_state(ep->source_fact));
+	if (ep->source_fact == ZEVPN_FACT_VALUE)
+		json_object_string_addf(json, "source", "%pIA", &ep->source);
+	json_object_string_add(json, "udpPortState", fact_state(ep->udp_port_fact));
+	if (ep->udp_port_fact == ZEVPN_FACT_VALUE)
+		json_object_int_add(json, "udpPort", ep->udp_port);
+	json_object_string_add(json, "groupState", fact_state(ep->group_fact));
+	if (ep->group_fact == ZEVPN_FACT_VALUE)
+		json_object_string_addf(json, "group", "%pI4", &ep->group);
+	json_object_string_add(json, "linkState", link_state(ep->link_state));
+	if (link)
+		json_object_string_add(json, "link", link->name);
+	if (ep->link)
+		json_object_int_add(json, "linkIfindex", ep->link);
+	if (ep->vrf_known)
+		json_object_string_add(json, "underlayVrf", vrf_id_to_name(ep->vrf));
+	if (declared)
+		json_object_string_add(json, "declaredUnderlayVrf", declared);
+	json_object_string_add(json, "underlay", underlay_verdict(ep->underlay));
+}
+
+static void ep_show_text(const struct zevpn_ep *ep, const struct zevpn_dev_record *link,
+			 const char *declared, struct vty *vty)
+{
+	vty_out(vty, "   Source: ");
+	if (ep->source_fact == ZEVPN_FACT_VALUE)
+		vty_out(vty, "%pIA", &ep->source);
+	else
+		vty_out(vty, "%s", fact_state(ep->source_fact));
+	vty_out(vty, ", UDP port: ");
+	if (ep->udp_port_fact == ZEVPN_FACT_VALUE)
+		vty_out(vty, "%u", ep->udp_port);
+	else
+		vty_out(vty, "%s", fact_state(ep->udp_port_fact));
+	vty_out(vty, ", group: ");
+	if (ep->group_fact == ZEVPN_FACT_VALUE)
+		vty_out(vty, "%pI4\n", &ep->group);
+	else
+		vty_out(vty, "%s\n", fact_state(ep->group_fact));
+	vty_out(vty, "   Lower link: ");
+	if (link)
+		vty_out(vty, "%s (%d)\n", link->name, ep->link);
+	else if (ep->link)
+		vty_out(vty, "%s (%d)\n", link_state(ep->link_state), ep->link);
+	else
+		vty_out(vty, "%s\n", link_state(ep->link_state));
+	vty_out(vty, "   Underlay VRF: %s, declared: %s, %s\n",
+		ep->vrf_known ? vrf_id_to_name(ep->vrf) : "unknown", declared ? declared : "none",
+		underlay_verdict(ep->underlay));
+}
+
+void zevpn_ep_show(const struct zevpn_binding *binding, const char *no_device, struct vty *vty,
+		   json_object *json)
+{
+	const char *device = binding->vxlan_if ? binding->vxlan_if->name : NULL;
+	const char *declared = zebra_evpn_underlay_name();
+	struct zevpn_ep ep = zevpn_ep_now(binding);
+	/* by the record: also a lower link that zebra has under another name so far */
+	const struct zevpn_dev_record *link = ep.link_state == ZEVPN_EP_LINK_FOUND
+						      ? dev_record(ep.link, NULL)
+						      : NULL;
+	json_object *json_ep;
+
+	if (!json) {
+		vty_out(vty, " Endpoint: %s%s\n", device ? device : "no VXLAN device, ",
+			device ? "" : no_device);
+		ep_show_text(&ep, link, declared, vty);
+		return;
+	}
+	json_ep = json_object_new_object();
+	if (device)
+		json_object_string_add(json_ep, "device", device);
+	else
+		json_object_string_add(json_ep, "noDeviceReason", no_device);
+	ep_show_json(&ep, link, declared, json_ep);
+	json_object_object_add(json, "endpoint", json_ep);
+}
+
+static void vxlan_write(struct zevpn_binding *b, struct interface *ifp)
+{
+	const struct interface *device = ifp ? ifp : b->vxlan_if;
+	bool differs = b->vxlan_if != ifp;
+
+	field_written(b, ZEVPN_FIELD_VXLAN, differs);
+	b->vxlan_if = ifp;
+	l2_settle(b);
+	if (differs)
+		ep_look(b, ZEVPN_EP_BY_CALLER, device);
+}
+
 void zevpn_set_vxlan(const struct zevpn_binding *binding, struct interface *ifp)
 {
 	struct zevpn_binding *b = writable(binding);
 
-	field_written(b, ZEVPN_FIELD_VXLAN, b->vxlan_if != ifp);
-	b->vxlan_if = ifp;
-	l2_settle(b);
+	/* another device has no part in what the one before gave */
+	if (b->vxlan_if && ifp && b->vxlan_if != ifp)
+		vxlan_write(b, NULL);
+	vxlan_write(b, ifp);
 }
 
 void zevpn_set_bridge(const struct zevpn_binding *binding, struct interface *ifp)
@@ -194,6 +510,10 @@ void zevpn_bridge_settle(const struct interface *br_ifp)
 		if (b->bridge_if == br_ifp ||
 		    (zif && zif->brslave_info.bridge_ifindex == br_ifp->ifindex))
 			l2_settle(b);
+		/* its device was a port of the bridge before zebra knew that */
+		if (b->bridge_if != br_ifp && zif && zif->brslave_info.br_if == br_ifp &&
+		    zif->brslave_info.bridge_ifindex == br_ifp->ifindex)
+			zebra_vxlan_if_bridge_seen(b->vxlan_if, binding_vni(b));
 	}
 }
 
@@ -268,6 +588,8 @@ static void field_clear(struct zevpn_binding *b, enum zevpn_mark_field field)
 	case ZEVPN_FIELD_VXLAN:
 		field_written(b, field, b->vxlan_if != NULL);
 		b->vxlan_if = NULL;
+		/* the interface is on its way out, nothing of it is read */
+		ep_look(b, ZEVPN_EP_BY_CALLER, NULL);
 		break;
 	case ZEVPN_FIELD_BRIDGE:
 		field_written(b, field, b->bridge_if != NULL);
@@ -579,8 +901,8 @@ void zevpn_adapter_terminate(void)
 
 /*
  * The records of kernel devices. The table and its reverse index of
- * unseen attachments by master index are private: nothing outside reads a
- * record but through zevpn_dev_walk().
+ * unseen attachments by master index are private: outside this file a
+ * record is read through zevpn_dev_walk() alone.
  */
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_DEV, "EVPN kernel device record");
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_DEV_WAITERS, "EVPN device records waiting on a master");
@@ -638,6 +960,13 @@ static struct zevpn_dev *dev_find(ifindex_t ifindex)
 	struct zevpn_dev ref = { .rec.ifindex = ifindex };
 
 	return zevpn_devs_find(&devs, &ref);
+}
+
+static const struct zevpn_dev_record *dev_record(ifindex_t ifindex, void *arg)
+{
+	const struct zevpn_dev *dev = dev_find(ifindex);
+
+	return dev ? &dev->rec : NULL;
 }
 
 static struct zevpn_dev_waiters *waiters_find(ifindex_t master)
