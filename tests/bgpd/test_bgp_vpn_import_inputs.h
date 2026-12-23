@@ -14,7 +14,8 @@
  * - zclient_send_vrf_label() sends nothing: it counts the messages for the
  *   IPv4 label of the default VRF and keeps the last one.
  * - The others, and the whole import, do nothing or answer wrong while the
- *   fault that names them is planted.
+ *   fault that names them is planted. vpn_leak_map_input_changed() keeps
+ *   which input was asked for, so a fault of a walk is that input's alone.
  */
 
 #ifndef _TEST_BGP_VPN_IMPORT_INPUTS_H
@@ -32,6 +33,11 @@ extern void __wrap_vpn_leak_from_vrf_update(struct bgp *to_bgp, struct bgp *from
 					    struct bgp_path_info *path_vrf);
 extern void __wrap_vpn_leak_path_ask_readers(struct bgp_path_info *path_vpn,
 					     enum bgp_vpn_map_input input);
+extern void __wrap_vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *path_vpn,
+					  struct prefix_rd *prd, struct peer *peer);
+extern void __wrap_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *before,
+				       const struct prefix_rd *after);
+extern void __wrap_vpn_leak_map_input_changed(enum bgp_vpn_map_input input);
 extern bool __wrap_vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input);
 extern struct peer *__wrap_vpn_leak_policy_peer(const struct bgp_path_info *path_vpn);
 extern unsigned int __wrap_vrf_import_plan(enum vrf_import_gate gate, bool in_scope,
@@ -46,6 +52,11 @@ extern void __real_vpn_leak_from_vrf_update(struct bgp *to_bgp, struct bgp *from
 					    struct bgp_path_info *path_vrf);
 extern void __real_vpn_leak_path_ask_readers(struct bgp_path_info *path_vpn,
 					     enum bgp_vpn_map_input input);
+extern void __real_vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *path_vpn,
+					  struct prefix_rd *prd, struct peer *peer);
+extern void __real_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *before,
+				       const struct prefix_rd *after);
+extern void __real_vpn_leak_map_input_changed(enum bgp_vpn_map_input input);
 extern bool __real_vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input);
 extern struct peer *__real_vpn_leak_policy_peer(const struct bgp_path_info *path_vpn);
 extern unsigned int __real_vrf_import_plan(enum vrf_import_gate gate, bool in_scope,

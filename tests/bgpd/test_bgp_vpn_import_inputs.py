@@ -10,8 +10,15 @@ class TestBgpVpnImportInputs(frrtest.TestMultiOut):
 
 
 for case in [
-    "RPKI answers, each pair of events, each state of the maps",
-    "RPKI answers, the planted faults",
+    "each pair of events, each state of the maps",
+    "each planted fault is found",
+    "a neighbor's routes become long-lived stale",
+    "a neighbor joins the permitted group",
+    "a neighbor leaves the permitted group",
+    "a neighbor changes to another group",
+    "the default local preference is set",
+    "the default local preference is unset",
+    "the group and the default local preference in one commit",
     "the selection of the VPN table asks no import",
     "a route of a neighbor while the loopback is down",
     "an accept-own route loses its instance while the loopback is down",
