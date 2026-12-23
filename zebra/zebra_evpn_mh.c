@@ -1939,7 +1939,7 @@ static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller
 	    CHECK_FLAG(es->flags, ZEBRA_EVPNES_NHG_ACTIVE))
 		backup_nhg_id = es->nhg_id;
 
-	if (!zevpn_es_port_step(&es->port_told, role, bridge, backup_nhg_id))
+	if (!zevpn_es_port_step(&es->port_told, role, es->zif->ifp->ifindex, bridge, backup_nhg_id))
 		return;
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es %s br-port dplane update by %s: %s, %u peers, backup nhg %u",
@@ -1993,7 +1993,32 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller)
 {
 	zebra_evpn_es_role_update(es, caller);
-	zebra_evpn_es_port_sync(es, caller);
+	if (!zmh_info->ports_held)
+		zebra_evpn_es_port_sync(es, caller);
+}
+
+/*
+ * One change can go through several elections, as when the EVPN instance that
+ * gives the segments their address ends and another one starts. From hold to
+ * release they tell no port, the release tells each once what is left. What
+ * has an order with the group of the peers is told all the same: a peer that
+ * goes, and a group that starts or ends.
+ */
+void zebra_evpn_es_ports_hold(void)
+{
+	zmh_info->ports_held++;
+}
+
+void zebra_evpn_es_ports_release(void)
+{
+	struct zebra_evpn_es *es;
+	struct listnode *node;
+
+	assert(zmh_info->ports_held);
+	if (--zmh_info->ports_held)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		zebra_evpn_es_port_sync(es, __func__);
 }
 
 static void zebra_evpn_es_vtep_add(struct zebra_evpn_es *es, struct ipaddr *vtep_ip, bool esr_rxed,
@@ -2026,6 +2051,19 @@ static void zebra_evpn_es_vtep_add(struct zebra_evpn_es *es, struct ipaddr *vtep
 	zebra_evpn_es_port_sync(es, __func__);
 }
 
+/* Whether the group of the segment's peers stays without es_vtep */
+static bool zebra_evpn_es_nhg_outlasts(const struct zebra_evpn_es *es,
+				       const struct zebra_evpn_es_vtep *es_vtep)
+{
+	const struct zebra_evpn_es_vtep *other;
+	const struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, other))
+		if (other != es_vtep && other->nh)
+			return true;
+	return false;
+}
+
 static void zebra_evpn_es_vtep_del(struct zebra_evpn_es *es, struct ipaddr *vtep_ip)
 {
 	struct zebra_evpn_es_vtep *es_vtep;
@@ -2036,8 +2074,10 @@ static void zebra_evpn_es_vtep_del(struct zebra_evpn_es *es, struct ipaddr *vtep
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 			zlog_debug("es %s vtep %pIA del", es->esi_str, vtep_ip);
 		es_vtep->flags |= ZEBRA_EVPNES_VTEP_DEL_IN_PROG;
-		/* the role goes first: the group tells the port when it was the last peer */
+		/* the port goes first, the group behind it. The last peer's group tells the port */
 		zebra_evpn_es_role_update(es, __func__);
+		if (zebra_evpn_es_nhg_outlasts(es, es_vtep))
+			zebra_evpn_es_port_sync(es, __func__);
 		zebra_evpn_es_vtep_free(es_vtep);
 		zebra_evpn_es_port_sync(es, __func__);
 	}
@@ -2467,6 +2507,25 @@ static void zebra_evpn_mh_on_first_local_es(void)
 	zebra_evpn_mh_advertise_reach_neigh_only();
 }
 
+/* The configuration asks for bypass, or a member of the bond is in it: neither ends the other */
+static bool zebra_evpn_if_bypass(const struct zebra_if *zif)
+{
+	return CHECK_FLAG(zif->es_info.flags, ZIF_CFG_ES_FLAG_BYPASS) ||
+	       CHECK_FLAG(zif->flags, ZIF_FLAG_LACP_BYPASS);
+}
+
+/*
+ * A new local segment takes all that is configured for it on its interface:
+ * the configuration can be there long before the bond. A further setting has
+ * its place here. The segment's id is what made it.
+ */
+static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zebra_if *zif)
+{
+	es->df_pref = zif->es_info.df_pref;
+	if (zebra_evpn_if_bypass(zif))
+		SET_FLAG(es->flags, ZEBRA_EVPNES_BYPASS);
+}
+
 static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 		struct zebra_if *zif)
 {
@@ -2488,7 +2547,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 
 	/* attach es to interface */
 	zif->es_info.es = es;
-	es->df_pref = zif->es_info.df_pref;
+	zebra_evpn_es_take_config(es, zif);
 
 	/* attach interface to es */
 	es->zif = zif;
@@ -2497,10 +2556,6 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 
 	if (zif->brslave_info.bridge_ifindex != IFINDEX_INTERNAL)
 		es->flags |= ZEBRA_EVPNES_BR_PORT;
-
-	/* inherit the bypass flag from the interface */
-	if (zif->flags & ZIF_FLAG_LACP_BYPASS)
-		es->flags |= ZEBRA_EVPNES_BYPASS;
 
 	/* Start the DF delay timer on the local ES: what follows can elect */
 	if (!event_is_scheduled(es->df_delay_timer))
@@ -2565,8 +2620,9 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* clear EVPN protodown flags on the access port */
 	zebra_evpn_mh_clear_protodown_es(es);
 
-	/* remove the DF filter, the BUM filters and the backup NHG */
-	zebra_evpn_es_role_eval(es, __func__);
+	/* remove the DF filter, the BUM filters and the backup NHG, while the port is known */
+	zebra_evpn_es_role_update(es, __func__);
+	zebra_evpn_es_port_sync(es, __func__);
 
 	/* clear the es from the parent interface */
 	zif->es_info.es = NULL;
@@ -2777,10 +2833,9 @@ void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS)
 	struct ipaddr vtep_ip;
 	esi_t esi;
 
-	if (!is_evpn_enabled()) {
-		zlog_debug(
-			"%s: EVPN not enabled yet we received a es_add zapi call",
-			__func__);
+	if (!zebra_evpn_on_vrf(zvrf)) {
+		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+			zlog_debug("Recv remote ES VTEP zapi for non-EVPN VRF %u", zvrf_id(zvrf));
 		return;
 	}
 
@@ -3025,11 +3080,13 @@ static void zebra_evpn_es_bypass_update_macs(struct zebra_evpn_es *es,
 	zebra_evpn_es_flush_local_macs(es, ifp, bypass ? "bypass" : "non-bypass");
 }
 
+/* One of the two that ask for bypass changed to bypass */
 void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 				 struct interface *ifp, bool bypass)
 {
 	bool old_bypass;
 
+	bypass = bypass || zebra_evpn_if_bypass(ifp->info);
 	old_bypass = !!(es->flags & ZEBRA_EVPNES_BYPASS);
 	if (old_bypass == bypass)
 		return;
