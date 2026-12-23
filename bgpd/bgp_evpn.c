@@ -8445,13 +8445,15 @@ static bool evpn_bd_relink_l3vni(struct evpn_bd *vpn, struct bgp *at_hand, bool 
 {
 	struct bgp *held = vpn->bgp_vrf, *wanted;
 	struct bgp_evpn_bd_link_out out;
+	bool changed;
 
 	if (bgp_model_evpn_bd_link(vpn, at_hand, &wanted) != BGP_EVPN_BD_LINK_OK)
 		wanted = NULL;
 	out = bgp_evpn_bd_link_step(held, wanted);
-	if (!out.n && !moved)
+	changed = out.n > 0;
+	if (!changed && !moved)
 		return false;
-	/* the link that ends may have the last reference */
+	/* the link that ends may have the last reference, held is not looked at after its unlock */
 	if (held)
 		bgp_lock(held);
 	for (int k = 0; k < out.n; k++) {
@@ -8468,9 +8470,9 @@ static bool evpn_bd_relink_l3vni(struct evpn_bd *vpn, struct bgp *at_hand, bool 
 		evpn_bd_gateways_reevaluate(vpn, held);
 		bgp_unlock(held);
 	}
-	if (wanted && wanted != held)
+	if (changed && wanted)
 		evpn_bd_gateways_reevaluate(vpn, wanted);
-	return out.n > 0;
+	return changed;
 }
 
 /* the last incarnation given (bgp_evpn_incarnation_next()) */
