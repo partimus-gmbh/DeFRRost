@@ -53,9 +53,6 @@ struct client_gr_info {
 	uint32_t stale_removal_time;
 	enum zserv_client_capabilities capabilities;
 
-	/* zebra ends, no sweep waits for another turn */
-	bool do_delete;
-
 	/* what is stale of the client in the VRF, and what ends that */
 	struct zebra_gr_record record;
 	/* the families the client said it will be complete in, for the show */
@@ -515,6 +512,7 @@ extern unsigned long zebra_gr_client_routes_end(struct zserv *client);
 /* Whether the EVPN state that the session said stays for a restart, asked before that as well. */
 extern bool zebra_gr_keeps_evpn_state(struct zserv *client);
 extern void zebra_gr_client_reconnect(struct zserv *client);
+/* zebra ends: no client that is away and no sweep outlives it. */
 extern void zebra_gr_stale_client_cleanup(void);
 /* Whether zebra keeps the state of a session of the client that connected behind this one. */
 extern bool zebra_gr_is_older_than_stale(const struct zserv *client);
