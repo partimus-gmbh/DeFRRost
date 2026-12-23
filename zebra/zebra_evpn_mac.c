@@ -577,16 +577,16 @@ void zebra_evpn_mac_dad_policy(struct zebra_evpn *zevpn, struct zebra_mac *mac, 
 	zebra_evpn_mac_dad_settle(zevpn, mac, old_freeze, was_adv);
 }
 
-static void zebra_evpn_dup_addr_detect_for_mac(struct zebra_vrf *zvrf, struct zebra_mac *mac,
-					       struct ipaddr *vtep_ip, bool do_dad,
-					       bool *is_dup_detect, bool is_local)
+static void zebra_evpn_dup_addr_detect_for_mac(struct zebra_mac *mac, struct ipaddr *vtep_ip,
+					       bool do_dad, bool *is_dup_detect, bool is_local)
 {
+	const struct zebra_vrf *zvrf = zebra_evpn_dup_addr_detect_vrf();
 	struct zebra_neigh *nbr;
 	struct listnode *node = NULL;
 	struct timeval elapsed = { 0, 0 };
 	bool reset_params = false;
 
-	if (!(zebra_evpn_do_dup_addr_detect(zvrf) && do_dad))
+	if (!zvrf || !do_dad)
 		return;
 
 	/* MAC is detected as duplicate,
@@ -2141,9 +2141,9 @@ void zebra_evpn_print_dad_mac_hash_detail(struct hash_bucket *bucket, void *ctxt
 		zebra_evpn_print_mac_hash_detail(bucket, ctxt);
 }
 
-int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vrf *zvrf,
-				    const struct ethaddr *macaddr, struct ipaddr *vtep_ip,
-				    uint8_t flags, uint32_t seq, const esi_t *esi)
+int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
+				    struct ipaddr *vtep_ip, uint8_t flags, uint32_t seq,
+				    const esi_t *esi)
 {
 	bool sticky;
 	bool remote_gw;
@@ -2301,7 +2301,7 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vrf *
 		else
 			UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW);
 
-		zebra_evpn_dup_addr_detect_for_mac(zvrf, mac, &mac->fwd_info.r_vtep_ip, do_dad,
+		zebra_evpn_dup_addr_detect_for_mac(mac, &mac->fwd_info.r_vtep_ip, do_dad,
 						   &is_dup_detect, false);
 
 		/*
@@ -2323,12 +2323,9 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vrf *
 	return 0;
 }
 
-int zebra_evpn_add_update_local_mac(struct zebra_vrf *zvrf,
-				    struct zebra_evpn *zevpn,
-				    struct interface *ifp,
-				    const struct ethaddr *macaddr, vlanid_t vid,
-				    bool sticky, bool local_inactive,
-				    bool dp_static, struct zebra_mac *mac)
+int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *ifp,
+				    const struct ethaddr *macaddr, vlanid_t vid, bool sticky,
+				    bool local_inactive, bool dp_static, struct zebra_mac *mac)
 {
 	bool mac_sticky = false;
 	bool inform_client = false;
@@ -2489,8 +2486,8 @@ int zebra_evpn_add_update_local_mac(struct zebra_vrf *zvrf,
 			inform_client = true;
 			upd_neigh = true;
 
-			zebra_evpn_dup_addr_detect_for_mac(zvrf, mac, &vtep_ip, do_dad,
-							   &is_dup_detect, true);
+			zebra_evpn_dup_addr_detect_for_mac(mac, &vtep_ip, do_dad, &is_dup_detect,
+							   true);
 			if (is_dup_detect) {
 				inform_client = false;
 				upd_neigh = false;

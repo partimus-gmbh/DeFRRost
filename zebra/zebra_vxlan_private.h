@@ -338,6 +338,12 @@ extern void zebra_vxlan_sync_mac_dp_install(struct zebra_mac *mac,
 					    bool force_clear_static,
 					    const char *caller);
 extern bool zebra_evpn_do_dup_addr_detect(struct zebra_vrf *zvrf);
+/*
+ * The VRF by whose settings duplicate addresses are found: the EVPN VRF,
+ * whichever VRF a device is in. NULL: none are, it does not have it on or
+ * there is none.
+ */
+extern struct zebra_vrf *zebra_evpn_dup_addr_detect_vrf(void);
 /* PIM's entry for a pair it has one for (zevpn_ep_pim()): zevpn_ep_look() alone asks */
 extern void zebra_vxlan_sg_ref(const struct ipaddr *local_vtep_ip, struct in_addr mcast_grp);
 extern void zebra_vxlan_sg_deref(const struct ipaddr *local_vtep_ip, struct in_addr mcast_grp);

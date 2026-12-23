@@ -153,6 +153,13 @@ bool zebra_evpn_do_dup_addr_detect(struct zebra_vrf *zvrf)
 	return zvrf->dup_addr_detect && zebra_evpn_mh_do_dup_addr_detect();
 }
 
+struct zebra_vrf *zebra_evpn_dup_addr_detect_vrf(void)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+
+	return zvrf && zebra_evpn_do_dup_addr_detect(zvrf) ? zvrf : NULL;
+}
+
 /* Private functions */
 static int host_prefix_compare(const struct prefix *p1, const struct prefix *p2)
 {
@@ -4877,7 +4884,6 @@ int zebra_vxlan_local_mac_add_update(struct interface *ifp,
 					 bool dp_static)
 {
 	struct zebra_evpn *zevpn;
-	struct zebra_vrf *zvrf;
 
 	assert(ifp);
 
@@ -4904,9 +4910,7 @@ int zebra_vxlan_local_mac_add_update(struct interface *ifp,
 	if (zebra_vxlan_mac_is_irb(zevpn, macaddr, ifp, "ADD"))
 		return 0;
 
-	zvrf = zebra_vrf_get_evpn();
-	return zebra_evpn_add_update_local_mac(zvrf, zevpn, ifp, macaddr, vid,
-					       sticky, local_inactive,
+	return zebra_evpn_add_update_local_mac(zevpn, ifp, macaddr, vid, sticky, local_inactive,
 					       dp_static, NULL);
 }
 

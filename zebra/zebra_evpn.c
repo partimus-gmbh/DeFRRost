@@ -1354,7 +1354,6 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 	struct zebra_if *zif = ifp ? ifp->info : NULL;
 	struct zebra_vtep *zvtep;
 	struct zebra_mac *mac = NULL;
-	struct zebra_vrf *zvrf;
 
 	/* a kept route installs only where it could come in */
 	if (!ifp || !if_is_operative(ifp) || !zif || !zif->brslave_info.br_if)
@@ -1403,14 +1402,12 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 		}
 	}
 
-	zvrf = zebra_vrf_get_evpn();
-	if (!zvrf)
+	if (!zebra_evpn_on())
 		return;
 
 	if (!ipa_len) {
 		/* MAC update */
-		zebra_evpn_mac_remote_macip_add(zevpn, zvrf, macaddr, vtep_ip,
-						flags, seq, esi);
+		zebra_evpn_mac_remote_macip_add(zevpn, macaddr, vtep_ip, flags, seq, esi);
 	} else {
 		/* MAC-IP update
 		 * Add auto MAC if it doesn't exist.
@@ -1425,8 +1422,7 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 					ipaddr, macaddr);
 		}
 
-		zebra_evpn_neigh_remote_macip_add(zevpn, zvrf, ipaddr, mac, vtep_ip, flags, arp_nd,
-						  seq);
+		zebra_evpn_neigh_remote_macip_add(zevpn, ipaddr, mac, vtep_ip, flags, arp_nd, seq);
 	}
 }
 
@@ -1463,7 +1459,6 @@ void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethad
 	struct zebra_if *zif = NULL;
 	struct zebra_ns *zns;
 	struct zebra_vxlan_vni *vnip;
-	struct zebra_vrf *zvrf;
 	char buf1[INET6_ADDRSTRLEN];
 
 	ifp = zevpn->binding->vxlan_if;
@@ -1520,11 +1515,9 @@ void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethad
 		return;
 	}
 
-	zvrf = zevpn->binding->vxlan_if->vrf->info;
-
 	/* Uninstall remote neighbor or MAC. */
 	if (n)
-		zebra_evpn_neigh_remote_uninstall(zevpn, zvrf, n, mac, ipaddr);
+		zebra_evpn_neigh_remote_uninstall(zevpn, n, mac, ipaddr);
 	else {
 		/* DAD: when MAC is freeze state as remote learn event,
 		 * remote mac-ip delete event is received will result in freeze
