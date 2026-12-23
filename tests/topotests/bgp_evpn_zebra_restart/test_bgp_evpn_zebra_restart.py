@@ -285,9 +285,43 @@ def check_grace_over(router):
     return "the grace is not over: %s" % rows if rows else None
 
 
-def start(router, daemon):
-    error = router.net.startRouterDaemons([daemon])
+def start(router, daemon, replay_config=True):
+    error = router.net.startRouterDaemons([daemon], replay_config=replay_config)
     assert error == "", "starting %s: %s" % (daemon, error)
+
+
+def configuration_read(router):
+    "zebra has its whole configuration from mgmtd (a test hook of the daemons)."
+    out = router.cmd("vtysh -d zebra -c 'mgmt backend test apply-state'")
+    try:
+        return json.loads(out).get("initialConfig") is True
+    except ValueError:
+        return False
+
+
+def clients_welcome(router):
+    "zebra listens for clients, which is the end of its start."
+    return "zserv.api" in router.cmd("grep ' 00010000 ' /proc/net/unix")
+
+
+def first_of_the_start(router):
+    """What came first at zebra's start, "configuration" (it was read before
+    zebra listened for clients) or "kernel", None if neither was seen alone."""
+    order = []
+
+    def look():
+        "The configuration is asked on both sides: the answer held against the other one is the older."
+        before = configuration_read(router)
+        listening = clients_welcome(router)
+        if before and not listening:
+            order.append("configuration")
+        elif listening and not configuration_read(router):
+            order.append("kernel")
+        return "over" if order or listening else "zebra starts"
+
+    _, result = topotest.run_and_expect(look, "over", count=600, wait=0.05)
+    assert result == "over", result
+    return order[0] if order else None
 
 
 def restart(router, grace, bgpd_late=False, vni=None):
@@ -381,14 +415,18 @@ def test_without_bgpd(tgen, kernel_routes):
     grace_marker(r1)
     r1.net.daemons_options["zebra"] = "-K10"
     try:
-        start(r1, "zebra")
+        start(r1, "zebra", replay_config=False)
+        first = first_of_the_start(r1)
         expect(check_grace_over, r1, count=120)
         topotest.logger.info(
-            "%d routes, the grace is over: %s of %s is left",
+            "%d routes, first at the start: %s. The grace is over: %s of %s is left",
             kernel_routes,
+            first,
             sorted(rows_of(r1, DEAD, 100)),
             DEAD,
         )
+        if kernel_routes:
+            assert first == "configuration", "the kernel was read first"
         expect(check_rows_gone, r1, 100, count=20)
     finally:
         if kernel_routes:
