@@ -130,7 +130,7 @@ enum zevpn_port_why {
 	ZEVPN_PORT_WHY_UNREADABLE,
 	/* the kernel answered with an error */
 	ZEVPN_PORT_WHY_ERROR,
-	/* an answer without its end */
+	/* an answer that broke off or of which a part was cut */
 	ZEVPN_PORT_WHY_NO_END,
 	/* the question came back, or was never queued, and no port was read */
 	ZEVPN_PORT_WHY_NOT_READ,
@@ -140,7 +140,7 @@ enum zevpn_port_why {
 
 /* One read of a port, as decoded */
 struct zevpn_port_read {
-	/* its end mark has come */
+	/* the kernel's whole answer has come, or its error */
 	bool ended;
 	/* the kernel's error, 0 for none */
 	int error;

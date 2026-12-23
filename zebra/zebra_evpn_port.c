@@ -813,7 +813,7 @@ const char *zevpn_port_why_name(enum zevpn_port_why why)
 	case ZEVPN_PORT_WHY_ERROR:
 		return "an error of the kernel";
 	case ZEVPN_PORT_WHY_NO_END:
-		return "an answer without its end";
+		return "an answer that is not whole";
 	case ZEVPN_PORT_WHY_NOT_READ:
 		return "not read";
 	}

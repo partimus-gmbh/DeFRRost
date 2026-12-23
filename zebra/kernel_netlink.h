@@ -64,7 +64,7 @@ struct netlink_read {
 	uint32_t seq;		    /* stamped on the request, carried by its reply */
 	enum netlink_expect expect; /* what the request gets back */
 	bool done;		    /* the reply's last message came */
-	bool answered;		    /* or an error message: the kernel ended the reply */
+	bool answered;		    /* it came whole or as an error: the kernel's word */
 	bool truncated;		    /* a datagram was cut */
 	int status;		    /* the first error a message reported */
 	int sock_err;		    /* the errno of its send or receive that failed */
@@ -80,9 +80,9 @@ static inline void netlink_read_msg(struct netlink_read *rd, const struct nlmsgh
 	if (h->nlmsg_type == NLMSG_DONE ||
 	    (rd->expect != NETLINK_EXPECT_TABLE && !(h->nlmsg_flags & NLM_F_MULTI)))
 		rd->done = true;
-	if (rd->done || (h->nlmsg_type == NLMSG_ERROR &&
-			 h->nlmsg_len >= NLMSG_LENGTH(sizeof(struct nlmsgerr)) &&
-			 ((const struct nlmsgerr *)NLMSG_DATA(h))->error))
+	if (err || (rd->done && !rd->truncated) ||
+	    (h->nlmsg_type == NLMSG_ERROR && h->nlmsg_len >= NLMSG_LENGTH(sizeof(struct nlmsgerr)) &&
+	     ((const struct nlmsgerr *)NLMSG_DATA(h))->error))
 		rd->answered = true;
 }
 
@@ -226,7 +226,7 @@ struct netlink_table {
 	 * failed, and tells of it
 	 */
 	bool once;
-	/* set if not NULL: whether the kernel ended the last read (netlink_read) */
+	/* set if not NULL: whether the last read's result is the kernel's (netlink_read) */
 	bool *answered;
 };
 

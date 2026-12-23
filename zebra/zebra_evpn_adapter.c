@@ -1165,7 +1165,7 @@ static struct zevpn_port_read port_read(ifindex_t ifindex, const struct dplane_p
 {
 	struct zevpn_port_read read = {};
 
-	/* it broke off: its error is of the read, not an answer of the kernel */
+	/* it is not whole: its error is of the read, not an answer of the kernel */
 	if (!dump->asked || !dump->answered)
 		return read;
 	read.ended = true;

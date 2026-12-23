@@ -1360,9 +1360,9 @@ struct dplane_port_vlan_dump {
 	/* asked: 0 if the read has its end mark and no error, else a negative errno */
 	int err;
 	/*
-	 * asked: the kernel ended the read, with its end mark or an error
-	 * message. An err is the kernel's then. Else the read broke off, and its
-	 * err is the socket's or -EIO.
+	 * asked: the kernel's whole answer came, or an error it reported. An err
+	 * is the kernel's then. Else the read broke off or a part of it was cut,
+	 * and its err is the socket's, -EIO or -EMSGSIZE.
 	 */
 	bool answered;
 	/*
