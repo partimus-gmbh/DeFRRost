@@ -487,7 +487,7 @@ for case in [
     "segment: it comes up and is the base",
     "segment: blocked before the last one goes down",
     "segment: the last one went down",
-    "segment: it stays blocked then",
+    "segment: it does not stay blocked then",
     "segment: ran to the end",
     "segment: the base is the one with an address",
     "segment: its peer forwards",
