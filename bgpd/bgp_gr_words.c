@@ -14,6 +14,7 @@
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_gr_words.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
@@ -124,11 +125,110 @@ static bool own_ended(struct bgp *bgp, afi_t afi, safi_t safi)
 	return bgp_gr_own_ended(&own);
 }
 
-static bool word_due(struct bgp *bgp, afi_t afi, safi_t safi)
+/*
+ * Whether the unicast table of dst gets routes from that of src: dst names it,
+ * or dst imports from the VPN table by route target and src exports to it. By
+ * target no list is compared, and neither is asked whether src can export at
+ * this moment: a route brings targets of its own to those of the list, and one
+ * that has not come yet has none to look at.
+ */
+static bool leaks_to(const struct bgp *src, const struct bgp *dst, afi_t afi)
+{
+	const struct listnode *node;
+	const char *name;
+
+	if (src == dst)
+		return false;
+	if (CHECK_FLAG(dst->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) &&
+	    CHECK_FLAG(src->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT))
+		return true;
+	if (!vrf_import_named(dst, afi))
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(dst->vpn_policy[afi].import_vrf, node, name))
+		if (vrf_import_instance(name) == src)
+			return true;
+
+	return false;
+}
+
+/*
+ * A type 5 route with a label and without VXLAN goes from the L2VPN EVPN table
+ * into the VPN table, and from there into every table that imports by target.
+ * One with an L3VNI waits for the EVPN wait itself.
+ */
+static bool evpn_leaks_to(const struct bgp *dst, afi_t afi)
+{
+	return bgp_get_evpn() &&
+	       CHECK_FLAG(dst->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+}
+
+/* A table whose own wait has not ended. */
+struct open_table {
+	struct bgp *bgp;
+	afi_t afi;
+	safi_t safi;
+};
+
+/*
+ * The tables that others may have to wait for, found once for a look at all
+ * words: there are few of them, and mostly none, however many tables there are.
+ */
+struct open_tables {
+	struct open_table *table;
+	size_t count, size;
+};
+
+static void open_tables_find(struct open_tables *open)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+	safi_t safi;
+
+	memset(open, 0, sizeof(*open));
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			continue;
+		FOREACH_AFI_SAFI_GR (afi, safi) {
+			if (safi == SAFI_UNREACH || own_ended(bgp, afi, safi))
+				continue;
+			if (open->count == open->size) {
+				open->size = open->size ? 2 * open->size : 16;
+				open->table = XREALLOC(MTYPE_TMP, open->table,
+						       open->size * sizeof(*open->table));
+			}
+			open->table[open->count++] = (struct open_table){ bgp, afi, safi };
+		}
+	}
+}
+
+/*
+ * How many tables that feed a table are open. Their own wait is asked for, not
+ * their word: two instances that import from each other would wait for ever.
+ */
+static unsigned int feeds_open(const struct bgp *bgp, afi_t afi, const struct open_tables *open)
+{
+	unsigned int count = 0;
+
+	if (afi == AFI_L2VPN)
+		return 0;
+	for (size_t i = 0; i < open->count; i++) {
+		const struct open_table *feed = &open->table[i];
+
+		if (feed->afi == AFI_L2VPN)
+			count += feed->bgp == bgp_get_evpn() && evpn_leaks_to(bgp, afi);
+		else
+			count += feed->afi == afi && leaks_to(feed->bgp, bgp, afi);
+	}
+	return count;
+}
+
+static bool word_due(struct bgp *bgp, afi_t afi, safi_t safi, const struct open_tables *open)
 {
 	const struct bgp_gr_due due = {
 		.hearer = BGP_GR_ZEBRA,
 		.own_ended = own_ended(bgp, afi, safi),
+		.feeds_open = feeds_open(bgp, afi, open),
 		/* bgp_zebra_route_install() passes no route on meanwhile, but EVPN's */
 		.held_back = bgp->main_zebra_update_hold && afi != AFI_L2VPN,
 		.told = info_of(bgp, afi, safi)->zebra_word.told,
@@ -137,6 +237,21 @@ static bool word_due(struct bgp *bgp, afi_t afi, safi_t safi)
 	};
 
 	return bgp_gr_word_due(&due);
+}
+
+/* the same for the turn of one word */
+static bool word_due_now(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	struct open_tables open = {};
+	bool due;
+
+	if (afi != AFI_L2VPN &&
+	    (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
+	     vrf_import_named(bgp, afi)))
+		open_tables_find(&open);
+	due = word_due(bgp, afi, safi, &open);
+	XFREE(MTYPE_TMP, open.table);
+	return due;
 }
 
 static enum zclient_send_status word_step(struct bgp *bgp, afi_t afi, safi_t safi,
@@ -188,7 +303,7 @@ void bgp_gr_mark_turn(struct bgp_dest *dest)
 		bgp_gr_words_ask();
 		return;
 	}
-	(void)word_step(bgp, afi, safi, BGP_GR_WORD_MARK_TURN, word_due(bgp, afi, safi));
+	(void)word_step(bgp, afi, safi, BGP_GR_WORD_MARK_TURN, word_due_now(bgp, afi, safi));
 }
 
 enum zclient_send_status bgp_gr_entry_turn(struct bgp_gr_item *item)
@@ -202,7 +317,7 @@ enum zclient_send_status bgp_gr_entry_turn(struct bgp_gr_item *item)
 	if (!held)
 		return ZCLIENT_SEND_SUCCESS;
 
-	return word_step(bgp, afi, safi, BGP_GR_WORD_ENTRY_TURN, word_due(bgp, afi, safi));
+	return word_step(bgp, afi, safi, BGP_GR_WORD_ENTRY_TURN, word_due_now(bgp, afi, safi));
 }
 
 static void word_tell_pending(struct bgp *bgp, afi_t afi, safi_t safi)
@@ -272,10 +387,12 @@ void bgp_gr_relation_ends(struct bgp *bgp)
 static void words_look(struct event *e)
 {
 	struct listnode *node, *nnode;
+	struct open_tables open;
 	struct bgp *bgp;
 	afi_t afi;
 	safi_t safi;
 
+	open_tables_find(&open);
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			continue;
@@ -284,11 +401,12 @@ static void words_look(struct event *e)
 				continue;
 			word_tell_pending(bgp, afi, safi);
 			(void)word_step(bgp, afi, safi,
-					word_due(bgp, afi, safi) ? BGP_GR_WORD_DUE
-								 : BGP_GR_WORD_NOT_YET,
+					word_due(bgp, afi, safi, &open) ? BGP_GR_WORD_DUE
+									: BGP_GR_WORD_NOT_YET,
 					false);
 		}
 	}
+	XFREE(MTYPE_TMP, open.table);
 }
 
 void bgp_gr_words_ask(void)
