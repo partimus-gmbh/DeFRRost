@@ -1673,6 +1673,170 @@ static void rmac_sweeps(const char *device)
  * Routes hold one next hop and the mapped form of a second, a segment the
  * second as IPv4: that one is chosen, and it is the one the sweep ends.
  */
+/* group n of bgpd, one for each family: over svi to the leaves of nh in the mask */
+static void leaves_group_add(unsigned int n, struct interface *svi, const char *const *nh,
+			     unsigned int mask)
+{
+	struct nexthop_group *nhg = nexthop_group_new();
+	struct nexthop *hop;
+	struct ipaddr leaf;
+
+	for (unsigned int i = 0; i < 3; i++) {
+		if (!(mask & 1U << i))
+			continue;
+		assert(str2ipaddr(nh[i], &leaf) == 0);
+		hop = nexthop_new();
+		hop->vrf_id = svi->vrf->vrf_id;
+		hop->ifindex = svi->ifindex;
+		hop->weight = 1;
+		SET_FLAG(hop->flags, NEXTHOP_FLAG_ONLINK);
+		if (IS_IPADDR_V4(&leaf)) {
+			hop->type = NEXTHOP_TYPE_IPV4_IFINDEX;
+			hop->gate.ipv4 = leaf.ipaddr_v4;
+		} else {
+			hop->type = NEXTHOP_TYPE_IPV6_IFINDEX;
+			hop->gate.ipv6 = leaf.ipaddr_v6;
+		}
+		nexthop_group_add_sorted(nhg, hop);
+	}
+	assert(zebra_nhg_proto_add(zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + n, ZEBRA_ROUTE_BGP, 0,
+				   0, bgp_session.number, nhg, AFI_UNSPEC));
+	nexthop_group_delete(&nhg);
+}
+
+/* a host route of RED on group n, a prefix for each group */
+static void host_route_add(unsigned int n)
+{
+	uint32_t id = zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + n;
+	struct route_entry *re = zebra_rib_route_entry_new(RED_ID, ZEBRA_ROUTE_BGP, 0,
+							   ZEBRA_FLAG_EVPN_ROUTE, id, RED_TABLE, 0,
+							   0, 200, 0);
+	char text[32];
+	struct prefix p;
+
+	snprintfrr(text, sizeof(text), "10.99.0.%u/32", n);
+	str2prefix(text, &p);
+	rib_add_multipath_nhe(AFI_IP, SAFI_UNICAST, &p, NULL, re, NULL, false, true);
+	queue_settle();
+}
+
+/* the leaves of group n, as places in nh, and whether a route is on it */
+static void check_leaves(const char *device, const char *family, const char *name, unsigned int n,
+			 const char *const *nh, const char *want)
+{
+	const struct nhg_hash_entry *nhe =
+		zebra_nhg_lookup_id(zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + n);
+	char title[160], got[64] = "";
+	const struct nexthop *hop;
+
+	for (hop = nhe ? nhe->nhg.nexthop : NULL; hop; hop = hop->next)
+		for (unsigned int i = 0; i < 3; i++) {
+			struct ipaddr leaf;
+
+			assert(str2ipaddr(nh[i], &leaf) == 0);
+			if (IS_IPADDR_V4(&leaf) ? hop->gate.ipv4.s_addr == leaf.ipaddr_v4.s_addr
+						: IPV6_ADDR_SAME(&hop->gate.ipv6, &leaf.ipaddr_v6))
+				csnprintfrr(got, sizeof(got), "%u ", i);
+		}
+	csnprintfrr(got, sizeof(got), "%s",
+		    !nhe						? "none"
+		    : CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEP_AROUND) ? "parked"
+		    : CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD)	? "held"
+									: "kept");
+	snprintfrr(title, sizeof(title), "%s: leaves, %s: %s", device, family, name);
+	check(title, got, want);
+}
+
+/*
+ * Groups of bgpd over leaves of RED while bgpd restarts. One that is there for
+ * its route alone loses a leaf that bgpd needs no more, whether it says so or
+ * does not say the leaf again, and whatever a route through the leaf did.
+ */
+static void kept_groups(const char *device)
+{
+	struct interface *vx, *other;
+	uint32_t restart;
+
+	/* a group that nobody uses stays for the while of the case */
+	zrouter.nhg_keep = ZEBRA_DEFAULT_NHG_KEEP_TIMER;
+	declare_red();
+	vx = vxlan_new("vx-leaves", is_svd(device), RED_L3VNI, RED_VLAN);
+	other = svi_new("other", BLUE_ID, BLUE_VLAN);
+	svi_up(other, true);
+	svi_up(red_svi, true);
+	vxlan_up(vx, true);
+	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
+
+	for (unsigned int i = 0; i < array_size(swept); i++) {
+		const char *const *nh = swept[i];
+		const char *family = i ? "IPv6" : "IPv4";
+		unsigned int n = i * 10 + 1;
+
+		/* bgpd says its leaves and its groups, and it ends */
+		for (unsigned int j = 0; j < 3; j++)
+			segment_hold(nh[j], true);
+		leaves_group_add(n, red_svi, nh, 0x3);
+		leaves_group_add(n + 1, red_svi, nh, 0x6);
+		leaves_group_add(n + 2, red_svi, nh, 0x7);
+		leaves_group_add(n + 3, red_svi, nh, 0x3);
+		leaves_group_add(n + 4, other, nh, 0x3);
+		for (unsigned int j = 0; j < 5; j++)
+			if (j != 3)
+				host_route_add(n + j);
+		route_hold(nh[0], true);
+		restart = bgpd_restarts();
+		zebra_nhg_session_ended(ZEBRA_ROUTE_BGP, 0, restart);
+		check_leaves(device, family, "bgpd is gone", n, nh, "0 1 kept");
+
+		/* the next one says the leaves and a group, then a leaf goes */
+		leaves_group_add(n + 5, red_svi, nh, 0x3);
+		host_route_add(n + 5);
+		segment_hold(nh[0], true);
+		segment_hold(nh[1], true);
+		segment_hold(nh[0], false);
+		segment_hold(nh[0], true);
+		queue_settle();
+		check_leaves(device, family, "a leaf is said again at once", n, nh, "0 1 kept");
+		segment_hold(nh[0], false);
+		check_leaves(device, family, "not before the words that wait", n, nh, "0 1 kept");
+		queue_settle();
+		check_leaves(device, family, "a leaf goes", n, nh, "1 kept");
+		check_leaves(device, family, "a leaf goes, not of this group", n + 1, nh,
+			     "1 2 kept");
+		check_leaves(device, family, "a leaf goes, three were there", n + 2, nh,
+			     "1 2 kept");
+		check_leaves(device, family, "a leaf goes, no route is on the group", n + 3, nh,
+			     "0 1 parked");
+		check_leaves(device, family, "a leaf goes, another tenant's group", n + 4, nh,
+			     "0 1 kept");
+		check_leaves(device, family, "a leaf goes, bgpd holds the group", n + 5, nh,
+			     "0 1 held");
+
+		/* bgpd is complete and did not say the third leaf again */
+		zebra_evpn_stale_entries_cleanup(restart);
+		queue_settle();
+		check_leaves(device, family, "a leaf is swept", n + 1, nh, "1 kept");
+		check_leaves(device, family, "a leaf is swept, three were there", n + 2, nh,
+			     "1 kept");
+		check_leaves(device, family, "a leaf is swept, not of this group", n, nh, "1 kept");
+
+		/* the last leaf goes too, there is no other one to go on with */
+		segment_hold(nh[1], false);
+		queue_settle();
+		check_leaves(device, family, "the last leaf goes", n + 1, nh, "1 kept");
+
+		/* without a word for any of its leaves a group stays as it is */
+		leaves_group_add(n, red_svi, nh, 0x3);
+		segment_hold(nh[0], true);
+		restart = bgpd_restarts();
+		zebra_nhg_session_ended(ZEBRA_ROUTE_BGP, 0, restart);
+		zebra_evpn_stale_entries_cleanup(restart);
+		queue_settle();
+		check_leaves(device, family, "all are swept", n, nh, "0 1 kept");
+		route_hold(nh[0], false);
+	}
+}
+
 static void rmac_sweep_forms(const char *device)
 {
 	struct interface *vx;
@@ -2330,6 +2494,8 @@ int main(int argc, char **argv)
 	in_child(SVD, downstream_rows, " of a downstream VNI");
 	in_child(OWN_DEVICE, rmac_sweeps, " of a sweep");
 	in_child(SVD, rmac_sweeps, " of a sweep");
+	in_child(OWN_DEVICE, kept_groups, " of a leaf");
+	in_child(SVD, kept_groups, " of a leaf");
 	in_child(OWN_DEVICE, rmac_sweep_forms, " of two forms");
 	in_child(SVD, rmac_sweep_forms, " of two forms");
 	in_child(OWN_DEVICE, rmac_no_vlan, " of no VLAN");
