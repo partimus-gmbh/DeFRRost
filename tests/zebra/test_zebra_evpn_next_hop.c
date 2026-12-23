@@ -92,21 +92,12 @@ void zebra_finalize(struct event *event)
 
 static int failed;
 
-/* The seconds that zebra's clock is ahead, in place of its own (-Wl,--wrap) */
-static time_t clock_ahead;
-
-int __wrap_clock_gettime(clockid_t id, struct timespec *ts)
-{
-	int ret = __real_clock_gettime(id, ts);
-
-	ts->tv_sec += clock_ahead;
-	return ret;
-}
-
-/* bgpd comes back: all that zebra has is older than the time returned, what is told then is not */
+/*
+ * bgpd comes back, in the second in which it said the last: all that zebra has
+ * is of before, what is told then is not
+ */
 static uint64_t bgpd_restarts(void)
 {
-	clock_ahead += 10;
 	return monotime(NULL);
 }
 
