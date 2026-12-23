@@ -2860,6 +2860,15 @@ void bgp_model_evpn_vrf_json(const struct bgp *bgp_vrf, json_object *json)
 	json_object_boolean_add(json, "replayPending", ip->replay_pending != 0);
 }
 
+const char *bgp_model_evpn_vni_ipvrf(const struct evpn_bd *vpn, const char **reason)
+{
+	const struct mevpn_ipvrf *ip = vpn->bgp_vrf ? mevpn_ipvrf_of(vpn->bgp_vrf) : NULL;
+	struct bgp *bgp_vrf;
+
+	*reason = bgp_evpn_bd_link_reason_text(bgp_model_evpn_bd_link(vpn, NULL, &bgp_vrf));
+	return ip ? ip->tenant : "";
+}
+
 void bgp_model_evpn_vni_json(vni_t vni, json_object *json)
 {
 	struct mevpn_bd *bd = mevpn_find(vni);

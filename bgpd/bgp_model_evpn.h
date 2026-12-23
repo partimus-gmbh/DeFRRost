@@ -274,6 +274,12 @@ extern bool bgp_model_evpn_bd_kept(const struct lyd_node *old, const struct lyd_
  */
 extern void bgp_model_evpn_router_id_changed(struct bgp *bgp);
 
+/*
+ * The vrf entry of the IP-VRF vpn is linked to, "" for none, and why it is
+ * linked to none (reason, a text of bgp_evpn_bd_link.h), decided now.
+ */
+extern const char *bgp_model_evpn_vni_ipvrf(const struct evpn_bd *vpn, const char **reason);
+
 /* the fields of the object of vni in a show json */
 extern void bgp_model_evpn_vni_json(vni_t vni, json_object *json);
 /*
