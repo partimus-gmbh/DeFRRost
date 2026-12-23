@@ -567,6 +567,8 @@ static const char *tc_filter_parent2str(enum tc_filter_parent parent)
 		return "zebra-htb";
 	case TC_FILTER_PARENT_CLSACT_INGRESS:
 		return "clsact-ingress";
+	case TC_FILTER_PARENT_CLSACT_EGRESS:
+		return "clsact-egress";
 	case TC_FILTER_PARENT_OTHER:
 		break;
 	}

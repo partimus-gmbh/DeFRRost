@@ -111,6 +111,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_script.c \
 	zebra/zebra_srte.c \
 	zebra/zebra_tc.c \
+	zebra/zebra_tc_ident.c \
 	zebra/zebra_trace.c \
 	zebra/zebra_vrf.c \
 	zebra/zebra_vty.c \
@@ -215,6 +216,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_script.h \
 	zebra/zebra_srte.h \
 	zebra/zebra_tc.h \
+	zebra/zebra_tc_ident.h \
 	zebra/zebra_trace.h \
 	zebra/zebra_vrf.h \
 	zebra/zebra_vxlan.h \

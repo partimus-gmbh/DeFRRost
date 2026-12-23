@@ -477,6 +477,22 @@ tests_zebra_test_zebra_evpn_binding_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_binding.py \
 	# end
+# zebra's own tc filters, their messages and the kernel's answers, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_tc_ident
+endif
+tests_zebra_test_zebra_tc_ident_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_tc_ident_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_tc_ident_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD)
+tests_zebra_test_zebra_tc_ident_SOURCES = \
+	tests/zebra/test_zebra_tc_ident.c \
+	tests/zebra/test_zebra_tc_ident.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_tc_ident.py \
+	# end
 # a kernel device's record by its index, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_device
