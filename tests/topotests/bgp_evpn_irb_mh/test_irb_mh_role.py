@@ -13,6 +13,7 @@ forwarder by its preference, leaf2 is not.
 - zebra starts again under a bgpd that stays, and its configuration comes
   after bgpd has connected.
 - The node has no VTEP address left, and has one again.
+- EVPN moves to another VRF while a message about the other node is on its way.
 - A segment is configured on an interface that is no bond, before and after
   the kernel has it.
 """
@@ -31,6 +32,8 @@ sys.path.append(CWD)
 from lib import topotest
 from lib.common_config import kill_router_daemons
 from lib.evpn import evpn_zebra_es
+from lib.held_zebra import SlowDataplane
+from lib.mgmt_edit import edits_ok
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
@@ -38,11 +41,13 @@ from irb_mh_common import (
     ESI,
     HM_IP,
     LEAF_LO,
+    ROOT,
     case_config_loads,
     case_convergence,
     check_es,
     config,
     configure,
+    edit_ok,
     expect,
     hm_announce,
     mode1_dataplane,
@@ -230,6 +235,99 @@ def test_no_vtep_address():
     finally:
         leaf.cmd_raises("ip link set vxlan0 up")
         expect(check_es, leaf, True, True, False, count=60)
+
+
+NEIGHBOR = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='10.20.20.20']"
+
+
+def underlay(leaf, vrf):
+    """leaf's EVPN domain is over vrf, which has a BGP instance. The neighbor
+    of the default VRF has EVPN while that is the one."""
+    session = {
+        "address": "10.20.20.20",
+        "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
+    }
+    if vrf == "default":
+        evpn = ("merge", NEIGHBOR, {"frr-bgp:neighbor": [session]})
+    else:
+        evpn = ("remove", NEIGHBOR + "/address-family/l2vpn-evpn", None)
+    edits_ok(
+        leaf,
+        [
+            (
+                "merge",
+                ROOT,
+                {
+                    "frr-services:services": {
+                        "domain": [{"name": "dc", "underlay-vrf": vrf}]
+                    }
+                },
+            ),
+            evpn,
+        ],
+    )
+
+
+def bgpd_has_peer(leaf, there):
+    "bgpd counts leaf1 as a node of the segment that is active, or not."
+    out = leaf.vtysh_cmd("show bgp l2vpn evpn es %s json" % ESI, isjson=True) or {}
+    active = [
+        v.get("vtep_ip") for v in out.get("vteps", []) if "active" in v.get("flags", [])
+    ]
+    if there == (LEAF_LO["leaf1"] in active):
+        return None
+    return "bgpd's segment on %s: %s" % (leaf.name, out.get("vteps"))
+
+
+def test_peer_on_its_way_while_evpn_moves():
+    """bgpd tells leaf2's zebra the segment's other node while zebra is slowed
+    down, and EVPN moves to another VRF before zebra had time for the message.
+    No peer of the old one is left there, and with EVPN back the segment is
+    whole again. Which of the two zebra takes first is not fixed."""
+    tgen = get_topogen()
+    leaf1, leaf2 = (tgen.gears[n] for n in ("leaf1", "leaf2"))
+    expect(check_es, leaf2, True, True, False, count=60)
+    edit_ok(
+        leaf2,
+        "merge",
+        "/frr-vrf:vrf[name='moved']",
+        {
+            "frr-vrf:vrf": [
+                {
+                    "name": "moved",
+                    "type": "underlay",
+                    "frr-bgp:bgp": {
+                        "autonomous-system": 65000,
+                        "router-id": LEAF_LO["leaf2"],
+                    },
+                }
+            ]
+        },
+    )
+    leaf2.cmd_raises("ip link add moved type vrf table 1077")
+    leaf2.cmd_raises("ip link set moved up")
+    try:
+        leaf1.cmd_raises("ip link set hostbond1 down")
+        expect(bgpd_has_peer, leaf2, False, count=60)
+        expect(check_es, leaf2, True, False, count=60)
+        held = SlowDataplane(leaf2, 2, syscall="ppoll", thread="zebra")
+        try:
+            leaf1.cmd_raises("ip link set hostbond1 up")
+            expect(bgpd_has_peer, leaf2, True, count=60)
+            underlay(leaf2, "moved")
+        finally:
+            held.stop()
+        expect(check_es, leaf2, True, False, count=60)
+        # and it stays so
+        topotest.run_and_expect(
+            lambda: check_es(leaf2, True, False) is None, False, count=5, wait=1
+        )
+        assert check_es(leaf2, True, False) is None
+    finally:
+        leaf1.cmd_raises("ip link set hostbond1 up")
+        underlay(leaf2, "default")
+    expect(check_es, leaf2, True, True, False, count=90)
+    expect(check_es, leaf1, True, True, True, count=60)
 
 
 def test_segment_on_no_bond():
