@@ -442,8 +442,18 @@ def test_room_in_a_full_table(leaves):
     try:
         taken, refused = fill(leaf1, leaf2, macs)
         empty(leaf1, leaf2, taken)
-        for mac in refused:
-            behind(leaf1, mac, 300, "vxlan300", leaf2)
+        wanted = remote_rows("vxlan300", LO[leaf2.name])
+
+        def written():
+            table = fdb(leaf1)
+            return [
+                mac
+                for mac in refused
+                if rows(leaf1, mac, 300, "vxlan300", table=table) != wanted
+            ]
+
+        # zebra asks again every 10 s
+        topotest.expect_within(written, [], 12, "the refused MACs without their rows")
     finally:
         empty(leaf1, leaf2, macs)
 
