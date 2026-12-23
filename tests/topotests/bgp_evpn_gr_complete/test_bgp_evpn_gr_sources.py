@@ -223,8 +223,9 @@ def restart(tgen, options):
         r1.net.daemons_options["bgpd"] = old
     expect(session_without_r_bit(r1), "r1 is to wait for r2", count=90)
     r2_end_of_rib(r2, True)
-    expect(heard.ended("RED", "ipv4"), "RED's wait", count=60)
-    topotest.sleep(5, "r1 sends its neighbors what the other tables have")
+    # RED's own wait ends with that of EVPN, but zebra hears it behind SRC's
+    expect(heard.ended("default", "l2vpn"), "the wait of EVPN", count=60)
+    topotest.sleep(5, "RED selects, and r1 sends its neighbors what it has")
     assert heard.ended("SRC", "ipv4")() is not None, "SRC's wait is over before"
     customer(r2, True)
     expect(customer_up(r1), "SRC's session", count=30)
