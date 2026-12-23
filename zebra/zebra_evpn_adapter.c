@@ -204,8 +204,7 @@ bool zevpn_ep_bridge_settled(const struct zevpn_binding *binding)
 	bridges.number = zif->brslave_info.bridge_ifindex;
 	if (zif->brslave_info.br_if)
 		bridges.pointer = zif->brslave_info.br_if->ifindex;
-	if (binding->bridge_if)
-		bridges.bound = binding->bridge_if->ifindex;
+	bridges.bound = binding->bridge_ifindex;
 	return zevpn_ep_settled(&bridges);
 }
 
@@ -492,8 +491,9 @@ void zevpn_set_bridge(const struct zevpn_binding *binding, struct interface *ifp
 {
 	struct zevpn_binding *b = writable(binding);
 
-	field_written(b, ZEVPN_FIELD_BRIDGE, b->bridge_if != ifp);
+	field_written(b, ZEVPN_FIELD_BRIDGE, !zevpn_on_bridge(b, ifp));
 	b->bridge_if = ifp;
+	b->bridge_ifindex = ifp ? ifp->ifindex : 0;
 	l2_settle(b);
 }
 
@@ -541,7 +541,7 @@ void zevpn_bridge_settle(const struct interface *br_ifp)
 		    (zif && zif->brslave_info.bridge_ifindex == br_ifp->ifindex))
 			l2_settle(b);
 		/* its device was a port of the bridge before zebra knew that */
-		if (b->bridge_if != br_ifp && zif && zif->brslave_info.br_if == br_ifp &&
+		if (!zevpn_on_bridge(b, br_ifp) && zif && zif->brslave_info.br_if == br_ifp &&
 		    zif->brslave_info.bridge_ifindex == br_ifp->ifindex)
 			zebra_vxlan_if_bridge_seen(b->vxlan_if, binding_vni(b));
 	}
@@ -624,6 +624,7 @@ static void field_clear(struct zevpn_binding *b, enum zevpn_mark_field field)
 	case ZEVPN_FIELD_BRIDGE:
 		field_written(b, field, b->bridge_if != NULL);
 		b->bridge_if = NULL;
+		b->bridge_ifindex = 0;
 		break;
 	case ZEVPN_FIELD_VLAN:
 		field_written(b, field, b->vid != 0);
