@@ -602,6 +602,72 @@ static void another_interface(const struct family *f)
 	}
 }
 
+/*
+ * A device goes down, or loses its last IPv4 address, while the route the
+ * kernel told of before waits in the queue.
+ */
+static void dropped_while_it_waits(const struct family *f)
+{
+	struct in_addr elsewhere = { .s_addr = htonl(0xcb007101) }; /* 203.0.113.1 */
+	bool ipv4 = f->af == AF_INET;
+
+	/* no IPv4 route goes over a device without an IPv4 address */
+	if (ipv4)
+		connected_add_ipv4(another, 0, &elsewhere, 24, NULL, NULL, ASKED);
+	address(f, false, true);
+	route_told(f, ETH0, false);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check_routes(f, "a route that waits goes with its device", "");
+	route_gone(f, ETH0);
+
+	SET_FLAG(ifp->flags, IFF_UP);
+	route_told(f, ETH0, false);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+	SET_FLAG(ifp->flags, IFF_UP);
+	settle();
+	check_routes(f, "it goes also when the device is up again by its turn", "");
+
+	route_told(f, ETH0, false);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+	SET_FLAG(ifp->flags, IFF_UP);
+	route_told(f, ETH0, false);
+	settle();
+	check_routes(f, "one told after that stays", "c 100 eth0");
+	route_gone(f, ETH0);
+
+	route_told(f, ETH1, false);
+	route_told(f, GATEWAY, false);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check_routes(f, "one that waits over another device stays", "k 100 eth1");
+	SET_FLAG(ifp->flags, IFF_UP);
+	route_gone(f, ETH1);
+
+	/* the kernel put the one over eth0 in the place of the other */
+	route_over(f, ETH1, false);
+	route_told(f, ETH0, true);
+	UNSET_FLAG(ifp->flags, IFF_UP);
+	walk(RIB_UPDATE_INTERFACE_DOWN);
+	check_routes(f, "what the one that waits replaced does not come back", "");
+	SET_FLAG(ifp->flags, IFF_UP);
+
+	route_told(f, ETH0, false);
+	address(f, false, false);
+	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
+	settle();
+	check_routes(f,
+		     ipv4 ? "a route that waits goes with the last address"
+			  : "a route that waits stays without an address",
+		     ipv4 ? "" : "c 100 eth0");
+	route_gone(f, ETH0);
+	if (ipv4)
+		connected_delete_ipv4(another, 0, &elsewhere, 24, NULL);
+	settle();
+}
+
 static void main_tables(struct zebra_vrf *zvrf)
 {
 	zvrf->table_id = RT_TABLE_MAIN;
@@ -681,6 +747,7 @@ int main(int argc, char **argv)
 		every_order(&families[i]);
 		other_nexthops(&families[i]);
 		another_interface(&families[i]);
+		dropped_while_it_waits(&families[i]);
 	}
 
 	printf("end.\n");

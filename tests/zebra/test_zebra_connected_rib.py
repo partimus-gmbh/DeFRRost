@@ -58,6 +58,18 @@ OTHER_NEXTHOPS = [
     "nothing is left of what was replaced",
 ]
 
+WAITING = [
+    "a route that waits goes with its device",
+    "it goes also when the device is up again by its turn",
+    "one told after that stays",
+    "one that waits over another device stays",
+    "what the one that waits replaced does not come back",
+]
+WAITING_WITHOUT_ADDRESS = {
+    "IPv4": "a route that waits goes with the last address",
+    "IPv6": "a route that waits stays without an address",
+}
+
 for family in ["IPv4", "IPv6"]:
     for order, stays in zip(ORDERS, STAYS):
         for case in [
@@ -92,5 +104,7 @@ for family in ["IPv4", "IPv6"]:
             else []
         ):
             TestZebraConnectedRib.okfail("%s: %s" % (family, case % state))
+    for case in WAITING + [WAITING_WITHOUT_ADDRESS[family]]:
+        TestZebraConnectedRib.okfail("%s: %s" % (family, case))
 
 TestZebraConnectedRib.exit_cleanly()
