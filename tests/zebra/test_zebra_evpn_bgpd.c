@@ -665,6 +665,22 @@ void link_gone(const struct interface *vx)
 	link_intake(vx, DPLANE_OP_INTF_DELETE, 0);
 }
 
+void link_record(const char *name, ifindex_t ifindex, enum zebra_iftype kind, ifindex_t vrf)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, name ? DPLANE_OP_INTF_INSTALL : DPLANE_OP_INTF_DELETE);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name ? name : "gone");
+	dplane_ctx_set_ifindex(ctx, ifindex);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, kind);
+	dplane_ctx_set_ifp_zif_slave_type(ctx, vrf ? ZEBRA_IF_SLAVE_VRF : ZEBRA_IF_SLAVE_NONE);
+	dplane_ctx_set_ifp_master_ifindex(ctx, vrf);
+	zevpn_dev_intake(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
 void link_message(const struct link_says *says)
 {
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
@@ -692,6 +708,9 @@ void link_message(const struct link_says *says)
 		assert(inet_pton(AF_INET, says->group, &vxlan.vni_info.vni.mcast_grp) == 1);
 	f.source = vxlan.vtep_ip;
 	f.remote = vxlan.vni_info.vni.mcast_grp;
+	vxlan.ifindex_link = says->link;
+	dplane_ctx_set_ifp_typed_link_read(ctx, says->link_read);
+	dplane_ctx_set_ifp_link_other_ns(ctx, says->link_other_ns);
 
 	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);

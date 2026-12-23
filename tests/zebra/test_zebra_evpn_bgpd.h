@@ -24,6 +24,7 @@
 #include "lib/vrf.h"
 #include "lib/vxlan.h"
 
+#include "zebra/interface.h"
 #include "zebra/zebra_dplane.h"
 
 struct stream;
@@ -66,6 +67,10 @@ struct link_says {
 	/* the message does not say whether there is a local address */
 	bool source_unread;
 	const char *group;
+	/* its lower link was read, which one, 0 for none, and that it is in another namespace */
+	bool link_read;
+	ifindex_t link;
+	bool link_other_ns;
 	/* the bridge it is a port of, or the VRF it is in */
 	ifindex_t in;
 	vrf_id_t vrf_id;
@@ -74,6 +79,12 @@ struct link_says {
 	uint64_t change;
 };
 extern void link_message(const struct link_says *says);
+
+/*
+ * The record alone of a device of kind at ifindex, in the VRF whose device
+ * has the index vrf (0: in the default one). name NULL: it is gone.
+ */
+extern void link_record(const char *name, ifindex_t ifindex, enum zebra_iftype kind, ifindex_t vrf);
 
 /* The reads zebra asked for end well, those it asks for then too. */
 extern void kernel_reads_end(void);

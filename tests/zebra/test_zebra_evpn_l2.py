@@ -427,6 +427,23 @@ for case in [
     "many: the base has the address",
     "many: the last address goes, no base",
     "many: ran to the end",
+    "underlay: without a link the tunnel is in the default VRF",
+    "underlay: the domain names its VNI",
+    "underlay: an L3VNI has no group, its link was not read",
+    "underlay: the text says the same",
+    "underlay: a link that zebra has not seen",
+    "underlay: what is not known is not named",
+    "underlay: the link comes, in the declared VRF",
+    "underlay: it has another name",
+    "underlay: it moves into another VRF",
+    "underlay: it moves into the default VRF",
+    "underlay: it goes",
+    "underlay: bgpd hears of none of it",
+    "underlay: the VRF's own device is the link",
+    "underlay: a link in another namespace",
+    "underlay: an address that was not read, no group",
+    "underlay: the VNI keeps the address it told",
+    "underlay: ran to the end",
 ]:
     TestZebraEvpnL2.okfail(case)
 

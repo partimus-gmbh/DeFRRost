@@ -544,6 +544,61 @@ def test_show_says_where_the_tunnel_runs():
     _expect(route, ["10.0.0.14"], "pe2's multicast route of VNI 400")
 
 
+def test_show_follows_the_lower_link():
+    """vx400 gets a lower link that is made after it. The link is renamed while
+    it is down and goes into the declared VRF. bgpd hears of none of that"""
+    pe1 = get_topogen().gears["pe1"]
+
+    def link():
+        end = _vni(pe1, 400, "endpoint") or {}
+        return tuple(end.get(k) for k in ("link", "linkState", "underlay"))
+
+    pe1.cmd_raises("ip link add low401 type dummy")
+    pe1.cmd_raises("ip link set low401 up")
+    pe1.cmd_raises("ip link set vx400 type vxlan dev low401")
+    _expect(link, ("low401", "found", "mismatch"), "another lower link", count=10)
+
+    before = _settled_adds(pe1)
+    pe1.cmd_raises("ip link set low401 down")
+    pe1.cmd_raises("ip link set low401 name low402")
+    pe1.cmd_raises("ip link set low402 up")
+    _expect(link, ("low402", "found", "mismatch"), "the link renamed", count=10)
+    pe1.cmd_raises("ip link set low402 master underlay")
+    _expect(link, ("low402", "found", "match"), "the link in the VRF", count=10)
+    assert _settled_adds(pe1) == before, "bgpd is not told of a lower link"
+
+
+def _received(pe, device):
+    stats = json.loads(pe.cmd_raises("ip -j -s link show dev " + device))
+    return stats[0]["stats64"]["rx"]["packets"]
+
+
+def test_packets_leave_in_the_declared_vrf():
+    """Where the show says that the tunnel is in the declared VRF, a frame to
+    the host behind pe2 gets there: only that VRF has the way to it"""
+    tgen = get_topogen()
+    pe1, pe2 = tgen.gears["pe1"], tgen.gears["pe2"]
+    frame = "bytes.fromhex('%s%s88b5') + bytes(50)" % (
+        MAC2.replace(":", ""),
+        MAC1.replace(":", ""),
+    )
+
+    _expect(
+        functools.partial(_underlay, pe1, 100),
+        ("match", "underlay", "underlay"),
+        "VNI 100",
+        count=10,
+    )
+    before = _received(pe2, "vx100")
+    pe1.cmd_raises(
+        'python3 -c "import socket; s = socket.socket(socket.AF_PACKET, '
+        "socket.SOCK_RAW); s.bind(('vx100', 0)); s.send(%s)\"" % frame
+    )
+    _expect(
+        lambda: _received(pe2, "vx100") > before, True, "the frame at pe2", count=10
+    )
+
+
 def test_segment_when_the_address_it_follows_goes():
     """The routes of a segment carry the address of an instance that has one,
     and it is the one zebra names. The last case: the first segment turns

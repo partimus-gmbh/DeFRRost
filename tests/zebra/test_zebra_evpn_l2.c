@@ -2596,6 +2596,115 @@ static void ep_many_rows(void)
 	check_base("many: the last address goes, no base", "none");
 }
 
+/* what the shows say of the end of a tunnel: each value with its state, and the verdict */
+static void check_end(const char *name, vni_t vni, const char *want)
+{
+	static const char *const keys[] = {
+		"sourceState", "source",      "udpPortState",	     "udpPort",
+		"groupState",  "group",	      "linkState",	     "link",
+		"linkIfindex", "underlayVrf", "declaredUnderlayVrf", "underlay",
+	};
+	json_object *json, *end = NULL, *value;
+	char cmd[64], got[512] = "";
+
+	snprintfrr(cmd, sizeof(cmd), "show evpn vni %u json", vni);
+	json = json_tokener_parse(show_by(cmd));
+	json_object_object_get_ex(json, "endpoint", &end);
+	for (unsigned int i = 0; end && i < array_size(keys); i++) {
+		value = NULL;
+		json_object_object_get_ex(end, keys[i], &value);
+		snprintfrr(got + strlen(got), sizeof(got) - strlen(got), "%s%s", i ? " " : "",
+			   value ? json_object_get_string(value) : "-");
+	}
+	json_object_put(json);
+	check(name, got, want);
+}
+
+/* the VNIs that the domain's show names beside their underlay */
+static void check_beside(const char *name, const char *want)
+{
+	json_object *json = json_tokener_parse(show_by("show evpn domain json")), *vnis = NULL;
+
+	json_object_object_get_ex(json, "underlayMismatch", &vnis);
+	check(name, vnis ? json_object_to_json_string_ext(vnis, JSON_C_TO_STRING_PLAIN) : "absent",
+	      want);
+	json_object_put(json);
+}
+
+/*
+ * From which VRF a tunnel runs, by the lower link as it is now, and whether
+ * that is the declared underlay U. bgpd hears nothing of it.
+ */
+static void ep_underlay_rows(void)
+{
+	static const ifindex_t low = 720;
+	unsigned int first;
+
+	ep_bridge(701, RED_ID);
+	ep_bridge(705, RED_ID);
+	link_record("U", U_ID, ZEBRA_IF_VRF, 0);
+	link_record("RED", RED_ID, ZEBRA_IF_VRF, 0);
+	ep_101.link_read = true;
+	link_message(&ep_101);
+	link_message(&ep_l3);
+	declare_as("dc", "U", true, L3VPN_JSON("dc"), RED_BD("bd1", "101"));
+	kernel_reads_end();
+	zebra_settle();
+
+#define END_101 "set " EP_A " set 4789 set " EP_G " "
+	check_end("underlay: without a link the tunnel is in the default VRF", 101,
+		  END_101 "none - - default U mismatch");
+	check_beside("underlay: the domain names its VNI", "[101]");
+	check_end("underlay: an L3VNI has no group, its link was not read", RED_L3VNI,
+		  "set " EP_A " set 4789 none - unknown - - - U unknown");
+	check("underlay: the text says the same",
+	      strstr(show_by("show evpn vni 101"), "Underlay VRF: default, declared: U, mismatch")
+		      ? "said"
+		      : "not said",
+	      "said");
+	ep_101.link = low;
+	link_message(&ep_101);
+	check_end("underlay: a link that zebra has not seen", 101,
+		  END_101 "unseen - 720 - U unknown");
+	check_beside("underlay: what is not known is not named", "[]");
+
+	first = sent_count();
+	link_record("low", low, ZEBRA_IF_OTHER, U_ID);
+	check_end("underlay: the link comes, in the declared VRF", 101,
+		  END_101 "found low 720 U U match");
+	link_record("low2", low, ZEBRA_IF_OTHER, U_ID);
+	check_end("underlay: it has another name", 101, END_101 "found low2 720 U U match");
+	link_record("low2", low, ZEBRA_IF_OTHER, RED_ID);
+	check_end("underlay: it moves into another VRF", 101,
+		  END_101 "found low2 720 RED U mismatch");
+	link_record("low2", low, ZEBRA_IF_OTHER, 0);
+	check_end("underlay: it moves into the default VRF", 101,
+		  END_101 "found low2 720 default U mismatch");
+	link_record(NULL, low, ZEBRA_IF_OTHER, 0);
+	check_end("underlay: it goes", 101, END_101 "unseen - 720 - U unknown");
+	check_ep("underlay: bgpd hears of none of it", first, "");
+
+	ep_101.link = U_ID;
+	link_message(&ep_101);
+	check_end("underlay: the VRF's own device is the link", 101,
+		  END_101 "found U 60 U U match");
+	ep_101.link_other_ns = true;
+	link_message(&ep_101);
+	check_end("underlay: a link in another namespace", 101,
+		  END_101 "otherNamespace - - - U unknown");
+
+	ep_101.link_other_ns = false;
+	ep_101.source_unread = true;
+	ep_101.source = NULL;
+	ep_101.group = NULL;
+	link_message(&ep_101);
+	check_end("underlay: an address that was not read, no group", 101,
+		  "unknown - set 4789 none - found U 60 U U match");
+	check("underlay: the VNI keeps the address it told",
+	      strstr(show_by("show evpn vni 101"), "Local VTEP IP: " EP_A) ? "kept" : "not kept",
+	      "kept");
+}
+
 static int no_results(struct dplane_ctx_list_head *ctxs)
 {
 	return 0;
@@ -2705,6 +2814,7 @@ int main(int argc, char **argv)
 	in_child("segment moves: ran to the end", ep_segment_move_rows);
 	in_child("session: ran to the end", ep_session_rows);
 	in_child("many: ran to the end", ep_many_rows);
+	in_child("underlay: ran to the end", ep_underlay_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
