@@ -19,12 +19,14 @@ r1 asks for the unicast routes again (a soft clear, a changed inbound policy):
 r2 answers between the two marks of an enhanced route refresh (RFC 7313), and
 the end of it removes what r2 did not send again. Or bgpd of r2 restarts
 gracefully, and the End-of-RIB of the unicast family does. The imports of the
-EVPN routes are not part of either.
+EVPN routes are not part of either, and not of the count of prefixes that the
+limit of the unicast family is about.
 
 Every test puts the state it starts from: none needs the one before.
 """
 
 import functools
+import itertools
 import os
 import sys
 
@@ -146,15 +148,21 @@ def check_routed(r1, family):
 
 
 def converged(r1):
-    """Without inbound route-maps and on a new session both families have all
-    paths, and the prefixes are routed."""
+    """Without inbound route-maps and limits and on a new session both families
+    have all paths, and the prefixes are routed."""
     edits_ok(
         r1,
         [
-            ("remove", UNICAST % family + "/import-route-map", None)
+            ("remove", UNICAST % family + "/" + node, None)
             for family in FAMILIES
+            for node in ("import-route-map", "prefix-limit")
         ],
     )
+    all_paths_on_new_session(r1)
+
+
+def all_paths_on_new_session(r1):
+    "A new session brings all paths of both families, and the prefixes are routed."
     before = neighbor(r1).get("connectionsEstablished", 0)
     r1.vtysh_cmd("clear bgp %s" % R2)
 
@@ -271,6 +279,116 @@ def test_graceful_restart(tgen):
     expect(ends_of_rib, "every End-of-RIB of r2", count=120)
     for family in FAMILIES:
         imports_held(r1, family)
+
+
+# the metrics r2 gives its EVPN routes, each one new
+METRICS = itertools.count(101)
+
+
+def evpn_routes_change(tgen):
+    """r2 sends its EVPN routes with another metric: r1 changes the imports it
+    has, in place."""
+    r1 = tgen.gears["r1"]
+    metric = next(METRICS)
+    entry = {
+        "sequence": 10,
+        "action": "permit",
+        "set-action": [
+            {
+                "action": "frr-route-map:set-metric",
+                "rmap-set-action": {"value": metric},
+            }
+        ],
+    }
+    route_maps = [{"name": name, "entry": [entry]} for name in ("evpn-4", "evpn-6")]
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-route-map:lib",
+        {"frr-route-map:lib": {"route-map": route_maps}},
+    )
+
+    def changed(family, prefix):
+        out = r1.vtysh_cmd(
+            "show bgp %s unicast %s json" % (family, prefix), isjson=True
+        )
+        got = [
+            path.get("metric")
+            for path in out.get("paths", [])
+            if "importedFrom" in path
+        ]
+        return None if got == [metric] else "%s: metric %s" % (prefix, got)
+
+    for family in FAMILIES:
+        for prefix in PREFIXES[family][:2]:
+            expect(functools.partial(changed, family, prefix), "the metric")
+
+
+def counted(r1, family, want):
+    """None where the prefix count of the unicast family is want, by the walk
+    of the RIB too, and the summary has it."""
+    counts = r1.vtysh_cmd(
+        "show bgp %s unicast neighbors %s prefix-counts json" % (family, R2),
+        isjson=True,
+    )
+    summary = r1.vtysh_cmd("show bgp %s unicast summary json" % family, isjson=True)
+    got = (
+        counts.get("pfxCounter"),
+        "pfxctDriftFor" in counts,
+        summary.get("peers", {}).get(R2, {}).get("pfxRcd"),
+    )
+    if got == (want, False, want):
+        return None
+    return "%s count, drift, summary %s, not %d: %s" % (family, got, want, counts)
+
+
+def test_prefix_count(tgen):
+    """The prefix count of a unicast family is what r2 sent in it, two of the
+    three prefixes, and the show that counts the RIB again finds no other. An
+    EVPN route that changes does not change it."""
+    r1 = tgen.gears["r1"]
+    converged(r1)
+    for family in FAMILIES:
+        expect(functools.partial(counted, r1, family, 2), "the count", count=10)
+    evpn_routes_change(tgen)
+    for family in FAMILIES:
+        expect(functools.partial(counted, r1, family, 2), "the count", count=10)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_prefix_limit(tgen, family):
+    """A limit of the two prefixes r2 sends in the unicast family leaves the
+    session up, at its commit and on a new session, after its EVPN routes
+    changed. A limit of one ends it."""
+    r1 = tgen.gears["r1"]
+    converged(r1)
+    evpn_routes_change(tgen)
+
+    def limit(maximum):
+        edit_ok(
+            r1,
+            "merge",
+            UNICAST % family,
+            {"frr-bgp:%s-unicast" % family: {"prefix-limit": {"maximum": maximum}}},
+        )
+
+    def session():
+        view = neighbor(r1)
+        return view.get("bgpState"), view.get("connectionsEstablished")
+
+    up = session()
+    limit(2)
+    assert session() == up, "a limit of what r2 sends ended the session"
+    all_paths_on_new_session(r1)
+    assert session() == ("Established", up[1] + 1), "the limit ended the new session"
+
+    limit(1)
+
+    def ended():
+        state = session()[0]
+        return None if state != "Established" else "the session is %s" % state
+
+    expect(ended, "a limit below what r2 sends")
 
 
 def test_memory_leak(tgen):
