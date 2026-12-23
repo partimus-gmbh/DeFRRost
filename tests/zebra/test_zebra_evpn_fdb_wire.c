@@ -518,6 +518,11 @@ static void static_by_a_peer(void)
 	check("the peer has it no more, and the hold ends", "dev group, dev none", "none", "none");
 	peer_has_mac(ZEBRA_MACIP_TYPE_PROXY_ADVERT);
 	check("a peer speaks for it", "dev group", "group", "settled");
+	/* the port's entry is changed to one that does not move, and back */
+	zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, true, true, true, mac());
+	check("its port's entry is sticky", "dev group static", "group static", "settled");
+	zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, false, true, true, mac());
+	check("its port's entry is not sticky", "dev group", "group", "settled");
 	zebra_evpn_sync_mac_del(mac());
 	check("and does not any more", "dev none", "none", "none");
 

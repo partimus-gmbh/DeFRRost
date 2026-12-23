@@ -44,6 +44,8 @@ TABLES = [
     "a peer has a MAC of the segment that is down",
     "the peer has it no more, and the hold ends",
     "a peer speaks for it",
+    "its port's entry is sticky",
+    "its port's entry is not sticky",
     "and does not any more",
     "a peer has an address of it",
     "the address is not the peer's any more",
