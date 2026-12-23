@@ -256,6 +256,28 @@ def test_declared_while_its_device_is_down():
     quiet(r1, r2, [1], rds(4001), rds(4001), "the device is up")
 
 
+def l3vni_state(r1, vni):
+    return r1.vtysh_json("show evpn vni %u json" % vni).get("state")
+
+
+def test_linux_vrf_of_the_tenant_deleted_and_made_again():
+    """No commit: the Linux VRF of RED goes and comes back. A subnet is announced while
+    its SVI is in it, not by the L3VNI's return alone. Without a RED the remote hosts
+    stay: no VRF is the right one. With an SVI outside of RED they go after a while."""
+    r1, r2 = get_topogen().gears["r1"], get_topogen().gears["r2"]
+    quiet(r1, r2, [1], rds(4001), rds(4001), "before")
+    r1.cmd_raises("ip link del RED")
+    quiet(r1, r2, [1], [], [], "without RED")
+    r1.cmd_raises("ip link add RED type vrf table 10")
+    r1.cmd_raises("ip link set RED up")
+    r1.cmd_raises("ip link set br4001 master RED")
+    comes(functools.partial(l3vni_state, r1, 4001), "Up", "the L3VNI in the new RED")
+    quiet(r1, r2, [], [], [], "the SVIs are not in the new RED")
+    for vni in (4002, 100, 200):
+        r1.cmd_raises("ip link set br%u master RED" % vni)
+    quiet(r1, r2, [1], rds(4001), rds(4001), "the SVIs are in the new RED")
+
+
 def commits_and_hosts(r1, r2, first, change):
     """ROUNDS pairs of commits, change(True) and change(False), back to back. A
     host of r2 leaves for good in each pair and the next one comes. first is the
