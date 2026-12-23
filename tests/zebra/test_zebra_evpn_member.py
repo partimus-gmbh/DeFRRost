@@ -525,5 +525,17 @@ for case in [
     "subnet, VRF gone: the SVI in the new VRF, it is told again",
     "subnet, VRF gone: the SVI in it to the end, the delete is in front too",
     "subnet, VRF gone: the cases ran to their end",
+    "longest names: VNI_ADD arrives whole",
+    "longest names: L3VNI_ADD arrives whole",
+    "longest names: IP_PREFIX_ROUTE_ADD arrives whole",
+    "longest names: LOCAL_ES_EVI_ADD arrives whole",
+    "longest names: MACIP_ADD arrives whole",
+    "longest names: EVPN_REPLAY_DONE arrives whole",
+    "longest names: MACIP_DEL arrives whole",
+    "longest names: LOCAL_ES_EVI_DEL arrives whole",
+    "longest names: IP_PREFIX_ROUTE_DEL arrives whole",
+    "longest names: VNI_DEL arrives whole",
+    "longest names: L3VNI_DEL arrives whole",
+    "longest names: the cases ran to their end",
 ]:
     TestZebraEvpnMember.okfail(case)

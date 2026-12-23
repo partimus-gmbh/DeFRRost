@@ -4306,6 +4306,115 @@ static void subnet_vrf_gone_rows(void)
 		   "PREFIX_DEL vrf 44 10.1.0.0/24; VRF_DELETE vrf 44");
 }
 
+/* The longest names a domain, a bridge domain and a vrf entry may have: 64 characters */
+struct longest {
+	char domain[65];
+	char bd[65];
+	char tenant[65];
+};
+
+static struct longest longest_names(void)
+{
+	struct longest n = {};
+
+	memset(n.domain, 'd', sizeof(n.domain) - 1);
+	memset(n.bd, 'b', sizeof(n.bd) - 1);
+	memset(n.tenant, 't', sizeof(n.tenant) - 1);
+	return n;
+}
+
+/* The domain with a tenant, whose Linux VRF is RED, or without, its L3VNI and a bridge domain */
+static void declare_long(bool tenant)
+{
+	static const char subnets[] = ",\"advertise-subnet-prefix-route\":\"enable\"";
+	char json[2048], dc[160], l3[192], red[384] = "", bd[384] = "";
+	struct longest n = longest_names();
+
+	snprintfrr(dc, sizeof(dc),
+		   "{\"name\":\"%s\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}",
+		   n.domain);
+	snprintfrr(l3, sizeof(l3),
+		   ",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"%s\",\"evpn\":{\"l3vni\":4001}}]}",
+		   n.domain);
+	if (tenant) {
+		snprintfrr(red, sizeof(red),
+			   ",{\"name\":\"%s\",\"type\":\"tenant\",\"linux-vrf\":\"RED\"%s}",
+			   n.tenant, l3);
+		snprintfrr(bd, sizeof(bd),
+			   "{\"name\":\"%s\",\"vrf\":\"%s\",\"domain\":[{\"name\":\"%s\",\"evpn\":{\"vni\":100%s}}]}",
+			   n.bd, n.tenant, n.domain, subnets);
+	}
+	snprintfrr(json, sizeof(json),
+		   "{\"frr-vrf:vrf\":[" DEFAULT_JSON
+		   "%s],\"frr-services:services\":{\"domain\":[%s],\"vpls\":[%s]}}",
+		   red, dc, bd);
+	declare_json(json);
+}
+
+/* The messages of a command since first: all as long as their header says, one at least. */
+static void check_whole(const char *command_name, unsigned int first, uint16_t command)
+{
+	const char *got = "none sent";
+	const struct sent *m;
+	char name[128];
+
+	for (; (m = sent_at(first)); first++)
+		if (m->command == command)
+			got = !m->whole || strmatch(got, "cut") ? "cut" : "whole";
+	snprintfrr(name, sizeof(name), "longest names: %s arrives whole", command_name);
+	check(name, got, "whole");
+}
+
+/*
+ * Each message about an instance, sent for one whose names are as long as the
+ * model allows: none has a name in it yet that its buffer could be too small for.
+ */
+static void longest_names_rows(void)
+{
+	struct ethaddr host = { .octet = { 2, 0, 0, 0, 3, 1 } };
+	struct interface *port;
+	struct zebra_evpn *zevpn;
+	struct zebra_if *zif;
+	unsigned int first;
+
+	red_devices();
+	svi_new(RED_ID);
+	port = segment_new();
+	zif = port->info;
+	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
+	zif->brslave_info.bridge_ifindex = bridge->ifindex;
+	zif->brslave_info.br_if = bridge;
+
+	first = sent_count();
+	declare_long(true);
+	vxlan_up(if_lookup_by_name("vx", VRF_DEFAULT), true);
+	zif->es_info.es->flags |= ZEBRA_EVPNES_READY_FOR_BGP;
+	zebra_evpn_vl_mbr_ref(BD_VLAN, zif);
+	zebra_evpn_vl_vxl_ref(BD_VLAN, 100, if_lookup_by_name("vx", VRF_DEFAULT)->info);
+	kernel_reads_end();
+	queue_settle();
+	check_whole("VNI_ADD", first, ZEBRA_VNI_ADD);
+	check_whole("L3VNI_ADD", first, ZEBRA_L3VNI_ADD);
+	check_whole("IP_PREFIX_ROUTE_ADD", first, ZEBRA_IP_PREFIX_ROUTE_ADD);
+	check_whole("LOCAL_ES_EVI_ADD", first, ZEBRA_LOCAL_ES_EVI_ADD);
+
+	zevpn = zebra_evpn_lookup(100);
+	assert(zevpn);
+	zebra_evpn_add_update_local_mac(zevpn, port, &host, BD_VLAN, false, false, false, NULL);
+	check_whole("MACIP_ADD", first, ZEBRA_MACIP_ADD);
+	bgpd_ask_l2(100);
+	zebra_settle();
+	check_whole("EVPN_REPLAY_DONE", first, ZEBRA_EVPN_REPLAY_DONE);
+	zebra_evpn_del_local_mac(zevpn, zebra_evpn_mac_lookup(zevpn, &host), false);
+	check_whole("MACIP_DEL", first, ZEBRA_MACIP_DEL);
+	declare_long(false);
+	queue_settle();
+	check_whole("LOCAL_ES_EVI_DEL", first, ZEBRA_LOCAL_ES_EVI_DEL);
+	check_whole("IP_PREFIX_ROUTE_DEL", first, ZEBRA_IP_PREFIX_ROUTE_DEL);
+	check_whole("VNI_DEL", first, ZEBRA_VNI_DEL);
+	check_whole("L3VNI_DEL", first, ZEBRA_L3VNI_DEL);
+}
+
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
@@ -4516,6 +4625,7 @@ int main(int argc, char **argv)
 	in_child("every order, an L3VNI, in turns: the cases ran to their end",
 		 every_order_l3_turns_rows);
 	in_child("subnet, VRF gone: the cases ran to their end", subnet_vrf_gone_rows);
+	in_child("longest names: the cases ran to their end", longest_names_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

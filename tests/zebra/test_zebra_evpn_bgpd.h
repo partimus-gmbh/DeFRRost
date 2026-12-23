@@ -123,6 +123,8 @@ struct sent {
 	vrf_id_t vrf_id;
 	/* of the messages about a VNI */
 	vni_t vni;
+	/* its length is the one its header says */
+	bool whole;
 	/* the command, the VRF of the header and the body */
 	char text[256];
 	/* a host, "2:0:0:0:0:1[ 10.1.0.5][ sticky][ proxy]", of the messages about one */
@@ -159,6 +161,7 @@ extern void bgpd_ipvrf_set(const char *vrf, vni_t l3vni);
 extern void bgpd_ask_all(void);
 extern void bgpd_ask_ipvrf(const char *vrf, vni_t vni);
 extern void bgpd_ask_l2vni(vni_t vni);
+extern void bgpd_ask_l2(vni_t vni);
 extern void bgpd_sync(void);
 
 /*

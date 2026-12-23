@@ -475,6 +475,7 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 	m->to = client;
 	m->command = hdr.command;
 	m->vrf_id = hdr.vrf_id;
+	m->whole = hdr.length == stream_get_endp(msg);
 	switch (hdr.command) {
 	case ZEBRA_VRF_ADD:
 		STREAM_GET(&data, msg, sizeof(data));
@@ -993,6 +994,11 @@ void bgpd_ask_ipvrf(const char *vrf, vni_t vni)
 }
 
 void bgpd_ask_l2vni(vni_t vni)
+{
+	ask(ZAPI_EVPN_REPLAY_L2VNI, vni, NULL, ++bgpd.last_id);
+}
+
+void bgpd_ask_l2(vni_t vni)
 {
 	ask(ZAPI_EVPN_REPLAY_L2VNI, vni, NULL, ++bgpd.last_id);
 }
