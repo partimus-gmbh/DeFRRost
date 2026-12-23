@@ -429,6 +429,8 @@ extern struct interface *zebra_nhg_walk_interface(struct nhg_walk *walk,
 						  const struct nexthop *nexthop);
 
 extern bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe);
+extern bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk,
+					     const struct nhg_hash_entry *nhe, int family);
 extern bool zebra_nhg_has_way_out(struct nhg_walk *walk, const struct nhg_hash_entry *nhe);
 
 /* Forward ref of dplane update context type */

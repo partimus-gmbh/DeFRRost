@@ -4925,65 +4925,17 @@ static void rib_update_handle_kernel_route_down_possibility(struct nhg_walk *wal
 							    struct route_node *rn,
 							    struct route_entry *re)
 {
-	struct nexthop *nexthop = NULL;
-	bool alive = false;
+	struct rib_table_info *rib_table = srcdest_rnode_table_info(rn);
+	const struct prefix *p;
+	const struct prefix_ipv6 *src_p;
 
-	for (ALL_NEXTHOPS(re->nhe->nhg, nexthop)) {
-		if (!nexthop->ifindex || nexthop->type == NEXTHOP_TYPE_BLACKHOLE) {
-			/* blackhole nexthops have no interfaces */
-			alive = true;
-			break;
-		}
+	if (zebra_nhg_kernel_keeps_its_route(walk, re->nhe, rn->p.family))
+		return;
 
-		struct interface *ifp = zebra_nhg_walk_interface(walk, nexthop);
-
-		if (!ifp || !if_is_up(ifp)) {
-			/* interface is not up, not alive */
-			continue;
-		}
-
-		/*
-		 * Kernel deletes IPv4 routes from interface when last IPv4 address is deleted
-		 * It is not important whether nexthop is reachable after address
-		 * is deleted - route is deleted only after last address deletion.
-		 *
-		 * See net/ipv4/fib_frontend.c fib_inetaddr_event,
-		 * net/ipv4/fib_semantics.c fib_sync_down_dev
-		 *
-		 * IPv6 has no such behaviour: routes are intact on last address deletion.
-		 */
-
-		/* If not IPv4, set alive
-		 * Check rn->p.family: for nexthop->type=NEXTHOP_TYPE_IFINDEX it
-		 * depends on destination only
-		 */
-		if (rn->p.family != AF_INET) {
-			alive = true;
-			break;
-		}
-
-		/* Check if there are any IPv4 addresses connected, if yes - set alive */
-		if (if_has_connected_with_family(ifp, AF_INET)) {
-			alive = true;
-			break;
-		}
-
-		/* Otherwise kernel deletes the route */
-	}
-
-	if (!alive) {
-		struct rib_table_info *rib_table = srcdest_rnode_table_info(rn);
-		const struct prefix *p;
-		const struct prefix_ipv6 *src_p;
-
-		srcdest_rnode_prefixes(rn, &p, (const struct prefix **)&src_p);
-
-		rib_delete(rib_table->afi, rib_table->safi, re->vrf_id, re->type, re->instance,
-			   re->flags, p, src_p, re->nhe->nhg.nexthop, 0, re->table, re->metric,
-			   re->distance, true);
-	}
+	srcdest_rnode_prefixes(rn, &p, (const struct prefix **)&src_p);
+	rib_delete(rib_table->afi, rib_table->safi, re->vrf_id, re->type, re->instance, re->flags,
+		   p, src_p, re->nhe->nhg.nexthop, 0, re->table, re->metric, re->distance, true);
 }
-
 
 /*
  * The kernel dropped the route with the link of its last nexthop. Its daemon
@@ -5101,47 +5053,13 @@ void rib_update_table(struct route_table *table, enum rib_update_event event, in
 	zebra_nhg_walk_end(&walk);
 }
 
-static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_update_types_t types)
-{
-	struct zebra_router_table *zrt;
-	struct nhg_walk walk;
-
-	if (IS_ZEBRA_DEBUG_EVENT)
-		zlog_debug("%s: Handling VRF (ALL) event %s", __func__,
-			   rib_update_event2str(event));
-
-	zebra_nhg_walk_start(&walk);
-	/* Just iterate over all the route tables, rather than vrf lookups */
-	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables)
-		rib_update_table_types(&walk, zrt->table, event, types);
-	zebra_nhg_walk_end(&walk);
-}
-
-/* Whether the kernel can still have a route of its own for p with the nexthops nhg. */
-static bool rib_kernel_has_way_out(const struct prefix *p, const struct nexthop_group *nhg)
-{
-	const struct nexthop *nh;
-	struct interface *ifp;
-
-	for (ALL_NEXTHOPS_PTR(nhg, nh)) {
-		if (!nh->ifindex || nh->type == NEXTHOP_TYPE_BLACKHOLE)
-			return true;
-		ifp = if_lookup_by_index(nh->ifindex, nh->vrf_id);
-		/* no IPv4 route stays when the last IPv4 address goes */
-		if (ifp && if_is_up(ifp) &&
-		    (p->family != AF_INET || if_has_connected_with_family(ifp, AF_INET)))
-			return true;
-	}
-	return false;
-}
-
 /*
  * The kernel drops its own routes with a device, and with the last IPv4 address
  * of one, and says nothing. The walk over the tables finds those that are in
  * one. For a route that still waits in the queue the delete the kernel did not
  * send is queued behind it, so what comes later is not touched.
  */
-static void rib_early_routes_dropped(enum rib_update_event event)
+static void rib_early_routes_dropped(struct nhg_walk *walk, enum rib_update_event event)
 {
 	struct zebra_early_route *ere;
 	const struct nhg_hash_entry *nhe;
@@ -5158,7 +5076,7 @@ static void rib_early_routes_dropped(enum rib_update_event event)
 		if (ere->deletion || ere->dropped || !rib_route_is_kernels(re))
 			continue;
 		nhe = re->nhe_id ? zebra_nhg_lookup_id(re->nhe_id) : ere->re_nhe;
-		if (!nhe || rib_kernel_has_way_out(&ere->p, &nhe->nhg))
+		if (!nhe || zebra_nhg_kernel_keeps_its_route(walk, nhe, ere->p.family))
 			continue;
 		ere->dropped = true;
 		rib_delete(ere->afi, ere->safi, re->vrf_id, re->type, re->instance, re->flags,
@@ -5167,9 +5085,42 @@ static void rib_early_routes_dropped(enum rib_update_event event)
 	}
 }
 
+/* The walk for the devices that lost their last IPv4 address is done. */
+static void rib_ipv4_lost_done(void)
+{
+	struct interface *ifp;
+	struct zebra_if *zif;
+	struct vrf *vrf;
+
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
+		FOR_ALL_INTERFACES (vrf, ifp) {
+			zif = ifp->info;
+			if (zif)
+				zif->ipv4_lost = false;
+		}
+}
+
+static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_update_types_t types)
+{
+	struct zebra_router_table *zrt;
+	struct nhg_walk walk;
+
+	if (IS_ZEBRA_DEBUG_EVENT)
+		zlog_debug("%s: Handling VRF (ALL) event %s", __func__,
+			   rib_update_event2str(event));
+
+	zebra_nhg_walk_start(&walk);
+	rib_early_routes_dropped(&walk, event);
+	/* Just iterate over all the route tables, rather than vrf lookups */
+	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables)
+		rib_update_table_types(&walk, zrt->table, event, types);
+	zebra_nhg_walk_end(&walk);
+	if (event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED)
+		rib_ipv4_lost_done();
+}
+
 void rib_update_handle_vrf_all(enum rib_update_event event, int rtype)
 {
-	rib_early_routes_dropped(event);
 	rib_update_handle_vrf_all_types(event, rib_update_types_of(rtype));
 }
 
@@ -5184,7 +5135,6 @@ static void rib_update_handler(struct event *thread)
 {
 	enum rib_update_event event = EVENT_VAL(thread);
 
-	rib_early_routes_dropped(event);
 	rib_update_handle_vrf_all_types(event, rib_update_run(&rib_update_pending[event]));
 }
 

@@ -4085,6 +4085,12 @@ static bool device_dropped_nexthops(const struct interface *ifp)
 	       !CHECK_FLAG(ifp->flags, IFF_RUNNING | IFF_LOWER_UP);
 }
 
+/* Whether a nexthop over the device stays in the kernel, as an object or in its route */
+static bool device_keeps_nexthop(const struct interface *ifp, bool object)
+{
+	return ifp && CHECK_FLAG(ifp->flags, IFF_UP) && !(object && device_dropped_nexthops(ifp));
+}
+
 static bool nhg_dropped_by_kernel(uint32_t id)
 {
 	const struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
@@ -4168,14 +4174,43 @@ bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, const struct nhg_hash_e
 			return true;
 
 		ifp = zebra_nhg_walk_interface(walk, nexthop);
-		if (!ifp || !CHECK_FLAG(ifp->flags, IFF_UP) ||
-		    (objects && device_dropped_nexthops(ifp)))
+		if (!device_keeps_nexthop(ifp, objects))
 			continue;
 		/*
 		 * Zebra takes ACTIVE from the nexthops of a device that is not
 		 * operative. One without it on another device was never sent.
 		 */
 		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE) || !if_is_operative(ifp))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Whether the kernel keeps a route of its own, for a prefix of the family,
+ * through the entry. It goes with the last of its nexthops, those of an object
+ * with the object. Only an IPv4 route that carries its nexthops itself goes
+ * with the last IPv4 address of their device too: it can be there without one
+ * when nobody took one away (fib_inetaddr_event() in net/ipv4/fib_frontend.c).
+ */
+bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe,
+				      int family)
+{
+	bool object = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_RECEIVED_FROM_EXTERNAL);
+	const struct zebra_if *zif;
+	const struct nexthop *nexthop;
+	struct interface *ifp;
+
+	for (ALL_NEXTHOPS(nhe->nhg, nexthop)) {
+		if (!nexthop->ifindex || nexthop->type == NEXTHOP_TYPE_BLACKHOLE)
+			return true;
+
+		ifp = zebra_nhg_walk_interface(walk, nexthop);
+		if (!device_keeps_nexthop(ifp, object))
+			continue;
+		zif = ifp->info;
+		if (family != AF_INET || object || !zif || !zif->ipv4_lost ||
+		    if_has_connected_with_family(ifp, AF_INET))
 			return true;
 	}
 	return false;

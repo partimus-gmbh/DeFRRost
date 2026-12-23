@@ -573,6 +573,17 @@ void connected_delete_ipv4(struct interface *ifp, int flags,
 		frrtrace(3, frr_zebra, if_ip_addr_add_del, ifp->name, ifc->address, 1);
 
 	connected_delete_helper(ifc, &p);
+
+	/*
+	 * The kernel drops its IPv4 routes over a device with the last IPv4
+	 * address there, and says nothing.
+	 */
+	if (!if_has_connected_with_family(ifp, AF_INET)) {
+		struct zebra_if *zif = ifp->info;
+
+		zif->ipv4_lost = true;
+		rib_update(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
+	}
 }
 
 /* Add connected IPv6 route to the interface. */
