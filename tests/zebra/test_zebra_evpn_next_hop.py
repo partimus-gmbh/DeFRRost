@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestZebraEvpnNextHop(frrtest.TestMultiOut):
+    program = "./test_zebra_evpn_next_hop"
+
+
+for device in ["own device", "svd"]:
+    for case in [
+        "a route",
+        "it is replaced",
+        "three routes",
+        "each is replaced",
+        "two are gone",
+        "another router MAC",
+        "the last one is gone",
+        "the SVI was down",
+        "the SVI was down, the route is replaced",
+        "the SVI was down, the route is gone",
+        "the VXLAN device was down",
+        "the VXLAN device was down, the route is replaced",
+        "the VXLAN device was down, the route is gone",
+        "the VXLAN device is gone",
+        "a new VXLAN device, the route is replaced",
+        "a new VXLAN device, the route is gone",
+        "a new VXLAN device, the route comes again",
+        "a route from before the start is replaced",
+        "a route from before the start is gone",
+        "a route from before the start has another router MAC",
+        "a sweep, the route is there",
+        "a sweep, the route is replaced",
+        "a sweep, the route is gone",
+        "the show has the paths of both routes",
+        "the show has the device's paths",
+        "the leaked route is left",
+        "the leaked route is gone",
+        "a segment is left",
+        "the segment is gone",
+        "a sweep, only a segment had named it",
+        "every sequence of four events",
+        "a next hop read from the kernel",
+        "a sweep, no route has named it",
+        "the cases ran to their end",
+    ]:
+        # a device of its own has no next hops of a single device
+        if device == "svd" or case != "the show has the device's paths":
+            TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
