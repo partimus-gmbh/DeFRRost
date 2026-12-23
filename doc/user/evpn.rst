@@ -465,6 +465,12 @@ links that is the link address, not the VTEP address:
    # ip route get 10.254.254.254
    10.254.254.254 via 10.99.0.1 dev eth1 src 10.99.0.11
 
+The forwarding entries of a VXLAN device for a VNI declared under
+``frr-services`` belong to zebra. Do not write flood entries (MAC
+``00:00:00:00:00:00``) there by hand or with another program: after a graceful
+start (``zebra -K``) zebra cannot tell them from its own and removes those bgpd
+does not announce.
+
 ``show ip route`` and ``show ipv6 route`` show the tunnel source of each such
 next hop, or why it has none.
 
