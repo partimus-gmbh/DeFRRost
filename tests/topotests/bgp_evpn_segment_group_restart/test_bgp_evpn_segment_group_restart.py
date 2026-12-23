@@ -22,6 +22,10 @@ tenants have the same addresses.
 
 red has two BGP neighbors: c1, whose link one test brings up, and one that is
 never there. While none is up, red waits for none.
+
+The same holds when bgpd is killed again in that wait, when zebra restarts too
+or alone, and with the host routes on next hops instead of groups. The groups
+of a bgpd that is gone end with their last route.
 """
 
 import collections
@@ -449,9 +453,17 @@ def _lost(learned, since, gone):
 
 
 def _groups(when):
-    "For the log: the groups of the segments."
-    text = _r1().vtysh_cmd("show bgp l2vpn evpn es-vrf json")
-    logger.info("groups %s: %s", when, text)
+    "The numbers of the groups that bgpd has for its segments, and for the log."
+    rows = _r1().vtysh_cmd("show bgp l2vpn evpn es-vrf json", isjson=True)
+    logger.info("groups %s: %s", when, json.dumps(rows))
+    return {row[family] for row in rows for family in ("ipv4NHG", "ipv6NHG")} - {0}
+
+
+def _zebra_groups():
+    """The numbers of the groups that zebra has from bgpd, of any life of it. zebra
+    lists their members too, which are its own and depend on nothing."""
+    out = _r1().vtysh_cmd("show nexthop-group rib bgp json", isjson=True)
+    return {int(number) for number, nhe in out["default"].items() if "depends" in nhe}
 
 
 # the restart
@@ -495,15 +507,15 @@ def _learn(learned, without_restart=(), **options):
     _groups("before the restart")
 
 
-def _restart():
-    "bgpd is killed and starts. The time before it."
+def _restart(daemons=("bgpd",)):
+    "The daemons are killed. The time before it."
     since = time.time()
-    kill_router_daemons(get_topogen(), "r1", ["bgpd"], save_config=False)
+    kill_router_daemons(get_topogen(), "r1", list(daemons), save_config=False)
     return since
 
 
-def _start():
-    start_router_daemons(get_topogen(), "r1", ["bgpd"])
+def _start(daemons=("bgpd",)):
+    start_router_daemons(get_topogen(), "r1", list(daemons))
 
 
 def _finish(learned, since, gone=()):
@@ -699,6 +711,124 @@ def test_a_neighbor_without_graceful_restart():
     _has("p2", HIGH_FIRST)
     injectors["p2"].end_of_rib()
     _finish(HIGH_FIRST, since)
+
+
+@pytest.mark.usefixtures("c1")
+def test_bgpd_is_killed_again_in_the_wait():
+    """bgpd has its groups again and red still waits for a neighbor. Then bgpd is
+    killed once more: zebra has the groups of two lives of it."""
+    _learn(HIGH_FIRST)
+    _c1_is_up_for_long()
+    since = _restart()
+    _start_with_one_neighbor_down(HIGH_FIRST)
+    _passes(4)
+    _groups("in the first wait")
+    waits = [flow for flow in _flows(HIGH_FIRST) if not _selected(flow)]
+    assert waits == _flows(HIGH_FIRST), "red waits only for %s" % waits
+    _restart()
+    _start_with_one_neighbor_down(HIGH_FIRST)
+    _finish(HIGH_FIRST, since)
+
+
+@pytest.fixture(name="zebra_keeps")
+def fixture_zebra_keeps():
+    "zebra keeps what it finds in the kernel when it starts again."
+    options = _r1().net.daemons_options
+    before = options.get("zebra", "")
+    options["zebra"] = (before + " -K60").strip()
+    yield
+    options["zebra"] = before
+
+
+@pytest.mark.usefixtures("zebra_keeps")
+def test_zebra_restarts_too():
+    "The groups of before are in the kernel only when bgpd says its own."
+    daemons = ("zebra", "bgpd")
+    _learn(HIGH_FIRST)
+    since = _restart(daemons)
+    _start(daemons)
+    for node in SESSION:
+        _has(node, HIGH_FIRST)
+    for node in SESSION:
+        injectors[node].end_of_rib()
+    _finish(HIGH_FIRST, since)
+
+
+@pytest.mark.usefixtures("zebra_keeps")
+def test_zebra_restarts_alone():
+    "bgpd says its groups again, and they are what they were."
+    _learn(HIGH_FIRST)
+    before = _groups("of bgpd")
+    since = _restart(("zebra",))
+    _start(("zebra",))
+    _expect(lambda: before - _zebra_groups(), set(), "the groups zebra lacks")
+    _finish(HIGH_FIRST, since)
+    after = _groups("after")
+    assert after == before, "the numbers are %s, not %s" % (after, before)
+
+
+def _by_group(state):
+    "The host routes use the groups of the segments, or do not (disable)."
+    services = "frr-services:services"
+    leaf = {"es-host-routes-use-nexthop-group": state}
+    domain = {"name": "dc", "evpn": {"multihoming": leaf}}
+    edit_ok(_r1(), "merge", "/" + services, {services: {"domain": [domain]}})
+
+
+@pytest.fixture(name="no_groups")
+def fixture_no_groups():
+    _by_group("disable")
+    yield
+    _by_group("enable")
+
+
+def _by_groups_of_bgpd(learned):
+    "The host routes that use a group of bgpd."
+    found = []
+    for flow in _flows(learned):
+        host = SEGMENTS[flow.segment].hosts[FAMILIES.index(flow.family)]
+        command = "show %s route vrf %s %s json"
+        ip = {"ipv4": "ip", "ipv6": "ipv6"}[flow.family]
+        out = _r1().vtysh_cmd(command % (ip, flow.tenant, host), isjson=True)
+        (entries,) = out.values()
+        if entries[0]["nexthopGroupId"] in _zebra_groups():
+            found.append(flow)
+    return found
+
+
+@pytest.mark.usefixtures("no_groups")
+def test_host_routes_without_groups():
+    "All neighbors come back. The host routes name the leaves themselves."
+    _learn(HIGH_FIRST)
+    assert not _by_groups_of_bgpd(HIGH_FIRST), "before the restart"
+    since = _restart()
+    _start()
+    for node in SESSION:
+        _has(node, HIGH_FIRST)
+    for node in SESSION:
+        injectors[node].end_of_rib()
+    _finish(HIGH_FIRST, since)
+    assert not _by_groups_of_bgpd(HIGH_FIRST), "after the restart"
+
+
+def test_the_groups_of_the_bgpd_before_end():
+    """A segment ends while bgpd is away, so nothing takes the place of its
+    groups. zebra keeps a group that nothing uses for 5 s, by its frr.conf. Behind
+    that it has the groups bgpd has now and no others."""
+    now = LOW_FIRST[1:]
+    _learn(LOW_FIRST)
+    since = _restart()
+    _send("p1", ())
+    _start()
+    for node in SESSION:
+        _has(node, now)
+    for node in SESSION:
+        injectors[node].end_of_rib()
+    _finish(now, since)
+    _passes(5)
+    want = _groups("in the end")
+    assert want, "bgpd has no group"
+    _expect(_zebra_groups, want, "the groups of zebra", count=30)
 
 
 def test_memory_leak():
