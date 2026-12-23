@@ -19,9 +19,9 @@ The parent attr "struct attr attr" lives on the stack of bgp_update_receive(),
 where it is filled by bgp_attr_parse() once per UPDATE message.
 The EVPN NLRI parser gets this "parent attr" and passes it to bgp_update() once
 per EVPN NLRI.
-Unless the parser self-anchors that attr (attr->attr_intern_reuse.parsed_attr),
-bgp_attr_owns_extra() treats it as transient and the intern path may
-steal its attr->extra.
+Unless the attr is in a section (bgp_attr_section_begin()), the intern path
+takes it for a working copy (bgp_attr_gives_extra()) and takes its attr->extra
+away.
 
 The trigger is "soft-reconfiguration inbound" on the EVPN session
 (configured below - without it the bug does not manifest):
@@ -32,12 +32,11 @@ The trigger is "soft-reconfiguration inbound" on the EVPN session
                                 attr.extra, a heap-allocated
                                 "struct attr_extra" (bgp_attr_pmsi_tunnel())
     bgp_nlri_parse(peer, NLRI_ATTR_ARG, &nlris[i], 0)
-                                per-AFI/SAFI dispatcher switch
+                                per-AFI/SAFI dispatcher, holds attr in a
+                                section around the parser
       bgp_nlri_parse_evpn(peer, attr, packet, withdraw)
                                 loops over the NLRIs of this attribute
-                                block. The fix self-anchors
-                                attr->attr_intern_reuse.parsed_attr =
-                                attr here for the loop's duration
+                                block
         process_type3_route(..., attr, ...)
           bgp_update(..., attr, ...)
             bgp_adj_in_set(dest, peer, attr, ...)
@@ -45,8 +44,8 @@ The trigger is "soft-reconfiguration inbound" on the EVPN session
               adj->attr = bgp_attr_intern(attr)
                                 first arrival: attrhash miss
                 bgp_attr_hash_alloc(val)   val == attr (the parent)!
-                                bgp_attr_owns_extra(val) is true for an
-                                unanchored parent -> TRANSFERS val->extra
+                                bgp_attr_gives_extra(val) is true for a
+                                parent in no section -> TRANSFERS val->extra
                                 to the hashed copy, val->extra = NULL
             new_attr = *attr    RIB working copy: new_attr.extra == NULL
             attr_new = bgp_attr_intern(&new_attr)

@@ -317,8 +317,8 @@ static void bgp_update_explicit_eors(struct peer_connection *connection)
  * parser added here has to keep this, and mp_withdraw alone is not the
  * whole condition.
  */
-int bgp_nlri_parse(struct peer *peer, struct attr *attr,
-		   struct bgp_nlri *packet, bool mp_withdraw)
+static int bgp_nlri_parse_family(struct peer *peer, struct attr *attr, struct bgp_nlri *packet,
+				 bool mp_withdraw)
 {
 	switch (packet->safi) {
 	case SAFI_UNICAST:
@@ -341,6 +341,25 @@ int bgp_nlri_parse(struct peer *peer, struct attr *attr,
 		return bgp_nlri_parse_unreach(peer, attr, packet, mp_withdraw);
 	}
 	return BGP_NLRI_PARSE_ERROR;
+}
+
+/*
+ * One NLRI field of an UPDATE, the announcements with attr or the
+ * withdrawals. The routes announced share attr: the section around their
+ * parser lasts until it returns, whichever way it does.
+ */
+int bgp_nlri_parse(struct peer *peer, struct attr *attr, struct bgp_nlri *packet, bool mp_withdraw)
+{
+	struct bgp_attr_section section;
+	int ret;
+
+	if (!attr || mp_withdraw)
+		return bgp_nlri_parse_family(peer, attr, packet, mp_withdraw);
+
+	bgp_attr_section_begin(&section, attr);
+	ret = bgp_nlri_parse_family(peer, attr, packet, mp_withdraw);
+	bgp_attr_section_end(&section, attr);
+	return ret;
 }
 
 

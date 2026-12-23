@@ -309,6 +309,7 @@ static void route(struct peer *peer, const char *prefix, const char *hop, uint32
 	struct ecommunity_val val = { .val = { ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_COLOR } };
 	struct ecommunity *ecom;
 	struct attr attr;
+	struct bgp_attr_section section;
 	struct prefix p;
 	afi_t afi;
 
@@ -330,11 +331,11 @@ static void route(struct peer *peer, const char *prefix, const char *hop, uint32
 		ecommunity_add_val(ecom, &val, false, false);
 		bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
 	}
-	/* as bgp_nlri_parse_ip() does before handing the NLRI to bgp_update() */
-	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
-	attr.attr_intern_reuse.parsed_attr = &attr;
+	/* as bgp_nlri_parse() does around the parser of the family */
+	bgp_attr_section_begin(&section, &attr);
 	bgp_update(peer, &p, 0, &attr, afi, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, NULL,
 		   NULL, 0, 0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 }
 
@@ -729,6 +730,7 @@ static void vpn_route(const char *prefix)
 	union sockunion su;
 	struct prefix p;
 	struct attr attr;
+	struct bgp_attr_section section;
 	mpls_label_t label;
 
 	assert(str2prefix(prefix, &p));
@@ -739,12 +741,12 @@ static void vpn_route(const char *prefix)
 	bgp_attr_set_ecommunity(&attr,
 				ecommunity_intern(ecommunity_str2com("65001:1",
 								     ECOMMUNITY_ROUTE_TARGET, 0)));
-	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
-	attr.attr_intern_reuse.parsed_attr = &attr;
+	bgp_attr_section_begin(&section, &attr);
 	encode_label(100, &label);
 	bgp_set_valid_label(&label);
 	bgp_update(peer_lookup(def, &su), &p, 0, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
 		   BGP_ROUTE_NORMAL, &rd, &label, 1, 0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 }
 
