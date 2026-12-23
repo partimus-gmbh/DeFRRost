@@ -119,6 +119,8 @@ bgpd/bgp_vrf_import.c
 bgpd/bgp_vrf_import.h
 bgpd/bgp_zebra_assoc.c
 bgpd/bgp_zebra_assoc.h
+bgpd/bgp_zebra_slot.c
+bgpd/bgp_zebra_slot.h
 isisd/isis_cfg_hold.c
 isisd/isis_cfg_hold.h
 isisd/isis_nb_check.c

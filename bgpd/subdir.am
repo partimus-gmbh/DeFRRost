@@ -91,6 +91,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_vty.c \
 	bgpd/bgp_zebra.c \
 	bgpd/bgp_zebra_assoc.c \
+	bgpd/bgp_zebra_slot.c \
 	bgpd/bgpd.c \
 	bgpd/bgp_trace.c \
 	bgpd/bgp_nhg.c \
@@ -212,6 +213,7 @@ noinst_HEADERS += \
 	bgpd/bgp_vty.h \
 	bgpd/bgp_zebra.h \
 	bgpd/bgp_zebra_assoc.h \
+	bgpd/bgp_zebra_slot.h \
 	bgpd/bgpd.h \
 	bgpd/bgp_trace.h \
 	bgpd/bgp_nhg.h \
