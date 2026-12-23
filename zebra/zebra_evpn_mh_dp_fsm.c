@@ -157,6 +157,15 @@ static const struct zevpn_dp_dev *facts_dev(const struct zevpn_dp_facts *facts, 
 	return &facts->devs[low];
 }
 
+/* The segment whose port the device is, NULL: none. */
+static const struct zevpn_dp_es *facts_es(const struct zevpn_dp_facts *facts, ifindex_t ifindex)
+{
+	for (unsigned int i = 0; i < facts->es_count; i++)
+		if (facts->ess[i].port == ifindex)
+			return &facts->ess[i];
+	return NULL;
+}
+
 static bool dev_vxlan(const struct zevpn_dp_dev *dev)
 {
 	return dev->kind == ZEVPN_DP_KIND_VXLAN_SINGLE ||
@@ -1021,6 +1030,16 @@ static bool seen_possible(const struct dp_ctx *ctx, const struct zebra_tc_seen *
 	       ipaddr_is_same(&ctx->view->indexes->idx[index].vtep, &seen->content.tunnel_src);
 }
 
+/* Its content is not that of its row, or not that of its index as it is now. */
+static bool seen_other(const struct dp_ctx *ctx, const struct zebra_tc_seen *seen)
+{
+	const struct ipaddr *vtep = &ctx->view->indexes->idx[seen->id.index].vtep;
+
+	return !seen_of_row(seen) ||
+	       (seen->id.row == ZEBRA_TC_ROW_PEER_MARKER && !vtep_none(vtep) &&
+		!ipaddr_is_same(vtep, &seen->content.tunnel_src));
+}
+
 /*
  * Something could still mark in the bridge: *who, or IFINDEX_INTERNAL for the
  * read of the qdiscs that is not there yet.
@@ -1097,13 +1116,13 @@ static enum dp_fate seen_fate(const struct dp_ctx *ctx, const struct zebra_tc_lo
 static struct zevpn_dp_tried_for tried_for(const struct zevpn_dp_facts *facts, ifindex_t ifindex)
 {
 	const struct zevpn_dp_dev *dev = facts_dev(facts, ifindex);
+	const struct zevpn_dp_es *es = facts_es(facts, ifindex);
 	struct zevpn_dp_tried_for tried = { .dev = { .ifindex = ifindex } };
 
 	if (dev)
 		tried.dev = *dev;
-	for (unsigned int i = 0; i < facts->es_count; i++)
-		if (facts->ess[i].port == ifindex)
-			tried.es_changes = facts->ess[i].changes;
+	if (es)
+		tried.es_changes = es->changes;
 	return tried;
 }
 
@@ -1826,7 +1845,12 @@ static bool judge_stray_seen(struct judge *j, const struct zebra_tc_look *look,
 				    : seen_fate(&j->ctx, look, seen, &who);
 	struct zevpn_dp_reason *reason;
 
-	if (fate == DP_RIGHT || fate == DP_UNDECIDED)
+	if (fate == DP_RIGHT || (fate == DP_UNDECIDED && !seen_other(&j->ctx, seen)))
+		return false;
+	/* what only drops at the port of another segment is about that one alone */
+	if (look->ifindex != j->es->port && !row_marks(seen->id.row) &&
+	    seen->id.row != ZEBRA_TC_ROW_CLEAR && seen_of_row(seen) &&
+	    facts_es(j->view->facts, look->ifindex))
 		return false;
 	reason = judge_say(j, ZEVPN_DP_REASON_STRAY, look->ifindex);
 	if (!reason)
@@ -2029,7 +2053,7 @@ void zevpn_dp_verdict(struct zevpn_dp_verdict *verdict, const struct zevpn_dp_vi
 		judge_hooks(&j, ZEVPN_DP_REASON_SHARED_BLOCK);
 		judge_attributes(&j);
 	}
-	if (!none && es->changes != es->changes_began)
+	if (!none && view->pass->ended && es->changes != es->changes_began)
 		judge_say(&j, ZEVPN_DP_REASON_CHANGED, es->port);
 
 	verdict->state = verdict->reason_count ? zevpn_dp_reason_state(verdict->reasons[0].kind)
