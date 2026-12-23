@@ -6523,11 +6523,9 @@ enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
 }
 
 /*
- * A tagged MAC request: built, not published. A request without a bridge
- * is a device-only remote one and carries exactly DPLANE_MAC_REMOTE and
- * DPLANE_MAC_SELF_ONLY with VLAN 0: the encoder sets NTF_SELF without
- * NTF_MASTER for that alone, and the device fills NDA_MASTER. Any other
- * request without a bridge, an op other than a MAC install or delete, and
+ * A tagged MAC request: built, not published. A request without a bridge or
+ * for the VXLAN device's row alone (DPLANE_MAC_SELF_ONLY, that row has
+ * DPLANE_OP_FDB_DEV_SET), an op other than a MAC install or delete, and
  * class 0 are refused: NULL.
  */
 struct zebra_dplane_ctx *dplane_tagged_mac_ctx(enum dplane_op_e op, uint32_t update_flags,
@@ -6541,13 +6539,10 @@ struct zebra_dplane_ctx *dplane_tagged_mac_ctx(enum dplane_op_e op, uint32_t upd
 
 	if (op != DPLANE_OP_MAC_INSTALL && op != DPLANE_OP_MAC_DELETE)
 		return NULL;
-	if (tag_class == 0 || !ifp)
+	if (tag_class == 0 || !ifp || !br_ifp)
 		return NULL;
-	if (!br_ifp) {
-		if (update_flags != (DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY) || vid != 0)
-			return NULL;
-		br_ifp = ifp;
-	}
+	if (CHECK_FLAG(update_flags, DPLANE_MAC_SELF_ONLY))
+		return NULL;
 
 	ctx = dplane_ctx_alloc();
 	ctx->zd_op = op;
