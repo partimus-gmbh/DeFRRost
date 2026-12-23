@@ -3406,6 +3406,7 @@ void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vrf_id_t 
 	struct nhg_hash_entry *curr_nhe, *new_nhe;
 	afi_t rt_afi = family2afi(rn->p.family);
 	struct nexthop *nexthop;
+	vrf_id_t old_vrf_id = re->vrf_id;
 
 	re->vrf_id = vrf_id;
 
@@ -3454,6 +3455,7 @@ void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vrf_id_t 
 			   re->nhe, re->nhe, new_nhe, new_nhe);
 
 	route_entry_update_nhe(re, new_nhe);
+	rib_evpn_next_hops_moved(rn, re, old_vrf_id);
 
 	/*
 	 * Do not need the old / copied nhe anymore since it
