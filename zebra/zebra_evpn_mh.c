@@ -1993,7 +1993,32 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller)
 {
 	zebra_evpn_es_role_update(es, caller);
-	zebra_evpn_es_port_sync(es, caller);
+	if (!zmh_info->ports_held)
+		zebra_evpn_es_port_sync(es, caller);
+}
+
+/*
+ * One change can go through several elections, as when the EVPN instance that
+ * gives the segments their address ends and another one starts. From hold to
+ * release they tell no port, the release tells each once what is left. What
+ * has an order with the group of the peers is told all the same: a peer that
+ * goes, and a group that starts or ends.
+ */
+void zebra_evpn_es_ports_hold(void)
+{
+	zmh_info->ports_held++;
+}
+
+void zebra_evpn_es_ports_release(void)
+{
+	struct zebra_evpn_es *es;
+	struct listnode *node;
+
+	assert(zmh_info->ports_held);
+	if (--zmh_info->ports_held)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		zebra_evpn_es_port_sync(es, __func__);
 }
 
 static void zebra_evpn_es_vtep_add(struct zebra_evpn_es *es, struct ipaddr *vtep_ip, bool esr_rxed,
@@ -2595,8 +2620,9 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* clear EVPN protodown flags on the access port */
 	zebra_evpn_mh_clear_protodown_es(es);
 
-	/* remove the DF filter, the BUM filters and the backup NHG */
-	zebra_evpn_es_role_eval(es, __func__);
+	/* remove the DF filter, the BUM filters and the backup NHG, while the port is known */
+	zebra_evpn_es_role_update(es, __func__);
+	zebra_evpn_es_port_sync(es, __func__);
 
 	/* clear the es from the parent interface */
 	zif->es_info.es = NULL;

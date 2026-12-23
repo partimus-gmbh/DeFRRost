@@ -5990,7 +5990,8 @@ static void zevpn_subnets_end_misplaced(void)
  * - the settings and tenants of those that stay (flooding, subnets, DAD);
  * - the L2 instances that start, each with a read of its own. In an EVPN VRF
  *   that is new its full read makes them, with replay or a request kept
- *   while EVPN was off.
+ *   while EVPN was off;
+ * - what is left of all that for the ports of the segments.
  * replay is false at the statement of the mode: the bgpd that stated it
  * asks for the full replay itself.
  */
@@ -6005,6 +6006,7 @@ static void zebra_evpn_model_change(bool replay)
 	zevpn_l2_pass_plan(&l2, held, asked);
 	if (held && moved)
 		zevpn_full_abort();
+	zebra_evpn_es_ports_hold();
 	zevpn_l2_pass_ends(&l2);
 	if (held && moved)
 		zevpn_segments_went_off();
@@ -6015,6 +6017,7 @@ static void zebra_evpn_model_change(bool replay)
 	zevpn_l3_run_starts(&l3);
 	zevpn_model_settings_apply();
 	zevpn_l2_pass_starts(&l2, !moved);
+	zebra_evpn_es_ports_release();
 	if (asked && moved &&
 	    ((replay && !zevpn_replay_all_pending()) || darr_len(zevpn_full.parked)))
 		zebra_evpn_replay_all(asked, zserv_find_client(ZEBRA_ROUTE_BGP, 0));
