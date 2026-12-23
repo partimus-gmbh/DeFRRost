@@ -1195,6 +1195,38 @@ static void local_segment_cases(void)
 	bgp_evpn_local_es_del(base, &local_esi);
 }
 
+/* Whether a host on the segment goes by a group of its own in the tenant, by next hop if not */
+static bool by_group(const struct bgp_evpn_es *es)
+{
+	struct bgp_evpn_es_vrf *es_vrf = NULL;
+	bool use = false, active = false;
+
+	bgp_evpn_es_vrf_use_nhg(red, &es->esi, &use, &active, &es_vrf);
+	return use;
+}
+
+/* zebra has not said yet which numbers it has no group of */
+static void group_number_cases(void)
+{
+	struct bgp_evpn_es_vrf *es_vrf;
+	struct bgp_evpn_es *es;
+	struct ipaddr vtep;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &local_esi);
+	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+	es = bgp_evpn_es_find(&local_esi);
+	given("a segment in the tenant", es && listcount(es->es_vrf_list) == 1);
+	es_vrf = listgetdata(listhead(es->es_vrf_list));
+
+	check("a segment before zebra's first word has no group",
+	      !es_vrf->nhg_id && !es_vrf->v6_nhg_id && !by_group(es));
+
+	bgp_evpn_local_es_evi_del(base, &local_esi, L2VNI);
+	bgp_evpn_local_es_del(base, &local_esi);
+}
+
 /* The hosts with their next hop unreachable or reachable. */
 static void hosts_nexthop_set(bool up)
 {
@@ -1999,6 +2031,7 @@ int main(int argc, char **argv)
 	replaced_cases();
 	vpn_prefix_cases();
 	summary_cases();
+	group_number_cases();
 	local_segment_cases();
 	segment_change_cases();
 	segment_copies_cases();
