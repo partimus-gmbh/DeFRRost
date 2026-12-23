@@ -26,6 +26,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
+#include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path_walk.h"
@@ -841,6 +842,10 @@ void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 			/* nor for its imports, and an import map can ask for the mark */
 			if (vpn_import)
 				vpn_leak_to_vrf_update(bgp, pi, NULL, pi->peer);
+			/* nor for the copies of an EVPN route */
+			if (safi == SAFI_EVPN && CHECK_FLAG(pi->flags, BGP_PATH_VALID))
+				bgp_evpn_import_route(bgp, afi, safi, bgp_dest_get_prefix(dest),
+						      pi);
 		}
 	}
 }
