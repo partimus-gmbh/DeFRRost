@@ -37,6 +37,7 @@
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
