@@ -96,6 +96,7 @@ frr_northbound*
 /bgpd/test_bgp_process_queue
 /bgpd/test_bgp_nht_paths
 /bgpd/test_bgp_nht_question
+/bgpd/test_bgp_nht_device
 /fuzz/test_fuzz_*
 !/fuzz/test_fuzz_*.c
 !/fuzz/test_fuzz_*.h

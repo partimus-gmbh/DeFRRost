@@ -12,11 +12,13 @@ and re-add must not leave a BGP nexthop invalid.
 
 r1 and r2 peer over eBGP multihop between their loopbacks, so r1's nexthop
 10.0.0.2 resolves recursively through a static route over the single link
-between them.  On interface down bgpd invalidates that nexthop by itself; on
-the matching up event it cannot revalidate it, because the match keys on a
-nexthop the down path already freed.  Recovery then depends entirely on zebra
-sending a nexthop update, and for a bounce short enough to be coalesced into
-one RIB pass the resolving route never changes state.
+between them.  On interface down bgpd invalidates that nexthop by itself, ahead
+of zebra.  For a bounce short enough to be coalesced into one RIB pass the
+resolving route never changes state, so zebra sends no nexthop update, and the
+matching up event is all bgpd gets to take its own verdict back.
+
+r1 also announces 172.16.3.0/24, a network with a static route over the same
+link.  The check that the RIB has a route for it is tracked in the same way.
 
 r3 peers unnumbered with r1 over a second link that is never touched.  It is
 there for two reasons: its nexthop is link-local and so recovers by a path of
@@ -50,6 +52,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
 PEER_NEXTHOP = "10.0.0.2"
 PEER_PREFIX = "172.16.2.0/24"
+NETWORK_PREFIX = "172.16.3.0/24"
 FLAP_COUNT = 5
 # Long enough for the down and up events to reach bgpd before we look.
 SETTLE_SECONDS = 5
@@ -102,10 +105,10 @@ def _nexthop_valid(router):
     return topotest.json_cmp(output, expected)
 
 
-def _prefix_in_rib(router):
-    """Prefix learned over that nexthop is in the router's RIB."""
-    output = json.loads(router.vtysh_cmd("show ip route {} json".format(PEER_PREFIX)))
-    expected = {PEER_PREFIX: [{"protocol": "bgp", "selected": True}]}
+def _prefix_in_rib(router, prefix=PEER_PREFIX):
+    """Prefix, by default the one learned over that nexthop, is in the RIB."""
+    output = json.loads(router.vtysh_cmd("show ip route {} json".format(prefix)))
+    expected = {prefix: [{"protocol": "bgp", "selected": True}]}
     return topotest.json_cmp(output, expected)
 
 
@@ -114,6 +117,33 @@ def _carrier_changes(router):
     return int(
         router.cmd("cat /sys/class/net/{}/carrier_changes".format(FLAP_IFACE)).strip()
     )
+
+
+def _bounce(router, attempt):
+    """Take the link down and up again, too fast for zebra to see it."""
+    before = _carrier_changes(router)
+
+    # Both commands in one invocation: the gap has to be short enough for
+    # zebra to coalesce the connected route's delete and re-add. Splitting
+    # them, or waiting for the down state to become visible first, widens
+    # that gap and zebra sees two changes.
+    router.cmd_raises("ip link set {0} down && ip link set {0} up".format(FLAP_IFACE))
+
+    # The kernel counts every carrier transition, so this says the link
+    # really did go down and come back. A poll for the down state could
+    # miss it; a counter cannot.
+    after = _carrier_changes(router)
+    assert (
+        after >= before + 2
+    ), "bounce {}/{}: carrier_changes went {} -> {}, {} did not flap".format(
+        attempt, FLAP_COUNT, before, after, FLAP_IFACE
+    )
+
+    # The command returns once the link is back, not once zebra and bgpd
+    # have handled the events it raised. Checking straight away can read
+    # the state from before the flap and pass without ever observing a
+    # recovery, so let the queued events run first.
+    topotest.sleep(SETTLE_SECONDS, "Letting the flap events be processed")
 
 
 def _recovered(tgen):
@@ -158,12 +188,34 @@ def test_bgp_converge():
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
     assert result is None, "Initial convergence failed: {}".format(result)
 
+    test_func = functools.partial(_prefix_in_rib, tgen.gears["r3"], NETWORK_PREFIX)
+    _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
+    assert result is None, "r1 does not announce {}: {}".format(NETWORK_PREFIX, result)
 
-# Strict so fixing the coalesced-flap bug turns this into an unexpected pass.
-@pytest.mark.xfail(
-    reason="a coalesced link flap leaves the BGP nexthop invalid",
-    strict=True,
-)
+
+def test_bgp_network_recovers_after_short_flap():
+    "A bounce too short for zebra to see must not end an announced network."
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for attempt in range(1, FLAP_COUNT + 1):
+        _bounce(tgen.gears["r1"], attempt)
+
+        test_func = functools.partial(_prefix_in_rib, tgen.gears["r3"], NETWORK_PREFIX)
+        _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+        assert (
+            result is None
+        ), "bounce {}/{}: r3 did not learn {} again within 30s\n{}\n{}".format(
+            attempt,
+            FLAP_COUNT,
+            NETWORK_PREFIX,
+            result,
+            tgen.gears["r1"].vtysh_cmd("show bgp import-check-table"),
+        )
+
+
 def test_bgp_nexthop_recovers_after_short_flap():
     "A bounce too short for zebra to see must not strand the nexthop."
     tgen = get_topogen()
@@ -171,32 +223,8 @@ def test_bgp_nexthop_recovers_after_short_flap():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    r1 = tgen.gears["r1"]
-
     for attempt in range(1, FLAP_COUNT + 1):
-        before = _carrier_changes(r1)
-
-        # Both commands in one invocation: the gap has to be short enough for
-        # zebra to coalesce the connected route's delete and re-add. Splitting
-        # them, or waiting for the down state to become visible first, widens
-        # that gap and the bug stops reproducing.
-        r1.cmd_raises("ip link set {0} down && ip link set {0} up".format(FLAP_IFACE))
-
-        # The kernel counts every carrier transition, so this says the link
-        # really did go down and come back. A poll for the down state could
-        # miss it; a counter cannot.
-        after = _carrier_changes(r1)
-        assert (
-            after >= before + 2
-        ), "bounce {}/{}: carrier_changes went {} -> {}, {} did not flap".format(
-            attempt, FLAP_COUNT, before, after, FLAP_IFACE
-        )
-
-        # The command returns once the link is back, not once zebra and bgpd
-        # have handled the events it raised. Checking straight away can read
-        # the state from before the flap and pass without ever observing a
-        # recovery, so let the queued events run first.
-        topotest.sleep(SETTLE_SECONDS, "Letting the flap events be processed")
+        _bounce(tgen.gears["r1"], attempt)
 
         test_func = functools.partial(_recovered, tgen)
         _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
