@@ -917,6 +917,22 @@ static void segment_hold(const char *nh, bool add)
 		zebra_vxlan_evpn_vrf_route_del(RED_ID, &vtep, &holder);
 }
 
+/* the RIB's word that a route of RED has nh behind RMAC_A, or no longer */
+static void route_hold(const char *nh, bool add)
+{
+	struct evpn_nh_holder holder = { .vrf_id = RED_ID, .table_id = RED_TABLE };
+	struct ethaddr mac;
+	struct ipaddr vtep;
+
+	assert(str2ipaddr(nh, &vtep) == 0);
+	str2prefix(P1, &holder.p);
+	prefix_str2mac(RMAC_A, &mac);
+	if (add)
+		zebra_vxlan_evpn_vrf_route_add(RED_ID, &mac, &vtep, &holder);
+	else
+		zebra_vxlan_evpn_vrf_route_del(RED_ID, &vtep, &holder);
+}
+
 /* zebra reads nh behind RMAC_A from the kernel, a neighbor of the SVI */
 static void kernel_reads(const char *nh)
 {
@@ -983,7 +999,7 @@ static void rmac_sweeps(const char *device)
 	for (unsigned int i = 0; i < array_size(swept); i++) {
 		const char *const *nh = swept[i];
 		const char *family = i ? "IPv6" : "IPv4";
-		char second[64], third[64], gone_second[64], gone_first[64];
+		char first[64], second[64], third[64], gone_second[64], gone_first[64];
 
 		snprintfrr(second, sizeof(second), "=%s", nh[1]);
 		snprintfrr(third, sizeof(third), "=%s", nh[2]);
@@ -1026,6 +1042,23 @@ static void rmac_sweeps(const char *device)
 		mac_writes[0] = '\0';
 		zebra_evpn_stale_entries_cleanup(restart);
 		sweep_wrote(device, family, "a sweep ends the last one", gone_first);
+		zl3vni_remote_flush(zl3vni);
+		mac_writes[0] = '\0';
+
+		/* nothing was told again: a route has the first, only a segment had the chosen one */
+		snprintfrr(first, sizeof(first), "=%s", nh[0]);
+		route_hold(nh[0], true);
+		segment_hold(nh[1], true);
+		restart = bgpd_restarts(zl3vni);
+		mac_writes[0] = '\0';
+		zebra_evpn_stale_entries_cleanup(restart);
+		sweep_wrote(device, family, "a sweep ends a segment's, a route's is left", first);
+		vxlan_up(vx, false);
+		mac_writes[0] = '\0';
+		vxlan_up(vx, true);
+		sweep_wrote(device, family, "then the device was down", first);
+		route_hold(nh[0], false);
+		sweep_wrote(device, family, "then the route's leaves", gone_first);
 		zl3vni_remote_flush(zl3vni);
 		mac_writes[0] = '\0';
 

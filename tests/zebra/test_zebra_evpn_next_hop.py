@@ -66,6 +66,9 @@ for device in ["own device", "svd"]:
             "then the last one leaves",
             "a sweep ends the chosen one",
             "a sweep ends the last one",
+            "a sweep ends a segment's, a route's is left",
+            "then the device was down",
+            "then the route's leaves",
             "one of two read from the kernel leaves",
             "the other one read from the kernel leaves",
         ]:
