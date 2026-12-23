@@ -40,7 +40,7 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 from lib import topotest
 from lib.topogen import get_topogen
 
-from irb_edge_common import BRIDGE_AGEING, holds
+from irb_edge_common import BRIDGE_AGEING, access_port, holds
 from irb_mh_common import (
     ES_IF,
     HM_IP,
@@ -183,6 +183,36 @@ def test_port_loss(leaf, lost):
         expect(check_device_row, node, HM_MAC, True)
     finally:
         node.cmd_raises("ip link set %s up" % port)
+
+    expect(check_es_both, tgen, count=60)
+    expect(check_hm_port, node, ES_IF)
+    expect(check_device_row, node, HM_MAC, False)
+    set_active(tgen, leaf)
+    hm_announce(tgen)
+    hosts_reach_hm(tgen, leaf)
+
+
+@pytest.mark.parametrize("leaf", LEAVES)
+def test_port_out_of_the_bridge(leaf):
+    """leaf's bond leaves the bridge and keeps its link, so the leaf is still a
+    member of the segment for the others. Its hosts reach hm over the other
+    leaf, and over the port again when it is back in the bridge."""
+    tgen = _tgen()
+    node = tgen.gears[leaf]
+    set_active(tgen, leaf)
+    hm_announce(tgen)
+    hosts_reach_hm(tgen, leaf)
+    expect(check_hm_port, node, ES_IF, "static")
+
+    node.cmd_raises("ip link set %s nomaster" % ES_IF)
+    try:
+        set_active(tgen, peer_of(leaf))
+        hosts_reach_hm(tgen, leaf)
+        expect(check_es, node)
+        expect(check_hm_port, node, "vxlan0")
+        expect(check_device_row, node, HM_MAC, True)
+    finally:
+        access_port(node, ES_IF, 100)
 
     expect(check_es_both, tgen, count=60)
     expect(check_hm_port, node, ES_IF)
