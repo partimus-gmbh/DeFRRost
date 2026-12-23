@@ -109,12 +109,6 @@ static inline bool work_queue_empty(struct work_queue *wq)
 	return (wq->item_count == 0) ? true : false;
 }
 
-static inline struct work_queue_item *
-work_queue_last_item(struct work_queue *wq)
-{
-	return STAILQ_LAST(&wq->items, work_queue_item, wq);
-}
-
 /* create a new work queue, of given name.
  * user must fill in the spec of the returned work queue before adding
  * anything to it
