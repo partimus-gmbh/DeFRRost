@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpEvpnType5Step(frrtest.TestMultiOut):
+    program = "./test_bgp_evpn_type5_step"
+
+
+# the cases of test_bgp_evpn_type5_step.c, in the order it runs them
+LINES = [
+    "the end of an instance",
+    "the mode off",
+    "removed, history and damped",
+    "a prefix announced as unreachable",
+    "suppressed by an aggregate",
+    "best path mode takes the selected path",
+    "imported from EVPN",
+    "no L3VNI",
+    "the export map",
+]
+FAULTS = [
+    "a selection without the pass",
+    '"same" without the value',
+    "a route restored and not written",
+    "the removed route found before the live one",
+    "a route made beside one elsewhere",
+    "the end of a source leaves its route",
+    "the end of a source takes one link of two",
+    "the end of a route leaves its link",
+    "a new RD leaves a source that waits",
+    "another EVPN instance without the walk",
+    "the end of the L3VNI leaves a source that waits",
+    "the end of the L3VNI leaves the route without a source",
+    "a route with a source taken for one without",
+]
+
+TestBgpEvpnType5Step.okfail("the question, every combination of its facts")
+for line in LINES:
+    TestBgpEvpnType5Step.okfail("the question without the line: " + line)
+TestBgpEvpnType5Step.okfail("the step, every wish and every route")
+TestBgpEvpnType5Step.okfail("every sequence of events")
+TestBgpEvpnType5Step.okfail("every sequence, walks leave a prefix that waits")
+for fault in FAULTS:
+    TestBgpEvpnType5Step.okfail("found: " + fault)
