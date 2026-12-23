@@ -1675,9 +1675,13 @@ static void tc_own_place(struct nlsock *nl, const struct zebra_dplane_info *dp_i
 	else if (look->place == ZEBRA_TC_PLACE_UNKNOWN && !look->error)
 		look->place = ZEBRA_TC_PLACE_NONE;
 	else {
-		/* the acknowledgement, so that it is not left on the socket */
+		/* the acknowledgement: the kernel's last word, which counts too */
 		rd = (struct netlink_read){ .seq = seq, .expect = NETLINK_EXPECT_ONE };
 		netlink_parse_read(netlink_talk_filter, nl, dp_info, &rd, false, NULL, &err);
+		if (!err)
+			err = netlink_read_result(&rd);
+		if (err && !look->error)
+			look->error = -err;
 	}
 }
 
