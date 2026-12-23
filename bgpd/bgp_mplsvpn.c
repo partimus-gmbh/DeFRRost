@@ -5284,10 +5284,10 @@ void vpn_leak_postchange_all(void)
 
 	assert(bgp_default);
 
-	/* First, do any exporting from VRFs to the single VPN RIB */
+	/* First, do any exporting to the single VPN RIB: the default instance exports as well */
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, next, bgp)) {
-
-		if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
+		if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF &&
+		    bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT)
 			continue;
 
 		if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO))
@@ -5330,6 +5330,22 @@ void vpn_leak_postchange_all(void)
 			bgp_default,
 			bgp);
 	}
+}
+
+void vpn_leak_vrf_device_changed(struct bgp *bgp)
+{
+	struct interface *ifp = if_get_vrf_loopback(bgp->vrf_id);
+	afi_t afi;
+
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		/* through the label's owner */
+		bgp_vpn_label_zebra_reconcile(bgp, afi);
+		if (ifp && if_is_up(ifp))
+			vpn_leak_zebra_vrf_sid_update(bgp, afi);
+		else
+			vpn_leak_zebra_vrf_sid_withdraw(bgp, afi);
+	}
+	vpn_leak_postchange_all();
 }
 
 /* When a bgp vrf instance is unconfigured, remove its routes

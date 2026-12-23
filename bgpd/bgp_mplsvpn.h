@@ -673,6 +673,13 @@ extern vrf_id_t get_first_vrf_for_redirect_with_rt(struct ecommunity *eckey);
 
 extern void vpn_leak_postchange_all(void);
 /*
+ * The device of bgp's VRF, for vrf default the loopback, is there, went up or
+ * went down. What bgp's exports are announced with (its labels and SIDs in
+ * zebra) follows it, then every export and import is decided again: a copy
+ * is valid only while its source forwards.
+ */
+extern void vpn_leak_vrf_device_changed(struct bgp *bgp);
+/*
  * Whether what the copy forwards through is there: the VRF of its source,
  * the device of that VRF where the copy needs it, and the SID of an SRv6
  * export. The one rule for whoever sets BGP_PATH_VALID on a copy that the VPN
