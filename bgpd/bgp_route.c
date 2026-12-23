@@ -704,7 +704,7 @@ int bgp_dest_set_defer_flag(struct bgp_dest *dest, bool delete)
 	}
 
 	table = bgp_dest_table(dest);
-	if (!table)
+	if (!table || table->never_defers)
 		return -1;
 
 	bgp = table->bgp;
@@ -761,9 +761,7 @@ int bgp_dest_set_defer_flag(struct bgp_dest *dest, bool delete)
 	 */
 	if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi) ||
 	    (pi_is_imported_from_evpn && bgp_gr_waits_for_evpn(bgp, afi, safi))) {
-		if (!CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER))
-			bgp->gr_info[afi][safi].gr_deferred++;
-		SET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
+		bgp_dest_defer(dest);
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART)) {
 			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
 
@@ -5995,12 +5993,8 @@ void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
 			delete_route = true;
 		else if (bgp_dest_set_defer_flag(dest, true) < 0)
 			delete_route = true;
-		if (delete_route) {
-			if (CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER)) {
-				UNSET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
-				bgp->gr_info[afi][safi].gr_deferred--;
-			}
-		}
+		if (delete_route)
+			bgp_dest_defer_end(dest);
 		bgp_path_info_mark_for_delete(dest, pi); /* keep historical info */
 	}
 
