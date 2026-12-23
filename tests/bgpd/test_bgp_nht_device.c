@@ -318,6 +318,106 @@ static void peer_answer(ifindex_t one, ifindex_t two)
 }
 
 /* ------------------------------------------------------------------ */
+/* the function alone                                                 */
+/* ------------------------------------------------------------------ */
+
+#define NONE	    BGP_NHT_REACH_NONE
+#define ANSWERED    BGP_NHT_REACH_ANSWERED
+#define DEVICE_LOST BGP_NHT_REACH_DEVICE_DOWN
+
+/* what is due of every state and event */
+static const struct bgp_nht_reach_step due_step[BGP_NHT_REACH_MAX][BGP_NHT_EV_MAX] = {
+	[NONE] = {
+		[BGP_NHT_EV_ANSWER_ROUTE] = { .next = ANSWERED },
+		[BGP_NHT_EV_ANSWER_NONE] = { .next = NONE },
+		[BGP_NHT_EV_DEVICE_DOWN] = { .next = NONE, .drop = true, .changed = true },
+		[BGP_NHT_EV_DEVICE_UP] = { .next = NONE },
+		[BGP_NHT_EV_ANSWER_ENDED] = { .next = NONE },
+	},
+	[ANSWERED] = {
+		[BGP_NHT_EV_ANSWER_ROUTE] = { .next = ANSWERED },
+		[BGP_NHT_EV_ANSWER_NONE] = { .next = NONE },
+		[BGP_NHT_EV_DEVICE_DOWN] = { .next = DEVICE_LOST, .changed = true },
+		[BGP_NHT_EV_DEVICE_UP] = { .next = ANSWERED },
+		[BGP_NHT_EV_ANSWER_ENDED] = { .next = NONE },
+	},
+	[DEVICE_LOST] = {
+		[BGP_NHT_EV_ANSWER_ROUTE] = { .next = ANSWERED, .drop = true },
+		[BGP_NHT_EV_ANSWER_NONE] = { .next = NONE, .drop = true },
+		[BGP_NHT_EV_DEVICE_DOWN] = { .next = DEVICE_LOST },
+		[BGP_NHT_EV_DEVICE_UP] = { .next = ANSWERED, .changed = true },
+		[BGP_NHT_EV_ANSWER_ENDED] = { .next = NONE, .drop = true },
+	},
+};
+
+static void every_step_case(void)
+{
+	begin("every state with every event");
+	for (int reach = 0; reach < BGP_NHT_REACH_MAX; reach++)
+		for (int ev = 0; ev < BGP_NHT_EV_MAX; ev++) {
+			struct bgp_nht_reach_step due = due_step[reach][ev];
+			struct bgp_nht_reach_step step = bgp_nht_reach_step(reach, ev);
+
+			if (step.next == due.next && step.drop == due.drop &&
+			    step.changed == due.changed)
+				continue;
+			printf("  state %d, event %d: next %d, drop %d, changed %d\n", reach, ev,
+			       step.next, step.drop, step.changed);
+			check("the step", false);
+		}
+	end();
+}
+
+#define STEPS 6
+
+/*
+ * Reachable is what the last answer says, if no "ended" came after it and no
+ * "down" that no "up" follows. A resolution that an answer brought is there
+ * for the "up" as long as the device is all that is missing.
+ */
+static void every_order_of_steps_case(void)
+{
+	unsigned int orders = 1, wrong = 0;
+
+	begin("every order of the events, by the function alone");
+	for (int i = 0; i < STEPS; i++)
+		orders *= BGP_NHT_EV_MAX;
+
+	for (unsigned int order = 0; order < orders; order++) {
+		enum bgp_nht_reach reach = NONE;
+		bool route = false, down = false, held = false;
+		unsigned int left = order;
+
+		for (int i = 0; i < STEPS; i++, left /= BGP_NHT_EV_MAX) {
+			enum bgp_nht_reach_event ev = left % BGP_NHT_EV_MAX;
+			bool before = reach == ANSWERED;
+			struct bgp_nht_reach_step step = bgp_nht_reach_step(reach, ev);
+			bool of_device = ev == BGP_NHT_EV_DEVICE_DOWN || ev == BGP_NHT_EV_DEVICE_UP;
+
+			reach = step.next;
+			if (step.drop)
+				held = false;
+			if (of_device) {
+				down = ev == BGP_NHT_EV_DEVICE_DOWN;
+			} else {
+				route = ev == BGP_NHT_EV_ANSWER_ROUTE;
+				down = false;
+				if (route)
+					held = true;
+			}
+			if ((reach == ANSWERED) != (route && !down) || (route && !held) ||
+			    (of_device && before != (reach == ANSWERED) && !step.changed)) {
+				wrong++;
+				break;
+			}
+		}
+	}
+	printf("  %u orders of %d events, %u not as due\n", orders, STEPS, wrong);
+	check("every order", wrong == 0);
+	end();
+}
+
+/* ------------------------------------------------------------------ */
 /* the cases                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -579,6 +679,9 @@ static void late_neighbor_case(void)
 
 int main(void)
 {
+	every_step_case();
+	every_order_of_steps_case();
+
 	model_process_startup();
 	bgp_if_init();
 	to_x = if_get_by_name("to-x", VRF_DEFAULT, VRF_DEFAULT_NAME);
