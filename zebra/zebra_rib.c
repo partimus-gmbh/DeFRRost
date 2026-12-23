@@ -5783,6 +5783,9 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_TC_FILTER_READ:
 				zebra_tc_filter_read_result(ctx);
 				break;
+			case DPLANE_OP_PORT_VLAN_READ:
+				/* the messages of the answer go with the context */
+				break;
 			} /* Dispatch by op code */
 
 			dplane_ctx_fini(&ctx);
