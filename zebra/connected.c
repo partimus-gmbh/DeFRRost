@@ -191,6 +191,9 @@ static void connected_withdraw(struct connected *ifc)
 	}
 }
 
+static void connected_counts(struct interface *ifp, struct connected *ifc,
+			     const struct connected *without);
+
 static void connected_announce(struct interface *ifp, struct connected *ifc)
 {
 	if (!ifc)
@@ -212,9 +215,9 @@ static void connected_announce(struct interface *ifp, struct connected *ifc)
 	zebra_interface_address_add_update(ifp, ifc);
 
 	if (if_is_operative(ifp)) {
-		/* up from here on, connected_up() takes it as new */
+		/* up from here on, before it was not there */
 		SET_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
-		connected_up(ifp, ifc);
+		connected_counts(ifp, ifc, ifc);
 	}
 }
 
@@ -317,10 +320,12 @@ static void connected_update(struct interface *ifp, struct connected *ifc)
 }
 
 /*
- * The address counts from now on. One that did already has its routes told
- * again: the RIB may have lost them with its table.
+ * The address counts from now on, before the subnet was as without it (NULL: it
+ * was there, but down). One that counted already has its routes told again: the
+ * RIB may have lost them with its table.
  */
-void connected_up(struct interface *ifp, struct connected *ifc)
+static void connected_counts(struct interface *ifp, struct connected *ifc,
+			     const struct connected *without)
 {
 	struct zebra_vrf *zvrf = ifp->vrf->info;
 	struct connected_routes before, after;
@@ -337,10 +342,10 @@ void connected_up(struct interface *ifp, struct connected *ifc)
 		return;
 
 	was_up = !CHECK_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
+	before = connected_routes_of(ifc, without);
 	UNSET_FLAG(ifc->conf, ZEBRA_IFC_DOWN);
 
 	after = connected_routes_of(ifc, NULL);
-	before = was_up ? after : connected_routes_of(ifc, ifc);
 	if (was_up && before.subnet_from == ifc) {
 		before.subnet_from = NULL;
 		before.metric = 0;
@@ -366,6 +371,11 @@ void connected_up(struct interface *ifp, struct connected *ifc)
 			   CHECK_FLAG(ifc->flags, ZEBRA_IFA_DADFAILED) ? " DAD failed" : "");
 
 	connected_routes_changed(ifp, &before, &after);
+}
+
+void connected_up(struct interface *ifp, struct connected *ifc)
+{
+	connected_counts(ifp, ifc, NULL);
 }
 
 /* Add connected IPv4 route to the interface. */
