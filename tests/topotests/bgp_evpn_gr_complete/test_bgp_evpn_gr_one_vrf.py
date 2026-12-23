@@ -17,7 +17,9 @@ Whichever VRF it is, r1's kernel has at the end what r2 still has, and nothing
 of what it took away: zebra keeps no row that no completion and no timer
 ends. The rows of the VRF that is a restarter stay while bgpd is away, with
 the EVPN instance also the EVPN state. The rows of the others go: a VRF keeps
-its routes for its own graceful restart alone.
+its routes for its own graceful restart alone. RED's routes forward through a
+next hop and its router MAC: where they stay these two do, they go with the last
+route that has them.
 
 The last cases have no EVPN.
 """
@@ -302,9 +304,10 @@ def test_rows_r2_took_away_leave(tgen, evpn, where):
 @pytest.mark.parametrize("evpn, where", CASES, ids=IDS)
 def test_rows_of_the_restarter_stay(tgen, evpn, where):
     """Without bgpd the kernel keeps the rows of the VRF that is a restarter,
-    with the EVPN instance also the hosts of the bridge domains."""
+    with the EVPN instance also the hosts of the bridge domains, with RED what
+    its routes forward through."""
     away, full = seen(evpn, where), rows_r2_has(evpn, True)
-    names = [where] + (["hosts"] if where == "default" else [])
+    names = [where] + {"default": ["hosts"], "RED": ["underlay of RED"]}.get(where, [])
     lost = {name: sorted(full[name] - away[name]) for name in names}
     assert not any(lost.values()), "without bgpd: %s" % lost
 
@@ -312,12 +315,15 @@ def test_rows_of_the_restarter_stay(tgen, evpn, where):
 @pytest.mark.parametrize("evpn, where", CASES, ids=IDS)
 def test_rows_nobody_ends_go_with_bgpd(tgen, evpn, where):
     """The rows of the VRFs that are no restarter go when bgpd stops, the imports
-    of RED among them. The EVPN state goes too, unless its instance is one."""
+    of RED among them. The EVPN state goes too, unless its instance is one, or a
+    route of RED that stays forwards through it."""
     away = seen(evpn, where)
     stay = [where]
     if where == "default":
         # the router MAC may outlive the imports that had it
         stay += ["hosts", "underlay of RED"]
+    elif where == "RED":
+        stay.append("underlay of RED")
     left = {name: sorted(rows) for name, rows in away.items() if name not in stay}
     assert not any(left.values()), "without bgpd: %s" % left
 
