@@ -2187,6 +2187,21 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 	return 0;
 }
 
+/*
+ * The attributes of a route that a tenant originates, copied from its source,
+ * give up what they say of a received EVPN route the source descends from:
+ * the overlay index and the segment lead to the VTEP or the gateway of that
+ * route, the tenant's own route leads to this node. No configuration of the
+ * tenant is lost: "set evpn gateway-ip" of a route-map acts on EVPN routes
+ * alone. The index itself stays the source's.
+ */
+static void evpn_type5_attr_disown(struct attr *attr)
+{
+	bgp_attr_set_evpn_overlay(attr, NULL);
+	bgp_attr_set_esi(attr, NULL);
+	bgp_attr_set_es_flags(attr, 0);
+}
+
 /* update evpn type-5 route entry, labels from bgp_evpn_type5_label() */
 static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *originator,
 				   struct prefix_evpn *evp, const struct attr *src_attr,
@@ -2212,9 +2227,10 @@ static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *or
 	/* Build path attribute for this route - use the source attr, if
 	 * present, else treat as locally originated.
 	 */
-	if (src_attr)
+	if (src_attr) {
 		bgp_attr_dup_into(&attr, src_attr);
-	else {
+		evpn_type5_attr_disown(&attr);
+	} else {
 		memset(&attr, 0, sizeof(attr));
 		bgp_attr_default_set(&attr, bgp_vrf, BGP_ORIGIN_IGP);
 	}
