@@ -737,6 +737,103 @@ static void router_mac(void)
 	check("its device ends with its instance", "dev none", "none", "none");
 }
 
+/* ---- turns beside other work ---- */
+
+static const struct ethaddr other = { { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x02 } };
+static struct timeval busy_since;
+static bool busy;
+
+static int64_t busy_msec(void)
+{
+	return monotime_since(&busy_since, NULL) / 1000;
+}
+
+static void result(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  after %" PRId64 " ms\n", busy_msec());
+		failed = 1;
+	}
+	ops[0] = '\0';
+}
+
+static const struct zfdb_dev_obj *object(const struct ethaddr *macaddr)
+{
+	return zfdb_dev_find(vx, evpn->vni, macaddr);
+}
+
+static bool settled(const struct ethaddr *macaddr)
+{
+	return object(macaddr) && object(macaddr)->state == ZFDB_DEV_SETTLED;
+}
+
+/* The rest of zebra's work goes on: event each time the loop comes round */
+static void busy_with(void (*event)(struct event *event))
+{
+	struct event next;
+
+	monotime(&busy_since);
+	busy = true;
+	event_add_event(zrouter.master, event, NULL, 0, NULL);
+	while (busy && event_fetch(zrouter.master, &next))
+		event_call(&next);
+}
+
+static void other_mac_answered(struct event *event)
+{
+	busy = !settled(&addr) && busy_msec() < 1500;
+	if (!busy)
+		return;
+	zfdb_dev_write(vx, evpn->vni, &other);
+	answer();
+	ops[0] = '\0';
+	event_add_event(zrouter.master, other_mac_answered, NULL, 0, NULL);
+}
+
+/* zebra's loop puts what is ready in front of timers that are due */
+static void turns(void)
+{
+	struct ipaddr ip = vtep(8);
+	struct event next;
+
+	zebra_evpn_mac_remote_macip_add(evpn, &other, &ip, 0, ++sequence, zero_esi);
+	refuses = ENOSPC;
+	route(7, 0, zero_esi);
+	work();
+	answer();
+	refuses = 0;
+	busy_with(other_mac_answered);
+	result("a refused MAC has its turn while others are answered",
+	       settled(&addr) && busy_msec() >= 200 && busy_msec() < 1000);
+
+	/* it waits for longer than another one that is refused after it */
+	refuses = ENOSPC;
+	route(9, 0, zero_esi);
+	answer();
+	while (object(&addr)->pause < 800000 && event_fetch(zrouter.master, &next)) {
+		event_call(&next);
+		answer();
+	}
+	zfdb_dev_write(vx, evpn->vni, &other);
+	answer();
+	refuses = 0;
+	monotime(&busy_since);
+	while (!settled(&other) && event_fetch(zrouter.master, &next)) {
+		event_call(&next);
+		answer();
+	}
+	result("an earlier turn does not wait for a later one",
+	       busy_msec() < 600 && object(&addr)->state == ZFDB_DEV_HOLD);
+
+	zebra_evpn_rem_mac_del(evpn, zebra_evpn_mac_lookup(evpn, &other));
+	route_goes();
+	work();
+	answer();
+	ops[0] = '\0';
+	check("the two MACs go", "", "none", "none");
+}
+
 static void zebra_stops(void)
 {
 	route(7, 0, zero_esi);
@@ -820,6 +917,7 @@ int main(int argc, char **argv)
 	vlan_there(true);
 	device_changes();
 	router_mac();
+	turns();
 	zebra_stops();
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
