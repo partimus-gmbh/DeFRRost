@@ -4078,14 +4078,70 @@ static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_ha
  * and keeps those of one that is only not running (nh_netdev_event() in
  * net/ipv4/nexthop.c).
  */
+static bool device_dropped_nexthops(const struct interface *ifp)
+{
+	return !CHECK_FLAG(ifp->flags, IFF_UP) ||
+	       !CHECK_FLAG(ifp->flags, IFF_RUNNING | IFF_LOWER_UP);
+}
+
 static bool nhg_dropped_by_kernel(uint32_t id)
 {
 	const struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
 
-	if (!nhe || !nhe->ifp)
-		return true;
-	return !CHECK_FLAG(nhe->ifp->flags, IFF_UP) ||
-	       !CHECK_FLAG(nhe->ifp->flags, IFF_RUNNING | IFF_LOWER_UP);
+	return !nhe || !nhe->ifp || device_dropped_nexthops(nhe->ifp);
+}
+
+/*
+ * Whether the kernel keeps a route through the entry as its devices are now.
+ * A route goes with the last of its nexthops, and only IPv6 tells of it. What
+ * a route carries itself stays without a carrier, unlike nexthop objects
+ * (fib_sync_down_dev() in net/ipv4/fib_semantics.c, fib6_ifdown() in
+ * net/ipv6/route.c).
+ */
+bool zebra_nhg_kernel_keeps_route(const struct nhg_hash_entry *nhe)
+{
+	bool objects = g_nexthops_enabled && (!proto_nexthops_only || PROTO_OWNED(nhe));
+	const struct interface *ifp;
+	const struct nexthop *nexthop;
+
+	for (ALL_NEXTHOPS(nhe->nhg, nexthop)) {
+		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_RECURSIVE))
+			continue;
+		if (nexthop->type == NEXTHOP_TYPE_BLACKHOLE)
+			return true;
+
+		ifp = if_lookup_by_index(nexthop->ifindex, nexthop->vrf_id);
+		if (!ifp || !CHECK_FLAG(ifp->flags, IFF_UP) ||
+		    (objects && device_dropped_nexthops(ifp)))
+			continue;
+		/*
+		 * Zebra takes ACTIVE from the nexthops of a device that is not
+		 * operative. One without it on another device was never sent.
+		 */
+		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE) || !if_is_operative(ifp))
+			return true;
+	}
+	return false;
+}
+
+/* Whether a route through the entry can be sent: a nexthop is active on an operative device */
+bool zebra_nhg_has_way_out(const struct nhg_hash_entry *nhe)
+{
+	const struct interface *ifp;
+	const struct nexthop *nexthop;
+
+	for (ALL_NEXTHOPS(nhe->nhg, nexthop)) {
+		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_RECURSIVE) ||
+		    !CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE))
+			continue;
+		if (nexthop->type == NEXTHOP_TYPE_BLACKHOLE)
+			return true;
+
+		ifp = if_lookup_by_index(nexthop->ifindex, nexthop->vrf_id);
+		if (ifp && if_is_operative(ifp))
+			return true;
+	}
+	return false;
 }
 
 /*

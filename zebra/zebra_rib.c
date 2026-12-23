@@ -4986,6 +4986,27 @@ rib_update_handle_kernel_route_down_possibility(struct route_node *rn,
 }
 
 
+/*
+ * The kernel dropped the route with the link of its last nexthop. Its daemon
+ * need not notice, and need not be there.
+ */
+static bool rib_route_went_with_device(const struct route_entry *re)
+{
+	return !RIB_SYSTEM_ROUTE(re) && CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED) &&
+	       !zebra_nhg_kernel_keeps_route(re->nhe);
+}
+
+/* The route is not in the kernel, and there is a device for it to go over again */
+static bool rib_route_is_missing(const struct route_node *rn, const struct route_entry *re)
+{
+	const struct route_entry *fib = rib_dest_from_rnode(rn)->selected_fib;
+
+	return !RIB_SYSTEM_ROUTE(re) && (!fib || fib == re) &&
+	       !CHECK_FLAG(re->status,
+			   ROUTE_ENTRY_INSTALLED | ROUTE_ENTRY_QUEUED | ROUTE_ENTRY_REMOVED) &&
+	       zebra_nhg_has_way_out(re->nhe);
+}
+
 /* Schedule route nodes to be processed if they match the types */
 static void rib_update_route_node(struct route_node *rn, rib_update_types_t types,
 				  enum rib_update_event event)
@@ -4994,9 +5015,14 @@ static void rib_update_route_node(struct route_node *rn, rib_update_types_t type
 	bool re_changed = false;
 
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
-		if ((event == RIB_UPDATE_INTERFACE_DOWN ||
-		     event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED) &&
-		    rib_route_is_kernels(re) && types == rib_update_types_of(ZEBRA_ROUTE_KERNEL))
+		if (event == RIB_UPDATE_INTERFACE_DOWN && rib_route_went_with_device(re))
+			UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
+		else if (event == RIB_UPDATE_KERNEL && rib_route_is_missing(rn, re))
+			re_changed = true;
+		else if ((event == RIB_UPDATE_INTERFACE_DOWN ||
+			  event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED) &&
+			 rib_route_is_kernels(re) &&
+			 types == rib_update_types_of(ZEBRA_ROUTE_KERNEL))
 			rib_update_handle_kernel_route_down_possibility(rn, re);
 		else if (rib_update_types_has(types, re->type)) {
 			SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
