@@ -23,6 +23,8 @@ static void check(const char *name, bool ok)
 /* what happened, kept without a look at the record */
 struct history {
 	bool away, timer;
+	/* the session that is there asked for the record */
+	bool asked;
 	/* the end of a stale time waits in the queue, no later one started since */
 	bool waits;
 	/* the families the session that is there said complete, since it said pending */
@@ -37,11 +39,12 @@ struct state {
 };
 
 #define EVERY	 ((1 << ZEBRA_GR_NFAMILIES) - 1)
-#define NSTATES	 (1 << 15)
+#define NSTATES	 (1 << 17)
 #define NCHOICES (ZEBRA_GR_NEVENTS * ZEBRA_GR_NFAMILIES)
 
 static const char *const event_names[] = {
-	"pending", "complete", "disabled", "ends", "back", "older ends", "time over", "end due",
+	"pending", "complete",	 "enabled",   "disabled", "ends",
+	"back",	   "older ends", "time over", "end due",
 };
 
 static unsigned int state_number(const struct state *s)
@@ -52,7 +55,7 @@ static unsigned int state_number(const struct state *s)
 
 	for (unsigned int f = 0; f < ZEBRA_GR_NFAMILIES; f++)
 		n |= s->record.complete[f] << (12 + f);
-	return n;
+	return n | s->record.asked << 15 | s->h.asked << 16;
 }
 
 static bool can_happen(const struct history *h, enum zebra_gr_event event)
@@ -60,6 +63,7 @@ static bool can_happen(const struct history *h, enum zebra_gr_event event)
 	switch (event) {
 	case ZEBRA_GR_PENDING:
 	case ZEBRA_GR_COMPLETE:
+	case ZEBRA_GR_ENABLED:
 	case ZEBRA_GR_DISABLED:
 	case ZEBRA_GR_SESSION_ENDS:
 		return !h->away;
@@ -88,6 +92,7 @@ static void happens(struct history *h, enum zebra_gr_event event, uint8_t family
 		break;
 	case ZEBRA_GR_SESSION_ENDS:
 		h->away = true;
+		h->asked = false;
 		h->said = 0;
 		h->stale = EVERY;
 		break;
@@ -105,6 +110,9 @@ static void happens(struct history *h, enum zebra_gr_event event, uint8_t family
 		break;
 	case ZEBRA_GR_END_DUE:
 		h->waits = false;
+		break;
+	case ZEBRA_GR_ENABLED:
+		h->asked = true;
 		break;
 	case ZEBRA_GR_DISABLED:
 	case ZEBRA_GR_NEVENTS:
@@ -130,16 +138,16 @@ static const char *wrong(const struct zebra_gr_record *record, struct history *h
 	if (todo->end_waits != (event == ZEBRA_GR_TIME_OVER))
 		return "the end of a stale time";
 
-	if (todo->ends && event != ZEBRA_GR_DISABLED && !h->away)
-		return "the record of a session that is there ends";
+	if (todo->ends && event != ZEBRA_GR_DISABLED && h->asked)
+		return "the record of a session that asked for it ends";
 	if (h->timer && todo->ends)
 		return "the record ends and its timer runs";
 	if (h->stale & guarded && !h->timer)
 		return "something is stale and no event ends it";
 	if (todo->ends)
 		return NULL;
-	if (h->away && !h->timer && !h->waits)
-		return "the client is away and its record stays for good";
+	if (!h->asked && !h->timer && !h->waits)
+		return "nobody asks for the record and it stays for good";
 	if (todo->timer_stops && !every_one_said)
 		return "the timer stops before the client is complete";
 	if (h->timer && every_one_said && event != ZEBRA_GR_SESSION_BACK)
@@ -161,7 +169,10 @@ static bool every_order(unsigned int evpn, unsigned int *nstates)
 	unsigned int done = 0, n = 1;
 
 	memset(known, 0, sizeof(known));
+	/* a client asks for its record: with that it begins */
 	memset(&states[0], 0, sizeof(states[0]));
+	zebra_gr_record_step(&states[0].record, ZEBRA_GR_ENABLED, 0, false);
+	states[0].h.asked = true;
 	known[0] = true;
 	for (; done < n; done++) {
 		for (unsigned int choice = 0; choice < NCHOICES * 2; choice++) {

@@ -24,7 +24,9 @@ enum zebra_gr_family {
  * The record of a client with graceful restart in one VRF. It guards what the
  * client's ended sessions said there: IPv4 and IPv6 routes, and in the record
  * of the EVPN VRF the EVPN state. All of a family is swept once the client is
- * complete in it, or when the stale time is over.
+ * complete in it, or when the stale time is over. The record of a session goes on
+ * for the next one, until that end: it stays then if that session asked for it as
+ * well, for a restart of its own.
  */
 struct zebra_gr_record {
 	/* the client is away: its session ended and no other one has taken over */
@@ -33,6 +35,8 @@ struct zebra_gr_record {
 	bool timer;
 	/* it is over, and the end of it waits in zebra's queue behind its sweeps */
 	bool over;
+	/* the session that is there asked for the record, not only the one before it */
+	bool asked;
 	/* the session that has the record said that the family is complete */
 	bool complete[ZEBRA_GR_NFAMILIES];
 };
@@ -41,6 +45,8 @@ enum zebra_gr_event {
 	/* the client will say that a family is complete, or it says so */
 	ZEBRA_GR_PENDING,
 	ZEBRA_GR_COMPLETE,
+	/* the client asks for a record in the VRF */
+	ZEBRA_GR_ENABLED,
 	/* the client gives graceful restart up in the VRF */
 	ZEBRA_GR_DISABLED,
 	/* the session that has the record ends, the next one takes the record over */

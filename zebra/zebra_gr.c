@@ -445,6 +445,7 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 			frrtrace(3, frr_zebra, gr_client_capability, api.cap, api.vrf_id,
 				 client->gr_instance_count);
 		}
+		zebra_gr_event_in_vrf(info, ZEBRA_GR_ENABLED, 0);
 		break;
 	case ZEBRA_CLIENT_RIB_STALE_TIME:
 		LOG_GR("%s: Client %s stale time update event", __func__,
@@ -483,6 +484,10 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 		if (family == ZEBRA_GR_NFAMILIES)
 			return;
 		zebra_gr_event_in_vrf(info, ZEBRA_GR_COMPLETE, family);
+		/* a record that this session did not ask for can have ended with it */
+		info = zebra_gr_client_info_find(client, api.vrf_id);
+		if (!info)
+			return;
 		if (!zebra_gr_waits(info))
 			info->route_sync_done_time = monotime(NULL);
 		frrtrace(4, frr_zebra, gr_process_client_stale_routes,

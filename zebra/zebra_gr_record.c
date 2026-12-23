@@ -47,8 +47,13 @@ struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record, enum z
 	case ZEBRA_GR_COMPLETE:
 		record->complete[family] = true;
 		todo.sweep = 1 << family;
-		if (all_complete(record, evpn))
+		if (all_complete(record, evpn)) {
 			timer_ends(record, &todo);
+			todo.ends = !record->asked;
+		}
+		break;
+	case ZEBRA_GR_ENABLED:
+		record->asked = true;
 		break;
 	case ZEBRA_GR_DISABLED:
 		todo.sweep = EVERY_FAMILY;
@@ -57,6 +62,7 @@ struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record, enum z
 		break;
 	case ZEBRA_GR_SESSION_ENDS:
 		record->away = true;
+		record->asked = false;
 		for (family = 0; family < ZEBRA_GR_NFAMILIES; family++)
 			record->complete[family] = false;
 		timer_runs(record, &todo);
@@ -81,7 +87,7 @@ struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record, enum z
 		todo.end_waits = true;
 		break;
 	case ZEBRA_GR_END_DUE:
-		todo.ends = record->over && record->away;
+		todo.ends = record->over && !record->asked;
 		record->over = false;
 		break;
 	case ZEBRA_GR_NEVENTS:
