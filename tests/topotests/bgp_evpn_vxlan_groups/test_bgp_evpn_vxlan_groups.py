@@ -19,7 +19,7 @@ import os
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen
 
 pytestmark = [
@@ -172,6 +172,42 @@ def test_group_beside_pim6d(tgen, last):
     expect(check_groups, r1, *((300, 400) if before else (400,)))
     r1.cmd_raises("ip link del vxlan400")
     expect(check_groups, r1, *((300,) if before else ()))
+
+
+def check_tracked(router, family, address, present):
+    "zebra tracks address, of family, for a PIM daemon, or for none."
+    out = json.loads(router.vtysh_cmd("show %s nht json" % family))
+    table = out["default"]["ipv4" if family == "ip" else "ipv6"]
+    clients = [
+        client.get("protocol")
+        for resolution in table.get(address, {}).get("resolutions", [])
+        for client in resolution.get("clientList", [])
+    ]
+    return None if ("pim" in clients) == present else "%s: %s" % (address, clients)
+
+
+@pytest.mark.parametrize("last", ["pimd", "pim6d"])
+def test_zebra_hears_both_pim_daemons(tgen, last):
+    """zebra tracks a rendezvous point of each daemon that is configured while
+    both run, whichever of the two connected last."""
+    r1 = tgen.gears["r1"]
+    from_the_start(r1, *(("pim6d", "pimd") if last == "pimd" else ("pimd", "pim6d")))
+    rps = (
+        ("ip", "router pim", "192.168.1.77", "239.9.0.0/16"),
+        ("ipv6", "router pim6", "2001:db8::77", "ff3e:9::/32"),
+    )
+    for _, *rp in rps:
+        config(r1, "configure terminal\n%s\nrp %s %s\n" % tuple(rp))
+    missing = {}
+    for family, _, address, _ in rps:
+        _, missing[address] = topotest.run_and_expect(
+            lambda: check_tracked(r1, family, address, True), None, count=15, wait=1
+        )
+    for _, *rp in rps:
+        config(r1, "configure terminal\n%s\nno rp %s %s\n" % tuple(rp))
+    assert not any(missing.values()), missing
+    for family, _, address, _ in rps:
+        expect(check_tracked, r1, family, address, False)
 
 
 def test_group_after_the_end_of_pim6d(tgen):
