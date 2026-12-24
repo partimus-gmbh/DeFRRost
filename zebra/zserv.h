@@ -505,10 +505,12 @@ FRR_NORETURN void zebra_finalize(struct event *event);
 extern void zebra_gr_client_final_shutdown(struct zserv *client);
 extern bool zebra_gr_client_disconnect(struct zserv *client);
 /*
- * The session ends: its routes go that no restart of the client keeps, before
- * zebra_gr_client_disconnect() hands the records on. Returns how many.
+ * The session ends: the routes that the sessions said go, but for those that a
+ * restart of the client keeps, before zebra_gr_client_disconnect() hands the
+ * records on. Returns how many.
  */
-extern unsigned long zebra_gr_client_routes_end(struct zserv *client);
+extern unsigned long zebra_gr_client_routes_end(struct zserv *client,
+						const struct zebra_gr_sessions *said);
 /* Whether the EVPN state that the session said stays for a restart, asked before that as well. */
 extern bool zebra_gr_keeps_evpn_state(struct zserv *client);
 extern void zebra_gr_client_reconnect(struct zserv *client);

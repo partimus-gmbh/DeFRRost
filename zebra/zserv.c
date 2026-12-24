@@ -687,10 +687,14 @@ static void zserv_client_end(struct zserv *client)
 
 		close(client->sock);
 
-		if (!client->synchronous && !(restarts && zebra_router_in_shutdown())) {
-			nroutes = zebra_gr_client_routes_end(client);
+		if (!(restarts && zebra_router_in_shutdown())) {
+			struct zebra_gr_sessions said =
+				zebra_gr_session_ends(client->synchronous, client->session_id,
+						      zserv_client_number(client));
+
+			nroutes = zebra_gr_client_routes_end(client, &said);
 			nnhgs = zebra_nhg_session_ended(client->proto, client->instance,
-							zserv_client_number(client));
+							said.first, said.last);
 		}
 		zlog_notice("client %d disconnected %lu %s routes removed from the rib",
 			    client->sock, nroutes, zebra_route_string(client->proto));

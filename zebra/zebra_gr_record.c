@@ -96,3 +96,11 @@ struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record, enum z
 
 	return todo;
 }
+
+struct zebra_gr_sessions zebra_gr_session_ends(bool synchronous, uint32_t session_id,
+					       uint32_t number)
+{
+	if (synchronous)
+		return (struct zebra_gr_sessions){ .first = number, .last = 0 };
+	return (struct zebra_gr_sessions){ .first = 0, .last = number };
+}

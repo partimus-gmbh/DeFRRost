@@ -5056,7 +5056,7 @@ struct nhg_window zebra_nhg_free_window(uint8_t proto)
 struct nhg_session_iter {
 	int type;
 	uint16_t instance;
-	uint32_t session;
+	uint32_t first, last;
 	struct list *found;
 };
 
@@ -5067,8 +5067,8 @@ static void zebra_nhg_of_session(struct hash_bucket *bucket, void *arg)
 
 	/* Needs to match the client and outside zebra ID space */
 	if (nhe->type != iter->type || nhe->zapi_instance != iter->instance || !PROTO_OWNED(nhe) ||
-	    !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD) ||
-	    !rib_session_is_stale(nhe->session, iter->session))
+	    !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD) || nhe->session < iter->first ||
+	    !rib_session_is_stale(nhe->session, iter->last))
 		return;
 
 	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
@@ -5077,12 +5077,13 @@ static void zebra_nhg_of_session(struct hash_bucket *bucket, void *arg)
 	listnode_add(iter->found, nhe);
 }
 
-unsigned long zebra_nhg_session_ended(int type, uint16_t instance, uint32_t session)
+unsigned long zebra_nhg_session_ended(int type, uint16_t instance, uint32_t first, uint32_t last)
 {
 	struct nhg_session_iter iter = {
 		.type = type,
 		.instance = instance,
-		.session = session,
+		.first = first,
+		.last = last,
 		.found = list_new(),
 	};
 	struct nhg_hash_entry *nhe;
