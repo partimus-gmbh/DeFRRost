@@ -37,6 +37,8 @@ enum bgp_gr_opener {
 	BGP_GR_OPENER_EVPN_WAIT,
 	/* the end of the first tier, for the wait for multihop neighbors */
 	BGP_GR_OPENER_SECOND_TIER,
+	/* the end of a commit, for the L2VPN EVPN table of the EVPN instance */
+	BGP_GR_OPENER_EVPN_ROLE,
 };
 
 struct bgp_gr_wait {
@@ -51,12 +53,23 @@ struct bgp_gr_wait {
 	bool complete;
 	/* the table waits for its own neighbors later: the load has not ended */
 	bool own_wait_to_come;
+	/* these for the end of a commit: a neighbor owes End-of-RIB */
+	bool owing;
+	/* zebra has not heard that the table is complete */
+	bool unsaid;
+	/* a table with imports of EVPN routes is not complete */
+	bool imports_wait;
 };
 
 /*
  * Whether the wait opens, for the second tier whether its timer starts. A tier
  * that has ended does not open again: no neighbor sends another End-of-RIB
  * that would end it. A table that ended without a wait can still open one.
+ *
+ * The EVPN wait is that of the instance that has the role now. Its table can
+ * have ended with nobody to wait for, before a commit gave it the role or its
+ * neighbors the family: they owe what the imports wait for, so it opens again.
+ * Not when it has given its word, or when no import waits.
  */
 extern bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait);
 
