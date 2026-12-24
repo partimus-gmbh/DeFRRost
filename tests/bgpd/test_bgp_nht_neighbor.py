@@ -20,6 +20,7 @@ CASES = [
     "a loss while an incoming connection opens",
     "an incoming connection before the first start ends",
     "the next hop comes back in the round of the loop that starts",
+    "a link-local neighbor asks before its interface is there",
     "a neighbor of a view",
 ]
 

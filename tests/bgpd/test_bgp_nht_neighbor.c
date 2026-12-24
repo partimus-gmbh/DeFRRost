@@ -715,6 +715,47 @@ static void lost_answer_case(void)
 	end();
 }
 
+/*
+ * A link-local next hop is known from its interface, first when the neighbor
+ * asks and then by the interface's events.
+ */
+static void link_local_case(void)
+{
+	static char device[IFNAMSIZ] = "swp7";
+	union sockunion before, su;
+	struct interface *ifp;
+	struct peer *peer;
+
+	begin("a link-local neighbor asks before its interface is there");
+	fixture("");
+	peer = neighbor(NEIGHBOR);
+	before = peer->connection->su;
+	assert(str2sockunion("fe80::7", &su) == 0);
+	su.sin6.sin6_scope_id = 77;
+	peer->conf_if = device;
+	peer->connection->su = su;
+	bgp_peer_nht_sync(peer, BGP_PEER_NHT_START);
+	session_up(peer);
+	events_run();
+	check("zebra is not asked", nquestions == 0);
+	check("nothing is told while nothing is known", ntold == 0);
+	ifp = if_get_by_name(device, RED_ID, "RED");
+	if_set_index(ifp, 77);
+	SET_FLAG(ifp->flags, IFF_UP | IFF_RUNNING);
+	bgp_nht_ifp_up(ifp);
+	bgp_nht_ifp_up(ifp);
+	check("the interface is told once as up", told_of(peer, true) == 1);
+	bgp_nht_ifp_down(ifp);
+	bgp_nht_ifp_down(ifp);
+	check("and once as lost", told_of(peer, false) == 1);
+	bgp_nht_peer_release(peer);
+	peer->conf_if = NULL;
+	peer->connection->su = before;
+	if_set_index(ifp, IFINDEX_INTERNAL);
+	if_delete(&ifp);
+	end();
+}
+
 /* ------------------------------------------------------------------ */
 /* a view                                                             */
 /* ------------------------------------------------------------------ */
@@ -756,6 +797,7 @@ int main(void)
 	incoming_loss_case();
 	incoming_ends_case();
 	lost_answer_case();
+	link_local_case();
 	view_case();
 
 	/* bgp_zebra_destroy() stops the connection and closes its socket */
