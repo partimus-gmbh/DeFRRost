@@ -143,15 +143,23 @@ static void stop_now(struct event *e)
 	stop = true;
 }
 
-/* everything that is asked for runs, what stands in the selection queue too */
+/*
+ * Everything that is asked for runs, what stands in the selection queue too:
+ * until nothing did for a while, however slow the machine is.
+ */
 static void turn(void)
 {
 	struct event event;
+	bool ran;
 
-	stop = false;
-	event_add_timer_msec(master, stop_now, NULL, 30, NULL);
-	while (!stop && event_fetch(master, &event))
-		event_call(&event);
+	do {
+		stop = ran = false;
+		event_add_timer_msec(master, stop_now, NULL, 30, NULL);
+		while (!stop && event_fetch(master, &event)) {
+			event_call(&event);
+			ran |= !stop;
+		}
+	} while (ran);
 }
 
 static const char *the_case;
