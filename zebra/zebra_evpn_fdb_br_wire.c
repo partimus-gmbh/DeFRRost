@@ -39,7 +39,6 @@ static struct {
 	/* zebra has ended, the last kicks of its tables find nothing */
 	bool over;
 	uint8_t req_class;
-	struct event *due;
 	struct event *turn;
 	/* the time turn is planned for */
 	int64_t turn_at;
@@ -421,32 +420,16 @@ static void call_forget(void *arg, uint32_t request)
 	zevpn_req_forget(br_rows.req_class, request);
 }
 
-static void round_begins(void)
+void zfdb_br_round(bool begins)
 {
-	br_rows.round = ++br_rows.rounds;
-}
-
-static void round_ends(void)
-{
-	br_rows.round = 0;
-}
-
-static void send_due(struct event *event)
-{
-	zfdb_dev_send_due();
-}
-
-static void call_wake(void *arg)
-{
-	if (!event_is_scheduled(br_rows.due))
-		event_add_event(zrouter.master, send_due, NULL, 0, &br_rows.due);
+	br_rows.round = begins ? ++br_rows.rounds : 0;
 }
 
 static void take_turn(struct event *event)
 {
-	round_begins();
+	zfdb_br_round(true);
 	zfdb_table_turn(&br_rows.table);
-	round_ends();
+	zfdb_br_round(false);
 }
 
 /* As the device's table: a turn that is due is not planned anew */
@@ -476,7 +459,7 @@ static const struct zfdb_br_calls calls = {
 	.now = call_now,
 	.device_lives = call_device_lives,
 	.forget = call_forget,
-	.wake = call_wake,
+	.wake = zfdb_rows_look,
 	.wake_at = call_wake_at,
 	.wish = call_wish,
 	.send = call_send,
@@ -501,6 +484,7 @@ static struct zfdb_table *table_get(void)
 	if (!br_rows.made) {
 		zfdb_br_table_init(&br_rows.table, &calls, NULL);
 		br_rows.req_class = zevpn_req_register(answered, NULL);
+		zevpn_req_on_room(br_rows.req_class, zfdb_rows_look);
 		br_rows.made = true;
 	}
 	return &br_rows.table;
@@ -638,15 +622,14 @@ void zfdb_br_filtering_switched(struct interface *br_if)
 	zevpn_bindings_each(kick_all_of, br_if);
 }
 
-void zfdb_br_send_due(void)
+struct zfdb_table *zfdb_br_table(void)
 {
-	struct zfdb_table *table = table_get();
+	return table_get();
+}
 
-	if (!table)
-		return;
-	round_begins();
-	zfdb_table_send_due(table);
-	round_ends();
+unsigned int zfdb_br_out(void)
+{
+	return zevpn_req_held(br_rows.req_class);
 }
 
 struct zfdb_br_known zfdb_br_known(const struct interface *br_if, vlanid_t vlan,
@@ -677,10 +660,13 @@ void zfdb_br_device_ended(ifindex_t ifindex, int64_t incarnation)
 		return;
 	/*
 	 * The rows went with the bridge. A remote FIB hears that of each: the
-	 * kernel only says that there is no such place.
+	 * kernel only says that there is no such place. All in one go: the
+	 * objects end below.
 	 */
 	zfdb_table_kick_device(&br_rows.table, ifindex, incarnation);
-	zfdb_br_send_due();
+	zfdb_br_round(true);
+	zfdb_table_send_due(&br_rows.table);
+	zfdb_br_round(false);
 	zfdb_table_device_ended(&br_rows.table, ifindex, incarnation);
 }
 
@@ -689,17 +675,15 @@ void zfdb_br_stop(void)
 	struct zfdb_table *table = table_get();
 
 	if (table) {
-		round_begins();
+		zfdb_br_round(true);
 		zfdb_table_stop(table);
-		round_ends();
+		zfdb_br_round(false);
 	}
-	event_cancel(&br_rows.due);
 	event_cancel(&br_rows.turn);
 }
 
 void zfdb_br_terminate(void)
 {
-	event_cancel(&br_rows.due);
 	event_cancel(&br_rows.turn);
 	if (br_rows.made)
 		zfdb_table_fini(&br_rows.table);

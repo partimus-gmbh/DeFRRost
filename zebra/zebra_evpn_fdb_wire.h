@@ -45,8 +45,18 @@ extern void zfdb_dev_kick_device(const struct interface *ifp);
 extern void zfdb_dev_write(const struct interface *ifp, vni_t vni, const struct ethaddr *mac);
 /* The same without a kick, if it is due: the bridge's row that leads there comes behind it */
 extern void zfdb_dev_send_first(const struct interface *ifp, vni_t vni, const struct ethaddr *mac);
-/* Send all that is due: something the rows name goes behind them */
-extern void zfdb_dev_send_due(void);
+/*
+ * The rows of both kinds are sent in turns, see zfdb_turns_take(). An answer
+ * has come, or something is due.
+ */
+extern void zfdb_rows_look(void *arg);
+/* One turn, now. The event that is planned does it */
+extern void zfdb_rows_take(void);
+/*
+ * The nexthop group is about to end: the kernel drops the rows that name it and
+ * says nothing. Those that are to go elsewhere go in front of that.
+ */
+extern void zfdb_rows_group_ends(uint32_t group);
 
 /* The object of the MAC's row on the device, NULL if there is none */
 extern const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
@@ -115,8 +125,11 @@ extern struct zfdb_br_known zfdb_br_known(const struct interface *br_if, vlanid_
 extern const struct zfdb_br_obj *zfdb_br_find(const struct zevpn_binding *binding,
 					      const struct ethaddr *mac);
 
+/* The table, how many of its operations are out, and what sends them asks for each VLAN once */
+extern struct zfdb_table *zfdb_br_table(void);
+extern unsigned int zfdb_br_out(void);
+extern void zfdb_br_round(bool begins);
 /* As those of the device's rows, which call them */
-extern void zfdb_br_send_due(void);
 extern void zfdb_br_device_ended(ifindex_t ifindex, int64_t incarnation);
 extern void zfdb_br_stop(void);
 extern void zfdb_br_terminate(void);

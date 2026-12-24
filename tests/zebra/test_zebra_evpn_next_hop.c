@@ -287,11 +287,11 @@ static void device_rows_settle(void)
 {
 	struct zebra_dplane_ctx *ctx;
 
-	zfdb_dev_send_due();
+	zfdb_rows_take();
 	while ((ctx = dplane_ctx_dequeue(&asked))) {
 		fdb_answer(&ctx);
 		/* what has changed meanwhile */
-		zfdb_dev_send_due();
+		zfdb_rows_take();
 	}
 }
 

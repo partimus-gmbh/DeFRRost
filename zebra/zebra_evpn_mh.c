@@ -1567,8 +1567,7 @@ static void zebra_evpn_nhg_update(struct zebra_evpn_es *es)
 			/* remove backup NHG from the br-port */
 			zebra_evpn_es_port_sync(es, __func__);
 			zebra_evpn_nhg_mac_update(es);
-			/* the kernel drops a group's rows and says nothing */
-			zfdb_dev_send_due();
+			zfdb_rows_group_ends(es->nhg_id);
 			dplane_nh_fdb_del(es->nhg_id);
 		}
 	}
@@ -2208,7 +2207,7 @@ static void zebra_evpn_es_free(struct zebra_evpn_es **esp)
 	/* If the NHG is still installed uninstall it and free the id */
 	if (es->flags & ZEBRA_EVPNES_NHG_ACTIVE) {
 		es->flags &= ~ZEBRA_EVPNES_NHG_ACTIVE;
-		zfdb_dev_send_due();
+		zfdb_rows_group_ends(es->nhg_id);
 		dplane_nh_fdb_del(es->nhg_id);
 	}
 	zebra_evpn_nhid_free(es->nhg_id, es);

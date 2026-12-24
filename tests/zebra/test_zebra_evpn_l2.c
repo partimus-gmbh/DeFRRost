@@ -3488,14 +3488,14 @@ static void mac_rows_settle(void)
 {
 	struct zebra_dplane_ctx *ctx;
 
-	zfdb_dev_send_due();
+	zfdb_rows_take();
 	while ((ctx = dplane_ctx_dequeue(&asked))) {
 		if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET)
 			bridge_row_set(dplane_ctx_get_fdb_br(ctx));
 		else
 			device_row_set(dplane_ctx_get_fdb_dev(ctx));
 		fdb_answer(&ctx);
-		zfdb_dev_send_due();
+		zfdb_rows_take();
 	}
 }
 

@@ -837,6 +837,7 @@ static bool req_table_made;
 
 static struct {
 	zevpn_req_result_fn result;
+	void (*room)(void *arg);
 	void *arg;
 } req_classes[REQ_CLASSES + 1];
 
@@ -898,6 +899,12 @@ uint32_t zevpn_req_mac(uint8_t cls, enum dplane_op_e op, uint32_t update_flags,
 	return ans.id;
 }
 
+void zevpn_req_on_room(uint8_t cls, void (*room)(void *arg))
+{
+	if (cls != ZEVPN_REQ_CLASS_NONE)
+		req_classes[cls].room = room;
+}
+
 uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex,
 		      const struct zebra_tc_own *filter)
 {
@@ -957,6 +964,8 @@ bool zevpn_req_route(struct zebra_dplane_ctx *ctx)
 	ans = req_step(ZEVPN_REQ_RESULT, cls, id);
 	if (ans.verdict == ZEVPN_REQ_DELIVER && req_classes[cls].result)
 		req_classes[cls].result(id, ctx, req_classes[cls].arg);
+	if (cls <= REQ_CLASSES && req_classes[cls].room)
+		req_classes[cls].room(req_classes[cls].arg);
 	return true;
 }
 

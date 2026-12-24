@@ -1839,7 +1839,7 @@ int main(int argc, char **argv)
 	evpn = zebra_evpn_add(100);
 	zevpn_set_vxlan(evpn->binding, vx);
 
-	zfdb_dev_send_due();
+	zfdb_rows_group_ends(1);
 	result("nothing is sent before there is a row", !n_asked);
 	tables();
 	/* the bridge's row is not written then, the device's follows the tables alone */

@@ -288,6 +288,11 @@ extern bool zevpn_port_view_of(ifindex_t ifindex, struct zevpn_port_view *view);
 typedef void (*zevpn_req_result_fn)(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg);
 
 extern uint8_t zevpn_req_register(zevpn_req_result_fn result, void *arg);
+/*
+ * room is called behind each result of the class, also behind one that nobody
+ * waits for any more: one request less is out, see zevpn_req_held().
+ */
+extern void zevpn_req_on_room(uint8_t cls, void (*room)(void *arg));
 
 /*
  * A MAC install or delete of class cls (dplane_tagged_mac_ctx() for the

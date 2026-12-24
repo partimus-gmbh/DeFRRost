@@ -35,11 +35,16 @@ static struct {
 	/* zebra has ended, the last kicks of its tables find nothing */
 	bool over;
 	uint8_t req_class;
-	struct event *due;
 	struct event *turn;
 	/* the time turn is planned for */
 	int64_t turn_at;
 } dev_rows;
+
+/* When the rows of both kinds are sent */
+static struct {
+	struct zfdb_turns turns;
+	struct event *event;
+} sending;
 
 /* ---- the claims ---- */
 
@@ -186,17 +191,6 @@ static void call_forget(void *arg, uint32_t request)
 	zevpn_req_forget(dev_rows.req_class, request);
 }
 
-static void send_due(struct event *event)
-{
-	zfdb_dev_send_due();
-}
-
-static void call_wake(void *arg)
-{
-	if (!event_is_scheduled(dev_rows.due))
-		event_add_event(zrouter.master, send_due, NULL, 0, &dev_rows.due);
-}
-
 static void take_turn(struct event *event)
 {
 	zfdb_table_turn(&dev_rows.table);
@@ -236,7 +230,7 @@ static const struct zfdb_dev_calls calls = {
 	.wish = call_wish,
 	.send = call_send,
 	.forget = call_forget,
-	.wake = call_wake,
+	.wake = zfdb_rows_look,
 	.wake_at = call_wake_at,
 	.refused = call_refused,
 	.asleep = call_asleep,
@@ -258,9 +252,84 @@ static struct zfdb_table *table_get(void)
 	if (!dev_rows.made) {
 		zfdb_dev_table_init(&dev_rows.table, &calls, NULL);
 		dev_rows.req_class = zevpn_req_register(answered, NULL);
+		zevpn_req_on_room(dev_rows.req_class, zfdb_rows_look);
 		dev_rows.made = true;
 	}
 	return &dev_rows.table;
+}
+
+/* ---- when both kinds are sent ---- */
+
+static unsigned int sending_out(void *arg)
+{
+	return zevpn_req_held(dev_rows.req_class) + zfdb_br_out();
+}
+
+static void sending_turn(struct event *event)
+{
+	zfdb_rows_take();
+}
+
+static void sending_plan(void *arg)
+{
+	event_add_event(zrouter.master, sending_turn, NULL, 0, &sending.event);
+}
+
+/* NULL once zebra has ended */
+static struct zfdb_turns *turns_get(void)
+{
+	static const struct zfdb_turns_calls turns_calls = {
+		.out = sending_out,
+		.plan = sending_plan,
+	};
+	struct zfdb_table *device = table_get(), *bridge = zfdb_br_table();
+
+	if (!device || !bridge)
+		return NULL;
+	if (!sending.turns.calls)
+		sending.turns = (struct zfdb_turns){
+			.calls = &turns_calls,
+			.out_max = ZFDB_OUT_MAX,
+			.bridge = bridge,
+			.device = device,
+		};
+	return &sending.turns;
+}
+
+void zfdb_rows_look(void *arg)
+{
+	struct zfdb_turns *turns = turns_get();
+
+	if (turns)
+		zfdb_turns_look(turns);
+}
+
+void zfdb_rows_take(void)
+{
+	struct zfdb_turns *turns = turns_get();
+
+	if (!turns)
+		return;
+	zfdb_br_round(true);
+	zfdb_turns_take(turns);
+	zfdb_br_round(false);
+}
+
+void zfdb_rows_group_ends(uint32_t group)
+{
+	struct zfdb_turns *turns = turns_get();
+
+	if (!turns)
+		return;
+	zfdb_br_round(true);
+	zfdb_turns_group(turns, group);
+	zfdb_br_round(false);
+}
+
+static void sending_ends(void)
+{
+	event_cancel(&sending.event);
+	sending.turns.planned = false;
 }
 
 /* ---- the kicks ---- */
@@ -376,19 +445,6 @@ void zfdb_dev_send_first(const struct interface *ifp, vni_t vni, const struct et
 		zfdb_table_send_key(table, &key);
 }
 
-void zfdb_dev_send_due(void)
-{
-	struct zfdb_table *table = table_get();
-
-	/*
-	 * A bridge's row that leads to a device takes the device's row along in
-	 * front. What is left are rows that end: no bridge sends there any more.
-	 */
-	zfdb_br_send_due();
-	if (table)
-		zfdb_table_send_due(table);
-}
-
 struct zfdb_dev_wish zfdb_dev_wished(const struct interface *ifp, vni_t vni,
 				     const struct ethaddr *mac, bool *refused)
 {
@@ -484,16 +540,17 @@ void zfdb_dev_stop(void)
 {
 	struct zfdb_table *table = table_get();
 
+	/* the last words, all of them: no turn comes any more */
 	if (table)
 		zfdb_table_stop(table);
-	event_cancel(&dev_rows.due);
+	sending_ends();
 	event_cancel(&dev_rows.turn);
 	zfdb_br_stop();
 }
 
 void zfdb_dev_terminate(void)
 {
-	event_cancel(&dev_rows.due);
+	sending_ends();
 	event_cancel(&dev_rows.turn);
 	if (dev_rows.made)
 		zfdb_table_fini(&dev_rows.table);
