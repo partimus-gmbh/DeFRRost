@@ -117,6 +117,7 @@ static struct {
 	int taken;
 	int run, run_max;     /* taken since the last write, the most between two */
 	int waiting_at_write; /* the most that waited when a write went out */
+	int waiting_at_answer; /* the most that waited when an answer was handed on */
 } events;
 
 enum { FK_OUT, FK_CMD, FK_GE, FK_IN, FK_N };
@@ -148,6 +149,8 @@ static bool (*fk_send_fails)(const struct nlmsghdr *h);
 static int fk_peek_fail_at, fk_recvmsg_fail_at;
 static int fk_peeks, fk_recvmsgs;
 static bool fk_peek_fails, fk_recvmsg_fails;
+/* the most bytes a socket can hold for zebra, 0: what the system says */
+static uint32_t fk_rcvbuf;
 /* the errno of a send, a probe or a receive made to fail: ENOBUFS from fk_clear() on */
 static int fk_errno = ENOBUFS;
 
@@ -476,6 +479,20 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags)
 	return n;
 }
 
+int getsockopt(int fd, int level, int name, void *value, socklen_t *len)
+{
+	static int (*real)(int, int, int, void *, socklen_t *);
+
+	if (fk_rcvbuf && fk_of(fd) && level == SOL_SOCKET && name == SO_RCVBUF) {
+		memcpy(value, &fk_rcvbuf, sizeof(fk_rcvbuf));
+		*len = sizeof(fk_rcvbuf);
+		return 0;
+	}
+	if (!real)
+		real = dlsym(RTLD_NEXT, "getsockopt");
+	return real(fd, level, name, value, len);
+}
+
 ssize_t recv(int fd, void *buf, size_t len, int flags)
 {
 	static ssize_t (*real)(int, void *, size_t, int);
@@ -544,6 +561,10 @@ static int results_cb(struct dplane_ctx_list_head *q)
 {
 	struct zebra_dplane_ctx *ctx;
 
+	pthread_mutex_lock(&fk_mtx);
+	if (dplane_ctx_get_head(q))
+		events.waiting_at_answer = MAX(events.waiting_at_answer, events.waiting);
+	pthread_mutex_unlock(&fk_mtx);
 	pthread_mutex_lock(&res_mtx);
 	while ((ctx = dplane_ctx_dequeue(q))) {
 		dplane_ctx_enqueue_tail(&results, ctx);
@@ -1220,9 +1241,44 @@ static void events_write(int waiting, int per_write, int fail_at)
 	events.waiting = waiting;
 	events.per_write = per_write;
 	events.fail_at = fail_at;
-	events.run = events.run_max = events.waiting_at_write = 0;
+	events.run = events.run_max = events.waiting_at_write = events.waiting_at_answer = 0;
 	pthread_mutex_unlock(&fk_mtx);
 	gate_open();
+}
+
+/*
+ * What a write brings back is on the socket before its answer, and zebra has
+ * read it when it gets the answer: also more than one reading takes, but
+ * never more than the socket can hold.
+ */
+static void events_in_front_of_answers(void)
+{
+	struct zebra_dplane_ctx *r[EVENTS_CTXS + 1];
+
+	events_on();
+	fk_rcvbuf = 100 * 1024 * 1024;
+	events_write(0, 2, 0);
+	take_results(r, EVENTS_CTXS + 1);
+	assert(events_taken(2 * EVENTS_CTXS));
+	free_results(r, EVENTS_CTXS + 1);
+	assert(events.waiting_at_answer == 0);
+
+	events_write(2 * EVENTS_MAX, 0, 0);
+	take_results(r, EVENTS_CTXS + 1);
+	assert(events_taken(2 * EVENTS_CTXS + 2 * EVENTS_MAX));
+	free_results(r, EVENTS_CTXS + 1);
+	assert(events.waiting_at_answer == 0);
+
+	/* a sender that never stops: a second reading fills the bound */
+	fk_rcvbuf = EVENTS_MAX * (NLMSG_HDRLEN + 4) + 1;
+	events_write(EVENTS_ENDLESS, 0, 0);
+	take_results(r, EVENTS_CTXS + 1);
+	pthread_mutex_lock(&fk_mtx);
+	assert(events.run_max == 2 * EVENTS_MAX);
+	pthread_mutex_unlock(&fk_mtx);
+	free_results(r, EVENTS_CTXS + 1);
+	events_off();
+	fk_rcvbuf = 0;
 }
 
 /*
@@ -5491,6 +5547,7 @@ static const struct {
 	{ "events_read_until_empty", events_read_until_empty },
 	{ "events_read_after_batch", events_read_after_batch },
 	{ "events_never_end", events_never_end },
+	{ "events_in_front_of_answers", events_in_front_of_answers },
 	{ "events_lost_beside_writes", events_lost_beside_writes },
 	{ "events_unread_without_ns", events_unread_without_ns },
 	{ "reply_error_passes", reply_error_passes },
