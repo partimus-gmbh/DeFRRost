@@ -164,7 +164,7 @@ static void commit(const struct tree *t)
 	if (!dnode)
 		return;
 	bgp_model_evpn_reserve(dnode);
-	bgp_model_evpn_release(dnode);
+	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_apply(dnode);
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);
@@ -183,7 +183,7 @@ static void commit_walks(const struct tree *t, size_t *bds, size_t *ipvrfs)
 	if (!dnode)
 		return;
 	bgp_model_evpn_reserve(dnode);
-	bgp_model_evpn_release(dnode);
+	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_decl_walks(&bds_before, &ipvrfs_before);
 	bgp_model_evpn_apply(dnode);
 	bgp_model_evpn_decl_walks(bds, ipvrfs);

@@ -824,7 +824,7 @@ extern void bgp_model_tenant_index_free(struct bgp_model_tenant_index **idx);
  * tenant unless the same service has BGP on its VRF before and after. The
  * one answer for every pass that ends something with an instance or before
  * it. Never a view, and never an instance that EVPN made: those go with the
- * default instance.
+ * default instance. change NULL: nothing ends.
  */
 struct bgp_model_change;
 extern bool bgp_model_instance_ends(const struct bgp_model_change *change, const struct bgp *bgp);

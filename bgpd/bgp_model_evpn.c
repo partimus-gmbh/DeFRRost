@@ -38,6 +38,7 @@
 #include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_evpn_base_fate.h"
 #include "bgpd/bgp_evpn_bd_bind.h"
 #include "bgpd/bgp_evpn_bd_link.h"
 #include "bgpd/bgp_evpn_link_bind.h"
@@ -349,20 +350,6 @@ static const char *mevpn_tree_underlay_vrf(const struct lyd_node *new)
 	const struct lyd_node *vrf = new ? bgp_model_underlay(new) : NULL;
 
 	return vrf ? bgp_model_tenant_vrf(vrf) : VRF_DEFAULT_NAME;
-}
-
-/* The BGP of the vrf entry of the VRF vrf in new (bgp_model_tenant_bgp()), NULL where it has none. */
-static const struct lyd_node *mevpn_tree_instance_of_vrf(const struct lyd_node *new,
-							 const char *vrf)
-{
-	const struct lyd_node *vrf_entry;
-
-	if (!new)
-		return NULL;
-	if (!strcmp(vrf, VRF_DEFAULT_NAME))
-		return bgp_model_base(new);
-	vrf_entry = bgp_model_tenant_of_vrf(new, vrf);
-	return vrf_entry ? bgp_model_tenant_bgp(vrf_entry) : NULL;
 }
 
 /*
@@ -2218,9 +2205,9 @@ static void mevpn_ipvrf_free(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at
  * settings: their RD, route targets and IP prefix route families change
  * there, each in one transition under the hold of the commit.
  */
-static void mevpn_ipvrfs_release(const struct lyd_node *new, bool on)
+static void mevpn_ipvrfs_release(const struct lyd_node *new, bool keep)
 {
-	struct mevpn_ipdecl *decls = on ? mevpn_ipdecls(new) : NULL;
+	struct mevpn_ipdecl *decls = keep ? mevpn_ipdecls(new) : NULL;
 	const struct mevpn_ipdecl *d;
 	struct mevpn_ipvrf *ip;
 
@@ -2344,14 +2331,18 @@ bool bgp_model_evpn_bd_kept(const struct lyd_node *old, const struct lyd_node *n
 	return kept;
 }
 
-void bgp_model_evpn_release(const struct lyd_node *new)
+void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_change *change)
 {
 	struct bgp *base = mevpn_base();
-	/* a new underlay: EVPN ends in the old one, the apply starts it in the new */
-	bool moved = strcmp(mevpn_tree_underlay_vrf(new), mevpn_underlay_vrf()) != 0;
-	bool on = !moved && mevpn_tree_on(new);
-	const struct lyd_node *stays;
-	struct mevpn_decl *decls = on ? mevpn_decls(new) : NULL;
+	const struct bgp_evpn_base_facts facts = {
+		.runs = base != NULL,
+		.ends = base && bgp_model_instance_ends(change, base),
+		.moves = strcmp(mevpn_tree_underlay_vrf(new), mevpn_underlay_vrf()) != 0,
+		.on = mevpn_tree_on(new),
+	};
+	enum bgp_evpn_base_fate fate = bgp_evpn_base_fate_decide(&facts);
+	bool keep = fate == BGP_EVPN_BASE_KEEP;
+	struct mevpn_decl *decls = keep ? mevpn_decls(new) : NULL;
 	const struct mevpn_decl *d;
 	struct mevpn_bd *bd;
 
@@ -2361,7 +2352,9 @@ void bgp_model_evpn_release(const struct lyd_node *new)
 	/*
 	 * An object the final tree no longer declares, or declares for
 	 * another service or VRF (a new owner: retired and made again),
-	 * ends here, before the tenants and the default instance end.
+	 * ends here, before the tenants and the default instance end. So
+	 * does every object where the EVPN instance does not go on: it was
+	 * published there, and the withdrawal needs that instance.
 	 */
 	frr_each_safe (mevpn_bds, &mevpn.bds, bd) {
 		d = mevpn_decl_find(decls, bd->vni);
@@ -2371,18 +2364,17 @@ void bgp_model_evpn_release(const struct lyd_node *new)
 	}
 	darr_free(decls);
 	/* the IP-VRFs after the L2VNIs, which link to them */
-	mevpn_ipvrfs_release(new, on);
-	if (on)
+	mevpn_ipvrfs_release(new, keep);
+	if (keep)
 		return;
-	/* EVPN off: the domain, the EVPN instance or the underlay goes */
+	/* EVPN is off until the apply finds an instance for it */
 	mevpn.on = false;
 	mevpn.went_on = false;
 	if (!base || !base->evpn_model_domain)
 		return;
 	base->evpn_model_domain = false;
-	/* the base stays: the domain's settings back to their defaults */
-	stays = mevpn_tree_instance_of_vrf(new, mevpn_underlay_vrf());
-	if (stays && bgp_model_instance_as(stays))
+	/* it runs on: the domain's settings back to their defaults */
+	if (fate == BGP_EVPN_BASE_LEAVE_STAYING)
 		mevpn_domain_apply(base, NULL);
 }
 

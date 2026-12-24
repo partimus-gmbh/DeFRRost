@@ -209,7 +209,7 @@ static bool commit_tree(const char *json)
 		return false;
 	}
 	bgp_model_evpn_reserve(dnode);
-	bgp_model_evpn_release(dnode);
+	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_apply(dnode);
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);

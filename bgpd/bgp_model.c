@@ -1616,6 +1616,8 @@ struct bgp_model_change {
 
 bool bgp_model_instance_ends(const struct bgp_model_change *change, const struct bgp *bgp)
 {
+	if (!change)
+		return false;
 	/* the service of the default VRF is always the same */
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
 		return change->default_was && !change->default_is;
@@ -1657,7 +1659,7 @@ void bgp_model_all_instances_shown(struct bgp_model_all_instances_shown *shown)
  *   service comes to its VRF) is never refused: its IP-VRF, the one thing
  *   the classic command refuses for, is unpublished by the apply before
  *   the instance ends (bgp_model_evpn_release()), and so are all IP-VRFs
- *   where the default instance runs EVPN and ends.
+ *   where the instance that runs EVPN ends.
  * - The AS of an instance that stays does not change while it runs, as
  *   for the default instance and the views: the end of the instance with
  *   all it holds is asked for by removing its BGP.
@@ -2253,7 +2255,7 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	/* the final policy of what stays, none of what ends */
 	bgp_model_leak_policies_apply(&change, true, new);
 	/* pass R: the EVPN objects the final tree ends, before the instances end */
-	bgp_model_evpn_release(new);
+	bgp_model_evpn_release(new, &change);
 	bgp_model_vrfs_end(&change);
 	bgp_model_views_end(top);
 

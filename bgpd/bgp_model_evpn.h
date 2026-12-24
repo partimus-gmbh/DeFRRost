@@ -59,6 +59,7 @@
 #include "bgpd/bgp_evpn_domain_status.h"
 
 struct bgp;
+struct bgp_model_change;
 struct evpn_bd;
 
 /*
@@ -236,9 +237,12 @@ extern void bgp_model_evpn_zebra_connected(void);
  *   are reserved, so that nothing made in this apply takes one; they stay
  *   the final tree's until the end of apply, also over a router-id change
  *   inside it (the router-id the tree ends with is taken then);
- * - release, in pass R before the tenants and the default instance end: the
- *   objects the final tree no longer declares are unpublished and freed,
- *   and EVPN goes off where the domain or the default instance goes;
+ * - release, in pass R before the tenants and the default instance end: what
+ *   the EVPN instance comes to in this apply is decided once
+ *   (bgp_evpn_base_fate.h). Where it goes on, the objects the final tree no
+ *   longer declares are unpublished and freed. Where it ends or runs on
+ *   without EVPN, every object is, and EVPN is off until the apply. change:
+ *   what the apply does to the instances, NULL: it ends none;
  * - apply, in pass I after the instances and interfaces, before the
  *   neighbors: the registry of the declared domains (bgp_evpn_domain.h),
  *   whether EVPN runs or not, then EVPN on, the domain's settings, the RD index claims (all
@@ -248,7 +252,8 @@ extern void bgp_model_evpn_zebra_connected(void);
  *   apply needs (P6 of bgp_commit_hold.h).
  */
 extern void bgp_model_evpn_reserve(const struct lyd_node *new);
-extern void bgp_model_evpn_release(const struct lyd_node *new);
+extern void bgp_model_evpn_release(const struct lyd_node *new,
+				   const struct bgp_model_change *change);
 extern void bgp_model_evpn_apply(const struct lyd_node *new);
 extern void bgp_model_evpn_requests(void);
 
