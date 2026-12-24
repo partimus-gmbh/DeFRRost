@@ -1540,7 +1540,6 @@ tests_bgpd_test_bgp_evpn_policy_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_send_capabilities \
 	-Wl,--wrap=bgp_evpn_handle_rd_change \
 	-Wl,--wrap=bgp_evpn_install_routes \
-	-Wl,--wrap=bgp_evpn_uninstall_routes \
 	-Wl,--wrap=bgp_evpn_handle_export_rt_change \
 	-Wl,--wrap=bgp_evpn_flood_control_change \
 	-Wl,--wrap=bgp_evpn_handle_vrf_rd_change \

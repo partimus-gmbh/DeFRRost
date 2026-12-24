@@ -1155,8 +1155,8 @@ extern uint64_t bgp_evpn_import_walks(const struct bgp *bgp);
 extern void bgp_evpn_import_finish(struct bgp *bgp);
 /* None waits any more: the instance ends. */
 extern void bgp_evpn_import_stop(struct bgp *bgp);
+extern void bgp_evpn_prune_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern int bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn);
-extern int bgp_evpn_uninstall_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_map_vrf_to_its_rts(struct bgp *bgp_vrf);
 extern void bgp_evpn_unmap_vrf_from_its_rts(struct bgp *bgp_vrf);
 /*

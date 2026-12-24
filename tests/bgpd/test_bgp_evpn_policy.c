@@ -54,7 +54,6 @@ static struct evpn_bd *vni100;
 enum callee {
 	C_RD_WITHDRAW,
 	C_RD_ADVERTISE,
-	C_UNINSTALL,
 	C_INSTALL,
 	C_EXPORT,
 	C_FLOOD,
@@ -73,7 +72,6 @@ enum callee {
 static const char *const callee_name[C_N] = {
 	[C_RD_WITHDRAW] = "bgp_evpn_handle_rd_change(withdraw)",
 	[C_RD_ADVERTISE] = "bgp_evpn_handle_rd_change(advertise)",
-	[C_UNINSTALL] = "bgp_evpn_uninstall_routes",
 	[C_INSTALL] = "bgp_evpn_install_routes",
 	[C_EXPORT] = "bgp_evpn_handle_export_rt_change",
 	[C_FLOOD] = "bgp_evpn_flood_control_change",
@@ -113,12 +111,6 @@ void __wrap_bgp_evpn_handle_rd_change(struct bgp *bgp, struct evpn_bd *vpn, int 
 int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	count(C_INSTALL, bgp);
-	return 0;
-}
-
-int __wrap_bgp_evpn_uninstall_routes(struct bgp *bgp, struct evpn_bd *vpn)
-{
-	count(C_UNINSTALL, bgp);
 	return 0;
 }
 
@@ -335,8 +327,7 @@ static void vni_rt_cases(void)
 {
 	live(vni100, true);
 	vni_evpn = RTS_IMPORT(RT(1));
-	commit_case("route-target import 65001:1", "import only, live",
-		    DUE([C_UNINSTALL] = 1, [C_INSTALL] = 1));
+	commit_case("route-target import 65001:1", "import only, live", DUE([C_INSTALL] = 1));
 	vni_evpn = RTS(RT(1), RT(3) "," RT(4));
 	commit_case("route-target export 65001:3 65001:4", "a list of two, live",
 		    DUE([C_EXPORT] = 1));

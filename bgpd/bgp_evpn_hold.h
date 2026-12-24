@@ -25,7 +25,7 @@
  *   routes (update_routes_for_vni()), their advertisement into the global
  *   table under the VNI's RD (the advertising half of
  *   bgp_evpn_handle_rd_change()), the install of its imports
- *   (install_routes_for_vni());
+ *   (bgp_evpn_install_routes());
  * - an IP-VRF (instance, its generation): the advertisement of all its
  *   type-5 sources (bgp_evpn_type5_vrf_pass()), the install of its
  *   imports (install_routes_for_vrf()), a change of its receive setting for

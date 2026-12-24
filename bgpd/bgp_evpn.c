@@ -5289,35 +5289,41 @@ void bgp_evpn_import_stop(struct bgp *bgp)
 	evpn_import_schedule(bgp);
 }
 
-/*
- * Install or uninstall routes of specified type that are appropriate for this
- * particular VNI.
- */
-static int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool install)
+static void evpn_bd_table_prune(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_table *table)
 {
-	struct bgp_rib_iter it;
+	struct bgp_path_info *pi, *parent;
+	struct bgp_path_walk walk;
 	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
-	int ret = 0;
 
-	bgp->evpn_info->import.walks++;
-	for (dest = bgp_rib_first(&it, bgp->rib[AFI_L2VPN][SAFI_EVPN]); dest && !ret;
-	     dest = bgp_rib_next(&it)) {
-		const struct prefix_evpn *evp =
-			(const struct prefix_evpn *)bgp_dest_get_prefix(dest);
-
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi && !ret; pi = pi->next) {
-			if (!evpn_route_for_bds(pi, evp) ||
-			    (install && bgp_evpn_route_matches_macvrf_soo(pi, evp)) ||
-			    !is_route_matching_for_vni(bgp, vpn, pi))
+	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
+			if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) || !pi->extra ||
+			    !pi->extra->vrfleak ||
+			    pi->extra->vrfleak->link.kind != BGP_COPY_EVPN_IMPORT)
 				continue;
-			ret = install ? install_evpn_route_entry(bgp, vpn, evp, pi)
-				      : uninstall_evpn_route_entry(bgp, vpn, evp, pi);
+			parent = pi->extra->vrfleak->parent;
+			if (!is_route_matching_for_vni(bgp, vpn, parent))
+				uninstall_evpn_route_entry(bgp, vpn,
+							   (const struct prefix_evpn *)
+								   bgp_dest_get_prefix(parent->net),
+							   parent);
 		}
 	}
-	bgp_rib_iter_done(&it);
+}
+
+/*
+ * The import route targets of the bridge domain changed, and it is mapped to the
+ * new ones: the routes in its tables that they do not name go. At once, also in
+ * a hold: a route that changes or goes finds its copies by the route targets, so
+ * a bridge domain never has one that they do not name. The others are not
+ * touched, and zebra keeps them.
+ */
+void bgp_evpn_prune_routes(struct bgp *bgp, struct evpn_bd *vpn)
+{
+	evpn_bd_table_prune(bgp, vpn, vpn->mac_table);
+	evpn_bd_table_prune(bgp, vpn, vpn->ip_table);
 	bgp_path_dest_selections_check();
-	return ret;
 }
 
 bool bgp_evpn_import_waits(const struct evpn_bd *vpn)
@@ -5401,23 +5407,6 @@ void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
 	install_routes_for_vrf(bgp_vrf);
 }
 
-/*
- * Install any existing remote routes applicable for this VNI into its
- * routing table. This is invoked when a VNI becomes "live" or its Import
- * RT is changed.
- */
-static int install_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
-{
-	/*
-	 * Install type-3 routes followed by type-2 routes - the ones applicable
-	 * for this VNI.
-	 */
-	/* held, the release installs under the final RTs */
-	if (bgp_evpn_hold_note(bgp, vpn, BGP_EVPN_HOLD_VNI_INSTALL))
-		return 0;
-	return install_uninstall_routes_for_vni(bgp, vpn, true);
-}
-
 /* uninstall routes from l3vni vrf. */
 static void uninstall_routes_for_vrf(struct bgp *bgp_vrf)
 {
@@ -5477,19 +5466,6 @@ void bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf)
 		uninstall_macip_copies_in_vrf(bgp_vrf);
 	else if (bgp_vrf->l3vni)
 		install_uninstall_routes_for_vrf(bgp_vrf, true, true);
-}
-
-/*
- * Uninstall any existing remote routes for this VNI. One scenario in which
- * this is invoked is upon an import RT change.
- */
-static int uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
-{
-	/*
-	 * Uninstall type-2 routes followed by type-3 routes - the ones
-	 * applicable for this VNI.
-	 */
-	return install_uninstall_routes_for_vni(bgp, vpn, false);
 }
 
 /*
@@ -7512,20 +7488,16 @@ void bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 }
 
 /*
- * Install routes for this VNI. Invoked upon change to Import RT.
+ * The bridge domain has other import route targets: the routes that they name
+ * more come as those that came before a new bridge domain do.
  */
 int bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
-	return install_routes_for_vni(bgp, vpn);
-}
-
-/*
- * Uninstall all routes installed for this VNI. Invoked upon change
- * to Import RT.
- */
-int bgp_evpn_uninstall_routes(struct bgp *bgp, struct evpn_bd *vpn)
-{
-	return uninstall_routes_for_vni(bgp, vpn);
+	/* held, the release acts under the final RTs */
+	if (bgp_evpn_hold_note(bgp, vpn, BGP_EVPN_HOLD_VNI_INSTALL))
+		return 0;
+	evpn_bd_import_ask(bgp, vpn);
+	return 0;
 }
 
 /*
