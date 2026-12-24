@@ -240,13 +240,13 @@ static struct {
 static unsigned int ntold;
 
 void __wrap_bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
-			       bool has_valid_nexthops)
+			       bool has_valid_nexthops, bool was_up)
 {
 	assert(ntold < array_size(told));
 	told[ntold].connection = connection;
 	told[ntold].up = has_valid_nexthops;
 	ntold++;
-	__real_bgp_fsm_nht_update(connection, peer, has_valid_nexthops);
+	__real_bgp_fsm_nht_update(connection, peer, has_valid_nexthops, was_up);
 }
 
 /* how often the connection was told that its next hop is up, or lost */

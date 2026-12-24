@@ -25,7 +25,7 @@ struct peer_connection;
 
 extern int __wrap_bgp_zebra_num_connects(void);
 extern void __wrap_bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
-				      bool has_valid_nexthops);
+				      bool has_valid_nexthops, bool was_up);
 extern enum zclient_send_status
 __wrap_zclient_send_interface_radv_req(struct zclient *zclient, vrf_id_t vrf_id,
 				       struct interface *ifp, int enable, uint32_t ra_interval);
