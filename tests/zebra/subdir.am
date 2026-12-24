@@ -413,6 +413,18 @@ tests_zebra_test_zebra_client_queue_SOURCES = tests/zebra/test_zebra_client_queu
 EXTRA_DIST += \
 	tests/zebra/test_zebra_client_queue.py \
 	# end
+# which commands wait for room in the meta queue
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_command_queues
+endif
+tests_zebra_test_zebra_command_queues_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_command_queues_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_command_queues_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zebra_vxlan_sg_replay
+tests_zebra_test_zebra_command_queues_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_command_queues_SOURCES = tests/zebra/test_zebra_command_queues.c
+EXTRA_DIST += tests/zebra/test_zebra_command_queues.py
 # which client sessions are told the multicast groups of the VXLAN devices
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_vxlan_sg
