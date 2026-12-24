@@ -429,6 +429,16 @@ def arp_nd_ec(flags):
     return bytes([0x06, 0x08, flags]) + bytes(5)
 
 
+# The Control Flags of the EVPN Layer 2 Attributes: P is the bit above the
+# lowest, B the lowest (draft-ietf-bess-rfc7432bis-14 section 7.11)
+L2_FLOW_LABEL, L2_CONTROL_WORD, L2_PRIMARY, L2_BACKUP = 0x08, 0x04, 0x02, 0x01
+
+
+def l2_attr_ec(flags=0, mtu=0):
+    "EVPN Layer 2 Attributes (RFC 8214 section 3.1)."
+    return struct.pack("!BBHHxx", 0x06, 0x04, flags, mtu)
+
+
 def router_mac_ec(mac):
     "Router's MAC (RFC 9135 section 8.1)."
     return bytes([0x06, 0x03]) + mac_bytes(mac)

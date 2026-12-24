@@ -834,6 +834,58 @@ static void merge_ipv6_test(void)
 	ecommunity_unintern(&want);
 }
 
+/*
+ * The Control Flags of the EVPN Layer 2 Attributes: the lowest bit is B, the
+ * one above it P (RFC 8214 section 3.1). The first two values are the ones a
+ * VPWS of SR OS sends.
+ */
+static const struct l2_attr_case {
+	const char *name;
+	uint8_t data[ECOMMUNITY_SIZE];
+	const char *shown;
+} l2_attr_cases[] = {
+	{
+		"primary",
+		{ 0x06, 0x04, 0x00, 0x02, 0x05, 0xea, 0x00, 0x00 },
+		"L2: Cflags P, MTU 1514",
+	},
+	{
+		"backup",
+		{ 0x06, 0x04, 0x00, 0x01, 0x05, 0xea, 0x00, 0x00 },
+		"L2: Cflags B, MTU 1514",
+	},
+	{
+		"neither",
+		{ 0x06, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
+		"L2: Cflags none, MTU 0",
+	},
+	{
+		"both",
+		{ 0x06, 0x04, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00 },
+		"L2: Cflags PB, MTU 0",
+	},
+	{
+		"primary with a control word",
+		{ 0x06, 0x04, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00 },
+		"L2: Cflags PC, MTU 0",
+	},
+};
+
+static void l2_attr_test(const struct l2_attr_case *t)
+{
+	struct ecommunity *ecom = ecommunity_parse((uint8_t *)t->data, sizeof(t->data), false);
+	char *shown = ecommunity_ecom2str(ecom, ECOMMUNITY_FORMAT_DISPLAY, 0);
+
+	if (strcmp(shown, t->shown) == 0) {
+		printf("L2 attributes %s ... OK\n", t->name);
+	} else {
+		failed++;
+		printf("L2 attributes %s ... failed: %s\n", t->name, shown);
+	}
+	XFREE(MTYPE_ECOMMUNITY_STR, shown);
+	ecommunity_unintern(&ecom);
+}
+
 #undef MERGE_MAX
 #undef ENCAP_VXLAN
 #undef COLOR_100
@@ -877,6 +929,8 @@ int main(void)
 	for (size_t c = 0; c < array_size(merge_cases); c++)
 		merge_test(&merge_cases[c]);
 	merge_ipv6_test();
+	for (size_t c = 0; c < array_size(l2_attr_cases); c++)
+		l2_attr_test(&l2_attr_cases[c]);
 
 	printf("failures: %d\n", failed);
 	// printf ("aspath count: %ld\n", aspath_count());
