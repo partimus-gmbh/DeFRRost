@@ -53,6 +53,15 @@ extern void bgp_gr_relation_begins(struct bgp *bgp);
 /* zebra has none any more: nothing that it was told of bgp counts. */
 extern void bgp_gr_relation_ends(struct bgp *bgp);
 
+/*
+ * zebra can have a record of a VRF for which this bgpd asks for none: the bgpd
+ * before it asked, and the configuration has no instance for the VRF any more,
+ * or one without graceful restart. zebra is told to end it, in one VRF or in all
+ * (bgp_gr_vrf_keeps_nothing()). Where it has none nothing happens.
+ */
+extern void bgp_gr_vrf_look(struct vrf *vrf);
+extern void bgp_gr_vrfs_look(void);
+
 extern void bgp_gr_words_ask(void);
 
 /*
