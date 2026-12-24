@@ -489,8 +489,7 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 				   ip, ifp->name, ifp->ifindex, zevpn->vni, &row->mac, row->state,
 				   row->whose == ZNEIGH_NOBODYS ? " gone" : "",
 				   row->whose == ZNEIGH_REMOTE ? " remote" : "",
-				   row->whose == ZNEIGH_SYNC ? " peer_sync" : "",
-				   row->router ? " router" : "");
+				   row->synced ? " peer_sync" : "", row->router ? " router" : "");
 		/* a gateway set that is to take the address or the MAC has it first */
 		if (row->whose != ZNEIGH_NOBODYS)
 			zebra_evpn_adv_settle(zevpn);
