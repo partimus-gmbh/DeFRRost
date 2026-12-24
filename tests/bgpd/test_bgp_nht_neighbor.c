@@ -25,6 +25,7 @@
  */
 
 #include <zebra.h>
+#include <signal.h>
 
 #include "frrevent.h"
 #include "if.h"
@@ -37,9 +38,12 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_network.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
@@ -272,6 +276,12 @@ static unsigned int dials(const struct peer *peer)
 	for (unsigned int i = 0; i < ndialed; i++)
 		n += dialed_by[i] == peer->connection;
 	return n;
+}
+
+/* no address of a socket is known, and no next hop to derive from it */
+int __wrap_bgp_getsockname(struct peer_connection *connection)
+{
+	return 0;
 }
 
 bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size, bool label_auto)
@@ -868,6 +878,373 @@ static void incoming_ends_case(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* what a session teaches                                             */
+/* ------------------------------------------------------------------ */
+
+#define DUAL_AS ",\"local-as\":{\"as-number\":65009,\"dual-as\":true}"
+
+static int hop_limit_of(int fd)
+{
+	socklen_t size = sizeof(int);
+	int ttl = -1;
+
+	assert(getsockopt(fd, IPPROTO_IP, IP_TTL, &ttl, &size) == 0);
+	return ttl;
+}
+
+/* the hop limit of the socket the connection has */
+static int hop_limit(const struct peer *peer)
+{
+	return hop_limit_of(peer->connection->fd);
+}
+
+/* a socket as bgp_connect() and bgp_accept() leave it, with nobody at its other end */
+static void socket_made(struct peer *peer)
+{
+	peer->connection->fd = socket(AF_INET, SOCK_STREAM, 0);
+	assert(peer->connection->fd >= 0);
+	assert(bgp_set_socket_ttl(peer->connection) == 0);
+}
+
+static void socket_gone(struct peer *peer)
+{
+	if (peer->connection->fd >= 0)
+		close(peer->connection->fd);
+	peer->connection->fd = -1;
+}
+
+/* the neighbor's message, processed */
+static void receives(struct peer *peer, uint8_t type, const uint8_t *body, size_t size)
+{
+	struct event event = { .master = bm->master, .yield = EVENT_YIELD_TIME_SLOT };
+	struct stream *s = stream_new(BGP_STANDARD_MESSAGE_MAX_PACKET_SIZE);
+
+	bgp_packet_set_marker(s, type);
+	stream_put(s, body, size);
+	bgp_packet_set_size(s);
+	stream_fifo_push(peer->connection->ibuf, s);
+	if (!peer_connection_fifo_member(&bm->connection_fifo, peer->connection))
+		peer_connection_fifo_add_tail(&bm->connection_fifo, peer->connection);
+	monotime(&event.real);
+	bgp_process_packet(&event);
+}
+
+/* "Bad Peer AS": the neighbor refuses the AS of our OPEN. The peer of an incoming one goes */
+static void refusal_received(struct peer *peer, enum bgp_fsm_status status)
+{
+	static const uint8_t body[] = { BGP_NOTIFY_OPEN_ERR, BGP_NOTIFY_OPEN_BAD_PEER_AS };
+
+	event_cancel(&peer->connection->t_connect);
+	peer->connection->status = status;
+	receives(peer, BGP_MSG_NOTIFY, body, sizeof(body));
+}
+
+/* the same on the neighbor's own connection: true when the start timer runs after it */
+static bool refuses_as_in(struct peer *peer, enum bgp_fsm_status status)
+{
+	bool waits;
+
+	refusal_received(peer, status);
+	waits = event_is_scheduled(peer->connection->t_start) && peer->connection->status == Idle;
+	event_cancel(&peer->connection->t_start);
+	return waits;
+}
+
+static bool refuses_as(struct peer *peer)
+{
+	return refuses_as_in(peer, OpenSent);
+}
+
+/* an OPEN of as with the identifier 192.0.2.id and a hold time */
+static void opens(struct peer *peer, as_t as, uint8_t id, uint8_t hold)
+{
+	const uint8_t body[] = { BGP_VERSION_4, as >> 8, as & 0xff, 0, hold, 192, 0, 2, id, 0 };
+
+	event_cancel(&peer->connection->t_connect);
+	peer->connection->status = OpenSent;
+	peer->notify.code = 0;
+	receives(peer, BGP_MSG_OPEN, body, sizeof(body));
+}
+
+static bool holds(const struct peer *peer, enum bgp_peer_sort sort, as_t local_as, int ttl)
+{
+	return peer->sort == sort && peer->change_local_as == local_as && peer->ttl == ttl;
+}
+
+static void open_socket_case(void)
+{
+	struct peer *peer;
+
+	begin("the hop limit of the open socket follows the AS of the neighbor");
+	fixture("");
+	peer = neighbor(LEARNED);
+	starts(peer);
+	session_up(peer);
+	socket_made(peer);
+	check("one hop before the AS is known", hop_limit(peer) == BGP_DEFAULT_TTL);
+	peer_remote_as_learn(peer, 65001);
+	check("any number for an internal one", hop_limit(peer) == MAXTTL);
+	peer_remote_as_learn(peer, 65009);
+	check("one hop for an external one", hop_limit(peer) == BGP_DEFAULT_TTL);
+	socket_gone(peer);
+	end();
+}
+
+/* an internal neighbor over several hops turns external */
+static void turned_external_case(void)
+{
+	struct peer *peer;
+
+	begin("a neighbor that turns external needs a connected route");
+	fixture("");
+	peer = neighbor(LEARNED);
+	starts(peer);
+	session_up(peer);
+	peer_remote_as_learn(peer, 65001);
+	events_run();
+	reached_by(LEARNED, OTHER_ROUTE);
+	check("an internal one takes any route", told_of(peer, false) == 0);
+	peer_remote_as_learn(peer, 65009);
+	events_run();
+	zebra_answers();
+	check("it asks for a connected one", asked(LEARNED, true) && !asked(LEARNED, false));
+	check("it is told once that there is none", told_of(peer, false) == 1);
+	end();
+}
+
+static void local_as_class_case(void)
+{
+	struct peer *peer;
+
+	begin("automatic AS beside a local AS");
+	fixture_as("", "\"remote-as\":\"auto\"" LOCAL_AS("65009"));
+	peer = neighbor(NEIGHBOR);
+	starts(peer);
+	peer_remote_as_learn(peer, 65001);
+	check("the instance's AS is external to it", holds(peer, BGP_PEER_EBGP, 65009, 1));
+	peer_remote_as_learn(peer, 65009);
+	check("the local AS is internal to it", holds(peer, BGP_PEER_IBGP, 65009, MAXTTL));
+	end();
+}
+
+static void refused_as_case(const char *remote_as, const char *name)
+{
+	struct peer *peer;
+	unsigned int before;
+
+	begin(name);
+	fixture_as("", remote_as);
+	peer = neighbor(NEIGHBOR);
+	starts(peer);
+	/* its OPEN comes together with its refusal of ours */
+	peer_remote_as_learn(peer, 65001);
+	check("external with the configured AS", holds(peer, BGP_PEER_EBGP, 65009, 1));
+	before = dials(peer);
+	refuses_as(peer);
+	check("internal with the instance's AS", holds(peer, BGP_PEER_IBGP, 65001, MAXTTL));
+	events_run();
+	zebra_answers();
+	events_run();
+	check("the next attempt waits for the start timer", dials(peer) == before);
+	starts(peer);
+	check("the next attempt asks for any route",
+	      asked(NEIGHBOR, false) && !asked(NEIGHBOR, true) && dials(peer) > before);
+	before = dials(peer);
+	peer_remote_as_learn(peer, 65001);
+	refuses_as(peer);
+	check("external again with the configured one", holds(peer, BGP_PEER_EBGP, 65009, 1));
+	events_run();
+	zebra_answers();
+	events_run();
+	check("and waits for the start timer again", dials(peer) == before);
+	starts(peer);
+	check("the attempt after it asks for a connected route",
+	      asked(NEIGHBOR, true) && !asked(NEIGHBOR, false));
+	end();
+}
+
+/* each attempt ends with a refusal, on one connection or on both */
+static void both_refused_case(void)
+{
+	struct peer *peer, *incoming;
+	unsigned int before, wait;
+
+	begin("a neighbor refuses both ASes");
+	fixture_as("", "\"remote-as\":\"auto\"" DUAL_AS);
+	peer = neighbor(NEIGHBOR);
+	for (int i = 0; i < 4; i++) {
+		starts(peer);
+		peer_remote_as_learn(peer, 65001);
+		before = dials(peer);
+		wait = peer->v_start;
+		/* its own OPEN was good, ours is refused */
+		check("the start timer runs", refuses_as_in(peer, OpenConfirm));
+		check("and longer than before", peer->v_start == 2 * wait);
+		events_run();
+		zebra_answers();
+		events_run();
+		check("nothing starts before it", dials(peer) == before);
+	}
+	check("the configured AS is in use again", holds(peer, BGP_PEER_EBGP, 65009, 1));
+
+	/* the refusal of the incoming connection, which had the same AS, comes second */
+	starts(peer);
+	incoming = accepted(peer, OpenSent);
+	before = dials(peer);
+	check("the start timer runs beside an incoming connection", refuses_as(peer));
+	refusal_received(incoming, OpenSent);
+	check("the incoming connection goes", !peer->doppelganger);
+	check("the AS changes once for both", holds(peer, BGP_PEER_IBGP, 65001, MAXTTL));
+	events_run();
+	zebra_answers();
+	events_run();
+	check("nothing starts before the timer then", dials(peer) == before);
+	starts(peer);
+	check("the next attempt asks for any route",
+	      asked(NEIGHBOR, false) && !asked(NEIGHBOR, true) && dials(peer) > before);
+	end();
+}
+
+static bool refused_hold_time(const struct peer *peer)
+{
+	return peer->notify.code == BGP_NOTIFY_OPEN_ERR &&
+	       peer->notify.subcode == BGP_NOTIFY_OPEN_UNACEP_HOLDTIME;
+}
+
+/* the AS of an OPEN is written before its hold time is looked at */
+static void refused_open_case(void)
+{
+	struct peer *peer;
+	unsigned int before;
+
+	begin("an OPEN that is refused after its AS was taken");
+	fixture("");
+	peer = neighbor(LEARNED);
+	for (int i = 0; i < 3; i++) {
+		starts(peer);
+		before = dials(peer);
+		socket_made(peer);
+		opens(peer, 65001, 9, 1);
+		check("it is refused", refused_hold_time(peer));
+		events_run();
+		zebra_answers();
+		events_run();
+		check("the neighbor is internal",
+		      peer->sort == BGP_PEER_IBGP && peer->ttl == MAXTTL);
+		check("and asked for by any route", asked(LEARNED, false) && !asked(LEARNED, true));
+		/* the answer to the new question may start it once */
+		check("nothing starts before the start timer again", dials(peer) <= before + !i);
+		event_cancel(&peer->connection->t_start);
+		socket_gone(peer);
+	}
+	end();
+}
+
+static void refused_open_incoming_case(void)
+{
+	struct peer *peer, *incoming;
+	unsigned int before;
+	int fd;
+
+	begin("the OPEN of an incoming connection that is refused after its AS was taken");
+	fixture("");
+	peer = neighbor(LEARNED);
+	starts(peer);
+	event_cancel(&peer->connection->t_connect);
+	before = dials(peer);
+	incoming = accepted(peer, OpenSent);
+	socket_made(incoming);
+	/* the socket is all that is left of it after the refusal */
+	fd = dup(incoming->connection->fd);
+	opens(incoming, 65001, 9, 1);
+	check("it was internal", hop_limit_of(fd) == MAXTTL);
+	close(fd);
+	events_run();
+	zebra_answers();
+	events_run();
+	check("it goes", !peer->doppelganger);
+	check("the neighbor is as before", peer->sort == BGP_PEER_EBGP && peer->ttl == 1);
+	check("and asks as before", asked(LEARNED, true) && !asked(LEARNED, false));
+	check("and nothing starts", dials(peer) == before);
+	end();
+}
+
+/* the connection that is kept opened with the configured AS, the other one was refused with it */
+static void kept_connection_case(void)
+{
+	struct peer *peer, *incoming;
+
+	begin("the AS in use is that of the connection that is kept");
+	fixture_as("", "\"remote-as\":65001" DUAL_AS);
+	peer = neighbor(NEIGHBOR);
+	starts(peer);
+	incoming = accepted(peer, OpenConfirm);
+	socket_made(incoming);
+	refuses_as(peer);
+	starts(peer);
+	event_cancel(&peer->connection->t_connect);
+	check("the next attempt is internal", holds(peer, BGP_PEER_IBGP, 65001, MAXTTL));
+	bgp_event_update(incoming->connection, Receive_KEEPALIVE_message);
+	check("the neighbor has the kept connection",
+	      peer->connection->status == Established && peer->connection->fd >= 0);
+	check("and what it opened with", holds(peer, BGP_PEER_EBGP, 65009, 1));
+	check("its hop limit", hop_limit(peer) == BGP_DEFAULT_TTL);
+	zebra_answers();
+	check("its question", asked(NEIGHBOR, true) && !asked(NEIGHBOR, false));
+	socket_gone(peer);
+	end();
+}
+
+static void changed_beside_accept_case(void)
+{
+	struct peer *peer, *incoming;
+
+	begin("a local AS set since the accept stays");
+	fixture_as("", "\"remote-as\":65010" DUAL_AS);
+	peer = neighbor(NEIGHBOR);
+	starts(peer);
+	event_cancel(&peer->connection->t_connect);
+	incoming = accepted(peer, OpenConfirm);
+	socket_made(incoming);
+	peer->change_local_as = 65010;
+	peer->change_local_as_cfg = 65010;
+	bgp_event_update(incoming->connection, Receive_KEEPALIVE_message);
+	check("the takeover leaves it", holds(peer, BGP_PEER_IBGP, 65010, MAXTTL));
+	check("and the kept connection has its hop limit", hop_limit(peer) == MAXTTL);
+	socket_gone(peer);
+	end();
+}
+
+static bool refused_identifier(const struct peer *peer)
+{
+	return peer->notify.code == BGP_NOTIFY_OPEN_ERR &&
+	       peer->notify.subcode == BGP_NOTIFY_OPEN_BAD_BGP_IDENT;
+}
+
+static void equal_identifier_case(void)
+{
+	struct peer *peer;
+
+	begin("our identifier in the OPEN of a neighbor with automatic AS");
+	fixture_as("\"router-id\":\"192.0.2.1\",", AS_65002);
+	peer = neighbor(LEARNED);
+	starts(peer);
+	socket_made(peer);
+	opens(peer, 65001, 1, 180);
+	check("an internal one is refused at its first OPEN", refused_identifier(peer));
+	bgp_event_update(peer->connection, BGP_Stop);
+	events_run();
+	starts(peer);
+	socket_made(peer);
+	opens(peer, 65009, 1, 180);
+	check("an external one is not, though it was internal before",
+	      !peer->notify.code && peer->sort == BGP_PEER_EBGP);
+	events_run();
+	socket_gone(peer);
+	end();
+}
+
+/* ------------------------------------------------------------------ */
 /* a start in progress                                                */
 /* ------------------------------------------------------------------ */
 
@@ -975,6 +1352,8 @@ int main(void)
 {
 	int sv[2];
 
+	/* as bgpd: a NOTIFICATION into a socket with nobody at its other end */
+	signal(SIGPIPE, SIG_IGN);
 	model_process_startup();
 	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	set_nonblocking(sv[0]);
@@ -990,12 +1369,25 @@ int main(void)
 	instance_many_case();
 	instance_delete_case();
 	loss_beside_change_case();
+	learned_case(65001, false, "a neighbor with automatic AS that is internal");
 	learned_case(65009, true, "a neighbor with automatic AS that is external");
 	blackhole_start_case();
 	blackhole_turn_case();
 	repeated_loss_case();
 	incoming_loss_case();
 	incoming_ends_case();
+	open_socket_case();
+	turned_external_case();
+	local_as_class_case();
+	refused_as_case("\"remote-as\":65001" DUAL_AS, "a neighbor refuses the AS of our OPEN");
+	refused_as_case("\"remote-as\":\"auto\"" DUAL_AS,
+			"a neighbor with automatic AS refuses the AS of our OPEN");
+	both_refused_case();
+	refused_open_case();
+	refused_open_incoming_case();
+	kept_connection_case();
+	changed_beside_accept_case();
+	equal_identifier_case();
 	lost_answer_case();
 	link_local_case();
 	view_case();
