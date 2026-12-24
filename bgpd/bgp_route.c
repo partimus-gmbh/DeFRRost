@@ -4756,12 +4756,12 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 
 /*
  * Whether a wait of bgp, that of the EVPN instance for EVPN above all, can
- * still open: bgp restarts as a graceful restarter (bgp_gr_restarter()) and a peer that comes up still enters its
- * selection deferral, which opens the wait
+ * still open: bgp restarts as a graceful restarter (bgp_gr_restarter()) and a
+ * peer that comes up still enters its selection deferral, which opens the wait
  * (bgp_gr_select_deferral_applicable(): its startup or a graceful restart of
- * bgpd runs and a family has not ended its deferral). A wait that did not open by the time every family ended its
- * deferral never opens: also not for an instance that became a restarter
- * after that, in the same startup window.
+ * bgpd runs and a family has not ended its deferral). A wait that did not open
+ * by the time every family ended its deferral never opens: also not for an
+ * instance that became a restarter after that, in the same startup window.
  */
 bool bgp_gr_wait_can_open(struct bgp *bgp)
 {
