@@ -50,6 +50,7 @@ from fdb_rows_cases import (  # noqa: E402, F401
     test_an_operators_row_on_the_vxlan_port,
     test_a_vni_changes_its_device,
     test_two_vnis_exchange_their_vlans,
+    test_a_hosts_port_goes_to_another_bridge,
     test_a_host_speaks_after_an_exchange,
 )
 
