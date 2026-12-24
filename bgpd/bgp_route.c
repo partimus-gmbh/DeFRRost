@@ -7203,15 +7203,17 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 					/*
 					 * the imports of a VPN path follow the change
 					 * itself, below: the decision of its importers
-					 * or, of a path filtered, its withdrawal
+					 * or, of a path filtered, its withdrawal. So
+					 * does the import of an ES route, or its peer
+					 * would leave the segment and come back.
 					 */
-					if (safi == SAFI_EVPN)
+					if (safi == SAFI_EVPN &&
+					    evp->prefix.route_type != BGP_EVPN_ES_ROUTE)
 						bgp_evpn_unimport_route(bgp, afi, safi, p, pi);
 				}
 				/* evpn update with new nexthop: unimport route with old VTEP entry.*/
 				else if (safi == SAFI_EVPN &&
-					 (evp->prefix.route_type == BGP_EVPN_AD_ROUTE ||
-					  evp->prefix.route_type == BGP_EVPN_ES_ROUTE) &&
+					 evp->prefix.route_type == BGP_EVPN_AD_ROUTE &&
 					 !bgp_attr_nexthop_same(pi->attr, attr_new, afi)) {
 					bgp_evpn_unimport_route(bgp, afi, safi, p, pi);
 				}
