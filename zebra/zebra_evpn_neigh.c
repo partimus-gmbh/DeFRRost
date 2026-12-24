@@ -2344,7 +2344,8 @@ static void zebra_evpn_neigh_local_release(struct zebra_evpn *zevpn, struct zebr
 {
 	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) || CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
 		return;
-	if (zebra_evpn_neigh_is_ready_for_bgp(n))
+	/* an IRB set takes the address also before bgpd has the VNI */
+	if (zebra_evpn_neigh_is_ready_for_bgp(n) && zebra_evpn_send_to_client_ok(zevpn))
 		zebra_evpn_neigh_send_del_to_client(n, n->state, false /* force */);
 	zebra_evpn_neigh_clear_sync_info(n);
 	UNSET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);

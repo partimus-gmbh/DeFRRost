@@ -329,7 +329,8 @@ static void zebra_evpn_adv_macip_add(struct zebra_evpn *zevpn,
 	if (!owned)
 		zebra_evpn_rcv_owner_taking(zevpn, NULL, &entry->ip);
 	/* exported before, held now */
-	if (!entry->export && cached && cached->export && owned)
+	if (!entry->export && cached && cached->export && owned &&
+	    zebra_evpn_send_to_client_ok(zevpn))
 		zebra_evpn_neigh_send_del_to_client(n, ZEBRA_NEIGH_ACTIVE, false /* force */);
 
 	mac = zebra_evpn_adv_mac_set(zevpn, entry);
@@ -361,7 +362,7 @@ static void zebra_evpn_adv_macip_del(struct zebra_evpn *zevpn,
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: withdrawing IRB MAC %pEA IP %pIA", zevpn->vni, &n->emac,
 			   &entry->ip);
-	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB_HELD))
+	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB_HELD) && zebra_evpn_send_to_client_ok(zevpn))
 		zebra_evpn_neigh_send_del_to_client(n, ZEBRA_NEIGH_ACTIVE, false /* force */);
 	mac = n->mac;
 	zebra_evpn_neigh_del(zevpn, n);
@@ -393,7 +394,8 @@ static void zebra_evpn_adv_mac_only_del(struct zebra_evpn *zevpn, const struct e
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: withdrawing IRB MAC %pEA (MAC-only)", zevpn->vni, macaddr);
 	UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY);
-	zebra_evpn_mac_send_del_to_client(mac, false);
+	if (zebra_evpn_send_to_client_ok(zevpn))
+		zebra_evpn_mac_send_del_to_client(mac, false);
 	zebra_evpn_adv_mac_release(zevpn, mac);
 }
 
@@ -491,15 +493,17 @@ static void zebra_evpn_adv_reconcile(struct zebra_evpn *zevpn, bool force)
 {
 	struct zebra_evpn_adv_list_head desired;
 	struct zebra_evpn_adv_entry *entry, *cached;
+	bool told = zebra_evpn_send_to_client_ok(zevpn);
 
 	/*
-	 * Nothing may be advertised for an EVPN BGP does not know about. The
-	 * VNI-up path replays the desired set once it is announced again.
+	 * The addresses are the node's whether BGP knows the EVPN or not, so
+	 * that no host gets one of them. Nothing is advertised before it does:
+	 * its announcement replays the desired set.
 	 */
-	if (!is_evpn_enabled() || !zebra_evpn_send_to_client_ok(zevpn))
+	if (!is_evpn_enabled())
 		return;
 
-	if (zebra_evpn_adv_mac_ip_switch(zevpn))
+	if (told && zebra_evpn_adv_mac_ip_switch(zevpn))
 		force = true;
 
 	zebra_evpn_adv_list_init(&desired);
@@ -537,6 +541,8 @@ static void zebra_evpn_adv_reconcile(struct zebra_evpn *zevpn, bool force)
 	while ((entry = zebra_evpn_adv_list_pop(&desired)))
 		zebra_evpn_adv_list_add_tail(&zevpn->adv.applied, entry);
 	zebra_evpn_adv_list_fini(&desired);
+	if (!told)
+		return;
 	zebra_evpn_adv_hold_sync(zevpn, force);
 
 	/* The peers of the anycast sets against what is advertised now. */
@@ -554,11 +560,11 @@ static void zebra_evpn_adv_warn_cb(struct event *ev)
 	zebra_evpn_adv_schedule_all(false);
 }
 
-static void zebra_evpn_adv_run(struct event *ev)
+/* Every EVPN that waits is reconciled, on one device snapshot. */
+static void zebra_evpn_adv_pass(void)
 {
 	struct zebra_evpn *zevpn;
 	bool replay;
-	long delay;
 
 	zsvc_adv_begin(adv_warn_due, adv_commit);
 	adv_warn_due = false;
@@ -571,7 +577,20 @@ static void zebra_evpn_adv_run(struct event *ev)
 		zebra_evpn_subnets_sync(zevpn);
 		zebra_evpn_adv_reconcile(zevpn, replay);
 	}
+}
 
+/* The event stays planned: what waits for the end of the pass waits for it. */
+void zebra_evpn_adv_settle(const struct zebra_evpn *zevpn)
+{
+	if (zevpn->adv.pending)
+		zebra_evpn_adv_pass();
+}
+
+static void zebra_evpn_adv_run(struct event *ev)
+{
+	long delay;
+
+	zebra_evpn_adv_pass();
 	zebra_vxlan_evpn_replay_sync_flush();
 
 	/* Evaluate again when the earliest waiting disagreement is due. */
