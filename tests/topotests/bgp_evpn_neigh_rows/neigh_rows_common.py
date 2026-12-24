@@ -55,6 +55,17 @@ def kind(row):
     return "the kernel's"
 
 
+def check_shown(leaf, vni, ip, state):
+    "What zebra shows of the row it wants for ip: its state, an error if refused."
+    out = leaf.vtysh_cmd(
+        "show evpn arp-cache vni %d ip %s json" % (vni, ip), isjson=True
+    )
+    row = out.get("kernelRow", {})
+    if row.get("state") != state or ("errno" in row) != (state == "refused"):
+        return "%s shows %s for %s, expected %s" % (leaf.name, row, ip, state)
+    return None
+
+
 def check_rows(leaf, want, dev):
     "want: {address: (kind, MAC)} of the rows on dev."
     found = rows(leaf, dev)

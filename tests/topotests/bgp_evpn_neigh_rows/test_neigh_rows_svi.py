@@ -57,7 +57,7 @@ from irb_mh_common import (
     vip6,
 )
 from irb_edge_common import host_mac
-from neigh_rows_common import check_rows, holds, put_row, rows
+from neigh_rows_common import check_rows, check_shown, holds, put_row, rows
 from neigh_rows_segment import (
     SVI,
     SYNCHRONIZED,
@@ -166,11 +166,14 @@ def test_refused_row_is_tried_again():
         expect(ping, h2, "-I %s %s" % (NEW_IP6, vip6(VNI)))
         expect(check_zebra_host, leaf1, VNI, NEW_IP6, mac, "remote")
         assert NEW_IP6 not in rows(leaf1, SVI), "leaf1 has a row with IPv6 off"
+        expect(check_shown, leaf1, VNI, NEW_IP6, "refused")
+        expect(check_shown, leaf1, VNI, HOSTS["h2"]["ip"], "stands")
     finally:
         leaf1.cmd_raises(switch % 0)
         ipv6_addresses(leaf1)
     want = {ip: ("remote", mac) for ip in (HOSTS["h2"]["ip6"], NEW_IP6)}
     expect(check_rows, leaf1, want, SVI)
+    expect(check_shown, leaf1, VNI, NEW_IP6, "stands")
 
 
 @pytest.mark.parametrize("ip", ["10.0.100.71", "2001:db8:100::71"])

@@ -263,6 +263,9 @@ static void kernel_drop(struct kernel_row *at)
 	row_told(was.ifp, &was.ip, &was.row, false);
 }
 
+/* What the kernel says to each row that is put, 0: it takes it */
+static int kernel_refuses;
+
 /* The one message of an operation, and what the kernel says to it */
 static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_dev_msg msg,
 					const struct zneigh_write *write)
@@ -284,6 +287,9 @@ static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_de
 		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR, .err = EEXIST };
 	if (msg == ZFDB_DEV_MSG_LOOK || (msg == ZFDB_DEV_MSG_DELETE && !at))
 		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR, .err = ENOENT };
+	if (msg != ZFDB_DEV_MSG_DELETE && kernel_refuses)
+		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR,
+					       .err = kernel_refuses };
 	if (msg == ZFDB_DEV_MSG_DELETE)
 		kernel_drop(at);
 	else
@@ -1022,6 +1028,67 @@ static void one_entry(void)
 	rows("the host's row is the kernel's", "svi10 1 host c");
 }
 
+/* What the show of the address says of its row */
+static void shown(const char *name, uint8_t last, const char *want)
+{
+	struct json_object *json = json_object_new_object(), *row = NULL, *value = NULL;
+	const struct ipaddr addr = host(last);
+	const struct zebra_neigh *n = zebra_evpn_neigh_lookup(evpn, &addr);
+	char buf[64] = "nothing";
+	bool ok;
+
+	if (n)
+		zebra_evpn_print_neigh(n, NULL, json);
+	if (json_object_object_get_ex(json, "kernelRow", &row)) {
+		json_object_object_get_ex(row, "state", &value);
+		snprintfrr(buf, sizeof(buf), "%s%s", json_object_get_string(value),
+			   json_object_object_get_ex(row, "nextTryMsecs", NULL) ? ", again" : "");
+		if (json_object_object_get_ex(row, "errno", &value))
+			csnprintfrr(buf, sizeof(buf), " %d", json_object_get_int(value));
+	}
+	json_object_free(json);
+	ok = !strcmp(buf, want);
+	printf("%s, the show, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  got: %s\n  wanted: %s\n", buf, want);
+		failed = 1;
+	}
+}
+
+static void the_show(void)
+{
+	const struct ipaddr addr = host(1);
+	struct zebra_neigh *n;
+	char refused[64];
+
+	route_in(evpn, 1, &mac_a, 0);
+	work();
+	shown("the kernel has not answered", 1, "waiting");
+	settle();
+	shown("a host of another node", 1, "stands");
+	n = zebra_evpn_neigh_lookup(evpn, &addr);
+	zebra_vrf_get_evpn()->dad_freeze = true;
+	n->dad_duplicate = true;
+	zebra_evpn_neigh_dad_policy(evpn, n, false);
+	settle();
+	shown("it is frozen", 1, "none");
+	kernel_refuses = EINVAL;
+	zebra_evpn_neigh_dad_release(evpn, n);
+	settle();
+	snprintfrr(refused, sizeof(refused), "refused, again %d", EINVAL);
+	shown("the kernel refuses it", 1, refused);
+	kernel_refuses = 0;
+	kernel_has(svi10, 2, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	settle();
+	shown("a host here", 2, "none");
+	kernel_has(svi10, 3, ZNEIGH_SYNC, &mac_c, NUD_REACHABLE);
+	settle();
+	shown("a row from before the start", 3, "asleep");
+	vlan_of(vx, 100, 0);
+	settle();
+	shown("the VNI has no VLAN", 1, "none");
+}
+
 /* What one case leaves is not there for the next one */
 static void alone(void (*walk)(void))
 {
@@ -1124,6 +1191,7 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < 2; i++) {
 		ipv6 = i;
 		alone(one_entry);
+		alone(the_show);
 		alone(filtering_switches);
 		alone(shared_svi);
 		alone(gateway_lets_go_late);
