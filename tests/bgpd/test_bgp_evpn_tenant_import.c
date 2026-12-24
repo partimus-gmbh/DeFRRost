@@ -291,11 +291,16 @@ enum zclient_send_status __wrap_zclient_nhg_send(struct zclient *zclient, int cm
 	return ZCLIENT_SEND_SUCCESS;
 }
 
+/* how often zebra is told of a route of RED: IPv4, IPv6 */
+static unsigned int red_told[FAMILIES];
+
 /* The queue of routes for zebra holds its paths and is not worked off here. */
 void __wrap_bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *info,
 				    struct bgp *bgp, bool install, struct evpn_bd *vpn,
 				    bool is_sync)
 {
+	if (bgp == red && !vpn)
+		red_told[bgp_dest_get_prefix(dest)->family == AF_INET6]++;
 }
 
 static void check(const char *name, bool ok)
@@ -1788,9 +1793,8 @@ static bool group_active(const esi_t *esi, bool v6)
  * The Ethernet A-D routes of the VTEP of r for esi in bd100 come or go, as the
  * install of selected ones acts on them.
  */
-static void ad_route_set(const esi_t *esi, const struct route *r, bool there)
+static void ad_tag_set(const esi_t *esi, const struct route *r, uint32_t tag, bool there)
 {
-	static const uint32_t tags[] = { 0, BGP_EVPN_AD_ES_ETH_TAG };
 	struct bgp_path_info *pi = received(r);
 	struct ipaddr vtep = {};
 	struct prefix_evpn evp;
@@ -1798,15 +1802,19 @@ static void ad_route_set(const esi_t *esi, const struct route *r, bool there)
 
 	given("a route of the VTEP", !!pi);
 	ipaddr_set_v4(&vtep, pi->attr->mp_nexthop_global_in);
-	/* per segment and per EVI: a VTEP is active with both */
-	for (size_t i = 0; i < array_size(tags); i++) {
-		build_evpn_type1_prefix(&evp, tags[i], &id, vtep);
-		if (there)
-			bgp_evpn_remote_es_evi_add(base, bd100, &evp, pi);
-		else
-			bgp_evpn_remote_es_evi_del(base, bd100, &evp, pi);
-	}
+	build_evpn_type1_prefix(&evp, tag, &id, vtep);
+	if (there)
+		bgp_evpn_remote_es_evi_add(base, bd100, &evp, pi);
+	else
+		bgp_evpn_remote_es_evi_del(base, bd100, &evp, pi);
 	drain_all();
+}
+
+/* Per segment and per EVI: a VTEP is active with both. */
+static void ad_route_set(const esi_t *esi, const struct route *r, bool there)
+{
+	ad_tag_set(esi, r, 0, there);
+	ad_tag_set(esi, r, BGP_EVPN_AD_ES_ETH_TAG, there);
 }
 
 /* The host has a copy, and it goes to the group of its segment, which is in zebra. */
@@ -1891,6 +1899,62 @@ static void segment_member_cases(void)
 		ad_route_set(&esi, &carrier, false);
 	}
 #undef MEMBER_CHECK
+	withdraw(&carrier);
+}
+
+/*
+ * Zebra is told of a host route again when it goes by another way: with the
+ * group of its own family, and not when the groups are off.
+ */
+static void segment_told_cases(void)
+{
+	const struct route carrier = { &usable[0], 226 };
+	const struct bgp_evpn_es *es;
+	char name[200];
+	esi_t esi;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:0c", &esi);
+	receive(&carrier);
+	for (int v6 = 0; v6 < FAMILIES; v6++) {
+		const char *family = v6 ? "IPv6" : "IPv4";
+		struct form f = usable[0];
+		const struct route host = { &f, 227, v6 };
+
+		f.esi = &esi;
+		ad_route_set(&esi, &carrier, true);
+		receive(&host);
+		drain_all();
+		given("a host by the group of its segment", uses_active_group(&host));
+
+		red_told[v6] = 0;
+		ad_tag_set(&esi, &carrier, BGP_EVPN_AD_ES_ETH_TAG, false);
+		snprintfrr(name, sizeof(name), "%s: the group ends, zebra is told of its host",
+			   family);
+		check(name, !group_active(&esi, v6) && red_told[v6]);
+		red_told[v6] = 0;
+		ad_tag_set(&esi, &carrier, BGP_EVPN_AD_ES_ETH_TAG, true);
+		snprintfrr(name, sizeof(name), "%s: the group starts, zebra is told of its host",
+			   family);
+		check(name, uses_active_group(&host) && red_told[v6]);
+
+		bgp_evpn_mh_use_l3nhg_change(false);
+		drain_all();
+		red_told[v6] = 0;
+		es = bgp_evpn_es_find(&esi);
+		ad_route_set(&esi, &carrier, false);
+		given("the segment out of the tenant", !listcount(es->es_vrf_list));
+		snprintfrr(name, sizeof(name),
+			   "%s: the groups off, the segment leaves the tenant: not a word", family);
+		check(name, copy_in(red, &host) && !red_told[v6]);
+		ad_route_set(&esi, &carrier, true);
+		given("the segment in the tenant", listcount(es->es_vrf_list) == 1);
+		snprintfrr(name, sizeof(name),
+			   "%s: the groups off, the segment joins the tenant: not a word", family);
+		check(name, copy_in(red, &host) && !red_told[v6]);
+		bgp_evpn_mh_use_l3nhg_change(true);
+		withdraw(&host);
+		ad_route_set(&esi, &carrier, false);
+	}
 	withdraw(&carrier);
 }
 
@@ -2268,6 +2332,7 @@ int main(int argc, char **argv)
 	segment_rmac_cases();
 	segment_zero_cases();
 	segment_member_cases();
+	segment_told_cases();
 	segment_event_cases();
 	svi_number_cases();
 	own_site_cases();
