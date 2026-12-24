@@ -5260,7 +5260,7 @@ static void zsvc_vrf_finish(struct nb_cb_apply_finish_args *args)
 	strlcpy(vrf->vrf, zsvc_vrf_linux(args->dnode, &vrf->vrf_configured), sizeof(vrf->vrf));
 
 	/* the settings of the entry's router follow its VRF */
-	zebra_router_vrf_reconcile(args->tree);
+	zebra_router_vrf_entry_changed();
 
 	/* The VRF binds the bridge domains to their SVIs. */
 	if (!was_declared)

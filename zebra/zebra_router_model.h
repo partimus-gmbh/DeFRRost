@@ -26,13 +26,15 @@ extern const struct frr_yang_module_info frr_router_info;
 extern const char *const router_model_features[];
 
 /*
- * zebra: make every VRF zebra has hold what the routers of the vrf entries
- * of the configuration tree want (zebra_router_nb.c). On a commit that
- * changes an entry's router or its Linux VRF, with the new configuration. zebra_router_vrf_changed()
- * for a VRF zebra gains or loses: the same with the running configuration,
- * from the event loop.
+ * zebra: every VRF zebra has holds what the routers of the vrf entries want
+ * (zebra_router_nb.c). zebra_router_vrf_entry_changed() for a finish of a
+ * commit that changes an entry's router or its Linux VRF: the look at all of
+ * them follows once, behind the last finish of the commit, with its
+ * configuration. zebra_router_vrf_changed() for a VRF zebra gains or loses:
+ * the same with the running configuration, from the event loop.
  */
-extern void zebra_router_vrf_reconcile(const struct lyd_node *tree);
+extern void zebra_router_vrf_init(void);
+extern void zebra_router_vrf_entry_changed(void);
 extern void zebra_router_vrf_changed(void);
 extern void zebra_router_vrf_terminate(void);
 
