@@ -48,7 +48,6 @@
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path_walk.h"
-#include "bgpd/bgp_rd_index.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -8371,47 +8370,6 @@ const char *bgp_evpn_rd_text(char *buf, size_t size, const struct prefix_rd *rd,
 	else
 		snprintfrr(buf, size, "none, %s", none);
 	return buf;
-}
-
-/*
- * A classic VNI that waited got its RD index (bgp_rd_index.h): its auto RD
- * is derived, and a live VNI advertises its local routes under it, those
- * it kept in its own tables while it had none. The VNI is the EVPN
- * instance's; one that is not (none is, at the end of bgpd) only takes
- * the index.
- */
-static void bgp_evpn_vni_rd_index_granted(void *object, uint16_t index)
-{
-	struct evpn_bd *vpn = object;
-	struct bgp *bgp = bgp_get_evpn();
-
-	vpn->evi->rd_id = index;
-	if (!bgp || evpn_bd_lookup(bgp, vpn->vni) != vpn || evpn_bd_is_rd_configured(vpn))
-		return;
-	bgp_evpn_derive_auto_rd(bgp, vpn);
-	zlog_info("VNI %u got its RD %pRDP", vpn->vni, &vpn->evi->prd);
-	if (evpn_bd_is_live(vpn))
-		bgp_evpn_handle_rd_change(bgp, vpn, 0);
-}
-
-/*
- * An instance that waited got its RD index (the IP-VRF has an index of
- * its own): the export to VPN derives its RD and route targets from it
- * and exports.
- */
-static void bgp_evpn_instance_rd_index_granted(void *object, uint16_t index)
-{
-	struct bgp *bgp = object;
-
-	bgp->vrf_rd_id = index;
-	vpn_handle_router_id_update(bgp, true, false);
-	vpn_handle_router_id_update(bgp, false, false);
-}
-
-void bgp_evpn_rd_index_init(void)
-{
-	bgp_rd_index_on_grant(BGP_RD_INDEX_VNI, bgp_evpn_vni_rd_index_granted);
-	bgp_rd_index_on_grant(BGP_RD_INDEX_INSTANCE, bgp_evpn_instance_rd_index_granted);
 }
 
 /*

@@ -399,7 +399,6 @@ tests/bgpd/test_bgp_process_queue.c
 tests/bgpd/test_bgp_profile_defaults.c
 tests/bgpd/test_bgp_rd_assign.c
 tests/bgpd/test_bgp_rd_entry_model.c
-tests/bgpd/test_bgp_rd_index.c
 tests/bgpd/test_bgp_rd_table_release.c
 tests/bgpd/test_bgp_revalidate.c
 tests/bgpd/test_bgp_rib_iter.c

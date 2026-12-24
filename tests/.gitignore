@@ -20,7 +20,6 @@ frr_northbound*
 /bgpd/test_bgp_peer_timers
 /bgpd/test_bgp_bfd_decide
 /bgpd/test_bgp_session_hold
-/bgpd/test_bgp_rd_index
 /bgpd/test_bgp_rd_assign
 /bgpd/test_bgp_rd_table_release
 /bgpd/test_bgp_copy_core

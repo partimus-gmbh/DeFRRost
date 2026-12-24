@@ -91,7 +91,6 @@
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_profile.h"
 #include "bgpd/bgp_session_hold.h"
-#include "bgpd/bgp_rd_index.h"
 
 DEFINE_MTYPE_STATIC(BGPD, PEER_TX_SHUTDOWN_MSG, "Peer shutdown message (TX)");
 DEFINE_MTYPE_STATIC(BGPD, PEER_AF_RX_DISABLED, "Peer address family receive disable");
@@ -5551,10 +5550,6 @@ void bgp_free(struct bgp *bgp)
 	bgp_address_destroy(bgp);
 	bgp_tip_hash_destroy(bgp);
 
-	/* release the auto RD id (nothing for 0, the instance had none) */
-	bgp_rd_index_release(bgp->vrf_rd_id, bgp);
-	bgp->vrf_rd_id = 0;
-
 	bgp_evpn_cleanup(bgp);
 	bgp_pbr_cleanup(bgp);
 	bgp_ls_cleanup(bgp);
@@ -9883,8 +9878,6 @@ void bgp_master_init(struct event_loop *master, const int buffer_size,
 	bm->peer_clearing_batch_max_dests = BGP_CLEARING_BATCH_MAX_DESTS;
 
 	bgp_mac_init();
-	/* the RD indexes, from 1 */
-	bgp_rd_index_init();
 
 	/* mpls label dynamic allocation pool */
 	bgp_lp_init(bm->master, &bm->labelpool);

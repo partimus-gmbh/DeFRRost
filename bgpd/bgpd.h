@@ -202,8 +202,6 @@ struct bgp_master {
 	uint32_t rmap_update_timer;   /* Route map update timer */
 #define RMAP_DEFAULT_UPDATE_TIMER 5 /* disabled by default */
 
-	/* The indexes of automatic RDs: bgpd/bgp_rd_index.h */
-
 	/* dynamic mpls label allocation pool */
 	struct labelpool labelpool;
 

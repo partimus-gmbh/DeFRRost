@@ -3269,7 +3269,6 @@ void bgp_model_evpn_vty_init(void)
 #ifdef DEV_BUILD
 	install_element(ENABLE_NODE, &test_bgp_evpn_zebra_replay_cmd);
 #endif
-	bgp_rd_index_vty_init();
 }
 
 bool bgp_model_evpn_replay_open(void)
