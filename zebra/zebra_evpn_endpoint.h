@@ -269,13 +269,10 @@ extern enum zevpn_ep_base_answer zevpn_ep_base(const struct zevpn_ep_base_facts 
 
 /*
  * The next hop a router MAC is behind, as bgpd sent it: an IPv4 address and
- * its mapped form are two. restored: the destination that a row of the
- * kernel had when zebra started, which is no next hop. No next hop is
- * known yet then.
+ * its mapped form are two.
  */
 struct zevpn_rmac {
 	struct ipaddr chosen;
-	bool restored;
 };
 
 /* The form in which the kernel gets a next hop, for the held source */
@@ -292,8 +289,7 @@ extern struct ipaddr zevpn_rmac_row(const struct ipaddr *source, const struct ze
  * zevpn_rmac_leave(): a next hop left. first is the first of those that
  * are left, in the order of ipaddr_cmp(): it is chosen if the chosen one
  * left. NULL: none is left, and the router MAC stays as it is. Its row is
- * the one to take out. A row from the kernel points to a next hop in either
- * form of its address, and is no such row any more when it moves.
+ * the one to take out.
  * zevpn_rmac_source(): the instance holds another source.
  */
 extern bool zevpn_rmac_add(const struct ipaddr *source, struct zevpn_rmac *rmac,

@@ -304,7 +304,7 @@ struct ipaddr zl3vni_rmac_dst(const struct ipaddr *source, const struct ipaddr *
 
 struct ipaddr zevpn_rmac_row(const struct ipaddr *source, const struct zevpn_rmac *rmac)
 {
-	return rmac->restored ? rmac->chosen : zl3vni_rmac_dst(source, &rmac->chosen);
+	return zl3vni_rmac_dst(source, &rmac->chosen);
 }
 
 static bool row_differs(const struct ipaddr *row, const struct ipaddr *source,
@@ -321,28 +321,17 @@ bool zevpn_rmac_add(const struct ipaddr *source, struct zevpn_rmac *rmac,
 	struct ipaddr row = zevpn_rmac_row(source, rmac);
 
 	rmac->chosen = *nexthop;
-	rmac->restored = false;
 	return row_differs(&row, source, rmac);
 }
 
 bool zevpn_rmac_leave(const struct ipaddr *source, struct zevpn_rmac *rmac,
 		      const struct ipaddr *nexthop, const struct ipaddr *first)
 {
-	const struct ipaddr none = {};
 	struct ipaddr row = zevpn_rmac_row(source, rmac);
-	struct ipaddr at = rmac->chosen, gone = *nexthop;
 
-	if (!first)
-		return false;
-	if (rmac->restored) {
-		/* a destination, which can be the converted form of the next hop */
-		at = zl3vni_rmac_dst(&none, &at);
-		gone = zl3vni_rmac_dst(&none, &gone);
-	}
-	if (!ipaddr_is_same(&at, &gone))
+	if (!first || !ipaddr_is_same(&rmac->chosen, nexthop))
 		return false;
 	rmac->chosen = *first;
-	rmac->restored = false;
 	return row_differs(&row, source, rmac);
 }
 

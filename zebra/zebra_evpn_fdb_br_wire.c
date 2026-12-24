@@ -727,24 +727,6 @@ bool zfdb_br_row_gone(const struct interface *br_if, vlanid_t vlan, const struct
 	return ends;
 }
 
-void zfdb_br_take_in(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac,
-		     const struct interface *vxlan_if, vni_t vni, const struct ipaddr *vtep,
-		     bool sticky)
-{
-	struct zfdb_table *table = table_get();
-	struct zfdb_key key = key_of(br_if, vlan, mac);
-	const struct zfdb_br_told told = {
-		.what = ZFDB_BR_NET,
-		.at = place_in(vxlan_if, br_if),
-		.sticky = sticky,
-		.vni = vni,
-		.to = { .to = ZFDB_DEV_TO_ADDRESS, .vtep = *vtep, .is_static = sticky },
-	};
-
-	if (table && key.incarnation)
-		zfdb_br_table_take_in(table, &key, &told);
-}
-
 const struct zfdb_br_obj *zfdb_br_find_in(const struct interface *br_if, vlanid_t vlan,
 					  const struct ethaddr *mac)
 {

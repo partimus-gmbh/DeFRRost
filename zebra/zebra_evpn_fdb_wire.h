@@ -149,10 +149,6 @@ extern unsigned int zfdb_gw_count(void);
 /* The kernel told of such an entry, or that it has gone */
 extern void zfdb_gw_entry_heard(const struct interface *br_if, vlanid_t vlan,
 				const struct ethaddr *mac, bool there);
-/* A row on the VXLAN port that an earlier zebra wrote was read: a remote FIB was told of it */
-extern void zfdb_br_take_in(const struct interface *br_if, vlanid_t vlan,
-			    const struct ethaddr *mac, const struct interface *vxlan_if, vni_t vni,
-			    const struct ipaddr *vtep, bool sticky);
 /* The object of the row, NULL if there is none, and zfdb_table_heard() for it */
 extern const struct zfdb_br_obj *zfdb_br_find_in(const struct interface *br_if, vlanid_t vlan,
 						 const struct ethaddr *mac);

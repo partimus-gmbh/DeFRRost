@@ -509,9 +509,6 @@ extern void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *
  * if an operation is out that still leads to the VXLAN port.
  */
 extern void zfdb_br_table_send_first(struct zfdb_table *table, const struct zfdb_key *key);
-/* A row on a VXLAN port that an earlier zebra wrote, and told a remote FIB of. Nothing is sent */
-extern void zfdb_br_table_take_in(struct zfdb_table *table, const struct zfdb_key *key,
-				  const struct zfdb_br_told *told);
 extern void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key,
 				 uint32_t request, const struct zfdb_br_result *result);
 /*
