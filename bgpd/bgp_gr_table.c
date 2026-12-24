@@ -24,6 +24,16 @@ bool bgp_gr_vrf_keeps_nothing(const struct bgp_gr_vrf_facts *facts)
 	       !facts->terminating;
 }
 
+bool bgp_gr_window_open(const struct bgp_gr_window *window)
+{
+	return window->startup || window->loading || window->neighbors_awaited;
+}
+
+bool bgp_gr_restart_over(bool load_over, bool table_open)
+{
+	return load_over && !table_open;
+}
+
 bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait)
 {
 	switch (opener) {
