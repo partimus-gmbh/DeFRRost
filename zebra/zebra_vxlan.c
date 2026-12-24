@@ -4833,7 +4833,7 @@ int zebra_vxlan_local_mac_del(struct interface *ifp, struct interface *br_if,
 	/* We are interested in MACs only on ports or (port, VLAN) that
 	 * map to a VNI.
 	 */
-	zevpn = zebra_evpn_map_vlan(ifp, br_if, vid);
+	zevpn = zfdb_br_listener(br_if, vid);
 	if (!zevpn)
 		return 0;
 	if (!zevpn->binding->vxlan_if) {
@@ -4873,7 +4873,7 @@ int zebra_vxlan_local_mac_add_update(struct interface *ifp,
 	/* We are interested in MACs only on ports or (port, VLAN) that
 	 * map to an EVPN.
 	 */
-	zevpn = zebra_evpn_map_vlan(ifp, br_if, vid);
+	zevpn = zfdb_br_listener(br_if, vid);
 	if (!zevpn) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug(
