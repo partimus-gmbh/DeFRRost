@@ -155,3 +155,18 @@ enum zfdb_look_do zfdb_look_step(struct zfdb_look *look, enum zfdb_look_event ev
 	}
 	return ZFDB_LOOK_DO_NOTHING;
 }
+
+const char *zfdb_look_state_name(enum zfdb_look_state state)
+{
+	switch (state) {
+	case ZFDB_LOOK_START:
+		return "waits";
+	case ZFDB_LOOK_READING:
+		return "reads";
+	case ZFDB_LOOK_PAUSE:
+		return "pauses";
+	case ZFDB_LOOK_OVER:
+		return "over";
+	}
+	return "unknown";
+}

@@ -195,6 +195,8 @@ extern void zfdb_look_start(unsigned int seconds);
 extern void zfdb_look_ask(void);
 /* A read of all rows that has no number has ended, behind its rows */
 extern void zfdb_look_read_done(bool whole);
+/* What came of it, "leftoverRows" */
+extern void zfdb_look_show(struct vty *vty, struct json_object *json);
 
 /* ---- the ends of both ---- */
 

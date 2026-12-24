@@ -155,6 +155,8 @@ struct zfdb_look {
 };
 
 extern enum zfdb_look_do zfdb_look_step(struct zfdb_look *look, enum zfdb_look_event event);
+/* For the show */
+extern const char *zfdb_look_state_name(enum zfdb_look_state state);
 
 static inline bool zfdb_look_started(const struct zfdb_look *look)
 {

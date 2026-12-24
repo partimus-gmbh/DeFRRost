@@ -544,6 +544,8 @@ static struct {
 	struct zfdb_look look;
 	/* the end of the start, or of a pause */
 	struct event *timer;
+	/* the MACs it has found since zebra started */
+	unsigned int found;
 } looking;
 
 static void look_does(enum zfdb_look_event event);
@@ -675,6 +677,7 @@ static void leftover_found(const struct interface *vxlan_if, vni_t vni, const st
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("MAC %pEA VNI %u has a row on %s that nobody has asked for", mac, vni,
 			   vxlan_if->name);
+	looking.found++;
 	look_does(ZFDB_LOOK_EV_FOUND);
 }
 
@@ -755,6 +758,31 @@ void zfdb_row_heard(struct interface *vxlan_if, vni_t vni, vlanid_t vlan,
 		br_row_heard(vxlan_if, vlan, mac, there ? &row->br : NULL);
 		return;
 	}
+}
+
+void zfdb_look_show(struct vty *vty, struct json_object *json)
+{
+	const char *state = zfdb_look_state_name(looking.look.state);
+	bool over = zfdb_look_started(&looking.look);
+	unsigned long left = over ? 0 : event_timer_remain_second(looking.timer);
+	struct json_object *json_look;
+
+	if (json) {
+		json_look = json_object_new_object();
+		json_object_boolean_add(json_look, "startOver", over);
+		if (!over)
+			json_object_int_add(json_look, "startEndsInSeconds", left);
+		json_object_string_add(json_look, "look", state);
+		json_object_int_add(json_look, "wholeReads", looking.look.reads);
+		json_object_int_add(json_look, "found", looking.found);
+		json_object_object_add(json, "leftoverRows", json_look);
+		return;
+	}
+	if (over)
+		vty_out(vty, "Leftover forwarding rows: found for %u MACs, the look %s\n",
+			looking.found, looking.look.state == ZFDB_LOOK_OVER ? "is over" : state);
+	else
+		vty_out(vty, "Leftover forwarding rows: looked for in %lu seconds\n", left);
 }
 
 static void looking_ends(void)

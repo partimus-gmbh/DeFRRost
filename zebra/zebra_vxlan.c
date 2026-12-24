@@ -4092,6 +4092,7 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		}
 		zebra_evpn_mh_print(vty);
 	}
+	zfdb_look_show(vty, json);
 	zevpn_undeclared_show(vty, json);
 
 	if (uj)
