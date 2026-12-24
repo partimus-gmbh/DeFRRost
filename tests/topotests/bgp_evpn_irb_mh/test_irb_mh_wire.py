@@ -1123,14 +1123,14 @@ def check_peer_sync(tgen, leaf, dev, ip):
 
 
 def sync_installs(leaf, since, ip):
-    """How often leaf's zebra wrote the entry of ip to the kernel after the
-    log line since (debug zebra evpn mh neigh logs each as "dp-install
-    sync-neigh")."""
+    """How often leaf's zebra had the kernel's entry of ip set after the log
+    line since, whatever it wanted there (debug zebra evpn mh neigh logs
+    each as "neighbor row of")."""
     return len(
         [
             line
             for line in zebra_log(leaf)[since:]
-            if re.search(r"dp-install sync-neigh vni \d+ ip %s " % re.escape(ip), line)
+            if "neighbor row of %s on " % ip in line
         ]
     )
 
@@ -1310,7 +1310,7 @@ def check_marks_read(leaf, since, ips):
     entry it reads as "peer_sync")."""
     log = zebra_log(leaf)[since:]
     for ip in ips:
-        seen = r"Add/Update neighbor %s MAC .* peer_sync -> L2-VNI" % re.escape(ip)
+        seen = r"neighbor %s on \S+, L2-VNI \d+: MAC .* peer_sync" % re.escape(ip)
         if not any(re.search(seen, line) for line in log):
             return "%s: zebra has not read a marked entry of %s" % (leaf.name, ip)
     return None
