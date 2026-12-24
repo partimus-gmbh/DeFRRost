@@ -2431,33 +2431,33 @@ static const struct walk_of {
 } walks[] = {
 	{ "all: three segments, a host and a flush",
 	  EVENTS | PORTS(E_ROUTE_A) | PORTS(E_HOST_A) | EVENT(E_AGE) | EVENT(E_FLUSH), 6, false,
-	  806484 },
+	  809468 },
 	{ "all: a port that goes down or leaves the bridge",
 	  EVENTS | PORTS(E_HOST_A) | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_FLUSH) |
 		  EVENT(E_AGE),
-	  6, false, 2705854 },
+	  6, false, 2717890 },
 	{ "all: a segment without its port, and without a group",
 	  EVENTS | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_GROUP) | EVENT(E_REFUSED), 6,
-	  false, 800123 },
+	  false, 805545 },
 	{ "all: a gateway and the stop",
 	  EVENTS | EVENT(E_GATEWAY) | EVENT(E_NO_MEMORY) | EVENT(E_REFUSED) | EVENT(E_STOP), 6,
-	  false, 404736 },
+	  false, 405168 },
 	{ "all: the MAC of a router, a sticky one and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_ROUTER) | EVENT(E_NO_MEMORY) |
 		  EVENT(E_REFUSED) | EVENT(E_STOP),
-	  6, false, 1374768 },
+	  6, false, 1396407 },
 	{ "all: answers that do not come",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_HOST_B) | EVENT(E_FLUSH) | EVENT(E_ROUTER) |
 		  EVENT(E_LOST) | EVENT(E_LOST_DONE),
-	  6, false, 2675560 },
+	  6, false, 2686434 },
 	{ "all: bgpd is away, a VNI without a VLAN, a restart",
 	  EVENTS | EVENT(E_AGE) | EVENT(E_BGPD) | EVENT(E_UNMAP) | EVENT(E_RESTART), 5, false,
-	  48348 },
+	  48816 },
 	/* two keys of the MAC, and copies */
 	{ "all: filtering, a refresh and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_FLUSH) | EVENT(E_FILTER) |
 		  EVENT(E_REFRESH) | EVENT(E_NO_MEMORY) | EVENT(E_STOP),
-	  5, true, 1648986 },
+	  5, true, 1669798 },
 };
 
 static bool walk_all(const struct walk_of *of)

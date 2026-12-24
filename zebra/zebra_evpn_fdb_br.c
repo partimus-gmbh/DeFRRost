@@ -744,7 +744,9 @@ static void obj_answered(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev
 	obj->last = ev->result;
 	/* any answer but "not known" says that no other VXLAN port has a row of zebra */
 	if (ev->result.outcome != ZFDB_BR_NOT_KNOWN) {
-		obj->own = obj->before[0] = stands ? obj->sent.at : no_place;
+		obj->before[0] = stands ? obj->sent.at : no_place;
+		/* what changed meanwhile may be the row */
+		obj->own = obj->changed ? no_place : obj->before[0];
 		obj->before[1] = no_place;
 	}
 	/* a key has one row, and the newer port is where the kernel told it last */
@@ -1083,6 +1085,11 @@ static void br_step(struct zfdb_entry *entry, const struct zfdb_event *ev, struc
 	*todo = zfdb_br_step(br_obj(entry), &plain).base;
 }
 
+static void br_doubt(struct zfdb_entry *entry)
+{
+	br_obj(entry)->own = no_place;
+}
+
 /* No frame finds the row at VLAN 0 of a bridge that filters */
 static bool br_no_vlan(const struct zfdb_table *table, const struct zfdb_key *key)
 {
@@ -1149,6 +1156,7 @@ static const struct zfdb_kind br_kind = {
 	.make = br_make,
 	.free = br_free,
 	.step = br_step,
+	.doubt = br_doubt,
 	.send = br_send,
 	.to_group = br_to_group,
 	.ended = br_ended,
