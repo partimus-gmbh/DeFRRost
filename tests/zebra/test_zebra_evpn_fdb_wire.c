@@ -279,7 +279,7 @@ static void check(const char *name, const char *want_ops, const char *want_row,
 	answer();
 	work();
 	obj = zfdb_dev_find(evpn->binding->vxlan_if, evpn->vni, &addr);
-	state = states[obj ? obj->state : ZFDB_DEV_NONE];
+	state = states[obj ? obj->state : ZFDB_NONE];
 	ok = strmatch(ops, want_ops) && strmatch(row, want_row) && strmatch(state, want_object) &&
 	     !n_asked;
 	printf("%s%s: %s\n", no_vlan ? "without a VLAN, " : "", name, ok ? "OK" : "failed");
@@ -804,7 +804,7 @@ static const struct zfdb_dev_obj *object(const struct ethaddr *macaddr)
 
 static bool settled(const struct ethaddr *macaddr)
 {
-	return object(macaddr) && object(macaddr)->state == ZFDB_DEV_SETTLED;
+	return object(macaddr) && object(macaddr)->state == ZFDB_SETTLED;
 }
 
 /* The rest of zebra's work goes on: event each time the loop comes round */
@@ -872,7 +872,7 @@ static void turns(void)
 		answer();
 	}
 	result("an earlier turn does not wait for a later one",
-	       busy_msec() < 600 && object(&addr)->state == ZFDB_DEV_HOLD);
+	       busy_msec() < 600 && object(&addr)->state == ZFDB_HOLD);
 
 	zebra_evpn_rem_mac_del(evpn, zebra_evpn_mac_lookup(evpn, &other));
 	route_goes();

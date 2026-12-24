@@ -5155,7 +5155,7 @@ static size_t netlink_fdb_dev_encode(const struct dplane_fdb_dev *op, enum zfdb_
 }
 
 /* The row that answers a look at key, false if it cannot be read */
-static bool netlink_fdb_dev_row(struct nlmsghdr *h, const struct zfdb_dev_key *key,
+static bool netlink_fdb_dev_row(struct nlmsghdr *h, const struct zfdb_key *key,
 				struct zfdb_dev_row *found)
 {
 	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct ndmsg));
@@ -5246,7 +5246,7 @@ static bool fdb_dev_said(void *owner, struct nlmsghdr *h, int err)
 
 static void fdb_dev_log(const struct fdb_dev_run *run)
 {
-	const struct zfdb_dev_key *key = &run->set->key;
+	const struct zfdb_key *key = &run->set->key;
 	const struct zfdb_dev_wish *wish = &run->op.wish;
 
 	zlog_debug("Tx IF %u MAC %pEA VNI %u device row, seq %u, %s %pIA nhg %u%s: %s",

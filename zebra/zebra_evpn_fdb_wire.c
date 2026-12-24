@@ -29,7 +29,7 @@
 #include "zebra/zebra_vxlan_private.h"
 
 static struct {
-	struct zfdb_dev_table table;
+	struct zfdb_table table;
 	bool made;
 	/* zebra has ended, the last kicks of its tables find nothing */
 	bool over;
@@ -43,7 +43,7 @@ static struct {
 /* ---- the claims ---- */
 
 /* The instance is bound to the device of the key, that has a bridge and the VNI */
-static bool claim_bound(const struct zevpn_binding *binding, const struct zfdb_dev_key *key)
+static bool claim_bound(const struct zevpn_binding *binding, const struct zfdb_key *key)
 {
 	struct zevpn_facts facts;
 
@@ -53,7 +53,7 @@ static bool claim_bound(const struct zevpn_binding *binding, const struct zfdb_d
 	return facts.br_ifp && facts.vnip;
 }
 
-static bool claim_mac(const struct zfdb_dev_key *key, struct zfdb_dev_claim *claim)
+static bool claim_mac(const struct zfdb_key *key, struct zfdb_dev_claim *claim)
 {
 	struct zebra_evpn *zevpn = zebra_evpn_lookup(key->vni);
 	struct zebra_mac *mac;
@@ -83,7 +83,7 @@ static bool claim_mac(const struct zfdb_dev_key *key, struct zfdb_dev_claim *cla
 	return true;
 }
 
-static bool claim_router_mac(const struct zfdb_dev_key *key, struct zfdb_dev_claim *claim)
+static bool claim_router_mac(const struct zfdb_key *key, struct zfdb_dev_claim *claim)
 {
 	struct zebra_l3vni *zl3vni = zl3vni_lookup(key->vni);
 	const struct zebra_mac *zrmac;
@@ -120,7 +120,7 @@ static bool call_device_lives(void *arg, ifindex_t ifindex, int64_t incarnation)
 	return incarnation && zevpn_dev_live_incarnation(ifindex) == incarnation;
 }
 
-static struct zfdb_dev_wish call_wish(void *arg, const struct zfdb_dev_key *key)
+static struct zfdb_dev_wish call_wish(void *arg, const struct zfdb_key *key)
 {
 	struct zfdb_dev_claim claims[2] = {};
 	unsigned int n = 0;
@@ -132,8 +132,8 @@ static struct zfdb_dev_wish call_wish(void *arg, const struct zfdb_dev_key *key)
 	return zfdb_dev_wish(claims, n);
 }
 
-static uint32_t call_send(void *arg, const struct zfdb_dev_key *key,
-			  const struct zfdb_dev_wish *wish, bool ours)
+static uint32_t call_send(void *arg, const struct zfdb_key *key, const struct zfdb_dev_wish *wish,
+			  bool ours)
 {
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("device row of MAC %pEA VNI %u on %u: VTEP %pIA group %u%s%s",
@@ -150,7 +150,7 @@ static void call_forget(void *arg, uint32_t request)
 
 static void send_due(struct event *event)
 {
-	zfdb_dev_table_send_due(&dev_rows.table);
+	zfdb_table_send_due(&dev_rows.table);
 }
 
 static void call_wake(void *arg)
@@ -161,7 +161,7 @@ static void call_wake(void *arg)
 
 static void take_turn(struct event *event)
 {
-	zfdb_dev_table_turn(&dev_rows.table);
+	zfdb_table_turn(&dev_rows.table);
 }
 
 static void call_wake_at(void *arg, int64_t when)
@@ -182,8 +182,8 @@ static void call_wake_at(void *arg, int64_t when)
 			     &dev_rows.turn);
 }
 
-static void call_refused(void *arg, const struct zfdb_dev_key *key,
-			 const struct zfdb_dev_wish *wish, int err)
+static void call_refused(void *arg, const struct zfdb_key *key, const struct zfdb_dev_wish *wish,
+			 int err)
 {
 	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), key->ifindex);
 
@@ -211,7 +211,7 @@ static void answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
 }
 
 /* NULL once zebra has ended */
-static struct zfdb_dev_table *table_get(void)
+static struct zfdb_table *table_get(void)
 {
 	if (dev_rows.over)
 		return NULL;
@@ -225,9 +225,9 @@ static struct zfdb_dev_table *table_get(void)
 
 /* ---- the kicks ---- */
 
-static struct zfdb_dev_key key_of(const struct interface *ifp, vni_t vni, const struct ethaddr *mac)
+static struct zfdb_key key_of(const struct interface *ifp, vni_t vni, const struct ethaddr *mac)
 {
-	struct zfdb_dev_key key = { .vni = vni };
+	struct zfdb_key key = { .vni = vni };
 
 	if (ifp && ifp->ifindex > 0) {
 		key.ifindex = ifp->ifindex;
@@ -240,11 +240,11 @@ static struct zfdb_dev_key key_of(const struct interface *ifp, vni_t vni, const 
 
 void zfdb_dev_kick(const struct interface *ifp, vni_t vni, const struct ethaddr *mac)
 {
-	struct zfdb_dev_table *table = table_get();
-	struct zfdb_dev_key key = key_of(ifp, vni, mac);
+	struct zfdb_table *table = table_get();
+	struct zfdb_key key = key_of(ifp, vni, mac);
 
 	if (table && key.incarnation)
-		zfdb_dev_table_kick(table, &key);
+		zfdb_table_kick(table, &key);
 }
 
 void zfdb_dev_kick_es(const struct zebra_evpn_es *es)
@@ -280,9 +280,9 @@ static void kick_router_mac(struct hash_bucket *bucket, void *arg)
 
 void zfdb_dev_kick_instance(const struct zevpn_binding *binding, const struct interface *ifp)
 {
-	struct zfdb_dev_table *table = table_get();
+	struct zfdb_table *table = table_get();
 	struct kick_walk walk = { .ifp = ifp };
-	struct zfdb_dev_key key;
+	struct zfdb_key key;
 	struct hash *macs;
 
 	walk.vni = binding->kind == ZEVPN_INST_L2 ? binding->inst.l2->vni : binding->inst.l3->vni;
@@ -290,7 +290,7 @@ void zfdb_dev_kick_instance(const struct zevpn_binding *binding, const struct in
 	if (!table || !key.incarnation)
 		return;
 	/* those that are in no table any more */
-	zfdb_dev_table_kick_vni(table, key.ifindex, key.incarnation, key.vni);
+	zfdb_table_kick_vni(table, key.ifindex, key.incarnation, key.vni);
 
 	macs = binding->kind == ZEVPN_INST_L2 ? binding->inst.l2->mac_table
 					      : binding->inst.l3->rmac_table;
@@ -306,26 +306,26 @@ void zfdb_dev_kick_device(const struct interface *ifp)
 
 void zfdb_dev_write(const struct interface *ifp, vni_t vni, const struct ethaddr *mac)
 {
-	struct zfdb_dev_table *table = table_get();
-	struct zfdb_dev_key key = key_of(ifp, vni, mac);
+	struct zfdb_table *table = table_get();
+	struct zfdb_key key = key_of(ifp, vni, mac);
 
 	if (table && key.incarnation)
-		zfdb_dev_table_write(table, &key);
+		zfdb_table_write(table, &key);
 }
 
 void zfdb_dev_send_due(void)
 {
-	struct zfdb_dev_table *table = table_get();
+	struct zfdb_table *table = table_get();
 
 	if (table)
-		zfdb_dev_table_send_due(table);
+		zfdb_table_send_due(table);
 }
 
 const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
 					 const struct ethaddr *mac)
 {
-	struct zfdb_dev_table *table = table_get();
-	struct zfdb_dev_key key = key_of(ifp, vni, mac);
+	struct zfdb_table *table = table_get();
+	struct zfdb_key key = key_of(ifp, vni, mac);
 
 	return table && key.incarnation ? zfdb_dev_table_find(table, &key) : NULL;
 }
@@ -336,7 +336,7 @@ static const char *row_state(const struct zfdb_dev_obj *obj)
 {
 	if (!obj)
 		return "none";
-	if (obj->state == ZFDB_DEV_DUE || obj->state == ZFDB_DEV_OUT)
+	if (obj->state == ZFDB_DUE || obj->state == ZFDB_OUT)
 		return "waiting";
 	return zfdb_dev_outcome_name(obj->last.outcome);
 }
@@ -352,7 +352,7 @@ void zfdb_dev_show(struct vty *vty, struct json_object *json, const struct inter
 	int64_t next = -1;
 	struct json_object *json_row;
 
-	if (obj && obj->state == ZFDB_DEV_HOLD)
+	if (obj && obj->state == ZFDB_HOLD)
 		next = obj->next_try > now ? (obj->next_try - now) / 1000 : 0;
 
 	if (json) {
@@ -382,12 +382,11 @@ void zfdb_dev_show(struct vty *vty, struct json_object *json, const struct inter
 
 unsigned int zfdb_dev_open(const struct interface *ifp, vni_t vni)
 {
-	struct zfdb_dev_table *table = table_get();
-	struct zfdb_dev_key key = key_of(ifp, vni, NULL);
+	struct zfdb_table *table = table_get();
+	struct zfdb_key key = key_of(ifp, vni, NULL);
 
-	return table && key.incarnation
-		       ? zfdb_dev_table_open(table, key.ifindex, key.incarnation, vni)
-		       : 0;
+	return table && key.incarnation ? zfdb_table_open(table, key.ifindex, key.incarnation, vni)
+					: 0;
 }
 
 /* ---- the ends ---- */
@@ -395,15 +394,15 @@ unsigned int zfdb_dev_open(const struct interface *ifp, vni_t vni)
 void zfdb_dev_device_ended(ifindex_t ifindex, int64_t incarnation)
 {
 	if (dev_rows.made)
-		zfdb_dev_table_device_ended(&dev_rows.table, ifindex, incarnation);
+		zfdb_table_device_ended(&dev_rows.table, ifindex, incarnation);
 }
 
 void zfdb_dev_stop(void)
 {
-	struct zfdb_dev_table *table = table_get();
+	struct zfdb_table *table = table_get();
 
 	if (table)
-		zfdb_dev_table_stop(table);
+		zfdb_table_stop(table);
 	event_cancel(&dev_rows.due);
 	event_cancel(&dev_rows.turn);
 }
@@ -413,7 +412,7 @@ void zfdb_dev_terminate(void)
 	event_cancel(&dev_rows.due);
 	event_cancel(&dev_rows.turn);
 	if (dev_rows.made)
-		zfdb_dev_table_fini(&dev_rows.table);
+		zfdb_table_fini(&dev_rows.table);
 	dev_rows.made = false;
 	dev_rows.over = true;
 }

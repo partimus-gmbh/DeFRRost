@@ -904,7 +904,7 @@ uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex
 	return ans.id;
 }
 
-uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_dev_key *key,
+uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
 			   const struct zfdb_dev_wish *wish, bool ours)
 {
 	struct zevpn_req_answer ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);

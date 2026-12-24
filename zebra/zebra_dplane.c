@@ -6607,7 +6607,7 @@ struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifinde
 	return ctx;
 }
 
-struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_dev_key *key,
+struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_key *key,
 						   const struct zfdb_dev_wish *wish, bool ours,
 						   uint8_t tag_class, uint32_t tag_id)
 {
@@ -8679,7 +8679,7 @@ static void kernel_dplane_collect_fdb_dev(struct zebra_dplane_provider *prov,
 	struct zebra_dplane_ctx *other;
 
 	frr_each (dplane_ctx_list, fdb_dev_list, other)
-		if (zfdb_dev_key_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key)) {
+		if (zfdb_key_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key)) {
 			kernel_dplane_flush_fdb_dev(prov, fdb_dev_list);
 			break;
 		}

@@ -1304,7 +1304,7 @@ struct dplane_tc_own *dplane_ctx_get_tc_own(struct zebra_dplane_ctx *ctx);
  * go with one in front of them, see kernel_dplane_process_func().
  */
 struct dplane_fdb_dev {
-	struct zfdb_dev_key key;
+	struct zfdb_key key;
 	struct zfdb_dev_wish wish;
 	/* the last operation on the key ended with zebra's row there */
 	bool ours;
@@ -1317,7 +1317,7 @@ struct dplane_fdb_dev {
  * 0. The answer is the context itself. A refused one and one whose end is not
  * known are failed contexts, they do not pass the providers behind the kernel.
  */
-struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_dev_key *key,
+struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_key *key,
 						   const struct zfdb_dev_wish *wish, bool ours,
 						   uint8_t tag_class, uint32_t tag_id);
 struct dplane_fdb_dev *dplane_ctx_get_fdb_dev(struct zebra_dplane_ctx *ctx);

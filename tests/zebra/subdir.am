@@ -674,6 +674,7 @@ tests_zebra_test_evpn_fdb_dev_LDADD = $(ALL_TESTS_LDADD)
 tests_zebra_test_evpn_fdb_dev_SOURCES = \
 	tests/zebra/test_evpn_fdb_dev.c \
 	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_obj.c \
 	zebra/zebra_evpn_pace.c \
 	# end
 EXTRA_DIST += \

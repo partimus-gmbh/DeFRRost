@@ -307,7 +307,7 @@ extern uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t 
  * The same for the VXLAN device's row of a MAC. The answer is in
  * dplane_ctx_get_fdb_dev() of the result's context.
  */
-extern uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_dev_key *key,
+extern uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
 				  const struct zfdb_dev_wish *wish, bool ours);
 
 /* The requester lost interest in id: its result is counted and dropped */

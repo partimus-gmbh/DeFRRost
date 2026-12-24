@@ -4286,7 +4286,7 @@ static void fdb_reset(const struct fdb_word *words, int n)
 	fdb_other_number = false;
 }
 
-static const struct zfdb_dev_key fdb_key = {
+static const struct zfdb_key fdb_key = {
 	.ifindex = 7,
 	.incarnation = 3,
 	.vni = 100,
@@ -4659,7 +4659,7 @@ static void fdb_many_reset(void)
 /* The row of the MAC to 10.0.0.vtep, 0: none, with the MAC as the request's number */
 static void fdb_many_send(uint8_t mac, uint8_t vtep, bool ours)
 {
-	struct zfdb_dev_key key = fdb_key;
+	struct zfdb_key key = fdb_key;
 	struct zfdb_dev_wish wish = {};
 	struct zebra_dplane_ctx *ctx;
 
