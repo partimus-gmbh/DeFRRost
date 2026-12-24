@@ -6227,6 +6227,8 @@ static void rib_process_dplane_results(struct event *event)
 			case DPLANE_OP_FDB_DEV_SET:
 				/* a tagged one, its requester had it above */
 				break;
+			case DPLANE_OP_INTF_PROTODOWN_READ:
+				break;
 			} /* Dispatch by op code */
 
 			dplane_ctx_fini(&ctx);
