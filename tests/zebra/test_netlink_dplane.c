@@ -2010,6 +2010,25 @@ static void scoped_read_keeps_errno(void)
 }
 
 /*
+ * The read of the whole forwarding table is the one that names no device: what
+ * waits for the end of that one takes no other for it.
+ */
+static void bridge_reads_name_device(void)
+{
+	static const int of_bridge[] = { READ_MAC, READ_MACS };
+	struct zebra_dplane_ctx *r[1];
+
+	for (size_t i = 0; i < array_size(of_bridge); i++) {
+		neigh_fails_once(BY_SEND, EPERM);
+		scoped_read(of_bridge[i]);
+		take_results(r, 1);
+		assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_FDB_READ);
+		assert(dplane_ctx_get_macfdb_read_ifindex(r[0]) == 9);
+		free_results(r, 1);
+	}
+}
+
+/*
  * The errno of a receive that failed is the one the read's caller gets,
  * before anybody decides to ask again: EMSGSIZE, which the receive once
  * took for "nothing to read" (and the caller then for EIO), as ENOBUFS and
@@ -7027,6 +7046,7 @@ static const struct {
 	{ "reply_error_passes", reply_error_passes },
 	{ "scoped_read_asked_again", scoped_read_asked_again },
 	{ "scoped_read_keeps_errno", scoped_read_keeps_errno },
+	{ "bridge_reads_name_device", bridge_reads_name_device },
 	{ "receive_errno_reaches_caller", receive_errno_reaches_caller },
 	{ "startup_socket_refuses", startup_socket_refuses },
 	{ "startup_netconf_read", startup_netconf_read },
