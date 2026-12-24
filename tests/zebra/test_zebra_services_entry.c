@@ -2,9 +2,10 @@
 /*
  * What the gateway of a set with a standby has in the kernel.
  *
- * The bridge's own entry, and what the bridge's row of its MAC is told of it:
- * whether the entry holds the row, is on its way, or leaves it to a peer. Each
- * change of that is told once, at the moment it is known.
+ * The bridge's own entry, which the services ask for and the bridge's row of
+ * its MAC writes: what the node announces while the entry is on its way, is
+ * refused, is deleted by somebody else or is there, and what becomes of it when
+ * its set goes, also while zebra was away.
  *
  * The drop filter of a node that stands by: who judges one that an earlier
  * zebra left, and what becomes of it when its bridge begins to filter by VLAN.
@@ -12,7 +13,8 @@
  * their frames still pass the ingress of the bridge. The same the other way
  * back, and for vrrp sets, whose addresses and devices are zebra's too.
  *
- * The kernel is a stand-in, the interfaces are zebra's.
+ * The kernel is a stand-in, the interfaces and the table of the bridge's rows
+ * are zebra's.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -33,6 +35,7 @@
 #include "zebra/debug.h"
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_l2_bridge_if.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -40,9 +43,6 @@ uint32_t rt_table_main_id = RT_TABLE_MAIN;
 uint32_t rcvbufsize = 128 * 1024;
 
 static int failed;
-/* the rows were told to look at the entry this many times since the last check */
-static unsigned int kicks;
-static struct interface *br;
 static const struct ethaddr addr = { { 0x00, 0x00, 0x5e, 0x00, 0x01, 0x0a } };
 
 void zebra_main_router_started(void)
@@ -54,9 +54,9 @@ void zebra_finalize(struct event *event)
 	_exit(1);
 }
 
-__typeof__(zfdb_kick_entry) __wrap_zfdb_kick_entry;
-__typeof__(dplane_bridge_local_mac_update) __wrap_dplane_bridge_local_mac_update;
-__typeof__(dplane_fdb_read_specific_mac) __wrap_dplane_fdb_read_specific_mac;
+__typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
+__typeof__(zebra_evpn_lookup) __wrap_zebra_evpn_lookup;
+__typeof__(zebra_evpn_rcv_owner_changed) __wrap_zebra_evpn_rcv_owner_changed;
 __typeof__(dplane_tc_qdisc_install) __wrap_dplane_tc_qdisc_install;
 __typeof__(dplane_tc_filter_add) __wrap_dplane_tc_filter_add;
 __typeof__(dplane_tc_filter_delete) __wrap_dplane_tc_filter_delete;
@@ -133,113 +133,23 @@ int __wrap_zserv_send_message(struct zserv *to, struct stream *msg)
 	return 0;
 }
 
-void __wrap_zfdb_kick_entry(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac)
+/* the instances of bridge domains, for the case that needs some */
+static struct zebra_evpn instances[2];
+/* a bit for each that was told that the owner of a MAC is another one */
+static unsigned int instances_told;
+
+struct zebra_evpn *__wrap_zebra_evpn_lookup(vni_t vni)
 {
-	/* the bridge domains further below have a bridge of their own */
-	if (br_if != br)
-		return;
-	assert(br_if == br && vlan == 10 && memcmp(mac, &addr, ETH_ALEN) == 0);
-	kicks++;
+	for (unsigned int i = 0; i < array_size(instances); i++)
+		if (vni && instances[i].vni == vni)
+			return &instances[i];
+	return NULL;
 }
 
-enum zebra_dplane_result
-__wrap_dplane_bridge_local_mac_update(enum dplane_op_e op, const struct interface *br_ifp,
-				      vlanid_t vid, const struct ethaddr *mac, uint32_t request)
+void __wrap_zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+					 const struct ipaddr *ip)
 {
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_fdb_read_specific_mac(struct zebra_ns *zns,
-							     const struct interface *br_ifp,
-							     const struct ethaddr *mac,
-							     vlanid_t vid)
-{
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-static void check(const char *name, enum zfdb_br_gateway want, bool want_unwanted, bool told)
-{
-	static const char *const states[] = { "none", "comes", "in" };
-	enum zfdb_br_gateway now;
-	bool unwanted, ok;
-
-	now = zsvc_bridge_entry(br->ifindex, 10, &addr, &unwanted);
-	ok = now == want && unwanted == want_unwanted && kicks == told;
-	printf("%s: %s\n", name, ok ? "OK" : "failed");
-	if (!ok) {
-		printf("  got:  %s%s, told %u times\n  want: %s%s, told %u times\n", states[now],
-		       unwanted ? " unwanted" : "", kicks, states[want],
-		       want_unwanted ? " unwanted" : "", told);
-		failed = 1;
-	}
-	kicks = 0;
-}
-
-static void entry(void)
-{
-	const struct zsvc_kobj key = {
-		.kind = ZSVC_KE, .ifindex = br->ifindex, .vid = 10, .mac = addr
-	};
-	struct zsvc_kobj *o;
-	bool unwanted;
-
-	check("no gateway has it", ZFDB_BR_GATEWAY_NONE, false, false);
-	o = zsvc_kobj_get(&key);
-	zsvc_kobj_want(o, 1);
-	check("it is wanted, the add is out", ZFDB_BR_GATEWAY_COMES, false, true);
-	zsvc_kobj_want(o, 1);
-	check("it is still wanted", ZFDB_BR_GATEWAY_COMES, false, false);
-	zsvc_kobj_result(o, 0);
-	check("the add is done", ZFDB_BR_GATEWAY_IN, false, true);
-	zsvc_kobj_seen(o, ZSVC_K_IN, NULL);
-	check("the kernel repeats it", ZFDB_BR_GATEWAY_IN, false, false);
-	zsvc_kobj_seen(o, ZSVC_K_OUT, NULL);
-	check("somebody deletes it", ZFDB_BR_GATEWAY_NONE, false, true);
-	zsvc_kobj_want(o, 1);
-	check("it is added anew", ZFDB_BR_GATEWAY_COMES, false, true);
-	zsvc_kobj_result(o, ENOSPC);
-	check("the add is refused", ZFDB_BR_GATEWAY_NONE, false, true);
-	o->retry_at = 0;
-	zsvc_kobj_want(o, 1);
-	check("it is tried again", ZFDB_BR_GATEWAY_COMES, false, true);
-	o->op_deadline = 0;
-	zsvc_kobj_deadlines();
-	check("there is no answer", ZFDB_BR_GATEWAY_NONE, false, true);
-	zsvc_kobj_seen(o, ZSVC_K_IN, NULL);
-	check("a read finds it", ZFDB_BR_GATEWAY_IN, false, true);
-
-	o->asked = false;
-	zsvc_kobj_want(o, 0);
-	check("it is not wanted, the delete is out", ZFDB_BR_GATEWAY_NONE, true, true);
-	zsvc_kobj_result(o, EBUSY);
-	check("the delete is refused", ZFDB_BR_GATEWAY_NONE, true, false);
-	o->asked = false;
-	zsvc_kobj_want(o, 1);
-	check("it is wanted again", ZFDB_BR_GATEWAY_IN, false, true);
-
-	o->asked = false;
-	zsvc_kobj_sweep();
-	check("no set asks for it, the delete is out", ZFDB_BR_GATEWAY_NONE, true, true);
-	zsvc_kobj_result(o, 0);
-	check("the delete is done", ZFDB_BR_GATEWAY_NONE, true, true);
-	zsvc_kobj_sweep();
-	check("its object goes", ZFDB_BR_GATEWAY_NONE, false, true);
-
-	/* a wish while the add is out: the entry comes, but nobody wants it */
-	o = zsvc_kobj_get(&key);
-	zsvc_kobj_want(o, 1);
-	check("another one is wanted", ZFDB_BR_GATEWAY_COMES, false, true);
-	o->asked = false;
-	zsvc_kobj_want(o, 0);
-	check("it is not, and the add is out", ZFDB_BR_GATEWAY_NONE, true, true);
-	zsvc_kobj_result(o, 0);
-	check("the add nobody wants is done", ZFDB_BR_GATEWAY_NONE, true, true);
-
-	/* the other objects of a set have no row */
-	o = zsvc_kobj_get(&(struct zsvc_kobj){ .kind = ZSVC_KA, .ifindex = br->ifindex });
-	zsvc_kobj_seen(o, ZSVC_K_OUT, NULL);
-	(void)zsvc_bridge_entry(br->ifindex, 10, &addr, &unwanted);
-	check("an address of the set is seen", ZFDB_BR_GATEWAY_NONE, unwanted, false);
+	instances_told |= 1u << (zevpn - instances);
 }
 
 /* ---- bridge domains on a bridge ---- */
@@ -270,6 +180,23 @@ static struct interface *dev_new(const char *name, enum zebra_iftype type, struc
 	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
 	ifp->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
 	return ifp;
+}
+
+/* The kernel tells of the device: only its record hears it */
+static void dev_told(struct interface *ifp)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, ifp->name);
+	dplane_ctx_set_ifindex(ctx, ifp->ifindex);
+	dplane_ctx_set_ifp_vrf_id(ctx, VRF_DEFAULT);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, ((struct zebra_if *)ifp->info)->zif_type);
+	dplane_ctx_set_ifp_flags(ctx, ifp->flags);
+	zevpn_dev_intake(ctx);
+	dplane_ctx_fini(&ctx);
 }
 
 static struct interface *svi_new(const char *name, vlanid_t vid)
@@ -305,6 +232,59 @@ static struct zsvc_vpls *vpls_new(const char *name, const char *vxlan, vni_t vni
 static void filtering(bool on)
 {
 	((struct zebra_if *)bridge->info)->l2info.br.bridge.vlan_aware = on;
+	zfdb_br_filtering_switched(bridge);
+}
+
+/* The time that the table of the bridge's rows has, in us */
+static int64_t rows_now = 1000000;
+
+static int64_t rows_clock(void *arg)
+{
+	return rows_now;
+}
+
+static void rows_new(void)
+{
+	static struct zfdb_br_calls calls;
+	struct zfdb_table *table = zfdb_br_table();
+
+	calls = *container_of(table->calls, struct zfdb_br_calls, base);
+	calls.now = rows_clock;
+	table->calls = &calls.base;
+}
+
+/* What zebra has asked of them, and the last request for another object before that */
+static struct {
+	struct zebra_dplane_ctx *ctx;
+	uint32_t after;
+} rows[16];
+static unsigned int n_rows;
+/* a row was asked for that no frame finds */
+static bool rows_wrong;
+
+void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
+{
+	const struct zebra_if *zif = bridge->info;
+
+	/* nobody waits for the others here */
+	if (dplane_ctx_get_op(*ctx) != DPLANE_OP_FDB_BR_SET) {
+		dplane_ctx_fini(ctx);
+		return;
+	}
+	if (!dplane_ctx_get_fdb_br(*ctx)->key.vlan && zif->l2info.br.bridge.vlan_aware)
+		rows_wrong = true;
+	assert(n_rows < array_size(rows));
+	rows[n_rows].ctx = *ctx;
+	rows[n_rows++].after = zsvc_req_last;
+	*ctx = NULL;
+}
+
+static void rows_reset(void)
+{
+	zfdb_br_device_ended(bridge->ifindex, zevpn_dev_live_incarnation(bridge->ifindex));
+	while (n_rows)
+		dplane_ctx_fini(&rows[--n_rows].ctx);
+	rows_wrong = false;
 }
 
 /* The kernel tells of a filter of zebra's that drops the MAC */
@@ -348,54 +328,11 @@ static void services_reset(void)
 	while (darr_len(zsvc_vrrp_insts))
 		zsvc_vrrp_inst_free(0);
 	darr_reset(zsvc_dev_wishes);
+	rows_reset();
 	memset(&vpls->binding, 0, sizeof(vpls->binding));
 	vpls->binding.state = ZSVC_SVI_NO_VXLAN;
 	zrouter.mgmt_config_ready = false;
 	filters_known = false;
-}
-
-/* A filter that an earlier zebra left, and no set is there that could want it */
-static void filter_left_case(const char *name, bool filters, struct interface *at)
-{
-	char what[128];
-
-	services_reset();
-	filtering(filters);
-	filter_found(at, HANDLE, &addr);
-	pass();
-	snprintfrr(what, sizeof(what), "%s: it stays until the configuration is there", name);
-	say(what, filter_at(at, HANDLE) && !filter_at(at, HANDLE)->op);
-
-	zrouter.mgmt_config_ready = true;
-	pass();
-	snprintfrr(what, sizeof(what), "%s: it stays until all filters are read", name);
-	say(what, filter_at(at, HANDLE) && !filter_at(at, HANDLE)->op);
-
-	filters_known = true;
-	pass();
-	snprintfrr(what, sizeof(what), "%s: then it goes", name);
-	say(what, filter_goes(at, HANDLE));
-	if (filter_goes(at, HANDLE))
-		zsvc_kobj_result(filter_at(at, HANDLE), 0);
-	pass();
-	snprintfrr(what, sizeof(what), "%s: nothing of it is left to know", name);
-	say(what, !filter_at(at, HANDLE));
-}
-
-static void filter_left(void)
-{
-	struct interface *other = dev_new("other0", ZEBRA_IF_OTHER, NULL);
-
-	filter_left_case("a left filter, the bridge is the SVI", false, bridge);
-	filter_left_case("a left filter, the SVI is above the bridge", true, svi);
-
-	services_reset();
-	filter_found(other, HANDLE, &addr);
-	zrouter.mgmt_config_ready = true;
-	filters_known = true;
-	pass();
-	say("a left filter on no SVI: it stays",
-	    filter_at(other, HANDLE) && !filter_at(other, HANDLE)->op);
 }
 
 /* ---- the bridge begins to filter by VLAN ---- */
@@ -473,18 +410,67 @@ static bool kernel_drops(const struct interface *ifp)
 	return false;
 }
 
+static unsigned int entry_at(vlanid_t vid)
+{
+	return vid ? vid - VLAN + 1 : 0;
+}
+
+static void entry_becomes(unsigned int at, bool in)
+{
+	if (kernel.entries[at] == in)
+		return;
+	kernel.entries[at] = in;
+	/* its message is read before the answer to the request */
+	zfdb_gw_entry_heard(bridge, at ? VLAN + at - 1 : 0, &kernel.mac, in);
+}
+
+/* Without a VLAN it is one more in each of the bridge */
 static void kernel_entry(vlanid_t vid, bool in)
 {
-	kernel.entries[vid ? vid - VLAN + 1 : 0] = in;
-	if (vid || in)
-		return;
-	/* without a VLAN: those of every VLAN go too, and the kernel tells of them */
-	for (unsigned int i = 0; i < N_BDS; i++) {
-		if (!kernel.entries[1 + i])
-			continue;
-		kernel.entries[1 + i] = false;
-		zebra_services_bridge_local_seen(bridge->ifindex, VLAN + i, &kernel.mac, false);
+	entry_becomes(entry_at(vid), in);
+	for (unsigned int i = 0; !vid && i < N_BDS; i++)
+		entry_becomes(1 + i, in);
+}
+
+/* The oldest operation on a row of the bridge. lost: what came of it is not known */
+static void row_answers(int error, bool lost)
+{
+	struct zebra_dplane_ctx *ctx = rows[0].ctx;
+	struct dplane_fdb_br *row = dplane_ctx_get_fdb_br(ctx);
+	const bool *entry = &kernel.entries[entry_at(row->key.vlan)];
+	struct zfdb_br_result result = { .outcome = ZFDB_BR_NO_ROW };
+
+	assert(row->key.ifindex == bridge->ifindex &&
+	       !memcmp(&row->key.mac, &kernel.mac, ETH_ALEN));
+	memmove(rows, rows + 1, --n_rows * sizeof(rows[0]));
+	switch (row->op.gateway) {
+	case ZFDB_GW_ASK_ON:
+		if (!error)
+			kernel_entry(row->key.vlan, true);
+		else if (!*entry)
+			result.own_err = error;
+		break;
+	case ZFDB_GW_ASK_OFF:
+		if (*entry && error)
+			lost = true;
+		else if (*entry)
+			kernel_entry(row->key.vlan, false);
+		break;
+	case ZFDB_GW_ASK_LEAVE:
+	case ZFDB_GW_ASK_NOTHING:
+		break;
 	}
+	if (lost) {
+		result = (struct zfdb_br_result){
+			.outcome = ZFDB_BR_NOT_KNOWN,
+			.err = error ?: EIO,
+		};
+	} else if (*entry)
+		result.outcome = row->op.gateway == ZFDB_GW_ASK_NOTHING ? ZFDB_BR_LEFT
+									: ZFDB_BR_OWN_ENTRY;
+	row->op.result = result;
+	zevpn_req_route(ctx);
+	dplane_ctx_fini(&ctx);
 }
 
 static void kernel_address(const struct zsvc_kobj *o)
@@ -510,14 +496,16 @@ static bool kernel_answers(int error)
 	darr_foreach_p (zsvc_kobjs, i)
 		if ((*i)->op && (!first || (*i)->op < first->op))
 			first = *i;
-	if (!first)
+	if (!first && !n_rows)
 		return false;
 	kernel.refused = kernel.refused || error;
+	if (n_rows && (!first || rows[0].after < first->op)) {
+		row_answers(error, false);
+		return true;
+	}
 	if (!error && first->kind == ZSVC_KF)
 		kernel_filter(first->ifindex, first->handle,
 			      first->op_want ? &first->op_mac : NULL);
-	if (!error && first->kind == ZSVC_KE)
-		kernel_entry(first->vid, first->op_want);
 	if (!error && first->kind == ZSVC_KA)
 		kernel_address(first);
 	zsvc_kobj_result(first, error);
@@ -531,6 +519,9 @@ static void pass_later(void)
 
 	darr_foreach_p (zsvc_kobjs, i)
 		(*i)->retry_at = 0;
+	rows_now += 60 * 1000000;
+	zfdb_table_turn(zfdb_br_table());
+	zfdb_table_send_due(zfdb_br_table());
 	pass();
 }
 
@@ -658,6 +649,8 @@ static const char *moment_wrong(void)
 	bool all_serve = true;
 
 	vrrp_serves();
+	if (rows_wrong)
+		return "a row is asked for that no frame finds";
 
 	for (unsigned int i = 0; i < kernel.n; i++) {
 		const char *why = order_wrong(i);
@@ -882,6 +875,244 @@ static const char *settle(const struct start *s)
 	}
 }
 
+/* ---- one set ---- */
+
+static const struct start one_serves = { &addr, 1, 1 };
+
+static void state_is(const char *name, enum zsvc_mac_delivery want)
+{
+	static const char *const names[] = {
+		[ZSVC_MAC_NOT_DELIVERED] = "none", [ZSVC_MAC_PENDING] = "pending",
+		[ZSVC_MAC_HELD] = "held",	   [ZSVC_MAC_ENTRY] = "entry",
+		[ZSVC_MAC_READY] = "ready",
+	};
+	const struct zsvc_delivery *d = delivery_of(0);
+	enum zsvc_mac_delivery now = d ? zsvc_delivery_state(d) : ZSVC_MAC_NOT_DELIVERED;
+
+	say(name, now == want);
+	if (now != want)
+		printf("  got: %s, want: %s\n", names[now], names[want]);
+}
+
+/* Passes and answers until nothing is asked any more */
+static void work(void)
+{
+	do
+		pass_later();
+	while (kernel_answers(0));
+}
+
+static bool refusal_shown(void)
+{
+	char why[256] = "";
+
+	return zsvc_delivery_detail(bds[0].vpls, &bds[0].vpls->anycasts[0], why, sizeof(why)) &&
+	       strstr(why, "the kernel refused the bridge's own entry");
+}
+
+/* What the node announces by what the kernel has said of the entry */
+static void entry_steps(void)
+{
+	struct zsvc_delivery *d;
+
+	begin(&one_serves);
+	pass();
+	while (!n_rows && kernel_answers(0))
+		pass();
+	state_is("the put of the entry is out", ZSVC_MAC_ENTRY);
+	row_answers(0, false);
+	state_is("the entry is in, the filter was not judged yet", ZSVC_MAC_ENTRY);
+	work();
+	state_is("the filter is out", ZSVC_MAC_READY);
+
+	entry_becomes(0, false);
+	pass();
+	state_is("somebody deletes the entry", ZSVC_MAC_READY);
+	say("it is put again", n_rows == 1);
+	row_answers(ENOSPC, false);
+	pass();
+	state_is("that is refused", ZSVC_MAC_HELD);
+	say("the refusal is shown", refusal_shown());
+	pass();
+	say("it is not tried again at once", !n_rows);
+	work();
+	state_is("the pause is over", ZSVC_MAC_READY);
+	say("no refusal is shown", !refusal_shown());
+
+	/* another set of the bridge domain takes over the address, or none */
+	serves(0, false);
+	pass();
+	say("the filter is on its way in, the entry stays", filter_asked(bridge, true) && !n_rows);
+	kernel_answers(0);
+	pass();
+	say("the filter is in, the entry goes", n_rows == 1 && kernel.entries[0]);
+	row_answers(0, true);
+	pass();
+	state_is("no clear answer", ZSVC_MAC_HELD);
+	work();
+	say("the entry has gone", !kernel.entries[0]);
+
+	/* taken over, and there is no answer for long */
+	serves(0, true);
+	pass();
+	d = (struct zsvc_delivery *)delivery_of(0);
+	say("a new put is out", n_rows == 1 && d->cur.entry_from && !d->cur.entry_late);
+	d->cur.entry_from -= ZSVC_OP_DEADLINE_MS;
+	pass();
+	say("it is late, and that is said", n_rows == 1 && d->cur.entry_late);
+	state_is("it is still waited for", ZSVC_MAC_ENTRY);
+	work();
+	state_is("the late answer counts", ZSVC_MAC_READY);
+	say("nothing is waited for", !d->cur.entry_from);
+}
+
+/* The set goes: nobody asks for the entry any more */
+static void set_goes(const char *name, bool serving, bool own_address)
+{
+	const struct start s = { &addr, 1, serving };
+	char what[128];
+
+	begin(&s);
+	if (own_address) {
+		memcpy(bridge->hw_addr, &addr, ETH_ALEN);
+		bridge->hw_addr_len = ETH_ALEN;
+	}
+	(void)settle(&s);
+	snprintfrr(what, sizeof(what), "%s: the entry is as the node", name);
+	say(what, kernel.entries[0] == serving && zfdb_gw_count() == 1);
+	bds[0].vpls->external_sets = 0;
+	work();
+	work();
+	snprintfrr(what, sizeof(what), "%s: %s", name,
+		   own_address ? "the bridge has the entry of its address" : "no entry is left");
+	say(what, kernel.entries[0] == own_address);
+	snprintfrr(what, sizeof(what), "%s: nothing is left to know", name);
+	say(what, !zfdb_gw_count() && !filter_at(bridge, HANDLE) && !kernel_drops(bridge));
+	bridge->hw_addr_len = 0;
+}
+
+/* A bridge domain gets another VNI: the routes of both instances are looked at again */
+static void vni_changes(void)
+{
+	struct zsvc_vpls *bd = bds[0].vpls;
+	struct zebra_if *vxlan = if_lookup_by_name("vx10", VRF_DEFAULT)->info;
+	vni_t *vni = &vxlan->l2info.vxl.vni_info.vni.vni;
+
+	instances[0].vni = VNI;
+	instances[1].vni = VNI + 5;
+	begin(&one_serves);
+	(void)settle(&one_serves);
+	instances_told = 0;
+	pass();
+	say("nothing changes, no instance is told", !instances_told);
+	*vni = VNI + 5;
+	bd->domains[0].vni = VNI + 5;
+	zsvc_vni_ref(VNI + 5, bd);
+	pass();
+	say("another VNI, the old and the new instance are told", instances_told == 3);
+	say("the MAC is the gateway's in the new one alone",
+	    zsvc_vni_mac_delivery(VNI, &addr) == ZSVC_MAC_NOT_DELIVERED &&
+		    zsvc_vni_mac_delivery(VNI + 5, &addr) == ZSVC_MAC_READY);
+	*vni = VNI;
+	bd->domains[0].vni = VNI;
+	zsvc_vni_unref(VNI + 5, bd);
+	services_reset();
+	memset(instances, 0, sizeof(instances));
+}
+
+/*
+ * A filter that an earlier zebra left, and no set is there that could want it.
+ * The filter is all that is left to see of the set, whose node stood by: the
+ * bridge has no entry for the MAC, or one that somebody has put.
+ */
+struct left {
+	const char *name;
+	bool filters;
+	bool own_address;
+	bool entry;
+	unsigned int refusals;
+};
+
+static void filter_left_case(const struct left *l)
+{
+	struct interface *at = l->filters ? svi : bridge;
+	const bool *entry = &kernel.entries[l->filters];
+	const struct start s = { &addr };
+	unsigned int asked = 0;
+	char what[128];
+
+	begin(&s);
+	zrouter.mgmt_config_ready = false;
+	filters_known = false;
+	filtering(l->filters);
+	kernel.entries[l->filters] = l->entry;
+	if (l->own_address) {
+		memcpy(bridge->hw_addr, &addr, ETH_ALEN);
+		bridge->hw_addr_len = ETH_ALEN;
+	}
+	kernel_filter(at->ifindex, HANDLE, &addr);
+	filter_found(at, HANDLE, &addr);
+	pass();
+	snprintfrr(what, sizeof(what), "%s: it stays until the configuration is there", l->name);
+	say(what, filter_at(at, HANDLE) && !filter_at(at, HANDLE)->op);
+
+	zrouter.mgmt_config_ready = true;
+	pass();
+	snprintfrr(what, sizeof(what), "%s: it stays until all filters are read", l->name);
+	say(what, filter_at(at, HANDLE) && !filter_at(at, HANDLE)->op);
+
+	filters_known = true;
+	pass();
+	snprintfrr(what, sizeof(what), "%s: then it goes, and the entry is judged", l->name);
+	say(what, filter_goes(at, HANDLE) && n_rows == 1);
+	for (unsigned int i = 0; i < l->refusals; i++) {
+		if (filter_goes(at, HANDLE))
+			zsvc_kobj_result(filter_at(at, HANDLE), EBUSY);
+		while (n_rows) {
+			row_answers(0, false);
+			asked++;
+		}
+		pass_later();
+	}
+	snprintfrr(what, sizeof(what), "%s: the entry is judged once", l->name);
+	say(what, asked == !!l->refusals && (!l->refusals || !zfdb_gw_count()));
+	work();
+	work();
+	snprintfrr(what, sizeof(what), "%s: %s", l->name,
+		   l->own_address ? "the bridge has the entry of its address" : "no entry is left");
+	say(what, *entry == l->own_address);
+	snprintfrr(what, sizeof(what), "%s: nothing of it is left to know", l->name);
+	say(what, !filter_at(at, HANDLE) && !kernel_drops(at) && !zfdb_gw_count());
+	bridge->hw_addr_len = 0;
+}
+
+static void filter_left(void)
+{
+	static const struct left cases[] = {
+		{ "a left filter, the bridge is the SVI", false },
+		{ "a left filter, the SVI is above the bridge", true },
+		{ "a left filter and an entry", false, false, true },
+		{ "a left filter and an entry in the VLAN", true, false, true },
+		{ "a left filter for the bridge's address", false, true },
+		{ "a left filter for the bridge's address in the VLAN", true, true },
+		{ "a left filter that does not go at once", false, true, false, 3 },
+		{ "a left filter in the VLAN that does not go at once", true, false, true, 3 },
+	};
+	struct interface *other = dev_new("other0", ZEBRA_IF_OTHER, NULL);
+
+	for (unsigned int i = 0; i < array_size(cases); i++)
+		filter_left_case(&cases[i]);
+
+	services_reset();
+	filter_found(other, HANDLE, &addr);
+	zrouter.mgmt_config_ready = true;
+	filters_known = true;
+	pass();
+	say("a left filter on no SVI: it stays",
+	    filter_at(other, HANDLE) && !filter_at(other, HANDLE)->op);
+	say("a left filter on no SVI: nothing is asked of the bridge", !n_rows && !zfdb_gw_count());
+}
+
 /*
  * The bridge is the SVI of two bridge domains whose sets have one MAC. The
  * node serves both, one or none: it announces the MAC only if no filter of
@@ -1058,18 +1289,20 @@ int main(int argc, char **argv)
 	zebra_if_init();
 	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
 	(void)zebra_vrf_alloc(vrf);
-	br = if_get_by_name("br", VRF_DEFAULT, VRF_DEFAULT_NAME);
-	if_set_index(br, 7);
-	zebra_ns_link_ifp(zebra_ns_get(), br);
-	((struct zebra_if *)br->info)->zif_type = ZEBRA_IF_BRIDGE;
-
-	entry();
-
 	bridge = dev_new("br1", ZEBRA_IF_BRIDGE, NULL);
+	(void)zebra_l2_bridge_if_add(bridge);
+	dev_told(bridge);
+	rows_new();
 	svi = svi_new("br1.10", VLAN);
 	vpls = vpls_new("one", "vx10", VNI, VLAN);
-	filter_left();
 	bds_new();
+	filter_left();
+	entry_steps();
+	set_goes("a set that serves goes", true, false);
+	set_goes("a set that stands by goes", false, false);
+	set_goes("a set that stands by goes, the bridge's address", false, true);
+	set_goes("a set that serves goes, the bridge's address", true, true);
+	vni_changes();
 	/* each refusal of the many below is a warning */
 	zlog_startup_end();
 	one_svi();

@@ -93,10 +93,6 @@ struct zfdb_br_wish zfdb_br_wish(const struct zfdb_br_facts *facts, bool *asleep
 	*asleep = facts->no_vlan;
 	if (facts->no_vlan || facts->stopping)
 		return wish;
-	/* the entry replaces the row in place, or the add is refused and it was never gone */
-	*asleep = facts->gateway == ZFDB_BR_GATEWAY_COMES;
-	if (facts->gateway != ZFDB_BR_GATEWAY_NONE)
-		return wish;
 	if (!facts->l2.there && !facts->l3.there)
 		return wish;
 	wish.want = ZFDB_BR_NONE;
@@ -1328,6 +1324,11 @@ void zfdb_br_table_pass_ends(struct zfdb_table *table)
 			zfdb_table_kick(table, &key);
 		}
 	}
+}
+
+unsigned int zfdb_br_table_gateways(const struct zfdb_table *table)
+{
+	return zfdb_gws_count(&table->gws);
 }
 
 void zfdb_br_table_entry_heard(struct zfdb_table *table, const struct zfdb_key *key, bool there)

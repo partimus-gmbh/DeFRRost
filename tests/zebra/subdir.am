@@ -871,7 +871,7 @@ endif
 tests_zebra_test_zebra_evpn_fdb_wire_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_fdb_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_fdb_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
-	-Wl,--wrap=dplane_nh_fdb_add -Wl,--wrap=dplane_nhg_fdb_add -Wl,--wrap=dplane_nh_fdb_del -Wl,--wrap=zsvc_bridge_entry \
+	-Wl,--wrap=dplane_nh_fdb_add -Wl,--wrap=dplane_nhg_fdb_add -Wl,--wrap=dplane_nh_fdb_del -Wl,--wrap=zsvc_vni_mac_delivery -Wl,--wrap=zsvc_irb_devices_schedule \
 	-Wl,--wrap=dplane_fdb_read_specific_mac -Wl,--wrap=zsvc_vni_default_gateway_as_static -Wl,--wrap=zsvc_adv_begin \
 	-Wl,--wrap=zsvc_adv_warn_delay -Wl,--wrap=zsvc_adv_desired
 tests_zebra_test_zebra_evpn_fdb_wire_LDADD = \
@@ -897,15 +897,15 @@ tests_zebra_test_zebra_fpm_router_mac_LDADD = \
 tests_zebra_test_zebra_fpm_router_mac_SOURCES = tests/zebra/test_zebra_fpm_router_mac.c
 EXTRA_DIST += tests/zebra/test_zebra_fpm_router_mac.py
 
-# what the bridge's row of a MAC hears of a gateway's entry, all of zebra but
+# what the services ask of the bridge's row of a gateway's MAC, all of zebra but
 # its main() and with the services in the program's own file
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_services_entry
 endif
 tests_zebra_test_zebra_services_entry_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_services_entry_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_services_entry_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zfdb_kick_entry \
-	-Wl,--wrap=dplane_bridge_local_mac_update -Wl,--wrap=dplane_fdb_read_specific_mac \
+tests_zebra_test_zebra_services_entry_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
+	-Wl,--wrap=zebra_evpn_lookup -Wl,--wrap=zebra_evpn_rcv_owner_changed \
 	-Wl,--wrap=dplane_tc_qdisc_install -Wl,--wrap=dplane_tc_filter_add \
 	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=zebra_tc_filters_known \
 	-Wl,--wrap=zebra_tc_filters_known_on -Wl,--wrap=dplane_intf_addr_request \

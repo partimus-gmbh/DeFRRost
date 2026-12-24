@@ -98,13 +98,8 @@ enum fault {
 	FAULT_OVERLAP_GOES_TOGETHER,
 	FAULT_PLAIN_HOST_NOT_KICKED,
 	FAULT_LONE_ROW_KICKS_NOBODY,
-	FAULT_UNWANTED_ENTRY_HOLDS,
-	FAULT_ENTRY_COMES_IS_SENT,
-	FAULT_ENTRY_PASSES,
-	FAULT_DEVICES_ROW_DOES_NOT_SLEEP,
 	FAULT_BGPD_AWAY,
 	FAULT_UNMAPPED_HAS_A_KEY,
-	FAULT_STOP_ASKS_THE_GATEWAY,
 	FAULT_STOP_WANTS_NONE,
 	FAULT_STOP_COMES_LATE,
 	FAULT_STOP_SENDS_VLAN0,
@@ -270,24 +265,6 @@ static void knl_age(struct knl *k, ifindex_t port)
 		if (k->there[v] && k->row[v].state == DYN && !k->row[v].extern_learn &&
 		    (!port || k->row[v].port == port))
 			knl_remove(k, v, false);
-}
-
-/* The bridge's own entry for the MAC of a gateway: it takes the place of any row */
-static bool knl_entry(struct knl *k, int vlan, bool add)
-{
-	int refuse = k->refuse;
-
-	k->refuse = 0;
-	if (refuse)
-		return false;
-	if (add) {
-		k->there[vlan] = true;
-		k->row[vlan] = row_make(BRIDGE, LOC, false, false, false, false);
-		knl_tell(k, vlan, false, false);
-	} else if (k->there[vlan] && k->row[vlan].state == LOC && k->row[vlan].on_bridge) {
-		knl_remove(k, vlan, false);
-	}
-	return true;
 }
 
 /* ---- the functions, each with its planted faults ---- */
@@ -706,9 +683,8 @@ static struct zfdb_br_wish wish_ref(const struct zfdb_br_facts *f, bool *asleep)
 	bool local = l2->there && l2->place == ZFDB_DEV_PLACE_LOCAL;
 	bool shared = local && l2->peer_static && !l2->gateway;
 
-	*asleep = f->no_vlan || (!f->stopping && f->gateway == ZFDB_BR_GATEWAY_COMES);
-	if (*asleep || f->stopping || f->gateway == ZFDB_BR_GATEWAY_IN ||
-	    (!l2->there && !l3->there) || (local && l2->gateway) ||
+	*asleep = f->no_vlan;
+	if (*asleep || f->stopping || (!l2->there && !l3->there) || (local && l2->gateway) ||
 	    (shared && (l2->frozen || l2->goes.at == ZFDB_PLACE_NOWHERE))) {
 		wish.want = ZFDB_BR_RELEASE;
 		return wish;
@@ -744,7 +720,7 @@ static const char *check_wishes(void)
 						      ZFDB_DEV_PLACE_LOCAL };
 
 	wish_starts = 0;
-	for (unsigned int at = 0; at < 3 * 1024 * 5 * 3 * 4 * 2; at++) {
+	for (unsigned int at = 0; at < 3 * 1024 * 5 * 4 * 2; at++) {
 		unsigned int bits = at % 1024, n = at / 1024;
 		struct zfdb_br_facts f = {};
 		struct zfdb_br_wish wish, ref;
@@ -771,8 +747,6 @@ static const char *check_wishes(void)
 			f.l3.to.to = ZFDB_DEV_TO_NONE;
 		f.l3.to_refused = n % 5 == 3;
 		n /= 5;
-		f.gateway = n % 3;
-		n /= 3;
 		f.stopping = n & 1;
 		f.no_vlan = n & 2;
 		if (n & 4)
@@ -1009,16 +983,16 @@ enum route {
 	ROUTE_A,
 };
 
-enum item_kind { I_MSG, I_READ, I_ANSWER, I_FILTER, I_PORT, I_ENTRY };
+enum item_kind { I_MSG, I_READ, I_ANSWER, I_FILTER, I_PORT };
 
 /* What zebra's main thread has not read yet, in order */
 struct item {
 	enum item_kind kind;
 	/* I_READ: the host has spoken since the last route */
 	bool fresh;
-	/* I_FILTER: the bridge filters now. I_ENTRY: the kernel took it */
+	/* I_FILTER: the bridge filters now */
 	bool on;
-	/* I_PORT: msg.row.port is not in the bridge, is down. I_ENTRY: left, it has gone */
+	/* I_PORT: msg.row.port is not in the bridge, is down */
 	bool left;
 	bool down;
 	int key;
@@ -1028,7 +1002,7 @@ struct item {
 	bool forgotten;
 };
 
-enum work_kind { W_OPERATION, W_READ, W_ENTRY_ADD, W_ENTRY_DELETE, W_DEVICE };
+enum work_kind { W_OPERATION, W_READ, W_DEVICE };
 
 /* What the dataplane thread has not carried out yet, in order */
 struct work {
@@ -1071,10 +1045,8 @@ struct world {
 	bool router;
 	/* the kernel refuses the device's row */
 	bool refused;
-	/* the MAC is a gateway's, and the entry of the services code */
+	/* the node announces the MAC for a gateway of its own */
 	bool gateway;
-	enum zfdb_br_gateway entry;
-	int entries_out;
 	/* the device's rows of the L2 and of the L3 instance: due, sent, in the kernel */
 	bool dev_due[2];
 	bool dev[2];
@@ -1216,7 +1188,6 @@ static struct zfdb_br_wish wish_now(const struct world *w, int key, bool *asleep
 {
 	struct zfdb_br_facts f = {
 		.no_vlan = !key && w->filtering && fault != FAULT_VLAN0_IS_SENT,
-		.gateway = w->entry,
 		.stopping = w->stopping,
 	};
 	struct zfdb_br_wish wish;
@@ -1225,10 +1196,6 @@ static struct zfdb_br_wish wish_now(const struct world *w, int key, bool *asleep
 		f.stopping = w->stopped;
 	if (fault == FAULT_STOP_SENDS_VLAN0 && w->stopped)
 		f.no_vlan = false;
-	if (fault == FAULT_STOP_ASKS_THE_GATEWAY && w->entry != ZFDB_BR_GATEWAY_NONE)
-		f.stopping = false;
-	if (fault == FAULT_ENTRY_COMES_IS_SENT && w->entry == ZFDB_BR_GATEWAY_COMES)
-		f.gateway = ZFDB_BR_GATEWAY_NONE;
 	if ((key == w->filtering || fault == FAULT_OLD_PLACE_ASKS_THE_NEW) &&
 	    (!w->unmapped || fault == FAULT_UNMAPPED_HAS_A_KEY) &&
 	    (!w->bgpd_away || fault != FAULT_BGPD_AWAY)) {
@@ -1342,8 +1309,6 @@ static void step(struct world *w, int key, struct zfdb_br_event *ev)
 		     w->left[todo.op.wish.port]) ||
 		    w->left[todo.op.unlearn])
 			wrong(w, "an operation names a port that is not in the bridge");
-		if (!w->stopping && w->entry == ZFDB_BR_GATEWAY_COMES)
-			wrong(w, "an operation while the entry of a gateway comes");
 		say(w, key, &todo, &told);
 		work.stop = w->stopping;
 		work.op.local_goes = !w->gateway;
@@ -1408,13 +1373,9 @@ static void send_dev(struct world *w, int instance)
 {
 	bool on = dev_wished(w, instance);
 
-	if (!w->dev_due[instance] ||
-	    (w->entry == ZFDB_BR_GATEWAY_COMES && fault != FAULT_DEVICES_ROW_DOES_NOT_SLEEP))
+	if (!w->dev_due[instance])
 		return;
 	w->dev_due[instance] = false;
-	/* the bridge's row stays until the kernel has the entry, or for good */
-	if (w->entry == ZFDB_BR_GATEWAY_COMES && w->dev[0])
-		wrong(w, "the bridge sends frames to a device that has no row");
 	if (on == w->dev[instance] || (!on && synced(w) && fault == FAULT_DEVICES_ROW_STAYS))
 		return;
 	/* where the VNI is now, what of the bridge still leads there goes in front */
@@ -1577,19 +1538,11 @@ static bool work_one(struct world *w, int passes)
 		    row->port > PORT_C)
 			return false;
 		for (int i = at; i < w->n_item; i++)
-			if (w->item[i].kind == I_ANSWER || w->item[i].kind == I_READ ||
-			    w->item[i].kind == I_ENTRY)
+			if (w->item[i].kind == I_ANSWER || w->item[i].kind == I_READ)
 				return false;
 	}
 	if (!w->n_work)
 		return false;
-	if (fault == FAULT_ENTRY_PASSES && w->n_work > 1 && w->work[1].kind == W_ENTRY_ADD &&
-	    work.kind == W_OPERATION) {
-		struct work first = w->work[1];
-
-		w->work[1] = work;
-		work = first;
-	}
 	memmove(&w->work[0], &w->work[1], sizeof(w->work[0]) * (WORKS - 1));
 	memset(&w->work[WORKS - 1], 0, sizeof(w->work[0]));
 	w->n_work--;
@@ -1604,18 +1557,6 @@ static bool work_one(struct world *w, int passes)
 			break;
 		memmove(&w->item[at + 1], &w->item[at], sizeof(read) * passes);
 		w->item[at] = read;
-		break;
-	case W_ENTRY_ADD:
-		push(w, (struct item){ .kind = I_ENTRY,
-				       .key = work.key,
-				       .on = knl_entry(&w->k, work.key, true) });
-		break;
-	case W_ENTRY_DELETE:
-		/* the services code tries again what the kernel refused */
-		if (!knl_entry(&w->k, work.key, false) && !w->gateway)
-			work_push(w, work);
-		else
-			push(w, (struct item){ .kind = I_ENTRY, .key = work.key, .left = true });
 		break;
 	case W_DEVICE:
 		w->k_dev[work.key] = work.on;
@@ -1753,16 +1694,6 @@ static void read_one(struct world *w)
 		if (w->local && w->port == port)
 			kick(w, w->filtering, 0, false);
 		break;
-	case I_ENTRY:
-		if (item.left) {
-			kick(w, item.key, 0, false);
-			break;
-		}
-		if (--w->entries_out || !w->gateway)
-			break;
-		w->entry = item.on ? ZFDB_BR_GATEWAY_IN : ZFDB_BR_GATEWAY_NONE;
-		kick(w, item.key, 0, false);
-		break;
 	}
 }
 
@@ -1798,6 +1729,7 @@ static void set_route(struct world *w, enum route route)
 		work_push(w, (struct work){ .kind = W_READ, .key = w->filtering });
 }
 
+/* The node announces the MAC for a gateway of its own, or no more */
 static void set_gateway(struct world *w, bool on)
 {
 	int key = w->filtering;
@@ -1807,15 +1739,10 @@ static void set_gateway(struct world *w, bool on)
 	w->local = false;
 	w->inactive = false;
 	w->port = 0;
-	w->entry = on ? ZFDB_BR_GATEWAY_COMES : ZFDB_BR_GATEWAY_NONE;
-	w->entries_out += on;
-	work_push(w, (struct work){ .kind = on ? W_ENTRY_ADD : W_ENTRY_DELETE, .key = key });
 	if (on)
 		kick(w, key, unlearn, false);
 	else
 		set_route(w, w->route);
-	if (!on && fault == FAULT_UNWANTED_ENTRY_HOLDS)
-		w->entry = ZFDB_BR_GATEWAY_IN;
 }
 
 /* zebra starts anew and finds what is in the kernel */
@@ -1918,8 +1845,7 @@ static bool event_inside(struct world *w, int event)
 		if (one_is_forgotten(w))
 			return false;
 		if (w->stopped || (w->obj[0].state != ZFDB_DUE && w->obj[1].state != ZFDB_DUE &&
-				   ((!dev_is_due(w, 0) && !dev_is_due(w, 1)) ||
-				    w->entry == ZFDB_BR_GATEWAY_COMES)))
+				   !dev_is_due(w, 0) && !dev_is_due(w, 1)))
 			return false;
 		send_due(w);
 		return true;
@@ -2078,16 +2004,14 @@ static void world_always(struct world *w)
 	bool leads = w->k.there[w->k.filtering] && (there->port == NET || there->port == NET2);
 
 	if (leads && !w->k_dev[there->port == NET2]) {
-		if (!w->gap && !w->refused && !w->stopping && !w->k.copies &&
-		    w->entry == ZFDB_BR_GATEWAY_NONE)
+		if (!w->gap && !w->refused && !w->stopping && !w->k.copies)
 			wrong(w, "the bridge's row leads to a device that has none");
 	} else if (!w->n_work && !key_is_out(w, 0) && !key_is_out(w, 1)) {
 		w->gap = false;
 	}
 
 	if (w->obj[key].state != ZFDB_SETTLED || !w->k.there[key] || !row->extern_learn ||
-	    key_is_out(w, key) || w->k.filtering != w->filtering || w->stopping ||
-	    w->entry == ZFDB_BR_GATEWAY_COMES)
+	    key_is_out(w, key) || w->k.filtering != w->filtering || w->stopping)
 		return;
 	if ((row->port == NET && !w->dev[0]) || (row->port == NET2 && !w->dev[1]))
 		wrong(w, "the bridge sends frames to a device that has no row");
@@ -2099,11 +2023,6 @@ static void check_row(struct world *w, const struct zfdb_br_row *row)
 	bool learned = row && row->port <= PORT_C;
 	bool at_net = row && (row->port == NET || row->port == NET2);
 
-	if (w->entry == ZFDB_BR_GATEWAY_IN) {
-		if (!row || row->port != BRIDGE || row->state != LOC)
-			wrong(w, "the entry of a gateway is not there");
-		return;
-	}
 	if (w->gateway || w->unmapped) {
 		if (at_net || (learned && row->state != DYN))
 			wrong(w, "a row of zebra that nobody wants");
@@ -2304,8 +2223,7 @@ static void pack_world(struct packed *p, const struct world *w)
 
 	pack(p, BITS(w->local, w->inactive, w->filtering, w->router) |
 			BITS(w->refused, w->gateway, w->stopping, w->stopped) << 4);
-	assert(w->entries_out < 16);
-	pack(p, w->entry | w->entries_out << 2 | w->gap << 6 | w->no_group << 7);
+	pack(p, w->gap << 6 | w->no_group << 7);
 	pack(p, BITS(dev_is_due(w, 0), dev_is_due(w, 1), w->k_dev[0], w->k_dev[1]));
 	pack(p, BITS(w->stray | w->nobody, w->dev[0], w->dev[1], false) |
 			BITS(w->host_fresh, w->k.refuse > 0, w->k.filtering, w->stale) << 4);
@@ -2499,17 +2417,17 @@ static const struct walk_of {
 } walks[] = {
 	{ "all: three segments, a host and a flush",
 	  EVENTS | PORTS(E_ROUTE_A) | PORTS(E_HOST_A) | EVENT(E_AGE) | EVENT(E_FLUSH), 6, false,
-	  806480 },
+	  806479 },
 	{ "all: a port that goes down or leaves the bridge",
 	  EVENTS | PORTS(E_HOST_A) | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_FLUSH) |
 		  EVENT(E_AGE),
-	  6, false, 2705766 },
+	  6, false, 2705789 },
 	{ "all: a segment without its port, and without a group",
 	  EVENTS | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_GROUP) | EVENT(E_REFUSED), 6,
-	  false, 800031 },
+	  false, 800055 },
 	{ "all: a gateway and the stop",
 	  EVENTS | EVENT(E_GATEWAY) | EVENT(E_NO_MEMORY) | EVENT(E_REFUSED) | EVENT(E_STOP), 6,
-	  false, 660926 },
+	  false, 404736 },
 	{ "all: the MAC of a router, a sticky one and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_ROUTER) | EVENT(E_NO_MEMORY) |
 		  EVENT(E_REFUSED) | EVENT(E_STOP),
@@ -2517,7 +2435,7 @@ static const struct walk_of {
 	{ "all: answers that do not come",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_HOST_B) | EVENT(E_FLUSH) | EVENT(E_ROUTER) |
 		  EVENT(E_LOST) | EVENT(E_LOST_DONE),
-	  6, false, 2675557 },
+	  6, false, 2675556 },
 	{ "all: bgpd is away, a VNI without a VLAN, a restart",
 	  EVENTS | EVENT(E_AGE) | EVENT(E_BGPD) | EVENT(E_UNMAP) | EVENT(E_RESTART), 5, false,
 	  48348 },
@@ -2652,22 +2570,10 @@ static const struct {
 	      "a host is known and has no row on its port", DONE(E_HOST_A), DONE(E_FILTER)),
 	ORDER("a static row behind a restart", FAULT_LONE_ROW_KICKS_NOBODY,
 	      "a host's row does not age", DONE(E_ROUTE_A), DONE(E_RESTART)),
-	ORDER("a gateway that is none any more", FAULT_UNWANTED_ENTRY_HOLDS,
-	      "the entry of a gateway is not there", DONE(E_GATEWAY), DONE(E_GATEWAY)),
-	ORDER("a gateway's entry that comes", FAULT_ENTRY_COMES_IS_SENT,
-	      "an operation while the entry of a gateway comes", DONE(E_GATEWAY)),
-	ORDER("the entry behind an operation that is out", FAULT_ENTRY_PASSES,
-	      "the entry of a gateway is not there", E_ROUTE_REMOTE, E_SEND, DONE(E_GATEWAY)),
-	ORDER("the device's row while the entry comes", FAULT_DEVICES_ROW_DOES_NOT_SLEEP,
-	      "the bridge sends frames to a device that has no row", DONE(E_ROUTE_REMOTE),
-	      DONE(E_GATEWAY)),
 	ORDER("bgpd is away", FAULT_BGPD_AWAY, "a remote MAC has no such row on the VXLAN port",
 	      DONE(E_ROUTE_REMOTE), DONE(E_BGPD)),
 	ORDER("a VNI without a VLAN", FAULT_UNMAPPED_HAS_A_KEY, "a row of zebra that nobody wants",
 	      DONE(E_ROUTE_REMOTE), DONE(E_UNMAP)),
-	ORDER("the stop while an entry is refused", FAULT_STOP_ASKS_THE_GATEWAY,
-	      "the stop left a row on a VXLAN port", DONE(E_ROUTE_REMOTE), E_GATEWAY, E_NO_MEMORY,
-	      DONE(E_STOP)),
 	ORDER("the stop with the host of a segment", FAULT_STOP_WANTS_NONE,
 	      "the stop took a host's row", DONE(E_ROUTE_A), DONE(E_STOP)),
 	ORDER("the tables go in front of the last sending", FAULT_STOP_COMES_LATE,
@@ -3146,7 +3052,7 @@ int main(int argc, char **argv)
 	test_overlap();
 	test_table();
 	test_table_ends();
-	check_alone("wish: every value of what it is made of", check_wishes, &wish_starts, 368640);
+	check_alone("wish: every value of what it is made of", check_wishes, &wish_starts, 122880);
 	check_alone("message: every one, operation that is out and place of the MAC", check_heard,
 		    &word_starts, 86400);
 	check_alone("words: three wishes in any order, a FIB has the last one", check_words,

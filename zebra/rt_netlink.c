@@ -4284,25 +4284,19 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data, size
 			  ? RTM_NEWNEIGH : RTM_DELNEIGH;
 
 	update_flags = dplane_ctx_mac_get_update_flags(ctx);
-	if (update_flags & DPLANE_MAC_REMOTE) {
-		flags = NTF_MASTER | NTF_SELF;
-		state = NUD_REACHABLE;
-		if (dplane_ctx_mac_is_sticky(ctx)) {
-			/* NUD_NOARP prevents the entry from expiring */
-			state |= NUD_NOARP;
-			/* sticky the entry from moving */
-			flags |= NTF_STICKY;
-		} else {
-			flags |= NTF_EXT_LEARNED;
-		}
-		if (update_flags & DPLANE_MAC_SELF_ONLY)
-			flags &= ~NTF_MASTER;
+	assert(update_flags & DPLANE_MAC_REMOTE);
+	flags = NTF_MASTER | NTF_SELF;
+	state = NUD_REACHABLE;
+	if (dplane_ctx_mac_is_sticky(ctx)) {
+		/* NUD_NOARP prevents the entry from expiring */
+		state |= NUD_NOARP;
+		/* sticky the entry from moving */
+		flags |= NTF_STICKY;
 	} else {
-		/* bridge fdb add MAC dev BRIDGE self local [vlan VID] */
-		assert(update_flags & DPLANE_MAC_BRIDGE_LOCAL);
-		flags = NTF_SELF;
-		state = NUD_PERMANENT;
+		flags |= NTF_EXT_LEARNED;
 	}
+	if (update_flags & DPLANE_MAC_SELF_ONLY)
+		flags &= ~NTF_MASTER;
 
 	nhg_id = dplane_ctx_mac_get_nhg_id(ctx);
 	vtep_ip = *(dplane_ctx_mac_get_vtep_ip(ctx));
@@ -4317,13 +4311,12 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data, size
 		else
 			vid_buf[0] = '\0';
 
-		zlog_debug("Tx %s family %s IF %s(%u)%s %sMAC %pEA dst %pIA nhg %u%s%s%s seq %d",
+		zlog_debug("Tx %s family %s IF %s(%u)%s %sMAC %pEA dst %pIA nhg %u%s%s seq %d",
 			   nl_msg_type_to_str(cmd), nl_family_to_str(AF_BRIDGE),
 			   dplane_ctx_get_ifname(ctx), dplane_ctx_get_ifindex(ctx), vid_buf,
 			   dplane_ctx_mac_is_sticky(ctx) ? "sticky " : "", mac, &vtep_ip, nhg_id,
 			   (update_flags & DPLANE_MAC_REMOTE) ? " rem" : "",
 			   (update_flags & DPLANE_MAC_SELF_ONLY) ? " self_only" : "",
-			   (update_flags & DPLANE_MAC_BRIDGE_LOCAL) ? " bridge_local" : "",
 			   /* netlink_batch_add_msg() stamps this seq on the
 			    * message, so a kernel error for it can be matched
 			    * to this line (the kernel text carries no MAC).

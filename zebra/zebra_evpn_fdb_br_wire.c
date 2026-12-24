@@ -344,7 +344,6 @@ static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_b
 	if (br_if) {
 		facts.no_vlan = !key->vlan && call_no_vlan(arg, key);
 		speakers = zfdb_br_speakers(br_if, key->vlan);
-		facts.gateway = zsvc_bridge_entry(key->ifindex, key->vlan, &key->mac, NULL);
 	}
 	if (speakers.l2)
 		facts.l2 = claim_mac(speakers.l2, key, br_if);
@@ -383,19 +382,15 @@ static int device_has_mac(struct interface *ifp, void *arg)
 }
 
 /*
- * Whether a local row on the bridge may make room: one of the services that
- * nobody wants, or one that no device explains. The devices are asked only
- * once such a row was in the way: that is a walk over all of them.
+ * Whether a local row on the bridge may make room, where no set has a say:
+ * one that no device explains. The devices are asked only once such a row was
+ * in the way: that is a walk over all of them.
  */
 static bool local_goes(const struct zfdb_key *key)
 {
 	const struct zfdb_br_obj *obj = zfdb_br_table_find(&br_rows.table, key);
 	struct own_walk walk = { .key = key };
-	bool unwanted;
 
-	zsvc_bridge_entry(key->ifindex, key->vlan, &key->mac, &unwanted);
-	if (unwanted)
-		return true;
 	if (!obj || obj->last.outcome != ZFDB_BR_REFUSED || obj->last.err)
 		return false;
 	zebra_ns_ifp_walk_all(device_has_mac, &walk);
@@ -404,7 +399,9 @@ static bool local_goes(const struct zfdb_key *key)
 
 static uint32_t call_send(void *arg, const struct zfdb_key *key, struct zfdb_br_do *todo)
 {
-	static const char *const wants[] = { "none", "net", "access", "host", "release" };
+	static const char *const wants[] = { "none", "net", "access", "host", "release", "own" };
+	static const char *const asks[] = { "", ", gateway leave", ", gateway on",
+					    ", gateway off" };
 	const struct zfdb_br_wish *wish = &todo->op.wish;
 
 	if (wish->want == ZFDB_BR_NET || wish->want == ZFDB_BR_ACCESS)
@@ -414,10 +411,10 @@ static uint32_t call_send(void *arg, const struct zfdb_key *key, struct zfdb_br_
 		zfdb_dev_send_first(if_lookup_by_index_per_ns(zebra_ns_get(), wish->port),
 				    wish->vni, &key->mac);
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("bridge row of MAC %pEA VLAN %u on %u: %s port %u%s%s, unlearn %u",
+		zlog_debug("bridge row of MAC %pEA VLAN %u on %u: %s port %u%s%s, unlearn %u%s",
 			   &key->mac, key->vlan, key->ifindex, wants[wish->want], wish->port,
 			   wish->sticky ? " sticky" : "", wish->inactive ? " inactive" : "",
-			   todo->op.unlearn);
+			   todo->op.unlearn, asks[todo->op.gateway]);
 	return zevpn_req_fdb_br(br_rows.req_class, key, &todo->op, todo->say, todo->n_say);
 }
 
@@ -509,6 +506,12 @@ static void call_refused(void *arg, const struct zfdb_key *key, const struct zfd
 {
 	const struct interface *br_if = bridge_of(key);
 
+	if (wish->want == ZFDB_BR_OWN) {
+		zlog_warn("The kernel refused the own entry of bridge %s for the gateway's MAC %pEA VLAN %u: %s. The bridge does not deliver the MAC to this node. It is tried again, further ones with this error are counted only",
+			  br_if ? br_if->name : "zebra does not have", &key->mac, key->vlan,
+			  safe_strerror(err));
+		return;
+	}
 	zlog_warn("The kernel refused the entry of MAC %pEA VLAN %u on bridge %s to port %s: %s. It is tried again, further ones with this error are counted only",
 		  &key->mac, key->vlan, br_if ? br_if->name : "zebra does not have",
 		  ifindex2ifname(wish->port, VRF_DEFAULT), safe_strerror(err));
@@ -532,11 +535,23 @@ static const struct zfdb_br_calls calls = {
 	.ended = call_ended,
 };
 
+static struct zfdb_gw gw_of(const struct zfdb_key *key)
+{
+	const struct zfdb_br_obj *obj = zfdb_br_table_find(&br_rows.table, key);
+
+	return obj && obj->gw ? *obj->gw : (struct zfdb_gw){};
+}
+
 static void answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
 {
 	const struct dplane_fdb_br *br = dplane_ctx_get_fdb_br(ctx);
+	struct zfdb_gw before = gw_of(&br->key), now;
 
 	zfdb_br_table_answer(&br_rows.table, &br->key, id, &br->op.result);
+	/* the next step of the set goes by what is known now */
+	now = gw_of(&br->key);
+	if (now.known != before.known || now.err != before.err || now.there != before.there)
+		zsvc_irb_devices_schedule();
 }
 
 /* NULL once zebra has ended */
@@ -582,18 +597,57 @@ void zfdb_br_kick_mac(const struct zevpn_binding *binding, const struct ethaddr 
 		zfdb_br_table_kick(table, &key, place.port ? &place : NULL, false);
 }
 
-void zfdb_kick_entry(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac)
+static struct zfdb_key gw_key(ifindex_t bridge, vlanid_t vlan, const struct ethaddr *mac)
 {
-	struct zfdb_br_speakers speakers;
+	return (struct zfdb_key){
+		.ifindex = bridge,
+		.incarnation = zevpn_dev_live_incarnation(bridge),
+		.vlan = vlan,
+		.mac = *mac,
+	};
+}
 
-	if (!br_if || !br_if->info)
-		return;
-	zfdb_br_kick(br_if, vlan, mac, 0, false);
-	speakers = zfdb_br_speakers(br_if, vlan);
-	if (speakers.l2)
-		zfdb_dev_kick(speakers.l2->binding->vxlan_if, speakers.l2->vni, mac);
-	if (speakers.l3)
-		zfdb_dev_kick(speakers.l3->binding->vxlan_if, speakers.l3->vni, mac);
+bool zfdb_gw_ask(ifindex_t bridge, vlanid_t vlan, const struct ethaddr *mac,
+		 enum zfdb_gw_event_kind word)
+{
+	struct zfdb_table *table = table_get();
+	const struct zfdb_key key = gw_key(bridge, vlan, mac);
+
+	return table && key.incarnation && zfdb_br_table_ask(table, &key, word);
+}
+
+const struct zfdb_gw *zfdb_gw_find(ifindex_t bridge, vlanid_t vlan, const struct ethaddr *mac)
+{
+	struct zfdb_table *table = table_get();
+	const struct zfdb_key key = gw_key(bridge, vlan, mac);
+	const struct zfdb_br_obj *obj = table ? zfdb_br_table_find(table, &key) : NULL;
+
+	return obj ? obj->gw : NULL;
+}
+
+void zfdb_gw_pass_ends(void)
+{
+	struct zfdb_table *table = table_get();
+
+	if (table)
+		zfdb_br_table_pass_ends(table);
+}
+
+unsigned int zfdb_gw_count(void)
+{
+	struct zfdb_table *table = table_get();
+
+	return table ? zfdb_br_table_gateways(table) : 0;
+}
+
+void zfdb_gw_entry_heard(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac,
+			 bool there)
+{
+	struct zfdb_table *table = table_get();
+	const struct zfdb_key key = gw_key(br_if->ifindex, vlan, mac);
+
+	if (table)
+		zfdb_br_table_entry_heard(table, &key, there);
 }
 
 void zfdb_br_write(const struct zevpn_binding *binding, const struct ethaddr *mac)

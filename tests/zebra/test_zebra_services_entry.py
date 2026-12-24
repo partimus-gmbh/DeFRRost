@@ -10,34 +10,19 @@ class TestZebraServicesEntry(frrtest.TestMultiOut):
     program = "./test_zebra_services_entry"
 
 
-TestZebraServicesEntry.okfail("no gateway has it")
-TestZebraServicesEntry.okfail("it is wanted, the add is out")
-TestZebraServicesEntry.okfail("it is still wanted")
-TestZebraServicesEntry.okfail("the add is done")
-TestZebraServicesEntry.okfail("the kernel repeats it")
-TestZebraServicesEntry.okfail("somebody deletes it")
-TestZebraServicesEntry.okfail("it is added anew")
-TestZebraServicesEntry.okfail("the add is refused")
-TestZebraServicesEntry.okfail("it is tried again")
-TestZebraServicesEntry.okfail("there is no answer")
-TestZebraServicesEntry.okfail("a read finds it")
-TestZebraServicesEntry.okfail("it is not wanted, the delete is out")
-TestZebraServicesEntry.okfail("the delete is refused")
-TestZebraServicesEntry.okfail("it is wanted again")
-TestZebraServicesEntry.okfail("no set asks for it, the delete is out")
-TestZebraServicesEntry.okfail("the delete is done")
-TestZebraServicesEntry.okfail("its object goes")
-TestZebraServicesEntry.okfail("another one is wanted")
-TestZebraServicesEntry.okfail("it is not, and the add is out")
-TestZebraServicesEntry.okfail("the add nobody wants is done")
-TestZebraServicesEntry.okfail("an address of the set is seen")
 TestZebraServicesEntry.okfail(
     "a left filter, the bridge is the SVI: it stays until the configuration is there"
 )
 TestZebraServicesEntry.okfail(
     "a left filter, the bridge is the SVI: it stays until all filters are read"
 )
-TestZebraServicesEntry.okfail("a left filter, the bridge is the SVI: then it goes")
+TestZebraServicesEntry.okfail(
+    "a left filter, the bridge is the SVI: then it goes, and the entry is judged"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter, the bridge is the SVI: the entry is judged once"
+)
+TestZebraServicesEntry.okfail("a left filter, the bridge is the SVI: no entry is left")
 TestZebraServicesEntry.okfail(
     "a left filter, the bridge is the SVI: nothing of it is left to know"
 )
@@ -48,12 +33,169 @@ TestZebraServicesEntry.okfail(
     "a left filter, the SVI is above the bridge: it stays until all filters are read"
 )
 TestZebraServicesEntry.okfail(
-    "a left filter, the SVI is above the bridge: then it goes"
+    "a left filter, the SVI is above the bridge: then it goes, and the entry is judged"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter, the SVI is above the bridge: the entry is judged once"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter, the SVI is above the bridge: no entry is left"
 )
 TestZebraServicesEntry.okfail(
     "a left filter, the SVI is above the bridge: nothing of it is left to know"
 )
+TestZebraServicesEntry.okfail(
+    "a left filter and an entry: it stays until the configuration is there"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter and an entry: it stays until all filters are read"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter and an entry: then it goes, and the entry is judged"
+)
+TestZebraServicesEntry.okfail("a left filter and an entry: the entry is judged once")
+TestZebraServicesEntry.okfail("a left filter and an entry: no entry is left")
+TestZebraServicesEntry.okfail(
+    "a left filter and an entry: nothing of it is left to know"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter and an entry in the VLAN: it stays until the configuration is there"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter and an entry in the VLAN: it stays until all filters are read"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter and an entry in the VLAN: then it goes, and the entry is judged"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter and an entry in the VLAN: the entry is judged once"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter and an entry in the VLAN: no entry is left"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter and an entry in the VLAN: nothing of it is left to know"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address: it stays until the configuration is there"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address: it stays until all filters are read"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address: then it goes, and the entry is judged"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address: the entry is judged once"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address: the bridge has the entry of its address"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address: nothing of it is left to know"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address in the VLAN: it stays until the configuration is there"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address in the VLAN: it stays until all filters are read"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address in the VLAN: then it goes, and the entry is judged"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address in the VLAN: the entry is judged once"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address in the VLAN: the bridge has the entry of its address"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter for the bridge's address in the VLAN: nothing of it is left to know"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter that does not go at once: it stays until the configuration is there"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter that does not go at once: it stays until all filters are read"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter that does not go at once: then it goes, and the entry is judged"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter that does not go at once: the entry is judged once"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter that does not go at once: the bridge has the entry of its address"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter that does not go at once: nothing of it is left to know"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter in the VLAN that does not go at once: it stays until the configuration is there"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter in the VLAN that does not go at once: it stays until all filters are read"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter in the VLAN that does not go at once: then it goes, and the entry is judged"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter in the VLAN that does not go at once: the entry is judged once"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter in the VLAN that does not go at once: no entry is left"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter in the VLAN that does not go at once: nothing of it is left to know"
+)
 TestZebraServicesEntry.okfail("a left filter on no SVI: it stays")
+TestZebraServicesEntry.okfail("a left filter on no SVI: nothing is asked of the bridge")
+TestZebraServicesEntry.okfail("the put of the entry is out")
+TestZebraServicesEntry.okfail("the entry is in, the filter was not judged yet")
+TestZebraServicesEntry.okfail("the filter is out")
+TestZebraServicesEntry.okfail("somebody deletes the entry")
+TestZebraServicesEntry.okfail("it is put again")
+TestZebraServicesEntry.okfail("that is refused")
+TestZebraServicesEntry.okfail("the refusal is shown")
+TestZebraServicesEntry.okfail("it is not tried again at once")
+TestZebraServicesEntry.okfail("the pause is over")
+TestZebraServicesEntry.okfail("no refusal is shown")
+TestZebraServicesEntry.okfail("the filter is on its way in, the entry stays")
+TestZebraServicesEntry.okfail("the filter is in, the entry goes")
+TestZebraServicesEntry.okfail("no clear answer")
+TestZebraServicesEntry.okfail("the entry has gone")
+TestZebraServicesEntry.okfail("a new put is out")
+TestZebraServicesEntry.okfail("it is late, and that is said")
+TestZebraServicesEntry.okfail("it is still waited for")
+TestZebraServicesEntry.okfail("the late answer counts")
+TestZebraServicesEntry.okfail("nothing is waited for")
+TestZebraServicesEntry.okfail("a set that serves goes: the entry is as the node")
+TestZebraServicesEntry.okfail("a set that serves goes: no entry is left")
+TestZebraServicesEntry.okfail("a set that serves goes: nothing is left to know")
+TestZebraServicesEntry.okfail("a set that stands by goes: the entry is as the node")
+TestZebraServicesEntry.okfail("a set that stands by goes: no entry is left")
+TestZebraServicesEntry.okfail("a set that stands by goes: nothing is left to know")
+TestZebraServicesEntry.okfail(
+    "a set that stands by goes, the bridge's address: the entry is as the node"
+)
+TestZebraServicesEntry.okfail(
+    "a set that stands by goes, the bridge's address: the bridge has the entry of its address"
+)
+TestZebraServicesEntry.okfail(
+    "a set that stands by goes, the bridge's address: nothing is left to know"
+)
+TestZebraServicesEntry.okfail(
+    "a set that serves goes, the bridge's address: the entry is as the node"
+)
+TestZebraServicesEntry.okfail(
+    "a set that serves goes, the bridge's address: the bridge has the entry of its address"
+)
+TestZebraServicesEntry.okfail(
+    "a set that serves goes, the bridge's address: nothing is left to know"
+)
+TestZebraServicesEntry.okfail("nothing changes, no instance is told")
+TestZebraServicesEntry.okfail("another VNI, the old and the new instance are told")
+TestZebraServicesEntry.okfail("the MAC is the gateway's in the new one alone")
 TestZebraServicesEntry.okfail("two sets with one MAC on one SVI")
 TestZebraServicesEntry.okfail("the bridge begins to filter by VLAN")
 TestZebraServicesEntry.okfail("the bridge began to filter while zebra was away")

@@ -6493,17 +6493,6 @@ enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,
 				 false, 0, update_flags, 0);
 }
 
-enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
-							const struct interface *br_ifp,
-							vlanid_t vid, const struct ethaddr *mac,
-							uint32_t req_id)
-{
-	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
-
-	return mac_update_common(op, br_ifp, br_ifp, vid, mac, 0, &vtep_ip, false, 0,
-				 DPLANE_MAC_BRIDGE_LOCAL, req_id);
-}
-
 struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifindex_t ifindex,
 					      const struct zebra_tc_own *filter, uint8_t tag_class,
 					      uint32_t tag_id)

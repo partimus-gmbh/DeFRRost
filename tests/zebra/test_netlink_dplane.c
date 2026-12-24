@@ -2400,7 +2400,7 @@ static void tag_route(int n, int routed)
 	free_results(r, n);
 }
 
-/* The services' bridge-local entry, news for a remote FIB and a kernel FDB notification: no class */
+/* News for a remote FIB and a kernel FDB notification: no class */
 static void untagged_mac_results(void)
 {
 	struct zebra_dplane_ctx *notif = dplane_ctx_alloc();
@@ -2408,11 +2408,9 @@ static void untagged_mac_results(void)
 	tag_class();
 	fk_clear(fk_default);
 	tag_ngot = 0;
-	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac, 77) ==
-	       ZEBRA_DPLANE_REQUEST_QUEUED);
 	assert(dplane_rem_mac_net_del(&tag_vxlan, &tag_br, &tag_mac, 9, &tag_vtep) ==
 	       ZEBRA_DPLANE_REQUEST_QUEUED);
-	tag_route(2, 0);
+	tag_route(1, 0);
 	/* a notification is built from a fresh context, as netlink parsing does */
 	dplane_ctx_set_op(notif, DPLANE_OP_NEIGH_INSTALL);
 	assert(!zevpn_req_route(notif));
@@ -4531,34 +4529,30 @@ static void fdb_dev_order(void)
 {
 	static const uint16_t types[] = {
 		RTM_NEWTFILTER,				    /* the gate */
-		RTM_NEWNEXTHOP, RTM_NEWNEIGH,		    /* a group, the bridge's row */
+		RTM_NEWNEXTHOP,				    /* a group */
 		RTM_NEWNEIGH,	RTM_GETNEIGH, RTM_NEWNEIGH, /* an operation */
 		RTM_GETNEIGH,				    /* the table */
-		RTM_DELNEXTHOP, RTM_NEWNEIGH,		    /* a group, the bridge's row */
+		RTM_DELNEXTHOP,				    /* a group */
 		RTM_DELNEIGH,				    /* an operation */
 	};
 	static const struct fdb_word words[] = { { EEXIST }, { 0, fdb_row_address }, { 0 }, { 0 } };
 	const struct zfdb_dev_wish a = fdb_wish_address("10.0.0.3"), none = {};
 	const struct fk_msg *log = fk[FK_OUT].log;
-	struct zebra_dplane_ctx *r[8];
+	struct zebra_dplane_ctx *r[6];
 
 	fdb_reset(words, array_size(words));
 	gate_hold();
 	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac, 0) ==
-	       ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_send(&a, false, 1);
 	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac, 0) ==
-	       ZEBRA_DPLANE_REQUEST_QUEUED);
 	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_send(&none, true, 2);
 	gate_open();
-	take_results(r, 8);
+	take_results(r, 6);
 	assert(fk[FK_OUT].nlog == array_size(types));
 	for (size_t i = 0; i < array_size(types); i++)
 		assert(log[i].type == types[i]);
-	free_results(r, 8);
+	free_results(r, 6);
 }
 
 /*
@@ -4777,17 +4771,6 @@ static void fdb_many_neigh(uint8_t mac)
 	       ZEBRA_DPLANE_REQUEST_QUEUED);
 }
 
-/* The bridge's own entry of a gateway */
-static void fdb_many_bridge(uint8_t mac, bool add)
-{
-	struct ethaddr addr = fdb_key.mac;
-
-	addr.octet[5] = mac;
-	assert(dplane_bridge_local_mac_update(add ? DPLANE_OP_MAC_INSTALL : DPLANE_OP_MAC_DELETE,
-					      &tag_br, 10, &addr,
-					      0) == ZEBRA_DPLANE_REQUEST_QUEUED);
-}
-
 /* How the operation on the MAC ended, which has one result among the n */
 static enum zfdb_dev_outcome fdb_many_outcome(struct zebra_dplane_ctx **r, int n, uint8_t mac)
 {
@@ -4911,30 +4894,15 @@ static void fdb_dev_together_order(void)
 	gate_hold();
 	fdb_many_send(1, 3, false);
 	fdb_many_send(2, 3, false);
-	fdb_many_bridge(1, true);
 	fdb_many_send(1, 0, false);
 	gate_open();
-	take_results(r, 5);
-	assert(fdb_nmany == 5);
+	take_results(r, 4);
+	assert(fdb_nmany == 4);
 	assert(m[0].mac == 1 && m[1].mac == 2 && m[0].send == m[1].send);
-	assert(m[2].other && m[2].send > m[1].send);
-	assert(m[3].mac == 1 && m[3].type == RTM_GETNEIGH && m[4].type == RTM_DELNEIGH);
+	assert(m[2].send > m[1].send);
+	assert(m[2].mac == 1 && m[2].type == RTM_GETNEIGH && m[3].type == RTM_DELNEIGH);
 	assert(!fdb_macs[1].vtep && fdb_macs[2].vtep == 3);
-	free_results(r, 5);
-
-	/* the bridge's rows go first where they were queued first */
-	fdb_many_reset();
-	fdb_macs[1].vtep = fdb_macs[2].vtep = 3;
-	gate_hold();
-	fdb_many_bridge(1, false);
-	fdb_many_bridge(2, false);
-	fdb_many_send(1, 0, true);
-	fdb_many_send(2, 0, true);
-	gate_open();
-	take_results(r, 5);
-	assert(fdb_nmany == 4 && m[0].other && m[1].other && !m[2].other && !m[3].other);
-	assert(m[2].send == m[3].send);
-	free_results(r, 5);
+	free_results(r, 4);
 
 	/* a neighbor is passed */
 	fdb_many_reset();
@@ -4947,33 +4915,20 @@ static void fdb_dev_together_order(void)
 	assert(fdb_nmany == 3 && m[0].send == m[1].send && !m[1].other && m[2].other);
 	free_results(r, 4);
 
-	/* an entry of the bridge is not */
-	fdb_many_reset();
-	gate_hold();
-	fdb_many_send(1, 3, false);
-	fdb_many_bridge(1, true);
-	fdb_many_send(2, 3, false);
-	gate_open();
-	take_results(r, 4);
-	assert(fdb_nmany == 3 && !m[0].other && m[1].other && !m[2].other);
-	assert(m[0].send < m[1].send && m[1].send < m[2].send);
-	free_results(r, 4);
-
 	/* a group passes no operation and is passed by none */
 	fdb_many_reset();
 	fdb_macs[1].vtep = 2;
 	gate_hold();
 	fdb_many_send(1, 0, true);
-	fdb_many_bridge(1, true);
 	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_many_send(2, 3, false);
 	gate_open();
-	take_results(r, 5);
-	assert(fk[FK_OUT].nlog == 5);
-	assert(log[1].type == RTM_DELNEIGH && log[2].type == RTM_NEWNEIGH);
-	assert(log[3].type == RTM_DELNEXTHOP && log[4].type == RTM_NEWNEIGH);
+	take_results(r, 4);
+	assert(fk[FK_OUT].nlog == 4);
+	assert(log[1].type == RTM_DELNEIGH && log[2].type == RTM_DELNEXTHOP);
+	assert(log[3].type == RTM_NEWNEIGH);
 	assert(fdb_macs[2].vtep == 3);
-	free_results(r, 5);
+	free_results(r, 4);
 }
 
 static bool fail_puts(const struct nlmsghdr *h)
@@ -5692,8 +5647,7 @@ static void br_many_is(const char *want)
 
 /*
  * Operations of both kinds go to the kernel together, those on the devices'
- * rows in front. One that may touch the row of another one, and one behind
- * an entry of the bridge itself, begins anew.
+ * rows in front. One that may touch the row of another one begins anew.
  */
 static void fdb_br_together(void)
 {
@@ -5761,18 +5715,17 @@ static void fdb_br_together(void)
 	br_many_is("d1+ b1? b1+ d1-");
 	free_results(r, 4);
 
-	/* a neighbor is passed, an entry of a gateway is not and passes none */
+	/* a neighbor is passed, the row of the same MAC is not */
 	fdb_many_reset();
 	gate_hold();
 	br_many_send(1, 10);
 	fdb_many_neigh(5);
 	br_many_send(2, 10);
-	fdb_many_bridge(1, true);
 	br_many_send(1, 10);
 	gate_open();
-	take_results(r, 6);
-	br_many_is("b1?b2? b1+b2+ b5+b1+ b1? b1+");
-	free_results(r, 6);
+	take_results(r, 5);
+	br_many_is("b1?b2? b1+b2+ b5+ b1? b1+");
+	free_results(r, 5);
 
 	/* the answer to the second look is lost: the first one goes on */
 	fdb_many_reset();
@@ -5868,35 +5821,6 @@ static void fdb_br_events(void)
 }
 
 /* The words of an operation, encoded, against what the MAC operations say */
-/* What it hears of the bridge's own entry where the services write it */
-static void fib_entry_of_the_services(void)
-{
-	static const struct {
-		enum dplane_op_e op;
-		vlanid_t vlan;
-		size_t word;
-	} cases[] = {
-		{ DPLANE_OP_MAC_INSTALL, 10, FIB_ENTRY },
-		{ DPLANE_OP_MAC_INSTALL, 0, FIB_ENTRY_NO_VLAN },
-		{ DPLANE_OP_MAC_DELETE, 10, FIB_ENTRY_GONE },
-	};
-	struct zebra_dplane_ctx *r[1];
-
-	for (size_t i = 0; i < array_size(cases); i++) {
-		uint8_t buf[256] = {};
-		ssize_t len;
-
-		fdb_reset(NULL, 0);
-		assert(dplane_bridge_local_mac_update(cases[i].op, &tag_br, cases[i].vlan,
-						      &tag_mac, 77) == ZEBRA_DPLANE_REQUEST_QUEUED);
-		take_results(r, 1);
-		len = netlink_macfdb_update_ctx(r[0], buf, sizeof(buf));
-		assert(len > 0);
-		fib_compare(cases[i].word, buf, len);
-		free_results(r, 1);
-	}
-}
-
 static void fib_br_words(void)
 {
 	const struct zfdb_dev_wish v4 = fdb_wish_address("192.0.2.9"),
@@ -6117,8 +6041,7 @@ static void fdb_dev_other_providers(void)
 		behind = 0;
 		fdb_reset(i ? refused : taken, i ? 2 : 1);
 		fdb_send(&a, false, 1);
-		assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac,
-						      0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		fdb_many_neigh(5);
 		take_results(r, 2);
 		assert(behind == (i ? 1 : 2));
 		free_results(r, 2);
@@ -6563,7 +6486,6 @@ static const struct {
 	{ "fdb_br_messages", fdb_br_messages },
 	{ "fdb_br_together", fdb_br_together },
 	{ "fdb_br_events", fdb_br_events },
-	{ "fib_entry_of_the_services", fib_entry_of_the_services },
 	{ "fib_br_words", fib_br_words },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },

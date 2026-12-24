@@ -85,16 +85,6 @@ struct zfdb_br_wish {
 	struct zfdb_dev_wish to;
 };
 
-/* The bridge's own entry for a gateway's MAC, which has the same key */
-enum zfdb_br_gateway {
-	/* none is wanted, or none can come */
-	ZFDB_BR_GATEWAY_NONE = 0,
-	/* wanted, and its add has no answer yet */
-	ZFDB_BR_GATEWAY_COMES,
-	/* wanted and there */
-	ZFDB_BR_GATEWAY_IN,
-};
-
 /* What an instance that speaks for the key has about the MAC */
 struct zfdb_br_claim {
 	/* the instance is there. Its place is none if it has not the MAC */
@@ -128,7 +118,6 @@ struct zfdb_br_facts {
 	bool stopping;
 	/* the key has no VLAN and the bridge filters by VLAN */
 	bool no_vlan;
-	enum zfdb_br_gateway gateway;
 	/* the L2 instance and the L3 instance of the VLAN */
 	struct zfdb_br_claim l2;
 	struct zfdb_br_claim l3;
@@ -536,6 +525,8 @@ extern void zfdb_br_table_pass_ends(struct zfdb_table *table);
 /* The kernel says that the bridge's own entry is there, or is gone */
 extern void zfdb_br_table_entry_heard(struct zfdb_table *table, const struct zfdb_key *key,
 				      bool there);
+/* The records there are */
+extern unsigned int zfdb_br_table_gateways(const struct zfdb_table *table);
 extern const struct zfdb_br_obj *zfdb_br_table_find(struct zfdb_table *table,
 						    const struct zfdb_key *key);
 /* What the table knows of the key when a word of the kernel is heard */
