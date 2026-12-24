@@ -76,10 +76,13 @@ def route_target(number):
     return b"\x00\x02" + (65000).to_bytes(2, "big") + number.to_bytes(4, "big")
 
 
-def communities(targets, encaps, rmac):
+def communities(targets, encaps, rmac, site=None):
     """The extended communities of a route: its route targets, one
-    encapsulation per tunnel type, the Router's MAC (None: without)."""
+    encapsulation per tunnel type, the Router's MAC (None: without), the site
+    of origin 65000:site (None: without)."""
     ecom = b"".join(route_target(t) for t in targets)
+    if site is not None:
+        ecom += b"\x00\x03" + (65000).to_bytes(2, "big") + site.to_bytes(4, "big")
     for encap in encaps:
         ecom += b"\x03\x0c" + bytes(4) + encap.to_bytes(2, "big")
     if rmac is not None:
@@ -105,7 +108,14 @@ def mac_of(number):
 
 
 def host_route(
-    number, ip, label2=L3VNI, rmac=PEER_RMAC, encaps=(VXLAN,), esi=None, rd=L2VNI
+    number,
+    ip,
+    label2=L3VNI,
+    rmac=PEER_RMAC,
+    encaps=(VXLAN,),
+    esi=None,
+    rd=L2VNI,
+    site=None,
 ):
     """The MAC/IP route of the host ip with the MAC of number. label2: the
     second label, None: it has one label. rd: the number of its route
@@ -117,7 +127,7 @@ def host_route(
     value += L2VNI.to_bytes(3, "big")
     if label2 is not None:
         value += label2.to_bytes(3, "big")
-    return built(2, rd, value, communities((L2VNI, L3VNI), encaps, rmac))
+    return built(2, rd, value, communities((L2VNI, L3VNI), encaps, rmac, site))
 
 
 def prefix_route(

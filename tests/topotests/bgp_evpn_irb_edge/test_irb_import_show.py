@@ -22,6 +22,8 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.topogen import get_topogen
+
 from irb_edge_common import set_setting
 from irb_receive_common import (
     test_evpn_convergence,
@@ -30,6 +32,7 @@ from irb_receive_common import (
     teardown_module,
     ESI,
     INJ_RD,
+    ensure_es,
     link_mac,
 )
 from irb_import_common import (
@@ -124,6 +127,35 @@ def test_host_route_of_a_stripping_tenant():
             soon(check_answer, shown_host, host, "stripped", False)
     finally:
         set_setting(leaf2(), "rt2-irb-model/receive", None, "domain")
+    for host in hosts:
+        soon(check_answer, shown_host, host, "import", True)
+
+
+def test_host_route_of_the_own_site():
+    "The answer while leaf2's MAC-VRFs have the route's site of origin."
+    hosts = new_hosts()
+    offer(host_route(*host, site=77) for host in hosts)
+    for host in hosts:
+        soon(check_answer, shown_host, host, "import", True)
+    site = {"as2": {"global-admin": 65000, "local-admin": 77}}
+    set_setting(leaf2(), "mac-vrf-site-of-origin", site, "domain")
+    try:
+        for host in hosts:
+            soon(check_answer, shown_host, host, "ownSiteOfOrigin", False)
+    finally:
+        set_setting(leaf2(), "mac-vrf-site-of-origin", None, "domain")
+    for host in hosts:
+        soon(check_answer, shown_host, host, "import", True)
+
+
+def test_host_route_on_a_local_segment():
+    "The answer while the host's segment is one of leaf2, and after it."
+    ensure_es(get_topogen())
+    hosts = new_hosts()
+    offer(host_route(*host, esi=ESI[1]) for host in hosts)
+    for host in hosts:
+        soon(check_answer, shown_host, host, "localSegment", False)
+    leaf2().cmd_raises("ip link del esbond")
     for host in hosts:
         soon(check_answer, shown_host, host, "import", True)
 
