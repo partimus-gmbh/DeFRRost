@@ -2273,7 +2273,7 @@ static void type5_route_make(const struct type5_ask *ask, const struct prefix_ev
 	bgp_path_info_flags_init(route, BGP_PATH_VALID);
 	type5 = bgp_path_info_type5_new(route, ask->source != NULL);
 	route->extra->evpn->publisher = bgp_evpn_publisher_tenant(ask->bgp_vrf);
-	route->extra->labels = bgp_labels_intern((struct bgp_labels *)&ask->labels);
+	bgp_path_info_labels_init(route, &ask->labels);
 	/* the path id of the source, by which the routes of a prefix differ */
 	route->addpath_rx_id = ask->id;
 

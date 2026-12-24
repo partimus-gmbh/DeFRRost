@@ -189,6 +189,9 @@ extern void bgp_path_rx_id_set(struct bgp_dest *dest, struct bgp_path_info *pi, 
  */
 extern void bgp_path_info_attr_init(struct bgp_path_info *pi, struct attr *attr);
 
+/* The same for its labels: pi takes a reference of its own. */
+extern void bgp_path_info_labels_init(struct bgp_path_info *pi, const struct bgp_labels *labels);
+
 /* Give back the attribute of pi at its end (bgp_path_info_free()). */
 extern void bgp_path_info_attr_release(struct bgp_path_info *pi);
 

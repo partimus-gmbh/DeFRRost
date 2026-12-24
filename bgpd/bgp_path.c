@@ -540,6 +540,14 @@ void bgp_path_info_attr_init(struct bgp_path_info *pi, struct attr *attr)
 	pi->attr_w = attr;
 }
 
+void bgp_path_info_labels_init(struct bgp_path_info *pi, const struct bgp_labels *labels)
+{
+	struct bgp_labels copy = *labels;
+
+	assert(!pi->prev && (!pi->net || bgp_dest_get_bgp_path_info(pi->net) != pi));
+	bgp_path_info_extra_get(pi)->labels = bgp_labels_intern(&copy);
+}
+
 void bgp_path_info_attr_release(struct bgp_path_info *pi)
 {
 	bgp_attr_unintern(&pi->attr_w);
