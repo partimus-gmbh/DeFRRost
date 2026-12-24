@@ -37,7 +37,7 @@ static struct event_loop *master;
 static struct bgp_master test_bm;
 static struct bgp dflt, red;
 static struct vrf red_vrf;
-static struct peer neighbor;
+static struct peer neighbor, another;
 static struct zclient session;
 static int failed;
 
@@ -281,6 +281,26 @@ static void who_has_a_record(void)
 	list_delete_all_node(red.peer);
 	bgp_instance_gr_tell_zebra(&red);
 	zebra_hears("without the neighbor", "");
+	end();
+
+	begin("with neighbors the mode alone gives no record");
+	UNSET_FLAG(neighbor.flags, PEER_FLAG_GRACEFUL_RESTART);
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("without a neighbor", "record@3");
+	listnode_add(red.peer, &neighbor);
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("with a neighbor that does not restart", "no-record@3");
+	SET_FLAG(another.flags, PEER_FLAG_GRACEFUL_RESTART);
+	listnode_add(red.peer, &another);
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("with one more that does", "record@3");
+	listnode_delete(red.peer, &neighbor);
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("with that one alone", "");
+	list_delete_all_node(red.peer);
+	bgp_instance_gr_tell_zebra(&red);
+	zebra_hears("without a neighbor again", "");
+	SET_FLAG(neighbor.flags, PEER_FLAG_GRACEFUL_RESTART);
 	end();
 
 	begin("without a connection or a VRF nothing is told and nothing fails");

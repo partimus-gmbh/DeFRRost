@@ -38,6 +38,20 @@ for table in ["IPv4 Unicast", "L2VPN EVPN"]:
         TestBgpGrTimers.okfail(tiers)
         TestBgpGrTimers.okfail("%s, routes wait for their installation" % tiers)
 
+for commit in [
+    "restarter without a neighbor",
+    "a neighbor that inherits comes",
+    "the only neighbor is disabled",
+    "one that inherits comes beside it",
+    "another one takes the place of that",
+    "both are disabled",
+    "the last neighbor goes",
+    "the mode moves to a neighbor",
+    "a disabled neighbor alone comes with the mode",
+    "neither has it",
+]:
+    TestBgpGrTimers.okfail("the record at zebra: %s" % commit)
+
 for timer in ["restart timer", "long-lived stale timer"]:
     TestBgpGrTimers.okfail("configured neighbor, %s: waits" % timer)
     TestBgpGrTimers.okfail("configured neighbor, %s: stays, and waits no more" % timer)

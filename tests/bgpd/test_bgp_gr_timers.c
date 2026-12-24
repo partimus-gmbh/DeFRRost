@@ -51,6 +51,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
+#include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_model_process.h"
 
@@ -628,6 +629,75 @@ static void tier_cases(void)
 		exit(1);
 }
 
+/* What zebra is told of a graceful restart of the instance, as the function writes it down. */
+__typeof__(bgp_zebra_send_capabilities) __wrap_bgp_zebra_send_capabilities;
+static char told[128];
+
+int __wrap_bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
+{
+	strlcat(told, disable ? " disable" : " enable", sizeof(told));
+	bgp->present_zebra_gr_state = disable ? ZEBRA_GR_DISABLE : ZEBRA_GR_ENABLE;
+	return BGP_GR_SUCCESS;
+}
+
+#define MODE(mode)		",\"graceful-restart\":{\"mode\":\"" mode "\"}"
+#define NEIGHBORS(of)		",\"neighbor\":[" of "]"
+#define NEIGHBOR(address, more) "{\"address\":\"" address "\",\"remote-as\":65002" more "}"
+
+/*
+ * An instance and its neighbors, changed from one commit to the next: a commit
+ * says what is new for zebra once, by what stands at its end.
+ */
+static void record_cases(void)
+{
+	static const struct {
+		const char *says;
+		const char *json;
+		const char *want;
+	} commits[] = {
+		{ "restarter without a neighbor", BGP(MODE("restarter")), " enable" },
+		{ "a neighbor that inherits comes",
+		  BGP(MODE("restarter") NEIGHBORS(NEIGHBOR("198.51.100.1", ""))), "" },
+		{ "the only neighbor is disabled",
+		  BGP(MODE("restarter") NEIGHBORS(NEIGHBOR("198.51.100.1", MODE("disable")))),
+		  " disable" },
+		{ "one that inherits comes beside it",
+		  BGP(MODE("restarter") NEIGHBORS(
+			  NEIGHBOR("198.51.100.1", MODE("disable")) "," NEIGHBOR("198.51.100.2",
+										 ""))),
+		  " enable" },
+		{ "another one takes the place of that",
+		  BGP(MODE("restarter") NEIGHBORS(
+			  NEIGHBOR("198.51.100.1", MODE("disable")) "," NEIGHBOR("198.51.100.3",
+										 ""))),
+		  "" },
+		{ "both are disabled",
+		  BGP(MODE("restarter") NEIGHBORS(
+			  NEIGHBOR("198.51.100.1", MODE("disable")) "," NEIGHBOR("198.51.100.3",
+										 MODE("disable")))),
+		  " disable" },
+		{ "the last neighbor goes", BGP(MODE("restarter")), " enable" },
+		{ "the mode moves to a neighbor",
+		  BGP(NEIGHBORS(NEIGHBOR("198.51.100.1", MODE("restarter")))), "" },
+		{ "a disabled neighbor alone comes with the mode",
+		  BGP(MODE("restarter") NEIGHBORS(NEIGHBOR("198.51.100.4", MODE("disable")))),
+		  " disable" },
+		{ "neither has it", BGP(NEIGHBORS(NEIGHBOR("198.51.100.4", ""))), "" },
+	};
+	char line[128];
+
+	for (size_t i = 0; i < array_size(commits); i++) {
+		told[0] = '\0';
+		made(commits[i].json);
+		if (strcmp(told, commits[i].want))
+			printf("  zebra is told \"%s\", not \"%s\"\n", told, commits[i].want);
+		snprintfrr(line, sizeof(line), "the record at zebra: %s", commits[i].says);
+		check(line, !strcmp(told, commits[i].want));
+	}
+	if (!model_committed(NULL))
+		exit(1);
+}
+
 /* The session of peer ends as one that can restart, with a restart time of 0. */
 static void session_ends_with_restart(struct peer *peer, uint32_t llgr_stale_time)
 {
@@ -693,6 +763,7 @@ int main(void)
 	start_after_the_end_case();
 	deferral_expires_case();
 	tier_cases();
+	record_cases();
 	restart_expiry_case(false, 0);
 	restart_expiry_case(false, 1);
 	restart_expiry_case(true, 0);

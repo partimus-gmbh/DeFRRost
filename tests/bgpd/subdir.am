@@ -721,6 +721,9 @@ endif
 tests_bgpd_test_bgp_gr_timers_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_gr_timers_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_gr_timers_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_timers_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	# end
 tests_bgpd_test_bgp_gr_timers_SOURCES = \
 	tests/bgpd/test_bgp_gr_timers.c \
 	tests/bgpd/test_bgp_model_process.c \

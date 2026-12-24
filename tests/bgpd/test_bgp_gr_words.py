@@ -12,6 +12,7 @@ class TestBgpGrWords(frrtest.TestMultiOut):
 # The cases in the order the program prints them.
 for case in [
     "an instance has a record by its mode or by a neighbor",
+    "with neighbors the mode alone gives no record",
     "without a connection or a VRF nothing is told and nothing fails",
     "a table waits only behind the record",
     "the mode goes and comes in a wait",
