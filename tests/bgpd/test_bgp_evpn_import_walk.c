@@ -1241,9 +1241,11 @@ static void evi_set(uint8_t to)
 		segment_evi_message(true);
 }
 
-/* The hosts of this node, as zebra says them of bd100. */
+/* The hosts of this node, as zebra says them of bd100, and a MAC address without one. */
 static void own_hosts_message(bool there)
 {
+	struct ethaddr alone = { .octet = { 0x02, 0, 0, 0, 5, 1 } };
+	struct ipaddr no_address = {};
 	struct prefix_evpn evp;
 	struct prefix_rd prd;
 
@@ -1258,6 +1260,10 @@ static void own_hosts_message(bool there)
 			bgp_evpn_local_macip_del(base, L2VNI, &evp.prefix.macip_addr.mac,
 						 &evp.prefix.macip_addr.ip, ZEBRA_NEIGH_ACTIVE);
 	}
+	if (there)
+		bgp_evpn_local_macip_add(base, L2VNI, &alone, &no_address, 0, 0, 0, &segment);
+	else
+		bgp_evpn_local_macip_del(base, L2VNI, &alone, &no_address, ZEBRA_NEIGH_ACTIVE);
 }
 
 static void own_hosts_set(uint8_t to)
@@ -2273,6 +2279,15 @@ static const char *const mode_words[] = {
 	[HELD] = "held",
 };
 
+/* What an event marked in the bridge domains it has selected too, before it ends. */
+static void none_owed(size_t event)
+{
+	unsigned int owed = bgp_path_dest_selections_pending();
+
+	if (owed)
+		fail("  %u selections of bridge domains owed behind: %s", owed, events[event].name);
+}
+
 static void order_act(enum mode mode, const size_t *order, size_t n)
 {
 	bool held = false;
@@ -2292,6 +2307,7 @@ static void order_act(enum mode mode, const size_t *order, size_t n)
 				printfrr(" %s\n", events[order[i]].name);
 			events[order[i]].act();
 		}
+		none_owed(order[i]);
 		if (mode == DRAINED)
 			drain_all();
 	}
