@@ -182,6 +182,14 @@ static bool own_ended(struct bgp *bgp, afi_t afi, safi_t safi)
 	return !bgp_gr_supported_for_afi_safi(afi, safi) || bgp_gr_own_ended(&own);
 }
 
+/* As vrf_import_instance() finds an instance by its name, but without a search. */
+static bool has_import_name(const struct bgp *bgp, const char *name)
+{
+	if (!strcmp(name, VRF_DEFAULT_NAME))
+		return bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT;
+	return bgp->name && !strcmp(bgp->name, name);
+}
+
 /*
  * Whether the unicast table of dst gets routes from that of src: dst names it,
  * or dst imports from the VPN table by route target and src exports to it. By
@@ -202,7 +210,7 @@ static bool leaks_to(const struct bgp *src, const struct bgp *dst, afi_t afi)
 	if (!vrf_import_named(dst, afi))
 		return false;
 	for (ALL_LIST_ELEMENTS_RO(dst->vpn_policy[afi].import_vrf, node, name))
-		if (vrf_import_instance(name) == src)
+		if (has_import_name(src, name))
 			return true;
 
 	return false;
