@@ -305,6 +305,8 @@ tests/bgpd/test_bgp_gr_evpn_wait.h
 tests/bgpd/test_bgp_gr_retention.c
 tests/bgpd/test_bgp_gr_table.c
 tests/bgpd/test_bgp_gr_timers.c
+tests/bgpd/test_bgp_gr_vrf_record.c
+tests/bgpd/test_bgp_gr_vrf_record.h
 tests/bgpd/test_bgp_gr_words.c
 tests/bgpd/test_bgp_gr_words.h
 tests/bgpd/test_bgp_instance_cfg_rules.c
