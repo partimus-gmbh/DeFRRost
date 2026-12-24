@@ -675,6 +675,9 @@ static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
 		case BGP_EVPN_BD_DO_UNPUBLISH:
 			mevpn_unpublish(bd, at);
 			break;
+		case BGP_EVPN_BD_DO_RECALL:
+			/* no message for it yet */
+			break;
 		case BGP_EVPN_BD_DO_ASK:
 			mevpn_request_object(bd);
 			break;

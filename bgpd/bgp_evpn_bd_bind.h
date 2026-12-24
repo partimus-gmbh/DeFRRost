@@ -83,6 +83,8 @@ enum bgp_evpn_bd_action {
 	BGP_EVPN_BD_DO_REINSTALL,
 	/* the VNI not live: its routes withdrawn, its imports uninstalled */
 	BGP_EVPN_BD_DO_UNPUBLISH,
+	/* what bgpd told zebra of the VNI ended there */
+	BGP_EVPN_BD_DO_RECALL,
 	/* the replay of the VNI asked now */
 	BGP_EVPN_BD_DO_ASK,
 	/* the replay of the VNI wanted, asked where the caller asks its requests */
@@ -97,7 +99,7 @@ enum bgp_evpn_bd_action {
 	BGP_EVPN_BD_DO_FREE,
 };
 
-#define BGP_EVPN_BD_ACTIONS_MAX 2
+#define BGP_EVPN_BD_ACTIONS_MAX 3
 
 struct bgp_evpn_bd_bind_out {
 	struct bgp_evpn_bd_bind_state next;

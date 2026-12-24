@@ -58,7 +58,7 @@ static const char *const input_names[INPUTS] = {
  * The table, by input and by the binding before (absent, present,
  * incompatible, stale): the binding after, what dropped becomes (k kept,
  * s set, c cleared) and the actions in order (P publish, R reinstall,
- * U unpublish, A ask, a ask where dropped was set, W want, S sweep with
+ * U unpublish, E recall, A ask, a ask where dropped was set, W want, S sweep with
  * the input's completeness, F free).
  */
 struct cell {
@@ -196,6 +196,8 @@ static char letter(enum bgp_evpn_bd_action action)
 		return 'R';
 	case BGP_EVPN_BD_DO_UNPUBLISH:
 		return 'U';
+	case BGP_EVPN_BD_DO_RECALL:
+		return 'E';
 	case BGP_EVPN_BD_DO_ASK:
 		return 'A';
 	case BGP_EVPN_BD_DO_WANT:
