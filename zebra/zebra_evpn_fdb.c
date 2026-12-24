@@ -150,7 +150,7 @@ const char *zfdb_dev_outcome_name(enum zfdb_dev_outcome outcome)
 	case ZFDB_DEV_STANDS:
 		return "stands";
 	case ZFDB_DEV_NO_ROW:
-		return "noRow";
+		return "none";
 	case ZFDB_DEV_LEFT:
 		return "left";
 	case ZFDB_DEV_REFUSED:

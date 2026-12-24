@@ -108,9 +108,9 @@ const char *zfdb_br_outcome_name(enum zfdb_br_outcome outcome)
 {
 	switch (outcome) {
 	case ZFDB_BR_OUTCOME_NONE:
-		return "waiting";
+		return "none";
 	case ZFDB_BR_STANDS:
-		return "installed";
+		return "stands";
 	case ZFDB_BR_NO_ROW:
 		return "none";
 	case ZFDB_BR_LEFT:
@@ -120,9 +120,9 @@ const char *zfdb_br_outcome_name(enum zfdb_br_outcome outcome)
 	case ZFDB_BR_NO_PLACE:
 		return "noSuchPlace";
 	case ZFDB_BR_NOT_KNOWN:
-		return "unknown";
+		return "notKnown";
 	case ZFDB_BR_NO_KERNEL:
-		return "notAsked";
+		return "noKernel";
 	}
 	return "unknown";
 }

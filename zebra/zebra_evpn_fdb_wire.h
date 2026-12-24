@@ -63,9 +63,22 @@ extern const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni
 						const struct ethaddr *mac);
 
 /*
- * The row for the show of a MAC, as "vxlanRow" of json or as a line of text:
- * whether it stands, else what the kernel said and when it is tried again.
+ * A row of either kind for the show of a MAC, as a part of json or as a line of
+ * text: whether it stands, else what the kernel said and when it is tried again.
  */
+struct zfdb_shown {
+	/* the part of json, and whose row it is for the text */
+	const char *name;
+	const char *whose;
+	/* NULL: zebra has nothing to do with a row of the MAC */
+	const struct zfdb_obj *obj;
+	/* what the last answer said, NULL if there was none, and its errno or 0 */
+	const char *answer;
+	int err;
+};
+
+extern void zfdb_row_show(struct vty *vty, struct json_object *json, const struct zfdb_shown *row);
+/* The device's row, "vxlanRow" */
 extern void zfdb_dev_show(struct vty *vty, struct json_object *json, const struct interface *ifp,
 			  vni_t vni, const struct ethaddr *mac);
 /* How many MACs of the VNI have a row of the device in work or refused */
@@ -132,6 +145,9 @@ extern struct zfdb_br_known zfdb_br_known(const struct interface *br_if, vlanid_
 					  const struct ethaddr *mac);
 extern const struct zfdb_br_obj *zfdb_br_find(const struct zevpn_binding *binding,
 					      const struct ethaddr *mac);
+/* The bridge's row for the show of a MAC, "bridgeRow" */
+extern void zfdb_br_show(struct vty *vty, struct json_object *json,
+			 const struct zevpn_binding *binding, const struct ethaddr *mac);
 
 /* The table, how many of its operations are out, and what sends them asks for each VLAN once */
 extern struct zfdb_table *zfdb_br_table(void);

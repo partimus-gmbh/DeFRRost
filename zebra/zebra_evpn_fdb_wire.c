@@ -470,21 +470,23 @@ const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
 
 /* ---- the show ---- */
 
-static const char *row_state(const struct zfdb_dev_obj *obj)
+static const char *row_state(const struct zfdb_shown *row)
 {
-	if (!obj)
+	if (!row->obj)
 		return "none";
-	if (obj->state == ZFDB_DUE || obj->state == ZFDB_OUT)
+	if (row->obj->state == ZFDB_DUE || row->obj->state == ZFDB_OUT)
 		return "waiting";
-	return zfdb_dev_outcome_name(obj->last.outcome);
+	if (row->obj->asleep)
+		return "asleep";
+	return row->answer ? row->answer : "none";
 }
 
-void zfdb_dev_show(struct vty *vty, struct json_object *json, const struct interface *ifp,
-		   vni_t vni, const struct ethaddr *mac)
+void zfdb_row_show(struct vty *vty, struct json_object *json, const struct zfdb_shown *row)
 {
-	const struct zfdb_dev_obj *obj = zfdb_dev_find(ifp, vni, mac);
-	bool answered = obj && obj->last.outcome != ZFDB_DEV_OUTCOME_NONE;
-	int err = answered ? obj->last.err : 0;
+	const struct zfdb_obj *obj = row->obj;
+	const char *state = row_state(row);
+	/* a row that was read at the start stands without an answer */
+	bool answered = obj && obj->since;
 	int64_t now = now_usec();
 	int64_t since = answered ? (now - obj->since) / 1000000 : 0;
 	int64_t next = -1;
@@ -495,27 +497,44 @@ void zfdb_dev_show(struct vty *vty, struct json_object *json, const struct inter
 
 	if (json) {
 		json_row = json_object_new_object();
-		json_object_string_add(json_row, "state", row_state(obj));
-		if (err) {
-			json_object_int_add(json_row, "errno", err);
-			json_object_string_add(json_row, "error", safe_strerror(err));
+		json_object_string_add(json_row, "state", state);
+		if (row->err) {
+			json_object_int_add(json_row, "errno", row->err);
+			json_object_string_add(json_row, "error", safe_strerror(row->err));
 		}
 		if (answered)
 			json_object_int_add(json_row, "answeredSecondsAgo", since);
 		if (next >= 0)
 			json_object_int_add(json_row, "nextTryMsecs", next);
-		json_object_object_add(json, "vxlanRow", json_row);
+		json_object_object_add(json, row->name, json_row);
 		return;
 	}
 
-	vty_out(vty, " VXLAN device's entry: %s", row_state(obj));
-	if (err)
-		vty_out(vty, " (%s)", safe_strerror(err));
+	vty_out(vty, " %s's entry: %s", row->whose, state);
+	if (row->err)
+		vty_out(vty, " (%s)", safe_strerror(row->err));
 	if (answered)
 		vty_out(vty, ", answered %" PRId64 " s ago", since);
 	if (next >= 0)
 		vty_out(vty, ", next try in %" PRId64 " ms", next);
 	vty_out(vty, "\n");
+}
+
+void zfdb_dev_show(struct vty *vty, struct json_object *json, const struct interface *ifp,
+		   vni_t vni, const struct ethaddr *mac)
+{
+	const struct zfdb_dev_obj *obj = zfdb_dev_find(ifp, vni, mac);
+	struct zfdb_shown row = {
+		.name = "vxlanRow",
+		.whose = "VXLAN device",
+		.obj = obj ? &obj->base : NULL,
+	};
+
+	if (obj && obj->last.outcome != ZFDB_DEV_OUTCOME_NONE) {
+		row.answer = zfdb_dev_outcome_name(obj->last.outcome);
+		row.err = obj->last.err;
+	}
+	zfdb_row_show(vty, json, &row);
 }
 
 unsigned int zfdb_dev_open(const struct interface *ifp, vni_t vni)

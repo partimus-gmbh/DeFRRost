@@ -700,6 +700,26 @@ const struct zfdb_br_obj *zfdb_br_find(const struct zevpn_binding *binding,
 	return table && key.incarnation ? zfdb_br_table_find(table, &key) : NULL;
 }
 
+void zfdb_br_show(struct vty *vty, struct json_object *json, const struct zevpn_binding *binding,
+		  const struct ethaddr *mac)
+{
+	const struct zfdb_br_obj *obj = zfdb_br_find(binding, mac);
+	struct zfdb_shown row = {
+		.name = "bridgeRow",
+		.whose = "Bridge",
+		.obj = obj ? &obj->base : NULL,
+	};
+
+	if (obj && obj->last.outcome != ZFDB_BR_OUTCOME_NONE) {
+		row.err = obj->last.err;
+		/* without an errno it was no write that failed: the row there is not to go */
+		row.answer = obj->last.outcome == ZFDB_BR_REFUSED && !row.err
+				     ? "localRow"
+				     : zfdb_br_outcome_name(obj->last.outcome);
+	}
+	zfdb_row_show(vty, json, &row);
+}
+
 /* ---- the ends ---- */
 
 void zfdb_br_device_ended(ifindex_t ifindex, int64_t incarnation)

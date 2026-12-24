@@ -3697,7 +3697,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 
    A MAC behind the network has two entries in the kernel, one in the bridge
    and one in the VXLAN device, which names the VTEP or the nexthop group of an
-   Ethernet segment. ``vxlanRow`` says what became of the device's:
+   Ethernet segment. ``vxlanRow`` says what became of the device's, and
+   ``bridgeRow`` of the bridge's:
 
    - ``stands``: the kernel has the entry that zebra wants.
    - ``waiting``: the kernel has not answered yet.
@@ -3705,12 +3706,29 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
      say why. Frames to the MAC are flooded.
    - ``notKnown``: the kernel gave no clear answer.
    - ``noKernel``: another dataplane has the entry in the kernel's place.
+   - ``asleep``: zebra leaves the entry as it is, because a gateway of this node
+     is about to take the MAC.
    - ``none``: zebra has nothing to write. The MAC is on this node, it is a
      duplicate that is frozen, its segment has no VTEP, or the entry is one from
-     before a graceful restart.
+     before a graceful restart. The bridge has none of zebra's either if the
+     device's was refused.
 
-   A write that was refused or has no clear answer is tried again, at first
-   after 200 ms and later every 10 seconds, and ``nextTryMsecs`` says when.
+   Of the bridge's entry alone:
+
+   - ``localRow``: the bridge or a device on it has the MAC as its own address.
+     That entry stays.
+   - ``noSuchPlace``: the port takes no entry, because it is down, has left the
+     bridge or is not in the VLAN. ``errno`` and ``error`` say what the kernel
+     answered.
+   - ``left``: the entry in the kernel is not zebra's, and zebra wants none.
+
+   The bridge's entry of a MAC that a peer of an Ethernet segment has too is on
+   the segment's port, and its ``bridgeRow`` says ``stands``. So it does for an
+   entry from before a graceful restart, without ``answeredSecondsAgo``. A host
+   that the bridge has learned itself has ``none``.
+
+   A write that was refused, met a local entry or has no clear answer is tried
+   again, at first after 200 ms and later every 10 seconds, and ``nextTryMsecs`` says when.
    The first refusal of a kind is a warning in the log.
 
    ``numVxlanRowsOpen`` of ``show evpn mac vni (1-16777215) json`` is the

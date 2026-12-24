@@ -719,6 +719,7 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 				    mac->sync_neigh_cnt);
 		zfdb_dev_show(vty, json_mac, mac->zevpn->binding->vxlan_if, mac->zevpn->vni,
 			      &mac->macaddr);
+		zfdb_br_show(vty, json_mac, mac->zevpn->binding, &mac->macaddr);
 		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE))
 			json_object_boolean_true_add(json_mac, "localInactive");
 		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_PROXY))
@@ -824,6 +825,7 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 			mac->rem_seq);
 		zfdb_dev_show(vty, NULL, mac->zevpn->binding->vxlan_if, mac->zevpn->vni,
 			      &mac->macaddr);
+		zfdb_br_show(vty, NULL, mac->zevpn->binding, &mac->macaddr);
 		vty_out(vty, " Uptime: %s\n", up_str);
 
 		if (mac->dad_duplicate) {
