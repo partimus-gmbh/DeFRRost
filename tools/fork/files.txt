@@ -62,6 +62,8 @@ bgpd/bgp_evpn_irb.c
 bgpd/bgp_evpn_irb.h
 bgpd/bgp_evpn_link_bind.c
 bgpd/bgp_evpn_link_bind.h
+bgpd/bgp_evpn_nhg_member.c
+bgpd/bgp_evpn_nhg_member.h
 bgpd/bgp_evpn_vrf_import.c
 bgpd/bgp_evpn_vrf_import.h
 bgpd/bgp_global_cfg.c
@@ -272,6 +274,7 @@ tests/bgpd/test_bgp_evpn_local_deferred.c
 tests/bgpd/test_bgp_evpn_local_deferred.h
 tests/bgpd/test_bgp_evpn_local_macip.c
 tests/bgpd/test_bgp_evpn_nexthop.c
+tests/bgpd/test_bgp_evpn_nhg_member.c
 tests/bgpd/test_bgp_evpn_nlri_label.c
 tests/bgpd/test_bgp_evpn_policy.c
 tests/bgpd/test_bgp_evpn_policy.h
