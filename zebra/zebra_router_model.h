@@ -39,13 +39,10 @@ extern void zebra_router_vrf_changed(void);
 extern void zebra_router_vrf_terminate(void);
 
 /*
- * zebra's settings of a VRF in a tree, appended to the darr *list, each
- * with its value in the tree: those of the
- * node router of a vrf entry for the entry's Linux VRF vrf, and those of
- * the router of every vrf entry of root.
+ * zebra's settings of the VRFs in the tree root, appended to the darr *list:
+ * those of the router of every vrf entry, each on the entry's Linux VRF and
+ * with its value in the tree.
  */
-extern void zebra_router_vrf_settings(const struct lyd_node *router, const char *vrf,
-				      struct zvs_setting **list);
 extern void zebra_router_wanted(const struct lyd_node *root, struct zvs_setting **list);
 
 #ifdef __cplusplus
