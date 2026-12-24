@@ -2344,7 +2344,7 @@ static void br_says(void)
 	zebra_evpn_mac_fwd_changed(mac());
 	work();
 	row_told(p2, "watched");
-	check_br("a row told while another is let go", "br release, br release", "p1 static",
+	check_br("a row told while another is let go", "br release, br release, read", "p1 static",
 		 "none");
 	mac()->dad_duplicate = false;
 	zebra_vrf_get_evpn()->dad_freeze = false;

@@ -805,6 +805,8 @@ static const char *word_wrong(const struct zfdb_br_word *word, const struct zfdb
 	bool open = known->out || known->out_vlan0;
 	bool at_home = has->local && word->port == has->port;
 	bool may_be_own = wish_writes(known->out, word) || wish_writes(known->out_vlan0, word);
+	bool released = (known->out && known->out->want == ZFDB_BR_RELEASE) ||
+			(known->out_vlan0 && known->out_vlan0->want == ZFDB_BR_RELEASE);
 
 	if (word->read) {
 		if (open || known->unsettled)
@@ -813,8 +815,11 @@ static const char *word_wrong(const struct zfdb_br_word *word, const struct zfdb
 			return heard == ZFDB_BR_HEARD_KICK ? NULL : "a read moves a remote MAC";
 		return heard == ZFDB_BR_HEARD_HOST ? NULL : "a read finds no host";
 	}
+	/* a release does not say where it writes: the row tells once it is over */
 	if (heard == ZFDB_BR_HEARD_AGAIN)
-		return "a message is read again";
+		return released && may_be_own && !at_home && !word->inactive
+			       ? NULL
+			       : "a message is read again";
 	if (!word->watched)
 		return heard == ZFDB_BR_HEARD_HOST ? NULL : "the word of a host is dropped";
 	if (heard == ZFDB_BR_HEARD_ECHO && !may_be_own)
@@ -825,6 +830,8 @@ static const char *word_wrong(const struct zfdb_br_word *word, const struct zfdb
 		return "a host where nobody has spoken";
 	if (heard == ZFDB_BR_HEARD_KICK && (at_home || (!word->inactive && !may_be_own)))
 		return "the word of a host is a kick alone";
+	if (heard == ZFDB_BR_HEARD_KICK && !word->inactive && !word->is_static && released)
+		return "what may be a host's word while a row is released is not read again";
 	return NULL;
 }
 
