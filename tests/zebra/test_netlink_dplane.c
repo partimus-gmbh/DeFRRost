@@ -151,6 +151,8 @@ static int fk_peeks, fk_recvmsgs;
 static bool fk_peek_fails, fk_recvmsg_fails;
 /* the most bytes a socket can hold for zebra, 0: what the system says */
 static uint32_t fk_rcvbuf;
+/* the question for that size fails */
+static bool fk_rcvbuf_fails;
 /* the errno of a send, a probe or a receive made to fail: ENOBUFS from fk_clear() on */
 static int fk_errno = ENOBUFS;
 
@@ -483,6 +485,10 @@ int getsockopt(int fd, int level, int name, void *value, socklen_t *len)
 {
 	static int (*real)(int, int, int, void *, socklen_t *);
 
+	if (fk_rcvbuf_fails && fk_of(fd) && level == SOL_SOCKET && name == SO_RCVBUF) {
+		errno = ENOBUFS;
+		return -1;
+	}
 	if (fk_rcvbuf && fk_of(fd) && level == SOL_SOCKET && name == SO_RCVBUF) {
 		memcpy(value, &fk_rcvbuf, sizeof(fk_rcvbuf));
 		*len = sizeof(fk_rcvbuf);
@@ -1269,6 +1275,15 @@ static void events_in_front_of_answers(void)
 	free_results(r, EVENTS_CTXS + 1);
 	assert(events.waiting_at_answer == 0);
 
+	/* the size of the buffer is not known: all is read all the same */
+	fk_rcvbuf_fails = true;
+	events_write(2 * EVENTS_MAX, 0, 0);
+	take_results(r, EVENTS_CTXS + 1);
+	fk_rcvbuf_fails = false;
+	assert(events_taken(2 * EVENTS_CTXS + 4 * EVENTS_MAX));
+	free_results(r, EVENTS_CTXS + 1);
+	assert(events.waiting_at_answer == 0);
+
 	/* a sender that never stops: a second reading fills the bound */
 	fk_rcvbuf = EVENTS_MAX * (NLMSG_HDRLEN + 4) + 1;
 	events_write(EVENTS_ENDLESS, 0, 0);
@@ -1310,12 +1325,21 @@ static void events_never_end(void)
 	struct zebra_dplane_ctx *r[EVENTS_CTXS + 1];
 
 	events_on();
+	fk_rcvbuf = EVENTS_MAX * NLMSG_HDRLEN;
 	events_write(EVENTS_ENDLESS, 0, 0);
 	take_results(r, EVENTS_CTXS + 1);
 	assert(events_taken(2 * EVENTS_MAX));
 	pthread_mutex_lock(&fk_mtx);
 	assert(events.run_max == EVENTS_MAX);
 	pthread_mutex_unlock(&fk_mtx);
+	free_results(r, EVENTS_CTXS + 1);
+
+	/* also if the size of the buffer is not known */
+	fk_rcvbuf_fails = true;
+	events_write(EVENTS_ENDLESS, 0, 0);
+	take_results(r, EVENTS_CTXS + 1);
+	fk_rcvbuf_fails = false;
+	fk_rcvbuf = 0;
 	free_results(r, EVENTS_CTXS + 1);
 	events_off();
 }
