@@ -5986,7 +5986,7 @@ static void bgp_process_internal(struct bgp *bgp, struct bgp_dest *dest,
 	 */
 	if (CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER)) {
 		bgp->node_deferred_on_queue++;
-		bgp_evpn_type5_dest_deferred(bgp, afi, safi, dest);
+		bgp_evpn_type5_dest_deferred(bgp, afi, safi, dest, pi);
 		return;
 	}
 

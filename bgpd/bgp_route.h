@@ -1146,9 +1146,14 @@ extern void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, str
  *
  * The route is queued on the instance that owns the table of dest, not
  * on bgp.
+ *
+ * pi is the path of dest that has changed, one call for each of several, or
+ * NULL where no path has. While the selection of dest is deferred only pi is
+ * asked for its IP prefix route (bgp_evpn_type5_dest_deferred()): another path
+ * that changed would keep an old one until the deferral ends.
  */
-extern void bgp_process(struct bgp *bgp, struct bgp_dest *dest,
-			struct bgp_path_info *pi, afi_t afi, safi_t safi);
+extern void bgp_process(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
+			afi_t afi, safi_t safi);
 /* the labeled-unicast labels of afi after a change of what decides them */
 extern void bgp_lu_labels_update(struct bgp *bgp, afi_t afi);
 

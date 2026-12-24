@@ -2441,11 +2441,13 @@ static struct bgp_evpn_type5_facts type5_path_facts(struct bgp_evpn_type5_facts 
 }
 
 /*
- * Ask the paths of dest, of the unicast table of afi. setting: for a setting of
- * bgp_vrf that can have changed, else for changes that the paths are marked
- * with, but for mark_taken, whose mark is gone.
+ * Ask the paths of dest, of the unicast table of afi, or only the one of them
+ * that is given. setting: for a setting of bgp_vrf that can have changed, else
+ * for changes that the paths are marked with, but for mark_taken, whose mark is
+ * gone.
  */
-static void type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *dest, bool setting,
+static void type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *dest,
+			    struct bgp_path_info *only, bool setting,
 			    const struct bgp_path_info *mark_taken)
 {
 	bool map = bgp_vrf->adv_cmd_rmap[afi][SAFI_UNICAST].map;
@@ -2469,7 +2471,7 @@ static void type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *des
 	if (family.mode == BGP_EVPN_TYPE5_GATEWAY)
 		bgp_addpath_update_ids(bgp_vrf, dest, afi, SAFI_UNICAST);
 
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+	for (pi = only ? only : bgp_dest_get_bgp_path_info(dest); pi; pi = only ? NULL : pi->next) {
 		struct type5_ask ask = {
 			.bgp_evpn = bgp_evpn,
 			.bgp_vrf = bgp_vrf,
@@ -2509,14 +2511,14 @@ void bgp_evpn_type5_dest_selected(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 				  struct bgp_dest *dest, const struct bgp_path_info *mark_taken)
 {
 	if (type5_has_sources(afi, safi))
-		type5_dest_pass(bgp_vrf, afi, dest, false, mark_taken);
+		type5_dest_pass(bgp_vrf, afi, dest, NULL, false, mark_taken);
 }
 
 void bgp_evpn_type5_dest_deferred(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-				  struct bgp_dest *dest)
+				  struct bgp_dest *dest, struct bgp_path_info *changed)
 {
 	if (type5_has_sources(afi, safi) && type5_mode(bgp_vrf, afi) == BGP_EVPN_TYPE5_GATEWAY)
-		type5_dest_pass(bgp_vrf, afi, dest, false, NULL);
+		type5_dest_pass(bgp_vrf, afi, dest, changed, false, NULL);
 }
 
 /*
@@ -2534,7 +2536,7 @@ static void type5_dest_ask(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *dest
 	    CHECK_FLAG(dest->selected->flags, BGP_PATH_REMOVED))
 		bgp_path_info_set_flag(dest, dest->selected, BGP_PATH_ATTR_CHANGED);
 	else
-		type5_dest_pass(bgp_vrf, afi, dest, true, NULL);
+		type5_dest_pass(bgp_vrf, afi, dest, NULL, true, NULL);
 }
 
 void bgp_evpn_type5_unsourced_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)

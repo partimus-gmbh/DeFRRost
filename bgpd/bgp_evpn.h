@@ -197,11 +197,17 @@ extern void bgp_evpn_type5_dest_selected(struct bgp *bgp_vrf, afi_t afi, safi_t 
 /*
  * dest is marked while a graceful restart defers its selection. In gateway
  * mode nothing hangs on the selection, and a peer that keeps no routes over
- * the restart would wait for the slowest neighbor of the tenant: the pass
- * runs now. In best path mode it waits.
+ * the restart would wait for the slowest neighbor of the tenant: the route is
+ * asked for now. In best path mode it waits.
+ *
+ * changed is the path that dest is marked for, and only that one is asked: in
+ * gateway mode the route of a path hangs on no other path of dest. The marks
+ * of the paths (BGP_PATH_ATTR_CHANGED) stay for the whole deferral, so asking
+ * all of them at each event would make every attribute again each time. NULL
+ * where the event names no path: all of them are asked.
  */
 extern void bgp_evpn_type5_dest_deferred(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-					 struct bgp_dest *dest);
+					 struct bgp_dest *dest, struct bgp_path_info *changed);
 /* The IP prefix routes of p are asked again: of its paths and the one without a path. */
 extern void bgp_evpn_type5_prefix_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
 /* The one without a path: there while zebra or default-originate publishes p. */
