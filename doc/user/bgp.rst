@@ -1028,6 +1028,12 @@ deletes it ends that. An address family that no neighbor has waits for none.
 effect at one of its neighbors, or, while the VRF has no neighbor, if its own mode
 is ``restarter``. With every neighbor disabled it keeps none.
 
+A VRF whose IP-VRF is declared in an EVPN domain, and that has no ``mode`` of its
+own, follows the VRF of the EVPN instance: the routes it imports from EVPN stay if
+graceful restart is in effect there. Its own ``mode`` ends that, also ``helper``,
+while the mode of all instances or of one of its neighbors does not.
+``show bgp vrfs [VRFNAME] [json]`` says by whose setting the routes stay.
+
 The end of the wait is said to two others. zebra keeps the routes of the life
 before until it hears that a table is complete, and a neighbor keeps them until
 it gets End-of-RIB. Both throw away then what they did not get again, so both

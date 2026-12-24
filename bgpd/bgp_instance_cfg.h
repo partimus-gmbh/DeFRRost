@@ -177,12 +177,13 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
  *   message was due and could not be sent.
  */
 /*
- * Tell zebra whether BGP restarts gracefully in this instance, by its neighbors
- * or its mode (bgp_gr_restarter()), when that is not what zebra was told last.
- * Everything that changes one of the two calls it, and so does everything that
- * begins with a zebra that knows nothing of the instance: a connection, a VRF
- * that comes. Inside a commit nothing is told, its end calls it. false: a message was due and could not be
- * sent. Without a connection or a VRF nothing is due yet. No answer is an
+ * Tell zebra whether BGP restarts gracefully in this instance
+ * (bgp_gr_restarter()), when that is not what zebra was told last. Everything
+ * that changes the answer calls it, and so does everything that begins with a
+ * zebra that knows nothing of the instance: a connection, a VRF that comes. The
+ * EVPN instance brings its tenants along, they can follow it. Inside a commit
+ * nothing is told, its end calls it for every instance. false: a message of bgp
+ * itself was due and could not be sent. Without a connection or a VRF nothing is due yet. No answer is an
  * acknowledgement of zebra.
  */
 extern bool bgp_instance_gr_tell_zebra(struct bgp *bgp);

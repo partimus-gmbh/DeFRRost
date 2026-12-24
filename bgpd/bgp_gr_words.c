@@ -17,6 +17,7 @@
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
@@ -25,22 +26,55 @@
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_GR_ITEM, "BGP graceful restart queue item");
 
-bool bgp_gr_restarter(const struct bgp *bgp)
+bool bgp_gr_evpn_tenant(const struct bgp *bgp)
 {
+	return bgp->inst_type != BGP_INSTANCE_TYPE_VIEW &&
+	       (bgp->l3vni || bgp_model_evpn_ipvrf_declared(bgp->vrf_id));
+}
+
+/* What bgp says by itself of its routes over a restart. */
+static struct bgp_gr_retention_facts own_retention_facts(const struct bgp *bgp)
+{
+	struct bgp_gr_retention_facts facts = {
+		.mode_restarter = bgp->global_gr_present_state == GLOBAL_GR,
+		.mode_written = bgp->gr_mode_written,
+	};
 	const struct listnode *node;
 	const struct peer *peer;
-	bool neighbors = false;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
 		/* the peer of an incoming connection has the mode of its neighbor later */
 		if (!peer_is_config_node(peer))
 			continue;
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-			return true;
-		neighbors = true;
+		facts.neighbors = true;
+		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART)) {
+			facts.neighbor_restarter = true;
+			break;
+		}
 	}
 
-	return !neighbors && bgp->global_gr_present_state == GLOBAL_GR;
+	return facts;
+}
+
+enum bgp_gr_retention bgp_gr_retention_of(const struct bgp *bgp)
+{
+	const struct bgp *bgp_evpn = bgp_get_evpn();
+	struct bgp_gr_retention_facts facts = own_retention_facts(bgp);
+
+	if (bgp_evpn && bgp_evpn != bgp &&
+	    !CHECK_FLAG(bgp_evpn->flags, BGP_FLAG_DELETE_IN_PROGRESS) && bgp_gr_evpn_tenant(bgp)) {
+		const struct bgp_gr_retention_facts evpn = own_retention_facts(bgp_evpn);
+
+		facts.evpn_tenant = true;
+		facts.evpn_retains = bgp_gr_retention(&evpn) != BGP_GR_RETAINS_NOTHING;
+	}
+
+	return bgp_gr_retention(&facts);
+}
+
+bool bgp_gr_restarter(const struct bgp *bgp)
+{
+	return bgp_gr_retention_of(bgp) != BGP_GR_RETAINS_NOTHING;
 }
 
 static struct graceful_restart_info *info_of(struct bgp *bgp, afi_t afi, safi_t safi)
@@ -616,6 +650,32 @@ static const char *instance_name(const struct bgp *bgp)
 	return bgp->name ? bgp->name : VRF_DEFAULT_NAME;
 }
 
+/* Whether zebra keeps the routes of bgp over a restart, and by whose word. */
+static void retention_show(struct vty *vty, const struct bgp *bgp, json_object *json)
+{
+	enum bgp_gr_retention retention = bgp_gr_retention_of(bgp);
+	const char *says = "none";
+
+	switch (retention) {
+	case BGP_GR_RETAINS_NOTHING:
+		break;
+	case BGP_GR_RETAINS_BY_ITSELF:
+		says = "instance";
+		if (!json)
+			vty_out(vty, "zebra keeps the routes in a restart\n");
+		break;
+	case BGP_GR_RETAINS_BY_EVPN:
+		says = "evpnInstance";
+		if (!json)
+			vty_out(vty,
+				"zebra keeps the routes in a restart, as those of the EVPN VRF %s\n",
+				instance_name(bgp_get_evpn()));
+		break;
+	}
+	if (json)
+		json_object_string_add(json, "gracefulRestartRetention", says);
+}
+
 void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 {
 	const bool restarter = bgp_gr_restarter(bgp);
@@ -624,6 +684,7 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 	afi_t afi;
 	safi_t safi;
 
+	retention_show(vty, bgp, json);
 	open_tables_find(&open);
 	if (json)
 		json_tables = json_object_new_array();

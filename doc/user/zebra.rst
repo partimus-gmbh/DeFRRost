@@ -683,7 +683,8 @@ again. Which of the two goes by VRF:
   hosts, tunnel endpoints and segment peers of other nodes. The routes that bgpd
   imports from EVPN into another VRF are routes of that VRF: without graceful restart
   there they go, and with graceful restart there alone they stay while the EVPN state
-  goes.
+  goes. bgpd has it there too if the EVPN VRF has it and that VRF says nothing about it
+  itself, see :ref:`bgp-route-selection-deferral-timer`.
 - Routes of another family, multicast for example, never stay, and labels do not.
 
 A restart ends in each VRF by itself. When the daemon says that it has sent all

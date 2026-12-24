@@ -21,12 +21,22 @@
 #include "zclient.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_table.h"
 
 /*
- * Whether bgp restarts gracefully: by what is in effect at its neighbors, and
- * by its own mode while it has none. With every neighbor disabled it restarts
- * for nobody, whatever the mode is. zebra has a record of the instance if and
+ * Whether bgp is a tenant of EVPN. The declaration of its IP-VRF decides, which
+ * is there with the configuration. zebra says the L3VNI later, and takes it back
+ * and says it again with its device: bgpd has one only of an IP-VRF that is
+ * declared, so none of that changes the answer.
+ */
+extern bool bgp_gr_evpn_tenant(const struct bgp *bgp);
+
+/* bgp_gr_retention() of bgp as it is now. */
+extern enum bgp_gr_retention bgp_gr_retention_of(const struct bgp *bgp);
+
+/*
+ * Whether bgp restarts gracefully: zebra has a record of the instance if and
  * only if it does, and only then a table of it waits.
  */
 extern bool bgp_gr_restarter(const struct bgp *bgp);
@@ -83,9 +93,10 @@ extern bool bgp_gr_end_of_rib_may_go(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_gr_item_free(struct bgp_gr_item *item);
 
 /*
- * The words of bgp, and for each table the first one it waits for: into json as
- * "gracefulRestartTables", or as lines without one. Nothing for an instance that
- * does not restart gracefully and waits for none.
+ * Whether zebra keeps the routes of bgp over a restart and by whose word, into
+ * json as "gracefulRestartRetention". The words of bgp, and for each table the
+ * first one it waits for, as "gracefulRestartTables". Without json as lines, none
+ * for an instance that does not restart gracefully and waits for none.
  */
 extern void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json);
 

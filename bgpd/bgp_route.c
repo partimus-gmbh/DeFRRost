@@ -4756,8 +4756,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 
 /*
  * Whether a wait of bgp, that of the EVPN instance for EVPN above all, can
- * still open: bgp restarts as a graceful restarter (graceful restart configured
- * for the instance or a neighbor) and a peer that comes up still enters its
+ * still open: bgp restarts as a graceful restarter (bgp_gr_restarter()) and a peer that comes up still enters its
  * selection deferral, which opens the wait
  * (bgp_gr_select_deferral_applicable(): its startup or a graceful restart of
  * bgpd runs and a family has not ended its deferral). A wait that did not open by the time every family ended its
@@ -4799,7 +4798,7 @@ static bool bgp_gr_holds_evpn_imports(const struct bgp *bgp, afi_t afi, safi_t s
 	if (safi != SAFI_UNICAST || (afi != AFI_IP && afi != AFI_IP6))
 		return false;
 
-	return bgp->l3vni || bgp_model_evpn_ipvrf_declared(bgp->vrf_id);
+	return bgp_gr_evpn_tenant(bgp);
 }
 
 bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi)
