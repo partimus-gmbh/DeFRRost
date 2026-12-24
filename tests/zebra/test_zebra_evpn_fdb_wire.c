@@ -1699,6 +1699,18 @@ static void no_port_no_activity(void)
 		ways[i].port(true);
 		check_told(bgpd, "the gateway's MAC is forgotten", gone, "none");
 	}
+	/* bgpd names no other node of the segment: nobody has a row of the MAC */
+	segment_vtep(&own, 7, false);
+	peer_route(NULL, 0);
+	row_told(bond, "static");
+	check_told(bgpd, "a host, and the segment has no group", "proxy, MAC", "bond1 static");
+	port_link(false);
+	check_told(bgpd, "the link goes, and the segment has no group", "segment down, proxy",
+		   "bond1 static inactive");
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	port_link(true);
+	segment_vtep(&own, 7, true);
+	check_told(bgpd, "the segment has a group again", "no MAC, segment up", "none");
 	UNSET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);
 	UNSET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
 	zserv_client_list_del(&zrouter.client_list, bgpd);
