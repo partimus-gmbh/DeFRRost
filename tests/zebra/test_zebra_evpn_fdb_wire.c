@@ -3138,6 +3138,21 @@ static void look_ends(void)
 	ops[0] = '\0';
 }
 
+/* What the operator sees of it */
+static void look_shown(const char *name, const char *want)
+{
+	struct json_object *json = json_object_new_object(), *look = NULL;
+	const char *got;
+
+	zfdb_look_show(NULL, json);
+	json_object_object_get_ex(json, "leftoverRows", &look);
+	got = json_object_to_json_string_ext(look, JSON_C_TO_STRING_PLAIN);
+	if (!strmatch(got, want))
+		printf("%s: got %s\n", name, got);
+	result(name, strmatch(got, want));
+	json_object_free(json);
+}
+
 static void look_runs(const char *who)
 {
 	char name[128];
@@ -3230,6 +3245,9 @@ static void looks(void)
 	check_br("the look: nothing within the start", "", "none", "none");
 	zfdb_look_start(ZFDB_START_SEC);
 	check_br("the look: the start has its time", "start 120", "none", "none");
+	look_shown("the look: shown in the start",
+		   "{\"startOver\":false,\"startEndsInSeconds\":0,\"look\":\"waits\","
+		   "\"wholeReads\":0,\"found\":1}");
 	time_is_over();
 	check_br("the look: the start is over", "read all", "none", "none");
 	told_of(to_vtep(7));
@@ -3237,8 +3255,12 @@ static void looks(void)
 	check_br("the look: a row that it finds", "br none, dev none", "none", "none");
 	read_ends(77, true);
 	check_br("the look: another read ends", "", "none", "none");
+	look_shown("the look: shown while it reads",
+		   "{\"startOver\":true,\"look\":\"reads\",\"wholeReads\":0,\"found\":2}");
 	read_ends(0, false);
 	check_br("the look: the read fails", "pause 1", "none", "none");
+	look_shown("the look: shown in a pause",
+		   "{\"startOver\":true,\"look\":\"pauses\",\"wholeReads\":0,\"found\":2}");
 	time_is_over();
 	told_of(on_port(vx));
 	read_ends(0, true);
@@ -3253,6 +3275,8 @@ static void looks(void)
 		 "pause 4, br none, dev none, read all", "none", "none");
 	read_ends(0, true);
 	check_br("the look: it is over", "", "none", "none");
+	look_shown("the look: shown when it is over",
+		   "{\"startOver\":true,\"look\":\"over\",\"wholeReads\":3,\"found\":4}");
 
 	no_read = true;
 	zevpn_set_vxlan(evpn->binding, NULL);
