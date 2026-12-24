@@ -346,11 +346,11 @@ static void a_tenant(void)
 	bgp_gr_commit_ends();
 	zebra_hears("without it", "record@3");
 	dflt.global_gr_present_state = GLOBAL_HELPER;
-	bgp_instance_gr_tell_zebra(&dflt);
+	bgp_gr_commit_ends();
 	zebra_hears("when the EVPN instance is a helper", "no-record@0 no-record@3");
 	neighbor.bgp = &dflt;
 	listnode_add(dflt.peer, &neighbor);
-	bgp_instance_gr_tell_zebra(&dflt);
+	bgp_gr_commit_ends();
 	zebra_hears("when a neighbor of the EVPN instance restarts", "record@0 record@3");
 	bm->bgp_evpn = NULL;
 	bgp_gr_commit_ends();

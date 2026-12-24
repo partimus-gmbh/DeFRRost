@@ -47,6 +47,7 @@
 #include "bgpd/bgp_regex.h"
 #include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_packet.h"
@@ -2722,7 +2723,8 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 
 	bgp_peer_gr_flags_update(peer);
 	bgp_gr_peer_expect(peer);
-	bgp_instance_gr_tell_zebra(bgp);
+	if (!bgp_commit_held())
+		bgp_gr_ask();
 
 	return peer;
 }
@@ -3892,6 +3894,10 @@ int peer_delete(struct peer *peer)
 				if (peer->afc[afi][safi] &&
 				    !(afi == AFI_BGP_LS && safi == SAFI_BGP_LS))
 					bgp_afi_safi_release(bgp, peer, afi, safi);
+
+		/* no table waits for it, and the instance may restart in another way now */
+		if (!accept_peer && !bm->terminating && !bgp_commit_held())
+			bgp_gr_ask();
 
 		/* the listeners' MSS no longer counts the peer */
 		if (!accept_peer && !bm->terminating &&

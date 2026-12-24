@@ -14,6 +14,7 @@
 #include "vty.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
@@ -684,6 +685,18 @@ void bgp_gr_commit_ends(void)
 	}
 }
 
+static void look_event(struct event *e)
+{
+	/* a commit that runs looks at its end */
+	if (!bm->terminating && !bgp_commit_held())
+		bgp_gr_commit_ends();
+}
+
+void bgp_gr_ask(void)
+{
+	event_add_event(bm->master, look_event, NULL, 0, &bm->t_gr_look);
+}
+
 static const char *word_state_str(enum bgp_gr_word_state state)
 {
 	switch (state) {
@@ -835,4 +848,5 @@ void bgp_gr_words_instance_ends(struct bgp *bgp)
 void bgp_gr_words_finish(void)
 {
 	event_cancel(&bm->t_gr_words);
+	event_cancel(&bm->t_gr_look);
 }

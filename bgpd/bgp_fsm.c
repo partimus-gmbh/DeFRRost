@@ -29,6 +29,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_network.h"
@@ -326,7 +327,7 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	peer->remote_id = from_peer->remote_id;
 	peer->max_packet_size = from_peer->max_packet_size;
 
-	bgp_instance_gr_tell_zebra(bgp);
+	bgp_gr_ask();
 
 	if (bgp_peer_gr_mode_get(peer) == PEER_DISABLE) {
 
@@ -2741,16 +2742,13 @@ static enum bgp_fsm_state_progress bgp_start(struct peer_connection *connection)
 static enum bgp_fsm_state_progress
 bgp_reconnect(struct peer_connection *connection)
 {
-	struct peer *peer = connection->peer;
-	struct bgp *bgp = peer->bgp;
 	enum bgp_fsm_state_progress ret;
 
 	ret = bgp_stop(connection);
 	if (ret < BGP_FSM_SUCCESS)
 		return ret;
 
-	/* Send graceful restart capability */
-	bgp_instance_gr_tell_zebra(bgp);
+	bgp_gr_ask();
 
 	return bgp_start(connection);
 }

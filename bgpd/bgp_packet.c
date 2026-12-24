@@ -1174,7 +1174,7 @@ static void bgp_notify_send_internal(struct peer_connection *connection,
 		SET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
 
 	bgp_peer_gr_flags_update(peer);
-	bgp_instance_gr_tell_zebra(peer->bgp);
+	bgp_gr_ask();
 
 	bgp_write_notify(connection);
 }
@@ -3109,7 +3109,7 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 		SET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
 
 	bgp_peer_gr_flags_update(peer);
-	bgp_instance_gr_tell_zebra(peer->bgp);
+	bgp_gr_ask();
 
 	return Receive_NOTIFICATION_message;
 }

@@ -191,6 +191,8 @@ struct bgp_master {
 
 	/* a look at what a graceful restart still has to say (bgp_gr_words.h) */
 	struct event *t_gr_words;
+	/* a look at whom it waits for, and at the records of zebra (bgp_gr_ask()) */
+	struct event *t_gr_look;
 
 	/* timer to dampen route map changes */
 	struct event *t_rmap_update; /* Handle route map updates */

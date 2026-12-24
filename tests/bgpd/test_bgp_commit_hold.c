@@ -33,6 +33,7 @@
 #include <zebra.h>
 
 #include "darr.h"
+#include "frrevent.h"
 #include "hash.h"
 #include "linklist.h"
 #include "memory.h"
@@ -306,6 +307,8 @@ static bool vni_same(const void *a, const void *b)
 static void fixture_make(void)
 {
 	bm = &master;
+	/* the loop is never run: what the end of a commit asks for later is not looked at */
+	master.master = event_master_create(NULL);
 	master.bgp = list_new();
 	master.bgp_evpn = &evpn;
 
@@ -341,6 +344,7 @@ static void fixture_free(void)
 	bgp_table_finish(&red.rib[AFI_IP][SAFI_UNICAST]);
 	darr_free(red_info.zebra_prefixes);
 	list_delete(&master.bgp);
+	event_master_free(master.master);
 	bm = NULL;
 }
 
