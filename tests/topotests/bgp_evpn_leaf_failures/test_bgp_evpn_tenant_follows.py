@@ -80,7 +80,13 @@ def tgen(request):
     if not topotest.platform_has_evpn():
         pytest.skip("platform does not support EVPN")
     tgen = start(request.module.__name__)
-    startup_ends(tgen.gears["r1"])
+    r1 = tgen.gears["r1"]
+    # its restart-time is the default of two minutes, short for this window only
+    edit_ok(
+        r1, "merge", DEFAULT + GR, {"frr-bgp:graceful-restart": {"restart-time": 5}}
+    )
+    startup_ends(r1)
+    edit_ok(r1, "remove", DEFAULT + GR + "/restart-time", None)
     yield tgen
     tgen.stop_topology()
 
