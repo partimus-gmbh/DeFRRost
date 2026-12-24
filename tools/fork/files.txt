@@ -685,6 +685,8 @@ zebra/zebra_evpn_fdb.h
 zebra/zebra_evpn_fdb_br.c
 zebra/zebra_evpn_fdb_br.h
 zebra/zebra_evpn_fdb_br_wire.c
+zebra/zebra_evpn_fdb_gw.c
+zebra/zebra_evpn_fdb_gw.h
 zebra/zebra_evpn_fdb_obj.c
 zebra/zebra_evpn_fdb_obj.h
 zebra/zebra_evpn_fdb_wire.c

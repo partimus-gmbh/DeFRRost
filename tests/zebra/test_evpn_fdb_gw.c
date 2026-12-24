@@ -5,8 +5,8 @@
  * A set wants the bridge's own entry of its MAC while its node serves, and
  * none while it stands by. In between it waits: an earlier step has no
  * answer yet. The record keeps the last word and what is known of the own
- * entry. Its steps are the table rules[] below, the only statement of them.
- * step() is where the program takes a step.
+ * entry. Its steps are the table rules[] below, and zfdb_gw_step() has to
+ * take each of them so.
  *
  * The table is walked against a kernel that somebody else can write to, with
  * one operation at a time, whose answer comes behind the kernel's messages:
@@ -20,6 +20,8 @@
 #include <zebra.h>
 
 #include "lib/memory.h"
+
+#include "zebra/zebra_evpn_fdb_gw.h"
 
 static int failures;
 
@@ -222,12 +224,6 @@ static bool is_so(const struct record *r)
 	return (r->word == ON && r->known == IN) || (r->word == OFF && r->known == OUT);
 }
 
-/* What the set that asked may build on: its step is done */
-static bool confirmed(const struct record *r)
-{
-	return r->there && !r->wait && is_so(r);
-}
-
 /* Nothing new is to be done: a set waits, or none has said a word yet */
 static bool waits(const struct record *r)
 {
@@ -302,6 +298,75 @@ static enum then rules_step(struct record *r, const struct facts *f, enum event 
 	return NOTHING;
 }
 
+/* ---- the step of zebra ---- */
+
+static struct zfdb_gw gw_of(const struct record *r)
+{
+	static const enum zfdb_gw_word words[] = { ZFDB_GW_NONE, ZFDB_GW_ON, ZFDB_GW_OFF };
+	static const enum zfdb_gw_known knowns[] = { ZFDB_GW_UNKNOWN, ZFDB_GW_IN, ZFDB_GW_OUT };
+
+	return (struct zfdb_gw){
+		.there = r->there,
+		.word = words[r->word],
+		.wait = r->wait,
+		.known = knowns[r->known],
+		.err = r->refused ? EINVAL : 0,
+		.unasked = r->unasked,
+		.asked = r->asked,
+	};
+}
+
+static struct record record_of(const struct zfdb_gw *gw)
+{
+	return (struct record){
+		.there = gw->there,
+		.word = gw->word == ZFDB_GW_ON	  ? ON
+			: gw->word == ZFDB_GW_OFF ? OFF
+						  : NO_WORD,
+		.wait = gw->wait,
+		.known = gw->known == ZFDB_GW_IN    ? IN
+			 : gw->known == ZFDB_GW_OUT ? OUT
+						    : UNKNOWN,
+		.refused = gw->err,
+		.unasked = gw->unasked,
+		.asked = gw->asked,
+	};
+}
+
+static enum then gw_step(struct record *r, const struct facts *f, enum event ev)
+{
+	static const enum zfdb_gw_event_kind kinds[] = {
+		[ASK_ON] = ZFDB_GW_EV_ON,
+		[ASK_OFF] = ZFDB_GW_EV_OFF,
+		[ASK_WAIT] = ZFDB_GW_EV_WAIT,
+		[FILTER_LEFT] = ZFDB_GW_EV_FILTER_LEFT,
+		[PASS_ENDS] = ZFDB_GW_EV_PASS_ENDS,
+		[SENT] = ZFDB_GW_EV_SENT,
+		[SENT_IN_PAUSE] = ZFDB_GW_EV_SENT,
+		[SAYS_IN] = ZFDB_GW_EV_IN,
+		[SAYS_OUT] = ZFDB_GW_EV_OUT,
+		[SAYS_REFUSED] = ZFDB_GW_EV_REFUSED,
+		[SAYS_NOTHING] = ZFDB_GW_EV_NOT_KNOWN,
+		[MSG_THERE] = ZFDB_GW_EV_SEEN,
+		[MSG_GONE] = ZFDB_GW_EV_GONE,
+		[SLEEPS] = ZFDB_GW_EV_SLEEPS,
+		[WAKES] = ZFDB_GW_EV_WAKES,
+		[BRIDGE_ENDS] = ZFDB_GW_EV_BRIDGE_ENDED,
+	};
+	const struct zfdb_gw_event event = {
+		.kind = kinds[ev],
+		.own_address = f->own_address,
+		.asleep = f->asleep,
+		.pause_runs = ev == SENT_IN_PAUSE,
+		.err = EINVAL,
+	};
+	struct zfdb_gw gw = gw_of(r);
+	enum zfdb_gw_do todo = zfdb_gw_step(&gw, &event);
+
+	*r = record_of(&gw);
+	return todo == ZFDB_GW_DO_SEND ? SEND : todo == ZFDB_GW_DO_TRY_AGAIN ? PAUSE : NOTHING;
+}
+
 /* ---- the step, and what it must not be ---- */
 
 enum fault {
@@ -373,11 +438,12 @@ static const char *const fault_names[] = {
 
 static enum fault fault;
 
+/* What the set that asked may build on: its step is done */
 static bool step_confirmed(const struct record *r)
 {
-	if (fault == WAIT_IS_CONFIRMED)
-		return r->there && is_so(r);
-	return confirmed(r);
+	const struct zfdb_gw gw = gw_of(r);
+
+	return fault == WAIT_IS_CONFIRMED ? r->there && is_so(r) : zfdb_gw_confirmed(&gw);
 }
 
 static void fault_apply(const struct record *was, const struct facts *f, enum event ev,
@@ -505,7 +571,7 @@ static void fault_apply(const struct record *was, const struct facts *f, enum ev
 static enum then step(struct record *r, const struct facts *f, enum event ev)
 {
 	struct record was = *r;
-	enum then then = rules_step(r, f, ev);
+	enum then then = gw_step(r, f, ev);
 
 	if (fault && (was.there || ev <= FILTER_LEFT))
 		fault_apply(&was, f, ev, r, &then);
@@ -525,13 +591,15 @@ static bool same(const struct record *a, const struct record *b)
 
 static const char *start_wrong(const struct record *start, const struct facts *f, enum event ev)
 {
-	struct record r = *start, again;
+	struct record r = *start, ruled = *start, again;
 	enum then then;
 
 	starts++;
 	if (!rule_find(start, f, ev))
 		return "no rule fits";
 	then = step(&r, f, ev);
+	if (!fault && (rules_step(&ruled, f, ev) != then || !same(&ruled, &r)))
+		return "the step is not as the rules have it";
 	if (f->asleep && then == PAUSE)
 		return "a key that sleeps is tried again";
 	if (r.asked && start->asked && ev <= ASK_WAIT && (then != NOTHING || !same(&r, start)))
@@ -588,6 +656,38 @@ static const char *check_starts(bool print)
 			return "a rule never counts";
 		}
 	return NULL;
+}
+
+/* When what is asked became so, and the errno of the refusal: the show has both */
+static bool check_shown(void)
+{
+	struct zfdb_gw gw = {};
+	struct zfdb_gw_event ev = {};
+	static const struct {
+		enum zfdb_gw_event_kind kind;
+		int err;
+		int64_t since;
+		int want_err;
+	} steps[] = {
+		{ ZFDB_GW_EV_ON, 0, 1, 0 },	     { ZFDB_GW_EV_PASS_ENDS, 0, 1, 0 },
+		{ ZFDB_GW_EV_SENT, 0, 1, 0 },	     { ZFDB_GW_EV_REFUSED, EINVAL, 1, EINVAL },
+		{ ZFDB_GW_EV_ON, 0, 1, EINVAL },     { ZFDB_GW_EV_PASS_ENDS, 0, 1, EINVAL },
+		{ ZFDB_GW_EV_REFUSED, 0, 1, EIO },   { ZFDB_GW_EV_WAIT, 0, 8, EIO },
+		{ ZFDB_GW_EV_PASS_ENDS, 0, 8, EIO }, { ZFDB_GW_EV_WAIT, 0, 8, EIO },
+		{ ZFDB_GW_EV_PASS_ENDS, 0, 8, EIO }, { ZFDB_GW_EV_OFF, 0, 12, 0 },
+	};
+
+	for (unsigned int i = 0; i < array_size(steps); i++) {
+		ev.kind = steps[i].kind;
+		ev.err = steps[i].err;
+		ev.now = i + 1;
+		(void)zfdb_gw_step(&gw, &ev);
+		if (gw.since != steps[i].since || gw.err != steps[i].want_err) {
+			printf("step %u: since %lld, errno %d\n", i, (long long)gw.since, gw.err);
+			return false;
+		}
+	}
+	return true;
 }
 
 /* ---- the record and a kernel ---- */
@@ -681,13 +781,27 @@ static const char *const act_names[] = {
 	"the bridge ends",
 };
 
+static enum op op_asked(const struct world *w, bool pause_runs)
+{
+	const struct zfdb_gw gw = gw_of(&w->r);
+
+	switch (zfdb_gw_asks(&gw, pause_runs)) {
+	case ZFDB_GW_ASK_NOTHING:
+		return NO_OP;
+	case ZFDB_GW_ASK_LEAVE:
+		return OP_WAIT;
+	case ZFDB_GW_ASK_ON:
+		return OP_ON;
+	case ZFDB_GW_ASK_OFF:
+		return OP_OFF;
+	}
+	return NO_OP;
+}
+
+/* What is asked, whatever has failed */
 static enum op op_now(const struct world *w)
 {
-	if (!w->r.there)
-		return NO_OP;
-	if (waits(&w->r))
-		return OP_WAIT;
-	return w->r.word == ON ? OP_ON : OP_OFF;
+	return op_asked(w, false);
 }
 
 static void wrong(struct world *w, const char *why)
@@ -749,8 +863,7 @@ static void send_due(struct world *w)
 	if (w->hold && w->held == op &&
 	    (w->sent == w->beneath || (op == OP_ON && fault == ROW_WAITS_FOR_THE_PAUSE)))
 		return;
-	w->in_pause = w->hold && w->held == op && op == OP_ON && w->r.refused &&
-		      fault != PUT_GOES_IN_THE_PAUSE;
+	w->in_pause = op_asked(w, w->hold) != op && fault != PUT_GOES_IN_THE_PAUSE;
 	if (w->put_refused && !w->over && op == OP_ON && !w->in_pause)
 		wrong(w, "a refused put is tried in its pause");
 	if (!w->in_pause)
@@ -1144,6 +1257,7 @@ int main(int argc, char **argv)
 		printf("%s\n", why);
 	check("record: every state and event has a rule, and every rule counts",
 	      !why && starts == 9216);
+	check("record: since when a word is asked, and the errno of a refusal", check_shown());
 	why = walk(true);
 	if (!why)
 		printf("%u states, at most %u operations behind one event\n", n_seen, most_sends);
