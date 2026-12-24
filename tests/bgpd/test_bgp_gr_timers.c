@@ -279,12 +279,15 @@ static void start_after_the_end_case(void)
 	bgp_unlock(bgp);
 }
 
+/* a neighbor more than a hop away, for which the second tier waits */
+#define WAITS_FOR_ONE MODE("restarter") NEIGHBORS(INNER("203.0.113.9"))
+
 /* The end of a view leaves the timers of the default instance alone. */
 static void other_instance_case(void)
 {
 	struct bgp *bgp = made(
 		"{\"frr-bgp:bgp\":{\"view\":[{\"name\":\"V\",\"autonomous-system\":65002}]}," BGP_OF_VRF(
-			""));
+			WAITS_FOR_ONE));
 	struct bgp *view = bgp_lookup_by_name("V");
 	struct graceful_restart_info *gr_info = &bgp->gr_info[AFI_IP][SAFI_UNICAST];
 
@@ -294,7 +297,7 @@ static void other_instance_case(void)
 	}
 	bgp_start_tier2_deferral_timer(bgp, AFI_IP, SAFI_UNICAST);
 	bgp_start_tier2_deferral_timer(view, AFI_IP, SAFI_UNICAST);
-	if (!model_committed(BGP("")))
+	if (!model_committed(BGP(WAITS_FOR_ONE)))
 		exit(1);
 	check("two instances: the end of the other one leaves the timer",
 	      !bgp_lookup_by_name("V") && bgp_get_default() == bgp &&
@@ -1097,6 +1100,61 @@ static void record_cases(void)
 		exit(1);
 }
 
+#define TWO_NEIGHBORS(more, second)                                                               \
+	BGP(MODE("restarter") more NEIGHBORS(NEIGHBOR("198.51.100.1", "") second))
+
+/*
+ * A commit can take the last neighbor away that a table waits for: that ends the
+ * wait. One that leaves the neighbor as it is does not.
+ */
+static void commit_in_the_wait_cases(void)
+{
+	static const char both[] = TWO_NEIGHBORS("", "," NEIGHBOR("198.51.100.2", ""));
+	static const struct {
+		const char *says;
+		const char *json;
+		bool ends;
+	} commits[] = {
+		{ "the neighbor is shut",
+		  TWO_NEIGHBORS("", "," NEIGHBOR("198.51.100.2", ",\"admin-state\":\"disable\"")),
+		  true },
+		{ "the neighbor goes", TWO_NEIGHBORS("", ""), true },
+		{ "the neighbor loses the family",
+		  TWO_NEIGHBORS("",
+				"," NEIGHBOR("198.51.100.2",
+					     ",\"address-family\":{\"ipv4-unicast\":{\"admin-state\":\"disable\"}}")),
+		  true },
+		{ "the neighbor does without graceful restart",
+		  TWO_NEIGHBORS("", "," NEIGHBOR("198.51.100.2", MODE("disable"))), true },
+		{ "another neighbor takes its place",
+		  TWO_NEIGHBORS("", "," NEIGHBOR("198.51.100.3", "")), false },
+		{ "the instance is changed elsewhere",
+		  TWO_NEIGHBORS(",\"router-id\":\"192.0.2.1\"", "," NEIGHBOR("198.51.100.2", "")),
+		  false },
+	};
+	char line[128];
+
+	for (size_t i = 0; i < array_size(commits); i++) {
+		struct bgp *bgp = made(both);
+		const struct graceful_restart_info *gr_info = &bgp->gr_info[AFI_IP][SAFI_UNICAST];
+		struct peer *first = tier_neighbor(bgp, "198.51.100.1", false);
+		bool waits;
+
+		bgp_gr_start_all_deferral_timers(bgp);
+		SET_FLAG(first->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_EOR_RECEIVED);
+		bgp_gr_end_of_rib_received(first, AFI_IP, SAFI_UNICAST);
+		waits = event_is_scheduled(gr_info->t_select_deferral);
+		made(commits[i].json);
+		snprintfrr(line, sizeof(line), "a commit in the wait: %s", commits[i].says);
+		check(line,
+		      waits && gr_info->route_sync_tier2 == commits[i].ends &&
+			      BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, AFI_IP, SAFI_UNICAST) ==
+				      !commits[i].ends);
+		if (!model_committed(NULL))
+			exit(1);
+	}
+}
+
 /* The session of peer ends as one that can restart, with a restart time of 0. */
 static void session_ends_with_restart(struct peer *peer, uint32_t llgr_stale_time)
 {
@@ -1164,6 +1222,7 @@ int main(void)
 	tier_cases();
 	neighbor_cases();
 	record_cases();
+	commit_in_the_wait_cases();
 	restart_expiry_case(false, 0);
 	restart_expiry_case(false, 1);
 	restart_expiry_case(true, 0);

@@ -37,7 +37,8 @@ static struct event_loop *master;
 static struct bgp_master test_bm;
 static struct bgp dflt, red;
 static struct vrf red_vrf;
-static struct peer neighbor, another;
+static struct peer neighbor = { .flags = PEER_FLAG_CONFIG_NODE };
+static struct peer another = { .flags = PEER_FLAG_CONFIG_NODE };
 static struct zclient session;
 static int failed;
 

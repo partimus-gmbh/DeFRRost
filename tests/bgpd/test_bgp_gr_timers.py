@@ -74,6 +74,16 @@ for commit in [
 ]:
     TestBgpGrTimers.okfail("the record at zebra: %s" % commit)
 
+for commit in [
+    "the neighbor is shut",
+    "the neighbor goes",
+    "the neighbor loses the family",
+    "the neighbor does without graceful restart",
+    "another neighbor takes its place",
+    "the instance is changed elsewhere",
+]:
+    TestBgpGrTimers.okfail("a commit in the wait: %s" % commit)
+
 for timer in ["restart timer", "long-lived stale timer"]:
     TestBgpGrTimers.okfail("configured neighbor, %s: waits" % timer)
     TestBgpGrTimers.okfail("configured neighbor, %s: stays, and waits no more" % timer)
