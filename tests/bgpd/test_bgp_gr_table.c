@@ -32,7 +32,7 @@ static void wait_opens_table(void)
 {
 	bool ok = true;
 
-	for (unsigned int bits = 0; bits < 1024; bits++) {
+	for (unsigned int bits = 0; bits < 2048; bits++) {
 		const struct bgp_gr_wait w = {
 			.opened = bits & 1,
 			.first_tier_over = bits & 2,
@@ -44,6 +44,7 @@ static void wait_opens_table(void)
 			.owing = bits & 128,
 			.unsaid = bits & 256,
 			.imports_wait = bits & 512,
+			.can_open = bits & 1024,
 		};
 
 		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_LOAD, &w) == !(bits & (2 | 4));
@@ -52,7 +53,9 @@ static void wait_opens_table(void)
 		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_EVPN_WAIT, &w) == !(bits & (1 | 64));
 		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_SECOND_TIER, &w) == !(bits & (8 | 16 | 32));
 		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_EVPN_ROLE, &w) ==
-		      ((bits & (2 | 128 | 256 | 512)) == (2 | 128 | 256 | 512) &&
+		      ((bits & (1 | 4 | 1024)) == 1024);
+		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_EVPN_MOVE, &w) ==
+		      ((bits & (2 | 8 | 128 | 256 | 512)) == (2 | 8 | 128 | 256 | 512) &&
 		       !(bits & (4 | 16)));
 	}
 	result("when a wait opens", ok);
@@ -573,11 +576,14 @@ static bool opens(enum bgp_gr_opener opener, enum tab t)
 		.second_timer_runs = m.t[t].second_run,
 		.complete = m.t[t].complete,
 		.own_wait_to_come = own_wait_to_come(t),
+		.can_open = m.loaded && can_open(t),
 		.owing = owing(t),
 		.unsaid = m.t[t].zword != BGP_GR_WORD_NONE,
 		.imports_wait = m.t[T_A].opened && !m.t[T_A].complete && !gone(T_A),
 	};
 
+	if (opener == BGP_GR_OPENER_EVPN_MOVE)
+		wait.second_tier_over = tiers_over(t);
 	if (fault == F_LOAD_OPENS_AGAIN && opener == BGP_GR_OPENER_LOAD)
 		wait.first_tier_over = false;
 	if (fault == F_SECOND_TIER_AGAIN && opener == BGP_GR_OPENER_SECOND_TIER)
@@ -1129,7 +1135,8 @@ static void family_moved(void)
 	m.up &= ~BIT(B);
 	m.eor &= ~BIT(B);
 	m.role_late = m.t[T_A].complete;
-	if (fault != F_ROLE_LEAVES_ENDED && opens(BGP_GR_OPENER_EVPN_ROLE, T_FAB)) {
+	if (fault != F_ROLE_LEAVES_ENDED &&
+	    (opens(BGP_GR_OPENER_EVPN_ROLE, T_FAB) || opens(BGP_GR_OPENER_EVPN_MOVE, T_FAB))) {
 		m.t[T_FAB].first_ended = 0;
 		wait_open(T_FAB);
 		m.t[T_FAB].first_run = 1;

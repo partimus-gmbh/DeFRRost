@@ -36,9 +36,11 @@ bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait
 	case BGP_GR_OPENER_SECOND_TIER:
 		return !wait->second_tier_over && !wait->second_timer_runs && !wait->complete;
 	case BGP_GR_OPENER_EVPN_ROLE:
-		return wait->first_tier_over && !wait->first_timer_runs &&
-		       !wait->second_timer_runs && wait->owing && wait->unsaid &&
-		       wait->imports_wait;
+		return !wait->opened && wait->can_open && !wait->first_timer_runs;
+	case BGP_GR_OPENER_EVPN_MOVE:
+		return wait->first_tier_over && wait->second_tier_over &&
+		       !wait->first_timer_runs && !wait->second_timer_runs && wait->owing &&
+		       wait->unsaid && wait->imports_wait;
 	}
 
 	return false;

@@ -918,6 +918,12 @@ struct bgp {
 	/* Is deferred path selection still not complete? */
 	bool gr_route_sync_pending;
 
+	/*
+	 * at the last look it had the EVPN role and a written neighbor that a
+	 * restart waits for (bgp_gr_commit_ends())
+	 */
+	bool gr_evpn_awaits;
+
 	/* BGP Per AF flags */
 	uint16_t af_flags[AFI_MAX][SAFI_MAX];
 #define BGP_CONFIG_DAMPENING				(1 << 0)

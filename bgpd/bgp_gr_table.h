@@ -97,8 +97,10 @@ enum bgp_gr_opener {
 	BGP_GR_OPENER_EVPN_WAIT,
 	/* the end of the first tier, for the wait for multihop neighbors */
 	BGP_GR_OPENER_SECOND_TIER,
-	/* the end of a commit, for the L2VPN EVPN table of the EVPN instance */
+	/* these for the L2VPN EVPN table of the EVPN instance: each look at the tables */
 	BGP_GR_OPENER_EVPN_ROLE,
+	/* and the commit that gave it the role, or its first neighbor with the family */
+	BGP_GR_OPENER_EVPN_MOVE,
 };
 
 struct bgp_gr_wait {
@@ -113,7 +115,9 @@ struct bgp_gr_wait {
 	bool complete;
 	/* the table waits for its own neighbors later: the load has not ended */
 	bool own_wait_to_come;
-	/* these for the end of a commit: a neighbor owes End-of-RIB */
+	/* these for the EVPN instance: the load has ended, and the wait counts as one to come */
+	bool can_open;
+	/* a neighbor owes End-of-RIB */
 	bool owing;
 	/* zebra has not heard that the table is complete */
 	bool unsaid;
@@ -126,10 +130,15 @@ struct bgp_gr_wait {
  * that has ended does not open again: no neighbor sends another End-of-RIB
  * that would end it. A table that ended without a wait can still open one.
  *
- * The EVPN wait is that of the instance that has the role now. Its table can
- * have ended with nobody to wait for, before a commit gave it the role or its
- * neighbors the family: they owe what the imports wait for, so it opens again.
- * Not when it has given its word, or when no import waits.
+ * The EVPN wait is that of the instance that has the role now. The tenants wait
+ * for it also while it can still open. Behind the load that has to have an end,
+ * and no neighbor may come that brings it: so a table that never opened does it
+ * at the next look, with its timer. Without a neighbor to wait for it ends then.
+ *
+ * Its table can have ended with nobody to wait for, before a commit gave it the
+ * role or its first neighbor with the family. That one owes what the imports
+ * wait for, so the wait opens again. Not when the table has given its word, when
+ * no import waits, or behind a commit that moved neither.
  */
 extern bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait);
 

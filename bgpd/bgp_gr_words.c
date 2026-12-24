@@ -627,14 +627,53 @@ void bgp_gr_words_ask(void)
 	event_add_event(bm->master, words_look, NULL, 0, &bm->t_gr_words);
 }
 
+/*
+ * Whether bgp has the EVPN role and a neighbor of the configuration that its
+ * L2VPN EVPN table waits for after a restart. One of a listen range is none: it
+ * comes and goes without a commit.
+ */
+static bool evpn_awaits(const struct bgp *bgp)
+{
+	const struct listnode *node;
+	struct peer *peer;
+
+	if (bgp != bgp_get_evpn())
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		if (peer_is_config_node(peer) && !peer_dynamic_neighbor(peer) &&
+		    !CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) &&
+		    CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART) &&
+		    peer->afc[AFI_L2VPN][SAFI_EVPN])
+			return true;
+	return false;
+}
+
+/* The EVPN wait has an end behind a look, and begins again when a commit moved it. */
+static void evpn_wait_look(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		const bool awaited = bgp->gr_evpn_awaits;
+
+		bgp->gr_evpn_awaits = evpn_awaits(bgp);
+		if (bgp != bgp_get_evpn())
+			continue;
+		if (!bgp_gr_wait_open(bgp, AFI_L2VPN, SAFI_EVPN, BGP_GR_OPENER_EVPN_ROLE, true) &&
+		    bgp->gr_evpn_awaits && !awaited)
+			(void)bgp_gr_wait_open(bgp, AFI_L2VPN, SAFI_EVPN, BGP_GR_OPENER_EVPN_MOVE,
+					       true);
+	}
+}
+
 void bgp_gr_commit_ends(void)
 {
 	struct listnode *node, *nnode;
-	struct bgp *bgp = bgp_get_evpn();
+	struct bgp *bgp;
 
 	/* in front of every table that ends: those with imports look at it then */
-	if (bgp)
-		(void)bgp_gr_wait_open(bgp, AFI_L2VPN, SAFI_EVPN, BGP_GR_OPENER_EVPN_ROLE, true);
+	evpn_wait_look();
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))

@@ -4805,6 +4805,12 @@ bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi)
 	return bgp_gr_holds_evpn_imports(bgp, afi, safi) && !bgp_gr_evpn_wait_ended();
 }
 
+/* The load of the configuration has ended: what waits has opened its wait. */
+static bool bgp_gr_loaded(void)
+{
+	return CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED) && !bgp_config_inprocess();
+}
+
 /*
  * Whether the wait of a table for the neighbors of bgp is still to come: the
  * end of the load that runs opens it, or a neighbor that comes up before. When
@@ -4818,7 +4824,7 @@ static bool bgp_gr_own_wait_to_come(struct bgp *bgp, afi_t afi, safi_t safi)
 
 	if (gr_info->af_enabled || gr_info->select_defer_over)
 		return false;
-	if (CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED) && !bgp_config_inprocess())
+	if (bgp_gr_loaded())
 		return false;
 	if (!bgp_gr_wait_can_open(bgp))
 		return false;
@@ -4903,7 +4909,9 @@ bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opene
 	};
 	const bool second = opener == BGP_GR_OPENER_SECOND_TIER;
 
-	if (opener == BGP_GR_OPENER_EVPN_ROLE) {
+	if (opener == BGP_GR_OPENER_EVPN_ROLE)
+		wait.can_open = bgp_gr_loaded() && bgp_gr_wait_can_open(bgp);
+	if (opener == BGP_GR_OPENER_EVPN_MOVE) {
 		const struct bgp_gr_awaited awaited = bgp_gr_awaited(bgp, afi, safi);
 
 		wait.owing = bgp_gr_wait_end(true, &awaited) == BGP_GR_WAIT_GOES_ON;
