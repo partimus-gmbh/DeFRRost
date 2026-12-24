@@ -76,6 +76,7 @@ for family in ("IPv4", "IPv6"):
         "back, heard behind the deletes",
         "another VRF, heard before the deletes",
         "back again, heard before the deletes",
+        "nothing is kept of a device that has ended",
         "an SVI of both is made again",
         "a late answer for a device that ended asks for nothing",
         "the new device has the number of the old one",

@@ -972,11 +972,18 @@ static void device_ends(const struct interface *ifp)
 /* The SVI is deleted and made again: no row of the old device is one of the new one's */
 static void svi_anew(void)
 {
+	size_t kept;
+
 	tenant_on_svi10();
 	route_in(evpn, 1, &mac_a, 0);
 	next_hop(3, &mac_c, true);
 	settle();
 	device_ends(svi10);
+	kept = zfdb_table_count(zneigh_table());
+	printf("%s, nothing is kept of a device that has ended: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       kept ? "failed" : "OK");
+	if (kept)
+		failed = 1;
 	memset(kernel, 0, sizeof(kernel));
 	device_told(svi10);
 	settle();
