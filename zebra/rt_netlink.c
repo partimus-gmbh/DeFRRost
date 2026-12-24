@@ -5182,6 +5182,7 @@ static size_t netlink_fdb_br_encode(const struct dplane_fdb_br *br, enum zfdb_br
 {
 	const struct zfdb_br_row *put = &br->op.put;
 	struct ndmsg *ndm = NLMSG_DATA(&req->n);
+	bool entry;
 
 	memset(req, 0, sizeof(*req));
 	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(*ndm));
@@ -5198,8 +5199,10 @@ static size_t netlink_fdb_br_encode(const struct dplane_fdb_br *br, enum zfdb_br
 		return req->n.nlmsg_len;
 	}
 
-	ndm->ndm_ifindex = br->op.port;
-	ndm->ndm_flags = br->op.port == br->key.ifindex ? NTF_SELF : NTF_MASTER;
+	/* the bridge's own entry is one of the bridge as a device */
+	entry = msg == ZFDB_BR_MSG_PUT ? put->on_bridge : br->op.port == br->key.ifindex;
+	ndm->ndm_ifindex = entry ? br->key.ifindex : br->op.port;
+	ndm->ndm_flags = entry ? NTF_SELF : NTF_MASTER;
 	if (!nl_attr_put8(&req->n, sizeof(*req), NDA_PROTOCOL, RTPROT_ZEBRA))
 		return 0;
 	if (msg == ZFDB_BR_MSG_DELETE) {
@@ -5209,7 +5212,8 @@ static size_t netlink_fdb_br_encode(const struct dplane_fdb_br *br, enum zfdb_br
 
 	req->n.nlmsg_type = RTM_NEWNEIGH;
 	req->n.nlmsg_flags |= NLM_F_CREATE | NLM_F_REPLACE;
-	ndm->ndm_state = NUD_REACHABLE | (put->state == ZFDB_BR_ROW_STATIC ? NUD_NOARP : 0);
+	ndm->ndm_state = entry ? NUD_PERMANENT
+			       : NUD_REACHABLE | (put->state == ZFDB_BR_ROW_STATIC ? NUD_NOARP : 0);
 	ndm->ndm_flags |= (put->sticky ? NTF_STICKY : 0) |
 			  (put->extern_learn ? NTF_EXT_LEARNED : 0);
 	if (put->watched &&
@@ -5303,6 +5307,8 @@ ssize_t netlink_fdb_br_say_encode(const struct dplane_fdb_br *br, const struct z
 {
 	const struct zfdb_br_told *row = &say->row;
 	bool net = row->what == ZFDB_BR_NET;
+	/* the bridge's own entry has neither marks nor a port */
+	bool own = row->what == ZFDB_BR_OWN;
 	/* a delete names no mark and no group, and on a port no address */
 	bool sticky = say->install && net && row->sticky;
 	bool is_static = say->install && !net && say->is_static;
@@ -5318,16 +5324,18 @@ ssize_t netlink_fdb_br_say_encode(const struct dplane_fdb_br *br, const struct z
 	n->nlmsg_type = say->install ? RTM_NEWNEIGH : RTM_DELNEIGH;
 	n->nlmsg_flags = NLM_F_REQUEST | (say->install ? NLM_F_CREATE | NLM_F_REPLACE : 0);
 	ndm->ndm_family = AF_BRIDGE;
-	ndm->ndm_ifindex = row->port;
-	ndm->ndm_state = NUD_REACHABLE | (sticky || is_static ? NUD_NOARP : 0);
-	ndm->ndm_flags = (say->bridge ? NTF_MASTER : 0) | (say->device ? NTF_SELF : 0);
+	ndm->ndm_ifindex = own ? br->key.ifindex : row->port;
+	ndm->ndm_state = own ? NUD_PERMANENT
+			     : NUD_REACHABLE | (sticky || is_static ? NUD_NOARP : 0);
+	ndm->ndm_flags = own ? NTF_SELF
+			     : (say->bridge ? NTF_MASTER : 0) | (say->device ? NTF_SELF : 0);
 	if (net)
 		ndm->ndm_flags |= sticky ? NTF_STICKY : NTF_EXT_LEARNED;
 
 	if (!nl_attr_put8(n, datalen, NDA_PROTOCOL, RTPROT_ZEBRA) ||
 	    !nl_attr_put(n, datalen, NDA_LLADDR, &br->key.mac, ETH_ALEN))
 		return 0;
-	if ((!net || say->clears) &&
+	if (((!net && !own) || say->clears) &&
 	    !netlink_fdb_put_activity(n, datalen,
 				      (is_static || inactive ? FDB_NOTIFY_BIT : 0) |
 					      (inactive ? FDB_NOTIFY_INACTIVE_BIT : 0)))
