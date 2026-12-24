@@ -29,6 +29,7 @@ from lib.mgmt_edit import edit_ok
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 from gr_complete_lib import (
+    RED_GONE,
     RED_KEPT,
     Size,
     VNIS,
@@ -325,6 +326,24 @@ def test_zebra_away_at_the_end_of_the_wait(tgen):
     expect(selected(r1, RED_KEPT, "RED"), "RED's import", count=30)
     expect(r1_holds(r1, SIZE, gone=True), "after the wait", count=60)
     expect(zebra_complete(r1, "default", ("ipv4", "l2vpn")), "its end", count=20)
+
+
+@pytest.mark.parametrize("where", RED_GOES)
+def test_tenant_without_the_mode_does_not_wait(tgen, where):
+    """RED is no restarter: zebra kept none of its routes, and each is back when
+    it is received. r2's End-of-RIB, which vrf default waits for, is not there."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    restarter(tgen, where)
+    waiting_bgpd(tgen)
+    want = {RED_KEPT, RED_GONE, "router MAC", "next hop"}
+    try:
+        topotest.expect_within(
+            lambda: tenant_rows(r1), want, 10, "RED's rows while vrf default waits"
+        )
+        expect(deferred(r1, net_of(1)), "vrf default does not wait", count=5)
+    finally:
+        r2_end_of_rib(r2, True)
+    expect(r1_holds(r1, SIZE, gone=True), "after the wait", count=60)
 
 
 def test_memory_leaks(tgen):
