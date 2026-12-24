@@ -196,4 +196,11 @@ for number in (
     "the first number",
 ):
     TestBgpEvpnTenantImport.okfail("the L3VNI is added with %s of its SVI:" % number)
+for case in (
+    "the site of origin becomes the node's own:",
+    "its segment becomes local meanwhile:",
+    "the site of origin is another one again:",
+    "its segment is not local again:",
+):
+    TestBgpEvpnTenantImport.okfail(case)
 TestBgpEvpnTenantImport.onesimple("end.")

@@ -1419,6 +1419,55 @@ static void nothing_changed_cases(void)
 }
 
 /* The router MAC that bgpd holds for the tunnel address vtep in RED. */
+static bool answer_is(const struct route *r, enum evpn_vrf_import_answer want, bool want_copy)
+{
+	enum evpn_vrf_import_answer answer;
+	struct ethaddr rmac;
+	bool copy;
+
+	return bgp_evpn_vrf_import_ask(red, received(r), &answer, &rmac, &copy) &&
+	       answer == want && copy == want_copy;
+}
+
+/*
+ * A host of the site of origin of this node, whose segment becomes local while
+ * the site keeps it out of every tenant. The site goes: the segment answers.
+ */
+static void own_site_cases(void)
+{
+	struct ecommunity *site = ecommunity_str2com("65001:77", ECOMMUNITY_SITE_ORIGIN, 0);
+	struct form f = usable[0];
+	const struct route r = { &f, 222 };
+	struct ipaddr vtep;
+	esi_t esi;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	str_to_esi("03:00:00:5e:00:53:00:00:00:0a", &esi);
+	f.site = true;
+	f.esi = &esi;
+	receive(&r);
+	drain_all();
+	given("the answer import", answer_is(&r, EVPN_VRF_IMPORT, true));
+	bgp_evpn_handle_global_macvrf_soo_change(base, site);
+	drain_all();
+	check("the site of origin becomes the node's own",
+	      answer_is(&r, EVPN_VRF_IMPORT_OWN_SITE, false));
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_evi_add(base, &esi, L2VNI);
+	red_asks_again();
+	check("its segment becomes local meanwhile",
+	      answer_is(&r, EVPN_VRF_IMPORT_OWN_SITE, false));
+	bgp_evpn_handle_global_macvrf_soo_change(base, NULL);
+	drain_all();
+	check("the site of origin is another one again",
+	      answer_is(&r, EVPN_VRF_IMPORT_LOCAL_SEGMENT, false));
+	bgp_evpn_local_es_evi_del(base, &esi, L2VNI);
+	bgp_evpn_local_es_del(base, &esi);
+	drain_all();
+	check("its segment is not local again", answer_is(&r, EVPN_VRF_IMPORT, true));
+	withdraw(&r);
+}
+
 /*
  * The L3VNI's message comes again. With another number of its SVI everything
  * zebra has of RED names the old one: it goes out again, once, whether a copy
@@ -1822,6 +1871,7 @@ int main(int argc, char **argv)
 	segment_rmac_cases();
 	segment_zero_cases();
 	svi_number_cases();
+	own_site_cases();
 
 	stop();
 	printf("end.\n");
