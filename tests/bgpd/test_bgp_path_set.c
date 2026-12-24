@@ -812,6 +812,70 @@ static void order_case(void)
 	end("one of two paths is the better one, in whichever order they are compared");
 }
 
+/*
+ * n equal paths, each usable or not before a first selection and before a
+ * second one. After each: every usable path but the best one is marked as a
+ * multipath, and no other path is. The shows count the best one beside them.
+ */
+static void multipath_steps(unsigned int n, unsigned int first, unsigned int then)
+{
+	struct bgp_maxpaths_cfg equal = { .maxpaths_ebgp = 4, .maxpaths_ibgp = 4 };
+	struct attr *attr = attr_with_origin(BGP_ORIGIN_IGP);
+	struct bgp_dest *dest = dest_new(T_V4);
+	const unsigned int usable[] = { first, then, 0 };
+	struct bgp_path_info_pair pair = {};
+	struct bgp_path_info *paths[4];
+	unsigned int i, turn, count;
+	char where[128];
+
+	for (i = 0; i < n; i++) {
+		paths[i] = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0, bgp->peer_self,
+				     bgp_attr_intern(attr), dest);
+		bgp_path_info_add(dest, paths[i]);
+	}
+	for (turn = 0; turn < array_size(usable); turn++) {
+		snprintfrr(where, sizeof(where), "%u paths, usable 0x%x then 0x%x, selection %u",
+			   n, first, then, turn + 1);
+		for (i = 0, count = 0; i < n; i++) {
+			if (CHECK_FLAG(usable[turn], 1 << i)) {
+				bgp_path_info_set_flag(dest, paths[i], BGP_PATH_VALID);
+				count++;
+			} else
+				bgp_path_info_unset_flag(dest, paths[i], BGP_PATH_VALID);
+		}
+		bgp_best_selection(bgp, dest, &equal, &pair, AFI_IP, SAFI_UNICAST);
+		bgp_dest_select(dest, pair.new);
+		due(where, "a best path", !!pair.new, count > 0);
+		for (i = 0; i < n; i++) {
+			bool marked = CHECK_FLAG(paths[i]->flags, BGP_PATH_MULTIPATH);
+
+			if (!CHECK_FLAG(usable[turn], 1 << i) || count == 1)
+				due(where, "marked with nothing beside it, or not usable", marked,
+				    0);
+			else
+				due(where,
+				    paths[i] == pair.new ? "the best path is marked"
+							 : "marked beside the best path",
+				    marked, paths[i] != pair.new);
+		}
+	}
+	for (i = 0; i < n; i++)
+		bgp_path_info_reap(dest, paths[i]);
+	bgp_dest_unlock_node(dest);
+	bgp_attr_unintern(&attr);
+}
+
+static void multipath_case(void)
+{
+	unsigned int n, first, then;
+
+	for (n = 1; n <= 4; n++)
+		for (first = 0; first < (1u << n); first++)
+			for (then = 0; then < (1u << n); then++)
+				multipath_steps(n, first, then);
+	end("the usable paths beside the best one are its multipaths");
+}
+
 static struct peer *lookup(const char *address)
 {
 	union sockunion su;
@@ -895,6 +959,7 @@ int main(void)
 	selected_case();
 	best_old_case();
 	order_case();
+	multipath_case();
 	add_case();
 
 	bgp_table_unlock(vni_table);
