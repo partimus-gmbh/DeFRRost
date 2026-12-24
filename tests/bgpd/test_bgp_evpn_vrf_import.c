@@ -11,7 +11,17 @@
 
 #include <zebra.h>
 
+#include "privs.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_attr_evpn.h"
+#include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
+
+/* bgpd's own files, which the communities are part of, want it */
+struct zebra_privs_t bgpd_privs = {};
 
 static int failed;
 
@@ -187,6 +197,58 @@ static void test_judge(void)
 	      evpn_vrf_import_judge(&facts, &rmac) != EVPN_VRF_IMPORT_OWN_MAC);
 }
 
+/* one community of each kind that can stand in a route's list */
+static const struct {
+	uint8_t type, sub_type;
+	uint16_t tunnel;
+	bool names, vxlan;
+} encap_kinds[] = {
+	{ ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, BGP_ENCAP_TYPE_VXLAN, true,
+	  true },
+	{ ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, BGP_ENCAP_TYPE_GRE, true },
+	{ ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, BGP_ENCAP_TYPE_MPLS, true },
+	/* reserved */
+	{ ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, 0 },
+	/* not transitive */
+	{ ECOMMUNITY_ENCODE_OPAQUE_NON_TRANS, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP,
+	  BGP_ENCAP_TYPE_VXLAN },
+	{ ECOMMUNITY_ENCODE_AS, ECOMMUNITY_ROUTE_TARGET, BGP_ENCAP_TYPE_VXLAN },
+};
+
+/* Every set of the communities, and no list at all. */
+static void test_encaps(void)
+{
+	bool as_expected = true, named, vxlan;
+	struct attr attr = {};
+
+	bgp_attr_evpn_encaps(&attr, &named, &vxlan);
+	check("a route without communities names no encapsulation", !named && !vxlan);
+
+	for (unsigned int set = 0; set < BIT(array_size(encap_kinds)); set++) {
+		struct ecommunity *ecom = ecommunity_new();
+		bool want_named = false, want_vxlan = false;
+
+		for (size_t i = 0; i < array_size(encap_kinds); i++) {
+			struct ecommunity_val val = {};
+
+			if (!(set & BIT(i)))
+				continue;
+			val.val[0] = encap_kinds[i].type;
+			val.val[1] = encap_kinds[i].sub_type;
+			val.val[7] = encap_kinds[i].tunnel;
+			ecommunity_add_val(ecom, &val, false, false);
+			want_named = want_named || encap_kinds[i].names;
+			want_vxlan = want_vxlan || encap_kinds[i].vxlan;
+		}
+		bgp_attr_set_ecommunity(&attr, ecom);
+		bgp_attr_evpn_encaps(&attr, &named, &vxlan);
+		if (named != want_named || vxlan != want_vxlan)
+			as_expected = false;
+		ecommunity_free(&ecom);
+	}
+	check("the encapsulations of every set of communities", as_expected);
+}
+
 /* One path's copy as the caller keeps it: what is in it, and its state. */
 struct copy {
 	enum evpn_vrf_copy_state state;
@@ -288,6 +350,7 @@ static void test_step(void)
 
 int main(int argc, char **argv)
 {
+	test_encaps();
 	test_judge();
 	test_step();
 	return failed;

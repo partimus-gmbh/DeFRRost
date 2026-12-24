@@ -5261,35 +5261,19 @@ static int install_uninstall_route_in_vnis(struct bgp *bgp, afi_t afi, safi_t sa
 	return 0;
 }
 
-static bool bgp_evpn_type5_route_has_tunnel_encap(const struct bgp_path_info *pi)
-{
-	struct ecommunity *ecom;
-	uint32_t i;
-
-	ecom = bgp_attr_get_ecommunity(pi->attr);
-	if (!ecom)
-		return false;
-
-	for (i = 0; i < ecom->size; i++) {
-		bgp_encap_types tnl_type;
-
-		if (ecommunity_tunnel_type(ecom, i, &tnl_type))
-			return true;
-	}
-
-	return false;
-}
-
 static bool bgp_evpn_type5_route_is_vpn(const struct prefix_evpn *evp,
 					const struct bgp_path_info *pi)
 {
+	bool named, vxlan;
+
 	if (evp->prefix.route_type != BGP_EVPN_IP_PREFIX_ROUTE)
 		return false;
 
 	if (!(is_evpn_prefix_ipaddr_v4(evp) || is_evpn_prefix_ipaddr_v6(evp)))
 		return false;
 
-	if (bgp_evpn_type5_route_has_tunnel_encap(pi))
+	bgp_attr_evpn_encaps(pi->attr, &named, &vxlan);
+	if (named)
 		return false;
 
 	return bgp_attr_get_srv6_l3service(pi->attr) || BGP_PATH_INFO_NUM_LABELS(pi);

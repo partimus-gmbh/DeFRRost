@@ -18,6 +18,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_attr_evpn.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
@@ -92,6 +93,25 @@ bool bgp_attr_rmac(struct attr *attr, struct ethaddr *rmac)
 		return true;
 	}
 	return false;
+}
+
+void bgp_attr_evpn_encaps(const struct attr *attr, bool *named, bool *vxlan)
+{
+	struct ecommunity *ecom = bgp_attr_get_ecommunity(attr);
+	bgp_encap_types type;
+
+	*named = false;
+	*vxlan = false;
+	if (!ecom)
+		return;
+
+	for (uint32_t i = 0; i < ecom->size; i++) {
+		if (!ecommunity_tunnel_type(ecom, i, &type) || type == BGP_ENCAP_TYPE_RESERVED)
+			continue;
+		*named = true;
+		if (type == BGP_ENCAP_TYPE_VXLAN)
+			*vxlan = true;
+	}
 }
 
 /* Fetch the label field of the ESI label extended community */

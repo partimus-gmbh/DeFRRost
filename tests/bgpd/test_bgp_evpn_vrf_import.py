@@ -11,6 +11,8 @@ class TestBgpEvpnVrfImport(frrtest.TestMultiOut):
 
 # The checks in the order the program prints them.
 for check in [
+    "a route without communities names no encapsulation",
+    "the encapsulations of every set of communities",
     "the answer is the table's for every combination",
     "the router MAC of a copy is the table's, a refusal gives none",
     "no copy has a router MAC of this node",
