@@ -701,6 +701,7 @@ enum bgp_cfg_result bgp_instance_disable_connected_route_check_set(struct bgp *b
 		return BGP_CFG_OK;
 
 	SET_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK);
+	bgp_instance_nht_request(bgp);
 	bgp_clear_named_soft_in(bgp, out);
 
 	return BGP_CFG_OK;
@@ -713,6 +714,7 @@ enum bgp_cfg_result bgp_instance_disable_connected_route_check_unset(struct bgp 
 		return BGP_CFG_OK;
 
 	UNSET_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK);
+	bgp_instance_nht_request(bgp);
 	bgp_clear_named_soft_in(bgp, out);
 
 	return BGP_CFG_OK;

@@ -76,6 +76,11 @@ static const struct {
 	{ BGP_PEER_NHT_CHANGED, UP, ANY, UP, OWN, false },
 	{ BGP_PEER_NHT_CHANGED, DOWN, DOWN, DOWN, NOBODY, false },
 	{ BGP_PEER_NHT_CHANGED, DOWN, ANY, DOWN, BOTH, false },
+	{ BGP_PEER_NHT_SETTLED, NONE, ANY, KEPT, NOBODY, false },
+	{ BGP_PEER_NHT_SETTLED, UP, UP, UP, NOBODY, false },
+	{ BGP_PEER_NHT_SETTLED, UP, ANY, UP, OWN, false },
+	{ BGP_PEER_NHT_SETTLED, DOWN, DOWN, DOWN, NOBODY, false },
+	{ BGP_PEER_NHT_SETTLED, DOWN, ANY, DOWN, BOTH, false },
 	{ BGP_PEER_NHT_TAKEOVER, NONE, ANY, KEPT, NOBODY, false },
 	{ BGP_PEER_NHT_TAKEOVER, UP, UP, UP, NOBODY, false },
 	{ BGP_PEER_NHT_TAKEOVER, UP, ANY, UP, OWN, false },
@@ -121,7 +126,7 @@ static void step_check(enum bgp_peer_nht_event ev, const struct bgp_peer_nht_fac
 
 static bool every_step(void)
 {
-	struct bgp_peer_nht_facts facts;
+	struct bgp_peer_nht_facts facts = {};
 
 	bad = false;
 	for (int ev = 0; ev < BGP_PEER_NHT_EVENT_MAX; ev++)

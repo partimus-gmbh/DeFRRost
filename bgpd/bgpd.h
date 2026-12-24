@@ -1938,6 +1938,8 @@ struct peer {
 	 */
 	struct bgp_nexthop_cache *nht_entry;
 	enum bgp_nht_known nht_told;
+	/* it asks again (bgp_peer_nht_request()), only while it holds an entry */
+	struct event *t_nht_request;
 
 	/* in the list of that entry (bgp_nexthop_cache.peers) */
 	LIST_ENTRY(peer) nht_thread;

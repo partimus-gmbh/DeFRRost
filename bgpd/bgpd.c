@@ -3016,9 +3016,9 @@ enum asnotation_mode bgp_get_asnotation(struct bgp *bgp)
  * configured ebgp-multihop (peer->cfg_ttl, inherited from the group, incl. 255)
  * or BGP_DEFAULT_TTL. Keeping cfg_ttl separate lets the configured value survive
  * a local-as/remote-as change that briefly makes the peer iBGP. Also refreshes
- * the cached peer->sort; call it wherever the sort or cfg_ttl can change.
+ * the cached peer->sort.
  */
-static void peer_ttl_update(struct peer *peer)
+static void peer_ttl_derive(struct peer *peer)
 {
 	int cfg_ttl;
 
@@ -3042,6 +3042,16 @@ static void peer_ttl_update(struct peer *peer)
 		cfg_ttl = peer->group->conf->cfg_ttl;
 
 	peer->ttl = cfg_ttl ? cfg_ttl : BGP_DEFAULT_TTL;
+}
+
+/*
+ * Call it wherever the sort, cfg_ttl or gtsm_hops can change. Both results say
+ * whether the peer needs a connected route, so it asks for its next hop again.
+ */
+static void peer_ttl_update(struct peer *peer)
+{
+	peer_ttl_derive(peer);
+	bgp_peer_nht_request(peer);
 }
 
 /*
@@ -6176,8 +6186,10 @@ static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
 		peer_set_last_reset(peer, PEER_DOWN_PASSIVE_CHANGE);
 		/* the listeners' MSS counts passive peers */
 		bgp_tcp_mss_set(peer);
-	} else if (flag == PEER_FLAG_DISABLE_CONNECTED_CHECK)
+	} else if (flag == PEER_FLAG_DISABLE_CONNECTED_CHECK) {
 		peer_set_last_reset(peer, PEER_DOWN_MULTIHOP_CHANGE);
+		bgp_peer_nht_request(peer);
+	}
 
 	if (flag == PEER_FLAG_SHUTDOWN) {
 		if (CHECK_FLAG(peer->flags, flag)) {

@@ -114,6 +114,7 @@ bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
 	if (!peer_is_config_node(peer))
 		return false;
 
+	event_cancel(&peer->t_nht_request);
 	if (ev == BGP_PEER_NHT_TAKEOVER && !peer->nht_entry)
 		ev = BGP_PEER_NHT_TAKEOVER_ATTACHED;
 
@@ -125,6 +126,27 @@ bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
 	bgp_find_or_add_nexthop(bgp, bgp, family2afi(peer->connection->su.sa.sa_family),
 				SAFI_UNICAST, NULL, peer, connected, NULL, NULL);
 	return bgp_peer_nht_event(peer, ev).go;
+}
+
+static void bgp_peer_nht_requested(struct event *event)
+{
+	bgp_peer_nht_sync(EVENT_ARG(event), BGP_PEER_NHT_SETTLED);
+}
+
+void bgp_peer_nht_request(struct peer *peer)
+{
+	/* peer_nh_map() cancels it with the entry, so the peer is there when it runs */
+	if (peer->nht_entry)
+		event_add_event(bm->master, bgp_peer_nht_requested, peer, 0, &peer->t_nht_request);
+}
+
+void bgp_instance_nht_request(struct bgp *bgp)
+{
+	struct listnode *node;
+	struct peer *peer;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		bgp_peer_nht_request(peer);
 }
 
 static void peer_xfer_stats(struct peer *peer_dst, struct peer *peer_src)
