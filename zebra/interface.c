@@ -246,13 +246,35 @@ static void zebra_if_kind_release(struct zebra_if *zif)
 	memset(&zif->l2info, 0, sizeof(zif->l2info));
 }
 
+/*
+ * ifp has no device any more. What the others know of theirs is an index, the
+ * pointer to its interface is a cache: the index stays, and with it the link
+ * is there again as soon as the index has an interface.
+ */
+static void if_links_forget(const struct interface *ifp)
+{
+	struct vrf *vrf;
+	struct interface *other;
+	struct zebra_if *zif;
+
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		FOR_ALL_INTERFACES (vrf, other) {
+			zif = other->info;
+			if (!zif)
+				continue;
+			if (zif->link == ifp)
+				zif->link = NULL;
+			if (zif->bondslave_info.bond_if == ifp)
+				zif->bondslave_info.bond_if = NULL;
+		}
+	}
+}
+
 /* Called when interface is deleted. */
 static int if_zebra_delete_hook(struct interface *ifp)
 {
 	struct zebra_if *zebra_if;
 	struct zebra_l2info_bond *bond;
-	struct vrf *vrf;
-	struct interface *p_ifp;
 
 	if (ifp->info) {
 		zebra_if = ifp->info;
@@ -303,26 +325,7 @@ static int if_zebra_delete_hook(struct interface *ifp)
 	}
 
 	zebra_vxlan_if_ref_cleanup(ifp);
-
-	/* walk over all zebra interfaces; unref link pointer */
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		FOR_ALL_INTERFACES (vrf, p_ifp) {
-			if (p_ifp->info == NULL)
-				continue;
-			zebra_if = p_ifp->info;
-			if (zebra_if->link == ifp) {
-				zebra_if->link = NULL;
-				zebra_if->link_ifindex = IFINDEX_INTERNAL;
-			}
-			/*
-			 * The pointer to a master is a cache of an ifp that is
-			 * about to be freed; the ifindex stays as-is so that
-			 * the linkage is re-established if it reappears.
-			 */
-			if (zebra_if->bondslave_info.bond_if == ifp)
-				zebra_if->bondslave_info.bond_if = NULL;
-		}
-	}
+	if_links_forget(ifp);
 	return 0;
 }
 
@@ -726,15 +729,6 @@ void if_delete_update(struct interface **pifp)
 	struct zebra_if *zif;
 	struct interface *ifp = *pifp;
 
-	if (if_is_up(ifp)) {
-		flog_err(
-			EC_LIB_INTERFACE,
-			"interface %s vrf %s(%u) index %d is still up while being deleted.",
-			ifp->name, ifp->vrf->name, ifp->vrf->vrf_id,
-			ifp->ifindex);
-		return;
-	}
-
 	if (!CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE))
 		return;
 
@@ -799,7 +793,8 @@ void if_delete_update(struct interface **pifp)
 			zlog_debug("interface %s is being deleted from the system",
 				   ifp->name);
 		if_delete(pifp);
-	}
+	} else
+		if_links_forget(ifp);
 }
 
 /* VRF change for an interface */
@@ -1043,9 +1038,11 @@ void if_up(struct interface *ifp, bool install_connected)
 	rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
 }
 
-/* Interface goes down.  We have to manage different behavior of based
-   OS. */
-void if_down(struct interface *ifp)
+/*
+ * The interface is down for everyone who uses it. What the kernel drops with the
+ * link of a device is if_down()'s.
+ */
+static void if_down_users(struct interface *ifp)
 {
 	struct zebra_if *zif;
 	struct interface *link_if;
@@ -1055,7 +1052,6 @@ void if_down(struct interface *ifp)
 	frr_timestamp(2, zif->down_last, sizeof(zif->down_last));
 
 	rtadv_stop_ra(ifp, true);
-	if_down_nhg_dependents(ifp);
 
 	/* Handle interface down for specific types for EVPN. Non-VxLAN
 	 * interfaces
@@ -1094,6 +1090,14 @@ void if_down(struct interface *ifp)
 	if_down_del_nbr_connected(ifp);
 
 	if_handle_bond_speed_change(ifp);
+}
+
+/* Interface goes down.  We have to manage different behavior of based
+   OS. */
+void if_down(struct interface *ifp)
+{
+	if_down_nhg_dependents(ifp);
+	if_down_users(ifp);
 
 	if (!if_is_up(ifp))
 		connected_ipv4_dead(ifp, true);
@@ -1122,16 +1126,6 @@ static int zif_link_fixup_cb(struct interface *ifp, void *arg)
 	struct zebra_if *zif;
 
 	zif = ifp->info;
-	/* update bond-member to bond linkages */
-	if ((IS_ZEBRA_IF_BOND_SLAVE(ifp)) &&
-	    (zif->bondslave_info.bond_ifindex != IFINDEX_INTERNAL) &&
-	    !zif->bondslave_info.bond_if) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES || IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("bond mbr %s map to bond %d", zif->ifp->name,
-				   zif->bondslave_info.bond_ifindex);
-		zebra_l2_map_slave_to_bond(zif, ifp->vrf->vrf_id);
-	}
-
 	/* update SVI linkages */
 	if ((zif->link_ifindex != IFINDEX_INTERNAL) && !zif->link) {
 		zif->link = if_lookup_by_index_per_ns(zebra_ns_get(), zif->link_ifindex);
@@ -1790,62 +1784,6 @@ static void interface_vrf_change(enum dplane_op_e op, struct vrf *vrf, vrf_id_t 
 	}
 }
 
-/*
- *  Note: on netlink systems, there should be a 1-to-1 mapping
- * between interface names and ifindex values.
- */
-static void set_ifindex(struct interface *ifp, ifindex_t ifi_index,
-			struct zebra_ns *zns)
-{
-	struct interface *oifp;
-
-	oifp = if_lookup_by_index_per_ns(zns, ifi_index);
-	if ((oifp != NULL) && (oifp != ifp)) {
-		if (ifi_index == IFINDEX_INTERNAL)
-			flog_err(
-				EC_LIB_INTERFACE,
-				"Netlink is setting interface %s ifindex to reserved internal value %u",
-				ifp->name, ifi_index);
-		else {
-			if (IS_ZEBRA_DEBUG_KERNEL)
-				zlog_debug(
-					"interface index %d was renamed from %s to %s",
-					ifi_index, oifp->name, ifp->name);
-			if (if_is_up(oifp))
-				flog_err(
-					EC_LIB_INTERFACE,
-					"interface rename detected on up interface: index %d was renamed from %s to %s, results are uncertain!",
-					ifi_index, oifp->name, ifp->name);
-			else {
-				/*
-				 * a VXLAN device is gone under its old name as a
-				 * deleted one is: its VNIs let go of it, also where
-				 * the interface stays (configured)
-				 */
-				if (IS_ZEBRA_IF_VXLAN(oifp))
-					zebra_l2_vxlanif_del(oifp);
-				/*
-				 * the device stays: what zebra set on it goes
-				 * while its index is known. One that is up keeps
-				 * its old name here
-				 */
-				if (oifp->info)
-					zebra_evpn_if_renamed(oifp->info);
-			}
-			if_delete_update(&oifp);
-			/*
-			 * one that is up is still there and keeps the index,
-			 * whatever VRF the other name is in: the namespace has
-			 * one interface for it
-			 */
-			if (if_lookup_by_index_per_ns(zns, ifi_index))
-				return;
-		}
-	}
-	if (if_set_index(ifp, ifi_index) == 0)
-		zebra_ns_relink_ifp(zns, ifp);
-}
-
 static inline void zebra_if_set_ziftype(struct interface *ifp,
 					enum zebra_iftype zif_type,
 					enum zebra_slave_iftype zif_slave_type)
@@ -2237,7 +2175,47 @@ void zebra_if_bridge_vlans_del(struct zebra_dplane_ctx *ctx)
 	}
 }
 
-/* A link message at the interface it names, the record of the device has it already */
+#define LINK_IS_UP_FLAGS (IFF_UP | IFF_RUNNING | IFF_LOWER_UP)
+
+/*
+ * The device of ifp is gone, or has another name: the interface has none any
+ * more and is deleted, or stays without an index for its configuration.
+ */
+static void zebra_if_device_gone(struct interface *ifp)
+{
+	if (if_is_up(ifp)) {
+		UNSET_FLAG(ifp->flags, LINK_IS_UP_FLAGS);
+		if_down(ifp);
+	}
+
+	if (IS_ZEBRA_IF_BOND(ifp))
+		zebra_l2if_update_bond(ifp, false);
+	if (IS_ZEBRA_IF_BOND_SLAVE(ifp))
+		zebra_l2if_update_bond_slave(ifp, IFINDEX_INTERNAL, false);
+	/* Special handling for bridge or VxLAN interfaces. */
+	if (IS_ZEBRA_IF_BRIDGE(ifp))
+		zebra_l2_bridge_del(ifp);
+	else if (IS_ZEBRA_IF_VXLAN(ifp))
+		zebra_l2_vxlanif_del(ifp);
+
+	if_delete_update(&ifp);
+}
+
+/* The device is gone from the kernel: a VRF goes with its own. */
+static void zebra_if_device_deleted(struct interface *ifp)
+{
+	struct vrf *vrf = IS_ZEBRA_IF_VRF(ifp) ? ifp->vrf : NULL;
+
+	zebra_if_device_gone(ifp);
+	if (vrf)
+		interface_vrf_change(DPLANE_OP_INTF_DELETE, vrf, 0, NULL, 0);
+}
+
+/*
+ * A link message at the interface it names, the record of the device has it
+ * already. An interface with a device has the index of the message, see
+ * zebra_if_dplane_ifp_named().
+ */
 static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 {
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
@@ -2248,11 +2226,9 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 	struct interface *ifp;
 	struct zebra_ns *zns = zebra_ns_get();
 
-	ifp = if_lookup_by_name_per_ns(zns, name);
 	if (op == DPLANE_OP_INTF_DELETE) {
-		struct vrf *vrf = NULL;
-
 		/* Delete interface notification from kernel */
+		ifp = if_lookup_by_index_per_ns(zns, ifindex);
 		if (ifp == NULL) {
 			if (IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug(
@@ -2263,26 +2239,10 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 
 		frrtrace(3, frr_zebra, if_dplane_ifp_handling, name, ifindex, 0);
 
-		if (IS_ZEBRA_IF_BOND(ifp))
-			zebra_l2if_update_bond(ifp, false);
-		if (IS_ZEBRA_IF_BOND_SLAVE(ifp))
-			zebra_l2if_update_bond_slave(ifp, bond_ifindex, false);
-		/* Special handling for bridge or VxLAN interfaces. */
-		if (IS_ZEBRA_IF_BRIDGE(ifp))
-			zebra_l2_bridge_del(ifp);
-		else if (IS_ZEBRA_IF_VXLAN(ifp))
-			zebra_l2_vxlanif_del(ifp);
-
-		if (zif_type == ZEBRA_IF_VRF)
-			vrf = ifp->vrf;
-
-		if_delete_update(&ifp);
-
-		if (vrf) {
-			frrtrace(4, frr_zebra, if_vrf_change, ifindex, name, vrf->data.l.table_id,
-				 0);
-			interface_vrf_change(op, vrf, 0, NULL, 0);
-		}
+		if (IS_ZEBRA_IF_VRF(ifp))
+			frrtrace(4, frr_zebra, if_vrf_change, ifindex, name,
+				 ifp->vrf->data.l.table_id, 0);
+		zebra_if_device_deleted(ifp);
 	} else {
 		ifindex_t master_ifindex, bridge_ifindex, link_ifindex;
 		vrf_id_t vrf_id = dplane_ctx_get_ifp_vrf_id(ctx);
@@ -2332,8 +2292,11 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 #define AF_BRIDGE 7
 #endif
 		if (family == AF_BRIDGE)
-			return interface_bridge_handling(ctx, ifp, zif_type);
+			return interface_bridge_handling(ctx,
+							 if_lookup_by_index_per_ns(zns, ifindex),
+							 zif_type);
 
+		ifp = if_lookup_by_name_per_ns(zns, name);
 		if (ifp == NULL ||
 		    !CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
 			/* Add interface notification from kernel */
@@ -2357,7 +2320,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 			zif = ifp->info;
 
 			/* Update interface information. */
-			set_ifindex(ifp, ifindex, zns);
+			if_set_index(ifp, ifindex);
 			ifp->flags = flags;
 			ifp->ll_type = dplane_ctx_get_ifp_zltype(ctx);
 			if_update_state_mtu(ifp, mtu);
@@ -2475,7 +2438,6 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 				return;
 			}
 
-			set_ifindex(ifp, ifindex, zns);
 			if_update_state_mtu(ifp, mtu);
 			if_update_state_mtu6(ifp, mtu);
 			if_update_state_metric(ifp, 0);
@@ -2644,6 +2606,189 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 	}
 }
 
+/* What the kernel has on a device and does not say again when it is renamed */
+struct if_kept {
+	struct if_connected_head addresses[1];
+	/* those of a port with EVPN's VLANs, the table of a single VXLAN device */
+	bitfield_t vlans;
+	struct hash *vnis;
+	/* the VLAN of a VXLAN device with one VNI */
+	vlanid_t access_vlan;
+};
+
+static void if_kept_vni(struct hash_bucket *bucket, void *arg)
+{
+	(void)hash_get(arg, bucket->data, zebra_vxlan_vni_alloc);
+}
+
+/* ifp still has all of it */
+static void if_kept_take(struct if_kept *kept, const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+	const struct connected *ifc;
+	struct connected *copy;
+
+	memset(kept, 0, sizeof(*kept));
+	if_connected_init(kept->addresses);
+	frr_each (if_connected_const, ifp->connected, ifc) {
+		if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL))
+			continue;
+		copy = connected_new();
+		copy->flags = ifc->flags;
+		copy->metric = ifc->metric;
+		copy->address = prefix_new();
+		prefix_copy(copy->address, ifc->address);
+		if (ifc->destination) {
+			copy->destination = prefix_new();
+			prefix_copy(copy->destination, ifc->destination);
+		}
+		if (ifc->label)
+			copy->label = XSTRDUP(MTYPE_CONNECTED_LABEL, ifc->label);
+		if_connected_add_tail(kept->addresses, copy);
+	}
+
+	if (bf_is_inited(zif->vlan_bitmap))
+		kept->vlans = bf_copy(zif->vlan_bitmap);
+	if (IS_ZEBRA_VXLAN_IF_SVD(zif) && zif->l2info.vxl.vni_info.vni_table) {
+		kept->vnis = zebra_vxlan_vni_table_create();
+		hash_iterate(zif->l2info.vxl.vni_info.vni_table, if_kept_vni, kept->vnis);
+	} else if (IS_ZEBRA_VXLAN_IF_VNI(zif))
+		kept->access_vlan = zif->l2info.vxl.vni_info.vni.access_vlan;
+}
+
+/* ifp has the device now, and its bridge */
+static void if_kept_give(struct if_kept *kept, struct interface *ifp)
+{
+	struct zebra_if *zif = ifp->info;
+	const struct prefix *dest;
+	struct connected *ifc;
+	bitfield_t none;
+
+	while ((ifc = if_connected_pop(kept->addresses))) {
+		dest = ifc->destination;
+		if (ifc->address->family == AF_INET)
+			connected_add_ipv4(ifp, ifc->flags, &ifc->address->u.prefix4,
+					   dest ? dest->prefixlen : ifc->address->prefixlen,
+					   dest ? &dest->u.prefix4 : NULL, ifc->label, ifc->metric);
+		else
+			connected_add_ipv6(ifp, ifc->flags, &ifc->address->u.prefix6,
+					   dest ? &dest->u.prefix6 : NULL, ifc->address->prefixlen,
+					   ifc->label, ifc->metric);
+		connected_free(&ifc);
+	}
+	if_connected_fini(kept->addresses);
+
+	if (bf_is_inited(kept->vlans)) {
+		if (bf_is_inited(zif->vlan_bitmap)) {
+			none = zif->vlan_bitmap;
+			zif->vlan_bitmap = kept->vlans;
+			zebra_vlan_mbr_re_eval(ifp, none);
+			bf_free(none);
+		} else
+			bf_free(kept->vlans);
+	}
+	if (IS_ZEBRA_VXLAN_IF_SVD(zif) && kept->vnis)
+		zebra_vxlan_if_vni_table_add_update(ifp, kept->vnis);
+	else if (kept->vnis)
+		zebra_vxlan_vni_table_destroy(kept->vnis);
+	if (IS_ZEBRA_VXLAN_IF_VNI(zif))
+		zebra_l2_vxlanif_update_access_vlan(ifp, kept->access_vlan);
+}
+
+/*
+ * The nexthops over the device know it by its index alone, and the kernel
+ * dropped none of them: they go on with the interface of the new name.
+ */
+static void if_nexthops_move(struct interface *from, struct interface *to)
+{
+	struct zebra_if *from_zif = from->info, *to_zif = to->info;
+	struct nhg_connected *dep;
+
+	while ((dep = nhg_connected_tree_pop(&from_zif->nhg_dependents))) {
+		dep->nhe->ifp = to;
+		nhg_connected_tree_add(&to_zif->nhg_dependents, dep);
+	}
+	to_zif->ipv4_dead = from_zif->ipv4_dead;
+}
+
+/*
+ * The device of ifp has the name of the message now. A setting belongs to a
+ * name, so this is another interface: for all who use the device it goes down
+ * under the old name and is gone, comes under the new one, and goes up there
+ * when it is up. In the kernel it was never away, and only the new name is
+ * told: what it has besides stays with it.
+ */
+static void zebra_if_device_renamed(struct zebra_dplane_ctx *ctx, struct interface *ifp)
+{
+	const char *name = dplane_ctx_get_ifname(ctx);
+	uint64_t flags = dplane_ctx_get_ifp_flags(ctx);
+	struct zebra_ns *zns = zebra_ns_get();
+	struct zebra_if *zif = ifp->info;
+	struct if_kept kept;
+	struct interface *renamed;
+
+	if (IS_ZEBRA_DEBUG_KERNEL)
+		zlog_debug("interface index %d was renamed from %s to %s", ifp->ifindex, ifp->name,
+			   name);
+
+	renamed = if_get_by_name(name, dplane_ctx_get_ifp_vrf_id(ctx), NULL);
+	if_kept_take(&kept, ifp);
+	if_nexthops_move(ifp, renamed);
+	if (if_is_up(ifp)) {
+		UNSET_FLAG(ifp->flags, LINK_IS_UP_FLAGS);
+		if_down_users(ifp);
+	}
+	/* the segment on it ends while the index is known: the device is told */
+	zebra_evpn_if_renamed(zif);
+	zebra_if_device_gone(ifp);
+
+	dplane_ctx_set_ifp_change_flags(ctx, 0);
+	dplane_ctx_set_ifp_flags(ctx, flags & ~(uint64_t)LINK_IS_UP_FLAGS);
+	zebra_if_dplane_ifp_apply(ctx);
+	if_kept_give(&kept, renamed);
+	/* those whose link is the device */
+	zebra_if_update_all_links(zns);
+
+	dplane_ctx_set_ifp_flags(ctx, flags);
+	if (CHECK_FLAG(flags, IFF_UP))
+		zebra_if_dplane_ifp_apply(ctx);
+
+	/* the hosts behind a port are the new name's */
+	zif = renamed->info;
+	if (zebra_evpn_on() && IS_ZEBRA_IF_BRIDGE_SLAVE(renamed) && zif->brslave_info.br_if &&
+	    !IS_ZEBRA_IF_VXLAN(renamed))
+		dplane_fdb_read_for_bridge(zns, renamed, zif->brslave_info.br_if, 0);
+}
+
+/*
+ * A link message has an index and a name, and the index is the device: it has
+ * one name, and a name has one device. What zebra has otherwise ends here, in
+ * front of everything that looks at the interface.
+ */
+static void zebra_if_dplane_ifp_named(struct zebra_dplane_ctx *ctx)
+{
+	struct zebra_ns *zns = zebra_ns_get();
+	const char *name = dplane_ctx_get_ifname(ctx);
+	struct interface *known, *named;
+
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_DELETE ||
+	    dplane_ctx_get_ifp_family(ctx) == AF_BRIDGE) {
+		zebra_if_dplane_ifp_apply(ctx);
+		return;
+	}
+
+	named = if_lookup_by_name_per_ns(zns, name);
+	if (named && CHECK_FLAG(named->status, ZEBRA_INTERFACE_ACTIVE) &&
+	    named->ifindex != dplane_ctx_get_ifindex(ctx))
+		zebra_if_device_deleted(named);
+
+	known = if_lookup_by_index_per_ns(zns, dplane_ctx_get_ifindex(ctx));
+	if (known && strcmp(known->name, name))
+		zebra_if_device_renamed(ctx, known);
+	else
+		zebra_if_dplane_ifp_apply(ctx);
+}
+
 /*
  * A record that says which VNIs the kernel carries was made, changed or
  * ended: that of a VXLAN device, or of a bridge, which its ports wait for.
@@ -2685,7 +2830,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 	if (zebra_if_carries_vnis(&dev))
 		zevpn_undeclared_bell();
 
-	zebra_if_dplane_ifp_apply(ctx);
+	zebra_if_dplane_ifp_named(ctx);
 
 	/* whatever it says of the device, it can be about its protodown too */
 	if (op != DPLANE_OP_INTF_DELETE && dplane_ctx_get_ifp_family(ctx) != AF_BRIDGE) {
