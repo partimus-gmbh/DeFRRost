@@ -22,8 +22,9 @@ change of the driver (events.py) goes through the same commands.
 import json
 import os
 
-from lib import topotest
+from lib import evpn_state, topotest
 from lib.mgmt_edit import SERVICES, VRF_LIST, edits_ok, vrf_xpath
+from lib.topolog import logger
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 LEAVES = ("leaf1", "leaf2", "leaf3")
@@ -532,6 +533,19 @@ def host_ips(host):
     return "10.1.%d.%d" % (n, 100 + host), "2001:db8:%d::%x" % (n, 0x100 + host)
 
 
+def _written(row):
+    """Whether a neighbor or FDB row of iproute2's JSON was written: not learned
+    by the kernel, which lets go what it learned."""
+    state = row.get("state", "")
+    states = state if isinstance(state, list) else [state]
+    return (
+        "extern_learn" in row
+        or "extern_learn" in row.get("flags", [])
+        or row.get("protocol") == "zebra"
+        or bool({"static", "permanent", "NOARP", "PERMANENT"}.intersection(states))
+    )
+
+
 class Hosts:
     "The hosts of the fabric and where they are."
 
@@ -588,6 +602,37 @@ class Hosts:
         entry back while it has the other leaf's route for it."""
         for host, place in self.gone.items():
             self.forget(host, place)
+
+    def behind(self, name):
+        "The hosts behind the leaf name now."
+        places = ["a%d" % NUMBER[name]]
+        if name in self.links():
+            places.append("bonded")
+        return {host for host, place in self.at.items() if place in places}
+
+    def forget_moved(self):
+        """What a leaf's kernel learned of a host that is behind another one ages
+        out there: a leaf whose own port, segment or VXLAN device was down when
+        the host moved did not hear of it. A row that zebra wrote never ages, it
+        stays and is compared."""
+        for name in LEAVES:
+            hosts = set(self.at) - self.behind(name)
+            macs = {host_mac(host) for host in hosts}
+            addresses = {ip for host in hosts for ip in host_ips(host)}
+            router = self.tgen.gears[name]
+            lines = []
+            for row in evpn_state.shell(router, "ip -j neigh show"):
+                if row["dst"] in addresses and not _written(row):
+                    lines.append("ip neigh del %s dev %s" % (row["dst"], row["dev"]))
+            for row in evpn_state.shell(router, "bridge -j fdb show"):
+                port = row["ifname"] in (PORT % name, SEGMENT)
+                if port and "vlan" in row and row["mac"] in macs and not _written(row):
+                    line = "bridge fdb del %s dev %s vlan %d master"
+                    lines.append(line % (row["mac"], row["ifname"], row["vlan"]))
+            if lines:
+                logger.info("%s forgets: %s", name, "; ".join(lines))
+                # one can end by itself before its turn
+                router.cmd("\n".join(lines))
 
     def forget(self, host, place):
         "The entries of a host that was at place age out."

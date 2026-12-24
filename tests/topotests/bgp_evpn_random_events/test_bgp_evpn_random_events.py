@@ -310,6 +310,7 @@ def run(fab, seed, drawn, keep):
     # longer than the hold times of the segment's entries
     topotest.sleep(HELD, "entries held for the segment's peer run out")
     fab.hosts.forget_gone()
+    fab.hosts.forget_moved()
     silent, moving = compare.quiet(fab.leaves, steady=2)
     if moving:
         problems += ["not quiet: " + line for line in moving]
