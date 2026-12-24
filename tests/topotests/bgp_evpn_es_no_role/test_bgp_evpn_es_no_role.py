@@ -19,7 +19,9 @@ bond, the bond itself, the segment out of the configuration, zebra), behind
 the commit or right before it. bgpd lives on, and with EVPN and the port back
 pe2 hears of the segment again.
 
-The same with a BGP in vrf default, which has the EVPN role meanwhile.
+The same with a BGP in vrf default, which has the EVPN role meanwhile. And
+the BGP of UNDER goes in a commit of its own behind EVPN, both while zebra is
+away: nobody but the end of that instance ends its segment.
 
 pe1 and pe2 have the VRF UNDER with the EVPN session in it and the bridge
 br100 with vxlan100 (VNI 100). hostbond1 of pe1 is the segment. The tests run
@@ -285,6 +287,24 @@ def port_goes(tgen, off, event, order):
 def test_port_goes(tgen, off, event, order):
     "No instance has the EVPN role meanwhile."
     port_goes(tgen, off, event, order)
+
+
+def test_instance_ends_later(tgen):
+    "The transport is disabled and then the BGP of UNDER goes, zebra is away."
+    pe1 = tgen.gears["pe1"]
+    expect(segment_up(pe1), "before")
+    zebra_stops(tgen)
+    edits_ok(pe1, OFF["transport"])
+    expect(without_evpn(pe1), "the commit")
+    edits_ok(pe1, [("remove", vrf_xpath(UNDER, "/frr-bgp:bgp"), None)])
+    expect(segment_up(pe1, False), "its instance gone")
+    zebra_starts(tgen)
+    runs(pe1)
+
+    edits_ok(pe1, [("remove", VXLAN_ADMIN, None)] + vrf_edits("merge", stored()))
+    expect(segment_up(pe1), "all back")
+    expect(heard(tgen), "all back", count=90)
+    runs(pe1)
 
 
 @pytest.fixture(scope="module")

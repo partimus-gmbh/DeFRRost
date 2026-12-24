@@ -29,6 +29,15 @@ for case in [
     "the domain gone with the BGP of its underlay before both events, without a default instance",
     "the domain gone with the BGP of its underlay between two events, without a default instance",
     "the domain gone with the BGP of its underlay behind both events, without a default instance",
+    "the instance ends behind EVPN, beside a default instance: its segment ends",
+    "the new instance, beside a default instance: it has the segment told again",
+    "the instance ends behind EVPN, without a default instance: its segment ends",
+    "the new instance, without a default instance: it has the segment told again",
+    "the instance ends that had the role meanwhile: the segment of ul stays up",
+    "the segment goes, and its routes with it",
+    "the new zebra tells the segment in ul2: ul has no route of it",
+    "the old instance ends: the segment stays in ul2",
+    "it goes, and its routes in ul2 with it",
 ]:
     TestBgpEvpnEsNoRole.okfail(case)
 TestBgpEvpnEsNoRole.exit_cleanly()
