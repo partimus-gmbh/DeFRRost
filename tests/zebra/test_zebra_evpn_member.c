@@ -1222,6 +1222,14 @@ static void held_look_rows(void)
 	check("held, the look: nobody asks", looked() ? "read" : "no read", "no read");
 	vrf_device("RED", RED_ID, RED_TABLE);
 	check("held, the look: its tenant is there", looked() ? "read" : "no read", "read");
+
+	vrf_device_gone("RED");
+	vrf_device("RED", RED_ID, RED_TABLE);
+	zebra_settle();
+	check("held, the look: it is there again", kernel_reads_out() ? "read" : "no read", "read");
+	zfdb_dev_stop();
+	kernel_reads_end();
+	check("held, the look: zebra stops in a read", looked() ? "read" : "no read", "no read");
 }
 
 static void vxlan_changed(struct interface *vx, uint16_t chgflags)

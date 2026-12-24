@@ -510,6 +510,7 @@ for case in [
     "bridge, the look: a read cannot be queued",
     "bridge, the look: two others are whole",
     "bridge, the look: the device it has",
+    "bridge, the look: a read that failed is none of the two",
     "bridge, the look: an instance has another VLAN",
     "bridge, the look: and its own again",
     "bridge, the look: an L3 instance has a device",

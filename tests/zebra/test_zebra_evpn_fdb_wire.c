@@ -3268,6 +3268,17 @@ static void looks(void)
 	zevpn_set_vxlan(evpn->binding, vx);
 	check_br("the look: the device it has", "", "none", "none");
 	zevpn_set_vid(evpn->binding, 20);
+	time_is_over();
+	read_ends(0, false);
+	time_is_over();
+	read_ends(0, true);
+	time_is_over();
+	check_br("the look: a read that failed is none of the two",
+		 "pause 1, read all, pause 2, read all, pause 4, read all", "none", "none");
+	read_ends(0, true);
+	zevpn_set_vid(evpn->binding, 10);
+	look_ends();
+	zevpn_set_vid(evpn->binding, 20);
 	look_runs("an instance has another VLAN");
 	zevpn_set_vid(evpn->binding, 10);
 	look_runs("and its own again");

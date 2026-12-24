@@ -138,6 +138,8 @@ for case in [
     "held, the look: the start is over",
     "held, the look: nobody asks",
     "held, the look: its tenant is there",
+    "held, the look: it is there again",
+    "held, the look: zebra stops in a read",
     "held, the look: the cases ran to their end",
     "held: a single VXLAN device's port down is told to its next hops",
     "held: and to no bgpd",
