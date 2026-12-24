@@ -1172,3 +1172,5 @@ tests_lib_test_zapi_nht_LDADD = \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
 tests_lib_test_zapi_nht_SOURCES = tests/lib/test_zapi_nht.c
 EXTRA_DIST += tests/lib/test_zapi_nht.py
+# who forwards to an Ethernet segment, inputs beside the answers of the RFCs
+EXTRA_DIST += tests/lib/test_evpn_df_election.tbl
