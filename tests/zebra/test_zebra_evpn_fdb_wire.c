@@ -2745,6 +2745,78 @@ static void check_shown(const char *name, const char *want_dev, const char *want
 }
 
 /* One route, and what the kernel says of the bridge's row it leads to */
+/* what a gateway asks of the row, and what the kernel has: "-" without one */
+static void check_gateway_shown(const char *name, const char *want)
+{
+	struct json_object *json = json_object_new_object();
+	struct json_object *json_mac = NULL, *json_gw = NULL, *word = NULL, *kernel = NULL;
+	struct json_object *waits = NULL, *err = NULL;
+	char key[ETHER_ADDR_STRLEN], got[64] = "-";
+	bool ok;
+
+	prefix_mac2str(&addr, key, sizeof(key));
+	if (mac())
+		zebra_evpn_print_mac(mac(), NULL, json);
+	if (json_object_object_get_ex(json, key, &json_mac) &&
+	    json_object_object_get_ex(json_mac, "gatewayEntry", &json_gw)) {
+		json_object_object_get_ex(json_gw, "asked", &word);
+		json_object_object_get_ex(json_gw, "waiting", &waits);
+		json_object_object_get_ex(json_gw, "kernel", &kernel);
+		json_object_object_get_ex(json_gw, "errno", &err);
+		snprintfrr(got, sizeof(got), "%s%s, %s", json_object_get_string(word),
+			   json_object_get_boolean(waits) ? " waiting" : "",
+			   json_object_get_string(kernel));
+		if (err)
+			snprintfrr(got + strlen(got), sizeof(got) - strlen(got), " %d",
+				   json_object_get_int(err));
+		if (!json_object_object_get_ex(json_gw, "askedSecondsAgo", NULL))
+			strlcat(got, " never", sizeof(got));
+	}
+	json_object_free(json);
+	ok = strmatch(got, want);
+	printf("the show, %s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  got:  %s\n  want: %s\n", got, want);
+		failed = 1;
+	}
+}
+
+static void gateway_shown(void)
+{
+	route(7, 0, zero_esi);
+	work();
+	answer();
+	check_gateway_shown("no gateway asks for the row", "-");
+	(void)set_asks(ZFDB_GW_EV_WAIT);
+	check_gateway_shown("a gateway waits for its filter", "nothing waiting, unknown");
+	(void)set_asks(ZFDB_GW_EV_ON);
+	check_gateway_shown("a gateway asks for its entry", "on, unknown");
+	work();
+	answer();
+	check_gateway_shown("the kernel has the entry", "on, in");
+	(void)set_asks(ZFDB_GW_EV_WAIT);
+	check_gateway_shown("a gateway is about to give it up", "on waiting, in");
+	(void)set_asks(ZFDB_GW_EV_OFF);
+	work();
+	answer();
+	check_gateway_shown("a gateway gave it up", "off, out");
+	own_refuses = ENOSPC;
+	(void)set_asks(ZFDB_GW_EV_ON);
+	work();
+	answer();
+	check_gateway_shown("the kernel refuses the entry", "on, out 28");
+	own_refuses = 0;
+	(void)set_asks(ZFDB_GW_EV_OFF);
+	work();
+	answer();
+	zfdb_gw_pass_ends();
+	work();
+	answer();
+	zfdb_gw_pass_ends();
+	check_gateway_shown("no gateway asks any more", "-");
+	br_ends();
+}
+
 static void answer_shown(const char *name, enum zfdb_br_outcome word, int err, const char *want_br)
 {
 	br_word = word;
@@ -2895,6 +2967,7 @@ static void bridge_rows(void)
 	br_gateway();
 	br_stopping();
 	br_shown();
+	gateway_shown();
 	br_router_mac();
 	br_named_by_l3();
 	br_filters(false);
