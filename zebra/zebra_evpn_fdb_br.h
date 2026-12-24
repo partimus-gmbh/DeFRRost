@@ -235,6 +235,154 @@ struct zfdb_br_operation {
 extern enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op,
 				     const struct zfdb_br_answer *answer);
 
+/* ---- what the kernel says of an access port ---- */
+
+/* Where zebra has the MAC */
+struct zfdb_br_has {
+	/* zebra has the MAC as one of this node */
+	bool local;
+	/* zebra has it otherwise, behind the network or for a neighbor only */
+	bool other;
+	ifindex_t port;
+};
+
+struct zfdb_br_word {
+	/* a row of a read, else of a message */
+	bool read;
+	ifindex_t port;
+	bool is_static;
+	bool watched;
+	bool inactive;
+};
+
+enum zfdb_br_heard {
+	/* zebra's own write: nothing follows */
+	ZFDB_BR_HEARD_ECHO = 0,
+	/* nothing about a host, but the key is to be looked at: a kick */
+	ZFDB_BR_HEARD_KICK,
+	/* the same, and a read of the MAC once nothing is open */
+	ZFDB_BR_HEARD_AGAIN,
+	/* a host is there, with the marks of the row. A kick */
+	ZFDB_BR_HEARD_HOST,
+};
+
+struct zfdb_br_known {
+	/*
+	 * What the operations write that are out: that of the key, and one of
+	 * the MAC at VLAN 0. NULL for each that is not. The key is open if there
+	 * is one.
+	 */
+	const struct zfdb_br_wish *out;
+	const struct zfdb_br_wish *out_vlan0;
+	/* an object is there, and an operation is to be sent, out or on hold */
+	bool object;
+	bool unsettled;
+};
+
+/* A new row, or one that has changed */
+extern enum zfdb_br_heard zfdb_br_heard(const struct zfdb_br_word *word,
+					const struct zfdb_br_known *known,
+					const struct zfdb_br_has *has);
+/* A delete message about a row on the port: whether the host is gone. A kick in any case */
+extern bool zfdb_br_heard_end(ifindex_t port, const struct zfdb_br_known *known,
+			      const struct zfdb_br_has *has);
+
+/* ---- what a remote FIB is told ---- */
+
+/* The last thing it was told of the key, whole: the names may be gone by the end */
+struct zfdb_br_told {
+	/* NONE: nothing, NET: a destination, ACCESS: a port */
+	enum zfdb_br_want what : 8;
+	bool sticky;
+	bool inactive;
+	ifindex_t port;
+	vni_t vni;
+	struct zfdb_dev_wish to;
+};
+
+struct zfdb_br_say {
+	bool install;
+	/* of a destination: the bridge's row, the device's row */
+	bool bridge;
+	bool device;
+	/* on a port: it does not age */
+	bool is_static;
+	struct zfdb_br_told row;
+};
+
+#define ZFDB_BR_SAY_MAX 3
+
+/*
+ * What is to be said for the wish, in order, and what is told then. shared:
+ * the key at the VNI's present place has told the same device's row, which
+ * has no VLAN: it stays. port_lives: the port that was told is there.
+ */
+extern unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish *wish,
+				  ifindex_t unlearn, bool shared, bool port_lives,
+				  struct zfdb_br_say say[ZFDB_BR_SAY_MAX]);
+
+/* ---- the object ---- */
+
+struct zfdb_br_obj {
+	union {
+		struct zfdb_obj;
+		struct zfdb_obj base;
+	};
+	/* read the MAC once the key is settled or ends */
+	bool read_again;
+	ifindex_t own;
+	ifindex_t before[ZFDB_BR_BEFORE];
+	/* the row has to go from this port, and the one an operation has with it */
+	ifindex_t unlearn;
+	ifindex_t unlearn_out;
+	struct zfdb_br_result last;
+	struct zfdb_br_wish sent;
+	struct zfdb_br_told told;
+	/* what is told once the operation is queued */
+	struct zfdb_br_told tells;
+};
+
+struct zfdb_br_event {
+	union {
+		struct zfdb_event;
+		struct zfdb_event base;
+	};
+	/* kick */
+	ifindex_t unlearn;
+	bool read_again;
+	/* send and stop: the wish, and the VXLAN ports of the L2 and the L3 instance */
+	struct zfdb_br_wish wish;
+	ifindex_t vxlan[ZFDB_BR_BEFORE];
+	bool shared;
+	bool port_lives;
+	/* asleep for want of a VLAN: the key with the VLAN tells of the MAC now */
+	bool no_vlan;
+	/* answer: a router MAC needs the object */
+	bool keep;
+	struct zfdb_br_result result;
+};
+
+struct zfdb_br_do {
+	union {
+		struct zfdb_do;
+		struct zfdb_do base;
+	};
+	/* send: the operation, but for local_goes, and the words with it */
+	struct zfdb_br_operation op;
+	struct zfdb_br_say say[ZFDB_BR_SAY_MAX];
+	unsigned int n_say;
+	/* read the MAC now */
+	bool read;
+	/* the port takes no row of the host, and nothing has changed since: it is gone */
+	bool host_ends;
+};
+
+/* One event of an object, see zfdb_step(). A kick always waits */
+extern struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev);
+
+/* Whether operations on the two keys may touch one row */
+extern bool zfdb_br_keys_overlap(const struct zfdb_key *a, const struct zfdb_key *b);
+
 #ifdef __cplusplus
 }
 #endif

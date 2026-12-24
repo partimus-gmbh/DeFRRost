@@ -375,3 +375,304 @@ enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br
 	}
 	return op_not_known(op, answer);
 }
+
+/* ---- what the kernel says of an access port ---- */
+
+static bool key_open(const struct zfdb_br_known *known)
+{
+	return known->out || known->out_vlan0;
+}
+
+/* The row is just what the operation puts there */
+static bool word_is_put(const struct zfdb_br_word *word, const struct zfdb_br_wish *out)
+{
+	return out && (out->want == ZFDB_BR_ACCESS || out->want == ZFDB_BR_HOST) &&
+	       word->port == out->port && word->is_static == (out->want == ZFDB_BR_ACCESS) &&
+	       word->inactive == out->inactive;
+}
+
+/* A release writes the row where it finds it */
+static bool word_may_be_released(const struct zfdb_br_word *word, const struct zfdb_br_wish *out)
+{
+	return out && out->want == ZFDB_BR_RELEASE && !word->is_static;
+}
+
+enum zfdb_br_heard zfdb_br_heard(const struct zfdb_br_word *word,
+				 const struct zfdb_br_known *known, const struct zfdb_br_has *has)
+{
+	/* a read's rows are in front of messages and answers that are older */
+	if (word->read && (key_open(known) || known->unsettled))
+		return ZFDB_BR_HEARD_AGAIN;
+	/* no put of zebra leaves such a row */
+	if (!word->watched)
+		return ZFDB_BR_HEARD_HOST;
+	/* behind a restart these rows are how zebra finds its hosts again */
+	if (word->read)
+		return !has->local && has->other && known->object ? ZFDB_BR_HEARD_KICK
+								  : ZFDB_BR_HEARD_HOST;
+	if (word_is_put(word, known->out) || word_is_put(word, known->out_vlan0))
+		return ZFDB_BR_HEARD_ECHO;
+	if (has->local && word->port == has->port)
+		return ZFDB_BR_HEARD_HOST;
+	/* a frame takes "inactive" away: nobody has spoken there */
+	if (word->inactive)
+		return ZFDB_BR_HEARD_KICK;
+	if (word_may_be_released(word, known->out) || word_may_be_released(word, known->out_vlan0))
+		return ZFDB_BR_HEARD_KICK;
+	return ZFDB_BR_HEARD_HOST;
+}
+
+bool zfdb_br_heard_end(ifindex_t port, const struct zfdb_br_known *known,
+		       const struct zfdb_br_has *has)
+{
+	/* the operation that is out may have made it */
+	return !key_open(known) && has->local && port == has->port;
+}
+
+/* ---- what a remote FIB is told ---- */
+
+static bool to_same(const struct zfdb_br_told *a, const struct zfdb_br_told *b)
+{
+	return a->port == b->port && a->vni == b->vni && a->sticky == b->sticky &&
+	       zfdb_dev_wish_same(&a->to, &b->to);
+}
+
+/* An add over the old destination would leave something of it */
+static bool to_replaces(const struct zfdb_br_told *old, const struct zfdb_br_told *now)
+{
+	return old->port == now->port && old->vni == now->vni && old->to.to == now->to.to &&
+	       (now->sticky || !old->sticky);
+}
+
+/* The destination that was told goes: from both rows, or the device's alone */
+static unsigned int say_to_gone(struct zfdb_br_say *say, const struct zfdb_br_told *told,
+				bool bridge, bool shared)
+{
+	if (!bridge && shared)
+		return 0;
+	*say = (struct zfdb_br_say){ .bridge = bridge, .device = !shared, .row = *told };
+	return 1;
+}
+
+static unsigned int say_on_port(struct zfdb_br_say *say, bool install, ifindex_t port,
+				bool is_static, bool inactive)
+{
+	*say = (struct zfdb_br_say){
+		.install = install,
+		.bridge = true,
+		.is_static = is_static,
+		.row = { .what = ZFDB_BR_ACCESS, .port = port, .inactive = inactive },
+	};
+	return 1;
+}
+
+unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish *wish,
+			   ifindex_t unlearn, bool shared, bool port_lives,
+			   struct zfdb_br_say say[ZFDB_BR_SAY_MAX])
+{
+	struct zfdb_br_told now = {};
+	unsigned int n = 0;
+
+	if (unlearn && told->what == ZFDB_BR_ACCESS && told->port == unlearn) {
+		n += say_on_port(&say[n], false, unlearn, true, false);
+		*told = now;
+	}
+
+	switch (wish->want) {
+	case ZFDB_BR_NET:
+		now = (struct zfdb_br_told){
+			.what = ZFDB_BR_NET,
+			.port = wish->port,
+			.sticky = wish->sticky,
+			.vni = wish->vni,
+			.to = wish->to,
+		};
+		if (told->what == ZFDB_BR_NET && to_same(told, &now))
+			break;
+		if (told->what == ZFDB_BR_NET && !to_replaces(told, &now))
+			n += say_to_gone(&say[n], told, true, shared);
+		say[n++] = (struct zfdb_br_say){
+			.install = true,
+			.bridge = true,
+			.device = true,
+			.row = now,
+		};
+		break;
+
+	case ZFDB_BR_ACCESS:
+		now = (struct zfdb_br_told){
+			.what = ZFDB_BR_ACCESS,
+			.port = wish->port,
+			.inactive = wish->inactive,
+		};
+		if (told->what == ZFDB_BR_ACCESS && told->port == now.port &&
+		    told->inactive == now.inactive)
+			break;
+		if (told->what == ZFDB_BR_NET)
+			n += say_to_gone(&say[n], told, false, shared);
+		n += say_on_port(&say[n], true, now.port, true, now.inactive);
+		break;
+
+	/* from here on the row is the host's, and of those nothing is told */
+	case ZFDB_BR_HOST:
+		if (told->what == ZFDB_BR_NET)
+			n += say_to_gone(&say[n], told, false, shared);
+		else if (told->what == ZFDB_BR_ACCESS)
+			n += say_on_port(&say[n], true, wish->port, false, wish->inactive);
+		break;
+
+	case ZFDB_BR_RELEASE:
+		if (told->what == ZFDB_BR_NET)
+			n += say_to_gone(&say[n], told, true, shared);
+		else if (told->what == ZFDB_BR_ACCESS)
+			n += say_on_port(&say[n], port_lives, told->port, !port_lives,
+					 port_lives && told->inactive);
+		break;
+
+	case ZFDB_BR_NONE:
+		if (told->what == ZFDB_BR_NET)
+			n += say_to_gone(&say[n], told, true, shared);
+		else if (told->what == ZFDB_BR_ACCESS)
+			n += say_on_port(&say[n], false, told->port, true, false);
+		break;
+	}
+	*told = now;
+	return n;
+}
+
+/* ---- the object ---- */
+
+/* No object is needed any more, if nothing has changed meanwhile */
+static bool obj_ends(const struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
+{
+	bool wants_row = obj->sent.want == ZFDB_BR_NET || obj->sent.want == ZFDB_BR_ACCESS;
+
+	if (ev->keep || obj->unlearn || wants_row)
+		return false;
+	return obj->sent.want == ZFDB_BR_HOST || ev->result.outcome != ZFDB_BR_STANDS;
+}
+
+static void before_add(struct zfdb_br_obj *obj, ifindex_t port)
+{
+	if (obj->before[0] == port || obj->before[1] == port)
+		return;
+	if (obj->before[0])
+		obj->before[1] = obj->before[0];
+	obj->before[0] = port;
+}
+
+static void obj_queued(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
+{
+	if (ev->request) {
+		obj->own = 0;
+		obj->told = obj->tells;
+		return;
+	}
+	obj->last = (struct zfdb_br_result){ .outcome = ZFDB_BR_NOT_KNOWN };
+	if (!obj->unlearn)
+		obj->unlearn = obj->unlearn_out;
+	obj->unlearn_out = 0;
+}
+
+static void obj_answered(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
+{
+	bool stands = ev->result.outcome == ZFDB_BR_STANDS && obj->sent.want == ZFDB_BR_NET;
+
+	obj->last = ev->result;
+	/* any answer but "not known" says that no other VXLAN port has a row of zebra */
+	if (ev->result.outcome != ZFDB_BR_NOT_KNOWN) {
+		obj->own = obj->before[0] = stands ? obj->sent.port : 0;
+		obj->before[1] = 0;
+	}
+	/* a key has one row, and the newer port is where the kernel told it last */
+	if (ev->result.unlearn_again && !obj->unlearn)
+		obj->unlearn = obj->unlearn_out;
+	obj->unlearn_out = 0;
+}
+
+static void obj_send(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev,
+		     struct zfdb_br_do *todo)
+{
+	if (ev->wish.want == ZFDB_BR_NET)
+		before_add(obj, ev->wish.port);
+	todo->op = (struct zfdb_br_operation){
+		.wish = ev->wish,
+		.own = obj->own,
+		.before = { obj->before[0], obj->before[1] },
+		.vxlan = { ev->vxlan[0], ev->vxlan[1] },
+		.unlearn = obj->unlearn,
+	};
+	obj->tells = obj->told;
+	todo->n_say = zfdb_br_words(&obj->tells, &ev->wish, obj->unlearn, ev->shared,
+				    ev->port_lives, todo->say);
+	obj->sent = ev->wish;
+	obj->unlearn_out = obj->unlearn;
+	obj->unlearn = 0;
+}
+
+struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
+{
+	bool queued = ev->kind == ZFDB_EV_QUEUED && obj->state == ZFDB_OUT && !obj->request;
+	bool answered = ev->kind == ZFDB_EV_ANSWER && obj->state == ZFDB_OUT && ev->request &&
+			ev->request == obj->request;
+	bool changed = obj->changed;
+	struct zfdb_event base = ev->base;
+	struct zfdb_br_do todo = {};
+
+	switch (ev->kind) {
+	case ZFDB_EV_KICK:
+		if (obj->state == ZFDB_NONE && ev->device_lives)
+			*obj = (struct zfdb_br_obj){};
+		base.waits = true;
+		break;
+	case ZFDB_EV_SEND:
+		/* a port to unlearn does not wait for a wish that is refused */
+		base.same = !obj->unlearn && zfdb_br_wish_same(&obj->sent, &ev->wish);
+		if (ev->asleep && ev->no_vlan) {
+			memset(&obj->told, 0, sizeof(obj->told));
+			/* what becomes of the row meanwhile is not heard */
+			obj->own = 0;
+		}
+		break;
+	case ZFDB_EV_QUEUED:
+		if (queued)
+			obj_queued(obj, ev);
+		break;
+	case ZFDB_EV_ANSWER:
+		if (!answered)
+			break;
+		obj_answered(obj, ev);
+		base.stands = ev->result.outcome == ZFDB_BR_STANDS;
+		base.failed = zfdb_br_failed(ev->result.outcome) || ev->result.unlearn_again;
+		base.ends = obj_ends(obj, ev);
+		todo.host_ends = !changed && obj->sent.want == ZFDB_BR_HOST &&
+				 ev->result.outcome == ZFDB_BR_NO_PLACE;
+		break;
+	case ZFDB_EV_PAUSE_OVER:
+	case ZFDB_EV_DEVICE_ENDED:
+	case ZFDB_EV_STOP:
+		break;
+	}
+
+	todo.base = zfdb_step(&obj->base, &base);
+
+	if (todo.send)
+		obj_send(obj, ev, &todo);
+	if (ev->kind == ZFDB_EV_KICK && obj->state != ZFDB_NONE && obj->state != ZFDB_STOPPED) {
+		if (ev->unlearn)
+			obj->unlearn = ev->unlearn;
+		obj->read_again |= ev->read_again;
+	}
+	if (obj->read_again && (obj->state == ZFDB_SETTLED || obj->state == ZFDB_NONE)) {
+		todo.read = ev->kind != ZFDB_EV_DEVICE_ENDED;
+		obj->read_again = false;
+	}
+	return todo;
+}
+
+bool zfdb_br_keys_overlap(const struct zfdb_key *a, const struct zfdb_key *b)
+{
+	return a->ifindex == b->ifindex && a->incarnation == b->incarnation &&
+	       !memcmp(&a->mac, &b->mac, sizeof(a->mac)) &&
+	       (a->vlan == b->vlan || !a->vlan || !b->vlan);
+}
