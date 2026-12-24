@@ -69,8 +69,10 @@ extern void bgp_gr_vrfs_look(void);
 
 /*
  * Whether work is open that can still make a route of the table valid: zebra has
- * not answered about a next hop of the instance. A table that waits is held by
- * it for a time, and the word COMPLETE as long as it is open.
+ * not answered about a next hop of the instance, or for L2VPN EVPN of the EVPN
+ * instance its replay has not ended or the routes are not in all of its VNIs. A
+ * table that waits is held by it for a time, and the word COMPLETE as long as it
+ * is open.
  */
 extern bool bgp_gr_work_open(struct bgp *bgp, afi_t afi, safi_t safi);
 

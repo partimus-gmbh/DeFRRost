@@ -17,6 +17,7 @@
 #include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_gr_words.h"
@@ -244,13 +245,40 @@ static bool sends_type5(const struct bgp *src, afi_t afi)
 }
 
 /*
+ * zebra's replay of the EVPN state, for the table of the EVPN instance: until
+ * its end the VNIs and the local hosts are not all there. Its answers to the
+ * policies of the VNIs, the subnets, come behind the end and before the echo.
+ * A new zebra is asked again, so only a request of this connection counts.
+ */
+static bool evpn_replay_open(void)
+{
+	return bgp_zebra_gr_connected() && bgp_model_evpn_replay_open();
+}
+
+/*
+ * The VNIs that zebra added and that a walk of ours still has to give the
+ * routes received before, some at a time. A VNI that is deleted leaves the list.
+ */
+static size_t evpn_walk_left(void)
+{
+	return zebra_l2_vni_count(&bm->zebra_l2_vni_head);
+}
+
+static bool evpn_work_open(const struct bgp *bgp, afi_t afi)
+{
+	return afi == AFI_L2VPN && bgp == bgp_get_evpn() &&
+	       (evpn_replay_open() || evpn_walk_left());
+}
+
+/*
  * It is asked at each look and stored nowhere, so nobody has to say that a
  * question was answered or has nobody left who asks. An open next hop counts for
  * every table of its instance: which one its paths are in is not looked up.
  */
 bool bgp_gr_work_open(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	return zebra_has_table(bgp, afi, safi) && bgp_nht_question_open(bgp);
+	return zebra_has_table(bgp, afi, safi) &&
+	       (evpn_work_open(bgp, afi) || bgp_nht_question_open(bgp));
 }
 
 /* A table that others may have to wait for. */
@@ -382,7 +410,8 @@ static void open_tables_find(struct open_tables *open, bool work)
 			table.owes = safi == SAFI_UNICAST &&
 				     info_of(bgp, afi, safi)->neighbor_word.state !=
 					     BGP_GR_WORD_NONE;
-			table.work = asks && zebra_has_table(bgp, afi, safi);
+			table.work = work && zebra_has_table(bgp, afi, safi) &&
+				     (asks || evpn_work_open(bgp, afi));
 			if (table.waits || table.owes || table.work)
 				open_table_add(open, &table);
 		}
@@ -750,7 +779,7 @@ static void work_ended(struct bgp *bgp)
 
 		if (!zebra_has_table(bgp, afi, safi))
 			continue;
-		if (asks) {
+		if (asks || evpn_work_open(bgp, afi)) {
 			*over = 0;
 		} else if (*over != conn) {
 			*over = conn;
