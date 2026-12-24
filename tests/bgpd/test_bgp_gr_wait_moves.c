@@ -76,7 +76,7 @@ struct instance {
 };
 
 struct model {
-	bool loaded, window, role_b;
+	bool loaded, startup, role_b;
 	bool tenant_opened, tenant_complete;
 	struct instance i[INSTANCES];
 };
@@ -117,11 +117,24 @@ static int role(void)
 	return m.role_b ? B : A;
 }
 
+static bool window_open(int i)
+{
+	const struct table *t = &m.i[i].t;
+	const struct bgp_gr_window window = {
+		.startup = m.startup,
+		.loading = w.daemon && !m.loaded,
+		.neighbors_awaited = w.daemon && (t->first_run || t->second_run ||
+						  (m.i[i].other_waits && m.i[i].other_timer)),
+	};
+
+	return bgp_gr_window_open(&window);
+}
+
 static bool can_open(int i)
 {
 	const struct table *t = &m.i[i].t;
 
-	return m.window && m.i[i].restarter &&
+	return window_open(i) && m.i[i].restarter &&
 	       (m.i[i].other_waits || !t->first_over || !t->second_over);
 }
 
@@ -183,18 +196,11 @@ static bool opens(enum bgp_gr_opener opener, int i)
 	return true;
 }
 
-/* bgp_gr_evpn_wait_check(), and the end of the restart of bgpd */
+/* bgp_gr_evpn_wait_check() */
 static void ends_look(void)
 {
-	bool pending;
-
 	if (evpn_wait_ended())
 		m.tenant_complete |= m.tenant_opened;
-	pending = m.tenant_opened && !m.tenant_complete;
-	for (int i = 0; i < INSTANCES; i++)
-		pending |= m.i[i].t.opened && !m.i[i].t.complete;
-	if (w.daemon && m.loaded && !pending)
-		m.window = false;
 }
 
 /* bgp_gr_table_step() of a table without routes left */
@@ -280,15 +286,15 @@ static bool happens(unsigned int event)
 		m.loaded = true;
 		m.tenant_opened = true;
 		for (i = 0; i < INSTANCES; i++)
-			if (m.window && m.i[i].restarter) {
+			if ((m.startup || w.daemon) && m.i[i].restarter) {
 				(void)opens(BGP_GR_OPENER_LOAD, i);
 				m.i[i].other_timer = true;
 			}
 		look();
 	} else if (event == WINDOW_ENDS) {
-		if (!m.window || w.daemon)
+		if (!m.startup)
 			return false;
-		m.window = false;
+		m.startup = false;
 		ends_look();
 	} else if (event == COMMIT_ELSEWHERE) {
 		look();
@@ -324,7 +330,7 @@ static bool happens(unsigned int event)
 			return false;
 		in->up = true;
 		in->session_seen |= can_open(i);
-		in->owes = m.window || t->first_run || t->second_run || t->selecting;
+		in->owes = window_open(i) || t->first_run || t->second_run || t->selecting;
 		if (can_open(i))
 			(void)opens(BGP_GR_OPENER_NEIGHBOR, i);
 		if (t->first_run || t->second_run)
@@ -407,7 +413,7 @@ static const char *wrong_behind(unsigned int event, const struct model *before)
 	if (event == COMMIT_ELSEWHERE && memcmp(before, &m, sizeof(m)))
 		return "a commit about something else changes a wait";
 	if ((event == COMMIT_ROLE || (event >= COMMIT_NEIGHBOR && event < RANGE_NEIGHBOR)) &&
-	    before->loaded && (before->window || m.i[role()].t.opened) &&
+	    before->loaded && (before->startup || m.i[role()].t.opened) &&
 	    !before->tenant_complete && m.tenant_complete && m.i[role()].awaits &&
 	    bgp_gr_wait_end(true, &a) == BGP_GR_WAIT_GOES_ON)
 		return "the tenant does not wait for the neighbor the commit brought";
@@ -452,7 +458,7 @@ static const char *visit_all(void)
 	/* every way in which the load can begin */
 	for (unsigned int bits = 0; bits < 64; bits++) {
 		memset(&m, 0, sizeof(m));
-		m.window = true;
+		m.startup = true;
 		for (int i = 0; i < INSTANCES; i++) {
 			m.i[i].restarter = bits & (1 << i);
 			m.i[i].neighbor = bits & (4 << i);

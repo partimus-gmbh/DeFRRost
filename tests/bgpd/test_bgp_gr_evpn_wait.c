@@ -1397,7 +1397,9 @@ static void the_domain_moves_to_an_unopened(bool neighbor)
 		SET_FLAG(blue_neighbor.af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_GR_WAIT_EOR);
 		listnode_add(blue.peer, &blue_neighbor);
 	}
+	event_add_timer(master, window_ends, NULL, 3600, &blue.t_startup);
 	domain_moves_to_blue();
+	event_cancel(&blue.t_startup);
 	due("a timer ends the wait of BLUE",
 	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_L2VPN, SAFI_EVPN), neighbor);
 	due("the EVPN wait ended", bgp_gr_evpn_wait_ended(), !neighbor);
@@ -1933,6 +1935,38 @@ static void restart_of_bgpd(void)
 	end();
 }
 
+/* The window of an instance does not go by the rest of bgpd. */
+static void window_of_an_instance(void)
+{
+	begin("no wait opens because the rest of bgpd restarts");
+	reset();
+	bgp_gr_start_all_deferral_timers(&red);
+	bm->bgp_evpn = &blue;
+	due("BLUE's wait can open in the load", bgp_gr_wait_can_open(&blue), true);
+	due("RED waits for it", bgp_gr_evpn_wait_ended(), false);
+	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER);
+	due("bgpd restarts", bgp_in_graceful_restart(), true);
+	due("BLUE's wait can open behind it", bgp_gr_wait_can_open(&blue), false);
+	due("RED waits for none", bgp_gr_evpn_wait_ended(), true);
+	bgp_gr_commit_ends();
+	due("BLUE's wait is open", blue.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled, false);
+
+	event_add_timer(master, window_ends, NULL, 3600, &blue.t_startup);
+	due("BLUE's wait can open in its startup", bgp_gr_wait_can_open(&blue), true);
+	event_cancel(&blue.t_startup);
+	(void)bgp_gr_wait_open(&blue, AFI_IP, SAFI_UNICAST, BGP_GR_OPENER_LOAD, true);
+	due("BLUE's wait can open while another one of it is", bgp_gr_wait_can_open(&blue), true);
+	end();
+
+	begin("a table without a wait has no second tier");
+	reset();
+	bgp_start_tier2_deferral_timer(&red, AFI_IP, SAFI_UNICAST);
+	due("a timer runs", !!red.gr_info[AFI_IP][SAFI_UNICAST].t_select_deferral_tier2, false);
+	reset();
+	bm->bgp_evpn = &evpn;
+	end();
+}
+
 /*
  * The sessions of an instance can come up before the load of the files ends. The
  * neighbor of the EVPN table is behind the others, and has none yet.
@@ -2027,6 +2061,7 @@ int main(void)
 	end();
 
 	restart_of_bgpd();
+	window_of_an_instance();
 	a_session_in_front_of_the_load();
 
 	begin("a table done while the EVPN wait is open is not complete");

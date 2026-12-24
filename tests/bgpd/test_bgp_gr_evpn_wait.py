@@ -18,6 +18,8 @@ for case in [
     "the restart of bgpd waits for the load and for the open tables",
     "a load whose time is up is a load that is over",
     "the restart of bgpd looks again by itself",
+    "no wait opens because the rest of bgpd restarts",
+    "a table without a wait has no second tier",
     "an unopened table with a neighbor to wait for can still open",
     "a table done while the EVPN wait is open is not complete",
     "the end of the EVPN wait completes the tables it held",
