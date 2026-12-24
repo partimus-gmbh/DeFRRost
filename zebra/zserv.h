@@ -125,8 +125,8 @@ struct zserv {
 
 	/*
 	 * A later session of the same protocol, instance and session id said
-	 * HELLO: the daemon went on without this one. Its words about marked
-	 * state are not heard from then on, also when the later one is gone
+	 * HELLO: the daemon went on without this one. Nothing it says is
+	 * heard from then on, also when the later one is gone
 	 * (zserv_client_is_newest()). Main pthread only.
 	 */
 	bool followed;
