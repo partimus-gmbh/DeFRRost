@@ -19,6 +19,12 @@ route, which wants a row on the VXLAN device.
 - Two bridge domains on one bridge without VLAN filtering have a set each,
   both with the same MAC, and the node serves both. Filtering is switched on:
   the own entry of neither VLAN is deleted.
+- The same two bridge domains, and a host in one of them. The node serves both
+  or stands by for both, filtering is switched on and off, also while zebra is
+  away.
+  The bridge is no SVI any more, but every frame for the new SVIs passes it:
+  no drop filter stays there, and a node that serves answers the host. A
+  node that stands by is never without one of the two filters.
 - Both gateways are master of the vrrp set, the IPv4 device of gw2 is
   protodown for another program's reason. gw2 announces nothing for its MAC:
   gw1's route of the MAC is in zebra's table, and the bridge's own entry
@@ -396,11 +402,44 @@ def test_bridge_address_after_the_set(then):
         del_plain(gw2, (vni,))
 
 
-def add_gateway(node, name, link, vnis):
-    "A macvlan name on link with PLAIN_MAC and the sets' addresses of vnis."
-    add_macvlan(node, name, link, PLAIN_MAC)
-    for vni in vnis:
-        addr(node, name, vip(vni) + "/32")
+PLAIN_SVIS = ["vlan%d" % vni for vni in PLAIN_VNIS]
+
+
+def add_two(node, serves=True):
+    """PLAIN without VLAN filtering, the SVI of two bridge domains whose sets
+    have one MAC, and the SVIs that they have once PLAIN filters. A macvlan
+    with PLAIN_MAC is on each SVI, with the addresses if the node serves."""
+    add_plain(node, unique_mac(node.name, PLAIN_VNIS[0]), PLAIN_VNIS)
+    for vni in PLAIN_VNIS:
+        addr(node, PLAIN, unique_ip(node.name, vni) + "/24")
+    add_macvlan(node, "gwplain", PLAIN, PLAIN_MAC)
+    for vni, svi in zip(PLAIN_VNIS, PLAIN_SVIS):
+        if serves:
+            addr(node, "gwplain", vip(vni) + "/32")
+        node.cmd_raises(
+            "ip link add link %s name %s type vlan id %d" % (PLAIN, svi, vni)
+        )
+        node.cmd_raises("ip link set %s addrgenmode none master t10" % svi)
+        node.cmd_raises("ip link set %s up" % svi)
+        addr(node, svi, unique_ip(node.name, vni) + "/24")
+        add_macvlan(node, "gw%d" % vni, svi, PLAIN_MAC)
+        if serves:
+            addr(node, "gw%d" % vni, vip(vni) + "/32")
+    for vni in PLAIN_VNIS:
+        irb = {
+            "dataplane": {"linux": {"unique-on-interface": "svi"}},
+            "unique": {"ipv4": {"address": [unique_ip(node.name, vni) + "/24"]}},
+            "anycast": [plain_set(vni)],
+        }
+        edit_ok(node, "merge", ROOT, services(vpls(vni, irb)))
+
+
+def del_two(node):
+    for vni, svi in zip(PLAIN_VNIS, PLAIN_SVIS):
+        node.cmd("ip link del gw%d" % vni)
+        node.cmd("ip link del %s" % svi)
+    node.cmd("ip link del gwplain")
+    del_plain(node, PLAIN_VNIS)
 
 
 def test_filtering_switched_on():
@@ -413,27 +452,8 @@ def test_filtering_switched_on():
     tgen = _tgen()
     gw2 = tgen.gears["gw2"]
     own = (PLAIN, True, False)
-    add_plain(gw2, unique_mac("gw2", PLAIN_VNIS[0]), PLAIN_VNIS)
-    svis = ["vlan%d" % vni for vni in PLAIN_VNIS]
     try:
-        for vni in PLAIN_VNIS:
-            addr(gw2, PLAIN, unique_ip("gw2", vni) + "/24")
-        add_gateway(gw2, "gwplain", PLAIN, PLAIN_VNIS)
-        for vni, svi in zip(PLAIN_VNIS, svis):
-            gw2.cmd_raises(
-                "ip link add link %s name %s type vlan id %d" % (PLAIN, svi, vni)
-            )
-            gw2.cmd_raises("ip link set %s addrgenmode none master t10" % svi)
-            gw2.cmd_raises("ip link set %s up" % svi)
-            addr(gw2, svi, unique_ip("gw2", vni) + "/24")
-            add_gateway(gw2, "gw%d" % vni, svi, (vni,))
-        for vni in PLAIN_VNIS:
-            irb = {
-                "dataplane": {"linux": {"unique-on-interface": "svi"}},
-                "unique": {"ipv4": {"address": [unique_ip("gw2", vni) + "/24"]}},
-                "anycast": [plain_set(vni)],
-            }
-            edit_ok(gw2, "merge", ROOT, services(vpls(vni, irb)))
+        add_two(gw2)
         for vlan in (0,) + PLAIN_VNIS:
             expect(check_row, gw2, PLAIN_MAC, own, vlan, PLAIN)
         expect(check_plain_filter, gw2, False)
@@ -466,11 +486,168 @@ def test_filtering_switched_on():
             e for e in events if e[1] == "del"
         ], "gw2: own entries of %s were deleted: %s" % (PLAIN_MAC, events)
     finally:
-        for vni, svi in zip(PLAIN_VNIS, svis):
-            gw2.cmd("ip link del gw%d" % vni)
-            gw2.cmd("ip link del %s" % svi)
-        gw2.cmd("ip link del gwplain")
-        del_plain(gw2, PLAIN_VNIS)
+        del_two(gw2)
+
+
+def check_svi_filters(node, there):
+    "zebra's drop filter for PLAIN_MAC is on the SVI of each VLAN, or on none."
+    for svi in PLAIN_SVIS:
+        got = [f for f in ingress_filters(node, svi) if f[3] == PLAIN_MAC]
+        if got != ([zebra_filter(PLAIN_MAC)] if there else []):
+            return "%s: filters %s on %s" % (node.name, got, svi)
+    return None
+
+
+def check_plain_announced(tgen):
+    "The sets of both bridge domains are advertised, and gw1 has the routes."
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    for vni in PLAIN_VNIS:
+        r = check_set_state(gw2, vni, "advertised", "anycast", "own")
+        if r:
+            return r
+        if (PLAIN_MAC, vip(vni)) not in (type2(gw1, gw2, vni) or {}):
+            return "gw1: no route of gw2 for %s %s" % (PLAIN_MAC, vip(vni))
+    return None
+
+
+def plain_serves(node, filtering, serves):
+    "The sets' addresses on their devices where PLAIN filters, or on that where not."
+    for vni in PLAIN_VNIS:
+        dev = "gw%d" % vni if filtering else "gwplain"
+        addr(node, dev, vip(vni) + "/32", add=serves)
+
+
+def check_plain_moved(node, offset, vnis_of):
+    """The deliveries left the SVI of each bridge domain, by zebra's log since
+    offset. vnis_of has the SVI and the VNIs that were bound to it."""
+    log = log_since(node, offset)
+    links = json.loads(node.cmd_raises("ip -j link show"))
+    ifindex = {l["ifname"]: l["ifindex"] for l in links}
+    for svi, vnis in vnis_of:
+        for vni in vnis:
+            left = "vpls %s: delivery of %s leaves SVI %d " % (
+                bd(vni),
+                PLAIN_MAC,
+                ifindex[svi],
+            )
+            if left not in log:
+                return "%s: %s has not left %s" % (node.name, bd(vni), svi)
+    return None
+
+
+def plain_moves(tgen, filtering, serves, without_zebra):
+    """The place of the two sets on gw2 moves: br250 begins to filter by VLAN
+    and each bridge domain gets its SVI above it, or br250 ends it and is the
+    SVI of both. With without_zebra zebra is stopped while that happens. gw2
+    serves: no filter goes in on br250, and h5 is answered. gw2 stands by: at
+    each moment the filter of the old place or that of the new one is in, and
+    br250 keeps none once it filters. Then gw2 takes over and answers."""
+    gw2, host = tgen.gears["gw2"], tgen.gears["h5"]
+    ip = vip(PLAIN_VNIS[0])
+    handle = delivery_handle(PLAIN_MAC)
+    # each SVI with the bridge domains that have it
+    below, above = [(PLAIN, PLAIN_VNIS)], [
+        (svi, (vni,)) for vni, svi in zip(PLAIN_VNIS, PLAIN_SVIS)
+    ]
+    old, new = (below, above) if filtering else (above, below)
+
+    offset = log_size(gw2)
+    watch = NetlinkWatch(gw2)
+    try:
+        if without_zebra:
+            kill_router_daemons(tgen, "gw2", ["zebra"], save_config=False)
+        try:
+            # the subnets are on one place at a time
+            for svi, vnis in old:
+                for vni in vnis:
+                    addr(gw2, svi, unique_ip("gw2", vni) + "/24", add=False)
+            for svi, vnis in new:
+                for vni in vnis:
+                    addr(gw2, svi, unique_ip("gw2", vni) + "/24")
+            gw2.cmd_raises(
+                "ip link set %s type bridge vlan_filtering %d" % (PLAIN, filtering)
+            )
+        finally:
+            if without_zebra:
+                start_router_daemons(tgen, "gw2", ["zebra"])
+        if without_zebra:
+            expect(check_vteps, tgen, count=60)
+
+        if not serves:
+            if filtering:
+                expect(check_svi_filters, gw2, True)
+            expect(check_plain_filter, gw2, not filtering)
+            assert check_ping(host, ip) is not None, "a standby answered h5"
+        else:
+            expect(check_plain_moved, gw2, offset, old)
+            expect(check_plain_announced, tgen, count=60)
+            expect(check_ping, host, ip)
+            holds(check_ping, host, ip, seconds=8)
+    finally:
+        watch.stop()
+
+    if serves:
+        assert watch.first("filter", "new", PLAIN, handle) is None, (
+            "gw2: a filter went in on %s while gw2 serves" % PLAIN
+        )
+    else:
+        for svi, _vnis in new:
+            new_in = watch.first("filter", "new", svi, handle)
+            for before, _vnis in old:
+                old_out = watch.first("filter", "del", before, handle)
+                assert new_in and (
+                    old_out is None or new_in < old_out
+                ), "gw2: the filter of %s came at %s, that of %s went at %s" % (
+                    svi,
+                    new_in,
+                    before,
+                    old_out,
+                )
+        plain_serves(gw2, filtering, True)
+        expect(check_plain_announced, tgen, count=60)
+        holds(check_ping, host, ip, seconds=8)
+    assert check_plain_filter(gw2, False) is None
+    if filtering:
+        assert check_svi_filters(gw2, False) is None
+
+
+@pytest.mark.parametrize("node_is", ["serving", "standby", "standby without zebra"])
+def test_gateway_answers_after_filtering(node_is):
+    """br250 on gw2 is the SVI of two bridge domains whose sets have one MAC,
+    h5 is in the first VLAN. br250 begins to filter by VLAN, then it ends
+    that again. gw2 serves both sets or stands by for both at each change,
+    also with zebra stopped meanwhile."""
+    tgen = _tgen()
+    gw2, host = tgen.gears["gw2"], tgen.gears["h5"]
+    serves = node_is == "serving"
+    without_zebra = node_is == "standby without zebra"
+    ip = vip(PLAIN_VNIS[0])
+    try:
+        add_two(gw2, serves)
+        for svi, vni in zip(PLAIN_SVIS, PLAIN_VNIS):
+            addr(gw2, svi, unique_ip("gw2", vni) + "/24", add=False)
+        gw2.cmd_raises("ip link set %s master %s" % (PLAIN_PORT, PLAIN))
+        gw2.cmd_raises(
+            "bridge vlan add vid %d dev %s pvid untagged" % (PLAIN_VNIS[0], PLAIN_PORT)
+        )
+        gw2.cmd_raises("ip link set %s up" % PLAIN_PORT)
+        host.cmd_raises("ip neigh replace %s lladdr %s dev h5-eth0" % (ip, PLAIN_MAC))
+        expect(check_plain_filter, gw2, not serves)
+        if serves:
+            expect(check_plain_announced, tgen, count=60)
+            expect(check_ping, host, ip)
+        else:
+            assert check_ping(host, ip) is not None, "a standby answered h5"
+
+        plain_moves(tgen, True, serves, without_zebra)
+        if not serves:
+            plain_serves(gw2, True, False)
+            expect(check_svi_filters, gw2, True)
+        plain_moves(tgen, False, serves, without_zebra)
+    finally:
+        host.cmd("ip neigh del %s dev h5-eth0" % ip)
+        gw2.cmd("ip link set %s nomaster" % PLAIN_PORT)
+        del_two(gw2)
 
 
 def test_peers_route_while_the_device_is_down():
