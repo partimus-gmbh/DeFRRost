@@ -2268,6 +2268,15 @@ tests_bgpd_test_bgp_evpn_import_order_SOURCES = tests/bgpd/test_bgp_evpn_import_
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_import_order.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_import_plan
+endif
+tests_bgpd_test_bgp_evpn_import_plan_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_import_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_import_plan_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_import_plan_SOURCES = tests/bgpd/test_bgp_evpn_import_plan.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_import_plan.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_vrf_import
 endif
 tests_bgpd_test_bgp_evpn_vrf_import_CFLAGS = $(TESTS_CFLAGS)
