@@ -32,6 +32,8 @@ CASES = [
     "table: another wish does not wait and starts anew",
     "table: what could not be queued is tried again",
     "table: without a kernel nothing is tried before the next kick",
+    "table: an answer behind a change does not say whose row stands",
+    "table: a change that waited is sent once",
     "table: the timer takes the oldest first, a kick does not wait for it",
     "table: the timer sends at most 1,000 a second, each once a pause",
     "table: the rows of a group can be sent in front of its end",

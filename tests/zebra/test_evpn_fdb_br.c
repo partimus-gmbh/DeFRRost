@@ -3036,6 +3036,33 @@ static void test_table_ends(void)
 	check("table: a port to unlearn goes with its stay, and not with a skipped message", ok);
 }
 
+/* The answer is older than the change: the row may be gone, or another's */
+static void test_table_changed(void)
+{
+	const struct zfdb_br_result stands = { .outcome = ZFDB_BR_STANDS };
+	const struct zfdb_key key = {
+		.ifindex = BRIDGE, .incarnation = 1, .vlan = 10, .mac = { { 0, 0, 0, 0, 0, 1 } }
+	};
+	const struct zfdb_br_obj *obj;
+	struct zfdb_table table;
+	uint32_t first;
+
+	tab_entered = 0;
+	zfdb_br_table_init(&table, &tab_calls, &table);
+	tab_send.wish = (struct zfdb_br_wish){ .want = ZFDB_BR_NET, .port = NET, .to = vtep };
+	first = tab_request + 1;
+	zfdb_table_kick(&table, &key);
+	zfdb_table_send_due(&table);
+	zfdb_table_kick(&table, &key);
+	zfdb_br_table_answer(&table, &key, first, &stands);
+	obj = zfdb_br_table_find(&table, &key);
+	/* it may have been written there all the same, so the port is known */
+	check("table: an answer behind a change does not say whose row stands",
+	      obj && obj->state == ZFDB_DUE && !obj->own.port && obj->before[0].port == NET);
+	zfdb_table_fini(&table);
+	asked[0] = '\0';
+}
+
 static void check_alone(const char *name, const char *(*all)(void), const unsigned long *size,
 			unsigned long expected)
 {
@@ -3066,6 +3093,7 @@ int main(int argc, char **argv)
 	test_overlap();
 	test_table();
 	test_table_ends();
+	test_table_changed();
 	check_alone("wish: every value of what it is made of", check_wishes, &wish_starts, 122880);
 	check_alone("message: every one, operation that is out and place of the MAC", check_heard,
 		    &word_starts, 86400);

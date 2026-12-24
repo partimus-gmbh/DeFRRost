@@ -1570,6 +1570,46 @@ static bool seq_no_kernel(void)
 	return b.n == 2 && !b.sent[1].ours;
 }
 
+/* A kick that waits for the answer that is out */
+static bool kick_behind(int key)
+{
+	struct zfdb_event ev = { .kind = ZFDB_EV_KICK, .waits = true };
+	struct zfdb_key k = bench_key(key);
+	struct zfdb_entry *entry = zfdb_table_entry(&b.table, &k);
+	struct zfdb_do todo;
+
+	return entry && zfdb_table_step(&b.table, entry, &ev, &todo);
+}
+
+/* The answer is older than the change: whose row stands now it cannot say */
+static bool seq_changed_meanwhile(void)
+{
+	kick(1, W_A);
+	zfdb_table_send_due(&b.table);
+	if (!kick_behind(1) || state(1) != ZFDB_OUT)
+		return false;
+	answer(0, ZFDB_DEV_STANDS, 0);
+	if (state(1) != ZFDB_DUE)
+		return false;
+	kick(1, W_NONE);
+	zfdb_table_send_due(&b.table);
+	return b.n == 2 && was_sent(1, 1, W_NONE) && !b.sent[1].ours;
+}
+
+/* A change that waited is part of the operation behind it */
+static bool seq_change_is_sent(void)
+{
+	kick(1, W_A);
+	zfdb_table_send_due(&b.table);
+	if (!kick_behind(1))
+		return false;
+	kick(1, W_B);
+	zfdb_table_send_due(&b.table);
+	answer(0, ZFDB_DEV_STANDS, 0);
+	answer(1, ZFDB_DEV_STANDS, 0);
+	return b.n == 2 && was_sent(1, 1, W_B) && b.forgotten == 1 && state(1) == ZFDB_SETTLED;
+}
+
 /* One that fails again and again, one that is new: the older one is first */
 static bool seq_oldest_first(void)
 {
@@ -1765,6 +1805,8 @@ static const struct {
 	{ "table: another wish does not wait and starts anew", seq_other_wish },
 	{ "table: what could not be queued is tried again", seq_queue_full },
 	{ "table: without a kernel nothing is tried before the next kick", seq_no_kernel },
+	{ "table: an answer behind a change does not say whose row stands", seq_changed_meanwhile },
+	{ "table: a change that waited is sent once", seq_change_is_sent },
 	{ "table: the timer takes the oldest first, a kick does not wait for it",
 	  seq_oldest_first },
 	{ "table: the timer sends at most 1,000 a second, each once a pause", seq_rate },
