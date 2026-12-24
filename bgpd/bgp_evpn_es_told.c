@@ -23,6 +23,8 @@ struct evpn_es_vtep_told evpn_es_vtep_to_tell(const struct evpn_es_vtep_known *k
 		told.df_alg = known->df_alg;
 		told.df_pref = known->df_pref;
 	}
+	if (known->active)
+		SET_FLAG(told.flags, ZAPI_ES_VTEP_FLAG_NEXT_HOP);
 	return told;
 }
 

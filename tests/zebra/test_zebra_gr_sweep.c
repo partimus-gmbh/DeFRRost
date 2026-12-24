@@ -1648,8 +1648,9 @@ static void says_kind(struct zserv *client, enum kind kind, unsigned int item)
 					       zserv_client_number(client));
 		break;
 	case PEER:
-		zebra_evpn_remote_es_add(&kinds_segment, &vtep, true, 0, 0,
-					 zserv_client_number(client));
+		zebra_evpn_remote_es_add(&kinds_segment, &vtep,
+					 ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP,
+					 0, 0, zserv_client_number(client));
 		break;
 	case NKINDS:
 		break;
