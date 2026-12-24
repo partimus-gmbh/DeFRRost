@@ -138,7 +138,10 @@ struct mevpn_bd {
 	 */
 	struct bgp_evpn_bd_bind_state bind;
 	uint64_t incarnation;
+	/* zero: the VXLAN device has no local address */
 	struct ipaddr vtep;
+	/* it was zero at the publish: the endpoint is the router-id (mevpn_endpoint()) */
+	bool endpoint_follows;
 	vrf_id_t tenant_vrf_id;
 	struct in_addr mcast_grp;
 	ifindex_t svi_ifindex;
@@ -244,7 +247,9 @@ struct mevpn_ipvrf {
 	vrf_id_t vrf_id;
 	struct ethaddr svi_rmac;
 	struct ethaddr vrr_rmac;
+	/* as a bridge domain's vtep and endpoint_follows */
 	struct ipaddr originator;
+	bool endpoint_follows;
 	ifindex_t svi_ifindex;
 	bool is_anycast_mac;
 
@@ -692,6 +697,22 @@ static uint64_t mevpn_incarnation(const struct mevpn_at *at)
 static void mevpn_held_over(struct event *event);
 
 /*
+ * The endpoint of what is published from zebra's address told: zero, of a
+ * VXLAN device without a local address, is the router-id of the EVPN
+ * instance. follows says which, for bgp_model_evpn_endpoints_follow().
+ */
+static struct ipaddr mevpn_endpoint(const struct ipaddr *told, bool *follows)
+{
+	const struct bgp *base = mevpn_base();
+	struct ipaddr endpoint = *told;
+
+	*follows = ipaddr_is_zero(told);
+	if (*follows && base)
+		ipaddr_set_v4(&endpoint, base->router_id);
+	return endpoint;
+}
+
+/*
  * The one place that stores the value of bd's binding, so that the time of
  * a held one starts on the way in and stops on every way out.
  */
@@ -795,6 +816,7 @@ static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
 			 enum bgp_evpn_bd_bind was, struct mevpn_at *at)
 {
 	struct bgp_evpn_bd_bind_out out = bgp_evpn_bd_bind_step(bd->bind, input);
+	struct ipaddr endpoint;
 	int ret = 0;
 
 	assert(!out.refused);
@@ -804,7 +826,8 @@ static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
 	for (int k = 0; k < out.n; k++) {
 		switch (out.actions[k]) {
 		case BGP_EVPN_BD_DO_PUBLISH:
-			ret = bgp_evpn_local_vni_add(at->bgp, bd->vni, &bd->vtep, bd->tenant_vrf_id,
+			endpoint = mevpn_endpoint(&bd->vtep, &bd->endpoint_follows);
+			ret = bgp_evpn_local_vni_add(at->bgp, bd->vni, &endpoint, bd->tenant_vrf_id,
 						     bd->mcast_grp, bd->svi_ifindex);
 			/* a publish without a VNI makes it */
 			if (!at->vpn && at->bgp)
@@ -1195,10 +1218,13 @@ static bool mevpn_ipvrf_fits(const struct mevpn_ipvrf *ip, const struct mevpn_ip
  */
 static bool mevpn_ipvrf_publish(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at)
 {
+	struct ipaddr endpoint;
+
 	if (bgp_lookup_by_vrf_id(ip->vrf_id) != at->bgp_vrf)
 		return false;
+	endpoint = mevpn_endpoint(&ip->originator, &ip->endpoint_follows);
 	return bgp_evpn_local_l3vni_add(ip->l3vni, ip->vrf_id, &ip->svi_rmac, &ip->vrr_rmac,
-					&ip->originator, ip->asymmetric, ip->svi_ifindex,
+					&endpoint, ip->asymmetric, ip->svi_ifindex,
 					ip->is_anycast_mac) == 0;
 }
 
@@ -2485,6 +2511,29 @@ void bgp_model_evpn_router_id_changed(struct bgp *bgp)
 	 */
 	if (!bgp_commit_held())
 		bgp_model_evpn_requests();
+}
+
+void bgp_model_evpn_endpoints_follow(struct bgp *bgp)
+{
+	struct ipaddr endpoint;
+	struct mevpn_ipvrf *ip;
+	struct bgp *bgp_vrf;
+	struct evpn_bd *vpn;
+	struct mevpn_bd *bd;
+
+	if (!mevpn.inited || !mevpn.on || bgp != mevpn_base())
+		return;
+	ipaddr_set_v4(&endpoint, bgp->router_id);
+	frr_each (mevpn_bds, &mevpn.bds, bd) {
+		vpn = bd->endpoint_follows ? evpn_bd_lookup(bgp, bd->vni) : NULL;
+		if (vpn)
+			bgp_evpn_handle_tunnel_ip_change(NULL, bgp, vpn, &endpoint);
+	}
+	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
+		bgp_vrf = ip->endpoint_follows ? mevpn_ipvrf_instance(ip) : NULL;
+		if (bgp_vrf && bgp_vrf->l3vni)
+			bgp_evpn_handle_tunnel_ip_change(bgp_vrf, bgp, NULL, &endpoint);
+	}
 }
 
 void bgp_model_evpn_terminate(void)

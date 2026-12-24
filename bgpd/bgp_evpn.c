@@ -3927,8 +3927,8 @@ static int bgp_evpn_mcast_grp_change(struct bgp *bgp, struct evpn_bd *vpn, struc
  * Note: Route re-advertisement happens elsewhere after other processing
  * other changes.
  */
-static void handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn, struct evpn_bd *vpn,
-				    struct ipaddr *originator_ip)
+void bgp_evpn_handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn,
+				      struct evpn_bd *vpn, struct ipaddr *originator_ip)
 {
 	struct prefix_evpn p;
 	struct ipaddr old_vtep_ip;
@@ -7259,8 +7259,9 @@ void bgp_evpn_vrf_rt2_strip_symmetric_set(struct bgp *bgp_vrf, bool strip)
  *   tables, its default routes and zebra's prefixes) and the ES routes;
  * - after it, the pass of the numbers gives the ES fragments their RDs and
  *   originates the ES routes, the only routes under them. The auto RDs of
- *   the IP-VRFs and MAC-VRFs and every system IP are derived again before
- *   anything of these is originated;
+ *   the IP-VRFs and MAC-VRFs, the endpoints that are the router id
+ *   (VXLAN devices without a local address) and every system IP are
+ *   derived again before anything of these is originated;
  * - then every route is originated from its source with its attributes
  *   computed again, those under a configured RD too: the system IP is the
  *   next hop of some of them.
@@ -7297,13 +7298,19 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	if (bgp_evpn_hold_note(bgp, NULL, BGP_EVPN_HOLD_ROUTER_ID))
 		return;
 
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
 		if (!is_vrf_rd_configured(bgp_vrf))
 			bgp_evpn_derive_auto_rd_for_vrf(bgp_vrf);
-		bgp_evpn_derive_pip(bgp_vrf);
-	}
 	hash_iterate(bgp->evpn_bd_hash,
 		     (void (*)(struct hash_bucket *, void *))derive_router_id_rd_vni, bgp);
+
+	/*
+	 * Behind the RDs, a route withdrawn here has the RD it is under. The
+	 * system IPs follow the endpoints.
+	 */
+	bgp_model_evpn_endpoints_follow(bgp);
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
+		bgp_evpn_derive_pip(bgp_vrf);
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
 		bgp_evpn_type5_vrf_pass(bgp_vrf);
@@ -9236,7 +9243,7 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	 * (bgp_evpn): taken where the L3VNI goes live (the VRF has none yet),
 	 * moved where it changed
 	 */
-	handle_tunnel_ip_change(bgp_vrf, bgp_evpn, vpn, originator_ip);
+	bgp_evpn_handle_tunnel_ip_change(bgp_vrf, bgp_evpn, vpn, originator_ip);
 
 	/* the groups, next hops and routes in zebra name the SVI of the add before */
 	if (bgp_vrf->l3vni == l3vni && bgp_vrf->l3vni_svi_ifindex != svi_ifindex)
@@ -9359,7 +9366,7 @@ int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni)
 	/* Tunnel is no longer active: the reference of the VTEP-IP in the
 	 * EVPN underlay's tip_hash goes, and the address with it, so the
 	 * L3VNI's next add takes a reference of its own
-	 * (handle_tunnel_ip_change()).
+	 * (bgp_evpn_handle_tunnel_ip_change()).
 	 */
 	bgp_tip_del(bgp_evpn, &bgp_vrf->originator_ip);
 	memset(&bgp_vrf->originator_ip, 0, sizeof(bgp_vrf->originator_ip));
@@ -9743,7 +9750,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 		/* If tunnel endpoint IP has changed, update (and delete prior
 		 * type-3 route, if needed.)
 		 */
-		handle_tunnel_ip_change(NULL, bgp, vpn, originator_ip);
+		bgp_evpn_handle_tunnel_ip_change(NULL, bgp, vpn, originator_ip);
 
 		/* Update all routes with new endpoint IP and/or export RT
 		 * for VRFs

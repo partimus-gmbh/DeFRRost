@@ -181,16 +181,16 @@ char *prefix_rd2str(const struct prefix_rd *prd, char *buf, size_t size,
 }
 
 /*
- * rd_id 0 is no index (bgp_rd_index.h: none was left for the holder): no
- * RD is derived, prd holds no bytes and false is returned (router-id:0
- * would be the same RD for every holder without an index).
+ * Without a number (rd_id 0) or a router ID (0.0.0.0) no RD is derived: prd
+ * holds no bytes and false is returned. router-id:0 would be the RD of every
+ * object without a number, 0.0.0.0:number that of another router's object.
  */
 bool form_auto_rd(struct in_addr router_id, uint16_t rd_id, struct prefix_rd *prd)
 {
 	prd->family = AF_UNSPEC;
 	prd->prefixlen = 64;
 	memset(prd->val, 0, sizeof(prd->val));
-	if (!rd_id)
+	if (!rd_id || router_id.s_addr == INADDR_ANY)
 		return false;
 	/* the bytes of the IP type, written directly: no value goes through its text */
 	prd->val[1] = RD_TYPE_IP;

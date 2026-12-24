@@ -319,6 +319,13 @@ extern bool bgp_model_evpn_bd_kept(const struct lyd_node *old, const struct lyd_
 extern void bgp_model_evpn_router_id_changed(struct bgp *bgp);
 
 /*
+ * The router-id of the EVPN instance bgp changed, behind the derivation of the
+ * RDs: a published VNI or L3VNI whose VXLAN device has no local address takes
+ * it as its endpoint. The caller originates the routes again.
+ */
+extern void bgp_model_evpn_endpoints_follow(struct bgp *bgp);
+
+/*
  * A fragment of a local segment came or went: the pass of the RDs' numbers is
  * due, once for all that happens in this turn of bgpd's loop.
  */

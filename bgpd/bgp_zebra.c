@@ -4034,17 +4034,6 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 			   (cmd == ZEBRA_VNI_ADD) ? "add" : "del", vrf_id_to_name(vrf_id),
 			   name.wire.vni, vrf_id_to_name(tenant_vrf_id), svi_ifindex);
 
-	/* Preserve legacy behavior for VXLAN devices with no explicit local
-	 * address: treat IPv4/IPv6 zero as unspecified and use the router-id as
-	 * the EVPN VTEP/originator IP.
-	 */
-	if (cmd == ZEBRA_VNI_ADD && ipaddr_is_zero(&vtep_ip)) {
-		ipaddr_set_v4(&vtep_ip, bgp->router_id);
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Rx VNI add with unspecified VTEP IP, using router-id %pIA",
-				   &vtep_ip);
-	}
-
 	/*
 	 * bgpd hands the VNI to the object of its bridge domain, which checks
 	 * it and makes it live or keeps it apart with the reason
