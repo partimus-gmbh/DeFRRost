@@ -2144,12 +2144,13 @@ static void run_main_until(bool (*done)(void))
 /*
  * zebra knows the kernel's filters only once every read of them
  * succeeded. The startup read of the qdiscs that failed is no inventory:
- * it is read again by itself, and once that read succeeded zebra knows
- * them. A device's filter read that failed is none either, until it is
+ * it is read again by itself, that read names the devices as the first one
+ * would have, and once it and theirs succeeded zebra knows them. A device's filter read that failed is none either, until it is
  * read again: here the device is gone, so nothing is left to read.
  * Another device's filters are known meanwhile, those of all are not.
  */
 static unsigned int qdiscs_failed, qdiscs_done;
+static ifindex_t qdisc_named;
 
 static int qdiscs_listed_cb(bool done)
 {
@@ -2160,11 +2161,40 @@ static int qdiscs_listed_cb(bool done)
 	return 0;
 }
 
+/* before the word that the read is done */
+static int qdisc_named_cb(ifindex_t ifindex)
+{
+	assert(!qdisc_named && !qdiscs_done);
+	qdisc_named = ifindex;
+	return 0;
+}
+
+/* one device has a qdisc for filters */
+static void qdisc_of_a_device(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	struct {
+		struct nlmsghdr n;
+		struct tcmsg t;
+		char attrs[32];
+	} m = {};
+
+	if (h->nlmsg_type != RTM_GETQDISC) {
+		fk_default(f, h);
+		return;
+	}
+	m.n.nlmsg_len = NLMSG_LENGTH(sizeof(m.t));
+	m.t.tcm_ifindex = 4343;
+	nl_attr_put(&m.n, sizeof(m), TCA_KIND, "clsact", sizeof("clsact"));
+	fk_reply(f, RTM_NEWQDISC, NLM_F_MULTI, h->nlmsg_seq, &m.t, m.n.nlmsg_len - NLMSG_LENGTH(0));
+	fk_done(f, h->nlmsg_seq, 0);
+}
+
 static void tc_reads_known(void)
 {
 	struct zebra_dplane_ctx *r[2];
 
 	hook_register(zebra_tc_qdiscs_listed, qdiscs_listed_cb);
+	hook_register(zebra_tc_qdisc_listed, qdisc_named_cb);
 
 	qdisc_interrupts = INT_MAX;
 	fk_clear(qdisc_interrupted);
@@ -2178,20 +2208,30 @@ static void tc_reads_known(void)
 	free_results(r, 2);
 	assert(!zebra_tc_filters_known());
 	assert(!zebra_tc_filters_known_on(4343));
-	assert(qdiscs_failed == 1 && !qdiscs_done);
+	assert(qdiscs_failed == 1 && !qdiscs_done && !qdisc_named);
 
-	/* read again, whole: no second end of the startup reads */
-	qdisc_interrupts = 0;
-	fk_clear(qdisc_interrupted);
+	/* read again, whole: its one device, and no second end of the startup reads */
+	fk_clear(qdisc_of_a_device);
 	run_main_until(have_result);
-	take_results(r, 1);
-	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_TC_QDISC_READ);
-	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
-	zebra_tc_qdisc_read_result(r[0]);
-	free_results(r, 1);
-	assert(zebra_tc_filters_known());
+	take_results(r, 2);
+	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_TC_QDISC_NOTIFY);
+	zebra_tc_qdisc_handle_notify(r[0]);
+	assert(qdisc_named == 4343);
+	assert(dplane_ctx_get_op(r[1]) == DPLANE_OP_TC_QDISC_READ);
+	assert(dplane_ctx_get_status(r[1]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
+	zebra_tc_qdisc_read_result(r[1]);
+	free_results(r, 2);
 	assert(qdiscs_failed == 1 && qdiscs_done == 1);
 	hook_unregister(zebra_tc_qdiscs_listed, qdiscs_listed_cb);
+	hook_unregister(zebra_tc_qdisc_listed, qdisc_named_cb);
+	/* and the filters of that device */
+	assert(!zebra_tc_filters_known() && !zebra_tc_filters_known_on(4343));
+	take_results(r, 1);
+	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_TC_FILTER_READ);
+	assert(dplane_ctx_get_ifindex(r[0]) == 4343);
+	zebra_tc_filter_read_result(r[0]);
+	free_results(r, 1);
+	assert(zebra_tc_filters_known());
 
 	assert(zebra_tc_filters_known_on(4242) && zebra_tc_filters_known_on(4343));
 
