@@ -46,6 +46,8 @@ bgpd/bgp_community_wellknown.c
 bgpd/bgp_community_wellknown.h
 bgpd/bgp_copy.c
 bgpd/bgp_copy.h
+bgpd/bgp_evpn_base_fate.c
+bgpd/bgp_evpn_base_fate.h
 bgpd/bgp_evpn_bd_bind.c
 bgpd/bgp_evpn_bd_bind.h
 bgpd/bgp_evpn_bd_link.c
