@@ -273,8 +273,16 @@ static void given(const char *what, bool holds)
 }
 
 /* The work queue of one instance, run to its end: best paths, and removed paths reaped. */
+/* What bgpd checks where an event has marked hosts, asked behind every one. */
+static void none_owed(void)
+{
+	given("no selection of a bridge domain owed behind an event",
+	      !bgp_path_dest_selections_pending());
+}
+
 static void drain(struct bgp *bgp)
 {
+	none_owed();
 	struct event ev = { .arg = bgp->process_queue, .master = bm->master };
 
 	while (bgp->process_queue && !work_queue_empty(bgp->process_queue)) {
@@ -1796,6 +1804,7 @@ static void segment_set(enum segment_state to)
 			bgp_evpn_local_es_evi_add(base, &changing_esi, L2VNI);
 	}
 	at = to;
+	none_owed();
 }
 
 static void segment_go(enum segment_state to)
@@ -1854,19 +1863,17 @@ static void changing_host_forget(enum host_kind kind)
 	add_path_set(false);
 }
 
-static void changing_host_said(struct said *said)
+/* The extended communities of this node's own route for the host of r in the EVPN table. */
+static void said_to_peers(const struct route *r, char *said, size_t size)
 {
 	struct bgp_path_info *pi;
 	struct prefix_evpn evp;
 	struct prefix_rd prd;
-	struct prefix host;
 	struct bgp_dest *dest;
 	char *text;
 
-	memset(said, 0, sizeof(*said));
-	said->to_zebra = *told_of(&changing_host[0]);
-
-	key_of(&changing_host[0], &evp, &prd);
+	said[0] = '\0';
+	key_of(r, &evp, &prd);
 	dest = bgp_safi_node_lookup(base->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN,
 				    (struct prefix *)&evp, evpn_bd_held_rd(bd100));
 	for (pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi; pi = pi->next) {
@@ -1874,11 +1881,21 @@ static void changing_host_said(struct said *said)
 			continue;
 		text = ecommunity_ecom2str(bgp_attr_get_ecommunity(pi->attr),
 					   ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
-		strlcpy(said->to_peers, text, sizeof(said->to_peers));
+		strlcpy(said, text, size);
 		XFREE(MTYPE_ECOMMUNITY_STR, text);
 	}
 	if (dest)
 		bgp_dest_unlock_node(dest);
+}
+
+static void changing_host_said(struct said *said)
+{
+	struct prefix host;
+	struct bgp_dest *dest;
+
+	memset(said, 0, sizeof(*said));
+	said->to_zebra = *told_of(&changing_host[0]);
+	said_to_peers(&changing_host[0], said->to_peers, sizeof(said->to_peers));
 
 	address_of(&changing_host[0], &host);
 	dest = bgp_node_lookup(red->rib[AFI_IP][SAFI_UNICAST], &host);
@@ -2333,6 +2350,183 @@ static void circle_cases(void)
 		check(circles[c].name, ok);
 	}
 	segment_go(REMOTE);
+}
+
+static void own_host(const struct route *r, bool learned)
+{
+	esi_t segment = *r->esi;
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+
+	key_of(r, &evp, &prd);
+	if (learned)
+		given("a host of this node learned",
+		      !bgp_evpn_local_macip_add(base, L2VNI, &evp.prefix.macip_addr.mac,
+						&evp.prefix.macip_addr.ip, 0, 0, 0, &segment));
+	else
+		bgp_evpn_local_macip_del(base, L2VNI, &evp.prefix.macip_addr.mac,
+					 &evp.prefix.macip_addr.ip, ZEBRA_NEIGH_ACTIVE);
+}
+
+/*
+ * A MAC address of this node without an IP address has a route of its own, which
+ * is selected again with those of the hosts. It has no tenant, so it says the
+ * same in every state of its segment.
+ */
+static void mac_alone_cases(void)
+{
+	struct route alone = changing_host[0];
+	char due[512], said[512], name[200];
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+
+	alone.mac = 28;
+	alone.mobility = true;
+	key_of(&alone, &evp, &prd);
+	for (int at = 0; at < SEGMENT_STATES; at++) {
+		struct ipaddr none = {};
+		bool ok = true;
+
+		segment_go(at);
+		given("a MAC address of this node learned",
+		      !bgp_evpn_local_macip_add(base, L2VNI, &evp.prefix.macip_addr.mac, &none, 0,
+						0, 0, &changing_esi));
+		drain_to_zebra();
+		said_to_peers(&alone, due, sizeof(due));
+		given("the route of a MAC address alone", due[0]);
+		for (int to = 0; to < SEGMENT_STATES; to++) {
+			segment_go(to);
+			said_to_peers(&alone, said, sizeof(said));
+			ok &= !strcmp(said, due);
+			segment_go(at);
+		}
+		snprintfrr(name, sizeof(name),
+			   "a MAC address of this node: the segment %s, then every state",
+			   segment_state_names[at]);
+		check(name, ok);
+		bgp_evpn_local_macip_del(base, L2VNI, &evp.prefix.macip_addr.mac, &none,
+					 ZEBRA_NEIGH_ACTIVE);
+		drain_to_zebra();
+	}
+	segment_go(REMOTE);
+}
+
+/*
+ * A host that three nodes have learned with one sequence number: this node and
+ * a peer on its segment, and a node elsewhere whose next hop is between theirs.
+ * This node's path is taken for the peer's of the segment, which is better than
+ * the one from elsewhere. The peer withdraws its path. The segment is not local,
+ * so this node's path is not built again and stays until it is: then it loses.
+ */
+enum contender { ON_THE_SEGMENT, ELSEWHERE, CONTENDERS };
+
+static struct route contenders[CONTENDERS];
+
+static void contest_begin(const esi_t *segment, const esi_t *elsewhere)
+{
+	struct bgp_path_info *pi = NULL;
+	struct route own = changing_host[0];
+
+	memset(told, 0, sizeof(told));
+	add_path_set(true);
+	for (int i = 0; i < CONTENDERS; i++) {
+		contenders[i] = changing_host[0];
+		contenders[i].path_id = i + 1;
+		contenders[i].nexthop = i == ON_THE_SEGMENT ? "192.0.1.1" : "192.0.1.2";
+		contenders[i].esi = i == ON_THE_SEGMENT ? segment : elsewhere;
+	}
+	receive(&contenders[ELSEWHERE]);
+	receive(&contenders[ON_THE_SEGMENT]);
+	own.esi = segment;
+	own_host(&own, true);
+	withdraw(&contenders[ON_THE_SEGMENT]);
+	drain_to_zebra();
+	given("the host of this node selected, with a better path beside it",
+	      selected_in_bd(&pi) == 1 && pi->sub_type == BGP_ROUTE_STATIC);
+}
+
+/* The better path is selected, and this node's own is gone. */
+static bool contest_lost(const char *what)
+{
+	struct bgp_path_info *pi = NULL;
+	char to_peers[512];
+
+	if (!one_winner(what))
+		return false;
+	said_to_peers(&changing_host[0], to_peers, sizeof(to_peers));
+	return selected_in_bd(&pi) == 1 && pi->sub_type == BGP_ROUTE_IMPORTED && !to_peers[0];
+}
+
+static void contest_end(void)
+{
+	withdraw(&contenders[ELSEWHERE]);
+	own_host(&changing_host[0], false);
+	drain_to_zebra();
+	add_path_set(false);
+}
+
+/*
+ * A segment becomes local or leaves LACP bypass: the routes of its hosts are
+ * built again, one after the other. One of them is gone in its turn, and the
+ * next has its turn too.
+ */
+static void evicted_host_cases(void)
+{
+	static const enum segment_state changes[][2] = {
+		{ REMOTE, PORT_UP },
+		{ BYPASS_UP, PORT_UP },
+		{ BYPASS_DOWN, PORT_UP },
+		{ BYPASS_UP, PORT_DOWN },
+	};
+	struct route next = changing_host[0];
+	char name[200], to_peers[512];
+
+	next.address = "10.1.1.18/32";
+	next.mac = 18;
+	for (size_t i = 0; i < array_size(changes); i++) {
+		const enum segment_state at = changes[i][0], to = changes[i][1];
+
+		segment_go(at);
+		contest_begin(&changing_esi, NULL);
+		own_host(&next, true);
+		drain_to_zebra();
+		segment_go(to);
+		snprintfrr(name, sizeof(name),
+			   "a host that a better path evicts: the segment %s, then %s",
+			   segment_state_names[at], segment_state_names[to]);
+		check(name, contest_lost(name));
+		said_to_peers(&next, to_peers, sizeof(to_peers));
+		snprintfrr(name, sizeof(name),
+			   "the host behind one that is evicted: the segment %s, then %s",
+			   segment_state_names[at], segment_state_names[to]);
+		check(name, to_peers[0] && !!strstr(to_peers, "65001:4000") == (to == PORT_UP));
+		contest_end();
+		own_host(&next, false);
+		drain_to_zebra();
+	}
+	segment_go(REMOTE);
+}
+
+/*
+ * zebra came back without a segment. A path on it is better than one of this
+ * node on another segment, which nothing but that path holds: it ends in the
+ * turn of the first.
+ */
+static void evicted_segment_case(void)
+{
+	esi_t held;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:06", &held);
+	segment_go(PORT_UP);
+	contest_begin(&held, &changing_esi);
+	given("the segment of the host", !!bgp_evpn_es_find(&held));
+	bgp_evpn_mh_zebra_mark_stale();
+	bgp_evpn_mh_zebra_sweep_stale(base);
+	check("a segment that ends when the one before it is swept",
+	      contest_lost("the sweep") && !bgp_evpn_es_find(&held));
+	/* swept with its ES-EVI already */
+	segment_set(REMOTE);
+	contest_end();
 }
 
 /* A value set while the instance has no L3VNI decides the first import of its add. */
@@ -2958,6 +3152,9 @@ int main(int argc, char **argv)
 	segment_group_cases();
 	segment_route_cases();
 	circle_cases();
+	mac_alone_cases();
+	evicted_host_cases();
+	evicted_segment_case();
 	zebra_disconnect();
 	commit_both_cases();
 	commit_cases();
