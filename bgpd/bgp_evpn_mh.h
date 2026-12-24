@@ -10,6 +10,7 @@
 #define _FRR_BGP_EVPN_MH_H
 
 #include "vxlan.h"
+#include "bgpd/bgp_evpn_es_answer.h"
 #include "bgpd.h"
 #include "bgp_evpn.h"
 #include "bgp_evpn_private.h"
@@ -478,8 +479,8 @@ extern void bgp_evpn_es_vrf_show(struct vty *vty, bool uj,
 extern void bgp_evpn_es_vrf_show_esi(struct vty *vty, esi_t *esi, bool uj);
 extern void bgp_evpn_switch_ead_evi_rx(void);
 extern bool bgp_evpn_es_add_l3_attrs_ok(const esi_t *esi);
-extern void bgp_evpn_es_vrf_use_nhg(struct bgp *bgp_vrf, const esi_t *esi, bool v6, bool *use_l3nhg,
-				    bool *is_l3nhg_active, struct bgp_evpn_es_vrf **es_vrf_p);
+extern enum bgp_evpn_es_group bgp_evpn_path_answers_group(struct bgp_path_info *pi,
+							  uint32_t *nhg_id);
 extern void bgp_evpn_nh_init(struct bgp *bgp_vrf);
 extern void bgp_evpn_nh_finish(struct bgp *bgp_vrf);
 extern void bgp_evpn_nh_show(struct vty *vty, bool uj);

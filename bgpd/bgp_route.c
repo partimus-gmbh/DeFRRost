@@ -13318,6 +13318,7 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 		struct bgp_path_info *parent_ri;
 		struct bgp_dest *dest;
 		const struct prefix_rd *parent_rd;
+		enum bgp_evpn_es_group group;
 
 		parent_ri =
 			(struct bgp_path_info *)path->extra->vrfleak->parent;
@@ -13341,23 +13342,17 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 						(struct prefix_evpn *)bgp_dest_get_prefix(dest),
 						has_srv6_service ? "Label" : "VNI", evpn_label_buf);
 				}
-				if (CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_L3_NHG) &&
-				    !json_paths) {
+				group = bgp_evpn_path_answers_group(path, NULL);
+				if (group != BGP_EVPN_ES_GROUP_NONE && !json_paths) {
 					vty_out(vty, ", L3NHG %s",
-						CHECK_FLAG(bgp_attr_get_es_flags(attr),
-							   ATTR_ES_L3_NHG_ACTIVE)
-							? "active"
-							: "inactive");
+						group == BGP_EVPN_ES_GROUP_USED ? "active"
+										: "inactive");
 					vty_out(vty, "\n");
 				} else if (json_paths) {
 					json_object_boolean_add(json_path, "l3nhg",
-								CHECK_FLAG(bgp_attr_get_es_flags(
-										   attr),
-									   ATTR_ES_L3_NHG));
+								group != BGP_EVPN_ES_GROUP_NONE);
 					json_object_boolean_add(json_path, "l3nhgActive",
-								CHECK_FLAG(bgp_attr_get_es_flags(
-										   attr),
-									   ATTR_ES_L3_NHG_ACTIVE));
+								group == BGP_EVPN_ES_GROUP_USED);
 				}
 			} else {
 				/*

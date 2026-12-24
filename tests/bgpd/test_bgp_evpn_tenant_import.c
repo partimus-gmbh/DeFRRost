@@ -1680,7 +1680,9 @@ static bool copy_uses_group(const struct route *r)
 	const struct bgp_path_info *copy = copy_in(red, r);
 
 	given("a copy of the host of a segment", !!copy);
-	return CHECK_FLAG(bgp_attr_get_es_flags(copy->attr), ATTR_ES_L3_NHG_USE);
+	/* its VTEP has a router MAC entry by it exactly then */
+	return copy->extra->evpn && copy->extra->evpn->mh_info &&
+	       copy->extra->evpn->mh_info->nh_info && copy->extra->evpn->mh_info->nh_info->nh;
 }
 
 /* The segment joins RED and leaves it, and the groups are off and on again. */
@@ -1810,10 +1812,10 @@ static void ad_route_set(const esi_t *esi, const struct route *r, bool there)
 /* The host has a copy, and it goes to the group of its segment, which is in zebra. */
 static bool uses_active_group(const struct route *r)
 {
-	const struct bgp_path_info *copy = copy_in(red, r);
+	struct bgp_path_info *copy = copy_in(red, r);
+	uint32_t id;
 
-	return copy && CHECK_FLAG(bgp_attr_get_es_flags(copy->attr), ATTR_ES_L3_NHG_USE) &&
-	       CHECK_FLAG(bgp_attr_get_es_flags(copy->attr), ATTR_ES_L3_NHG_ACTIVE);
+	return copy && bgp_evpn_path_es_use_nhg(red, copy, &id) && id;
 }
 
 /*

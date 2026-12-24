@@ -3892,12 +3892,9 @@ static void install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct pr
 	afi_t afi = 0;
 	safi_t safi = 0;
 	bool new_pi = false;
-	bool use_l3nhg = false;
-	bool is_l3nhg_active = false;
 	char buf1[INET6_ADDRSTRLEN];
 	struct bgp_route_evpn *bre;
 	struct ecommunity *ecom;
-	uint16_t es_flags;
 	struct evpn_vrf_import_facts facts;
 	enum evpn_vrf_import_answer answer;
 	enum evpn_vrf_copy_action action;
@@ -3984,19 +3981,6 @@ static void install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct pr
 			evpn_convert_nexthop_to_ipv6(&attr);
 		}
 	}
-
-	es_flags = bgp_attr_get_es_flags(&attr);
-
-	/* only a host is on a segment, and the zero ESI is none */
-	if (facts.macip && bgp_evpn_is_esi_valid(bgp_attr_get_esi(parent_pi->attr)))
-		bgp_evpn_es_vrf_use_nhg(bgp_vrf, bgp_attr_get_esi(parent_pi->attr),
-					afi == AFI_IP6 || BGP_ATTR_MP_NEXTHOP_LEN_IP6(&attr),
-					&use_l3nhg, &is_l3nhg_active, NULL);
-	if (use_l3nhg)
-		SET_FLAG(es_flags, ATTR_ES_L3_NHG_USE);
-	if (is_l3nhg_active)
-		SET_FLAG(es_flags, ATTR_ES_L3_NHG_ACTIVE);
-	bgp_attr_set_es_flags(&attr, es_flags);
 
 	ecom = ecommunity_filter(bgp_attr_get_ecommunity(&attr), bgp_evpn_filter_ecommunity, NULL);
 	bgp_attr_set_ecommunity(&attr, ecom);
@@ -4826,16 +4810,6 @@ void bgp_evpn_route_entry_install_if_vrf_match(struct bgp *bgp_vrf, struct bgp_p
 		install_evpn_route_entry_in_vrf(bgp_vrf, evp, pi);
 	else
 		uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, pi);
-}
-
-/*
- * Bring the copy of pi up to date, if it is there. For an event that changes no
- * answer: it can come while pi is being withdrawn and has lost its copy already.
- */
-void bgp_evpn_route_entry_update_in_vrf(struct bgp *bgp_vrf, struct bgp_path_info *pi)
-{
-	if (evpn_vrf_copy_is_live(bgp_vrf, pi))
-		bgp_evpn_route_entry_install_if_vrf_match(bgp_vrf, pi, 1);
 }
 
 /*

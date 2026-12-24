@@ -1371,16 +1371,6 @@ static void local_segment_cases(void)
 	bgp_evpn_local_es_del(base, &local_esi);
 }
 
-/* Whether a host on the segment goes by a group of its own in the tenant, by next hop if not */
-static bool by_group(const struct bgp_evpn_es *es)
-{
-	struct bgp_evpn_es_vrf *es_vrf = NULL;
-	bool use = false, active = false;
-
-	bgp_evpn_es_vrf_use_nhg(red, &es->esi, false, &use, &active, &es_vrf);
-	return use;
-}
-
 /* zebra has not said yet which numbers it has no group of */
 static void group_number_cases(void)
 {
@@ -1397,14 +1387,14 @@ static void group_number_cases(void)
 	es_vrf = listgetdata(listhead(es->es_vrf_list));
 
 	check("a segment before zebra's first word has no group",
-	      !es_vrf->nhg_id && !es_vrf->v6_nhg_id && !by_group(es));
+	      !es_vrf->nhg_id && !es_vrf->v6_nhg_id);
 
 	bgp_evpn_mh_nhg_window_told((struct nhg_window){});
-	check("nor behind a word without numbers", !es_vrf->nhg_id && !by_group(es));
+	check("nor behind a word without numbers", !es_vrf->nhg_id);
 
 	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1008 });
 	check("it gets two of the first numbers zebra names",
-	      es_vrf->nhg_id == 1001 && es_vrf->v6_nhg_id == 1002 && by_group(es));
+	      es_vrf->nhg_id == 1001 && es_vrf->v6_nhg_id == 1002);
 
 	/* zebra restarted alone, what bgpd said means the same to it */
 	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 2001, .last = 2008 });
@@ -1415,7 +1405,7 @@ static void group_number_cases(void)
 	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
 	es_vrf = listgetdata(listhead(es->es_vrf_list));
 	check("the next segment gets others, not those just given back",
-	      es_vrf->nhg_id == 1003 && es_vrf->v6_nhg_id == 1004 && by_group(es));
+	      es_vrf->nhg_id == 1003 && es_vrf->v6_nhg_id == 1004);
 
 	/* a segment that has one number only has no group */
 	for (unsigned int i = 0; i < 3; i++)
@@ -1424,8 +1414,7 @@ static void group_number_cases(void)
 	given("a number is left", bgp_nhg_id_alloc() == 1008);
 	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
 	es_vrf = listgetdata(listhead(es->es_vrf_list));
-	check("a segment has two numbers or none",
-	      !es_vrf->nhg_id == !es_vrf->v6_nhg_id && by_group(es) == !!es_vrf->nhg_id);
+	check("a segment has two numbers or none", !es_vrf->nhg_id == !es_vrf->v6_nhg_id);
 	bgp_evpn_local_es_evi_del(base, &local_esi, L2VNI);
 	bgp_evpn_local_es_del(base, &local_esi);
 }
