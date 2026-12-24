@@ -25,6 +25,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from fdb_rows_cases import (  # noqa: E402, F401
+    change_vlan,
     here,
     leaves,
     segment,
@@ -39,6 +40,7 @@ from fdb_rows_common import (  # noqa: E402
     expect,
     is_behind,
     is_here,
+    local_rows,
     remote_rows,
     rows_are,
     run,
@@ -50,6 +52,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 # seconds in which the rows follow the port
 SOON = 10
+# seconds for which zebra holds the segments' ports down behind its start
+START_DELAY = 40
 
 
 @pytest.fixture(scope="module", params=["own", "svd"])
@@ -100,10 +104,10 @@ def link(leaf, up):
     return check
 
 
-def by_the_group(leaf1, mac, device, what):
+def by_the_group(leaf1, mac, device, what, vlan=None):
     "Both rows of mac lead to the segment's group."
     topotest.expect_within(
-        rows_are(leaf1, mac, 100, device, remote_rows(device, "group")),
+        rows_are(leaf1, mac, 100, device, remote_rows(device, "group"), vlan),
         None,
         SOON,
         "%s goes by the group, %s" % (mac, what),
@@ -252,6 +256,80 @@ def test_no_port_no_activity(leaves, device, lost):
     speak(leaf1, mac, port="es1")
     expect(is_here(leaf1, mac, 100, localInactive=None), "%s speaks again" % mac)
     segments_are_known(leaf1)
+
+
+def test_the_vni_changes_its_vlan_without_the_link(leaves, device):
+    """The VNI 100 goes to another VLAN while es1 has no link: the rows follow
+    there. The port that comes back has the host in that VLAN."""
+    leaf1 = leaves[0]
+    mac = "00:00:5e:00:53:6d"
+    on_the_port(leaves, mac, device)
+    carrier(leaf1, "es1", False)
+    try:
+        expect(link(leaf1, False), "es1 is down")
+        by_the_group(leaf1, mac, device, "the VNI is in its VLAN")
+        change_vlan(leaf1, device, 10, SPARE_VLAN)
+        by_the_group(leaf1, mac, device, "the VNI is in another VLAN", SPARE_VLAN)
+        carrier(leaf1, "es1", True)
+        expect(link(leaf1, True), "es1 is up")
+        expect(
+            rows_are(
+                leaf1, mac, 100, device, local_rows("es1", static=True), SPARE_VLAN
+            ),
+            "%s is on the port in the other VLAN" % mac,
+        )
+    finally:
+        carrier(leaf1, "es1", True)
+        change_vlan(leaf1, device, SPARE_VLAN, 10)
+    here(leaf1, mac, 100, device, "es1", static=True)
+    segments_are_known(leaf1)
+
+
+@pytest.fixture
+def held_member(tgen, leaves):
+    """es1's member at leaf1 is one that can be held down: a macvlan, no veth
+    takes that. zebra waits for some seconds behind each start."""
+    leaf1 = leaves[0]
+    conf = "sed -i 's/^evpn mh startup-delay .*/evpn mh startup-delay %d/' /etc/frr/frr.conf"
+    run(
+        leaf1,
+        conf % START_DELAY,
+        "ip link set es1m down",
+        "ip link set es1m nomaster",
+        "ip link add es1v link es1m type macvlan mode passthru",
+        "ip link set es1v master es1",
+        "ip link set es1m up",
+        "ip link set es1v up",
+    )
+    yield "es1v"
+    run(leaf1, conf % 0, "ip link del es1v", "ip link set es1m down")
+    run(leaf1, "ip link set es1m master es1", "ip link set es1m up")
+    leaf1.vtysh_cmd("configure terminal\nevpn mh startup-delay 0")
+    expect(link(leaf1, True), "es1 is up with its own member", 60)
+
+
+def test_the_start_delay(tgen, leaves, device, held_member):
+    """zebra holds the segment's port down itself behind its start, until its
+    routes are there. The host goes by the group for that time."""
+    leaf1 = leaves[0]
+    mac = "00:00:5e:00:53:6e"
+    expect(link(leaf1, True), "es1 is up with %s" % held_member)
+    on_the_port(leaves, mac, device)
+    kill_router_daemons(tgen, "leaf1", ["zebra"], save_config=False)
+    start_router_daemons(tgen, "leaf1", ["zebra"])
+
+    def held():
+        entry = json.loads(leaf1.run("ip -j link show dev %s" % held_member))[0]
+        return None if entry.get("proto_down") else json.dumps(entry)
+
+    expect(held, "zebra holds %s down" % held_member)
+    expect(link(leaf1, False), "es1 is down")
+    segments_are_known(leaf1)
+    expect(is_here(leaf1, mac, 100), "leaf1 knows %s again" % mac)
+    by_the_group(leaf1, mac, device, "zebra has just started")
+    assert held() is None, "the delay was over before the look at the rows"
+    expect(link(leaf1, True), "the delay is over", START_DELAY + 30)
+    here(leaf1, mac, 100, device, "es1", static=True)
 
 
 def test_the_last_peer_goes(leaves, device):

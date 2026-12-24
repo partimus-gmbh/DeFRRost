@@ -14,7 +14,7 @@ without the segment (mh_df_common.py has the topology).
   each preference step that moves the DF.
 - BUM of a single-homed host, of a leaf's SVI and of hm reaches every
   other host, and hm through the leaf it entered at.
-- leaf1 losing its segment port without redirect-off: leaf2 is the DF,
+- leaf1 losing its segment port: leaf2 is the DF,
   BUM reaches hm once through it, h4 and h1 still reach hm.
 
 Local bias is not checked on this device: how a leaf tells the VTEP a
@@ -163,7 +163,7 @@ def test_port_down_once(how):
 @pytest.mark.mh_df_dataplane
 @pytest.mark.parametrize("how", PORT_DOWN)
 def test_port_down_unicast(how):
-    "leaf1's segment port down without redirect-off: h1 still reaches hm."
+    "leaf1's segment port down: h1 still reaches hm."
     case_port_down_unicast(_tgen(), ES_LEAVES, how)
 
 
