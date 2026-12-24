@@ -406,6 +406,21 @@ void bgp_damp_info_free(struct bgp_damp_info *bdi, struct reuselist *list,
 	XFREE(MTYPE_BGP_DAMP_INFO, bdi);
 }
 
+/*
+ * path is out of its table: its dampening information ends with that, not
+ * with its memory, which a copy in another table keeps longer than its
+ * destination and its place in the RIB. No list names it from here on, so no
+ * event of dampening selects or exports it. Its flags stay as they are: they
+ * decide nothing anymore, and the prefix count follows a write of them.
+ */
+void bgp_damp_path_reaped(struct bgp_path_info *path)
+{
+	if (!path->extra || !path->extra->damp_info)
+		return;
+	bgp_damp_info_unclaim(path->extra->damp_info, NULL);
+	XFREE(MTYPE_BGP_DAMP_INFO, path->extra->damp_info);
+}
+
 static void bgp_damp_parameter_set(time_t hlife, unsigned int reuse,
 				   unsigned int sup, time_t maxsup,
 				   struct bgp_damp_config *bdc)
