@@ -30,6 +30,7 @@ CASES = [
     "a multihop neighbor that stays away",
     "the EVPN role moves",
     "the EVPN role moves, and the family with it",
+    "the same, and zebra goes away",
     "the daemon restarts",
     "the daemon restarts, an instance that feeds nobody is late",
     "routes held back from zebra",
