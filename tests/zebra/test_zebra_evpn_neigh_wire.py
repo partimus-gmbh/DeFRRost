@@ -104,6 +104,7 @@ for family in ("IPv4", "IPv6"):
         "the old row is told while it is out",
         "the old row is told behind it",
         "the kernel has the remote host",
+        "more rows than are out at a time",
     ]:
         TestZebraEvpnNeighWire.okfail("%s, %s" % (family, case))
     # hosts' routes, "complete", the tenant's route, the time is over

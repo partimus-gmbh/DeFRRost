@@ -97,7 +97,7 @@ __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 __typeof__(dplane_provider_enqueue_to_zebra) __wrap_dplane_provider_enqueue_to_zebra;
 
 /* What is asked for a row, until the kernel answers */
-static struct zebra_dplane_ctx *asked[256];
+static struct zebra_dplane_ctx *asked[2 * ZFDB_OUT_MAX];
 static unsigned int n_asked;
 
 void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
@@ -1359,6 +1359,36 @@ static void moves_and_returns(void)
 	rows("it moves back", "svi10 1 remote a");
 }
 
+/*
+ * More rows than are out at a time: neighbor rows count with those of MACs, so
+ * that the contexts of all kinds together have a bound.
+ */
+static void more_than_are_out(void)
+{
+	struct ipaddr node = vtep(8);
+
+	for (unsigned int i = 0; i < ZFDB_OUT_MAX + ZFDB_OUT_MAX / 2; i++) {
+		struct ipaddr addr = host(0);
+
+		if (ipv6) {
+			addr.ipaddr_v6.s6_addr[14] = i / 256;
+			addr.ipaddr_v6.s6_addr[15] = i % 256;
+		} else {
+			addr.ipaddr_v4.s_addr = htonl(ntohl(addr.ipaddr_v4.s_addr) + i);
+		}
+		zebra_evpn_rem_macip_add(evpn->vni, &mac_a, IPADDRSZ(&addr), &addr, 0, 0,
+					 ++sequence, &node, zero_esi, &node, 1);
+	}
+	for (unsigned int i = 0; i < 6; i++)
+		work();
+	printf("%s, more rows than are out at a time: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       n_asked && n_asked <= ZFDB_OUT_MAX ? "OK" : "failed");
+	if (!n_asked || n_asked > ZFDB_OUT_MAX) {
+		printf("  %u\n", n_asked);
+		failed = 1;
+	}
+}
+
 /* What one case leaves is not there for the next one */
 static void alone(void (*walk)(void))
 {
@@ -1483,6 +1513,7 @@ int main(int argc, char **argv)
 		alone(svi_anew);
 		alone(index_again);
 		alone(old_row_and_route);
+		alone(more_than_are_out);
 		orders("HCTO", 0);
 	}
 
