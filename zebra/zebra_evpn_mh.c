@@ -1818,9 +1818,6 @@ static struct zebra_evpn_es_vtep *zebra_evpn_es_vtep_new(struct zebra_evpn_es *e
 	listnode_init(&es_vtep->es_listnode, es_vtep);
 	listnode_add_sort(es->es_vtep_list, &es_vtep->es_listnode);
 
-	if (es->flags & ZEBRA_EVPNES_LOCAL)
-		zebra_evpn_es_vtep_local_set(es_vtep);
-
 	return es_vtep;
 }
 
@@ -1934,6 +1931,15 @@ static void zebra_evpn_es_vtep_local_clear(struct zebra_evpn_es_vtep *es_vtep)
 
 	if (!mh_vtep_es_list_count(&mh_vtep->es_vtep_list))
 		zebra_evpn_mh_vtep_free(mh_vtep);
+}
+
+/* The peers of this node are those that have the ES route of a segment it has. */
+static void zebra_evpn_es_vtep_local_sync(struct zebra_evpn_es_vtep *es_vtep)
+{
+	if (CHECK_FLAG(es_vtep->es->flags, ZEBRA_EVPNES_LOCAL) && es_vtep->facts.es_route)
+		zebra_evpn_es_vtep_local_set(es_vtep);
+	else
+		zebra_evpn_es_vtep_local_clear(es_vtep);
 }
 
 /*
@@ -2099,6 +2105,7 @@ static void zebra_evpn_es_vtep_facts_set(struct zebra_evpn_es *es,
 	}
 
 	es_vtep->facts = *facts;
+	zebra_evpn_es_vtep_local_sync(es_vtep);
 	/* the role goes first: the group tells the port when it is the first next hop */
 	zebra_evpn_es_role_update(es, __func__);
 	/* update the L2-NHG associated with the ES */
@@ -2617,7 +2624,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 
 	/* Set the VTEPs as local ES peers (link existing es_vteps to mh_vtep_list) */
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, zvtep))
-		zebra_evpn_es_vtep_local_set(zvtep);
+		zebra_evpn_es_vtep_local_sync(zvtep);
 }
 
 static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
