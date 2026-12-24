@@ -1915,6 +1915,121 @@ static void every_kind(void)
 	zevpn_domain_select(NULL);
 }
 
+static void queues_kind(struct zserv *client, enum kind kind, unsigned int item)
+{
+	struct ipaddr vtep = kind_vtep(kind, item), no_ip = { .ipa_type = IPADDR_NONE };
+	struct ethaddr mac = kind_mac(kind, item);
+	struct prefix p = prefix_of(kind_n(kind, item));
+
+	switch (kind) {
+	case HOST:
+		zebra_rib_queue_evpn_rem_macip_add(kinds_evpn->vni, &mac, &no_ip, 0, 0, 0, &vtep,
+						   zero_esi, &vtep, client);
+		break;
+	case FLOOD_ADDRESS:
+		zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, kinds_evpn->vni, &vtep,
+						  VXLAN_FLOOD_DISABLED, client);
+		break;
+	case NEXT_HOP:
+	case ROUTER_MAC:
+		zebra_rib_queue_evpn_route_add(RED_ID, &mac, &vtep, &p, client);
+		break;
+	case PEER:
+		zebra_rib_queue_evpn_rem_es_add(&kinds_segment, &vtep,
+						ZAPI_ES_VTEP_FLAG_ESR_RXED |
+							ZAPI_ES_VTEP_FLAG_NEXT_HOP,
+						0, 0, client);
+		break;
+	case MAIN_ROUTE:
+	case RED_ROUTE:
+	case RED_ROUTE_IN_BLUE:
+	case MULTICAST_ROUTE:
+	case NKINDS:
+		break;
+	}
+}
+
+static void queues_evpn_kinds(struct zserv *client, unsigned int items)
+{
+	for (enum kind kind = HOST; kind < NKINDS; kind++)
+		for (unsigned int item = 0; item < items; item++)
+			queues_kind(client, kind, item);
+}
+
+/* the queue comes to what waits, for an instance with a device */
+static void evpn_queue_runs(void)
+{
+	const struct zevpn_binding *unbound = kinds_evpn->binding;
+	struct zevpn_binding bound = *unbound;
+
+	bound.vxlan_if = &kinds_vxlan;
+	kinds_evpn->binding = &bound;
+	queue_runs();
+	kinds_evpn->binding = unbound;
+}
+
+/* whether the first and the second one of each kind of EVPN are there as they should */
+static bool evpn_kinds_are(const char *when, unsigned int restarts, bool first, bool second)
+{
+	bool ok = true;
+
+	for (enum kind kind = HOST; kind < NKINDS; kind++) {
+		if (kind_there(kind, 0) == first && kind_there(kind, 1) == second)
+			continue;
+		printf("  %s, restarts in %u: %s\n", when, restarts, kind_names[kind]);
+		ok = false;
+	}
+	return ok;
+}
+
+/*
+ * What bgpd said of EVPN waits in zebra's queue when its session ends. The end
+ * asks of it what it asks of what is there: what the restart will end stays and
+ * is done, for a route that is kept needs its next hop, and the end of the
+ * restart takes it if the next session does not say it. The rest goes. The next
+ * session connects behind the end, or in front of it.
+ */
+static void what_waits_when_the_session_ends(void)
+{
+	bool closes = true, completes = true, said_again = true;
+
+	zevpn_domain_select(&zvrf_default);
+	kinds_instances(5555, 5557);
+	for (unsigned int i = 0; i < 4 * 2; i++) {
+		unsigned int restarts = i % 4;
+		bool next_first = i / 4, kept = restarts & IN_EVPN_VRF;
+		struct zserv *old = kinds_session(restarts), *next = NULL;
+
+		queues_evpn_kinds(old, 2);
+		if (next_first) {
+			next = kinds_session(restarts);
+			queues_evpn_kinds(next, 1);
+		}
+		session_closes(old);
+		evpn_queue_runs();
+		closes = evpn_kinds_are("the end", restarts, next_first || kept, kept) && closes;
+		if (!next) {
+			next = kinds_session(restarts);
+			queues_evpn_kinds(next, 1);
+			evpn_queue_runs();
+		}
+		complete_everywhere(next, restarts);
+		completes = evpn_kinds_are("the restart is over", restarts, true, false) &&
+			    completes;
+		gr_says(next, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+		gr_says(next, RED_ID, ZEBRA_CLIENT_GR_DISABLE);
+		queue_is_emptied();
+		session_closes(next);
+		queue_is_emptied();
+		said_again = evpn_kinds_are("the last end", restarts, false, false) && said_again;
+	}
+	check("what waits of EVPN stays with the end of a session where its restart will end it",
+	      closes);
+	check("the end of the restart takes what waited and was not said again", completes);
+	check("nothing of it is left behind the last session", said_again);
+	zevpn_domain_select(NULL);
+}
+
 /*
  * The next bgpd has no graceful restart in one of the two VRFs any more. It says
  * so and nothing else: what was kept for that VRF goes, and nothing more.
@@ -2073,6 +2188,7 @@ static void routes_by_their_vrf(void)
 	old_session_closes_last();
 	restart_in_one_vrf();
 	in_a_process(every_kind);
+	in_a_process(what_waits_when_the_session_ends);
 	in_a_process(restart_given_up);
 	in_a_process(bgpd_never_comes_back);
 }

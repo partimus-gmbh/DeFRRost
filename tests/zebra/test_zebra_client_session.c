@@ -184,12 +184,11 @@ static void gr_to_the_next_asynchronous_session(void)
 
 /*
  * bgpd's session sent remote EVPN state (a MAC/IP route, a VTEP, an ES)
- * that waits in the meta queue when the session closes with graceful
- * restart. Its close keeps what it installed, and the successor's refresh
- * sweeps what it does not send again. An add still queued would be
- * applied after the close and outlive the session: it goes with it. A
- * delete still queued is a withdrawal the session made: nothing would
- * send it again, it stays. What the next session queued stays.
+ * that waits in the meta queue when the session closes, and no graceful
+ * restart keeps it. An add still queued would be applied after the close
+ * and outlive the session: it goes with it. A delete still queued is a
+ * withdrawal the session made: it is done. What the next session queued
+ * stays.
  */
 /*
  * A session's close hooks, called as zserv.c calls them: hook_call() is
@@ -244,8 +243,8 @@ static void queue_remote(enum queued_kind kind, bool add, struct zserv *client)
 	}
 }
 
-/* the close with graceful restart, as zserv_close_client() runs it */
-static void close_with_gr(struct zserv *client)
+/* the close with no record of graceful restart, as zserv_close_client() runs it */
+static void close_without_gr(struct zserv *client)
 {
 	client->gr_instance_count = 1;
 	unlist(client);
@@ -264,13 +263,13 @@ static void queued_remote_work_of_a_closed_session(void)
 		old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 		before = zebra_rib_meta_queue_size();
 		queue_remote(kind, true, old);
-		close_with_gr(old);
+		close_without_gr(old);
 		adds_go = adds_go && zebra_rib_meta_queue_size() == before;
 
 		old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
 		before = zebra_rib_meta_queue_size();
 		queue_remote(kind, false, old);
-		close_with_gr(old);
+		close_without_gr(old);
 		deletes_stay = deletes_stay && zebra_rib_meta_queue_size() == before + 1;
 	}
 	check("the remote EVPN adds a session queued go with its close", adds_go);
@@ -282,9 +281,9 @@ static void queued_remote_work_of_a_closed_session(void)
 	before = zebra_rib_meta_queue_size();
 	queue_remote(QUEUED_MACIP, true, old);
 	queue_remote(QUEUED_MACIP, true, new);
-	close_with_gr(old);
+	close_without_gr(old);
 	next_stays = zebra_rib_meta_queue_size() == before + 1;
-	close_with_gr(new);
+	close_without_gr(new);
 	next_stays = next_stays && zebra_rib_meta_queue_size() == before;
 	check("the next session's queued EVPN work stays at the old one's close", next_stays);
 }
