@@ -24,7 +24,7 @@
  *   is zebra's, the kernel is asked.
  *
  * The answers and the outcomes of an operation are those of the rows of a MAC,
- * see zebra_evpn_fdb.h, and so are the states of the object, see
+ * see zebra_evpn_fdb.h, and so are the states of the object and its table, see
  * zebra_evpn_fdb_obj.h.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -39,6 +39,7 @@
 #include "lib/prefix.h"
 
 #include "zebra/zebra_evpn_fdb.h"
+#include "zebra/zebra_evpn_fdb_obj.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -292,8 +293,61 @@ struct zneigh_event {
  */
 extern struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev);
 
-/* A host with this MAC was refused, or let go for a gateway: a kick goes behind it */
+/* A host with this MAC was refused, or let go for a gateway. The object has been kicked for it */
 extern void zneigh_note(struct zneigh_obj *obj, const struct ethaddr *mac);
+
+/* ---- the table ---- */
+
+struct zneigh_calls {
+	union {
+		struct zfdb_calls;
+		struct zfdb_calls base;
+	};
+	/*
+	 * What the tables have about the address now. noted is a MAC with
+	 * which a host was refused here, or zero: whether it still is refused
+	 * is asked too.
+	 */
+	struct zneigh_facts (*facts)(void *arg, const struct zfdb_key *key,
+				     const struct ethaddr *noted);
+	/* the time in which rows of an earlier zebra wait for a route is over */
+	bool (*start_over)(void *arg);
+	/* queue an operation: its number, 0 if it could not be queued */
+	uint32_t (*send)(void *arg, const struct zfdb_key *key, const struct zneigh_wish *wish);
+	/* the first refusal with this errno in the table */
+	void (*refused)(void *arg, const struct zfdb_key *key, const struct zneigh_wish *wish,
+			int err);
+};
+
+/* The key of an address: the SVI and the address, no VLAN and no MAC */
+extern struct zfdb_key zneigh_key(ifindex_t ifindex, int64_t incarnation, const struct ipaddr *ip);
+
+/*
+ * A table of the addresses with a row of zebra or with work left. zfdb_table_*()
+ * of zebra_evpn_fdb_obj.h are for it too, but for zfdb_table_kick() of an
+ * address and zfdb_table_heard().
+ */
+extern void zneigh_table_init(struct zfdb_table *table, const struct zneigh_calls *calls,
+			      void *arg);
+/*
+ * Something has changed that the wish follows from. An address without an
+ * object gets one only if the wish of now is a row, or that there is none: a
+ * row of zebra always has an object, so nothing can be left behind.
+ */
+extern void zneigh_table_kick(struct zfdb_table *table, const struct zfdb_key *key);
+/* The same, and a row with this MAC goes unless a host here may have it by then */
+extern void zneigh_table_note(struct zfdb_table *table, const struct zfdb_key *key,
+			      const struct ethaddr *mac);
+/*
+ * The kernel has told of the row, behind what the tables made of it: the
+ * address is kicked if the row is not the wished one.
+ */
+extern void zneigh_table_heard(struct zfdb_table *table, const struct zfdb_key *key,
+			       const struct zneigh_row *row);
+extern void zneigh_table_answer(struct zfdb_table *table, const struct zfdb_key *key,
+				uint32_t request, const struct zfdb_dev_result *result);
+extern const struct zneigh_obj *zneigh_table_find(struct zfdb_table *table,
+						  const struct zfdb_key *key);
 
 #ifdef __cplusplus
 }

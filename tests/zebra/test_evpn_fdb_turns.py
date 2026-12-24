@@ -18,8 +18,11 @@ CASES = [
     "many: as many as allowed are out, one answer makes room for one",
     "many: a key that waits is sent once, with its last wish",
     "many: the bound is that of both tables, and the bridge's rows go first",
+    "many: the neighbors are in the bound too, behind the rows of the MACs",
     "many: an answer that nobody waits for makes room too",
     "many: a turn of keys that sleep plans the next one, and the last one none",
+    "many: what sleeps is kicked all at once, and nothing else",
+    "many: it is awake behind that",
 ]
 
 for case in CASES:

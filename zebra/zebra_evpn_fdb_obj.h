@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The object and the table behind zebra's rows of a MAC, without I/O.
+ * The object and the table behind zebra's rows of a MAC and of a neighbor,
+ * without I/O.
  *
  * A MAC behind the network has two rows in the kernel, one in the VXLAN
  * device and one in the bridge. zebra_evpn_fdb.h and zebra_evpn_fdb_br.h say
- * what is wanted in each and which messages bring it there. Common to both
- * is when an operation is sent: the main thread keeps an object for each key
+ * what is wanted in each and which messages bring it there, and
+ * zebra_evpn_neigh_row.h does for the row of an address on an SVI. Common to
+ * all three is when an operation is sent: the main thread keeps an object for each key
  * with a row of zebra or with work left. It has no copy of what is wanted,
  * that is read when an operation is sent.
  *
@@ -25,6 +27,7 @@
 #include <stdint.h>
 
 #include "lib/if.h"
+#include "lib/ipaddr.h"
 #include "lib/prefix.h"
 #include "lib/typesafe.h"
 #include "lib/vxlan.h"
@@ -36,7 +39,7 @@ extern "C" {
 /* ---- the key ---- */
 
 struct zfdb_key {
-	/* of the VXLAN device, or of the bridge, see zebra_evpn_device.h */
+	/* of the VXLAN device, of the bridge or of the SVI, see zebra_evpn_device.h */
 	int64_t incarnation;
 	ifindex_t ifindex;
 	union {
@@ -45,10 +48,15 @@ struct zfdb_key {
 		/* of a bridge's row, 0 without VLAN filtering */
 		uint32_t vlan;
 	};
+	/* zero in the key of a neighbor */
 	struct ethaddr mac;
+	/* of a neighbor, without a type in the two keys of a MAC */
+	struct ipaddr ip;
 };
 
 extern bool zfdb_key_same(const struct zfdb_key *a, const struct zfdb_key *b);
+/* The key of a MAC names a station, no flood entry and no group's */
+extern bool zfdb_key_of_station(const struct zfdb_key *key);
 
 /* ---- the object ---- */
 
@@ -70,7 +78,7 @@ enum zfdb_state {
 	ZFDB_STOPPED,
 };
 
-/* There is one for each MAC: the order and the widths here are for its size */
+/* There is one for each MAC and neighbor: the order and the widths here are for its size */
 struct zfdb_obj {
 	enum zfdb_state state : 8;
 	/* out: something has changed since the operation was sent */
@@ -180,6 +188,8 @@ struct zfdb_table;
 
 /* What the table asks of the kind of row it has */
 struct zfdb_kind {
+	/* the kind can have a row with this key, no other one gets an entry */
+	bool (*is_key)(const struct zfdb_key *key);
 	/* a new entry with an object in the state none, and its end */
 	struct zfdb_entry *(*make)(void);
 	void (*free)(struct zfdb_entry *entry);
@@ -190,11 +200,14 @@ struct zfdb_kind {
 	 * here and have nothing behind them.
 	 */
 	void (*step)(struct zfdb_entry *entry, const struct zfdb_event *ev, struct zfdb_do *todo);
-	/* somebody else may have written the row: it is not deleted before it is looked at */
+	/*
+	 * Somebody else may have written the row: it is not deleted before it
+	 * is looked at. NULL if zfdb_table_heard() is not for the kind.
+	 */
 	void (*doubt)(struct zfdb_entry *entry);
 	/* read the wish and send it, by zfdb_table_step() and zfdb_table_queued() */
 	void (*send)(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind);
-	/* the row that was sent last goes to the group, or leads to one that does */
+	/* the row that was sent last goes to the group, or leads to one that does. NULL: none can */
 	bool (*to_group)(const struct zfdb_entry *entry, uint32_t group);
 	/* the device of the entry has ended, whatever is out: the entry goes behind this. Or NULL */
 	void (*ended)(struct zfdb_table *table, const struct zfdb_entry *entry);
@@ -251,6 +264,8 @@ extern void zfdb_table_kick_vni(struct zfdb_table *table, ifindex_t ifindex, int
 /* The same for each object of the device, or of the bridge */
 extern void zfdb_table_kick_device(struct zfdb_table *table, ifindex_t ifindex,
 				   int64_t incarnation);
+/* The same for each object that is asleep: what kept it asleep is over */
+extern void zfdb_table_kick_asleep(struct zfdb_table *table);
 /*
  * The kernel tells of the key what does not fit to what was sent. That can be
  * late or an echo, so it ends no wait for an answer, but nothing goes away
@@ -271,10 +286,10 @@ extern void zfdb_table_device_ended(struct zfdb_table *table, ifindex_t ifindex,
 /* Send all that is not settled once more, then nothing */
 extern void zfdb_table_stop(struct zfdb_table *table);
 
-/* ---- both tables in turns ---- */
+/* ---- the tables in turns ---- */
 
 /*
- * So many operations of both tables have no answer yet, at most. Each has a
+ * So many operations of all tables have no answer yet, at most. Each has a
  * dataplane context until its answer is taken, and so has each message of the
  * kernel that it causes. A turn has as many keys at most, so it ends soon.
  */
@@ -283,19 +298,21 @@ extern void zfdb_table_stop(struct zfdb_table *table);
 #define ZFDB_OUT_EACH 2
 
 struct zfdb_turns_calls {
-	/* how many are out of both tables, with those whose answer nobody waits for */
+	/* how many are out of all tables, with those whose answer nobody waits for */
 	unsigned int (*out)(void *arg);
 	/* call zfdb_turns_take() behind the work in hand */
 	void (*plan)(void *arg);
 };
 
-/* When the two tables send. A key that waits has its wish read when it is sent */
+/* When the tables send. A key that waits has its wish read when it is sent */
 struct zfdb_turns {
 	const struct zfdb_turns_calls *calls;
 	void *arg;
 	unsigned int out_max;
 	struct zfdb_table *bridge;
 	struct zfdb_table *device;
+	/* or NULL */
+	struct zfdb_table *neigh;
 	/* the call is on its way */
 	bool planned;
 };
@@ -311,11 +328,13 @@ extern void zfdb_turns_look(struct zfdb_turns *turns);
  * device's row along in front, by the caller's send. What is left of the
  * device's are rows that end. In front of one the caller sends the bridge's
  * once more if it is out and leads there: no bridge sends there any more.
+ * The neighbors are the last: one without the rows of its MAC leads nowhere.
  */
 extern void zfdb_turns_take(struct zfdb_turns *turns);
 /*
  * The nexthop group ends: what is due and was sent with the group last goes
- * now, whatever is out. The bridge's rows go first here too.
+ * now, whatever is out. The bridge's rows go first here too. No neighbor
+ * names a group.
  */
 extern void zfdb_turns_group(struct zfdb_turns *turns, uint32_t group);
 

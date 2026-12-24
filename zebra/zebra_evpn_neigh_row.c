@@ -10,7 +10,12 @@
 #include <linux/neighbour.h>
 #include <linux/rtnetlink.h>
 
+#include "lib/memory.h"
+
+#include "zebra/rib.h"
 #include "zebra/zebra_evpn_neigh_row.h"
+
+DEFINE_MTYPE_STATIC(ZEBRA, ZNEIGH_ROW, "EVPN neighbor row");
 
 /* A row in one of these has a MAC */
 #define STATES_WITH_MAC                                                                           \
@@ -440,4 +445,170 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 void zneigh_note(struct zneigh_obj *obj, const struct ethaddr *mac)
 {
 	obj->noted = *mac;
+}
+
+/* ---- the table ---- */
+
+struct neigh_entry {
+	struct zfdb_entry entry;
+	struct zneigh_obj obj;
+};
+
+static struct zneigh_obj *obj_of(struct zfdb_entry *entry)
+{
+	return &container_of(entry, struct neigh_entry, entry)->obj;
+}
+
+static const struct zneigh_calls *neigh_calls(const struct zfdb_table *table)
+{
+	return container_of(table->calls, struct zneigh_calls, base);
+}
+
+struct zfdb_key zneigh_key(ifindex_t ifindex, int64_t incarnation, const struct ipaddr *ip)
+{
+	return (struct zfdb_key){ .ifindex = ifindex, .incarnation = incarnation, .ip = *ip };
+}
+
+/*
+ * 169.254.0.1 is the next hop of IPv4 routes with an IPv6 one on any
+ * interface, and somebody else's.
+ */
+static bool neigh_is_key(const struct zfdb_key *key)
+{
+	if (IS_IPADDR_V4(&key->ip) && key->ip.ipaddr_v4.s_addr == htonl(0xa9fe0001))
+		return false;
+	return !ipaddr_is_zero(&key->ip) && !ipaddr_is_mcast(&key->ip);
+}
+
+static struct zfdb_entry *neigh_make(void)
+{
+	struct neigh_entry *neigh = XCALLOC(MTYPE_ZNEIGH_ROW, sizeof(*neigh));
+
+	neigh->entry.obj = &neigh->obj.base;
+	return &neigh->entry;
+}
+
+static void neigh_free(struct zfdb_entry *entry)
+{
+	struct neigh_entry *neigh = container_of(entry, struct neigh_entry, entry);
+
+	XFREE(MTYPE_ZNEIGH_ROW, neigh);
+}
+
+static void neigh_step(struct zfdb_entry *entry, const struct zfdb_event *ev, struct zfdb_do *todo)
+{
+	struct zneigh_event plain = {};
+
+	/* what the table makes itself has no wish and no result */
+	if (ev->kind == ZFDB_EV_SEND || ev->kind == ZFDB_EV_STOP || ev->kind == ZFDB_EV_ANSWER) {
+		*todo = zneigh_step(obj_of(entry), container_of(ev, struct zneigh_event, base));
+		return;
+	}
+	plain.base = *ev;
+	*todo = zneigh_step(obj_of(entry), &plain);
+}
+
+static struct zneigh_wish wish_now(struct zfdb_table *table, const struct zfdb_key *key,
+				   const struct ethaddr *noted)
+{
+	struct zneigh_facts facts = neigh_calls(table)->facts(table->arg, key, noted);
+
+	return zneigh_wish(&facts);
+}
+
+static void neigh_send(struct zfdb_table *table, struct zfdb_entry *entry,
+		       enum zfdb_event_kind kind)
+{
+	const struct zneigh_obj *obj = obj_of(entry);
+	struct zneigh_event ev = { .kind = kind };
+	struct zfdb_do todo;
+
+	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
+		ev.wish = wish_now(table, &entry->key, &obj->noted);
+	ev.start_over = neigh_calls(table)->start_over(table->arg);
+	zfdb_table_step(table, entry, &ev.base, &todo);
+	if (todo.send)
+		zfdb_table_queued(table, entry,
+				  neigh_calls(table)->send(table->arg, &entry->key, &ev.wish));
+}
+
+static const struct zfdb_kind neigh_kind = {
+	.is_key = neigh_is_key,
+	.make = neigh_make,
+	.free = neigh_free,
+	.step = neigh_step,
+	.send = neigh_send,
+	.waits = true,
+};
+
+void zneigh_table_init(struct zfdb_table *table, const struct zneigh_calls *calls, void *arg)
+{
+	zfdb_table_setup(table, &neigh_kind, &calls->base, arg);
+}
+
+void zneigh_table_kick(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	static const struct ethaddr none;
+	struct zneigh_wish wish;
+
+	if (!zfdb_table_entry(table, key)) {
+		if (table->stopped || !neigh_is_key(key))
+			return;
+		wish = wish_now(table, key, &none);
+		if (!wish_is_row(&wish) && wish.want != ZNEIGH_WANT_EMPTY)
+			return;
+	}
+	zfdb_table_kick(table, key);
+}
+
+void zneigh_table_note(struct zfdb_table *table, const struct zfdb_key *key,
+		       const struct ethaddr *mac)
+{
+	struct zfdb_entry *entry = zfdb_table_kicked(table, key);
+
+	if (!entry)
+		return;
+	zneigh_note(obj_of(entry), mac);
+	table->calls->wake(table->arg);
+}
+
+void zneigh_table_heard(struct zfdb_table *table, const struct zfdb_key *key,
+			const struct zneigh_row *row)
+{
+	static const struct ethaddr none;
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	struct zneigh_wish wish;
+
+	if (table->stopped || !neigh_is_key(key))
+		return;
+	wish = wish_now(table, key, entry ? &obj_of(entry)->noted : &none);
+	if (zneigh_as_wished(row, &wish) && (entry || !row_zebras(row)))
+		return;
+	zfdb_table_kick(table, key);
+}
+
+void zneigh_table_answer(struct zfdb_table *table, const struct zfdb_key *key, uint32_t request,
+			 const struct zfdb_dev_result *result)
+{
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	struct zneigh_event ev = {
+		.kind = ZFDB_EV_ANSWER,
+		.request = request,
+		.result = *result,
+	};
+	struct zfdb_do todo;
+
+	if (!entry || !zfdb_table_step(table, entry, &ev.base, &todo))
+		return;
+	if (todo.answered && result->outcome == ZFDB_DEV_REFUSED &&
+	    zfdb_table_refused(table, result->err))
+		neigh_calls(table)->refused(table->arg, key, &obj_of(entry)->sent, result->err);
+	zfdb_table_answered(table);
+}
+
+const struct zneigh_obj *zneigh_table_find(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+
+	return entry ? obj_of(entry) : NULL;
 }
