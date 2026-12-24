@@ -1371,6 +1371,22 @@ struct zebra_mac *zebra_evpn_mac_add_auto(struct zebra_evpn *zevpn,
 	return mac;
 }
 
+/*
+ * Whether a remote MAC stays behind the end of a restart, as it does behind a
+ * withdrawal (zebra_evpn_rem_mac_del()): a route that stays is for it, or a
+ * remote neighbor needs it. The neighbors that no route names are gone by now.
+ */
+static bool zebra_evpn_rem_mac_stays(const struct mac_walk_ctx *wctx, struct zebra_mac *mac)
+{
+	if (zebra_evpn_rcv_names(wctx->zevpn, &mac->macaddr, NULL, wctx->stale_up_to))
+		return true;
+	if (!remote_neigh_count(mac))
+		return false;
+	/* held for its neighbors alone: it goes with the last of them */
+	SET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
+	return true;
+}
+
 static bool zebra_evpn_check_mac_del_from_db(struct mac_walk_ctx *wctx, struct zebra_mac *mac,
 					     bool *uninstall)
 {
@@ -1381,31 +1397,11 @@ static bool zebra_evpn_check_mac_del_from_db(struct mac_walk_ctx *wctx, struct z
 		return true;
 	else if (CHECK_FLAG(wctx->flags, DEL_REMOTE_MAC) &&
 		 CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
-		if (wctx->gr_stale_cleanup) {
-			/*
-			 * If zebra is doing stale cleanup, then return true
-			 * only if no route that stays is for this remote MAC.
-			 */
-			if (!zebra_evpn_rcv_names(wctx->zevpn, &mac->macaddr, NULL,
-						  wctx->stale_up_to))
-				return true;
-		} else {
-			return true;
-		}
+		return !wctx->gr_stale_cleanup || !zebra_evpn_rem_mac_stays(wctx, mac);
 	} else if (CHECK_FLAG(wctx->flags, DEL_REMOTE_MAC_FROM_VTEP) &&
 		   CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) &&
 		   ipaddr_is_same(&mac->fwd_info.r_vtep_ip, &wctx->r_vtep_ip)) {
-		if (wctx->gr_stale_cleanup) {
-			/*
-			 * If zebra is doing stale cleanup, then return true
-			 * only if no route that stays is for this remote MAC.
-			 */
-			if (!zebra_evpn_rcv_names(wctx->zevpn, &mac->macaddr, NULL,
-						  wctx->stale_up_to))
-				return true;
-		} else {
-			return true;
-		}
+		return !wctx->gr_stale_cleanup || !zebra_evpn_rem_mac_stays(wctx, mac);
 	} else if (CHECK_FLAG(wctx->flags, DEL_LOCAL_MAC) &&
 		   CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO) && !listcount(mac->neigh_list)) {
 		if (IS_ZEBRA_DEBUG_VXLAN) {
