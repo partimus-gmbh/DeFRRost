@@ -4837,7 +4837,8 @@ static void fdb_dev_together(void)
 			m->type != RTM_GETNEIGH));
 	}
 	assert(others == n);
-	assert(last - first == 3);
+	/* four calls for those that get a destination, and then one for those that go */
+	assert(last - first == 4);
 
 	for (int i = 0; i < n; i++) {
 		int asked = 0;
@@ -4845,7 +4846,7 @@ static void fdb_dev_together(void)
 		for (int j = 0; j < fdb_nmany; j++)
 			if (!fdb_many[j].other && fdb_many[j].mac == i + 1) {
 				assert(fdb_many[j].type == macs[i].msgs[asked]);
-				assert(fdb_many[j].send == first + asked);
+				assert(fdb_many[j].send == first + (macs[i].vtep ? 0 : 4) + asked);
 				asked++;
 			}
 		assert(asked == 4 || !macs[i].msgs[asked]);
@@ -5020,17 +5021,16 @@ static void fdb_dev_together_unusable(void)
 {
 	struct zebra_dplane_ctx *r[4];
 
-	/* the last is a create, or the look of a removal, behind a create and a delete */
+	/* the last is a create behind two others, or the look of a removal behind two deletes */
 	for (int look = 0; look < 2; look++)
 		for (int kind = 0; kind < ODD_N; kind++) {
 			fdb_many_reset();
-			fdb_macs[2].vtep = 2;
+			fdb_macs[1].vtep = fdb_macs[2].vtep = look ? 2 : 0;
 			gate_hold();
 			fdb_many_odd = 3;
 			fdb_many_odd_kind = kind;
-			fdb_many_send(1, 3, false);
-			fdb_many_send(2, 0, true);
-			fdb_many_send(3, look ? 0 : 3, false);
+			for (int i = 1; i <= 3; i++)
+				fdb_many_send(i, look ? 0 : 3, look && i < 3);
 			gate_open();
 			take_results(r, 4);
 			for (int i = 1; i <= 3; i++)
@@ -5583,6 +5583,15 @@ static void br_many_send(uint8_t mac, uint16_t vlan)
 	br_send(&key, &op, mac);
 }
 
+/* The row of the MAC on the VXLAN port goes */
+static void br_many_end(uint8_t mac, uint16_t vlan)
+{
+	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_NONE }, .own = 21 };
+	struct zfdb_key key = br_key(mac, vlan);
+
+	br_send(&key, &op, mac);
+}
+
 /* The messages in their order: one a word, the MAC with the kind. A space begins a call */
 static const char *br_many_order(void)
 {
@@ -5634,12 +5643,23 @@ static void fdb_br_together(void)
 	fdb_many_send(3, 0, false);
 	gate_open();
 	take_results(r, 6);
-	br_many_is("d1+d2+d3? d3- b1?b2? b1+b2+");
+	br_many_is("d1+d2+ b1?b2? b1+b2+ d3? d3-");
 	/* handed on in the same order */
 	for (int i = 1; i <= 5; i++)
 		assert(dplane_ctx_get_op(r[i]) ==
-		       (i <= 3 ? DPLANE_OP_FDB_DEV_SET : DPLANE_OP_FDB_BR_SET));
+		       (i == 3 || i == 4 ? DPLANE_OP_FDB_BR_SET : DPLANE_OP_FDB_DEV_SET));
 	free_results(r, 6);
+
+	/* a MAC goes: the bridge sends nothing there any more when the device's row goes */
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_send(1, 3, false);
+	br_many_end(2, 10);
+	fdb_many_send(2, 0, true);
+	gate_open();
+	take_results(r, 4);
+	br_many_is("d1+ b2- d2-");
+	free_results(r, 4);
 
 	/* other VLANs are other rows, no VLAN is every one */
 	fdb_many_reset();
