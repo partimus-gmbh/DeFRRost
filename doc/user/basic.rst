@@ -317,18 +317,34 @@ A stored file with the line ``evpn mh redirect-off`` goes through
 upgrade, which prints it without the line: no daemon knows the line, and for
 an unknown line ``vtysh`` hands *mgmtd* nothing of the whole file.
 
-The tool makes the lines ``evpn mh es-id``, ``evpn mh es-sys-mac`` and
-``evpn mh es-df-pref`` of an interface an entry of
-``/frr-services:services/ethernet-segment``.  Two kinds of segments have no
-place there: one with an ESI of all ones, which is reserved, and one of an
-interface whose name is not ASCII.  A file with such a segment is refused: the
-tool prints no configuration, names the line and the interface on standard
-error, and ends with status 1.  Give the segment another ESI on all its nodes,
-or rename the interface, and convert again.  With
+The same holds for the lines ``evpn mh es-id``, ``evpn mh es-sys-mac`` and
+``evpn mh es-df-pref`` of an interface.  A node that starts with one of them
+starts without interfaces, VRFs, BGP and services.  The tool makes an entry of
+``/frr-services:services/ethernet-segment`` of them.  Stop FRR, keep a copy of
+the old file (the way back needs it), convert into a new file, read the notes the
+tool prints for lines that made no segment, and check the new file with
+``vtysh -C`` before the start.  The ESI stays the one the lines made, so the PEs
+of a segment can be converted one after the other:
+
+===================================================  =====================================
+At the interface ``bond1``                            The entry
+===================================================  =====================================
+``es-sys-mac 44:38:39:ff:ff:01``, ``es-id 1``         ``03:44:38:39:ff:ff:01:00:00:01``
+``es-sys-mac 02:00:5e:9e:e2:0d``, ``es-id 3883244``   ``03:02:00:5e:9e:e2:0d:3b:40:ec``
+``es-id 00:11:22:33:44:55:66:77:88:99``               the same value
+``es-df-pref 50000``                                  ``df-election/preference`` 50000
+===================================================  =====================================
+
+Two kinds of segments have no place in the list: one with an ESI of all ones,
+which is reserved, and one of an interface whose name is not ASCII.  A file with
+such a segment is refused: the tool prints no configuration, names the line and
+the interface on standard error, and ends with status 1.  Give the segment
+another ESI on all its nodes, or rename the interface, and convert again.  With
 ``convert.py file --skip-invalid-segments FILE`` the tool leaves such segments
 out and converts the rest of the file.  It prints a note for each line it
 dropped and the number of segments left out.  The node then starts without
 these segments.
+
 
 
 .. _terminal-mode-commands:
