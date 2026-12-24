@@ -212,9 +212,13 @@ static void frame_init(void)
 	safi_t safi;
 
 	memset(&bgp, 0, sizeof(bgp));
-	FOREACH_AFI_SAFI (afi, safi)
+	FOREACH_AFI_SAFI (afi, safi) {
 		bgp.rib[afi][safi] = bgp_safi_two_level(safi) ? bgp_rd_root_init(&bgp, afi, safi)
 							      : bgp_table_init(&bgp, afi, safi);
+		/* no network is configured under an RD */
+		if (bgp_safi_two_level(safi))
+			bgp.static_routes[afi][safi] = bgp_rd_root_init(&bgp, afi, safi);
+	}
 	bgp_emptied_rd_tables_init(&bgp.emptied_rd_tables);
 	bgp_clearing_info_init(&bgp.clearing_list);
 	tables_before = MTYPE_BGP_TABLE->n_alloc;
@@ -229,8 +233,11 @@ static void frame_fini(void)
 	SET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
 	bgp_rd_tables_release_stop(&bgp);
 	bgp_cleanup_routes(&bgp);
-	FOREACH_AFI_SAFI (afi, safi)
+	FOREACH_AFI_SAFI (afi, safi) {
 		bgp_table_finish(&bgp.rib[afi][safi]);
+		if (bgp.static_routes[afi][safi])
+			bgp_table_finish(&bgp.static_routes[afi][safi]);
+	}
 	bgp_emptied_rd_tables_fini(&bgp.emptied_rd_tables);
 	bgp_clearing_info_fini(&bgp.clearing_list);
 }
