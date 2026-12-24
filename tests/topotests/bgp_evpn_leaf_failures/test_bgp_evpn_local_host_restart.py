@@ -166,7 +166,7 @@ def all_answer(tgen, addresses, leaves, limit):
     assert found == {
         address: {"announced by r1": True, "sent to": leaves, "lost": 0}
         for address in addresses
-    }, ("r3: the hosts of %s, and what h3 loses of 100 requests" % by)
+    }, ("r3: the hosts behind %s, and what h3 loses of 100 requests" % leaves)
 
 
 @pytest.mark.parametrize("waits", [False, True], ids=["running", "restarted"])
