@@ -29,6 +29,8 @@ CASES = [
     "4,000 top-level siblings: no XPath evaluation",
     "4,000 siblings below one node: read right",
     "4,000 siblings below one node: no XPath evaluation",
+    "4,000 top-level siblings: two looks for a name",
+    "4,000 siblings below one node: two looks for a name",
 ]
 
 for case in CASES:

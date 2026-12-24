@@ -124,8 +124,10 @@ struct tally {
 	uint32_t compared;
 	uint32_t found;
 	uint32_t wrong;
-	/* paths of names that took an evaluation */
+	/* paths that took an evaluation */
 	uint32_t evaluated;
+	/* paths that yang_dnode_find_by_names() leaves to XPath */
+	uint32_t left;
 };
 
 struct seen {
@@ -147,6 +149,7 @@ static int iterate_one(const struct lyd_node *dnode, void *arg)
 static void compare(struct tally *tally, const struct lyd_node *node, const char *path)
 {
 	struct ly_set *set = NULL;
+	struct yang_dnode_hits hits;
 	struct seen seen;
 	struct lyd_node *want = NULL;
 	uint32_t before, count;
@@ -176,6 +179,13 @@ static void compare(struct tally *tally, const struct lyd_node *node, const char
 		ok = ok && seen.same && seen.at == set->count;
 		ok = ok && yang_dnode_count(node, "%s", path) == set->count;
 	}
+
+	/* it says so when it does not know, and what is an error it does not know */
+	if (yang_dnode_find_by_names(node, path, UINT32_MAX, &hits))
+		ok = ok && set && hits.count == set->count &&
+		     hits.first == (set->count ? set->dnodes[0] : NULL);
+	else
+		tally->left++;
 
 	tally->compared++;
 	if (want)
@@ -503,6 +513,16 @@ static struct lyd_node *many_tenants(void)
 	return tree;
 }
 
+/* the data nodes looked at for a path that finds count nodes, more than all when it differs */
+static uint32_t looks(const struct lyd_node *node, const char *path, uint32_t limit, uint32_t count)
+{
+	struct yang_dnode_hits hits;
+
+	if (!yang_dnode_find_by_names(node, path, limit, &hits) || hits.count != count)
+		return UINT32_MAX;
+	return hits.looked_at;
+}
+
 static void many_siblings(void)
 {
 	struct lyd_node *tree = many_tenants(), *services, *vrf, *node;
@@ -539,6 +559,19 @@ static void many_siblings(void)
 	printf("   %u entries, %u XPath evaluations\n", entries, evaluations);
 	result("4,000 siblings below one node: read right", entries == SIBLINGS && !bad);
 	result("4,000 siblings below one node: no XPath evaluation", !evaluations);
+	/* one look finds the first node of a name, one more reads it */
+	node = top_of(tree, "frr-vrf");
+	result("4,000 top-level siblings: two looks for a name",
+	       looks(node, "type", UINT32_MAX, 1) == 2 && looks(node, "../type", 1, 1) > 2 &&
+		       looks(node, "linux-vrf", UINT32_MAX, 0) == 1);
+	node = lyd_child(services);
+	result("4,000 siblings below one node: two looks for a name",
+	       looks(services, "domain", UINT32_MAX, 1) == 2 &&
+		       looks(services, "domain/name", 1, 1) == 4 &&
+		       looks(node, "../domain/name", 1, 1) == 4 &&
+		       looks(services, "vpls", 1, 1) == 2 &&
+		       looks(services, "vpls", UINT32_MAX, SIBLINGS) == SIBLINGS + 1 &&
+		       looks(services, "no-such-name", 1, 0) == 0);
 	lyd_free_all(tree);
 }
 
