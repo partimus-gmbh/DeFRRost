@@ -4722,7 +4722,12 @@ bool kernel_read_table_still(bool neighbors)
 	       netlink_table_walk_still(table_walk);
 }
 
-bool kernel_read_table_turn(struct zebra_dplane_ctx *ctx)
+bool kernel_read_table_waits(bool room)
+{
+	return table_walk && netlink_table_walk_waits(table_walk, room);
+}
+
+bool kernel_read_table_turn(struct zebra_dplane_ctx *ctx, bool room)
 {
 	int err;
 
@@ -4741,9 +4746,13 @@ bool kernel_read_table_turn(struct zebra_dplane_ctx *ctx)
 		table_walk_ifindex = t.arg;
 		table_walk = netlink_table_walk_begin(&t);
 	}
-	if (!netlink_table_walk_turn(table_walk, true, &err))
+	if (!netlink_table_walk_turn(table_walk, room, &err))
 		return false;
 	kernel_read_table_stop();
+
+	/* the neighbors zebra starts with, or it does not start */
+	if (err && dplane_ctx_is_startup_read(ctx))
+		netlink_startup_stop("neighbors", err);
 
 	/* as in kernel_read_macfdb(), and a table that failed took no entry */
 	if (err)
@@ -4760,7 +4769,7 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 	struct nlsock *nl;
 	struct netlink_read rd;
 	ifindex_t ifindex;
-	int err; /* the read's one error, the kernel's or the socket's, 0: none */
+	int sent, err; /* the read's one error, the kernel's or the socket's, 0: none */
 
 	nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
 	if (!nl) {
@@ -4771,24 +4780,10 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 	ifindex = dplane_ctx_get_neigh_read_ifindex(ctx);
 	ip = dplane_ctx_get_neigh_read_ip(ctx);
 
-	/*
-	 * One address, or the neighbors zebra starts with: nothing is to be
-	 * written yet, and what follows at the start relies on them. Every other
-	 * table is read in turns, kernel_read_table_turn().
-	 */
-	if (ip->ipa_type != IPADDR_NONE) {
-		int sent;
-
-		rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
-		sent = netlink_request_specific_neigh_in_vlan(nl, &rd, RTM_GETNEIGH, ip, ifindex);
-		err = netlink_read_entry(netlink_neigh_table, nl, dp_info, &rd, sent);
-	} else {
-		const struct netlink_table t = netlink_neigh_table_of(ctx, nl);
-
-		err = netlink_table_read(&t);
-		if (err)
-			netlink_startup_stop(t.what, err);
-	}
+	/* one address: a whole table is read in turns, kernel_read_table_turn() */
+	rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
+	sent = netlink_request_specific_neigh_in_vlan(nl, &rd, RTM_GETNEIGH, ip, ifindex);
+	err = netlink_read_entry(netlink_neigh_table, nl, dp_info, &rd, sent);
 
 	/*
 	 * The error goes up to the main pthread as it is: the dplane asks
@@ -4797,7 +4792,7 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 	if (err)
 		dplane_ctx_set_errno(ctx, -err);
 
-	/* a read that did not get its whole reply failed, a table's took no entry */
+	/* a read that did not get its whole reply failed */
 	dplane_ctx_set_status(ctx,
 			      err ? ZEBRA_DPLANE_REQUEST_FAILURE : ZEBRA_DPLANE_REQUEST_SUCCESS);
 }

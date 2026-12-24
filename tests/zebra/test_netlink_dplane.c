@@ -7433,7 +7433,7 @@ static void rows_need_room(void)
 	}
 	assert(!turns_got[TURNS_ROW] && !turns_got[TURNS_READ]);
 	atomic_store(&results_waiting, 0);
-	dplane_provider_work_ready();
+	dplane_results_taken();
 	turns_until(TURNS_READ, 1);
 	assert(turns_got[TURNS_ROW] > 0 && turns_place[TURNS_ROW] < turns_place[TURNS_READ]);
 	turns_over();
@@ -7491,7 +7491,7 @@ static void writes_stay_in_order_at_start(void)
 	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	turns_until(TURNS_GROUP, 6);
 	atomic_store(&results_waiting, 0);
-	dplane_provider_work_ready();
+	dplane_results_taken();
 	turns_until(TURNS_WRITTEN, 2);
 	turns_until(TURNS_START, 1);
 	assert(turns_place[TURNS_READ] < turns_place[TURNS_START]);
