@@ -584,6 +584,7 @@ tests/zebra/test_zebra_pw_name.c
 tests/zebra/test_zebra_rnh_ask.c
 tests/zebra/test_zebra_rnh_key.c
 tests/zebra/test_zebra_rnh_key.h
+tests/zebra/test_zebra_rnh_word.c
 tests/zebra/test_zebra_route_answers.c
 tests/zebra/test_zebra_route_answers.h
 tests/zebra/test_zebra_route_choice.c
