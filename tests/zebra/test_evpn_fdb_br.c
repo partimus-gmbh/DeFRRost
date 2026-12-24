@@ -2535,6 +2535,16 @@ static void test_faults(void)
  */
 static void test_limit(void)
 {
+	/*
+	 * A write at VLAN 0 moves the static row of the old VLAN to the VXLAN
+	 * port. The key of that VLAN lets it go behind that: no row that ages
+	 * may stay there
+	 */
+	static const int moved[] = {
+		E_ROUTE_A,  E_FILTER,	E_READ_ONE,   E_SEND,	      E_WORK,
+		E_WORK,	    E_READ_ONE, E_READ_ONE,   E_ROUTE_REMOTE, E_FILTER,
+		E_READ_ONE, E_SEND,	E_ROUTE_NONE, E_FILTER,
+	};
 	static const int events[] = {
 		DONE(E_ROUTE_STICKY), E_FILTER, E_READ_ONE, E_SEND,	E_ROUTE_REMOTE, E_FILTER,
 		E_READ_ONE,	      E_SEND,	E_FILTER,   E_READ_ONE, E_SEND,		E_FILTER,
@@ -2544,6 +2554,10 @@ static void test_limit(void)
 	if (why)
 		printf("%s\n", why);
 	check("a mark that changes in the moment of a switch, and two switches more", !why);
+	why = run_events(moved, array_size(moved));
+	if (why)
+		printf("%s\n", why);
+	check("a static row that a write without a VLAN moved to the VXLAN port", !why);
 }
 
 static void test_overlap(void)

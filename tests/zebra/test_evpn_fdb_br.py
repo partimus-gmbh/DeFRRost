@@ -14,6 +14,7 @@ CASES = [
     "operation: every found row, wish, hint and fate of each message",
     "operation: something happens between two of its messages",
     "a mark that changes in the moment of a switch, and two switches more",
+    "a static row that a write without a VLAN moved to the VXLAN port",
     "operation: one without a VLAN meets those of its MAC in every VLAN",
     "table: one operation of a key, a port to unlearn and a read behind it",
     "table: a refusal is told once and tried again",
