@@ -1754,9 +1754,17 @@ void bgp_gr_end_of_rib_received(struct peer *peer, afi_t afi, safi_t safi)
 		bgp_gr_check_path_select(bgp, afi, safi);
 }
 
+/* A new session is the one that brings End-of-RIB of the family, if one is waited for. */
+void bgp_gr_peer_expect_family(struct peer *peer, afi_t afi, safi_t safi)
+{
+	if (bgp_gr_supported_for_afi_safi(afi, safi))
+		SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
+}
+
 /*
- * Nothing of a neighbor has come in this life of bgpd: its End-of-RIB of every
- * family is still to come. While no table waits nobody looks at it.
+ * Nothing of a neighbor has come in this life of bgpd, or graceful restart is
+ * new for it: its End-of-RIB of every family is still to come. While no table
+ * waits nobody looks at it.
  */
 void bgp_gr_peer_expect(struct peer *peer)
 {
@@ -1764,8 +1772,7 @@ void bgp_gr_peer_expect(struct peer *peer)
 	safi_t safi;
 
 	FOREACH_AFI_SAFI_NSF (afi, safi)
-		if (bgp_gr_supported_for_afi_safi(afi, safi))
-			SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
+		bgp_gr_peer_expect_family(peer, afi, safi);
 }
 
 /* The session of peer brings no End-of-RIB that a restart waits for. */
@@ -3772,6 +3779,8 @@ void bgp_peer_move_to_gr_mode(struct peer *peer, enum peer_mode new_state)
 
 void bgp_peer_gr_flags_update(struct peer *peer)
 {
+	const bool restarter = CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART);
+
 	if (CHECK_FLAG(peer->peer_gr_new_status_flag,
 		       PEER_GRACEFUL_RESTART_NEW_STATE_HELPER))
 		SET_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART_HELPER);
@@ -3797,6 +3806,10 @@ void bgp_peer_gr_flags_update(struct peer *peer)
 			   ", GR flags 0x%x, GR mode %s",
 			   peer, peer->flags, peer->peer_gr_new_status_flag,
 			   print_peer_gr_mode(bgp_peer_gr_mode_get(peer)));
+
+	/* a restart waits for it from now on, as for a new neighbor */
+	if (!restarter && CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
+		bgp_gr_peer_expect(peer);
 
 	/*
 	 * If GR has been completely disabled for the peer and we were
