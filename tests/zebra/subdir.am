@@ -922,6 +922,21 @@ EXTRA_DIST += \
 	tests/zebra/test_evpn_fdb_answer.h \
 	# end
 
+# what zebra's neighbor table makes of the kernel's messages, all of zebra but
+# its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_neigh_wire
+endif
+tests_zebra_test_zebra_evpn_neigh_wire_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_neigh_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_neigh_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
+	-Wl,--wrap=dplane_provider_enqueue_to_zebra
+tests_zebra_test_zebra_evpn_neigh_wire_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_neigh_wire_SOURCES = tests/zebra/test_zebra_evpn_neigh_wire.c
+EXTRA_DIST += tests/zebra/test_zebra_evpn_neigh_wire.py
+
 # what an FPM listener is told of a router MAC, all of zebra but its main() and
 # with the module in the program's own file
 if ZEBRA

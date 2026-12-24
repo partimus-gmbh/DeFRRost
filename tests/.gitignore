@@ -269,6 +269,7 @@ frr_northbound*
 /zebra/test_zebra_evpn_full
 /zebra/test_zebra_evpn_inst
 /zebra/test_zebra_evpn_fdb_wire
+/zebra/test_zebra_evpn_neigh_wire
 /zebra/test_zebra_fpm_router_mac
 /zebra/test_zebra_services_entry
 /zebra/test_zebra_evpn_mh
