@@ -23,6 +23,11 @@ bool bgp_evpn_type5_wanted(const struct bgp_evpn_type5_facts *facts, bool (*map_
 	return !map_denies || !map_denies(arg);
 }
 
+bool bgp_evpn_type5_attr_stands(const struct bgp_evpn_type5_changes *changes)
+{
+	return !changes->setting && !changes->map && !changes->marked && !changes->mark_taken;
+}
+
 enum bgp_evpn_type5_action bgp_evpn_type5_step(bool wanted, enum bgp_evpn_type5_found found)
 {
 	switch (found) {

@@ -4645,6 +4645,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 {
 	struct bgp_path_info *new_select;
 	struct bgp_path_info *old_select;
+	const struct bgp_path_info *mark_taken = NULL;
 	struct bgp_path_info_pair old_and_new;
 	bool bandwidth_changed;
 	int debug = 0;
@@ -4783,7 +4784,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 		}
 
 		/* advertise/withdraw type-5 routes */
-		bgp_evpn_type5_dest_pass(bgp, afi, safi, dest);
+		bgp_evpn_type5_dest_selected(bgp, afi, safi, dest, NULL);
 
 		bgp_path_select_flags_unset(old_select, BGP_PATH_MULTIPATH_CHG);
 		bgp_path_select_flags_unset(old_select, BGP_PATH_LINK_BW_CHG);
@@ -4814,6 +4815,10 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 				bgp, bgp->rmap_def_originate_eval_timer,
 				&bgp->t_rmap_def_originate_eval);
 	}
+
+	/* the mark that the selection takes below, for those that read the marks after it */
+	if (new_select && CHECK_FLAG(new_select->flags, BGP_PATH_ATTR_CHANGED))
+		mark_taken = new_select;
 
 	/* TODO BMP insert rib update hook */
 	bgp_dest_select(dest, new_select);
@@ -4858,7 +4863,7 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	group_announce_dest(bgp, afi, safi, dest, new_select);
 
 
-	bgp_evpn_type5_dest_pass(bgp, afi, safi, dest);
+	bgp_evpn_type5_dest_selected(bgp, afi, safi, dest, mark_taken);
 
 	/* Clear any route change flags. */
 	bgp_zebra_clear_route_change_flags(dest);

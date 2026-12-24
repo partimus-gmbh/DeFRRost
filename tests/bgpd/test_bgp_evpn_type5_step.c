@@ -46,19 +46,6 @@
 
 #include "bgpd/bgp_evpn_type5.h"
 
-/* What can have changed of the attribute of a route since it was written. */
-struct bgp_evpn_type5_changes {
-	bool setting;
-	bool map;
-	bool marked;
-	bool mark_taken;
-};
-
-static bool bgp_evpn_type5_attr_stands(const struct bgp_evpn_type5_changes *changes)
-{
-	return !changes->setting && !changes->map && !changes->marked && !changes->mark_taken;
-}
-
 static unsigned int map_asked;
 
 /* The export map, arg is whether it denies the source. */

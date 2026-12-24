@@ -2063,6 +2063,8 @@ struct type5_ask {
 	struct bgp_path_info *source;
 	/* what the export map made of the source's attribute, interned, else NULL */
 	struct attr *mapped;
+	/* what can have changed since its live route was written */
+	struct bgp_evpn_type5_changes changes;
 	/* the route as it is wanted: its attribute (interned, else NULL), label and path id */
 	struct attr *attr;
 	struct bgp_labels labels;
@@ -2244,8 +2246,9 @@ static struct attr *type5_attr_make(struct type5_ask *ask, struct prefix_evpn *e
 	return prepended;
 }
 
+/* attr_stands: the attribute of route is known to be the wanted one, else ask has that. */
 static enum bgp_evpn_type5_found type5_found(const struct type5_ask *ask,
-					     const struct bgp_path_info *route)
+					     const struct bgp_path_info *route, bool attr_stands)
 {
 	if (!route)
 		return BGP_EVPN_TYPE5_NONE;
@@ -2253,7 +2256,7 @@ static enum bgp_evpn_type5_found type5_found(const struct type5_ask *ask,
 		return BGP_EVPN_TYPE5_REMOVED;
 	if (!type5_in_place(ask, route))
 		return BGP_EVPN_TYPE5_ELSEWHERE;
-	if (route->attr == ask->attr && route->addpath_rx_id == ask->id &&
+	if ((attr_stands || route->attr == ask->attr) && route->addpath_rx_id == ask->id &&
 	    bgp_path_info_labels_same(route, ask->labels.label, ask->labels.num_labels))
 		return BGP_EVPN_TYPE5_SAME;
 	return BGP_EVPN_TYPE5_DIFFERENT;
@@ -2301,13 +2304,27 @@ static void type5_route_write(const struct type5_ask *ask, struct bgp_path_info 
 	bgp_path_labels_set(dest, route, &ask->labels);
 }
 
+static void type5_label_make(struct type5_ask *ask)
+{
+	vni2label(ask->bgp_vrf->l3vni, &ask->labels.label[0]);
+	ask->labels.num_labels = 1;
+}
+
 /* What the route of ask is to hold. The caller gives the attribute back. */
 static void type5_values_make(struct type5_ask *ask, struct prefix_evpn *evp)
 {
 	build_type5_prefix_from_ip_prefix(evp, ask->p);
-	vni2label(ask->bgp_vrf->l3vni, &ask->labels.label[0]);
-	ask->labels.num_labels = 1;
+	type5_label_make(ask);
 	ask->attr = type5_attr_make(ask, evp);
+}
+
+/* The live route of the source is as it is wanted, seen without making its attribute. */
+static bool type5_stands(struct type5_ask *ask)
+{
+	if (!bgp_evpn_type5_attr_stands(&ask->changes))
+		return false;
+	type5_label_make(ask);
+	return type5_found(ask, type5_route_find(ask), true) == BGP_EVPN_TYPE5_SAME;
 }
 
 /* Make the route of ask what is wanted (bgp_evpn_type5_step()). */
@@ -2317,11 +2334,13 @@ static void type5_settle(struct type5_ask *ask, bool wanted)
 	struct bgp_path_info *route;
 	struct prefix_evpn evp;
 
+	if (wanted && type5_stands(ask))
+		return;
 	if (wanted)
 		type5_values_make(ask, &evp);
 	do {
 		route = type5_route_find(ask);
-		action = bgp_evpn_type5_step(wanted, type5_found(ask, route));
+		action = bgp_evpn_type5_step(wanted, type5_found(ask, route, false));
 		if (action == BGP_EVPN_TYPE5_REMOVE || action == BGP_EVPN_TYPE5_REMOVE_AND_LOOK)
 			type5_route_remove(ask->bgp_vrf, route);
 	} while (action == BGP_EVPN_TYPE5_REMOVE_AND_LOOK);
@@ -2421,15 +2440,19 @@ static struct bgp_evpn_type5_facts type5_path_facts(struct bgp_evpn_type5_facts 
 	return facts;
 }
 
-void bgp_evpn_type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, safi_t safi, struct bgp_dest *dest)
+/*
+ * Ask the paths of dest, of the unicast table of afi. setting: for a setting of
+ * bgp_vrf that can have changed, else for changes that the paths are marked
+ * with, but for mark_taken, whose mark is gone.
+ */
+static void type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *dest, bool setting,
+			    const struct bgp_path_info *mark_taken)
 {
+	bool map = bgp_vrf->adv_cmd_rmap[afi][SAFI_UNICAST].map;
 	struct bgp *bgp_evpn = bgp_get_evpn();
 	struct bgp_evpn_type5_facts family, facts;
 	struct bgp_path_info *pi;
 	bool skipped;
-
-	if ((afi != AFI_IP && afi != AFI_IP6) || safi != SAFI_UNICAST)
-		return;
 
 	family = type5_family_facts(bgp_vrf, afi);
 	if (family.mode == BGP_EVPN_TYPE5_OFF) {
@@ -2444,7 +2467,7 @@ void bgp_evpn_type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, safi_t safi, struc
 		return;
 	/* the path ids of the routes, which the selection gives the paths later */
 	if (family.mode == BGP_EVPN_TYPE5_GATEWAY)
-		bgp_addpath_update_ids(bgp_vrf, dest, afi, safi);
+		bgp_addpath_update_ids(bgp_vrf, dest, afi, SAFI_UNICAST);
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 		struct type5_ask ask = {
@@ -2454,6 +2477,12 @@ void bgp_evpn_type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, safi_t safi, struc
 			.p = bgp_dest_get_prefix(dest),
 			.source_dest = dest,
 			.source = pi,
+			.changes = {
+				.setting = setting,
+				.map = map,
+				.marked = CHECK_FLAG(pi->flags, BGP_PATH_ATTR_CHANGED),
+				.mark_taken = pi == mark_taken,
+			},
 			.id = bgp_evpn_addpath_id_for_path(bgp_vrf, pi, afi),
 		};
 
@@ -2471,11 +2500,41 @@ void bgp_evpn_type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, safi_t safi, struc
 	}
 }
 
+static bool type5_has_sources(afi_t afi, safi_t safi)
+{
+	return (afi == AFI_IP || afi == AFI_IP6) && safi == SAFI_UNICAST;
+}
+
+void bgp_evpn_type5_dest_selected(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
+				  struct bgp_dest *dest, const struct bgp_path_info *mark_taken)
+{
+	if (type5_has_sources(afi, safi))
+		type5_dest_pass(bgp_vrf, afi, dest, false, mark_taken);
+}
+
 void bgp_evpn_type5_dest_deferred(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 				  struct bgp_dest *dest)
 {
-	if (type5_mode(bgp_vrf, afi) == BGP_EVPN_TYPE5_GATEWAY)
-		bgp_evpn_type5_dest_pass(bgp_vrf, afi, safi, dest);
+	if (type5_has_sources(afi, safi) && type5_mode(bgp_vrf, afi) == BGP_EVPN_TYPE5_GATEWAY)
+		type5_dest_pass(bgp_vrf, afi, dest, false, NULL);
+}
+
+/*
+ * A setting of bgp_vrf can have changed: dest is asked, or left to a selection
+ * of it that waits in the queue and chooses the successor of a selected path
+ * that was removed. Asked before it, the route of the removed path would go a
+ * moment before the one of its successor comes. In gateway mode nothing hangs
+ * on the selection. The path can come back before the selection runs, so it is
+ * marked: its route is not as it was written for.
+ */
+static void type5_dest_ask(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *dest)
+{
+	if (type5_mode(bgp_vrf, afi) == BGP_EVPN_TYPE5_BEST_PATH &&
+	    CHECK_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED) && dest->selected &&
+	    CHECK_FLAG(dest->selected->flags, BGP_PATH_REMOVED))
+		bgp_path_info_set_flag(dest, dest->selected, BGP_PATH_ATTR_CHANGED);
+	else
+		type5_dest_pass(bgp_vrf, afi, dest, true, NULL);
 }
 
 void bgp_evpn_type5_unsourced_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
@@ -2518,7 +2577,7 @@ static bool type5_not_as_due(struct type5_ask *ask, bool wanted)
 
 	if (wanted)
 		type5_values_make(ask, &evp);
-	differs = bgp_evpn_type5_step(wanted, type5_found(ask, type5_route_find(ask))) !=
+	differs = bgp_evpn_type5_step(wanted, type5_found(ask, type5_route_find(ask), false)) !=
 		  BGP_EVPN_TYPE5_KEEP;
 	if (ask->attr)
 		bgp_attr_unintern(&ask->attr);
@@ -5827,20 +5886,6 @@ static void bgp_evpn_type5_vrf_remove(struct bgp *bgp_vrf)
 	}
 }
 
-/*
- * A selection of dest waits in the queue and chooses the successor of a
- * selected path that was removed. Asked before it, the route of the removed
- * path would go a moment before the one of its successor comes. In gateway
- * mode nothing hangs on the selection.
- */
-static bool type5_left_to_selection(const struct bgp *bgp_vrf, afi_t afi,
-				    const struct bgp_dest *dest)
-{
-	return type5_mode(bgp_vrf, afi) == BGP_EVPN_TYPE5_BEST_PATH &&
-	       CHECK_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED) && dest->selected &&
-	       CHECK_FLAG(dest->selected->flags, BGP_PATH_REMOVED);
-}
-
 void bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf)
 {
 	struct bgp_rib_iter it;
@@ -5855,8 +5900,7 @@ void bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf)
 		if (bgp_vrf->rib[afi][SAFI_UNICAST])
 			for (dest = bgp_rib_first(&it, bgp_vrf->rib[afi][SAFI_UNICAST]); dest;
 			     dest = bgp_rib_next(&it))
-				if (!type5_left_to_selection(bgp_vrf, afi, dest))
-					bgp_evpn_type5_dest_pass(bgp_vrf, afi, SAFI_UNICAST, dest);
+				type5_dest_ask(bgp_vrf, afi, dest);
 		if (evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))
 			bgp_evpn_install_uninstall_default_route(bgp_vrf, afi, true);
 	}
@@ -7081,8 +7125,7 @@ void bgp_evpn_type5_prefix_ask(struct bgp *bgp_vrf, afi_t afi, const struct pref
 	struct bgp_dest *dest = table ? bgp_node_lookup(table, p) : NULL;
 
 	if (dest) {
-		if (!type5_left_to_selection(bgp_vrf, afi, dest))
-			bgp_evpn_type5_dest_pass(bgp_vrf, afi, SAFI_UNICAST, dest);
+		type5_dest_ask(bgp_vrf, afi, dest);
 		bgp_dest_unlock_node(dest);
 	}
 	bgp_evpn_type5_unsourced_ask(bgp_vrf, afi, p);

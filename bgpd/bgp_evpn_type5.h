@@ -47,6 +47,26 @@ struct bgp_evpn_type5_facts {
 extern bool bgp_evpn_type5_wanted(const struct bgp_evpn_type5_facts *facts,
 				  bool (*map_denies)(void *arg), void *arg);
 
+/*
+ * What can have changed of the attribute of a route since it was written. The
+ * attribute is made of that of the source and of settings of the tenant, and
+ * each change of these leaves one of the following behind. A change of anything
+ * else, as the metric of a next hop or another path of the prefix, leaves none.
+ */
+struct bgp_evpn_type5_changes {
+	/* a walk or the release of a hold asks: for a setting of the tenant */
+	bool setting;
+	/* the family has an export map, and that reads more than the attribute */
+	bool map;
+	/* the source has the mark of a change of its attribute */
+	bool marked;
+	/* the selection that asks has taken that mark, of the path it selected */
+	bool mark_taken;
+};
+
+/* The attribute of a live route is what it would be made now: it is not made again. */
+extern bool bgp_evpn_type5_attr_stands(const struct bgp_evpn_type5_changes *changes);
+
 /* The route that a source has: the live one, else the removed one in the wanted place. */
 enum bgp_evpn_type5_found {
 	BGP_EVPN_TYPE5_NONE,

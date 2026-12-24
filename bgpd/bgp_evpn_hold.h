@@ -37,7 +37,7 @@
  *   originates or withdraws each RT-3, so a commit that changes the mode of
  *   many VNIs walks them once);
  * - the type-5 routes of an IP prefix (instance, its generation, AFI, IP
- *   prefix): the pass over its paths (bgp_evpn_type5_dest_pass()), and the
+ *   prefix): the pass over its paths (bgp_evpn_type5_prefix_ask()), and the
  *   route without a path (bgp_evpn_type5_unsourced_ask(): zebra's subnet
  *   prefixes, the default route).
  * Withdrawals run at once under the published state (the RD, the route

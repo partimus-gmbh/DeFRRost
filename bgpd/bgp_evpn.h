@@ -187,10 +187,13 @@ static inline bool evpn_resolve_overlay_index(void)
  * run: every path of it gets the IP prefix route it should have now, or loses
  * the one it has (bgp_evpn_type5_wanted()). Other tables have none. It
  * changes no path of dest but for a note, and not their order. Held, the
- * prefix is recorded.
+ * prefix is recorded. The changes of the paths are read from their marks
+ * (BGP_PATH_ATTR_CHANGED), so it runs before the selection takes them.
+ * mark_taken is the path whose mark it has taken before, or NULL.
  */
-extern void bgp_evpn_type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-				     struct bgp_dest *dest);
+extern void bgp_evpn_type5_dest_selected(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
+					 struct bgp_dest *dest,
+					 const struct bgp_path_info *mark_taken);
 /*
  * dest is marked while a graceful restart defers its selection. In gateway
  * mode nothing hangs on the selection, and a peer that keeps no routes over
