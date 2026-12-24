@@ -229,6 +229,33 @@ struct bgp_evpn_es_vrf {
 
 	/* Number of ES-EVI entries associated with this ES-VRF */
 	uint32_t ref_cnt;
+
+	/* bgp_evpn_es_fwd, while the ES is single-active */
+	struct list *fwd_list;
+};
+
+/*
+ * How the hosts of a tenant on a single-active ES are reached that one VTEP
+ * reports (lib/evpn_es_forward.h). It is there while such a host route uses
+ * groups, also when nobody forwards for them. Its two groups have one member
+ * each, so a change of the VTEPs is one message and none about a host.
+ */
+struct bgp_evpn_es_fwd {
+	struct bgp_evpn_es_vrf *es_vrf;
+	/* the next hop of the hosts' EVPN routes, which can be none of the ES's VTEPs */
+	struct ipaddr reporter;
+
+	/* for IPv4 and for IPv6 hosts, as in the ES-VRF. 0: no number was free */
+	uint32_t nhg_id;
+	uint32_t v6_nhg_id;
+	/* the gateway in zebra's group for them, none: zebra does not have the group */
+	struct ipaddr member;
+	struct ipaddr v6_member;
+
+	/* the hosts' copies in the VRF (struct bgp_path_evpn_nh_info) */
+	struct list *nh_info_list;
+	/* memory used for adding it to es_vrf->fwd_list */
+	struct listnode es_vrf_listnode;
 };
 
 /* ES per-EVI info
@@ -494,6 +521,8 @@ extern void bgp_evpn_es_vrf_ref(struct bgp_evpn_es_evi *es_evi,
 extern void bgp_evpn_path_mh_info_free(struct bgp_path_mh_info *mh_info);
 /* Whether pi is on the list of another segment now, not whether it is on one. */
 extern bool bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi);
+/* pi is or comes from the route of a host on a single-active ES: it alone says where frames go. */
+extern bool bgp_evpn_path_es_single_active(struct bgp_path_info *pi);
 extern bool bgp_evpn_path_es_use_nhg(struct bgp *bgp_vrf,
 				     struct bgp_path_info *pi, uint32_t *nhg_p);
 extern void bgp_evpn_es_vrf_show(struct vty *vty, bool uj,
