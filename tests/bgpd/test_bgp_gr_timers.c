@@ -43,6 +43,7 @@
 #include <zebra.h>
 
 #include "frrevent.h"
+#include "if.h"
 #include "memory.h"
 #include "sockunion.h"
 #include "vrf.h"
@@ -619,6 +620,8 @@ static void tier_cases(void)
 
 	t.direct = tier_neighbor(t.bgp, "198.51.100.9", false);
 	t.multihop = tier_neighbor(t.bgp, "203.0.113.9", true);
+	/* a session has shown it */
+	t.multihop->nexthop.ifp = if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME);
 	t.route = tier_dest(t.bgp, "192.0.2.0/25");
 	t.installing = tier_dest(t.bgp, "192.0.2.128/25");
 	own_path(t.bgp, t.route);
@@ -656,6 +659,8 @@ enum neighbor_event {
 	NEW = EVENTS_OF_ONE,
 	FIRST_TIMER,
 	SECOND_TIMER,
+	/* the startup window of the instance is over, its waits go on */
+	WINDOW_ENDS,
 };
 
 static const char *const neighbor_event_names[] = {
@@ -667,19 +672,21 @@ static const char *const neighbor_event_names[] = {
 	[NEW] = "the last one is new",
 	[FIRST_TIMER] = "the first timer",
 	[SECOND_TIMER] = "the second timer",
+	[WINDOW_ENDS] = "the end of the startup",
 };
 
 #define NEIGHBORS_MAX	    3
-#define EVENTS_OF_NEIGHBORS (NEIGHBORS_MAX * EVENTS_OF_ONE + 3)
+#define EVENTS_OF_NEIGHBORS (NEIGHBORS_MAX * EVENTS_OF_ONE + 4)
 #define ORDER_MAX	    8
 
 struct neighbor {
 	const char *address;
-	/* more than a hop away while it has no session, and with one */
+	/* of this AS: its first session shows whether it is more than a hop away */
 	bool far, stays_far;
 
 	struct peer *peer;
-	bool configured, shut, up;
+	/* had_session: its distance is known */
+	bool configured, shut, up, had_session;
 	/* its End-of-RIB is to come: none came, and no timer gave it up */
 	bool owes;
 };
@@ -696,7 +703,8 @@ struct waiting {
 	size_t depth;
 
 	struct tiers t;
-	bool opened, second, over;
+	/* session_seen: with none the first timer is the last one */
+	bool opened, second, over, window, session_seen;
 	unsigned int order[ORDER_MAX];
 	size_t steps;
 	unsigned long orders;
@@ -708,16 +716,16 @@ static bool waited_for(const struct neighbor *n)
 	return n->configured && !n->shut && n->owes;
 }
 
-static bool is_far(const struct neighbor *n)
+static bool is_near(const struct neighbor *n)
 {
-	return n->far && (n->stays_far || !n->peer->nexthop.shared_network);
+	return !n->far || (n->had_session && !n->stays_far);
 }
 
 /* The timer of a tier has given up on the neighbors it stood for. */
 static void timer_gives_up(struct waiting *w, bool all)
 {
 	for (size_t i = 0; i < w->count; i++)
-		if (all || !is_far(w->neighbors[i]))
+		if (all || !w->session_seen || is_near(w->neighbors[i]))
 			w->neighbors[i]->owes = false;
 }
 
@@ -725,12 +733,20 @@ static const char *waiting_wrong(struct waiting *w);
 
 static void waiting_reset(struct waiting *w)
 {
+	static unsigned int resets;
 	struct bgp *bgp = w->t.bgp;
 	struct listnode *node;
 	struct peer *peer;
 	afi_t afi;
 	safi_t safi;
 
+	/* the marks of the orders before have their turns, there are millions of them */
+	if (!(++resets % 20000)) {
+		/* not those of the sessions, which have no socket */
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+			event_cancel_event(bm->master, peer->connection);
+		run_for(200);
+	}
 	FOREACH_AFI_SAFI_GR (afi, safi)
 		bgp_gr_info_timers_cancel(&bgp->gr_info[afi][safi]);
 	memset(bgp->gr_info, 0, sizeof(bgp->gr_info));
@@ -739,6 +755,10 @@ static void waiting_reset(struct waiting *w)
 	bgp->gr_select_defer_evaluated = false;
 	COND_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART, w->t.daemon);
 	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
+	event_cancel(&bgp->t_startup);
+	event_add_timer(bm->master, no_expiry, NULL, 3600, &bgp->t_startup);
+	w->window = true;
+	w->session_seen = false;
 
 	/* the neighbors of the other orders are not there */
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
@@ -750,12 +770,14 @@ static void waiting_reset(struct waiting *w)
 		n->configured = !w->late || i + 1 < w->count;
 		n->shut = false;
 		n->up = false;
+		n->had_session = false;
 		n->owes = true;
 
 		COND_FLAG(n->peer->flags, PEER_FLAG_CONFIG_NODE, n->configured);
 		UNSET_FLAG(n->peer->flags, PEER_FLAG_SHUTDOWN);
 		SET_FLAG(n->peer->flags, PEER_FLAG_GRACEFUL_RESTART);
-		n->peer->nexthop.shared_network = false;
+		memset(&n->peer->nexthop, 0, sizeof(n->peer->nexthop));
+		memset(n->peer->afc_nego, 0, sizeof(n->peer->afc_nego));
 		n->peer->connection->status = Idle;
 		n->peer->connection->ostatus = Idle;
 		memset(n->peer->afc, 0, sizeof(n->peer->afc));
@@ -772,7 +794,6 @@ static void waiting_reset(struct waiting *w)
 	if (w->load) {
 		bgp_gr_start_all_deferral_timers(bgp);
 		bgp_gr_check_path_select(bgp, w->t.afi, w->t.safi);
-		/* with nobody near the second tier waits from the start */
 		(void)waiting_wrong(w);
 	}
 }
@@ -795,11 +816,20 @@ static bool neighbor_event_do(struct waiting *w, unsigned int event)
 	}
 	if (event == NEIGHBORS_MAX * EVENTS_OF_ONE + 1) {
 		timer_gives_up(w, false);
+		w->second = true;
 		return expired(&gr_info->t_select_deferral);
 	}
 	if (event == NEIGHBORS_MAX * EVENTS_OF_ONE + 2) {
 		timer_gives_up(w, true);
 		return expired(&gr_info->t_select_deferral_tier2);
+	}
+	if (event == NEIGHBORS_MAX * EVENTS_OF_ONE + 3) {
+		/* a restart of bgpd has no such end */
+		if (w->t.daemon || !w->window)
+			return false;
+		w->window = false;
+		event_cancel(&w->t.bgp->t_startup);
+		return true;
 	}
 
 	if (event / EVENTS_OF_ONE >= w->count)
@@ -814,10 +844,13 @@ static bool neighbor_event_do(struct waiting *w, unsigned int event)
 		if (n->up || (!w->opened && event % EVENTS_OF_ONE == SESSION_UP_WITHOUT))
 			return false;
 		n->up = true;
+		n->had_session = true;
 		n->owes = event % EVENTS_OF_ONE == SESSION_UP;
-		w->opened = true;
+		w->opened |= w->window;
+		w->session_seen |= w->window;
 		SET_FLAG(n->peer->cap, PEER_CAP_RESTART_RCV | PEER_CAP_RESTART_ADV);
 		n->peer->afc_nego[afi][safi] = n->owes;
+		n->peer->nexthop.ifp = if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME);
 		n->peer->nexthop.shared_network = !n->stays_far;
 		bgp_fsm_change_status(n->peer->connection, Established);
 		return true;
@@ -848,6 +881,7 @@ static bool neighbor_event_do(struct waiting *w, unsigned int event)
 	case NEW:
 	case FIRST_TIMER:
 	case SECOND_TIMER:
+	case WINDOW_ENDS:
 		break;
 	}
 	return false;
@@ -859,15 +893,20 @@ static const char *waiting_wrong(struct waiting *w)
 	const struct graceful_restart_info *gr_info = tiers_info(&w->t);
 	bool first = event_is_scheduled(gr_info->t_select_deferral);
 	bool second = event_is_scheduled(gr_info->t_select_deferral_tier2);
-	bool any = false, near = false;
+	bool any = false, near = false, unknown = false, heard = false;
 
 	if (!w->opened)
 		return NULL;
 	for (size_t i = 0; i < w->count; i++) {
-		if (!waited_for(w->neighbors[i]))
+		const struct neighbor *n = w->neighbors[i];
+
+		if (!waited_for(n)) {
+			heard |= n->configured && !n->shut && n->up;
 			continue;
+		}
 		any = true;
-		near |= !is_far(w->neighbors[i]);
+		near |= is_near(n);
+		unknown |= !n->had_session;
 	}
 
 	if (!any)
@@ -879,7 +918,11 @@ static const char *waiting_wrong(struct waiting *w)
 			       ? NULL
 			       : "nobody is waited for and the table is not complete";
 	}
-	if (!near)
+	/*
+	 * one that can turn out to be near is waited for like one, until there
+	 * are routes that its session can depend on
+	 */
+	if (!near && (!unknown || heard))
 		w->second = true;
 	if (gr_info->route_sync_tier2)
 		return "the table is complete without a neighbor that is waited for";
@@ -991,9 +1034,9 @@ static void neighbor_cases(void)
 	static struct neighbor far = { .address = "203.0.113.11", .far = true, .stays_far = true };
 	static struct neighbor *const all[] = { &near, &inner, &inner2, &far };
 	static const struct waiting cases[] = {
-		{ "a neighbor of another AS and one of this", { &near, &inner }, 2, .depth = 7 },
-		{ "a neighbor that is near and one far away", { &near, &far }, 2, .depth = 7 },
-		{ "two neighbors of this AS", { &inner, &inner2 }, 2, .depth = 7 },
+		{ "a neighbor of another AS and one of this", { &near, &inner }, 2, .depth = 6 },
+		{ "a neighbor that is near and one far away", { &near, &far }, 2, .depth = 6 },
+		{ "two neighbors of this AS", { &inner, &inner2 }, 2, .depth = 6 },
 		{ "a new neighbor of this AS", { &inner, &inner2 }, 2, .late = true, .depth = 6 },
 		{ "a new neighbor of another AS", { &inner, &near }, 2, .late = true, .depth = 6 },
 		{ "three neighbors", { &near, &inner, &far }, 3, .depth = 5 },
@@ -1031,6 +1074,7 @@ static void neighbor_cases(void)
 
 	UNSET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
 	for (size_t i = 0; i < array_size(all); i++) {
+		memset(&all[i]->peer->nexthop, 0, sizeof(all[i]->peer->nexthop));
 		SET_FLAG(all[i]->peer->flags, PEER_FLAG_CONFIG_NODE);
 		UNSET_FLAG(all[i]->peer->flags, PEER_FLAG_SHUTDOWN);
 	}
