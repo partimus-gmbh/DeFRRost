@@ -20,6 +20,7 @@ Topology: remote_end_common.py. Every test starts from the whole state.
 """
 
 import functools
+import json
 import os
 import sys
 
@@ -29,9 +30,18 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import edit_ok, edits_ok, datastore
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edits_ok,
+    typed_merge,
+    vrf_entry,
+    vrf_xpath,
+)
 from remote_end_common import (
     ALL_ARRIVE,
+    BGP,
+    BGP_OF,
     FAR,
     FAR_VTEPS,
     NONE_ARRIVES,
@@ -155,6 +165,11 @@ def _device_twice(tgen):
     tgen.gears["pe1"].cmd_raises("ip link set vxlan100 down && ip link set vxlan100 up")
 
 
+SERVICES = "/frr-services:services"
+L3VPN = vrf_xpath("T1", "/frr-services:l3vpn")
+UNDERLAY = SERVICES + "/domain[name='dc']/underlay-vrf"
+
+
 def _bridge_domain(name):
     return "/frr-services:services/vpls[name='%s']" % name
 
@@ -190,10 +205,73 @@ def _bridge_domain_twice(tgen):
     edit_ok(pe1, "merge", _bridge_domain("bd100"), {"frr-services:vpls": [entry]})
 
 
+def _tunnels(pe1):
+    "The rows of the VXLAN device at pe1 that lead to a VTEP"
+    rows = json.loads(pe1.cmd_raises("bridge -j fdb show dev vxlan100"))
+    return [row for row in rows if row.get("dst")]
+
+
+def _evpn_twice(tgen):
+    "EVPN goes off, with every bridge domain and L3VNI, and on in two commits"
+    pe1 = tgen.gears["pe1"]
+    services = datastore(pe1, "running", SERVICES)
+    services = services.get("frr-services:services", services)
+    l3vpn = vrf_entry(pe1, "T1")["frr-services:l3vpn"]
+    edits_ok(pe1, [("delete", L3VPN, None), ("delete", SERVICES, None)])
+    expect(functools.partial(_tunnels, pe1), [], "pe1's kernel without EVPN")
+    edits_ok(
+        pe1,
+        [
+            ("merge", SERVICES, {"frr-services:services": services}),
+            ("merge", L3VPN, {"frr-services:l3vpn": l3vpn}),
+        ],
+    )
+
+
+def _underlay_moved(tgen):
+    """The domain runs over the VRF u2, which has no BGP, and over the default
+    VRF with its BGP again, each in one commit"""
+    pe1 = tgen.gears["pe1"]
+    pe1.cmd_raises("ip link add u2 type vrf table 1002 && ip link set u2 up")
+    u2 = {"frr-vrf:vrf": [{"name": "u2", "type": "underlay"}]}
+    edit_ok(pe1, "merge", vrf_xpath("u2"), u2)
+    edits_ok(
+        pe1,
+        [
+            ("merge", UNDERLAY, {"frr-services:underlay-vrf": "u2"}),
+            ("delete", vrf_xpath("default", BGP), None),
+        ],
+    )
+    expect(told, NOTHING, "pe1 over another underlay")
+    edits_ok(
+        pe1,
+        [
+            ("merge", UNDERLAY, {"frr-services:underlay-vrf": "default"}),
+            typed_merge(pe1, "default", {"frr-bgp:bgp": BGP_OF["pe1"]}),
+        ],
+    )
+
+
 @pytest.mark.parametrize(
     "twice",
-    [_underlay_bgp_twice, _svi_twice, _device_twice, _new_owner, _bridge_domain_twice],
-    ids=["underlay-bgp", "svi-vrf", "vxlan-device", "new-owner", "bridge-domain"],
+    [
+        _underlay_bgp_twice,
+        _svi_twice,
+        _device_twice,
+        _new_owner,
+        _bridge_domain_twice,
+        _evpn_twice,
+        _underlay_moved,
+    ],
+    ids=[
+        "underlay-bgp",
+        "svi-vrf",
+        "vxlan-device",
+        "new-owner",
+        "bridge-domain",
+        "evpn-off",
+        "underlay-moved",
+    ],
 )
 def test_a_later_publication_stays_whole(tgen, twice):
     "Out of service and back at once: pe1 ends with all that is there."
