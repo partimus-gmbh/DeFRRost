@@ -6050,7 +6050,7 @@ static void zevpn_tenant_follow(struct zebra_evpn *zevpn, void *arg)
 	struct interface *svi = zevpn->binding->svi_if;
 
 	if (svi && zebra_evpn_svi_bind(zevpn, svi) && zevpn->binding->vxlan_if &&
-	    if_is_operative(zevpn->binding->vxlan_if) && !zebra_evpn_full_read_ahead())
+	    if_is_operative(zevpn->binding->vxlan_if))
 		zebra_evpn_send_add_to_client(zevpn);
 	zebra_evpn_l3vni_membership_sync(zevpn);
 	zebra_evpn_subnets_sync(zevpn);

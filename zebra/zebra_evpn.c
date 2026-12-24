@@ -968,6 +968,17 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 		return false;
 	}
 
+	/*
+	 * Whether bgpd may be told of a VNI is asked here alone, whichever
+	 * event asks for it. The full read tells each one, with its hosts.
+	 */
+	if (zebra_evpn_full_read_ahead()) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: a full read is still to begin, not announced",
+				   zevpn->vni);
+		return false;
+	}
+
 	if (!zevpn->pair.held) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VNI %u waits for the bridge of its device, not announced",
