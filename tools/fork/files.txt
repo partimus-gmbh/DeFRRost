@@ -663,6 +663,8 @@ vtysh/vtysh_mdcli.h
 zebra/connected_rules.c
 zebra/connected_rules.h
 zebra/netlink_reply.c
+zebra/netlink_walk.c
+zebra/netlink_walk.h
 zebra/zebra_backend.h
 zebra/zebra_bd_tenant.c
 zebra/zebra_bd_tenant.h
