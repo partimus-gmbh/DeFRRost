@@ -1975,7 +1975,8 @@ static void bgp_evpn_es_frag_free_all(struct bgp_evpn_es *es)
 
 /*
  * The instance a local segment is in: the one zebra named, whose table it has.
- * It can run without the EVPN role.
+ * It can run without the EVPN role. Its end is that of its segments
+ * (bgp_evpn_es_instance_del_cleanup()).
  */
 static struct bgp *bgp_evpn_local_es_bgp(const struct bgp_evpn_es *es)
 {
@@ -5668,15 +5669,35 @@ void bgp_evpn_mh_init(void)
 	memset(&zero_esi_buf, 0, sizeof(esi_t));
 }
 
+/*
+ * The segment of bgp behind esi in the order of the ESIs, the first one for
+ * NULL. What a walk does to one can end any other.
+ */
+static struct bgp_evpn_es *bgp_evpn_es_of_instance(const struct bgp *bgp, const esi_t *esi)
+{
+	struct bgp_evpn_es *es = esi ? bgp_evpn_es_behind(esi)
+				     : RB_MIN(bgp_es_rb_head, &bgp_mh_info->es_rb_tree);
+
+	while (es && es->route_table->bgp != bgp)
+		es = RB_NEXT(bgp_es_rb_head, es);
+	return es;
+}
+
+/* The routes of the segments of bgp, which ends, with the EVPN role or without it. */
 void bgp_evpn_es_cleanup_routes(struct bgp *bgp)
 {
 	struct bgp_evpn_es *es;
+	esi_t esi;
 
 	if (!bgp_mh_info)
 		return;
 
-	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree)
+	es = bgp_evpn_es_of_instance(bgp, NULL);
+	while (es) {
+		esi = es->esi;
 		bgp_evpn_es_route_del_all(bgp, es);
+		es = bgp_evpn_es_of_instance(bgp, &esi);
+	}
 }
 
 /* Release the local ES state owned by a BGP instance that is being deleted.
@@ -5687,15 +5708,14 @@ void bgp_evpn_es_cleanup_routes(struct bgp *bgp)
 void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp)
 {
 	struct bgp_evpn_es *es;
-	struct bgp_evpn_es *es_next;
+	esi_t esi;
 
 	if (!bgp_mh_info)
 		return;
 
-	RB_FOREACH_SAFE (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree, es_next) {
-		if (!es->route_table || es->route_table->bgp != bgp)
-			continue;
-
+	es = bgp_evpn_es_of_instance(bgp, NULL);
+	while (es) {
+		esi = es->esi;
 		bgp_evpn_es_route_table_purge(es);
 
 		/* The ES table was reaped without route selection, so the
@@ -5704,6 +5724,7 @@ void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp)
 		bgp_evpn_es_peers_settle(bgp, es);
 
 		bgp_evpn_es_local_info_clear(es, false);
+		es = bgp_evpn_es_of_instance(bgp, &esi);
 	}
 }
 
