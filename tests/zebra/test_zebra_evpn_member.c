@@ -2110,6 +2110,9 @@ static void queue_settle(void)
 		zebra_settle();
 }
 
+/* what a peer says of its segment's mode */
+static bool peer_single_active;
+
 /*
  * bgpd's instance in the underlay U tells the VTEP ip of the segment esi,
  * which prefers itself as the DF, or its end.
@@ -2127,7 +2130,8 @@ static void segment_peer(const esi_t *esi, const char *address, bool add)
 	stream_put(s, esi, sizeof(*esi));
 	stream_put_ipaddr(s, &ip);
 	if (add) {
-		stream_putl(s, ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP);
+		stream_putl(s, ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP |
+				       (peer_single_active ? ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE : 0));
 		stream_putc(s, EVPN_MH_DF_ALG_PREF);
 		stream_putw(s, 60000);
 	}
@@ -2235,6 +2239,52 @@ static void segment_rows(void)
 	segment_peer(&local_esi, "192.0.2.10", true);
 	queue_settle();
 	check_segment("segment: what the next one is told counts", port, "non-DF, 1 peers");
+}
+
+/* By which group the frames to mac go */
+static void check_way(const char *name, const struct ethaddr *mac, const char *want)
+{
+	const struct zebra_evpn_es *es = zebra_evpn_es_find(&remote_esi);
+	struct zebra_mac *zmac = zebra_evpn_mac_lookup(zebra_evpn_lookup(101), mac);
+	uint32_t group = zmac ? zebra_evpn_mac_place(zmac).group : 0;
+	const char *got = "a group of its own";
+
+	queue_settle();
+	if (!group)
+		got = "no group";
+	else if (es && group == es->nhg_id)
+		got = "the segment's";
+	check(name, got, want);
+}
+
+/* What the nodes of a remote segment say of its mode, from the message on. */
+static void segment_mode_rows(void)
+{
+	static const struct ethaddr mac = { .octet = { 2, 0, 0, 0, 9, 3 } };
+	struct ipaddr vtep, none = { .ipa_type = IPADDR_V4 };
+
+	assert(!str2ipaddr("192.0.2.9", &vtep));
+	vrf_device("U", U_ID, 1060);
+	vxlan_new("vx-bd2", false, 101, 11);
+	declare_over_u(RED_JSON, RED_BD_JSON("bd101", "101"));
+	kernel_reads_end();
+	segment_peer(&remote_esi, "192.0.2.9", true);
+	segment_peer(&remote_esi, "192.0.2.10", true);
+	queue_settle();
+	zebra_evpn_rem_macip_add(101, &mac, 0, NULL, 0, 0, 0, &none, &remote_esi, &vtep, 1);
+	check_way("segment, its mode: all-active", &mac, "the segment's");
+	peer_single_active = true;
+	segment_peer(&remote_esi, "192.0.2.10", true);
+	queue_settle();
+	check_way("segment, its mode: one node says single-active", &mac, "a group of its own");
+	segment_peer(&remote_esi, "192.0.2.9", true);
+	peer_single_active = false;
+	segment_peer(&remote_esi, "192.0.2.10", true);
+	queue_settle();
+	check_way("segment, its mode: the other one says it alone", &mac, "a group of its own");
+	segment_peer(&remote_esi, "192.0.2.9", true);
+	queue_settle();
+	check_way("segment, its mode: none says it any more", &mac, "the segment's");
 }
 
 /* The underlay is replaced in one commit: what waits for the old one is dropped. */
@@ -5315,6 +5365,7 @@ int main(int argc, char **argv)
 	in_child("shutdown, selection: the cases ran to their end", shutdown_selection_rows);
 	in_child("shutdown, selected: the cases ran to their end", shutdown_selected_rows);
 	in_child("segment: the cases ran to their end", segment_rows);
+	in_child("segment, its mode: the cases ran to their end", segment_mode_rows);
 	in_child("segment, moved: the cases ran to their end", segment_moved_rows);
 	in_child("restored: the cases ran to their end", restored_unsaid_rows);
 	in_child("restored, flood said: the cases ran to their end", restored_flood_said_rows);

@@ -392,6 +392,53 @@ def test_mode_shown(tgen, says):
     expect(check, "the shown mode")
 
 
+def forwarder(leaf, host):
+    "What zebra shows of the way to host on the segment, with the group its MAC has in the kernel."
+    mac, _, vni = host
+    es = leaf.vtysh_cmd("show evpn es %s json" % wire.esi_str(ESI), isjson=True)
+    shown = leaf.vtysh_cmd("show evpn mac vni %d mac %s json" % (vni, mac), isjson=True)
+    rows = json.loads(leaf.run("bridge -j fdb show dev vxlan%d" % vni) or "[]")
+    return {
+        "mode": es.get("redundancyMode"),
+        "ways": [
+            (f["reporter"], f["answer"], f.get("vtep"), f["macCount"])
+            for f in es.get("forwarders", [])
+        ],
+        "to": shown.get(mac, shown).get("forwardingVtep"),
+        "its group": [r["nhid"] for r in rows if r.get("mac") == mac and "nhid" in r]
+        == [f["nexthopGroup"] for f in es.get("forwarders", []) if "vtep" in f],
+    }
+
+
+def test_forwarder_shown(tgen):
+    "zebra shows the node that a host's frames go to, and keeps the group when that changes."
+    nodes = (member(V, True), member(W, True))
+    leaf = announce_from_nothing(tgen, *nodes, report(V, H1))
+
+    def shows(ways, to):
+        want = {"mode": "single-active", "ways": ways, "to": to, "its group": True}
+
+        def check():
+            have = forwarder(leaf, H1)
+            return None if have == want else json.dumps(have)
+
+        return check
+
+    expect(shows([(V, "reporter", V, 1)], V), "the reporter")
+    rows = json.loads(leaf.run("bridge -j fdb show dev vxlan%d" % H1[2]))
+    group = [r["nhid"] for r in rows if r.get("mac") == H1[0] and "nhid" in r]
+
+    announce(tgen, nodes[1], report(V, H1))
+    expect(shows([(V, "backup", W, 1)], W), "the reporter has left the segment")
+    rows = json.loads(leaf.run("bridge -j fdb show dev vxlan%d" % H1[2]))
+    assert group == [r["nhid"] for r in rows if r.get("mac") == H1[0] and "nhid" in r]
+
+    announce(tgen, *nodes, member(X, True), report(V, H1))
+    expect(shows([(V, "reporter", V, 1)], V), "it is back, and there is a third node")
+    announce(tgen, nodes[1], member(X, True), report(V, H1))
+    expect(shows([(V, "none", None, 1)], None), "it leaves two others")
+
+
 @pytest.mark.parametrize("group", ("enable", "disable"))
 @pytest.mark.parametrize("ead_evi_receive", ("enable", "disable"))
 @LAYERS
