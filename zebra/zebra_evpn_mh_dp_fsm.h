@@ -359,9 +359,9 @@ struct zevpn_dp_write {
 
 /* What is written behind a pass. */
 struct zevpn_dp_plan {
-	/* a darr, by device, at most one write for a key */
+	/* a darr in the order they go out, at most one write for a key */
 	struct zevpn_dp_write *writes;
-	/* a darr: the devices that need a write, those under a hold too */
+	/* a darr by ifindex: the devices that need a write, those under a hold too */
 	ifindex_t *needing;
 	/* the first of the holds that keep a write back ends, 0: none does */
 	int64_t held_until;

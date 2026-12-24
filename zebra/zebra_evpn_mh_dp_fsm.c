@@ -1243,9 +1243,49 @@ static bool hook_shared(const struct zebra_tc_look *look, enum tc_filter_parent 
 	return hook == TC_FILTER_PARENT_CLSACT_INGRESS ? look->shared_ingress : look->shared_egress;
 }
 
+/*
+ * The jump leads to the drops, and the marker of every VTEP takes the frames
+ * that no peer's marker took: each needs the others of its device before it.
+ */
+static bool put_last(const struct zebra_tc_own *own)
+{
+	enum tc_filter_parent hook;
+	enum zebra_tc_row row = zebra_tc_row_of(&own->key, own->kind, false, &hook).row;
+
+	return row == ZEBRA_TC_ROW_JUMP || row == ZEBRA_TC_ROW_MARKER;
+}
+
+static void plan_puts(struct zevpn_dp_write **writes, const struct dp_ctx *ctx,
+		      const struct zebra_tc_look *look, bool last)
+{
+	for (unsigned int i = 0; i < darr_len(ctx->wants); i++) {
+		const struct zebra_tc_own *own = &ctx->wants[i].own;
+		struct zevpn_dp_write write = {
+			.ifindex = look->ifindex,
+			.op = ZEVPN_DP_PUT,
+			.own = *own,
+		};
+
+		if (ctx->wants[i].ifindex != look->ifindex || put_last(own) != last ||
+		    hook_shared(look, own->key.parent) || look_find(look, own) ||
+		    put_blocked(look, own))
+			continue;
+		darr_push(*writes, write);
+	}
+}
+
+static bool dev_wants(const struct dp_ctx *ctx, ifindex_t ifindex)
+{
+	for (unsigned int i = 0; i < darr_len(ctx->wants); i++)
+		if (ctx->wants[i].ifindex == ifindex)
+			return true;
+	return false;
+}
+
 /* What the device needs, by what the look showed: a darr. */
 static struct zevpn_dp_write *plan_dev(const struct dp_ctx *ctx, const struct zebra_tc_look *look)
 {
+	const struct zevpn_dp_write clsact = { .ifindex = look->ifindex, .op = ZEVPN_DP_CLSACT };
 	struct zevpn_dp_write *writes = NULL;
 	unsigned int i;
 	ifindex_t who;
@@ -1256,23 +1296,11 @@ static struct zevpn_dp_write *plan_dev(const struct dp_ctx *ctx, const struct ze
 		if (look->own[i].id.row != ZEBRA_TC_ROW_SVC_DROP &&
 		    seen_fate(ctx, look, &look->own[i], &who) == DP_GOES)
 			plan_delete(&writes, look, &look->own[i]);
-	for (i = 0; i < darr_len(ctx->wants); i++) {
-		const struct zebra_tc_own *own = &ctx->wants[i].own;
-		struct zevpn_dp_write write = { .ifindex = look->ifindex };
-
-		if (ctx->wants[i].ifindex != look->ifindex)
-			continue;
-		if (look->place == ZEBRA_TC_PLACE_NONE) {
-			write.op = ZEVPN_DP_CLSACT;
-			darr_push(writes, write);
-			break;
-		}
-		if (look->place != ZEBRA_TC_PLACE_CLSACT || hook_shared(look, own->key.parent) ||
-		    look_find(look, own) || put_blocked(look, own))
-			continue;
-		write.op = ZEVPN_DP_PUT;
-		write.own = *own;
-		darr_push(writes, write);
+	if (look->place == ZEBRA_TC_PLACE_NONE && dev_wants(ctx, look->ifindex))
+		darr_push(writes, clsact);
+	if (look->place == ZEBRA_TC_PLACE_CLSACT) {
+		plan_puts(&writes, ctx, look, false);
+		plan_puts(&writes, ctx, look, true);
 	}
 	return writes;
 }
@@ -1283,18 +1311,21 @@ void zevpn_dp_plan_fini(struct zevpn_dp_plan *plan)
 	darr_free(plan->needing);
 }
 
-void zevpn_dp_decide(struct zevpn_dp_plan *plan, const struct zevpn_dp_view *view, int64_t now)
+/* What the VXLAN devices need, or what all others do */
+static void plan_devs(struct zevpn_dp_plan *plan, const struct dp_ctx *ctx, bool vxlan, int64_t now)
 {
-	struct dp_ctx ctx;
+	const struct zevpn_dp_view *view = ctx->view;
 
-	memset(plan, 0, sizeof(*plan));
-	ctx_init(&ctx, view);
 	for (unsigned int i = 0; i < view->pass->look_count; i++) {
 		const struct zebra_tc_look *look = &view->pass->looks[i];
-		bool counts = look_good(look) && look_of_dev(view->facts, view->pass, look);
-		struct zevpn_dp_write *writes = counts ? plan_dev(&ctx, look) : NULL;
-		bool uncleared = dp_dev_uncleared(&ctx, ctx_dev(&ctx, look->ifindex));
+		const struct dp_dev *dev = ctx_dev(ctx, look->ifindex);
+		bool uncleared = dp_dev_uncleared(ctx, dev);
+		struct zevpn_dp_write *writes;
 
+		if ((dev && dev_vxlan(dev->dev)) != vxlan || !look_good(look) ||
+		    !look_of_dev(view->facts, view->pass, look))
+			continue;
+		writes = plan_dev(ctx, look);
 		if (darr_len(writes))
 			darr_push(plan->needing, look->ifindex);
 		for (unsigned int j = 0; j < darr_len(writes); j++) {
@@ -1308,6 +1339,18 @@ void zevpn_dp_decide(struct zevpn_dp_plan *plan, const struct zevpn_dp_view *vie
 		}
 		darr_free(writes);
 	}
+}
+
+/* What drops by a mark at a port, and what clears it, is written before what marks. */
+void zevpn_dp_decide(struct zevpn_dp_plan *plan, const struct zevpn_dp_view *view, int64_t now)
+{
+	struct dp_ctx ctx;
+
+	memset(plan, 0, sizeof(*plan));
+	ctx_init(&ctx, view);
+	plan_devs(plan, &ctx, false, now);
+	plan_devs(plan, &ctx, true, now);
+	list_unique(&plan->needing);
 	ctx_fini(&ctx);
 }
 
