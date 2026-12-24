@@ -9688,6 +9688,8 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 	}
 
 	bgp_evpn_mh_zebra_sweep_stale(bgp);
+	/* what the replay brought is announced from here on, the segments too */
+	bgp_model_evpn_rd_pass_due();
 }
 
 void bgp_evpn_vni_zebra_sweep(struct bgp *bgp, struct evpn_bd *vpn, bool complete)

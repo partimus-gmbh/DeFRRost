@@ -19,6 +19,7 @@
 #include "json.h"
 #include "log.h"
 #include "memory.h"
+#include "monotime.h"
 #include "northbound.h"
 #include "prefix.h"
 #include "typesafe.h"
@@ -332,8 +333,9 @@ static struct {
 	 * answers it.
 	 */
 	bool replay_all_moved;
-	/* the pass of the RDs' numbers that a fragment asked for */
+	/* the pass of the RDs' numbers that a fragment asked for, and when the last one ran */
 	struct event *t_rd_pass;
+	struct timeval rd_passed;
 	/*
 	 * The full replay asked again after one whose kernel reads failed,
 	 * and the interval before it. From the DONE of the incomplete one to
@@ -965,6 +967,7 @@ static void mevpn_rd_pass(void)
 
 	if (mevpn.t_rd_pass)
 		event_cancel(&mevpn.t_rd_pass);
+	monotime(&mevpn.rd_passed);
 	if (base) {
 		frr_each (mevpn_bds, &mevpn.bds, bd)
 			*darr_append(wants) = bgp_rd_want_of(bd->rd.automatic, bd->rd.want_index,
@@ -994,6 +997,15 @@ static void mevpn_rd_pass(void)
 	darr_free(answers);
 }
 
+/*
+ * The time between two passes that fragments ask for. A pass looks at every
+ * object and zebra's messages are read one a turn of the loop: with a pass for
+ * each, the time for N segments grows with the square of N. A segment that
+ * comes alone does not wait, nor does the end of zebra's replay
+ * (bgp_evpn_zebra_replay_synced()).
+ */
+#define MEVPN_RD_PASS_GAP_MS 50
+
 static void mevpn_rd_pass_event(struct event *event)
 {
 	mevpn_rd_pass();
@@ -1001,9 +1013,15 @@ static void mevpn_rd_pass_event(struct event *event)
 
 void bgp_model_evpn_rd_pass_ask(void)
 {
+	int64_t gap;
+
 	/* without the objects no fragment has an RD: their first apply has its pass */
-	if (mevpn.inited)
-		event_add_event(bm->master, mevpn_rd_pass_event, NULL, 0, &mevpn.t_rd_pass);
+	if (!mevpn.inited || mevpn.t_rd_pass)
+		return;
+	gap = monotime_since(&mevpn.rd_passed, NULL) / 1000;
+	event_add_timer_msec(bm->master, mevpn_rd_pass_event, NULL,
+			     gap < MEVPN_RD_PASS_GAP_MS ? MEVPN_RD_PASS_GAP_MS - gap : 0,
+			     &mevpn.t_rd_pass);
 }
 
 void bgp_model_evpn_rd_pass_due(void)

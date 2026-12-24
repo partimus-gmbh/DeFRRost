@@ -28,7 +28,7 @@
  *   configured type-1 RD of the router-id needs its number too. One pass
  *   gives all numbers, those of the local segments' fragments behind the
  *   objects' (bgp_rd_index.h): at each apply, at a new router-id, and for
- *   the fragments alone as an event where one came or went. An object
+ *   the fragments alone shortly after one came or went. An object
  *   whose number another one has (rdConflict), or for which no router-id
  *   is known, is not a deleted VNI: it stays live, keeps what it imported
  *   and goes on importing, and originates nothing (every route it
@@ -327,10 +327,10 @@ extern void bgp_model_evpn_endpoints_follow(struct bgp *bgp);
 
 /*
  * A fragment of a local segment came or went: the pass of the RDs' numbers is
- * due, once for all that happens in this turn of bgpd's loop.
+ * due, once for all that come and go in a short time (MEVPN_RD_PASS_GAP_MS).
  */
 extern void bgp_model_evpn_rd_pass_ask(void);
-/* The pass, now, if it is due: for a program that does not run bgpd's loop. */
+/* The pass, now, if it is due: at the end of zebra's replay. */
 extern void bgp_model_evpn_rd_pass_due(void);
 
 /*
