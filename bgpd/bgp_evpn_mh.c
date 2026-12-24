@@ -2723,13 +2723,14 @@ int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)
 
 	/* Lookup ESI hash - should exist. */
 	es = bgp_evpn_es_find(esi);
-	if (!es) {
+	if (!es || !bgp_evpn_is_es_local(es)) {
 		flog_warn(EC_BGP_EVPN_ESI, "%u: ES missing at local ES DEL",
 			  bgp->vrf_id);
 		return -1;
 	}
 
-	bgp_evpn_local_es_do_del(bgp, es);
+	/* its routes are where it is, whichever instance has the EVPN role now */
+	bgp_evpn_local_es_do_del(bgp_evpn_local_es_bgp(es), es);
 	return 0;
 }
 
@@ -2739,11 +2740,19 @@ int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)
 int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip, bool oper_up,
 			  uint16_t df_pref, bool bypass)
 {
-	const bool was_local = bgp_evpn_es_answers_local(esi);
-	struct bgp_evpn_es *es;
+	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
 	bool new_es = true;
 	bool regen_esr = false;
 	bool regen_ead = false;
+	bool was_local;
+
+	/*
+	 * The underlay moved while zebra was away: no DEL came for the old
+	 * instance. The segment ends there and starts in this one.
+	 */
+	if (es && bgp_evpn_is_es_local(es) && bgp_evpn_local_es_bgp(es) != bgp)
+		bgp_evpn_local_es_do_del(bgp_evpn_local_es_bgp(es), es);
+	was_local = bgp_evpn_es_answers_local(esi);
 
 	/* create the new es */
 	es = bgp_evpn_es_find(esi);
