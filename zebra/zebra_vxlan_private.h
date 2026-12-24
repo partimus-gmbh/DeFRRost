@@ -35,9 +35,12 @@ struct zebra_l3vni {
 	/*
 	 * Its entry of the inventory. With the VNI it is the L3VNI's name in
 	 * each message to bgpd (zl3vni_name()), also in the last one, when
-	 * the inventory has its successor.
+	 * the inventory has its successor. The incarnation is that entry's
+	 * for as long as the L3VNI lives: what bgpd told of another life of it
+	 * waits in zebra's queue under another one.
 	 */
 	struct zevpn_inst_key key;
+	uint64_t incarnation;
 
 	/* vrf_id */
 	vrf_id_t vrf_id;

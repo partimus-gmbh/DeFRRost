@@ -2256,8 +2256,8 @@ static void segment_moved_rows(void)
 	check_segment("segment, moved: a peer before", port, "non-DF, 1 peers");
 	segment_peer(&local_esi, "192.0.2.10", true);
 	str2ipaddr("192.0.2.10", &vtep);
-	zebra_rib_queue_evpn_rem_macip_add(101, &mac, &none, 0, 0, 0, &vtep, &no_esi, &vtep,
-					   zserv_find_client(ZEBRA_ROUTE_BGP, 0));
+	zebra_rib_queue_evpn_rem_macip_add(101, bgpd_life(101), &mac, &none, 0, 0, 0, &vtep,
+					   &no_esi, &vtep, zserv_find_client(ZEBRA_ROUTE_BGP, 0));
 	declare_red(RED_JSON, RED_BD_JSON("bd101", "101"));
 	kernel_reads_end();
 	check_selected("segment, moved: another VRF is selected", "on, default");
@@ -2269,8 +2269,8 @@ static void segment_moved_rows(void)
 	      : zebra_evpn_mac_lookup(zevpn, &mac) ? "taken"
 						   : "dropped",
 	      "dropped");
-	zebra_rib_queue_evpn_rem_macip_add(101, &mac, &none, 0, 0, 0, &vtep, &no_esi, &vtep,
-					   zserv_find_client(ZEBRA_ROUTE_BGP, 0));
+	zebra_rib_queue_evpn_rem_macip_add(101, bgpd_life(101), &mac, &none, 0, 0, 0, &vtep,
+					   &no_esi, &vtep, zserv_find_client(ZEBRA_ROUTE_BGP, 0));
 	queue_settle();
 	check("segment, moved: a MAC told to this one is taken",
 	      zevpn && zebra_evpn_mac_lookup(zevpn, &mac) ? "taken" : "dropped", "taken");
@@ -2468,8 +2468,9 @@ static void tell_mac(const struct ethaddr *mac, const struct ipaddr *ip, uint8_t
 {
 	struct ipaddr vtep = restored_vtep, none = {};
 
-	zebra_rib_queue_evpn_rem_macip_add(BD_VNI, mac, ip ? ip : &none, flags, 0, 0, &vtep, esi,
-					   &vtep, zserv_find_client(ZEBRA_ROUTE_BGP, 0));
+	zebra_rib_queue_evpn_rem_macip_add(BD_VNI, bgpd_life(BD_VNI), mac, ip ? ip : &none, flags,
+					   0, 0, &vtep, esi, &vtep,
+					   zserv_find_client(ZEBRA_ROUTE_BGP, 0));
 }
 
 /* one peer has the IRB MAC too, in the hands of zebra's handler */
@@ -2496,7 +2497,8 @@ static void tell_all(void)
 {
 	struct ipaddr vtep = restored_vtep;
 
-	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, BD_VNI, &vtep, VXLAN_FLOOD_HEAD_END_REPL,
+	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, BD_VNI, bgpd_life(BD_VNI), &vtep,
+					  VXLAN_FLOOD_HEAD_END_REPL,
 					  zserv_find_client(ZEBRA_ROUTE_BGP, 0));
 	tell_mac(&restored_mac, NULL, 0, zero_esi);
 	tell_mac(&restored_mac, &restored_host, 0, zero_esi);
@@ -3350,7 +3352,7 @@ static void withdraws_address(uint32_t session, const struct ethaddr *mac, const
 {
 	const struct zserv bgpd = { .proto = ZEBRA_ROUTE_BGP, .number = session };
 
-	zebra_rib_queue_evpn_rem_macip_del(BD_VNI, mac, ip, &vtep, &bgpd);
+	zebra_rib_queue_evpn_rem_macip_del(BD_VNI, bgpd_life(BD_VNI), mac, ip, &vtep, &bgpd);
 	queue_settle();
 }
 

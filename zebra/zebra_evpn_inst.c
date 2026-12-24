@@ -319,6 +319,7 @@ static void l3_action(struct zevpn_l3_action **phase, enum zevpn_l3_action_kind 
 	a->kind = kind;
 	a->key = elem->entry.key;
 	a->vni = elem->entry.vni;
+	a->incarnation = elem->entry.incarnation;
 	if (kind == ZEVPN_L3_LOSS || kind == ZEVPN_L3_GAIN) {
 		a->vrf = elem->vrf;
 		a->selection = elem->selection;

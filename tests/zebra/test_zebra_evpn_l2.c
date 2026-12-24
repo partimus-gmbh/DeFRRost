@@ -425,10 +425,10 @@ static void remote_told(vni_t vni)
 	esi_t no_esi = {};
 
 	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
-	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, vni, &vtep, VXLAN_FLOOD_HEAD_END_REPL,
-					  client);
-	zebra_rib_queue_evpn_rem_macip_add(vni, &remote_mac, &no_ip, 0, 0, 0, &vtep, &no_esi,
-					   &vtep, client);
+	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, vni, bgpd_life(vni), &vtep,
+					  VXLAN_FLOOD_HEAD_END_REPL, client);
+	zebra_rib_queue_evpn_rem_macip_add(vni, bgpd_life(vni), &remote_mac, &no_ip, 0, 0, 0,
+					   &vtep, &no_esi, &vtep, client);
 }
 
 /* Per VNI of vnis what zebra holds: "101 none" or "101 1 MACs, 1 VTEPs", joined by "; " */
@@ -3564,16 +3564,18 @@ static void remote_host(vni_t vni, bool there)
 	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
 	inet_pton(AF_INET, "10.1.0.9", &ip.ipaddr_v4);
 	if (there) {
-		zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, vni, &vtep,
+		zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, vni, bgpd_life(vni), &vtep,
 						  VXLAN_FLOOD_HEAD_END_REPL, client);
 		/* its MAC route, then the one with the address */
-		zebra_rib_queue_evpn_rem_macip_add(vni, &remote_mac, &no_ip, 0, 0, 0, &vtep,
-						   &no_esi, &vtep, client);
-		zebra_rib_queue_evpn_rem_macip_add(vni, &remote_mac, &ip, 0, 0, 0, &vtep, &no_esi,
-						   &vtep, client);
+		zebra_rib_queue_evpn_rem_macip_add(vni, bgpd_life(vni), &remote_mac, &no_ip, 0, 0,
+						   0, &vtep, &no_esi, &vtep, client);
+		zebra_rib_queue_evpn_rem_macip_add(vni, bgpd_life(vni), &remote_mac, &ip, 0, 0, 0,
+						   &vtep, &no_esi, &vtep, client);
 	} else {
-		zebra_rib_queue_evpn_rem_macip_del(vni, &remote_mac, &no_ip, &vtep, client);
-		zebra_rib_queue_evpn_rem_macip_del(vni, &remote_mac, &ip, &vtep, client);
+		zebra_rib_queue_evpn_rem_macip_del(vni, bgpd_life(vni), &remote_mac, &no_ip, &vtep,
+						   client);
+		zebra_rib_queue_evpn_rem_macip_del(vni, bgpd_life(vni), &remote_mac, &ip, &vtep,
+						   client);
 	}
 	queue_settle();
 }
@@ -3740,10 +3742,10 @@ static void ep_neighbor_from_before(void)
 	ep_devices();
 	ep_declare(false, BD("bd1", "101"));
 	br = if_lookup_by_name("epbr701", RED_ID);
-	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 101, &vtep, VXLAN_FLOOD_HEAD_END_REPL,
-					  bgpd_session());
-	zebra_rib_queue_evpn_rem_macip_add(101, &remote_mac, &no_ip, 0, 0, 0, &vtep, &no_esi,
-					   &vtep, bgpd_session());
+	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 101, bgpd_life(101), &vtep,
+					  VXLAN_FLOOD_HEAD_END_REPL, bgpd_session());
+	zebra_rib_queue_evpn_rem_macip_add(101, bgpd_life(101), &remote_mac, &no_ip, 0, 0, 0,
+					   &vtep, &no_esi, &vtep, bgpd_session());
 	queue_settle();
 	nr_rows = 0;
 	row_new(ROW_NEIGH, br, 0);

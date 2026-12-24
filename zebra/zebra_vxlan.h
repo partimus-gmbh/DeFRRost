@@ -304,10 +304,11 @@ extern void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr
 extern void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
 					   const struct evpn_nh_holder *holder);
 /* bgpd's word on the next hop of a segment, of the L3VNI it named */
-extern void zebra_vxlan_evpn_l3vni_nh_add(vni_t l3vni, const struct ethaddr *rmac,
-					  const struct ipaddr *vtep_ip,
+extern void zebra_vxlan_evpn_l3vni_nh_add(vni_t l3vni, uint64_t incarnation,
+					  const struct ethaddr *rmac, const struct ipaddr *vtep_ip,
 					  const struct evpn_nh_holder *holder, uint32_t session);
-extern void zebra_vxlan_evpn_l3vni_nh_del(vni_t l3vni, const struct ipaddr *vtep_ip,
+extern void zebra_vxlan_evpn_l3vni_nh_del(vni_t l3vni, uint64_t incarnation,
+					  const struct ipaddr *vtep_ip,
 					  const struct evpn_nh_holder *holder);
 /*
  * bgpd's own hold on the next hop vtep_ip of a tenant ended a moment ago: if it

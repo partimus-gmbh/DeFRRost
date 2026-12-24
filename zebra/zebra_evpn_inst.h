@@ -282,6 +282,7 @@ struct zevpn_l3_action {
 	enum zevpn_l3_action_kind kind;
 	struct zevpn_inst_key key;
 	vni_t vni;
+	uint64_t incarnation;
 	/* the binding a loss ends and a gain starts, none for the others */
 	struct zevpn_vrf_ref vrf;
 	struct zevpn_vrf_ref selection;

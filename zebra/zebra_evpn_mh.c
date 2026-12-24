@@ -4128,6 +4128,7 @@ void zebra_evpn_proc_remote_nh(ZAPI_HANDLER_ARGS)
 	char buf[ZAPI_EVPN_NAME_STRLEN];
 	struct zapi_evpn_name name;
 	struct ethaddr rmac = {};
+	uint64_t incarnation;
 	struct ipaddr nh;
 
 	if (!zevpn_client_owns(client))
@@ -4146,15 +4147,16 @@ void zebra_evpn_proc_remote_nh(ZAPI_HANDLER_ARGS)
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("evpn remote nh %pIA rmac %pEA %s of %s", &nh, &rmac,
 			   add ? "add" : "del", zapi_evpn_name_str(&name, buf, sizeof(buf)));
-	if (!zevpn_msg_applied(ZAPI_EVPN_L3, &name, "EVPN_REMOTE_NH"))
+	incarnation = zevpn_msg_applied(ZAPI_EVPN_L3, &name, "EVPN_REMOTE_NH");
+	if (!incarnation)
 		return;
 
 	if (add)
-		zebra_rib_queue_evpn_route_add(name.wire.vni, &rmac, &nh,
+		zebra_rib_queue_evpn_route_add(name.wire.vni, incarnation, &rmac, &nh,
 					       (struct prefix *)&dummy_prefix, client);
 	else
-		zebra_rib_queue_evpn_route_del(name.wire.vni, &nh, (struct prefix *)&dummy_prefix,
-					       client);
+		zebra_rib_queue_evpn_route_del(name.wire.vni, incarnation, &nh,
+					       (struct prefix *)&dummy_prefix, client);
 }
 
 /*****************************************************************************/

@@ -1158,6 +1158,13 @@ void bgpd_ask_l2(vni_t vni)
 	ask(&name, ++bgpd.last_id);
 }
 
+uint64_t bgpd_life(vni_t vni)
+{
+	const struct zevpn_inst_entry *e = inventory_of(ZAPI_EVPN_L2, vni);
+
+	return e ? e->incarnation : 0;
+}
+
 void bgpd_name_put(struct stream *s, enum zapi_evpn_kind kind, vni_t vni)
 {
 	struct zapi_evpn_name name = bgpd_name(kind, vni);

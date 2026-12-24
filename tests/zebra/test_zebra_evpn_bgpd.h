@@ -175,6 +175,8 @@ extern void bgpd_ask_name(const struct zapi_evpn_name *name);
  */
 extern struct zapi_evpn_name bgpd_name(enum zapi_evpn_kind kind, vni_t vni);
 extern void bgpd_name_put(struct stream *s, enum zapi_evpn_kind kind, vni_t vni);
+/* The incarnation of the bridge domain that zebra's inventory has with the VNI, 0 for none. */
+extern uint64_t bgpd_life(vni_t vni);
 extern void bgpd_sync(void);
 
 /*

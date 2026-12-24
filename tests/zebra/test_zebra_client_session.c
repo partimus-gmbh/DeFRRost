@@ -223,16 +223,16 @@ static void queue_remote(enum queued_kind kind, bool add, struct zserv *client)
 	switch (kind) {
 	case QUEUED_MACIP:
 		if (add)
-			zebra_rib_queue_evpn_rem_macip_add(100, &mac, &ip, 0, 0, 1, &vtep, &esi,
+			zebra_rib_queue_evpn_rem_macip_add(100, 1, &mac, &ip, 0, 0, 1, &vtep, &esi,
 							   &vtep, client);
 		else
-			zebra_rib_queue_evpn_rem_macip_del(100, &mac, &ip, &vtep, client);
+			zebra_rib_queue_evpn_rem_macip_del(100, 1, &mac, &ip, &vtep, client);
 		break;
 	case QUEUED_VTEP:
 		if (add)
-			zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 100, &vtep, 0, client);
+			zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 100, 1, &vtep, 0, client);
 		else
-			zebra_rib_queue_evpn_rem_vtep_del(VRF_DEFAULT, 100, &vtep, client);
+			zebra_rib_queue_evpn_rem_vtep_del(VRF_DEFAULT, 100, 1, &vtep, client);
 		break;
 	case QUEUED_ES:
 		if (add)

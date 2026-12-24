@@ -2821,25 +2821,33 @@ void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_i
 		zl3vni_route_del(zl3vni, vtep_ip, holder);
 }
 
+/* The L3VNI that bgpd named, in the life that it was told for. */
+static struct zebra_l3vni *zl3vni_of_life(vni_t l3vni, uint64_t incarnation)
+{
+	struct zebra_l3vni *zl3vni = zl3vni_lookup(l3vni);
+
+	return zl3vni && zl3vni->incarnation == incarnation ? zl3vni : NULL;
+}
+
 /*
  * The next hop of a segment, of the L3VNI that bgpd named. One that lost its
  * VRF was flushed with that and takes none until it has one again: bgpd tells
  * it anew then. What bgpd ends is ended all the same.
  */
-void zebra_vxlan_evpn_l3vni_nh_add(vni_t l3vni, const struct ethaddr *rmac,
+void zebra_vxlan_evpn_l3vni_nh_add(vni_t l3vni, uint64_t incarnation, const struct ethaddr *rmac,
 				   const struct ipaddr *vtep_ip,
 				   const struct evpn_nh_holder *holder, uint32_t session)
 {
-	struct zebra_l3vni *zl3vni = zl3vni_lookup(l3vni);
+	struct zebra_l3vni *zl3vni = zl3vni_of_life(l3vni, incarnation);
 
 	if (zl3vni && zl3vni->vrf_id != VRF_UNKNOWN)
 		zl3vni_route_add(zl3vni, rmac, vtep_ip, holder, session);
 }
 
-void zebra_vxlan_evpn_l3vni_nh_del(vni_t l3vni, const struct ipaddr *vtep_ip,
+void zebra_vxlan_evpn_l3vni_nh_del(vni_t l3vni, uint64_t incarnation, const struct ipaddr *vtep_ip,
 				   const struct evpn_nh_holder *holder)
 {
-	struct zebra_l3vni *zl3vni = zl3vni_lookup(l3vni);
+	struct zebra_l3vni *zl3vni = zl3vni_of_life(l3vni, incarnation);
 
 	if (zl3vni)
 		zl3vni_route_del(zl3vni, vtep_ip, holder);
@@ -4550,6 +4558,7 @@ void zebra_vxlan_remote_macip_del(ZAPI_HANDLER_ARGS)
 {
 	struct stream *s;
 	struct zapi_evpn_name name;
+	uint64_t incarnation;
 	vni_t vni;
 	struct ethaddr macaddr;
 	struct ipaddr ip;
@@ -4582,11 +4591,13 @@ void zebra_vxlan_remote_macip_del(ZAPI_HANDLER_ARGS)
 		frrtrace(5, frr_zebra, zebra_vxlan_remote_macip_del, &macaddr, &ip, vni, &vtep_ip,
 			 ipa_len);
 
-		if (!zevpn_msg_applied(ZAPI_EVPN_L2, &name, "MACIP DEL"))
+		incarnation = zevpn_msg_applied(ZAPI_EVPN_L2, &name, "MACIP DEL");
+		if (!incarnation)
 			continue;
 
 		/* Enqueue to workqueue for processing */
-		zebra_rib_queue_evpn_rem_macip_del(vni, &macaddr, &ip, &vtep_ip, client);
+		zebra_rib_queue_evpn_rem_macip_del(vni, incarnation, &macaddr, &ip, &vtep_ip,
+						   client);
 	}
 }
 
@@ -4599,6 +4610,7 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 {
 	struct stream *s;
 	struct zapi_evpn_name name;
+	uint64_t incarnation;
 	vni_t vni;
 	struct ethaddr macaddr;
 	struct ipaddr ip;
@@ -4644,12 +4656,13 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 		frrtrace(6, frr_zebra, zebra_vxlan_remote_macip_add, &macaddr, &ip, vni, &vtep_ip,
 			 flags, &esi);
 
-		if (!zevpn_msg_applied(ZAPI_EVPN_L2, &name, "MACIP ADD"))
+		incarnation = zevpn_msg_applied(ZAPI_EVPN_L2, &name, "MACIP ADD");
+		if (!incarnation)
 			continue;
 
 		/* Enqueue to workqueue for processing */
-		zebra_rib_queue_evpn_rem_macip_add(vni, &macaddr, &ip, flags, arp_nd, seq,
-						   &vtep_ip, &esi, &peer_vtep, client);
+		zebra_rib_queue_evpn_rem_macip_add(vni, incarnation, &macaddr, &ip, flags, arp_nd,
+						   seq, &vtep_ip, &esi, &peer_vtep, client);
 	}
 }
 
@@ -4951,6 +4964,7 @@ void zebra_vxlan_remote_vtep_del_zapi(ZAPI_HANDLER_ARGS)
 	struct stream *s;
 	size_t start;
 	struct zapi_evpn_name name;
+	uint64_t incarnation;
 	vni_t vni;
 	struct ipaddr vtep_ip;
 
@@ -4987,10 +5001,12 @@ void zebra_vxlan_remote_vtep_del_zapi(ZAPI_HANDLER_ARGS)
 				   zebra_route_string(client->proto));
 
 		frrtrace(3, frr_zebra, zebra_vxlan_remote_vtep_del, &vtep_ip, vni, client->proto);
-		if (!zevpn_msg_applied(ZAPI_EVPN_L2, &name, "VTEP DEL"))
+		incarnation = zevpn_msg_applied(ZAPI_EVPN_L2, &name, "VTEP DEL");
+		if (!incarnation)
 			continue;
 		/* Enqueue for processing */
-		zebra_rib_queue_evpn_rem_vtep_del(zvrf_id(zvrf), vni, &vtep_ip, client);
+		zebra_rib_queue_evpn_rem_vtep_del(zvrf_id(zvrf), vni, incarnation, &vtep_ip,
+						  client);
 	}
 
 stream_failure:
@@ -5028,7 +5044,7 @@ void zebra_vxlan_remote_end_zapi(ZAPI_HANDLER_ARGS)
 	zevpn = zebra_evpn_lookup(vni);
 	if (zevpn && zevpn->incarnation == incarnation)
 		zebra_evpn_rcv_peers_end(zevpn, zserv_client_number(client), NULL);
-	zebra_rib_queue_evpn_remote_end(vni, client);
+	zebra_rib_queue_evpn_remote_end(vni, incarnation, client);
 }
 
 /*
@@ -5208,6 +5224,7 @@ void zebra_vxlan_remote_vtep_add_zapi(ZAPI_HANDLER_ARGS)
 	struct stream *s;
 	size_t start;
 	struct zapi_evpn_name name;
+	uint64_t incarnation;
 	vni_t vni;
 	struct ipaddr vtep_ip;
 	int flood_control;
@@ -5241,11 +5258,12 @@ void zebra_vxlan_remote_vtep_add_zapi(ZAPI_HANDLER_ARGS)
 				   flood_control, zebra_route_string(client->proto));
 
 		frrtrace(3, frr_zebra, zebra_vxlan_remote_vtep_add, &vtep_ip, vni, flood_control);
-		if (!zevpn_msg_applied(ZAPI_EVPN_L2, &name, "VTEP ADD"))
+		incarnation = zevpn_msg_applied(ZAPI_EVPN_L2, &name, "VTEP ADD");
+		if (!incarnation)
 			continue;
 		/* Enqueue for processing */
-		zebra_rib_queue_evpn_rem_vtep_add(zvrf_id(zvrf), vni, &vtep_ip, flood_control,
-						  client);
+		zebra_rib_queue_evpn_rem_vtep_add(zvrf_id(zvrf), vni, incarnation, &vtep_ip,
+						  flood_control, client);
 	}
 
 stream_failure:
