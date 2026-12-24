@@ -100,7 +100,9 @@ struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record, enum z
 struct zebra_gr_sessions zebra_gr_session_ends(bool synchronous, uint32_t session_id,
 					       uint32_t number)
 {
-	if (synchronous)
-		return (struct zebra_gr_sessions){ .first = number, .last = 0 };
+	/* a record can keep what the main session said, that is for its own end alone */
+	if (synchronous || session_id)
+		return (struct zebra_gr_sessions){ .first = number, .last = number };
+	/* an earlier life of the daemon is at its end too */
 	return (struct zebra_gr_sessions){ .first = 0, .last = number };
 }
