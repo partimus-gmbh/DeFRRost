@@ -1580,6 +1580,52 @@ static void br_words(void)
 	words[0] = '\0';
 }
 
+/* bgpd tells a route of the MAC, or of one of its addresses, in a session */
+static void told(uint32_t session, const struct ipaddr *ip, uint8_t flags, const esi_t *esi)
+{
+	struct ipaddr from = vtep(7);
+
+	zebra_evpn_rem_macip_add(100, &addr, ip ? IPADDRSZ(ip) : 0, ip, flags, 0, ++sequence,
+				 &from, esi, &from, session);
+}
+
+/* bgpd says that what it told of the VNI is over, each kind of MAC lets its row go */
+static void br_told_end(void)
+{
+	const struct ipaddr ip = host(3);
+
+	told(5, NULL, 0, zero_esi);
+	check_br("bgpd tells of a peer's MAC", "dev .7, br net", "remote", "settled");
+	zebra_evpn_remote_end_vni(100, 4);
+	check_br("an older session ends", "", "remote", "settled");
+	zebra_evpn_remote_end_vni(100, 5);
+	check_br("the VNI's routes end", "br none, dev none", "none", "none");
+
+	told(5, NULL, 0, zero_esi);
+	told(5, &ip, 0, zero_esi);
+	check_br("bgpd tells of an address too", "dev .7, br net", "remote", "settled");
+	zebra_evpn_remote_end_vni(100, 5);
+	check_br("both routes end", "br none, dev none", "none", "none");
+
+	route(7, 0, zero_esi);
+	check_br("a MAC without a route", "dev .7, br net", "remote", "settled");
+	zebra_evpn_remote_end_vni(100, 5);
+	check_br("it ends with the VNI's routes", "br none, dev none", "none", "none");
+
+	SET_FLAG(zebra_evpn_es_find(&own)->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	row_told(bond, "learned");
+	told(5, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_br("bgpd tells of a peer of the segment", "br access bond1", "bond1 static",
+		 "settled");
+	zebra_evpn_remote_end_vni(100, 5);
+	while (event_is_scheduled(mac()->hold_timer))
+		work();
+	check_br("its route ends, the host is here", "br access bond1, br host bond1", "bond1",
+		 "none");
+	UNSET_FLAG(zebra_evpn_es_find(&own)->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	br_ends();
+}
+
 /* The bridge's own entry of a gateway holds the row, or is on its way */
 static void br_gateway(void)
 {
@@ -1764,6 +1810,7 @@ static void bridge_rows(void)
 	order_of_rows();
 	zebra_evpn_mh_redirect_off(NULL, false);
 	br_words();
+	br_told_end();
 	br_gateway();
 	br_stopping();
 	br_router_mac();
