@@ -131,6 +131,8 @@ CHECKS += [
     for at, to in CHANGES
     for more in ("", ", then every state")
 ]
+CHECKS += ["%s: two changes before zebra is told" % host for host in HOSTS]
+CHECKS += ["no host of a changing segment is told as one behind this node"]
 CHECKS += [
     "the attribute of a received path: the segment %s, then %s" % (at, to)
     for at, to in CHANGES
@@ -145,8 +147,20 @@ CHECKS += [
         "the age of a host route as the group goes",
     )
 ]
+CHECKS += ["an IP prefix route with a segment asks for no group"]
+for state, left in (("not local", "by next hop"), ("in LACP bypass", "no route")):
+    for kind in ("A-D per segment", "A-D per EVI"):
+        CHECKS += [
+            "the segment %s, the last %s goes: no route" % (state, kind),
+            "the segment %s, both kinds of A-D routes go, %s first: %s"
+            % (state, kind, left),
+        ]
+    CHECKS += ["the segment %s: the setting changes under a host route" % state]
 CHECKS += [
-    "an IP prefix route with a segment asks for no group",
+    "a group without a number: the host by next hop",
+    "the group gets its number: the host by the group",
+    "three paths of a host in a circle, by proxy, its own and elsewhere",
+    "three paths of a host in a circle, of this node, of a peer and elsewhere",
     "committed: another import route target and strip-symmetric",
     "committed: the import route target back and accept-symmetric",
     "committed: another import route target and accept-symmetric",
@@ -205,5 +219,6 @@ for what, sources in (
         ]
         if source != "a host on a segment":
             CHECKS.append("%s: %s, the received route keeps its own" % (what, source))
+CHECKS += ["the EVPN instance ends with a segment, its group and its hosts"]
 for check in CHECKS:
     TestBgpEvpnRt2Receive.okfail(check)
