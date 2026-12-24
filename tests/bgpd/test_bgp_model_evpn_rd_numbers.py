@@ -41,5 +41,8 @@ for case in [
     "the segment ends in a message that names the old instance: no route is left",
     "the old instance ended: the segment has its ES route in the new one",
     "the segment ends after the old instance: no route of it is left",
+    "many segments in the loop of bgpd: each has its ES route",
+    "many segments in the loop of bgpd: their numbers do not come one by one",
+    "zebra's replay is at its end: each segment has its ES route",
 ]:
     TestBgpModelEvpnRdNumbers.okfail(case)

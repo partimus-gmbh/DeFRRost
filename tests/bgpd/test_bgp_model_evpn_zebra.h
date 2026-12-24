@@ -20,6 +20,8 @@
 #include "zclient.h"
 
 struct bgp;
+struct bgp_rd_answer;
+struct bgp_rd_want;
 
 extern bool __wrap_bgp_zebra_evpn_connected(void);
 extern void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
@@ -41,5 +43,9 @@ extern void __real__event_add_timer_msec(const struct xref_eventsched *xref,
 extern void __wrap__event_add_timer_msec(const struct xref_eventsched *xref,
 					 struct event_loop *loop, void (*func)(struct event *),
 					 void *arg, long timer, struct event **t_ptr);
+extern void __real_bgp_rd_assign(const struct bgp_rd_want *wants, struct bgp_rd_answer *answers,
+				 unsigned int count, bool router_id_known, uint16_t max);
+extern void __wrap_bgp_rd_assign(const struct bgp_rd_want *wants, struct bgp_rd_answer *answers,
+				 unsigned int count, bool router_id_known, uint16_t max);
 
 #endif /* _FRR_TEST_BGP_MODEL_EVPN_ZEBRA_H */

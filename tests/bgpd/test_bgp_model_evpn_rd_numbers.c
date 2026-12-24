@@ -24,12 +24,16 @@
  *   endpoint, also after a change, under an automatic and a configured RD;
  * - the domain moved to other: a segment is announced by the instance
  *   that zebra named for it last, and by no other. Its end takes the
- *   routes away, whatever instance the message names.
+ *   routes away, whatever instance the message names;
+ * - zebra tells many segments one behind the other: their numbers do not
+ *   come one by one, and at the end of zebra's replay all are there.
  */
 
 #include <zebra.h>
 
+#include "frrevent.h"
 #include "jhash.h"
+#include "monotime.h"
 #include "printfrr.h"
 #include "stream.h"
 #include "vrf.h"
@@ -43,6 +47,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_rd.h"
+#include "bgpd/bgp_rd_index.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
@@ -68,6 +73,16 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
 					  const struct zapi_evpn_name *name, uint32_t id)
 {
+}
+
+/* how often all numbers were given */
+static unsigned int passes;
+
+void __wrap_bgp_rd_assign(const struct bgp_rd_want *wants, struct bgp_rd_answer *answers,
+			  unsigned int count, bool router_id_known, uint16_t max)
+{
+	passes++;
+	__real_bgp_rd_assign(wants, answers, count, router_id_known, max);
 }
 
 static void check(const char *name, bool ok)
@@ -563,6 +578,113 @@ static void ended_instance_case(void)
 	      routes(other, BGP_EVPN_ES_ROUTE, "", NULL).n == 0);
 }
 
+#define MANY 300
+
+/* zebra's messages in the loop of bgpd: one is read a turn, as zclient_read() does */
+struct telling {
+	struct bgp *bgp;
+	unsigned int told;
+	int fd;
+	struct event *t_read;
+};
+
+static esi_t esi_of(unsigned int nth)
+{
+	esi_t one = esi;
+
+	one.val[8] = nth >> 8;
+	one.val[9] = nth;
+	return one;
+}
+
+static void tell(struct bgp *bgp, unsigned int nth)
+{
+	struct ipaddr addr = {};
+	esi_t one = esi_of(nth);
+
+	str2ipaddr(VTEP, &addr);
+	bgp_evpn_local_es_add(bgp, &one, addr, true, 32767, false);
+}
+
+static void tell_next(struct event *event)
+{
+	struct telling *telling = EVENT_ARG(event);
+
+	tell(telling->bgp, telling->told++);
+	if (telling->told < MANY)
+		event_add_read(bm->master, tell_next, telling, telling->fd, &telling->t_read);
+}
+
+static void time_over(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* How many of the segments told have their ES route. */
+static unsigned int announced(struct bgp *bgp)
+{
+	unsigned int n = 0;
+	esi_t one;
+
+	for (unsigned int i = 0; i < MANY; i++) {
+		one = esi_of(i);
+		n += find(bgp, (struct found){ .type = BGP_EVPN_ES_ROUTE, .rd = "", .of = &one }).n;
+	}
+	return n;
+}
+
+static void many_end(struct bgp *bgp)
+{
+	esi_t one;
+
+	for (unsigned int i = 0; i < MANY; i++) {
+		one = esi_of(i);
+		bgp_evpn_local_es_del(bgp, &one);
+	}
+	bgp_model_evpn_rd_pass_due();
+}
+
+static void many_segments_case(void)
+{
+	struct tree tree = { .underlay = "fabric", .router_id = "10.0.0.1", .rd = "" };
+	struct telling telling = {};
+	struct event event, *t_end = NULL;
+	struct timeval start;
+	bool over = false;
+	int64_t passed_ms;
+	int fds[2];
+
+	telling.bgp = fresh(&tree, VTEP);
+	given("a pipe with a byte to read", pipe(fds) == 0 && write(fds[1], "", 1) == 1);
+	telling.fd = fds[0];
+	event_add_read(bm->master, tell_next, &telling, telling.fd, &telling.t_read);
+	passes = 0;
+	monotime(&start);
+	while (telling.told < MANY && event_fetch(bm->master, &event))
+		event_call(&event);
+	passed_ms = monotime_since(&start, NULL) / 1000;
+	/* and the numbers of the last ones */
+	event_add_timer_msec(bm->master, time_over, &over, 1000, &t_end);
+	while (!over && event_fetch(bm->master, &event))
+		event_call(&event);
+	check("many segments in the loop of bgpd: each has its ES route",
+	      announced(telling.bgp) == MANY);
+	check("many segments in the loop of bgpd: their numbers do not come one by one",
+	      passes && passes <= 2 + passed_ms / 50 && passes < MANY / 2);
+	many_end(telling.bgp);
+	close(fds[0]);
+	close(fds[1]);
+
+	telling.bgp = fresh(&tree, VTEP);
+	for (unsigned int i = 0; i < MANY; i++)
+		tell(telling.bgp, i);
+	bgp_evpn_zebra_replay_done(telling.bgp, true);
+	bgp_evpn_zebra_replay_synced(telling.bgp, telling.bgp->evpn_info->zebra_sync_id);
+	check("zebra's replay is at its end: each segment has its ES route",
+	      announced(telling.bgp) == MANY);
+	many_end(telling.bgp);
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -577,6 +699,7 @@ int main(int argc, char **argv)
 	endpoint_cases();
 	instance_cases();
 	ended_instance_case();
+	many_segments_case();
 
 	given("the empty configuration", model_committed(NULL));
 	printf("end.\n");

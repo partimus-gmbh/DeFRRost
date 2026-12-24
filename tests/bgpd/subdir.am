@@ -2491,6 +2491,7 @@ tests_bgpd_test_bgp_model_evpn_rd_numbers_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_model_evpn_rd_numbers_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_model_evpn_rd_numbers_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_model_evpn_rd_numbers_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_rd_assign \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	# end
