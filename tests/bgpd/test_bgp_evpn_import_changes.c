@@ -22,7 +22,8 @@
  * A route that is wanted by the same place before and after a change is
  * written there, not taken and put back: zebra is told once, the role of this
  * node changes at most once, and only if the neighbor's new preference says
- * so. A change of the import route targets walks the table once. An ES route
+ * so. A change of the import route targets walks the table once, and so do a
+ * commit that changes more of a tenant and another site of origin. An ES route
  * without a route target has the same answer in either order of the route and
  * the segment, and leaves nothing behind when it is withdrawn.
  */
@@ -42,6 +43,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_cfg.h"
@@ -959,6 +961,74 @@ static void target_cases(void)
 	bgp_evpn_rt_config_free(other);
 }
 
+/* One commit gives the tenant the import route targets of want and its receive setting. */
+static void tenant_committed(struct bgp_evpn_rt_config *want, bool strip)
+{
+	listen_anew();
+	bgp_commit_hold_take();
+	bgp_evpn_vrf_rt_policy_apply(red, want, false, false);
+	bgp_evpn_vrf_rt2_strip_symmetric_set(red, strip);
+	bgp_commit_hold_release();
+}
+
+/* The import route targets and the receive setting of the tenant change in one commit. */
+static void commit_cases(void)
+{
+	struct bgp_evpn_rt_config *own = bgp_evpn_rt_config_new(), *other = other_import();
+
+	receive(host_route(1, 0));
+	given("a copy in the tenant", tenant_copies() == 1);
+	tenant_committed(other, true);
+	check("a commit that ends the imports of the tenant twice over: the copies",
+	      !tenant_copies());
+	check("a commit that ends the imports of the tenant twice over: one walk", walks == 1);
+	tenant_committed(own, false);
+	check("a commit that brings them back: the copies", tenant_copies() == 1);
+	check("a commit that brings them back: one walk", walks == 1);
+	withdraw(host_route(0, 0));
+	bgp_evpn_rt_config_free(own);
+	bgp_evpn_rt_config_free(other);
+}
+
+/* The MAC-VRFs of this node get the site of origin 65001:number, 0: none. */
+static void site_set(uint32_t number)
+{
+	char text[32];
+
+	snprintfrr(text, sizeof(text), "65001:%u", number);
+	listen_anew();
+	bgp_evpn_handle_global_macvrf_soo_change(base,
+						 number ? ecommunity_str2com(text,
+									     ECOMMUNITY_SITE_ORIGIN,
+									     0)
+							: NULL);
+	settle();
+}
+
+/* The own site of origin becomes that of a host's route, that of another one, and none. */
+static void site_cases(void)
+{
+	struct route first = host_route(1, 0), second = host_route(1, 0);
+
+	put(&first, ECOMMUNITY_ENCODE_AS, ECOMMUNITY_SITE_ORIGIN, 65001, 77);
+	put(&second, ECOMMUNITY_ENCODE_AS, ECOMMUNITY_SITE_ORIGIN, 65001, 78);
+	second.address = "10.1.1.2/32";
+	receive(first);
+	receive(second);
+	given("copies in the tenant", tenant_copies() == 2);
+	site_set(77);
+	check("the site of origin of a host: the copies", tenant_copies() == 1);
+	check("the site of origin of a host: one walk", walks == 1);
+	site_set(78);
+	check("the site of origin of another host: the copies", tenant_copies() == 1);
+	check("the site of origin of another host: one walk", walks == 1);
+	site_set(0);
+	check("no site of origin: the copies", tenant_copies() == 2);
+	check("no site of origin: one walk", walks == 1);
+	withdraw(second);
+	withdraw(first);
+}
+
 /* The route of the neighbor of type in the table of old, sent by old's neighbor. */
 static struct bgp_path_info *route_of_old(uint8_t type)
 {
@@ -1101,6 +1171,8 @@ int main(int argc, char **argv)
 	host_cases();
 	prefix_cases();
 	target_cases();
+	commit_cases();
+	site_cases();
 	old_instance_cases();
 
 	stop();

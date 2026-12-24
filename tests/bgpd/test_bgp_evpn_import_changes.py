@@ -63,6 +63,11 @@ for change in (
     "the tenant's import route target back",
     "another import route target of the bridge domain",
     "the bridge domain's import route target back",
+    "a commit that ends the imports of the tenant twice over",
+    "a commit that brings them back",
+    "the site of origin of a host",
+    "the site of origin of another host",
+    "no site of origin",
 ):
     for what in ("the copies", "one walk"):
         TestBgpEvpnImportChanges.okfail("%s: %s:" % (change, what))
