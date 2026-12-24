@@ -5409,6 +5409,63 @@ static void protodown_look_answers(void)
 	free_results(r, 1);
 }
 
+static int pd_looks_sent;
+
+static bool fail_every_seventh_look(const struct nlmsghdr *h)
+{
+	return h->nlmsg_type == RTM_GETLINK && ++pd_looks_sent % 7 == 0;
+}
+
+/*
+ * Who looks waits for the answer and has no limit for it: every look that is
+ * queued gets one, in the order they were made. Also more than the dataplane
+ * takes at once, and those the kernel does not hear or does not answer.
+ */
+static void protodown_look_each_answered(void)
+{
+	enum { LOOKS = 230 };
+	static struct zebra_dplane_ctx *r[LOOKS + 1];
+	int seen = 0;
+
+	assert(LOOKS > 2 * zebra_dplane_get_work_limit());
+	pd_kernel.flag = true;
+	pd_kernel.reasons = 0;
+	pd_norder = pd_looks_sent = 0;
+	pd_says = NULL;
+	fk_clear(pd_kernel_answers);
+	fk_send_fails = fail_every_seventh_look;
+	gate_hold();
+	for (int i = 1; i <= LOOKS; i++)
+		assert(dplane_intf_protodown_read(&tag_vxlan, 100 + i) ==
+		       ZEBRA_DPLANE_REQUEST_QUEUED);
+	gate_open();
+	take_results(r, LOOKS + 1);
+	for (int i = 0; i <= LOOKS; i++) {
+		if (dplane_ctx_get_op(r[i]) != DPLANE_OP_INTF_PROTODOWN_READ)
+			continue;
+		seen++;
+		assert(dplane_ctx_get_intf_pd_seq(r[i]) == 100u + seen);
+		assert(dplane_ctx_get_ifp_protodown_set(r[i]) == (seen % 7 != 0));
+	}
+	assert(seen == LOOKS);
+	free_results(r, LOOKS + 1);
+
+	/* the answer is lost on its way: at the probe of its size, at its receive */
+	for (int i = 0; i < 2; i++) {
+		pd_norder = 0;
+		fk_clear(pd_kernel_answers);
+		fk_peek_fails = i == 0;
+		fk_recvmsg_fails = i == 1;
+		assert(dplane_intf_protodown_read(&tag_vxlan, 90 + i) ==
+		       ZEBRA_DPLANE_REQUEST_QUEUED);
+		take_results(r, 1);
+		assert(dplane_ctx_get_intf_pd_seq(r[0]) == 90u + i);
+		assert(!dplane_ctx_get_ifp_protodown_set(r[0]));
+		free_results(r, 1);
+	}
+	fk_clear(fk_default);
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -5485,6 +5542,7 @@ static const struct {
 	{ "fdb_dev_together_many", fdb_dev_together_many },
 	{ "protodown_look_order", protodown_look_order },
 	{ "protodown_look_answers", protodown_look_answers },
+	{ "protodown_look_each_answered", protodown_look_each_answered },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },
