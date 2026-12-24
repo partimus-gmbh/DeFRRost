@@ -1293,6 +1293,14 @@ static void name_ports(const struct world *w, int key, struct zfdb_br_event *ev)
 	ev->vxlan[1] = NET2;
 }
 
+/* The key has told of no destination, or a remote FIB has the mark it told */
+static bool told_as_is(const struct world *w, int key)
+{
+	const struct zfdb_br_told *told = &w->obj[key].told;
+
+	return told->what != ZFDB_BR_NET || told->sticky == w->fib.dev_sticky[0];
+}
+
 static void send_due(struct world *w)
 {
 	send_dev(w);
@@ -1322,8 +1330,9 @@ static void send_due(struct world *w)
 		     (w->obj[key].told.what == ZFDB_BR_NET && w->obj[key].told.sticky != sticky)))
 			w->stray = true;
 	}
-	if (w->fib.dev[0] && w->obj[w->filtering].told.what == ZFDB_BR_NET &&
-	    w->obj[w->filtering].told.sticky == w->fib.dev_sticky[0])
+	/* made good: each key that has told of the destination told the mark it has */
+	if (w->fib.dev[0] && w->obj[w->filtering].told.what == ZFDB_BR_NET && told_as_is(w, 0) &&
+	    told_as_is(w, 1))
 		w->stray = false;
 }
 
@@ -2306,7 +2315,7 @@ static const struct walk_of {
 	{ "all: filtering, a refresh and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_FLUSH) | EVENT(E_FILTER) |
 		  EVENT(E_REFRESH) | EVENT(E_NO_MEMORY) | EVENT(E_STOP),
-	  5, true, 1517235 },
+	  5, true, 1517132 },
 };
 
 static bool walk_all(const struct walk_of *of)
@@ -2516,6 +2525,25 @@ static void test_faults(void)
 		all &= found[i];
 	check("orders: each that is written down", right);
 	check("faults: each is found, by the check it is meant for", ok && all);
+}
+
+/*
+ * The limit of a remote FIB: the mark changes while the operation of the old
+ * key is out and the filtering goes off. An add takes no mark away, and only
+ * the key that told of the sticky one would delete it first. Two switches
+ * more change nothing about it.
+ */
+static void test_limit(void)
+{
+	static const int events[] = {
+		DONE(E_ROUTE_STICKY), E_FILTER, E_READ_ONE, E_SEND,	E_ROUTE_REMOTE, E_FILTER,
+		E_READ_ONE,	      E_SEND,	E_FILTER,   E_READ_ONE, E_SEND,		E_FILTER,
+	};
+	const char *why = run_events(events, array_size(events));
+
+	if (why)
+		printf("%s\n", why);
+	check("a mark that changes in the moment of a switch, and two switches more", !why);
 }
 
 static void test_overlap(void)
@@ -2780,6 +2808,7 @@ int main(int argc, char **argv)
 		    check_operations, &op_starts, 1872);
 	check_alone("operation: something happens between two of its messages", check_acts,
 		    &op_starts, 1872);
+	test_limit();
 	test_overlap();
 	test_table();
 	check_alone("wish: every value of what it is made of", check_wishes, &wish_starts, 184320);
