@@ -14,9 +14,8 @@ holds the other leaf's routes for the same anycast MACs.
 hm is dual-homed: hm-eth0 to leaf1-eth1 and hm-eth1 to leaf2-eth1 are
 direct veth pairs, so a leaf taking its member down takes the host's
 carrier with it. Each leaf bonds its member into hostbond1, which is the
-all-active Ethernet segment ESI 03:44:38:39:ff:ff:01:00:00:01 (es-id 1,
-es-sys-mac 44:38:39:ff:ff:01) in VLAN 100. leaf1 has the higher DF
-preference and is the DF.
+all-active Ethernet segment ESI 03:44:38:39:ff:ff:01:00:00:01 in
+VLAN 100. leaf1 has the higher DF preference and is the DF.
 
 hm bonds its two members in active-backup mode with all_slaves_active, so
 it receives on both members but sends only on the active one. That is what
@@ -68,6 +67,7 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 # pylint: disable=C0413,W0611
 from lib import topotest
 from lib.evpn import evpn_zebra_es
+from lib.evpn_segment import beside_segments, no_segment_ok, segment_ok, type3
 from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
@@ -409,10 +409,11 @@ def mode_services(mode, leaf):
 
 
 def put_services(leaf, tree):
-    """Replace leaf's frr-services tree by tree in one commit. The vrf
-    entries, which hold the BGP of vrf default and the static routes, are no
-    part of it: every service changes but the instance of the default VRF."""
-    edit_ok(leaf, "replace", ROOT, tree)
+    """Replace leaf's services by those of tree in one commit, its segment
+    stays. The vrf entries, which hold the BGP of vrf default and the static
+    routes, are no part of it: every service changes but the instance of the
+    default VRF."""
+    edit_ok(leaf, *beside_segments(leaf, tree))
 
 
 def configure(tgen, mode):
@@ -933,12 +934,11 @@ def neigh_uptime(leaf, vni, ip):
 
 def es_config(leaf, add):
     "Configure or remove the ES on hostbond1 of leaf."
-    cmds = ["evpn mh es-id 1", "evpn mh es-sys-mac 44:38:39:ff:ff:01"]
-    if add and leaf.name == "leaf1":
-        cmds.append("evpn mh es-df-pref 50000")
     if not add:
-        cmds = ["no " + c.rsplit(" ", 1)[0] for c in cmds]
-    config(leaf, "configure terminal\ninterface %s\n%s\n" % (ES_IF, "\n".join(cmds)))
+        no_segment_ok(leaf, ES_IF)
+        return
+    preference = 50000 if leaf.name == "leaf1" else None
+    segment_ok(leaf, ES_IF, type3("44:38:39:ff:ff:01", 1), preference=preference)
 
 
 def diag(tgen, what):

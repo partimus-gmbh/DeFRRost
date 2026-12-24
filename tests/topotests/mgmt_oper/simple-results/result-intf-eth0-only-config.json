@@ -12,7 +12,7 @@
             }
           ],
           "evpn-mh": {
-            "df-preference": 32767
+            "bypass": false
           }
         }
       }

@@ -2373,44 +2373,6 @@ module frr-zebra {
       }
       container evpn-mh {
         description "EVPN multihoming configuration";
-        choice esi-choice {
-          description "ESI type";
-          container type-0 {
-            description
-              "Container for type-0 information.";
-
-            leaf esi {
-              type yang:hex-string {
-                length "29";
-              }
-              description
-                "10-octet ESI.";
-              }
-          }
-          container type-3 {
-            description
-              "Container for type-3 information.";
-
-            leaf system-mac {
-              type yang:mac-address;
-              description
-                "System MAC address.";
-            }
-            leaf local-discriminator {
-              type uint32 {
-                range "1..16777215";
-              }
-              description
-                "Local discriminator.";
-            }
-          }
-        }
-        leaf df-preference {
-          type uint16;
-          default "32767";
-          description
-            "Preference value used for DF election.";
-        }
         leaf bypass {
           type boolean;
           default "false";

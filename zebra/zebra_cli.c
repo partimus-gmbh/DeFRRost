@@ -949,116 +949,6 @@ static void lib_interface_zebra_evpn_mh_bypass_cli_write(
 		vty_out(vty, " no evpn mh bypass\n");
 }
 
-/* CLI for configuring DF preference part for an ES */
-DEFPY_YANG (zebra_evpn_es_pref,
-	zebra_evpn_es_pref_cmd,
-	"[no$no] evpn mh es-df-pref ![(1-65535)$df_pref]",
-	NO_STR
-	"EVPN\n"
-	EVPN_MH_VTY_STR
-	"Preference value used for DF election\n"
-	"Preference\n")
-{
-	if (!no)
-		nb_cli_enqueue_change(vty,
-				      "./frr-zebra:zebra/evpn-mh/df-preference",
-				      NB_OP_MODIFY, df_pref_str);
-	else
-		nb_cli_enqueue_change(vty,
-				      "./frr-zebra:zebra/evpn-mh/df-preference",
-				      NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-static void lib_interface_zebra_evpn_mh_df_preference_cli_write(
-	struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
-{
-	uint16_t df_pref = yang_dnode_get_uint16(dnode, NULL);
-
-	vty_out(vty, " evpn mh es-df-pref %u\n", df_pref);
-}
-
-/* CLI for setting up sysmac part of ESI on an access port */
-DEFPY_YANG (zebra_evpn_es_sys_mac,
-	zebra_evpn_es_sys_mac_cmd,
-	"[no$no] evpn mh es-sys-mac ![X:X:X:X:X:X$mac]",
-	NO_STR
-	"EVPN\n"
-	EVPN_MH_VTY_STR
-	"Ethernet segment system MAC\n"
-	MAC_STR)
-{
-	if (!no)
-		nb_cli_enqueue_change(vty,
-				      "./frr-zebra:zebra/evpn-mh/type-3/system-mac",
-				      NB_OP_MODIFY, mac_str);
-	else
-		nb_cli_enqueue_change(vty,
-				      "./frr-zebra:zebra/evpn-mh/type-3/system-mac",
-				      NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-static void lib_interface_zebra_evpn_mh_type_3_system_mac_cli_write(
-	struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
-{
-	char buf[ETHER_ADDR_STRLEN];
-	struct ethaddr mac = { 0 };
-
-	yang_dnode_get_mac(&mac, dnode, NULL);
-
-	vty_out(vty, " evpn mh es-sys-mac %s\n",
-		prefix_mac2str(&mac, buf, sizeof(buf)));
-}
-
-/* CLI for setting up local-ID part of ESI on an access port */
-DEFPY_YANG (zebra_evpn_es_id,
-	zebra_evpn_es_id_cmd,
-	"[no$no] evpn mh es-id ![(1-16777215)$es_lid | NAME$esi_str]",
-	NO_STR
-	"EVPN\n"
-	EVPN_MH_VTY_STR
-	"Ethernet segment identifier\n"
-	"local discriminator\n"
-	"10-byte ID - 00:AA:BB:CC:DD:EE:FF:GG:HH:II\n")
-{
-	if (no) {
-		/* We don't know which one is configured, so destroy both types. */
-		nb_cli_enqueue_change(vty,
-				      "./frr-zebra:zebra/evpn-mh/type-0/esi",
-				      NB_OP_DESTROY, NULL);
-		nb_cli_enqueue_change(vty,
-				      "./frr-zebra:zebra/evpn-mh/type-3/local-discriminator",
-				      NB_OP_DESTROY, NULL);
-	} else {
-		if (esi_str)
-			nb_cli_enqueue_change(vty,
-					      "./frr-zebra:zebra/evpn-mh/type-0/esi",
-					      NB_OP_MODIFY, esi_str);
-		else
-			nb_cli_enqueue_change(vty,
-					      "./frr-zebra:zebra/evpn-mh/type-3/local-discriminator",
-					      NB_OP_MODIFY, es_lid_str);
-	}
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-static void lib_interface_zebra_evpn_mh_type_0_esi_cli_write(
-	struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
-{
-	const char *esi_str = yang_dnode_get_string(dnode, NULL);
-
-	vty_out(vty, " evpn mh es-id %s\n", esi_str);
-}
-
-static void lib_interface_zebra_evpn_mh_type_3_local_discriminator_cli_write(
-	struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
-{
-	uint32_t es_lid = yang_dnode_get_uint32(dnode, NULL);
-
-	vty_out(vty, " evpn mh es-id %u\n", es_lid);
-}
-
 /* CLI for tagging an interface as an uplink */
 DEFPY_YANG (zebra_evpn_mh_uplink,
 	zebra_evpn_mh_uplink_cmd,
@@ -2044,22 +1934,6 @@ const struct frr_yang_module_info frr_zebra_cli_info = {
 			.cbs.cli_show = lib_interface_zebra_link_params_packet_loss_cli_write,
 		},
 		{
-			.xpath = "/frr-interface:lib/interface/frr-zebra:zebra/evpn-mh/type-0/esi",
-			.cbs.cli_show = lib_interface_zebra_evpn_mh_type_0_esi_cli_write,
-		},
-		{
-			.xpath = "/frr-interface:lib/interface/frr-zebra:zebra/evpn-mh/type-3/system-mac",
-			.cbs.cli_show = lib_interface_zebra_evpn_mh_type_3_system_mac_cli_write,
-		},
-		{
-			.xpath = "/frr-interface:lib/interface/frr-zebra:zebra/evpn-mh/type-3/local-discriminator",
-			.cbs.cli_show = lib_interface_zebra_evpn_mh_type_3_local_discriminator_cli_write,
-		},
-		{
-			.xpath = "/frr-interface:lib/interface/frr-zebra:zebra/evpn-mh/df-preference",
-			.cbs.cli_show = lib_interface_zebra_evpn_mh_df_preference_cli_write,
-		},
-		{
 			.xpath = "/frr-interface:lib/interface/frr-zebra:zebra/evpn-mh/bypass",
 			.cbs.cli_show = lib_interface_zebra_evpn_mh_bypass_cli_write,
 		},
@@ -2201,9 +2075,6 @@ void zebra_cli_init(void)
 	install_element(LINK_PARAMS_NODE, &link_params_affinity_mode_cmd);
 	install_element(LINK_PARAMS_NODE, &exit_link_params_cmd);
 
-	install_element(INTERFACE_NODE, &zebra_evpn_es_id_cmd);
-	install_element(INTERFACE_NODE, &zebra_evpn_es_sys_mac_cmd);
-	install_element(INTERFACE_NODE, &zebra_evpn_es_pref_cmd);
 	install_element(INTERFACE_NODE, &zebra_evpn_es_bypass_cmd);
 	install_element(INTERFACE_NODE, &zebra_evpn_mh_uplink_cmd);
 

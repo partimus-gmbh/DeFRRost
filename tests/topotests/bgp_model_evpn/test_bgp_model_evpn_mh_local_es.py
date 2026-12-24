@@ -52,7 +52,7 @@ MODULE = "frr-services:services"
 DOMAIN = ROOT + "/domain[name='dc']"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 VNIS = (100, 200, 300)
-# the segment of r1's hostbond1: type 3, es-sys-mac and es-id of r1's frr.conf
+# the segment of r1's hostbond1, as its frr.conf has it
 ESI = "03:44:38:39:ff:ff:01:00:00:01"
 EAD_ES_TAG = "[1]:[4294967295]:"
 EAD_EVI_TAG = "[1]:[0]:"

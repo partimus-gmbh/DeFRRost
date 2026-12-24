@@ -45,6 +45,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import exabgp6_peer, topotest
+from lib.evpn_segment import segment_ok, type3
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
@@ -639,17 +640,14 @@ ESI = {
 
 def es_bond(leaf, n):
     """esbond on a veth whose peer is up, an access port of VLAN 100 and
-    ES n (type 3 ESI from es-sys-mac 44:38:39:ff:ff:0n)."""
+    ES n (type 3 ESI of 44:38:39:ff:ff:0n)."""
     leaf.cmd_raises("ip link add esv type veth peer name esp")
     leaf.cmd_raises("ip link add esbond type bond mode active-backup miimon 100")
     leaf.cmd_raises("ip link set esv master esbond")
     leaf.cmd_raises("ip link set esp up")
     access_port(leaf, "esbond", 100)
-    config(
-        leaf,
-        "configure terminal\nevpn mh startup-delay 0\ninterface esbond\n"
-        " evpn mh es-id %d\n evpn mh es-sys-mac 44:38:39:ff:ff:%02x" % (n, n),
-    )
+    config(leaf, "configure terminal\nevpn mh startup-delay 0\n")
+    segment_ok(leaf, "esbond", type3("44:38:39:ff:ff:%02x" % n, n))
 
 
 def check_es(leaf, n, local):
