@@ -3283,7 +3283,7 @@ static void withdrawn_macip_rows(void)
 	say_macip_on_segment();
 	withdraws_macip(2, &restored_mac, restored_vtep);
 	check_restored("a host on a segment, a leaf withdraws it as its own", "MAC neighbor");
-	zebra_evpn_rcv_sweep(zebra_evpn_lookup(BD_VNI), 1, &left);
+	zebra_evpn_rcv_routes_end(zebra_evpn_lookup(BD_VNI), 1, &left);
 	queue_settle();
 	check_restored("a host on a segment, the sweep takes it", "none");
 
