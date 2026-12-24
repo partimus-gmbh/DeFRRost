@@ -2212,6 +2212,8 @@ tests_bgpd_test_bgp_evpn_tenant_import_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_find_or_add_nexthop \
 	-Wl,--wrap=bgp_mac_exist \
+	-Wl,--wrap=bgp_evpn_mh_zebra_replay_vrf \
+	-Wl,--wrap=bgp_zebra_announce_table \
 	-Wl,--wrap=vpn_leak_from_vrf_withdraw \
 	# end
 tests_bgpd_test_bgp_evpn_tenant_import_SOURCES = \

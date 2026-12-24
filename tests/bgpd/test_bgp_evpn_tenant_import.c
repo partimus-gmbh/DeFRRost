@@ -185,6 +185,22 @@ void __wrap_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
 
 /* The frame. */
 
+/* what a tenant's state sent to zebra again was: the segments' groups, then its routes */
+static unsigned int replays[3];
+
+static void given(const char *what, bool holds);
+
+void __wrap_bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf)
+{
+	given("the groups before the routes that use them", !replays[1] && !replays[2]);
+	replays[0]++;
+}
+
+void __wrap_bgp_zebra_announce_table(struct bgp *bgp, afi_t a, safi_t safi)
+{
+	replays[a == AFI_IP6 ? 2 : 1]++;
+}
+
 static void check(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
@@ -514,14 +530,19 @@ static vni_t label_of(const struct bgp_path_info *pi)
 
 /* The events. */
 
-static void l3vni_add(vni_t l3vni, vrf_id_t vrf_id)
+static void l3vni_add_on(vni_t l3vni, vrf_id_t vrf_id, ifindex_t svi_ifindex)
 {
 	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, vrf_id } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, vrf_id } };
 	struct ipaddr originator;
 
 	str2ipaddr("192.0.2.1", &originator);
-	bgp_model_evpn_l3vni_add(l3vni, vrf_id, &svi, &vrr, &originator, 1000, false);
+	bgp_model_evpn_l3vni_add(l3vni, vrf_id, &svi, &vrr, &originator, svi_ifindex, false);
+}
+
+static void l3vni_add(vni_t l3vni, vrf_id_t vrf_id)
+{
+	l3vni_add_on(l3vni, vrf_id, 1000);
 }
 
 /* RED loses its L3VNI and gets it again: it asks for every route it imports. */
@@ -1398,6 +1419,48 @@ static void nothing_changed_cases(void)
 }
 
 /* The router MAC that bgpd holds for the tunnel address vtep in RED. */
+/*
+ * The L3VNI's message comes again. With another number of its SVI everything
+ * zebra has of RED names the old one: it goes out again, once, whether a copy
+ * keeps a community or not.
+ */
+static void svi_number_cases(void)
+{
+	struct form f = usable[0], kept = usable[0];
+	const struct route r = { &f, 220 }, s = { &kept, 221 };
+	static const struct {
+		const char *name;
+		ifindex_t number;
+		unsigned int replays;
+	} adds[] = {
+		{ "the same number", 1000, 0 },
+		{ "another number", 1001, 1 },
+		{ "the other number again", 1001, 0 },
+		{ "the first number", 1000, 1 },
+	};
+	char name[200];
+	bool quiet;
+
+	kept.site = true;
+	receive(&r);
+	receive(&s);
+	drain_all();
+	for (size_t i = 0; i < array_size(adds); i++) {
+		memset(replays, 0, sizeof(replays));
+		l3vni_add_on(L3VNI, RED_ID, adds[i].number);
+		quiet = work_queue_empty(red->process_queue);
+		snprintfrr(name, sizeof(name), "the L3VNI is added with %s of its SVI",
+			   adds[i].name);
+		check(name, quiet && replays[0] == adds[i].replays &&
+				    replays[1] == adds[i].replays &&
+				    replays[2] == adds[i].replays &&
+				    red->l3vni_svi_ifindex == adds[i].number);
+		drain_all();
+	}
+	withdraw(&r);
+	withdraw(&s);
+}
+
 static const struct ethaddr *vtep_rmac(const char *vtep, bool v6)
 {
 	char mapped[INET6_ADDRSTRLEN];
@@ -1758,6 +1821,7 @@ int main(int argc, char **argv)
 	policy_change_cases();
 	segment_rmac_cases();
 	segment_zero_cases();
+	svi_number_cases();
 
 	stop();
 	printf("end.\n");

@@ -189,4 +189,11 @@ for family in FAMILIES:
             "an Ethernet A-D route with an ESI of zero, %s: the %s route:"
             % (family, kind)
         )
+for number in (
+    "the same number",
+    "another number",
+    "the other number again",
+    "the first number",
+):
+    TestBgpEvpnTenantImport.okfail("the L3VNI is added with %s of its SVI:" % number)
 TestBgpEvpnTenantImport.onesimple("end.")
