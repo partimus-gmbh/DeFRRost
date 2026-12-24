@@ -64,7 +64,7 @@ static int zsock;
 static bool started_p;
 
 /* The lock that protects access to zapi client objects */
-static pthread_mutex_t client_mutex;
+static pthread_mutex_t client_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static struct zserv *find_client_internal(uint8_t proto,
 					  unsigned short instance,
@@ -1121,9 +1121,6 @@ void zserv_close(void)
 	close(zsock);
 	zsock = -1;
 
-	/* Free client list's mutex */
-	pthread_mutex_destroy(&client_mutex);
-
 	started_p = false;
 }
 
@@ -1914,7 +1911,6 @@ void zserv_init(void)
 
 	/* Misc init. */
 	zsock = -1;
-	pthread_mutex_init(&client_mutex, NULL);
 
 	install_element(ENABLE_NODE, &show_zebra_client_cmd);
 	install_element(ENABLE_NODE, &show_zebra_client_summary_cmd);
