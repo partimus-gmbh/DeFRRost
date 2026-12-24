@@ -348,6 +348,17 @@ static bool copy_kind_fits(uint8_t kind, const struct bgp_table *table)
 	return false;
 }
 
+/* The copy of a received EVPN route in a bridge domain, a tenant or a segment. */
+static bool copy_kind_of_evpn(uint8_t kind)
+{
+	return kind == BGP_COPY_EVPN_IMPORT || kind == BGP_COPY_ES_IMPORT;
+}
+
+static bool copy_kind_imported(uint8_t kind)
+{
+	return kind == BGP_COPY_VRF_IMPORT || copy_kind_of_evpn(kind);
+}
+
 void bgp_copy_audit_paths(struct bgp_copy_audit *audit, struct bgp_path_info *first,
 			  struct bgp_dest *dest, bgp_copy_found_fn found, void *arg)
 {
@@ -399,9 +410,13 @@ void bgp_copy_audit_paths(struct bgp_copy_audit *audit, struct bgp_path_info *fi
 			audit->kind_table++;
 		if (copy_second_in_dest(first, pi, link, false))
 			audit->second_copies++;
-		if (link->kind == BGP_COPY_VRF_IMPORT && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+		if (copy_kind_imported(link->kind) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
 		    copy_second_in_dest(first, pi, link, true))
 			audit->import_twice++;
+		if (copy_kind_of_evpn(link->kind) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+		    (CHECK_FLAG(link->record->source->flags, BGP_PATH_REMOVED) ||
+		     !CHECK_FLAG(link->record->source->flags, BGP_PATH_VALID)))
+			audit->import_invalid++;
 		if (found)
 			found(pi, dest, link, arg);
 	}
@@ -423,8 +438,9 @@ uint32_t bgp_copy_audit_errors(const struct bgp_copy_audit *audit)
 	       audit->link_parent + audit->link_kind + audit->record_count + audit->record_empty +
 	       audit->export_key + audit->numbers + audit->copy_link_copy + audit->copy_unwalked +
 	       audit->copy_source + audit->orphans + audit->kind_table + audit->path_record +
-	       audit->import_twice + audit->type5_twice + audit->type5_instance + audit->type5_rd +
-	       audit->type5_sourceless + audit->type5_unsourced + audit->type5_not_as_due;
+	       audit->import_twice + audit->import_invalid + audit->type5_twice +
+	       audit->type5_instance + audit->type5_rd + audit->type5_sourceless +
+	       audit->type5_unsourced + audit->type5_not_as_due;
 }
 
 struct copy_audit_walk {
@@ -641,6 +657,7 @@ static void copy_show_result(struct vty *vty, struct json_object *json,
 		{ "copyKindNotOfItsTable", audit->kind_table },
 		{ "pathNamingRecordOfAnother", audit->path_record },
 		{ "secondImportsOfOnePath", audit->import_twice },
+		{ "evpnImportsOfInvalidPath", audit->import_invalid },
 		{ "secondType5RoutesOfOnePath", audit->type5_twice },
 		{ "type5RoutesOfAnotherInstance", audit->type5_instance },
 		{ "type5RoutesUnderAnotherRd", audit->type5_rd },
