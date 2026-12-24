@@ -20,7 +20,8 @@
  * the site of origin, the MACs of this node, the groups of the segments, the
  * segment itself (local or not, its port, LACP bypass, with the EVI or
  * without), its bridge domain and hosts of this node on it. Every event undoes itself when it comes
- * again. From each start every order of one and of two events runs, with the
+ * again. EVPN can end and come back, and the SVI of the bridge domain be outside
+ * of its VRF, for a time or until bgpd ends the bridge domain. From each start every order of one and of two events runs, with the
  * queues run between them, from three of them also without, and two settings
  * also in one hold of a commit. Orders of three take minutes of CPU time and
  * run when they are asked for.
@@ -154,6 +155,8 @@ struct state {
 	uint8_t one_rd;
 	uint8_t own_site, no_groups, mac_local;
 	uint8_t local, port_down, bypass, evi, no_domain;
+	/* zebra has the SVI of bd100 in the default VRF, and that lasted: bd100 is not published */
+	uint8_t svi_outside, doubt_over;
 	/* the hosts with two labels are behind this node too, on the segment */
 	uint8_t own_hosts;
 };
@@ -1052,12 +1055,16 @@ static void l3vni_fact_set(uint8_t *fact, uint8_t to)
 	l3vni_message();
 }
 
+static void red_there(bool there);
+static void domain_said(void);
+
 static void no_vrf_set(uint8_t to)
 {
 	struct vrf *vrf = vrf_lookup_by_name("RED");
 
 	if (now.no_vrf == to || now.ended)
 		return;
+	red_there(!to);
 	if (to) {
 		if (red->l3vni == OTHER_L3VNI)
 			bgp_evpn_local_l3vni_del_bgp(red, OTHER_L3VNI);
@@ -1067,6 +1074,9 @@ static void no_vrf_set(uint8_t to)
 		/* zebra's routes go with the VRF */
 		memset(told.route[RED], 0, sizeof(told.route[RED]));
 		now.no_vrf = true;
+		/* no VRF, no doubt about it: bgpd asks for bd100 again */
+		if (now.doubt_over)
+			domain_said();
 		return;
 	}
 	bgp_vrf_link(red, vrf);
@@ -1130,7 +1140,7 @@ static void segment_message(void)
 
 static void segment_evi_message(bool there)
 {
-	if (!now.local || !now.evi || now.no_domain)
+	if (!now.local || !now.evi || now.no_domain || now.doubt_over)
 		return;
 	if (there)
 		bgp_evpn_local_es_evi_add(base, &segment, L2VNI);
@@ -1177,7 +1187,7 @@ static void own_hosts_message(bool there)
 	struct prefix_evpn evp;
 	struct prefix_rd prd;
 
-	if (!now.own_hosts || now.no_domain)
+	if (!now.own_hosts || now.no_domain || now.doubt_over)
 		return;
 	for (size_t i = HOST_V4; i <= HOST_V6; i++) {
 		key_of(FIRST, i, &evp, &prd);
@@ -1207,8 +1217,8 @@ static void domain_message(void)
 	struct ipaddr vtep;
 
 	str2ipaddr(ITSELF, &vtep);
-	bgp_model_evpn_vni_add(base, L2VNI, &vtep, RED_ID, mcast, 1100);
-	bgp_evpn_local_es_evi_add(base, &local_segment, L2VNI);
+	bgp_model_evpn_vni_add(base, L2VNI, &vtep, now.svi_outside ? VRF_DEFAULT : RED_ID, mcast,
+			       1100);
 }
 
 /* zebra has bd100 no more, or again. Its hosts go with it, and its part of the segments. */
@@ -1220,11 +1230,10 @@ static void no_domain_set(uint8_t to)
 	if (to) {
 		bgp_model_evpn_vni_del(base, L2VNI);
 		memset(told.host, 0, sizeof(told.host));
+		now.doubt_over = false;
 		return;
 	}
-	domain_message();
-	segment_evi_message(true);
-	own_hosts_message(true);
+	domain_said();
 }
 
 static bool tree_committed(bool with_red)
@@ -1257,6 +1266,8 @@ static void ended_set(uint8_t to)
 {
 	if (now.ended == to)
 		return;
+	if (now.no_vrf)
+		red_there(true);
 	if (!tree_committed(!to)) {
 		printfrr("refused: %s\n", model_refusal());
 		exit(2);
@@ -1280,6 +1291,154 @@ static void ended_set(uint8_t to)
 	now.no_vrf = now.rt_other = now.strips = false;
 	if (!to)
 		l3vni_message();
+}
+
+/* The SVI of the bridge domain outside of its VRF, and EVPN as a whole. */
+
+/* The time a bridge domain is held, which runs out when the program says so. */
+static struct event **held_time;
+
+void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *loop,
+			     void (*func)(struct event *), void *arg, long timer,
+			     struct event **t_ptr)
+{
+	if (!strcmp(xref->funcname, "mevpn_held_over"))
+		held_time = t_ptr;
+	__real__event_add_timer(xref, loop, func, arg, timer, t_ptr);
+}
+
+/* What bgpd told of the bridge domain ends in zebra, the tenants keep what they have. */
+void __wrap_bgp_zebra_evpn_remote_end(vni_t vni)
+{
+	given("the end of the bridge domain", vni == L2VNI);
+	memset(told.host, 0, sizeof(told.host));
+	if (verbose)
+		printfrr("  zebra: the hosts of the bridge domain end\n");
+}
+
+/* The VRF RED goes from the kernel or is there again, as bgpd's bridge domains see it. */
+static void red_there(bool there)
+{
+	struct vrf *vrf = vrf_lookup_by_name("RED");
+
+	if (there)
+		SET_FLAG(vrf->status, VRF_ACTIVE);
+	else
+		UNSET_FLAG(vrf->status, VRF_ACTIVE);
+	bgp_model_evpn_vrf_changed(vrf);
+}
+
+/*
+ * zebra says bd100, which is not published, and what is in it. It stays so while
+ * its SVI is outside of the VRF, and bgpd drops the rest.
+ */
+static void domain_said(void)
+{
+	now.doubt_over = now.svi_outside && !now.no_vrf;
+	domain_message();
+	if (now.doubt_over)
+		return;
+	bgp_evpn_local_es_evi_add(base, &local_segment, L2VNI);
+	segment_evi_message(true);
+	own_hosts_message(true);
+}
+
+static void svi_outside_set(uint8_t to)
+{
+	if (now.svi_outside == to)
+		return;
+	now.svi_outside = to;
+	if (now.doubt_over)
+		domain_said();
+	else if (!now.no_domain)
+		domain_message();
+}
+
+/* The time of the doubt about the SVI is over. */
+static void doubt_lasts(void)
+{
+	struct event ev;
+
+	if (!now.svi_outside || now.no_domain || now.doubt_over || now.no_vrf)
+		return;
+	given("the time of a held bridge domain", held_time && *held_time);
+	ev = **held_time;
+	event_cancel(held_time);
+	ev.func(&ev);
+	now.doubt_over = true;
+}
+
+static void doubt_set(uint8_t outside, uint8_t over)
+{
+	/* only the SVI in its VRF brings bd100 back */
+	if (now.doubt_over && !over)
+		svi_outside_set(false);
+	svi_outside_set(outside);
+	if (over)
+		doubt_lasts();
+}
+
+static void PRINTFRR(1, 2) fail(const char *format, ...);
+
+/* The commit that ends EVPN ends all that is made of its routes, no queue has to run. */
+static void evpn_ended_check(void)
+{
+	const esi_t *const segments[] = { &segment, &local_segment };
+	const struct bgp_evpn_es *es;
+
+	if (listcount(bgp_mh_info->pend_nh_list) || bgp_mh_info->t_nh_settle)
+		fail("  without EVPN: a choice of a router MAC is pending");
+	for (size_t i = 0; i < array_size(segments); i++) {
+		es = bgp_evpn_es_find(segments[i]);
+		if (es && (listcount(es->es_vrf_list) || listcount(es->es_evi_list)))
+			fail("  without EVPN: a segment is in a tenant or a bridge domain");
+	}
+	for (size_t i = 0; i < MAX_GROUPS; i++)
+		if (told.group[i].id)
+			fail("  without EVPN: zebra has the group %u", told.group[i].id);
+	for (size_t tenant = 0; tenant < TENANTS; tenant++)
+		for (size_t i = 0; i < MAX_HOPS; i++)
+			if (told.neighbor[tenant][i].there)
+				fail("  without EVPN: zebra has the router MAC of a VTEP");
+	for (size_t i = 0; i < HOSTS; i++)
+		if (told.host[i].there)
+			fail("  without EVPN: zebra has a host of the bridge domain");
+}
+
+/*
+ * A commit without EVPN, whose instance stays with its neighbor as those of the
+ * tenants do, and one with it again. zebra says all it has again.
+ */
+static void evpn_again(void)
+{
+	const uint8_t ended = now.ended;
+	char tree[1024];
+
+	no_vrf_set(false);
+	snprintfrr(tree, sizeof(tree),
+		   "{\"frr-vrf:vrf\":[{"
+		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001,\"router-id\":\"" ITSELF "\",\"neighbor\":[{"
+		   "\"address\":\"" NEIGHBOR "\",\"remote-as\":65001,\"address-family\":{"
+		   "\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{"
+		   "\"name\":\"RED\",\"linux-vrf\":\"RED\",\"type\":\"tenant\"%s},{"
+		   "\"name\":\"BLUE\",\"linux-vrf\":\"BLUE\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001}}]}",
+		   ended ? "" : ",\"frr-bgp:bgp\":{\"autonomous-system\":65001}");
+	if (!model_committed(tree)) {
+		printfrr("refused: %s\n", model_refusal());
+		exit(2);
+	}
+	evpn_ended_check();
+	/* the whole tree, with its settings, and RED's L3VNI */
+	now.ended = !ended;
+	ended_set(ended);
+	now.no_groups = !bgp_mh_info->host_routes_use_l3nhg;
+	now.own_tunnel = !now.own_tunnel;
+	own_tunnel_set(!now.own_tunnel);
+	segment_message();
+	if (!now.no_domain)
+		domain_said();
 }
 
 /* The events. */
@@ -1408,6 +1567,7 @@ TOGGLED(bypass, segment_fact_set(&now.bypass, !now.bypass))
 TOGGLED(evi, evi_set(!now.evi))
 TOGGLED(no_domain, no_domain_set(!now.no_domain))
 TOGGLED(own_hosts, own_hosts_set(!now.own_hosts))
+TOGGLED(svi_outside, svi_outside_set(!now.svi_outside))
 
 static const struct happening events[] = {
 	{ "same-update", same_again },
@@ -1446,6 +1606,9 @@ static const struct happening events[] = {
 	{ "bridge-domain", no_domain_toggled },
 	{ "own-hosts", own_hosts_toggled },
 	{ "tenant", ended_toggled, .commit = true },
+	{ "svi-outside", svi_outside_toggled },
+	{ "doubt-lasts", doubt_lasts },
+	{ "evpn-again", evpn_again, .commit = true },
 };
 #define EVENTS array_size(events)
 
@@ -1488,6 +1651,7 @@ static void state_go(const struct state *to)
 	no_groups_set(to->no_groups);
 	mac_local_set(to->mac_local);
 	no_domain_set(to->no_domain);
+	doubt_set(to->svi_outside, to->doubt_over);
 	own_hosts_set(to->own_hosts);
 	segment_fact_set(&now.port_down, to->port_down);
 	segment_fact_set(&now.bypass, to->bypass);
@@ -1546,8 +1710,11 @@ static void state_key(struct state *key)
 		key->own_mac = key->other_l3vni = key->other_svi = key->ended = 0;
 	if (key->no_l3vni)
 		key->rt_other = key->strips = 0;
+	/* bgpd has no bridge domain, whether zebra has it or not */
+	if (key->doubt_over)
+		key->no_domain = true;
 	if (key->no_domain)
-		key->own_hosts = false;
+		key->own_hosts = key->svi_outside = key->doubt_over = false;
 	if (!key->local)
 		key->port_down = key->bypass = key->evi = 0;
 }
@@ -1967,13 +2134,15 @@ static void start_again(void)
 }
 
 /*
- * This program's own, by chance how a list of the library is made, and events
- * that no loop runs here.
+ * This program's own, by chance how a list of the library is made, whether a
+ * hash has an entry (its entries count themselves, and the hash of a table's
+ * paths has one of two local paths of a route that wait for the reap of the
+ * other), and events that no loop runs here.
  */
 static bool type_kept(const struct memtype *type)
 {
 	return type == MTYPE_DUE || !strcmp(type->name, "Skiplist overflow") ||
-	       !strcmp(type->name, "Thread");
+	       !strcmp(type->name, "Typed-hash bucket") || !strcmp(type->name, "Thread");
 }
 
 /* What is made once and kept, a queue or a table, is no leak: more each time is one. */
@@ -2232,8 +2401,8 @@ static void process_start(void)
 		given("an address", str2prefix(addresses[i], &prefixes[i]) == 1);
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &segment);
 	str_to_esi("03:00:00:5e:00:53:00:00:00:02", &local_segment);
-	vrf_get(RED_ID, "RED");
-	vrf_get(BLUE_ID, "BLUE");
+	vrf_enable(vrf_get(RED_ID, "RED"));
+	vrf_enable(vrf_get(BLUE_ID, "BLUE"));
 	if (!tree_committed(true)) {
 		printfrr("refused: %s\n", model_refusal());
 		exit(2);
@@ -2267,7 +2436,7 @@ static void process_start(void)
 		str2ipaddr(ITSELF, &itself);
 		bgp_evpn_local_es_add(base, &local_segment, itself, true, 32767, false);
 	}
-	domain_message();
+	domain_said();
 	l3vni_message();
 	/* its queue is made once */
 	bgp_clear_route_remove(from, AFI_L2VPN, SAFI_EVPN);
