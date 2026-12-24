@@ -201,6 +201,20 @@ CHECKS += [
     "the bridge domain gone: no member is left",
     "the bridge domain back: its members are, from the routes that stayed",
     "the bridge domain back: the mode is",
+    "groups on: a tenant's hosts go where the nodes say",
+    "groups on: no route names a group zebra does not have",
+    "groups on: a host keeps its route while the group gets another member",
+    "groups off: a tenant's hosts go where the nodes say",
+    "groups off: no route names a group zebra does not have",
+    "groups off: a host keeps its route while the group gets another member",
+    "single-active: the setting for the groups goes on and off",
+    "single-active: no group is left when it is off",
+    "single-active: no number for a group, each host by its reporter's next hop",
+    "single-active: the numbers come, each host by its group",
+    "single-active: the bridge domain gone, each host by its reporter's next hop",
+    "single-active: the bridge domain back, each host by its group",
+    "single-active: the hosts go",
+    "single-active: no group outlives the segment in the tenant",
 ]
 CHECKS += [
     "in one UPDATE behind %s%s" % (first, between)
