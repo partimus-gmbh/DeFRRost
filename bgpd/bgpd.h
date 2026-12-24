@@ -435,39 +435,13 @@ enum bgp_instance_type {
 };
 
 /*
- * If BGP has started gracefully and if this VRF has
- * multihop peer and tier1 processing is done already,
- * then check if tier2 timer
- * was started but tier2 GR processing is still pending.
- */
-#define BGP_MULTIHOP_GR_PENDING(bgp, afi, safi)                                                   \
-	((CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART) && bgp->gr_multihop_peer_exists &&      \
-	  bgp->gr_info[afi][safi].select_defer_over &&                                            \
-	  bgp->gr_info[afi][safi].select_defer_tier2_required &&                                  \
-	  !bgp->gr_info[afi][safi].select_defer_over_tier2))
-
-/*
- * If this VRF has a bgp multihop peer, then
- * 1. If tier2 processing is not required, then check if tier1
- *    processing is complete
- *           OR
- * 2. If tier2 processing is required, then check if tier2
- *    processing is complete
- */
-#define BGP_GR_MULTIHOP_SELECT_DEFER_DONE(bgp, afi, safi)                                         \
-	((bgp->gr_multihop_peer_exists &&                                                         \
-	  ((!bgp->gr_info[afi][safi].select_defer_tier2_required &&                               \
-	    bgp->gr_info[afi][safi].select_defer_over) ||                                         \
-	   (bgp->gr_info[afi][safi].select_defer_tier2_required &&                                \
-	    bgp->gr_info[afi][safi].select_defer_over_tier2))))
-
-/*
- * Check if tier1 and tier2 processing (if required)
- * is complete
+ * Whether a table waits for no neighbor any more: its first tier is over, and
+ * the second one if it was opened.
  */
 #define BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi)                                                  \
-	((!bgp->gr_multihop_peer_exists && bgp->gr_info[afi][safi].select_defer_over) ||          \
-	 BGP_GR_MULTIHOP_SELECT_DEFER_DONE(bgp, afi, safi))
+	((bgp)->gr_info[afi][safi].select_defer_over &&                                           \
+	 (!(bgp)->gr_info[afi][safi].select_defer_tier2_required ||                               \
+	  (bgp)->gr_info[afi][safi].select_defer_over_tier2))
 
 /*
  * Send eor if:
@@ -2313,7 +2287,13 @@ struct peer {
  * (bgp_maximum_prefix_defer_end()), which check once.
  */
 #define PEER_STATUS_PREFIX_DEFERRED (1U << 13)
-#define PEER_STATUS_GR_WAIT_EOR	    (1U << 14) /* wait for EOR */
+/*
+ * The End-of-RIB that a restart of bgpd waits for is still to come. Set from the
+ * creation of the neighbor on (bgp_gr_peer_expect()) and by a session that can
+ * bring it, bgp_stop() keeps it. It goes with the End-of-RIB, with a session
+ * that brings none and with the timer that gives the neighbor up.
+ */
+#define PEER_STATUS_GR_WAIT_EOR (1U << 14)
 /* Paths-Limit tuple received in the current CAPABILITY message */
 #define PEER_STATUS_PATHS_LIMIT_MSG_RCV (1U << 15)
 	/* Configured timer values. */

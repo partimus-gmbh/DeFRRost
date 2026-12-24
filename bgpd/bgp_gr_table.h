@@ -60,6 +60,27 @@ struct bgp_gr_wait {
  */
 extern bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait);
 
+/* The neighbors that a table waits for, by how far away they are. */
+struct bgp_gr_awaited {
+	bool direct;
+	bool multihop;
+};
+
+enum bgp_gr_wait_end {
+	BGP_GR_WAIT_GOES_ON,
+	/* only multihop neighbors are left: the second tier waits for them */
+	BGP_GR_FIRST_TIER_ENDS,
+	/* nobody is left */
+	BGP_GR_WAIT_ENDS,
+};
+
+/*
+ * What ends when those neighbors are left. In the second tier a neighbor is
+ * waited for whatever its distance: a session can show that it is near.
+ */
+extern enum bgp_gr_wait_end bgp_gr_wait_end(bool first_tier_over,
+					    const struct bgp_gr_awaited *awaited);
+
 /* What a table of a restarting instance still has open. */
 struct bgp_gr_table {
 	/* zebra heard that the table is complete */

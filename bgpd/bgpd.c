@@ -2676,6 +2676,7 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 	 */
 
 	bgp_peer_gr_flags_update(peer);
+	bgp_gr_peer_expect(peer);
 	bgp_instance_gr_tell_zebra(bgp);
 
 	return peer;
@@ -10007,6 +10008,8 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 		/* start select-deferral-timer for all GR supported afi safi */
 		bgp_gr_start_all_deferral_timers(bgp);
 	}
+	/* a table can have no neighbor to wait for, or multihop ones only */
+	bgp_gr_waits_ask(bgp);
 
 	return 0;
 }

@@ -181,7 +181,6 @@ static const struct message bgp_pmsi_tnltype_str[] = {
 #define SOFT_RECONFIG_TASK_MAX_PREFIX 25000
 
 static int clear_batch_rib_helper(struct bgp_clearing_info *cinfo);
-static void bgp_gr_start_tier2_timer_if_required(struct bgp *bgp, afi_t afi, safi_t safi);
 static void bgp_upa_check_prefix_aggregates(struct bgp *bgp, struct bgp_dest *dest, afi_t afi,
 					    safi_t safi, struct bgp_path_info *new_select);
 
@@ -4891,11 +4890,12 @@ bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opene
 
 	if (second) {
 		gr_info->select_defer_tier2_required = true;
+		bgp->gr_multihop_peer_exists = true;
 		(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral_tier2);
 	} else {
 		bgp_gr_info_timers_cancel(gr_info);
 		gr_info->select_defer_over = !neighbors;
-		gr_info->select_defer_over_tier2 = false;
+		gr_info->select_defer_over_tier2 = !neighbors;
 		gr_info->select_defer_tier2_required = false;
 		gr_info->route_sync = false;
 		gr_info->route_sync_tier2 = false;
@@ -4976,11 +4976,14 @@ static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool ins
 	if (gr_info->select_defer_over)
 		bgp_gr_timer_cancel(&gr_info->t_select_deferral);
 
-	/*
-	 * Check if tier2 timer needs to be started if this
-	 * afi-safi is enabled for multihop peer
-	 */
-	bgp_gr_start_tier2_timer_if_required(bgp, afi, safi);
+	/* the first tier can end by its timer: is a multihop neighbor left? */
+	if (gr_info->select_defer_over && !gr_info->select_defer_tier2_required &&
+	    !gr_info->select_defer_over_tier2) {
+		if (bgp_gr_awaited(bgp, afi, safi).multihop)
+			bgp_start_tier2_deferral_timer(bgp, afi, safi);
+		else
+			gr_info->select_defer_over_tier2 = true;
+	}
 
 	/* the last answer comes here again, or the timer */
 	hold = bgp_gr_table_hold_get(bgp, afi, safi, installation_wait_over);
@@ -5145,62 +5148,6 @@ void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest)
 			zlog_debug("%s: Triggering GR deferral completion from FIB notification for %s",
 				   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
 		bgp_process_gr_deferral_complete(bgp, afi, safi);
-	}
-}
-
-/*
- * If multihop peer is configured for this AFI SAFI and if
- * tier 2 timer has not been started yet, then this function
- * will start it.
- */
-static void bgp_gr_start_tier2_timer_if_required(struct bgp *bgp, afi_t afi, safi_t safi)
-{
-	struct listnode *node, *nnode;
-	struct peer *peer = NULL;
-
-	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-		zlog_debug("%s: Checking if tier 2 timer needs to be started for %s",
-			   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
-
-	/*
-	 * If there's no multihop peer in this VRF or
-	 * if the tier2 timer has been started for this afi-safi or
-	 * if select_defer_tier2 timer was not started since it was
-	 * not required (This happens when multihop peers comeup before
-	 * directly connected peers) and if select_defer_over_tier2 was
-	 * set to true in bgp_gr_check_path_select()
-	 * there's nothing to do.
-	 */
-	if (!bgp->gr_multihop_peer_exists || bgp->gr_info[afi][safi].select_defer_tier2_required ||
-	    bgp->gr_info[afi][safi].select_defer_over_tier2)
-		return;
-
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-		if (!PEER_IS_MULTIHOP(peer))
-			continue;
-
-		if ((!peer->afc[afi][safi]) || !CHECK_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE) ||
-		    CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) ||
-		    !CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-			continue;
-
-		/*
-		 * Multihop peer has this GR AFI SAFI enabled. If
-		 * all the directly connected peers with this afi-safi
-		 * enabled, did not come up, then tier1 timer will
-		 * expire.
-		 *
-		 * But tier2 GR timer is started only after all the
-		 * directly connected peers come up.
-		 * So in case where all directly connected peers with
-		 * this afi-safi enabled did not come up, we did not
-		 * start tier2 GR timer even though multihop peer exists and
-		 * has this afi-safi enabled.
-		 *
-		 * So start the tier2 timer here.
-		 */
-		if (bgp->gr_info[afi][safi].select_defer_over)
-			bgp_start_tier2_deferral_timer(bgp, afi, safi);
 	}
 }
 

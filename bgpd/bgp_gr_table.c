@@ -25,6 +25,15 @@ bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait
 	return false;
 }
 
+enum bgp_gr_wait_end bgp_gr_wait_end(bool first_tier_over, const struct bgp_gr_awaited *awaited)
+{
+	if (!awaited->direct && !awaited->multihop)
+		return BGP_GR_WAIT_ENDS;
+	if (first_tier_over || awaited->direct)
+		return BGP_GR_WAIT_GOES_ON;
+	return BGP_GR_FIRST_TIER_ENDS;
+}
+
 /*
  * What keeps the wait of a table open, whoever ended its last part: the
  * neighbors, a route left to select or one that zebra has not answered for, or
