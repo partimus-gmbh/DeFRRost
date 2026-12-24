@@ -55,7 +55,7 @@ struct nhg_fib {
 	 * When the kernel last dropped the object, or may have, in the numbers
 	 * of the requests for routes. 0: never.
 	 */
-	uint32_t lost_at;
+	uint64_t lost_at;
 };
 
 /* What zebra knows of the dataplane's object under a group's id. */

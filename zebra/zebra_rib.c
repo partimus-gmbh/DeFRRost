@@ -793,8 +793,7 @@ static int rib_can_delete_dest(rib_dest_t *dest)
 	return 1;
 }
 
-void zebra_rib_evaluate_rn_nexthops(struct route_node *rn, uint32_t seq,
-				    bool rt_delete)
+void zebra_rib_evaluate_rn_nexthops(struct route_node *rn, uint64_t seq, bool rt_delete)
 {
 	rib_dest_t *dest = rib_dest_from_rnode(rn);
 	struct rib_table_info *info = srcdest_rnode_table_info(rn);
@@ -908,12 +907,11 @@ void zebra_rib_evaluate_rn_nexthops(struct route_node *rn, uint32_t seq,
 			next = rnh_list_next(&dest->nht, rnh);
 
 			if (IS_ZEBRA_DEBUG_NHT_DETAILED)
-				zlog_debug(
-					"(%s:%u:%u)%pRN has Nexthop (%s:%u:%u)%pRN depending on it, evaluating %u:%u",
-					zvrf_name(info->zvrf), zvrf_id(info->zvrf),
-					info->table_id, rn, zvrf_name(zvrf),
-					zvrf_id(zvrf), zvrf->table_id, rnh->node,
-					seq, rnh->seqno);
+				zlog_debug("(%s:%u:%u)%pRN has Nexthop (%s:%u:%u)%pRN depending on it, evaluating %" PRIu64
+					   ":%" PRIu64,
+					   zvrf_name(info->zvrf), zvrf_id(info->zvrf),
+					   info->table_id, rn, zvrf_name(zvrf), zvrf_id(zvrf),
+					   zvrf->table_id, rnh->node, seq, rnh->seqno);
 
 			/*
 			 * If we have evaluated this node on this pass
@@ -2021,7 +2019,7 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 	bool is_update = false;
 	enum dplane_op_e op;
 	enum zebra_dplane_result status;
-	uint32_t seq, old_seq;
+	uint64_t seq, old_seq;
 	rib_dest_t *dest;
 	bool fib_changed = false;
 	struct rib_table_info *info;
@@ -2114,7 +2112,8 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 		}
 	} else {
 		if (IS_ZEBRA_DEBUG_DPLANE_DETAIL)
-			zlog_debug("(%s:%u:%u):%pRN No entry owns dplane result, op %s result %s seq %u old_seq %u: superseded or unlinked",
+			zlog_debug("(%s:%u:%u):%pRN No entry owns dplane result, op %s result %s seq %" PRIu64
+				   " old_seq %" PRIu64 ": superseded or unlinked",
 				   VRF_LOGNAME(vrf), dplane_ctx_get_vrf(ctx),
 				   dplane_ctx_get_table(ctx), rn, dplane_op2str(op),
 				   dplane_res2str(status), seq, old_seq);
@@ -2128,7 +2127,8 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 		 * for an install old_re is legitimately NULL.
 		 */
 		if (is_update && old_seq != 0 && IS_ZEBRA_DEBUG_DPLANE_DETAIL)
-			zlog_debug("(%s:%u:%u):%pRN No entry owns the old side of dplane result, op %s old_seq %u: unlinked while in flight",
+			zlog_debug("(%s:%u:%u):%pRN No entry owns the old side of dplane result, op %s old_seq %" PRIu64
+				   ": unlinked while in flight",
 				   VRF_LOGNAME(vrf), dplane_ctx_get_vrf(ctx),
 				   dplane_ctx_get_table(ctx), rn, dplane_op2str(op), old_seq);
 	}

@@ -4185,19 +4185,13 @@ struct interface *zebra_nhg_walk_interface(struct nhg_walk *walk, const struct n
 	return device->ifp;
 }
 
-/* seq is a number zebra_router_get_next_sequence() gave before it gave the other. 0: never */
-static bool sequence_is_before(uint32_t seq, uint32_t other)
-{
-	return other && (int32_t)(seq - other) < 0;
-}
-
 /*
  * The kernel dropped, or may have dropped, what the entry has there after the
  * request for a route with this number: it has the route no more by it.
  */
-bool zebra_nhg_lost_since(struct nhg_hash_entry *nhe, uint32_t asked)
+bool zebra_nhg_lost_since(struct nhg_hash_entry *nhe, uint64_t asked)
 {
-	return sequence_is_before(asked, zebra_nhg_resolve(nhe)->fib.lost_at);
+	return asked < zebra_nhg_resolve(nhe)->fib.lost_at;
 }
 
 /*
@@ -4216,7 +4210,7 @@ void zebra_nhg_route_refused(struct nhg_hash_entry *nhe)
  * unlike nexthop objects (fib_sync_down_dev() in net/ipv4/fib_semantics.c,
  * fib6_ifdown() in net/ipv6/route.c).
  */
-bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *nhe, uint32_t asked)
+bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *nhe, uint64_t asked)
 {
 	bool objects = g_nexthops_enabled && (!proto_nexthops_only || PROTO_OWNED(nhe));
 	const struct interface *ifp;
@@ -4255,7 +4249,7 @@ bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *
  * never had one (fib_inetaddr_event() in net/ipv4/fib_frontend.c).
  */
 bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe,
-				      int family, uint32_t given_at)
+				      int family, uint64_t given_at)
 {
 	bool object = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_RECEIVED_FROM_EXTERNAL);
 	const struct zebra_if *zif;
@@ -4270,8 +4264,7 @@ bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_ha
 		if (!device_keeps_nexthop(ifp, object))
 			continue;
 		zif = ifp->info;
-		if (family != AF_INET || object || !zif ||
-		    !sequence_is_before(given_at, zif->ipv4_lost_at) ||
+		if (family != AF_INET || object || !zif || given_at >= zif->ipv4_lost_at ||
 		    if_has_connected_with_family(ifp, AF_INET))
 			return true;
 	}

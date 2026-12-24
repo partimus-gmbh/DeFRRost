@@ -53,7 +53,7 @@ struct rnh {
 	afi_t afi;
 	safi_t safi;
 
-	uint32_t seqno;
+	uint64_t seqno;
 
 	/* the lifetime id of the client's last register, echoed in every answer */
 	uint64_t id;
@@ -181,7 +181,7 @@ struct route_entry {
 #define ROUTE_ENTRY_KERNEL_CONNECTED 0x200
 
 	/* Sequence value incremented for each dataplane operation */
-	uint32_t dplane_sequence;
+	uint64_t dplane_sequence;
 
 	/* Source protocol instance */
 	uint16_t instance;
@@ -206,7 +206,7 @@ struct route_entry {
 	 * When zebra got the entry, of zebra_router_get_next_sequence(). What
 	 * a device lost before that took nothing from it.
 	 */
-	uint32_t given_at;
+	uint64_t given_at;
 
 	struct re_opaque *opaque;
 };
@@ -532,8 +532,7 @@ extern struct route_table *rib_tables_iter_next(rib_tables_iter_t *iter);
 
 extern uint8_t route_distance(int type);
 
-extern void zebra_rib_evaluate_rn_nexthops(struct route_node *rn, uint32_t seq,
-					   bool rt_delete);
+extern void zebra_rib_evaluate_rn_nexthops(struct route_node *rn, uint64_t seq, bool rt_delete);
 
 extern void rib_update_handle_vrf_all(enum rib_update_event event, int rtype);
 int zebra_show_metaq_counter(struct vty *vty, bool uj);
