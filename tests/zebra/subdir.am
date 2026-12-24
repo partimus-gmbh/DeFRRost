@@ -888,7 +888,10 @@ endif
 tests_zebra_test_zebra_services_entry_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_services_entry_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_services_entry_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zfdb_kick_entry \
-	-Wl,--wrap=dplane_bridge_local_mac_update -Wl,--wrap=dplane_fdb_read_specific_mac
+	-Wl,--wrap=dplane_bridge_local_mac_update -Wl,--wrap=dplane_fdb_read_specific_mac \
+	-Wl,--wrap=dplane_tc_qdisc_install -Wl,--wrap=dplane_tc_filter_add \
+	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=zebra_tc_filters_known \
+	-Wl,--wrap=zebra_tc_filters_known_on
 tests_zebra_test_zebra_services_entry_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT) zebra/zebra_services.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

@@ -31,3 +31,26 @@ TestZebraServicesEntry.okfail("another one is wanted")
 TestZebraServicesEntry.okfail("it is not, and the add is out")
 TestZebraServicesEntry.okfail("the add nobody wants is done")
 TestZebraServicesEntry.okfail("an address of the set is seen")
+TestZebraServicesEntry.okfail(
+    "a left filter, the bridge is the SVI: it stays until the configuration is there"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter, the bridge is the SVI: it stays until all filters are read"
+)
+TestZebraServicesEntry.okfail("a left filter, the bridge is the SVI: then it goes")
+TestZebraServicesEntry.okfail(
+    "a left filter, the bridge is the SVI: nothing of it is left to know"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter, the SVI is above the bridge: it stays until the configuration is there"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter, the SVI is above the bridge: it stays until all filters are read"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter, the SVI is above the bridge: then it goes"
+)
+TestZebraServicesEntry.okfail(
+    "a left filter, the SVI is above the bridge: nothing of it is left to know"
+)
+TestZebraServicesEntry.okfail("a left filter on no SVI: it stays")
