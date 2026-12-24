@@ -31,6 +31,7 @@ extern "C" {
 struct zebra_l2info_brslave {
 	ifindex_t bridge_ifindex; /* Bridge Master */
 	struct interface *br_if;  /* Pointer to master, see zebra_l2_port_bridge_set() */
+	uint32_t entered;	  /* number of the port's stay in br_if, no two are the same */
 };
 
 /* the ports of a bridge, by ifindex */

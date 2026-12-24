@@ -109,13 +109,14 @@ extern struct zebra_evpn *zfdb_br_listener(const struct interface *br_if, vlanid
 
 /*
  * The bridge's row of the MAC may have to be another one. unlearn: it has to
- * go from this port. read_again: a read said something that cannot count yet.
+ * go from this port, if that is in the bridge. read_again: a read said
+ * something that cannot count yet.
  */
 extern void zfdb_br_kick(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac,
-			 ifindex_t unlearn, bool read_again);
+			 const struct interface *unlearn, bool read_again);
 /* The same at the instance's place. make: also if zebra has written no row there */
 extern void zfdb_br_kick_mac(const struct zevpn_binding *binding, const struct ethaddr *mac,
-			     ifindex_t unlearn, bool make);
+			     const struct interface *unlearn, bool make);
 /* The same for each row zebra has written in the VLAN, or in the bridge */
 extern void zfdb_br_kick_vlan(const struct interface *br_if, vlanid_t vlan);
 extern void zfdb_br_kick_bridge(const struct interface *br_if);
