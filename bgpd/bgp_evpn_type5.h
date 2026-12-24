@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The EVPN IP prefix route (type 5) that a tenant makes from a source, a path
+ * of its IPv4 or IPv6 unicast table: whether the source should have one, and
+ * what that asks of the route it has. Both answers are pure functions of
+ * their arguments, tests/bgpd/test_bgp_evpn_type5_step.c runs them over every
+ * combination. bgp_evpn.c reads the facts and does the steps.
+ */
+
+#ifndef _FRR_BGP_EVPN_TYPE5_H
+#define _FRR_BGP_EVPN_TYPE5_H
+
+/* Which paths of a family are sources: none, the selected one, every one. */
+enum bgp_evpn_type5_mode {
+	BGP_EVPN_TYPE5_OFF,
+	BGP_EVPN_TYPE5_BEST_PATH,
+	BGP_EVPN_TYPE5_GATEWAY,
+	BGP_EVPN_TYPE5_MODES,
+};
+
+/* What decides over a source, but for the export map, which is asked last. */
+struct bgp_evpn_type5_facts {
+	/* no EVPN instance, or it or the tenant's instance is being deleted */
+	bool ending;
+	enum bgp_evpn_type5_mode mode;
+	/* removed, kept for its history, or damped */
+	bool unusable;
+	/* announces its prefix as unreachable */
+	bool unreachable;
+	/* suppressed by an aggregate */
+	bool suppressed;
+	bool selected;
+	/* imported from EVPN and so no route of the tenant's own */
+	bool evpn_import;
+	/* the tenant has a live L3VNI and an RD */
+	bool l3vni;
+};
+
+/*
+ * Whether the source of facts should have a route. map_denies, which can be
+ * NULL, is called with arg only for a source that everything else lets pass.
+ */
+extern bool bgp_evpn_type5_wanted(const struct bgp_evpn_type5_facts *facts,
+				  bool (*map_denies)(void *arg), void *arg);
+
+/* The route that a source has: the live one, else the removed one in the wanted place. */
+enum bgp_evpn_type5_found {
+	BGP_EVPN_TYPE5_NONE,
+	/* live, in the wanted place, as it would be written now */
+	BGP_EVPN_TYPE5_SAME,
+	/* live, in the wanted place, with another attribute, label or path id */
+	BGP_EVPN_TYPE5_DIFFERENT,
+	/* live, under another RD or in the table of another instance */
+	BGP_EVPN_TYPE5_ELSEWHERE,
+	/* in the wanted place, removed and not reaped yet */
+	BGP_EVPN_TYPE5_REMOVED,
+	BGP_EVPN_TYPE5_FOUNDS,
+};
+
+enum bgp_evpn_type5_action {
+	BGP_EVPN_TYPE5_KEEP,
+	BGP_EVPN_TYPE5_MAKE,
+	BGP_EVPN_TYPE5_WRITE,
+	BGP_EVPN_TYPE5_REMOVE,
+	/* remove it, then look again: a source has one live route at most */
+	BGP_EVPN_TYPE5_REMOVE_AND_LOOK,
+	/* restore it and write it */
+	BGP_EVPN_TYPE5_RESTORE,
+};
+
+extern enum bgp_evpn_type5_action bgp_evpn_type5_step(bool wanted, enum bgp_evpn_type5_found found);
+
+#endif /* _FRR_BGP_EVPN_TYPE5_H */

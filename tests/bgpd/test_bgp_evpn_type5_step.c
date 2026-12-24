@@ -5,8 +5,8 @@
 
 /*
  * The EVPN IP prefix route (type 5) of a source, a path of a tenant's unicast
- * table: whether it is due (type5_wish()), and what to do with the one that is
- * there (type5_step()). Both are pure.
+ * table: whether it is due (bgp_evpn_type5_wanted()), and what to do with the one
+ * that is there (bgp_evpn_type5_step()). Both are pure.
  *
  * The question is asked over every combination of its facts and compared with
  * a second statement of the rules.
@@ -37,98 +37,15 @@
 
 #include <zebra.h>
 
-/* The rules */
-
-enum type5_mode {
-	MODE_OFF,
-	MODE_BEST_PATH,
-	MODE_GATEWAY,
-	MODE_MAX,
-};
-
-struct type5_facts {
-	bool ending; /* no EVPN instance, or it or the tenant's is deleted */
-	enum type5_mode mode;
-	bool unusable;	  /* removed, history or damped */
-	bool unreachable; /* announces its prefix as unreachable */
-	bool suppressed;  /* by an aggregate */
-	bool selected;
-	bool evpn_import; /* imported from EVPN, no route of the tenant's own */
-	bool l3vni;	  /* the tenant has a live L3VNI and an RD */
-	bool map_denies;  /* the export map, asked last */
-};
-
-enum type5_wish {
-	WISH_NONE,
-	WISH_ROUTE,
-};
+#include "bgpd/bgp_evpn_type5.h"
 
 static unsigned int map_asked;
 
-static bool map_denies(const struct type5_facts *f)
+/* The export map, arg is whether it denies the source. */
+static bool map_denies(void *arg)
 {
 	map_asked++;
-	return f->map_denies;
-}
-
-static enum type5_wish type5_wish(const struct type5_facts *f)
-{
-	if (f->ending)
-		return WISH_NONE;
-	if (f->mode == MODE_OFF)
-		return WISH_NONE;
-	if (f->unusable || f->unreachable)
-		return WISH_NONE;
-	if (f->suppressed)
-		return WISH_NONE;
-	if (f->mode == MODE_BEST_PATH && !f->selected)
-		return WISH_NONE;
-	if (f->evpn_import)
-		return WISH_NONE;
-	if (!f->l3vni)
-		return WISH_NONE;
-	if (map_denies(f))
-		return WISH_NONE;
-	return WISH_ROUTE;
-}
-
-/* The route of a source as the lookup finds it */
-enum type5_found {
-	FOUND_NONE,
-	FOUND_SAME,	 /* live, in its place, with the value of the source */
-	FOUND_DIFFERENT, /* live, in its place, with another value */
-	FOUND_ELSEWHERE, /* live, under another RD or in another instance */
-	FOUND_REMOVED,	 /* in its place, removed and not reaped */
-	FOUND_MAX,
-};
-
-enum type5_action {
-	DO_NOTHING,
-	DO_MAKE,
-	DO_WRITE,
-	DO_REMOVE,
-	DO_REMOVE_AND_LOOK, /* removed there, then the next lookup decides */
-	DO_RESTORE,	    /* and write */
-};
-
-static enum type5_action type5_step(enum type5_wish wish, enum type5_found found)
-{
-	switch (found) {
-	case FOUND_NONE:
-		return wish == WISH_ROUTE ? DO_MAKE : DO_NOTHING;
-	case FOUND_SAME:
-		return wish == WISH_ROUTE ? DO_NOTHING : DO_REMOVE;
-	case FOUND_DIFFERENT:
-		return wish == WISH_ROUTE ? DO_WRITE : DO_REMOVE;
-	case FOUND_ELSEWHERE:
-		return wish == WISH_ROUTE ? DO_REMOVE_AND_LOOK : DO_REMOVE;
-	case FOUND_REMOVED:
-		return wish == WISH_ROUTE ? DO_RESTORE : DO_NOTHING;
-	case FOUND_MAX:
-		break;
-	}
-	assert(!"a state of the route that is none");
-	return DO_NOTHING;
+	return *(bool *)arg;
 }
 
 /* The question over every combination of its facts */
@@ -160,15 +77,15 @@ static const char *const line_names[LINE_COUNT] = {
 	[LINE_MAP] = "the export map",
 };
 
-static enum type5_wish wish_without(struct type5_facts f, enum line line)
+static bool wanted_without(struct bgp_evpn_type5_facts f, bool denies, enum line line)
 {
 	switch (line) {
 	case LINE_ENDING:
 		f.ending = false;
 		break;
 	case LINE_MODE_OFF:
-		if (f.mode == MODE_OFF)
-			f.mode = MODE_GATEWAY;
+		if (f.mode == BGP_EVPN_TYPE5_OFF)
+			f.mode = BGP_EVPN_TYPE5_GATEWAY;
 		break;
 	case LINE_UNUSABLE:
 		f.unusable = false;
@@ -189,13 +106,13 @@ static enum type5_wish wish_without(struct type5_facts f, enum line line)
 		f.l3vni = true;
 		break;
 	case LINE_MAP:
-		f.map_denies = false;
+		denies = false;
 		break;
 	case LINE_ALL_THERE:
 	case LINE_COUNT:
 		break;
 	}
-	return type5_wish(&f);
+	return bgp_evpn_type5_wanted(&f, map_denies, &denies);
 }
 
 /*
@@ -209,9 +126,9 @@ static unsigned int question_errors(enum line line)
 	unsigned int errors = 0;
 
 	for (unsigned int bits = 0; bits < 1U << 8; bits++) {
-		for (int mode = MODE_OFF; mode < MODE_MAX; mode++) {
+		for (int mode = BGP_EVPN_TYPE5_OFF; mode < BGP_EVPN_TYPE5_MODES; mode++) {
 			/* the bits in the order of the fields, each set one a reason for none */
-			struct type5_facts f = {
+			struct bgp_evpn_type5_facts f = {
 				.ending = bits & 1,
 				.mode = mode,
 				.unusable = bits & 2,
@@ -220,14 +137,13 @@ static unsigned int question_errors(enum line line)
 				.selected = !(bits & 16),
 				.evpn_import = bits & 32,
 				.l3vni = !(bits & 64),
-				.map_denies = bits & 128,
 			};
-			unsigned int against = mode == MODE_GATEWAY ? bits & ~16U : bits;
-			bool asks_map = mode != MODE_OFF && (against & 127) == 0;
-			bool due = mode != MODE_OFF && against == 0;
+			unsigned int against = mode == BGP_EVPN_TYPE5_GATEWAY ? bits & ~16U : bits;
+			bool asks_map = mode != BGP_EVPN_TYPE5_OFF && (against & 127) == 0;
+			bool due = mode != BGP_EVPN_TYPE5_OFF && against == 0;
 
 			map_asked = 0;
-			if ((wish_without(f, line) == WISH_ROUTE) != due)
+			if (wanted_without(f, bits & 128, line) != due)
 				errors++;
 			else if (line == LINE_ALL_THERE && map_asked != asks_map)
 				errors++;
@@ -368,69 +284,69 @@ static struct route *source_route(struct world *w)
 	return live ? live : removed;
 }
 
-static enum type5_found found_state(const struct world *w, const struct route *r)
+static enum bgp_evpn_type5_found found_state(const struct world *w, const struct route *r)
 {
 	if (!r)
-		return FOUND_NONE;
+		return BGP_EVPN_TYPE5_NONE;
 	if (!r->live)
-		return FOUND_REMOVED;
+		return BGP_EVPN_TYPE5_REMOVED;
 	if (!in_place(w, r))
-		return FOUND_ELSEWHERE;
+		return BGP_EVPN_TYPE5_ELSEWHERE;
 	if (r->value == w->value || fault == FAULT_SAME_WITHOUT_VALUE)
-		return FOUND_SAME;
-	return FOUND_DIFFERENT;
+		return BGP_EVPN_TYPE5_SAME;
+	return BGP_EVPN_TYPE5_DIFFERENT;
 }
 
-static enum type5_wish source_wish(const struct world *w)
+static bool source_wanted(const struct world *w)
 {
-	struct type5_facts f = {
-		.mode = MODE_GATEWAY,
+	struct bgp_evpn_type5_facts f = {
+		.mode = BGP_EVPN_TYPE5_GATEWAY,
 		.suppressed = !w->passes,
 		.l3vni = w->l3vni,
 	};
 
-	return type5_wish(&f);
+	return bgp_evpn_type5_wanted(&f, NULL, NULL);
 }
 
 /* The pass over the prefix. Returns the number of changes. */
 static unsigned int pass(struct world *w)
 {
 	unsigned int changes = 0;
-	enum type5_action action;
+	enum bgp_evpn_type5_action action;
 	struct route *r;
 
 	if (!w->source)
 		return 0;
 	do {
 		r = source_route(w);
-		action = type5_step(source_wish(w), found_state(w, r));
-		changes += action != DO_NOTHING;
+		action = bgp_evpn_type5_step(source_wanted(w), found_state(w, r));
+		changes += action != BGP_EVPN_TYPE5_KEEP;
 		switch (action) {
-		case DO_NOTHING:
+		case BGP_EVPN_TYPE5_KEEP:
 			break;
-		case DO_MAKE:
+		case BGP_EVPN_TYPE5_MAKE:
 			route_make(w, true);
 			break;
-		case DO_WRITE:
+		case BGP_EVPN_TYPE5_WRITE:
 			r->value = w->value;
 			break;
-		case DO_RESTORE:
+		case BGP_EVPN_TYPE5_RESTORE:
 			r->live = true;
 			if (fault != FAULT_RESTORE_WITHOUT_WRITE)
 				r->value = w->value;
 			break;
-		case DO_REMOVE_AND_LOOK:
+		case BGP_EVPN_TYPE5_REMOVE_AND_LOOK:
 			if (fault == FAULT_MAKE_BESIDE_ELSEWHERE) {
 				route_make(w, true);
 				return changes;
 			}
 			r->live = false;
 			break;
-		case DO_REMOVE:
+		case BGP_EVPN_TYPE5_REMOVE:
 			r->live = false;
 			break;
 		}
-	} while (action == DO_REMOVE_AND_LOOK);
+	} while (action == BGP_EVPN_TYPE5_REMOVE_AND_LOOK);
 	return changes;
 }
 
@@ -714,21 +630,22 @@ static void print_trail(enum invariant found, unsigned int length)
 		printf(" %s%s", event_names[trail[i]], i + 1 < length ? "," : "\n");
 }
 
-/* Every pair of a wish and a found route, written by hand. */
+/* Every answer with every found route, written by hand. */
 static bool step_table(void)
 {
-	static const enum type5_action table[FOUND_MAX][2] = {
-		[FOUND_NONE] = { DO_NOTHING, DO_MAKE },
-		[FOUND_SAME] = { DO_REMOVE, DO_NOTHING },
-		[FOUND_DIFFERENT] = { DO_REMOVE, DO_WRITE },
-		[FOUND_ELSEWHERE] = { DO_REMOVE, DO_REMOVE_AND_LOOK },
-		[FOUND_REMOVED] = { DO_NOTHING, DO_RESTORE },
+	static const enum bgp_evpn_type5_action table[BGP_EVPN_TYPE5_FOUNDS][2] = {
+		[BGP_EVPN_TYPE5_NONE] = { BGP_EVPN_TYPE5_KEEP, BGP_EVPN_TYPE5_MAKE },
+		[BGP_EVPN_TYPE5_SAME] = { BGP_EVPN_TYPE5_REMOVE, BGP_EVPN_TYPE5_KEEP },
+		[BGP_EVPN_TYPE5_DIFFERENT] = { BGP_EVPN_TYPE5_REMOVE, BGP_EVPN_TYPE5_WRITE },
+		[BGP_EVPN_TYPE5_ELSEWHERE] = { BGP_EVPN_TYPE5_REMOVE,
+					       BGP_EVPN_TYPE5_REMOVE_AND_LOOK },
+		[BGP_EVPN_TYPE5_REMOVED] = { BGP_EVPN_TYPE5_KEEP, BGP_EVPN_TYPE5_RESTORE },
 	};
 	bool ok = true;
 
-	for (int found = 0; found < FOUND_MAX; found++)
-		for (int wish = WISH_NONE; wish <= WISH_ROUTE; wish++)
-			ok = type5_step(wish, found) == table[found][wish] && ok;
+	for (int found = 0; found < BGP_EVPN_TYPE5_FOUNDS; found++)
+		for (int wanted = 0; wanted <= 1; wanted++)
+			ok = bgp_evpn_type5_step(wanted, found) == table[found][wanted] && ok;
 	return ok;
 }
 
