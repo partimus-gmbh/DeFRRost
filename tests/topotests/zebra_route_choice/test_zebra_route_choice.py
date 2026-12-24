@@ -199,6 +199,32 @@ def test_routes_come_while_the_link_is_down(router, name):
 
 
 @each_router
+def test_routes_are_sent_again_while_the_link_is_down(router, name):
+    "Some as they were, others without the next hop over that link"
+    again = {
+        prefix: ROUTES[prefix] for prefix in ROUTES if "permitted" in ROUTES[prefix][0]
+    }
+    without = {
+        "203.0.113.13/32": ("nexthop 10.0.2.2", {1}),
+        "2001:db8:100::13/128": ("nexthop 2001:db8:2::2", {1}),
+    }
+    routes = {**again, **without}
+    router.cmd_raises("ip link set %s-eth0 down" % name)
+    _go_as_said(router, routes, "the link is down", up=(1,))
+    # zebra has taken the others when it has the last one
+    last = {
+        "203.0.113.30/32": ("nexthop 10.0.2.2", {1}),
+        "2001:db8:100::30/128": ("nexthop 2001:db8:2::2", {1}),
+    }
+    for prefix, (over, _) in {**routes, **last}.items():
+        _install(router, prefix, over)
+    _go_as_said(router, {**routes, **last}, "sent again while the link is down", (1,))
+    router.cmd_raises("ip link set %s-eth0 up" % name)
+    _go_as_said(router, routes, "the link comes after they were sent again")
+    _stay(router, routes, "the link comes after they were sent again")
+
+
+@each_router
 def test_a_route_that_is_not_chosen_is_no_work(router, name):
     "A route of distance 255 is never chosen, also when it is to go before others"
     prefix = "203.0.113.200/32"

@@ -88,6 +88,9 @@ static const char *const addresses[2][DEVICES] = {
 /* one more, in a subnet of its own */
 static const char *const more_addresses[2] = { "192.0.2.129", "2001:db8:c::1" };
 
+/* The subnets of the first, a protocol has a route for them too. */
+static const char *const subnets[2] = { "192.0.2.0/25", "2001:db8:a::/64" };
+
 /* the prefix every case is about */
 static const char *const subjects[2] = { "203.0.113.7/32", "2001:db8:7::7/128" };
 static afi_t afi;
@@ -144,10 +147,24 @@ void __wrap_zebra_dplane_init(int (*results_fp)(struct dplane_ctx_list_head *))
 	results = results_fp;
 }
 
+/* how often zebra looked for the next hops of the daemon's route */
+static unsigned int decisions;
+
+int __wrap_nexthop_active_update(struct route_node *rn, struct route_entry *re,
+				 struct route_entry *old_re)
+{
+	if (re->type == ZEBRA_ROUTE_BGP && prefix_same(&rn->p, &subject))
+		decisions++;
+	return __real_nexthop_active_update(rn, re, old_re);
+}
+
 route_map_result_t __wrap_zebra_route_map_check(afi_t family, struct route_entry *re,
 						const struct prefix *p, struct nexthop *nexthop,
 						struct zebra_vrf *zvrf)
 {
+	/* the device of a gateway alone is not known while there is no way to it */
+	if (!nexthop->ifindex)
+		return RMAP_PERMITMATCH;
 	return CHECK_FLAG(denied, DEVICE_BIT(nexthop->ifindex - IFINDEX(0))) ? RMAP_DENYMATCH
 									     : RMAP_PERMITMATCH;
 }
@@ -393,17 +410,27 @@ static void link_changes(enum device device, bool up)
 	}
 }
 
+/* the daemon names the gateways alone, the device is that of their subnet */
+static bool gateways_alone;
+
 static struct nexthop *gateway_on(enum device device)
 {
+	struct nexthop *nexthop;
 	struct ipaddr addr;
 
 	assert(str2ipaddr(addresses[V6][device], &addr) == 0);
 	if (V6) {
 		addr.ipaddr_v6.s6_addr[15]++;
-		return nexthop_from_ipv6_ifindex(&addr.ipaddr_v6, IFINDEX(device), VRF_DEFAULT);
+		nexthop = nexthop_from_ipv6(&addr.ipaddr_v6, VRF_DEFAULT);
+	} else {
+		addr.ipaddr_v4.s_addr = htonl(ntohl(addr.ipaddr_v4.s_addr) + 1);
+		nexthop = nexthop_from_ipv4(&addr.ipaddr_v4, NULL, VRF_DEFAULT);
 	}
-	addr.ipaddr_v4.s_addr = htonl(ntohl(addr.ipaddr_v4.s_addr) + 1);
-	return nexthop_from_ipv4_ifindex(&addr.ipaddr_v4, NULL, IFINDEX(device), VRF_DEFAULT);
+	if (!gateways_alone) {
+		nexthop->type = V6 ? NEXTHOP_TYPE_IPV6_IFINDEX : NEXTHOP_TYPE_IPV4_IFINDEX;
+		nexthop->ifindex = IFINDEX(device);
+	}
+	return nexthop;
 }
 
 static void gateways_on(struct nexthop_group *nhg, devices_t by)
@@ -602,6 +629,116 @@ static bool denied_without_a_carrier(void)
 	return good;
 }
 
+/* The daemon sends the route again while the link of a next hop is down. */
+static bool sent_again_while_down(void)
+{
+	bool good;
+
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(BOTH));
+	link_changes(A, false);
+	assert(rest());
+	daemon_sends(BOTH, 0);
+	good = rest() && goes_by(DEVICE_BIT(B));
+	link_changes(A, true);
+	good = rest() && good && goes_by(BOTH);
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* It sends the route again without the next hop whose link is down. */
+static bool taken_back_while_down(void)
+{
+	bool good;
+
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(BOTH));
+	link_changes(A, false);
+	assert(rest());
+	daemon_sends(DEVICE_BIT(B), 0);
+	good = rest() && goes_by(DEVICE_BIT(B));
+	link_changes(A, true);
+	good = rest() && good && goes_by(DEVICE_BIT(B));
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* It sends the route again without the next hop that the map denied, the map then permits it. */
+static bool taken_back_while_denied(void)
+{
+	bool good;
+
+	denied = DEVICE_BIT(A);
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(DEVICE_BIT(B)));
+	daemon_sends(DEVICE_BIT(B), 0);
+	good = rest() && goes_by(DEVICE_BIT(B));
+	denied = 0;
+	rib_update(RIB_UPDATE_RMAP_CHANGE, ZEBRA_ROUTE_BGP);
+	good = rest() && good && goes_by(DEVICE_BIT(B));
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/*
+ * The route is for a subnet that is connected, by a gateway in it. The other
+ * device that comes does not make it a way to its own gateway.
+ */
+static bool own_subnet_waits_for_nothing(void)
+{
+	bool good;
+
+	assert(str2prefix(subnets[V6], &subject));
+	daemon_sends(DEVICE_BIT(A), 0);
+	assert(rest() && decisions);
+	link_changes(B, false);
+	assert(rest());
+	decisions = 0;
+	link_changes(B, true);
+	good = rest() && !decisions;
+	if (!good)
+		printf("  decided %u times\n", decisions);
+	rib_delete(afi, SAFI_UNICAST, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 0, &subject, NULL, NULL, 0,
+		   RT_TABLE_MAIN, 0, 0, false);
+	assert(rest());
+	assert(str2prefix(subjects[V6], &subject));
+	return good;
+}
+
+/* It sends the route again after the map changed, zebra has not looked at the old one since. */
+static bool sent_again_when_denied(void)
+{
+	bool good;
+
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(BOTH));
+	denied = DEVICE_BIT(A);
+	daemon_sends(BOTH, 0);
+	good = rest() && goes_by(DEVICE_BIT(B));
+	denied = 0;
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* The same while the link of that next hop is down. */
+static bool denied_and_sent_again_while_down(void)
+{
+	bool good;
+
+	daemon_sends(BOTH, 0);
+	assert(rest() && goes_by(BOTH));
+	link_changes(A, false);
+	assert(rest());
+	denied = DEVICE_BIT(A);
+	daemon_sends(BOTH, 0);
+	good = rest() && goes_by(DEVICE_BIT(B));
+	link_changes(A, true);
+	good = rest() && good && goes_by(DEVICE_BIT(B));
+	denied = 0;
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
 static bool comes_back_with_the_link(devices_t by)
 {
 	bool good;
@@ -614,6 +751,37 @@ static bool comes_back_with_the_link(devices_t by)
 	link_changes(A, true);
 	good = rest() && good && goes_by(by);
 	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* Another program's objects: the kernel drops them with the link, zebra puts them back. */
+static bool objects_of_others(void)
+{
+	struct nh_grp group[DEVICES] = { { .id = 5000 + A }, { .id = 5000 + B } };
+	enum device device;
+	bool good;
+
+	for (device = 0; device < DEVICES; device++) {
+		*object_by(group[device].id) = DEVICE_BIT(device);
+		zebra_nhg_kernel_find(group[device].id, gateway_on(device), NULL, 0, VRF_DEFAULT,
+				      afi, ZEBRA_ROUTE_KERNEL, true, NULL);
+	}
+	*object_by(6000) = BOTH;
+	zebra_nhg_kernel_find(6000, NULL, group, DEVICES, VRF_DEFAULT, afi, ZEBRA_ROUTE_KERNEL,
+			      true, NULL);
+	assert(rest());
+	link_changes(A, false);
+	good = rest() && *object_by(6000) == DEVICE_BIT(B);
+	link_changes(A, true);
+	good = rest() && good && *object_by(6000) == BOTH &&
+	       *object_by(group[A].id) == DEVICE_BIT(A);
+	if (!good)
+		printf("  the group by 0x%x, its member by 0x%x\n", *object_by(6000),
+		       *object_by(group[A].id));
+	zebra_nhg_kernel_del(6000, VRF_DEFAULT);
+	for (device = 0; device < DEVICES; device++)
+		zebra_nhg_kernel_del(group[device].id, VRF_DEFAULT);
+	assert(rest());
 	return good;
 }
 
@@ -703,6 +871,16 @@ static bool own_route_after(devices_t by, const enum kernel_event *row)
 	if (entry())
 		route_goes(ZEBRA_ROUTE_KERNEL);
 	return good;
+}
+
+static void addresses_are_configured(bool configured)
+{
+	struct connected *ifc;
+	enum device device;
+
+	for (device = 0; device < DEVICES; device++)
+		frr_each (if_connected, devices[device]->connected, ifc)
+			COND_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED, configured);
 }
 
 static bool own_routes(devices_t by)
@@ -1040,9 +1218,24 @@ static void every_case(const char *mode)
 	says(mode, "denied, sent while the link is down", sent_while_down(DEVICE_BIT(A)));
 	says(mode, "denied while the link is down", denied_while_down());
 	says(mode, "denied on a device without a carrier", denied_without_a_carrier());
+	says(mode, "sent again while the link is down", sent_again_while_down());
+	gateways_alone = true;
+	says(mode, "by the gateways alone, the link flaps", comes_back_with_the_link(BOTH));
+	says(mode, "by the gateways alone, sent while the link is down", sent_while_down(0));
+	says(mode, "by the gateways alone, sent again while the link is down",
+	     sent_again_while_down());
+	gateways_alone = false;
+	says(mode, "sent again while the link is down, now one is denied",
+	     denied_and_sent_again_while_down());
+	says(mode, "sent again, now one is denied", sent_again_when_denied());
+	says(mode, "sent again without the one whose link is down", taken_back_while_down());
+	says(mode, "sent again without the denied one", taken_back_while_denied());
+	says(mode, "for the gateway's own subnet, another link flaps",
+	     own_subnet_waits_for_nothing());
 	/* a daemon's group is an object */
 	if (!kernel.objects)
 		return;
+	says(mode, "objects of another program, the link flaps", objects_of_others());
 	says(mode, "a group replaced before the answer", group_replaced_before_the_answer());
 	says(mode, "a group replaced after a refusal", group_replaced_after_a_refusal());
 	says(mode, "a group replaced, its new member lost", group_replaced_and_a_member_lost());
@@ -1156,6 +1349,11 @@ int main(int argc, char **argv)
 	look_at(&modes[2]);
 	says("the kernel's own", "by one device", own_routes(DEVICE_BIT(A)));
 	says("the kernel's own", "by two devices", own_routes(BOTH));
+	addresses_are_configured(true);
+	says("the kernel's own", "by one device, with a configured address",
+	     own_routes(DEVICE_BIT(A)));
+	says("the kernel's own", "by two devices, with configured addresses", own_routes(BOTH));
+	addresses_are_configured(false);
 	look_at(&modes[0]);
 
 	every_pair();

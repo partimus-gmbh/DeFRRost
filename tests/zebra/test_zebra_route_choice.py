@@ -11,6 +11,7 @@ class TestZebraRouteChoice(frrtest.TestMultiOut):
 
 # the cases of test_zebra_route_choice.c, in the order it runs them
 OBJECTS_ONLY = (
+    "objects of another program, the link flaps",
     "a group replaced before the answer",
     "a group replaced after a refusal",
     "a group replaced, its new member lost",
@@ -29,12 +30,23 @@ for mode in ("IPv4, objects", "IPv6, objects", "IPv4, next hops in the routes"):
         "denied, sent while the link is down",
         "denied while the link is down",
         "denied on a device without a carrier",
+        "sent again while the link is down",
+        "by the gateways alone, the link flaps",
+        "by the gateways alone, sent while the link is down",
+        "by the gateways alone, sent again while the link is down",
+        "sent again while the link is down, now one is denied",
+        "sent again, now one is denied",
+        "sent again without the one whose link is down",
+        "sent again without the denied one",
+        "for the gateway's own subnet, another link flaps",
     ) + (OBJECTS_ONLY if "objects" in mode else ()):
         TestZebraRouteChoice.okfail("%s: %s" % (mode, case))
 
 for case in (
     "the kernel's own: by one device",
     "the kernel's own: by two devices",
+    "the kernel's own: by one device, with a configured address",
+    "the kernel's own: by two devices, with configured addresses",
     "every pair of entries: an answer has a prefix looked at only for a change",
     "every pair of entries: the prefix is looked at when another entry is to take over",
     "every pair of entries: refused again and again it comes to an end",
