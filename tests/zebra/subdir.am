@@ -840,6 +840,20 @@ EXTRA_DIST += \
 	tests/zebra/test_evpn_fdb_answer.h \
 	# end
 
+# what an FPM listener is told of a router MAC, all of zebra but its main() and
+# with the module in the program's own file
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_fpm_router_mac
+endif
+tests_zebra_test_zebra_fpm_router_mac_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_fpm_router_mac_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_fpm_router_mac_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue
+tests_zebra_test_zebra_fpm_router_mac_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_fpm_router_mac_SOURCES = tests/zebra/test_zebra_fpm_router_mac.c
+EXTRA_DIST += tests/zebra/test_zebra_fpm_router_mac.py
+
 # what the bridge's row of a MAC hears of a gateway's entry, all of zebra but
 # its main() and with the services in the program's own file
 if ZEBRA
