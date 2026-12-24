@@ -1694,6 +1694,7 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 		else
 			json_object_boolean_false_add(json, "isDuplicate");
 	}
+	zneigh_show(vty, json, n->zevpn->binding, &n->ip);
 }
 
 void zebra_evpn_print_neigh_hdr(struct vty *vty, int addr_width, int r_vtep_width)

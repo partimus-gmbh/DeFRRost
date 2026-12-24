@@ -59,6 +59,10 @@ extern void zneigh_kick_bridge(const struct interface *br_if);
 /* The SVI has come up or is in another VRF: the addresses of both its instances */
 extern void zneigh_svi_changed(const struct interface *svi);
 
+/* What became of the row of the address on the instance's SVI, "kernelRow" */
+extern void zneigh_show(struct vty *vty, struct json_object *json,
+			const struct zevpn_binding *binding, const struct ipaddr *ip);
+
 /* ---- the messages ---- */
 
 /*

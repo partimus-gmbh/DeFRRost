@@ -381,6 +381,31 @@ void zneigh_svi_changed(const struct interface *svi)
 		kick_all_on(speakers.l3->binding, svi);
 }
 
+/* ---- the show ---- */
+
+void zneigh_show(struct vty *vty, struct json_object *json, const struct zevpn_binding *binding,
+		 const struct ipaddr *ip)
+{
+	struct zfdb_table *table = zneigh_table();
+	const struct zfdb_key key = key_on(svi_of(binding), ip);
+	const struct zneigh_obj *obj = NULL;
+	struct zfdb_shown row = {
+		.name = "kernelRow",
+		.whose = "Kernel",
+	};
+
+	if (table && key.incarnation)
+		obj = zneigh_table_find(table, &key);
+	if (obj) {
+		row.obj = &obj->base;
+		if (obj->last.outcome != ZFDB_DEV_OUTCOME_NONE) {
+			row.answer = zfdb_dev_outcome_name(obj->last.outcome);
+			row.err = obj->last.err;
+		}
+	}
+	zfdb_row_show(vty, json, &row);
+}
+
 /* ---- the messages ---- */
 
 /* What the L2 instance makes of the row */
