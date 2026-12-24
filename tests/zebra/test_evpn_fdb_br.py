@@ -24,6 +24,7 @@ CASES = [
     "table: the bridge ends, and what was told is taken back",
     "table: a port to unlearn goes with its stay, and not with a skipped message",
     "table: an answer behind a change does not say whose row stands",
+    "table: what the kernel says of a key, in each state",
     "wish: every value of what it is made of",
     "message: every one, operation that is out and place of the MAC",
     "words: three wishes in any order, a FIB has the last one",

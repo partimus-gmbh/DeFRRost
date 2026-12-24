@@ -563,6 +563,7 @@ tests/zebra/test_evpn_fdb_br.c
 tests/zebra/test_evpn_fdb_dev.c
 tests/zebra/test_evpn_fdb_gw.c
 tests/zebra/test_evpn_fdb_gw_row.c
+tests/zebra/test_evpn_fdb_heard.c
 tests/zebra/test_evpn_fdb_look.c
 tests/zebra/test_evpn_fdb_turns.c
 tests/zebra/test_fec_label.c

@@ -1610,6 +1610,79 @@ static bool seq_change_is_sent(void)
 	return b.n == 2 && was_sent(1, 1, W_B) && b.forgotten == 1 && state(1) == ZFDB_SETTLED;
 }
 
+static void heard(int key)
+{
+	struct zfdb_key k = bench_key(key);
+
+	zfdb_table_heard(&b.table, &k);
+}
+
+static bool is_ours(int key)
+{
+	struct zfdb_key k = bench_key(key);
+
+	return zfdb_dev_table_find(&b.table, &k)->ours;
+}
+
+/* A word of the kernel in each state of the object */
+static bool seq_heard(void)
+{
+	struct zfdb_key flood = bench_key(9), old = bench_key(9);
+
+	/* nobody has the key: whose row it is, a look says */
+	heard(1);
+	if (state(1) != ZFDB_DUE || b.wakes != 1)
+		return false;
+	zfdb_table_send_due(&b.table);
+	if (!was_sent(0, 1, W_NONE) || b.sent[0].ours)
+		return false;
+	answer(0, ZFDB_DEV_NO_ROW, 0);
+
+	/* settled, and then due */
+	kick(2, W_A);
+	zfdb_table_send_due(&b.table);
+	answer(1, ZFDB_DEV_STANDS, 0);
+	if (!is_ours(2))
+		return false;
+	heard(2);
+	if (state(2) != ZFDB_DUE || is_ours(2))
+		return false;
+	zfdb_table_send_due(&b.table);
+	answer(2, ZFDB_DEV_STANDS, 0);
+	kick(2, W_NONE);
+	heard(2);
+	zfdb_table_send_due(&b.table);
+	if (b.n != 4 || b.sent[3].ours)
+		return false;
+
+	/* out: the refusal behind it is counted, and its pause goes on */
+	kick(3, W_B);
+	zfdb_table_send_due(&b.table);
+	heard(3);
+	if (state(3) != ZFDB_OUT || b.forgotten)
+		return false;
+	answer(4, ZFDB_DEV_REFUSED, ENOSPC);
+	heard(3);
+	zfdb_table_send_due(&b.table);
+	if (b.refusals != 1 || state(3) != ZFDB_HOLD || b.n != 5)
+		return false;
+	heard(3);
+	zfdb_table_send_due(&b.table);
+	if (state(3) != ZFDB_HOLD || b.n != 5)
+		return false;
+
+	/* no key of a station, no device, and behind the stop nothing */
+	memset(&flood.mac, 0, sizeof(flood.mac));
+	zfdb_table_heard(&b.table, &flood);
+	old.incarnation = 2;
+	zfdb_table_heard(&b.table, &old);
+	b.wakes = 0;
+	zfdb_table_stop(&b.table);
+	heard(3);
+	heard(4);
+	return !b.wakes && state(9) == ZFDB_NONE && state(4) == ZFDB_NONE;
+}
+
 /* One that fails again and again, one that is new: the older one is first */
 static bool seq_oldest_first(void)
 {
@@ -1807,6 +1880,7 @@ static const struct {
 	{ "table: without a kernel nothing is tried before the next kick", seq_no_kernel },
 	{ "table: an answer behind a change does not say whose row stands", seq_changed_meanwhile },
 	{ "table: a change that waited is sent once", seq_change_is_sent },
+	{ "table: what the kernel says of a key, in each state", seq_heard },
 	{ "table: the timer takes the oldest first, a kick does not wait for it",
 	  seq_oldest_first },
 	{ "table: the timer sends at most 1,000 a second, each once a pause", seq_rate },

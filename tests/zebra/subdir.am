@@ -740,6 +740,25 @@ tests_zebra_test_evpn_fdb_gw_row_SOURCES = \
 	zebra/zebra_evpn_pace.c \
 	# end
 EXTRA_DIST += tests/zebra/test_evpn_fdb_gw_row.py
+# the rows of a remote MAC against what the kernel says of them, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_fdb_heard
+endif
+tests_zebra_test_evpn_fdb_heard_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_fdb_heard_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_fdb_heard_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_fdb_heard_SOURCES = \
+	tests/zebra/test_evpn_fdb_heard.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_br.c \
+	zebra/zebra_evpn_fdb_gw.c \
+	zebra/zebra_evpn_fdb_look.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_fdb_heard.py \
+	# end
 # what a row on a VXLAN device says, and when to look for leftovers, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_look

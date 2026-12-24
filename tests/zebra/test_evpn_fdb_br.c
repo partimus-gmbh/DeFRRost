@@ -3046,6 +3046,7 @@ static void test_table_changed(void)
 	const struct zfdb_br_obj *obj;
 	struct zfdb_table table;
 	uint32_t first;
+	bool ok;
 
 	tab_entered = 0;
 	zfdb_br_table_init(&table, &tab_calls, &table);
@@ -3059,6 +3060,19 @@ static void test_table_changed(void)
 	/* it may have been written there all the same, so the port is known */
 	check("table: an answer behind a change does not say whose row stands",
 	      obj && obj->state == ZFDB_DUE && !obj->own.port && obj->before[0].port == NET);
+
+	/* the same for what the kernel says, in front of the next operation and behind it */
+	zfdb_table_send_due(&table);
+	zfdb_br_table_answer(&table, &key, first + 1, &stands);
+	ok = obj->state == ZFDB_SETTLED && obj->own.port == NET;
+	zfdb_table_heard(&table, &key);
+	ok &= obj->state == ZFDB_DUE && !obj->own.port && obj->before[0].port == NET;
+	zfdb_table_send_due(&table);
+	zfdb_table_heard(&table, &key);
+	ok &= obj->state == ZFDB_OUT && obj->changed;
+	zfdb_br_table_answer(&table, &key, first + 2, &stands);
+	ok &= obj->state == ZFDB_DUE && !obj->own.port;
+	check("table: what the kernel says of a key, in each state", ok);
 	zfdb_table_fini(&table);
 	asked[0] = '\0';
 }
