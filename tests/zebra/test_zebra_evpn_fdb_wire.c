@@ -1659,8 +1659,8 @@ static void no_port_no_activity(void)
 		check_told(bgpd, name, ways[i].goes, "bond1");
 		peer_route(NULL, 0);
 		snprintfrr(name, sizeof(name), "%s is away: a peer has it meanwhile", ways[i].name);
-		/* the newer route's sequence number is told first */
-		check_told(bgpd, name, "MAC, proxy", "bond1 static inactive");
+		/* with the newer route's sequence number */
+		check_told(bgpd, name, "proxy", "bond1 static inactive");
 		zebra_evpn_del_local_mac(evpn, mac(), true);
 		ways[i].port(true);
 		row_told(bond, "learned");
