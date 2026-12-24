@@ -748,10 +748,10 @@ static void segment_next_hop(bool add)
 	inet_pton(AF_INET, VTEP, &vtep.ipaddr_v4);
 	prefix_str2mac(RMAC_A, &mac);
 	if (add)
-		zebra_rib_queue_evpn_route_add(RED_ID, &mac, &vtep, (struct prefix *)&p,
+		zebra_rib_queue_evpn_route_add(RED_L3VNI, &mac, &vtep, (struct prefix *)&p,
 					       &bgp_session);
 	else
-		zebra_rib_queue_evpn_route_del(RED_ID, &vtep, (struct prefix *)&p, &bgp_session);
+		zebra_rib_queue_evpn_route_del(RED_L3VNI, &vtep, (struct prefix *)&p, &bgp_session);
 	queue_settle();
 }
 

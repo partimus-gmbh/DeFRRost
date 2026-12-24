@@ -169,6 +169,12 @@ extern void bgpd_ask_ipvrf(const char *vrf, vni_t vni);
 extern void bgpd_ask_l2vni(vni_t vni);
 extern void bgpd_ask_l2(vni_t vni);
 extern void bgpd_ask_name(const struct zapi_evpn_name *name);
+/*
+ * The name of the instance of kind that zebra's inventory has with the VNI, "none" where it has
+ * no such one. bgpd_name_put(): at the end of s, as each message of bgpd about an instance has it.
+ */
+extern struct zapi_evpn_name bgpd_name(enum zapi_evpn_kind kind, vni_t vni);
+extern void bgpd_name_put(struct stream *s, enum zapi_evpn_kind kind, vni_t vni);
 extern void bgpd_sync(void);
 
 /*

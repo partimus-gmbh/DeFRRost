@@ -110,6 +110,7 @@ for case in [
     "an add without a tenant makes bd100 without vrf live",
     "an add of the tenant default leaves bd100 without vrf down",
     "bgpd's own commit of vrf default then makes it live",
+    "what zebra was told of them ends by the names it was told with",
     "a domain of another name ends the bridge domains that were live",
     "a domain of another name asks the replay of its bridge domains",
     "zebra's delete and add after its own commit make bd100 live",

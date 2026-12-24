@@ -1176,6 +1176,7 @@ bgp_zebra_send_remote_macip(struct bgp *bgp, struct evpn_bd *vpn, const struct p
 	struct stream *s;
 	uint16_t ipa_len;
 	static struct ipaddr zero_remote_vtep_ip = { .ipa_type = IPADDR_V4, .ipaddr_v4 = { INADDR_ANY } };
+	struct zapi_evpn_name name;
 	bool esi_valid;
 
 	/* Check socket. */
@@ -1194,6 +1195,8 @@ bgp_zebra_send_remote_macip(struct bgp *bgp, struct evpn_bd *vpn, const struct p
 				__func__);
 		return ZCLIENT_SEND_SUCCESS;
 	}
+	if (!bgp_model_evpn_vni_name(vpn->vni, &name))
+		return ZCLIENT_SEND_SUCCESS;
 
 	if (!esi)
 		esi = zero_esi;
@@ -1203,7 +1206,7 @@ bgp_zebra_send_remote_macip(struct bgp *bgp, struct evpn_bd *vpn, const struct p
 	zclient_create_header(
 		s, add ? ZEBRA_REMOTE_MACIP_ADD : ZEBRA_REMOTE_MACIP_DEL,
 		bgp->vrf_id);
-	stream_putl(s, vpn->vni);
+	zapi_evpn_name_encode(s, &name);
 
 	if (mac) /* Mac Addr */
 		stream_put(s, &mac->octet, ETH_ALEN);
@@ -1250,9 +1253,9 @@ bgp_zebra_send_remote_macip(struct bgp *bgp, struct evpn_bd *vpn, const struct p
 		else
 			snprintf(esi_buf, sizeof(esi_buf), "-");
 		zlog_debug("Tx %s MACIP, VNI %u MAC %pEA IP %pIA flags 0x%x arp-nd 0x%x seq %u remote VTEP %pIA esi %s peer VTEP %pIA",
-			   add ? "ADD" : "DEL", (vpn ? vpn->vni : 0),
-			   (mac ? mac : &p->prefix.macip_addr.mac), &p->prefix.macip_addr.ip, flags,
-			   arp_nd, seq, remote_vtep_ip, esi_buf, add ? peer_vtep : remote_vtep_ip);
+			   add ? "ADD" : "DEL", vpn->vni, (mac ? mac : &p->prefix.macip_addr.mac),
+			   &p->prefix.macip_addr.ip, flags, arp_nd, seq, remote_vtep_ip, esi_buf,
+			   add ? peer_vtep : remote_vtep_ip);
 	}
 
 	frrtrace(5, frr_bgp, evpn_mac_ip_zsend, add, vpn, p, remote_vtep_ip,
@@ -1268,6 +1271,7 @@ static enum zclient_send_status bgp_zebra_send_remote_vtep(struct bgp *bgp, stru
 							   const struct prefix_evpn *p,
 							   int flood_control, int add)
 {
+	struct zapi_evpn_name name;
 	struct stream *s;
 
 	/* Check socket. */
@@ -1286,6 +1290,8 @@ static enum zclient_send_status bgp_zebra_send_remote_vtep(struct bgp *bgp, stru
 				__func__);
 		return ZCLIENT_SEND_SUCCESS;
 	}
+	if (!bgp_model_evpn_vni_name(vpn->vni, &name))
+		return ZCLIENT_SEND_SUCCESS;
 
 	s = bgp_zclient->obuf;
 	stream_reset(s);
@@ -1293,7 +1299,7 @@ static enum zclient_send_status bgp_zebra_send_remote_vtep(struct bgp *bgp, stru
 	zclient_create_header(
 		s, add ? ZEBRA_REMOTE_VTEP_ADD : ZEBRA_REMOTE_VTEP_DEL,
 		bgp->vrf_id);
-	stream_putl(s, vpn ? vpn->vni : 0);
+	zapi_evpn_name_encode(s, &name);
 	stream_put_ipaddr(s, &p->prefix.imet_addr.ip);
 	stream_putl(s, flood_control);
 
@@ -1301,8 +1307,7 @@ static enum zclient_send_status bgp_zebra_send_remote_vtep(struct bgp *bgp, stru
 
 	if (bgp_debug_zebra(NULL))
 		zlog_debug("Tx %s Remote VTEP, VNI %u (flood control %d) remote VTEP %pIA",
-			   add ? "ADD" : "DEL", (vpn ? vpn->vni : 0), flood_control,
-			   &p->prefix.imet_addr.ip);
+			   add ? "ADD" : "DEL", vpn->vni, flood_control, &p->prefix.imet_addr.ip);
 
 	frrtrace(3, frr_bgp, evpn_bum_vtep_zsend, add, vpn, p);
 
@@ -9378,6 +9383,9 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	 * vrf */
 	install_routes_for_vrf(bgp_vrf);
 
+	/* what zebra has of the L3VNI's next hops hangs on no walk over the routes */
+	bgp_evpn_nh_l3vni_changed(bgp_vrf);
+
 	/* A new zebra or another SVI: what install_routes_for_vrf() skipped as unchanged */
 	if (CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC)) {
 		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
@@ -9443,6 +9451,8 @@ int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni)
 
 	/* remove the l3vni from vrf instance */
 	bgp_vrf->l3vni = 0;
+	/* a next hop that a copy still has ends in zebra too */
+	bgp_evpn_nh_l3vni_changed(bgp_vrf);
 
 	/* remove the Rmac from the BGP vrf, and what zebra said of its SVI */
 	memset(&bgp_vrf->rmac, 0, sizeof(struct ethaddr));

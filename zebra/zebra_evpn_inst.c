@@ -548,3 +548,17 @@ struct zevpn_vlan_ref_answer zevpn_vlan_ref_step(bool given_back, enum zevpn_vla
 	}
 	return (struct zevpn_vlan_ref_answer){ .given_back = given_back };
 }
+
+uint64_t zevpn_msg_entry(const struct zevpn_inst_entry *entry, const struct zapi_evpn_name *name)
+{
+	struct zapi_evpn_name own;
+
+	if (!entry)
+		return 0;
+	if (entry->key.kind == ZEVPN_INST_L2)
+		zapi_evpn_name_l2(&own, entry->key.domain, entry->key.entry, entry->tenant,
+				  entry->vni);
+	else
+		zapi_evpn_name_l3(&own, entry->key.domain, entry->key.entry, entry->vni);
+	return zapi_evpn_name_same(&own, name) ? entry->incarnation : 0;
+}

@@ -194,12 +194,18 @@ static bool ended_live;
 
 static bool live(vni_t vni);
 
-void __wrap_bgp_zebra_evpn_remote_end(vni_t vni)
+static struct zapi_evpn_name ended_name_100, ended_name_200;
+
+void __wrap_bgp_zebra_evpn_remote_end(const struct zapi_evpn_name *name)
 {
-	if (vni == 100)
+	if (name->wire.vni == 100) {
 		ended_100++;
-	if (vni == 200)
+		ended_name_100 = *name;
+	}
+	if (name->wire.vni == 200) {
 		ended_200++;
+		ended_name_200 = *name;
+	}
 	ended_live = live(100);
 }
 
@@ -1693,6 +1699,7 @@ static void other_name_cases(void)
 /* The names of an instance that a commit changes: the tenant and the domain. */
 static void name_cases(void)
 {
+	struct zapi_evpn_name before_100, before_200;
 	uint32_t request;
 	bool ok;
 
@@ -1713,7 +1720,14 @@ static void name_cases(void)
 	/* bgpd commits first */
 	fresh();
 	ok = live(100) && live(200);
+	before_100 = name_of(100);
+	before_200 = name_of(200);
+	ended_100 = ended_200 = 0;
 	commit_named("dc2", "RED");
+	check("what zebra was told of them ends by the names it was told with",
+	      ok && ended_100 == 1 && ended_200 == 1 &&
+		      zapi_evpn_name_same(&ended_name_100, &before_100) &&
+		      zapi_evpn_name_same(&ended_name_200, &before_200));
 	check("a domain of another name ends the bridge domains that were live",
 	      ok && !live(100) && !live(200));
 	check("a domain of another name asks the replay of its bridge domains",

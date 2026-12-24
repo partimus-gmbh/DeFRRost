@@ -257,13 +257,17 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 {
 	struct stream *s = zclient->obuf;
 	uint16_t command = stream_getw_from(s, ZEBRA_HEADER_SIZE - 2);
+	struct zapi_evpn_name name;
 	struct ipaddr vtep = {};
+	struct zmsghdr hdr;
 	size_t i;
 
 	if (command != ZEBRA_EVPN_REMOTE_NH_ADD && command != ZEBRA_EVPN_REMOTE_NH_DEL)
 		return __real_zclient_send_message(zclient);
-	/* the VRF is in front of it */
-	memcpy(&vtep, STREAM_DATA(s) + ZEBRA_HEADER_SIZE + 4, sizeof(vtep));
+	given("a next hop of RED's L3VNI",
+	      zapi_parse_header(s, &hdr) && zapi_evpn_name_decode(s, &name) &&
+		      zapi_evpn_name_same(&name, l3_name("RED", L3VNI)) &&
+		      stream_get_ipaddr(s, &vtep));
 	for (i = 0; i < told_neighbors; i++)
 		if (ipaddr_is_same(&told_neighbor[i], &vtep))
 			break;

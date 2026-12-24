@@ -330,10 +330,11 @@ typedef enum {
 	 */
 	ZEBRA_VRF_INVENTORY_DONE,
 	/*
-	 * bgpd's word that all it told of a VNI before this message is over
-	 * (body: uint32 vni, header VRF_DEFAULT): the remote MACs, neighbors
-	 * and VTEPs, the peers' marks on local MACs and neighbors, the peers'
-	 * paths for an IRB MAC. What it tells of the VNI behind it stands.
+	 * bgpd's word that all it told of a bridge domain before this message
+	 * is over (body: its name (lib/zapi_evpn.h), header VRF_DEFAULT): the
+	 * remote MACs, neighbors and VTEPs, the peers' marks on local MACs and
+	 * neighbors, the peers' paths for an IRB MAC. What it tells of it
+	 * behind the message stands.
 	 */
 	ZEBRA_EVPN_REMOTE_END,
 } zebra_message_types_t;

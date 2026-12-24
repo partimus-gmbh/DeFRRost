@@ -637,6 +637,7 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 {
 	struct stream *s = zclient->obuf;
 	struct ipaddr host = {}, itself;
+	struct zapi_evpn_name name;
 	struct zmsghdr hdr;
 	struct told *t;
 	uint16_t bytes;
@@ -644,7 +645,9 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 	if (!zapi_parse_header(s, &hdr) ||
 	    (hdr.command != ZEBRA_REMOTE_MACIP_ADD && hdr.command != ZEBRA_REMOTE_MACIP_DEL))
 		return ZCLIENT_SEND_SUCCESS;
-	stream_forward_getp(s, 4 + ETH_ALEN);
+	given("the name of the bridge domain",
+	      zapi_evpn_name_decode(s, &name) && zapi_evpn_name_same(&name, bd_name()));
+	stream_forward_getp(s, ETH_ALEN);
 	bytes = stream_getw(s);
 	if (bytes != IPV4_MAX_BYTELEN && bytes != IPV6_MAX_BYTELEN)
 		return ZCLIENT_SEND_SUCCESS;

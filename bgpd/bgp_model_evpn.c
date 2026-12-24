@@ -700,6 +700,15 @@ static void mevpn_bind_store(struct mevpn_bd *bd, struct bgp_evpn_bd_bind_state 
 	bd->bind = next;
 }
 
+/* What bgpd told zebra of bd so far is over, under the name bd was told by. */
+static void mevpn_recall(const struct mevpn_bd *bd)
+{
+	struct zapi_evpn_name name;
+
+	mevpn_bd_name(bd, &name);
+	bgp_zebra_evpn_remote_end(&name);
+}
+
 /*
  * The first part of every entry of bd's binding: a VNI of the EVPN
  * instance that is not the one the binding describes (that one ended
@@ -722,7 +731,7 @@ static enum bgp_evpn_bd_bind mevpn_bind_current(struct mevpn_bd *bd, const struc
 		/* the one action it can have */
 		if (out.n) {
 			assert(out.actions[0] == BGP_EVPN_BD_DO_RECALL);
-			bgp_zebra_evpn_remote_end(bd->vni);
+			mevpn_recall(bd);
 		}
 	}
 	return was;
@@ -800,7 +809,7 @@ static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
 			mevpn_unpublish(bd, at);
 			break;
 		case BGP_EVPN_BD_DO_RECALL:
-			bgp_zebra_evpn_remote_end(bd->vni);
+			mevpn_recall(bd);
 			break;
 		case BGP_EVPN_BD_DO_ASK:
 			mevpn_request_object(bd);
@@ -2847,6 +2856,17 @@ bool bgp_model_evpn_vni_name(vni_t vni, struct zapi_evpn_name *name)
 	if (bd)
 		mevpn_bd_name(bd, name);
 	return bd != NULL;
+}
+
+bool bgp_model_evpn_l3vni_name(const struct bgp *bgp_vrf, struct zapi_evpn_name *name)
+{
+	const struct mevpn_ipvrf *ip = mevpn.inited && bgp_vrf->l3vni ? mevpn_ipvrf_of(bgp_vrf)
+								      : NULL;
+
+	if (!ip || ip->l3vni != bgp_vrf->l3vni)
+		return false;
+	mevpn_ipvrf_name(ip, name);
+	return true;
 }
 
 /*

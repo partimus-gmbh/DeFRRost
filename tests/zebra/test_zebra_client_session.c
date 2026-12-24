@@ -681,6 +681,29 @@ static void handed_over_restart_sweeps_evpn_state(void)
 	unlist(new);
 }
 
+/*
+ * The name of an instance as bgpd says it. This program has no configuration, zebra's instances
+ * are made by hand: each name is of one that is declared, in its first life.
+ */
+static void name_put(struct stream *s, enum zapi_evpn_kind kind, vni_t vni)
+{
+	struct zapi_evpn_name name;
+
+	if (kind == ZAPI_EVPN_L2)
+		zapi_evpn_name_l2(&name, "dc", "bd", "RED", vni);
+	else
+		zapi_evpn_name_l3(&name, "dc", "RED", vni);
+	zapi_evpn_name_encode(s, &name);
+}
+
+uint64_t __wrap_zevpn_msg_applied(enum zapi_evpn_kind kind, const struct zapi_evpn_name *name,
+				  const char *what);
+uint64_t __wrap_zevpn_msg_applied(enum zapi_evpn_kind kind, const struct zapi_evpn_name *name,
+				  const char *what)
+{
+	return kind == name->kind ? 1 : 0;
+}
+
 /* client reports one path of a peer for a gateway MAC, by which it wants to compare it */
 static void say_gateway_path(struct zserv *client, const struct ethaddr *mac,
 			     const struct ipaddr *vtep)
@@ -689,7 +712,7 @@ static void say_gateway_path(struct zserv *client, const struct ethaddr *mac,
 	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 
 	zclient_create_header(s, ZEBRA_REMOTE_MACIP_PEERS, VRF_DEFAULT);
-	stream_putl(s, 4444);
+	name_put(s, ZAPI_EVPN_L2, 4444);
 	stream_put(s, mac, ETH_ALEN);
 	stream_putw(s, 1);
 	stream_putc(s, 1); /* complete */
@@ -761,6 +784,7 @@ static void what_a_life_said_goes_with_it(void)
 
 	default_vrf();
 	zevpn = zebra_evpn_add(4444);
+	zevpn->incarnation = 1;
 	before.vtep.ipaddr_v4.s_addr = htonl(0xc0000211);
 	now.vtep.ipaddr_v4.s_addr = htonl(0xc0000221);
 
@@ -1439,7 +1463,7 @@ static struct stream *message(uint16_t command)
 		break;
 	case ZEBRA_REMOTE_VTEP_ADD:
 	case ZEBRA_REMOTE_VTEP_DEL:
-		stream_putl(s, 100);
+		name_put(s, ZAPI_EVPN_L2, 100);
 		stream_put_ipaddr(s, &vtep);
 		stream_putl(s, 0); /* the flood control, ignored in a delete */
 		break;
@@ -1455,8 +1479,8 @@ static struct stream *message(uint16_t command)
 		break;
 	case ZEBRA_EVPN_REMOTE_NH_ADD:
 	case ZEBRA_EVPN_REMOTE_NH_DEL:
-		stream_putl(s, VRF_DEFAULT);
-		stream_put(s, &vtep, sizeof(vtep));
+		name_put(s, ZAPI_EVPN_L3, 4000);
+		stream_put_ipaddr(s, &vtep);
 		if (command == ZEBRA_EVPN_REMOTE_NH_ADD)
 			stream_put(s, &mac, sizeof(mac));
 		break;

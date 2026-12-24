@@ -1137,16 +1137,32 @@ void bgpd_ask_l2vni(vni_t vni)
 	bgpd_ask_l2(vni);
 }
 
-void bgpd_ask_l2(vni_t vni)
+struct zapi_evpn_name bgpd_name(enum zapi_evpn_kind kind, vni_t vni)
 {
-	const struct zevpn_inst_entry *e = inventory_of(ZAPI_EVPN_L2, vni);
+	const struct zevpn_inst_entry *e = inventory_of(kind, vni);
 	struct zapi_evpn_name name;
 
 	if (e)
-		name = name_of(e);
-	else
+		return name_of(e);
+	if (kind == ZAPI_EVPN_L2)
 		zapi_evpn_name_l2(&name, "none", "none", "", vni);
+	else
+		zapi_evpn_name_l3(&name, "none", "none", vni);
+	return name;
+}
+
+void bgpd_ask_l2(vni_t vni)
+{
+	struct zapi_evpn_name name = bgpd_name(ZAPI_EVPN_L2, vni);
+
 	ask(&name, ++bgpd.last_id);
+}
+
+void bgpd_name_put(struct stream *s, enum zapi_evpn_kind kind, vni_t vni)
+{
+	struct zapi_evpn_name name = bgpd_name(kind, vni);
+
+	zapi_evpn_name_encode(s, &name);
 }
 
 void bgpd_sync(void)

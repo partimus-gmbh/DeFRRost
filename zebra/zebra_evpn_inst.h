@@ -27,6 +27,7 @@
 
 /* vni_t */
 #include "vxlan.h"
+#include "zapi_evpn.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -460,6 +461,15 @@ struct zevpn_vlan_ref_answer {
  */
 extern struct zevpn_vlan_ref_answer
 zevpn_vlan_ref_step(bool given_back, enum zevpn_vlan_ref_event event, bool other_holds);
+
+/*
+ * The life of an instance that a message of bgpd is for: the incarnation of
+ * entry, the inventory's of the VNI in name, if name is the name of entry. 0
+ * if it is not in one part, or entry is NULL: the message is for an instance
+ * that ended, or for one of a commit that zebra has not applied yet.
+ */
+extern uint64_t zevpn_msg_entry(const struct zevpn_inst_entry *entry,
+				const struct zapi_evpn_name *name);
 
 #ifdef __cplusplus
 }

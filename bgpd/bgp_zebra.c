@@ -3501,18 +3501,19 @@ bool bgp_zebra_evpn_connected(void)
  * It asks only for the connection: the instance that told zebra can be on its
  * way out, or gone. A new zebra was told nothing yet.
  */
-void bgp_zebra_evpn_remote_end(vni_t vni)
+void bgp_zebra_evpn_remote_end(const struct zapi_evpn_name *name)
 {
+	char buf[ZAPI_EVPN_NAME_STRLEN];
 	struct stream *s;
 
 	if (!bgp_zebra_evpn_connected())
 		return;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Tx EVPN_REMOTE_END VNI %u", vni);
+		zlog_debug("Tx EVPN_REMOTE_END of %s", zapi_evpn_name_str(name, buf, sizeof(buf)));
 	s = bgp_zclient->obuf;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_EVPN_REMOTE_END, VRF_DEFAULT);
-	stream_putl(s, vni);
+	zapi_evpn_name_encode(s, name);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	zclient_send_message(bgp_zclient);
 }

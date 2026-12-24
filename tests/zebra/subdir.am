@@ -385,7 +385,7 @@ endif
 tests_zebra_test_zebra_client_session_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_client_session_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_client_session_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zebra_evpn_sweep_rows \
-	-Wl,--wrap=dplane_get_in_queue_len
+	-Wl,--wrap=dplane_get_in_queue_len -Wl,--wrap=zevpn_msg_applied
 tests_zebra_test_zebra_client_session_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

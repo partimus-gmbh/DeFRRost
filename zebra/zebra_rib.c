@@ -2631,10 +2631,10 @@ static void process_subq_evpn(struct listnode *lnode)
 		struct evpn_nh_holder holder = { .p = w->prefix, .vrf_id = VRF_UNKNOWN };
 
 		if (w->add_p)
-			zebra_vxlan_evpn_vrf_route_add(w->vrf_id, &w->macaddr, &w->ip, &holder,
-						       w->session);
+			zebra_vxlan_evpn_l3vni_nh_add(w->vni, &w->macaddr, &w->ip, &holder,
+						      w->session);
 		else
-			zebra_vxlan_evpn_vrf_route_del(w->vrf_id, &w->ip, &holder);
+			zebra_vxlan_evpn_l3vni_nh_del(w->vni, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_ES) {
 		if (w->add_p)
 			zebra_evpn_remote_es_add(&w->esi, &w->ip, w->flags, w->df_alg, w->df_pref,
@@ -3903,7 +3903,7 @@ void rib_queued_nhgs(void (*cb)(uint32_t id, void *arg), void *arg)
 /*
  * Enqueue evpn route for processing
  */
-int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
+int zebra_rib_queue_evpn_route_add(vni_t l3vni, const struct ethaddr *rmac,
 				   const struct ipaddr *vtep_ip, const struct prefix *host_prefix,
 				   const struct zserv *client)
 {
@@ -3913,23 +3913,20 @@ int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 
 	w->type = WQ_EVPN_WRAPPER_TYPE_VRFROUTE;
 	w->add_p = true;
-	w->vrf_id = vrf_id;
+	w->vni = l3vni;
 	w->macaddr = *rmac;
 	w->ip = *vtep_ip;
 	w->prefix = *host_prefix;
 	w->session = zserv_client_number(client);
 
-	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
-		struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(vrf_id);
-
-		zlog_debug("%s: %pIA, (%s:%u:%u)%pFX enqueued", __func__, vtep_ip, zvrf_name(zvrf),
-			   vrf_id, zvrf ? zvrf->table_id : 0, host_prefix);
-	}
+	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+		zlog_debug("%s: %pIA, L3VNI %u %pFX enqueued", __func__, vtep_ip, l3vni,
+			   host_prefix);
 
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
-int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
+int zebra_rib_queue_evpn_route_del(vni_t l3vni, const struct ipaddr *vtep_ip,
 				   const struct prefix *host_prefix, const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
@@ -3938,17 +3935,14 @@ int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip
 
 	w->type = WQ_EVPN_WRAPPER_TYPE_VRFROUTE;
 	w->add_p = false;
-	w->vrf_id = vrf_id;
+	w->vni = l3vni;
 	w->ip = *vtep_ip;
 	w->prefix = *host_prefix;
 	w->session = zserv_client_number(client);
 
-	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
-		struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(vrf_id);
-
-		zlog_debug("%s: %pIA, (%s:%u:%u)%pFX enqueued", __func__, vtep_ip, zvrf_name(zvrf),
-			   vrf_id, zvrf ? zvrf->table_id : 0, host_prefix);
-	}
+	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+		zlog_debug("%s: %pIA, L3VNI %u %pFX enqueued", __func__, vtep_ip, l3vni,
+			   host_prefix);
 
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }

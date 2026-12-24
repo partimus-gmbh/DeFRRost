@@ -19,6 +19,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_irb.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
@@ -145,6 +146,7 @@ static void bgp_evpn_irb_send(struct bgp *bgp, struct evpn_bd *vpn, const struct
 {
 	struct ipaddr none = { .ipa_type = IPADDR_NONE };
 	struct bgp_path_info *pi;
+	struct zapi_evpn_name name;
 	struct prefix_evpn p;
 	struct bgp_dest *dest;
 	struct ipaddr vtep;
@@ -153,13 +155,14 @@ static void bgp_evpn_irb_send(struct bgp *bgp, struct evpn_bd *vpn, const struct
 	uint16_t count = 0;
 	bool truncated = false;
 
-	if (!bgp_zclient || bgp_zclient->sock < 0 || !IS_BGP_INST_KNOWN_TO_ZEBRA(bgp))
+	if (!bgp_zclient || bgp_zclient->sock < 0 || !IS_BGP_INST_KNOWN_TO_ZEBRA(bgp) ||
+	    !bgp_model_evpn_vni_name(vpn->vni, &name))
 		return;
 
 	s = bgp_zclient->obuf;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_REMOTE_MACIP_PEERS, bgp->vrf_id);
-	stream_putl(s, vpn->vni);
+	zapi_evpn_name_encode(s, &name);
 	stream_put(s, mac->octet, ETH_ALEN);
 	count_at = stream_get_endp(s);
 	stream_putw(s, 0);

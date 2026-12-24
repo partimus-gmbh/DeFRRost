@@ -80,6 +80,9 @@ extern bool bgp_model_evpn_live(const struct zapi_evpn_name *name);
 /* The name of the bridge domain that has vni now, false for none. */
 extern bool bgp_model_evpn_vni_name(vni_t vni, struct zapi_evpn_name *name);
 
+/* The name of the L3VNI bgp_vrf has from zebra, false while it has none. */
+extern bool bgp_model_evpn_l3vni_name(const struct bgp *bgp_vrf, struct zapi_evpn_name *name);
+
 /*
  * Whether it is live by the word of the zebra before alone: this one has not
  * sent its add, and the echo of the replay takes it down then.

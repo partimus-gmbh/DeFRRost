@@ -356,15 +356,34 @@ static void told_groups_check(void)
 	}
 }
 
+/* The tenant whose L3VNI a message names: the whole name is that of the configuration. */
+static int tenant_named(struct stream *s)
+{
+	struct zapi_evpn_name name;
+
+	given("the name of an L3VNI", zapi_evpn_name_decode(s, &name));
+	if (zapi_evpn_name_same(&name, l3_name("RED", L3VNI)))
+		return RED;
+	given("the name of a tenant's L3VNI",
+	      zapi_evpn_name_same(&name, l3_name("BLUE", BLUE_L3VNI)));
+	return BLUE;
+}
+
+static void bd_named(struct stream *s)
+{
+	struct zapi_evpn_name name;
+
+	given("the name of the bridge domain",
+	      zapi_evpn_name_decode(s, &name) && zapi_evpn_name_same(&name, bd_name()));
+}
+
 static void neighbor_told(struct stream *s, bool add)
 {
-	int tenant = tenant_of(stream_getl(s));
+	int tenant = tenant_named(s);
 	struct ipaddr vtep = {};
 	struct told_neighbor *n;
 
-	if (tenant == TENANTS)
-		return;
-	stream_get(&vtep, s, sizeof(vtep));
+	given("the address of a next hop", stream_get_ipaddr(s, &vtep));
 	n = told_neighbor(tenant, &vtep, add);
 	if (verbose)
 		printfrr("  zebra: tenant %d, router MAC of %pIA %s\n", tenant, &vtep,
@@ -386,7 +405,8 @@ static void host_told(struct stream *s, bool add)
 	struct prefix host = {};
 	uint16_t bytes;
 
-	stream_forward_getp(s, 4 + ETH_ALEN);
+	bd_named(s);
+	stream_forward_getp(s, ETH_ALEN);
 	bytes = stream_getw(s);
 	if (bytes != IPV4_MAX_BYTELEN && bytes != IPV6_MAX_BYTELEN)
 		return;
@@ -465,6 +485,9 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 		host_told(s, hdr.command == ZEBRA_REMOTE_MACIP_ADD);
 	else if (hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD || hdr.command == ZEBRA_REMOTE_ES_VTEP_DEL)
 		member_told(s, hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD);
+	else if (hdr.command == ZEBRA_REMOTE_VTEP_ADD || hdr.command == ZEBRA_REMOTE_VTEP_DEL ||
+		 hdr.command == ZEBRA_REMOTE_MACIP_PEERS)
+		bd_named(s);
 	return ZCLIENT_SEND_SUCCESS;
 }
 
@@ -1394,9 +1417,9 @@ void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_lo
 }
 
 /* What bgpd told of the bridge domain ends in zebra, the tenants keep what they have. */
-void __wrap_bgp_zebra_evpn_remote_end(vni_t vni)
+void __wrap_bgp_zebra_evpn_remote_end(const struct zapi_evpn_name *name)
 {
-	given("the end of the bridge domain", vni == L2VNI);
+	given("the end of the bridge domain", zapi_evpn_name_same(name, bd_name()));
 	memset(told.host, 0, sizeof(told.host));
 	if (verbose)
 		printfrr("  zebra: the hosts of the bridge domain end\n");

@@ -2476,9 +2476,9 @@ static void tell_mac(const struct ethaddr *mac, const struct ipaddr *ip, uint8_t
 static void tell_irb_peer(void)
 {
 	struct zmsghdr hdr = { .command = ZEBRA_REMOTE_MACIP_PEERS, .vrf_id = VRF_DEFAULT };
-	struct stream *s = stream_new(128);
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 
-	stream_putl(s, BD_VNI);
+	bgpd_name_put(s, ZAPI_EVPN_L2, BD_VNI);
 	stream_put(s, &irb_mac, ETH_ALEN);
 	stream_putw(s, 1);
 	stream_putc(s, 1);
@@ -2530,11 +2530,11 @@ static void tell_begin(void)
 /* session's word that what it told of the VNI is over, read as from its socket */
 static void tell_end(struct zserv *session, vni_t vni)
 {
-	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 	struct stream_fifo fifo;
 
 	zclient_create_header(s, ZEBRA_EVPN_REMOTE_END, VRF_DEFAULT);
-	stream_putl(s, vni);
+	bgpd_name_put(s, ZAPI_EVPN_L2, vni);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	stream_fifo_init(&fifo);
 	stream_fifo_push(&fifo, s);
@@ -4526,17 +4526,19 @@ static const struct ethaddr told_mac = { .octet = { 2, 0, 0, 0, 1, 2 } };
 
 /*
  * bgpd's message of a remote MAC for its bridge domain bd of the tenant, with the VNI
- * vni. zebra reads it, its queue does not run yet. The message says the VNI alone.
+ * vni. zebra reads it, its queue does not run yet.
  */
 static void remote_mac_of(const struct ethaddr *mac, const char *bd, const char *tenant, vni_t vni)
 {
 	struct zmsghdr hdr = { .command = ZEBRA_REMOTE_MACIP_ADD };
-	struct stream *s = stream_new(256);
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
+	struct zapi_evpn_name name;
 	struct ipaddr vtep;
 	esi_t esi = {};
 
 	str2ipaddr(TOLD_VTEP, &vtep);
-	stream_putl(s, vni);
+	zapi_evpn_name_l2(&name, "dc", bd, tenant, vni);
+	zapi_evpn_name_encode(s, &name);
 	stream_put(s, mac->octet, ETH_ALEN);
 	stream_putw(s, 0);
 	stream_put_ipaddr(s, &vtep);
@@ -4556,28 +4558,44 @@ static void remote_mac(const char *bd, const char *tenant, vni_t vni)
 	remote_mac_of(&told_mac, bd, tenant, vni);
 }
 
-/*
- * bgpd's message of the router MAC of a segment's next hop for RED's L3VNI, or of its end,
- * told while RED was in the VRF vrf_id, which the message says. zebra reads it as from the
- * socket, its queue does not run yet.
- */
-static void next_hop_told(vrf_id_t vrf_id, bool add)
+/* zebra reads the message s of bgpd as from the socket, its queue does not run yet. */
+static void bgpd_says(struct stream *s)
 {
-	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
 	struct stream_fifo fifo;
-	struct ipaddr nh;
 
-	str2ipaddr(TOLD_VTEP, &nh);
-	zclient_create_header(s, add ? ZEBRA_EVPN_REMOTE_NH_ADD : ZEBRA_EVPN_REMOTE_NH_DEL, vrf_id);
-	stream_putl(s, vrf_id);
-	stream_put(s, &nh, sizeof(nh));
-	if (add)
-		stream_put(s, &told_mac, sizeof(told_mac));
 	stream_putw_at(s, 0, stream_get_endp(s));
 	stream_fifo_init(&fifo);
 	stream_fifo_push(&fifo, s);
 	zserv_handle_commands(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &fifo);
 	stream_fifo_deinit(&fifo);
+}
+
+/*
+ * bgpd's message of the router MAC of a segment's next hop for the L3VNI name, or of its end.
+ * It says nothing of the VRF that one is in or was in.
+ */
+static void next_hop_named(const struct zapi_evpn_name *name, bool add)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
+	struct ipaddr nh;
+
+	str2ipaddr(TOLD_VTEP, &nh);
+	zclient_create_header(s, add ? ZEBRA_EVPN_REMOTE_NH_ADD : ZEBRA_EVPN_REMOTE_NH_DEL,
+			      VRF_DEFAULT);
+	zapi_evpn_name_encode(s, name);
+	stream_put_ipaddr(s, &nh);
+	if (add)
+		stream_put(s, &told_mac, sizeof(told_mac));
+	bgpd_says(s);
+}
+
+/* The same for RED's L3VNI. */
+static void next_hop_told(bool add)
+{
+	struct zapi_evpn_name name;
+
+	zapi_evpn_name_l3(&name, "dc", "RED", RED_L3VNI);
+	next_hop_named(&name, add);
 }
 
 /* The queue runs to its end: whether the instance of vni has the remote MAC then. */
@@ -4688,11 +4706,11 @@ static void told_l3_rows(void)
 
 	red_devices();
 	declare_red(RED_L3_JSON("4001"), "");
-	next_hop_told(RED_ID, true);
+	next_hop_told(true);
 	check_named_next_hop("named, L3VNI: it has the next hop", RED_L3VNI,
 			     "1 router MACs, 1 next hops");
 	declare_red(RED_L3_JSON("4001"), "");
-	next_hop_told(RED_ID, true);
+	next_hop_told(true);
 	vx2 = vxlan_new("vx-l3-2", false, 4002, L3_VLAN + 1);
 	svi_up(red_svi_new("svi-l3-2", L3_VLAN + 1), true);
 	vxlan_up(vx2, true);
@@ -4721,7 +4739,7 @@ static void told_session(const char *how, bool gr)
 	check_named_next_hop(name, RED_L3VNI, "0 router MACs, 0 next hops");
 
 	remote_mac("bd100", "RED", 100);
-	next_hop_told(RED_ID, true);
+	next_hop_told(true);
 	bgpd_close(session, gr);
 	snprintfrr(name, sizeof(name), "named, %s: the MAC that waited is %s", how,
 		   gr ? "kept" : "not there");
@@ -4732,10 +4750,10 @@ static void told_session(const char *how, bool gr)
 			     gr ? "1 router MACs, 1 next hops" : "0 router MACs, 0 next hops");
 
 	session = bgpd_connect();
-	next_hop_told(RED_ID, true);
+	next_hop_told(true);
 	snprintfrr(name, sizeof(name), "named, %s: the next session's next hop is", how);
 	check_named_next_hop(name, RED_L3VNI, "1 router MACs, 1 next hops");
-	next_hop_told(RED_ID, false);
+	next_hop_told(false);
 	bgpd_close(session, gr);
 	snprintfrr(name, sizeof(name), "named, %s: its delete that waited takes it away", how);
 	check_named_next_hop(name, RED_L3VNI, "0 router MACs, 0 next hops");
@@ -4799,10 +4817,10 @@ static void red_moves(void)
 static void told_vrf_read_rows(void)
 {
 	red_moves();
-	next_hop_told(RED_ID, true);
+	next_hop_told(true);
 	queue_settle();
 	vrf_device_gone("RED");
-	next_hop_told(RED_ID, false);
+	next_hop_told(false);
 	check_named_next_hop("named, the VRF gone before the delete is read: no next hop is left",
 			     RED_L3VNI, "0 router MACs, 0 next hops");
 }
@@ -4810,9 +4828,9 @@ static void told_vrf_read_rows(void)
 static void told_vrf_queued_rows(void)
 {
 	red_moves();
-	next_hop_told(RED_ID, true);
+	next_hop_told(true);
 	queue_settle();
-	next_hop_told(RED_ID, false);
+	next_hop_told(false);
 	vrf_device_gone("RED");
 	check_named_next_hop("named, the VRF gone while the delete waits: no next hop is left",
 			     RED_L3VNI, "0 router MACs, 0 next hops");
@@ -4828,7 +4846,7 @@ static void told_no_vrf_rows(void)
 	declare_red(RED_L3_JSON("4001"), "");
 	vxlan_up(red_vx, true);
 	queue_settle();
-	next_hop_told(RED_ID, true);
+	next_hop_told(true);
 	vrf_device_gone("RED");
 	vxlan_up(red_vx, false);
 	vxlan_up(red_vx, true);
@@ -4848,7 +4866,7 @@ static void told_underlay_rows(void)
 	vxlan_up(red_vx, true);
 	kernel_reads_end();
 	queue_settle();
-	next_hop_told(RED_ID, true);
+	next_hop_told(true);
 	check_named_next_hop("named, the underlay: the L3VNI has the next hop", RED_L3VNI,
 			     "1 router MACs, 1 next hops");
 	underlay_away();
@@ -4856,12 +4874,189 @@ static void told_underlay_rows(void)
 	kernel_reads_end();
 	check_named_next_hop("named, the underlay back: the L3VNI is empty", RED_L3VNI,
 			     "0 router MACs, 0 next hops");
-	next_hop_told(RED_ID, true);
+	next_hop_told(true);
 	underlay_away();
 	underlay_back();
 	kernel_reads_end();
 	check_named_next_hop("named, the underlay away and back: the next hop that waited is not there",
 			     RED_L3VNI, "0 router MACs, 0 next hops");
+}
+
+#define NAME_PARTS 5
+
+/* name with one part of it changed */
+static struct zapi_evpn_name name_other(struct zapi_evpn_name name, unsigned int part)
+{
+	switch (part) {
+	case 0:
+		name.domain[0] = 'x';
+		break;
+	case 1:
+		name.entry[0] = 'x';
+		break;
+	case 2:
+		/* an L3VNI has none, that one is refused by the decoder */
+		strlcpy(name.tenant, "x", sizeof(name.tenant));
+		break;
+	case 3:
+		name.wire.vni++;
+		break;
+	default:
+		name.kind = name.kind == ZAPI_EVPN_L2 ? ZAPI_EVPN_L3 : ZAPI_EVPN_L2;
+		name.tenant[0] = '\0';
+		break;
+	}
+	return name;
+}
+
+static void mac_record_put(struct stream *s, const struct zapi_evpn_name *name,
+			   const struct ethaddr *mac, bool add)
+{
+	zapi_evpn_name_encode(s, name);
+	stream_put(s, mac, ETH_ALEN);
+	stream_putw(s, 0);
+	stream_put_ipaddr(s, &restored_vtep);
+	if (!add)
+		return;
+	stream_putc(s, 0);
+	stream_putl(s, 0);
+	stream_put(s, zero_esi, sizeof(*zero_esi));
+	stream_putc(s, 0);
+	stream_put_ipaddr(s, &restored_vtep);
+}
+
+/* bgpd's messages of a remote MAC, of a flood address and of the peers of an IRB MAC of name */
+static void all_named(const struct zapi_evpn_name *name)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
+
+	zclient_create_header(s, ZEBRA_REMOTE_MACIP_ADD, VRF_DEFAULT);
+	mac_record_put(s, name, &restored_mac, true);
+	bgpd_says(s);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
+	zclient_create_header(s, ZEBRA_REMOTE_VTEP_ADD, VRF_DEFAULT);
+	zapi_evpn_name_encode(s, name);
+	stream_put_ipaddr(s, &restored_vtep);
+	stream_putl(s, VXLAN_FLOOD_HEAD_END_REPL);
+	bgpd_says(s);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
+	zclient_create_header(s, ZEBRA_REMOTE_MACIP_PEERS, VRF_DEFAULT);
+	zapi_evpn_name_encode(s, name);
+	stream_put(s, &irb_mac, ETH_ALEN);
+	stream_putw(s, 1);
+	stream_putc(s, 1);
+	stream_put_ipaddr(s, &restored_vtep);
+	stream_put(s, &irb_mac, ETH_ALEN);
+	stream_putw(s, 0);
+	stream_putc(s, 0);
+	stream_putl(s, 0);
+	bgpd_says(s);
+}
+
+/* and their deletes: the MAC stays for its neighbor, so that one's is in front of it */
+static void all_named_gone(const struct zapi_evpn_name *name)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE + 2 * ZAPI_EVPN_NAME_MAX);
+
+	zclient_create_header(s, ZEBRA_REMOTE_MACIP_DEL, VRF_DEFAULT);
+	zapi_evpn_name_encode(s, name);
+	stream_put(s, &restored_mac, ETH_ALEN);
+	stream_putw(s, IPV4_MAX_BYTELEN);
+	stream_put(s, &restored_host.ip.addr, IPV4_MAX_BYTELEN);
+	stream_put_ipaddr(s, &restored_vtep);
+	mac_record_put(s, name, &restored_mac, false);
+	bgpd_says(s);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
+	zclient_create_header(s, ZEBRA_REMOTE_VTEP_DEL, VRF_DEFAULT);
+	zapi_evpn_name_encode(s, name);
+	stream_put_ipaddr(s, &restored_vtep);
+	stream_putl(s, VXLAN_FLOOD_HEAD_END_REPL);
+	bgpd_says(s);
+}
+
+static void end_named(const struct zapi_evpn_name *name)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
+
+	zclient_create_header(s, ZEBRA_EVPN_REMOTE_END, VRF_DEFAULT);
+	zapi_evpn_name_encode(s, name);
+	bgpd_says(s);
+}
+
+/* A message with a name that differs in one part is about another bridge domain. */
+static void told_parts_rows(void)
+{
+	struct zapi_evpn_name own, other;
+	struct stream *s;
+
+	tell_begin();
+	own = bgpd_name(ZAPI_EVPN_L2, BD_VNI);
+	for (unsigned int i = 0; i < NAME_PARTS; i++) {
+		other = name_other(own, i);
+		end_named(&other);
+		all_named_gone(&other);
+	}
+	queue_settle();
+	check_told("named, one part wrong: no end and no delete is applied", ALL_TOLD);
+	all_named_gone(&own);
+	queue_settle();
+	check_told("named, the deletes of its own name are", "local active proxy IRB-peer");
+	end_named(&own);
+	queue_settle();
+	check_told("named, the end of its own name is", NONE_TOLD);
+	for (unsigned int i = 0; i < NAME_PARTS; i++) {
+		other = name_other(own, i);
+		all_named(&other);
+	}
+	queue_settle();
+	check_told("named, one part wrong: nothing that is told is taken", NONE_TOLD);
+
+	other = name_other(own, 2);
+	s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	zclient_create_header(s, ZEBRA_REMOTE_MACIP_ADD, VRF_DEFAULT);
+	mac_record_put(s, &own, &restored_mac, true);
+	mac_record_put(s, &other, &told_mac, true);
+	mac_record_put(s, &own, &later_mac, true);
+	bgpd_says(s);
+	check_named("named, three records: the one of another name is not taken", BD_VNI, "no MAC");
+	check_told("named, three records: those in front of it and behind it are",
+		   "local MAC later-MAC holding own");
+	all_named(&own);
+	queue_settle();
+	check_told("named, what is told by its own name is taken",
+		   "local flood MAC later-MAC holding own IRB-peer");
+}
+
+/* The same for the next hop of a segment and RED's L3VNI. */
+static void told_l3_parts_rows(void)
+{
+	struct zapi_evpn_name own, other;
+
+	red_devices();
+	declare_red(RED_L3_JSON("4001"), "");
+	vxlan_up(red_vx, true);
+	queue_settle();
+	own = bgpd_name(ZAPI_EVPN_L3, RED_L3VNI);
+	for (unsigned int i = 0; i < NAME_PARTS; i++) {
+		if (i == 2)
+			continue;
+		other = name_other(own, i);
+		next_hop_named(&other, true);
+	}
+	check_named_next_hop("named, one part wrong: the L3VNI takes no next hop", RED_L3VNI,
+			     "0 router MACs, 0 next hops");
+	next_hop_named(&own, true);
+	for (unsigned int i = 0; i < NAME_PARTS; i++) {
+		if (i == 2)
+			continue;
+		other = name_other(own, i);
+		next_hop_named(&other, false);
+	}
+	check_named_next_hop("named, one part wrong: no next hop of the L3VNI ends", RED_L3VNI,
+			     "1 router MACs, 1 next hops");
+	next_hop_named(&own, false);
+	check_named_next_hop("named, the delete of its own name ends it", RED_L3VNI,
+			     "0 router MACs, 0 next hops");
 }
 
 /*
@@ -5107,6 +5302,8 @@ int main(int argc, char **argv)
 		 told_vrf_queued_rows);
 	in_child("named, no VRF: the cases ran to their end", told_no_vrf_rows);
 	in_child("named, the underlay: the cases ran to their end", told_underlay_rows);
+	in_child("named, one part wrong: the cases ran to their end", told_parts_rows);
+	in_child("named, one part wrong, L3VNI: the cases ran to their end", told_l3_parts_rows);
 	in_child("asked: the cases ran to their end", asked_rows);
 
 	printf("end.\n");

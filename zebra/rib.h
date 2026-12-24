@@ -528,10 +528,10 @@ extern void rib_queued_nhgs(void (*cb)(uint32_t id, void *arg), void *arg);
  * bgpd's own hold on an EVPN next hop, for a segment. The routes of the RIB
  * are no callers: their next hops follow the entries of the RIB by themselves.
  */
-int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
+int zebra_rib_queue_evpn_route_add(vni_t l3vni, const struct ethaddr *rmac,
 				   const struct ipaddr *vtep_ip, const struct prefix *host_prefix,
 				   const struct zserv *client);
-int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
+int zebra_rib_queue_evpn_route_del(vni_t l3vni, const struct ipaddr *vtep_ip,
 				   const struct prefix *host_prefix, const struct zserv *client);
 
 /*

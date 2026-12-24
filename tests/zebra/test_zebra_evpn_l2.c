@@ -4182,7 +4182,7 @@ static void remote_mac_ended(vrf_id_t vrf_id, vni_t vni)
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
 
 	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
-	stream_putl(s, vni);
+	bgpd_name_put(s, ZAPI_EVPN_L2, vni);
 	stream_put(s, remote_mac.octet, ETH_ALEN);
 	stream_putw(s, 0);
 	stream_put_ipaddr(s, &vtep);
