@@ -625,17 +625,14 @@ static void route_ends(struct zebra_evpn *zevpn, uint8_t last, const struct etha
 /* A route of the tenant's has the next hop, or no more */
 static void next_hop(uint8_t last, const struct ethaddr *mac, bool there)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
 	struct evpn_nh_holder holder = { .vrf_id = VRF_DEFAULT };
 	const struct ipaddr addr = host(last);
 
 	str2prefix("10.9.0.0/24", &holder.p);
-	zvrf->l3vni = tenant->vni;
 	if (there)
 		zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, mac, &addr, &holder, 1);
 	else
 		zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, &addr, &holder);
-	zvrf->l3vni = 0;
 }
 
 static void peer_has(uint8_t last, const struct ethaddr *mac)
@@ -703,6 +700,27 @@ static struct interface *svi_new(const char *name, vlanid_t vlan)
 	return ifp;
 }
 
+/* How often all instances were looked through */
+static unsigned int walks;
+
+__typeof__(zevpn_bindings_each) __real_zevpn_bindings_each, __wrap_zevpn_bindings_each;
+__typeof__(hash_iterate) __real_hash_iterate, __wrap_hash_iterate;
+
+void __wrap_zevpn_bindings_each(void (*fn)(const struct zevpn_binding *binding, void *arg),
+				void *arg)
+{
+	walks++;
+	__real_zevpn_bindings_each(fn, arg);
+}
+
+void __wrap_hash_iterate(struct hash *hash, void (*fn)(struct hash_bucket *bucket, void *arg),
+			 void *arg)
+{
+	if (hash == zrouter.l3vni_table)
+		walks++;
+	__real_hash_iterate(hash, fn, arg);
+}
+
 static void time_is_over(void)
 {
 	zfdb_look_start(0);
@@ -722,6 +740,7 @@ static void world(void)
 	zevpn_set_vxlan(evpn2->binding, vx2);
 	tenant = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, 301);
 	tenant->vrf_id = VRF_DEFAULT;
+	zebra_vrf_lookup_by_id(VRF_DEFAULT)->l3vni = tenant->vni;
 	zevpn_set_vxlan(tenant->binding, vx3);
 	filtering(true);
 	vlan_of(vx, 100, 10);
@@ -1142,6 +1161,34 @@ static void the_show(void)
 	shown("the VNI has no VLAN", 1, "none");
 }
 
+/* The kernel tells of a neighbor, a route changes it: that costs the same with any number of tenants */
+static void no_walk(const char *name, const struct interface *svi, uint8_t last,
+		    const struct ethaddr *mac)
+{
+	const struct ipaddr addr = host(last);
+
+	walks = 0;
+	kernel_has(svi, last, ZNEIGH_HOSTS, mac, NUD_REACHABLE);
+	zneigh_kick_on(svi, &addr);
+	printf("%s, no look through all instances, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name,
+	       walks ? "failed" : "OK");
+	if (walks) {
+		printf("  %u\n", walks);
+		failed = 1;
+	}
+}
+
+static void asks_no_instance(void)
+{
+	struct interface *svi40 = svi_new("svi40", 40);
+
+	next_hop(3, &mac_c, true);
+	settle();
+	no_walk("a host", svi10, 1, &mac_a);
+	no_walk("a next hop", svi30, 3, &mac_c);
+	no_walk("an SVI of no instance", svi40, 1, &mac_b);
+}
+
 /* zebra stops in the time of its start: no route comes any more for the rows that wait */
 static void stops_early(void)
 {
@@ -1261,6 +1308,7 @@ int main(int argc, char **argv)
 		alone(proxy_and_router);
 		alone(router_not_heard);
 		alone(the_show);
+		alone(asks_no_instance);
 		alone(stops_early);
 		alone(filtering_switches);
 		alone(another_vlan);
