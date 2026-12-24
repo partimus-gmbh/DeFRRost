@@ -705,6 +705,7 @@ tests_zebra_test_evpn_fdb_br_SOURCES = \
 	tests/zebra/test_evpn_fdb_br.c \
 	zebra/zebra_evpn_fdb.c \
 	zebra/zebra_evpn_fdb_br.c \
+	zebra/zebra_evpn_fdb_gw.c \
 	zebra/zebra_evpn_fdb_obj.c \
 	zebra/zebra_evpn_pace.c \
 	# end
@@ -723,6 +724,22 @@ tests_zebra_test_evpn_fdb_gw_SOURCES = \
 	zebra/zebra_evpn_fdb_gw.c \
 	# end
 EXTRA_DIST += tests/zebra/test_evpn_fdb_gw.py
+# the bridge's row of a gateway's MAC with its record and its table, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_fdb_gw_row
+endif
+tests_zebra_test_evpn_fdb_gw_row_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_fdb_gw_row_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_fdb_gw_row_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_fdb_gw_row_SOURCES = \
+	tests/zebra/test_evpn_fdb_gw_row.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_br.c \
+	zebra/zebra_evpn_fdb_gw.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += tests/zebra/test_evpn_fdb_gw_row.py
 # when the rows of both kinds are sent, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_turns
