@@ -37,6 +37,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
@@ -200,6 +201,7 @@ static void zebra_says_in(vrf_id_t vrf_id, const struct segment *seg)
 		stream_putc(s, seg->bypass);
 	}
 	bgp_zclient->handlers[cmd](cmd, bgp_zclient, stream_get_endp(s), vrf_id);
+	bgp_model_evpn_rd_pass_due();
 }
 
 static void zebra_says(const struct segment *seg)

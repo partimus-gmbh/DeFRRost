@@ -521,6 +521,24 @@ bool bgp_rd_frag_entitled(bool local, bool evpn_on, const struct bgp *table, con
 	return local && evpn_on && table && table == evpn;
 }
 
+const char *bgp_rd_none_text(enum bgp_rd_status status)
+{
+	switch (status) {
+	case BGP_RD_NONE_FREE:
+		return "no RD number is free";
+	case BGP_RD_NO_ROUTER_ID:
+		return "no router ID is known";
+	case BGP_RD_NO_NUMBER:
+		return "its VNI is above 65535 and no auto-index is set";
+	case BGP_RD_TAKEN:
+		return "its RD is held by another one";
+	case BGP_RD_GIVEN:
+	case BGP_RD_NOT_NEEDED:
+		break;
+	}
+	return "its RD is not derived yet";
+}
+
 #ifdef DEV_BUILD
 /*
  * Test hooks, in a development build only (they take indexes from every

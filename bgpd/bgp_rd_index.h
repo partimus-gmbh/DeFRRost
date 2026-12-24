@@ -226,6 +226,9 @@ extern enum bgp_rd_act bgp_rd_step(bool was_held, const struct prefix_rd *before
 extern bool bgp_rd_frag_entitled(bool local, bool evpn_on, const struct bgp *table,
 				 const struct bgp *evpn);
 
+/* Why an object with the answer status originates nothing, as shown. */
+extern const char *bgp_rd_none_text(enum bgp_rd_status status);
+
 /* The hidden commands `test bgp rd-index ...` (ENABLE_NODE), in a development build. */
 extern void bgp_rd_index_vty_init(void);
 

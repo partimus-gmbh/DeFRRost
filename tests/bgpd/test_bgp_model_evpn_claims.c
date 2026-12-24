@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The RD index claims of the bridge domain objects of a model bgpd
+ * The numbers of the RDs of the bridge domain objects of a model bgpd
  * (bgpd/bgp_model_evpn.c), driven through the passes of one commit as
- * bgp_model.c runs them (reserve, release, apply, requests) on trees of the
- * real schema, with vrf default 65001 and router-id 10.0.0.1 and no
+ * bgp_model.c runs them (apply_begin, release, apply, requests) on trees of
+ * the real schema, with vrf default 65001 and router-id 10.0.0.1 and no
  * zebra:
- * - two bridge domains swap their rd auto-index in one commit: both claims
- *   hold, each VNI derives its RD from the other's old index;
- * - an index a dynamic holder (an ES fragment) has blocks the object that
- *   wants it: no claim, the reason RD conflict naming the RD and the holder;
- * - the holder releases the index: the object claims it and derives its
- *   RD, without another commit (the release hook's event, run at once
- *   here);
+ * - two bridge domains swap their rd auto-index in one commit: each VNI
+ *   derives its RD from the other's old number;
+ * - a bridge domain that wants the number of a segment has it at once, the
+ *   segment another one;
  * - a configured RD that is router-id:index of the automatic RD of the
  *   other bridge domain: the automatic RD holds the index and the
  *   configured one is in RD conflict, in one commit with either one on the
@@ -51,9 +48,6 @@
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_rd.h"
-#include "bgpd/bgp_rd_index.h"
-
-#include "tests/bgpd/test_bgp_model_evpn_claims.h"
 
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
@@ -65,31 +59,6 @@ static const struct frr_yang_module_info *const modules[] = {
 
 static struct bgp *base;
 static int failed;
-
-/*
- * Stand-in for _event_add_event (--wrap): while run_now is set the event
- * runs at once, else it is scheduled as usual.
- */
-static bool run_now;
-
-void __wrap__event_add_event(const struct xref_eventsched *xref, struct event_loop *m,
-			     void (*fn)(struct event *), void *arg, int val, struct event **tref)
-{
-	struct event ev = {};
-
-	if (!run_now) {
-		__real__event_add_event(xref, m, fn, arg, val, tref);
-		return;
-	}
-	ev.master = m;
-	ev.func = fn;
-	ev.arg = arg;
-	ev.u.val = val;
-	/* one scheduled before (a release while run_now was off) is this one */
-	if (tref)
-		event_cancel(tref);
-	fn(&ev);
-}
 
 static void check(const char *name, bool ok)
 {
@@ -148,7 +117,7 @@ static void commit_json(const char *json)
 
 	if (!dnode)
 		return;
-	bgp_model_evpn_reserve(dnode);
+	bgp_model_evpn_apply_begin();
 	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_apply(dnode);
 	bgp_model_evpn_requests();
@@ -186,14 +155,13 @@ static void commit_ipv4_auto(unsigned int number, unsigned int b)
 }
 
 /*
- * vni holds index (its rd_id, the index held for an object of the tree)
- * and derived the RD router-id:index; reason is the model's reason as the
- * show json has it. Prints what it found where it differs.
+ * vni has the number index (its rd_id) and derived the RD router-id:index;
+ * reason is the model's reason as the show json has it. Prints what it found
+ * where it differs.
  */
 static bool vni_is(vni_t vni, uint16_t index, const char *reason)
 {
 	struct evpn_bd *vpn = evpn_bd_lookup(base, vni);
-	const struct bgp_rd_index_holder *holder = bgp_rd_index_holder(index);
 	json_object *json = json_object_new_object();
 	json_object *field;
 	char rd[RD_ADDRSTRLEN], want_rd[RD_ADDRSTRLEN];
@@ -209,10 +177,10 @@ static bool vni_is(vni_t vni, uint16_t index, const char *reason)
 	snprintfrr(want_rd, sizeof(want_rd), "10.0.0.1:%u", index);
 	ok = vpn && vpn->evi->rd_id == index && !strcmp(got_reason, reason);
 	if (ok && index)
-		ok = holder && holder->kind == BGP_RD_INDEX_TREE && !strcmp(rd, want_rd);
+		ok = !strcmp(rd, want_rd);
 	if (!ok)
-		printf("VNI %u: rd_id %u, RD %s, holder kind %d, reason %s\n", vni,
-		       vpn ? vpn->evi->rd_id : 0, rd, holder ? (int)holder->kind : 0, got_reason);
+		printf("VNI %u: rd_id %u, RD %s, reason %s\n", vni, vpn ? vpn->evi->rd_id : 0, rd,
+		       got_reason);
 	json_object_free(json);
 	return ok;
 }
@@ -239,46 +207,41 @@ static bool conflict_is(vni_t vni, const char *rd, const char *held_by)
 	return ok;
 }
 
-static void claim_cases(void)
+static void number_cases(void)
 {
-	static int frag = 1;
-	char rd[RD_ADDRSTRLEN];
-	uint16_t index = 0;
-	bool ok;
+	esi_t esi = { .val = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
+	struct ipaddr vtep = {};
+	const struct bgp_evpn_es *es;
+	uint16_t number;
 
 	commit(10, 20);
-	check("two bridge domains claim their auto indexes",
+	check("two bridge domains have the numbers of their auto-index",
 	      vni_is(100, 10, "none") && vni_is(200, 20, "none"));
 
 	commit(20, 10);
-	check("a swap of two auto indexes in one commit: both claims hold",
+	check("a swap of two numbers in one commit: both have theirs",
 	      vni_is(100, 20, "none") && vni_is(200, 10, "none"));
 
-	/* an ES fragment takes the lowest free index, then bd200 wants it */
-	ok = bgp_rd_index_alloc(&index, BGP_RD_INDEX_ES_FRAG, &frag) && index != 0;
-	check("a dynamic holder gets an index", ok);
-	commit(20, index);
-	snprintfrr(rd, sizeof(rd), "10.0.0.1:%u", index);
-	check("an index another holder has blocks the claim",
-	      vni_is(100, 20, "none") && vni_is(200, 0, "RD conflict") &&
-		      conflict_is(200, rd, "an ES fragment") && bgp_rd_index_holder(10) == NULL);
-
-	run_now = true;
-	bgp_rd_index_release(index, &frag);
-	run_now = false;
-	check("the holder releases the index: the blocked object claims it",
-	      vni_is(200, index, "none") && vni_is(100, 20, "none"));
+	str2ipaddr("192.0.2.1", &vtep);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 100, false);
+	bgp_model_evpn_rd_pass_due();
+	es = bgp_evpn_es_find(&esi);
+	number = es && es->es_base_frag ? es->es_base_frag->rd_id : 0;
+	check("a segment has a number", number && number != 10 && number != 20);
+	commit(20, number);
+	check("a bridge domain wants the segment's number: it has it, the segment another",
+	      vni_is(100, 20, "none") && vni_is(200, number, "none") && es->es_base_frag->rd_id &&
+		      es->es_base_frag->rd_id != number);
+	bgp_evpn_local_es_del(base, &esi);
 }
 
 /*
- * vni has its configured RD 10.0.0.1:300 and the model's reason, and index
- * 300 is held for an object of the tree (vni's own where reason is none).
- * Prints what it found where it differs.
+ * vni has its configured RD 10.0.0.1:300 and the model's reason. Prints what
+ * it found where it differs.
  */
 static bool configured_is(vni_t vni, const char *reason)
 {
 	struct evpn_bd *vpn = evpn_bd_lookup(base, vni);
-	const struct bgp_rd_index_holder *holder = bgp_rd_index_holder(300);
 	json_object *json = json_object_new_object();
 	json_object *field;
 	char rd[RD_ADDRSTRLEN];
@@ -292,11 +255,10 @@ static bool configured_is(vni_t vni, const char *reason)
 	if (vpn)
 		prefix_rd2str(&vpn->evi->prd, rd, sizeof(rd), ASNOTATION_PLAIN);
 	ok = vpn && evpn_bd_is_rd_configured(vpn) && !strcmp(rd, "10.0.0.1:300") &&
-	     !strcmp(got_reason, reason) && holder && holder->kind == BGP_RD_INDEX_TREE;
+	     !strcmp(got_reason, reason);
 	if (!ok)
-		printf("VNI %u: RD %s, configured %d, holder kind %d, reason %s\n", vni, rd,
-		       vpn ? !!evpn_bd_is_rd_configured(vpn) : 0, holder ? (int)holder->kind : 0,
-		       got_reason);
+		printf("VNI %u: RD %s, configured %d, reason %s\n", vni, rd,
+		       vpn ? !!evpn_bd_is_rd_configured(vpn) : 0, got_reason);
 	json_object_free(json);
 	return ok;
 }
@@ -469,7 +431,7 @@ int main(int argc, char **argv)
 	inet_pton(AF_INET, "10.0.0.1", &router_id);
 	bgp_router_id_static_set(base, router_id);
 
-	claim_cases();
+	number_cases();
 	configured_rd_cases();
 	tenant_cases();
 

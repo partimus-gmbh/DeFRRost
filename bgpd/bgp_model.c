@@ -2250,8 +2250,8 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 
 	/* the sessions and the leaks are held by the outer hold of the transaction */
 	assert(bgp_commit_held());
-	/* the RD indexes of the final tree, before anything ends or is made */
-	bgp_model_evpn_reserve(new);
+	/* before anything ends or is made */
+	bgp_model_evpn_apply_begin();
 	/* the final policy of what stays, none of what ends */
 	bgp_model_leak_policies_apply(&change, true, new);
 	/* pass R: the EVPN objects the final tree ends, before the instances end */

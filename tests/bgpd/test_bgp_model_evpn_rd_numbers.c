@@ -142,7 +142,10 @@ static struct bgp *instance(const char *vrf)
 	return bgp_lookup_by_name(vrf);
 }
 
-/* zebra's messages: a bridge domain's VNI (by bgpd's reader), the segment and its EVIs. */
+/*
+ * zebra's messages: a bridge domain's VNI (by bgpd's reader), the segment and
+ * its EVIs. What a message leaves to bgpd's loop is done behind each.
+ */
 static void bd_add(struct bgp *bgp, vni_t vni, const char *vtep)
 {
 	struct zapi_evpn_name name;
@@ -169,17 +172,20 @@ static void segment_add(struct bgp *bgp)
 
 	str2ipaddr(VTEP, &addr);
 	bgp_evpn_local_es_add(bgp, &esi, addr, true, 32767, false);
+	bgp_model_evpn_rd_pass_due();
 }
 
 static void segment_evis_add(struct bgp *bgp)
 {
 	bgp_evpn_local_es_evi_add(bgp, &esi, 100);
 	bgp_evpn_local_es_evi_add(bgp, &esi, 200);
+	bgp_model_evpn_rd_pass_due();
 }
 
 static void segment_del(struct bgp *bgp)
 {
 	bgp_evpn_local_es_del(bgp, &esi);
+	bgp_model_evpn_rd_pass_due();
 }
 
 /* What the walk of a table looks for, and what it found. */
@@ -358,7 +364,9 @@ static void two_segments_add(struct bgp *bgp, esi_t *first, esi_t *second)
 
 	str2ipaddr(VTEP, &addr);
 	bgp_evpn_local_es_add(bgp, first, addr, true, 32767, false);
+	bgp_model_evpn_rd_pass_due();
 	bgp_evpn_local_es_add(bgp, second, addr, true, 32767, false);
+	bgp_model_evpn_rd_pass_due();
 }
 
 static void start_cases(void)
