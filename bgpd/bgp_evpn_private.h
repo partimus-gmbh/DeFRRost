@@ -751,7 +751,7 @@ static inline void encode_esi_label_extcomm(struct ecommunity_val *eval,
 	eval->val[0] = ECOMMUNITY_ENCODE_EVPN;
 	eval->val[1] = ECOMMUNITY_EVPN_SUBTYPE_ESI_LABEL;
 	if (single_active)
-		eval->val[2] |= (1 << 0);
+		eval->val[2] |= ESI_LABEL_FLAG_SINGLE_ACTIVE;
 }
 
 static inline void encode_rmac_extcomm(struct ecommunity_val *eval, const struct ethaddr *rmac)

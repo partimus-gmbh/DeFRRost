@@ -1062,6 +1062,11 @@ extern char *zclient_evpn_dump_macip_flags(uint8_t flags, char *buf,
  * Type-4 route can participate in DF election.
  */
 #define ZAPI_ES_VTEP_FLAG_ESR_RXED (1 << 0)
+/*
+ * The segment is single-active (RFC 7432 section 14.1.1): said of the segment,
+ * in the message of each of its VTEPs, whichever node says so.
+ */
+#define ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE (1 << 1)
 /* The VTEP is a next hop for the MACs of the segment: its Type-1 routes say so.
  * One without the flag is in no nexthop group.
  */

@@ -12,6 +12,7 @@
 #include "vxlan.h"
 #include "zapi_evpn.h"
 #include "bgpd/bgp_evpn_es_answer.h"
+#include "bgpd/bgp_evpn_es_told.h"
 #include "bgpd.h"
 #include "bgp_evpn.h"
 #include "bgp_evpn_private.h"
@@ -143,6 +144,15 @@ struct bgp_evpn_es {
 	/* Number of remote VNIs referencing this ES */
 	uint32_t remote_es_evi_cnt;
 
+	/*
+	 * The EAD-per-ES routes that the VNIs have imported, and those among them
+	 * that say single-active: the mode of the ES (evpn_es_mode()). Both counts
+	 * are of the entries in es_evi_vtep_list, written by
+	 * bgp_evpn_es_evi_vtep_ead_set() alone.
+	 */
+	unsigned int ead_es_cnt;
+	unsigned int single_active_cnt;
+
 	uint32_t inconsistencies;
 	/* there are one or more EVIs whose VTEP list doesn't match
 	 * with the ES's VTEP list
@@ -183,6 +193,9 @@ struct bgp_evpn_es_vtep {
 	/* Algorithm and preference for DF election. Rxed via the ESR */
 	uint8_t df_alg;
 	uint16_t df_pref;
+
+	/* the last word to zebra, or what the replay to a new zebra brings */
+	struct evpn_es_vtep_told told;
 
 	/* memory used for adding the entry to es->es_vtep_list */
 	struct listnode es_listnode;
@@ -279,6 +292,9 @@ struct bgp_evpn_es_evi_vtep {
 #define BGP_EVPN_EVI_VTEP_ACTIVE      (1 << 2)
 #define BGP_EVPN_EVI_VTEP_EAD         (BGP_EVPN_EVI_VTEP_EAD_PER_ES |\
 		BGP_EVPN_EVI_VTEP_EAD_PER_EVI)
+
+	/* its EAD-per-ES route says that the ES is single-active */
+	bool single_active;
 
 	/* memory used for adding the entry to es_evi->es_evi_vtep_list */
 	struct listnode es_evi_listnode;

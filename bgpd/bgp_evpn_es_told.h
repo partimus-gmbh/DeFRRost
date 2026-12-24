@@ -34,6 +34,8 @@ struct evpn_es_vtep_known {
 	uint16_t df_pref;
 	/* its Ethernet A-D routes make it a next hop of a bridge domain here */
 	bool active;
+	/* the mode of the segment, whichever VTEP says so (evpn_es_mode()) */
+	bool single_active;
 };
 
 /* What zebra holds of it: the fields of ZEBRA_REMOTE_ES_VTEP_ADD behind the names. */

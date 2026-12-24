@@ -18,6 +18,7 @@
 #include "jhash.h"
 #include "zclient.h"
 
+#include "lib/evpn_es_forward.h"
 #include "lib/printfrr.h"
 
 #include "bgpd/bgp_attr_evpn.h"
@@ -118,6 +119,8 @@ static void bgp_evpn_es_cons_checks_pend_add(struct bgp_evpn_es *es);
 static void bgp_evpn_es_cons_checks_pend_del(struct bgp_evpn_es *es);
 static struct bgp_evpn_es_evi *bgp_evpn_local_es_evi_do_del(struct bgp_evpn_es_evi *es_evi);
 static void bgp_evpn_l3nhg_update_on_vtep_chg(struct bgp_evpn_es *es);
+static struct bgp_evpn_es_evi_vtep *bgp_evpn_es_evi_vtep_find(struct bgp_evpn_es_evi *es_evi,
+							      struct ipaddr vtep_ip);
 static void bgp_evpn_l3nhg_update(struct bgp_evpn_es_vrf *es_vrf, bool v6, bool changed);
 static struct bgp_evpn_es *bgp_evpn_es_new(struct bgp *bgp, const esi_t *esi);
 static void bgp_evpn_es_free(struct bgp_evpn_es *es, const char *caller);
@@ -1537,6 +1540,17 @@ static struct bgp_evpn_es_vtep *bgp_evpn_es_vtep_find(struct bgp_evpn_es *es,
 	return NULL;
 }
 
+static bool bgp_evpn_es_is_single_active(const struct bgp_evpn_es *es)
+{
+	return evpn_es_mode(es->single_active_cnt) == EVPN_ES_SINGLE_ACTIVE;
+}
+
+/* The EAD-per-ES routes of the ES do not say the same, which is a wrong configuration. */
+static bool bgp_evpn_es_mode_mismatch(const struct bgp_evpn_es *es)
+{
+	return es->single_active_cnt && es->single_active_cnt != es->ead_es_cnt;
+}
+
 static struct evpn_es_vtep_told es_vtep_to_tell_as(const struct bgp_evpn_es_vtep *es_vtep,
 						   bool active)
 {
@@ -1545,12 +1559,13 @@ static struct evpn_es_vtep_told es_vtep_to_tell_as(const struct bgp_evpn_es_vtep
 		.df_alg = es_vtep->df_alg,
 		.df_pref = es_vtep->df_pref,
 		.active = active,
+		.single_active = bgp_evpn_es_is_single_active(es_vtep->es),
 	};
 
 	return evpn_es_vtep_to_tell(&known);
 }
 
-/* What zebra is told of es_vtep, by a change and by the replay to a new zebra */
+/* What zebra is to hold of es_vtep. */
 static struct evpn_es_vtep_told bgp_evpn_es_vtep_to_tell(const struct bgp_evpn_es_vtep *es_vtep)
 {
 	return es_vtep_to_tell_as(es_vtep, CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ACTIVE));
@@ -1574,12 +1589,12 @@ static bool es_vtep_active_in_named(const struct bgp_evpn_es_vtep *es_vtep)
 	return false;
 }
 
-/* Tell zebra of a VTEP of a segment, or that it is none any more */
+/* Tell zebra of a VTEP of a segment what es_vtep->told says, also that it is none any more */
 static enum zclient_send_status bgp_zebra_send_remote_es_vtep(struct bgp *bgp,
-							      struct bgp_evpn_es_vtep *es_vtep,
-							      const struct evpn_es_vtep_told *told)
+							      struct bgp_evpn_es_vtep *es_vtep)
 {
 	struct bgp_evpn_es *es = es_vtep->es;
+	const struct evpn_es_vtep_told *told = &es_vtep->told;
 	bool add = told->there;
 	struct stream *s;
 
@@ -1624,12 +1639,11 @@ static enum zclient_send_status bgp_zebra_send_remote_es_vtep(struct bgp *bgp,
 	return zclient_send_message(bgp_zclient);
 }
 
-/* es_vtep changed: whether it is a next hop now, and what zebra is told, which
- * was told before.
+/* es_vtep or the mode of its ES changed: whether it is a next hop now, and what
+ * zebra is told.
  */
-static enum zclient_send_status
-bgp_evpn_es_vtep_re_eval_active(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
-				const struct evpn_es_vtep_told *before)
+static enum zclient_send_status bgp_evpn_es_vtep_re_eval_active(struct bgp *bgp,
+								struct bgp_evpn_es_vtep *es_vtep)
 {
 	bool was_active = CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ACTIVE);
 	enum zclient_send_status ret = ZCLIENT_SEND_SUCCESS;
@@ -1648,17 +1662,17 @@ bgp_evpn_es_vtep_re_eval_active(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vte
 	now = bgp_evpn_es_vtep_to_tell(es_vtep);
 
 	/*
-	 * Behind the end of a replay zebra may know less than before says, until
-	 * the echo (bgp_evpn_mh_zebra_replay_es()): it is told in any case.
+	 * Behind the end of a replay that is less than the VTEP is, until the
+	 * echo: bgp_evpn_mh_zebra_replay_es() writes what it left out into told.
 	 */
-	if (evpn_es_vtep_news(before, &now) != EVPN_ES_VTEP_NO_NEWS ||
-	    (bgp->evpn_info && bgp->evpn_info->zebra_sync_id)) {
+	if (evpn_es_vtep_news(&es_vtep->told, &now) != EVPN_ES_VTEP_NO_NEWS) {
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 			zlog_debug("es %s vtep %pIA %s flags 0x%x df %u/%u", es_vtep->es->esi_str,
 				   &es_vtep->vtep_ip, active ? "active" : "inactive", now.flags,
 				   now.df_alg, now.df_pref);
 
-		ret = bgp_zebra_send_remote_es_vtep(bgp, es_vtep, &now);
+		es_vtep->told = now;
+		ret = bgp_zebra_send_remote_es_vtep(bgp, es_vtep);
 	}
 
 	if (was_active != active) {
@@ -1676,19 +1690,32 @@ bgp_evpn_es_vtep_re_eval_active(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vte
 	return ret;
 }
 
+/* The mode of es changed: news of each VTEP that zebra has. */
+static enum zclient_send_status bgp_evpn_es_mode_tell(struct bgp *bgp, struct bgp_evpn_es *es)
+{
+	enum zclient_send_status one, ret = ZCLIENT_SEND_SUCCESS;
+	struct bgp_evpn_es_vtep *es_vtep;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
+		one = bgp_evpn_es_vtep_re_eval_active(bgp, es_vtep);
+		if (one != ZCLIENT_SEND_SUCCESS)
+			ret = one;
+	}
+	return ret;
+}
+
 static struct bgp_evpn_es_vtep *
 bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp_evpn_es *es,
 		     struct ipaddr vtep_ip, bool esr, uint8_t df_alg,
 		     uint16_t df_pref, int *zret)
 {
 	struct bgp_evpn_es_vtep *es_vtep;
-	struct evpn_es_vtep_told before;
 
 	es_vtep = bgp_evpn_es_vtep_find(es, vtep_ip);
 
 	if (!es_vtep)
 		es_vtep = bgp_evpn_es_vtep_new(es, vtep_ip);
-	before = bgp_evpn_es_vtep_to_tell(es_vtep);
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("es %s vtep %pIA add %s df %u/%u", es_vtep->es->esi_str,
@@ -1714,7 +1741,7 @@ bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp_evpn_es *es,
 		++es_vtep->evi_cnt;
 	}
 
-	*zret = bgp_evpn_es_vtep_re_eval_active(bgp, es_vtep, &before);
+	*zret = bgp_evpn_es_vtep_re_eval_active(bgp, es_vtep);
 
 	return es_vtep;
 }
@@ -1723,7 +1750,6 @@ static enum zclient_send_status
 bgp_evpn_es_vtep_do_del(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
 			bool esr)
 {
-	struct evpn_es_vtep_told before = bgp_evpn_es_vtep_to_tell(es_vtep);
 	enum zclient_send_status ret = ZCLIENT_SEND_SUCCESS;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
@@ -1738,7 +1764,7 @@ bgp_evpn_es_vtep_do_del(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
 			--es_vtep->evi_cnt;
 	}
 
-	ret = bgp_evpn_es_vtep_re_eval_active(bgp, es_vtep, &before);
+	ret = bgp_evpn_es_vtep_re_eval_active(bgp, es_vtep);
 	bgp_evpn_es_vtep_free(es_vtep);
 
 	return ret;
@@ -2975,6 +3001,21 @@ static char *bgp_evpn_es_vteps_str(char *vtep_str, struct bgp_evpn_es *es,
 	return vtep_str;
 }
 
+/* An EAD-per-ES route of the VTEP says that the ES is single-active. */
+static bool bgp_evpn_es_vtep_says_single_active(const struct bgp_evpn_es_vtep *es_vtep)
+{
+	const struct bgp_evpn_es_evi_vtep *evi_vtep;
+	struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es_vtep->es->es_evi_list, node, es_evi)) {
+		evi_vtep = bgp_evpn_es_evi_vtep_find(es_evi, es_vtep->vtep_ip);
+		if (evi_vtep && evi_vtep->single_active)
+			return true;
+	}
+	return false;
+}
+
 static void bgp_evpn_es_json_vtep_fill(json_object *json_vteps,
 		struct bgp_evpn_es_vtep *es_vtep)
 {
@@ -3002,6 +3043,8 @@ static void bgp_evpn_es_json_vtep_fill(json_object *json_vteps,
 						   sizeof(alg_buf)));
 		}
 	}
+	json_object_boolean_add(json_vtep_entry, "singleActive",
+				bgp_evpn_es_vtep_says_single_active(es_vtep));
 
 	json_object_array_add(json_vteps,
 			json_vtep_entry);
@@ -3026,6 +3069,8 @@ static void bgp_evpn_es_vteps_show_detail(struct vty *vty,
 			strlcat(vtep_flag_str, "-", sizeof(vtep_flag_str));
 
 		vty_out(vty, "  %pIA flags: %s", &es_vtep->vtep_ip, vtep_flag_str);
+		if (bgp_evpn_es_vtep_says_single_active(es_vtep))
+			vty_out(vty, " single-active");
 
 		if (CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR))
 			vty_out(vty, " df_alg: %s df_pref: %u\n",
@@ -3132,6 +3177,11 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 			json_object_object_add(json, "flags", json_flags);
 		}
 		json_object_string_addf(json, "originator_ip", "%pIA", &es->originator_ip);
+		json_object_string_add(json, "redundancyMode",
+				       bgp_evpn_es_is_single_active(es) ? "single-active"
+									: "all-active");
+		json_object_boolean_add(json, "redundancyModeMismatch",
+					bgp_evpn_es_mode_mismatch(es));
 		json_object_int_add(json, "remoteVniCount",
 				es->remote_es_evi_cnt);
 		json_object_int_add(json, "vrfCount",
@@ -3191,6 +3241,9 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 				es->df_pref);
 		if (CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS))
 			vty_out(vty, " LACP bypass: on\n");
+		vty_out(vty, " Redundancy mode of the peers: %s%s\n",
+			bgp_evpn_es_is_single_active(es) ? "single-active" : "all-active",
+			bgp_evpn_es_mode_mismatch(es) ? ", not all say so" : "");
 		vty_out(vty, " VNI Count: %d\n", listcount(es->es_evi_list));
 		vty_out(vty, " Remote VNI Count: %d\n",
 				es->remote_es_evi_cnt);
@@ -4096,9 +4149,47 @@ bgp_evpn_es_evi_vtep_re_eval_active(struct bgp *bgp,
 	return ret;
 }
 
-static enum zclient_send_status
-bgp_evpn_es_evi_vtep_add(struct bgp *bgp, struct bgp_evpn_es_evi *es_evi,
-			 struct ipaddr vtep_ip, bool ead_es)
+/*
+ * The EAD routes the VNI has of the VTEP are those of ead now, single_active is
+ * what the one per ES says of the ES. One that says so is enough, also of a
+ * VTEP that is not active (RFC 7432 section 14.1.1).
+ */
+static enum zclient_send_status bgp_evpn_es_evi_vtep_ead_set(struct bgp *bgp,
+							     struct bgp_evpn_es_evi_vtep *evi_vtep,
+							     uint32_t ead, bool single_active)
+{
+	bool had = CHECK_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_EAD_PER_ES);
+	bool has = CHECK_FLAG(ead, BGP_EVPN_EVI_VTEP_EAD_PER_ES);
+	struct bgp_evpn_es *es = evi_vtep->es_evi->es;
+	bool mismatch = bgp_evpn_es_mode_mismatch(es);
+	enum zclient_send_status ret, told;
+	bool changed;
+
+	UNSET_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_EAD);
+	SET_FLAG(evi_vtep->flags, ead);
+	if (has && !had)
+		es->ead_es_cnt++;
+	else if (had && !has)
+		es->ead_es_cnt--;
+	changed = evpn_es_say(&es->single_active_cnt, &evi_vtep->single_active,
+			      has && single_active);
+	if (!mismatch && bgp_evpn_es_mode_mismatch(es))
+		zlog_warn("es %s: only some of its nodes say that it is single-active, it is used as single-active",
+			  es->esi_str);
+
+	ret = bgp_evpn_es_evi_vtep_re_eval_active(bgp, evi_vtep);
+	if (changed) {
+		told = bgp_evpn_es_mode_tell(bgp, es);
+		if (told != ZCLIENT_SEND_SUCCESS)
+			ret = told;
+	}
+	return ret;
+}
+
+static enum zclient_send_status bgp_evpn_es_evi_vtep_add(struct bgp *bgp,
+							 struct bgp_evpn_es_evi *es_evi,
+							 struct ipaddr vtep_ip, bool ead_es,
+							 bool single_active)
 {
 	struct bgp_evpn_es_evi_vtep *evi_vtep;
 
@@ -4116,12 +4207,12 @@ bgp_evpn_es_evi_vtep_add(struct bgp *bgp, struct bgp_evpn_es_evi *es_evi,
 	frrtrace(4, frr_bgp, evpn_mh_es_evi_vtep_add, &evi_vtep->es_evi->es->esi,
 		 evi_vtep->es_evi->vpn->vni, &evi_vtep->vtep_ip, ead_es);
 
-	if (ead_es)
-		SET_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_EAD_PER_ES);
-	else
-		SET_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_EAD_PER_EVI);
-
-	return bgp_evpn_es_evi_vtep_re_eval_active(bgp, evi_vtep);
+	/* the one per EVI says nothing of the mode */
+	return bgp_evpn_es_evi_vtep_ead_set(bgp, evi_vtep,
+					    (evi_vtep->flags & BGP_EVPN_EVI_VTEP_EAD) |
+						    (ead_es ? BGP_EVPN_EVI_VTEP_EAD_PER_ES
+							    : BGP_EVPN_EVI_VTEP_EAD_PER_EVI),
+					    ead_es ? single_active : evi_vtep->single_active);
 }
 
 static enum zclient_send_status
@@ -4143,12 +4234,11 @@ bgp_evpn_es_evi_vtep_del(struct bgp *bgp, struct bgp_evpn_es_evi *es_evi,
 	frrtrace(4, frr_bgp, evpn_mh_es_evi_vtep_del, &evi_vtep->es_evi->es->esi,
 		 evi_vtep->es_evi->vpn->vni, &evi_vtep->vtep_ip, ead_es);
 
-	if (ead_es)
-		UNSET_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_EAD_PER_ES);
-	else
-		UNSET_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_EAD_PER_EVI);
-
-	ret = bgp_evpn_es_evi_vtep_re_eval_active(bgp, evi_vtep);
+	ret = bgp_evpn_es_evi_vtep_ead_set(bgp, evi_vtep,
+					   evi_vtep->flags &
+						   (ead_es ? BGP_EVPN_EVI_VTEP_EAD_PER_EVI
+							   : BGP_EVPN_EVI_VTEP_EAD_PER_ES),
+					   evi_vtep->single_active);
 	bgp_evpn_es_evi_vtep_free(evi_vtep);
 
 	return ret;
@@ -4505,7 +4595,8 @@ enum zclient_send_status bgp_evpn_remote_es_evi_add(struct bgp *bgp, struct evpn
 		es_evi = bgp_evpn_es_evi_new(es, vpn);
 
 	ead_es = !!p->prefix.ead_addr.eth_tag;
-	ret = bgp_evpn_es_evi_vtep_add(bgp, es_evi, vtep_ip, ead_es);
+	ret = bgp_evpn_es_evi_vtep_add(bgp, es_evi, vtep_ip, ead_es,
+				       ead_es && bgp_attr_esi_single_active(pi->attr));
 
 	bgp_evpn_es_evi_remote_info_re_eval(es_evi);
 	return ret;
@@ -4580,9 +4671,7 @@ static void bgp_evpn_remote_es_evi_flush(struct bgp_evpn_es_evi *es_evi)
 	/* delete all VTEPs */
 	for (ALL_LIST_ELEMENTS(es_evi->es_evi_vtep_list, node, nnode,
 			       evi_vtep)) {
-		UNSET_FLAG(evi_vtep->flags, (BGP_EVPN_EVI_VTEP_EAD_PER_ES |
-					     BGP_EVPN_EVI_VTEP_EAD_PER_EVI));
-		bgp_evpn_es_evi_vtep_re_eval_active(bgp, evi_vtep);
+		bgp_evpn_es_evi_vtep_ead_set(bgp, evi_vtep, 0, false);
 		bgp_evpn_es_evi_vtep_free(evi_vtep);
 	}
 	/* delete the EVI */
@@ -5943,17 +6032,18 @@ void bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named)
 {
 	struct bgp_evpn_es *es;
 	struct bgp_evpn_es_vtep *es_vtep;
-	struct evpn_es_vtep_told before, now;
+	bool was;
 	struct listnode *node;
 
 	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree)
 		for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
-			before = bgp_evpn_es_vtep_to_tell(es_vtep);
-			now = vnis_named ? es_vtep_to_tell_as(es_vtep,
-							      es_vtep_active_in_named(es_vtep))
-					 : before;
-			if (now.there || before.there)
-				bgp_zebra_send_remote_es_vtep(bgp, es_vtep, &now);
+			was = vnis_named && es_vtep->told.there;
+			es_vtep->told = vnis_named
+						? es_vtep_to_tell_as(es_vtep,
+								     es_vtep_active_in_named(es_vtep))
+						: bgp_evpn_es_vtep_to_tell(es_vtep);
+			if (es_vtep->told.there || was)
+				bgp_zebra_send_remote_es_vtep(bgp, es_vtep);
 		}
 }
 
@@ -5965,16 +6055,12 @@ void bgp_evpn_mh_zebra_vni_named(struct bgp *bgp, const struct evpn_bd *vpn)
 {
 	const struct bgp_evpn_es_evi_vtep *evi_vtep;
 	const struct bgp_evpn_es_evi *es_evi;
-	struct evpn_es_vtep_told told;
 	const struct listnode *node;
 
 	RB_FOREACH (es_evi, bgp_es_evi_rb_head, &vpn->es_evi_rb_tree)
-		for (ALL_LIST_ELEMENTS_RO(es_evi->es_evi_vtep_list, node, evi_vtep)) {
-			if (!CHECK_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_ACTIVE))
-				continue;
-			told = bgp_evpn_es_vtep_to_tell(evi_vtep->es_vtep);
-			bgp_zebra_send_remote_es_vtep(bgp, evi_vtep->es_vtep, &told);
-		}
+		for (ALL_LIST_ELEMENTS_RO(es_evi->es_evi_vtep_list, node, evi_vtep))
+			if (CHECK_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_ACTIVE))
+				bgp_evpn_es_vtep_re_eval_active(bgp, evi_vtep->es_vtep);
 }
 
 /*
