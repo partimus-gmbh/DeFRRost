@@ -344,10 +344,12 @@ class Monitor:
         return False
 
     def stop(self):
-        """The MAC addresses that were deleted from the VXLAN device, and from when
-        to when: the second is None if one did not come back"""
         self.proc.stop()
         self.proc.close()
+
+    def away(self):
+        """The MAC addresses that were deleted from the VXLAN device, and from when
+        to when: the second is None if one did not come back"""
         with open(self.path) as f:
             text = f.read()
         assert "netlink receive error" not in text, "the monitor missed changes"
@@ -528,8 +530,10 @@ def test_restart(restarter, session, way):
         _all_there("the hosts after the restart", gone=[GONE])
     finally:
         lost, longest = pings.stop()
-        away = {leaf: monitor.stop() for leaf, monitor in monitors.items()}
+        for monitor in monitors.values():
+            monitor.stop()
         _host("add")
+    away = {leaf: monitor.away() for leaf, monitor in monitors.items()}
     # what h2 and h3 lost, and what each leaf's kernel lost and got again
     away["r2"].pop(GONE, None)
     heard = {}
