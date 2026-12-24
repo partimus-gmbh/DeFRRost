@@ -757,10 +757,13 @@ int bgp_dest_set_defer_flag(struct bgp_dest *dest, bool delete)
 	 * from all the GR helpers.
 	 *
 	 * A path imported from EVPN is deferred too while its table waits for
-	 * the EVPN wait: the end of that wait selects it.
+	 * the EVPN wait: the end of that wait selects it. Not in an instance that
+	 * does not restart gracefully: zebra kept none of its routes, there is
+	 * nothing left to protect from a selection that is too early.
 	 */
 	if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi) ||
-	    (pi_is_imported_from_evpn && bgp_gr_waits_for_evpn(bgp, afi, safi))) {
+	    (pi_is_imported_from_evpn && bgp_gr_waits_for_evpn(bgp, afi, safi) &&
+	     bgp_gr_restarter(bgp))) {
 		bgp_dest_defer(dest);
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART)) {
 			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
