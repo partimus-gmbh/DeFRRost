@@ -60,6 +60,8 @@
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zserv.h"
 
+#include "tests/zebra/test_evpn_fdb_answer.h"
+
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
 uint32_t rt_table_main_id = RT_TABLE_MAIN;
@@ -78,8 +80,10 @@ static int failed;
 
 /* the writes since the last check, the device's row, and what is unanswered */
 static char ops[1024];
+/* too many to write down */
+static bool ops_uncounted;
 static char row[64] = "none";
-static struct zebra_dplane_ctx *asked[64];
+static struct zebra_dplane_ctx *asked[4 * ZFDB_OUT_MAX];
 static unsigned int n_asked;
 /* the errno the kernel has for a write of the device's row, 0: it takes it */
 static int refuses;
@@ -104,6 +108,8 @@ static void op(const char *fmt, ...)
 	size_t used = strlen(ops);
 	va_list ap;
 
+	if (ops_uncounted)
+		return;
 	if (used)
 		used += snprintfrr(ops + used, sizeof(ops) - used, ", ");
 	va_start(ap, fmt);
@@ -561,7 +567,8 @@ static void own_segment(void)
 	zebra_evpn_es_if_oper_state_change(zif, false);
 	check("it goes again", "br release, dev group", "group", "settled");
 	segment_vtep(&own, 7, false);
-	check("the peer leaves the segment", "br release, dev none, group ends", "none", "none");
+	/* the bridge's row leads nowhere near the group: it has its turn */
+	check("the peer leaves the segment", "dev none, group ends, br release", "none", "none");
 	segment_vtep(&own, 7, true);
 	check("and is on it again", "br release, dev group", "group", "settled");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
@@ -995,6 +1002,95 @@ static void turns(void)
 	busy_with(vni_advertised);
 	warning_waits = false;
 	result("a warning is due while VNIs are advertised again", warning_due);
+}
+
+/* The bridge's row of each host has the device's row in front of it */
+static void many_hosts(uint8_t last, bool there)
+{
+	struct ethaddr host_mac = { { 0x00, 0x00, 0x5e, 0x00, 0x60 } };
+	struct ipaddr ip = vtep(last);
+	struct zebra_mac *known;
+
+	for (unsigned int i = 0; i < ZFDB_OUT_MAX; i++) {
+		host_mac.octet[4] = 0x60 + (i >> 8);
+		host_mac.octet[5] = i;
+		if (there) {
+			zebra_evpn_mac_remote_macip_add(evpn, &host_mac, &ip, 0, ++sequence,
+							zero_esi);
+			continue;
+		}
+		known = zebra_evpn_mac_lookup(evpn, &host_mac);
+		zebra_evpn_rem_mac_del(evpn, known);
+	}
+}
+
+/* The kernel answers the first operation that is out */
+static void answer_first(void)
+{
+	struct zebra_dplane_ctx *first = asked[0];
+
+	memmove(&asked[0], &asked[1], --n_asked * sizeof(asked[0]));
+	fdb_answer(&first);
+}
+
+static void both_in_turns(void)
+{
+	const struct zfdb_dev_obj *last;
+	struct ethaddr last_mac = { { 0x00, 0x00, 0x5e, 0x00, 0x60 + ((ZFDB_OUT_MAX - 1) >> 8),
+				      (ZFDB_OUT_MAX - 1) & 0xff } };
+	unsigned int out;
+
+	work();
+	answer();
+	ops_uncounted = true;
+	/* a route has both rows written at once, whatever is out */
+	many_hosts(7, true);
+	result("turns: a route does not wait for one", n_asked == 2 * ZFDB_OUT_MAX);
+	answer();
+	work();
+	zfdb_br_kick_bridge(br);
+	zfdb_dev_kick_device(vx);
+	work();
+	out = n_asked;
+	/* a bridge's row takes the device's along in front of it */
+	result("turns: the rows of both kinds have one bound",
+	       out >= ZFDB_OUT_MAX && out <= ZFDB_OUT_MAX + 1);
+	zfdb_dev_kick_device(vx);
+	work();
+	result("turns: what nobody waits for is out all the same", n_asked == out);
+	while (n_asked >= ZFDB_OUT_MAX)
+		answer_first();
+	work();
+	result("turns: such an answer makes room", n_asked >= ZFDB_OUT_MAX);
+	for (unsigned int i = 0; i < 10 && n_asked; i++) {
+		answer();
+		work();
+	}
+	last = object(&last_mac);
+	result("turns: all rows are there at the end",
+	       !n_asked && last && last->state == ZFDB_SETTLED && last->stands);
+
+	segment_vtep(&far, 7, true);
+	route(7, 0, &far);
+	work();
+	answer();
+	many_hosts(0, false);
+	segment_vtep(&far, 7, false);
+	result("turns: only the rows of a group go in front of its end", n_asked == 2);
+	result("turns: the bridge's row that leads there goes first",
+	       n_asked == 2 && dplane_ctx_get_op(asked[0]) == DPLANE_OP_FDB_BR_SET &&
+		       dplane_ctx_get_op(asked[1]) == DPLANE_OP_FDB_DEV_SET);
+	work();
+	result("turns: the others wait for their turn",
+	       n_asked >= ZFDB_OUT_MAX && n_asked <= ZFDB_OUT_MAX + 1);
+	route_goes();
+	for (unsigned int i = 0; i < 10 && n_asked; i++) {
+		answer();
+		work();
+	}
+	result("turns: no object is left", !object(&last_mac) && !n_asked);
+	ops_uncounted = false;
+	ops[0] = '\0';
 }
 
 static void zebra_stops(void)
@@ -1743,6 +1839,8 @@ int main(int argc, char **argv)
 	evpn = zebra_evpn_add(100);
 	zevpn_set_vxlan(evpn->binding, vx);
 
+	zfdb_dev_send_due();
+	result("nothing is sent before there is a row", !n_asked);
 	tables();
 	/* the bridge's row is not written then, the device's follows the tables alone */
 	vlan_there(false);
@@ -1752,6 +1850,7 @@ int main(int argc, char **argv)
 	router_mac();
 	turns();
 	bridge_rows();
+	both_in_turns();
 	zebra_stops();
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

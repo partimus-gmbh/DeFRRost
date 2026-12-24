@@ -99,6 +99,8 @@ TABLES = [
     "zebra reads its own write late",
 ]
 
+TestZebraEvpnFdbWire.okfail("nothing is sent before there is a row")
+
 for case in TABLES + ["without a VLAN, " + case for case in TABLES]:
     TestZebraEvpnFdbWire.okfail(case)
 
@@ -269,6 +271,15 @@ for case in [
     "bridge, the bridge is there anew",
     "bridge, the last request for a row of it is forgotten",
     "bridge, nothing is left",
+    "turns: a route does not wait for one",
+    "turns: the rows of both kinds have one bound",
+    "turns: what nobody waits for is out all the same",
+    "turns: such an answer makes room",
+    "turns: all rows are there at the end",
+    "turns: only the rows of a group go in front of its end",
+    "turns: the bridge's row that leads there goes first",
+    "turns: the others wait for their turn",
+    "turns: no object is left",
     "a route before the stop",
     "the stop sends what is due",
     "a change behind the stop",
