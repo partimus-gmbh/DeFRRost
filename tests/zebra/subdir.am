@@ -680,6 +680,20 @@ tests_zebra_test_evpn_fdb_dev_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_fdb_dev.py \
 	# end
+# which Ethernet segments are attached to which bonds, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_es_plan
+endif
+tests_zebra_test_zebra_evpn_es_plan_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_es_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_es_plan_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_es_plan_SOURCES = \
+	tests/zebra/test_zebra_evpn_es_plan.c \
+	zebra/zebra_evpn_es_plan.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_es_plan.py \
+	# end
 # the bridge's row of a MAC, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_br
