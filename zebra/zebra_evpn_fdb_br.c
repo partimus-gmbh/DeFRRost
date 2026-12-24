@@ -141,6 +141,12 @@ static bool answer_gone(const struct zfdb_br_answer *answer)
 		(answer->err == ENOENT || err_no_place(answer->err)));
 }
 
+/* The place of an instance, else an old one */
+static bool ports_named(const struct zfdb_br_operation *op)
+{
+	return op->vxlan[0] || op->vxlan[1];
+}
+
 static bool port_is_vxlan(const struct zfdb_br_operation *op, const struct zfdb_br_row *row)
 {
 	/* no port is named by what it is in the kernel's row: by what zebra knows, or its mark */
@@ -150,7 +156,7 @@ static bool port_is_vxlan(const struct zfdb_br_operation *op, const struct zfdb_
 		if (row->port && (row->port == op->before[i] || row->port == op->vxlan[i]))
 			return true;
 	/* an old place, no instance names its port any more */
-	if (op->vxlan[0] || op->vxlan[1])
+	if (ports_named(op))
 		return false;
 	/*
 	 * Of zebra's rows there a static one is sticky. A static one that is not
@@ -286,7 +292,12 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, const struct zfdb
 		if (vxlan && ours)
 			return op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port);
 		if (on_port && (row->state == ZFDB_BR_ROW_STATIC || marked)) {
-			op->ages = row->port;
+			/*
+			 * With the mark at an old place it may as well be on a VXLAN
+			 * port, where a write without a VLAN moved a static row: one
+			 * that ages would say there that a host is behind the network.
+			 */
+			op->ages = marked && !ports_named(op) ? 0 : row->port;
 			return marked ? op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port)
 				      : op_put(op);
 		}

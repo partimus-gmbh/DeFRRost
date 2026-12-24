@@ -2315,7 +2315,7 @@ static const struct walk_of {
 	{ "all: filtering, a refresh and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_FLUSH) | EVENT(E_FILTER) |
 		  EVENT(E_REFRESH) | EVENT(E_NO_MEMORY) | EVENT(E_STOP),
-	  5, true, 1517132 },
+	  5, true, 1516825 },
 };
 
 static bool walk_all(const struct walk_of *of)
