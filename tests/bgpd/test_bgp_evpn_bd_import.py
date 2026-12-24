@@ -24,6 +24,18 @@ for case in [
     "a new route target brings the routes that came before",
     "the routes of one that goes leave at once",
     "and no others",
+    "a walk in steps of one route brings every route",
+    "a bridge domain that comes again during a walk gets its routes",
+    "one that ends during a walk takes nothing from the others",
+    "the routes of an RD go during a walk",
+    "they come again during a walk",
+    "all routes go during a walk",
+    "the route targets change during a walk",
+    "a route that goes while the route targets are others is gone",
+    "and comes back",
+    "the routes that no route target names leave in the middle of a commit",
+    "one that moves while the route targets are others is there once",
+    "and moves back",
 ]:
     TestBgpEvpnBdImport.okfail(case)
 TestBgpEvpnBdImport.onesimple("end.")

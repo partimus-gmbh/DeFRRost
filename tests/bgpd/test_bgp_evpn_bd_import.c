@@ -27,6 +27,7 @@
 #include "bgpd/bgp_attr_evpn.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_hold.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_label.h"
@@ -92,11 +93,14 @@ static void drain(void)
 	}
 }
 
-/* The configuration: count bridge domains, each with one more route target to import or none. */
+/*
+ * The configuration: count bridge domains, each with its own route target and
+ * the one of the VNI more, 0: no other, below 0: that one alone.
+ */
 static void configure(int count, int more)
 {
-	static char tree[DOMAINS * 256 + 1024];
-	char target[128] = "";
+	static char tree[DOMAINS * 320 + 1024];
+	char target[192] = "";
 	struct fbuf fb = { .buf = tree, .pos = tree, .len = sizeof(tree) };
 
 	bprintfrr(&fb,
@@ -106,12 +110,17 @@ static void configure(int count, int more)
 		  "\"admin-state\":\"enable\"}}}]}}],\"frr-services:services\":{\"domain\":[{"
 		  "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}]");
 	for (int i = 0; i < count; i++) {
-		if (more)
+		if (more > 0)
 			snprintfrr(target, sizeof(target),
 				   ",\"route-target\":{\"import\":{\"as2\":["
 				   "{\"global-admin\":65001,\"local-admin\":%d},"
 				   "{\"global-admin\":65001,\"local-admin\":%d}]}}",
 				   VNI(i), more);
+		else if (more < 0)
+			snprintfrr(target, sizeof(target),
+				   ",\"route-target\":{\"import\":{\"as2\":["
+				   "{\"global-admin\":65001,\"local-admin\":%d}]}}",
+				   -more);
 		bprintfrr(&fb,
 			  "%s{\"name\":\"bd%d\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"
 			  "\"vni\":%d%s}}]}",
@@ -190,6 +199,9 @@ static void route_key(enum kind kind, int i, struct prefix_evpn *evp, struct pre
 	memcpy(rd->val, octets, sizeof(octets));
 }
 
+/* the next hop of the routes that the neighbor sends */
+static const char *via = "192.0.2.2";
+
 static void receive(enum kind kind, int i)
 {
 	mpls_label_t label = MPLS_INVALID_LABEL;
@@ -200,7 +212,7 @@ static void receive(enum kind kind, int i)
 
 	route_key(kind, i, &evp, &rd);
 	bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
-	inet_pton(AF_INET, "192.0.2.2", &attr.nexthop);
+	inet_pton(AF_INET, via, &attr.nexthop);
 	attr.mp_nexthop_global_in = attr.nexthop;
 	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
 	snprintfrr(target, sizeof(target), "65001:%d", VNI(i));
@@ -420,6 +432,204 @@ static void other_route_targets(void)
 	drain();
 }
 
+/* A step of the walk that has time for one route. */
+static bool step(void)
+{
+	struct event ev;
+
+	if (!base->evpn_info->t_import)
+		return false;
+	ev = *base->evpn_info->t_import;
+	event_cancel(&base->evpn_info->t_import);
+	memset(&ev.real, 0, sizeof(ev.real));
+	ev.yield = 0;
+	ev.func(&ev);
+	return true;
+}
+
+/*
+ * act() in the middle of a walk, behind each of its steps, then the walks to
+ * their end: ok() holds, and undo() leaves the routes and the settings of before.
+ */
+static void at_each_place(const char *name, void (*act)(void), bool (*ok)(void),
+			  void (*undo)(void), unsigned int stride)
+{
+	unsigned int bad = 0, ran = 0;
+
+	for (unsigned int place = 0;; place += stride) {
+		unsigned int steps = 0;
+
+		domains_set(true);
+		while (steps < place && step())
+			steps++;
+		if (!bgp_evpn_import_open(base)) {
+			domains_set(false);
+			drain();
+			break;
+		}
+		act();
+		while (step())
+			;
+		if (!ok() || bgp_evpn_import_open(base)) {
+			printf("%s: not behind step %u\n", name, place);
+			bad++;
+		}
+		ran++;
+		undo();
+		domains_set(false);
+		drain();
+	}
+	given("a walk of many steps", ran * stride > DOMAINS * KINDS - stride);
+	check(name, !bad);
+}
+
+static void nothing(void)
+{
+}
+
+/* the bridge domain in the middle */
+#define ONE 12
+
+static bool others_whole(void)
+{
+	bool whole = true;
+
+	for (int i = 0; i < DOMAINS; i++)
+		if (i != ONE)
+			whole = domain_whole(i) && whole;
+	return whole;
+}
+
+static void one_comes_again(void)
+{
+	domain_set(ONE, false);
+	domain_set(ONE, true);
+}
+
+static void one_ends(void)
+{
+	domain_set(ONE, false);
+}
+
+static bool one_ended(void)
+{
+	return domain_empty(ONE) && !bgp_evpn_import_waits(domain(ONE)) && others_whole();
+}
+
+static void routes_go(void)
+{
+	neighbor_takes_back(ONE);
+}
+
+static bool routes_gone(void)
+{
+	return domain_empty(ONE) && others_whole();
+}
+
+static void routes_come(void)
+{
+	neighbor_sends(ONE);
+}
+
+static void routes_come_again(void)
+{
+	neighbor_takes_back(ONE);
+	neighbor_sends(ONE);
+}
+
+static void all_routes_go(void)
+{
+	neighbor_takes_all_back();
+}
+
+static bool all_empty(void)
+{
+	return domains_have(0);
+}
+
+static void more_targets(void)
+{
+	configure(DOMAINS, VNI(OTHER));
+}
+
+static bool all_have_more(void)
+{
+	return domains_have(2 * WHOLE);
+}
+
+static void own_targets(void)
+{
+	configure(DOMAINS, 0);
+}
+
+static void between_steps(void)
+{
+	at_each_place("a walk in steps of one route brings every route", nothing, domains_whole,
+		      nothing, 1);
+	at_each_place("a bridge domain that comes again during a walk gets its routes",
+		      one_comes_again, domains_whole, nothing, 1);
+	at_each_place("one that ends during a walk takes nothing from the others", one_ends,
+		      one_ended, nothing, 1);
+	at_each_place("the routes of an RD go during a walk", routes_go, routes_gone, routes_come,
+		      1);
+	at_each_place("they come again during a walk", routes_come_again, domains_whole, nothing,
+		      1);
+	at_each_place("all routes go during a walk", all_routes_go, all_empty, neighbor_sends_all,
+		      1);
+	neighbor_sends(OTHER);
+	at_each_place("the route targets change during a walk", more_targets, all_have_more,
+		      own_targets, 9);
+	neighbor_takes_back(OTHER);
+}
+
+/* In one commit the route targets change to others and back, and a route goes in between. */
+static void there_and_back(void)
+{
+	struct content content;
+
+	domains_set(true);
+	bgp_evpn_import_finish(base);
+	bgp_evpn_hold_take();
+	configure(DOMAINS, -VNI(OTHER));
+	withdraw(MACIP, ONE);
+	configure(DOMAINS, 0);
+	bgp_evpn_hold_release();
+	bgp_evpn_import_finish(base);
+	domain_read(ONE, &content);
+	check("a route that goes while the route targets are others is gone",
+	      content.count == WHOLE - 2 && others_whole());
+	receive(MACIP, ONE);
+	check("and comes back", domains_whole());
+	domains_set(false);
+	drain();
+}
+
+/* In one commit the route targets change to others and back, and a route moves in between. */
+static void there_and_moved(void)
+{
+	struct content content;
+
+	domains_set(true);
+	bgp_evpn_import_finish(base);
+	bgp_evpn_hold_take();
+	configure(DOMAINS, -VNI(OTHER));
+	check("the routes that no route target names leave in the middle of a commit",
+	      domains_have(0));
+	via = "192.0.2.3";
+	receive(AD, ONE);
+	configure(DOMAINS, 0);
+	bgp_evpn_hold_release();
+	bgp_evpn_import_finish(base);
+	domain_read(ONE, &content);
+	check("one that moves while the route targets are others is there once",
+	      content.count == WHOLE && strstr(content.text, via) && others_whole());
+	via = "192.0.2.2";
+	receive(AD, ONE);
+	check("and moves back", domains_whole());
+	domains_set(false);
+	drain();
+}
+
 static void start(void)
 {
 	union sockunion su;
@@ -443,8 +653,16 @@ int main(int argc, char **argv)
 	one_walk();
 	while_waiting();
 	other_route_targets();
+	between_steps();
+	there_and_back();
+	there_and_moved();
 
-	neighbor_takes_all_back();
+	/* the instance ends in the middle of a walk, one bridge domain waits for the next */
+	domains_set(true);
+	for (int i = 0; i < 2 * KINDS; i++)
+		given("a step", step());
+	one_comes_again();
+	given("a walk and one that waits", bgp_evpn_import_open(base) == DOMAINS);
 	from->connection->status = Idle;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
 	model_committed(NULL);
