@@ -1463,6 +1463,7 @@ static int nhg_ctx_process_new(struct nhg_ctx *ctx)
 	if (old) {
 		restore_old_id = false;
 		zebra_nhg_release_all_deps(old);
+		nhg_fib_take_over(&nhe->fib, &old->fib);
 
 		/*
 		 * Pin `old` for the duration of the rib walk.  Routes handing
@@ -4814,8 +4815,11 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 
 	/*
 	 * Under this id the dataplane has the old group, or will have it, until
-	 * it takes the new one.
+	 * it takes the new one. The routes go by the id: what happened to them
+	 * with the old group happened to them.
 	 */
+	if (old)
+		nhg_fib_take_over(&new->fib, &old->fib);
 	if (old && CHECK_FLAG(old->flags, NEXTHOP_GROUP_INSTALLED | NEXTHOP_GROUP_QUEUED)) {
 		SET_FLAG(new->flags, NEXTHOP_GROUP_INSTALLED);
 		nhg_fib_event(new, NHG_FIB_OUTDATED);

@@ -128,6 +128,13 @@ extern void nhg_fib_taken(struct nhg_fib *fib, const struct nhg_fib_member *memb
 			  uint16_t count);
 
 /*
+ * Another entry has the id from now on: what the dataplane has under it, and
+ * what became of the routes by it, is the same. An answer to a request before
+ * is not the new entry's.
+ */
+extern void nhg_fib_take_over(struct nhg_fib *fib, struct nhg_fib *before);
+
+/*
  * The kernel dropped nexthops. Whether it has the group still, without a gap
  * since it took it.
  */
