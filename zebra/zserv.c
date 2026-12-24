@@ -867,6 +867,13 @@ void zserv_client_identified(struct zserv *client)
 			if (!other->generation || other->proto != client->proto ||
 			    other->instance != client->instance)
 				continue;
+			/* whichever of the two HELLOs is handled last */
+			if (other->session_id == client->session_id) {
+				if (other->number < client->number)
+					other->followed = true;
+				else
+					client->followed = true;
+			}
 			if (other->number < client->number)
 				before = other->generation;
 			else if (!behind)
@@ -1814,9 +1821,7 @@ bool zserv_session_is_open(uint32_t number)
 
 bool zserv_client_is_newest(const struct zserv *client)
 {
-	return client == zserv_find_client_session(client->proto, client->instance,
-						   client->session_id) &&
-	       !zebra_gr_is_older_than_stale(client);
+	return !client->followed && !zebra_gr_is_older_than_stale(client);
 }
 
 /* This command is for debugging purpose. */
