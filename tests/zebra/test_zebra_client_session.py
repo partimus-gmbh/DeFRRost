@@ -35,6 +35,7 @@ CASES = [
     "a word that waits goes with a session without graceful restart",
     "a next hop goes with a bgpd without graceful restart",
     "a next hop goes with the stale time",
+    "a new session's word of graceful restart holds for the end of the old one",
     "a second close under the inherited timer goes when the timer fires",
     "a lookup of a protocol and instance finds the newest session",
     "a label manager session that connects first has the lower number",

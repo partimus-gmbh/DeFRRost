@@ -1190,6 +1190,119 @@ static void gr_ends(struct zserv *client)
 	stream_free(s);
 }
 
+/* the client is complete in the default VRF, in every family */
+static void completes(struct zserv *client)
+{
+	static const struct {
+		afi_t afi;
+		safi_t safi;
+	} families[] = {
+		{ AFI_IP, SAFI_UNICAST },
+		{ AFI_IP6, SAFI_UNICAST },
+		{ AFI_L2VPN, SAFI_EVPN },
+	};
+
+	for (size_t i = 0; i < array_size(families); i++) {
+		struct stream *s = stream_new(64);
+
+		stream_putl(s, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+		stream_putl(s, families[i].afi);
+		stream_putl(s, families[i].safi);
+		stream_putl(s, VRF_DEFAULT);
+		zread_client_capabilities(client, NULL, s, NULL);
+		stream_free(s);
+	}
+}
+
+/* what the new session says of graceful restart */
+enum restart_word { GIVES_UP, ASKS, COMPLETES, NRESTART_WORDS };
+
+#define NWORDS 4
+
+/*
+ * The new session of a restarted bgpd says words, and zebra comes to the end of
+ * the old one, which had graceful restart, in front of word end of them. What the
+ * old one said stays as long as the new one did not give graceful restart up and
+ * is not complete, both also if it said that before zebra saw the end.
+ */
+static bool words_around_the_end(const enum restart_word *words, unsigned int end)
+{
+	const struct ipaddr vtep = turn_row_vtep(0), other = turn_row_vtep(1);
+	struct zserv *old = next_session(), *new;
+	bool asked = false, complete = false, given_up = false, stale = false, ok;
+
+	peer_queued(old, &vtep, PEER_FLAGS);
+	queue_done();
+	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	peer_queued(new, &other, PEER_FLAGS);
+	for (unsigned int i = 0; i <= NWORDS; i++) {
+		if (i == end) {
+			goes_for_a_restart(old);
+			stale = !given_up && !complete;
+		}
+		if (i == NWORDS)
+			break;
+		switch (words[i]) {
+		case GIVES_UP:
+			gr_ends(new);
+			given_up = true;
+			asked = complete = false;
+			stale = false;
+			break;
+		case ASKS:
+			gr_capable(new);
+			given_up = false;
+			asked = true;
+			break;
+		case COMPLETES:
+			completes(new);
+			/* without a record there is nothing to complete */
+			complete = asked;
+			stale = false;
+			break;
+		case NRESTART_WORDS:
+			break;
+		}
+	}
+	queue_done();
+	event_add_event(zrouter.master, nothing_more_is_due, NULL, 0, NULL);
+	run_events_to("nothing_more_is_due");
+	/* zebra keeps a record for the new session where that asked, or something is stale */
+	ok = peer_flags(&vtep) == (stale ? PEER_FLAGS : 0) && peer_flags(&other) == PEER_FLAGS &&
+	     TAILQ_EMPTY(&new->gr_info_queue) == (!asked && !stale);
+
+	unlist(new);
+	zebra_gr_client_final_shutdown(new);
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ALL);
+	return ok;
+}
+
+static void every_word_around_the_end_of_the_old_session(void)
+{
+	static const char *const names[NRESTART_WORDS] = { "gives up", "asks", "completes" };
+	unsigned int n = 1;
+	bool ok = true;
+
+	for (unsigned int i = 0; i < NWORDS; i++)
+		n *= NRESTART_WORDS;
+	for (unsigned int order = 0; order < n * (NWORDS + 1); order++) {
+		const unsigned int end = order / n;
+		enum restart_word words[NWORDS];
+		unsigned int rest = order;
+
+		for (unsigned int i = 0; i < NWORDS; i++, rest /= NRESTART_WORDS)
+			words[i] = rest % NRESTART_WORDS;
+		if (words_around_the_end(words, end))
+			continue;
+		if (ok)
+			for (unsigned int i = 0; i <= NWORDS; i++)
+				printf("%s%s%s", i == end ? "the old one ends, " : "",
+				       i < NWORDS ? names[words[i]] : "", i < NWORDS ? ", " : "\n");
+		ok = false;
+	}
+	check("a new session's word of graceful restart holds for the end of the old one", ok);
+}
+
 /* the stale time of the client's only record is over, with every sweep that brings */
 static bool stale_time_over(struct zserv *client)
 {
@@ -1613,6 +1726,7 @@ int main(int argc, char **argv)
 	peer_of_a_segment_over_a_restart();
 	every_word_that_waits_over_the_end();
 	every_end_of_a_restart_ends_the_next_hop();
+	every_word_around_the_end_of_the_old_session();
 	second_close_under_the_inherited_timer();
 	lookup_finds_the_newest();
 	numbers_follow_the_connections(true);
