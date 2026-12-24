@@ -3727,10 +3727,14 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    The bridge's entry of a MAC that a peer of an Ethernet segment has too is on
    the segment's port, and its ``bridgeRow`` says ``stands``. While that port is
    down, or not in the bridge or the VLAN, the entry is on the VXLAN port, and the
-   one of the VXLAN device leads to the segment's nexthop group. ``bridgeRow``
-   says ``stands`` also for an entry from before a graceful restart, without
-   ``answeredSecondsAgo``. A host that the bridge has learned itself has
-   ``none``.
+   one of the VXLAN device leads to the segment's nexthop group. If no other node
+   of the segment is known, or the kernel does not have the group, both say
+   ``none`` and the frames are flooded. The MAC is inactive until its host sends
+   a frame at the port again.
+
+   ``bridgeRow`` says ``stands`` also for an entry from before a graceful
+   restart, without ``answeredSecondsAgo``. A host that the bridge has learned
+   itself has ``none``.
 
    A write that was refused, met a local entry or has no clear answer is tried
    again, at first after 200 ms and later every 10 seconds, and ``nextTryMsecs`` says when.
