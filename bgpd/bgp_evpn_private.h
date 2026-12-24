@@ -534,6 +534,9 @@ struct bgp_evpn_info {
 	/* enable disable dup detect */
 	bool dup_addr_detect;
 
+	/* the walks over the whole EVPN table for its bridge domains, since the start */
+	uint64_t import_walks;
+
 	/* zebra's replay read the kernel's tables completely */
 	bool zebra_reads_complete;
 	/*
@@ -1137,6 +1140,16 @@ extern void bgp_evpn_handle_vrf_rd_change(struct bgp *bgp_vrf, int withdraw);
 extern void bgp_evpn_handle_rd_change(struct bgp *bgp, struct evpn_bd *vpn, int withdraw);
 void bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 					      struct ecommunity *new_soo);
+/*
+ * The routes that came before a bridge domain went live come to it later, by a
+ * walk over the EVPN table: whether it still waits for them, how many of the
+ * instance do, and how many walks there were.
+ */
+extern bool bgp_evpn_import_waits(const struct evpn_bd *vpn);
+extern size_t bgp_evpn_import_open(const struct bgp *bgp);
+extern uint64_t bgp_evpn_import_walks(const struct bgp *bgp);
+/* All that wait get their routes before it returns. */
+extern void bgp_evpn_import_finish(struct bgp *bgp);
 extern int bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern int bgp_evpn_uninstall_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_map_vrf_to_its_rts(struct bgp *bgp_vrf);

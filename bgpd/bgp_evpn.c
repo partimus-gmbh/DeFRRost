@@ -5225,6 +5225,7 @@ static int install_uninstall_routes_for_vni_walk(struct bgp *bgp, struct evpn_bd
 		}
 	}
 
+	bgp->evpn_info->import_walks++;
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("%s: Total %u L2VNI VPNs pending to be processed for remote route installation",
 			   __func__, (uint32_t)zebra_l2_vni_count(&bm->zebra_l2_vni_head));
@@ -5326,6 +5327,29 @@ int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool 
 
 	bgp_path_dest_selections_check();
 	return ret;
+}
+
+bool bgp_evpn_import_waits(const struct evpn_bd *vpn)
+{
+	return CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_ADD);
+}
+
+size_t bgp_evpn_import_open(const struct bgp *bgp)
+{
+	return bgp == bgp_get_evpn() ? zebra_l2_vni_count(&bm->zebra_l2_vni_head) : 0;
+}
+
+uint64_t bgp_evpn_import_walks(const struct bgp *bgp)
+{
+	return bgp->evpn_info ? bgp->evpn_info->import_walks : 0;
+}
+
+void bgp_evpn_import_finish(struct bgp *bgp)
+{
+	while (bgp_evpn_import_open(bgp)) {
+		event_cancel(&bm->t_bgp_zebra_l2_vni);
+		bgp_zebra_process_remote_routes_for_l2vni(NULL);
+	}
 }
 
 /* Install any existing remote routes applicable for this VRF into VRF RIB. This
