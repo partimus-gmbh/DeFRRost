@@ -3493,6 +3493,26 @@ bool bgp_zebra_evpn_connected(void)
 }
 
 /*
+ * It asks only for the connection: the instance that told zebra can be on its
+ * way out, or gone. A new zebra was told nothing yet.
+ */
+void bgp_zebra_evpn_remote_end(vni_t vni)
+{
+	struct stream *s;
+
+	if (!bgp_zebra_evpn_connected())
+		return;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Tx EVPN_REMOTE_END VNI %u", vni);
+	s = bgp_zclient->obuf;
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_EVPN_REMOTE_END, VRF_DEFAULT);
+	stream_putl(s, vni);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	zclient_send_message(bgp_zclient);
+}
+
+/*
  * bgpd drops what zebra sends of an EVPN object it does not hold: an L2VNI
  * no bridge domain declares, or one that is not live (zebra's VNI add was
  * dropped or refused): the object asks zebra for a replay of it when it can

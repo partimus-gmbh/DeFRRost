@@ -593,7 +593,9 @@ static uint64_t mevpn_incarnation(const struct mevpn_at *at)
  * The first part of every entry of bd's binding: a VNI of the EVPN
  * instance that is not the one the binding describes (that one ended
  * with its instance, a new one was made) makes it absent, with nothing
- * to withdraw. Returns the binding before.
+ * to withdraw. What zebra was told from the one that ended is recalled,
+ * before anything is published from the new one. Returns the binding
+ * before.
  */
 static enum bgp_evpn_bd_bind mevpn_bind_current(struct mevpn_bd *bd, const struct mevpn_at *at)
 {
@@ -601,8 +603,16 @@ static enum bgp_evpn_bd_bind mevpn_bind_current(struct mevpn_bd *bd, const struc
 	uint64_t now = mevpn_incarnation(at);
 
 	if (bd->incarnation != now) {
-		bd->bind = bgp_evpn_bd_bind_step(bd->bind, BGP_EVPN_BD_IN_NEW_INCARNATION).next;
+		struct bgp_evpn_bd_bind_out out =
+			bgp_evpn_bd_bind_step(bd->bind, BGP_EVPN_BD_IN_NEW_INCARNATION);
+
+		bd->bind = out.next;
 		bd->incarnation = now;
+		/* the one action it can have */
+		if (out.n) {
+			assert(out.actions[0] == BGP_EVPN_BD_DO_RECALL);
+			bgp_zebra_evpn_remote_end(bd->vni);
+		}
 	}
 	return was;
 }
@@ -676,7 +686,7 @@ static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
 			mevpn_unpublish(bd, at);
 			break;
 		case BGP_EVPN_BD_DO_RECALL:
-			/* no message for it yet */
+			bgp_zebra_evpn_remote_end(bd->vni);
 			break;
 		case BGP_EVPN_BD_DO_ASK:
 			mevpn_request_object(bd);
