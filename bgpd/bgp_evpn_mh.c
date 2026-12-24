@@ -2174,6 +2174,16 @@ struct bgp_evpn_es *bgp_evpn_es_find(const esi_t *esi)
 	return RB_FIND(bgp_es_rb_head, &bgp_mh_info->es_rb_tree, &tmp);
 }
 
+/* The ES behind esi in the order of the ESIs, whether esi has one or not. */
+static struct bgp_evpn_es *bgp_evpn_es_behind(const esi_t *esi)
+{
+	struct bgp_evpn_es tmp, *es;
+
+	memcpy(&tmp.esi, esi, sizeof(esi_t));
+	es = RB_NFIND(bgp_es_rb_head, &bgp_mh_info->es_rb_tree, &tmp);
+	return es && !memcmp(&es->esi, esi, sizeof(esi_t)) ? RB_NEXT(bgp_es_rb_head, es) : es;
+}
+
 static struct bgp_evpn_es *bgp_evpn_es_new(struct bgp *bgp, const esi_t *esi)
 {
 	struct bgp_evpn_es *es;
@@ -2406,17 +2416,52 @@ static bool bgp_evpn_is_valid_local_path(struct bgp_path_info *pi)
 		&& pi->sub_type == BGP_ROUTE_STATIC);
 }
 
+/*
+ * The routes of this node's hosts on the segment esi, those of a MAC address
+ * alone too, are built again, each with the selection of its destination. That
+ * can evict the path, and the segment goes with the last one. So a turn leaves
+ * nothing to the next: the first host goes to the end of the list and has its
+ * turn, as often as there were hosts.
+ */
+static void bgp_evpn_es_local_hosts_update(struct bgp *bgp, const esi_t *esi)
+{
+	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
+	unsigned int turns = es ? listcount(es->macip_evi_path_list) : 0;
+	struct bgp_path_es_info *es_info;
+	struct bgp_path_info *pi;
+	struct evpn_bd *vpn;
+
+	for (; turns; turns--) {
+		es = bgp_evpn_es_find(esi);
+		if (!es || list_isempty(es->macip_evi_path_list))
+			return;
+		es_info = listgetdata(listhead(es->macip_evi_path_list));
+		list_delete_node(es->macip_evi_path_list, &es_info->es_listnode);
+		listnode_add(es->macip_evi_path_list, &es_info->es_listnode);
+
+		pi = es_info->pi;
+		if (!pi->net || !bgp_evpn_is_valid_local_path(pi))
+			continue;
+		vpn = evpn_bd_lookup(bgp, es_info->vni);
+		if (!vpn)
+			continue;
+
+		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
+			zlog_debug("update path %d %pFX linked to es %s", es_info->vni,
+				   bgp_dest_get_prefix(pi->net), es->esi_str);
+
+		bgp_evpn_update_type2_route_entry(bgp, vpn, pi->net, pi, __func__);
+	}
+}
+
 /* Update all local MAC-IP routes in the VNI routing table associated
  * with the ES. When the ES is down the routes are advertised without
  * the L3 extcomm
  */
 static void bgp_evpn_mac_update_on_es_oper_chg(struct bgp_evpn_es *es)
 {
-	struct listnode *node;
-	struct bgp_path_es_info *es_info;
-	struct bgp_path_info *pi;
+	const esi_t esi = es->esi;
 	struct bgp *bgp;
-	struct evpn_bd *vpn;
 
 	if (!bgp_mh_info->suppress_l3_ecomm_on_inactive_es)
 		return;
@@ -2428,26 +2473,7 @@ static void bgp_evpn_mac_update_on_es_oper_chg(struct bgp_evpn_es *es)
 	bgp = bgp_get_evpn();
 	assert(bgp != NULL);
 
-	for (ALL_LIST_ELEMENTS_RO(es->macip_evi_path_list, node, es_info)) {
-		pi = es_info->pi;
-
-		if (!bgp_evpn_is_valid_local_path(pi))
-			continue;
-
-		if (!bgp_evpn_is_macip_path(pi))
-			continue;
-
-		vpn = evpn_bd_lookup(bgp, es_info->vni);
-		if (!vpn)
-			continue;
-
-		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
-			zlog_debug("update path %d %pFX linked to es %s on oper chg", es_info->vni,
-				   bgp_dest_get_prefix(pi->net), es->esi_str);
-
-		bgp_evpn_update_type2_route_entry(bgp, vpn, pi->net, pi,
-						  __func__);
-	}
+	bgp_evpn_es_local_hosts_update(bgp, &esi);
 }
 
 /* A received path in a table (a path without a destination is no route) */
@@ -5822,29 +5848,43 @@ void bgp_evpn_mh_zebra_mark_stale(void)
 	}
 }
 
-/* zebra's replay is complete: drop the local ESs and ES-EVIs it left out. */
-void bgp_evpn_mh_zebra_sweep_stale(struct bgp *bgp)
+/* What zebra's replay left out of one segment: its ES-EVIs, and the local ES. */
+static void bgp_evpn_es_sweep_stale(struct bgp *bgp, struct bgp_evpn_es *es)
 {
-	struct bgp_evpn_es *es, *es_next;
 	struct bgp_evpn_es_evi *es_evi;
 	struct listnode *node, *nnode;
 
-	RB_FOREACH_SAFE (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree, es_next) {
-		for (ALL_LIST_ELEMENTS(es->es_evi_list, node, nnode, es_evi)) {
-			if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE))
-				continue;
-			UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
-			if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-				zlog_debug("es %s evi %u gone with the old zebra", es->esi_str,
-					   es_evi->vpn->vni);
-			bgp_evpn_local_es_evi_del(bgp, &es->esi, es_evi->vpn->vni);
-		}
-		if (!CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE))
+	for (ALL_LIST_ELEMENTS(es->es_evi_list, node, nnode, es_evi)) {
+		if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE))
 			continue;
-		UNSET_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE);
+		UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-			zlog_debug("es %s gone with the old zebra", es->esi_str);
-		bgp_evpn_local_es_del(bgp, &es->esi);
+			zlog_debug("es %s evi %u gone with the old zebra", es->esi_str,
+				   es_evi->vpn->vni);
+		bgp_evpn_local_es_evi_del(bgp, &es->esi, es_evi->vpn->vni);
+	}
+	if (!CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE))
+		return;
+	UNSET_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE);
+	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+		zlog_debug("es %s gone with the old zebra", es->esi_str);
+	bgp_evpn_local_es_del(bgp, &es->esi);
+}
+
+/*
+ * zebra's replay is complete: drop the local ESs and ES-EVIs it left out. The
+ * hosts of an ES that goes are selected again, which can end any ES that only
+ * a host held: the next one is looked up behind each turn.
+ */
+void bgp_evpn_mh_zebra_sweep_stale(struct bgp *bgp)
+{
+	struct bgp_evpn_es *es = RB_MIN(bgp_es_rb_head, &bgp_mh_info->es_rb_tree);
+	esi_t esi;
+
+	while (es) {
+		esi = es->esi;
+		bgp_evpn_es_sweep_stale(bgp, es);
+		es = bgp_evpn_es_behind(&esi);
 	}
 }
 
