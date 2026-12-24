@@ -5345,6 +5345,71 @@ static void br_tell_device(struct fake_sock *f, const struct nlmsghdr *h,
 	fk_reply(f, RTM_NEWLINK, 0, h->nlmsg_seq, ifi, msg.n.nlmsg_len - NLMSG_HDRLEN);
 }
 
+/* The table of a bridge: one row in each of these VLANs, 0 is a row without one */
+static const uint16_t bridge_vlans[] = { 0, 10, 20, 30, VLANID_MAX };
+
+static void bridge_kernel(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	const struct zfdb_br_row row = { .port = 7 };
+
+	assert(h->nlmsg_type == RTM_GETNEIGH && (h->nlmsg_flags & NLM_F_DUMP));
+	for (size_t i = 0; i < array_size(bridge_vlans); i++)
+		br_tell_row(f, RTM_NEWNEIGH, h->nlmsg_seq, &row, bridge_vlans[i], false, false);
+	fk_done(f, h->nlmsg_seq, 0);
+}
+
+/* A read of the bridge br brings the rows of these VLANs (wanted: a bit for each), then its end */
+static void bridge_read(const struct interface *br, const struct zebra_vlan_set *vlans,
+			unsigned int wanted)
+{
+	struct zebra_dplane_ctx *r[array_size(bridge_vlans) + 1];
+	int n = 0, all = __builtin_popcount(wanted) + 1;
+
+	fk_clear(bridge_kernel);
+	assert(dplane_fdb_read_for_bridge(zebra_ns_get(), br, vlans) ==
+	       ZEBRA_DPLANE_REQUEST_QUEUED);
+	take_results(r, all);
+	for (size_t i = 0; i < array_size(bridge_vlans); i++) {
+		if (!(wanted & 1 << i))
+			continue;
+		assert(dplane_ctx_get_op(r[n]) == DPLANE_OP_NEIGH_INSTALL);
+		assert(dplane_ctx_mac_get_vlan(r[n]) == bridge_vlans[i]);
+		n++;
+	}
+	assert(dplane_ctx_get_op(r[n]) == DPLANE_OP_FDB_READ);
+	assert(dplane_ctx_get_status(r[n]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
+	free_results(r, all);
+	assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == 1);
+}
+
+/*
+ * One read of a bridge serves several VLANs: it lets the rows of each through
+ * and of no other. All rows pass for VLAN 0, and on a bridge that is not
+ * VLAN-aware, whose rows name none.
+ */
+static void bridge_read_vlans(void)
+{
+	struct zebra_if br_zif = { .zif_type = ZEBRA_IF_BRIDGE };
+	const struct interface br_if = { .ifindex = 9, .info = &br_zif };
+	struct zebra_vlan_set vlans = {};
+
+	br_zif.l2info.br.bridge.vlan_aware = 1;
+	bridge_read(&br_if, &vlans, 0);
+	zebra_vlan_set_add(&vlans, 10);
+	bridge_read(&br_if, &vlans, 1 << 1);
+	zebra_vlan_set_add(&vlans, 30);
+	zebra_vlan_set_add(&vlans, VLANID_MAX);
+	bridge_read(&br_if, &vlans, 1 << 1 | 1 << 3 | 1 << 4);
+	zebra_vlan_set_add(&vlans, 0);
+	bridge_read(&br_if, &vlans, 0x1f);
+	/* the next read of the whole table passes them all again */
+	vlans = (struct zebra_vlan_set){};
+	zebra_vlan_set_add(&vlans, 20);
+	bridge_read(&br_if, &vlans, 1 << 2);
+	br_zif.l2info.br.bridge.vlan_aware = 0;
+	bridge_read(&br_if, &vlans, 0x1f);
+}
+
 static void br_kernel(struct fake_sock *f, const struct nlmsghdr *h)
 {
 	const struct br_word *word = br_words;
@@ -7013,6 +7078,7 @@ static const struct {
 	{ "fdb_br_together", fdb_br_together },
 	{ "fdb_br_events", fdb_br_events },
 	{ "fdb_dev_rows_heard", fdb_dev_rows_heard },
+	{ "bridge_read_vlans", bridge_read_vlans },
 	{ "fdb_br_rows_heard", fdb_br_rows_heard },
 	{ "fib_br_words", fib_br_words },
 	{ "neigh_messages", neigh_messages },
