@@ -898,6 +898,8 @@ struct bgp {
 	enum global_mode GLOBAL_GR_FSM[BGP_GLOBAL_GR_MODE]
 				      [BGP_GLOBAL_GR_EVENT_CMD];
 	enum global_mode global_gr_present_state;
+	/* the configuration gives the instance a mode of its own, whatever it is */
+	bool gr_mode_written;
 
 	/* This variable stores the current Graceful Restart state of Zebra
 	 * - ZEBRA_GR_ENABLE / ZEBRA_GR_DISABLE

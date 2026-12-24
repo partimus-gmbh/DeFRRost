@@ -9,6 +9,15 @@
 
 #include "bgpd/bgp_gr_table.h"
 
+enum bgp_gr_retention bgp_gr_retention(const struct bgp_gr_retention_facts *facts)
+{
+	if (facts->neighbors ? facts->neighbor_restarter : facts->mode_restarter)
+		return BGP_GR_RETAINS_BY_ITSELF;
+	if (facts->evpn_tenant && !facts->mode_written && facts->evpn_retains)
+		return BGP_GR_RETAINS_BY_EVPN;
+	return BGP_GR_RETAINS_NOTHING;
+}
+
 bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait)
 {
 	switch (opener) {

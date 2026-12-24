@@ -27,6 +27,42 @@
 
 #include <stdbool.h>
 
+/*
+ * What decides whether zebra keeps the routes of an instance over a restart of
+ * bgpd. Then the instance has a record at zebra, and its tables wait.
+ */
+struct bgp_gr_retention_facts {
+	/* the mode in effect is restarter, of the instance or of all instances */
+	bool mode_restarter;
+	/* the instance has a mode of its own written, whatever it says */
+	bool mode_written;
+	/* it has neighbors, and graceful restart is in effect at one */
+	bool neighbors;
+	bool neighbor_restarter;
+	/* the configuration makes its VRF an IP-VRF of EVPN */
+	bool evpn_tenant;
+	/* the EVPN instance keeps its state: that one never follows another */
+	bool evpn_retains;
+};
+
+enum bgp_gr_retention {
+	BGP_GR_RETAINS_NOTHING,
+	/* by its mode or a neighbor */
+	BGP_GR_RETAINS_BY_ITSELF,
+	/* as a tenant of an EVPN instance that does */
+	BGP_GR_RETAINS_BY_EVPN,
+};
+
+/*
+ * By itself an instance goes by what is in effect at its neighbors, and by the
+ * mode while it has none. With every neighbor disabled it restarts for nobody.
+ *
+ * The routes a tenant imports from EVPN come from the neighbors of the EVPN
+ * instance, so it follows that one unless its own mode is written. The mode of
+ * all instances or of a neighbor is no word of the tenant about that.
+ */
+extern enum bgp_gr_retention bgp_gr_retention(const struct bgp_gr_retention_facts *facts);
+
 /* Who asks whether the wait of a table opens. */
 enum bgp_gr_opener {
 	/* the end of a load of the configuration, with or without neighbors */
