@@ -4160,13 +4160,14 @@ static void bgp_evpn_es_evi_local_info_set(struct bgp_evpn_es_evi *es_evi)
 	bgp_evpn_es_frag_evi_add(es_evi);
 }
 
-/* clear any local info associated with the ES-EVI */
+/* clear any local info associated with the ES-EVI, the marks of the local half with it */
 static struct bgp_evpn_es_evi *
 bgp_evpn_es_evi_local_info_clear(struct bgp_evpn_es_evi *es_evi)
 {
 	struct evpn_bd *vpn = es_evi->vpn;
 
-	UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL);
+	UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL | BGP_EVPNES_EVI_ZEBRA_STALE |
+					  BGP_EVPNES_EVI_SWEEP_LOCAL_ROUTES);
 	list_delete_node(vpn->local_es_evi_list, &es_evi->l2vni_listnode);
 
 	return bgp_evpn_es_evi_free(es_evi);
@@ -4246,13 +4247,15 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 	struct bgp_evpn_es_evi *es_evi;
 	char buf[ESI_STR_LEN];
 
+	/*
+	 * An ES-EVI bgpd does not hold is no error: its add may have been
+	 * refused or dropped, or bgpd just started and has not read the ES yet.
+	 */
 	es = bgp_evpn_es_find(esi);
 	if (!es) {
-		flog_err(
-				EC_BGP_ES_CREATE,
-				"%u: Failed to deref VNI %d from ESI %s; ES not present",
-				bgp->vrf_id, vni,
-				esi_to_str(esi, buf, sizeof(buf)));
+		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+			zlog_debug("%u: no VNI %u to take from ESI %s: ES not present",
+				   bgp->vrf_id, vni, esi_to_str(esi, buf, sizeof(buf)));
 		return -1;
 	}
 
@@ -4267,10 +4270,9 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 
 	es_evi = bgp_evpn_es_evi_find(es, vpn);
 	if (!es_evi) {
-		flog_err(
-				EC_BGP_ES_CREATE,
-				"%u: Failed to deref VNI %d from ESI %s; ES-VNI not present",
-				bgp->vrf_id, vni, es->esi_str);
+		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+			zlog_debug("%u: no VNI %u to take from ESI %s: ES-EVI not present",
+				   bgp->vrf_id, vni, es->esi_str);
 		return -1;
 	}
 
@@ -4278,7 +4280,12 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 	return 0;
 }
 
-/* Create ES-EVI and advertise the corresponding EAD routes */
+/*
+ * Create ES-EVI and advertise the corresponding EAD routes. Only for a local
+ * ES: under one that only peers made, the ES-EVI would hold on to an ES that
+ * goes with the last peer. The state of the ES (bypass, oper down, stale) does
+ * not matter.
+ */
 int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni)
 {
 	struct evpn_bd *vpn;
@@ -4287,12 +4294,10 @@ int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni)
 	char buf[ESI_STR_LEN];
 
 	es = bgp_evpn_es_find(esi);
-	if (!es) {
-		flog_err(
-				EC_BGP_ES_CREATE,
-				"%u: Failed to associate VNI %d with ESI %s; ES not present",
-				bgp->vrf_id, vni,
-				esi_to_str(esi, buf, sizeof(buf)));
+	if (!es || !bgp_evpn_is_es_local(es)) {
+		flog_err(EC_BGP_ES_CREATE, "%u: Failed to associate VNI %d with ESI %s; ES not %s",
+			 bgp->vrf_id, vni, esi_to_str(esi, buf, sizeof(buf)),
+			 es ? "local" : "present");
 		return -1;
 	}
 
