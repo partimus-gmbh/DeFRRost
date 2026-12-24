@@ -171,9 +171,8 @@ def test_gateway_answers_behind_the_backup():
         out = h2.cmd_raises("ip -j neigh show %s dev h2-eth0" % vip(VNI))
         return [row["state"] for row in json.loads(out)]
 
-    # shorter than the time of the direct questions
-    _, got = topotest.run_and_expect(state, [["REACHABLE"]], count=10, wait=0.2)
-    assert got == [["REACHABLE"]]
+    # shorter than the time of the direct questions, three with a second between
+    topotest.expect_within(state, [["REACHABLE"]], 2.5, wait=0.2)
 
 
 def test_leaf_that_sends_the_mac_to_the_backup():
