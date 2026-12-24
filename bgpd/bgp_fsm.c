@@ -1537,7 +1537,7 @@ static void bgp_advertisement_delay_begin(struct bgp *bgp)
  *
  * The peer that triggered this belongs to one instance, but the timer is
  * started for all of them, so graceful-restart has to be checked per instance
- * here.  gr_route_sync_pending is true only while that instance is actually
+ * here.  bgp_gr_tables_open() is true only while that instance is actually
  * retaining routes for a graceful restart, which is what advertisement-delay
  * has to stay out of the way of.
  */
@@ -1550,7 +1550,7 @@ static void bgp_peer_established_handle_all_vrfs(void)
 		if (!bgp_advertisement_delay_configured(bgp))
 			continue;
 
-		if (bgp->gr_route_sync_pending)
+		if (bgp_gr_tables_open(bgp))
 			continue;
 
 		if (bgp_advertisement_delay_applicable(bgp) && !bgp->advertisement_delay_started)

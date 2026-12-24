@@ -140,10 +140,9 @@ static void reset(void)
 			bgp_gr_info_timers_cancel(&all[i]->gr_info[afi][safi]);
 		UNSET_FLAG(all[i]->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
 		memset(all[i]->gr_info, 0, sizeof(all[i]->gr_info));
-		all[i]->gr_route_sync_pending = false;
 	}
 	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
-	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE | BM_FLAG_CONFIG_LOADED);
+	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE | BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER);
 	bm->bgp_evpn = &evpn;
 	red.l3vni = RED_L3VNI;
 }
@@ -155,7 +154,6 @@ static void wait_done(struct bgp *bgp, afi_t afi, safi_t safi)
 
 	gr_info->af_enabled = true;
 	gr_info->select_defer_over = true;
-	bgp->gr_route_sync_pending = true;
 }
 
 static bool completed(struct bgp *bgp, afi_t afi, safi_t safi)
@@ -403,7 +401,6 @@ static void red_every_order(enum tenant tenant, bool suppress, bool daemon_resta
 		if (suppress)
 			SET_FLAG(red.flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
 		evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
-		evpn.gr_route_sync_pending = true;
 		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
 			dest[afi] = red_routes(afi);
 		if (tenant == NO_NEIGHBOR)
@@ -421,10 +418,12 @@ static void red_every_order(enum tenant tenant, bool suppress, bool daemon_resta
 			strlcat(what, names[rest % RED_EVENTS], sizeof(what));
 			red_happens(rest % RED_EVENTS, tenant, dest);
 		}
+		SET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
+		(void)bgp_gr_restart_look();
 		due(what,
 		    completed(&red, AFI_IP, SAFI_UNICAST) && completed(&red, AFI_IP6, SAFI_UNICAST),
 		    true);
-		due("RED pending", red.gr_route_sync_pending, false);
+		due("RED pending", bgp_gr_tables_open(&red), false);
 		due("the daemon's restart over", !!CHECK_FLAG(bm->flags, BM_FLAG_GR_COMPLETE),
 		    daemon_restarts);
 
@@ -479,7 +478,7 @@ static void imports_happens(enum import_event now, bool neighbor, bool *own_over
 	if ((now == IMPORTS_LOAD_ENDS && neighbor) || heard)
 		bgp_gr_start_all_deferral_timers(&red);
 	if (now == IMPORTS_LOAD_ENDS)
-		SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED);
+		SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER);
 
 	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		struct graceful_restart_info *gr_info = &red.gr_info[afi][SAFI_UNICAST];
@@ -550,7 +549,7 @@ static void imports_order(int order, bool neighbor, bool suppress)
 	red_other_families_end();
 	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), true);
 	due("RED IPv6 complete", completed(&red, AFI_IP6, SAFI_UNICAST), true);
-	due("RED pending", red.gr_route_sync_pending, false);
+	due("RED pending", bgp_gr_tables_open(&red), false);
 	event_cancel(&red.t_startup);
 	if (case_bad)
 		printf("%s\n", what);
@@ -695,6 +694,8 @@ static struct {
 	bool pending, complete;
 	/* the timer of the installations expired behind the last selection */
 	bool gives_up;
+	/* a route came when the table was complete: it is no part of the wait */
+	bool late;
 	const char *wrong;
 } table;
 
@@ -750,7 +751,7 @@ enum zclient_send_status __wrap_bgp_zebra_update(struct bgp *bgp, afi_t afi, saf
 	table.complete = type == ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE;
 	if (table.complete && red.gr_info[afi][safi].gr_deferred)
 		table.wrong = "complete with a route left to select";
-	else if (table.complete && table_waits_for_zebra() && !table.gives_up)
+	else if (table.complete && table_waits_for_zebra() && !table.gives_up && !table.late)
 		table.wrong = "complete before zebra answered";
 	return ZCLIENT_SEND_SUCCESS;
 }
@@ -820,7 +821,7 @@ static bool table_happens(enum table_event now)
 			bgp_gr_start_all_deferral_timers(&red);
 		else
 			bgp_gr_peerless_start(&red);
-		SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED);
+		SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER);
 		return true;
 	case TABLE_EVPN_WAIT_ENDS:
 		if (completed(&evpn, AFI_L2VPN, SAFI_EVPN))
@@ -836,11 +837,13 @@ static bool table_happens(enum table_event now)
 			bgp_gr_start_all_deferral_timers(&red);
 		return table_end_of_rib(&red_neighbor);
 	case TABLE_ROUTE_COMES:
+		table.late |= completed(&red, AFI_IP, SAFI_UNICAST);
 		table_gets(table.route, deferring);
 		return true;
 	case TABLE_IMPORT_COMES:
 		if (!red.l3vni)
 			return false;
+		table.late |= completed(&red, AFI_IP, SAFI_UNICAST);
 		table_gets(table.import,
 			   deferring || bgp_gr_waits_for_evpn(&red, AFI_IP, SAFI_UNICAST));
 		return true;
@@ -927,13 +930,12 @@ static bool table_order(int order, bool late_l3vni, char *what, size_t len)
 
 	reset();
 	what[0] = '\0';
-	table.pending = table.complete = table.gives_up = false;
+	table.pending = table.complete = table.gives_up = table.late = false;
 	table.wrong = NULL;
 	COND_FLAG(red.flags, BGP_FLAG_SUPPRESS_FIB_PENDING, table.suppress);
 	red.gr_multihop_peer_exists = false;
 	red.l3vni = late_l3vni ? 0 : RED_L3VNI;
 	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
-	evpn.gr_route_sync_pending = true;
 	for (size_t i = 0; i < array_size(peers); i++)
 		SET_FLAG(peers[i]->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR);
 	if (table.neighbor)
@@ -1381,7 +1383,7 @@ static void the_domain_moves_to_an_unopened(bool neighbor)
 	blue.global_gr_present_state = GLOBAL_HELPER;
 	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
 	bgp_gr_peerless_start(&red);
-	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED);
+	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER);
 	bgp_gr_commit_ends();
 	words_go();
 	due("BLUE EVPN opened with the load", blue.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled, false);
@@ -1429,7 +1431,7 @@ static void a_commit_in_the_selection(void)
 	gr_info->af_enabled = true;
 	bgp_gr_words_open(&evpn, AFI_L2VPN, SAFI_EVPN);
 	bgp_gr_peerless_start(&red);
-	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED);
+	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER);
 	bgp_gr_commit_ends();
 	words_go();
 
@@ -1752,7 +1754,7 @@ static void ends_begin(unsigned int open, bool deferred)
 		if (t->route && (open & (1U << i)))
 			ends_ask_zebra(t);
 	}
-	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED);
+	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED | BM_FLAG_LOAD_OVER);
 	bgp_gr_commit_ends();
 	words_go();
 }
@@ -1891,6 +1893,46 @@ static void tables_end_in_every_order(void)
 	evpn.select_defer_time = red.select_defer_time = 3600;
 }
 
+static bool restart_runs(void)
+{
+	return bgp_gr_restart_look() && bgp_in_graceful_restart();
+}
+
+/* bgpd -K: what its restart waits for, and that it ends by itself without that. */
+static void restart_of_bgpd(void)
+{
+	begin("the restart of bgpd waits for the load and for the open tables");
+	reset();
+	due("runs in the load", restart_runs(), true);
+	bgp_gr_start_all_deferral_timers(&red);
+	SET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
+	due("runs while RED waits", restart_runs(), true);
+	/* the word is given by the look that follows */
+	due("RED pending", bgp_gr_tables_open(&red), true);
+	bgp_gr_info_timers_cancel(&red.gr_info[AFI_IP][SAFI_UNICAST]);
+	SET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	due("runs behind the end of RED", restart_runs(), false);
+	due("over", bgp_is_graceful_restart_complete(), true);
+	UNSET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	end();
+
+	begin("a load whose time is up is a load that is over");
+	reset();
+	SET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
+	due("runs without a table", restart_runs(), false);
+	end();
+
+	begin("the restart of bgpd looks again by itself");
+	reset();
+	bgp_gr_start_all_deferral_timers(&red);
+	SET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
+	bgp_gr_words_ask();
+	words_go();
+	due("the next look comes", event_is_scheduled(bm->t_gr_look_again), true);
+	event_cancel(&bm->t_gr_look_again);
+	end();
+}
+
 /*
  * The sessions of an instance can come up before the load of the files ends. The
  * neighbor of the EVPN table is behind the others, and has none yet.
@@ -1984,6 +2026,7 @@ int main(void)
 	evpn.global_gr_present_state = GLOBAL_GR;
 	end();
 
+	restart_of_bgpd();
 	a_session_in_front_of_the_load();
 
 	begin("a table done while the EVPN wait is open is not complete");
@@ -2013,7 +2056,6 @@ int main(void)
 	reset();
 	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
 	red.gr_info[AFI_IP][SAFI_UNICAST].af_enabled = true;
-	red.gr_route_sync_pending = true;
 	wait_done(&evpn, AFI_L2VPN, SAFI_EVPN);
 	bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
 	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), false);
@@ -2030,7 +2072,6 @@ int main(void)
 	begin("an EVPN wait that never opened has not ended");
 	reset();
 	evpn.gr_info[AFI_IP][SAFI_UNICAST].af_enabled = true;
-	evpn.gr_route_sync_pending = true;
 	evpn.gr_info[AFI_IP6][SAFI_UNICAST].select_defer_over = true;
 	evpn.gr_info[AFI_IP][SAFI_UNREACH].select_defer_over = true;
 	evpn.gr_info[AFI_IP6][SAFI_UNREACH].select_defer_over = true;

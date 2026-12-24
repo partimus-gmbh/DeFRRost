@@ -231,7 +231,6 @@ static void walk_at_the_end_case(void)
 	ip6->af_enabled = true;
 	ip6->gr_deferred = 1;
 	arm(bgp, &ip6->t_select_deferral);
-	bgp->gr_route_sync_pending = true;
 
 	bgp_lock(bgp);
 	if (!model_committed(NULL))
@@ -258,7 +257,7 @@ static void start_after_the_end_case(void)
 	bgp_gr_start_all_deferral_timers(bgp);
 	check("instance that is there: the selection deferral starts",
 	      event_is_scheduled(gr_info->t_select_deferral) && gr_info->af_enabled &&
-		      bgp->gr_route_sync_pending);
+		      bgp_gr_tables_open(bgp));
 
 	bgp_start_tier2_deferral_timer(bgp, AFI_IP, SAFI_UNICAST);
 	gr_info->gr_deferred = 1;
@@ -274,11 +273,10 @@ static void start_after_the_end_case(void)
 		exit(1);
 	gr_info->af_enabled = false;
 	gr_info->select_defer_tier2_required = false;
-	bgp->gr_route_sync_pending = false;
 	bgp_gr_start_all_deferral_timers(bgp);
 	none_scheduled("instance that ended: no selection deferral starts", bgp);
 	check("instance that ended: no wait is open",
-	      !gr_info->af_enabled && !bgp->gr_route_sync_pending);
+	      !gr_info->af_enabled && !bgp_gr_tables_open(bgp));
 
 	bgp_start_tier2_deferral_timer(bgp, AFI_IP, SAFI_UNICAST);
 	none_scheduled("instance that ended: no tier-2 selection deferral starts", bgp);
@@ -412,7 +410,6 @@ static void tiers_reset(struct tiers *t, bool suppress)
 	FOREACH_AFI_SAFI_GR (afi, safi)
 		bgp_gr_info_timers_cancel(&t->bgp->gr_info[afi][safi]);
 	memset(t->bgp->gr_info, 0, sizeof(t->bgp->gr_info));
-	t->bgp->gr_route_sync_pending = false;
 	t->bgp->gr_multihop_peer_exists = true;
 	COND_FLAG(t->bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING, suppress);
 	COND_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART, t->daemon);
@@ -755,7 +752,6 @@ static void waiting_reset(struct waiting *w)
 	FOREACH_AFI_SAFI_GR (afi, safi)
 		bgp_gr_info_timers_cancel(&bgp->gr_info[afi][safi]);
 	memset(bgp->gr_info, 0, sizeof(bgp->gr_info));
-	bgp->gr_route_sync_pending = false;
 	bgp->gr_multihop_peer_exists = false;
 	bgp->gr_select_defer_evaluated = false;
 	COND_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART, w->t.daemon);
