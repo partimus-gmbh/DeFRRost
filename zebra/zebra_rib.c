@@ -1272,6 +1272,51 @@ static struct route_entry *rib_choose_best(struct route_entry *current,
 	return current;
 }
 
+/* The entries the kernel is to get one of, as far as they were gone through. */
+struct rib_choice {
+	/* the best of all others, that is the one zebra selects */
+	struct route_entry *selected;
+	/* the best of those that go to the FIB whatever is selected */
+	struct route_entry *override;
+};
+
+/* Whether the entry can be chosen, its nexthops being what was decided last. */
+static bool rib_entry_can_win(const struct route_entry *re)
+{
+	return !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) &&
+	       (re->distance != DISTANCE_INFINITY || re->type == ZEBRA_ROUTE_KERNEL) &&
+	       nexthop_group_active_nexthop_num(&re->nhe->nhg);
+}
+
+/* Take one more entry into the choice, returns the one that loses by it (NULL: none). */
+static struct route_entry *rib_choice_add(struct rib_choice *choice, struct route_entry *re)
+{
+	struct route_entry **best = CHECK_FLAG(re->flags, ZEBRA_FLAG_FIB_OVERRIDE)
+					    ? &choice->override
+					    : &choice->selected;
+	struct route_entry *before = *best;
+
+	*best = rib_choose_best(before, re);
+	return *best == re ? before : re;
+}
+
+static struct route_entry *rib_choice_fib(const struct rib_choice *choice)
+{
+	return choice->override ? choice->override : choice->selected;
+}
+
+/* The entry rib_process() takes for the FIB when no nexthop is to be decided again. */
+static struct route_entry *rib_chosen(const struct route_node *rn)
+{
+	struct rib_choice choice = {};
+	struct route_entry *re;
+
+	RNODE_FOREACH_RE (rn, re)
+		if (rib_entry_can_win(re))
+			rib_choice_add(&choice, re);
+	return rib_choice_fib(&choice);
+}
+
 /*
  * Withdraw the main-table copy that a kernel table import made of a kernel
  * route that the kernel has removed.  Other routes are withdrawn once the
@@ -1306,7 +1351,8 @@ static void rib_process(struct route_node *rn)
 	struct route_entry *new_selected = NULL;
 	struct route_entry *old_fib = NULL;
 	struct route_entry *new_fib = NULL;
-	struct route_entry *best = NULL;
+	struct route_entry *loser;
+	struct rib_choice choice = {};
 	rib_dest_t *dest;
 	struct zebra_vrf *zvrf = NULL;
 	struct vrf *vrf;
@@ -1422,44 +1468,15 @@ static void rib_process(struct route_node *rn)
 					info->afi, info->safi);
 				continue;
 			}
-		} else {
-			/*
-			 * If the re has not changed and the nhg we have is
-			 * not usable, then we cannot use this route entry
-			 * for consideration, as that the route will just
-			 * not install if it is selected.
-			 */
-			if (!nexthop_group_active_nexthop_num(&re->nhe->nhg))
-				continue;
 		}
 
-		/* Infinite distance. */
-		if (re->distance == DISTANCE_INFINITY &&
-		    re->type != ZEBRA_ROUTE_KERNEL) {
-			UNSET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
-			continue;
-		}
-
-		if (CHECK_FLAG(re->flags, ZEBRA_FLAG_FIB_OVERRIDE)) {
-			best = rib_choose_best(new_fib, re);
-			if (new_fib && best != new_fib)
-				UNSET_FLAG(new_fib->status,
-					   ROUTE_ENTRY_CHANGED);
-			new_fib = best;
-		} else {
-			best = rib_choose_best(new_selected, re);
-			if (new_selected && best != new_selected)
-				UNSET_FLAG(new_selected->status,
-					   ROUTE_ENTRY_CHANGED);
-			new_selected = best;
-		}
-		if (best != re)
-			UNSET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+		loser = rib_entry_can_win(re) ? rib_choice_add(&choice, re) : re;
+		if (loser)
+			UNSET_FLAG(loser->status, ROUTE_ENTRY_CHANGED);
 	} /* RNODE_FOREACH_RE */
 
-	/* If no FIB override route, use the selected route also for FIB */
-	if (new_fib == NULL)
-		new_fib = new_selected;
+	new_selected = choice.selected;
+	new_fib = rib_choice_fib(&choice);
 
 	/* After the cycle is finished, the following pointers will be set:
 	 * old_selected --- RE entry currently having SELECTED
@@ -4976,29 +4993,14 @@ static bool rib_route_can_come(struct nhg_walk *walk, const struct route_entry *
 }
 
 /*
- * Whether rib_process() takes the entry in place of the one in the FIB, by the
- * same rules. To look at the prefix for an entry it does not take is to send
- * the one in the FIB again, for ever where the kernel refuses that.
+ * The route is not in the kernel and could be, and is the one rib_process()
+ * takes for it. To look at the prefix for any other entry is to send the one
+ * in the FIB again, for ever where the kernel refuses that.
  */
-static bool rib_route_beats(struct route_entry *re, struct route_entry *fib)
-{
-	if (!nexthop_group_active_nexthop_num(&fib->nhe->nhg))
-		return true;
-	if (CHECK_FLAG(re->flags, ZEBRA_FLAG_FIB_OVERRIDE) !=
-	    CHECK_FLAG(fib->flags, ZEBRA_FLAG_FIB_OVERRIDE))
-		return CHECK_FLAG(re->flags, ZEBRA_FLAG_FIB_OVERRIDE);
-	return rib_choose_best(fib, re) == re;
-}
-
-/* The route is not in the kernel and could be, and gives way to no other entry. */
 static bool rib_route_is_missing(struct nhg_walk *walk, const struct route_node *rn,
-				 struct route_entry *re)
+				 const struct route_entry *re)
 {
-	struct route_entry *fib = rib_dest_from_rnode(rn)->selected_fib;
-
-	if (RIB_SYSTEM_ROUTE(re) || !rib_route_can_come(walk, re))
-		return false;
-	return !fib || fib == re || rib_route_beats(re, fib);
+	return !RIB_SYSTEM_ROUTE(re) && rib_route_can_come(walk, re) && rib_chosen(rn) == re;
 }
 
 /*
