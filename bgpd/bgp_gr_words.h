@@ -45,7 +45,7 @@ extern bool bgp_gr_restarter(const struct bgp *bgp);
 extern void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi);
 /* A table is complete, also one that never waited. */
 extern void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi);
-/* What a table deferred is selected. Its copies stand in the queues of others. */
+/* What a complete table deferred is selected. Its copies stand in the queues of others. */
 extern void bgp_gr_words_selected(struct bgp *bgp, afi_t afi, safi_t safi);
 
 /* zebra answered for the last route of a table that it installs. */

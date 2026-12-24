@@ -5347,8 +5347,12 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 	 * not running or has expired.
 	 */
 	if (!bgp->gr_info[afi][safi].gr_deferred) {
+		const bool complete = bgp->gr_info[afi][safi].route_sync_tier2;
+
 		bgp_process_gr_deferral_complete(bgp, afi, safi);
-		bgp_gr_words_selected(bgp, afi, safi);
+		/* one that completes now has its mark from there */
+		if (complete)
+			bgp_gr_words_selected(bgp, afi, safi);
 	} else {
 		/*
 		 * Check if there are more routes to be processed

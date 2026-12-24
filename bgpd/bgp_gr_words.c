@@ -552,9 +552,7 @@ void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi)
 
 void bgp_gr_words_selected(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	/* one that is not complete yet gets its mark when it is */
-	if (info_of(bgp, afi, safi)->route_sync_tier2)
-		own_mark_put(bgp, afi, safi);
+	own_mark_put(bgp, afi, safi);
 }
 
 void bgp_gr_words_installed(struct bgp *bgp, afi_t afi, safi_t safi)
