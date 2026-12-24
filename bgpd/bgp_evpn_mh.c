@@ -1931,18 +1931,22 @@ static void bgp_evpn_es_frag_free_all(struct bgp_evpn_es *es)
 		bgp_evpn_es_frag_free(es_frag);
 }
 
-/* The RD of the ES and EAD-ES routes of a fragment: the EVPN instance's
- * router ID, the source of every EVPN auto RD, and the fragment's number,
- * unique on the PE (RFC 7432 8.1.1, 8.2.1).
+/*
+ * The instance a local segment is in: the one zebra named, whose table it has.
+ * It can run without the EVPN role.
+ */
+static struct bgp *bgp_evpn_local_es_bgp(const struct bgp_evpn_es *es)
+{
+	return es->route_table->bgp;
+}
+
+/* The RD of the ES and EAD-ES routes of a fragment: the router ID of the
+ * segment's instance, and the fragment's number, unique on the PE
+ * (RFC 7432 8.1.1, 8.2.1).
  */
 static void bgp_evpn_es_frag_derive_rd(struct bgp_evpn_es_frag *es_frag)
 {
-	struct bgp *bgp_evpn = bgp_get_evpn();
-	struct in_addr router_id = {};
-
-	if (bgp_evpn)
-		router_id = bgp_evpn->router_id;
-	form_auto_rd(router_id, es_frag->rd_id, &es_frag->prd);
+	form_auto_rd(bgp_evpn_local_es_bgp(es_frag->es)->router_id, es_frag->rd_id, &es_frag->prd);
 }
 
 /*
@@ -1956,13 +1960,13 @@ static void bgp_evpn_es_frag_rd_index_granted(void *object, uint16_t index)
 {
 	struct bgp_evpn_es_frag *es_frag = object;
 	struct bgp_evpn_es *es = es_frag->es;
-	struct bgp *bgp = bgp_get_evpn();
+	struct bgp *bgp = bgp_evpn_local_es_bgp(es);
 	struct prefix_evpn p;
 
 	es_frag->rd_id = index;
 	bgp_evpn_es_frag_derive_rd(es_frag);
 	zlog_info("ES %s: a fragment got its RD %pRDP", es->esi_str, &es_frag->prd);
-	if (!bgp || !bgp_evpn_local_es_is_active(es))
+	if (!bgp_evpn_local_es_is_active(es))
 		return;
 	if (es_frag == es->es_base_frag) {
 		build_evpn_type4_prefix(&p, &es->esi, es->originator_ip);
@@ -1979,6 +1983,7 @@ static struct bgp_evpn_es_frag *bgp_evpn_es_frag_new(struct bgp_evpn_es *es)
 	struct bgp_evpn_es_frag *es_frag;
 
 	es_frag = XCALLOC(MTYPE_BGP_EVPN_ES_FRAG, sizeof(*es_frag));
+	es_frag->es = es;
 	/* none free: it waits, and has no route until it gets one */
 	if (!bgp_rd_index_alloc(&es_frag->rd_id, BGP_RD_INDEX_ES_FRAG, es_frag))
 		zlog_warn("ES %s: a fragment has no RD, no RD index is free", es->esi_str);
@@ -1989,7 +1994,6 @@ static struct bgp_evpn_es_frag *bgp_evpn_es_frag_new(struct bgp_evpn_es *es)
 	listset_app_node_mem(es_frag->es_evi_frag_list);
 
 	/* Link the fragment to the parent ES */
-	es_frag->es = es;
 	listnode_init(&es_frag->es_listnode, es_frag);
 	listnode_add(es->es_frag_list, &es_frag->es_listnode);
 
