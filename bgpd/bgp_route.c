@@ -143,6 +143,7 @@ static bool bgp_attr_nexthop_same(const struct attr *attr1, const struct attr *a
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_EOIU_MARKER_INFO, "BGP EOIU Marker info");
 DEFINE_MTYPE_STATIC(BGPD, BGP_METAQ, "BGP MetaQ");
+DEFINE_MTYPE_STATIC(BGPD, BGP_ROUTE_EXTRA_TYPE5, "BGP source of an IP prefix route");
 /* Memory for batched clearing of peers from the RIB */
 DEFINE_MTYPE(BGPD, CLEARING_BATCH, "Clearing batch");
 
@@ -428,6 +429,10 @@ void bgp_path_info_extra_free(struct bgp_path_info_extra **extra)
 	/* off the record of its parent before the reference is given back */
 	if (e->vrfleak)
 		bgp_copy_unlink(&e->vrfleak->link);
+	if (e->evpn && e->evpn->type5) {
+		bgp_copy_unlink(&e->evpn->type5->link);
+		XFREE(MTYPE_BGP_ROUTE_EXTRA_TYPE5, e->evpn->type5);
+	}
 
 	/* it ended when the path left its table */
 	assert(!e->damp_info);
@@ -498,6 +503,16 @@ struct bgp_path_info_extra *bgp_evpn_path_info_extra_get(struct bgp_path_info *p
 		pi->extra->evpn = XCALLOC(MTYPE_BGP_ROUTE_EXTRA_EVPN,
 					  sizeof(struct bgp_path_info_extra_evpn));
 	return pi->extra;
+}
+
+struct bgp_path_info_extra_type5 *bgp_path_info_type5_new(struct bgp_path_info *pi, bool from_path)
+{
+	struct bgp_path_info_extra_evpn *evpn = bgp_evpn_path_info_extra_get(pi)->evpn;
+
+	assert(!evpn->type5);
+	evpn->type5 = XCALLOC(MTYPE_BGP_ROUTE_EXTRA_TYPE5, sizeof(*evpn->type5));
+	evpn->type5->from_path = from_path;
+	return evpn->type5;
 }
 
 /* Get the effective SR-TE color for a path: prefer a value set locally on
@@ -4322,8 +4337,8 @@ static void bgp_process_evpn_route_injection(struct bgp *bgp, afi_t afi,
 		return;
 
 	/*
-	 * Local type-5 routes are keyed by the path they were exported from
-	 * (type5_originator), so advertising new_select does not replace the
+	 * Local type-5 routes are keyed by the path they were exported from,
+	 * so advertising new_select does not replace the
 	 * route exported from old_select.  Withdraw it whenever the best path
 	 * moves, whether or not new_select gets exported in its place.
 	 * Like bgp_evpn_withdraw_type5_routes(), do not skip suppressed paths.

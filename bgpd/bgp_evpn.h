@@ -193,6 +193,12 @@ extern void bgp_evpn_withdraw_type5_routes(struct bgp *bgp_vrf, afi_t afi,
 extern void bgp_evpn_withdraw_imported_type5_leaked_routes(struct bgp *bgp_vrf, afi_t afi);
 extern void bgp_evpn_advertise_type5_routes(struct bgp *bgp_vrf, afi_t afi,
 					    safi_t safi);
+/*
+ * pi, a path of the table of dest, is being reaped: the IP prefix routes made
+ * from it lose their link, the live one is removed. Nothing else would find
+ * them, and the selection of dest runs behind the reap or not at all.
+ */
+extern void bgp_evpn_type5_source_reap(struct bgp_dest *dest, struct bgp_path_info *pi);
 extern void bgp_evpn_vrf_delete(struct bgp *bgp_vrf);
 extern void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
 extern char *bgp_evpn_label2str(mpls_label_t *label, uint8_t num_labels,

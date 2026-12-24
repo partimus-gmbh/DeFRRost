@@ -2073,8 +2073,9 @@ struct bgp_evpn_publisher bgp_evpn_publisher_tenant(const struct bgp *bgp_vrf)
 /*
  * The local type-5 path of dest that bgp_vrf published from originator. A
  * type-5 route is identified by its owner and its source: the VRF instance
- * that published it, and the VRF path it was exported from, or NULL for
- * zebra's prefixes (advertise-subnet) and default-originate. Both the
+ * that published it, and the VRF path it was exported from, on whose record
+ * of copies it is, or NULL for zebra's prefixes (advertise-subnet) and
+ * default-originate. A route whose source is gone is none of either. Both the
  * advertisement and the withdrawal find their path here, so neither takes
  * the path of another source of the same prefix, nor the one another VRF
  * published under the same RD (the RD is configured per VRF, two VRFs can
@@ -2084,15 +2085,40 @@ static struct bgp_path_info *bgp_evpn_type5_local_path(struct bgp *bgp_evpn, str
 						       const struct bgp *bgp_vrf,
 						       const struct bgp_path_info *originator)
 {
+	struct bgp_copy_link *link;
 	struct bgp_path_info *pi;
 
+	if (originator) {
+		if (originator->copies)
+			frr_each (bgp_copy_links, &originator->copies->links, link)
+				if (link->kind == BGP_COPY_TYPE5_EXPORT && link->copy->net == dest)
+					return link->copy;
+		return NULL;
+	}
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
 		if (bgp_evpn_is_path_local(bgp_evpn, pi) && pi->extra && pi->extra->evpn &&
+		    pi->extra->evpn->type5 && !pi->extra->evpn->type5->from_path &&
 		    bgp_evpn_publisher_same(pi->extra->evpn->publisher,
-					    bgp_evpn_publisher_tenant(bgp_vrf)) &&
-		    pi->extra->evpn->type5_originator == originator)
+					    bgp_evpn_publisher_tenant(bgp_vrf)))
 			return pi;
 	return NULL;
+}
+
+void bgp_evpn_type5_source_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp_copy_link *link;
+	struct bgp_path_info *route;
+
+	if (!bgp_copy_has_kind(pi, BGP_COPY_TYPE5_EXPORT))
+		return;
+	while ((link = bgp_copy_first(pi, BGP_COPY_TYPE5_EXPORT))) {
+		route = link->copy;
+		bgp_copy_unlink(link);
+		if (!CHECK_FLAG(route->flags, BGP_PATH_REMOVED))
+			bgp_path_info_mark_for_delete(route->net, route);
+	}
+	bgp_evpn_hold_note_type5(table->bgp, table->afi, bgp_dest_get_prefix(dest));
 }
 
 /*
@@ -2133,6 +2159,7 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 	struct bgp_path_info *pi = NULL;
 	struct bgp_path_info *local_pi = NULL;
 	struct bgp_path_info *tmp_pi = NULL;
+	struct bgp_path_info_extra_type5 *type5;
 	struct attr static_attr;
 
 	*route_changed = 0;
@@ -2166,8 +2193,7 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 			       bgp_evpn->peer_self, attr_new, dest);
 		bgp_path_info_flags_init(pi, BGP_PATH_VALID);
 
-		bgp_evpn_path_info_extra_get(pi);
-		pi->extra->evpn->type5_originator = originator;
+		type5 = bgp_path_info_type5_new(pi, originator != NULL);
 		pi->extra->evpn->publisher = bgp_evpn_publisher_tenant(bgp_vrf);
 		pi->extra->labels = bgp_labels_intern(labels);
 
@@ -2176,6 +2202,8 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 
 		/* add the route entry to route node*/
 		bgp_path_info_add(dest, pi);
+		if (originator)
+			bgp_copy_link(&type5->link, pi, originator, BGP_COPY_TYPE5_EXPORT);
 		*entry = pi;
 	} else {
 		bool attr_changed, labels_changed, removed;
@@ -2204,8 +2232,8 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 				bgp_path_info_restore(dest, tmp_pi);
 
 			tmp_pi->uptime = monotime(NULL);
-			tmp_pi->addpath_rx_id = addpath_id;
 		}
+		bgp_path_rx_id_set(dest, tmp_pi, addpath_id);
 		if (attr_changed)
 			bgp_path_attr_set(dest, tmp_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		else
