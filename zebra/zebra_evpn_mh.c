@@ -1366,41 +1366,20 @@ void zebra_evpn_if_renamed(struct zebra_if *zif)
  *   A L2 NH entry is programmed in the kernel for every ES-VTEP entry. This
  * NH is then added to the L2-ECMP-NHG associated with the ES.
  */
-static uint32_t zebra_evpn_nhid_alloc(struct zebra_evpn_es *es)
+static uint32_t zebra_evpn_nhid_alloc(uint32_t type_bit)
 {
 	uint32_t id;
-	uint32_t nh_id;
 
 	bf_assign_index(zmh_info->nh_id_bitmap, id);
-
-	if (!id)
-		return 0;
-
-	if (es) {
-		nh_id = id | EVPN_NHG_ID_TYPE_BIT;
-		/* Add to NHG hash */
-		es->nhg_id = nh_id;
-		(void)hash_get(zmh_info->nhg_table, es, hash_alloc_intern);
-	} else {
-		nh_id = id | EVPN_NH_ID_TYPE_BIT;
-	}
-
-	return nh_id;
+	return id ? id | type_bit : 0;
 }
 
-static void zebra_evpn_nhid_free(uint32_t nh_id, struct zebra_evpn_es *es)
+static void zebra_evpn_nhid_free(uint32_t nh_id)
 {
 	uint32_t id = (nh_id & EVPN_NH_ID_VAL_MASK);
 
-	if (!id)
-		return;
-
-	if (es) {
-		hash_release(zmh_info->nhg_table, es);
-		es->nhg_id = 0;
-	}
-
-	bf_release_index(zmh_info->nh_id_bitmap, id);
+	if (id)
+		bf_release_index(zmh_info->nh_id_bitmap, id);
 }
 
 /* Reserve bitmap index for a stale FDB NH/NHG read from kernel at startup,
@@ -1458,37 +1437,15 @@ static bool zebra_evpn_nh_ip_cmp(const void *p1, const void *p2)
 	return ipaddr_is_same(&nh1->vtep_ip, &nh2->vtep_ip);
 }
 
-static unsigned int zebra_evpn_nhg_hash_keymake(const void *p)
-{
-	const struct zebra_evpn_es *es = p;
-
-	return jhash_1word(es->nhg_id, 0);
-}
-
-static bool zebra_evpn_nhg_cmp(const void *p1, const void *p2)
-{
-	const struct zebra_evpn_es *es1 = p1;
-	const struct zebra_evpn_es *es2 = p2;
-
-	if (es1 == NULL && es2 == NULL)
-		return true;
-
-	if (es1 == NULL || es2 == NULL)
-		return false;
-
-	return (es1->nhg_id == es2->nhg_id);
-}
-
-/* Lookup ES using the NHG id associated with it */
+/* The ES that the group is of. Only a refused group is looked for. */
 static struct zebra_evpn_es *zebra_evpn_nhg_find(uint32_t nhg_id)
 {
 	struct zebra_evpn_es *es;
-	struct zebra_evpn_es tmp;
 
-	tmp.nhg_id = nhg_id;
-	es = hash_lookup(zmh_info->nhg_table, &tmp);
-
-	return es;
+	RB_FOREACH (es, zebra_es_rb_head, &zmh_info->es_rb_tree)
+		if (es->nhg_id == nhg_id)
+			return es;
+	return NULL;
 }
 
 /* update remote macs associated with the ES */
@@ -1630,7 +1587,7 @@ static struct zebra_evpn_l2_nh *zebra_evpn_l2_nh_alloc(struct ipaddr *vtep_ip)
 	nh->vtep_ip = *vtep_ip;
 	(void)hash_get(zmh_info->nh_ip_table, nh, hash_alloc_intern);
 
-	nh->nh_id = zebra_evpn_nhid_alloc(NULL);
+	nh->nh_id = zebra_evpn_nhid_alloc(EVPN_NH_ID_TYPE_BIT);
 	if (!nh->nh_id) {
 		hash_release(zmh_info->nh_ip_table, nh);
 		XFREE(MTYPE_L2_NH, nh);
@@ -1648,7 +1605,7 @@ static void zebra_evpn_l2_nh_free(struct zebra_evpn_l2_nh *nh)
 	/* delete the NH from the dataplane */
 	dplane_nh_fdb_del(nh->nh_id);
 
-	zebra_evpn_nhid_free(nh->nh_id, NULL);
+	zebra_evpn_nhid_free(nh->nh_id);
 	hash_release(zmh_info->nh_ip_table, nh);
 	XFREE(MTYPE_L2_NH, nh);
 }
@@ -2165,7 +2122,7 @@ static struct zebra_evpn_es *zebra_evpn_es_new(const esi_t *esi)
 	listset_app_node_mem(es->mac_list);
 
 	/* reserve a NHG  */
-	es->nhg_id = zebra_evpn_nhid_alloc(es);
+	es->nhg_id = zebra_evpn_nhid_alloc(EVPN_NHG_ID_TYPE_BIT);
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es %s nhg %u new", es->esi_str, es->nhg_id);
@@ -2198,7 +2155,7 @@ static void zebra_evpn_es_free(struct zebra_evpn_es **esp)
 		zfdb_rows_group_ends(es->nhg_id);
 		dplane_nh_fdb_del(es->nhg_id);
 	}
-	zebra_evpn_nhid_free(es->nhg_id, es);
+	zebra_evpn_nhid_free(es->nhg_id);
 
 	/* cleanup resources maintained against the ES */
 	list_delete(&es->es_evi_list);
@@ -4226,8 +4183,6 @@ void zebra_evpn_mh_init(void)
 
 	bf_init(zmh_info->nh_id_bitmap, EVPN_NH_ID_MAX);
 	bf_assign_zero_index(zmh_info->nh_id_bitmap);
-	zmh_info->nhg_table = hash_create(zebra_evpn_nhg_hash_keymake,
-					  zebra_evpn_nhg_cmp, "l2 NHG table");
 	zmh_info->nh_ip_table =
 		hash_create(zebra_evpn_nh_ip_hash_keymake, zebra_evpn_nh_ip_cmp,
 			    "l2 NH IP table");
@@ -4255,7 +4210,6 @@ void zebra_evpn_mh_terminate(void)
 	hash_iterate(zmh_info->evpn_vlan_table,
 			zebra_evpn_acc_vl_cleanup_all, NULL);
 	hash_clean_and_free(&zmh_info->evpn_vlan_table, NULL);
-	hash_clean_and_free(&zmh_info->nhg_table, NULL);
 	hash_clean_and_free(&zmh_info->nh_ip_table, NULL);
 	bf_free(zmh_info->nh_id_bitmap);
 
