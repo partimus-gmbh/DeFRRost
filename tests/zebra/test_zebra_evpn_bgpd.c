@@ -752,11 +752,10 @@ static enum zebra_dplane_result host_read_asked(enum dplane_op_e op, const struc
 }
 
 enum zebra_dplane_result __wrap_dplane_fdb_read_for_bridge(struct zebra_ns *zns,
-							   const struct interface *ifp,
 							   const struct interface *br_ifp,
-							   vlanid_t vid)
+							   const struct zebra_vlan_set *vlans)
 {
-	return host_read_asked(DPLANE_OP_FDB_READ, ifp);
+	return host_read_asked(DPLANE_OP_FDB_READ, br_ifp);
 }
 
 enum zebra_dplane_result __wrap_dplane_neigh_read_for_vlan(struct zebra_ns *zns,

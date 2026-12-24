@@ -648,6 +648,7 @@ void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp)
 	struct zebra_if *zif;
 	struct interface *vlan_if;
 	struct zebra_vxlan_vni *vni;
+	struct zebra_vlan_set vlans = {};
 
 	/* the full read brings the hosts of every instance */
 	if (zebra_evpn_full_read_ahead()) {
@@ -663,7 +664,8 @@ void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp)
 			ifp->name, ifp->ifindex, zevpn->vni,
 			zif->brslave_info.bridge_ifindex);
 
-	dplane_fdb_read_for_bridge(zns, ifp, zif->brslave_info.br_if, vni->access_vlan);
+	zebra_vlan_set_add(&vlans, vni->access_vlan);
+	dplane_fdb_read_for_bridge(zns, zif->brslave_info.br_if, &vlans);
 	/* We need to specifically read and retrieve the entry for BUM handling
 	 * via multicast, if any.
 	 */

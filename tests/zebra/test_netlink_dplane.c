@@ -1951,6 +1951,7 @@ static void scoped_read(int which)
 	static struct interface port_if = { .ifindex = 7 };
 	static const struct ipaddr ip = { .ipa_type = IPADDR_V4 };
 	static const struct ethaddr mac = { .octet = { 2, 0, 0, 0, 0, 1 } };
+	static const struct zebra_vlan_set vlans = {};
 	struct zebra_ns *zns = zebra_ns_get();
 
 	switch (which) {
@@ -1964,7 +1965,7 @@ static void scoped_read(int which)
 		dplane_fdb_read_specific_mac(zns, &br_if, &mac, 0);
 		break;
 	case READ_MACS:
-		dplane_fdb_read_for_bridge(zns, &port_if, &br_if, 0);
+		dplane_fdb_read_for_bridge(zns, &br_if, &vlans);
 		break;
 	}
 }
