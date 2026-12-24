@@ -422,6 +422,8 @@ struct table_state {
 	uint8_t zword : 2, nword : 2;
 	/* the timer of its own wait for zebra's answers, that of its End-of-RIB */
 	uint8_t install_run : 1, late_run : 1, late_over : 1;
+	/* that of its own wait has expired: what is selected so far is waited for no more */
+	uint8_t install_over : 1;
 	/* it waits for answers since then, and that as long as it may */
 	uint8_t since : 1, over : 1;
 	/* what holds before the answers was over then. The time ended before it */
@@ -1003,7 +1005,6 @@ static bool word_due(enum tab t, enum bgp_gr_hearer hearer)
 
 static void step(enum tab t, enum bgp_gr_hearer hearer, enum bgp_gr_word_event event);
 static void go_on(enum tab t, bool walked);
-static void go_on_without(enum tab t, bool walked, bool install_over);
 static void walk(enum tab t);
 static void sender_wanted(enum tab t);
 static void connection_ends(void);
@@ -1258,7 +1259,7 @@ static void wait_open(enum tab t)
 		breaks(6, "a first tier that ended opens again");
 	s->first_over = s->second_over = s->complete = 0;
 	s->first_run = s->second_run = s->second_req = s->select_run = 0;
-	s->install_run = s->late_run = s->late_over = 0;
+	s->install_run = s->install_over = s->late_run = s->late_over = 0;
 	s->opened = 1;
 	s->since = s->over = s->begun = s->early = 0;
 	s->said = 0;
@@ -1285,14 +1286,14 @@ static bool deferred(enum tab t)
 	return false;
 }
 
-static enum bgp_gr_table_hold table_hold(enum tab t, bool install_over)
+static enum bgp_gr_table_hold table_hold(enum tab t)
 {
 	const struct table_state *s = &m.t[t];
 	struct bgp_gr_table table = {
 		.complete = s->complete,
 		.first_tier_over = s->first_over,
 		.tiers_over = tiers_over(t),
-		.installing = installing(t) && !install_over,
+		.installing = installing(t) && !s->install_over,
 		.deferred = deferred(t),
 		.opened = s->opened || fault == F_HOLD_UNOPENED,
 		.work_open = work_open(t),
@@ -1309,12 +1310,6 @@ static enum bgp_gr_table_hold table_hold(enum tab t, bool install_over)
 /* the table completes when nothing holds it any more */
 static void go_on(enum tab t, bool walked)
 {
-	go_on_without(t, walked, false);
-}
-
-/* without the answers of zebra, when their time is over */
-static void go_on_without(enum tab t, bool walked, bool install_over)
-{
 	struct table_state *s = &m.t[t];
 	enum bgp_gr_table_hold hold;
 
@@ -1329,7 +1324,7 @@ static void go_on_without(enum tab t, bool walked, bool install_over)
 			breaks(6, "a second tier that ended opens again");
 		s->second_run = s->second_req = 1;
 	}
-	hold = table_hold(t, install_over);
+	hold = table_hold(t);
 	if (hold == BGP_GR_HOLD_INSTALLATION) {
 		s->install_run = 1;
 		return;
@@ -1348,6 +1343,9 @@ static void go_on_without(enum tab t, bool walked, bool install_over)
 			if (items[x].tab == t && m.x[x].state != I_NO && !nh_valid(x))
 				m.x[x].unasked = !m.nh_owed;
 		s->complete = 1;
+		/* the neighbors have waited for zebra as well */
+		s->late_over |= s->install_over;
+		s->install_over = 0;
 		if (!s->opened)
 			step(t, BGP_GR_ZEBRA, BGP_GR_WORD_COMPLETED_UNOPENED);
 	}
@@ -1486,6 +1484,7 @@ static void installed(enum item x)
 	update_wanted(t);
 	if (installing(t))
 		return;
+	m.t[t].install_over = 0;
 	if (m.t[t].nword != BGP_GR_WORD_NONE && fault != F_NO_PASS_INSTALLED)
 		ask_pass();
 	if (m.t[t].install_run)
@@ -1507,6 +1506,7 @@ static void walk(enum tab t)
 	}
 	for (enum item x = 0; x < ITEMS; x++) {
 		if (items[x].tab == t && m.x[x].state == I_HELD) {
+			s->install_over = 0;
 			select_route(x);
 			break;
 		}
@@ -1805,7 +1805,7 @@ static bool answers_look(void)
 
 		if (gone(t) || !s->since || !s->opened || s->complete)
 			continue;
-		hold = table_hold(t, false);
+		hold = table_hold(t);
 		held |= hold == BGP_GR_HOLD_ANSWERS;
 		if (hold == BGP_GR_HOLD_NONE || fault == F_HELD_GOES_ON) {
 			go_on(t, false);
@@ -1861,7 +1861,7 @@ static void pass(void)
 
 	for (enum tab t = 0; t < TABS; t++) {
 		if (gone(t) || !m.t[t].opened || m.t[t].complete ||
-		    table_hold(t, false) != BGP_GR_HOLD_ANSWERS)
+		    table_hold(t) != BGP_GR_HOLD_ANSWERS)
 			continue;
 		owed = true;
 		if (!work_to_come(t))
@@ -2150,8 +2150,8 @@ static void happens(unsigned int ev)
 		enum tab t = ev - EV_OWN_INSTALL;
 
 		m.t[t].install_run = 0;
-		go_on_without(t, false, true);
-		m.t[t].late_over = m.t[t].complete;
+		m.t[t].install_over = 1;
+		go_on(t, false);
 		ask_pass();
 	} else if (ev >= EV_INSTALLED && ev < EV_OWN_INSTALL) {
 		installed(ev - EV_INSTALLED);
@@ -2399,7 +2399,7 @@ static void at_rest(void)
 		if (gone(t))
 			continue;
 		if (m.t[t].opened && !m.t[t].complete && m.t[t].since &&
-		    table_hold(t, false) == BGP_GR_HOLD_NONE)
+		    table_hold(t) == BGP_GR_HOLD_NONE)
 			breaks(10, "nothing holds a table any more and nobody looks");
 		if (m.t[t].zword != BGP_GR_WORD_NONE && word_due(t, BGP_GR_ZEBRA))
 			breaks(7, "COMPLETE is due and nobody looks");
