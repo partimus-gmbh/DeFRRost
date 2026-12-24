@@ -353,10 +353,20 @@ def run(fab, seed, drawn, keep):
             "ended for new VRFs": fab.ended,
             "configured": repr(driver.leaf.cfg),
             "devices": repr(driver.leaf.dev),
+            "before": readable(before),
+            "after a clean start": readable(after),
         }
         with open(path, "w") as out:
             json.dump(content, out, indent=1, default=repr)
     return problems
+
+
+def readable(states):
+    "The states of the leaves as they are compared."
+    return {
+        name: {source: rows for source, rows in state.items() if source != "raw"}
+        for name, state in (states or {}).items()
+    }
 
 
 def contradictions(states):
