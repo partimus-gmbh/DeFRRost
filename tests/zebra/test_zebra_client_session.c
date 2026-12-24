@@ -1207,6 +1207,13 @@ static struct stream *message(uint16_t command)
 		if (command == ZEBRA_EVPN_REMOTE_NH_ADD)
 			stream_put(s, &mac, sizeof(mac));
 		break;
+	case ZEBRA_CLIENT_CAPABILITIES:
+		stream_putl(s, ZEBRA_CLIENT_GR_DISABLE);
+		stream_putl(s, VRF_DEFAULT);
+		break;
+	case ZEBRA_ROUTER_ID_DELETE:
+		stream_putw(s, AFI_IP);
+		break;
 	case ZEBRA_INTERFACE_SET_PROTODOWN:
 		stream_putl(s, PD_IFINDEX);
 		stream_putc(s, protodown_says);
@@ -1277,6 +1284,37 @@ static void protodown_of_an_older_vrrpd(void)
 	ifp->info = NULL;
 	unlist(new);
 	unlist(old);
+}
+
+/*
+ * That holds for whatever a session says, not for what bears its number alone:
+ * an older one that is not heard about its routes has nothing to say about the
+ * end of a restart either.
+ */
+static void an_older_session_says_nothing(void)
+{
+	struct zserv *old = connection(), *new = connection();
+
+	default_vrf();
+	vrf_bitmap_init(&old->ridinfo[AFI_IP]);
+	hello(old, ZEBRA_ROUTE_BGP, 0, 0, false);
+	gr_capable(old);
+	vrf_bitmap_set(&old->ridinfo[AFI_IP], VRF_DEFAULT);
+	hello(new, ZEBRA_ROUTE_BGP, 0, 0, false);
+	gr_capable(new);
+
+	(void)heard(old, ZEBRA_CLIENT_CAPABILITIES);
+	check("an older session does not end the wait of a restart",
+	      !TAILQ_EMPTY(&old->gr_info_queue));
+	(void)heard(old, ZEBRA_ROUTER_ID_DELETE);
+	check("an older session asks for nothing and takes nothing back",
+	      vrf_bitmap_check(&old->ridinfo[AFI_IP], VRF_DEFAULT));
+	(void)heard(new, ZEBRA_CLIENT_CAPABILITIES);
+	check("the newest session gives graceful restart up", TAILQ_EMPTY(&new->gr_info_queue));
+	vrf_bitmap_free(&old->ridinfo[AFI_IP]);
+	unlist(new);
+	unlist(old);
+	meta_queue_free(zrouter.mq, zebra_vrf_lookup_by_id(VRF_DEFAULT));
 }
 
 /*
@@ -1452,6 +1490,7 @@ int main(int argc, char **argv)
 	old_life_closes_alone();
 	vrf_label_goes_with_its_session();
 	an_older_session_is_not_heard();
+	an_older_session_says_nothing();
 	protodown_of_an_older_vrrpd();
 
 	printf("end.\n");

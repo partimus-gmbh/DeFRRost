@@ -2155,6 +2155,71 @@ static void bgpd_never_comes_back(void)
 	zevpn_domain_select(NULL);
 }
 
+/* the client's record of the VRF, its stale time is over in so many seconds from now */
+static struct client_gr_info *record_in(struct zserv *client, vrf_id_t vrf_id, long seconds)
+{
+	struct client_gr_info *info;
+	void (*expiry)(struct event *e);
+
+	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info)
+		if (info->vrf_id == vrf_id)
+			break;
+	assert(info);
+	if (seconds) {
+		expiry = info->t_stale_removal->func;
+		event_cancel(&info->t_stale_removal);
+		event_add_timer(zrouter.master, expiry, info, seconds, &info->t_stale_removal);
+	}
+	return info;
+}
+
+/*
+ * Each of two sessions has records of its own, and the older one ends last. The
+ * stale time runs where something of it is kept. Where the stale time of a
+ * restart before runs already, that one goes on.
+ */
+static void older_session_ends_with_its_records(void)
+{
+	static const struct {
+		long older, own, left;
+	} times[] = { { 20, 0, 20 }, { 20, 60, 20 }, { 60, 20, 20 } };
+	struct client_gr_info *info;
+	struct zserv *old, *new;
+	bool ok = true;
+
+	old = plain_session(ZEBRA_ROUTE_BGP, 40);
+	gr_capable_in(old, RED_ID);
+	new = plain_session(ZEBRA_ROUTE_BGP, 40);
+	gr_capable(new);
+	session_closes(old);
+	check("an old session without a record of a VRF ends: no stale time runs there",
+	      !event_is_scheduled(record_in(new, VRF_DEFAULT, 0)->t_stale_removal));
+	check("an old session with a record of a VRF ends: it runs there",
+	      event_is_scheduled(record_in(new, RED_ID, 0)->t_stale_removal));
+
+	for (unsigned int i = 0; i < array_size(times); i++) {
+		/* the restart in which old took over */
+		session_ends(session(ZEBRA_ROUTE_BGP, 41 + i));
+		old = session(ZEBRA_ROUTE_BGP, 41 + i);
+		record_in(old, VRF_DEFAULT, times[i].older);
+		new = session(ZEBRA_ROUTE_BGP, 41 + i);
+		info = record_in(new, VRF_DEFAULT, 0);
+		if (times[i].own) {
+			/* one more session between the two ended */
+			info->record.timer = true;
+			event_add_timer(zrouter.master, give_up, NULL, times[i].own,
+					&info->t_stale_removal);
+			info->t_stale_removal->arg = info;
+		}
+		session_closes(old);
+		info = record_in(new, VRF_DEFAULT, 0);
+		ok = ok && event_is_scheduled(info->t_stale_removal) &&
+		     event_timer_remain_second(info->t_stale_removal) <=
+			     (unsigned long)times[i].left;
+	}
+	check("the stale time of an old session goes on, the one that is over first", ok);
+}
+
 /* ospfd restarts in one of two VRFs: it has graceful restart there only */
 static void restart_in_one_vrf(void)
 {
@@ -2187,6 +2252,7 @@ static void routes_by_their_vrf(void)
 	only_unicast_is_kept();
 	old_session_closes_last();
 	restart_in_one_vrf();
+	in_a_process(older_session_ends_with_its_records);
 	in_a_process(every_kind);
 	in_a_process(what_waits_when_the_session_ends);
 	in_a_process(restart_given_up);
