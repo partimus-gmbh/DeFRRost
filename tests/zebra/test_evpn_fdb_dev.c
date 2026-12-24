@@ -579,6 +579,43 @@ static void test_writer(void)
 	      n == 234 * ZFDB_DEV_MSG_MAX * R_MAX * 256);
 }
 
+/* ---- the place ---- */
+
+/* Every value of the inputs against the table, by hand */
+static void test_place(void)
+{
+	/* [has a segment][its port is up][the port is in the bridge and the VLAN] */
+	static const enum zfdb_place_at at[2][2][2] = {
+		{ { ZFDB_PLACE_NOWHERE, ZFDB_PLACE_PORT },
+		  { ZFDB_PLACE_NOWHERE, ZFDB_PLACE_PORT } },
+		{ { ZFDB_PLACE_NETWORK, ZFDB_PLACE_NETWORK },
+		  { ZFDB_PLACE_NETWORK, ZFDB_PLACE_PORT } },
+	};
+	bool ok = true;
+
+	for (int bits = 0; bits < 64; bits++) {
+		const struct zfdb_place_facts facts = {
+			.has_segment = bits & 1,
+			.port_up = bits & 2,
+			.port_in_bridge = bits & 4,
+			.group_active = bits & 8,
+			.group = bits & 16 ? 10 : 0,
+			.remote = bits & 32,
+		};
+		struct zfdb_place place = zfdb_place(&facts);
+		enum zfdb_place_at want =
+			at[facts.has_segment][facts.port_up][facts.port_in_bridge];
+
+		if (facts.remote)
+			want = ZFDB_PLACE_NETWORK;
+		ok &= place.at == want;
+		/* a group only where the frames go by it, and only one that the kernel has */
+		ok &= place.group == ((bits & 25) == 25 && want == ZFDB_PLACE_NETWORK ? 10 : 0);
+	}
+	check("place: the port here, the segment's group or nowhere, each value of what it is made of",
+	      ok);
+}
+
 /* ---- the claims ---- */
 
 enum { P_NONE, P_REMOTE, P_LOCAL, P_LOCAL_PEER, P_LOCAL_PEER_AWAY, P_LOCAL_AWAY, P_MAX };
@@ -1848,6 +1885,7 @@ int main(int argc, char **argv)
 	test_plain();
 	test_operation();
 	test_writer();
+	test_place();
 	test_claims();
 	test_table();
 	test_faults();
