@@ -1368,24 +1368,6 @@ static uint32_t leak_derived_flags(const struct bgp_path_info *source_bpi, int n
 	return flags;
 }
 
-/*
- * The IP prefix route of bpi, a copy leaked into to_bgp, where to_bgp
- * advertises every path with its next hop as gateway IP (gateway-ip):
- * advertised as the copy is now, withdrawn when the copy is no source of
- * one any more. The best path processing advertises the best path alone,
- * so every change of a copy passes here.
- */
-static void leak_type5_follow(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi,
-			      afi_t afi, safi_t safi)
-{
-	if (!advertise_type5_routes_multipath(to_bgp, afi, safi))
-		return;
-	if (bgp_evpn_type5_path_exported(to_bgp, afi, safi, bpi))
-		bgp_evpn_export_type5_route(to_bgp, bn, bpi, afi, safi);
-	else if (is_route_injectable_into_evpn_non_supp(to_bgp, afi, safi, bpi))
-		bgp_evpn_unexport_type5_route(to_bgp, bn, bpi, afi, safi);
-}
-
 /* What leak_write() did. */
 enum leak_write_result {
 	/* nothing: the source or its instance refuses the copy */
@@ -1571,7 +1553,6 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 
 		/* Process change. */
 		bgp_process(to_bgp, bn, bpi, afi, safi);
-		leak_type5_follow(to_bgp, bn, bpi, afi, safi);
 
 		if (debug)
 			zlog_debug("%s: ->%s: (%s:%u:%u)%pBD Found route, changed attr",
@@ -1647,7 +1628,6 @@ leak_write(struct bgp *to_bgp, struct bgp_dest *bn, struct bgp_path_info *bpi, u
 	bgp_path_info_add(bn, new);
 
 	bgp_process(to_bgp, bn, new, afi, safi);
-	leak_type5_follow(to_bgp, bn, new, afi, safi);
 
 	if (debug)
 		zlog_debug("%s: ->%s: (%s:%u:%u)%pBD: Added new route", __func__,
@@ -3369,8 +3349,7 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 }
 
 /*
- * An import withdrawn from its VRF: flagged removed, with the IP prefix
- * route of it, and left to its reap. One flagged before is left as
+ * An import withdrawn from its VRF: flagged removed and left to its reap. One flagged before is left as
  * it is. The one place that removes an import.
  */
 static void vrf_import_remove(struct bgp_path_info *import, int debug)
@@ -3386,7 +3365,6 @@ static void vrf_import_remove(struct bgp_path_info *import, int debug)
 	if (debug)
 		zlog_debug("%s: deleting bpi %p from %s", __func__, import, to_bgp->name_pretty);
 	bgp_path_info_mark_for_delete(bn, import);
-	leak_type5_follow(to_bgp, bn, import, table->afi, table->safi);
 	bgp_process(to_bgp, bn, import, table->afi, table->safi);
 }
 

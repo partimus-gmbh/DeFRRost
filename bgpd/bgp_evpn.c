@@ -52,7 +52,9 @@
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_evpn_type5.h"
 
 /*
  * Definitions and external declarations.
@@ -781,9 +783,11 @@ static bool bgp_evpn_wildcard_rt_local_admin_from_eval(uint8_t type,
  * For other multilevel leak like VRF1->VRF2 and VRF1->VRF2->VRF3 , suppression
  * is only with "skip-evpn-imported" cli option, by default the route will be
  * injected.
+ *
+ * The note that a path is left out for that option is written here, for the
+ * show of the path.
  */
-bool is_route_injectable_into_evpn_non_supp(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-					    struct bgp_path_info *pi)
+static bool type5_source_from_evpn(struct bgp *bgp_vrf, afi_t afi, struct bgp_path_info *pi)
 {
 	struct bgp_path_info *parent_pi;
 	struct bgp_dest *dest;
@@ -794,45 +798,22 @@ bool is_route_injectable_into_evpn_non_supp(struct bgp *bgp_vrf, afi_t afi, safi
 		parent_pi = pi->extra->vrfleak->parent;
 		dest = parent_pi->net;
 		table = dest ? bgp_dest_table(dest) : NULL;
-		if (table && table->afi == AFI_L2VPN && table->safi == SAFI_EVPN) {
-			if (BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF) || BGP_DEBUG(vpn, VPN_LEAK_TO_VRF))
-				zlog_debug("vrf %s: skip EVPN re-export of directly imported prefix %pFX",
-					   bgp_vrf ? bgp_vrf->name_pretty : "unknown",
-					   bgp_dest_get_prefix(pi->net));
-			return false;
-		}
+		if (table && table->afi == AFI_L2VPN && table->safi == SAFI_EVPN)
+			return true;
 	}
 
-	if (safi == SAFI_UNICAST && bgp_evpn_suppress_import_from_evpn(bgp_vrf, afi) &&
+	if (bgp_evpn_suppress_import_from_evpn(bgp_vrf, afi) &&
 	    IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi)) {
-		if (BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF) || BGP_DEBUG(vpn, VPN_LEAK_TO_VRF))
-			zlog_debug("vrf %s: skip EVPN re-export of EVPN-derived prefix %pFX",
-				   bgp_vrf->name_pretty, bgp_dest_get_prefix(pi->net));
-		bgp_path_info_note_set(pi, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED);
-		return false;
+		if (!CHECK_FLAG(pi->flags, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED))
+			bgp_path_info_note_set(pi, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED);
+		return true;
 	}
 
 	/* Not suppressed - clear any stale mark */
 	if (CHECK_FLAG(pi->flags, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED))
 		bgp_path_info_note_unset(pi, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED);
 
-	return true;
-}
-
-/* Flag if the route is injectable into EVPN.
- * This includes the imported-from-EVPN suppression check above and skips
- * aggregate-suppressed paths.
- */
-bool is_route_injectable_into_evpn(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-				   struct bgp_path_info *pi)
-{
-	/* do not import aggr suppressed routes */
-	if (bgp_path_suppressed(pi)) {
-		frrtrace(2, frr_bgp, evpn_ignore_suppress_route, pi->net, pi->peer);
-		return false;
-	}
-
-	return is_route_injectable_into_evpn_non_supp(bgp_vrf, afi, safi, pi);
+	return false;
 }
 
 /*
@@ -2071,37 +2052,110 @@ struct bgp_evpn_publisher bgp_evpn_publisher_tenant(const struct bgp *bgp_vrf)
 }
 
 /*
- * The local type-5 path of dest that bgp_vrf published from originator. A
- * type-5 route is identified by its owner and its source: the VRF instance
- * that published it, and the VRF path it was exported from, on whose record
- * of copies it is, or NULL for zebra's prefixes (advertise-subnet) and
- * default-originate. A route whose source is gone is none of either. Both the
- * advertisement and the withdrawal find their path here, so neither takes
- * the path of another source of the same prefix, nor the one another VRF
- * published under the same RD (the RD is configured per VRF, two VRFs can
- * share it), nor a network of the EVPN instance (no EVPN extra).
+ * One question about an IP prefix route of bgp_vrf and what it needs to be
+ * answered. A route is identified by its owner and its source: the VRF
+ * instance that published it, and the path it was made from, on whose record
+ * of copies it is, or none for zebra's prefixes (advertise-subnet) and
+ * default-originate. So none takes the route of another source of the same
+ * prefix, nor the one another VRF published under the same RD (the RD is
+ * configured per VRF, two VRFs can share it), nor a network of the EVPN
+ * instance. A route whose source is gone belongs to nobody and is reaped.
  */
-static struct bgp_path_info *bgp_evpn_type5_local_path(struct bgp *bgp_evpn, struct bgp_dest *dest,
-						       const struct bgp *bgp_vrf,
-						       const struct bgp_path_info *originator)
-{
-	struct bgp_copy_link *link;
-	struct bgp_path_info *pi;
+struct type5_ask {
+	struct bgp *bgp_evpn;
+	struct bgp *bgp_vrf;
+	afi_t afi;
+	const struct prefix *p;
+	/* the source in its destination, NULL for a route without a path */
+	struct bgp_dest *source_dest;
+	struct bgp_path_info *source;
+	/* what the export map made of the source's attribute, interned, else NULL */
+	struct attr *mapped;
+	/* the route as it is wanted: its attribute (interned, else NULL), label and path id */
+	struct attr *attr;
+	struct bgp_labels labels;
+	struct ipaddr vtep_ip;
+	uint32_t id;
+};
 
-	if (originator) {
-		if (originator->copies)
-			frr_each (bgp_copy_links, &originator->copies->links, link)
-				if (link->kind == BGP_COPY_TYPE5_EXPORT && link->copy->net == dest)
-					return link->copy;
-		return NULL;
+static enum bgp_evpn_type5_mode type5_mode(const struct bgp *bgp_vrf, afi_t afi)
+{
+	if (advertise_type5_routes_multipath(bgp_vrf, afi, SAFI_UNICAST))
+		return BGP_EVPN_TYPE5_GATEWAY;
+	if (advertise_type5_routes_bestpath(bgp_vrf, afi, SAFI_UNICAST))
+		return BGP_EVPN_TYPE5_BEST_PATH;
+	return BGP_EVPN_TYPE5_OFF;
+}
+
+/* route is in the table of the EVPN instance, under the RD bgp_vrf has. */
+static bool type5_in_place(const struct type5_ask *ask, const struct bgp_path_info *route)
+{
+	const struct prefix_rd *rd = bgp_dest_rd(route->net);
+
+	return bgp_dest_table(route->net)->bgp == ask->bgp_evpn && rd &&
+	       !memcmp(rd->val, ask->bgp_vrf->vrf_prd.val, sizeof(rd->val));
+}
+
+/* The route that is there: the live one, else a removed one in the wanted place. */
+static struct bgp_path_info *type5_route_find(const struct type5_ask *ask)
+{
+	struct bgp_path_info *pi, *removed = NULL;
+	struct bgp_copy_link *link;
+	struct prefix_evpn evp;
+	struct bgp_dest *dest;
+
+	if (ask->source) {
+		if (!ask->source->copies)
+			return NULL;
+		frr_each (bgp_copy_links, &ask->source->copies->links, link) {
+			if (link->kind != BGP_COPY_TYPE5_EXPORT)
+				continue;
+			if (!CHECK_FLAG(link->copy->flags, BGP_PATH_REMOVED))
+				return link->copy;
+			if (type5_in_place(ask, link->copy))
+				removed = link->copy;
+		}
+		return removed;
 	}
+
+	build_type5_prefix_from_ip_prefix(&evp, ask->p);
+	dest = bgp_evpn_global_node_lookup(ask->bgp_evpn->rib[AFI_L2VPN][SAFI_EVPN], SAFI_EVPN,
+					   &evp, &ask->bgp_vrf->vrf_prd, NULL);
+	if (!dest)
+		return NULL;
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (bgp_evpn_is_path_local(bgp_evpn, pi) && pi->extra && pi->extra->evpn &&
+		if (bgp_evpn_is_path_local(ask->bgp_evpn, pi) && pi->extra && pi->extra->evpn &&
 		    pi->extra->evpn->type5 && !pi->extra->evpn->type5->from_path &&
 		    bgp_evpn_publisher_same(pi->extra->evpn->publisher,
-					    bgp_evpn_publisher_tenant(bgp_vrf)))
-			return pi;
-	return NULL;
+					    bgp_evpn_publisher_tenant(ask->bgp_vrf)))
+			break;
+	/* the path holds its destination */
+	bgp_dest_unlock_node(dest);
+	return pi;
+}
+
+static void type5_route_remove(const struct bgp *bgp_vrf, struct bgp_path_info *route)
+{
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(route->net);
+
+	frrtrace(2, frr_bgp, evpn_withdraw_type5, bgp_vrf->vrf_id, evp);
+	if (BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF) || BGP_DEBUG(vpn, VPN_LEAK_TO_VRF))
+		zlog_debug("%s: mark EVPN route for delete: prefix %pFX dest %p path %p", __func__,
+			   evp, route->net, route);
+	bgp_path_info_mark_for_delete(route->net, route);
+}
+
+/* The live route of pi goes, wherever it is. */
+static void type5_source_remove(const struct bgp *bgp_vrf, struct bgp_path_info *pi)
+{
+	struct bgp_copy_link *link;
+
+	if (!pi->copies)
+		return;
+	frr_each (bgp_copy_links, &pi->copies->links, link)
+		if (link->kind == BGP_COPY_TYPE5_EXPORT &&
+		    !CHECK_FLAG(link->copy->flags, BGP_PATH_REMOVED))
+			type5_route_remove(bgp_vrf, link->copy);
 }
 
 void bgp_evpn_type5_source_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
@@ -2122,130 +2176,6 @@ void bgp_evpn_type5_source_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
 }
 
 /*
- * Whether bgp_vrf originates IP Prefix routes of its sources now, and
- * with which label. This is the one rule for every source a VRF exports
- * (a unicast path of the VRF, zebra's prefix of advertise-subnet,
- * default-originate), at its first advertisement and at every update. An
- * instance without routes of its own (bgp_instance_originates()) exports
- * none. The
- * route is a VXLAN route: its label is the IP-VRF's VNI (RFC 9136 3.1,
- * RFC 8365 5.1.3), so there is none while the L3VNI is not live. The L3VNI
- * add replays every source (update_advertise_vrf_routes()). It goes under
- * the IP-VRF's RD, so there is none either while the VRF holds no RD
- * (bgp_evpn_vrf_held_rd()); the VRF getting its RD replays every source.
- * Not covered: the static IP Prefix routes of the EVPN instance ("network
- * ... rd ... label ...", bgp_static_set()), no VRF exports them and they
- * carry their configured label.
- */
-static bool bgp_evpn_type5_label(struct bgp *bgp_vrf, struct bgp_labels *labels)
-{
-	memset(labels, 0, sizeof(*labels));
-	if (!bgp_instance_originates(bgp_vrf))
-		return false;
-	if (!is_l3vni_live(bgp_vrf) || !bgp_evpn_vrf_held_rd(bgp_vrf))
-		return false;
-	vni2label(bgp_vrf->l3vni, &labels->label[0]);
-	labels->num_labels = 1;
-	return true;
-}
-
-static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_vrf, afi_t afi,
-					 safi_t safi, struct bgp_dest *dest,
-					 struct bgp_path_info *originator, struct attr *attr,
-					 struct bgp_labels *labels, int *route_changed,
-					 struct bgp_path_info **entry, uint32_t addpath_id)
-{
-	struct attr *attr_new = NULL;
-	struct bgp_path_info *pi = NULL;
-	struct bgp_path_info *local_pi = NULL;
-	struct bgp_path_info *tmp_pi = NULL;
-	struct bgp_path_info_extra_type5 *type5;
-	struct attr static_attr;
-
-	*route_changed = 0;
-
-	local_pi = bgp_evpn_type5_local_path(bgp_evpn, dest, bgp_vrf, originator);
-
-	/*
-	 * The route's own reference to its attribute (attr, interned, is the
-	 * caller's): attr with the AS of the source VRF where it is not the
-	 * EVPN instance's.
-	 */
-	if (bgp_vrf->as != bgp_evpn->as) {
-		bgp_attr_dup_into(&static_attr, attr);
-		static_attr.aspath = aspath_add_seq(aspath_dup(attr->aspath), bgp_vrf->as);
-		attr_new = bgp_attr_intern(&static_attr);
-	} else {
-		attr_new = bgp_attr_intern(attr);
-	}
-
-	/*
-	 * create a new route entry if one doesn't exist.
-	 * Otherwise see if route attr has changed
-	 */
-	if (!local_pi) {
-
-		/* route has changed as this is the first entry */
-		*route_changed = 1;
-
-		/* create the route info from attribute */
-		pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0,
-			       bgp_evpn->peer_self, attr_new, dest);
-		bgp_path_info_flags_init(pi, BGP_PATH_VALID);
-
-		type5 = bgp_path_info_type5_new(pi, originator != NULL);
-		pi->extra->evpn->publisher = bgp_evpn_publisher_tenant(bgp_vrf);
-		pi->extra->labels = bgp_labels_intern(labels);
-
-		/* handle addpath: use the original route's tx id as our rx id */
-		pi->addpath_rx_id = addpath_id;
-
-		/* add the route entry to route node*/
-		bgp_path_info_add(dest, pi);
-		if (originator)
-			bgp_copy_link(&type5->link, pi, originator, BGP_COPY_TYPE5_EXPORT);
-		*entry = pi;
-	} else {
-		bool attr_changed, labels_changed, removed;
-
-		tmp_pi = local_pi;
-		attr_changed = tmp_pi->attr != attr_new;
-		/* the label follows its source as the attributes do */
-		labels_changed = !bgp_path_info_labels_same(tmp_pi, labels->label,
-							    labels->num_labels);
-		/*
-		 * a route withdrawn earlier in the same
-		 * event (marked for delete, not yet processed) and advertised
-		 * again is a change, as update_evpn_route_entry() treats it: an
-		 * equal attribute set would leave it marked, and the processing
-		 * would withdraw a route its source still produces (a withdrawal
-		 * at once followed by the advertisement of the hold's release,
-		 * or the advertise command's withdraw walk and advertise walk).
-		 */
-		removed = CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED);
-		if (attr_changed || labels_changed || removed) {
-			*route_changed = 1;
-			bgp_path_info_set_flag(dest, tmp_pi, BGP_PATH_ATTR_CHANGED);
-
-			/* Restore route, if needed. */
-			if (CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED))
-				bgp_path_info_restore(dest, tmp_pi);
-
-			tmp_pi->uptime = monotime(NULL);
-		}
-		bgp_path_rx_id_set(dest, tmp_pi, addpath_id);
-		if (attr_changed)
-			bgp_path_attr_set(dest, tmp_pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
-		else
-			bgp_attr_unintern(&attr_new);
-		if (labels_changed)
-			bgp_path_labels_set(dest, tmp_pi, labels);
-		*entry = local_pi;
-	}
-	return 0;
-}
-
-/*
  * The attributes of a route that a tenant originates, copied from its source,
  * give up what they say of a received EVPN route the source descends from:
  * the overlay index and the segment lead to the VTEP or the gateway of that
@@ -2260,24 +2190,14 @@ static void evpn_type5_attr_disown(struct attr *attr)
 	bgp_attr_set_es_flags(attr, 0);
 }
 
-/* update evpn type-5 route entry, labels from bgp_evpn_type5_label() */
-static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *originator,
-				   struct prefix_evpn *evp, const struct attr *src_attr,
-				   afi_t src_afi, struct bgp_labels *labels, uint32_t addpath_id)
+/* The attribute of the route that ask wants, interned. */
+static struct attr *type5_attr_make(struct type5_ask *ask, struct prefix_evpn *evp)
 {
-	afi_t afi = AFI_L2VPN;
-	safi_t safi = SAFI_EVPN;
-	struct attr attr, *attr_new;
-	struct bgp_dest *dest = NULL;
-	struct bgp *bgp_evpn = NULL;
-	int route_changed = 0;
-	struct bgp_path_info *pi = NULL;
-	struct ipaddr vtep_ip;
-	struct prefix_rd *prd = bgp_evpn_vrf_held_rd(bgp_vrf);
-
-	bgp_evpn = bgp_get_evpn();
-	if (!bgp_evpn || !prd)
-		return 0;
+	const struct attr *src_attr = ask->mapped   ? ask->mapped
+				      : ask->source ? ask->source->attr
+						    : NULL;
+	struct bgp *bgp_vrf = ask->bgp_vrf;
+	struct attr attr, *made, *prepended;
 
 	/* Build path attribute for this route - use the source attr, if
 	 * present, else treat as locally originated.
@@ -2295,35 +2215,19 @@ static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *or
 	 * PIP is disabled or vrr interface is not present
 	 * use anycast-IP as nexthop and anycast RMAC.
 	 */
-	bgp_evpn_fill_rmac_nh_to_attr(bgp_vrf, &attr, evp, &vtep_ip);
+	bgp_evpn_fill_rmac_nh_to_attr(bgp_vrf, &attr, evp, &ask->vtep_ip);
 
-	if (bgp_debug_zebra(NULL))
-		zlog_debug("VRF %s type-5 route evp %pFX RMAC %pEA nexthop %pI4 mp_nexthop %pI6 orig vtep %pIA",
-			   vrf_id_to_name(bgp_vrf->vrf_id), evp, bgp_attr_get_rmac(&attr),
-			   &attr.nexthop, &attr.mp_nexthop_global, &bgp_vrf->originator_ip);
+	/* the gateway IP of a route in gateway mode is the next hop of its source */
+	if (src_attr && type5_mode(bgp_vrf, ask->afi) == BGP_EVPN_TYPE5_GATEWAY) {
+		struct bgp_route_evpn *bre;
 
-	frrtrace(4, frr_bgp, evpn_advertise_type5, bgp_vrf->vrf_id, evp, bgp_attr_get_rmac(&attr),
-		 &vtep_ip);
-
-	if (src_afi == AFI_IP6 && CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN],
-					     BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP)) {
-		if (src_attr &&
-		    !IN6_IS_ADDR_UNSPECIFIED(&src_attr->mp_nexthop_global)) {
-			struct bgp_route_evpn *bre =
-				XCALLOC(MTYPE_BGP_EVPN_OVERLAY,
-					sizeof(struct bgp_route_evpn));
-
+		if (ask->afi == AFI_IP6 && !IN6_IS_ADDR_UNSPECIFIED(&src_attr->mp_nexthop_global)) {
+			bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*bre));
 			bre->type = OVERLAY_INDEX_GATEWAY_IP;
 			ipaddr_set_v6(&bre->gw_ip, &src_attr->mp_nexthop_global);
 			bgp_attr_set_evpn_overlay(&attr, bre);
-		}
-	} else if (src_afi == AFI_IP && CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN],
-						   BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP)) {
-		if (src_attr && src_attr->nexthop.s_addr != 0) {
-			struct bgp_route_evpn *bre =
-				XCALLOC(MTYPE_BGP_EVPN_OVERLAY,
-					sizeof(struct bgp_route_evpn));
-
+		} else if (ask->afi == AFI_IP && src_attr->nexthop.s_addr != 0) {
+			bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*bre));
 			bre->type = OVERLAY_INDEX_GATEWAY_IP;
 			ipaddr_set_v4(&bre->gw_ip, src_attr->nexthop);
 			bgp_attr_set_evpn_overlay(&attr, bre);
@@ -2334,31 +2238,258 @@ static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *or
 	build_evpn_type5_route_extcomm(bgp_vrf, &attr);
 
 	/* the members built here go to the interned attribute */
-	attr_new = bgp_attr_intern(&attr);
-
-	/* get the route node in global table */
-	dest = bgp_evpn_global_node_get(bgp_evpn->rib[afi][safi], afi, safi, evp, prd, NULL);
-	assert(dest);
-
-	/* create or update the route entry within the route node */
-	update_evpn_type5_route_entry(bgp_evpn, bgp_vrf, afi, safi, dest, originator, attr_new,
-				      labels, &route_changed, &pi, addpath_id);
-	bgp_attr_unintern(&attr_new);
-
-	/*
-	 * schedule a changed route for processing; the lock of the node get
-	 * goes either way, else the node and its RD's table stay after the
-	 * route is withdrawn
-	 */
-	if (route_changed)
-		bgp_process(bgp_evpn, dest, pi, afi, safi);
-	bgp_dest_unlock_node(dest);
-
-	/* uninten temporary */
+	made = bgp_attr_intern(&attr);
 	if (!src_attr)
 		aspath_unintern(&attr.aspath);
 
-	return 0;
+	/* the AS of the source VRF, where it is not the EVPN instance's */
+	if (bgp_vrf->as == ask->bgp_evpn->as)
+		return made;
+	bgp_attr_dup_into(&attr, made);
+	attr.aspath = aspath_add_seq(aspath_dup(made->aspath), bgp_vrf->as);
+	prepended = bgp_attr_intern(&attr);
+	bgp_attr_unintern(&made);
+	return prepended;
+}
+
+static enum bgp_evpn_type5_found type5_found(const struct type5_ask *ask,
+					     const struct bgp_path_info *route)
+{
+	if (!route)
+		return BGP_EVPN_TYPE5_NONE;
+	if (CHECK_FLAG(route->flags, BGP_PATH_REMOVED))
+		return BGP_EVPN_TYPE5_REMOVED;
+	if (!type5_in_place(ask, route))
+		return BGP_EVPN_TYPE5_ELSEWHERE;
+	if (route->attr == ask->attr && route->addpath_rx_id == ask->id &&
+	    bgp_path_info_labels_same(route, ask->labels.label, ask->labels.num_labels))
+		return BGP_EVPN_TYPE5_SAME;
+	return BGP_EVPN_TYPE5_DIFFERENT;
+}
+
+static void type5_route_make(const struct type5_ask *ask, const struct prefix_evpn *evp)
+{
+	struct bgp_table *rib = ask->bgp_evpn->rib[AFI_L2VPN][SAFI_EVPN];
+	struct bgp_path_info_extra_type5 *type5;
+	struct bgp_path_info *route;
+	struct bgp_dest *dest;
+
+	dest = bgp_evpn_global_node_get(rib, AFI_L2VPN, SAFI_EVPN, evp, &ask->bgp_vrf->vrf_prd,
+					NULL);
+	route = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0, ask->bgp_evpn->peer_self,
+			  bgp_attr_intern(ask->attr), dest);
+	bgp_path_info_flags_init(route, BGP_PATH_VALID);
+	type5 = bgp_path_info_type5_new(route, ask->source != NULL);
+	route->extra->evpn->publisher = bgp_evpn_publisher_tenant(ask->bgp_vrf);
+	route->extra->labels = bgp_labels_intern((struct bgp_labels *)&ask->labels);
+	/* the path id of the source, by which the routes of a prefix differ */
+	route->addpath_rx_id = ask->id;
+
+	bgp_path_info_add(dest, route);
+	if (ask->source)
+		bgp_copy_link(&type5->link, route, ask->source, BGP_COPY_TYPE5_EXPORT);
+	bgp_process(ask->bgp_evpn, dest, route, AFI_L2VPN, SAFI_EVPN);
+	/* else the node and its RD's table stay after the route has gone */
+	bgp_dest_unlock_node(dest);
+}
+
+/* route as ask wants it, restored if it was removed. Each write marks its destination. */
+static void type5_route_write(const struct type5_ask *ask, struct bgp_path_info *route)
+{
+	struct bgp_dest *dest = route->net;
+
+	if (CHECK_FLAG(route->flags, BGP_PATH_REMOVED)) {
+		bgp_path_info_set_flag(dest, route, BGP_PATH_ATTR_CHANGED);
+		bgp_path_info_restore(dest, route);
+		route->uptime = monotime(NULL);
+	}
+	bgp_path_rx_id_set(dest, route, ask->id);
+	if (route->attr != ask->attr)
+		bgp_path_attr_set(dest, route, bgp_attr_intern(ask->attr), BGP_PATH_ATTR_SET_ROUTE);
+	bgp_path_labels_set(dest, route, &ask->labels);
+}
+
+/* Make the route of ask what is wanted (bgp_evpn_type5_step()). */
+static void type5_settle(struct type5_ask *ask, bool wanted)
+{
+	enum bgp_evpn_type5_action action;
+	struct bgp_path_info *route;
+	struct prefix_evpn evp;
+
+	if (wanted) {
+		build_type5_prefix_from_ip_prefix(&evp, ask->p);
+		vni2label(ask->bgp_vrf->l3vni, &ask->labels.label[0]);
+		ask->labels.num_labels = 1;
+		ask->attr = type5_attr_make(ask, &evp);
+	}
+	do {
+		route = type5_route_find(ask);
+		action = bgp_evpn_type5_step(wanted, type5_found(ask, route));
+		if (action == BGP_EVPN_TYPE5_REMOVE || action == BGP_EVPN_TYPE5_REMOVE_AND_LOOK)
+			type5_route_remove(ask->bgp_vrf, route);
+	} while (action == BGP_EVPN_TYPE5_REMOVE_AND_LOOK);
+
+	if (action == BGP_EVPN_TYPE5_MAKE || action == BGP_EVPN_TYPE5_WRITE ||
+	    action == BGP_EVPN_TYPE5_RESTORE) {
+		if (bgp_debug_zebra(NULL))
+			zlog_debug("VRF %s type-5 route evp %pFX RMAC %pEA nexthop %pI4 mp_nexthop %pI6 orig vtep %pIA",
+				   vrf_id_to_name(ask->bgp_vrf->vrf_id), &evp,
+				   bgp_attr_get_rmac(ask->attr), &ask->attr->nexthop,
+				   &ask->attr->mp_nexthop_global, &ask->bgp_vrf->originator_ip);
+		frrtrace(4, frr_bgp, evpn_advertise_type5, ask->bgp_vrf->vrf_id, &evp,
+			 bgp_attr_get_rmac(ask->attr), &ask->vtep_ip);
+		if (action == BGP_EVPN_TYPE5_MAKE)
+			type5_route_make(ask, &evp);
+		else
+			type5_route_write(ask, route);
+	}
+	if (ask->attr)
+		bgp_attr_unintern(&ask->attr);
+}
+
+/*
+ * The export map of the family. Its set clauses make members of its copy of
+ * the attribute that no one else holds: interned, they belong to the interned
+ * attribute, which goes with the question.
+ */
+static bool type5_map_denies(void *arg)
+{
+	struct type5_ask *ask = arg;
+	struct route_map *map = ask->bgp_vrf->adv_cmd_rmap[ask->afi][SAFI_UNICAST].map;
+	struct bgp_path_info_extra tmp_pie;
+	struct bgp_path_info tmp_pi;
+	struct attr tmp_attr;
+
+	if (!map)
+		return false;
+	bgp_attr_dup_into(&tmp_attr, ask->source->attr);
+	prep_for_rmap_apply(&tmp_pi, &tmp_pie, ask->source_dest, ask->source, ask->source->peer,
+			    NULL, &tmp_attr);
+	RESET_FLAG(tmp_attr.rmap_change_flags);
+	if (route_map_apply(map, ask->p, &tmp_pi) == RMAP_DENYMATCH) {
+		bgp_attr_flush(&tmp_attr);
+		return true;
+	}
+	ask->mapped = bgp_attr_intern(&tmp_attr);
+	return false;
+}
+
+/*
+ * Whether bgp_vrf originates IP Prefix routes of its sources now. This is the
+ * one rule for every source a VRF exports (a unicast path of the VRF, zebra's
+ * prefix of advertise-subnet, default-originate), at its first advertisement
+ * and at every update. The route is a VXLAN route: its label is the IP-VRF's
+ * VNI (RFC 9136 3.1, RFC 8365 5.1.3), so there is none while the L3VNI is not
+ * live. The L3VNI add replays every source (update_advertise_vrf_routes()).
+ * It goes under the IP-VRF's RD, so there is none either while the VRF holds
+ * no RD (bgp_evpn_vrf_held_rd()); the VRF getting its RD replays every source.
+ * An instance without routes of its own (bgp_instance_originates()) has none.
+ * Not covered: the static IP Prefix routes of the EVPN instance ("network
+ * ... rd ... label ...", bgp_static_set()), no VRF exports them and they
+ * carry their configured label.
+ */
+static bool type5_originates(struct bgp *bgp_vrf)
+{
+	return bgp_instance_originates(bgp_vrf) && is_l3vni_live(bgp_vrf) &&
+	       bgp_evpn_vrf_held_rd(bgp_vrf);
+}
+
+static bool type5_ending(const struct bgp *bgp_vrf, const struct bgp *bgp_evpn)
+{
+	return !bgp_evpn || CHECK_FLAG(bgp_evpn->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
+	       CHECK_FLAG(bgp_vrf->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+}
+
+void bgp_evpn_type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, safi_t safi, struct bgp_dest *dest)
+{
+	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct bgp_evpn_type5_facts facts;
+	struct bgp_path_info *pi;
+
+	if ((afi != AFI_IP && afi != AFI_IP6) || safi != SAFI_UNICAST)
+		return;
+
+	facts = (struct bgp_evpn_type5_facts){
+		.ending = type5_ending(bgp_vrf, bgp_evpn),
+		.mode = type5_mode(bgp_vrf, afi),
+		.l3vni = type5_originates(bgp_vrf),
+	};
+	if (facts.mode == BGP_EVPN_TYPE5_OFF) {
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (bgp_copy_has_kind(pi, BGP_COPY_TYPE5_EXPORT))
+				break;
+		if (!pi)
+			return;
+	}
+	/* held: the release asks again, with the final configuration */
+	if (bgp_evpn_hold_note_type5(bgp_vrf, afi, bgp_dest_get_prefix(dest)))
+		return;
+	/* the path ids of the routes, which the selection gives the paths later */
+	if (facts.mode == BGP_EVPN_TYPE5_GATEWAY)
+		bgp_addpath_update_ids(bgp_vrf, dest, afi, safi);
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		struct type5_ask ask = {
+			.bgp_evpn = bgp_evpn,
+			.bgp_vrf = bgp_vrf,
+			.afi = afi,
+			.p = bgp_dest_get_prefix(dest),
+			.source_dest = dest,
+			.source = pi,
+			.id = bgp_evpn_addpath_id_for_path(bgp_vrf, pi, afi),
+		};
+
+		facts.unusable = CHECK_FLAG(pi->flags,
+					    BGP_PATH_REMOVED | BGP_PATH_HISTORY | BGP_PATH_DAMPED);
+		facts.unreachable = bgp_path_is_upa(pi);
+		facts.suppressed = bgp_path_suppressed(pi);
+		facts.selected = bgp_path_is_selected(pi);
+		facts.evpn_import = type5_source_from_evpn(bgp_vrf, afi, pi);
+		if (facts.suppressed)
+			frrtrace(2, frr_bgp, evpn_ignore_suppress_route, pi->net, pi->peer);
+		type5_settle(&ask, bgp_evpn_type5_wanted(&facts, type5_map_denies, &ask));
+		if (ask.mapped)
+			bgp_attr_unintern(&ask.mapped);
+	}
+}
+
+void bgp_evpn_type5_dest_deferred(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
+				  struct bgp_dest *dest)
+{
+	if (type5_mode(bgp_vrf, afi) == BGP_EVPN_TYPE5_GATEWAY)
+		bgp_evpn_type5_dest_pass(bgp_vrf, afi, safi, dest);
+}
+
+void bgp_evpn_type5_unsourced_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
+{
+	struct type5_ask ask = {
+		.bgp_evpn = bgp_get_evpn(),
+		.bgp_vrf = bgp_vrf,
+		.afi = afi,
+		.p = p,
+	};
+	bool wanted = !type5_ending(bgp_vrf, ask.bgp_evpn) && type5_originates(bgp_vrf) &&
+		      bgp_evpn_type5_unsourced_published(bgp_vrf, afi, p);
+	bool held = bgp_evpn_hold_note_type5(bgp_vrf, afi, p);
+
+	/* held: the release makes it from the final sources, a removal acts at once */
+	if (ask.bgp_evpn && !(wanted && held))
+		type5_settle(&ask, wanted);
+}
+
+/* The route of p without a path goes, whoever publishes it. */
+static void type5_unsourced_remove(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
+{
+	struct type5_ask ask = {
+		.bgp_evpn = bgp_get_evpn(),
+		.bgp_vrf = bgp_vrf,
+		.afi = afi,
+		.p = p,
+	};
+
+	if (ask.bgp_evpn)
+		type5_settle(&ask, false);
+	bgp_evpn_hold_note_type5(bgp_vrf, afi, p);
 }
 
 static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp_dest *dest,
@@ -3010,7 +3141,7 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 /*
  * Delete the EVPN route entry of a route type with one local path per key
  * and publisher, types 1 to 4 (a type-5 route is deleted by its source,
- * see delete_evpn_type5_route()). The entry can be in ESI/VNI table or the
+ * see type5_source_remove()). The entry can be in ESI/VNI table or the
  * global table.
  */
 struct bgp_path_info *delete_evpn_route_entry(struct bgp *bgp, afi_t afi, safi_t safi,
@@ -3024,40 +3155,6 @@ struct bgp_path_info *delete_evpn_route_entry(struct bgp *bgp, afi_t afi, safi_t
 		bgp_path_info_mark_for_delete(dest, pi);
 
 	return pi;
-}
-
-/* Delete the EVPN type5 route that originator advertised */
-static int delete_evpn_type5_route(struct bgp *bgp_vrf, const struct bgp_path_info *originator,
-				   struct prefix_evpn *evp)
-{
-	afi_t afi = AFI_L2VPN;
-	safi_t safi = SAFI_EVPN;
-	struct bgp_dest *dest = NULL;
-	struct bgp_path_info *pi = NULL;
-	struct bgp *bgp_evpn = NULL; /* evpn bgp instance */
-	struct prefix_rd *prd = &bgp_vrf->vrf_prd;
-
-	bgp_evpn = bgp_get_evpn();
-	if (!bgp_evpn)
-		return 0;
-
-	/* locate the global route entry for this type-5 prefix */
-	dest = bgp_evpn_global_node_lookup(bgp_evpn->rib[afi][safi], safi, evp, prd, NULL);
-	if (!dest)
-		return 0;
-
-	frrtrace(2, frr_bgp, evpn_withdraw_type5, bgp_vrf->vrf_id, evp);
-
-	pi = bgp_evpn_type5_local_path(bgp_evpn, dest, bgp_vrf, originator);
-	if (pi) {
-		if (BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF) || BGP_DEBUG(vpn, VPN_LEAK_TO_VRF))
-			zlog_debug("%s: mark EVPN route for delete: prefix %pFX dest %p path %p originator %p",
-				   __func__, bgp_dest_get_prefix(dest), dest, pi, originator);
-		bgp_path_info_mark_for_delete(dest, pi);
-		bgp_process(bgp_evpn, dest, pi, afi, safi);
-	}
-	bgp_dest_unlock_node(dest);
-	return 0;
 }
 
 /*
@@ -5563,13 +5660,12 @@ static int install_uninstall_evpn_route(struct bgp *bgp, afi_t afi, safi_t safi,
  */
 static void bgp_evpn_subnet_advertise(struct bgp *bgp_vrf, const struct prefix *p)
 {
-	bgp_evpn_advertise_type5_route(bgp_vrf, NULL, p, NULL, family2afi(p->family), SAFI_UNICAST,
-				       0);
+	bgp_evpn_type5_unsourced_ask(bgp_vrf, family2afi(p->family), p);
 }
 
 static void bgp_evpn_subnet_withdraw(struct bgp *bgp_vrf, const struct prefix *p)
 {
-	bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, p, family2afi(p->family), SAFI_UNICAST);
+	type5_unsourced_remove(bgp_vrf, family2afi(p->family), p);
 }
 
 /*
@@ -5579,33 +5675,18 @@ static void bgp_evpn_subnet_withdraw(struct bgp *bgp_vrf, const struct prefix *p
 static void delete_withdraw_vrf_routes(struct bgp *bgp_vrf)
 {
 	bgp_model_evpn_ipvrf_subnets(bgp_vrf, bgp_evpn_subnet_withdraw);
-
-	/* Delete ipv4 default route and withdraw from peers */
-	if (evpn_default_originate_set(bgp_vrf, AFI_IP, SAFI_UNICAST))
-		bgp_evpn_install_uninstall_default_route(bgp_vrf, AFI_IP, SAFI_UNICAST, NULL,
-							 false);
-
-	/* delete all ipv4 routes and withdraw from peers */
-	if (advertise_type5_routes_bestpath(bgp_vrf, AFI_IP, SAFI_UNICAST) ||
-	    advertise_type5_routes_multipath(bgp_vrf, AFI_IP, SAFI_UNICAST))
-		bgp_evpn_withdraw_type5_routes(bgp_vrf, AFI_IP, SAFI_UNICAST);
-
-	/* Delete ipv6 default route and withdraw from peers */
-	if (evpn_default_originate_set(bgp_vrf, AFI_IP6, SAFI_UNICAST))
-		bgp_evpn_install_uninstall_default_route(bgp_vrf, AFI_IP6, SAFI_UNICAST, NULL,
-							 false);
-
-	/* delete all ipv6 routes and withdraw from peers */
-	if (advertise_type5_routes_bestpath(bgp_vrf, AFI_IP6, SAFI_UNICAST) ||
-	    advertise_type5_routes_multipath(bgp_vrf, AFI_IP6, SAFI_UNICAST))
-		bgp_evpn_withdraw_type5_routes(bgp_vrf, AFI_IP6, SAFI_UNICAST);
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		if (evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))
+			bgp_evpn_install_uninstall_default_route(bgp_vrf, afi, false);
+		bgp_evpn_withdraw_type5_routes(bgp_vrf, afi, SAFI_UNICAST);
+	}
 }
 
 /*
  * update and advertise all ipv4 and ipv6 routes in thr vrf table as type-5
  * routes, and those of the subnets, every attribute from its source.
- * Every source is replayed, bgp_evpn_advertise_type5_route() decides for
- * each whether the VRF originates its route now (bgp_evpn_type5_label()).
+ * Every source is asked, bgp_evpn_type5_dest_pass() and
+ * bgp_evpn_type5_unsourced_ask() decide whether it has a route now.
  */
 void update_advertise_vrf_routes(struct bgp *bgp_vrf)
 {
@@ -5620,25 +5701,11 @@ void update_advertise_vrf_routes(struct bgp *bgp_vrf)
 		return;
 
 	bgp_model_evpn_ipvrf_subnets(bgp_vrf, bgp_evpn_subnet_advertise);
-
-	/* update all ipv4 routes */
-	if (advertise_type5_routes_bestpath(bgp_vrf, AFI_IP, SAFI_UNICAST) ||
-	    advertise_type5_routes_multipath(bgp_vrf, AFI_IP, SAFI_UNICAST))
-		bgp_evpn_advertise_type5_routes(bgp_vrf, AFI_IP, SAFI_UNICAST);
-
-	/* update ipv4 default route and withdraw from peers */
-	if (evpn_default_originate_set(bgp_vrf, AFI_IP, SAFI_UNICAST))
-		bgp_evpn_install_uninstall_default_route(bgp_vrf, AFI_IP, SAFI_UNICAST, NULL, true);
-
-	/* update all ipv6 routes */
-	if (advertise_type5_routes_bestpath(bgp_vrf, AFI_IP6, SAFI_UNICAST) ||
-	    advertise_type5_routes_multipath(bgp_vrf, AFI_IP6, SAFI_UNICAST))
-		bgp_evpn_advertise_type5_routes(bgp_vrf, AFI_IP6, SAFI_UNICAST);
-
-	/* update ipv6 default route and withdraw from peers */
-	if (evpn_default_originate_set(bgp_vrf, AFI_IP6, SAFI_UNICAST))
-		bgp_evpn_install_uninstall_default_route(bgp_vrf, AFI_IP6, SAFI_UNICAST, NULL,
-							 true);
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		bgp_evpn_advertise_type5_routes(bgp_vrf, afi, SAFI_UNICAST);
+		if (evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))
+			bgp_evpn_install_uninstall_default_route(bgp_vrf, afi, true);
+	}
 }
 
 /*
@@ -6842,61 +6909,29 @@ static void bgp_evpn_handle_export_rt_change_for_vrf(struct bgp *bgp_vrf)
  */
 
 /*
- * withdraw the type-5 route of ip prefix p that originator advertised: the
- * VRF path it was exported from, NULL for zebra's prefix or
- * default-originate (see bgp_evpn_type5_local_path())
- */
-void bgp_evpn_withdraw_type5_route(struct bgp *bgp_vrf, const struct bgp_path_info *originator,
-				   const struct prefix *p, afi_t afi, safi_t safi)
-{
-	int ret = 0;
-	struct prefix_evpn evp;
-
-	build_type5_prefix_from_ip_prefix(&evp, p);
-	ret = delete_evpn_type5_route(bgp_vrf, originator, &evp);
-	if (ret)
-		flog_err(
-			EC_BGP_EVPN_ROUTE_DELETE,
-			"%u failed to delete type-5 route for prefix %pFX in vrf %s",
-			bgp_vrf->vrf_id, p, vrf_id_to_name(bgp_vrf->vrf_id));
-	/*
-	 * held: the withdrawal acted at once under the
-	 * published state; the release derives the prefix again from its
-	 * final sources (bgp_evpn_hold.h)
-	 */
-	bgp_evpn_hold_note_type5(bgp_vrf, afi, p);
-}
-
-/*
- * withdraw all type-5 routes for an address family. Every path that may
- * have been exported is tried: a withdrawal takes only the route of its
- * own source, so one for a path that was not exported changes nothing,
- * while stopping at the first path could miss the exported one (the path
- * list is in best path order only after the prefix's best path run).
+ * The walk after which no route of the family that was made from a path is
+ * left: at once, also in a hold and while the selection of a source waits.
  */
 void bgp_evpn_withdraw_type5_routes(struct bgp *bgp_vrf, afi_t afi, safi_t safi)
 {
 	struct bgp_table *table = bgp_vrf->rib[afi][safi];
+	struct bgp_path_info *pi;
 	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
+	bool found;
 
 	if (!table)
 		return;
 
 	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it)) {
+		found = false;
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			/* Use _non_supp variant:
-			 * withdraw must not skip suppressed routes. A route may
-			 * have been advertised while unsuppressed and later
-			 * re-suppressed. Skipping it would leave stale type-5s
-			 * in the EVPN table.
-			 */
-			if (!is_route_injectable_into_evpn_non_supp(bgp_vrf, afi, safi, pi))
-				continue;
-			bgp_evpn_withdraw_type5_route(bgp_vrf, pi, bgp_dest_get_prefix(dest), afi,
-						      safi);
+			found = found || bgp_copy_has_kind(pi, BGP_COPY_TYPE5_EXPORT);
+			type5_source_remove(bgp_vrf, pi);
 		}
+		/* the release of a hold asks again */
+		if (found)
+			bgp_evpn_hold_note_type5(bgp_vrf, afi, bgp_dest_get_prefix(dest));
 	}
 }
 
@@ -6945,8 +6980,7 @@ void bgp_evpn_withdraw_imported_type5_leaked_routes(struct bgp *bgp_vrf, afi_t a
 			if (debug)
 				zlog_debug("vrf %s: withdraw EVPN-derived type-5 prefix %pFX",
 					   bgp_vrf->name_pretty, bgp_dest_get_prefix(dest));
-			bgp_evpn_withdraw_type5_route(bgp_vrf, src_pi, bgp_dest_get_prefix(dest),
-						      afi, SAFI_UNICAST);
+			type5_source_remove(bgp_vrf, src_pi);
 			bgp_path_info_note_set(src_pi, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED);
 		}
 	}
@@ -6955,102 +6989,56 @@ void bgp_evpn_withdraw_imported_type5_leaked_routes(struct bgp *bgp_vrf, afi_t a
 /*
  * evpn - enable advertisement of default g/w
  */
-void bgp_evpn_install_uninstall_default_route(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-					      struct bgp_path_info *originator, bool add)
+void bgp_evpn_install_uninstall_default_route(struct bgp *bgp_vrf, afi_t afi, bool add)
 {
-	struct prefix ip_prefix;
-
-	/* form the default prefix 0.0.0.0/0 */
-	memset(&ip_prefix, 0, sizeof(ip_prefix));
-	ip_prefix.family = afi2family(afi);
+	struct prefix ip_prefix = { .family = afi2family(afi) };
 
 	if (add)
-		bgp_evpn_advertise_type5_route(bgp_vrf, originator, &ip_prefix, NULL, afi, safi, 0);
+		bgp_evpn_type5_unsourced_ask(bgp_vrf, afi, &ip_prefix);
 	else
-		bgp_evpn_withdraw_type5_route(bgp_vrf, originator, &ip_prefix, afi, safi);
+		type5_unsourced_remove(bgp_vrf, afi, &ip_prefix);
 }
-
 
 /*
- * Advertise IP prefix as type-5 route. The afi/safi and src_attr passed
- * to this function correspond to those of the source IP prefix (best
- * path in the case of the attr. In the case of a local prefix (when we
- * are advertising local subnets), the src_attr will be NULL. src_attr is
- * an interned attribute, the caller's: nothing here frees, interns or
- * unsets its members.
+ * A selection of dest waits in the queue and chooses the successor of a
+ * selected path that was removed. Asked before it, the route of the removed
+ * path would go a moment before the one of its successor comes. In gateway
+ * mode nothing hangs on the selection.
  */
-void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *originator,
-				    const struct prefix *p, const struct attr *src_attr, afi_t afi,
-				    safi_t safi, uint32_t addpath_id)
+static bool type5_left_to_selection(const struct bgp *bgp_vrf, afi_t afi,
+				    const struct bgp_dest *dest)
 {
-	int ret = 0;
-	struct prefix_evpn evp;
-	struct bgp_labels labels;
-
-	/*
-	 * held: every producer of a type-5 route passes
-	 * here; the record names the prefix, the release derives it from its
-	 * final sources (bgp_evpn_hold_type5_reconcile())
-	 */
-	if (bgp_evpn_hold_note_type5(bgp_vrf, afi, p))
-		return;
-
-	build_type5_prefix_from_ip_prefix(&evp, p);
-	/* every origination and update of an IP Prefix route a VRF exports
-	 * passes here: one that bgp_vrf does not originate now has no route,
-	 * its source stays for the replay. Nothing to withdraw: a source has
-	 * a route only while the L3VNI is live, the L3VNI delete withdraws
-	 * every route of the VRF first.
-	 */
-	if (!bgp_evpn_type5_label(bgp_vrf, &labels))
-		return;
-	ret = update_evpn_type5_route(bgp_vrf, originator, &evp, src_attr, afi, &labels,
-				      addpath_id);
-	if (ret)
-		flog_err(EC_BGP_EVPN_ROUTE_CREATE,
-			 "%u: Failed to create type-5 route for prefix %pFX",
-			 bgp_vrf->vrf_id, p);
+	return type5_mode(bgp_vrf, afi) == BGP_EVPN_TYPE5_BEST_PATH &&
+	       CHECK_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED) && dest->selected &&
+	       CHECK_FLAG(dest->selected->flags, BGP_PATH_REMOVED);
 }
 
-bool bgp_evpn_type5_path_exported(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-				  struct bgp_path_info *pi)
+void bgp_evpn_type5_prefix_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
 {
-	/* withdrawn: being removed, or kept by damping as history */
-	if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY) ||
-	    !is_route_injectable_into_evpn(bgp_vrf, afi, safi, pi))
-		return false;
-	/* gateway-ip: every path, each its own AddPath route */
-	if (advertise_type5_routes_multipath(bgp_vrf, afi, safi))
-		return true;
-	return advertise_type5_routes_bestpath(bgp_vrf, afi, safi) && bgp_path_is_selected(pi);
+	struct bgp_table *table = bgp_vrf->rib[afi][SAFI_UNICAST];
+	struct bgp_dest *dest = table ? bgp_node_lookup(table, p) : NULL;
+
+	if (dest) {
+		if (!type5_left_to_selection(bgp_vrf, afi, dest))
+			bgp_evpn_type5_dest_pass(bgp_vrf, afi, SAFI_UNICAST, dest);
+		bgp_dest_unlock_node(dest);
+	}
+	bgp_evpn_type5_unsourced_ask(bgp_vrf, afi, p);
 }
 
-/* Inject all IPv4/IPv6 prefixes into EVPN as type-5 routes: the paths
- * bgp_evpn_type5_path_exported() names. This is invoked when the
- * advertisement is enabled.
- */
-void bgp_evpn_advertise_type5_routes(struct bgp *bgp_vrf, afi_t afi,
-				     safi_t safi)
+/* Ask for the IP prefix routes of every path of a family of bgp_vrf. */
+void bgp_evpn_advertise_type5_routes(struct bgp *bgp_vrf, afi_t afi, safi_t safi)
 {
 	struct bgp_table *table = bgp_vrf->rib[afi][safi];
 	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
 
 	if (!table)
 		return;
 
-	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it)) {
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (!bgp_evpn_type5_path_exported(bgp_vrf, afi, safi, pi))
-				continue;
-
-			bgp_evpn_export_type5_route(bgp_vrf, dest, pi, afi, safi);
-
-			if (advertise_type5_routes_bestpath(bgp_vrf, afi, safi))
-				break;
-		}
-	}
+	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it))
+		if (!type5_left_to_selection(bgp_vrf, afi, dest))
+			bgp_evpn_type5_dest_pass(bgp_vrf, afi, safi, dest);
 }
 
 static void evpn_vrf_rt_routes_map(struct bgp *bgp_vrf)
@@ -8574,81 +8562,6 @@ int bgp_evpn_unimport_route(struct bgp *bgp, afi_t afi, safi_t safi,
 	return install_uninstall_evpn_route(bgp, afi, safi, p, pi, 0);
 }
 
-/*
- * Export IPv[46] unicast route as EVPN type-5 route.
- */
-void bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
-				 afi_t afi, safi_t safi)
-{
-	/* For addpath we need to have valid TX addpath IDs when exporting to
-	 * EVPN (well, at least the ID for ALL strategy). Those will be used as
-	 * the RX ID in the EVPN paths, helping identifying them for withdraws.
-	 * Such IDs are populated after bestpath selection, which is a bummer
-	 * for us. Force populate those.
-	 */
-	bgp_addpath_update_ids(bgp, dest, afi, safi);
-
-	bgp_evpn_export_type5_path(bgp, dest, pi, afi, safi,
-				   bgp_evpn_addpath_id_for_path(bgp, pi, afi));
-}
-
-/*
- * Export pi of dest as an IP prefix route through bgp's export map of the
- * family: every producer passes here. The map's set clauses make members
- * of its copy of the attribute that no one else holds: interned, they
- * belong to the interned attribute, which goes with the call, so none
- * outlives an exit (a hold, an L3VNI that is not live, an unchanged
- * route), and none is freed under the advertisement.
- */
-void bgp_evpn_export_type5_path(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
-				afi_t afi, safi_t safi, uint32_t addpath_id)
-{
-	const struct prefix *prefix = bgp_dest_get_prefix(dest);
-	route_map_result_t ret;
-	struct bgp_path_info tmp_pi;
-	struct bgp_path_info_extra tmp_pie;
-	struct attr tmp_attr, *attr_new;
-
-	if (!bgp->adv_cmd_rmap[afi][safi].map) {
-		bgp_evpn_advertise_type5_route(bgp, pi, prefix, pi->attr, afi, safi, addpath_id);
-		return;
-	}
-
-	bgp_attr_dup_into(&tmp_attr, pi->attr);
-
-	/* Fill temp path_info */
-	prep_for_rmap_apply(&tmp_pi, &tmp_pie, dest, pi, pi->peer, NULL, &tmp_attr);
-	RESET_FLAG(tmp_attr.rmap_change_flags);
-
-	ret = route_map_apply(bgp->adv_cmd_rmap[afi][safi].map, prefix, &tmp_pi);
-	if (ret == RMAP_DENYMATCH) {
-		bgp_attr_flush(&tmp_attr);
-		/*
-		 * the map denies the source now: a route
-		 * it published under a permit before goes (as the best path
-		 * change does, bgp_process_evpn_route_injection()). Every caller
-		 * that exports a source again (an updated static, an
-		 * aggregate, the release of the EVPN hold) thereby withdraws a
-		 * route the map no longer admits; one never published is not
-		 * found.
-		 */
-		bgp_evpn_withdraw_type5_route(bgp, pi, prefix, afi, safi);
-		return;
-	}
-	attr_new = bgp_attr_intern(&tmp_attr);
-	bgp_evpn_advertise_type5_route(bgp, pi, prefix, attr_new, afi, safi, addpath_id);
-	bgp_attr_unintern(&attr_new);
-}
-
-/*
- * Unexport IPv[46] unicast route from EVPN.
- */
-void bgp_evpn_unexport_type5_route(struct bgp *bgp, const struct bgp_dest *dest,
-				   const struct bgp_path_info *pi, afi_t afi, safi_t safi)
-{
-	bgp_evpn_withdraw_type5_route(bgp, pi, bgp_dest_get_prefix(dest), afi, safi);
-}
-
 /* Refresh previously-discarded EVPN routes carrying "self" MAC-VRF SoO.
  * Walk global EVPN rib + import remote routes with old_soo && !new_soo.
  */
@@ -9598,11 +9511,16 @@ bool bgp_evpn_type5_unsourced_published(struct bgp *bgp_vrf, afi_t afi, const st
 
 void bgp_evpn_type5_unsourced_withdraw(struct bgp *bgp_vrf, const struct prefix *p)
 {
-	afi_t afi = p->family == AF_INET ? AFI_IP : AFI_IP6;
+	bgp_evpn_type5_unsourced_ask(bgp_vrf, p->family == AF_INET ? AFI_IP : AFI_IP6, p);
+}
 
-	if (bgp_evpn_type5_unsourced_published(bgp_vrf, afi, p))
-		return;
-	bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, p, afi, SAFI_UNICAST);
+void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *source,
+				    const struct prefix *p, const struct attr *src_attr, afi_t afi,
+				    safi_t safi, uint32_t addpath_id)
+{
+	/* a source with a path is asked by the pass over its destination */
+	assert(!source && !src_attr);
+	bgp_evpn_type5_unsourced_ask(bgp_vrf, afi, p);
 }
 
 void bgp_evpn_zebra_connected(struct bgp *bgp)
@@ -10762,68 +10680,6 @@ void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr, struc
 		bgp_evpn_vtep_ip_to_attr_nh(&bgp_vrf->evpn_info->pip_ip, attr);
 		if (vtep_ip)
 			*vtep_ip = bgp_vrf->evpn_info->pip_ip;
-	}
-}
-
-/* Upon aggregate set trigger unimport suppressed routes
- * from EVPN
- */
-void bgp_aggr_supp_withdraw_from_evpn(struct bgp *bgp, afi_t afi, safi_t safi)
-{
-	struct bgp_dest *agg_dest, *dest, *top;
-	const struct prefix *aggr_p;
-	struct bgp_aggregate *bgp_aggregate;
-	struct bgp_table *table;
-	struct bgp_path_info *pi;
-
-	if (!bgp_get_evpn() || !(advertise_type5_routes_bestpath(bgp, afi, safi) ||
-				 advertise_type5_routes_multipath(bgp, afi, safi)))
-		return;
-
-	/* Aggregate-address table walk. */
-	table = bgp->rib[afi][safi];
-	for (agg_dest = bgp_table_top(bgp->aggregate[afi][safi]); agg_dest;
-	     agg_dest = bgp_route_next(agg_dest)) {
-		bgp_aggregate = bgp_dest_get_bgp_aggregate_info(agg_dest);
-
-		if (bgp_aggregate == NULL)
-			continue;
-
-		aggr_p = bgp_dest_get_prefix(agg_dest);
-
-		/* Look all nodes below the aggregate prefix in
-		 * global AFI/SAFI table (IPv4/IPv6).
-		 * Trigger withdrawal (this will be Type-5 routes only)
-		 * from EVPN Global table.
-		 */
-		top = bgp_node_get(table, aggr_p);
-		for (dest = bgp_node_get(table, aggr_p); dest;
-		     dest = bgp_route_next_until(dest, top)) {
-			const struct prefix *dest_p = bgp_dest_get_prefix(dest);
-
-			if (dest_p->prefixlen <= aggr_p->prefixlen)
-				continue;
-
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi;
-			     pi = pi->next) {
-				if (pi->sub_type == BGP_ROUTE_AGGREGATE)
-					continue;
-
-				/* Only Suppressed route remove from EVPN */
-				if (!bgp_path_suppressed(pi))
-					continue;
-
-				if (BGP_DEBUG(zebra, ZEBRA))
-					zlog_debug("%s aggregated %pFX remove suppressed route %pFX",
-						   __func__, aggr_p, dest_p);
-
-				if (!is_route_injectable_into_evpn_non_supp(bgp, afi, safi, pi))
-					continue;
-
-				bgp_evpn_withdraw_type5_route(bgp, pi, dest_p, afi, safi);
-			}
-		}
-		bgp_dest_unlock_node(top);
 	}
 }
 

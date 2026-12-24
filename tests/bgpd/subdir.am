@@ -1286,7 +1286,6 @@ tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_path_attr_set \
 	-Wl,--wrap=bgp_path_info_mark_for_delete \
 	-Wl,--wrap=bgp_path_info_restore \
-	-Wl,--wrap=bgp_evpn_unexport_type5_route \
 	-Wl,--wrap=bgp_copy_reap \
 	-Wl,--wrap=bgp_vpn_leak_unimport \
 	-Wl,--wrap=vpn_leak_rd_changed \
@@ -1575,9 +1574,7 @@ tests_bgpd_test_bgp_commit_hold_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_handle_router_id_update \
 	-Wl,--wrap=bgp_model_evpn_ipvrf_has_subnet \
 	-Wl,--wrap=evpn_bd_lookup \
-	-Wl,--wrap=bgp_evpn_export_type5_route \
-	-Wl,--wrap=bgp_evpn_advertise_type5_route \
-	-Wl,--wrap=bgp_evpn_withdraw_type5_route \
+	-Wl,--wrap=bgp_evpn_type5_prefix_ask \
 	# end
 tests_bgpd_test_bgp_commit_hold_SOURCES = \
 	tests/bgpd/test_bgp_commit_hold.c \

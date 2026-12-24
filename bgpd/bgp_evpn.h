@@ -182,12 +182,31 @@ static inline bool evpn_resolve_overlay_index(void)
 	return bgp ? bgp->resolve_overlay_index : false;
 }
 
-extern void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *originator,
+/*
+ * The selection of dest, a destination of a unicast table of bgp_vrf, has
+ * run: every path of it gets the IP prefix route it should have now, or loses
+ * the one it has (bgp_evpn_type5_wanted()). Other tables have none. It
+ * changes no path of dest but for a note, and not their order. Held, the
+ * prefix is recorded.
+ */
+extern void bgp_evpn_type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
+				     struct bgp_dest *dest);
+/*
+ * dest is marked while a graceful restart defers its selection. In gateway
+ * mode nothing hangs on the selection, and a peer that keeps no routes over
+ * the restart would wait for the slowest neighbor of the tenant: the pass
+ * runs now. In best path mode it waits.
+ */
+extern void bgp_evpn_type5_dest_deferred(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
+					 struct bgp_dest *dest);
+/* The IP prefix routes of p are asked again: of its paths and the one without a path. */
+extern void bgp_evpn_type5_prefix_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
+/* The one without a path: there while zebra or default-originate publishes p. */
+extern void bgp_evpn_type5_unsourced_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
+/* The same for a source without a path that began to publish p. */
+extern void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *source,
 					   const struct prefix *p, const struct attr *src_attr,
 					   afi_t afi, safi_t safi, uint32_t addpath_id);
-extern void bgp_evpn_withdraw_type5_route(struct bgp *bgp_vrf,
-					  const struct bgp_path_info *originator,
-					  const struct prefix *p, afi_t afi, safi_t safi);
 extern void bgp_evpn_withdraw_type5_routes(struct bgp *bgp_vrf, afi_t afi,
 					   safi_t safi);
 extern void bgp_evpn_withdraw_imported_type5_leaked_routes(struct bgp *bgp_vrf, afi_t afi);
@@ -228,16 +247,8 @@ extern int bgp_nlri_parse_evpn(struct peer *peer, struct attr *attr, const struc
 extern int bgp_evpn_import_route(struct bgp *bgp, afi_t afi, safi_t safi,
 				 const struct prefix *p,
 				 struct bgp_path_info *ri);
-extern int bgp_evpn_unimport_route(struct bgp *bgp, afi_t afi, safi_t safi,
-				   const struct prefix *p,
+extern int bgp_evpn_unimport_route(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
 				   struct bgp_path_info *ri);
-extern void bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest,
-					struct bgp_path_info *pi, afi_t afi, safi_t safi);
-extern void bgp_evpn_export_type5_path(struct bgp *bgp, struct bgp_dest *dest,
-				       struct bgp_path_info *pi, afi_t afi, safi_t safi,
-				       uint32_t addpath_id);
-extern void bgp_evpn_unexport_type5_route(struct bgp *bgp, const struct bgp_dest *dest,
-					  const struct bgp_path_info *pi, afi_t afi, safi_t safi);
 extern void
 bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 						struct ecommunity *old_soo,
@@ -310,14 +321,7 @@ extern mpls_label_t *bgp_evpn_path_info_labels_get_l3vni(mpls_label_t *labels,
 							 uint8_t num_labels);
 extern vni_t bgp_evpn_path_info_get_l3vni(const struct bgp_path_info *pi);
 extern bool bgp_evpn_path_is_dvni(const struct bgp *bgp_vrf, const struct bgp_path_info *pi);
-extern bool bgp_evpn_mpath_has_dvni(const struct bgp *bgp_vrf,
-				    struct bgp_path_info *mpinfo);
-extern bool is_route_injectable_into_evpn(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-					  struct bgp_path_info *pi);
-extern bool is_route_injectable_into_evpn_non_supp(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-						   struct bgp_path_info *pi);
-extern void bgp_aggr_supp_withdraw_from_evpn(struct bgp *bgp, afi_t afi,
-					     safi_t safi);
+extern bool bgp_evpn_mpath_has_dvni(const struct bgp *bgp_vrf, struct bgp_path_info *mpinfo);
 
 extern enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn,
 						   const struct prefix_evpn *p,

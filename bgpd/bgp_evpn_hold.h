@@ -36,14 +36,14 @@
  *   the walk of all its VNIs that sends zebra each VNI's mode and
  *   originates or withdraws each RT-3, so a commit that changes the mode of
  *   many VNIs walks them once);
- * - a type-5 route (instance, its generation, AFI, IP prefix): every
- *   advertisement of one source (bgp_evpn_advertise_type5_route()), from
- *   whatever producer (the best path export, aggregates, redistribution,
- *   statics, zebra's subnet prefixes, the default route).
+ * - the type-5 routes of an IP prefix (instance, its generation, AFI, IP
+ *   prefix): the pass over its paths (bgp_evpn_type5_dest_pass()), and the
+ *   route without a path (bgp_evpn_type5_unsourced_ask(): zebra's subnet
+ *   prefixes, the default route).
  * Withdrawals run at once under the published state (the RD, the route
- * targets and the source the route went out with) and are recorded too:
- * bgp_evpn_withdraw_type5_route() records its prefix, so the release
- * derives the prefix again from its final sources. The one withdrawal of
+ * targets and the source the route went out with) and are recorded too: the
+ * walks that leave no type-5 route and the reap of a source record its prefix,
+ * so the release asks for it again from its final sources. The one withdrawal of
  * the release is the RT-3 the flood walk takes away: it reads the VNI's
  * RD, and an RD change of the same transaction withdrew the RT-3 under
  * the old RD at once already (bgp_evpn_handle_rd_change()).
@@ -61,7 +61,7 @@
  *    RDs and modes;
  * 3. per IP-VRF: all its type-5 sources advertised where recorded, then
  *    each recorded prefix derived again from its complete final source set
- *    (bgp_evpn_hold_type5_reconcile()), then its MAC/IP routes moved to its
+ *    (bgp_evpn_type5_prefix_ask()), then its MAC/IP routes moved to its
  *    receive setting, then its imports installed;
  * 4. per L2VNI: its local routes regenerated, advertised under the RD, its
  *    imports installed.
@@ -127,36 +127,5 @@ extern bool bgp_evpn_hold_note(struct bgp *bgp, const struct evpn_bd *vpn, unsig
  * (it reads the published state). False: not held.
  */
 extern bool bgp_evpn_hold_note_type5(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
-
-/*
- * The type-5 routes of IP prefix p of bgp_vrf, family afi, made what the
- * final sources produce: every path of p in the unicast table that
- * bgp_evpn_type5_path_exported() names exported through
- * bgp_evpn_export_type5_route() (the route-map of the advertise command
- * decides, a denied source is withdrawn), every other path's route
- * withdrawn; and the route without a source path (zebra's subnet prefix,
- * the default route) advertised while one of the two produces it, else
- * withdrawn. A withdrawal takes only the route bgp_vrf published from
- * that source, never one of another VRF under the same RD; one of a route
- * that was not published changes nothing.
- */
-extern void bgp_evpn_hold_type5_reconcile(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
-
-struct bgp_path_info;
-
-/*
- * Whether pi, a path of the unicast table of bgp_vrf of family afi,
- * is exported as a type-5 route now. It is the rule the arrivals of a path
- * apply (bgp_route.c: under gateway-ip each path that may go into EVPN as
- * it comes, else the best path run's selected path), and the one the
- * advertise walk (bgp_evpn_advertise_type5_routes()) and the release
- * (bgp_evpn_hold_type5_reconcile()) call: a path that may go into EVPN
- * and is not withdrawn (being removed, or kept by damping as history) is
- * exported under gateway-ip, every one of a prefix with its own AddPath ID
- * (the multipath mode). Else only the selected one, where the family
- * advertises the best path. Defined in bgp_evpn.c.
- */
-extern bool bgp_evpn_type5_path_exported(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-					 struct bgp_path_info *pi);
 
 #endif /* _FRR_BGP_EVPN_HOLD_H */
