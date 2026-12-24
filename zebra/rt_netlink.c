@@ -4766,23 +4766,6 @@ static ssize_t netlink_neigh_msg_encoder(struct zebra_dplane_ctx *ctx,
 	return ret;
 }
 
-/*
- * Update MAC, using dataplane context object.
- */
-
-/* the bridge's own entry of a gateway: a MAC's other rows have kernel_fdb_set() */
-static ssize_t netlink_macfdb_kernel_encoder(struct zebra_dplane_ctx *ctx, void *data,
-					     size_t datalen)
-{
-	return netlink_macfdb_update_ctx(ctx, data, datalen);
-}
-
-enum netlink_msg_status netlink_put_mac_update_msg(struct nl_batch *bth,
-						   struct zebra_dplane_ctx *ctx)
-{
-	return netlink_batch_add_msg(bth, ctx, netlink_macfdb_kernel_encoder, false);
-}
-
 enum netlink_msg_status
 netlink_put_neigh_update_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
 {
