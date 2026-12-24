@@ -4980,6 +4980,11 @@ void bgp_gr_peerless_start(struct bgp *bgp)
 /*
  * The restart of bgpd ends when no instance has a table left that waits. What it
  * held back from the neighbors goes now, whatever instance was the last one.
+ *
+ * This says that every table is selected, not that every word is given, and it
+ * has to come before the words: the updates of the VPN and of L2VPN EVPN wait
+ * for it (bgp_updates_held()), and End-of-RIB goes behind them. Until its word
+ * is given bgp_gr_end_of_rib_may_go() holds the End-of-RIB of a table back.
  */
 static void bgp_gr_restart_check(void)
 {
