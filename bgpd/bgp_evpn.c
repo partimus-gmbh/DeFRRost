@@ -5575,6 +5575,17 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 	return 0;
 }
 
+/* The received route pi into the tenants or out of them, not into the bridge domains. */
+void bgp_evpn_import_route_in_vrfs(struct bgp_path_info *pi, int import)
+{
+	struct bgp *bgp_evpn = bgp_get_evpn();
+
+	if (bgp_evpn)
+		bgp_evpn_install_uninstall_table(bgp_evpn, AFI_L2VPN, SAFI_EVPN,
+						 bgp_dest_get_prefix(pi->net), pi, import, false,
+						 true);
+}
+
 /*
  * Install or uninstall route for appropriate VNIs/ESIs.
  */
@@ -8574,8 +8585,10 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	/* Initialize EVPN route tables. */
 	vpn->ip_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
 	vpn->ip_table->owner_selects = true;
+	vpn->ip_table->evpn_bd = vpn;
 	vpn->mac_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
 	vpn->mac_table->owner_selects = true;
+	vpn->mac_table->evpn_bd = vpn;
 	bgp_evpn_irb_init(vpn);
 
 	/* Add to hash */
@@ -8604,6 +8617,8 @@ void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_remote_ip_hash_destroy(vpn, false);
 	bgp_evpn_vni_es_cleanup(vpn);
 	evpn_bd_unlink_from_l3vni(vpn);
+	vpn->ip_table->evpn_bd = NULL;
+	vpn->mac_table->evpn_bd = NULL;
 	bgp_table_unlock(vpn->ip_table);
 	bgp_table_unlock(vpn->mac_table);
 	bgp_evpn_irb_fini(vpn);

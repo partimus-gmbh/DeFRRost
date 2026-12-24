@@ -104,6 +104,11 @@ struct bgp_table {
 	 * they come.
 	 */
 	bool never_defers;
+	/*
+	 * Of the MAC and the IP table of a bridge domain: the domain, until its
+	 * end. NULL for every other table.
+	 */
+	struct evpn_bd *evpn_bd;
 };
 
 DECLARE_LIST(bgp_emptied_rd_tables, struct bgp_table, emptied_item);

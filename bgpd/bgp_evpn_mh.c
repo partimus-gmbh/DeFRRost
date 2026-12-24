@@ -28,7 +28,9 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_evpn_es_answer.h"
 #include "bgpd/bgp_evpn_nhg_member.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_encap_types.h"
@@ -132,6 +134,7 @@ static void bgp_evpn_path_nh_info_free(struct bgp_path_evpn_nh_info *nh_info);
 static void bgp_evpn_path_nh_unlink(struct bgp_path_evpn_nh_info *nh_info);
 static struct bgp_evpn_nh *bgp_evpn_nh_find(struct bgp *bgp_vrf, struct ipaddr *ip);
 static void bgp_evpn_es_vrf_delete(struct bgp_evpn_es_vrf *es_vrf);
+static void bgp_evpn_es_ask(const esi_t *esi);
 static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_evi *es_evi,
 							     bool force);
 static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free(struct bgp_evpn_es_evi *es_evi);
@@ -2356,6 +2359,7 @@ static void bgp_evpn_es_local_info_set(struct bgp *bgp, struct bgp_evpn_es *es, 
 /* clear any local info associated with the ES */
 static void bgp_evpn_es_local_info_clear(struct bgp_evpn_es *es, bool finish)
 {
+	const esi_t esi = es->esi;
 	bool old_is_local;
 	bool is_local;
 
@@ -2370,14 +2374,19 @@ static void bgp_evpn_es_local_info_clear(struct bgp_evpn_es *es, bool finish)
 	old_is_local = bgp_evpn_is_es_local_and_non_bypass(es);
 	UNSET_FLAG(es->flags, BGP_EVPNES_LOCAL);
 
-	is_local = bgp_evpn_is_es_local_and_non_bypass(es);
-	if (!finish && (old_is_local != is_local))
-		bgp_evpn_mac_update_on_es_local_chg(es, is_local);
-
 	/* remove from the ES local list */
 	list_delete_node(bgp_mh_info->local_es_list, &es->es_listnode);
 
-	bgp_evpn_es_free(es, __func__);
+	is_local = bgp_evpn_is_es_local_and_non_bypass(es);
+	if (!finish && bgp_evpn_es_ask_local(old_is_local, is_local)) {
+		bgp_evpn_mac_update_on_es_local_chg(es, is_local);
+		bgp_evpn_es_ask(&esi);
+	}
+
+	/* with the last host on it the segment has ended in between */
+	es = bgp_evpn_es_find(&esi);
+	if (es)
+		bgp_evpn_es_free(es, __func__);
 }
 
 /* eval remote info associated with the ES */
@@ -2409,11 +2418,17 @@ bool bgp_evpn_es_add_l3_attrs_ok(const esi_t *esi)
 		bgp_evpn_local_es_is_active(es));
 }
 
-static bool bgp_evpn_is_valid_local_path(struct bgp_path_info *pi)
+/* The bridge domain whose table holds pi, NULL for a path of another table or of none. */
+static struct evpn_bd *bgp_evpn_path_bd(const struct bgp_path_info *pi)
 {
-	return (CHECK_FLAG(pi->flags, BGP_PATH_VALID)
-		&& pi->type == ZEBRA_ROUTE_BGP
-		&& pi->sub_type == BGP_ROUTE_STATIC);
+	return pi->net ? bgp_dest_table(pi->net)->evpn_bd : NULL;
+}
+
+/* A host of this node in a bridge domain, not one that is about to go. */
+static bool bgp_evpn_is_bd_local_path(const struct bgp_path_info *pi)
+{
+	return bgp_evpn_path_bd(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+	       pi->type == ZEBRA_ROUTE_BGP && pi->sub_type == BGP_ROUTE_STATIC;
 }
 
 /*
@@ -2429,7 +2444,6 @@ static void bgp_evpn_es_local_hosts_update(struct bgp *bgp, const esi_t *esi)
 	unsigned int turns = es ? listcount(es->macip_evi_path_list) : 0;
 	struct bgp_path_es_info *es_info;
 	struct bgp_path_info *pi;
-	struct evpn_bd *vpn;
 
 	for (; turns; turns--) {
 		es = bgp_evpn_es_find(esi);
@@ -2439,18 +2453,16 @@ static void bgp_evpn_es_local_hosts_update(struct bgp *bgp, const esi_t *esi)
 		list_delete_node(es->macip_evi_path_list, &es_info->es_listnode);
 		listnode_add(es->macip_evi_path_list, &es_info->es_listnode);
 
+		/* the same ones that bgp_evpn_es_hosts_mark() marks */
 		pi = es_info->pi;
-		if (!pi->net || !bgp_evpn_is_valid_local_path(pi))
-			continue;
-		vpn = evpn_bd_lookup(bgp, es_info->vni);
-		if (!vpn)
+		if (!bgp_evpn_is_bd_local_path(pi))
 			continue;
 
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
 			zlog_debug("update path %d %pFX linked to es %s", es_info->vni,
 				   bgp_dest_get_prefix(pi->net), es->esi_str);
 
-		bgp_evpn_update_type2_route_entry(bgp, vpn, pi->net, pi, __func__);
+		bgp_evpn_update_type2_route_entry(bgp, bgp_evpn_path_bd(pi), pi->net, pi, __func__);
 	}
 }
 
@@ -2549,6 +2561,104 @@ static void bgp_evpn_mac_update_on_es_local_chg(struct bgp_evpn_es *es,
 		/* the import takes the segment as it is now */
 		bgp_evpn_import_type2_route(pi, 1);
 	}
+}
+
+/* A copy of a received path in a bridge domain, not one that is about to go. */
+static bool bgp_evpn_is_bd_copy(const struct bgp_path_info *pi)
+{
+	return bgp_evpn_path_bd(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
+}
+
+/*
+ * Every destination with a host of es waits for its selection. The routes are
+ * the same: BGP_PATH_IGP_CHANGED has a winner that stays told to zebra again.
+ */
+static void bgp_evpn_es_hosts_mark(struct bgp_evpn_es *es)
+{
+	struct bgp_path_es_info *es_info;
+	struct bgp_copy_link *link;
+	struct bgp_path_info *pi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->macip_global_path_list, node, es_info)) {
+		pi = es_info->pi;
+		if (!pi->net || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			continue;
+		bgp_path_dest_mark(pi->net, pi);
+		if (!pi->copies)
+			continue;
+		frr_each (bgp_copy_links, &pi->copies->links, link) {
+			if (!bgp_evpn_is_bd_copy(link->copy))
+				continue;
+			bgp_path_info_unsorted(link->copy->net, link->copy);
+			bgp_path_info_set_flag(link->copy->net, link->copy, BGP_PATH_IGP_CHANGED);
+		}
+	}
+	for (ALL_LIST_ELEMENTS_RO(es->macip_evi_path_list, node, es_info))
+		if (bgp_evpn_is_bd_local_path(es_info->pi))
+			bgp_path_info_set_flag(es_info->pi->net, es_info->pi, BGP_PATH_IGP_CHANGED);
+}
+
+static struct bgp_path_info *bgp_evpn_waiting_bd_copy(const struct bgp_path_info *pi)
+{
+	struct bgp_copy_link *link;
+
+	if (pi->copies)
+		frr_each (bgp_copy_links, &pi->copies->links, link)
+			if (bgp_evpn_is_bd_copy(link->copy) &&
+			    CHECK_FLAG(link->copy->net->flags, BGP_NODE_SELECT_PENDING))
+				return link->copy;
+	return NULL;
+}
+
+/*
+ * The hosts of the peers on es, in the bridge domains. A selection can take
+ * paths of its destination away, so the copies are looked at anew behind each:
+ * it clears one wait, also when graceful restart defers it. es has a received
+ * path all the while and stays.
+ */
+static void bgp_evpn_es_peer_hosts_select(struct bgp *bgp, struct bgp_evpn_es *es)
+{
+	struct bgp_path_es_info *es_info;
+	struct bgp_path_info *copy;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->macip_global_path_list, node, es_info))
+		while ((copy = bgp_evpn_waiting_bd_copy(es_info->pi)))
+			evpn_route_select_install(bgp, bgp_evpn_path_bd(copy), copy->net, copy);
+}
+
+/*
+ * Whether the segment esi is local has another answer: each of its hosts is
+ * asked again. No route holds the answer and none is changed here. All are
+ * marked before the first one is selected, so each destination is selected
+ * once, on the answer of now. The last step of an event, behind its flags.
+ */
+static void bgp_evpn_es_ask(const esi_t *esi)
+{
+	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct bgp_path_es_info *es_info;
+	struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
+	struct listnode *node;
+
+	if (!bgp_evpn || !es)
+		return;
+
+	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+		zlog_debug("es %s is %s now, asking its hosts", es->esi_str,
+			   bgp_evpn_es_answers_local(esi) ? "local" : "not local");
+
+	bgp_evpn_es_hosts_mark(es);
+	bgp_evpn_es_local_hosts_update(bgp_evpn, esi);
+	es = bgp_evpn_es_find(esi);
+	if (es) {
+		bgp_evpn_es_peer_hosts_select(bgp_evpn, es);
+		/* whether a tenant has the route of a host depends on it */
+		for (ALL_LIST_ELEMENTS_RO(es->macip_global_path_list, node, es_info))
+			if (bgp_evpn_is_valid_bgp_path(es_info->pi))
+				bgp_evpn_import_route_in_vrfs(es_info->pi, 1);
+	}
+	bgp_path_dest_selections_check();
 }
 
 static void bgp_evpn_local_es_deactivate(struct bgp *bgp,
@@ -2710,6 +2820,18 @@ static void bgp_evpn_local_es_do_del(struct bgp *bgp, struct bgp_evpn_es *es)
 	bgp_evpn_es_local_info_clear(es, false);
 }
 
+bool bgp_evpn_es_answers_local(const esi_t *esi)
+{
+	const struct bgp_evpn_es *es;
+
+	/* no segment outlives the multihoming state of the process */
+	if (!bgp_mh_info || !bgp_evpn_is_esi_valid(esi))
+		return false;
+	es = bgp_evpn_es_find(esi);
+	return bgp_evpn_es_answer_local(es, es && CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL),
+					es && CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS));
+}
+
 bool bgp_evpn_is_esi_local_and_non_bypass(const esi_t *esi)
 {
 	struct bgp_evpn_es *es = NULL;
@@ -2742,6 +2864,7 @@ int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)
 int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip, bool oper_up,
 			  uint16_t df_pref, bool bypass)
 {
+	const bool was_local = bgp_evpn_es_answers_local(esi);
 	struct bgp_evpn_es *es;
 	bool new_es = true;
 	bool regen_esr = false;
@@ -2819,6 +2942,10 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 		bgp_evpn_local_es_up(bgp, es, regen_esr, regen_ead);
 	else
 		bgp_evpn_local_es_down(bgp, es);
+
+	/* last: the routes of a host say what the segment and its port are now */
+	if (bgp_evpn_es_ask_local(was_local, bgp_evpn_es_answers_local(esi)))
+		bgp_evpn_es_ask(esi);
 
 	return 0;
 }
