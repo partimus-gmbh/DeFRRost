@@ -421,6 +421,7 @@ static int dplane_netlink_information_fetch(struct nlmsghdr *h, int startup, voi
 	case RTM_NEWNEIGH:
 	case RTM_DELNEIGH:
 	case RTM_GETNEIGH:
+		netlink_table_read_told(h);
 		return netlink_neigh_change(h);
 
 	case RTM_NEWQDISC:
@@ -2172,7 +2173,7 @@ void kernel_init(struct zebra_ns *zns)
 	ext_groups = RTNLGRP_TUNNEL;
 
 	/* ----------------------------------------------------------------
-	 * Create netlink sockets. The first three are critical (fatal on
+	 * Create netlink sockets. The first four are critical (fatal on
 	 * failure). The generic netlink socket is optional (warn-only).
 	 * ----------------------------------------------------------------
 	 */
@@ -2185,6 +2186,10 @@ void kernel_init(struct zebra_ns *zns)
 			       false) < 0)
 		frr_exit_with_buffer_flush(-1);
 	zns->netlink_dplane_out.ctx_seq = true;
+
+	if (kernel_init_nlsock(&zns->netlink_dplane_read, "netlink-dp-read", 0, NULL, 0,
+			       NETLINK_ROUTE, false) < 0)
+		frr_exit_with_buffer_flush(-1);
 
 	if (kernel_init_nlsock(&zns->netlink_dplane_in, "netlink-dp-in", dplane_groups,
 			       &ext_groups, 1, NETLINK_ROUTE, false) < 0)
@@ -2211,6 +2216,7 @@ void kernel_init(struct zebra_ns *zns)
 	/* Enable extended ACK on command and dplane output sockets */
 	netlink_enable_ext_ack(zns->netlink_cmd.sock, "cmd");
 	netlink_enable_ext_ack(zns->netlink_dplane_out.sock, "dp");
+	netlink_enable_ext_ack(zns->netlink_dplane_read.sock, "dp-read");
 
 	/* Enable extended ACK on generic netlink socket (uses flog_err
 	 * per original behavior — protocol-level failures are significant).
@@ -2244,6 +2250,7 @@ void kernel_init(struct zebra_ns *zns)
 	 */
 	netlink_set_nonblock(&zns->netlink_cmd);
 	netlink_set_nonblock(&zns->netlink_dplane_out);
+	netlink_set_nonblock(&zns->netlink_dplane_read);
 	netlink_set_nonblock(&zns->netlink_dplane_in);
 
 	if (zns->ge_netlink_cmd.sock >= 0)
@@ -2257,6 +2264,7 @@ void kernel_init(struct zebra_ns *zns)
 	if (rcvbufsize) {
 		netlink_recvbuf(&zns->netlink_cmd, rcvbufsize);
 		netlink_recvbuf(&zns->netlink_dplane_out, rcvbufsize);
+		netlink_recvbuf(&zns->netlink_dplane_read, rcvbufsize);
 		netlink_recvbuf(&zns->netlink_dplane_in, rcvbufsize);
 
 		if (zns->ge_netlink_cmd.sock >= 0)
@@ -2302,8 +2310,10 @@ void kernel_terminate(struct zebra_ns *zns, bool complete)
 	/* During zebra shutdown, we need to leave the dataplane socket
 	 * around until all work is done.
 	 */
-	if (complete)
+	if (complete) {
 		kernel_nlsock_fini(&zns->netlink_dplane_out);
+		kernel_nlsock_fini(&zns->netlink_dplane_read);
+	}
 }
 
 /*

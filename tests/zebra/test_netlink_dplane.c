@@ -122,7 +122,7 @@ static struct {
 	int waiting_at_answer; /* the most that waited when an answer was handed on */
 } events;
 
-enum { FK_OUT, FK_CMD, FK_GE, FK_IN, FK_N };
+enum { FK_OUT, FK_CMD, FK_GE, FK_IN, FK_READ, FK_N };
 
 static struct fake_sock fk[FK_N];
 static pthread_mutex_t fk_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -969,6 +969,12 @@ static int count_type(const struct fake_sock *f, uint16_t type)
 	return n;
 }
 
+/* Requests of rows: a whole table's have a socket of their own */
+static int neigh_reads(void)
+{
+	return count_type(&fk[FK_OUT], RTM_GETNEIGH) + count_type(&fk[FK_READ], RTM_GETNEIGH);
+}
+
 /*
  * Run startup's read in a child, against kernel with the failures arm
  * sets (NULL: none): true if zebra stopped in it (exit 1).
@@ -1757,7 +1763,7 @@ static void startup_neigh_read(void)
 	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_NEIGH_READ);
 	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
 	free_results(r, 1);
-	assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == 2);
+	assert(neigh_reads() == 2);
 	/* a read for the EVPN replay fails its context instead, the replay asks again */
 	dump_interrupts = INT_MAX;
 	fk_clear(dump_interrupted);
@@ -1874,7 +1880,7 @@ static void scoped_read_asked_again(void)
 	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
 	free_results(r, 1);
 	/* ten interrupted reads, then the one that the kernel answers */
-	assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == NETLINK_TABLE_TRIES + 1);
+	assert(neigh_reads() == NETLINK_TABLE_TRIES + 1);
 	assert(all_distinct(fk[FK_OUT].log, fk[FK_OUT].nlog));
 
 	fk_clear(neigh_absent);
@@ -1883,7 +1889,7 @@ static void scoped_read_asked_again(void)
 	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_FAILURE);
 	assert(dplane_ctx_get_errno(r[0]) == ENOENT);
 	free_results(r, 1);
-	assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == 1);
+	assert(neigh_reads() == 1);
 }
 
 /* The ways the error of a read comes to zebra. */
@@ -2000,7 +2006,7 @@ static void scoped_read_keeps_errno(void)
 			assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_FAILURE);
 			assert(dplane_ctx_get_errno(r[0]) == EPERM);
 			free_results(r, 1);
-			assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == came);
+			assert(neigh_reads() == came);
 
 			/* the neighbor reads have a reply the test's zebra can take */
 			if (which != READ_NEIGH && which != READ_NEIGHS)
@@ -2011,7 +2017,7 @@ static void scoped_read_keeps_errno(void)
 			take_results(r, 1);
 			assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
 			free_results(r, 1);
-			assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == came + 1);
+			assert(neigh_reads() == came + 1);
 		}
 }
 
@@ -2083,7 +2089,7 @@ static void receive_errno_reaches_caller(void)
 			assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_FAILURE);
 			assert(dplane_ctx_get_errno(r[0]) == errnos[i]);
 			free_results(r, 1);
-			assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) ==
+			assert(neigh_reads() ==
 			       (dplane_read_errno_can_pass(errnos[i]) ? NETLINK_TABLE_TRIES : 1));
 		}
 }
@@ -4557,7 +4563,7 @@ static void fdb_dev_errors(void)
 /*
  * What is queued in front of the operation is in the kernel before it: the
  * group its row names. What is queued behind goes behind it: the end of the
- * group the row had. A read of a table waits for no write, as ever.
+ * group the row had. A read of a table is behind none of them.
  */
 static void fdb_dev_order(void)
 {
@@ -4565,7 +4571,6 @@ static void fdb_dev_order(void)
 		RTM_NEWTFILTER,				    /* the gate */
 		RTM_NEWNEXTHOP,				    /* a group */
 		RTM_NEWNEIGH,	RTM_GETNEIGH, RTM_NEWNEIGH, /* an operation */
-		RTM_GETNEIGH,				    /* the table */
 		RTM_DELNEXTHOP,				    /* a group */
 		RTM_DELNEIGH,				    /* an operation */
 	};
@@ -4586,6 +4591,8 @@ static void fdb_dev_order(void)
 	assert(fk[FK_OUT].nlog == array_size(types));
 	for (size_t i = 0; i < array_size(types); i++)
 		assert(log[i].type == types[i]);
+	/* the table, on a socket of its own */
+	assert(fk[FK_READ].nlog == 1 && fk[FK_READ].log[0].type == RTM_GETNEIGH);
 	free_results(r, 6);
 }
 
@@ -5405,7 +5412,7 @@ static void bridge_read(const struct interface *br, const struct zebra_vlan_set 
 	assert(dplane_ctx_get_macfdb_read_number(r[n]) == 7);
 	assert(dplane_ctx_get_status(r[n]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
 	free_results(r, all);
-	assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == 1);
+	assert(neigh_reads() == 1);
 }
 
 /*
@@ -7649,6 +7656,7 @@ int main(int argc, char **argv)
 	kernel_router_init();
 	fk_respond = fk_default;
 	fk_setup(FK_OUT, &zns->netlink_dplane_out, "netlink-dp", NETLINK_ROUTE, true);
+	fk_setup(FK_READ, &zns->netlink_dplane_read, "netlink-dp-read", NETLINK_ROUTE, false);
 	fk_setup(FK_CMD, &zns->netlink_cmd, "netlink-cmd", NETLINK_ROUTE, false);
 	fk_setup(FK_GE, &zns->ge_netlink_cmd, "netlink-ge", NETLINK_GENERIC, false);
 	fk_setup(FK_IN, &zns->netlink_dplane_in, "netlink-dp-in", NETLINK_ROUTE, false);

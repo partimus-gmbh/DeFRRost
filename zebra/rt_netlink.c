@@ -83,9 +83,6 @@
 
 DEFINE_MTYPE_STATIC(LIB, NH_SRV6, "Nexthop srv6");
 
-/* The VLANs whose rows the read of a bridge that runs wants, NULL: every row. Dplane pthread */
-static const struct zebra_vlan_set *filter_vlans;
-
 /* We capture whether the current kernel supports nexthop ids; by
  * default, we'll use them if possible. There's also a configuration
  * available to _disable_ use of kernel nexthops.
@@ -4002,8 +3999,12 @@ static struct dplane_fdb_row netlink_fdb_row(const struct ndmsg *ndm, struct rta
 	return row;
 }
 
-/* read: a row of a read, which passes the messages that wait on the listening socket */
-static int netlink_macfdb_change(struct nlmsghdr *h, int len, bool read)
+/*
+ * read: a row of a read, which passes the messages that wait on the listening
+ * socket. vlans: the VLANs whose rows are wanted, NULL: every row.
+ */
+static int netlink_macfdb_change(struct nlmsghdr *h, int len, bool read,
+				 const struct zebra_vlan_set *vlans)
 {
 	struct ndmsg *ndm;
 	struct rtattr *tb[NDA_MAX + 1];
@@ -4107,7 +4108,7 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len, bool read)
 
 	sticky = !!(ndm->ndm_flags & NTF_STICKY);
 
-	if (filter_vlans && !zebra_vlan_set_has(filter_vlans, vid)) {
+	if (vlans && !zebra_vlan_set_has(vlans, vid)) {
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug("        Filtered: the read wants no row of VLAN %u", vid);
 		return 0;
@@ -4163,7 +4164,7 @@ static int netlink_macfdb_table(struct nlmsghdr *h, int startup, void *arg)
 	if (ndm->ndm_family != AF_BRIDGE)
 		return 0;
 
-	return netlink_macfdb_change(h, len, true);
+	return netlink_macfdb_change(h, len, true, arg);
 }
 
 /* Request for MAC FDB information from the kernel */
@@ -4189,37 +4190,6 @@ static int netlink_request_macs(const struct netlink_table *t, struct netlink_re
 		}
 
 	return netlink_request(t->nl, &req, rd);
-}
-
-/*
- * MAC forwarding database read using netlink interface: the whole table
- * (br_ifindex 0, at startup), or that of the bridge br_ifindex, and of it
- * the entries of the VLANs (0 in vlans, or NULL: all, the kernel does not
- * filter by VLAN). 0 or the negative errno of netlink_table_read().
- * Called from the dplane pthread.
- */
-static int netlink_macfdb_read(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
-			       ifindex_t br_ifindex, const struct zebra_vlan_set *vlans,
-			       bool startup)
-{
-	const struct netlink_table t = {
-		.what = "bridge FDB",
-		.nl = nl,
-		.dp_info = dp_info,
-		.seq = dp_info->seq,
-		.request = netlink_request_macs,
-		.family = AF_BRIDGE,
-		.type = RTM_GETNEIGH,
-		.arg = br_ifindex,
-		.filter = netlink_macfdb_table,
-		.startup = startup,
-	};
-	int err;
-
-	filter_vlans = vlans && !zebra_vlan_set_has(vlans, 0) ? vlans : NULL;
-	err = netlink_table_read(&t);
-	filter_vlans = NULL;
-	return err;
 }
 
 /* Request for MAC FDB for a specific MAC address in VLAN from the kernel.
@@ -4327,16 +4297,12 @@ void kernel_read_macfdb(struct zebra_dplane_ctx *ctx)
 	bool is_vxlan = dplane_ctx_get_macfdb_read_is_vxlan(ctx);
 	int err; /* the read's one error, the kernel's or the socket's, 0: none */
 
+	/* one entry: a whole table is read in turns, kernel_read_table_turn() */
 	if (!is_zero_mac(mac))
 		err = netlink_macfdb_read_specific_mac(nl, dp_info, br_ifindex, mac, vid,
 						       vlan_aware);
-	else if (vni)
-		err = netlink_macfdb_read_mcast_for_vni(nl, dp_info, ifindex, vni, is_vxlan);
-	else if (ifindex)
-		err = netlink_macfdb_read(nl, dp_info, br_ifindex,
-					  dplane_ctx_get_macfdb_read_vlans(ctx), false);
 	else
-		err = netlink_macfdb_read(nl, dp_info, 0, NULL, true);
+		err = netlink_macfdb_read_mcast_for_vni(nl, dp_info, ifindex, vni, is_vxlan);
 
 	/*
 	 * The error goes up to the main pthread as it is: the dplane asks
@@ -4345,7 +4311,7 @@ void kernel_read_macfdb(struct zebra_dplane_ctx *ctx)
 	if (err)
 		dplane_ctx_set_errno(ctx, -err);
 
-	/* a read that did not get its whole reply failed, a table's took no entry */
+	/* a read that did not get its whole reply failed */
 	dplane_ctx_set_status(ctx,
 			      err ? ZEBRA_DPLANE_REQUEST_FAILURE : ZEBRA_DPLANE_REQUEST_SUCCESS);
 }
@@ -4668,6 +4634,125 @@ static int netlink_request_specific_neigh_in_vlan(struct nlsock *nl, struct netl
 	return netlink_request(nl, &req, rd);
 }
 
+/* The neighbors of an interface, or all of them */
+static struct netlink_table netlink_neigh_table_of(const struct zebra_dplane_ctx *ctx,
+						   struct nlsock *nl)
+{
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	ifindex_t ifindex = dplane_ctx_get_neigh_read_ifindex(ctx);
+
+	return (struct netlink_table){
+		.what = "neighbors",
+		.nl = nl,
+		.dp_info = dp_info,
+		.seq = dp_info->seq,
+		.request = netlink_request_neigh,
+		.family = AF_UNSPEC,
+		.type = RTM_GETNEIGH,
+		.arg = ifindex,
+		.filter = netlink_neigh_table,
+		.startup = !ifindex,
+	};
+}
+
+/*
+ * The whole forwarding table, or that of a bridge, and of it the entries of the
+ * VLANs (0 in vlans: all, the kernel does not filter by VLAN)
+ */
+static struct netlink_table netlink_macfdb_table_of(const struct zebra_dplane_ctx *ctx,
+						    struct nlsock *nl)
+{
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	bool whole = !dplane_ctx_get_macfdb_read_ifindex(ctx);
+	const struct zebra_vlan_set *vlans = dplane_ctx_get_macfdb_read_vlans(ctx);
+
+	return (struct netlink_table){
+		.what = "bridge FDB",
+		.nl = nl,
+		.dp_info = dp_info,
+		.seq = dp_info->seq,
+		.request = netlink_request_macs,
+		.family = AF_BRIDGE,
+		.type = RTM_GETNEIGH,
+		.arg = whole ? 0 : dplane_ctx_get_macfdb_read_br_ifindex(ctx),
+		.filter = netlink_macfdb_table,
+		.filter_arg = whole || zebra_vlan_set_has(vlans, 0) ? NULL : (void *)vlans,
+		.startup = whole,
+	};
+}
+
+/* The read of a table in turns that is under way, NULL: none. Dplane pthread */
+static struct netlink_table_walk *table_walk;
+/* its family, and the device it reads, 0: every one */
+static int table_walk_family;
+static ifindex_t table_walk_ifindex;
+
+void netlink_table_read_told(const struct nlmsghdr *h)
+{
+	const struct ndmsg *ndm = NLMSG_DATA(h);
+	struct rtattr *tb[NDA_MAX + 1];
+	ifindex_t of;
+
+	if (!table_walk || h->nlmsg_type != RTM_DELNEIGH ||
+	    h->nlmsg_len < NLMSG_LENGTH(sizeof(*ndm)) ||
+	    (ndm->ndm_family == AF_BRIDGE) != (table_walk_family == AF_BRIDGE))
+		return;
+	of = ndm->ndm_ifindex;
+	if (table_walk_ifindex && ndm->ndm_family == AF_BRIDGE) {
+		netlink_parse_rtattr_flags(tb, NDA_MAX, NDA_RTA(ndm),
+					   h->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)), NLA_F_NESTED);
+		/* a device's own row does not name the bridge that the device is in */
+		of = tb[NDA_MASTER] && RTA_PAYLOAD(tb[NDA_MASTER]) == sizeof(uint32_t)
+			     ? *(ifindex_t *)RTA_DATA(tb[NDA_MASTER])
+			     : table_walk_ifindex;
+	}
+	if (!table_walk_ifindex || of == table_walk_ifindex)
+		netlink_table_walk_row_went(table_walk);
+}
+
+void kernel_read_table_stop(void)
+{
+	if (table_walk)
+		netlink_table_walk_end(&table_walk);
+}
+
+bool kernel_read_table_still(bool neighbors)
+{
+	return table_walk && neighbors == (table_walk_family != AF_BRIDGE) &&
+	       netlink_table_walk_still(table_walk);
+}
+
+bool kernel_read_table_turn(struct zebra_dplane_ctx *ctx)
+{
+	int err;
+
+	if (!table_walk) {
+		struct nlsock *nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
+		struct netlink_table t;
+
+		if (!nl) {
+			dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
+			return true;
+		}
+		t = dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_READ
+			    ? netlink_neigh_table_of(ctx, nl)
+			    : netlink_macfdb_table_of(ctx, nl);
+		table_walk_family = t.family;
+		table_walk_ifindex = t.arg;
+		table_walk = netlink_table_walk_begin(&t);
+	}
+	if (!netlink_table_walk_turn(table_walk, true, &err))
+		return false;
+	kernel_read_table_stop();
+
+	/* as in kernel_read_macfdb(), and a table that failed took no entry */
+	if (err)
+		dplane_ctx_set_errno(ctx, -err);
+	dplane_ctx_set_status(ctx,
+			      err ? ZEBRA_DPLANE_REQUEST_FAILURE : ZEBRA_DPLANE_REQUEST_SUCCESS);
+	return true;
+}
+
 void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 {
 	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
@@ -4686,7 +4771,11 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 	ifindex = dplane_ctx_get_neigh_read_ifindex(ctx);
 	ip = dplane_ctx_get_neigh_read_ip(ctx);
 
-	/* the context's one request: a single address or a table */
+	/*
+	 * One address, or the neighbors zebra starts with: nothing is to be
+	 * written yet, and what follows at the start relies on them. Every other
+	 * table is read in turns, kernel_read_table_turn().
+	 */
 	if (ip->ipa_type != IPADDR_NONE) {
 		int sent;
 
@@ -4694,23 +4783,10 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 		sent = netlink_request_specific_neigh_in_vlan(nl, &rd, RTM_GETNEIGH, ip, ifindex);
 		err = netlink_read_entry(netlink_neigh_table, nl, dp_info, &rd, sent);
 	} else {
-		/* the neighbors of an interface, or all of them */
-		const struct netlink_table t = {
-			.what = "neighbors",
-			.nl = nl,
-			.dp_info = dp_info,
-			.seq = dp_info->seq,
-			.request = netlink_request_neigh,
-			.family = AF_UNSPEC,
-			.type = RTM_GETNEIGH,
-			.arg = ifindex,
-			.filter = netlink_neigh_table,
-			.startup = !ifindex,
-		};
+		const struct netlink_table t = netlink_neigh_table_of(ctx, nl);
 
 		err = netlink_table_read(&t);
-		/* the neighbors zebra starts with, or it does not start */
-		if (err && dplane_ctx_is_startup_read(ctx))
+		if (err)
 			netlink_startup_stop(t.what, err);
 	}
 
@@ -4747,7 +4823,7 @@ int netlink_neigh_change(struct nlmsghdr *h)
 	/* Is this a notification for the MAC FDB or IP neighbor table? */
 	ndm = NLMSG_DATA(h);
 	if (ndm->ndm_family == AF_BRIDGE)
-		return netlink_macfdb_change(h, len, false);
+		return netlink_macfdb_change(h, len, false, NULL);
 
 	if (ndm->ndm_type != RTN_UNICAST)
 		return 0;

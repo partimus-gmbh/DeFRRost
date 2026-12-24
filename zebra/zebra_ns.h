@@ -65,6 +65,8 @@ struct zebra_ns {
 	 */
 	struct nlsock netlink_dplane_out;
 	struct nlsock netlink_dplane_in;
+	/* and one for its reads of whole tables, which go on beside the writes */
+	struct nlsock netlink_dplane_read;
 
 	struct nlsock ge_netlink_cmd; /* command channel for generic netlink */
 

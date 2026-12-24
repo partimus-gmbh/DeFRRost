@@ -1419,6 +1419,8 @@ enum zebra_dplane_result dplane_srv6_encap_srcaddr_set(const struct in6_addr *ad
  */
 enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns, uint32_t evpn_replay);
 enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns, uint32_t evpn_replay);
+/* A read of a whole table, but for the neighbors zebra starts with: it is done in turns */
+bool dplane_ctx_reads_table(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_evpn_replay_read(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx);
 /*
