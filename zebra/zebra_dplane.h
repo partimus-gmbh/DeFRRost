@@ -278,17 +278,14 @@ enum dplane_op_e {
 #define DPLANE_NUD_FAILED         0x40
 
 /* MAC update flags - dplane_mac_info.update_flags */
-#define DPLANE_MAC_REMOTE       (1 << 0)
-#define DPLANE_MAC_WAS_STATIC   (1 << 1)
-#define DPLANE_MAC_SET_STATIC   (1 << 2)
-#define DPLANE_MAC_SET_INACTIVE (1 << 3)
+#define DPLANE_MAC_REMOTE (1 << 0)
 /* Address the VXLAN device's own FDB only (NTF_SELF), not the bridge's */
-#define DPLANE_MAC_SELF_ONLY (1 << 4)
+#define DPLANE_MAC_SELF_ONLY (1 << 1)
 /*
  * The bridge's own local entry (NTF_SELF on the bridge, permanent): the
  * bridge hands frames for the MAC up its own stack and floods them nowhere
  */
-#define DPLANE_MAC_BRIDGE_LOCAL (1 << 5)
+#define DPLANE_MAC_BRIDGE_LOCAL (1 << 2)
 
 /* Neigh update flags - dplane_neigh_info.update_flags */
 #define DPLANE_NEIGH_REMOTE       (1 << 0)
@@ -1209,28 +1206,6 @@ dplane_tunnel_notify_enqueue(enum dplane_tunnel_notify_e notify_type, bool start
 			     const struct in_addr *mcast_grp, const struct in6_addr *mcast_grp6);
 
 /*
- * Enqueue evpn mac operations for the dataplane.
- */
-enum zebra_dplane_result dplane_rem_mac_add(const struct interface *ifp,
-					    const struct interface *bridge_ifp, vlanid_t vid,
-					    const struct ethaddr *mac, vni_t vni,
-					    struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
-					    bool was_static);
-
-enum zebra_dplane_result dplane_local_mac_add(const struct interface *ifp,
-					const struct interface *bridge_ifp,
-					vlanid_t vid,
-					const struct ethaddr *mac,
-					bool sticky,
-					uint32_t set_static,
-					uint32_t set_inactive);
-
-enum zebra_dplane_result
-dplane_local_mac_del(const struct interface *ifp,
-		     const struct interface *bridge_ifp, vlanid_t vid,
-		     const struct ethaddr *mac);
-
-/*
  * The bridge's own local entry of mac in VLAN vid (0: none), added or
  * deleted. req_id comes back with the result (dplane_ctx_get_req_id()).
  */
@@ -1239,26 +1214,17 @@ enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
 							vlanid_t vid, const struct ethaddr *mac,
 							uint32_t req_id);
 
-enum zebra_dplane_result dplane_rem_mac_del(const struct interface *ifp,
-					    const struct interface *bridge_ifp, vlanid_t vid,
-					    const struct ethaddr *mac, vni_t vni,
-					    struct ipaddr *vtep_ip);
-
+/* News for a remote FIB alone: a device's row that has none in the bridge goes */
 enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,
 						const struct interface *bridge_ifp,
 						const struct ethaddr *mac, vni_t vni,
 						const struct ipaddr *vtep_ip);
 
 /*
- * A tagged MAC request (zebra_evpn_adapter.c alone builds and publishes
- * them): built by dplane_tagged_mac_ctx(), NULL when refused, then put on
- * the update list by dplane_tagged_enqueue(), which takes the context.
+ * Publish a tagged request (zebra_evpn_adapter.c alone does): built by one of
+ * the functions below, NULL when refused, put on the update list by this one,
+ * which takes the context.
  */
-struct zebra_dplane_ctx *
-dplane_tagged_mac_ctx(enum dplane_op_e op, uint32_t update_flags, const struct interface *ifp,
-		      const struct interface *br_ifp, vlanid_t vid, const struct ethaddr *mac,
-		      vni_t vni, const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
-		      uint8_t tag_class, uint32_t tag_id);
 void dplane_tagged_enqueue(struct zebra_dplane_ctx **pctx);
 
 /* What is asked about the hooks of a device. */
@@ -1364,12 +1330,6 @@ struct zebra_dplane_ctx *dplane_tagged_fdb_br_ctx(const struct zfdb_key *key,
 void dplane_fdb_br_told_init(struct zebra_dplane_ctx *ctx, const struct zfdb_key *key,
 			     const struct zfdb_br_told *told);
 struct dplane_fdb_br *dplane_ctx_get_fdb_br(struct zebra_dplane_ctx *ctx);
-
-/* Helper api to init an empty or new context for a MAC update */
-void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,
-		     const struct interface *br_ifp, vlanid_t vid, const struct ethaddr *mac,
-		     vni_t vni, const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
-		     uint32_t update_flags);
 
 /*
  * Enqueue EVPN-MH FDB (L2) nexthop / nexthop-group operations for the

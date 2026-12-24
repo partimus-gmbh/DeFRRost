@@ -4265,8 +4265,7 @@ void kernel_read_macfdb(struct zebra_dplane_ctx *ctx)
 /*
  * Netlink-specific handler for MAC updates using dataplane context object.
  */
-ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_macfdb_rows rows,
-				  void *data, size_t datalen)
+ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data, size_t datalen)
 {
 	struct ipaddr vtep_ip;
 	vlanid_t vid;
@@ -4276,8 +4275,6 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_mac
 	uint16_t state;
 	uint32_t nhg_id;
 	uint32_t update_flags;
-	bool nfy = false;
-	uint8_t nfy_flags = 0;
 	int proto = RTPROT_ZEBRA;
 
 	if (dplane_ctx_get_type(ctx) != 0)
@@ -4286,12 +4283,10 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_mac
 	cmd = dplane_ctx_get_op(ctx) == DPLANE_OP_MAC_INSTALL
 			  ? RTM_NEWNEIGH : RTM_DELNEIGH;
 
-	flags = NTF_MASTER;
-	state = NUD_REACHABLE;
-
 	update_flags = dplane_ctx_mac_get_update_flags(ctx);
 	if (update_flags & DPLANE_MAC_REMOTE) {
-		flags |= NTF_SELF;
+		flags = NTF_MASTER | NTF_SELF;
+		state = NUD_REACHABLE;
 		if (dplane_ctx_mac_is_sticky(ctx)) {
 			/* NUD_NOARP prevents the entry from expiring */
 			state |= NUD_NOARP;
@@ -4300,34 +4295,13 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_mac
 		} else {
 			flags |= NTF_EXT_LEARNED;
 		}
-		/* if it was static-local previously we need to clear the
-		 * notify flags on replace with remote
-		 */
-		if (update_flags & DPLANE_MAC_WAS_STATIC)
-			nfy = true;
 		if (update_flags & DPLANE_MAC_SELF_ONLY)
 			flags &= ~NTF_MASTER;
-		else if (rows == NETLINK_MACFDB_BRIDGE)
-			flags &= ~NTF_SELF;
-	} else if (update_flags & DPLANE_MAC_BRIDGE_LOCAL) {
+	} else {
 		/* bridge fdb add MAC dev BRIDGE self local [vlan VID] */
+		assert(update_flags & DPLANE_MAC_BRIDGE_LOCAL);
 		flags = NTF_SELF;
 		state = NUD_PERMANENT;
-	} else {
-		/*
-		 * local mac: static with activity tracking, and inactive only
-		 * tracked, static or not, so that the kernel tells zebra when
-		 * traffic makes it active (the kernel refuses inactive alone).
-		 */
-		if (update_flags & DPLANE_MAC_SET_STATIC) {
-			nfy_flags |= FDB_NOTIFY_BIT;
-			state |= NUD_NOARP;
-		}
-
-		if (update_flags & DPLANE_MAC_SET_INACTIVE)
-			nfy_flags |= FDB_NOTIFY_BIT | FDB_NOTIFY_INACTIVE_BIT;
-
-		nfy = true;
 	}
 
 	nhg_id = dplane_ctx_mac_get_nhg_id(ctx);
@@ -4343,17 +4317,13 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_mac
 		else
 			vid_buf[0] = '\0';
 
-		zlog_debug("Tx %s family %s IF %s(%u)%s %sMAC %pEA dst %pIA nhg %u%s%s%s%s%s%s%s seq %d",
+		zlog_debug("Tx %s family %s IF %s(%u)%s %sMAC %pEA dst %pIA nhg %u%s%s%s seq %d",
 			   nl_msg_type_to_str(cmd), nl_family_to_str(AF_BRIDGE),
 			   dplane_ctx_get_ifname(ctx), dplane_ctx_get_ifindex(ctx), vid_buf,
 			   dplane_ctx_mac_is_sticky(ctx) ? "sticky " : "", mac, &vtep_ip, nhg_id,
 			   (update_flags & DPLANE_MAC_REMOTE) ? " rem" : "",
-			   (update_flags & DPLANE_MAC_WAS_STATIC) ? " clr_sync" : "",
-			   (update_flags & DPLANE_MAC_SET_STATIC) ? " static" : "",
-			   (update_flags & DPLANE_MAC_SET_INACTIVE) ? " inactive" : "",
 			   (update_flags & DPLANE_MAC_SELF_ONLY) ? " self_only" : "",
 			   (update_flags & DPLANE_MAC_BRIDGE_LOCAL) ? " bridge_local" : "",
-			   nfy ? " nfy" : "",
 			   /* netlink_batch_add_msg() stamps this seq on the
 			    * message, so a kernel error for it can be matched
 			    * to this line (the kernel text carries no MAC).
@@ -4361,11 +4331,12 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, enum netlink_mac
 			   dplane_ctx_get_ns(ctx)->seq);
 	}
 
-	total = netlink_neigh_update_msg_encode(
-		ctx, cmd, (const void *)dplane_ctx_mac_get_addr(ctx), ETH_ALEN,
-		&vtep_ip, true, AF_BRIDGE, 0, flags, state, nhg_id, nfy,
-		nfy_flags, false /*ext*/, 0 /*ext_flags*/, data, datalen,
-		proto);
+	total = netlink_neigh_update_msg_encode(ctx, cmd,
+						(const void *)dplane_ctx_mac_get_addr(ctx),
+						ETH_ALEN, &vtep_ip, true, AF_BRIDGE, 0, flags,
+						state, nhg_id, false /*nfy*/, 0 /*nfy_flags*/,
+						false /*ext*/, 0 /*ext_flags*/, data, datalen,
+						proto);
 
 	return total;
 }
@@ -4806,11 +4777,11 @@ static ssize_t netlink_neigh_msg_encoder(struct zebra_dplane_ctx *ctx,
  * Update MAC, using dataplane context object.
  */
 
-/* of a remote MAC the bridge's row, the device's has kernel_fdb_set() */
+/* the bridge's own entry of a gateway: a MAC's other rows have kernel_fdb_set() */
 static ssize_t netlink_macfdb_kernel_encoder(struct zebra_dplane_ctx *ctx, void *data,
 					     size_t datalen)
 {
-	return netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BRIDGE, data, datalen);
+	return netlink_macfdb_update_ctx(ctx, data, datalen);
 }
 
 enum netlink_msg_status netlink_put_mac_update_msg(struct nl_batch *bth,

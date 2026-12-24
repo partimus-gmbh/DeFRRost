@@ -295,19 +295,10 @@ extern uint8_t zevpn_req_register(zevpn_req_result_fn result, void *arg);
 extern void zevpn_req_on_room(uint8_t cls, void (*room)(void *arg));
 
 /*
- * A MAC install or delete of class cls (dplane_tagged_mac_ctx() for the
- * arguments): its id, 0 when it was refused, in which case nothing was
- * published and no result comes.
- */
-extern uint32_t zevpn_req_mac(uint8_t cls, enum dplane_op_e op, uint32_t update_flags,
-			      const struct interface *ifp, const struct interface *br_ifp,
-			      vlanid_t vid, const struct ethaddr *mac, vni_t vni,
-			      const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id);
-
-/*
- * The same for one request about zebra's own tc filters at the hooks of the
- * device ifindex: filter for a put and a delete, else NULL. The answer is in
- * dplane_ctx_get_tc_own() of the result's context.
+ * A request of class cls: its id, 0 when it was refused, in which case nothing
+ * was published and no result comes. This one is about zebra's own tc filters
+ * at the hooks of the device ifindex: filter for a put and a delete, else
+ * NULL. The answer is in dplane_ctx_get_tc_own() of the result's context.
  */
 extern uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex,
 			     const struct zebra_tc_own *filter);

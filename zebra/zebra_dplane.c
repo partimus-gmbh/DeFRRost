@@ -6478,47 +6478,6 @@ enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp)
 }
 
 /*
- * Enqueue vxlan/evpn mac add (or update).
- */
-enum zebra_dplane_result dplane_rem_mac_add(const struct interface *ifp,
-					    const struct interface *bridge_ifp, vlanid_t vid,
-					    const struct ethaddr *mac, vni_t vni,
-					    struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
-					    bool was_static)
-{
-	enum zebra_dplane_result result;
-	uint32_t update_flags = 0;
-
-	update_flags |= DPLANE_MAC_REMOTE;
-	if (was_static)
-		update_flags |= DPLANE_MAC_WAS_STATIC;
-
-	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_INSTALL, ifp, bridge_ifp, vid, mac, vni, vtep_ip,
-				   sticky, nhg_id, update_flags, 0);
-	return result;
-}
-
-/*
- * Enqueue vxlan/evpn mac delete.
- */
-enum zebra_dplane_result dplane_rem_mac_del(const struct interface *ifp,
-					    const struct interface *bridge_ifp, vlanid_t vid,
-					    const struct ethaddr *mac, vni_t vni,
-					    struct ipaddr *vtep_ip)
-{
-	enum zebra_dplane_result result;
-	uint32_t update_flags = 0;
-
-	update_flags |= DPLANE_MAC_REMOTE;
-
-	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, vid, mac, vni, vtep_ip,
-				   false, 0, update_flags, 0);
-	return result;
-}
-
-/*
  * Enqueue the news that the VXLAN device's own FDB entry for a remote MAC goes
  * alone, for the providers behind the kernel: it passes the kernel by, whose
  * row DPLANE_OP_FDB_DEV_SET removes.
@@ -6534,50 +6493,6 @@ enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,
 				 false, 0, update_flags, 0);
 }
 
-/*
- * Enqueue local mac add (or update).
- */
-enum zebra_dplane_result dplane_local_mac_add(const struct interface *ifp,
-					const struct interface *bridge_ifp,
-					vlanid_t vid,
-					const struct ethaddr *mac,
-					bool sticky,
-					uint32_t set_static,
-					uint32_t set_inactive)
-{
-	enum zebra_dplane_result result;
-	uint32_t update_flags = 0;
-	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
-
-	if (set_static)
-		update_flags |= DPLANE_MAC_SET_STATIC;
-
-	if (set_inactive)
-		update_flags |= DPLANE_MAC_SET_INACTIVE;
-
-	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_INSTALL, ifp, bridge_ifp, vid, mac, 0, &vtep_ip,
-				   sticky, 0, update_flags, 0);
-	return result;
-}
-
-/*
- * Enqueue local mac del
- */
-enum zebra_dplane_result
-dplane_local_mac_del(const struct interface *ifp,
-		     const struct interface *bridge_ifp, vlanid_t vid,
-		     const struct ethaddr *mac)
-{
-	enum zebra_dplane_result result;
-	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
-
-	/* Use common helper api */
-	result = mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, vid, mac, 0, &vtep_ip,
-				   false, 0, 0, 0);
-	return result;
-}
-
 enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
 							const struct interface *br_ifp,
 							vlanid_t vid, const struct ethaddr *mac,
@@ -6587,36 +6502,6 @@ enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
 
 	return mac_update_common(op, br_ifp, br_ifp, vid, mac, 0, &vtep_ip, false, 0,
 				 DPLANE_MAC_BRIDGE_LOCAL, req_id);
-}
-
-/*
- * A tagged MAC request: built, not published. A request without a bridge or
- * for the VXLAN device's row alone (DPLANE_MAC_SELF_ONLY, that row has
- * DPLANE_OP_FDB_DEV_SET), an op other than a MAC install or delete, and
- * class 0 are refused: NULL.
- */
-struct zebra_dplane_ctx *dplane_tagged_mac_ctx(enum dplane_op_e op, uint32_t update_flags,
-					       const struct interface *ifp,
-					       const struct interface *br_ifp, vlanid_t vid,
-					       const struct ethaddr *mac, vni_t vni,
-					       const struct ipaddr *vtep_ip, bool sticky,
-					       uint32_t nhg_id, uint8_t tag_class, uint32_t tag_id)
-{
-	struct zebra_dplane_ctx *ctx;
-
-	if (op != DPLANE_OP_MAC_INSTALL && op != DPLANE_OP_MAC_DELETE)
-		return NULL;
-	if (tag_class == 0 || !ifp || !br_ifp)
-		return NULL;
-	if (CHECK_FLAG(update_flags, DPLANE_MAC_SELF_ONLY))
-		return NULL;
-
-	ctx = dplane_ctx_alloc();
-	ctx->zd_op = op;
-	ctx->zd_tag_class = tag_class;
-	ctx->zd_tag_id = tag_id;
-	dplane_mac_init(ctx, ifp, br_ifp, vid, mac, vni, vtep_ip, sticky, nhg_id, update_flags);
-	return ctx;
 }
 
 struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifindex_t ifindex,
@@ -6744,14 +6629,11 @@ void dplane_tagged_enqueue(struct zebra_dplane_ctx **pctx)
 	atomic_fetch_add_explicit(&zdplane_info.dg_macs_in, 1, memory_order_relaxed);
 }
 
-/*
- * Public api to init an empty context - either newly-allocated or
- * reset/cleared - for a MAC update.
- */
-void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,
-		     const struct interface *br_ifp, vlanid_t vid, const struct ethaddr *mac,
-		     vni_t vni, const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
-		     uint32_t update_flags)
+/* The MAC-specific part of a new context: update_flags say which row it is */
+static void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,
+			    const struct interface *br_ifp, vlanid_t vid,
+			    const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
+			    bool sticky, uint32_t nhg_id, uint32_t update_flags)
 {
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;

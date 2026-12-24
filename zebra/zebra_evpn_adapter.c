@@ -878,27 +878,6 @@ uint8_t zevpn_req_register(zevpn_req_result_fn result, void *arg)
 	return ans.cls;
 }
 
-uint32_t zevpn_req_mac(uint8_t cls, enum dplane_op_e op, uint32_t update_flags,
-		       const struct interface *ifp, const struct interface *br_ifp, vlanid_t vid,
-		       const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
-		       bool sticky, uint32_t nhg_id)
-{
-	struct zevpn_req_answer ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);
-	struct zebra_dplane_ctx *ctx;
-
-	if (ans.verdict != ZEVPN_REQ_DONE)
-		return 0;
-	ctx = dplane_tagged_mac_ctx(op, update_flags, ifp, br_ifp, vid, mac, vni, vtep_ip, sticky,
-				    nhg_id, cls, ans.id);
-	if (!ctx) {
-		/* refused before publication: the id is FREE again, no result */
-		req_step(ZEVPN_REQ_REFUSED, cls, ans.id);
-		return 0;
-	}
-	dplane_tagged_enqueue(&ctx);
-	return ans.id;
-}
-
 void zevpn_req_on_room(uint8_t cls, void (*room)(void *arg))
 {
 	if (cls != ZEVPN_REQ_CLASS_NONE)

@@ -2376,68 +2376,17 @@ static void tag_route(int n, int routed)
 	free_results(r, n);
 }
 
-static void tag_refuse_neigh(struct fake_sock *f, const struct nlmsghdr *h)
-{
-	if (h->nlmsg_type == RTM_NEWNEIGH)
-		fk_error(f, h, h->nlmsg_seq, -EEXIST);
-	else
-		fk_default(f, h);
-}
-
-static void tagged_mac_results(void)
-{
-	uint8_t cls = tag_class();
-	uint32_t a, b;
-
-	/* an install the kernel takes and one it refuses, each to its id */
-	fk_clear(fk_default);
-	tag_ngot = 0;
-	a = zevpn_req_mac(cls, DPLANE_OP_MAC_INSTALL, DPLANE_MAC_REMOTE, &tag_vxlan, &tag_br, 10,
-			  &tag_mac, 9, &tag_vtep, false, 0);
-	assert(a != 0);
-	tag_route(1, 1);
-	fk_clear(tag_refuse_neigh);
-	b = zevpn_req_mac(cls, DPLANE_OP_MAC_INSTALL, DPLANE_MAC_REMOTE, &tag_vxlan, &tag_br, 10,
-			  &tag_mac, 9, &tag_vtep, false, 0);
-	assert(b != 0 && b != a);
-	tag_route(1, 1);
-	assert(tag_ngot == 2);
-	assert(tag_got[0].id == a && tag_got[0].status == ZEBRA_DPLANE_REQUEST_SUCCESS);
-	assert(tag_got[1].id == b && tag_got[1].status == ZEBRA_DPLANE_REQUEST_FAILURE);
-	assert(tag_got[1].error == EEXIST);
-	assert(zevpn_req_held(cls) == 0);
-}
-
-static void tagged_mac_forgotten(void)
-{
-	uint8_t cls = tag_class();
-	uint64_t dropped = zevpn_req_discarded(cls);
-	uint32_t a;
-
-	fk_clear(fk_default);
-	tag_ngot = 0;
-	a = zevpn_req_mac(cls, DPLANE_OP_MAC_DELETE, DPLANE_MAC_REMOTE, &tag_vxlan, &tag_br, 10,
-			  &tag_mac, 9, &tag_vtep, false, 0);
-	assert(a != 0);
-	zevpn_req_forget(cls, a);
-	tag_route(1, 1);
-	assert(tag_ngot == 0);
-	assert(zevpn_req_discarded(cls) == dropped + 1);
-	assert(zevpn_req_held(cls) == 0);
-}
-
-/* The services' bridge-local entry, a remote MAC and a kernel FDB notification: no class */
+/* The services' bridge-local entry, news for a remote FIB and a kernel FDB notification: no class */
 static void untagged_mac_results(void)
 {
 	struct zebra_dplane_ctx *notif = dplane_ctx_alloc();
-	struct ipaddr vtep = tag_vtep;
 
 	tag_class();
 	fk_clear(fk_default);
 	tag_ngot = 0;
 	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac, 77) ==
 	       ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &vtep, false, 0, false) ==
+	assert(dplane_rem_mac_net_del(&tag_vxlan, &tag_br, &tag_mac, 9, &tag_vtep) ==
 	       ZEBRA_DPLANE_REQUEST_QUEUED);
 	tag_route(2, 0);
 	/* a notification is built from a fresh context, as netlink parsing does */
@@ -2462,7 +2411,7 @@ static void device_only_mac(void)
 	       ZEBRA_DPLANE_REQUEST_QUEUED);
 	take_results(&ctx, 1);
 	assert(!fk[FK_OUT].nlog && dplane_ctx_is_skip_kernel(ctx));
-	len = netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BOTH, buf, sizeof(buf));
+	len = netlink_macfdb_update_ctx(ctx, buf, sizeof(buf));
 	assert(len > 0);
 	assert(h->nlmsg_type == RTM_DELNEIGH);
 	ndm = NLMSG_DATA(h);
@@ -2474,40 +2423,6 @@ static void device_only_mac(void)
 	assert(tb[NDA_MASTER]);
 	assert(*(uint32_t *)RTA_DATA(tb[NDA_MASTER]) == (uint32_t)tag_br.ifindex);
 	free_results(&ctx, 1);
-}
-
-/*
- * Refused before publication: no id kept, nothing sent, no result. The
- * device's row alone is not this request's, with a bridge or without.
- */
-static void tagged_mac_refused(void)
-{
-	static const uint32_t flags[] = {
-		DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY,
-		DPLANE_MAC_SELF_ONLY,
-		DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY | DPLANE_MAC_BRIDGE_LOCAL,
-		DPLANE_MAC_REMOTE,
-	};
-	static const struct interface *const bridges[] = { NULL, &tag_br };
-	uint8_t cls = tag_class();
-
-	fk_clear(fk_default);
-	tag_ngot = 0;
-	for (size_t i = 0; i < array_size(flags); i++)
-		for (size_t j = 0; j < array_size(bridges); j++) {
-			if (flags[i] == DPLANE_MAC_REMOTE && bridges[j])
-				continue;
-			assert(zevpn_req_mac(cls, DPLANE_OP_MAC_INSTALL, flags[i], &tag_vxlan,
-					     bridges[j], 0, &tag_mac, 9, &tag_vtep, false, 0) == 0);
-		}
-	assert(zevpn_req_held(cls) == 0);
-	/* class 0 and a class nobody registered */
-	assert(zevpn_req_mac(0, DPLANE_OP_MAC_INSTALL, DPLANE_MAC_REMOTE, &tag_vxlan, &tag_br, 10,
-			     &tag_mac, 9, &tag_vtep, false, 0) == 0);
-	assert(zevpn_req_mac(cls + 1, DPLANE_OP_MAC_INSTALL, DPLANE_MAC_REMOTE, &tag_vxlan,
-			     &tag_br, 10, &tag_mac, 9, &tag_vtep, false, 0) == 0);
-	assert(fk[FK_OUT].sends == 0 && fk[FK_OUT].nlog == 0);
-	assert(tag_ngot == 0);
 }
 
 /*
@@ -4316,11 +4231,11 @@ static void fdb_kernel(struct fake_sock *f, const struct nlmsghdr *h)
 	const struct fdb_word *word;
 	uint32_t seq = h->nlmsg_seq + (fdb_other_number ? 1000 : 0);
 
-	/* what names the bridge is no message of an operation */
+	/* what names the bridge or is a row of its own is no message of an operation */
 	if ((h->nlmsg_type != RTM_GETNEIGH && h->nlmsg_type != RTM_NEWNEIGH &&
 	     h->nlmsg_type != RTM_DELNEIGH) ||
 	    (ndm->ndm_flags & (NTF_SELF | NTF_MASTER)) != NTF_SELF ||
-	    (h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP) {
+	    (ndm->ndm_state & NUD_PERMANENT) || (h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP) {
 		fk_default(f, h);
 		return;
 	}
@@ -4377,6 +4292,62 @@ static struct zfdb_dev_result fdb_answer(struct zebra_dplane_ctx *ctx, uint32_t 
 	assert((dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_FAILURE) ==
 	       zfdb_dev_failed(op->result.outcome));
 	return op->result;
+}
+
+/* One that the kernel takes and one that it refuses, each to its id */
+static void tagged_results(void)
+{
+	static const struct fdb_word words[] = { { 0 }, { ENOSPC }, { ENOENT } };
+	const struct zfdb_dev_wish wish = fdb_wish_address("10.0.0.3");
+	uint8_t cls = tag_class();
+	uint32_t a, b;
+
+	fdb_reset(words, array_size(words));
+	tag_ngot = 0;
+	a = zevpn_req_fdb_dev(cls, &fdb_key, &wish, false);
+	assert(a != 0);
+	tag_route(1, 1);
+	b = zevpn_req_fdb_dev(cls, &fdb_key, &wish, false);
+	assert(b != 0 && b != a);
+	tag_route(1, 1);
+	assert(tag_ngot == 2);
+	assert(tag_got[0].id == a && tag_got[0].status == ZEBRA_DPLANE_REQUEST_SUCCESS);
+	assert(tag_got[1].id == b && tag_got[1].status == ZEBRA_DPLANE_REQUEST_FAILURE);
+	assert(zevpn_req_held(cls) == 0);
+}
+
+static void tagged_forgotten(void)
+{
+	static const struct fdb_word words[] = { { 0 } };
+	const struct zfdb_dev_wish none = {};
+	uint8_t cls = tag_class();
+	uint64_t dropped = zevpn_req_discarded(cls);
+	uint32_t a;
+
+	fdb_reset(words, array_size(words));
+	tag_ngot = 0;
+	a = zevpn_req_fdb_dev(cls, &fdb_key, &none, true);
+	assert(a != 0);
+	zevpn_req_forget(cls, a);
+	tag_route(1, 1);
+	assert(tag_ngot == 0);
+	assert(zevpn_req_discarded(cls) == dropped + 1);
+	assert(zevpn_req_held(cls) == 0);
+}
+
+/* Of class 0, or of one that nobody registered: no id kept, nothing sent, no result */
+static void tagged_refused(void)
+{
+	const struct zfdb_dev_wish none = {};
+	uint8_t cls = tag_class();
+
+	fdb_reset(NULL, 0);
+	tag_ngot = 0;
+	assert(zevpn_req_fdb_dev(0, &fdb_key, &none, true) == 0);
+	assert(zevpn_req_fdb_dev(cls + 1, &fdb_key, &none, true) == 0);
+	assert(zevpn_req_held(cls) == 0);
+	assert(fk[FK_OUT].sends == 0 && fk[FK_OUT].nlog == 0);
+	assert(tag_ngot == 0);
 }
 
 static struct zfdb_dev_result fdb_once(const struct zfdb_dev_wish *wish, bool ours,
@@ -4550,12 +4521,12 @@ static void fdb_dev_order(void)
 	fdb_reset(words, array_size(words));
 	gate_hold();
 	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &tag_vtep, false, 0,
-				  false) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac, 0) ==
+	       ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_send(&a, false, 1);
 	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &tag_vtep, false, 0,
-				  false) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac, 0) ==
+	       ZEBRA_DPLANE_REQUEST_QUEUED);
 	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_send(&none, true, 2);
 	gate_open();
@@ -4745,27 +4716,14 @@ static void fdb_many_neigh(uint8_t mac)
 }
 
 /* The bridge's own entry of a gateway */
-static void fdb_many_gateway(uint8_t mac)
-{
-	struct ethaddr addr = fdb_key.mac;
-
-	addr.octet[5] = mac;
-	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &addr, 0) ==
-	       ZEBRA_DPLANE_REQUEST_QUEUED);
-}
-
 static void fdb_many_bridge(uint8_t mac, bool add)
 {
 	struct ethaddr addr = fdb_key.mac;
-	enum zebra_dplane_result ret;
 
 	addr.octet[5] = mac;
-	if (add)
-		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &addr, 9, &tag_vtep, false, 0,
-					 false);
-	else
-		ret = dplane_rem_mac_del(&tag_vxlan, &tag_br, 10, &addr, 9, &tag_vtep);
-	assert(ret == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_bridge_local_mac_update(add ? DPLANE_OP_MAC_INSTALL : DPLANE_OP_MAC_DELETE,
+					      &tag_br, 10, &addr,
+					      0) == ZEBRA_DPLANE_REQUEST_QUEUED);
 }
 
 /* How the operation on the MAC ended, which has one result among the n */
@@ -5195,94 +5153,6 @@ static void fib_compare(size_t word, const void *data, size_t len)
 	}
 }
 
-static void fib_mac_operation(size_t word)
-{
-	struct ipaddr none = {}, v4, v6;
-	int ret;
-
-	assert(!str2ipaddr("192.0.2.9", &v4) && !str2ipaddr("2001:db8::9", &v6));
-	switch ((enum fib_word)word) {
-	case FIB_NET:
-		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v4, false, 0,
-					 false);
-		break;
-	case FIB_NET_NO_VLAN:
-		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 0, &tag_mac, 9, &v4, false, 0, false);
-		break;
-	case FIB_NET_STICKY:
-		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v4, true, 0, false);
-		break;
-	case FIB_NET_GROUP:
-		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &none, false, 77,
-					 false);
-		break;
-	case FIB_NET_V6:
-		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v6, false, 0,
-					 false);
-		break;
-	case FIB_NET_CLEARS:
-		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v4, false, 0, true);
-		break;
-	case FIB_NET_GONE:
-	case FIB_BRIDGE_GONE:
-		ret = dplane_rem_mac_del(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v4);
-		break;
-	case FIB_NET_GONE_V6:
-		ret = dplane_rem_mac_del(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v6);
-		break;
-	case FIB_NET_GONE_GROUP:
-		ret = dplane_rem_mac_del(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &none);
-		break;
-	case FIB_DEVICE_GONE:
-		ret = dplane_rem_mac_net_del(&tag_vxlan, &tag_br, &tag_mac, 9, &v4);
-		break;
-	case FIB_PORT:
-		ret = dplane_local_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, false, true, false);
-		break;
-	case FIB_PORT_INACTIVE:
-		ret = dplane_local_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, false, true, true);
-		break;
-	case FIB_PORT_NO_VLAN:
-		ret = dplane_local_mac_add(&tag_vxlan, &tag_br, 0, &tag_mac, false, true, false);
-		break;
-	case FIB_PORT_AGES:
-		ret = dplane_local_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, false, false, false);
-		break;
-	case FIB_PORT_AGES_INACTIVE:
-		ret = dplane_local_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, false, false, true);
-		break;
-	case FIB_PORT_GONE:
-		ret = dplane_local_mac_del(&tag_vxlan, &tag_br, 10, &tag_mac);
-		break;
-	case FIB_WORDS:
-	default:
-		abort();
-	}
-	assert(ret == ZEBRA_DPLANE_REQUEST_QUEUED);
-}
-
-/* As the MAC operations say it, encoded as the provider for FPM does it */
-static void fib_mac_operations(void)
-{
-	struct zebra_dplane_ctx *r[1];
-	ssize_t len;
-
-	fk_clear(fk_default);
-	for (size_t i = 0; i < FIB_WORDS; i++) {
-		uint8_t buf[256] = {};
-
-		fib_mac_operation(i);
-		take_results(r, 1);
-		len = netlink_macfdb_update_ctx(r[0],
-						i == FIB_BRIDGE_GONE ? NETLINK_MACFDB_BRIDGE
-								     : NETLINK_MACFDB_BOTH,
-						buf, sizeof(buf));
-		assert(len > 0);
-		fib_compare(i, buf, len);
-		free_results(r, 1);
-	}
-}
-
 /* ---- the bridge's row of a MAC ---- */
 
 /* What the kernel says to one message: an errno, or a row where port is set */
@@ -5686,7 +5556,7 @@ static void fdb_br_together(void)
 	br_many_send(1, 10);
 	fdb_many_neigh(5);
 	br_many_send(2, 10);
-	fdb_many_gateway(1);
+	fdb_many_bridge(1, true);
 	br_many_send(1, 10);
 	gate_open();
 	take_results(r, 6);
@@ -5998,8 +5868,8 @@ static void fdb_dev_other_providers(void)
 		behind = 0;
 		fdb_reset(i ? refused : taken, i ? 2 : 1);
 		fdb_send(&a, false, 1);
-		assert(dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &tag_vtep, false,
-					  0, false) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac,
+						      0) == ZEBRA_DPLANE_REQUEST_QUEUED);
 		take_results(r, 2);
 		assert(behind == (i ? 1 : 2));
 		free_results(r, 2);
@@ -6367,11 +6237,11 @@ static const struct {
 	void (*run)(void);
 } scenarios[] = {
 	{ "startup_then_contexts", startup_then_contexts },
-	{ "tagged_mac_results", tagged_mac_results },
-	{ "tagged_mac_forgotten", tagged_mac_forgotten },
+	{ "tagged_results", tagged_results },
+	{ "tagged_forgotten", tagged_forgotten },
 	{ "untagged_mac_results", untagged_mac_results },
 	{ "device_only_mac", device_only_mac },
-	{ "tagged_mac_refused", tagged_mac_refused },
+	{ "tagged_refused", tagged_refused },
 	{ "write_without_ack", write_without_ack },
 	{ "stale_reply_in_batch", stale_reply_in_batch },
 	{ "flush_inside_update", flush_inside_update },
@@ -6440,7 +6310,6 @@ static const struct {
 	{ "protodown_look_order", protodown_look_order },
 	{ "protodown_look_answers", protodown_look_answers },
 	{ "protodown_look_each_answered", protodown_look_each_answered },
-	{ "fib_mac_operations", fib_mac_operations },
 	{ "fdb_br_messages", fdb_br_messages },
 	{ "fdb_br_together", fdb_br_together },
 	{ "fdb_br_events", fdb_br_events },
