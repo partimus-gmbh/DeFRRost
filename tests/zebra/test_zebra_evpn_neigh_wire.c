@@ -1180,6 +1180,24 @@ static void held_beside_a_host(void)
 	rows("the peer's address is let go", "svi10 1 remote b");
 }
 
+/* The same with a route that ends before zebra has looked at the row */
+static void held_for_a_moment(void)
+{
+	const struct ipaddr addr = host(1);
+	struct zebra_neigh *n;
+
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	n = zebra_evpn_neigh_lookup(evpn, &addr);
+	zebra_vrf_get_evpn()->dad_freeze = true;
+	n->dad_duplicate = true;
+	zebra_evpn_neigh_dad_policy(evpn, n, false);
+	route_in(evpn, 1, &mac_a, 0);
+	route_ends(evpn, 1, &mac_a);
+	settle();
+	rows("a peer has it for a moment while it is held", "svi10 1 host a");
+}
+
 /* The last route of a host ends, and a gateway set takes the address of another one */
 static void hosts_go(void)
 {
@@ -1354,6 +1372,7 @@ static void moves_and_returns(void)
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
 	settle();
 	rows("it moves here", "svi10 1 host a");
+	shown("a host that has moved here", 1, "none");
 	route_in(evpn, 1, &mac_a, 0);
 	settle();
 	rows("it moves back", "svi10 1 remote a");
@@ -1496,6 +1515,7 @@ int main(int argc, char **argv)
 		alone(proxy_lets_go);
 		alone(moves_for_a_moment);
 		alone(held_beside_a_host);
+		alone(held_for_a_moment);
 		alone(hosts_go);
 		alone(the_show);
 		alone(asks_no_instance);
