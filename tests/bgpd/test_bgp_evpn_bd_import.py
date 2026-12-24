@@ -36,6 +36,9 @@ for case in [
     "the routes that no route target names leave in the middle of a commit",
     "one that moves while the route targets are others is there once",
     "and moves back",
+    "one that is out of service does not wait for routes",
+    "and gets none",
+    "it gets them when it is in service again",
 ]:
     TestBgpEvpnBdImport.okfail(case)
 TestBgpEvpnBdImport.onesimple("end.")

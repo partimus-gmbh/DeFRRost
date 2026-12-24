@@ -630,6 +630,27 @@ static void there_and_moved(void)
 	drain();
 }
 
+/* One commit gives a bridge domain other route targets and takes it out of service. */
+static void other_targets_and_out(void)
+{
+	domains_set(true);
+	bgp_evpn_import_finish(base);
+	bgp_evpn_hold_take();
+	configure(DOMAINS, 9999);
+	domain_set(ONE, false);
+	bgp_evpn_hold_release();
+	check("one that is out of service does not wait for routes",
+	      !bgp_evpn_import_waits(domain(ONE)) && bgp_evpn_import_open(base) == DOMAINS - 1);
+	bgp_evpn_import_finish(base);
+	check("and gets none", domain_empty(ONE));
+	configure(DOMAINS, 0);
+	domain_set(ONE, true);
+	bgp_evpn_import_finish(base);
+	check("it gets them when it is in service again", domains_whole());
+	domains_set(false);
+	drain();
+}
+
 static void start(void)
 {
 	union sockunion su;
@@ -656,6 +677,7 @@ int main(int argc, char **argv)
 	between_steps();
 	there_and_back();
 	there_and_moved();
+	other_targets_and_out();
 
 	/* the instance ends in the middle of a walk, one bridge domain waits for the next */
 	domains_set(true);
