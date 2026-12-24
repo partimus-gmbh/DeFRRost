@@ -16,7 +16,8 @@ the tenant BLUE its L3VNI 4002 and a subnet. vxlan100 has the local address
 RDs, the RDs of all others are automatic. hostbond1 is a segment in bd100:
 
 - without a router ID nothing is in r1's table under an automatic RD, the
-  segment's routes included, and no route names the endpoint 0.0.0.0;
+  segment's routes included, and only the routes under the configured RDs
+  name the endpoint 0.0.0.0 (no session is up without a router ID);
 - lo gets 10.0.0.1: all of it is there and at r2, the endpoint of the
   devices without a local address is 10.0.0.1;
 - the session down, lo gets 10.0.0.7 in place of 10.0.0.1: the endpoint
@@ -169,13 +170,14 @@ def test_no_automatic_rd_without_a_router_id(tgen):
     expect(no_rd_of(r1, "0.0.0.0"), "routes without a router ID", count=5)
 
 
-def test_no_endpoint_without_a_router_id(tgen):
-    """Nor does a route name the endpoint 0.0.0.0, also under the configured
-    RDs of bd300 and BLUE."""
+def test_unknown_endpoint_under_the_configured_rds_alone(tgen):
+    """The routes under the configured RDs of bd300 and BLUE name the
+    endpoint 0.0.0.0, no other route does."""
     got = endpoints(tgen.gears["r1"])
     assert got is not None, "no answer of r1's bgpd"
-    unknown = {rd: hops for rd, hops in got.items() if "0.0.0.0" in hops}
-    assert not unknown, "routes with the endpoint 0.0.0.0: %s" % unknown
+    unknown = sorted(rd for rd, hops in got.items() if "0.0.0.0" in hops)
+    want = ["65000:300", "65000:4002"]
+    assert unknown == want, "the endpoint 0.0.0.0 under %s, not %s" % (unknown, want)
 
 
 def test_first_router_id(tgen):

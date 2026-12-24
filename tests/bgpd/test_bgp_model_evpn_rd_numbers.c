@@ -13,6 +13,9 @@
  * routes, bd200's is its multicast route:
  * - bd200 is given the number of the segment, in either order of the two:
  *   bd200 has it and the segment another one;
+ * - a segment's number begins at one that follows from its ESI. bd200 has
+ *   that of one segment and a second one's is right behind: whichever comes
+ *   first, the second one has its own and the first the next;
  * - no router ID is known: no route is there under an automatic RD. Then
  *   the first one comes;
  * - the router ID and the number of EVIs per EAD per ES route change in
@@ -26,6 +29,7 @@
 
 #include <zebra.h>
 
+#include "jhash.h"
 #include "printfrr.h"
 #include "stream.h"
 #include "vrf.h"
@@ -186,6 +190,8 @@ struct found {
 	const char *rd;
 	/* for type 3: the originator, NULL any */
 	const char *originator;
+	/* for type 4: the segment, NULL any */
+	const esi_t *of;
 	unsigned int n;
 	/* the RD of the last one */
 	char last[RD_ADDRSTRLEN];
@@ -203,16 +209,17 @@ static bool wanted(const struct found *what, const struct prefix_evpn *p, const 
 		return false;
 	if (what->type == BGP_EVPN_AD_ROUTE)
 		return p->prefix.ead_addr.eth_tag == BGP_EVPN_AD_ES_ETH_TAG;
+	if (what->type == BGP_EVPN_ES_ROUTE && what->of)
+		return !memcmp(&p->prefix.es_addr.esi, what->of, sizeof(esi_t));
 	if (what->type != BGP_EVPN_IMET_ROUTE || !what->originator)
 		return true;
 	str2ipaddr(what->originator, &originator);
 	return !ipaddr_cmp(&p->prefix.imet_addr.ip, &originator);
 }
 
-/* The routes of a kind in the EVPN table of bgp, under rd (struct found). */
-static struct found routes(struct bgp *bgp, uint8_t type, const char *rd, const char *originator)
+/* The routes that what asks for in the EVPN table of bgp. */
+static struct found find(struct bgp *bgp, struct found what)
 {
-	struct found what = { .type = type, .rd = rd, .originator = originator };
 	struct bgp_rd_iter it;
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
@@ -235,6 +242,12 @@ static struct found routes(struct bgp *bgp, uint8_t type, const char *rd, const 
 		}
 	}
 	return what;
+}
+
+/* Those of a kind, under rd (struct found). */
+static struct found routes(struct bgp *bgp, uint8_t type, const char *rd, const char *originator)
+{
+	return find(bgp, (struct found){ .type = type, .rd = rd, .originator = originator });
 }
 
 /* How many of all kinds. */
@@ -319,6 +332,71 @@ static void number_cases(void)
 	segment_evis_add(bgp);
 	check("the segment comes after bd200: bd200 has the number, the segment another",
 	      bd200_under(bgp, rd) && segment_beside(bgp, rd));
+	segment_del(bgp);
+}
+
+/* The number where the first fragment of a segment begins. */
+static unsigned int start_of(const esi_t *of)
+{
+	return 1 + jhash(of->val, sizeof(of->val), 0) % 65535;
+}
+
+/* The segment has one ES route, under the RD of number. */
+static bool es_under(struct bgp *bgp, const esi_t *of, unsigned int number)
+{
+	struct found es = find(bgp,
+			       (struct found){ .type = BGP_EVPN_ES_ROUTE, .rd = "", .of = of });
+	char rd[RD_ADDRSTRLEN];
+
+	snprintfrr(rd, sizeof(rd), "10.0.0.1:%u", number);
+	return es.n == 1 && !strcmp(es.last, rd);
+}
+
+static void two_segments_add(struct bgp *bgp, esi_t *first, esi_t *second)
+{
+	struct ipaddr addr = {};
+
+	str2ipaddr(VTEP, &addr);
+	bgp_evpn_local_es_add(bgp, first, addr, true, 32767, false);
+	bgp_evpn_local_es_add(bgp, second, addr, true, 32767, false);
+}
+
+static void start_cases(void)
+{
+	struct tree tree = { .underlay = "fabric", .router_id = "10.0.0.1", .rd = "" };
+	unsigned int start = start_of(&esi), i;
+	esi_t next = esi;
+	char leaf[64];
+	struct bgp *bgp;
+
+	/* a segment that begins right behind the first one */
+	for (i = 1; i < 1U << 24 && start_of(&next) != start + 1; i++) {
+		next.val[7] = i >> 16;
+		next.val[8] = i >> 8;
+		next.val[9] = i;
+	}
+	given("two segments begin side by side",
+	      start_of(&next) == start + 1 && start > 200 && start < 65534);
+
+	bgp = fresh(&tree, VTEP);
+	segment_add(bgp);
+	check("a segment alone has the number its ESI gives", es_under(bgp, &esi, start));
+	segment_del(bgp);
+
+	snprintfrr(leaf, sizeof(leaf), ",\"rd\":{\"auto-index\":%u}", start);
+	tree.rd = leaf;
+	bgp = fresh(&tree, VTEP);
+	two_segments_add(bgp, &next, &esi);
+	check("the owner of the next number comes first: it has it, the other the one behind",
+	      es_under(bgp, &next, start + 1) && es_under(bgp, &esi, start + 2));
+	bgp_evpn_local_es_del(bgp, &next);
+	segment_del(bgp);
+
+	bgp = fresh(&tree, VTEP);
+	two_segments_add(bgp, &esi, &next);
+	check("the owner of the next number comes last: the other gives way to it",
+	      es_under(bgp, &next, start + 1) && es_under(bgp, &esi, start + 2));
+	bgp_evpn_local_es_del(bgp, &next);
 	segment_del(bgp);
 }
 
@@ -466,6 +544,7 @@ int main(int argc, char **argv)
 	str_to_esi("03:44:38:39:ff:ff:01:00:00:01", &esi);
 
 	number_cases();
+	start_cases();
 	router_id_cases();
 	endpoint_cases();
 	instance_cases();

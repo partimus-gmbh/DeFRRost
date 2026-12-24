@@ -18,9 +18,12 @@ hostbond1, the Ethernet segment es-id 1: the segment has a fragment with
 an automatic RD of r1's router ID. r2 is a VTEP of RED that
 redistributes its connected subnets of RED into EVPN, which r1 imports.
 
-RED's rd auto-index is set to the index of the segment's fragment: RED is
-in RD conflict, and both forms of `show bgp vrf RED vni` say it has no
-RD. It is removed again: RED originates under 10.0.0.1:4001 again. Then,
+RED is given the configured RD 10.0.0.1:100, the automatic RD of bd100:
+bgpd runs with zebra's router ID, so the commit accepts it, RED is in RD
+conflict, and both forms of `show bgp vrf RED vni` say it has no RD. It is
+removed again: RED originates under 10.0.0.1:4001 again. RED's rd
+auto-index is the number of the segment's fragment: RED originates under
+it and the segment has another number. Then, back at 10.0.0.1:4001 and
 with r1's vxlan4001 deleted (RED has no L3VNI), the auto-index is set to
 a free index: RED's RD in both forms is the one of the new index.
 
@@ -51,10 +54,10 @@ RED_NET = "10.10.1.0"
 RED_RD = "10.0.0.1:4001"
 R2_NETS = ("10.20.1.0/24", "10.20.2.0/24")
 
+# the base instance without a router-id: bgpd takes zebra's, 10.0.0.1
 BASE = {
     "frr-bgp:bgp": {
         "autonomous-system": 65000,
-        "router-id": "10.0.0.1",
         "neighbor-defaults": {
             "timers": {"connect-retry": 1},
             "address-family": {
@@ -316,18 +319,18 @@ def test_ip_vrf_live(tgen):
 
 
 def test_conflict_withdraws_and_keeps_imports(tgen):
-    """RED's rd auto-index takes the fragment's index: RED's subnet gone at
+    """RED's RD is written as bd100's automatic one: RED's subnet gone at
     r2, the L3VNI shows the conflict with the RD and its holder, r1's RED
     keeps r2's subnet and imports r2's new one."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    index = int(FRAGMENT["rd"].split(":")[1])
-    edits_ok(r1, with_base(services({"auto-index": index}), BASE))
+    rd = {"ipv4": {"administrator": LO["r1"], "assigned-number": 100}}
+    edits_ok(r1, with_base(services(rd), BASE))
     expect(rt5_rds(tgen, []), "RED's subnet stays at r2 under the RD RED lost")
     expect(
         l3vni_has(
             r1,
             modelReason="RD conflict",
-            rdConflict={"rd": FRAGMENT["rd"], "heldBy": "an ES fragment"},
+            rdConflict={"rd": "10.0.0.1:100", "heldBy": "vpls bd100"},
         ),
         "RED's L3VNI does not show its conflict",
     )
@@ -346,6 +349,33 @@ def test_conflict_ends(tgen):
     expect(rt5_rds(tgen, [RED_RD]), "RED's subnet back")
     expect(r1_red_has(r1, R2_NETS), "r1 lost r2's subnets")
     expect(vrf_rd_is(r1, RED_RD), "RED's RD shown")
+
+
+def test_takes_the_number_of_the_segment(tgen):
+    """RED's rd auto-index is the number of the segment's fragment: RED's
+    subnet at r2 under it, the fragment has another number, both of r2's
+    subnets kept. It is removed: RED is under 10.0.0.1:4001 again."""
+    r1 = tgen.gears["r1"]
+    index = int(FRAGMENT["rd"].split(":")[1])
+    try:
+        edits_ok(r1, with_base(services({"auto-index": index}), BASE))
+        expect(rt5_rds(tgen, [FRAGMENT["rd"]]), "RED is not under the segment's number")
+        expect(l3vni_has(r1, modelReason="none", rdConflict=None), "RED blocked")
+        expect(vrf_rd_is(r1, FRAGMENT["rd"]), "RED's RD shown")
+
+        def moved():
+            rds = [
+                rd for rd in fragment_rds(r1) if rd and rd.startswith(LO["r1"] + ":")
+            ]
+            if len(rds) != 1 or rds[0] == FRAGMENT["rd"]:
+                return "RDs of the segment's fragments: %s" % rds
+            return None
+
+        expect(moved, "the segment did not give its number to RED")
+        expect(r1_red_has(r1, R2_NETS), "r1 lost r2's subnets")
+    finally:
+        edits_ok(r1, with_base(services(), BASE))
+    expect(rt5_rds(tgen, [RED_RD]), "RED's subnet back")
 
 
 def add_vxlan4001(r1):
