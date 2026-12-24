@@ -139,6 +139,8 @@ struct zebra_mac {
 
 	/* at the last zebra_evpn_mac_fwd_changed() it was reached by the VXLAN device */
 	bool by_device;
+	/* the bridge's row is one zebra writes, as it was at the last change */
+	bool by_bridge;
 
 	/* Mobility sequence numbers associated with this entry. */
 	uint32_t rem_seq;
@@ -281,6 +283,8 @@ bool zebra_evpn_mac_frozen(const struct zebra_mac *mac);
 struct interface *zebra_evpn_mac_access_port(struct zebra_mac *mac);
 /* The port has a row of the MAC that has to go, whatever is wished */
 void zebra_evpn_mac_unlearn(struct zebra_mac *mac, const struct interface *port);
+/* The port has entered or left a bridge: the MACs of its segment and those linked to it */
+void zebra_evpn_mac_port_changed(const struct zebra_if *zif);
 /*
  * BGP has mac: a local MAC that is ready for it
  * (zebra_evpn_mac_is_ready_for_bgp()) and that the freeze does not hold.

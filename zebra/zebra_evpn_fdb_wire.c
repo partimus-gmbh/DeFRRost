@@ -26,6 +26,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_vxlan_private.h"
 
 static struct {
@@ -120,6 +121,43 @@ static bool call_device_lives(void *arg, ifindex_t ifindex, int64_t incarnation)
 	return incarnation && zevpn_dev_live_incarnation(ifindex) == incarnation;
 }
 
+/* The instance of the VNI that is bound to the device of the key */
+static const struct zevpn_binding *binding_of(const struct zfdb_key *key, bool l3)
+{
+	const struct zebra_evpn *zevpn = l3 ? NULL : zebra_evpn_lookup(key->vni);
+	const struct zebra_l3vni *zl3vni = l3 ? zl3vni_lookup(key->vni) : NULL;
+	const struct zevpn_binding *binding = zevpn ? zevpn->binding
+						    : (zl3vni ? zl3vni->binding : NULL);
+
+	return binding && claim_bound(binding, key) ? binding : NULL;
+}
+
+/*
+ * The bridge's entry of a gateway is on its way: until the kernel has it, the
+ * bridge's row to the device stays, and frames need the device's row.
+ */
+static bool call_asleep(void *arg, const struct zfdb_key *key)
+{
+	const struct zevpn_binding *binding = binding_of(key, false) ?: binding_of(key, true);
+	struct zevpn_facts facts;
+
+	if (!binding || zebra_router_in_shutdown())
+		return false;
+	facts = zevpn_dev_facts(binding->vxlan_if, key->vni);
+	return facts.gap == ZEVPN_GAP_NONE &&
+	       zsvc_bridge_entry(facts.br_ifp->ifindex, facts.fdb_vid, &key->mac, NULL) ==
+		       ZFDB_BR_GATEWAY_COMES;
+}
+
+/* Without the device's row the bridge has none either */
+static void call_turned(void *arg, const struct zfdb_key *key)
+{
+	const struct zevpn_binding *binding = binding_of(key, false) ?: binding_of(key, true);
+
+	if (binding)
+		zfdb_br_kick_mac(binding, &key->mac, 0, true);
+}
+
 static struct zfdb_dev_wish call_wish(void *arg, const struct zfdb_key *key)
 {
 	struct zfdb_dev_claim claims[2] = {};
@@ -150,7 +188,7 @@ static void call_forget(void *arg, uint32_t request)
 
 static void send_due(struct event *event)
 {
-	zfdb_table_send_due(&dev_rows.table);
+	zfdb_dev_send_due();
 }
 
 static void call_wake(void *arg)
@@ -201,6 +239,8 @@ static const struct zfdb_dev_calls calls = {
 	.wake = call_wake,
 	.wake_at = call_wake_at,
 	.refused = call_refused,
+	.asleep = call_asleep,
+	.turned = call_turned,
 };
 
 static void answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
@@ -259,6 +299,9 @@ void zfdb_dev_kick_es(const struct zebra_evpn_es *es)
 struct kick_walk {
 	const struct interface *ifp;
 	vni_t vni;
+	/* where the bridge has the rows of the VNI on this device */
+	const struct interface *br_if;
+	vlanid_t vlan;
 };
 
 static void kick_mac(struct hash_bucket *bucket, void *arg)
@@ -268,6 +311,8 @@ static void kick_mac(struct hash_bucket *bucket, void *arg)
 
 	if (mac->by_device)
 		zfdb_dev_kick(walk->ifp, walk->vni, &mac->macaddr);
+	if (walk->br_if && mac->by_bridge)
+		zfdb_br_kick(walk->br_if, walk->vlan, &mac->macaddr, 0, false);
 }
 
 static void kick_router_mac(struct hash_bucket *bucket, void *arg)
@@ -276,12 +321,15 @@ static void kick_router_mac(struct hash_bucket *bucket, void *arg)
 	const struct kick_walk *walk = arg;
 
 	zfdb_dev_kick(walk->ifp, walk->vni, &zrmac->macaddr);
+	if (walk->br_if)
+		zfdb_br_kick(walk->br_if, walk->vlan, &zrmac->macaddr, 0, false);
 }
 
 void zfdb_dev_kick_instance(const struct zevpn_binding *binding, const struct interface *ifp)
 {
 	struct zfdb_table *table = table_get();
 	struct kick_walk walk = { .ifp = ifp };
+	struct zevpn_facts facts;
 	struct zfdb_key key;
 	struct hash *macs;
 
@@ -291,6 +339,12 @@ void zfdb_dev_kick_instance(const struct zevpn_binding *binding, const struct in
 		return;
 	/* those that are in no table any more */
 	zfdb_table_kick_vni(table, key.ifindex, key.incarnation, key.vni);
+	facts = zevpn_dev_facts((struct interface *)ifp, walk.vni);
+	if (facts.gap == ZEVPN_GAP_NONE) {
+		walk.br_if = facts.br_ifp;
+		walk.vlan = facts.fdb_vid;
+		zfdb_br_kick_vlan(walk.br_if, walk.vlan);
+	}
 
 	macs = binding->kind == ZEVPN_INST_L2 ? binding->inst.l2->mac_table
 					      : binding->inst.l3->rmac_table;
@@ -319,6 +373,8 @@ void zfdb_dev_send_due(void)
 
 	if (table)
 		zfdb_table_send_due(table);
+	/* what the bridge sends to the device finds its row there */
+	zfdb_br_send_due();
 }
 
 struct zfdb_dev_wish zfdb_dev_wished(const struct interface *ifp, vni_t vni,
@@ -409,6 +465,7 @@ void zfdb_dev_device_ended(ifindex_t ifindex, int64_t incarnation)
 {
 	if (dev_rows.made)
 		zfdb_table_device_ended(&dev_rows.table, ifindex, incarnation);
+	zfdb_br_device_ended(ifindex, incarnation);
 }
 
 void zfdb_dev_stop(void)
@@ -419,6 +476,7 @@ void zfdb_dev_stop(void)
 		zfdb_table_stop(table);
 	event_cancel(&dev_rows.due);
 	event_cancel(&dev_rows.turn);
+	zfdb_br_stop();
 }
 
 void zfdb_dev_terminate(void)
@@ -429,4 +487,5 @@ void zfdb_dev_terminate(void)
 		zfdb_table_fini(&dev_rows.table);
 	dev_rows.made = false;
 	dev_rows.over = true;
+	zfdb_br_terminate();
 }

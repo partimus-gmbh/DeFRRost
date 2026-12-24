@@ -272,13 +272,24 @@ static bool zebra_evpn_mac_by_device(const struct zebra_mac *mac)
 	       zebra_evpn_mac_is_static(mac);
 }
 
+/* The row of a host whose MAC zebra only learned is the kernel's own matter */
+static bool zebra_evpn_mac_by_bridge(struct zebra_mac *mac)
+{
+	return mac->by_device ||
+	       (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && zebra_evpn_mac_is_static(mac));
+}
+
 void zebra_evpn_mac_fwd_changed(struct zebra_mac *mac)
 {
-	bool was = mac->by_device;
+	bool was = mac->by_device, was_by_bridge = mac->by_bridge;
 
 	mac->by_device = zebra_evpn_mac_by_device(mac);
-	if ((was || mac->by_device) && mac->zevpn->binding)
+	mac->by_bridge = zebra_evpn_mac_by_bridge(mac);
+	if (!mac->zevpn->binding)
+		return;
+	if (was || mac->by_device)
 		zfdb_dev_kick(mac->zevpn->binding->vxlan_if, mac->zevpn->vni, &mac->macaddr);
+	zfdb_br_kick_mac(mac->zevpn->binding, &mac->macaddr, 0, was_by_bridge || mac->by_bridge);
 }
 
 /* The same, and the port has a row that no table names any more */
@@ -287,6 +298,19 @@ void zebra_evpn_mac_unlearn(struct zebra_mac *mac, const struct interface *port)
 	zebra_evpn_mac_fwd_changed(mac);
 	if (port && mac->zevpn->binding)
 		zfdb_br_kick_mac(mac->zevpn->binding, &mac->macaddr, port->ifindex, true);
+}
+
+void zebra_evpn_mac_port_changed(const struct zebra_if *zif)
+{
+	struct listnode *node;
+	struct zebra_mac *mac;
+
+	if (zif->es_info.es)
+		zfdb_dev_kick_es(zif->es_info.es);
+	if (!zif->mac_list)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(zif->mac_list, node, mac))
+		zebra_evpn_mac_fwd_changed(mac);
 }
 
 /* A row of the VXLAN device has the mark too, also that of a local MAC */
