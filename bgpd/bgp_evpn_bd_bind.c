@@ -16,9 +16,28 @@ enum bgp_evpn_bd_svi bgp_evpn_bd_svi_judge(const struct bgp_evpn_bd_svi_in *in)
 	return BGP_EVPN_BD_SVI_WRONG;
 }
 
+enum bgp_evpn_bd_bind_input bgp_evpn_bd_svi_input(enum bgp_evpn_bd_svi svi, bool add)
+{
+	switch (svi) {
+	case BGP_EVPN_BD_SVI_FITS:
+	case BGP_EVPN_BD_SVI_AWAY:
+		return add ? BGP_EVPN_BD_IN_ADD_COMPATIBLE : BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE;
+	case BGP_EVPN_BD_SVI_DOUBT:
+		return add ? BGP_EVPN_BD_IN_ADD_DOUBT : BGP_EVPN_BD_IN_REVALIDATE_DOUBT;
+	case BGP_EVPN_BD_SVI_WRONG:
+		break;
+	}
+	return add ? BGP_EVPN_BD_IN_ADD_INCOMPATIBLE : BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE;
+}
+
+enum bgp_evpn_bd_time bgp_evpn_bd_bind_time(enum bgp_evpn_bd_bind was, enum bgp_evpn_bd_bind now)
+{
+	return BGP_EVPN_BD_TIME_KEEP;
+}
+
 bool bgp_evpn_bd_bind_published(enum bgp_evpn_bd_bind bind)
 {
-	return bind == BGP_EVPN_BD_PRESENT || bind == BGP_EVPN_BD_STALE;
+	return bind == BGP_EVPN_BD_PRESENT || bind == BGP_EVPN_BD_HELD || bind == BGP_EVPN_BD_STALE;
 }
 
 static void bgp_evpn_bd_do(struct bgp_evpn_bd_bind_out *out, enum bgp_evpn_bd_action action)
@@ -120,6 +139,7 @@ struct bgp_evpn_bd_bind_out bgp_evpn_bd_bind_step(struct bgp_evpn_bd_bind_state 
 		bgp_evpn_bd_do(&out, BGP_EVPN_BD_DO_WANT);
 		break;
 	case BGP_EVPN_BD_IN_ADD_COMPATIBLE:
+	case BGP_EVPN_BD_IN_ADD_DOUBT:
 	case BGP_EVPN_BD_IN_ADD_INCOMPATIBLE:
 		bgp_evpn_bd_add(&out, state, input == BGP_EVPN_BD_IN_ADD_COMPATIBLE);
 		break;
@@ -128,8 +148,11 @@ struct bgp_evpn_bd_bind_out bgp_evpn_bd_bind_step(struct bgp_evpn_bd_bind_state 
 		bgp_evpn_bd_leave(&out, state.bind, BGP_EVPN_BD_ABSENT);
 		break;
 	case BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE:
+	case BGP_EVPN_BD_IN_REVALIDATE_DOUBT:
 	case BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE:
 		bgp_evpn_bd_revalidate(&out, state, input == BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE);
+		break;
+	case BGP_EVPN_BD_IN_TIME_OVER:
 		break;
 	case BGP_EVPN_BD_IN_ZEBRA_UP:
 		/*
