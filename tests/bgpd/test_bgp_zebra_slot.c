@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The slot of a destination in bgpd's queue to zebra (bgpd/bgp_zebra_slot.h).
+ * The slot of a destination in bgpd's queue to zebra, and zebra's answers
+ * (bgpd/bgp_zebra_slot.h).
  *
  * The table of the slot is checked entry by entry. Then a host is run
  * through every sequence of STEPS events: two peers' routes that come and
@@ -310,9 +311,68 @@ static void table(void)
 	result("the slot after a change", ok);
 }
 
+/* the tables of an answer */
+
+/* Two tables that a route map names and the number of the VRF's own, 0 is that one too. */
+#define T1  1001
+#define T2  1002
+#define VRF 10
+
+static void same_table(void)
+{
+	static const struct {
+		uint32_t one, other, vrf;
+		bool same;
+	} rows[] = {
+		{ 0, 0, VRF, true },
+		{ 0, VRF, VRF, true },
+		{ VRF, VRF, VRF, true },
+		{ 0, T1, VRF, false },
+		{ T1, VRF, VRF, false },
+		{ T1, T1, VRF, true },
+		{ T1, T2, VRF, false },
+		/* bgpd does not know the number */
+		{ 0, 0, 0, true },
+		{ 0, T1, 0, true },
+		{ T1, T1, 0, true },
+		{ T1, T2, 0, false },
+	};
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(rows); i++) {
+		ok &= bgp_zebra_same_table(rows[i].one, rows[i].other, rows[i].vrf) == rows[i].same;
+		ok &= bgp_zebra_same_table(rows[i].other, rows[i].one, rows[i].vrf) == rows[i].same;
+	}
+	result("two numbers of a table", ok);
+}
+
+static void answers(void)
+{
+	static const uint32_t tables[] = { 0, VRF, T1, T2 };
+	bool ok = true;
+
+	for (int word = BGP_ZEBRA_WORD_NONE; word <= BGP_ZEBRA_WORD_WITHDRAW; word++)
+		for (unsigned int i = 0; i < 4 * 3 * 2; i++) {
+			/* zebra's answer has the number of the table always */
+			uint32_t asked = tables[i % 4], answer = tables[1 + i / 4 % 3];
+			bool installed = i / 12, counts;
+
+			counts = bgp_zebra_answer_counts(word, asked, VRF, answer, installed);
+			if ((asked ? asked : VRF) != answer)
+				ok &= !counts;
+			else if (installed)
+				ok &= counts == (word == BGP_ZEBRA_WORD_INSTALL);
+			else
+				ok &= counts;
+		}
+	result("zebra's answer for a table", ok);
+}
+
 int main(int argc, char **argv)
 {
 	table();
+	same_table();
+	answers();
 	for (v = variants; v < variants + array_size(variants); v++)
 		sequences();
 	return failed ? 1 : 0;
