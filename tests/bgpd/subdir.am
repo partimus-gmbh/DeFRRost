@@ -2115,6 +2115,7 @@ tests_bgpd_test_bgp_model_evpn_zebra_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_evpn_mh_zebra_replay_es \
 	-Wl,--wrap=bgp_zebra_evpn_replay_sync \
+	-Wl,--wrap=_event_add_timer \
 	# end
 tests_bgpd_test_bgp_model_evpn_zebra_SOURCES = \
 	tests/bgpd/test_bgp_model_evpn_zebra.c \

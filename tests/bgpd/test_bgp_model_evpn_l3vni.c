@@ -361,7 +361,7 @@ static void vrf_gone(const char *name)
 /* RED's VRF object becomes GREEN and leads to RED's instance on. */
 static void red_renamed(void)
 {
-	vrf_get(RED_ID, "GREEN");
+	vrf_enable(vrf_get(RED_ID, "GREEN"));
 	given("RED's VRF id leads to its instance under another name",
 	      !vrf_lookup_by_name("RED") && bgp_lookup_by_vrf_id(RED_ID) == red() &&
 		      red()->vrf_id == RED_ID);
@@ -371,7 +371,7 @@ static void red_renamed(void)
 static void red_moved(void)
 {
 	red_renamed();
-	vrf_get(RED_ID_NEXT, "RED");
+	vrf_enable(vrf_get(RED_ID_NEXT, "RED"));
 	given("RED's new VRF id leads to no instance",
 	      vrf_lookup_by_id(RED_ID_NEXT) && !bgp_lookup_by_vrf_id(RED_ID_NEXT));
 }
@@ -389,7 +389,7 @@ static void red_lost(void)
 static void red_unlinked(void)
 {
 	red_lost();
-	vrf_get(RED_ID, "RED");
+	vrf_enable(vrf_get(RED_ID, "RED"));
 	given("RED's VRF has the instance's id and leads to no instance",
 	      vrf_lookup_by_id(RED_ID) && !bgp_lookup_by_vrf_id(RED_ID) && red()->vrf_id == RED_ID);
 }
@@ -421,7 +421,7 @@ static void fresh(void)
 	vrf_gone("RED");
 	vrf_gone("BLUE");
 	vrf_gone("GREEN");
-	vrf_get(RED_ID, "RED");
+	vrf_enable(vrf_get(RED_ID, "RED"));
 	nrequests = 0;
 	commit();
 	base = bgp_get_default();
@@ -647,8 +647,8 @@ static struct walks walks_of(bool all)
 	live();
 	if (all) {
 		three = true;
-		vrf_get(BLUE_ID, "BLUE");
-		vrf_get(GREEN_ID, "GREEN");
+		vrf_enable(vrf_get(BLUE_ID, "BLUE"));
+		vrf_enable(vrf_get(GREEN_ID, "GREEN"));
 		commit();
 		add(5000, BLUE_ID);
 		add(6000, GREEN_ID);
@@ -850,7 +850,7 @@ static void replaced_cases(void)
 
 	red_lost();
 	commit_l3vni(4001);
-	vrf_get(RED_ID_NEXT, "RED");
+	vrf_enable(vrf_get(RED_ID_NEXT, "RED"));
 	red_link(RED_ID_NEXT);
 	add(4001, RED_ID_NEXT);
 	given("RED holds the other L3VNI", holds("RED", 4001));

@@ -31,5 +31,26 @@ for rule in [
     "joined: a recall met each address in zebra, behind an install zebra had still to read, in a VNI made again",
     "a doubt starts no publication and ends none, the end of the time ends exactly a held one",
     "the time starts exactly on the way into held and stops exactly on the way out",
+    "every verdict on an SVI is the table's, with the VRF there and missing",
+    "whole: nothing under way and not held, published exactly with a VNI that has no SVI, one in the tenant's VRF, or one in default while that is missing",
+    "whole: the timer runs exactly while the binding is held, but for one that was over without zebra, and no longer than its time",
+    "whole: a publication ends at an SVI in another VRF in the step that says it, at the VNI's end or at the time, never on the VRF's way",
+    "whole: without zebra no publication ends or starts",
+    "whole: linked only while the SVI said last is in the tenant's VRF, at rest exactly while it is there",
+    "whole: a held binding, the end of its time and one without zebra are met",
 ]:
     TestBgpEvpnBdBind.okfail("bd binding, %s" % rule)
+
+# Each part of the wiring that is wrong once, found by its rule.
+for fault in [
+    "a VRF is there by its name",
+    "a doubt is wrong",
+    "a doubt is a missing VRF",
+    "a second doubt starts the time again",
+    "the end of the VRF asks nobody",
+    "the VRF made again asks nobody",
+    "the timer outlives the held binding",
+    "a doubt is not told to the VNI",
+    "the time ends a publication without zebra",
+]:
+    TestBgpEvpnBdBind.okfail("bd binding, fault found: %s" % fault)

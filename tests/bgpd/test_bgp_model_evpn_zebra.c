@@ -20,9 +20,15 @@
  *   in another VRF loses its reason at once and RED's enable asks
  *   nothing of it; the peers of the segments are in front of the SYNC, so
  *   its echo says that zebra has them;
- * - the VRF of an add gone, a commit takes the domain down with wrong VRF,
- *   the VRF known again asks its replay; a domain whose wrong VRF ended
- *   that way has no reason when the VRF goes again;
+ * - RED gone, its domain stays live without it, over a commit, an add out
+ *   of RED and one with a number no VRF has, until RED is known with the
+ *   number of its SVI; also where only RED's name is left. An SVI in
+ *   another VRF takes the domain down as ever, one zebra has no number for
+ *   too. A domain refused before RED went asks its replay at its end;
+ * - a live domain's SVI in the default VRF with RED there: the domain stays
+ *   for 10 seconds, over what zebra says and commits do meanwhile. RED, its
+ *   end, BLUE or the end of the domain ends that time, zebra away stops
+ *   what comes of it;
  * - a DONE ends a domain's pending replay only for its own request; an add
  *   and a delete of no instance change nothing;
  * - the default instance made again: a commit finds no reason in a domain
@@ -150,6 +156,46 @@ static bool told_ends(unsigned int n)
 	ended_100 = ended_200 = 0;
 	ended_live = false;
 	return ok;
+}
+
+/*
+ * The time of a held binding: how often it was started, and the timer, whose
+ * seconds are over as soon as the loop runs (held_over()).
+ */
+static unsigned int held_times;
+static struct event **held_time;
+
+void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *loop,
+			     void (*func)(struct event *), void *arg, long timer,
+			     struct event **t_ptr)
+{
+	if (!strcmp(xref->funcname, "mevpn_held_over")) {
+		held_times += timer == 10;
+		held_time = t_ptr;
+		timer = 0;
+	}
+	__real__event_add_timer(xref, loop, func, arg, timer, t_ptr);
+}
+
+static bool time_runs(void)
+{
+	return held_time && *held_time;
+}
+
+static void loop_end(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* bgpd's loop runs what is due: the time of a held binding is over with it. */
+static void held_over(void)
+{
+	struct event event;
+	bool end = false;
+
+	event_add_timer_msec(master, loop_end, &end, 1, NULL);
+	while (!end && event_fetch(master, &event))
+		event_call(&event);
 }
 
 static void sent_forget(void)
@@ -304,6 +350,18 @@ static const char *reason(vni_t vni)
 	return text;
 }
 
+/* vni is live, and shown as held for the VRF of its SVI. */
+static bool held(vni_t vni)
+{
+	return live(vni) && !strcmp(reason(vni), "SVI outside its VRF");
+}
+
+/* vni is live, and shown as without its tenant's VRF. */
+static bool no_tenant(vni_t vni)
+{
+	return live(vni) && !strcmp(reason(vni), "no tenant VRF");
+}
+
 static bool pending(vni_t vni)
 {
 	json_object *json = json_object_new_object();
@@ -362,6 +420,14 @@ static void add(vni_t vni, vrf_id_t tenant_vrf_id)
 	add_from(base, vni, tenant_vrf_id);
 }
 
+/* zebra's add of vni without an SVI. */
+static void add_l2(vni_t vni)
+{
+	struct in_addr mcast = {};
+
+	bgp_model_evpn_vni_add(base, vni, &vtep, VRF_DEFAULT, mcast, 0);
+}
+
 static void del(vni_t vni)
 {
 	bgp_model_evpn_vni_del(base, vni);
@@ -398,9 +464,19 @@ static void fresh(void)
 	told_ends(0);
 }
 
+/* lib's hook of a VRF that is there, and of one that goes: its flag is off by then. */
+static int vrf_hook(struct vrf *vrf)
+{
+	bgp_model_evpn_vrf_changed(vrf);
+	return 0;
+}
+
 static struct vrf *red(vrf_id_t id)
 {
-	return vrf_get(id, "RED");
+	struct vrf *vrf = vrf_get(id, "RED");
+
+	vrf_enable(vrf);
+	return vrf;
 }
 
 static void red_delete(void)
@@ -1022,7 +1098,6 @@ static void membership_cases(void)
 
 static void cases(void)
 {
-	unsigned int asked_before;
 	bool ok;
 
 	check("the first commit asks the full replay, bd100 is not live",
@@ -1079,18 +1154,135 @@ static void cases(void)
 	told_ends(0);
 
 	fresh();
+	log_watch("VNI 100 is published without its tenant");
 	red_delete();
+	check("RED gone, bd100 stays live without it, nothing is asked and nothing ends",
+	      no_tenant(100) && nrequests == 0 && told_ends(0));
 	commit();
-	check("RED gone, a commit takes bd100 down with wrong VRF",
+	check("a commit while RED is away changes nothing", no_tenant(100) && told_ends(0));
+	add(100, VRF_DEFAULT);
+	check("bd100's SVI in the default VRF while RED is away changes nothing",
+	      no_tenant(100) && told_ends(0));
+	add(100, OTHER_ID);
+	check("nor does a number no VRF has", no_tenant(100) && told_ends(0));
+	check("one line of the log says it", logged == 1);
+	log_watch(NULL);
+	nrequests = 0;
+	red(OTHER_ID);
+	check("RED known with that number, bd100 has its tenant again, nothing is asked",
+	      live(100) && !strcmp(reason(100), "none") && nrequests == 0 && told_ends(0));
+	red_delete();
+	add(100, VRF_UNKNOWN);
+	check("RED away, an SVI zebra has no number for is wrong VRF",
+	      !live(100) && !strcmp(reason(100), "wrong VRF") && told_ends(1));
+	red(RED_ID);
+
+	fresh();
+	red_delete();
+	add(100, BLUE_ID);
+	check("RED away, an SVI in BLUE takes bd100 down with wrong VRF",
+	      !live(100) && !strcmp(reason(100), "wrong VRF") && told_ends(1));
+	commit();
+	check("and a commit leaves it so", !live(100) && !strcmp(reason(100), "wrong VRF"));
+	nrequests = 0;
+	add(100, VRF_DEFAULT);
+	check("out of BLUE bd100 is live without its tenant and asks its replay",
+	      no_tenant(100) && asked_l2(100) == 1 && nrequests == 1);
+	red(RED_ID);
+
+	fresh();
+	del(100);
+	add(100, VRF_DEFAULT);
+	check("RED there, an SVI in the default VRF does not make bd100 live",
 	      !live(100) && !strcmp(reason(100), "wrong VRF"));
 	nrequests = 0;
-	bgp_model_evpn_vrf_changed(red(RED_ID));
-	check("RED known again asks bd100's replay, the reason is gone",
-	      asked_l2(100) == 1 && !strcmp(reason(100), "none"));
-	asked_before = nrequests;
+	red_delete();
+	check("RED's end then asks bd100's replay, the reason is gone",
+	      !live(100) && !strcmp(reason(100), "none") && asked_l2(100) == 1 && nrequests == 1);
+	add(100, VRF_DEFAULT);
+	check("zebra's add then makes bd100 live without its tenant, nothing more is asked",
+	      no_tenant(100) && nrequests == 1);
+	red(RED_ID);
+
+	fresh();
+	held_times = 0;
+	log_watch("vpls bd100");
+	add(100, VRF_DEFAULT);
+	check("RED there, bd100's SVI in the default VRF is held for 10 seconds, nothing is asked and nothing ends",
+	      held(100) && held_times == 1 && time_runs() && nrequests == 0 && told_ends(0));
+	add(100, VRF_DEFAULT);
+	commit();
+	check("said again and over a commit the time runs on", held(100) && held_times == 1);
 	add(100, RED_ID);
-	check("zebra's add in RED then makes bd100 live, nothing more is asked",
-	      live(100) && nrequests == asked_before);
+	check("back in RED bd100 is as before, its time does not run",
+	      live(100) && !strcmp(reason(100), "none") && !time_runs() && nrequests == 0 &&
+		      told_ends(0));
+	check("the log says nothing of it", logged == 0);
+	log_watch("VNI 100 is not published: its SVI is in VRF default, the tenant's VRF is RED");
+	add(100, VRF_DEFAULT);
+	held_over();
+	check("the time over, bd100 is down with wrong VRF, what zebra was told ends",
+	      !live(100) && !strcmp(reason(100), "wrong VRF") && told_ends(1) && logged == 1);
+	log_watch(NULL);
+	add(100, RED_ID);
+	check("back in RED bd100 is live and asks its replay",
+	      live(100) && asked_l2(100) == 1 && nrequests == 1);
+
+	fresh();
+	held_times = 0;
+	add(100, VRF_DEFAULT);
+	add_l2(100);
+	add(100, VRF_DEFAULT);
+	ok = held(100) && held_times == 2;
+	red_delete();
+	check("RED and its SVI gone in zebra's order, bd100 is live without its tenant, no time runs",
+	      ok && no_tenant(100) && !time_runs() && nrequests == 0 && told_ends(0));
+	red(OTHER_ID);
+	ok = held(100);
+	add(100, OTHER_ID);
+	add(200, OTHER_ID);
+	held_over();
+	check("RED and then its SVI back, bd100 is as before, no time runs",
+	      ok && live(100) && !strcmp(reason(100), "none") && nrequests == 0 && told_ends(0));
+	red_delete();
+	red(RED_ID);
+
+	fresh();
+	add(100, VRF_DEFAULT);
+	connected = false;
+	held_over();
+	commit();
+	check("the time over without zebra, bd100 stays live", held(100) && told_ends(0));
+	connected = true;
+	reconnect();
+	check("zebra connected again, bd100 is live from the one before",
+	      live(100) && !strcmp(reason(100), "none") && told_ends(0));
+	add(100, VRF_DEFAULT);
+	held_over();
+	check("its SVI still in the default VRF, it is held once more and ends",
+	      !live(100) && told_ends(1));
+
+	fresh();
+	add(100, VRF_DEFAULT);
+	add(100, BLUE_ID);
+	check("an SVI that goes on to BLUE ends bd100 at once",
+	      !live(100) && !strcmp(reason(100), "wrong VRF") && !time_runs() && told_ends(1));
+
+	fresh();
+	add(100, VRF_DEFAULT);
+	ok = held(100) && commit_without_bd100();
+	held_over();
+	check("a commit without bd100 ends it with its time", ok && told_ends(1));
+	commit();
+
+	fresh();
+	SET_FLAG(red(RED_ID)->status, VRF_CONFIGURED);
+	red_delete();
+	check("RED gone and its name kept, bd100 stays live without it",
+	      vrf_lookup_by_name("RED") && no_tenant(100) && told_ends(0));
+	add(100, VRF_DEFAULT);
+	check("and with its SVI in the default VRF", no_tenant(100) && told_ends(0));
+	UNSET_FLAG(red(RED_ID)->status, VRF_CONFIGURED);
 
 	fresh();
 	add(100, BLUE_ID);
@@ -1114,21 +1306,8 @@ static void cases(void)
 	reconnect();
 	check("zebra connected again ends bd200's wrong VRF at once", !strcmp(reason(200), "none"));
 	nrequests = 0;
-	bgp_model_evpn_vrf_changed(vrf_lookup_by_name("RED"));
+	vrf_hook(vrf_lookup_by_name("RED"));
 	check("RED's enable then asks nothing of bd200", asked_l2(200) == 0);
-
-	fresh();
-	red_delete();
-	add(100, OTHER_ID);
-	check("an add naming a VRF bgpd does not know is wrong VRF",
-	      !live(100) && !strcmp(reason(100), "wrong VRF"));
-	nrequests = 0;
-	bgp_model_evpn_vrf_changed(red(OTHER_ID));
-	check("RED made with that id asks bd100's replay", asked_l2(100) == 1);
-	red_delete();
-	commit();
-	check("RED gone again, a commit finds no reason in bd100", !strcmp(reason(100), "none"));
-	red(RED_ID);
 
 	fresh();
 	add(100, BLUE_ID);
@@ -1211,13 +1390,13 @@ int main(int argc, char **argv)
 	nb_init(master, modules, array_size(modules), false);
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	bgp_option_set(BGP_OPT_NO_LISTEN);
-	vrf_init(NULL, NULL, NULL, NULL);
+	vrf_init(NULL, vrf_hook, vrf_hook, NULL);
 	frr_pthread_init();
 	bgp_init();
 	bgp_pthreads_run();
 
 	red(RED_ID);
-	vrf_get(BLUE_ID, "BLUE");
+	vrf_enable(vrf_get(BLUE_ID, "BLUE"));
 	str2ipaddr("10.0.0.1", &vtep);
 	capture.prio_min = LOG_DEBUG;
 	capture.logfn = capture_log;

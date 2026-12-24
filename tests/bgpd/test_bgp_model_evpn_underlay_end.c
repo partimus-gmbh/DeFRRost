@@ -441,9 +441,9 @@ static void settings_cases(void)
 int main(int argc, char **argv)
 {
 	model_process_startup();
-	vrf_get(RED_ID, "RED");
-	vrf_get(UL_ID, "ul");
-	vrf_get(UL2_ID, "ul2");
+	vrf_enable(vrf_get(RED_ID, "RED"));
+	vrf_enable(vrf_get(UL_ID, "ul"));
+	vrf_enable(vrf_get(UL2_ID, "ul2"));
 
 	replaced_cases();
 	replaced_beside_cases();
