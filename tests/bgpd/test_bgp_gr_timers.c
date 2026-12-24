@@ -1187,9 +1187,11 @@ static void own_mode_cases(void)
 #define RED_ID 10
 
 /* An IP-VRF beside the default instance, whose mode alone is written. more: of the default one. */
-#define FOLLOWER(more)                                                                            \
+#define FOLLOWER(more) FOLLOWER_BY("", more)
+/* vxlan: what is written of the transport */
+#define FOLLOWER_BY(vxlan, more)                                                                  \
 	"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\","                               \
-	"\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}]},"                           \
+	"\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{" vxlan "}}}]},"                  \
 	"\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"          \
 	"\"autonomous-system\":65001" MODE("restarter") more                                      \
 		"}},{"                                                                            \
@@ -1258,6 +1260,11 @@ static void follower_cases(void)
 		made(FOLLOWER(",\"router-id\":\"10.0.0.1\""));
 		if (when == BEHIND_A_COMMIT)
 			red_named(red);
+		made(FOLLOWER_BY("\"admin-state\":\"disable\"", ",\"router-id\":\"10.0.0.1\""));
+		snprintfrr(line, sizeof(line),
+			   "a VRF named %s: a tenant also while the transport is off", says[when]);
+		check(line, bgp_gr_evpn_tenant(red));
+		made(FOLLOWER(",\"router-id\":\"10.0.0.1\""));
 
 		info = &red->gr_info[AFI_IP][SAFI_UNICAST];
 		snprintfrr(line, sizeof(line), "a VRF named %s: its table has an end for zebra",
@@ -1330,6 +1337,82 @@ static void commit_in_the_wait_cases(void)
 		if (!model_committed(NULL))
 			exit(1);
 	}
+}
+
+/* The session of peer comes up and goes, and settles what is expected of it. */
+static void had_a_session(struct peer *peer, afi_t afi, safi_t safi)
+{
+	SET_FLAG(peer->cap, PEER_CAP_RESTART_RCV | PEER_CAP_RESTART_ADV);
+	peer->afc_nego[afi][safi] = 1;
+	bgp_fsm_change_status(peer->connection, Established);
+	peer->afc_nego[afi][safi] = 0;
+	bgp_fsm_change_status(peer->connection, Idle);
+}
+
+/*
+ * A commit gives what a table waits for to a neighbor that was there before and
+ * had no part in the wait.
+ */
+static void responsibility_moves_cases(void)
+{
+#define FAMILIES(ipv4, ipv6)                                                                      \
+	",\"address-family\":{\"ipv4-unicast\":{\"admin-state\":\"" ipv4                          \
+	"\"},\"ipv6-unicast\":{\"admin-state\":\"" ipv6 "\"}}"
+#define PAIR(one, other)                                                                          \
+	BGP(MODE("restarter")                                                                     \
+		    NEIGHBORS(NEIGHBOR("198.51.100.1", one) "," NEIGHBOR("198.51.100.2", other)))
+	static const struct {
+		const char *says;
+		const char *before, *behind;
+	} commits[] = {
+		{ "the family", PAIR("", FAMILIES("disable", "enable")),
+		  PAIR(FAMILIES("disable", "enable"), FAMILIES("enable", "enable")) },
+		{ "graceful restart", PAIR("", MODE("disable")),
+		  PAIR(",\"admin-state\":\"disable\"", MODE("restarter")) },
+	};
+	char line[128];
+
+	for (size_t i = 0; i < array_size(commits); i++) {
+		struct bgp *bgp = made(commits[i].before);
+		const struct graceful_restart_info *gr_info = &bgp->gr_info[AFI_IP][SAFI_UNICAST];
+		struct peer *other = tier_neighbor(bgp, "198.51.100.2", false);
+		bool waits;
+
+		bgp_gr_start_all_deferral_timers(bgp);
+		had_a_session(other, i ? AFI_IP : AFI_IP6, SAFI_UNICAST);
+		waits = event_is_scheduled(gr_info->t_select_deferral);
+		made(commits[i].behind);
+		snprintfrr(line, sizeof(line),
+			   "a commit gives %s to another neighbor: it is waited for",
+			   commits[i].says);
+		check(line, waits && event_is_scheduled(gr_info->t_select_deferral) &&
+				    !gr_info->route_sync_tier2);
+		if (!model_committed(NULL))
+			exit(1);
+	}
+#undef FAMILIES
+#undef PAIR
+}
+
+/* A session behind the ends of all waits leaves nothing that is expected of a neighbor. */
+static void session_behind_the_end_case(void)
+{
+	struct bgp *bgp = made(BGP(MODE("restarter") NEIGHBORS(NEIGHBOR("198.51.100.1", ""))));
+	struct peer *peer = tier_neighbor(bgp, "198.51.100.1", false);
+	afi_t afi;
+	safi_t safi;
+
+	bgp_gr_peerless_start(bgp);
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		bgp->gr_info[afi][safi].select_defer_over = true;
+	/* as the peer of an incoming connection brings it */
+	bgp_gr_peer_expect(peer);
+	bgp_fsm_change_status(peer->connection, Established);
+	check("a session without graceful restart behind the end: no End-of-RIB is expected",
+	      !CHECK_FLAG(peer->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR));
+	bgp_fsm_change_status(peer->connection, Idle);
+	if (!model_committed(NULL))
+		exit(1);
 }
 
 /* A neighbor of a listen range, whose group has the mode of graceful restart. */
@@ -1502,6 +1585,8 @@ int main(void)
 	own_mode_cases();
 	follower_cases();
 	commit_in_the_wait_cases();
+	responsibility_moves_cases();
+	session_behind_the_end_case();
 	range_neighbor_cases();
 	other_thread_case();
 	restart_expiry_case(false, 0);
