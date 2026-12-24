@@ -251,7 +251,7 @@ bool zebra_evpn_rem_macip_is_sync(uint8_t flags, const esi_t *esi);
 void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
 				  uint16_t ipa_len, const struct ipaddr *ipaddr, uint8_t flags,
 				  uint8_t arp_nd, uint32_t seq, const struct ipaddr *vtep,
-				  const esi_t *esi, uint32_t session);
+				  const struct ipaddr *peer, const esi_t *esi, uint32_t session);
 void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
 				    uint16_t ipa_len, const struct ipaddr *ipaddr,
 				    const struct ipaddr *vtep_ip);

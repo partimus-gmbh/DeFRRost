@@ -550,7 +550,7 @@ static void route(uint8_t last, uint8_t flags, const esi_t *esi)
 {
 	struct ipaddr ip = vtep(last);
 
-	zebra_evpn_mac_remote_macip_add(evpn, &addr, &ip, flags, ++sequence, esi);
+	zebra_evpn_mac_remote_macip_add(evpn, &addr, &ip, &ip, flags, ++sequence, esi);
 }
 
 static struct zebra_mac *mac(void)
@@ -1044,7 +1044,7 @@ static void turns(void)
 	struct ipaddr ip = vtep(8);
 	struct event next;
 
-	zebra_evpn_mac_remote_macip_add(evpn, &other, &ip, 0, ++sequence, zero_esi);
+	zebra_evpn_mac_remote_macip_add(evpn, &other, &ip, &ip, 0, ++sequence, zero_esi);
 	refuses = ENOSPC;
 	route(7, 0, zero_esi);
 	work();
@@ -1097,7 +1097,7 @@ static void many_hosts(uint8_t last, bool there)
 		host_mac.octet[4] = 0x60 + (i >> 8);
 		host_mac.octet[5] = i;
 		if (there) {
-			zebra_evpn_mac_remote_macip_add(evpn, &host_mac, &ip, 0, ++sequence,
+			zebra_evpn_mac_remote_macip_add(evpn, &host_mac, &ip, &ip, 0, ++sequence,
 							zero_esi);
 			continue;
 		}
@@ -1650,7 +1650,7 @@ static void peer_route(const struct ipaddr *ip, uint8_t flags)
 
 	zebra_evpn_rem_macip_install(evpn, &addr, ip ? IPADDRSZ(ip) : 0, ip,
 				     ZEBRA_MACIP_TYPE_SYNC_PATH | flags, 0, ++sequence, &from,
-				     &own, 1);
+				     &from, &own, 1);
 }
 
 /* The segment's port here gets the VLAN's frames or not, as each of three things says */

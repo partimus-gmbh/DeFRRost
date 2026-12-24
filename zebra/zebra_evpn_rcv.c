@@ -421,7 +421,8 @@ static void zebra_evpn_rcv_route_install(struct zebra_evpn *zevpn,
 					 const struct zebra_evpn_rcv_route *r)
 {
 	zebra_evpn_rem_macip_install(zevpn, &r->mac, zebra_evpn_rcv_ipa_len(&r->ip), &r->ip,
-				     r->flags, r->arp_nd, r->seq, &r->vtep, &r->esi, r->session);
+				     r->flags, r->arp_nd, r->seq, &r->vtep, &r->peer, &r->esi,
+				     r->session);
 }
 
 static void zebra_evpn_rcv_route_uninstall(struct zebra_evpn *zevpn,

@@ -134,7 +134,7 @@ struct zebra_evpn_rcv_route {
 	struct ethaddr mac;
 	struct ipaddr ip;   /* IPADDR_NONE: MAC-only route */
 	struct ipaddr vtep; /* zero on an ES: the ES is the nexthop */
-	struct ipaddr peer; /* the VTEP of the peer that sent it, for reports */
+	struct ipaddr peer; /* the VTEP of the peer that sent it, also on an ES */
 	uint8_t flags;	    /* ZEBRA_MACIP_TYPE_* */
 	uint8_t arp_nd;	    /* ZEBRA_MACIP_ARP_ND_* the route carried */
 	uint32_t seq;
