@@ -123,6 +123,12 @@ struct zebra_if {
 		bool with_link;
 	} ipv4_dead;
 
+	/*
+	 * When the device or a subnet of it came last, of
+	 * zebra_router_get_next_sequence(). It can be a way to a gateway since.
+	 */
+	uint64_t came_at;
+
 	/* Installed addresses chains tree. */
 	struct route_table *ipv4_subnets;
 
