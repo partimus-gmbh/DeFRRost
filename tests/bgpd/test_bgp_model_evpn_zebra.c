@@ -124,7 +124,7 @@ void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *
 	requests[nrequests++] = (struct request){ .scope = scope, .vni = vni, .id = id };
 }
 
-void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp)
+void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named)
 {
 	const int sock = bgp_zclient->sock;
 
@@ -133,7 +133,7 @@ void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp)
 	peers_told = 0;
 	/* the connection is there for the peers alone */
 	bgp_zclient->sock = 0;
-	__real_bgp_evpn_mh_zebra_replay_es(bgp);
+	__real_bgp_evpn_mh_zebra_replay_es(bgp, vnis_named);
 	bgp_zclient->sock = sock;
 }
 

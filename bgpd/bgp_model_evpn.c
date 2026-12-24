@@ -2720,6 +2720,13 @@ bool bgp_model_evpn_vni_live(vni_t vni)
 	return bd && mevpn_live(bd);
 }
 
+bool bgp_model_evpn_vni_stale(vni_t vni)
+{
+	struct mevpn_bd *bd = mevpn_find(vni);
+
+	return bd && bd->bind.bind == BGP_EVPN_BD_STALE;
+}
+
 /*
  * The object a VNI message of zebra is of: the one of the VNI, where the
  * message's instance is the EVPN instance; an add also needs EVPN on.

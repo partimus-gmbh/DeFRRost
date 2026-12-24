@@ -25,8 +25,8 @@ extern bool __wrap_bgp_zebra_evpn_connected(void);
 extern void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
 						 uint32_t id);
 extern void __wrap_bgp_zebra_evpn_remote_end(vni_t vni);
-extern void __real_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp);
-extern void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp);
+extern void __real_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named);
+extern void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named);
 extern enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient);
 extern void __wrap_bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id);
 extern void __real__event_add_timer(const struct xref_eventsched *xref, struct event_loop *loop,
