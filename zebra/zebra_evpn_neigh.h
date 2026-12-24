@@ -250,9 +250,8 @@ static inline void zebra_evpn_neigh_stop_hold_timer(struct zebra_neigh *n)
 	event_cancel(&n->hold_timer);
 }
 
-void zebra_evpn_sync_neigh_static_chg(struct zebra_neigh *n, bool old_n_static,
-				      bool new_n_static, bool defer_n_dp,
-				      bool defer_mac_dp, const char *caller);
+void zebra_evpn_sync_neigh_static_chg(struct zebra_neigh *n, bool old_n_static, bool new_n_static,
+				      bool defer_n_dp, const char *caller);
 
 static inline bool zebra_evpn_neigh_clear_sync_info(struct zebra_neigh *n)
 {
@@ -268,10 +267,8 @@ static inline bool zebra_evpn_neigh_clear_sync_info(struct zebra_neigh *n)
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS | ZEBRA_NEIGH_ES_PEER_ROUTER);
 		new_n_static = zebra_evpn_neigh_is_static(n);
 		if (old_n_static != new_n_static)
-			zebra_evpn_sync_neigh_static_chg(
-				n, old_n_static, new_n_static,
-				true /*defer_dp)*/, false /*defer_mac_dp*/,
-				__func__);
+			zebra_evpn_sync_neigh_static_chg(n, old_n_static, new_n_static,
+							 true /*defer_dp)*/, __func__);
 	}
 	zebra_evpn_neigh_stop_hold_timer(n);
 

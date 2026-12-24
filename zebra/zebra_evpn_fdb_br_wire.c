@@ -370,6 +370,10 @@ static uint32_t call_send(void *arg, const struct zfdb_key *key, struct zfdb_br_
 
 	if (wish->want == ZFDB_BR_NET || wish->want == ZFDB_BR_ACCESS)
 		todo->op.local_goes = local_goes(key);
+	/* what the bridge sends to the device finds its row there */
+	if (wish->want == ZFDB_BR_NET)
+		zfdb_dev_send_first(if_lookup_by_index_per_ns(zebra_ns_get(), wish->port),
+				    wish->vni, &key->mac);
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("bridge row of MAC %pEA VLAN %u on %u: %s port %u%s%s, unlearn %u",
 			   &key->mac, key->vlan, key->ifindex, wants[wish->want], wish->port,

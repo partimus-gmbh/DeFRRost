@@ -367,14 +367,26 @@ void zfdb_dev_write(const struct interface *ifp, vni_t vni, const struct ethaddr
 		zfdb_table_write(table, &key);
 }
 
+void zfdb_dev_send_first(const struct interface *ifp, vni_t vni, const struct ethaddr *mac)
+{
+	struct zfdb_table *table = table_get();
+	struct zfdb_key key = key_of(ifp, vni, mac);
+
+	if (table && key.incarnation)
+		zfdb_table_send_key(table, &key);
+}
+
 void zfdb_dev_send_due(void)
 {
 	struct zfdb_table *table = table_get();
 
+	/*
+	 * A bridge's row that leads to a device takes the device's row along in
+	 * front. What is left are rows that end: no bridge sends there any more.
+	 */
+	zfdb_br_send_due();
 	if (table)
 		zfdb_table_send_due(table);
-	/* what the bridge sends to the device finds its row there */
-	zfdb_br_send_due();
 }
 
 struct zfdb_dev_wish zfdb_dev_wished(const struct interface *ifp, vni_t vni,

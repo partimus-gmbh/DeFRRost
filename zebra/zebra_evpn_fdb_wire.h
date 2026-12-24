@@ -43,6 +43,8 @@ extern void zfdb_dev_kick_device(const struct interface *ifp);
 
 /* A kick, and the operation is sent at once: the bridge's row comes behind it */
 extern void zfdb_dev_write(const struct interface *ifp, vni_t vni, const struct ethaddr *mac);
+/* The same without a kick, if it is due: the bridge's row that leads there comes behind it */
+extern void zfdb_dev_send_first(const struct interface *ifp, vni_t vni, const struct ethaddr *mac);
 /* Send all that is due: something the rows name goes behind them */
 extern void zfdb_dev_send_due(void);
 

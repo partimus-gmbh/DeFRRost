@@ -817,7 +817,7 @@ static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 		    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) || zebra_evpn_mac_frozen(mac))
 			continue;
 		done = mac;
-		zebra_evpn_rem_mac_install(zevpn, mac, false /*was_static*/);
+		zebra_evpn_mac_fwd_changed(mac);
 	}
 	darr_free(rs);
 }

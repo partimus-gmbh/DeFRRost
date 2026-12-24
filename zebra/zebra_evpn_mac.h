@@ -95,8 +95,6 @@ struct zebra_mac {
 #define ZEBRA_MAC_IRB_MAC_ONLY 0x1000
 /* The IRB MAC belongs to an anycast set: every node has it */
 #define ZEBRA_MAC_IRB_ANYCAST 0x2000
-/* The dataplane holds the remote MAC static (sticky), see rem_mac_install */
-#define ZEBRA_MAC_REMOTE_DP_STATIC 0x4000
 /*
  * A remote router MAC read back from the kernel: r_vtep_ip is the
  * destination of its row, no next hop. The first next hop clears it.
@@ -269,10 +267,6 @@ static inline bool zebra_evpn_mac_in_use(struct zebra_mac *mac)
 struct hash *zebra_mac_db_create(const char *desc);
 uint32_t num_valid_macs(struct zebra_evpn *zevi);
 uint32_t num_dup_detected_macs(struct zebra_evpn *zevi);
-void zebra_evpn_rem_mac_net_entry_del(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
-				      const struct ipaddr *vtep_ip);
-int zebra_evpn_rem_mac_uninstall(struct zebra_evpn *zevi, struct zebra_mac *mac,
-				 bool force);
 /*
  * Duplicate address detection froze mac (freeze on, mac duplicate): a
  * remote one stays out of the kernel, a local one out of BGP, until
@@ -300,8 +294,6 @@ bool zebra_evpn_mac_for_bgp(const struct zebra_mac *mac);
 void zebra_evpn_mac_dad_release(struct zebra_evpn *zevpn, struct zebra_mac *mac);
 /* The freeze policy changed: mac follows it, as zebra_evpn_neigh_dad_policy(). */
 void zebra_evpn_mac_dad_policy(struct zebra_evpn *zevpn, struct zebra_mac *mac, bool old_freeze);
-int zebra_evpn_rem_mac_install(struct zebra_evpn *zevi, struct zebra_mac *mac,
-			       bool was_static);
 void zebra_evpn_deref_ip2mac(struct zebra_evpn *zevi, struct zebra_mac *mac);
 struct zebra_mac *zebra_evpn_mac_lookup(struct zebra_evpn *zevi,
 					const struct ethaddr *mac);
@@ -317,8 +309,6 @@ int zebra_evpn_macip_send_msg_to_client(uint32_t id, const struct ethaddr *macad
 void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *json);
 void zebra_evpn_print_mac_hash(struct hash_bucket *bucket, void *ctxt);
 void zebra_evpn_print_mac_hash_detail(struct hash_bucket *bucket, void *ctxt);
-int zebra_evpn_sync_mac_dp_install(struct zebra_mac *mac, bool set_inactive,
-				   bool force_clear_static, const char *caller);
 void zebra_evpn_mac_send_add_del_to_client(struct zebra_mac *mac,
 					   bool old_bgp_ready,
 					   bool new_bgp_ready);
