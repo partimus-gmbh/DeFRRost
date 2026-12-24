@@ -295,17 +295,23 @@ static bool call_device_lives(void *arg, ifindex_t ifindex, int64_t incarnation)
 	return incarnation && zevpn_dev_live_incarnation(ifindex) == incarnation;
 }
 
+/* The key of the MAC where the VNI is now, without an incarnation if it is nowhere */
+static struct zfdb_key key_of_vni(vni_t vni, const struct ethaddr *mac)
+{
+	const struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+	const struct zebra_l3vni *zl3vni = zevpn ? NULL : zl3vni_lookup(vni);
+	const struct zevpn_binding *binding = zevpn ? zevpn->binding
+						    : (zl3vni ? zl3vni->binding : NULL);
+
+	return binding ? key_at(binding, mac) : (struct zfdb_key){};
+}
+
 /* The place at which the VNI is now has told a remote FIB of the same row of the device */
 static bool told_elsewhere(const struct zfdb_key *key, const struct zfdb_br_told *told)
 {
-	const struct zebra_evpn *zevpn = zebra_evpn_lookup(told->vni);
-	const struct zebra_l3vni *zl3vni = zevpn ? NULL : zl3vni_lookup(told->vni);
+	const struct zfdb_key now = key_of_vni(told->vni, &key->mac);
 	const struct zfdb_br_obj *obj;
-	struct zfdb_key now;
 
-	if (!zevpn && !zl3vni)
-		return false;
-	now = key_at(zevpn ? zevpn->binding : zl3vni->binding, &key->mac);
 	if (!now.incarnation || zfdb_key_same(&now, key))
 		return false;
 	obj = zfdb_br_table_find(&br_rows.table, &now);
@@ -581,6 +587,15 @@ void zfdb_br_write(const struct zevpn_binding *binding, const struct ethaddr *ma
 
 	if (table && key.incarnation)
 		zfdb_table_write(table, &key);
+}
+
+void zfdb_br_send_first(vni_t vni, const struct ethaddr *mac)
+{
+	struct zfdb_table *table = table_get();
+	struct zfdb_key key = key_of_vni(vni, mac);
+
+	if (table && key.incarnation)
+		zfdb_br_table_send_first(table, &key);
 }
 
 void zfdb_br_kick_vlan(const struct interface *br_if, vlanid_t vlan)

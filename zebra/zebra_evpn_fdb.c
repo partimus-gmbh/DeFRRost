@@ -342,6 +342,7 @@ struct zfdb_dev_do zfdb_dev_step(struct zfdb_dev_obj *obj, const struct zfdb_dev
 			*obj = (struct zfdb_dev_obj){};
 		break;
 	case ZFDB_EV_SEND:
+	case ZFDB_EV_PASS:
 		base.same = zfdb_dev_wish_same(&obj->sent, &ev->wish);
 		break;
 	case ZFDB_EV_ANSWER:

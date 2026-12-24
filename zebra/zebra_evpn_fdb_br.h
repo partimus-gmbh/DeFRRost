@@ -10,7 +10,8 @@
  *
  * That needs a host's word to be told from an echo of zebra's write:
  *
- * - One operation of a key is out at a time.
+ * - One operation of a key is out at a time. One to the VXLAN port can be
+ *   passed by the next one: it writes no row that a host could have.
  * - The messages an operation causes are read in front of its answer.
  * - A key is open while an operation that can touch its row is out: its own,
  *   or one of the MAC at VLAN 0, a write without a VLAN reaches the row in
@@ -402,7 +403,7 @@ struct zfdb_br_event {
 	/* kick */
 	struct zfdb_br_place unlearn;
 	bool read_again;
-	/* send and stop: the wish, and the VXLAN ports of the L2 and the L3 instance */
+	/* send, pass and stop: the wish, and the VXLAN ports of the L2 and the L3 instance */
 	struct zfdb_br_wish wish;
 	ifindex_t vxlan[ZFDB_BR_BEFORE];
 	bool shared;
@@ -481,6 +482,11 @@ extern void zfdb_br_table_init(struct zfdb_table *table, const struct zfdb_br_ca
  */
 extern void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key,
 			       const struct zfdb_br_place *unlearn, bool read_again);
+/*
+ * The device's row goes behind this: send the wish now if the key is due, or
+ * if an operation is out that still leads to the VXLAN port.
+ */
+extern void zfdb_br_table_send_first(struct zfdb_table *table, const struct zfdb_key *key);
 /* A row on a VXLAN port that an earlier zebra wrote, and told a remote FIB of. Nothing is sent */
 extern void zfdb_br_table_take_in(struct zfdb_table *table, const struct zfdb_key *key,
 				  const struct zfdb_br_told *told);

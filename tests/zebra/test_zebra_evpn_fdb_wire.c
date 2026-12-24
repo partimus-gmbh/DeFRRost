@@ -1141,10 +1141,10 @@ static void both_in_turns(void)
 	zfdb_dev_kick_device(vx);
 	work();
 	result("turns: what nobody waits for is out all the same", n_asked == out);
-	while (n_asked >= ZFDB_OUT_MAX)
+	while (n_asked > ZFDB_OUT_MAX - ZFDB_OUT_EACH)
 		answer_first();
 	work();
-	result("turns: such an answer makes room", n_asked >= ZFDB_OUT_MAX);
+	result("turns: such an answer makes room", n_asked == ZFDB_OUT_MAX);
 	for (unsigned int i = 0; i < 10 && n_asked; i++) {
 		answer();
 		work();
@@ -1165,7 +1165,7 @@ static void both_in_turns(void)
 		       dplane_ctx_get_op(asked[1]) == DPLANE_OP_FDB_DEV_SET);
 	work();
 	result("turns: the others wait for their turn",
-	       n_asked >= ZFDB_OUT_MAX && n_asked <= ZFDB_OUT_MAX + 1);
+	       n_asked > ZFDB_OUT_MAX - ZFDB_OUT_EACH && n_asked <= ZFDB_OUT_MAX);
 	route_goes();
 	for (unsigned int i = 0; i < 10 && n_asked; i++) {
 		answer();

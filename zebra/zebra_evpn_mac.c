@@ -314,8 +314,10 @@ static void zebra_evpn_mac_write(struct zebra_mac *mac)
 	zebra_evpn_mac_reached_by(mac);
 	if (!mac->zevpn->binding)
 		return;
-	zfdb_dev_write(mac->zevpn->binding->vxlan_if, mac->zevpn->vni, &mac->macaddr);
+	/* the bridge's row has the device's in front of it if it comes, and behind it if it goes */
+	zfdb_dev_kick(mac->zevpn->binding->vxlan_if, mac->zevpn->vni, &mac->macaddr);
 	zfdb_br_write(mac->zevpn->binding, &mac->macaddr);
+	zfdb_dev_send_first(mac->zevpn->binding->vxlan_if, mac->zevpn->vni, &mac->macaddr);
 }
 
 /* A row of the VXLAN device has the mark too, also that of a local MAC */

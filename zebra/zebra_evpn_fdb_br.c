@@ -640,7 +640,7 @@ bool zfdb_br_places_hold(struct zfdb_br_obj *obj,
 			 bool (*holds)(void *arg, const struct zfdb_br_place *place), void *arg)
 {
 	struct zfdb_br_place *places[] = { &obj->own, &obj->before[0], &obj->before[1],
-					   &obj->unlearn };
+					   &obj->unlearn, &obj->unlearn_out };
 
 	for (unsigned int i = 0; i < array_size(places); i++)
 		if (places[i]->port && !holds(arg, places[i]))
@@ -729,6 +729,14 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 			obj->own = no_place;
 		}
 		break;
+	case ZFDB_EV_PASS:
+		/*
+		 * The words about an access port are judged by the operation that
+		 * is out: only one that writes no such row can be passed.
+		 */
+		base.same = obj->sent.want != ZFDB_BR_NET ||
+			    zfdb_br_wish_same(&obj->sent, &ev->wish);
+		break;
 	case ZFDB_EV_QUEUED:
 		if (queued)
 			obj_queued(obj, ev);
@@ -752,6 +760,9 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 
 	todo.base = zfdb_step(&obj->base, &base);
 
+	/* whether the port was unlearned is not heard any more */
+	if (todo.send && ev->kind == ZFDB_EV_PASS && !obj->unlearn.port)
+		obj->unlearn = obj->unlearn_out;
 	if (todo.send)
 		obj_send(obj, ev, &todo);
 	if (ev->kind == ZFDB_EV_KICK && obj->state != ZFDB_NONE && obj->state != ZFDB_STOPPED) {
@@ -810,7 +821,8 @@ static void br_step(struct zfdb_entry *entry, const struct zfdb_event *ev, struc
 	struct zfdb_br_event plain = {};
 
 	/* those made below come with what there is beside the common part */
-	if (ev->kind == ZFDB_EV_SEND || ev->kind == ZFDB_EV_STOP || ev->kind == ZFDB_EV_ANSWER) {
+	if (ev->kind == ZFDB_EV_SEND || ev->kind == ZFDB_EV_PASS || ev->kind == ZFDB_EV_STOP ||
+	    ev->kind == ZFDB_EV_ANSWER) {
 		*container_of(todo, struct zfdb_br_do, base) =
 			zfdb_br_step(br_obj(entry), container_of(ev, struct zfdb_br_event, base));
 		return;
@@ -901,6 +913,17 @@ void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key,
 		br_obj(entry)->unlearn = *unlearn;
 	br_obj(entry)->read_again |= read_again;
 	table->calls->wake(table->arg);
+}
+
+void zfdb_br_table_send_first(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	const struct zfdb_br_obj *obj = entry ? br_obj(entry) : NULL;
+
+	if (obj && obj->state == ZFDB_OUT && obj->sent.want == ZFDB_BR_NET)
+		br_send(table, entry, ZFDB_EV_PASS);
+	else
+		zfdb_table_send_key(table, key);
 }
 
 void zfdb_br_table_take_in(struct zfdb_table *table, const struct zfdb_key *key,

@@ -176,6 +176,8 @@ static struct zfdb_dev_wish call_wish(void *arg, const struct zfdb_key *key)
 static uint32_t call_send(void *arg, const struct zfdb_key *key, const struct zfdb_dev_wish *wish,
 			  bool ours)
 {
+	if (wish->to == ZFDB_DEV_TO_NONE)
+		zfdb_br_send_first(key->vni, &key->mac);
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("device row of MAC %pEA VNI %u on %u: VTEP %pIA group %u%s%s",
 			   &key->mac, key->vni, key->ifindex, &wish->vtep, wish->group,
@@ -557,12 +559,15 @@ void zfdb_dev_stop(void)
 {
 	struct zfdb_table *table = table_get();
 
-	/* the last words, all of them: no turn comes any more */
+	/*
+	 * The last words, all of them: no turn comes any more. A bridge's row
+	 * that leads to a device goes in front of the device's.
+	 */
+	zfdb_br_stop();
 	if (table)
 		zfdb_table_stop(table);
 	sending_ends();
 	event_cancel(&dev_rows.turn);
-	zfdb_br_stop();
 }
 
 void zfdb_dev_terminate(void)

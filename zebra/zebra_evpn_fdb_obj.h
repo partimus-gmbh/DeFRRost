@@ -96,6 +96,8 @@ enum zfdb_event_kind {
 	ZFDB_EV_KICK,
 	/* the caller sends what is due and has read the wish */
 	ZFDB_EV_SEND,
+	/* the same behind the operation that is out: its answer is not waited for any more */
+	ZFDB_EV_PASS,
 	/* what came of a send: the operation's number, 0 if it was not queued */
 	ZFDB_EV_QUEUED,
 	ZFDB_EV_ANSWER,
@@ -117,9 +119,9 @@ struct zfdb_event {
 	 * goes behind that. Else its answer is not waited for any more.
 	 */
 	bool waits;
-	/* send and stop: nothing may be sent for the key now */
+	/* send, pass and stop: nothing may be sent for the key now */
 	bool asleep;
-	/* send: the wish is the one that was sent last */
+	/* send and pass: the wish is the one that was sent last */
 	bool same;
 	/* queued and answer */
 	uint32_t request;
@@ -259,6 +261,8 @@ extern void zfdb_table_stop(struct zfdb_table *table);
  * kernel that it causes. A turn has as many keys at most, so it ends soon.
  */
 #define ZFDB_OUT_MAX 1000
+/* A row that is sent can take one of the other table along in front */
+#define ZFDB_OUT_EACH 2
 
 struct zfdb_turns_calls {
 	/* how many are out of both tables, with those whose answer nobody waits for */
@@ -280,14 +284,15 @@ struct zfdb_turns {
 
 /*
  * Something is due, or an answer has come and there is room: plan a turn if
- * one is needed. While none is planned and something is due, as many as
- * out_max are out, so an answer will come and ask again.
+ * one is needed. While none is planned and something is due, there is no room
+ * for a row and the one it takes along, so an answer will come and ask again.
  */
 extern void zfdb_turns_look(struct zfdb_turns *turns);
 /*
  * One turn. The bridge's rows go first: one that leads to a device takes the
  * device's row along in front, by the caller's send. What is left of the
- * device's are rows that end, no bridge sends there any more.
+ * device's are rows that end. In front of one the caller sends the bridge's
+ * once more if it is out and leads there: no bridge sends there any more.
  */
 extern void zfdb_turns_take(struct zfdb_turns *turns);
 /*
