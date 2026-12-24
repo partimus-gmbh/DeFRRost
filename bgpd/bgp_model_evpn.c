@@ -2993,11 +2993,9 @@ void bgp_model_evpn_vni_json(vni_t vni, json_object *json)
 	json_object_boolean_add(json, "replayPending", bd->replay_pending != 0);
 }
 
-bool bgp_model_evpn_ipvrf_declared(vrf_id_t vrf_id)
+bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp)
 {
-	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
-
-	return vrf && mevpn_ipvrf_find(vrf->name);
+	return mevpn_ipvrf_of(bgp) != NULL;
 }
 
 int bgp_model_evpn_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_rmac,

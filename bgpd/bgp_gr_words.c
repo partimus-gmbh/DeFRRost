@@ -29,7 +29,7 @@ DEFINE_MTYPE_STATIC(BGPD, BGP_GR_ITEM, "BGP graceful restart queue item");
 bool bgp_gr_evpn_tenant(const struct bgp *bgp)
 {
 	return bgp->inst_type != BGP_INSTANCE_TYPE_VIEW &&
-	       (bgp->l3vni || bgp_model_evpn_ipvrf_declared(bgp->vrf_id));
+	       (bgp->l3vni || bgp_model_evpn_ipvrf_declared(bgp));
 }
 
 /* What bgp says by itself of its routes over a restart. */

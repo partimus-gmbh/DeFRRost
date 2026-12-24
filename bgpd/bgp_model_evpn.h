@@ -70,11 +70,11 @@ struct evpn_bd;
 extern bool bgp_model_evpn_vni_live(vni_t vni);
 
 /*
- * Whether an IP-VRF is declared for the VRF of vrf_id (model mode, by the
- * VRF's name). zebra's L3VNI messages of another VRF are dropped: the model
- * never makes an instance on zebra's word (no BGP_VRF_AUTO).
+ * Whether an IP-VRF is declared for the VRF of bgp, by the VRF's name: its
+ * number is unknown until zebra names the VRF, which can be behind the load.
+ * Only a commit changes the answer.
  */
-extern bool bgp_model_evpn_ipvrf_declared(vrf_id_t vrf_id);
+extern bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp);
 
 /*
  * The IP-VRF of a vrf entry (its l3vpn/domain/evpn with an l3vni) is an object of
