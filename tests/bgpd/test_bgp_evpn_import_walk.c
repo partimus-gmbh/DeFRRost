@@ -951,7 +951,7 @@ static void unreachable_set(uint8_t to)
 static void policy_set(uint8_t to)
 {
 	struct bgp_filter *filter = &from->filter[AFI_L2VPN][SAFI_EVPN];
-	static char name[] = "IMPORT";
+	static const char name[] = "IMPORT";
 	struct route_map_index *index;
 
 	if (now.policy == to)
@@ -1238,6 +1238,9 @@ static void no_domain_set(uint8_t to)
 
 static bool tree_committed(bool with_red)
 {
+	static const char red_bgp[] = ",\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
+				      "\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\","
+				      "\"evpn\":{\"l3vni\":4000," IMPORT_RT "}}]}";
 	char tree[2048];
 
 	snprintfrr(tree, sizeof(tree),
@@ -1254,10 +1257,7 @@ static bool tree_committed(bool with_red)
 		   "\"name\":\"BLUE\",\"linux-vrf\":\"BLUE\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
 		   "\"autonomous-system\":65001},\"frr-services:l3vpn\":{"
 		   "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001," IMPORT_RT "}}]}}]}",
-		   with_red ? ",\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
-			      "\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\","
-			      "\"evpn\":{\"l3vni\":4000," IMPORT_RT "}}]}"
-			    : "");
+		   with_red ? red_bgp : "");
 	return model_committed(tree);
 }
 
