@@ -4860,6 +4860,28 @@ static enum bgp_gr_table_hold bgp_gr_table_hold_get(struct bgp *bgp, afi_t afi, 
 	return bgp_gr_table_hold(&table);
 }
 
+/* Whether a table with imports of EVPN routes waits, for EVPN or for more. */
+static bool bgp_gr_evpn_imports_wait(void)
+{
+	const struct listnode *node;
+	const struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			continue;
+		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			const struct graceful_restart_info *gr_info =
+				&bgp->gr_info[afi][SAFI_UNICAST];
+
+			if (gr_info->af_enabled && !gr_info->route_sync_tier2 &&
+			    bgp_gr_holds_evpn_imports(bgp, afi, SAFI_UNICAST))
+				return true;
+		}
+	}
+
+	return false;
+}
+
 /*
  * The one place where a wait opens: that of a table for its neighbors, or that
  * of the second tier for the multihop ones. bgp_gr_wait_opens() says whether
@@ -4872,7 +4894,7 @@ bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opene
 		      bool neighbors)
 {
 	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
-	const struct bgp_gr_wait wait = {
+	struct bgp_gr_wait wait = {
 		.opened = gr_info->af_enabled,
 		.first_tier_over = gr_info->select_defer_over,
 		.first_timer_runs = event_is_scheduled(gr_info->t_select_deferral),
@@ -4882,6 +4904,14 @@ bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opene
 		.own_wait_to_come = bgp_gr_own_wait_to_come(bgp, afi, safi),
 	};
 	const bool second = opener == BGP_GR_OPENER_SECOND_TIER;
+
+	if (opener == BGP_GR_OPENER_EVPN_ROLE) {
+		const struct bgp_gr_awaited awaited = bgp_gr_awaited(bgp, afi, safi);
+
+		wait.owing = awaited.direct || awaited.multihop;
+		wait.unsaid = gr_info->zebra_word.state != BGP_GR_WORD_NONE;
+		wait.imports_wait = bgp_gr_evpn_imports_wait();
+	}
 
 	/* no wait opens in an instance that ends, it would have no timer */
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||

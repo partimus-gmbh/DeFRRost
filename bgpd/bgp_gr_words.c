@@ -564,7 +564,11 @@ void bgp_gr_words_ask(void)
 void bgp_gr_commit_ends(void)
 {
 	struct listnode *node, *nnode;
-	struct bgp *bgp;
+	struct bgp *bgp = bgp_get_evpn();
+
+	/* in front of every table that ends: those with imports look at it then */
+	if (bgp)
+		(void)bgp_gr_wait_open(bgp, AFI_L2VPN, SAFI_EVPN, BGP_GR_OPENER_EVPN_ROLE, true);
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
