@@ -1084,7 +1084,7 @@ static void cases(void)
 	check("RED gone, a commit takes bd100 down with wrong VRF",
 	      !live(100) && !strcmp(reason(100), "wrong VRF"));
 	nrequests = 0;
-	bgp_model_evpn_vrf_known(red(RED_ID));
+	bgp_model_evpn_vrf_changed(red(RED_ID));
 	check("RED known again asks bd100's replay, the reason is gone",
 	      asked_l2(100) == 1 && !strcmp(reason(100), "none"));
 	asked_before = nrequests;
@@ -1114,7 +1114,7 @@ static void cases(void)
 	reconnect();
 	check("zebra connected again ends bd200's wrong VRF at once", !strcmp(reason(200), "none"));
 	nrequests = 0;
-	bgp_model_evpn_vrf_known(vrf_lookup_by_name("RED"));
+	bgp_model_evpn_vrf_changed(vrf_lookup_by_name("RED"));
 	check("RED's enable then asks nothing of bd200", asked_l2(200) == 0);
 
 	fresh();
@@ -1123,7 +1123,7 @@ static void cases(void)
 	check("an add naming a VRF bgpd does not know is wrong VRF",
 	      !live(100) && !strcmp(reason(100), "wrong VRF"));
 	nrequests = 0;
-	bgp_model_evpn_vrf_known(red(OTHER_ID));
+	bgp_model_evpn_vrf_changed(red(OTHER_ID));
 	check("RED made with that id asks bd100's replay", asked_l2(100) == 1);
 	red_delete();
 	commit();

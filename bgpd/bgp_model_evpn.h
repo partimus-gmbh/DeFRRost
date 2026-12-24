@@ -118,11 +118,11 @@ extern void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf);
 extern void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf);
 
 /*
- * bgpd learnt the id of vrf (model mode, any VRF, with or without an
- * instance): a bridge domain refused because zebra's add named a VRF id
- * bgpd did not know yet asks for its replay again.
+ * What bgpd knows of vrf changed (any VRF, with or without an instance):
+ * zebra's last add of each bridge domain of that VRF is looked at again,
+ * and one refused that fits now asks for its replay.
  */
-extern void bgp_model_evpn_vrf_known(const struct vrf *vrf);
+extern void bgp_model_evpn_vrf_changed(const struct vrf *vrf);
 
 /*
  * The index of the auto RD of the IP-VRF of bgp_vrf, both modes: classic,

@@ -536,31 +536,51 @@ static bool mevpn_vrf_is_own(const struct mevpn_bd *bd, vrf_id_t vrf_id)
 	return vrf && !strcmp(vrf->name, bd->vrf);
 }
 
-/*
- * zebra's observation fits bd: no SVI (L2 only, any VRF), or an SVI in a
- * VRF of the tenant's name. Else the detail says why.
- */
-static bool mevpn_compatible(struct mevpn_bd *bd)
+/* The verdict on the SVI of zebra's last add of bd, from the VRFs bgpd has now. */
+static enum bgp_evpn_bd_svi mevpn_svi(const struct mevpn_bd *bd)
 {
-	const struct vrf *vrf;
+	const struct vrf *vrf = vrf_lookup_by_id(bd->tenant_vrf_id);
+	struct bgp_evpn_bd_svi_in in = {
+		.svi = bd->svi_ifindex,
+		.vrf_id = bd->tenant_vrf_id,
+		.vrf = vrf ? vrf->name : NULL,
+		.own = bd->vrf,
+		.own_there = vrf_lookup_by_name(bd->vrf),
+	};
 
-	if (!bd->svi_ifindex || mevpn_vrf_is_own(bd, bd->tenant_vrf_id))
+	return bgp_evpn_bd_svi_judge(&in);
+}
+
+/* zebra's observation fits bd: it is published from it. */
+static bool mevpn_compatible(const struct mevpn_bd *bd)
+{
+	switch (mevpn_svi(bd)) {
+	case BGP_EVPN_BD_SVI_FITS:
+	case BGP_EVPN_BD_SVI_AWAY:
 		return true;
-	vrf = vrf_lookup_by_id(bd->tenant_vrf_id);
-	snprintfrr(bd->detail, sizeof(bd->detail), "its SVI is in VRF %s, the tenant's VRF is %s",
-		   vrf ? vrf->name : "unknown", bd->vrf);
+	case BGP_EVPN_BD_SVI_DOUBT:
+	case BGP_EVPN_BD_SVI_WRONG:
+		break;
+	}
 	return false;
 }
 
 /*
  * The reason shown of bd: the binding first (an object zebra binds into
- * another VRF is not live, the detail is mevpn_compatible()'s), then the
- * RD (an object without it is live and originates nothing).
+ * another VRF is not live), then the RD (an object without it is live and
+ * originates nothing). With its detail.
  */
 static enum mevpn_reason mevpn_reason_of(struct mevpn_bd *bd)
 {
-	if (bd->bind.bind == BGP_EVPN_BD_INCOMPATIBLE)
+	const struct vrf *vrf;
+
+	if (bd->bind.bind == BGP_EVPN_BD_INCOMPATIBLE) {
+		vrf = vrf_lookup_by_id(bd->tenant_vrf_id);
+		snprintfrr(bd->detail, sizeof(bd->detail),
+			   "its SVI is in VRF %s, the tenant's VRF is %s",
+			   vrf ? vrf->name : "unknown", bd->vrf);
 		return MEVPN_WRONG_VRF;
+	}
 	if (!mevpn_rd_holds(bd)) {
 		snprintfrr(bd->detail, sizeof(bd->detail), "its RD %s is held by %s",
 			   bd->conflict_rd, bd->conflict_holder);
@@ -3016,7 +3036,7 @@ void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf)
 		mevpn_ipvrf_request(ip);
 }
 
-void bgp_model_evpn_vrf_known(const struct vrf *vrf)
+void bgp_model_evpn_vrf_changed(const struct vrf *vrf)
 {
 	struct mevpn_bd *bd;
 	struct mevpn_at at;
@@ -3028,7 +3048,6 @@ void bgp_model_evpn_vrf_known(const struct vrf *vrf)
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
 		if (bd->bind.bind != BGP_EVPN_BD_INCOMPATIBLE || strcmp(bd->vrf, vrf->name))
 			continue;
-		/* zebra's add named the VRF's id before bgpd knew it: asked again */
 		at = mevpn_at_of(base, bd);
 		mevpn_evaluate(bd, &at);
 		if (bd->replay_wanted)

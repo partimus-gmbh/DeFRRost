@@ -19,8 +19,7 @@
 #ifndef _FRR_BGP_EVPN_BD_BIND_H
 #define _FRR_BGP_EVPN_BD_BIND_H
 
-#include <stdbool.h>
-#include <stdint.h>
+#include "vrf.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -119,6 +118,35 @@ extern struct bgp_evpn_bd_bind_out bgp_evpn_bd_bind_step(struct bgp_evpn_bd_bind
 
 /* The value is a publication: present or stale. */
 extern bool bgp_evpn_bd_bind_published(enum bgp_evpn_bd_bind bind);
+
+/* What the VRF of the SVI in zebra's last add means for the bridge domain. */
+enum bgp_evpn_bd_svi {
+	/* no SVI, or an SVI in the bridge domain's VRF */
+	BGP_EVPN_BD_SVI_FITS = 0,
+	/* the bridge domain's VRF is missing: its SVI cannot be right anywhere */
+	BGP_EVPN_BD_SVI_AWAY,
+	/*
+	 * outside of the VRF, which is there: where the kernel puts an SVI
+	 * whose VRF goes, and where one is before it is put into its VRF
+	 */
+	BGP_EVPN_BD_SVI_DOUBT,
+	/* in another VRF */
+	BGP_EVPN_BD_SVI_WRONG,
+};
+
+struct bgp_evpn_bd_svi_in {
+	/* zebra's last add names an SVI, and the number of its VRF */
+	bool svi;
+	vrf_id_t vrf_id;
+	/* the VRF zebra has under that number now, NULL: none */
+	const char *vrf;
+	/* the bridge domain's VRF, and whether zebra has it now */
+	const char *own;
+	bool own_there;
+};
+
+/* The verdict on an SVI, from what holds now. */
+extern enum bgp_evpn_bd_svi bgp_evpn_bd_svi_judge(const struct bgp_evpn_bd_svi_in *in);
 
 #ifdef __cplusplus
 }

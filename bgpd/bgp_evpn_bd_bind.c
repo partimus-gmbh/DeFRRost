@@ -5,7 +5,16 @@
 
 /* A bridge domain's binding to zebra, see bgp_evpn_bd_bind.h. */
 
+#include <zebra.h>
+
 #include "bgpd/bgp_evpn_bd_bind.h"
+
+enum bgp_evpn_bd_svi bgp_evpn_bd_svi_judge(const struct bgp_evpn_bd_svi_in *in)
+{
+	if (!in->svi || (in->vrf && !strcmp(in->vrf, in->own)))
+		return BGP_EVPN_BD_SVI_FITS;
+	return BGP_EVPN_BD_SVI_WRONG;
+}
 
 bool bgp_evpn_bd_bind_published(enum bgp_evpn_bd_bind bind)
 {
