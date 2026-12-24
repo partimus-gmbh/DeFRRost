@@ -2376,8 +2376,9 @@ static const struct {
 	    .local = true,
 	    .evi = true },
 	  .queued = true },
+	/* the segment stays in RED by its EVI here when its only VTEP goes, and its group ends */
 	{ "bypass",
-	  { .there = { 1, 1, 1, 1 },
+	  { .there = { [FIRST] = 1, [FIRST_AD] = 1 },
 	    .mac = { MAC_FIRST, MAC_SECOND },
 	    .sent_mac = MAC_FIRST,
 	    .local = true,
