@@ -163,12 +163,14 @@ def test_routes_of_the_tenant(tgen, case):
     settings(r3, evpn, neighbors, tenant, neighbor)
     fabric_is_whole(tgen, segment=False)
     poll(lambda: routes_of_r1(r3), everything, "r3 before the stop", count=90)
-    assert retention(r3, "red") == says
+    said = retention(r3, "red")
 
     kill(r3, "bgpd")
+    stopped = True
     try:
         if says == "none":
             poll(lambda: routes_of_r1(r3), [], "r3 without bgpd", count=20)
+            assert said == says
             return
         streams = [
             Stream(h3, target[family], SECONDS)
@@ -178,8 +180,10 @@ def test_routes_of_the_tenant(tgen, case):
         lost = {stream.what: stream.lost() for stream in streams}
         assert routes_of_r1(r3) == everything, "r3 without bgpd"
         assert all(gone <= LOST for gone, _ in lost.values()), "lost: %s" % lost
+        assert said == says
         customer(tgen, False)
         h1_is_there(r1, False)
+        stopped = False
         begin(r3, "bgpd")
         poll(lambda: routes_of_r1(r3), [], "r3 with bgpd again", count=60)
         poll(lambda: words_owed(r3), [], "r3: what red still waits for", count=30)
@@ -188,7 +192,7 @@ def test_routes_of_the_tenant(tgen, case):
     finally:
         customer(tgen, True)
         h1_is_there(r1, True)
-        if says == "none":
+        if stopped:
             begin(r3, "bgpd")
 
 
