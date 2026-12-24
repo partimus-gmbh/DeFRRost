@@ -705,6 +705,79 @@ static bool own_subnet_waits_for_nothing(void)
 	return good;
 }
 
+/* Where a gateway of the own subnet of its route, that of the first device, is found. */
+enum own_gateway { ON_LINK, IN_A_WIDER_SUBNET, IN_ONE_ADDED, NOWHERE, OWN_GATEWAYS };
+static const char *const own_gateways[OWN_GATEWAYS] = {
+	"on link over a device that comes",
+	"in a wider subnet of a device that comes",
+	"in a wider subnet that is added to its own device",
+	"nowhere else",
+};
+
+static void wider_subnet(enum device device, bool comes)
+{
+	struct ipaddr addr;
+
+	assert(str2ipaddr(V6 ? "2001:db8::1" : "192.0.0.1", &addr) == 0);
+	if (V6 && comes)
+		connected_add_ipv6(devices[device], 0, &addr.ipaddr_v6, NULL, 32, NULL, 0);
+	else if (V6)
+		connected_delete_ipv6(devices[device], &addr.ipaddr_v6, NULL, 32);
+	else if (comes)
+		connected_add_ipv4(devices[device], 0, &addr.ipaddr_v4, 16, NULL, NULL, 0);
+	else
+		connected_delete_ipv4(devices[device], 0, &addr.ipaddr_v4, 16, NULL);
+}
+
+/*
+ * The route is for a subnet that is connected, by a gateway in it that zebra
+ * finds no way to but by that subnet. Then a way comes, and after it the subnet
+ * goes: the route takes its place.
+ */
+static bool own_subnet_goes(enum own_gateway where)
+{
+	enum device over = where == IN_ONE_ADDED ? A : B;
+	struct nexthop_group nhg = {};
+	struct route_entry *re;
+	struct nexthop *nexthop;
+	bool good;
+
+	assert(str2prefix(subnets[V6], &subject));
+	if (over == B)
+		link_changes(B, false);
+	assert(rest());
+
+	nexthop = gateway_on(A);
+	nexthop->type = V6 ? NEXTHOP_TYPE_IPV6_IFINDEX : NEXTHOP_TYPE_IPV4_IFINDEX;
+	nexthop->ifindex = IFINDEX(over);
+	if (where == ON_LINK)
+		SET_FLAG(nexthop->flags, NEXTHOP_FLAG_ONLINK);
+	nexthop_group_add_sorted(&nhg, nexthop);
+	re = zebra_rib_route_entry_new(VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 0, 0, RT_TABLE_MAIN, 0, 0,
+				       20, 0);
+	rib_add_multipath(afi, SAFI_UNICAST, &subject, NULL, re, &nhg, false, false);
+	nexthops_free(nhg.nexthop);
+	assert(rest());
+
+	if (where == IN_A_WIDER_SUBNET || where == IN_ONE_ADDED)
+		wider_subnet(over, true);
+	if (over == B)
+		link_changes(B, true);
+	assert(rest());
+	address(A, addresses[V6][A], false);
+	good = rest() && goes_by(where == NOWHERE ? 0 : DEVICE_BIT(over));
+
+	address(A, addresses[V6][A], true);
+	if (where == IN_A_WIDER_SUBNET || where == IN_ONE_ADDED)
+		wider_subnet(over, false);
+	rib_delete(afi, SAFI_UNICAST, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 0, &subject, NULL, NULL, 0,
+		   RT_TABLE_MAIN, 0, 0, false);
+	assert(rest());
+	kernel.route.there = false;
+	assert(str2prefix(subjects[V6], &subject));
+	return good;
+}
+
 /* It sends the route again after the map changed, zebra has not looked at the old one since. */
 static bool sent_again_when_denied(void)
 {
@@ -1202,6 +1275,7 @@ static void says(const char *mode, const char *what, bool good)
 
 static void every_case(const char *mode)
 {
+	enum own_gateway where;
 	enum comes comes;
 	char what[128];
 
@@ -1232,6 +1306,11 @@ static void every_case(const char *mode)
 	says(mode, "sent again without the denied one", taken_back_while_denied());
 	says(mode, "for the gateway's own subnet, another link flaps",
 	     own_subnet_waits_for_nothing());
+	for (where = 0; where < OWN_GATEWAYS; where++) {
+		snprintfrr(what, sizeof(what), "the gateway's own subnet goes, it is %s",
+			   own_gateways[where]);
+		says(mode, what, own_subnet_goes(where));
+	}
 	/* a daemon's group is an object */
 	if (!kernel.objects)
 		return;
