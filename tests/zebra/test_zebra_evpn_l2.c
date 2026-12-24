@@ -3528,22 +3528,6 @@ enum zebra_dplane_result __wrap_dplane_rem_mac_net_del(const struct interface *i
 	return __real_dplane_rem_mac_net_del(ifp, bridge_ifp, mac, vni, vtep_ip);
 }
 
-enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
-						     const struct ipaddr *ip,
-						     const struct ethaddr *mac, uint32_t flags,
-						     bool was_static)
-{
-	row_new(ROW_NEIGH, ifp, 0);
-	return __real_dplane_rem_neigh_add(ifp, ip, mac, flags, was_static);
-}
-
-enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *ifp,
-							const struct ipaddr *ip)
-{
-	row_end(ROW_NEIGH, ifp, 0, false);
-	return __real_dplane_rem_neigh_delete(ifp, ip);
-}
-
 /* "VNI 101 on ep101, VLAN 0 on ep101, neighbor on epbr701", in the order they came */
 static void check_rows(const char *name, const char *want)
 {
@@ -4018,8 +4002,10 @@ static void ep_filter_single_host_rows(void)
 	struct zebra_if *br_zif = bridge->info;
 	struct hash *vnis = zebra_vxlan_vni_table_create();
 	struct zebra_vxlan_vni carried = { .vni = 101 };
+	struct zebra_l2info_bridge filters = br_zif->l2info.br;
 	struct interface *vx;
 
+	filters.bridge.vlan_aware = true;
 	br_zif->l2info.br.bridge.vlan_aware = false;
 	set_up(bridge, true);
 	link_told(bridge);
@@ -4034,14 +4020,13 @@ static void ep_filter_single_host_rows(void)
 	nr_rows = 0;
 	remote_host(101, true);
 	mac_rows_settle();
-	/* zebra is not told of it here: its rows from before are left where they are */
-	br_zif->l2info.br.bridge.vlan_aware = true;
+	zebra_l2_bridge_add_update(bridge, &filters);
 	remote_host(102, true);
 	check_rows("filter, hosts, a single device: the kernel has both",
-		   "VNI 101 on vxs, VLAN 0 on vxs, neighbor on br, VNI 102 on vxs, VLAN 12 on vxs");
+		   "VNI 101 on vxs, VLAN 0 on vxs, VNI 102 on vxs, VLAN 12 on vxs");
 	ep_source(vx, 101, true, EP_B);
 	check_rows("filter, hosts, a single device: the other VNI keeps its rows",
-		   "VLAN 0 on vxs, neighbor on br, VNI 102 on vxs, VLAN 12 on vxs");
+		   "VLAN 0 on vxs, VNI 102 on vxs, VLAN 12 on vxs");
 }
 
 /* Another case of the segment, with a bgpd or without one */

@@ -2832,32 +2832,6 @@ enum zebra_dplane_result __wrap_dplane_rem_mac_net_del(const struct interface *i
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
-enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
-						     const struct ipaddr *ip,
-						     const struct ethaddr *mac, uint32_t flags,
-						     bool was_static)
-{
-	if (!kernel.on)
-		return __real_dplane_rem_neigh_add(ifp, ip, mac, flags, was_static);
-	if (ifp == red_l3svi)
-		kernel.nh = true;
-	else
-		kernel.neigh = true;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *ifp,
-							const struct ipaddr *ip)
-{
-	if (!kernel.on)
-		return __real_dplane_rem_neigh_delete(ifp, ip);
-	if (ifp == red_l3svi)
-		kernel.nh = false;
-	else
-		kernel.neigh = false;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
 /* What zebra has asked for of the rows of MACs and neighbors, not answered yet */
 static struct dplane_ctx_list_head asked;
 

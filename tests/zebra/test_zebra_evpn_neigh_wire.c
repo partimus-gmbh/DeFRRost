@@ -905,6 +905,35 @@ static void svi_moves(void)
 	}
 }
 
+static void device_ends(const struct interface *ifp)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_DELETE);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, ifp->name);
+	dplane_ctx_set_ifindex(ctx, ifp->ifindex);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	zevpn_dev_intake(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/* The SVI is deleted and made again: no row of the old device is one of the new one's */
+static void svi_anew(void)
+{
+	tenant_on_svi10();
+	route_in(evpn, 1, &mac_a, 0);
+	next_hop(3, &mac_c, true);
+	settle();
+	device_ends(svi10);
+	memset(kernel, 0, sizeof(kernel));
+	device_told(svi10);
+	settle();
+	zebra_vxlan_svi_up(svi10, br);
+	settle();
+	rows("an SVI of both is made again", "svi10 1 remote a, svi10 3 remote c");
+}
+
 /* The device ends with a write out, and another one gets its number */
 static void index_again(void)
 {
@@ -914,17 +943,7 @@ static void index_again(void)
 	work();
 	svi10->flags = 0;
 	zevpn_set_svi(evpn->binding, NULL);
-	{
-		struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
-
-		dplane_ctx_set_op(ctx, DPLANE_OP_INTF_DELETE);
-		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
-		dplane_ctx_set_ifname(ctx, svi10->name);
-		dplane_ctx_set_ifindex(ctx, svi10->ifindex);
-		dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
-		zevpn_dev_intake(ctx);
-		dplane_ctx_fini(&ctx);
-	}
+	device_ends(svi10);
 	((struct zebra_if *)svi10->info)->l2info.vl.vid = 40;
 	device_told(svi10);
 	answer_all();
@@ -1110,6 +1129,7 @@ int main(int argc, char **argv)
 		alone(gateway_lets_go_late);
 		alone(gateway_lets_go_first);
 		alone(svi_moves);
+		alone(svi_anew);
 		alone(index_again);
 		alone(old_row_and_route);
 		orders("HCTO", 0);
