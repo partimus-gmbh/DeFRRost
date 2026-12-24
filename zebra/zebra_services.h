@@ -236,21 +236,16 @@ extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
 extern bool zsvc_vni_arp_nd_honor_immutable(vni_t vni);
 
 /*
- * A client's protodown request for ifp (reason on or off): true if a vrrp
- * set holds the device's protodown, which records the request and applies
- * it when it lets the device go. false: the request is the client's to make.
+ * Whether a pass over the devices of the sets is about to run. What it is due
+ * for can be the end of a set's service: until it ran, no device is let go.
  */
-extern bool zebra_services_protodown_client(struct interface *ifp, uint32_t reason, bool on);
-/* The kernel reports whether FRR's protodown reason is set on ifp. */
-extern void zebra_services_protodown_seen(struct interface *ifp, bool frr_reason);
+extern bool zebra_services_pass_due(void);
 
 struct zebra_dplane_ctx;
 /* The result of a request for the bridge's own entry of a MAC (DPLANE_MAC_BRIDGE_LOCAL). */
 extern void zebra_services_bridge_local_result(struct zebra_dplane_ctx *ctx);
 /* The result of an address request (DPLANE_OP_ADDR_INSTALL or _UNINSTALL). */
 extern void zebra_services_addr_result(struct zebra_dplane_ctx *ctx);
-/* The result of a protodown request made with a request id. */
-extern void zebra_services_protodown_result(struct interface *ifp, struct zebra_dplane_ctx *ctx);
 /* The kernel added (present) or deleted the address p of ifp, with its ZEBRA_IFA_* flags. */
 extern void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present,
 				     uint32_t flags);

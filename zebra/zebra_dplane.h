@@ -1133,11 +1133,11 @@ enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
  */
 /*
  * Ask for the interface's protodown flag down and FRR's reason bit
- * frr_reason. seq is the interface's identity of the request, req_id the
- * requester's: both come back with the result.
+ * frr_reason. seq is the interface's identity of the request, it comes back
+ * with the result.
  */
 enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool down,
-					       bool frr_reason, uint32_t seq, uint32_t req_id);
+					       bool frr_reason, uint32_t seq);
 /*
  * Look at ifp's protodown in the kernel. The look shows what every request
  * made before it did, and nothing of those after it. The answer goes from the

@@ -5289,11 +5289,11 @@ static void protodown_look_order(void)
 	fk_clear(pd_kernel_answers);
 	gate_hold();
 	/* out, then in: a look that ran past them would show nothing on */
-	dplane_intf_protodown(&tag_vxlan, false, false, 1, 0);
-	dplane_intf_protodown(&tag_vxlan, true, true, 2, 0);
+	dplane_intf_protodown(&tag_vxlan, false, false, 1);
+	dplane_intf_protodown(&tag_vxlan, true, true, 2);
 	assert(dplane_port_vlan_read(&ask, 1) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	assert(dplane_intf_protodown_read(&tag_vxlan, 41) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	dplane_intf_protodown(&tag_vxlan, false, false, 3, 0);
+	dplane_intf_protodown(&tag_vxlan, false, false, 3);
 	assert(dplane_intf_protodown_read(&tag_vxlan, 42) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	gate_open();
 	take_results(r, 7);

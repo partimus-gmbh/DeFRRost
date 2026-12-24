@@ -600,9 +600,12 @@ def test_classic_router_on_the_set_vrid():
     expect(check_classic_on_svi, gw1, True)
     log = zebra_log(gw1)[offset:]
     for dev in (VRRP_DEV4, VRRP_DEV6):
+        asked = []
         for line in log.splitlines():
-            if "Setting protodown off - interface %s " % dev in line:
-                assert line.endswith("--> 0x0"), line
+            if " - interface %s " % dev in line and "Setting protodown " in line:
+                asked.append(line.split("Setting protodown ")[1].split()[0])
+        # let go once, when the set serves, and not held again
+        assert asked.count("off") == 1 and asked[-1] == "off", (dev, asked)
     config(gw1, "configure terminal\ninterface %s\n no vrrp %d\n" % (SVI, GROUP_ID))
     expect(lambda: None if vrrpd_router(gw1, services=False) is None else "classic")
     expect(check_master, tgen, "gw1", count=60)

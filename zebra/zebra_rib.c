@@ -6228,6 +6228,8 @@ static void rib_process_dplane_results(struct event *event)
 				/* a tagged one, its requester had it above */
 				break;
 			case DPLANE_OP_INTF_PROTODOWN_READ:
+				/* it moves no binding: it tells nobody but the loop that looks */
+				zebra_if_pd_look_result(ctx);
 				break;
 			} /* Dispatch by op code */
 

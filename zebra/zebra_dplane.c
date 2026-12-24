@@ -6344,7 +6344,7 @@ static enum zebra_dplane_result intf_addr_update_internal(const struct interface
  * not as the interface's state says when the dataplane gets to it.
  */
 enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool down,
-					       bool frr_reason, uint32_t seq, uint32_t req_id)
+					       bool frr_reason, uint32_t seq)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
@@ -6354,7 +6354,6 @@ enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool
 		return result;
 	ctx = dplane_ctx_alloc();
 	ret = dplane_ctx_intf_init(ctx, DPLANE_OP_INTF_UPDATE, ifp);
-	ctx->zd_req_id = req_id;
 	ctx->u.intf.protodown = down;
 	ctx->u.intf.pd_reason_val = frr_reason;
 	ctx->u.intf.pd_seq = seq;

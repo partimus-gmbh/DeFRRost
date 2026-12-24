@@ -1663,7 +1663,7 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 	ifindex_t ifindex;
 	struct interface *ifp;
 	char down;
-	enum protodown_reasons reason;
+	enum zebra_pd_client who;
 
 	STREAM_GETL(msg, ifindex);
 	STREAM_GETC(msg, down);
@@ -1681,27 +1681,19 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 
 	switch (client->proto) {
 	case ZEBRA_ROUTE_VRRP:
-		reason = ZEBRA_PROTODOWN_VRRP;
+		who = ZEBRA_PD_VRRP;
 		break;
 	case ZEBRA_ROUTE_SHARP:
-		reason = ZEBRA_PROTODOWN_SHARP;
+		who = ZEBRA_PD_SHARP;
 		break;
 	default:
-		/* protodown is held by reasons: a client without one holds nothing */
+		/* protodown is held for who asks: a client without a place asks nothing */
 		zlog_warn("Ignoring protodown %s for interface %s from %s: it has no protodown reason",
 			  down ? "on" : "off", ifp->name, zebra_route_string(client->proto));
 		return;
 	}
 
-	if (zebra_services_protodown_client(ifp, reason, down)) {
-		if (IS_ZEBRA_DEBUG_EVENT)
-			zlog_debug("Recording protodown %s for interface %s from %s: it belongs to a vrrp set of frr-services, which lets it apply when it lets the device go",
-				   down ? "on" : "off", ifp->name,
-				   zebra_route_string(client->proto));
-		return;
-	}
-
-	zebra_if_protodown_reason(ifp, reason, down);
+	zebra_if_pd_client(ifp, who, down ? ZEBRA_PD_EV_DOWN : ZEBRA_PD_EV_UP, client->number);
 
 stream_failure:
 	return;
