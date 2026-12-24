@@ -7413,6 +7413,7 @@ enum zebra_dplane_result dplane_fdb_read_specific_mac(struct zebra_ns *zns,
 {
 	const struct zebra_if *br_zif = br_ifp->info;
 	const struct dplane_macfdb_read_info read = {
+		.ifindex = br_ifp->ifindex,
 		.br_ifindex = br_ifp->ifindex,
 		.vid = vid,
 		.mac = *mac,
