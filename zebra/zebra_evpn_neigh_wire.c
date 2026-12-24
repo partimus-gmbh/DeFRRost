@@ -472,6 +472,7 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		      bool local_inactive)
 {
 	static const struct ethaddr none[ZNEIGH_WROTE];
+	enum zneigh_news what = ZNEIGH_NEWS_NONE;
 	struct zfdb_table *table = zneigh_table();
 	const struct zfdb_key key = key_on(ifp, ip);
 	struct zneigh_facts facts = {};
@@ -494,11 +495,13 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		if (row->whose != ZNEIGH_NOBODYS)
 			zebra_evpn_adv_settle(zevpn);
 		facts_l2(&facts, zevpn, ip, &none[0]);
-		obj = zneigh_table_find(table, &key);
-		news(zevpn, ifp, ip, row, local_inactive,
-		     zneigh_news(&facts, row, obj ? obj->wrote : none));
+		/* what zebra wrote matters for a synchronized row alone */
+		obj = row->whose == ZNEIGH_SYNC ? zneigh_table_find(table, &key) : NULL;
+		what = zneigh_news(&facts, row, obj ? obj->wrote : none);
+		news(zevpn, ifp, ip, row, local_inactive, what);
 	}
-	zneigh_table_heard(table, &key, row);
+	/* the news change what the tables have */
+	zneigh_table_heard(table, &key, row, what == ZNEIGH_NEWS_NONE ? &facts : NULL);
 }
 
 /* ---- the ends ---- */

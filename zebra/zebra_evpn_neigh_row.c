@@ -548,17 +548,18 @@ void zneigh_table_init(struct zfdb_table *table, const struct zneigh_calls *call
 
 void zneigh_table_kick(struct zfdb_table *table, const struct zfdb_key *key)
 {
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
 	static const struct ethaddr none;
 	struct zneigh_wish wish;
 
-	if (!zfdb_table_entry(table, key)) {
+	if (!entry) {
 		if (table->stopped || !neigh_is_key(key))
 			return;
 		wish = wish_now(table, key, &none);
 		if (!wish_is_row(&wish) && wish.want != ZNEIGH_WANT_EMPTY)
 			return;
 	}
-	zfdb_table_kick(table, key);
+	zfdb_table_kick_found(table, key, entry);
 }
 
 void zneigh_table_note(struct zfdb_table *table, const struct zfdb_key *key,
@@ -573,18 +574,19 @@ void zneigh_table_note(struct zfdb_table *table, const struct zfdb_key *key,
 }
 
 void zneigh_table_heard(struct zfdb_table *table, const struct zfdb_key *key,
-			const struct zneigh_row *row)
+			const struct zneigh_row *row, const struct zneigh_facts *facts)
 {
 	static const struct ethaddr none;
 	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	const struct ethaddr *noted = entry ? &obj_of(entry)->noted : &none;
 	struct zneigh_wish wish;
 
 	if (table->stopped || !neigh_is_key(key))
 		return;
-	wish = wish_now(table, key, entry ? &obj_of(entry)->noted : &none);
+	wish = facts && is_zero_mac(noted) ? zneigh_wish(facts) : wish_now(table, key, noted);
 	if (zneigh_as_wished(row, &wish) && (entry || !row_zebras(row)))
 		return;
-	zfdb_table_kick(table, key);
+	zfdb_table_kick_found(table, key, entry);
 }
 
 void zneigh_table_answer(struct zfdb_table *table, const struct zfdb_key *key, uint32_t request,

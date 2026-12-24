@@ -19,6 +19,8 @@ CASES = [
     "heard: a host of the kernel makes no object",
     "heard: a row of zebra always has an object",
     "heard: a row that is as wished costs nothing, any other one is sent",
+    "heard: what the caller has read is not read again",
+    "heard: a host with the MAC that was refused goes again",
     "start: leftovers sleep",
     "start: a route wakes its own address alone",
     "start: the others are looked at behind it",

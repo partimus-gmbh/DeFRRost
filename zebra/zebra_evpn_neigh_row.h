@@ -339,10 +339,11 @@ extern void zneigh_table_note(struct zfdb_table *table, const struct zfdb_key *k
 			      const struct ethaddr *mac);
 /*
  * The kernel has told of the row, behind what the tables made of it: the
- * address is kicked if the row is not the wished one.
+ * address is kicked if the row is not the wished one. facts is what the
+ * tables have now, without a noted MAC, or NULL if the caller does not know it.
  */
 extern void zneigh_table_heard(struct zfdb_table *table, const struct zfdb_key *key,
-			       const struct zneigh_row *row);
+			       const struct zneigh_row *row, const struct zneigh_facts *facts);
 extern void zneigh_table_answer(struct zfdb_table *table, const struct zfdb_key *key,
 				uint32_t request, const struct zfdb_dev_result *result);
 extern const struct zneigh_obj *zneigh_table_find(struct zfdb_table *table,

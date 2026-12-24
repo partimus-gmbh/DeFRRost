@@ -296,16 +296,15 @@ static bool entry_of(const struct zfdb_entry *entry, ifindex_t ifindex, int64_t 
 	return entry && entry->key.ifindex == ifindex && entry->key.incarnation == incarnation;
 }
 
+/* entry is what the table has for the key, NULL for nothing */
 static struct zfdb_entry *table_kicked(struct zfdb_table *table, const struct zfdb_key *key,
-				       bool waits)
+				       struct zfdb_entry *entry, bool waits)
 {
 	struct zfdb_event ev = { .kind = ZFDB_EV_KICK, .waits = waits };
-	struct zfdb_entry *entry;
 	struct zfdb_do todo;
 
 	if (table->stopped || !table->kind->is_key(key))
 		return NULL;
-	entry = zfdb_table_entry(table, key);
 	if (!entry) {
 		if (!table->calls->device_lives(table->arg, key->ifindex, key->incarnation))
 			return NULL;
@@ -319,7 +318,7 @@ static struct zfdb_entry *table_kicked(struct zfdb_table *table, const struct zf
 
 struct zfdb_entry *zfdb_table_kicked(struct zfdb_table *table, const struct zfdb_key *key)
 {
-	return table_kicked(table, key, table->kind->waits);
+	return table_kicked(table, key, zfdb_table_entry(table, key), table->kind->waits);
 }
 
 struct zfdb_entry *zfdb_table_take_in(struct zfdb_table *table, const struct zfdb_key *key)
@@ -337,15 +336,21 @@ struct zfdb_entry *zfdb_table_take_in(struct zfdb_table *table, const struct zfd
 	return entry;
 }
 
+void zfdb_table_kick_found(struct zfdb_table *table, const struct zfdb_key *key,
+			   struct zfdb_entry *entry)
+{
+	if (table_kicked(table, key, entry, table->kind->waits))
+		table->calls->wake(table->arg);
+}
+
 void zfdb_table_kick(struct zfdb_table *table, const struct zfdb_key *key)
 {
-	if (zfdb_table_kicked(table, key))
-		table->calls->wake(table->arg);
+	zfdb_table_kick_found(table, key, zfdb_table_entry(table, key));
 }
 
 void zfdb_table_heard(struct zfdb_table *table, const struct zfdb_key *key)
 {
-	struct zfdb_entry *entry = table_kicked(table, key, true);
+	struct zfdb_entry *entry = table_kicked(table, key, zfdb_table_entry(table, key), true);
 
 	if (!entry)
 		return;

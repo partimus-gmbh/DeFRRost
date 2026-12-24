@@ -350,6 +350,9 @@ extern void zfdb_table_setup(struct zfdb_table *table, const struct zfdb_kind *k
 extern struct zfdb_entry *zfdb_table_entry(struct zfdb_table *table, const struct zfdb_key *key);
 /* The entry behind the kick, NULL if there is none */
 extern struct zfdb_entry *zfdb_table_kicked(struct zfdb_table *table, const struct zfdb_key *key);
+/* zfdb_table_kick() right behind zfdb_table_entry(): entry is what that has found, or NULL */
+extern void zfdb_table_kick_found(struct zfdb_table *table, const struct zfdb_key *key,
+				  struct zfdb_entry *entry);
 /* An entry for a row that was read and stands, NULL if the key has one already */
 extern struct zfdb_entry *zfdb_table_take_in(struct zfdb_table *table, const struct zfdb_key *key);
 /*

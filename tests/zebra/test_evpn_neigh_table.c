@@ -38,6 +38,7 @@ static struct {
 	unsigned int n_sent, n_refused, wakes;
 	uint32_t request;
 	int64_t wake_at;
+	unsigned int n_facts;
 	struct {
 		struct zfdb_key key;
 		struct zneigh_wish wish;
@@ -86,6 +87,7 @@ static struct zneigh_facts call_facts(void *arg, const struct zfdb_key *key,
 	unsigned int n = IS_IPADDR_V4(&key->ip) ? ntohl(key->ip.ipaddr_v4.s_addr) - 0x0a000001
 						: ADDRESSES;
 
+	w.n_facts++;
 	if (n < ADDRESSES)
 		facts = w.facts[n];
 	facts.refused = !is_zero_mac(noted) && !memcmp(noted, &w.refused, sizeof(*noted));
@@ -189,7 +191,7 @@ static bool has_object(const char *address)
 	struct zneigh_row row = row_of(RTPROT_ZEBRA, NTF_EXT_LEARNED, NUD_NOARP, &mac_a);
 	struct zfdb_key key = key_of(address);
 
-	zneigh_table_heard(&w.table, &key, &row);
+	zneigh_table_heard(&w.table, &key, &row, NULL);
 	return zneigh_table_find(&w.table, &key);
 }
 
@@ -318,25 +320,50 @@ static void test_heard(void)
 	begin();
 	key = key_nr(0);
 	w.facts[0].kind = ZNEIGH_KIND_LOCAL;
-	zneigh_table_heard(&w.table, &key, &host);
-	zneigh_table_heard(&w.table, &key, &gone);
+	zneigh_table_heard(&w.table, &key, &host, NULL);
+	zneigh_table_heard(&w.table, &key, &gone, NULL);
 	check("heard: a host of the kernel makes no object", !zfdb_table_count(&w.table));
 
 	/* also one that is as wished: it has to be found when it is not wished any more */
 	remote(0, &mac_a);
-	zneigh_table_heard(&w.table, &key, &own);
+	zneigh_table_heard(&w.table, &key, &own, NULL);
 	ok = zfdb_table_count(&w.table) == 1;
 	zfdb_table_send_due(&w.table);
 	answer(&key, 1, ZFDB_DEV_STANDS, 0);
 	check("heard: a row of zebra always has an object", ok && w.n_sent == 1);
 
-	zneigh_table_heard(&w.table, &key, &own);
+	zneigh_table_heard(&w.table, &key, &own, NULL);
 	zfdb_table_send_due(&w.table);
 	ok = w.n_sent == 1;
-	zneigh_table_heard(&w.table, &key, &host);
+	zneigh_table_heard(&w.table, &key, &host, NULL);
 	zfdb_table_send_due(&w.table);
 	check("heard: a row that is as wished costs nothing, any other one is sent",
 	      end(ok && w.n_sent == 2));
+}
+
+/* The caller has read what the tables have, but not for a MAC the object noted */
+static void test_given(void)
+{
+	struct zneigh_row own = row_of(RTPROT_ZEBRA, NTF_EXT_LEARNED, NUD_NOARP, &mac_a);
+	struct zneigh_row host = row_of(RTPROT_UNSPEC, 0, NUD_REACHABLE, &mac_b);
+	struct zfdb_key key;
+
+	begin();
+	key = key_nr(0);
+	remote(0, &mac_a);
+	zneigh_table_heard(&w.table, &key, &own, &w.facts[0]);
+	check("heard: what the caller has read is not read again",
+	      end(zfdb_table_count(&w.table) == 1 && !w.n_facts));
+
+	begin();
+	w.facts[0].kind = ZNEIGH_KIND_LOCAL;
+	w.refused = mac_b;
+	zneigh_table_note(&w.table, &key, &mac_b);
+	zfdb_table_send_due(&w.table);
+	zneigh_table_heard(&w.table, &key, &host, &w.facts[0]);
+	answer(&key, 1, ZFDB_DEV_NO_ROW, 0);
+	zfdb_table_send_due(&w.table);
+	check("heard: a host with the MAC that was refused goes again", end(w.n_sent == 2));
 }
 
 static void test_start(void)
@@ -349,7 +376,7 @@ static void test_start(void)
 	w.start_over = false;
 	for (int i = 0; i < ADDRESSES; i++) {
 		keys[i] = key_nr(i);
-		zneigh_table_heard(&w.table, &keys[i], &own);
+		zneigh_table_heard(&w.table, &keys[i], &own, NULL);
 	}
 	zfdb_table_send_due(&w.table);
 	for (int i = 0; i < ADDRESSES; i++)
@@ -372,11 +399,11 @@ static void test_start(void)
 
 	begin();
 	w.start_over = false;
-	zneigh_table_heard(&w.table, &keys[0], &own);
+	zneigh_table_heard(&w.table, &keys[0], &own, NULL);
 	zfdb_table_send_due(&w.table);
 	zfdb_table_stop(&w.table);
 	zneigh_table_kick(&w.table, &keys[1]);
-	zneigh_table_heard(&w.table, &keys[1], &own);
+	zneigh_table_heard(&w.table, &keys[1], &own, NULL);
 	check("start: a stop takes what sleeps, and nothing comes behind it",
 	      end(w.n_sent == 1 && zfdb_table_count(&w.table) == 1));
 }
@@ -440,6 +467,7 @@ int main(int argc, char **argv)
 	test_wish();
 	test_noted();
 	test_heard();
+	test_given();
 	test_start();
 	test_refused();
 	test_svi();
