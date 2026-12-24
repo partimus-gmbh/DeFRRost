@@ -25,6 +25,7 @@
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_services.h"
@@ -41,7 +42,7 @@ static struct {
 	int64_t turn_at;
 } dev_rows;
 
-/* When the rows of both kinds are sent */
+/* When the rows of all kinds are sent */
 static struct {
 	struct zfdb_turns turns;
 	struct event *event;
@@ -241,11 +242,11 @@ static struct zfdb_table *table_get(void)
 	return &dev_rows.table;
 }
 
-/* ---- when both kinds are sent ---- */
+/* ---- when all kinds are sent ---- */
 
 static unsigned int sending_out(void *arg)
 {
-	return zevpn_req_held(dev_rows.req_class) + zfdb_br_out();
+	return zevpn_req_held(dev_rows.req_class) + zfdb_br_out() + zneigh_out();
 }
 
 static void sending_turn(struct event *event)
@@ -266,8 +267,9 @@ static struct zfdb_turns *turns_get(void)
 		.plan = sending_plan,
 	};
 	struct zfdb_table *device = table_get(), *bridge = zfdb_br_table();
+	struct zfdb_table *neigh = zneigh_table();
 
-	if (!device || !bridge)
+	if (!device || !bridge || !neigh)
 		return NULL;
 	if (!sending.turns.calls)
 		sending.turns = (struct zfdb_turns){
@@ -275,6 +277,7 @@ static struct zfdb_turns *turns_get(void)
 			.out_max = ZFDB_OUT_MAX,
 			.bridge = bridge,
 			.device = device,
+			.neigh = neigh,
 		};
 	return &sending.turns;
 }
@@ -403,6 +406,7 @@ void zfdb_dev_kick_instance(const struct zevpn_binding *binding, const struct in
 	if (macs)
 		hash_iterate(macs, binding->kind == ZEVPN_INST_L2 ? kick_mac : kick_router_mac,
 			     &walk);
+	zneigh_kick_instance(binding);
 }
 
 void zfdb_dev_kick_device(const struct interface *ifp)
@@ -536,6 +540,7 @@ void zfdb_dev_device_ended(ifindex_t ifindex, int64_t incarnation)
 	if (dev_rows.made)
 		zfdb_table_device_ended(&dev_rows.table, ifindex, incarnation);
 	zfdb_br_device_ended(ifindex, incarnation);
+	zneigh_device_ended(ifindex, incarnation);
 }
 
 /* ---- what the kernel says of both ---- */
@@ -558,6 +563,7 @@ static void look_pause_ends(struct event *event)
 static void look_start_ends(struct event *event)
 {
 	look_does(ZFDB_LOOK_EV_STARTED);
+	zneigh_start_ends();
 }
 
 static void look_does(enum zfdb_look_event event)
@@ -797,12 +803,14 @@ void zfdb_dev_stop(void)
 
 	/*
 	 * The last words, all of them: no turn comes any more. A bridge's row
-	 * that leads to a device goes in front of the device's.
+	 * that leads to a device goes in front of the device's, the neighbors
+	 * are the last.
 	 */
 	looking_ends();
 	zfdb_br_stop();
 	if (table)
 		zfdb_table_stop(table);
+	zneigh_stop();
 	sending_ends();
 	event_cancel(&dev_rows.turn);
 }
@@ -817,4 +825,5 @@ void zfdb_dev_terminate(void)
 	dev_rows.made = false;
 	dev_rows.over = true;
 	zfdb_br_terminate();
+	zneigh_terminate();
 }

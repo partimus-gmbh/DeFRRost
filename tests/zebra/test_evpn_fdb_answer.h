@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * A kernel that takes every row zebra asks for, for the programs that link
- * all of zebra and have no dataplane thread.
+ * A kernel that takes every row zebra asks for and tells of neighbors, for
+ * the programs that link all of zebra and have no dataplane thread.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -11,6 +11,7 @@
 
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 
 /* The kernel tells of a device in the default VRF */
 static inline void device_told(struct interface *ifp)
@@ -47,6 +48,26 @@ static inline bool fdb_br_has_row(const struct zfdb_br_wish *wish)
 static inline bool neigh_has_row(const struct zneigh_wish *wish)
 {
 	return wish->want == ZNEIGH_WANT_REMOTE || wish->want == ZNEIGH_WANT_SYNC;
+}
+
+/* The kernel tells of the row of an address on an SVI */
+static inline void neigh_row_told(struct interface *svi, const struct ipaddr *ip,
+				  enum zneigh_whose whose, const struct ethaddr *mac)
+{
+	const struct zneigh_row row = {
+		.whose = whose,
+		.state = whose == ZNEIGH_REMOTE ? NUD_NOARP : NUD_REACHABLE,
+		.mac = *mac,
+	};
+
+	zneigh_row_heard(svi, ip, &row, false);
+}
+
+static inline void neigh_row_gone(struct interface *svi, const struct ipaddr *ip)
+{
+	static const struct zneigh_row none;
+
+	zneigh_row_heard(svi, ip, &none, false);
 }
 
 /* The answer to one operation goes to the table that sent it, and *ctx ends */

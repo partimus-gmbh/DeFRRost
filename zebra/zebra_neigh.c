@@ -28,6 +28,7 @@
 #include "zebra/zebra_errors.h"
 #include "zebra/interface.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_vxlan.h"
@@ -458,10 +459,8 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 	union sockunion link_layer_ipv4;
 	struct interface *link_if;
 	struct ethaddr mac;
-	bool is_own;
-	bool is_router;
-	bool local_inactive;
-	bool dp_static;
+	const struct zneigh_row *row;
+	static const struct zneigh_row none;
 	int cmd = -1;
 
 	op = dplane_ctx_get_op(ctx);
@@ -544,34 +543,28 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 
 	if (op == DPLANE_OP_NEIGH_IP_INSTALL) {
 		mac = *dplane_ctx_neigh_get_mac(ctx);
-		is_own = dplane_ctx_neigh_get_row(ctx)->whose == ZNEIGH_REMOTE;
-		is_router = dplane_ctx_neigh_get_is_router(ctx);
-		local_inactive = dplane_ctx_neigh_get_local_inactive(ctx);
-		dp_static = dplane_ctx_neigh_get_row(ctx)->whose == ZNEIGH_SYNC;
+		row = dplane_ctx_neigh_get_row(ctx);
 
 		/* If the neighbor state is valid for use, process as an add or
 		 * update
-		 * else process as a delete. Note that the delete handling may
-		 * result
-		 * in re-adding the neighbor if it is a valid "remote" neighbor.
+		 * else process as a delete.
 		 */
 		if (ndm_state & ZEBRA_NUD_VALID) {
 			/* Add local neighbors to the l3 interface database */
-			if (is_own)
+			if (row->whose == ZNEIGH_REMOTE)
 				zebra_neigh_del(ifp, &ip);
 			else
 				zebra_neigh_add(ifp, &ip, &mac, ndm_state);
 
 			if (link_if)
-				zebra_vxlan_handle_kernel_neigh_update(ifp, link_if, &ip, &mac,
-								       ndm_state, is_own, is_router,
-								       local_inactive, dp_static);
+				zneigh_row_heard(ifp, &ip, row,
+						 dplane_ctx_neigh_get_local_inactive(ctx));
 			return;
 		}
 
 		zebra_neigh_del(ifp, &ip);
 		if (link_if)
-			zebra_vxlan_handle_kernel_neigh_del(ifp, link_if, &ip);
+			zneigh_row_heard(ifp, &ip, &none, false);
 		return;
 	}
 
@@ -580,12 +573,10 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 			   family2str(ndm_family), ifp->name, ndm_ifindex, ifp->vrf->name,
 			   ifp->vrf->vrf_id, &ip);
 
-	/* Process the delete - it may result in re-adding the neighbor if it is
-	 * a valid "remote" neighbor.
-	 */
+	/* a row that zebra wants comes back by that */
 	zebra_neigh_del(ifp, &ip);
 	if (link_if)
-		zebra_vxlan_handle_kernel_neigh_del(ifp, link_if, &ip);
+		zneigh_row_heard(ifp, &ip, &none, false);
 }
 
 static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)

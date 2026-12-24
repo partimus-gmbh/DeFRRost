@@ -22,6 +22,7 @@
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_adv.h"
@@ -701,27 +702,42 @@ static struct zebra_evpn_rcv_route *zebra_evpn_rcv_immutable_owner(struct zebra_
 	return r;
 }
 
-bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct interface *ifp,
-					struct zebra_neigh *n, const struct ipaddr *ip,
-					const struct ethaddr *mac)
+/* Why the kernel's neighbor is not learned, ZEBRA_EVPN_RCV_REASONS if it is */
+static enum zebra_evpn_rcv_reason zebra_evpn_rcv_local_neigh_reason(struct zebra_evpn *zevpn,
+								    struct zebra_neigh *n,
+								    const struct ipaddr *ip,
+								    const struct ethaddr *mac)
 {
-	struct zebra_evpn_rcv_route *owner = zebra_evpn_rcv_immutable_owner(zevpn, ip, mac);
-	enum zebra_evpn_rcv_reason reason;
 	bool anycast;
 
 	if (zebra_evpn_rcv_irb_neigh(n))
-		reason = ZEBRA_EVPN_RCV_LOCAL_IRB_ADDRESS;
+		return ZEBRA_EVPN_RCV_LOCAL_IRB_ADDRESS;
 	/* the MAC of an IRB device: no host has it, whatever the address */
-	else if (zebra_evpn_rcv_irb_mac(zevpn, mac, &anycast))
-		reason = ZEBRA_EVPN_RCV_LOCAL_IRB_MAC;
+	if (zebra_evpn_rcv_irb_mac(zevpn, mac, &anycast))
+		return ZEBRA_EVPN_RCV_LOCAL_IRB_MAC;
 	/* a peer's static address: the kernel learned a host for it anyway */
-	else if (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) && n->mac &&
-		 zebra_evpn_rcv_mac_is_remote_static(zevpn, n->mac))
-		reason = ZEBRA_EVPN_RCV_LOCAL_REMOTE_STATIC;
+	if (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) && n->mac &&
+	    zebra_evpn_rcv_mac_is_remote_static(zevpn, n->mac))
+		return ZEBRA_EVPN_RCV_LOCAL_REMOTE_STATIC;
 	/* a peer's immutable binding: the kernel learned a host for it anyway */
-	else if (owner)
-		reason = ZEBRA_EVPN_RCV_LOCAL_REMOTE_IMMUTABLE;
-	else
+	if (zebra_evpn_rcv_immutable_owner(zevpn, ip, mac))
+		return ZEBRA_EVPN_RCV_LOCAL_REMOTE_IMMUTABLE;
+	return ZEBRA_EVPN_RCV_REASONS;
+}
+
+bool zebra_evpn_rcv_local_neigh_refusal(struct zebra_evpn *zevpn, struct zebra_neigh *n,
+					const struct ipaddr *ip, const struct ethaddr *mac)
+{
+	return zebra_evpn_rcv_local_neigh_reason(zevpn, n, ip, mac) != ZEBRA_EVPN_RCV_REASONS;
+}
+
+bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct zebra_neigh *n,
+					const struct ipaddr *ip, const struct ethaddr *mac)
+{
+	struct zebra_evpn_rcv_route *owner = zebra_evpn_rcv_immutable_owner(zevpn, ip, mac);
+	enum zebra_evpn_rcv_reason reason = zebra_evpn_rcv_local_neigh_reason(zevpn, n, ip, mac);
+
+	if (reason == ZEBRA_EVPN_RCV_REASONS)
 		return false;
 
 	/*
@@ -733,8 +749,7 @@ bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct interfa
 	zebra_evpn_rcv_refuse(zevpn, reason, mac, ip, NULL, NULL);
 	if (owner && !(n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)))
 		zebra_evpn_rcv_route_install(zevpn, owner);
-	else
-		zebra_evpn_neigh_kernel_restore(zevpn, ifp, n, ip);
+	zneigh_refused(zevpn->binding, ip, mac);
 	return true;
 }
 

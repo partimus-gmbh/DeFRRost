@@ -30,6 +30,8 @@
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
+
+#include "tests/zebra/test_evpn_fdb_answer.h"
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zserv.h"
@@ -125,6 +127,7 @@ static struct interface *bridge_new(const char *name, ifindex_t ifindex)
 	struct zebra_l2info_bridge info = {};
 	struct interface *br = dev_new(name, ZEBRA_IF_BRIDGE, ifindex);
 
+	device_told(br);
 	zebra_l2_bridge_if_add(br);
 	zebra_l2_bridge_add_update(br, &info);
 	return br;
@@ -405,8 +408,9 @@ static void cost_with(unsigned int n, unsigned int *neigh, unsigned int *mac)
 	}
 
 	ask(true);
-	zebra_vxlan_handle_kernel_neigh_del(br, br, &ip);
-	*neigh = nr_asked;
+	nr_walked = 0;
+	neigh_row_gone(br, &ip);
+	*neigh = nr_asked + nr_walked;
 	ask(false);
 	nr_walked = 0;
 	zebra_vxlan_local_mac_del(br, br, &addr, 0);

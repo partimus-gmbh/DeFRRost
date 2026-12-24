@@ -705,6 +705,8 @@ zebra/zebra_evpn_inst.c
 zebra/zebra_evpn_inst.h
 zebra/zebra_evpn_neigh_row.c
 zebra/zebra_evpn_neigh_row.h
+zebra/zebra_evpn_neigh_wire.c
+zebra/zebra_evpn_neigh_wire.h
 zebra/zebra_evpn_l2.c
 zebra/zebra_evpn_l2.h
 zebra/zebra_evpn_l3.c

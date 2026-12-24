@@ -44,6 +44,7 @@
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_rcv.h"
@@ -74,14 +75,10 @@ static void zl3vni_print_rmac(const struct zebra_l3vni *zl3vni, struct zebra_mac
 static void zevpn_print_mac_all_evpn(struct zebra_evpn *zevpn, void *ctxt);
 
 /* l3-vni next-hop neigh related APIs */
-static struct zebra_neigh *zl3vni_nh_lookup(struct zebra_l3vni *zl3vni, const struct ipaddr *ip);
 static struct zebra_neigh *zl3vni_nh_add(struct zebra_l3vni *zl3vni,
 					 const struct ipaddr *vtep_ip,
 					 const struct ethaddr *rmac);
 static int zl3vni_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh *n);
-static int zl3vni_nh_install(struct zebra_l3vni *zl3vni, struct zebra_neigh *n);
-static int zl3vni_nh_uninstall(struct zebra_l3vni *zl3vni,
-			       struct zebra_neigh *n);
 static struct zebra_neigh *svd_nh_add(struct interface *svd_if, const struct ipaddr *vtep_ip,
 				      const struct ethaddr *rmac);
 static void svd_nh_del(struct zebra_neigh *n);
@@ -141,8 +138,6 @@ static struct zebra_vxlan_sg *
 zebra_vxlan_sg_do_ref(struct zebra_vrf *vrf, const struct ipaddr *sip,
 		      const struct in_addr mcast_grp);
 static void zebra_vxlan_cleanup_sg_table(struct zebra_vrf *zvrf);
-static void zl3vni_stale_remote_nh_read_add(struct zebra_l3vni *zl3vni, struct ipaddr *ip,
-					    struct ethaddr *macaddr);
 
 bool zebra_evpn_do_dup_addr_detect(struct zebra_vrf *zvrf)
 {
@@ -1431,8 +1426,7 @@ static struct zebra_neigh *_nh_lookup(struct zebra_neigh_db_head *table, struct 
 /*
  * Look up nh hash entry on a l3-vni.
  */
-static struct zebra_neigh *zl3vni_nh_lookup(struct zebra_l3vni *zl3vni,
-					    const struct ipaddr *ip)
+struct zebra_neigh *zl3vni_nh_lookup(struct zebra_l3vni *zl3vni, const struct ipaddr *ip)
 {
 	return _nh_lookup(zl3vni->nh_table, NULL, ip);
 }
@@ -1540,11 +1534,11 @@ static void svd_nh_del_terminate(struct zebra_neigh *n)
 
 
 /*
- * Common code to install remote nh as neigh into the kernel.
+ * Install SVD remote nh as neigh into the kernel.
  */
-static int _nh_install(struct zebra_l3vni *zl3vni, struct interface *ifp,
-		       struct zebra_neigh *n)
+static int svd_nh_install(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
 {
+	struct interface *ifp = n->svd_if;
 	uint8_t flags;
 	int ret = 0;
 
@@ -1567,10 +1561,12 @@ static int _nh_install(struct zebra_l3vni *zl3vni, struct interface *ifp,
 }
 
 /*
- * Common code to uninstall remote nh from the kernel.
+ * Uninstall SVD remote nh from the kernel.
  */
-static int _nh_uninstall(struct interface *ifp, struct zebra_neigh *n)
+static int svd_nh_uninstall(struct zebra_neigh *n)
 {
+	struct interface *ifp = n->svd_if;
+
 	if (!(n->flags & ZEBRA_NEIGH_REMOTE)
 	    || !(n->flags & ZEBRA_NEIGH_REMOTE_NH))
 		return 0;
@@ -1582,39 +1578,6 @@ static int _nh_uninstall(struct interface *ifp, struct zebra_neigh *n)
 	dplane_rem_neigh_delete(ifp, &n->ip);
 
 	return 0;
-}
-
-/*
- * Install remote nh as neigh into the kernel.
- */
-static int zl3vni_nh_install(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
-{
-	return _nh_install(zl3vni, zl3vni->binding->svi_if, n);
-}
-
-/*
- * Uninstall remote nh from the kernel.
- */
-static int zl3vni_nh_uninstall(struct zebra_l3vni *zl3vni,
-			       struct zebra_neigh *n)
-{
-	return _nh_uninstall(zl3vni->binding->svi_if, n);
-}
-
-/*
- * Install SVD remote nh as neigh into the kernel.
- */
-static int svd_nh_install(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
-{
-	return _nh_install(zl3vni, n->svd_if, n);
-}
-
-/*
- * Uninstall SVD remote nh from the kernel.
- */
-static int svd_nh_uninstall(struct zebra_neigh *n)
-{
-	return _nh_uninstall(n->svd_if, n);
 }
 
 /* Add remote vtep as a neigh entry */
@@ -1638,10 +1601,7 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 			}
 			return -1;
 		}
-
-		/* install the nh neigh in kernel */
-		if (!is_zero_mac(rmac))
-			zl3vni_nh_install(zl3vni, nh);
+		zneigh_kick(zl3vni->binding, vtep_ip);
 	} else if (memcmp(&nh->emac, rmac, ETH_ALEN) != 0) {
 		/*
 		 * Don't let a zero RMAC (e.g. from type-2 MAC/IP imports)
@@ -1649,8 +1609,6 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 		 * prefix route.
 		 */
 		if (is_zero_mac(rmac)) {
-			if (RB_EMPTY(host_rb_tree_entry, &nh->host_rb))
-				zl3vni_nh_install(zl3vni, nh);
 			rb_find_or_add_host(&nh->host_rb, holder, session);
 			return 0;
 		}
@@ -1681,12 +1639,7 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 		zl3vni_rmac_nh_part(zl3vni, nh);
 		memcpy(&nh->emac, rmac, ETH_ALEN);
 		zl3vni_rmac_nh_join(zl3vni, nh);
-		/* install (update) the nh neigh in kernel */
-		zl3vni_nh_install(zl3vni, nh);
-	} else {
-		/* the first claim of one read from the kernel, which can have lost it since */
-		if (RB_EMPTY(host_rb_tree_entry, &nh->host_rb) && !is_zero_mac(rmac))
-			zl3vni_nh_install(zl3vni, nh);
+		zneigh_kick(zl3vni->binding, vtep_ip);
 	}
 
 	rb_find_or_add_host(&nh->host_rb, holder, session);
@@ -1698,14 +1651,13 @@ static int zl3vni_remote_nh_add(struct zebra_l3vni *zl3vni, const struct ipaddr 
 static void zl3vni_remote_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh *nh,
 				 const struct evpn_nh_holder *holder)
 {
+	const struct ipaddr ip = nh->ip;
+
 	rb_delete_host(&nh->host_rb, holder);
 
 	if (RB_EMPTY(host_rb_tree_entry, &nh->host_rb)) {
-		/* uninstall from kernel */
-		zl3vni_nh_uninstall(zl3vni, nh);
-
-		/* delete the nh entry */
 		zl3vni_nh_del(zl3vni, nh);
+		zneigh_kick(zl3vni->binding, &ip);
 	}
 }
 
@@ -1797,44 +1749,6 @@ static void zl3vni_nh_svd_release(struct zebra_l3vni *zl3vni, struct zebra_neigh
 		svd_nh_uninstall(nh);
 		svd_nh_del(nh);
 	}
-}
-
-/* handle neigh update from kernel - the only thing of interest is to
- * readd stale entries.
- */
-static int zl3vni_local_nh_add_update(struct zebra_l3vni *zl3vni,
-				      struct ipaddr *ip, uint16_t state)
-{
-	struct zebra_neigh *n = NULL;
-
-	n = zl3vni_nh_lookup(zl3vni, ip);
-	if (!n)
-		return 0;
-
-	/* all next hop neigh are remote and installed by frr.
-	 * If the kernel has aged this entry, re-install.
-	 */
-	if (state & NUD_STALE)
-		zl3vni_nh_install(zl3vni, n);
-	return 0;
-}
-
-/* handle neigh delete from kernel */
-static int zl3vni_local_nh_del(struct zebra_l3vni *zl3vni, struct ipaddr *ip)
-{
-	struct zebra_neigh *n = NULL;
-
-	n = zl3vni_nh_lookup(zl3vni, ip);
-	if (!n)
-		return 0;
-
-	/* all next hop neigh are remote and installed by frr.
-	 * If we get an age out notification for these neigh entries, we have to
-	 * install it back
-	 */
-	zl3vni_nh_install(zl3vni, n);
-
-	return 0;
 }
 
 /*
@@ -2449,10 +2363,8 @@ static void zl3vni_rmac_install_iter(struct hash_bucket *bucket, void *arg)
 
 /*
  * Write what the L3VNI has of its remote VTEPs to its devices: the next hops
- * to the SVI, on a single VXLAN device to that one too, the router MACs to the
- * VXLAN device. The kernel drops them from a device that goes down, and takes
- * none for one that is down. What was read from the kernel and no route or
- * segment has claimed is left out: the claim writes it.
+ * to a single VXLAN device, the router MACs to the VXLAN device. The kernel
+ * drops them from a device that goes down, and takes none for one that is down.
  *
  * A next hop that was named while the L3VNI was down gets its SVD neighbor
  * here: other L3VNIs can have that one too, one that is down changes nothing
@@ -2469,9 +2381,6 @@ static void zl3vni_remote_install(struct zebra_l3vni *zl3vni)
 			continue;
 		if (!n->svd_nh)
 			zl3vni_nh_svd_hold(zl3vni, n, &n->emac, &hle->holder.p);
-		/* a segment's next hop whose router MAC no route has named yet */
-		if (!is_zero_mac(&n->emac))
-			zl3vni_nh_install(zl3vni, n);
 		if (n->svd_nh && !is_zero_mac(&n->svd_nh->emac))
 			svd_nh_install(zl3vni, n->svd_nh);
 	}
@@ -2577,16 +2486,14 @@ static int zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_neigh *n)
 {
 	struct zebra_l3vni *zl3vni = NULL;
+	const struct ipaddr ip = n->ip;
 
 	zl3vni = (struct zebra_l3vni *)wctx->zl3vni;
 
 	if (zebra_evpn_sweep_turn_over(wctx->left))
 		return;
 
-	/*
-	 * A stale cleanup leaves a next hop that somebody still has. One that
-	 * nobody has is from the kernel, and nobody said it since.
-	 */
+	/* a stale cleanup leaves a next hop that somebody still has */
 	if (wctx->gr_stale_cleanup) {
 		zl3vni_nh_release_client(zl3vni, n, wctx->stale_up_to);
 		if (!RB_EMPTY(host_rb_tree_entry, &n->host_rb))
@@ -2594,8 +2501,8 @@ static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_n
 	}
 	zebra_evpn_sweep_row_ends(wctx->left);
 
-	zl3vni_nh_uninstall(zl3vni, n);
 	zl3vni_nh_del(zl3vni, n);
+	zneigh_kick(zl3vni->binding, &ip);
 }
 
 /* All goes, the router MACs first: no row moves from one next hop to another on the way. */
@@ -4278,102 +4185,6 @@ void zebra_vxlan_print_vnis_detail(struct vty *vty, bool use_json)
 }
 
 /*
- * Handle neighbor delete notification from the kernel (on a VLAN device
- * / L3 interface). This may result in either the neighbor getting deleted
- * from our database or being re-added to the kernel (if it is a valid
- * remote neighbor).
- */
-int zebra_vxlan_handle_kernel_neigh_del(struct interface *ifp,
-					struct interface *link_if,
-					struct ipaddr *ip)
-{
-	struct zebra_evpn *zevpn = NULL;
-	struct zebra_l3vni *zl3vni = NULL;
-
-	/* check if this is a remote neigh entry corresponding to remote
-	 * next-hop
-	 */
-	zl3vni = zl3vni_from_svi(ifp, link_if);
-	if (zl3vni)
-		return zl3vni_local_nh_del(zl3vni, ip);
-
-	/* We are only interested in neighbors on an SVI that resides on top
-	 * of a VxLAN bridge.
-	 */
-	zevpn = zebra_evpn_from_svi(ifp, link_if);
-	if (!zevpn) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"%s: Del neighbor %pIA EVPN is not present for interface %s",
-				__func__, ip, ifp->name);
-		return 0;
-	}
-
-	if (!zevpn->binding->vxlan_if) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI %u hash %p doesn't have intf upon local neighbor DEL",
-				   zevpn->vni, zevpn);
-		return -1;
-	}
-
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("Del neighbor %pIA intf %s(%u) -> L2-VNI %u",
-			   ip, ifp->name, ifp->ifindex, zevpn->vni);
-
-	return zebra_evpn_neigh_del_ip(zevpn, ip);
-}
-
-/*
- * Handle neighbor add or update notification from the kernel (on a VLAN
- * device / L3 interface). This is typically for a local neighbor but can
- * also be for a remote neighbor (e.g., ageout notification). It could
- * also be a "move" scenario.
- */
-int zebra_vxlan_handle_kernel_neigh_update(struct interface *ifp, struct interface *link_if,
-					   struct ipaddr *ip, struct ethaddr *macaddr,
-					   uint16_t state, bool is_own, bool is_router,
-					   bool local_inactive, bool dp_static)
-{
-	struct zebra_evpn *zevpn = NULL;
-	struct zebra_l3vni *zl3vni = NULL;
-
-	/* check if this is a remote neigh entry corresponding to remote
-	 * next-hop
-	 */
-	zl3vni = zl3vni_from_svi(ifp, link_if);
-	if (zl3vni) {
-		/* Restore remote nexthops if zebra started gracefully*/
-		if (zrouter.graceful_restart && is_own && zebra_evpn_l3vni_admitted(zl3vni->vni))
-			zl3vni_stale_remote_nh_read_add(zl3vni, ip, macaddr);
-
-		return zl3vni_local_nh_add_update(zl3vni, ip, state);
-	}
-
-	/* We are only interested in neighbors on an SVI that resides on top
-	 * of a VxLAN bridge.
-	 */
-	zevpn = zebra_evpn_from_svi(ifp, link_if);
-	if (!zevpn)
-		return 0;
-
-	if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
-		zlog_debug("Add/Update neighbor %pIA MAC %pEA intf %s(%u) state 0x%x %s%s%s%s-> L2-VNI %u",
-			   ip, macaddr, ifp->name, ifp->ifindex, state,
-			   is_own ? "ext-learned proto zebra" : "", is_router ? "router " : "",
-			   local_inactive ? "local_inactive " : "", dp_static ? "peer_sync " : "",
-			   zevpn->vni);
-
-	zebra_evpn_adv_settle(zevpn);
-	/* Is this about a local neighbor or a remote one? */
-	if (!is_own)
-		return zebra_evpn_local_neigh_update(zevpn, ifp, ip, macaddr,
-						     is_router, local_inactive,
-						     dp_static);
-
-	return zebra_evpn_remote_neigh_update(zevpn, ifp, ip, macaddr, state, is_router);
-}
-
-/*
  * Whether a ZAPI message of records has another record, start being the
  * stream's read position at the first one. What a decoder has consumed is
  * the stream's to say: a sum kept by hand next to the reads is wrong with
@@ -5055,8 +4866,7 @@ int zebra_vxlan_svi_down(struct interface *ifp, struct interface *link_if)
  * Handle SVI interface coming up.
  * SVI can be associated to L3-VNI (l3vni vxlan interface) or L2-VNI (l2-vni
  * vxlan intf).
- * For L2-VNI: we need to install any remote neighbors entries (used for
- * arp-suppression)
+ * For both: the rows of their neighbors went when it was down
  * For L3-VNI: SVI will be used to get the rmac to be used with L3-VNI
  */
 int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
@@ -5064,6 +4874,7 @@ int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 	struct zebra_evpn *zevpn = NULL;
 	struct zebra_l3vni *zl3vni = NULL;
 
+	zneigh_svi_changed(ifp);
 	zl3vni = zl3vni_from_svi(ifp, link_if);
 	if (zl3vni) {
 		/* associate with svi, and with the MAC-VLAN (VRR) interface on it */
@@ -5076,8 +4887,6 @@ int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 			zebra_vxlan_process_l3vni_oper_up(zl3vni);
 	} else {
 		/* process SVI up for l2-vni */
-		struct zebra_neigh *n;
-
 		zevpn = zebra_evpn_from_svi(ifp, link_if);
 		if (!zevpn)
 			return 0;
@@ -5090,19 +4899,13 @@ int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 		}
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"SVI %s(%u) VNI %u VRF %s is UP, installing neighbors",
-				ifp->name, ifp->ifindex, zevpn->vni,
-				ifp->vrf->name);
+			zlog_debug("SVI %s(%u) VNI %u VRF %s is UP", ifp->name, ifp->ifindex,
+				   zevpn->vni, ifp->vrf->name);
 
 		/* update the vrf information for l2-vni and inform bgp */
 		zebra_evpn_svi_bind(zevpn, ifp);
 		if (if_is_operative(zevpn->binding->vxlan_if))
 			zebra_evpn_send_add_to_client(zevpn);
-
-		/* Install any remote neighbors for this VNI. */
-		frr_each (zebra_neigh_db, zevpn->neigh_table, n)
-			zebra_evpn_install_neigh_hash(zevpn, n);
 
 		/* Link the SVI from the access VLAN */
 		zebra_evpn_acc_bd_svi_set(ifp->info, link_if->info, true);
@@ -5128,6 +4931,7 @@ void zebra_vxlan_svi_vrf_changed(struct interface *svi, bool was_up)
 
 	if (!zif || (!IS_ZEBRA_IF_VLAN(svi) && !IS_ZEBRA_IF_BRIDGE(svi)))
 		return;
+	zneigh_svi_changed(svi);
 	zl3vni = zl3vni_from_svi(svi, svi_bridge(svi));
 	if (!zl3vni) {
 		/* an L2VNI's tenant is its SVI's VRF, bgpd is told the new one */
@@ -6898,27 +6702,4 @@ void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_
 	}
 	zvtep->session = RIB_SESSION_KERNEL;
 	zebra_evpn_row_restored();
-}
-
-static void zl3vni_stale_remote_nh_read_add(struct zebra_l3vni *zl3vni, struct ipaddr *ip,
-					    struct ethaddr *macaddr)
-{
-	struct zebra_neigh *n = NULL;
-
-	/* Return if the NH exists */
-	if (zl3vni_nh_lookup(zl3vni, ip))
-		return;
-
-	/* Create remote NH */
-	n = zl3vni_nh_add(zl3vni, ip, macaddr);
-	if (!n) {
-		zlog_debug("EVPN-GR: Failed to add remote NH:IP %pIA MAC %pEA, L3VNI %u)", ip,
-			   macaddr, zl3vni->vni);
-		return;
-	}
-	zebra_evpn_row_restored();
-
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("EVPN-GR: Added stale remote NH entry: IP %pIA MAC %pEA, L3VNI %u", ip,
-			   macaddr, zl3vni->vni);
 }
