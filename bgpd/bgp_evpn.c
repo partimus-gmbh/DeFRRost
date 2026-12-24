@@ -784,15 +784,16 @@ static bool bgp_evpn_wildcard_rt_local_admin_from_eval(uint8_t type,
  * is only with "skip-evpn-imported" cli option, by default the route will be
  * injected.
  *
- * The note that a path is left out for that option is written here, for the
- * show of the path.
+ * skipped: a path is left out for that option.
  */
-static bool type5_source_from_evpn(struct bgp *bgp_vrf, afi_t afi, struct bgp_path_info *pi)
+static bool type5_source_from_evpn(struct bgp *bgp_vrf, afi_t afi, const struct bgp_path_info *pi,
+				   bool *skipped)
 {
 	struct bgp_path_info *parent_pi;
 	struct bgp_dest *dest;
 	struct bgp_table *table;
 
+	*skipped = false;
 	if (pi->sub_type == BGP_ROUTE_IMPORTED && pi->extra && pi->extra->vrfleak &&
 	    pi->extra->vrfleak->parent) {
 		parent_pi = pi->extra->vrfleak->parent;
@@ -802,18 +803,9 @@ static bool type5_source_from_evpn(struct bgp *bgp_vrf, afi_t afi, struct bgp_pa
 			return true;
 	}
 
-	if (bgp_evpn_suppress_import_from_evpn(bgp_vrf, afi) &&
-	    IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi)) {
-		if (!CHECK_FLAG(pi->flags, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED))
-			bgp_path_info_note_set(pi, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED);
-		return true;
-	}
-
-	/* Not suppressed - clear any stale mark */
-	if (CHECK_FLAG(pi->flags, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED))
-		bgp_path_info_note_unset(pi, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED);
-
-	return false;
+	*skipped = bgp_evpn_suppress_import_from_evpn(bgp_vrf, afi) &&
+		   IS_PATH_IMPORTED_FROM_EVPN_TABLE(pi);
+	return *skipped;
 }
 
 /*
@@ -2309,6 +2301,15 @@ static void type5_route_write(const struct type5_ask *ask, struct bgp_path_info 
 	bgp_path_labels_set(dest, route, &ask->labels);
 }
 
+/* What the route of ask is to hold. The caller gives the attribute back. */
+static void type5_values_make(struct type5_ask *ask, struct prefix_evpn *evp)
+{
+	build_type5_prefix_from_ip_prefix(evp, ask->p);
+	vni2label(ask->bgp_vrf->l3vni, &ask->labels.label[0]);
+	ask->labels.num_labels = 1;
+	ask->attr = type5_attr_make(ask, evp);
+}
+
 /* Make the route of ask what is wanted (bgp_evpn_type5_step()). */
 static void type5_settle(struct type5_ask *ask, bool wanted)
 {
@@ -2316,12 +2317,8 @@ static void type5_settle(struct type5_ask *ask, bool wanted)
 	struct bgp_path_info *route;
 	struct prefix_evpn evp;
 
-	if (wanted) {
-		build_type5_prefix_from_ip_prefix(&evp, ask->p);
-		vni2label(ask->bgp_vrf->l3vni, &ask->labels.label[0]);
-		ask->labels.num_labels = 1;
-		ask->attr = type5_attr_make(ask, &evp);
-	}
+	if (wanted)
+		type5_values_make(ask, &evp);
 	do {
 		route = type5_route_find(ask);
 		action = bgp_evpn_type5_step(wanted, type5_found(ask, route));
@@ -2400,21 +2397,42 @@ static bool type5_ending(const struct bgp *bgp_vrf, const struct bgp *bgp_evpn)
 	       CHECK_FLAG(bgp_vrf->flags, BGP_FLAG_DELETE_IN_PROGRESS);
 }
 
+/* What the question reads of a family of bgp_vrf, for every path of it. */
+static struct bgp_evpn_type5_facts type5_family_facts(struct bgp *bgp_vrf, afi_t afi)
+{
+	return (struct bgp_evpn_type5_facts){
+		.ending = type5_ending(bgp_vrf, bgp_get_evpn()),
+		.mode = type5_mode(bgp_vrf, afi),
+		.l3vni = type5_originates(bgp_vrf),
+	};
+}
+
+/* The same with what it reads of pi. */
+static struct bgp_evpn_type5_facts type5_path_facts(struct bgp_evpn_type5_facts facts,
+						    struct bgp *bgp_vrf, afi_t afi,
+						    const struct bgp_path_info *pi, bool *skipped)
+{
+	facts.unusable = CHECK_FLAG(pi->flags,
+				    BGP_PATH_REMOVED | BGP_PATH_HISTORY | BGP_PATH_DAMPED);
+	facts.unreachable = bgp_path_is_upa(pi);
+	facts.suppressed = bgp_path_suppressed(pi);
+	facts.selected = bgp_path_is_selected(pi);
+	facts.evpn_import = type5_source_from_evpn(bgp_vrf, afi, pi, skipped);
+	return facts;
+}
+
 void bgp_evpn_type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, safi_t safi, struct bgp_dest *dest)
 {
 	struct bgp *bgp_evpn = bgp_get_evpn();
-	struct bgp_evpn_type5_facts facts;
+	struct bgp_evpn_type5_facts family, facts;
 	struct bgp_path_info *pi;
+	bool skipped;
 
 	if ((afi != AFI_IP && afi != AFI_IP6) || safi != SAFI_UNICAST)
 		return;
 
-	facts = (struct bgp_evpn_type5_facts){
-		.ending = type5_ending(bgp_vrf, bgp_evpn),
-		.mode = type5_mode(bgp_vrf, afi),
-		.l3vni = type5_originates(bgp_vrf),
-	};
-	if (facts.mode == BGP_EVPN_TYPE5_OFF) {
+	family = type5_family_facts(bgp_vrf, afi);
+	if (family.mode == BGP_EVPN_TYPE5_OFF) {
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
 			if (bgp_copy_has_kind(pi, BGP_COPY_TYPE5_EXPORT))
 				break;
@@ -2425,7 +2443,7 @@ void bgp_evpn_type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, safi_t safi, struc
 	if (bgp_evpn_hold_note_type5(bgp_vrf, afi, bgp_dest_get_prefix(dest)))
 		return;
 	/* the path ids of the routes, which the selection gives the paths later */
-	if (facts.mode == BGP_EVPN_TYPE5_GATEWAY)
+	if (family.mode == BGP_EVPN_TYPE5_GATEWAY)
 		bgp_addpath_update_ids(bgp_vrf, dest, afi, safi);
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
@@ -2439,12 +2457,12 @@ void bgp_evpn_type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, safi_t safi, struc
 			.id = bgp_evpn_addpath_id_for_path(bgp_vrf, pi, afi),
 		};
 
-		facts.unusable = CHECK_FLAG(pi->flags,
-					    BGP_PATH_REMOVED | BGP_PATH_HISTORY | BGP_PATH_DAMPED);
-		facts.unreachable = bgp_path_is_upa(pi);
-		facts.suppressed = bgp_path_suppressed(pi);
-		facts.selected = bgp_path_is_selected(pi);
-		facts.evpn_import = type5_source_from_evpn(bgp_vrf, afi, pi);
+		facts = type5_path_facts(family, bgp_vrf, afi, pi, &skipped);
+		/* for the show of the path */
+		if (skipped && !CHECK_FLAG(pi->flags, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED))
+			bgp_path_info_note_set(pi, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED);
+		else if (!skipped && CHECK_FLAG(pi->flags, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED))
+			bgp_path_info_note_unset(pi, BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED);
 		if (facts.suppressed)
 			frrtrace(2, frr_bgp, evpn_ignore_suppress_route, pi->net, pi->peer);
 		type5_settle(&ask, bgp_evpn_type5_wanted(&facts, type5_map_denies, &ask));
@@ -2490,6 +2508,111 @@ static void type5_unsourced_remove(struct bgp *bgp_vrf, afi_t afi, const struct 
 	if (ask.bgp_evpn)
 		type5_settle(&ask, false);
 	bgp_evpn_hold_note_type5(bgp_vrf, afi, p);
+}
+
+/* The route of ask is not the one that is due: another one, one too many or none. */
+static bool type5_not_as_due(struct type5_ask *ask, bool wanted)
+{
+	struct prefix_evpn evp;
+	bool differs;
+
+	if (wanted)
+		type5_values_make(ask, &evp);
+	differs = bgp_evpn_type5_step(wanted, type5_found(ask, type5_route_find(ask))) !=
+		  BGP_EVPN_TYPE5_KEEP;
+	if (ask->attr)
+		bgp_attr_unintern(&ask->attr);
+	return differs;
+}
+
+static uint32_t type5_unsourced_not_as_due(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
+{
+	struct type5_ask ask = {
+		.bgp_evpn = bgp_get_evpn(),
+		.bgp_vrf = bgp_vrf,
+		.afi = afi,
+		.p = p,
+	};
+
+	return ask.bgp_evpn && !type5_ending(bgp_vrf, ask.bgp_evpn) &&
+	       type5_not_as_due(&ask, type5_originates(bgp_vrf) &&
+					      bgp_evpn_type5_unsourced_published(bgp_vrf, afi, p));
+}
+
+struct type5_subnets_ask {
+	afi_t afi;
+	uint32_t not_as_due;
+};
+
+static void type5_subnet_not_as_due(struct bgp *bgp_vrf, const struct prefix *p, void *arg)
+{
+	struct type5_subnets_ask *ask = arg;
+
+	/* the default prefix is asked for on its own */
+	if (family2afi(p->family) == ask->afi && p->prefixlen)
+		ask->not_as_due += type5_unsourced_not_as_due(bgp_vrf, ask->afi, p);
+}
+
+uint32_t bgp_evpn_type5_not_as_due(struct bgp *bgp_vrf, afi_t afi)
+{
+	struct bgp_table *table = bgp_vrf->rib[afi][SAFI_UNICAST];
+	struct bgp_evpn_type5_facts family = type5_family_facts(bgp_vrf, afi);
+	struct prefix dflt = { .family = afi2family(afi) };
+	struct type5_subnets_ask subnets = { .afi = afi };
+	struct bgp_path_info *pi;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+	uint32_t count = 0;
+	bool skipped;
+
+	if (bgp_evpn_held())
+		return 0;
+	for (dest = table ? bgp_rib_first(&it, table) : NULL; dest; dest = bgp_rib_next(&it)) {
+		if (CHECK_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED) ||
+		    (family.mode == BGP_EVPN_TYPE5_BEST_PATH &&
+		     CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER)))
+			continue;
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			struct type5_ask ask = {
+				.bgp_evpn = bgp_get_evpn(),
+				.bgp_vrf = bgp_vrf,
+				.afi = afi,
+				.p = bgp_dest_get_prefix(dest),
+				.source_dest = dest,
+				.source = pi,
+				.id = bgp_evpn_addpath_id_for_path(bgp_vrf, pi, afi),
+			};
+			struct bgp_evpn_type5_facts facts = type5_path_facts(family, bgp_vrf, afi,
+									     pi, &skipped);
+
+			count += type5_not_as_due(&ask,
+						  bgp_evpn_type5_wanted(&facts, type5_map_denies,
+									&ask));
+			if (ask.mapped)
+				bgp_attr_unintern(&ask.mapped);
+		}
+	}
+	count += type5_unsourced_not_as_due(bgp_vrf, afi, &dflt);
+	bgp_model_evpn_ipvrf_subnets(bgp_vrf, type5_subnet_not_as_due, &subnets);
+	return count + subnets.not_as_due;
+}
+
+bool bgp_evpn_type5_unsourced_due(const struct bgp_path_info *route)
+{
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(route->net);
+	struct type5_ask ask = { .bgp_evpn = bgp_get_evpn() };
+	struct listnode *node;
+	struct prefix p;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		if (bgp_evpn_publisher_same(route->extra->evpn->publisher,
+					    bgp_evpn_publisher_tenant(bgp)))
+			ask.bgp_vrf = bgp;
+	if (!ask.bgp_vrf || !type5_in_place(&ask, route) || !type5_originates(ask.bgp_vrf))
+		return false;
+	ip_prefix_from_type5_prefix(evp, &p);
+	return bgp_evpn_type5_unsourced_published(ask.bgp_vrf, family2afi(p.family), &p);
 }
 
 void bgp_evpn_type5_sources_remove(struct bgp *bgp_vrf, afi_t afi)
@@ -5679,12 +5802,12 @@ static int install_uninstall_evpn_route(struct bgp *bgp, afi_t afi, safi_t safi,
  * in no BGP table of the VRF, the bridge domains are their source
  * (bgp_model_evpn_ipvrf_subnets()).
  */
-static void bgp_evpn_subnet_advertise(struct bgp *bgp_vrf, const struct prefix *p)
+static void bgp_evpn_subnet_advertise(struct bgp *bgp_vrf, const struct prefix *p, void *arg)
 {
 	bgp_evpn_type5_unsourced_ask(bgp_vrf, family2afi(p->family), p);
 }
 
-static void bgp_evpn_subnet_withdraw(struct bgp *bgp_vrf, const struct prefix *p)
+static void bgp_evpn_subnet_withdraw(struct bgp *bgp_vrf, const struct prefix *p, void *arg)
 {
 	type5_unsourced_remove(bgp_vrf, family2afi(p->family), p);
 }
@@ -5696,7 +5819,7 @@ static void bgp_evpn_subnet_withdraw(struct bgp *bgp_vrf, const struct prefix *p
  */
 static void bgp_evpn_type5_vrf_remove(struct bgp *bgp_vrf)
 {
-	bgp_model_evpn_ipvrf_subnets(bgp_vrf, bgp_evpn_subnet_withdraw);
+	bgp_model_evpn_ipvrf_subnets(bgp_vrf, bgp_evpn_subnet_withdraw, NULL);
 	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		if (evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))
 			bgp_evpn_install_uninstall_default_route(bgp_vrf, afi, false);
@@ -5727,7 +5850,7 @@ void bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf)
 	if (bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_ADVERTISE))
 		return;
 
-	bgp_model_evpn_ipvrf_subnets(bgp_vrf, bgp_evpn_subnet_advertise);
+	bgp_model_evpn_ipvrf_subnets(bgp_vrf, bgp_evpn_subnet_advertise, NULL);
 	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		if (bgp_vrf->rib[afi][SAFI_UNICAST])
 			for (dest = bgp_rib_first(&it, bgp_vrf->rib[afi][SAFI_UNICAST]); dest;

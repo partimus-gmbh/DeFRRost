@@ -220,7 +220,9 @@ extern void bgp_model_evpn_subnets_synced(void);
  */
 extern bool bgp_model_evpn_ipvrf_has_subnet(const struct bgp *bgp_vrf, const struct prefix *p);
 extern void bgp_model_evpn_ipvrf_subnets(struct bgp *bgp_vrf,
-					 void (*func)(struct bgp *bgp_vrf, const struct prefix *p));
+					 void (*func)(struct bgp *bgp_vrf, const struct prefix *p,
+						      void *arg),
+					 void *arg);
 
 /*
  * The echo of zebra's full replay for the tenant instance bgp_vrf that

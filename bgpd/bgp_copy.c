@@ -17,6 +17,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_copy.h"
+#include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_memory.h"
@@ -360,6 +361,11 @@ void bgp_copy_audit_paths(struct bgp_copy_audit *audit, struct bgp_path_info *fi
 					audit->type5_sourceless++;
 				continue;
 			}
+		} else if (type5) {
+			if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+			    !bgp_evpn_type5_unsourced_due(pi))
+				audit->type5_unsourced++;
+			continue;
 		} else if (vrfleak && vrfleak->parent) {
 			link = &vrfleak->link;
 		} else {
@@ -409,7 +415,7 @@ uint32_t bgp_copy_audit_errors(const struct bgp_copy_audit *audit)
 	       audit->export_key + audit->numbers + audit->copy_link_copy + audit->copy_unwalked +
 	       audit->copy_source + audit->orphans + audit->kind_table + audit->path_record +
 	       audit->import_twice + audit->type5_twice + audit->type5_instance + audit->type5_rd +
-	       audit->type5_sourceless;
+	       audit->type5_sourceless + audit->type5_unsourced + audit->type5_not_as_due;
 }
 
 struct copy_audit_walk {
@@ -472,6 +478,9 @@ void bgp_copy_audit(struct bgp_copy_audit *audit, bgp_copy_found_fn found, void 
 		RB_FOREACH (es, bgp_es_rb_head, &bm->mh_info->es_rb_tree)
 			copy_audit_table(&walk, es->route_table);
 	bgp_copy_audit_end(audit);
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+			audit->type5_not_as_due += bgp_evpn_type5_not_as_due(bgp, afi);
 }
 
 /* The show. */
@@ -627,6 +636,8 @@ static void copy_show_result(struct vty *vty, struct json_object *json,
 		{ "type5RoutesOfAnotherInstance", audit->type5_instance },
 		{ "type5RoutesUnderAnotherRd", audit->type5_rd },
 		{ "type5RoutesWithoutSource", audit->type5_sourceless },
+		{ "type5RoutesNothingPublishes", audit->type5_unsourced },
+		{ "type5RoutesNotAsDue", audit->type5_not_as_due },
 		{},
 	};
 	const struct copy_number events[] = {

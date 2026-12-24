@@ -222,6 +222,15 @@ extern void bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf);
  */
 extern void bgp_evpn_type5_sources_remove(struct bgp *bgp_vrf, afi_t afi);
 /*
+ * For the audit (bgp_copy.h): the paths of the family and the prefixes
+ * published without one whose IP prefix route is not what a pass would make
+ * now. It asks as the pass does and writes nothing. A selection that waits is
+ * passed over, in best path mode one that is deferred too, and in a hold all.
+ */
+extern uint32_t bgp_evpn_type5_not_as_due(struct bgp *bgp_vrf, afi_t afi);
+/* The same: route, one without a path, is published by its tenant, under its RD. */
+extern bool bgp_evpn_type5_unsourced_due(const struct bgp_path_info *route);
+/*
  * pi, a path of the table of dest, is being reaped: the IP prefix routes made
  * from it lose their link, the live one is removed. Nothing else would find
  * them, and the selection of dest runs behind the reap or not at all.

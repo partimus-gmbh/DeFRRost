@@ -156,6 +156,9 @@ extern struct bgp_copy_sources_head *bgp_copy_sources(void);
  * that can free, never follows a reference to a source: it compares its
  * value. It reads a copy's destination through the copy: a linked copy is
  * in its table. It writes only the marks of the records and links, never 0.
+ * Then the question which IP prefix routes each instance should have is
+ * asked again (bgp_evpn_type5_not_as_due()), which makes the attributes to
+ * compare with and gives them back.
  */
 struct bgp_copy_audit {
 	/* errors of the current state, each due zero */
@@ -179,6 +182,8 @@ struct bgp_copy_audit {
 	uint32_t path_record;	    /* B: a path's copies names a record of another source */
 	uint32_t import_twice;	    /* B: a second live VRF import of a source in a table */
 	uint32_t type5_sourceless;  /* B: a live IP prefix route whose source is gone */
+	uint32_t type5_unsourced;   /* B: a live one without a path that nothing publishes */
+	uint32_t type5_not_as_due;  /* a source whose IP prefix route is not the due one */
 	/* events since start, each due zero */
 	uint32_t relinks;
 	uint32_t sources_freed;
