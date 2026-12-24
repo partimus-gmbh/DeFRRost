@@ -9,6 +9,14 @@ class TestBgpEvpnTenantImport(frrtest.TestMultiOut):
     program = "./test_bgp_evpn_tenant_import"
 
 
+for case in (
+    "no numbers for groups yet: the hosts of two segments go by next hop:",
+    "zebra names the numbers: each host goes by the group of its segment:",
+    "zebra names the numbers: it has both groups, behind their neighbor:",
+    "the hosts of two segments go: zebra has no group:",
+):
+    TestBgpEvpnTenantImport.okfail(case)
+
 FORMS = [
     "MAC/IP with two labels and a router MAC",
     "MAC/IP without an encapsulation",

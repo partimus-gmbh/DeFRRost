@@ -2118,6 +2118,54 @@ static void segment_rmac_cases(void)
 	bgp_evpn_local_es_del(base, &esi);
 }
 
+/*
+ * zebra names the numbers of the groups behind the hosts of two segments, whose
+ * routes one VTEP has. The router MAC of the VTEP comes with the first segment
+ * that gets its numbers, and makes the VTEP a member for the second one too.
+ */
+static void segment_number_cases(void)
+{
+	const struct route carrier = { &usable[0], 231 };
+	struct form f = usable[0], g = usable[0];
+	const struct route host = { &f, 232 }, second = { &g, 233 };
+	esi_t one, other;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:0d", &one);
+	str_to_esi("03:00:00:5e:00:53:00:00:00:0e", &other);
+	f.esi = &one;
+	g.esi = &other;
+	bgp_zclient->sock = open("/dev/null", O_WRONLY);
+	given("a zebra", bgp_zclient->sock >= 0);
+	told_in_order = true;
+	receive(&carrier);
+	ad_route_set(&one, &carrier, true);
+	ad_route_set(&other, &carrier, true);
+	receive(&host);
+	receive(&second);
+	drain_all();
+	check("no numbers for groups yet: the hosts of two segments go by next hop",
+	      copy_in(red, &host) && !copy_uses_group(&host) && copy_in(red, &second) &&
+		      !copy_uses_group(&second) && !paths_of_vtep(false) && !told_groups);
+
+	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1999 });
+	drain_all();
+	check("zebra names the numbers: each host goes by the group of its segment",
+	      uses_active_group(&host) && uses_active_group(&second));
+	check("zebra names the numbers: it has both groups, behind their neighbor",
+	      told_groups == 2 && told_group[0].size == 1 && told_group[1].size == 1 &&
+		      told_in_order);
+
+	withdraw(&host);
+	withdraw(&second);
+	ad_route_set(&one, &carrier, false);
+	ad_route_set(&other, &carrier, false);
+	withdraw(&carrier);
+	drain_all();
+	check("the hosts of two segments go: zebra has no group", !told_groups && !told_neighbors);
+	close(bgp_zclient->sock);
+	bgp_zclient->sock = -1;
+}
+
 static void start(void)
 {
 	static const char tree[] =
@@ -2161,8 +2209,6 @@ static void start(void)
 	str2sockunion(NEIGHBOR, &su);
 	from = peer_lookup(base, &su);
 	given("the neighbor", !!from);
-	/* what zebra says at the connect */
-	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1999 });
 	/* what its session would have brought */
 	from->connection->status = Established;
 	from->connection->curr = stream_new(BGP_MAX_PACKET_SIZE);
@@ -2194,6 +2240,7 @@ int main(int argc, char **argv)
 	model_process_startup();
 	start();
 
+	segment_number_cases();
 	form_cases();
 	event_cases();
 	label_cases();
