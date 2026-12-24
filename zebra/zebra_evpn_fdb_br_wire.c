@@ -813,6 +813,36 @@ const struct zfdb_br_obj *zfdb_br_find(const struct zevpn_binding *binding,
 	return table && key.incarnation ? zfdb_br_table_find(table, &key) : NULL;
 }
 
+/* What a gateway set of this node asks of the row, and what the kernel has of the own entry */
+static void gw_show(struct vty *vty, struct json_object *json, const struct zfdb_gw *gw)
+{
+	static const char *const words[] = { "nothing", "on", "off" };
+	static const char *const kernel[] = { "unknown", "in", "out" };
+	const int64_t since = monotime(NULL) - gw->since / 1000000;
+	struct json_object *json_gw;
+
+	if (json) {
+		json_gw = json_object_new_object();
+		json_object_string_add(json_gw, "asked", words[gw->word]);
+		if (gw->wait)
+			json_object_boolean_true_add(json_gw, "waiting");
+		json_object_int_add(json_gw, "askedSecondsAgo", since);
+		json_object_string_add(json_gw, "kernel", kernel[gw->known]);
+		if (gw->err) {
+			json_object_int_add(json_gw, "errno", gw->err);
+			json_object_string_add(json_gw, "error", safe_strerror(gw->err));
+		}
+		json_object_object_add(json, "gatewayEntry", json_gw);
+		return;
+	}
+	vty_out(vty, " Gateway's own entry: asked %s %" PRId64 " s ago%s, kernel %s",
+		words[gw->word], since, gw->wait ? ", waiting for a step before" : "",
+		kernel[gw->known]);
+	if (gw->err)
+		vty_out(vty, " (%s)", safe_strerror(gw->err));
+	vty_out(vty, "\n");
+}
+
 void zfdb_br_show(struct vty *vty, struct json_object *json, const struct zevpn_binding *binding,
 		  const struct ethaddr *mac)
 {
@@ -831,6 +861,8 @@ void zfdb_br_show(struct vty *vty, struct json_object *json, const struct zevpn_
 				     : zfdb_br_outcome_name(obj->last.outcome);
 	}
 	zfdb_row_show(vty, json, &row);
+	if (obj && obj->gw)
+		gw_show(vty, json, obj->gw);
 }
 
 /* ---- the ends ---- */
