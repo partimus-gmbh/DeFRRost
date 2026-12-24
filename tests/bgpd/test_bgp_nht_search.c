@@ -152,32 +152,34 @@ static void answer(struct question *q)
 
 static bool searching;
 
+/* an event of a connection, or without one the request of the neighbor */
 static struct queued {
 	struct peer_connection *connection;
 	int event;
 	struct event **ref;
+	void (*request)(struct event *event);
 } queue[16];
 static unsigned int nqueue;
+static struct event scheduled;
 
 void __wrap__event_add_event(const struct xref_eventsched *xref, struct event_loop *master,
 			     void (*fn)(struct event *event), void *arg, int val,
 			     struct event **ref)
 {
-	static struct event scheduled;
-	struct peer_connection *connection = arg;
+	struct peer_connection *connection = fn == bgp_event ? arg : NULL;
 
 	if (!searching) {
 		__real__event_add_event(xref, master, fn, arg, val, ref);
 		return;
 	}
-	if (fn != bgp_event || (ref && *ref))
+	if ((fn != bgp_event && arg != peer) || (ref && *ref))
 		return;
 	if (ref)
 		*ref = &scheduled;
-	if (val == ConnectRetry_timer_expired)
+	if (connection && val == ConnectRetry_timer_expired)
 		check("no retry for a connection with a socket", connection->fd < 0);
 	assert(nqueue < array_size(queue));
-	queue[nqueue++] = (struct queued){ connection, val, ref };
+	queue[nqueue++] = (struct queued){ connection, val, ref, connection ? NULL : fn };
 }
 
 void __wrap__event_add_read_write(const struct xref_eventsched *xref, struct event_loop *master,
@@ -196,6 +198,20 @@ static void unqueue(unsigned int i)
 	memmove(&queue[i], &queue[i + 1], (nqueue - i) * sizeof(queue[0]));
 }
 
+void __wrap_event_cancel(struct event **event)
+{
+	if (!event || *event != &scheduled) {
+		__real_event_cancel(event);
+		return;
+	}
+	for (unsigned int i = 0; i < nqueue; i++)
+		if (queue[i].ref == event) {
+			unqueue(i);
+			return;
+		}
+	assert(!"the event is in the queue");
+}
+
 void __wrap_event_cancel_event_ready(struct event_loop *master, void *arg)
 {
 	for (unsigned int i = 0; i < nqueue;)
@@ -208,6 +224,12 @@ void __wrap_event_cancel_event_ready(struct event_loop *master, void *arg)
 
 /* no address of a socket is known, and no next hop to derive from it */
 int __wrap_bgp_getsockname(struct peer_connection *connection)
+{
+	return 0;
+}
+
+/* and none has a hop limit */
+int __wrap_bgp_set_socket_ttl(struct peer_connection *connection)
 {
 	return 0;
 }
@@ -276,6 +298,7 @@ enum act {
 	ADDRESS_FIRST,
 	ADDRESS_SECOND,
 	ADDRESS_NONE,
+	RULE_TURNS, /* the neighbor needs a connected route, or takes any */
 	PATH_COMES, /* through the first address, by a connected route */
 	PATH_COMES_BY_ANY,
 	PATH_GOES,
@@ -350,6 +373,18 @@ static bool is_at(int i)
 	return sockunion_same(&su, &peer->connection->su);
 }
 
+static bool needs_connected(void)
+{
+	return peer->ttl == BGP_DEFAULT_TTL;
+}
+
+/* its entry asks by its rule: seen only right after it asked, a path changes it too */
+static bool asks_by_rule(void)
+{
+	return !peer->nht_entry ||
+	       !!CHECK_FLAG(peer->nht_entry->flags, BGP_NEXTHOP_CONNECTED) == needs_connected();
+}
+
 static void route(int i, enum reach how)
 {
 	reach[i] = how;
@@ -387,6 +422,13 @@ static bool perform(enum act act)
 			return false;
 		next = queue[0];
 		unqueue(0);
+		if (next.request) {
+			struct event event = { .arg = peer };
+
+			next.request(&event);
+			check("the request asks by the rule of now", asks_by_rule());
+			return true;
+		}
 		if (next.event == ConnectRetry_timer_expired)
 			check("a retry finds a connection that waits",
 			      next.connection->status == Active);
@@ -453,6 +495,13 @@ static bool perform(enum act act)
 		if (is_at(to))
 			return false;
 		address(to);
+		return true;
+	case RULE_TURNS:
+		/* as the writers of the hop limit do */
+		peer->ttl = needs_connected() ? 5 : BGP_DEFAULT_TTL;
+		bgp_peer_nht_request(peer);
+		check("a neighbor with an entry has a request",
+		      !peer->nht_entry == !peer->t_nht_request);
 		return true;
 	case PATH_COMES:
 	case PATH_COMES_BY_ANY:
@@ -528,11 +577,16 @@ static void entries_check(void)
 
 static void queue_check(void)
 {
-	unsigned int retries = 0;
+	unsigned int retries = 0, requests = 0;
 
 	for (unsigned int i = 0; i < nqueue; i++)
 		retries += queue[i].connection == peer->connection &&
 			   queue[i].event == ConnectRetry_timer_expired;
+	for (unsigned int i = 0; i < nqueue; i++)
+		requests += !!queue[i].request;
+	check("at most one request is queued", requests <= 1);
+	check("the slot of the request says so", requests == !!peer->t_nht_request);
+	check("a neighbor with a request holds an entry", !requests || peer->nht_entry);
 	check("at most one retry is queued", retries <= 1);
 	check("the slot of the retry says so", retries == !!peer->connection->t_nht_retry);
 	check("a connection with a retry waits", !retries || peer->connection->status == Active);
@@ -542,11 +596,13 @@ static void queue_check(void)
 static void step_check(enum act act, const struct bgp_nexthop_cache *entry_before,
 		       enum bgp_nht_known told_before, struct peer_connection *own_before,
 		       struct peer_connection *incoming_before, unsigned int dials_before,
-		       bool starts)
+		       bool starts, bool requested, bool settles)
 {
 	enum bgp_nht_known now = known();
 	bool took = act == TAKEOVER;
-	bool heard = act == ANSWER || act == ANSWER_SECOND || (took && entry_before);
+	/* an answer passes a neighbor with a request over */
+	bool answered = (act == ANSWER || act == ANSWER_SECOND) && !requested;
+	bool heard = answered || settles || (took && entry_before);
 	bool reads = starts || act == ADDRESS_FIRST || act == ADDRESS_SECOND;
 	bool is_new = now != BGP_NHT_UNKNOWN &&
 		      (now != told_before || peer->nht_entry != entry_before);
@@ -554,7 +610,10 @@ static void step_check(enum act act, const struct bgp_nexthop_cache *entry_befor
 	unsigned int all = ntold;
 
 	check("what the neighbor was told is what is known",
-	      now == BGP_NHT_UNKNOWN || peer->nht_told == now);
+	      now == BGP_NHT_UNKNOWN || peer->nht_told == now || peer->t_nht_request);
+	if (starts || took)
+		check("a start and a takeover ask by the rule of now",
+		      asks_by_rule() && !peer->t_nht_request);
 	check("its connection is told each change once", own == (heard && is_new));
 	if (heard && is_new)
 		check("as it is", told_of(peer->connection, now == BGP_NHT_UP) == 1);
@@ -572,6 +631,15 @@ static void step_check(enum act act, const struct bgp_nexthop_cache *entry_befor
 	if (starts && zebra_seen && peer->connection == own_before)
 		check("a start dials with a good next hop and only then",
 		      ndials - dials_before == (now == BGP_NHT_UP));
+}
+
+/* an event of the neighbor's connection is queued. Its request is no part of an attempt */
+static bool attempt_goes_on(void)
+{
+	for (unsigned int i = 0; i < nqueue; i++)
+		if (queue[i].connection == peer->connection)
+			return true;
+	return false;
 }
 
 /* an attempt that is owed another one does not end in Active with a good next hop */
@@ -598,6 +666,7 @@ static void world_begins(bool seen)
 		bgp_stop(own);
 	bgp_fsm_change_status(own, Idle);
 	__wrap_event_cancel_event_ready(bm->master, own);
+	__wrap_event_cancel(&peer->t_nht_request);
 	assert(nqueue == 0);
 	event_cancel(&own->t_start);
 	own->dir = CONNECTION_OUTGOING;
@@ -607,6 +676,7 @@ static void world_begins(bool seen)
 	bgp_nht_peer_release(peer);
 	assert(bgp_nexthop_cache_count(&red->nexthop_cache_table[AFI_IP]) == 0);
 	address_set(0);
+	peer->ttl = 5;
 	/* the instance is there, zebra too unless it was never seen */
 	if (!vrf_there)
 		perform(VRF_TURNS);
@@ -629,7 +699,8 @@ static uint32_t signature(uint32_t seed)
 	unsigned int n = 0;
 
 	words[n++] = own->status << 8 | (own->fd >= 0) << 4 | own->nht_ask_again << 3 |
-		     !!own->t_nht_retry << 2 | owed << 1 | !!path->nexthop;
+		     !!own->t_nht_retry << 2 | owed << 1 | !!path->nexthop |
+		     needs_connected() << 16;
 	words[n++] = incoming ? incoming->connection->status : 0;
 	words[n++] = peer->nht_told << 8 | is_at(0) << 1 | is_at(1);
 	words[n++] = zebra_up << 3 | zebra_seen << 2 | vrf_there << 1 | !!peer->nht_entry;
@@ -644,7 +715,8 @@ static uint32_t signature(uint32_t seed)
 		words[n++] = questions[i].address << 2 | questions[i].connected << 1 |
 			     questions[i].due;
 	for (unsigned int i = 0; i < nqueue; i++)
-		words[n++] = queue[i].event << 1 | (queue[i].connection == own);
+		words[n++] = queue[i].event << 2 | !!queue[i].request << 1 |
+			     (queue[i].connection == own);
 	return jhash2(words, n, seed);
 }
 
@@ -662,6 +734,8 @@ static void step(enum act act, bool *fits)
 			    ((queue[0].event == BGP_Start && status == Idle) ||
 			     (queue[0].event == ConnectRetry_timer_expired && status == Active)));
 	bool starts = next_starts && !is_at(-1) && vrf_there;
+	bool requested = peer->t_nht_request;
+	bool settles = act == RUN && nqueue && queue[0].request;
 
 	snprintfrr(acts_so_far + strlen(acts_so_far), sizeof(acts_so_far) - strlen(acts_so_far),
 		   " %d", act);
@@ -678,12 +752,12 @@ static void step(enum act act, bool *fits)
 		owed = true;
 	else if (own->status == Idle || own->status > Active)
 		owed = false;
-	step_check(act, entry_before, told_before, own, in, dials, starts);
+	step_check(act, entry_before, told_before, own, in, dials, starts, requested, settles);
 	entries_check();
 	queue_check();
 	quiet_check();
 	/* a retry was made or was not due: the attempt that was owed one is over */
-	if (!nqueue && peer->connection->status == Active)
+	if (!attempt_goes_on() && peer->connection->status == Active)
 		owed = false;
 }
 
@@ -704,7 +778,16 @@ static const enum act beginnings[][12] = {
 	{ PATH_COMES_BY_ANY, ANSWER, ROUTE_TO_SECOND, TIMER, ADDRESS_SECOND, ACTS },
 	/* it dials while zebra was never seen, and the first answer is a loss */
 	{ TIMER, ZEBRA_TURNS, ANSWER, ACTS },
+	/*
+	 * Its rule has changed while it waits, and while it dials beside an
+	 * incoming one. Only from these two on it turns again, one act less deep:
+	 * from everywhere the search takes three times as long.
+	 */
+	{ ROUTE_TO, RULE_TURNS, TIMER, ANSWER, RUN, RULE_TURNS, ACTS },
+	{ ROUTE_TO, TIMER, ANSWER, RUN, RUN, ACCEPT, INCOMING_OPENS, RULE_TURNS, ACTS },
 };
+
+#define FIRST_TURN 6
 
 struct found {
 	uint8_t beginning;
@@ -741,9 +824,13 @@ static void search(bool fails_at_once, bool seen)
 	for (unsigned int i = 0; i < nfound; i++)
 		found[i] = (struct found){ .beginning = i };
 	for (unsigned int at = 0; at < nfound && !bad; at++) {
-		if (found[at].depth == DEPTH)
-			break;
+		bool turns = found[at].beginning >= FIRST_TURN;
+
+		if (found[at].depth == DEPTH - turns)
+			continue;
 		for (int act = 0; act < ACTS && !bad; act++) {
+			if (act == RULE_TURNS && !turns)
+				continue;
 			acts_so_far[0] = '\0';
 			world_begins(seen);
 			for (const enum act *first = beginnings[found[at].beginning];
