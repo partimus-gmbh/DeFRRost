@@ -32,7 +32,7 @@ static void wait_opens_table(void)
 {
 	bool ok = true;
 
-	for (unsigned int bits = 0; bits < 128; bits++) {
+	for (unsigned int bits = 0; bits < 1024; bits++) {
 		const struct bgp_gr_wait w = {
 			.opened = bits & 1,
 			.first_tier_over = bits & 2,
@@ -41,6 +41,9 @@ static void wait_opens_table(void)
 			.second_timer_runs = bits & 16,
 			.complete = bits & 32,
 			.own_wait_to_come = bits & 64,
+			.owing = bits & 128,
+			.unsaid = bits & 256,
+			.imports_wait = bits & 512,
 		};
 
 		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_LOAD, &w) == !(bits & (2 | 4));
@@ -48,6 +51,9 @@ static void wait_opens_table(void)
 		      (!(bits & 4) && (bits & (1 | 2)) != (1 | 2));
 		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_EVPN_WAIT, &w) == !(bits & (1 | 64));
 		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_SECOND_TIER, &w) == !(bits & (8 | 16 | 32));
+		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_EVPN_ROLE, &w) ==
+		      ((bits & (2 | 128 | 256 | 512)) == (2 | 128 | 256 | 512) &&
+		       !(bits & (4 | 16)));
 	}
 	result("when a wait opens", ok);
 }
@@ -247,8 +253,9 @@ enum item {
 	/* a labeled type 5 route and its copy in B, by the VPN table */
 	X_L,
 	X_L_B,
-	/* an EVPN route of B's neighbor */
+	/* an EVPN route of B's neighbor and its import in A */
 	X_F,
+	X_F_A,
 	ITEMS,
 	NO_ITEM = ITEMS
 };
@@ -273,7 +280,7 @@ static const struct {
 	[X_B_V] = { T_VPN, X_B, MADE_LEAK },	[X_B_A_T5] = { T_EVPN, X_B_A, MADE_SELECTED },
 	[X_E] = { T_EVPN, NO_ITEM, MADE_ROOT }, [X_E_A] = { T_A, X_E, MADE_RECEIVED },
 	[X_L] = { T_EVPN, NO_ITEM, MADE_ROOT }, [X_L_B] = { T_B, X_L, MADE_RECEIVED },
-	[X_F] = { T_FAB, NO_ITEM, MADE_ROOT },
+	[X_F] = { T_FAB, NO_ITEM, MADE_ROOT },	[X_F_A] = { T_A, X_F, MADE_RECEIVED },
 };
 
 enum item_state {
@@ -323,6 +330,8 @@ struct model {
 	/* the pass is asked for, one other event can still come before it */
 	uint8_t pass : 2;
 	uint8_t role_b : 1, send_fails : 1, moved_back : 1;
+	/* the tenant was complete when the role moved: that was a change like any other */
+	uint8_t role_late : 1;
 	uint8_t budget;
 };
 
@@ -393,6 +402,7 @@ enum fault {
 	F_TWO_QUESTIONS_EOR,
 	F_TWO_QUESTIONS_UPDATES,
 	F_ASKED_BEFORE_MARK,
+	F_ROLE_LEAVES_ENDED,
 	FAULTS
 };
 
@@ -411,6 +421,8 @@ struct world {
 	bool multihop_b, fabric_b, daemon_restarts, held_back;
 	/* what does not happen: a neighbor before the load, the window's end, a timer */
 	bool loaded, no_window_end, no_timers;
+	/* the neighbors of B get the EVPN family with the role, not before */
+	bool family_moves;
 };
 
 enum { L_RECEIVED, L_NEXT_HOP, L_SELECTED };
@@ -541,6 +553,16 @@ static bool own_wait_to_come(enum tab t)
 	       (w->neighbors & BIT(inst_of[t]));
 }
 
+/* the neighbor of a table owes End-of-RIB */
+static bool owing(enum tab t)
+{
+	enum inst i = inst_of[t];
+
+	if (w->family_moves && is_l2vpn(t) && t != role_table())
+		return false;
+	return (w->neighbors & BIT(i)) && !(m.eor & BIT(i)) && !m.t[t].timed_out;
+}
+
 static bool opens(enum bgp_gr_opener opener, enum tab t)
 {
 	struct bgp_gr_wait wait = {
@@ -551,6 +573,9 @@ static bool opens(enum bgp_gr_opener opener, enum tab t)
 		.second_timer_runs = m.t[t].second_run,
 		.complete = m.t[t].complete,
 		.own_wait_to_come = own_wait_to_come(t),
+		.owing = owing(t),
+		.unsaid = m.t[t].zword != BGP_GR_WORD_NONE,
+		.imports_wait = m.t[T_A].opened && !m.t[T_A].complete && !gone(T_A),
 	};
 
 	if (fault == F_LOAD_OPENS_AGAIN && opener == BGP_GR_OPENER_LOAD)
@@ -687,6 +712,10 @@ static bool edge(enum item x)
 		return false;
 	if (x == X_A_B)
 		return m.b_imports_a;
+	if (x == X_F_A)
+		return m.role_b;
+	if (x == X_E_A)
+		return !w->family_moves || !m.role_b;
 	return x != X_B_A || m.a_imports_b;
 }
 
@@ -719,6 +748,11 @@ static bool misses_a_route(enum tab t, bool zebra)
 		if (zebra && items[x].when == MADE_SELECTED)
 			continue;
 		if (gone(src) || !(m.gr & BIT(i)) || !(w->neighbors & BIT(i)))
+			continue;
+		/* the neighbors do not have the family (any more) */
+		if (w->family_moves && is_l2vpn(src) && src != role_table())
+			continue;
+		if (src == T_FAB && m.role_late)
 			continue;
 		if (m.x[root].state == I_NO) {
 			if (!(m.eor & BIT(i)) && !s->timed_out && m.window &&
@@ -989,7 +1023,7 @@ static void copy_made(enum item x)
 
 	if (!edge(x) || gone(t) || m.x[x].state != I_NO)
 		return;
-	if (s->first_run || s->second_run || (x == X_E_A && waits_for_evpn(t))) {
+	if (s->first_run || s->second_run || ((x == X_E_A || x == X_F_A) && waits_for_evpn(t))) {
 		m.x[x].state = I_HELD;
 	} else {
 		m.x[x].state = I_SELQ;
@@ -1062,7 +1096,7 @@ static void loaded(void)
 		if (!opens(BGP_GR_OPENER_LOAD, t))
 			continue;
 		wait_open(t);
-		if (w->neighbors & BIT(i)) {
+		if (owing(t)) {
 			m.t[t].first_run = 1;
 		} else {
 			m.t[t].first_over = 1;
@@ -1083,6 +1117,27 @@ static void neighbor_up(enum inst i)
 			continue;
 		wait_open(t);
 		m.t[t].first_run = 1;
+	}
+}
+
+/*
+ * The sessions of D and B start again: those of D without the EVPN family, those
+ * of B with it. D's table has nobody left, B's has someone.
+ */
+static void family_moved(void)
+{
+	m.up &= ~BIT(B);
+	m.eor &= ~BIT(B);
+	m.role_late = m.t[T_A].complete;
+	if (fault != F_ROLE_LEAVES_ENDED && opens(BGP_GR_OPENER_EVPN_ROLE, T_FAB)) {
+		m.t[T_FAB].first_ended = 0;
+		wait_open(T_FAB);
+		m.t[T_FAB].first_run = 1;
+	}
+	if (m.t[T_EVPN].first_run) {
+		m.t[T_EVPN].first_run = 0;
+		m.t[T_EVPN].first_over = 1;
+		walk(T_EVPN);
 	}
 }
 
@@ -1306,6 +1361,8 @@ static bool possible(unsigned int ev)
 		case EV_DELETE:
 		case EV_MODE:
 			return !(m.deleted & BIT(B));
+		case EV_ROLE:
+			return !w->family_moves || !m.role_b;
 		default:
 			return true;
 		}
@@ -1319,6 +1376,8 @@ static bool possible(unsigned int ev)
 
 		n = ev - EV_RECEIVE;
 		i = inst_of[items[n].tab];
+		if (w->family_moves && is_l2vpn(items[n].tab) && items[n].tab != role_table())
+			return false;
 		return (w->items & X(n)) && items[n].when == MADE_ROOT && m.x[n].state == I_NO &&
 		       (m.up & BIT(i)) && !(m.eor & BIT(i)) && !(m.deleted & BIT(i));
 	}
@@ -1461,6 +1520,8 @@ static void happens(unsigned int ev)
 		break;
 	case EV_ROLE:
 		m.role_b ^= 1;
+		if (w->family_moves)
+			family_moved();
 		evpn_wait_check();
 		ask_pass();
 		break;
@@ -1718,6 +1779,7 @@ enum world_id {
 	W_SWITCHED_ON,
 	W_MULTIHOP,
 	W_ROLE,
+	W_ROLE_FAMILY,
 	W_DAEMON,
 	W_DAEMON_LATE,
 	W_HELD_BACK,
@@ -1866,6 +1928,17 @@ static const struct world worlds[] = {
 		     .no_window_end = true,
 		     .no_timers = true,
 		     .disturb = DIST(EV_ROLE) | DIST(EV_BREAK) },
+	[W_ROLE_FAMILY] = { .name = "the EVPN role moves, and the family with it",
+			    .items = X(X_E) | X(X_E_A) | X(X_F) | X(X_F_A),
+			    .gr = ALL_GR,
+			    .neighbors = BIT(D) | BIT(B),
+			    .budget = 2,
+			    .fabric_b = true,
+			    .loaded = true,
+			    .no_window_end = true,
+			    .no_timers = true,
+			    .family_moves = true,
+			    .disturb = DIST(EV_ROLE) | DIST(EV_BREAK) },
 	[W_DAEMON] = { .name = "the daemon restarts",
 		       .items = LEAKED_TYPE5,
 		       .gr = ALL_GR,
@@ -1942,6 +2015,8 @@ static const struct {
 	{ F_NO_ASK_RESTART, "the neighbors asked before the restart ends", BIT(8), W_DAEMON_LATE },
 	{ F_TWO_QUESTIONS_EOR, "the starter asks another question", BIT(8), W_NO_RESTART },
 	{ F_TWO_QUESTIONS_UPDATES, "the starter sees held updates", BIT(8), W_DAEMON_LATE },
+	{ F_ROLE_LEAVES_ENDED, "a table that ended for nobody gets the role", BIT(1),
+	  W_ROLE_FAMILY },
 };
 
 int main(int argc, char **argv)

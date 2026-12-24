@@ -29,6 +29,7 @@ CASES = [
     "graceful restart switched on in the wait",
     "a multihop neighbor that stays away",
     "the EVPN role moves",
+    "the EVPN role moves, and the family with it",
     "the daemon restarts",
     "the daemon restarts, an instance that feeds nobody is late",
     "routes held back from zebra",
@@ -62,6 +63,7 @@ CASES = [
     "the neighbors asked before the restart ends",
     "the starter asks another question",
     "the starter sees held updates",
+    "a table that ended for nobody gets the role",
 ]
 
 for case in CASES:

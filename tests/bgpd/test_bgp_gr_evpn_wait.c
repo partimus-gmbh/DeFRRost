@@ -1218,6 +1218,80 @@ static void family_and_answers(afi_t afi, safi_t safi)
 	blue.rib[afi][safi] = before;
 }
 
+/* a neighbor of BLUE, which gets the EVPN family by a commit in the wait */
+static struct peer blue_neighbor;
+static struct peer_connection blue_connection = { .peer = &blue_neighbor };
+
+/* a commit gives the domain to BLUE, and its neighbor the family */
+static void domain_moves_to_blue(void)
+{
+	blue_neighbor.afc[AFI_L2VPN][SAFI_EVPN] = 1;
+	bm->bgp_evpn = &blue;
+	bgp_gr_commit_ends();
+	bgp_gr_evpn_wait_check();
+	words_go();
+}
+
+/* default waits for EVPN and RED for its imports, BLUE has nobody with the family */
+static void blue_has_no_evpn_neighbor(void)
+{
+	reset();
+	XFREE(MTYPE_TMP, blue_neighbor.host);
+	memset(&blue_neighbor, 0, sizeof(blue_neighbor));
+	table_neighbor(&blue_neighbor, &blue_connection, false);
+	blue_neighbor.bgp = &blue;
+	SET_FLAG(blue_neighbor.af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR);
+	SET_FLAG(blue_neighbor.af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_GR_WAIT_EOR);
+	listnode_add(blue.peer, &blue_neighbor);
+
+	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+	bgp_gr_peerless_start(&red);
+	bgp_gr_start_all_deferral_timers(&blue);
+	bgp_gr_waits_ask(&blue);
+	words_go();
+	due("BLUE IPv4 waits for its neighbor",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_IP, SAFI_UNICAST), true);
+	due("BLUE EVPN waits",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_L2VPN, SAFI_EVPN), false);
+	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), false);
+}
+
+static void the_domain_moves(void)
+{
+	begin("a commit in the wait gives the domain to an instance");
+	blue_has_no_evpn_neighbor();
+	domain_moves_to_blue();
+	due("BLUE EVPN waits behind the commit",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_L2VPN, SAFI_EVPN), true);
+	due("the EVPN wait ended", bgp_gr_evpn_wait_ended(), false);
+	due("RED IPv4 complete behind the commit", completed(&red, AFI_IP, SAFI_UNICAST), false);
+	bgp_gr_end_of_rib_received(&blue_neighbor, AFI_L2VPN, SAFI_EVPN);
+	words_go();
+	due("the EVPN wait ended with End-of-RIB", bgp_gr_evpn_wait_ended(), true);
+	due("RED IPv4 complete with End-of-RIB", completed(&red, AFI_IP, SAFI_UNICAST), true);
+
+	/* its word is given, a neighbor that is new now is not waited for */
+	SET_FLAG(blue_neighbor.af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_GR_WAIT_EOR);
+	domain_moves_to_blue();
+	due("BLUE EVPN waits again",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_L2VPN, SAFI_EVPN), false);
+	list_delete_all_node(blue.peer);
+	end();
+
+	begin("a commit gives the domain to an instance when no import waits");
+	blue_has_no_evpn_neighbor();
+	wait_done(&evpn, AFI_L2VPN, SAFI_EVPN);
+	bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	words_go();
+	due("RED IPv4 complete before the commit", completed(&red, AFI_IP, SAFI_UNICAST), true);
+	domain_moves_to_blue();
+	due("BLUE EVPN waits",
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&blue), AFI_L2VPN, SAFI_EVPN), false);
+	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), true);
+	list_delete_all_node(blue.peer);
+	end();
+}
+
 int main(void)
 {
 	master = event_master_create(NULL);
@@ -1441,6 +1515,8 @@ int main(void)
 	begin("the end of the EVPN wait leaves a tenant being deleted");
 	evpn_wait_end_leaves(true);
 	end();
+
+	the_domain_moves();
 
 	begin("a table waits for the answer for a route zebra got");
 	table_map_and_answers(false, false);

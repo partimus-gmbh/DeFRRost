@@ -40,6 +40,8 @@ for case in [
     "imports are selected behind the startup window without a load",
     "the end of the EVPN wait leaves a tenant still to open",
     "the end of the EVPN wait leaves a tenant being deleted",
+    "a commit in the wait gives the domain to an instance",
+    "a commit gives the domain to an instance when no import waits",
     "a table waits for the answer for a route zebra got",
     "a table waits for no answer for a route its table map denies",
     "a route waits for an answer where zebra gives one",
