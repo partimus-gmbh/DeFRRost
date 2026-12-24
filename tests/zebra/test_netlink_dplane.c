@@ -5080,6 +5080,173 @@ static void fdb_dev_together_many(void)
 	free_results(r, FDB_MACS);
 }
 
+/*
+ * What a remote FIB is told of a MAC's row in the bridge, whole and byte for
+ * byte: device 21, bridge 22, VLAN 10, VNI 9, 192.0.2.9 or group 77.
+ */
+enum fib_word {
+	FIB_NET = 0,
+	FIB_NET_NO_VLAN,
+	FIB_NET_STICKY,
+	FIB_NET_GROUP,
+	FIB_NET_V6,
+	/* over a row on a port */
+	FIB_NET_CLEARS,
+	FIB_NET_GONE,
+	FIB_NET_GONE_V6,
+	/* of a group none is named */
+	FIB_NET_GONE_GROUP,
+	/* the device's row alone, and the bridge's alone */
+	FIB_DEVICE_GONE,
+	FIB_BRIDGE_GONE,
+	FIB_PORT,
+	FIB_PORT_INACTIVE,
+	FIB_PORT_NO_VLAN,
+	FIB_PORT_AGES,
+	FIB_PORT_AGES_INACTIVE,
+	FIB_PORT_GONE,
+	FIB_WORDS,
+};
+
+static const char *const fib_bytes[FIB_WORDS] = {
+	[FIB_NET] =
+		"500000001c000105000000000000000007000000150000000200160005000c000b0000000a000200020000000901000008000100c0000209060005000a00000008000b00090000000800090016000000",
+	[FIB_NET_NO_VLAN] =
+		"480000001c000105000000000000000007000000150000000200160005000c000b0000000a000200020000000901000008000100c000020908000b00090000000800090016000000",
+	[FIB_NET_STICKY] =
+		"500000001c000105000000000000000007000000150000004200460005000c000b0000000a000200020000000901000008000100c0000209060005000a00000008000b00090000000800090016000000",
+	[FIB_NET_GROUP] =
+		"500000001c000105000000000000000007000000150000000200160005000c000b0000000a000200020000000901000008000d004d000000060005000a00000008000b00090000000800090016000000",
+	[FIB_NET_V6] =
+		"5c0000001c000105000000000000000007000000150000000200160005000c000b0000000a00020002000000090100001400010020010db8000000000000000000000009060005000a00000008000b00090000000800090016000000",
+	[FIB_NET_CLEARS] =
+		"600000001c000105000000000000000007000000150000000200160005000c000b0000000a000200020000000901000010000e8005000100000000000400020008000100c0000209060005000a00000008000b00090000000800090016000000",
+	[FIB_NET_GONE] =
+		"500000001d000100000000000000000007000000150000000200160005000c000b0000000a000200020000000901000008000100c0000209060005000a00000008000b00090000000800090016000000",
+	[FIB_NET_GONE_V6] =
+		"5c0000001d000100000000000000000007000000150000000200160005000c000b0000000a00020002000000090100001400010020010db8000000000000000000000009060005000a00000008000b00090000000800090016000000",
+	[FIB_NET_GONE_GROUP] =
+		"5c0000001d000100000000000000000007000000150000000200160005000c000b0000000a00020002000000090100001400010000000000000000000000000000000000060005000a00000008000b00090000000800090016000000",
+	[FIB_DEVICE_GONE] =
+		"480000001d000100000000000000000007000000150000000200120005000c000b0000000a000200020000000901000008000100c000020908000b00090000000800090016000000",
+	[FIB_BRIDGE_GONE] =
+		"500000001d000100000000000000000007000000150000000200140005000c000b0000000a000200020000000901000008000100c0000209060005000a00000008000b00090000000800090016000000",
+	[FIB_PORT] =
+		"640000001c000105000000000000000007000000150000004200040005000c000b0000000a000200020000000901000010000e800500010001000000040002001400010000000000000000000000000000000000060005000a0000000800090016000000",
+	[FIB_PORT_INACTIVE] =
+		"640000001c000105000000000000000007000000150000004200040005000c000b0000000a000200020000000901000010000e800500010003000000040002001400010000000000000000000000000000000000060005000a0000000800090016000000",
+	[FIB_PORT_NO_VLAN] =
+		"5c0000001c000105000000000000000007000000150000004200040005000c000b0000000a000200020000000901000010000e8005000100010000000400020014000100000000000000000000000000000000000800090016000000",
+	[FIB_PORT_AGES] =
+		"640000001c000105000000000000000007000000150000000200040005000c000b0000000a000200020000000901000010000e800500010000000000040002001400010000000000000000000000000000000000060005000a0000000800090016000000",
+	[FIB_PORT_AGES_INACTIVE] =
+		"640000001c000105000000000000000007000000150000000200040005000c000b0000000a000200020000000901000010000e800500010003000000040002001400010000000000000000000000000000000000060005000a0000000800090016000000",
+	[FIB_PORT_GONE] =
+		"640000001d000100000000000000000007000000150000000200040005000c000b0000000a000200020000000901000010000e800500010000000000040002001400010000000000000000000000000000000000060005000a0000000800090016000000",
+};
+
+static void fib_compare(size_t word, const void *data, size_t len)
+{
+	const uint8_t *bytes = data;
+	char hex[512];
+
+	assert(2 * len < sizeof(hex));
+	for (size_t i = 0; i < len; i++)
+		snprintfrr(hex + 2 * i, 3, "%02x", bytes[i]);
+	if (strcmp(hex, fib_bytes[word])) {
+		fprintf(stderr, "word %zu:\n%s, wanted\n%s\n", word, hex, fib_bytes[word]);
+		exit(1);
+	}
+}
+
+static void fib_mac_operation(size_t word)
+{
+	struct ipaddr none = {}, v4, v6;
+	int ret;
+
+	assert(!str2ipaddr("192.0.2.9", &v4) && !str2ipaddr("2001:db8::9", &v6));
+	switch ((enum fib_word)word) {
+	case FIB_NET:
+		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v4, false, 0,
+					 false);
+		break;
+	case FIB_NET_NO_VLAN:
+		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 0, &tag_mac, 9, &v4, false, 0, false);
+		break;
+	case FIB_NET_STICKY:
+		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v4, true, 0, false);
+		break;
+	case FIB_NET_GROUP:
+		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &none, false, 77,
+					 false);
+		break;
+	case FIB_NET_V6:
+		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v6, false, 0,
+					 false);
+		break;
+	case FIB_NET_CLEARS:
+		ret = dplane_rem_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v4, false, 0, true);
+		break;
+	case FIB_NET_GONE:
+	case FIB_BRIDGE_GONE:
+		ret = dplane_rem_mac_del(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v4);
+		break;
+	case FIB_NET_GONE_V6:
+		ret = dplane_rem_mac_del(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &v6);
+		break;
+	case FIB_NET_GONE_GROUP:
+		ret = dplane_rem_mac_del(&tag_vxlan, &tag_br, 10, &tag_mac, 9, &none);
+		break;
+	case FIB_DEVICE_GONE:
+		ret = dplane_rem_mac_net_del(&tag_vxlan, &tag_br, &tag_mac, 9, &v4);
+		break;
+	case FIB_PORT:
+		ret = dplane_local_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, false, true, false);
+		break;
+	case FIB_PORT_INACTIVE:
+		ret = dplane_local_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, false, true, true);
+		break;
+	case FIB_PORT_NO_VLAN:
+		ret = dplane_local_mac_add(&tag_vxlan, &tag_br, 0, &tag_mac, false, true, false);
+		break;
+	case FIB_PORT_AGES:
+		ret = dplane_local_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, false, false, false);
+		break;
+	case FIB_PORT_AGES_INACTIVE:
+		ret = dplane_local_mac_add(&tag_vxlan, &tag_br, 10, &tag_mac, false, false, true);
+		break;
+	case FIB_PORT_GONE:
+		ret = dplane_local_mac_del(&tag_vxlan, &tag_br, 10, &tag_mac);
+		break;
+	case FIB_WORDS:
+	default:
+		abort();
+	}
+	assert(ret == ZEBRA_DPLANE_REQUEST_QUEUED);
+}
+
+/* As the MAC operations say it, encoded as the provider for FPM does it */
+static void fib_mac_operations(void)
+{
+	struct zebra_dplane_ctx *r[1];
+	ssize_t len;
+
+	fk_clear(fk_default);
+	for (size_t i = 0; i < FIB_WORDS; i++) {
+		uint8_t buf[256] = {};
+
+		fib_mac_operation(i);
+		take_results(r, 1);
+		len = netlink_macfdb_update_ctx(r[0],
+						i == FIB_BRIDGE_GONE ? NETLINK_MACFDB_BRIDGE
+								     : NETLINK_MACFDB_BOTH,
+						buf, sizeof(buf));
+		assert(len > 0);
+		fib_compare(i, buf, len);
+		free_results(r, 1);
+	}
+}
+
 /* A provider in front of the kernel, and one behind it that counts what passes. */
 static enum {
 	FRONT_PASS,
@@ -5600,6 +5767,7 @@ static const struct {
 	{ "protodown_look_order", protodown_look_order },
 	{ "protodown_look_answers", protodown_look_answers },
 	{ "protodown_look_each_answered", protodown_look_each_answered },
+	{ "fib_mac_operations", fib_mac_operations },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },
