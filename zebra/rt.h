@@ -72,6 +72,8 @@ extern void kernel_update_multi(struct dplane_ctx_list_head *ctx_list);
  * Called by the dplane pthread to read incoming OS messages and dispatch them.
  */
 int kernel_dplane_read(struct zebra_dplane_info *info);
+/* The same, but every message that waits now is read when it returns */
+void kernel_dplane_read_waiting(struct zebra_dplane_info *info);
 extern void vlan_read(struct zebra_ns *zns);
 
 #ifdef __cplusplus

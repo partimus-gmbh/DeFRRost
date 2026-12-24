@@ -9411,6 +9411,19 @@ static void dplane_thread_loop(struct event *event)
 			   counter, error_counter);
 
 	/*
+	 * The kernel tells of a write before it answers it, and this pthread is
+	 * the one that takes both off their sockets. Read what it has told in
+	 * front of handing the answers on: so zebra has every message that an
+	 * operation caused when it gets the operation's answer. It is before
+	 * the next writes too, else the messages pile up until the kernel drops
+	 * some.
+	 * No entry: not started yet, or a shutdown has stopped the reading.
+	 */
+	zi = zdplane_info.dg_zns;
+	if (zdplane_info.dg_run && zi)
+		kernel_dplane_read_waiting(&zi->info);
+
+	/*
 	 * Hand lists through the api to zebra main,
 	 * to reduce the number of lock/unlock cycles
 	 */
@@ -9424,16 +9437,6 @@ static void dplane_thread_loop(struct event *event)
 	(zdplane_info.dg_results_cb)(&work_list);
 
 	dplane_ctx_list_init(&work_list);
-
-	/*
-	 * The kernel answers many of the writes with events, and this pthread
-	 * is the one that takes them off their socket: read them before the
-	 * next writes, else they pile up there until the kernel drops some.
-	 * No entry: not started yet, or a shutdown has stopped the reading.
-	 */
-	zi = zdplane_info.dg_zns;
-	if (zdplane_info.dg_run && zi)
-		kernel_dplane_read(&zi->info);
 }
 
 /*
