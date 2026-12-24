@@ -1123,6 +1123,41 @@ static void proxy_lets_go(void)
 	rows("the peer lets go", "svi10 1 host a");
 }
 
+/*
+ * A peer has a host of this node for a moment: the route ends before zebra has
+ * written the row. The kernel tells of a host's row when it changes, so zebra
+ * would not hear of the host again while the old row is there.
+ */
+static void moves_for_a_moment(void)
+{
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	kernel_has(svi10, 2, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	kernel_has(svi10, 3, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
+	settle();
+	rows("three hosts of this node", "svi10 1 host a, svi10 2 host b, svi10 3 host c");
+
+	route_in(evpn, 1, &mac_a, 0);
+	route_ends(evpn, 1, &mac_a);
+	settle();
+	rows("a peer has one for a moment", "svi10 2 host b, svi10 3 host c");
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	rows("it speaks here again", "svi10 1 host a, svi10 2 host b, svi10 3 host c");
+
+	/* the kernel has told of it once more before the row is written */
+	route_in(evpn, 2, &mac_b, 0);
+	route_ends(evpn, 2, &mac_b);
+	kernel_has(svi10, 2, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	settle();
+	rows("the next one speaks at once", "svi10 1 host a, svi10 2 host b, svi10 3 host c");
+
+	/* with another MAC there */
+	route_in(evpn, 3, &mac_a, 0);
+	route_ends(evpn, 3, &mac_a);
+	settle();
+	rows("a peer has the last one's address for a moment", "svi10 1 host a, svi10 2 host b");
+}
+
 /* The last route of a host ends, and a gateway set takes the address of another one */
 static void hosts_go(void)
 {
@@ -1351,6 +1386,7 @@ int main(int argc, char **argv)
 		alone(proxy_and_router);
 		alone(router_not_heard);
 		alone(proxy_lets_go);
+		alone(moves_for_a_moment);
 		alone(hosts_go);
 		alone(the_show);
 		alone(asks_no_instance);
