@@ -6199,8 +6199,8 @@ static void protodown_look_each_answered(void)
 
 /*
  * The provider behind the kernel has each operation, also a refused one, and
- * in the order of the kernel. One that is kept from the kernel says so, one
- * that failed in front of it leaves open what became of the row to unlearn.
+ * in the order of the kernel. One that is kept from the kernel says so. Behind
+ * that, and where one in front has failed, the row to unlearn may be there.
  */
 static void fdb_br_other_providers(void)
 {
@@ -6234,7 +6234,7 @@ static void fdb_br_other_providers(void)
 		assert(!fk[FK_OUT].nlog);
 		assert(result.outcome ==
 		       (front == FRONT_SKIP ? ZFDB_BR_NO_KERNEL : ZFDB_BR_NOT_KNOWN));
-		assert(result.unlearn_again == (front == FRONT_FAIL));
+		assert(result.unlearn_again);
 		assert(behind == (front == FRONT_SKIP ? 1 : 0));
 		free_results(r, 1);
 	}
