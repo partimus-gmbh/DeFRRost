@@ -643,6 +643,44 @@ static void rules_case(void)
 	end();
 }
 
+/*
+ * The same settings on a session, over a route that is good before and after.
+ * One that resets the session leaves the next attempt to the start timer:
+ * that the next hop is still up is no news for a neighbor that did not wait
+ * for it.
+ */
+static void rules_on_session_case(void)
+{
+	struct peer_connection *connection;
+	struct peer *peer;
+	char what[80];
+	int after;
+
+	begin("each of these settings on a session that is up");
+	for (unsigned int i = 0; i < array_size(rules); i++) {
+		fixture_as(rules[i].instance, rules[i].neighbor);
+		peer = neighbor(NEIGHBOR);
+		starts(peer);
+		session_up(peer);
+		ndialed = 0;
+		changed(rules[i].instance_after, rules[i].neighbor_after, "");
+		events_run();
+		zebra_answers();
+		events_run();
+		connection = neighbor(NEIGHBOR)->connection;
+		after = connection->status;
+		snprintfrr(what, sizeof(what), "%s, it asks by the new rule", rules[i].name);
+		check(what, asked(NEIGHBOR, rules[i].connected_after));
+		snprintfrr(what, sizeof(what), "%s, no dial before the start timer", rules[i].name);
+		check(what, ndialed == 0);
+		snprintfrr(what, sizeof(what), "%s, it stays or the start timer runs",
+			   rules[i].name);
+		check(what, after == Established ||
+				    (after == Idle && event_is_scheduled(connection->t_start)));
+	}
+	end();
+}
+
 #define MANY 100
 
 /* neighbors 192.0.3.1 on, from to MANY */
@@ -1366,6 +1404,7 @@ int main(void)
 	unchecked_case();
 	instance_check_case();
 	rules_case();
+	rules_on_session_case();
 	instance_many_case();
 	instance_delete_case();
 	loss_beside_change_case();
