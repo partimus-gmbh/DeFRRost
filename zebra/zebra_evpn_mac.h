@@ -277,6 +277,14 @@ bool zebra_evpn_mac_frozen(const struct zebra_mac *mac);
 struct interface *zebra_evpn_mac_access_port(struct zebra_mac *mac);
 /* The port has a row of the MAC that has to go, whatever is wished */
 void zebra_evpn_mac_unlearn(struct zebra_mac *mac, const struct interface *port);
+/*
+ * A MAC that a peer of its segment has is not active here while it cannot be
+ * on the segment's port here. The kernel does not always say that: it tells
+ * of no row that went with the port, and zebra's own writes say nothing about
+ * the host. Call it behind each event that takes the port away, and behind
+ * the one that makes the MAC static meanwhile. It does nothing to other MACs.
+ */
+void zebra_evpn_mac_not_here(struct zebra_mac *mac);
 /* The port has entered or left a bridge: the MACs of its segment and those linked to it */
 void zebra_evpn_mac_port_changed(const struct zebra_if *zif);
 /*

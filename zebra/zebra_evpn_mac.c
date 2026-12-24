@@ -232,13 +232,44 @@ void zebra_evpn_mac_unlearn(struct zebra_mac *mac, const struct interface *port)
 		zfdb_br_kick_mac(mac->zevpn->binding, &mac->macaddr, port->ifindex, true);
 }
 
+/* The MAC can be on its segment's port: that is up, in the VNI's bridge and in its VLAN */
+static bool zebra_evpn_mac_at_port(struct zebra_mac *mac)
+{
+	const struct interface *port = zebra_evpn_mac_access_port(mac);
+	const struct interface *vxlan_if = mac->zevpn->binding ? mac->zevpn->binding->vxlan_if
+							       : NULL;
+	const struct interface *br_if =
+		port ? ((const struct zebra_if *)port->info)->brslave_info.br_if : NULL;
+
+	return CHECK_FLAG(mac->es->flags, ZEBRA_EVPNES_OPER_UP) && br_if && vxlan_if &&
+	       br_if == ((const struct zebra_if *)vxlan_if->info)->brslave_info.br_if &&
+	       zebra_evpn_es_evi_find(mac->es, mac->zevpn);
+}
+
+void zebra_evpn_mac_not_here(struct zebra_mac *mac)
+{
+	bool was_ready;
+
+	if (!mac->es || !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ||
+	    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE | ZEBRA_MAC_IRB) ||
+	    !zebra_evpn_mac_is_static(mac) || zebra_evpn_mac_at_port(mac))
+		return;
+	was_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
+	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
+	zebra_evpn_mac_send_add_del_to_client(mac, was_ready,
+					      zebra_evpn_mac_is_ready_for_bgp(mac->flags));
+}
+
 void zebra_evpn_mac_port_changed(const struct zebra_if *zif)
 {
 	struct listnode *node;
 	struct zebra_mac *mac;
 
-	if (zif->es_info.es)
+	if (zif->es_info.es) {
 		zfdb_dev_kick_es(zif->es_info.es);
+		for (ALL_LIST_ELEMENTS_RO(zif->es_info.es->mac_list, node, mac))
+			zebra_evpn_mac_not_here(mac);
+	}
 	if (!zif->mac_list)
 		return;
 	for (ALL_LIST_ELEMENTS_RO(zif->mac_list, node, mac))

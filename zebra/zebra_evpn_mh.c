@@ -216,8 +216,10 @@ static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
 	zebra_evpn_es_evi_free(es_evi);
 	/* the segment's port has no rows of the VLAN any more */
 	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
-		if (mac->zevpn == zevpn)
+		if (mac->zevpn == zevpn) {
+			zebra_evpn_mac_not_here(mac);
 			zebra_evpn_mac_fwd_changed(mac);
+		}
 }
 static void zebra_evpn_local_es_evi_del(struct zebra_evpn_es *es,
 					struct zebra_evpn *zevpn)
@@ -3299,6 +3301,8 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 {
 	struct zebra_evpn_es *es = zif->es_info.es;
 	bool old_up = !!(es->flags & ZEBRA_EVPNES_OPER_UP);
+	struct zebra_mac *mac;
+	struct listnode *node;
 
 	if (old_up == up)
 		return;
@@ -3319,6 +3323,9 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 	/* inform BGP of the ES oper state change */
 	if (es->flags & ZEBRA_EVPNES_READY_FOR_BGP)
 		zebra_evpn_es_send_add_to_client(es);
+	/* behind the segment's own message, which moves all of its hosts at once */
+	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
+		zebra_evpn_mac_not_here(mac);
 }
 
 static char *zebra_evpn_es_vtep_str(char *vtep_str, struct zebra_evpn_es *es,
