@@ -238,9 +238,9 @@ def start_group(tgen, fam="v4", prio1=200, prio2=100):
 
 
 def clear_protodown(node, dev):
-    "The operator takes FRR's reason and the flag off dev."
-    node.cmd_raises("ip link set dev %s protodown_reason 7 off" % dev)
-    node.cmd_raises("ip link set dev %s protodown off" % dev)
+    """The operator takes FRR's reason and the flag off dev, in one request: a
+    device that somebody asks for is held again before a second one."""
+    node.cmd_raises("ip link set dev %s protodown_reason 7 off protodown off" % dev)
 
 
 def kill_daemon(node, daemon):
@@ -266,6 +266,15 @@ def end_zebra(node):
 def start_daemon(node, daemon):
     error = node.net.startRouterDaemons([daemon])
     assert error == "", "%s: starting %s: %s" % (node.name, daemon, error)
+
+
+def start_zebra_alone(node):
+    """zebra starts as the harness starts it, and nobody waits for it: the
+    harness asks vtysh, which waits for each daemon, a stopped one too."""
+    node.cmd_raises(
+        "cd %s && /usr/lib/frr/zebra --command-log-always --log file:zebra.log"
+        " --log-level debug -d </dev/null >/dev/null 2>&1" % node.gearlogdir
+    )
 
 
 def backup_held(tgen, r2):

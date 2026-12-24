@@ -25,6 +25,7 @@ link messages of the device are recorded from before the event to after it.
 """
 
 import os
+import signal
 import sys
 import time
 
@@ -64,6 +65,7 @@ from vrrp_group_lib import (
     start,
     start_daemon,
     start_group,
+    start_zebra_alone,
     summary,
 )
 
@@ -342,6 +344,48 @@ def test_device_of_the_backup_renamed(pair):
     expect(check_status, r2, "v4", "Master")
     expect(check_down, r2, "vm4b", False, count=10)
     assert check_one_answers(tgen, "v4") is None
+
+
+def daemon_of(node, daemon):
+    return dict(node.net.listDaemons())[daemon]
+
+
+def test_backup_is_held_while_vrrpd_hangs(pair):
+    """zebra starts again while the backup's vrrpd does not run on: nobody asks
+    for its device for 40 s, and it stays down without a carrier."""
+    tgen, _, r2 = pair
+    backup_held(tgen, r2)
+    vrrpd, links = daemon_of(r2, "vrrpd"), LinkWatch(r2, "vm4")
+    vrrpd.signal(signal.SIGSTOP)
+    try:
+        kill_daemon(r2, "zebra")
+        begin = time.time()
+        start_zebra_alone(r2)
+        time.sleep(40)
+    finally:
+        # it can be master for a moment, it has heard nobody for so long
+        records = links.stop()
+        vrrpd.signal(signal.SIGCONT)
+    assert not let_go(records) and not with_carrier(records), brief(records, begin)
+    expect(check_status, r2, "v4", "Backup")
+    expect(check_held, r2, ("vm4",))
+
+
+def test_group_deleted_without_zebra(pair):
+    """The backup's group is deleted while zebra is away: zebra finds its device
+    held and leaves it so. The operator releases it."""
+    tgen, _, r2 = pair
+    backup_held(tgen, r2)
+    end_daemon(r2, "zebra")
+    try:
+        no_group(r2)
+    finally:
+        start_daemon(r2, "zebra")
+    expect(check_down, r2, "vm4")
+    holds(kernel_held, r2, "vm4", seconds=25)
+    clear_protodown(r2, "vm4")
+    expect(check_down, r2, "vm4", False, count=5)
+    holds(check_down, r2, "vm4", False, seconds=5)
 
 
 if __name__ == "__main__":

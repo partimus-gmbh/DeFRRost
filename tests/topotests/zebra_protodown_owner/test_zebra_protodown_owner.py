@@ -10,13 +10,15 @@ only one, or goes. One router without peers, a macvlan mv0, a dummy device d0
 that the kernel does not hold down, and a bond bond0 with the macvlan p1 as port. The link
 messages of a device are recorded from before the event to after it.
 
-- zebra starts again and nobody asks for the held macvlan any more: it comes
-  up, with zebra's default reason bit and with another one.
+- zebra starts again and nobody asks for the held macvlan any more: it stays
+  down until the operator releases it, with zebra's default reason bit and with
+  another one. A held VXLAN device comes up.
 - sharpd goes: its hold stays. The next one who lets the device go ends it.
 - sharpd holds the port of a bond. The bond gets an Ethernet segment and loses
   it: the port is held at every moment.
 - The ports of a segment are held in zebra's startup delay. sharpd asks for the
-  bond itself and lets it go: they stay down until the delay is over.
+  bond itself and lets it go: they stay down until the delay is over. zebra is
+  killed meanwhile: they are up in the end, with and without a new delay.
 - sharpd asks for the dummy device and stops: zebra does not call it down.
 """
 
@@ -44,7 +46,7 @@ pytestmark = [pytest.mark.mgmtd]
 
 ROUTER = "/frr-router:router"
 DEFAULT_BIT, OTHER_BIT = 7, 9
-MACVLAN, DUMMY, BOND, PORT = "mv0", "d0", "bond0", "p1"
+MACVLAN, DUMMY, VXLAN, BOND, PORT = "mv0", "d0", "vx0", "bond0", "p1"
 SEGMENT = ("evpn mh es-id 1", "evpn mh es-sys-mac 44:38:39:ff:ff:01")
 
 
@@ -54,12 +56,13 @@ def setup_module(mod):
     r1 = tgen.gears["r1"]
     r1.cmd_raises("ip link add link r1-eth0 name %s type macvlan mode bridge" % MACVLAN)
     r1.cmd_raises("ip link add %s type dummy" % DUMMY)
+    r1.cmd_raises("ip link add %s type vxlan id 99 dstport 4789" % VXLAN)
     r1.cmd_raises("ip link add %s type bond mode 802.3ad" % BOND)
-    # the kernel holds a macvlan down, a veth or dummy device it does not
+    # the kernel holds a macvlan or VXLAN device down, a veth or dummy one it does not
     r1.cmd_raises("ip link add p1low type dummy")
     r1.cmd_raises("ip link add link p1low name %s type macvlan mode bridge" % PORT)
     r1.cmd_raises("ip link set %s master %s" % (PORT, BOND))
-    for dev in (MACVLAN, DUMMY, BOND, PORT, "p1low"):
+    for dev in (MACVLAN, DUMMY, VXLAN, BOND, PORT, "p1low"):
         r1.cmd_raises("ip link set %s up" % dev)
     r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), extra_daemons=["sharpd"])
     tgen.start_router()
@@ -74,7 +77,7 @@ def r1():
     "The router, without a hold of sharpd and without a segment."
     node = get_topogen().gears["r1"]
     yield node
-    for dev in (MACVLAN, DUMMY, BOND, PORT):
+    for dev in (MACVLAN, DUMMY, VXLAN, BOND, PORT):
         node.vtysh_cmd("no sharp interface %s protodown" % dev)
         for bit in (DEFAULT_BIT, OTHER_BIT):
             node.cmd("ip link set %s protodown_reason %d off" % (dev, bit))
@@ -141,11 +144,17 @@ ENDS = pytest.mark.parametrize(
 )
 
 
+def release(node, dev, bit):
+    "The operator takes FRR's reason and the flag off dev."
+    node.cmd_raises("ip link set %s protodown_reason %d off protodown off" % (dev, bit))
+
+
 @pytest.mark.parametrize("bit", [DEFAULT_BIT, OTHER_BIT])
 @ENDS
-def test_unasked_device_comes_up_after_a_start(r1, end, bit):
+def test_unasked_macvlan_stays_down_after_a_start(r1, end, bit):
     """sharpd holds the macvlan and goes, then zebra starts again. Nobody asks
-    for the device: it comes up and has no reason left, once and for good."""
+    for the device: it can be a gateway's, it stays down. The operator
+    releases it: it is up for good."""
     if bit != DEFAULT_BIT:
         set_bit(r1, bit)
     try:
@@ -158,21 +167,42 @@ def test_unasked_device_comes_up_after_a_start(r1, end, bit):
             end(r1, "zebra")
             begin = time.time()
             start_daemon(r1, "zebra")
-            _, up = topotest.run_and_expect(
-                partial(check_down, r1, MACVLAN, False), None, count=45, wait=1
-            )
-            time.sleep(3)
+            # what is only decided some time after the start is seen too
+            time.sleep(25)
         finally:
             records = links.stop()
             start_daemon(r1, "sharpd")
         logger.info("from the start of zebra: %s", brief(records, begin))
-        assert up is None, "%s, %s" % (up, brief(records, begin))
-        last = records[-1]
-        assert not last["protodown"] and last["carrier"], brief(records, begin)
-        assert last["reasons"] == [], brief(records, begin)
+        assert not let_go(records) and not with_carrier(records), brief(records, begin)
+        assert check_down(r1, MACVLAN) is None
+        release(r1, MACVLAN, bit)
+        expect(check_down, r1, MACVLAN, False, count=5)
+        time.sleep(5)
+        assert check_down(r1, MACVLAN, False) is None
     finally:
         if bit != DEFAULT_BIT:
             edit_ok(r1, "delete", ROUTER + "/kernel/protodown-reason-bit")
+
+
+def reasons(node, dev, want):
+    got = LinkWatch(node, dev).stop()[0]["reasons"]
+    return None if got == want else "%s: reasons %s, expected %s" % (dev, got, want)
+
+
+@ENDS
+def test_unasked_other_device_loses_the_reason(r1, end):
+    """The same with a device that is no macvlan: no gateway's address is behind
+    its hold, the reason an earlier zebra left goes."""
+    ask(r1, VXLAN)
+    expect(reasons, r1, VXLAN, [DEFAULT_BIT])
+    try:
+        kill_daemon(r1, "sharpd")
+        end(r1, "zebra")
+        start_daemon(r1, "zebra")
+        expect(reasons, r1, VXLAN, [])
+        expect(check_down, r1, VXLAN, False)
+    finally:
+        start_daemon(r1, "sharpd")
 
 
 @ENDS
@@ -268,6 +298,31 @@ def test_ports_in_the_startup_delay_beside_sharpd(r1):
         startup_delay(r1, 1)
 
 
+@pytest.mark.parametrize("delay", [5, 0], ids=["held again", "not held"])
+def test_ports_of_a_zebra_that_was_killed(r1, delay):
+    """zebra is killed while it holds the port of a segment for its startup
+    delay. The next one holds it again for a delay, or has none: the port is up
+    at the end."""
+    segment(r1, True)
+    try:
+        expect(check_segment, r1, True)
+        startup_delay(r1, 60)
+        kill_daemon(r1, "zebra")
+        start_daemon(r1, "zebra")
+        expect(check_down, r1, PORT, True, "startup-delay")
+        kill_daemon(r1, "zebra")
+        startup_delay(r1, delay)
+        start_daemon(r1, "zebra")
+        expect(check_segment, r1, True)
+        expect(check_down, r1, PORT, False, count=40)
+        time.sleep(3)
+        assert check_down(r1, PORT, False) is None
+        assert reasons(r1, PORT, []) is None
+    finally:
+        segment(r1, False)
+        startup_delay(r1, 1)
+
+
 @ENDS
 def test_device_that_cannot_be_held(r1, end):
     """The kernel does not hold a dummy device down. sharpd asks for it and goes:
@@ -279,7 +334,6 @@ def test_device_that_cannot_be_held(r1, end):
         asked = protodown(r1, DUMMY)
         end(r1, "sharpd")
         begin = time.time()
-        # zebra tries for a minute to do what the last one who asked wanted
         _, left = topotest.run_and_expect(
             lambda: protodown(r1, DUMMY)[2], None, count=75, wait=1
         )
