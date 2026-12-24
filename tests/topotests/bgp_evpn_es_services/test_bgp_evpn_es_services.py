@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+import time
 
 import pytest
 from lib import topotest
@@ -39,6 +40,7 @@ from lib.mgmt_edit import (
     config,
     config_loads_ok,
     datastore,
+    edit_ok,
     edit_refused,
     edits_ok,
 )
@@ -170,6 +172,11 @@ def segment_edits(ports):
     ]
 
 
+def entry_of(name, esi):
+    "An entry without an interface."
+    return {"frr-services:ethernet-segment": [{"name": name, "esi": esi}]}
+
+
 def configured(leaf):
     "The entries of the segments of leaf."
     services = datastore(leaf, "running", SERVICES).get("frr-services:services", {})
@@ -235,6 +242,23 @@ def segments_are(leaf, want):
 def segment(leaf, esi):
     out = leaf.vtysh_cmd("show evpn es %s json" % esi, isjson=True)
     return out[0] if isinstance(out, list) and out else out or {}
+
+
+def state_is(leaf, esi, name, state):
+    "A check: the entry of esi has the name and the state, in the show and in the model."
+    path = segment_path(name) + "/attachment-state"
+
+    def check():
+        shown = [
+            (e.get("name"), e.get("attachmentState"))
+            for e in leaf.vtysh_cmd("show evpn es json", isjson=True)
+            if e["esi"] == esi
+        ]
+        read = leaf.vtysh_cmd("show mgmt get-data %s exact" % path)
+        good = shown == [(name, state)] and '"%s"' % state in read
+        return None if good else "%s is shown as %s, read as %s" % (name, shown, read)
+
+    return check
 
 
 def routes(tgen, kind):
@@ -528,6 +552,85 @@ def test_bond_moves_to_another_bridge_and_vrf(tgen):
     expect(segments_are(leaf1, {B: "hostbond2"}), "the port in RED")
     run(leaf1, "ip link set hostbond2 master br100")
     expect(peer_has(tgen, {B: [100]}), "in br100 again")
+
+
+#
+# what an entry says of its segment
+#
+
+
+def test_an_entry_says_why_it_is_not_attached(tgen):
+    """Without an interface, without a device, at a dummy device, at a bond:
+    the entry has its state each time, and leaf3 knows only the last one."""
+    leaf1 = start(tgen)
+    run(leaf1, "ip link del hostbond2")
+    edit_ok(leaf1, "replace", segment_path("seg"), entry_of("seg", B))
+    expect(state_is(leaf1, B, "seg", "no-attachment"), "no interface")
+    edit_ok(leaf1, "replace", segment_path("seg"), segment_entry("seg", B, "hostbond3"))
+    expect(state_is(leaf1, B, "seg", "interface-missing"), "no device")
+    run(leaf1, "ip link add hostbond3 type dummy", "ip link set hostbond3 up")
+    expect(state_is(leaf1, B, "seg", "not-a-bond"), "a dummy device")
+    expect(segments_are(leaf1, {}), "no segment so far")
+    expect(peer_has(tgen, {}), "leaf3 so far")
+    run(leaf1, "ip link del hostbond3")
+    expect(state_is(leaf1, B, "seg", "interface-missing"), "no device again")
+    add_bond(leaf1, "hostbond3", "member2")
+    expect(state_is(leaf1, B, "seg", "attached"), "the bond")
+    expect(peer_has(tgen, {B: [100]}), "leaf3 with the bond")
+
+
+def test_an_entry_gets_another_name(tgen):
+    "The name is of the configuration alone: no route is sent again."
+    leaf1 = start(tgen)
+    configure(leaf1, {"hostbond1": A})
+    expect(peer_has(tgen, {A: [100]}), "the segment")
+    before = ages(tgen)
+    # from here on a route that is sent again has another age
+    expect(
+        lambda: None if time.time() - max(before.values()) > 3 else "too early",
+        "routes that are three seconds old",
+    )
+    edits_ok(
+        leaf1,
+        [
+            ("delete", segment_path("hostbond1"), None),
+            ("replace", segment_path("seg"), segment_entry("seg", A, "hostbond1")),
+        ],
+    )
+    expect(state_is(leaf1, A, "seg", "attached"), "the new name")
+    after = ages(tgen)
+    assert after.keys() == before.keys()
+    assert all(abs(after[k] - before[k]) <= 1 for k in before), (before, after)
+
+
+def test_an_entry_goes(tgen):
+    "The segment goes with its entry, the bond stays an open port."
+    leaf1 = start(tgen)
+    configure(leaf1, {"hostbond1": A, "hostbond2": B})
+    expect(peer_has(tgen, {A: [100], B: [100]}), "both segments")
+    configure(leaf1, {"hostbond2": None})
+    expect(segments_are(leaf1, {A: "hostbond1"}), "one is left")
+    expect(peer_has(tgen, {A: [100]}), "leaf3 has one")
+
+
+def test_a_bond_is_renamed_while_it_is_down(tgen):
+    """The entry names a device: the segment leaves a bond that has another
+    name, and is there again when the bond has its own one."""
+    leaf1 = start(tgen)
+    configure(leaf1, {"hostbond2": B})
+    expect(peer_has(tgen, {B: [100]}), "the segment")
+    for old, new in (("hostbond2", "hostbond3"), ("hostbond3", "hostbond2")):
+        run(
+            leaf1,
+            "ip link set %s down" % old,
+            "ip link set %s name %s" % (old, new),
+            "ip link set %s up" % new,
+        )
+        if new == "hostbond3":
+            expect(state_is(leaf1, B, "hostbond2", "interface-missing"), "renamed")
+            expect(peer_has(tgen, {}), "leaf3 with the other name")
+    expect(segments_are(leaf1, {B: "hostbond2"}), "the first name again")
+    expect(peer_has(tgen, {B: [100]}), "leaf3 with the first name again")
 
 
 #
