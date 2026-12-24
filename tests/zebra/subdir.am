@@ -711,6 +711,15 @@ tests_zebra_test_evpn_fdb_br_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_fdb_br.py \
 	# end
+# what a gateway set asks of the bridge's row, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_fdb_gw
+endif
+tests_zebra_test_evpn_fdb_gw_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_fdb_gw_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_fdb_gw_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_fdb_gw_SOURCES = tests/zebra/test_evpn_fdb_gw.c
+EXTRA_DIST += tests/zebra/test_evpn_fdb_gw.py
 # when the rows of both kinds are sent, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_turns
