@@ -5084,7 +5084,7 @@ void zebra_vxlan_remote_end_zapi(ZAPI_HANDLER_ARGS)
 
 	zevpn = zebra_evpn_lookup(vni);
 	if (zevpn)
-		zebra_evpn_rcv_peers_end(zevpn, zserv_client_number(client));
+		zebra_evpn_rcv_peers_end(zevpn, zserv_client_number(client), NULL);
 	zebra_rib_queue_evpn_remote_end(vni, client);
 
 stream_failure:

@@ -220,7 +220,7 @@ extern void zebra_evpn_rcv_routes_end(struct zebra_evpn *zevpn, int64_t cut, uns
  * And the peers' paths for the IRB MACs. They are taken when their message is
  * read, the routes from zebra's queue: what ends both does each at its place.
  */
-extern void zebra_evpn_rcv_peers_end(struct zebra_evpn *zevpn, int64_t cut);
+extern void zebra_evpn_rcv_peers_end(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left);
 
 /*
  * BGP withdrew a peer route, see above: the session's own goes whatever the
