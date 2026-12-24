@@ -1293,9 +1293,8 @@ extern void bgp_evpn_import_route_in_vrfs(struct bgp_path_info *pi, int import);
 extern void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn,
 					      struct bgp_dest *rn, struct bgp_path_info *local_pi,
 					      const char *caller);
-extern int bgp_evpn_route_entry_install_if_vrf_match(struct bgp *bgp_vrf,
-						     struct bgp_path_info *pi,
-						     int install);
+extern void bgp_evpn_route_entry_install_if_vrf_match(struct bgp *bgp_vrf,
+						      struct bgp_path_info *pi, int install);
 extern void bgp_evpn_import_type2_route(struct bgp_path_info *pi, int import);
 extern void bgp_evpn_xxport_delete_ecomm(void *val);
 extern int bgp_evpn_route_target_cmp(struct ecommunity *ecom1,
