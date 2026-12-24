@@ -9,11 +9,24 @@
 
 #include "bgpd/bgp_evpn_bd_bind.h"
 
+/*
+ * The kernel puts an SVI into the default VRF when its VRF goes, and an
+ * operator who moves it there leaves the same picture: what tells them
+ * apart is whether the bridge domain's VRF is there. A number no VRF has
+ * is one that went or one bgpd does not know yet. No number at all is
+ * zebra's word that two VRFs share one: whose the SVI is, nobody can say.
+ */
 enum bgp_evpn_bd_svi bgp_evpn_bd_svi_judge(const struct bgp_evpn_bd_svi_in *in)
 {
-	if (!in->svi || (in->vrf && !strcmp(in->vrf, in->own)))
+	if (!in->svi)
 		return BGP_EVPN_BD_SVI_FITS;
-	return BGP_EVPN_BD_SVI_WRONG;
+	if (in->vrf_id == VRF_UNKNOWN)
+		return BGP_EVPN_BD_SVI_WRONG;
+	if (in->vrf && !strcmp(in->vrf, in->own))
+		return BGP_EVPN_BD_SVI_FITS;
+	if (in->vrf && in->vrf_id != VRF_DEFAULT)
+		return BGP_EVPN_BD_SVI_WRONG;
+	return in->own_there ? BGP_EVPN_BD_SVI_DOUBT : BGP_EVPN_BD_SVI_AWAY;
 }
 
 enum bgp_evpn_bd_bind_input bgp_evpn_bd_svi_input(enum bgp_evpn_bd_svi svi, bool add)

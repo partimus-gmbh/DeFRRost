@@ -376,6 +376,9 @@ static int bgp_vrf_disable(struct vrf *vrf)
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("VRF disable %s id %d", vrf->name, vrf->vrf_id);
 
+	/* the bridge domains of the VRF, with or without an instance */
+	bgp_model_evpn_vrf_changed(vrf);
+
 	bgp = bgp_lookup_vrf_instance(vrf->name, false);
 	if (bgp) {
 		/* what the instance installed, through its owner */

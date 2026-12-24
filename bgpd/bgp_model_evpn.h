@@ -118,9 +118,10 @@ extern void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf);
 extern void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf);
 
 /*
- * What bgpd knows of vrf changed (any VRF, with or without an instance):
- * zebra's last add of each bridge domain of that VRF is looked at again,
- * and one refused that fits now asks for its replay.
+ * vrf is there, or zebra took it back (any VRF, with or without an
+ * instance): zebra's last add of each bridge domain of that VRF is looked
+ * at again. A published one goes on without its tenant while the VRF is
+ * missing, one refused that fits now asks for its replay.
  */
 extern void bgp_model_evpn_vrf_changed(const struct vrf *vrf);
 
