@@ -918,6 +918,21 @@ uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
 	return ans.id;
 }
 
+uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
+			  const struct zfdb_br_operation *op, const struct zfdb_br_say *say,
+			  unsigned int n_say)
+{
+	struct zevpn_req_answer ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);
+	struct zebra_dplane_ctx *ctx;
+
+	if (ans.verdict != ZEVPN_REQ_DONE)
+		return 0;
+	/* only class 0 is refused, and that has no id */
+	ctx = dplane_tagged_fdb_br_ctx(key, op, say, n_say, cls, ans.id);
+	dplane_tagged_enqueue(&ctx);
+	return ans.id;
+}
+
 void zevpn_req_forget(uint8_t cls, uint32_t id)
 {
 	req_step(ZEVPN_REQ_FORGET, cls, id);

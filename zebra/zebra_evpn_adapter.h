@@ -310,6 +310,14 @@ extern uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t 
 extern uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
 				  const struct zfdb_dev_wish *wish, bool ours);
 
+/*
+ * The same for the bridge's row, with the words for a remote FIB. The answer
+ * is in dplane_ctx_get_fdb_br() of the result's context.
+ */
+extern uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
+				 const struct zfdb_br_operation *op, const struct zfdb_br_say *say,
+				 unsigned int n_say);
+
 /* The requester lost interest in id: its result is counted and dropped */
 extern void zevpn_req_forget(uint8_t cls, uint32_t id);
 

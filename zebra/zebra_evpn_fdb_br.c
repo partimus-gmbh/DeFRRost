@@ -495,6 +495,7 @@ unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish 
 			.install = true,
 			.bridge = true,
 			.device = true,
+			.clears = told->what == ZFDB_BR_ACCESS,
 			.row = now,
 		};
 		break;

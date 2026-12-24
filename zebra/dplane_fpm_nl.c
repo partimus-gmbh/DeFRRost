@@ -821,6 +821,7 @@ static int fpm_nl_enqueue(struct fpm_nl_ctx *fnc, struct zebra_dplane_ctx *ctx)
 	size_t nl_buf_len;
 	ssize_t rv;
 	uint64_t obytes, obytes_peak;
+	const struct dplane_fdb_br *br;
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
 
 	/*
@@ -890,6 +891,20 @@ static int fpm_nl_enqueue(struct fpm_nl_ctx *fnc, struct zebra_dplane_ctx *ctx)
 		}
 
 		nl_buf_len = (size_t)rv;
+		break;
+
+	case DPLANE_OP_FDB_BR_SET:
+		br = dplane_ctx_get_fdb_br(ctx);
+		for (unsigned int i = 0; i < br->n_say; i++) {
+			rv = netlink_fdb_br_say_encode(br, &br->say[i], &nl_buf[nl_buf_len],
+						       sizeof(nl_buf) - nl_buf_len);
+			if (rv <= 0) {
+				flog_err(EC_ZEBRA_FPM_ENCODE_FAIL,
+					 "%s: netlink_fdb_br_say_encode failed", __func__);
+				return 0;
+			}
+			nl_buf_len += (size_t)rv;
+		}
 		break;
 
 	case DPLANE_OP_NH_DELETE:

@@ -4582,7 +4582,7 @@ static struct fdb_dev_mac {
 /* the messages about rows as they came, the bridge's and neighbors too */
 static struct fdb_many_msg {
 	uint8_t mac;
-	bool bridge; /* not the device's row */
+	bool other; /* not the device's row */
 	uint16_t type;
 	uint16_t flags;
 	int send;
@@ -4660,11 +4660,17 @@ static void fdb_many_kernel(struct fake_sock *f, const struct nlmsghdr *h)
 	assert(tb[NDA_LLADDR]);
 	mac = ((const uint8_t *)RTA_DATA(tb[NDA_LLADDR]))[5];
 	assert(fdb_nmany < (int)array_size(fdb_many) && mac < FDB_MACS);
-	other = ndm->ndm_family != AF_BRIDGE || (ndm->ndm_flags & NTF_MASTER);
+	/* the bridge's: a read of it names no device, a write its port or itself */
+	other = ndm->ndm_family != AF_BRIDGE || !(ndm->ndm_flags & NTF_SELF) ||
+		ndm->ndm_ifindex == tag_br.ifindex;
 	fdb_many[fdb_nmany++] = (struct fdb_many_msg){ mac, other, h->nlmsg_type, h->nlmsg_flags,
 						       f->sends };
-	if (other) {
-		fk_default(f, h);
+	if (other && mac != fdb_many_lose) {
+		/* it never has a row there */
+		if (h->nlmsg_type == RTM_GETNEIGH)
+			fk_error(f, h, h->nlmsg_seq, -ENOENT);
+		else
+			fk_default(f, h);
 		return;
 	}
 
@@ -4729,6 +4735,25 @@ static void fdb_many_send(uint8_t mac, uint8_t vtep, bool ours)
 	dplane_tagged_enqueue(&ctx);
 }
 
+static void fdb_many_neigh(uint8_t mac)
+{
+	struct ethaddr addr = fdb_key.mac;
+
+	addr.octet[5] = mac;
+	assert(dplane_rem_neigh_add(&tag_br, &tag_vtep, &addr, DPLANE_NTF_EXT_LEARNED, false) ==
+	       ZEBRA_DPLANE_REQUEST_QUEUED);
+}
+
+/* The bridge's own entry of a gateway */
+static void fdb_many_gateway(uint8_t mac)
+{
+	struct ethaddr addr = fdb_key.mac;
+
+	addr.octet[5] = mac;
+	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &addr, 0) ==
+	       ZEBRA_DPLANE_REQUEST_QUEUED);
+}
+
 static void fdb_many_bridge(uint8_t mac, bool add)
 {
 	struct ethaddr addr = fdb_key.mac;
@@ -4759,8 +4784,8 @@ static enum zfdb_dev_outcome fdb_many_outcome(struct zebra_dplane_ctx **r, int n
 
 /*
  * Operations on different MACs go to the kernel together: the first message
- * of each in one call, then the next of each that needs one. The bridge's
- * rows queued between them come behind the last. The kernel is asked for an
+ * of each in one call, then the next of each that needs one. Neighbors
+ * queued between them come behind the last. The kernel is asked for an
  * answer by the last message of a call alone, or by a look.
  */
 static void fdb_dev_together(void)
@@ -4800,7 +4825,7 @@ static void fdb_dev_together(void)
 	};
 	const int n = array_size(macs);
 	struct zebra_dplane_ctx *r[2 * array_size(macs) + 1];
-	int bridge = 0, first, last;
+	int others = 0, first, last;
 
 	fdb_many_reset();
 	for (int i = 0; i < n; i++)
@@ -4808,7 +4833,7 @@ static void fdb_dev_together(void)
 	gate_hold();
 	for (int i = 0; i < n; i++) {
 		fdb_many_send(i + 1, macs[i].vtep, macs[i].ours);
-		fdb_many_bridge(i + 1, true);
+		fdb_many_neigh(i + 1);
 	}
 	gate_open();
 	take_results(r, 2 * n + 1);
@@ -4818,25 +4843,25 @@ static void fdb_dev_together(void)
 	for (int i = 0; i < fdb_nmany; i++) {
 		const struct fdb_many_msg *m = &fdb_many[i];
 
-		if (m->bridge) {
-			bridge++;
+		if (m->other) {
+			others++;
 			continue;
 		}
-		assert(!bridge);
+		assert(!others);
 		last = m->send;
 		/* the last of a call, or one that is answered anyway */
 		assert(!!(m->flags & NLM_F_ACK) ==
-		       ((fdb_many[i + 1].bridge || fdb_many[i + 1].send != m->send) &&
+		       ((fdb_many[i + 1].other || fdb_many[i + 1].send != m->send) &&
 			m->type != RTM_GETNEIGH));
 	}
-	assert(bridge == n);
+	assert(others == n);
 	assert(last - first == 3);
 
 	for (int i = 0; i < n; i++) {
 		int asked = 0;
 
 		for (int j = 0; j < fdb_nmany; j++)
-			if (!fdb_many[j].bridge && fdb_many[j].mac == i + 1) {
+			if (!fdb_many[j].other && fdb_many[j].mac == i + 1) {
 				assert(fdb_many[j].type == macs[i].msgs[asked]);
 				assert(fdb_many[j].send == first + asked);
 				asked++;
@@ -4871,7 +4896,7 @@ static void fdb_dev_together_order(void)
 	take_results(r, 5);
 	assert(fdb_nmany == 5);
 	assert(m[0].mac == 1 && m[1].mac == 2 && m[0].send == m[1].send);
-	assert(m[2].bridge && m[2].send > m[1].send);
+	assert(m[2].other && m[2].send > m[1].send);
 	assert(m[3].mac == 1 && m[3].type == RTM_GETNEIGH && m[4].type == RTM_DELNEIGH);
 	assert(!fdb_macs[1].vtep && fdb_macs[2].vtep == 3);
 	free_results(r, 5);
@@ -4886,20 +4911,31 @@ static void fdb_dev_together_order(void)
 	fdb_many_send(2, 0, true);
 	gate_open();
 	take_results(r, 5);
-	assert(fdb_nmany == 4 && m[0].bridge && m[1].bridge && !m[2].bridge && !m[3].bridge);
+	assert(fdb_nmany == 4 && m[0].other && m[1].other && !m[2].other && !m[3].other);
 	assert(m[2].send == m[3].send);
 	free_results(r, 5);
 
-	/* a neighbor is passed as the bridge's rows are */
+	/* a neighbor is passed */
 	fdb_many_reset();
 	gate_hold();
 	fdb_many_send(1, 3, false);
-	assert(dplane_rem_neigh_add(&tag_br, &tag_vtep, &tag_mac, DPLANE_NTF_EXT_LEARNED, false) ==
-	       ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_many_neigh(1);
 	fdb_many_send(2, 3, false);
 	gate_open();
 	take_results(r, 4);
-	assert(fdb_nmany == 3 && m[0].send == m[1].send && !m[1].bridge && m[2].bridge);
+	assert(fdb_nmany == 3 && m[0].send == m[1].send && !m[1].other && m[2].other);
+	free_results(r, 4);
+
+	/* an entry of the bridge is not */
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_send(1, 3, false);
+	fdb_many_bridge(1, true);
+	fdb_many_send(2, 3, false);
+	gate_open();
+	take_results(r, 4);
+	assert(fdb_nmany == 3 && !m[0].other && m[1].other && !m[2].other);
+	assert(m[0].send < m[1].send && m[1].send < m[2].send);
 	free_results(r, 4);
 
 	/* a group passes no operation and is passed by none */
@@ -5247,6 +5283,582 @@ static void fib_mac_operations(void)
 	}
 }
 
+/* ---- the bridge's row of a MAC ---- */
+
+/* What the kernel says to one message: an errno, or a row where port is set */
+struct br_word {
+	int err;
+	struct zfdb_br_row row;
+	/* another VLAN than the one that was asked for */
+	uint16_t vlan;
+};
+
+static const struct br_word *br_words;
+static int br_nwords;
+static char br_asked[512];
+
+/* bridge 22, VLAN 10, the MAC of the cases before */
+static struct zfdb_key br_key(uint8_t mac, uint16_t vlan)
+{
+	struct zfdb_key key = { .ifindex = 22, .incarnation = 3, .vlan = vlan };
+
+	key.mac = fdb_key.mac;
+	key.mac.octet[5] = mac;
+	return key;
+}
+
+/* A row of the bridge as the kernel tells it, in an answer or in a message of its own */
+static void br_tell_row(struct fake_sock *f, uint16_t type, uint32_t seq,
+			const struct zfdb_br_row *row, uint16_t vlan)
+{
+	union {
+		struct nlmsghdr n;
+		char data[256];
+	} msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ndmsg)) };
+	struct ndmsg *ndm = NLMSG_DATA(&msg.n);
+	uint8_t notify = (row->watched ? FDB_NOTIFY_BIT : 0) |
+			 (row->inactive ? FDB_NOTIFY_INACTIVE_BIT : 0);
+	struct rtattr *nest;
+
+	ndm->ndm_family = AF_BRIDGE;
+	ndm->ndm_ifindex = row->port;
+	ndm->ndm_state = row->state == ZFDB_BR_ROW_LOCAL    ? NUD_PERMANENT
+			 : row->state == ZFDB_BR_ROW_STATIC ? NUD_NOARP
+							    : NUD_REACHABLE;
+	ndm->ndm_flags = (row->sticky ? NTF_STICKY : 0) | (row->extern_learn ? NTF_EXT_LEARNED : 0);
+	nl_attr_put(&msg.n, sizeof(msg), NDA_LLADDR, &fdb_key.mac, ETH_ALEN);
+	nl_attr_put32(&msg.n, sizeof(msg), NDA_MASTER, 22);
+	if (vlan)
+		nl_attr_put16(&msg.n, sizeof(msg), NDA_VLAN, vlan);
+	if (notify) {
+		nest = nl_attr_nest(&msg.n, sizeof(msg), NDA_FDB_EXT_ATTRS | NLA_F_NESTED);
+		nl_attr_put8(&msg.n, sizeof(msg), NFEA_ACTIVITY_NOTIFY, notify);
+		nl_attr_nest_end(&msg.n, nest);
+	}
+	fk_reply(f, type, 0, seq, ndm, msg.n.nlmsg_len - NLMSG_HDRLEN);
+}
+
+/* The message in words, and that nothing else is in it */
+static uint16_t br_note(const struct nlmsghdr *h)
+{
+	const struct ndmsg *ndm = NLMSG_DATA(h);
+	struct rtattr *tb[NDA_MAX + 1], *nfea[NFEA_MAX + 1] = {};
+	bool put = h->nlmsg_type == RTM_NEWNEIGH, look = h->nlmsg_type == RTM_GETNEIGH;
+	uint8_t notify = 0;
+	uint16_t vlan;
+
+	netlink_parse_rtattr_flags(tb, NDA_MAX,
+				   (struct rtattr *)((char *)ndm + NLMSG_ALIGN(sizeof(*ndm))),
+				   h->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)), NLA_F_NESTED);
+	assert(ndm->ndm_family == AF_BRIDGE && tb[NDA_LLADDR]);
+	assert(!memcmp(RTA_DATA(tb[NDA_LLADDR]), &fdb_key.mac, ETH_ALEN));
+	assert(!tb[NDA_DST] && !tb[NDA_NH_ID] && !tb[NDA_VNI] && !tb[NDA_SRC_VNI]);
+	vlan = tb[NDA_VLAN] ? *(uint16_t *)RTA_DATA(tb[NDA_VLAN]) : 0;
+	assert(!tb[NDA_VLAN] || vlan);
+	assert(look == !!tb[NDA_MASTER] && look == !tb[NDA_PROTOCOL]);
+	if (look) {
+		assert(*(uint32_t *)RTA_DATA(tb[NDA_MASTER]) == 22);
+		assert(!ndm->ndm_ifindex && !ndm->ndm_flags && !ndm->ndm_state);
+		snprintfrr(br_asked + strlen(br_asked), sizeof(br_asked) - strlen(br_asked),
+			   "look v%u, ", vlan);
+		return vlan;
+	}
+	assert(*(uint8_t *)RTA_DATA(tb[NDA_PROTOCOL]) == RTPROT_ZEBRA);
+	assert((ndm->ndm_flags & (NTF_SELF | NTF_MASTER)) ==
+	       (ndm->ndm_ifindex == 22 ? NTF_SELF : NTF_MASTER));
+	assert(!!(h->nlmsg_flags & NLM_F_CREATE) == put &&
+	       !!(h->nlmsg_flags & NLM_F_REPLACE) == put);
+	assert(!!(ndm->ndm_state & NUD_REACHABLE) == put);
+	if (tb[NDA_FDB_EXT_ATTRS]) {
+		netlink_parse_rtattr_nested(nfea, NFEA_MAX, tb[NDA_FDB_EXT_ATTRS]);
+		assert(put && nfea[NFEA_ACTIVITY_NOTIFY] && nfea[NFEA_DONT_REFRESH]);
+		notify = *(uint8_t *)RTA_DATA(nfea[NFEA_ACTIVITY_NOTIFY]);
+		assert(notify & FDB_NOTIFY_BIT);
+	}
+	snprintfrr(br_asked + strlen(br_asked), sizeof(br_asked) - strlen(br_asked),
+		   "%s p%d v%u%s%s%s%s%s, ", put ? "put" : "del", ndm->ndm_ifindex, vlan,
+		   ndm->ndm_state & NUD_NOARP ? " static" : "",
+		   ndm->ndm_flags & NTF_STICKY ? " sticky" : "",
+		   ndm->ndm_flags & NTF_EXT_LEARNED ? " learned" : "", notify ? " watched" : "",
+		   notify & FDB_NOTIFY_INACTIVE_BIT ? " inactive" : "");
+	return vlan;
+}
+
+static void br_kernel(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	const struct br_word *word = br_words;
+	uint16_t vlan;
+
+	if ((h->nlmsg_type != RTM_GETNEIGH && h->nlmsg_type != RTM_NEWNEIGH &&
+	     h->nlmsg_type != RTM_DELNEIGH) ||
+	    (h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP) {
+		fk_default(f, h);
+		return;
+	}
+	vlan = br_note(h);
+	assert(br_nwords > 0);
+	br_nwords--;
+	br_words++;
+	if (word->row.port)
+		br_tell_row(f, RTM_NEWNEIGH, h->nlmsg_seq, &word->row,
+			    word->vlan ? word->vlan : vlan);
+	else if (word->err != FDB_SILENT)
+		fk_error(f, h, h->nlmsg_seq, -word->err);
+}
+
+static void br_send(const struct zfdb_key *key, const struct zfdb_br_operation *op, uint32_t id)
+{
+	struct zebra_dplane_ctx *ctx = dplane_tagged_fdb_br_ctx(key, op, NULL, 0, 1, id);
+
+	assert(ctx);
+	dplane_tagged_enqueue(&ctx);
+}
+
+/* The answer. The context never fails in the kernel, whatever the outcome is */
+static struct zfdb_br_result br_answer(struct zebra_dplane_ctx *ctx, uint32_t id)
+{
+	assert(dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET);
+	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == id);
+	assert(dplane_ctx_get_fdb_br(ctx)->key.incarnation == 3);
+	return dplane_ctx_get_fdb_br(ctx)->op.result;
+}
+
+/*
+ * Each message with its attributes, and what is read of a row. Ports 7 and 8,
+ * the VXLAN port 21, the bridge itself 22.
+ */
+static void fdb_br_messages(void)
+{
+	static const struct zfdb_br_row host = { .port = 7 },
+					ours = { .port = 21, .extern_learn = true },
+					sync = { .port = 7,
+						 .state = ZFDB_BR_ROW_STATIC,
+						 .watched = true };
+	const struct {
+		struct zfdb_br_operation op;
+		struct br_word words[4];
+		const char *asked;
+		enum zfdb_br_outcome outcome;
+		int err;
+		bool no_vlan;
+		bool inactive;
+		bool unlearn_again;
+	} cases[] = {
+		/* a destination: new, sticky, over a host, right already */
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 } },
+		  { { ENOENT }, { 0 } },
+		  "look v10, put p21 v10 learned, ",
+		  ZFDB_BR_STANDS },
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21, .sticky = true } },
+		  { { ENOENT }, { 0 } },
+		  "look v10, put p21 v10 static sticky, ",
+		  ZFDB_BR_STANDS },
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 } },
+		  { { .row = host }, { 0 } },
+		  "look v10, put p21 v10 learned, ",
+		  ZFDB_BR_STANDS },
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 }, .vxlan = { 21 } },
+		  { { .row = ours } },
+		  "look v10, ",
+		  ZFDB_BR_STANDS },
+		/* other marks, and a local row on the port with zebra's */
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 }, .vxlan = { 21 } },
+		  { { .row = { .port = 21, .state = ZFDB_BR_ROW_STATIC, .sticky = true } },
+		    { 0 },
+		    { 0 } },
+		  "look v10, del p21 v10, put p21 v10 learned, ",
+		  ZFDB_BR_STANDS },
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 }, .vxlan = { 21 } },
+		  { { .row = { .port = 21, .state = ZFDB_BR_ROW_LOCAL, .extern_learn = true } },
+		    { 0 },
+		    { 0 } },
+		  "look v10, del p21 v10, put p21 v10 learned, ",
+		  ZFDB_BR_STANDS },
+		/* the bridge's own entry: it may go, or not. One on a port may not */
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 }, .local_goes = true },
+		  { { .row = { .port = 22, .state = ZFDB_BR_ROW_LOCAL } }, { 0 }, { 0 } },
+		  "look v10, del p22 v10, put p21 v10 learned, ",
+		  ZFDB_BR_STANDS },
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 } },
+		  { { .row = { .port = 22, .state = ZFDB_BR_ROW_LOCAL } } },
+		  "look v10, ",
+		  ZFDB_BR_REFUSED },
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 }, .local_goes = true },
+		  { { .row = { .port = 7, .state = ZFDB_BR_ROW_LOCAL } } },
+		  "look v10, ",
+		  ZFDB_BR_REFUSED },
+		/* on a port, with and without a VLAN */
+		{ { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } },
+		  { { .row = host }, { 0 } },
+		  "look v0, put p7 v0 static watched, ",
+		  ZFDB_BR_STANDS,
+		  .no_vlan = true },
+		{ { .wish = { .want = ZFDB_BR_ACCESS, .port = 7, .inactive = true } },
+		  { { ENOENT }, { 0 } },
+		  "look v10, put p7 v10 static watched inactive, ",
+		  ZFDB_BR_STANDS,
+		  .inactive = true },
+		{ { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } },
+		  { { .row = { .port = 7,
+			       .state = ZFDB_BR_ROW_STATIC,
+			       .watched = true,
+			       .inactive = true } } },
+		  "look v10, ",
+		  ZFDB_BR_STANDS,
+		  .inactive = true },
+		/* a host's */
+		{ { .wish = { .want = ZFDB_BR_HOST, .port = 8 } },
+		  { { .row = sync }, { 0 } },
+		  "look v10, put p8 v10 watched, ",
+		  ZFDB_BR_STANDS },
+		/* it is let go, it goes */
+		{ { .wish = { .want = ZFDB_BR_RELEASE }, .own = 21 },
+		  { { 0 }, { .row = sync }, { 0 } },
+		  "del p21 v10, look v10, put p7 v10 watched, ",
+		  ZFDB_BR_LEFT },
+		{ { .wish = { .want = ZFDB_BR_NONE }, .own = 21 },
+		  { { 0 } },
+		  "del p21 v10, ",
+		  ZFDB_BR_NO_ROW },
+		{ { .wish = { .want = ZFDB_BR_NONE }, .own = 21, .unlearn = 7 },
+		  { { ENOENT }, { ENOENT } },
+		  "del p7 v10, del p21 v10, ",
+		  ZFDB_BR_NO_ROW },
+		{ { .wish = { .want = ZFDB_BR_NONE }, .own = 21, .unlearn = 7 },
+		  { { EBUSY }, { 0 } },
+		  "del p7 v10, del p21 v10, ",
+		  ZFDB_BR_NO_ROW,
+		  .unlearn_again = true },
+		/* refused: what is there says something else and goes */
+		{ { .wish = { .want = ZFDB_BR_ACCESS, .port = 8 } },
+		  { { .row = sync }, { EPERM }, { 0 } },
+		  "look v10, put p8 v10 static watched, del p7 v10, ",
+		  ZFDB_BR_REFUSED,
+		  EPERM },
+		{ { .wish = { .want = ZFDB_BR_HOST, .port = 8 } },
+		  { { ENOENT }, { EINVAL } },
+		  "look v10, put p8 v10 watched, ",
+		  ZFDB_BR_NO_PLACE,
+		  EINVAL },
+		/* no answer, and the row of another VLAN */
+		{ { .wish = { .want = ZFDB_BR_NONE }, .unlearn = 7 },
+		  { { FDB_SILENT } },
+		  "del p7 v10, ",
+		  ZFDB_BR_NOT_KNOWN,
+		  EIO,
+		  .unlearn_again = true },
+		{ { .wish = { .want = ZFDB_BR_NONE } },
+		  { { .row = host, .vlan = 11 } },
+		  "look v10, ",
+		  ZFDB_BR_NOT_KNOWN,
+		  EBADMSG },
+	};
+	struct zebra_dplane_ctx *r[1];
+	struct zfdb_br_result result;
+
+	for (size_t i = 0; i < array_size(cases); i++) {
+		const uint32_t vlan = !cases[i].no_vlan * 10;
+		struct zfdb_key key = br_key(2, vlan);
+
+		fk_clear(br_kernel);
+		br_words = cases[i].words;
+		br_nwords = array_size(cases[i].words);
+		br_asked[0] = '\0';
+		br_send(&key, &cases[i].op, 9);
+		take_results(r, 1);
+		result = br_answer(r[0], 9);
+		free_results(r, 1);
+		if (strcmp(br_asked, cases[i].asked) || result.outcome != cases[i].outcome ||
+		    result.err != cases[i].err || result.inactive != cases[i].inactive ||
+		    result.unlearn_again != cases[i].unlearn_again) {
+			fprintf(stderr, "case %zu: %s%s, errno %d%s%s\n", i, br_asked,
+				zfdb_br_outcome_name(result.outcome), result.err,
+				result.inactive ? ", inactive" : "",
+				result.unlearn_again ? ", unlearn again" : "");
+			exit(1);
+		}
+	}
+	assert(!dplane_tagged_fdb_br_ctx(&fdb_key, &cases[0].op, NULL, 0, 0, 1));
+}
+
+/* The row of the MAC to the VXLAN port, with the MAC as the request's number */
+static void br_many_send(uint8_t mac, uint16_t vlan)
+{
+	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_NET, .port = 21 } };
+	struct zfdb_key key = br_key(mac, vlan);
+
+	br_send(&key, &op, mac);
+}
+
+/* The messages in their order: one a word, the MAC with the kind. A space begins a call */
+static const char *br_many_order(void)
+{
+	static char order[512];
+	size_t len = 0;
+
+	for (int i = 0; i < fdb_nmany; i++) {
+		const struct fdb_many_msg *m = &fdb_many[i];
+
+		assert(len + 16 < sizeof(order));
+		len += snprintfrr(order + len, sizeof(order) - len, "%s%s%u%s",
+				  i && m->send != m[-1].send ? " " : "", m->other ? "b" : "d",
+				  m->mac,
+				  m->type == RTM_GETNEIGH   ? "?"
+				  : m->type == RTM_DELNEIGH ? "-"
+							    : "+");
+	}
+	return order;
+}
+
+static void br_many_is(const char *want)
+{
+	const char *order = br_many_order();
+
+	if (strcmp(order, want)) {
+		fprintf(stderr, "%s, wanted %s\n", order, want);
+		exit(1);
+	}
+}
+
+/*
+ * Operations of both kinds go to the kernel together, those on the devices'
+ * rows in front. One that may touch the row of another one, and one behind
+ * an entry of the bridge itself, begins anew.
+ */
+static void fdb_br_together(void)
+{
+	struct zebra_dplane_ctx *r[80];
+	struct zfdb_br_result result;
+
+	/* two MACs, each with both rows, and what a removal of a row needs beside it */
+	fdb_many_reset();
+	fdb_macs[3].vtep = 3;
+	gate_hold();
+	br_many_send(1, 10);
+	fdb_many_send(1, 3, false);
+	br_many_send(2, 10);
+	fdb_many_send(2, 3, false);
+	fdb_many_send(3, 0, false);
+	gate_open();
+	take_results(r, 6);
+	br_many_is("d1+d2+d3? d3- b1?b2? b1+b2+");
+	/* handed on in the same order */
+	for (int i = 1; i <= 5; i++)
+		assert(dplane_ctx_get_op(r[i]) ==
+		       (i <= 3 ? DPLANE_OP_FDB_DEV_SET : DPLANE_OP_FDB_BR_SET));
+	free_results(r, 6);
+
+	/* other VLANs are other rows, no VLAN is every one */
+	fdb_many_reset();
+	gate_hold();
+	br_many_send(1, 10);
+	br_many_send(1, 20);
+	gate_open();
+	take_results(r, 3);
+	br_many_is("b1?b1? b1+b1+");
+	free_results(r, 3);
+	for (int first = 0; first <= 10; first += 10) {
+		fdb_many_reset();
+		gate_hold();
+		br_many_send(1, first);
+		br_many_send(2, 10);
+		br_many_send(1, 10 - first);
+		gate_open();
+		take_results(r, 4);
+		br_many_is("b1?b2? b1+b2+ b1? b1+");
+		free_results(r, 4);
+	}
+
+	/* a second one on the device's row takes the bridge's in front of it along */
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_send(1, 3, false);
+	br_many_send(1, 10);
+	fdb_many_send(1, 0, true);
+	gate_open();
+	take_results(r, 4);
+	br_many_is("d1+ b1? b1+ d1-");
+	free_results(r, 4);
+
+	/* a neighbor is passed, an entry of a gateway is not and passes none */
+	fdb_many_reset();
+	gate_hold();
+	br_many_send(1, 10);
+	fdb_many_neigh(5);
+	br_many_send(2, 10);
+	fdb_many_gateway(1);
+	br_many_send(1, 10);
+	gate_open();
+	take_results(r, 6);
+	br_many_is("b1?b2? b1+b2+ b5+b1+ b1? b1+");
+	free_results(r, 6);
+
+	/* the answer to the second look is lost: the first one goes on */
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_lose = 2;
+	for (int i = 1; i <= 3; i++)
+		br_many_send(i, 10);
+	gate_open();
+	take_results(r, 4);
+	fk_recvmsg_fail_at = 0;
+	br_many_is("b1?b2?b3? b1+");
+	for (int i = 1; i <= 3; i++) {
+		result = br_answer(r[i], i);
+		assert(result.outcome == (i == 1 ? ZFDB_BR_STANDS : ZFDB_BR_NOT_KNOWN));
+	}
+	free_results(r, 4);
+
+	/* more than one call takes */
+	fdb_many_reset();
+	gate_hold();
+	for (int i = 1; i <= 70; i++)
+		br_many_send(i, 10);
+	gate_open();
+	take_results(r, 71);
+	assert(fdb_nmany == 140);
+	assert(fdb_many[63].send == fdb_many[0].send && fdb_many[64].type == RTM_NEWNEIGH);
+	for (int i = 1; i <= 70; i++)
+		assert(br_answer(r[i], i).outcome == ZFDB_BR_STANDS);
+	free_results(r, 71);
+}
+
+/* What the socket for events has when a write is answered */
+static void br_events_kernel(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	static const struct zfdb_br_row told[] = {
+		{ .port = 7, .state = ZFDB_BR_ROW_STATIC, .watched = true },
+		{ .port = 7, .watched = true },
+		{ .port = 7, .watched = true, .inactive = true },
+		{ .port = 7 },
+	};
+
+	if (h->nlmsg_type == RTM_GETNEIGH && (h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP) {
+		for (size_t i = 0; i < array_size(told); i++)
+			br_tell_row(f, RTM_NEWNEIGH, h->nlmsg_seq, &told[i], 10);
+		fk_done(f, h->nlmsg_seq, 0);
+	} else if (h->nlmsg_type == RTM_GETNEIGH) {
+		fk_error(f, h, h->nlmsg_seq, -ENOENT);
+	} else {
+		if (h->nlmsg_type == RTM_NEWNEIGH) {
+			for (size_t i = 0; i < array_size(told); i++)
+				br_tell_row(&fk[FK_IN], RTM_NEWNEIGH, 0, &told[i], 10);
+			br_tell_row(&fk[FK_IN], RTM_DELNEIGH, 0, &told[0], 0);
+		}
+		fk_default(f, h);
+	}
+}
+
+/*
+ * The messages of an operation are in zebra's queue in front of its answer. A
+ * row says whether the kernel tells of its activity, also one that ages, and
+ * whether a read brought it.
+ */
+static void fdb_br_events(void)
+{
+	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } };
+	struct zfdb_key key = br_key(2, 10);
+	struct zebra_dplane_ctx *r[6];
+
+	events_on();
+	for (int read = 0; read <= 1; read++) {
+		int rows = read ? 4 : 5;
+
+		fk_clear(br_events_kernel);
+		if (read)
+			assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		else
+			br_send(&key, &op, 9);
+		take_results(r, rows + 1);
+		for (int i = 0; i < rows; i++) {
+			assert(dplane_ctx_get_op(r[i]) ==
+			       (i == 4 ? DPLANE_OP_NEIGH_DELETE : DPLANE_OP_NEIGH_INSTALL));
+			assert(dplane_ctx_mac_get_of_read(r[i]) == !!read);
+			assert(dplane_ctx_mac_get_dp_watched(r[i]) == (i != 3));
+			assert(dplane_ctx_mac_get_dp_static(r[i]) == (i == 0 || i == 4));
+			assert(dplane_ctx_mac_get_local_inactive(r[i]) == (i == 2));
+		}
+		if (!read)
+			assert(br_answer(r[rows], 9).outcome == ZFDB_BR_STANDS);
+		free_results(r, rows + 1);
+	}
+	events_off();
+}
+
+/* The words of an operation, encoded, against what the MAC operations say */
+static void fib_br_words(void)
+{
+	const struct zfdb_dev_wish v4 = fdb_wish_address("192.0.2.9"),
+				   v6 = fdb_wish_address("2001:db8::9"),
+				   group = { .to = ZFDB_DEV_TO_GROUP, .group = 77 };
+	const struct zfdb_br_told nothing = {}, port = { .what = ZFDB_BR_ACCESS, .port = 21 };
+	const struct zfdb_br_told net = { .what = ZFDB_BR_NET, .port = 21, .vni = 9, .to = v4 };
+	struct zfdb_br_told net_v6 = net, net_group = net, net_sticky = net;
+	const struct zfdb_br_wish to = { .want = ZFDB_BR_NET, .port = 21, .vni = 9, .to = v4 };
+	const struct zfdb_br_wish none = {}, on = { .want = ZFDB_BR_ACCESS, .port = 21 },
+				  host = { .want = ZFDB_BR_HOST, .port = 21 };
+	struct zfdb_br_wish to_v6 = to, to_group = to, to_sticky = to, on_inactive = on,
+			    host_inactive = host;
+	const struct {
+		const struct zfdb_br_told *told;
+		const struct zfdb_br_wish *wish;
+		bool no_vlan;
+		bool shared;
+		/* the words */
+		int n;
+		size_t say[2];
+	} cases[] = {
+		{ &nothing, &to, .n = 1, .say = { FIB_NET } },
+		{ &nothing, &to, .no_vlan = true, .n = 1, .say = { FIB_NET_NO_VLAN } },
+		{ &nothing, &to_sticky, .n = 1, .say = { FIB_NET_STICKY } },
+		{ &nothing, &to_group, .n = 1, .say = { FIB_NET_GROUP } },
+		{ &net, &to_v6, .n = 1, .say = { FIB_NET_V6 } },
+		{ &port, &to, .n = 1, .say = { FIB_NET_CLEARS } },
+		{ &net, &none, .n = 1, .say = { FIB_NET_GONE } },
+		{ &net_sticky, &none, .n = 1, .say = { FIB_NET_GONE } },
+		{ &net_v6, &none, .n = 1, .say = { FIB_NET_GONE_V6 } },
+		{ &net_group, &none, .n = 1, .say = { FIB_NET_GONE_GROUP } },
+		{ &net_group, &to, .n = 2, .say = { FIB_NET_GONE_GROUP, FIB_NET } },
+		{ &net, &none, .shared = true, .n = 1, .say = { FIB_BRIDGE_GONE } },
+		{ &net, &on, .n = 2, .say = { FIB_DEVICE_GONE, FIB_PORT } },
+		{ &nothing, &on_inactive, .n = 1, .say = { FIB_PORT_INACTIVE } },
+		{ &nothing, &on, .no_vlan = true, .n = 1, .say = { FIB_PORT_NO_VLAN } },
+		{ &port, &host, .n = 1, .say = { FIB_PORT_AGES } },
+		{ &port, &host_inactive, .n = 1, .say = { FIB_PORT_AGES_INACTIVE } },
+		{ &port, &none, .n = 1, .say = { FIB_PORT_GONE } },
+	};
+	bool said[FIB_WORDS] = {};
+
+	net_v6.to = to_v6.to = v6;
+	net_group.to = to_group.to = group;
+	net_sticky.sticky = to_sticky.sticky = true;
+	on_inactive.inactive = host_inactive.inactive = true;
+
+	for (size_t i = 0; i < array_size(cases); i++) {
+		const uint32_t vlan = !cases[i].no_vlan * 10;
+		struct dplane_fdb_br br = {
+			.key = { .ifindex = 22, .vlan = vlan, .mac = tag_mac },
+		};
+		struct zfdb_br_told told = *cases[i].told;
+
+		br.n_say = zfdb_br_words(&told, cases[i].wish, 0, cases[i].shared, true, br.say);
+		assert((int)br.n_say == cases[i].n);
+		for (unsigned int j = 0; j < br.n_say; j++) {
+			uint8_t buf[256] = {};
+			ssize_t len = netlink_fdb_br_say_encode(&br, &br.say[j], buf, sizeof(buf));
+
+			assert(len > 0);
+			fib_compare(cases[i].say[j], buf, len);
+			said[cases[i].say[j]] = true;
+			/* it says so if there is no space */
+			for (ssize_t space = 0; space < len; space += 4)
+				assert(!netlink_fdb_br_say_encode(&br, &br.say[j], buf, space));
+		}
+	}
+	for (size_t i = 0; i < FIB_WORDS; i++)
+		assert(said[i]);
+}
+
 /* A provider in front of the kernel, and one behind it that counts what passes. */
 static enum {
 	FRONT_PASS,
@@ -5261,6 +5873,8 @@ static bool front_skips_end(struct zebra_dplane_ctx *ctx)
 {
 	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
 		return dplane_ctx_get_fdb_dev(ctx)->wish.to == ZFDB_DEV_TO_NONE;
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET)
+		return dplane_ctx_get_fdb_br(ctx)->op.wish.want == ZFDB_BR_NONE;
 	return dplane_ctx_get_op(ctx) == DPLANE_OP_NH_FDB_DELETE;
 }
 
@@ -5689,6 +6303,65 @@ static void protodown_look_each_answered(void)
 	fk_clear(fk_default);
 }
 
+/*
+ * The provider behind the kernel has each operation, also a refused one, and
+ * in the order of the kernel. One that is kept from the kernel says so, one
+ * that failed in front of it leaves open what became of the row to unlearn.
+ */
+static void fdb_br_other_providers(void)
+{
+	const struct zfdb_br_operation net = { .wish = { .want = ZFDB_BR_NET, .port = 21 },
+					       .unlearn = 7 };
+	const struct zfdb_br_operation none = { .own = 21 };
+	static const struct br_word refused[] = { { ENOENT }, { ENOENT }, { ENOSPC }, {} };
+	struct zfdb_key key = br_key(2, 10);
+	struct zebra_dplane_ctx *r[5];
+	struct zfdb_br_result result;
+
+	other_providers();
+	behind = 0;
+	fk_clear(br_kernel);
+	br_words = refused;
+	br_nwords = array_size(refused);
+	br_asked[0] = '\0';
+	br_send(&key, &net, 1);
+	take_results(r, 1);
+	result = br_answer(r[0], 1);
+	assert(result.outcome == ZFDB_BR_REFUSED && result.err == ENOSPC && behind == 1);
+	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
+	free_results(r, 1);
+
+	for (front = FRONT_SKIP; front <= FRONT_FAIL; front++) {
+		behind = 0;
+		fk_clear(br_kernel);
+		br_send(&key, &net, 1);
+		take_results(r, 1);
+		result = br_answer(r[0], 1);
+		assert(!fk[FK_OUT].nlog);
+		assert(result.outcome ==
+		       (front == FRONT_SKIP ? ZFDB_BR_NO_KERNEL : ZFDB_BR_NOT_KNOWN));
+		assert(result.unlearn_again == (front == FRONT_FAIL));
+		assert(behind == (front == FRONT_SKIP ? 1 : 0));
+		free_results(r, 1);
+	}
+
+	/* the removal is skipped between two that are not */
+	front = FRONT_SKIP_ENDS;
+	fdb_many_reset();
+	gate_hold();
+	br_many_send(2, 10);
+	br_send(&key, &none, 5);
+	br_many_send(2, 10);
+	gate_open();
+	take_results(r, 4);
+	assert(br_answer(r[1], 2).outcome == ZFDB_BR_STANDS);
+	assert(br_answer(r[2], 5).outcome == ZFDB_BR_NO_KERNEL);
+	assert(br_answer(r[3], 2).outcome == ZFDB_BR_STANDS);
+	br_many_is("b2? b2+ b2? b2+");
+	free_results(r, 4);
+	front = FRONT_PASS;
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -5768,10 +6441,15 @@ static const struct {
 	{ "protodown_look_answers", protodown_look_answers },
 	{ "protodown_look_each_answered", protodown_look_each_answered },
 	{ "fib_mac_operations", fib_mac_operations },
+	{ "fdb_br_messages", fdb_br_messages },
+	{ "fdb_br_together", fdb_br_together },
+	{ "fdb_br_events", fdb_br_events },
+	{ "fib_br_words", fib_br_words },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },
 	{ "fdb_dev_skipped_order", fdb_dev_skipped_order },
+	{ "fdb_br_other_providers", fdb_br_other_providers },
 };
 
 /* All scenarios in order, or the one named by the argument. */

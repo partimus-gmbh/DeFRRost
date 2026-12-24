@@ -307,6 +307,8 @@ struct zfdb_br_say {
 	bool device;
 	/* on a port: it does not age */
 	bool is_static;
+	/* a destination over a row on a port, whose marks go */
+	bool clears;
 	struct zfdb_br_told row;
 };
 

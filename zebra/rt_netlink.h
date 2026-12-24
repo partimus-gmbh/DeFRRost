@@ -62,6 +62,10 @@ enum netlink_macfdb_rows {
 extern ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx,
 					 enum netlink_macfdb_rows rows, void *data, size_t datalen);
 
+/* One word for a remote FIB about a row in a bridge, as the MAC operations say it. 0: no space */
+extern ssize_t netlink_fdb_br_say_encode(const struct dplane_fdb_br *br,
+					 const struct zfdb_br_say *say, void *data, size_t datalen);
+
 extern int netlink_route_change(struct nlmsghdr *h, int startup, void *arg);
 extern void netlink_route_read(struct zebra_ns *zns);
 
