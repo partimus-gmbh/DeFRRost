@@ -8590,11 +8590,6 @@ static void kernel_dplane_process_port_vlan_read(struct zebra_dplane_ctx *ctx)
 	dplane_provider_enqueue_to_zebra(ctx);
 }
 
-static void kernel_dplane_process_protodown_read(struct zebra_dplane_ctx *ctx)
-{
-	dplane_provider_enqueue_to_zebra(ctx);
-}
-
 static void kernel_dplane_process_tc_own(struct zebra_dplane_ctx *ctx)
 {
 	kernel_tc_own(ctx);
@@ -8655,6 +8650,19 @@ static void kernel_dplane_flush_fdb_dev(struct zebra_dplane_provider *prov,
 		kernel_dplane_handle_result(ctx);
 		dplane_provider_enqueue_out_ctx(prov, ctx);
 	}
+}
+
+/*
+ * A look at a device's protodown. What was queued before it goes to the kernel
+ * first, whatever it is about: only then the look says what it did.
+ */
+static void kernel_dplane_process_protodown_read(struct zebra_dplane_provider *prov,
+						 struct zebra_dplane_ctx *ctx,
+						 struct dplane_ctx_list_head *work_list)
+{
+	kernel_dplane_flush(prov, work_list);
+	kernel_read_intf_protodown(ctx);
+	dplane_provider_enqueue_to_zebra(ctx);
 }
 
 /*
@@ -8768,7 +8776,7 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_PORT_VLAN_READ)
 			kernel_dplane_process_port_vlan_read(ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_PROTODOWN_READ)
-			kernel_dplane_process_protodown_read(ctx);
+			kernel_dplane_process_protodown_read(prov, ctx, &work_list);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_TC_OWN)
 			kernel_dplane_process_tc_own(ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
