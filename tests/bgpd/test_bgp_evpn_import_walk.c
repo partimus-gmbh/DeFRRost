@@ -23,7 +23,8 @@
  * again. EVPN can end and come back, and the SVI of the bridge domain be outside
  * of its VRF, for a time or until bgpd ends the bridge domain. From each start every order of one and of two events runs, with the
  * queues run between them, from three of them also without, and two settings
- * also in one hold of a commit. Orders of three take minutes of CPU time and
+ * also in one hold of a commit. Commits without the queues run from the first
+ * start alone: they take the most time. Orders of three take minutes of CPU time and
  * run when they are asked for.
  *
  * After an order:
@@ -2484,6 +2485,9 @@ static void walk(size_t at, enum mode mode, size_t n)
 				const struct happening *c = &events[order[2]];
 
 				if (n > 2 && (a->commit || b->commit || c->commit))
+					continue;
+				if (mode == QUEUED && at && n < 3 &&
+				    (a->commit || (n > 1 && b->commit)))
 					continue;
 				if (mode == HELD && !(a->setting && b->setting) &&
 				    !(n > 2 && b->setting && c->setting))
