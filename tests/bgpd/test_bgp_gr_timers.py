@@ -32,11 +32,33 @@ TestBgpGrTimers.okfail("instance that ended: no tier-2 wait is open")
 TestBgpGrTimers.okfail("selection deferral that expires: the wait ended")
 TestBgpGrTimers.okfail("selection deferral that expires: its argument is freed")
 
-for table in ["IPv4 Unicast", "L2VPN EVPN"]:
-    for restart in ["", ", without a graceful restart of bgpd"]:
+for restart in ["", ", without a graceful restart of bgpd"]:
+    for table in ["IPv4 Unicast", "L2VPN EVPN"]:
         tiers = "two tiers, %s%s" % (table, restart)
         TestBgpGrTimers.okfail(tiers)
         TestBgpGrTimers.okfail("%s, routes wait for their installation" % tiers)
+
+for neighbors in [
+    "a neighbor of another AS and one of this",
+    "a neighbor that is near and one far away",
+    "two neighbors of this AS",
+    "a new neighbor of this AS",
+    "a new neighbor of another AS",
+    "three neighbors",
+    "a new third neighbor",
+]:
+    for load in ["", ", no load ends"]:
+        for table in ["IPv4 Unicast", "L2VPN EVPN"]:
+            for restart in ["", ", bgpd restarts gracefully"]:
+                TestBgpGrTimers.okfail(
+                    "who is waited for, %s%s%s: %s" % (neighbors, restart, load, table)
+                )
+
+for table in ["IPv4 Unicast", "L2VPN EVPN"]:
+    for restart in ["", ", bgpd restarts gracefully"]:
+        TestBgpGrTimers.okfail(
+            "End-of-RIB of one before the session of the other%s: %s" % (restart, table)
+        )
 
 for commit in [
     "restarter without a neighbor",

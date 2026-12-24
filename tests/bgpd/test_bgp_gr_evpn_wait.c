@@ -567,6 +567,7 @@ static void imports_every_order(bool neighbor, bool suppress)
 	red_neighbor.bgp = &red;
 	red_neighbor.connection = &red_connection;
 	red_neighbor.flags = PEER_FLAG_CONFIG_NODE | PEER_FLAG_GRACEFUL_RESTART;
+	red_neighbor.ttl = BGP_DEFAULT_TTL;
 	red_neighbor.afc[AFI_IP][SAFI_UNICAST] = 1;
 	red_neighbor.afc[AFI_IP6][SAFI_UNICAST] = 1;
 	/* the first bad order says enough */
@@ -773,15 +774,11 @@ static void table_gets(struct bgp_dest *dest, bool defers)
 		__wrap_bgp_process_main_one(&red, dest, AFI_IP, SAFI_UNICAST);
 }
 
-/* as bgp_update_receive_eor() takes it */
 static bool table_end_of_rib(struct peer *peer)
 {
 	if (!CHECK_FLAG(peer->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR))
 		return false;
-	UNSET_FLAG(peer->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR);
-	if (!red.gr_info[AFI_IP][SAFI_UNICAST].select_defer_over ||
-	    BGP_MULTIHOP_GR_PENDING((&red), AFI_IP, SAFI_UNICAST))
-		bgp_gr_check_path_select(&red, AFI_IP, SAFI_UNICAST);
+	bgp_gr_end_of_rib_received(peer, AFI_IP, SAFI_UNICAST);
 	return true;
 }
 
@@ -962,8 +959,7 @@ static void table_neighbor(struct peer *peer, struct peer_connection *connection
 	peer->host = XSTRDUP(MTYPE_TMP, multihop ? "multihop neighbor of RED" : "neighbor of RED");
 	peer->bgp = &red;
 	peer->connection = connection;
-	peer->sort = BGP_PEER_IBGP;
-	peer->nexthop.shared_network = !multihop;
+	peer->ttl = multihop ? MAXTTL : BGP_DEFAULT_TTL;
 	peer->flags = PEER_FLAG_CONFIG_NODE | PEER_FLAG_GRACEFUL_RESTART;
 	peer->afc[AFI_IP][SAFI_UNICAST] = 1;
 }
