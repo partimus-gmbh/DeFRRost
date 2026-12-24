@@ -4928,55 +4928,39 @@ bool bgp_evpn_vrf_import_ask(struct bgp *bgp_vrf, struct bgp_path_info *pi,
 }
 
 /*
- * Install or uninstall mac-ip routes are appropriate for this
- * particular VRF. macip_only: the IP prefix routes stay out of it.
+ * One walk over the EVPN routes for the IP-VRFs that have the mark. prefixes: for
+ * the IP prefix routes too, not for the MAC/IP routes alone.
  */
-static void install_uninstall_routes_for_vrf(struct bgp *bgp_vrf, bool install, bool macip_only)
+static void evpn_vrfs_marked_import(enum evpn_import_op op, bool prefixes)
 {
-	struct bgp_rd_iter rd_it;
-	afi_t afi;
-	safi_t safi;
-	struct bgp_dest *dest;
-	struct bgp_table *table;
-	struct bgp_path_info *pi;
-	struct bgp *bgp_evpn = NULL;
+	const struct evpn_import_scope marked = { .kind = EVPN_IMPORT_TENANTS_MARKED };
+	struct evpn_import_routes routes = { .types = EVPN_IMPORT_TYPE(BGP_EVPN_MAC_IP_ROUTE) };
+	struct bgp *bgp_evpn = bgp_get_evpn();
 
-	afi = AFI_L2VPN;
-	safi = SAFI_EVPN;
-	bgp_evpn = bgp_get_evpn();
 	if (!bgp_evpn)
 		return;
+	if (prefixes)
+		SET_FLAG(routes.types, EVPN_IMPORT_TYPE(BGP_EVPN_IP_PREFIX_ROUTE));
+	bgp_evpn_import_walk(bgp_evpn, op, marked, &routes);
+}
 
-	/* Walk entire global routing table and evaluate routes which could be
-	 * imported into this VRF. Note that we need to loop through all global
-	 * routes to determine which route matches the import rt on vrf
-	 */
-	for (table = bgp_rd_first(&rd_it, bgp_evpn->rib[afi][safi]); table;
-	     table = bgp_rd_next(&rd_it)) {
-		for (dest = bgp_table_top(table); dest;
-		     dest = bgp_route_next(dest)) {
-			const struct prefix_evpn *evp =
-				(const struct prefix_evpn *)bgp_dest_get_prefix(
-					dest);
+static void evpn_vrf_import(struct bgp *bgp_vrf, enum evpn_import_op op, bool prefixes)
+{
+	bgp_vrf->evpn_info->import_marked = true;
+	evpn_vrfs_marked_import(op, prefixes);
+	bgp_vrf->evpn_info->import_marked = false;
+}
 
-			/* if not mac-ip route skip this route */
-			if (!(evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE ||
-			      (evp->prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE && !macip_only)))
-				continue;
+void bgp_evpn_vrfs_import(const struct list *vrfs, bool prefixes)
+{
+	struct listnode *node;
+	struct bgp *bgp_vrf;
 
-			/* if not a mac+ip route skip this route */
-			if (!(is_evpn_prefix_ipaddr_v4(evp) || is_evpn_prefix_ipaddr_v6(evp)))
-				continue;
-
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-				bgp_evpn_import_pass(pi,
-						     install ? EVPN_IMPORT_UPDATE : EVPN_IMPORT_END,
-						     (struct evpn_import_scope){
-							     .kind = EVPN_IMPORT_ONE,
-							     .target = bgp_vrf,
-						     });
-		}
-	}
+	for (ALL_LIST_ELEMENTS_RO(vrfs, node, bgp_vrf))
+		bgp_vrf->evpn_info->import_marked = true;
+	evpn_vrfs_marked_import(EVPN_IMPORT_UPDATE, prefixes);
+	for (ALL_LIST_ELEMENTS_RO(vrfs, node, bgp_vrf))
+		bgp_vrf->evpn_info->import_marked = false;
 }
 
 /*
@@ -4984,7 +4968,7 @@ static void install_uninstall_routes_for_vrf(struct bgp *bgp_vrf, bool install, 
  * between two events is the key of its place: the route there, its RD and every
  * other route may go or come.
  */
-static void evpn_import_walk(struct bgp *bgp, struct event *e)
+static void evpn_bds_import_walk(struct bgp *bgp, struct event *e)
 {
 	static const struct evpn_import_scope walked = { .kind = EVPN_IMPORT_BDS_WALKED };
 	struct bgp_table *rib = bgp->rib[AFI_L2VPN][SAFI_EVPN];
@@ -5051,7 +5035,7 @@ static void evpn_import_event(struct event *e)
 {
 	struct bgp *bgp = EVENT_ARG(e);
 
-	evpn_import_walk(bgp, e);
+	evpn_bds_import_walk(bgp, e);
 	evpn_import_schedule(bgp);
 }
 
@@ -5134,125 +5118,52 @@ uint64_t bgp_evpn_import_walks(const struct bgp *bgp)
 void bgp_evpn_import_finish(struct bgp *bgp)
 {
 	while (bgp_evpn_import_open(bgp))
-		evpn_import_walk(bgp, NULL);
+		evpn_bds_import_walk(bgp, NULL);
 	evpn_import_schedule(bgp);
 }
 
-/* Install any existing remote routes applicable for this VRF into VRF RIB. This
- * is invoked upon l3vni-add or l3vni import rt change
- */
+static bool evpn_route_has_rmac(struct bgp_path_info *route, const void *event)
+{
+	const struct ethaddr *mac = event;
+	struct ethaddr rmac;
+
+	return bgp_attr_rmac(route->attr, &rmac) && !memcmp(&rmac, mac, ETH_ALEN);
+}
+
 /*
- * A local MAC appeared or went away (bgp_mac): install or remove every
- * remote route whose router MAC it is in the VRFs importing it, see
- * evpn_vrf_import_facts_get().
+ * A local MAC appeared or went away (bgp_mac): a remote route whose router MAC
+ * it is leaves or enters the VRFs importing it, see evpn_vrf_import_facts_get().
  */
 void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
 {
-	struct bgp_rd_iter rd_it;
+	const struct evpn_import_scope tenants = { .kind = EVPN_IMPORT_TENANTS };
+	const struct evpn_import_routes routes = {
+		.types = EVPN_IMPORT_TYPE(BGP_EVPN_MAC_IP_ROUTE) |
+			 EVPN_IMPORT_TYPE(BGP_EVPN_IP_PREFIX_ROUTE),
+		.concerns = evpn_route_has_rmac,
+		.event = mac,
+	};
 	struct bgp *bgp_evpn = bgp_get_evpn();
-	struct bgp_dest *dest;
-	struct bgp_table *table;
-	struct bgp_path_info *pi;
-	struct ethaddr rmac;
 
-	if (!bgp_evpn || !bgp_evpn->rib[AFI_L2VPN][SAFI_EVPN])
-		return;
-
-	for (table = bgp_rd_first(&rd_it, bgp_evpn->rib[AFI_L2VPN][SAFI_EVPN]); table;
-	     table = bgp_rd_next(&rd_it)) {
-		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-			const struct prefix_evpn *evp =
-				(const struct prefix_evpn *)bgp_dest_get_prefix(dest);
-
-			if (!(evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE ||
-			      evp->prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE))
-				continue;
-			if (!(is_evpn_prefix_ipaddr_v4(evp) || is_evpn_prefix_ipaddr_v6(evp)))
-				continue;
-
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-				if (!bgp_attr_rmac(pi->attr, &rmac) || memcmp(&rmac, mac, ETH_ALEN))
-					continue;
-				bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE,
-						     (struct evpn_import_scope){
-							     .kind = EVPN_IMPORT_TENANTS });
-			}
-		}
-	}
-}
-
-static void install_routes_for_vrf(struct bgp *bgp_vrf)
-{
-	/* held, the release installs under the final RTs */
-	if (bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_INSTALL))
-		return;
-	install_uninstall_routes_for_vrf(bgp_vrf, true, false);
+	if (bgp_evpn)
+		bgp_evpn_import_walk(bgp_evpn, EVPN_IMPORT_UPDATE, tenants, &routes);
 }
 
 void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
 {
-	install_routes_for_vrf(bgp_vrf);
-}
-
-/* uninstall routes from l3vni vrf. */
-static void uninstall_routes_for_vrf(struct bgp *bgp_vrf)
-{
-	install_uninstall_routes_for_vrf(bgp_vrf, false, false);
-}
-
-/* The MAC/IP route pi is a copy of, a path of a unicast table, NULL: of none. */
-static struct bgp_path_info *evpn_macip_copy_parent(const struct bgp_path_info *pi)
-{
-	struct bgp_path_info *parent;
-	const struct prefix_evpn *evp;
-
-	if (!pi->extra || !pi->extra->vrfleak ||
-	    pi->extra->vrfleak->link.kind != BGP_COPY_EVPN_IMPORT)
-		return NULL;
-	parent = pi->extra->vrfleak->parent;
-	evp = (const struct prefix_evpn *)bgp_dest_get_prefix(parent->net);
-	return evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE ? parent : NULL;
-}
-
-/*
- * Every copy of a MAC/IP route out of the unicast tables of bgp_vrf. The
- * copies that are there say what goes, never the routes: a route changes
- * after its import, and one that no import would take as it is now (its host
- * is on a local Ethernet segment) can have a copy of before.
- */
-static void uninstall_macip_copies_in_vrf(struct bgp *bgp_vrf)
-{
-	static const afi_t afis[] = { AFI_IP, AFI_IP6 };
-	struct bgp_path_info *pi, *parent;
-	struct bgp_path_walk walk;
-	struct bgp_dest *dest;
-
-	for (size_t i = 0; i < array_size(afis); i++)
-		for (dest = bgp_table_top(bgp_vrf->rib[afis[i]][SAFI_UNICAST]); dest;
-		     dest = bgp_route_next(dest)) {
-			bgp_path_walk_start(&walk, dest);
-			while ((pi = bgp_path_walk_next(&walk))) {
-				if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
-					continue;
-				parent = evpn_macip_copy_parent(pi);
-				if (parent)
-					bgp_evpn_import_pass(parent, EVPN_IMPORT_END,
-							     (struct evpn_import_scope){
-								     .kind = EVPN_IMPORT_ONE,
-								     .target = bgp_vrf });
-			}
-		}
+	/* held, the release imports by the final route targets, in one walk for all */
+	if (!bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_INSTALL))
+		evpn_vrf_import(bgp_vrf, EVPN_IMPORT_UPDATE, true);
 }
 
 void bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf)
 {
-	/* held, the release acts by the final value and under the final RTs */
+	/* held, the release acts by the final value and the final route targets */
 	if (bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_RT2_RECEIVE))
 		return;
-	if (bgp_vrf->evpn_info->rt2_strip_symmetric)
-		uninstall_macip_copies_in_vrf(bgp_vrf);
-	else if (bgp_vrf->l3vni)
-		install_uninstall_routes_for_vrf(bgp_vrf, true, true);
+	/* without an L3VNI it has no copies and takes none */
+	if (bgp_vrf->l3vni)
+		evpn_vrf_import(bgp_vrf, EVPN_IMPORT_UPDATE, false);
 }
 
 bool bgp_evpn_type5_route_is_vpn(const struct prefix_evpn *evp, const struct bgp_path_info *pi)
@@ -6656,25 +6567,6 @@ void bgp_evpn_type5_prefix_ask(struct bgp *bgp_vrf, afi_t afi, const struct pref
 	bgp_evpn_type5_unsourced_ask(bgp_vrf, afi, p);
 }
 
-static void evpn_vrf_rt_routes_map(struct bgp *bgp_vrf)
-{
-	/* map VRFs to its RTs and install routes matching this new RT */
-	if (is_l3vni_live(bgp_vrf)) {
-		bgp_evpn_map_vrf_to_its_rts(bgp_vrf);
-		install_routes_for_vrf(bgp_vrf);
-	}
-}
-
-static void evpn_vrf_rt_routes_unmap(struct bgp *bgp_vrf)
-{
-	/* uninstall routes from vrf */
-	if (is_l3vni_live(bgp_vrf))
-		uninstall_routes_for_vrf(bgp_vrf);
-
-	/* Cleanup the RT to VRF mapping */
-	bgp_evpn_unmap_vrf_from_its_rts(bgp_vrf);
-}
-
 /* Two sorted route target lists hold the same entries. */
 static bool vrf_rt_list_same(struct bgp_evpn_cfgd_rt_slu_head *a,
 			     struct bgp_evpn_cfgd_rt_slu_head *b)
@@ -6739,15 +6631,17 @@ void bgp_evpn_vrf_rt_policy_apply(struct bgp *bgp_vrf, struct bgp_evpn_rt_config
 						      &bgp_vrf->effective_fq_export_rts);
 
 	if (import) {
-		/* what the old set imported goes once, under the old set */
+		/* the walk ends what the new set does not name: the copies say it, not the old set */
 		if (import_moves)
-			evpn_vrf_rt_routes_unmap(bgp_vrf);
+			bgp_evpn_unmap_vrf_from_its_rts(bgp_vrf);
 		cfg->autort_cfgd_import = want->autort_cfgd_import;
 		bgp_vrf->autort_rfc8365_import = rfc8365_import;
 		vrf_rt_list_take(&cfg->cfgd_import, &want->cfgd_import);
 		bgp_evpn_vrf_regenerate_effective_import_rts(bgp_vrf);
-		if (import_moves)
-			evpn_vrf_rt_routes_map(bgp_vrf);
+		if (import_moves && is_l3vni_live(bgp_vrf)) {
+			bgp_evpn_map_vrf_to_its_rts(bgp_vrf);
+			bgp_evpn_vrf_install_routes(bgp_vrf);
+		}
 	}
 	if (export) {
 		cfg->autort_cfgd_export = want->autort_cfgd_export;
@@ -6985,18 +6879,70 @@ void bgp_evpn_handle_rd_change(struct bgp *bgp, struct evpn_bd *vpn, int withdra
 		update_advertise_vni_routes(bgp, vpn);
 }
 
+static void bgp_evpn_log_martian_discard(struct bgp *bgp, struct bgp_path_info *pi,
+					 struct bgp_dest *dest, const struct prefix *p,
+					 enum bgp_martian_type martian_type)
+{
+	/* Only do expensive string formatting if debug or trace is enabled. */
+	if (!bgp_debug_update(pi->peer, p, NULL, 1) &&
+	    !frrtrace_enabled(frr_bgp, upd_attr_discarded_due_to_martian))
+		return;
+
+	char attr_str[BUFSIZ] = { 0 };
+	char prefix_str[PREFIX2STR_BUFFER] = { 0 };
+
+	bgp_dump_attr(pi->attr, attr_str, sizeof(attr_str));
+	prefix2str(p, prefix_str, sizeof(prefix_str));
+
+	if (bgp_debug_update(pi->peer, p, NULL, 1)) {
+		struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
+
+		zlog_debug("(%s:%u:%u)%pBD with attr %s - DISCARDED due to Martian/%s", dv.name,
+			   dv.id, dv.table_id, dest, attr_str, bgp_martian_type2str(martian_type));
+	}
+
+	frrtrace(4, frr_bgp, upd_attr_discarded_due_to_martian, bgp->vrf_id, prefix_str, attr_str,
+		 bgp_martian_type2str(martian_type));
+}
+
+struct evpn_soo_change {
+	struct ecommunity *was, *now;
+};
+
+/* The change is about the routes of the one site and of the other. */
+static bool evpn_soo_change_concerns(struct bgp_path_info *route, const void *event)
+{
+	const struct prefix *p = bgp_dest_get_prefix(route->net);
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)p;
+	const struct evpn_soo_change *change = event;
+
+	if (route->type != ZEBRA_ROUTE_BGP || route->sub_type != BGP_ROUTE_NORMAL)
+		return false;
+	if (evpn_route_of_macvrf_soo(route, evp, change->now)) {
+		bgp_evpn_log_martian_discard(bgp_dest_table(route->net)->bgp, route, route->net, p,
+					     BGP_MARTIAN_SOO);
+		return true;
+	}
+	return evpn_route_of_macvrf_soo(route, evp, change->was);
+}
+
 /* "mac-vrf soo" vty handler
  * Handle change to the global MAC-VRF Site-of-Origin:
- *   - Unimport routes with new SoO from VNI/VRF
- *   - Import routes with old SoO into VNI/VRF
+ *   - One walk ends the imports of routes with the new SoO and imports those
+ *     with the old one, in VNI/VRF
  *   - Update SoO on local VNI routes + re-advertise
  */
 void bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 					      struct ecommunity *new_soo)
 {
-	struct ecommunity *old_soo;
-
-	old_soo = bgp->evpn_info->soo;
+	struct ecommunity *old_soo = bgp->evpn_info->soo;
+	const struct evpn_soo_change change = { .was = old_soo, .now = new_soo };
+	const struct evpn_import_routes routes = {
+		.types = EVPN_IMPORT_TYPE(BGP_EVPN_MAC_IP_ROUTE) |
+			 EVPN_IMPORT_TYPE(BGP_EVPN_IMET_ROUTE),
+		.concerns = evpn_soo_change_concerns,
+		.event = &change,
+	};
 
 	/* cleanup and bail out if old_soo == new_soo */
 	if (ecommunity_match(old_soo, new_soo)) {
@@ -7007,14 +6953,8 @@ void bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 	/* set new_soo */
 	bgp->evpn_info->soo = new_soo;
 
-	/* Unimport routes matching the new_soo */
-	bgp_filter_evpn_routes_upon_martian_change(bgp, BGP_MARTIAN_SOO);
-
-	/* Reimport routes with old_soo and !new_soo. Without an old one no
-	 * route was left out.
-	 */
-	if (old_soo)
-		bgp_reimport_evpn_routes_upon_macvrf_soo_change(bgp, old_soo, new_soo);
+	/* the routes of the new site go, those of the old one come */
+	bgp_evpn_import_walk(bgp, EVPN_IMPORT_UPDATE, evpn_import_everywhere, &routes);
 
 	/* Update locally originated routes for all L2VNIs */
 	hash_iterate(bgp->evpn_bd_hash,
@@ -8107,89 +8047,16 @@ void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 	XFREE(MTYPE_EVPN_BD, vpn);
 }
 
-/* Refresh previously-discarded EVPN routes carrying "self" MAC-VRF SoO.
- * Walk global EVPN rib + import remote routes with old_soo && !new_soo.
- */
-void bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
-						     struct ecommunity *old_soo,
-						     struct ecommunity *new_soo)
-{
-	struct bgp_rd_iter rd_it;
-	afi_t afi;
-	safi_t safi;
-	struct bgp_dest *dest;
-	struct bgp_table *table;
-	struct bgp_path_info *pi;
-	struct bgp_path_walk walk;
-
-	afi = AFI_L2VPN;
-	safi = SAFI_EVPN;
-
-	/* EVPN routes are a 2-level table: outer=prefix_rd, inner=prefix_evpn.
-	 * A remote route could have any RD, so we need to walk them all.
-	 */
-	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]); table;
-	     table = bgp_rd_next(&rd_it)) {
-		for (dest = bgp_table_top(table); dest;
-		     dest = bgp_route_next(dest)) {
-			const struct prefix *p;
-			struct prefix_evpn *evp;
-
-			p = bgp_dest_get_prefix(dest);
-			evp = (struct prefix_evpn *)p;
-
-			/* the import can move the path and the local one of its MAC in the list */
-			bgp_path_walk_start(&walk, dest);
-			while ((pi = bgp_path_walk_next(&walk))) {
-				bool old_soo_fnd = false;
-				bool new_soo_fnd = false;
-
-				/* Only consider routes learned from peers */
-				if (!(pi->type == ZEBRA_ROUTE_BGP &&
-				      pi->sub_type == BGP_ROUTE_NORMAL))
-					continue;
-
-				if (!CHECK_FLAG(pi->flags, BGP_PATH_VALID))
-					continue;
-
-				old_soo_fnd = evpn_route_of_macvrf_soo(pi, evp, old_soo);
-				new_soo_fnd = evpn_route_of_macvrf_soo(pi, evp, new_soo);
-
-				if (old_soo_fnd && !new_soo_fnd) {
-					if (bgp_debug_update(pi->peer, p, NULL,
-							     1)) {
-						struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
-						char attr_str[BUFSIZ] = {0};
-
-						bgp_dump_attr(pi->attr,
-							      attr_str, BUFSIZ);
-
-						zlog_debug(
-							"mac-vrf soo changed: evaluating reimport of prefix (%s:%u:%u)%pBD with attr %s",
-							dv.name, dv.id, dv.table_id, dest,
-							attr_str);
-					}
-
-					bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE,
-							     evpn_import_everywhere);
-				}
-			}
-		}
-	}
-}
-
 /* Filter learned (!local) EVPN routes carrying "self" attributes.
- * Walk the Global EVPN loc-rib unimporting martian routes from the appropriate
- * L2VNIs (MAC-VRFs) / L3VNIs (IP-VRFs), and deleting them from the Global
- * loc-rib when applicable (based on martian_type).
+ * Walk the Global EVPN loc-rib deleting martian routes, whose imports end with
+ * them. A route of the own MAC-VRF Site-of-Origin stays there and is imported
+ * nowhere (bgp_evpn_handle_global_macvrf_soo_change()).
  * This function is the handler for new martian entries, which is triggered by
  * events occurring on the local system,
  * e.g.
  * - New VTEP-IP
  *   + bgp_zebra_process_local_vni
  *   + bgp_zebra_process_local_l3vni
- * - New MAC-VRF Site-of-Origin
- *   + bgp_evpn_handle_global_macvrf_soo_change
  * This will likely be extended in the future to cover these events too:
  * - New Interface IP
  *   + bgp_interface_address_add
@@ -8199,33 +8066,6 @@ void bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
  * - New RMAC
  *   + bgp_zebra_process_local_l3vni
  */
-static void bgp_evpn_log_martian_discard(struct bgp *bgp, struct bgp_path_info *pi,
-					 struct bgp_dest *dest, const struct prefix *p,
-					 enum bgp_martian_type martian_type)
-{
-	/* Only do expensive string formatting if debug or trace is enabled. */
-	if (!bgp_debug_update(pi->peer, p, NULL, 1) &&
-	    !frrtrace_enabled(frr_bgp, upd_attr_discarded_due_to_martian))
-		return;
-
-	char attr_str[BUFSIZ] = { 0 };
-	char prefix_str[PREFIX2STR_BUFFER] = { 0 };
-
-	bgp_dump_attr(pi->attr, attr_str, sizeof(attr_str));
-	prefix2str(p, prefix_str, sizeof(prefix_str));
-
-	if (bgp_debug_update(pi->peer, p, NULL, 1)) {
-		struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
-
-		zlog_debug("(%s:%u:%u)%pBD with attr %s - DISCARDED due to Martian/%s", dv.name,
-			   dv.id, dv.table_id, dest, attr_str,
-			   bgp_martian_type2str(martian_type));
-	}
-
-	frrtrace(4, frr_bgp, upd_attr_discarded_due_to_martian, bgp->vrf_id, prefix_str, attr_str,
-		 bgp_martian_type2str(martian_type));
-}
-
 void bgp_filter_evpn_routes_upon_martian_change(
 	struct bgp *bgp, enum bgp_martian_type martian_type)
 {
@@ -8235,11 +8075,9 @@ void bgp_filter_evpn_routes_upon_martian_change(
 	struct bgp_dest *dest;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
-	struct ecommunity *macvrf_soo;
 
 	afi = AFI_L2VPN;
 	safi = SAFI_EVPN;
-	macvrf_soo = bgp->evpn_info->soo;
 
 	/* EVPN routes are a 2-level table: outer=prefix_rd, inner=prefix_evpn.
 	 * A remote route could have any RD, so we need to walk them all.
@@ -8254,7 +8092,6 @@ void bgp_filter_evpn_routes_upon_martian_change(
 			     (pi != NULL) && (next = pi->next, 1); pi = next) {
 				bool affected = false;
 				const struct prefix *p;
-				const struct prefix_evpn *evp;
 
 				/* Only consider routes learned from peers */
 				if (!(pi->type == ZEBRA_ROUTE_BGP
@@ -8270,9 +8107,6 @@ void bgp_filter_evpn_routes_upon_martian_change(
 						pi->sub_type, pi->attr, dest);
 					break;
 				case BGP_MARTIAN_SOO:
-					evp = (const struct prefix_evpn *)p;
-					affected = evpn_route_of_macvrf_soo(pi, evp, macvrf_soo);
-					break;
 				case BGP_MARTIAN_IF_IP:
 				case BGP_MARTIAN_IF_MAC:
 				case BGP_MARTIAN_RMAC:
@@ -8283,22 +8117,7 @@ void bgp_filter_evpn_routes_upon_martian_change(
 					bgp_evpn_log_martian_discard(bgp, pi, dest, p,
 								     martian_type);
 
-					/* For now, retain existing handling of
-					 * tip_hash updates: (Self SoO routes
-					 * are unimported from L2VNI/VRF but
-					 *  retained in global loc-rib, but Self
-					 * IP/MAC routes are also deleted from
-					 * global loc-rib).
-					 * TODO: use consistent handling for all
-					 * martian types
-					 */
-					if (martian_type == BGP_MARTIAN_TUN_IP)
-						bgp_rib_remove(dest, pi,
-							       pi->peer, afi,
-							       safi);
-					else
-						bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE,
-								     evpn_import_everywhere);
+					bgp_rib_remove(dest, pi, pi->peer, afi, safi);
 				}
 			}
 		}
@@ -8752,14 +8571,14 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 
 	/* install all remote routes belonging to this l3vni into corresponding
 	 * vrf */
-	install_routes_for_vrf(bgp_vrf);
+	bgp_evpn_vrf_install_routes(bgp_vrf);
 
 	/* what zebra has of the L3VNI's next hops hangs on no walk over the routes */
 	bgp_evpn_nh_l3vni_changed(bgp_vrf);
 
 	/*
-	 * A new zebra or another SVI: what install_routes_for_vrf() skipped as
-	 * unchanged, and the routes of other instances that forward by the SVI
+	 * A new zebra or another SVI: what the import skipped as unchanged, and
+	 * the routes of other instances that forward by the SVI
 	 */
 	if (CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC)) {
 		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
@@ -8812,7 +8631,7 @@ int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni)
 	 * routes. This will uninstalling the routes from zebra and decremnt the
 	 * bgp info count.
 	 */
-	uninstall_routes_for_vrf(bgp_vrf);
+	evpn_vrf_import(bgp_vrf, EVPN_IMPORT_END, true);
 
 	/* delete/withdraw all type-5 routes */
 	bgp_evpn_type5_vrf_remove(bgp_vrf);

@@ -8,6 +8,7 @@
 #ifndef _FRR_BGP_EVPN_IMPORT_PASS_H
 #define _FRR_BGP_EVPN_IMPORT_PASS_H
 
+struct bgp;
 struct bgp_path_info;
 
 enum evpn_import_op {
@@ -24,9 +25,11 @@ struct evpn_import_scope {
 		EVPN_IMPORT_ALL = 0,
 		/* each tenant */
 		EVPN_IMPORT_TENANTS,
+		/* the tenants with a mark, of the walk that is on its way */
+		EVPN_IMPORT_TENANTS_MARKED,
 		/* the bridge domains of the walk that is on its way (bgp_evpn_import.h) */
 		EVPN_IMPORT_BDS_WALKED,
-		/* the bridge domain, tenant or segment at target */
+		/* the bridge domain or segment at target */
 		EVPN_IMPORT_ONE,
 	} kind;
 	const void *target;
@@ -54,5 +57,21 @@ extern const struct evpn_import_scope evpn_import_everywhere;
  */
 extern void bgp_evpn_import_pass(struct bgp_path_info *route, enum evpn_import_op op,
 				 struct evpn_import_scope scope);
+
+/* The routes a walk is for: of these types and, with concerns, those it says yes to. */
+struct evpn_import_routes {
+#define EVPN_IMPORT_TYPE(route_type) (1U << (route_type))
+	uint32_t types;
+	bool (*concerns)(struct bgp_path_info *route, const void *event);
+	const void *event;
+};
+
+/*
+ * One walk over the EVPN table of bgp, with a pass for each route of routes. An
+ * event that changes many targets walks once, with all of them in the scope.
+ */
+extern void bgp_evpn_import_walk(struct bgp *bgp, enum evpn_import_op op,
+				 struct evpn_import_scope scope,
+				 const struct evpn_import_routes *routes);
 
 #endif /* _FRR_BGP_EVPN_IMPORT_PASS_H */

@@ -895,46 +895,6 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	return 0;
 }
 
-/* Check if a prefix belongs to the local ES */
-static bool bgp_evpn_type4_prefix_match(struct prefix_evpn *p,
-		struct bgp_evpn_es *es)
-{
-	return (p->prefix.route_type == BGP_EVPN_ES_ROUTE) &&
-		!memcmp(&p->prefix.es_addr.esi, &es->esi, sizeof(esi_t));
-}
-
-/* Import remote ESRs on local ethernet segment add  */
-static void bgp_evpn_type4_remote_routes_import(struct bgp *bgp, struct bgp_evpn_es *es)
-{
-	const struct evpn_import_scope scope = { .kind = EVPN_IMPORT_ONE, .target = es };
-	struct bgp_rd_iter rd_it;
-	afi_t afi;
-	safi_t safi;
-	struct bgp_dest *dest;
-	struct bgp_table *table;
-	struct bgp_path_info *pi;
-
-	afi = AFI_L2VPN;
-	safi = SAFI_EVPN;
-
-	/* Walk entire global routing table and evaluate routes which could be
-	 * imported into this Ethernet Segment.
-	 */
-	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]); table;
-	     table = bgp_rd_next(&rd_it)) {
-		for (dest = bgp_table_top(table); dest;
-		     dest = bgp_route_next(dest)) {
-			struct prefix_evpn *evp =
-				(struct prefix_evpn *)bgp_dest_get_prefix(dest);
-
-			if (!bgp_evpn_type4_prefix_match(evp, es))
-				continue;
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-				bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, scope);
-		}
-	}
-}
-
 /*****************************************************************************
  * Ethernet Auto Discovery (EAD/Type-1) route handling
  * There are two types of EAD routes -
@@ -2884,7 +2844,11 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 
 	/* import all remote Type-4 routes in the ES table */
 	if (new_es)
-		bgp_evpn_type4_remote_routes_import(bgp, es);
+		bgp_evpn_import_walk(bgp, EVPN_IMPORT_UPDATE,
+				     (struct evpn_import_scope){ .kind = EVPN_IMPORT_ONE,
+								 .target = es },
+				     &(struct evpn_import_routes){
+					     .types = EVPN_IMPORT_TYPE(BGP_EVPN_ES_ROUTE) });
 
 	/* create and advertise EAD-EVI routes for the ES -
 	 * XXX - till an ES-EVI reference is created there is really nothing to

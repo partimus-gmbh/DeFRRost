@@ -268,14 +268,9 @@ extern enum bgp_evpn_update_disposition bgp_evpn_update_validate(struct peer *pe
 								 const struct bgp_nlri *unreach);
 extern int bgp_nlri_parse_evpn(struct peer *peer, struct attr *attr, const struct bgp_nlri *packet,
 			       bool withdraw);
-extern void
-bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
-						struct ecommunity *old_soo,
-						struct ecommunity *new_soo);
 extern void bgp_evpn_own_address_gone(struct event *event);
-extern void
-bgp_filter_evpn_routes_upon_martian_change(struct bgp *bgp,
-					   enum bgp_martian_type martian_type);
+extern void bgp_filter_evpn_routes_upon_martian_change(struct bgp *bgp,
+						       enum bgp_martian_type martian_type);
 extern int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni,
 				    struct ethaddr *mac, struct ipaddr *ip,
 					int state);

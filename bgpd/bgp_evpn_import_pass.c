@@ -21,6 +21,7 @@
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_path.h"
+#include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 
@@ -52,6 +53,7 @@ static bool scope_has_bd(const struct evpn_import_scope *scope, const struct evp
 	case EVPN_IMPORT_ALL:
 		return true;
 	case EVPN_IMPORT_TENANTS:
+	case EVPN_IMPORT_TENANTS_MARKED:
 		return false;
 	case EVPN_IMPORT_BDS_WALKED:
 		return bd->import.state == EVPN_IMPORT_WALKED;
@@ -70,6 +72,9 @@ static bool scope_has(const struct evpn_import_scope *scope, enum evpn_import_pa
 		return true;
 	case EVPN_IMPORT_TENANTS:
 		return part == EVPN_IMPORT_TENANT;
+	case EVPN_IMPORT_TENANTS_MARKED:
+		return part == EVPN_IMPORT_TENANT &&
+		       ((const struct bgp *)target)->evpn_info->import_marked;
 	case EVPN_IMPORT_BDS_WALKED:
 		return false;
 	case EVPN_IMPORT_ONE:
@@ -162,6 +167,9 @@ static void want_collect(struct import_pass *pass)
 	const uint8_t type = pass->evp.prefix.route_type;
 	struct bgp_path_info *route = pass->route;
 	bool in_tenants = type == BGP_EVPN_MAC_IP_ROUTE || type == BGP_EVPN_IP_PREFIX_ROUTE;
+	const bool in_bds = type != BGP_EVPN_IP_PREFIX_ROUTE &&
+			    pass->scope.kind != EVPN_IMPORT_TENANTS &&
+			    pass->scope.kind != EVPN_IMPORT_TENANTS_MARKED;
 	struct bgp_evpn_es *es;
 
 	if (!CHECK_FLAG(route->flags, BGP_PATH_VALID) ||
@@ -192,7 +200,8 @@ static void want_collect(struct import_pass *pass)
 		     (is_evpn_prefix_ipaddr_v4(&pass->evp) ||
 		      is_evpn_prefix_ipaddr_v6(&pass->evp)) &&
 		     !bgp_evpn_type5_route_is_vpn(&pass->evp, route);
-	want_by_route_targets(pass, type != BGP_EVPN_IP_PREFIX_ROUTE, in_tenants);
+	if (in_bds || in_tenants)
+		want_by_route_targets(pass, in_bds, in_tenants);
 }
 
 /* The copy at link into have. false: it is in no place of a target. */
@@ -391,4 +400,29 @@ void bgp_evpn_import_pass(struct bgp_path_info *route, enum evpn_import_op op,
 		XFREE(MTYPE_EVPN_IMPORT_PLACES, pass.want);
 	if (pass.have != pass.few_have)
 		XFREE(MTYPE_EVPN_IMPORT_PLACES, pass.have);
+}
+
+void bgp_evpn_import_walk(struct bgp *bgp, enum evpn_import_op op, struct evpn_import_scope scope,
+			  const struct evpn_import_routes *routes)
+{
+	struct bgp_table *rib = bgp->rib[AFI_L2VPN][SAFI_EVPN];
+	struct bgp_path_info *route;
+	struct bgp_path_walk walk;
+	struct bgp_table *table;
+	struct bgp_rd_iter rds;
+	struct bgp_dest *dest;
+
+	for (table = rib ? bgp_rd_first(&rds, rib) : NULL; table; table = bgp_rd_next(&rds))
+		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+			const struct prefix_evpn *evp =
+				(const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+
+			if (!CHECK_FLAG(routes->types, EVPN_IMPORT_TYPE(evp->prefix.route_type)))
+				continue;
+			/* the pass can mark the destination, whose selection moves its paths */
+			bgp_path_walk_start(&walk, dest);
+			while ((route = bgp_path_walk_next(&walk)))
+				if (!routes->concerns || routes->concerns(route, routes->event))
+					bgp_evpn_import_pass(route, op, scope);
+		}
 }

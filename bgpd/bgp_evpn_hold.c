@@ -148,10 +148,7 @@ static void evpn_hold_rec_free(struct bgp_evpn_hold_rec *rec)
 	XFREE(MTYPE_TMP, rec);
 }
 
-/*
- * 3. one IP-VRF: all its sources where recorded, the recorded prefixes, its
- * receive setting, its imports
- */
+/* 3. one IP-VRF: all its sources where recorded, the recorded prefixes */
 static void evpn_hold_release_vrf(struct bgp_evpn_hold_rec *rec)
 {
 	struct route_node *rn;
@@ -166,14 +163,33 @@ static void evpn_hold_release_vrf(struct bgp_evpn_hold_rec *rec)
 			if (rn->info)
 				bgp_evpn_type5_prefix_ask(rec->bgp, afi, &rn->p);
 	}
-	if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VRF_RT2_RECEIVE))
-		bgp_evpn_vrf_rt2_receive_apply(rec->bgp);
-	if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VRF_INSTALL))
-		bgp_evpn_vrf_install_routes(rec->bgp);
+}
+
+/* 4. one walk for all IP-VRFs whose imports or receive setting changed */
+static void evpn_hold_release_imports(const struct list *recs)
+{
+	struct list *vrfs = list_new();
+	struct bgp_evpn_hold_rec *rec;
+	struct listnode *node;
+	bool prefixes = false;
+
+	for (ALL_LIST_ELEMENTS_RO(recs, node, rec)) {
+		if (rec->vni != 0 ||
+		    !CHECK_FLAG(rec->acts,
+				BGP_EVPN_HOLD_VRF_INSTALL | BGP_EVPN_HOLD_VRF_RT2_RECEIVE) ||
+		    !evpn_hold_rec_alive(rec))
+			continue;
+		listnode_add(vrfs, rec->bgp);
+		if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VRF_INSTALL))
+			prefixes = true;
+	}
+	if (!list_isempty(vrfs))
+		bgp_evpn_vrfs_import(vrfs, prefixes);
+	list_delete(&vrfs);
 }
 
 /*
- * 4. one L2VNI: the bridge domain the instance holds under the number now,
+ * 5. one L2VNI: the bridge domain the instance holds under the number now,
  * if it is the one that recorded (else that one ended inside the hold)
  */
 static void evpn_hold_release_vni(struct bgp_evpn_hold_rec *rec)
@@ -221,7 +237,12 @@ void bgp_evpn_hold_release(void)
 	for (ALL_LIST_ELEMENTS_RO(recs, node, rec))
 		if (rec->vni == 0 && evpn_hold_rec_alive(rec))
 			evpn_hold_release_vrf(rec);
-	/* 4. the L2VNIs */
+	/*
+	 * 4. their imports, before the L2VNIs: a local host on a segment takes
+	 * its sequence and its proxy mark from what the peers sent
+	 */
+	evpn_hold_release_imports(recs);
+	/* 5. the L2VNIs */
 	for (ALL_LIST_ELEMENTS_RO(recs, node, rec))
 		if (rec->vni != 0 && evpn_hold_rec_alive(rec))
 			evpn_hold_release_vni(rec);

@@ -28,7 +28,7 @@
  *   (bgp_evpn_install_routes());
  * - an IP-VRF (instance, its generation): the advertisement of all its
  *   type-5 sources (bgp_evpn_type5_vrf_pass()), the install of its
- *   imports (install_routes_for_vrf()), a change of its receive setting for
+ *   imports (bgp_evpn_vrf_install_routes()), a change of its receive setting for
  *   MAC/IP routes (bgp_evpn_vrf_rt2_receive_apply());
  * - the EVPN instance: the origination half of a router-id change
  *   (bgp_evpn_handle_router_id_update() with withdraw false), and a change
@@ -40,8 +40,8 @@
  *   prefix): the pass over its paths (bgp_evpn_type5_prefix_ask()), and the
  *   route without a path (bgp_evpn_type5_unsourced_ask(): zebra's subnet
  *   prefixes, the default route).
- * Withdrawals run at once under the published state (the RD, the route
- * targets and the source the route went out with) and are recorded too: the
+ * Withdrawals of own routes run at once under the published state (the RD, the
+ * route targets and the source the route went out with) and are recorded too: the
  * walk that leaves no type-5 route of a source records the IP-VRF, the reap of
  * a source its prefix, so the release asks for them again from their final
  * sources. The one withdrawal of
@@ -62,9 +62,11 @@
  *    RDs and modes;
  * 3. per IP-VRF: all its type-5 sources advertised where recorded, then
  *    each recorded prefix derived again from its complete final source set
- *    (bgp_evpn_type5_prefix_ask()), then its MAC/IP routes moved to its
- *    receive setting, then its imports installed;
- * 4. per L2VNI: its local routes regenerated, advertised under the RD, its
+ *    (bgp_evpn_type5_prefix_ask());
+ * 4. one walk for all IP-VRFs that recorded an install of their imports or a
+ *    change of their receive setting (bgp_evpn_vrfs_import()): copies that the
+ *    final route targets and settings do not give end, the others come;
+ * 5. per L2VNI: its local routes regenerated, advertised under the RD, its
  *    imports installed.
  * IP-VRFs before L2VNIs (P4 of bgp_commit_hold.h): the IRB type-2 routes of an L2VNI
  * read the IP-VRF's attributes. No act returns on the absence of what a
@@ -97,12 +99,9 @@ enum bgp_evpn_hold_act {
 	/* the EVPN instance: bgp_evpn_handle_router_id_update(bgp, false) */
 	BGP_EVPN_HOLD_ROUTER_ID = 1 << 6,
 	/*
-	 * an IP-VRF: bgp_evpn_vrf_rt2_receive_apply(), by the final value.
-	 * Stripping, it removes every copy of a MAC/IP route, which the full
-	 * install does not: that one refuses imports, and only of the routes it
-	 * would look at. Accepting, it imports MAC/IP routes alone, a part of
-	 * the full install. So a transaction that recorded both runs both, and
-	 * their order does not matter.
+	 * an IP-VRF: bgp_evpn_vrf_rt2_receive_apply(), by the final value. Of
+	 * the MAC/IP routes alone, a part of the full install: the walk of the
+	 * release takes the IP prefix routes too if one IP-VRF needs them.
 	 */
 	BGP_EVPN_HOLD_VRF_RT2_RECEIVE = 1 << 7,
 };

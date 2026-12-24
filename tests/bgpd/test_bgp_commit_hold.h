@@ -54,10 +54,7 @@ extern void __wrap_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct evpn_bd
 extern void __real_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct evpn_bd *vpn);
 extern void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void __real_bgp_evpn_flood_control_change(struct bgp *bgp);
-extern void __wrap_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
-extern void __real_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
-extern void __wrap_bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf);
-extern void __real_bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf);
+extern void __wrap_bgp_evpn_vrfs_import(const struct list *vrfs, bool prefixes);
 extern void __wrap_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
 extern void __real_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
 extern void __wrap_bgp_evpn_type5_prefix_ask(struct bgp *bgp_vrf, afi_t afi,

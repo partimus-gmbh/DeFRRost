@@ -219,22 +219,14 @@ void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp)
 	log_line("flood %s", name_of(bgp));
 }
 
-void __wrap_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
+void __wrap_bgp_evpn_vrfs_import(const struct list *vrfs, bool prefixes)
 {
-	if (bgp_evpn_held()) {
-		__real_bgp_evpn_vrf_install_routes(bgp_vrf);
-		return;
-	}
-	log_line("install vrf %s", name_of(bgp_vrf));
-}
+	struct listnode *node;
+	struct bgp *bgp_vrf;
 
-void __wrap_bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf)
-{
-	if (bgp_evpn_held()) {
-		__real_bgp_evpn_vrf_rt2_receive_apply(bgp_vrf);
-		return;
-	}
-	log_line("receive vrf %s", name_of(bgp_vrf));
+	log_line("one import walk%s", prefixes ? " with prefixes" : "");
+	for (ALL_LIST_ELEMENTS_RO(vrfs, node, bgp_vrf))
+		log_line("for vrf %s", name_of(bgp_vrf));
 }
 
 void __wrap_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
@@ -345,8 +337,8 @@ static void phases_case(void)
 	bgp_commit_hold_release();
 	log_due("after the release",
 		LINES("session hold", "leak hold", "router-id EVPN", "advertise vrf RED",
-		      "install vrf RED", "update vni 100", "advertise vni 100", "install vni 100",
-		      "leak release", "session release"));
+		      "one import walk with prefixes", "for vrf RED", "update vni 100",
+		      "advertise vni 100", "install vni 100", "leak release", "session release"));
 	/* a reader in the release (the model's router-id handler) sees the commit */
 	due("the commit is held while its release acts", held_at_router_id, true);
 	case_end("records and phases in order");
@@ -366,7 +358,10 @@ static void once_case(void)
 	case_end("an object recorded twice acts once");
 }
 
-/* The receive setting of an IP-VRF beside the full install, in either order, and alone. */
+/*
+ * The receive setting of an IP-VRF beside the full install, in either order, and alone, and
+ * the one of RED beside the full install of BLUE.
+ */
 static void receive_case(void)
 {
 	case_start();
@@ -376,8 +371,9 @@ static void receive_case(void)
 	bgp_evpn_vrf_rt2_receive_apply(&red);
 	log_due("held", LINES("session hold", "leak hold"));
 	bgp_commit_hold_release();
-	log_due("after the release", LINES("session hold", "leak hold", "receive vrf RED",
-					   "install vrf RED", "leak release", "session release"));
+	log_due("after the release",
+		LINES("session hold", "leak hold", "one import walk with prefixes", "for vrf RED",
+		      "leak release", "session release"));
 
 	case_start();
 	bgp_commit_hold_take();
@@ -385,16 +381,27 @@ static void receive_case(void)
 	bgp_evpn_vrf_install_routes(&red);
 	bgp_commit_hold_release();
 	log_due("recorded in the other order",
-		LINES("session hold", "leak hold", "receive vrf RED", "install vrf RED",
+		LINES("session hold", "leak hold", "one import walk with prefixes", "for vrf RED",
 		      "leak release", "session release"));
 
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_vrf_rt2_receive_apply(&red);
 	bgp_commit_hold_release();
-	log_due("alone", LINES("session hold", "leak hold", "receive vrf RED", "leak release",
-			       "session release"));
-	case_end("a change of the receive setting acts once, with and without the full install");
+	log_due("alone", LINES("session hold", "leak hold", "one import walk", "for vrf RED",
+			       "leak release", "session release"));
+
+	case_start();
+	listnode_add(master.bgp, &blue);
+	bgp_commit_hold_take();
+	bgp_evpn_vrf_rt2_receive_apply(&red);
+	bgp_evpn_vrf_install_routes(&blue);
+	bgp_commit_hold_release();
+	listnode_delete(master.bgp, &blue);
+	log_due("of two IP-VRFs",
+		LINES("session hold", "leak hold", "one import walk with prefixes", "for vrf RED",
+		      "for vrf BLUE", "leak release", "session release"));
+	case_end("what changes the imports of IP-VRFs in a commit is one walk for all of them");
 }
 
 static void unheld_case(void)

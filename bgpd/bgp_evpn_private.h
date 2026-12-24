@@ -570,6 +570,8 @@ struct bgp_evpn_info {
 	 * route is imported (bgp_evpn_vrf_rt2_strip_symmetric_set())
 	 */
 	bool rt2_strip_symmetric;
+	/* a tenant: the walk that is on its way is for it (evpn_vrfs_import()), else false */
+	bool import_marked;
 
 	/* PIP feature knob */
 	bool advertise_pip;
@@ -1163,9 +1165,9 @@ extern void bgp_evpn_unmap_vrf_from_its_rts(struct bgp *bgp_vrf);
 /*
  * The route targets of the IP-VRF bgp_vrf become want (the manual lists and
  * the auto modes) with the RFC 8365 form of its auto route targets per
- * direction, each direction in one transition: an import change uninstalls
- * what the old set imported and unmaps the VRF once, then maps the final
- * set and installs once; an export change updates the VRF's routes once
+ * direction, each direction in one transition: an import change maps the VRF
+ * to the final set, and one walk ends what that does not name and brings what
+ * it does; an export change updates the VRF's routes once
  * under the final set. A direction equal to what the VRF holds does
  * nothing. The entries of a changed list move into the VRF and want gets
  * the old ones: the caller frees what want holds after the call.
@@ -1252,6 +1254,12 @@ extern int update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_vni_advertise_global(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_vni_type3_originate(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
+/*
+ * One walk makes the imports of all the IP-VRFs of the list what their route
+ * targets and settings say now: prefixes, of the IP prefix routes too, not of
+ * the MAC/IP routes alone.
+ */
+extern void bgp_evpn_vrfs_import(const struct list *vrfs, bool prefixes);
 extern void bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf);
 /*
  * The local path of dest that publisher published (bgp_route.h,
