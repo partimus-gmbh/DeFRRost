@@ -43,6 +43,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_evpn.c \
 	bgpd/bgp_evpn_domain.c \
 	bgpd/bgp_evpn_domain_status.c \
+	bgpd/bgp_evpn_es_answer.c \
 	bgpd/bgp_evpn_irb.c \
 	bgpd/bgp_evpn_mh.c \
 	bgpd/bgp_evpn_vty.c \
@@ -165,6 +166,7 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn.h \
 	bgpd/bgp_evpn_domain.h \
 	bgpd/bgp_evpn_domain_status.h \
+	bgpd/bgp_evpn_es_answer.h \
 	bgpd/bgp_evpn_irb.h \
 	bgpd/bgp_evpn_mh.h \
 	bgpd/bgp_evpn_private.h \
