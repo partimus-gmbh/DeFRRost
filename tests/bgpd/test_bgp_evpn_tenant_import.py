@@ -191,6 +191,16 @@ for family in FAMILIES:
         "a prefix route before a host in one UPDATE",
     ):
         TestBgpEvpnTenantImport.okfail("a segment's group, %s: %s:" % (family, case))
+    for case in (
+        "zebra is told its end",
+        "nothing is told of it without the L3VNI",
+        "it is told again",
+        "it is told with a repeated add too",
+        "it goes with the route",
+    ):
+        TestBgpEvpnTenantImport.okfail(
+            "a next hop a copy still has, %s: %s:" % (family, case)
+        )
 for family in FAMILIES:
     for kind in ("MAC/IP", "IP prefix"):
         TestBgpEvpnTenantImport.okfail(

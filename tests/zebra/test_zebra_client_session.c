@@ -1634,6 +1634,22 @@ static void an_older_session_is_not_heard(void)
 	check("an older session is not heard behind the end of the newer one", late);
 }
 
+/*
+ * pimd and pim6d say the same protocol, instance and session number: they are two daemons,
+ * and the HELLO of one ends nothing of the other.
+ */
+static void two_daemons_of_one_protocol(void)
+{
+	struct zserv *pimd = connection(), *pim6d = connection();
+
+	hello(pimd, ZEBRA_ROUTE_PIM, 0, 0, false);
+	hello(pim6d, ZEBRA_ROUTE_PIM, 0, 0, false);
+	check("pimd and pim6d are both there", listed(pimd) && listed(pim6d));
+	unlist(pimd);
+	check("pim6d outlives pimd", !listed(pimd) && listed(pim6d));
+	unlist(pim6d);
+}
+
 static void queue_label(struct zserv *client, uint16_t command, mpls_label_t label)
 {
 	struct zapi_labels zl = { .type = ZEBRA_LSP_BGP, .local_label = label, .nexthop_num = 1 };
@@ -1746,6 +1762,7 @@ int main(int argc, char **argv)
 	vrf_label_goes_with_its_session();
 	an_older_session_is_not_heard();
 	an_older_session_says_nothing();
+	two_daemons_of_one_protocol();
 	protodown_of_an_older_vrrpd();
 
 	printf("end.\n");

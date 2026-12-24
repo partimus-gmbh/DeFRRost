@@ -4528,7 +4528,7 @@ static const struct ethaddr told_mac = { .octet = { 2, 0, 0, 0, 1, 2 } };
  * bgpd's message of a remote MAC for its bridge domain bd of the tenant, with the VNI
  * vni. zebra reads it, its queue does not run yet. The message says the VNI alone.
  */
-static void remote_mac(const char *bd, const char *tenant, vni_t vni)
+static void remote_mac_of(const struct ethaddr *mac, const char *bd, const char *tenant, vni_t vni)
 {
 	struct zmsghdr hdr = { .command = ZEBRA_REMOTE_MACIP_ADD };
 	struct stream *s = stream_new(256);
@@ -4537,7 +4537,7 @@ static void remote_mac(const char *bd, const char *tenant, vni_t vni)
 
 	str2ipaddr(TOLD_VTEP, &vtep);
 	stream_putl(s, vni);
-	stream_put(s, told_mac.octet, ETH_ALEN);
+	stream_put(s, mac->octet, ETH_ALEN);
 	stream_putw(s, 0);
 	stream_put_ipaddr(s, &vtep);
 	stream_putc(s, 0);
@@ -4551,26 +4551,33 @@ static void remote_mac(const char *bd, const char *tenant, vni_t vni)
 	stream_free(s);
 }
 
-/*
- * bgpd's message of the router MAC of a segment's next hop for RED's L3VNI vni, or of
- * its end. The message says the VRF.
- */
-static void segment_next_hop(vni_t vni, bool add)
+static void remote_mac(const char *bd, const char *tenant, vni_t vni)
 {
-	struct zmsghdr hdr = {
-		.command = add ? ZEBRA_EVPN_REMOTE_NH_ADD : ZEBRA_EVPN_REMOTE_NH_DEL,
-	};
-	struct stream *s = stream_new(256);
+	remote_mac_of(&told_mac, bd, tenant, vni);
+}
+
+/*
+ * bgpd's message of the router MAC of a segment's next hop for RED's L3VNI, or of its end,
+ * told while RED was in the VRF vrf_id, which the message says. zebra reads it as from the
+ * socket, its queue does not run yet.
+ */
+static void next_hop_told(vrf_id_t vrf_id, bool add)
+{
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	struct stream_fifo fifo;
 	struct ipaddr nh;
 
 	str2ipaddr(TOLD_VTEP, &nh);
-	stream_putl(s, RED_ID);
+	zclient_create_header(s, add ? ZEBRA_EVPN_REMOTE_NH_ADD : ZEBRA_EVPN_REMOTE_NH_DEL, vrf_id);
+	stream_putl(s, vrf_id);
 	stream_put(s, &nh, sizeof(nh));
 	if (add)
 		stream_put(s, &told_mac, sizeof(told_mac));
-	hdr.length = stream_get_endp(s);
-	zebra_evpn_proc_remote_nh(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &hdr, s, zvrf_default());
-	stream_free(s);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	stream_fifo_init(&fifo);
+	stream_fifo_push(&fifo, s);
+	zserv_handle_commands(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &fifo);
+	stream_fifo_deinit(&fifo);
 }
 
 /* The queue runs to its end: whether the instance of vni has the remote MAC then. */
@@ -4681,11 +4688,11 @@ static void told_l3_rows(void)
 
 	red_devices();
 	declare_red(RED_L3_JSON("4001"), "");
-	segment_next_hop(RED_L3VNI, true);
+	next_hop_told(RED_ID, true);
 	check_named_next_hop("named, L3VNI: it has the next hop", RED_L3VNI,
 			     "1 router MACs, 1 next hops");
 	declare_red(RED_L3_JSON("4001"), "");
-	segment_next_hop(RED_L3VNI, true);
+	next_hop_told(RED_ID, true);
 	vx2 = vxlan_new("vx-l3-2", false, 4002, L3_VLAN + 1);
 	svi_up(red_svi_new("svi-l3-2", L3_VLAN + 1), true);
 	vxlan_up(vx2, true);
@@ -4714,7 +4721,7 @@ static void told_session(const char *how, bool gr)
 	check_named_next_hop(name, RED_L3VNI, "0 router MACs, 0 next hops");
 
 	remote_mac("bd100", "RED", 100);
-	segment_next_hop(RED_L3VNI, true);
+	next_hop_told(RED_ID, true);
 	bgpd_close(session, gr);
 	snprintfrr(name, sizeof(name), "named, %s: the MAC that waited is %s", how,
 		   gr ? "kept" : "not there");
@@ -4725,10 +4732,10 @@ static void told_session(const char *how, bool gr)
 			     gr ? "1 router MACs, 1 next hops" : "0 router MACs, 0 next hops");
 
 	session = bgpd_connect();
-	segment_next_hop(RED_L3VNI, true);
+	next_hop_told(RED_ID, true);
 	snprintfrr(name, sizeof(name), "named, %s: the next session's next hop is", how);
 	check_named_next_hop(name, RED_L3VNI, "1 router MACs, 1 next hops");
-	segment_next_hop(RED_L3VNI, false);
+	next_hop_told(RED_ID, false);
 	bgpd_close(session, gr);
 	snprintfrr(name, sizeof(name), "named, %s: its delete that waited takes it away", how);
 	check_named_next_hop(name, RED_L3VNI, "0 router MACs, 0 next hops");
@@ -4742,6 +4749,119 @@ static void told_session_rows(void)
 static void told_session_gr_rows(void)
 {
 	told_session("session end, graceful restart", true);
+}
+
+/*
+ * Two commits bring the same name back while a MAC of the life before is in the connection.
+ * bgpd's word that this life is over is behind it there, and what it tells of the new one
+ * behind that.
+ */
+static void told_same_name_rows(void)
+{
+	static const struct ethaddr next_mac = { .octet = { 2, 0, 0, 0, 1, 3 } };
+	struct zebra_evpn *zevpn;
+
+	told_devices();
+	declare_red(RED_JSON, "");
+	declare_red(RED_JSON, BD100);
+	kernel_reads_end();
+	remote_mac("bd100", "RED", 100);
+	tell_end(zserv_find_client(ZEBRA_ROUTE_BGP, 0), 100);
+	remote_mac_of(&next_mac, "bd100", "RED", 100);
+	check_named("named, the same name: the MAC of the life before is gone", 100, "no MAC");
+	zevpn = zebra_evpn_lookup(100);
+	check("named, the same name: what is told of the new one is there",
+	      zevpn && zebra_evpn_mac_lookup(zevpn, &next_mac) ? "the MAC" : "no MAC", "the MAC");
+}
+
+/* RED's entry with its L3VNI, in the Linux VRF Y */
+#define Y_ID 45
+#define RED_IN_Y_JSON                                                                             \
+	"{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"Y\",\"frr-services:l3vpn\":{"      \
+	"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]}}"
+
+/* RED keeps its L3VNI and goes from the Linux VRF RED to Y, with the L3VNI's SVI. */
+static void red_moves(void)
+{
+	red_devices();
+	declare_red(RED_L3_JSON("4001"), "");
+	vrf_device("Y", Y_ID, 1045);
+	svi_moved(red_l3svi, Y_ID);
+	declare_red(RED_IN_Y_JSON, "");
+	queue_settle();
+	check_l3("named, RED in another VRF: its L3VNI is there", RED_L3VNI, "in VRF 45:");
+}
+
+/*
+ * What bgpd told of a next hop while RED was in the other VRF is read behind the commit: the
+ * name is the same, so the add can be taken. The delete behind it is not lost with the VRF.
+ */
+static void told_vrf_read_rows(void)
+{
+	red_moves();
+	next_hop_told(RED_ID, true);
+	queue_settle();
+	vrf_device_gone("RED");
+	next_hop_told(RED_ID, false);
+	check_named_next_hop("named, the VRF gone before the delete is read: no next hop is left",
+			     RED_L3VNI, "0 router MACs, 0 next hops");
+}
+
+static void told_vrf_queued_rows(void)
+{
+	red_moves();
+	next_hop_told(RED_ID, true);
+	queue_settle();
+	next_hop_told(RED_ID, false);
+	vrf_device_gone("RED");
+	check_named_next_hop("named, the VRF gone while the delete waits: no next hop is left",
+			     RED_L3VNI, "0 router MACs, 0 next hops");
+}
+
+/*
+ * RED's Linux VRF is gone, its VXLAN device comes back: the L3VNI has a device and no VRF.
+ * It takes no next hop then, and a commit that ends it finds it empty.
+ */
+static void told_no_vrf_rows(void)
+{
+	red_devices();
+	declare_red(RED_L3_JSON("4001"), "");
+	vxlan_up(red_vx, true);
+	queue_settle();
+	next_hop_told(RED_ID, true);
+	vrf_device_gone("RED");
+	vxlan_up(red_vx, false);
+	vxlan_up(red_vx, true);
+	check_named_next_hop("named, no VRF: the L3VNI takes no next hop", RED_L3VNI,
+			     "0 router MACs, 0 next hops");
+	check_l3("named, no VRF: the L3VNI is held", RED_L3VNI, "held:");
+	declare_red(RED_JSON, "");
+	check_l3("named, no VRF: a commit ends it", RED_L3VNI, "none");
+}
+
+/* The underlay's VRF goes and comes back while the add of a next hop waits. */
+static void told_underlay_rows(void)
+{
+	vrf_device("U", U_ID, 1060);
+	red_devices();
+	declare_over_u(RED_L3_JSON("4001"), "");
+	vxlan_up(red_vx, true);
+	kernel_reads_end();
+	queue_settle();
+	next_hop_told(RED_ID, true);
+	check_named_next_hop("named, the underlay: the L3VNI has the next hop", RED_L3VNI,
+			     "1 router MACs, 1 next hops");
+	underlay_away();
+	underlay_back();
+	kernel_reads_end();
+	check_named_next_hop("named, the underlay back: the L3VNI is empty", RED_L3VNI,
+			     "0 router MACs, 0 next hops");
+	next_hop_told(RED_ID, true);
+	underlay_away();
+	underlay_back();
+	kernel_reads_end();
+	check_named_next_hop("named, the underlay away and back: the next hop that waited is not there",
+			     RED_L3VNI, "0 router MACs, 0 next hops");
 }
 
 /*
@@ -4980,6 +5100,13 @@ int main(int argc, char **argv)
 	in_child("named, session end: the cases ran to their end", told_session_rows);
 	in_child("named, session end, graceful restart: the cases ran to their end",
 		 told_session_gr_rows);
+	in_child("named, the same name: the cases ran to their end", told_same_name_rows);
+	in_child("named, the VRF gone before the delete is read: the cases ran to their end",
+		 told_vrf_read_rows);
+	in_child("named, the VRF gone while the delete waits: the cases ran to their end",
+		 told_vrf_queued_rows);
+	in_child("named, no VRF: the cases ran to their end", told_no_vrf_rows);
+	in_child("named, the underlay: the cases ran to their end", told_underlay_rows);
 	in_child("asked: the cases ran to their end", asked_rows);
 
 	printf("end.\n");
