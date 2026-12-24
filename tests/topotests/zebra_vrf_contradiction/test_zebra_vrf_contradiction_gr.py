@@ -118,10 +118,12 @@ def test_routes_stay_until_the_stale_time_ends(tgen):
 
 
 def test_graceful_restart_and_zebra_away(tgen):
-    """The new zebra has RED under another name before bgpd tells it of
-    anything."""
+    """The new zebra has RED under another name. bgpd connects, says that it does
+    graceful restart in RED and BLUE and sends their routes, before it reads
+    the name and ends. So this end is one like the others: RED's route can
+    stand in PINK's table, and goes when the stale time is over."""
     r1 = tgen.gears["r1"]
-    restart_with(r1, {"mode": "restarter"})
+    restart_with(r1, {"mode": "restarter", "rib-stale-time": 15})
     sizes = log_sizes(r1, DAEMONS)
     zebra_away(r1)
     vrf_rename(r1, "RED", "PINK")
