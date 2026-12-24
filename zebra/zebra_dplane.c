@@ -9349,15 +9349,11 @@ static void dplane_thread_loop(struct event *event)
 			break;
 
 		/*
-		 * The yield should only happen after a bit of work has been
-		 * done but before we pull any new work off any provider
-		 * queue to continue looping.  This is a safe spot to
-		 * do so.
+		 * No yield before the end of the pass: the work limit bounds
+		 * what each provider does in it. Zebra gets what is done at
+		 * the end, so a pass that ended here would keep the answers
+		 * from it for as long as each pass is a slow one.
 		 */
-		if (event_should_yield(event)) {
-			reschedule = true;
-			break;
-		}
 		/* Locate next provider */
 		next_prov = dplane_prov_list_next(&zdplane_info.dg_providers,
 						  prov);
