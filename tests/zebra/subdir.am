@@ -911,7 +911,7 @@ tests_zebra_test_zebra_evpn_fdb_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_fdb_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
 	-Wl,--wrap=dplane_nh_fdb_add -Wl,--wrap=dplane_nhg_fdb_add -Wl,--wrap=dplane_nh_fdb_del -Wl,--wrap=zsvc_vni_mac_delivery -Wl,--wrap=zsvc_irb_devices_schedule \
 	-Wl,--wrap=dplane_fdb_read_specific_mac -Wl,--wrap=zsvc_vni_default_gateway_as_static -Wl,--wrap=zsvc_adv_begin \
-	-Wl,--wrap=zsvc_adv_warn_delay -Wl,--wrap=zsvc_adv_desired
+	-Wl,--wrap=zsvc_adv_warn_delay -Wl,--wrap=zsvc_adv_desired -Wl,--wrap=zebra_evpn_vni_admitted
 tests_zebra_test_zebra_evpn_fdb_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

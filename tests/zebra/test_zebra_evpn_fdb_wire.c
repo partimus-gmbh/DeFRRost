@@ -1356,6 +1356,18 @@ static const char *place(void)
 /* The kernel has a row of the MAC on the VXLAN device, to a group */
 static void device_row_told(uint32_t group, uint8_t marks, uint16_t state)
 {
+	const struct dplane_fdb_row told = {
+		.of = DPLANE_FDB_ROW_OF_DEVICE,
+		.dev = {
+			.extern_learn = marks & NTF_EXT_LEARNED,
+			.sticky = marks & NTF_STICKY,
+			.state = state & NUD_PERMANENT ? ZFDB_DEV_ROW_OTHER
+				 : state & NUD_NOARP   ? ZFDB_DEV_ROW_STATIC
+						       : ZFDB_DEV_ROW_DYNAMIC,
+			.to = ZFDB_DEV_TO_GROUP,
+			.group = group,
+		},
+	};
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 
 	dplane_ctx_set_op(ctx, DPLANE_OP_NEIGH_INSTALL);
@@ -1365,8 +1377,9 @@ static void device_row_told(uint32_t group, uint8_t marks, uint16_t state)
 	dplane_ctx_mac_set_vni(ctx, evpn->vni);
 	dplane_ctx_mac_set_nhg_id(ctx, group);
 	dplane_ctx_mac_set_is_sticky(ctx, marks & NTF_STICKY);
-	dplane_ctx_mac_set_ndm_flags(ctx, marks);
+	dplane_ctx_mac_set_ndm_flags(ctx, NTF_SELF | marks);
 	dplane_ctx_mac_set_ndm_state(ctx, state);
+	dplane_ctx_mac_set_row(ctx, &told);
 	zebra_neigh_dplane_update(ctx);
 	dplane_ctx_fini(&ctx);
 }
@@ -2949,6 +2962,130 @@ static void br_goes(void)
 	words[0] = '\0';
 }
 
+/* ---- rows of a VXLAN device that the kernel tells of ---- */
+
+__typeof__(zebra_evpn_vni_admitted) __wrap_zebra_evpn_vni_admitted;
+
+/* The VNIs that the model has here, for what is asked about a row of nobody */
+bool __wrap_zebra_evpn_vni_admitted(vni_t vni)
+{
+	return vni == 100 || vni == 500 || vni == 501;
+}
+
+/* The device's row to a VTEP, and the bridge's on a port, as zebra writes them */
+static struct dplane_fdb_row to_vtep(uint8_t last)
+{
+	return (struct dplane_fdb_row){
+		.of = DPLANE_FDB_ROW_OF_DEVICE,
+		.dev = { .extern_learn = true, .to = ZFDB_DEV_TO_ADDRESS, .vtep = vtep(last) },
+	};
+}
+
+static struct dplane_fdb_row on_port(const struct interface *port)
+{
+	return (struct dplane_fdb_row){
+		.of = DPLANE_FDB_ROW_OF_BRIDGE,
+		.br = { .port = port->ifindex, .extern_learn = true },
+	};
+}
+
+/* The kernel tells of a row of the MAC, that it is there or that it has gone */
+static void told_in(const struct interface *vxlan_if, vni_t vni, vlanid_t vlan,
+		    const struct dplane_fdb_row *of, bool there)
+{
+	bool device = of->of == DPLANE_FDB_ROW_OF_DEVICE;
+	bool sticky = device ? of->dev.sticky : of->br.sticky;
+	bool learned = device ? of->dev.extern_learn : of->br.extern_learn;
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, there ? DPLANE_OP_NEIGH_INSTALL : DPLANE_OP_NEIGH_DELETE);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifindex(ctx, vxlan_if->ifindex);
+	dplane_ctx_mac_set_addr(ctx, &addr);
+	dplane_ctx_mac_set_vni(ctx, device ? vni : 0);
+	dplane_ctx_mac_set_vid(ctx, device ? 0 : vlan);
+	dplane_ctx_mac_set_ndm_state(ctx, sticky ? NUD_NOARP : NUD_REACHABLE);
+	dplane_ctx_mac_set_ndm_flags(ctx, (device ? NTF_SELF : 0) |
+						  (learned ? NTF_EXT_LEARNED : 0) |
+						  (sticky ? NTF_STICKY : 0));
+	dplane_ctx_mac_set_is_sticky(ctx, sticky);
+	if (device && of->dev.to == ZFDB_DEV_TO_ADDRESS) {
+		dplane_ctx_mac_set_dst_present(ctx, true);
+		dplane_ctx_mac_set_vtep_ip(ctx, &of->dev.vtep);
+	} else if (device)
+		dplane_ctx_mac_set_nhg_id(ctx, of->dev.group);
+	dplane_ctx_mac_set_row(ctx, of);
+	zebra_neigh_dplane_update(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+static void told_of(struct dplane_fdb_row of)
+{
+	told_in(vx, evpn->vni, br_vlan, &of, true);
+}
+
+static void told_gone(struct dplane_fdb_row of)
+{
+	told_in(vx, evpn->vni, br_vlan, &of, false);
+}
+
+/* Whoever wrote it: no MAC comes, moves or goes by it, and zebra's row is put back */
+static void br_net_told(void)
+{
+	bool was = zrouter.graceful_restart;
+	struct dplane_fdb_row of;
+
+	zrouter.graceful_restart = true;
+	route(7, 0, zero_esi);
+	check_br("a peer's MAC, its rows are told", "dev .7, br net", "remote", "settled");
+	told_of(to_vtep(7));
+	told_of(on_port(vx));
+	check_br("both as zebra wrote them", "", "remote", "settled");
+	told_of(to_vtep(8));
+	check_br("the device's leads to another VTEP", "dev .7", "remote", "settled");
+	of = to_vtep(7);
+	of.dev.own_path = true;
+	told_of(of);
+	check_br("the device's has a path of its own", "dev .7", "remote", "settled");
+	of = to_vtep(7);
+	of.dev.extern_learn = false;
+	told_of(of);
+	check_br("the device's has no mark", "dev .7", "remote", "settled");
+	told_gone(to_vtep(7));
+	check_br("the device's is deleted", "dev .7", "remote", "settled");
+	told_gone(to_vtep(7));
+	told_of(to_vtep(8));
+	check_br("the device's goes and another one comes", "dev .7", "remote", "settled");
+	told_of(on_port(vx2));
+	check_br("the bridge's is on another VXLAN port", "br net", "remote", "settled");
+	of = on_port(vx);
+	of.br.sticky = true;
+	of.br.state = ZFDB_BR_ROW_STATIC;
+	told_of(of);
+	check_br("the bridge's is static", "br net", "remote", "settled");
+	told_gone(on_port(vx));
+	check_br("the bridge's is deleted", "br net", "remote", "settled");
+	br_ends();
+
+	row_told(access_port, "learned");
+	of = to_vtep(7);
+	of.dev.extern_learn = false;
+	told_of(of);
+	of = on_port(vx);
+	of.br.extern_learn = false;
+	told_of(of);
+	check_br("a host is here, rows without a mark are told", "", "p1", "none");
+	told_gone(on_port(vx));
+	check_br("a host is here, such a row goes", "", "p1", "none");
+	br_ends();
+
+	told_of(to_vtep(7));
+	check_br("nobody has the MAC of a device's row", "", "none", "none");
+	told_of(on_port(vx));
+	check_br("nobody has the MAC of a bridge's row", "", "none", "none");
+	zrouter.graceful_restart = was;
+}
+
 static void bridge_rows(void)
 {
 	struct zebra_if *zif = bond->info;
@@ -2970,6 +3107,7 @@ static void bridge_rows(void)
 	br_words();
 	br_told_end();
 	br_says();
+	br_net_told();
 	br_gateway();
 	br_stopping();
 	br_shown();
