@@ -15,6 +15,7 @@ CASES = [
     "kick: an address without an object gets one for a row of zebra or an empty place",
     "wish: it is read when it is sent, and the object goes behind the row",
     "noted: whether the MAC is refused is asked when the operation is sent",
+    "given up: the row goes unless the host is here again",
     "noted: it does not sleep in the start",
     "heard: a host of the kernel makes no object",
     "heard: a row of zebra always has an object",

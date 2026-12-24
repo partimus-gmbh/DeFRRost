@@ -82,6 +82,8 @@ enum fault {
 	FAULT_SENT_AND_SLEEPS,
 	FAULT_STALE_IS_A_HOST,
 	FAULT_LOST_IS_DONE,
+	FAULT_GIVEN_UP_NOT_NOTED,
+	FAULT_GIVEN_UP_UNTIL_ANY_ANSWER,
 };
 
 static enum fault fault;
@@ -347,7 +349,7 @@ static bool fits(int line, int value)
 enum { L3_NONE, L3_NO_NEXT_HOP, L3_NO_MAC, L3_OTHER_VRF, L3_NEXT_HOP, L3_MAX };
 
 /* One set of what the tables have for each number */
-#define FACTS_L2 (3 << 8)
+#define FACTS_L2 (2 * 3 << 8)
 
 static struct zneigh_facts facts_of(unsigned int n, int l3)
 {
@@ -358,7 +360,8 @@ static struct zneigh_facts facts_of(unsigned int n, int l3)
 		.next_hop = l3 >= L3_NO_MAC,
 		.next_hop_router = bits & 1,
 		.next_hop_mac = mac_of(l3 == L3_NO_MAC || l3 < L3_NO_MAC ? NO_MAC : C),
-		.kind = n >> 8,
+		.kind = (n >> 8) % 3,
+		.given_up = n >> 8 >= 3,
 		.peer_active = bits & 2,
 		.peer_proxy = bits & 4,
 		.active = bits & 8,
@@ -373,6 +376,9 @@ static struct zneigh_facts facts_of(unsigned int n, int l3)
 
 static bool wish_line_right(const struct zneigh_facts *facts, int l3)
 {
+	/* one given up for a route has the address no more, and is not here again */
+	bool goes = facts->refused ||
+		    (facts->given_up && !facts->gateway && facts->kind == ZNEIGH_KIND_NONE);
 	struct zneigh_wish got = wish_from(facts);
 	const struct wish_line *line = wish_lines;
 
@@ -384,7 +390,7 @@ static bool wish_line_right(const struct zneigh_facts *facts, int l3)
 		line++;
 
 	if (got.want != line->want ||
-	    mac_number(&got.refused) != (line->refusal && facts->refused ? B : NO_MAC))
+	    mac_number(&got.refused) != (line->refusal && goes ? B : NO_MAC))
 		return false;
 	if (line->of_next_hop)
 		return mac_number(&got.mac) == C && got.router == facts->next_hop_router &&
@@ -999,6 +1005,8 @@ struct world {
 	bool stopped;
 	/* zebra stops without having read something, or its last operation failed */
 	bool behind_the_stop;
+	/* a route took the host with this row, and nobody has heard of the host since */
+	bool old_row;
 	unsigned int sent;
 	struct krow row;
 	unsigned int n_asked, n_told;
@@ -1026,6 +1034,12 @@ static void world_kick(struct world *w)
 	world_step(w, &ev);
 }
 
+/* What the tables want, and what the object knows of a host that was given up */
+static enum wish_name world_wants(const struct world *w)
+{
+	return w->obj.given_up && w->name == W_NONE ? W_NONE_NOT_A : w->name;
+}
+
 /* What the operation is told of the wish of now */
 static enum wish_name world_reads(const struct world *w)
 {
@@ -1034,7 +1048,7 @@ static enum wish_name world_reads(const struct world *w)
 	if (fault == FAULT_REFUSAL_AT_THE_KICK && w->name == W_NONE_NOT_A &&
 	    w->name_at_kick == W_NONE)
 		return W_NONE;
-	return w->name;
+	return world_wants(w);
 }
 
 static void world_queue(struct world *w, enum wish_name name, bool taken)
@@ -1116,12 +1130,14 @@ static void world_read_answer(struct world *w)
 	memmove(asked, asked + 1, (w->n_asked - (asked - w->asked)) * sizeof(*asked));
 	/* also one for an SVI that has ended: its number is not the one that is out */
 	world_step(w, &ev);
+	if (fault == FAULT_GIVEN_UP_UNTIL_ANY_ANSWER)
+		w->obj.given_up = false;
 }
 
 /* The bell: the message shows a row that is not the one of now */
 static void world_read_told(struct world *w)
 {
-	struct zneigh_wish wish = wish_of(w->name);
+	struct zneigh_wish wish = wish_of(world_wants(w));
 	struct krow told = w->told[0];
 	struct zneigh_row row = read_row(&told);
 	bool same = zneigh_as_wished(&row, &wish);
@@ -1157,6 +1173,7 @@ static void world_svi_ends(struct world *w)
 	struct zneigh_event ev = { .kind = ZFDB_EV_DEVICE_ENDED };
 
 	w->lives = false;
+	w->old_row = false;
 	w->row = (struct krow){};
 	w->n_told = 0;
 	world_step(w, &ev);
@@ -1193,8 +1210,21 @@ static void world_happens(struct world *w, enum change change)
 	changed(&w->row, change);
 	if (krow_same(&before, &w->row))
 		return;
+	w->old_row = false;
 	world_tell(w);
 	w->behind_the_stop |= w->stopped;
+}
+
+/* A route takes the address from the host with MAC A, which is here */
+static void world_gives_up(struct world *w)
+{
+	struct ethaddr mac = mac_of(A);
+
+	w->name = W_REMOTE_B;
+	w->old_row = w->lives && krow_hosts(&w->row);
+	world_kick(w);
+	if (w->obj.state != ZFDB_NONE && fault != FAULT_GIVEN_UP_NOT_NOTED)
+		zneigh_give_up(&w->obj, &mac);
 }
 
 /* ---- every order of the events ---- */
@@ -1221,6 +1251,7 @@ enum event {
 	EV_SVI_ENDS,
 	EV_SVI_COMES,
 	EV_STOP,
+	EV_GIVEN_UP,
 	EV_MAX
 };
 
@@ -1241,6 +1272,8 @@ static bool world_event(struct world *w, enum event e)
 		if (w->stopped || w->name == wanted[e])
 			return false;
 		w->name = wanted[e];
+		if (e != EV_WANT_NONE && e != EV_WANT_REMOTE)
+			w->old_row = false;
 		world_kick(w);
 		return true;
 	case EV_SEND:
@@ -1306,6 +1339,12 @@ static bool world_event(struct world *w, enum event e)
 			return false;
 		world_stop(w);
 		return true;
+	case EV_GIVEN_UP:
+		if (w->stopped || (w->name != W_KERNEL && w->name != W_SYNC_A) ||
+		    (krow_hosts(&w->row) && w->row.mac != A))
+			return false;
+		world_gives_up(w);
+		return true;
 	case EV_MAX:
 		break;
 	}
@@ -1319,6 +1358,9 @@ static bool world_sound(const struct world *w)
 
 	/* what sleeps has never sent, and nothing sleeps behind the start */
 	if (obj->state == ZFDB_SETTLED && obj->asleep && (obj->sent_one || w->start_over))
+		return false;
+	/* what is done is not known any more */
+	if (obj->given_up && (obj->state == ZFDB_SETTLED || obj->state == ZFDB_NONE))
 		return false;
 	/* one is out for the SVI of now, and the object waits for it */
 	if (obj->state == ZFDB_OUT && !w->n_asked)
@@ -1353,7 +1395,8 @@ static bool world_drains(const struct world *from)
 		return false;
 	if (!w.lives)
 		return true;
-	return w.behind_the_stop || row_right(&w.row, w.name);
+	return w.behind_the_stop ||
+	       row_right(&w.row, w.old_row && w.name == W_NONE ? W_NONE_NOT_A : w.name);
 }
 
 /* A state without what makes no difference: the time, the numbers of the operations */
@@ -1365,6 +1408,7 @@ struct canon {
 	int64_t pause, next_try;
 	uint8_t state, changed, asleep, stands, sent_one, last, sent_want, sent_mac, wrote[2];
 	uint8_t name, start_over, lives, stopped, behind_the_stop, n_asked, n_told;
+	uint8_t given_up, sent_not_a, old_row;
 };
 
 static uint64_t world_hash(const struct world *w)
@@ -1395,7 +1439,10 @@ static uint64_t world_hash(const struct world *w)
 		c.sent_mac = mac_number(&w->obj.sent.mac);
 		c.wrote[0] = mac_number(&w->obj.wrote[0]);
 		c.wrote[1] = mac_number(&w->obj.wrote[1]);
+		c.given_up = w->obj.given_up;
+		c.sent_not_a = !is_zero_mac(&w->obj.sent.refused);
 	}
+	c.old_row = w->old_row;
 	c.name = w->name;
 	c.start_over = w->start_over;
 	c.lives = w->lives;
@@ -1604,6 +1651,47 @@ static bool seq_refused_later(void)
 	return krow_same(&w.row, &found_rows[2]);
 }
 
+/* A peer has a host of this node, and the route ends before the row is written */
+static bool seq_given_up(void)
+{
+	struct world w = world_new(2, W_KERNEL);
+
+	world_event(&w, EV_GIVEN_UP);
+	want(&w, W_NONE);
+	turn(&w);
+	if (w.row.there || w.sent != 1 || w.obj.state != ZFDB_NONE)
+		return false;
+
+	/* the host is heard in between: it keeps its row */
+	w = world_new(2, W_KERNEL);
+	world_event(&w, EV_GIVEN_UP);
+	want(&w, W_NONE);
+	want(&w, W_KERNEL);
+	turn(&w);
+	return krow_same(&w.row, &found_rows[2]) && w.obj.state == ZFDB_NONE;
+}
+
+/* The same while an operation is out, and one that fails */
+static bool seq_given_up_while_out(void)
+{
+	struct world w = world_new(2, W_KERNEL);
+
+	w.start_over = true;
+	want(&w, W_SYNC_A);
+	world_event(&w, EV_SEND);
+	world_event(&w, EV_GIVEN_UP);
+	want(&w, W_NONE);
+	/* the first one is refused, so the row is still the host's */
+	world_event(&w, EV_WORK_REFUSED);
+	world_event(&w, EV_ANSWER);
+	if (!krow_hosts(&w.row))
+		return false;
+	while (world_event(&w, EV_PAUSE_OVER) || world_event(&w, EV_SEND) ||
+	       world_event(&w, EV_WORK) || world_event(&w, EV_ANSWER))
+		;
+	return !w.row.there;
+}
+
 static bool seq_leftover(void)
 {
 	static const uint8_t leftovers[] = { 5, 14 };
@@ -1770,6 +1858,9 @@ static const struct {
 	{ "object: the kernel asks a synchronized host, nothing is sent", seq_probes },
 	{ "object: whether a MAC is refused is asked when the operation is sent",
 	  seq_refused_later },
+	{ "object: the row of a host goes with a route that ends before it is written",
+	  seq_given_up },
+	{ "object: the same behind an operation that is out", seq_given_up_while_out },
 	{ "object: a leftover stays until the start is over, then it goes", seq_leftover },
 	{ "object: a leftover that is wanted stands", seq_leftover_wanted },
 	{ "object: a row of this zebra goes at once, also in the start", seq_own_row_in_the_start },
@@ -1809,6 +1900,11 @@ static const struct {
 	{ FAULT_BELL_ENDS_THE_PAUSE, "a message ends the pause", seq_pause },
 	{ FAULT_STATE_COMPARED, "the state of a synchronized row is compared", seq_probes },
 	{ FAULT_REFUSAL_AT_THE_KICK, "a refusal is asked at the kick", seq_refused_later },
+	{ FAULT_GIVEN_UP_NOT_NOTED, "a host that was given up is forgotten", seq_given_up },
+	{ FAULT_GIVEN_UP_NOT_NOTED, "a host that was given up is forgotten, in every order",
+	  objects_right },
+	{ FAULT_GIVEN_UP_UNTIL_ANY_ANSWER, "it is forgotten with an answer for what was before",
+	  seq_given_up_while_out },
 	{ FAULT_LEFTOVER_GOES_AT_ONCE, "a leftover goes before the start is over", seq_leftover },
 	{ FAULT_ASLEEP_FOR_GOOD, "a new wish does not wake what sleeps", seq_leftover_wanted },
 	{ FAULT_SENT_AND_SLEEPS, "what this zebra wrote sleeps in the start",
@@ -1829,8 +1925,8 @@ int main(int argc, char **argv)
 	       walked_facts, walked_news, walked_starts, walked_paths, walked_writers,
 	       walked_orders, walked_states);
 	check("the walks have the size they were written for",
-	      walked_facts == 7680 && walked_news == 3888 && walked_starts == 270 &&
-		      walked_paths == 6958 && walked_writers == 147312 && walked_states == 187487);
+	      walked_facts == 15360 && walked_news == 3888 && walked_starts == 270 &&
+		      walked_paths == 6958 && walked_writers == 147312 && walked_states == 322447);
 
 	quiet = true;
 	for (unsigned int i = 0; i < array_size(faults); i++) {

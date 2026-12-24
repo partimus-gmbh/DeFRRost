@@ -301,6 +301,19 @@ static void test_noted(void)
 	     is_zero_mac(&w.sent[1].wish.refused);
 	check("noted: whether the MAC is refused is asked when the operation is sent", end(ok));
 
+	/* no table has the host any more: its row goes, and is not asked for again */
+	begin();
+	zneigh_table_give_up(&w.table, &key, &mac_a);
+	zfdb_table_send_due(&w.table);
+	ok = w.n_sent == 1 && !memcmp(&w.sent[0].wish.refused, &mac_a, sizeof(mac_a));
+	answer(&key, 1, ZFDB_DEV_NO_ROW, 0);
+	ok &= !zfdb_table_count(&w.table);
+	zneigh_table_give_up(&w.table, &key, &mac_a);
+	w.facts[0].kind = ZNEIGH_KIND_LOCAL;
+	zfdb_table_send_due(&w.table);
+	check("given up: the row goes unless the host is here again",
+	      end(ok && w.n_sent == 2 && is_zero_mac(&w.sent[1].wish.refused)));
+
 	/* a leftover with a refused MAC does not wait for the end of the start */
 	begin();
 	w.start_over = false;
