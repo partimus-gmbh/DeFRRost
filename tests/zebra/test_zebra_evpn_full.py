@@ -40,6 +40,7 @@ CASES = [
     "every order: a session that is there when a new selection is read gets a ready of that read",
     "every order: no answer is kept for nobody",
     "every order: no bridge domain is read alone while a full read is still to begin",
+    "every order: no bridge domain is told while a full read is still to begin",
     "every order: a ready names the VRF its read was for and says whether that was complete",
 ]
 

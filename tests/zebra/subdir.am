@@ -749,7 +749,7 @@ tests_zebra_test_zebra_evpn_adapter_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_adapter_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_rem_mac_add \
 	-Wl,--wrap=dplane_port_vlan_read -Wl,--wrap=dplane_ctx_get_port_vlans \
 	-Wl,--wrap=dplane_ctx_get_port_vlan_read_usec -Wl,--wrap=zevpn_dev_step \
-	-Wl,--wrap=zevpn_undeclared_bell
+	-Wl,--wrap=zevpn_undeclared_bell -Wl,--wrap=zebra_evpn_full_read_ahead
 tests_zebra_test_zebra_evpn_adapter_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
