@@ -340,6 +340,48 @@ def test_frames_for_a_host_that_left_the_segment(leaves, device):
     assert got == {"leaf1": 5, "leaf2": 5}, "the host that moved, of 5: %s" % got
 
 
+def test_a_host_moves_while_its_row_is_let_go(leaves, device):
+    """leaf1 and leaf2 have a host on the segment es1. leaf2 loses its link to
+    the others, and while leaf1 writes the row anew for a host of its own, the
+    host comes to leaf3's port. What the kernel tells of that write is no word
+    of the host: it stays at leaf3, and one move is all there is."""
+    leaf1, leaf2, leaf3 = leaves
+    mac = "00:00:5e:00:53:2f"
+    speak(leaf2, mac, port="es1")
+    here(leaf1, mac, 100, device, "es1", static=True)
+    speak(leaf1, mac, port="es1")
+    expect(is_here(leaf1, mac, 100, localInactive=None), "%s speaks to leaf1" % mac)
+    moved = is_behind(leaf1, mac, 100, remoteVtep=LO["leaf3"])
+
+    def leaf2_is_gone():
+        vni = json.dumps(leaf1.vtysh_cmd("show evpn vni 100 json", isjson=True))
+        return "leaf1 has leaf2 yet" if LO["leaf2"] in vni else None
+
+    holdtime = "configure terminal\nevpn mh mac-holdtime %d"
+    try:
+        # what else follows the lost link is written before the host is let go
+        leaf1.vtysh_cmd(holdtime % 10)
+        run(leaf2, "ip link set leaf2-eth0 down")
+        expect(leaf2_is_gone, "leaf1 without leaf2")
+        held(
+            leaf1,
+            (
+                lambda: None,
+                is_here(leaf1, mac, 100, intf="es1", peerActive=None, peerProxy=None),
+                "%s without a peer" % mac,
+            ),
+            (lambda: comes(leaf3, mac), moved, "%s behind leaf3" % mac),
+        )
+        sequence = zebra_mac(leaf3, mac, 100).get("localSequence")
+        stays(moved, "%s at leaf3" % mac, 5)
+        behind(leaf1, mac, 100, device, leaf3)
+        assert zebra_mac(leaf3, mac, 100).get("localSequence") == sequence, "one move"
+    finally:
+        leaf1.vtysh_cmd(holdtime % 2)
+        run(leaf2, "ip link set leaf2-eth0 up")
+        segments_are_known(leaf1)
+
+
 def test_static_then_learned(leaves, device):
     "A MAC leaf2 calls static, and then no more."
     leaf1, leaf2, _ = leaves

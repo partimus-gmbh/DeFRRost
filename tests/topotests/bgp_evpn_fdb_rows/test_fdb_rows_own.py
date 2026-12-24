@@ -32,6 +32,7 @@ from fdb_rows_cases import (  # noqa: E402, F401
     test_from_a_segment_to_the_own_segment,
     test_a_host_leaves_the_segment,
     test_frames_for_a_host_that_left_the_segment,
+    test_a_host_moves_while_its_row_is_let_go,
     test_static_then_learned,
     test_the_peer_of_the_own_segment_goes_away,
     test_the_own_segment_loses_its_link,

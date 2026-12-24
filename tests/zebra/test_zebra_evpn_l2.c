@@ -1486,9 +1486,8 @@ static void vlan_rows(void)
 		zebra_settle();
 		check_vlan("VLAN: made again, held once", vx, "VNI 101, count 1");
 		check("VLAN: the lookup by it finds the instance",
-		      zebra_evpn_map_vlan(host_port, bridge, 11) &&
-				      zebra_evpn_map_vlan(host_port, bridge, 11) ==
-					      zebra_evpn_lookup(101)
+		      zebra_evpn_lookup(101) &&
+				      zfdb_br_speakers(bridge, 11).l2 == zebra_evpn_lookup(101)
 			      ? "yes"
 			      : "no",
 		      "yes");

@@ -940,7 +940,8 @@ check_PROGRAMS += tests/zebra/test_zebra_l2_ports
 endif
 tests_zebra_test_zebra_l2_ports_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_l2_ports_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_l2_ports_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=if_is_operative
+tests_zebra_test_zebra_l2_ports_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=if_is_operative \
+	-Wl,--wrap=zebra_vxlan_if_vni_iterate
 tests_zebra_test_zebra_l2_ports_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

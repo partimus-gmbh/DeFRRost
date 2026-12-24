@@ -1626,6 +1626,126 @@ static void br_told_end(void)
 	br_ends();
 }
 
+static void br_filters(bool on)
+{
+	struct zebra_l2info_bridge info = { .bridge = { .vlan_aware = on } };
+
+	zebra_l2_bridge_add_update(br, &info);
+	br_vlan = on ? 10 : 0;
+}
+
+/* A row on an access port is told while an operation is out, or late */
+static void br_says(void)
+{
+	row_told(bond, "learned");
+	peer_has_mac(0);
+	work();
+	route(7, 0, zero_esi);
+	row_told(bond, "static");
+	check_br("a route moves a MAC whose static row is on its way",
+		 "br access bond1, dev .7, br net", "remote", "settled");
+	br_ends();
+
+	/* the peer of the segment goes, then another one's route takes the MAC away */
+	zebra_evpn_mh_mac_holdtime_update(NULL, 0, false);
+	row_told(bond, "learned");
+	peer_has_mac(0);
+	check_br("a host that a peer of the segment has too", "br access bond1", "bond1 static",
+		 "settled");
+	zebra_evpn_sync_mac_del(mac());
+	while (event_is_scheduled(mac()->hold_timer))
+		work();
+	work();
+	answer();
+	work();
+	result("bridge, its row is written once more, not static",
+	       n_asked == 1 && last_op.wish.want == ZFDB_BR_HOST);
+	ops[0] = '\0';
+	route(7, 0, zero_esi);
+	row_told(bond, "watched");
+	check_br("a route moves it, then zebra's own write is told", "dev .7, br net", "remote",
+		 "settled");
+	br_ends();
+
+	row_told(access_port, "learned");
+	row_told(p2, "watched inactive");
+	check_br("nobody has spoken on another port", "br host p1", "p1", "none");
+	row_told(p2, "watched");
+	check_br("the host has spoken there", "", "p2", "none");
+	row_told(access_port, "gone");
+	check_br("a row goes that is not the MAC's", "br host p2", "p2", "none");
+	br_ends();
+	row_told(p2, "watched inactive");
+	check_br("nobody has the MAC of such a row", "br none", "none", "none");
+
+	row_told(access_port, "static read");
+	work();
+	row_told(access_port, "gone");
+	check_br("the row goes while it is written", "br host p1, br host p1", "p1", "none");
+	row_told(access_port, "learned");
+	SET_FLAG(mac()->flags, ZEBRA_MAC_ES_PEER_PROXY);
+	zebra_evpn_mac_fwd_changed(mac());
+	check_br("a peer has the MAC of the port", "br access p1", "p1 static", "settled");
+	mac()->dad_duplicate = true;
+	zebra_vrf_get_evpn()->dad_freeze = true;
+	zebra_evpn_mac_fwd_changed(mac());
+	work();
+	row_told(p2, "watched");
+	check_br("a row told while another is let go", "br release, br release", "p1 static",
+		 "none");
+	mac()->dad_duplicate = false;
+	zebra_vrf_get_evpn()->dad_freeze = false;
+	br_ends();
+
+	route(7, 0, zero_esi);
+	work();
+	row_told(access_port, "learned read");
+	check_br("a read finds a host while the row is written", "dev .7, br net, br net, read",
+		 "remote", "settled");
+	row_told(access_port, "watched read");
+	check_br("a read finds zebra's own late row", "br net", "remote", "settled");
+	row_told(access_port, "learned read");
+	check_br("the read behind it finds the host", "br host p1, dev none", "p1", "none");
+	br_ends();
+
+	/* without filtering a row that names a VLAN is a copy: no frame finds it */
+	br_filters(false);
+	row_told(access_port, "learned");
+	br_vlan = 10;
+	row_told(p2, "learned");
+	row_told(access_port, "gone");
+	br_vlan = 0;
+	check_br("a copy says nothing", "", "p1", "none");
+	br_ends();
+	br_filters(true);
+}
+
+static struct zebra_l3vni *l3_new(vni_t vni, struct interface *ifp)
+{
+	struct zebra_l3vni *zl3vni = zl3vni_add(vni);
+
+	zevpn_set_vxlan(zl3vni->binding, ifp);
+	return zl3vni;
+}
+
+/* The VLAN of an L2 and of an L3 instance has the name of the L3 one */
+static void br_named_by_l3(void)
+{
+	struct zebra_l3vni *zl3vni;
+
+	zl3vni = l3_new(301, vxlan_new("vx4", 301));
+	zebra_evpn_vl_vxl_deref(10, 100, vx->info);
+	zebra_evpn_vl_vxl_ref(10, 301, zl3vni->binding->vxlan_if->info);
+	row_told(access_port, "learned");
+	check_br("a host in a VLAN that has an L3 instance's name", "", "p1", "none");
+	row_told(access_port, "gone");
+	check_br("it ages there", "", "none", "none");
+	zebra_evpn_vl_vxl_deref(10, 301, zl3vni->binding->vxlan_if->info);
+	zebra_evpn_vl_vxl_ref(10, 100, vx->info);
+	zebra_l2_port_bridge_set(zl3vni->binding->vxlan_if->info, NULL);
+	zevpn_set_vxlan(zl3vni->binding, NULL);
+}
+
 /* The bridge's own entry of a gateway holds the row, or is on its way */
 static void br_gateway(void)
 {
@@ -1671,14 +1791,6 @@ static void br_stopping(void)
 	check_br("zebra stops", "br release", "remote", "none");
 	atomic_store_explicit(&zrouter.in_shutdown, false, memory_order_relaxed);
 	br_ends();
-}
-
-static struct zebra_l3vni *l3_new(vni_t vni, struct interface *ifp)
-{
-	struct zebra_l3vni *zl3vni = zl3vni_add(vni);
-
-	zevpn_set_vxlan(zl3vni->binding, ifp);
-	return zl3vni;
 }
 
 /* A router MAC of an L3 instance in the VLAN of the L2 one */
@@ -1732,14 +1844,6 @@ static void br_router_mac(void)
 	check_br("the router MAC goes", "br none, dev none", "none", "none");
 	zevpn_set_vxlan(zl3vni->binding, NULL);
 	zebra_l2_port_bridge_set(vx3->info, NULL);
-}
-
-static void br_filters(bool on)
-{
-	struct zebra_l2info_bridge info = { .bridge = { .vlan_aware = on } };
-
-	zebra_l2_bridge_add_update(br, &info);
-	br_vlan = on ? 10 : 0;
 }
 
 /* The bridge begins to filter, and stops: other keys, other rows */
@@ -1811,9 +1915,11 @@ static void bridge_rows(void)
 	zebra_evpn_mh_redirect_off(NULL, false);
 	br_words();
 	br_told_end();
+	br_says();
 	br_gateway();
 	br_stopping();
 	br_router_mac();
+	br_named_by_l3();
 	br_filters(false);
 	br_filtering(true);
 	br_filtering(false);
