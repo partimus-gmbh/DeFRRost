@@ -124,9 +124,15 @@ def ead_es(node, single_active, vnis=(100, 200)):
     return route(node, nlri, vnis, wire.esi_label_ec(single_active=single_active))
 
 
-def ead_evi(node, vnis=(100, 200)):
+def ead_evi(node, vnis=(100, 200), attributes=()):
+    "The A-D per EVI routes of node, attributes are their L2 attributes."
     return [
-        route(node, wire.type1_nlri("%s:%d" % (node, vni), ESI, 0, vni), (vni,))
+        route(
+            node,
+            wire.type1_nlri("%s:%d" % (node, vni), ESI, 0, vni),
+            (vni,),
+            *attributes
+        )
         for vni in vnis
     ]
 
@@ -157,6 +163,25 @@ def announce(tgen, *groups):
         json.dump([r for group in groups for r in group], out)
     os.rename(path + ".new", path)
     tgen.exabgp.proc.send_signal(signal.SIGUSR1)
+
+
+def announce_and_wait(tgen, *groups):
+    """announce(), and the leaf has read all of it: a MAC of no segment comes
+    in a change of its own behind the others."""
+    leaf = tgen.gears["leaf"]
+    for behind in (False, True):
+        tgen.marks = getattr(tgen, "marks", 0) + 1
+        mark = "02:ee:00:00:%02x:%02x" % divmod(tgen.marks, 256)
+        nlri = wire.type2_nlri(PEER + ":9", mark, None, 200)
+        last = [route(PEER, nlri, (200,))]
+        announce(tgen, *groups, last)
+
+        def check(mark=mark):
+            rows = json.loads(leaf.run("bridge -j fdb show dev vxlan200") or "[]")
+            return None if any(r.get("mac") == mark for r in rows) else "not yet"
+
+        what = "the second mark" if behind else "the first mark"
+        topotest.expect_within(check, None, 30, what, wait=0.2)
 
 
 def settings(leaf, **values):
