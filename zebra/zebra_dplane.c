@@ -6705,6 +6705,25 @@ struct zebra_dplane_ctx *dplane_tagged_fdb_br_ctx(const struct zfdb_key *key,
 	return ctx;
 }
 
+void dplane_fdb_br_told_init(struct zebra_dplane_ctx *ctx, const struct zfdb_key *key,
+			     const struct zfdb_br_told *told)
+{
+	const struct zfdb_br_wish wish = {
+		.want = told->what,
+		.port = told->port,
+		.sticky = told->sticky,
+		.inactive = told->inactive,
+		.vni = told->vni,
+		.to = told->to,
+	};
+	struct zfdb_br_told nothing = {};
+
+	ctx->zd_op = DPLANE_OP_FDB_BR_SET;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->u.fdb_br = (struct dplane_fdb_br){ .key = *key };
+	ctx->u.fdb_br.n_say = zfdb_br_words(&nothing, &wish, 0, false, true, ctx->u.fdb_br.say);
+}
+
 /*
  * Publish a tagged request: it is on the update list when this returns,
  * whatever the wake-up of the dataplane answers, and its result comes

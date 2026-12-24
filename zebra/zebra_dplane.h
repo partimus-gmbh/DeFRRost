@@ -1356,6 +1356,13 @@ struct zebra_dplane_ctx *dplane_tagged_fdb_br_ctx(const struct zfdb_key *key,
 						  const struct zfdb_br_operation *op,
 						  const struct zfdb_br_say *say, unsigned int n_say,
 						  uint8_t tag_class, uint32_t tag_id);
+/*
+ * The same for a remote FIB that connects now and knows nothing of the key:
+ * an empty or new context with the words for what was told of it last. It is
+ * for that FIB's provider alone and is not enqueued.
+ */
+void dplane_fdb_br_told_init(struct zebra_dplane_ctx *ctx, const struct zfdb_key *key,
+			     const struct zfdb_br_told *told);
 struct dplane_fdb_br *dplane_ctx_get_fdb_br(struct zebra_dplane_ctx *ctx);
 
 /* Helper api to init an empty or new context for a MAC update */
