@@ -1300,11 +1300,10 @@ static bool every_order_of_holders(void)
 static struct zserv sessions[16384];
 static unsigned int nsessions;
 
-/* the daemon connects, with graceful restart or without */
-static struct zserv *session_starts(bool restarts)
+/* the daemon connects: with its main session, or another one with its own id */
+static struct zserv *session_connects(uint32_t session_id, bool synchronous)
 {
 	struct zserv *client = &sessions[nsessions++];
-	struct stream *s;
 
 	assert(nsessions < array_size(sessions));
 	/* zebra scales the weights of a message: the highest of READ_MASK stays 2 */
@@ -1313,12 +1312,23 @@ static struct zserv *session_starts(bool restarts)
 	client->stale_up_to = RIB_CUT_NONE;
 	client->sock = -1;
 	client->proto = ZEBRA_ROUTE_SHARP;
+	client->session_id = session_id;
+	client->synchronous = synchronous;
 	/* the test has the object: its session ends, and nobody frees it */
 	client->busy_count = 1;
 	TAILQ_INIT(&client->gr_info_queue);
 	zserv_client_connected(client);
 	zserv_client_identified(client);
 	zebra_gr_client_reconnect(client);
+	return client;
+}
+
+/* the daemon's main session, with graceful restart or without */
+static struct zserv *session_starts(bool restarts)
+{
+	struct zserv *client = session_connects(0, false);
+	struct stream *s;
+
 	if (!restarts)
 		return client;
 
@@ -1434,6 +1444,35 @@ static bool old_session_ends_last(void)
 	     expect(is_held(OTHER_GROUP_ID), "the new session holds its group");
 	zserv_close_client(new);
 	return all_goes() && ok;
+}
+
+/* a session beside the daemon's main one says a group: the end of the daemon ends that hold */
+static bool session_beside_the_main_one_says(bool synchronous)
+{
+	struct zserv *client, *beside;
+	bool ok;
+
+	start_held();
+	client = session_starts(false);
+	beside = session_connects(1, synchronous);
+	session_says(client, OTHER_GROUP_ID, READ_MASK);
+	session_says(beside, GROUP_ID, READ_MASK);
+	queue_runs();
+	ok = settle() && expect(is_held(GROUP_ID), "zebra has the group");
+	zserv_close_client(client);
+	ok = ok && settle() && expect(!is_held(GROUP_ID), "no session is left, and no hold") &&
+	     expect(!is_held(OTHER_GROUP_ID), "the main session holds its group no more");
+	return all_goes() && ok;
+}
+
+static bool synchronous_session_says(void)
+{
+	return session_beside_the_main_one_says(true);
+}
+
+static bool second_asynchronous_session_says(void)
+{
+	return session_beside_the_main_one_says(false);
 }
 
 /* the end of a session is seen before its last word of a group, a kept route needs that */
@@ -1903,6 +1942,9 @@ static const struct {
 	{ "a kept route keeps the group of a session that ended, and nothing else",
 	  kept_route_keeps_the_group },
 	{ "an old session that ends last leaves the group of the new one", old_session_ends_last },
+	{ "the group of a synchronous session goes with it", synchronous_session_says },
+	{ "the group of a second asynchronous session goes with it",
+	  second_asynchronous_session_says },
 	{ "a group added behind the end of its session is there for a route alone",
 	  add_behind_the_end_of_another },
 	{ "the same with graceful restart", add_behind_the_end_of_a_restarting_one },
