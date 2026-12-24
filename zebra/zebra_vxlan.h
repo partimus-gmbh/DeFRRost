@@ -334,8 +334,6 @@ extern void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx);
  */
 extern void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_ip,
 				       vni_t vni);
-/* An entry was taken in from the kernel: nobody has said it yet, a sweep has to come. */
-extern void zebra_evpn_row_restored(void);
 /* What no session behind the cut stale_up_to said goes (rib_session_is_stale()). */
 extern void zebra_evpn_stale_entries_cleanup(int64_t stale_up_to);
 /*
