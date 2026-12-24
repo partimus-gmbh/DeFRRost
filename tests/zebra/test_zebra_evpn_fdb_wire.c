@@ -94,6 +94,9 @@ static vlanid_t br_vlan;
 /* what the domain says of a default gateway's MAC */
 static bool gateway_static;
 
+/* more than one MAC is there: each operation has the last octet of its own in front */
+static bool names_macs;
+
 static void op(const char *fmt, ...) PRINTFRR(1, 2);
 
 static void op(const char *fmt, ...)
@@ -176,6 +179,16 @@ static void words_of(const struct dplane_fdb_br *br)
 	}
 }
 
+static const char *mac_text(const struct zfdb_key *key)
+{
+	static char buf[8];
+
+	buf[0] = '\0';
+	if (names_macs)
+		snprintfrr(buf, sizeof(buf), "%u ", key->mac.octet[ETH_ALEN - 1]);
+	return buf;
+}
+
 __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 __typeof__(dplane_nh_fdb_del) __wrap_dplane_nh_fdb_del;
 
@@ -186,10 +199,11 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 		last_op = dplane_ctx_get_fdb_br(*ctx)->op;
 		last_class = dplane_ctx_get_tag_class(*ctx);
 		words_of(dplane_ctx_get_fdb_br(*ctx));
-		op("br %s", br_text(&last_op));
+		op("%sbr %s", mac_text(&dplane_ctx_get_fdb_br(*ctx)->key), br_text(&last_op));
 	} else {
 		assert(dplane_ctx_get_op(*ctx) == DPLANE_OP_FDB_DEV_SET);
-		op("dev %s", wish_text(&dplane_ctx_get_fdb_dev(*ctx)->wish));
+		op("%sdev %s", mac_text(&dplane_ctx_get_fdb_dev(*ctx)->key),
+		   wish_text(&dplane_ctx_get_fdb_dev(*ctx)->wish));
 	}
 	asked[n_asked++] = *ctx;
 	*ctx = NULL;
@@ -243,6 +257,9 @@ static size_t objects(void)
 	return n;
 }
 
+static struct interface *br, *vx, *vx2, *access_port, *bond;
+static struct zebra_evpn *evpn;
+
 static int no_results(struct dplane_ctx_list_head *ctxs)
 {
 	return 0;
@@ -265,18 +282,18 @@ static void work(void)
 		event_call(&event);
 }
 
-static void answer_br(struct zfdb_br_operation *br)
+static void answer_br(struct zfdb_br_operation *asks)
 {
-	bool has = br->wish.want == ZFDB_BR_NET || br->wish.want == ZFDB_BR_ACCESS ||
-		   br->wish.want == ZFDB_BR_HOST;
+	bool has = asks->wish.want == ZFDB_BR_NET || asks->wish.want == ZFDB_BR_ACCESS ||
+		   asks->wish.want == ZFDB_BR_HOST;
 
-	br->result = (struct zfdb_br_result){
-		.outcome = !has						    ? ZFDB_BR_NO_ROW
-			   : no_place					    ? ZFDB_BR_NO_PLACE
-			   : (br_refuses || (local_row && !br->local_goes)) ? ZFDB_BR_REFUSED
-									    : ZFDB_BR_STANDS,
+	asks->result = (struct zfdb_br_result){
+		.outcome = !has						      ? ZFDB_BR_NO_ROW
+			   : no_place					      ? ZFDB_BR_NO_PLACE
+			   : (br_refuses || (local_row && !asks->local_goes)) ? ZFDB_BR_REFUSED
+									      : ZFDB_BR_STANDS,
 		.err = has ? br_refuses : 0,
-		.inactive = br->wish.inactive,
+		.inactive = asks->wish.inactive,
 	};
 }
 
@@ -303,14 +320,15 @@ static void answer(void)
 				      : wished		? ZFDB_DEV_STANDS
 							: ZFDB_DEV_NO_ROW;
 		set->result.err = wished ? refuses : 0;
-		strlcpy(row, refuses ? "none" : wish_text(&set->wish), sizeof(row));
+		/* a device that the VNI has left loses its row behind that */
+		if (!evpn->binding->vxlan_if ||
+		    set->key.ifindex == evpn->binding->vxlan_if->ifindex)
+			strlcpy(row, refuses ? "none" : wish_text(&set->wish), sizeof(row));
 		assert(zevpn_req_route(asked[i]));
 		dplane_ctx_fini(&asked[i]);
 	}
 }
 
-static struct interface *br, *vx, *vx2, *access_port, *bond;
-static struct zebra_evpn *evpn;
 static const struct ethaddr addr = { { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x01 } };
 
 /*
@@ -480,7 +498,7 @@ static void places(void)
 	check("and not any more", "dev .8, br net", ".8", "settled");
 
 	learned(access_port);
-	check("a host has it here", "dev none, br host p1", "none", "none");
+	check("a host has it here", "br host p1, dev none", "none", "none");
 	learned(access_port);
 	check("it speaks again", "", "none", "none");
 	route(7, 0, zero_esi);
@@ -490,17 +508,17 @@ static void places(void)
 	route(7, 0, &far);
 	check("a route with a segment", "dev group, br net", "group", "settled");
 	learned(access_port);
-	check("a host of a segment is here", "dev none, br host p1", "none", "none");
+	check("a host of a segment is here", "br host p1, dev none", "none", "none");
 	route(7, 0, &far);
 	check("on the segment again", "dev group, br net", "group", "settled");
 	segment_vtep(&far, 7, false);
-	check("the segment's last VTEP goes", "dev none, br none, group ends", "none", "none");
+	check("the segment's last VTEP goes", "br none, dev none, group ends", "none", "none");
 	segment_vtep(&far, 7, true);
 	check("the VTEP is back", "dev group, br net", "group", "settled");
 	route(7, 0, zero_esi);
 	check("the route has no segment any more", "dev .7, br net", ".7", "settled");
 	route_goes();
-	check("the route goes", "dev none, br none", "none", "none");
+	check("the route goes", "br none, dev none", "none", "none");
 	check("nothing happens", "", "none", "none");
 }
 
@@ -511,13 +529,13 @@ static void frozen(void)
 	check("a MAC before it is a duplicate", "dev .7, br net", ".7", "settled");
 	mac()->dad_duplicate = true;
 	zebra_evpn_mac_dad_policy(evpn, mac(), false);
-	check("duplicates are held still", "dev none, br none", "none", "none");
+	check("duplicates are held still", "br none, dev none", "none", "none");
 	route(8, 0, zero_esi);
 	check("its route changes", "dev none, br none", "none", "none");
 	zebra_evpn_mac_dad_release(evpn, mac());
 	check("it is a duplicate no more", "dev .8, br net", ".8", "settled");
 	route_goes();
-	check("the route goes behind it", "dev none, br none", "none", "none");
+	check("the route goes behind it", "br none, dev none", "none", "none");
 	zebra_vrf_get_evpn()->dad_freeze = false;
 }
 
@@ -534,20 +552,20 @@ static void own_segment(void)
 	check("a MAC of a VTEP", "dev .7, br net", ".7", "settled");
 	zebra_evpn_proc_sync_mac_update(evpn, &addr, 0, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH,
 					++sequence, &own);
-	check("it is on the own segment", "dev none, br release", "none", "none");
+	check("it is on the own segment", "br release, dev none", "none", "none");
 	zebra_evpn_es_if_oper_state_change(zif, false);
-	check("the segment's link goes", "dev group, br release", "group", "settled");
+	check("the segment's link goes", "br release, dev group", "group", "settled");
 	zebra_evpn_es_if_oper_state_change(zif, true);
 	/* the bond is in no bridge: the port's row is refused, the network's goes */
-	check("the link is back", "dev none, br release", "none", "none");
+	check("the link is back", "br release, dev none", "none", "none");
 	zebra_evpn_es_if_oper_state_change(zif, false);
-	check("it goes again", "dev group, br release", "group", "settled");
+	check("it goes again", "br release, dev group", "group", "settled");
 	segment_vtep(&own, 7, false);
-	check("the peer leaves the segment", "dev none, br release, group ends", "none", "none");
+	check("the peer leaves the segment", "br release, dev none, group ends", "none", "none");
 	segment_vtep(&own, 7, true);
-	check("and is on it again", "dev group, br release", "group", "settled");
+	check("and is on it again", "br release, dev group", "group", "settled");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
-	check("the MAC of the segment goes", "dev none, br none", "none", "none");
+	check("the MAC of the segment goes", "br none, dev none", "none", "none");
 	zebra_evpn_es_if_oper_state_change(zif, true);
 	zebra_evpn_mh_redirect_off(NULL, false);
 	check("nobody has it", "", "none", "none");
@@ -595,48 +613,48 @@ static void static_by_a_peer(void)
 	zebra_evpn_es_if_oper_state_change(zif, false);
 	peer_has_mac(0);
 	/* the port's row waits for the segment's entry of the VNI, the network's too */
-	check("a peer has a MAC of the segment that is down", "dev group, br release", "group",
+	check("a peer has a MAC of the segment that is down", "br release, dev group", "group",
 	      "settled");
 	zebra_evpn_sync_mac_del(mac());
 	while (event_is_scheduled(mac()->hold_timer))
 		work();
 	check("the peer has it no more, and the hold ends",
-	      "dev group, br release, dev none, br host bond1 inactive", "none", "none");
+	      "br release, dev group, dev none, br host bond1 inactive", "none", "none");
 	peer_has_mac(ZEBRA_MACIP_TYPE_PROXY_ADVERT);
-	check("a peer speaks for it", "dev group, br release", "group", "settled");
+	check("a peer speaks for it", "br release, dev group", "group", "settled");
 	/* the port's entry is changed to one that does not move, and back */
 	zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, true, true, true, mac());
-	check("its port's entry is sticky", "dev group static, br release", "group static",
+	check("its port's entry is sticky", "br release, dev group static", "group static",
 	      "settled");
 	zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, false, true, true, mac());
-	check("its port's entry is not sticky", "dev group, br release", "group", "settled");
+	check("its port's entry is not sticky", "br release, dev group", "group", "settled");
 	zebra_evpn_sync_mac_del(mac());
-	check("and does not any more", "dev none, br host bond1 inactive", "none", "none");
+	check("and does not any more", "br host bond1 inactive, dev none", "none", "none");
 
 	peer_has_address(1, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
-	check("a peer has an address of it", "dev group, br release", "group", "settled");
+	check("a peer has an address of it", "br release, dev group", "group", "settled");
 	zebra_evpn_sync_neigh_del(neighbor(1));
-	check("the address is not the peer's any more", "dev none, br host bond1 inactive", "none",
+	check("the address is not the peer's any more", "br host bond1 inactive, dev none", "none",
 	      "none");
 	peer_has_address(1, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
-	check("it is again", "dev group, br release", "group", "settled");
+	check("it is again", "br release, dev group", "group", "settled");
 	zebra_evpn_neigh_del(evpn, neighbor(1));
-	check("the neighbor goes", "dev none, br host bond1 inactive", "none", "none");
+	check("the neighbor goes", "br host bond1 inactive, dev none", "none", "none");
 
 	peer_has_mac(0);
 	peer_has_address(1, 0);
-	check("a peer has the MAC with an address", "dev group, br release", "group", "settled");
+	check("a peer has the MAC with an address", "br release, dev group", "group", "settled");
 	/* a row without a mark of zebra: the host has moved */
 	zebra_vxlan_dp_network_mac_add(vx, br, &mac()->macaddr, 0, evpn->vni, 0, false, false,
 				       NULL);
-	check("the kernel has it behind the network", "dev none, br none", "none", "none");
+	check("the kernel has it behind the network", "br none, dev none", "none", "none");
 	zebra_evpn_neigh_del(evpn, neighbor(1));
 	zebra_evpn_mac_del(evpn, mac());
 	check("its neighbor goes", "", "none", "none");
 	peer_has_mac(0);
-	check("the peer has the MAC again", "dev group, br release", "group", "settled");
+	check("the peer has the MAC again", "br release, dev group", "group", "settled");
 	zebra_evpn_mac_clear_sync_info(mac());
-	check("what the peers said is forgotten", "dev none, br host bond1 inactive", "none",
+	check("what the peers said is forgotten", "br host bond1 inactive, dev none", "none",
 	      "none");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check("the MAC goes too", "", "none", "none");
@@ -646,9 +664,9 @@ static void static_by_a_peer(void)
 	check("a peer has a MAC of the segment that is up", "br release", "none", "none");
 	/* the port is in no bridge: nobody flushes the MAC */
 	zebra_evpn_es_type0_esi_update(zif, NULL);
-	check("the segment has no port any more", "dev group, br release", "group", "settled");
+	check("the segment has no port any more", "br release, dev group", "group", "settled");
 	zebra_evpn_es_type0_esi_update(zif, &mine);
-	check("the segment has a port that is up", "dev none, br release", "none", "none");
+	check("the segment has a port that is up", "br release, dev none", "none", "none");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	zebra_evpn_mh_redirect_off(NULL, false);
 	check("the segment is empty", "br none", "none", "none");
@@ -663,14 +681,14 @@ static void kept_by_a_neighbor(void)
 	zebra_evpn_local_neigh_update(evpn, br, &near_ip, &addr, false, false, false);
 	check("a neighbor here has the MAC of a VTEP", "dev .7, br net", ".7", "settled");
 	route_goes();
-	check("its route goes, the MAC stays", "dev none, br none", "none", "none");
+	check("its route goes, the MAC stays", "br none, dev none", "none", "none");
 	route(7, 0, zero_esi);
 	zebra_evpn_neigh_remote_macip_add(evpn, &far_ip, mac(), &ip, 0, 0, sequence);
 	route_goes();
 	check("a neighbor of the VTEP has it too", "dev .7, br net", ".7", "settled");
 	zebra_evpn_neigh_del(evpn, neighbor(2));
 	zebra_evpn_deref_ip2mac(evpn, mac());
-	check("the VTEP's neighbor goes", "dev none, br none", "none", "none");
+	check("the VTEP's neighbor goes", "br none, dev none", "none", "none");
 	zebra_evpn_neigh_del(evpn, neighbor(1));
 	zebra_evpn_mac_del(evpn, mac());
 	check("the MAC goes with the last neighbor", "", "none", "none");
@@ -684,11 +702,11 @@ static void one_change(void)
 	route(7, 0, zero_esi);
 	check("a route for one change", "dev .7, br net", ".7", "settled");
 	zebra_evpn_mac_del(evpn, mac());
-	check("the MAC is deleted without its removal", "dev none, br none", "none", "none");
+	check("the MAC is deleted without its removal", "br none, dev none", "none", "none");
 	route(7, 0, zero_esi);
 	check("a route before a device here has the MAC", "dev .7, br net", ".7", "settled");
 	zebra_evpn_mac_remote_release(evpn, mac());
-	check("a device here takes the MAC over", "dev none, br none", "none", "none");
+	check("a device here takes the MAC over", "br none, dev none", "none", "none");
 
 	route(7, 0, &far);
 	check("a route with a segment for one change", "dev group, br net", "group", "settled");
@@ -698,19 +716,19 @@ static void one_change(void)
 	zebra_evpn_es_mac_ref_entry(mac(), es);
 	check("the MAC is on the segment", "dev group, br net", "group", "settled");
 	route_goes();
-	check("its route goes", "dev none, br none", "none", "none");
+	check("its route goes", "br none, dev none", "none", "none");
 
 	zebra_vrf_get_evpn()->dad_freeze = true;
 	route(7, 0, zero_esi);
 	check("a route before the detection", "dev .7, br net", ".7", "settled");
 	mac()->dad_duplicate = true;
 	zebra_evpn_mac_dad_policy(evpn, mac(), false);
-	check("a duplicate for one change", "dev none, br none", "none", "none");
+	check("a duplicate for one change", "br none, dev none", "none", "none");
 	zebra_evpn_mac_dad_clear(mac());
 	check("the detection forgets it", "dev .7, br net", ".7", "settled");
 	zebra_vrf_get_evpn()->dad_freeze = false;
 	route_goes();
-	check("the route of it goes", "dev none, br none", "none", "none");
+	check("the route of it goes", "br none, dev none", "none", "none");
 
 	route(7, 0, &far);
 	check("the segment's last MAC", "dev group, br net", "group", "settled");
@@ -720,7 +738,7 @@ static void one_change(void)
 	check("the row leaves the group before it ends",
 	      "dev .7, br net, group ends, dev .7, br net", ".7", "settled");
 	route_goes();
-	check("the last route goes", "dev none, br none", "none", "none");
+	check("the last route goes", "br none, dev none", "none", "none");
 
 	segment_vtep(&far, 7, true);
 	route(7, 0, &far);
@@ -746,7 +764,7 @@ static void default_gateway(void)
 	zebra_evpn_rcv_settings_reconcile();
 	check("gateways are not static", "dev .7, br net", ".7", "settled");
 	route_goes();
-	check("the gateway goes", "dev none, br none", "none", "none");
+	check("the gateway goes", "br none, dev none", "none", "none");
 
 	zebra_evpn_rcv_remote_add(evpn, &addr, NULL, ZEBRA_MACIP_TYPE_GW, 0, ++sequence, &ip,
 				  zero_esi, &ip, 1);
@@ -759,7 +777,7 @@ static void default_gateway(void)
 	zebra_evpn_rcv_settings_reconcile();
 	check("gateways are not static, one write again", "dev .7, br net", ".7", "settled");
 	zebra_evpn_rcv_remote_del(evpn, &addr, NULL, &ip, 1);
-	check("the gateway goes with its route", "dev none, br none", "none", "none");
+	check("the gateway goes with its route", "br none, dev none", "none", "none");
 }
 
 /* Rows of the kernel that zebra reads */
@@ -776,7 +794,7 @@ static void kernel_says(void)
 	zebra_vxlan_stale_remote_mac_add(vx, &read, vtep(7), false, evpn->vni);
 	check("the start finds the row of a MAC", "", "none", "none");
 	route_goes();
-	check("no route comes for it", "dev none, br none", "none", "none");
+	check("no route comes for it", "br none, dev none", "none", "none");
 
 	route(7, 0, zero_esi);
 	check("a route before the late message", "dev .7, br net", ".7", "settled");
@@ -784,7 +802,7 @@ static void kernel_says(void)
 	zebra_vxlan_stale_remote_mac_add(vx, &read, vtep(7), false, evpn->vni);
 	if (mac())
 		op("the MAC is back");
-	check("zebra reads its own write late", "dev none, br none", "none", "none");
+	check("zebra reads its own write late", "br none, dev none", "none", "none");
 }
 
 static void device_changes(void)
@@ -807,18 +825,18 @@ static void device_changes(void)
 	check("another message of it", "", ".7", "settled");
 
 	zebra_l2_port_bridge_set(zif, NULL);
-	check("the device's bridge ends alone", "dev none, br release", "none", "none");
+	check("the device's bridge ends alone", "br release, dev none", "none", "none");
 	zebra_l2_port_bridge_set(zif, br);
 	check("it has a bridge again", "dev .7, br net", ".7", "settled");
 
 	zevpn_set_vxlan(evpn->binding, NULL);
-	check("the instance has no device", "dev none, br release", "none", "none");
+	check("the instance has no device", "br release, dev none", "none", "none");
 	zevpn_set_vxlan(evpn->binding, vx);
 	check("it has the device again", "dev .7, br net", ".7", "settled");
 	zevpn_set_vxlan(evpn->binding, vx2);
-	check("it has another device", "dev none, dev .7, br net", ".7", "settled");
+	check("it has another device", "dev .7, br net, dev none", ".7", "settled");
 	zevpn_set_vxlan(evpn->binding, vx);
-	check("and the first one", "dev none, dev .7, br net", ".7", "settled");
+	check("and the first one", "dev .7, br net, dev none", ".7", "settled");
 
 	refuses = ENOSPC;
 	route(8, 0, zero_esi);
@@ -838,7 +856,7 @@ static void device_changes(void)
 	check("a device without a record", "br none", ".8", "none");
 	says(vx, true);
 	route_goes();
-	check("the route goes, a new device has the index", "dev none, br none", "none", "none");
+	check("the route goes, a new device has the index", "br none, dev none", "none", "none");
 }
 
 static void router_mac(void)
@@ -853,17 +871,17 @@ static void router_mac(void)
 	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
 	check("the start finds the row of a router MAC", "", "none", "none");
 	zl3vni_remote_flush(zl3vni);
-	check("the L3 instance forgets its router MACs", "dev none, br none", "none", "none");
+	check("the L3 instance forgets its router MACs", "br none, dev none", "none", "none");
 	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
 	zl3vni_remote_flush(zl3vni);
 	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
 	if (zl3vni_rmac_lookup(zl3vni, &rmac))
 		op("the router MAC is back");
-	check("zebra reads its own write of it late", "dev none, br none", "none", "none");
+	check("zebra reads its own write of it late", "br none, dev none", "none", "none");
 	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
 	zevpn_set_vxlan(zl3vni->binding, NULL);
 	zevpn_set_vxlan(evpn->binding, vx);
-	check("its device ends with its instance", "dev none, br none", "none", "none");
+	check("its device ends with its instance", "br none, dev none", "none", "none");
 	zl3vni_remote_flush(zl3vni);
 	zl3vni_del(zl3vni);
 }
@@ -1176,7 +1194,7 @@ static void br_hosts(void)
 	route(7, 0, zero_esi);
 	check_br("a peer has it", "dev .7, br net", "remote", "settled");
 	row_told(access_port, "learned");
-	check_br("it speaks here", "dev none, br host p1", "p1", "none");
+	check_br("it speaks here", "br host p1, dev none", "p1", "none");
 	row_told(p2, "learned");
 	check_br("it speaks on another port", "", "p2", "none");
 	route(7, 0, zero_esi);
@@ -1258,20 +1276,20 @@ static void br_segment(void)
 	check_br("the segment's link goes", "dev group, br net", "bond1 static", "settled");
 	refuses = ENOSPC;
 	zebra_evpn_es_if_oper_state_change(zif, true);
-	check_br("the link is back", "dev none, br access bond1", "bond1 static", "settled");
+	check_br("the link is back", "br access bond1, dev none", "bond1 static", "settled");
 	zebra_evpn_es_if_oper_state_change(zif, false);
 	check_br("the device takes no row of the group", "dev group, br net, br none",
 		 "bond1 static", "none");
 	refuses = 0;
 	zebra_evpn_es_if_oper_state_change(zif, true);
 	/* the device's row is refused no more: the bridge's is looked at once more */
-	check_br("the link is back again", "dev none, br access bond1, br access bond1",
+	check_br("the link is back again", "br access bond1, dev none, br access bond1",
 		 "bond1 static", "settled");
 
 	route(7, 0, zero_esi);
 	check_br("a route takes it to a VTEP", "dev .7, br net", "remote", "settled");
 	peer_has_mac(0);
-	check_br("and back to the segment", "dev none, br access bond1 inactive",
+	check_br("and back to the segment", "br access bond1 inactive, dev none",
 		 "bond1 static inactive", "settled");
 	row_told(bond, "static");
 	zebra_evpn_mh_mac_holdtime_update(NULL, 0, false);
@@ -1333,6 +1351,76 @@ static void br_segment(void)
 	zebra_evpn_mh_redirect_off(NULL, false);
 }
 
+/* The operations in their order, answered as they come */
+static void check_order(const char *name, const char *want)
+{
+	unsigned int i;
+	bool ok;
+
+	work();
+	for (i = 0; i < 4 && n_asked; i++) {
+		answer();
+		work();
+	}
+	ok = strmatch(ops, want) && !n_asked;
+	printf("order, %s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  got:  %s\n  want: %s\n", ops, want);
+		failed = 1;
+	}
+	ops[0] = '\0';
+}
+
+/*
+ * Two hosts of the own segment. The bridge sends no frame to the VXLAN device
+ * while that has no row for it, and no host waits for the rows of another.
+ */
+static void order_of_rows(void)
+{
+	static const struct ethaddr addr2 = { { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x02 } };
+	struct zebra_if *zif = bond->info;
+
+	names_macs = true;
+	peer_has_mac(0);
+	zebra_evpn_proc_sync_mac_update(evpn, &addr2, 0, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH,
+					++sequence, &own);
+	check_order("two hosts on the port",
+		    "1 br access bond1 inactive, 2 br access bond1 inactive");
+	zebra_evpn_es_if_oper_state_change(zif, false);
+	check_order("the port goes", "1 dev group, 1 br net, 2 dev group, 2 br net");
+	zebra_evpn_es_if_oper_state_change(zif, true);
+	check_order("the port is back",
+		    "1 br access bond1 inactive, 2 br access bond1 inactive, 1 dev none, 2 dev none");
+	zebra_evpn_es_if_oper_state_change(zif, false);
+	work();
+	/* the device's rows are on their way, the bridge's are asked for anew */
+	zfdb_br_kick_mac(evpn->binding, &addr, 0, true);
+	zfdb_br_kick_mac(evpn->binding, &addr2, 0, true);
+	check_order("the port goes, and more of it is heard",
+		    "1 dev group, 1 br net, 2 dev group, 2 br net, 1 br net, 2 br net");
+	segment_vtep(&own, 7, false);
+	check_order("the last peer goes",
+		    "1 br none, 2 br none, 1 dev none, 2 dev none, group ends");
+	segment_vtep(&own, 7, true);
+	check_order("a peer is back", "1 dev group, 1 br net, 2 dev group, 2 br net");
+	refuses = ENOSPC;
+	zebra_evpn_es_if_oper_state_change(zif, true);
+	zebra_evpn_es_if_oper_state_change(zif, false);
+	check_order("the device has no room",
+		    "1 dev group, 1 br net, 2 dev group, 2 br net, 1 br none, 2 br none");
+	/* still on hold: neither the device's row nor the bridge's is tried */
+	zfdb_br_kick_mac(evpn->binding, &addr, 0, true);
+	check_order("a row on hold is not asked for by the other", "1 br none");
+	refuses = 0;
+	zebra_evpn_es_if_oper_state_change(zif, true);
+	check_order("the port takes both",
+		    "1 br access bond1 inactive, 2 br access bond1 inactive, 1 dev none, 2 dev none, 1 br access bond1 inactive, 2 br access bond1 inactive");
+	zebra_evpn_del_local_mac(evpn, zebra_evpn_mac_lookup(evpn, &addr2), true);
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	check_order("both hosts go", "2 br none, 1 br none");
+	names_macs = false;
+}
+
 static void vni_has_vlan(vlanid_t vlan)
 {
 	struct zebra_if *zif = vx->info;
@@ -1377,7 +1465,7 @@ static void br_words(void)
 	check_br("the start finds a peer's MAC", "", "remote", "settled");
 	check_words("nothing about a row that was found", "");
 	route_goes();
-	check_br("no route claims it", "dev none, br none", "none", "none");
+	check_br("no route claims it", "br none, dev none", "none", "none");
 	check_words("the found row goes", "delete .7 device bridge VLAN 10");
 
 	route(7, 0, zero_esi);
@@ -1406,7 +1494,7 @@ static void br_gateway(void)
 	route(8, 0, zero_esi);
 	check_br("the route changes meanwhile", "", "remote", "asleep");
 	entry_is(ZFDB_BR_GATEWAY_IN);
-	check_br("the entry is there", "dev .8, br release", "remote", "none");
+	check_br("the entry is there", "br release, dev .8", "remote", "none");
 	entry_is(ZFDB_BR_GATEWAY_NONE);
 	entry_unwanted = true;
 	check_br("nobody wants it any more", "dev .8, br net over a local one", "remote",
@@ -1492,14 +1580,14 @@ static void br_router_mac(void)
 	route(7, 0, zero_esi);
 	check_br("a peer's host has it", "dev .7, br net", "remote", "settled");
 	route_goes();
-	check_br("the peer's host goes", "dev none, br net", "none", "settled");
+	check_br("the peer's host goes", "br net, dev none", "none", "settled");
 	zevpn_set_vxlan(zl3vni->binding, NULL);
-	check_br("the L3 instance has no device", "dev none, br none", "none", "none");
+	check_br("the L3 instance has no device", "br none, dev none", "none", "none");
 	check_ports("bridge, a place of one instance", vx, NULL);
 	zevpn_set_vxlan(zl3vni->binding, vx3);
 	check_br("it has one again", "dev .9, br net", "none", "settled");
 	zl3vni_remote_flush(zl3vni);
-	check_br("the router MAC goes", "dev none, br none", "none", "none");
+	check_br("the router MAC goes", "br none, dev none", "none", "none");
 	zevpn_set_vxlan(zl3vni->binding, NULL);
 	zebra_l2_port_bridge_set(vx3->info, NULL);
 }
@@ -1576,6 +1664,9 @@ static void bridge_rows(void)
 	br_hosts();
 	br_out();
 	br_segment();
+	zebra_evpn_mh_redirect_off(NULL, true);
+	order_of_rows();
+	zebra_evpn_mh_redirect_off(NULL, false);
 	br_words();
 	br_gateway();
 	br_stopping();

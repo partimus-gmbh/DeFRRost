@@ -1373,6 +1373,38 @@ static bool seq_one_key(void)
 	       state(1) == ZFDB_DUE && state(2) == ZFDB_OUT && state(3) == ZFDB_OUT;
 }
 
+/* Another row waits for this one: it goes if it is due, and nothing else does */
+static bool seq_key_if_due(void)
+{
+	struct zfdb_key one = bench_key(1), two = bench_key(2);
+
+	zfdb_table_send_key(&b.table, &one);
+	if (b.n || zfdb_table_count(&b.table) || b.wakes)
+		return false;
+	kick(1, W_A);
+	kick(2, W_B);
+	zfdb_table_send_key(&b.table, &two);
+	zfdb_table_send_key(&b.table, &two);
+	if (b.n != 1 || !was_sent(0, 2, W_B) || state(1) != ZFDB_DUE || state(2) != ZFDB_OUT)
+		return false;
+	answer(0, ZFDB_DEV_REFUSED, ENOSPC);
+	zfdb_table_send_key(&b.table, &two);
+	if (b.n != 1 || state(2) != ZFDB_HOLD)
+		return false;
+	/* a kick with the wish that was refused: it is back on hold, and the timer knows */
+	kick(2, W_B);
+	b.wake_at = 0;
+	zfdb_table_send_key(&b.table, &two);
+	if (b.n != 1 || state(2) != ZFDB_HOLD || !b.wake_at)
+		return false;
+	zfdb_table_send_due(&b.table);
+	if (b.n != 2 || !was_sent(1, 1, W_A))
+		return false;
+	answer(1, ZFDB_DEV_STANDS, 0);
+	zfdb_table_send_key(&b.table, &one);
+	return b.n == 2 && state(1) == ZFDB_SETTLED;
+}
+
 static bool seq_no_key(void)
 {
 	struct zfdb_key key = bench_key(1);
@@ -1674,6 +1706,7 @@ static const struct {
 } sequences[] = {
 	{ "table: what is due is sent once, in the order it became so, as it is then", seq_order },
 	{ "table: one key can be sent alone", seq_one_key },
+	{ "table: a key that another row waits for is sent if it is due", seq_key_if_due },
 	{ "table: a flood address, a group and a device without a record have no object",
 	  seq_no_key },
 	{ "table: a row that was withdrawn leaves no object", seq_withdrawn },
