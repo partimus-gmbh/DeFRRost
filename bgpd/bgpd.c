@@ -4818,7 +4818,8 @@ struct bgp *bgp_lookup_by_vrf_id(vrf_id_t vrf_id)
  */
 void bgp_set_evpn(struct bgp *bgp)
 {
-	struct bgp *was = bm->bgp_evpn;
+	struct bgp *was = bm->bgp_evpn, *tenant;
+	struct listnode *node;
 
 	if (was == bgp)
 		return;
@@ -4835,6 +4836,10 @@ void bgp_set_evpn(struct bgp *bgp)
 
 	if (was)
 		bgp_evpn_mh_config_reset();
+
+	/* the IP prefix routes of each tenant move to the table of bgp, or go without one */
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, tenant))
+		bgp_evpn_type5_vrf_pass(tenant);
 }
 
 /* Returns the BGP instance where EVPN is enabled, if any */

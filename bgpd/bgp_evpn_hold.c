@@ -158,7 +158,7 @@ static void evpn_hold_release_vrf(struct bgp_evpn_hold_rec *rec)
 	afi_t afi;
 
 	if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VRF_ADVERTISE))
-		update_advertise_vrf_routes(rec->bgp);
+		bgp_evpn_type5_vrf_pass(rec->bgp);
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		if (!rec->type5[afi])
 			continue;

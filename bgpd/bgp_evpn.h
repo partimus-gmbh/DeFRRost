@@ -207,11 +207,20 @@ extern void bgp_evpn_type5_unsourced_ask(struct bgp *bgp_vrf, afi_t afi, const s
 extern void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *source,
 					   const struct prefix *p, const struct attr *src_attr,
 					   afi_t afi, safi_t safi, uint32_t addpath_id);
-extern void bgp_evpn_withdraw_type5_routes(struct bgp *bgp_vrf, afi_t afi,
-					   safi_t safi);
-extern void bgp_evpn_withdraw_imported_type5_leaked_routes(struct bgp *bgp_vrf, afi_t afi);
-extern void bgp_evpn_advertise_type5_routes(struct bgp *bgp_vrf, afi_t afi,
-					    safi_t safi);
+/*
+ * Every IP prefix route of bgp_vrf is asked again, whatever the modes of its
+ * families are: of its unicast paths, of the prefixes of zebra and of
+ * default-originate. What a route hangs on changed for all of them at once: a
+ * setting of the export, the L3VNI, the RD, the instance that has the EVPN
+ * table. A route that stays wanted is written in place. Held, the tenant is
+ * recorded.
+ */
+extern void bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf);
+/*
+ * The export of a family goes off: none of its routes that were made from a
+ * path is left, also in a hold and while the selection of a path waits.
+ */
+extern void bgp_evpn_type5_sources_remove(struct bgp *bgp_vrf, afi_t afi);
 /*
  * pi, a path of the table of dest, is being reaped: the IP prefix routes made
  * from it lose their link, the live one is removed. Nothing else would find
@@ -306,7 +315,6 @@ extern void bgp_evpn_cleanup(struct bgp *bgp);
 extern void bgp_evpn_init(struct bgp *bgp);
 extern int bgp_evpn_get_type5_prefixlen(const struct prefix *pfx);
 extern bool bgp_evpn_is_prefix_nht_supported(const struct prefix *pfx);
-extern void update_advertise_vrf_routes(struct bgp *bgp_vrf);
 extern void bgp_evpn_show_remote_ip_hash(struct hash_bucket *bucket,
 					 void *args);
 extern void bgp_evpn_show_vni_svi_hash(struct hash_bucket *bucket, void *args);

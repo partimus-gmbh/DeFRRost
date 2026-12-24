@@ -27,7 +27,7 @@
  *   bgp_evpn_handle_rd_change()), the install of its imports
  *   (install_routes_for_vni());
  * - an IP-VRF (instance, its generation): the advertisement of all its
- *   type-5 sources (update_advertise_vrf_routes()), the install of its
+ *   type-5 sources (bgp_evpn_type5_vrf_pass()), the install of its
  *   imports (install_routes_for_vrf()), a change of its receive setting for
  *   MAC/IP routes (bgp_evpn_vrf_rt2_receive_apply());
  * - the EVPN instance: the origination half of a router-id change
@@ -42,8 +42,9 @@
  *   prefixes, the default route).
  * Withdrawals run at once under the published state (the RD, the route
  * targets and the source the route went out with) and are recorded too: the
- * walks that leave no type-5 route and the reap of a source record its prefix,
- * so the release asks for it again from its final sources. The one withdrawal of
+ * walk that leaves no type-5 route of a source records the IP-VRF, the reap of
+ * a source its prefix, so the release asks for them again from their final
+ * sources. The one withdrawal of
  * the release is the RT-3 the flood walk takes away: it reads the VNI's
  * RD, and an RD change of the same transaction withdrew the RT-3 under
  * the old RD at once already (bgp_evpn_handle_rd_change()).
@@ -89,7 +90,7 @@ enum bgp_evpn_hold_act {
 	BGP_EVPN_HOLD_FLOOD = 1 << 2,
 	/* an L2VNI: bgp_evpn_install_routes() */
 	BGP_EVPN_HOLD_VNI_INSTALL = 1 << 3,
-	/* an IP-VRF: update_advertise_vrf_routes() */
+	/* an IP-VRF: bgp_evpn_type5_vrf_pass() */
 	BGP_EVPN_HOLD_VRF_ADVERTISE = 1 << 4,
 	/* an IP-VRF: bgp_evpn_vrf_install_routes() */
 	BGP_EVPN_HOLD_VRF_INSTALL = 1 << 5,

@@ -182,10 +182,10 @@ int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	return 0;
 }
 
-void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf)
+void __wrap_bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf)
 {
 	if (bgp_evpn_held()) {
-		__real_update_advertise_vrf_routes(bgp_vrf);
+		__real_bgp_evpn_type5_vrf_pass(bgp_vrf);
 		return;
 	}
 	log_line("advertise vrf %s", name_of(bgp_vrf));
@@ -335,7 +335,7 @@ static void phases_case(void)
 	update_routes_for_vni(&evpn, &vni100);
 	bgp_evpn_vni_advertise_global(&evpn, &vni100);
 	bgp_evpn_install_routes(&evpn, &vni100);
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	bgp_evpn_vrf_install_routes(&red);
 	bgp_evpn_handle_router_id_update(&evpn, false);
 	log_due("held", LINES("session hold", "leak hold"));
@@ -356,8 +356,8 @@ static void once_case(void)
 	bgp_commit_hold_take();
 	update_routes_for_vni(&evpn, &vni100);
 	update_routes_for_vni(&evpn, &vni100);
-	update_advertise_vrf_routes(&red);
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	bgp_commit_hold_release();
 	log_due("after the release", LINES("session hold", "leak hold", "advertise vrf RED",
 					   "update vni 100", "leak release", "session release"));
@@ -399,7 +399,7 @@ static void unheld_case(void)
 {
 	case_start();
 	update_routes_for_vni(&evpn, &vni100);
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	log_due("without a hold", LINES("update vni 100", "advertise vrf RED"));
 	case_end("without a hold every act runs at once");
 }
@@ -445,7 +445,7 @@ static void ended_case(void)
 	prefix_of(&p, "10.1.1.0/24");
 	case_start();
 	bgp_commit_hold_take();
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	bgp_evpn_type5_unsourced_ask(&red, AFI_IP, &p);
 	update_routes_for_vni(&evpn, &vni100);
 	/* RED ends; another instance is made at its address */
@@ -475,7 +475,7 @@ static void replaced_case(void)
 	update_routes_for_vni(&evpn, &vni100);
 	bgp_evpn_vni_advertise_global(&evpn, &vni100);
 	bgp_evpn_install_routes(&evpn, &vni100);
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	bgp_evpn_type5_unsourced_ask(&red, AFI_IP, &p);
 	bgp_evpn_handle_router_id_update(&evpn, false);
 	vni100_answer = &vni100_again;
@@ -508,7 +508,7 @@ static void deleting_case(void)
 {
 	case_start();
 	bgp_commit_hold_take();
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	SET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
 	bgp_commit_hold_release();
 	UNSET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
@@ -643,7 +643,7 @@ static int scoped_setter(bool early)
 	update_routes_for_vni(&evpn, &vni100);
 	if (early)
 		return 1;
-	update_advertise_vrf_routes(&red);
+	bgp_evpn_type5_vrf_pass(&red);
 	return 0;
 }
 

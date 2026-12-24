@@ -18,7 +18,7 @@
  * bgp_evpn.c records the object (the gate comes before the function reads
  * anything but the VNI's live flag); with the hold closed (the release)
  * only the line is written: update_routes_for_vni,
- * update_advertise_vrf_routes, bgp_evpn_install_routes,
+ * bgp_evpn_type5_vrf_pass, bgp_evpn_install_routes,
  * bgp_evpn_vni_advertise_global, bgp_evpn_vrf_install_routes,
  * bgp_evpn_vrf_rt2_receive_apply,
  * bgp_evpn_handle_router_id_update, bgp_evpn_flood_control_change.
@@ -46,8 +46,8 @@ extern void __wrap_vpn_leak_hold_release(void);
 
 extern int __wrap_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
 extern int __real_update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
-extern void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf);
-extern void __real_update_advertise_vrf_routes(struct bgp *bgp_vrf);
+extern void __wrap_bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf);
+extern void __real_bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf);
 extern int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern int __real_bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern void __wrap_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct evpn_bd *vpn);

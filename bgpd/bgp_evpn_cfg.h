@@ -104,27 +104,16 @@ extern enum bgp_cfg_result bgp_evpn_macvrf_soo_unset(struct bgp *bgp_evpn,
  *
  * The set turns the advertisement on, moves it to the gateway IP overlay
  * index (gateway_ip, never back), sets the route-map and turns
- * skip-evpn-imported on (never off). When all of that is in place, nothing.
- * Else, in this order: bgp_evpn_withdraw_type5_routes() when the instance
- * advertised and the route-map or the overlay index changes; when
- * skip-evpn-imported comes on, bgp_evpn_withdraw_imported_type5_leaked_routes()
- * if it advertised, and the flag; the route-map name and map are released
- * when it changes; the flags; bgp_addpath_type_changed() when the overlay
- * index changed; the new route-map (route_map_lookup_by_name()); and
- * bgp_evpn_advertise_type5_routes() when the instance advertises now
- * (advertise_type5_routes_bestpath() or _multipath(), so with an L3VNI for
- * unicast) and it did not before or the route-map or index changed.
+ * skip-evpn-imported on (never off). The removal with an option takes away
+ * each option named that is in place, the advertisement stays. Each writes
+ * its settings, has the path ids follow the overlay index
+ * (bgp_addpath_type_changed()), and then asks for every route of the
+ * instance once (bgp_evpn_type5_vrf_pass()): one that is still due is written
+ * in place, not withdrawn. Nothing when nothing changed.
  *
- * The removal with an option (skip-evpn-imported, a route-map, gateway-ip)
- * takes away each option named that is in place, the advertisement stays:
- * skip-evpn-imported off and bgp_evpn_advertise_type5_routes() when the
- * instance advertises; a route-map of that name withdrawn
- * (bgp_evpn_withdraw_type5_routes()), released and advertised again when
- * the advertisement is on; gateway-ip back to no overlay index with a
- * withdrawal, bgp_addpath_type_changed() and an advertisement. The
- * removal without an option withdraws and turns the advertisement off when
- * it is on (bgp_addpath_type_changed() when it had gateway-ip), turns
- * skip-evpn-imported off for unicast and releases the route-map.
+ * The removal without an option turns the advertisement off, with
+ * skip-evpn-imported and the route-map. The routes go at once
+ * (bgp_evpn_type5_sources_remove()).
  */
 extern enum bgp_cfg_result bgp_evpn_advertise_type5_set(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 							bool gateway_ip, const char *rmap_name,
