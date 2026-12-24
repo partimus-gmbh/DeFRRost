@@ -1823,6 +1823,7 @@ static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
 	case DPLANE_OP_FDB_DEV_SET:
 	case DPLANE_OP_INTF_PROTODOWN_READ:
 	case DPLANE_OP_FDB_BR_SET:
+	case DPLANE_OP_NEIGH_SET:
 	/* news for a remote FIB: the kernel's rows have the two above */
 	case DPLANE_OP_MAC_INSTALL:
 	case DPLANE_OP_MAC_DELETE:

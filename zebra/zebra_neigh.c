@@ -544,10 +544,10 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 
 	if (op == DPLANE_OP_NEIGH_IP_INSTALL) {
 		mac = *dplane_ctx_neigh_get_mac(ctx);
-		is_own = dplane_ctx_neigh_get_is_own(ctx);
+		is_own = dplane_ctx_neigh_get_row(ctx)->whose == ZNEIGH_REMOTE;
 		is_router = dplane_ctx_neigh_get_is_router(ctx);
 		local_inactive = dplane_ctx_neigh_get_local_inactive(ctx);
-		dp_static = dplane_ctx_neigh_get_dp_static(ctx);
+		dp_static = dplane_ctx_neigh_get_row(ctx)->whose == ZNEIGH_SYNC;
 
 		/* If the neighbor state is valid for use, process as an add or
 		 * update

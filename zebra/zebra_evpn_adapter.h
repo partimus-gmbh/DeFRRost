@@ -318,6 +318,13 @@ extern uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
 				 const struct zfdb_br_operation *op, const struct zfdb_br_say *say,
 				 unsigned int n_say);
 
+/*
+ * The same for the neighbor row of an address on an SVI. The answer is in
+ * dplane_ctx_get_neigh_set() of the result's context.
+ */
+extern uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key,
+				const struct zneigh_wish *wish);
+
 /* The requester lost interest in id: its result is counted and dropped */
 extern void zevpn_req_forget(uint8_t cls, uint32_t id);
 
