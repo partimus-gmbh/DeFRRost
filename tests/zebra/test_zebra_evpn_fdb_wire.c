@@ -3086,6 +3086,243 @@ static void br_net_told(void)
 	zrouter.graceful_restart = was;
 }
 
+/* ---- the look for rows of nobody ---- */
+
+/* the timer of the look, once there is one */
+static struct event **look_timer;
+/* the next read cannot be queued */
+static bool no_read;
+
+__typeof__(dplane_fdb_read) __wrap_dplane_fdb_read;
+__typeof__(_event_add_timer) __real__event_add_timer;
+__typeof__(_event_add_timer) __wrap__event_add_timer;
+
+enum zebra_dplane_result __wrap_dplane_fdb_read(struct zebra_ns *zns, uint32_t read)
+{
+	bool refused = no_read;
+
+	no_read = false;
+	op("read all%s", read ? " with a number" : "");
+	return refused ? ZEBRA_DPLANE_REQUEST_FAILURE : ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+/* A time of the look is written down, and over at once or not at all */
+static bool time_stands;
+
+void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *master,
+			     void (*fn)(struct event *), void *arg, long t, struct event **tref)
+{
+	bool start = strmatch(xref->funcname, "look_start_ends");
+
+	if (start || strmatch(xref->funcname, "look_pause_ends")) {
+		op("%s %ld", start ? "start" : "pause", t);
+		look_timer = tref;
+		if (!time_stands)
+			t = 0;
+	}
+	__real__event_add_timer(xref, master, fn, arg, t, tref);
+}
+
+static void time_is_over(void)
+{
+	while (event_is_scheduled(*look_timer))
+		work();
+}
+
+static uint32_t read_number;
+
+__typeof__(dplane_ctx_get_evpn_replay_read) __wrap_dplane_ctx_get_evpn_replay_read;
+
+uint32_t __wrap_dplane_ctx_get_evpn_replay_read(const struct zebra_dplane_ctx *ctx)
+{
+	return read_number;
+}
+
+/* The end of a read of all rows */
+static void read_ends(uint32_t number, bool whole)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	dplane_ctx_set_op(ctx, DPLANE_OP_FDB_READ);
+	dplane_ctx_set_status(ctx,
+			      whole ? ZEBRA_DPLANE_REQUEST_SUCCESS : ZEBRA_DPLANE_REQUEST_FAILURE);
+	read_number = number;
+	zebra_vxlan_evpn_replay_read_done(ctx);
+	read_number = 0;
+	dplane_ctx_fini(&ctx);
+}
+
+/* Somebody has asked, and nothing is found */
+static void look_ends(void)
+{
+	time_is_over();
+	read_ends(0, true);
+	time_is_over();
+	read_ends(0, true);
+	ops[0] = '\0';
+}
+
+static void look_runs(const char *who)
+{
+	char name[128];
+
+	time_is_over();
+	read_ends(0, true);
+	time_is_over();
+	read_ends(0, true);
+	snprintfrr(name, sizeof(name), "the look: %s", who);
+	check_br(name, "pause 1, read all, pause 2, read all", "none", "none");
+}
+
+/* One device with the VNIs 500 and 666, in the VLANs 50 and 66 */
+static struct interface *single_new(void)
+{
+	struct zebra_vxlan_vni vnis[] = { { .vni = 500, .access_vlan = 50 },
+					  { .vni = 666, .access_vlan = 66 } };
+	struct interface *ifp = dev_new("vxs", ZEBRA_IF_VXLAN);
+	struct zebra_if *zif = ifp->info;
+	struct hash *table = zebra_vxlan_vni_table_create();
+
+	for (unsigned int i = 0; i < array_size(vnis); i++)
+		(void)hash_get(table, &vnis[i], zebra_vxlan_vni_alloc);
+	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_SVD;
+	zif->l2info.vxl.vni_info.vni_table = table;
+	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
+	zif->brslave_info.bridge_ifindex = br->ifindex;
+	zebra_l2_port_bridge_set(zif, br);
+	says(ifp, true);
+	return ifp;
+}
+
+/* Which rows of nobody are zebra's to take away, once the start is over */
+static void leftovers(void)
+{
+	struct interface *single = single_new();
+	struct interface *alone = vxlan_new("vxa", 501);
+	const struct dplane_fdb_row dev = to_vtep(7), bridge = on_port(single);
+	const struct dplane_fdb_row unfiltered = on_port(vx);
+	struct dplane_fdb_row of;
+
+	told_in(single, 500, 0, &dev, true);
+	check_br("the look: a device's row of nobody", "br release, dev none", "none", "none");
+	told_in(single, 0, 50, &bridge, true);
+	check_br("the look: a bridge's row of nobody", "br release, dev none", "none", "none");
+	told_in(single, 666, 0, &dev, true);
+	told_in(single, 0, 66, &bridge, true);
+	told_in(single, 0, 77, &bridge, true);
+	check_br("the look: rows of a VNI that is not EVPN's", "", "none", "none");
+	told_in(single, 500, 0, &dev, false);
+	told_in(single, 0, 50, &bridge, false);
+	check_br("the look: nobody's rows go by themselves", "", "none", "none");
+	of = dev;
+	of.dev.extern_learn = false;
+	told_in(single, 500, 0, &of, true);
+	of = bridge;
+	of.br.extern_learn = false;
+	told_in(single, 0, 50, &of, true);
+	check_br("the look: nobody's rows without a mark", "", "none", "none");
+	of.br.sticky = true;
+	told_in(single, 0, 50, &of, true);
+	check_br("the look: a static row without the other mark", "br release, dev none", "none",
+		 "none");
+	zebra_l2_port_bridge_set(alone->info, NULL);
+	told_in(alone, 0, 0, &dev, true);
+	check_br("the look: a device without a bridge has one row", "dev none", "none", "none");
+
+	br_filters(false);
+	look_ends();
+	told_in(vx, 0, 10, &unfiltered, true);
+	check_br("the look: without filtering a row with a VLAN is a copy", "", "none", "none");
+	told_in(vx, 0, 0, &unfiltered, true);
+	check_br("the look: and the one without is the key's", "br none, dev none", "none", "none");
+	br_filters(true);
+	look_ends();
+	zebra_l2_port_bridge_set(single->info, NULL);
+}
+
+static void looks(void)
+{
+	struct zebra_l3vni *zl3vni;
+	struct interface *vxl3;
+
+	br_filters(true);
+	told_of(to_vtep(7));
+	told_of(on_port(vx));
+	zevpn_set_vxlan(evpn->binding, NULL);
+	zevpn_set_vxlan(evpn->binding, vx);
+	read_ends(0, true);
+	check_br("the look: nothing within the start", "", "none", "none");
+	zfdb_look_start(ZFDB_START_SEC);
+	check_br("the look: the start has its time", "start 120", "none", "none");
+	time_is_over();
+	check_br("the look: the start is over", "read all", "none", "none");
+	told_of(to_vtep(7));
+	told_of(to_vtep(7));
+	check_br("the look: a row that it finds", "br none, dev none", "none", "none");
+	read_ends(77, true);
+	check_br("the look: another read ends", "", "none", "none");
+	read_ends(0, false);
+	check_br("the look: the read fails", "pause 1", "none", "none");
+	time_is_over();
+	told_of(on_port(vx));
+	read_ends(0, true);
+	check_br("the look: the other half is found by the next one",
+		 "read all, pause 2, br none, dev none, read all", "none", "none");
+	time_is_over();
+	told_of(on_port(vx));
+	read_ends(0, true);
+	time_is_over();
+	read_ends(0, true);
+	check_br("the look: it reads until nothing is found",
+		 "pause 4, br none, dev none, read all", "none", "none");
+	read_ends(0, true);
+	check_br("the look: it is over", "", "none", "none");
+
+	no_read = true;
+	zevpn_set_vxlan(evpn->binding, NULL);
+	check_br("the look: an instance loses its device", "", "none", "none");
+	zevpn_set_vxlan(evpn->binding, vx);
+	time_is_over();
+	check_br("the look: a read cannot be queued", "pause 1, read all, pause 2, read all",
+		 "none", "none");
+	read_ends(0, true);
+	time_is_over();
+	read_ends(0, true);
+	check_br("the look: two others are whole", "pause 4, read all", "none", "none");
+	zevpn_set_vxlan(evpn->binding, vx);
+	check_br("the look: the device it has", "", "none", "none");
+	zevpn_set_vid(evpn->binding, 20);
+	look_runs("an instance has another VLAN");
+	zevpn_set_vid(evpn->binding, 10);
+	look_runs("and its own again");
+	vxl3 = vxlan_new("vxl3", 302);
+	zl3vni = l3_new(302, vxl3);
+	look_runs("an L3 instance has a device");
+	zevpn_set_vxlan(zl3vni->binding, NULL);
+	zebra_l2_port_bridge_set(vxl3->info, NULL);
+	br_filters(false);
+	look_runs("the bridge filters no more");
+	br_filters(true);
+	look_runs("the bridge filters");
+	leftovers();
+
+	time_stands = true;
+	zevpn_set_vxlan(evpn->binding, NULL);
+	zevpn_set_vxlan(evpn->binding, vx);
+	check_br("the look: zebra stops in a pause", "pause 1", "none", "none");
+}
+
+/* Behind the stop: neither the pause nor who asks leads to a read */
+static void looks_no_more(void)
+{
+	result("the look: no pause is left", !event_is_scheduled(*look_timer));
+	atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
+	zevpn_set_vxlan(evpn->binding, NULL);
+	zevpn_set_vxlan(evpn->binding, vx);
+	result("the look: nobody is heard any more", !event_is_scheduled(*look_timer));
+	atomic_store_explicit(&zrouter.in_shutdown, false, memory_order_relaxed);
+}
+
 static void bridge_rows(void)
 {
 	struct zebra_if *zif = bond->info;
@@ -3207,7 +3444,9 @@ int main(int argc, char **argv)
 	own_segment_all_active();
 	bridge_rows();
 	both_in_turns();
+	looks();
 	zebra_stops();
+	looks_no_more();
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

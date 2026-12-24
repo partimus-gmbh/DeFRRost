@@ -1197,6 +1197,36 @@ static void held_rows(void)
 	check_remote("held: bound again it takes both in", "1 router MACs, 1 next hops");
 }
 
+/* every read that is out ends, and those that follow, until none does */
+static bool looked(void)
+{
+	bool any = false;
+
+	zebra_settle();
+	for (; kernel_reads_out(); any = true) {
+		kernel_reads_end();
+		zebra_settle();
+	}
+	return any;
+}
+
+/*
+ * The start of zebra is over while the tenant is not there. The rows that an
+ * earlier zebra wrote for its L3VNI are looked for once that has its device.
+ */
+static void held_look_rows(void)
+{
+	red_devices();
+	declare_red(RED_L3_JSON("4001"), "");
+	vrf_device_gone("RED");
+	(void)looked();
+	zfdb_look_start(0);
+	check("held, the look: the start is over", looked() ? "read" : "no read", "read");
+	check("held, the look: nobody asks", looked() ? "read" : "no read", "no read");
+	vrf_device("RED", RED_ID, RED_TABLE);
+	check("held, the look: its tenant is there", looked() ? "read" : "no read", "read");
+}
+
 static void vxlan_changed(struct interface *vx, uint16_t chgflags)
 {
 	struct zebra_vxlan_if_update_ctx ctx = { .chgflags = chgflags };
@@ -2894,6 +2924,9 @@ unsigned int __wrap_zebra_evpn_sweep_rows(void)
 void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_loop *master,
 			     void (*fn)(struct event *), void *arg, long t, struct event **tref)
 {
+	/* nobody waits for the look */
+	if (strmatch(xref->funcname, "look_pause_ends"))
+		t = 0;
 	__real__event_add_timer(xref, master, fn, arg, t, tref);
 	if (strmatch(xref->funcname, "zebra_evpn_late_sweep")) {
 		assert(t == 1);
@@ -5333,6 +5366,7 @@ int main(int argc, char **argv)
 
 	in_child("members: the cases ran to their end", members_rows);
 	in_child("held: the cases ran to their end", held_rows);
+	in_child("held, the look: the cases ran to their end", held_look_rows);
 	in_child("held, single VXLAN device: the cases ran to their end", held_svd_rows);
 	in_child("readdressed: the cases ran to their end", readdressed_rows);
 	in_child("session end: the cases ran to their end", session_end_rows);
