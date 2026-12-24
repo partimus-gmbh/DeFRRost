@@ -26,7 +26,9 @@ from fdb_rows_start import (  # noqa: E402, F401
     test_wanted_rows_over_a_start,
     test_a_row_of_another_program,
     test_rows_of_hosts_that_left_meanwhile,
+    test_the_bridges_half_of_a_leftover,
     test_a_row_of_another_program_in_a_graceful_start,
+    test_a_router_mac_whose_tenant_comes_late,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
