@@ -492,6 +492,8 @@ struct graceful_restart_info {
 	uint32_t gr_route_fib_install_pending_cnt;
 	/* Bounds the wait for their installation, once the neighbors' wait ended */
 	struct event *t_fib_install;
+	/* It has expired: what was selected until then holds the table no more */
+	bool fib_install_over;
 	/* The table waits for the open work of zebra alone since then, 0: not yet */
 	time_t answers_since;
 	/* The connection to zebra in which a look found that work over, 0: not yet */
