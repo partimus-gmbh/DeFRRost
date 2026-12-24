@@ -1194,7 +1194,7 @@ static void zebra_stops(void)
 /* the bridge's own entry of a gateway at the MAC's place */
 static enum zfdb_br_gateway entry;
 static bool entry_unwanted;
-static struct interface *p2, *vx3, *br2, *bond2;
+static struct interface *p2, *vx3, *br2, *br3, *bond2;
 
 __typeof__(zsvc_bridge_entry) __wrap_zsvc_bridge_entry;
 __typeof__(dplane_fdb_read_specific_mac) __wrap_dplane_fdb_read_specific_mac;
@@ -2660,6 +2660,42 @@ static void br_goes(void)
 	check_br("the bridge is there anew", "br release, br net", "remote", "settled");
 	result("bridge, the last request for a row of it is forgotten", forgotten);
 	br_ends();
+
+	br3 = dev_new("br3", ZEBRA_IF_BRIDGE);
+	zebra_l2_bridge_if_add(br3);
+	says(br3, true);
+	route(7, 0, zero_esi);
+	work();
+	answer();
+	ops[0] = '\0';
+	zfdb_br_kick_bridge(br);
+	says(br3, false);
+	result("bridge, the end of another one sends nothing for it", !n_asked);
+	says(br3, true);
+	check_br("its rows are sent in their turn", "br net", "remote", "settled");
+	br_ends();
+
+	words[0] = '\0';
+	route(7, 0, zero_esi);
+	work();
+	says(br, false);
+	check_words("the bridge ends while a write is out",
+		    "add .7 device bridge VLAN 0, delete .7 device bridge VLAN 0");
+	answer();
+	says(br, true);
+	br_ends();
+
+	br_refuses = ENOMEM;
+	route(7, 0, zero_esi);
+	check_br("a row is refused", "dev .7, br net", "remote", "hold");
+	words[0] = '\0';
+	says(br, false);
+	check_words("the bridge ends while a row is on hold", "delete .7 device bridge VLAN 0");
+	br_refuses = 0;
+	answer();
+	says(br, true);
+	br_ends();
+	words[0] = '\0';
 }
 
 static void bridge_rows(void)
