@@ -1942,6 +1942,11 @@ static void br_shown(void)
 	check_shown("nothing is answered", "waiting unasked", "waiting unasked");
 	answer();
 	check_shown("both rows stand", "stands", "stands");
+	zfdb_dev_kick(vx, evpn->vni, &addr);
+	zfdb_br_kick_mac(evpn->binding, &addr, 0, true);
+	check_shown("they are looked at once more", "waiting", "waiting");
+	work();
+	answer();
 	entry_is(ZFDB_BR_GATEWAY_COMES);
 	work();
 	check_shown("a gateway is about to take the MAC", "asleep", "asleep");
