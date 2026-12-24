@@ -15,7 +15,7 @@ topology):
 - With bgpd stopped behind its word that all is told, and with bgpd new too, no
   frame of the overlay comes through this leaf.
 - With bgpd new and in the wait of a graceful restart a leaf keeps its filters,
-  on the DF too.
+  on the DF too. So it does while bgpd has no session to its neighbor yet.
 - bgpd alone, with and without graceful restart: the filters are right at the
   end, and how long the host had frames twice is written down.
 """
@@ -419,6 +419,59 @@ def test_the_wait_of_bgpd(spine_started, name, seconds, own):
     lost, doubled = stream.lost_and_doubled()
     most = DF_DELAY + 1 if own == OF_DF else 0
     assert lost <= most and not doubled, "%.2f s lost, %.2f s doubled" % (lost, doubled)
+
+
+def _bgp_passes(spine, leaf, passes):
+    "The spine hears leaf's TCP, or nothing of it."
+    rule = "INPUT -p tcp -s 10.0.0.%s -j DROP" % leaf.name[-1]
+    spine.cmd_raises("iptables %s %s" % ("-D" if passes else "-I", rule))
+
+
+def _bgpd_has_the_segment(leaf):
+    "Whether zebra has told leaf's bgpd all it holds: that the segment is local."
+    found = leaf.vtysh_cmd("show bgp l2vpn evpn es json", isjson=True)
+    return any(es["esi"] == ESI and "local" in es.get("type", []) for es in found)
+
+
+@pytest.mark.parametrize("name, own", (("leaf1", OF_DF), ("leaf2", OF_NON_DF)))
+def test_a_neighbor_that_is_late(name, own):
+    """zebra and bgpd of a leaf start again, bgpd gracefully, and its session to the
+    spine comes 15 s after bgpd has told zebra all it knows: that the segment has no
+    other node. The spine holds the leaf's routes, so the overlay sends to the leaf
+    all the time. The filters of its former life stay until the other node is known."""
+    tgen = _whole()
+    leaf, spine = tgen.gears[name], tgen.gears["spine"]
+    other = next(one for one in ES_LEAVES if one != name)
+
+    def _all_there():
+        now = filters(leaf)
+        missing = [one for one in own if one not in now]
+        return "%s: %s are gone" % (name, missing) if missing else None
+
+    _restarter(tgen, leaf)
+    kill_router_daemons(tgen, name, ["zebra", "bgpd"], save_config=False)
+    assert _all_there() is None, "%s: a filter went with zebra" % name
+    _bgp_passes(spine, leaf, False)
+    try:
+        start_router_daemons(tgen, name, ["zebra", "bgpd"])
+        topotest.expect_within(
+            lambda: _bgpd_has_the_segment(leaf),
+            True,
+            START,
+            "%s: bgpd has the segment" % name,
+        )
+        holds(_all_there, seconds=15)
+        assert evpn_zebra_es(leaf, ESI)["bumFilter"]["splitHorizonVteps"] == []
+        got = from_hm(tgen, ES_LEAVES, other)
+        assert_copies(
+            got, [("hm", HM_MEMBER[name])], 0, "broadcast of hm back through " + name
+        )
+    finally:
+        _bgp_passes(spine, leaf, True)
+        settled(tgen)
+        _no_restarter(tgen, leaf)
+    _start_over(leaf)
+    state_is(leaf, ENFORCED)
 
 
 @pytest.mark.parametrize("graceful", (False, True), ids=("plain", "graceful"))
