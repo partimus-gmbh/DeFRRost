@@ -321,6 +321,20 @@ void zfdb_dev_send_due(void)
 		zfdb_table_send_due(table);
 }
 
+struct zfdb_dev_wish zfdb_dev_wished(const struct interface *ifp, vni_t vni,
+				     const struct ethaddr *mac, bool *refused)
+{
+	struct zfdb_table *table = table_get();
+	struct zfdb_key key = key_of(ifp, vni, mac);
+	const struct zfdb_dev_obj *obj;
+
+	if (!table || !key.incarnation)
+		return (struct zfdb_dev_wish){};
+	obj = zfdb_dev_table_find(table, &key);
+	*refused = obj && obj->last.outcome == ZFDB_DEV_REFUSED;
+	return call_wish(NULL, &key);
+}
+
 const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,
 					 const struct ethaddr *mac)
 {

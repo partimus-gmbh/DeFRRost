@@ -3055,6 +3055,31 @@ static struct zsvc_kobj *zsvc_kobj_get(const struct zsvc_kobj *key)
 	return o;
 }
 
+/*
+ * Whether the entry o holds the bridge's row of its MAC. An add that has no
+ * answer in time holds it no longer, nor does one that was refused.
+ */
+static enum zfdb_br_gateway zsvc_entry_state(const struct zsvc_kobj *o)
+{
+	if (!o->want)
+		return ZFDB_BR_GATEWAY_NONE;
+	if (o->op)
+		return o->op_want && zsvc_now_ms() < o->op_deadline ? ZFDB_BR_GATEWAY_COMES
+								    : ZFDB_BR_GATEWAY_NONE;
+	return o->seen == ZSVC_K_IN ? ZFDB_BR_GATEWAY_IN : ZFDB_BR_GATEWAY_NONE;
+}
+
+enum zfdb_br_gateway zsvc_bridge_entry(ifindex_t bridge, vlanid_t vid, const struct ethaddr *mac,
+				       bool *unwanted)
+{
+	struct zsvc_kobj key = { .kind = ZSVC_KE, .ifindex = bridge, .vid = vid, .mac = *mac };
+	const struct zsvc_kobj *o = zsvc_kobj_find(&key);
+
+	if (unwanted)
+		*unwanted = o && !o->want;
+	return o ? zsvc_entry_state(o) : ZFDB_BR_GATEWAY_NONE;
+}
+
 static void zsvc_kobj_free(uint idx)
 {
 	XFREE(MTYPE_ZSVC_KOBJ, zsvc_kobjs[idx]);

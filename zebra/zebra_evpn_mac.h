@@ -277,6 +277,10 @@ int zebra_evpn_rem_mac_uninstall(struct zebra_evpn *zevi, struct zebra_mac *mac,
  * recovery clears it. Warn-only detection (no freeze) holds nothing.
  */
 bool zebra_evpn_mac_frozen(const struct zebra_mac *mac);
+/* The port of a local MAC, that of its segment if it has one. NULL if zebra has none */
+struct interface *zebra_evpn_mac_access_port(struct zebra_mac *mac);
+/* The port has a row of the MAC that has to go, whatever is wished */
+void zebra_evpn_mac_unlearn(struct zebra_mac *mac, const struct interface *port);
 /*
  * BGP has mac: a local MAC that is ready for it
  * (zebra_evpn_mac_is_ready_for_bgp()) and that the freeze does not hold.

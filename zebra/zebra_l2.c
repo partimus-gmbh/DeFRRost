@@ -91,7 +91,7 @@ void zebra_l2_bridge_ports_release(struct zebra_if *br_zif)
  * The ports of the bridge br_if, by ifindex, until func says ZNS_WALK_STOP.
  * func moves no port.
  */
-void zebra_l2_bridge_port_walk(struct interface *br_if,
+void zebra_l2_bridge_port_walk(const struct interface *br_if,
 			       int (*func)(struct interface *ifp, void *arg), void *arg)
 {
 	struct zebra_if *br_zif = br_if->info, *zif;

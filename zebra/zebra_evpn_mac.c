@@ -281,6 +281,14 @@ void zebra_evpn_mac_fwd_changed(struct zebra_mac *mac)
 		zfdb_dev_kick(mac->zevpn->binding->vxlan_if, mac->zevpn->vni, &mac->macaddr);
 }
 
+/* The same, and the port has a row that no table names any more */
+void zebra_evpn_mac_unlearn(struct zebra_mac *mac, const struct interface *port)
+{
+	zebra_evpn_mac_fwd_changed(mac);
+	if (port && mac->zevpn->binding)
+		zfdb_br_kick_mac(mac->zevpn->binding, &mac->macaddr, port->ifindex, true);
+}
+
 /* A row of the VXLAN device has the mark too, also that of a local MAC */
 static void zebra_evpn_mac_sticky_set(struct zebra_mac *mac, bool sticky)
 {
@@ -505,6 +513,15 @@ static void zebra_evpn_mac_get_access_info(struct zebra_mac *mac,
 		*vid = mac->fwd_info.local.vid;
 		*p_ifp = if_lookup_by_index_per_ns(zebra_ns_get(), mac->fwd_info.local.ifindex);
 	}
+}
+
+struct interface *zebra_evpn_mac_access_port(struct zebra_mac *mac)
+{
+	struct interface *ifp;
+	vlanid_t vid;
+
+	zebra_evpn_mac_get_access_info(mac, &ifp, &vid);
+	return ifp;
 }
 
 #define MAC_BUF_SIZE 256
