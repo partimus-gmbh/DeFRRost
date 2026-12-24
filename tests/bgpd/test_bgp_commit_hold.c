@@ -15,13 +15,15 @@
  * empty VNI table) and RED (a VRF instance with L3VNI 4001 and an IPv4
  * unicast table), the VNI 100 of EVPN, live, and a second bridge domain of
  * VNI 100 with another incarnation, which evpn_bd_lookup() answers once
- * the first has ended inside a hold. The paths of a case are put
- * into RED's table (or, for another VRF BLUE, into the global EVPN table)
- * by hand and taken out at its end.
+ * the first has ended inside a hold. No case needs a path in RED's table:
+ * which IP prefix routes the walk and the question of a prefix make of the
+ * paths is asked in test_bgp_evpn_type5_pass.c. The route that another
+ * VRF BLUE under RED's RD published is put into the global EVPN table by
+ * hand and taken out at the end of its case.
  *
  * What a topotest cannot hold: the order of the phases inside one
  * release, an instance that ends and another made at its address inside
- * one transaction, the source set of one prefix at the release. The
+ * one transaction. The
  * classic commands at r2 are in
  * tests/topotests/bgp_evpn_zebra_model/test_bgp_evpn_hold_classic.py.
  * A model commit with EVPN objects (router-id and RD in one commit, the
