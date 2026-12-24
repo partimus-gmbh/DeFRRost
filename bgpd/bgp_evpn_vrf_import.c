@@ -38,6 +38,32 @@ enum evpn_vrf_import_answer evpn_vrf_import_judge(const struct evpn_vrf_import_f
 	if (!facts->macip && facts->overlay == EVPN_VRF_IMPORT_OVERLAY_GATEWAY)
 		return EVPN_VRF_IMPORT;
 
+	/*
+	 * RFC 8365 6: only if the sets of both ends intersect. A route that
+	 * names none is taken for VXLAN, the configured default (5.1.3).
+	 */
+	if (facts->encap_named && !facts->encap_vxlan)
+		return EVPN_VRF_IMPORT_NOT_VXLAN;
+
+	if (facts->macip) {
+		/* RFC 9135 5.2: the second label asks for symmetric forwarding */
+		if (!facts->vni)
+			return EVPN_VRF_IMPORT_NO_LABEL2;
+	} else if (facts->overlay != EVPN_VRF_IMPORT_OVERLAY_NONE || !facts->vni) {
+		/*
+		 * RFC 9136 3.2, Table 1: the overlay index is the ESI, or the
+		 * router MAC of a route with label zero, and has to be resolved.
+		 * Neither is here.
+		 */
+		return EVPN_VRF_IMPORT_NOT_DIRECT;
+	}
+
+	/* the inner destination MAC (RFC 9135 5.1, RFC 9136 4.4.1) */
+	if (is_zero_mac(&facts->rmac))
+		return EVPN_VRF_IMPORT_NO_MAC;
+	if (is_mcast_mac(&facts->rmac) || is_bcast_mac(&facts->rmac))
+		return EVPN_VRF_IMPORT_GROUP_MAC;
+
 	*rmac = facts->rmac;
 	return EVPN_VRF_IMPORT;
 }

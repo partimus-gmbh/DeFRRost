@@ -3848,6 +3848,7 @@ static void evpn_vrf_import_facts_get(const struct bgp *bgp_vrf, const struct pr
 				      struct bgp_path_info *pi, struct evpn_vrf_import_facts *facts)
 {
 	const struct bgp *bgp_evpn = bgp_get_evpn();
+	uint8_t label;
 
 	memset(facts, 0, sizeof(*facts));
 	facts->macip = evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE;
@@ -3859,6 +3860,10 @@ static void evpn_vrf_import_facts_get(const struct bgp *bgp_vrf, const struct pr
 	if (bgp_attr_rmac(pi->attr, &facts->rmac))
 		facts->own_rmac = !memcmp(&bgp_vrf->rmac, &facts->rmac, ETH_ALEN) ||
 				  bgp_mac_exist(&facts->rmac);
+	bgp_attr_evpn_encaps(pi->attr, &facts->encap_named, &facts->encap_vxlan);
+	label = facts->macip ? 1 : 0;
+	if (BGP_PATH_INFO_NUM_LABELS(pi) > label)
+		facts->vni = label2vni(&pi->extra->labels->label[label]);
 	facts->overlay = evpn_vrf_import_overlay(pi->attr);
 }
 

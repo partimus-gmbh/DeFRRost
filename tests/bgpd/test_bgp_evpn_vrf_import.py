@@ -15,7 +15,7 @@ for check in [
     "the encapsulations of every set of communities",
     "the answer is the table's for every combination",
     "the router MAC of a copy is the table's, a refusal gives none",
-    "no copy has a router MAC of this node",
+    "a copy without a gateway IP has a VNI, a usable router MAC and no overlay index",
     "a fact of the other route type changes no answer",
     "every answer is given",
     "a router MAC of zero is never one of this node",

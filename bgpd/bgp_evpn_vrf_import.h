@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "prefix.h"
+#include "vxlan.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -52,6 +53,14 @@ struct evpn_vrf_import_facts {
 	struct ethaddr rmac;
 	/* rmac is the IP-VRF's own or that of an interface of this node */
 	bool own_rmac;
+	/* it names encapsulations, and VXLAN is among them */
+	bool encap_named;
+	bool encap_vxlan;
+	/*
+	 * the label that is the IP-VRF's VNI, 0 without one: the second of a
+	 * MAC/IP route, the one of an IP prefix route
+	 */
+	vni_t vni;
 	/* IP prefix */
 	enum evpn_vrf_import_overlay overlay;
 };
@@ -65,9 +74,16 @@ enum evpn_vrf_import_answer {
 	EVPN_VRF_IMPORT_LOCAL_SEGMENT,
 	EVPN_VRF_IMPORT_VPN_ROUTE,
 	EVPN_VRF_IMPORT_OWN_MAC,
+	EVPN_VRF_IMPORT_NOT_VXLAN,
+	/* MAC/IP: the route does not ask for symmetric forwarding */
+	EVPN_VRF_IMPORT_NO_LABEL2,
+	/* IP prefix: not to be sent to its BGP next hop with its label */
+	EVPN_VRF_IMPORT_NOT_DIRECT,
+	EVPN_VRF_IMPORT_NO_MAC,
+	EVPN_VRF_IMPORT_GROUP_MAC,
 };
 
-#define EVPN_VRF_IMPORT_ANSWERS (EVPN_VRF_IMPORT_OWN_MAC + 1)
+#define EVPN_VRF_IMPORT_ANSWERS (EVPN_VRF_IMPORT_GROUP_MAC + 1)
 
 /* rmac: the router MAC of the copy, zero for a refusal and for a gateway IP. */
 extern enum evpn_vrf_import_answer evpn_vrf_import_judge(const struct evpn_vrf_import_facts *facts,

@@ -20,6 +20,7 @@
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
 
+
 /* bgpd's own files, which the communities are part of, want it */
 struct zebra_privs_t bgpd_privs = {};
 
@@ -41,6 +42,9 @@ static const struct ethaddr macs[MACS] = {
 	[MAC_GOOD] = { { 0x02, 0, 0, 0, 0, 2 } },
 };
 
+/* what the encapsulation communities name */
+enum encap { ENCAP_NONE, ENCAP_VXLAN, ENCAP_OTHERS, ENCAPS };
+
 #define BIT(n)	   (1u << (n))
 #define ANY	   0xffu
 #define UNUSABLE   (BIT(MAC_MISSING) | BIT(MAC_ZERO))
@@ -52,7 +56,7 @@ static const struct ethaddr macs[MACS] = {
 /* A row applies where every fact is in its set. The first row that applies counts. */
 struct row {
 	unsigned int macip, strips, own_site, local_segment, vpn_route;
-	unsigned int mac, overlay;
+	unsigned int mac, encap, label, overlay;
 	enum evpn_vrf_import_answer answer;
 	/* the copy has the route's router MAC, else none */
 	bool with_mac;
@@ -61,24 +65,34 @@ struct row {
 /* clang-format off */
 static const struct row table[] = {
 	/* MAC/IP: what the IP-VRF and the place of the host say */
-	{ YES, YES, ANY, ANY, ANY, ANY, ANY, EVPN_VRF_IMPORT_STRIPPED },
-	{ YES, NO, YES, ANY, ANY, ANY, ANY, EVPN_VRF_IMPORT_OWN_SITE },
-	{ YES, NO, NO, YES, ANY, ANY, ANY, EVPN_VRF_IMPORT_LOCAL_SEGMENT },
+	{ YES, YES, ANY, ANY, ANY, ANY, ANY, ANY, ANY, EVPN_VRF_IMPORT_STRIPPED },
+	{ YES, NO, YES, ANY, ANY, ANY, ANY, ANY, ANY, EVPN_VRF_IMPORT_OWN_SITE },
+	{ YES, NO, NO, YES, ANY, ANY, ANY, ANY, ANY, EVPN_VRF_IMPORT_LOCAL_SEGMENT },
 	/* IP prefix: one table or the other */
-	{ NO, ANY, ANY, ANY, YES, ANY, ANY, EVPN_VRF_IMPORT_VPN_ROUTE },
+	{ NO, ANY, ANY, ANY, YES, ANY, ANY, ANY, ANY, EVPN_VRF_IMPORT_VPN_ROUTE },
 	/* both */
-	{ ANY, ANY, ANY, ANY, ANY, BIT(MAC_OWN), ANY, EVPN_VRF_IMPORT_OWN_MAC },
+	{ ANY, ANY, ANY, ANY, ANY, BIT(MAC_OWN), ANY, ANY, ANY, EVPN_VRF_IMPORT_OWN_MAC },
 	/* IP prefix behind a gateway IP: nothing else of the route counts */
-	{ NO, ANY, ANY, ANY, NO, ANY, OVERLAY(GATEWAY), EVPN_VRF_IMPORT, false },
-	{ ANY, ANY, ANY, ANY, ANY, UNUSABLE, ANY, EVPN_VRF_IMPORT, false },
-	{ ANY, ANY, ANY, ANY, ANY, GROUP, ANY, EVPN_VRF_IMPORT, true },
-	{ ANY, ANY, ANY, ANY, ANY, BIT(MAC_GOOD), ANY, EVPN_VRF_IMPORT, true },
+	{ NO, ANY, ANY, ANY, NO, ANY, ANY, ANY, OVERLAY(GATEWAY), EVPN_VRF_IMPORT, false },
+	/* named, and VXLAN is not among them */
+	{ ANY, ANY, ANY, ANY, ANY, ANY, BIT(ENCAP_OTHERS), ANY, ANY, EVPN_VRF_IMPORT_NOT_VXLAN },
+	/* MAC/IP: the second label */
+	{ YES, ANY, ANY, ANY, ANY, ANY, ANY, NO, ANY, EVPN_VRF_IMPORT_NO_LABEL2 },
+	/* IP prefix: an overlay index to resolve, or no VNI */
+	{ NO, ANY, ANY, ANY, ANY, ANY, ANY, ANY, OVERLAY(ESI) | OVERLAY(GATEWAY_ZERO), EVPN_VRF_IMPORT_NOT_DIRECT },
+	{ NO, ANY, ANY, ANY, ANY, ANY, ANY, NO, OVERLAY(NONE), EVPN_VRF_IMPORT_NOT_DIRECT },
+	/* the inner destination MAC of the frame to the VTEP */
+	{ ANY, ANY, ANY, ANY, ANY, UNUSABLE, ANY, ANY, ANY, EVPN_VRF_IMPORT_NO_MAC },
+	{ ANY, ANY, ANY, ANY, ANY, GROUP, ANY, ANY, ANY, EVPN_VRF_IMPORT_GROUP_MAC },
+	{ ANY, ANY, ANY, ANY, ANY, BIT(MAC_GOOD), ANY, YES, ANY, EVPN_VRF_IMPORT, true },
 };
 /* clang-format on */
 
 struct input {
 	bool macip, strips, own_site, local_segment, vpn_route;
 	enum mac mac;
+	enum encap encap;
+	bool label;
 	enum evpn_vrf_import_overlay overlay;
 };
 
@@ -91,6 +105,7 @@ static const struct row *row_of(const struct input *in)
 		    (row->own_site & BIT(in->own_site)) &&
 		    (row->local_segment & BIT(in->local_segment)) &&
 		    (row->vpn_route & BIT(in->vpn_route)) && (row->mac & BIT(in->mac)) &&
+		    (row->encap & BIT(in->encap)) && (row->label & BIT(in->label)) &&
 		    (row->overlay & BIT(in->overlay)))
 			return row;
 	}
@@ -107,6 +122,9 @@ static void facts_of(const struct input *in, struct evpn_vrf_import_facts *facts
 		.vpn_route = in->vpn_route,
 		.rmac = macs[in->mac],
 		.own_rmac = in->mac == MAC_OWN,
+		.encap_named = in->encap != ENCAP_NONE,
+		.encap_vxlan = in->encap == ENCAP_VXLAN,
+		.vni = in->label ? 4001 : 0,
 		.overlay = in->overlay,
 	};
 }
@@ -142,6 +160,11 @@ static void judge_one(const struct input *in)
 		judged.mac_as_table = false;
 	if (answer == EVPN_VRF_IMPORT && same_mac(&rmac, &macs[MAC_OWN]))
 		judged.copies_sound = false;
+	if (answer == EVPN_VRF_IMPORT &&
+	    (in->macip || in->overlay != EVPN_VRF_IMPORT_OVERLAY_GATEWAY) &&
+	    (in->mac != MAC_GOOD || !in->label || in->encap == ENCAP_OTHERS ||
+	     (!in->macip && in->overlay)))
+		judged.copies_sound = false;
 	/* what is not asked of the type changes nothing */
 	if (in->macip) {
 		facts.vpn_route = !facts.vpn_route;
@@ -158,8 +181,8 @@ static void judge_one(const struct input *in)
 
 static void test_judge(void)
 {
-	/* the flags, the MAC and the overlay index as digits of one number */
-	const unsigned int all = 32 * MACS * EVPN_VRF_IMPORT_OVERLAYS;
+	/* the flags, the MAC, the encapsulations, the label and the overlay index as digits of one number */
+	const unsigned int all = 32 * MACS * ENCAPS * 2 * EVPN_VRF_IMPORT_OVERLAYS;
 	struct evpn_vrf_import_facts facts;
 	bool every_answer = true;
 	struct ethaddr rmac;
@@ -177,6 +200,10 @@ static void test_judge(void)
 
 		in.mac = rest % MACS;
 		rest /= MACS;
+		in.encap = rest % ENCAPS;
+		rest /= ENCAPS;
+		in.label = rest % 2;
+		rest /= 2;
 		in.overlay = rest;
 		judge_one(&in);
 	}
@@ -185,7 +212,8 @@ static void test_judge(void)
 		every_answer = every_answer && judged.seen[i];
 	check("the answer is the table's for every combination", judged.as_table);
 	check("the router MAC of a copy is the table's, a refusal gives none", judged.mac_as_table);
-	check("no copy has a router MAC of this node", judged.copies_sound);
+	check("a copy without a gateway IP has a VNI, a usable router MAC and no overlay index",
+	      judged.copies_sound);
 	check("a fact of the other route type changes no answer", judged.own_facts_only);
 	check("every answer is given", every_answer);
 
