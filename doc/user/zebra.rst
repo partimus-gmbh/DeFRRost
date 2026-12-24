@@ -1527,7 +1527,8 @@ Settings that no other section of this chapter names:
    kernel newer than 5.1. 7 by default: if another userspace program uses
    it, change it here. The descriptor for this bit should exist in
    :file:`/etc/iproute2/protodown_reasons.d/` to display with
-   :clicmd:`ip -d link show`.
+   :clicmd:`ip -d link show`. Change it only while FRR holds no device: one
+   held with the bit of before stays down until that bit is taken off by hand.
 
 ``mpls fec-binding PREFIX label LABEL``
    The label bound to the FEC of PREFIX, a value from 16 to 1048575,

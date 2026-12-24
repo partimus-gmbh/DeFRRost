@@ -3048,6 +3048,55 @@ const char *zebra_protodown_rc_str(uint32_t protodown_rc, char *pd_buf,
 	return pd_buf;
 }
 
+/* Who wants the device down or up, whether the kernel does it, and since when zebra knows. */
+static void if_pd_show(struct vty *vty, json_object *json, const struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+	const struct zebra_pd *pd = &zif->pd;
+	enum zebra_pd_want want = zebra_pd_want(pd, false);
+	const char *dir = "down", *who = "nobody any more";
+	char trouble[160] = "";
+	int64_t ago = pd->read_at ? if_pd_now() - pd->read_at : 0;
+	bool held;
+
+	if (want == ZEBRA_PD_NOBODY)
+		return;
+	if (want == ZEBRA_PD_OUT)
+		dir = "up";
+	else if (want == ZEBRA_PD_KEEP)
+		dir = "as it is";
+	if (pd->set != ZEBRA_PD_SET_NONE)
+		who = "frr-services";
+	else if (pd->client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_DOWN ||
+		 (want == ZEBRA_PD_OUT && pd->client[ZEBRA_PD_VRRP].ask == ZEBRA_PD_ASK_UP))
+		who = "vrrpd";
+	else if (pd->client[ZEBRA_PD_SHARP].ask != ZEBRA_PD_ASK_NONE)
+		who = "sharpd";
+	held = pd->read_at && zebra_pd_as_wanted(want, &pd->reading, IS_ZEBRA_IF_MACVLAN(ifp));
+	(void)zebra_if_pd_trouble(ifp, trouble, sizeof(trouble));
+
+	if (json) {
+		json_object *o = json_object_new_object();
+
+		json_object_string_add(o, "wanted", dir);
+		json_object_string_add(o, "wantedBy", who);
+		json_object_boolean_add(o, "asWanted", held);
+		if (pd->read_at)
+			json_object_int_add(o, "lastLookMsecs", ago);
+		if (trouble[0])
+			json_object_string_add(o, "trouble", trouble);
+		json_object_object_add(json, "protodownWanted", o);
+		return;
+	}
+	vty_out(vty, "  protodown wanted: %s by %s", dir, who);
+	if (pd->read_at)
+		vty_out(vty, ", %s %" PRId64 ".%03" PRId64 " s ago",
+			held ? "seen so" : "last looked", ago / 1000, ago % 1000);
+	vty_out(vty, "\n");
+	if (trouble[0])
+		vty_out(vty, "  protodown trouble: %s\n", trouble);
+}
+
 static inline bool if_is_protodown_applicable(struct interface *ifp)
 {
 	if (IS_ZEBRA_IF_BOND(ifp))
@@ -3326,6 +3375,7 @@ static void if_dump_vty(struct vty *vty, struct interface *ifp)
 		vty_out(vty, "  protodown reasons: %s\n",
 			zebra_protodown_rc_str(zebra_if->protodown_rc, pd_buf,
 					       sizeof(pd_buf)));
+	if_pd_show(vty, NULL, ifp);
 
 	if (zebra_if->link_ifindex != IFINDEX_INTERNAL) {
 		if (zebra_if->link)
@@ -3689,6 +3739,7 @@ static void if_dump_vty_json(struct vty *vty, struct interface *ifp,
 				json_if, "protodownReason",
 				zebra_protodown_rc_str(zebra_if->protodown_rc,
 						       pd_buf, sizeof(pd_buf)));
+		if_pd_show(NULL, json_if, ifp);
 	}
 
 	if (zebra_if->link_ifindex != IFINDEX_INTERNAL) {
