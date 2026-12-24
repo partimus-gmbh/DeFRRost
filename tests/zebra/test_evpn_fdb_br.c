@@ -2436,7 +2436,7 @@ static const struct walk_of {
 	  false, 839982 },
 	{ "all: a gateway and the stop",
 	  EVENTS | EVENT(E_GATEWAY) | EVENT(E_NO_MEMORY) | EVENT(E_REFUSED) | EVENT(E_STOP), 6,
-	  false, 764258 },
+	  false, 764278 },
 	{ "all: the MAC of a router, a sticky one and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_ROUTER) | EVENT(E_NO_MEMORY) |
 		  EVENT(E_REFUSED) | EVENT(E_STOP),

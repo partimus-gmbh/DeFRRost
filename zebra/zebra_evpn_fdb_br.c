@@ -444,7 +444,7 @@ static bool word_is_put(const struct zfdb_br_word *word, const struct zfdb_br_wi
 	       word->inactive == out->inactive;
 }
 
-/* A release writes the row where it finds it */
+/* A release writes the row where it finds it, and the answer does not say where that was */
 static bool word_may_be_released(const struct zfdb_br_word *word, const struct zfdb_br_wish *out)
 {
 	return out && out->want == ZFDB_BR_RELEASE && !word->is_static;
@@ -471,7 +471,7 @@ enum zfdb_br_heard zfdb_br_heard(const struct zfdb_br_word *word,
 	if (word->inactive)
 		return ZFDB_BR_HEARD_KICK;
 	if (word_may_be_released(word, known->out) || word_may_be_released(word, known->out_vlan0))
-		return ZFDB_BR_HEARD_KICK;
+		return ZFDB_BR_HEARD_AGAIN;
 	return ZFDB_BR_HEARD_HOST;
 }
 
