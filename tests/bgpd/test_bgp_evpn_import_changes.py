@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+import frrtest
+
+
+class TestBgpEvpnImportChanges(frrtest.TestMultiOut):
+    program = "./test_bgp_evpn_import_changes"
+
+
+for change in (
+    "the DF raises its preference",
+    "the DF lowers its preference and stays the DF",
+    "the DF gives its role to this node",
+    "the neighbor takes the role",
+    "the neighbor raises its preference and stays behind",
+    "the same preference again",
+):
+    for what in ("the role of this node", "what zebra is told", "the copy"):
+        TestBgpEvpnImportChanges.okfail("%s: %s:" % (change, what))
+for route in ("per ES", "per EVI"):
+    for what in ("zebra", "the copy"):
+        TestBgpEvpnImportChanges.okfail(
+            "another community of the A-D %s route: %s:" % (route, what)
+        )
+for what in (
+    "all routes of the neighbor gone",
+    "all routes of the neighbor back",
+    "another next hop of the ES route",
+    "the next hop of the ES route lost",
+    "the next hop of the ES route back",
+    "the stale ES route swept",
+    "the ES route refused in an update",
+):
+    TestBgpEvpnImportChanges.okfail("%s:" % what)
+for kind in ("without communities", "without a route target"):
+    for what in (
+        "an ES route %s after the segment, withdrawn",
+        "an ES route comes to be %s",
+        "an ES route that came to be %s, withdrawn",
+        "an ES route %s: the same before and after the segment",
+        "an ES route %s before the segment, withdrawn: the copy",
+        "an ES route %s before the segment, withdrawn: zebra",
+    ):
+        TestBgpEvpnImportChanges.okfail("%s:" % (what % kind))
+for change in ("a higher mobility sequence", "a color", "the same route again"):
+    for what in ("no copy is taken away", "the copy in the VPN table"):
+        TestBgpEvpnImportChanges.okfail("a host with %s: %s:" % (change, what))
+    TestBgpEvpnImportChanges.okfail("the host withdrawn:")
+for what in (
+    "an IP prefix route with VXLAN",
+    "it loses the encapsulation",
+    "it has the encapsulation again",
+    "it loses its route target and keeps a community",
+    "it loses all communities",
+    "it is withdrawn without the encapsulation",
+):
+    TestBgpEvpnImportChanges.okfail("%s:" % what)
+for change in (
+    "another import route target of the tenant",
+    "the tenant's import route target back",
+    "another import route target of the bridge domain",
+    "the bridge domain's import route target back",
+):
+    for what in ("the copies", "one walk"):
+        TestBgpEvpnImportChanges.okfail("%s: %s:" % (change, what))
+for what in ("a host", "an ES route"):
+    TestBgpEvpnImportChanges.okfail("%s in the table of another instance:" % what)
+TestBgpEvpnImportChanges.onesimple("end.")

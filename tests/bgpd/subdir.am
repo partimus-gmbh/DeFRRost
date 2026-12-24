@@ -2658,6 +2658,38 @@ nodist_tests_bgpd_test_bgp_evpn_import_walk_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_import_walk.py
 
+# what a changed EVPN route does to its copies on the way
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_import_changes
+endif
+tests_bgpd_test_bgp_evpn_import_changes_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_import_changes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_import_changes_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_import_changes_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=vpn_leak_from_vrf_withdraw \
+	-Wl,--wrap=bgp_path_info_mark_for_delete \
+	-Wl,--wrap=bgp_rd_first \
+	-Wl,--wrap=zclient_send_message \
+	# end
+tests_bgpd_test_bgp_evpn_import_changes_SOURCES = \
+	tests/bgpd/test_bgp_evpn_import_changes.c \
+	tests/bgpd/test_bgp_evpn_import_changes.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_import_changes_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_import_changes.py
+
 # the receipt of type 3 routes by their originating router's IP address
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_imet_receive
