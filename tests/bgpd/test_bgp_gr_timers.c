@@ -45,11 +45,14 @@
 #include "frrevent.h"
 #include "memory.h"
 #include "sockunion.h"
+#include "vrf.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_words.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -1041,6 +1044,9 @@ static char told[128];
 
 int __wrap_bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
 {
+	/* zebra hears nothing of an instance whose VRF it did not name */
+	if (bgp->vrf_id == VRF_UNKNOWN)
+		return BGP_GR_SUCCESS;
 	strlcat(told, disable ? " disable" : " enable", sizeof(told));
 	bgp->present_zebra_gr_state = disable ? ZEBRA_GR_DISABLE : ZEBRA_GR_ENABLE;
 	return BGP_GR_SUCCESS;
@@ -1130,6 +1136,99 @@ static void own_mode_cases(void)
 	}
 	if (!model_committed(NULL))
 		exit(1);
+}
+
+#define RED_ID 10
+
+/* An IP-VRF beside the default instance, whose mode alone is written. more: of the default one. */
+#define FOLLOWER(more)                                                                            \
+	"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\","                               \
+	"\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}]},"                           \
+	"\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"          \
+	"\"autonomous-system\":65001" MODE("restarter") more                                      \
+		"}},{"                                                                            \
+		"\"name\":\"RED\",\"linux-vrf\":\"RED\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"    \
+		"\"autonomous-system\":65001},\"frr-services:l3vpn\":{\"domain\":[{"              \
+		"\"name\":\"dc\",\"evpn\":{\"l3vni\":4000}}]}}]}"
+
+/* zebra names RED's VRF, in bgp_vrf_enable()'s order */
+static void red_named(struct bgp *bgp)
+{
+	struct vrf *vrf = vrf_get(RED_ID, "RED");
+
+	vrf_enable(vrf);
+	if (!bgp || bgp->vrf_id == vrf->vrf_id)
+		return;
+	bgp_vrf_link(bgp, vrf);
+	bgp_instance_gr_tell_zebra(bgp);
+}
+
+/* The load ends for an instance without a neighbor, as peer_unshut_after_cfg() has it. */
+static void load_ends(struct bgp *bgp)
+{
+	if (!bgp_gr_restarter(bgp))
+		return;
+	bgp_instance_gr_tell_zebra(bgp);
+	bgp_gr_peerless_start(bgp);
+	bgp_gr_waits_ask(bgp);
+}
+
+/*
+ * A tenant without a mode follows the EVPN instance over a restart, whenever
+ * zebra names its VRF: zebra hears of the restart once it can, and of the end
+ * of each table, behind which it sweeps what the bgpd before had there.
+ */
+static void follower_cases(void)
+{
+	enum named { BEFORE_THE_LOAD, BEHIND_THE_LOAD, BEHIND_A_COMMIT, NEVER };
+	static const char *const says[] = {
+		[BEFORE_THE_LOAD] = "before the load",
+		[BEHIND_THE_LOAD] = "behind the load",
+		[BEHIND_A_COMMIT] = "behind a later commit",
+		[NEVER] = "never",
+	};
+	const struct graceful_restart_info *info;
+	struct bgp *dflt, *red;
+	struct vrf *vrf;
+	char line[128];
+
+	for (enum named when = BEFORE_THE_LOAD; when <= NEVER; when++) {
+		if (when == BEFORE_THE_LOAD)
+			red_named(NULL);
+		dflt = made(FOLLOWER(""));
+		red = bgp_lookup_by_name("RED");
+		if (!red || (red->vrf_id == VRF_UNKNOWN) != (when != BEFORE_THE_LOAD)) {
+			printf("no instance of RED, or not without its VRF\n");
+			exit(1);
+		}
+		snprintfrr(line, sizeof(line), "a VRF named %s: its instance is a tenant",
+			   says[when]);
+		check(line, bgp_gr_evpn_tenant(red));
+
+		load_ends(red);
+		load_ends(dflt);
+		if (when == BEHIND_THE_LOAD)
+			red_named(red);
+		made(FOLLOWER(",\"router-id\":\"10.0.0.1\""));
+		if (when == BEHIND_A_COMMIT)
+			red_named(red);
+
+		info = &red->gr_info[AFI_IP][SAFI_UNICAST];
+		snprintfrr(line, sizeof(line), "a VRF named %s: its table has an end for zebra",
+			   says[when]);
+		check(line, info->af_enabled && info->route_sync_tier2 &&
+				    info->zebra_word.state != BGP_GR_WORD_NONE);
+		snprintfrr(line, sizeof(line), "a VRF named %s: the record at zebra", says[when]);
+		check(line, (red->present_zebra_gr_state == ZEBRA_GR_ENABLE) == (when != NEVER));
+
+		if (!model_committed(NULL))
+			exit(1);
+		vrf = vrf_lookup_by_name("RED");
+		if (vrf) {
+			vrf_disable(vrf);
+			vrf_delete(vrf);
+		}
+	}
 }
 
 #define TWO_NEIGHBORS(more, second)                                                               \
@@ -1255,6 +1354,7 @@ int main(void)
 	neighbor_cases();
 	record_cases();
 	own_mode_cases();
+	follower_cases();
 	commit_in_the_wait_cases();
 	restart_expiry_case(false, 0);
 	restart_expiry_case(false, 1);

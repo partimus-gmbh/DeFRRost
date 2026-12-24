@@ -86,6 +86,11 @@ for mode in [
 ]:
     TestBgpGrTimers.okfail("a mode of its own: %s" % mode)
 
+for when in ["before the load", "behind the load", "behind a later commit", "never"]:
+    TestBgpGrTimers.okfail("a VRF named %s: its instance is a tenant" % when)
+    TestBgpGrTimers.okfail("a VRF named %s: its table has an end for zebra" % when)
+    TestBgpGrTimers.okfail("a VRF named %s: the record at zebra" % when)
+
 for commit in [
     "the neighbor is shut",
     "the neighbor goes",
