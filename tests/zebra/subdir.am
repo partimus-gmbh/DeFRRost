@@ -926,3 +926,14 @@ tests_zebra_test_zebra_evpn_next_hop_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_next_hop.py \
 	# end
+# what zebra does about a device somebody wants protodown, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_pd
+endif
+tests_zebra_test_zebra_pd_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_pd_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_pd_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_pd_SOURCES = tests/zebra/test_zebra_pd.c zebra/zebra_pd.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_pd.py \
+	# end
