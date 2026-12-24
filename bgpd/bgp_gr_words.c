@@ -257,11 +257,11 @@ static bool evpn_replay_open(void)
 
 /*
  * The VNIs that zebra added and that a walk of ours still has to give the
- * routes received before, some at a time. A VNI that is deleted leaves the list.
+ * routes received before. A VNI that is deleted waits for none.
  */
 static size_t evpn_walk_left(void)
 {
-	return zebra_l2_vni_count(&bm->zebra_l2_vni_head);
+	return bgp_evpn_import_open(bgp_get_evpn());
 }
 
 static bool evpn_work_open(const struct bgp *bgp, afi_t afi)
