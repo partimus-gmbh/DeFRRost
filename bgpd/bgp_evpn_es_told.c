@@ -14,7 +14,7 @@
 
 struct evpn_es_vtep_told evpn_es_vtep_to_tell(const struct evpn_es_vtep_known *known)
 {
-	struct evpn_es_vtep_told told = { .there = known->active };
+	struct evpn_es_vtep_told told = { .there = known->es_route || known->active };
 
 	if (!told.there)
 		return told;
