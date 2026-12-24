@@ -327,6 +327,13 @@ static bool call_holds(void *arg, const struct zfdb_key *key, const struct zfdb_
 	return now.port && now.entered == place->entered;
 }
 
+static bool call_no_vlan(void *arg, const struct zfdb_key *key)
+{
+	const struct interface *br_if = bridge_of(key);
+
+	return br_if && IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info);
+}
+
 static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
 		      struct zfdb_br_event *send)
 {
@@ -335,8 +342,7 @@ static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_b
 	struct zfdb_br_speakers speakers = {};
 
 	if (br_if) {
-		facts.no_vlan = !key->vlan &&
-				IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info);
+		facts.no_vlan = !key->vlan && call_no_vlan(arg, key);
 		speakers = zfdb_br_speakers(br_if, key->vlan);
 		facts.gateway = zsvc_bridge_entry(key->ifindex, key->vlan, &key->mac, NULL);
 	}
@@ -413,6 +419,14 @@ static uint32_t call_send(void *arg, const struct zfdb_key *key, struct zfdb_br_
 			   wish->sticky ? " sticky" : "", wish->inactive ? " inactive" : "",
 			   todo->op.unlearn);
 	return zevpn_req_fdb_br(br_rows.req_class, key, &todo->op, todo->say, todo->n_say);
+}
+
+static bool call_own_address(void *arg, const struct zfdb_key *key)
+{
+	const struct interface *br_if = bridge_of(key);
+
+	return br_if && br_if->hw_addr_len == ETH_ALEN &&
+	       !memcmp(br_if->hw_addr, &key->mac, ETH_ALEN);
 }
 
 static bool call_keep(void *arg, const struct zfdb_key *key)
@@ -508,6 +522,8 @@ static const struct zfdb_br_calls calls = {
 	.wake = zfdb_rows_look,
 	.wake_at = call_wake_at,
 	.wish = call_wish,
+	.no_vlan = call_no_vlan,
+	.own_address = call_own_address,
 	.send = call_send,
 	.keep = call_keep,
 	.read = call_read,
