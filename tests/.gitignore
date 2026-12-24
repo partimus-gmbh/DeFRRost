@@ -99,6 +99,7 @@ frr_northbound*
 /bgpd/test_unencodable_withdraw
 /bgpd/test_bgp_nhc_nexthop
 /bgpd/test_bgp_evpn_imet_receive
+/bgpd/test_bgp_evpn_import_order
 /bgpd/test_bgp_evpn_import_walk
 /bgpd/test_bgp_evpn_nexthop
 /bgpd/test_bgp_evpn_rt2_mac

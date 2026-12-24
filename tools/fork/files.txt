@@ -64,6 +64,8 @@ bgpd/bgp_evpn_es_told.c
 bgpd/bgp_evpn_es_told.h
 bgpd/bgp_evpn_hold.c
 bgpd/bgp_evpn_hold.h
+bgpd/bgp_evpn_import.c
+bgpd/bgp_evpn_import.h
 bgpd/bgp_evpn_irb.c
 bgpd/bgp_evpn_irb.h
 bgpd/bgp_evpn_link_bind.c
@@ -290,6 +292,7 @@ tests/bgpd/test_bgp_evpn_es_no_role.c
 tests/bgpd/test_bgp_evpn_es_peers.c
 tests/bgpd/test_bgp_evpn_es_told.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
+tests/bgpd/test_bgp_evpn_import_order.c
 tests/bgpd/test_bgp_evpn_import_walk.c
 tests/bgpd/test_bgp_evpn_link_bind.c
 tests/bgpd/test_bgp_evpn_local_deferred.c

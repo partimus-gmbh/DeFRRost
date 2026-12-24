@@ -2234,6 +2234,15 @@ EXTRA_DIST += tests/bgpd/test_bgp_evpn_bd_link.py
 
 # what an EVPN route may be in an IP-VRF, every combination of the facts
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_import_order
+endif
+tests_bgpd_test_bgp_evpn_import_order_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_import_order_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_import_order_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_import_order_SOURCES = tests/bgpd/test_bgp_evpn_import_order.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_import_order.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_vrf_import
 endif
 tests_bgpd_test_bgp_evpn_vrf_import_CFLAGS = $(TESTS_CFLAGS)
