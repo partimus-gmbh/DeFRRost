@@ -270,6 +270,7 @@ frr_northbound*
 /zebra/test_evpn_fdb_turns
 /zebra/test_evpn_neigh_row
 /zebra/test_evpn_neigh_table
+/zebra/test_evpn_l3_bind
 /zebra/test_zebra_evpn_fdb_read
 /zebra/test_zebra_evpn_full
 /zebra/test_zebra_evpn_inst
