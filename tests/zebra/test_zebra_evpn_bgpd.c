@@ -774,11 +774,25 @@ ifindex_t __wrap_dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx
 	return read_now.ifindex;
 }
 
+unsigned int bridge_reads_out(void)
+{
+	const struct kernel_read *r;
+	unsigned int n = 0;
+
+	darr_foreach_p (host_reads, r)
+		n += r->op == DPLANE_OP_FDB_READ;
+	return n;
+}
+
 unsigned int host_reads_end(int err)
 {
-	unsigned int n = darr_len(host_reads);
 	const struct kernel_read *r;
 	struct zebra_dplane_ctx *ctx;
+	unsigned int n;
+
+	/* the read of a bridge goes out behind the change that asks for it */
+	zebra_settle();
+	n = darr_len(host_reads);
 
 	darr_foreach_p (host_reads, r) {
 		read_now = *r;

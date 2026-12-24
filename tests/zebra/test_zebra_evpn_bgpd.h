@@ -113,6 +113,8 @@ extern unsigned int kernel_reads_out(void);
  * well (0). How many did.
  */
 extern unsigned int host_reads_end(int err);
+/* those of them that read a bridge's MACs */
+extern unsigned int bridge_reads_out(void);
 /* zebra runs the events that are due */
 extern void zebra_settle(void);
 
