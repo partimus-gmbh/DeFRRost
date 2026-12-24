@@ -249,6 +249,26 @@ struct netlink_table {
 extern int netlink_table_read(const struct netlink_table *t);
 
 /*
+ * The same read in turns (zebra/netlink_walk.h), for a caller with other work
+ * between two of them: each asks the kernel, or takes one datagram, or hands on
+ * some entries, and none waits for the kernel. The turn that ends the read is
+ * true, with the result of netlink_table_read() in *err. The socket is the
+ * read's alone until then. Between two turns the caller takes what the kernel
+ * tells and says which rows left (netlink_table_walk_row_went()), and what it
+ * took since the read began is newer than the rows.
+ */
+struct netlink_table_walk;
+extern struct netlink_table_walk *netlink_table_walk_begin(const struct netlink_table *t);
+extern bool netlink_table_walk_turn(struct netlink_table_walk *w, bool room, int *err);
+/* The next turn hands on rows, and without room it does nothing */
+extern bool netlink_table_walk_waits(const struct netlink_table_walk *w, bool room);
+/* A row left the table */
+extern void netlink_table_walk_row_went(struct netlink_table_walk *w);
+/* zebra does not write to the table now: netlink_walk_still() */
+extern bool netlink_table_walk_still(const struct netlink_table_walk *w);
+extern void netlink_table_walk_end(struct netlink_table_walk **w);
+
+/*
  * Read a table zebra builds its state from at startup, on zns: t without
  * dp_info, seq and startup. Returns only with an answer zebra can start
  * with: true, the table was read, or false, the kernel answered with one
