@@ -341,10 +341,15 @@ static void number_cases(void)
 	segment_del(bgp);
 }
 
-/* The number where the first fragment of a segment begins. */
+/* The number where the fragment at place of a segment begins, the first is at 0. */
+static unsigned int place_start_of(const esi_t *of, unsigned int place)
+{
+	return 1 + jhash(of->val, sizeof(of->val), place) % 65535;
+}
+
 static unsigned int start_of(const esi_t *of)
 {
-	return 1 + jhash(of->val, sizeof(of->val), 0) % 65535;
+	return place_start_of(of, 0);
 }
 
 /* The segment has one ES route, under the RD of number. */
@@ -374,7 +379,7 @@ static void start_cases(void)
 	struct tree tree = { .underlay = "fabric", .router_id = "10.0.0.1", .rd = "" };
 	unsigned int start = start_of(&esi), i;
 	esi_t next = esi;
-	char leaf[64];
+	char leaf[64], rd[RD_ADDRSTRLEN];
 	struct bgp *bgp;
 
 	/* a segment that begins right behind the first one */
@@ -390,6 +395,16 @@ static void start_cases(void)
 	segment_add(bgp);
 	check("a segment alone has the number its ESI gives", es_under(bgp, &esi, start));
 	segment_del(bgp);
+
+	tree.limit = 1;
+	bgp = fresh(&tree, VTEP);
+	segment_add(bgp);
+	segment_evis_add(bgp);
+	snprintfrr(rd, sizeof(rd), "10.0.0.1:%u", place_start_of(&esi, 1));
+	check("EVI limit 1: the second part of a segment has the number its place gives",
+	      es_under(bgp, &esi, start) && routes(bgp, BGP_EVPN_AD_ROUTE, rd, NULL).n == 1);
+	segment_del(bgp);
+	tree.limit = 0;
 
 	snprintfrr(leaf, sizeof(leaf), ",\"rd\":{\"auto-index\":%u}", start);
 	tree.rd = leaf;
@@ -410,6 +425,8 @@ static void start_cases(void)
 
 static void router_id_cases(void)
 {
+	const struct prefix_rd none = {};
+	struct prefix_rd prd;
 	struct tree tree = { .underlay = "fabric", .rd = "" };
 	struct bgp *bgp;
 
@@ -419,6 +436,9 @@ static void router_id_cases(void)
 	given("no router ID is known", bgp->router_id.s_addr == INADDR_ANY);
 	check("no router ID is known: no bridge domain has a route under 0.0.0.0",
 	      routes(bgp, BGP_EVPN_IMET_ROUTE, "0.0.0.0:", NULL).n == 0);
+	check("no router ID is known: no RD is derived from a number",
+	      !form_auto_rd(bgp->router_id, 200, &prd) &&
+		      !memcmp(prd.val, none.val, sizeof(none.val)));
 	check("no router ID is known: the segment has no route",
 	      routes(bgp, BGP_EVPN_ES_ROUTE, "", NULL).n == 0 &&
 		      routes(bgp, BGP_EVPN_AD_ROUTE, "", NULL).n == 0);
