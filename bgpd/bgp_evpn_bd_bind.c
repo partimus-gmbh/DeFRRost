@@ -32,7 +32,11 @@ enum bgp_evpn_bd_bind_input bgp_evpn_bd_svi_input(enum bgp_evpn_bd_svi svi, bool
 
 enum bgp_evpn_bd_time bgp_evpn_bd_bind_time(enum bgp_evpn_bd_bind was, enum bgp_evpn_bd_bind now)
 {
-	return BGP_EVPN_BD_TIME_KEEP;
+	if (was == now)
+		return BGP_EVPN_BD_TIME_KEEP;
+	if (now == BGP_EVPN_BD_HELD)
+		return BGP_EVPN_BD_TIME_START;
+	return was == BGP_EVPN_BD_HELD ? BGP_EVPN_BD_TIME_STOP : BGP_EVPN_BD_TIME_KEEP;
 }
 
 bool bgp_evpn_bd_bind_published(enum bgp_evpn_bd_bind bind)
@@ -65,13 +69,17 @@ static void bgp_evpn_bd_leave(struct bgp_evpn_bd_bind_out *out, enum bgp_evpn_bd
  * zebra's add. A compatible one publishes: from stale, after the remote
  * routes went to the new zebra again, which holds none of them. One that
  * makes the VNI present from a state without a publication asks its
- * replay where bgpd may have dropped what zebra sent of it. An
- * incompatible one is kept and drops what follows it.
+ * replay where bgpd may have dropped what zebra sent of it. One in doubt
+ * starts no publication, and holds the one there is: it is published too,
+ * so that the VNI has the SVI's VRF and loses its link. An incompatible
+ * one is kept and drops what follows it.
  */
 static void bgp_evpn_bd_add(struct bgp_evpn_bd_bind_out *out, struct bgp_evpn_bd_bind_state state,
-			    bool compatible)
+			    enum bgp_evpn_bd_bind_input input)
 {
-	if (!compatible) {
+	bool hold = input == BGP_EVPN_BD_IN_ADD_DOUBT && bgp_evpn_bd_bind_published(state.bind);
+
+	if (input != BGP_EVPN_BD_IN_ADD_COMPATIBLE && !hold) {
 		bgp_evpn_bd_leave(out, state.bind, BGP_EVPN_BD_INCOMPATIBLE);
 		out->next.dropped = true;
 		return;
@@ -82,40 +90,46 @@ static void bgp_evpn_bd_add(struct bgp_evpn_bd_bind_out *out, struct bgp_evpn_bd
 	if ((state.bind == BGP_EVPN_BD_ABSENT || state.bind == BGP_EVPN_BD_INCOMPATIBLE) &&
 	    state.dropped)
 		bgp_evpn_bd_do(out, BGP_EVPN_BD_DO_ASK);
-	out->next.bind = BGP_EVPN_BD_PRESENT;
+	out->next.bind = hold ? BGP_EVPN_BD_HELD : BGP_EVPN_BD_PRESENT;
 }
 
 /*
- * The observation checked again. Only present and incompatible have one:
- * an incompatible one that turned compatible wants its replay, so that
- * zebra's add comes again, a present one that turned incompatible is
- * withdrawn and drops what follows it.
+ * The observation checked again. Only present, held and incompatible have
+ * one: an incompatible one that turned compatible wants its replay, so that
+ * zebra's add comes again, a published one in doubt is held, one that
+ * turned incompatible is withdrawn and drops what follows it.
  */
 static void bgp_evpn_bd_revalidate(struct bgp_evpn_bd_bind_out *out,
-				   struct bgp_evpn_bd_bind_state state, bool compatible)
+				   struct bgp_evpn_bd_bind_state state,
+				   enum bgp_evpn_bd_bind_input input)
 {
-	if (state.bind != BGP_EVPN_BD_PRESENT && state.bind != BGP_EVPN_BD_INCOMPATIBLE)
+	bool published = state.bind == BGP_EVPN_BD_PRESENT || state.bind == BGP_EVPN_BD_HELD;
+
+	if (!published && state.bind != BGP_EVPN_BD_INCOMPATIBLE)
 		return;
-	if (!compatible) {
+	if (published && input != BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE) {
+		out->next.bind = input == BGP_EVPN_BD_IN_REVALIDATE_DOUBT ? BGP_EVPN_BD_HELD
+									  : BGP_EVPN_BD_PRESENT;
+		return;
+	}
+	if (input != BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE) {
 		bgp_evpn_bd_leave(out, state.bind, BGP_EVPN_BD_INCOMPATIBLE);
 		out->next.dropped = true;
 		return;
 	}
-	if (state.bind == BGP_EVPN_BD_INCOMPATIBLE) {
-		out->next.bind = BGP_EVPN_BD_ABSENT;
-		bgp_evpn_bd_do(out, BGP_EVPN_BD_DO_WANT);
-	}
+	out->next.bind = BGP_EVPN_BD_ABSENT;
+	bgp_evpn_bd_do(out, BGP_EVPN_BD_DO_WANT);
 }
 
 /*
- * The echo of the full replay: a present VNI's subordinates the replay
+ * The echo of the full replay: a present or held VNI's subordinates the replay
  * left out go, a stale one the replay did not add is gone with the old
  * zebra.
  */
 static void bgp_evpn_bd_sync(struct bgp_evpn_bd_bind_out *out, struct bgp_evpn_bd_bind_state state,
 			     bool complete)
 {
-	if (state.bind == BGP_EVPN_BD_PRESENT)
+	if (state.bind == BGP_EVPN_BD_PRESENT || state.bind == BGP_EVPN_BD_HELD)
 		bgp_evpn_bd_do(out, complete ? BGP_EVPN_BD_DO_SWEEP_COMPLETE
 					     : BGP_EVPN_BD_DO_SWEEP_INCOMPLETE);
 	else if (state.bind == BGP_EVPN_BD_STALE)
@@ -141,7 +155,7 @@ struct bgp_evpn_bd_bind_out bgp_evpn_bd_bind_step(struct bgp_evpn_bd_bind_state 
 	case BGP_EVPN_BD_IN_ADD_COMPATIBLE:
 	case BGP_EVPN_BD_IN_ADD_DOUBT:
 	case BGP_EVPN_BD_IN_ADD_INCOMPATIBLE:
-		bgp_evpn_bd_add(&out, state, input == BGP_EVPN_BD_IN_ADD_COMPATIBLE);
+		bgp_evpn_bd_add(&out, state, input);
 		break;
 	case BGP_EVPN_BD_IN_DEL:
 		/* zebra sends nothing of a VNI it does not have: dropped stays */
@@ -150,9 +164,13 @@ struct bgp_evpn_bd_bind_out bgp_evpn_bd_bind_step(struct bgp_evpn_bd_bind_state 
 	case BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE:
 	case BGP_EVPN_BD_IN_REVALIDATE_DOUBT:
 	case BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE:
-		bgp_evpn_bd_revalidate(&out, state, input == BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE);
+		bgp_evpn_bd_revalidate(&out, state, input);
 		break;
 	case BGP_EVPN_BD_IN_TIME_OVER:
+		if (state.bind != BGP_EVPN_BD_HELD)
+			break;
+		bgp_evpn_bd_leave(&out, state.bind, BGP_EVPN_BD_INCOMPATIBLE);
+		out.next.dropped = true;
 		break;
 	case BGP_EVPN_BD_IN_ZEBRA_UP:
 		/*
