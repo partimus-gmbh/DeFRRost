@@ -38,6 +38,9 @@ struct bgp_evpn_es_frag {
 	/* frag is associated with a parent ES */
 	struct bgp_evpn_es *es;
 
+	/* Its place in the ES, the lowest one free when it was made. The first one has 0. */
+	uint32_t place;
+
 	/* Id for deriving the RD automatically for this ES fragment */
 	uint16_t rd_id;
 	/* RD for this ES fragment */

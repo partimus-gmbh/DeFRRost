@@ -1207,26 +1207,30 @@ static int bgp_evpn_type1_route_update(struct bgp *bgp, struct bgp_evpn_es *es, 
  * table and advertise these routes to peers.
  */
 
+static void bgp_evpn_frag_ead_es_route_update(struct bgp *bgp, struct bgp_evpn_es_frag *es_frag)
+{
+	struct bgp_evpn_es *es = es_frag->es;
+	struct prefix_evpn p;
+
+	if (!listcount(es_frag->es_evi_frag_list))
+		return;
+
+	build_evpn_type1_prefix(&p, BGP_EVPN_AD_ES_ETH_TAG, &es->esi, es->originator_ip);
+	p.prefix.ead_addr.frag_id = es_frag->rd_id;
+	if (bgp_evpn_type1_route_update(bgp, es, NULL, es_frag, &p))
+		flog_err(EC_BGP_EVPN_ROUTE_CREATE,
+			 "EAD-ES route creation failure for ESI %s frag %u", es->esi_str,
+			 es_frag->place);
+}
+
 static void bgp_evpn_ead_es_route_update(struct bgp *bgp,
 					 struct bgp_evpn_es *es)
 {
 	struct listnode *node;
 	struct bgp_evpn_es_frag *es_frag;
-	struct prefix_evpn p;
 
-	build_evpn_type1_prefix(&p, BGP_EVPN_AD_ES_ETH_TAG, &es->esi,
-				es->originator_ip);
-	for (ALL_LIST_ELEMENTS_RO(es->es_frag_list, node, es_frag)) {
-		if (!listcount(es_frag->es_evi_frag_list))
-			continue;
-
-		p.prefix.ead_addr.frag_id = es_frag->rd_id;
-		if (bgp_evpn_type1_route_update(bgp, es, NULL, es_frag, &p))
-			flog_err(
-				EC_BGP_EVPN_ROUTE_CREATE,
-				"EAD-ES route creation failure for ESI %s frag %u",
-				es->esi_str, es_frag->rd_id);
-	}
+	for (ALL_LIST_ELEMENTS_RO(es->es_frag_list, node, es_frag))
+		bgp_evpn_frag_ead_es_route_update(bgp, es_frag);
 }
 
 static void bgp_evpn_ead_evi_route_update(struct bgp *bgp, struct bgp_evpn_es *es,
@@ -1282,19 +1286,24 @@ void update_type1_routes_for_evi(struct bgp *bgp, struct evpn_bd *vpn)
 }
 
 /* Delete local Type-1 route */
+static void bgp_evpn_frag_ead_es_route_delete(struct bgp *bgp, struct bgp_evpn_es_frag *es_frag)
+{
+	struct bgp_evpn_es *es = es_frag->es;
+	struct prefix_evpn p;
+
+	build_evpn_type1_prefix(&p, BGP_EVPN_AD_ES_ETH_TAG, &es->esi, es->originator_ip);
+	p.prefix.ead_addr.frag_id = es_frag->rd_id;
+	bgp_evpn_mh_route_delete(bgp, es, NULL, es_frag, &p);
+}
+
 static void bgp_evpn_ead_es_route_delete(struct bgp *bgp,
 					 struct bgp_evpn_es *es)
 {
 	struct listnode *node;
 	struct bgp_evpn_es_frag *es_frag;
-	struct prefix_evpn p;
 
-	build_evpn_type1_prefix(&p, BGP_EVPN_AD_ES_ETH_TAG, &es->esi,
-				es->originator_ip);
-	for (ALL_LIST_ELEMENTS_RO(es->es_frag_list, node, es_frag)) {
-		p.prefix.ead_addr.frag_id = es_frag->rd_id;
-		bgp_evpn_mh_route_delete(bgp, es, NULL, es_frag, &p);
-	}
+	for (ALL_LIST_ELEMENTS_RO(es->es_frag_list, node, es_frag))
+		bgp_evpn_frag_ead_es_route_delete(bgp, es_frag);
 }
 
 static int bgp_evpn_ead_evi_route_delete(struct bgp *bgp, struct bgp_evpn_es *es,
@@ -2003,7 +2012,7 @@ static void bgp_evpn_es_frag_free(struct bgp_evpn_es_frag *es_frag)
 		es->es_base_frag = NULL;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-		zlog_debug("es %s frag %u free", es->esi_str, es_frag->rd_id);
+		zlog_debug("es %s frag %u free", es->esi_str, es_frag->place);
 	list_delete_node(es->es_frag_list, &es_frag->es_listnode);
 
 	/* EVIs that are advertised using the info in this fragment */
@@ -2082,9 +2091,18 @@ static void bgp_evpn_es_frag_rd_index_granted(void *object, uint16_t index)
 	bgp_evpn_ead_es_route_update(bgp, es);
 }
 
+/* the order of the fragments of an ES: their places */
+static int bgp_evpn_es_frag_cmp(void *p1, void *p2)
+{
+	const struct bgp_evpn_es_frag *a = p1, *b = p2;
+
+	return numcmp(a->place, b->place);
+}
+
 static struct bgp_evpn_es_frag *bgp_evpn_es_frag_new(struct bgp_evpn_es *es)
 {
-	struct bgp_evpn_es_frag *es_frag;
+	struct bgp_evpn_es_frag *es_frag, *other;
+	struct listnode *node;
 
 	es_frag = XCALLOC(MTYPE_BGP_EVPN_ES_FRAG, sizeof(*es_frag));
 	es_frag->es = es;
@@ -2092,6 +2110,12 @@ static struct bgp_evpn_es_frag *bgp_evpn_es_frag_new(struct bgp_evpn_es *es)
 	if (!bgp_rd_index_alloc(&es_frag->rd_id, BGP_RD_INDEX_ES_FRAG, es_frag))
 		zlog_warn("ES %s: a fragment has no RD, no RD index is free", es->esi_str);
 	bgp_evpn_es_frag_derive_rd(es_frag);
+	/* the list has them by their places: the first gap */
+	for (ALL_LIST_ELEMENTS_RO(es->es_frag_list, node, other)) {
+		if (other->place != es_frag->place)
+			break;
+		es_frag->place++;
+	}
 
 	/* EVIs that are advertised using the info in this fragment */
 	es_frag->es_evi_frag_list = list_new();
@@ -2099,10 +2123,10 @@ static struct bgp_evpn_es_frag *bgp_evpn_es_frag_new(struct bgp_evpn_es *es)
 
 	/* Link the fragment to the parent ES */
 	listnode_init(&es_frag->es_listnode, es_frag);
-	listnode_add(es->es_frag_list, &es_frag->es_listnode);
+	listnode_add_sort(es->es_frag_list, &es_frag->es_listnode);
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-		zlog_debug("es %s frag %u new", es->esi_str, es_frag->rd_id);
+		zlog_debug("es %s frag %u new", es->esi_str, es_frag->place);
 	return es_frag;
 }
 
@@ -2139,8 +2163,8 @@ static void bgp_evpn_es_frag_evi_add(struct bgp_evpn_es_evi *es_evi)
 	listnode_add(es_frag->es_evi_frag_list, &es_evi->es_frag_listnode);
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-		zlog_debug("es %s vni %d linked to frag %u", es->esi_str,
-			   es_evi->vpn->vni, es_frag->rd_id);
+		zlog_debug("es %s vni %d linked to frag %u", es->esi_str, es_evi->vpn->vni,
+			   es_frag->place);
 }
 
 /* UnLink the ES-EVI from the ES fragment */
@@ -2148,9 +2172,7 @@ static void bgp_evpn_es_frag_evi_del(struct bgp_evpn_es_evi *es_evi,
 				     bool send_ead_del_if_empty)
 {
 	struct bgp_evpn_es_frag *es_frag = es_evi->es_frag;
-	struct prefix_evpn p;
 	struct bgp_evpn_es *es;
-	struct bgp *bgp;
 
 	if (!es_frag)
 		return;
@@ -2158,8 +2180,8 @@ static void bgp_evpn_es_frag_evi_del(struct bgp_evpn_es_evi *es_evi,
 	es = es_frag->es;
 	es_evi->es_frag = NULL;
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-		zlog_debug("es %s vni %d unlinked from frag %u", es->esi_str,
-			   es_evi->vpn->vni, es_frag->rd_id);
+		zlog_debug("es %s vni %d unlinked from frag %u", es->esi_str, es_evi->vpn->vni,
+			   es_frag->place);
 
 	list_delete_node(es_frag->es_evi_frag_list, &es_evi->es_frag_listnode);
 
@@ -2168,15 +2190,10 @@ static void bgp_evpn_es_frag_evi_del(struct bgp_evpn_es_evi *es_evi,
 	 * the fragment
 	 */
 	if (send_ead_del_if_empty && !listcount(es_frag->es_evi_frag_list)) {
-		bgp = bgp_get_evpn();
-
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-			zlog_debug("es %s frag %u ead-es route delete",
-				   es->esi_str, es_frag->rd_id);
-		build_evpn_type1_prefix(&p, BGP_EVPN_AD_ES_ETH_TAG, &es->esi,
-					es->originator_ip);
-		p.prefix.ead_addr.frag_id = es_frag->rd_id;
-		bgp_evpn_mh_route_delete(bgp, es, NULL, es_frag, &p);
+			zlog_debug("es %s frag %u ead-es route delete", es->esi_str,
+				   es_frag->place);
+		bgp_evpn_frag_ead_es_route_delete(bgp_evpn_local_es_bgp(es), es_frag);
 	}
 
 	/* We don't attempt to coalesce frags that may not be full. Instead we
@@ -2264,6 +2281,7 @@ static struct bgp_evpn_es *bgp_evpn_es_new(struct bgp *bgp, const esi_t *esi)
 	es->macip_global_path_list = list_new();
 	listset_app_node_mem(es->macip_global_path_list);
 	es->es_frag_list = list_new();
+	es->es_frag_list->cmp = bgp_evpn_es_frag_cmp;
 	listset_app_node_mem(es->es_frag_list);
 
 	QOBJ_REG(es, bgp_evpn_es);
@@ -6519,27 +6537,21 @@ void bgp_evpn_mh_use_l3nhg_change(bool use)
  */
 void bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit)
 {
-	struct bgp *bgp = bgp_get_evpn();
+	struct bgp *bgp;
 	struct bgp_evpn_es *es;
 	struct bgp_evpn_es_frag *es_frag;
-	struct listnode *node, *frag_node, *frag_next;
-	struct prefix_evpn p;
+	struct listnode *node, *frag_node;
 
 	if (bgp_mh_info->evi_per_es_frag == limit)
 		return;
 
 	bgp_mh_info->evi_per_es_frag = limit;
-	if (!bgp)
-		return;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
-		build_evpn_type1_prefix(&p, BGP_EVPN_AD_ES_ETH_TAG, &es->esi, es->originator_ip);
-		for (ALL_LIST_ELEMENTS(es->es_frag_list, frag_node, frag_next, es_frag)) {
-			if (es_frag == es->es_base_frag)
-				continue;
-			p.prefix.ead_addr.frag_id = es_frag->rd_id;
-			bgp_evpn_mh_route_delete(bgp, es, NULL, es_frag, &p);
-		}
+		bgp = bgp_evpn_local_es_bgp(es);
+		for (ALL_LIST_ELEMENTS_RO(es->es_frag_list, frag_node, es_frag))
+			if (es_frag != es->es_base_frag)
+				bgp_evpn_frag_ead_es_route_delete(bgp, es_frag);
 		bgp_evpn_es_frag_evi_update_all(es, false);
 		bgp_evpn_es_frag_evi_update_all(es, true);
 		if (bgp_evpn_local_es_is_active(es))
