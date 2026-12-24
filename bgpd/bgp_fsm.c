@@ -1705,6 +1705,7 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
 	const bool first_over = gr_info->select_defer_over;
 	struct bgp_gr_awaited awaited;
+	enum bgp_gr_wait_end end;
 
 	/* the wait has ended already */
 	if (first_over && !BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi))
@@ -1717,7 +1718,14 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 	frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 1);
 
 	awaited = bgp_gr_awaited(bgp, afi, safi);
-	switch (bgp_gr_wait_end(first_over, &awaited)) {
+	end = bgp_gr_wait_end(first_over, &awaited);
+	/*
+	 * A table without a wait has no tiers. With a neighbor left to wait for it
+	 * does not end either: the load or that neighbor can still open its wait.
+	 */
+	if (end == BGP_GR_FIRST_TIER_ENDS && !gr_info->af_enabled)
+		return;
+	switch (end) {
 	case BGP_GR_WAIT_GOES_ON:
 		return;
 	case BGP_GR_FIRST_TIER_ENDS:

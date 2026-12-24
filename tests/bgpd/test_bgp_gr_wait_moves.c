@@ -11,6 +11,7 @@
  *
  * - no wait is open, or counts as one that can still open, without an end of its
  *   own: a timer or a selection that runs;
+ * - a table with a neighbor to wait for does not end in front of the load;
  * - a commit about something else changes nothing;
  * - a commit that moves the wait to a neighbor that owes End-of-RIB leaves the
  *   tenant waiting for it, unless the startup is over and the table never waited;
@@ -41,6 +42,8 @@ enum fault {
 	NO_COMMIT_MOVES,
 	/* nobody looks when a neighbor goes outside a commit */
 	DEPARTURE_UNSEEN,
+	/* a table that never opened ends with a neighbor left to wait for */
+	UNOPENED_ENDS,
 	FAULTS,
 };
 
@@ -61,6 +64,8 @@ struct instance {
 	bool restarter;
 	/* another family of it has not ended: opened with a timer, or not */
 	bool other_waits, other_timer;
+	/* a neighbor with that family alone has a session */
+	bool other_up;
 	/* its neighbor with the family, and one that is not written */
 	bool neighbor, dynamic, up, owes;
 	/* a session came while a wait could open */
@@ -92,7 +97,8 @@ enum event_kind {
 	SECOND_TIMER = FIRST_TIMER + INSTANCES,
 	SELECTED = SECOND_TIMER + INSTANCES,
 	OTHER_FAMILY_ENDS = SELECTED + INSTANCES,
-	EVENTS = OTHER_FAMILY_ENDS + INSTANCES,
+	OTHER_SESSION = OTHER_FAMILY_ENDS + INSTANCES,
+	EVENTS = OTHER_SESSION + INSTANCES,
 };
 
 static struct world w;
@@ -137,12 +143,12 @@ static struct bgp_gr_awaited awaited(int i)
 {
 	const struct instance *in = &m.i[i];
 	const enum bgp_gr_distance distance = distance_of(in);
-	struct bgp_gr_awaited a = {};
+	struct bgp_gr_awaited a = { .heard = in->other_up };
 
 	if (!in->neighbor && !in->dynamic)
 		return a;
 	if (!in->owes) {
-		a.heard = in->up;
+		a.heard |= in->up;
 		return a;
 	}
 	a.direct = distance == BGP_GR_DIRECT;
@@ -191,7 +197,7 @@ static void ends_look(void)
 		m.window = false;
 }
 
-/* bgp_gr_table_go_on() of a table without routes left */
+/* bgp_gr_table_step() of a table without routes left */
 static void go_on(int i)
 {
 	const struct bgp_gr_awaited a = awaited(i);
@@ -199,9 +205,8 @@ static void go_on(int i)
 
 	t->first_run &= !t->first_over;
 	if (!t->second_over && !t->second_run) {
-		if (bgp_gr_wait_end(true, &a) == BGP_GR_WAIT_GOES_ON)
-			(void)opens(BGP_GR_OPENER_SECOND_TIER, i);
-		else
+		if (bgp_gr_wait_end(true, &a) != BGP_GR_WAIT_GOES_ON ||
+		    !opens(BGP_GR_OPENER_SECOND_TIER, i))
 			t->second_over = true;
 	}
 	t->complete |= t->first_over && t->second_over && (t->opened || !can_open(i));
@@ -220,9 +225,14 @@ static void check(int i)
 	case BGP_GR_WAIT_GOES_ON:
 		return;
 	case BGP_GR_FIRST_TIER_ENDS:
+		if (!t->opened && fault != UNOPENED_ENDS)
+			return;
 		t->first_run = false;
-		(void)opens(BGP_GR_OPENER_SECOND_TIER, i);
 		t->first_over = true;
+		if (opens(BGP_GR_OPENER_SECOND_TIER, i))
+			return;
+		t->second_over = true;
+		go_on(i);
 		return;
 	case BGP_GR_WAIT_ENDS:
 		t->first_run = t->second_run = false;
@@ -261,7 +271,8 @@ static bool happens(unsigned int event)
 	struct table *t = &in->t;
 
 	static_assert(!(COMMIT_RESTARTER % INSTANCES), "an event and its instance");
-	if (event != LOAD_ENDS && !m.loaded)
+	/* the sessions of an instance do not wait for a load that comes later */
+	if (event != LOAD_ENDS && event < OTHER_FAMILY_ENDS && !m.loaded)
 		return false;
 	if (event == LOAD_ENDS) {
 		if (m.loaded)
@@ -341,11 +352,17 @@ static bool happens(unsigned int event)
 			return false;
 		t->selecting = false;
 		go_on(i);
-	} else {
+	} else if (event < OTHER_SESSION) {
 		if (!in->other_waits || !in->other_timer)
 			return false;
 		in->other_waits = false;
 		ends_look();
+	} else {
+		/* with bgpd -K no neighbor starts before the load */
+		if (!in->other_waits || in->other_up || !can_open(i) || (w.daemon && !m.loaded))
+			return false;
+		in->other_up = in->other_timer = true;
+		check(i);
 	}
 	return true;
 }
@@ -383,6 +400,10 @@ static const char *wrong_behind(unsigned int event, const struct model *before)
 
 	if (!wait_has_an_end())
 		return "a wait without an end";
+	for (int i = 0; i < INSTANCES; i++)
+		if (!m.loaded && m.i[i].restarter && m.i[i].neighbor && m.i[i].owes &&
+		    !m.i[i].t.opened && !can_open(i))
+			return "a table ended in front of the load, with a neighbor to wait for";
 	if (event == COMMIT_ELSEWHERE && memcmp(before, &m, sizeof(m)))
 		return "a commit about something else changes a wait";
 	if ((event == COMMIT_ROLE || (event >= COMMIT_NEIGHBOR && event < RANGE_NEIGHBOR)) &&
@@ -539,6 +560,7 @@ int main(void)
 		[EVERY_COMMIT_MOVES] = "every commit is a move",
 		[NO_COMMIT_MOVES] = "no commit is a move",
 		[DEPARTURE_UNSEEN] = "nobody sees a neighbor go",
+		[UNOPENED_ENDS] = "a table that never opened ends for a multihop neighbor",
 	};
 	static const char *const how_far[] = {
 		[BGP_GR_DIRECT] = "direct",

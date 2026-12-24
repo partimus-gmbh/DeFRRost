@@ -5225,7 +5225,7 @@ static bool bgp_gr_table_step(struct bgp *bgp, afi_t afi, safi_t safi)
 	    !gr_info->select_defer_over_tier2) {
 		const struct bgp_gr_awaited left = bgp_gr_awaited(bgp, afi, safi);
 
-		if (bgp_gr_wait_end(true, &left) == BGP_GR_WAIT_GOES_ON)
+		if (gr_info->af_enabled && bgp_gr_wait_end(true, &left) == BGP_GR_WAIT_GOES_ON)
 			bgp_start_tier2_deferral_timer(bgp, afi, safi);
 		else
 			gr_info->select_defer_over_tier2 = true;

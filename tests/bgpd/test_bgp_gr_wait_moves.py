@@ -20,5 +20,6 @@ for fault in [
     "every commit is a move",
     "no commit is a move",
     "nobody sees a neighbor go",
+    "a table that never opened ends for a multihop neighbor",
 ]:
     TestBgpGrWaitMoves.okfail("the checks find it when %s" % fault)

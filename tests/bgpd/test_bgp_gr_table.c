@@ -54,7 +54,8 @@ static void wait_opens_table(void)
 		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_NEIGHBOR, &w) ==
 		      (!(bits & 4) && (bits & (1 | 2)) != (1 | 2));
 		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_EVPN_WAIT, &w) == !(bits & (1 | 64));
-		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_SECOND_TIER, &w) == !(bits & (8 | 16 | 32));
+		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_SECOND_TIER, &w) ==
+		      ((bits & (1 | 8 | 16 | 32)) == 1);
 		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_EVPN_ROLE, &w) ==
 		      ((bits & (1 | 4 | 1024)) == 1024);
 		ok &= bgp_gr_wait_opens(BGP_GR_OPENER_EVPN_MOVE, &w) ==

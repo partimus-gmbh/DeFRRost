@@ -130,6 +130,7 @@ static void instance_end_case(const char *name, enum armed which)
 		arm(bgp, &gr_info->t_select_deferral);
 		break;
 	case SELECT_DEFERRAL_TIER2:
+		gr_info->af_enabled = true;
 		bgp_start_tier2_deferral_timer(bgp, AFI_IP, SAFI_UNICAST);
 		break;
 	case ROUTE_SELECT:
@@ -301,6 +302,8 @@ static void other_instance_case(void)
 		printf("no view\n");
 		exit(1);
 	}
+	gr_info->af_enabled = true;
+	view->gr_info[AFI_IP][SAFI_UNICAST].af_enabled = true;
 	bgp_start_tier2_deferral_timer(bgp, AFI_IP, SAFI_UNICAST);
 	bgp_start_tier2_deferral_timer(view, AFI_IP, SAFI_UNICAST);
 	if (!model_committed(BGP(WAITS_FOR_ONE)))

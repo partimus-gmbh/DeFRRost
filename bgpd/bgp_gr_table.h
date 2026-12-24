@@ -132,7 +132,8 @@ struct bgp_gr_wait {
 };
 
 /*
- * Whether the wait opens, for the second tier whether its timer starts. A tier
+ * Whether the wait opens, for the second tier whether its timer starts: that one
+ * is a part of a wait that opened. A tier
  * that has ended does not open again: no neighbor sends another End-of-RIB
  * that would end it. A table that ended without a wait can still open one.
  *
