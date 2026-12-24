@@ -21,6 +21,7 @@
 #include "frrevent.h"
 #include "log.h"
 #include "memory.h"
+#include "mgmt_be_client.h"
 #include "lib_vty.h"
 #include "hash.h"
 #include "queue.h"
@@ -10363,6 +10364,14 @@ static void bgp_config_finish(struct event *t)
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
 		hook_call(bgp_config_end, bgp);
+	bgp_gr_vrfs_look();
+}
+
+/* mgmtd was late: a load can have ended before its first configuration came */
+static int bgp_config_arrived(void)
+{
+	bgp_gr_vrfs_look();
+	return 0;
 }
 
 static void bgp_config_end_timeout(struct event *t)
@@ -10469,6 +10478,7 @@ void bgp_vty_init(void)
 	cmd_variable_handler_register(bgp_var_peergroup);
 
 	cmd_init_config_callbacks(bgp_config_start, bgp_config_end, bgp_config_end);
+	hook_register(mgmt_be_client_config_arrived, bgp_config_arrived);
 
 	/*
 	 * "bgp local-mac" hidden commands: an action that stores nothing

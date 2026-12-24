@@ -3580,6 +3580,7 @@ static void bgp_zebra_connected(struct zclient *zclient)
 			bgp_zebra_announce_table(bgp, afi, safi);
 		}
 	}
+	bgp_gr_vrfs_look();
 	bgp_gr_words_ask();
 
 	/*
