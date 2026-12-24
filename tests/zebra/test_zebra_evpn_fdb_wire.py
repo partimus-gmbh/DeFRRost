@@ -370,6 +370,7 @@ for case in [
     "bridge, the set takes over again before the answer",
     "bridge, its next word goes behind the answer",
     "bridge, the entry stands",
+    "bridge, the MAC leaves the bridge's list of addresses",
     "bridge, somebody deletes it and it is refused",
     "bridge, another row beneath, the refused put waits",
     "bridge, the entry is to go once more",

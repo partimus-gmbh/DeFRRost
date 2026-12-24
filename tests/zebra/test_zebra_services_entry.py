@@ -170,13 +170,20 @@ TestZebraServicesEntry.okfail("it is still waited for")
 TestZebraServicesEntry.okfail("the late answer counts")
 TestZebraServicesEntry.okfail("nothing is waited for")
 TestZebraServicesEntry.okfail("a set that serves goes: the entry is as the node")
+TestZebraServicesEntry.okfail("a set that serves goes: its entry is still looked after")
 TestZebraServicesEntry.okfail("a set that serves goes: no entry is left")
 TestZebraServicesEntry.okfail("a set that serves goes: nothing is left to know")
 TestZebraServicesEntry.okfail("a set that stands by goes: the entry is as the node")
+TestZebraServicesEntry.okfail(
+    "a set that stands by goes: its entry is still looked after"
+)
 TestZebraServicesEntry.okfail("a set that stands by goes: no entry is left")
 TestZebraServicesEntry.okfail("a set that stands by goes: nothing is left to know")
 TestZebraServicesEntry.okfail(
     "a set that stands by goes, the bridge's address: the entry is as the node"
+)
+TestZebraServicesEntry.okfail(
+    "a set that stands by goes, the bridge's address: its entry is still looked after"
 )
 TestZebraServicesEntry.okfail(
     "a set that stands by goes, the bridge's address: the bridge has the entry of its address"
@@ -186,6 +193,9 @@ TestZebraServicesEntry.okfail(
 )
 TestZebraServicesEntry.okfail(
     "a set that serves goes, the bridge's address: the entry is as the node"
+)
+TestZebraServicesEntry.okfail(
+    "a set that serves goes, the bridge's address: its entry is still looked after"
 )
 TestZebraServicesEntry.okfail(
     "a set that serves goes, the bridge's address: the bridge has the entry of its address"
@@ -205,3 +215,8 @@ TestZebraServicesEntry.okfail(
     "the bridge began to filter while zebra was away, vrrp sets"
 )
 TestZebraServicesEntry.okfail("the bridge no longer filters by VLAN, vrrp sets")
+TestZebraServicesEntry.okfail("the bridge begins to filter by VLAN, IPv6 vrrp sets")
+TestZebraServicesEntry.okfail(
+    "the bridge began to filter while zebra was away, IPv6 vrrp sets"
+)
+TestZebraServicesEntry.okfail("the bridge no longer filters by VLAN, IPv6 vrrp sets")

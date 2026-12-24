@@ -1315,8 +1315,8 @@ static void row_told(struct interface *port, const char *marks)
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 	bool is_static = strstr(marks, "static");
 
-	dplane_ctx_set_op(ctx, strmatch(marks, "gone") ? DPLANE_OP_NEIGH_DELETE
-						       : DPLANE_OP_NEIGH_INSTALL);
+	dplane_ctx_set_op(ctx, strstr(marks, "gone") ? DPLANE_OP_NEIGH_DELETE
+						     : DPLANE_OP_NEIGH_INSTALL);
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
 	dplane_ctx_set_ifindex(ctx, port->ifindex);
 	dplane_ctx_mac_set_addr(ctx, &addr);
@@ -1325,6 +1325,10 @@ static void row_told(struct interface *port, const char *marks)
 	dplane_ctx_mac_set_dp_watched(ctx, is_static || strstr(marks, "watched"));
 	dplane_ctx_mac_set_local_inactive(ctx, strstr(marks, "inactive"));
 	dplane_ctx_mac_set_of_read(ctx, strstr(marks, "read"));
+	if (strstr(marks, "permanent"))
+		dplane_ctx_mac_set_ndm_state(ctx, NUD_PERMANENT);
+	if (strstr(marks, "self"))
+		dplane_ctx_mac_set_ndm_flags(ctx, NTF_SELF);
 	zebra_neigh_dplane_update(ctx);
 	dplane_ctx_fini(&ctx);
 }
@@ -2574,9 +2578,11 @@ static void br_gateway(void)
 	holds("its next word goes behind the answer", n_asked == 1);
 	check_br("the entry stands", "br net, no own entry, br net, own entry", "remote",
 		 "settled");
+	row_told(br, "gone permanent self");
+	check_br("the MAC leaves the bridge's list of addresses", "", "remote", "settled");
 	own_refuses = ENOSPC;
 	own_entry = false;
-	zfdb_gw_entry_heard(br, br_vlan, &addr, false);
+	row_told(br, "gone permanent");
 	check_br("somebody deletes it and it is refused", "br net, own entry", "remote", "hold");
 	own_refuses = 0;
 	kept_route(7, ZEBRA_MACIP_TYPE_STICKY);

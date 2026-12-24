@@ -154,9 +154,10 @@ void __wrap_zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct 
 
 /* ---- bridge domains on a bridge ---- */
 
-#define HANDLE (ZEBRA_TC_SVC_HANDLE_MIN | 0x10a)
-#define VNI    1010
-#define VLAN   10
+#define HANDLE	(ZEBRA_TC_SVC_HANDLE_MIN | 0x10a)
+#define HANDLE6 (ZEBRA_TC_SVC_HANDLE_MIN | 0x20a)
+#define VNI	1010
+#define VLAN	10
 
 static struct interface *bridge, *svi;
 static struct zsvc_vpls *vpls;
@@ -348,10 +349,12 @@ static struct {
 	struct zsvc_vpls *vpls;
 	struct interface *svi;
 	struct interface *dev;
-	/* its set's address on either device */
+	/* its set's address on either device, of the family of the case and of both */
 	struct connected *addrs[2];
+	struct connected *addrs4[2], *addrs6[2];
 } bds[N_BDS];
 static const struct ethaddr plain_mac = { { 0x02, 0x00, 0x00, 0x00, 0x20, 0x0a } };
+static const struct ethaddr vrrp_mac6 = { { 0x00, 0x00, 0x5e, 0x00, 0x02, 0x0a } };
 
 /* a case, and what the kernel has in it */
 static struct {
@@ -359,6 +362,7 @@ static struct {
 	unsigned int n;
 	/* the sets are vrrp sets, not external-vrrp ones */
 	bool vrrp;
+	int family;
 	/* the filter on the bridge is one of an earlier zebra */
 	bool left;
 	/* the SVI of the second bridge domain comes later */
@@ -534,7 +538,7 @@ static bool elects(unsigned int bd, bool master)
 	};
 	const struct zsvc_vrrp_inst *inst;
 
-	zsvc_vrrp_key(&st.key, set, AF_INET);
+	zsvc_vrrp_key(&st.key, set, kernel.family);
 	inst = zsvc_vrrp_inst_find(&st.key);
 	if (!inst || !inst->bind.bound)
 		return false;
@@ -603,7 +607,8 @@ static void vrrp_serves(void)
 	char why[160];
 
 	for (unsigned int i = 0; i < kernel.n && kernel.vrrp; i++) {
-		bool on = zsvc_vrrp_master(&bds[i].vpls->anycasts[0], AF_INET, why, sizeof(why));
+		bool on = zsvc_vrrp_master(&bds[i].vpls->anycasts[0], kernel.family, why,
+					   sizeof(why));
 
 		if (on != kernel.serves[i])
 			kernel.constant[i] = false;
@@ -810,12 +815,15 @@ struct start {
 	bool vrrp;
 	/* it has filtered, now it ends that */
 	bool back;
+	bool ipv6;
 };
 
 /* The kernel and zebra as they are when the bridge begins to filter */
 static void begin(const struct start *s)
 {
-	uint32_t handle = zsvc_mac_vrrp(s->mac) ? HANDLE : ZSVC_TC_HANDLE_OTHER;
+	uint32_t handle = !zsvc_mac_vrrp(s->mac) ? ZSVC_TC_HANDLE_OTHER
+			  : s->ipv6		 ? HANDLE6
+						 : HANDLE;
 
 	services_reset();
 	memset(&kernel, 0, sizeof(kernel));
@@ -824,11 +832,17 @@ static void begin(const struct start *s)
 	kernel.left = s->left;
 	kernel.late = s->late;
 	kernel.vrrp = s->vrrp;
+	kernel.family = s->ipv6 ? AF_INET6 : AF_INET;
 	UNSET_FLAG(((struct zebra_if *)on_bridge->info)->flags, ZIF_FLAG_PROTODOWN);
 	memcpy(on_bridge->hw_addr, s->mac, ETH_ALEN);
 	for (unsigned int i = 0; i < N_BDS; i++) {
 		memcpy(bds[i].dev->hw_addr, s->mac, ETH_ALEN);
+		bds[i].addrs[0] = s->ipv6 ? bds[i].addrs6[0] : bds[i].addrs4[0];
+		bds[i].addrs[1] = s->ipv6 ? bds[i].addrs6[1] : bds[i].addrs4[1];
+		bds[i].vpls->anycasts[0].has4 = !s->ipv6;
+		bds[i].vpls->anycasts[0].has6 = s->ipv6;
 		bds[i].vpls->anycasts[0].mac4 = *s->mac;
+		bds[i].vpls->anycasts[0].mac6 = *s->mac;
 		bds[i].vpls->anycasts[0].redundancy = s->vrrp ? ZSVC_VRRP : ZSVC_EXTERNAL_VRRP;
 		bds[i].vpls->external_sets = i < s->n && !s->vrrp;
 		bds[i].vpls->vrrp_sets = i < s->n && s->vrrp;
@@ -967,6 +981,19 @@ static void entry_steps(void)
 }
 
 /* The set goes: nobody asks for the entry any more */
+/* Whether zebra still looks at the devices when no set is configured any more */
+static bool sets_gone_used(void)
+{
+	const uint external = zsvc_external_count, vrrp = zsvc_vrrp_count;
+	bool used;
+
+	zsvc_external_count = zsvc_vrrp_count = 0;
+	used = zsvc_irb_devices_used();
+	zsvc_external_count = external;
+	zsvc_vrrp_count = vrrp;
+	return used == (zfdb_gw_count() || darr_len(zsvc_kobjs) || darr_len(zsvc_deliveries));
+}
+
 static void set_goes(const char *name, bool serving, bool own_address)
 {
 	const struct start s = { &addr, 1, serving };
@@ -981,6 +1008,9 @@ static void set_goes(const char *name, bool serving, bool own_address)
 	snprintfrr(what, sizeof(what), "%s: the entry is as the node", name);
 	say(what, kernel.entries[0] == serving && zfdb_gw_count() == 1);
 	bds[0].vpls->external_sets = 0;
+	pass();
+	snprintfrr(what, sizeof(what), "%s: its entry is still looked after", name);
+	say(what, zfdb_gw_count() == (serving != own_address) && sets_gone_used());
 	work();
 	work();
 	snprintfrr(what, sizeof(what), "%s: %s", name,
@@ -1203,9 +1233,9 @@ static bool walk(const struct start *s, unsigned long *n_walks)
 	}
 }
 
-static void filtering_changes(bool left, bool vrrp, bool back, const char *name)
+static void filtering_changes(bool left, bool vrrp, bool back, bool ipv6, const char *name)
 {
-	const struct ethaddr *const macs[] = { &addr, &plain_mac };
+	const struct ethaddr *const macs[] = { ipv6 ? &vrrp_mac6 : &addr, &plain_mac };
 	unsigned long n_walks = 0;
 	bool ok = true;
 
@@ -1214,7 +1244,7 @@ static void filtering_changes(bool left, bool vrrp, bool back, const char *name)
 			for (unsigned int serving = 0; serving < 1u << n; serving++)
 				for (unsigned int late = 0; late < (back ? 1 : n); late++) {
 					const struct start s = {
-						macs[m], n, serving, left, late, vrrp, back,
+						macs[m], n, serving, left, late, vrrp, back, ipv6,
 					};
 
 					/* no virtual router outlives zebra */
@@ -1232,6 +1262,15 @@ static struct connected *address_new(struct interface *ifp, uint8_t last)
 	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
 	p.u.prefix4.s_addr = htonl(0x0a000000 | last);
+	return connected_add_by_prefix(ifp, &p, NULL);
+}
+
+static struct connected *address6_new(struct interface *ifp, uint8_t last)
+{
+	struct prefix p = { .family = AF_INET6, .prefixlen = IPV6_MAX_BITLEN };
+
+	inet_pton(AF_INET6, "2001:db8::", &p.u.prefix6);
+	p.u.prefix6.s6_addr[15] = last;
 	return connected_add_by_prefix(ifp, &p, NULL);
 }
 
@@ -1257,14 +1296,16 @@ static void bds_new(void)
 		snprintfrr(name, sizeof(name), "gw1%u", i);
 		bds[i].dev = dev_new(name, ZEBRA_IF_MACVLAN, bds[i].svi);
 		bds[i].dev->hw_addr_len = ETH_ALEN;
-		bds[i].addrs[0] = address_new(on_bridge, 1 + i);
-		bds[i].addrs[1] = address_new(bds[i].dev, 1 + i);
+		bds[i].addrs4[0] = address_new(on_bridge, 1 + i);
+		bds[i].addrs4[1] = address_new(bds[i].dev, 1 + i);
+		bds[i].addrs6[0] = address6_new(on_bridge, 1 + i);
+		bds[i].addrs6[1] = address6_new(bds[i].dev, 1 + i);
 
 		set->vpls = bds[i].vpls;
 		strlcpy(set->name, "own", sizeof(set->name));
-		set->has4 = true;
 		set->redundancy = ZSVC_EXTERNAL_VRRP;
-		*darr_append(set->addr4) = bds[i].addrs[0]->address->u.prefix4;
+		*darr_append(set->addr4) = bds[i].addrs4[0]->address->u.prefix4;
+		*darr_append(set->addr6) = bds[i].addrs6[0]->address->u.prefix6;
 		strlcpy(bds[i].vpls->domains[0].name, "fabric",
 			sizeof(bds[i].vpls->domains[0].name));
 		zsvc_external_count++;
@@ -1306,13 +1347,22 @@ int main(int argc, char **argv)
 	/* each refusal of the many below is a warning */
 	zlog_startup_end();
 	one_svi();
-	filtering_changes(false, false, false, "the bridge begins to filter by VLAN");
-	filtering_changes(true, false, false, "the bridge began to filter while zebra was away");
-	filtering_changes(false, false, true, "the bridge no longer filters by VLAN");
-	filtering_changes(false, true, false, "the bridge begins to filter by VLAN, vrrp sets");
-	filtering_changes(true, true, false,
+	filtering_changes(false, false, false, false, "the bridge begins to filter by VLAN");
+	filtering_changes(true, false, false, false,
+			  "the bridge began to filter while zebra was away");
+	filtering_changes(false, false, true, false, "the bridge no longer filters by VLAN");
+	filtering_changes(false, true, false, false,
+			  "the bridge begins to filter by VLAN, vrrp sets");
+	filtering_changes(true, true, false, false,
 			  "the bridge began to filter while zebra was away, vrrp sets");
-	filtering_changes(false, true, true, "the bridge no longer filters by VLAN, vrrp sets");
+	filtering_changes(false, true, true, false,
+			  "the bridge no longer filters by VLAN, vrrp sets");
+	filtering_changes(false, true, false, true,
+			  "the bridge begins to filter by VLAN, IPv6 vrrp sets");
+	filtering_changes(true, true, false, true,
+			  "the bridge began to filter while zebra was away, IPv6 vrrp sets");
+	filtering_changes(false, true, true, true,
+			  "the bridge no longer filters by VLAN, IPv6 vrrp sets");
 	/* the interfaces and what the services queued stay */
 	_exit(failed);
 }
