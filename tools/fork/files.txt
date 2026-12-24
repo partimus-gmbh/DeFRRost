@@ -370,6 +370,7 @@ tests/bgpd/test_bgp_vty_return.c
 tests/bgpd/test_bgp_zebra_assoc.c
 tests/bgpd/test_bgp_zebra_assoc_model.c
 tests/bgpd/test_bgp_zebra_slot.c
+tests/bgpd/test_bgp_zebra_slot_late.c
 tests/bgpd/test_bmp_fanq.c
 tests/bgpd/test_rmap_set_words.c
 tests/fuzz/bgp_world.c
