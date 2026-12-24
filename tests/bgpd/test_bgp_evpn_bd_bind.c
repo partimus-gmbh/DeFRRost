@@ -34,20 +34,21 @@ struct node {
 };
 
 static const char *const bind_names[BINDS] = {
-	[BGP_EVPN_BD_ABSENT] = "absent",
-	[BGP_EVPN_BD_PRESENT] = "present",
-	[BGP_EVPN_BD_INCOMPATIBLE] = "incompatible",
-	[BGP_EVPN_BD_STALE] = "stale",
-	[BGP_EVPN_BD_ENDED] = "ended",
+	[BGP_EVPN_BD_ABSENT] = "absent", [BGP_EVPN_BD_PRESENT] = "present",
+	[BGP_EVPN_BD_HELD] = "held",	 [BGP_EVPN_BD_INCOMPATIBLE] = "incompatible",
+	[BGP_EVPN_BD_STALE] = "stale",	 [BGP_EVPN_BD_ENDED] = "ended",
 };
 
 static const char *const input_names[INPUTS] = {
 	[BGP_EVPN_BD_IN_MADE] = "made",
 	[BGP_EVPN_BD_IN_ADD_COMPATIBLE] = "add(compatible)",
+	[BGP_EVPN_BD_IN_ADD_DOUBT] = "add(doubt)",
 	[BGP_EVPN_BD_IN_ADD_INCOMPATIBLE] = "add(incompatible)",
 	[BGP_EVPN_BD_IN_DEL] = "del",
 	[BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE] = "revalidate(compatible)",
+	[BGP_EVPN_BD_IN_REVALIDATE_DOUBT] = "revalidate(doubt)",
 	[BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE] = "revalidate(incompatible)",
+	[BGP_EVPN_BD_IN_TIME_OVER] = "time over",
 	[BGP_EVPN_BD_IN_ZEBRA_UP] = "zebra up",
 	[BGP_EVPN_BD_IN_SYNC_COMPLETE] = "sync(complete)",
 	[BGP_EVPN_BD_IN_SYNC_INCOMPLETE] = "sync(incomplete)",
@@ -58,7 +59,7 @@ static const char *const input_names[INPUTS] = {
 };
 
 /*
- * The table, by input and by the binding before (absent, present,
+ * The table, by input and by the binding before (absent, present, held,
  * incompatible, stale): the binding after, what dropped becomes (k kept,
  * s set, c cleared) and the actions in order (P publish, R reinstall,
  * U unpublish, E recall, A ask, a ask where dropped was set, W want, S sweep with
@@ -72,6 +73,7 @@ struct cell {
 
 #define AB BGP_EVPN_BD_ABSENT
 #define PR BGP_EVPN_BD_PRESENT
+#define HE BGP_EVPN_BD_HELD
 #define IC BGP_EVPN_BD_INCOMPATIBLE
 #define ST BGP_EVPN_BD_STALE
 #define EN BGP_EVPN_BD_ENDED
@@ -80,53 +82,81 @@ static const struct cell table[INPUTS][BGP_EVPN_BD_ENDED] = {
 	/* made: only from the zero value, see refusals */
 	[BGP_EVPN_BD_IN_MADE] = { { AB, 's', "W" },
 				  { PR, 'k', "" },
+				  { HE, 'k', "" },
 				  { IC, 'k', "" },
 				  { ST, 'k', "" } },
 	[BGP_EVPN_BD_IN_ADD_COMPATIBLE] = { { PR, 'k', "Pa" },
 					    { PR, 'k', "P" },
+					    { PR, 'k', "P" },
 					    { PR, 'k', "Pa" },
 					    { PR, 'k', "RP" } },
+	[BGP_EVPN_BD_IN_ADD_DOUBT] = { { IC, 's', "" },
+				       { HE, 'k', "P" },
+				       { HE, 'k', "P" },
+				       { IC, 's', "" },
+				       { HE, 'k', "RP" } },
 	[BGP_EVPN_BD_IN_ADD_INCOMPATIBLE] = { { IC, 's', "" },
+					      { IC, 's', "UE" },
 					      { IC, 's', "UE" },
 					      { IC, 's', "" },
 					      { IC, 's', "UE" } },
 	[BGP_EVPN_BD_IN_DEL] = { { AB, 'k', "" },
 				 { AB, 'k', "UE" },
+				 { AB, 'k', "UE" },
 				 { AB, 'k', "" },
 				 { AB, 'k', "UE" } },
 	[BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE] = { { AB, 'k', "" },
 						   { PR, 'k', "" },
+						   { PR, 'k', "" },
 						   { AB, 'k', "W" },
 						   { ST, 'k', "" } },
+	[BGP_EVPN_BD_IN_REVALIDATE_DOUBT] = { { AB, 'k', "" },
+					      { HE, 'k', "" },
+					      { HE, 'k', "" },
+					      { IC, 's', "" },
+					      { ST, 'k', "" } },
 	[BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE] = { { AB, 'k', "" },
+						     { IC, 's', "UE" },
 						     { IC, 's', "UE" },
 						     { IC, 's', "" },
 						     { ST, 'k', "" } },
+	[BGP_EVPN_BD_IN_TIME_OVER] = { { AB, 'k', "" },
+				       { PR, 'k', "" },
+				       { IC, 's', "UE" },
+				       { IC, 'k', "" },
+				       { ST, 'k', "" } },
 	[BGP_EVPN_BD_IN_ZEBRA_UP] = { { AB, 's', "" },
+				      { ST, 's', "" },
 				      { ST, 's', "" },
 				      { AB, 's', "" },
 				      { ST, 's', "" } },
 	[BGP_EVPN_BD_IN_SYNC_COMPLETE] = { { AB, 'k', "" },
 					   { PR, 'k', "S" },
+					   { HE, 'k', "S" },
 					   { IC, 'k', "" },
 					   { AB, 'k', "UE" } },
 	[BGP_EVPN_BD_IN_SYNC_INCOMPLETE] = { { AB, 'k', "" },
 					     { PR, 'k', "S" },
+					     { HE, 'k', "S" },
 					     { IC, 'k', "" },
 					     { AB, 'k', "UE" } },
 	[BGP_EVPN_BD_IN_SENT] = { { AB, 'c', "" },
 				  { PR, 'c', "" },
+				  { HE, 'c', "" },
 				  { IC, 'c', "" },
 				  { ST, 'c', "" } },
 	[BGP_EVPN_BD_IN_COVERED] = { { AB, 'c', "" },
 				     { PR, 'c', "" },
+				     { HE, 'c', "" },
 				     { IC, 'c', "" },
 				     { ST, 'c', "" } },
 	[BGP_EVPN_BD_IN_NEW_INCARNATION] = { { AB, 'k', "" },
 					     { AB, 'k', "E" },
+					     { AB, 'k', "E" },
 					     { AB, 'k', "" },
 					     { AB, 'k', "E" } },
 	[BGP_EVPN_BD_IN_RETIRE] = { { EN, 'k', "F" },
+				    { EN, 'k', "UEF" },
 				    { EN, 'k', "UEF" },
 				    { EN, 'k', "F" },
 				    { EN, 'k', "UEF" } },
@@ -136,21 +166,21 @@ static const char *const rules[] = {
 #define TABLE 0
 	"every answer is the table's",
 #define LIVE_PUBLISHED 1
-	"the VNI is live exactly while the binding is present or stale",
+	"the VNI is live exactly while the binding is present, held or stale",
 #define DROPPED_WRITERS 2
-	"dropped is cleared exactly by a request sent, set exactly by the make, zebra's connect, an incompatible add and an observation of present or incompatible found incompatible",
+	"dropped is cleared exactly by a request sent, set exactly by the make, zebra's connect and what leaves or finds the binding incompatible",
 #define ASK_EXACT 3
 	"the replay is asked exactly where the binding goes present from absent or incompatible with dropped set",
 #define WANT_EXACT 4
 	"the replay is wanted exactly at the make and where an incompatible observation turns compatible",
 #define PUBLISH_BY_ADD 5
-	"exactly a compatible add publishes, a reinstall only from stale and right before the publish",
+	"exactly a compatible add publishes, and one in doubt what is published already, a reinstall only from stale and right before the publish",
 #define UNPUBLISH_EXACT 6
-	"a publication is withdrawn exactly where the binding leaves present or stale, but for a new VNI",
+	"a publication is withdrawn exactly where the binding leaves present, held or stale, but for a new VNI",
 #define QUIET_INPUTS 7
 	"a request does nothing, a new VNI changes only the binding and withdraws nothing",
 #define ZEBRA_UP_STALE 8
-	"zebra's connect leaves absent or stale with dropped set, the sweep comes exactly from the echo in present",
+	"zebra's connect leaves absent or stale with dropped set, the sweep comes exactly from the echo in present or held",
 #define ENDED_TERMINAL 9
 	"nothing follows the end",
 #define REFUSALS 10
@@ -158,7 +188,7 @@ static const char *const rules[] = {
 #define ALL_REACHED 11
 	"every binding with dropped set and clear is reached, and the end",
 #define RECALL_EXACT 12
-	"what zebra was told is recalled exactly where the binding leaves present or stale, a new VNI among them",
+	"what zebra was told is recalled exactly where the binding leaves present, held or stale, a new VNI among them",
 #define RECALL_ORDER 13
 	"a recall stands behind the unpublish and before the free, never with a publish, an ask or a want",
 #define JOINED_NONE 14
@@ -169,6 +199,10 @@ static const char *const rules[] = {
 	"joined: no install leaves bgpd while the VNI is not live",
 #define JOINED_MET 17
 	"joined: a recall met each address in zebra, behind an install zebra had still to read, in a VNI made again",
+#define DOUBT_WAITS 18
+	"a doubt starts no publication and ends none, the end of the time ends exactly a held one",
+#define TIME_EXACT 19
+	"the time starts exactly on the way into held and stops exactly on the way out",
 };
 
 #define RULES array_size(rules)
@@ -186,7 +220,7 @@ static void rule(int r, bool ok, const char *what)
 
 static bool published(enum bgp_evpn_bd_bind bind)
 {
-	return bind == BGP_EVPN_BD_PRESENT || bind == BGP_EVPN_BD_STALE;
+	return bind == BGP_EVPN_BD_PRESENT || bind == BGP_EVPN_BD_HELD || bind == BGP_EVPN_BD_STALE;
 }
 
 static bool has(const struct bgp_evpn_bd_bind_out *out, enum bgp_evpn_bd_action action)
@@ -297,9 +331,11 @@ static void step(const struct node *from, enum bgp_evpn_bd_bind_input input, str
 
 	clear = input == BGP_EVPN_BD_IN_SENT || input == BGP_EVPN_BD_IN_COVERED;
 	set = input == BGP_EVPN_BD_IN_MADE || input == BGP_EVPN_BD_IN_ZEBRA_UP ||
-	      input == BGP_EVPN_BD_IN_ADD_INCOMPATIBLE ||
-	      (input == BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE &&
-	       (s.bind == BGP_EVPN_BD_PRESENT || s.bind == BGP_EVPN_BD_INCOMPATIBLE));
+	      (n.bind == BGP_EVPN_BD_INCOMPATIBLE &&
+	       (s.bind != BGP_EVPN_BD_INCOMPATIBLE || input == BGP_EVPN_BD_IN_ADD_DOUBT ||
+		input == BGP_EVPN_BD_IN_ADD_INCOMPATIBLE ||
+		input == BGP_EVPN_BD_IN_REVALIDATE_DOUBT ||
+		input == BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE));
 	rule(DROPPED_WRITERS, clear ? !n.dropped : set ? n.dropped : n.dropped == s.dropped, what);
 
 	rule(ASK_EXACT,
@@ -313,7 +349,10 @@ static void step(const struct node *from, enum bgp_evpn_bd_bind_input input, str
 	rule(WANT_EXACT, has(&out, BGP_EVPN_BD_DO_WANT) == want, what);
 
 	rule(PUBLISH_BY_ADD,
-	     has(&out, BGP_EVPN_BD_DO_PUBLISH) == (input == BGP_EVPN_BD_IN_ADD_COMPATIBLE), what);
+	     has(&out, BGP_EVPN_BD_DO_PUBLISH) ==
+		     (input == BGP_EVPN_BD_IN_ADD_COMPATIBLE ||
+		      (input == BGP_EVPN_BD_IN_ADD_DOUBT && published(s.bind))),
+	     what);
 	for (int k = 0; k < out.n; k++)
 		if (out.actions[k] == BGP_EVPN_BD_DO_REINSTALL)
 			rule(PUBLISH_BY_ADD,
@@ -353,13 +392,26 @@ static void step(const struct node *from, enum bgp_evpn_bd_bind_input input, str
 	for (int k = 0; k < out.n; k++)
 		if (is_sweep(out.actions[k]))
 			rule(ZEBRA_UP_STALE,
-			     s.bind == BGP_EVPN_BD_PRESENT &&
+			     (s.bind == BGP_EVPN_BD_PRESENT || s.bind == BGP_EVPN_BD_HELD) &&
 				     (out.actions[k] == BGP_EVPN_BD_DO_SWEEP_COMPLETE) ==
 					     (input == BGP_EVPN_BD_IN_SYNC_COMPLETE),
 			     what);
 	if ((input == BGP_EVPN_BD_IN_SYNC_COMPLETE || input == BGP_EVPN_BD_IN_SYNC_INCOMPLETE) &&
-	    s.bind == BGP_EVPN_BD_PRESENT)
+	    (s.bind == BGP_EVPN_BD_PRESENT || s.bind == BGP_EVPN_BD_HELD))
 		rule(ZEBRA_UP_STALE, out.n == 1 && is_sweep(out.actions[0]), what);
+
+	if (input == BGP_EVPN_BD_IN_ADD_DOUBT || input == BGP_EVPN_BD_IN_REVALIDATE_DOUBT)
+		rule(DOUBT_WAITS, published(n.bind) == published(s.bind), what);
+	if (input == BGP_EVPN_BD_IN_TIME_OVER)
+		rule(DOUBT_WAITS,
+		     published(n.bind) == (published(s.bind) && s.bind != BGP_EVPN_BD_HELD), what);
+	rule(TIME_EXACT,
+	     bgp_evpn_bd_bind_time(s.bind, n.bind) ==
+		     (s.bind == n.bind		   ? BGP_EVPN_BD_TIME_KEEP
+		      : n.bind == BGP_EVPN_BD_HELD ? BGP_EVPN_BD_TIME_START
+		      : s.bind == BGP_EVPN_BD_HELD ? BGP_EVPN_BD_TIME_STOP
+						   : BGP_EVPN_BD_TIME_KEEP),
+	     what);
 }
 
 static unsigned int encode(const struct node *node)
@@ -388,7 +440,7 @@ enum slot {
 
 /* A stream is its messages as the digits of a number, the oldest the lowest, 0: no more */
 enum to_zebra { TELL_INSTALL = 1, TELL_DELETE = TELL_INSTALL + 2, TELL_RECALL = 5, TELLS };
-enum to_bgpd { SAY_DEL = 1, SAY_ADD, SAY_ADD_INCOMPATIBLE, SAY_SYNC, SAYS };
+enum to_bgpd { SAY_DEL = 1, SAY_ADD, SAY_ADD_DOUBT, SAY_ADD_INCOMPATIBLE, SAY_SYNC, SAYS };
 #define TELL_CODES (TELLS * TELLS * TELLS)
 #define SAY_CODES  (SAYS * SAYS)
 
@@ -600,6 +652,8 @@ static bool joined_bgpd_reads(struct joined *j)
 		return joined_input(j, BGP_EVPN_BD_IN_DEL);
 	case SAY_ADD:
 		return joined_input(j, BGP_EVPN_BD_IN_ADD_COMPATIBLE);
+	case SAY_ADD_DOUBT:
+		return joined_input(j, BGP_EVPN_BD_IN_ADD_DOUBT);
 	case SAY_ADD_INCOMPATIBLE:
 		return joined_input(j, BGP_EVPN_BD_IN_ADD_INCOMPATIBLE);
 	default:
@@ -658,12 +712,22 @@ static bool joined_event(struct joined *j, unsigned int event)
 		return joined_input(j, BGP_EVPN_BD_IN_SENT);
 	case 15:
 		return joined_input(j, BGP_EVPN_BD_IN_NEW_INCARNATION);
+	case 16:
+		/* zebra says the VNI again, its SVI on the way */
+		j->vni = true;
+		return say(j, SAY_ADD_DOUBT);
+	case 17:
+		return joined_zebra_restarts(j, SAY_ADD_DOUBT);
+	case 18:
+		return joined_input(j, BGP_EVPN_BD_IN_REVALIDATE_DOUBT);
+	case 19:
+		return joined_input(j, BGP_EVPN_BD_IN_TIME_OVER);
 	default:
 		return joined_input(j, BGP_EVPN_BD_IN_RETIRE);
 	}
 }
 
-#define JOINED_EVENTS 17
+#define JOINED_EVENTS 21
 
 static void joined_walk(void)
 {
@@ -681,7 +745,7 @@ static void joined_walk(void)
 		if (from.vni && !from.tell && !from.say && !from.slot) {
 			if (!from.live)
 				rule(JOINED_NONE, !from.row, joined_text(&from, "at rest"));
-			else if (from.state.bind == BGP_EVPN_BD_PRESENT)
+			else if (from.state.bind != BGP_EVPN_BD_STALE)
 				rule(JOINED_SELECTION, from.row == from.selected,
 				     joined_text(&from, "at rest"));
 		}
