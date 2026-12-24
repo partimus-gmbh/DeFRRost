@@ -57,6 +57,7 @@ from rd_numbers_lib import (
     esi,
     expect,
     fragment_rds,
+    fragment_starts,
     has_rd,
     ipvrf_rd,
     no_rd_of,
@@ -168,6 +169,9 @@ def test_start(tgen):
     segment_in_all_vlans(r1, 1)
     steady(tgen, "hostbond1 made")
     assert number_of(r1, 1) != number_of(r1, 2)
+    for number in (1, 2):
+        starts = fragment_starts(r1, number)
+        assert starts == [number_of(r1, number)[0]], "hostbond%d" % number
 
 
 def test_segments_keep_their_rds_over_a_restart(tgen):
@@ -215,11 +219,16 @@ def test_bridge_domain_takes_the_number_of_a_segment(tgen, how):
     old one."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     number, rd = number_of(r1, 1)
+    starts = fragment_starts(r1, 1)
     want = rd_index(number) if how == "auto-index" else rd_ipv4(VTEP, number)
     edits_ok(r1, bd_rd(200, want))
     try:
         expect(has_rd(r2, "imet", rd), "bd200 under the segment's RD", count=20)
         expect(segment_under(r2, 1, other_than=rd), "hostbond1 did not move")
+        assert fragment_starts(r1, 1) == starts
+        # a segment that has to move goes to its start, where that is free
+        on_start = number_of(r1, 1)[0] == starts[0]
+        assert on_start == (number != starts[0]), "the segment's new number"
     finally:
         edits_ok(r1, bd_rd(200, None, had=True))
         steady(tgen, "bd200's RD automatic again")
