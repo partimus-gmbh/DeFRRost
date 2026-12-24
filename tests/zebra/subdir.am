@@ -573,6 +573,20 @@ tests_zebra_test_zebra_evpn_full_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_full.py \
 	# end
+# the reads of a bridge's forwarding table: which VLANs share one, in every order
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_fdb_read
+endif
+tests_zebra_test_zebra_evpn_fdb_read_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_fdb_read_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_fdb_read_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_fdb_read_SOURCES = \
+	tests/zebra/test_zebra_evpn_fdb_read.c \
+	zebra/zebra_evpn_fdb_read.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_fdb_read.py \
+	# end
 # who has a routing table, while VRFs and routes into it by its number come and go
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_vrf_table

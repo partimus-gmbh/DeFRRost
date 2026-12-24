@@ -90,6 +90,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_fdb_br_wire.c \
 	zebra/zebra_evpn_fdb_gw.c \
 	zebra/zebra_evpn_fdb_look.c \
+	zebra/zebra_evpn_fdb_read.c \
 	zebra/zebra_evpn_fdb_obj.c \
 	zebra/zebra_evpn_fdb_wire.c \
 	zebra/zebra_evpn_pace.c \
@@ -195,6 +196,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_fdb_br.h \
 	zebra/zebra_evpn_fdb_gw.h \
 	zebra/zebra_evpn_fdb_look.h \
+	zebra/zebra_evpn_fdb_read.h \
 	zebra/zebra_evpn_fdb_obj.h \
 	zebra/zebra_evpn_fdb_wire.h \
 	zebra/zebra_evpn_pace.h \
@@ -259,6 +261,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_es_vtep_said.h \
 	zebra/zebra_neigh.h \
 	zebra/zebra_l2_bridge_if.h \
+	zebra/zebra_vlan_set.h \
 	zebra/zebra_vxlan_if.h \
 	zebra/zserv.h \
 	zebra/zebra_evpn_adapter.h \
