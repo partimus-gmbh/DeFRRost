@@ -84,7 +84,7 @@ static void check(const char *name, bool ok)
 static const esi_t segment = { .val = { 0x03, 0x00, 0x00, 0x5e, 0x00, 0x53, 0xaa, 0, 0, 1 } };
 
 /* the session objects of the test, never freed */
-static struct zserv sessions[4096];
+static struct zserv sessions[16384];
 static unsigned int nsessions;
 
 /*
@@ -984,8 +984,7 @@ static void peer_queued(struct zserv *client, const struct ipaddr *vtep, uint32_
  * is a next hop. A restarted bgpd has the ES routes long before it knows the
  * next hops: the one of the session before stays until the restart ends, or
  * until the new session, once it said it itself, takes it back. What a session
- * took back goes also when it ends before zebra gets to it, and nothing comes
- * by such a word.
+ * took back goes also when it ends before zebra gets to it.
  */
 static void peer_of_a_segment_over_a_restart(void)
 {
@@ -1024,19 +1023,160 @@ static void peer_of_a_segment_over_a_restart(void)
 	      peer_is(&vtep) == NO_NEXT_HOP);
 
 	client = next_session();
-	peer_queued(client, &vtep, PEER_FLAGS);
-	peer_queued(client, &other, ZAPI_ES_VTEP_FLAG_ESR_RXED);
-	goes_for_a_restart(client);
-	queue_done();
-	check("nothing comes by the words of a session that ended",
-	      peer_is(&vtep) == NO_NEXT_HOP && peer_is(&other) == NO_PEER);
-
-	client = next_session();
 	evpn_update(client, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 	run_events_to("zebra_gr_delete_stale_route_table_afi");
 	goes_for_a_restart(client);
 	unstale(zserv_stale_client_list_first(&zrouter.stale_client_list));
 	zebra_evpn_stale_entries_cleanup(RIB_CUT_ALL);
+}
+
+/* what zebra has of a VTEP of the segment, in the flags bgpd says it with */
+static uint32_t peer_flags(const struct ipaddr *vtep)
+{
+	const struct zebra_evpn_es *es = zebra_evpn_es_find(&segment);
+	const struct zebra_evpn_es_vtep *es_vtep;
+	const struct listnode *node;
+
+	if (es)
+		for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+			if (ipaddr_is_same(&es_vtep->vtep_ip, vtep))
+				return (es_vtep->facts.es_route ? ZAPI_ES_VTEP_FLAG_ESR_RXED : 0) |
+				       (es_vtep->facts.next_hop ? ZAPI_ES_VTEP_FLAG_NEXT_HOP : 0);
+	return 0;
+}
+
+/* when the next session of bgpd is there, and complete */
+enum next_comes { BEHIND_THE_END, IN_FRONT_OF_THE_END, COMPLETE_IN_FRONT_OF_THE_END, NNEXT_COMES };
+
+/* where zebra gets to what waits in its queue, any of them */
+#define WORKS_IN_FRONT_OF_THE_END (1 << 0)
+#define WORKS_BEHIND_THE_END	  (1 << 1)
+#define WORKS_BEHIND_THE_NEXT	  (1 << 2)
+#define ALL_WORKS		  (1 << 3)
+
+/* what graceful restart bgpd has when its session ends */
+enum has_gr { IN_THE_EVPN_VRF, IN_A_TENANT, IN_NO_VRF, NHAS_GR };
+
+/* a session of bgpd that ends with a word of a VTEP of a segment waiting */
+struct waiting_word {
+	enum has_gr gr;
+	uint32_t applied; /* what it had said of the VTEP before */
+	uint32_t waits;	  /* the word */
+	uint32_t next;	  /* what the next session says of it, 0: nothing */
+	enum next_comes comes;
+	unsigned int works;
+};
+
+static struct zserv *next_says(const struct waiting_word *w, const struct ipaddr *vtep)
+{
+	struct zserv *client = next_session();
+
+	if (w->next)
+		peer_queued(client, vtep, w->next);
+	return client;
+}
+
+static void nothing_more_is_due(struct event *event)
+{
+}
+
+static bool word_waits_over_the_end(const struct waiting_word *w, const struct ipaddr *vtep)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_BGP, 0, 0, false), *next = NULL;
+	const uint32_t kept = w->gr == IN_THE_EVPN_VRF ? w->waits : 0;
+	bool ok = true;
+
+	if (w->gr == IN_THE_EVPN_VRF)
+		gr_capable(client);
+	peer_queued(client, vtep, w->applied);
+	queue_done();
+	peer_queued(client, vtep, w->waits);
+	if (w->works & WORKS_IN_FRONT_OF_THE_END)
+		queue_done();
+	if (w->comes != BEHIND_THE_END)
+		next = next_says(w, vtep);
+	if (w->comes == COMPLETE_IN_FRONT_OF_THE_END)
+		evpn_update(next, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+
+	if (w->gr == IN_THE_EVPN_VRF) {
+		goes_for_a_restart(client);
+	} else if (w->gr == IN_A_TENANT) {
+		close_without_gr(client);
+	} else {
+		unlist(client);
+		close_hooks(client);
+	}
+	if (w->works & WORKS_BEHIND_THE_END) {
+		queue_done();
+		if (w->comes == BEHIND_THE_END)
+			ok = peer_flags(vtep) == kept;
+	}
+	if (!next)
+		next = next_says(w, vtep);
+	if (w->works & WORKS_BEHIND_THE_NEXT) {
+		queue_done();
+		if (w->comes != COMPLETE_IN_FRONT_OF_THE_END)
+			ok = ok && peer_flags(vtep) == (kept | w->next);
+	}
+	if (w->comes != COMPLETE_IN_FRONT_OF_THE_END)
+		evpn_update(next, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	queue_done();
+	event_add_event(zrouter.master, nothing_more_is_due, NULL, 0, NULL);
+	run_events_to("nothing_more_is_due");
+	ok = ok && peer_flags(vtep) == w->next;
+
+	unlist(next);
+	zebra_evpn_stale_entries_cleanup(RIB_CUT_ALL);
+	return ok;
+}
+
+/*
+ * What waits in zebra's queue when its session ends has the fate of what zebra
+ * did before. Kept, the word is done in its turn: it gives and it takes back,
+ * and the end of the restart takes all of the session that the next one did not
+ * say. Not kept, nothing is left of the session. How far zebra is with its queue
+ * at any point changes nothing of that, nor whether the next session is there
+ * before the end is seen.
+ */
+static void every_word_that_waits_over_the_end(void)
+{
+	static const char *const names[NHAS_GR] = {
+		[IN_THE_EVPN_VRF] = "a word that waits is done for a session that is kept",
+		[IN_A_TENANT] = "a word that waits goes where a tenant alone is kept",
+		[IN_NO_VRF] = "a word that waits goes with a session without graceful restart",
+	};
+	static const uint32_t said[] = {
+		0,
+		ZAPI_ES_VTEP_FLAG_ESR_RXED,
+		ZAPI_ES_VTEP_FLAG_NEXT_HOP,
+		PEER_FLAGS,
+	};
+	const unsigned int all = array_size(said) * array_size(said) * array_size(said);
+	const struct ipaddr vtep = turn_row_vtep(0);
+
+	for (enum has_gr gr = 0; gr < NHAS_GR; gr++) {
+		bool ok = true;
+
+		for (unsigned int i = 0; i < all * NNEXT_COMES * ALL_WORKS; i++) {
+			const unsigned int words = i % all, order = i / all;
+			const struct waiting_word w = {
+				.gr = gr,
+				.applied = said[words % 4],
+				.waits = said[words / 4 % 4],
+				.next = said[words / 16],
+				.comes = order % NNEXT_COMES,
+				.works = order / NNEXT_COMES,
+			};
+
+			if (word_waits_over_the_end(&w, &vtep))
+				continue;
+			if (ok)
+				printf("applied %u waits %u next %u comes %u works %u\n",
+				       w.applied, w.waits, w.next, w.comes, w.works);
+			ok = false;
+		}
+		check(names[gr], ok);
+	}
 }
 
 /* bgpd says that it has no graceful restart in the default VRF any more */
@@ -1471,6 +1611,7 @@ int main(int argc, char **argv)
 	what_a_life_said_goes_with_it();
 	sweeps_of_more_than_one_turn();
 	peer_of_a_segment_over_a_restart();
+	every_word_that_waits_over_the_end();
 	every_end_of_a_restart_ends_the_next_hop();
 	second_close_under_the_inherited_timer();
 	lookup_finds_the_newest();
