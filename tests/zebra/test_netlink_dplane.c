@@ -5188,6 +5188,8 @@ struct br_word {
 	/* the VLAN has one byte, the activity has none */
 	bool short_vlan;
 	bool short_notify;
+	/* or a device: what it is */
+	const char *kind;
 };
 
 static const struct br_word *br_words;
@@ -5282,10 +5284,53 @@ static uint16_t br_note(const struct nlmsghdr *h)
 	return vlan;
 }
 
+/* The question for the device of a port, and the answer. "" is one without a kind */
+static void br_tell_device(struct fake_sock *f, const struct nlmsghdr *h,
+			   const struct br_word *word)
+{
+	const struct ifinfomsg *asks = NLMSG_DATA(h);
+	const struct rtattr *mask = IFLA_RTA(asks);
+	union {
+		struct nlmsghdr n;
+		char data[256];
+	} msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)) };
+	struct ifinfomsg *ifi = NLMSG_DATA(&msg.n);
+	struct rtattr *nest;
+
+	/* a kernel that checks strictly takes nothing else */
+	assert(asks->ifi_family == AF_UNSPEC && !asks->ifi_type && !asks->ifi_flags &&
+	       !asks->ifi_change);
+	assert(h->nlmsg_len == NLMSG_LENGTH(sizeof(*asks)) + RTA_LENGTH(sizeof(uint32_t)) &&
+	       mask->rta_type == IFLA_EXT_MASK);
+	snprintfrr(br_asked + strlen(br_asked), sizeof(br_asked) - strlen(br_asked), "kind p%d, ",
+		   asks->ifi_index);
+	assert(br_nwords > 0);
+	br_nwords--;
+	br_words++;
+	if (!word->kind) {
+		if (word->err != FDB_SILENT)
+			fk_error(f, h, h->nlmsg_seq, -word->err);
+		return;
+	}
+	ifi->ifi_index = asks->ifi_index;
+	if (word->kind[0]) {
+		nest = nl_attr_nest(&msg.n, sizeof(msg), IFLA_LINKINFO);
+		nl_attr_put(&msg.n, sizeof(msg), IFLA_INFO_KIND, word->kind,
+			    strlen(word->kind) + 1);
+		nl_attr_nest_end(&msg.n, nest);
+	}
+	fk_reply(f, RTM_NEWLINK, 0, h->nlmsg_seq, ifi, msg.n.nlmsg_len - NLMSG_HDRLEN);
+}
+
 static void br_kernel(struct fake_sock *f, const struct nlmsghdr *h)
 {
 	const struct br_word *word = br_words;
 	uint16_t vlan;
+
+	if (h->nlmsg_type == RTM_GETLINK && !(h->nlmsg_flags & NLM_F_DUMP)) {
+		br_tell_device(f, h, word);
+		return;
+	}
 
 	if ((h->nlmsg_type != RTM_GETNEIGH && h->nlmsg_type != RTM_NEWNEIGH &&
 	     h->nlmsg_type != RTM_DELNEIGH) ||
@@ -5411,16 +5456,45 @@ static void fdb_br_messages(void)
 		  ZFDB_BR_STANDS },
 		/* it is let go, it goes */
 		{ { .wish = { .want = ZFDB_BR_RELEASE }, .own = 21 },
-		  { { 0 }, { .row = sync }, { 0 } },
-		  "del p21 v10, look v10, put p7 v10 watched, ",
+		  { { 0 }, { .row = sync }, { .kind = "veth" }, { 0 } },
+		  "del p21 v10, look v10, kind p7, put p7 v10 watched, ",
+		  ZFDB_BR_LEFT },
+		/* whose a row with marks is says the device of its port, which may have gone */
+		{ { .wish = { .want = ZFDB_BR_RELEASE } },
+		  { { .row = ours }, { .kind = "vxlan" }, { 0 } },
+		  "look v10, kind p21, del p21 v10, ",
+		  ZFDB_BR_NO_ROW },
+		{ { .wish = { .want = ZFDB_BR_RELEASE } },
+		  { { .row = { .port = 8, .state = ZFDB_BR_ROW_STATIC, .sticky = true } },
+		    { .kind = "" } },
+		  "look v10, kind p8, ",
+		  ZFDB_BR_LEFT },
+		{ { .wish = { .want = ZFDB_BR_RELEASE } },
+		  { { .row = ours }, { ENODEV } },
+		  "look v10, kind p21, ",
+		  ZFDB_BR_NO_ROW },
+		{ { .wish = { .want = ZFDB_BR_RELEASE } },
+		  { { .row = ours }, { FDB_SILENT } },
+		  "look v10, kind p21, ",
+		  ZFDB_BR_NOT_KNOWN,
+		  EIO },
+		/* the bridge's own entry is never asked for */
+		{ { .wish = { .want = ZFDB_BR_RELEASE } },
+		  { { .row = { .port = 22, .state = ZFDB_BR_ROW_LOCAL, .extern_learn = true } } },
+		  "look v10, ",
 		  ZFDB_BR_LEFT },
 		{ { .wish = { .want = ZFDB_BR_NONE }, .own = 21 },
 		  { { 0 } },
 		  "del p21 v10, ",
 		  ZFDB_BR_NO_ROW },
 		{ { .wish = { .want = ZFDB_BR_NONE }, .own = 21, .unlearn = 7 },
-		  { { ENOENT }, { ENOENT } },
-		  "del p7 v10, del p21 v10, ",
+		  { { ENOENT }, { ENOENT }, { ENOENT } },
+		  "del p7 v10, del p21 v10, look v10, ",
+		  ZFDB_BR_NO_ROW },
+		/* a host has taken it off the VXLAN port, with zebra's mark */
+		{ { .wish = { .want = ZFDB_BR_NONE }, .own = 21 },
+		  { { ENOENT }, { .row = { .port = 7, .watched = true } }, { 0 } },
+		  "del p21 v10, look v10, del p7 v10, ",
 		  ZFDB_BR_NO_ROW },
 		{ { .wish = { .want = ZFDB_BR_NONE }, .own = 21, .unlearn = 7 },
 		  { { EBUSY }, { 0 } },

@@ -385,7 +385,9 @@ static const struct zfdb_br_row rows[] = {
 	{ .port = PORT_A, .watched = true },
 	{ .port = PORT_B, .watched = true, .inactive = true },
 	{ .port = PORT_A, .state = STA, .watched = true, .extern_learn = true },
+	{ .port = PORT_A, .watched = true, .extern_learn = true },
 	{ .port = PORT_A, .state = STA },
+	{ .port = PORT_B, .state = STA, .sticky = true },
 	{ .port = NET, .extern_learn = true },
 	{ .port = NET, .state = STA, .sticky = true },
 	{ .port = NET, .state = STA, .sticky = true, .extern_learn = true },
@@ -393,7 +395,9 @@ static const struct zfdb_br_row rows[] = {
 	{ .port = NET, .state = LOC, .extern_learn = true },
 	{ .port = NET2, .extern_learn = true },
 	{ .port = NET2, .state = STA, .sticky = true },
+	{ .port = NET2, .state = STA, .watched = true, .extern_learn = true },
 	{ .port = BRIDGE, .state = LOC, .on_bridge = true },
+	{ .port = BRIDGE, .state = LOC, .extern_learn = true, .on_bridge = true },
 	{ .port = PORT_B, .state = LOC },
 	{ .port = NET, .state = LOC },
 };
@@ -461,19 +465,16 @@ static const char *op_result_wrong(const struct op_run *r)
 				 (row->inactive || !op->wish.inactive) &&
 				 op->result.inactive == row->inactive;
 		else
-			right &= want == ZFDB_BR_HOST && (row->state == DYN || !row->watched) &&
-				 (!row->watched || row->inactive || !op->wish.inactive);
+			right &= want == ZFDB_BR_HOST && row->state == DYN && row->watched &&
+				 (row->inactive || !op->wish.inactive);
 		return right ? NULL : "a row is said to stand that does not";
 	case ZFDB_BR_NO_ROW:
-		/* a host has moved it from the VXLAN port, it ages */
-		if (there && op->own && row->port <= PORT_C && row->state == DYN)
-			return NULL;
-		fallthrough;
 	case ZFDB_BR_REFUSED:
 	case ZFDB_BR_NO_PLACE:
 		return !there || !row_ours(row) ? NULL : "a row of zebra is left and not told of";
 	case ZFDB_BR_LEFT:
-		right = there && (!row_ours(row) || (ages && row->state == DYN));
+		right = there && (!row_ours(row) || (ages && row->port <= PORT_C &&
+						     row->state == DYN && !row->extern_learn));
 		return right ? NULL : "the row that is left is zebra's";
 	case ZFDB_BR_NOT_KNOWN:
 		return r->lost || r->failed ? NULL : "not known though each answer came";
@@ -619,13 +620,17 @@ static const char *op_walk(struct op_run r, const struct zfdb_br_answer *answer,
 	return why;
 }
 
-/* Every row that can be found, wish, hint and port to unlearn */
+/*
+ * Every row that can be found, wish, hint and port to unlearn. A VXLAN port
+ * that has a row may be known from what was written before, or nothing is known
+ * of it, also while an instance names another one.
+ */
 static const char *check_operations(void)
 {
 	static const ifindex_t owns[] = { 0, NET, NET2 }, unlearns[] = { 0, PORT_A, PORT_B };
 
 	op_starts = op_ends = 0;
-	for (unsigned int at = 0; at < array_size(rows) * array_size(wishes) * 18; at++) {
+	for (unsigned int at = 0; at < array_size(rows) * array_size(wishes) * 54; at++) {
 		struct op_run r = { .acts = op_acts };
 		unsigned int n = at;
 		const char *why;
@@ -637,11 +642,15 @@ static const char *check_operations(void)
 		r.op.own = owns[n % 3];
 		n /= 3;
 		r.op.unlearn = unlearns[n % 3];
-		r.op.local_goes = n / 3;
+		n /= 3;
+		r.op.local_goes = n % 2;
+		n /= 2;
 		r.was_there = r.k.there[1] = r.start.port;
 		r.k.row[1] = r.start;
-		/* the port of a sticky row is known from what was written before */
-		r.op.before[0] = r.start.port == NET || r.start.port == NET2 ? r.start.port : 0;
+		if (n == 0 && (r.start.port == NET || r.start.port == NET2))
+			r.op.before[0] = r.start.port;
+		if (n == 2)
+			r.op.vxlan[0] = r.start.port == NET ? NET2 : NET;
 		/* "own" is what the last answer said: only a host moves such a row */
 		if (r.op.own && r.start.port != r.op.own &&
 		    (!r.was_there || r.start.port > PORT_C || r.start.state != DYN))
@@ -2965,9 +2974,9 @@ static void walk_print(void)
 int main(int argc, char **argv)
 {
 	check_alone("operation: every found row, wish, hint and fate of each message",
-		    check_operations, &op_starts, 1872);
+		    check_operations, &op_starts, 6750);
 	check_alone("operation: something happens between two of its messages", check_acts,
-		    &op_starts, 1872);
+		    &op_starts, 6750);
 	test_limit();
 	test_overlap();
 	test_table();
