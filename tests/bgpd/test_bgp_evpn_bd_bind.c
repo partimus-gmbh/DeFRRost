@@ -13,6 +13,9 @@
  * below, and the rules after every step, each by name. No action can fail:
  * a publish always succeeds, a request not sent is the absence of its
  * input.
+ *
+ * A second walk joins the step with what it is for, one address that bgpd
+ * tells zebra with one of two MACs, see struct joined.
  */
 
 #include <zebra.h>
@@ -84,19 +87,19 @@ static const struct cell table[INPUTS][BGP_EVPN_BD_ENDED] = {
 					    { PR, 'k', "Pa" },
 					    { PR, 'k', "RP" } },
 	[BGP_EVPN_BD_IN_ADD_INCOMPATIBLE] = { { IC, 's', "" },
-					      { IC, 's', "U" },
+					      { IC, 's', "UE" },
 					      { IC, 's', "" },
-					      { IC, 's', "U" } },
+					      { IC, 's', "UE" } },
 	[BGP_EVPN_BD_IN_DEL] = { { AB, 'k', "" },
-				 { AB, 'k', "U" },
+				 { AB, 'k', "UE" },
 				 { AB, 'k', "" },
-				 { AB, 'k', "U" } },
+				 { AB, 'k', "UE" } },
 	[BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE] = { { AB, 'k', "" },
 						   { PR, 'k', "" },
 						   { AB, 'k', "W" },
 						   { ST, 'k', "" } },
 	[BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE] = { { AB, 'k', "" },
-						     { IC, 's', "U" },
+						     { IC, 's', "UE" },
 						     { IC, 's', "" },
 						     { ST, 'k', "" } },
 	[BGP_EVPN_BD_IN_ZEBRA_UP] = { { AB, 's', "" },
@@ -106,11 +109,11 @@ static const struct cell table[INPUTS][BGP_EVPN_BD_ENDED] = {
 	[BGP_EVPN_BD_IN_SYNC_COMPLETE] = { { AB, 'k', "" },
 					   { PR, 'k', "S" },
 					   { IC, 'k', "" },
-					   { AB, 'k', "U" } },
+					   { AB, 'k', "UE" } },
 	[BGP_EVPN_BD_IN_SYNC_INCOMPLETE] = { { AB, 'k', "" },
 					     { PR, 'k', "S" },
 					     { IC, 'k', "" },
-					     { AB, 'k', "U" } },
+					     { AB, 'k', "UE" } },
 	[BGP_EVPN_BD_IN_SENT] = { { AB, 'c', "" },
 				  { PR, 'c', "" },
 				  { IC, 'c', "" },
@@ -120,13 +123,13 @@ static const struct cell table[INPUTS][BGP_EVPN_BD_ENDED] = {
 				     { IC, 'c', "" },
 				     { ST, 'c', "" } },
 	[BGP_EVPN_BD_IN_NEW_INCARNATION] = { { AB, 'k', "" },
+					     { AB, 'k', "E" },
 					     { AB, 'k', "" },
-					     { AB, 'k', "" },
-					     { AB, 'k', "" } },
+					     { AB, 'k', "E" } },
 	[BGP_EVPN_BD_IN_RETIRE] = { { EN, 'k', "F" },
-				    { EN, 'k', "UF" },
+				    { EN, 'k', "UEF" },
 				    { EN, 'k', "F" },
-				    { EN, 'k', "UF" } },
+				    { EN, 'k', "UEF" } },
 };
 
 static const char *const rules[] = {
@@ -145,7 +148,7 @@ static const char *const rules[] = {
 #define UNPUBLISH_EXACT 6
 	"a publication is withdrawn exactly where the binding leaves present or stale, but for a new VNI",
 #define QUIET_INPUTS 7
-	"a request and a new VNI do nothing, a new VNI changes only the binding",
+	"a request does nothing, a new VNI changes only the binding and withdraws nothing",
 #define ZEBRA_UP_STALE 8
 	"zebra's connect leaves absent or stale with dropped set, the sweep comes exactly from the echo in present",
 #define ENDED_TERMINAL 9
@@ -154,6 +157,18 @@ static const char *const rules[] = {
 	"the make comes only to the zero value, a refused input changes nothing",
 #define ALL_REACHED 11
 	"every binding with dropped set and clear is reached, and the end",
+#define RECALL_EXACT 12
+	"what zebra was told is recalled exactly where the binding leaves present or stale, a new VNI among them",
+#define RECALL_ORDER 13
+	"a recall stands behind the unpublish and before the free, never with a publish, an ask or a want",
+#define JOINED_NONE 14
+	"joined: nothing under way and not published, zebra has nothing of the VNI",
+#define JOINED_SELECTION 15
+	"joined: nothing under way and published in this zebra, zebra has what bgpd selected",
+#define JOINED_SILENT 16
+	"joined: no install leaves bgpd while the VNI is not live",
+#define JOINED_MET 17
+	"joined: a recall met each address in zebra, behind an install zebra had still to read, in a VNI made again",
 };
 
 #define RULES array_size(rules)
@@ -314,7 +329,22 @@ static void step(const struct node *from, enum bgp_evpn_bd_bind_input input, str
 	if (input == BGP_EVPN_BD_IN_SENT || input == BGP_EVPN_BD_IN_COVERED)
 		rule(QUIET_INPUTS, out.n == 0 && n.bind == s.bind, what);
 	if (input == BGP_EVPN_BD_IN_NEW_INCARNATION)
-		rule(QUIET_INPUTS, out.n == 0 && n.dropped == s.dropped, what);
+		rule(QUIET_INPUTS,
+		     out.n == has(&out, BGP_EVPN_BD_DO_RECALL) && n.dropped == s.dropped, what);
+
+	rule(RECALL_EXACT,
+	     has(&out, BGP_EVPN_BD_DO_RECALL) == (published(s.bind) && !published(n.bind)), what);
+	for (int k = 0; k < out.n; k++) {
+		if (out.actions[k] != BGP_EVPN_BD_DO_RECALL)
+			continue;
+		rule(RECALL_ORDER,
+		     (k ? out.actions[k - 1] == BGP_EVPN_BD_DO_UNPUBLISH
+			: input == BGP_EVPN_BD_IN_NEW_INCARNATION) &&
+			     (k + 1 == out.n || out.actions[k + 1] == BGP_EVPN_BD_DO_FREE) &&
+			     !has(&out, BGP_EVPN_BD_DO_PUBLISH) &&
+			     !has(&out, BGP_EVPN_BD_DO_ASK) && !has(&out, BGP_EVPN_BD_DO_WANT),
+		     what);
+	}
 
 	if (input == BGP_EVPN_BD_IN_ZEBRA_UP)
 		rule(ZEBRA_UP_STALE,
@@ -338,6 +368,341 @@ static unsigned int encode(const struct node *node)
 }
 
 #define CODES (BINDS * 4)
+
+/*
+ * The step joined with bgpd's selection of one address of the VNI, bgpd's
+ * queue to zebra, the two streams and zebra's row for the address. What
+ * the row has to be is the selection as the events made it, never what the
+ * step says. Every event in every state, breadth first to the end.
+ */
+enum mac { MAC_NONE = 0, MAC_A, MAC_B, MACS };
+
+/* bgpd's queue holds one place for the address, a withdrawal keeps an install zebra was not told */
+enum slot {
+	SLOT_EMPTY = 0,
+	SLOT_INSTALL, /* + MAC_A or MAC_B - 1 */
+	SLOT_DELETE = SLOT_INSTALL + 2,
+	SLOT_INSTALL_DELETE = SLOT_DELETE + 2,
+	SLOTS = SLOT_INSTALL_DELETE + 2,
+};
+
+/* A stream is its messages as the digits of a number, the oldest the lowest, 0: no more */
+enum to_zebra { TELL_INSTALL = 1, TELL_DELETE = TELL_INSTALL + 2, TELL_RECALL = 5, TELLS };
+enum to_bgpd { SAY_DEL = 1, SAY_ADD, SAY_ADD_INCOMPATIBLE, SAY_SYNC, SAYS };
+#define TELL_CODES (TELLS * TELLS * TELLS)
+#define SAY_CODES  (SAYS * SAYS)
+
+struct joined {
+	struct bgp_evpn_bd_bind_state state;
+	bool live;
+	enum mac selected;
+	unsigned int slot;
+	unsigned int tell;
+	unsigned int say;
+	/* zebra has the VNI, and the MAC of its row for the address */
+	bool vni;
+	enum mac row;
+};
+
+#define JOINED_CODES (BINDS * 2 * 2 * MACS * SLOTS * TELL_CODES * SAY_CODES * 2 * MACS)
+
+static unsigned int joined_encode(const struct joined *j)
+{
+	unsigned int code = j->state.bind;
+
+	code = code * 2 + j->state.dropped;
+	code = code * 2 + j->live;
+	code = code * MACS + j->selected;
+	code = code * SLOTS + j->slot;
+	code = code * TELL_CODES + j->tell;
+	code = code * SAY_CODES + j->say;
+	code = code * 2 + j->vni;
+	return code * MACS + j->row;
+}
+
+static void joined_decode(unsigned int code, struct joined *j)
+{
+	j->row = code % MACS;
+	code /= MACS;
+	j->vni = code % 2;
+	code /= 2;
+	j->say = code % SAY_CODES;
+	code /= SAY_CODES;
+	j->tell = code % TELL_CODES;
+	code /= TELL_CODES;
+	j->slot = code % SLOTS;
+	code /= SLOTS;
+	j->selected = code % MACS;
+	code /= MACS;
+	j->live = code % 2;
+	code /= 2;
+	j->state.dropped = code % 2;
+	j->state.bind = code / 2;
+}
+
+/* A message at the end of a stream with room for codes: false where it is full. */
+static bool stream_put_last(unsigned int *stream, unsigned int message, unsigned int base,
+			    unsigned int codes)
+{
+	unsigned int place = 1;
+
+	while (*stream / place)
+		place *= base;
+	if (place >= codes)
+		return false;
+	*stream += message * place;
+	return true;
+}
+
+static unsigned int stream_take(unsigned int *stream, unsigned int base)
+{
+	unsigned int message = *stream % base;
+
+	*stream /= base;
+	return message;
+}
+
+static bool tell(struct joined *j, unsigned int message)
+{
+	return stream_put_last(&j->tell, message, TELLS, TELL_CODES);
+}
+
+static bool say(struct joined *j, unsigned int message)
+{
+	return stream_put_last(&j->say, message, SAYS, SAY_CODES);
+}
+
+static const char *joined_text(const struct joined *j, const char *event)
+{
+	static char text[200];
+
+	snprintfrr(text, sizeof(text),
+		   "%s%s, live %d, selected %d, slot %u, to zebra %u, to bgpd %u, zebra %d row %d, %s",
+		   bind_names[j->state.bind], j->state.dropped ? " dropped" : "", j->live,
+		   j->selected, j->slot, j->tell, j->say, j->vni, j->row, event);
+	return text;
+}
+
+/* One input of the step with its actions: false where a stream has no room for them. */
+static bool joined_input(struct joined *j, enum bgp_evpn_bd_bind_input input)
+{
+	struct bgp_evpn_bd_bind_out out = bgp_evpn_bd_bind_step(j->state, input);
+
+	if (out.refused)
+		return false;
+	j->state = out.next;
+	if (input == BGP_EVPN_BD_IN_NEW_INCARNATION) {
+		/* the VNI ended with its table, its selection and its places in the queue */
+		j->live = false;
+		j->selected = MAC_NONE;
+		j->slot = SLOT_EMPTY;
+	}
+	for (int k = 0; k < out.n; k++) {
+		switch (out.actions[k]) {
+		case BGP_EVPN_BD_DO_PUBLISH:
+			j->live = true;
+			break;
+		case BGP_EVPN_BD_DO_REINSTALL:
+			if (j->selected)
+				j->slot = SLOT_INSTALL + j->selected - 1;
+			break;
+		case BGP_EVPN_BD_DO_UNPUBLISH:
+			j->live = false;
+			j->selected = MAC_NONE;
+			j->slot = SLOT_EMPTY;
+			break;
+		case BGP_EVPN_BD_DO_RECALL:
+			if (!tell(j, TELL_RECALL))
+				return false;
+			break;
+		case BGP_EVPN_BD_DO_ASK:
+		case BGP_EVPN_BD_DO_WANT:
+		case BGP_EVPN_BD_DO_SWEEP_COMPLETE:
+		case BGP_EVPN_BD_DO_SWEEP_INCOMPLETE:
+		case BGP_EVPN_BD_DO_FREE:
+			break;
+		}
+	}
+	return true;
+}
+
+/* bgpd selects mac for the address, MAC_NONE: no route is left. */
+static bool joined_select(struct joined *j, enum mac mac)
+{
+	if (!j->live || j->selected == mac)
+		return false;
+	if (mac)
+		j->slot = SLOT_INSTALL + mac - 1;
+	else if (j->slot == SLOT_INSTALL + (unsigned int)j->selected - 1)
+		j->slot = SLOT_INSTALL_DELETE + j->selected - 1;
+	else
+		j->slot = SLOT_DELETE + j->selected - 1;
+	j->selected = mac;
+	return true;
+}
+
+/* bgpd's queue runs. */
+static bool joined_queue(struct joined *j)
+{
+	struct joined was = *j;
+	unsigned int slot = j->slot;
+
+	if (slot == SLOT_EMPTY)
+		return false;
+	j->slot = SLOT_EMPTY;
+	if (slot >= SLOT_INSTALL_DELETE) {
+		slot -= SLOT_INSTALL_DELETE;
+		rule(JOINED_SILENT, j->live, joined_text(&was, "the queue"));
+		return tell(j, TELL_INSTALL + slot) && tell(j, TELL_DELETE + slot);
+	}
+	if (slot >= SLOT_DELETE)
+		return tell(j, TELL_DELETE + slot - SLOT_DELETE);
+	rule(JOINED_SILENT, j->live, joined_text(&was, "the queue"));
+	return tell(j, TELL_INSTALL + slot - SLOT_INSTALL);
+}
+
+/* A recall met zebra's row with A, with B, with nothing, and an install in the VNI made again. */
+static bool recall_met[MACS], recall_met_new_vni;
+
+/* zebra reads one message. */
+static bool joined_zebra_reads(struct joined *j)
+{
+	unsigned int message;
+
+	if (!j->tell)
+		return false;
+	message = stream_take(&j->tell, TELLS);
+	if (!j->vni)
+		return true;
+	if (message == TELL_RECALL) {
+		recall_met[j->row] = true;
+		/* bgpd has still to read that the VNI ended and is there again */
+		if (j->row && j->say == SAY_ADD)
+			recall_met_new_vni = true;
+		j->row = MAC_NONE;
+	} else if (message >= TELL_DELETE) {
+		/* a withdrawal names a MAC: of another one than the row's it changes nothing */
+		if (j->row == message - TELL_DELETE + MAC_A)
+			j->row = MAC_NONE;
+	} else {
+		j->row = message - TELL_INSTALL + MAC_A;
+	}
+	return true;
+}
+
+/* bgpd reads one message. */
+static bool joined_bgpd_reads(struct joined *j)
+{
+	if (!j->say)
+		return false;
+	switch (stream_take(&j->say, SAYS)) {
+	case SAY_DEL:
+		return joined_input(j, BGP_EVPN_BD_IN_DEL);
+	case SAY_ADD:
+		return joined_input(j, BGP_EVPN_BD_IN_ADD_COMPATIBLE);
+	case SAY_ADD_INCOMPATIBLE:
+		return joined_input(j, BGP_EVPN_BD_IN_ADD_INCOMPATIBLE);
+	default:
+		return joined_input(j, BGP_EVPN_BD_IN_SYNC_COMPLETE);
+	}
+}
+
+/* A new zebra has the VNI (say: its add) or not (0), and tells bgpd all there is. */
+static bool joined_zebra_restarts(struct joined *j, unsigned int message)
+{
+	j->tell = 0;
+	j->say = 0;
+	j->vni = message;
+	j->row = MAC_NONE;
+	return joined_input(j, BGP_EVPN_BD_IN_ZEBRA_UP) && (!message || say(j, message)) &&
+	       say(j, SAY_SYNC);
+}
+
+/* Event number event of j; false where it cannot come. */
+static bool joined_event(struct joined *j, unsigned int event)
+{
+	switch (event) {
+	case 0:
+	case 1:
+	case 2:
+		return joined_select(j, event);
+	case 3:
+		return joined_queue(j);
+	case 4:
+		return joined_zebra_reads(j);
+	case 5:
+		return joined_bgpd_reads(j);
+	case 6:
+		/* zebra ends the VNI with its rows */
+		if (!j->vni)
+			return false;
+		j->vni = false;
+		j->row = MAC_NONE;
+		return say(j, SAY_DEL);
+	case 7:
+	case 8:
+		/* zebra makes the VNI, or says it again with another SVI */
+		j->vni = true;
+		return say(j, event == 7 ? SAY_ADD : SAY_ADD_INCOMPATIBLE);
+	case 9:
+	case 10:
+	case 11:
+		return joined_zebra_restarts(j, event == 9    ? 0
+						: event == 10 ? SAY_ADD
+							      : SAY_ADD_INCOMPATIBLE);
+	case 12:
+		return joined_input(j, BGP_EVPN_BD_IN_REVALIDATE_COMPATIBLE);
+	case 13:
+		return joined_input(j, BGP_EVPN_BD_IN_REVALIDATE_INCOMPATIBLE);
+	case 14:
+		return joined_input(j, BGP_EVPN_BD_IN_SENT);
+	case 15:
+		return joined_input(j, BGP_EVPN_BD_IN_NEW_INCARNATION);
+	default:
+		return joined_input(j, BGP_EVPN_BD_IN_RETIRE);
+	}
+}
+
+#define JOINED_EVENTS 17
+
+static void joined_walk(void)
+{
+	unsigned int *queue = calloc(JOINED_CODES, sizeof(*queue)), head = 0, tail = 0, code;
+	bool *seen = calloc(JOINED_CODES, sizeof(*seen));
+	struct joined from, to;
+
+	assert(queue && seen);
+	memset(&from, 0, sizeof(from));
+	assert(joined_input(&from, BGP_EVPN_BD_IN_MADE));
+	queue[tail++] = joined_encode(&from);
+	seen[queue[0]] = true;
+	while (head != tail) {
+		joined_decode(queue[head++], &from);
+		if (from.vni && !from.tell && !from.say && !from.slot) {
+			if (!from.live)
+				rule(JOINED_NONE, !from.row, joined_text(&from, "at rest"));
+			else if (from.state.bind == BGP_EVPN_BD_PRESENT)
+				rule(JOINED_SELECTION, from.row == from.selected,
+				     joined_text(&from, "at rest"));
+		}
+		for (unsigned int event = 0; event < JOINED_EVENTS; event++) {
+			to = from;
+			if (!joined_event(&to, event))
+				continue;
+			code = joined_encode(&to);
+			if (seen[code])
+				continue;
+			seen[code] = true;
+			queue[tail++] = code;
+		}
+	}
+	rule(JOINED_MET,
+	     recall_met[MAC_NONE] && recall_met[MAC_A] && recall_met[MAC_B] && recall_met_new_vni,
+	     "the recalls zebra read");
+	printf("bd binding joined with one address: %u states\n", tail);
+	free(queue);
+	free(seen);
+}
 
 int main(int argc, char **argv)
 {
@@ -380,6 +745,7 @@ int main(int argc, char **argv)
 	for (r = 0; r < BGP_EVPN_BD_ENDED; r++)
 		all = all && reached[r][0] && reached[r][1];
 	rule(ALL_REACHED, all, "the states reached");
+	joined_walk();
 
 	printf("bd binding: %lu states, %lu steps, %lu pairs\n", states, steps, pairs);
 	for (r = 0; r < RULES; r++) {

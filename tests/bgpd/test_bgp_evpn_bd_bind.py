@@ -18,10 +18,16 @@ for rule in [
     "the replay is wanted exactly at the make and where an incompatible observation turns compatible",
     "exactly a compatible add publishes, a reinstall only from stale and right before the publish",
     "a publication is withdrawn exactly where the binding leaves present or stale, but for a new VNI",
-    "a request and a new VNI do nothing, a new VNI changes only the binding",
+    "a request does nothing, a new VNI changes only the binding and withdraws nothing",
     "zebra's connect leaves absent or stale with dropped set, the sweep comes exactly from the echo in present",
     "nothing follows the end",
     "the make comes only to the zero value, a refused input changes nothing",
     "every binding with dropped set and clear is reached, and the end",
+    "what zebra was told is recalled exactly where the binding leaves present or stale, a new VNI among them",
+    "a recall stands behind the unpublish and before the free, never with a publish, an ask or a want",
+    "joined: nothing under way and not published, zebra has nothing of the VNI",
+    "joined: nothing under way and published in this zebra, zebra has what bgpd selected",
+    "joined: no install leaves bgpd while the VNI is not live",
+    "joined: a recall met each address in zebra, behind an install zebra had still to read, in a VNI made again",
 ]:
     TestBgpEvpnBdBind.okfail("bd binding, %s" % rule)
