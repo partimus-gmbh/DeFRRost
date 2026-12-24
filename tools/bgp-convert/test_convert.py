@@ -1652,13 +1652,14 @@ def types(doc):
             "router bgp 1\n!\nrouter bgp 1 vrf red\n"
             " address-family ipv4 unicast\n  import vrf blue\n"
             " exit-address-family\nexit\n!\nrouter bgp 1 vrf blue\nexit\n",
-            {"default": None, "red": None, "blue": None},
+            {"default": None, "red": None, "blue": "tenant"},
         ),
     ],
 )
 def test_the_type_follows_the_bgp_of_the_entry(text, want):
     """A VPN family makes the entry an underlay, a leak with the VPN table a
-    tenant, both shared. An import from an instance needs no type."""
+    tenant, both shared. An import from an instance needs no type at the
+    importer. Its source gets an RD, which only a tenant has."""
     doc = doc_of(text)
     assert types(doc) == want
     for entry in doc["frr-vrf:vrf"]:
