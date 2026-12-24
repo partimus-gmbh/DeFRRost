@@ -624,7 +624,7 @@ static void frozen(void)
 	zebra_evpn_mac_dad_policy(evpn, mac(), false);
 	check("duplicates are held still", "br none, dev none", "none", "none");
 	route(8, 0, zero_esi);
-	check("its route changes", "dev none, br none", "none", "none");
+	check("its route changes", "br none, dev none", "none", "none");
 	zebra_evpn_mac_dad_release(evpn, mac());
 	check("it is a duplicate no more", "dev .8, br net", ".8", "settled");
 	route_goes();
@@ -709,7 +709,7 @@ static void static_by_a_peer(void)
 	while (event_is_scheduled(mac()->hold_timer))
 		work();
 	check("the peer has it no more, and the hold ends",
-	      "dev group, br net, dev none, br host bond1 inactive", "none", "none");
+	      "dev group, br net, br host bond1 inactive, dev none", "none", "none");
 	peer_has_mac(ZEBRA_MACIP_TYPE_PROXY_ADVERT);
 	check("a peer speaks for it", "dev group, br net", "group", "settled");
 	/* the port's entry is changed to one that does not move, and back */
@@ -836,7 +836,7 @@ static void one_change(void)
 	UNSET_FLAG(mac()->es->flags, ZEBRA_EVPNES_REMOTE);
 	/* all that is due is sent in the middle, when it has no segment and still an address */
 	zebra_evpn_mac_del(evpn, mac());
-	check("the segment ends with the MAC", "dev .7, br net, group ends, dev none, br none",
+	check("the segment ends with the MAC", "dev .7, br net, group ends, br none, dev none",
 	      "none", "none");
 }
 
@@ -935,7 +935,7 @@ static void device_changes(void)
 	check("the same row is wished within the pause", "br none", "none", "hold");
 	refuses = 0;
 	route(7, 0, zero_esi);
-	check("another row is wished", "dev .7, br none, br net", ".7", "settled");
+	check("another row is wished", "br none, dev .7, br net", ".7", "settled");
 
 	route(8, 0, zero_esi);
 	says(vx, false);
@@ -1137,8 +1137,7 @@ static void both_in_turns(void)
 	work();
 	out = n_asked;
 	/* a bridge's row takes the device's along in front of it */
-	result("turns: the rows of both kinds have one bound",
-	       out >= ZFDB_OUT_MAX && out <= ZFDB_OUT_MAX + 1);
+	result("turns: the rows of both kinds have one bound", out == ZFDB_OUT_MAX);
 	zfdb_dev_kick_device(vx);
 	work();
 	result("turns: what nobody waits for is out all the same", n_asked == out);
@@ -1183,7 +1182,7 @@ static void zebra_stops(void)
 	check("a route before the stop", "dev .7, br net", ".7", "settled");
 	route_goes();
 	zfdb_dev_stop();
-	check("the stop sends what is due", "dev none, br none", "none", "stopped");
+	check("the stop sends what is due", "br none, dev none", "none", "stopped");
 	route(8, 0, zero_esi);
 	check("a change behind the stop", "", "none", "stopped");
 	zfdb_dev_terminate();
@@ -1701,6 +1700,27 @@ static void port_bridge(bool there)
 	zebra_l2_port_bridge_set(bond->info, there ? br : NULL);
 }
 
+/* The device's row goes behind the bridge's also if one that leads to it is out */
+static void br_passed(void)
+{
+	route(7, 0, zero_esi);
+	work();
+	route_goes();
+	check_br("the route goes while its row is on its way", "dev .7, br net, br none, dev none",
+		 "none", "none");
+	route(7, 0, zero_esi);
+	work();
+	row_told(access_port, "learned");
+	check_br("a host speaks while the row is on its way",
+		 "dev .7, br net, br host p1, dev none", "p1", "none");
+	row_told(access_port, "static read");
+	work();
+	row_told(access_port, "static read");
+	check_br("an operation on an access port keeps its answer", "br host p1, br host p1, read",
+		 "p1", "none");
+	br_ends();
+}
+
 /* No MAC of a segment is active here while the segment has no port for it */
 static void no_port_no_activity(void)
 {
@@ -2031,7 +2051,7 @@ static void one_node_forwards(void)
 	check_goes("the segment goes", "group to .8, group ends", "none");
 
 	said(7, &far);
-	check_goes("a host before the nodes", "dev none, br none", "none");
+	check_goes("a host before the nodes", "br none, dev none", "none");
 	member(&far, 8, true);
 	check_goes("the other node comes first", "group to .8, group to .8, dev group, br net",
 		   ".8");
@@ -2749,6 +2769,7 @@ static void bridge_rows(void)
 	zebra_evpn_vl_mbr_ref(10, zif);
 	br_hosts();
 	br_places();
+	br_passed();
 	br_out();
 	br_segment();
 	no_port_no_activity();
