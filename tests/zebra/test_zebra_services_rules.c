@@ -240,16 +240,29 @@ static void not_built(const char *name, const char *json, const char *xpath)
 			"\"resolve-gateway-ip\":\"enable\"",                                      \
 			BUILT_IPVRF, "," BUILT_BD ",\"advertise-subnet-prefix-route\":\"enable\"")
 
+/* the entry name of the segments, with an ESI that ends in the octet last, and body */
+#define SEG(name, last, body)                                                                     \
+	"{\"name\":\"" name "\",\"esi\":\"00:11:22:33:44:55:66:77:88:" last "\"" body "}"
+#define SEG_AT(port)	  ",\"interface\":\"" port "\""
+#define SEGMENTS(entries) SVC("\"ethernet-segment\":[" entries "]")
+#define X_SEG(name)	  X_SVC "/ethernet-segment[name='" name "']"
+
 /*
  * Of each row that is not built: a tree that writes it, the path of the
- * refusal. Every row is built now: a row that is not built gets its case
- * here.
+ * refusal. A segment always has its ESI, so that is the first setting of it.
  */
 static const struct {
 	const char *row;
 	const char *json;
 	const char *xpath;
 } not_built_cases[] = {
+	{ "ethernet-segment", SEGMENTS(SEG("s1", "01", "")), X_SEG("s1") "/esi" },
+	{ "ethernet-segment/esi", SEGMENTS(SEG("s1", "01", "") "," SEG("s2", "02", "")),
+	  X_SEG("s1") "/esi" },
+	{ "ethernet-segment/interface", SEGMENTS(SEG("s1", "01", SEG_AT("bond1"))),
+	  X_SEG("s1") "/esi" },
+	{ "ethernet-segment/df-election/preference",
+	  SEGMENTS(SEG("s1", "01", ",\"df-election\":{\"preference\":5}")), X_SEG("s1") "/esi" },
 	{ NULL },
 };
 
@@ -583,6 +596,62 @@ static void rule_cases(void)
 						      "\"evpn\":{\"l3vni\":4001}}]"),
 		      DOM_ONLY ",\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\","
 			       "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]"));
+}
+
+/*
+ * The Ethernet segments. No daemon applies them yet: what every rule takes is
+ * refused as not built.
+ */
+static void segment_taken(const char *name, const char *json)
+{
+	not_built(name, json, X_SEG("s1") "/esi");
+}
+
+static void segment_esi(const char *name, const char *esi)
+{
+	char json[1024];
+
+	snprintfrr(json, sizeof(json), SEGMENTS("{\"name\":\"s1\",\"esi\":\"%s\"}"), esi);
+	unparsed(name, json);
+}
+
+static void segment_cases(void)
+{
+	segment_taken("segment: an interface that is not named as the entry",
+		      SEGMENTS(SEG("s1", "01", SEG_AT("bond1"))));
+	segment_taken("segment: a name of 15 characters, no device of it has to be there",
+		      SEGMENTS(SEG("s1", "01", SEG_AT("bond56789012345"))));
+	segment_taken("segment: a device can have a name that no entry can",
+		      SEGMENTS(SEG("s1", "01", SEG_AT("_bond@1+"))));
+	segment_taken("segment: two entries without an interface",
+		      SEGMENTS(SEG("s1", "01", "") "," SEG("s2", "02", "")));
+	segment_taken("segment: two entries, each named as the interface of the other",
+		      SEGMENTS(SEG("s1", "01", SEG_AT("s2")) "," SEG("s2", "02", SEG_AT("s1"))));
+
+	unparsed("segment: one without its ESI", SEGMENTS("{\"name\":\"s1\"}"));
+	segment_esi("segment: the ESI of zeros", "00:00:00:00:00:00:00:00:00:00");
+	segment_esi("segment: the ESI of all ones", "ff:ff:ff:ff:ff:ff:ff:ff:ff:ff");
+	segment_esi("segment: the ESI of all ones in capitals", "FF:FF:FF:FF:FF:FF:FF:FF:FF:FF");
+	segment_esi("segment: an ESI of nine octets", "00:11:22:33:44:55:66:77:88");
+	segment_esi("segment: an ESI of eleven octets", "00:11:22:33:44:55:66:77:88:99:aa");
+	unparsed("segment: an interface name of 16 characters",
+		 SEGMENTS(SEG("s1", "01", SEG_AT("bond567890123456"))));
+	unparsed("segment: an interface name with a slash",
+		 SEGMENTS(SEG("s1", "01", SEG_AT("a/b"))));
+	unparsed("segment: an interface name of two dots", SEGMENTS(SEG("s1", "01", SEG_AT(".."))));
+
+	refused("segment: one ESI at two entries, in the order of their names",
+		SEGMENTS(SEG("s2", "01", SEG_AT("bond1")) "," SEG("s1", "01", "")),
+		"Ethernet segments s1 and s2 have the same ESI 00:11:22:33:44:55:66:77:88:01");
+	refused("segment: one ESI in both cases of letters",
+		SEGMENTS(SEG("s1", "ab", "") "," SEG("s2", "AB", "")),
+		"Ethernet segments s1 and s2 have the same ESI 00:11:22:33:44:55:66:77:88:ab");
+	refused("segment: one interface at two entries",
+		SEGMENTS(SEG("s1", "01",
+			     SEG_AT("bond1")) "," SEG("s2", "02",
+						      SEG_AT("bond2")) "," SEG("s3", "03",
+									       SEG_AT("bond1"))),
+		"Ethernet segments s1 and s3 have the same interface bond1");
 }
 
 /* The state of the row of path: "built", "not built", or "none" without a row. */
@@ -1228,6 +1297,7 @@ int main(int argc, char **argv)
 	transport_cases();
 	not_built_rows();
 	rule_cases();
+	segment_cases();
 	row_and_order_cases();
 	mac_cases();
 	underlay_cases();
