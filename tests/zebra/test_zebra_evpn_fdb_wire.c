@@ -14,11 +14,14 @@
 
 #include <zebra.h>
 
+#include <fcntl.h>
+
 #include <linux/if.h>
 #include <linux/rtnetlink.h>
 
 #include "lib/command.h"
 #include "lib/debug.h"
+#include "lib/frr_pthread.h"
 #include "lib/frrevent.h"
 #include "lib/if.h"
 #include "lib/lib_vty.h"
@@ -1363,28 +1366,33 @@ static void br_segment(void)
 	check_br("it is none any more", "br access bond1", "bond1 static", "settled");
 
 	zebra_evpn_vl_mbr_deref(10, zif);
-	check_br("the VLAN leaves the port", "br release", "bond1 static", "none");
+	check_br("the VLAN leaves the port", "br release", "bond1 static inactive", "none");
 	zebra_evpn_vl_mbr_ref(10, zif);
-	check_br("the VLAN is back", "br access bond1", "bond1 static", "settled");
+	check_br("the VLAN is back", "br access bond1 inactive", "bond1 static inactive",
+		 "settled");
 
 	zebra_l2_port_bridge_set(zif, NULL);
-	check_br("the port leaves the bridge", "br release", "bond1 static", "none");
+	check_br("the port leaves the bridge", "br release", "bond1 static inactive", "none");
 	zebra_l2_port_bridge_set(zif, br);
-	check_br("the port is back", "br access bond1", "bond1 static", "settled");
+	check_br("the port is back", "br access bond1 inactive", "bond1 static inactive",
+		 "settled");
 
 	zebra_evpn_es_if_oper_state_change(zif, false);
-	check_br("the segment's link goes", "dev group, br net", "bond1 static", "settled");
+	check_br("the segment's link goes", "dev group, br net", "bond1 static inactive",
+		 "settled");
 	refuses = ENOSPC;
 	zebra_evpn_es_if_oper_state_change(zif, true);
-	check_br("the link is back", "br access bond1, dev none", "bond1 static", "settled");
+	check_br("the link is back", "br access bond1 inactive, dev none", "bond1 static inactive",
+		 "settled");
 	zebra_evpn_es_if_oper_state_change(zif, false);
 	check_br("the device takes no row of the group", "dev group, br net, br none",
-		 "bond1 static", "none");
+		 "bond1 static inactive", "none");
 	refuses = 0;
 	zebra_evpn_es_if_oper_state_change(zif, true);
 	/* the device's row is refused no more: the bridge's is looked at once more */
-	check_br("the link is back again", "br access bond1, dev none, br access bond1",
-		 "bond1 static", "settled");
+	check_br("the link is back again",
+		 "br access bond1 inactive, dev none, br access bond1 inactive",
+		 "bond1 static inactive", "settled");
 
 	route(7, 0, zero_esi);
 	check_br("a route takes it to a VTEP", "dev .7, br net", "remote", "settled");
@@ -1449,6 +1457,227 @@ static void br_segment(void)
 	check_br("that port is back from there", "br access p1", "p1 static", "settled");
 	br_ends();
 	zebra_evpn_mh_redirect_off(NULL, false);
+}
+
+/* What zebra has told bgpd since the last check. Its thread runs no event: the messages stay */
+static struct zserv *bgpd_new(void)
+{
+	static struct frr_pthread thread;
+	static struct zserv bgpd;
+
+	thread.master = event_master_create("bgpd");
+	bgpd.proto = ZEBRA_ROUTE_BGP;
+	bgpd.sock = open("/dev/null", O_WRONLY);
+	bgpd.pthread = &thread;
+	bgpd.obuf_fifo = stream_fifo_new();
+	pthread_mutex_init(&bgpd.obuf_mtx, NULL);
+	TAILQ_INIT(&bgpd.gr_info_queue);
+	zserv_client_list_add_tail(&zrouter.client_list, &bgpd);
+	return &bgpd;
+}
+
+static const char *told_text(struct stream *s)
+{
+	struct ipaddr ip;
+	struct zmsghdr hdr;
+	uint32_t ip_len;
+	esi_t esi;
+
+	zapi_parse_header(s, &hdr);
+	switch (hdr.command) {
+	case ZEBRA_LOCAL_ES_ADD:
+		stream_get(&esi, s, sizeof(esi));
+		stream_get_ipaddr(s, &ip);
+		return stream_getc(s) ? "segment up" : "segment down";
+	case ZEBRA_LOCAL_ES_EVI_DEL:
+		return "segment not in the VNI";
+	case ZEBRA_LOCAL_ES_EVI_ADD:
+		return "segment in the VNI";
+	case ZEBRA_MACIP_DEL:
+	case ZEBRA_MACIP_ADD:
+		stream_forward_getp(s, 4 + ETH_ALEN);
+		ip_len = stream_getl(s);
+		stream_forward_getp(s, ip_len);
+		if (hdr.command == ZEBRA_MACIP_DEL)
+			return ip_len ? "no address" : "no MAC";
+		if (CHECK_FLAG(stream_getc(s), ZEBRA_MACIP_TYPE_PROXY_ADVERT))
+			return ip_len ? "proxy for the address" : "proxy";
+		return ip_len ? "address" : "MAC";
+	}
+	return "?";
+}
+
+/* What bgpd was told, in its order, and where zebra has the MAC then */
+static void check_told(struct zserv *bgpd, const char *name, const char *want,
+		       const char *want_place)
+{
+	char told[256] = "";
+	struct stream *s;
+	unsigned int i;
+	bool ok;
+
+	work();
+	for (i = 0; i < 4 && n_asked; i++) {
+		answer();
+		work();
+	}
+	while ((s = stream_fifo_pop(bgpd->obuf_fifo))) {
+		snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%s",
+			   told[0] ? ", " : "", told_text(s));
+		stream_free(s);
+	}
+	ok = strmatch(told, want) && strmatch(place(), want_place) && !n_asked;
+	printf("active, %s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  got:  %s | %s\n  want: %s | %s\n", told, place(), want, want_place);
+		failed = 1;
+	}
+	ops[0] = '\0';
+}
+
+/* A route of the peer on the segment comes in as bgpd's message does */
+static void peer_route(const struct ipaddr *ip, uint8_t flags)
+{
+	struct ipaddr from = vtep(7);
+
+	zebra_evpn_rem_macip_install(evpn, &addr, ip ? IPADDRSZ(ip) : 0, ip,
+				     ZEBRA_MACIP_TYPE_SYNC_PATH | flags, 0, ++sequence, &from,
+				     &own, 1);
+}
+
+/* The segment's port here gets the VLAN's frames or not, as each of three things says */
+static void port_link(bool there)
+{
+	zebra_evpn_es_if_oper_state_change(bond->info, there);
+}
+
+static void port_vlan(bool there)
+{
+	if (there)
+		zebra_evpn_vl_mbr_ref(10, bond->info);
+	else
+		zebra_evpn_vl_mbr_deref(10, bond->info);
+}
+
+static void port_bridge(bool there)
+{
+	zebra_l2_port_bridge_set(bond->info, there ? br : NULL);
+}
+
+/* No MAC of a segment is active here while the segment has no port for it */
+static void no_port_no_activity(void)
+{
+	static const struct {
+		const char *name;
+		void (*port)(bool there);
+		const char *goes, *back;
+	} ways[] = {
+		{ "the link", port_link, "segment down", "segment up" },
+		{ "the VLAN", port_vlan, "segment not in the VNI", "segment in the VNI" },
+		{ "the bridge", port_bridge, "", "" },
+	};
+	struct zebra_evpn_es *es = zebra_evpn_es_find(&own);
+	struct zserv *bgpd = bgpd_new();
+	struct ipaddr ip = host(1);
+	char name[96], want[96], gone[64];
+	unsigned int i;
+
+	/* the node has an address: bgpd hears of the segment and names its peers' routes so */
+	SET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	SET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);
+	port_vlan(false);
+	port_vlan(true);
+	check_told(bgpd, "the segment is ready", "segment in the VNI", "none");
+	for (i = 0; i < array_size(ways); i++) {
+		const char *sep = ways[i].goes[0] ? ", " : "";
+
+		peer_route(NULL, 0);
+		row_told(bond, "static");
+		snprintfrr(name, sizeof(name), "%s: a host that a peer has too", ways[i].name);
+		check_told(bgpd, name, "proxy, MAC", "bond1 static");
+		ways[i].port(false);
+		snprintfrr(name, sizeof(name), "%s goes", ways[i].name);
+		snprintfrr(want, sizeof(want), "%s%sproxy", ways[i].goes, sep);
+		check_told(bgpd, name, want, "bond1 static inactive");
+		/* the same route, not a newer one */
+		sequence--;
+		peer_route(NULL, 0);
+		snprintfrr(name, sizeof(name), "%s is away: the route comes again", ways[i].name);
+		check_told(bgpd, name, "", "bond1 static inactive");
+		ways[i].port(true);
+		snprintfrr(name, sizeof(name), "%s is back", ways[i].name);
+		check_told(bgpd, name, ways[i].back, "bond1 static inactive");
+		row_told(bond, "static");
+		snprintfrr(name, sizeof(name), "%s is back and the host speaks", ways[i].name);
+		check_told(bgpd, name, "MAC", "bond1 static");
+		zebra_evpn_del_local_mac(evpn, mac(), true);
+		check_told(bgpd, "the host is forgotten", "no MAC", "none");
+
+		peer_route(NULL, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
+		row_told(bond, "static");
+		snprintfrr(name, sizeof(name), "%s: a host that no peer hears", ways[i].name);
+		check_told(bgpd, name, "MAC", "bond1 static");
+		ways[i].port(false);
+		snprintfrr(name, sizeof(name), "%s goes: nobody hears the host", ways[i].name);
+		snprintfrr(want, sizeof(want), "%s%sno MAC", ways[i].goes, sep);
+		check_told(bgpd, name, want, "bond1 static inactive");
+		snprintfrr(gone, sizeof(gone), "no MAC%s%s", ways[i].back[0] ? ", " : "",
+			   ways[i].back);
+		zebra_evpn_del_local_mac(evpn, mac(), true);
+		ways[i].port(true);
+		check_told(bgpd, "the host is forgotten", gone, "none");
+
+		row_told(bond, "learned");
+		snprintfrr(name, sizeof(name), "%s: a host that no peer has", ways[i].name);
+		check_told(bgpd, name, "MAC", "bond1");
+		ways[i].port(false);
+		snprintfrr(name, sizeof(name), "%s goes: the kernel ends the host", ways[i].name);
+		check_told(bgpd, name, ways[i].goes, "bond1");
+		peer_route(NULL, 0);
+		snprintfrr(name, sizeof(name), "%s is away: a peer has it meanwhile", ways[i].name);
+		/* the newer route's sequence number is told first */
+		check_told(bgpd, name, "MAC, proxy", "bond1 static inactive");
+		zebra_evpn_del_local_mac(evpn, mac(), true);
+		ways[i].port(true);
+		row_told(bond, "learned");
+		ways[i].port(false);
+		snprintfrr(want, sizeof(want), "%s, MAC%s%s", gone, sep, ways[i].goes);
+		check_told(bgpd, "the host of nobody else once more", want, "bond1");
+		peer_route(&ip, 0);
+		snprintfrr(name, sizeof(name), "%s is away: a peer has an address of it",
+			   ways[i].name);
+		check_told(bgpd, name, "proxy for the address, no MAC", "bond1 static inactive");
+		zebra_evpn_neigh_del(evpn, neighbor(1));
+		zebra_evpn_del_local_mac(evpn, mac(), true);
+		ways[i].port(true);
+		check_told(bgpd, "the host is forgotten", gone, "none");
+
+		zebra_evpn_add_update_local_mac(evpn, bond, &addr, 10, true, false, false, mac());
+		snprintfrr(name, sizeof(name), "%s: an operator's row", ways[i].name);
+		check_told(bgpd, name, "MAC", "bond1");
+		ways[i].port(false);
+		snprintfrr(name, sizeof(name), "%s goes: the operator's row stays", ways[i].name);
+		check_told(bgpd, name, ways[i].goes, "bond1");
+		zebra_evpn_del_local_mac(evpn, mac(), true);
+		ways[i].port(true);
+		check_told(bgpd, "the operator's row is forgotten", gone, "none");
+
+		peer_route(NULL, 0);
+		row_told(bond, "static");
+		SET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
+		check_told(bgpd, "a gateway here has the MAC of a peer", "proxy, MAC",
+			   "bond1 static");
+		ways[i].port(false);
+		snprintfrr(name, sizeof(name), "%s goes: the gateway's MAC stays", ways[i].name);
+		check_told(bgpd, name, ways[i].goes, "bond1 static");
+		UNSET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
+		zebra_evpn_del_local_mac(evpn, mac(), true);
+		ways[i].port(true);
+		check_told(bgpd, "the gateway's MAC is forgotten", gone, "none");
+	}
+	UNSET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);
+	UNSET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	zserv_client_list_del(&zrouter.client_list, bgpd);
 }
 
 /* The operations in their order, answered as they come */
@@ -2027,6 +2256,7 @@ static void bridge_rows(void)
 	br_hosts();
 	br_out();
 	br_segment();
+	no_port_no_activity();
 	zebra_evpn_mh_redirect_off(NULL, true);
 	order_of_rows();
 	zebra_evpn_mh_redirect_off(NULL, false);
