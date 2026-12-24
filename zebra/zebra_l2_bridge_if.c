@@ -175,7 +175,6 @@ static int zebra_l2_bridge_if_vlan_table_create(struct zebra_if *zif)
 		br->vlan_table = zebra_l2_bridge_vlan_table_create();
 		if (!br->vlan_table)
 			return -ENOMEM;
-		zebra_evpn_acc_bd_bridge_take(zif);
 	}
 
 	return 0;

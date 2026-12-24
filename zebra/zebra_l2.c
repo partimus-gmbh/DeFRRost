@@ -47,8 +47,8 @@ DECLARE_RBTREE_NONUNIQ(zebra_brports, struct zebra_if, brport_item, brport_cmp);
 /*
  * The one writer of a port's pointer to its bridge: with it goes the port's
  * entry in the ports of that bridge, so a question about one bridge is asked
- * of its ports and not of every interface there is. What a VXLAN device has
- * of remote MACs follows it too.
+ * of its ports and not of every interface there is. The broadcast domains
+ * the port is in and what a VXLAN device has of remote MACs follow it too.
  */
 void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 {
@@ -59,6 +59,7 @@ void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 		return;
 
 	if (old) {
+		zebra_evpn_port_bridge_leave(zif);
 		br_zif = old->info;
 		zebra_brports_del(br_zif->brports, zif);
 	}
@@ -67,6 +68,7 @@ void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 	if (br_if) {
 		br_zif = br_if->info;
 		zebra_brports_add(br_zif->brports, zif);
+		zebra_evpn_port_bridge_join(zif);
 	}
 	if (zif->zif_type == ZEBRA_IF_VXLAN)
 		zfdb_dev_kick_device(zif->ifp);
@@ -548,20 +550,6 @@ void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifin
 			zebra_vxlan_if_update(ifp, &ctx);
 		if (zif->es_info.es)
 			zebra_evpn_es_local_br_port_update(zif);
-
-		/* Remove the zif from all access-BD member lists while
-		 * brslave_info.br_if is still valid. zebra_evpn_vl_mbr_deref
-		 * needs br_if to locate the acc_bd; once br_if is cleared,
-		 * the deref can no longer find the acc_bd and the zif would be left
-		 * as a dangling pointer on acc_bd->mbr_zifs.
-		 */
-		if (bf_is_inited(zif->vlan_bitmap)) {
-			vlanid_t vid;
-
-			bf_for_each_set_bit(zif->vlan_bitmap, vid, IF_VLAN_BITMAP_MAX) {
-				zebra_evpn_vl_mbr_deref(vid, zif);
-			}
-		}
 
 		zebra_l2_port_bridge_set(zif, NULL);
 	}
