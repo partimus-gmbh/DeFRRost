@@ -699,6 +699,7 @@ static void static_by_a_peer(void)
 	struct zebra_if *zif = bond->info;
 	esi_t mine = own;
 
+	port_in(bond);
 	zebra_evpn_mh_mac_holdtime_update(NULL, 0, false);
 	zebra_evpn_es_if_oper_state_change(zif, false);
 	peer_has_mac(0);
@@ -747,6 +748,7 @@ static void static_by_a_peer(void)
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check("the MAC goes too", "", "none", "none");
 
+	zebra_l2_port_bridge_set(zif, NULL);
 	zebra_evpn_es_if_oper_state_change(zif, true);
 	peer_has_mac(0);
 	check("a peer has a MAC of the segment that is up", "dev group, br net", "group",
@@ -1419,6 +1421,33 @@ static void br_hosts(void)
 	br_ends();
 }
 
+/* A port leaves the bridge: what is still to be written there is not, its index may be another's */
+static void br_places(void)
+{
+	br3 = dev_new("br3", ZEBRA_IF_BRIDGE);
+	zebra_l2_bridge_if_add(br3);
+	says(br3, true);
+	row_told(access_port, "learned");
+	zebra_l2_port_bridge_set(access_port->info, NULL);
+	check_br("the port of a learned host leaves the bridge", "br release, br none", "none",
+		 "none");
+	zebra_l2_port_bridge_set(access_port->info, br);
+
+	row_told(access_port, "static read");
+	zebra_l2_port_bridge_set(access_port->info, br3);
+	check_br("a host's port goes to another bridge before the row is written",
+		 "br release, br none", "none", "none");
+	zebra_l2_port_bridge_set(access_port->info, br);
+
+	row_told(access_port, "learned");
+	zebra_evpn_mac_unlearn(mac(), access_port);
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	zebra_l2_port_bridge_set(access_port->info, NULL);
+	zebra_l2_port_bridge_set(access_port->info, br);
+	check_br("a flushed port leaves and another one has its index", "br none", "none", "none");
+	br_ends();
+}
+
 /* What the kernel says of a MAC whose operation is out */
 static void br_out(void)
 {
@@ -1679,10 +1708,12 @@ static void no_port_no_activity(void)
 		const char *name;
 		void (*port)(bool there);
 		const char *goes, *back;
+		/* the port has the rows of its hosts no more, and zebra knows it */
+		bool ends;
 	} ways[] = {
 		{ "the link", port_link, "segment down", "segment up" },
 		{ "the VLAN", port_vlan, "segment not in the VNI", "segment in the VNI" },
-		{ "the bridge", port_bridge, "", "" },
+		{ "the bridge", port_bridge, "", "", true },
 	};
 	struct zebra_evpn_es *es = zebra_evpn_es_find(&own);
 	struct zserv *bgpd = bgpd_new();
@@ -1739,8 +1770,10 @@ static void no_port_no_activity(void)
 		snprintfrr(name, sizeof(name), "%s: a host that no peer has", ways[i].name);
 		check_told(bgpd, name, "MAC", "bond1");
 		ways[i].port(false);
-		snprintfrr(name, sizeof(name), "%s goes: the kernel ends the host", ways[i].name);
-		check_told(bgpd, name, ways[i].goes, "bond1");
+		snprintfrr(name, sizeof(name), "%s goes: %s", ways[i].name,
+			   ways[i].ends ? "the host ends" : "the kernel ends the host");
+		check_told(bgpd, name, ways[i].ends ? "no MAC" : ways[i].goes,
+			   ways[i].ends ? "none" : "bond1");
 		peer_route(NULL, 0);
 		snprintfrr(name, sizeof(name), "%s is away: a peer has it meanwhile", ways[i].name);
 		/* with the newer route's sequence number */
@@ -1749,12 +1782,16 @@ static void no_port_no_activity(void)
 		ways[i].port(true);
 		row_told(bond, "learned");
 		ways[i].port(false);
-		snprintfrr(want, sizeof(want), "%s, MAC%s%s", gone, sep, ways[i].goes);
-		check_told(bgpd, "the host of nobody else once more", want, "bond1");
+		snprintfrr(want, sizeof(want), "%s, MAC%s%s", gone, sep,
+			   ways[i].ends ? ", no MAC" : ways[i].goes);
+		check_told(bgpd, "the host of nobody else once more", want,
+			   ways[i].ends ? "none" : "bond1");
 		peer_route(&ip, 0);
 		snprintfrr(name, sizeof(name), "%s is away: a peer has an address of it",
 			   ways[i].name);
-		check_told(bgpd, name, "proxy for the address, no MAC", "bond1 static inactive");
+		check_told(bgpd, name,
+			   ways[i].ends ? "proxy for the address" : "proxy for the address, no MAC",
+			   "bond1 static inactive");
 		zebra_evpn_neigh_del(evpn, neighbor(1));
 		zebra_evpn_del_local_mac(evpn, mac(), true);
 		ways[i].port(true);
@@ -1764,11 +1801,15 @@ static void no_port_no_activity(void)
 		snprintfrr(name, sizeof(name), "%s: an operator's row", ways[i].name);
 		check_told(bgpd, name, "MAC", "bond1");
 		ways[i].port(false);
-		snprintfrr(name, sizeof(name), "%s goes: the operator's row stays", ways[i].name);
-		check_told(bgpd, name, ways[i].goes, "bond1");
-		zebra_evpn_del_local_mac(evpn, mac(), true);
+		snprintfrr(name, sizeof(name), "%s goes: the operator's row %s", ways[i].name,
+			   ways[i].ends ? "ends" : "stays");
+		check_told(bgpd, name, ways[i].ends ? "no MAC" : ways[i].goes,
+			   ways[i].ends ? "none" : "bond1");
+		if (mac())
+			zebra_evpn_del_local_mac(evpn, mac(), true);
 		ways[i].port(true);
-		check_told(bgpd, "the operator's row is forgotten", gone, "none");
+		check_told(bgpd, "the operator's row is forgotten",
+			   ways[i].ends ? ways[i].back : gone, "none");
 
 		peer_route(NULL, 0);
 		row_told(bond, "static");
@@ -2661,9 +2702,6 @@ static void br_goes(void)
 	result("bridge, the last request for a row of it is forgotten", forgotten);
 	br_ends();
 
-	br3 = dev_new("br3", ZEBRA_IF_BRIDGE);
-	zebra_l2_bridge_if_add(br3);
-	says(br3, true);
 	route(7, 0, zero_esi);
 	work();
 	answer();
@@ -2703,7 +2741,6 @@ static void bridge_rows(void)
 	struct zebra_if *zif = bond->info;
 
 	p2 = dev_new("p2", ZEBRA_IF_OTHER);
-	port_in(access_port);
 	port_in(p2);
 	port_in(bond);
 	br_filters(true);
@@ -2711,6 +2748,7 @@ static void bridge_rows(void)
 	zebra_evpn_vxl_evpn_set(vx->info, evpn);
 	zebra_evpn_vl_mbr_ref(10, zif);
 	br_hosts();
+	br_places();
 	br_out();
 	br_segment();
 	no_port_no_activity();
@@ -2790,6 +2828,7 @@ int main(int argc, char **argv)
 	access_port = dev_new("p1", ZEBRA_IF_OTHER);
 	bond = dev_new("bond1", ZEBRA_IF_BOND);
 	says(br, true);
+	port_in(access_port);
 	vx = vxlan_new("vx", 100);
 	vx2 = vxlan_new("vx2", 100);
 	evpn = zebra_evpn_add(100);

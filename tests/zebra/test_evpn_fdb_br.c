@@ -1287,6 +1287,11 @@ static void step(struct world *w, int key, struct zfdb_br_event *ev)
 			wrong(w, "two operations of a key are out");
 		if (!key && w->filtering)
 			wrong(w, "an operation without a VLAN while the bridge filters");
+		/* the index alone: the port can be in another bridge now, or be another one */
+		if (((todo.op.wish.want == ZFDB_BR_HOST || todo.op.wish.want == ZFDB_BR_ACCESS) &&
+		     w->left[todo.op.wish.port]) ||
+		    w->left[todo.op.unlearn])
+			wrong(w, "an operation names a port that is not in the bridge");
 		if (!w->stopping && w->entry == ZFDB_BR_GATEWAY_COMES)
 			wrong(w, "an operation while the entry of a gateway comes");
 		say(w, key, &todo, &told);
