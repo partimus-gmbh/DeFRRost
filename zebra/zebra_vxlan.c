@@ -5609,7 +5609,11 @@ void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx)
 	/* the read's own result comes after the entries it produced */
 	switch (zevpn_book_read_done(&zevpn_full, read, ok)) {
 	case ZEVPN_BOOK_READ_OTHER:
-		if (!read)
+		if (read)
+			return;
+		if (op == DPLANE_OP_FDB_READ && !dplane_ctx_get_macfdb_read_ifindex(ctx))
+			zfdb_look_read_done(ok);
+		else
 			zevpn_host_read_done(ctx);
 		return;
 	case ZEVPN_BOOK_READ_OK:

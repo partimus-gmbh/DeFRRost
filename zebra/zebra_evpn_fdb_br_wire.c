@@ -745,6 +745,24 @@ void zfdb_br_take_in(const struct interface *br_if, vlanid_t vlan, const struct 
 		zfdb_br_table_take_in(table, &key, &told);
 }
 
+const struct zfdb_br_obj *zfdb_br_find_in(const struct interface *br_if, vlanid_t vlan,
+					  const struct ethaddr *mac)
+{
+	struct zfdb_table *table = table_get();
+	const struct zfdb_key key = key_of(br_if, vlan, mac);
+
+	return table ? zfdb_br_table_find(table, &key) : NULL;
+}
+
+void zfdb_br_ring(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac)
+{
+	struct zfdb_table *table = table_get();
+	const struct zfdb_key key = key_of(br_if, vlan, mac);
+
+	if (table && key.incarnation)
+		zfdb_table_heard(table, &key);
+}
+
 static void kick_known(struct hash_bucket *bucket, void *arg)
 {
 	const struct zebra_mac *mac = bucket->data;
@@ -781,6 +799,8 @@ void zfdb_br_filtering_switched(struct interface *br_if)
 	 * no message is for an instance any more.
 	 */
 	zevpn_bindings_each(kick_all_of, br_if);
+	/* and those of nobody, which another VLAN than before leads to now */
+	zfdb_look_ask();
 }
 
 struct zfdb_table *zfdb_br_table(void)
