@@ -2500,6 +2500,33 @@ static void told_end_rows(void)
 	check_told("told: it is taken again", ALL_TOLD);
 }
 
+/*
+ * A turn of a sweep takes as many rows as are left to it, the peers of an IRB
+ * MAC are rows too. The next turn goes on.
+ */
+static void told_sweep_turn_rows(void)
+{
+	struct zebra_evpn *zevpn;
+	unsigned int left = 0;
+	struct l2vni_walk_ctx turn = {
+		.gr_stale_cleanup = true,
+		.stale_up_to = RIB_CUT_ALL,
+		.left = &left,
+	};
+
+	tell_begin();
+	zevpn = zebra_evpn_lookup(BD_VNI);
+	zebra_evpn_cfg_cleanup(zevpn, &turn);
+	queue_settle();
+	check("told, a sweep's turn is over: the peers of an IRB MAC wait for the next",
+	      zebra_evpn_rcv_paths(zevpn, &irb_mac) ? "wait" : "gone", "wait");
+	left = 100;
+	zebra_evpn_cfg_cleanup(zevpn, &turn);
+	queue_settle();
+	check("told, a sweep's next turn: they go",
+	      zebra_evpn_rcv_paths(zevpn, &irb_mac) ? "stay" : "gone", "gone");
+}
+
 /* What waits in zebra's queue in front of the end goes with it, what is read behind it stays. */
 static void told_end_queued_rows(void)
 {
@@ -4371,6 +4398,7 @@ int main(int argc, char **argv)
 	in_child("restored in time: the cases ran to their end", restored_in_time_rows);
 	in_child("told: the cases ran to their end", told_end_rows);
 	in_child("told, queued: the cases ran to their end", told_end_queued_rows);
+	in_child("told, a sweep's turn: the cases ran to their end", told_sweep_turn_rows);
 	in_child("told, an older session: the cases ran to their end", told_end_older_rows);
 	in_child("told, a close behind it: the cases ran to their end", told_end_close_rows);
 	in_child("told, a close: the cases ran to their end", told_close_rows);
