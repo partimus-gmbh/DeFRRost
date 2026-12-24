@@ -2825,7 +2825,7 @@ static void zebra_evpn_remote_es_flush(struct zebra_evpn_es **esp)
 static int zebra_evpn_remote_es_hear(const esi_t *esi, struct ipaddr *vtep_ip,
 				     const struct zevpn_es_vtep_word *word)
 {
-	const bool makes = !word->ended && (word->es_route || word->next_hop);
+	const bool makes = word->es_route || word->next_hop;
 	struct zebra_evpn_es_vtep *es_vtep;
 	struct zevpn_es_vtep_facts facts;
 	char buf[ESI_STR_LEN];
@@ -2835,10 +2835,8 @@ static int zebra_evpn_remote_es_hear(const esi_t *esi, struct ipaddr *vtep_ip,
 	if (!es && makes)
 		es = zebra_evpn_es_new(esi);
 	if (!es) {
-		if (!word->ended)
-			zlog_warn("remote es %s vtep %pIA %s failed, es missing",
-				  esi_to_str(esi, buf, sizeof(buf)), vtep_ip,
-				  makes ? "add" : "del");
+		zlog_warn("remote es %s vtep %pIA %s failed, es missing",
+			  esi_to_str(esi, buf, sizeof(buf)), vtep_ip, makes ? "add" : "del");
 		return -1;
 	}
 
@@ -2874,23 +2872,6 @@ int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t 
 		zlog_debug("remote es %s vtep %pIA add flags 0x%x df_alg %d df_pref %d",
 			   esi_to_str(esi, buf, sizeof(buf)), vtep_ip, flags, df_alg, df_pref);
 	return zebra_evpn_remote_es_hear(esi, vtep_ip, &word);
-}
-
-void zebra_evpn_remote_es_take_back(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t flags,
-				    uint32_t session)
-{
-	const struct zevpn_es_vtep_word word = {
-		.session = session,
-		.ended = true,
-		.es_route = CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_ESR_RXED),
-		.next_hop = CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_NEXT_HOP),
-	};
-	char buf[ESI_STR_LEN];
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("remote es %s vtep %pIA flags 0x%x of a session that ended",
-			   esi_to_str(esi, buf, sizeof(buf)), vtep_ip, flags);
-	(void)zebra_evpn_remote_es_hear(esi, vtep_ip, &word);
 }
 
 int zebra_evpn_remote_es_del(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t session)
