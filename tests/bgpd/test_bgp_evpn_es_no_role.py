@@ -38,6 +38,20 @@ for case in [
     "the new zebra tells the segment in ul2: ul has no route of it",
     "the old instance ends: the segment stays in ul2",
     "it goes, and its routes in ul2 with it",
+    "a router ID without EVPN, beside a default instance: the segment has it",
+    "a router ID without EVPN, beside a default instance: the port comes up under it",
+    "a router ID without EVPN, without a default instance: the segment has it",
+    "a router ID without EVPN, without a default instance: the port comes up under it",
+    "the router ID of the segment's instance changes, the role elsewhere: its RD is right",
+    "the router ID of the instance with the role changes: no segment of another follows",
+    "the role comes back before the segment ends: its RD is right",
+    "the segment goes, and its routes under the new router ID with it",
+    "the role comes back with a new router ID: the RD is right",
+    "the role leaves together with the old router ID: the RD is right",
+    "the old instance ends, then the router ID changes: nothing of the segment is left",
+    "both in one commit: nothing of the segment is left",
+    "the VRF of the old instance goes ahead of it: nothing of the segment is left",
+    "three segments, two of them of the old instance: they end, the third stays",
 ]:
     TestBgpEvpnEsNoRole.okfail(case)
 TestBgpEvpnEsNoRole.exit_cleanly()

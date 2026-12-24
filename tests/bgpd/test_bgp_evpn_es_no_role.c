@@ -20,7 +20,9 @@
  *
  * And the underlay moves to the entry other (Linux VRF ul2) while zebra is
  * away: no message ends the segment in the instance of ul. Each instance that
- * ends takes its own segments along and no other.
+ * ends takes its own segments along and no other, and the router ID of an
+ * instance is in the RDs of its own segments and no other, whoever has the
+ * EVPN role when it changes.
  */
 
 #include <zebra.h>
@@ -110,13 +112,25 @@ struct config {
 	const char *underlay;
 	bool disabled;
 	bool fabric, other, vrf_default;
+	/* the instances whose router ID is another one than they start with */
+	bool fabric_id, other_id, default_id;
 };
 
-#define BGP_OF(as, id) ",\"frr-bgp:bgp\":{\"autonomous-system\":" as ",\"router-id\":\"" id "\"}"
+/* The BGP of an entry, its router ID in the network id. */
+static const char *bgp_of(char *text, size_t size, bool there, unsigned int as, const char *id,
+			  bool other_id)
+{
+	text[0] = '\0';
+	if (there)
+		snprintfrr(text, size,
+			   ",\"frr-bgp:bgp\":{\"autonomous-system\":%u,\"router-id\":\"%s.%u\"}",
+			   as, id, other_id ? 9 : 1);
+	return text;
+}
 
 static void commit(struct config to)
 {
-	char text[1024], services[256] = "";
+	char text[1024], services[256] = "", of_default[100], fabric[100], other[100];
 
 	/* every line of a text but the last ends with an opening brace */
 	if (to.underlay)
@@ -130,9 +144,11 @@ static void commit(struct config to)
 		   "\"name\":\"default\",\"type\":\"underlay\"%s},{"
 		   "\"name\":\"fabric\",\"linux-vrf\":\"ul\",\"type\":\"underlay\"%s},{"
 		   "\"name\":\"other\",\"linux-vrf\":\"ul2\",\"type\":\"underlay\"%s}]}",
-		   services, to.vrf_default ? BGP_OF("65001", "192.0.2.1") : "",
-		   to.fabric ? BGP_OF("65002", "10.0.0.1") : "",
-		   to.other ? BGP_OF("65003", "10.0.0.3") : "");
+		   services,
+		   bgp_of(of_default, sizeof(of_default), to.vrf_default, 65001, "192.0.2",
+			  to.default_id),
+		   bgp_of(fabric, sizeof(fabric), to.fabric, 65002, "10.0.0", to.fabric_id),
+		   bgp_of(other, sizeof(other), to.other, 65003, "10.0.3", to.other_id));
 	if (model_committed(text))
 		return;
 	printf("setup failed: refused: %s\n", model_refusal());
@@ -405,6 +421,151 @@ static void moved_cases(void)
 	      segment_is(&gone) && segment_routes_are(instance(UL2_ID), 0));
 }
 
+/* The routes of the segment are in ul's instance, under its router ID, which is the other one. */
+static bool in_ul_by_other_id(void)
+{
+	const struct segment up = { .there = true, .up = true };
+	struct bgp *ul = instance(UL_ID);
+
+	given("the router ID of ul has changed", ul->router_id.s_addr == inet_addr("10.0.0.9"));
+	return segment_is(&up) && segment_routes_are(ul, 1);
+}
+
+/* The router ID of ul's instance changes while EVPN is off. */
+static void router_id_without_evpn(bool default_bgp)
+{
+	const struct segment up = { .there = true, .up = true }, down = { .there = true };
+	const struct segment gone = {};
+	struct config to = {
+		.underlay = "fabric",
+		.disabled = true,
+		.fabric = true,
+		.fabric_id = true,
+		.vrf_default = default_bgp,
+	};
+	const char *beside = default_bgp ? "beside a default instance"
+					 : "without a default instance";
+	char name[200];
+	bool ok;
+
+	given("the empty configuration", model_committed(NULL) && !bgp_evpn_es_find(&esi));
+	evpn_on(default_bgp);
+	zebra_says(&up);
+	evpn_off(TRANSPORT_DISABLED, default_bgp);
+	commit(to);
+	ok = in_ul_by_other_id();
+	to.default_id = default_bgp;
+	commit(to);
+	ok &= in_ul_by_other_id() && (!default_bgp || segment_routes_are(bgp_get_default(), 0));
+	to.disabled = false;
+	commit(to);
+	given("the EVPN role is back with ul", bgp_get_evpn() == instance(UL_ID));
+	snprintfrr(name, sizeof(name), "a router ID without EVPN, %s: the segment has it", beside);
+	check(name, ok && in_ul_by_other_id());
+
+	/* a segment whose port is down has no route, and its RD all the same */
+	evpn_on(default_bgp);
+	zebra_says(&down);
+	evpn_off(TRANSPORT_DISABLED, default_bgp);
+	to.disabled = true;
+	commit(to);
+	to.disabled = false;
+	commit(to);
+	zebra_says(&up);
+	snprintfrr(name, sizeof(name), "a router ID without EVPN, %s: the port comes up under it",
+		   beside);
+	check(name, in_ul_by_other_id());
+	zebra_says(&gone);
+	given("the segment goes", segment_is(&gone) && segment_routes_are(instance(UL_ID), 0));
+}
+
+/* The router IDs of both instances while the segment is in ul and the EVPN role with ul2. */
+static void router_id_behind_a_move(void)
+{
+	const struct segment gone = {};
+	struct config to = { .underlay = "other", .fabric = true, .other = true, .fabric_id = true };
+
+	underlay_moves();
+	commit(to);
+	check("the router ID of the segment's instance changes, the role elsewhere: its RD is right",
+	      in_ul_by_other_id() && segment_routes_are(instance(UL2_ID), 0));
+	to.other_id = true;
+	commit(to);
+	check("the router ID of the instance with the role changes: no segment of another follows",
+	      in_ul_by_other_id() && segment_routes_are(instance(UL2_ID), 0));
+	to.underlay = "fabric";
+	commit(to);
+	given("the EVPN role is back with ul", bgp_get_evpn() == instance(UL_ID));
+	check("the role comes back before the segment ends: its RD is right",
+	      in_ul_by_other_id() && segment_routes_are(instance(UL2_ID), 0));
+	zebra_says(&gone);
+	check("the segment goes, and its routes under the new router ID with it",
+	      segment_is(&gone) && segment_routes_are(instance(UL_ID), 0));
+
+	underlay_moves();
+	to.fabric_id = true;
+	commit(to);
+	given("the EVPN role is back with ul", bgp_get_evpn() == instance(UL_ID));
+	check("the role comes back with a new router ID: the RD is right",
+	      in_ul_by_other_id() && segment_routes_are(instance(UL2_ID), 0));
+
+	underlay_moves();
+	commit((struct config){ .underlay = "fabric", .fabric = true, .other = true });
+	to.underlay = "other";
+	commit(to);
+	given("the instance of ul2 has the EVPN role", bgp_get_evpn() == instance(UL2_ID));
+	check("the role leaves together with the old router ID: the RD is right",
+	      in_ul_by_other_id() && segment_routes_are(instance(UL2_ID), 0));
+}
+
+/* The segment is in ul when its instance ends, whose EVPN role went before. */
+static void instance_ends_without_role(void)
+{
+	const struct segment up = { .there = true, .up = true }, gone = {};
+	struct config to = { .underlay = "other", .other = true };
+	struct vrf *ul = vrf_lookup_by_id(UL_ID);
+	esi_t first = esi, last;
+	struct bgp *old;
+
+	underlay_moves();
+	commit(to);
+	given("ul has no instance", !instance(UL_ID));
+	to.other_id = true;
+	commit(to);
+	/* late: no instance is in ul for it */
+	zebra_says(&gone);
+	check("the old instance ends, then the router ID changes: nothing of the segment is left",
+	      segment_is(&gone) && segment_routes_are(instance(UL2_ID), 0));
+
+	underlay_moves();
+	commit(to);
+	check("both in one commit: nothing of the segment is left",
+	      segment_is(&gone) && segment_routes_are(instance(UL2_ID), 0));
+
+	underlay_moves();
+	old = instance(UL_ID);
+	/* as bgp_vrf_disable() */
+	bgp_instance_down(old);
+	bgp_vrf_unlink(old, ul);
+	given("ul has no instance", !instance(UL_ID));
+	commit(to);
+	check("the VRF of the old instance goes ahead of it: nothing of the segment is left",
+	      segment_is(&gone) && segment_routes_are(instance(UL2_ID), 0));
+
+	/* the first and the last of three are in ul, the one between them in ul2 */
+	underlay_moves();
+	str_to_esi("03:00:00:5e:00:53:00:00:00:03", &last);
+	esi = last;
+	zebra_says(&up);
+	str_to_esi("03:00:00:5e:00:53:00:00:00:02", &esi);
+	zebra_says_in(UL2_ID, &up);
+	commit(to);
+	check("three segments, two of them of the old instance: they end, the third stays",
+	      !bgp_evpn_es_find(&first) && !bgp_evpn_es_find(&last) && segment_is(&up) &&
+		      segment_routes_are(instance(UL2_ID), 1));
+	esi = first;
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -419,9 +580,15 @@ int main(int argc, char **argv)
 	instance_ends_later(true);
 	instance_ends_later(false);
 	moved_cases();
+	router_id_without_evpn(true);
+	router_id_without_evpn(false);
+	router_id_behind_a_move();
+	instance_ends_without_role();
 
-	given("the empty configuration", model_committed(NULL));
+	/* bgpd ends with a segment in an instance that lost the EVPN role */
+	underlay_moves();
 	printf("end.\n");
+	bm->terminating = true;
 	model_process_shutdown();
 	return failed;
 }
