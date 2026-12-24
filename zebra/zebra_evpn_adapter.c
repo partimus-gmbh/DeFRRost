@@ -488,6 +488,14 @@ void zevpn_bindings_walk(const struct interface *ifp,
 			fn(b, ifp);
 }
 
+void zevpn_bindings_each(void (*fn)(const struct zevpn_binding *binding, void *arg), void *arg)
+{
+	struct zevpn_binding *b;
+
+	frr_each (zevpn_bindings, &bindings, b)
+		fn(b, arg);
+}
+
 void zevpn_set_vxlan(const struct zevpn_binding *binding, struct interface *ifp)
 {
 	struct zevpn_binding *b = writable(binding);

@@ -119,6 +119,10 @@ extern void zevpn_bindings_walk(const struct interface *ifp,
 				void (*fn)(const struct zevpn_binding *binding,
 					   const struct interface *ifp));
 
+/* fn for each instance, L2 and L3 */
+extern void zevpn_bindings_each(void (*fn)(const struct zevpn_binding *binding, void *arg),
+				void *arg);
+
 /*
  * The selection of the EVPN VRF may have changed (zevpn_domain_select()): it
  * takes a new change mark where the source of the pulls (its number, EVPN

@@ -293,6 +293,22 @@ struct zfdb_entry *zfdb_table_kicked(struct zfdb_table *table, const struct zfdb
 	return zfdb_table_step(table, entry, &ev, &todo) ? entry : NULL;
 }
 
+struct zfdb_entry *zfdb_table_take_in(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	struct zfdb_entry *entry;
+
+	if (table->stopped || is_zero_mac(&key->mac) || is_mcast_mac(&key->mac) ||
+	    zfdb_table_entry(table, key) ||
+	    !table->calls->device_lives(table->arg, key->ifindex, key->incarnation))
+		return NULL;
+	entry = table->kind->make();
+	entry->key = *key;
+	entry->obj->state = ZFDB_SETTLED;
+	entry->obj->stands = true;
+	zfdb_rows_add(&table->rows, entry);
+	return entry;
+}
+
 void zfdb_table_kick(struct zfdb_table *table, const struct zfdb_key *key)
 {
 	if (zfdb_table_kicked(table, key))
@@ -321,6 +337,16 @@ unsigned int zfdb_table_open(struct zfdb_table *table, ifindex_t ifindex, int64_
 		entry = zfdb_rows_next(&table->rows, entry);
 	}
 	return n;
+}
+
+void zfdb_table_kick_device(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation)
+{
+	struct zfdb_entry *entry;
+
+	/* a kick frees and makes no entry here */
+	for (entry = entry_find_from(table, ifindex, incarnation, 0);
+	     entry_of(entry, ifindex, incarnation); entry = zfdb_rows_next(&table->rows, entry))
+		zfdb_table_kick(table, &entry->key);
 }
 
 void zfdb_table_kick_vni(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation,

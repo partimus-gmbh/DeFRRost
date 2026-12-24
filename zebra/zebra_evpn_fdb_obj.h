@@ -230,6 +230,9 @@ extern void zfdb_table_kick(struct zfdb_table *table, const struct zfdb_key *key
 /* The same for each object of the device's VNI, or of the bridge's VLAN */
 extern void zfdb_table_kick_vni(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation,
 				uint32_t vni);
+/* The same for each object of the device, or of the bridge */
+extern void zfdb_table_kick_device(struct zfdb_table *table, ifindex_t ifindex,
+				   int64_t incarnation);
 /* A kick, and the operation is sent now: something else goes behind it */
 extern void zfdb_table_write(struct zfdb_table *table, const struct zfdb_key *key);
 /* The operation of the key is sent now if it is due, else nothing: another table's goes behind it */
@@ -256,6 +259,8 @@ extern void zfdb_table_setup(struct zfdb_table *table, const struct zfdb_kind *k
 extern struct zfdb_entry *zfdb_table_entry(struct zfdb_table *table, const struct zfdb_key *key);
 /* The entry behind the kick, NULL if there is none */
 extern struct zfdb_entry *zfdb_table_kicked(struct zfdb_table *table, const struct zfdb_key *key);
+/* An entry for a row that was read and stands, NULL if the key has one already */
+extern struct zfdb_entry *zfdb_table_take_in(struct zfdb_table *table, const struct zfdb_key *key);
 /*
  * One event of an entry. The lists follow its state, and an entry without an
  * object is freed: it is gone behind this if the answer is false.

@@ -407,6 +407,8 @@ static void dev_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zf
 
 	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
 		ev.wish = calls->wish(table->arg, &entry->key);
+	if (kind == ZFDB_EV_SEND && calls->asleep)
+		ev.asleep = calls->asleep(table->arg, &entry->key);
 	zfdb_table_step(table, entry, &ev.base, &todo);
 	if (todo.send)
 		zfdb_table_queued(table, entry,
@@ -437,8 +439,16 @@ void zfdb_dev_table_answer(struct zfdb_table *table, const struct zfdb_key *key,
 	};
 	struct zfdb_entry *entry = zfdb_table_entry(table, key);
 	struct zfdb_do todo;
+	bool refused, stays;
 
-	if (!entry || !zfdb_table_step(table, entry, &ev.base, &todo))
+	if (!entry)
+		return;
+	refused = container_of(entry, struct dev_entry, entry)->obj.last.outcome ==
+		  ZFDB_DEV_REFUSED;
+	stays = zfdb_table_step(table, entry, &ev.base, &todo);
+	if (todo.answered && calls->turned && refused != (result->outcome == ZFDB_DEV_REFUSED))
+		calls->turned(table->arg, key);
+	if (!stays)
 		return;
 	if (todo.answered && result->outcome == ZFDB_DEV_REFUSED &&
 	    zfdb_table_refused(table, result->err))

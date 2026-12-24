@@ -789,6 +789,27 @@ void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key, if
 	table->calls->wake(table->arg);
 }
 
+void zfdb_br_table_take_in(struct zfdb_table *table, const struct zfdb_key *key,
+			   const struct zfdb_br_told *told)
+{
+	struct zfdb_entry *entry = zfdb_table_take_in(table, key);
+	struct zfdb_br_obj *obj;
+
+	if (!entry)
+		return;
+	obj = br_obj(entry);
+	obj->told = *told;
+	obj->before[0] = told->port;
+	obj->last.outcome = ZFDB_BR_STANDS;
+	obj->sent = (struct zfdb_br_wish){
+		.want = ZFDB_BR_NET,
+		.port = told->port,
+		.sticky = told->sticky,
+		.vni = told->vni,
+		.to = told->to,
+	};
+}
+
 void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key, uint32_t request,
 			  const struct zfdb_br_result *result)
 {
