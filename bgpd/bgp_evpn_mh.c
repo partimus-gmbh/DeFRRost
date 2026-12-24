@@ -3519,6 +3519,9 @@ static void bgp_evpn_es_vrf_delete(struct bgp_evpn_es_vrf *es_vrf)
 		zlog_debug("es %s vrf %u nhg %u delete", es->esi_str,
 			   bgp_vrf->vrf_id, es_vrf->nhg_id);
 
+	/* a router MAC that is still to be chosen would start the group again */
+	bgp_evpn_path_nh_settle();
+
 	/* Remove the NHG resources */
 	for (int v6 = 0; v6 < 2; v6++)
 		bgp_evpn_l3nhg_step(es_vrf, v6, false, false);
