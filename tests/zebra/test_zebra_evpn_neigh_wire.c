@@ -1123,6 +1123,26 @@ static void proxy_lets_go(void)
 	rows("the peer lets go", "svi10 1 host a");
 }
 
+/* The last route of a host ends, and a gateway set takes the address of another one */
+static void hosts_go(void)
+{
+	const struct ipaddr addr = host(2);
+	struct zebra_mac *mac;
+
+	route_in(evpn, 1, &mac_a, 0);
+	route_in(evpn, 2, &mac_b, 0);
+	settle();
+	rows("two hosts of another node", "svi10 1 remote a, svi10 2 remote b");
+	route_ends(evpn, 1, &mac_a);
+	settle();
+	rows("the route of one ends", "svi10 2 remote b");
+	mac = zebra_evpn_mac_add(evpn, &mac_c);
+	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_IRB);
+	zebra_evpn_neigh_irb_set(evpn, &addr, mac, svi10->ifindex, ZEBRA_NEIGH_IRB, 0);
+	settle();
+	rows("a gateway set takes the address of the other one", "");
+}
+
 /* What the show of the address says of its row */
 static void shown(const char *name, uint8_t last, const char *want)
 {
@@ -1331,6 +1351,7 @@ int main(int argc, char **argv)
 		alone(proxy_and_router);
 		alone(router_not_heard);
 		alone(proxy_lets_go);
+		alone(hosts_go);
 		alone(the_show);
 		alone(asks_no_instance);
 		alone(stops_early);
