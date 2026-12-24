@@ -56,6 +56,12 @@ def foreign(leaf, mac, device):
     assert now is None, "the rows of %s are not written: %s" % (mac, now)
 
 
+def look(leaf):
+    "What zebra shows of its search for rows that nobody names."
+    out = leaf.vtysh_cmd("show evpn json", isjson=True)
+    return out["leftoverRows"]
+
+
 def test_wanted_rows_over_a_start(tgen, leaves, device):
     """zebra is killed and starts, bgpd stays. The rows of leaf2's hosts, a
     learned one and a static one, are there all the time."""
@@ -103,6 +109,10 @@ def test_rows_of_hosts_that_left_meanwhile(tgen, leaves, device):
     finally:
         start_router_daemons(tgen, "leaf1", ["zebra"])
     segments_are_known(leaf1)
+    now = look(leaf1)
+    assert 0 < now.pop("startEndsInSeconds") <= START, now
+    waits = {"startOver": False, "look": "waits", "wholeReads": 0, "found": 0}
+    assert now == waits, "the look in the start: %s" % now
 
     def left():
         "What is left of either host."
@@ -110,6 +120,15 @@ def test_rows_of_hosts_that_left_meanwhile(tgen, leaves, device):
         return [text for text in found if text]
 
     topotest.expect_within(left, [], START + LOOK, "the rows of both go")
+
+    def ended():
+        "The look found both and has ended: a read without a find is the last."
+        now = look(leaf1)
+        reads = now.pop("wholeReads")
+        over = {"startOver": True, "look": "over", "found": 2}
+        return None if now == over and 2 <= reads <= 4 else "%s, %s" % (now, reads)
+
+    topotest.expect_within(ended, None, LOOK, "the look ends")
 
 
 def test_the_bridges_half_of_a_leftover(tgen, leaves, device):
