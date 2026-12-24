@@ -292,6 +292,7 @@ tests/bgpd/test_bgp_evpn_es_no_role.c
 tests/bgpd/test_bgp_evpn_es_peers.c
 tests/bgpd/test_bgp_evpn_es_told.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
+tests/bgpd/test_bgp_evpn_bd_import.c
 tests/bgpd/test_bgp_evpn_import_order.c
 tests/bgpd/test_bgp_evpn_import_walk.c
 tests/bgpd/test_bgp_evpn_link_bind.c

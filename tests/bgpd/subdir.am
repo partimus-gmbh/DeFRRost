@@ -2233,6 +2233,32 @@ tests_bgpd_test_bgp_evpn_bd_link_SOURCES = tests/bgpd/test_bgp_evpn_bd_link.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_bd_link.py
 
 # what an EVPN route may be in an IP-VRF, every combination of the facts
+# the routes that came before a bridge domain
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_bd_import
+endif
+tests_bgpd_test_bgp_evpn_bd_import_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_bd_import_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_bd_import_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_bd_import_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_zebra_route_install \
+	# end
+tests_bgpd_test_bgp_evpn_bd_import_SOURCES = \
+	tests/bgpd/test_bgp_evpn_bd_import.c \
+	tests/bgpd/test_bgp_evpn_rt2_receive.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_bd_import_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_bd_import.py
+
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_import_order
 endif
