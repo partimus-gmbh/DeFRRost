@@ -237,8 +237,6 @@ struct bgp_evpn_es_evi {
 /* created via a remote VTEP imported by BGP */
 #define BGP_EVPNES_EVI_REMOTE           (1 << 1)
 #define BGP_EVPNES_EVI_INCONS_VTEP_LIST (1 << 2)
-/* deferred route cleanup needed when VRF becomes available */
-#define BGP_EVPNES_EVI_SWEEP_LOCAL_ROUTES (1 << 3)
 /* local ES-EVI from an earlier zebra, not replayed by the new one yet */
 #define BGP_EVPNES_EVI_ZEBRA_STALE (1 << 4)
 
@@ -490,8 +488,6 @@ extern void bgp_evpn_path_nh_add(struct bgp *bgp_vrf, struct bgp_path_info *pi);
 extern void bgp_evpn_path_nh_del(struct bgp *bgp_vrf, struct bgp_path_info *pi);
 extern void bgp_evpn_path_nh_settle(void);
 extern void bgp_evpn_mh_config_ead_export_rt(struct bgp *bgp, struct ecommunity *ecom, bool del);
-extern void bgp_evpn_local_es_evi_uninstall_local_routes_in_vrfs(struct bgp_evpn_es *es,
-								 struct bgp_evpn_es_evi *es_evi);
 
 void bgp_evpn_vtep_ip_to_attr_nh(const struct ipaddr *vtep_ip, struct attr *attr);
 extern void bgp_evpn_switch_ead_evi_rx(void);

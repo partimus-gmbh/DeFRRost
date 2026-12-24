@@ -4788,32 +4788,6 @@ static bool bgp_evpn_route_matches_macvrf_soo(struct bgp_path_info *pi,
 	return ret;
 }
 
-/* don't import hosts that are locally attached */
-bool bgp_evpn_skip_vrf_import_of_local_es(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
-					  struct bgp_path_info *pi, int install)
-{
-	const esi_t *esi;
-
-	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
-		esi = bgp_evpn_attr_get_esi(pi->attr);
-
-		/* Don't import routes that point to a local destination */
-		if (bgp_evpn_attr_is_local_es(pi->attr)) {
-			if (BGP_DEBUG(evpn_mh, EVPN_MH_RT)) {
-				char esi_buf[ESI_STR_LEN];
-
-				zlog_debug(
-					"vrf %s of evpn prefix %pFX skipped, local es %s",
-					install ? "import" : "unimport", evp,
-					esi_to_str(esi, esi_buf,
-						   sizeof(esi_buf)));
-			}
-			return true;
-		}
-	}
-	return false;
-}
-
 static bool evpn_vrf_copy_is_live(struct bgp *bgp_vrf, const struct bgp_path_info *pi)
 {
 	enum evpn_vrf_copy_state state;
