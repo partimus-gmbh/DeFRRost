@@ -1657,6 +1657,29 @@ EXTRA_DIST += tests/bgpd/test_bgp_neighbor_routes.py
 
 # the outbound maximum of a neighbor and the count it is held against
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_eor_refresh
+endif
+tests_bgpd_test_bgp_eor_refresh_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_eor_refresh_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_eor_refresh_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_eor_refresh_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_writes_on \
+	# end
+tests_bgpd_test_bgp_eor_refresh_SOURCES = \
+	tests/bgpd/test_bgp_eor_refresh.c \
+	tests/bgpd/test_bgp_eor_refresh.h \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_eor_refresh_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_eor_refresh.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_prefix_out_count
 endif
 tests_bgpd_test_bgp_prefix_out_count_CFLAGS = $(TESTS_CFLAGS)
