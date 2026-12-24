@@ -545,6 +545,7 @@ tests/zebra/test_zebra_evpn_bgpd.h
 tests/zebra/test_zebra_evpn_binding.c
 tests/zebra/test_zebra_evpn_device.c
 tests/zebra/test_zebra_evpn_endpoint.c
+tests/zebra/test_zebra_evpn_es_vtep_said.c
 tests/zebra/test_zebra_evpn_fdb_wire.c
 tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_evpn_inst.c
