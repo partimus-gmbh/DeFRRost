@@ -44,6 +44,8 @@ for family in ("IPv4", "IPv6"):
         "a peer has it by proxy, another host is a router",
         "it is no router any more",
         "a peer has the host too, which is a router by now",
+        "a peer has a host of this node by proxy",
+        "the peer lets go",
         "the show, the kernel has not answered",
         "the show, a host of another node",
         "the show, it is frozen",

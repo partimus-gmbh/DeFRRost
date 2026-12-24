@@ -1107,6 +1107,22 @@ static void router_not_heard(void)
 	rows("a peer has the host too, which is a router by now", "svi10 1 sync a router");
 }
 
+/* A peer that knew the host from others alone lets go: the row is the kernel's own again */
+static void proxy_lets_go(void)
+{
+	const struct ipaddr addr = host(1);
+
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	ip = addr;
+	peer_says(&mac_a, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
+	settle();
+	rows("a peer has a host of this node by proxy", "svi10 1 sync a");
+	zebra_evpn_sync_neigh_del(zebra_evpn_neigh_lookup(evpn, &addr));
+	settle();
+	rows("the peer lets go", "svi10 1 host a");
+}
+
 /* What the show of the address says of its row */
 static void shown(const char *name, uint8_t last, const char *want)
 {
@@ -1314,6 +1330,7 @@ int main(int argc, char **argv)
 		alone(one_entry);
 		alone(proxy_and_router);
 		alone(router_not_heard);
+		alone(proxy_lets_go);
 		alone(the_show);
 		alone(asks_no_instance);
 		alone(stops_early);
