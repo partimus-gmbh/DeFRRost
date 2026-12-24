@@ -51,6 +51,8 @@ for family in ("IPv4", "IPv6"):
         "three VLANs",
         "the bridge ends to filter",
         "the bridge begins to filter",
+        "the VNI gets another VLAN",
+        "another VNI gets the VLAN it had",
         "a host's address becomes a next hop",
         "the next hop goes, the host stays",
         "a next hop's address becomes a host's",

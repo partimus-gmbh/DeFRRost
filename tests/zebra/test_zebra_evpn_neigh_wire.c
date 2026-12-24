@@ -761,6 +761,26 @@ static void filtering_switches(void)
 	rows("the bridge begins to filter", on);
 }
 
+/* The VNI goes to another VLAN: nobody speaks for the old one, or another VNI does */
+static void another_vlan(void)
+{
+	struct interface *svi40 = svi_new("svi40", 40);
+
+	route_in(evpn, 1, &mac_a, 0);
+	route_in(evpn2, 2, &mac_b, 0);
+	settle();
+	vlan_of(vx, 100, 40);
+	zevpn_set_svi(evpn->binding, svi40);
+	zfdb_dev_kick_instance(evpn->binding, vx);
+	settle();
+	rows("the VNI gets another VLAN", "svi20 2 remote b, svi40 1 remote a");
+	vlan_of(vx2, 200, 10);
+	zevpn_set_svi(evpn2->binding, svi10);
+	zfdb_dev_kick_instance(evpn2->binding, vx2);
+	settle();
+	rows("another VNI gets the VLAN it had", "svi10 2 remote b, svi40 1 remote a");
+}
+
 /* One address is a host's and a next hop's, on an SVI that both instances have */
 static void shared_svi(void)
 {
@@ -1193,6 +1213,7 @@ int main(int argc, char **argv)
 		alone(one_entry);
 		alone(the_show);
 		alone(filtering_switches);
+		alone(another_vlan);
 		alone(shared_svi);
 		alone(gateway_lets_go_late);
 		alone(gateway_lets_go_first);
