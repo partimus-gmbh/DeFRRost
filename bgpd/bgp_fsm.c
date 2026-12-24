@@ -292,8 +292,8 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	 * af_flags, filters, timers as configured) stay as they are.
 	 *
 	 * Taught by the session:
-	 * - the neighbor's AS and, for auto, internal or external
-	 *   (peer_remote_as_learn());
+	 * - the neighbor's AS and, for auto, internal or external, and with
+	 *   dual-as the local AS it opened with (peer_session_take());
 	 * - the negotiated hold time and keepalive (v_holdtime, v_keepalive,
 	 *   bgp_open_receive()), the received restart time (v_gr_restart),
 	 *   the capabilities (cap), the received role (remote_role), the
@@ -309,7 +309,7 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	 * The last events are swapped, the statistics moved
 	 * (peer_xfer_stats()).
 	 */
-	peer_remote_as_learn(peer, from_peer->as);
+	peer_session_take(peer, from_peer);
 	peer->v_holdtime = from_peer->v_holdtime;
 	peer->v_keepalive = from_peer->v_keepalive;
 	peer->v_gr_restart = from_peer->v_gr_restart;

@@ -131,6 +131,7 @@ unsigned int multipath_num = MULTIPATH_NUM;
 
 static void bgp_if_finish(struct bgp *bgp);
 static void peer_drop_dynamic_neighbor(struct peer *peer);
+static void peer_ttl_derive(struct peer *peer);
 static void peer_ttl_update(struct peer *peer);
 static bool peer_ttl_apply(struct peer *peer, bool old_multihop);
 
@@ -825,27 +826,75 @@ void peer_local_as_update(struct peer *peer)
 	peer->local_as = peer_local_as_derive(peer->bgp, peer->as, peer->as_type);
 }
 
+/* What remote-as auto becomes for a neighbor of AS remote, by the AS it is sent */
+static enum peer_asn_type peer_auto_type(const struct peer *peer, as_t remote)
+{
+	as_t own = peer->change_local_as ? peer->change_local_as : peer->bgp->as;
+
+	return remote == own ? AS_INTERNAL : AS_EXTERNAL;
+}
+
 /*
- * What an OPEN taught about the neighbor of a peer whose remote-as is not a
- * number: its AS and, for auto, whether it is internal (the instance's AS)
- * or external. Both are written here together and replaced together, by
- * the OPEN (bgp_open_receive()) and by the take-over of a connection from
- * the peer of an incoming connection (peer_xfer_conn()), so that a session
- * to another AS keeps no class of an earlier one. The configured mode
- * stays (AS_AUTO, AS_INTERNAL or AS_EXTERNAL), and peer->local_as, which
- * reads only it. A number is configuration: the OPEN was checked against
- * it and teaches nothing.
+ * The only writer of what a session teaches a peer: the AS of the neighbor
+ * where remote-as is not a number, for auto with it whether the neighbor is
+ * internal or external, and the local AS in use, which dual-as changes. They
+ * are replaced together and the class and the hop limit derived from them,
+ * so that a session to another AS keeps nothing of an earlier one. The
+ * configured mode stays (AS_AUTO, AS_INTERNAL or AS_EXTERNAL), and
+ * peer->local_as, which reads only it. A number is configuration: the OPEN
+ * was checked against it. What else has to follow is the caller's: the
+ * hop limit of the open socket and the question about the next hop.
  */
+static void peer_taught_write(struct peer *peer, as_t remote, as_t local)
+{
+	peer->change_local_as = local;
+	if (peer->as_type != AS_SPECIFIED && peer->as_type != AS_UNSPECIFIED)
+		peer->as = remote;
+	/* AS 0: auto before the first OPEN */
+	if (CHECK_FLAG(peer->as_type, AS_AUTO) && remote) {
+		UNSET_FLAG(peer->as_type, AS_INTERNAL | AS_EXTERNAL);
+		SET_FLAG(peer->as_type, peer_auto_type(peer, remote));
+	}
+	peer_ttl_derive(peer);
+}
+
+/* The hop limit was set when the socket was made: the session goes on with that of now */
+static void peer_socket_ttl_follow(struct peer *peer)
+{
+	if (peer->connection->fd >= 0)
+		bgp_set_socket_ttl(peer->connection);
+}
+
 void peer_remote_as_learn(struct peer *peer, as_t as)
 {
 	if (peer->as_type == AS_SPECIFIED || peer->as_type == AS_UNSPECIFIED)
 		return;
-	peer->as = as;
-	if (CHECK_FLAG(peer->as_type, AS_AUTO)) {
-		UNSET_FLAG(peer->as_type, AS_INTERNAL | AS_EXTERNAL);
-		SET_FLAG(peer->as_type, as == peer->bgp->as ? AS_INTERNAL : AS_EXTERNAL);
-	}
-	(void)peer_sort(peer);
+	peer_taught_write(peer, as, peer->change_local_as);
+	peer_socket_ttl_follow(peer);
+	bgp_peer_nht_request(peer);
+}
+
+void peer_session_take(struct peer *peer, const struct peer *from_peer)
+{
+	as_t local = peer->change_local_as;
+
+	/* a local-as configured since the accept stays */
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_DUAL_AS) &&
+	    peer->change_local_as_cfg == from_peer->change_local_as_cfg)
+		local = from_peer->change_local_as;
+	peer_taught_write(peer, from_peer->as, local);
+	peer_socket_ttl_follow(peer);
+}
+
+void peer_local_as_refused(struct peer *peer)
+{
+	if (!CHECK_FLAG(peer->flags, PEER_FLAG_DUAL_AS))
+		return;
+	peer_taught_write(peer, peer->as,
+			  peer->change_local_as != peer->bgp->as ? peer->bgp->as
+								 : peer->change_local_as_cfg);
+	/* one its OPEN queued just before is the next start's as well */
+	event_cancel(&peer->t_nht_request);
 }
 
 bool peer_remote_as_outside(struct peer *peer, as_t as)
@@ -2827,7 +2876,7 @@ bool peer_remote_as_keeps_session(struct peer *peer, as_t as, enum peer_asn_type
 		return false;
 	/* the kind, with what the OPEN would teach an auto peer */
 	if (CHECK_FLAG(learned, AS_AUTO))
-		SET_FLAG(learned, remote == peer->bgp->as ? AS_INTERNAL : AS_EXTERNAL);
+		SET_FLAG(learned, peer_auto_type(peer, remote));
 	return peer_calc_sort_as(peer, remote, learned) == peer_calc_sort(peer);
 }
 
@@ -3045,8 +3094,9 @@ static void peer_ttl_derive(struct peer *peer)
 }
 
 /*
- * Call it wherever the sort, cfg_ttl or gtsm_hops can change. Both results say
- * whether the peer needs a connected route, so it asks for its next hop again.
+ * Call it wherever configuration can change the sort, cfg_ttl or gtsm_hops
+ * (a session: peer_taught_write()). Both results say whether the peer needs a
+ * connected route, so it asks for its next hop again.
  */
 static void peer_ttl_update(struct peer *peer)
 {

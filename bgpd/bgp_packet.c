@@ -3098,14 +3098,8 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 	 * configured. The AS in use alternates between the configured local
 	 * AS and the instance's; the configured one stays as it is.
 	 */
-	if (inner.code == BGP_NOTIFY_OPEN_ERR &&
-	    inner.subcode == BGP_NOTIFY_OPEN_BAD_PEER_AS &&
-	    CHECK_FLAG(peer->flags, PEER_FLAG_DUAL_AS)) {
-		if (peer->change_local_as != peer->bgp->as)
-			peer->change_local_as = peer->bgp->as;
-		else
-			peer->change_local_as = peer->change_local_as_cfg;
-	}
+	if (inner.code == BGP_NOTIFY_OPEN_ERR && inner.subcode == BGP_NOTIFY_OPEN_BAD_PEER_AS)
+		peer_local_as_refused(peer);
 
 	/* If Graceful-Restart N-bit (Notification) is exchanged,
 	 * and it's not a Hard Reset, let's retain the routes.
