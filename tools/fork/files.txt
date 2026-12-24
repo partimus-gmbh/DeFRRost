@@ -66,6 +66,8 @@ bgpd/bgp_evpn_hold.c
 bgpd/bgp_evpn_hold.h
 bgpd/bgp_evpn_import.c
 bgpd/bgp_evpn_import.h
+bgpd/bgp_evpn_import_pass.c
+bgpd/bgp_evpn_import_pass.h
 bgpd/bgp_evpn_import_plan.c
 bgpd/bgp_evpn_import_plan.h
 bgpd/bgp_evpn_irb.c

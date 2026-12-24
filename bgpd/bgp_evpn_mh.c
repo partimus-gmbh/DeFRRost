@@ -34,6 +34,7 @@
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_es_answer.h"
 #include "bgpd/bgp_evpn_es_told.h"
+#include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_nhg_member.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -256,11 +257,10 @@ static int bgp_evpn_es_route_select_install(struct bgp *bgp, struct bgp_evpn_es 
 }
 
 /* Install Type-1/Type-4 route entry in the per-ES routing table */
-static int bgp_evpn_es_route_install(struct bgp *bgp,
-		struct bgp_evpn_es *es, struct prefix_evpn *p,
-		struct bgp_path_info *parent_pi)
+void bgp_evpn_es_copy_write(struct bgp_evpn_es *es, const struct prefix_evpn *p,
+			    struct bgp_path_info *parent_pi)
 {
-	int ret = 0;
+	struct bgp *bgp = es->route_table->bgp;
 	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
 	struct bgp_path_info *pi = NULL;
 	struct attr *attr_new = NULL;
@@ -297,7 +297,7 @@ static int bgp_evpn_es_route_install(struct bgp *bgp,
 	} else {
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
 		    attrhash_cmp(pi->attr, parent_pi->attr))
-			return 0;
+			return;
 
 		/* The attribute has changed. */
 		/* Add (or update) attribute to hash. */
@@ -316,50 +316,29 @@ static int bgp_evpn_es_route_install(struct bgp *bgp,
 	}
 
 	/* Perform route selection and update zebra, if required. */
-	ret = bgp_evpn_es_route_select_install_from(bgp, es, dest, pi, &was);
-
-	return ret;
+	if (bgp_evpn_es_route_select_install_from(bgp, es, dest, pi, &was))
+		flog_err(EC_BGP_EVPN_FAIL, "%u: Failed to install EVPN ES route in ESI %s",
+			 bgp->vrf_id, es->esi_str);
 }
 
-/* Uninstall Type-1/Type-4 route entry from the ES routing table */
-static int bgp_evpn_es_route_uninstall(struct bgp *bgp, struct bgp_evpn_es *es,
-		struct prefix_evpn *p, struct bgp_path_info *parent_pi)
+/*
+ * The live copy pi of an ES route in the table of the ES ends. The caller holds
+ * its destination: the selection, which is never deferred here, reaps the copy,
+ * and what zebra is told of the peers reads the destination behind it.
+ */
+void bgp_evpn_es_copy_end(struct bgp_evpn_es *es, struct bgp_path_info *pi)
 {
-	int ret;
-	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
-	struct bgp_path_info *pi;
+	struct bgp *bgp = es->route_table->bgp;
+	struct bgp_dest *dest = pi->net;
 
-	if (!es->route_table)
-		return 0;
-
-	/* Locate route within the ESI.
-	 * NOTE: There is no RD here.
-	 */
-	dest = bgp_node_lookup(es->route_table, (struct prefix *)p);
-	if (!dest)
-		return 0;
-
-	/* Find matching route entry. */
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->extra && pi->extra->vrfleak &&
-		    (struct bgp_path_info *)pi->extra->vrfleak->parent ==
-			    parent_pi)
-			break;
-
-	if (!pi)
-		return 0;
-
-	/* Mark entry for deletion */
 	bgp_path_info_mark_for_delete(dest, pi);
-
-	/* Perform route selection and update zebra, if required. */
-	ret = bgp_evpn_es_route_select_install(bgp, es, dest, pi);
-
-	return ret;
+	if (bgp_evpn_es_route_select_install(bgp, es, dest, pi))
+		flog_err(EC_BGP_EVPN_FAIL, "%u: Failed to uninstall EVPN ES route in ESI %s",
+			 bgp->vrf_id, es->esi_str);
 }
 
 /* Whether attr has a route target, the one of an Ethernet segment included. */
-static bool evpn_attr_has_route_target(const struct attr *attr)
+bool evpn_attr_has_route_target(const struct attr *attr)
 {
 	const struct ecommunity *ecom = bgp_attr_exists(attr, BGP_ATTR_EXT_COMMUNITIES)
 						? bgp_attr_get_ecommunity(attr)
@@ -369,35 +348,6 @@ static bool evpn_attr_has_route_target(const struct attr *attr)
 		if (ecom->val[i * ecom->unit_size + 1] == ECOMMUNITY_ROUTE_TARGET)
 			return true;
 	return false;
-}
-
-/*
- * Install or uninstall a Type-4 route in the per-ES routing table. A path there
- * follows its attribute in place. One without a route target is not for this
- * table, whether it comes, changes to that or was there before the ES.
- */
-int bgp_evpn_es_route_install_uninstall(struct bgp *bgp, struct bgp_evpn_es *es,
-		afi_t afi, safi_t safi, struct prefix_evpn *evp,
-		struct bgp_path_info *pi, int install)
-{
-	int ret = 0;
-
-	install = install && evpn_attr_has_route_target(pi->attr);
-	if (install)
-		ret = bgp_evpn_es_route_install(bgp, es, evp, pi);
-	else
-		ret = bgp_evpn_es_route_uninstall(bgp, es, evp, pi);
-
-	if (ret) {
-		flog_err(
-				EC_BGP_EVPN_FAIL,
-				"%u: Failed to %s EVPN %s route in ESI %s",
-				bgp->vrf_id,
-				install ? "install" : "uninstall",
-				"ES", es->esi_str);
-		return ret;
-	}
-	return 0;
 }
 
 /* Delete (and withdraw) local routes for specified ES from global and ES table.
@@ -954,11 +904,10 @@ static bool bgp_evpn_type4_prefix_match(struct prefix_evpn *p,
 }
 
 /* Import remote ESRs on local ethernet segment add  */
-static int bgp_evpn_type4_remote_routes_import(struct bgp *bgp,
-		struct bgp_evpn_es *es, bool install)
+static void bgp_evpn_type4_remote_routes_import(struct bgp *bgp, struct bgp_evpn_es *es)
 {
+	const struct evpn_import_scope scope = { .kind = EVPN_IMPORT_ONE, .target = es };
 	struct bgp_rd_iter rd_it;
-	int ret;
 	afi_t afi;
 	safi_t safi;
 	struct bgp_dest *dest;
@@ -978,31 +927,12 @@ static int bgp_evpn_type4_remote_routes_import(struct bgp *bgp,
 			struct prefix_evpn *evp =
 				(struct prefix_evpn *)bgp_dest_get_prefix(dest);
 
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi;
-			     pi = pi->next) {
-				/*
-				 * Consider "valid" remote routes applicable for
-				 * this ES.
-				 */
-				if (!(CHECK_FLAG(pi->flags, BGP_PATH_VALID)
-					&& pi->type == ZEBRA_ROUTE_BGP
-					&& pi->sub_type == BGP_ROUTE_NORMAL))
-					continue;
-
-				if (!bgp_evpn_type4_prefix_match(evp, es))
-					continue;
-
-				ret = bgp_evpn_es_route_install_uninstall(bgp, es, afi, safi, evp,
-									  pi, install);
-				if (ret) {
-					bgp_rd_iter_done(&rd_it);
-					bgp_dest_unlock_node(dest);
-					return ret;
-				}
-			}
+			if (!bgp_evpn_type4_prefix_match(evp, es))
+				continue;
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+				bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, scope);
 		}
 	}
-	return 0;
 }
 
 /*****************************************************************************
@@ -2046,7 +1976,7 @@ static void bgp_evpn_es_frag_free_all(struct bgp_evpn_es *es)
  * It can run without the EVPN role. Its end is that of its segments
  * (bgp_evpn_es_instance_del_cleanup()).
  */
-static struct bgp *bgp_evpn_local_es_bgp(const struct bgp_evpn_es *es)
+struct bgp *bgp_evpn_local_es_bgp(const struct bgp_evpn_es *es)
 {
 	return es->route_table->bgp;
 }
@@ -2692,7 +2622,9 @@ static void bgp_evpn_es_ask(const esi_t *esi)
 		/* whether a tenant has the route of a host depends on it */
 		for (ALL_LIST_ELEMENTS_RO(es->macip_global_path_list, node, es_info))
 			if (bgp_evpn_is_valid_bgp_path(es_info->pi))
-				bgp_evpn_import_route_in_vrfs(es_info->pi, 1);
+				bgp_evpn_import_pass(es_info->pi, EVPN_IMPORT_UPDATE,
+						     (struct evpn_import_scope){
+							     .kind = EVPN_IMPORT_TENANTS });
 	}
 	bgp_path_dest_selections_check();
 }
@@ -2952,8 +2884,7 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 
 	/* import all remote Type-4 routes in the ES table */
 	if (new_es)
-		bgp_evpn_type4_remote_routes_import(bgp, es,
-				true /* install */);
+		bgp_evpn_type4_remote_routes_import(bgp, es);
 
 	/* create and advertise EAD-EVI routes for the ES -
 	 * XXX - till an ES-EVI reference is created there is really nothing to

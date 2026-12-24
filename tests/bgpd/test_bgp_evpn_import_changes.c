@@ -45,6 +45,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_cfg.h"
+#include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
@@ -735,11 +736,11 @@ static void end_cases(void)
 	shared_segment(40000);
 	pi = received(BGP_EVPN_ES_ROUTE);
 	bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
-	bgp_evpn_unimport_route(base, AFI_L2VPN, SAFI_EVPN, bgp_dest_get_prefix(pi->net), pi);
+	bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 	settle();
 	check("the next hop of the ES route lost", !segment_copies() && !known[0].esr);
 	bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
-	bgp_evpn_import_route(base, AFI_L2VPN, SAFI_EVPN, bgp_dest_get_prefix(pi->net), pi);
+	bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 	settle();
 	check("the next hop of the ES route back", segment_copies() == 1 && known[0].esr);
 
@@ -990,10 +991,10 @@ static void old_route_returns(uint8_t type, const char *name, unsigned int (*cop
 
 	withdraw((struct route){ .type = type, .nexthop = "192.0.2.2", .address = "10.1.1.1/32" });
 	given("no copy of the neighbor's own route", !copies());
-	bgp_evpn_import_route(old, AFI_L2VPN, SAFI_EVPN, bgp_dest_get_prefix(dest), pi);
+	bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 	settle();
 	check(name, !copies());
-	bgp_evpn_unimport_route(old, AFI_L2VPN, SAFI_EVPN, bgp_dest_get_prefix(dest), pi);
+	bgp_evpn_import_pass(pi, EVPN_IMPORT_END, evpn_import_everywhere);
 	bgp_rib_remove(dest, pi, pi->peer, AFI_L2VPN, SAFI_EVPN);
 	bgp_dest_unlock_node(dest);
 	settle();

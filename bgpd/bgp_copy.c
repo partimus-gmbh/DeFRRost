@@ -18,6 +18,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_memory.h"
@@ -108,6 +109,14 @@ void bgp_copy_unlink(struct bgp_copy_link *link)
 
 void bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
 {
+	const struct bgp_table *table = bgp_dest_table(dest);
+
+	/*
+	 * The copies of an EVPN route ended with it (bgp_rib_remove()). A table
+	 * that ends reaps its routes without that.
+	 */
+	if (table->afi == AFI_L2VPN && table->safi == SAFI_EVPN && !table->evpn_bd)
+		bgp_evpn_import_pass(pi, EVPN_IMPORT_END, evpn_import_everywhere);
 	vpn_leak_from_vrf_reap(dest, pi);
 	vpn_leak_to_vrf_reap(pi);
 	if (pi->extra && pi->extra->vrfleak)

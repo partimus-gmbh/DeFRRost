@@ -83,6 +83,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_vty.h"
 #include "bgpd/bgp_flowspec.h"
 #include "bgpd/bgp_flowspec_util.h"
@@ -6292,6 +6293,26 @@ static bool bgp_maximum_prefix_overflow_recount(struct peer *peer, afi_t afi, sa
 	return recount && bgp_maximum_prefix_overflow(peer, afi, safi, 0);
 }
 
+/* An update that changes the extended communities of a path, for a debug and a trace. */
+static void bgp_update_extcomm_log(struct peer *peer, const struct prefix *p,
+				   const struct attr *was, const struct attr *now)
+{
+	struct ecommunity *old_ecom = bgp_attr_exists(was, BGP_ATTR_EXT_COMMUNITIES)
+					      ? bgp_attr_get_ecommunity(was)
+					      : NULL;
+	struct ecommunity *new_ecom = bgp_attr_exists(now, BGP_ATTR_EXT_COMMUNITIES)
+					      ? bgp_attr_get_ecommunity(now)
+					      : NULL;
+
+	if (!old_ecom || (new_ecom && ecommunity_cmp(old_ecom, new_ecom)))
+		return;
+	if (unlikely(bgp_debug_update(peer, p, NULL, 1)))
+		zlog_debug("Change in EXT-COMM, existing %s new %s", ecommunity_str(old_ecom),
+			   new_ecom ? ecommunity_str(new_ecom) : "none");
+	frrtrace(2, frr_bgp, upd_extcomm_change, ecommunity_str(old_ecom),
+		 new_ecom ? ecommunity_str(new_ecom) : "none");
+}
+
 /* Unconditionally remove the route from the RIB, without taking
  * damping into consideration (eg, because the session went down)
  */
@@ -6301,6 +6322,14 @@ void bgp_rib_remove(struct bgp_dest *dest, struct bgp_path_info *pi,
 	/* the counts are of the instance that owns the table, not the peer's */
 	struct bgp *bgp = bgp_dest_bgp(dest);
 	bool delete_route = false;
+
+	/*
+	 * The copies of an EVPN route end first, while the route is still valid:
+	 * the withdrawal of a host that goes ahead of a deferred selection reads
+	 * there that the leaf itself took the route back.
+	 */
+	if (safi == SAFI_EVPN)
+		bgp_evpn_import_pass(pi, EVPN_IMPORT_END, evpn_import_everywhere);
 
 	/* Skip for HISTORY routes: bgp_damp_info_free handles the eventual RIB cleanup. */
 	if (!CHECK_FLAG(pi->flags, BGP_PATH_HISTORY)) {
@@ -6337,11 +6366,6 @@ static void bgp_rib_withdraw(const struct prefix *p, struct bgp_dest *dest, stru
 			}
 		}
 	}
-
-	/* If this is an EVPN route, process for un-import. */
-	if (safi == SAFI_EVPN)
-		bgp_evpn_unimport_route(peer->bgp, afi, safi, p, pi);
-	/* If this is a route exported to EVPN, process for un-export */
 
 	bgp_ls_withdraw_bgp_prefix(peer->bgp, afi, safi, dest, pi);
 
@@ -7363,66 +7387,9 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 		bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
 
-		/* Special handling for EVPN update of an existing route. If the
-		 * extended community or nexthop attribute has changed, we need
-		 * to un-import
-		 * the route using its existing extended community. It will be
-		 * subsequently processed for import with the new extended
-		 * community.
-		 */
-		if (((safi == SAFI_EVPN) || (safi == SAFI_MPLS_VPN))
-		    && !same_attr) {
-			/*
-			 * the imports were decided by the extended communities
-			 * the path had: an UPDATE that drops the last of them
-			 * changes them as much as one that changes them. The new
-			 * import walk only adds, it never takes back a VRF the
-			 * old route-targets reached.
-			 */
-			struct ecommunity *old_ecom = bgp_attr_exists(pi->attr,
-								      BGP_ATTR_EXT_COMMUNITIES)
-							      ? bgp_attr_get_ecommunity(pi->attr)
-							      : NULL;
-			struct ecommunity *new_ecom = bgp_attr_exists(attr_new,
-								      BGP_ATTR_EXT_COMMUNITIES)
-							      ? bgp_attr_get_ecommunity(attr_new)
-							      : NULL;
-
-			if (old_ecom) {
-				int cmp;
-				struct prefix_evpn *evp = (struct prefix_evpn *)p;
-
-				cmp = new_ecom && ecommunity_cmp(old_ecom, new_ecom);
-				if (!cmp) {
-					if (unlikely(bgp_debug_update(peer, p, NULL, 1)))
-						zlog_debug("Change in EXT-COMM, existing %s new %s",
-							   ecommunity_str(old_ecom),
-							   new_ecom ? ecommunity_str(new_ecom)
-								    : "none");
-
-					frrtrace(2, frr_bgp, upd_extcomm_change,
-						 ecommunity_str(old_ecom),
-						 new_ecom ? ecommunity_str(new_ecom) : "none");
-
-					/*
-					 * the imports of a VPN path follow the change
-					 * itself, below: the decision of its importers
-					 * or, of a path filtered, its withdrawal. So
-					 * does the import of an ES route, or its peer
-					 * would leave the segment and come back.
-					 */
-					if (safi == SAFI_EVPN &&
-					    evp->prefix.route_type != BGP_EVPN_ES_ROUTE)
-						bgp_evpn_unimport_route(bgp, afi, safi, p, pi);
-				}
-				/* evpn update with new nexthop: unimport route with old VTEP entry.*/
-				else if (safi == SAFI_EVPN &&
-					 evp->prefix.route_type == BGP_EVPN_AD_ROUTE &&
-					 !bgp_attr_nexthop_same(pi->attr, attr_new, afi)) {
-					bgp_evpn_unimport_route(bgp, afi, safi, p, pi);
-				}
-			}
-		}
+		/* other route targets: the imports of a VPN or an EVPN path follow them below */
+		if ((safi == SAFI_EVPN || safi == SAFI_MPLS_VPN) && !same_attr)
+			bgp_update_extcomm_log(peer, p, pi->attr, attr_new);
 
 		/* Update to new attribute.  */
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
@@ -7505,35 +7472,13 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 					     bgp_nht_param_prefix, accept_own);
 
 
-		/* If this is an EVPN route and some attribute or a label has changed,
-		 * or we are explicitly told to perform a route import, process
-		 * route for import. If the extended community has changed, we
-		 * would
-		 * have done the un-import earlier and the import would result
-		 * in the
-		 * route getting injected into appropriate L2 VNIs. If it is
-		 * just
-		 * some other attribute change, the import will result in
-		 * updating
-		 * the attributes for the route in the VNI(s).
+		/*
+		 * The copies of an EVPN route follow every change of it in place, also
+		 * that it is not valid any more: then it is wanted nowhere.
 		 */
-		if (safi == SAFI_EVPN) {
-			if ((!same_attr || labels_changed || force_evpn_import) &&
-			    CHECK_FLAG(pi->flags, BGP_PATH_VALID))
-				bgp_evpn_import_route(bgp, afi, safi, p, pi);
-
-			/* If existing path is marked invalid then unimport the
-			 * path from EVPN prefix. This will ensure EVPN route
-			 * has only valid paths and path refcount maintained in
-			 * EVPN nexthop is decremented appropriately.
-			 */
-			else if (!CHECK_FLAG(pi->flags, BGP_PATH_VALID)) {
-				if (unlikely(BGP_DEBUG(nht, NHT)))
-					zlog_debug("%s unimport EVPN %pFX as pi %p is not VALID",
-						   __func__, p, pi);
-				bgp_evpn_unimport_route(bgp, afi, safi, p, pi);
-			}
-		}
+		if (safi == SAFI_EVPN && (!same_attr || labels_changed || force_evpn_import ||
+					  !CHECK_FLAG(pi->flags, BGP_PATH_VALID)))
+			bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 
 		/* The path may have been counted again above
 		 * (bgp_path_info_restore() or bgp_damp_update()).
@@ -7641,7 +7586,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 	/* If this is an EVPN route, process for import. */
 	if (safi == SAFI_EVPN && CHECK_FLAG(new->flags, BGP_PATH_VALID))
-		bgp_evpn_import_route(bgp, afi, safi, p, new);
+		bgp_evpn_import_pass(new, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 	/* If this is a route we should export for EVPN, process for export */
 
 	bgp_ls_originate_bgp_prefix(bgp, afi, safi, dest, new);
@@ -7697,12 +7642,6 @@ filtered:
 	hook_call(bgp_process, bgp, afi, safi, dest, peer, true);
 
 	if (pi) {
-		/* If this is an EVPN route, un-import it as it is now filtered.
-		 */
-		if (safi == SAFI_EVPN)
-			bgp_evpn_unimport_route(bgp, afi, safi, p, pi);
-		/* If this route is exported to EVPN, process for un-export as it is now filtered */
-
 		bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
 
 		if (SAFI_UNICAST == safi
@@ -8269,14 +8208,6 @@ static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
 		    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE)) {
 			bgp_path_info_set_flag(dest, pi, BGP_PATH_STALE);
 		} else {
-			/* If this is an EVPN route, process for
-			 * un-import. */
-			if (safi == SAFI_EVPN)
-				bgp_evpn_unimport_route(
-					bgp, afi, safi,
-					bgp_dest_get_prefix(dest), pi);
-			/* If this is a route exported to EVPN, process for un-export. */
-
 			bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
 			/* Handle withdraw for VRF route-leaking and L3VPN */
 			if (SAFI_UNICAST == safi
@@ -8551,13 +8482,6 @@ static void clearing_clear_one_pi(struct bgp_table *table, struct bgp_dest *dest
 	    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE)) {
 		bgp_path_info_set_flag(dest, pi, BGP_PATH_STALE);
 	} else {
-		/* If this is an EVPN route, process for un-import. */
-		if (safi == SAFI_EVPN)
-			bgp_evpn_unimport_route(
-				bgp, afi, safi,
-				bgp_dest_get_prefix(dest), pi);
-		/* If this is a route exported to EVPN, process for un-export */
-
 		bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
 		/* Handle withdraw for VRF route-leaking and L3VPN */
 		if (SAFI_UNICAST == safi
@@ -8869,15 +8793,6 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 						continue;
 
 					/*
-					 * If stale route which is being deleted
-					 * is a l2vpn evpn route, then unimport
-					 * it from all the VRFs and VNIs.
-					 */
-					if (safi == SAFI_EVPN && pi->sub_type == BGP_ROUTE_NORMAL)
-						bgp_evpn_unimport_route(peer->bgp, afi, safi,
-									bgp_dest_get_prefix(rm),
-									pi);
-					/*
 					 * If this is VRF leaked route
 					 * process for withdraw.
 					 */
@@ -9036,15 +8951,6 @@ static void bgp_cleanup_table(struct bgp *bgp, struct bgp_table *table, afi_t af
 
 		bgp_path_walk_start(&walk, dest);
 		while ((pi = bgp_path_walk_next(&walk))) {
-			const struct prefix *p = bgp_dest_get_prefix(dest);
-
-
-			/* Unimport EVPN routes from VRFs */
-			if (safi == SAFI_EVPN)
-				bgp_evpn_unimport_route(bgp, AFI_L2VPN,
-							SAFI_EVPN, p, pi);
-			/* If this is a route exported to EVPN, process for un-export */
-
 			bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
 
 			if (bgp_path_is_selected(pi) && bgp_zebra_announce_eligible(pi)) {

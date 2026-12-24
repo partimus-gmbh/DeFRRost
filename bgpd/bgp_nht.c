@@ -31,6 +31,7 @@
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_flowspec_util.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -1768,10 +1769,6 @@ static bool bgp_nht_handle_gr_stale_nh_unreach(struct bgp_path_info *path,
 	if (bgp_debug_neighbor_events(path->peer))
 		zlog_debug("%pBP NH %pFX unreachable and path stale (GR helper), deleting %pFX",
 			   path->peer, &bnc->prefix, p);
-	if (safi == SAFI_EVPN &&
-	    bgp_evpn_is_prefix_nht_supported(bgp_dest_get_prefix(dest)))
-		bgp_evpn_unimport_route(bgp_path, afi, safi,
-					bgp_dest_get_prefix(dest), path);
 	if (safi == SAFI_UNICAST &&
 	    bgp_path->inst_type != BGP_INSTANCE_TYPE_VIEW)
 		vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp_path, path);
@@ -1954,10 +1951,9 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 				 */
 				bgp_path_info_unset_flag(dest, path,
 							 BGP_PATH_VALID);
-				if (safi == SAFI_EVPN &&
-				    bgp_evpn_is_prefix_nht_supported(bgp_dest_get_prefix(dest)))
-					bgp_evpn_unimport_route(bgp_path,
-						afi, safi, bgp_dest_get_prefix(dest), path);
+				if (safi == SAFI_EVPN)
+					bgp_evpn_import_pass(path, EVPN_IMPORT_UPDATE,
+							     evpn_import_everywhere);
 				if (safi == SAFI_UNICAST &&
 				    (bgp_path->inst_type !=
 				     BGP_INSTANCE_TYPE_VIEW))
@@ -1969,10 +1965,9 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 				 * routes, import from VRFs if needed.
 				 */
 				bgp_path_info_set_flag(dest, path, BGP_PATH_VALID);
-				if (safi == SAFI_EVPN &&
-				    bgp_evpn_is_prefix_nht_supported(bgp_dest_get_prefix(dest)))
-					bgp_evpn_import_route(bgp_path,
-						afi, safi, bgp_dest_get_prefix(dest), path);
+				if (safi == SAFI_EVPN)
+					bgp_evpn_import_pass(path, EVPN_IMPORT_UPDATE,
+							     evpn_import_everywhere);
 				if (safi == SAFI_UNICAST &&
 				    (bgp_path->inst_type !=
 				     BGP_INSTANCE_TYPE_VIEW))

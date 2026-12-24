@@ -53,6 +53,7 @@
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_type5.h"
 
 /*
@@ -4015,6 +4016,24 @@ static void evpn_copy_labels_set(struct bgp_dest *dest, struct bgp_path_info *co
 	bgp_path_labels_set(dest, copy, evpn_route_labels(route));
 }
 
+/*
+ * The selection reads the metric to the next hop at the path it compares, and
+ * a copy has no next hop of its own: it has the metric of its route.
+ */
+static uint32_t evpn_path_metric(const struct bgp_path_info *pi)
+{
+	return pi->extra ? pi->extra->igpmetric : 0;
+}
+
+static void evpn_copy_metric_take(struct bgp_dest *dest, struct bgp_path_info *copy,
+				  const struct bgp_path_info *route)
+{
+	if (evpn_path_metric(copy) == evpn_path_metric(route))
+		return;
+	bgp_path_info_extra_get(copy)->igpmetric = evpn_path_metric(route);
+	bgp_path_info_set_flag(dest, copy, BGP_PATH_IGP_CHANGED);
+}
+
 /* attr_new is interned, and the reference becomes the new path's */
 static struct bgp_path_info *bgp_create_evpn_bgp_path_info(struct bgp_path_info *parent_pi,
 							   struct bgp_dest *dest,
@@ -4116,8 +4135,6 @@ static void evpn_vrf_import_own_mac_log(const struct bgp *bgp_vrf, const struct 
 
 static bool evpn_route_of_macvrf_soo(struct bgp_path_info *pi, const struct prefix_evpn *evp,
 				     struct ecommunity *soo);
-static bool bgp_evpn_type5_route_is_vpn(const struct prefix_evpn *evp,
-					const struct bgp_path_info *pi);
 
 static enum evpn_vrf_import_overlay evpn_vrf_import_overlay(const struct attr *attr)
 {
@@ -4182,15 +4199,37 @@ static struct bgp_path_info *evpn_vrf_copy_find(struct bgp_dest *dest,
 }
 
 /*
- * Make the copy of a route in the VRF routing table what the route may be there
- * now, and invoke route selection if that changes it. Every import comes
- * through here, for a route that is received, valid and matches the import
- * route targets of the VRF: no event asks for a reason of its own. The received
+ * Whether the IP-VRF, whose route targets the route has, takes it as it is now,
+ * and the router MAC the copy gets. An import needs the VRF's id.
+ */
+bool evpn_vrf_takes(const struct bgp *bgp_vrf, const struct prefix_evpn *evp,
+		    struct bgp_path_info *parent_pi, struct ethaddr *rmac)
+{
+	struct evpn_vrf_import_facts facts;
+	enum evpn_vrf_import_answer answer;
+
+	evpn_vrf_import_facts_get(bgp_vrf, evp, parent_pi, &facts);
+	answer = evpn_vrf_import_judge(&facts, rmac);
+	if (answer == EVPN_VRF_IMPORT_OWN_MAC)
+		evpn_vrf_import_own_mac_log(bgp_vrf, evp, parent_pi);
+	if (answer != EVPN_VRF_IMPORT)
+		return false;
+	if (bgp_vrf->vrf_id != VRF_UNKNOWN)
+		return true;
+	flog_err(EC_BGP_EVPN_FAIL, "Failed to install EVPN %pFX route in VRF %s: no VRF id", evp,
+		 bgp_vrf->name_pretty);
+	return false;
+}
+
+/*
+ * Make the copy of a route in the VRF routing table what the route is there now,
+ * and invoke route selection if that changes it: for a route that the IP-VRF
+ * takes (evpn_vrf_takes()), with the router MAC of that answer. The received
  * path keeps its attributes and labels, and a bridge domain's copy does not
  * depend on this.
  */
-static void install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
-					    struct bgp_path_info *parent_pi)
+void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
+			 struct bgp_path_info *parent_pi, const struct ethaddr *rmac)
 {
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
@@ -4204,29 +4243,9 @@ static void install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct pr
 	char buf1[INET6_ADDRSTRLEN];
 	struct bgp_route_evpn *bre;
 	struct ecommunity *ecom;
-	struct evpn_vrf_import_facts facts;
-	enum evpn_vrf_import_answer answer;
 	enum evpn_vrf_copy_action action;
 	enum evpn_vrf_copy_state state;
 	bool gateway_ip, same;
-	struct ethaddr rmac;
-
-	evpn_vrf_import_facts_get(bgp_vrf, evp, parent_pi, &facts);
-	answer = evpn_vrf_import_judge(&facts, &rmac);
-	if (answer == EVPN_VRF_IMPORT_OWN_MAC)
-		evpn_vrf_import_own_mac_log(bgp_vrf, evp, parent_pi);
-	if (answer != EVPN_VRF_IMPORT) {
-		uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, parent_pi);
-		return;
-	}
-
-	/* An import needs the VRF. Without its id a copy of before goes too. */
-	if (bgp_vrf->vrf_id == VRF_UNKNOWN) {
-		flog_err(EC_BGP_EVPN_FAIL, "Failed to install EVPN %pFX route in VRF %s: no VRF id",
-			 evp, bgp_vrf->name_pretty);
-		uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, parent_pi);
-		return;
-	}
 
 	memset(pp, 0, sizeof(struct prefix));
 	ip_prefix_from_evpn_prefix(evp, pp);
@@ -4258,7 +4277,7 @@ static void install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct pr
 	 */
 	bgp_attr_dup_into(&attr, parent_pi->attr);
 	bre = bgp_attr_get_evpn_overlay(&attr);
-	gateway_ip = facts.overlay == EVPN_VRF_IMPORT_OVERLAY_GATEWAY;
+	gateway_ip = evpn_vrf_import_overlay(&attr) == EVPN_VRF_IMPORT_OVERLAY_GATEWAY;
 	if (gateway_ip) {
 		/*
 		 * If gateway IP overlay index is specified in the NLRI of
@@ -4295,7 +4314,7 @@ static void install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct pr
 	bgp_attr_set_ecommunity(&attr, ecom);
 
 	/* zebra's next hop, the VTEP's router MAC and a leak of the copy read it there */
-	bgp_attr_set_rmac(&attr, &rmac);
+	bgp_attr_set_rmac(&attr, rmac);
 
 	/*
 	 * Interned before it is compared: the filter builds a new list of
@@ -4305,7 +4324,9 @@ static void install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct pr
 
 	pi = evpn_vrf_copy_find(dest, parent_pi, &state);
 	same = state == EVPN_VRF_COPY_LIVE && pi->attr == attr_new &&
-	       evpn_copy_labels_same(pi, parent_pi) && bgp_path_info_extra_same(pi, parent_pi);
+	       evpn_copy_labels_same(pi, parent_pi) && bgp_path_info_extra_same(pi, parent_pi) &&
+	       /* the tracking of a GW IP writes the metric to that, at the route */
+	       (gateway_ip || evpn_path_metric(pi) == evpn_path_metric(parent_pi));
 	action = evpn_vrf_copy_action(state, true, same);
 
 	if (action == EVPN_VRF_COPY_NOTHING) {
@@ -4341,6 +4362,7 @@ static void install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct pr
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		evpn_copy_labels_set(dest, pi, parent_pi);
 		bgp_path_info_extra_propagate(pi, parent_pi);
+		evpn_copy_metric_take(dest, pi, parent_pi);
 	}
 
 	/*
@@ -4488,9 +4510,12 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 		 * install_evpn_route_entry_in_vni_ip()
 		 */
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
-		    attrhash_cmp(pi->attr, parent_pi->attr) && evpn_copy_labels_same(pi, parent_pi))
+		    attrhash_cmp(pi->attr, parent_pi->attr) &&
+		    evpn_copy_labels_same(pi, parent_pi) &&
+		    bgp_path_info_extra_same(pi, parent_pi) &&
+		    evpn_path_metric(pi) == evpn_path_metric(parent_pi))
 			return 0;
-		/* The attribute or the labels have changed. */
+		/* What the copy takes from the route has changed. */
 		/* Add (or update) attribute to hash. */
 		attr_new = bgp_attr_intern(parent_pi->attr);
 
@@ -4532,6 +4557,8 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		evpn_copy_labels_set(dest, pi, parent_pi);
+		bgp_path_info_extra_propagate(pi, parent_pi);
+		evpn_copy_metric_take(dest, pi, parent_pi);
 	}
 
 	bgp_dest_set_defer_flag(dest, false);
@@ -4557,26 +4584,15 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 }
 
 /*
- * Common handling for vni route tables uninstall/selection.
+ * The live copy pi of a route in a table of the bridge domain ends. The caller
+ * holds its destination: the selection can reap the copy, and with it the last
+ * lock on the destination.
  */
-static int uninstall_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_bd *vpn,
-						    const struct prefix_evpn *p,
-						    struct bgp_dest *dest,
-						    struct bgp_path_info *parent_pi)
+static int evpn_bd_copy_remove(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_path_info *pi)
 {
-	struct bgp_path_info *pi;
+	struct bgp_dest *dest = pi->net;
 	struct bgp_path_info *local_pi;
 	int ret;
-
-	/* Find matching route entry. */
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->extra && pi->extra->vrfleak &&
-		    (struct bgp_path_info *)pi->extra->vrfleak->parent ==
-			    parent_pi)
-			break;
-
-	if (!pi)
-		return 0;
 
 	bgp_evpn_remote_ip_hash_del(vpn, pi);
 
@@ -4596,6 +4612,50 @@ static int uninstall_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn
 						  __func__);
 
 	return ret;
+}
+
+/*
+ * One event for a route and a bridge domain, not one for each table: a host
+ * route is told at the MAC table, which has a copy of all of them.
+ */
+static void evpn_bd_copy_told(const struct evpn_bd *vpn, enum evpn_import_part part,
+			      const struct prefix_evpn *p, const struct bgp_path_info *route,
+			      bool install)
+{
+	const struct bgp *bgp = vpn->ip_table->bgp;
+	char prefix_str[PREFIX2STR_BUFFER];
+
+	if (part != (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE ? EVPN_IMPORT_MAC_TABLE
+								   : EVPN_IMPORT_IP_TABLE))
+		return;
+	if (bgp_debug_update(route->peer, NULL, NULL, 1) || (install && bgp_debug_zebra(NULL)))
+		zlog_debug("%s (%u): %s VNI %u EVPN %pFX", vrf_id_to_name(bgp->vrf_id), bgp->vrf_id,
+			   install ? "Installing in" : "Uninstalling from", vpn->vni, p);
+	if (frrtrace_enabled(frr_bgp, upd_evpn_route_entry)) {
+		prefix2str((const struct prefix *)p, prefix_str, sizeof(prefix_str));
+		frrtrace(4, frr_bgp, upd_evpn_route_entry, install, bgp->vrf_id, prefix_str,
+			 vpn->vni);
+	}
+}
+
+void evpn_bd_copy_end(struct evpn_bd *vpn, enum evpn_import_part part, struct bgp_path_info *pi)
+{
+	const struct bgp_path_info *route = pi->extra->vrfleak->parent;
+	const struct prefix_evpn p = *(const struct prefix_evpn *)bgp_dest_get_prefix(route->net);
+	struct bgp *bgp = bgp_dest_table(pi->net)->bgp;
+
+	evpn_bd_copy_told(vpn, part, &p, route, false);
+	if (evpn_bd_copy_remove(bgp, vpn, pi))
+		flog_err(EC_BGP_EVPN_FAIL,
+			 "%s (%u): Failed to uninstall EVPN %pFX route from VNI %u %s table",
+			 vrf_id_to_name(bgp->vrf_id), bgp->vrf_id, &p, vpn->vni,
+			 part == EVPN_IMPORT_MAC_TABLE ? "MAC" : "IP");
+	if (p.prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
+		return;
+	if (part == EVPN_IMPORT_MAC_TABLE)
+		bgp_evpn_irb_peers_changed(bgp, vpn, &p.prefix.macip_addr.mac);
+	else
+		bgp_evpn_irb_ip_changed(bgp, vpn, &p.prefix.macip_addr.ip);
 }
 
 /*
@@ -4653,108 +4713,22 @@ static int install_evpn_route_entry_in_vni_mac(struct bgp *bgp, struct evpn_bd *
 }
 
 /*
- * Uninstall route entry from VNI IP table and invoke route selection.
+ * The live copy pi of a route in the unicast table of the IP-VRF ends. Nothing
+ * of the route is asked: neither whether it is valid nor what it may be in the
+ * VRF. The caller holds the destination of the copy, whose selection can reap it.
  */
-static int uninstall_evpn_route_entry_in_vni_ip(struct bgp *bgp, struct evpn_bd *vpn,
-						const struct prefix_evpn *p,
-						struct bgp_path_info *parent_pi)
+void evpn_vrf_copy_end(struct bgp *bgp_vrf, struct bgp_path_info *pi)
 {
-	int ret;
-	struct bgp_dest *dest;
-
-	/* Ignore MAC Only Type-2 */
-	if ((p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) &&
-	    (is_evpn_prefix_ipaddr_none(p) == true))
-		return 0;
-
-	/* Locate route within the VNI IP table. */
-	dest = bgp_evpn_vni_ip_node_lookup(vpn->ip_table, p, parent_pi);
-	if (!dest)
-		return 0;
-
-	ret = uninstall_evpn_route_entry_in_vni_common(bgp, vpn, p, dest,
-						       parent_pi);
-
-	bgp_dest_unlock_node(dest);
-	if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
-		bgp_evpn_irb_ip_changed(bgp, vpn, &p->prefix.macip_addr.ip);
-
-	return ret;
-}
-
-/*
- * Uninstall route entry from VNI IP table and invoke route selection.
- */
-static int uninstall_evpn_route_entry_in_vni_mac(struct bgp *bgp, struct evpn_bd *vpn,
-						 const struct prefix_evpn *p,
-						 struct bgp_path_info *parent_pi)
-{
-	int ret;
-	struct bgp_dest *dest;
-
-	/* Only type-2 routes go into this table */
-	if (p->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
-		return 0;
-
-	/* Locate route within the VNI MAC table. */
-	dest = bgp_evpn_vni_mac_node_lookup(vpn->mac_table, p, parent_pi);
-	if (!dest)
-		return 0;
-
-	ret = uninstall_evpn_route_entry_in_vni_common(bgp, vpn, p, dest,
-						       parent_pi);
-
-	bgp_dest_unlock_node(dest);
-	bgp_evpn_irb_peers_changed(bgp, vpn, &p->prefix.macip_addr.mac);
-
-	return ret;
-}
-/*
- * Remove the copy of this very path from the VRF routing table, if a live one
- * is there, and invoke route selection. Nothing of the route is asked: neither
- * whether it is valid nor what it may be in the VRF. A copy marked for removal
- * had its end already.
- */
-void uninstall_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
-				       struct bgp_path_info *parent_pi)
-{
-	struct bgp_dest *dest;
-	struct bgp_path_info *pi;
-	enum evpn_vrf_copy_state state;
-	struct prefix p;
-	struct prefix *pp = &p;
-	afi_t afi = 0;
-	safi_t safi = 0;
-
-	memset(pp, 0, sizeof(struct prefix));
-	ip_prefix_from_evpn_prefix(evp, pp);
+	const struct bgp_path_info *route = pi->extra->vrfleak->parent;
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(route->net);
+	struct bgp_dest *dest = pi->net;
+	const struct bgp_table *table = bgp_dest_table(dest);
+	const afi_t afi = table->afi;
+	const safi_t safi = table->safi;
 
 	if (bgp_debug_zebra(NULL))
-		zlog_debug(
-			"vrf %s: unimport evpn prefix %pFX parent %p flags 0x%x",
-			vrf_id_to_name(bgp_vrf->vrf_id), evp, parent_pi,
-			parent_pi->flags);
-
-	/* Locate route within the VRF. */
-	/* NOTE: There is no RD here. */
-	if (is_evpn_prefix_ipaddr_v4(evp)) {
-		afi = AFI_IP;
-		safi = SAFI_UNICAST;
-		dest = bgp_node_lookup(bgp_vrf->rib[afi][safi], pp);
-	} else {
-		afi = AFI_IP6;
-		safi = SAFI_UNICAST;
-		dest = bgp_node_lookup(bgp_vrf->rib[afi][safi], pp);
-	}
-
-	if (!dest)
-		return;
-
-	pi = evpn_vrf_copy_find(dest, parent_pi, &state);
-	if (evpn_vrf_copy_action(state, false, false) != EVPN_VRF_COPY_REMOVE) {
-		bgp_dest_unlock_node(dest);
-		return;
-	}
+		zlog_debug("vrf %s: unimport evpn prefix %pFX parent %p flags 0x%x",
+			   vrf_id_to_name(bgp_vrf->vrf_id), evp, route, route->flags);
 
 	if (bgp_debug_zebra(NULL)) {
 		struct ipaddr nhip = {};
@@ -4794,179 +4768,31 @@ void uninstall_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct prefix_
 	/* Perform route selection and update zebra, if required. */
 	bgp_process(bgp_vrf, dest, pi, afi, safi);
 
-	/* Unlock route node. */
-	bgp_dest_unlock_node(dest);
-
 	bgp_evpn_path_nh_settle();
 }
 
-/*
- * Install route entry into the VNI routing tables.
- */
-static int install_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn,
-				    const struct prefix_evpn *p, struct bgp_path_info *parent_pi)
+void evpn_bd_copy_write(struct evpn_bd *vpn, enum evpn_import_part part,
+			const struct prefix_evpn *p, struct bgp_path_info *parent_pi)
 {
-	int ret = 0;
-	char prefix_str[PREFIX2STR_BUFFER] = { 0 };
-	struct prefix tmp;
+	const bool mac = part == EVPN_IMPORT_MAC_TABLE;
+	struct bgp *bgp = vpn->ip_table->bgp;
 
-	if (bgp_debug_update(parent_pi->peer, NULL, NULL, 1) || bgp_debug_zebra(NULL))
-		zlog_debug(
-			"%s (%u): Installing EVPN %pFX route in VNI %u IP/MAC table",
-			vrf_id_to_name(bgp->vrf_id), bgp->vrf_id, p, vpn->vni);
+	evpn_bd_copy_told(vpn, part, p, parent_pi, true);
 
-	tmp.family = p->family;
-	tmp.prefixlen = p->prefixlen;
-	tmp.u.prefix_evpn = p->prefix;
-	prefix2str(&tmp, prefix_str, sizeof(prefix_str));
-	frrtrace(4, frr_bgp, upd_evpn_route_entry, 1, bgp->vrf_id, prefix_str, vpn->vni);
-
-	ret = install_evpn_route_entry_in_vni_mac(bgp, vpn, p, parent_pi);
-
-	if (ret) {
-		flog_err(
-			EC_BGP_EVPN_FAIL,
-			"%s (%u): Failed to install EVPN %pFX route in VNI %u MAC table",
-			vrf_id_to_name(bgp->vrf_id), bgp->vrf_id, p, vpn->vni);
-
-		return ret;
-	}
-
-	ret = install_evpn_route_entry_in_vni_ip(bgp, vpn, p, parent_pi);
-
-	if (ret) {
-		flog_err(
-			EC_BGP_EVPN_FAIL,
-			"%s (%u): Failed to install EVPN %pFX route in VNI %u IP table",
-			vrf_id_to_name(bgp->vrf_id), bgp->vrf_id, p, vpn->vni);
-
-		return ret;
-	}
-
-	return ret;
+	if (mac ? install_evpn_route_entry_in_vni_mac(bgp, vpn, p, parent_pi)
+		: install_evpn_route_entry_in_vni_ip(bgp, vpn, p, parent_pi))
+		flog_err(EC_BGP_EVPN_FAIL,
+			 "%s (%u): Failed to install EVPN %pFX route in VNI %u %s table",
+			 vrf_id_to_name(bgp->vrf_id), bgp->vrf_id, p, vpn->vni, mac ? "MAC" : "IP");
 }
-
-/*
- * Uninstall route entry from the VNI routing tables.
- */
-static int uninstall_evpn_route_entry(struct bgp *bgp, struct evpn_bd *vpn,
-				      const struct prefix_evpn *p, struct bgp_path_info *parent_pi)
-{
-	int ret = 0;
-	char prefix_str[PREFIX2STR_BUFFER] = { 0 };
-	struct prefix tmp;
-
-	if (bgp_debug_update(parent_pi->peer, NULL, NULL, 1))
-		zlog_debug(
-			"%s (%u): Uninstalling EVPN %pFX route from VNI %u IP/MAC table",
-			vrf_id_to_name(bgp->vrf_id), bgp->vrf_id, p, vpn->vni);
-
-	tmp.family = p->family;
-	tmp.prefixlen = p->prefixlen;
-	tmp.u.prefix_evpn = p->prefix;
-	prefix2str(&tmp, prefix_str, sizeof(prefix_str));
-	frrtrace(4, frr_bgp, upd_evpn_route_entry, 0, bgp->vrf_id, prefix_str, vpn->vni);
-
-	ret = uninstall_evpn_route_entry_in_vni_ip(bgp, vpn, p, parent_pi);
-
-	if (ret) {
-		flog_err(
-			EC_BGP_EVPN_FAIL,
-			"%s (%u): Failed to uninstall EVPN %pFX route from VNI %u IP table",
-			vrf_id_to_name(bgp->vrf_id), bgp->vrf_id, p, vpn->vni);
-
-		return ret;
-	}
-
-	ret = uninstall_evpn_route_entry_in_vni_mac(bgp, vpn, p, parent_pi);
-
-	if (ret) {
-		flog_err(
-			EC_BGP_EVPN_FAIL,
-			"%s (%u): Failed to uninstall EVPN %pFX route from VNI %u MAC table",
-			vrf_id_to_name(bgp->vrf_id), bgp->vrf_id, p, vpn->vni);
-
-		return ret;
-	}
-
-	return ret;
-}
-
-/*
- * Given a route entry and a VRF, see if this route entry should be
- * imported into the VRF i.e., RTs match + Site-of-Origin check passes.
- */
-static int is_route_matching_for_vrf(struct bgp *bgp_vrf, struct bgp_path_info *pi)
-{
-	struct attr *attr = pi->attr;
-	struct ecommunity *ecom;
-	struct bgp *bgp_evpn;
-	uint32_t i;
-
-	assert(attr);
-	/* Route should have valid RT to be even considered. */
-	if (!bgp_attr_exists(attr, BGP_ATTR_EXT_COMMUNITIES))
-		return 0;
-
-	ecom = bgp_attr_get_ecommunity(attr);
-	if (!ecom || !ecom->size)
-		return 0;
-
-	bgp_evpn = bgp_get_evpn();
-	if (!bgp_evpn) {
-		flog_err(EC_BGP_NO_DFLT, "vrf import rt lookup - evpn instance not created yet");
-		return 0;
-	}
-
-	/* For each extended community RT, see if it matches this VNI. If any RT
-	 * matches, we're done.
-	 */
-	for (i = 0; i < ecom->size; i++) {
-		uint8_t *pnt;
-		uint8_t type, sub_type;
-		struct ecommunity_val *eval;
-		uint32_t local_admin_nbo;
-		struct bgp_evpn_vrf_fq_irt_node *fq_irt;
-		struct bgp_evpn_vrf_wildcard_irt_node *wildcard_irt;
-
-		/* Only deal with RTs */
-		pnt = (ecom->val + (i * ecom->unit_size));
-		eval = (struct ecommunity_val *)(ecom->val + (i * ecom->unit_size));
-		type = *pnt++;
-		sub_type = *pnt++;
-		if (sub_type != ECOMMUNITY_ROUTE_TARGET)
-			continue;
-
-		/* See if this RT matches specified VNIs import RTs */
-		fq_irt = bgp_evpn_lookup_vrf_fq_irt_node(bgp_evpn, eval);
-		if (fq_irt && listnode_lookup(fq_irt->vrfs, bgp_vrf))
-			return 1;
-
-		/* Also check for a wildcard (non-exact) match, on the
-		 * local-admin sub-field alone. This is to facilitate using
-		 * VNI as the RT for EBGP peering too.
-		 */
-		if (bgp_evpn_wildcard_rt_local_admin_from_eval(type, eval, &local_admin_nbo)) {
-			wildcard_irt = bgp_evpn_lookup_vrf_wildcard_irt_node(bgp_evpn,
-									     local_admin_nbo);
-			if (wildcard_irt && listnode_lookup(wildcard_irt->vrfs, bgp_vrf))
-				return 1;
-		}
-	}
-
-	return 0;
-}
-
-/* The ways an EVI is found by a route target of a route. */
-#define EVPN_RT_WAYS 2
 
 /*
  * The EVIs that import by the ith extended community of ecom, a list per way,
  * NULL for none: by the whole route target, and by its local administrator
  * alone, which lets a VNI be the route target for eBGP peers too.
  */
-static void evpn_evis_of_rt(struct bgp *bgp, const struct ecommunity *ecom, uint32_t i,
-			    struct list *evis[EVPN_RT_WAYS])
+void evpn_evis_of_rt(struct bgp *bgp, const struct ecommunity *ecom, uint32_t i,
+		     struct list *evis[EVPN_RT_WAYS])
 {
 	struct ecommunity_val *eval = (struct ecommunity_val *)(ecom->val + i * ecom->unit_size);
 	const uint8_t type = eval->val[0], sub_type = eval->val[1];
@@ -4984,17 +4810,39 @@ static void evpn_evis_of_rt(struct bgp *bgp, const struct ecommunity *ecom, uint
 	evis[1] = wildcard_irt ? wildcard_irt->evis : NULL;
 }
 
-/* Whether the bridge domain imports the route by one of its route targets. */
-static bool is_route_matching_for_vni(struct bgp *bgp, struct evpn_bd *vpn,
-				      struct bgp_path_info *pi)
+/* The same for the IP-VRFs, whose import route targets the EVPN instance bgp holds. */
+void evpn_vrfs_of_rt(struct bgp *bgp, const struct ecommunity *ecom, uint32_t i,
+		     struct list *vrfs[EVPN_RT_WAYS])
+{
+	struct ecommunity_val *eval = (struct ecommunity_val *)(ecom->val + i * ecom->unit_size);
+	const uint8_t type = eval->val[0], sub_type = eval->val[1];
+	struct bgp_evpn_vrf_wildcard_irt_node *wildcard_irt = NULL;
+	struct bgp_evpn_vrf_fq_irt_node *fq_irt;
+	uint32_t local_admin_nbo;
+
+	vrfs[0] = vrfs[1] = NULL;
+	if (sub_type != ECOMMUNITY_ROUTE_TARGET)
+		return;
+	fq_irt = bgp_evpn_lookup_vrf_fq_irt_node(bgp, eval);
+	if (bgp_evpn_wildcard_rt_local_admin_from_eval(type, eval, &local_admin_nbo))
+		wildcard_irt = bgp_evpn_lookup_vrf_wildcard_irt_node(bgp, local_admin_nbo);
+	vrfs[0] = fq_irt ? fq_irt->vrfs : NULL;
+	vrfs[1] = wildcard_irt ? wildcard_irt->vrfs : NULL;
+}
+
+/* Whether the IP-VRF imports by one of the route targets of the route. */
+static bool evpn_route_names_vrf(struct bgp *bgp_vrf, const struct bgp_path_info *pi)
 {
 	const struct ecommunity *ecom = bgp_attr_get_ecommunity(pi->attr);
-	struct list *evis[EVPN_RT_WAYS];
+	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct list *vrfs[EVPN_RT_WAYS];
 
+	if (!bgp_evpn || bgp_dest_table(pi->net)->bgp != bgp_evpn)
+		return false;
 	for (uint32_t i = 0; ecom && i < ecom->size; i++) {
-		evpn_evis_of_rt(bgp, ecom, i, evis);
-		for (size_t way = 0; way < array_size(evis); way++)
-			if (evis[way] && listnode_lookup(evis[way], vpn->evi))
+		evpn_vrfs_of_rt(bgp_evpn, ecom, i, vrfs);
+		for (size_t way = 0; way < array_size(vrfs); way++)
+			if (vrfs[way] && listnode_lookup(vrfs[way], bgp_vrf))
 				return true;
 	}
 	return false;
@@ -5017,8 +4865,7 @@ static bool evpn_route_of_macvrf_soo(struct bgp_path_info *pi, const struct pref
 	return route_matches_soo(pi, soo);
 }
 
-static bool bgp_evpn_route_matches_macvrf_soo(struct bgp_path_info *pi,
-					      const struct prefix_evpn *evp)
+bool bgp_evpn_route_matches_macvrf_soo(struct bgp_path_info *pi, const struct prefix_evpn *evp)
 {
 	struct bgp *bgp_evpn = bgp_get_evpn();
 	struct ecommunity *macvrf_soo;
@@ -5070,7 +4917,7 @@ bool bgp_evpn_vrf_import_ask(struct bgp *bgp_vrf, struct bgp_path_info *pi,
 	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(pi->net);
 	struct evpn_vrf_import_facts facts;
 
-	if (!bgp_vrf->l3vni || !is_route_matching_for_vrf(bgp_vrf, pi))
+	if (!bgp_vrf->l3vni || !evpn_route_names_vrf(bgp_vrf, pi))
 		return false;
 
 	evpn_vrf_import_facts_get(bgp_vrf, evp, pi, &facts);
@@ -5078,32 +4925,6 @@ bool bgp_evpn_vrf_import_ask(struct bgp *bgp_vrf, struct bgp_path_info *pi,
 
 	*copy = evpn_vrf_copy_is_live(bgp_vrf, pi);
 	return true;
-}
-
-/*
- * Install or uninstall a mac-ip route in the provided vrf if
- * there is a rt match
- */
-void bgp_evpn_route_entry_install_if_vrf_match(struct bgp *bgp_vrf, struct bgp_path_info *pi,
-					       int install)
-{
-	const struct prefix_evpn *evp =
-		(const struct prefix_evpn *)bgp_dest_get_prefix(pi->net);
-
-	/* Consider "valid" remote routes applicable for
-	 * this VRF.
-	 */
-	if (!(CHECK_FLAG(pi->flags, BGP_PATH_VALID) && pi->type == ZEBRA_ROUTE_BGP &&
-	      pi->sub_type == BGP_ROUTE_NORMAL))
-		return;
-
-	if (!is_route_matching_for_vrf(bgp_vrf, pi))
-		return;
-
-	if (install)
-		install_evpn_route_entry_in_vrf(bgp_vrf, evp, pi);
-	else
-		uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, pi);
 }
 
 /*
@@ -5148,54 +4969,12 @@ static void install_uninstall_routes_for_vrf(struct bgp *bgp_vrf, bool install, 
 				continue;
 
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-				bgp_evpn_route_entry_install_if_vrf_match(bgp_vrf, pi, install);
-		}
-	}
-}
-
-/* A received route of evp that goes into the bridge domains with its route targets. */
-static bool evpn_route_for_bds(struct bgp_path_info *pi, const struct prefix_evpn *evp)
-{
-	switch (evp->prefix.route_type) {
-	case BGP_EVPN_AD_ROUTE:
-	case BGP_EVPN_MAC_IP_ROUTE:
-	case BGP_EVPN_IMET_ROUTE:
-		break;
-	case BGP_EVPN_ES_ROUTE:
-	case BGP_EVPN_IP_PREFIX_ROUTE:
-		return false;
-	}
-	return CHECK_FLAG(pi->flags, BGP_PATH_VALID) && pi->type == ZEBRA_ROUTE_BGP &&
-	       pi->sub_type == BGP_ROUTE_NORMAL;
-}
-
-/*
- * The routes of dest into the bridge domains that the walk serves. The route
- * targets of a route name its bridge domains, so none is asked in vain. One
- * that does not take a route logs it and gets the next ones.
- */
-static void evpn_import_dest(struct bgp *bgp, struct bgp_dest *dest)
-{
-	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
-	struct list *evis[EVPN_RT_WAYS];
-	const struct ecommunity *ecom;
-	struct bgp_path_info *pi;
-	struct listnode *node;
-	struct evpn_evi *evi;
-
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (!evpn_route_for_bds(pi, evp) || bgp_evpn_route_matches_macvrf_soo(pi, evp))
-			continue;
-		ecom = bgp_attr_get_ecommunity(pi->attr);
-		for (uint32_t i = 0; ecom && i < ecom->size; i++) {
-			evpn_evis_of_rt(bgp, ecom, i, evis);
-			for (size_t way = 0; way < array_size(evis); way++) {
-				if (!evis[way])
-					continue;
-				for (ALL_LIST_ELEMENTS_RO(evis[way], node, evi))
-					if (evi->bd->import.state == EVPN_IMPORT_WALKED)
-						install_evpn_route_entry(bgp, evi->bd, evp, pi);
-			}
+				bgp_evpn_import_pass(pi,
+						     install ? EVPN_IMPORT_UPDATE : EVPN_IMPORT_END,
+						     (struct evpn_import_scope){
+							     .kind = EVPN_IMPORT_ONE,
+							     .target = bgp_vrf,
+						     });
 		}
 	}
 }
@@ -5207,9 +4986,12 @@ static void evpn_import_dest(struct bgp *bgp, struct bgp_dest *dest)
  */
 static void evpn_import_walk(struct bgp *bgp, struct event *e)
 {
+	static const struct evpn_import_scope walked = { .kind = EVPN_IMPORT_BDS_WALKED };
 	struct bgp_table *rib = bgp->rib[AFI_L2VPN][SAFI_EVPN];
 	struct bgp_evpn_info *info = bgp->evpn_info;
+	const struct prefix_evpn *evp;
 	struct bgp_dest *dest = NULL;
+	struct bgp_path_info *pi;
 	struct bgp_rib_iter it;
 
 	switch (evpn_import_next(&info->import)) {
@@ -5227,7 +5009,11 @@ static void evpn_import_walk(struct bgp *bgp, struct event *e)
 		break;
 	}
 	for (; dest; dest = bgp_rib_next(&it)) {
-		evpn_import_dest(bgp, dest);
+		evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+		if (evp->prefix.route_type != BGP_EVPN_ES_ROUTE &&
+		    evp->prefix.route_type != BGP_EVPN_IP_PREFIX_ROUTE)
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+				bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, walked);
 		if (e && event_should_yield(e))
 			break;
 	}
@@ -5297,9 +5083,9 @@ void bgp_evpn_import_stop(struct bgp *bgp)
 	evpn_import_schedule(bgp);
 }
 
-static void evpn_bd_table_prune(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_table *table)
+static void evpn_bd_table_prune(struct evpn_bd *vpn, struct bgp_table *table)
 {
-	struct bgp_path_info *pi, *parent;
+	struct bgp_path_info *pi;
 	struct bgp_path_walk walk;
 	struct bgp_dest *dest;
 
@@ -5310,12 +5096,9 @@ static void evpn_bd_table_prune(struct bgp *bgp, struct evpn_bd *vpn, struct bgp
 			    !pi->extra->vrfleak ||
 			    pi->extra->vrfleak->link.kind != BGP_COPY_EVPN_IMPORT)
 				continue;
-			parent = pi->extra->vrfleak->parent;
-			if (!is_route_matching_for_vni(bgp, vpn, parent))
-				uninstall_evpn_route_entry(bgp, vpn,
-							   (const struct prefix_evpn *)
-								   bgp_dest_get_prefix(parent->net),
-							   parent);
+			bgp_evpn_import_pass(pi->extra->vrfleak->parent, EVPN_IMPORT_UPDATE,
+					     (struct evpn_import_scope){ .kind = EVPN_IMPORT_ONE,
+									 .target = vpn });
 		}
 	}
 }
@@ -5323,14 +5106,13 @@ static void evpn_bd_table_prune(struct bgp *bgp, struct evpn_bd *vpn, struct bgp
 /*
  * The import route targets of the bridge domain changed, and it is mapped to the
  * new ones: the routes in its tables that they do not name go. At once, also in
- * a hold: a route that changes or goes finds its copies by the route targets, so
- * a bridge domain never has one that they do not name. The others are not
- * touched, and zebra keeps them.
+ * a hold: the walk that brings the new ones gives its time to other events, and
+ * would leave these to them. The others are not touched, and zebra keeps them.
  */
 void bgp_evpn_prune_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
-	evpn_bd_table_prune(bgp, vpn, vpn->mac_table);
-	evpn_bd_table_prune(bgp, vpn, vpn->ip_table);
+	evpn_bd_table_prune(vpn, vpn->mac_table);
+	evpn_bd_table_prune(vpn, vpn->ip_table);
 	bgp_path_dest_selections_check();
 }
 
@@ -5371,9 +5153,7 @@ void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
 	struct bgp_dest *dest;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
-	struct listnode *node;
 	struct ethaddr rmac;
-	struct bgp *bgp_vrf;
 
 	if (!bgp_evpn || !bgp_evpn->rib[AFI_L2VPN][SAFI_EVPN])
 		return;
@@ -5393,10 +5173,9 @@ void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 				if (!bgp_attr_rmac(pi->attr, &rmac) || memcmp(&rmac, mac, ETH_ALEN))
 					continue;
-				for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
-					if (bgp_vrf->l3vni)
-						bgp_evpn_route_entry_install_if_vrf_match(bgp_vrf,
-											  pi, 1);
+				bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE,
+						     (struct evpn_import_scope){
+							     .kind = EVPN_IMPORT_TENANTS });
 			}
 		}
 	}
@@ -5445,7 +5224,6 @@ static void uninstall_macip_copies_in_vrf(struct bgp *bgp_vrf)
 {
 	static const afi_t afis[] = { AFI_IP, AFI_IP6 };
 	struct bgp_path_info *pi, *parent;
-	const struct prefix_evpn *evp;
 	struct bgp_path_walk walk;
 	struct bgp_dest *dest;
 
@@ -5457,10 +5235,11 @@ static void uninstall_macip_copies_in_vrf(struct bgp *bgp_vrf)
 				if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 					continue;
 				parent = evpn_macip_copy_parent(pi);
-				if (!parent)
-					continue;
-				evp = (const struct prefix_evpn *)bgp_dest_get_prefix(parent->net);
-				uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, parent);
+				if (parent)
+					bgp_evpn_import_pass(parent, EVPN_IMPORT_END,
+							     (struct evpn_import_scope){
+								     .kind = EVPN_IMPORT_ONE,
+								     .target = bgp_vrf });
 			}
 		}
 }
@@ -5476,75 +5255,7 @@ void bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf)
 		install_uninstall_routes_for_vrf(bgp_vrf, true, true);
 }
 
-/*
- * Install or uninstall route in matching VRFs (list).
- */
-static void install_uninstall_route_in_vrfs(struct prefix_evpn *evp, struct bgp_path_info *pi,
-					    struct list *vrfs, int install)
-{
-	struct bgp *bgp_vrf;
-	struct listnode *node, *nnode;
-
-	/* Only type-2/type-5 routes go into a VRF */
-	if (!(evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE
-	      || evp->prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE))
-		return;
-
-	/* if it is type-2 route and not a mac+ip route skip this route */
-	if ((evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
-	    && !(is_evpn_prefix_ipaddr_v4(evp)
-		 || is_evpn_prefix_ipaddr_v6(evp)))
-		return;
-
-	for (ALL_LIST_ELEMENTS(vrfs, node, nnode, bgp_vrf)) {
-		if (install)
-			install_evpn_route_entry_in_vrf(bgp_vrf, evp, pi);
-		else
-			uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, pi);
-	}
-}
-
-/*
- * Install or uninstall route in matching VNIs (list).
- */
-static int install_uninstall_route_in_vnis(struct bgp *bgp, afi_t afi, safi_t safi,
-					   struct prefix_evpn *evp, struct bgp_path_info *pi,
-					   struct list *evis, int install)
-{
-	struct evpn_evi *evi;
-	struct evpn_bd *vpn;
-	struct listnode *node, *nnode;
-
-	for (ALL_LIST_ELEMENTS(evis, node, nnode, evi)) {
-		int ret;
-
-		/* the EVI's one bridge domain, today's predicate on it */
-		vpn = evi->bd;
-		if (!evpn_bd_is_live(vpn))
-			continue;
-
-		if (install)
-			ret = install_evpn_route_entry(bgp, vpn, evp, pi);
-		else
-			ret = uninstall_evpn_route_entry(bgp, vpn, evp, pi);
-
-		if (ret) {
-			flog_err(EC_BGP_EVPN_FAIL,
-				 "%u: Failed to %s EVPN %s route in VNI %u",
-				 bgp->vrf_id, install ? "install" : "uninstall",
-				 evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE
-					 ? "MACIP"
-					 : "IMET",
-				 vpn->vni);
-			return ret;
-		}
-	}
-
-	return 0;
-}
-
-static bool bgp_evpn_type5_route_is_vpn(const struct prefix_evpn *evp,
-					const struct bgp_path_info *pi)
+bool bgp_evpn_type5_route_is_vpn(const struct prefix_evpn *evp, const struct bgp_path_info *pi)
 {
 	bool named, vxlan;
 
@@ -5561,74 +5272,77 @@ static bool bgp_evpn_type5_route_is_vpn(const struct prefix_evpn *evp,
 	return bgp_attr_get_srv6_l3service(pi->attr) || BGP_PATH_INFO_NUM_LABELS(pi);
 }
 
-static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct prefix_evpn *evp,
-						    struct bgp_path_info *pi, int install)
+/* The copy of the IP prefix route pi among the paths of dest, a destination of the VPN table. */
+static struct bgp_path_info *evpn_type5_vpn_copy(struct bgp_dest *dest,
+						 const struct bgp_path_info *pi)
 {
-	struct attr attr;
-	struct attr *attr_new;
-	struct bgp *bgp_vpn = bgp_get_default();
+	struct bgp_path_info *copy;
+
+	for (copy = bgp_dest_get_bgp_path_info(dest); copy; copy = copy->next)
+		if (copy->extra && copy->extra->evpn && copy->extra->evpn->type5_originator == pi)
+			return copy;
+	return NULL;
+}
+
+/*
+ * The copy of the IP prefix route pi in the VPN table ends, if there is one. It
+ * is found by its originator, and nothing is asked of the route: it can have
+ * changed since, so that it is none for the VPN table or for no VRF any more.
+ */
+void evpn_type5_vpn_end(const struct prefix_evpn *evp, struct bgp_path_info *pi)
+{
+	const afi_t afi = is_evpn_prefix_ipaddr_v4(evp) ? AFI_IP : AFI_IP6;
+	const struct prefix_rd *prd = bgp_dest_rd(pi->net);
 	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
+	struct bgp *bgp_vpn = bgp_get_default();
+	struct bgp_path_info *copy;
+	struct prefix p = {};
+
+	if (!prd || !bgp_vpn || !bgp_vpn->rib[afi][SAFI_MPLS_VPN])
+		return;
+	ip_prefix_from_evpn_prefix(evp, &p);
+	dest = bgp_safi_node_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], SAFI_MPLS_VPN, &p, prd);
+	copy = dest ? evpn_type5_vpn_copy(dest, pi) : NULL;
+	if (!copy || CHECK_FLAG(copy->flags, BGP_PATH_REMOVED))
+		return;
+	vpn_leak_to_vrf_withdraw(copy);
+	bgp_rib_remove(dest, copy, copy->peer, afi, SAFI_MPLS_VPN);
+}
+
+/* The copy of a received IP prefix route in the VPN table becomes what the route is now. */
+void evpn_type5_vpn_update(struct bgp *bgp, const struct prefix_evpn *evp, struct bgp_path_info *pi)
+{
+	const afi_t afi = is_evpn_prefix_ipaddr_v4(evp) ? AFI_IP : AFI_IP6;
+	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
+	struct bgp *bgp_vpn = bgp_get_default();
 	struct bgp_path_info *vpn_pi;
 	struct ecommunity *ecom;
 	struct prefix_rd *prd;
+	struct attr *attr_new;
 	struct prefix p = {};
-	afi_t afi;
-
-	if (!bgp_evpn_type5_route_is_vpn(evp, pi))
-		return 0;
+	struct attr attr;
 
 	/*
 	 * The VPN table is the default instance's, which a node whose EVPN
 	 * runs in another VRF may not have: then there is none to fill.
 	 */
-	if (!bgp_vpn)
-		return 0;
+	if (!bgp_vpn || bgp_evpn_is_path_local(bgp, pi))
+		return;
 
-	if (bgp_evpn_is_path_local(bgp, pi))
-		return 0;
+	if (!bgp_dest_rd(pi->net) || !bgp_vpn->rib[afi][SAFI_MPLS_VPN])
+		return;
 
-	if (!pi->net || !bgp_dest_rd(pi->net))
-		return -1;
+	if (!bgp_evpn_type5_route_is_vpn(evp, pi) ||
+	    (!CHECK_FLAG(bgp_vpn->af_flags[afi][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL) &&
+	     vpn_leak_to_vrf_no_retain_filter_check(bgp_vpn, pi->attr, afi))) {
+		evpn_type5_vpn_end(evp, pi);
+		return;
+	}
 
 	ip_prefix_from_evpn_prefix(evp, &p);
-	if (is_evpn_prefix_ipaddr_v4(evp))
-		afi = AFI_IP;
-	else
-		afi = AFI_IP6;
-
-	if (!bgp_vpn->rib[afi][SAFI_MPLS_VPN])
-		return -1;
-
-	if (install &&
-	    !CHECK_FLAG(bgp_vpn->af_flags[afi][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL) &&
-	    vpn_leak_to_vrf_no_retain_filter_check(bgp_vpn, pi->attr, afi))
-		return 0;
-
 	prd = (struct prefix_rd *)bgp_dest_rd(pi->net);
-	if (install) {
-		dest = bgp_afi_node_get(bgp_vpn->rib[afi][SAFI_MPLS_VPN], afi, SAFI_MPLS_VPN, &p,
-					prd);
-		if (!dest)
-			return -1;
-	} else {
-		dest = bgp_safi_node_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], SAFI_MPLS_VPN, &p,
-					    prd);
-		if (!dest)
-			return 0;
-	}
-
-	for (vpn_pi = bgp_dest_get_bgp_path_info(dest); vpn_pi; vpn_pi = vpn_pi->next)
-		if (vpn_pi->extra && vpn_pi->extra->evpn &&
-		    vpn_pi->extra->evpn->type5_originator == pi)
-			break;
-
-	if (!install) {
-		if (vpn_pi) {
-			vpn_leak_to_vrf_withdraw(vpn_pi);
-			bgp_rib_remove(dest, vpn_pi, vpn_pi->peer, afi, SAFI_MPLS_VPN);
-		}
-		return 0;
-	}
+	dest = bgp_afi_node_get(bgp_vpn->rib[afi][SAFI_MPLS_VPN], afi, SAFI_MPLS_VPN, &p, prd);
+	vpn_pi = evpn_type5_vpn_copy(dest, pi);
 
 	bgp_attr_dup_into(&attr, pi->attr);
 	ecom = ecommunity_filter(bgp_attr_get_ecommunity(&attr), bgp_evpn_filter_vpn_ecommunity,
@@ -5652,7 +5366,7 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 		if (!CHECK_FLAG(vpn_pi->flags, BGP_PATH_REMOVED) &&
 		    attrhash_cmp(vpn_pi->attr, &attr) && evpn_copy_labels_same(vpn_pi, pi)) {
 			bgp_attr_extra_discard(&attr);
-			return 0;
+			return;
 		}
 
 		attr_new = bgp_attr_intern(&attr);
@@ -5667,192 +5381,6 @@ static int install_uninstall_type5_route_in_vpn_rib(struct bgp *bgp, struct pref
 	bgp_process(bgp_vpn, dest, vpn_pi, afi, SAFI_MPLS_VPN);
 	vpn_leak_to_vrf_update(bgp_vpn, vpn_pi, prd, vpn_pi->peer);
 	bgp_attr_flush(&attr);
-
-	return 0;
-}
-
-/*
- * Install or uninstall route for appropriate VNIs/ESIs.
- */
-static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t safi,
-					    const struct prefix *p, struct bgp_path_info *pi,
-					    int import, bool in_vni_rt, bool in_vrf_rt)
-{
-	struct prefix_evpn *evp = (struct prefix_evpn *)p;
-	struct attr *attr;
-	struct bgp *bgp_evpn = bgp_get_evpn();
-	struct ecommunity *ecom;
-	struct bgp_evpn_es *es;
-	uint32_t i;
-	struct prefix_evpn ad_evp;
-
-	assert(pi->attr);
-
-	attr = pi->attr;
-
-	/* Only EVPN route-types 1-5 are supported currently */
-	if (!(evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE ||
-	      evp->prefix.route_type == BGP_EVPN_IMET_ROUTE ||
-	      evp->prefix.route_type == BGP_EVPN_ES_ROUTE ||
-	      evp->prefix.route_type == BGP_EVPN_AD_ROUTE ||
-	      evp->prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE))
-		return 0;
-
-	/*
-	 * The ESI alone names the table of an ES route, that of an ES of this
-	 * node.
-	 */
-	if (evp->prefix.route_type == BGP_EVPN_ES_ROUTE) {
-		es = bgp_evpn_es_find(&evp->prefix.es_addr.esi);
-		if (es && bgp_evpn_is_es_local(es))
-			bgp_evpn_es_route_install_uninstall(bgp, es, afi, safi, evp, pi, import);
-		return 0;
-	}
-
-	/* If we don't have Route Target, nothing much to do. */
-	if (!bgp_attr_exists(attr, BGP_ATTR_EXT_COMMUNITIES))
-		return 0;
-
-	/* EAD prefix in the global table doesn't include the VTEP-IP so
-	 * we need to create a different copy for the VNI
-	 */
-	if (evp->prefix.route_type == BGP_EVPN_AD_ROUTE)
-		evp = evpn_type1_prefix_vni_ip_copy(&ad_evp, evp, attr);
-
-	ecom = bgp_attr_get_ecommunity(attr);
-	if (!ecom || !ecom->size)
-		return -1;
-
-	/* Filter routes carrying a Site-of-Origin that matches our
-	 * local MAC-VRF SoO.
-	 */
-	if (import && bgp_evpn_route_matches_macvrf_soo(pi, evp))
-		return 0;
-
-	if (bgp_evpn_type5_route_is_vpn(evp, pi))
-		return install_uninstall_type5_route_in_vpn_rib(bgp, evp, pi, import);
-
-	/* An EVPN route belongs to a VNI or a VRF based on the RTs attached to
-	 * the route */
-	for (i = 0; i < ecom->size; i++) {
-		uint8_t *pnt;
-		uint8_t type, sub_type;
-		struct ecommunity_val *eval;
-		uint32_t local_admin_nbo;
-		/* import rts for l2vni */
-		struct bgp_evpn_l2vni_fq_irt_node *fq_irt;
-		struct bgp_evpn_l2vni_wildcard_irt_node *wildcard_irt;
-		/* import rts for l3vni */
-		struct bgp_evpn_vrf_fq_irt_node *vrf_fq_irt;
-		struct bgp_evpn_vrf_wildcard_irt_node *vrf_wildcard_irt;
-
-		/* Only deal with RTs */
-		pnt = (ecom->val + (i * ecom->unit_size));
-		eval = (struct ecommunity_val *)(ecom->val + (i * ecom->unit_size));
-		type = *pnt++;
-		sub_type = *pnt++;
-		if (sub_type != ECOMMUNITY_ROUTE_TARGET)
-			continue;
-
-		/*
-		 * non-local MAC-IP routes in the global route table are linked
-		 * to the destination ES. The paths of a host are selected by
-		 * whether that is local, and a path that was on no segment's
-		 * list was not asked when it changed.
-		 */
-		if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE &&
-		    bgp_evpn_path_es_link(pi, 0, bgp_evpn_attr_get_esi(attr)) && import)
-			bgp_path_dest_mark(pi->net, pi);
-
-		/*
-		 * AD/IMET routes (type-1/3) are imported into VNI table.
-		 * MACIP routes (type-2) are imported into VNI and VRF tables.
-		 * Prefix routes (type 5) are imported into VRF table.
-		 */
-		if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE ||
-		    evp->prefix.route_type == BGP_EVPN_IMET_ROUTE ||
-		    evp->prefix.route_type == BGP_EVPN_AD_ROUTE ||
-		    evp->prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE) {
-			if (evp->prefix.route_type != BGP_EVPN_IP_PREFIX_ROUTE) {
-				fq_irt = in_vni_rt ? bgp_evpn_lookup_l2vni_fq_irt_node(bgp, eval)
-						   : NULL;
-				if (fq_irt)
-					install_uninstall_route_in_vnis(bgp, afi, safi, evp, pi,
-									fq_irt->evis, import);
-			}
-
-			if (evp->prefix.route_type != BGP_EVPN_AD_ROUTE &&
-			    evp->prefix.route_type != BGP_EVPN_IMET_ROUTE) {
-				/* The VRF import RT tables live on the EVPN
-				 * instance, which is not necessarily the
-				 * owner of the table this route sits in,
-				 * and which may not exist.
-				 */
-				vrf_fq_irt = (in_vrf_rt && bgp_evpn)
-						     ? bgp_evpn_lookup_vrf_fq_irt_node(bgp_evpn, eval)
-						     : NULL;
-				if (vrf_fq_irt)
-					install_uninstall_route_in_vrfs(evp, pi, vrf_fq_irt->vrfs,
-									import);
-			}
-
-			/* Also check for a wildcard (non-exact) match, on
-			 * the local-admin sub-field alone. This is to
-			 * facilitate using VNI as the RT for EBGP peering
-			 * too.
-			 */
-			wildcard_irt = NULL;
-			vrf_wildcard_irt = NULL;
-			if (bgp_evpn_wildcard_rt_local_admin_from_eval(type, eval,
-								       &local_admin_nbo)) {
-				if (in_vni_rt)
-					wildcard_irt =
-						bgp_evpn_lookup_l2vni_wildcard_irt_node(bgp,
-											local_admin_nbo);
-				if (in_vrf_rt && bgp_evpn)
-					vrf_wildcard_irt =
-						bgp_evpn_lookup_vrf_wildcard_irt_node(bgp_evpn,
-										      local_admin_nbo);
-			}
-
-			if (wildcard_irt)
-				install_uninstall_route_in_vnis(bgp, afi, safi, evp, pi,
-								wildcard_irt->evis, import);
-			if (vrf_wildcard_irt)
-				install_uninstall_route_in_vrfs(evp, pi, vrf_wildcard_irt->vrfs,
-								import);
-		}
-	}
-
-	return 0;
-}
-
-/* The received route pi into the tenants or out of them, not into the bridge domains. */
-void bgp_evpn_import_route_in_vrfs(struct bgp_path_info *pi, int import)
-{
-	struct bgp *bgp_evpn = bgp_get_evpn();
-
-	if (bgp_evpn)
-		bgp_evpn_install_uninstall_table(bgp_evpn, AFI_L2VPN, SAFI_EVPN,
-						 bgp_dest_get_prefix(pi->net), pi, import, false,
-						 true);
-}
-
-/*
- * Install or uninstall route for appropriate VNIs/ESIs.
- */
-/*
- * Every import and unimport of one route goes through here: the selections
- * it marked in the tables whose owner selects at once are done when it ends.
- */
-static int install_uninstall_evpn_route(struct bgp *bgp, afi_t afi, safi_t safi,
-					const struct prefix *p,
-					struct bgp_path_info *pi, int import)
-{
-	int ret = bgp_evpn_install_uninstall_table(bgp, afi, safi, p, pi, import, true, true);
-
-	bgp_path_dest_selections_check();
-	return ret;
 }
 
 /*
@@ -8579,24 +8107,6 @@ void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 	XFREE(MTYPE_EVPN_BD, vpn);
 }
 
-/*
- * Import evpn route from global table to VNI/VRF/ESI.
- */
-int bgp_evpn_import_route(struct bgp *bgp, afi_t afi, safi_t safi,
-			  const struct prefix *p, struct bgp_path_info *pi)
-{
-	return install_uninstall_evpn_route(bgp, afi, safi, p, pi, 1);
-}
-
-/*
- * Unimport evpn route from VNI/VRF/ESI.
- */
-int bgp_evpn_unimport_route(struct bgp *bgp, afi_t afi, safi_t safi,
-			    const struct prefix *p, struct bgp_path_info *pi)
-{
-	return install_uninstall_evpn_route(bgp, afi, safi, p, pi, 0);
-}
-
 /* Refresh previously-discarded EVPN routes carrying "self" MAC-VRF SoO.
  * Walk global EVPN rib + import remote routes with old_soo && !new_soo.
  */
@@ -8660,8 +8170,8 @@ void bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 							attr_str);
 					}
 
-					bgp_evpn_import_route(bgp, afi, safi, p,
-							      pi);
+					bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE,
+							     evpn_import_everywhere);
 				}
 			}
 		}
@@ -8773,9 +8283,6 @@ void bgp_filter_evpn_routes_upon_martian_change(
 					bgp_evpn_log_martian_discard(bgp, pi, dest, p,
 								     martian_type);
 
-					bgp_evpn_unimport_route(bgp, afi, safi,
-								p, pi);
-
 					/* For now, retain existing handling of
 					 * tip_hash updates: (Self SoO routes
 					 * are unimported from L2VNI/VRF but
@@ -8789,6 +8296,9 @@ void bgp_filter_evpn_routes_upon_martian_change(
 						bgp_rib_remove(dest, pi,
 							       pi->peer, afi,
 							       safi);
+					else
+						bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE,
+								     evpn_import_everywhere);
 				}
 			}
 		}
