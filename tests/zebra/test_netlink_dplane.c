@@ -52,6 +52,7 @@
 #include "zebra/zebra_evpn_device.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_ns.h"
+#include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_tc.h"
 #include "zebra/zserv.h"
@@ -75,7 +76,7 @@ void zebra_finalize(struct event *event)
  * queues the replies as datagrams for recvmsg().
  */
 #define FK_DGRAMS 128
-#define FK_LOG	  256
+#define FK_LOG	  1024
 
 struct fk_msg {
 	uint16_t type;
@@ -116,8 +117,8 @@ static struct {
 	int fail_at;   /* in place of this event the socket has an error */
 	int cut_at;    /* this event has bytes behind its message */
 	int taken;
-	int run, run_max;     /* taken since the last write, the most between two */
-	int waiting_at_write; /* the most that waited when a write went out */
+	int run, run_max;      /* taken since the last write, the most between two */
+	int waiting_at_write;  /* the most that waited when a write went out */
 	int waiting_at_answer; /* the most that waited when an answer was handed on */
 } events;
 
@@ -139,6 +140,8 @@ static useconds_t gate_delay;
 
 /* the test's kernel for a message sent on f, under fk_mtx */
 static void (*fk_respond)(struct fake_sock *f, const struct nlmsghdr *h);
+/* a datagram was taken off f, under fk_mtx, NULL: nothing to do */
+static void (*fk_took)(struct fake_sock *f);
 /* a datagram with a message it matches is not sent: fk_errno, NULL: none */
 static bool (*fk_send_fails)(const struct nlmsghdr *h);
 /*
@@ -447,6 +450,8 @@ static ssize_t fk_take(struct fake_sock *f, void *buf, size_t len, bool peek)
 		if (h->nlmsg_type == NLMSG_DONE && h->nlmsg_seq == f->dump_seq)
 			f->dump_seq = 0;
 		f->head = (f->head + 1) % FK_DGRAMS;
+		if (fk_took)
+			fk_took(f);
 	}
 	return n;
 }
@@ -549,6 +554,7 @@ static void fk_clear(void (*respond)(struct fake_sock *f, const struct nlmsghdr 
 		fk[i].dump_seq = 0;
 	}
 	fk_respond = respond;
+	fk_took = NULL;
 	fk_send_fails = NULL;
 	fk_peek_fail_at = fk_recvmsg_fail_at = 0;
 	fk_peeks = fk_recvmsgs = 0;
@@ -7015,6 +7021,511 @@ static void fdb_br_other_providers(void)
 	front = FRONT_PASS;
 }
 
+/* ---- other work while a whole table is read ---- */
+
+#define TURNS_VLANS 41 /* one row in a VLAN, its number is the key */
+#define TURNS_LIMIT (5 * 1000000LL)
+
+/* The kernel's side of the dumps: a datagram follows each one that is taken */
+static struct {
+	const struct fake_sock *sock;
+	uint32_t seq;
+	int asked;	 /* dumps */
+	int taken;	 /* datagrams of the dump under way */
+	int at_write;	 /* so many were taken when a write came during a dump, 0: none came */
+	int groups;	 /* writes of groups */
+	int rows;	 /* writes of rows, neighbors not */
+	int rows_before; /* those in front of the dump under way */
+	bool ended;	 /* the dump has its end */
+	bool for_write;	 /* it ends behind the first write, or at TURNS_LIMIT */
+	bool goes_on;	 /* it ends when the test takes this back, or at TURNS_LIMIT */
+	bool leaves; /* a row leaves the table during the first dump, which misses another one */
+	bool moves;  /* a row gets another port */
+	bool neighbors; /* it is the table of neighbors */
+	struct timeval since;
+} turns;
+
+/* A neighbor that nobody writes */
+static const struct ipaddr turns_other = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 0x0100000a };
+
+/* What zebra got: how much of each, and the place of the last one, from 1 on */
+enum turns_kind {
+	TURNS_READ,	/* the end of a read */
+	TURNS_ROW,	/* a row of a read */
+	TURNS_NEIGHBOR, /* the neighbor that zebra writes, as a row */
+	TURNS_WORD,	/* the kernel's message about a row */
+	TURNS_WRITTEN,	/* the answer to the write of the neighbor */
+	TURNS_MAC,	/* the answer to an operation on a MAC's row */
+	TURNS_GROUP,	/* the answer to the write of a group */
+	TURNS_LINK,	/* the kernel's message about a link */
+	TURNS_START,	/* the read of the qdiscs at the start, or that all is read */
+	TURNS_KINDS,
+};
+static int turns_got[TURNS_KINDS], turns_place[TURNS_KINDS], turns_places;
+/* The port of the row in each VLAN as zebra heard last, 0: none */
+static int turns_port[TURNS_VLANS];
+
+static void turns_tell(struct fake_sock *f, uint16_t type, uint32_t seq, int port, uint16_t vlan)
+{
+	const struct zfdb_br_row row = { .port = port };
+
+	br_tell_row(f, type, seq, &row, vlan, false, false);
+}
+
+static void turns_neighbor(struct fake_sock *f, uint32_t seq, const struct ipaddr *ip)
+{
+	union row_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ndmsg)) };
+	struct ndmsg *ndm = NLMSG_DATA(&msg.n);
+
+	ndm->ndm_family = AF_INET;
+	ndm->ndm_type = RTN_UNICAST;
+	ndm->ndm_ifindex = tag_br.ifindex;
+	ndm->ndm_state = NUD_REACHABLE;
+	nl_attr_put(&msg.n, sizeof(msg), NDA_DST, &ip->ipaddr_v4, IPV4_MAX_BYTELEN);
+	nl_attr_put(&msg.n, sizeof(msg), NDA_LLADDR, &fdb_key.mac, ETH_ALEN);
+	fk_reply(f, RTM_NEWNEIGH, 0, seq, ndm, msg.n.nlmsg_len - NLMSG_HDRLEN);
+}
+
+static void turns_kernel(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (h->nlmsg_type != RTM_GETNEIGH) {
+		if (h->nlmsg_type == RTM_NEWNEIGH && turns.asked && !turns.ended && !turns.at_write)
+			turns.at_write = turns.taken;
+		turns.groups += h->nlmsg_type == RTM_NEWNEXTHOP || h->nlmsg_type == RTM_DELNEXTHOP;
+		turns.rows += (h->nlmsg_type == RTM_NEWNEIGH || h->nlmsg_type == RTM_DELNEIGH) &&
+			      ((const struct ndmsg *)NLMSG_DATA(h))->ndm_family == AF_BRIDGE;
+		fk_default(f, h);
+		return;
+	}
+	/* a socket has one dump: the one before was taken to its end */
+	assert(!turns.asked || turns.ended);
+	turns.sock = f;
+	turns.seq = h->nlmsg_seq;
+	turns.taken = 0;
+	turns.ended = false;
+	turns.asked++;
+	turns.rows_before = turns.rows;
+	monotime(&turns.since);
+	pthread_cond_broadcast(&fk_cond);
+	if (turns.neighbors) {
+		turns_neighbor(f, turns.seq, &tag_vtep);
+		turns_neighbor(f, turns.seq, &turns_other);
+		return;
+	}
+	/* rows of the first dump, then what becomes of them */
+	turns_tell(f, RTM_NEWNEIGH, turns.seq, turns.moves && turns.asked > 1 ? 8 : 7, 20);
+	if (turns.leaves && turns.asked > 1)
+		turns_tell(f, RTM_NEWNEIGH, turns.seq, 7, 30);
+	else
+		turns_tell(f, RTM_NEWNEIGH, turns.seq, 7, 10);
+	if (turns.leaves && turns.asked == 1)
+		turns_tell(&fk[FK_IN], RTM_DELNEIGH, 0, 7, 10);
+	if (turns.moves && turns.asked == 1)
+		turns_tell(&fk[FK_IN], RTM_NEWNEIGH, 0, 8, 20);
+}
+
+static void turns_took(struct fake_sock *f)
+{
+	bool more;
+
+	if (f != turns.sock || turns.ended)
+		return;
+	turns.taken++;
+	pthread_cond_broadcast(&fk_cond);
+	usleep(100);
+	if (turns.for_write || turns.goes_on)
+		more = !(turns.for_write && turns.at_write) &&
+		       monotime_since(&turns.since, NULL) < TURNS_LIMIT;
+	else
+		more = turns.taken < 20;
+	if (more) {
+		if (turns.neighbors)
+			turns_neighbor(f, turns.seq, &turns_other);
+		else
+			turns_tell(f, RTM_NEWNEIGH, turns.seq, 7, 40);
+		return;
+	}
+	turns.ended = true;
+	fk_done(f, turns.seq, 0);
+}
+
+static enum turns_kind turns_kind_of(const struct zebra_dplane_ctx *ctx)
+{
+	enum dplane_op_e op = dplane_ctx_get_op(ctx);
+	vlanid_t vlan;
+
+	if (op == DPLANE_OP_FDB_READ || op == DPLANE_OP_NEIGH_READ) {
+		assert(dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS);
+		return TURNS_READ;
+	}
+	if (op == DPLANE_OP_FDB_DEV_SET)
+		return TURNS_MAC;
+	if (op == DPLANE_OP_NEIGH_SET)
+		return TURNS_WRITTEN;
+	if (op == DPLANE_OP_NH_FDB_INSTALL || op == DPLANE_OP_NH_FDB_DELETE)
+		return TURNS_GROUP;
+	if (op == DPLANE_OP_INTF_INSTALL)
+		return TURNS_LINK;
+	if (op == DPLANE_OP_TC_QDISC_READ || op == DPLANE_OP_STARTUP_STAGE)
+		return TURNS_START;
+	if (op == DPLANE_OP_NEIGH_IP_INSTALL)
+		return ipaddr_is_same(dplane_ctx_neigh_get_ipaddr(ctx), &tag_vtep) ? TURNS_NEIGHBOR
+										   : TURNS_ROW;
+	assert(op == DPLANE_OP_NEIGH_INSTALL || op == DPLANE_OP_NEIGH_DELETE);
+	if (dplane_ctx_get_ifindex(ctx) == tag_br.ifindex)
+		return TURNS_WRITTEN;
+	vlan = dplane_ctx_mac_get_vlan(ctx);
+	assert(vlan < TURNS_VLANS);
+	turns_port[vlan] = op == DPLANE_OP_NEIGH_INSTALL ? (int)dplane_ctx_get_ifindex(ctx) : 0;
+	return dplane_ctx_mac_get_of_read(ctx) ? TURNS_ROW : TURNS_WORD;
+}
+
+/* What waits for zebra, as the dataplane thread sees it: the test takes the results itself */
+static _Atomic uint32_t results_waiting;
+
+uint32_t __wrap_zebra_rib_dplane_results_count(void);
+uint32_t __wrap_zebra_rib_dplane_results_count(void)
+{
+	return atomic_load(&results_waiting);
+}
+
+/* Everything that zebra gets until it has n of the kind */
+static void turns_until(enum turns_kind kind, int n)
+{
+	struct timespec until;
+
+	clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += 20;
+	pthread_mutex_lock(&res_mtx);
+	while (turns_got[kind] < n || nresults) {
+		struct zebra_dplane_ctx *ctx;
+		enum turns_kind got;
+
+		while (!nresults)
+			assert(pthread_cond_timedwait(&res_cond, &res_mtx, &until) == 0);
+		ctx = dplane_ctx_dequeue(&results);
+		nresults--;
+		got = turns_kind_of(ctx);
+		turns_got[got]++;
+		turns_place[got] = ++turns_places;
+		dplane_ctx_fini(&ctx);
+	}
+	pthread_mutex_unlock(&res_mtx);
+}
+
+static void turns_begin(void)
+{
+	static struct zebra_evpn_mh_info mh;
+
+	/* its address, and what a neighbor's row is looked up in */
+	tag_class();
+	zrouter.mh_info = &mh;
+	/* the kernel's messages are read */
+	events_on();
+	fk_clear(turns_kernel);
+	fk_took = turns_took;
+	memset(&turns, 0, sizeof(turns));
+	memset(turns_port, 0, sizeof(turns_port));
+	memset(turns_got, 0, sizeof(turns_got));
+	memset(turns_place, 0, sizeof(turns_place));
+	turns_places = 0;
+}
+
+static void turns_over(void)
+{
+	zrouter.mh_info = NULL;
+	events_off();
+}
+
+/* A part of the dump is taken */
+static void turns_read_runs(void)
+{
+	pthread_mutex_lock(&fk_mtx);
+	while (!turns.taken)
+		pthread_cond_wait(&fk_cond, &fk_mtx);
+	pthread_mutex_unlock(&fk_mtx);
+}
+
+static void turns_read(void)
+{
+	assert((turns.neighbors
+			? dplane_neigh_read_for_vlan(zebra_ns_get(), &tag_br)
+			: dplane_fdb_read(zebra_ns_get(), 0)) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	turns_read_runs();
+}
+
+/* The kernel's side of the dump under way, as the test looks at it */
+static void turns_look(int groups, int rows, bool goes_on)
+{
+	pthread_mutex_lock(&fk_mtx);
+	assert(turns.groups == groups && turns.rows == rows);
+	turns.goes_on = goes_on;
+	pthread_mutex_unlock(&fk_mtx);
+}
+
+/*
+ * What is no word about a host reaches the kernel and zebra while a table is
+ * read. A row that zebra ends would hide another one from the dump: what can
+ * end rows waits for the dump, and what has to be behind it.
+ */
+static void others_during_table_read(void)
+{
+	const struct zfdb_dev_wish wish = fdb_wish_address("10.0.0.3");
+	struct lmsg m;
+
+	turns_begin();
+	turns.goes_on = true;
+	turns_read();
+	fdb_send(&wish, false, 1);
+	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	turns_until(TURNS_GROUP, 1);
+	assert(!turns_got[TURNS_READ]);
+	turns_look(1, 0, true);
+	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 31, "port31", true);
+	pthread_mutex_lock(&fk_mtx);
+	fk_reply(&fk[FK_IN], RTM_NEWLINK, 0, 0, &m.ifi, m.h.nlmsg_len - NLMSG_HDRLEN);
+	pthread_mutex_unlock(&fk_mtx);
+	/* a neighbor is in another table than the one that is read */
+	fdb_many_neigh(1);
+	pthread_mutex_lock(&fk_mtx);
+	while (!turns.at_write)
+		pthread_cond_wait(&fk_cond, &fk_mtx);
+	pthread_mutex_unlock(&fk_mtx);
+	turns_until(TURNS_LINK, 1);
+	assert(!turns_got[TURNS_READ]);
+	turns_look(1, 0, false);
+	turns_until(TURNS_MAC, 1);
+	turns_until(TURNS_GROUP, 3);
+	turns_until(TURNS_WRITTEN, 1);
+	assert(turns_got[TURNS_READ] == 1);
+	assert(turns_place[TURNS_READ] < turns_place[TURNS_WRITTEN]);
+	assert(turns_place[TURNS_READ] < turns_place[TURNS_MAC]);
+	turns_look(3, 1, false);
+	/* the group's end, then the new one of its number */
+	assert(fk[FK_OUT].log[fk[FK_OUT].nlog - 1].type == RTM_NEWNEXTHOP);
+	assert(fk[FK_OUT].log[fk[FK_OUT].nlog - 2].type == RTM_DELNEXTHOP);
+	turns_over();
+}
+
+/* zebra gets the answer to a write behind the rows, which are older */
+static void write_during_table_read(void)
+{
+	turns_begin();
+	turns.for_write = true;
+	turns_read();
+	fdb_many_neigh(1);
+	turns_until(TURNS_WRITTEN, 1);
+	assert(turns.at_write > 0);
+	assert(turns_got[TURNS_READ] == 1 && turns_got[TURNS_ROW] > 0);
+	assert(turns_place[TURNS_ROW] < turns_place[TURNS_READ]);
+	assert(turns_place[TURNS_READ] < turns_place[TURNS_WRITTEN]);
+	turns_over();
+}
+
+/* A neighbor is not written while the neighbors are dumped */
+static void neighbor_written_during_table_read(void)
+{
+	const struct zneigh_wish wish = { .want = ZNEIGH_WANT_REMOTE, .mac = neigh_mac(0xa) };
+
+	for (int tagged = 0; tagged < 2; tagged++) {
+		turns_begin();
+		turns.neighbors = true;
+		turns_read();
+		if (tagged)
+			neigh_send("10.0.0.8", &wish, 1);
+		else
+			fdb_many_neigh(1);
+		turns_until(TURNS_WRITTEN, 1);
+		assert(!turns.at_write);
+		assert(turns_got[TURNS_READ] == 1 && turns_got[TURNS_NEIGHBOR] == 1);
+		assert(turns_place[TURNS_ROW] < turns_place[TURNS_READ]);
+		assert(turns_place[TURNS_READ] < turns_place[TURNS_WRITTEN]);
+		turns_over();
+	}
+}
+
+/* What the kernel tells of a row during the read is zebra's last word on it */
+static void row_changes_during_table_read(void)
+{
+	turns_begin();
+	turns.moves = true;
+	turns_read();
+	turns_until(TURNS_WORD, 1);
+	turns_until(TURNS_READ, 1);
+	assert(turns.asked == 1);
+	assert(turns_port[10] == 7 && turns_port[20] == 8);
+	turns_over();
+
+	turns_begin();
+	turns.leaves = true;
+	turns_read();
+	turns_until(TURNS_WORD, 1);
+	turns_until(TURNS_READ, 1);
+	assert(turns_port[10] == 0 && turns_port[20] == 7);
+	turns_over();
+}
+
+/*
+ * A row that leaves the table shifts the kernel's place in it: the row it passed
+ * over comes too. The end of a row in another bridge shifts nothing.
+ */
+static void row_leaves_during_table_read(void)
+{
+	struct zebra_if br_zif = { .zif_type = ZEBRA_IF_BRIDGE };
+	struct interface br_if = { .info = &br_zif };
+	struct zebra_vlan_set vlans = {};
+
+	turns_begin();
+	turns.leaves = true;
+	turns_read();
+	turns_until(TURNS_READ, 1);
+	assert(turns_port[30] == 7);
+	assert(turns.asked == 2);
+	turns_over();
+
+	zebra_vlan_set_add(&vlans, 0);
+	/* the row of the test is in the bridge 22 */
+	for (br_if.ifindex = 21; br_if.ifindex < 23; br_if.ifindex++) {
+		turns_begin();
+		turns.leaves = true;
+		assert(dplane_fdb_read_for_bridge(zebra_ns_get(), &br_if, &vlans, 7) ==
+		       ZEBRA_DPLANE_REQUEST_QUEUED);
+		turns_read_runs();
+		turns_until(TURNS_READ, 1);
+		assert(turns.asked == (br_if.ifindex == 22 ? 2 : 1));
+		turns_over();
+	}
+}
+
+/* Two reads: the second dump begins behind the end of the first, turns_kernel() */
+static void table_reads_one_by_one(void)
+{
+	turns_begin();
+	turns_read();
+	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	turns_until(TURNS_READ, 2);
+	assert(turns.asked == 2);
+	turns_over();
+}
+
+/* Rows go on only while few results wait for zebra. The rest does not stop with them */
+static void rows_need_room(void)
+{
+	turns_begin();
+	atomic_store(&results_waiting, ZEBRA_DPLANE_RESULTS_MAX);
+	turns_read();
+	pthread_mutex_lock(&fk_mtx);
+	while (!turns.ended)
+		pthread_cond_wait(&fk_cond, &fk_mtx);
+	pthread_mutex_unlock(&fk_mtx);
+	for (int i = 1; i <= 5; i++) {
+		assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		turns_until(TURNS_GROUP, i);
+	}
+	assert(!turns_got[TURNS_ROW] && !turns_got[TURNS_READ]);
+	atomic_store(&results_waiting, 0);
+	dplane_provider_work_ready();
+	turns_until(TURNS_READ, 1);
+	assert(turns_got[TURNS_ROW] > 0 && turns_place[TURNS_ROW] < turns_place[TURNS_READ]);
+	turns_over();
+}
+
+/*
+ * The neighbors that zebra starts with hold up nothing but the last read of the
+ * start, whose end says that zebra has read all.
+ */
+static void start_during_table_read(void)
+{
+	turns_begin();
+	turns.neighbors = turns.goes_on = true;
+	assert(dplane_neigh_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	turns_read_runs();
+	assert(dplane_tc_qdisc_read(zebra_ns_get(), true) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	turns_until(TURNS_GROUP, 1);
+	assert(!turns_got[TURNS_READ] && !turns_got[TURNS_START]);
+	turns_look(1, 0, false);
+	turns_until(TURNS_START, 1);
+	assert(turns_got[TURNS_READ] == 1 && turns_got[TURNS_ROW] > 0);
+	assert(turns_place[TURNS_READ] < turns_place[TURNS_START]);
+	turns_over();
+}
+
+/*
+ * The start's neighbors are dumped and wait for room: a write that comes now
+ * stays behind one that had to wait for the dump.
+ */
+static void writes_stay_in_order_at_start(void)
+{
+	const struct fk_msg *end;
+
+	turns_begin();
+	turns.neighbors = turns.goes_on = true;
+	atomic_store(&results_waiting, ZEBRA_DPLANE_RESULTS_MAX);
+	assert(dplane_neigh_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	turns_read_runs();
+	assert(dplane_tc_qdisc_read(zebra_ns_get(), true) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_many_neigh(1);
+	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	turns_until(TURNS_GROUP, 1);
+	turns_look(1, 0, false);
+	pthread_mutex_lock(&fk_mtx);
+	while (!turns.ended)
+		pthread_cond_wait(&fk_cond, &fk_mtx);
+	pthread_mutex_unlock(&fk_mtx);
+	for (int i = 2; i <= 5; i++) {
+		assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		turns_until(TURNS_GROUP, i);
+	}
+	assert(!turns_got[TURNS_READ]);
+	assert(dplane_rem_neigh_delete(&tag_br, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	turns_until(TURNS_GROUP, 6);
+	atomic_store(&results_waiting, 0);
+	dplane_provider_work_ready();
+	turns_until(TURNS_WRITTEN, 2);
+	turns_until(TURNS_START, 1);
+	assert(turns_place[TURNS_READ] < turns_place[TURNS_START]);
+	pthread_mutex_lock(&fk_mtx);
+	end = NULL;
+	for (int i = 0; i < fk[FK_OUT].nlog; i++) {
+		const struct fk_msg *m = &fk[FK_OUT].log[i];
+
+		if (m->type == RTM_DELNEIGH)
+			end = m;
+		else if (m->type == RTM_NEWNEIGH)
+			assert(!end);
+	}
+	assert(end);
+	pthread_mutex_unlock(&fk_mtx);
+	turns_over();
+}
+
+/*
+ * A read begins behind the writes that waited for the one before it. They are more
+ * than the passes take in which that one hands on its rows and ends.
+ */
+static void writes_between_table_reads(void)
+{
+	enum { WRITES = 800 };
+	const struct zfdb_dev_wish wish = fdb_wish_address("10.0.0.3");
+
+	turns_begin();
+	turns.goes_on = true;
+	turns_read();
+	for (int i = 0; i < WRITES; i++)
+		fdb_send(&wish, false, i + 1);
+	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	turns_look(0, 0, false);
+	turns_until(TURNS_READ, 2);
+	turns_until(TURNS_MAC, WRITES);
+	assert(turns.asked == 2);
+	assert(turns.rows >= WRITES && turns.rows_before == turns.rows);
+	turns_over();
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -7112,6 +7623,16 @@ static const struct {
 	{ "slow_passes_answer", slow_passes_answer },
 	{ "fdb_dev_skipped_order", fdb_dev_skipped_order },
 	{ "fdb_br_other_providers", fdb_br_other_providers },
+	{ "others_during_table_read", others_during_table_read },
+	{ "write_during_table_read", write_during_table_read },
+	{ "neighbor_written_during_table_read", neighbor_written_during_table_read },
+	{ "row_changes_during_table_read", row_changes_during_table_read },
+	{ "row_leaves_during_table_read", row_leaves_during_table_read },
+	{ "table_reads_one_by_one", table_reads_one_by_one },
+	{ "writes_between_table_reads", writes_between_table_reads },
+	{ "rows_need_room", rows_need_room },
+	{ "start_during_table_read", start_during_table_read },
+	{ "writes_stay_in_order_at_start", writes_stay_in_order_at_start },
 };
 
 /* All scenarios in order, or the one named by the argument. */
