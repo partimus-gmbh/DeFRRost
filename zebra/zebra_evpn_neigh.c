@@ -1792,6 +1792,16 @@ int zebra_evpn_remote_neigh_update(struct zebra_evpn *zevpn, struct interface *i
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) {
 		if (state & NUD_STALE)
 			zebra_evpn_rem_neigh_install(zevpn, n, false /*was_static*/);
+	} else if (memcmp(&n->emac, macaddr, ETH_ALEN)) {
+		/*
+		 * A host of this node or an IRB set has the address by now, with
+		 * another MAC: the row is a peer's from before that. What this
+		 * node means takes its place.
+		 */
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: remote neigh %pIA MAC %pEA is local with MAC %pEA - leftover",
+				   zevpn->vni, &n->ip, macaddr, &n->emac);
+		zebra_evpn_neigh_kernel_restore(zevpn, ifp, n, ip);
 	} else {
 		/* We got a "remote" neighbor notification for an entry
 		 * we think is local. This can happen in a multihoming
