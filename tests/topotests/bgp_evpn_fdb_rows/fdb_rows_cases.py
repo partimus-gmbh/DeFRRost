@@ -165,6 +165,8 @@ def test_from_a_vtep_to_another(leaves, device):
     behind(leaf1, mac, 100, device, leaf2)
     comes(leaf3, mac)
     behind(leaf1, mac, 100, device, leaf3)
+    # else leaf2 has the host too, and it goes back there
+    expect(is_behind(leaf2, mac, 100), "leaf2 has lost %s" % mac)
     forget(leaf3, mac)
     nowhere(leaf1, mac, 100, device)
 
