@@ -341,7 +341,8 @@ static void put_communities(struct stream *s, const struct form *f)
 	}
 }
 
-static void put_attributes(struct stream *s, const struct route *r)
+/* second: another route of the same UPDATE, NULL for none */
+static void put_attributes(struct stream *s, const struct route *r, const struct route *second)
 {
 	struct in_addr nexthop;
 	size_t at;
@@ -387,11 +388,13 @@ static void put_attributes(struct stream *s, const struct route *r)
 	stream_put_in_addr(s, &nexthop);
 	stream_putc(s, 0);
 	put_nlri(s, r);
+	if (second)
+		put_nlri(s, second);
 	stream_putc_at(s, at, stream_get_endp(s) - at - 1);
 }
 
-/* The neighbor sends r. */
-static void receive(const struct route *r)
+/* The neighbor sends r and, in the same UPDATE with the attributes of r, second. */
+static void receive_both(const struct route *r, const struct route *second)
 {
 	struct stream *s = from->connection->curr;
 	struct bgp_nlri update = {}, withdraw = {};
@@ -399,7 +402,7 @@ static void receive(const struct route *r)
 	int ret;
 
 	stream_reset(s);
-	put_attributes(s, r);
+	put_attributes(s, r, second);
 	given("the attributes of an UPDATE parse",
 	      bgp_attr_parse(from->connection, &attr, stream_get_endp(s), &update, &withdraw,
 			     false) == BGP_ATTR_PARSE_PROCEED);
@@ -407,6 +410,12 @@ static void receive(const struct route *r)
 	given("the EVPN NLRI of an UPDATE is taken",
 	      update.length && (ret == BGP_NLRI_PARSE_OK || r->form->due == WITHDRAWN));
 	bgp_attr_unintern_sub(&attr);
+}
+
+/* The neighbor sends r. */
+static void receive(const struct route *r)
+{
+	receive_both(r, NULL);
 }
 
 /* Its removed paths are not reaped yet. */
@@ -980,6 +989,19 @@ static void no_vrf_id_cases(void)
 		drain_all();
 		given("a copy again", !!copy_in(red, &r));
 		red->vrf_id = VRF_UNKNOWN;
+		f.l3label = BLUE_L3VNI;
+		receive(&r);
+		snprintfrr(name, sizeof(name),
+			   "the VRF id goes: the %s route changes and stays usable", kind);
+		check(name, !copy_in(red, &r));
+		red->vrf_id = RED_ID;
+		withdraw(&r);
+
+		f = usable[j];
+		receive(&r);
+		drain_all();
+		given("a copy once more", !!copy_in(red, &r));
+		red->vrf_id = VRF_UNKNOWN;
 		/* the labels alone change: no end under old communities comes first */
 		f.labels = 1;
 		f.l3label = 0;
@@ -1495,6 +1517,96 @@ static void segment_group_cases(esi_t *esi, bool v6)
 	withdraw(&r);
 }
 
+static unsigned int paths_of_vtep(bool v6)
+{
+	char mapped[INET6_ADDRSTRLEN];
+	const struct bgp_evpn_nh *nh;
+	struct bgp_evpn_nh key = {};
+
+	snprintfrr(mapped, sizeof(mapped), "::ffff:%s", NEIGHBOR);
+	given("a next hop", str2ipaddr(v6 ? mapped : NEIGHBOR, &key.ip) == 0);
+	nh = hash_lookup(red->evpn_nh_table, &key);
+	return nh ? listcount(nh->pi_list) : 0;
+}
+
+/*
+ * Only the host of a segment is reached by the segment's group, and only its
+ * copy gives a VTEP of the group its router MAC. An IP prefix route in the
+ * same UPDATE is on no segment.
+ */
+static void segment_one_update_cases(const esi_t *esi, bool v6)
+{
+	struct form f = usable[0], g = usable[1];
+	const struct route host = { &f, 216, v6 }, net = { &g, 217, v6 };
+	const char *family = v6 ? "IPv6" : "IPv4";
+	char name[200];
+
+	f.esi = esi;
+	for (int order = 0; order < 2; order++) {
+		if (order)
+			receive_both(&net, &host);
+		else
+			receive_both(&host, &net);
+		snprintfrr(name, sizeof(name),
+			   "a segment's group, %s: a prefix route %s a host in one UPDATE", family,
+			   order ? "before" : "after");
+		check(name,
+		      copy_uses_group(&host) && !copy_uses_group(&net) && paths_of_vtep(v6) == 1);
+		drain_all();
+		withdraw(&host);
+		withdraw(&net);
+	}
+}
+
+/*
+ * The Ethernet A-D per EVI route of the VTEP of r for esi in bd100 comes or
+ * goes, as the install of a selected one acts on it.
+ */
+static void ad_route_set(const esi_t *esi, const struct route *r, bool there)
+{
+	struct bgp_path_info *pi = received(r);
+	struct ipaddr vtep = {};
+	struct prefix_evpn evp;
+	esi_t id = *esi;
+
+	given("a route of the VTEP", !!pi);
+	ipaddr_set_v4(&vtep, pi->attr->mp_nexthop_global_in);
+	build_evpn_type1_prefix(&evp, 0, &id, vtep);
+	if (there)
+		bgp_evpn_remote_es_evi_add(base, bd100, &evp, pi);
+	else
+		bgp_evpn_remote_es_evi_del(base, bd100, &evp, pi);
+	drain_all();
+}
+
+/* An Ethernet A-D route with an ESI of zero makes no group for the routes without a segment. */
+static void segment_zero_cases(void)
+{
+	const struct route other = { &usable[0], 218 };
+	char name[200];
+	bool in_red, active;
+
+	receive(&other);
+	ad_route_set(zero_esi, &other, true);
+	in_red = active = false;
+	bgp_evpn_es_vrf_use_nhg(red, zero_esi, &in_red, &active, NULL);
+	given("a segment with an ESI of zero in the tenant", in_red);
+	for (int v6 = 0; v6 < FAMILIES; v6++)
+		for (size_t j = 0; j < array_size(usable); j++) {
+			const struct route r = { &usable[j], 219, v6 };
+
+			receive(&r);
+			snprintfrr(name, sizeof(name),
+				   "an Ethernet A-D route with an ESI of zero, %s: the %s route",
+				   v6 ? "IPv6" : "IPv4", usable[j].name);
+			check(name, !copy_uses_group(&r) && !paths_of_vtep(v6));
+			drain_all();
+			withdraw(&r);
+		}
+	ad_route_set(zero_esi, &other, false);
+	withdraw(&other);
+}
+
 /*
  * The hosts of an Ethernet segment that is remote (local, in LACP bypass) and
  * linked to RED: zebra resolves the segment's next hop group by the MACs that
@@ -1551,6 +1663,7 @@ static void segment_rmac_cases(void)
 		withdraw(&second);
 		segment_choice_cases(&esi, v6);
 		segment_group_cases(&esi, v6);
+		segment_one_update_cases(&esi, v6);
 	}
 	bgp_evpn_local_es_evi_del(base, &esi, L2VNI);
 	bgp_evpn_local_es_del(base, &esi);
@@ -1644,6 +1757,7 @@ int main(int argc, char **argv)
 	policy_cases();
 	policy_change_cases();
 	segment_rmac_cases();
+	segment_zero_cases();
 
 	stop();
 	printf("end.\n");

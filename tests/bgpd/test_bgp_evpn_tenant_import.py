@@ -95,6 +95,7 @@ for tenant in ("RED", "BLUE"):
 for kind in ("MAC/IP", "IP prefix"):
     for check in (
         "the VRF id goes: the %s route withdrawn:",
+        "the VRF id goes: the %s route changes and stays usable:",
         "the VRF id goes: the %s route has no label of the tenant now:",
         "the L3VNI comes with the VRF id: the %s route:",
     ):
@@ -178,6 +179,14 @@ for family in FAMILIES:
         "the groups off, a host without a router MAC",
         "the groups on",
         "the groups on, a host without a router MAC",
+        "a prefix route after a host in one UPDATE",
+        "a prefix route before a host in one UPDATE",
     ):
         TestBgpEvpnTenantImport.okfail("a segment's group, %s: %s:" % (family, case))
+for family in FAMILIES:
+    for kind in ("MAC/IP", "IP prefix"):
+        TestBgpEvpnTenantImport.okfail(
+            "an Ethernet A-D route with an ESI of zero, %s: the %s route:"
+            % (family, kind)
+        )
 TestBgpEvpnTenantImport.onesimple("end.")
