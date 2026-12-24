@@ -594,23 +594,14 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_set(struct bgp *bgp_vrf, afi_t afi,
 			rmap_changed = 1;
 	}
 
-	if (safi == SAFI_UNICAST) {
-		if (afi == AFI_IP) {
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST;
-			flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP;
-		} else {
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST;
-			flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP;
-		}
-		suppress_flag = bgp_evpn_suppress_import_from_evpn_flag(afi);
-	} else { /* SAFI_MPLS_VPN */
-		if (afi == AFI_IP)
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_VPN;
-		else
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_VPN;
-		flag_oi_gw_ip = 0;
-		suppress_flag = 0;
+	if (afi == AFI_IP) {
+		flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST;
+		flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP;
+	} else {
+		flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST;
+		flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP;
 	}
+	suppress_flag = bgp_evpn_suppress_import_from_evpn_flag(afi);
 
 	has_flag_oi_none = CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_none);
 	has_flag_oi_gw_ip = CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_gw_ip);
@@ -717,20 +708,12 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, afi_t af
 	uint16_t suppress_flag;
 	bool has_flag_oi_none, has_flag_oi_gw_ip;
 
-	if (safi == SAFI_UNICAST) {
-		if (afi == AFI_IP) {
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST;
-			flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP;
-		} else {
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST;
-			flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP;
-		}
-	} else { /* SAFI_MPLS_VPN */
-		if (afi == AFI_IP)
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_VPN;
-		else
-			flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_VPN;
-		flag_oi_gw_ip = 0;
+	if (afi == AFI_IP) {
+		flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST;
+		flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP;
+	} else {
+		flag_oi_none = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST;
+		flag_oi_gw_ip = BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP;
 	}
 	suppress_flag = bgp_evpn_suppress_import_from_evpn_flag(afi);
 	has_flag_oi_none = CHECK_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], flag_oi_none);
@@ -788,8 +771,7 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, afi_t af
 	/* Type-5 export is disabled entirely, so clear skip-evpn-imported
 	 * along with all other advertise options.
 	 */
-	if (safi == SAFI_UNICAST)
-		UNSET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], suppress_flag);
+	UNSET_FLAG(bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN], suppress_flag);
 
 	/* clear the route-map information for advertise ipv4/ipv6 unicast */
 	if (bgp_vrf->adv_cmd_rmap[afi][safi].name) {

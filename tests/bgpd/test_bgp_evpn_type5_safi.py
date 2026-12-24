@@ -19,8 +19,6 @@ CASES = [
     "ipv6, best path: no other SAFI a source",
     "ipv6 unicast, gateway-ip: every path a source",
     "ipv6, gateway-ip: no other SAFI a source",
-    "ipv4 vpn: a source",
-    "ipv4 vpn advertised: unicast and multicast no source",
 ]
 
 for case in CASES:

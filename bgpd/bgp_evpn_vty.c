@@ -5058,14 +5058,6 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 		vty_out(vty, "\n");
 	}
 
-	if (CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_VPN)) {
-		if (bgp->adv_cmd_rmap[AFI_IP][SAFI_MPLS_VPN].name)
-			vty_out(vty, "  advertise ipv4 vpn route-map %s\n",
-				bgp->adv_cmd_rmap[AFI_IP][SAFI_MPLS_VPN].name);
-		else
-			vty_out(vty, "  advertise ipv4 vpn\n");
-	}
-
 	/* EAD ES export route-target */
 	if (mh_owner && listcount(bgp_mh_info->ead_es_export_rtl)) {
 		struct ecommunity *ecom;
@@ -5092,14 +5084,6 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 			       BGP_L2VPN_EVPN_SUPPRESS_IPV6_IMPORT_FROM_EVPN))
 			vty_out(vty, " skip-evpn-imported");
 		vty_out(vty, "\n");
-	}
-
-	if (CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV6_VPN)) {
-		if (bgp->adv_cmd_rmap[AFI_IP6][SAFI_MPLS_VPN].name)
-			vty_out(vty, "  advertise ipv6 vpn route-map %s\n",
-				bgp->adv_cmd_rmap[AFI_IP6][SAFI_MPLS_VPN].name);
-		else
-			vty_out(vty, "  advertise ipv6 vpn\n");
 	}
 
 	if (CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_DEFAULT_ORIGINATE_IPV4))

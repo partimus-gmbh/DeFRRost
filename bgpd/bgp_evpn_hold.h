@@ -130,9 +130,8 @@ extern bool bgp_evpn_hold_note_type5(struct bgp *bgp_vrf, afi_t afi, const struc
 
 /*
  * The type-5 routes of IP prefix p of bgp_vrf, family afi, made what the
- * final sources produce: every path of p in the unicast table and in each
- * RD table of the VPN table that bgp_evpn_type5_path_exported() names (the
- * first of each RD table for VPN) exported through
+ * final sources produce: every path of p in the unicast table that
+ * bgp_evpn_type5_path_exported() names exported through
  * bgp_evpn_export_type5_route() (the route-map of the advertise command
  * decides, a denied source is withdrawn), every other path's route
  * withdrawn; and the route without a source path (zebra's subnet prefix,
@@ -146,7 +145,7 @@ extern void bgp_evpn_hold_type5_reconcile(struct bgp *bgp_vrf, afi_t afi, const 
 struct bgp_path_info;
 
 /*
- * Whether pi, a path of the unicast or VPN table of bgp_vrf of family afi,
+ * Whether pi, a path of the unicast table of bgp_vrf of family afi,
  * is exported as a type-5 route now. It is the rule the arrivals of a path
  * apply (bgp_route.c: under gateway-ip each path that may go into EVPN as
  * it comes, else the best path run's selected path), and the one the

@@ -139,14 +139,14 @@ static bool evpn_hold_rec_alive(const struct bgp_evpn_hold_rec *rec)
 }
 
 /*
- * The paths of p in table (the unicast table of bgp_vrf, or one RD table of
- * its VPN table) as the arrival path and the advertise walk export them
- * (bgp_evpn_type5_path_exported(), the first one of an RD table of VPN):
- * exported, else their routes withdrawn.
+ * The paths of p in the unicast table of bgp_vrf as the arrival path and the
+ * advertise walk export them (bgp_evpn_type5_path_exported()): exported,
+ * else their routes withdrawn.
  */
-static void type5_reconcile_table(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-				  struct bgp_table *table, const struct prefix *p)
+static void type5_reconcile_table(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
 {
+	struct bgp_table *table = bgp_vrf->rib[afi][SAFI_UNICAST];
+	const safi_t safi = SAFI_UNICAST;
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
 	bool done = false;
@@ -162,8 +162,7 @@ static void type5_reconcile_table(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 			continue;
 		if (!done && bgp_evpn_type5_path_exported(bgp_vrf, afi, safi, pi)) {
 			bgp_evpn_export_type5_route(bgp_vrf, dest, pi, afi, safi);
-			done = safi == SAFI_MPLS_VPN ||
-			       advertise_type5_routes_bestpath(bgp_vrf, afi, safi);
+			done = advertise_type5_routes_bestpath(bgp_vrf, afi, safi);
 			continue;
 		}
 		bgp_evpn_withdraw_type5_route(bgp_vrf, pi, p, afi, safi);
@@ -173,15 +172,9 @@ static void type5_reconcile_table(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 
 void bgp_evpn_hold_type5_reconcile(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
 {
-	struct bgp_table *vpn = bgp_vrf->rib[afi][SAFI_MPLS_VPN];
-	struct bgp_table *rd_table;
-	struct bgp_rd_iter rd_it;
 	bool unsourced;
 
-	type5_reconcile_table(bgp_vrf, afi, SAFI_UNICAST, bgp_vrf->rib[afi][SAFI_UNICAST], p);
-	if (vpn)
-		for (rd_table = bgp_rd_first(&rd_it, vpn); rd_table; rd_table = bgp_rd_next(&rd_it))
-			type5_reconcile_table(bgp_vrf, afi, SAFI_MPLS_VPN, rd_table, p);
+	type5_reconcile_table(bgp_vrf, afi, p);
 
 	/* the route without a source path: zebra's prefix, the default route */
 	unsourced = bgp_evpn_type5_unsourced_published(bgp_vrf, afi, p);

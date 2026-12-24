@@ -35,23 +35,13 @@ static inline int is_evpn_enabled(void)
 /*
  * Whether the paths of afi and safi of bgp_vrf are sources of its IP prefix
  * routes: the best path (this one), every path (gateway-ip, the one
- * below). Only the unicast and the VPN families are: a path of another
- * SAFI of the AFI (multicast, labeled unicast) comes through the same
- * arrival code and is no source, whatever is advertised.
+ * below). Only the unicast family is: a path of another SAFI of the AFI
+ * (VPN, multicast, labeled unicast) comes through the same arrival code and
+ * is no source, whatever is advertised.
  */
 static inline int advertise_type5_routes_bestpath(const struct bgp *bgp_vrf, afi_t afi, safi_t safi)
 {
 	uint16_t flags = bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN];
-
-	if (safi == SAFI_MPLS_VPN) {
-		if (afi == AFI_IP && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV4_VPN))
-			return 1;
-
-		if (afi == AFI_IP6 && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV6_VPN))
-			return 1;
-
-		return 0;
-	}
 
 	if (safi != SAFI_UNICAST || !bgp_vrf->l3vni)
 		return 0;
