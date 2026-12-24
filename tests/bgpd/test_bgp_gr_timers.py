@@ -101,6 +101,19 @@ for commit in [
 ]:
     TestBgpGrTimers.okfail("a commit in the wait: %s" % commit)
 
+for case in [
+    "a neighbor of a range: zebra keeps the routes before it comes",
+    "a neighbor of a range without graceful restart: zebra keeps no routes",
+    "a neighbor of a range without graceful restart: zebra keeps none of a tenant",
+    "a neighbor of a range went: zebra keeps the routes",
+    "a neighbor of a range went: zebra keeps those of a tenant",
+    "a neighbor of a range: a table waits for it",
+    "a neighbor of a range went: no table waits for it",
+    "a broken packet: its thread tells zebra nothing",
+    "a broken packet: the main loop tells zebra",
+]:
+    TestBgpGrTimers.okfail(case)
+
 for timer in ["restart timer", "long-lived stale timer"]:
     TestBgpGrTimers.okfail("configured neighbor, %s: waits" % timer)
     TestBgpGrTimers.okfail("configured neighbor, %s: stays, and waits no more" % timer)

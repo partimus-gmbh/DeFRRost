@@ -43,6 +43,7 @@
 #include <zebra.h>
 
 #include "frrevent.h"
+#include "frr_pthread.h"
 #include "if.h"
 #include "memory.h"
 #include "sockunion.h"
@@ -54,6 +55,7 @@
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -1330,6 +1332,106 @@ static void commit_in_the_wait_cases(void)
 	}
 }
 
+/* A neighbor of a listen range, whose group has the mode of graceful restart. */
+#define RANGE(mode)                                                                               \
+	",\"group\":[{\"name\":\"PG\",\"remote-as\":65002" MODE(                                  \
+		mode) "}],\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"192.0.2.0/24\",\"group\":\"PG\"}]}"
+
+/* A connection of the range is accepted: each call makes a neighbor. */
+static struct peer *of_range(struct bgp *bgp)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	if (str2sockunion("192.0.2.9", &su) < 0)
+		exit(1);
+	peer = peer_lookup_dynamic_shared(bgp, &su);
+	if (!peer) {
+		printf("no neighbor of the range\n");
+		exit(1);
+	}
+	return peer;
+}
+
+/*
+ * A neighbor of a listen range comes and goes, both outside a commit: zebra
+ * keeps the routes of the instance and of its tenant by what stands then, and no
+ * table waits for the one that went.
+ */
+static void range_neighbor_cases(void)
+{
+	const struct graceful_restart_info *gr_info;
+	struct bgp *bgp, *red;
+	struct peer *peer;
+	struct vrf *vrf;
+
+	red_named(NULL);
+	bgp = made(FOLLOWER(RANGE("disable")));
+	red = bgp_lookup_by_name("RED");
+	check("a neighbor of a range: zebra keeps the routes before it comes",
+	      red && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE &&
+		      red->present_zebra_gr_state == ZEBRA_GR_ENABLE);
+	peer = of_range(bgp);
+	run_for(100);
+	check("a neighbor of a range without graceful restart: zebra keeps no routes",
+	      bgp->present_zebra_gr_state == ZEBRA_GR_DISABLE);
+	check("a neighbor of a range without graceful restart: zebra keeps none of a tenant",
+	      red->present_zebra_gr_state == ZEBRA_GR_DISABLE);
+	bgp_stop(peer->connection);
+	run_for(100);
+	check("a neighbor of a range went: zebra keeps the routes",
+	      bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE);
+	check("a neighbor of a range went: zebra keeps those of a tenant",
+	      red->present_zebra_gr_state == ZEBRA_GR_ENABLE);
+	if (!model_committed(NULL))
+		exit(1);
+	vrf = vrf_lookup_by_name("RED");
+	vrf_disable(vrf);
+	vrf_delete(vrf);
+
+	bgp = made(BGP(MODE("restarter") RANGE("restarter")));
+	gr_info = &bgp->gr_info[AFI_IP][SAFI_UNICAST];
+	peer = of_range(bgp);
+	bgp_gr_start_all_deferral_timers(bgp);
+	bgp_gr_waits_ask(bgp);
+	check("a neighbor of a range: a table waits for it",
+	      event_is_scheduled(gr_info->t_select_deferral));
+	bgp_stop(peer->connection);
+	run_for(100);
+	check("a neighbor of a range went: no table waits for it",
+	      gr_info->route_sync_tier2 &&
+		      !BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, AFI_IP, SAFI_UNICAST));
+	if (!model_committed(NULL))
+		exit(1);
+}
+
+/* The thread that reads the packets finds a broken header, as bgp_io.c does. */
+static void *notifies(void *arg)
+{
+	bgp_notify_io_invalid(arg, BGP_NOTIFY_HEADER_ERR, BGP_NOTIFY_HEADER_BAD_MESLEN, NULL, 0);
+	return NULL;
+}
+
+/* What zebra and the tables are told of a neighbor is told by the main loop alone. */
+static void other_thread_case(void)
+{
+	struct bgp *bgp = made(BGP(MODE("restarter") NEIGHBORS(NEIGHBOR("198.51.100.1", ""))));
+	struct peer *peer = tier_neighbor(bgp, "198.51.100.1", false);
+	pthread_t thread;
+
+	/* zebra has to hear something */
+	bgp->present_zebra_gr_state = ZEBRA_GR_DISABLE;
+	told[0] = '\0';
+	if (pthread_create(&thread, NULL, notifies, peer->connection))
+		exit(1);
+	pthread_join(thread, NULL);
+	check("a broken packet: its thread tells zebra nothing", !told[0]);
+	run_for(100);
+	check("a broken packet: the main loop tells zebra", !strcmp(told, " enable"));
+	if (!model_committed(NULL))
+		exit(1);
+}
+
 /* The session of peer ends as one that can restart, with a restart time of 0. */
 static void session_ends_with_restart(struct peer *peer, uint32_t llgr_stale_time)
 {
@@ -1400,6 +1502,8 @@ int main(void)
 	own_mode_cases();
 	follower_cases();
 	commit_in_the_wait_cases();
+	range_neighbor_cases();
+	other_thread_case();
 	restart_expiry_case(false, 0);
 	restart_expiry_case(false, 1);
 	restart_expiry_case(true, 0);
