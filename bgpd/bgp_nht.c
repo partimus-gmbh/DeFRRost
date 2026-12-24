@@ -91,6 +91,77 @@ struct bgp_nht_reach_step bgp_nht_reach_step(enum bgp_nht_reach reach, enum bgp_
 	return step;
 }
 
+struct bgp_peer_nht_step bgp_peer_nht_step(const struct bgp_peer_nht_facts *facts,
+					   enum bgp_peer_nht_event ev)
+{
+	struct bgp_peer_nht_step step = { .told = facts->told, .ask_again = facts->ask_again };
+	bool lost = facts->known == BGP_NHT_DOWN && facts->told != BGP_NHT_DOWN;
+
+	switch (ev) {
+	case BGP_PEER_NHT_START:
+		step.told = facts->known;
+		step.go = facts->known == BGP_NHT_UP || !facts->zebra_seen;
+		step.ask_again = facts->known != BGP_NHT_UP;
+		/* the start can be the first to see the loss */
+		step.tell_incoming = lost;
+		break;
+	case BGP_PEER_NHT_ATTACHED:
+		step.told = facts->known;
+		step.tell_incoming = lost;
+		break;
+	case BGP_PEER_NHT_CHANGED:
+	case BGP_PEER_NHT_TAKEOVER:
+		if (facts->known == BGP_NHT_UNKNOWN || facts->known == facts->told)
+			break;
+		step.told = facts->known;
+		step.tell = true;
+		/* at a takeover the other connection is the one that goes */
+		step.tell_incoming = lost && ev == BGP_PEER_NHT_CHANGED;
+		break;
+	case BGP_PEER_NHT_TAKEOVER_ATTACHED:
+		step.told = facts->known;
+		break;
+	case BGP_PEER_NHT_FAILED:
+		step.retry = facts->ask_again && facts->known == BGP_NHT_UP;
+		step.ask_again = false;
+		break;
+	case BGP_PEER_NHT_LOST:
+		step.told = BGP_NHT_UNKNOWN;
+		break;
+	case BGP_PEER_NHT_EVENT_MAX:
+		break;
+	}
+	return step;
+}
+
+enum bgp_nht_reaction bgp_nht_reaction(const struct bgp_nht_listener *listener, bool up)
+{
+	switch (listener->status) {
+	case Idle:
+		return up && listener->may_start ? BGP_NHT_REACT_START : BGP_NHT_REACT_NOTHING;
+	case Connect:
+		return up ? BGP_NHT_REACT_NOTHING : BGP_NHT_REACT_END;
+	case Active:
+		/*
+		 * A passive neighbor makes no attempt: Active is where it waits,
+		 * without a connect timer (bgp_timer_set()).
+		 */
+		return up && !listener->has_socket && !listener->retry_queued &&
+				       !listener->passive && !listener->bfd_held
+			       ? BGP_NHT_REACT_RETRY
+			       : BGP_NHT_REACT_NOTHING;
+	case OpenSent:
+	case OpenConfirm:
+	case Established:
+		return !up && listener->ends_at_loss ? BGP_NHT_REACT_END : BGP_NHT_REACT_NOTHING;
+	case Clearing:
+	case Deleted:
+	case BGP_STATUS_MAX:
+		break;
+	}
+	return BGP_NHT_REACT_NOTHING;
+}
+
 static enum bgp_nht_reach bgp_nht_entry_reach(const struct bgp_nexthop_cache *bnc)
 {
 	if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_DEVICE_DOWN))

@@ -50,6 +50,52 @@ struct bgp_nht_reach_step {
 extern struct bgp_nht_reach_step bgp_nht_reach_step(enum bgp_nht_reach reach,
 						    enum bgp_nht_reach_event ev);
 
+struct bgp_peer_nht_facts {
+	enum bgp_nht_known told;  /* what the neighbor was told last */
+	enum bgp_nht_known known; /* of the entry it holds, UNKNOWN without one */
+	bool zebra_seen;	  /* zebra was connected at least once */
+	bool ask_again;		  /* the attempt may ask again when it fails */
+};
+
+/* What is told is always what is known */
+struct bgp_peer_nht_step {
+	enum bgp_nht_known told;
+	bool go;	    /* START only: the attempt goes on, else it waits */
+	bool tell;	    /* the neighbor's own connection */
+	bool tell_incoming; /* its incoming connection, if there is one */
+	bool ask_again;
+	bool retry; /* FAILED only: the next hop came while the attempt ran */
+};
+
+/*
+ * Each change of what is known is told once. What is not known is told to
+ * nobody, a loss also to the incoming connection. A start reads what is
+ * known in place of being told.
+ */
+extern struct bgp_peer_nht_step bgp_peer_nht_step(const struct bgp_peer_nht_facts *facts,
+						  enum bgp_peer_nht_event ev);
+
+enum bgp_nht_reaction {
+	BGP_NHT_REACT_NOTHING,
+	BGP_NHT_REACT_START, /* queue the start of an idle connection */
+	BGP_NHT_REACT_RETRY, /* dial now, not when the connect timer is out */
+	BGP_NHT_REACT_END,   /* end the attempt or the session */
+};
+
+/* A connection that is told about the next hop. The settings are the configured neighbor's. */
+struct bgp_nht_listener {
+	enum bgp_fsm_status status;
+	bool has_socket;   /* an accepted connection has one in Active, too */
+	bool retry_queued; /* by an earlier word about the next hop */
+	bool passive;
+	bool bfd_held;	   /* by the strict mode of BFD */
+	bool may_start;	   /* where the start timer of an idle neighbor would run */
+	bool ends_at_loss; /* fast convergence, or ttl-security for a connected neighbor */
+};
+
+/* What a connection does when it is told that the next hop is up, or lost */
+extern enum bgp_nht_reaction bgp_nht_reaction(const struct bgp_nht_listener *listener, bool up);
+
 /**
  * bgp_find_or_add_nexthop() - lookup the nexthop cache table for the bnc
  *  object. If not found, create a new object and register with ZEBRA for

@@ -26,6 +26,41 @@ PREDECL_RBTREE_UNIQ(bgp_nexthop_cache);
 
 struct bgp_nht_request;
 
+/*
+ * What bgpd knows of a next hop, for a neighbor at its address, and what a
+ * neighbor was told about it last (UNKNOWN: nothing).
+ */
+enum bgp_nht_known {
+	/* no answer yet to what the entry asks now */
+	BGP_NHT_UNKNOWN,
+	BGP_NHT_UP,
+	/* no route to it, one that drops all packets, or its device is down */
+	BGP_NHT_DOWN,
+	BGP_NHT_KNOWN_MAX,
+};
+
+/* What happens to a neighbor and its next hop */
+enum bgp_peer_nht_event {
+	/* its connection begins an attempt */
+	BGP_PEER_NHT_START,
+	/* it asks at another moment: a dynamic neighbor's accept, a new address */
+	BGP_PEER_NHT_ATTACHED,
+	/* an answer or an interface event was applied to its entry */
+	BGP_PEER_NHT_CHANGED,
+	/* its incoming connection has become its own */
+	BGP_PEER_NHT_TAKEOVER,
+	/* the same, and it had no entry before */
+	BGP_PEER_NHT_TAKEOVER_ATTACHED,
+	/* its attempt ended as "open failed", and the connection was stopped */
+	BGP_PEER_NHT_FAILED,
+	/*
+	 * What it was told is about nothing any more: it left its entry or got
+	 * another one, the entry asks something else, or its VRF is gone.
+	 */
+	BGP_PEER_NHT_LOST,
+	BGP_PEER_NHT_EVENT_MAX,
+};
+
 /* BGP nexthop cache value structure. */
 struct bgp_nexthop_cache {
 	afi_t afi;
