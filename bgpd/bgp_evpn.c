@@ -2103,6 +2103,8 @@ static struct bgp_path_info *bgp_evpn_type5_local_path(struct bgp *bgp_evpn, str
  * Whether bgp_vrf originates the IP Prefix route of originator now, and
  * with which label. This is the one rule for every source a VRF exports,
  * at its first advertisement and at every update:
+ * - an instance without routes of its own (bgp_instance_originates()) exports
+ *   none;
  * - a VPN path of the VRF (MPLS or SRv6) carries its own label, the VPN
  *   path's, and needs no L3VNI;
  * - every other source (a unicast path of the VRF, zebra's prefix of
@@ -2120,6 +2122,8 @@ static bool bgp_evpn_type5_label(struct bgp *bgp_vrf, const struct bgp_path_info
 				 struct bgp_labels *labels)
 {
 	memset(labels, 0, sizeof(*labels));
+	if (!bgp_instance_originates(bgp_vrf))
+		return false;
 	if (originator && is_pi_family_vpn(originator)) {
 		if (BGP_PATH_INFO_NUM_LABELS(originator)) {
 			labels->label[0] = originator->extra->labels->label[0];

@@ -4781,6 +4781,8 @@ void bgp_vrf_unlink(struct bgp *bgp, struct vrf *vrf)
 		bgp_gr_relation_ends(bgp);
 	}
 	bgp->vrf_id = VRF_UNKNOWN;
+	/* the aggregates over routes of peers that are still there */
+	bgp_aggregate_route_all(bgp);
 	if (vrf->info == (void *)bgp) {
 		vrf->info = NULL;
 		bgp_unlock(bgp);
@@ -5020,8 +5022,9 @@ void bgp_instance_up(struct bgp *bgp)
 			BGP_EVENT_ADD(peer->connection, BGP_Start);
 	}
 
-	/* Process any networks that have been configured. */
+	/* Process any networks and aggregates that have been configured. */
 	bgp_static_add(bgp);
+	bgp_aggregate_route_all(bgp);
 }
 
 /*

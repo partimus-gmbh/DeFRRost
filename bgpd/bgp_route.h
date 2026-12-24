@@ -1149,6 +1149,7 @@ extern void bgp_aggregate_delete(struct bgp *bgp, const struct prefix *p,
 extern bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p,
 				afi_t afi, safi_t safi,
 				struct bgp_aggregate *aggregate);
+extern void bgp_aggregate_route_all(struct bgp *bgp);
 extern void bgp_aggregate_increment(struct bgp *bgp, const struct prefix *p,
 				    struct bgp_path_info *path, afi_t afi,
 				    safi_t safi);

@@ -9383,6 +9383,9 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 
 	assert(bgp_static);
 
+	if (!bgp_instance_originates(bgp))
+		return;
+
 	if ((safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN) &&
 	    bgp_static->label != MPLS_INVALID_LABEL)
 		num_labels = 1;
@@ -9737,6 +9740,8 @@ static void bgp_purge_af_static_redist_routes(struct bgp *bgp, afi_t afi,
 	struct bgp_dest *dest;
 	struct bgp_path_walk walk;
 	struct bgp_path_info *pi;
+	struct bgp_static *bgp_static;
+	struct bgp_rib_iter it;
 
 	/* Do not install the aggregate route if BGP is in the
 	 * process of termination.
@@ -9747,12 +9752,20 @@ static void bgp_purge_af_static_redist_routes(struct bgp *bgp, afi_t afi,
 	/*
 	 * Network statements, redistribution and aggregates live in the
 	 * one-level RIBs. A two-level RIB holds a table per RD, no paths,
-	 * at its top, and its local routes (EVPN's, an RD's statics) belong
-	 * to the code that originates them.
+	 * at its top. Of its local routes the networks under an RD go here,
+	 * EVPN's belong to the code that originates them.
 	 */
 	table = bgp->rib[afi][safi];
-	if (bgp_table_rd_root(table))
+	if (bgp_table_rd_root(table)) {
+		for (dest = bgp_rib_first(&it, bgp->static_routes[afi][safi]); dest;
+		     dest = bgp_rib_next(&it)) {
+			bgp_static = bgp_dest_get_bgp_static_info(dest);
+			if (bgp_static)
+				bgp_static_withdraw(bgp, bgp_dest_get_prefix(dest), afi, safi,
+						    &bgp_static->prd);
+		}
 		return;
+	}
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		bgp_path_walk_start(&walk, dest);
@@ -10630,16 +10643,19 @@ void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct
 			break;
 
 	/*
-	 * If we have paths with different MEDs, then don't install
-	 * (or uninstall) the aggregate route.
+	 * If we have paths with different MEDs, or the instance has no routes
+	 * of its own now, then don't install (or uninstall) the aggregate
+	 * route.
 	 */
-	if (aggregate->match_med && aggregate->med_mismatched) {
+	if (!bgp_instance_originates(bgp) || (aggregate->match_med && aggregate->med_mismatched)) {
 		aspath_free(aspath);
 		community_free(&community);
 		ecommunity_free(&ecommunity);
 		lcommunity_free(&lcommunity);
 		if (debug)
-			zlog_debug("  aggregate %pFX: med mismatch", p);
+			zlog_debug("  aggregate %pFX: %s", p,
+				   bgp_instance_originates(bgp) ? "med mismatch"
+								: "no device of the VRF");
 		goto uninstall_aggregate_route;
 	}
 
@@ -11440,6 +11456,28 @@ void bgp_aggregate_decrement(struct bgp *bgp, const struct prefix *p,
 	bgp_aggregate_adjust_count(bgp, p, del, afi, safi, false);
 }
 
+/* Every aggregate of bgp is made of what is there now, or takes its route back. */
+void bgp_aggregate_route_all(struct bgp *bgp)
+{
+	struct bgp_aggregate *aggregate;
+	struct bgp_dest *dest;
+	afi_t afi;
+	safi_t safi;
+
+	/* bgp_aggregate_route() makes none then, and takes none back */
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) || !bgp->peer_self)
+		return;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		for (dest = bgp_table_top(bgp->aggregate[afi][safi]); dest;
+		     dest = bgp_route_next(dest)) {
+			aggregate = bgp_dest_get_bgp_aggregate_info(dest);
+			if (aggregate)
+				(void)bgp_aggregate_route(bgp, bgp_dest_get_prefix(dest), afi,
+							  safi, aggregate);
+		}
+}
+
 /* Aggregate route attribute. */
 #define AGGREGATE_SUMMARY_ONLY 1
 
@@ -11615,8 +11653,8 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 
 	struct bgp_dest *bn BGP_DEST_AUTOUNLOCK = NULL;
 
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
-	    bgp->peer_self == NULL)
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) || bgp->peer_self == NULL ||
+	    !bgp_instance_originates(bgp))
 		return;
 
 	frrtrace(10, frr_bgp, bgp_redistribute_add_zrecv, bgp, p, ifindex, nhtype, distance,
