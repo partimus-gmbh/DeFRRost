@@ -20,6 +20,8 @@ messages of a device are recorded from before the event to after it.
   bond itself and lets it go: they stay down until the delay is over. zebra is
   killed meanwhile: they are up in the end, with and without a new delay.
 - sharpd asks for the dummy device and stops: zebra does not call it down.
+- What zebra says of who wants a device down, and of a release that another
+  program's reason keeps from the flag.
 """
 
 import json
@@ -296,6 +298,55 @@ def test_ports_in_the_startup_delay_beside_sharpd(r1):
     finally:
         segment(r1, False)
         startup_delay(r1, 1)
+
+
+def wanted(node, dev):
+    "What zebra says of who wants dev down or up, None if nobody does."
+    seen = node.vtysh_cmd("show interface %s json" % dev, isjson=True).get(dev, {})
+    return seen.get("protodownWanted")
+
+
+def check_wanted(node, dev, by, down, as_wanted, trouble=False):
+    got = wanted(node, dev) or {}
+    if (
+        got.get("wantedBy") != by
+        or got.get("wanted") != ("down" if down else "up")
+        or got.get("asWanted") != as_wanted
+        or got.get("lastLookMsecs", 99999) > 31000
+        or bool(got.get("trouble")) != trouble
+    ):
+        return "%s: %s" % (dev, got)
+    return None
+
+
+def test_show_says_who_wants_what(r1):
+    """The macvlan is held for sharpd, and once it let go nobody wants anything
+    of it. The dummy device is not held, zebra names the trouble."""
+    assert wanted(r1, MACVLAN) is None
+    ask(r1, MACVLAN)
+    expect(check_wanted, r1, MACVLAN, "sharpd", True, True)
+    ask(r1, DUMMY)
+    expect(check_wanted, r1, DUMMY, "sharpd", True, False, True)
+    expect(check_down, r1, MACVLAN)
+    ask(r1, MACVLAN, False)
+    expect(check_down, r1, MACVLAN, False)
+    expect(lambda: wanted(r1, MACVLAN))
+
+
+def test_release_beside_another_reason(r1):
+    """Another program holds the macvlan beside sharpd, which lets it go: FRR's
+    reason is off, the device stays down for the other, and that is no trouble."""
+    ask(r1, MACVLAN)
+    expect(check_down, r1, MACVLAN, True, "sharp")
+    r1.cmd_raises("ip link set %s protodown_reason 3 on" % MACVLAN)
+    try:
+        ask(r1, MACVLAN, False)
+        expect(reasons, r1, MACVLAN, [3])
+        expect(check_down, r1, MACVLAN, True, "external")
+        expect(lambda: wanted(r1, MACVLAN))
+    finally:
+        r1.cmd("ip link set %s protodown_reason 3 off" % MACVLAN)
+        r1.cmd("ip link set %s protodown off" % MACVLAN)
 
 
 @pytest.mark.parametrize("delay", [5, 0], ids=["held again", "not held"])
