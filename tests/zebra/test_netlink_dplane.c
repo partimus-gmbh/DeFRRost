@@ -5185,6 +5185,9 @@ struct br_word {
 	struct zfdb_br_row row;
 	/* another VLAN than the one that was asked for */
 	uint16_t vlan;
+	/* the VLAN has one byte, the activity has none */
+	bool short_vlan;
+	bool short_notify;
 };
 
 static const struct br_word *br_words;
@@ -5203,7 +5206,8 @@ static struct zfdb_key br_key(uint8_t mac, uint16_t vlan)
 
 /* A row of the bridge as the kernel tells it, in an answer or in a message of its own */
 static void br_tell_row(struct fake_sock *f, uint16_t type, uint32_t seq,
-			const struct zfdb_br_row *row, uint16_t vlan)
+			const struct zfdb_br_row *row, uint16_t vlan, bool short_vlan,
+			bool short_notify)
 {
 	union {
 		struct nlmsghdr n;
@@ -5223,10 +5227,10 @@ static void br_tell_row(struct fake_sock *f, uint16_t type, uint32_t seq,
 	nl_attr_put(&msg.n, sizeof(msg), NDA_LLADDR, &fdb_key.mac, ETH_ALEN);
 	nl_attr_put32(&msg.n, sizeof(msg), NDA_MASTER, 22);
 	if (vlan)
-		nl_attr_put16(&msg.n, sizeof(msg), NDA_VLAN, vlan);
+		nl_attr_put(&msg.n, sizeof(msg), NDA_VLAN, &vlan, short_vlan ? 1 : sizeof(vlan));
 	if (notify) {
 		nest = nl_attr_nest(&msg.n, sizeof(msg), NDA_FDB_EXT_ATTRS | NLA_F_NESTED);
-		nl_attr_put8(&msg.n, sizeof(msg), NFEA_ACTIVITY_NOTIFY, notify);
+		nl_attr_put(&msg.n, sizeof(msg), NFEA_ACTIVITY_NOTIFY, &notify, !short_notify);
 		nl_attr_nest_end(&msg.n, nest);
 	}
 	fk_reply(f, type, 0, seq, ndm, msg.n.nlmsg_len - NLMSG_HDRLEN);
@@ -5295,7 +5299,7 @@ static void br_kernel(struct fake_sock *f, const struct nlmsghdr *h)
 	br_words++;
 	if (word->row.port)
 		br_tell_row(f, RTM_NEWNEIGH, h->nlmsg_seq, &word->row,
-			    word->vlan ? word->vlan : vlan);
+			    word->vlan ? word->vlan : vlan, word->short_vlan, word->short_notify);
 	else if (word->err != FDB_SILENT)
 		fk_error(f, h, h->nlmsg_seq, -word->err);
 }
@@ -5443,6 +5447,17 @@ static void fdb_br_messages(void)
 		  .unlearn_again = true },
 		{ { .wish = { .want = ZFDB_BR_NONE } },
 		  { { .row = host, .vlan = 11 } },
+		  "look v10, ",
+		  ZFDB_BR_NOT_KNOWN,
+		  EBADMSG },
+		/* attributes that are too short to be read */
+		{ { .wish = { .want = ZFDB_BR_NONE } },
+		  { { .row = host, .short_vlan = true } },
+		  "look v10, ",
+		  ZFDB_BR_NOT_KNOWN,
+		  EBADMSG },
+		{ { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } },
+		  { { .row = sync, .short_notify = true } },
 		  "look v10, ",
 		  ZFDB_BR_NOT_KNOWN,
 		  EBADMSG },
@@ -5629,15 +5644,16 @@ static void br_events_kernel(struct fake_sock *f, const struct nlmsghdr *h)
 
 	if (h->nlmsg_type == RTM_GETNEIGH && (h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP) {
 		for (size_t i = 0; i < array_size(told); i++)
-			br_tell_row(f, RTM_NEWNEIGH, h->nlmsg_seq, &told[i], 10);
+			br_tell_row(f, RTM_NEWNEIGH, h->nlmsg_seq, &told[i], 10, false, false);
 		fk_done(f, h->nlmsg_seq, 0);
 	} else if (h->nlmsg_type == RTM_GETNEIGH) {
 		fk_error(f, h, h->nlmsg_seq, -ENOENT);
 	} else {
 		if (h->nlmsg_type == RTM_NEWNEIGH) {
 			for (size_t i = 0; i < array_size(told); i++)
-				br_tell_row(&fk[FK_IN], RTM_NEWNEIGH, 0, &told[i], 10);
-			br_tell_row(&fk[FK_IN], RTM_DELNEIGH, 0, &told[0], 0);
+				br_tell_row(&fk[FK_IN], RTM_NEWNEIGH, 0, &told[i], 10, false,
+					    false);
+			br_tell_row(&fk[FK_IN], RTM_DELNEIGH, 0, &told[0], 0, false, false);
 		}
 		fk_default(f, h);
 	}
