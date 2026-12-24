@@ -1205,7 +1205,7 @@ static bool by_group(const struct bgp_evpn_es *es)
 	struct bgp_evpn_es_vrf *es_vrf = NULL;
 	bool use = false, active = false;
 
-	bgp_evpn_es_vrf_use_nhg(red, &es->esi, &use, &active, &es_vrf);
+	bgp_evpn_es_vrf_use_nhg(red, &es->esi, false, &use, &active, &es_vrf);
 	return use;
 }
 

@@ -4004,8 +4004,9 @@ static void install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct pr
 
 	/* only a host is on a segment, and the zero ESI is none */
 	if (facts.macip && bgp_evpn_is_esi_valid(bgp_attr_get_esi(parent_pi->attr)))
-		bgp_evpn_es_vrf_use_nhg(bgp_vrf, bgp_attr_get_esi(parent_pi->attr), &use_l3nhg,
-					&is_l3nhg_active, NULL);
+		bgp_evpn_es_vrf_use_nhg(bgp_vrf, bgp_attr_get_esi(parent_pi->attr),
+					afi == AFI_IP6 || BGP_ATTR_MP_NEXTHOP_LEN_IP6(&attr),
+					&use_l3nhg, &is_l3nhg_active, NULL);
 	if (use_l3nhg)
 		SET_FLAG(es_flags, ATTR_ES_L3_NHG_USE);
 	if (is_l3nhg_active)
@@ -4163,6 +4164,9 @@ static void install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct pr
 	}
 
 	bgp_dest_unlock_node(dest);
+
+	/* the copy is done: a group that starts or ends looks at its routes again */
+	bgp_evpn_path_nh_settle();
 }
 
 /*
@@ -4521,6 +4525,8 @@ void uninstall_evpn_route_entry_in_vrf(struct bgp *bgp_vrf, const struct prefix_
 
 	/* Unlock route node. */
 	bgp_dest_unlock_node(dest);
+
+	bgp_evpn_path_nh_settle();
 }
 
 /*
@@ -4808,6 +4814,21 @@ bool bgp_evpn_skip_vrf_import_of_local_es(struct bgp *bgp_vrf, const struct pref
 	return false;
 }
 
+static bool evpn_vrf_copy_is_live(struct bgp *bgp_vrf, const struct bgp_path_info *pi)
+{
+	enum evpn_vrf_copy_state state;
+	struct bgp_dest *dest;
+	struct prefix p = {};
+
+	ip_prefix_from_evpn_prefix((const struct prefix_evpn *)bgp_dest_get_prefix(pi->net), &p);
+	dest = bgp_node_lookup(bgp_vrf->rib[family2afi(p.family)][SAFI_UNICAST], &p);
+	if (!dest)
+		return false;
+	evpn_vrf_copy_find(dest, pi, &state);
+	bgp_dest_unlock_node(dest);
+	return state == EVPN_VRF_COPY_LIVE;
+}
+
 /*
  * What the import says of a received route in one IP-VRF now, for a show.
  * false: the IP-VRF holds no L3VNI or does not import by the route targets of
@@ -4817,10 +4838,7 @@ bool bgp_evpn_vrf_import_ask(struct bgp *bgp_vrf, struct bgp_path_info *pi,
 			     enum evpn_vrf_import_answer *answer, struct ethaddr *rmac, bool *copy)
 {
 	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(pi->net);
-	enum evpn_vrf_copy_state state;
 	struct evpn_vrf_import_facts facts;
-	struct bgp_dest *dest;
-	struct prefix p = {};
 
 	if (!bgp_vrf->l3vni || !is_route_matching_for_vrf(bgp_vrf, pi))
 		return false;
@@ -4828,14 +4846,7 @@ bool bgp_evpn_vrf_import_ask(struct bgp *bgp_vrf, struct bgp_path_info *pi,
 	evpn_vrf_import_facts_get(bgp_vrf, evp, pi, &facts);
 	*answer = evpn_vrf_import_judge(&facts, rmac);
 
-	*copy = false;
-	ip_prefix_from_evpn_prefix(evp, &p);
-	dest = bgp_node_lookup(bgp_vrf->rib[family2afi(p.family)][SAFI_UNICAST], &p);
-	if (dest) {
-		evpn_vrf_copy_find(dest, pi, &state);
-		*copy = state == EVPN_VRF_COPY_LIVE;
-		bgp_dest_unlock_node(dest);
-	}
+	*copy = evpn_vrf_copy_is_live(bgp_vrf, pi);
 	return true;
 }
 
@@ -4863,6 +4874,16 @@ void bgp_evpn_route_entry_install_if_vrf_match(struct bgp *bgp_vrf, struct bgp_p
 		install_evpn_route_entry_in_vrf(bgp_vrf, evp, pi);
 	else
 		uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, pi);
+}
+
+/*
+ * Bring the copy of pi up to date, if it is there. For an event that changes no
+ * answer: it can come while pi is being withdrawn and has lost its copy already.
+ */
+void bgp_evpn_route_entry_update_in_vrf(struct bgp *bgp_vrf, struct bgp_path_info *pi)
+{
+	if (evpn_vrf_copy_is_live(bgp_vrf, pi))
+		bgp_evpn_route_entry_install_if_vrf_match(bgp_vrf, pi, 1);
 }
 
 /*
