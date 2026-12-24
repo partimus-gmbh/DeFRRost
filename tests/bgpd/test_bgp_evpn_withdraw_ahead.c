@@ -445,6 +445,17 @@ static void goes_and_is_here(const struct route *r)
 	withdraw(r);
 }
 
+static void came_here_and_goes_back(const struct route *r)
+{
+	struct route again = *r;
+
+	goes_and_is_here(r);
+	turn();
+	told[0] = '\0';
+	again.number = 2;
+	receive(&again);
+}
+
 static void goes_before_end_of_rib(const struct route *r)
 {
 	session(true, false);
@@ -518,6 +529,8 @@ static const struct {
 	{ "its leaf withdraws the address and keeps the MAC", goes_with_the_mac_left,
 	  "-address 192.0.2.2, -route 192.0.2.2", "+MAC 192.0.2.2" },
 	{ "its leaf withdraws it, it is here now", goes_and_is_here, "-route 192.0.2.2", "" },
+	{ "it came here and goes back to its leaf", came_here_and_goes_back,
+	  "+address 192.0.2.2, +MAC 192.0.2.2", NULL },
 	{ "on a segment, a leaf of it withdraws it", goes_on_a_segment, "", NULL },
 	{ "its leaf withdraws it before its End-of-RIB", goes_before_end_of_rib, "", "" },
 	{ "the session of its leaf ends", goes_with_the_session, "", "" },

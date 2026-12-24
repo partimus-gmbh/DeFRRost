@@ -18,6 +18,7 @@ CASES = [
     ("its two leaves withdraw it", True),
     ("its leaf withdraws the address and keeps the MAC", True),
     ("its leaf withdraws it, it is here now", True),
+    ("it came here and goes back to its leaf", False),
     ("on a segment, a leaf of it withdraws it", False),
     ("its leaf withdraws it before its End-of-RIB", True),
     ("the session of its leaf ends", True),

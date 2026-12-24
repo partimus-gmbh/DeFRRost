@@ -18,6 +18,8 @@ The wait takes select-defer-time, since one neighbor of r1 is not there.
   r1 announces it when the wait ends.
 - session_lost: bgpd of r2 is away for some seconds of the wait. That is no
   word about its hosts: r1 goes on to send to them by r2.
+- moved_back: hv goes back to r2 in the same wait. r1 has announced it by then,
+  and gives it up in the wait too.
 - segment: a new address of hm, on the segment of r1 and r2. r2 has seen it
   first. r2 loses its link to hm afterwards.
 """
@@ -50,6 +52,7 @@ from leaf_lib import (
     host_vteps,
     kill,
     neighbor_away,
+    ping,
     poll,
     restart,
     restarting,
@@ -158,7 +161,7 @@ def all_answer(tgen, addresses, leaves, limit):
     assert found == {
         address: {"announced by r1": True, "sent to": leaves, "lost": 0}
         for address in addresses
-    }, "r3: the hosts of r1, and what h3 loses of 100 requests"
+    }, ("r3: the hosts of %s, and what h3 loses of 100 requests" % by)
 
 
 @pytest.mark.parametrize("waits", [False, True], ids=["running", "restarted"])
@@ -272,3 +275,40 @@ def test_session_lost(tgen):
     poll(announced_by, [[VTEP["r2"]]] * 2, "r1: the leaves that announce hv")
     assert sent_to() == by_r2, "r1: where it sends what goes to hv, r2 is back"
     assert ("default", "l2VpnEvpn") in waiting(r1), "r1: the tables that wait"
+
+
+def goes_to(tgen, leaf, left):
+    """hv sends to its gateway through leaf and says no more. r1 has heard that
+    leaf has it, and nothing of the leaf left any more if it is not r1."""
+    r1, hv = tgen.gears["r1"], tgen.gears["hv"]
+    sends_through(hv, leaf)
+    for family in FAMILIES:
+        ping(hv, GATEWAY[family], HV[family])
+    text = "[48]:[%s]" % MAC["hv"]
+
+    def heard():
+        leaves = announced(r1, "macip", text)
+        return VTEP[leaf] in leaves and (left == "r1" or VTEP[left] not in leaves)
+
+    poll(heard, True, "r1: whether hv is known at %s, and no more at %s" % (leaf, left))
+
+
+def in_the_wait_of_r1(tgen):
+    "hv is behind r2, then bgpd of r1 starts again and waits."
+    no_wait_is_open(tgen.gears["r1"])
+    fabric_is_whole(tgen, segment=False)
+    bgpd_waits(tgen, True)
+
+
+def test_moved_back(tgen):
+    "What hv speaks to answers again when hv comes back to r2 in the wait."
+    r1, hv = tgen.gears["r1"], tgen.gears["hv"]
+    addresses = [HV[family] for family in FAMILIES]
+    in_the_wait_of_r1(tgen)
+    speaks_through(hv, "r1", addresses)
+    goes_to(tgen, "r2", "r1")
+    streams = {family: Stream(hv, GATEWAY[family], 10) for family in FAMILIES}
+    lost = {family: stream.lost()[0] for family, stream in streams.items()}
+    assert ("default", "l2VpnEvpn") in waiting(r1), "r1: the tables that wait"
+    late = {family: number for family, number in lost.items() if number > MOVE}
+    assert not late, "hv: what it loses of 100 requests to its gateway"
