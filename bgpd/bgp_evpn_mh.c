@@ -1240,10 +1240,9 @@ static void bgp_evpn_ead_evi_route_update(struct bgp *bgp, struct bgp_evpn_es *e
  * VNI is live, attached to the ES here (a local ES-EVI) and the ES
  * advertises its EVIs. A remote PE's attachment of the ES to the VNI shares
  * the VNI's ES-EVI tree and is none of this PE's (RFC 7432 8.4). A VNI that
- * is not live keeps its local ES-EVIs but originates nothing: its routes
- * went with it (delete_routes_for_vni()), going live originates them again
- * (bgp_evpn_local_vni_add()). Every originator of EAD-EVI routes goes
- * through here.
+ * is not live has no local ES-EVI (bgp_evpn_vni_es_evi_end()): zebra's add of
+ * one behind the VNI's originates its route. Every originator of EAD-EVI
+ * routes goes through here.
  */
 static void bgp_evpn_ead_evi_route_originate(struct bgp *bgp, struct bgp_evpn_es_evi *es_evi)
 {
@@ -4461,16 +4460,20 @@ static void bgp_evpn_remote_es_evi_flush(struct bgp_evpn_es_evi *es_evi)
 }
 
 /*
- * zebra dropped the VNI: the EAD routes the VNI imported went with its
- * tables, so no peer is active through it. zebra is told so, and told again
- * when the VNI is back and imports. The local ES-EVIs are zebra's to end.
+ * A local ES-EVI exists only while its VNI is live. It ends here, and zebra
+ * sends it again behind the VNI's next add. The remote half goes with the EAD
+ * routes the VNI imported. Called where the VNI stops being live
+ * (bgp_evpn_vni_zebra_gone()) and where it is freed (bgp_evpn_vni_es_cleanup()).
  */
-void bgp_evpn_vni_remote_es_evi_flush(struct evpn_bd *vpn)
+void bgp_evpn_vni_es_evi_end(struct evpn_bd *vpn)
 {
 	struct bgp_evpn_es_evi *es_evi, *es_evi_next;
 
-	RB_FOREACH_SAFE (es_evi, bgp_es_evi_rb_head, &vpn->es_evi_rb_tree, es_evi_next)
-		bgp_evpn_remote_es_evi_flush(es_evi);
+	RB_FOREACH_SAFE (es_evi, bgp_es_evi_rb_head, &vpn->es_evi_rb_tree, es_evi_next) {
+		es_evi = bgp_evpn_local_es_evi_do_del(es_evi);
+		if (es_evi)
+			bgp_evpn_remote_es_evi_flush(es_evi);
+	}
 }
 
 /* Initialize the ES tables maintained per-L2_VNI */
@@ -4487,16 +4490,7 @@ void bgp_evpn_vni_es_init(struct evpn_bd *vpn)
 /* Cleanup the ES info maintained per-L2_VNI */
 void bgp_evpn_vni_es_cleanup(struct evpn_bd *vpn)
 {
-	struct bgp_evpn_es_evi *es_evi;
-	struct bgp_evpn_es_evi *es_evi_next;
-
-	RB_FOREACH_SAFE(es_evi, bgp_es_evi_rb_head,
-			&vpn->es_evi_rb_tree, es_evi_next) {
-		es_evi = bgp_evpn_local_es_evi_do_del(es_evi);
-		if (es_evi)
-			bgp_evpn_remote_es_evi_flush(es_evi);
-	}
-
+	bgp_evpn_vni_es_evi_end(vpn);
 	list_delete(&vpn->local_es_evi_list);
 }
 

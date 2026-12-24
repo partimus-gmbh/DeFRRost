@@ -6541,7 +6541,7 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	zebra_l2_vni_del(&bm->zebra_l2_vni_head, vpn);
 
 	delete_routes_for_vni(bgp, vpn);
-	bgp_evpn_vni_remote_es_evi_flush(vpn);
+	bgp_evpn_vni_es_evi_end(vpn);
 	bgp_evpn_irb_flush(vpn);
 
 	evpn_bd_unlink_from_svi_hash(bgp, vpn);
