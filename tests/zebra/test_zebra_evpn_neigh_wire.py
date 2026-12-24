@@ -43,6 +43,7 @@ for family in ("IPv4", "IPv6"):
         "the host's row is the kernel's",
         "a peer has it by proxy, another host is a router",
         "it is no router any more",
+        "a peer has the host too, which is a router by now",
         "the show, the kernel has not answered",
         "the show, a host of another node",
         "the show, it is frozen",

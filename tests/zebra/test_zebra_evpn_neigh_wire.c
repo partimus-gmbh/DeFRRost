@@ -1068,6 +1068,19 @@ static void proxy_and_router(void)
 	rows("it is no router any more", "svi10 1 sync a, svi10 2 remote b");
 }
 
+/* Zebra puts its mark on the row of a host that has become a router, and has not heard of that */
+static void router_not_heard(void)
+{
+	const struct ipaddr addr = host(1);
+
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	peer_has(1, &mac_a);
+	kernel_find(svi10->ifindex, &addr)->row.router = true;
+	settle();
+	rows("a peer has the host too, which is a router by now", "svi10 1 sync a router");
+}
+
 /* What the show of the address says of its row */
 static void shown(const char *name, uint8_t last, const char *want)
 {
@@ -1246,6 +1259,7 @@ int main(int argc, char **argv)
 		ipv6 = i;
 		alone(one_entry);
 		alone(proxy_and_router);
+		alone(router_not_heard);
 		alone(the_show);
 		alone(stops_early);
 		alone(filtering_switches);
