@@ -3,6 +3,8 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 
+import itertools
+
 import frrtest
 
 
@@ -28,3 +30,46 @@ for family in ("IPv4", "IPv6"):
     TestZebraEvpnNeighWire.okfail(
         "%s, the address is a remote host's, a host here answers for it" % family
     )
+
+for family in ("IPv4", "IPv6"):
+    for case in [
+        "a host of the kernel's own",
+        "a peer of the segment has it",
+        "it moves to another node",
+        "somebody deletes the row",
+        "it is frozen",
+        "it is let go",
+        "a host here has the address",
+        "the host's row is the kernel's",
+        "three VLANs",
+        "the bridge ends to filter",
+        "the bridge begins to filter",
+        "a host's address becomes a next hop",
+        "the next hop goes, the host stays",
+        "a next hop's address becomes a host's",
+        "the host goes, the next hop stays",
+        "a host is heard on a shared SVI",
+        "two hosts have a MAC",
+        "a gateway set takes it",
+        "the set lets go",
+        "two hosts have a MAC again",
+        "a gateway set lets go of it at once",
+        "an SVI of both",
+        "another VRF, heard behind the deletes",
+        "back, heard behind the deletes",
+        "another VRF, heard before the deletes",
+        "back again, heard before the deletes",
+        "a late answer for a device that ended asks for nothing",
+        "the new device has the number of the old one",
+        "the old row is told before the write is sent",
+        "the old row is told while it is out",
+        "the old row is told behind it",
+        "the kernel has the remote host",
+    ]:
+        TestZebraEvpnNeighWire.okfail("%s, %s" % (family, case))
+    # hosts' routes, "complete", the tenant's route, the time is over
+    for order in ("".join(letters) for letters in itertools.permutations("HCTO")):
+        TestZebraEvpnNeighWire.okfail(
+            "%s, both start again, %s, the next hop" % (family, order)
+        )
+        TestZebraEvpnNeighWire.okfail("%s, both start again, %s" % (family, order))

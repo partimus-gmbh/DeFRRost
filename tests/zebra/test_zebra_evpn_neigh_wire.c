@@ -16,6 +16,8 @@
 
 #include <zebra.h>
 
+#include <sys/wait.h>
+
 #include <linux/if.h>
 #include <linux/neighbour.h>
 #include <linux/rtnetlink.h>
@@ -44,9 +46,11 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_neigh_row.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -58,6 +62,8 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zserv.h"
+
+#include "tests/zebra/test_evpn_fdb_answer.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -90,10 +96,15 @@ static struct ipaddr ip;
 __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 __typeof__(dplane_provider_enqueue_to_zebra) __wrap_dplane_provider_enqueue_to_zebra;
 
-/* The rows of a MAC are not looked at here */
+/* What is asked for a row, until the kernel answers */
+static struct zebra_dplane_ctx *asked[256];
+static unsigned int n_asked;
+
 void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
-	dplane_ctx_fini(ctx);
+	assert(n_asked < array_size(asked));
+	asked[n_asked++] = *ctx;
+	*ctx = NULL;
 }
 
 /* What the parser made of a message is read at once */
@@ -124,23 +135,6 @@ static struct interface *dev_new(const char *name, enum zebra_iftype type)
 	return ifp;
 }
 
-/* The device's record hears that the device is there */
-static void dev_told(struct interface *ifp)
-{
-	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
-
-	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
-	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
-	dplane_ctx_set_ifname(ctx, ifp->name);
-	dplane_ctx_set_ifindex(ctx, ifp->ifindex);
-	dplane_ctx_set_ifp_vrf_id(ctx, VRF_DEFAULT);
-	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
-	dplane_ctx_set_ifp_zif_type(ctx, ((struct zebra_if *)ifp->info)->zif_type);
-	dplane_ctx_set_ifp_flags(ctx, ifp->flags);
-	zevpn_dev_intake(ctx);
-	dplane_ctx_fini(&ctx);
-}
-
 static void port_in(struct interface *port)
 {
 	struct zebra_if *zif = port->info;
@@ -148,7 +142,7 @@ static void port_in(struct interface *port)
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = br->ifindex;
 	zebra_l2_port_bridge_set(zif, br);
-	dev_told(port);
+	device_told(port);
 }
 
 static const esi_t own = { { 0x00, 9, 8, 7, 6, 5, 4, 3, 2, 1 } };
@@ -194,29 +188,236 @@ static void route(const struct ethaddr *mac)
 					  ++sequence);
 }
 
-/* The kernel tells of the row zebra wrote for a host of the segment, in the state it has now */
-static void synchronized_row_told(const struct ethaddr *mac, uint16_t state)
+/* ---- the kernel's rows ---- */
+
+struct kernel_row {
+	bool there;
+	const struct interface *ifp;
+	struct ipaddr ip;
+	struct zneigh_row row;
+};
+
+static struct kernel_row kernel[32];
+
+static struct kernel_row *kernel_find(ifindex_t ifindex, const struct ipaddr *addr)
 {
-	uint32_t marks = NTF_E_MH_PEER_SYNC;
-	uint8_t protocol = RTPROT_ZEBRA;
+	for (unsigned int i = 0; i < array_size(kernel); i++)
+		if (kernel[i].there && kernel[i].ifp->ifindex == ifindex &&
+		    ipaddr_is_same(&kernel[i].ip, addr))
+			return &kernel[i];
+	return NULL;
+}
+
+static void kernel_put(ifindex_t ifindex, const struct ipaddr *addr, struct zneigh_row row)
+{
+	struct kernel_row *at = kernel_find(ifindex, addr);
+
+	for (unsigned int i = 0; !at && i < array_size(kernel); i++)
+		if (!kernel[i].there)
+			at = &kernel[i];
+	assert(at);
+	*at = (struct kernel_row){
+		.there = true,
+		.ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex),
+		.ip = *addr,
+		.row = row,
+	};
+	assert(at->ifp);
+}
+
+/* zebra reads a message about the row of the address */
+static void row_told(const struct interface *ifp, const struct ipaddr *addr,
+		     const struct zneigh_row *row, bool there)
+{
+	bool zebras = row->whose == ZNEIGH_REMOTE || row->whose == ZNEIGH_SYNC;
+	uint8_t protocol = zebras ? RTPROT_ZEBRA : RTPROT_KERNEL;
+	uint32_t marks = row->synced ? NTF_E_MH_PEER_SYNC : 0;
 	struct {
 		struct nlmsghdr n;
 		struct ndmsg ndm;
 		char attributes[128];
 	} msg = {
 		.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ndmsg)),
-		.n.nlmsg_type = RTM_NEWNEIGH,
-		.ndm.ndm_family = IS_IPADDR_V4(&ip) ? AF_INET : AF_INET6,
-		.ndm.ndm_ifindex = br->ifindex,
-		.ndm.ndm_state = state,
+		.n.nlmsg_type = there ? RTM_NEWNEIGH : RTM_DELNEIGH,
+		.ndm.ndm_family = IS_IPADDR_V4(addr) ? AF_INET : AF_INET6,
+		.ndm.ndm_ifindex = ifp->ifindex,
+		.ndm.ndm_state = row->state,
+		.ndm.ndm_flags = (row->whose == ZNEIGH_REMOTE ? NTF_EXT_LEARNED : 0) |
+				 (row->router ? NTF_ROUTER : 0),
 		.ndm.ndm_type = RTN_UNICAST,
 	};
 
-	nl_attr_put(&msg.n, sizeof(msg), NDA_DST, &ip.ip.addr, IPADDRSZ(&ip));
-	nl_attr_put(&msg.n, sizeof(msg), NDA_LLADDR, mac, sizeof(*mac));
+	nl_attr_put(&msg.n, sizeof(msg), NDA_DST, &addr->ip.addr, IPADDRSZ(addr));
+	nl_attr_put(&msg.n, sizeof(msg), NDA_LLADDR, &row->mac, sizeof(row->mac));
 	nl_attr_put(&msg.n, sizeof(msg), NDA_PROTOCOL, &protocol, sizeof(protocol));
 	nl_attr_put(&msg.n, sizeof(msg), NDA_EXT_FLAGS, &marks, sizeof(marks));
 	netlink_neigh_change(&msg.n);
+}
+
+/* A row goes, whoever takes it: zebra hears it */
+static void kernel_drop(struct kernel_row *at)
+{
+	struct kernel_row was = *at;
+
+	at->there = false;
+	row_told(was.ifp, &was.ip, &was.row, false);
+}
+
+/* The one message of an operation, and what the kernel says to it */
+static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_dev_msg msg,
+					const struct zneigh_write *write)
+{
+	struct kernel_row *at = kernel_find(key->ifindex, &key->ip);
+	struct zneigh_row row = {
+		.whose = write->learned	 ? ZNEIGH_REMOTE
+			 : write->synced ? ZNEIGH_SYNC
+					 : ZNEIGH_HOSTS,
+		.synced = write->synced,
+		.router = write->router,
+		.state = write->state,
+		.mac = write->mac,
+	};
+
+	if (msg == ZFDB_DEV_MSG_LOOK && at)
+		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ROW, .row = at->row };
+	if (msg == ZFDB_DEV_MSG_CREATE && at)
+		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR, .err = EEXIST };
+	if (msg == ZFDB_DEV_MSG_LOOK || (msg == ZFDB_DEV_MSG_DELETE && !at))
+		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR, .err = ENOENT };
+	if (msg == ZFDB_DEV_MSG_DELETE)
+		kernel_drop(at);
+	else
+		kernel_put(key->ifindex, &key->ip, row);
+	return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_TAKEN };
+}
+
+/* an operation on a neighbor finds a device with its index */
+static unsigned int neigh_operations;
+
+static void answer_neigh(struct dplane_neigh_set *set)
+{
+	struct zneigh_operation op = { .wish = set->wish };
+	struct zneigh_answer answer;
+	enum zfdb_dev_msg msg;
+
+	neigh_operations++;
+	for (msg = zneigh_next(&op, NULL); msg != ZFDB_DEV_MSG_END; msg = zneigh_next(&op, &answer))
+		answer = kernel_does(&set->key, msg, &op.write);
+	set->result = op.result;
+}
+
+/* All that was asked is answered. The rows of a MAC are as wished */
+static void answer_all(void)
+{
+	struct zebra_dplane_ctx *now[array_size(asked)];
+	unsigned int i, n = n_asked;
+	enum zfdb_br_want want;
+
+	/* an answer can bring the next operation at once */
+	memcpy(now, asked, n * sizeof(now[0]));
+	n_asked = 0;
+	for (i = 0; i < n; i++) {
+		if (dplane_ctx_get_op(now[i]) == DPLANE_OP_NEIGH_SET) {
+			answer_neigh(dplane_ctx_get_neigh_set(now[i]));
+		} else if (dplane_ctx_get_op(now[i]) == DPLANE_OP_FDB_DEV_SET) {
+			struct dplane_fdb_dev *dev = dplane_ctx_get_fdb_dev(now[i]);
+
+			dev->result.outcome = dev->wish.to == ZFDB_DEV_TO_NONE ? ZFDB_DEV_NO_ROW
+									       : ZFDB_DEV_STANDS;
+		} else if (dplane_ctx_get_op(now[i]) == DPLANE_OP_FDB_BR_SET) {
+			want = dplane_ctx_get_fdb_br(now[i])->op.wish.want;
+			dplane_ctx_get_fdb_br(now[i])->op.result = (struct zfdb_br_result){
+				.outcome = want == ZFDB_BR_NET || want == ZFDB_BR_ACCESS ||
+							   want == ZFDB_BR_HOST
+						   ? ZFDB_BR_STANDS
+						   : ZFDB_BR_NO_ROW,
+			};
+		}
+		zevpn_req_route(now[i]);
+		dplane_ctx_fini(&now[i]);
+	}
+}
+
+static void work_done(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* What zebra has queued for itself so far is done: the operations are out behind it */
+static void work(void)
+{
+	struct event *t = NULL;
+	struct event event;
+	bool done = false;
+
+	event_add_event(zrouter.master, work_done, &done, 0, &t);
+	while (!done && event_fetch(zrouter.master, &event))
+		event_call(&event);
+}
+
+static void settle(void)
+{
+	/* a turn is behind the work that asks for it, an answer can ask for one more */
+	for (unsigned int i = 0; i < 6; i++) {
+		work();
+		answer_all();
+	}
+}
+
+/* ---- the writes of single callers ---- */
+
+__typeof__(dplane_rem_neigh_add) __wrap_dplane_rem_neigh_add;
+__typeof__(dplane_local_neigh_add) __wrap_dplane_local_neigh_add;
+__typeof__(dplane_rem_neigh_delete) __wrap_dplane_rem_neigh_delete;
+
+enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
+						     const struct ipaddr *addr,
+						     const struct ethaddr *mac, uint32_t flags,
+						     bool was_static)
+{
+	kernel_put(ifp->ifindex, addr,
+		   (struct zneigh_row){ .whose = ZNEIGH_REMOTE,
+					.router = !!CHECK_FLAG(flags, DPLANE_NTF_ROUTER),
+					.state = NUD_NOARP,
+					.mac = *mac });
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result __wrap_dplane_local_neigh_add(const struct interface *ifp,
+						       const struct ipaddr *addr,
+						       const struct ethaddr *mac, bool set_router,
+						       bool set_static, bool set_inactive)
+{
+	kernel_put(ifp->ifindex, addr,
+		   (struct zneigh_row){ .whose = set_static ? ZNEIGH_SYNC : ZNEIGH_HOSTS,
+					.synced = set_static,
+					.router = set_router,
+					.state = set_inactive ? NUD_STALE : NUD_REACHABLE,
+					.mac = *mac });
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *ifp,
+							const struct ipaddr *addr)
+{
+	struct kernel_row *at = kernel_find(ifp->ifindex, addr);
+
+	if (at)
+		at->there = false;
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+/* The kernel tells of the row zebra wrote for a host of the segment, in the state it has now */
+static void synchronized_row_told(const struct ethaddr *mac, uint16_t state)
+{
+	const struct zneigh_row row = {
+		.whose = ZNEIGH_SYNC,
+		.synced = true,
+		.state = state,
+		.mac = *mac,
+	};
+
+	row_told(br, &ip, &row, true);
 }
 
 /* ---- what the table has ---- */
@@ -277,8 +478,8 @@ static void host_of_the_segment(void)
 }
 
 /*
- * The kernel asks a synchronized host by itself and tells of each step. What
- * it told before the route was there is read behind it.
+ * The kernel asks a synchronized host by itself and tells of each step of the
+ * row zebra wrote. What it told before the route was there is read behind it.
  */
 static void old_row_told_late(void)
 {
@@ -295,6 +496,7 @@ static void old_row_told_late(void)
 	for (unsigned int i = 0; i < array_size(states); i++) {
 		clean();
 		peer_route(&mac_a);
+		settle();
 		route(&mac_b);
 		snprintfrr(name, sizeof(name),
 			   "the address is a remote host's, the old row is told %s",
@@ -304,6 +506,7 @@ static void old_row_told_late(void)
 
 		clean();
 		peer_route(&mac_a);
+		settle();
 		route(&mac_a);
 		snprintfrr(name, sizeof(name), "the host is remote now, its old row is told %s",
 			   states[i].name);
@@ -312,6 +515,7 @@ static void old_row_told_late(void)
 
 		clean();
 		peer_route(&mac_a);
+		settle();
 		peer_route(&mac_c);
 		snprintfrr(name, sizeof(name),
 			   "another host of the segment has it, the old row is told %s",
@@ -326,9 +530,516 @@ static void host_answers_here(void)
 {
 	clean();
 	peer_route(&mac_a);
+	settle();
 	route(&mac_b);
 	synchronized_row_told(&mac_a, NUD_REACHABLE);
 	check("the address is a remote host's, a host here answers for it", "local a");
+}
+
+/* ---- more than one address, more than one device ---- */
+
+static struct zebra_evpn *evpn2;
+static struct zebra_l3vni *tenant;
+static struct interface *vx2, *vx3, *svi10, *svi20, *svi30;
+static bool ipv6;
+
+static struct ipaddr host(uint8_t last)
+{
+	struct ipaddr addr = {};
+
+	assert(!str2ipaddr(ipv6 ? "2001:db8::" : "198.51.100.0", &addr));
+	if (ipv6)
+		addr.ipaddr_v6.s6_addr[15] = last;
+	else
+		addr.ipaddr_v4.s_addr |= htonl(last);
+	return addr;
+}
+
+static uint8_t last_of(const struct ipaddr *addr)
+{
+	return IS_IPADDR_V4(addr) ? ntohl(addr->ipaddr_v4.s_addr) & 0xff
+				  : addr->ipaddr_v6.s6_addr[15];
+}
+
+static int row_cmp(const void *a, const void *b)
+{
+	const struct kernel_row *x = a, *y = b;
+	int ret = numcmp(y->there, x->there);
+
+	if (!ret && x->there)
+		ret = numcmp(x->ifp->ifindex, y->ifp->ifindex);
+	return ret ? ret : numcmp(last_of(&x->ip), last_of(&y->ip));
+}
+
+/* All rows the kernel has are the ones wanted: device, last part of the address, whose, MAC */
+static void rows(const char *name, const char *want)
+{
+	static const char *const whose[] = { "nobody", "host", "remote", "sync" };
+	char buf[512] = "";
+	bool ok;
+
+	qsort(kernel, array_size(kernel), sizeof(kernel[0]), row_cmp);
+	for (unsigned int i = 0; i < array_size(kernel) && kernel[i].there; i++)
+		csnprintfrr(buf, sizeof(buf), "%s%s %u %s %c%s", i ? ", " : "",
+			    kernel[i].ifp->name, last_of(&kernel[i].ip),
+			    whose[kernel[i].row.whose], 'a' + kernel[i].row.mac.octet[5] - 0x0a,
+			    kernel[i].row.router ? " router" : "");
+	ok = !strcmp(buf, want);
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  kernel: %s\n  wanted: %s\n", buf, want);
+		failed = 1;
+	}
+}
+
+static void route_in(struct zebra_evpn *zevpn, uint8_t last, const struct ethaddr *mac,
+		     uint8_t flags)
+{
+	const struct ipaddr addr = host(last);
+	struct ipaddr node = vtep(8);
+
+	zebra_evpn_rem_macip_add(zevpn->vni, mac, IPADDRSZ(&addr), &addr, flags, 0, ++sequence,
+				 &node, zero_esi, &node, 1);
+}
+
+static void route_ends(struct zebra_evpn *zevpn, uint8_t last, const struct ethaddr *mac)
+{
+	const struct ipaddr addr = host(last);
+	struct ipaddr node = vtep(8);
+
+	zebra_evpn_rem_macip_del(zevpn->vni, mac, IPADDRSZ(&addr), &addr, &node, 1);
+}
+
+/* A route of the tenant's has the next hop, or no more */
+static void next_hop(uint8_t last, const struct ethaddr *mac, bool there)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct evpn_nh_holder holder = { .vrf_id = VRF_DEFAULT };
+	const struct ipaddr addr = host(last);
+
+	str2prefix("10.9.0.0/24", &holder.p);
+	zvrf->l3vni = tenant->vni;
+	if (there)
+		zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, mac, &addr, &holder, 1);
+	else
+		zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, &addr, &holder);
+	zvrf->l3vni = 0;
+}
+
+static void peer_has(uint8_t last, const struct ethaddr *mac)
+{
+	ip = host(last);
+	peer_route(mac);
+}
+
+/* The kernel has a row that zebra did not ask for, and tells of it */
+static void kernel_has(const struct interface *ifp, uint8_t last, enum zneigh_whose whose,
+		       const struct ethaddr *mac, uint16_t state)
+{
+	const struct zneigh_row row = {
+		.whose = whose,
+		.synced = whose == ZNEIGH_SYNC,
+		.state = state,
+		.mac = *mac,
+	};
+	const struct ipaddr addr = host(last);
+
+	kernel_put(ifp->ifindex, &addr, row);
+	row_told(ifp, &addr, &row, true);
+}
+
+static void filtering(bool on)
+{
+	struct zebra_l2info_bridge info = { .bridge = { .vlan_aware = on } };
+
+	zebra_l2_bridge_add_update(br, &info);
+}
+
+static void vlan_of(struct interface *vxlan, vni_t vni, vlanid_t vlan)
+{
+	struct zebra_if *zif = vxlan->info;
+	const vlanid_t was = zif->l2info.vxl.vni_info.vni.access_vlan;
+
+	if (was)
+		zebra_evpn_vl_vxl_deref(was, vni, zif);
+	zif->l2info.vxl.vni_info.vni.access_vlan = vlan;
+	zebra_evpn_vl_vxl_ref(vlan, vni, zif);
+	zfdb_br_kick_vlan(br, was);
+	zfdb_dev_kick_device(vxlan);
+}
+
+static struct interface *vxlan_new(const char *name, vni_t vni)
+{
+	struct interface *ifp = dev_new(name, ZEBRA_IF_VXLAN);
+	struct zebra_if *zif = ifp->info;
+
+	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
+	zif->l2info.vxl.vni_info.vni.vni = vni;
+	port_in(ifp);
+	return ifp;
+}
+
+static struct interface *svi_new(const char *name, vlanid_t vlan)
+{
+	struct interface *ifp = dev_new(name, ZEBRA_IF_VLAN);
+	struct zebra_if *zif = ifp->info;
+
+	zif->link = br;
+	zif->link_ifindex = br->ifindex;
+	zif->l2info.vl.vid = vlan;
+	device_told(ifp);
+	return ifp;
+}
+
+static void time_is_over(void)
+{
+	zfdb_look_start(0);
+	settle();
+}
+
+/* Two L2 instances and a tenant, each in a VLAN of its own. The bridge filters */
+static void world(void)
+{
+	vx2 = vxlan_new("vx2", 200);
+	vx3 = vxlan_new("vx3", 301);
+	svi10 = svi_new("svi10", 10);
+	svi20 = svi_new("svi20", 20);
+	svi30 = svi_new("svi30", 30);
+	evpn2 = zebra_evpn_add(200);
+	evpn2->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd200" };
+	zevpn_set_vxlan(evpn2->binding, vx2);
+	tenant = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, 301);
+	tenant->vrf_id = VRF_DEFAULT;
+	zevpn_set_vxlan(tenant->binding, vx3);
+	filtering(true);
+	vlan_of(vx, 100, 10);
+	vlan_of(vx2, 200, 20);
+	vlan_of(vx3, 301, 30);
+	zevpn_set_svi(evpn->binding, svi10);
+	zevpn_set_svi(evpn2->binding, svi20);
+	zevpn_set_svi(tenant->binding, svi30);
+	/* its address is known */
+	tenant->pair.held = true;
+	assert(zl3vni_oper_up(tenant));
+	settle();
+	memset(kernel, 0, sizeof(kernel));
+}
+
+/* The tenant's instance goes to the VLAN and the SVI of the first bridge domain */
+static void tenant_on_svi10(void)
+{
+	vlan_of(vx3, 301, 10);
+	zevpn_set_svi(tenant->binding, svi10);
+	assert(zl3vni_oper_up(tenant));
+}
+
+/* No device changes its state when the bridge begins or ends to filter */
+static void filtering_switches(void)
+{
+	static const char *const on =
+		"svi10 1 remote a, svi10 4 sync c, svi20 2 remote b, svi30 3 remote c";
+	/* of two L2 instances in one bridge domain the first one has it */
+	static const char *const off = "br 1 remote a, br 3 remote c, br 4 sync c";
+
+	route_in(evpn, 1, &mac_a, 0);
+	route_in(evpn2, 2, &mac_b, 0);
+	next_hop(3, &mac_c, true);
+	peer_has(4, &mac_c);
+	settle();
+	rows("three VLANs", on);
+	filtering(false);
+	settle();
+	rows("the bridge ends to filter", off);
+	filtering(true);
+	settle();
+	rows("the bridge begins to filter", on);
+}
+
+/* One address is a host's and a next hop's, on an SVI that both instances have */
+static void shared_svi(void)
+{
+	tenant_on_svi10();
+	route_in(evpn, 1, &mac_a, 0);
+	next_hop(1, &mac_c, true);
+	settle();
+	rows("a host's address becomes a next hop", "svi10 1 remote c");
+	next_hop(1, &mac_c, false);
+	settle();
+	rows("the next hop goes, the host stays", "svi10 1 remote a");
+	route_ends(evpn, 1, &mac_a);
+	next_hop(1, &mac_c, true);
+	route_in(evpn, 1, &mac_a, 0);
+	settle();
+	rows("a next hop's address becomes a host's", "svi10 1 remote c");
+	route_ends(evpn, 1, &mac_a);
+	settle();
+	rows("the host goes, the next hop stays", "svi10 1 remote c");
+	kernel_has(svi10, 2, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	ip = host(2);
+	check("a host is heard on a shared SVI", "local b");
+}
+
+static void gateway_takes(bool lets_go_first)
+{
+	struct zebra_mac *mac;
+
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	peer_has(2, &mac_a);
+	settle();
+	rows(lets_go_first ? "two hosts have a MAC again" : "two hosts have a MAC",
+	     "svi10 1 host a, svi10 2 sync a");
+	mac = zebra_evpn_mac_lookup(evpn, &mac_a);
+	zebra_evpn_neigh_release_mac(evpn, mac);
+	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_IRB);
+	if (lets_go_first) {
+		UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB);
+		settle();
+		rows("a gateway set lets go of it at once", "svi10 1 host a");
+		return;
+	}
+	settle();
+	rows("a gateway set takes it", "");
+	UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB);
+	settle();
+	rows("the set lets go", "");
+}
+
+static void gateway_lets_go_late(void)
+{
+	gateway_takes(false);
+}
+
+static void gateway_lets_go_first(void)
+{
+	gateway_takes(true);
+}
+
+/* zebra and bgpd start again: hosts' routes, "complete", the tenant's routes, the time */
+static char order[5];
+
+static void both_restart(void)
+{
+	char name[128];
+	struct ipaddr addr = host(3);
+	bool kept = true, over = false;
+
+	zrouter.graceful_restart = true;
+	kernel_has(svi10, 1, ZNEIGH_REMOTE, &mac_a, NUD_NOARP);
+	kernel_has(svi10, 9, ZNEIGH_REMOTE, &mac_b, NUD_NOARP);
+	kernel_has(svi30, 3, ZNEIGH_REMOTE, &mac_c, NUD_NOARP);
+	settle();
+	for (const char *at = order; *at; at++) {
+		if (*at == 'H')
+			route_in(evpn, 1, &mac_a, 0);
+		else if (*at == 'C')
+			zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
+		else if (*at == 'T')
+			next_hop(3, &mac_c, true);
+		else
+			time_is_over();
+		over |= *at == 'O';
+		settle();
+		if (!over && !kernel_find(svi30->ifindex, &addr))
+			kept = false;
+	}
+	snprintfrr(name, sizeof(name), "both start again, %s, the next hop", order);
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, kept ? "OK" : "failed");
+	if (!kept) {
+		printf("  its row was deleted before the time\n");
+		failed = 1;
+	}
+	snprintfrr(name, sizeof(name), "both start again, %s", order);
+	rows(name, "svi10 1 remote a, svi30 3 remote c");
+}
+
+/* The kernel takes all rows of the device */
+static void rows_go(const struct interface *ifp)
+{
+	for (unsigned int i = 0; i < array_size(kernel); i++)
+		if (kernel[i].there && kernel[i].ifp == ifp)
+			kernel_drop(&kernel[i]);
+}
+
+static void svi_in_vrf(struct vrf *vrf, bool deletes_first)
+{
+	const bool was_up = zebra_vxlan_svi_l3vni_up(svi10);
+
+	if (deletes_first)
+		rows_go(svi10);
+	else
+		for (unsigned int i = 0; i < array_size(kernel); i++)
+			if (kernel[i].there && kernel[i].ifp == svi10)
+				kernel[i].there = false;
+	svi10->vrf = vrf;
+	zebra_vxlan_svi_vrf_changed(svi10, was_up);
+	for (uint8_t last = 1; !deletes_first && last <= 3; last++) {
+		const struct zneigh_row row = {
+			.whose = ZNEIGH_REMOTE,
+			.state = NUD_NOARP,
+			.mac = last == 1 ? mac_a : mac_c,
+		};
+		const struct ipaddr addr = host(last);
+
+		row_told(svi10, &addr, &row, false);
+	}
+	settle();
+}
+
+static void svi_moves(void)
+{
+	struct vrf *red = vrf_get(7, "red"), *home = svi10->vrf;
+
+	tenant_on_svi10();
+	route_in(evpn, 1, &mac_a, 0);
+	next_hop(3, &mac_c, true);
+	settle();
+	rows("an SVI of both", "svi10 1 remote a, svi10 3 remote c");
+	for (unsigned int i = 0; i < 2; i++) {
+		svi_in_vrf(red, !i);
+		rows(i ? "another VRF, heard before the deletes"
+		       : "another VRF, heard behind the deletes",
+		     "svi10 1 remote a");
+		svi_in_vrf(home, !i);
+		rows(i ? "back again, heard before the deletes" : "back, heard behind the deletes",
+		     "svi10 1 remote a, svi10 3 remote c");
+	}
+}
+
+/* The device ends with a write out, and another one gets its number */
+static void index_again(void)
+{
+	unsigned int before;
+
+	route_in(evpn, 1, &mac_a, 0);
+	work();
+	svi10->flags = 0;
+	zevpn_set_svi(evpn->binding, NULL);
+	{
+		struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+		dplane_ctx_set_op(ctx, DPLANE_OP_INTF_DELETE);
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+		dplane_ctx_set_ifname(ctx, svi10->name);
+		dplane_ctx_set_ifindex(ctx, svi10->ifindex);
+		dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+		zevpn_dev_intake(ctx);
+		dplane_ctx_fini(&ctx);
+	}
+	((struct zebra_if *)svi10->info)->l2info.vl.vid = 40;
+	device_told(svi10);
+	answer_all();
+	memset(kernel, 0, sizeof(kernel));
+	before = neigh_operations;
+	settle();
+	printf("%s, a late answer for a device that ended asks for nothing: %s\n",
+	       ipv6 ? "IPv6" : "IPv4", before == neigh_operations ? "OK" : "failed");
+	if (before != neigh_operations)
+		failed = 1;
+	rows("the new device has the number of the old one", "");
+}
+
+/* A synchronized row is told while the route of a remote host is on its way to the kernel */
+static void old_row_and_route(void)
+{
+	static const char *const names[] = { "before the write is sent", "while it is out",
+					     "behind it" };
+	char name[128];
+
+	for (unsigned int i = 0; i < array_size(names); i++) {
+		const struct zneigh_row old = {
+			.whose = ZNEIGH_SYNC,
+			.synced = true,
+			.state = NUD_PROBE,
+			.mac = mac_a,
+		};
+		const struct ipaddr addr = host(i + 1);
+
+		peer_has(i + 1, &mac_a);
+		settle();
+		route_in(evpn, i + 1, &mac_b, 0);
+		if (i > 0)
+			work();
+		if (i > 1)
+			answer_all();
+		row_told(svi10, &addr, &old, true);
+		settle();
+		snprintfrr(name, sizeof(name), "the old row is told %s", names[i]);
+		check(name, "remote b");
+	}
+	rows("the kernel has the remote host",
+	     "svi10 1 remote b, svi10 2 remote b, svi10 3 remote b");
+}
+
+/* Each change of one entry brings the row to it, whatever the kernel had */
+static void one_entry(void)
+{
+	const struct ipaddr addr = host(1);
+	struct zebra_neigh *n;
+
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_STALE);
+	settle();
+	rows("a host of the kernel's own", "svi10 1 host b");
+	peer_has(1, &mac_b);
+	settle();
+	rows("a peer of the segment has it", "svi10 1 sync b");
+	route_in(evpn, 1, &mac_a, 0);
+	settle();
+	rows("it moves to another node", "svi10 1 remote a");
+	n = zebra_evpn_neigh_lookup(evpn, &addr);
+	rows_go(svi10);
+	settle();
+	rows("somebody deletes the row", "svi10 1 remote a");
+	zebra_vrf_get_evpn()->dad_freeze = true;
+	n->dad_duplicate = true;
+	zebra_evpn_neigh_dad_policy(evpn, n, false);
+	settle();
+	rows("it is frozen", "");
+	zebra_evpn_neigh_dad_release(evpn, n);
+	settle();
+	rows("it is let go", "svi10 1 remote a");
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
+	settle();
+	check("a host here has the address", "local c");
+	rows("the host's row is the kernel's", "svi10 1 host c");
+}
+
+/* What one case leaves is not there for the next one */
+static void alone(void (*walk)(void))
+{
+	pid_t pid = fork();
+	int status = 0;
+
+	assert(pid >= 0);
+	if (!pid) {
+		failed = 0;
+		world();
+		walk();
+		_exit(failed);
+	}
+	assert(waitpid(pid, &status, 0) == pid);
+	if (!WIFEXITED(status)) {
+		printf("%s, a case ends early: failed\n", ipv6 ? "IPv6" : "IPv4");
+		failed = 1;
+	} else if (WEXITSTATUS(status)) {
+		failed = 1;
+	}
+}
+
+/* Every order of the letters that are left, behind the n there are */
+static void orders(const char *letters, unsigned int n)
+{
+	if (n == strlen(letters)) {
+		alone(both_restart);
+		return;
+	}
+	order[n + 1] = 0;
+	for (const char *at = letters; *at; at++) {
+		order[n] = 0;
+		if (strchr(order, *at))
+			continue;
+		order[n] = *at;
+		orders(letters, n + 1);
+	}
 }
 
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
@@ -366,7 +1077,7 @@ int main(int argc, char **argv)
 	zevpn_domain_select(zvrf);
 	br = dev_new("br", ZEBRA_IF_BRIDGE);
 	zebra_l2_bridge_if_add(br);
-	dev_told(br);
+	device_told(br);
 	bond = dev_new("bond1", ZEBRA_IF_BOND);
 	port_in(bond);
 	vx = dev_new("vx", ZEBRA_IF_VXLAN);
@@ -386,6 +1097,22 @@ int main(int argc, char **argv)
 		host_of_the_segment();
 		old_row_told_late();
 		host_answers_here();
+	}
+	clean();
+	settle();
+	memset(kernel, 0, sizeof(kernel));
+
+	for (unsigned int i = 0; i < 2; i++) {
+		ipv6 = i;
+		alone(one_entry);
+		alone(filtering_switches);
+		alone(shared_svi);
+		alone(gateway_lets_go_late);
+		alone(gateway_lets_go_first);
+		alone(svi_moves);
+		alone(index_again);
+		alone(old_row_and_route);
+		orders("HCTO", 0);
 	}
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
