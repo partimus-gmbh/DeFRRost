@@ -1869,6 +1869,16 @@ tests_bgpd_test_bgp_gr_table_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_gr_table_SOURCES = tests/bgpd/test_bgp_gr_table.c
 EXTRA_DIST += tests/bgpd/test_bgp_gr_table.py
 
+# the EVPN wait while commits move it: every order of events of two instances
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_gr_wait_moves
+endif
+tests_bgpd_test_bgp_gr_wait_moves_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_gr_wait_moves_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_gr_wait_moves_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_wait_moves_SOURCES = tests/bgpd/test_bgp_gr_wait_moves.c
+EXTRA_DIST += tests/bgpd/test_bgp_gr_wait_moves.py
+
 # what zebra hears of a graceful restart
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_gr_words
