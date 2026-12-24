@@ -9,7 +9,12 @@
 
 #include <errno.h>
 
+#include "lib/memory.h"
+
+#include "zebra/rib.h"
 #include "zebra/zebra_evpn_fdb_br.h"
+
+DEFINE_MTYPE_STATIC(ZEBRA, ZFDB_BR, "EVPN FDB row of a bridge");
 
 /* ---- the wish ---- */
 
@@ -543,12 +548,15 @@ unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish 
 
 /* ---- the object ---- */
 
+static bool wants_row(const struct zfdb_br_wish *wish)
+{
+	return wish->want == ZFDB_BR_NET || wish->want == ZFDB_BR_ACCESS;
+}
+
 /* No object is needed any more, if nothing has changed meanwhile */
 static bool obj_ends(const struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
 {
-	bool wants_row = obj->sent.want == ZFDB_BR_NET || obj->sent.want == ZFDB_BR_ACCESS;
-
-	if (ev->keep || obj->unlearn || wants_row)
+	if (ev->keep || obj->unlearn || wants_row(&obj->sent))
 		return false;
 	return obj->sent.want == ZFDB_BR_HOST || ev->result.outcome != ZFDB_BR_STANDS;
 }
@@ -676,4 +684,152 @@ bool zfdb_br_keys_overlap(const struct zfdb_key *a, const struct zfdb_key *b)
 	return a->ifindex == b->ifindex && a->incarnation == b->incarnation &&
 	       !memcmp(&a->mac, &b->mac, sizeof(a->mac)) &&
 	       (a->vlan == b->vlan || !a->vlan || !b->vlan);
+}
+
+/* ---- the table ---- */
+
+struct br_entry {
+	struct zfdb_entry entry;
+	struct zfdb_br_obj obj;
+};
+
+static struct zfdb_br_obj *br_obj(struct zfdb_entry *entry)
+{
+	return &container_of(entry, struct br_entry, entry)->obj;
+}
+
+static const struct zfdb_br_calls *br_calls(const struct zfdb_table *table)
+{
+	return container_of(table->calls, struct zfdb_br_calls, base);
+}
+
+static struct zfdb_entry *br_make(void)
+{
+	struct br_entry *br = XCALLOC(MTYPE_ZFDB_BR, sizeof(*br));
+
+	br->entry.obj = &br->obj.base;
+	return &br->entry;
+}
+
+static void br_free(struct zfdb_entry *entry)
+{
+	struct br_entry *br = container_of(entry, struct br_entry, entry);
+
+	XFREE(MTYPE_ZFDB_BR, br);
+}
+
+static void br_step(struct zfdb_entry *entry, const struct zfdb_event *ev, struct zfdb_do *todo)
+{
+	struct zfdb_br_event plain = {};
+
+	/* those made below come with what there is beside the common part */
+	if (ev->kind == ZFDB_EV_SEND || ev->kind == ZFDB_EV_STOP || ev->kind == ZFDB_EV_ANSWER) {
+		*container_of(todo, struct zfdb_br_do, base) =
+			zfdb_br_step(br_obj(entry), container_of(ev, struct zfdb_br_event, base));
+		return;
+	}
+	/* no read follows from the others: they settle nothing, or the bridge has ended */
+	plain.base = *ev;
+	*todo = zfdb_br_step(br_obj(entry), &plain).base;
+}
+
+static void br_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind)
+{
+	const struct zfdb_br_calls *calls = br_calls(table);
+	const struct zfdb_br_obj *obj = br_obj(entry);
+	const struct zfdb_key key = entry->key;
+	struct zfdb_br_event ev = { .kind = kind };
+	struct zfdb_br_do todo;
+
+	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
+		calls->wish(table->arg, &key, &obj->told, &ev);
+	if (!zfdb_table_step(table, entry, &ev.base, &todo.base))
+		entry = NULL;
+	if (entry && todo.send)
+		zfdb_table_queued(table, entry, calls->send(table->arg, &key, &todo));
+	if (todo.read)
+		calls->read(table->arg, &key);
+}
+
+static const struct zfdb_kind br_kind = {
+	.make = br_make,
+	.free = br_free,
+	.step = br_step,
+	.send = br_send,
+	.waits = true,
+};
+
+void zfdb_br_table_init(struct zfdb_table *table, const struct zfdb_br_calls *calls, void *arg)
+{
+	zfdb_table_setup(table, &br_kind, &calls->base, arg);
+}
+
+void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key, ifindex_t unlearn,
+			bool read_again)
+{
+	struct zfdb_entry *entry = zfdb_table_kicked(table, key);
+
+	if (!entry)
+		return;
+	/* due or out now: both wait for the next sending, or for the end of what is open */
+	if (unlearn)
+		br_obj(entry)->unlearn = unlearn;
+	br_obj(entry)->read_again |= read_again;
+	table->calls->wake(table->arg);
+}
+
+void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key, uint32_t request,
+			  const struct zfdb_br_result *result)
+{
+	const struct zfdb_br_calls *calls = br_calls(table);
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	struct zfdb_br_event ev = {
+		.kind = ZFDB_EV_ANSWER,
+		.request = request,
+		.result = *result,
+	};
+	struct zfdb_br_wish sent;
+	struct zfdb_br_do todo;
+
+	if (!entry)
+		return;
+	sent = br_obj(entry)->sent;
+	/* it is a walk over the L3 instances, and a wished row keeps its object anyway */
+	ev.keep = !wants_row(&sent) && calls->keep(table->arg, key);
+	zfdb_table_step(table, entry, &ev.base, &todo.base);
+	if (!todo.answered)
+		return;
+	zfdb_table_answered(table);
+	if (result->outcome == ZFDB_BR_REFUSED && result->err &&
+	    zfdb_table_refused(table, result->err))
+		calls->refused(table->arg, key, &sent, result->err);
+	if (todo.read)
+		calls->read(table->arg, key);
+	/* the last: it changes the tables, and the key may be kicked */
+	if (todo.host_ends)
+		calls->host_ends(table->arg, key, sent.port);
+}
+
+const struct zfdb_br_obj *zfdb_br_table_find(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+
+	return entry ? br_obj(entry) : NULL;
+}
+
+struct zfdb_br_known zfdb_br_table_known(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	const struct zfdb_br_obj *obj = zfdb_br_table_find(table, key), *vlan0 = NULL;
+	struct zfdb_key all = *key;
+
+	if (key->vlan) {
+		all.vlan = 0;
+		vlan0 = zfdb_br_table_find(table, &all);
+	}
+	return (struct zfdb_br_known){
+		.out = obj && obj->state == ZFDB_OUT ? &obj->sent : NULL,
+		.out_vlan0 = vlan0 && vlan0->state == ZFDB_OUT ? &vlan0->sent : NULL,
+		.object = obj,
+		.unsettled = obj && obj->state != ZFDB_SETTLED,
+	};
 }

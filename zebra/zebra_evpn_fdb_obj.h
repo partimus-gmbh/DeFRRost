@@ -232,6 +232,8 @@ extern void zfdb_table_kick_vni(struct zfdb_table *table, ifindex_t ifindex, int
 				uint32_t vni);
 /* A kick, and the operation is sent now: something else goes behind it */
 extern void zfdb_table_write(struct zfdb_table *table, const struct zfdb_key *key);
+/* The operation of the key is sent now if it is due, else nothing: another table's goes behind it */
+extern void zfdb_table_send_key(struct zfdb_table *table, const struct zfdb_key *key);
 /* Send all that is due */
 extern void zfdb_table_send_due(struct zfdb_table *table);
 /* The timer: send what has been on hold for long enough, the oldest first */

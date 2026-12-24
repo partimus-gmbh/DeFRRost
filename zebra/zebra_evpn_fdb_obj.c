@@ -335,6 +335,16 @@ void zfdb_table_kick_vni(struct zfdb_table *table, ifindex_t ifindex, int64_t in
 	}
 }
 
+void zfdb_table_send_key(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+
+	if (!entry || entry->obj->state != ZFDB_DUE)
+		return;
+	table->kind->send(table, entry, ZFDB_EV_SEND);
+	table_wake_at(table);
+}
+
 void zfdb_table_send_due(struct zfdb_table *table)
 {
 	struct zfdb_entry *entry;

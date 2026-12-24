@@ -2535,6 +2535,225 @@ static void test_overlap(void)
 	check("operation: one without a VLAN meets those of its MAC in every VLAN", ok);
 }
 
+/* ---- the table of the rows ---- */
+
+/* What the table asks for, in words, and what it is told */
+static char asked[256];
+static struct zfdb_br_event tab_send;
+static uint32_t tab_request;
+static bool tab_keep;
+static unsigned int tab_keep_asked;
+static int64_t tab_now;
+
+static void ask(const char *what, const struct zfdb_key *key, int more)
+{
+	size_t len = strlen(asked);
+
+	snprintfrr(asked + len, sizeof(asked) - len, "%s %u/%u %d, ", what, key->vlan,
+		   key->mac.octet[5], more);
+}
+
+static bool asked_is(const char *what)
+{
+	bool same = !strcmp(asked, what);
+
+	if (!same)
+		printf("\"%s\", wanted \"%s\"\n", asked, what);
+	asked[0] = '\0';
+	return same;
+}
+
+static int64_t tab_call_now(void *arg)
+{
+	return tab_now;
+}
+
+static bool tab_call_lives(void *arg, ifindex_t ifindex, int64_t incarnation)
+{
+	return incarnation == 1;
+}
+
+static void tab_call_forget(void *arg, uint32_t request)
+{
+}
+
+/* the table has asked to be sent */
+static bool tab_woken;
+
+static void tab_call_wake(void *arg)
+{
+	tab_woken = true;
+}
+
+static void tab_call_wake_at(void *arg, int64_t when)
+{
+}
+
+static void tab_call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
+			  struct zfdb_br_event *ev)
+{
+	ev->wish = tab_send.wish;
+	ev->asleep = tab_send.asleep;
+	ev->port_lives = true;
+}
+
+static uint32_t tab_call_send(void *arg, const struct zfdb_key *key, struct zfdb_br_do *todo)
+{
+	ask("send", key, todo->op.unlearn);
+	return ++tab_request;
+}
+
+static bool tab_call_keep(void *arg, const struct zfdb_key *key)
+{
+	tab_keep_asked++;
+	return tab_keep;
+}
+
+static void tab_call_read(void *arg, const struct zfdb_key *key)
+{
+	ask("read", key, 0);
+}
+
+static void tab_call_host_ends(void *arg, const struct zfdb_key *key, ifindex_t port)
+{
+	ask("ends", key, port);
+	/* as zebra's tables do it */
+	zfdb_br_table_kick(arg, key, 0, false);
+}
+
+static void tab_call_refused(void *arg, const struct zfdb_key *key,
+			     const struct zfdb_br_wish *wish, int err)
+{
+	ask("refused", key, err);
+}
+
+static const struct zfdb_br_calls tab_calls = {
+	.now = tab_call_now,
+	.device_lives = tab_call_lives,
+	.forget = tab_call_forget,
+	.wake = tab_call_wake,
+	.wake_at = tab_call_wake_at,
+	.wish = tab_call_wish,
+	.send = tab_call_send,
+	.keep = tab_call_keep,
+	.read = tab_call_read,
+	.host_ends = tab_call_host_ends,
+	.refused = tab_call_refused,
+};
+
+static void test_table(void)
+{
+	const struct zfdb_br_result stands = { .outcome = ZFDB_BR_STANDS },
+				    no_row = { .outcome = ZFDB_BR_NO_ROW },
+				    refused = { .outcome = ZFDB_BR_REFUSED, .err = ENOSPC },
+				    no_place = { .outcome = ZFDB_BR_NO_PLACE, .err = EPERM };
+	struct zfdb_key a = { .ifindex = BRIDGE, .incarnation = 1, .vlan = 10 }, b, zero;
+	struct zfdb_br_known known;
+	struct zfdb_table table;
+	bool ok = true;
+
+	a.mac.octet[5] = 1;
+	b = a;
+	b.mac.octet[5] = 2;
+	zero = a;
+	zero.vlan = 0;
+	zfdb_br_table_init(&table, &tab_calls, &table);
+
+	/* one at a time: what comes meanwhile waits, and the read for the end of it */
+	tab_send.wish = (struct zfdb_br_wish){ .want = ZFDB_BR_NET, .port = NET, .to = vtep };
+	zfdb_table_kick(&table, &a);
+	zfdb_table_kick(&table, &zero);
+	zfdb_table_kick(&table, &b);
+	zfdb_table_send_due(&table);
+	ok &= asked_is("send 10/1 0, send 0/1 0, send 10/2 0, ");
+	known = zfdb_br_table_known(&table, &a);
+	ok &= known.out && known.out_vlan0 && known.object && known.unsettled;
+	tab_woken = false;
+	zfdb_br_table_kick(&table, &a, PORT_A, true);
+	ok &= tab_woken;
+	zfdb_table_send_due(&table);
+	ok &= asked_is("");
+	zfdb_br_table_answer(&table, &a, 1, &stands);
+	zfdb_table_send_due(&table);
+	ok &= asked_is("send 10/1 1, ");
+	/* a late answer is none */
+	zfdb_br_table_answer(&table, &a, 1, &no_row);
+	ok &= asked_is("");
+	zfdb_br_table_answer(&table, &a, 4, &stands);
+	ok &= asked_is("read 10/1 0, ");
+	known = zfdb_br_table_known(&table, &a);
+	ok &= !known.out && known.out_vlan0 && known.object && !known.unsettled;
+	zfdb_br_table_answer(&table, &zero, 2, &stands);
+	ok &= !zfdb_br_table_known(&table, &a).out_vlan0;
+	check("table: one operation of a key, a port to unlearn and a read behind it", ok);
+
+	/* the first refusal of a kind is told, and tried again behind a pause */
+	zfdb_br_table_answer(&table, &b, 3, &refused);
+	ok = asked_is("refused 10/2 28, ");
+	zfdb_table_kick(&table, &a);
+	zfdb_table_send_due(&table);
+	zfdb_br_table_answer(&table, &a, 5, &refused);
+	ok &= asked_is("send 10/1 0, ");
+	tab_now += ZFDB_PAUSE_MAX;
+	zfdb_table_turn(&table);
+	ok &= asked_is("send 10/2 0, send 10/1 0, ");
+	zfdb_br_table_answer(&table, &b, 6, &stands);
+	zfdb_br_table_answer(&table, &a, 7, &stands);
+	check("table: a refusal is told once and tried again", ok && asked_is(""));
+	check("table: a wished row keeps its object, nobody is asked for a router MAC",
+	      !tab_keep_asked);
+
+	/* a port that takes no row of a host ends it, but not behind a change */
+	tab_send.wish = (struct zfdb_br_wish){ .want = ZFDB_BR_HOST, .port = PORT_B };
+	zfdb_table_kick(&table, &a);
+	zfdb_table_send_due(&table);
+	zfdb_table_kick(&table, &a);
+	zfdb_br_table_answer(&table, &a, 8, &no_place);
+	zfdb_table_send_due(&table);
+	ok = asked_is("send 10/1 0, send 10/1 0, ");
+	zfdb_br_table_answer(&table, &a, 9, &no_place);
+	ok &= asked_is("ends 10/1 2, ");
+	tab_send.wish = (struct zfdb_br_wish){ .want = ZFDB_BR_NONE };
+	zfdb_table_send_due(&table);
+	ok &= asked_is("send 10/1 0, ");
+	/* a router MAC keeps the object */
+	tab_keep = true;
+	zfdb_br_table_answer(&table, &a, 10, &no_row);
+	ok &= !!zfdb_br_table_find(&table, &a);
+	zfdb_table_kick(&table, &a);
+	zfdb_table_send_due(&table);
+	tab_keep = false;
+	zfdb_br_table_kick(&table, &a, 0, false);
+	zfdb_br_table_answer(&table, &a, 11, &no_row);
+	zfdb_table_send_due(&table);
+	zfdb_br_table_kick(&table, &a, 0, true);
+	zfdb_br_table_answer(&table, &a, 12, &no_row);
+	zfdb_table_send_due(&table);
+	ok &= asked_is("send 10/1 0, send 10/1 0, send 10/1 0, ");
+	/* the object ends, and the read is asked for */
+	zfdb_br_table_answer(&table, &a, 13, &no_row);
+	ok &= asked_is("read 10/1 0, ") && !zfdb_br_table_find(&table, &a);
+	known = zfdb_br_table_known(&table, &a);
+	ok &= !known.object && !known.unsettled;
+	check("table: the end of a host and of an object", ok);
+
+	/* a key that falls asleep reads, and the stop sends what is not settled */
+	tab_send.asleep = true;
+	zfdb_br_table_kick(&table, &b, 0, true);
+	zfdb_table_send_due(&table);
+	ok = asked_is("read 10/2 0, ") && zfdb_br_table_find(&table, &b)->asleep;
+	tab_send.asleep = false;
+	zfdb_table_kick(&table, &zero);
+	zfdb_table_send_due(&table);
+	ok &= asked_is("send 0/1 0, ");
+	zfdb_table_stop(&table);
+	ok &= asked_is("send 0/1 0, send 10/2 0, ");
+	zfdb_br_table_kick(&table, &a, PORT_A, true);
+	ok &= !zfdb_br_table_find(&table, &a) && asked_is("");
+	zfdb_table_fini(&table);
+	check("table: asleep, and the stop", ok);
+}
+
 static void check_alone(const char *name, const char *(*all)(void), const unsigned long *size,
 			unsigned long expected)
 {
@@ -2562,6 +2781,7 @@ int main(int argc, char **argv)
 	check_alone("operation: something happens between two of its messages", check_acts,
 		    &op_starts, 1872);
 	test_overlap();
+	test_table();
 	check_alone("wish: every value of what it is made of", check_wishes, &wish_starts, 184320);
 	check_alone("message: every one, operation that is out and place of the MAC", check_heard,
 		    &word_starts, 86400);

@@ -359,7 +359,7 @@ struct zfdb_br_event {
 	bool port_lives;
 	/* asleep for want of a VLAN: the key with the VLAN tells of the MAC now */
 	bool no_vlan;
-	/* answer: a router MAC needs the object */
+	/* answer: a router MAC needs the object, not asked while a row is wished */
 	bool keep;
 	struct zfdb_br_result result;
 };
@@ -384,6 +384,49 @@ extern struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb
 
 /* Whether operations on the two keys may touch one row */
 extern bool zfdb_br_keys_overlap(const struct zfdb_key *a, const struct zfdb_key *b);
+
+/* ---- the table, see zebra_evpn_fdb_obj.h ---- */
+
+struct zfdb_br_calls {
+	union {
+		struct zfdb_calls;
+		struct zfdb_calls base;
+	};
+	/*
+	 * What a sending is made of, from today's tables: the wish, whether the
+	 * key is asleep and why, the VXLAN ports of its instances, and for the
+	 * words what became of the place that was told
+	 */
+	void (*wish)(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
+		     struct zfdb_br_event *send);
+	/* queue the operation with its words: its number, 0 if it could not be queued */
+	uint32_t (*send)(void *arg, const struct zfdb_key *key, struct zfdb_br_do *todo);
+	/* a router MAC needs the object */
+	bool (*keep)(void *arg, const struct zfdb_key *key);
+	/* read the MAC in the bridge: what a read said while the key was open is asked again */
+	void (*read)(void *arg, const struct zfdb_key *key);
+	/* the port takes no row of the host, nor has one: it is gone if zebra still has it there */
+	void (*host_ends)(void *arg, const struct zfdb_key *key, ifindex_t port);
+	/* the first refusal with this errno in the table */
+	void (*refused)(void *arg, const struct zfdb_key *key, const struct zfdb_br_wish *wish,
+			int err);
+};
+
+extern void zfdb_br_table_init(struct zfdb_table *table, const struct zfdb_br_calls *calls,
+			       void *arg);
+/*
+ * A kick with what goes with it: the row has to go from the port unlearn, or
+ * the MAC is to be read again. An object is made if there is none.
+ */
+extern void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *key,
+			       ifindex_t unlearn, bool read_again);
+extern void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key,
+				 uint32_t request, const struct zfdb_br_result *result);
+extern const struct zfdb_br_obj *zfdb_br_table_find(struct zfdb_table *table,
+						    const struct zfdb_key *key);
+/* What the table knows of the key when a word of the kernel is heard */
+extern struct zfdb_br_known zfdb_br_table_known(struct zfdb_table *table,
+						const struct zfdb_key *key);
 
 #ifdef __cplusplus
 }
