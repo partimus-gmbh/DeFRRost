@@ -629,7 +629,6 @@ static struct peer *accepted(struct peer *peer, enum bgp_fsm_status status)
 	peer_xfer_config(incoming, peer);
 	incoming->doppelganger = peer;
 	peer->doppelganger = incoming;
-	bgp_peer_connection_reg_with_nht(incoming->connection);
 	event_cancel(&incoming->connection->t_start);
 	incoming->connection->status = status;
 	zebra_answers();

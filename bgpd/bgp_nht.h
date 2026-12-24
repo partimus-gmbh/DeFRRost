@@ -106,7 +106,8 @@ extern enum bgp_nht_reaction bgp_nht_reaction(const struct bgp_nht_listener *lis
  *   a - afi: AFI_IP or AF_IP6
  *   safi - safi: to check which table nhs are being imported to
  *   p - path for which the nexthop object is being looked up
- *   peer - The BGP peer associated with this NHT
+ *   peer - The neighbor that asks for its own address, with p NULL: it holds
+ *          the entry after it, or none where it has no address to ask for
  *   connected - True if NH MUST be a connected route
  */
 extern int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
@@ -120,17 +121,21 @@ extern int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nextho
  *   p - path structure.
  */
 extern void bgp_unlink_nexthop(struct bgp_path_info *p);
-void bgp_unlink_nexthop_by_peer(struct peer *peer);
-void bgp_replace_nexthop_by_peer(struct peer_connection *from, struct peer_connection *to);
-/**
- * bgp_delete_connected_nexthop() - Reset the 'peer' pointer for a connected
- * nexthop entry. If no paths reference the nexthop, it will be unregistered
- * and freed.
- * ARGUMENTS:
- *   afi - afi: AFI_IP or AF_IP6
- *   peer - Ptr to peer
+
+/*
+ * A neighbor holds the entry of its address: the entry it holds has it in its
+ * list, and nobody finds the one from the other by the address. Asked by
+ * bgp_find_or_add_nexthop() for the neighbor, let go here.
  */
-extern void bgp_delete_connected_nexthop(afi_t afi, struct peer *peer);
+extern void bgp_nht_peer_release(struct peer *peer);
+/* As path_nh_map() for a path: both sides of the reference, NULL for none. Frees no entry. */
+extern void peer_nh_map(struct peer *peer, struct bgp_nexthop_cache *bnc);
+
+/*
+ * Something happened to the neighbor or to the entry it holds: decided by
+ * bgp_peer_nht_step(), remembered, and told to its connections.
+ */
+extern struct bgp_peer_nht_step bgp_peer_nht_event(struct peer *peer, enum bgp_peer_nht_event ev);
 
 /*
  * Cleanup nexthop registration and status information for BGP nexthops
@@ -198,8 +203,6 @@ extern void evaluate_paths(struct bgp_nexthop_cache *bnc);
 
 extern void bgp_nht_ifp_up(struct interface *ifp);
 extern void bgp_nht_ifp_down(struct interface *ifp);
-
-extern void bgp_nht_interface_events(struct peer *peer);
 
 /* called when a path becomes valid or invalid, because of nexthop tracking */
 DECLARE_HOOK(bgp_nht_path_update, (struct bgp *bgp, struct bgp_path_info *pi, bool valid),

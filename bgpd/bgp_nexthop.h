@@ -101,7 +101,11 @@ struct bgp_nexthop_cache {
 #define BGP_NEXTHOP_VALID             (1 << 0)
 #define BGP_NEXTHOP_REGISTERED        (1 << 1)
 #define BGP_NEXTHOP_CONNECTED         (1 << 2)
-#define BGP_NEXTHOP_PEER_NOTIFIED     (1 << 3)
+/*
+ * What the entry asks now is answered: by zebra, or by the state of the
+ * interface it is tracked by. An answer can say that there is no route.
+ */
+#define BGP_NEXTHOP_ANSWERED	      (1 << 3)
 #define BGP_STATIC_ROUTE              (1 << 4)
 #define BGP_STATIC_ROUTE_EXACT_MATCH  (1 << 5)
 #define BGP_NEXTHOP_LABELED_VALID     (1 << 6)
@@ -138,7 +142,8 @@ struct bgp_nexthop_cache {
 
 	struct prefix prefix;
 	struct prefix resolved_prefix;
-	void *nht_info; /* In BGP, peer session */
+	/* the neighbors at this address, each holds the entry (peer->nht_entry) */
+	LIST_HEAD(nht_peer_list, peer) peers;
 	LIST_HEAD(path_list, bgp_path_info) paths;
 	unsigned int path_count;
 	struct bgp *bgp;

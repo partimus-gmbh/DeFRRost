@@ -815,7 +815,8 @@ static void bgp_accept(struct event *event)
 				peer_delete(dynamic_peer);
 				return;
 			}
-			bgp_peer_connection_reg_with_nht(incoming);
+			/* what is known now is only remembered */
+			bgp_peer_nht_sync(dynamic_peer, BGP_PEER_NHT_ATTACHED);
 			bgp_fsm_change_status(incoming, Active);
 			event_cancel(&incoming->t_start);
 
@@ -1001,7 +1002,6 @@ static void bgp_accept(struct event *event)
 			zlog_debug("[Event] Unable to set min/max TTL on peer %s, Continuing",
 				   doppelganger->host);
 
-	bgp_peer_connection_reg_with_nht(incoming);
 	bgp_fsm_change_status(incoming, Active);
 	event_cancel(&incoming->t_start); /* no start timer for an incoming connection */
 
@@ -1029,12 +1029,6 @@ static void bgp_accept(struct event *event)
 		else
 			BGP_EVENT_ADD(incoming, TCP_connection_open);
 	}
-
-	/*
-	 * If we are doing nht for a peer that is v6 LL based
-	 * massage the event system to make things happy
-	 */
-	bgp_nht_interface_events(doppelganger);
 }
 
 /* BGP socket bind. */
