@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpEvpnVrfImport(frrtest.TestMultiOut):
+    program = "./test_bgp_evpn_vrf_import"
+
+
+# The checks in the order the program prints them.
+for check in [
+    "the answer is the table's for every combination",
+    "the router MAC of a copy is the table's, a refusal gives none",
+    "no copy has a router MAC of this node",
+    "a fact of the other route type changes no answer",
+    "every answer is given",
+    "a router MAC of zero is never one of this node",
+    "the step is the table's for every copy and wish",
+    "the copy equals the last wish after every sequence of two",
+    "the same wish again does nothing",
+]:
+    TestBgpEvpnVrfImport.okfail(check)

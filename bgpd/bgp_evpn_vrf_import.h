@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * What an EVPN route may be in an IP-VRF (RFC 9135, RFC 9136), without I/O.
+ *
+ * evpn_vrf_import_judge() says whether a MAC/IP (type 2) or IP prefix
+ * (type 5) route whose route targets match may have a copy in the IP-VRF,
+ * and with which router MAC. evpn_vrf_copy_action() says what to do with
+ * the copy that is there. Nothing is remembered: each event that changes a
+ * fact asks again, and the copy is made equal to the answer.
+ */
+
+#ifndef _FRR_BGP_EVPN_VRF_IMPORT_H
+#define _FRR_BGP_EVPN_VRF_IMPORT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "prefix.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The overlay index of an IP prefix route (RFC 9136 3.2). */
+enum evpn_vrf_import_overlay {
+	EVPN_VRF_IMPORT_OVERLAY_NONE = 0,
+	EVPN_VRF_IMPORT_OVERLAY_GATEWAY,
+	/* said to be a gateway IP, and the address is zero */
+	EVPN_VRF_IMPORT_OVERLAY_GATEWAY_ZERO,
+	EVPN_VRF_IMPORT_OVERLAY_ESI,
+};
+
+#define EVPN_VRF_IMPORT_OVERLAYS (EVPN_VRF_IMPORT_OVERLAY_ESI + 1)
+
+/* What decides about one route in one IP-VRF. All zero: nothing is known. */
+struct evpn_vrf_import_facts {
+	/* a MAC/IP route, else an IP prefix route */
+	bool macip;
+	/* MAC/IP: the IP-VRF takes none (receive strip-symmetric) */
+	bool strips;
+	/* MAC/IP: it carries the site of origin of this node's MAC-VRFs */
+	bool own_site;
+	/* MAC/IP: its Ethernet segment is local here and not in bypass */
+	bool local_segment;
+	/* IP prefix: a route for the VPN table */
+	bool vpn_route;
+	/* the first router MAC community, zero without one */
+	struct ethaddr rmac;
+	/* rmac is the IP-VRF's own or that of an interface of this node */
+	bool own_rmac;
+	/* IP prefix */
+	enum evpn_vrf_import_overlay overlay;
+};
+
+/* The first that applies, in this order. */
+enum evpn_vrf_import_answer {
+	/* a copy, with the router MAC the judge gives */
+	EVPN_VRF_IMPORT = 0,
+	EVPN_VRF_IMPORT_STRIPPED,
+	EVPN_VRF_IMPORT_OWN_SITE,
+	EVPN_VRF_IMPORT_LOCAL_SEGMENT,
+	EVPN_VRF_IMPORT_VPN_ROUTE,
+	EVPN_VRF_IMPORT_OWN_MAC,
+};
+
+#define EVPN_VRF_IMPORT_ANSWERS (EVPN_VRF_IMPORT_OWN_MAC + 1)
+
+/* rmac: the router MAC of the copy, zero for a refusal and for a gateway IP. */
+extern enum evpn_vrf_import_answer evpn_vrf_import_judge(const struct evpn_vrf_import_facts *facts,
+							 struct ethaddr *rmac);
+
+/* The copy of one path in one IP-VRF. */
+enum evpn_vrf_copy_state {
+	/* never made, or reaped */
+	EVPN_VRF_COPY_ABSENT = 0,
+	EVPN_VRF_COPY_LIVE,
+	/* marked for removal, route selection has not reaped it yet */
+	EVPN_VRF_COPY_REMOVED,
+};
+
+#define EVPN_VRF_COPY_STATES (EVPN_VRF_COPY_REMOVED + 1)
+
+enum evpn_vrf_copy_action {
+	EVPN_VRF_COPY_NOTHING = 0,
+	EVPN_VRF_COPY_MAKE,
+	EVPN_VRF_COPY_UPDATE,
+	/* take back the mark, with everything the wanted copy has */
+	EVPN_VRF_COPY_RESTORE,
+	EVPN_VRF_COPY_REMOVE,
+};
+
+/*
+ * wanted: the answer is an import. same: the copy that is there equals the
+ * wanted one, read for a live copy only.
+ */
+extern enum evpn_vrf_copy_action evpn_vrf_copy_action(enum evpn_vrf_copy_state state, bool wanted,
+						      bool same);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _FRR_BGP_EVPN_VRF_IMPORT_H */
