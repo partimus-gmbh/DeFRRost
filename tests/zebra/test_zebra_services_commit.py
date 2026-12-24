@@ -21,6 +21,8 @@ for case in [
     "the domain's setting: one look",
     "the domain's setting goes with a bridge domain: one look",
     "no service in the commit: no look",
+    "half the tenants go with their bridge domains: the others are read for the commit",
+    "three tenants go, their bridge domains stay: each is told",
     "vrf entries without a router: one look",
     "the routers of all entries: one look",
     "two of three change: one look",
@@ -30,6 +32,7 @@ for case in [
     "the next commit leaves the vrf entries alone: no look",
     "two of three routers go with their entries: one look",
     "the last entry goes: one look",
+    "every setting of a router, on its entry's Linux VRF",
 ]:
     TestZebraServicesCommit.okfail(case)
 

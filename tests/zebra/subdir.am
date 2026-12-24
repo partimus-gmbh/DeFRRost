@@ -960,6 +960,7 @@ tests_zebra_test_zebra_services_commit_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=zebra_evpn_services_declare \
 	-Wl,--wrap=zebra_evpn_rcv_settings_reconcile \
 	-Wl,--wrap=zebra_evpn_neigh_arp_nd_reconcile \
+	-Wl,--wrap=yang_dnode_exists -Wl,--wrap=zsvc_bd_tenant_step \
 	-Wl,--wrap=zvs_plan
 tests_zebra_test_zebra_services_commit_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
