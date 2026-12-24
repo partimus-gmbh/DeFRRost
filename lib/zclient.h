@@ -1213,9 +1213,19 @@ extern enum zclient_send_status
 zclient_send_interface_radv_req(struct zclient *zclient, vrf_id_t vrf_id,
 				struct interface *ifp, int enable,
 				uint32_t ra_interval);
+/* What ZEBRA_INTERFACE_SET_PROTODOWN says of a device, as it is on the wire. */
+enum zapi_protodown {
+	ZAPI_PROTODOWN_UP = 0,
+	ZAPI_PROTODOWN_DOWN = 1,
+	/* the client has nothing to do with the device any more: nothing to hold or to free */
+	ZAPI_PROTODOWN_LEAVE = 2,
+};
 extern enum zclient_send_status
 zclient_send_interface_protodown(struct zclient *zclient, vrf_id_t vrf_id,
 				 struct interface *ifp, bool down);
+/* The same with ZAPI_PROTODOWN_LEAVE, for a device that can be gone already. */
+extern enum zclient_send_status zclient_send_interface_protodown_leave(struct zclient *zclient,
+								       ifindex_t ifindex);
 
 /* Send redistribute command to zebra daemon. Do not update zclient state. */
 extern enum zclient_send_status

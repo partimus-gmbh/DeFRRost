@@ -1417,6 +1417,43 @@ bool zebra_if_pd_trouble(const struct interface *ifp, char *buf, size_t len)
 	return true;
 }
 
+struct pd_session_end {
+	enum zebra_pd_client who;
+	uint32_t session;
+};
+
+static int if_pd_session_end(struct interface *ifp, void *arg)
+{
+	const struct pd_session_end *end = arg;
+	const struct zebra_if *zif = ifp->info;
+
+	if (zif && zif->pd.client[end->who].ask != ZEBRA_PD_ASK_NONE &&
+	    zif->pd.client[end->who].session == end->session)
+		zebra_if_pd_client(ifp, end->who, ZEBRA_PD_EV_SESSION_END, end->session);
+	return ZNS_WALK_CONTINUE;
+}
+
+/*
+ * A client's session closed: what it asked for ends, also when a new session
+ * of the daemon is there. That one says for itself what it wants. The end of
+ * zebra is no end of a client, the kernel keeps what it holds.
+ */
+static int if_pd_client_close(struct zserv *client)
+{
+	struct pd_session_end end = { .session = client->number };
+
+	if (zebra_router_in_shutdown())
+		return 0;
+	if (client->proto == ZEBRA_ROUTE_VRRP)
+		end.who = ZEBRA_PD_VRRP;
+	else if (client->proto == ZEBRA_ROUTE_SHARP)
+		end.who = ZEBRA_PD_SHARP;
+	else
+		return 0;
+	zebra_ns_ifp_walk_all(if_pd_session_end, &end);
+	return 0;
+}
+
 static void if_protodown_external(struct zebra_if *zif, bool protodown)
 {
 	uint32_t frr = 1u << if_netlink_get_frr_protodown_r_bit();
@@ -4442,6 +4479,7 @@ void zebra_if_init(void)
 	/* Initialize interface and new hook. */
 	hook_register_prio(if_add, 0, if_zebra_new_hook);
 	hook_register_prio(if_del, 0, if_zebra_delete_hook);
+	hook_register(zserv_client_close, if_pd_client_close);
 
 	install_element(VIEW_NODE, &show_interface_cmd);
 	install_element(VIEW_NODE, &show_interface_vrf_all_cmd);
