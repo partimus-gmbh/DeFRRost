@@ -107,6 +107,44 @@ def test_reverse_path_filter(tgen, backup, where, value):
         backup.cmd_raises("sysctl -qw %s=%s" % (path, old))
 
 
+# prints "ready", then [ifindex, value] of the first message about IPv4's
+# rp_filter (RTM_NEWNETCONF with NETCONFA_IFINDEX and NETCONFA_RP_FILTER)
+NETCONF_READER = r"""
+import json, socket, struct
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+s.bind((0, 1 << 23))  # RTNLGRP_IPV4_NETCONF
+s.settimeout(5)
+print("ready", flush=True)
+while True:
+    buf = s.recv(65536)
+    size, kind = struct.unpack_from("=IH", buf)
+    found, at = {}, 20
+    while kind == 80 and at + 4 <= size:
+        alen, attr = struct.unpack_from("=HH", buf, at)
+        found[attr] = struct.unpack_from("=i", buf, at + 4)[0]
+        at += (alen + 3) & ~3
+    if 3 in found:
+        print(json.dumps([found[1], found[3]]), flush=True)
+        break
+"""
+
+
+@pytest.mark.parametrize("where", ["all", "gw4"])
+def test_reverse_path_filter_is_told(backup, where):
+    "The kernel tells a changed value of the device and of all, in a message"
+    path = "net.ipv4.conf.%s.rp_filter" % where
+    index = -1
+    if where != "all":
+        index = int(backup.cmd_raises("cat /sys/class/net/%s/ifindex" % where))
+    reader = backup.popen([sys.executable, "-I", "-S", "-c", NETCONF_READER])
+    assert reader.stdout.readline().split() in (["ready"], [b"ready"])
+    backup.cmd_raises("sysctl -qw %s=2" % path)
+    try:
+        assert json.loads(reader.communicate(timeout=10)[0]) == [index, 2]
+    finally:
+        backup.cmd_raises("sysctl -qw %s=0" % path)
+
+
 @pytest.mark.parametrize("closed", [False, True])
 def test_frame_from_the_fabric(tgen, backup, closed):
     """A leaf that still has the backup as the MAC's VTEP, or floods: the
