@@ -203,10 +203,6 @@ extern void bgp_evpn_type5_dest_deferred(struct bgp *bgp_vrf, afi_t afi, safi_t 
 extern void bgp_evpn_type5_prefix_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
 /* The one without a path: there while zebra or default-originate publishes p. */
 extern void bgp_evpn_type5_unsourced_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
-/* The same for a source without a path that began to publish p. */
-extern void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *source,
-					   const struct prefix *p, const struct attr *src_attr,
-					   afi_t afi, safi_t safi, uint32_t addpath_id);
 /*
  * Every IP prefix route of bgp_vrf is asked again, whatever the modes of its
  * families are: of its unicast paths, of the prefixes of zebra and of
@@ -311,8 +307,6 @@ extern void bgp_evpn_zebra_sync_forget(struct bgp *bgp);
  */
 extern bool bgp_evpn_type5_unsourced_published(struct bgp *bgp_vrf, afi_t afi,
 					       const struct prefix *p);
-/* One of those sources stopped publishing p: the route goes unless the other publishes it. */
-extern void bgp_evpn_type5_unsourced_withdraw(struct bgp *bgp_vrf, const struct prefix *p);
 extern int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 				  struct ipaddr *originator_ip,
 				  vrf_id_t tenant_vrf_id,

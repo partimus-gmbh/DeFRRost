@@ -489,7 +489,7 @@ static void default_originate_apply(struct bgp *bgp_vrf, afi_t afi, bool add)
 		struct prefix p = { .family = afi2family(afi) };
 
 		/* zebra may give the default prefix too (advertise-subnet) */
-		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
+		bgp_evpn_type5_unsourced_ask(bgp_vrf, afi, &p);
 	}
 }
 

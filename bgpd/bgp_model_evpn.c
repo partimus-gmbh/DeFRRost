@@ -2478,7 +2478,7 @@ static void mevpn_subnet_end(struct mevpn_bd *bd, unsigned int i, struct bgp *bg
 
 	darr_remove(bd->subnets, i);
 	if (bgp_vrf)
-		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
+		bgp_evpn_type5_unsourced_ask(bgp_vrf, family2afi(p.family), &p);
 }
 
 /*
@@ -3081,8 +3081,7 @@ void bgp_model_evpn_subnet(const struct zapi_evpn_name *name, const struct prefi
 		*darr_append(bd->subnets) = (struct mevpn_subnet){ .p = *p };
 	/* its L3VNI's add announces it where that comes later */
 	if (bgp_vrf)
-		bgp_evpn_advertise_type5_route(bgp_vrf, NULL, p, NULL, family2afi(p->family),
-					       SAFI_UNICAST, 0);
+		bgp_evpn_type5_unsourced_ask(bgp_vrf, family2afi(p->family), p);
 }
 
 void bgp_model_evpn_subnets_synced(void)

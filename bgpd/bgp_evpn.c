@@ -9556,20 +9556,6 @@ bool bgp_evpn_type5_unsourced_published(struct bgp *bgp_vrf, afi_t afi, const st
 	return p->prefixlen == 0 && evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST);
 }
 
-void bgp_evpn_type5_unsourced_withdraw(struct bgp *bgp_vrf, const struct prefix *p)
-{
-	bgp_evpn_type5_unsourced_ask(bgp_vrf, p->family == AF_INET ? AFI_IP : AFI_IP6, p);
-}
-
-void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *source,
-				    const struct prefix *p, const struct attr *src_attr, afi_t afi,
-				    safi_t safi, uint32_t addpath_id)
-{
-	/* a source with a path is asked by the pass over its destination */
-	assert(!source && !src_attr);
-	bgp_evpn_type5_unsourced_ask(bgp_vrf, afi, p);
-}
-
 void bgp_evpn_zebra_connected(struct bgp *bgp)
 {
 	SET_FLAG(bgp->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
