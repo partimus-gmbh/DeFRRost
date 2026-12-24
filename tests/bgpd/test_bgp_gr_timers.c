@@ -371,6 +371,8 @@ struct tiers {
 	struct bgp_dest *route, *installing;
 	afi_t afi;
 	safi_t safi;
+	/* bgpd itself restarts gracefully (-K), or the instance's startup alone waits */
+	bool daemon;
 };
 
 static struct graceful_restart_info *tiers_info(struct tiers *t)
@@ -392,7 +394,7 @@ static void tiers_reset(struct tiers *t, bool suppress)
 	t->bgp->gr_route_sync_pending = false;
 	t->bgp->gr_multihop_peer_exists = true;
 	COND_FLAG(t->bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING, suppress);
-	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
+	COND_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART, t->daemon);
 	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
 	for (size_t i = 0; i < array_size(peers); i++) {
 		SET_FLAG(peers[i]->flags, PEER_FLAG_GRACEFUL_RESTART);
@@ -478,6 +480,10 @@ static const char *tier_event_wrong(struct tiers *t, bool first_over, bool secon
 		return "the second tier is open again";
 	if (event_is_scheduled(gr_info->t_select_deferral) && gr_info->select_defer_over)
 		return "the first timer runs on";
+	if (CHECK_FLAG(t->direct->af_sflags[t->afi][t->safi], PEER_STATUS_EOR_RECEIVED) &&
+	    CHECK_FLAG(t->multihop->af_sflags[t->afi][t->safi], PEER_STATUS_EOR_RECEIVED) &&
+	    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(t->bgp, t->afi, t->safi))
+		return "every neighbor sent its End-of-RIB and a timer runs on";
 	return NULL;
 }
 
@@ -546,7 +552,9 @@ static void tier_sequences(struct tiers *t, bool suppress)
 			break;
 		}
 	}
-	snprintfrr(line, sizeof(line), "two tiers, %s%s", get_afi_safi_str(t->afi, t->safi, false),
+	snprintfrr(line, sizeof(line), "two tiers, %s%s%s",
+		   get_afi_safi_str(t->afi, t->safi, false),
+		   t->daemon ? "" : ", without a graceful restart of bgpd",
 		   suppress ? ", routes wait for their installation" : "");
 	check(line, !wrongs[0]);
 }
@@ -604,16 +612,14 @@ static void tier_cases(void)
 	own_path(t.bgp, t.route);
 	t.bgp->select_defer_time = 3600;
 
-	t.afi = AFI_IP;
-	t.safi = SAFI_UNICAST;
-	tier_sequences(&t, false);
-	tier_sequences(&t, true);
-	tiers_reset(&t, false);
-	t.afi = AFI_L2VPN;
-	t.safi = SAFI_EVPN;
-	tier_sequences(&t, false);
-	tier_sequences(&t, true);
-	tiers_reset(&t, false);
+	for (int kind = 0; kind < 4; kind++) {
+		t.daemon = kind < 2;
+		t.afi = kind % 2 ? AFI_L2VPN : AFI_IP;
+		t.safi = kind % 2 ? SAFI_EVPN : SAFI_UNICAST;
+		tier_sequences(&t, false);
+		tier_sequences(&t, true);
+		tiers_reset(&t, false);
+	}
 
 	UNSET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
 	bgp_dest_unlock_node(t.route);
