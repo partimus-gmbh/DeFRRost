@@ -264,6 +264,11 @@ struct bgp_gr_due {
 	unsigned int feeds_open;
 	/* and whose word for the neighbors is not given (for the neighbors) */
 	unsigned int feeds_owing;
+	/*
+	 * the neighbors only: zebra has not answered for every selected route, and
+	 * is still waited for. The updates of those routes go behind the answer.
+	 */
+	bool installing;
 	/* zebra only: the instance holds its routes back from zebra */
 	bool held_back;
 	/* zebra only: it was told of the wait, or can be told of it now */
@@ -274,6 +279,8 @@ struct bgp_gr_due {
 };
 
 extern bool bgp_gr_word_due(const struct bgp_gr_due *due);
+/* Whether nothing but the answers of zebra is left. That wait has a time. */
+extern bool bgp_gr_word_waits_for_install(const struct bgp_gr_due *due);
 
 /* Where a word is. */
 enum bgp_gr_word_state {

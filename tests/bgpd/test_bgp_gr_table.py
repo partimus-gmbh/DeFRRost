@@ -34,6 +34,7 @@ CASES = [
     "the daemon restarts",
     "the daemon restarts, an instance that feeds nobody is late",
     "routes held back from zebra",
+    "a leak, and updates behind the installation",
     "COMPLETE past the queue to zebra",
     "a queued route moves behind COMPLETE",
     "an own wait ends without its mark",
@@ -65,6 +66,9 @@ CASES = [
     "the starter sees held updates",
     "a table that ended for nobody gets the role",
     "a word stays in front of what a commit queued",
+    "End-of-RIB does not ask for the installation",
+    "End-of-RIB waits for an installation without a time",
+    "nobody looks after the last answer",
 ]
 
 for case in CASES:

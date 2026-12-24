@@ -358,9 +358,24 @@ static void open_tables_find(struct open_tables *open)
 	}
 }
 
+/*
+ * A route goes into an update when zebra has installed it, so the neighbors
+ * would throw it away behind an End-of-RIB in front of that. The own wait of the
+ * table asks for the answers as well, but copies of routes of other tables come
+ * behind its end. A word that is given is not held again by a later route.
+ */
+static bool install_awaited(const struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	const struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+
+	return BGP_SUPPRESS_FIB_ENABLED(bgp) && gr_info->gr_route_fib_install_pending_cnt &&
+	       gr_info->neighbor_word.state != BGP_GR_WORD_NONE && !gr_info->late_install_over;
+}
+
 static bool word_due(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_hearer hearer,
 		     const struct open_tables *open)
 {
+	struct graceful_restart_info *gr_info = info_of(bgp, afi, safi);
 	struct bgp_gr_due due = {
 		.hearer = hearer,
 		.own_ended = own_ended(bgp, afi, safi),
@@ -369,10 +384,15 @@ static bool word_due(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_hearer
 
 	if (hearer == BGP_GR_NEIGHBORS) {
 		due.feeds_owing = feeds_owing(bgp, afi, safi, open);
+		due.installing = install_awaited(bgp, afi, safi);
+		/* it runs on when the last answer comes, for routes behind that */
+		if (bgp_gr_word_waits_for_install(&due) &&
+		    !event_is_scheduled(gr_info->t_late_install))
+			(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_late_install);
 	} else {
 		/* bgp_zebra_route_install() passes no route on meanwhile, but EVPN's */
 		due.held_back = bgp->main_zebra_update_hold && afi != AFI_L2VPN;
-		due.told = info_of(bgp, afi, safi)->zebra_word.told;
+		due.told = gr_info->zebra_word.told;
 		due.pending_can_go = pending_can_go(bgp, afi, safi);
 		due.complete_can_go = complete_can_go(bgp, afi, safi);
 	}
@@ -410,6 +430,7 @@ static enum zclient_send_status word_step(struct bgp *bgp, afi_t afi, safi_t saf
 	case BGP_GR_ACT_NONE:
 		break;
 	case BGP_GR_ACT_ASK_NEIGHBORS:
+		bgp_gr_timer_cancel(&gr_info->t_late_install);
 		bgp_send_delayed_eor(bgp);
 		/* L2VPN EVPN and the VPN of another instance can wait for this word */
 		bgp_gr_words_ask();
@@ -499,6 +520,8 @@ void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	item_let_go(&info_of(bgp, afi, safi)->own_item);
 	info_of(bgp, afi, safi)->own_served = false;
+	bgp_gr_timer_cancel(&info_of(bgp, afi, safi)->t_late_install);
+	info_of(bgp, afi, safi)->late_install_over = false;
 	(void)word_step(bgp, afi, safi, BGP_GR_NEIGHBORS, BGP_GR_WORD_OPENS, false);
 	if (zebra_has_table(afi, safi)) {
 		(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_OPENS, false);
@@ -520,6 +543,19 @@ void bgp_gr_words_selected(struct bgp *bgp, afi_t afi, safi_t safi)
 	/* one that is not complete yet gets its mark when it is */
 	if (info_of(bgp, afi, safi)->route_sync_tier2)
 		own_mark_put(bgp, afi, safi);
+}
+
+void bgp_gr_words_installed(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	/* without a restart this comes with each route */
+	if (info_of(bgp, afi, safi)->neighbor_word.state != BGP_GR_WORD_NONE)
+		bgp_gr_words_ask();
+}
+
+void bgp_gr_words_install_over(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	info_of(bgp, afi, safi)->late_install_over = true;
+	bgp_gr_words_ask();
 }
 
 static void relation_ends(struct bgp *bgp)

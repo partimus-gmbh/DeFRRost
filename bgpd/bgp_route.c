@@ -5075,6 +5075,9 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 void bgp_gr_installation_wait_over(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	bgp_gr_table_go_on(bgp, afi, safi, true);
+	/* the neighbors have waited for them as well */
+	if (bgp->gr_info[afi][safi].route_sync_tier2)
+		bgp_gr_words_install_over(bgp, afi, safi);
 }
 
 /*
@@ -5179,6 +5182,7 @@ void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest)
 	 */
 	if (bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt)
 		return;
+	bgp_gr_words_installed(bgp, afi, safi);
 	if (event_is_scheduled(bgp->gr_info[afi][safi].t_fib_install) ||
 	    (bgp->gr_info[afi][safi].select_defer_over && !bgp->gr_info[afi][safi].gr_deferred &&
 	     bgp->gr_route_sync_pending)) {

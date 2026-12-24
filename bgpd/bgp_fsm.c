@@ -100,6 +100,7 @@ static void bgp_holdtime_timer(struct event *event);
 static void bgp_delayopen_timer(struct event *event);
 static void bgp_graceful_deferral_timer_expire(struct event *event);
 static void bgp_gr_fib_install_timer_expire(struct event *event);
+static void bgp_gr_late_install_timer_expire(struct event *event);
 static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool second);
 
 bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
@@ -1038,6 +1039,9 @@ bool bgp_gr_timer_start(struct bgp *bgp, afi_t afi, safi_t safi, struct event **
 	else if (timer == &gr_info->t_fib_install)
 		event_add_timer(bm->master, bgp_gr_fib_install_timer_expire, info,
 				bgp->select_defer_time, timer);
+	else if (timer == &gr_info->t_late_install)
+		event_add_timer(bm->master, bgp_gr_late_install_timer_expire, info,
+				bgp->select_defer_time, timer);
 	else
 		event_add_timer(bm->master, bgp_graceful_deferral_timer_expire, info,
 				bgp->select_defer_time, timer);
@@ -1051,6 +1055,7 @@ void bgp_gr_info_timers_cancel(struct graceful_restart_info *gr_info)
 	bgp_gr_timer_cancel(&gr_info->t_select_deferral_tier2);
 	bgp_gr_timer_cancel(&gr_info->t_fib_install);
 	bgp_gr_timer_cancel(&gr_info->t_route_select);
+	bgp_gr_timer_cancel(&gr_info->t_late_install);
 }
 
 /* The wait for the End-of-RIBs of the multihop neighbors, bounded by a timer. */
@@ -1112,6 +1117,22 @@ static void bgp_gr_fib_install_timer_expire(struct event *event)
 			   bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt,
 			   get_afi_safi_str(afi, safi, false));
 	bgp_gr_installation_wait_over(bgp, afi, safi);
+}
+
+/* The same for the End-of-RIB of a table whose own wait has ended. */
+static void bgp_gr_late_install_timer_expire(struct event *event)
+{
+	struct afi_safi_info *info = EVENT_ARG(event);
+	struct bgp *bgp = info->bgp;
+	afi_t afi = info->afi;
+	safi_t safi = info->safi;
+
+	XFREE(MTYPE_TMP, info);
+	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+		zlog_debug("%s: End-of-RIB of %s goes without %u answers of zebra",
+			   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
+			   bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt);
+	bgp_gr_words_install_over(bgp, afi, safi);
 }
 
 static bool bgp_update_delay_applicable(struct bgp *bgp)

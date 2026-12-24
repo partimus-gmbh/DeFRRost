@@ -509,6 +509,13 @@ struct graceful_restart_info {
 	/* the mark behind the last selection, and that it had its turn */
 	struct bgp_gr_item *own_item;
 	bool own_served;
+	/*
+	 * End-of-RIB waits for the installation of routes that were selected
+	 * behind the own wait of the table, once and for so long. zebra did not
+	 * answer in that time, or not in that of t_fib_install.
+	 */
+	struct event *t_late_install;
+	bool late_install_over;
 };
 
 enum global_mode {

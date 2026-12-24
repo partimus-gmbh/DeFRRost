@@ -48,6 +48,11 @@ extern void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi);
 /* What a table deferred is selected. Its copies stand in the queues of others. */
 extern void bgp_gr_words_selected(struct bgp *bgp, afi_t afi, safi_t safi);
 
+/* zebra answered for the last route of a table that it installs. */
+extern void bgp_gr_words_installed(struct bgp *bgp, afi_t afi, safi_t safi);
+/* It did not in time: End-of-RIB of this wait goes without it. */
+extern void bgp_gr_words_install_over(struct bgp *bgp, afi_t afi, safi_t safi);
+
 /* zebra has a record of bgp from now on. Before the first route goes there. */
 extern void bgp_gr_relation_begins(struct bgp *bgp);
 /* zebra has none any more: nothing that it was told of bgp counts. */

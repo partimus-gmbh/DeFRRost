@@ -88,6 +88,7 @@ static void word_due_table(void)
 	bool ok = true;
 
 	for (unsigned int bits = 0; bits < 256; bits++) {
+		const bool said = (bits & (1 | 2 | 4)) == 1;
 		struct bgp_gr_due due = {
 			.hearer = BGP_GR_ZEBRA,
 			.own_ended = bits & 1,
@@ -97,12 +98,15 @@ static void word_due_table(void)
 			.told = bits & 16,
 			.pending_can_go = bits & 32,
 			.complete_can_go = bits & 64,
+			.installing = bits & 128,
 		};
 
 		ok &= bgp_gr_word_due(&due) ==
 		      ((bits & (1 | 2 | 8 | 64)) == (1 | 64) && (bits & (16 | 32)) != 32);
+		ok &= !bgp_gr_word_waits_for_install(&due);
 		due.hearer = BGP_GR_NEIGHBORS;
-		ok &= bgp_gr_word_due(&due) == ((bits & (1 | 2 | 4)) == 1);
+		ok &= bgp_gr_word_due(&due) == (said && !(bits & 128));
+		ok &= bgp_gr_word_waits_for_install(&due) == (said && (bits & 128));
 	}
 	result("when a word is due", ok);
 }
@@ -313,12 +317,16 @@ struct table_state {
 	uint8_t mark_served : 1, mark : 1, told : 1, pending_late : 1;
 	uint8_t said : 1, first_ended : 1, second_ended : 1, timed_out : 1;
 	uint8_t zword : 2, nword : 2;
+	/* the timer of its own wait for zebra's answers, that of its End-of-RIB */
+	uint8_t install_run : 1, late_run : 1, late_over : 1;
 };
 
 struct item_info {
 	uint8_t state : 3, in_wait : 1, nh_open : 1;
 	/* made by a commit when the word of its table was given: to zebra, to the neighbors */
 	uint8_t late_zebra : 1, late_neighbors : 1;
+	/* selected, and no update has it before zebra answers */
+	uint8_t installing : 1;
 };
 
 struct model {
@@ -360,8 +368,12 @@ enum event_kind {
 	/* by item */
 	EV_RECEIVE = EV_SENDER + TABS,
 	EV_NEXT_HOP = EV_RECEIVE + ITEMS,
+	EV_INSTALLED = EV_NEXT_HOP + ITEMS,
+	/* by table again: zebra did not answer in time */
+	EV_OWN_INSTALL = EV_INSTALLED + ITEMS,
+	EV_LATE_INSTALL = EV_OWN_INSTALL + TABS,
 	/* what disturbs, each takes one of the budget */
-	EV_BREAK = EV_NEXT_HOP + ITEMS,
+	EV_BREAK = EV_LATE_INSTALL + TABS,
 	EV_SEND_FAILS,
 	EV_VRF_NUMBER,
 	EV_IMPORT,
@@ -408,6 +420,9 @@ enum fault {
 	F_ASKED_BEFORE_MARK,
 	F_ROLE_LEAVES_ENDED,
 	F_COMMIT_LEAVES_WORDS,
+	F_INSTALL_NOT_ASKED,
+	F_INSTALL_WITHOUT_TIME,
+	F_NO_PASS_INSTALLED,
 	FAULTS
 };
 
@@ -428,6 +443,8 @@ struct world {
 	bool loaded, no_window_end, no_timers;
 	/* the neighbors of B get the EVPN family with the role, not before */
 	bool family_moves;
+	/* a route is advertised when zebra has installed it */
+	bool suppress;
 };
 
 enum { L_RECEIVED, L_NEXT_HOP, L_SELECTED };
@@ -595,6 +612,15 @@ static bool opens(enum bgp_gr_opener opener, enum tab t)
 	return bgp_gr_wait_opens(opener, &wait);
 }
 
+/* a route of the table is selected, and zebra has not answered */
+static bool installing(enum tab t)
+{
+	for (enum item x = 0; x < ITEMS; x++)
+		if (items[x].tab == t && m.x[x].installing)
+			return true;
+	return false;
+}
+
 static bool own_ended(enum tab t)
 {
 	struct bgp_gr_own own = {
@@ -603,7 +629,8 @@ static bool own_ended(enum tab t)
 		.mark_served = m.t[t].mark_served,
 		.can_open = can_open(t),
 		.waits_for_evpn = waits_for_evpn(t),
-		.timer_runs = m.t[t].first_run || m.t[t].second_run || m.t[t].select_run,
+		.timer_runs = m.t[t].first_run || m.t[t].second_run || m.t[t].select_run ||
+			      m.t[t].install_run,
 	};
 
 	if (gone(t))
@@ -703,11 +730,18 @@ static bool word_due(enum tab t, enum bgp_gr_hearer hearer)
 		if (fault == F_WORD_FOR_OWN_WAIT && t != T_EVPN && t != T_VPN)
 			due.feeds_open += m.t[f].nword != BGP_GR_WORD_NONE;
 	}
+	if (hearer == BGP_GR_NEIGHBORS && fault != F_INSTALL_NOT_ASKED) {
+		due.installing = installing(t) && m.t[t].nword != BGP_GR_WORD_NONE &&
+				 !m.t[t].late_over;
+		if (bgp_gr_word_waits_for_install(&due) && fault != F_INSTALL_WITHOUT_TIME)
+			m.t[t].late_run = 1;
+	}
 	return bgp_gr_word_due(&due);
 }
 
 static void step(enum tab t, enum bgp_gr_hearer hearer, enum bgp_gr_word_event event);
 static void go_on(enum tab t, bool walked);
+static void go_on_without(enum tab t, bool walked, bool answers);
 static void walk(enum tab t);
 static void sender_wanted(enum tab t);
 static void relation_end(enum inst i);
@@ -773,6 +807,8 @@ static bool misses_a_route(enum tab t, bool zebra)
 		if (!m.x[root].in_wait || m.x[root].nh_open)
 			continue;
 		if (zebra ? m.x[x].state != I_WRITTEN : m.x[x].state < I_SELECTED)
+			return true;
+		if (!zebra && m.x[x].installing && !m.t[t].late_over)
 			return true;
 	}
 	return false;
@@ -861,6 +897,7 @@ static void act(enum tab t, enum bgp_gr_hearer hearer, enum bgp_gr_word_action a
 			q_drop(m.zq, what);
 		break;
 	case BGP_GR_ACT_ASK_NEIGHBORS:
+		s->late_run = 0;
 		sender_wanted(t);
 		/* the word of a table is waited for by the tables it feeds */
 		if (fault != F_NO_PASS_WORD)
@@ -917,6 +954,7 @@ static void wait_open(enum tab t)
 		breaks(6, "a first tier that ended opens again");
 	s->first_over = s->second_over = s->complete = 0;
 	s->first_run = s->second_run = s->second_req = s->select_run = 0;
+	s->install_run = s->late_run = s->late_over = 0;
 	s->opened = 1;
 	s->said = 0;
 	own_mark_drop(t);
@@ -938,6 +976,12 @@ static bool deferred(enum tab t)
 /* the table completes when nothing holds it any more */
 static void go_on(enum tab t, bool walked)
 {
+	go_on_without(t, walked, false);
+}
+
+/* without the answers of zebra, when their time is over */
+static void go_on_without(enum tab t, bool walked, bool answers)
+{
 	struct table_state *s = &m.t[t];
 	enum bgp_gr_table_hold hold;
 
@@ -954,9 +998,15 @@ static void go_on(enum tab t, bool walked)
 		.complete = s->complete,
 		.first_tier_over = s->first_over,
 		.tiers_over = tiers_over(t),
+		.installing = installing(t) && !answers,
 		.deferred = deferred(t),
 		.evpn_wait = is_l2vpn(t) ? !s->opened && can_open(t) : waits_for_evpn(t),
 	});
+	if (hold == BGP_GR_HOLD_INSTALLATION) {
+		s->install_run = 1;
+		return;
+	}
+	s->install_run = 0;
 	if (hold == BGP_GR_HOLD_NONE) {
 		s->complete = 1;
 		if (!s->opened)
@@ -1054,16 +1104,38 @@ static void copies(enum item x, enum when when)
 	}
 }
 
+static void update_wanted(enum tab t)
+{
+	if (m.sess & BIT(t))
+		m.sess_dirty |= BIT(t);
+	sender_wanted(t);
+}
+
 static void select_route(enum item x)
 {
 	enum tab t = items[x].tab;
 
 	m.x[x].state = I_SELECTED;
+	m.x[x].installing = w->suppress && has_zebra(t) && !is_l2vpn(t);
 	to_zebra(x);
 	copies(x, MADE_SELECTED);
-	if (m.sess & BIT(t))
-		m.sess_dirty |= BIT(t);
-	sender_wanted(t);
+	if (!m.x[x].installing)
+		update_wanted(t);
+}
+
+/* zebra has installed a route, or the time for it is over */
+static void installed(enum item x)
+{
+	enum tab t = items[x].tab;
+
+	m.x[x].installing = 0;
+	update_wanted(t);
+	if (installing(t))
+		return;
+	if (m.t[t].nword != BGP_GR_WORD_NONE && fault != F_NO_PASS_INSTALLED)
+		ask_pass();
+	if (m.t[t].install_run)
+		go_on(t, false);
 }
 
 /* the selection of what a table deferred, one route a time */
@@ -1183,7 +1255,7 @@ static void route_gone(enum item x)
 	q_drop(m.selq[inst_of[items[x].tab]], K_ITEM | x);
 	q_drop(m.zq, K_ITEM | x);
 	m.x[x].state = I_NO;
-	m.x[x].late_zebra = m.x[x].late_neighbors = 0;
+	m.x[x].late_zebra = m.x[x].late_neighbors = m.x[x].installing = 0;
 	for (enum item c = 0; c < ITEMS; c++)
 		if (items[c].parent == x)
 			route_gone(c);
@@ -1388,6 +1460,14 @@ static bool possible(unsigned int ev)
 			return true;
 		}
 	}
+	if (ev >= EV_LATE_INSTALL)
+		return m.t[ev - EV_LATE_INSTALL].late_run;
+	if (ev >= EV_OWN_INSTALL)
+		return m.t[ev - EV_OWN_INSTALL].install_run;
+	if (ev >= EV_INSTALLED) {
+		n = ev - EV_INSTALLED;
+		return m.x[n].installing && m.x[n].state == I_WRITTEN && m.conn;
+	}
 	if (ev >= EV_NEXT_HOP) {
 		n = ev - EV_NEXT_HOP;
 		return m.x[n].nh_open;
@@ -1444,7 +1524,20 @@ static void happens(unsigned int ev)
 	if (ev >= EV_BREAK)
 		m.budget--;
 
-	if (ev >= EV_NEXT_HOP && ev < EV_BREAK) {
+	if (ev >= EV_LATE_INSTALL && ev < EV_BREAK) {
+		m.t[ev - EV_LATE_INSTALL].late_run = 0;
+		m.t[ev - EV_LATE_INSTALL].late_over = 1;
+		ask_pass();
+	} else if (ev >= EV_OWN_INSTALL && ev < EV_LATE_INSTALL) {
+		enum tab t = ev - EV_OWN_INSTALL;
+
+		m.t[t].install_run = 0;
+		go_on_without(t, false, true);
+		m.t[t].late_over = m.t[t].complete;
+		ask_pass();
+	} else if (ev >= EV_INSTALLED && ev < EV_OWN_INSTALL) {
+		installed(ev - EV_INSTALLED);
+	} else if (ev >= EV_NEXT_HOP && ev < EV_INSTALLED) {
 		m.x[ev - EV_NEXT_HOP].nh_open = 0;
 		copies(ev - EV_NEXT_HOP, MADE_RECEIVED);
 	} else if (ev >= EV_RECEIVE && ev < EV_NEXT_HOP) {
@@ -1456,7 +1549,7 @@ static void happens(unsigned int ev)
 
 		m.sess |= BIT(t);
 		for (enum item x = 0; x < ITEMS; x++)
-			if (items[x].tab == t && m.x[x].state >= I_SELECTED)
+			if (items[x].tab == t && m.x[x].state >= I_SELECTED && !m.x[x].installing)
 				m.sess_dirty |= BIT(t);
 		sender_wanted(t);
 	} else if (ev >= EV_SELECT && ev < EV_SESSION) {
@@ -1610,7 +1703,8 @@ static void at_rest(void)
 	for (enum tab t = 0; t < TABS; t++) {
 		if (m.t[t].select_run || (m.sess_started & BIT(t)))
 			return;
-		timers |= m.t[t].first_run || m.t[t].second_run;
+		timers |= m.t[t].first_run || m.t[t].second_run || m.t[t].install_run ||
+			  m.t[t].late_run;
 	}
 
 	for (enum tab t = 0; t < TABS; t++) {
@@ -1804,6 +1898,7 @@ enum world_id {
 	W_DAEMON,
 	W_DAEMON_LATE,
 	W_HELD_BACK,
+	W_SUPPRESS,
 };
 
 static const struct world worlds[] = {
@@ -2007,6 +2102,19 @@ static const struct world worlds[] = {
 			  .no_window_end = true,
 			  .no_timers = true,
 			  .disturb = DIST(EV_BREAK) | DIST(EV_VRF_NUMBER) },
+	[W_SUPPRESS] = { .name = "a leak, and updates behind the installation",
+			 .items = X(X_B) | X(X_B_A),
+			 .gr = ALL_GR,
+			 .neighbors = BIT(A) | BIT(B),
+			 .sessions = BIT(T_A),
+			 .budget = 1,
+			 .a_imports_b = true,
+			 .leak = L_SELECTED,
+			 .suppress = true,
+			 .loaded = true,
+			 .no_window_end = true,
+			 .no_timers = true,
+			 .disturb = DIST(EV_BREAK) | DIST(EV_IMPORT) },
 };
 
 /* each fault, and the invariants of which one has to break */
@@ -2050,6 +2158,10 @@ static const struct {
 	  W_ROLE_FAMILY },
 	{ F_COMMIT_LEAVES_WORDS, "a word stays in front of what a commit queued", BIT(1) | BIT(2),
 	  W_LEAK },
+	{ F_INSTALL_NOT_ASKED, "End-of-RIB does not ask for the installation", BIT(2), W_SUPPRESS },
+	{ F_INSTALL_WITHOUT_TIME, "End-of-RIB waits for an installation without a time", BIT(9),
+	  W_SUPPRESS },
+	{ F_NO_PASS_INSTALLED, "nobody looks after the last answer", BIT(7), W_SUPPRESS },
 };
 
 int main(int argc, char **argv)

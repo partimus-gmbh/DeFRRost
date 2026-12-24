@@ -110,9 +110,17 @@ bool bgp_gr_word_due(const struct bgp_gr_due *due)
 		return false;
 
 	if (due->hearer == BGP_GR_NEIGHBORS)
-		return !due->feeds_owing;
+		return !due->feeds_owing && !due->installing;
 
 	return !due->held_back && due->complete_can_go && (due->told || !due->pending_can_go);
+}
+
+bool bgp_gr_word_waits_for_install(const struct bgp_gr_due *due)
+{
+	struct bgp_gr_due answered = *due;
+
+	answered.installing = false;
+	return !bgp_gr_word_due(due) && bgp_gr_word_due(&answered);
 }
 
 /* The word has to be said (again), nothing in a queue stands for it. */
