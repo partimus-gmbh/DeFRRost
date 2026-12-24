@@ -125,8 +125,6 @@ static void bgp_evpn_l3nhg_update(struct bgp_evpn_es_vrf *es_vrf, bool v6, bool 
 static struct bgp_evpn_es *bgp_evpn_es_new(struct bgp *bgp, const esi_t *esi);
 static void bgp_evpn_es_free(struct bgp_evpn_es *es, const char *caller);
 static void bgp_evpn_path_es_unlink(struct bgp_path_es_info *es_info);
-static void bgp_evpn_mac_update_on_es_local_chg(struct bgp_evpn_es *es,
-						bool is_local);
 
 esi_t zero_esi_buf, *zero_esi = &zero_esi_buf;
 static void bgp_evpn_run_consistency_checks(struct event *t);
@@ -1860,7 +1858,7 @@ static void bgp_evpn_path_es_unlink(struct bgp_path_es_info *es_info)
 	 */
 }
 
-void bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi)
+bool bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi)
 {
 	struct bgp_path_es_info *es_info;
 	struct bgp_evpn_es *es;
@@ -1873,12 +1871,12 @@ void bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi
 	if (!esi || !memcmp(esi, zero_esi, sizeof(*esi))) {
 		if (es_info)
 			bgp_evpn_path_es_unlink(es_info);
-		return;
+		return false;
 	}
 
 	bgp_evpn = bgp_get_evpn();
 	if (!bgp_evpn)
-		return;
+		return false;
 
 	/* setup es_info against the path if it doesn't already exist */
 	if (!es_info)
@@ -1891,7 +1889,7 @@ void bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi
 
 	/* dup check */
 	if (es_info->es == es)
-		return;
+		return false;
 
 	/* unlink old ES if any */
 	bgp_evpn_path_es_unlink(es_info);
@@ -1907,6 +1905,7 @@ void bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi
 		listnode_add(es->macip_evi_path_list, &es_info->es_listnode);
 	else
 		listnode_add(es->macip_global_path_list, &es_info->es_listnode);
+	return true;
 }
 
 static bool bgp_evpn_is_macip_path(struct bgp_path_info *pi)
@@ -2307,24 +2306,14 @@ static void bgp_evpn_es_free(struct bgp_evpn_es *es, const char *caller)
 	XFREE(MTYPE_BGP_EVPN_ES, es);
 }
 
-static inline bool bgp_evpn_is_es_local_and_non_bypass(struct bgp_evpn_es *es)
-{
-	return CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) &&
-	       !CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS);
-}
-
 /*
  * init local info associated with the ES
  *
- * An ES that becomes local in LACP bypass counts as remote. The walk below
- * takes the hosts of a local ES out of every tenant, so both flags are set
- * before it.
+ * An ES that becomes local in LACP bypass counts as remote. Whether it is
+ * local is asked from here on, so both flags are set at once.
  */
 static void bgp_evpn_es_local_info_set(struct bgp *bgp, struct bgp_evpn_es *es, bool bypass)
 {
-	bool old_is_local;
-	bool is_local;
-
 	if (CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL))
 		return;
 
@@ -2334,7 +2323,6 @@ static void bgp_evpn_es_local_info_set(struct bgp *bgp, struct bgp_evpn_es *es, 
 		es->route_table->bgp = bgp;
 	}
 
-	old_is_local = bgp_evpn_is_es_local_and_non_bypass(es);
 	SET_FLAG(es->flags, BGP_EVPNES_LOCAL);
 	if (bypass)
 		SET_FLAG(es->flags, BGP_EVPNES_BYPASS);
@@ -2350,18 +2338,13 @@ static void bgp_evpn_es_local_info_set(struct bgp *bgp, struct bgp_evpn_es *es, 
 	es->es_base_frag = bgp_evpn_es_frag_new(es);
 	/* distribute ES-EVIs to one or more ES fragments */
 	bgp_evpn_es_frag_evi_update_all(es, true);
-
-	is_local = bgp_evpn_is_es_local_and_non_bypass(es);
-	if (old_is_local != is_local)
-		bgp_evpn_mac_update_on_es_local_chg(es, is_local);
 }
 
 /* clear any local info associated with the ES */
 static void bgp_evpn_es_local_info_clear(struct bgp_evpn_es *es, bool finish)
 {
 	const esi_t esi = es->esi;
-	bool old_is_local;
-	bool is_local;
+	bool was_local;
 
 	if (!CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL))
 		return;
@@ -2371,17 +2354,14 @@ static void bgp_evpn_es_local_info_clear(struct bgp_evpn_es *es, bool finish)
 	es->es_base_frag = NULL;
 	bgp_evpn_es_frag_free_all(es);
 
-	old_is_local = bgp_evpn_is_es_local_and_non_bypass(es);
+	was_local = bgp_evpn_es_answers_local(&esi);
 	UNSET_FLAG(es->flags, BGP_EVPNES_LOCAL);
 
 	/* remove from the ES local list */
 	list_delete_node(bgp_mh_info->local_es_list, &es->es_listnode);
 
-	is_local = bgp_evpn_is_es_local_and_non_bypass(es);
-	if (!finish && bgp_evpn_es_ask_local(old_is_local, is_local)) {
-		bgp_evpn_mac_update_on_es_local_chg(es, is_local);
+	if (!finish && bgp_evpn_es_ask_local(was_local, bgp_evpn_es_answers_local(&esi)))
 		bgp_evpn_es_ask(&esi);
-	}
 
 	/* with the last host on it the segment has ended in between */
 	es = bgp_evpn_es_find(&esi);
@@ -2493,74 +2473,6 @@ static bool bgp_evpn_is_valid_bgp_path(struct bgp_path_info *pi)
 {
 	return (pi->net && CHECK_FLAG(pi->flags, BGP_PATH_VALID) && pi->type == ZEBRA_ROUTE_BGP &&
 		pi->sub_type == BGP_ROUTE_NORMAL);
-}
-
-/*
- * The attribute of a received MAC/IP path says whether its segment is local to
- * this node. The segment changes at any time, also while the path is no valid
- * one, is not linked to it or lies stored, so every import settles it.
- */
-void bgp_evpn_path_es_local_settle(struct bgp_path_info *pi)
-{
-	bool is_local;
-	struct attr attr;
-	uint16_t es_flags;
-
-	if (pi->type != ZEBRA_ROUTE_BGP || pi->sub_type != BGP_ROUTE_NORMAL)
-		return;
-
-	is_local = bgp_evpn_is_esi_local_and_non_bypass(bgp_evpn_attr_get_esi(pi->attr));
-	if (bgp_evpn_attr_is_local_es(pi->attr) == is_local)
-		return;
-
-	bgp_attr_dup_into(&attr, pi->attr);
-	es_flags = bgp_attr_get_es_flags(&attr);
-	if (is_local)
-		SET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
-	else
-		UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
-	bgp_attr_set_es_flags(&attr, es_flags);
-	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_LOCAL);
-	/*
-	 * No neighbor is told, but the paths of a host on one segment are
-	 * selected by it: one without the proxy flag wins on a local segment.
-	 */
-	bgp_path_dest_mark(pi->net, pi);
-}
-
-/* If an ES is no longer local (or becomes local) we need to re-install
- * paths using that ES as destination. This is needed as the criteria
- * for best path selection has changed.
- */
-static void bgp_evpn_mac_update_on_es_local_chg(struct bgp_evpn_es *es,
-						bool is_local)
-{
-	struct listnode *node;
-	struct bgp_path_es_info *es_info;
-	struct bgp_path_info *pi;
-
-	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-		zlog_debug("update paths linked to es %s on chg to %s",
-			   es->esi_str, is_local ? "local" : "non-local");
-
-	for (ALL_LIST_ELEMENTS_RO(es->macip_global_path_list, node, es_info)) {
-		pi = es_info->pi;
-
-		/* Consider "valid" remote routes */
-		if (!bgp_evpn_is_valid_bgp_path(pi))
-			continue;
-
-		if (!pi->attr || bgp_evpn_attr_is_local_es(pi->attr) == is_local)
-			continue;
-
-		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
-			zlog_debug("update path %pFX linked to es %s on chg to %s",
-				   bgp_dest_get_prefix(pi->net), es->esi_str,
-				   is_local ? "local" : "non-local");
-
-		/* the import takes the segment as it is now */
-		bgp_evpn_import_type2_route(pi, 1);
-	}
 }
 
 /* A copy of a received path in a bridge domain, not one that is about to go. */
@@ -2758,6 +2670,8 @@ static void bgp_evpn_local_es_up(struct bgp *bgp, struct bgp_evpn_es *es, bool r
  * reachability to it i.e. EAD-per-ES and ESR is not advertised in
  * bypass state.
  * PS: EAD-per-EVI will continue to be advertised
+ * Whether the segment is local can have another answer now. The caller asks
+ * its hosts again, behind everything it has to do for the segment.
  */
 static void bgp_evpn_local_es_bypass_update(struct bgp *bgp,
 					    struct bgp_evpn_es *es, bool bypass)
@@ -2765,14 +2679,11 @@ static void bgp_evpn_local_es_bypass_update(struct bgp *bgp,
 	bool old_bypass = !!(es->flags & BGP_EVPNES_BYPASS);
 	bool old_active;
 	bool new_active;
-	bool old_is_local;
-	bool is_local;
 
 	if (bypass == old_bypass)
 		return;
 
 	old_active = bgp_evpn_local_es_is_active(es);
-	old_is_local = bgp_evpn_is_es_local_and_non_bypass(es);
 	if (bypass)
 		SET_FLAG(es->flags, BGP_EVPNES_BYPASS);
 	else
@@ -2789,10 +2700,6 @@ static void bgp_evpn_local_es_bypass_update(struct bgp *bgp,
 		else
 			bgp_evpn_local_es_deactivate(bgp, es);
 	}
-
-	is_local = bgp_evpn_is_es_local_and_non_bypass(es);
-	if (old_is_local != is_local)
-		bgp_evpn_mac_update_on_es_local_chg(es, is_local);
 }
 
 static void bgp_evpn_local_es_do_del(struct bgp *bgp, struct bgp_evpn_es *es)
@@ -2830,16 +2737,6 @@ bool bgp_evpn_es_answers_local(const esi_t *esi)
 	es = bgp_evpn_es_find(esi);
 	return bgp_evpn_es_answer_local(es, es && CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL),
 					es && CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS));
-}
-
-bool bgp_evpn_is_esi_local_and_non_bypass(const esi_t *esi)
-{
-	struct bgp_evpn_es *es = NULL;
-
-	/* Lookup ESI hash - should exist. */
-	es = bgp_evpn_es_find(esi);
-
-	return es && bgp_evpn_is_es_local_and_non_bypass(es);
 }
 
 int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi)

@@ -247,11 +247,11 @@ void __wrap_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
  */
 static unsigned int imported;
 
-void __wrap_bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi)
+bool __wrap_bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi)
 {
 	if (pi->addpath_rx_id)
 		imported++;
-	__real_bgp_evpn_path_es_link(pi, vni, esi);
+	return __real_bgp_evpn_path_es_link(pi, vni, esi);
 }
 
 /* The frame. */

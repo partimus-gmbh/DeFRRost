@@ -142,10 +142,6 @@ struct attr_extra {
 	 * translated into an ARP-ND ECOM.
 	 */
 #define ATTR_ES_PROXY_ADVERT (1 << 0)
-	/* Destination ES is present locally. This flag is set on local
-	 * paths and sync paths
-	 */
-#define ATTR_ES_IS_LOCAL (1 << 1)
 	/* There are one or more non-best paths from ES peers. Note that
 	 * this flag is only set on the local MAC-IP paths in the VNI
 	 * route table (not set in the global routing table). And only

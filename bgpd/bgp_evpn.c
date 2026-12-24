@@ -1588,7 +1588,7 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn
 			/* If local ES notify zebra that this is a sync path.
 			 * ES is non-local while in LACP Bypass.
 			 */
-			if (bgp_evpn_attr_is_local_es(pi->attr)) {
+			if (bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(pi->attr))) {
 				SET_FLAG(flags, ZEBRA_MACIP_TYPE_SYNC_PATH);
 				if (bgp_evpn_attr_is_proxy(pi->attr))
 					SET_FLAG(flags,
@@ -1601,7 +1601,7 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn
 			/* If local ES notify zebra that this is a sync path.
 			 * ES is non-local while in LACP Bypass.
 			 */
-			if (bgp_evpn_attr_is_local_es(pi->attr)) {
+			if (bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(pi->attr))) {
 				/* if a local path is being turned around and
 				 * sent to zebra it is because it is a sync path
 				 * on a local ES
@@ -2416,8 +2416,7 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 		return;
 
 	esi = bgp_evpn_attr_get_esi(attr);
-	if (bgp_evpn_is_esi_valid(esi) &&
-	    (!setup_sync || CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_IS_LOCAL))) {
+	if (bgp_evpn_is_esi_valid(esi) && (!setup_sync || bgp_evpn_es_answers_local(esi))) {
 		if (setup_sync) {
 			uint32_t max_sync_seq = 0;
 			bool active_on_peer = false;
@@ -2830,14 +2829,8 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT))
 		SET_FLAG(es_flags, ATTR_ES_PROXY_ADVERT);
 
-	if (esi && bgp_evpn_is_esi_valid(esi)) {
+	if (esi && bgp_evpn_is_esi_valid(esi))
 		bgp_attr_set_esi(&attr, esi);
-		/* ES should not be marked local if ESI is in bypass */
-		if (bgp_evpn_is_esi_local_and_non_bypass(esi))
-			SET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
-		else
-			UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
-	}
 	bgp_attr_set_es_flags(&attr, es_flags);
 
 	/* PMSI is only needed for type-3 routes */
@@ -2879,8 +2872,8 @@ static int update_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 	 * we're advertising L3VNI with these routes.
 	 */
 	add_l3_attrs = bgp_evpn_route_add_l3_attrs_ok(vpn, p,
-						      CHECK_FLAG(bgp_attr_get_es_flags(&attr),
-								 ATTR_ES_IS_LOCAL)
+						      bgp_evpn_es_answers_local(
+							      bgp_evpn_attr_get_esi(&attr))
 							      ? bgp_attr_get_esi(&attr)
 							      : NULL);
 
@@ -3199,14 +3192,6 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn, str
 	evpn_flags = bgp_attr_get_evpn_flags(local_pi->attr);
 	bgp_attr_set_evpn_flags(&attr, evpn_flags);
 	bgp_attr_set_esi(&attr, bgp_attr_get_esi(local_pi->attr));
-	/*
-	 * We are evaluating a change in local/non-local status.
-	 * The es_flags need to align with the local ES status
-	 */
-	if (bgp_evpn_is_esi_local_and_non_bypass(bgp_attr_get_esi(&attr)))
-		SET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
-	else
-		UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
 	bgp_attr_set_es_flags(&attr, es_flags);
 
 	bgp_evpn_get_rmac_nexthop(vpn, &evp, &attr, local_pi->extra->evpn->af_flags);
@@ -3215,8 +3200,8 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct evpn_bd *vpn, str
 	 * using L3 VNI for type-2 routes also.
 	 */
 	add_l3_attrs = bgp_evpn_route_add_l3_attrs_ok(vpn, &evp,
-						      CHECK_FLAG(bgp_attr_get_es_flags(&attr),
-								 ATTR_ES_IS_LOCAL)
+						      bgp_evpn_es_answers_local(
+							      bgp_evpn_attr_get_esi(&attr))
 							      ? bgp_attr_get_esi(&attr)
 							      : NULL);
 
@@ -3855,7 +3840,7 @@ static void evpn_vrf_import_facts_get(const struct bgp *bgp_vrf, const struct pr
 	facts->strips = bgp_vrf->evpn_info->rt2_strip_symmetric;
 	facts->own_site = bgp_evpn && bgp_evpn->evpn_info &&
 			  evpn_route_of_macvrf_soo(pi, evp, bgp_evpn->evpn_info->soo);
-	facts->local_segment = bgp_evpn_attr_is_local_es(pi->attr);
+	facts->local_segment = bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(pi->attr));
 	facts->vpn_route = bgp_evpn_type5_route_is_vpn(evp, pi);
 	if (bgp_attr_rmac(pi->attr, &facts->rmac))
 		facts->own_rmac = !memcmp(&bgp_vrf->rmac, &facts->rmac, ETH_ALEN) ||
@@ -4181,8 +4166,6 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 	struct bgp_path_info *local_pi;
 	struct attr *attr_new;
 	int ret;
-	bool old_local_es = false;
-	bool new_local_es;
 
 	/* Check if route entry is already present. */
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
@@ -4204,8 +4187,6 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 				evpn_type2_path_info_set_mac(
 					pi, p->prefix.macip_addr.mac);
 		}
-
-		new_local_es = bgp_evpn_attr_is_local_es(pi->attr);
 	} else {
 		/* Return early if attributes and labels haven't changed
 		 * and dest isn't flagged for removal.
@@ -4251,14 +4232,10 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 				bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
 		}
 
-		old_local_es = bgp_evpn_attr_is_local_es(pi->attr);
-		new_local_es = bgp_evpn_attr_is_local_es(attr_new);
 		/* the change of the attribute installs the path in zebra again */
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT) &&
-		    ((old_local_es != new_local_es) ||
-		     memcmp(bgp_attr_get_esi(pi->attr), bgp_attr_get_esi(attr_new), sizeof(esi_t))))
-			zlog_debug("VNI %d path %pFX chg to %s es", vpn->vni, &pi->net->rn->p,
-				   new_local_es ? "local" : "non-local");
+		    memcmp(bgp_attr_get_esi(pi->attr), bgp_attr_get_esi(attr_new), sizeof(esi_t)))
+			zlog_debug("VNI %d path %pFX chg to another es", vpn->vni, &pi->net->rn->p);
 
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		evpn_copy_labels_set(dest, pi, parent_pi);
@@ -4275,10 +4252,11 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 	/* if the best path is a local path with a non-zero ES
 	 * sync info against the local path may need to be updated
 	 * when a remote path is added/updated (including changes
-	 * from sync-path to remote-path)
+	 * from sync-path to remote-path). It comes from the peers on
+	 * the segment of the local path alone.
 	 */
 	local_pi = bgp_evpn_route_get_local_path(bgp, dest, 0);
-	if (local_pi && (old_local_es || new_local_es))
+	if (local_pi && bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(local_pi->attr)))
 		bgp_evpn_update_type2_route_entry(bgp, vpn, dest, local_pi,
 						  __func__);
 
@@ -4320,7 +4298,7 @@ static int uninstall_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn
 	 * when a remote path is deleted
 	 */
 	local_pi = bgp_evpn_route_get_local_path(bgp, dest, 0);
-	if (local_pi && bgp_evpn_attr_is_local_es(local_pi->attr))
+	if (local_pi && bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(local_pi->attr)))
 		bgp_evpn_update_type2_route_entry(bgp, vpn, dest, local_pi,
 						  __func__);
 
@@ -5436,9 +5414,6 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 
 	assert(pi->attr);
 
-	/* first: it may replace the attribute */
-	if (import && evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
-		bgp_evpn_path_es_local_settle(pi);
 	attr = pi->attr;
 
 	/* Only EVPN route-types 1-5 are supported currently */
@@ -5495,11 +5470,15 @@ static int bgp_evpn_install_uninstall_table(struct bgp *bgp, afi_t afi, safi_t s
 		if (sub_type != ECOMMUNITY_ROUTE_TARGET)
 			continue;
 
-		/* non-local MAC-IP routes in the global route table are linked
-		 * to the destination ES
+		/*
+		 * non-local MAC-IP routes in the global route table are linked
+		 * to the destination ES. The paths of a host are selected by
+		 * whether that is local, and a path that was on no segment's
+		 * list was not asked when it changed.
 		 */
-		if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
-			bgp_evpn_path_es_link(pi, 0, bgp_evpn_attr_get_esi(pi->attr));
+		if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE &&
+		    bgp_evpn_path_es_link(pi, 0, bgp_evpn_attr_get_esi(attr)) && import)
+			bgp_path_dest_mark(pi->net, pi);
 
 		/*
 		 * AD/IMET routes (type-1/3) are imported into VNI table.
@@ -5601,18 +5580,6 @@ static int install_uninstall_evpn_route(struct bgp *bgp, afi_t afi, safi_t safi,
 
 	bgp_path_dest_selections_check();
 	return ret;
-}
-
-void bgp_evpn_import_type2_route(struct bgp_path_info *pi, int import)
-{
-	struct bgp *bgp_evpn;
-
-	bgp_evpn = bgp_get_evpn();
-	if (!bgp_evpn)
-		return;
-
-	install_uninstall_evpn_route(bgp_evpn, AFI_L2VPN, SAFI_EVPN,
-				     &pi->net->rn->p, pi, import);
 }
 
 /*
@@ -6047,20 +6014,13 @@ static bool evpn_type2_mac_is_host(const struct ethaddr *mac)
 
 /*
  * The part of an UPDATE's attributes that one of its routes gives them: the
- * Ethernet segment a MAC/IP route names in its NLRI, and whether that segment
- * is a local one. NULL: the route names none. evpn_nlri_walk() takes it back
- * before every route, the routes of the UPDATE share attr.
+ * Ethernet segment a MAC/IP route names in its NLRI. NULL: the route names
+ * none. evpn_nlri_walk() takes it back before every route, the routes of the
+ * UPDATE share attr.
  */
 static void evpn_nlri_attr_segment_set(struct attr *attr, const esi_t *esi)
 {
-	uint16_t es_flags = bgp_attr_get_es_flags(attr);
-
 	bgp_attr_set_esi(attr, esi);
-	if (esi && bgp_evpn_is_esi_local_and_non_bypass(esi))
-		SET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
-	else
-		UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
-	bgp_attr_set_es_flags(attr, es_flags);
 }
 
 /*

@@ -405,11 +405,6 @@ static inline bool bgp_evpn_attr_is_proxy(struct attr *attr)
 	return attr ? !!(bgp_attr_get_es_flags(attr) & ATTR_ES_PROXY_ADVERT) : false;
 }
 
-static inline bool bgp_evpn_attr_is_local_es(struct attr *attr)
-{
-	return attr ? !!(bgp_attr_get_es_flags(attr) & ATTR_ES_IS_LOCAL) : false;
-}
-
 static inline bool bgp_evpn_local_es_is_active(struct bgp_evpn_es *es)
 {
 	return (es->flags & BGP_EVPNES_OPER_UP)
@@ -465,15 +460,17 @@ void bgp_evpn_es_evi_show_vni(struct vty *vty, vni_t vni,
 void bgp_evpn_es_evi_show(struct vty *vty, bool uj, bool detail);
 struct bgp_evpn_es *bgp_evpn_es_find(const esi_t *esi);
 extern void bgp_evpn_vrf_es_init(struct bgp *bgp_vrf);
-/* Whether esi is a segment that is local to this node and not in LACP bypass. */
+/*
+ * Whether esi is a segment that is local to this node and not in LACP bypass.
+ * Asked where it is needed: no route holds the answer (bgp_evpn_es_answer.h).
+ */
 extern bool bgp_evpn_es_answers_local(const esi_t *esi);
-extern bool bgp_evpn_is_esi_local_and_non_bypass(const esi_t *esi);
 extern void bgp_evpn_es_vrf_deref(struct bgp_evpn_es_evi *es_evi);
 extern void bgp_evpn_es_vrf_ref(struct bgp_evpn_es_evi *es_evi,
 				struct bgp *bgp_vrf);
 extern void bgp_evpn_path_mh_info_free(struct bgp_path_mh_info *mh_info);
-extern void bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi);
-extern void bgp_evpn_path_es_local_settle(struct bgp_path_info *pi);
+/* Whether pi is on the list of another segment now, not whether it is on one. */
+extern bool bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi);
 extern bool bgp_evpn_path_es_use_nhg(struct bgp *bgp_vrf,
 				     struct bgp_path_info *pi, uint32_t *nhg_p);
 extern void bgp_evpn_es_vrf_show(struct vty *vty, bool uj,
