@@ -72,9 +72,6 @@ enum fault {
 	FAULT_ADD_SAME_FORM,
 	FAULT_SURVIVOR_SAME_FORM,
 	FAULT_SURVIVOR_NOT_FIRST,
-	FAULT_RESTORED_CONVERTED,
-	FAULT_RESTORED_STAYS,
-	FAULT_RESTORED_KEPT,
 	FAULT_RMACS_END,
 	/* the endpoint of now */
 	FAULT_MASTER_BY_INDEX = FAULT_RMACS_END,
@@ -106,9 +103,6 @@ static const char *const fault_names[FAULTS] = {
 	[FAULT_ADD_SAME_FORM] = "an add with the same form does not change the choice",
 	[FAULT_SURVIVOR_SAME_FORM] = "a survivor with the same form does not change the choice",
 	[FAULT_SURVIVOR_NOT_FIRST] = "the survivor is not the first in order",
-	[FAULT_RESTORED_CONVERTED] = "a restored row is converted",
-	[FAULT_RESTORED_STAYS] = "a restored router MAC stays one after an add",
-	[FAULT_RESTORED_KEPT] = "a restored row stays when its next hop leaves",
 	[FAULT_MASTER_BY_INDEX] = "a master is followed by its index alone",
 	[FAULT_MASTERS_UNBOUND] = "the walk over masters goes on",
 	[FAULT_MISMATCH_UNKNOWN] = "a mismatch is told with an unknown VRF",
@@ -281,7 +275,6 @@ struct world {
 	/* one router MAC: the next hops as sent (a set), the chosen one, the row */
 	uint8_t nh_set;
 	uint8_t nh_chosen;
-	uint8_t restored;
 	uint8_t row;
 };
 
@@ -662,13 +655,12 @@ static void l2_withdraw(unsigned int i)
 
 static void rmac_get(struct zevpn_rmac *rmac)
 {
-	rmac->chosen = nexthops[w->nh_chosen];
-	rmac->restored = w->restored;
+	*rmac = (struct zevpn_rmac){ .chosen = nexthops[w->nh_chosen] };
 }
 
 static bool rmac_there(void)
 {
-	return w->nh_set || w->restored;
+	return w->nh_set;
 }
 
 static void rmac_write(bool only_changes)
@@ -693,7 +685,6 @@ static void rmac_flush(void)
 {
 	w->nh_set = 0;
 	w->nh_chosen = NH_NONE;
-	w->restored = 0;
 	w->row = NH_NONE;
 }
 
@@ -945,7 +936,6 @@ struct step {
 		EV_SESSION,
 		EV_NEXTHOP,
 		EV_NEXTHOP_GONE,
-		EV_RESTORED,
 	} kind;
 	/* a device (1 up), an instance, a bridge or a next hop */
 	uint8_t what;
@@ -1144,7 +1134,6 @@ static void ev_nexthop(unsigned int i, uint8_t nexthop, bool add)
 		write = zevpn_rmac_leave(source, &rmac, &nexthops[nexthop], first);
 	}
 	w->nh_chosen = nexthop_of(&rmac.chosen);
-	w->restored = rmac.restored;
 	if (write)
 		rmac_write(true);
 }
@@ -1263,9 +1252,9 @@ static void completed_rmac(unsigned int i)
 		return;
 	}
 	must("completed: the chosen next hop is one of those bgpd sent",
-	     w->restored ? !w->nh_set : !!(w->nh_set & SET(w->nh_chosen)));
+	     w->nh_set & SET(w->nh_chosen));
 	must("completed: the row of a router MAC is its next hop in the form for the source",
-	     w->row == (w->restored ? w->nh_chosen : nh_forms[in->source][w->nh_chosen]));
+	     w->row == nh_forms[in->source][w->nh_chosen]);
 }
 
 static void event_through(void)
@@ -1349,11 +1338,6 @@ static bool can_come(const struct step *e)
 		return false;
 	case EV_NEXTHOP_GONE:
 		return w->nh_set & SET(e->what);
-	case EV_RESTORED:
-		for (unsigned int i = 0; i < walk->instances; i++)
-			if (is_l3(i))
-				return w->inst[i].device && !rmac_there();
-		return false;
 	}
 	return false;
 }
@@ -1426,11 +1410,6 @@ static void event_run(const struct step *e)
 		break;
 	case EV_NEXTHOP_GONE:
 		ev_nexthop(l3, e->what, false);
-		break;
-	case EV_RESTORED:
-		w->restored = 1;
-		w->nh_chosen = e->what;
-		w->row = e->what;
 		break;
 	}
 }
@@ -1505,7 +1484,6 @@ static void events_make(void)
 	for (uint8_t n = NH_B4; l3 && n <= NH_MAPPED_B; n++) {
 		event_add((struct step){ .kind = EV_NEXTHOP, .what = n });
 		event_add((struct step){ .kind = EV_NEXTHOP_GONE, .what = n });
-		event_add((struct step){ .kind = EV_RESTORED, .what = n });
 	}
 }
 
@@ -1788,23 +1766,14 @@ struct rmac_state {
 	uint8_t source;
 	uint8_t set;
 	uint8_t chosen;
-	uint8_t restored;
 	uint8_t row;
 };
 
-enum rmac_event { RMAC_ADD, RMAC_LEAVE, RMAC_SOURCE, RMAC_RESTORE, RMAC_READ, RMAC_EVENTS };
+enum rmac_event { RMAC_ADD, RMAC_LEAVE, RMAC_SOURCE, RMAC_READ, RMAC_EVENTS };
 
 static uint8_t rmac_form(const struct rmac_state *s, uint8_t nexthop)
 {
 	return nh_forms[s->source][nexthop];
-}
-
-/* The row points to the next hop. One from the kernel is a destination, of either form. */
-static bool rmac_points_to(const struct rmac_state *s, uint8_t nexthop)
-{
-	if (s->restored)
-		return nh_forms[SRC_NONE][s->chosen] == nh_forms[SRC_NONE][nexthop];
-	return s->chosen == nexthop;
 }
 
 static bool rmac_step_leave(const struct rmac_state *s, struct zevpn_rmac *rmac, uint8_t nexthop,
@@ -1816,8 +1785,6 @@ static bool rmac_step_leave(const struct rmac_state *s, struct zevpn_rmac *rmac,
 	for (uint8_t n = NHS - 1; n > NH_NONE; n--)
 		if ((left & SET(n)) && (!first || !on(FAULT_SURVIVOR_NOT_FIRST)))
 			first = n;
-	if (on(FAULT_RESTORED_KEPT) && s->restored)
-		return false;
 	if (on(FAULT_LEAVE_BY_FORM) && rmac_form(s, nexthop) == rmac_form(s, s->chosen))
 		leaves = s->chosen;
 	write = zevpn_rmac_leave(&sources[s->source], rmac, &nexthops[leaves],
@@ -1830,8 +1797,8 @@ static bool rmac_step_leave(const struct rmac_state *s, struct zevpn_rmac *rmac,
 /* One step on a copy of s, false if it cannot come */
 static bool rmac_step(struct rmac_state *s, enum rmac_event event, uint8_t what)
 {
-	struct zevpn_rmac rmac = { .chosen = nexthops[s->chosen], .restored = s->restored };
-	bool there = s->set || s->restored, write = false, chosen_leaves = rmac_points_to(s, what);
+	bool there = s->set, write = false, chosen_leaves = s->chosen == what;
+	struct zevpn_rmac rmac = { .chosen = nexthops[s->chosen] };
 	const struct rmac_state before = *s;
 	struct ipaddr row;
 	uint8_t want;
@@ -1843,10 +1810,7 @@ static bool rmac_step(struct rmac_state *s, enum rmac_event event, uint8_t what)
 		    rmac_form(s, what) != rmac_form(s, s->chosen))
 			write = zevpn_rmac_add(&sources[s->source], &rmac, &nexthops[what]);
 		write = write || !there;
-		if (on(FAULT_RESTORED_STAYS) && before.restored)
-			rmac.restored = true;
 		want = what;
-		s->restored = false;
 		break;
 	case RMAC_LEAVE:
 		if (!(s->set & SET(what)))
@@ -1863,8 +1827,6 @@ static bool rmac_step(struct rmac_state *s, enum rmac_event event, uint8_t what)
 		for (uint8_t n = NHS - 1; chosen_leaves && n > NH_NONE; n--)
 			if (s->set & SET(n))
 				want = n;
-		if (chosen_leaves)
-			s->restored = false;
 		break;
 	case RMAC_SOURCE:
 		if (s->source == what)
@@ -1872,15 +1834,6 @@ static bool rmac_step(struct rmac_state *s, enum rmac_event event, uint8_t what)
 		write = there && zevpn_rmac_source(&sources[s->source], &sources[what], &rmac);
 		s->source = what;
 		want = s->chosen;
-		break;
-	case RMAC_RESTORE:
-		if (there)
-			return false;
-		rmac.chosen = nexthops[what];
-		rmac.restored = !on(FAULT_RESTORED_CONVERTED);
-		s->restored = true;
-		s->row = what;
-		want = what;
 		break;
 	case RMAC_READ:
 		/* zebra reads a next hop from the kernel, of a row it has */
@@ -1897,7 +1850,7 @@ static bool rmac_step(struct rmac_state *s, enum rmac_event event, uint8_t what)
 	s->chosen = nexthop_of(&rmac.chosen);
 	must("the chosen next hop is the last one added, or the first in order when that left",
 	     s->chosen == want);
-	if (!s->set && !s->restored)
+	if (!s->set)
 		return true;
 	row = zevpn_rmac_row(&sources[s->source], &rmac);
 	if (write) {
@@ -1906,8 +1859,7 @@ static bool rmac_step(struct rmac_state *s, enum rmac_event event, uint8_t what)
 	}
 	must("the row is the destination that the shows and the FPM ask for",
 	     s->row == nexthop_of(&row));
-	must("the row is the next hop in the form for the source, a restored one as it was",
-	     s->row == (s->restored ? want : rmac_form(s, want)));
+	must("the row is the next hop in the form for the source", s->row == rmac_form(s, want));
 	return true;
 }
 
