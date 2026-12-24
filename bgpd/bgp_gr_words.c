@@ -1032,6 +1032,37 @@ static void retention_show(struct vty *vty, const struct bgp *bgp, json_object *
 		json_object_string_add(json, "gracefulRestartRetention", says);
 }
 
+/* What of zebra's work is open for the table while it, or zebra's word, waits. */
+static void open_work_show(struct vty *vty, struct bgp *bgp, afi_t afi, json_object *json_table)
+{
+	const struct bgp_nexthop_cache *bnc = bgp_nht_question_open(bgp);
+	const bool evpn = evpn_work_open(bgp, afi);
+	const bool replay = evpn && evpn_replay_open();
+	const size_t vnis = evpn ? evpn_walk_left() : 0;
+	json_object *json_work;
+
+	if (!json_table) {
+		if (bnc)
+			vty_out(vty, ", waits for zebra's answer about %pFXh", &bnc->prefix);
+		if (replay)
+			vty_out(vty, ", waits for zebra's replay of EVPN");
+		if (vnis)
+			vty_out(vty, ", waits for the routes of %zu VNIs", vnis);
+		return;
+	}
+
+	if (!bnc && !evpn)
+		return;
+	json_work = json_object_new_object();
+	if (bnc)
+		json_object_string_addf(json_work, "nextHop", "%pFXh", &bnc->prefix);
+	if (replay)
+		json_object_boolean_true_add(json_work, "evpnReplay");
+	if (vnis)
+		json_object_int_add(json_work, "vnisWithoutRoutes", vnis);
+	json_object_object_add(json_table, "openWork", json_work);
+}
+
 void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 {
 	const bool restarter = bgp_gr_restarter(bgp);
@@ -1077,6 +1108,8 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 						       get_afi_safi_str(wait.afi, wait.safi, true));
 				json_object_object_add(json_table, "waitsFor", json_wait);
 			}
+			if (gr_info->zebra_word.state != BGP_GR_WORD_NONE)
+				open_work_show(vty, bgp, afi, json_table);
 			json_object_array_add(json_tables, json_table);
 			continue;
 		}
@@ -1088,6 +1121,8 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 			vty_out(vty, ", waits for %s of VRF %s",
 				get_afi_safi_str(wait.afi, wait.safi, false),
 				instance_name(wait.bgp));
+		if (gr_info->zebra_word.state != BGP_GR_WORD_NONE)
+			open_work_show(vty, bgp, afi, NULL);
 		vty_out(vty, "\n");
 	}
 	if (json)
