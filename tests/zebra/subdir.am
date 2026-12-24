@@ -573,6 +573,20 @@ tests_zebra_test_zebra_evpn_full_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_full.py \
 	# end
+# the read of a whole kernel table in turns, in every order
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_netlink_walk
+endif
+tests_zebra_test_netlink_walk_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_netlink_walk_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_netlink_walk_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_netlink_walk_SOURCES = \
+	tests/zebra/test_netlink_walk.c \
+	zebra/netlink_walk.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_netlink_walk.py \
+	# end
 # the reads of a bridge's forwarding table: which VLANs share one, in every order
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_fdb_read
