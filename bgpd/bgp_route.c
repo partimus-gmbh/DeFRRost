@@ -4848,6 +4848,9 @@ static enum bgp_gr_table_hold bgp_gr_table_hold_get(struct bgp *bgp, afi_t afi, 
 {
 	const struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
 	struct bgp_gr_table table = {
+		.opened = gr_info->af_enabled,
+		.answers_over = bgp_gr_answers_over(gr_info->answers_since, monotime(NULL),
+						    bgp->select_defer_time),
 		.complete = gr_info->route_sync_tier2,
 		.first_tier_over = gr_info->select_defer_over,
 		.tiers_over = BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi),
@@ -4861,7 +4864,30 @@ static enum bgp_gr_table_hold bgp_gr_table_hold_get(struct bgp *bgp, afi_t afi, 
 	else
 		table.evpn_wait = bgp_gr_waits_for_evpn(bgp, afi, safi);
 
+	/* asked where the answer counts: it can be a walk over all next hops */
+	table.work_open = table.opened && !table.complete && table.first_tier_over &&
+			  !table.answers_over && bgp_gr_work_open(bgp, afi, safi);
+
 	return bgp_gr_table_hold(&table);
+}
+
+bool bgp_gr_answers_look(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	const struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+	enum bgp_gr_table_hold hold;
+
+	if (!gr_info->answers_since || !gr_info->af_enabled || gr_info->route_sync_tier2)
+		return false;
+
+	hold = bgp_gr_table_hold_get(bgp, afi, safi, false);
+	/*
+	 * What an answer made valid can be a route to install or to select, and
+	 * the selection and the EVPN wait have an end that comes here by itself.
+	 */
+	if (hold == BGP_GR_HOLD_NONE || hold == BGP_GR_HOLD_INSTALLATION)
+		bgp_process_gr_deferral_complete(bgp, afi, safi);
+
+	return hold == BGP_GR_HOLD_ANSWERS;
 }
 
 /* Whether a table with imports of EVPN routes waits, for EVPN or for more. */
@@ -4930,6 +4956,7 @@ bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opene
 		(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral_tier2);
 	} else {
 		bgp_gr_info_timers_cancel(gr_info);
+		gr_info->answers_since = 0;
 		gr_info->select_defer_over = !neighbors;
 		gr_info->select_defer_over_tier2 = !neighbors;
 		gr_info->select_defer_tier2_required = false;
@@ -5041,6 +5068,12 @@ static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool ins
 	if (hold == BGP_GR_HOLD_NONE) {
 		bgp->gr_info[afi][safi].route_sync_tier2 = true;
 		bgp_gr_words_completed(bgp, afi, safi);
+	}
+	/* nobody says when the work is done: the look finds it */
+	if (hold == BGP_GR_HOLD_ANSWERS) {
+		if (!gr_info->answers_since)
+			gr_info->answers_since = monotime(NULL);
+		bgp_gr_words_ask();
 	}
 
 	bgp->gr_info[afi][safi].route_sync = true;
