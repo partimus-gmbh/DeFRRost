@@ -726,8 +726,12 @@ struct zebra_gr_end {
 
 static bool zebra_gr_is_not_kept(const struct rib_sweep *sweep, vrf_id_t vrf_id)
 {
+	const struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(vrf_id);
 	const struct zebra_gr_end *end = sweep->arg;
 
+	/* zebra ends and leaves the routes of the VRF where they are */
+	if (zvrf && CHECK_FLAG(zvrf->flags, ZEBRA_VRF_RETAIN))
+		return false;
 	return !zebra_gr_is_kept(end->client, end->kind->keeper, vrf_id);
 }
 
