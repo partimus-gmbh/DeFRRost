@@ -1,0 +1,369 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+What two leaves with a mode do with their ports to the switch.
+
+Each case takes the driver that makes the settings (mode_drivers.py), so the
+same steps and checks run against FRR and against filters written by hand.
+"""
+
+import json
+import time
+
+from lib import topotest
+from lib.common_config import kill_router_daemons, start_router_daemons
+
+from downstream import ES_PORT, TRUNK, Ruler, check_sound, run
+from mode_drivers import BOTH
+from mode_lab import (
+    LO,
+    PEER,
+    VLANS,
+    closed,
+    end_of_rib,
+    end_the_loops,
+    known_unicast_passes,
+    no_segment,
+    one_forwarder,
+    openings,
+    sessions,
+    text,
+    within,
+)
+
+DAEMONS = ["mgmtd", "zebra", "bgpd", "staticd"]
+
+
+def start(tgen, driver, mode=None):
+    """All links are up and both leaves have the segment, with the mode. leaf1
+    has the higher preference."""
+    for name, port in TRUNK.items():
+        run(tgen.gears["sw"], "ip link set %s up" % port)
+        run(tgen.gears[name], "ip link set %s-eth0 up" % name)
+    end_the_loops(tgen)
+    driver.start()
+    if mode:
+        for name in BOTH:
+            driver.set(name, mode=mode)
+        wait = one_forwarder(tgen, "leaf1") if mode == "single-active" else None
+        within(20, wait or known_unicast_passes(tgen, *BOTH), "both are " + mode)
+
+
+def quiet(ruler):
+    "No frame returned to the switch and none came to it twice."
+    check_sound(ruler)
+    assert ruler.returned == 0, str(ruler)
+    assert ruler.twice == 0, "%d frames came twice, %s" % (ruler.twice, ruler)
+
+
+def end_daemons(tgen, name, daemons):
+    assert not kill_router_daemons(tgen, name, daemons), daemons
+
+
+def start_daemons(tgen, name, daemons):
+    failed = start_router_daemons(tgen, name, daemons)
+    assert not failed, failed
+
+
+def link(tgen, driver, name, state):
+    "The cable between the switch and the leaf."
+    if state == "up":
+        run(tgen.gears["sw"], "ip link set %s up" % TRUNK[name])
+        driver.event(name, "starts link")
+    else:
+        run(tgen.gears["sw"], "ip link set %s down" % TRUNK[name])
+        driver.event(name, "ends link")
+
+
+def standby_is_closed_both_ways(tgen, driver):
+    """Each VLAN passes all frames at one leaf and none at the other, also after
+    the preference has moved the role."""
+    start(tgen, driver)
+    for name in BOTH:
+        driver.set(name, mode="single-active")
+    within(20, one_forwarder(tgen, "leaf1"), "leaf1 has the higher preference")
+    driver.set("leaf2", preference=300)
+    within(20, one_forwarder(tgen, "leaf2"), "leaf2 has the higher preference")
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("h3 hears h1", frames=300)
+    quiet(ruler)
+
+
+def mode_changes_one_by_one(tgen, driver, mode, first):
+    """Both leaves go to mode, first and then the other, while frames run. No
+    frame comes back at any moment. 5 s behind the second commit each VLAN
+    passes again."""
+    before = "all-active" if mode == "single-active" else "single-active"
+    second = BOTH[1 - BOTH.index(first)]
+    start(tgen, driver, before)
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("h3 hears h1 before", frames=100)
+        driver.set(first, mode=mode)
+        within(10, closed(tgen, *BOTH), "both ports close")
+        driver.set(second, mode=mode)
+        changed = time.monotonic()
+        ruler.passes("h3 hears h1 again", frames=20, to_end=True)
+        dark = time.monotonic() - changed
+        ruler.passes("h3 hears h1 after", frames=300)
+    quiet(ruler)
+    assert dark < 5, "dark for %.1f s behind the second commit" % dark
+    if mode == "single-active":
+        within(10, one_forwarder(tgen, "leaf1"), "both are single-active")
+    else:
+        within(10, known_unicast_passes(tgen, *BOTH), "both are all-active")
+
+
+def modes_differ(tgen, driver, name):
+    """One leaf says single-active and the other nothing: both ports close and
+    both leaves tell it, once. They agree: it is over."""
+    other = BOTH[1 - BOTH.index(name)]
+    start(tgen, driver)
+    told = {leaf: driver.warnings(leaf) for leaf in BOTH}
+    driver.set(name, mode="single-active")
+    within(10, closed(tgen, *BOTH), "both ports close")
+    for leaf in BOTH:
+        driver.tells_mismatch(leaf, True)
+    # a commit that is no news of the mode
+    driver.set(other, preference=150)
+    within(10, closed(tgen, *BOTH), "both ports stay closed")
+    driver.set(other, mode="single-active")
+    within(10, one_forwarder(tgen), "both are single-active")
+    for leaf in BOTH:
+        driver.tells_mismatch(leaf, False)
+        # one line when it begins and one when it is over
+        assert driver.warnings(leaf) - told[leaf] == driver.LINES, leaf
+
+
+def other_mode_at_boot(tgen, driver, boots, mode):
+    """A leaf with mode boots beside one with the other mode that serves the
+    site. Both can be open until the one has heard the other, no longer."""
+    stays = BOTH[1 - BOTH.index(boots)]
+    other = "all-active" if mode == "single-active" else "single-active"
+    start(tgen, driver)
+    driver.event(boots, "ends daemons")
+    link(tgen, driver, boots, "down")
+    driver.set(stays, mode=other)
+    driver.set(boots, mode=mode)
+    end_daemons(tgen, boots, DAEMONS)
+    # a node that boots has no flood list
+    for vlan in VLANS:
+        dev = "vxlan%d" % vlan
+        for entry in json.loads(
+            tgen.gears[boots].cmd_raises("bridge -j fdb show dev " + dev)
+        ):
+            if "dst" in entry:
+                tgen.gears[boots].run(
+                    "bridge fdb del %s dev %s dst %s"
+                    % (entry["mac"], dev, entry["dst"])
+                )
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("the other leaf serves", frames=100)
+        began = time.monotonic()
+        link(tgen, driver, boots, "up")
+        start_daemons(tgen, boots, DAEMONS)
+        driver.event(boots, "starts daemons")
+        within(60, closed(tgen, *BOTH), "both ports close")
+        took = time.monotonic() - began
+    check_sound(ruler)
+    times = [event["time"] for event in ruler.events()]
+    both_open = times[-1] - times[0] if times else 0
+    topotest.logger.info(
+        "both open for %.2f s, closed %.1f s after the boot", both_open, took
+    )
+    assert both_open < 5, str(ruler)
+    with Ruler(tgen, VLANS) as ruler:
+        time.sleep(2)
+    quiet(ruler)
+
+
+def flap_of_a_standby(tgen, driver):
+    "The port of the standby goes and returns: nobody notices."
+    start(tgen, driver, "single-active")
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("h3 hears h1", frames=100)
+        for _ in range(3):
+            link(tgen, driver, "leaf2", "down")
+            ruler.passes("the forwarder goes on", frames=100, to_end=True)
+            link(tgen, driver, "leaf2", "up")
+            ruler.passes("the forwarder goes on", frames=500, to_end=True)
+    quiet(ruler)
+    assert ruler.silence() < 0.5, "silent for %.1f s" % ruler.silence()
+    within(10, one_forwarder(tgen, "leaf1"), "the roles are as before")
+
+
+def flaps_of_the_forwarder(tgen, driver):
+    "Its port goes and returns ten times: never open without a word of now."
+    start(tgen, driver, "single-active")
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("h3 hears h1", frames=100)
+        for number in range(10):
+            link(tgen, driver, "leaf1", "down")
+            if number % 2:
+                ruler.passes("leaf2 takes over", frames=20, to_end=True)
+            link(tgen, driver, "leaf1", "up")
+        ruler.passes("h3 hears h1 at the end", frames=300, to_end=True)
+    quiet(ruler)
+    within(15, one_forwarder(tgen, "leaf1"), "the forwarder is back")
+
+
+def forwarder_leaves(tgen, driver, how):
+    """The forwarder goes, by its port to the switch or with all of its links,
+    and returns."""
+    start(tgen, driver, "single-active")
+    leaf1 = tgen.gears["leaf1"]
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("h3 hears h1", frames=100)
+        if how == "node":
+            run(leaf1, "ip link set leaf1-eth0 down")
+        link(tgen, driver, "leaf1", "down")
+        ruler.passes("leaf2 takes over", frames=100, to_end=True)
+        if how == "node":
+            run(leaf1, "ip link set leaf1-eth0 up")
+        link(tgen, driver, "leaf1", "up")
+        ruler.passes("leaf1 returns", frames=500, to_end=True)
+    quiet(ruler)
+    if how == "port":
+        assert ruler.silence() < 5, "silent for %.1f s" % ruler.silence()
+    within(30, one_forwarder(tgen, "leaf1"), "the forwarder is back")
+
+
+def new_vlan(tgen, driver):
+    "A VLAN that is new on both ports is closed until one of them has the word."
+    start(tgen, driver, "single-active")
+    vlan = VLANS[-1]
+    for name in BOTH:
+        run(tgen.gears[name], "bridge vlan del vid %d dev %s" % (vlan, ES_PORT))
+    with Ruler(tgen, VLANS) as ruler:
+        for name in BOTH:
+            run(tgen.gears[name], "bridge vlan add vid %d dev %s" % (vlan, ES_PORT))
+        ruler.passes("h3 hears h1 in each VLAN", frames=300, to_end=True)
+    quiet(ruler)
+    within(10, one_forwarder(tgen, "leaf1"), "the new VLAN has one forwarder")
+
+
+def entry_moves(tgen, driver):
+    """The entry of the forwarder is taken away and comes again while its cable
+    is out, as a new attachment: closed until the election."""
+    start(tgen, driver, "single-active")
+    link(tgen, driver, "leaf1", "down")
+    settings = dict(driver.settings["leaf1"])
+    driver.delete("leaf1")
+    driver.settings["leaf1"] = {}
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("leaf2 serves", frames=100, to_end=True)
+        driver.set("leaf1", **settings)
+        link(tgen, driver, "leaf1", "up")
+        ruler.passes("leaf1 returns", frames=1000, to_end=True)
+    quiet(ruler)
+    within(10, one_forwarder(tgen, "leaf1"), "leaf1 is the forwarder again")
+
+
+def admin_state(tgen, driver, mode):
+    """disable on the forwarder: its port closes for everything and stays up, its
+    routes go, the other leaf serves. enable: as before."""
+    start(tgen, driver, mode)
+    good = one_forwarder(tgen, "leaf1")
+    if mode != "single-active":
+        good = known_unicast_passes(tgen, *BOTH)
+    driver.set("leaf1", admin_state="enable")
+    within(10, good, "enable is the default")
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("h3 hears h1", frames=100)
+        driver.set("leaf1", admin_state="disable")
+        within(10, closed(tgen, "leaf1"), "the port of leaf1 closes")
+        ruler.passes("leaf2 serves", frames=300, to_end=True)
+        driver.withdrawn("leaf1")
+        state = tgen.gears["leaf1"].cmd_raises(
+            "cat /sys/class/net/%s/operstate" % ES_PORT
+        )
+        assert state.strip() == "up", state
+        driver.set("leaf1", admin_state="enable")
+        ruler.passes("leaf1 is back", frames=500, to_end=True)
+    quiet(ruler)
+    within(10, good, "leaf1 is a member again")
+
+
+def disable_then_delete(tgen, driver):
+    "What is left after disable, the cable out and the delete is an ordinary port."
+    start(tgen, driver, "single-active")
+    driver.set("leaf1", admin_state="disable")
+    within(10, closed(tgen, "leaf1"), "the port of leaf1 closes")
+    link(tgen, driver, "leaf1", "down")
+    driver.delete("leaf1")
+    link(tgen, driver, "leaf2", "down")
+    link(tgen, driver, "leaf1", "up")
+    got = {}
+
+    def ordinary():
+        got.update(openings(tgen, ("leaf1",)))
+        passes = known_unicast_passes(tgen, "leaf1")()
+        return passes or (
+            None if "broadcast" in got["leaf1"][VLANS[0]]["out"] else text(got)
+        )
+
+    within(15, ordinary, "an ordinary port")
+
+
+def start_waits_for_first_routes(tgen, driver, owed):
+    """bgpd of leaf1 starts with the cable of leaf2 out. Its VLANs stay closed
+    until the first routes are in: a neighbor owes its End-of-RIB, a neighbor
+    is away, or there is no session at all."""
+    leaf1 = tgen.gears["leaf1"]
+    start(tgen, driver, "single-active")
+    link(tgen, driver, "leaf2", "down")
+    if owed != "End-of-RIB":
+        tgen.exabgp.stop()
+    if owed == "session":
+        run(leaf1, "ip link set leaf1-eth0 down")
+    end_daemons(tgen, "leaf1", ["bgpd"])
+    driver.event("leaf1", "ends first routes")
+    try:
+        start_daemons(tgen, "leaf1", ["bgpd"])
+        began = time.monotonic()
+        if owed == "neighbor":
+            within(30, sessions(tgen, "leaf1", LO["leaf2"], LO["leaf3"]), "the others")
+        while time.monotonic() - began < (6 if owed == "neighbor" else 15):
+            assert closed(tgen, "leaf1")() is None, "open without the first routes"
+        if owed == "End-of-RIB":
+            within(30, sessions(tgen, "leaf1", PEER), "the session of the peer")
+            end_of_rib(tgen, "leaf1")
+        elif owed == "session":
+            run(leaf1, "ip link set leaf1-eth0 up")
+            tgen.exabgp.start()
+            within(30, sessions(tgen, "leaf1"), "all sessions")
+            end_of_rib(tgen, "leaf1")
+        driver.event("leaf1", "starts first routes")
+
+        def opened():
+            got = openings(tgen, ("leaf1",))
+            good = all(w["in"] and w["out"] for w in got["leaf1"].values())
+            return None if good else text(got)
+
+        # the wait of the election, and 10 s for a neighbor that does not come
+        within(20, opened, "leaf1 opens")
+    finally:
+        run(leaf1, "ip link set leaf1-eth0 up")
+        if tgen.exabgp.running():
+            tgen.exabgp.start()
+        within(60, sessions(tgen, "leaf1"), "all sessions")
+        end_of_rib(tgen, "leaf1")
+
+
+def with_other_settings(tgen, driver, change):
+    "change() makes another setting at both leaves: each VLAN has one forwarder."
+    start(tgen, driver, "single-active")
+    change(driver)
+    within(20, one_forwarder(tgen), "one forwarder")
+    with Ruler(tgen, VLANS) as ruler:
+        ruler.passes("h3 hears h1", frames=300)
+    quiet(ruler)
+
+
+def clean_up(tgen):
+    "No segment at either leaf, no frame goes round."
+    for name in BOTH:
+        no_segment(tgen.gears[name])
+    end_the_loops(tgen)
