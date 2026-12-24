@@ -68,6 +68,64 @@ enum evpn_vrf_import_answer evpn_vrf_import_judge(const struct evpn_vrf_import_f
 	return EVPN_VRF_IMPORT;
 }
 
+const char *evpn_vrf_import_answer_name(enum evpn_vrf_import_answer answer)
+{
+	switch (answer) {
+	case EVPN_VRF_IMPORT:
+		return "import";
+	case EVPN_VRF_IMPORT_STRIPPED:
+		return "stripped";
+	case EVPN_VRF_IMPORT_OWN_SITE:
+		return "ownSiteOfOrigin";
+	case EVPN_VRF_IMPORT_LOCAL_SEGMENT:
+		return "localSegment";
+	case EVPN_VRF_IMPORT_VPN_ROUTE:
+		return "vpnRoute";
+	case EVPN_VRF_IMPORT_OWN_MAC:
+		return "ownRouterMac";
+	case EVPN_VRF_IMPORT_NOT_VXLAN:
+		return "notVxlan";
+	case EVPN_VRF_IMPORT_NO_LABEL2:
+		return "noSecondLabel";
+	case EVPN_VRF_IMPORT_NOT_DIRECT:
+		return "notDirect";
+	case EVPN_VRF_IMPORT_NO_MAC:
+		return "noRouterMac";
+	case EVPN_VRF_IMPORT_GROUP_MAC:
+		return "groupRouterMac";
+	}
+	return "unknown";
+}
+
+const char *evpn_vrf_import_answer_text(enum evpn_vrf_import_answer answer)
+{
+	switch (answer) {
+	case EVPN_VRF_IMPORT:
+		return "imported";
+	case EVPN_VRF_IMPORT_STRIPPED:
+		return "the VRF strips the symmetric attributes";
+	case EVPN_VRF_IMPORT_OWN_SITE:
+		return "site of origin of this node";
+	case EVPN_VRF_IMPORT_LOCAL_SEGMENT:
+		return "Ethernet segment is local";
+	case EVPN_VRF_IMPORT_VPN_ROUTE:
+		return "handled as a VPN route";
+	case EVPN_VRF_IMPORT_OWN_MAC:
+		return "router MAC of this node";
+	case EVPN_VRF_IMPORT_NOT_VXLAN:
+		return "VXLAN not among its encapsulations";
+	case EVPN_VRF_IMPORT_NO_LABEL2:
+		return "second label missing or zero";
+	case EVPN_VRF_IMPORT_NOT_DIRECT:
+		return "ESI, gateway IP zero or label zero";
+	case EVPN_VRF_IMPORT_NO_MAC:
+		return "router MAC missing or zero";
+	case EVPN_VRF_IMPORT_GROUP_MAC:
+		return "router MAC is a group address";
+	}
+	return "unknown";
+}
+
 enum evpn_vrf_copy_action evpn_vrf_copy_action(enum evpn_vrf_copy_state state, bool wanted,
 					       bool same)
 {

@@ -89,6 +89,10 @@ enum evpn_vrf_import_answer {
 extern enum evpn_vrf_import_answer evpn_vrf_import_judge(const struct evpn_vrf_import_facts *facts,
 							 struct ethaddr *rmac);
 
+/* The answer in a show's JSON, and the reason of a refusal in its text. */
+extern const char *evpn_vrf_import_answer_name(enum evpn_vrf_import_answer answer);
+extern const char *evpn_vrf_import_answer_text(enum evpn_vrf_import_answer answer);
+
 /* The copy of one path in one IP-VRF. */
 enum evpn_vrf_copy_state {
 	/* never made, or reaped */

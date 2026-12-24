@@ -4809,6 +4809,37 @@ bool bgp_evpn_skip_vrf_import_of_local_es(struct bgp *bgp_vrf, const struct pref
 }
 
 /*
+ * What the import says of a received route in one IP-VRF now, for a show.
+ * false: the IP-VRF holds no L3VNI or does not import by the route targets of
+ * the route.
+ */
+bool bgp_evpn_vrf_import_ask(struct bgp *bgp_vrf, struct bgp_path_info *pi,
+			     enum evpn_vrf_import_answer *answer, struct ethaddr *rmac, bool *copy)
+{
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(pi->net);
+	enum evpn_vrf_copy_state state;
+	struct evpn_vrf_import_facts facts;
+	struct bgp_dest *dest;
+	struct prefix p = {};
+
+	if (!bgp_vrf->l3vni || !is_route_matching_for_vrf(bgp_vrf, pi))
+		return false;
+
+	evpn_vrf_import_facts_get(bgp_vrf, evp, pi, &facts);
+	*answer = evpn_vrf_import_judge(&facts, rmac);
+
+	*copy = false;
+	ip_prefix_from_evpn_prefix(evp, &p);
+	dest = bgp_node_lookup(bgp_vrf->rib[family2afi(p.family)][SAFI_UNICAST], &p);
+	if (dest) {
+		evpn_vrf_copy_find(dest, pi, &state);
+		*copy = state == EVPN_VRF_COPY_LIVE;
+		bgp_dest_unlock_node(dest);
+	}
+	return true;
+}
+
+/*
  * Install or uninstall a mac-ip route in the provided vrf if
  * there is a rt match
  */
