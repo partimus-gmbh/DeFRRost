@@ -308,6 +308,7 @@ tests/bgpd/test_bgp_evpn_stored_routes.c
 tests/bgpd/test_bgp_evpn_tenant_import.c
 tests/bgpd/test_bgp_evpn_told.c
 tests/bgpd/test_bgp_evpn_type5_safi.c
+tests/bgpd/test_bgp_evpn_type5_pass.c
 tests/bgpd/test_bgp_evpn_type5_step.c
 tests/bgpd/test_bgp_evpn_vrf_import.c
 tests/bgpd/test_bgp_evpn_withdraw_ahead.c
