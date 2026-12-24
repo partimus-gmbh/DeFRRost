@@ -103,7 +103,7 @@ typedef uint8_t devices_t;
 
 struct request {
 	struct zebra_dplane_ctx *ctx;
-	uint32_t seq, old_seq;
+	uint64_t seq, old_seq;
 	/* what is told is not an answer: the device's state */
 	bool is_device, is_address, up;
 	enum device device;
@@ -131,15 +131,16 @@ static struct {
 } kernel;
 
 /* the numbers of the answer zebra is at */
-static uint32_t answer_seq, answer_old_seq;
+static uint64_t answer_seq, answer_old_seq;
 static int (*results)(struct dplane_ctx_list_head *ctxs);
 
-uint32_t __wrap_dplane_ctx_get_seq(const struct zebra_dplane_ctx *ctx)
+__typeof__(dplane_ctx_get_seq(NULL)) __wrap_dplane_ctx_get_seq(const struct zebra_dplane_ctx *ctx)
 {
 	return answer_seq;
 }
 
-uint32_t __wrap_dplane_ctx_get_old_seq(const struct zebra_dplane_ctx *ctx)
+__typeof__(dplane_ctx_get_old_seq(NULL))
+__wrap_dplane_ctx_get_old_seq(const struct zebra_dplane_ctx *ctx)
 {
 	return answer_old_seq;
 }

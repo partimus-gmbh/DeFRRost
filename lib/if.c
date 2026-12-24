@@ -941,13 +941,14 @@ struct nbr_connected *nbr_connected_check(struct interface *ifp,
 	return NULL;
 }
 
-/* Return true if there is at least one connected address in the given family  */
+/* Whether the kernel has an address of the family there: not one that is configured alone. */
 bool if_has_connected_with_family(struct interface *ifp, int family)
 {
 	struct connected *connected;
 
 	frr_each (if_connected, ifp->connected, connected)
-		if (connected->address->family == family)
+		if (connected->address->family == family &&
+		    CHECK_FLAG(connected->conf, ZEBRA_IFC_REAL))
 			return true;
 
 	return false;

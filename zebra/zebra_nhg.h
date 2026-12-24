@@ -61,7 +61,7 @@ struct nhg_hash_entry {
 	struct interface *ifp;
 
 	uint32_t refcnt;
-	uint32_t dplane_ref;
+	uint64_t dplane_ref;
 
 	uint32_t flags;
 
@@ -428,14 +428,15 @@ extern void zebra_nhg_walk_end(struct nhg_walk *walk);
 extern struct interface *zebra_nhg_walk_interface(struct nhg_walk *walk,
 						  const struct nexthop *nexthop);
 
-extern bool zebra_nhg_lost_since(struct nhg_hash_entry *nhe, uint32_t asked);
+extern bool zebra_nhg_lost_since(struct nhg_hash_entry *nhe, uint64_t asked);
 extern void zebra_nhg_route_refused(struct nhg_hash_entry *nhe);
 extern bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *nhe,
-					 uint32_t asked);
+					 uint64_t asked);
 extern bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk,
 					     const struct nhg_hash_entry *nhe, int family,
-					     uint32_t given_at);
+					     uint64_t given_at);
 extern bool zebra_nhg_has_way_out(struct nhg_walk *walk, const struct nhg_hash_entry *nhe);
+extern bool zebra_nhg_way_may_be_back(struct nhg_walk *walk, const struct nhg_hash_entry *nhe);
 
 /* Forward ref of dplane update context type */
 struct zebra_dplane_ctx;

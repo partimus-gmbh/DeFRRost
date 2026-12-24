@@ -142,8 +142,8 @@ struct zebra_router {
 	struct hash *class_hash;
 	struct hash *filter_hash;
 
-	/* A sequence number used for tracking routes */
-	_Atomic uint32_t sequence_num;
+	/* A sequence number used for tracking routes, of the main thread alone */
+	uint64_t sequence_num;
 
 	/* rib work queue */
 #define ZEBRA_RIB_PROCESS_HOLD_TIME 10
@@ -249,7 +249,7 @@ extern void zebra_router_sweep_nhgs(void);
 
 extern void zebra_router_show_table_summary(struct vty *vty);
 
-extern uint32_t zebra_router_get_next_sequence(void);
+extern uint64_t zebra_router_get_next_sequence(void);
 
 extern bool zebra_router_notify_on_ack(void);
 /* Another program may change or delete a route FRR installed. */
