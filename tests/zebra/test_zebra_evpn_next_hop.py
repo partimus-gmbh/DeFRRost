@@ -143,7 +143,7 @@ for device in ["own device", "svd"]:
     TestZebraEvpnNextHop.okfail("%s: the cases of a sweep ran to their end" % device)
 
 for device in ["own device", "svd"]:
-    for family in ["IPv4", "IPv6"]:
+    for family in ["IPv4", "IPv6", "mapped"]:
         for case in [
             "bgpd is gone",
             "a leaf is said again at once",
