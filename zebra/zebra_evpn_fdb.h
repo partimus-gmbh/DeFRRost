@@ -122,14 +122,13 @@ struct zfdb_dev_claim {
 	bool is_static;
 	/* local: a peer of its segment has the MAC too */
 	bool peer_static;
+	/* local: it is a gateway's here */
+	bool gateway;
 	/* a duplicate that is held still */
 	bool frozen;
-	/* the MAC's segment, its group, and whether that is in the kernel */
 	bool has_segment;
-	bool group_active;
-	uint32_t group;
-	/* the segment has no link up here and forwards by the network */
-	bool segment_by_network;
+	/* of a segment, or local and static by a peer: where its frames go */
+	struct zfdb_place goes;
 	struct ipaddr vtep;
 	uint32_t sequence;
 };

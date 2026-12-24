@@ -1489,22 +1489,6 @@ static struct zebra_evpn_es *zebra_evpn_nhg_find(uint32_t nhg_id)
 	return es;
 }
 
-/* Returns TRUE if the NHG is associated with a local ES */
-bool zebra_evpn_nhg_is_local_es(uint32_t nhg_id,
-				struct zebra_evpn_es **local_es)
-{
-	struct zebra_evpn_es *es;
-
-	es = zebra_evpn_nhg_find(nhg_id);
-	if (es && (es->flags & ZEBRA_EVPNES_LOCAL)) {
-		*local_es = es;
-		return true;
-	}
-
-	*local_es = NULL;
-	return false;
-}
-
 /* update remote macs associated with the ES */
 static void zebra_evpn_nhg_mac_update(struct zebra_evpn_es *es)
 {
@@ -3315,7 +3299,7 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
 	else
 		es->flags &= ~ZEBRA_EVPNES_OPER_UP;
-	/* the port takes rows again, or none. By the switch they go to the network */
+	/* the port takes rows again, or none: then they go to the network */
 	zfdb_dev_kick_es(es);
 
 	zebra_evpn_es_role_eval(es, __func__);
@@ -4201,11 +4185,7 @@ void zebra_evpn_mh_config_write(struct vty *vty)
 			zmh_info->neigh_hold_time);
 
 	if (zmh_info->startup_delay_time != ZEBRA_EVPN_MH_STARTUP_DELAY_DEF)
-		vty_out(vty, "evpn mh startup-delay %d\n",
-			zmh_info->startup_delay_time);
-
-	if (zmh_info->flags & ZEBRA_EVPN_MH_REDIRECT_OFF)
-		vty_out(vty, "evpn mh redirect-off\n");
+		vty_out(vty, "evpn mh startup-delay %d\n", zmh_info->startup_delay_time);
 }
 
 int zebra_evpn_mh_neigh_holdtime_update(struct vty *vty,
@@ -4243,19 +4223,6 @@ int zebra_evpn_mh_startup_delay_update(struct vty *vty, uint32_t duration,
 	 */
 	if (event_is_scheduled(zmh_info->startup_delay_timer))
 		zebra_evpn_mh_startup_delay_timer_start("config");
-
-	return 0;
-}
-
-int zebra_evpn_mh_redirect_off(struct vty *vty, bool redirect_off)
-{
-	/* This knob needs to be set before ESs are configured
-	 * i.e. cannot be changed on the fly
-	 */
-	if (redirect_off)
-		zmh_info->flags |= ZEBRA_EVPN_MH_REDIRECT_OFF;
-	else
-		zmh_info->flags &= ~ZEBRA_EVPN_MH_REDIRECT_OFF;
 
 	return 0;
 }

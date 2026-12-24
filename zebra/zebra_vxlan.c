@@ -4699,16 +4699,21 @@ static int zebra_vxlan_check_del_local_mac(struct interface *ifp,
 }
 
 bool zebra_vxlan_leftover_of_local_mac(const struct interface *ifp, vni_t vni,
-				       const struct ethaddr *macaddr)
+				       const struct ethaddr *macaddr, uint32_t nhg_id)
 {
 	const struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
 	/* the EVPN of this device only (its bound device) */
 	struct zebra_mac *mac = zevpn && zevpn->binding->vxlan_if == ifp
 					? zebra_evpn_mac_lookup((struct zebra_evpn *)zevpn, macaddr)
 					: NULL;
+	struct zfdb_dev_wish wish;
+	bool refused = false;
 
 	if (!mac || !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
 		return false;
+	wish = zfdb_dev_wished(ifp, vni, macaddr, &refused);
+	if (wish.to == ZFDB_DEV_TO_GROUP && wish.group == nhg_id)
+		return true;
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("dpAdd own remote MAC %pEA VNI %u for a local MAC - leftover", macaddr,
 			   vni);
@@ -4716,17 +4721,11 @@ bool zebra_vxlan_leftover_of_local_mac(const struct interface *ifp, vni_t vni,
 	return true;
 }
 
-/* MAC notification from the dataplane with a network dest port -
- * 1. This can be a local MAC on a down ES (if fast-failover is not possible
- * 2. Or it can be a remote MAC
- */
+/* The kernel has a row of the MAC on the VXLAN device that leads to a VTEP */
 int zebra_vxlan_dp_network_mac_add(struct interface *ifp, struct interface *br_if,
-				   struct ethaddr *macaddr, vlanid_t vid, vni_t vni,
-				   uint32_t nhg_id, bool sticky, bool dp_static,
-				   const struct ipaddr *vtep_ip)
+				   struct ethaddr *macaddr, vlanid_t vid, vni_t vni, bool sticky,
+				   bool dp_static, const struct ipaddr *vtep_ip)
 {
-	struct zebra_evpn_es *es;
-	struct interface *acc_ifp;
 	struct zebra_if *zif = ifp->info;
 	struct zebra_vxlan_vni *vnip = NULL;
 
@@ -4775,31 +4774,14 @@ int zebra_vxlan_dp_network_mac_add(struct interface *ifp, struct interface *br_i
 	 * An entry to a nexthop group has no VTEP address and never reaches this
 	 * function, its leftovers are seen in zebra_neigh_macfdb_update().
 	 */
-	if (!nhg_id && (dp_static || sticky) && vtep_ip && !ipaddr_is_zero(vtep_ip) &&
-	    zebra_vxlan_leftover_of_local_mac(ifp, vni, macaddr)) {
-		zfdb_dev_kick(ifp, vni, macaddr);
+	if ((dp_static || sticky) && vtep_ip && !ipaddr_is_zero(vtep_ip) &&
+	    zebra_vxlan_leftover_of_local_mac(ifp, vni, macaddr, 0))
 		return 0;
-	}
 
-	/* if remote mac delete the local entry */
-	if (!nhg_id || !zebra_evpn_nhg_is_local_es(nhg_id, &es)
-	    || !zebra_evpn_es_local_mac_via_network_port(es)) {
-		if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_MAC)
-			zlog_debug("dpAdd remote MAC %pEA VID %u", macaddr,
-				   vid);
-		return zebra_vxlan_check_del_local_mac(ifp, br_if, macaddr, vid,
-						       vni);
-	}
-
-	/* If local MAC on a down local ES translate the network-mac-add
-	 * to a local-active-mac-add
-	 */
+	/* the MAC is behind the VTEP: a local one ends */
 	if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_MAC)
-		zlog_debug("dpAdd local-nw-MAC %pEA VID %u", macaddr, vid);
-	acc_ifp = es->zif->ifp;
-	return zebra_vxlan_local_mac_add_update(
-		acc_ifp, br_if, macaddr, vid, sticky,
-		false /* local_inactive */, dp_static);
+		zlog_debug("dpAdd remote MAC %pEA VID %u", macaddr, vid);
+	return zebra_vxlan_check_del_local_mac(ifp, br_if, macaddr, vid, vni);
 }
 
 /*

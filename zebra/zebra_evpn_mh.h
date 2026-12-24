@@ -227,11 +227,6 @@ struct zebra_evpn_access_bd {
 #define zmh_info (zrouter.mh_info)
 struct zebra_evpn_mh_info {
 	uint32_t flags;
-/* If the dataplane is not capable of handling a backup NHG on an access
- * port we will need to explicitly failover each MAC entry on
- * local ES down
- */
-#define ZEBRA_EVPN_MH_REDIRECT_OFF (1 << 0)
 /* DAD support for EVPN-MH is yet to be added. So on detection of
  * first local ES, DAD is turned off
  */
@@ -318,13 +313,6 @@ static inline bool zebra_evpn_mh_is_fdb_nh(uint32_t id)
 {
 	return ((id & EVPN_NHG_ID_TYPE_BIT) ||
 			(id & EVPN_NH_ID_TYPE_BIT));
-}
-
-static inline bool
-zebra_evpn_es_local_mac_via_network_port(struct zebra_evpn_es *es)
-{
-	return !(es->flags & ZEBRA_EVPNES_OPER_UP)
-	       && (zmh_info->flags & ZEBRA_EVPN_MH_REDIRECT_OFF);
 }
 
 static inline bool zebra_evpn_mh_do_dup_addr_detect(void)
@@ -422,9 +410,6 @@ extern bool zebra_evpn_is_es_bond(struct interface *ifp);
 extern bool zebra_evpn_is_es_bond_member(struct interface *ifp);
 extern void zebra_evpn_mh_print(struct vty *vty);
 extern void zebra_evpn_mh_json(json_object *json);
-extern bool zebra_evpn_nhg_is_local_es(uint32_t nhg_id,
-				       struct zebra_evpn_es **local_es);
-extern int zebra_evpn_mh_redirect_off(struct vty *vty, bool redirect_off);
 extern void zebra_evpn_l2_nh_show(struct vty *vty, bool uj);
 extern void zebra_evpn_acc_bd_svi_set(struct zebra_if *vlan_zif, struct zebra_if *br_zif,
 				      bool is_up);

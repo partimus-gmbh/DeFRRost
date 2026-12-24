@@ -89,9 +89,8 @@ struct zfdb_br_claim {
 	/* local: */
 	bool gateway;
 	bool peer_static;
-	/* a segment's MAC has the segment in this VLAN, and the port is known and in the bridge */
-	bool place_known;
-	bool segment_by_network;
+	/* static by a peer: where its frames go */
+	struct zfdb_place goes;
 	bool inactive;
 	ifindex_t port;
 };

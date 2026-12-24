@@ -618,7 +618,16 @@ static void test_place(void)
 
 /* ---- the claims ---- */
 
-enum { P_NONE, P_REMOTE, P_LOCAL, P_LOCAL_PEER, P_LOCAL_PEER_AWAY, P_LOCAL_AWAY, P_MAX };
+enum {
+	P_NONE,
+	P_REMOTE,
+	P_LOCAL,
+	P_LOCAL_PEER,
+	P_LOCAL_PEER_AWAY,
+	P_LOCAL_AWAY,
+	P_GATEWAY_AWAY,
+	P_MAX
+};
 /* the two last ones have a VTEP beside the segment, which does not count */
 enum { T_NONE, T_ZERO, T_ADDRESS, T_GROUP, T_GROUP_GONE, T_GROUP_VTEP, T_GROUP_GONE_VTEP, T_MAX };
 
@@ -627,6 +636,7 @@ enum { T_NONE, T_ZERO, T_ADDRESS, T_GROUP, T_GROUP_GONE, T_GROUP_VTEP, T_GROUP_G
 static struct zfdb_dev_claim claim_of(int n, enum zfdb_dev_owner owner)
 {
 	int place = n % P_MAX, target = n / P_MAX % T_MAX, bits = n / P_MAX / T_MAX;
+	bool here = place == P_LOCAL || place == P_LOCAL_PEER;
 	struct zfdb_dev_claim claim = {
 		.owner = owner,
 		.bound = bits & 1,
@@ -635,11 +645,13 @@ static struct zfdb_dev_claim claim_of(int n, enum zfdb_dev_owner owner)
 		.place = place == P_NONE     ? ZFDB_DEV_PLACE_NONE
 			 : place == P_REMOTE ? ZFDB_DEV_PLACE_REMOTE
 					     : ZFDB_DEV_PLACE_LOCAL,
-		.peer_static = place == P_LOCAL_PEER || place == P_LOCAL_PEER_AWAY,
-		.segment_by_network = place == P_LOCAL_PEER_AWAY || place == P_LOCAL_AWAY,
+		.peer_static = place == P_LOCAL_PEER || place == P_LOCAL_PEER_AWAY ||
+			       place == P_GATEWAY_AWAY,
+		.gateway = place == P_GATEWAY_AWAY,
 		.has_segment = target >= T_GROUP,
-		.group_active = target == T_GROUP || target == T_GROUP_VTEP,
-		.group = target >= T_GROUP ? 10 + owner : 0,
+		/* a group beside a port here does not count */
+		.goes = { .at = here ? ZFDB_PLACE_PORT : ZFDB_PLACE_NETWORK,
+			  .group = target == T_GROUP || target == T_GROUP_VTEP ? 10 + owner : 0 },
 	};
 
 	if (target == T_ZERO)
@@ -1627,7 +1639,7 @@ static bool seq_group_goes(void)
 	zfdb_table_send_due(&b.table);
 	answer(0, ZFDB_DEV_STANDS, 0);
 	answer(1, ZFDB_DEV_STANDS, 0);
-	claim.group_active = false;
+	claim.goes.group = 0;
 	kick(0, W_NONE);
 	kick(1, W_NONE);
 	/* all that is due goes in front of the group's delete */

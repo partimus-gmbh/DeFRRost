@@ -2502,11 +2502,11 @@ been introduced for the express purpose of efficient ES failovers.
   routes go by next hop. ``show bgp l2vpn evpn es-vrf`` shows the numbers
   (``nhgNumbers`` in JSON) and those of each segment in a tenant.
 
-- Local ES (MAC/Neigh) failover via ES-redirect.
-  On dataplanes that do not have support for ES-redirect the feature can be
-  turned off via the following zebra config -
-
-.. clicmd:: evpn mh redirect-off
+- Failover of the hosts of a local ES.
+  While the port of the ES is down, is not in the bridge or is not in the VLAN,
+  the hosts that another PE of the ES has too are reached through the nexthop
+  group of the ES. When the port is back they are on the port again. Nothing is
+  configured for it.
 
 Uplink/Core tracking
 """"""""""""""""""""

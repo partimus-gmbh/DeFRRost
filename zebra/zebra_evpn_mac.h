@@ -19,6 +19,8 @@
 #include "lib/prefix.h" /* esi_t, ethaddr */
 #include "lib/if.h"
 
+#include "zebra/zebra_evpn_fdb.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -275,6 +277,11 @@ uint32_t num_dup_detected_macs(struct zebra_evpn *zevi);
 bool zebra_evpn_mac_frozen(const struct zebra_mac *mac);
 /* The port of a local MAC, that of its segment if it has one. NULL if zebra has none */
 struct interface *zebra_evpn_mac_access_port(struct zebra_mac *mac);
+/*
+ * Where the frames for a MAC go that a peer has too, or that is remote on a
+ * segment, by zfdb_place(). Ask when it is needed: no one tells of a change.
+ */
+struct zfdb_place zebra_evpn_mac_place(struct zebra_mac *mac);
 /* The port has a row of the MAC that has to go, whatever is wished */
 void zebra_evpn_mac_unlearn(struct zebra_mac *mac, const struct interface *port);
 /*

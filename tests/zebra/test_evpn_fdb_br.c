@@ -671,7 +671,7 @@ static struct zfdb_br_claim claim_make(enum zfdb_dev_place place)
 		.vxlan = NET,
 		.vni = 100,
 		.to = vtep,
-		.place_known = true,
+		.goes = { .at = ZFDB_PLACE_PORT },
 		.port = PORT_A,
 	};
 }
@@ -687,11 +687,11 @@ static struct zfdb_br_wish wish_ref(const struct zfdb_br_facts *f, bool *asleep)
 	*asleep = f->no_vlan || (!f->stopping && f->gateway == ZFDB_BR_GATEWAY_COMES);
 	if (*asleep || f->stopping || f->gateway == ZFDB_BR_GATEWAY_IN ||
 	    (!l2->there && !l3->there) || (local && l2->gateway) ||
-	    (shared && (l2->frozen || !l2->place_known))) {
+	    (shared && (l2->frozen || l2->goes.at == ZFDB_PLACE_NOWHERE))) {
 		wish.want = ZFDB_BR_RELEASE;
 		return wish;
 	}
-	if (local && !(shared && l2->segment_by_network))
+	if (local && !(shared && l2->goes.at == ZFDB_PLACE_NETWORK))
 		return (struct zfdb_br_wish){ .want = shared ? ZFDB_BR_ACCESS : ZFDB_BR_HOST,
 					      .port = l2->port,
 					      .inactive = l2->inactive };
@@ -731,8 +731,7 @@ static const char *check_wishes(void)
 		f.l2.frozen = bits & 2;
 		f.l2.gateway = bits & 4;
 		f.l2.peer_static = bits & 8;
-		f.l2.place_known = bits & 16;
-		f.l2.segment_by_network = bits & 32;
+		f.l2.goes.at = (bits >> 4 & 3) % 3;
 		f.l2.to_refused = bits & 64;
 		if (bits & 128)
 			f.l2.to.to = ZFDB_DEV_TO_NONE;
@@ -1112,10 +1111,30 @@ static bool synced(const struct world *w)
 	       w->port == (ifindex_t)(w->route - ROUTE_A + PORT_A);
 }
 
-/* A peer has the MAC on this segment too, and the port has no link: the others have it */
+/* Each MAC that a peer has too is one of a segment, whose group is there */
+static struct zfdb_place place_now(const struct world *w)
+{
+	struct zfdb_place_facts facts = {
+		.has_segment = true,
+		.port_up = !w->down[w->port],
+		.port_in_bridge = !w->left[w->port],
+		.group_active = true,
+		.group = 7,
+	};
+
+	return zfdb_place(&facts);
+}
+
+/* A peer has the MAC on this segment too, and it cannot be on the port: the others have it */
 static bool by_network(const struct world *w)
 {
-	return synced(w) && !w->left[w->port] && w->down[w->port];
+	return synced(w) && place_now(w).at == ZFDB_PLACE_NETWORK;
+}
+
+static void not_here(struct world *w)
+{
+	if (by_network(w))
+		w->inactive = true;
 }
 
 static struct zfdb_br_wish wish_now(const struct world *w, int key, bool *asleep)
@@ -1144,8 +1163,8 @@ static struct zfdb_br_wish wish_now(const struct world *w, int key, bool *asleep
 		f.l2.port = w->port;
 		f.l2.gateway = w->gateway;
 		f.l2.peer_static = synced(w);
-		f.l2.place_known = !w->left[w->port];
-		f.l2.segment_by_network = by_network(w);
+		if (synced(w))
+			f.l2.goes = place_now(w);
 		f.l2.is_static = remote(w) && w->route == ROUTE_STICKY;
 		f.l2.inactive = w->inactive;
 		f.l2.to_refused = w->refused;
@@ -1589,6 +1608,8 @@ static void read_one(struct world *w)
 	case I_PORT:
 		w->left[port] = item.left;
 		w->down[port] = item.down;
+		if (w->port == port)
+			not_here(w);
 		if (w->local && w->port == port)
 			kick(w, w->filtering, 0, false);
 		break;
@@ -1629,6 +1650,7 @@ static void set_route(struct world *w, enum route route)
 		w->inactive = false;
 		w->port = 0;
 	}
+	not_here(w);
 	kick(w, w->filtering, 0, false);
 	/* the kernel may have a host that the route has hidden */
 	if (route == ROUTE_NONE && !w->local)
@@ -1930,10 +1952,7 @@ static void check_row(struct world *w, const struct zfdb_br_row *row)
 			wrong(w, "a host is known and has no row on its port");
 		else if (row->state != DYN)
 			wrong(w, "a host's row does not age");
-	} else if (synced(w) && w->left[w->port]) {
-		if (at_net || (learned && row->state != DYN))
-			wrong(w, "a row of zebra that nobody wants");
-	} else if (synced(w) && !w->down[w->port]) {
+	} else if (synced(w) && !by_network(w)) {
 		if (!learned || row->port != w->port || row->state != STA || !row->watched)
 			wrong(w, "a peer's host has no static row on the port");
 	} else if ((remote(w) || synced(w)) && !w->refused) {
@@ -1978,9 +1997,11 @@ static void world_check(struct world *w)
 	    !w->router)
 		return;
 	check_row(w, row);
+	if (by_network(w) && !w->inactive)
+		wrong(w, "a MAC is active and has no port here");
 
 	net = net && !w->gateway && !w->refused && !w->unmapped;
-	port = synced(w) && !by_network(w) && !w->left[w->port] && !w->unmapped;
+	port = synced(w) && !by_network(w) && !w->unmapped;
 	if (w->stray)
 		return;
 	if (w->fib.dev[0] != net || (net && w->fib.dev_sticky[0] != (w->route == ROUTE_STICKY)))
@@ -2023,7 +2044,7 @@ static const char *world_hears(const struct world *start, ifindex_t port)
 	/* its row is there and nothing changes, the MAC of a peer has none on the device */
 	/* a sticky copy in a VLAN in which nobody has the MAC does not move */
 	deaf |= w.k.filtering && w.k.there[1] && w.k.row[1].sticky && w.obj[1].state == ZFDB_NONE;
-	deaf |= (w.refused && remote(&w)) || (synced(&w) && w.left[w.port]);
+	deaf |= w.refused && remote(&w);
 
 	if (w.k.left[port])
 		world_event(&w, E_LEAVE_A + port - PORT_A);

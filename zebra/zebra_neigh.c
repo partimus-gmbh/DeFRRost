@@ -716,7 +716,7 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 				/* to a segment's group, the bridge's entry has no group */
 				if (nhg_id &&
 				    (CHECK_FLAG(ndm_flags, ZEBRA_NTF_EXT_LEARNED) || sticky))
-					zebra_vxlan_leftover_of_local_mac(ifp, vni, &mac);
+					zebra_vxlan_leftover_of_local_mac(ifp, vni, &mac, nhg_id);
 				return;
 			}
 
@@ -733,7 +733,7 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 				return;
 			}
 
-			zebra_vxlan_dp_network_mac_add(ifp, br_if, &mac, vid, vni, nhg_id, sticky,
+			zebra_vxlan_dp_network_mac_add(ifp, br_if, &mac, vid, vni, sticky,
 						       !!(ndm_flags & ZEBRA_NTF_EXT_LEARNED),
 						       vtep_ip);
 			return;

@@ -654,8 +654,7 @@ static void static_by_a_peer(void)
 	peer_has_address(1, 0);
 	check("a peer has the MAC with an address", "dev group, br net", "group", "settled");
 	/* a row without a mark of zebra: the host has moved */
-	zebra_vxlan_dp_network_mac_add(vx, br, &mac()->macaddr, 0, evpn->vni, 0, false, false,
-				       NULL);
+	zebra_vxlan_dp_network_mac_add(vx, br, &mac()->macaddr, 0, evpn->vni, false, false, NULL);
 	check("the kernel has it behind the network", "br none, dev none", "none", "none");
 	zebra_evpn_neigh_del(evpn, neighbor(1));
 	zebra_evpn_mac_del(evpn, mac());
@@ -795,7 +794,7 @@ static void kernel_says(void)
 	struct ethaddr read = addr;
 
 	learned(access_port);
-	zebra_vxlan_leftover_of_local_mac(vx, evpn->vni, &addr);
+	zebra_vxlan_leftover_of_local_mac(vx, evpn->vni, &addr, 0);
 	check("an own row of a MAC that is here", "dev none", "none", "none");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check("the MAC here goes", "", "none", "none");
