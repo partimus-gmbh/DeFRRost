@@ -374,6 +374,52 @@ static void while_waiting(void)
 	drain();
 }
 
+static bool domains_have(unsigned int count)
+{
+	struct content content;
+
+	for (int i = 0; i < DOMAINS; i++) {
+		domain_read(i, &content);
+		if (content.count != count)
+			return false;
+	}
+	return true;
+}
+
+/* a VNI of no bridge domain here, whose routes come by its route target alone */
+#define OTHER DOMAINS
+
+/* One commit changes the route targets that all the bridge domains import. */
+static void other_route_targets(void)
+{
+	uint64_t walks;
+
+	domains_set(true);
+	bgp_evpn_import_finish(base);
+	given("the routes", domains_whole());
+
+	walks = bgp_evpn_import_walks(base);
+	taken_back = 0;
+	configure(DOMAINS, 9999);
+	check("a route that is imported before and after stays in zebra", !taken_back);
+	bgp_evpn_import_finish(base);
+	check("one walk serves all the bridge domains with other route targets",
+	      bgp_evpn_import_walks(base) == walks + 1);
+	check("each keeps its routes", domains_whole());
+
+	neighbor_sends(OTHER);
+	configure(DOMAINS, VNI(OTHER));
+	bgp_evpn_import_finish(base);
+	check("a new route target brings the routes that came before", domains_have(2 * WHOLE));
+	configure(DOMAINS, 0);
+	check("the routes of one that goes leave at once", domains_have(WHOLE));
+	bgp_evpn_import_finish(base);
+	check("and no others", domains_whole());
+	neighbor_takes_back(OTHER);
+	domains_set(false);
+	drain();
+}
+
 static void start(void)
 {
 	union sockunion su;
@@ -396,6 +442,7 @@ int main(int argc, char **argv)
 	as_received_read();
 	one_walk();
 	while_waiting();
+	other_route_targets();
 
 	neighbor_takes_all_back();
 	from->connection->status = Idle;
