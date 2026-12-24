@@ -85,10 +85,14 @@ static struct graceful_restart_info *info_of(struct bgp *bgp, afi_t afi, safi_t 
 	return &bgp->gr_info[afi][safi];
 }
 
-/* zebra has the entries of the table: unreachability is of the control plane alone */
-static bool zebra_has_table(afi_t afi, safi_t safi)
+/*
+ * zebra has the entries of the table: unreachability is of the control plane
+ * alone, and so is a view.
+ */
+static bool zebra_has_table(const struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	return bgp_gr_supported_for_afi_safi(afi, safi) && safi != SAFI_UNREACH;
+	return bgp_gr_supported_for_afi_safi(afi, safi) && safi != SAFI_UNREACH &&
+	       bgp->inst_type != BGP_INSTANCE_TYPE_VIEW;
 }
 
 /*
@@ -531,7 +535,7 @@ void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi)
 	bgp_gr_timer_cancel(&info_of(bgp, afi, safi)->t_late_install);
 	info_of(bgp, afi, safi)->late_install_over = false;
 	(void)word_step(bgp, afi, safi, BGP_GR_NEIGHBORS, BGP_GR_WORD_OPENS, false);
-	if (zebra_has_table(afi, safi)) {
+	if (zebra_has_table(bgp, afi, safi)) {
 		(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_OPENS, false);
 		word_tell_pending(bgp, afi, safi);
 	}
@@ -540,7 +544,7 @@ void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi)
 
 void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	if (zebra_has_table(afi, safi) && !info_of(bgp, afi, safi)->af_enabled)
+	if (zebra_has_table(bgp, afi, safi) && !info_of(bgp, afi, safi)->af_enabled)
 		(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_COMPLETED_UNOPENED,
 				false);
 	own_mark_put(bgp, afi, safi);
@@ -572,7 +576,7 @@ static void relation_ends(struct bgp *bgp)
 	safi_t safi;
 
 	FOREACH_AFI_SAFI_GR (afi, safi)
-		if (zebra_has_table(afi, safi))
+		if (zebra_has_table(bgp, afi, safi))
 			(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_RELATION_ENDS,
 					false);
 }
@@ -586,7 +590,7 @@ void bgp_gr_relation_begins(struct bgp *bgp)
 	/* a word that is on its way without a record starts again, behind PENDING */
 	relation_ends(bgp);
 	FOREACH_AFI_SAFI_GR (afi, safi)
-		if (zebra_has_table(afi, safi))
+		if (zebra_has_table(bgp, afi, safi))
 			word_tell_pending(bgp, afi, safi);
 	bgp_gr_words_ask();
 }
@@ -858,8 +862,9 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 		const struct open_table wait = first_open(bgp, afi, safi, &open);
 		const char *neighbors = word_state_str(gr_info->neighbor_word.state);
 		/* of an EVPN table that is not the EVPN instance's nobody is owed a word */
-		const char *zebra = zebra_has_table(afi, safi) && (zebra_knows_table(bgp, afi) ||
-								   gr_info->zebra_word.told)
+		const char *zebra = zebra_has_table(bgp, afi, safi) &&
+						    (zebra_knows_table(bgp, afi) ||
+						     gr_info->zebra_word.told)
 					    ? word_state_str(gr_info->zebra_word.state)
 					    : NULL;
 
