@@ -2835,11 +2835,11 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 }
 
 /*
- * The EVPN instance's router ID, the source of the fragment RDs, is about to
- * change (withdraw) or has changed. The ES and EAD-ES routes of every local
- * ES are withdrawn under the old RDs and, if the ES is active, originated
- * again under the new ones. The EAD-EVI routes take the MAC-VRFs' RDs and
- * follow with the VNIs.
+ * The router ID of bgp is about to change (withdraw) or has changed. It is the
+ * source of the fragment RDs of the local ESs in bgp, whoever has the EVPN
+ * role. Their ES and EAD-ES routes are withdrawn under the old RDs and, if the
+ * ES is active, originated again under the new ones. The EAD-EVI routes take
+ * the MAC-VRFs' RDs and follow with the VNIs.
  */
 void bgp_evpn_es_handle_router_id_update(struct bgp *bgp, bool withdraw)
 {
@@ -2849,7 +2849,12 @@ void bgp_evpn_es_handle_router_id_update(struct bgp *bgp, bool withdraw)
 	struct bgp_evpn_es_frag *es_frag;
 	struct prefix_evpn p;
 
+	if (!bgp_mh_info)
+		return;
+
 	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
+		if (bgp_evpn_local_es_bgp(es) != bgp)
+			continue;
 		build_evpn_type4_prefix(&p, &es->esi, es->originator_ip);
 		if (withdraw) {
 			bgp_evpn_type4_route_delete(bgp, es, &p);

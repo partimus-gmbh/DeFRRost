@@ -418,6 +418,15 @@ static int bgp_config_check(struct bgp *bgp, int config)
 	return CHECK_FLAG(bgp->config, config);
 }
 
+/* The router ID is in EVPN's RDs, without EVPN still in those of the local segments. */
+static void bgp_router_id_evpn_update(struct bgp *bgp, bool withdraw)
+{
+	if (is_evpn_enabled())
+		bgp_evpn_handle_router_id_update(bgp, withdraw);
+	else
+		bgp_evpn_es_handle_router_id_update(bgp, withdraw);
+}
+
 /* Set BGP router identifier; distinguish between explicit config and other
  * cases.
  */
@@ -431,8 +440,7 @@ static int bgp_router_id_set(struct bgp *bgp, const struct in_addr *id,
 		return 0;
 
 	/* EVPN uses router id in RD, withdraw them */
-	if (is_evpn_enabled())
-		bgp_evpn_handle_router_id_update(bgp, true);
+	bgp_router_id_evpn_update(bgp, true);
 
 	vpn_handle_router_id_update(bgp, true, is_config);
 
@@ -453,8 +461,7 @@ static int bgp_router_id_set(struct bgp *bgp, const struct in_addr *id,
 	}
 
 	/* EVPN uses router id in RD, update them */
-	if (is_evpn_enabled())
-		bgp_evpn_handle_router_id_update(bgp, false);
+	bgp_router_id_evpn_update(bgp, false);
 
 	vpn_handle_router_id_update(bgp, false, is_config);
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
