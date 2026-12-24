@@ -1879,6 +1879,8 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 	bool is_dup_detect = false;
 	bool is_router;
 	bool is_old_mac_dup = false;
+	/* the MAC of the host here that the route takes the address from */
+	struct ethaddr host_mac = {};
 
 	assert(mac);
 	is_router = zebra_evpn_rcv_router(zevpn, ipaddr, flags, arp_nd);
@@ -1920,6 +1922,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 			    !zebra_evpn_neigh_is_bgp_seq_ok(zevpn, n, &mac->macaddr, seq, false))
 				return;
 			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
+				host_mac = n->emac;
 				if (remote_static)
 					zebra_evpn_rcv_local_claim(zevpn, &n->emac, ipaddr);
 				if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
@@ -1991,7 +1994,11 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 						     false);
 		if (!zebra_evpn_neigh_frozen(n))
 			ZEBRA_NEIGH_SET_ACTIVE(n);
-		zebra_evpn_neigh_row_changed(n);
+		/* a duplicate that is held still leaves the host its row */
+		if (!is_zero_mac(&host_mac) && !zebra_evpn_neigh_frozen(n))
+			zneigh_given_up(zevpn->binding, &n->ip, &host_mac);
+		else
+			zebra_evpn_neigh_row_changed(n);
 	}
 
 	/* Update seq number. */

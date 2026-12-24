@@ -95,6 +95,15 @@ static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
 	return wish;
 }
 
+/*
+ * The kernel tells of a host's row when it changes. Behind a route that has
+ * come and gone nobody would hear of the host again while its old row is there.
+ */
+static bool old_row_goes(const struct zneigh_facts *facts)
+{
+	return facts->refused || (facts->given_up && facts->kind == ZNEIGH_KIND_NONE);
+}
+
 struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts)
 {
 	struct zneigh_wish wish = {};
@@ -108,7 +117,7 @@ struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts)
 
 	case ZNEIGH_OWNER_L2:
 		wish = wish_of_entry(facts);
-		if (facts->refused &&
+		if (old_row_goes(facts) &&
 		    (wish.want == ZNEIGH_WANT_NONE || wish.want == ZNEIGH_WANT_KERNEL))
 			wish.refused = facts->refused_mac;
 		break;
@@ -439,12 +448,24 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 		obj->last = (struct zfdb_dev_result){ .outcome = ZFDB_DEV_NOT_KNOWN };
 	if (todo.answered)
 		obj->last = ev->result;
+	/* the host's row was replaced or taken away, or the host is here again */
+	if (obj->given_up && (obj->state == ZFDB_SETTLED || obj->state == ZFDB_NONE)) {
+		obj->given_up = false;
+		obj->noted = (struct ethaddr){};
+	}
 	return todo;
 }
 
 void zneigh_note(struct zneigh_obj *obj, const struct ethaddr *mac)
 {
 	obj->noted = *mac;
+	obj->given_up = false;
+}
+
+void zneigh_give_up(struct zneigh_obj *obj, const struct ethaddr *mac)
+{
+	obj->noted = *mac;
+	obj->given_up = true;
 }
 
 /* ---- the table ---- */
@@ -508,11 +529,15 @@ static void neigh_step(struct zfdb_entry *entry, const struct zfdb_event *ev, st
 	*todo = zneigh_step(obj_of(entry), &plain);
 }
 
+/* obj is NULL if the address has none */
 static struct zneigh_wish wish_now(struct zfdb_table *table, const struct zfdb_key *key,
-				   const struct ethaddr *noted)
+				   const struct zneigh_obj *obj)
 {
-	struct zneigh_facts facts = neigh_calls(table)->facts(table->arg, key, noted);
+	static const struct ethaddr none;
+	struct zneigh_facts facts = neigh_calls(table)->facts(table->arg, key,
+							      obj ? &obj->noted : &none);
 
+	facts.given_up = obj && obj->given_up;
 	return zneigh_wish(&facts);
 }
 
@@ -524,7 +549,7 @@ static void neigh_send(struct zfdb_table *table, struct zfdb_entry *entry,
 	struct zfdb_do todo;
 
 	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
-		ev.wish = wish_now(table, &entry->key, &obj->noted);
+		ev.wish = wish_now(table, &entry->key, obj);
 	ev.start_over = neigh_calls(table)->start_over(table->arg);
 	zfdb_table_step(table, entry, &ev.base, &todo);
 	if (todo.send)
@@ -549,13 +574,12 @@ void zneigh_table_init(struct zfdb_table *table, const struct zneigh_calls *call
 void zneigh_table_kick(struct zfdb_table *table, const struct zfdb_key *key)
 {
 	struct zfdb_entry *entry = zfdb_table_entry(table, key);
-	static const struct ethaddr none;
 	struct zneigh_wish wish;
 
 	if (!entry) {
 		if (table->stopped || !neigh_is_key(key))
 			return;
-		wish = wish_now(table, key, &none);
+		wish = wish_now(table, key, NULL);
 		if (!wish_is_row(&wish) && wish.want != ZNEIGH_WANT_EMPTY)
 			return;
 	}
@@ -573,17 +597,28 @@ void zneigh_table_note(struct zfdb_table *table, const struct zfdb_key *key,
 	table->calls->wake(table->arg);
 }
 
+void zneigh_table_give_up(struct zfdb_table *table, const struct zfdb_key *key,
+			  const struct ethaddr *mac)
+{
+	struct zfdb_entry *entry = zfdb_table_kicked(table, key);
+
+	if (!entry)
+		return;
+	zneigh_give_up(obj_of(entry), mac);
+	table->calls->wake(table->arg);
+}
+
 void zneigh_table_heard(struct zfdb_table *table, const struct zfdb_key *key,
 			const struct zneigh_row *row, const struct zneigh_facts *facts)
 {
-	static const struct ethaddr none;
 	struct zfdb_entry *entry = zfdb_table_entry(table, key);
-	const struct ethaddr *noted = entry ? &obj_of(entry)->noted : &none;
+	const struct zneigh_obj *obj = entry ? obj_of(entry) : NULL;
 	struct zneigh_wish wish;
 
 	if (table->stopped || !neigh_is_key(key))
 		return;
-	wish = facts && is_zero_mac(noted) ? zneigh_wish(facts) : wish_now(table, key, noted);
+	wish = facts && (!obj || is_zero_mac(&obj->noted)) ? zneigh_wish(facts)
+							   : wish_now(table, key, obj);
 	if (zneigh_as_wished(row, &wish) && (entry || !row_zebras(row)))
 		return;
 	zfdb_table_kick_found(table, key, entry);

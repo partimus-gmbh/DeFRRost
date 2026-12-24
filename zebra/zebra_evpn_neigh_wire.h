@@ -48,6 +48,12 @@ extern void zneigh_kick_on(const struct interface *svi, const struct ipaddr *ip)
  */
 extern void zneigh_refused(const struct zevpn_binding *binding, const struct ipaddr *ip,
 			   const struct ethaddr *mac);
+/*
+ * A route has taken the address from a host here with this MAC. The host's row
+ * goes also if the route has ended when the operation is sent.
+ */
+extern void zneigh_given_up(const struct zevpn_binding *binding, const struct ipaddr *ip,
+			    const struct ethaddr *mac);
 /* All addresses of the instance, at the SVI it has now */
 extern void zneigh_kick_instance(const struct zevpn_binding *binding);
 /*

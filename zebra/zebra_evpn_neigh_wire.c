@@ -353,6 +353,16 @@ void zneigh_refused(const struct zevpn_binding *binding, const struct ipaddr *ip
 		zneigh_table_note(table, &key, mac);
 }
 
+void zneigh_given_up(const struct zevpn_binding *binding, const struct ipaddr *ip,
+		     const struct ethaddr *mac)
+{
+	struct zfdb_table *table = zneigh_table();
+	const struct zfdb_key key = key_on(svi_of(binding), ip);
+
+	if (table && key.incarnation)
+		zneigh_table_give_up(table, &key, mac);
+}
+
 static void kick_all_on(const struct zevpn_binding *binding, const struct interface *svi)
 {
 	struct zebra_neigh *n;

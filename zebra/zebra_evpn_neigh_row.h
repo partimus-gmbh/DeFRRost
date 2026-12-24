@@ -120,6 +120,9 @@ struct zneigh_facts {
 	struct ethaddr mac;
 	/* zebra does not let a host here have this MAC with the address */
 	bool refused;
+	/* a host here with this MAC was given up for a route, and its row may still be there */
+	bool given_up;
+	/* for both, whether they hold or not */
 	struct ethaddr refused_mac;
 };
 
@@ -262,13 +265,15 @@ struct zneigh_obj {
 	};
 	/* an operation was sent for it */
 	bool sent_one;
+	/* the noted MAC is that of a host given up for a route, until all is sent and answered */
+	bool given_up;
 	/* the last outcome */
 	struct zfdb_dev_result last;
 	/* the wish that was sent last */
 	struct zneigh_wish sent;
 	/* the MACs that were sent last, the last one first */
 	struct ethaddr wrote[ZNEIGH_WROTE];
-	/* the MAC with which zebra refused a host here last, zero for none */
+	/* the MAC with which zebra refused or gave up a host here last, zero for none */
 	struct ethaddr noted;
 };
 
@@ -294,6 +299,8 @@ extern struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_ev
 
 /* A host with this MAC was refused, or let go for a gateway. The object has been kicked for it */
 extern void zneigh_note(struct zneigh_obj *obj, const struct ethaddr *mac);
+/* A route took the address from a host here with this MAC. The object has been kicked for it */
+extern void zneigh_give_up(struct zneigh_obj *obj, const struct ethaddr *mac);
 
 /* ---- the table ---- */
 
@@ -337,6 +344,12 @@ extern void zneigh_table_kick(struct zfdb_table *table, const struct zfdb_key *k
 /* The same, and a row with this MAC goes unless a host here may have it by then */
 extern void zneigh_table_note(struct zfdb_table *table, const struct zfdb_key *key,
 			      const struct ethaddr *mac);
+/*
+ * The same, and the row of a host with this MAC goes if nobody has the address
+ * when it is sent: a route has taken the host, and may have ended by then.
+ */
+extern void zneigh_table_give_up(struct zfdb_table *table, const struct zfdb_key *key,
+				 const struct ethaddr *mac);
 /*
  * The kernel has told of the row, behind what the tables made of it: the
  * address is kicked if the row is not the wished one. facts is what the
