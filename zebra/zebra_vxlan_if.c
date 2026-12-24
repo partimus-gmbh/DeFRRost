@@ -792,7 +792,9 @@ static void zebra_vxlan_if_vni_entry_del(struct zebra_if *zif,
 static int zebra_vxlan_if_vni_entry_add(struct zebra_if *zif,
 					struct zebra_vxlan_vni *vni)
 {
-	zebra_evpn_vl_vxl_ref(vni->access_vlan, vni->vni, zif);
+	/* a device that was renamed comes with what it gave back before */
+	if (!vni->vlan_given_back)
+		zebra_evpn_vl_vxl_ref(vni->access_vlan, vni->vni, zif);
 	return zebra_vxlan_if_add_vni(zif->ifp, vni, NULL);
 }
 
@@ -813,7 +815,7 @@ static int zebra_vxlan_if_add_update_vni(struct zebra_if *zif,
 			zlog_debug("%s vxlan %s adding vni(%d, %d)", __func__,
 				   zif->ifp->name, vni->vni, vni->access_vlan);
 
-		zebra_vxlan_if_vni_entry_add(zif, &vni_tmp);
+		zebra_vxlan_if_vni_entry_add(zif, vni);
 		return 0;
 	}
 
@@ -919,18 +921,14 @@ void zebra_vxlan_vni_free(void *arg)
 	XFREE(MTYPE_L2_VNI, vni);
 }
 
+/* A copy of the whole record, the state of the VLAN too */
 void *zebra_vxlan_vni_alloc(void *p)
 {
-	struct zebra_vxlan_vni *vni;
-	const struct zebra_vxlan_vni *vnip;
+	const struct zebra_vxlan_vni *vnip = p;
+	struct zebra_vxlan_vni *vni = XMALLOC(MTYPE_L2_VNI, sizeof(*vni));
 
-	vnip = (const struct zebra_vxlan_vni *)p;
-	vni = XCALLOC(MTYPE_L2_VNI, sizeof(*vni));
-	vni->vni = vnip->vni;
-	vni->access_vlan = vnip->access_vlan;
-	vni->mcast_grp = vnip->mcast_grp;
-
-	return (void *)vni;
+	*vni = *vnip;
+	return vni;
 }
 
 struct hash *zebra_vxlan_vni_table_create(void)
