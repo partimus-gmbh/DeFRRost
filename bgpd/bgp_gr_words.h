@@ -70,7 +70,7 @@ extern void bgp_gr_words_ask(void);
  *
  * A commit looks when it ends (bgp_commit_hold.h): between two steps of a commit
  * no neighbor may be left, and an end of the record takes the routes of the life
- * before.
+ * before. Each word on its way goes behind the routes that the commit queued.
  */
 extern void bgp_gr_commit_ends(void);
 

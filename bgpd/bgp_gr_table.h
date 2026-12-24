@@ -297,12 +297,14 @@ enum bgp_gr_word_event {
 	BGP_GR_WORD_OPENS,
 	/* the table completed without a wait: zebra hears COMPLETE alone */
 	BGP_GR_WORD_COMPLETED_UNOPENED,
-	/*
-	 * The pass, or a neighbor's question, finds the word not due: a commit
-	 * can add a feed while the word is on its way, and that one can end
-	 * before the word has its turn, its routes behind it.
-	 */
+	/* the pass, or a neighbor's question, finds the word not due */
 	BGP_GR_WORD_NOT_YET,
+	/*
+	 * A commit ended. It can have added a feed, or routes of one that ended
+	 * long ago, and they stand in a queue behind a word on its way: that one
+	 * is owed again. One that was given is not.
+	 */
+	BGP_GR_WORD_GOES_BEHIND,
 	/* zebra can be told that the table waits */
 	BGP_GR_WORD_PENDING_CAN_GO,
 	/* what the last action sent failed */

@@ -668,7 +668,7 @@ static void evpn_wait_look(void)
 	}
 }
 
-void bgp_gr_commit_ends(void)
+static void look_at_instances(void)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -685,11 +685,45 @@ void bgp_gr_commit_ends(void)
 	}
 }
 
+/*
+ * An import that a commit adds brings its routes into the queues now, whether or
+ * not the wait of its source has ended long ago: nobody can see at a word on its
+ * way which of them are in front of it. So each starts again behind all of them.
+ */
+static void words_go_behind(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+	safi_t safi;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			continue;
+		FOREACH_AFI_SAFI (afi, safi) {
+			if (!neighbors_have_word(afi, safi))
+				continue;
+			(void)word_step(bgp, afi, safi, BGP_GR_ZEBRA, BGP_GR_WORD_GOES_BEHIND,
+					false);
+			(void)word_step(bgp, afi, safi, BGP_GR_NEIGHBORS, BGP_GR_WORD_GOES_BEHIND,
+					false);
+		}
+	}
+}
+
+void bgp_gr_commit_ends(void)
+{
+	words_go_behind();
+	look_at_instances();
+	/* a feed that the commit took away can have been the last one that was open */
+	bgp_gr_words_ask();
+}
+
 static void look_event(struct event *e)
 {
 	/* a commit that runs looks at its end */
 	if (!bm->terminating && !bgp_commit_held())
-		bgp_gr_commit_ends();
+		look_at_instances();
 }
 
 void bgp_gr_ask(void)

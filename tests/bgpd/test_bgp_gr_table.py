@@ -53,7 +53,6 @@ CASES = [
     "the second tier opens again",
     "the EVPN wait ends a wait to come",
     "the word asked in place of the own wait",
-    "the pass leaves a word that is not due",
     "nobody looks after a neighbors' word",
     "nobody looks after an own end",
     "nobody looks after the startup window",
@@ -65,6 +64,7 @@ CASES = [
     "the starter asks another question",
     "the starter sees held updates",
     "a table that ended for nobody gets the role",
+    "a word stays in front of what a commit queued",
 ]
 
 for case in CASES:

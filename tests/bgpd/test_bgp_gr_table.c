@@ -136,6 +136,8 @@ static const struct word_row word_rows[] = {
 	{ BGP_GR_WORD_COMPLETED_UNOPENED, BGP_GR_NEIGHBORS, 2, { N, O, M, Q }, NOTHING, KEEPS },
 	{ BGP_GR_WORD_NOT_YET, BGP_GR_ZEBRA, 2, { N, O, O, O }, OUT, KEEPS },
 	{ BGP_GR_WORD_NOT_YET, BGP_GR_NEIGHBORS, 2, { O, O, O, O }, OUT, KEEPS },
+	{ BGP_GR_WORD_GOES_BEHIND, BGP_GR_ZEBRA, 2, { N, O, O, O }, OUT, KEEPS },
+	{ BGP_GR_WORD_GOES_BEHIND, BGP_GR_NEIGHBORS, 2, { N, O, O, O }, OUT, KEEPS },
 	{ BGP_GR_WORD_PENDING_CAN_GO, BGP_GR_NEIGHBORS, 2, { N, O, M, Q }, NOTHING, KEEPS },
 	{ BGP_GR_WORD_SEND_FAILED, BGP_GR_ZEBRA, 2, { O, O, O, O }, OUT, UNTOLD },
 	{ BGP_GR_WORD_SEND_FAILED, BGP_GR_NEIGHBORS, 2, { N, O, M, Q }, NOTHING, KEEPS },
@@ -315,8 +317,8 @@ struct table_state {
 
 struct item_info {
 	uint8_t state : 3, in_wait : 1, nh_open : 1;
-	/* made by a commit, not by the wait of its source */
-	uint8_t by_commit : 1;
+	/* made by a commit when the word of its table was given: to zebra, to the neighbors */
+	uint8_t late_zebra : 1, late_neighbors : 1;
 };
 
 struct model {
@@ -393,7 +395,6 @@ enum fault {
 	F_SECOND_TIER_AGAIN,
 	F_EVPN_END_TAKES_OWN_WAIT,
 	F_WORD_FOR_OWN_WAIT,
-	F_WORD_ON_ITS_WAY_STAYS,
 	F_NO_PASS_WORD,
 	F_NO_PASS_OWN_END,
 	F_NO_PASS_WINDOW,
@@ -406,6 +407,7 @@ enum fault {
 	F_TWO_QUESTIONS_UPDATES,
 	F_ASKED_BEFORE_MARK,
 	F_ROLE_LEAVES_ENDED,
+	F_COMMIT_LEAVES_WORDS,
 	FAULTS
 };
 
@@ -725,11 +727,11 @@ static bool edge(enum item x)
 	return x != X_B_A || m.a_imports_b;
 }
 
-static enum item root_of(enum item x, bool *there)
+static enum item root_of(enum item x, bool zebra, bool *there)
 {
 	*there = true;
 	while (items[x].parent != NO_ITEM) {
-		*there &= edge(x) && !m.x[x].by_commit;
+		*there &= edge(x) && !(zebra ? m.x[x].late_zebra : m.x[x].late_neighbors);
 		x = items[x].parent;
 	}
 	return x;
@@ -743,7 +745,7 @@ static bool misses_a_route(enum tab t, bool zebra)
 {
 	for (enum item x = 0; x < ITEMS; x++) {
 		bool there;
-		enum item root = root_of(x, &there);
+		enum item root = root_of(x, zebra, &there);
 		enum tab src = items[root].tab;
 		const struct table_state *s = &m.t[src];
 		enum inst i = inst_of[src];
@@ -1181,7 +1183,7 @@ static void route_gone(enum item x)
 	q_drop(m.selq[inst_of[items[x].tab]], K_ITEM | x);
 	q_drop(m.zq, K_ITEM | x);
 	m.x[x].state = I_NO;
-	m.x[x].by_commit = 0;
+	m.x[x].late_zebra = m.x[x].late_neighbors = 0;
 	for (enum item c = 0; c < ITEMS; c++)
 		if (items[c].parent == x)
 			route_gone(c);
@@ -1242,7 +1244,7 @@ static void pass(void)
 			pending(t);
 			if (word_due(t, BGP_GR_ZEBRA))
 				step(t, BGP_GR_ZEBRA, BGP_GR_WORD_DUE);
-			else if (fault != F_WORD_ON_ITS_WAY_STAYS)
+			else
 				step(t, BGP_GR_ZEBRA, BGP_GR_WORD_NOT_YET);
 		}
 		step(t, BGP_GR_NEIGHBORS,
@@ -1345,6 +1347,18 @@ static void sender_runs(enum tab t)
 }
 
 /* ---- the events ---- */
+
+static void commit_ends(bool looks)
+{
+	for (enum tab t = 0; t < TABS && fault != F_COMMIT_LEAVES_WORDS; t++) {
+		if (gone(t))
+			continue;
+		step(t, BGP_GR_ZEBRA, BGP_GR_WORD_GOES_BEHIND);
+		step(t, BGP_GR_NEIGHBORS, BGP_GR_WORD_GOES_BEHIND);
+	}
+	if (looks)
+		ask_pass();
+}
 
 static bool possible(unsigned int ev)
 {
@@ -1520,17 +1534,17 @@ static void happens(unsigned int ev)
 		else if (m.x[X_B].state && !m.x[X_B].nh_open &&
 			 (w->leak != L_SELECTED || m.x[X_B].state >= I_SELECTED)) {
 			copy_made(X_B_A);
-			m.x[X_B_A].by_commit = 1;
+			m.x[X_B_A].late_zebra = m.t[T_A].zword == BGP_GR_WORD_NONE;
+			m.x[X_B_A].late_neighbors = m.t[T_A].nword == BGP_GR_WORD_NONE;
 		}
-		if (fault != F_NO_PASS_COMMIT)
-			ask_pass();
+		commit_ends(fault != F_NO_PASS_COMMIT);
 		break;
 	case EV_ROLE:
 		m.role_b ^= 1;
 		if (w->family_moves)
 			family_moved();
 		evpn_wait_check();
-		ask_pass();
+		commit_ends(true);
 		break;
 	case EV_MODE:
 		m.gr ^= BIT(B);
@@ -1546,7 +1560,7 @@ static void happens(unsigned int ev)
 			memcpy(m.x, keep, sizeof(keep));
 		}
 		evpn_wait_check();
-		ask_pass();
+		commit_ends(true);
 		break;
 	case EV_DELETE:
 		for (enum tab t = 0; t < TABS; t++) {
@@ -1562,8 +1576,7 @@ static void happens(unsigned int ev)
 				route_gone(x);
 		m.deleted |= BIT(B);
 		m.record &= ~BIT(B);
-		if (fault != F_NO_PASS_DELETION)
-			ask_pass();
+		commit_ends(fault != F_NO_PASS_DELETION);
 		break;
 	}
 }
@@ -2013,7 +2026,7 @@ static const struct {
 	{ F_FEED_BY_LISTS_ONLY, "a route target that no list names", BIT(1), W_TARGET },
 	{ F_TYPE5_NO_FEED, "tenants do not feed the EVPN table", BIT(2), W_DAEMON },
 	{ F_OWN_WAIT_FOR_WORD, "an own wait asked in place of the word", BIT(2), W_DAEMON },
-	{ F_ITEM_KEPT_AT_OPENING, "a mark stays when a wait opens", BIT(3), W_SWITCHED_ON },
+	{ F_ITEM_KEPT_AT_OPENING, "a mark stays when a wait opens", BIT(3), W_ROLE_FAMILY },
 	{ F_ITEM_KEPT_AT_RELATION, "a mark stays without a connection", BIT(3), W_DAEMON },
 	{ F_ITEM_KEPT_AT_DELETION, "a mark stays behind its instance", BIT(3), W_TYPE5_NEXT_HOP },
 	{ F_PAID_WORD_OWED_AGAIN, "a given word is owed again", BIT(4), W_DAEMON },
@@ -2023,8 +2036,6 @@ static const struct {
 	{ F_SECOND_TIER_AGAIN, "the second tier opens again", BIT(6), W_MULTIHOP },
 	{ F_EVPN_END_TAKES_OWN_WAIT, "the EVPN wait ends a wait to come", BIT(1), W_TENANT },
 	{ F_WORD_FOR_OWN_WAIT, "the word asked in place of the own wait", BIT(9), W_MUTUAL },
-	{ F_WORD_ON_ITS_WAY_STAYS, "the pass leaves a word that is not due", BIT(1) | BIT(2),
-	  W_LEAK },
 	{ F_NO_PASS_WORD, "nobody looks after a neighbors' word", BIT(7), W_HELD_BACK },
 	{ F_NO_PASS_OWN_END, "nobody looks after an own end", BIT(7), W_MUTUAL },
 	{ F_NO_PASS_WINDOW, "nobody looks after the startup window", BIT(7), W_SWITCHED_ON },
@@ -2037,6 +2048,8 @@ static const struct {
 	{ F_TWO_QUESTIONS_UPDATES, "the starter sees held updates", BIT(8), W_DAEMON_LATE },
 	{ F_ROLE_LEAVES_ENDED, "a table that ended for nobody gets the role", BIT(1),
 	  W_ROLE_FAMILY },
+	{ F_COMMIT_LEAVES_WORDS, "a word stays in front of what a commit queued", BIT(1) | BIT(2),
+	  W_LEAK },
 };
 
 int main(int argc, char **argv)

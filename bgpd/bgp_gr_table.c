@@ -151,6 +151,10 @@ enum bgp_gr_word_action bgp_gr_word_step(struct bgp_gr_word *word, enum bgp_gr_h
 		if (!zebra && word->state == BGP_GR_WORD_NONE)
 			word->state = BGP_GR_WORD_OWED;
 		return BGP_GR_ACT_NONE;
+	case BGP_GR_WORD_GOES_BEHIND:
+		if (word->state != BGP_GR_WORD_MARKED && word->state != BGP_GR_WORD_QUEUED)
+			return BGP_GR_ACT_NONE;
+		return word_moves(word, BGP_GR_WORD_OWED, BGP_GR_ACT_LET_GO);
 	case BGP_GR_WORD_PENDING_CAN_GO:
 		if (!zebra || word->state != BGP_GR_WORD_OWED || word->told)
 			return BGP_GR_ACT_NONE;
