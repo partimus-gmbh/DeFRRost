@@ -1281,6 +1281,62 @@ static void stops_early(void)
 	rows("a stop before the start is over", "svi10 2 remote b, svi10 3 host c");
 }
 
+/* A tenant's next hop is one on the SVI of the tenant's VNI, not on others in its VRF */
+static void another_svi(void)
+{
+	next_hop(3, &mac_c, true);
+	settle();
+	time_is_over();
+	kernel_has(svi20, 3, ZNEIGH_REMOTE, &mac_c, NUD_NOARP);
+	settle();
+	rows("a next hop's address on an SVI of another VLAN", "svi30 3 remote c");
+}
+
+/* The VLAN has the tenant's VNI first, then the bridge domain comes to it */
+static void behind_the_tenant(void)
+{
+	struct interface *svi40 = svi_new("svi40", 40);
+
+	vlan_of(vx3, 301, 40);
+	zevpn_set_svi(tenant->binding, svi40);
+	assert(zl3vni_oper_up(tenant));
+	vlan_of(vx, 100, 40);
+	zevpn_set_svi(evpn->binding, svi40);
+	zfdb_dev_kick_instance(evpn->binding, vx);
+	route_in(evpn, 1, &mac_a, 0);
+	next_hop(3, &mac_c, true);
+	settle();
+	rows("a bridge domain behind its tenant in a VLAN", "svi40 1 remote a, svi40 3 remote c");
+}
+
+/* A host with a gateway's MAC is refused each time the kernel tells it */
+static void refused_host(void)
+{
+	struct zebra_mac *mac = zebra_evpn_mac_add(evpn, &mac_c);
+
+	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_IRB);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
+	settle();
+	rows("a host says a gateway's MAC", "");
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	rows("it says its own", "svi10 1 host a");
+}
+
+/* A host of another node moves here, and back with a newer route */
+static void moves_and_returns(void)
+{
+	route_in(evpn, 1, &mac_a, 0);
+	settle();
+	rows("a host of another node", "svi10 1 remote a");
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_REACHABLE);
+	settle();
+	rows("it moves here", "svi10 1 host a");
+	route_in(evpn, 1, &mac_a, 0);
+	settle();
+	rows("it moves back", "svi10 1 remote a");
+}
+
 /* What one case leaves is not there for the next one */
 static void alone(void (*walk)(void))
 {
@@ -1394,6 +1450,10 @@ int main(int argc, char **argv)
 		alone(filtering_switches);
 		alone(another_vlan);
 		alone(shared_svi);
+		alone(another_svi);
+		alone(behind_the_tenant);
+		alone(refused_host);
+		alone(moves_and_returns);
 		alone(gateway_lets_go_late);
 		alone(gateway_lets_go_first);
 		alone(svi_moves);
