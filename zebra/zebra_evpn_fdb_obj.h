@@ -182,6 +182,8 @@ struct zfdb_kind {
 	void (*step)(struct zfdb_entry *entry, const struct zfdb_event *ev, struct zfdb_do *todo);
 	/* read the wish and send it, by zfdb_table_step() and zfdb_table_queued() */
 	void (*send)(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind);
+	/* the row that was sent last goes to the group, or leads to one that does */
+	bool (*to_group)(const struct zfdb_entry *entry, uint32_t group);
 	/* see zfdb_event */
 	bool waits;
 };
@@ -191,7 +193,7 @@ struct zfdb_calls {
 	int64_t (*now)(void *arg);
 	bool (*device_lives)(void *arg, ifindex_t ifindex, int64_t incarnation);
 	void (*forget)(void *arg, uint32_t request);
-	/* call zfdb_table_send_due() behind the work in hand */
+	/* something is due: call zfdb_turns_look(), nothing is sent in here */
 	void (*wake)(void *arg);
 	/*
 	 * call zfdb_table_turn() at that time or before. A call that is
@@ -246,6 +248,51 @@ extern void zfdb_table_device_ended(struct zfdb_table *table, ifindex_t ifindex,
 				    int64_t incarnation);
 /* Send all that is not settled once more, then nothing */
 extern void zfdb_table_stop(struct zfdb_table *table);
+
+/* ---- both tables in turns ---- */
+
+/*
+ * So many operations of both tables have no answer yet, at most. Each has a
+ * dataplane context until its answer is taken, and so has each message of the
+ * kernel that it causes. A turn has as many keys at most, so it ends soon.
+ */
+#define ZFDB_OUT_MAX 1000
+
+struct zfdb_turns_calls {
+	/* how many are out of both tables, with those whose answer nobody waits for */
+	unsigned int (*out)(void *arg);
+	/* call zfdb_turns_take() behind the work in hand */
+	void (*plan)(void *arg);
+};
+
+/* When the two tables send. A key that waits has its wish read when it is sent */
+struct zfdb_turns {
+	const struct zfdb_turns_calls *calls;
+	void *arg;
+	unsigned int out_max;
+	struct zfdb_table *bridge;
+	struct zfdb_table *device;
+	/* the call is on its way */
+	bool planned;
+};
+
+/*
+ * Something is due, or an answer has come and there is room: plan a turn if
+ * one is needed. While none is planned and something is due, as many as
+ * out_max are out, so an answer will come and ask again.
+ */
+extern void zfdb_turns_look(struct zfdb_turns *turns);
+/*
+ * One turn. The bridge's rows go first: one that leads to a device takes the
+ * device's row along in front, by the caller's send. What is left of the
+ * device's are rows that end, no bridge sends there any more.
+ */
+extern void zfdb_turns_take(struct zfdb_turns *turns);
+/*
+ * The nexthop group ends: what is due and was sent with the group last goes
+ * now, whatever is out. The bridge's rows go first here too.
+ */
+extern void zfdb_turns_group(struct zfdb_turns *turns, uint32_t group);
 
 extern size_t zfdb_table_count(const struct zfdb_table *table);
 /* How many objects of the device's VNI are not known to have their row, or none */

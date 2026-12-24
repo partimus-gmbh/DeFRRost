@@ -415,11 +415,19 @@ static void dev_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zf
 				  calls->send(table->arg, &entry->key, &ev.wish, ours));
 }
 
+static bool dev_to_group(const struct zfdb_entry *entry, uint32_t group)
+{
+	const struct zfdb_dev_wish *sent = &container_of(entry, struct dev_entry, entry)->obj.sent;
+
+	return sent->to == ZFDB_DEV_TO_GROUP && sent->group == group;
+}
+
 static const struct zfdb_kind dev_kind = {
 	.make = dev_make,
 	.free = dev_free,
 	.step = dev_step,
 	.send = dev_send,
+	.to_group = dev_to_group,
 };
 
 void zfdb_dev_table_init(struct zfdb_table *table, const struct zfdb_dev_calls *calls, void *arg)

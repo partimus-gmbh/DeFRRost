@@ -762,11 +762,20 @@ static void br_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfd
 		calls->read(table->arg, &key);
 }
 
+static bool br_to_group(const struct zfdb_entry *entry, uint32_t group)
+{
+	const struct zfdb_br_wish *sent = &container_of(entry, struct br_entry, entry)->obj.sent;
+
+	return sent->want == ZFDB_BR_NET && sent->to.to == ZFDB_DEV_TO_GROUP &&
+	       sent->to.group == group;
+}
+
 static const struct zfdb_kind br_kind = {
 	.make = br_make,
 	.free = br_free,
 	.step = br_step,
 	.send = br_send,
+	.to_group = br_to_group,
 	.waits = true,
 };
 

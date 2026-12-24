@@ -406,6 +406,53 @@ void zfdb_table_turn(struct zfdb_table *table)
 	table_wake_at(table);
 }
 
+static bool turns_due(const struct zfdb_turns *turns)
+{
+	return zfdb_due_count(&turns->bridge->due) || zfdb_due_count(&turns->device->due);
+}
+
+void zfdb_turns_look(struct zfdb_turns *turns)
+{
+	if (turns->planned || !turns_due(turns) || turns->calls->out(turns->arg) >= turns->out_max)
+		return;
+	turns->planned = true;
+	turns->calls->plan(turns->arg);
+}
+
+void zfdb_turns_take(struct zfdb_turns *turns)
+{
+	struct zfdb_table *table;
+	unsigned int n;
+
+	turns->planned = false;
+	/* a key that is asleep or on hold has its place in the turn too, and nothing is out for it */
+	for (n = 0; n < turns->out_max && turns_due(turns) &&
+		    turns->calls->out(turns->arg) < turns->out_max;
+	     n++) {
+		table = zfdb_due_count(&turns->bridge->due) ? turns->bridge : turns->device;
+		table->kind->send(table, zfdb_due_first(&table->due), ZFDB_EV_SEND);
+	}
+	table_wake_at(turns->bridge);
+	table_wake_at(turns->device);
+	zfdb_turns_look(turns);
+}
+
+static void table_send_group(struct zfdb_table *table, uint32_t group)
+{
+	struct zfdb_entry *entry;
+
+	frr_each_safe (zfdb_due, &table->due, entry)
+		if (table->kind->to_group(entry, group))
+			table->kind->send(table, entry, ZFDB_EV_SEND);
+	table_wake_at(table);
+}
+
+void zfdb_turns_group(struct zfdb_turns *turns, uint32_t group)
+{
+	table_send_group(turns->bridge, group);
+	table_send_group(turns->device, group);
+}
+
 void zfdb_table_device_ended(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation)
 {
 	struct zfdb_event ev = { .kind = ZFDB_EV_DEVICE_ENDED };
