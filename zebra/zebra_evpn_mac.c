@@ -1765,7 +1765,13 @@ struct zebra_mac *zebra_evpn_proc_sync_mac_update(struct zebra_evpn *zevpn,
 			SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
 			inform_bgp = true;
 		}
-		if (es_change || old_flags != new_flags)
+		/* nor does a host speak at a port that is away: one message for both */
+		if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE) &&
+		    zebra_evpn_mac_by_device(mac)) {
+			SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
+			inform_bgp = true;
+		}
+		if (es_change || old_flags != mac->flags)
 			zebra_evpn_mac_fwd_changed(mac);
 
 		old_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(old_flags);
