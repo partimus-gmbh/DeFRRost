@@ -53,6 +53,15 @@
  * Then three paths of a host that beat each other in a circle. Then the value as the commit of
  * a tree writes it, alone and together with the import route targets.
  *
+ * Then a segment of three other nodes, as zebra hears of it: from every state of
+ * their A-D per ES routes (none, all-active, single-active) and A-D per EVI
+ * routes every change of one, there and back. The messages to zebra are read
+ * by a model of its member list. A member is a node with both routes. While one
+ * imported A-D per ES route says single-active, also that of a node that is
+ * no member, each member is told as one of a single-active segment. A segment
+ * of which nobody says so sends what it sent without the flag: a message for
+ * a node that becomes a member or stops, and none else.
+ *
  * And routes of every type that come in one UPDATE: each has the segment it
  * names itself, whatever route stands before it.
  *
@@ -90,6 +99,7 @@
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
@@ -165,6 +175,11 @@ struct route {
 	uint8_t other_type;
 	/* such an EAD route is for the whole segment, not for bd100 */
 	bool per_es;
+	/* under a Route Distinguisher of the node of its next hop */
+	bool own_rd;
+	/* its ESI Label communities, each by its flags */
+	uint8_t esi_labels[2];
+	unsigned int nr_esi_labels;
 
 	/* the received path and what it held at the last check */
 	struct bgp_path_info *pi;
@@ -316,6 +331,15 @@ static void rd_octets(uint8_t *out, const struct route *r)
 	/* type 0: 65001:100 of the bridge domain, 65001:4000 of the IP-VRF */
 	uint32_t number = htonl(r->prefix_route ? L3VNI : L2VNI);
 
+	/* type 1: the node's address and a number for each kind of its routes */
+	if (r->own_rd) {
+		out[0] = 0;
+		out[1] = RD_TYPE_IP;
+		given("a next hop of a route", inet_pton(AF_INET, r->nexthop, out + 2) == 1);
+		out[6] = 0;
+		out[7] = r->per_es ? 1 : 2;
+		return;
+	}
 	out[0] = out[1] = 0;
 	out[2] = 65001 >> 8;
 	out[3] = 65001 & 0xff;
@@ -514,6 +538,13 @@ static void put_attributes(struct stream *s, const struct route *r)
 		stream_putw(s, 0);
 		stream_putl(s, r->mobility ? r->mobility : r->seq);
 	}
+	for (unsigned int i = 0; i < r->nr_esi_labels; i++) {
+		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
+		stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_ESI_LABEL);
+		stream_putc(s, r->esi_labels[i]);
+		stream_putw(s, 0);
+		stream_put3(s, 0);
+	}
 	if (r->proxy) {
 		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
 		stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_ND);
@@ -633,6 +664,9 @@ static struct told *told_of(const struct route *r)
 	return told_of_host(&host);
 }
 
+/* who reads each message to zebra beside that, NULL: nobody */
+static void (*message_reader)(struct stream *s);
+
 enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 {
 	struct stream *s = zclient->obuf;
@@ -642,6 +676,10 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 	struct told *t;
 	uint16_t bytes;
 
+	if (message_reader) {
+		message_reader(s);
+		stream_set_getp(s, 0);
+	}
 	if (!zapi_parse_header(s, &hdr) ||
 	    (hdr.command != ZEBRA_REMOTE_MACIP_ADD && hdr.command != ZEBRA_REMOTE_MACIP_DEL))
 		return ZCLIENT_SEND_SUCCESS;
@@ -1457,6 +1495,13 @@ static void l2vni_set(bool present)
  * The tenant refers to a segment for as long as the segment is in a bridge
  * domain of it that is in service. Its hosts stay out of the tenant either way.
  */
+/* The routes that bgpd holds already come to a new bridge domain by a timer. */
+static void l2vni_routes_import(void)
+{
+	event_cancel(&bm->t_bgp_zebra_l2_vni);
+	bgp_zebra_process_remote_routes_for_l2vni(NULL);
+}
+
 static void segment_reference_cases(void)
 {
 	struct bgp_evpn_es *es;
@@ -2956,6 +3001,228 @@ static void one_update_cases(void)
 	bgp_evpn_local_es_del(base, &local_esi);
 }
 
+/* The segment of three other nodes, of which node n has the next hop 192.0.2.(11 + n). */
+
+/* what a member's message says beside ZAPI_ES_VTEP_FLAG_ESR_RXED */
+#define SAID_SINGLE_ACTIVE (1U << 1)
+
+#define NODES 3
+
+static const char *const node_addresses[NODES] = { "192.0.2.11", "192.0.2.12", "192.0.2.13" };
+
+/* what a node sent: 0 no A-D per ES route, 1 all-active, 2 single-active, and 3 more with one per EVI */
+#define NODE_STATES 6
+
+static struct {
+	struct route per_es, per_evi;
+	unsigned int state;
+	/* zebra's member by the messages, and their number since the last look */
+	bool told;
+	bool told_single;
+	unsigned int messages;
+} nodes[NODES];
+
+static void member_read(struct stream *s)
+{
+	struct zmsghdr hdr = {};
+	struct ipaddr vtep, address;
+	uint32_t flags = 0;
+	esi_t esi;
+
+	stream_set_getp(s, 0);
+	given("the header of a message", zapi_parse_header(s, &hdr));
+	if (hdr.command != ZEBRA_REMOTE_ES_VTEP_ADD && hdr.command != ZEBRA_REMOTE_ES_VTEP_DEL)
+		return;
+	stream_get(&esi, s, sizeof(esi));
+	given("the member of a message", stream_get_ipaddr(s, &vtep));
+	if (memcmp(&esi, &peer_esi, sizeof(esi)))
+		return;
+	if (hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD)
+		flags = stream_getl(s);
+	for (size_t i = 0; i < NODES; i++) {
+		str2ipaddr(node_addresses[i], &address);
+		if (!ipaddr_is_same(&vtep, &address))
+			continue;
+		nodes[i].told = hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD;
+		nodes[i].told_single = CHECK_FLAG(flags, SAID_SINGLE_ACTIVE);
+		nodes[i].messages++;
+		return;
+	}
+	given("a member that sent its routes", false);
+}
+
+/* bgpd selects, and the messages that wait for it go to zebra */
+static void segment_drain(void)
+{
+	drain(base);
+	bgp_zclient->zebra_buffer_write_ready();
+}
+
+static void node_sends(size_t i, unsigned int state)
+{
+	unsigned int before = nodes[i].state;
+
+	med++;
+	/* what it takes back first, so that it is no member on the way */
+	if (before % 3 && !(state % 3))
+		withdraw(&nodes[i].per_es);
+	if (before / 3 && !(state / 3))
+		withdraw(&nodes[i].per_evi);
+	if (state % 3 && state % 3 != before % 3) {
+		nodes[i].per_es.esi_labels[0] = state % 3 == 2;
+		receive(&nodes[i].per_es);
+	}
+	if (state / 3 && !(before / 3))
+		receive(&nodes[i].per_evi);
+	nodes[i].state = state;
+	segment_drain();
+}
+
+static bool anyone_single(void)
+{
+	bool single = false;
+
+	for (size_t i = 0; i < NODES; i++)
+		single |= nodes[i].state % 3 == 2;
+	return single;
+}
+
+static bool is_member(unsigned int state)
+{
+	return state > 3;
+}
+
+static struct {
+	bool members, mode, silent, once;
+} segment_ok;
+
+/* Node i sends what makes its state another one, and zebra is as it has to be. */
+static void node_checked(size_t i, unsigned int state)
+{
+	unsigned int before = nodes[i].state;
+	bool single = anyone_single();
+
+	for (size_t j = 0; j < NODES; j++)
+		nodes[j].messages = 0;
+	node_sends(i, state);
+	for (size_t j = 0; j < NODES; j++) {
+		bool came_or_went = j == i && is_member(before) != is_member(state);
+
+		segment_ok.members &= nodes[j].told == is_member(nodes[j].state);
+		segment_ok.mode &= !nodes[j].told || nodes[j].told_single == anyone_single();
+		segment_ok.once &= nodes[j].messages <= 1;
+		if (single == anyone_single())
+			segment_ok.silent &= nodes[j].messages == came_or_went;
+	}
+}
+
+static bool all_told(bool single)
+{
+	bool ok = true;
+
+	for (size_t i = 0; i < NODES; i++)
+		ok &= nodes[i].told == is_member(nodes[i].state) &&
+		      nodes[i].told_single == (nodes[i].told && single);
+	return ok;
+}
+
+static void segment_mode_cases(void)
+{
+	static const struct {
+		unsigned int nr;
+		uint8_t flags[2];
+		bool single;
+	} labels[] = {
+		{ 0, {}, false },      { 1, { 0 }, false },   { 1, { 1 }, true },
+		{ 1, { 2 }, false },   { 1, { 3 }, true },    { 1, { 0x80 }, false },
+		{ 2, { 1, 0 }, true }, { 2, { 0, 1 }, true },
+	};
+	int sock = bgp_zclient->sock;
+	unsigned int states = 1;
+	bool ok = true;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:08", &peer_esi);
+	bgp_zclient->sock = open("/dev/null", O_WRONLY);
+	given("a session to zebra", bgp_zclient->sock >= 0);
+	message_reader = member_read;
+	memset(&segment_ok, true, sizeof(segment_ok));
+	for (size_t i = 0; i < NODES; i++) {
+		nodes[i].per_es = (struct route){ .address = "192.0.2.2/32",
+						  .esi = &peer_esi,
+						  .other_type = BGP_EVPN_AD_ROUTE,
+						  .per_es = true,
+						  .nexthop = node_addresses[i],
+						  .own_rd = true,
+						  .nr_esi_labels = 1 };
+		nodes[i].per_evi = (struct route){ .address = "192.0.2.2/32",
+						   .esi = &peer_esi,
+						   .other_type = BGP_EVPN_AD_ROUTE,
+						   .nexthop = node_addresses[i],
+						   .own_rd = true };
+		states *= NODE_STATES;
+	}
+
+	for (unsigned int n = 0; n < states; n++) {
+		for (unsigned int i = 0, rest = n; i < NODES; i++, rest /= NODE_STATES)
+			if (nodes[i].state != rest % NODE_STATES)
+				node_checked(i, rest % NODE_STATES);
+		for (size_t i = 0; i < NODES; i++) {
+			unsigned int here = nodes[i].state;
+
+			for (unsigned int state = 0; state < NODE_STATES; state++) {
+				if (state == here)
+					continue;
+				node_checked(i, state);
+				node_checked(i, here);
+			}
+		}
+	}
+	check("a segment of other nodes: zebra has the nodes with both A-D routes",
+	      segment_ok.members);
+	check("a segment of other nodes: the mode stays, no message but for one that comes or goes",
+	      segment_ok.silent);
+	check("a segment of other nodes: one message for each at most", segment_ok.once);
+	check("a segment of other nodes: each is told as single-active while one says so",
+	      segment_ok.mode);
+
+	for (size_t i = 0; i < NODES; i++)
+		node_sends(i, i ? 4 : 0);
+	for (size_t i = 0; i < array_size(labels); i++) {
+		node_sends(0, 0);
+		nodes[0].per_es.nr_esi_labels = labels[i].nr;
+		nodes[0].per_es.esi_labels[1] = labels[i].flags[1];
+		nodes[0].per_es.esi_labels[0] = labels[i].flags[0];
+		med++;
+		receive(&nodes[0].per_es);
+		receive(&nodes[0].per_evi);
+		nodes[0].state = 4;
+		segment_drain();
+		ok &= all_told(labels[i].single);
+	}
+	check("the lowest bit of an ESI Label community says the mode", ok);
+
+	/* the bridge domain goes, and what it knew of the segment with it. The routes stay */
+	node_sends(0, 4);
+	node_sends(1, 2);
+	node_sends(2, 5);
+	l2vni_set(false);
+	segment_drain();
+	check("the bridge domain gone: no member is left",
+	      !nodes[0].told && !nodes[1].told && !nodes[2].told);
+	l2vni_set(true);
+	l2vni_routes_import();
+	segment_drain();
+	check("the bridge domain back: its members are, from the routes that stayed",
+	      nodes[0].told && !nodes[1].told && nodes[2].told);
+	check("the bridge domain back: the mode is", all_told(true));
+	for (size_t i = 0; i < NODES; i++)
+		node_sends(i, 0);
+
+	message_reader = NULL;
+	close(bgp_zclient->sock);
+	bgp_zclient->sock = sock;
+}
+
 /* RED can be imported from, BLUE's two families do: its import and its routes with settings */
 static bool blue_committed(const char *import, const char *advertise)
 {
@@ -3285,6 +3552,7 @@ int main(int argc, char **argv)
 	zebra_disconnect();
 	commit_both_cases();
 	commit_cases();
+	segment_mode_cases();
 	one_update_cases();
 	own_index_cases();
 

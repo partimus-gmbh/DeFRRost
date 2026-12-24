@@ -193,6 +193,16 @@ CHECKS += [
     "committed: the IP-VRF back without a value",
 ]
 CHECKS += [
+    "a segment of other nodes: zebra has the nodes with both A-D routes",
+    "a segment of other nodes: the mode stays, no message but for one that comes or goes",
+    "a segment of other nodes: one message for each at most",
+    "a segment of other nodes: each is told as single-active while one says so",
+    "the lowest bit of an ESI Label community says the mode",
+    "the bridge domain gone: no member is left",
+    "the bridge domain back: its members are, from the routes that stayed",
+    "the bridge domain back: the mode is",
+]
+CHECKS += [
     "in one UPDATE behind %s%s" % (first, between)
     for first in (
         "a host on a local segment",

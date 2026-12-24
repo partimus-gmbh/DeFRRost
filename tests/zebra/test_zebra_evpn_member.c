@@ -3033,6 +3033,102 @@ static void address_withdrawn_unsaid_rows(void)
 	check_restored("the MAC said, its address withdrawn unsaid: the MAC stays", "flood MAC");
 }
 
+/* a route of the restored host with its address ip, NULL: with none */
+static void say_host(const struct ipaddr *ip, struct ipaddr vtep, const esi_t *esi)
+{
+	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, ip ? IPV4_MAX_BYTELEN : 0, ip, 0, 0, 0,
+				 &vtep, esi, &vtep, 1);
+	queue_settle();
+}
+
+static void withdraw_host(const struct ipaddr *ip, struct ipaddr vtep)
+{
+	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, ip ? IPV4_MAX_BYTELEN : 0, ip, &vtep, 1);
+	queue_settle();
+}
+
+/*
+ * bgpd says a MAC in messages without an address, also for a peer whose routes
+ * all have one (RFC 7432 section 9.2.1 leaves it the choice), and each address
+ * in its own. So an address is no word on the MAC: a MAC that is there for its
+ * addresses alone ends with the last of them, one that was said stays.
+ */
+static void address_alone_rows(void)
+{
+	struct ipaddr second_host;
+
+	assert(!str2ipaddr("10.1.0.30", &second_host));
+	graceful_start();
+	zrouter.graceful_restart = false;
+
+	say_host(&restored_host, restored_vtep, zero_esi);
+	check_restored("an address said, its MAC never: it is held for the address",
+		       "flood held-MAC neighbor");
+	say_host(&second_host, restored_vtep, zero_esi);
+	withdraw_host(&restored_host, restored_vtep);
+	check_restored("one of two addresses withdrawn: the MAC is held for the other",
+		       "flood held-MAC");
+	withdraw_host(&second_host, restored_vtep);
+	check_restored("the last address withdrawn: the MAC goes", "flood");
+
+	say_host(NULL, restored_vtep, zero_esi);
+	say_host(&restored_host, restored_vtep, zero_esi);
+	withdraw_host(&restored_host, restored_vtep);
+	check_restored("the last address withdrawn, the MAC said too: it stays", "flood MAC");
+	withdraw_host(NULL, restored_vtep);
+	check_restored("then the MAC withdrawn: it goes", "flood");
+
+	say_host(&restored_host, restored_vtep, &remote_esi);
+	say_host(NULL, restored_vtep, &remote_esi);
+	withdraw_host(NULL, restored_vtep);
+	check_restored("the MAC withdrawn before its last address",
+		       "flood neighbor's-MAC neighbor");
+	withdraw_host(&restored_host, restored_vtep);
+	check_restored("the MAC withdrawn, then its last address: it goes", "flood");
+
+	say_host(&restored_host, restored_vtep, &remote_esi);
+	withdraw_host(&restored_host, restored_vtep);
+	check_restored("on a segment, the last address withdrawn: the MAC goes", "flood");
+}
+
+/* where the frames to the host go */
+static void check_host_at(const char *name, const char *want)
+{
+	const struct zebra_mac *mac = zebra_evpn_mac_lookup(zebra_evpn_lookup(BD_VNI),
+							    &restored_mac);
+	char got[INET6_ADDRSTRLEN + 1] = "none";
+
+	if (mac)
+		snprintfrr(got, sizeof(got), "%pIA", &mac->fwd_info.r_vtep_ip);
+	check(name, got, want);
+}
+
+/*
+ * A host that moved to another node of its segment, whose old node says an
+ * address of it once more and then withdraws it: the frames go where the MAC's
+ * own message says, whatever comes with an address.
+ */
+static void address_behind_move_rows(void)
+{
+	struct ipaddr other;
+
+	assert(!str2ipaddr("192.0.2.12", &other));
+	graceful_start();
+	zrouter.graceful_restart = false;
+
+	say_host(NULL, restored_vtep, &remote_esi);
+	say_host(NULL, other, &remote_esi);
+	check_host_at("a host that moved is at its new node", "192.0.2.12");
+	say_host(&restored_host, restored_vtep, &remote_esi);
+	check_host_at("its old node says an address of it: the MAC stays", "192.0.2.12");
+	withdraw_host(&restored_host, restored_vtep);
+	check_host_at("the old node withdraws the address: the MAC stays", "192.0.2.12");
+	say_host(&restored_host, other, &remote_esi);
+	check_host_at("the new node says the address: the MAC stays", "192.0.2.12");
+	say_host(NULL, restored_vtep, &remote_esi);
+	check_host_at("the MAC said of the old node again: it is there", "192.0.2.9");
+}
+
 /* What came after the grace is swept a second later, whatever read brought it */
 static void restored_late_rows(void)
 {
@@ -5240,6 +5336,8 @@ int main(int argc, char **argv)
 		 address_withdrawn_swept_rows);
 	in_child("address withdrawn, unsaid: the cases ran to their end",
 		 address_withdrawn_unsaid_rows);
+	in_child("an address without its MAC: the cases ran to their end", address_alone_rows);
+	in_child("an address behind a move: the cases ran to their end", address_behind_move_rows);
 	in_child("restored late: the cases ran to their end", restored_late_rows);
 	in_child("restored late, the timer: the cases ran to their end", restored_late_timer_rows);
 	in_child("restored late, said: the cases ran to their end", restored_late_said_rows);

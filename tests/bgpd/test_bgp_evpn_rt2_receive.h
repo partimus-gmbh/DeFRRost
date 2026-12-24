@@ -7,7 +7,8 @@
  * The stand-ins of test_bgp_evpn_rt2_receive.c, linked with --wrap: every
  * next hop is reachable while the program says so, and one MAC is a local
  * one while it says so. The withdrawals from a tenant and the imports of
- * paths with an identifier are counted.
+ * paths with an identifier are counted. The messages to zebra are read while
+ * a case asks for it.
  */
 
 #ifndef _FRR_TEST_BGP_EVPN_RT2_RECEIVE_H
