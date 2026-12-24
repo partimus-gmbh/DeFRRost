@@ -3010,6 +3010,8 @@ static void bgp_evpn_es_json_frag_fill(json_object *json_frags,
 		/* a fragment without an RD: why */
 		bgp_evpn_rd_json(json_frag, "rd", "rdNone", bgp_evpn_es_frag_rd(es_frag),
 				 ASNOTATION_PLAIN, es_frag->rd_none);
+		/* its RD has another number where this one was not free */
+		json_object_int_add(json_frag, "rdNumberStart", bgp_evpn_es_frag_rd_start(es_frag));
 		json_object_int_add(json_frag, "eviCount",
 				    listcount(es_frag->es_evi_frag_list));
 

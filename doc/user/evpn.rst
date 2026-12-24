@@ -632,6 +632,35 @@ In this example the underlay is the VRF ``underlay``, the bridge domain
      "vpls":[{"name":"bd100",
               "domain":[{"name":"dc","evpn":{"vni":100}}]}]}}
 
+.. _evpn-rd-numbers:
+
+Route distinguishers of this router
+-----------------------------------
+
+The automatic RD of a bridge domain, of an IP-VRF and of a local Ethernet
+segment is ``<router-id>:<number>``, with the router ID of the EVPN instance and
+a number no other of them has:
+
+- a bridge domain and an IP-VRF have their VNI, or the ``rd auto-index`` where it
+  is set. A configured RD that is ``<router-id>:<number>`` itself has this number;
+- a segment has a number that follows from its ESI, the same after every start of
+  bgpd. The bridge domains of a segment are announced in parts of up to
+  ``ead-es-route-evi-limit``, each part with such an RD of its own.
+
+The configuration comes first. A bridge domain or an IP-VRF whose number a
+segment is on takes it, and the segment moves to the next free number: its ES
+and EAD per ES routes are withdrawn under the old RD and announced under the new
+one, and the other routers elect the designated forwarder again. The same
+happens to a segment that is on another one's number when that segment comes.
+It stays on its new number when the old one becomes free. ``show bgp l2vpn evpn
+es detail json`` has the RD of each part of a segment in ``fragments``, and the
+number that follows from the ESI in ``rdNumberStart``.
+
+While no router ID is known there is no automatic RD and no RD of a segment, and
+none of their routes is announced. The shows say ``none`` and why. A VXLAN device
+without a local address has the router ID as its endpoint and follows it when it
+changes.
+
 .. _evpn-default-vrf:
 
 EVPN in the default VRF
@@ -644,8 +673,8 @@ its bridge in the default VRF, and an ``l3vni`` in the entry of a domain in
 its ``l3vpn`` block gives the default VRF an L3VNI, with symmetric IRB for
 its bridge domains and IP prefix routes from the BGP of ``vrf default``. That
 instance is the EVPN instance as well. The automatic RD of the default VRF's
-IP-VRF is ``<router-id>:<l3vni>`` (or ``rd auto-index``), taken from the same
-index space as every other automatic RD.
+IP-VRF is ``<router-id>:<l3vni>`` (or ``rd auto-index``), one of the
+:ref:`numbers of this router <evpn-rd-numbers>` as every other automatic RD.
 
 A bridge domain is linked to the L3VNI of the VRF its ``vrf`` names and to no
 other, and only while it has an SVI. A bridge domain without an SVI is L2 only:
