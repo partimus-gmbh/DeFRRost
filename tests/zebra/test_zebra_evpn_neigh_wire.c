@@ -168,14 +168,20 @@ static void segment_new(void)
 
 static uint32_t sequence;
 
-/* The peer of the segment says that a host with the MAC has the address, and speaks there */
+/* The peer of the segment says that a host with the MAC has the address */
+static void peer_says(const struct ethaddr *mac, uint8_t flags)
+{
+	SET_FLAG(flags, ZEBRA_MACIP_TYPE_SYNC_PATH);
+	zebra_evpn_proc_sync_mac_update(evpn, mac, 0, NULL, flags, ++sequence, &own);
+	zebra_evpn_proc_sync_neigh_update(evpn, zebra_evpn_neigh_lookup(evpn, &ip), IPADDRSZ(&ip),
+					  &ip, flags, 0, ++sequence, &own,
+					  zebra_evpn_mac_lookup(evpn, mac));
+}
+
+/* and speaks there */
 static void peer_route(const struct ethaddr *mac)
 {
-	zebra_evpn_proc_sync_mac_update(evpn, mac, 0, NULL, ZEBRA_MACIP_TYPE_SYNC_PATH, ++sequence,
-					&own);
-	zebra_evpn_proc_sync_neigh_update(evpn, zebra_evpn_neigh_lookup(evpn, &ip), IPADDRSZ(&ip),
-					  &ip, ZEBRA_MACIP_TYPE_SYNC_PATH, 0, ++sequence, &own,
-					  zebra_evpn_mac_lookup(evpn, mac));
+	peer_says(mac, 0);
 }
 
 /* A node that is not on the segment says that a host with the MAC has the address */
@@ -1048,6 +1054,20 @@ static void one_entry(void)
 	rows("the host's row is the kernel's", "svi10 1 host c");
 }
 
+/* The peer knows the host from others alone, and a host that is a router */
+static void proxy_and_router(void)
+{
+	ip = host(1);
+	peer_says(&mac_a, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
+	route_in(evpn, 2, &mac_b, ZEBRA_MACIP_TYPE_GW);
+	settle();
+	rows("a peer has it by proxy, another host is a router",
+	     ipv6 ? "svi10 1 sync a, svi10 2 remote b router" : "svi10 1 sync a, svi10 2 remote b");
+	route_in(evpn, 2, &mac_b, 0);
+	settle();
+	rows("it is no router any more", "svi10 1 sync a, svi10 2 remote b");
+}
+
 /* What the show of the address says of its row */
 static void shown(const char *name, uint8_t last, const char *want)
 {
@@ -1225,6 +1245,7 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < 2; i++) {
 		ipv6 = i;
 		alone(one_entry);
+		alone(proxy_and_router);
 		alone(the_show);
 		alone(stops_early);
 		alone(filtering_switches);
