@@ -32,8 +32,8 @@
  *   from the routes;
  * - what zebra was told adds up to what it is told by a start that finds this
  *   state: the routes of the tenants, the groups, the router MACs of the
- *   VTEPs and the hosts of the bridge domain. No message names a VTEP or a
- *   group that zebra does not have by then. The same routes are selected, and
+ *   VTEPs, the VTEPs of the segments and the hosts of the bridge domain. No
+ *   message names a VTEP or a group that zebra does not have by then. The same routes are selected, and
  *   the neighbor hears the same of this node's hosts;
  * - nothing is left behind: no choice of a router MAC is pending, bgpd has as
  *   many objects of each kind as after that start, and back in the state
@@ -204,8 +204,9 @@ static void given(const char *what, bool holds)
 /* What zebra was told. */
 
 enum { RED, BLUE, TENANTS };
-#define MAX_HOPS   4
-#define MAX_GROUPS 8
+#define MAX_HOPS    4
+#define MAX_GROUPS  8
+#define MAX_MEMBERS 4
 
 struct told_hop {
 	struct ipaddr gate;
@@ -241,6 +242,16 @@ struct told_host {
 	esi_t esi;
 };
 
+/* A VTEP of a segment in the bridge domain, with what its Ethernet segment route says. */
+struct told_member {
+	uint32_t there;
+	esi_t esi;
+	struct ipaddr vtep;
+	uint32_t flags;
+	uint8_t df_alg;
+	uint16_t df_pref;
+};
+
 /* A host of this node as the neighbor hears of it: its extended communities. */
 struct told_own {
 	char communities[256];
@@ -251,6 +262,7 @@ struct told {
 	struct told_neighbor neighbor[TENANTS][MAX_HOPS];
 	struct told_host host[HOSTS];
 	struct told_group group[MAX_GROUPS];
+	struct told_member member[MAX_MEMBERS];
 	/* not of zebra: what is read from bgpd at the end of an order */
 	struct told_own own[HOSTS];
 	uint32_t selected[VTEPS][ROUTES];
@@ -382,6 +394,45 @@ static void host_told(struct stream *s, bool add)
 			 h->flags);
 }
 
+static struct told_member *told_member(const esi_t *esi, const struct ipaddr *vtep)
+{
+	struct told_member *unused = NULL;
+
+	for (size_t i = 0; i < MAX_MEMBERS; i++) {
+		struct told_member *m = &told.member[i];
+
+		if (m->there && !memcmp(&m->esi, esi, sizeof(*esi)) &&
+		    ipaddr_is_same(&m->vtep, vtep))
+			return m;
+		if (!m->there)
+			unused = m;
+	}
+	given("room for a VTEP of a segment", !!unused);
+	return unused;
+}
+
+static void member_told(struct stream *s, bool add)
+{
+	struct told_member *m;
+	struct ipaddr vtep = {};
+	esi_t esi;
+
+	stream_get(&esi, s, sizeof(esi));
+	given("the VTEP of a segment", stream_get_ipaddr(s, &vtep));
+	if (verbose)
+		printfrr("  zebra: segment's VTEP %pIA %s\n", &vtep, add ? "add" : "delete");
+	m = told_member(&esi, &vtep);
+	memset(m, 0, sizeof(*m));
+	if (!add)
+		return;
+	m->there = true;
+	m->esi = esi;
+	m->vtep = vtep;
+	m->flags = stream_getl(s);
+	m->df_alg = stream_getc(s);
+	m->df_pref = stream_getw(s);
+}
+
 enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 {
 	struct stream *s = zclient->obuf;
@@ -393,6 +444,8 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 		neighbor_told(s, hdr.command == ZEBRA_EVPN_REMOTE_NH_ADD);
 	else if (hdr.command == ZEBRA_REMOTE_MACIP_ADD || hdr.command == ZEBRA_REMOTE_MACIP_DEL)
 		host_told(s, hdr.command == ZEBRA_REMOTE_MACIP_ADD);
+	else if (hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD || hdr.command == ZEBRA_REMOTE_ES_VTEP_DEL)
+		member_told(s, hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD);
 	return ZCLIENT_SEND_SUCCESS;
 }
 
@@ -470,6 +523,11 @@ static int neighbor_cmp(const void *a, const void *b)
 	return memcmp(a, b, sizeof(struct told_neighbor));
 }
 
+static int member_cmp(const void *a, const void *b)
+{
+	return memcmp(a, b, sizeof(struct told_member));
+}
+
 static void told_of_bgpd(struct told *sum);
 
 /* What zebra has now, without the numbers of groups and the order of the messages. */
@@ -500,6 +558,7 @@ static void told_sum(struct told *sum)
 	for (size_t i = 0; i < MAX_GROUPS; i++)
 		sum->group[i].id = !!sum->group[i].id;
 	qsort(sum->group, MAX_GROUPS, sizeof(struct told_group), group_cmp);
+	qsort(sum->member, MAX_MEMBERS, sizeof(struct told_member), member_cmp);
 }
 
 /* The queues. */
@@ -2045,6 +2104,19 @@ static void route_print(char *text, size_t size, const struct told_route *r)
 	told_group_print(text, size, &r->via);
 }
 
+static void members_compare(const struct told *has, const struct told *due)
+{
+	for (size_t i = 0; i < MAX_MEMBERS; i++) {
+		const struct told_member *m = &has->member[i];
+		const struct told_member *d = &due->member[i];
+
+		if (memcmp(m, d, sizeof(*m)))
+			fail("  zebra: a segment's VTEP %pIA %s flags 0x%x. A start: %pIA %s flags 0x%x",
+			     &m->vtep, m->there ? "there" : "none", m->flags, &d->vtep,
+			     d->there ? "there" : "none", d->flags);
+	}
+}
+
 static void told_compare(const struct told *has, const struct told *due)
 {
 	char a[400], b[400];
@@ -2092,6 +2164,7 @@ static void told_compare(const struct told *has, const struct told *due)
 		told_group_print(b, sizeof(b), &due->group[i]);
 		fail("  zebra: a group:%s. A start:%s", a, b);
 	}
+	members_compare(has, due);
 }
 
 /* The state before the orders: what it has is what each order has to come back to. */
@@ -2346,7 +2419,7 @@ static void check(const char *name, bool ok)
  */
 static void start_holds_check(size_t at)
 {
-	unsigned int groups = 0, members = 0, by_group = 0, routes_there = 0;
+	unsigned int groups = 0, members = 0, by_group = 0, routes_there = 0, vteps = 0;
 	uint32_t linked = copies_with_vtep();
 	char name[200];
 
@@ -2354,17 +2427,19 @@ static void start_holds_check(size_t at)
 		groups += !!told.group[i].size;
 		members += told.group[i].size;
 	}
+	for (size_t i = 0; i < MAX_MEMBERS; i++)
+		vteps += told.member[i].there;
 	for (size_t i = 0; i < ROUTES; i++) {
 		routes_there += told.route[RED][i].there;
 		by_group += !!told.route[RED][i].group;
 	}
-	printfrr("  %s: %u groups, %u members, %u linked copies, %u routes in RED, %u by a group\n",
-		 starts[at].name, groups, members, linked, routes_there, by_group);
+	printfrr("  %s: %u groups, %u members, %u linked copies, %u routes in RED, %u by a group, %u VTEPs of segments\n",
+		 starts[at].name, groups, members, linked, routes_there, by_group, vteps);
 	/* RED takes no host of a segment that is local here */
 	if (!start_state.there[FIRST] || (start_state.local && !start_state.bypass))
 		return;
 	snprintfrr(name, sizeof(name), "%s, the tenant has groups with members", starts[at].name);
-	check(name, groups && members && linked && routes_there && by_group);
+	check(name, groups && members && linked && routes_there && by_group && vteps);
 }
 
 /* The orders that failed, by their events. */
