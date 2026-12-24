@@ -247,6 +247,7 @@ frr_northbound*
 /zebra/test_zebra_evpn_binding
 /zebra/test_zebra_evpn_device
 /zebra/test_zebra_evpn_endpoint
+/zebra/test_evpn_fdb_br
 /zebra/test_zebra_evpn_es_vtep_said
 /zebra/test_evpn_fdb_dev
 /zebra/test_zebra_evpn_full
