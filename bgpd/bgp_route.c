@@ -63,6 +63,7 @@
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_mpath.h"
+#include "bgpd/bgp_vpn_export.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_label.h"
@@ -896,7 +897,138 @@ static int bgp_path_info_cmp_distance(struct bgp *bgp, struct bgp_path_info *new
 	return -1;
 }
 
+/* What path was imported from, NULL for a path that is no import. */
+static struct bgp_path_info *bgp_path_info_parent(const struct bgp_path_info *path)
+{
+	return path->extra && path->extra->vrfleak ? path->extra->vrfleak->parent : NULL;
+}
+
+/*
+ * Two paths by where they are and what they are there: below 0 when a comes
+ * first, 0 only for the same path. what names the difference.
+ *
+ * It reads only what is the same after a restart, and of a received route the
+ * same on every router that has it: names, what the configuration says and
+ * what the neighbor sent. No pointer, time, VRF id or interface index.
+ */
+static int bgp_path_info_place_cmp(struct bgp_path_info *a, struct bgp_path_info *b,
+				   const char **what)
+{
+	const struct bgp_table *a_table = bgp_dest_table(a->net);
+	const struct bgp_table *b_table = bgp_dest_table(b->net);
+	uint8_t a_transport, b_transport;
+	int ret;
+
+	if (a_table != b_table) {
+		*what = "VRF";
+		ret = strcmp(a_table->bgp->name ? a_table->bgp->name : "",
+			     b_table->bgp->name ? b_table->bgp->name : "");
+		if (ret)
+			return ret;
+		*what = "address family";
+		ret = numcmp(a_table->afi, b_table->afi);
+		if (!ret)
+			ret = numcmp(a_table->safi, b_table->safi);
+		if (ret)
+			return ret;
+		*what = "route distinguisher";
+		ret = bgp_rd_cmp(&a_table->rd, &b_table->rd);
+		if (ret)
+			return ret;
+	}
+	if (a->net != b->net) {
+		*what = "prefix";
+		ret = prefix_cmp(bgp_dest_get_prefix(a->net), bgp_dest_get_prefix(b->net));
+		if (ret)
+			return ret;
+	}
+	if (a->peer != b->peer) {
+		*what = "neighbor";
+		ret = sockunion_cmp(&a->peer->connection->su, &b->peer->connection->su);
+		if (!ret)
+			ret = strcmp(a->peer->host ? a->peer->host : "",
+				     b->peer->host ? b->peer->host : "");
+		if (ret)
+			return ret;
+	}
+
+	/* a static route before an aggregate before a redistributed one */
+	*what = "kind of route";
+	ret = numcmp(a->sub_type, b->sub_type);
+	if (!ret)
+		ret = numcmp(a->type, b->type);
+	if (!ret)
+		ret = numcmp(a->instance, b->instance);
+	if (ret)
+		return ret;
+
+	/*
+	 * One route exported to the VPN with a label and with an SRv6 SID: the
+	 * SID, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6 turns it before this.
+	 */
+	*what = "transport";
+	a_transport = a->extra && a->extra->vrfleak ? a->extra->vrfleak->link.transport : 0;
+	b_transport = b->extra && b->extra->vrfleak ? b->extra->vrfleak->link.transport : 0;
+	ret = numcmp(a_transport != BGP_VPN_EXPORT_SRV6, b_transport != BGP_VPN_EXPORT_SRV6);
+	if (!ret)
+		ret = numcmp(a_transport, b_transport);
+	if (ret)
+		return ret;
+
+	*what = "next hop";
+	ret = bgp_path_info_nexthop_cmp(a, b);
+	if (ret)
+		return ret;
+
+	*what = "path identifier";
+	return numcmp(a->addpath_rx_id, b->addpath_rx_id);
+}
+
+/* Two paths with as many imports behind each: from their sources on. */
+static int bgp_path_info_chain_cmp(struct bgp_path_info *a, struct bgp_path_info *b,
+				   const char **what)
+{
+	struct bgp_path_info *a_parent, *b_parent;
+	int ret;
+
+	if (a == b)
+		return 0;
+	a_parent = bgp_path_info_parent(a);
+	b_parent = bgp_path_info_parent(b);
+	if (a_parent && b_parent) {
+		ret = bgp_path_info_chain_cmp(a_parent, b_parent, what);
+		if (ret)
+			return ret;
+	}
+	return bgp_path_info_place_cmp(a, b, what);
+}
+
+/*
+ * The last step between two paths of one destination, which all that the
+ * selection prefers has left equal: below 0 when a is the better one. A
+ * strict order of all paths a destination can hold: first the one with the
+ * fewer imports between it and its source, a route of the table itself before
+ * an import, a route imported here before one that came over another VRF.
+ * Then by the source, and by each import from there on.
+ */
+static int bgp_path_info_source_cmp(struct bgp_path_info *a, struct bgp_path_info *b,
+				    const char **what)
+{
+	const struct bgp_path_info *pi;
+	unsigned int a_imports = 0, b_imports = 0;
+
+	for (pi = bgp_path_info_parent(a); pi; pi = bgp_path_info_parent(pi))
+		a_imports++;
+	for (pi = bgp_path_info_parent(b); pi; pi = bgp_path_info_parent(pi))
+		b_imports++;
+	*what = "number of imports";
+	if (a_imports != b_imports)
+		return numcmp(a_imports, b_imports);
+	return bgp_path_info_chain_cmp(a, b, what);
+}
+
 /* Compare two bgp route entity.  If 'new' is preferable over 'exist' return 1.
+ * Of two different paths one is preferable, in whichever order they are given.
  */
 int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 		      struct bgp_path_info *exist, int *paths_eq,
@@ -941,6 +1073,7 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	bool new_llgr_stale, exist_llgr_stale;
 	bool new_stale, exist_stale;
 	const union sockunion *new_su, *exist_su;
+	const char *what;
 	struct bgp_path_info *bpi_ultimate;
 	struct peer *peer_new, *peer_exist;
 
@@ -1899,6 +2032,17 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 		return 1;
 	}
 
+	/* 18. The source of the paths. */
+	ret = bgp_path_info_source_cmp(new_imported, exist_imported, &what);
+	if (ret) {
+		*reason = bgp_path_selection_source;
+		if (debug)
+			zlog_debug("%s: %s %s %s due to the source of the paths: %s", pfx_buf,
+				   new_buf, ret < 0 ? "wins over" : "loses to", exist_buf, what);
+		return ret < 0;
+	}
+
+	/* the same path twice, as an old and a new one of it can be */
 	*reason = bgp_path_selection_default;
 	if (debug)
 		zlog_debug("%s: %s wins over %s due to nothing left to compare",
@@ -11936,6 +12080,8 @@ const char *bgp_path_selection_reason2str(enum bgp_path_selection_reason reason)
 		return "Locally configured route";
 	case bgp_path_selection_neighbor_ip:
 		return "Neighbor IP";
+	case bgp_path_selection_source:
+		return "Path Source";
 	case bgp_path_selection_default:
 		return "Nothing left to compare";
 	}
