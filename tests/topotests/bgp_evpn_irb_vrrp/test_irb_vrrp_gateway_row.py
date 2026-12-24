@@ -101,8 +101,9 @@ EXC_SET = {
 }
 EXC_ANYCAST = VPLS.format(bd(VNI)) + "/irb/anycast[name='exc']"
 # how long each message of zebra's to the kernel waits: long enough for the
-# peer's route to come first
-HELD = 6.0
+# peer's route to come first. An operation goes behind the messages of those
+# before it, and a step of the set behind the answer to the one before
+HELD = 2.0
 
 # the bridge without VLAN filtering on gw2, its bridge domains, and the MAC
 # of their sets
