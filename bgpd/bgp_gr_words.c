@@ -16,6 +16,7 @@
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_gr_words.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
@@ -28,15 +29,18 @@ bool bgp_gr_restarter(const struct bgp *bgp)
 {
 	const struct listnode *node;
 	const struct peer *peer;
+	bool neighbors = false;
 
-	if (bgp->global_gr_present_state == GLOBAL_GR)
-		return true;
-
-	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		/* the peer of an incoming connection has the mode of its neighbor later */
+		if (!peer_is_config_node(peer))
+			continue;
 		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
 			return true;
+		neighbors = true;
+	}
 
-	return false;
+	return !neighbors && bgp->global_gr_present_state == GLOBAL_GR;
 }
 
 static struct graceful_restart_info *info_of(struct bgp *bgp, afi_t afi, safi_t safi)
@@ -555,6 +559,20 @@ void bgp_gr_words_ask(void)
 	if (bm->terminating)
 		return;
 	event_add_event(bm->master, words_look, NULL, 0, &bm->t_gr_words);
+}
+
+void bgp_gr_commit_ends(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			continue;
+		/* the record first: a table that ends says so to zebra */
+		(void)bgp_instance_gr_tell_zebra(bgp);
+		bgp_gr_waits_ask(bgp);
+	}
 }
 
 static const char *word_state_str(enum bgp_gr_word_state state)

@@ -24,9 +24,10 @@
 #include "bgpd/bgp_table.h"
 
 /*
- * Whether bgp restarts gracefully, by its own mode or by that of a neighbor.
- * zebra has a record of the instance if and only if it does, and only then a
- * table of it waits.
+ * Whether bgp restarts gracefully: by what is in effect at its neighbors, and
+ * by its own mode while it has none. With every neighbor disabled it restarts
+ * for nobody, whatever the mode is. zebra has a record of the instance if and
+ * only if it does, and only then a table of it waits.
  */
 extern bool bgp_gr_restarter(const struct bgp *bgp);
 
@@ -43,6 +44,15 @@ extern void bgp_gr_relation_begins(struct bgp *bgp);
 extern void bgp_gr_relation_ends(struct bgp *bgp);
 
 extern void bgp_gr_words_ask(void);
+
+/*
+ * A commit has ended (bgp_commit_hold.h). zebra hears what it changed for the
+ * record of an instance, once and by what stands now: between two steps of a
+ * commit no neighbor may be left, and an end of the record takes the routes of
+ * the life before. A table does not wait for a neighbor that went, was shut or
+ * lost its family.
+ */
+extern void bgp_gr_commit_ends(void);
 
 /*
  * What stands in a queue for a table: in the selection queue of its instance a

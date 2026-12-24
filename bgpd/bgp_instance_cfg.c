@@ -20,6 +20,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_clear.h"
+#include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_fsm.h"
@@ -322,11 +323,15 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
 /* See bgp_instance_cfg.h. */
 bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
 {
-	bool wanted = bgp_gr_restarter(bgp);
+	bool wanted;
 
+	/* its end tells what stands then (bgp_gr_commit_ends()) */
+	if (bgp_commit_held())
+		return true;
 	/* its record has ended (bgp_gr_words_instance_ends()), or stays for the next bgpd */
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 		return true;
+	wanted = bgp_gr_restarter(bgp);
 	if (wanted == (bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE))
 		return true;
 

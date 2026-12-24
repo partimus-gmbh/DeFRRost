@@ -1019,6 +1019,15 @@ However, it MUST defer route selection for an address family until it either.
    that do not advertise the graceful restart capability).
 2. The Selection_Deferral_Timer timeout.
 
+A neighbor counts if it is configured and enabled, with the address family and
+graceful restart. One whose session does not come up, or goes down again before
+its End-of-RIB, is waited for until the timer ends. A commit that disables or
+deletes it ends that. An address family that no neighbor has waits for none.
+
+*Zebra* keeps the routes of a VRF for a restart of bgpd if graceful restart is in
+effect at one of its neighbors, or, while the VRF has no neighbor, if its own mode
+is ``restarter``. With every neighbor disabled it keeps none.
+
 The end of the wait is said to two others. zebra keeps the routes of the life
 before until it hears that a table is complete, and a neighbor keeps them until
 it gets End-of-RIB. Both throw away then what they did not get again, so both
