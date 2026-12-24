@@ -766,5 +766,7 @@ zebra/zebra_vrf_settings.c
 zebra/zebra_vrf_settings.h
 zebra/zebra_vrrp_inst.c
 zebra/zebra_vrrp_inst.h
+zebra/zserv_turn.c
+zebra/zserv_turn.h
 # also
 # warnings wait
