@@ -282,6 +282,7 @@ frr_northbound*
 /zebra/test_zebra_evpn_req
 /zebra/test_zebra_client_queue
 /zebra/test_zebra_command_queues
+/zebra/test_zebra_zserv_turn
 /zebra/test_zebra_evpn_undeclared
 /zebra/test_zebra_evpn_undeclared_wire
 /zebra/test_zebra_client_session

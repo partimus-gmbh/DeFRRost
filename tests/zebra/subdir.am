@@ -413,6 +413,18 @@ tests_zebra_test_zebra_client_queue_SOURCES = tests/zebra/test_zebra_client_queu
 EXTRA_DIST += \
 	tests/zebra/test_zebra_client_queue.py \
 	# end
+# what zebra takes from a client in one turn
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_zserv_turn
+endif
+tests_zebra_test_zebra_zserv_turn_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_zserv_turn_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_zserv_turn_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_zserv_turn_SOURCES = \
+	tests/zebra/test_zebra_zserv_turn.c \
+	zebra/zserv_turn.c \
+	# end
+EXTRA_DIST += tests/zebra/test_zebra_zserv_turn.py
 # which commands wait for room in the meta queue
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_command_queues
