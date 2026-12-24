@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The neighbor row of an address on an SVI, decided without I/O.
+ *
+ * The SVI is the device on which the kernel resolves the addresses of a
+ * bridge domain. zebra has a row there for a host behind another node, for a
+ * host of a segment that a peer knows, and for a next hop of an L3 instance.
+ * The kernel makes the rows of the hosts it resolves itself. Each address has
+ * one row, whoever wrote it.
+ *
+ * Six decisions, each a function of what it is given:
+ *
+ * - Whose a row is. A message of the kernel, the look of an operation and the
+ *   comparison of both with the wish ask the same function.
+ * - Who has the address: the L3 instance, the L2 instance or nobody.
+ * - The wish: the row that follows from what the tables have.
+ * - What a message about a row says to the tables, if anything.
+ * - The operation. The dataplane thread brings the row to the wish with at
+ *   most four messages, and each depends on the answers before it. None rests
+ *   on what zebra wrote before: a delete stands behind a look that showed what
+ *   it takes.
+ * - The object. The main thread keeps one for each address with a row of zebra
+ *   or with work left. It has no wish of its own and does not say that a row
+ *   is zebra's, the kernel is asked.
+ *
+ * The answers and the outcomes of an operation are those of the rows of a MAC,
+ * see zebra_evpn_fdb.h, and so are the states of the object, see
+ * zebra_evpn_fdb_obj.h.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _ZEBRA_EVPN_NEIGH_ROW_H
+#define _ZEBRA_EVPN_NEIGH_ROW_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "lib/prefix.h"
+
+#include "zebra/zebra_evpn_fdb.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- a row ---- */
+
+enum zneigh_whose {
+	/* there is no row, or it has no MAC: the kernel resolves or has failed */
+	ZNEIGH_NOBODYS = 0,
+	/* the kernel's own, or another program's whatever marks it has */
+	ZNEIGH_HOSTS,
+	/* zebra's, for a host behind another node or a next hop */
+	ZNEIGH_REMOTE,
+	/* zebra's, for a host of a segment that a peer knows */
+	ZNEIGH_SYNC,
+};
+
+/* A row the kernel has. One that is all zero is no row */
+struct zneigh_row {
+	enum zneigh_whose whose : 8;
+	/* the mark of a synchronized row, one that is remote may have it too */
+	bool synced;
+	bool router;
+	/* one of the kernel's NUD_ */
+	uint16_t state;
+	struct ethaddr mac;
+};
+
+/*
+ * Whose a row with this protocol (RTPROT_), these flags (NTF_), extended
+ * flags (NTF_EXT_) and this state (NUD_) is. The protocol alone proves
+ * nothing, it stays when somebody replaces a row without naming one. A mark
+ * with another protocol is another program's.
+ */
+extern enum zneigh_whose zneigh_whose(uint8_t protocol, uint8_t flags, uint32_t ext_flags,
+				      uint16_t state);
+
+/* The row of a message with these, mac is NULL if the message has none */
+extern struct zneigh_row zneigh_row(uint8_t protocol, uint8_t flags, uint32_t ext_flags,
+				    uint16_t state, const struct ethaddr *mac);
+
+/* ---- the wish ---- */
+
+enum zneigh_kind {
+	/* the table has no entry */
+	ZNEIGH_KIND_NONE = 0,
+	ZNEIGH_KIND_LOCAL,
+	ZNEIGH_KIND_REMOTE,
+};
+
+/*
+ * What the tables have about an address on an SVI. An SVI can belong to one
+ * L2 and one L3 instance at once. zneigh_wish() says what follows, the reader
+ * of the tables decides nothing.
+ */
+struct zneigh_facts {
+	/* an L3 instance has the SVI, and the SVI is in its VRF */
+	bool has_l3;
+	bool in_vrf;
+	/* the address is one of its next hops */
+	bool next_hop;
+	bool next_hop_router;
+	struct ethaddr next_hop_mac;
+
+	/* an L2 instance has the SVI */
+	bool has_l2;
+	/* the address is a gateway set's */
+	bool gateway;
+	/* a duplicate that is held still */
+	bool frozen;
+	/* local: a peer of the segment has the host, or speaks for one that has it */
+	bool peer_active;
+	bool peer_proxy;
+	/* local: the host has answered here */
+	bool active;
+	bool router;
+	enum zneigh_kind kind;
+	struct ethaddr mac;
+	/* zebra does not let a host here have this MAC with the address */
+	bool refused;
+	struct ethaddr refused_mac;
+};
+
+enum zneigh_owner {
+	ZNEIGH_OWNER_NOBODY = 0,
+	ZNEIGH_OWNER_L2,
+	ZNEIGH_OWNER_L3,
+};
+
+/* Which instance has the address */
+extern enum zneigh_owner zneigh_claim(const struct zneigh_facts *facts);
+
+enum zneigh_want {
+	/* no row of zebra, any other is left */
+	ZNEIGH_WANT_NONE = 0,
+	/* the kernel's own: a synchronized row loses its mark and stays */
+	ZNEIGH_WANT_KERNEL,
+	/* a row for a host behind another node */
+	ZNEIGH_WANT_REMOTE,
+	/* a row for a host of a segment that a peer knows */
+	ZNEIGH_WANT_SYNC,
+	/* no row of anybody */
+	ZNEIGH_WANT_EMPTY,
+};
+
+/* A field its want does not use is zero */
+struct zneigh_wish {
+	enum zneigh_want want : 8;
+	/* remote and sync: the router flag */
+	bool router;
+	/* sync: a row that is there keeps its own router flag, the host is active here */
+	bool router_stays;
+	/* remote and sync */
+	struct ethaddr mac;
+	/* none and kernel: a row with this MAC goes, whoever wrote it. Zero for none */
+	struct ethaddr refused;
+};
+
+extern struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts);
+
+extern bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b);
+
+/* Whether an operation with this wish leaves the row, or its absence, as it is */
+extern bool zneigh_as_wished(const struct zneigh_row *row, const struct zneigh_wish *wish);
+
+/* ---- a message about the row ---- */
+
+/* How many MACs zebra wrote are told from what a host says */
+#define ZNEIGH_WROTE 2
+
+enum zneigh_news {
+	/* the tables hear nothing. The row may differ from the wish */
+	ZNEIGH_NEWS_NONE = 0,
+	/* a host has the address here, zebra's marks are not on its row */
+	ZNEIGH_NEWS_HOST,
+	/* a host of a segment has answered here */
+	ZNEIGH_NEWS_ANSWERED,
+	/* it has not for a while, or it has said a new MAC */
+	ZNEIGH_NEWS_NOT_ACTIVE,
+	/* the kernel has nobody at the address */
+	ZNEIGH_NEWS_GONE,
+};
+
+/*
+ * What a message that shows the row says. The kernel asks a synchronized host
+ * by itself and tells of each step: that is a word about zebra's own row, and
+ * it can come behind the route that made the row an old one. wrote has the
+ * last MACs zebra wrote for the address, zero for none.
+ */
+extern enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
+				    const struct ethaddr wrote[ZNEIGH_WROTE]);
+
+/* ---- the operation ---- */
+
+/* Where an operation is: the message that is out and why it was sent */
+enum zneigh_phase {
+	ZNEIGH_PHASE_START = 0,
+	/* the wish is a row: the first message */
+	ZNEIGH_PHASE_CREATE,
+	/* the address has a row */
+	ZNEIGH_PHASE_LOOK,
+	/* the create was refused for another reason */
+	ZNEIGH_PHASE_LOOK_REFUSED,
+	ZNEIGH_PHASE_PUT,
+	/* a row of zebra that is not the wished one, behind a refusal */
+	ZNEIGH_PHASE_DELETE_REFUSED,
+	/* the wish is no row */
+	ZNEIGH_PHASE_LOOK_UNWANTED,
+	ZNEIGH_PHASE_DELETE_UNWANTED,
+	/* zebra's mark is taken off a row that stays */
+	ZNEIGH_PHASE_UNMARK,
+	ZNEIGH_PHASE_END,
+};
+
+/* The most messages one operation sends */
+#define ZNEIGH_MSG_MAX 4
+
+struct zneigh_answer {
+	enum zfdb_dev_answer_kind kind;
+	/* the errno of an error, or why an answer is lost, 0 if that is not known */
+	int err;
+	struct zneigh_row row;
+};
+
+/* What a create or a put writes, with zebra's protocol */
+struct zneigh_write {
+	/* the marks of a remote and of a synchronized row, neither: the kernel's own */
+	bool learned;
+	bool synced;
+	bool router;
+	uint16_t state;
+	struct ethaddr mac;
+};
+
+struct zneigh_operation {
+	struct zneigh_wish wish;
+	enum zneigh_phase phase;
+	/* what the last look showed */
+	struct zneigh_row found;
+	/* the errno of the write that was refused */
+	int refused;
+	/* behind a create or a put: what it writes */
+	struct zneigh_write write;
+	struct zfdb_dev_result result;
+};
+
+/*
+ * The next message of an operation. answer is that to the message before and
+ * NULL for the first one. Behind ZFDB_DEV_MSG_END op->result is set.
+ */
+extern enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op,
+				     const struct zneigh_answer *answer);
+
+/* ---- the object ---- */
+
+struct zneigh_obj {
+	union {
+		struct zfdb_obj;
+		struct zfdb_obj base;
+	};
+	/* an operation was sent for it */
+	bool sent_one;
+	/* the last outcome */
+	struct zfdb_dev_result last;
+	/* the wish that was sent last */
+	struct zneigh_wish sent;
+	/* the MACs that were sent last, the last one first */
+	struct ethaddr wrote[ZNEIGH_WROTE];
+	/* the MAC with which zebra refused a host here last, zero for none */
+	struct ethaddr noted;
+};
+
+struct zneigh_event {
+	union {
+		struct zfdb_event;
+		struct zfdb_event base;
+	};
+	/* send: the time in which rows of an earlier zebra wait for a route is over */
+	bool start_over;
+	/* send and stop */
+	struct zneigh_wish wish;
+	/* answer */
+	struct zfdb_dev_result result;
+};
+
+/*
+ * One event of an object, see zfdb_step(). The event's same, asleep, stands,
+ * failed and ends are found here. An operation that is asked for has the wish
+ * of the event.
+ */
+extern struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev);
+
+/* A host with this MAC was refused, or let go for a gateway: a kick goes behind it */
+extern void zneigh_note(struct zneigh_obj *obj, const struct ethaddr *mac);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ZEBRA_EVPN_NEIGH_ROW_H */

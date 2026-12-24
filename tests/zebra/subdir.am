@@ -793,6 +793,23 @@ tests_zebra_test_evpn_fdb_turns_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_fdb_turns.py \
 	# end
+# the neighbor row of an address on an SVI, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_neigh_row
+endif
+tests_zebra_test_evpn_neigh_row_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_neigh_row_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_neigh_row_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_neigh_row_SOURCES = \
+	tests/zebra/test_evpn_neigh_row.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_neigh_row.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_neigh_row.py \
+	# end
 # a kernel device's record by its index, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_device
