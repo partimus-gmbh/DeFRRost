@@ -938,6 +938,9 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	bool new_proxy;
 	bool new_redist;
 	bool new_origin, exist_origin;
+	bool new_llgr_stale, exist_llgr_stale;
+	bool new_stale, exist_stale;
+	const union sockunion *new_su, *exist_su;
 	struct bgp_path_info *bpi_ultimate;
 	struct peer *peer_new, *peer_exist;
 
@@ -1020,24 +1023,17 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	 * below). See the Risks of Depreferencing Routes section (Section 5.2)
 	 * for a discussion of potential risks inherent in doing this.
 	 */
-	if (bgp_attr_get_community(newattr) &&
-	    community_include(bgp_attr_get_community(newattr),
-			      COMMUNITY_LLGR_STALE)) {
+	new_llgr_stale = bgp_attr_get_community(newattr) &&
+			 community_include(bgp_attr_get_community(newattr), COMMUNITY_LLGR_STALE);
+	exist_llgr_stale = bgp_attr_get_community(existattr) &&
+			   community_include(bgp_attr_get_community(existattr),
+					     COMMUNITY_LLGR_STALE);
+	if (new_llgr_stale != exist_llgr_stale) {
+		*reason = bgp_path_selection_stale;
 		if (debug)
-			zlog_debug(
-				"%s: %s wins over %s due to LLGR_STALE community",
-				pfx_buf, new_buf, exist_buf);
-		return 0;
-	}
-
-	if (bgp_attr_get_community(existattr) &&
-	    community_include(bgp_attr_get_community(existattr),
-			      COMMUNITY_LLGR_STALE)) {
-		if (debug)
-			zlog_debug(
-				"%s: %s loses to %s due to LLGR_STALE community",
-				pfx_buf, new_buf, exist_buf);
-		return 1;
+			zlog_debug("%s: %s %s %s due to LLGR_STALE community", pfx_buf, new_buf,
+				   new_llgr_stale ? "loses to" : "wins over", exist_buf);
+		return !new_llgr_stale;
 	}
 
 	new_p = bgp_dest_get_prefix(new->net);
@@ -1098,7 +1094,8 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 		 * MM seq will be fixed up to match the highest
 		 * rem seq, subsequently.
 		 */
-		if (same_esi) {
+		if (same_esi &&
+		    bgp_evpn_is_path_local(bgp, new) != bgp_evpn_is_path_local(bgp, exist)) {
 			char esi_buf[ESI_STR_LEN];
 
 			if (bgp_evpn_is_path_local(bgp, new)) {
@@ -1529,7 +1526,7 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 
 	if (new_sort == BGP_PEER_EBGP &&
 	    (exist_sort == BGP_PEER_IBGP || exist_sort == BGP_PEER_CONFED ||
-	     exist_sub_sort == BGP_PEER_EBGP_OAD)) {
+	     (exist_sub_sort == BGP_PEER_EBGP_OAD && new_sub_sort != BGP_PEER_EBGP_OAD))) {
 		*reason = bgp_path_selection_peer;
 		if (debug)
 			zlog_debug("%s: %s wins over %s due to eBGP peer > %s peer",
@@ -1544,7 +1541,7 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 
 	if (exist_sort == BGP_PEER_EBGP &&
 	    (new_sort == BGP_PEER_IBGP || new_sort == BGP_PEER_CONFED ||
-	     new_sub_sort == BGP_PEER_EBGP_OAD)) {
+	     (new_sub_sort == BGP_PEER_EBGP_OAD && exist_sub_sort != BGP_PEER_EBGP_OAD))) {
 		*reason = bgp_path_selection_peer;
 		if (debug)
 			zlog_debug("%s: %s loses to %s due to %s peer < eBGP peer", pfx_buf,
@@ -1761,10 +1758,12 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	/* 14. If both paths are external, prefer the path that was received
 	   first (the oldest one).  This step minimizes route-flap, since a
 	   newer path won't displace an older one, even if it was the
-	   preferred route based on the additional decision criteria below.  */
+	   preferred route based on the additional decision criteria below.
+	   The older one is the one that this destination has selected: whether
+	   the source of an import is selected where it is, says nothing here.  */
 	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_COMPARE_ROUTER_ID)
 	    && new_sort == BGP_PEER_EBGP && exist_sort == BGP_PEER_EBGP) {
-		if (bgp_path_is_selected(new)) {
+		if (bgp_path_is_selected(new_imported)) {
 			*reason = bgp_path_selection_older;
 			if (debug)
 				zlog_debug(
@@ -1773,7 +1772,7 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 			return 1;
 		}
 
-		if (bgp_path_is_selected(exist)) {
+		if (bgp_path_is_selected(exist_imported)) {
 			*reason = bgp_path_selection_older;
 			if (debug)
 				zlog_debug(
@@ -1843,7 +1842,9 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 	/* Do this only if neither path is "stale" as stale paths do not have
 	 * valid peer information (as the connection may or may not be up).
 	 */
-	if (CHECK_FLAG(exist->flags, BGP_PATH_STALE)) {
+	new_stale = CHECK_FLAG(new->flags, BGP_PATH_STALE);
+	exist_stale = CHECK_FLAG(exist->flags, BGP_PATH_STALE);
+	if (exist_stale && !new_stale) {
 		*reason = bgp_path_selection_stale;
 		if (debug)
 			zlog_debug(
@@ -1852,7 +1853,7 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 		return 1;
 	}
 
-	if (CHECK_FLAG(new->flags, BGP_PATH_STALE)) {
+	if (new_stale && !exist_stale) {
 		*reason = bgp_path_selection_stale;
 		if (debug)
 			zlog_debug(
@@ -1861,18 +1862,25 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 		return 0;
 	}
 
+	/*
+	 * The address of the session, of two stale paths the one the neighbor is
+	 * configured with, which does not end with the session.
+	 */
+	new_su = new_stale ? &peer_new->connection->su : peer_new->connection->su_remote;
+	exist_su = exist_stale ? &peer_exist->connection->su : peer_exist->connection->su_remote;
+
 	/* locally configured routes to advertise do not have su_remote */
-	if (peer_new->connection->su_remote == NULL) {
+	if (!new_su && exist_su) {
 		*reason = bgp_path_selection_local_configured;
 		return 0;
 	}
 
-	if (peer_exist->connection->su_remote == NULL) {
+	if (new_su && !exist_su) {
 		*reason = bgp_path_selection_local_configured;
 		return 1;
 	}
 
-	ret = sockunion_cmp(peer_new->connection->su_remote, peer_exist->connection->su_remote);
+	ret = new_su ? sockunion_cmp(new_su, exist_su) : 0;
 
 	/* IPv6 uses memcmp in sockunion_cmp — ret may be any +/- value, not only ±1 */
 	if (ret > 0) {
