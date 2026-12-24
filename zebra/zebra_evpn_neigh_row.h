@@ -97,9 +97,8 @@ enum zneigh_kind {
  * of the tables decides nothing.
  */
 struct zneigh_facts {
-	/* an L3 instance has the SVI, and the SVI is in its VRF */
+	/* an L3 instance has the SVI, which is in its VRF */
 	bool has_l3;
-	bool in_vrf;
 	/* the address is one of its next hops */
 	bool next_hop;
 	bool next_hop_router;

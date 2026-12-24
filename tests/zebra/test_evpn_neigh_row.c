@@ -307,7 +307,7 @@ static struct zneigh_wish wish_from(const struct zneigh_facts *facts)
 		seen.has_l2 = false;
 	if (fault == FAULT_HOST_BEFORE_NEXT_HOP && seen.has_l2 && seen.kind != ZNEIGH_KIND_NONE)
 		seen.has_l3 = false;
-	if (fault == FAULT_NEXT_HOP_WITHOUT_MAC && seen.has_l3 && seen.in_vrf && seen.next_hop &&
+	if (fault == FAULT_NEXT_HOP_WITHOUT_MAC && seen.has_l3 && seen.next_hop &&
 	    is_zero_mac(&seen.next_hop_mac))
 		return (struct zneigh_wish){ .want = ZNEIGH_WANT_REMOTE };
 	return zneigh_wish(&seen);
@@ -354,8 +354,7 @@ static struct zneigh_facts facts_of(unsigned int n, int l3)
 	unsigned int bits = n & 0xff;
 
 	return (struct zneigh_facts){
-		.has_l3 = l3 != L3_NONE,
-		.in_vrf = l3 != L3_NONE && l3 != L3_OTHER_VRF,
+		.has_l3 = l3 != L3_NONE && l3 != L3_OTHER_VRF,
 		.next_hop = l3 >= L3_NO_MAC,
 		.next_hop_router = bits & 1,
 		.next_hop_mac = mac_of(l3 == L3_NO_MAC || l3 < L3_NO_MAC ? NO_MAC : C),
@@ -456,7 +455,6 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 	struct zneigh_facts facts = {
 		.has_l2 = entry != E_NO_L2,
 		.has_l3 = entry == E_NEXT_HOP,
-		.in_vrf = true,
 		.next_hop = entry == E_NEXT_HOP,
 		.next_hop_mac = mac_of(C),
 		.kind = entry == E_NONE	    ? ZNEIGH_KIND_NONE

@@ -121,22 +121,59 @@ static struct zfdb_key key_on(const struct interface *svi, const struct ipaddr *
 
 /* ---- the facts ---- */
 
-static struct zfdb_br_speakers speakers_on(const struct interface *svi)
+/* An SVI that can have a neighbor of an instance: a bridge that filters needs a VLAN, no other has one */
+static bool place_right(const struct svi_place *place)
 {
-	const struct svi_place place = place_of(svi);
-
-	return place.br_if ? zfdb_br_speakers(place.br_if, place.vlan)
-			   : (struct zfdb_br_speakers){};
+	return place->br_if && place->br_if->info &&
+	       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)place->br_if->info) ==
+		       !!place->vlan;
 }
 
-static void facts_l3(struct zneigh_facts *facts, struct zebra_l3vni *zl3vni,
-		     const struct interface *svi, const struct ipaddr *ip)
+/* The tenant whose VRF the SVI is in, if its VNI is on the SVI's VLAN. Asked for each neighbor */
+static struct zebra_l3vni *l3_on(const struct interface *svi)
 {
-	const struct zebra_neigh *nh = zl3vni_nh_lookup(zl3vni, ip);
+	const struct svi_place place = place_of(svi);
+	const struct zebra_vrf *zvrf = svi->vrf->info;
+	struct zebra_l3vni *zl3vni;
 
-	facts->has_l3 = true;
-	/* the VRF itself, not its number: two VRFs can have one id */
-	facts->in_vrf = svi->vrf == vrf_lookup_by_id(zl3vni->vrf_id);
+	if (!place_right(&place) || !zvrf || !zvrf->l3vni)
+		return NULL;
+	zl3vni = zl3vni_lookup(zvrf->l3vni);
+	return zl3vni && zebra_vxlan_bound_via(zl3vni->binding->vxlan_if, zl3vni->vni, place.br_if,
+					       place.vlan)
+		       ? zl3vni
+		       : NULL;
+}
+
+/* The L2 instance on the SVI's VLAN. Asked for each neighbor */
+static struct zebra_evpn *l2_on(const struct interface *svi)
+{
+	const struct svi_place place = place_of(svi);
+	struct zebra_evpn *zevpn;
+	vni_t vni;
+
+	if (!place_right(&place))
+		return NULL;
+	if (place.vlan) {
+		/* the binding of an L2 instance gives a VLAN without a VNI its own */
+		vni = zebra_l2_bridge_if_vni_find(place.br_if->info, place.vlan);
+		if (!vni)
+			return NULL;
+		zevpn = zebra_evpn_lookup(vni);
+		if (zevpn &&
+		    zebra_vxlan_bound_via(zevpn->binding->vxlan_if, vni, place.br_if, place.vlan))
+			return zevpn;
+	}
+	return zfdb_br_speakers(place.br_if, place.vlan).l2;
+}
+
+static void facts_l3(struct zneigh_facts *facts, const struct interface *svi,
+		     const struct ipaddr *ip)
+{
+	struct zebra_l3vni *zl3vni = l3_on(svi);
+	const struct zebra_neigh *nh = zl3vni ? zl3vni_nh_lookup(zl3vni, ip) : NULL;
+
+	facts->has_l3 = !!zl3vni;
 	if (!nh)
 		return;
 	facts->next_hop = true;
@@ -175,17 +212,16 @@ static struct zneigh_facts call_facts(void *arg, const struct zfdb_key *key,
 				      const struct ethaddr *noted)
 {
 	const struct interface *svi = if_lookup_by_index_per_ns(zebra_ns_get(), key->ifindex);
-	struct zfdb_br_speakers speakers;
 	struct zneigh_facts facts = {};
+	struct zebra_evpn *zevpn;
 
 	/* another device can have the index by now */
 	if (!svi || zevpn_dev_live_incarnation(key->ifindex) != key->incarnation)
 		return facts;
-	speakers = speakers_on(svi);
-	if (speakers.l3)
-		facts_l3(&facts, speakers.l3, svi, &key->ip);
-	if (speakers.l2)
-		facts_l2(&facts, speakers.l2, &key->ip, noted);
+	facts_l3(&facts, svi, &key->ip);
+	zevpn = zneigh_claim(&facts) == ZNEIGH_OWNER_L3 ? NULL : l2_on(svi);
+	if (zevpn)
+		facts_l2(&facts, zevpn, &key->ip, noted);
 	return facts;
 }
 
@@ -372,13 +408,14 @@ void zneigh_kick_bridge(const struct interface *br_if)
 
 void zneigh_svi_changed(const struct interface *svi)
 {
-	const struct zfdb_br_speakers speakers = speakers_on(svi);
+	const struct zebra_l3vni *zl3vni = l3_on(svi);
+	const struct zebra_evpn *zevpn = l2_on(svi);
 
 	kick_rows_on(svi);
-	if (speakers.l2)
-		kick_all_on(speakers.l2->binding, svi);
-	if (speakers.l3)
-		kick_all_on(speakers.l3->binding, svi);
+	if (zevpn)
+		kick_all_on(zevpn->binding, svi);
+	if (zl3vni)
+		kick_all_on(zl3vni->binding, svi);
 }
 
 /* ---- the show ---- */
@@ -437,27 +474,28 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 	static const struct ethaddr none[ZNEIGH_WROTE];
 	struct zfdb_table *table = zneigh_table();
 	const struct zfdb_key key = key_on(ifp, ip);
+	struct zneigh_facts facts = {};
 	const struct zneigh_obj *obj;
-	struct zfdb_br_speakers speakers;
-	struct zneigh_facts facts;
+	struct zebra_evpn *zevpn;
 
 	if (!table || !key.incarnation || !place_of(ifp).br_if)
 		return;
-	speakers = speakers_on(ifp);
-	if (speakers.l2) {
+	facts_l3(&facts, ifp, ip);
+	zevpn = zneigh_claim(&facts) == ZNEIGH_OWNER_L3 ? NULL : l2_on(ifp);
+	if (zevpn) {
 		if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
 			zlog_debug("neighbor %pIA on %s(%u), L2-VNI %u: MAC %pEA state 0x%x%s%s%s%s",
-				   ip, ifp->name, ifp->ifindex, speakers.l2->vni, &row->mac,
-				   row->state, row->whose == ZNEIGH_NOBODYS ? " gone" : "",
+				   ip, ifp->name, ifp->ifindex, zevpn->vni, &row->mac, row->state,
+				   row->whose == ZNEIGH_NOBODYS ? " gone" : "",
 				   row->whose == ZNEIGH_REMOTE ? " remote" : "",
 				   row->whose == ZNEIGH_SYNC ? " peer_sync" : "",
 				   row->router ? " router" : "");
 		/* a gateway set that is to take the address or the MAC has it first */
 		if (row->whose != ZNEIGH_NOBODYS)
-			zebra_evpn_adv_settle(speakers.l2);
-		facts = call_facts(NULL, &key, &none[0]);
+			zebra_evpn_adv_settle(zevpn);
+		facts_l2(&facts, zevpn, ip, &none[0]);
 		obj = zneigh_table_find(table, &key);
-		news(speakers.l2, ifp, ip, row, local_inactive,
+		news(zevpn, ifp, ip, row, local_inactive,
 		     zneigh_news(&facts, row, obj ? obj->wrote : none));
 	}
 	zneigh_table_heard(table, &key, row);

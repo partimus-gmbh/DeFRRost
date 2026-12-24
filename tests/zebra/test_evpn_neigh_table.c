@@ -228,8 +228,8 @@ static void test_kick(void)
 		{ { .has_l2 = true, .kind = ZNEIGH_KIND_REMOTE }, true },
 		{ { .has_l2 = true, .kind = ZNEIGH_KIND_REMOTE, .frozen = true }, false },
 		{ { .has_l2 = true, .gateway = true }, true },
-		{ { .has_l3 = true, .in_vrf = true, .next_hop = true }, true },
-		{ { .has_l3 = true, .next_hop = true }, false },
+		{ { .has_l3 = true, .next_hop = true }, true },
+		{ { .next_hop = true }, false },
 		{ {}, false },
 	};
 	struct zfdb_key key;

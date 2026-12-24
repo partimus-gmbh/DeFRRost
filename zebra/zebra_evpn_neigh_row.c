@@ -66,7 +66,7 @@ static bool row_zebras(const struct zneigh_row *row)
 
 enum zneigh_owner zneigh_claim(const struct zneigh_facts *facts)
 {
-	if (facts->has_l3 && facts->in_vrf && facts->next_hop && !is_zero_mac(&facts->next_hop_mac))
+	if (facts->has_l3 && facts->next_hop && !is_zero_mac(&facts->next_hop_mac))
 		return ZNEIGH_OWNER_L3;
 	return facts->has_l2 ? ZNEIGH_OWNER_L2 : ZNEIGH_OWNER_NOBODY;
 }
