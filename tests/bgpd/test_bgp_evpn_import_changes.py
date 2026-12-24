@@ -33,6 +33,7 @@ for what in (
     "the next hop of the ES route back",
     "the stale ES route swept",
     "the ES route refused in an update",
+    "a host reaped with its table",
 ):
     TestBgpEvpnImportChanges.okfail("%s:" % what)
 for kind in ("without communities", "without a route target"):
@@ -73,4 +74,29 @@ for change in (
         TestBgpEvpnImportChanges.okfail("%s: %s:" % (change, what))
 for what in ("a host", "an ES route"):
     TestBgpEvpnImportChanges.okfail("%s in the table of another instance:" % what)
+for first in (
+    "a color",
+    "a higher mobility sequence",
+    "another metric to the next hop and an update",
+    "another next hop",
+    "all routes withdrawn",
+    "the next hop lost",
+    "the routes stale for long",
+    "a second route target of a bridge domain",
+    "no route target of a bridge domain",
+    "an IP prefix route without encapsulation",
+    "the segment local",
+    "another import route target of the tenant",
+    "the tenant takes no host routes",
+    "another import route target of the EVPN instance",
+    "no L3VNI",
+    "another import route target of a bridge domain",
+    "the site of origin of the hosts",
+):
+    TestBgpEvpnImportChanges.okfail("each event behind this one: %s:" % first)
+TestBgpEvpnImportChanges.okfail("a long order of events:")
+TestBgpEvpnImportChanges.okfail("the long order taken back:")
+TestBgpEvpnImportChanges.okfail("the neighbor restarts:")
+TestBgpEvpnImportChanges.okfail("its routes are back as they were:")
+TestBgpEvpnImportChanges.okfail("no copy is left:")
 TestBgpEvpnImportChanges.onesimple("end.")

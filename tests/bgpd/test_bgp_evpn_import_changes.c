@@ -44,12 +44,15 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_commit_hold.h"
+#include "bgpd/bgp_community.h"
+#include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_nht.h"
@@ -67,7 +70,10 @@
 #define OLD_ID	 11
 #define L2VNI	 100
 #define L3VNI	 4000
+#define BASE_VNI 5000
 #define OWN_PREF 32767
+/* pairs of events of the long order */
+#define LONG_ORDER 500
 /* the Ethernet Tag of an Ethernet A-D per ES route */
 #define PER_ES 0xffffffff
 /* the offsets of a message about a peer of a segment: command, peer */
@@ -80,6 +86,10 @@ static struct evpn_bd *bd100;
 static struct peer *from;
 static esi_t segment;
 static int failed;
+/* nothing runs between two events */
+static bool queued;
+/* the model has bd200 too, which imports by the route target of bd100 alone */
+static bool two_bds;
 
 /* The stand-ins and what they record. */
 
@@ -203,6 +213,11 @@ struct bgp_table *__wrap_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *
 	return __real_bgp_rd_first(it, root);
 }
 
+/* The wait of a graceful restart ends at wait_end(), not at a commit that finds no one to wait for. */
+void __wrap_bgp_gr_waits_ask(struct bgp *bgp)
+{
+}
+
 static void listen_anew(void)
 {
 	n_told = 0;
@@ -249,6 +264,8 @@ static void drain(struct bgp *bgp)
 /* The walk for bridge domains, the selections and the queue to zebra, run to their end. */
 static void settle(void)
 {
+	if (queued)
+		return;
 	bgp_evpn_import_finish(base);
 	drain(base);
 	drain(red);
@@ -272,7 +289,7 @@ struct route {
 	/* route types 2 and 5 */
 	const char *address;
 	/* the extended communities, none: no such attribute */
-	uint8_t ecom[8 * 8];
+	uint8_t ecom[10 * 8];
 	size_t n_ecom;
 	/* reflected back: it names this node as its originator */
 	bool own_originator;
@@ -395,6 +412,11 @@ static void put_nlri(struct stream *s, const struct route *r)
 		stream_put(s, &segment, ESI_BYTES);
 		stream_putl(s, r->tag);
 		stream_put3(s, r->tag == PER_ES ? 0 : L2VNI);
+		break;
+	case BGP_EVPN_IMET_ROUTE:
+		stream_putl(s, 0);
+		stream_putc(s, IPV4_MAX_BITLEN);
+		stream_put_in_addr(s, &vtep);
 		break;
 	case BGP_EVPN_ES_ROUTE:
 		stream_put(s, &segment, ESI_BYTES);
@@ -564,6 +586,7 @@ static unsigned int vpn_copies(void)
 static struct bgp_path_info *received(uint8_t type)
 {
 	struct bgp_path_info *found = NULL;
+	const unsigned int walks_before = walks;
 	struct bgp_table *table;
 	struct bgp_rd_iter rds;
 
@@ -581,6 +604,8 @@ static struct bgp_path_info *received(uint8_t type)
 					found = pi;
 		}
 	}
+	/* the program looks here, no event */
+	walks = walks_before;
 	return found;
 }
 
@@ -734,6 +759,8 @@ static void end_cases(void)
 {
 	struct route refused = es_route(40000);
 	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	unsigned int left;
 
 	shared_segment(40000);
 	pi = received(BGP_EVPN_ES_ROUTE);
@@ -758,6 +785,16 @@ static void end_cases(void)
 	check("the ES route refused in an update",
 	      !received(BGP_EVPN_ES_ROUTE) && !segment_copies() && !known[0].esr);
 	segment_cleared();
+
+	/* as the end of its table does it */
+	receive(host_route(1, 0));
+	given("the copies of a host", tenant_copies() == 1 && table_copies(bd100->ip_table) == 1);
+	pi = received(BGP_EVPN_MAC_IP_ROUTE);
+	dest = bgp_dest_lock_node(pi->net);
+	bgp_dest_unlock_node(bgp_path_info_reap(dest, pi));
+	settle();
+	left = tenant_copies() + table_copies(bd100->ip_table) + table_copies(bd100->mac_table);
+	check("a host reaped with its table", !left);
 }
 
 /* The A-D routes of a neighbor that is on the segment, with an ES route or without one. */
@@ -880,28 +917,43 @@ static void prefix_cases(void)
 	UNSET_FLAG(base->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
 }
 
+static const char other_targets[] =
+	"\"route-target\":{\"import\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":9}]}},";
+/* what the model has beside: of the tenants, and of the domain the site of origin 65001:77 */
+static bool tenant_other, tenant_strips, shared_other, own_site;
+
 /* The model: bd100 with more settings of it, RED with its IP-VRF. */
 static bool committed(const char *bd)
 {
 	static const char tree[] =
 		"{\"frr-services:services\":{\"domain\":[{"
 		"\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{"
-		"}}}],\"vpls\":[{"
+		"}}%s}],\"vpls\":[{"
 		"\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
-		"\"name\":\"dc\",\"evpn\":{%s\"vni\":100}}]}]},\"frr-vrf:vrf\":[{"
-		"\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		"\"name\":\"dc\",\"evpn\":{%s\"vni\":100}}]}%s]},\"frr-vrf:vrf\":[{"
+		"\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{"
 		"\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{"
-		"\"admin-state\":\"enable\"}}}]}},{"
+		"\"admin-state\":\"enable\"}}}]},\"frr-services:l3vpn\":{"
+		"\"domain\":[{\"name\":\"dc\",\"evpn\":{%s\"l3vni\":5000}}]}},{"
 		"\"name\":\"RED\",\"linux-vrf\":\"RED\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001},\"frr-services:l3vpn\":{"
-		"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000}}]}},{"
+		"\"domain\":[{\"name\":\"dc\",\"evpn\":{%s%s\"l3vni\":4000}}]}},{"
 		"\"name\":\"OLD\",\"linux-vrf\":\"OLD\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001,\"neighbor\":[{"
 		"\"address\":\"192.0.2.9\",\"remote-as\":65001}]}}]}";
+	static const char other[] =
+		",{\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"
+		"\"route-target\":{\"import\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":100}]}},"
+		"\"vni\":200}}]}";
+	static const char site[] =
+		",\"evpn\":{\"mac-vrf-site-of-origin\":{\"as2\":{\"global-admin\":65001,\"local-admin\":77}}}";
+	static const char strips[] = "\"rt2-irb-model\":{\"receive\":\"strip-symmetric\"},";
 	char json[2048];
 
-	snprintfrr(json, sizeof(json), tree, bd);
+	snprintfrr(json, sizeof(json), tree, own_site ? site : "", bd, two_bds ? other : "",
+		   shared_other ? other_targets : "", tenant_other ? other_targets : "",
+		   tenant_strips ? strips : "");
 	return model_committed(json);
 }
 
@@ -928,8 +980,6 @@ static struct bgp_evpn_rt_config *other_import(void)
 /* The import route targets change, of the tenant and of the bridge domain. */
 static void target_cases(void)
 {
-	static const char another[] =
-		"\"route-target\":{\"import\":{\"as2\":[{\"global-admin\":65001,\"local-admin\":9}]}},";
 	struct bgp_evpn_rt_config *own = bgp_evpn_rt_config_new(), *other = other_import();
 
 	receive(host_route(1, 0));
@@ -943,7 +993,7 @@ static void target_cases(void)
 	check("the tenant's import route target back: one walk", walks == 1);
 
 	listen_anew();
-	bd_import_set(another);
+	bd_import_set(other_targets);
 	check("another import route target of the bridge domain: the copies",
 	      !table_copies(bd100->ip_table));
 	settle();
@@ -1088,6 +1138,605 @@ static void old_instance_cases(void)
 	segment_ends();
 }
 
+/*
+ * Orders of events: a route of each type of the neighbor, two bridge domains of which
+ * bd200 imports by one route target alone, the tenant, the EVPN instance as a tenant, the
+ * segment and the VPN table.
+ */
+
+/* What the events have changed. An event that comes again takes its change back. */
+enum fact {
+	/* of the routes */
+	COLOR = 0,
+	SEQUENCE,
+	METRIC,
+	NEXTHOP,
+	GONE,
+	INVALID,
+	/* a mark that the next update takes off */
+	LONG_LIVED,
+	/* a second route target that names bd100 by its local part, on the routes with one */
+	TWO_TARGETS,
+	/* no route target names a bridge domain */
+	NO_BD_TARGET,
+	/* the IP prefix route names no encapsulation */
+	NO_VXLAN,
+	/* of the targets */
+	SEGMENT,
+	TENANT_OTHER,
+	TENANT_STRIPS,
+	SHARED_OTHER,
+	NO_L3VNI,
+	BD_OTHER,
+	OWN_SITE,
+	FACTS,
+};
+
+static const char *const fact_names[] = {
+	[COLOR] = "a color",
+	[SEQUENCE] = "a higher mobility sequence",
+	[METRIC] = "another metric to the next hop and an update",
+	[NEXTHOP] = "another next hop",
+	[GONE] = "all routes withdrawn",
+	[INVALID] = "the next hop lost",
+	[LONG_LIVED] = "the routes stale for long",
+	[TWO_TARGETS] = "a second route target of a bridge domain",
+	[NO_BD_TARGET] = "no route target of a bridge domain",
+	[NO_VXLAN] = "an IP prefix route without encapsulation",
+	[SEGMENT] = "the segment local",
+	[TENANT_OTHER] = "another import route target of the tenant",
+	[TENANT_STRIPS] = "the tenant takes no host routes",
+	[SHARED_OTHER] = "another import route target of the EVPN instance",
+	[NO_L3VNI] = "no L3VNI",
+	[BD_OTHER] = "another import route target of a bridge domain",
+	[OWN_SITE] = "the site of origin of the hosts",
+};
+
+static bool now[FACTS];
+static struct evpn_bd *bd200;
+
+/* the places a route can have a copy in */
+enum place {
+	MAC_100 = 0,
+	IP_100,
+	MAC_200,
+	IP_200,
+	TENANT,
+	SHARED,
+	SEGMENT_TABLE,
+	VPN_TABLE,
+	PLACES
+};
+
+static struct route route_now(uint8_t type)
+{
+	struct route r = {
+		.type = type,
+		.nexthop = now[NEXTHOP] ? "192.0.2.3" : "192.0.2.2",
+		.address = type == BGP_EVPN_IP_PREFIX_ROUTE ? "10.2.0.0/24" : "10.1.1.1/32",
+	};
+	const bool of_bds = type != BGP_EVPN_IP_PREFIX_ROUTE && type != BGP_EVPN_ES_ROUTE;
+
+	if (of_bds && !now[NO_BD_TARGET])
+		put_rt(&r, L2VNI);
+	if (of_bds && !now[NO_BD_TARGET] && now[TWO_TARGETS])
+		put(&r, ECOMMUNITY_ENCODE_AS, ECOMMUNITY_ROUTE_TARGET, 65002, L2VNI);
+	if (type == BGP_EVPN_MAC_IP_ROUTE || type == BGP_EVPN_IP_PREFIX_ROUTE) {
+		put_rt(&r, L3VNI);
+		put_rt(&r, BASE_VNI);
+		put(&r, ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 0x0200,
+		    0x00000301);
+	}
+	if (type != BGP_EVPN_IP_PREFIX_ROUTE || !now[NO_VXLAN])
+		put_vxlan(&r);
+	if (type == BGP_EVPN_MAC_IP_ROUTE)
+		put(&r, ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY, 0,
+		    now[SEQUENCE] ? 2 : 1);
+	if (type == BGP_EVPN_MAC_IP_ROUTE || type == BGP_EVPN_IMET_ROUTE)
+		put(&r, ECOMMUNITY_ENCODE_AS, ECOMMUNITY_SITE_ORIGIN, 65001, 77);
+	if (type == BGP_EVPN_ES_ROUTE) {
+		put(&r, ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ES_IMPORT_RT, 0x0000,
+		    0x5e005300);
+		put_preference(&r, now[SEQUENCE] ? 40000 : 100);
+	}
+	if (now[COLOR])
+		put_color(&r, 7);
+	return r;
+}
+
+/* What the tracking of the next hop does with each route. */
+static void routes_valid_set(bool valid)
+{
+	for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++) {
+		struct bgp_path_info *pi = received(type);
+
+		if (!pi)
+			continue;
+		if (valid)
+			bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
+		else
+			bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
+		bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
+	}
+	settle();
+}
+
+static void routes_sent(void)
+{
+	for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++) {
+		if (now[GONE])
+			withdraw(route_now(type));
+		else
+			receive(route_now(type));
+	}
+	/* the next hop is back with them, also for a route that is the same */
+	if (now[INVALID])
+		routes_valid_set(true);
+	now[INVALID] = false;
+	now[LONG_LIVED] = false;
+}
+
+static void l3vni_there(const char *vrf, vrf_id_t vrf_id, uint32_t l3vni, bool there)
+{
+	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
+	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
+	struct zapi_evpn_name l3;
+	struct ipaddr vtep;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	zapi_evpn_name_l3(&l3, "dc", vrf, l3vni);
+	if (there)
+		bgp_model_evpn_l3vni_add(&l3, vrf_id, &svi, &vrr, &vtep, 1000, false);
+	else
+		bgp_model_evpn_l3vni_del(&l3, vrf_id);
+	settle();
+}
+
+static void happens(enum fact event)
+{
+	now[event] = !now[event];
+	switch (event) {
+	case METRIC:
+		for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++) {
+			struct bgp_path_info *pi = received(type);
+
+			if (pi)
+				bgp_path_info_extra_get(pi)->igpmetric = now[METRIC] ? 20 : 10;
+		}
+		/* a metric alone reaches no copy: an update brings it along */
+		now[COLOR] = !now[COLOR];
+		fallthrough;
+	case COLOR:
+	case SEQUENCE:
+	case NEXTHOP:
+	case GONE:
+	case TWO_TARGETS:
+	case NO_BD_TARGET:
+	case NO_VXLAN:
+		routes_sent();
+		return;
+	case INVALID:
+		routes_valid_set(!now[INVALID]);
+		return;
+	case LONG_LIVED:
+		if (now[LONG_LIVED])
+			bgp_set_llgr_stale(from, AFI_L2VPN, SAFI_EVPN);
+		else
+			routes_sent();
+		return;
+	case SEGMENT:
+		if (now[SEGMENT])
+			segment_local();
+		else
+			segment_ends();
+		return;
+	case NO_L3VNI:
+		l3vni_there("RED", RED_ID, L3VNI, !now[NO_L3VNI]);
+		return;
+	case TENANT_OTHER:
+	case TENANT_STRIPS:
+	case SHARED_OTHER:
+	case BD_OTHER:
+	case OWN_SITE:
+		tenant_other = now[TENANT_OTHER];
+		tenant_strips = now[TENANT_STRIPS];
+		shared_other = now[SHARED_OTHER];
+		own_site = now[OWN_SITE];
+		bd_import_set(now[BD_OTHER] ? other_targets : "");
+		settle();
+		return;
+	case FACTS:
+		break;
+	}
+	assert(!"unknown event");
+}
+
+/* The places that have to have a copy of the route of type, by the facts alone. */
+static void wanted_now(uint8_t type, bool want[PLACES])
+{
+	const bool host = type == BGP_EVPN_MAC_IP_ROUTE, prefix = type == BGP_EVPN_IP_PREFIX_ROUTE;
+	const bool own = now[OWN_SITE] && (host || type == BGP_EVPN_IMET_ROUTE);
+	const bool named = !own && !prefix && type != BGP_EVPN_ES_ROUTE && !now[NO_BD_TARGET];
+
+	memset(want, 0, PLACES * sizeof(*want));
+	if (now[GONE] || now[INVALID])
+		return;
+	want[IP_100] = named && !now[BD_OTHER];
+	want[MAC_100] = want[IP_100] && host;
+	want[IP_200] = named;
+	want[MAC_200] = named && host;
+	want[TENANT] = !now[NO_L3VNI] && !now[TENANT_OTHER] &&
+		       ((host && !own && !now[TENANT_STRIPS]) || (prefix && !now[NO_VXLAN]));
+	want[SHARED] = !now[SHARED_OTHER] && ((host && !own) || (prefix && !now[NO_VXLAN]));
+	want[SEGMENT_TABLE] = type == BGP_EVPN_ES_ROUTE && now[SEGMENT];
+	want[VPN_TABLE] = prefix && now[NO_VXLAN];
+}
+
+static enum place place_of(const struct bgp_path_info *copy)
+{
+	const struct bgp_table *table = bgp_dest_table(copy->net);
+
+	if (table == bd100->mac_table)
+		return MAC_100;
+	if (table == bd100->ip_table)
+		return IP_100;
+	if (table == bd200->mac_table)
+		return MAC_200;
+	if (table == bd200->ip_table)
+		return IP_200;
+	if (table == base->rib[AFI_IP][SAFI_UNICAST])
+		return SHARED;
+	return table->bgp == red ? TENANT : SEGMENT_TABLE;
+}
+
+static uint32_t color_of(const struct bgp_path_info *pi)
+{
+	const struct ecommunity *ecom = bgp_attr_get_ecommunity(pi->attr);
+
+	return ecom ? ecommunity_select_color(ecom) : 0;
+}
+
+static bool long_lived(const struct bgp_path_info *pi)
+{
+	struct community *com = bgp_attr_get_community(pi->attr);
+
+	return com && community_include(com, COMMUNITY_LLGR_STALE);
+}
+
+/* The copy has what a new one would have. */
+static bool copy_follows(const struct bgp_path_info *copy, const struct bgp_path_info *route,
+			 enum place place)
+{
+	const uint32_t metric = route->extra ? route->extra->igpmetric : 0;
+
+	if (!CHECK_FLAG(copy->flags, BGP_PATH_VALID))
+		return false;
+	if (place != TENANT && place != SHARED && copy->attr != route->attr)
+		return false;
+	if (place == SEGMENT_TABLE)
+		return true;
+	return (copy->extra ? copy->extra->igpmetric : 0) == metric &&
+	       (copy->extra ? copy->extra->labels : NULL) ==
+		       (route->extra ? route->extra->labels : NULL) &&
+	       color_of(copy) == color_of(route) && long_lived(copy) == long_lived(route);
+}
+
+/* Each route has its copies in the places that want it, one in each, and no table has another. */
+static bool copies_right(void)
+{
+	const unsigned int found = table_copies(bd100->mac_table) + table_copies(bd100->ip_table) +
+				   table_copies(bd200->mac_table) + table_copies(bd200->ip_table) +
+				   tenant_copies() + table_copies(base->rib[AFI_IP][SAFI_UNICAST]) +
+				   segment_copies() + vpn_copies();
+	struct bgp_copy_audit audit;
+	unsigned int due = 0;
+	bool right = true;
+
+	for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++) {
+		const struct bgp_path_info *route = received(type);
+		unsigned int has[PLACES] = {};
+		bool want[PLACES];
+		struct bgp_copy_link *link;
+
+		wanted_now(type, want);
+		if (route && route->copies)
+			frr_each (bgp_copy_links, &route->copies->links, link) {
+				const enum place place = place_of(link->copy);
+
+				if (CHECK_FLAG(link->copy->flags, BGP_PATH_REMOVED))
+					continue;
+				has[place]++;
+				if (!copy_follows(link->copy, route, place)) {
+					printf("  route type %u, place %u: the copy is not as its route\n",
+					       type, place);
+					right = false;
+				}
+			}
+		/* the VPN table's copy is on no record */
+		has[VPN_TABLE] = type == BGP_EVPN_IP_PREFIX_ROUTE ? vpn_copies() : 0;
+		for (size_t i = 0; i < PLACES; i++) {
+			due += want[i];
+			if (has[i] == want[i])
+				continue;
+			printf("  route type %u, place %zu: %u copies, due %u\n", type, i, has[i],
+			       want[i]);
+			right = false;
+		}
+	}
+	bgp_copy_audit(&audit, NULL, NULL);
+	if (bgp_copy_audit_errors(&audit)) {
+		printf("  the audit of the copies: %u errors, %u imported twice, %u of an invalid route\n",
+		       bgp_copy_audit_errors(&audit), audit.import_twice, audit.import_invalid);
+		right = false;
+	}
+	if (found == due)
+		return right;
+	printf("  %u copies in the tables, due %u\n", found, due);
+	return false;
+}
+
+/* The places that lose their copy with the step from before to now, a place with its next hop. */
+static unsigned int places_lost(const bool before[FACTS])
+{
+	bool after[FACTS], was[PLACES], is[PLACES];
+	unsigned int lost = 0;
+
+	memcpy(after, now, sizeof(after));
+	for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++) {
+		wanted_now(type, is);
+		memcpy(now, before, sizeof(now));
+		wanted_now(type, was);
+		memcpy(now, after, sizeof(now));
+		for (size_t i = 0; i < VPN_TABLE; i++)
+			lost += was[i] && (!is[i] || (type == BGP_EVPN_AD_ROUTE &&
+						      before[NEXTHOP] != now[NEXTHOP]));
+	}
+	return lost;
+}
+
+/*
+ * The event with all it leads to. No copy is taken away but those of the places that do not
+ * want it any more, and no event walks the table twice.
+ */
+static bool step_right(enum fact event)
+{
+	bool before[FACTS];
+	unsigned int gone, walked;
+
+	memcpy(before, now, sizeof(before));
+	listen_anew();
+	happens(event);
+	settle();
+	gone = marked;
+	walked = walks + bgp_evpn_import_walks(base) - bd_walks;
+	if (walked > 1)
+		printf("  %u walks\n", walked);
+	/* a segment that ends empties its table, that is no import */
+	if (event != SEGMENT && gone != places_lost(before)) {
+		printf("  %u copies taken away, due %u\n", gone, places_lost(before));
+		return false;
+	}
+	return walked <= 1 && copies_right();
+}
+
+enum mode { SETTLED = 0, QUEUED, HELD, DEFERRED, MODES };
+
+static void never(struct event *event)
+{
+}
+
+/* This bgpd has restarted: the routes come, and their selections wait for the End-of-RIB. */
+static void wait_open(void)
+{
+	struct graceful_restart_info *evpn = &base->gr_info[AFI_L2VPN][SAFI_EVPN];
+
+	SET_FLAG(from->flags, PEER_FLAG_GRACEFUL_RESTART);
+	SET_FLAG(from->cap, PEER_CAP_RESTART_ADV | PEER_CAP_RESTART_RCV |
+				    PEER_CAP_GRACEFUL_RESTART_R_BIT_ADV);
+	event_add_timer(bm->master, never, NULL, 3600, &evpn->t_select_deferral);
+	evpn->af_enabled = true;
+	evpn->route_sync_tier2 = false;
+}
+
+static void wait_end(void)
+{
+	struct graceful_restart_info *evpn = &base->gr_info[AFI_L2VPN][SAFI_EVPN];
+
+	event_cancel(&evpn->t_select_deferral);
+	evpn->route_sync_tier2 = true;
+	bgp_do_deferred_path_selection(base, AFI_L2VPN, SAFI_EVPN);
+	bgp_do_deferred_path_selection(base, AFI_IP, SAFI_UNICAST);
+	bgp_do_deferred_path_selection(red, AFI_IP, SAFI_UNICAST);
+	settle();
+	evpn->af_enabled = false;
+	UNSET_FLAG(from->flags, PEER_FLAG_GRACEFUL_RESTART);
+	UNSET_FLAG(from->cap, PEER_CAP_RESTART_ADV | PEER_CAP_RESTART_RCV |
+				      PEER_CAP_GRACEFUL_RESTART_R_BIT_ADV);
+}
+
+/* No destination of table waits, and one with a path has a selected one. */
+static bool table_selected(struct bgp_table *table)
+{
+	for (struct bgp_dest *dest = table ? bgp_table_top(table) : NULL; dest;
+	     dest = bgp_route_next(dest)) {
+		const struct bgp_path_info *pi = bgp_dest_get_bgp_path_info(dest);
+
+		if (CHECK_FLAG(dest->flags, BGP_NODE_SELECT_DEFER) ||
+		    (pi && !bgp_path_is_selected(pi))) {
+			printf("  %pBD is not selected behind the wait\n", dest);
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool all_selected(void)
+{
+	return table_selected(bd100->mac_table) && table_selected(bd100->ip_table) &&
+	       table_selected(bd200->mac_table) && table_selected(bd200->ip_table) &&
+	       table_selected(red->rib[AFI_IP][SAFI_UNICAST]) &&
+	       table_selected(base->rib[AFI_IP][SAFI_UNICAST]);
+}
+
+/* The two events while the selections of the copies wait. */
+static bool order_deferred(enum fact first, enum fact second)
+{
+	const bool gone = now[GONE];
+	bool right = gone || step_right(GONE);
+
+	wait_open();
+	right = step_right(GONE) && right;
+	given("a selection that waits",
+	      now[INVALID] || now[BD_OTHER] || now[NO_BD_TARGET] || now[OWN_SITE] ||
+		      CHECK_FLAG(bgp_table_top(bd100->mac_table)->flags, BGP_NODE_SELECT_DEFER));
+	right = step_right(first) && right;
+	right = step_right(second) && right;
+	wait_end();
+	return copies_right() && all_selected() && right;
+}
+
+/* The two events, each with all it leads to, or in one go, or in one commit. */
+static bool order_right(enum mode mode, enum fact first, enum fact second)
+{
+	static const char *const names[] = { "settled", "queued", "in one hold", "deferred" };
+	bool right;
+
+	if (mode == SETTLED) {
+		right = step_right(first) && step_right(second);
+	} else if (mode == DEFERRED) {
+		right = order_deferred(first, second);
+	} else {
+		queued = true;
+		if (mode == HELD)
+			bgp_commit_hold_take();
+		happens(first);
+		happens(second);
+		if (mode == HELD)
+			bgp_commit_hold_release();
+		queued = false;
+		settle();
+		right = copies_right();
+	}
+	if (!right)
+		printf("  %s, then %s, %s\n", fact_names[first], fact_names[second], names[mode]);
+	return right;
+}
+
+/* Back to where no event has changed anything. */
+static bool taken_back(void)
+{
+	bool right = true;
+
+	if (now[GONE])
+		right = step_right(GONE);
+	for (size_t event = 0; event < FACTS; event++)
+		if (now[event] && !step_right(event)) {
+			printf("  %s taken back\n", fact_names[event]);
+			right = false;
+		}
+	/* the metric takes the color along */
+	return now[COLOR] ? step_right(COLOR) && right : right;
+}
+
+/* A sequence that is the same in every run. */
+static uint32_t next_number(void)
+{
+	static uint32_t x = 2463534242;
+
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	return x;
+}
+
+/* What waits in the queue of the neighbor's clearing. */
+static void cleared(void)
+{
+	struct event ev = { .arg = from->clear_node_queue, .master = bm->master };
+
+	while (!work_queue_empty(from->clear_node_queue)) {
+		event_cancel(&from->clear_node_queue->event);
+		work_queue_run(&ev);
+	}
+	settle();
+}
+
+/*
+ * The neighbor restarts and keeps its forwarding for EVPN alone. Its routes
+ * wait for it, and come back as they were. The unicast table of the EVPN
+ * instance, whose routes of the neighbor go at once, has copies of them.
+ */
+static void restart_cases(void)
+{
+	struct bgp_path_info *host = received(BGP_EVPN_MAC_IP_ROUTE);
+
+	listen_anew();
+	SET_FLAG(from->sflags, PEER_STATUS_NSF_WAIT);
+	from->nsf[AFI_L2VPN][SAFI_EVPN] = 1;
+	bgp_clear_route(from, AFI_IP, SAFI_UNICAST);
+	bgp_clear_route(from, AFI_L2VPN, SAFI_EVPN);
+	cleared();
+	check("the neighbor restarts",
+	      CHECK_FLAG(host->flags, BGP_PATH_STALE) && !marked && copies_right());
+
+	UNSET_FLAG(from->sflags, PEER_STATUS_NSF_WAIT);
+	from->nsf[AFI_L2VPN][SAFI_EVPN] = 0;
+	routes_sent();
+	check("its routes are back as they were",
+	      !CHECK_FLAG(host->flags, BGP_PATH_STALE) && !marked && copies_right());
+}
+
+static void order_cases(void)
+{
+	struct in_addr mcast = {};
+	struct zapi_evpn_name l2;
+	struct ipaddr vtep;
+	char name[200];
+	bool right;
+
+	SET_FLAG(base->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+	two_bds = true;
+	bd_import_set("");
+	str2ipaddr("192.0.2.1", &vtep);
+	zapi_evpn_name_l2(&l2, "dc", "bd200", "RED", 200);
+	bgp_model_evpn_vni_add(base, &l2, &vtep, RED_ID, mcast, 1200);
+	bd200 = evpn_bd_lookup(base, 200);
+	given("bd200 live", bd200 && evpn_bd_is_live(bd200));
+	l3vni_there("default", VRF_DEFAULT, BASE_VNI, true);
+	routes_sent();
+	given("the copies of the start", copies_right());
+
+	for (size_t first = 0; first < FACTS; first++) {
+		right = true;
+		for (size_t second = 0; second < FACTS; second++)
+			for (size_t mode = 0; mode < MODES; mode++)
+				if (!order_right(mode, first, second) || !taken_back())
+					right = false;
+		snprintfrr(name, sizeof(name), "each event behind this one: %s", fact_names[first]);
+		check(name, right);
+	}
+
+	right = true;
+	for (size_t i = 0; right && i < LONG_ORDER; i++) {
+		const uint32_t number = next_number();
+
+		right = order_right(number % MODES, (number >> 8) % FACTS, (number >> 16) % FACTS);
+	}
+	check("a long order of events", right);
+	check("the long order taken back", taken_back());
+	restart_cases();
+
+	now[GONE] = true;
+	routes_sent();
+	check("no copy is left", copies_right());
+	now[GONE] = false;
+	l3vni_there("default", VRF_DEFAULT, BASE_VNI, false);
+	two_bds = false;
+	bd_import_set("");
+	settle();
+	UNSET_FLAG(base->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+}
+
 static void start(void)
 {
 	static struct zclient_options options = { .auxiliary = true };
@@ -1174,6 +1823,7 @@ int main(int argc, char **argv)
 	commit_cases();
 	site_cases();
 	old_instance_cases();
+	order_cases();
 
 	stop();
 	printf("end.\n");

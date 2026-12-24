@@ -2680,6 +2680,7 @@ tests_bgpd_test_bgp_evpn_import_changes_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=vpn_leak_from_vrf_withdraw \
 	-Wl,--wrap=bgp_path_info_mark_for_delete \
 	-Wl,--wrap=bgp_rd_first \
+	-Wl,--wrap=bgp_gr_waits_ask \
 	-Wl,--wrap=zclient_send_message \
 	# end
 tests_bgpd_test_bgp_evpn_import_changes_SOURCES = \

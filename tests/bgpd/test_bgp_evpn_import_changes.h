@@ -32,5 +32,6 @@ extern void __wrap_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *fr
 					      struct bgp_path_info *path_vrf);
 extern struct bgp_table *__real_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root);
 extern struct bgp_table *__wrap_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root);
+extern void __wrap_bgp_gr_waits_ask(struct bgp *bgp);
 
 #endif /* _FRR_TEST_BGP_EVPN_IMPORT_CHANGES_H */
