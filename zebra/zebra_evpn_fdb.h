@@ -75,6 +75,41 @@ enum zfdb_dev_place {
 };
 
 /*
+ * Where the frames for a host go that a peer has too, so that zebra writes
+ * its rows. The question is asked when a row is computed, for the row of the
+ * device and for that of the bridge alike, and nobody keeps the answer.
+ */
+enum zfdb_place_at {
+	/* no port of the bridge is known for it, and no segment has it: no row */
+	ZFDB_PLACE_NOWHERE = 0,
+	/* on its port here */
+	ZFDB_PLACE_PORT,
+	/* behind the VXLAN device, with the other nodes of its segment */
+	ZFDB_PLACE_NETWORK,
+};
+
+struct zfdb_place_facts {
+	/* a route put it behind another node: no port here is asked for */
+	bool remote;
+	bool has_segment;
+	/* the segment's port has its link and takes traffic */
+	bool port_up;
+	/* the port is known and in the instance's bridge, that of a segment in the VLAN too */
+	bool port_in_bridge;
+	/* the segment's group, and whether the kernel has it */
+	bool group_active;
+	uint32_t group;
+};
+
+struct zfdb_place {
+	enum zfdb_place_at at;
+	/* network: the group to send to, 0 if there is none */
+	uint32_t group;
+};
+
+extern struct zfdb_place zfdb_place(const struct zfdb_place_facts *facts);
+
+/*
  * What one owner knows, as its tables have it. zfdb_dev_wish() says what
  * follows, the reader of the tables decides nothing.
  */
