@@ -7,7 +7,10 @@
  * - they follow behind the declaration, and they see every bridge domain of
  *   the commit;
  * - a VNI that changes its bridge domain keeps a setting both have;
- * - a commit that touches no service looks at none.
+ * - a commit that touches no service looks at none;
+ * - every VRF zebra has holds what the routers of the vrf entries want after
+ *   one look for the commit, however many entries it makes, changes and
+ *   deletes, and a commit that is refused changes nothing.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -30,6 +33,7 @@
 
 #include "zebra/interface.h"
 #include "zebra/rib.h"
+#include "zebra/router-id.h"
 #include "zebra/table_manager.h"
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_dplane.h"
@@ -40,6 +44,7 @@
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vrf_settings.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
 
@@ -125,22 +130,41 @@ void __wrap_zebra_evpn_neigh_arp_nd_reconcile(void)
 	__real_zebra_evpn_neigh_arp_nd_reconcile();
 }
 
-/* Commit json as the whole configuration. */
-static void commit(const char *json)
+__typeof__(zvs_plan) __real_zvs_plan;
+__typeof__(zvs_plan) __wrap_zvs_plan;
+/* the looks of the commit at the settings of all VRFs */
+static unsigned int vrf_looks;
+
+void __wrap_zvs_plan(const struct zvs_setting *wanted, const struct zvs_vrf *vrfs,
+		     const struct zvs_setting *applied, struct zvs_op **ops)
 {
-	struct nb_context context = { .client = NB_CLIENT_CLI };
+	vrf_looks++;
+	__real_zvs_plan(wanted, vrfs, applied, ops);
+}
+
+/* json as a candidate, and what the last commit did is forgotten */
+static struct nb_config *candidate_of(const char *json)
+{
 	struct lyd_node *dnode = NULL;
-	struct nb_config *candidate;
-	char errmsg[BUFSIZ] = {};
-	int ret;
 
 	trace[0] = '\0';
+	vrf_looks = 0;
 	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
 			       LYD_VALIDATE_NO_STATE, &dnode)) {
 		printf("libyang refuses %s: %s\n", json, ly_last_errmsg());
 		exit(1);
 	}
-	candidate = nb_config_new(dnode);
+	return nb_config_new(dnode);
+}
+
+/* Commit json as the whole configuration. */
+static void commit(const char *json)
+{
+	struct nb_context context = { .client = NB_CLIENT_CLI };
+	struct nb_config *candidate = candidate_of(json);
+	char errmsg[BUFSIZ] = {};
+	int ret;
+
 	ret = nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg));
 	if (ret != NB_OK) {
 		printf("refused: %s %s\n", nb_err_name(ret), errmsg);
@@ -183,12 +207,16 @@ static void commit_domains(const char *prefix, unsigned int n, const char *evpn,
 
 static void rows(void)
 {
+	char looks[16];
+
 	commit_domains("bd", 1, "", "");
 	check("one bridge domain", trace, "declared, received 0, sent 1");
 	looked_at = 0;
 	commit_domains("bd", MANY, AS_STATIC, "");
 	check("many bridge domains: one look, behind the declaration, at all of them", trace,
 	      "declared, received 40, sent 40");
+	snprintfrr(looks, sizeof(looks), "%u", vrf_looks);
+	check("many tenants: one look at the settings of the VRFs", looks, "1");
 	commit_domains("bd", MANY, AS_STATIC NO_COMM, "");
 	check("many changed: one look at all of them", trace, "declared, received 40, sent 0");
 	commit_domains("other", MANY, AS_STATIC NO_COMM, "");
@@ -220,6 +248,125 @@ static void rows_other(void)
 	commit_domains("bd", 0, "", "");
 	commit("{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"}],\"frr-interface:lib\":{\"interface\":[{\"name\":\"eth0\",\"description\":\"d\"}]}}");
 	check("no service in the commit: no look", trace, "");
+}
+
+/* The looks of the last commit, and the router ID each of the VRFs v1 to v4 has */
+static const char *routers(void)
+{
+	static char text[256];
+	int used = snprintfrr(text, sizeof(text), "looks %u:", vrf_looks);
+
+	for (unsigned int i = 1; i <= 4; i++) {
+		char name[VRF_NAMSIZ];
+		struct prefix p = {};
+
+		snprintfrr(name, sizeof(name), "v%u", i);
+		router_id_get(AFI_IP, &p, vrf_lookup_by_name(name)->info);
+		used += snprintfrr(text + used, sizeof(text) - used, " %pI4", &p.u.prefix4);
+	}
+	return text;
+}
+
+/* The commit that is prepared and then given up, as when another daemon refuses it */
+static void commit_given_up(const char *json)
+{
+	struct nb_context context = { .client = NB_CLIENT_CLI };
+	struct nb_config *candidate = candidate_of(json);
+	struct nb_transaction *transaction = NULL;
+	char errmsg[BUFSIZ] = {};
+	int ret;
+
+	ret = nb_candidate_commit_prepare(context, candidate, &transaction, false, false, errmsg,
+					  sizeof(errmsg));
+	if (ret != NB_OK) {
+		printf("not prepared: %s %s\n", nb_err_name(ret), errmsg);
+		exit(1);
+	}
+	nb_candidate_commit_abort(transaction, errmsg, sizeof(errmsg));
+	nb_config_free(candidate);
+}
+
+/* The settings of the vrf entries' routers on the VRFs zebra has, step by step */
+static const struct {
+	const char *name;
+	/* the vrf entries, each with its Linux VRF and the last byte of its router ID, 0 for no router */
+	struct {
+		const char *name, *linux_vrf;
+		unsigned int id;
+	} vrfs[4];
+	const char *want;
+	const char *description; /* of an interface */
+	bool give_up;
+} router_steps[] = {
+	{ .name = "vrf entries without a router: one look",
+	  .vrfs = { { "a", "v1", 0 }, { "b", "v2", 0 }, { "c", "v3", 0 } },
+	  .want = "looks 1: 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0" },
+	{ .name = "the routers of all entries: one look",
+	  .vrfs = { { "a", "v1", 1 }, { "b", "v2", 2 }, { "c", "v3", 3 } },
+	  .want = "looks 1: 1.1.1.1 1.1.1.2 1.1.1.3 0.0.0.0" },
+	{ .name = "two of three change: one look",
+	  .vrfs = { { "a", "v1", 11 }, { "b", "v2", 2 }, { "c", "v3", 13 } },
+	  .want = "looks 1: 1.1.1.11 1.1.1.2 1.1.1.13 0.0.0.0" },
+	{ .name = "one goes, one takes its VRF, one changes, two come: one look",
+	  .vrfs = { { "b", "v1", 2 }, { "c", "v3", 33 }, { "d", "v2", 4 }, { "e", "v4", 5 } },
+	  .want = "looks 1: 1.1.1.2 1.1.1.4 1.1.1.33 1.1.1.5" },
+	{ .name = "two exchange their VRFs, a router goes: one look",
+	  .vrfs = { { "b", "v2", 2 }, { "c", "v3", 33 }, { "d", "v1", 4 }, { "e", "v4", 0 } },
+	  .want = "looks 1: 1.1.1.4 1.1.1.2 1.1.1.33 0.0.0.0" },
+	{ .name = "a commit that is given up: no look, nothing changes",
+	  .vrfs = { { "b", "v2", 99 } },
+	  .give_up = true,
+	  .want = "looks 0: 1.1.1.4 1.1.1.2 1.1.1.33 0.0.0.0" },
+	{ .name = "the next commit leaves the vrf entries alone: no look",
+	  .vrfs = { { "b", "v2", 2 }, { "c", "v3", 33 }, { "d", "v1", 4 }, { "e", "v4", 0 } },
+	  .description = "e",
+	  .want = "looks 0: 1.1.1.4 1.1.1.2 1.1.1.33 0.0.0.0" },
+	{ .name = "two of three routers go with their entries: one look",
+	  .vrfs = { { "b", "v2", 2 } },
+	  .description = "e",
+	  .want = "looks 1: 0.0.0.0 1.1.1.2 0.0.0.0 0.0.0.0" },
+	{ .name = "the last entry goes: one look",
+	  .want = "looks 1: 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0" },
+};
+
+static void rows_routers(void)
+{
+	for (unsigned int i = 1; i <= 4; i++) {
+		char name[VRF_NAMSIZ];
+
+		snprintfrr(name, sizeof(name), "v%u", i);
+		vrf_get(100 + i, name);
+	}
+
+	for (unsigned int i = 0; i < array_size(router_steps); i++) {
+		__typeof__(&router_steps[0]) step = &router_steps[i];
+		char json[2048] = {};
+		struct fbuf fb = { .buf = json, .pos = json, .len = sizeof(json) - 1 };
+
+		bprintfrr(&fb, "{");
+		for (unsigned int j = 0; j < array_size(step->vrfs) && step->vrfs[j].name; j++) {
+			bprintfrr(&fb, "%s{\"name\":\"%s\",\"linux-vrf\":\"%s\"",
+				  j ? "," : "\"frr-vrf:vrf\":[", step->vrfs[j].name,
+				  step->vrfs[j].linux_vrf);
+			if (step->vrfs[j].id)
+				bprintfrr(&fb,
+					  ",\"frr-router:router\":{\"router-id\":\"1.1.1.%u\"}",
+					  step->vrfs[j].id);
+			bprintfrr(&fb, "}");
+		}
+		if (step->vrfs[0].name)
+			bprintfrr(&fb, "]");
+		if (step->description)
+			bprintfrr(&fb,
+				  ",\"frr-interface:lib\":{\"interface\":[{\"name\":\"eth0\",\"description\":\"%s\"}]}",
+				  step->description);
+		bprintfrr(&fb, "}");
+		if (step->give_up)
+			commit_given_up(json);
+		else
+			commit(json);
+		check(step->name, routers(), step->want);
+	}
 }
 
 static int no_results(struct dplane_ctx_list_head *ctxs)
@@ -273,6 +420,7 @@ int main(int argc, char **argv)
 	rows();
 	rows_domain();
 	rows_other();
+	rows_routers();
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

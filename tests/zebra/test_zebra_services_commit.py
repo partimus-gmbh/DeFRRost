@@ -12,6 +12,7 @@ class TestZebraServicesCommit(frrtest.TestMultiOut):
 for case in [
     "one bridge domain",
     "many bridge domains: one look, behind the declaration, at all of them",
+    "many tenants: one look at the settings of the VRFs",
     "many changed: one look at all of them",
     "each VNI in another bridge domain: no look without its setting",
     "one more",
@@ -20,6 +21,15 @@ for case in [
     "the domain's setting: one look",
     "the domain's setting goes with a bridge domain: one look",
     "no service in the commit: no look",
+    "vrf entries without a router: one look",
+    "the routers of all entries: one look",
+    "two of three change: one look",
+    "one goes, one takes its VRF, one changes, two come: one look",
+    "two exchange their VRFs, a router goes: one look",
+    "a commit that is given up: no look, nothing changes",
+    "the next commit leaves the vrf entries alone: no look",
+    "two of three routers go with their entries: one look",
+    "the last entry goes: one look",
 ]:
     TestZebraServicesCommit.okfail(case)
 
