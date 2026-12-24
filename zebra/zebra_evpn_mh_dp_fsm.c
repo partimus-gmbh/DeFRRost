@@ -2077,6 +2077,16 @@ static void judge_missing(struct judge *j, bool clears)
 	}
 }
 
+/* The segment's frames go through the device: its port, the bridge, a VXLAN device there. */
+static bool judge_passes(const struct judge *j, ifindex_t ifindex)
+{
+	const struct zevpn_dp_dev *dev = facts_dev(j->view->facts, ifindex);
+	ifindex_t bridge = j->bridge->dev->ifindex;
+
+	return ifindex == j->es->port || ifindex == bridge ||
+	       (dev && dev_vxlan(dev) && dev_bridge(dev) == bridge);
+}
+
 /* A hook the segment's frames go through, and what was shown there. */
 static void judge_hook(struct judge *j, ifindex_t ifindex, enum tc_filter_parent hook,
 		       enum zevpn_dp_reason_kind kind)
@@ -2131,14 +2141,17 @@ static void judge_hooks(struct judge *j, enum zevpn_dp_reason_kind kind)
 				   kind);
 }
 
+/* The segments of a bridge share its devices, and so what is wanted there for each. */
 static void judge_attributes(struct judge *j)
 {
-	for (unsigned int i = 0; i < darr_len(j->wants); i++) {
-		const struct dp_want *want = &j->wants[i];
+	for (unsigned int i = 0; i < darr_len(j->ctx.wants); i++) {
+		const struct dp_want *want = &j->ctx.wants[i];
 		const struct zebra_tc_look *look = judge_look(j, want->ifindex);
 		const struct zebra_tc_seen *seen;
 		struct zevpn_dp_reason *reason;
 
+		if (!judge_passes(j, want->ifindex))
+			continue;
 		seen = look && look_good(look) ? look_find(look, &want->own) : NULL;
 		if (!seen || zebra_tc_fits(&want->own, seen) != ZEBRA_TC_FIT_AS_KNOWN)
 			continue;
