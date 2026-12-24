@@ -221,6 +221,39 @@ def test_a_host_heard_here_is_not_called_active(leaves, device):
     segments_are_known(leaf1)
 
 
+@pytest.mark.parametrize("lost", ["bridge", "vlan"])
+def test_no_port_no_activity(leaves, device, lost):
+    """Both leaves have heard the host. leaf1's port leaves the bridge, or the
+    VLAN of the host, and keeps its link: the host is not active there, and is
+    again when it speaks behind the port that is back."""
+    leaf1 = leaves[0]
+    mac = "00:00:5e:00:53:%02x" % (0x6B + (lost == "vlan"))
+    on_the_port(leaves, mac, device)
+    speak(leaf1, mac, port="es1")
+    expect(is_here(leaf1, mac, 100, localInactive=None), "%s speaks to leaf1" % mac)
+    if lost == "bridge":
+        run(leaf1, "ip link set es1 nomaster")
+    else:
+        run(leaf1, "bridge vlan del vid 10 dev es1")
+    try:
+        topotest.expect_within(
+            is_here(leaf1, mac, 100, localInactive=True),
+            None,
+            SOON,
+            "%s is not active without the port" % mac,
+        )
+    finally:
+        if lost == "bridge":
+            join_bridge(leaf1)
+        else:
+            run(leaf1, "bridge vlan add vid 10 dev es1")
+    here(leaf1, mac, 100, device, "es1", static=True)
+    expect(is_here(leaf1, mac, 100, localInactive=True), "%s is silent" % mac)
+    speak(leaf1, mac, port="es1")
+    expect(is_here(leaf1, mac, 100, localInactive=None), "%s speaks again" % mac)
+    segments_are_known(leaf1)
+
+
 def test_the_last_peer_goes(leaves, device):
     """leaf1 has no link, then leaf2 loses its own: no group is left, and the
     host has no row. leaf1's link comes back first: the host is on the port."""
