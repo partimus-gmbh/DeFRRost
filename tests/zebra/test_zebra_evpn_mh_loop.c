@@ -1131,6 +1131,8 @@ static void z_evidence(struct sys *s, const struct zevpn_dp_evidence_event *even
 	}
 	if (!dev || event->kind != ZEVPN_DP_EVIDENCE_LOOK)
 		return;
+	if (fault == FAULT_CLEAR_KEY)
+		dev->clear_marks = false;
 	if (fault == FAULT_OLD_NEVER)
 		dev->old_drop = false;
 	if (fault == FAULT_OLD_BY_LATER)

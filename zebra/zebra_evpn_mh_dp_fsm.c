@@ -276,6 +276,7 @@ static void can_everything(struct zevpn_dp_evidence_dev *dev)
 static void can_nothing(struct zevpn_dp_evidence_dev *dev)
 {
 	dev->mark = false;
+	dev->clear_marks = false;
 	dev->drop = false;
 	dev->clear = false;
 	memset(dev->use, 0, sizeof(dev->use));
@@ -333,10 +334,11 @@ static void can_seen(struct zevpn_dp_evidence_dev *dev, const struct zebra_tc_se
 		can_use(dev, other);
 		return;
 	}
-	/* or a damaged clear would wait for itself to go, as the last that could mark */
-	if (seen->id.row == ZEBRA_TC_ROW_CLEAR && bridge)
+	/* a damaged clear marks, but none of its kind waits for it (clear_waits()) */
+	if (seen->id.row == ZEBRA_TC_ROW_CLEAR && bridge) {
 		can_everything_but_mark(dev);
-	else
+		dev->clear_marks = true;
+	} else
 		can_everything(dev);
 }
 
@@ -1068,9 +1070,10 @@ static bool seen_other(const struct dp_ctx *ctx, const struct zebra_tc_seen *see
 
 /*
  * Something could still mark in the bridge: *who, or IFINDEX_INTERNAL for the
- * read of the qdiscs that is not there yet.
+ * read of the qdiscs that is not there yet. What marks can be a damaged clear
+ * of the bridge itself. Those wait for no such one, or they never go.
  */
-static bool clear_waits(const struct dp_ctx *ctx, ifindex_t bridge, ifindex_t *who)
+static bool clear_waits(const struct dp_ctx *ctx, ifindex_t bridge, bool damaged, ifindex_t *who)
 {
 	const struct zevpn_dp_evidence *evidence = ctx->view->evidence;
 
@@ -1079,8 +1082,11 @@ static bool clear_waits(const struct dp_ctx *ctx, ifindex_t bridge, ifindex_t *w
 		return true;
 	for (unsigned int i = 0; i < darr_len(evidence->devs); i++) {
 		const struct zevpn_dp_evidence_dev *known = &evidence->devs[i];
+		bool one_of_those = damaged && known->ifindex == bridge;
 
-		if (!known->mark || !dev_near(ctx->view->facts, known->ifindex, bridge))
+		if (!known->mark && (!known->clear_marks || one_of_those))
+			continue;
+		if (!dev_near(ctx->view->facts, known->ifindex, bridge))
 			continue;
 		*who = known->ifindex;
 		return true;
@@ -1102,7 +1108,7 @@ static enum dp_fate clear_fate(const struct dp_ctx *ctx, const struct dp_dev *de
 		if (!ctx->view->loop->start_over)
 			return DP_START;
 	}
-	return clear_waits(ctx, dev->dev->ifindex, who) ? DP_WAITS : DP_GOES;
+	return clear_waits(ctx, dev->dev->ifindex, !seen_of_row(seen), who) ? DP_WAITS : DP_GOES;
 }
 
 static enum dp_fate seen_fate(const struct dp_ctx *ctx, const struct zebra_tc_look *look,
