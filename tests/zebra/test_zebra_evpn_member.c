@@ -4282,6 +4282,55 @@ static void ra_run(void *arg)
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
+#define FLUSH_HOSTS 3000
+
+/* How many of the hosts zebra keeps a route of: their MACs, or their addresses */
+static unsigned int kept_hosts(struct zebra_evpn *zevpn, bool address, bool say)
+{
+	struct ethaddr host_mac = { { 2, 0, 0, 1 } };
+	struct ipaddr host = { .ipa_type = IPADDR_V4 };
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < FLUSH_HOSTS; i++) {
+		host_mac.octet[4] = i >> 8;
+		host_mac.octet[5] = i;
+		host.ipaddr_v4.s_addr = htonl(0x0a200000 + i);
+		if (say)
+			zebra_evpn_rcv_remote_add(zevpn, &host_mac, address ? &host : NULL, 0, 0,
+						  0, &restored_vtep, zero_esi, &restored_vtep, 1);
+		if (zebra_evpn_rcv_names(zevpn, &host_mac, address ? &host : NULL, 0))
+			n++;
+	}
+	return n;
+}
+
+static void check_kept(const char *name, bool say, const char *want)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(BD_VNI);
+	unsigned int macs = kept_hosts(zevpn, false, say);
+	char got[64];
+
+	snprintfrr(got, sizeof(got), "%u MACs, %u addresses", macs, kept_hosts(zevpn, true, say));
+	check(name, got, want);
+}
+
+/* bgpd sends all of its routes again behind the end of what it said */
+static void flushed_rows(void)
+{
+	struct zebra_evpn *zevpn;
+
+	graceful_start();
+	zevpn = zebra_evpn_lookup(BD_VNI);
+	check_kept("flushed: bgpd says the hosts", true, "3000 MACs, 3000 addresses");
+	zebra_evpn_rcv_flush(zevpn);
+	check_kept("flushed: no route is left", false, "0 MACs, 0 addresses");
+	zebra_evpn_rcv_flush(zevpn);
+	check_kept("flushed: a second end finds nothing", false, "0 MACs, 0 addresses");
+	check_kept("flushed: bgpd says them again", true, "3000 MACs, 3000 addresses");
+	zebra_evpn_rcv_flush(zevpn);
+	check_kept("flushed: and they end again", false, "0 MACs, 0 addresses");
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -4427,6 +4476,7 @@ int main(int argc, char **argv)
 		 static_mac_withdrawn_held_rows);
 	in_child("a peer's static MAC, its address withdrawn last: the cases ran to their end",
 		 static_mac_address_last_rows);
+	in_child("flushed: the cases ran to their end", flushed_rows);
 	in_child("every order, a MAC: the cases ran to their end", every_order_mac_rows);
 	in_child("every order, a static MAC: the cases ran to their end",
 		 every_order_static_mac_rows);
