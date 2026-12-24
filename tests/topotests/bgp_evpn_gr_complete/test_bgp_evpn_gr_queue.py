@@ -75,6 +75,7 @@ from gr_complete_lib import (
     session_up,
     session_without_r_bit,
     settled,
+    show,
     start,
     start_bgpd,
     topology,
@@ -517,6 +518,8 @@ def test_replay_behind_the_wait(tgen, relay):
             assert macs_selected(r1, SIZE)() is not None, "r1 has its VNIs before"
             # the word would go now
             topotest.sleep(3, "nothing but the replay is open")
+            want = {"evpnReplay": True}
+            assert open_work(r1) == want, "the show: %s" % open_work(r1)
             relay.do("pass")
             expect(heard.ended("default", "ipv4", "l2vpn"), "the wait", count=60)
             expect(selected(r1, RED_KEPT, "RED"), "RED's import", count=60)
@@ -539,6 +542,13 @@ def test_replay_behind_the_wait_rows_kept(tgen, relay, row):
     rows = KEPT if row == "hosts" else {row}
     tool = "bridge" if row in ("hosts", "router MAC") else "ip"
     no_gaps(SEEN["replay"]["watch"], tool, lambda got: got in rows)
+
+
+def open_work(r1):
+    "What the show names of zebra's work for r1's table of EVPN."
+    tables = show(r1, "show bgp vrfs json")["vrfs"]["default"]["gracefulRestartTables"]
+    row = [table for table in tables if table["addressFamily"] == "l2VpnEvpn"]
+    return row[0].get("openWork") if row else None
 
 
 def defer_time(r1, seconds=None):
@@ -567,6 +577,8 @@ def test_next_hop_without_an_answer(tgen, relay):
         with Watch(tgen) as watch:
             hears = Log(r2, "bgpd")
             log, heard = ends_unanswered(tgen, relay)
+            want = {"nextHop": LO["r2"]}
+            assert open_work(r1) == want, "the show: %s" % open_work(r1)
             # the time from r2's End-of-RIB on, its first seconds are over
             topotest.expect_within(
                 hears.has(END_OF_RIB % "192.168.1.1"),
