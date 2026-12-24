@@ -364,6 +364,34 @@ def test_nodes_disagree(tgen, says, l2, l3):
     expect(forwarded(leaf, H1, [V], l2, l3), "the nodes disagree")
 
 
+@pytest.mark.parametrize(
+    "says", ((), (V,), (W,), (V, W)), ids=("none", "first", "second", "both")
+)
+def test_mode_shown(tgen, says):
+    "bgpd shows the mode of the segment, which node says so, and that they disagree."
+    leaf = announce_from_nothing(tgen, *(member(node, node in says) for node in (V, W)))
+    want = {
+        "mode": "single-active" if says else "all-active",
+        "mismatch": len(says) == 1,
+        "nodes": {V: V in says, W: W in says},
+    }
+
+    def check():
+        out = leaf.vtysh_cmd(
+            "show bgp l2vpn evpn es %s json" % wire.esi_str(ESI), isjson=True
+        )
+        have = {
+            "mode": out.get("redundancyMode"),
+            "mismatch": out.get("redundancyModeMismatch"),
+            "nodes": {
+                v["vtep_ip"]: v.get("singleActive") for v in out.get("vteps", [])
+            },
+        }
+        return None if have == want else json.dumps(have)
+
+    expect(check, "the shown mode")
+
+
 @pytest.mark.parametrize("group", ("enable", "disable"))
 @pytest.mark.parametrize("ead_evi_receive", ("enable", "disable"))
 @LAYERS
