@@ -2398,6 +2398,16 @@ nodist_tests_bgpd_test_bgp_peer_family_clear_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_peer_family_clear.py
 
+# what a neighbor is told about its next hop and what it does, every state against every event
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_nht_told
+endif
+tests_bgpd_test_bgp_nht_told_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_nht_told_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_nht_told_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_nht_told_SOURCES = tests/bgpd/test_bgp_nht_told.c
+EXTRA_DIST += tests/bgpd/test_bgp_nht_told.py
+
 # what a neighbor is told about its next hop, and when it asks again
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_nht_neighbor
