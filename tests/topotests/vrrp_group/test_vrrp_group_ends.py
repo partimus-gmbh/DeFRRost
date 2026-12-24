@@ -371,6 +371,37 @@ def test_backup_is_held_while_vrrpd_hangs(pair):
     expect(check_held, r2, ("vm4",))
 
 
+def client_of_zebra(node, name):
+    "name is a client of zebra. mgmtd, which can be stopped, is not asked."
+    out = node.cmd("vtysh -d zebra -c 'show zebra client summary'")
+    return None if name in out else "%s: %s is no client: %s" % (node.name, name, out)
+
+
+def test_vrrpd_ends_before_zebra_has_its_configuration(pair):
+    """zebra starts and waits for mgmtd. The master's vrrpd says its state and
+    is killed meanwhile: its device goes down once zebra is ready."""
+    tgen, r1, _ = pair
+    start_group(tgen)
+    expect(check_down, r1, "vm4", False)
+    mgmtd = daemon_of(r1, "mgmtd")
+    try:
+        mgmtd.signal(signal.SIGSTOP)
+        try:
+            kill_daemon(r1, "zebra")
+            start_zebra_alone(r1)
+            expect(client_of_zebra, r1, "vrrp")
+            # it says its state once zebra told it of its interfaces
+            time.sleep(3)
+            kill_daemon(r1, "vrrpd")
+            time.sleep(1)
+        finally:
+            mgmtd.signal(signal.SIGCONT)
+        expect(check_down, r1, "vm4")
+        expect(kernel_held, r1, "vm4")
+    finally:
+        start_daemon(r1, "vrrpd")
+
+
 def test_group_deleted_without_zebra(pair):
     """The backup's group is deleted while zebra is away: zebra finds its device
     held and leaves it so. The operator releases it."""
