@@ -1915,6 +1915,38 @@ static void every_kind(void)
 	zevpn_domain_select(NULL);
 }
 
+/*
+ * The next bgpd has no graceful restart in one of the two VRFs any more. It says
+ * so and nothing else: what was kept for that VRF goes, and nothing more.
+ */
+static void restart_given_up(void)
+{
+	bool ok = true;
+
+	zevpn_domain_select(&zvrf_default);
+	kinds_instances(5555, 5557);
+	for (unsigned int kept = IN_EVPN_VRF; kept <= IN_RED; kept++) {
+		struct zserv *client = kinds_session(IN_EVPN_VRF | IN_RED);
+
+		says_kinds(client, 2);
+		session_closes(client);
+		queue_is_emptied();
+		client = kinds_session(kept);
+		gr_says(client, kept == IN_RED ? VRF_DEFAULT : RED_ID, ZEBRA_CLIENT_GR_DISABLE);
+		for (unsigned int family = 0; family < ZEBRA_GR_NFAMILIES; family++)
+			run_events_to("zebra_gr_delete_stale_route_table_afi");
+		queue_is_emptied();
+		ok = kinds_are("given up in the other VRF", kept, ONE_SESSION, true) && ok;
+		complete_everywhere(client, kept);
+		gr_says(client, kept == IN_RED ? RED_ID : VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+		queue_is_emptied();
+		session_closes(client);
+		queue_is_emptied();
+	}
+	check("a restart given up in one VRF ends what was kept for that one alone", ok);
+	zevpn_domain_select(NULL);
+}
+
 /* a session says two of each kind, an old one too as long as zebra hears it */
 static void heard_ones_say(struct zserv *const *lives, unsigned int n)
 {
@@ -2041,6 +2073,7 @@ static void routes_by_their_vrf(void)
 	old_session_closes_last();
 	restart_in_one_vrf();
 	in_a_process(every_kind);
+	in_a_process(restart_given_up);
 	in_a_process(bgpd_never_comes_back);
 }
 

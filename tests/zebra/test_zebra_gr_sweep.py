@@ -95,6 +95,7 @@ CASES = [
     "a session leaves no route of a VRF without it",
     "the end of a session leaves what the restart of its VRF will end",
     "the end of the restart leaves what the next session said",
+    "a restart given up in one VRF ends what was kept for that one alone",
     "nothing is left of a bgpd that never comes back",
     "in every order of sessions the end of a stale time ends its own restart alone",
     "zebra ends in a restart: no client that is away is left",
