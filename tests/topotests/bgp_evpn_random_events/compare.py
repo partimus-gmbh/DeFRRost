@@ -337,12 +337,17 @@ def waiting(router):
 
 def starting(router):
     """What zebra waits for before it takes out the filters of a life before,
-    at most a minute, in a list, [] when that is over."""
+    at most a minute, and its neighbor rows, two minutes without a graceful
+    start, in a list, [] when that is over."""
     try:
         start = json.loads(router.vtysh_cmd("show evpn es-filter json")).get("start")
+        rows = json.loads(router.vtysh_cmd("show evpn json")).get("leftoverRows", {})
     except ValueError:
         return []
-    return ["the filters' start: %s" % start] if start != "over" else []
+    waits = ["the filters' start: %s" % start] if start != "over" else []
+    if not rows.get("startOver", True):
+        waits.append("the rows' start: %s s" % rows.get("startEndsInSeconds"))
+    return waits
 
 
 def quiet(routers, last=None, steady=4, count=60, wait=1):
