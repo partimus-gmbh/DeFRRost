@@ -1065,7 +1065,7 @@ static void routes_of_a_bridge_domain(void)
  */
 static void every_hold(void)
 {
-	for (unsigned int bits = 0; bits < 1U << 6; bits++) {
+	for (unsigned int bits = 0; bits < 1U << 9; bits++) {
 		struct bgp_gr_table t = {
 			.complete = bits & 1,
 			.first_tier_over = bits & 2,
@@ -1073,10 +1073,13 @@ static void every_hold(void)
 			.installing = bits & 8,
 			.deferred = bits & 16,
 			.evpn_wait = bits & 32,
+			.opened = bits & 64,
+			.work_open = bits & 128,
+			.answers_over = bits & 256,
 		};
 		enum bgp_gr_table_hold hold = bgp_gr_table_hold(&t);
 		bool open = !t.first_tier_over || !t.tiers_over || t.installing || t.deferred ||
-			    t.evpn_wait;
+			    t.evpn_wait || (t.opened && t.work_open && !t.answers_over);
 		char what[64];
 
 		snprintfrr(what, sizeof(what), "state %#x complete, or completes", bits);
@@ -1097,6 +1100,9 @@ static void every_hold(void)
 			case BGP_GR_HOLD_SELECTION:
 				t.deferred = false;
 				break;
+			case BGP_GR_HOLD_ANSWERS:
+				t.work_open = false;
+				break;
 			case BGP_GR_HOLD_EVPN:
 				t.evpn_wait = false;
 				break;
@@ -1105,7 +1111,7 @@ static void every_hold(void)
 				break;
 			}
 			hold = bgp_gr_table_hold(&t);
-			if (ends > 5) {
+			if (ends > 6) {
 				due("an end of the wait", false, true);
 				return;
 			}
