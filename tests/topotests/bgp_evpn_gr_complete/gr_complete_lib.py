@@ -701,6 +701,15 @@ class Watch:
             return words[0]
         return None
 
+    def deletes(self):
+        "{row: when it was deleted, a list}"
+        got = {}
+        for stamp, delete, row in self.changes:
+            key = self._key(row)
+            if delete and key is not None:
+                got.setdefault(key, []).append(stamp)
+        return got
+
     def gaps(self):
         "{row: seconds it was away, None when it did not come back}"
         away, gaps = {}, {}

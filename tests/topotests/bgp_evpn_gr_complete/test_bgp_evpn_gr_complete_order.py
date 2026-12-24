@@ -22,9 +22,11 @@ with a running zebra the time between two things bgpd sends is seen.
 Nothing r2 still has is deleted from r1's kernel at any time, and what r2
 withdrew is gone at the end. r1 is a restarter by the mode of all its
 instances, then zebra has a record of a graceful restart of RED too, or by
-the mode of its neighbor r2, then it has one of vrf default only.
+the mode of its neighbor r2, then it has one of vrf default only: RED
+switches graceful restart off, and its rows go once, with the old bgpd.
 """
 
+import datetime
 import os
 import re
 import sys
@@ -89,7 +91,8 @@ def tgen(request):
 def restart(tgen, name, where, stopped):
     """r1, a restarter by where, restarts its bgpd as the head of this file
     says, with zebra stopped at the End-of-RIB or not. Leaves in SEEN[name]
-    the gaps in the kernel and bgpd's log."""
+    the gaps in the kernel, when a row was deleted, when bgpd was started and
+    bgpd's log."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     SEEN.pop(name, None)
     # the session starts anew: r1 has all of r2's rows whatever happened before
@@ -105,6 +108,7 @@ def restart(tgen, name, where, stopped):
         r1.net.killRouterDaemons(["bgpd"])
         expect(session_up(tgen, False), "the session stays with bgpd stopped")
         r2_first_ones(r2, SIZE, False)
+        started = datetime.datetime.now()
         start_bgpd(r1)
         expect(session_without_r_bit(r1), "r1 is to wait for r2", count=90)
         # the MACs, a multicast route for each VNI, the network of RED
@@ -130,7 +134,13 @@ def restart(tgen, name, where, stopped):
         assert (red is not None) == (where == "instances"), "RED's record: %s" % red
         # RED's rows have as long to come back. Their tests judge them.
         topotest.run_and_expect(r1_holds(r1, SIZE), None, count=30, wait=1)
-    SEEN[name] = {"gaps": watch.gaps(), "lost": watch.lost, "log": log.text()}
+    SEEN[name] = {
+        "gaps": watch.gaps(),
+        "deletes": watch.deletes(),
+        "lost": watch.lost,
+        "started": started,
+        "log": log.text(),
+    }
 
 
 def no_gaps(name, tool, mine):
@@ -141,6 +151,25 @@ def no_gaps(name, tool, mine):
     lost = tool in SEEN[name]["lost"]
     assert not gaps, gaps_told(gaps, lost)
     assert not lost, "the monitor missed changes, a gap may be one"
+
+
+def goes_once(name, tool, row):
+    """row was deleted in the restart name before bgpd was started again, not later,
+    and came back: nothing takes it again at the end of a wait."""
+    assert name in SEEN, "the restart did not come to its end"
+    seen = SEEN[name]
+    assert tool not in seen["lost"], "the monitor missed changes"
+    deletes = seen["deletes"].get(row, [])
+    assert deletes, "%s was not deleted" % row
+    # the kernel tells of a MAC address of a bridge port more than once
+    assert (
+        max(deletes) < seen["started"]
+    ), "%s was deleted at %s, bgpd started at %s" % (
+        row,
+        max(deletes),
+        seen["started"],
+    )
+    assert seen["gaps"][row] is not None, "%s did not come back" % row
 
 
 def kept_mac(row):
@@ -216,19 +245,24 @@ def test_restart_neighbor_mode(tgen):
     restart(tgen, "no record", "tenant disables", stopped=False)
 
 
+def test_macs_neighbor_mode(tgen):
+    "No MAC that r2 still has was deleted: they are vrf default's, not RED's."
+    no_gaps("no record", "bridge", kept_mac)
+
+
 def test_tenant_without_record_router_mac(tgen):
-    "r2's router MAC of RED was not deleted."
-    no_gaps("no record", "bridge", lambda row: row == "router MAC")
+    "r2's router MAC of RED goes with the old bgpd and comes back."
+    goes_once("no record", "bridge", "router MAC")
 
 
 def test_tenant_without_record_next_hop(tgen):
-    "r2's next hop entry of RED was not deleted."
-    no_gaps("no record", "ip", lambda row: row == "next hop")
+    "r2's next hop entry of RED goes with the old bgpd and comes back."
+    goes_once("no record", "ip", "next hop")
 
 
 def test_tenant_without_record_route(tgen):
-    "RED's import was not deleted."
-    no_gaps("no record", "ip", lambda row: row == RED_KEPT)
+    "RED's import goes with the old bgpd and comes back."
+    goes_once("no record", "ip", RED_KEPT)
 
 
 def test_restart_fib_suppress(tgen):
