@@ -54,6 +54,7 @@ from fdb_rows_common import (  # noqa: E402
     vxlan_device,
     write_static,
     zebra_mac,
+    zebra_says,
 )
 
 
@@ -584,7 +585,8 @@ def test_room_in_a_full_table(leaves):
 
 
 def test_the_show_says_why_a_row_is_missing(leaves):
-    "What zebra shows of the VXLAN device's row: it stands, it was refused, none."
+    """What zebra shows of the row of the VXLAN device and of the bridge: it
+    stands, it was refused, none."""
     leaf1, leaf2, _ = leaves
     macs = ["00:00:5e:00:57:%02x" % n for n in range(FEW)]
 
@@ -596,6 +598,15 @@ def test_the_show_says_why_a_row_is_missing(leaves):
         taken, refused = fill(leaf1, leaf2, macs)
         row = zebra_mac(leaf1, taken[0], 300)["vxlanRow"]
         assert row["state"] == "stands" and "errno" not in row, row
+        assert "answeredSecondsAgo" in row, row
+        row = zebra_mac(leaf1, taken[0], 300).get("bridgeRow")
+        assert row and row["state"] == "stands" and "errno" not in row, row
+        assert "answeredSecondsAgo" in row, row
+        # without the device's row there is none that leads to it
+        expect(
+            zebra_says(leaf1, refused[0], 300, bridgeRow={"state": "none"}),
+            "no bridge's row of %s" % refused[0],
+        )
         row = zebra_mac(leaf1, refused[0], 300)["vxlanRow"]
         assert row["state"] in ("refused", "waiting"), row
         assert row["errno"] == errno.ENOSPC and row["error"], row
@@ -604,9 +615,11 @@ def test_the_show_says_why_a_row_is_missing(leaves):
         host = "00:00:5e:00:57:ff"
         speak(leaf1, host, vlan=30)
         expect(is_here(leaf1, host, 300), "%s on p1" % host)
-        assert zebra_mac(leaf1, host, 300)["vxlanRow"] == {"state": "none"}
+        shown = zebra_mac(leaf1, host, 300)
+        assert shown["vxlanRow"] == shown["bridgeRow"] == {"state": "none"}, shown
         text = leaf1.vtysh_cmd("show evpn mac vni 300 mac %s" % refused[0])
         assert "No space left on device" in text, text
+        assert "Bridge's entry: none" in text, text
         forget(leaf1, host, vlan=30)
     finally:
         empty(leaf1, leaf2, macs)

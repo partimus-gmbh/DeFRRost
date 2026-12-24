@@ -89,6 +89,8 @@ static unsigned int n_asked;
 static int refuses;
 /* the errno the kernel has for a write of the bridge's row, 0: it takes it */
 static int br_refuses;
+/* the kernel's word about a write of the bridge's row, if it is another one */
+static enum zfdb_br_outcome br_word;
 /* no row can be on the port, or a local one is in the way */
 static bool no_place, local_row;
 /* the VNI has no VLAN: nothing is written to the bridge, no "br" is wanted */
@@ -301,6 +303,8 @@ static void answer_br(struct zfdb_br_operation *asks)
 		.err = has ? br_refuses : 0,
 		.inactive = asks->wish.inactive,
 	};
+	if (br_word)
+		asks->result.outcome = br_word;
 }
 
 /* The kernel answers all it was asked, as the operation's result says */
@@ -1873,6 +1877,114 @@ static void br_filtering(bool on)
 	br_filters(true);
 }
 
+/* What the show says of a row: its state, its errno, and whether there is a next try */
+static void shown(char *buf, size_t size, struct json_object *json, const char *name)
+{
+	struct json_object *json_mac = NULL, *json_row = NULL, *value = NULL;
+	char key[ETHER_ADDR_STRLEN];
+	bool answered, next;
+
+	buf[0] = '\0';
+	prefix_mac2str(&addr, key, sizeof(key));
+	if (!json_object_object_get_ex(json, key, &json_mac) ||
+	    !json_object_object_get_ex(json_mac, name, &json_row))
+		return;
+	json_object_object_get_ex(json_row, "state", &value);
+	answered = json_object_object_get_ex(json_row, "answeredSecondsAgo", NULL);
+	next = json_object_object_get_ex(json_row, "nextTryMsecs", NULL);
+	snprintfrr(buf, size, "%s%s%s", json_object_get_string(value), answered ? "" : " unasked",
+		   next ? ", again" : "");
+	if (json_object_object_get_ex(json_row, "errno", &value))
+		snprintfrr(buf + strlen(buf), size - strlen(buf), " %d",
+			   json_object_get_int(value));
+}
+
+static void check_shown(const char *name, const char *want_dev, const char *want_br)
+{
+	struct json_object *json = json_object_new_object();
+	char dev[64], bridge[64];
+	bool ok;
+
+	if (mac())
+		zebra_evpn_print_mac(mac(), NULL, json);
+	shown(dev, sizeof(dev), json, "vxlanRow");
+	shown(bridge, sizeof(bridge), json, "bridgeRow");
+	json_object_free(json);
+	ok = strmatch(dev, want_dev) && strmatch(bridge, want_br);
+	printf("the show, %s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  got:  %s | %s\n  want: %s | %s\n", dev, bridge, want_dev, want_br);
+		failed = 1;
+	}
+}
+
+/* One route, and what the kernel says of the bridge's row it leads to */
+static void answer_shown(const char *name, enum zfdb_br_outcome word, int err, const char *want_br)
+{
+	br_word = word;
+	br_refuses = err;
+	route(7, 0, zero_esi);
+	work();
+	answer();
+	check_shown(name, "stands", want_br);
+	br_word = ZFDB_BR_OUTCOME_NONE;
+	br_refuses = 0;
+	br_ends();
+}
+
+static void br_shown(void)
+{
+	struct ethaddr left = addr;
+
+	route(7, 0, zero_esi);
+	check_shown("a route before its writes", "waiting unasked", "waiting unasked");
+	work();
+	check_shown("nothing is answered", "waiting unasked", "waiting unasked");
+	answer();
+	check_shown("both rows stand", "stands", "stands");
+	entry_is(ZFDB_BR_GATEWAY_COMES);
+	work();
+	check_shown("a gateway is about to take the MAC", "asleep", "asleep");
+	entry_is(ZFDB_BR_GATEWAY_IN);
+	work();
+	answer();
+	check_shown("a gateway has the MAC", "stands", "none unasked");
+	entry_is(ZFDB_BR_GATEWAY_NONE);
+	br_ends();
+
+	refuses = ENOSPC;
+	route(7, 0, zero_esi);
+	work();
+	answer();
+	work();
+	answer();
+	refuses = 0;
+	check_shown("the device takes no row", "refused, again 28", "none unasked");
+	br_ends();
+
+	answer_shown("the bridge takes no row", ZFDB_BR_REFUSED, ENOMEM, "refused, again 12");
+	answer_shown("a local row stays", ZFDB_BR_REFUSED, 0, "localRow, again");
+	answer_shown("no clear answer", ZFDB_BR_NOT_KNOWN, EIO, "notKnown, again 5");
+	answer_shown("the port takes no row", ZFDB_BR_NO_PLACE, EPERM, "noSuchPlace 1");
+	answer_shown("a row that is not zebra's", ZFDB_BR_LEFT, 0, "left");
+	answer_shown("another dataplane", ZFDB_BR_NO_KERNEL, 0, "noKernel");
+
+	zebra_vxlan_stale_remote_mac_add(vx, &left, vtep(7), false, evpn->vni);
+	work();
+	check_shown("the start finds a row", "none unasked", "stands unasked");
+	br_ends();
+	row_told(access_port, "learned");
+	work();
+	check_shown("a host that the bridge has learned", "none unasked", "none unasked");
+	br_ends();
+	row_told(bond, "learned");
+	peer_has_mac(0);
+	work();
+	answer();
+	check_shown("a host that a peer of its segment has too", "none unasked", "stands");
+	br_ends();
+}
+
 /* The bridge ends: nobody has a row there, and a remote FIB hears of each */
 static void br_goes(void)
 {
@@ -1918,6 +2030,7 @@ static void bridge_rows(void)
 	br_says();
 	br_gateway();
 	br_stopping();
+	br_shown();
 	br_router_mac();
 	br_named_by_l3();
 	br_filters(false);
