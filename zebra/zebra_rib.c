@@ -388,7 +388,7 @@ char *zebra_rib_dump_re_status(const struct route_entry *re, char *buf, size_t l
 		return buf;
 	}
 
-	snprintfrr(buf, len, "%s%s%s%s%s%s%s%s",
+	snprintfrr(buf, len, "%s%s%s%s%s%s%s%s%s",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) ? "Removed " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_CHANGED) ? "Changed " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED) ? "Label Changed " : "",
@@ -396,7 +396,8 @@ char *zebra_rib_dump_re_status(const struct route_entry *re, char *buf, size_t l
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_ROUTE_REPLACING) ? "Replacing " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED) ? "Installed " : "",
 		   CHECK_FLAG(re->status, ROUTE_ENTRY_FAILED) ? "Failed " : "",
-		   CHECK_FLAG(re->status, ROUTE_ENTRY_KERNEL_CONNECTED) ? "Kernel's " : "");
+		   CHECK_FLAG(re->status, ROUTE_ENTRY_KERNEL_CONNECTED) ? "Kernel's " : "",
+		   CHECK_FLAG(re->status, ROUTE_ENTRY_NO_WAY) ? "No way " : "");
 	return buf;
 }
 
@@ -4984,6 +4985,14 @@ static bool rib_route_went_with_device(struct nhg_walk *walk, const struct route
 	       !zebra_nhg_kernel_keeps_route(walk, re->nhe, re->dplane_sequence);
 }
 
+/* A nexthop of the entry was not to be reached, and may be now: rib_process() says */
+static bool rib_route_may_find_way(struct nhg_walk *walk, const struct route_entry *re)
+{
+	return CHECK_FLAG(re->status, ROUTE_ENTRY_NO_WAY) &&
+	       !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) &&
+	       zebra_nhg_way_may_be_back(walk, re->nhe);
+}
+
 /* The entry is not in the kernel nor on its way there, and has a device to go over */
 static bool rib_route_can_come(struct nhg_walk *walk, const struct route_entry *re)
 {
@@ -5039,6 +5048,9 @@ static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 		if (event == RIB_UPDATE_INTERFACE_DOWN && rib_route_went_with_device(walk, re)) {
 			UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
 			went = true;
+		} else if (event == RIB_UPDATE_KERNEL && rib_route_may_find_way(walk, re)) {
+			SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+			re_changed = true;
 		} else if (event == RIB_UPDATE_KERNEL && rib_route_is_missing(walk, rn, re))
 			re_changed = true;
 		else if ((event == RIB_UPDATE_INTERFACE_DOWN ||
@@ -5095,10 +5107,12 @@ static void rib_update_table_types(struct nhg_walk *walk, struct route_table *ta
 		 * need to queue it up again, unless it is
 		 * an interface down event or last address down event
 		 * as that we need
-		 * to process these no matter what.
+		 * to process these no matter what. When a device or an
+		 * address comes, an entry can have to be decided again
+		 * that the processing would not look at.
 		 */
 		if (rn->info && CHECK_FLAG(rib_dest_from_rnode(rn)->flags, RIB_ROUTE_ANY_QUEUED) &&
-		    event != RIB_UPDATE_INTERFACE_DOWN &&
+		    event != RIB_UPDATE_INTERFACE_DOWN && event != RIB_UPDATE_KERNEL &&
 		    event != RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED)
 			continue;
 

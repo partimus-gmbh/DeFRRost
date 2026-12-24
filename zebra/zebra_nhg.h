@@ -436,6 +436,7 @@ extern bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk,
 					     const struct nhg_hash_entry *nhe, int family,
 					     uint64_t given_at);
 extern bool zebra_nhg_has_way_out(struct nhg_walk *walk, const struct nhg_hash_entry *nhe);
+extern bool zebra_nhg_way_may_be_back(struct nhg_walk *walk, const struct nhg_hash_entry *nhe);
 
 /* Forward ref of dplane update context type */
 struct zebra_dplane_ctx;

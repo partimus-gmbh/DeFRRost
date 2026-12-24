@@ -565,9 +565,11 @@ static bool nhg_compare_nexthops(const struct nexthop *nh1,
 	 * Without checking each individual one, they would hash to
 	 * the same group and both have 1.1.1.1 dummy1 marked inactive.
 	 *
+	 * One that waits for its device is not one that was decided to be
+	 * inactive: only the first is active when the device is back.
 	 */
-	if (CHECK_FLAG(nh1->flags, NEXTHOP_FLAG_ACTIVE)
-	    != CHECK_FLAG(nh2->flags, NEXTHOP_FLAG_ACTIVE))
+	if (CHECK_FLAG(nh1->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST) !=
+	    CHECK_FLAG(nh2->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST))
 		return false;
 
 	return nexthop_same(nh1, nh2) && nexthop_same_rmac(nh1, nh2);
@@ -1153,6 +1155,28 @@ static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_ha
 static void nhg_fib_member_lost(struct nhg_hash_entry *nhe);
 static void nhg_fib_gone(struct nhg_hash_entry *nhe);
 
+/*
+ * Which nexthops of a route are active is decided when the route is processed
+ * (nexthop_active_check()): what is reachable, what a route map permits and how
+ * many there may be. A device that goes takes its nexthops from those, and
+ * gives back what it took and nothing else.
+ */
+static void nexthop_lost(struct nexthop *nexthop)
+{
+	if (!CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE))
+		return;
+	UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+	SET_FLAG(nexthop->flags, NEXTHOP_FLAG_LOST);
+}
+
+static void nexthop_is_back(struct nexthop *nexthop)
+{
+	if (!CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_LOST))
+		return;
+	UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_LOST);
+	SET_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+}
+
 static void zebra_nhg_set_valid(struct nhg_hash_entry *nhe, bool valid)
 {
 	struct nhg_connected *rb_node_dep;
@@ -1178,13 +1202,13 @@ static void zebra_nhg_set_valid(struct nhg_hash_entry *nhe, bool valid)
 			 * Grab the first nexthop from the depending nexthop group
 			 * then let's find the nexthop in that group that matches
 			 * my individual nexthop and mark it as no longer ACTIVE
+			 * until its device is back
 			 */
 			struct nexthop *nexthop = rb_node_dep->nhe->nhg.nexthop;
 
 			while (nexthop) {
 				if (nexthop_same_no_weight(nexthop, nhe->nhg.nexthop)) {
-					/* Invalid Nexthop */
-					UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+					nexthop_lost(nexthop);
 				} else {
 					/*
 					 * If other nexthops in the nexthop
@@ -1232,7 +1256,7 @@ void zebra_nhg_check_valid(struct nhg_hash_entry *nhe)
 	 */
 	if (ZEBRA_NHG_IS_SINGLETON(nhe) && zebra_nhg_depends_is_empty(nhe)) {
 		UNSET_FLAG(nhe->nhg.nexthop->flags, NEXTHOP_FLAG_FIB);
-		UNSET_FLAG(nhe->nhg.nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+		nexthop_lost(nhe->nhg.nexthop);
 	}
 
 	/* If anything else in the group is valid, the group is valid */
@@ -1415,9 +1439,11 @@ static int nhg_ctx_process_new(struct nhg_ctx *ctx)
 
 		/* These got copied over in zebra_nhg_alloc() */
 		nexthop_group_delete(&nhg);
-	} else
-		nhe = zebra_nhg_find_nexthop(id, nhg_ctx_get_nh(ctx), afi, type,
-					     true);
+	} else {
+		/* the kernel has it, so its device can take it and give it back */
+		SET_FLAG(nhg_ctx_get_nh(ctx)->flags, NEXTHOP_FLAG_ACTIVE);
+		nhe = zebra_nhg_find_nexthop(id, nhg_ctx_get_nh(ctx), afi, type, true);
+	}
 
 	if (!nhe) {
 		flog_err(
@@ -3136,6 +3162,8 @@ skip_check:
 		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 			zlog_debug("        %s: Unable to find active nexthop",
 				   __func__);
+		if (nexthop->ifindex)
+			SET_FLAG(re->status, ROUTE_ENTRY_NO_WAY);
 		return 0;
 	}
 
@@ -3338,6 +3366,8 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 		prev_index = nexthop->ifindex;
 		prev_tunnel_src = nexthop->tunnel_src;
 		prev_tunnel_src_status = nexthop->tunnel_src_status;
+		/* what follows is decided anew, and not by the device alone */
+		UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_LOST);
 
 		/* Include the containing nhe for primary nexthops: if there's
 		 * recursive resolution, we capture the backup info also.
@@ -3393,6 +3423,7 @@ static uint32_t proto_nhg_nexthop_active_update(struct nexthop_group *nhg)
 	/* Assume all active for now */
 
 	for (nh = nhg->nexthop; nh; nh = nh->next) {
+		UNSET_FLAG(nh->flags, NEXTHOP_FLAG_LOST);
 		SET_FLAG(nh->flags, NEXTHOP_FLAG_ACTIVE);
 		curr_active++;
 	}
@@ -3512,6 +3543,11 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 				if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 					zlog_debug("%s: (%s:%u:%u)%pRN new is not active going to the next one",
 						   __func__, vrf_name, vrf_id, table_id, rn);
+				/* the old one comes back with its device, whatever the new one is */
+				if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_LOST)) {
+					same = false;
+					break;
+				}
 				nhop = nhop->next;
 			} else if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_EVPN)) {
 				/* not one of the new route, which would hold it from here on */
@@ -3667,7 +3703,7 @@ int nexthop_active_update(struct route_node *rn, struct route_entry *re,
 
 	afi_t rt_afi = family2afi(rn->p.family);
 
-	UNSET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+	UNSET_FLAG(re->status, ROUTE_ENTRY_CHANGED | ROUTE_ENTRY_NO_WAY);
 
 	/* Make a local copy of the existing nhe, so we don't work on/modify
 	 * the shared nhe.
@@ -4230,11 +4266,8 @@ bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *
 		ifp = zebra_nhg_walk_interface(walk, nexthop);
 		if (!device_keeps_nexthop(ifp, false))
 			continue;
-		/*
-		 * Zebra takes ACTIVE from the nexthops of a device that is not
-		 * operative. One without it on another device was never sent.
-		 */
-		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE) || !if_is_operative(ifp))
+		/* one that was not active before its device went was never sent */
+		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST))
 			return true;
 	}
 	return false;
@@ -4284,6 +4317,26 @@ bool zebra_nhg_has_way_out(struct nhg_walk *walk, const struct nhg_hash_entry *n
 		if (nexthop->type == NEXTHOP_TYPE_BLACKHOLE)
 			return true;
 
+		ifp = zebra_nhg_walk_interface(walk, nexthop);
+		if (ifp && if_is_operative(ifp))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Whether there may be a way now to a nexthop that is not active: its device is
+ * operative. To say so of a nexthop that is denied does no harm, the route is
+ * decided again and stays what it is.
+ */
+bool zebra_nhg_way_may_be_back(struct nhg_walk *walk, const struct nhg_hash_entry *nhe)
+{
+	const struct interface *ifp;
+	const struct nexthop *nexthop;
+
+	for (nexthop = nhe->nhg.nexthop; nexthop; nexthop = nexthop->next) {
+		if (!nexthop->ifindex || CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE))
+			continue;
 		ifp = zebra_nhg_walk_interface(walk, nexthop);
 		if (ifp && if_is_operative(ifp))
 			return true;
@@ -4987,13 +5040,11 @@ void zebra_interface_nhg_reinstall(struct interface *ifp)
 		if (rb_node_dep->nhe->nhg.nexthop->vrf_id != ifp->vrf->vrf_id)
 			continue;
 
-		/*
-		 * The nexthop associated with this was set as !ACTIVE
-		 * so we need to turn it back to active when we get to
-		 * this point again
-		 */
-		SET_FLAG(rb_node_dep->nhe->nhg.nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+		/* One that is not active for another reason stays so. */
 		nh = rb_node_dep->nhe->nhg.nexthop;
+		nexthop_is_back(nh);
+		if (!CHECK_FLAG(nh->flags, NEXTHOP_FLAG_ACTIVE))
+			continue;
 
 		if (zebra_nhg_set_valid_if_active(rb_node_dep->nhe)) {
 			frrtrace(3, frr_zebra, zebra_interface_nhg_reinstall, ifp,
@@ -5039,15 +5090,12 @@ void zebra_interface_nhg_reinstall(struct interface *ifp)
 			frr_each_safe (nhg_connected_tree,
 				       &rb_node_dep->nhe->nhg_dependents,
 				       rb_node_dependent) {
-				struct nexthop *nhop_dependent =
-					rb_node_dependent->nhe->nhg.nexthop;
+				struct nexthop *nhop_dependent;
 
-				while (nhop_dependent && !nexthop_same_no_weight(nhop_dependent, nh))
-					nhop_dependent = nhop_dependent->next;
-
-				if (nhop_dependent)
-					SET_FLAG(nhop_dependent->flags,
-						 NEXTHOP_FLAG_ACTIVE);
+				for (nhop_dependent = rb_node_dependent->nhe->nhg.nexthop;
+				     nhop_dependent; nhop_dependent = nhop_dependent->next)
+					if (nexthop_same_no_weight(nhop_dependent, nh))
+						nexthop_is_back(nhop_dependent);
 
 				if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 					zlog_debug("%s dependent nhe (%pNG) flags (0x%x) Setting Reinstall flag",

@@ -179,6 +179,11 @@ struct route_entry {
  * connected route of an address has not this mark.
  */
 #define ROUTE_ENTRY_KERNEL_CONNECTED 0x200
+/*
+ * There was no way to one of the nexthops when zebra last decided on them. It
+ * decides again when their device or a subnet of that comes.
+ */
+#define ROUTE_ENTRY_NO_WAY 0x400
 
 	/* Sequence value incremented for each dataplane operation */
 	uint64_t dplane_sequence;

@@ -1348,7 +1348,8 @@ void nexthop_json_helper(json_object *json_nexthop, const struct nexthop *nextho
 	int i;
 
 	if (!brief) {
-		json_object_int_add(json_nexthop, "flags", nexthop->flags);
+		json_object_int_add(json_nexthop, "flags",
+				    CHECK_FLAG(nexthop->flags, (uint16_t)~NEXTHOP_FLAGS_INTERNAL));
 
 		if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_DUPLICATE))
 			json_object_boolean_true_add(json_nexthop, "duplicate");
