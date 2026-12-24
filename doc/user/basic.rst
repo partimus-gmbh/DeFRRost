@@ -317,6 +317,19 @@ A stored file with the line ``evpn mh redirect-off`` goes through
 upgrade, which prints it without the line: no daemon knows the line, and for
 an unknown line ``vtysh`` hands *mgmtd* nothing of the whole file.
 
+The tool makes the lines ``evpn mh es-id``, ``evpn mh es-sys-mac`` and
+``evpn mh es-df-pref`` of an interface an entry of
+``/frr-services:services/ethernet-segment``.  Two kinds of segments have no
+place there: one with an ESI of all ones, which is reserved, and one of an
+interface whose name is not ASCII.  A file with such a segment is refused: the
+tool prints no configuration, names the line and the interface on standard
+error, and ends with status 1.  Give the segment another ESI on all its nodes,
+or rename the interface, and convert again.  With
+``convert.py file --skip-invalid-segments FILE`` the tool leaves such segments
+out and converts the rest of the file.  It prints a note for each line it
+dropped and the number of segments left out.  The node then starts without
+these segments.
+
 
 .. _terminal-mode-commands:
 
