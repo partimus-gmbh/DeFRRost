@@ -100,7 +100,7 @@ struct question {
 	bool due;
 };
 
-static struct question questions[16];
+static struct question questions[256];
 static unsigned int nquestions;
 
 /* how the addresses are reached, those not named by a connected route */
@@ -232,7 +232,7 @@ static void reached_by(const char *address, enum reach reach)
 static struct {
 	const struct peer_connection *connection;
 	bool up;
-} told[16];
+} told[256];
 static unsigned int ntold;
 
 void __wrap_bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
@@ -255,7 +255,7 @@ static unsigned int told_of(const struct peer *peer, bool up)
 	return n;
 }
 
-static const struct peer_connection *dialed_by[16];
+static const struct peer_connection *dialed_by[256];
 static unsigned int ndialed;
 
 enum connect_result __wrap_bgp_connect(struct peer_connection *connection)
@@ -319,11 +319,12 @@ static void events_run(void)
 	"\"assigned-number\":7}},\"export-route-target\":{\"as2\":[{\"global-admin\":65001,"      \
 	"\"local-admin\":9}]},\"export-label\":100,\"export-to-vpn\":true}"
 
-/* RED: leaves of its BGP, and of NEIGHBOR */
+/* RED: leaves of its BGP, the leaves of NEIGHBOR, and more neighbors */
+#define AS_65002 "\"remote-as\":65002"
 #define RED_TENANT                                                                                \
 	",{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"RED\",\"frr-bgp:bgp\":{"          \
 	"\"autonomous-system\":65001,\"ebgp-requires-policy\":false,%s\"neighbor\":["             \
-	"{\"address\":\"" NEIGHBOR "\",\"remote-as\":65002%s" FAMILY ","                          \
+	"{\"address\":\"" NEIGHBOR "\",%s" FAMILY ",%s"                                           \
 	"{\"address\":\"" EXTERNAL "\",\"remote-as\":65003" FAMILY ","                            \
 	"{\"address\":\"" INTERNAL "\",\"remote-as\":65001" FAMILY ","                            \
 	"{\"address\":\"" LEARNED "\",\"remote-as\":\"auto\"" FAMILY "],"                         \
@@ -340,7 +341,7 @@ static void events_run(void)
 
 static void committed(const char *tenant, const char *view)
 {
-	static char text[4096];
+	static char text[32768];
 	bool taken;
 
 	snprintfrr(text, sizeof(text), TREE, tenant, view);
@@ -363,27 +364,41 @@ static void start_timers_off(void)
 			event_cancel(&peer->connection->t_start);
 }
 
+/* a commit, before what it queued runs */
+static void changed(const char *leaves, const char *neighbor_leaves, const char *more)
+{
+	static char tenant[30000];
+
+	snprintfrr(tenant, sizeof(tenant), RED_TENANT, leaves, neighbor_leaves, more);
+	committed(tenant, "");
+}
+
 static void configured(const char *leaves, const char *neighbor_leaves)
 {
-	static char tenant[3072];
-
-	snprintfrr(tenant, sizeof(tenant), RED_TENANT, leaves, neighbor_leaves);
-	committed(tenant, "");
+	changed(leaves, neighbor_leaves, "");
 	start_timers_off();
 }
 
 /* RED anew: what a case left goes with the instance */
-static void fixture(const char *neighbor_leaves)
+static void fixture_as(const char *leaves, const char *neighbor_leaves)
 {
 	committed("", "");
 	assert(!bgp_lookup_by_name("RED"));
 	nquestions = 0;
 	nroutes = 0;
-	configured("", neighbor_leaves);
+	configured(leaves, neighbor_leaves);
 	red = bgp_lookup_by_name("RED");
 	assert(red && red->vrf_id == RED_ID);
 	ntold = 0;
 	ndialed = 0;
+}
+
+static void fixture(const char *neighbor_leaves)
+{
+	char leaves[80];
+
+	snprintfrr(leaves, sizeof(leaves), AS_65002 "%s", neighbor_leaves);
+	fixture_as("", leaves);
 }
 
 static struct peer *neighbor_in(struct bgp *bgp, const char *address)
@@ -525,12 +540,191 @@ static void unchecked_case(void)
 	peer = neighbor(NEIGHBOR);
 	starts(peer);
 	check("the neighbor dials", dials(peer) == 1);
-	configured("", UNCHECKED);
+	configured("", AS_65002 UNCHECKED);
 	check("the neighbor is the same", neighbor(NEIGHBOR) == peer);
 	ndialed = 0;
 	starts(peer);
 	check("it asks for any route", asked(NEIGHBOR, false) && !asked(NEIGHBOR, true));
 	check("the start after it dials", dials(peer) > 0);
+	end();
+}
+
+static void instance_check_case(void)
+{
+	struct peer *peer;
+
+	begin("the instance's connected check ends while a neighbor waits");
+	fixture("");
+	peer = neighbor(NEIGHBOR);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	starts(peer);
+	check("the neighbor waits for a connected route",
+	      dials(peer) == 0 && asked(NEIGHBOR, true));
+	configured(NO_CHECK, AS_65002);
+	zebra_answers();
+	events_run();
+	check("it asks for any route", asked(NEIGHBOR, false) && !asked(NEIGHBOR, true));
+	check("the neighbor dials", dials(peer) > 0);
+	end();
+}
+
+#define GROUP(leaves) "\"group\":[{\"name\":\"G\"" leaves "}],"
+#define IN_GROUP      ",\"group\":\"G\""
+#define LOCAL_AS(as)  ",\"local-as\":{\"as-number\":" as "}"
+#define SECURITY      ",\"ttl-security-hops\":1"
+
+/*
+ * Each setting that decides whether the neighbor needs a connected route, as
+ * it is before and after a commit: leaves of the instance, and of the
+ * neighbor.
+ */
+static const struct {
+	const char *name;
+	const char *instance, *neighbor;
+	bool connected;
+	const char *instance_after, *neighbor_after;
+	bool connected_after;
+} rules[] = {
+	{ "remote-as to internal", "", AS_65002, true, "", "\"remote-as\":65001", false },
+	{ "remote-as to external", "", "\"remote-as\":65001", false, "", AS_65002, true },
+	{ "local-as set", "", AS_65002, true, "", AS_65002 LOCAL_AS("65002"), false },
+	{ "local-as unset", "", AS_65002 LOCAL_AS("65002"), false, "", AS_65002, true },
+	{ "a member of the confederation", "", AS_65002, true,
+	  "\"confederation\":{\"identifier\":64500,\"member-as\":[65002]},", AS_65002, false },
+	{ "ebgp-multihop set", "", AS_65002, true, "", AS_65002 MULTIHOP, false },
+	{ "ebgp-multihop unset", "", AS_65002 MULTIHOP, false, "", AS_65002, true },
+	{ "ttl-security set", "", AS_65002, true, "", AS_65002 SECURITY, false },
+	{ "ttl-security unset", "", AS_65002 SECURITY, false, "", AS_65002, true },
+	{ "ttl-security in place of ebgp-multihop", "", AS_65002 MULTIHOP, false, "",
+	  AS_65002 SECURITY, false },
+	{ "connected-check off", "", AS_65002, true, "", AS_65002 UNCHECKED, false },
+	{ "connected-check on", "", AS_65002 UNCHECKED, false, "", AS_65002, true },
+	{ "ebgp-multihop of the group set", GROUP(""), AS_65002 IN_GROUP, true, GROUP(MULTIHOP),
+	  AS_65002 IN_GROUP, false },
+	{ "ttl-security of the group set", GROUP(""), AS_65002 IN_GROUP, true, GROUP(SECURITY),
+	  AS_65002 IN_GROUP, false },
+	{ "connected-check of the group off", GROUP(""), AS_65002 IN_GROUP, true, GROUP(UNCHECKED),
+	  AS_65002 IN_GROUP, false },
+	{ "a group joined", GROUP(UNCHECKED), AS_65002, true, GROUP(UNCHECKED), AS_65002 IN_GROUP,
+	  false },
+	{ "a group left", GROUP(MULTIHOP), AS_65002 IN_GROUP, false, GROUP(MULTIHOP), AS_65002,
+	  true },
+	{ "the instance's check off", "", AS_65002, true, NO_CHECK, AS_65002, false },
+	{ "the instance's check on", NO_CHECK, AS_65002, false, "", AS_65002, true },
+};
+
+/* no start comes between: the setting alone makes the neighbor ask again */
+static void rules_case(void)
+{
+	char what[80];
+
+	begin("each setting that says whether the route must be connected");
+	for (unsigned int i = 0; i < array_size(rules); i++) {
+		fixture_as(rules[i].instance, rules[i].neighbor);
+		starts(neighbor(NEIGHBOR));
+		snprintfrr(what, sizeof(what), "%s, before", rules[i].name);
+		check(what, asked(NEIGHBOR, rules[i].connected) &&
+				    !asked(NEIGHBOR, !rules[i].connected));
+		configured(rules[i].instance_after, rules[i].neighbor_after);
+		snprintfrr(what, sizeof(what), "%s, after", rules[i].name);
+		check(what, asked(NEIGHBOR, rules[i].connected_after) &&
+				    !asked(NEIGHBOR, !rules[i].connected_after));
+	}
+	end();
+}
+
+#define MANY 100
+
+/* neighbors 192.0.3.1 on, from to MANY */
+static const char *many(unsigned int from)
+{
+	static char text[MANY * 128];
+	size_t at = 0;
+
+	text[0] = '\0';
+	for (unsigned int i = from; i <= MANY; i++)
+		at += snprintfrr(text + at, sizeof(text) - at,
+				 "{\"address\":\"192.0.3.%u\"," AS_65002 FAMILY ",", i);
+	assert(at < sizeof(text));
+	return text;
+}
+
+static unsigned int many_asked(bool connected)
+{
+	unsigned int n = 0;
+	char address[16];
+
+	for (unsigned int i = 1; i <= MANY; i++) {
+		snprintfrr(address, sizeof(address), "192.0.3.%u", i);
+		n += asked(address, connected);
+	}
+	return n;
+}
+
+static void many_start(void)
+{
+	char address[16];
+
+	fixture("");
+	changed("", AS_65002, many(1));
+	start_timers_off();
+	for (unsigned int i = 1; i <= MANY; i++) {
+		snprintfrr(address, sizeof(address), "192.0.3.%u", i);
+		start_begins(neighbor(address));
+	}
+	events_run();
+	zebra_answers();
+	events_run();
+	check("all ask for a connected route", many_asked(true) == MANY);
+}
+
+static void instance_many_case(void)
+{
+	begin("the instance's connected check ends with many neighbors");
+	many_start();
+	changed(NO_CHECK, AS_65002, many(1));
+	start_timers_off();
+	check("all ask for any route", many_asked(false) == MANY && many_asked(true) == 0);
+	end();
+}
+
+static void instance_delete_case(void)
+{
+	begin("the instance's connected check ends in the commit that deletes neighbors");
+	many_start();
+	changed(NO_CHECK, AS_65002, many(MANY / 2 + 1));
+	start_timers_off();
+	check("the others ask for any route", many_asked(false) == MANY / 2);
+	check("nobody asks for those deleted", many_asked(true) == 0);
+	end();
+}
+
+static void answer_read(struct event *event);
+
+/* the loss answers the question of before the commit */
+static void loss_beside_change_case(void)
+{
+	struct peer *peer;
+	int fds[2];
+
+	begin("the connected route is lost in the round that ends the check");
+	fixture_as("\"fast-convergence\":true,", AS_65002);
+	peer = neighbor(NEIGHBOR);
+	starts(peer);
+	session_up(peer);
+	assert(pipe(fds) == 0);
+	assert(write(fds[1], "x", 1) == 1);
+	event_add_read(bm->master, answer_read, NULL, fds[0], NULL);
+	changed("\"fast-convergence\":true," NO_CHECK, AS_65002, "");
+	events_run();
+	check("zebra's message was read", reach_of(&questions[0].prefix) == OTHER_ROUTE);
+	zebra_answers();
+	events_run();
+	check("no loss is told", told_of(peer, false) == 0);
+	check("the session stays", peer->connection->status == Established);
+	check("it asks for any route", asked(NEIGHBOR, false) && !asked(NEIGHBOR, true));
+	close(fds[0]);
+	close(fds[1]);
 	end();
 }
 
@@ -546,6 +740,7 @@ static void learned_case(as_t as, bool connected, const char *name)
 	      asked(LEARNED, true));
 	session_up(peer);
 	peer_remote_as_learn(peer, as);
+	events_run();
 	zebra_answers();
 	check("it asks by the rule of its AS",
 	      asked(LEARNED, connected) && !asked(LEARNED, !connected));
@@ -790,6 +985,11 @@ int main(void)
 
 	copy_case();
 	unchecked_case();
+	instance_check_case();
+	rules_case();
+	instance_many_case();
+	instance_delete_case();
+	loss_beside_change_case();
 	learned_case(65009, true, "a neighbor with automatic AS that is external");
 	blackhole_start_case();
 	blackhole_turn_case();

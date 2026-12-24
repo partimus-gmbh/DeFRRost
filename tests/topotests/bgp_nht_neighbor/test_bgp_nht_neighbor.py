@@ -28,7 +28,8 @@ The settings, each with its states:
 - the neighbor's connected-check: unset, set and unset on a session that is
   up, set by the group, set while the neighbor waits
 - the instance's ebgp-next-hop-connected-check: true, switched off while a
-  neighbor waits and while one is up, also beside the neighbor's own check
+  neighbor waits and while one is up, also beside the neighbor's own check,
+  switched on while one is up with and without fast-convergence
 - ebgp-multihop: unset, set at the start, set while the neighbor waits
 - fast-convergence and ttl-security-hops: off and on, each with the other
 - remote-as auto: learned as internal and as external
@@ -350,10 +351,11 @@ def leaf_set(r1, leaf, value):
 @pytest.mark.parametrize(
     "change",
     [
+        instance_check_off,
         partial(leaf_set, leaf="connected-check", value=False),
         partial(leaf_set, leaf="ebgp-multihop", value=5),
     ],
-    ids=["neighbor", "multihop"],
+    ids=["instance", "neighbor", "multihop"],
 )
 def test_waiting_neighbor_starts_when_any_route_will_do(r1, change):
     """r2 at its loopback waits for a connected route. A setting that lets it
@@ -366,7 +368,7 @@ def test_waiting_neighbor_starts_when_any_route_will_do(r1, change):
             expect(partial(session, r1, R2_LOOPBACK), count=SOON)
 
 
-@pytest.mark.parametrize("own", [False])
+@pytest.mark.parametrize("own", [None, False])
 def test_instance_check_off_while_up(r1, own):
     """The instance's check ends on a session that is up: the neighbor takes
     any route from then on, as it does already with its own check off. The
@@ -380,6 +382,24 @@ def test_instance_check_off_while_up(r1, own):
             assert drops(r1, R2) == 0
             assert session(r1, R2) is None
             assert registered(r1, R2, False) is None
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_instance_check_on_while_up(r1, fast):
+    """The instance's check begins on a session over a route that is not
+    connected: with fast-convergence the session goes, else it stays."""
+    with loopback_reached(r1), instance_leaf(r1, "fast-convergence", fast):
+        with instance_check_off(r1):
+            with neighbor(r1, R2_LOOPBACK):
+                expect(partial(session, r1, R2_LOOPBACK))
+                merge(r1, {"ebgp-next-hop-connected-check": True})
+                expect(partial(registered, r1, R2_LOOPBACK, True))
+                settle(r1)
+                if fast:
+                    expect(partial(session, r1, R2_LOOPBACK, False), count=15)
+                else:
+                    assert drops(r1, R2_LOOPBACK) == 0
+                    assert session(r1, R2_LOOPBACK) is None
 
 
 @pytest.mark.parametrize("before, after", [(None, False), (False, None)])

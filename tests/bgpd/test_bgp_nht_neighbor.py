@@ -13,6 +13,11 @@ class TestBgpNhtNeighbor(frrtest.TestMultiOut):
 CASES = [
     "a VPN copy and its source, a single-hop neighbor's route",
     "the connected check ends for a neighbor on a connected route",
+    "the instance's connected check ends while a neighbor waits",
+    "each setting that says whether the route must be connected",
+    "the instance's connected check ends with many neighbors",
+    "the instance's connected check ends in the commit that deletes neighbors",
+    "the connected route is lost in the round that ends the check",
     "a neighbor with automatic AS that is external",
     "a neighbor behind a blackhole",
     "the route to a neighbor turns into a blackhole and back",
