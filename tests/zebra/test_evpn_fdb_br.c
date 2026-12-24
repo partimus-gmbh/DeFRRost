@@ -2303,20 +2303,34 @@ struct seen {
 static struct seen *seen;
 static unsigned long n_seen;
 
+/*
+ * Each bit of x changes about half of the bits of the result. With less, two
+ * worlds that differ in two places can have one hash, and the walk ends at the
+ * second. The counts of the walks are the same with any seed.
+ */
+static uint64_t seen_mix(uint64_t x)
+{
+	x ^= x >> 33;
+	x *= 0xff51afd7ed558ccdULL;
+	x ^= x >> 33;
+	x *= 0xc4ceb9fe1a85ec53ULL;
+	return x ^ x >> 33;
+}
+
+static uint64_t seen_seed = 0x9e3779b97f4a7c15ULL;
+
 static struct seen *seen_find(const struct world *w)
 {
 	struct packed p = {};
-	uint64_t hash = 0x9e3779b97f4a7c15ULL, part;
+	uint64_t hash = seen_seed, part;
 	unsigned long slot;
 
 	pack_world(&p, w);
 	for (unsigned int i = 0; i < p.n; i += 8) {
 		memcpy(&part, &p.byte[i], 8);
-		hash = (hash ^ part) * 0xff51afd7ed558ccdULL;
-		hash ^= hash >> 32;
+		hash = seen_mix(hash ^ part);
 	}
-	hash = (hash ^ p.n) * 0xc4ceb9fe1a85ec53ULL;
-	hash ^= hash >> 29;
+	hash = seen_mix(hash ^ p.n);
 	slot = hash >> (64 - SEEN_BITS);
 	hash &= (1ULL << 50) - 1;
 	for (;; slot = (slot + 1) % (1UL << SEEN_BITS)) {
@@ -2417,25 +2431,25 @@ static const struct walk_of {
 } walks[] = {
 	{ "all: three segments, a host and a flush",
 	  EVENTS | PORTS(E_ROUTE_A) | PORTS(E_HOST_A) | EVENT(E_AGE) | EVENT(E_FLUSH), 6, false,
-	  806479 },
+	  806484 },
 	{ "all: a port that goes down or leaves the bridge",
 	  EVENTS | PORTS(E_HOST_A) | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_FLUSH) |
 		  EVENT(E_AGE),
-	  6, false, 2705789 },
+	  6, false, 2705854 },
 	{ "all: a segment without its port, and without a group",
 	  EVENTS | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_GROUP) | EVENT(E_REFUSED), 6,
-	  false, 800055 },
+	  false, 800123 },
 	{ "all: a gateway and the stop",
 	  EVENTS | EVENT(E_GATEWAY) | EVENT(E_NO_MEMORY) | EVENT(E_REFUSED) | EVENT(E_STOP), 6,
 	  false, 404736 },
 	{ "all: the MAC of a router, a sticky one and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_ROUTER) | EVENT(E_NO_MEMORY) |
 		  EVENT(E_REFUSED) | EVENT(E_STOP),
-	  6, false, 1374766 },
+	  6, false, 1374768 },
 	{ "all: answers that do not come",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_HOST_B) | EVENT(E_FLUSH) | EVENT(E_ROUTER) |
 		  EVENT(E_LOST) | EVENT(E_LOST_DONE),
-	  6, false, 2675556 },
+	  6, false, 2675560 },
 	{ "all: bgpd is away, a VNI without a VLAN, a restart",
 	  EVENTS | EVENT(E_AGE) | EVENT(E_BGPD) | EVENT(E_UNMAP) | EVENT(E_RESTART), 5, false,
 	  48348 },
@@ -2443,7 +2457,7 @@ static const struct walk_of {
 	{ "all: filtering, a refresh and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_FLUSH) | EVENT(E_FILTER) |
 		  EVENT(E_REFRESH) | EVENT(E_NO_MEMORY) | EVENT(E_STOP),
-	  5, true, 1648676 },
+	  5, true, 1648986 },
 };
 
 static bool walk_all(const struct walk_of *of)
