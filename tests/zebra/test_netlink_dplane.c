@@ -5459,6 +5459,10 @@ static void fdb_br_messages(void)
 		  { { 0 }, { .row = sync }, { .kind = "veth" }, { 0 } },
 		  "del p21 v10, look v10, kind p7, put p7 v10 watched, ",
 		  ZFDB_BR_LEFT },
+		{ { .wish = { .want = ZFDB_BR_RELEASE }, .own = 21, .access = 7 },
+		  { { 0 }, { .row = sync }, { 0 } },
+		  "del p21 v10, look v10, put p7 v10 watched, ",
+		  ZFDB_BR_LEFT },
 		/* whose a row with marks is says the device of its port, which may have gone */
 		{ { .wish = { .want = ZFDB_BR_RELEASE } },
 		  { { .row = ours }, { .kind = "vxlan" }, { 0 } },
@@ -5496,6 +5500,12 @@ static void fdb_br_messages(void)
 		  { { ENOENT }, { .row = { .port = 7, .watched = true } }, { 0 } },
 		  "del p21 v10, look v10, del p7 v10, ",
 		  ZFDB_BR_NO_ROW },
+		/* a delete without a VLAN may have found a copy alone */
+		{ { .wish = { .want = ZFDB_BR_NONE }, .own = 21, .all_vlans = true },
+		  { { 0 }, { ENOENT } },
+		  "del p21 v0, look v0, ",
+		  ZFDB_BR_NO_ROW,
+		  .no_vlan = true },
 		{ { .wish = { .want = ZFDB_BR_NONE }, .own = 21, .unlearn = 7 },
 		  { { EBUSY }, { 0 } },
 		  "del p7 v10, del p21 v10, ",

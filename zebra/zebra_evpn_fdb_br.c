@@ -149,29 +149,34 @@ static bool answer_gone(const struct zfdb_br_answer *answer)
 		(answer->err == ENOENT || err_no_place(answer->err)));
 }
 
-/* The place of an instance, else an old one */
-static bool ports_named(const struct zfdb_br_operation *op)
+/* A VXLAN port that zebra knows of for this key */
+static bool port_is_vxlan(const struct zfdb_br_operation *op, ifindex_t port)
 {
-	return op->vxlan[0] || op->vxlan[1];
-}
-
-static bool port_is_vxlan(const struct zfdb_br_operation *op, const struct zfdb_br_row *row)
-{
-	/* no port is named by what it is in the kernel's row: by what zebra knows, or its mark */
-	if (op->wish.want == ZFDB_BR_NET && row->port == op->wish.port)
+	if (op->wish.want == ZFDB_BR_NET && port == op->wish.port)
 		return true;
 	for (unsigned int i = 0; i < ZFDB_BR_BEFORE; i++)
-		if (row->port && (row->port == op->before[i] || row->port == op->vxlan[i]))
+		if (port && (port == op->before[i] || port == op->vxlan[i]))
 			return true;
-	/* an old place, no instance names its port any more */
-	if (ports_named(op))
-		return false;
-	/*
-	 * Of zebra's rows there a static one is sticky. A static one that is not
-	 * was put on an access port over one of these, in a VLAN that was not
-	 * looked at: the mark stays.
-	 */
-	return row->extern_learn && (row->state != ZFDB_BR_ROW_STATIC || row->sticky);
+	return false;
+}
+
+static bool port_is_access(const struct zfdb_br_operation *op, ifindex_t port)
+{
+	bool wished = op->wish.want == ZFDB_BR_ACCESS || op->wish.want == ZFDB_BR_HOST;
+
+	return port == op->access || (wished && port == op->wish.port);
+}
+
+/*
+ * A row names its port and not what that is, and whose the row is depends on
+ * it: the marks of zebra's rows on a VXLAN port are an operator's on an access
+ * port. And one that ages says on a VXLAN port that a host is there.
+ */
+static bool port_matters(const struct zfdb_br_operation *op, const struct zfdb_br_row *row)
+{
+	return row->extern_learn || row->sticky ||
+	       (op->wish.want == ZFDB_BR_RELEASE && row->state == ZFDB_BR_ROW_STATIC &&
+		row->watched);
 }
 
 static enum zfdb_br_msg op_end(struct zfdb_br_operation *op, enum zfdb_br_outcome outcome, int err)
@@ -253,9 +258,9 @@ static enum zfdb_br_msg op_found_local(struct zfdb_br_operation *op, const struc
 	return op_end(op, ZFDB_BR_REFUSED, 0);
 }
 
-static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, const struct zfdb_br_row *row)
+static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, bool vxlan)
 {
-	bool vxlan = port_is_vxlan(op, row);
+	const struct zfdb_br_row *row = &op->row;
 	/* the put of a destination over a gateway's entry leaves "local" beside the mark */
 	bool ours = vxlan ? row->extern_learn || (row->sticky && row->state != ZFDB_BR_ROW_LOCAL)
 			  : row->watched && row->state != ZFDB_BR_ROW_LOCAL;
@@ -276,7 +281,8 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, const struct zfdb
 			return op_end(op, ZFDB_BR_STANDS, 0);
 		}
 		/* any mark stays under a put, and a sticky row does not move */
-		if (!vxlan && row->state == ZFDB_BR_ROW_DYNAMIC && !row->sticky)
+		if (!vxlan && row->state == ZFDB_BR_ROW_DYNAMIC && !row->sticky &&
+		    !(row->extern_learn && op->wish.sticky))
 			return op_put(op);
 		return op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port);
 
@@ -294,18 +300,13 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, const struct zfdb
 		if (on_port && (row->state == ZFDB_BR_ROW_STATIC || row->port != op->wish.port ||
 				(op->wish.inactive && !row->inactive)))
 			return op_put(op);
-		return op_end(op, row->port == op->wish.port ? ZFDB_BR_STANDS : ZFDB_BR_LEFT, 0);
+		return op_end(op, on_port ? ZFDB_BR_STANDS : ZFDB_BR_LEFT, 0);
 
 	case ZFDB_BR_RELEASE:
 		if (vxlan && ours)
 			return op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port);
 		if (on_port && (row->state == ZFDB_BR_ROW_STATIC || marked)) {
-			/*
-			 * With the mark at an old place it may as well be on a VXLAN
-			 * port, where a write without a VLAN moved a static row: one
-			 * that ages would say there that a host is behind the network.
-			 */
-			op->ages = marked && !ports_named(op) ? 0 : row->port;
+			op->ages = row->port;
 			return marked ? op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port)
 				      : op_put(op);
 		}
@@ -323,6 +324,23 @@ static bool wish_has_row(const struct zfdb_br_wish *wish)
 {
 	return wish->want == ZFDB_BR_NET || wish->want == ZFDB_BR_ACCESS ||
 	       wish->want == ZFDB_BR_HOST;
+}
+
+static enum zfdb_br_msg op_found_none(struct zfdb_br_operation *op)
+{
+	return wish_has_row(&op->wish) ? op_put(op) : op_end(op, ZFDB_BR_NO_ROW, 0);
+}
+
+static enum zfdb_br_msg op_looked(struct zfdb_br_operation *op, const struct zfdb_br_row *row)
+{
+	op->row = *row;
+	if (port_is_vxlan(op, row->port))
+		return op_found(op, true);
+	if (row->on_bridge || port_is_access(op, row->port) || !port_matters(op, row))
+		return op_found(op, false);
+	op->phase = ZFDB_BR_PHASE_KIND;
+	op->port = row->port;
+	return ZFDB_BR_MSG_KIND;
 }
 
 static enum zfdb_br_msg op_end_refused(struct zfdb_br_operation *op)
@@ -352,15 +370,26 @@ enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br
 	case ZFDB_BR_PHASE_DELETE_OWN:
 		if (!answer_gone(answer))
 			break;
-		return op->wish.want == ZFDB_BR_RELEASE ? op_look(op)
-							: op_end(op, ZFDB_BR_NO_ROW, 0);
+		/* what is not there is elsewhere: a host has moved it, and the mark with it */
+		if (op->wish.want == ZFDB_BR_NONE && !op->all_vlans &&
+		    answer->kind == ZFDB_DEV_ANSWER_TAKEN)
+			return op_end(op, ZFDB_BR_NO_ROW, 0);
+		return op_look(op);
 
 	case ZFDB_BR_PHASE_LOOK:
 		if (answer->kind == ZFDB_DEV_ANSWER_ROW)
-			return op_found(op, &answer->row);
+			return op_looked(op, &answer->row);
 		if (answer->kind != ZFDB_DEV_ANSWER_ERROR || answer->err != ENOENT)
 			break;
-		return wish_has_row(&op->wish) ? op_put(op) : op_end(op, ZFDB_BR_NO_ROW, 0);
+		return op_found_none(op);
+
+	case ZFDB_BR_PHASE_KIND:
+		if (answer->kind == ZFDB_DEV_ANSWER_ROW)
+			return op_found(op, answer->vxlan);
+		/* the port has ended meanwhile, and its rows with it */
+		if (answer->kind != ZFDB_DEV_ANSWER_ERROR || answer->err != ENODEV)
+			break;
+		return op_found_none(op);
 
 	case ZFDB_BR_PHASE_DELETE_FOUND:
 		if (!answer_gone(answer))
@@ -628,6 +657,7 @@ static void obj_send(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev,
 		.own = obj->own,
 		.before = { obj->before[0], obj->before[1] },
 		.vxlan = { ev->vxlan[0], ev->vxlan[1] },
+		.access = ev->port_lives && obj->told.what == ZFDB_BR_ACCESS ? obj->told.port : 0,
 		.unlearn = obj->unlearn,
 	};
 	obj->tells = obj->told;
@@ -766,8 +796,10 @@ static void br_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfd
 		calls->wish(table->arg, &key, &obj->told, &ev);
 	if (!zfdb_table_step(table, entry, &ev.base, &todo.base))
 		entry = NULL;
-	if (entry && todo.send)
+	if (entry && todo.send) {
+		todo.op.all_vlans = !key.vlan;
 		zfdb_table_queued(table, entry, calls->send(table->arg, &key, &todo));
+	}
 	if (todo.read)
 		calls->read(table->arg, &key);
 }

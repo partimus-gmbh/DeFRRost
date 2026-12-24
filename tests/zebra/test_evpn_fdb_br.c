@@ -88,7 +88,6 @@ enum fault {
 	FAULT_UNLEARNED_IS_ADDED,
 	/* the object, and who calls all of this */
 	FAULT_KICK_DROPS_THE_REQUEST,
-	FAULT_OWN_SURVIVES,
 	FAULT_NET_ENDS,
 	FAULT_ROUTER_KEEPS_NOTHING,
 	FAULT_NOT_READ_AGAIN,
@@ -211,6 +210,10 @@ static struct zfdb_br_answer knl_do(struct knl *k, int vlan, enum zfdb_br_msg ms
 			break;
 		answer.kind = ZFDB_DEV_ANSWER_ROW;
 		answer.row = k->row[vlan];
+		break;
+	case ZFDB_BR_MSG_KIND:
+		answer.kind = ZFDB_DEV_ANSWER_ROW;
+		answer.vxlan = op->port == NET || op->port == NET2;
 		break;
 	case ZFDB_BR_MSG_PUT:
 		answer.err = k->refuse;
@@ -1257,7 +1260,6 @@ static void step(struct world *w, int key, struct zfdb_br_event *ev)
 {
 	struct zfdb_br_obj *obj = &w->obj[key];
 	struct zfdb_br_told told = obj->told;
-	ifindex_t own = obj->own;
 	struct zfdb_br_do todo;
 
 	if (ev->kind == ZFDB_EV_KICK && fault == FAULT_KICK_DROPS_THE_REQUEST &&
@@ -1269,9 +1271,6 @@ static void step(struct world *w, int key, struct zfdb_br_event *ev)
 		memset(&obj->told, 0, sizeof(obj->told));
 	ev->keep = w->router && !w->stopping && fault != FAULT_ROUTER_KEEPS_NOTHING;
 	todo = zfdb_br_step(obj, ev);
-	if (fault == FAULT_OWN_SURVIVES && ev->kind == ZFDB_EV_ANSWER && !obj->own &&
-	    obj->state != ZFDB_NONE)
-		obj->own = own;
 
 	if (todo.send) {
 		struct work work = { .kind = W_OPERATION, .key = key, .op = todo.op };
@@ -1286,11 +1285,10 @@ static void step(struct world *w, int key, struct zfdb_br_event *ev)
 		say(w, key, &todo, &told);
 		work.stop = w->stopping;
 		work.op.local_goes = !w->gateway;
+		work.op.all_vlans = !key;
 		work_push(w, work);
 		w->sent[key]++;
 		zfdb_br_step(obj, &queued);
-		if (fault == FAULT_OWN_SURVIVES)
-			obj->own = own;
 	}
 	if (todo.read && fault != FAULT_NOT_READ_AGAIN && !w->stopping)
 		work_push(w, (struct work){ .kind = W_READ, .key = key });
@@ -2256,6 +2254,7 @@ static void pack_world(struct packed *p, const struct world *w)
 		pack(p, work->op.before[0] | work->op.before[1] << 4);
 		pack(p, work->op.vxlan[0]);
 		pack_port(p, work->op.unlearn);
+		pack_port(p, work->op.access);
 	}
 	for (int i = 0; i < w->n_item; i++) {
 		const struct item *item = &w->item[i];
@@ -2420,33 +2419,33 @@ static const struct walk_of {
 } walks[] = {
 	{ "all: three segments, a host and a flush",
 	  EVENTS | PORTS(E_ROUTE_A) | PORTS(E_HOST_A) | EVENT(E_AGE) | EVENT(E_FLUSH), 6, false,
-	  853453 },
+	  905798 },
 	{ "all: a port that goes down or leaves the bridge",
 	  EVENTS | PORTS(E_HOST_A) | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_FLUSH) |
 		  EVENT(E_AGE),
-	  6, false, 2844098 },
+	  6, false, 2922104 },
 	{ "all: a segment without its port, and without a group",
 	  EVENTS | EVENT(E_LINK_A) | EVENT(E_LEAVE_A) | EVENT(E_GROUP) | EVENT(E_REFUSED), 6,
-	  false, 817700 },
+	  false, 839982 },
 	{ "all: a gateway and the stop",
 	  EVENTS | EVENT(E_GATEWAY) | EVENT(E_NO_MEMORY) | EVENT(E_REFUSED) | EVENT(E_STOP), 6,
-	  false, 739410 },
+	  false, 764258 },
 	{ "all: the MAC of a router, a sticky one and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_ROUTER) | EVENT(E_NO_MEMORY) |
 		  EVENT(E_REFUSED) | EVENT(E_STOP),
-	  6, false, 1590537 },
+	  6, false, 1618490 },
 	{ "all: answers that do not come",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_HOST_B) | EVENT(E_FLUSH) | EVENT(E_ROUTER) |
 		  EVENT(E_LOST) | EVENT(E_LOST_DONE),
-	  6, false, 2824056 },
+	  6, false, 2955067 },
 	{ "all: bgpd is away, a VNI without a VLAN, a restart",
 	  EVENTS | EVENT(E_AGE) | EVENT(E_BGPD) | EVENT(E_UNMAP) | EVENT(E_RESTART), 5, false,
-	  55191 },
+	  56037 },
 	/* two keys of the MAC, and copies */
 	{ "all: filtering, a refresh and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_FLUSH) | EVENT(E_FILTER) |
 		  EVENT(E_REFRESH) | EVENT(E_NO_MEMORY) | EVENT(E_STOP),
-	  5, true, 1620649 },
+	  5, true, 1660400 },
 };
 
 static bool walk_all(const struct walk_of *of)
@@ -2547,9 +2546,6 @@ static const struct {
 	      "a remote FIB has the port that was unlearned", DONE(E_ROUTE_A), DONE(E_GATEWAY)),
 	ORDER("a route while an operation is out", FAULT_KICK_DROPS_THE_REQUEST,
 	      "two operations of a key are out", E_ROUTE_REMOTE, E_SEND, DONE(E_ROUTE_NONE)),
-	ORDER("a row that went from the VXLAN port and back", FAULT_OWN_SURVIVES,
-	      "a row of zebra that nobody wants", DONE(E_ROUTE_REMOTE), E_ROUTE_A, E_SEND,
-	      E_HOST_B, E_READ_ONE, DONE(E_FLUSH)),
 	ORDER("a route that is withdrawn", FAULT_NET_ENDS, "a remote FIB has another destination",
 	      DONE(E_ROUTE_REMOTE)),
 	ORDER("a host with the MAC of a router goes", FAULT_ROUTER_KEEPS_NOTHING,

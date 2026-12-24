@@ -139,15 +139,19 @@ enum zfdb_br_msg {
 	ZFDB_BR_MSG_PUT,
 	/* take the row away if it is on op->port */
 	ZFDB_BR_MSG_DELETE,
+	/* ask for the device op->port: whether it is a VXLAN device */
+	ZFDB_BR_MSG_KIND,
 };
 
 /* The most messages one operation sends */
 #define ZFDB_BR_MSG_MAX 6
 
 struct zfdb_br_answer {
+	/* a device that was asked for is a row here */
 	enum zfdb_dev_answer_kind kind;
 	int err;
 	struct zfdb_br_row row;
+	bool vxlan;
 };
 
 enum zfdb_br_outcome {
@@ -187,6 +191,8 @@ enum zfdb_br_phase {
 	ZFDB_BR_PHASE_UNLEARN,
 	ZFDB_BR_PHASE_DELETE_OWN,
 	ZFDB_BR_PHASE_LOOK,
+	/* what the port of the row is that was found */
+	ZFDB_BR_PHASE_KIND,
 	/* a row that a put cannot turn into the wish, or that has to go */
 	ZFDB_BR_PHASE_DELETE_FOUND,
 	ZFDB_BR_PHASE_PUT,
@@ -209,19 +215,25 @@ struct zfdb_br_operation {
 	 */
 	ifindex_t before[ZFDB_BR_BEFORE];
 	ifindex_t vxlan[ZFDB_BR_BEFORE];
+	/* the access port on which zebra has put the row, or 0 */
+	ifindex_t access;
 	/* take the row off this port first, or 0 */
 	ifindex_t unlearn;
 	/* a local row on the bridge may make room */
 	bool local_goes;
+	/* the key has no VLAN: a delete takes copies too, and says so if only one was there */
+	bool all_vlans;
 
 	/* of the message that is asked for */
 	ifindex_t port;
 	struct zfdb_br_row put;
 
 	enum zfdb_br_phase phase;
+	/* what the look found */
+	struct zfdb_br_row row;
 	/* the port of zebra's row that was found and still stands, or 0 */
 	ifindex_t found;
-	/* release: the access port of a static row, which gets one that ages */
+	/* release: the access port of a row that does not age, and gets one that does */
 	ifindex_t ages;
 	int refused;
 	struct zfdb_br_result result;
@@ -368,7 +380,7 @@ struct zfdb_br_do {
 		struct zfdb_do;
 		struct zfdb_do base;
 	};
-	/* send: the operation, but for local_goes, and the words with it */
+	/* send: the operation, but for local_goes and all_vlans, and the words with it */
 	struct zfdb_br_operation op;
 	struct zfdb_br_say say[ZFDB_BR_SAY_MAX];
 	unsigned int n_say;
