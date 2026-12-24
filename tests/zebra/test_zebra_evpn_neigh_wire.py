@@ -48,6 +48,8 @@ for family in ("IPv4", "IPv6"):
         "the show, a host here",
         "the show, a row from before the start",
         "the show, the VNI has no VLAN",
+        "rows from before the start",
+        "a stop before the start is over",
         "three VLANs",
         "the bridge ends to filter",
         "the bridge begins to filter",

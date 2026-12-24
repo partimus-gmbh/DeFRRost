@@ -1109,6 +1109,20 @@ static void the_show(void)
 	shown("the VNI has no VLAN", 1, "none");
 }
 
+/* zebra stops in the time of its start: no route comes any more for the rows that wait */
+static void stops_early(void)
+{
+	kernel_has(svi10, 1, ZNEIGH_REMOTE, &mac_a, NUD_NOARP);
+	kernel_has(svi10, 2, ZNEIGH_REMOTE, &mac_b, NUD_NOARP);
+	kernel_has(svi10, 3, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
+	route_in(evpn, 2, &mac_b, 0);
+	settle();
+	rows("rows from before the start", "svi10 1 remote a, svi10 2 remote b, svi10 3 host c");
+	zfdb_dev_stop();
+	answer_all();
+	rows("a stop before the start is over", "svi10 2 remote b, svi10 3 host c");
+}
+
 /* What one case leaves is not there for the next one */
 static void alone(void (*walk)(void))
 {
@@ -1212,6 +1226,7 @@ int main(int argc, char **argv)
 		ipv6 = i;
 		alone(one_entry);
 		alone(the_show);
+		alone(stops_early);
 		alone(filtering_switches);
 		alone(another_vlan);
 		alone(shared_svi);
