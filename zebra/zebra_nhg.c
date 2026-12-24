@@ -3567,32 +3567,26 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 				   CHECK_FLAG(nhop->flags, NEXTHOP_FLAG_ACTIVE), old_nhop,
 				   old_nhop->flags, CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE),
 				   nexthop_same_no_ifindex(nhop, old_nhop));
-		if (!CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE)) {
-			if (IS_ZEBRA_DEBUG_NHG_DETAIL)
-				zlog_debug("%s: (%s:%u:%u)%pRN Old is not active going to the next one",
-					   __func__, vrf_name, vrf_id, table_id, rn);
+		/*
+		 * The route takes a group that has its nexthops and no other,
+		 * each as it was decided for the route. Any other nexthop would
+		 * be one of the route when it is back or permitted, and one that
+		 * waits for its device comes back whatever was decided here.
+		 */
+		if (CHECK_FLAG(nhop->flags, NEXTHOP_FLAG_ACTIVE) !=
+			    CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE) ||
+		    CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_LOST)) {
+			same = false;
+			break;
+		}
 
-			/*
-			 * If the new nexthop is not active and the old nexthop is also not active,
-			 * then we know that we can skip both the old and new nexthops.
-			 */
-			if (!CHECK_FLAG(nhop->flags, NEXTHOP_FLAG_ACTIVE) &&
-			    nexthop_same_no_ifindex(nhop, old_nhop) &&
-			    nexthop_same_rmac(nhop, old_nhop)) {
-				if (IS_ZEBRA_DEBUG_NHG_DETAIL)
-					zlog_debug("%s: (%s:%u:%u)%pRN new is not active going to the next one",
-						   __func__, vrf_name, vrf_id, table_id, rn);
-				/* the old one comes back with its device, whatever the new one is */
-				if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_LOST)) {
-					same = false;
-					break;
-				}
-				nhop = nhop->next;
-			} else if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_EVPN)) {
-				/* not one of the new route, which would hold it from here on */
+		if (!CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE)) {
+			if (!nexthop_same_no_ifindex(nhop, old_nhop) ||
+			    !nexthop_same_rmac(nhop, old_nhop)) {
 				same = false;
 				break;
 			}
+			nhop = nhop->next;
 			old_nhop = old_nhop->next;
 			continue;
 		}
@@ -3646,20 +3640,7 @@ static bool zebra_nhg_nexthop_compare(const struct nexthop *nhop,
 		}
 	}
 
-	if (nhop)
-		same = false;
-	else if (old_nhop) {
-		while (old_nhop) {
-			if (CHECK_FLAG(old_nhop->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_EVPN))
-				break;
-			old_nhop = old_nhop->next;
-		}
-
-		if (old_nhop)
-			same = false;
-	}
-
-	return same;
+	return same && !nhop && !old_nhop;
 }
 
 static struct nhg_hash_entry *zebra_nhg_rib_compare_old_nhe(
