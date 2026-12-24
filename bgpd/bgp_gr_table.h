@@ -133,10 +133,34 @@ struct bgp_gr_wait {
  */
 extern bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait);
 
+/*
+ * How far away a neighbor is. Of another AS its configuration says it, of this
+ * AS its session does. Of one that had no session yet nobody knows.
+ */
+enum bgp_gr_distance {
+	BGP_GR_DIRECT,
+	BGP_GR_DISTANCE_UNKNOWN,
+	BGP_GR_MULTIHOP,
+};
+
+struct bgp_gr_distance_facts {
+	/* of another AS */
+	bool external;
+	bool multihop_configured;
+	/* it has had a session, and that was over a link */
+	bool session_known;
+	bool session_direct;
+};
+
+extern enum bgp_gr_distance bgp_gr_distance(const struct bgp_gr_distance_facts *facts);
+
 /* The neighbors that a table waits for, by how far away they are. */
 struct bgp_gr_awaited {
 	bool direct;
+	bool unknown;
 	bool multihop;
+	/* one with a session has nothing left to say to this table */
+	bool heard;
 };
 
 enum bgp_gr_wait_end {
@@ -150,9 +174,23 @@ enum bgp_gr_wait_end {
 /*
  * What ends when those neighbors are left. In the second tier a neighbor is
  * waited for whatever its distance: a session can show that it is near.
+ *
+ * One of unknown distance stays in the first tier while no neighbor was heard:
+ * it can be direct, and the routes of a direct one are not to wait for the
+ * multihop ones. When one was, its routes can be those that the session of the
+ * unknown one needs, and they are not selected before the tier ends.
  */
 extern enum bgp_gr_wait_end bgp_gr_wait_end(bool first_tier_over,
 					    const struct bgp_gr_awaited *awaited);
+
+/*
+ * Whether the timer of a tier gives a neighbor up: that of the first one the
+ * direct ones, that of the second one all. The second tier is for sessions that
+ * need the routes of others, so without any session in the instance there is no
+ * reason for it: then the first timer gives all up.
+ */
+extern bool bgp_gr_timer_gives_up(bool second_tier, bool session_seen,
+				  enum bgp_gr_distance distance);
 
 /* What a table of a restarting instance still has open. */
 struct bgp_gr_table {

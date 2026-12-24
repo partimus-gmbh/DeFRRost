@@ -44,13 +44,29 @@ bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait
 	return false;
 }
 
+enum bgp_gr_distance bgp_gr_distance(const struct bgp_gr_distance_facts *facts)
+{
+	if (facts->external)
+		return facts->multihop_configured ? BGP_GR_MULTIHOP : BGP_GR_DIRECT;
+	if (facts->session_known)
+		return facts->session_direct ? BGP_GR_DIRECT : BGP_GR_MULTIHOP;
+	return BGP_GR_DISTANCE_UNKNOWN;
+}
+
 enum bgp_gr_wait_end bgp_gr_wait_end(bool first_tier_over, const struct bgp_gr_awaited *awaited)
 {
-	if (!awaited->direct && !awaited->multihop)
+	if (!awaited->direct && !awaited->unknown && !awaited->multihop)
 		return BGP_GR_WAIT_ENDS;
 	if (first_tier_over || awaited->direct)
 		return BGP_GR_WAIT_GOES_ON;
+	if (awaited->unknown && !awaited->heard)
+		return BGP_GR_WAIT_GOES_ON;
 	return BGP_GR_FIRST_TIER_ENDS;
+}
+
+bool bgp_gr_timer_gives_up(bool second_tier, bool session_seen, enum bgp_gr_distance distance)
+{
+	return second_tier || !session_seen || distance == BGP_GR_DIRECT;
 }
 
 /*

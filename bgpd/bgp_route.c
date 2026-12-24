@@ -4906,7 +4906,7 @@ bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opene
 	if (opener == BGP_GR_OPENER_EVPN_ROLE) {
 		const struct bgp_gr_awaited awaited = bgp_gr_awaited(bgp, afi, safi);
 
-		wait.owing = awaited.direct || awaited.multihop;
+		wait.owing = bgp_gr_wait_end(true, &awaited) == BGP_GR_WAIT_GOES_ON;
 		wait.unsaid = gr_info->zebra_word.state != BGP_GR_WORD_NONE;
 		wait.imports_wait = bgp_gr_evpn_imports_wait();
 	}
@@ -5004,10 +5004,12 @@ static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool ins
 	if (gr_info->select_defer_over)
 		bgp_gr_timer_cancel(&gr_info->t_select_deferral);
 
-	/* the first tier can end by its timer: is a multihop neighbor left? */
+	/* the first tier can end by its timer: who is left is waited for in the second */
 	if (gr_info->select_defer_over && !gr_info->select_defer_tier2_required &&
 	    !gr_info->select_defer_over_tier2) {
-		if (bgp_gr_awaited(bgp, afi, safi).multihop)
+		const struct bgp_gr_awaited left = bgp_gr_awaited(bgp, afi, safi);
+
+		if (bgp_gr_wait_end(true, &left) == BGP_GR_WAIT_GOES_ON)
 			bgp_start_tier2_deferral_timer(bgp, afi, safi);
 		else
 			gr_info->select_defer_over_tier2 = true;

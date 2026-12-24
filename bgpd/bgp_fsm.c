@@ -99,7 +99,7 @@ static void bgp_holdtime_timer(struct event *event);
 static void bgp_delayopen_timer(struct event *event);
 static void bgp_graceful_deferral_timer_expire(struct event *event);
 static void bgp_gr_fib_install_timer_expire(struct event *event);
-static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool multihop);
+static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool second);
 
 bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
 {
@@ -1604,35 +1604,53 @@ static bool bgp_gr_peer_awaited(const struct peer *peer, afi_t afi, safi_t safi)
 	       CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
 }
 
+/* One with disable-connected-check counts as direct: its session depends on no route. */
+static enum bgp_gr_distance bgp_gr_peer_distance(const struct peer *peer)
+{
+	const struct bgp_gr_distance_facts facts = {
+		.external = peer->sort != BGP_PEER_IBGP,
+		.multihop_configured = is_ebgp_multihop_configured(peer),
+		.session_known = peer->nexthop.ifp || peer_established(peer->connection),
+		.session_direct = peer->nexthop.shared_network,
+	};
+
+	return bgp_gr_distance(&facts);
+}
+
 /*
  * For whom a table still waits. The session of a multihop neighbor can depend
- * on routes of the others, so it has a tier of its own behind theirs. One with
- * disable-connected-check counts as directly connected: its session depends on
- * no route.
+ * on routes of the others, so it has a tier of its own behind theirs.
  */
 struct bgp_gr_awaited bgp_gr_awaited(const struct bgp *bgp, afi_t afi, safi_t safi)
 {
+	static const char *const says[] = {
+		[BGP_GR_DIRECT] = "directly connected",
+		[BGP_GR_DISTANCE_UNKNOWN] = "not yet connected",
+		[BGP_GR_MULTIHOP] = "multihop",
+	};
 	struct bgp_gr_awaited awaited = {};
 	const struct listnode *node;
 	struct peer *peer;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-		bool multihop;
+		enum bgp_gr_distance distance;
 
-		if (!bgp_gr_peer_awaited(peer, afi, safi))
+		if (!bgp_gr_peer_awaited(peer, afi, safi)) {
+			awaited.heard |= peer_is_config_node(peer) &&
+					 !CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) &&
+					 peer_established(peer->connection);
 			continue;
-		multihop = PEER_IS_MULTIHOP(peer);
-		if (multihop)
-			awaited.multihop = true;
-		else
-			awaited.direct = true;
+		}
+		distance = bgp_gr_peer_distance(peer);
+		awaited.direct |= distance == BGP_GR_DIRECT;
+		awaited.unknown |= distance == BGP_GR_DISTANCE_UNKNOWN;
+		awaited.multihop |= distance == BGP_GR_MULTIHOP;
 
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug(".... EOR still awaited from %s peer %s for %s",
-				   multihop ? "multihop" : "directly connected", peer->host,
-				   get_afi_safi_str(afi, safi, false));
+			zlog_debug(".... EOR still awaited from %s peer %s for %s", says[distance],
+				   peer->host, get_afi_safi_str(afi, safi, false));
 		frrtrace(5, frr_bgp, gr_eor_peer, bgp->name_pretty, afi, safi, peer->host,
-			 multihop ? 3 : 5);
+			 distance == BGP_GR_DIRECT ? 5 : 3);
 	}
 
 	return awaited;
@@ -1642,13 +1660,15 @@ struct bgp_gr_awaited bgp_gr_awaited(const struct bgp *bgp, afi_t afi, safi_t sa
  * The timer of a tier has expired: the neighbors it stood for are given up. One
  * whose session comes up later is waited for again, if the table still waits.
  */
-static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool multihop)
+static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool second)
 {
 	struct listnode *node;
 	struct peer *peer;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
-		if (bgp_gr_peer_awaited(peer, afi, safi) && (multihop || !PEER_IS_MULTIHOP(peer)))
+		if (bgp_gr_peer_awaited(peer, afi, safi) &&
+		    bgp_gr_timer_gives_up(second, bgp->gr_select_defer_evaluated,
+					  bgp_gr_peer_distance(peer)))
 			UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
 }
 
