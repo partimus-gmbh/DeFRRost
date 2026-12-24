@@ -18,11 +18,13 @@ fdbx.py, whose bridge, requests and barriers this one uses. The steps:
   static, sticky, ext, notify and inactive. The activity attribute is in the
   request unless MARKS has "bare".
 - delete PORT [VLAN]: the delete that names PORT.
+- own [VLAN], disown [VLAN]: the put and the delete of the bridge's own entry.
 - speak HOST: a frame from M on the host end of a port.
 - talk HOST SECONDS: one each quarter of a second.
 - silent: nothing until the kernel tells something about M, ten seconds at
   most.
 - goes: where a frame for M from a third port arrives, of h1 and h2.
+- up: whether a frame for M from a third port arrives on the bridge itself.
 - cmd COMMAND.
 
 VLAN is 100, and 0 is a request without a VLAN.
@@ -59,7 +61,8 @@ def text(r):
 
 class Row(fdbx.Harness):
     def request(self, typ, fl, name, state=0, flags=0, vlan=fdbx.VLAN, more=b""):
-        body = fdbx.ndmsg(fdbx.port(name), state, fdbx.NTF_MASTER | flags)
+        flags |= fdbx.NTF_SELF if name == "br0" else fdbx.NTF_MASTER
+        body = fdbx.ndmsg(fdbx.port(name), state, flags)
         body += fdbx.attr(fdbx.NDA_LLADDR, fdbx.macb(fdbx.M))
         if vlan:
             body += fdbx.attr(fdbx.NDA_VLAN, struct.pack("H", vlan))
@@ -76,6 +79,11 @@ class Row(fdbx.Harness):
             more = fdbx.attr(fdbx.NDA_FDB_EXT_ATTRS | 0x8000, nest)
         fl = fdbx.NLM_F_CREATE | fdbx.NLM_F_REPLACE
         return self.request(fdbx.RTM_NEWNEIGH, fl, name, state, flags, vlan, more)
+
+    def own(self, vlan=fdbx.VLAN):
+        fl = fdbx.NLM_F_CREATE | fdbx.NLM_F_REPLACE
+        state = fdbx.NUD_PERMANENT
+        return self.request(fdbx.RTM_NEWNEIGH, fl, "br0", state, vlan=vlan)
 
     def talk(self, host, seconds):
         got = []
@@ -95,11 +103,11 @@ class Row(fdbx.Harness):
                 return got
         raise RuntimeError("nothing told about M")
 
-    def goes(self):
-        """A frame for M and a broadcast behind it: the broadcast is on both
-        ports, so what came before it is all there is."""
+    def goes(self, names=("h1", "h2")):
+        """A frame for M and a broadcast behind it: the broadcast is on each
+        of names, so what came before it is all there is."""
         ears = {}
-        for name in ("h1", "h2"):
+        for name in names:
             ears[name] = socket.socket(
                 socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x88B5)
             )
@@ -129,6 +137,12 @@ class Row(fdbx.Harness):
             out["errno"] = self.request(
                 fdbx.RTM_DELNEIGH, 0, args[0], vlan=(args[1:] or [fdbx.VLAN])[0]
             )
+        elif verb == "own":
+            out["errno"] = self.own(*args)
+        elif verb == "disown":
+            out["errno"] = self.request(
+                fdbx.RTM_DELNEIGH, 0, "br0", vlan=(args or [fdbx.VLAN])[0]
+            )
         elif verb == "speak":
             told = self.learn(fdbx.M, args[0])["ntf"]
         elif verb == "talk":
@@ -137,6 +151,8 @@ class Row(fdbx.Harness):
             told = self.silent()
         elif verb == "goes":
             out["goes"] = self.goes()
+        elif verb == "up":
+            out["goes"] = self.goes(("br0",))
         elif verb == "cmd":
             rc, err = fdbx.sh(args[0])
             if rc:
