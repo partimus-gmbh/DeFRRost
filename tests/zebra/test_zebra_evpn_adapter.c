@@ -127,9 +127,10 @@ static void devs_make(struct devs *d, ifindex_t br_index, ifindex_t vx_index, vn
 	d->vx_zif.zif_type = ZEBRA_IF_VXLAN;
 	d->vx_zif.l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	d->vx_zif.l2info.vxl.vni_info.vni.vni = vni;
-	d->vx_zif.l2info.vxl.vni_info.vni.access_vlan = vid;
 	zebra_l2_port_bridge_set(&d->vx_zif, &d->br);
 	d->vx_zif.brslave_info.bridge_ifindex = br_index;
+	/* told behind the bridge, which has no VLAN table here: no domain has the device */
+	d->vx_zif.l2info.vxl.vni_info.vni.access_vlan = vid;
 }
 
 static bool tuple_is(const struct zevpn_tuple *t, ifindex_t br, vlanid_t vid, ifindex_t vx,
@@ -532,8 +533,8 @@ static void access_bd_released_by_instance(void)
 	if_delete(&br);
 
 	br = bridge_new();
-	vx = vxlan_new(7103, 12, br);
 	zevpn = zebra_evpn_add(7103);
+	vx = vxlan_new(7103, 12, br);
 	zebra_evpn_vl_vxl_ref(12, 7103, vx->info);
 	gone = (uintptr_t)zevpn;
 	ok = acc_bd_names(gone);

@@ -12,7 +12,8 @@ over the device under its new name.
 pe1 and pe2 are one iBGP session apart, the VNIs 100 and 300 are on both, each
 with a host. pe2 has a VXLAN device for each. pe1 has one for VNI 100 in br100,
 and a single one, svd, for VNI 300 in the bridge brs, which has VLANs. VLAN 30
-of brs has the SVI vlan30 and the bond hostbond1, a segment with its host.
+of brs has the SVI vlan30 and the bond hostbond1, a segment with its host. VLAN
+40 of brs is the L3VNI 400 of the VRF tenant, with the SVI vlan40.
 
 One device of pe1 after the other is renamed and gets its name back. The last
 one has the BGP session: how long is it away?
@@ -85,7 +86,8 @@ def bridge_with_device(pe, vni):
 
 
 def bridge_with_vlans(pe):
-    "brs with svd for VNI 300 in VLAN 30, its SVI, and hostbond1 with the host."
+    """brs with svd for VNI 300 in VLAN 30, its SVI, and hostbond1 with the host,
+    and for the L3VNI 400 in VLAN 40, with its SVI in tenant."""
     run(
         pe,
         "ip link add brs type bridge vlan_filtering 1 vlan_default_pvid 0",
@@ -107,6 +109,13 @@ def bridge_with_vlans(pe):
         "bridge vlan add vid 30 dev hostbond1 pvid untagged",
         "ip link set hostbond1 up",
         "bridge fdb add %s dev hostbond1 master static vlan 30" % host("pe1", 300),
+        "ip link add tenant type vrf table 1000",
+        "ip link set tenant up",
+        "bridge vlan add vid 40 dev svd",
+        "bridge vlan add vid 40 dev svd tunnel_info id 400",
+        "bridge vlan add vid 40 dev brs self",
+        "ip link add link brs name vlan40 type vlan id 40",
+        "ip link set vlan40 master tenant addrgenmode none up",
     )
 
 
@@ -152,6 +161,23 @@ def show(router, command):
 
 def index_of(router, dev):
     return int(router.cmd_raises("cat /sys/class/net/%s/ifindex" % dev))
+
+
+def host_speaks(pe1, bond):
+    """A frame of the host behind the bond: the end and the start of a segment
+    take the hosts of the port out of the bridge too, to be learned again."""
+    mac = host("pe1", 300)
+    rows = json.loads(pe1.cmd_raises("bridge -j fdb show dev %s" % bond))
+    if not any(row["mac"] == mac for row in rows):
+        run(pe1, "bridge fdb add %s dev %s master static vlan 30" % (mac, bond))
+
+
+def l3vni(pe1, state, svi, device):
+    "None, or what is wrong with the L3VNI 400."
+    got = show(pe1, "evpn vni 400")
+    wanted = {"state": state, "sviIntf": svi, "vxlanIntf": device}
+    has = {key: got.get(key) for key in wanted}
+    return None if has == wanted else "VNI 400 at pe1: %s, not %s" % (got, wanted)
 
 
 def right(tgen, names):
@@ -228,7 +254,20 @@ def right(tgen, names):
             return "member1: %s" % member
         return None
 
-    return lambda: devices() or told() or kernel() or segment()
+    def domains():
+        "The VLANs of brs: the VXLAN device and the bond are in them."
+        rows = show(pe1, "evpn access-vlan detail")
+        for vlan, vni, members in ((30, 300, [names["bond"]]), (40, None, [])):
+            has = [
+                (r.get("vxlanIf"), r.get("vni"), [m["ifName"] for m in r["members"]])
+                for r in rows
+                if r["vlan"] == vlan
+            ]
+            if has != [(names["single"], vni, members)]:
+                return "VLAN %d at pe1: %s" % (vlan, has)
+        return l3vni(pe1, "Up", "vlan40", names["single"])
+
+    return lambda: devices() or told() or kernel() or segment() or domains()
 
 
 def test_at_the_start(tgen):
@@ -243,10 +282,28 @@ def test_renamed(tgen, role):
     expect(tgen, right(tgen, NAMES), "before")
     name = NAMES[role]
     other = "hostbond2" if role == "bond" else name + "x"
+    names = dict(NAMES, **{role: other})
+
+    def settled(names):
+        "The check of the names, the bond has another segment with each of its own."
+        check = right(tgen, names)
+        if role != "bond":
+            return check
+        return lambda: host_speaks(pe1, names["bond"]) or check()
+
     run(pe1, "ip link set dev %s name %s" % (name, other))
-    expect(tgen, right(tgen, dict(NAMES, **{role: other})), "renamed")
-    run(pe1, "ip link set dev %s name %s" % (other, name))
-    expect(tgen, right(tgen, NAMES), "renamed back")
+    try:
+        expect(tgen, settled(names), "renamed")
+        if role in ("vlan-bridge", "single"):
+            # the SVI finds its VNI by the VLAN of the bridge
+            run(pe1, "ip link set vlan40 down")
+            expect(tgen, lambda: l3vni(pe1, "Down", "None", names["single"]), "down")
+            run(pe1, "ip link set vlan40 up")
+            expect(tgen, right(tgen, names), "up again")
+    finally:
+        # the cases behind this one start with the names they know
+        run(pe1, "ip link set dev %s name %s" % (other, name))
+    expect(tgen, settled(NAMES), "renamed back")
 
 
 def test_session_over_a_renamed_device(tgen):
