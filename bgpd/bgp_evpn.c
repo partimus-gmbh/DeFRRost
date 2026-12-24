@@ -7493,6 +7493,8 @@ void bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
  */
 int bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
+	if (!evpn_bd_is_live(vpn))
+		return 0;
 	/* held, the release acts under the final RTs */
 	if (bgp_evpn_hold_note(bgp, vpn, BGP_EVPN_HOLD_VNI_INSTALL))
 		return 0;
