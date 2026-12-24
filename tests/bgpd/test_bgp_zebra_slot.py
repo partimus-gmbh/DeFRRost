@@ -12,6 +12,8 @@ class TestBgpZebraSlot(frrtest.TestMultiOut):
 # the cases of test_bgp_zebra_slot.c, in the order it runs them
 CASES = [
     "the slot after a change",
+    "two numbers of a table",
+    "zebra's answer for a table",
     "one MAC",
     "one MAC, this node wins a tie",
     "an address with two MACs",

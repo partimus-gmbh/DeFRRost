@@ -2067,20 +2067,17 @@ static enum zclient_send_status bgp_zebra_announce_serve_evpn(struct bgp_bp_inst
 	struct bgp *bgp = bgp_dest_table(dest)->bgp;
 	const struct prefix_evpn *p = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
 	struct bgp_path_info *best = bgp_dest_selected(dest);
-	struct bgp_path_info *told = inode->path;
 	bool own_now = best && best->sub_type != BGP_ROUTE_IMPORTED &&
 		       !CHECK_FLAG(best->flags, BGP_PATH_REMOVED);
 	bool install = inode->slot.word == BGP_ZEBRA_WORD_INSTALL;
 
 	/* a path that changed again after it took the row is told once */
 	if (bgp_zebra_slot_tells_first(&inode->slot, own_now) &&
-	    !(install && inode->first == inode->path)) {
+	    !(install && inode->first == inode->path))
 		evpn_zebra_install(bgp, inode->vpn, p, inode->first);
-		told = inode->first;
-	}
 	if (install)
 		return evpn_zebra_install(bgp, inode->vpn, p, inode->path);
-	return evpn_zebra_uninstall(bgp, inode->vpn, p, told, false);
+	return evpn_zebra_uninstall(bgp, inode->vpn, p, inode->path, false);
 }
 
 static enum zclient_send_status bgp_zebra_announce_serve(struct bgp_bp_install_node *inode)
@@ -2181,6 +2178,39 @@ void bgp_zebra_update_fib_install_pending(struct bgp_dest *dest, struct bgp *bgp
 	}
 }
 
+/* The number of the table of bgp's VRF in zebra, 0 if it is not known. */
+static uint32_t bgp_zebra_vrf_table(const struct bgp *bgp)
+{
+	const struct vrf *vrf = vrf_lookup_by_id(bgp->vrf_id);
+
+	return vrf ? vrf->data.l.table_id : 0;
+}
+
+/* Whether zebra's answer about dest's route in table is about what bgpd asks for now. */
+static bool bgp_zebra_dest_answer_counts(const struct bgp_dest *dest, const struct bgp *bgp,
+					 uint32_t table, bool installed)
+{
+	enum bgp_zebra_word word = dest->za_told ? BGP_ZEBRA_WORD_INSTALL : BGP_ZEBRA_WORD_WITHDRAW;
+	const struct bgp_path_info *selected = bgp_dest_selected(dest);
+	uint32_t vrf_table = bgp_zebra_vrf_table(bgp);
+	uint32_t asked = dest->za_table;
+
+	if (dest->za_inode) {
+		/* a change that waits in the queue is newer than what zebra was told */
+		word = dest->za_inode->slot.word;
+		if (word == BGP_ZEBRA_WORD_INSTALL)
+			asked = dest->za_inode->path->attr->rmap_table_id;
+	} else if (installed && selected &&
+		   !bgp_zebra_same_table(selected->attr->rmap_table_id, asked, vrf_table)) {
+		/*
+		 * The selected path got another table and waits for the
+		 * selection: "installed" would advertise it as it is now.
+		 */
+		return false;
+	}
+	return bgp_zebra_answer_counts(word, asked, vrf_table, table, installed);
+}
+
 /*
  * Whether pi, a peer's route of a host, takes a row of zebra from this node:
  * a route of this node for the host is there, one that goes for pi included.
@@ -2228,9 +2258,16 @@ void bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *info, 
 			 * the route to peers since they have a path toward us
 			 * As such let's just let normal mechanisms fly
 			 *
+			 * That was in the table zebra was told last: a route
+			 * that goes to another one is not installed there yet.
+			 *
 			 * EVPN routes and flowspec rules do not wait: zebra
 			 * sends no answer for them that would end it.
 			 */
+			if (CHECK_FLAG(dest->flags, BGP_NODE_FIB_INSTALLED) &&
+			    !bgp_zebra_same_table(dest->za_table, info->attr->rmap_table_id,
+						  bgp_zebra_vrf_table(bgp)))
+				UNSET_FLAG(dest->flags, BGP_NODE_FIB_INSTALLED);
 			if (!CHECK_FLAG(dest->flags, BGP_NODE_FIB_INSTALLED)) {
 				bgp_dest_increment_gr_fib_install_pending_count(dest);
 				SET_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING);
@@ -3140,6 +3177,13 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 	frrtrace(3, frr_bgp, bgp_zebra_route_notify_owner, note, dest, &p);
 	if (bgp_debug_zebra(&p))
 		dv = bgp_dest_debug_vrf(dest);
+	if (note != ZAPI_ROUTE_REMOVE_FAIL &&
+	    !bgp_zebra_dest_answer_counts(dest, bgp, table_id, note == ZAPI_ROUTE_INSTALLED)) {
+		if (bgp_debug_zebra(&p))
+			zlog_debug("route (%s:%u:%u)%pBD: answer %u for table %u is not about the route it has now",
+				   dv.name, dv.id, dv.table_id, dest, note, table_id);
+		return 0;
+	}
 	switch (note) {
 	case ZAPI_ROUTE_INSTALLED:
 		new_select = NULL;
