@@ -15,6 +15,7 @@ for case in [
     "an EVPN instance that does not restart holds no table",
     "an EVPN wait still to open holds the tables with an L3VNI",
     "an EVPN instance in helper mode holds no table",
+    "an unopened table with a neighbor to wait for can still open",
     "a table done while the EVPN wait is open is not complete",
     "the end of the EVPN wait completes the tables it held",
     "the end of the EVPN wait leaves a table whose own wait is open",

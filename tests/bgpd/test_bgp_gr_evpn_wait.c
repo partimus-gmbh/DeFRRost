@@ -1891,6 +1891,52 @@ static void tables_end_in_every_order(void)
 	evpn.select_defer_time = red.select_defer_time = 3600;
 }
 
+/*
+ * The sessions of an instance can come up before the load of the files ends. The
+ * neighbor of the EVPN table is behind the others, and has none yet.
+ */
+static void a_session_in_front_of_the_load(void)
+{
+	afi_t afi;
+	safi_t safi;
+
+	begin("an unopened table with a neighbor to wait for can still open");
+	reset();
+	UNSET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
+	event_add_timer(master, window_ends, NULL, 3600, &evpn.t_startup);
+	XFREE(MTYPE_TMP, blue_neighbor.host);
+	memset(&blue_neighbor, 0, sizeof(blue_neighbor));
+	table_neighbor(&blue_neighbor, &blue_connection, true);
+	blue_neighbor.bgp = &evpn;
+	blue_neighbor.afc[AFI_IP][SAFI_UNICAST] = 0;
+	blue_neighbor.afc[AFI_L2VPN][SAFI_EVPN] = 1;
+	SET_FLAG(blue_neighbor.af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_GR_WAIT_EOR);
+	listnode_add(evpn.peer, &blue_neighbor);
+	bgp_gr_peerless_start(&red);
+
+	/* a near neighbor with IPv4 alone comes up, and sends End-of-RIB */
+	(void)bgp_gr_wait_open(&evpn, AFI_IP, SAFI_UNICAST, BGP_GR_OPENER_NEIGHBOR, true);
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		if (afi != AFI_IP || safi != SAFI_UNICAST)
+			bgp_gr_check_path_select(&evpn, afi, safi);
+	bgp_gr_check_path_select(&evpn, AFI_IP, SAFI_UNICAST);
+	words_go();
+	due("the wait for EVPN can open", bgp_gr_wait_can_open(&evpn), true);
+	due("it ended", bgp_gr_evpn_wait_ended(), false);
+	due("RED IPv4 complete in front of it", completed(&red, AFI_IP, SAFI_UNICAST), false);
+
+	/* over the routes of that one the other session comes up */
+	due("it opens with the session",
+	    bgp_gr_wait_open(&evpn, AFI_L2VPN, SAFI_EVPN, BGP_GR_OPENER_NEIGHBOR, true), true);
+	bgp_gr_end_of_rib_received(&blue_neighbor, AFI_L2VPN, SAFI_EVPN);
+	words_go();
+	due("it ended with End-of-RIB", bgp_gr_evpn_wait_ended(), true);
+	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), true);
+	event_cancel(&evpn.t_startup);
+	list_delete_all_node(evpn.peer);
+	end();
+}
+
 int main(void)
 {
 	/* a case that never ends or aborts leaves the lines in front of it */
@@ -1937,6 +1983,8 @@ int main(void)
 	due("RED IPv4 waits", bgp_gr_waits_for_evpn(&red, AFI_IP, SAFI_UNICAST), false);
 	evpn.global_gr_present_state = GLOBAL_GR;
 	end();
+
+	a_session_in_front_of_the_load();
 
 	begin("a table done while the EVPN wait is open is not complete");
 	reset();
