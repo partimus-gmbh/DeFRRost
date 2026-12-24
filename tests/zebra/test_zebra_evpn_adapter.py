@@ -19,7 +19,6 @@ CASES = [
     "mark: greater after a detach and reattach, a VLAN changed and back, a VLAN unmapped and mapped again",
     "pull: EVPN off answers its gap whatever instance exists, a VNI without one answers no instance",
     "mark: the setter of the EVPN VRF takes a value only when the selection changes, also undone",
-    "install: without a VXLAN device -1, after the frozen-MAC decision",
     "access BD: an instance whose device left its bridge and was deleted is named by none",
     "access BD: an instance without a device ended by its destructor is named by none",
     "cost: 4000 instances named by 4000 access BDs end within 5 s",

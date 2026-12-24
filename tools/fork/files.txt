@@ -531,6 +531,7 @@ tests/vrrpd/test_vrrp_vrid.c
 tests/vtysh/test_vtysh_deliver.c
 tests/vtysh/test_vtysh_load.c
 tests/zebra/test_dvni_src.c
+tests/zebra/test_evpn_fdb_answer.h
 tests/zebra/test_evpn_fdb_br.c
 tests/zebra/test_evpn_fdb_dev.c
 tests/zebra/test_evpn_fdb_turns.c
@@ -598,6 +599,7 @@ tests/zebra/test_zebra_route_device.c
 tests/zebra/test_zebra_route_device.h
 tests/zebra/test_zebra_router_rules.c
 tests/zebra/test_zebra_services_commit.c
+tests/zebra/test_zebra_services_entry.c
 tests/zebra/test_zebra_services_resolve.c
 tests/zebra/test_zebra_services_rules.c
 tests/zebra/test_zebra_tables.c
