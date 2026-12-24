@@ -445,9 +445,7 @@ def red_waits_for_evpn(tgen, logs, opened=True):
     if opened:
         expect(logs["bgpd"].has(timer), "the EVPN wait does not open", count=30)
     r2_end_of_rib(r2, "RED", True)
-    expect(
-        logs["bgpd"].has(SKIPPED), "RED does not wait for the EVPN wait", count=30
-    )
+    expect(logs["bgpd"].has(SKIPPED), "RED does not wait for the EVPN wait", count=30)
     result = deferred_in(r1, "RED", NET_RED)()
     assert result is None, "while RED waits: %s" % result
     if not opened:
