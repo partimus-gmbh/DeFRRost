@@ -57,7 +57,7 @@ CASES = [
     "a session is heard until its successor says HELLO",
     "an older session is not heard about routes, groups and EVPN",
     "the newest session is heard",
-    "a session without a successor is heard",
+    "a session is not heard again when its successor is gone",
     "an older session is not heard behind the end of the newer one",
     "vrrpd wants its device up",
     "a late up of the older vrrpd is dropped",

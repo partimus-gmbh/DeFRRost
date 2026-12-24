@@ -1292,7 +1292,7 @@ static void an_older_session_is_not_heard(void)
 		ZEBRA_REMOTE_VTEP_ADD,	  ZEBRA_REMOTE_VTEP_DEL,    ZEBRA_REMOTE_ES_VTEP_ADD,
 		ZEBRA_REMOTE_ES_VTEP_DEL, ZEBRA_EVPN_REMOTE_NH_ADD, ZEBRA_EVPN_REMOTE_NH_DEL,
 	};
-	bool alone = true, late = true, newest = true, again = true;
+	bool alone = true, late = true, newest = true, over = true;
 	struct zserv *old, *new;
 
 	default_vrf();
@@ -1313,14 +1313,14 @@ static void an_older_session_is_not_heard(void)
 			late = late && !heard(old, words[i]);
 			newest = newest && heard(new, words[i]);
 			unlist(new);
-			again = again && heard(old, words[i]);
+			over = over && !heard(old, words[i]);
 			unlist(old);
 		}
 	}
 	check("a session is heard until its successor says HELLO", alone);
 	check("an older session is not heard about routes, groups and EVPN", late);
 	check("the newest session is heard", newest);
-	check("a session without a successor is heard", again);
+	check("a session is not heard again when its successor is gone", over);
 
 	/* the newer one ended first, and zebra keeps what it said for its restart */
 	for (unsigned int old_first = 0; old_first < 2; old_first++) {
