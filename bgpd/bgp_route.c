@@ -7690,6 +7690,9 @@ static void bgp_announce_route_timer_expired(struct event *t)
 		return;
 
 	peer_af_announce_route(paf, 1);
+	/* End-of-RIB can have waited for this (bgp_eor_due()) */
+	if (PAF_SUBGRP(paf))
+		subgroup_trigger_write(PAF_SUBGRP(paf));
 
 	/* Notify BGP conditional advertisement scanner percess */
 	peer->advmap_config_change[paf->afi][paf->safi] = true;

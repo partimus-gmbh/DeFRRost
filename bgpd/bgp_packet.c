@@ -415,7 +415,9 @@ static bool bgp_updates_held(const struct peer *peer, afi_t afi, safi_t safi)
 
 /*
  * Whether End-of-RIB goes now, with no packet left. While the coalesce timer of
- * the subgroup runs, its routes are not there yet.
+ * the subgroup runs, or the whole table is still to be announced to it, its
+ * routes are not there yet. That announcement asks again, also when it finds
+ * nothing to send.
  */
 static bool bgp_eor_due(struct peer_af *paf)
 {
@@ -423,7 +425,8 @@ static bool bgp_eor_due(struct peer_af *paf)
 	afi_t afi = paf->afi;
 	safi_t safi = paf->safi;
 
-	return !event_is_scheduled(PAF_SUBGRP(paf)->t_coalesce) && peer->afc_nego[afi][safi] &&
+	return !event_is_scheduled(PAF_SUBGRP(paf)->t_coalesce) &&
+	       !event_is_scheduled(paf->t_announce_route) && peer->afc_nego[afi][safi] &&
 	       peer->synctime && !CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EOR_SEND) &&
 	       advertise_list_is_empty(PAF_SUBGRP(paf)) && BGP_SEND_EOR(peer->bgp, afi, safi);
 }
