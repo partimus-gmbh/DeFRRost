@@ -252,4 +252,16 @@ for case in (
     "its segment is not local again:",
 ):
     TestBgpEvpnTenantImport.okfail(case)
+for case in (
+    "the default VRF a tenant: the copy in the bridge domain has no group:",
+    "the default VRF a tenant, the groups off: nothing waits in the bridge domain:",
+    "the default VRF a tenant, the groups on: nothing waits in the bridge domain:",
+):
+    TestBgpEvpnTenantImport.okfail(case)
+for family in FAMILIES:
+    for case in (
+        "a route for the VPN table has no copy",
+        "nor when the tenant asks again",
+    ):
+        TestBgpEvpnTenantImport.okfail("no default instance, %s: %s:" % (family, case))
 TestBgpEvpnTenantImport.onesimple("end.")

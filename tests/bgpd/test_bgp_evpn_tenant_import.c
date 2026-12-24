@@ -79,9 +79,11 @@
 
 #define RED_ID	   10
 #define BLUE_ID	   11
+#define UNDER_ID   12
 #define L2VNI	   100
 #define L3VNI	   4000
 #define BLUE_L3VNI 4001
+#define BASE_L3VNI 4002
 #define NEIGHBOR   "192.0.2.2"
 #define OTHER_VTEP "192.0.2.3"
 #define POLICY	   "IMPORT"
@@ -1958,6 +1960,80 @@ static void segment_told_cases(void)
 	withdraw(&carrier);
 }
 
+/*
+ * The bridge domain in the VRF of the EVPN instance: the tables of the bridge
+ * domain and of the tenant are of one instance. The copy of a host in the
+ * bridge domain is no route of the tenant and has no group.
+ */
+static void default_tenant_cases(void)
+{
+	const struct route carrier = { &usable[0], 228 };
+	struct form f = usable[0];
+	const struct route host = { &f, 229 };
+	const struct bgp_evpn_es *es;
+	struct bgp_path_info *copy;
+	esi_t esi;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:0d", &esi);
+	f.esi = &esi;
+	given("bd100 in the default VRF", bd100->bgp_vrf == base);
+	receive(&carrier);
+	ad_route_set(&esi, &carrier, true);
+	receive(&host);
+	drain_all();
+	es = bgp_evpn_es_find(&esi);
+	given("the segment in the default VRF", es && listcount(es->es_vrf_list) == 1);
+	copy = copy_in_domain(&host);
+	given("the copy in the bridge domain", !!copy);
+	check("the default VRF a tenant: the copy in the bridge domain has no group",
+	      bgp_evpn_path_answers_group(copy, NULL) == BGP_EVPN_ES_GROUP_NONE);
+	bgp_evpn_mh_use_l3nhg_change(false);
+	check("the default VRF a tenant, the groups off: nothing waits in the bridge domain",
+	      !bgp_path_dest_selections_pending());
+	bgp_evpn_mh_use_l3nhg_change(true);
+	check("the default VRF a tenant, the groups on: nothing waits in the bridge domain",
+	      !bgp_path_dest_selections_pending());
+	withdraw(&host);
+	ad_route_set(&esi, &carrier, false);
+	withdraw(&carrier);
+}
+
+/*
+ * EVPN in an underlay VRF and no BGP in the default VRF: an IP prefix route
+ * without an encapsulation belongs in the VPN table, and there is none. The
+ * tenant does not take it instead.
+ */
+static void no_default_instance_cases(void)
+{
+	static const struct form form = { .name = "for the VPN table",
+					  .prefix_route = true,
+					  .l3label = L3VNI,
+					  .rmac = &peer_rmac,
+					  .encaps = NO_ENCAP };
+	char name[200];
+
+	given("no default instance", !bgp_get_default());
+	for (int v6 = 0; v6 < FAMILIES; v6++) {
+		const char *family = v6 ? "IPv6" : "IPv4";
+		const struct route r = { &form, 230, v6 };
+
+		receive(&r);
+		drain_all();
+		given("the route received", !!received(&r));
+		snprintfrr(name, sizeof(name),
+			   "no default instance, %s: a route for the VPN table has no copy",
+			   family);
+		check(name, answer_is(&r, EVPN_VRF_IMPORT_VPN_ROUTE, false) && !copy_in(red, &r) &&
+				    !copy_in(blue, &r));
+		red_asks_again();
+		snprintfrr(name, sizeof(name),
+			   "no default instance, %s: nor when the tenant asks again", family);
+		check(name, answer_is(&r, EVPN_VRF_IMPORT_VPN_ROUTE, false) && !copy_in(red, &r));
+		withdraw(&r);
+		given("the route withdrawn", !received(&r));
+	}
+}
+
 /* How many members the groups in zebra have, with one of them at most. */
 static size_t told_members(void)
 {
@@ -2243,18 +2319,30 @@ static void segment_number_cases(void)
 	bgp_zclient->sock = -1;
 }
 
-static void start(void)
+/* What the VRFs are for. */
+struct setup {
+	/* the VRF of the EVPN instance, its type, its linux-vrf statement and its L3VPN */
+	const char *underlay;
+	const char *type;
+	const char *device;
+	const char *l3vpn;
+	/* the VRF of bd100 */
+	const char *tenant;
+	vrf_id_t tenant_id;
+};
+
+static void start(const struct setup *setup)
 {
 	static const char tree[] =
 		"{\"frr-services:services\":{\"domain\":[{"
-		"\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{"
+		"\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{\"vxlan\":{"
 		"}}}],\"vpls\":[{"
-		"\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
+		"\"name\":\"bd100\",\"vrf\":\"%s\",\"domain\":[{"
 		"\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]},\"frr-vrf:vrf\":[{"
-		"\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+		"\"name\":\"%s\",%s\"type\":\"%s\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{"
 		"\"address\":\"" NEIGHBOR "\",\"remote-as\":65001,\"address-family\":{"
-		"\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{"
+		"\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}%s},{"
 		"\"name\":\"RED\",\"linux-vrf\":\"RED\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001},\"frr-services:l3vpn\":{"
 		"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4000," IMPORT_RT "}}]}},{"
@@ -2264,23 +2352,28 @@ static void start(void)
 	struct in_addr mcast = {};
 	struct ipaddr vtep;
 	union sockunion su;
+	char json[4096];
 
 	vrf_enable(vrf_get(RED_ID, "RED"));
 	vrf_enable(vrf_get(BLUE_ID, "BLUE"));
-	if (!model_committed(tree)) {
+	snprintfrr(json, sizeof(json), tree, setup->underlay, setup->tenant, setup->underlay,
+		   setup->device, setup->type, setup->l3vpn);
+	if (!model_committed(json)) {
 		printf("refused: %s\n", model_refusal());
 		exit(2);
 	}
-	base = bgp_get_default();
+	base = bgp_get_evpn();
 	red = bgp_lookup_by_vrf_id(RED_ID);
 	blue = bgp_lookup_by_vrf_id(BLUE_ID);
 	given("the instances", base && red && blue);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(base, L2VNI, &vtep, RED_ID, mcast, 1100);
+	bgp_model_evpn_vni_add(base, L2VNI, &vtep, setup->tenant_id, mcast, 1100);
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	l3vni_add(L3VNI, RED_ID);
 	l3vni_add(BLUE_L3VNI, BLUE_ID);
+	if (*setup->l3vpn)
+		l3vni_add(BASE_L3VNI, VRF_DEFAULT);
 	given("the tenants hold their L3VNIs", red->l3vni == L3VNI && blue->l3vni == BLUE_L3VNI);
 
 	str2sockunion(NEIGHBOR, &su);
@@ -2295,27 +2388,51 @@ static void start(void)
 	str_to_esi("03:00:00:5e:00:53:00:00:00:08", &far_esi);
 }
 
+static void vrf_end(const char *name)
+{
+	struct vrf *vrf = vrf_lookup_by_name(name);
+	struct bgp *held = vrf->info;
+
+	vrf_delete(vrf);
+	if (held)
+		bgp_unlock(held);
+}
+
 static void stop(void)
 {
-	static const char *const tenants[] = { "RED", "BLUE" };
-
 	from->connection->status = Idle;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
 	model_committed(NULL);
-	for (size_t i = 0; i < array_size(tenants); i++) {
-		struct vrf *vrf = vrf_lookup_by_name(tenants[i]);
-		struct bgp *held = vrf->info;
-
-		vrf_delete(vrf);
-		if (held)
-			bgp_unlock(held);
-	}
+	vrf_end("RED");
+	vrf_end("BLUE");
 }
 
 int main(int argc, char **argv)
 {
+	static const struct setup separate = { .underlay = "default",
+					       .type = "underlay",
+					       .device = "",
+					       .l3vpn = "",
+					       .tenant = "RED",
+					       .tenant_id = RED_ID };
+	static const struct setup shared = {
+		.underlay = "default",
+		.type = "shared",
+		.device = "",
+		.l3vpn = ",\"frr-services:l3vpn\":{\"domain\":[{"
+			 "\"name\":\"dc\",\"evpn\":{\"l3vni\":4002," IMPORT_RT "}}]}",
+		.tenant = "default",
+		.tenant_id = VRF_DEFAULT
+	};
+	static const struct setup under = { .underlay = "UNDER",
+					    .type = "underlay",
+					    .device = "\"linux-vrf\":\"UNDER\",",
+					    .l3vpn = "",
+					    .tenant = "RED",
+					    .tenant_id = RED_ID };
+
 	model_process_startup();
-	start();
+	start(&separate);
 
 	segment_number_cases();
 	form_cases();
@@ -2338,6 +2455,14 @@ int main(int argc, char **argv)
 	own_site_cases();
 
 	stop();
+	start(&shared);
+	default_tenant_cases();
+	stop();
+	vrf_enable(vrf_get(UNDER_ID, "UNDER"));
+	start(&under);
+	no_default_instance_cases();
+	stop();
+	vrf_end("UNDER");
 	printf("end.\n");
 	model_process_shutdown();
 	return failed;
