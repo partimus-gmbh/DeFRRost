@@ -189,6 +189,22 @@ for family in FAMILIES:
             "an Ethernet A-D route with an ESI of zero, %s: the %s route:"
             % (family, kind)
         )
+for family in FAMILIES:
+    for case in (
+        "no host, no group",
+        "its first host starts the group",
+        "not the one of the other family",
+        "its only host loses the second label",
+        "the second label is back",
+        "one of its two hosts goes",
+        "its Ethernet A-D route goes",
+        "its Ethernet A-D route comes back",
+        "the groups off",
+        "the groups on",
+        "the tenant asks again",
+        "its last host goes",
+    ):
+        TestBgpEvpnTenantImport.okfail("a VTEP of a segment, %s: %s:" % (family, case))
 for number in (
     "the same number",
     "another number",

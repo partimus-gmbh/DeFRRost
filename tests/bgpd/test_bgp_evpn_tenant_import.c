@@ -1670,12 +1670,28 @@ static void segment_one_update_cases(const esi_t *esi, bool v6)
 	}
 }
 
+/* The groups of the segment in RED that are in zebra: bit 0 for IPv4 hosts, bit 1 for IPv6. */
+static bool group_active(const esi_t *esi, bool v6)
+{
+	const struct bgp_evpn_es *es = bgp_evpn_es_find(esi);
+	const struct bgp_evpn_es_vrf *es_vrf;
+	struct listnode *node;
+
+	given("the segment", !!es);
+	for (ALL_LIST_ELEMENTS_RO(es->es_vrf_list, node, es_vrf))
+		if (es_vrf->bgp_vrf == red)
+			return CHECK_FLAG(es_vrf->flags, 1u << v6);
+	given("the segment in the tenant", false);
+	return false;
+}
+
 /*
- * The Ethernet A-D per EVI route of the VTEP of r for esi in bd100 comes or
- * goes, as the install of a selected one acts on it.
+ * The Ethernet A-D routes of the VTEP of r for esi in bd100 come or go, as the
+ * install of selected ones acts on them.
  */
 static void ad_route_set(const esi_t *esi, const struct route *r, bool there)
 {
+	static const uint32_t tags[] = { 0, BGP_EVPN_AD_ES_ETH_TAG };
 	struct bgp_path_info *pi = received(r);
 	struct ipaddr vtep = {};
 	struct prefix_evpn evp;
@@ -1683,12 +1699,89 @@ static void ad_route_set(const esi_t *esi, const struct route *r, bool there)
 
 	given("a route of the VTEP", !!pi);
 	ipaddr_set_v4(&vtep, pi->attr->mp_nexthop_global_in);
-	build_evpn_type1_prefix(&evp, 0, &id, vtep);
-	if (there)
-		bgp_evpn_remote_es_evi_add(base, bd100, &evp, pi);
-	else
-		bgp_evpn_remote_es_evi_del(base, bd100, &evp, pi);
+	/* per segment and per EVI: a VTEP is active with both */
+	for (size_t i = 0; i < array_size(tags); i++) {
+		build_evpn_type1_prefix(&evp, tags[i], &id, vtep);
+		if (there)
+			bgp_evpn_remote_es_evi_add(base, bd100, &evp, pi);
+		else
+			bgp_evpn_remote_es_evi_del(base, bd100, &evp, pi);
+	}
 	drain_all();
+}
+
+/* The host has a copy, and it goes to the group of its segment, which is in zebra. */
+static bool uses_active_group(const struct route *r)
+{
+	const struct bgp_path_info *copy = copy_in(red, r);
+
+	return copy && CHECK_FLAG(bgp_attr_get_es_flags(copy->attr), ATTR_ES_L3_NHG_USE) &&
+	       CHECK_FLAG(bgp_attr_get_es_flags(copy->attr), ATTR_ES_L3_NHG_ACTIVE);
+}
+
+/*
+ * A VTEP is in the group of a segment in RED while its Ethernet A-D routes say
+ * so and a host gives RED a router MAC of it, for each family. The group has
+ * this one VTEP: it is there while the VTEP is a member.
+ */
+static void segment_member_cases(void)
+{
+	const struct route carrier = { &usable[0], 223 };
+	char name[200];
+	esi_t esi;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:0b", &esi);
+	receive(&carrier);
+	for (int v6 = 0; v6 < FAMILIES; v6++) {
+		const char *family = v6 ? "IPv6" : "IPv4";
+		struct form f = usable[0], g = usable[0];
+		const struct route host = { &f, 224, v6 }, second = { &g, 225, v6 };
+
+		f.esi = g.esi = &esi;
+#define MEMBER_CHECK(what, ok)                                                                    \
+	do {                                                                                      \
+		snprintfrr(name, sizeof(name), "a VTEP of a segment, %s: %s", family, what);      \
+		check(name, ok);                                                                  \
+		drain_all();                                                                      \
+	} while (0)
+		ad_route_set(&esi, &carrier, true);
+		MEMBER_CHECK("no host, no group", !group_active(&esi, v6));
+		receive(&host);
+		MEMBER_CHECK("its first host starts the group",
+			     group_active(&esi, v6) && uses_active_group(&host));
+		MEMBER_CHECK("not the one of the other family", !group_active(&esi, !v6));
+		f.labels = 1;
+		receive(&host);
+		MEMBER_CHECK("its only host loses the second label",
+			     !copy_in(red, &host) && !group_active(&esi, v6));
+		f.labels = 2;
+		receive(&host);
+		MEMBER_CHECK("the second label is back",
+			     group_active(&esi, v6) && uses_active_group(&host));
+		receive(&second);
+		drain_all();
+		withdraw(&host);
+		MEMBER_CHECK("one of its two hosts goes",
+			     group_active(&esi, v6) && uses_active_group(&second));
+		ad_route_set(&esi, &carrier, false);
+		MEMBER_CHECK("its Ethernet A-D route goes",
+			     copy_in(red, &second) && !uses_active_group(&second));
+		ad_route_set(&esi, &carrier, true);
+		MEMBER_CHECK("its Ethernet A-D route comes back",
+			     group_active(&esi, v6) && uses_active_group(&second));
+		bgp_evpn_mh_use_l3nhg_change(false);
+		MEMBER_CHECK("the groups off", !copy_uses_group(&second) && !paths_of_vtep(v6));
+		bgp_evpn_mh_use_l3nhg_change(true);
+		MEMBER_CHECK("the groups on", group_active(&esi, v6) && uses_active_group(&second));
+		red_asks_again();
+		MEMBER_CHECK("the tenant asks again",
+			     group_active(&esi, v6) && uses_active_group(&second));
+		withdraw(&second);
+		MEMBER_CHECK("its last host goes", !group_active(&esi, v6));
+		ad_route_set(&esi, &carrier, false);
+	}
+#undef MEMBER_CHECK
+	withdraw(&carrier);
 }
 
 /* An Ethernet A-D route with an ESI of zero makes no group for the routes without a segment. */
@@ -1696,13 +1789,11 @@ static void segment_zero_cases(void)
 {
 	const struct route other = { &usable[0], 218 };
 	char name[200];
-	bool in_red, active;
 
 	receive(&other);
 	ad_route_set(zero_esi, &other, true);
-	in_red = active = false;
-	bgp_evpn_es_vrf_use_nhg(red, zero_esi, &in_red, &active, NULL);
-	given("a segment with an ESI of zero in the tenant", in_red);
+	/* it has to be in the tenant */
+	group_active(zero_esi, false);
 	for (int v6 = 0; v6 < FAMILIES; v6++)
 		for (size_t j = 0; j < array_size(usable); j++) {
 			const struct route r = { &usable[j], 219, v6 };
@@ -1870,6 +1961,7 @@ int main(int argc, char **argv)
 	policy_change_cases();
 	segment_rmac_cases();
 	segment_zero_cases();
+	segment_member_cases();
 	svi_number_cases();
 	own_site_cases();
 
