@@ -6,16 +6,11 @@
  * changes before the queue is served: zebra is told the last change alone.
  * That is enough where zebra has nothing of its own for the route. For a
  * host's MAC/IP route it is not, zebra has rows of its own for the hosts of
- * its ports:
- *
- * - bgpd gives up its route of such a host when a peer's route wins, because
- *   that one takes zebra's row. When another change follows before zebra was
- *   told, the row is still there and nothing in bgpd stands for it.
- * - A withdraw is about the path it names. zebra may still have the path
- *   before that one, of the same address and another MAC.
- *
- * So the slot keeps the install that has to come first, and zebra is told
- * both, one after the other.
+ * its ports: bgpd gives up its route of such a host when a peer's route wins,
+ * because that one takes zebra's row. When another change follows before
+ * zebra was told, the row is still there and nothing in bgpd stands for it.
+ * So the slot keeps that install, and zebra is told both, one after the
+ * other.
  *
  * Nothing here reads or sends anything: see bgp_zebra_route_install() and
  * bgp_handle_route_announcements_to_zebra() for that.
@@ -40,9 +35,8 @@ struct bgp_zebra_slot {
 	enum bgp_zebra_word word;
 	/* its path takes a row of zebra from this node */
 	bool takes_row;
-	/* there is an install to tell first, and whether that one takes the row */
+	/* there is an install to tell first: one that takes the row */
 	bool first;
-	bool first_takes_row;
 };
 
 /*

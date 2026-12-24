@@ -73,6 +73,8 @@ static struct {
 	struct bgp_zebra_slot slot;
 	enum who slot_path;
 	enum who first_path;
+	/* whose route zebra was told last, nobody's behind a withdraw */
+	enum who told;
 	/* zebra: the route it keeps for bgpd and the row it made */
 	enum who kept;
 	enum who row;
@@ -130,20 +132,24 @@ static void queue(enum who who, bool install)
 	now.slot_path = who;
 }
 
+static void tell(enum who who)
+{
+	now.told = who;
+	if (!now.down)
+		zebra_install(who);
+}
+
 static void serve(void)
 {
-	/* a withdraw names the path zebra was told last */
-	enum who told = now.slot_path;
-
-	if (!now.down) {
-		if (bgp_zebra_slot_tells_first(&now.slot, now.best == OWN)) {
-			zebra_install(now.first_path);
-			told = now.first_path;
-		}
-		if (now.slot.word == BGP_ZEBRA_WORD_INSTALL)
-			zebra_install(now.slot_path);
-		else if (now.slot.word == BGP_ZEBRA_WORD_WITHDRAW)
-			zebra_withdraw(told);
+	if (bgp_zebra_slot_tells_first(&now.slot, now.best == OWN))
+		tell(now.first_path);
+	if (now.slot.word == BGP_ZEBRA_WORD_INSTALL) {
+		tell(now.slot_path);
+	} else if (now.slot.word == BGP_ZEBRA_WORD_WITHDRAW) {
+		/* it names the path zebra was told last */
+		if (!now.down)
+			zebra_withdraw(now.told != NOBODY ? now.told : now.slot_path);
+		now.told = NOBODY;
 	}
 	memset(&now.slot, 0, sizeof(now.slot));
 }
@@ -274,20 +280,18 @@ static void table(void)
 	bool ok = true;
 
 	/* every slot and every change */
-	for (int bits = 0; bits < 3 * 8 * 8; bits++) {
+	for (int bits = 0; bits < 3 * 4 * 8; bits++) {
 		struct bgp_zebra_slot slot = {
-			.word = bits / 64,
+			.word = bits / 32,
 			.takes_row = bits & 1,
 			.first = bits & 2,
-			.first_takes_row = bits & 4,
 		};
 		const struct bgp_zebra_slot old = slot;
-		bool host = bits & 8, install = bits & 16, takes = bits & 32;
-		bool untold = old.word == BGP_ZEBRA_WORD_INSTALL;
+		bool host = bits & 4, install = bits & 8, takes = bits & 16;
 		bool kept;
 
 		/* the slots there are: the first install is a host's, only an install takes a row */
-		if ((old.takes_row && !untold) || (old.first_takes_row && !old.first) ||
+		if ((old.takes_row && old.word != BGP_ZEBRA_WORD_INSTALL) ||
 		    (old.first && !old.word) || (!host && (old.first || old.takes_row || takes)))
 			continue;
 		kept = bgp_zebra_slot_change(&slot, host, install, takes);
@@ -297,16 +301,9 @@ static void table(void)
 		/* a route zebra has no rows for has its last change alone */
 		if (!host)
 			ok &= !kept && !slot.first;
-		/*
-		 * an install that takes the row is never dropped, and one
-		 * withdrawn untold is told unless such a one is there
-		 */
-		if (host && untold && (old.takes_row || (!install && !old.first_takes_row)))
-			ok &= kept && slot.first && slot.first_takes_row == old.takes_row;
-		else
-			ok &= !kept;
-		if (!kept && old.first_takes_row)
-			ok &= slot.first && slot.first_takes_row;
+		/* an install that takes the row is never dropped, no other one is told late */
+		ok &= kept == old.takes_row;
+		ok &= slot.first == (old.first || old.takes_row);
 		ok &= !bgp_zebra_slot_tells_first(&slot, true);
 		ok &= bgp_zebra_slot_tells_first(&slot, false) == slot.first;
 	}

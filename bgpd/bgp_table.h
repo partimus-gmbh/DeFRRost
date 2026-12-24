@@ -160,11 +160,14 @@ struct bgp_dest {
 	/* the entry of the queue to zebra, while there is something to tell */
 	struct bgp_bp_install_node *za_inode;
 	/*
-	 * The table zebra was last told to install the route in, 0 for the
-	 * one of the VRF. Not for an EVPN route.
+	 * What zebra was last told to install (za_told, false behind a
+	 * withdraw): the table, 0 for the one of the VRF, and of the route of
+	 * a host's address the MAC. Not for another EVPN route.
 	 */
-	uint32_t za_table;
-	bool za_told;
+	union {
+		uint32_t za_table;
+		struct ethaddr za_mac;
+	};
 
 	uint64_t version;
 
@@ -188,6 +191,8 @@ struct bgp_dest {
 #define BGP_NODE_NHT_RESOLVED_NODE	(1 << 12)
 #define BGP_NODE_ZEBRA_ANNOUNCE_EARLY	(1 << 13)
 #define BGP_NODE_SELECT_PENDING		(1 << 14)
+
+	bool za_told;
 
 	struct bgp_addpath_node_data tx_addpath;
 

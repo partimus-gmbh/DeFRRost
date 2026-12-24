@@ -2067,20 +2067,17 @@ static enum zclient_send_status bgp_zebra_announce_serve_evpn(struct bgp_bp_inst
 	struct bgp *bgp = bgp_dest_table(dest)->bgp;
 	const struct prefix_evpn *p = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
 	struct bgp_path_info *best = bgp_dest_selected(dest);
-	struct bgp_path_info *told = inode->path;
 	bool own_now = best && best->sub_type != BGP_ROUTE_IMPORTED &&
 		       !CHECK_FLAG(best->flags, BGP_PATH_REMOVED);
 	bool install = inode->slot.word == BGP_ZEBRA_WORD_INSTALL;
 
 	/* a path that changed again after it took the row is told once */
 	if (bgp_zebra_slot_tells_first(&inode->slot, own_now) &&
-	    !(install && inode->first == inode->path)) {
+	    !(install && inode->first == inode->path))
 		evpn_zebra_install(bgp, inode->vpn, p, inode->first);
-		told = inode->first;
-	}
 	if (install)
 		return evpn_zebra_install(bgp, inode->vpn, p, inode->path);
-	return evpn_zebra_uninstall(bgp, inode->vpn, p, told, false);
+	return evpn_zebra_uninstall(bgp, inode->vpn, p, inode->path, false);
 }
 
 static enum zclient_send_status bgp_zebra_announce_serve(struct bgp_bp_install_node *inode)
