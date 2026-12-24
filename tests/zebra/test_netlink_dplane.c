@@ -5911,6 +5911,8 @@ static enum {
 	FRONT_SKIP_ENDS,
 } front;
 static int behind;
+/* so many passes of the pthread take longer than its share of the time */
+static _Atomic int front_slow;
 
 static bool front_skips_end(struct zebra_dplane_ctx *ctx)
 {
@@ -5925,6 +5927,10 @@ static int front_process(struct zebra_dplane_provider *prov)
 {
 	struct zebra_dplane_ctx *ctx;
 
+	if (front_slow) {
+		front_slow--;
+		usleep(2 * EVENT_YIELD_TIME_SLOT);
+	}
 	while ((ctx = dplane_provider_dequeue_in_ctx(prov))) {
 		if (front == FRONT_SKIP || (front == FRONT_SKIP_ENDS && front_skips_end(ctx)))
 			dplane_ctx_set_skip_kernel(ctx);
@@ -6059,6 +6065,24 @@ static void fdb_dev_other_providers(void)
 		free_results(r, 1);
 	}
 	front = FRONT_PASS;
+}
+
+/* What is done is answered in its own pass, also when each pass is a slow one. */
+static void slow_passes_answer(void)
+{
+	static const struct fdb_word taken[] = { { 0 } };
+	const struct zfdb_dev_wish a = fdb_wish_address("10.0.0.3");
+	struct zebra_dplane_ctx *r[1];
+
+	fdb_reset(taken, 1);
+	front_slow = 10;
+	fdb_send(&a, false, 1);
+	take_results(r, 1);
+	assert(dplane_ctx_get_fdb_dev(r[0])->result.outcome == ZFDB_DEV_STANDS);
+	/* one can have begun before the operation came */
+	assert(front_slow >= 8);
+	front_slow = 0;
+	free_results(r, 1);
 }
 
 /*
@@ -6490,6 +6514,7 @@ static const struct {
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },
+	{ "slow_passes_answer", slow_passes_answer },
 	{ "fdb_dev_skipped_order", fdb_dev_skipped_order },
 	{ "fdb_br_other_providers", fdb_br_other_providers },
 };
