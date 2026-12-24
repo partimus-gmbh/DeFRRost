@@ -21,6 +21,7 @@ CASES = [
     "table: a wished row keeps its object, nobody is asked for a router MAC",
     "table: the end of a host and of an object",
     "table: asleep, and the stop",
+    "table: the bridge ends, and what was told is taken back",
     "wish: every value of what it is made of",
     "message: every one, operation that is out and place of the MAC",
     "words: three wishes in any order, a FIB has the last one",

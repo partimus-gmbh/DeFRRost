@@ -6587,6 +6587,8 @@ struct zebra_dplane_ctx *dplane_tagged_fdb_br_ctx(const struct zfdb_key *key,
 	};
 	for (unsigned int i = 0; i < n_say; i++)
 		ctx->u.fdb_br.say[i] = say[i];
+	if (op->words_alone)
+		dplane_ctx_set_skip_kernel(ctx);
 	return ctx;
 }
 

@@ -427,6 +427,19 @@ static void call_host_ends(void *arg, const struct zfdb_key *key, ifindex_t port
 		zebra_evpn_del_local_mac(zevpn, mac, false);
 }
 
+/* No kernel is asked: the index may be another bridge's by now */
+static void call_ended(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told)
+{
+	bool shared = told->what == ZFDB_BR_NET && told_elsewhere(key, told);
+	const struct zfdb_br_operation op = { .wish.want = ZFDB_BR_RELEASE, .words_alone = true };
+	struct zfdb_br_say say[ZFDB_BR_SAY_MAX];
+	unsigned int n = zfdb_br_last_words(told, shared, say);
+
+	if (n)
+		zevpn_req_forget(br_rows.req_class,
+				 zevpn_req_fdb_br(br_rows.req_class, key, &op, say, n));
+}
+
 static void call_forget(void *arg, uint32_t request)
 {
 	zevpn_req_forget(br_rows.req_class, request);
@@ -479,6 +492,7 @@ static const struct zfdb_br_calls calls = {
 	.read = call_read,
 	.host_ends = call_host_ends,
 	.refused = call_refused,
+	.ended = call_ended,
 };
 
 static void answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
@@ -721,15 +735,7 @@ void zfdb_br_device_ended(ifindex_t ifindex, int64_t incarnation)
 {
 	if (!br_rows.made)
 		return;
-	/*
-	 * The rows went with the bridge. A remote FIB hears that of each: the
-	 * kernel only says that there is no such place. All in one go: the
-	 * objects end below.
-	 */
-	zfdb_table_kick_device(&br_rows.table, ifindex, incarnation);
-	zfdb_br_round(true);
-	zfdb_table_send_due(&br_rows.table);
-	zfdb_br_round(false);
+	/* the rows went with the bridge, a remote FIB hears that of each */
 	zfdb_table_device_ended(&br_rows.table, ifindex, incarnation);
 }
 

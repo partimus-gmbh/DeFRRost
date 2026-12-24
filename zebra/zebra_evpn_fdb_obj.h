@@ -184,6 +184,8 @@ struct zfdb_kind {
 	void (*send)(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind);
 	/* the row that was sent last goes to the group, or leads to one that does */
 	bool (*to_group)(const struct zfdb_entry *entry, uint32_t group);
+	/* the device of the entry has ended, whatever is out: the entry goes behind this. Or NULL */
+	void (*ended)(struct zfdb_table *table, const struct zfdb_entry *entry);
 	/* see zfdb_event */
 	bool waits;
 };

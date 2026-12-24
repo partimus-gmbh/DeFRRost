@@ -1246,7 +1246,7 @@ static void say(struct world *w, int key, const struct zfdb_br_do *todo,
 	unsigned int n = todo->n_say;
 	ifindex_t unlearn = todo->op.unlearn;
 
-	if (n && !unlearn && !memcmp(before, &w->obj[key].tells, sizeof(*before)))
+	if (n && !unlearn && !memcmp(before, &todo->tells, sizeof(*before)))
 		wrong(w, "a remote FIB is told what it was told");
 	if (fault == FAULT_STICKY_IS_KEPT && n == 2 && words[0].row.what == ZFDB_BR_NET &&
 	    words[1].install && words[1].row.what == ZFDB_BR_NET) {
@@ -1295,6 +1295,7 @@ static void step(struct world *w, int key, struct zfdb_br_event *ev)
 		work.op.all_vlans = !key;
 		work_push(w, work);
 		w->sent[key]++;
+		obj->told = todo.tells;
 		zfdb_br_step(obj, &queued);
 	}
 	if (todo.read && fault != FAULT_NOT_READ_AGAIN && !w->stopping)
@@ -1314,8 +1315,6 @@ static void step(struct world *w, int key, struct zfdb_br_event *ev)
 		obj->state = ZFDB_NONE;
 	if (obj->state == ZFDB_NONE)
 		memset(obj, 0, sizeof(*obj));
-	else if (obj->state != ZFDB_OUT)
-		memset(&obj->tells, 0, sizeof(obj->tells));
 }
 
 /* The device's row and the bridge's hear of the same changes */
@@ -2797,6 +2796,11 @@ static void tab_call_wish(void *arg, const struct zfdb_key *key, const struct zf
 	ev->port_lives = true;
 }
 
+static void tab_call_ended(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told)
+{
+	ask("ended", key, told->port);
+}
+
 static uint32_t tab_call_send(void *arg, const struct zfdb_key *key, struct zfdb_br_do *todo)
 {
 	ask("send", key, todo->op.unlearn);
@@ -2839,6 +2843,7 @@ static const struct zfdb_br_calls tab_calls = {
 	.read = tab_call_read,
 	.host_ends = tab_call_host_ends,
 	.refused = tab_call_refused,
+	.ended = tab_call_ended,
 };
 
 static void test_table(void)
@@ -2954,6 +2959,49 @@ static void test_table(void)
 	check("table: asleep, and the stop", ok);
 }
 
+/* What is out, on hold, asleep or settled when the bridge ends: each is taken back once */
+static void test_table_ends(void)
+{
+	const struct zfdb_br_result stands = { .outcome = ZFDB_BR_STANDS },
+				    refused = { .outcome = ZFDB_BR_REFUSED, .err = ENOSPC };
+	struct zfdb_key key = { .ifindex = BRIDGE, .incarnation = 1, .vlan = 10 }, other;
+	struct zfdb_table table;
+	uint32_t first;
+	bool ok;
+
+	tab_send = (struct zfdb_br_event){
+		.wish = { .want = ZFDB_BR_NET, .port = NET, .to = vtep },
+	};
+	zfdb_br_table_init(&table, &tab_calls, &table);
+	first = tab_request;
+	for (key.mac.octet[5] = 1; key.mac.octet[5] < 5; key.mac.octet[5]++)
+		zfdb_table_kick(&table, &key);
+	other = key;
+	other.ifindex++;
+	zfdb_table_kick(&table, &other);
+	zfdb_table_send_due(&table);
+	key.mac.octet[5] = 2;
+	zfdb_br_table_answer(&table, &key, first + 2, &stands);
+	key.mac.octet[5] = 3;
+	zfdb_br_table_answer(&table, &key, first + 3, &refused);
+	key.mac.octet[5] = 4;
+	zfdb_br_table_answer(&table, &key, first + 4, &stands);
+	tab_send.asleep = true;
+	zfdb_table_kick(&table, &key);
+	zfdb_table_send_due(&table);
+	tab_send.asleep = false;
+	/* one that nothing was told of, and the row of another bridge, are left alone */
+	key.mac.octet[5] = 5;
+	zfdb_table_kick(&table, &key);
+	zfdb_table_kick(&table, &other);
+	asked[0] = '\0';
+	zfdb_table_device_ended(&table, BRIDGE, 1);
+	ok = asked_is("ended 10/1 8, ended 10/2 8, ended 10/3 8, ended 10/4 8, ");
+	ok &= zfdb_table_count(&table) == 1;
+	check("table: the bridge ends, and what was told is taken back", ok);
+	zfdb_table_fini(&table);
+}
+
 static void check_alone(const char *name, const char *(*all)(void), const unsigned long *size,
 			unsigned long expected)
 {
@@ -2983,6 +3031,7 @@ int main(int argc, char **argv)
 	test_limit();
 	test_overlap();
 	test_table();
+	test_table_ends();
 	check_alone("wish: every value of what it is made of", check_wishes, &wish_starts, 184320);
 	check_alone("message: every one, operation that is out and place of the MAC", check_heard,
 		    &word_starts, 86400);

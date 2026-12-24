@@ -594,6 +594,15 @@ unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish 
 	return n;
 }
 
+unsigned int zfdb_br_last_words(const struct zfdb_br_told *told, bool shared,
+				struct zfdb_br_say say[ZFDB_BR_SAY_MAX])
+{
+	const struct zfdb_br_wish none = { .want = ZFDB_BR_NONE };
+	struct zfdb_br_told last = *told;
+
+	return zfdb_br_words(&last, &none, 0, shared, false, say);
+}
+
 /* ---- the object ---- */
 
 static bool wants_row(const struct zfdb_br_wish *wish)
@@ -622,7 +631,6 @@ static void obj_queued(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
 {
 	if (ev->request) {
 		obj->own = 0;
-		obj->told = obj->tells;
 		return;
 	}
 	obj->last = (struct zfdb_br_result){ .outcome = ZFDB_BR_NOT_KNOWN };
@@ -660,8 +668,8 @@ static void obj_send(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev,
 		.access = ev->port_lives && obj->told.what == ZFDB_BR_ACCESS ? obj->told.port : 0,
 		.unlearn = obj->unlearn,
 	};
-	obj->tells = obj->told;
-	todo->n_say = zfdb_br_words(&obj->tells, &ev->wish, obj->unlearn, ev->shared,
+	todo->tells = obj->told;
+	todo->n_say = zfdb_br_words(&todo->tells, &ev->wish, obj->unlearn, ev->shared,
 				    ev->port_lives, todo->say);
 	obj->sent = ev->wish;
 	obj->unlearn_out = obj->unlearn;
@@ -787,10 +795,11 @@ static void br_step(struct zfdb_entry *entry, const struct zfdb_event *ev, struc
 static void br_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind)
 {
 	const struct zfdb_br_calls *calls = br_calls(table);
-	const struct zfdb_br_obj *obj = br_obj(entry);
+	struct zfdb_br_obj *obj = br_obj(entry);
 	const struct zfdb_key key = entry->key;
 	struct zfdb_br_event ev = { .kind = kind };
 	struct zfdb_br_do todo;
+	uint32_t request;
 
 	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
 		calls->wish(table->arg, &key, &obj->told, &ev);
@@ -798,7 +807,10 @@ static void br_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfd
 		entry = NULL;
 	if (entry && todo.send) {
 		todo.op.all_vlans = !key.vlan;
-		zfdb_table_queued(table, entry, calls->send(table->arg, &key, &todo));
+		request = calls->send(table->arg, &key, &todo);
+		if (request)
+			obj->told = todo.tells;
+		zfdb_table_queued(table, entry, request);
 	}
 	if (todo.read)
 		calls->read(table->arg, &key);
@@ -812,12 +824,21 @@ static bool br_to_group(const struct zfdb_entry *entry, uint32_t group)
 	       sent->to.group == group;
 }
 
+static void br_ended(struct zfdb_table *table, const struct zfdb_entry *entry)
+{
+	const struct zfdb_br_told *told = &container_of(entry, struct br_entry, entry)->obj.told;
+
+	if (told->what != ZFDB_BR_NONE)
+		br_calls(table)->ended(table->arg, &entry->key, told);
+}
+
 static const struct zfdb_kind br_kind = {
 	.make = br_make,
 	.free = br_free,
 	.step = br_step,
 	.send = br_send,
 	.to_group = br_to_group,
+	.ended = br_ended,
 	.waits = true,
 };
 

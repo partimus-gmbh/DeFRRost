@@ -223,6 +223,8 @@ struct zfdb_br_operation {
 	bool local_goes;
 	/* the key has no VLAN: a delete takes copies too, and says so if only one was there */
 	bool all_vlans;
+	/* the kernel is not asked, only a remote FIB is told */
+	bool words_alone;
 
 	/* of the message that is asked for */
 	ifindex_t port;
@@ -333,6 +335,9 @@ struct zfdb_br_say {
 extern unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish *wish,
 				  ifindex_t unlearn, bool shared, bool port_lives,
 				  struct zfdb_br_say say[ZFDB_BR_SAY_MAX]);
+/* The bridge has ended, and its rows with it: what was told is taken back */
+extern unsigned int zfdb_br_last_words(const struct zfdb_br_told *told, bool shared,
+				       struct zfdb_br_say say[ZFDB_BR_SAY_MAX]);
 
 /* ---- the object ---- */
 
@@ -350,9 +355,8 @@ struct zfdb_br_obj {
 	ifindex_t unlearn_out;
 	struct zfdb_br_result last;
 	struct zfdb_br_wish sent;
+	/* the caller sets it to what zfdb_br_do tells, once the operation is queued */
 	struct zfdb_br_told told;
-	/* what is told once the operation is queued */
-	struct zfdb_br_told tells;
 };
 
 struct zfdb_br_event {
@@ -380,8 +384,12 @@ struct zfdb_br_do {
 		struct zfdb_do;
 		struct zfdb_do base;
 	};
-	/* send: the operation, but for local_goes and all_vlans, and the words with it */
+	/*
+	 * send: the operation, but for local_goes and all_vlans, the words with
+	 * it, and what is told once it is queued
+	 */
 	struct zfdb_br_operation op;
+	struct zfdb_br_told tells;
 	struct zfdb_br_say say[ZFDB_BR_SAY_MAX];
 	unsigned int n_say;
 	/* read the MAC now */
@@ -421,6 +429,8 @@ struct zfdb_br_calls {
 	/* the first refusal with this errno in the table */
 	void (*refused)(void *arg, const struct zfdb_key *key, const struct zfdb_br_wish *wish,
 			int err);
+	/* the bridge has ended: a remote FIB is to hear the last words about this */
+	void (*ended)(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told);
 };
 
 extern void zfdb_br_table_init(struct zfdb_table *table, const struct zfdb_br_calls *calls,

@@ -462,6 +462,8 @@ void zfdb_table_device_ended(struct zfdb_table *table, ifindex_t ifindex, int64_
 	for (entry = entry_find_from(table, ifindex, incarnation, 0);
 	     entry_of(entry, ifindex, incarnation); entry = next) {
 		next = zfdb_rows_next(&table->rows, entry);
+		if (table->kind->ended)
+			table->kind->ended(table, entry);
 		zfdb_table_step(table, entry, &ev, &todo);
 	}
 }
