@@ -5237,12 +5237,16 @@ static bool netlink_fdb_br_row(struct nlmsghdr *h, const struct zfdb_key *key,
 	    memcmp(RTA_DATA(tb[NDA_LLADDR]), &key->mac, ETH_ALEN) || !tb[NDA_MASTER] ||
 	    RTA_PAYLOAD(tb[NDA_MASTER]) != sizeof(uint32_t) ||
 	    *(uint32_t *)RTA_DATA(tb[NDA_MASTER]) != key->ifindex ||
+	    (tb[NDA_VLAN] && RTA_PAYLOAD(tb[NDA_VLAN]) != sizeof(uint16_t)) ||
 	    (tb[NDA_VLAN] ? *(uint16_t *)RTA_DATA(tb[NDA_VLAN]) : 0) != key->vlan)
 		return false;
 	if (tb[NDA_FDB_EXT_ATTRS])
 		netlink_parse_rtattr_nested(nfea, NFEA_MAX, tb[NDA_FDB_EXT_ATTRS]);
-	if (nfea[NFEA_ACTIVITY_NOTIFY])
+	if (nfea[NFEA_ACTIVITY_NOTIFY]) {
+		if (RTA_PAYLOAD(nfea[NFEA_ACTIVITY_NOTIFY]) != sizeof(uint8_t))
+			return false;
 		notify = *(uint8_t *)RTA_DATA(nfea[NFEA_ACTIVITY_NOTIFY]);
+	}
 
 	*found = (struct zfdb_br_row){
 		.port = ndm->ndm_ifindex,
