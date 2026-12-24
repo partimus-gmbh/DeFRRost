@@ -23,6 +23,7 @@
 #include <stdint.h>
 
 #include "zebra/zebra_evpn_fdb.h"
+#include "zebra/zebra_evpn_fdb_br.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -85,6 +86,13 @@ extern enum zfdb_heard_sent zfdb_heard_dev_sent(const struct zfdb_dev_wish *sent
 /* A device's row against it. No row: NULL */
 extern enum zfdb_heard_row zfdb_heard_dev_row(const struct zfdb_dev_row *row,
 					      const struct zfdb_dev_wish *sent);
+
+/* The same for the bridge's row. The bridge's own entry of a gateway is none on a port */
+extern enum zfdb_heard_sent zfdb_heard_br_sent(const struct zfdb_br_obj *obj);
+
+/* A row on a VXLAN port against it. No row: NULL, no object: NULL */
+extern enum zfdb_heard_row zfdb_heard_br_row(const struct zfdb_br_row *row,
+					     const struct zfdb_br_obj *obj);
 
 /* ---- the look ---- */
 

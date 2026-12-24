@@ -54,6 +54,38 @@ enum zfdb_heard_row zfdb_heard_dev_row(const struct zfdb_dev_row *row,
 	return zfdb_dev_row_marked(row) ? ZFDB_HEARD_MARKED : ZFDB_HEARD_UNMARKED;
 }
 
+enum zfdb_heard_sent zfdb_heard_br_sent(const struct zfdb_br_obj *obj)
+{
+	if (!obj)
+		return ZFDB_HEARD_SENT_BY_NOBODY;
+	/* it takes the place of the row beneath */
+	if (obj->told.what == ZFDB_BR_OWN)
+		return ZFDB_HEARD_SENT_NO_ROW;
+	switch (obj->sent.want) {
+	case ZFDB_BR_NET:
+		return ZFDB_HEARD_SENT_NET;
+	case ZFDB_BR_ACCESS:
+		return ZFDB_HEARD_SENT_ACCESS;
+	/* a host's row is the kernel's, zebra only puts it back */
+	case ZFDB_BR_HOST:
+	case ZFDB_BR_NONE:
+	case ZFDB_BR_RELEASE:
+	case ZFDB_BR_OWN:
+		break;
+	}
+	return ZFDB_HEARD_SENT_NO_ROW;
+}
+
+enum zfdb_heard_row zfdb_heard_br_row(const struct zfdb_br_row *row, const struct zfdb_br_obj *obj)
+{
+	if (!row)
+		return ZFDB_HEARD_NO_ROW;
+	if (zfdb_heard_br_sent(obj) == ZFDB_HEARD_SENT_NET &&
+	    zfdb_br_row_as_wished(row, &obj->sent))
+		return ZFDB_HEARD_AS_SENT;
+	return row->extern_learn || row->sticky ? ZFDB_HEARD_MARKED : ZFDB_HEARD_UNMARKED;
+}
+
 /* ---- the look ---- */
 
 static enum zfdb_look_do look_read(struct zfdb_look *look)

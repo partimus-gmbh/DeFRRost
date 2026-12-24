@@ -147,6 +147,9 @@ struct zfdb_br_row {
 	bool on_bridge;
 };
 
+/* Whether the row is what the wish asks for: one on a port, so net, access or host */
+extern bool zfdb_br_row_as_wished(const struct zfdb_br_row *row, const struct zfdb_br_wish *wish);
+
 enum zfdb_br_msg {
 	/* no message: the operation has its result */
 	ZFDB_BR_MSG_END = 0,

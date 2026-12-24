@@ -750,6 +750,8 @@ tests_zebra_test_evpn_fdb_look_LDADD = $(ALL_TESTS_LDADD)
 tests_zebra_test_evpn_fdb_look_SOURCES = \
 	tests/zebra/test_evpn_fdb_look.c \
 	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_br.c \
+	zebra/zebra_evpn_fdb_gw.c \
 	zebra/zebra_evpn_fdb_look.c \
 	zebra/zebra_evpn_fdb_obj.c \
 	zebra/zebra_evpn_pace.c \

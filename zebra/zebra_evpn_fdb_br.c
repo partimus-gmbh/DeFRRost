@@ -256,7 +256,7 @@ static enum zfdb_br_msg op_begin(struct zfdb_br_operation *op)
 	return ZFDB_BR_MSG_PUT;
 }
 
-static bool row_as_wished(const struct zfdb_br_row *row, const struct zfdb_br_wish *wish)
+bool zfdb_br_row_as_wished(const struct zfdb_br_row *row, const struct zfdb_br_wish *wish)
 {
 	if (row->port != wish->port || row->state == ZFDB_BR_ROW_LOCAL)
 		return false;
@@ -320,7 +320,7 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, bool vxlan)
 
 	switch (op->wish.want) {
 	case ZFDB_BR_NET:
-		if (row_as_wished(row, &op->wish)) {
+		if (zfdb_br_row_as_wished(row, &op->wish)) {
 			op->result.inactive = false;
 			return op_end(op, ZFDB_BR_STANDS, 0);
 		}
@@ -331,7 +331,7 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, bool vxlan)
 		return op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port);
 
 	case ZFDB_BR_ACCESS:
-		if (row_as_wished(row, &op->wish))
+		if (zfdb_br_row_as_wished(row, &op->wish))
 			return op_end(op, ZFDB_BR_STANDS, 0);
 		if (vxlan || marked)
 			return op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port);
