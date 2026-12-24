@@ -127,6 +127,31 @@ void __wrap_bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id)
 	sent[nsent++] = 'S';
 }
 
+/* what zebra was told of the VNI ended there; whether bd100 was live then */
+static unsigned int ended_100, ended_200;
+static bool ended_live;
+
+static bool live(vni_t vni);
+
+void __wrap_bgp_zebra_evpn_remote_end(vni_t vni)
+{
+	if (vni == 100)
+		ended_100++;
+	if (vni == 200)
+		ended_200++;
+	ended_live = live(100);
+}
+
+/* bd100's end told n times since the last question, bd200's never */
+static bool told_ends(unsigned int n)
+{
+	bool ok = ended_100 == n && !ended_200 && !ended_live;
+
+	ended_100 = ended_200 = 0;
+	ended_live = false;
+	return ok;
+}
+
 static void sent_forget(void)
 {
 	memset(sent, 0, sizeof(sent));
@@ -370,6 +395,7 @@ static void fresh(void)
 	add(200, RED_ID);
 	echo();
 	nrequests = 0;
+	told_ends(0);
 }
 
 static struct vrf *red(vrf_id_t id)
@@ -1009,6 +1035,7 @@ static void cases(void)
 	add(100, BLUE_ID);
 	check("an add in another VRF takes bd100 down with wrong VRF",
 	      !live(100) && !strcmp(reason(100), "wrong VRF"));
+	check("what zebra was told of bd100 ends behind it, once", told_ends(1));
 	add(100, RED_ID);
 	check("an add in RED after it makes bd100 live and asks its replay",
 	      live(100) && !strcmp(reason(100), "none") && asked_l2(100) == 1 && nrequests == 1);
@@ -1017,9 +1044,11 @@ static void cases(void)
 	del(100);
 	check("zebra's delete takes bd100 down without a reason",
 	      !live(100) && !strcmp(reason(100), "none"));
+	check("what zebra was told of bd100 ends behind the delete too", told_ends(1));
 	add(100, RED_ID);
 	check("an add after the delete makes bd100 live, nothing is asked",
 	      live(100) && nrequests == 0);
+	check("and ends nothing", told_ends(0));
 
 	fresh();
 	add(100, BLUE_ID);
@@ -1047,6 +1076,7 @@ static void cases(void)
 	reconnect();
 	echo();
 	check("the echo of a replay without bd100's add takes bd100 down", !live(100));
+	told_ends(0);
 
 	fresh();
 	red_delete();
@@ -1121,6 +1151,21 @@ static void cases(void)
 	      ok && live(100) && asked_l2(100) == 1 && nrequests == 1);
 	del(100);
 	check("zebra's delete then takes bd100 down", !live(100));
+	commit();
+
+	fresh();
+	del(200);
+	told_ends(0);
+	bgp_delete(base);
+	ok = instance_make() && told_ends(0);
+	add(100, RED_ID);
+	check("the default instance made again under a live bd100, what zebra was told of it ends in front of its next add",
+	      ok && live(100) && told_ends(1));
+	commit();
+
+	fresh();
+	commit_without_bd100();
+	check("a commit without bd100 ends what zebra was told of it", told_ends(1));
 	commit();
 
 	fresh();
