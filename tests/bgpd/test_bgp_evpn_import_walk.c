@@ -2340,6 +2340,33 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
+/*
+ * A start with routes says something about the groups only if RED has them:
+ * a group with a member, copies whose next hop is linked, and routes by it.
+ */
+static void start_holds_check(size_t at)
+{
+	unsigned int groups = 0, members = 0, by_group = 0, routes_there = 0;
+	uint32_t linked = copies_with_vtep();
+	char name[200];
+
+	for (size_t i = 0; i < MAX_GROUPS; i++) {
+		groups += !!told.group[i].size;
+		members += told.group[i].size;
+	}
+	for (size_t i = 0; i < ROUTES; i++) {
+		routes_there += told.route[RED][i].there;
+		by_group += !!told.route[RED][i].group;
+	}
+	printfrr("  %s: %u groups, %u members, %u linked copies, %u routes in RED, %u by a group\n",
+		 starts[at].name, groups, members, linked, routes_there, by_group);
+	/* RED takes no host of a segment that is local here */
+	if (!start_state.there[FIRST] || (start_state.local && !start_state.bypass))
+		return;
+	snprintfrr(name, sizeof(name), "%s, the tenant has groups with members", starts[at].name);
+	check(name, groups && members && linked && routes_there && by_group);
+}
+
 /* The orders that failed, by their events. */
 static bool red_one[EVENTS], red_two[EVENTS][EVENTS];
 static size_t n_orders;
@@ -2508,6 +2535,7 @@ int main(int argc, char **argv)
 			if (argc == 3 && strcmp(starts[at].name, argv[2]))
 				continue;
 			start_at(at);
+			start_holds_check(at);
 			for (enum mode mode = DRAINED; mode < MODES; mode++) {
 				if (mode == QUEUED && !starts[at].queued && argc == 1)
 					continue;

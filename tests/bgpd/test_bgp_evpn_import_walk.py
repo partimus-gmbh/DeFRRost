@@ -20,6 +20,8 @@ for start in (
     "one-route-two-paths",
     "no-routes",
 ):
+    if start not in ("local-segment", "no-routes"):
+        TestBgpEvpnImportWalk.okfail("%s, the tenant has groups with members:" % start)
     for length, mode in (
         ("one event", "the queues run after each"),
         ("two events", "the queues run after each"),
