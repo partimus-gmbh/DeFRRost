@@ -28,7 +28,7 @@ Using SHARP
 All sharp commands are under the enable node and preceded by the ``sharp``
 keyword. At present, no sharp commands will be preserved in the config.
 
-.. clicmd:: sharp install routes A.B.C.D <nexthop <E.F.G.H|X:X::X:X>|nexthop-group NAME> (1-1000000) [table (0-4294967295)] [distance (0-255)] [instance (0-255)] [repeat (2-1000)] [opaque WORD]
+.. clicmd:: sharp install routes A.B.C.D <nexthop <E.F.G.H|X:X::X:X>|nexthop-group NAME> (1-1000000) [table (0-4294967295)] [distance (0-255)] [instance (0-255)] [repeat (2-1000)] [opaque WORD] [fib-override]
 
    Install up to 1,000,000 (one million) /32 routes starting at ``A.B.C.D``
    with specified nexthop ``E.F.G.H`` or ``X:X::X:X``. The nexthop is
@@ -42,7 +42,8 @@ keyword. At present, no sharp commands will be preserved in the config.
    Instance (0-255) if specified causes the routes to be installed in a different
    instance. If repeat is used then we will install/uninstall the routes the
    number of times specified.  If the keyword opaque is specified then the
-   next word is sent down to zebra as part of the route installation.
+   next word is sent down to zebra as part of the route installation. With
+   ``fib-override`` the routes go to the FIB in place of the selected ones.
 
 .. clicmd:: sharp remove routes A.B.C.D (1-1000000)
 
