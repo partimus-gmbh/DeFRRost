@@ -5161,6 +5161,10 @@ enum fib_word {
 	FIB_PORT_AGES,
 	FIB_PORT_AGES_INACTIVE,
 	FIB_PORT_GONE,
+	/* the bridge's own entry of a gateway's MAC */
+	FIB_ENTRY,
+	FIB_ENTRY_NO_VLAN,
+	FIB_ENTRY_GONE,
 	FIB_WORDS,
 };
 
@@ -5199,6 +5203,12 @@ static const char *const fib_bytes[FIB_WORDS] = {
 		"640000001c000105000000000000000007000000150000000200040005000c000b0000000a000200020000000901000010000e800500010003000000040002001400010000000000000000000000000000000000060005000a0000000800090016000000",
 	[FIB_PORT_GONE] =
 		"640000001d000100000000000000000007000000150000000200040005000c000b0000000a000200020000000901000010000e800500010000000000040002001400010000000000000000000000000000000000060005000a0000000800090016000000",
+	[FIB_ENTRY] =
+		"540000001c000105000000000000000007000000160000008000020005000c000b0000000a00020002000000090100001400010000000000000000000000000000000000060005000a0000000800090016000000",
+	[FIB_ENTRY_NO_VLAN] =
+		"4c0000001c000105000000000000000007000000160000008000020005000c000b0000000a000200020000000901000014000100000000000000000000000000000000000800090016000000",
+	[FIB_ENTRY_GONE] =
+		"540000001d000100000000000000000007000000160000008000020005000c000b0000000a00020002000000090100001400010000000000000000000000000000000000060005000a0000000800090016000000",
 };
 
 static void fib_compare(size_t word, const void *data, size_t len)
@@ -5306,7 +5316,7 @@ static uint16_t br_note(const struct nlmsghdr *h)
 	       (ndm->ndm_ifindex == 22 ? NTF_SELF : NTF_MASTER));
 	assert(!!(h->nlmsg_flags & NLM_F_CREATE) == put &&
 	       !!(h->nlmsg_flags & NLM_F_REPLACE) == put);
-	assert(!!(ndm->ndm_state & NUD_REACHABLE) == put);
+	assert(!!(ndm->ndm_state & (NUD_REACHABLE | NUD_PERMANENT)) == put);
 	if (tb[NDA_FDB_EXT_ATTRS]) {
 		netlink_parse_rtattr_nested(nfea, NFEA_MAX, tb[NDA_FDB_EXT_ATTRS]);
 		assert(put && nfea[NFEA_ACTIVITY_NOTIFY] && nfea[NFEA_DONT_REFRESH]);
@@ -5314,7 +5324,8 @@ static uint16_t br_note(const struct nlmsghdr *h)
 		assert(notify & FDB_NOTIFY_BIT);
 	}
 	snprintfrr(br_asked + strlen(br_asked), sizeof(br_asked) - strlen(br_asked),
-		   "%s p%d v%u%s%s%s%s%s, ", put ? "put" : "del", ndm->ndm_ifindex, vlan,
+		   "%s p%d v%u%s%s%s%s%s%s, ", put ? "put" : "del", ndm->ndm_ifindex, vlan,
+		   ndm->ndm_state & NUD_PERMANENT ? " local" : "",
 		   ndm->ndm_state & NUD_NOARP ? " static" : "",
 		   ndm->ndm_flags & NTF_STICKY ? " sticky" : "",
 		   ndm->ndm_flags & NTF_EXT_LEARNED ? " learned" : "", notify ? " watched" : "",
@@ -5468,6 +5479,25 @@ static void fdb_br_messages(void)
 		  { { .row = { .port = 7, .state = ZFDB_BR_ROW_LOCAL } } },
 		  "look v10, ",
 		  ZFDB_BR_REFUSED },
+		/* a gateway set asks for it, or gives it up */
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 }, .gateway = ZFDB_GW_ASK_ON },
+		  { { 0 } },
+		  "put p22 v10 local, ",
+		  ZFDB_BR_OWN_ENTRY },
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 }, .gateway = ZFDB_GW_ASK_ON },
+		  { { EINVAL }, { ENOENT }, { 0 } },
+		  "put p22 v10 local, look v10, put p21 v10 learned, ",
+		  ZFDB_BR_STANDS },
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21, .sticky = true },
+		    .gateway = ZFDB_GW_ASK_OFF },
+		  { { .row = { .port = 22, .state = ZFDB_BR_ROW_LOCAL } }, { 0 } },
+		  "look v10, put p21 v10 static sticky, ",
+		  ZFDB_BR_STANDS },
+		{ { .gateway = ZFDB_GW_ASK_OFF },
+		  { { .row = { .port = 22, .state = ZFDB_BR_ROW_LOCAL } }, { 0 } },
+		  "look v0, del p22 v0, ",
+		  ZFDB_BR_NO_ROW,
+		  .no_vlan = true },
 		/* on a port, with and without a VLAN */
 		{ { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } },
 		  { { .row = host }, { 0 } },
@@ -5838,6 +5868,35 @@ static void fdb_br_events(void)
 }
 
 /* The words of an operation, encoded, against what the MAC operations say */
+/* What it hears of the bridge's own entry where the services write it */
+static void fib_entry_of_the_services(void)
+{
+	static const struct {
+		enum dplane_op_e op;
+		vlanid_t vlan;
+		size_t word;
+	} cases[] = {
+		{ DPLANE_OP_MAC_INSTALL, 10, FIB_ENTRY },
+		{ DPLANE_OP_MAC_INSTALL, 0, FIB_ENTRY_NO_VLAN },
+		{ DPLANE_OP_MAC_DELETE, 10, FIB_ENTRY_GONE },
+	};
+	struct zebra_dplane_ctx *r[1];
+
+	for (size_t i = 0; i < array_size(cases); i++) {
+		uint8_t buf[256] = {};
+		ssize_t len;
+
+		fdb_reset(NULL, 0);
+		assert(dplane_bridge_local_mac_update(cases[i].op, &tag_br, cases[i].vlan,
+						      &tag_mac, 77) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		take_results(r, 1);
+		len = netlink_macfdb_update_ctx(r[0], buf, sizeof(buf));
+		assert(len > 0);
+		fib_compare(cases[i].word, buf, len);
+		free_results(r, 1);
+	}
+}
+
 static void fib_br_words(void)
 {
 	const struct zfdb_dev_wish v4 = fdb_wish_address("192.0.2.9"),
@@ -5845,6 +5904,8 @@ static void fib_br_words(void)
 				   group = { .to = ZFDB_DEV_TO_GROUP, .group = 77 };
 	const struct zfdb_br_told nothing = {}, port = { .what = ZFDB_BR_ACCESS, .port = 21 };
 	const struct zfdb_br_told net = { .what = ZFDB_BR_NET, .port = 21, .vni = 9, .to = v4 };
+	const struct zfdb_br_told own = { .what = ZFDB_BR_OWN };
+	const struct zfdb_br_wish entry = { .want = ZFDB_BR_OWN };
 	struct zfdb_br_told net_v6 = net, net_group = net, net_sticky = net;
 	const struct zfdb_br_wish to = { .want = ZFDB_BR_NET, .port = 21, .vni = 9, .to = v4 };
 	const struct zfdb_br_wish none = {}, on = { .want = ZFDB_BR_ACCESS, .port = 21 },
@@ -5878,6 +5939,12 @@ static void fib_br_words(void)
 		{ &port, &host, .n = 1, .say = { FIB_PORT_AGES } },
 		{ &port, &host_inactive, .n = 1, .say = { FIB_PORT_AGES_INACTIVE } },
 		{ &port, &none, .n = 1, .say = { FIB_PORT_GONE } },
+		{ &nothing, &entry, .n = 1, .say = { FIB_ENTRY } },
+		{ &nothing, &entry, .no_vlan = true, .n = 1, .say = { FIB_ENTRY_NO_VLAN } },
+		{ &net, &entry, .n = 2, .say = { FIB_NET_GONE, FIB_ENTRY } },
+		{ &port, &entry, .n = 2, .say = { FIB_PORT_GONE, FIB_ENTRY } },
+		{ &own, &to, .n = 2, .say = { FIB_ENTRY_GONE, FIB_NET } },
+		{ &own, &none, .n = 1, .say = { FIB_ENTRY_GONE } },
 	};
 	bool said[FIB_WORDS] = {};
 
@@ -6496,6 +6563,7 @@ static const struct {
 	{ "fdb_br_messages", fdb_br_messages },
 	{ "fdb_br_together", fdb_br_together },
 	{ "fdb_br_events", fdb_br_events },
+	{ "fib_entry_of_the_services", fib_entry_of_the_services },
 	{ "fib_br_words", fib_br_words },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
