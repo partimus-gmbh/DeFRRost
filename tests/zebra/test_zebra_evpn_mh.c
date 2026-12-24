@@ -152,7 +152,7 @@ static void peer_said(uint8_t last, uint32_t flags, uint16_t pref)
 	if (flags)
 		zebra_evpn_remote_es_add(&esi, &ip, flags, EVPN_MH_DF_ALG_PREF, pref, session);
 	else
-		zebra_evpn_remote_es_del(&esi, &ip);
+		zebra_evpn_remote_es_del(&esi, &ip, session);
 }
 
 /* 192.0.2.last is a peer of the segment with the preference pref, or is none any more for 0 */

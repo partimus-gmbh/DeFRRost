@@ -149,7 +149,7 @@ static void dp_fact_es(const struct zebra_evpn_es *es)
 	fact->changes = es->dp_changes.now;
 	fact->changes_began = es->dp_changes.began;
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
-		if (CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_RXED_ESR) &&
+		if (es_vtep->facts.es_route &&
 		    !CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_DEL_IN_PROG))
 			fact->peer_routed = true;
 }
