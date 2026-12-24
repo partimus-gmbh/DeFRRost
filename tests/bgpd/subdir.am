@@ -2225,6 +2225,9 @@ tests_bgpd_test_bgp_evpn_tenant_import_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_mh_zebra_replay_vrf \
 	-Wl,--wrap=bgp_zebra_announce_table \
 	-Wl,--wrap=vpn_leak_from_vrf_withdraw \
+	-Wl,--wrap=zclient_send_message \
+	-Wl,--wrap=zclient_nhg_send \
+	-Wl,--wrap=bgp_zebra_route_install \
 	# end
 tests_bgpd_test_bgp_evpn_tenant_import_SOURCES = \
 	tests/bgpd/test_bgp_evpn_tenant_import.c \

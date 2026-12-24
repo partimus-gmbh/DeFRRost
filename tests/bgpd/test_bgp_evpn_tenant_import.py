@@ -205,6 +205,21 @@ for family in FAMILIES:
         "its last host goes",
     ):
         TestBgpEvpnTenantImport.okfail("a VTEP of a segment, %s: %s:" % (family, case))
+for family in FAMILIES:
+    TestBgpEvpnTenantImport.okfail(
+        "a copy goes without a step, %s: the event runs:" % family
+    )
+    for case in ("with its host", "the copy has another router MAC"):
+        TestBgpEvpnTenantImport.okfail("a VTEP joins a group, %s: %s:" % (family, case))
+    for case in (
+        "the segment leaves the tenant",
+        "the segment's routes go",
+        "the tenant ends",
+        "the tenant's next hops end",
+    ):
+        TestBgpEvpnTenantImport.okfail(
+            "a copy goes without a step, %s: %s:" % (family, case)
+        )
 for number in (
     "the same number",
     "another number",

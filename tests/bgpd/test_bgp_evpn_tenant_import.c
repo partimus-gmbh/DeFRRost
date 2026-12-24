@@ -42,6 +42,8 @@
 
 #include <zebra.h>
 
+#include <fcntl.h>
+
 #include "command.h"
 #include "frrevent.h"
 #include "hash.h"
@@ -63,11 +65,13 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
@@ -199,6 +203,99 @@ void __wrap_bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf)
 void __wrap_bgp_zebra_announce_table(struct bgp *bgp, afi_t a, safi_t safi)
 {
 	replays[a == AFI_IP6 ? 2 : 1]++;
+}
+
+/* What zebra was told of a tenant's VTEPs, and of the groups that name them. */
+struct told_group {
+	uint32_t id;
+	size_t size;
+	struct ipaddr member[4];
+};
+static struct ipaddr told_neighbor[8];
+static struct told_group told_group[8];
+static size_t told_neighbors, told_groups;
+/* no group ever named a VTEP without a neighbor */
+static bool told_in_order;
+
+static bool neighbor_told(const struct ipaddr *vtep)
+{
+	for (size_t i = 0; i < told_neighbors; i++)
+		if (ipaddr_is_same(&told_neighbor[i], vtep))
+			return true;
+	return false;
+}
+
+static void told_order_check(void)
+{
+	for (size_t i = 0; i < told_groups; i++)
+		for (size_t j = 0; j < told_group[i].size; j++)
+			if (!neighbor_told(&told_group[i].member[j]))
+				told_in_order = false;
+}
+
+enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
+{
+	struct stream *s = zclient->obuf;
+	uint16_t command = stream_getw_from(s, ZEBRA_HEADER_SIZE - 2);
+	struct ipaddr vtep = {};
+	size_t i;
+
+	if (command != ZEBRA_EVPN_REMOTE_NH_ADD && command != ZEBRA_EVPN_REMOTE_NH_DEL)
+		return __real_zclient_send_message(zclient);
+	/* the VRF is in front of it */
+	memcpy(&vtep, STREAM_DATA(s) + ZEBRA_HEADER_SIZE + 4, sizeof(vtep));
+	for (i = 0; i < told_neighbors; i++)
+		if (ipaddr_is_same(&told_neighbor[i], &vtep))
+			break;
+	if (command == ZEBRA_EVPN_REMOTE_NH_ADD) {
+		given("room for a neighbor", i < array_size(told_neighbor));
+		told_neighbor[i] = vtep;
+		if (i == told_neighbors)
+			told_neighbors++;
+	} else if (i < told_neighbors) {
+		told_neighbor[i] = told_neighbor[--told_neighbors];
+	}
+	told_order_check();
+	return ZCLIENT_SEND_SUCCESS;
+}
+
+enum zclient_send_status __wrap_zclient_nhg_send(struct zclient *zclient, int cmd,
+						 struct zapi_nhg *api_nhg)
+{
+	struct told_group *g;
+	size_t i;
+
+	for (i = 0; i < told_groups; i++)
+		if (told_group[i].id == api_nhg->id)
+			break;
+	if (cmd == ZEBRA_NHG_DEL) {
+		if (i < told_groups)
+			told_group[i] = told_group[--told_groups];
+		return ZCLIENT_SEND_SUCCESS;
+	}
+	given("room for a group", i < array_size(told_group));
+	g = &told_group[i];
+	*g = (struct told_group){ .id = api_nhg->id, .size = api_nhg->nexthop_num };
+	given("room for its members", g->size <= array_size(g->member));
+	for (size_t j = 0; j < g->size; j++) {
+		const struct zapi_nexthop *nh = &api_nhg->nexthops[j];
+
+		if (nh->type == NEXTHOP_TYPE_IPV6 || nh->type == NEXTHOP_TYPE_IPV6_IFINDEX)
+			ipaddr_set_v6(&g->member[j], &nh->gate.ipv6);
+		else
+			ipaddr_set_v4(&g->member[j], nh->gate.ipv4);
+	}
+	if (i == told_groups)
+		told_groups++;
+	told_order_check();
+	return ZCLIENT_SEND_SUCCESS;
+}
+
+/* The queue of routes for zebra holds its paths and is not worked off here. */
+void __wrap_bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *info,
+				    struct bgp *bgp, bool install, struct evpn_bd *vpn,
+				    bool is_sync)
+{
 }
 
 static void check(const char *name, bool ok)
@@ -1784,6 +1881,155 @@ static void segment_member_cases(void)
 	withdraw(&carrier);
 }
 
+/* How many members the groups in zebra have, with one of them at most. */
+static size_t told_members(void)
+{
+	given("one group at most", told_groups <= 1);
+	return told_groups ? told_group[0].size : 0;
+}
+
+/* The copy of a host goes as a path of RED's own table, the import has no part in it. */
+static void copy_goes_alone(const struct route *r)
+{
+	struct bgp_path_info *copy = copy_in(red, r);
+
+	given("the copy of a host", !!copy);
+	/* a leaked copy would hold it */
+	vpn_leak_from_vrf_withdraw(base, red, copy);
+	bgp_path_info_mark_for_delete(copy->net, copy);
+	bgp_process(red, copy->net, copy, r->v6 ? AFI_IP6 : AFI_IP, SAFI_UNICAST);
+	drain_all();
+	given("the copy is gone", !copy_in(red, r));
+}
+
+/* A copy has another router MAC in place, without an end of the copy in front of it. */
+static void copy_rmac_set(const struct route *r, const struct ethaddr *rmac)
+{
+	struct bgp_path_info *copy = copy_in(red, r);
+	struct attr attr;
+
+	given("the copy of a host", !!copy);
+	bgp_attr_dup_into(&attr, copy->attr);
+	bgp_attr_set_rmac(&attr, rmac);
+	bgp_path_attr_set(copy->net, copy, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+	bgp_evpn_path_nh_add(red, copy);
+	bgp_evpn_path_nh_settle();
+}
+
+/* A host behind the Ethernet A-D routes of its VTEP: the VTEP is active, and joins with it. */
+static void segment_join_cases(const struct route *host)
+{
+	const char *family = host->v6 ? "IPv6" : "IPv4";
+	char name[200];
+
+	receive(host);
+	snprintfrr(name, sizeof(name), "a VTEP joins a group, %s: with its host", family);
+	check(name, told_in_order && told_members() == 2 && told_neighbors == 2);
+	copy_rmac_set(host, &other_rmac);
+	snprintfrr(name, sizeof(name), "a VTEP joins a group, %s: the copy has another router MAC",
+		   family);
+	check(name, !memcmp(nexthop_rmac(host->v6), &other_rmac, ETH_ALEN));
+	drain_all();
+}
+
+/* The event of the router MACs, if it is due. The others would end the session. */
+static void rmac_event_run(void)
+{
+	struct event ev;
+
+	if (!bgp_mh_info->t_nh_settle)
+		return;
+	ev = *bgp_mh_info->t_nh_settle;
+	event_cancel(&bgp_mh_info->t_nh_settle);
+	ev.func(&ev);
+}
+
+/*
+ * A copy goes with its path and not by a step of the import: an event looks at
+ * its VTEP then. The segment, the tenant or its next hops can end before it
+ * runs. zebra is there, and keeps neither a group nor a neighbor of them.
+ */
+static void segment_event_cases(void)
+{
+	static const char *const what[] = {
+		"the event runs",  "the segment leaves the tenant", "the segment's routes go",
+		"the tenant ends", "the tenant's next hops end",
+	};
+	struct form far = usable[0];
+	const struct route near_vtep = { &usable[0], 226 }, far_vtep = { &far, 227 };
+	char name[200];
+	esi_t esi;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:0c", &esi);
+	far.nexthop = OTHER_VTEP;
+	receive(&near_vtep);
+	receive(&far_vtep);
+	drain_all();
+	bgp_zclient->sock = open("/dev/null", O_WRONLY);
+	given("a zebra", bgp_zclient->sock >= 0);
+	told_in_order = true;
+	for (int v6 = 0; v6 < FAMILIES; v6++)
+		for (size_t i = 0; i < array_size(what); i++) {
+			struct form f = usable[0], g = far;
+			const struct route host = { &f, 228, v6 }, other = { &g, 229, v6 };
+
+			f.esi = g.esi = &esi;
+			receive(&host);
+			receive(&other);
+			drain_all();
+			ad_route_set(&esi, &near_vtep, true);
+			ad_route_set(&esi, &far_vtep, true);
+			given("both VTEPs in the group",
+			      told_members() == 2 && told_neighbors == 2);
+
+			copy_goes_alone(&host);
+			given("an event", !!bgp_mh_info->t_nh_settle);
+			if (i == 1)
+				bgp_evpn_es_evi_vrf_deref(bd100);
+			if (i == 2) {
+				ad_route_set(&esi, &near_vtep, false);
+				ad_route_set(&esi, &far_vtep, false);
+			}
+			if (i == 3)
+				bgp_model_evpn_l3vni_del(L3VNI, RED_ID);
+			if (i == 4)
+				bgp_evpn_nh_finish(red);
+			rmac_event_run();
+			snprintfrr(name, sizeof(name), "a copy goes without a step, %s: %s",
+				   v6 ? "IPv6" : "IPv4", what[i]);
+			if (!i)
+				check(name, told_in_order && told_members() == 1 &&
+						    told_neighbors == 1 &&
+						    neighbor_told(&told_group[0].member[0]));
+			else if (i == 4)
+				check(name, !told_neighbors);
+			else
+				check(name, told_in_order && !told_groups && !told_neighbors);
+
+			if (i == 1)
+				bgp_evpn_es_evi_vrf_ref(bd100);
+			if (i == 3)
+				l3vni_add(L3VNI, RED_ID);
+			if (i == 4)
+				bgp_evpn_nh_init(red);
+			drain_all();
+			withdraw(&host);
+			if (!i) {
+				segment_join_cases(&host);
+				withdraw(&host);
+			}
+			withdraw(&other);
+			ad_route_set(&esi, &near_vtep, false);
+			ad_route_set(&esi, &far_vtep, false);
+			given("nothing left in zebra", !told_groups && !told_neighbors);
+			told_in_order = true;
+		}
+	close(bgp_zclient->sock);
+	bgp_zclient->sock = -1;
+	withdraw(&near_vtep);
+	withdraw(&far_vtep);
+}
+
 /* An Ethernet A-D route with an ESI of zero makes no group for the routes without a segment. */
 static void segment_zero_cases(void)
 {
@@ -1962,6 +2208,7 @@ int main(int argc, char **argv)
 	segment_rmac_cases();
 	segment_zero_cases();
 	segment_member_cases();
+	segment_event_cases();
 	svi_number_cases();
 	own_site_cases();
 
