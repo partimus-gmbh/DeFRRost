@@ -1638,8 +1638,8 @@ void bgp_model_all_instances_shown(struct bgp_model_all_instances_shown *shown)
  * - An instance of a VRF that ends (its service goes, moves, or another
  *   service comes to its VRF) is never refused: its IP-VRF, the one thing
  *   the classic command refuses for, is unpublished by the apply before
- *   the instance ends (bgp_model_evpn_release()), and so are all IP-VRFs,
- *   the default VRF's among them, where the default instance ends.
+ *   the instance ends (bgp_model_evpn_release()), and so are all IP-VRFs
+ *   where the default instance runs EVPN and ends.
  * - The AS of an instance that stays does not change while it runs, as
  *   for the default instance and the views: the end of the instance with
  *   all it holds is asked for by removing its BGP.
@@ -1689,11 +1689,11 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
  *   ending it with all it holds, and that is asked for by removing it, in
  *   a commit of its own.
  * - The end of the default instance is refused for nothing the apply
- *   ends before it: without the BGP of vrf default EVPN is off, and
- *   every IP-VRF, the default VRF's among them, is unpublished
- *   (bgp_model_evpn_release()) before the instance ends; the leaks of
- *   every tenant are written before as well. A tenant that would still
- *   need it (its AS, an import from it) is refused by the rules.
+ *   ends before it: where it runs EVPN, every IP-VRF is unpublished
+ *   (bgp_model_evpn_release()) before it ends, and where the BGP of
+ *   another VRF does, no IP-VRF depends on it. The leaks of every tenant
+ *   are written before as well. A tenant that would still need it (its
+ *   AS, an import from it) is refused by the rules.
  * - A bgpd started without the RIB is not told to install routes in it.
  * - A bgpd started without the snmp module (-M snmp), which registers the
  *   start of the AgentX subagent, is not told to start it.
