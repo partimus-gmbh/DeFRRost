@@ -1220,6 +1220,29 @@ EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_member.py \
 	# end
 
+# what zebra tells bgpd of an L3 instance once an event is through, and where its rows are
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_look
+endif
+tests_zebra_test_zebra_evpn_look_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_look_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_look_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
+	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
+	-Wl,--wrap=dplane_tagged_enqueue \
+	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete
+tests_zebra_test_zebra_evpn_look_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_look_SOURCES = \
+	tests/zebra/test_zebra_evpn_look.c \
+	tests/zebra/test_zebra_evpn_bgpd.c \
+	tests/zebra/test_zebra_evpn_bgpd.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_look.py \
+	# end
+
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_next_hop
 endif
