@@ -671,7 +671,9 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 			break;
 		obj_answered(obj, ev);
 		base.stands = ev->result.outcome == ZFDB_BR_STANDS;
-		base.failed = zfdb_br_failed(ev->result.outcome) || ev->result.unlearn_again;
+		/* a kernel that is not asked says the same to a second try: the port waits for a kick */
+		base.failed = zfdb_br_failed(ev->result.outcome) ||
+			      (ev->result.unlearn_again && ev->result.outcome != ZFDB_BR_NO_KERNEL);
 		base.ends = obj_ends(obj, ev);
 		todo.host_ends = !changed && obj->sent.want == ZFDB_BR_HOST &&
 				 ev->result.outcome == ZFDB_BR_NO_PLACE;

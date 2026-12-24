@@ -5408,7 +5408,10 @@ static void fdb_br_begin(struct fdb_run *run, struct zebra_dplane_ctx *ctx)
 	run->br = dplane_ctx_get_fdb_br(ctx);
 	run->br->op.result = (struct zfdb_br_result){};
 	if (dplane_ctx_is_skip_kernel(ctx))
-		run->br->op.result.outcome = ZFDB_BR_NO_KERNEL;
+		run->br->op.result = (struct zfdb_br_result){
+			.outcome = ZFDB_BR_NO_KERNEL,
+			.unlearn_again = run->br->op.unlearn,
+		};
 	else
 		run->msg = zfdb_br_next(&run->br->op, NULL);
 }
