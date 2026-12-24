@@ -691,6 +691,8 @@ static struct kernel_read {
 	uint32_t read;
 	/* of one VNI's hosts: the device they are asked from */
 	ifindex_t ifindex;
+	/* of a bridge: the number of the read */
+	uint32_t number;
 } *reads, *host_reads, read_now;
 
 static enum zebra_dplane_result read_asked(enum dplane_op_e op, uint32_t read)
@@ -753,9 +755,13 @@ static enum zebra_dplane_result host_read_asked(enum dplane_op_e op, const struc
 
 enum zebra_dplane_result __wrap_dplane_fdb_read_for_bridge(struct zebra_ns *zns,
 							   const struct interface *br_ifp,
-							   const struct zebra_vlan_set *vlans)
+							   const struct zebra_vlan_set *vlans,
+							   uint32_t number)
 {
-	return host_read_asked(DPLANE_OP_FDB_READ, br_ifp);
+	enum zebra_dplane_result result = host_read_asked(DPLANE_OP_FDB_READ, br_ifp);
+
+	darr_last(host_reads)->number = number;
+	return result;
 }
 
 enum zebra_dplane_result __wrap_dplane_neigh_read_for_vlan(struct zebra_ns *zns,
@@ -767,6 +773,11 @@ enum zebra_dplane_result __wrap_dplane_neigh_read_for_vlan(struct zebra_ns *zns,
 ifindex_t __wrap_dplane_ctx_get_macfdb_read_ifindex(const struct zebra_dplane_ctx *ctx)
 {
 	return read_now.ifindex;
+}
+
+uint32_t __wrap_dplane_ctx_get_macfdb_read_number(const struct zebra_dplane_ctx *ctx)
+{
+	return read_now.number;
 }
 
 ifindex_t __wrap_dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx)

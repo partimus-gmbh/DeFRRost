@@ -459,6 +459,8 @@ struct dplane_macfdb_read_info {
 	ifindex_t br_ifindex;
 	/* of a bridge: the VLANs whose rows are wanted, 0 in it: all rows */
 	struct zebra_vlan_set vlans;
+	/* of a bridge: the number its caller gave the read, 0: another kind of read */
+	uint32_t number;
 	vlanid_t vid;
 	vni_t vni;
 	struct ethaddr mac;
@@ -4322,6 +4324,13 @@ const struct zebra_vlan_set *dplane_ctx_get_macfdb_read_vlans(const struct zebra
 	return &ctx->u.macfdb_read.vlans;
 }
 
+uint32_t dplane_ctx_get_macfdb_read_number(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.macfdb_read.number;
+}
+
 vlanid_t dplane_ctx_get_macfdb_read_vid(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -7366,13 +7375,15 @@ bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx)
 
 enum zebra_dplane_result dplane_fdb_read_for_bridge(struct zebra_ns *zns,
 						    const struct interface *br_ifp,
-						    const struct zebra_vlan_set *vlans)
+						    const struct zebra_vlan_set *vlans,
+						    uint32_t number)
 {
 	const struct zebra_if *br_zif = br_ifp->info;
 	struct dplane_macfdb_read_info read = {
 		.ifindex = br_ifp->ifindex,
 		.br_ifindex = br_ifp->ifindex,
 		.vlans = *vlans,
+		.number = number,
 	};
 
 	if (!IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))

@@ -1965,7 +1965,7 @@ static void scoped_read(int which)
 		dplane_fdb_read_specific_mac(zns, &br_if, &mac, 0);
 		break;
 	case READ_MACS:
-		dplane_fdb_read_for_bridge(zns, &br_if, &vlans);
+		dplane_fdb_read_for_bridge(zns, &br_if, &vlans, 1);
 		break;
 	}
 }
@@ -5366,7 +5366,7 @@ static void bridge_read(const struct interface *br, const struct zebra_vlan_set 
 	int n = 0, all = __builtin_popcount(wanted) + 1;
 
 	fk_clear(bridge_kernel);
-	assert(dplane_fdb_read_for_bridge(zebra_ns_get(), br, vlans) ==
+	assert(dplane_fdb_read_for_bridge(zebra_ns_get(), br, vlans, 7) ==
 	       ZEBRA_DPLANE_REQUEST_QUEUED);
 	take_results(r, all);
 	for (size_t i = 0; i < array_size(bridge_vlans); i++) {
@@ -5377,6 +5377,7 @@ static void bridge_read(const struct interface *br, const struct zebra_vlan_set 
 		n++;
 	}
 	assert(dplane_ctx_get_op(r[n]) == DPLANE_OP_FDB_READ);
+	assert(dplane_ctx_get_macfdb_read_number(r[n]) == 7);
 	assert(dplane_ctx_get_status(r[n]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
 	free_results(r, all);
 	assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == 1);

@@ -43,10 +43,11 @@ extern uint32_t __wrap_dplane_ctx_get_evpn_replay_read(const struct zebra_dplane
 /* the hosts of one VNI, or of its SVI: asked of nobody, ended by host_reads_end() */
 extern enum zebra_dplane_result
 __wrap_dplane_fdb_read_for_bridge(struct zebra_ns *zns, const struct interface *br_ifp,
-				  const struct zebra_vlan_set *vlans);
+				  const struct zebra_vlan_set *vlans, uint32_t number);
 extern enum zebra_dplane_result __wrap_dplane_neigh_read_for_vlan(struct zebra_ns *zns,
 								  const struct interface *vlan_ifp);
 extern ifindex_t __wrap_dplane_ctx_get_macfdb_read_ifindex(const struct zebra_dplane_ctx *ctx);
+extern uint32_t __wrap_dplane_ctx_get_macfdb_read_number(const struct zebra_dplane_ctx *ctx);
 extern ifindex_t __wrap_dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx);
 
 /* the shared next hops of a single VXLAN device look at it again: counted, then done */

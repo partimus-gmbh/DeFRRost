@@ -37,6 +37,7 @@
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_es_conf.h"
+#include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_adapter.h"
@@ -2759,7 +2760,7 @@ static void zebra_if_device_renamed(struct zebra_dplane_ctx *ctx, struct interfa
 	zif = renamed->info;
 	if (zebra_evpn_on() && IS_ZEBRA_IF_BRIDGE_SLAVE(renamed) && zif->brslave_info.br_if &&
 	    !IS_ZEBRA_IF_VXLAN(renamed))
-		dplane_fdb_read_for_bridge(zns, renamed, zif->brslave_info.br_if, 0);
+		zfdb_read_hosts(zif->brslave_info.br_if, 0);
 }
 
 /*
