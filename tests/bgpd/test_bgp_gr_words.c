@@ -196,6 +196,8 @@ static void begin(const char *name)
 		all[i]->gr_route_sync_pending = false;
 		all[i]->global_gr_present_state = GLOBAL_GR;
 		all[i]->present_zebra_gr_state = ZEBRA_GR_DISABLE;
+		all[i]->gr_mode_written = false;
+		all[i]->l3vni = 0;
 		list_delete_all_node(all[i]->peer);
 	}
 	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
@@ -317,6 +319,61 @@ static void who_has_a_record(void)
 	fails_at = 1;
 	due("a message that fails", bgp_instance_gr_tell_zebra(&red), false);
 	due("the record is there", red.present_zebra_gr_state == ZEBRA_GR_ENABLE, false);
+	end();
+}
+
+/* RED has an L3VNI and no mode: it follows the EVPN instance */
+static void a_tenant(void)
+{
+	begin("a tenant follows the EVPN instance");
+	red.global_gr_present_state = GLOBAL_HELPER;
+	red.l3vni = 4001;
+	bgp_instance_gr_tell_zebra(&red);
+	bgp_instance_gr_tell_zebra(&dflt);
+	zebra_hears("at the start", "record@3 record@0");
+	red.gr_mode_written = true;
+	bgp_gr_commit_ends();
+	zebra_hears("with a mode of its own", "no-record@3");
+	red.gr_mode_written = false;
+	bgp_gr_commit_ends();
+	zebra_hears("without it", "record@3");
+	dflt.global_gr_present_state = GLOBAL_HELPER;
+	bgp_instance_gr_tell_zebra(&dflt);
+	zebra_hears("when the EVPN instance is a helper", "no-record@0 no-record@3");
+	neighbor.bgp = &dflt;
+	listnode_add(dflt.peer, &neighbor);
+	bgp_instance_gr_tell_zebra(&dflt);
+	zebra_hears("when a neighbor of the EVPN instance restarts", "record@0 record@3");
+	bm->bgp_evpn = NULL;
+	bgp_gr_commit_ends();
+	zebra_hears("without an EVPN instance", "no-record@3");
+	bm->bgp_evpn = &dflt;
+	bgp_gr_commit_ends();
+	zebra_hears("with one", "record@3");
+	red.l3vni = 0;
+	bgp_gr_commit_ends();
+	zebra_hears("when it is no tenant any more", "no-record@3");
+	end();
+
+	begin("the EVPN instance follows no tenant");
+	dflt.global_gr_present_state = GLOBAL_HELPER;
+	dflt.l3vni = 4000;
+	red.l3vni = 4001;
+	bgp_gr_commit_ends();
+	zebra_hears("at the start", "record@3");
+	end();
+
+	begin("a tenant that follows waits for the EVPN routes");
+	red.global_gr_present_state = GLOBAL_HELPER;
+	red.l3vni = 4001;
+	bgp_gr_commit_ends();
+	zebra_hears("at the start", "record@0 record@3");
+	due("a wait of RED can open", bgp_gr_wait_can_open(&red), true);
+	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
+	bgp_gr_peerless_start(&red);
+	zebra_hears("in the wait", "waits/evpn@0 waits/ipv4@3 waits/ipv6@3");
+	ends(&dflt, AFI_L2VPN, SAFI_EVPN);
+	zebra_hears("at the end", "complete/evpn@0 complete/ipv4@3 complete/ipv6@3");
 	end();
 }
 
@@ -741,6 +798,7 @@ int main(void)
 	red_vrf.info = &red;
 
 	who_has_a_record();
+	a_tenant();
 	a_wait();
 	a_new_relation();
 	another_evpn_instance();

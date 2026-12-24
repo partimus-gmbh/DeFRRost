@@ -74,6 +74,18 @@ for commit in [
 ]:
     TestBgpGrTimers.okfail("the record at zebra: %s" % commit)
 
+for mode in [
+    "none",
+    "helper",
+    "disable",
+    "none again",
+    "restarter",
+    "the mode of all instances",
+    "helper beside it",
+    "the mode of a neighbor",
+]:
+    TestBgpGrTimers.okfail("a mode of its own: %s" % mode)
+
 for commit in [
     "the neighbor is shut",
     "the neighbor goes",

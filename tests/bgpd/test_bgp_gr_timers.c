@@ -1100,6 +1100,38 @@ static void record_cases(void)
 		exit(1);
 }
 
+/* A mode of the instance is its own word, also the default; that of all instances is not. */
+static void own_mode_cases(void)
+{
+	static const char of_all[] =
+		"{\"frr-bgp:bgp\":{\"all-instances\":{\"graceful-restart\":{\"mode\":\"restarter\"}}},";
+	static const struct {
+		const char *says;
+		const char *json;
+		bool all, written;
+	} commits[] = {
+		{ "none", BGP(""), false, false },
+		{ "helper", BGP(MODE("helper")), false, true },
+		{ "disable", BGP(MODE("disable")), false, true },
+		{ "none again", BGP(""), false, false },
+		{ "restarter", BGP(MODE("restarter")), false, true },
+		{ "the mode of all instances", BGP_OF_VRF(""), true, false },
+		{ "helper beside it", BGP_OF_VRF(MODE("helper")), true, true },
+		{ "the mode of a neighbor",
+		  BGP(NEIGHBORS(NEIGHBOR("198.51.100.1", MODE("restarter")))), false, false },
+	};
+	char line[128], json[512];
+
+	for (size_t i = 0; i < array_size(commits); i++) {
+		snprintfrr(json, sizeof(json), "%s%s", commits[i].all ? of_all : "",
+			   commits[i].json);
+		snprintfrr(line, sizeof(line), "a mode of its own: %s", commits[i].says);
+		check(line, made(json)->gr_mode_written == commits[i].written);
+	}
+	if (!model_committed(NULL))
+		exit(1);
+}
+
 #define TWO_NEIGHBORS(more, second)                                                               \
 	BGP(MODE("restarter") more NEIGHBORS(NEIGHBOR("198.51.100.1", "") second))
 
@@ -1222,6 +1254,7 @@ int main(void)
 	tier_cases();
 	neighbor_cases();
 	record_cases();
+	own_mode_cases();
 	commit_in_the_wait_cases();
 	restart_expiry_case(false, 0);
 	restart_expiry_case(false, 1);

@@ -1817,6 +1817,16 @@ tests_bgpd_test_bgp_zebra_assoc_model_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_zebra_assoc_model_SOURCES = tests/bgpd/test_bgp_zebra_assoc_model.c
 EXTRA_DIST += tests/bgpd/test_bgp_zebra_assoc_model.py
 
+# whose routes zebra keeps over a restart of bgpd
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_gr_retention
+endif
+tests_bgpd_test_bgp_gr_retention_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_gr_retention_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_gr_retention_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_retention_SOURCES = tests/bgpd/test_bgp_gr_retention.c
+EXTRA_DIST += tests/bgpd/test_bgp_gr_retention.py
+
 # the rules of a restarting table: each input, and every order of events of a
 # model of the router, then with one fault at a time
 if BGPD

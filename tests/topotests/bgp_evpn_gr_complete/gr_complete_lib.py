@@ -749,8 +749,10 @@ def r2_end_of_rib(r2, send, vrf="default"):
 def r1_mode(r1, where):
     """r1 is a graceful restarter by the mode of all instances ("instances"),
     of its neighbor r2 in vrf default ("neighbor"), of r2 and of RED ("tenant")
-    or not at all (None). zebra keeps RED's routes in a restart by the first and
-    the third: a neighbor of vrf default says nothing about RED."""
+    or not at all (None). RED has no mode in the first two and follows vrf default,
+    so zebra keeps its routes in all three. It does not where RED has a word of its
+    own: "tenant disables" is "neighbor" with that, "tenant helps" is "instances"
+    with the mode helper in RED."""
     red = ("remove", RED_BGP + "/graceful-restart/mode", None)
     edits = [
         ("remove", ALL + "/graceful-restart/mode", None),
@@ -762,11 +764,19 @@ def r1_mode(r1, where):
         edits = [("merge", "/frr-bgp:bgp", {"frr-bgp:bgp": {"all-instances": gr}})]
         edits.append(("remove", NEIGHBOR + "/graceful-restart/mode", None))
         edits.append(red)
-    elif where in ("neighbor", "tenant"):
+    elif where == "tenant helps":
+        edits = [("merge", "/frr-bgp:bgp", {"frr-bgp:bgp": {"all-instances": gr}})]
+        edits.append(("remove", NEIGHBOR + "/graceful-restart/mode", None))
+        gr = {"graceful-restart": {"mode": "helper"}}
+        edits.append(("merge", RED_BGP, {"frr-bgp:bgp": gr}))
+    elif where in ("neighbor", "tenant", "tenant disables"):
         edits = [("remove", ALL + "/graceful-restart/mode", None)]
         bgp = {"neighbor": [dict(gr, address=R2)]}
         edits.append(("merge", DEFAULT_BGP, {"frr-bgp:bgp": bgp}))
         if where == "tenant":
+            red = ("merge", RED_BGP, {"frr-bgp:bgp": gr})
+        elif where == "tenant disables":
+            gr = {"graceful-restart": {"mode": "disable"}}
             red = ("merge", RED_BGP, {"frr-bgp:bgp": gr})
         edits.append(red)
     edits_ok(r1, edits)

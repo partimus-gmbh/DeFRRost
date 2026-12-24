@@ -14,9 +14,9 @@ that started again, and a VRF that came back with another number, have none
 before bgpd makes it again. Each case first looks for the record and then
 stops bgpd: the kernel keeps r2's routes and MACs.
 
-RED's routes stay only if RED is a restarter itself. With graceful restart at
-the neighbor of vrf default alone they go when bgpd stops, and the EVPN state,
-which is that of vrf default, stays.
+RED follows vrf default, from whose neighbors its EVPN routes come, unless it has
+a mode of its own. If that is not the one of a restarter RED's routes go when bgpd
+stops, and the EVPN state, which is that of vrf default, stays.
 """
 
 import os
@@ -60,6 +60,9 @@ SIZE = Size(macs=5, nets=5)
 # r2's prefixes at r1: the MACs, a multicast route for each VNI, RED's networks
 EVPN = len(VNIS) * (SIZE.macs + 1) + 2
 BLUE = "/frr-vrf:vrf[name='BLUE']"
+# how r1 is a restarter (r1_mode()), and where RED says that it is none
+RED_GOES = ("tenant disables", "tenant helps")
+WAYS = ("instances", "neighbor", "tenant") + RED_GOES
 
 
 @pytest.fixture(scope="module")
@@ -112,7 +115,7 @@ def kept_without_bgpd(tgen, where):
     """r1's bgpd, a restarter by where, stops: the kernel keeps all rows of r2
     for ten seconds, but RED's go if RED is no restarter. bgpd starts again."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    red_stays = where != "neighbor"
+    red_stays = where not in RED_GOES
     expect(r1_holds(r1, SIZE, gone=True), "before the stop of bgpd", count=60)
     holds = r1_holds(r1, SIZE, gone=True, tenant=red_stays)
     r2_end_of_rib(r2, False)
@@ -166,11 +169,13 @@ def test_start(tgen):
     assert zebra_record(tgen.gears["r1"], "default") is None, "a record by default"
 
 
-@pytest.mark.parametrize("where", ["instances", "neighbor", "tenant"])
+@pytest.mark.parametrize("where", WAYS)
 def test_kept_before_zebra_restarts(tgen, where):
     "The rows stay in a restart of bgpd at a zebra that ran all the time."
     restarter(tgen, where)
     expect(has_record(tgen.gears["r1"], "default"), "as a restarter", count=10)
+    red = has_record(tgen.gears["r1"], "RED", there=where not in RED_GOES)
+    expect(red, "RED", count=10)
     kept_without_bgpd(tgen, where)
 
 
@@ -184,7 +189,7 @@ def test_record_at_a_new_zebra(tgen, where):
     expect(has_record(r1, "default"), "after zebra's start", count=20)
 
 
-@pytest.mark.parametrize("where", ["instances", "neighbor", "tenant"])
+@pytest.mark.parametrize("where", WAYS)
 def test_kept_after_zebra_restarted(tgen, where):
     "zebra starts again, then bgpd stops: the rows stay."
     r1 = tgen.gears["r1"]
@@ -194,7 +199,7 @@ def test_kept_after_zebra_restarted(tgen, where):
     kept_without_bgpd(tgen, where)
 
 
-@pytest.mark.parametrize("where", ["neighbor", "tenant"])
+@pytest.mark.parametrize("where", ["neighbor", "tenant", "tenant disables"])
 def test_kept_with_a_record_said_since(tgen, where):
     """zebra starts again and BLUE, whose neighbor never comes, becomes a
     restarter too. Then bgpd stops: the rows stay, vrf default was a restarter

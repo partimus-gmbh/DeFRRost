@@ -16,8 +16,8 @@ one row of each kind away while bgpd is stopped.
 Whichever VRF it is, r1's kernel has at the end what r2 still has, and nothing
 of what it took away: zebra keeps no row that no completion and no timer
 ends. The rows of the VRF that is a restarter stay while bgpd is away, with
-the EVPN instance also the EVPN state. The rows of the others go: a VRF keeps
-its routes for its own graceful restart alone. RED's routes forward through a
+the EVPN instance also the EVPN state. The rows of the others go: BLUE keeps its
+routes for its own graceful restart alone, and RED has a mode of its own. RED's routes forward through a
 next hop and its router MAC: where they stay these two do, they go with the last
 route that has them.
 
@@ -114,15 +114,13 @@ def blue(router):
 
 
 def restarter_in(r1, where):
-    "r1 is a graceful restarter in its instance of the VRF where only, or in none."
-    edits = [
-        ("remove", bgp + "/graceful-restart/mode", None)
-        for vrf, bgp in BGP.items()
-        if vrf != where
-    ]
-    if where:
-        gr = {"graceful-restart": {"mode": "restarter"}}
-        edits.append(("merge", BGP[where], {"frr-bgp:bgp": gr}))
+    """r1 is a graceful restarter in its instance of the VRF where only, or in none.
+    RED says so itself, without a mode it follows vrf default."""
+    edits = [("remove", BGP[vrf] + "/graceful-restart/mode", None) for vrf in BGP]
+    for vrf, mode in (("RED", "helper"), (where, "restarter")):
+        if vrf:
+            gr = {"graceful-restart": {"mode": mode}}
+            edits.append(("merge", BGP[vrf], {"frr-bgp:bgp": gr}))
     edits_ok(r1, edits)
 
 

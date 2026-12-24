@@ -212,8 +212,8 @@ def test_tenant_route(tgen):
 
 
 def test_restart_neighbor_mode(tgen):
-    "A restart by the mode of the neighbor: RED has no record at zebra."
-    restart(tgen, "no record", "neighbor", stopped=False)
+    "A restart by the mode of the neighbor. RED disables it and has no record."
+    restart(tgen, "no record", "tenant disables", stopped=False)
 
 
 def test_tenant_without_record_router_mac(tgen):

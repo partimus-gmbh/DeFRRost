@@ -65,8 +65,8 @@ VTEP = {"r1": "10.255.0.1", "r2": "10.255.0.2", "r3": "10.255.0.3"}
 ESI = "03:02:00:00:00:00:01:00:00:01"
 # the neighbors of r1 that are not there
 AWAY = {"default": "10.0.0.4", "red": "10.11.0.9"}
-# the VRFs with BGP, of the leaf whose bgpd the tests start again
-INSTANCES = {"r1": {"default", "red", "blue"}}
+# the VRFs with BGP, of the leaves whose bgpd the tests start again
+INSTANCES = {"r1": {"default", "red", "blue"}, "r3": {"default", "red"}}
 # r1's select-defer-time
 DEFER = 40
 
@@ -432,6 +432,21 @@ def neighbor_away(r1, vrf, there):
         "merge",
         vrf_xpath(vrf),
         {"frr-vrf:vrf": [{"name": vrf, "frr-bgp:bgp": {"neighbor": [entry]}}]},
+    )
+
+
+def customer(tgen, there):
+    "c1 has its sessions to r1, or shuts them."
+    state = "enable" if there else "disable"
+    peers = [
+        {"address": address, "admin-state": state}
+        for address in ("10.11.0.1", "fd00:11::1")
+    ]
+    edit_ok(
+        tgen.gears["c1"],
+        "merge",
+        vrf_xpath("default"),
+        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": {"neighbor": peers}}]},
     )
 
 

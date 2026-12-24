@@ -38,7 +38,6 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.bgp_restart_peers import sessions_back, sessions_before
-from lib.mgmt_edit import edit_ok, vrf_xpath
 from leaf_lib import (
     C1,
     DEFER,
@@ -46,6 +45,7 @@ from leaf_lib import (
     PREFIX,
     Stream,
     begin,
+    customer,
     fabric_is_whole,
     kernel_route,
     kill,
@@ -79,21 +79,6 @@ def tgen(request):
 
 
 WAYS = {"fabric": ("h3", "r3", "red"), "leak": ("hb", "r1", "blue")}
-
-
-def customer(tgen, there):
-    "c1 has its sessions to r1, or shuts them."
-    state = "enable" if there else "disable"
-    peers = [
-        {"address": address, "admin-state": state}
-        for address in ("10.11.0.1", "fd00:11::1")
-    ]
-    edit_ok(
-        tgen.gears["c1"],
-        "merge",
-        vrf_xpath("default"),
-        {"frr-vrf:vrf": [{"name": "default", "frr-bgp:bgp": {"neighbor": peers}}]},
-    )
 
 
 @pytest.mark.parametrize("way, order", CASES)
