@@ -10,6 +10,8 @@ VXLAN devices change (mh_df_common.py has the topology):
 
 - The two leaves swap roles under traffic: the host misses or doubles frames for
   a moment only.
+- Another preference of the DF is one message for the other leaf's zebra, which
+  does not elect itself in between.
 - The segment's port flaps, moves to a bridge without a VXLAN device, is renamed,
   and is deleted and made again.
 - The VXLAN device is made again, and moves to a bridge without a segment.
@@ -53,6 +55,7 @@ from mh_df_filters import (
     CLEARS,
     ENFORCED,
     ES_LEAVES,
+    ESI,
     MARKER,
     NEW,
     NON_DF_DROP,
@@ -88,6 +91,35 @@ def _whole():
     for name in ES_LEAVES:
         state_is(tgen.gears[name], ENFORCED)
     return tgen
+
+
+def _logged(leaf, text):
+    return int(leaf.cmd("grep -c -- '%s' %s/zebra.log" % (text, leaf.gearlogdir)))
+
+
+def test_another_preference_is_one_message():
+    """leaf1 is the DF with its old preference and with the new one. leaf2 replaces
+    the ES route it has of it: zebra is told leaf1's preference once, and leaf2 is
+    not the DF for a moment."""
+    tgen = _whole()
+    leaf1, leaf2 = (tgen.gears[n] for n in ES_LEAVES)
+    told = "remote es %s vtep .* flags" % ESI
+    elected = "df-change es %s" % ESI
+
+    def _preference_of_leaf1():
+        return [v.get("dfPreference") for v in evpn_zebra_es(leaf2, ESI)["vteps"]]
+
+    try:
+        higher = evpn_zebra_es(leaf1, ESI)["dfPreference"] + 1
+        before = _logged(leaf2, told), _logged(leaf2, elected)
+        set_pref(tgen, "leaf1", higher)
+        topotest.expect_within(
+            _preference_of_leaf1, [higher], 15, "leaf2: the preference of leaf1"
+        )
+        after = _logged(leaf2, told), _logged(leaf2, elected)
+    finally:
+        restore_prefs(tgen, ES_LEAVES)
+    assert after == (before[0] + 1, before[1])
 
 
 # the address of the leaf is that of its VXLAN device
