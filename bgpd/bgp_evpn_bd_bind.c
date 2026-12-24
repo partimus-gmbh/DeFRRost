@@ -17,12 +17,19 @@ static void bgp_evpn_bd_do(struct bgp_evpn_bd_bind_out *out, enum bgp_evpn_bd_ac
 	out->actions[out->n++] = action;
 }
 
-/* Into bind; a publication that goes with it is withdrawn. */
+/*
+ * Into bind; a publication that goes with it is withdrawn, and what zebra
+ * was told in it is recalled behind that. Zebra saying that it does not
+ * have the VNI is no exception: an install can be on its way and land in
+ * the VNI when zebra makes it again.
+ */
 static void bgp_evpn_bd_leave(struct bgp_evpn_bd_bind_out *out, enum bgp_evpn_bd_bind from,
 			      enum bgp_evpn_bd_bind bind)
 {
-	if (bgp_evpn_bd_bind_published(from) && !bgp_evpn_bd_bind_published(bind))
+	if (bgp_evpn_bd_bind_published(from) && !bgp_evpn_bd_bind_published(bind)) {
 		bgp_evpn_bd_do(out, BGP_EVPN_BD_DO_UNPUBLISH);
+		bgp_evpn_bd_do(out, BGP_EVPN_BD_DO_RECALL);
+	}
 	out->next.bind = bind;
 }
 
@@ -134,7 +141,12 @@ struct bgp_evpn_bd_bind_out bgp_evpn_bd_bind_step(struct bgp_evpn_bd_bind_state 
 		out.next.dropped = false;
 		break;
 	case BGP_EVPN_BD_IN_NEW_INCARNATION:
-		/* the publication went with the VNI it lived in: nothing to withdraw */
+		/*
+		 * The publication went with the VNI it lived in: nothing to
+		 * withdraw. What zebra was told in it did not.
+		 */
+		if (bgp_evpn_bd_bind_published(state.bind))
+			bgp_evpn_bd_do(&out, BGP_EVPN_BD_DO_RECALL);
 		out.next.bind = BGP_EVPN_BD_ABSENT;
 		break;
 	case BGP_EVPN_BD_IN_RETIRE:
