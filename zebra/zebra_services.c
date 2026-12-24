@@ -3405,7 +3405,12 @@ struct zsvc_delivery {
 	struct zsvc_real cur;
 	struct zsvc_real *retired; /* darr */
 	bool serving;		   /* what cur is driven to */
-	vni_t vni;		   /* the EVPN instance whose received routes it decides */
+	/*
+	 * cur has come to the filter of its SVI: the node stands by and it is
+	 * in, or the node serves and all that goes before it is done
+	 */
+	bool filter_due;
+	vni_t vni; /* the EVPN instance whose received routes it decides */
 	/* the received routes of the MAC are classified anew after the pass */
 	bool changed;
 	/* the state EVPN was last told of, see zsvc_delivery_state() */
@@ -3721,6 +3726,51 @@ static void zsvc_tc_filter_out(ifindex_t svi, uint32_t handle, uint32_t req_id)
 }
 
 /*
+ * Whether d's MAC has an SVI above the bridge br now. br was the SVI until it
+ * began to filter by VLAN, and its ingress is still passed by every frame to
+ * the SVIs above: a drop filter there is in front of all of them.
+ */
+static bool zsvc_above(const struct zsvc_delivery *d, ifindex_t br)
+{
+	return br && d->bound && d->cur.br == br && d->cur.svi != br;
+}
+
+/*
+ * What becomes of the filter for mac on br, the place of a delivery before
+ * its SVI was above it: -1 as it is, 0 out. It goes with the step of the
+ * filters that take its place. All bridge domains with the MAC on br can have
+ * one filter there, so it waits for each of them that has its SVI. One without
+ * gets no frames of its VLAN.
+ */
+static int zsvc_old_filter_want(ifindex_t br, const struct ethaddr *mac)
+{
+	struct zsvc_delivery **i;
+	int want = -1;
+
+	darr_foreach_p (zsvc_deliveries, i) {
+		if (memcmp(&(*i)->mac, mac, ETH_ALEN) || !zsvc_above(*i, br))
+			continue;
+		if (!(*i)->filter_due)
+			return -1;
+		want = 0;
+	}
+	return want;
+}
+
+/* Whether r is a place of d that was the bridge itself, which filters by VLAN now */
+static bool zsvc_real_below(const struct zsvc_delivery *d, const struct zsvc_real *r)
+{
+	const struct interface *br;
+
+	if (!r->svi || r->svi != r->br)
+		return false;
+	if (d->bound)
+		return zsvc_above(d, r->svi);
+	br = zsvc_if_lookup(r->br);
+	return br && br->info && IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br->info);
+}
+
+/*
  * One step of a realization: what it wants of its drop filter, want 1 in,
  * 0 out, -1 as before (a step that waits for the one before it). True once
  * the kernel is confirmed to hold it so, or the SVI is gone, or another
@@ -3742,6 +3792,9 @@ static bool zsvc_f_drive(struct zsvc_delivery *d, struct zsvc_real *r, int want,
 	/* the MAC on the same SVI is no part's now: it has no filter */
 	if (!own && d->bound && !d->cur.routes && d->cur.svi == r->svi)
 		want = 0;
+	/* it would drop the frames for the SVIs above it */
+	if (!own && zsvc_real_below(d, r))
+		want = zsvc_old_filter_want(r->svi, &d->mac);
 	o = zsvc_kobj_get(&key);
 	o->mac = d->mac;
 	return zsvc_kobj_want(o, want);
@@ -3839,6 +3892,8 @@ static void zsvc_real_drive(struct zsvc_delivery *d, struct zsvc_real *r, bool s
 
 	if (!serving) {
 		f = zsvc_f_drive(d, r, 1, own);
+		if (own)
+			d->filter_due = f;
 		zsvc_dev_drive(r, false, false, own);
 		(void)zsvc_e_drive(d, r, f ? 0 : -1, own);
 		(void)zsvc_a_drive(d, r, f ? 0 : -1, own);
@@ -3846,6 +3901,7 @@ static void zsvc_real_drive(struct zsvc_delivery *d, struct zsvc_real *r, bool s
 	}
 	a = zsvc_a_drive(d, r, 1, own);
 	e = zsvc_e_drive(d, r, a ? 1 : -1, own);
+	d->filter_due = a && e;
 	f = zsvc_f_drive(d, r, a && e ? 0 : -1, own);
 	zsvc_dev_drive(r, true, a && e && f, own);
 }
@@ -3854,9 +3910,11 @@ static void zsvc_real_drive(struct zsvc_delivery *d, struct zsvc_real *r, bool s
 static bool zsvc_real_empty(const struct zsvc_delivery *d, const struct zsvc_real *r)
 {
 	const struct zsvc_kobj *e = zsvc_real_e(r, &d->mac);
+	const struct zsvc_kobj *f = zsvc_real_f(r);
 	bool svi = !r->routes || !zsvc_if_lookup(r->svi) ||
 		   (d->bound && d->cur.svi == r->svi &&
-		    (d->cur.routes || zsvc_f_state(r, &d->mac) == ZSVC_K_OUT));
+		    (d->cur.routes || zsvc_f_state(r, &d->mac) == ZSVC_K_OUT)) ||
+		   (zsvc_above(d, r->svi) && f && !f->want && zsvc_kobj_confirmed(f));
 	/* a device another part owns is let go at the end of the pass */
 	bool dev = !r->vrrp || !zsvc_if_lookup(r->dev) || zsvc_owner_dev(r->dev) != ZSVC_DEV_NONE;
 	bool br = !r->routes || !zsvc_if_lookup(r->br) || (e && e->seen == ZSVC_K_OUT && !e->op) ||
@@ -4191,6 +4249,29 @@ static void zsvc_delivery_reclassify(struct zsvc_delivery *d)
 }
 
 /*
+ * Whether a filter of zebra's on ifindex drops the frames to mac or may do so,
+ * whoever it is of: an answer is missing, or it is one that an earlier zebra
+ * left.
+ */
+static bool zsvc_tc_drops(ifindex_t ifindex, const struct ethaddr *mac)
+{
+	struct zsvc_kobj **i;
+
+	darr_foreach_p (zsvc_kobjs, i) {
+		const struct zsvc_kobj *o = *i;
+
+		if (o->kind != ZSVC_KF || o->ifindex != ifindex)
+			continue;
+		if (o->op && !memcmp(&o->op_mac, mac, ETH_ALEN))
+			return true;
+		if (o->seen != ZSVC_K_OUT &&
+		    !memcmp(o->seen == ZSVC_K_IN ? &o->seen_mac : &o->mac, mac, ETH_ALEN))
+			return true;
+	}
+	return false;
+}
+
+/*
  * What this node established of d (enum zsvc_mac_delivery), from the
  * confirmed objects of its current realization and the device's state:
  * the one answer to whether the node attracts traffic for the MAC. The
@@ -4201,8 +4282,8 @@ static void zsvc_delivery_reclassify(struct zsvc_delivery *d)
  * until the filter is in. It is refused as well while an add of the entry
  * is outstanding: written after it, the peer's route would replace it. A
  * refused add holds no entry. The node is ready only while it serves, the
- * entry is in, the filter is confirmed out and the device is up and not
- * protodown, for zebra's reason or another's. Losing the entry ends it.
+ * entry is in, no filter for the MAC is in the way and the device is up and
+ * not protodown, for zebra's reason or another's. Losing the entry ends it.
  */
 static enum zsvc_mac_delivery zsvc_delivery_state(const struct zsvc_delivery *d)
 {
@@ -4225,7 +4306,10 @@ static enum zsvc_mac_delivery zsvc_delivery_state(const struct zsvc_delivery *d)
 		return ZSVC_MAC_HELD;
 	if (f && f->want && zsvc_kobj_confirmed(f))
 		return ZSVC_MAC_HELD;
-	f_out = f && !f->want && zsvc_kobj_confirmed(f);
+	f_out = f && !f->want && zsvc_kobj_confirmed(f) && !zsvc_tc_drops(d->cur.svi, &d->mac);
+	/* the frames pass the bridge first */
+	if (f_out && zsvc_above(d, d->cur.br))
+		f_out = zebra_tc_filters_known_on(d->cur.br) && !zsvc_tc_drops(d->cur.br, &d->mac);
 	dev = d->cur.dev ? zsvc_if_lookup(d->cur.dev) : NULL;
 	if (d->serving && f_out && dev && zsvc_if_up(dev))
 		return ZSVC_MAC_READY;
@@ -4265,30 +4349,47 @@ enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *ma
 }
 
 
-/* Whether ifindex is the SVI of a bridge domain: zebra's filters there are its own. */
+/*
+ * Whether ifindex is the SVI of a bridge domain, or the bridge under one:
+ * zebra's filters there are its own.
+ */
 static bool zsvc_tc_on_svi(ifindex_t ifindex)
 {
 	struct zsvc_vpls *vpls;
 
 	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
 		if (vpls->binding.state == ZSVC_SVI_RESOLVED &&
-		    vpls->binding.svi_ifindex == ifindex)
+		    (vpls->binding.svi_ifindex == ifindex || vpls->binding.br_ifindex == ifindex))
+			return true;
+	return false;
+}
+
+/* Whether frames for ifindex pass a filter on under: it is an SVI above that bridge. */
+static bool zsvc_tc_passed(ifindex_t under, ifindex_t ifindex)
+{
+	struct zsvc_vpls *vpls;
+
+	if (under == ifindex)
+		return true;
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
+		if (vpls->binding.state == ZSVC_SVI_RESOLVED &&
+		    vpls->binding.svi_ifindex == ifindex && vpls->binding.br_ifindex == under)
 			return true;
 	return false;
 }
 
 /*
- * Whether another filter zebra wants in on o's SVI drops o's MAC and is
- * not confirmed in yet: o is the protection until it is.
+ * Whether another filter zebra wants in on o's SVI, or on one above it, drops
+ * o's MAC and is not confirmed in yet: o is the protection until it is.
  */
 static bool zsvc_tc_replacing(const struct zsvc_kobj *o)
 {
 	struct zsvc_kobj **i;
 
 	darr_foreach_p (zsvc_kobjs, i)
-		if (*i != o && (*i)->kind == ZSVC_KF && (*i)->ifindex == o->ifindex &&
-		    (*i)->claimed && (*i)->want && !memcmp(&(*i)->mac, &o->seen_mac, ETH_ALEN) &&
-		    !zsvc_kobj_confirmed(*i))
+		if (*i != o && (*i)->kind == ZSVC_KF &&
+		    zsvc_tc_passed(o->ifindex, (*i)->ifindex) && (*i)->claimed && (*i)->want &&
+		    !memcmp(&(*i)->mac, &o->seen_mac, ETH_ALEN) && !zsvc_kobj_confirmed(*i))
 			return true;
 	return false;
 }
@@ -4314,9 +4415,10 @@ static bool zsvc_tc_left(void)
 /*
  * A filter of zebra's that no delivery wanted in this run, found in the
  * kernel: it goes once the configuration is applied, the kernel's filters
- * are all read and it sits on the SVI of a bridge domain, and only once a
- * filter that replaces it for its MAC is confirmed in. One elsewhere is
- * kept until it is judged there. False once nothing of it is left to know.
+ * are all read and it sits on the SVI of a bridge domain or on the bridge
+ * under one, and only once the filters that replace it for its MAC are
+ * confirmed in. One elsewhere is kept until it is judged there. False once
+ * nothing of it is left to know.
  */
 static bool zsvc_tc_orphan(struct zsvc_kobj *o, struct interface *ifp)
 {
@@ -4461,10 +4563,15 @@ static void zsvc_delivery_sweep(void)
 	}
 	for (uint idx = 0; idx < darr_len(zsvc_deliveries); idx++) {
 		struct zsvc_delivery *d = zsvc_deliveries[idx];
-		enum zsvc_mac_delivery class;
 
+		d->filter_due = false;
 		if (d->bound)
 			zsvc_real_drive(d, &d->cur, d->serving, true);
+	}
+	/* what becomes of an old place follows from all current ones */
+	for (uint idx = 0; idx < darr_len(zsvc_deliveries); idx++) {
+		struct zsvc_delivery *d = zsvc_deliveries[idx];
+
 		for (uint r = 0; r < darr_len(d->retired); r++)
 			zsvc_real_drive(d, &d->retired[r], false, false);
 		for (uint r = 0; r < darr_len(d->retired);) {
@@ -4474,7 +4581,12 @@ static void zsvc_delivery_sweep(void)
 			} else
 				r++;
 		}
-		class = zsvc_delivery_state(d);
+	}
+	/* a filter of one can be in the way of another */
+	for (uint idx = 0; idx < darr_len(zsvc_deliveries); idx++) {
+		struct zsvc_delivery *d = zsvc_deliveries[idx];
+		enum zsvc_mac_delivery class = zsvc_delivery_state(d);
+
 		if (class != d->class) {
 			d->class = class;
 			d->changed = true;
