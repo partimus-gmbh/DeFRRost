@@ -751,9 +751,8 @@ static void static_by_a_peer(void)
 	peer_has_mac(0);
 	peer_has_address(1, 0);
 	check("a peer has the MAC with an address", "dev group, br net", "group", "settled");
-	/* a row without a mark of zebra: the host has moved */
-	zebra_vxlan_dp_network_mac_add(vx, br, &mac()->macaddr, 0, evpn->vni, false, false, NULL);
-	check("the kernel has it behind the network", "br none, dev none", "none", "none");
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	check("the host is not here any more", "br none, dev none", "none", "none");
 	zebra_evpn_neigh_del(evpn, neighbor(1));
 	zebra_evpn_mac_del(evpn, mac());
 	check("its neighbor goes", "", "none", "none");
@@ -887,31 +886,6 @@ static void default_gateway(void)
 	check("the gateway goes with its route", "br none, dev none", "none", "none");
 }
 
-/* Rows of the kernel that zebra reads */
-static void kernel_says(void)
-{
-	struct ethaddr read = addr;
-
-	learned(access_port);
-	zebra_vxlan_leftover_of_local_mac(vx, evpn->vni, &addr, NULL);
-	check("an own row of a MAC that is here", "dev none", "none", "none");
-	zebra_evpn_del_local_mac(evpn, mac(), true);
-	check("the MAC here goes", "", "none", "none");
-
-	zebra_vxlan_stale_remote_mac_add(vx, &read, vtep(7), false, evpn->vni);
-	check("the start finds the row of a MAC", "", "none", "none");
-	route_goes();
-	check("no route comes for it", "br none, dev none", "none", "none");
-
-	route(7, 0, zero_esi);
-	check("a route before the late message", "dev .7, br net", ".7", "settled");
-	route_goes();
-	zebra_vxlan_stale_remote_mac_add(vx, &read, vtep(7), false, evpn->vni);
-	if (mac())
-		op("the MAC is back");
-	check("zebra reads its own write late", "br none, dev none", "none", "none");
-}
-
 static void device_changes(void)
 {
 	struct zebra_if *zif = vx->info;
@@ -966,27 +940,41 @@ static void device_changes(void)
 	check("the route goes, a new device has the index", "br none, dev none", "none", "none");
 }
 
+/* A route of the VTEP's gives its router MAC to the L3 instance, or takes it back */
+static void router_mac_told(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac, uint8_t last,
+			    bool there)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct evpn_nh_holder holder = { .vrf_id = VRF_DEFAULT };
+	const struct ipaddr ip = vtep(last);
+
+	str2prefix("10.9.0.0/24", &holder.p);
+	zvrf->l3vni = zl3vni->vni;
+	if (there)
+		zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, rmac, &ip, &holder, 1);
+	else
+		zebra_vxlan_evpn_vrf_route_del(VRF_DEFAULT, &ip, &holder);
+	zvrf->l3vni = 0;
+}
+
 static void router_mac(void)
 {
 	struct zebra_l3vni *zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 },
 						evpn->vni);
-	struct ipaddr ip = vtep(7);
-	struct ethaddr rmac = addr;
 
 	zevpn_set_vxlan(evpn->binding, NULL);
 	zevpn_set_vxlan(zl3vni->binding, vx);
 	check("an L3 instance without a router MAC", "", "none", "none");
-	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
-	check("the start finds the row of a router MAC", "", "none", "none");
+	router_mac_told(zl3vni, &addr, 7, true);
+	check("a route gives a router MAC", "dev .7, br net", ".7", "none");
+	router_mac_told(zl3vni, &addr, 7, false);
+	check("the route takes it back", "br none, dev none", "none", "none");
+	router_mac_told(zl3vni, &addr, 7, true);
+	check("a route gives one again", "dev .7, br net", ".7", "none");
 	zl3vni_remote_flush(zl3vni);
 	check("the L3 instance forgets its router MACs", "br none, dev none", "none", "none");
-	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
-	zl3vni_remote_flush(zl3vni);
-	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
-	if (zl3vni_rmac_lookup(zl3vni, &rmac))
-		op("the router MAC is back");
-	check("zebra reads its own write of it late", "br none, dev none", "none", "none");
-	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
+	router_mac_told(zl3vni, &addr, 7, true);
+	check("a route gives one once more", "dev .7, br net", ".7", "none");
 	zevpn_set_vxlan(zl3vni->binding, NULL);
 	zevpn_set_vxlan(evpn->binding, vx);
 	check("its device ends with its instance", "br none, dev none", "none", "none");
@@ -2327,8 +2315,6 @@ static void vni_has_vlan(vlanid_t vlan)
 /* What a remote FIB hears: its row of the device has no VLAN, that of a port ages or goes */
 static void br_words(void)
 {
-	struct ethaddr found = addr;
-
 	words[0] = '\0';
 	row_told(access_port, "learned");
 	SET_FLAG(mac()->flags, ZEBRA_MAC_ES_PEER_PROXY);
@@ -2351,13 +2337,6 @@ static void br_words(void)
 	zebra_l2_port_bridge_set(access_port->info, br);
 	br_ends();
 	words[0] = '\0';
-
-	zebra_vxlan_stale_remote_mac_add(vx, &found, vtep(7), false, evpn->vni);
-	check_br("the start finds a peer's MAC", "", "remote", "settled");
-	check_words("nothing about a row that was found", "");
-	route_goes();
-	check_br("no route claims it", "br none, dev none", "none", "none");
-	check_words("the found row goes", "delete .7 device bridge VLAN 10");
 
 	route(7, 0, zero_esi);
 	check_br("a peer has it before the VLAN changes", "dev .7, br net", "remote", "settled");
@@ -2646,19 +2625,11 @@ static void br_stopping(void)
 static void br_router_mac(void)
 {
 	struct zebra_l3vni *zl3vni;
-	struct ipaddr ip = vtep(9);
-	struct ethaddr rmac = addr;
-	struct zebra_mac *zrmac;
 
 	vx3 = vxlan_new("vx3", 300);
 	zl3vni = l3_new(300, vx3);
-	zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &rmac, ip);
-	check_br("the start finds a router MAC", "", "none", "settled");
-	zrmac = zl3vni_rmac_lookup(zl3vni, &rmac);
-	SET_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE | ZEBRA_MAC_REMOTE_RMAC);
-	zfdb_dev_kick(vx3, 300, &rmac);
-	zfdb_br_kick_mac(zl3vni->binding, &rmac, 0, true);
-	check_br("a route claims it", "dev .9, br net", "none", "settled");
+	router_mac_told(zl3vni, &addr, 9, true);
+	check_br("a route gives a router MAC", "dev .9, br net", "none", "settled");
 	check_ports("bridge, a place of two instances", vx, vx3);
 	set_takes_mac(true);
 	check_br("a set has the router MAC", "br release", "br", "settled");
@@ -2851,8 +2822,6 @@ static void answer_shown(const char *name, enum zfdb_br_outcome word, int err, c
 
 static void br_shown(void)
 {
-	struct ethaddr left = addr;
-
 	route(7, 0, zero_esi);
 	check_shown("a route before its writes", "waiting unasked", "waiting unasked");
 	work();
@@ -2891,10 +2860,6 @@ static void br_shown(void)
 	answer_shown("a row that is not zebra's", ZFDB_BR_LEFT, 0, "left");
 	answer_shown("another dataplane", ZFDB_BR_NO_KERNEL, 0, "noKernel");
 
-	zebra_vxlan_stale_remote_mac_add(vx, &left, vtep(7), false, evpn->vni);
-	work();
-	check_shown("the start finds a row", "none unasked", "stands unasked");
-	br_ends();
 	row_told(access_port, "learned");
 	work();
 	check_shown("a host that the bridge has learned", "none unasked", "none unasked");
@@ -3077,7 +3042,18 @@ static void br_net_told(void)
 	check_br("a host is here, rows without a mark are told", "", "p1", "none");
 	told_gone(on_port(vx));
 	check_br("a host is here, such a row goes", "", "p1", "none");
+	told_of(to_vtep(7));
+	check_br("a host is here, the device has a leftover", "br host p1, dev none", "p1", "none");
 	br_ends();
+
+	route(7, 0, zero_esi);
+	work();
+	answer();
+	route_goes();
+	told_of(to_vtep(7));
+	told_of(on_port(vx));
+	check_br("zebra's own write is told late", "dev .7, br net, br none, dev none", "none",
+		 "none");
 
 	told_of(to_vtep(7));
 	check_br("nobody has the MAC of a device's row", "", "none", "none");
@@ -3379,7 +3355,6 @@ static void tables(void)
 	kept_by_a_neighbor();
 	one_change();
 	default_gateway();
-	kernel_says();
 }
 
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
