@@ -480,6 +480,8 @@ static const char *op_result_wrong(const struct op_run *r)
 		return right ? NULL : "the row that is left is zebra's";
 	case ZFDB_BR_NOT_KNOWN:
 		return r->lost || r->failed ? NULL : "not known though each answer came";
+	case ZFDB_BR_OWN_ENTRY:
+		return "an entry that no set asks for";
 	case ZFDB_BR_OUTCOME_NONE:
 	case ZFDB_BR_NO_KERNEL:
 		break;

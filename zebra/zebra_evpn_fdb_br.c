@@ -140,6 +140,8 @@ const char *zfdb_br_outcome_name(enum zfdb_br_outcome outcome)
 		return "notKnown";
 	case ZFDB_BR_NO_KERNEL:
 		return "noKernel";
+	case ZFDB_BR_OWN_ENTRY:
+		return "ownEntry";
 	}
 	return "unknown";
 }
@@ -322,6 +324,7 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, bool vxlan)
 		return op_end(op, ZFDB_BR_LEFT, 0);
 
 	case ZFDB_BR_NONE:
+	case ZFDB_BR_OWN:
 		break;
 	}
 	if (ours)
@@ -431,6 +434,11 @@ enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br
 		if (!answer_gone(answer))
 			break;
 		return op_end_refused(op);
+
+	case ZFDB_BR_PHASE_PUT_ENTRY:
+	case ZFDB_BR_PHASE_PUT_OVER_ENTRY:
+	case ZFDB_BR_PHASE_DELETE_ENTRY:
+		break;
 
 	case ZFDB_BR_PHASE_END:
 		return ZFDB_BR_MSG_END;
@@ -597,6 +605,9 @@ unsigned int zfdb_br_words(struct zfdb_br_told *told, const struct zfdb_br_wish 
 			n += say_to_gone(&say[n], told, true, shared);
 		else if (told->what == ZFDB_BR_ACCESS)
 			n += say_on_port(&say[n], false, told->port, true, false);
+		break;
+
+	case ZFDB_BR_OWN:
 		break;
 	}
 	*told = now;
@@ -977,6 +988,20 @@ void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key, 
 	/* the last: it changes the tables, and the key may be kicked */
 	if (todo.host_ends)
 		calls->host_ends(table->arg, key, sent.port);
+}
+
+bool zfdb_br_table_ask(struct zfdb_table *table, const struct zfdb_key *key,
+		       enum zfdb_gw_event_kind kind)
+{
+	return false;
+}
+
+void zfdb_br_table_pass_ends(struct zfdb_table *table)
+{
+}
+
+void zfdb_br_table_entry_heard(struct zfdb_table *table, const struct zfdb_key *key, bool there)
+{
 }
 
 const struct zfdb_br_obj *zfdb_br_table_find(struct zfdb_table *table, const struct zfdb_key *key)
