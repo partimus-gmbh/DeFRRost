@@ -21,6 +21,8 @@ address.
   anything: the remote and the synchronized rows are back.
 - IPv6 is off on the SVI, so the kernel refuses the IPv6 rows. Back on, the
   row of a host known before and the one of a host learned meanwhile are in.
+- Another program marks its own row as a synchronized one: the row stays as
+  it was written. The mark is zebra's with zebra's protocol alone.
 """
 
 import os
@@ -55,7 +57,7 @@ from irb_mh_common import (
     vip6,
 )
 from irb_edge_common import host_mac
-from neigh_rows_common import check_rows, rows
+from neigh_rows_common import check_rows, holds, put_row, rows
 from neigh_rows_segment import (
     SVI,
     SYNCHRONIZED,
@@ -69,6 +71,9 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 OTHER_VLAN = 150
 NEW_IP6 = "2001:db8:100::21"
+OTHER_MAC = "02:00:00:aa:00:71"
+# any but zebra's
+OTHER_PROTO = 100
 
 
 def setup_module(mod):
@@ -166,6 +171,27 @@ def test_refused_row_is_tried_again():
         ipv6_addresses(leaf1)
     want = {ip: ("remote", mac) for ip in (HOSTS["h2"]["ip6"], NEW_IP6)}
     expect(check_rows, leaf1, want, SVI)
+
+
+@pytest.mark.parametrize("ip", ["10.0.100.71", "2001:db8:100::71"])
+def test_mark_of_another_program(ip):
+    "zebra learns the neighbor as any other, and writes nothing over it."
+    leaf1 = _tgen().gears["leaf1"]
+    row = {"mac": OTHER_MAC, "state": "STALE", "valid": True, "proto": OTHER_PROTO}
+
+    def as_written():
+        found = rows(leaf1, SVI).get(ip) or {}
+        wrong = {k: found.get(k) for k, v in row.items() if found.get(k) != v}
+        return "%s %s: %s, expected %s" % (SVI, ip, wrong, row) if wrong else None
+
+    put_row(leaf1, SVI, ip, row)
+    try:
+        expect(check_zebra_host, leaf1, VNI, ip, OTHER_MAC)
+        # what zebra makes of it is written right behind that
+        wrong = holds(as_written)
+        assert wrong is None, wrong
+    finally:
+        leaf1.cmd("ip neigh del %s dev %s" % (ip, SVI))
 
 
 if __name__ == "__main__":

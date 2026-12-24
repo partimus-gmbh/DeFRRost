@@ -57,11 +57,11 @@ def everybody_speaks(tgen):
     expect(check_rows, tgen.gears["leaf1"], want, SVI, count=60)
 
 
-def check_no_mark(leaf):
-    "No row on leaf's SVI is zebra's remote or synchronized one."
+def check_no_mark(leaf, dev=SVI):
+    "No row on dev is zebra's remote or synchronized one."
     marked = {
         ip: r
-        for ip, r in rows(leaf, SVI).items()
+        for ip, r in rows(leaf, dev).items()
         if kind(r) in ("remote", "synchronized")
     }
-    return "%s %s: %s" % (leaf.name, SVI, marked) if marked else None
+    return "%s %s: %s" % (leaf.name, dev, marked) if marked else None

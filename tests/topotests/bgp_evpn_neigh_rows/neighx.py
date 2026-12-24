@@ -8,6 +8,7 @@
 Neighbor rows of a device, read and written over netlink. No daemon.
 
     neighx.py show DEV       the rows of DEV in this network namespace
+    neighx.py put DEV IP ROW write ROW there, whatever row the address has
     neighx.py run PROGRAM    the steps of PROGRAM in a fresh, empty namespace
 
 A row is an object: ip, mac, state, learned (externally learned), valid
@@ -262,6 +263,13 @@ class Steps:
 def main():
     if sys.argv[1] == "show":
         print(json.dumps(Netlink().dump(socket.if_nametoindex(sys.argv[2]))))
+        return
+    if sys.argv[1] == "put":
+        dev, ip, row = sys.argv[2:]
+        body = encode(socket.if_nametoindex(dev), ip, json.loads(row))
+        refused = Netlink().answer(NEW, ACK | CREATE | REPLACE, body)
+        if refused:
+            sys.exit("%s on %s: %s" % (ip, dev, refused))
         return
     steps = Steps()
     verbs = {

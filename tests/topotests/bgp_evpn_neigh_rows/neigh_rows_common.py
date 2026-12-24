@@ -9,7 +9,9 @@ too old to print the mark of a synchronized row."""
 
 import json
 import os
+import shlex
 import sys
+import time
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 ZEBRA_PROTO = 11
@@ -20,6 +22,26 @@ def rows(leaf, dev):
     reader = os.path.join(CWD, "neighx.py")
     out = leaf.cmd_raises("%s -I %s show %s" % (sys.executable, reader, dev))
     return {r["ip"]: r for r in json.loads(out)}
+
+
+def put_row(leaf, dev, ip, row):
+    "Another program writes row for ip on dev, see neighx.py."
+    reader = os.path.join(CWD, "neighx.py")
+    leaf.cmd_raises(
+        "%s -I %s put %s %s %s"
+        % (sys.executable, reader, dev, ip, shlex.quote(json.dumps(row)))
+    )
+
+
+def holds(check, *args, seconds=5):
+    "check(*args) finds nothing wrong for so long: what it found first, or None."
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        wrong = check(*args)
+        if wrong:
+            return wrong
+        time.sleep(0.2)
+    return None
 
 
 def kind(row):
