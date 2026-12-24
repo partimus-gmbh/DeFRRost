@@ -4294,6 +4294,24 @@ static bool zsvc_tc_replacing(const struct zsvc_kobj *o)
 }
 
 /*
+ * Whether a filter that an earlier zebra left waits to be judged. The set it
+ * was for can be gone, so the bridge domain of its SVI can be one that the
+ * pass has nothing else to do for.
+ */
+static bool zsvc_tc_left(void)
+{
+	struct zsvc_kobj **i;
+
+	if (!zrouter.mgmt_config_ready)
+		return false;
+	darr_foreach_p (zsvc_kobjs, i)
+		if ((*i)->kind == ZSVC_KF && !(*i)->claimed &&
+		    ((*i)->seen == ZSVC_K_IN || (*i)->seen == ZSVC_K_OTHER))
+			return true;
+	return false;
+}
+
+/*
  * A filter of zebra's that no delivery wanted in this run, found in the
  * kernel: it goes once the configuration is applied, the kernel's filters
  * are all read and it sits on the SVI of a bridge domain, and only once a
@@ -4867,6 +4885,7 @@ void zebra_services_config_ready(void)
 static void zsvc_irb_devices_run(struct event *ev)
 {
 	struct zsvc_vpls *vpls;
+	bool left;
 
 	if (!zsvc_irb_devices_used())
 		return;
@@ -4880,9 +4899,14 @@ static void zsvc_irb_devices_run(struct event *ev)
 		zsvc_irb_devices_commit = false;
 	} else
 		zsvc_snapshot_refresh("IRB devices after a device change");
+	left = zsvc_tc_left();
 	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
-		if (!vpls->ra.configured && !vpls->vrrp_sets && !vpls->external_sets)
+		if (!vpls->ra.configured && !vpls->vrrp_sets && !vpls->external_sets) {
+			/* the sweep asks whose SVI a left filter is on */
+			if (left)
+				zsvc_vpls_resolve(vpls);
 			continue;
+		}
 		zsvc_vpls_resolve(vpls);
 		if (vpls->ra.configured)
 			zsvc_ra_apply(vpls);
