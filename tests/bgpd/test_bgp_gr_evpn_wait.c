@@ -39,6 +39,7 @@
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_gr_words.h"
+#include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
@@ -1063,6 +1064,51 @@ static void routes_of_a_bridge_domain(void)
  * The rule itself: every state of a table is held by the first of what is open,
  * and the end of that one alone never opens an earlier one again.
  */
+/* one connection to zebra was made */
+int __wrap_bgp_zebra_num_connects(void)
+{
+	return 1;
+}
+
+/*
+ * zebra has not answered about a next hop of bgp when the tables of bgp end
+ * their own wait, behind the EVPN wait or in front of its end (evpn_later).
+ */
+static void question_open(struct bgp *bgp, bool evpn_later)
+{
+	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+	struct bgp_path_info path = {};
+	struct bgp_nexthop_cache *bnc;
+
+	reset();
+	wait_done(&evpn, AFI_L2VPN, SAFI_EVPN);
+	if (!evpn_later)
+		bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	wait_done(bgp, AFI_IP, SAFI_UNICAST);
+	wait_done(bgp, AFI_IP6, SAFI_UNICAST);
+	if (evpn_later)
+		bgp_process_gr_deferral_complete(bgp, AFI_IP, SAFI_UNICAST);
+
+	bnc = bnc_new(&bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, false);
+	SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
+	LIST_INSERT_HEAD(&bnc->paths, &path, nh_thread);
+	if (evpn_later && bgp != &evpn) {
+		bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	} else {
+		bgp_process_gr_deferral_complete(bgp, AFI_IP, SAFI_UNICAST);
+		bgp_process_gr_deferral_complete(bgp, AFI_IP6, SAFI_UNICAST);
+	}
+	due("IPv4 complete with an open question", completed(bgp, AFI_IP, SAFI_UNICAST), false);
+	due("IPv6 complete with an open question", completed(bgp, AFI_IP6, SAFI_UNICAST), false);
+
+	LIST_REMOVE(&path, nh_thread);
+	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
+	bnc_free(bnc);
+	words_go();
+	due("IPv4 complete behind the answer", completed(bgp, AFI_IP, SAFI_UNICAST), true);
+	due("IPv6 complete behind the answer", completed(bgp, AFI_IP6, SAFI_UNICAST), true);
+}
+
 static void every_hold(void)
 {
 	for (unsigned int bits = 0; bits < 1U << 9; bits++) {
@@ -1636,6 +1682,15 @@ int main(void)
 
 	begin("a table is complete when nothing holds it");
 	every_hold();
+	end();
+
+	begin("a table waits for the open questions of a tenant");
+	question_open(&red, false);
+	question_open(&red, true);
+	end();
+
+	begin("a table waits for the open questions of the EVPN instance");
+	question_open(&evpn, false);
 	end();
 
 	begin("every route of a bridge domain is selected before EVPN is complete");
