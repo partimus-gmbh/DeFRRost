@@ -4279,12 +4279,15 @@ bool zebra_nhg_kernel_keeps_route(struct nhg_walk *walk, struct nhg_hash_entry *
  * with the object. A nexthop that an IPv4 route carries itself goes with the
  * last IPv4 address of its device too, until an address or the link comes
  * back. Nothing was taken from a route given after that, or over a device that
- * never had one (fib_inetaddr_event() in net/ipv4/fib_frontend.c).
+ * never had one (fib_inetaddr_event() in net/ipv4/fib_frontend.c). What is back
+ * by now was dead before: the route is gone when all were at one time.
  */
 bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_hash_entry *nhe,
 				      int family, uint64_t given_at)
 {
 	bool object = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_RECEIVED_FROM_EXTERNAL);
+	bool one_is_alive = false, one_never_died = false, alive, died;
+	uint64_t all_dead_from = 0, one_back_at = UINT64_MAX;
 	const struct zebra_if *zif;
 	const struct nexthop *nexthop;
 	struct interface *ifp;
@@ -4294,14 +4297,21 @@ bool zebra_nhg_kernel_keeps_its_route(struct nhg_walk *walk, const struct nhg_ha
 			return true;
 
 		ifp = zebra_nhg_walk_interface(walk, nexthop);
-		if (!device_keeps_nexthop(ifp, object))
-			continue;
-		zif = ifp->info;
-		if (family != AF_INET || object || !zif || given_at >= zif->ipv4_lost_at ||
-		    if_has_connected_with_family(ifp, AF_INET))
+		zif = ifp ? ifp->info : NULL;
+		died = family == AF_INET && !object && zif && given_at < zif->ipv4_dead.from;
+		alive = device_keeps_nexthop(ifp, object) && !(died && !zif->ipv4_dead.to);
+		if (alive && !died)
 			return true;
+
+		one_is_alive = one_is_alive || alive;
+		one_never_died = one_never_died || !died;
+		if (!died)
+			continue;
+		all_dead_from = MAX(all_dead_from, zif->ipv4_dead.from);
+		if (zif->ipv4_dead.to)
+			one_back_at = MIN(one_back_at, zif->ipv4_dead.to);
 	}
-	return false;
+	return one_is_alive && (one_never_died || all_dead_from > one_back_at);
 }
 
 /* Whether a route through the entry can be sent: a nexthop is active on an operative device */

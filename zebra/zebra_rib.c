@@ -2798,6 +2798,8 @@ struct zebra_early_route {
 	bool replace;
 	/* the kernel dropped it meanwhile, its delete waits behind it */
 	bool dropped;
+	/* the delete is for the entry given then, and for no later one. 0: for any */
+	uint64_t of_given_at;
 };
 
 static void early_route_memory_free(struct zebra_early_route *ere)
@@ -3098,6 +3100,8 @@ static void process_subq_early_route_delete(struct zebra_early_route *ere)
 		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
 			continue;
 
+		if (ere->of_given_at && re->given_at != ere->of_given_at)
+			continue;
 		if (re->type != ere->re->type)
 			continue;
 		if (re->instance != ere->re->instance)
@@ -4854,11 +4858,11 @@ int rib_add_multipath(afi_t afi, safi_t safi, struct prefix *p, struct prefix_ip
 	return ret;
 }
 
-void rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type,
-		unsigned short instance, uint32_t flags, const struct prefix *p,
-		const struct prefix_ipv6 *src_p, const struct nexthop *nh,
-		uint32_t nhe_id, uint32_t table_id, uint32_t metric,
-		uint8_t distance, bool fromkernel)
+static void rib_delete_given_at(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type,
+				unsigned short instance, uint32_t flags, const struct prefix *p,
+				const struct prefix_ipv6 *src_p, const struct nexthop *nh,
+				uint32_t nhe_id, uint32_t table_id, uint32_t metric,
+				uint8_t distance, bool fromkernel, uint64_t given_at)
 {
 	struct zebra_early_route *ere;
 	struct route_entry *re = NULL;
@@ -4884,9 +4888,32 @@ void rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type,
 	ere->startup = false;
 	ere->deletion = true;
 	ere->fromkernel = fromkernel;
+	ere->of_given_at = given_at;
 
 	if (mq_add_handler(ere, rib_meta_queue_early_route_add) == -1)
 		early_route_memory_free(ere);
+}
+
+/*
+ * The kernel dropped its route re, by the nexthops of nhe, and said nothing. It
+ * can have been given the same one again since.
+ */
+static void rib_delete_dropped(afi_t afi, safi_t safi, const struct prefix *p,
+			       const struct prefix_ipv6 *src_p, const struct route_entry *re,
+			       const struct nhg_hash_entry *nhe)
+{
+	rib_delete_given_at(afi, safi, re->vrf_id, re->type, re->instance, re->flags, p, src_p,
+			    nhe->nhg.nexthop, 0, re->table, re->metric, re->distance, true,
+			    re->given_at);
+}
+
+void rib_delete(afi_t afi, safi_t safi, vrf_id_t vrf_id, int type, unsigned short instance,
+		uint32_t flags, const struct prefix *p, const struct prefix_ipv6 *src_p,
+		const struct nexthop *nh, uint32_t nhe_id, uint32_t table_id, uint32_t metric,
+		uint8_t distance, bool fromkernel)
+{
+	rib_delete_given_at(afi, safi, vrf_id, type, instance, flags, p, src_p, nh, nhe_id,
+			    table_id, metric, distance, fromkernel, 0);
 
 	if (fromkernel && type == ZEBRA_ROUTE_KERNEL && safi == SAFI_UNICAST)
 		connected_kernel_route_goes(vrf_id, table_id, afi, p, src_p, nh, metric);
@@ -4971,8 +4998,7 @@ static void rib_update_handle_kernel_route_down_possibility(struct nhg_walk *wal
 		return;
 
 	srcdest_rnode_prefixes(rn, &p, (const struct prefix **)&src_p);
-	rib_delete(rib_table->afi, rib_table->safi, re->vrf_id, re->type, re->instance, re->flags,
-		   p, src_p, re->nhe->nhg.nexthop, 0, re->table, re->metric, re->distance, true);
+	rib_delete_dropped(rib_table->afi, rib_table->safi, p, src_p, re, re->nhe);
 }
 
 /*
@@ -5169,11 +5195,13 @@ static void rib_early_routes_dropped(struct nhg_walk *walk, enum rib_update_even
 		    zebra_nhg_kernel_keeps_its_route(walk, nhe, ere->p.family, re->given_at))
 			continue;
 		ere->dropped = true;
-		rib_delete(ere->afi, ere->safi, re->vrf_id, re->type, re->instance, re->flags,
-			   &ere->p, ere->src_p_provided ? &ere->src_p : NULL, nhe->nhg.nexthop, 0,
-			   re->table, re->metric, re->distance, true);
+		rib_delete_dropped(ere->afi, ere->safi, &ere->p,
+				   ere->src_p_provided ? &ere->src_p : NULL, re, nhe);
 	}
 }
+
+/* The last walk that looked for the kernel's own routes that it dropped in silence. */
+static uint64_t own_routes_walked_at;
 
 static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_update_types_t types)
 {
@@ -5190,6 +5218,10 @@ static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_upd
 	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables)
 		rib_update_table_types(&walk, zrt->table, event, types);
 	zebra_nhg_walk_end(&walk);
+
+	if (event == RIB_UPDATE_INTERFACE_DOWN ||
+	    event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED)
+		own_routes_walked_at = zebra_router_get_next_sequence();
 }
 
 void rib_update_handle_vrf_all(enum rib_update_event event, int rtype)
@@ -5208,6 +5240,21 @@ static void rib_update_handler(struct event *thread)
 {
 	enum rib_update_event event = EVENT_VAL(thread);
 
+	rib_update_handle_vrf_all_types(event, rib_update_run(&rib_update_pending[event]));
+}
+
+/*
+ * Look at once for the kernel's own routes that went with an IPv4 address, when
+ * that is still to be done. until: what is to be seen was so up to then, a walk
+ * since has seen it.
+ */
+void rib_update_ipv4_lost_now(uint64_t until)
+{
+	const enum rib_update_event event = RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED;
+
+	if (!rib_update_pending[event].scheduled || until < own_routes_walked_at)
+		return;
+	event_cancel(&t_rib_update_threads[event]);
 	rib_update_handle_vrf_all_types(event, rib_update_run(&rib_update_pending[event]));
 }
 
