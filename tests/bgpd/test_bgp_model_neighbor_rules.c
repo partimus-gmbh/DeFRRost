@@ -2710,6 +2710,36 @@ static void type_cases(void)
 				    "\"admin-state\":\"enable\"}}}]"));
 }
 
+/* a domain with the underlay-vrf ul, vrf default with base and ul with fabric */
+#define TWO_UNDERLAYS(base, fabric)                                                               \
+	"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"ul\","       \
+	"\"transport\":{\"vxlan\":{}}}]},\"frr-vrf:vrf\":[{\"name\":\"default\","                 \
+	"\"type\":\"shared\",\"frr-bgp:bgp\":{\"autonomous-system\":65001," base "}},{"           \
+	"\"name\":\"ul\",\"linux-vrf\":\"ul\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"            \
+	"\"autonomous-system\":65001," fabric "}}]}"
+#define NO_NEIGHBOR "\"router-id\":\"192.0.2.1\""
+#define EVPN_NEIGHBOR                                                                             \
+	"\"neighbor\":[" NEIGHBOR_REMOTE                                                          \
+	",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]"
+
+/*
+ * EVPN routes come from the neighbors of one instance, the BGP of the
+ * domain's underlay-vrf: whatever imports them has one table to look at.
+ */
+static void evpn_instance_cases(void)
+{
+	accepted("EVPN instance: a neighbor of the underlay-vrf",
+		 TWO_UNDERLAYS(NO_NEIGHBOR, EVPN_NEIGHBOR));
+	refused("EVPN instance: a neighbor of vrf default beside another underlay-vrf",
+		TWO_UNDERLAYS(EVPN_NEIGHBOR, NO_NEIGHBOR),
+		X_DEFAULT_BGP
+		"neighbor[address='192.0.2.2']/address-family/l2vpn-evpn/admin-state: " BGP_MODEL_NOT_OF_FAMILY);
+	refused("EVPN instance: neighbors of the underlay-vrf and of vrf default",
+		TWO_UNDERLAYS(EVPN_NEIGHBOR, EVPN_NEIGHBOR),
+		X_DEFAULT_BGP
+		"neighbor[address='192.0.2.2']/address-family/l2vpn-evpn/admin-state: " BGP_MODEL_NOT_OF_FAMILY);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -2764,6 +2794,7 @@ int main(int argc, char **argv)
 	schema_cases("schema: every leaf below a tenant's interface neighbor is built or refused by its path",
 		     "/frr-vrf:vrf/frr-bgp:bgp/interface-neighbor",
 		     TENANT_PATH "interface-neighbor[interface='eth0']");
+	evpn_instance_cases();
 
 	type_cases();
 
