@@ -209,10 +209,13 @@ def test_vrf_without_evpn(tgen):
         assert retention(r1, "red") == "evpnInstance"
         assert retention(r1, "blue") == "none"
         kill(r1, "bgpd")
-        for family in FAMILIES:
-            route = (r1, "blue", PREFIX[family])
-            poll(lambda: kernel_route(*route), [], "blue without bgpd", count=20)
-            assert kernel_route(r1, "red", H3_PREFIX[family]), "red without bgpd"
+        try:
+            for family in FAMILIES:
+                route = (r1, "blue", PREFIX[family])
+                poll(lambda: kernel_route(*route), [], "blue without bgpd", count=20)
+                assert kernel_route(r1, "red", H3_PREFIX[family]), "red without bgpd"
+        finally:
+            begin(r1, "bgpd")
     finally:
         for vrf in ("red", "blue"):
             edit_ok(
@@ -221,7 +224,6 @@ def test_vrf_without_evpn(tgen):
                 vrf_xpath(vrf) + GR,
                 {"frr-bgp:graceful-restart": {"mode": "restarter"}},
             )
-        begin(r1, "bgpd")
 
 
 def test_memory_leaks(tgen):
