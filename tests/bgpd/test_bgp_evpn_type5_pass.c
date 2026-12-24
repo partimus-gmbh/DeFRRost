@@ -60,6 +60,7 @@
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_evpn_type5_pass.h"
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
@@ -1438,6 +1439,174 @@ static void deferred_cases(void)
 	      ends_as_due("a clear of a suppressed path") && live_is(P_ONE, 0) && ok);
 }
 
+/* The routes of RED that no neighbor sends, beside the paths of its neighbors. */
+
+static void network_set(uint32_t metric)
+{
+	struct bgp_static *network = bgp_static_new();
+	struct prefix p;
+
+	network->igpmetric = metric;
+	network->label_index = BGP_INVALID_LABEL_INDEX;
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_ONE, f);
+		bgp_static_update(red, &p, network, afis[f], SAFI_UNICAST);
+	}
+	bgp_static_free(network);
+}
+
+static void network_comes(void)
+{
+	network_set(40);
+}
+
+static void network_changes(void)
+{
+	network_set(41);
+}
+
+static void network_goes(void)
+{
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_ONE, f);
+		bgp_static_withdraw(red, &p, afis[f], SAFI_UNICAST, NULL);
+	}
+}
+
+static void redistributed(uint32_t metric)
+{
+	static const union g_addr nowhere;
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_ONE, f);
+		bgp_redist_add(red, afis[f], ZEBRA_ROUTE_STATIC, 0);
+		bgp_redistribute_add(red, &p, &nowhere, 0, NEXTHOP_TYPE_IFINDEX, 0,
+				     BLACKHOLE_UNSPEC, metric, ZEBRA_ROUTE_STATIC, 0, 0, 0, NULL);
+	}
+}
+
+static void redistributed_comes(void)
+{
+	redistributed(50);
+}
+
+static void redistributed_changes(void)
+{
+	redistributed(51);
+}
+
+static void redistributed_goes(void)
+{
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_ONE, f);
+		bgp_redistribute_delete(red, &p, ZEBRA_ROUTE_STATIC, 0);
+	}
+}
+
+/* A path of a neighbor that defers the selection of the summary's prefix. */
+static void beside_the_summary_comes(void)
+{
+	announce(second, P_SUMMARY, 5);
+}
+
+/* It suppresses nothing. Its origin is the worst one of its contributors. */
+static void summary_beside_all(void)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct prefix p;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		p = prefix_of(P_SUMMARY, f);
+		(void)bgp_af_aggregate_set(red, afis[f], SAFI_UNICAST, &p, NULL, false,
+					   AGGREGATE_AS_UNSET, BGP_ORIGIN_UNSPECIFIED, false, NULL,
+					   false, false, 0, &out);
+	}
+	bgp_cfg_out_fini(&out);
+}
+
+/* Withdrawn once, a path with dampening is not suppressed. */
+static void dampening_on(void)
+{
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		bgp_damp_enable(red, afis[f], SAFI_UNICAST, 900, 750, 2000, 3600);
+}
+
+/* The destination of P_ONE in BLUE, which has the imports of RED's paths. */
+static struct bgp_dest *blue_dest(unsigned int f)
+{
+	struct prefix p = prefix_of(P_ONE, f);
+	struct bgp_dest *dest = bgp_node_lookup(blue->rib[afis[f]][SAFI_UNICAST], &p);
+
+	given("BLUE has imports of the prefix", dest && bgp_dest_get_bgp_path_info(dest));
+	bgp_dest_unlock_node(dest);
+	return dest;
+}
+
+/*
+ * In a deferral an event asks for the path that it names and no other. So each
+ * writer of a path is to name the one it wrote, in RED and as an import in BLUE.
+ */
+static void deferred_writer_cases(void)
+{
+	static const struct happening writers[] = {
+		{ "a network comes", network_comes },
+		{ "a path changes", path_changes },
+		{ "a redistributed route comes", redistributed_comes },
+		{ "a network changes", network_changes },
+		{ "another path of the prefix changes", other_path_changes },
+		{ "a redistributed route changes", redistributed_changes },
+		{ "a path goes", path_goes },
+		{ "a network goes", network_goes },
+		{ "a path comes", path_comes },
+		{ "a redistributed route goes", redistributed_goes },
+		{ "another path of the prefix goes", other_path_goes },
+		{ "a path beside the summary comes", beside_the_summary_comes },
+		{ "a summary comes", summary_beside_all },
+		{ "the origin of the summary changes", redistributed_comes },
+		{ "the summary goes", summary_goes },
+		{ "dampening comes", dampening_on },
+		{ "a path goes and dampening keeps it", path_goes },
+		{ "a path that dampening kept is back", path_comes },
+	};
+	char name[200];
+	bool ok;
+
+	restart(M_GATEWAY, true);
+	other_path_comes();
+	drain_all();
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		given("the prefix is deferred",
+		      CHECK_FLAG(path_of(first, P_ONE, f)->net->flags, BGP_NODE_SELECT_DEFER));
+		bgp_dest_defer(blue_dest(f));
+	}
+	for (size_t i = 0; i < array_size(writers); i++) {
+		writers[i].act();
+		ok = tenant_as_due(writers[i].name, red);
+		drain_all();
+		snprintfrr(name, sizeof(name), "gateway IP, deferred in both tenants: %s",
+			   writers[i].name);
+		check(name, as_due(writers[i].name) && ok);
+	}
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		struct bgp_dest *dest = blue_dest(f);
+
+		bgp_dest_defer_end(dest);
+		bgp_process(blue, dest, NULL, afis[f], SAFI_UNICAST);
+	}
+	withdraw(second, P_SUMMARY);
+	redistributed_goes();
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		bgp_redistribute_unset(red, afis[f], ZEBRA_ROUTE_STATIC, 0);
+	drain_all();
+	check("gateway IP, deferred in both tenants: the deferral ends",
+	      ends_as_due("the end of both deferrals"));
+}
+
 /*
  * Another PE uses RED's RD: its path defers the selection of the destination
  * of RED's route, so a removed route is not reaped.
@@ -1946,6 +2115,35 @@ static void made_cases(void)
 	drain_all();
 	check("gateway IP, deferred: the metric of a next hop",
 	      ends_as_due("a metric of a deferred path"));
+
+	/* the first change of the metric leaves a mark, the second finds it there */
+	restart(M_GATEWAY, true);
+	other_path_comes();
+	map_nexthop();
+	path_metric();
+	path_metric();
+	drain_all();
+	check("gateway IP, deferred: a map reads each new metric of the next hop",
+	      ends_as_due("a metric of a deferred path that a map reads"));
+
+	/* two paths with the mark of a change, which no selection takes */
+	restart(M_GATEWAY, true);
+	other_path_comes();
+	path_changes();
+	other_path_changes();
+	path_metric();
+	attrs_made = 0;
+	path_metric();
+	check("gateway IP, deferred: a change of one path makes no route of another again",
+	      attrs_made == N_FAMILIES);
+	attrs_made = 0;
+	for (unsigned int f = 0; f < N_FAMILIES; f++)
+		bgp_process(red, path_of(first, P_ONE, f)->net, NULL, afis[f], SAFI_UNICAST);
+	check("gateway IP, deferred: an event that names no path asks for each",
+	      attrs_made == 2 * N_FAMILIES);
+	drain_all();
+	check("gateway IP, deferred: two paths that changed",
+	      ends_as_due("two paths of a deferred prefix"));
 }
 
 static void vrf_end(const char *name)
@@ -1966,6 +2164,7 @@ int main(int argc, char **argv)
 	at_once_cases();
 	release_cases();
 	deferred_cases();
+	deferred_writer_cases();
 	foreign_path_case();
 	tenant_end_case();
 	role_case();

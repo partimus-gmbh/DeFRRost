@@ -83,6 +83,32 @@ CHECKS += [
     "best path, deferred: the route comes with the end of the deferral",
     "gateway IP, deferred: another prefix's metric starts and ends the suppression",
     "gateway IP, deferred: the neighbor of a suppressed path is cleared",
+]
+CHECKS += [
+    "gateway IP, deferred in both tenants: %s" % what
+    for what in (
+        "a network comes",
+        "a path changes",
+        "a redistributed route comes",
+        "a network changes",
+        "another path of the prefix changes",
+        "a redistributed route changes",
+        "a path goes",
+        "a network goes",
+        "a path comes",
+        "a redistributed route goes",
+        "another path of the prefix goes",
+        "a path beside the summary comes",
+        "a summary comes",
+        "the origin of the summary changes",
+        "the summary goes",
+        "dampening comes",
+        "a path goes and dampening keeps it",
+        "a path that dampening kept is back",
+        "the deferral ends",
+    )
+]
+CHECKS += [
     "another PE's path defers the route: one is live after each new RD",
     "another PE's path defers the route: none is live once the path goes",
     "another PE's path defers the route: the end of it",
@@ -110,6 +136,10 @@ CHECKS += [
     "gateway IP: a walk writes a route again that has another label",
     "gateway IP, deferred: the metric of a next hop makes no route again",
     "gateway IP, deferred: the metric of a next hop",
+    "gateway IP, deferred: a map reads each new metric of the next hop",
+    "gateway IP, deferred: a change of one path makes no route of another again",
+    "gateway IP, deferred: an event that names no path asks for each",
+    "gateway IP, deferred: two paths that changed",
 ]
 CHECKS += [
     "%s%s%s: %s" % (mode, deferred, between, event)
