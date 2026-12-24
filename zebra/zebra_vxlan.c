@@ -6821,9 +6821,9 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 		zebra_rib_queue_evpn_client_gone(client);
 		/*
 		 * The EVPN state belongs to bgpd's asynchronous session: it
-		 * sends the mode and the remote MACs and VTEPs. The synchronous one (the label manager) owns
-		 * none of it: its close, a GR-less client by
-		 * DYNAMIC_CLIENT_GR_DISABLED(), would clean it all up while
+		 * sends the remote MACs and VTEPs. The synchronous one (the
+		 * label manager) owns none of it: its close, a GR-less client
+		 * by DYNAMIC_CLIENT_GR_DISABLED(), would clean it all up while
 		 * the owner is alive (and it can close after a restarted
 		 * bgpd's new session had its replay).
 		 */

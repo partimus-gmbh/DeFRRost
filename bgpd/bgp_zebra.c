@@ -3489,11 +3489,12 @@ static void bgp_zebra_connected(struct zclient *zclient)
 
 	/*
 	 * bgpd asks for zebra's EVPN state at every connect, after the marks
-	 * of bgp_evpn_zebra_connected(): zebra applies the mode without a
-	 * replay of its own, so this is the only one. An object it does not
-	 * hold yet is dropped as it comes. Only while its EVPN is on (a
-	 * declared domain on the base instance): the request waits for the
-	 * base otherwise, bgp_model_evpn_zebra_connected().
+	 * of bgp_evpn_zebra_connected(): zebra applies what is declared for
+	 * EVPN without bgpd, and tells a new session nothing of what it has
+	 * until it is asked. An object bgpd does not hold yet is dropped as it
+	 * comes. Only while its EVPN is on (a declared domain on the base
+	 * instance): the request waits for the base otherwise,
+	 * bgp_model_evpn_zebra_connected().
 	 */
 	bgp_model_evpn_zebra_connected();
 
