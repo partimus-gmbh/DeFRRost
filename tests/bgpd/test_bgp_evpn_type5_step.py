@@ -35,13 +35,22 @@ FAULTS = [
     "the end of the L3VNI leaves a source that waits",
     "the end of the L3VNI leaves the route without a source",
     "a route with a source taken for one without",
+    "a setting that no walk names",
+    "a map asked for a change of the value alone",
+    "the mark of the source not looked at",
+    "the mark that the selection has taken forgotten",
+    "a walk that leaves a source and no mark",
 ]
 
 TestBgpEvpnType5Step.okfail("the question, every combination of its facts")
 for line in LINES:
     TestBgpEvpnType5Step.okfail("the question without the line: " + line)
 TestBgpEvpnType5Step.okfail("the step, every wish and every route")
-TestBgpEvpnType5Step.okfail("every sequence of events")
-TestBgpEvpnType5Step.okfail("every sequence, walks leave a prefix that waits")
+TestBgpEvpnType5Step.okfail("an attribute stands, every combination of changes")
+for with_map in ("", ", with an export map"):
+    TestBgpEvpnType5Step.okfail("every sequence of events" + with_map)
+    TestBgpEvpnType5Step.okfail(
+        "every sequence, walks leave a prefix that waits" + with_map
+    )
 for fault in FAULTS:
     TestBgpEvpnType5Step.okfail("found: " + fault)

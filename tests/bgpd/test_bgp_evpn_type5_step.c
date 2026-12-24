@@ -32,12 +32,32 @@
  *
  * A walk over the tenant asks each prefix, or it leaves one whose selection
  * waits to that selection, as in best path mode where the selected path has
- * been removed. The sequences are run in both ways.
+ * been removed. The sequences are run in both ways: in the second the source
+ * is the selected path, whose mark the selection takes before it asks.
+ *
+ * A pass writes the attribute of a route only where it can have changed
+ * (bgp_evpn_type5_attr_stands()). The value of the source leaves a mark on it,
+ * a setting of the tenant brings a walk, and an export map can read more than
+ * the value: the metric, whose change leaves no mark. So each sequence is run
+ * with an export map and without one.
  */
 
 #include <zebra.h>
 
 #include "bgpd/bgp_evpn_type5.h"
+
+/* What can have changed of the attribute of a route since it was written. */
+struct bgp_evpn_type5_changes {
+	bool setting;
+	bool map;
+	bool marked;
+	bool mark_taken;
+};
+
+static bool bgp_evpn_type5_attr_stands(const struct bgp_evpn_type5_changes *changes)
+{
+	return !changes->setting && !changes->map && !changes->marked && !changes->mark_taken;
+}
 
 static unsigned int map_asked;
 
@@ -164,22 +184,27 @@ struct route {
 	bool from_path;
 	uint8_t rd;
 	uint8_t instance;
-	uint8_t value;
+	/* what its attribute was made of */
+	uint8_t attr;
 };
 
 struct world {
-	/* the tenant */
+	/* the tenant: one of its settings goes into each attribute, its map reads the metric */
 	uint8_t rd;
 	uint8_t instance;
 	bool l3vni;
+	bool setting;
+	bool map;
 	/* default-originate or a subnet of zebra */
 	bool unsourced;
-	/* the source: its facts let it pass, its value, its links */
+	/* the source: its facts let it pass, its value and the mark of a change, its links */
 	bool source;
 	bool passes;
-	uint8_t value;
+	bool value;
+	bool marked;
+	bool metric;
 	uint16_t links;
-	/* a selection of the prefix waits, and a walk leaves the prefix to it */
+	/* a selection of the prefix waits; the source is its selected path, a walk leaves it */
 	bool waits;
 	bool walk_leaves;
 	struct route routes[ROUTES];
@@ -201,6 +226,11 @@ enum fault {
 	FAULT_L3VNI_LEAVES_WAITING,
 	FAULT_L3VNI_LEAVES_UNSOURCED,
 	FAULT_UNSOURCED_TAKES_SOURCED,
+	FAULT_SETTING_UNSEEN,
+	FAULT_MAP_UNSEEN,
+	FAULT_MARK_UNSEEN,
+	FAULT_TAKEN_UNSEEN,
+	FAULT_LEFT_UNMARKED,
 	FAULT_MAX,
 };
 
@@ -217,6 +247,9 @@ enum invariant {
 static const struct {
 	const char *name;
 	enum invariant breaks;
+	/* seen only where no walk leaves the prefix, or only with an export map */
+	bool never_left;
+	bool map;
 } faults[FAULT_MAX] = {
 	[FAULT_NO_PASS] = { "a selection without the pass", AS_WISHED },
 	[FAULT_SAME_WITHOUT_VALUE] = { "\"same\" without the value", AS_WISHED },
@@ -234,9 +267,22 @@ static const struct {
 					   WITHOUT_SOURCE },
 	[FAULT_UNSOURCED_TAKES_SOURCED] = { "a route with a source taken for one without",
 					    WITHOUT_SOURCE },
+	[FAULT_SETTING_UNSEEN] = { "a setting that no walk names", AS_WISHED },
+	[FAULT_MAP_UNSEEN] = { "a map asked for a change of the value alone", AS_WISHED,
+			       .map = true },
+	[FAULT_MARK_UNSEEN] = { "the mark of the source not looked at", AS_WISHED,
+				.never_left = true },
+	[FAULT_TAKEN_UNSEEN] = { "the mark that the selection has taken forgotten", AS_WISHED },
+	[FAULT_LEFT_UNMARKED] = { "a walk that leaves a source and no mark", AS_WISHED },
 };
 
 static enum fault fault;
+
+/* What an attribute is made of now. */
+static uint8_t attr_now(const struct world *w)
+{
+	return w->value | w->setting << 1 | (w->map && w->metric) << 2;
+}
 
 static bool in_place(const struct world *w, const struct route *r)
 {
@@ -254,7 +300,7 @@ static struct route *route_make(struct world *w, bool from_path)
 			.from_path = from_path,
 			.rd = w->rd,
 			.instance = w->instance,
-			.value = from_path ? w->value : 0,
+			.attr = from_path ? attr_now(w) : 0,
 		};
 		if (from_path)
 			SET_FLAG(w->links, 1U << i);
@@ -284,7 +330,8 @@ static struct route *source_route(struct world *w)
 	return live ? live : removed;
 }
 
-static enum bgp_evpn_type5_found found_state(const struct world *w, const struct route *r)
+static enum bgp_evpn_type5_found found_state(const struct world *w, const struct route *r,
+					     bool attr_stands)
 {
 	if (!r)
 		return BGP_EVPN_TYPE5_NONE;
@@ -292,7 +339,7 @@ static enum bgp_evpn_type5_found found_state(const struct world *w, const struct
 		return BGP_EVPN_TYPE5_REMOVED;
 	if (!in_place(w, r))
 		return BGP_EVPN_TYPE5_ELSEWHERE;
-	if (r->value == w->value || fault == FAULT_SAME_WITHOUT_VALUE)
+	if (attr_stands || r->attr == attr_now(w) || fault == FAULT_SAME_WITHOUT_VALUE)
 		return BGP_EVPN_TYPE5_SAME;
 	return BGP_EVPN_TYPE5_DIFFERENT;
 }
@@ -308,9 +355,18 @@ static bool source_wanted(const struct world *w)
 	return bgp_evpn_type5_wanted(&f, NULL, NULL);
 }
 
+/* Who asks: a walk for a setting, a selection, one that took the mark of the source. */
+enum asker { A_WALK, A_SELECTION, A_SELECTION_TOOK_MARK };
+
 /* The pass over the prefix. Returns the number of changes. */
-static unsigned int pass(struct world *w)
+static unsigned int pass(struct world *w, enum asker asker)
 {
+	const struct bgp_evpn_type5_changes since = {
+		.setting = asker == A_WALK && fault != FAULT_SETTING_UNSEEN,
+		.map = w->map && fault != FAULT_MAP_UNSEEN,
+		.marked = w->marked && fault != FAULT_MARK_UNSEEN,
+		.mark_taken = asker == A_SELECTION_TOOK_MARK && fault != FAULT_TAKEN_UNSEEN,
+	};
 	unsigned int changes = 0;
 	enum bgp_evpn_type5_action action;
 	struct route *r;
@@ -319,7 +375,8 @@ static unsigned int pass(struct world *w)
 		return 0;
 	do {
 		r = source_route(w);
-		action = bgp_evpn_type5_step(source_wanted(w), found_state(w, r));
+		action = bgp_evpn_type5_step(source_wanted(w),
+					     found_state(w, r, bgp_evpn_type5_attr_stands(&since)));
 		changes += action != BGP_EVPN_TYPE5_KEEP;
 		switch (action) {
 		case BGP_EVPN_TYPE5_KEEP:
@@ -328,12 +385,12 @@ static unsigned int pass(struct world *w)
 			route_make(w, true);
 			break;
 		case BGP_EVPN_TYPE5_WRITE:
-			r->value = w->value;
+			r->attr = attr_now(w);
 			break;
 		case BGP_EVPN_TYPE5_RESTORE:
 			r->live = true;
 			if (fault != FAULT_RESTORE_WITHOUT_WRITE)
-				r->value = w->value;
+				r->attr = attr_now(w);
 			break;
 		case BGP_EVPN_TYPE5_REMOVE_AND_LOOK:
 			if (fault == FAULT_MAKE_BESIDE_ELSEWHERE) {
@@ -386,7 +443,9 @@ static void unsourced_withdraw(struct world *w)
 static void walk(struct world *w)
 {
 	if (!w->waits || !w->walk_leaves)
-		pass(w);
+		pass(w, A_WALK);
+	else if (fault != FAULT_LEFT_UNMARKED)
+		w->marked = w->source;
 	unsourced_ask(w);
 }
 
@@ -416,7 +475,21 @@ static void source_ends(struct world *w)
 			break;
 	}
 	w->source = false;
+	w->marked = false;
 	w->waits = false;
+}
+
+/* The selection of the prefix. It takes the mark of the path it selects, then those of all. */
+static void selection(struct world *w)
+{
+	enum asker asker = w->walk_leaves && w->marked ? A_SELECTION_TOOK_MARK : A_SELECTION;
+
+	w->waits = false;
+	if (asker == A_SELECTION_TOOK_MARK)
+		w->marked = false;
+	if (fault != FAULT_NO_PASS)
+		pass(w, asker);
+	w->marked = false;
 }
 
 /* The selection of the EVPN table: the removed routes are reaped. */
@@ -434,6 +507,8 @@ static void evpn_selects(struct world *w)
 enum event {
 	EV_FACT,	 /* a fact of the source changes, it passes or not */
 	EV_VALUE,	 /* its value changes, or changes back */
+	EV_METRIC,	 /* the metric of its next hop changes, or changes back */
+	EV_DEFERRED,	 /* the selection is deferred, the prefix is asked without it */
 	EV_SELECTION,	 /* the prefix is selected */
 	EV_SOURCE_ENDS,	 /* the source is reaped */
 	EV_SOURCE_COMES, /* a new one */
@@ -442,13 +517,19 @@ enum event {
 	EV_RD_BACK,	 /* the one before */
 	EV_ROLE,	 /* another EVPN instance of two */
 	EV_L3VNI,	 /* the L3VNI goes or comes */
+	EV_SETTING,	 /* a setting that goes into each attribute changes */
 	EV_UNSOURCED,	 /* default-originate or a subnet comes or goes */
 	EV_MAX,
 };
 
 static const char *const event_names[EV_MAX] = {
-	"fact",	   "value",   "selection", "source ends", "source comes",     "evpn selects",
-	"next rd", "rd back", "role",	   "l3vni",	  "without a source",
+	"fact",		"value",
+	"metric",	"asked while deferred",
+	"selection",	"source ends",
+	"source comes", "evpn selects",
+	"next rd",	"rd back",
+	"role",		"l3vni",
+	"setting",	"without a source",
 };
 
 /* False where the event cannot happen. */
@@ -465,14 +546,24 @@ static bool run_event(struct world *w, enum event ev)
 		if (!w->source)
 			return false;
 		w->value = !w->value;
+		w->marked = true;
 		w->waits = true;
+		return true;
+	case EV_METRIC:
+		if (!w->source)
+			return false;
+		w->metric = !w->metric;
+		w->waits = true;
+		return true;
+	case EV_DEFERRED:
+		if (!w->waits || w->walk_leaves)
+			return false;
+		pass(w, A_SELECTION);
 		return true;
 	case EV_SELECTION:
 		if (!w->waits)
 			return false;
-		w->waits = false;
-		if (fault != FAULT_NO_PASS)
-			pass(w);
+		selection(w);
 		return true;
 	case EV_SOURCE_ENDS:
 		if (!w->source)
@@ -510,6 +601,10 @@ static bool run_event(struct world *w, enum event ev)
 		w->l3vni = !w->l3vni;
 		if (w->l3vni)
 			walk(w);
+		return true;
+	case EV_SETTING:
+		w->setting = !w->setting;
+		walk(w);
 		return true;
 	case EV_UNSOURCED:
 		w->unsourced = !w->unsourced;
@@ -556,7 +651,7 @@ static enum invariant broken(const struct world *w)
 		return HOLDS;
 	if (live != due)
 		return AS_WISHED;
-	if (route && (!in_place(w, route) || route->value != w->value))
+	if (route && (!in_place(w, route) || route->attr != attr_now(w)))
 		return AS_WISHED;
 	return HOLDS;
 }
@@ -586,7 +681,7 @@ static enum invariant run_from(const struct world *w, unsigned int depth, unsign
 		if (!fault && !next.waits) {
 			struct world again = next;
 
-			if (pass(&again))
+			if (pass(&again, A_WALK))
 				return AS_WISHED;
 		}
 		if (depth + 1 == DEPTH)
@@ -598,10 +693,11 @@ static enum invariant run_from(const struct world *w, unsigned int depth, unsign
 	return HOLDS;
 }
 
-static enum invariant run_all(enum fault left_out, bool walk_leaves, unsigned int *length)
+static enum invariant run_all(enum fault left_out, bool walk_leaves, bool map, unsigned int *length)
 {
 	struct world w = {
 		.walk_leaves = walk_leaves,
+		.map = map,
 		.l3vni = true,
 		.source = true,
 		.passes = true,
@@ -610,7 +706,7 @@ static enum invariant run_all(enum fault left_out, bool walk_leaves, unsigned in
 	fault = left_out;
 	sequences = 0;
 	*length = 0;
-	pass(&w);
+	pass(&w, A_WALK);
 	return run_from(&w, 0, length);
 }
 
@@ -628,6 +724,24 @@ static void print_trail(enum invariant found, unsigned int length)
 	printf("invariant %d fails after:", found);
 	for (unsigned int i = 0; i < length; i++)
 		printf(" %s%s", event_names[trail[i]], i + 1 < length ? "," : "\n");
+}
+
+/* An attribute stands where nothing of what it is made of can have changed. */
+static bool stands_table(void)
+{
+	bool ok = true;
+
+	for (unsigned int bits = 0; bits < 1U << 4; bits++) {
+		struct bgp_evpn_type5_changes changes = {
+			.setting = bits & 1,
+			.map = bits & 2,
+			.marked = bits & 4,
+			.mark_taken = bits & 8,
+		};
+
+		ok = bgp_evpn_type5_attr_stands(&changes) == !bits && ok;
+	}
+	return ok;
 }
 
 /* Every answer with every found route, written by hand. */
@@ -661,17 +775,22 @@ int main(int argc, char **argv)
 		       "the question without the line: ", line_names[line]);
 
 	result(step_table(), "the step, every wish and every route", "");
-	found = run_all(FAULT_NONE, false, &length);
-	if (found != HOLDS)
-		print_trail(found, length);
-	printf("%lu sequences of up to %d events\n", sequences, DEPTH);
-	result(found == HOLDS, "every sequence of events", "");
-	found = run_all(FAULT_NONE, true, &length);
-	if (found != HOLDS)
-		print_trail(found, length);
-	result(found == HOLDS, "every sequence, walks leave a prefix that waits", "");
+	result(stands_table(), "an attribute stands, every combination of changes", "");
+	for (int map = 0; map <= 1; map++) {
+		const char *with = map ? ", with an export map" : "";
+
+		found = run_all(FAULT_NONE, false, map, &length);
+		if (found != HOLDS)
+			print_trail(found, length);
+		printf("%lu sequences of up to %d events\n", sequences, DEPTH);
+		result(found == HOLDS, "every sequence of events", with);
+		found = run_all(FAULT_NONE, true, map, &length);
+		if (found != HOLDS)
+			print_trail(found, length);
+		result(found == HOLDS, "every sequence, walks leave a prefix that waits", with);
+	}
 	for (int f = FAULT_NONE + 1; f < FAULT_MAX; f++) {
-		found = run_all(f, true, &length);
+		found = run_all(f, !faults[f].never_left, faults[f].map, &length);
 		if (found != faults[f].breaks)
 			print_trail(found, length);
 		result(found == faults[f].breaks, "found: ", faults[f].name);

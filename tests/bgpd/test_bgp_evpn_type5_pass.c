@@ -88,12 +88,14 @@ static const afi_t afis[N_FAMILIES] = { AFI_IP, AFI_IP6 };
 enum mode { M_OFF, M_BEST, M_GATEWAY };
 static const char *const
 	mode_names[] = { [M_OFF] = "off", [M_BEST] = "best path", [M_GATEWAY] = "gateway IP" };
-enum map { MAP_NONE, MAP_METRIC, MAP_DENY };
+enum map { MAP_NONE, MAP_METRIC, MAP_DENY, MAP_NEXTHOP };
 
 static struct bgp *base, *other, *red, *blue;
 static struct peer *first, *second, *leaf;
 static struct route_map_index *metric_rule;
 static int failed;
+/* the attributes made for IP prefix routes: with a router MAC */
+static unsigned int attrs_made;
 
 /* What the case did, and so what is due. */
 static struct {
@@ -127,6 +129,13 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
 					  const struct zapi_evpn_name *name, uint32_t id)
 {
+}
+
+struct attr *__wrap_bgp_attr_intern(struct attr *attr)
+{
+	if (!is_zero_mac(bgp_attr_get_rmac(attr)))
+		attrs_made++;
+	return __real_bgp_attr_intern(attr);
 }
 
 /* The frame. */
@@ -284,7 +293,11 @@ static const char *route_wrong(const struct bgp *tenant, const struct found *r, 
 		return "another label";
 	if (!r->source)
 		return index && index->type == OVERLAY_INDEX_GATEWAY_IP ? "a gateway IP" : NULL;
-	metric = tenant == red && now.map == MAP_METRIC ? now.map_metric : r->source->attr->med;
+	metric = r->source->attr->med;
+	if (tenant == red && now.map == MAP_METRIC)
+		metric = now.map_metric;
+	else if (tenant == red && now.map == MAP_NEXTHOP)
+		metric = r->source->extra ? r->source->extra->igpmetric : 0;
 	if (r->attr->med != metric)
 		return "another metric";
 	if (gateway_due && f == 0 && r->source->attr->nexthop.s_addr)
@@ -642,6 +655,28 @@ static void other_path_comes(void)
 	announce(second, P_ONE, 20);
 }
 
+static void other_path_changes(void)
+{
+	announce(second, P_ONE, 25);
+}
+
+/* as evaluate_paths() acts on another metric of the next hop */
+static void path_metric(void)
+{
+	struct bgp_path_info_extra *extra;
+	struct bgp_path_info *pi;
+
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		pi = path_of(first, P_ONE, f);
+		if (!pi)
+			continue;
+		extra = bgp_path_info_extra_get(pi);
+		extra->igpmetric = extra->igpmetric == 7 ? 9 : 7;
+		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
+		bgp_process(red, pi->net, pi, afis[f], SAFI_UNICAST);
+	}
+}
+
 static void other_path_goes(void)
 {
 	withdraw(second, P_ONE);
@@ -684,28 +719,34 @@ static void unreachable(void)
 	announce_with(first, P_ONE, 10, true);
 }
 
-static void summary_set(bool one_med)
+static void summary_set(bool one_med, const char *suppress_map)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	struct prefix p;
 
 	for (unsigned int f = 0; f < N_FAMILIES; f++) {
 		p = prefix_of(P_SUMMARY, f);
-		(void)bgp_af_aggregate_set(red, afis[f], SAFI_UNICAST, &p, NULL, 1,
+		(void)bgp_af_aggregate_set(red, afis[f], SAFI_UNICAST, &p, NULL, !suppress_map,
 					   AGGREGATE_AS_UNSET, BGP_ORIGIN_UNSPECIFIED, one_med,
-					   NULL, false, false, 0, &out);
+					   suppress_map, false, false, 0, &out);
 	}
 	bgp_cfg_out_fini(&out);
 }
 
 static void summary_only(void)
 {
-	summary_set(false);
+	summary_set(false, NULL);
 }
 
 static void summary_one_med(void)
 {
-	summary_set(true);
+	summary_set(true, NULL);
+}
+
+/* The summary does not stand alone, its map takes every path. */
+static void summary_map(void)
+{
+	summary_set(false, "SUPPRESS");
 }
 
 static void summary_goes(void)
@@ -831,6 +872,11 @@ static void map_deny(void)
 	map_set("DENY", MAP_DENY);
 }
 
+static void map_nexthop(void)
+{
+	map_set("NEXTHOP", MAP_NEXTHOP);
+}
+
 static void map_edited(void)
 {
 	now.map_metric = now.map_metric == 77 ? 78 : 77;
@@ -840,13 +886,21 @@ static void map_edited(void)
 	route_map_notify_event("METRIC");
 }
 
+static void map_goes_of(unsigned int f)
+{
+	static const char *const names[] = {
+		[MAP_METRIC] = "METRIC", [MAP_DENY] = "DENY", [MAP_NEXTHOP] = "NEXTHOP"
+	};
+
+	if (now.map != MAP_NONE)
+		bgp_evpn_advertise_type5_unset(red, afis[f], SAFI_UNICAST, false, names[now.map],
+					       false);
+}
+
 static void map_goes(void)
 {
 	for (unsigned int f = 0; f < N_FAMILIES; f++)
-		if (now.map != MAP_NONE)
-			bgp_evpn_advertise_type5_unset(red, afis[f], SAFI_UNICAST, false,
-						       now.map == MAP_DENY ? "DENY" : "METRIC",
-						       false);
+		map_goes_of(f);
 	now.map = MAP_NONE;
 }
 
@@ -938,7 +992,9 @@ static const struct happening events[] = {
 	{ "a path goes", path_goes },
 	{ "a path goes and is back", path_back },
 	{ "another path of the prefix comes", other_path_comes },
+	{ "another path of the prefix changes", other_path_changes },
 	{ "another path of the prefix goes", other_path_goes },
+	{ "the next hop of a path has another metric", path_metric },
 	{ "the metric of another prefix changes", beside_changes },
 	{ "the metric of another prefix matches", beside_matches },
 	{ "a path of another prefix goes", beside_goes },
@@ -947,6 +1003,7 @@ static const struct happening events[] = {
 	{ "a path announces its prefix as unreachable", unreachable },
 	{ "a summary alone", summary_only },
 	{ "a summary alone where the metrics match", summary_one_med },
+	{ "a summary with a suppress map", summary_map },
 	{ "the summary goes", summary_goes },
 	{ "the L3VNI ends", red_l3vni_del },
 	{ "the L3VNI is there", red_l3vni_add },
@@ -957,6 +1014,7 @@ static const struct happening events[] = {
 	{ "the export with the gateway IP", mode_gateway },
 	{ "an export map that sets the metric", map_metric },
 	{ "an export map that denies", map_deny },
+	{ "an export map that sets the metric of the next hop", map_nexthop },
 	{ "the export map edited", map_edited },
 	{ "no export map", map_goes },
 	{ "imports of EVPN skipped", skip_on },
@@ -1326,6 +1384,7 @@ static void release_cases(void)
  */
 static void deferred_cases(void)
 {
+	struct work_queue *queue = red->process_queue;
 	struct bgp_path_info *pi;
 	bool ok;
 
@@ -1368,8 +1427,12 @@ static void deferred_cases(void)
 	other_path_comes();
 	summary_only();
 	ok = live_is(P_ONE, 0);
+	/* without a queue the clear reaps at once, paths that nothing marked before */
+	red->process_queue = NULL;
 	for (unsigned int f = 0; f < N_FAMILIES; f++)
 		bgp_clear_route_remove(first, afis[f], SAFI_UNICAST);
+	red->process_queue = queue;
+	given("the clear has reaped", !path_of(first, P_ONE, 0));
 	drain_all();
 	check("gateway IP, deferred: the neighbor of a suppressed path is cleared",
 	      ends_as_due("a clear of a suppressed path") && live_is(P_ONE, 0) && ok);
@@ -1421,8 +1484,28 @@ static void foreign_path_case(void)
 	rd_new();
 	path_goes();
 	drain_all();
-	check("another PE's path defers the route: none is live once the path goes",
-	      as_due("the path goes behind a new RD") && live_is(P_ONE, 0) && ok);
+	ok = as_due("the path goes behind a new RD") && live_is(P_ONE, 0) && ok;
+	/*
+	 * A path that is not the selected one is reaped before the pass runs.
+	 * Its live route is the older one of two, then the newer one.
+	 */
+	path_comes();
+	for (i = 0; i < 2; i++) {
+		rd_first();
+		other_path_comes();
+		drain_all();
+		rd_new();
+		drain_all();
+		if (i == 0)
+			rd_first();
+		drain_all();
+		other_path_goes();
+		drain_all();
+		ok = as_due("the path goes with two routes") && live_is(P_ONE, 1) && ok;
+	}
+	path_goes();
+	drain_all();
+	check("another PE's path defers the route: none is live once the path goes", ok);
 
 	event_cancel(timer);
 	UNSET_FLAG(leaf->cap, PEER_CAP_RESTART_ADV | PEER_CAP_RESTART_RCV |
@@ -1516,33 +1599,56 @@ static void random_cases(void)
 	"\"autonomous-system\":65001,\"address-family\":{\"ipv4-unicast\":" EXPORT_RD             \
 	",\"ipv6-unicast\":" EXPORT_RD "},\"neighbor\":[" NEIGHBOR("10.0.1.1") "," NEIGHBOR(      \
 		"10.0.1.2") "]},\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\",\"evpn\":{"  \
-			    "\"l3vni\":4000}}]}}"
+			    "\"l3vni\":4000"
+#define RED_TENANT_END "}}]}}"
 /* it has the subnet that zebra names */
 #define RED_BRIDGE_DOMAIN                                                                         \
 	",\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"  \
 	"\"vni\":100}}]}]"
 
-static bool tree_committed(bool with_red)
+/* What the tree says of the export of a tenant in both families. */
+static const char *exported_json(char *json, size_t size, enum mode mode, bool dflt)
+{
+	const char *gateway = mode == M_GATEWAY ? ",\"gateway-ip\":\"enable\"" : "";
+	const char *originate = dflt ? ",\"originate-default-route\":\"enable\"" : "";
+
+	json[0] = '\0';
+	if (mode != M_OFF)
+		snprintfrr(json, size,
+			   ",\"ip-prefix-routes\":{"
+			   "\"ipv4\":{\"advertise\":\"enable\"%s%s},\"ipv6\":{\"advertise\":\"enable\"%s%s}}",
+			   gateway, originate, gateway, originate);
+	return json;
+}
+
+#define EVPN_FAMILY ",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}"
+
+static bool tree_committed(bool with_red, const char *underlay, enum mode exported)
 {
 	static const char tree[] =
 		"{\"frr-services:services\":{\"domain\":[{"
-		"\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
+		"\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{"
 		"\"vxlan\":{}}}]%s},\"frr-vrf:vrf\":[{"
 		"\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{"
-		"\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{"
-		"\"admin-state\":\"enable\"}}}]}},{"
+		"\"address\":\"192.0.2.2\",\"remote-as\":65001%s}]}},{"
 		"\"name\":\"OTHER\",\"linux-vrf\":\"OTHER\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001,\"router-id\":\"192.0.2.3\"}},{"
 		"\"name\":\"BLUE\",\"linux-vrf\":\"BLUE\",\"type\":\"tenant\",\"frr-bgp:bgp\":{"
 		"\"autonomous-system\":65001,\"address-family\":{"
 		"\"ipv4-unicast\":%s,\"ipv6-unicast\":%s}},\"frr-services:l3vpn\":{"
-		"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]}}%s]}";
+		"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001%s}}]}}%s%s%s]}";
 	const char *from = with_red ? FROM_RED : "{}";
+	/* only the instance with the role has the family */
+	const char *family = strcmp(underlay, "default") ? "" : EVPN_FAMILY;
+	char red_exports[400], blue_exports[400];
 	char json[4096];
 
-	snprintfrr(json, sizeof(json), tree, with_red ? RED_BRIDGE_DOMAIN : "", from, from,
-		   with_red ? RED_TENANT : "");
+	snprintfrr(json, sizeof(json), tree, underlay, with_red ? RED_BRIDGE_DOMAIN : "", family,
+		   from, from, exported_json(blue_exports, sizeof(blue_exports), exported, false),
+		   with_red ? RED_TENANT : "",
+		   with_red ? exported_json(red_exports, sizeof(red_exports), exported, true) : "",
+		   with_red ? RED_TENANT_END : "");
 	return model_committed(json);
 }
 
@@ -1561,12 +1667,17 @@ static struct peer *neighbor(struct bgp *bgp, const char *address, afi_t afi, sa
 	return peer;
 }
 
+/* The neighbors of RED have no policy. Each commit asks for one. */
+static void red_open(void)
+{
+	UNSET_FLAG(red->flags, BGP_FLAG_EBGP_REQUIRES_POLICY);
+}
+
 static void red_found(void)
 {
 	red = bgp_lookup_by_vrf_id(RED_ID);
 	given("RED", !!red);
-	/* its neighbors have no policy */
-	UNSET_FLAG(red->flags, BGP_FLAG_EBGP_REQUIRES_POLICY);
+	red_open();
 	first = neighbor(red, "10.0.1.1", AFI_IP, SAFI_UNICAST);
 	second = neighbor(red, "10.0.1.2", AFI_IP, SAFI_UNICAST);
 	first->afc_nego[AFI_IP6][SAFI_UNICAST] = second->afc_nego[AFI_IP6][SAFI_UNICAST] = 1;
@@ -1574,20 +1685,40 @@ static void red_found(void)
 	given("RED holds its L3VNI", red->l3vni == RED_L3VNI);
 }
 
-static void start(void)
+static void blue_l3vni_add(void)
 {
 	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 2 } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 2 } };
 	struct zapi_evpn_name name;
-	struct route_map *map;
-	struct prefix_rd prd;
-	struct prefix evpn;
 	struct ipaddr vtep;
+
+	zapi_evpn_name_l3(&name, "dc", "BLUE", BLUE_L3VNI);
+	str2ipaddr("192.0.2.1", &vtep);
+	bgp_model_evpn_l3vni_add(&name, BLUE_ID, &svi, &vrr, &vtep, 1001, false);
+	given("BLUE holds its L3VNI", blue->l3vni == BLUE_L3VNI);
+}
+
+/* The EVPN neighbor and its route, which RED imports. */
+static void leaf_found(void)
+{
+	struct prefix_rd prd;
+
+	leaf = neighbor(base, "192.0.2.2", AFI_L2VPN, SAFI_EVPN);
+	given("an RD", str2prefix_rd("192.0.2.2:4", &prd) == 1);
+	leaf_says(P_EVPN, &prd, "65001:4000", true);
+	drain_all();
+}
+
+static void start(void)
+{
+	struct route_map_index *rule;
+	struct route_map *map;
+	struct prefix evpn;
 
 	vrf_enable(vrf_get(RED_ID, "RED"));
 	vrf_enable(vrf_get(BLUE_ID, "BLUE"));
 	vrf_enable(vrf_get(OTHER_ID, "OTHER"));
-	if (!tree_committed(true)) {
+	if (!tree_committed(true, "default", M_OFF)) {
 		printf("refused: %s\n", model_refusal());
 		exit(2);
 	}
@@ -1595,12 +1726,8 @@ static void start(void)
 	blue = bgp_lookup_by_vrf_id(BLUE_ID);
 	other = bgp_lookup_by_vrf_id(OTHER_ID);
 	given("the instances", base && blue && other && bgp_get_evpn() == base);
-	leaf = neighbor(base, "192.0.2.2", AFI_L2VPN, SAFI_EVPN);
 	red_found();
-	str2ipaddr("192.0.2.1", &vtep);
-	zapi_evpn_name_l3(&name, "dc", "BLUE", BLUE_L3VNI);
-	bgp_model_evpn_l3vni_add(&name, BLUE_ID, &svi, &vrr, &vtep, 1001, false);
-	given("BLUE holds its L3VNI", blue->l3vni == BLUE_L3VNI);
+	blue_l3vni_add();
 
 	map = route_map_get("METRIC");
 	metric_rule = route_map_index_get(map, RMAP_PERMIT, 10);
@@ -1611,10 +1738,12 @@ static void start(void)
 	      route_map_add_match(route_map_index_get(map, RMAP_DENY, 10), "metric", "10",
 				  RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
 	route_map_index_get(map, RMAP_PERMIT, 20);
+	rule = route_map_index_get(route_map_get("NEXTHOP"), RMAP_PERMIT, 10);
+	given("a map that reads the next hop",
+	      route_map_add_set(rule, "metric", "igp") == RMAP_COMPILE_SUCCESS);
+	route_map_index_get(route_map_get("SUPPRESS"), RMAP_PERMIT, 10);
 
-	given("an RD", str2prefix_rd("192.0.2.2:4", &prd) == 1);
-	leaf_says(P_EVPN, &prd, "65001:4000", true);
-	drain_all();
+	leaf_found();
 	for (unsigned int f = 0; f < N_FAMILIES; f++) {
 		struct bgp_dest *dest;
 
@@ -1645,7 +1774,7 @@ static void tenant_end_case(void)
 		ok = live_is(P_DEFAULT, 1) && live_is(P_ZEBRA, 1) && live_is(P_ONE, 1);
 		generation = red->generation;
 		first->connection->status = second->connection->status = Idle;
-		given("a tree without RED", tree_committed(false));
+		given("a tree without RED", tree_committed(false, "default", M_OFF));
 		/* only the number and the name are read */
 		gone.generation = generation;
 		gone.name_pretty = (char *)"RED";
@@ -1656,7 +1785,7 @@ static void tenant_end_case(void)
 		drain(blue);
 		check_mode(mode, "the tenant ends in one commit with every kind of route", ok);
 
-		given("RED again", tree_committed(true));
+		given("RED again", tree_committed(true, "default", M_OFF));
 		now.dflt = now.zebra = false;
 		now.l3vni = false;
 		red_found();
@@ -1664,6 +1793,159 @@ static void tenant_end_case(void)
 		rd_first();
 		drain_all();
 	}
+}
+
+/*
+ * A commit gives the domain another underlay, while the tenants have routes of
+ * paths and without one: no route is left in the table of the instance that
+ * had the role, and the other one has them once zebra names the L3VNIs and the
+ * subnet of RED's bridge domain again.
+ */
+static bool role_committed(struct bgp *to, const char *what)
+{
+	struct bgp *from = bgp_get_evpn();
+	struct bgp_path_info *pi;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+	bool ok = true;
+
+	/* no session stands over a change of its families */
+	leaf->connection->status = Idle;
+	given("another underlay", tree_committed(true, to == base ? "default" : "OTHER", now.mode));
+	red_open();
+	/* the tree names none */
+	now.rd = red->vrf_prd;
+	given("the role moved", bgp_get_evpn() == to);
+	for (dest = bgp_rib_first(&it, from->rib[AFI_L2VPN][SAFI_EVPN]); dest;
+	     dest = bgp_rib_next(&it))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			ok = ok && !(route_live(pi) && pi->extra->evpn && pi->extra->evpn->type5);
+	ok = audited(what) && ok;
+	red_l3vni_add();
+	blue_l3vni_add();
+	zebra_comes();
+	if (to == base)
+		leaf_found();
+	drain_all();
+	return as_due(what) && live_is(P_DEFAULT, 1) && live_is(P_ZEBRA, 1) &&
+	       (now.deferred && now.mode == M_BEST ? live_is(P_ONE, 0) : live_is(P_ONE, 1)) && ok;
+}
+
+static void role_case(void)
+{
+	bool ok;
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++)
+		for (int deferred = 0; deferred < 2; deferred++) {
+			restart(mode, deferred);
+			default_on();
+			zebra_comes();
+			drain_all();
+			ok = role_committed(other, "a commit moves the role");
+			/* a path that changed waits for its selection */
+			path_changes();
+			ok = role_committed(base, "a commit moves the role back") && ok;
+			ok = ends_as_due("the role moved twice") && ok;
+			default_off();
+			mode_off();
+			given("a tree without an export", tree_committed(true, "default", M_OFF));
+			red_open();
+			check_mode(mode,
+				   deferred ? "a commit moves the role and back, paths deferred"
+					    : "a commit moves the role and back",
+				   ok);
+		}
+}
+
+/* The live route made from source. */
+static struct bgp_path_info *route_from(const struct bgp_path_info *source)
+{
+	struct bgp_copy_link *link;
+
+	frr_each (bgp_copy_links, &source->copies->links, link)
+		if (link->kind == BGP_COPY_TYPE5_EXPORT &&
+		    !CHECK_FLAG(link->copy->flags, BGP_PATH_REMOVED))
+			return link->copy;
+	given("a route of the path", false);
+	return NULL;
+}
+
+/* A route is made again where something of it can have changed, and only there. */
+static void made_cases(void)
+{
+	struct bgp_labels labels = { .num_labels = 1 };
+	struct bgp_path_info *pi;
+	bool ok;
+
+	for (enum mode mode = M_BEST; mode <= M_GATEWAY; mode++) {
+		restart(mode, false);
+		other_path_comes();
+		drain_all();
+		attrs_made = 0;
+		path_metric();
+		drain_all();
+		ok = !attrs_made;
+		other_path_changes();
+		drain_all();
+		/* a change of a path that has a route does */
+		ok = !attrs_made == (mode == M_BEST) && ok;
+		check_mode(mode, "the metric of a next hop makes no route again",
+			   ends_as_due("a metric of a next hop") && ok);
+
+		restart(mode, false);
+		map_nexthop();
+		drain_all();
+		path_metric();
+		drain_all();
+		check_mode(mode, "a map that reads the metric of the next hop is asked again",
+			   ends_as_due("a metric that a map reads"));
+
+		/* the walk leaves a selected path that is removed to its selection */
+		restart(mode, false);
+		map_metric();
+		drain_all();
+		for (unsigned int f = 0; f < N_FAMILIES; f++) {
+			pi = path_of(first, P_ONE, f);
+			bgp_path_info_mark_for_delete(pi->net, pi);
+			map_goes_of(f);
+			bgp_path_info_restore(pi->net, pi);
+		}
+		now.map = MAP_NONE;
+		drain_all();
+		check_mode(mode, "a setting changes while the path is gone for a moment",
+			   ends_as_due("a path that is back") && live_is(P_ONE, 1));
+	}
+
+	/* a route that something still holds when it is reaped is not taken back */
+	restart(M_GATEWAY, false);
+	pi = bgp_path_info_lock(route_from(path_of(first, P_ONE, 0)));
+	summary_only();
+	drain_all();
+	ok = live_is(P_ONE, 0);
+	summary_goes();
+	drain_all();
+	ok = live_is(P_ONE, 1) && route_from(path_of(first, P_ONE, 0)) != pi && ok;
+	bgp_path_info_unlock(pi);
+	check("gateway IP: a reaped route that is still held is not taken back",
+	      ends_as_due("a route that is held") && ok);
+
+	restart(M_GATEWAY, false);
+	pi = route_from(path_of(first, P_ONE, 0));
+	vni2label(RED_L3VNI + 1, &labels.label[0]);
+	bgp_path_labels_set(pi->net, pi, &labels);
+	bgp_evpn_type5_vrf_pass(red);
+	drain_all();
+	check("gateway IP: a walk writes a route again that has another label",
+	      ends_as_due("another label"));
+
+	restart(M_GATEWAY, true);
+	other_path_comes();
+	attrs_made = 0;
+	path_metric();
+	check("gateway IP, deferred: the metric of a next hop makes no route again", !attrs_made);
+	drain_all();
+	check("gateway IP, deferred: the metric of a next hop",
+	      ends_as_due("a metric of a deferred path"));
 }
 
 static void vrf_end(const char *name)
@@ -1686,6 +1968,8 @@ int main(int argc, char **argv)
 	deferred_cases();
 	foreign_path_case();
 	tenant_end_case();
+	role_case();
+	made_cases();
 	pair_cases();
 	random_cases();
 

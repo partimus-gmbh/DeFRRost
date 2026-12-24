@@ -34,7 +34,9 @@ EVENTS = [
     "a path goes",
     "a path goes and is back",
     "another path of the prefix comes",
+    "another path of the prefix changes",
     "another path of the prefix goes",
+    "the next hop of a path has another metric",
     "the metric of another prefix changes",
     "the metric of another prefix matches",
     "a path of another prefix goes",
@@ -43,6 +45,7 @@ EVENTS = [
     "a path announces its prefix as unreachable",
     "a summary alone",
     "a summary alone where the metrics match",
+    "a summary with a suppress map",
     "the summary goes",
     "the L3VNI ends",
     "the L3VNI is there",
@@ -53,6 +56,7 @@ EVENTS = [
     "the export with the gateway IP",
     "an export map that sets the metric",
     "an export map that denies",
+    "an export map that sets the metric of the next hop",
     "the export map edited",
     "no export map",
     "imports of EVPN skipped",
@@ -86,6 +90,26 @@ CHECKS += [
 CHECKS += [
     "%s: the tenant ends in one commit with every kind of route" % mode
     for mode in MODES
+]
+CHECKS += [
+    "%s: a commit moves the role and back%s" % (mode, deferred)
+    for mode in MODES
+    for deferred in ("", ", paths deferred")
+]
+CHECKS += [
+    "%s: %s" % (mode, what)
+    for mode in MODES
+    for what in (
+        "the metric of a next hop makes no route again",
+        "a map that reads the metric of the next hop is asked again",
+        "a setting changes while the path is gone for a moment",
+    )
+]
+CHECKS += [
+    "gateway IP: a reaped route that is still held is not taken back",
+    "gateway IP: a walk writes a route again that has another label",
+    "gateway IP, deferred: the metric of a next hop makes no route again",
+    "gateway IP, deferred: the metric of a next hop",
 ]
 CHECKS += [
     "%s%s%s: %s" % (mode, deferred, between, event)
