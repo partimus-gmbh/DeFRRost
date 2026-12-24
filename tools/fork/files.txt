@@ -60,6 +60,8 @@ bgpd/bgp_evpn_domain_status.c
 bgpd/bgp_evpn_domain_status.h
 bgpd/bgp_evpn_es_answer.c
 bgpd/bgp_evpn_es_answer.h
+bgpd/bgp_evpn_es_told.c
+bgpd/bgp_evpn_es_told.h
 bgpd/bgp_evpn_hold.c
 bgpd/bgp_evpn_hold.h
 bgpd/bgp_evpn_irb.c
