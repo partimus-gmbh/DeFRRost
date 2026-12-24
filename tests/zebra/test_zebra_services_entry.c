@@ -7,7 +7,10 @@
  * change of that is told once, at the moment it is known.
  *
  * The drop filter of a node that stands by: who judges one that an earlier
- * zebra left.
+ * zebra left, and what becomes of it when its bridge begins to filter by VLAN.
+ * The bridge was the SVI, then each bridge domain has one above it, and all
+ * their frames still pass the ingress of the bridge. The same the other way
+ * back, and for vrrp sets, whose addresses and devices are zebra's too.
  *
  * The kernel is a stand-in, the interfaces are zebra's.
  *
@@ -59,6 +62,11 @@ __typeof__(dplane_tc_filter_add) __wrap_dplane_tc_filter_add;
 __typeof__(dplane_tc_filter_delete) __wrap_dplane_tc_filter_delete;
 __typeof__(zebra_tc_filters_known) __wrap_zebra_tc_filters_known;
 __typeof__(zebra_tc_filters_known_on) __wrap_zebra_tc_filters_known_on;
+__typeof__(dplane_intf_addr_request) __wrap_dplane_intf_addr_request;
+__typeof__(zebra_if_pd_set) __wrap_zebra_if_pd_set;
+__typeof__(zebra_evpn_adv_vni_ready) __wrap_zebra_evpn_adv_vni_ready;
+__typeof__(zserv_find_client) __wrap_zserv_find_client;
+__typeof__(zserv_send_message) __wrap_zserv_send_message;
 
 /* the kernel's filters are read */
 static bool filters_known;
@@ -86,6 +94,43 @@ enum zebra_dplane_result __wrap_dplane_tc_filter_add(struct zebra_tc_filter *fil
 enum zebra_dplane_result __wrap_dplane_tc_filter_delete(struct zebra_tc_filter *filter)
 {
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result __wrap_dplane_intf_addr_request(const struct interface *ifp,
+							 const struct connected *ifc, bool install,
+							 bool nodad, uint32_t req_id)
+{
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+/* The kernel does it at once */
+void __wrap_zebra_if_pd_set(struct interface *ifp, enum zebra_pd_set set)
+{
+	struct zebra_if *zif = ifp->info;
+
+	if (set == ZEBRA_PD_SET_HOLD)
+		SET_FLAG(zif->flags, ZIF_FLAG_PROTODOWN);
+	else if (set != ZEBRA_PD_SET_KEEP)
+		UNSET_FLAG(zif->flags, ZIF_FLAG_PROTODOWN);
+}
+
+bool __wrap_zebra_evpn_adv_vni_ready(vni_t vni)
+{
+	return true;
+}
+
+/* bgpd and vrrpd are connected */
+static struct zserv client;
+
+struct zserv *__wrap_zserv_find_client(uint8_t proto, unsigned short instance)
+{
+	return &client;
+}
+
+int __wrap_zserv_send_message(struct zserv *to, struct stream *msg)
+{
+	stream_free(msg);
+	return 0;
 }
 
 void __wrap_zfdb_kick_entry(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac)
@@ -300,6 +345,8 @@ static void services_reset(void)
 	}
 	while (darr_len(zsvc_kobjs))
 		zsvc_kobj_free(0);
+	while (darr_len(zsvc_vrrp_insts))
+		zsvc_vrrp_inst_free(0);
 	darr_reset(zsvc_dev_wishes);
 	memset(&vpls->binding, 0, sizeof(vpls->binding));
 	vpls->binding.state = ZSVC_SVI_NO_VXLAN;
@@ -351,6 +398,649 @@ static void filter_left(void)
 	    filter_at(other, HANDLE) && !filter_at(other, HANDLE)->op);
 }
 
+/* ---- the bridge begins to filter by VLAN ---- */
+
+#define N_BDS	    2
+#define FILTERS_MAX 8
+/* the steps of a walk */
+#define STEPS 6
+
+/* The gateway's MAC on the bridge, and on the SVI that a bridge domain gets */
+static struct interface *on_bridge;
+static struct {
+	struct zsvc_vpls *vpls;
+	struct interface *svi;
+	struct interface *dev;
+	/* its set's address on either device */
+	struct connected *addrs[2];
+} bds[N_BDS];
+static const struct ethaddr plain_mac = { { 0x02, 0x00, 0x00, 0x00, 0x20, 0x0a } };
+
+/* a case, and what the kernel has in it */
+static struct {
+	struct ethaddr mac;
+	unsigned int n;
+	/* the sets are vrrp sets, not external-vrrp ones */
+	bool vrrp;
+	/* the filter on the bridge is one of an earlier zebra */
+	bool left;
+	/* the SVI of the second bridge domain comes later */
+	bool late;
+
+	bool serves[N_BDS];
+	/* it stands by or serves as it did before the switch */
+	bool constant[N_BDS];
+	/* it stood by before the switch, and the frames were dropped since */
+	bool guarded[N_BDS];
+	/* it announces the MAC at the new place, after it did not */
+	bool withdrawn[N_BDS], anew[N_BDS];
+	/* the kernel has refused something */
+	bool refused;
+
+	struct {
+		ifindex_t ifindex;
+		uint32_t handle;
+		struct ethaddr mac;
+	} filters[FILTERS_MAX];
+	unsigned int n_filters;
+	/* the bridge's own entry of the MAC, without a VLAN and in each */
+	bool entries[1 + N_BDS];
+} kernel;
+
+static void kernel_filter(ifindex_t ifindex, uint32_t handle, const struct ethaddr *mac)
+{
+	unsigned int i;
+
+	for (i = 0; i < kernel.n_filters; i++)
+		if (kernel.filters[i].ifindex == ifindex && kernel.filters[i].handle == handle)
+			break;
+	if (mac) {
+		assert(i < FILTERS_MAX);
+		kernel.filters[i].ifindex = ifindex;
+		kernel.filters[i].handle = handle;
+		kernel.filters[i].mac = *mac;
+		kernel.n_filters = MAX(kernel.n_filters, i + 1);
+	} else if (i < kernel.n_filters)
+		kernel.filters[i] = kernel.filters[--kernel.n_filters];
+}
+
+static bool kernel_drops(const struct interface *ifp)
+{
+	for (unsigned int i = 0; i < kernel.n_filters; i++)
+		if (kernel.filters[i].ifindex == ifp->ifindex &&
+		    !memcmp(&kernel.filters[i].mac, &kernel.mac, ETH_ALEN))
+			return true;
+	return false;
+}
+
+static void kernel_entry(vlanid_t vid, bool in)
+{
+	kernel.entries[vid ? vid - VLAN + 1 : 0] = in;
+	if (vid || in)
+		return;
+	/* without a VLAN: those of every VLAN go too, and the kernel tells of them */
+	for (unsigned int i = 0; i < N_BDS; i++) {
+		if (!kernel.entries[1 + i])
+			continue;
+		kernel.entries[1 + i] = false;
+		zebra_services_bridge_local_seen(bridge->ifindex, VLAN + i, &kernel.mac, false);
+	}
+}
+
+static void kernel_address(const struct zsvc_kobj *o)
+{
+	for (unsigned int i = 0; i < N_BDS; i++)
+		for (unsigned int k = 0; k < 2; k++) {
+			struct connected *c = bds[i].addrs[k];
+
+			if (c->ifp->ifindex != o->ifindex || !prefix_same(c->address, &o->addr))
+				continue;
+			if (o->op_want)
+				SET_FLAG(c->conf, ZEBRA_IFC_REAL);
+			else
+				UNSET_FLAG(c->conf, ZEBRA_IFC_REAL);
+		}
+}
+
+/* The kernel does what it was asked first, or refuses it. False: it is asked nothing */
+static bool kernel_answers(int error)
+{
+	struct zsvc_kobj *first = NULL, **i;
+
+	darr_foreach_p (zsvc_kobjs, i)
+		if ((*i)->op && (!first || (*i)->op < first->op))
+			first = *i;
+	if (!first)
+		return false;
+	kernel.refused = kernel.refused || error;
+	if (!error && first->kind == ZSVC_KF)
+		kernel_filter(first->ifindex, first->handle,
+			      first->op_want ? &first->op_mac : NULL);
+	if (!error && first->kind == ZSVC_KE)
+		kernel_entry(first->vid, first->op_want);
+	if (!error && first->kind == ZSVC_KA)
+		kernel_address(first);
+	zsvc_kobj_result(first, error);
+	return true;
+}
+
+/* A pass, and the pause of what was refused is over */
+static void pass_later(void)
+{
+	struct zsvc_kobj **i;
+
+	darr_foreach_p (zsvc_kobjs, i)
+		(*i)->retry_at = 0;
+	pass();
+}
+
+/* vrrpd tells of the binding it has. False: it has none now */
+static bool elects(unsigned int bd, bool master)
+{
+	const struct zsvc_anycast *set = &bds[bd].vpls->anycasts[0];
+	struct zapi_svc_vrrp_state st = {
+		.state = master ? ZAPI_SVC_VRRP_MASTER : ZAPI_SVC_VRRP_BACKUP,
+	};
+	const struct zsvc_vrrp_inst *inst;
+
+	zsvc_vrrp_key(&st.key, set, AF_INET);
+	inst = zsvc_vrrp_inst_find(&st.key);
+	if (!inst || !inst->bind.bound)
+		return false;
+	st.generation = inst->bind.generation;
+	zsvc_vrrp_state_report(&client, &st);
+	return true;
+}
+
+static void serves(unsigned int bd, bool on)
+{
+	kernel.serves[bd] = on;
+	for (unsigned int i = 0; i < 2; i++)
+		if (on)
+			SET_FLAG(bds[bd].addrs[i]->conf, ZEBRA_IFC_REAL);
+		else
+			UNSET_FLAG(bds[bd].addrs[i]->conf, ZEBRA_IFC_REAL);
+}
+
+static const struct zsvc_delivery *delivery_of(unsigned int bd)
+{
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if (zsvc_delivery_of(*i, bds[bd].vpls) &&
+		    !memcmp(&(*i)->mac, &kernel.mac, ETH_ALEN))
+			return *i;
+	return NULL;
+}
+
+static bool bridge_filters(void)
+{
+	return ((const struct zebra_if *)bridge->info)->l2info.br.bridge.vlan_aware;
+}
+
+/* Whether a filter drops the frames of the bridge domain on their way */
+static bool drops(unsigned int bd)
+{
+	return kernel_drops(bridge) || (bridge_filters() && kernel_drops(bds[bd].svi));
+}
+
+static bool announces(unsigned int bd)
+{
+	const struct zsvc_delivery *d = delivery_of(bd);
+
+	return d && zsvc_delivery_state(d) == ZSVC_MAC_READY;
+}
+
+/* Whether zebra waits for an answer about a filter on ifp. in: only one that comes */
+static bool filter_asked(const struct interface *ifp, bool in)
+{
+	struct zsvc_kobj **i;
+
+	darr_foreach_p (zsvc_kobjs, i)
+		if ((*i)->kind == ZSVC_KF && (*i)->ifindex == ifp->ifindex && (*i)->op &&
+		    (!in || (*i)->op_want))
+			return true;
+	return false;
+}
+
+/*
+ * The bridge domain of a vrrp set has another SVI: its virtual router begins
+ * anew there, and the node stands by until vrrpd says that it is the master.
+ */
+static void vrrp_serves(void)
+{
+	char why[160];
+
+	for (unsigned int i = 0; i < kernel.n && kernel.vrrp; i++) {
+		bool on = zsvc_vrrp_master(&bds[i].vpls->anycasts[0], AF_INET, why, sizeof(why));
+
+		if (on != kernel.serves[i])
+			kernel.constant[i] = false;
+		kernel.serves[i] = on;
+	}
+}
+
+/*
+ * A node that stood by drops the frames until it can take them: what it has on
+ * its device and the bridge's own entry come first, whatever place the filter
+ * is at. And one that serves all the time announces the MAC anew once.
+ */
+static const char *order_wrong(unsigned int bd)
+{
+	bool in = kernel.entries[bridge_filters() ? 1 + bd : 0] &&
+		  CHECK_FLAG(bds[bd].addrs[bridge_filters()]->conf, ZEBRA_IFC_REAL);
+
+	/*
+	 * An earlier zebra's goes with the first request where the node serves. The
+	 * entry is asked for before it, a refused one comes later: until then the
+	 * device takes the frames and the bridge floods them too.
+	 */
+	if (kernel.left && kernel.refused)
+		kernel.guarded[bd] = false;
+	if (kernel.guarded[bd] && !drops(bd)) {
+		if (!in)
+			return "a filter goes before the addresses and the own entry are in";
+		kernel.guarded[bd] = false;
+	}
+	if (!kernel.constant[bd] || !kernel.serves[bd] || kernel.refused)
+		return NULL;
+	if (announces(bd)) {
+		kernel.anew[bd] = kernel.withdrawn[bd];
+		return NULL;
+	}
+	kernel.withdrawn[bd] = true;
+	return kernel.anew[bd] ? "a node that serves withdraws the MAC once more" : NULL;
+}
+
+/* What holds at each moment behind the switch */
+static const char *moment_wrong(void)
+{
+	bool all_serve = true;
+
+	vrrp_serves();
+
+	for (unsigned int i = 0; i < kernel.n; i++) {
+		const char *why = order_wrong(i);
+
+		if (why)
+			return why;
+		all_serve = all_serve && kernel.serves[i] && kernel.constant[i];
+		if (announces(i) && drops(i))
+			return "a node announces the MAC and drops its frames";
+		if (announces(i) && (filter_asked(bridge, false) ||
+				     (bridge_filters() && filter_asked(bds[i].svi, false))))
+			return "a node announces the MAC and has no answer about a filter";
+		/* an SVI that comes later has no filter before zebra hears of it */
+		if (!kernel.serves[i] && kernel.constant[i] && !(kernel.late && i == 1) &&
+		    !drops(i))
+			return "a node that stands by takes the frames for the MAC";
+	}
+	if (all_serve && !kernel.left && (kernel_drops(bridge) || filter_asked(bridge, true)))
+		return "a node that serves drops the frames on the bridge";
+	return NULL;
+}
+
+/* The same where the bridge is the SVI. Of two sets with one MAC the first decides */
+static const char *one_svi_wrong(void)
+{
+	bool on = kernel.serves[0];
+
+	for (unsigned int i = 1; i < kernel.n; i++)
+		if (kernel.serves[i] != on)
+			return NULL;
+	for (unsigned int i = 0; i < kernel.n; i++) {
+		if (announces(i) != on)
+			return on ? "a node that serves announces nothing"
+				  : "a node that stands by announces the MAC";
+		if (kernel.vrrp && !!CHECK_FLAG(bds[i].addrs[0]->conf, ZEBRA_IFC_REAL) != on)
+			return "the addresses on the device are not as the node";
+		if (kernel.vrrp && !ZEBRA_IF_IS_PROTODOWN((struct zebra_if *)bds[i].dev->info))
+			return "the device above the bridge is not held down";
+	}
+	if (kernel_drops(bridge) == on)
+		return "the filter of the SVI is not as the node";
+	if (kernel.entries[0] != on)
+		return "the bridge's own entry is not as the node";
+	if (kernel.vrrp && !ZEBRA_IF_IS_PROTODOWN((struct zebra_if *)on_bridge->info) != on)
+		return "the device is not as the node";
+	return NULL;
+}
+
+/* What is there once nothing happens any more */
+static const char *end_wrong(void)
+{
+	bool quiet = false;
+
+	for (unsigned int n = 0; n < 16 && !quiet; n++) {
+		const char *why;
+
+		pass_later();
+		quiet = true;
+		do {
+			why = moment_wrong();
+			if (why)
+				return why;
+		} while (kernel_answers(0) && !(quiet = false));
+	}
+	if (!quiet)
+		return "zebra asks the kernel without an end";
+	if (!bridge_filters())
+		return one_svi_wrong();
+	if (kernel_drops(bridge))
+		return "a filter stays on the bridge";
+	for (unsigned int i = 0; i < kernel.n; i++) {
+		if (!if_is_operative(bds[i].svi))
+			continue;
+		if (announces(i) != kernel.serves[i])
+			return kernel.serves[i] ? "a node that serves announces nothing"
+						: "a node that stands by announces the MAC";
+		if (kernel_drops(bds[i].svi) == kernel.serves[i])
+			return "the filter of the SVI is not as the node";
+		if (kernel.entries[1 + i] != kernel.serves[i])
+			return "the bridge's own entry is not as the node";
+		if (kernel.vrrp) {
+			/* the old place stays for its device, if zebra has seen that there */
+			if (!kernel.left &&
+			    !ZEBRA_IF_IS_PROTODOWN((struct zebra_if *)on_bridge->info))
+				return "the device on the bridge is not held down";
+			if (CHECK_FLAG(bds[i].addrs[0]->conf, ZEBRA_IFC_REAL))
+				return "the device on the bridge has an address of the set";
+			if (!!CHECK_FLAG(bds[i].addrs[1]->conf, ZEBRA_IFC_REAL) != kernel.serves[i])
+				return "the addresses on the device are not as the node";
+		} else if (darr_len(delivery_of(i)->retired))
+			return "the old place is never forgotten";
+	}
+	return NULL;
+}
+
+enum step {
+	S_PASS,
+	S_ANSWER,
+	S_REFUSE,
+	/* a node that serves stands by, or the other way round */
+	S_TURN,
+	S_TURN_SECOND,
+	S_SVI_COMES,
+	STEP_MAX,
+};
+
+static const char *const step_names[] = {
+	"pass", "answer", "refusal", "the first turns", "the second turns", "the second SVI comes",
+};
+
+/* False: it cannot be now */
+static bool step_do(enum step step)
+{
+	unsigned int bd = step == S_TURN_SECOND;
+
+	switch (step) {
+	case S_PASS:
+		pass_later();
+		return true;
+	case S_ANSWER:
+		return kernel_answers(0);
+	case S_REFUSE:
+		return kernel_answers(EBUSY);
+	case S_TURN:
+	case S_TURN_SECOND:
+		if (bd >= kernel.n)
+			return false;
+		/* its filter goes, asked for while it served */
+		if (kernel.serves[bd])
+			kernel.guarded[bd] = false;
+		if (kernel.vrrp)
+			return elects(bd, !kernel.serves[bd]);
+		/* on one SVI the filter of one is in the way of the other */
+		for (unsigned int i = 0; i < kernel.n; i++)
+			if (i == bd || !bridge_filters())
+				kernel.constant[i] = false;
+		serves(bd, !kernel.serves[bd]);
+		return true;
+	case S_SVI_COMES:
+		if (if_is_operative(bds[1].svi))
+			return false;
+		SET_FLAG(bds[1].svi->flags, IFF_UP | IFF_RUNNING);
+		return true;
+	case STEP_MAX:
+		break;
+	}
+	return false;
+}
+
+/* serving: a bit for each bridge domain */
+struct start {
+	const struct ethaddr *mac;
+	unsigned int n;
+	unsigned int serving;
+	bool left;
+	bool late;
+	bool vrrp;
+	/* it has filtered, now it ends that */
+	bool back;
+};
+
+/* The kernel and zebra as they are when the bridge begins to filter */
+static void begin(const struct start *s)
+{
+	uint32_t handle = zsvc_mac_vrrp(s->mac) ? HANDLE : ZSVC_TC_HANDLE_OTHER;
+
+	services_reset();
+	memset(&kernel, 0, sizeof(kernel));
+	kernel.mac = *s->mac;
+	kernel.n = s->n;
+	kernel.left = s->left;
+	kernel.late = s->late;
+	kernel.vrrp = s->vrrp;
+	UNSET_FLAG(((struct zebra_if *)on_bridge->info)->flags, ZIF_FLAG_PROTODOWN);
+	memcpy(on_bridge->hw_addr, s->mac, ETH_ALEN);
+	for (unsigned int i = 0; i < N_BDS; i++) {
+		memcpy(bds[i].dev->hw_addr, s->mac, ETH_ALEN);
+		bds[i].vpls->anycasts[0].mac4 = *s->mac;
+		bds[i].vpls->anycasts[0].redundancy = s->vrrp ? ZSVC_VRRP : ZSVC_EXTERNAL_VRRP;
+		bds[i].vpls->external_sets = i < s->n && !s->vrrp;
+		bds[i].vpls->vrrp_sets = i < s->n && s->vrrp;
+		UNSET_FLAG(((struct zebra_if *)bds[i].dev->info)->flags, ZIF_FLAG_PROTODOWN);
+		serves(i, !s->vrrp && s->serving & (1 << i));
+	}
+	if (s->late)
+		UNSET_FLAG(bds[1].svi->flags, IFF_UP | IFF_RUNNING);
+	else
+		SET_FLAG(bds[1].svi->flags, IFF_UP | IFF_RUNNING);
+	zrouter.mgmt_config_ready = true;
+	filters_known = true;
+
+	filtering(s->left);
+	if (s->left) {
+		kernel_filter(bridge->ifindex, handle, s->mac);
+		filter_found(bridge, handle, s->mac);
+	}
+}
+
+/* zebra does what it has to on the bridge without filtering. Else what is wrong */
+static const char *settle(const struct start *s)
+{
+	bool elected = !s->vrrp;
+
+	while (true) {
+		pass();
+		vrrp_serves();
+		for (unsigned int i = 0; i < s->n; i++) {
+			if (!announces(i))
+				continue;
+			if (kernel_drops(bridge))
+				return "a node announces the MAC and drops its frames";
+			if (filter_asked(bridge, false))
+				return "a node announces the MAC and has no answer about a filter";
+		}
+		if (kernel_answers(0))
+			continue;
+		if (elected)
+			return NULL;
+		for (unsigned int i = 0; i < s->n; i++)
+			(void)elects(i, s->serving & (1 << i));
+		elected = true;
+	}
+}
+
+/*
+ * The bridge is the SVI of two bridge domains whose sets have one MAC. The
+ * node serves both, one or none: it announces the MAC only if no filter of
+ * the other one drops the frames.
+ */
+static void one_svi(void)
+{
+	const struct ethaddr *const macs[] = { &addr, &plain_mac };
+	bool ok = true;
+
+	for (unsigned int m = 0; m < array_size(macs); m++)
+		for (unsigned int serving = 0; serving < 4; serving++) {
+			const struct start s = { macs[m], 2, serving };
+			const char *why;
+
+			begin(&s);
+			why = settle(&s);
+			if (!why && serving == 3 && (!announces(0) || !announces(1)))
+				why = "a node that serves announces nothing";
+			if (why)
+				printfrr("%s: %pEA, serving 0x%x\n", why, s.mac, serving);
+			ok = ok && !why;
+		}
+	say("two sets with one MAC on one SVI", ok);
+}
+
+/* Every order of steps from there. False if something is wrong */
+static bool walk(const struct start *s, unsigned long *n_walks)
+{
+	const unsigned int n_steps = s->back ? STEPS - 1 : STEPS;
+	enum step steps[STEPS] = {};
+
+	while (true) {
+		const char *why;
+		unsigned int at;
+
+		begin(s);
+		if (!s->left) {
+			/* what is on the bridge at first is for one_svi() to say */
+			(void)settle(s);
+			filtering(true);
+		}
+		if (s->back) {
+			(void)settle(s);
+			filtering(false);
+		}
+		for (unsigned int i = 0; i < N_BDS; i++) {
+			/*
+			 * Two sets with one MAC on one SVI: the first one decides.
+			 * The bridge has no filter before zebra hears of the change,
+			 * nor does an SVI that comes later.
+			 */
+			kernel.constant[i] = (!s->serving && !s->back) ||
+					     s->serving == (1u << s->n) - 1;
+			kernel.guarded[i] = !s->serving && !s->back && !(s->late && i == 1);
+		}
+		why = moment_wrong();
+		for (at = 0; at < n_steps && !why; at++) {
+			if (!step_do(steps[at]))
+				break;
+			why = moment_wrong();
+		}
+		if (!why && at == n_steps)
+			why = end_wrong();
+		(*n_walks)++;
+		if (why) {
+			printfrr("%s: %pEA, %u bridge domains, %s, serving 0x%x%s%s:", why, s->mac,
+				 s->n, s->vrrp ? "vrrp" : "external-vrrp", s->serving,
+				 s->left ? ", a filter is left" : "",
+				 s->late   ? ", one SVI is late"
+				 : s->back ? ", back"
+					   : "");
+			for (unsigned int i = 0; i < at; i++)
+				printf(" %s,", step_names[steps[i]]);
+			printf(" and to the end\n");
+			return false;
+		}
+		/* the next order. None goes on behind a step that cannot be */
+		if (at == n_steps)
+			at--;
+		while (++steps[at] == STEP_MAX) {
+			if (!at)
+				return true;
+			at--;
+		}
+		for (unsigned int i = at + 1; i < n_steps; i++)
+			steps[i] = 0;
+	}
+}
+
+static void filtering_changes(bool left, bool vrrp, bool back, const char *name)
+{
+	const struct ethaddr *const macs[] = { &addr, &plain_mac };
+	unsigned long n_walks = 0;
+	bool ok = true;
+
+	for (unsigned int m = 0; m < array_size(macs); m++)
+		for (unsigned int n = 1; n <= N_BDS; n++)
+			for (unsigned int serving = 0; serving < 1u << n; serving++)
+				for (unsigned int late = 0; late < (back ? 1 : n); late++) {
+					const struct start s = {
+						macs[m], n, serving, left, late, vrrp, back,
+					};
+
+					/* no virtual router outlives zebra */
+					if (left && vrrp && serving)
+						continue;
+
+					ok = walk(&s, &n_walks) && ok;
+				}
+	printf("%lu walks\n", n_walks);
+	say(name, ok);
+}
+
+static struct connected *address_new(struct interface *ifp, uint8_t last)
+{
+	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
+
+	p.u.prefix4.s_addr = htonl(0x0a000000 | last);
+	return connected_add_by_prefix(ifp, &p, NULL);
+}
+
+static void bds_new(void)
+{
+	struct zsvc_domain *domain = XCALLOC(MTYPE_ZSVC_DOMAIN, sizeof(*domain));
+
+	strlcpy(domain->name, "fabric", sizeof(domain->name));
+	domain->enabled = true;
+	zsvc_domains_add(&zsvc_domains, domain);
+	zsvc_vrrp_client = &client;
+
+	bds[0].vpls = vpls;
+	bds[0].svi = svi;
+	bds[1].vpls = vpls_new("two", "vx11", VNI + 1, VLAN + 1);
+	bds[1].svi = svi_new("br1.11", VLAN + 1);
+	on_bridge = dev_new("gw", ZEBRA_IF_MACVLAN, bridge);
+	on_bridge->hw_addr_len = ETH_ALEN;
+	for (unsigned int i = 0; i < N_BDS; i++) {
+		struct zsvc_anycast *set = darr_appendz(bds[i].vpls->anycasts);
+		char name[16];
+
+		snprintfrr(name, sizeof(name), "gw1%u", i);
+		bds[i].dev = dev_new(name, ZEBRA_IF_MACVLAN, bds[i].svi);
+		bds[i].dev->hw_addr_len = ETH_ALEN;
+		bds[i].addrs[0] = address_new(on_bridge, 1 + i);
+		bds[i].addrs[1] = address_new(bds[i].dev, 1 + i);
+
+		set->vpls = bds[i].vpls;
+		strlcpy(set->name, "own", sizeof(set->name));
+		set->has4 = true;
+		set->redundancy = ZSVC_EXTERNAL_VRRP;
+		*darr_append(set->addr4) = bds[i].addrs[0]->address->u.prefix4;
+		strlcpy(bds[i].vpls->domains[0].name, "fabric",
+			sizeof(bds[i].vpls->domains[0].name));
+		zsvc_external_count++;
+		zsvc_vrrp_count++;
+	}
+}
+
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
 int main(int argc, char **argv)
@@ -379,6 +1069,17 @@ int main(int argc, char **argv)
 	svi = svi_new("br1.10", VLAN);
 	vpls = vpls_new("one", "vx10", VNI, VLAN);
 	filter_left();
+	bds_new();
+	/* each refusal of the many below is a warning */
+	zlog_startup_end();
+	one_svi();
+	filtering_changes(false, false, false, "the bridge begins to filter by VLAN");
+	filtering_changes(true, false, false, "the bridge began to filter while zebra was away");
+	filtering_changes(false, false, true, "the bridge no longer filters by VLAN");
+	filtering_changes(false, true, false, "the bridge begins to filter by VLAN, vrrp sets");
+	filtering_changes(true, true, false,
+			  "the bridge began to filter while zebra was away, vrrp sets");
+	filtering_changes(false, true, true, "the bridge no longer filters by VLAN, vrrp sets");
 	/* the interfaces and what the services queued stay */
 	_exit(failed);
 }

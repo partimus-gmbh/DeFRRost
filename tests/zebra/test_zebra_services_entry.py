@@ -54,3 +54,12 @@ TestZebraServicesEntry.okfail(
     "a left filter, the SVI is above the bridge: nothing of it is left to know"
 )
 TestZebraServicesEntry.okfail("a left filter on no SVI: it stays")
+TestZebraServicesEntry.okfail("two sets with one MAC on one SVI")
+TestZebraServicesEntry.okfail("the bridge begins to filter by VLAN")
+TestZebraServicesEntry.okfail("the bridge began to filter while zebra was away")
+TestZebraServicesEntry.okfail("the bridge no longer filters by VLAN")
+TestZebraServicesEntry.okfail("the bridge begins to filter by VLAN, vrrp sets")
+TestZebraServicesEntry.okfail(
+    "the bridge began to filter while zebra was away, vrrp sets"
+)
+TestZebraServicesEntry.okfail("the bridge no longer filters by VLAN, vrrp sets")
