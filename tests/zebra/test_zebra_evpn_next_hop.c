@@ -906,8 +906,8 @@ static void check_next_hop(const char *device, const char *name, const char *wan
 #define NOTHING	    "0 router MACs"
 
 /*
- * What the RIB has of P1 and P2, and which of them the L3VNI was told since its
- * device came, up or down.
+ * What the RIB has of P1 and P2, and which of them the L3VNI was told, whatever
+ * became of its device since.
  */
 struct model {
 	bool held[2];
@@ -974,7 +974,6 @@ static void event_run(enum step event, struct interface **vx, bool svd, struct m
 	case NEW_DEVICE:
 		vxlan_free(*vx);
 		*vx = vxlan_new("vx-l3", svd, RED_L3VNI, RED_VLAN);
-		m->held[0] = m->held[1] = false;
 		m->vxlan_down = false;
 		break;
 	case SWEEP:
@@ -1135,8 +1134,9 @@ static void rows(const char *device)
 
 	route_add(P1, RMAC_A, 1);
 	vxlan_free(vx);
-	check_next_hop(device, "the VXLAN device is gone", NOTHING);
+	check_next_hop(device, "the VXLAN device is gone", ONE(RMAC_A));
 	vx = vxlan_new("vx-l3", svd, RED_L3VNI, RED_VLAN);
+	check_next_hop(device, "a new VXLAN device", ONE(RMAC_A));
 	route_add(P1, RMAC_A, 1);
 	check_next_hop(device, "a new VXLAN device, the route is replaced", ONE(RMAC_A));
 	route_del(P1);
@@ -1169,11 +1169,12 @@ static void rows(const char *device)
 	route_del(P1);
 	check_next_hop(device, "a sweep, the route is gone", NOTHING);
 
-	/* without a VXLAN device the L3VNI has no next hops, bgpd sends its routes again */
+	/* a route holds its next hop also while the L3VNI has no VXLAN device */
 	vxlan_free(vx);
 	route_add(P1, RMAC_A, 1);
-	check_next_hop(device, "a route without a VXLAN device", NOTHING);
+	check_next_hop(device, "a route without a VXLAN device", ONE(RMAC_A));
 	vx = vxlan_new("vx-l3", svd, RED_L3VNI, RED_VLAN);
+	check_next_hop(device, "the VXLAN device came", ONE(RMAC_A));
 	route_add(P1, RMAC_A, 1);
 	check_next_hop(device, "the VXLAN device came, the route is replaced", ONE(RMAC_A));
 	route_del(P1);
@@ -2397,20 +2398,18 @@ static void device_rows(const char *device)
 	device_bounce(red);
 	check_devices("a router MAC of its own, the second one's is gone", vx, RMAC_A ", none");
 
-	/* RED's L3VNI moves to BLUE's device, bgpd sends its routes again then */
+	/* RED's L3VNI moves to BLUE's device, and with it what its route holds */
 	tenant_add(blue_svi, BLUE_TABLE, RMAC_A);
 	device_carries(red, false, false);
 	check_devices("the first tenant has no device", vx, "none, " RMAC_A);
 	device_carries(blue, true, true);
 	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
-	tenant_add(red_svi, RED_TABLE, RMAC_A);
 	route_del_in(BLUE_ID, BLUE_TABLE, P1);
 	check_devices("the first tenant is on the second device", vx, "none, " RMAC_A);
 	device_carries(blue, false, true);
 	check_devices("the first tenant has left the second device", vx, "none, none");
 	device_carries(red, true, false);
 	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
-	tenant_add(red_svi, RED_TABLE, RMAC_A);
 	check_devices("the first tenant is back", vx, RMAC_A ", none");
 	route_del_in(RED_ID, RED_TABLE, P1);
 	check_devices("the first tenant is back, its route is gone", vx, "none, none");

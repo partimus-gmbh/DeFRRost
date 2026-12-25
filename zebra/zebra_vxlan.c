@@ -2192,9 +2192,10 @@ void zl3vni_remote_flush(struct zebra_l3vni *zl3vni)
  *
  * Who needs a next hop does not depend on the state of the L3VNI: the hold is
  * taken also while that is down, and nothing is written then. The up writes
- * what is held, bgpd does not always tell it again. A down leaves the holds.
- * Without its VXLAN device an L3VNI has no next hops, zl3vni_remote_flush()
- * ends the holds with the device.
+ * what is held, bgpd does not always tell it again. A down leaves the holds,
+ * and so does a move or the end of its VXLAN device: a hold names no place. Only
+ * an L3VNI without a tenant has no next hops, zl3vni_remote_flush() ends the
+ * holds with the tenant.
  */
 static void zl3vni_route_add(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac,
 			     const struct ipaddr *vtep_ip, const struct evpn_nh_holder *holder,
@@ -2203,7 +2204,7 @@ static void zl3vni_route_add(struct zebra_l3vni *zl3vni, const struct ethaddr *r
 	struct zebra_neigh *nh;
 	bool claimed;
 
-	if (!zl3vni->binding->vxlan_if)
+	if (zl3vni->vrf_id == VRF_UNKNOWN)
 		return;
 
 	nh = zl3vni_nh_lookup(zl3vni, vtep_ip);
@@ -2304,7 +2305,7 @@ void zebra_vxlan_evpn_l3vni_nh_add(vni_t l3vni, uint64_t incarnation, const stru
 {
 	struct zebra_l3vni *zl3vni = zl3vni_of_life(l3vni, incarnation);
 
-	if (zl3vni && zl3vni->vrf_id != VRF_UNKNOWN)
+	if (zl3vni)
 		zl3vni_route_add(zl3vni, rmac, vtep_ip, holder, session);
 }
 

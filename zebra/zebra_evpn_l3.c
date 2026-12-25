@@ -559,8 +559,6 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked, struct zevpn_l3_round
 	/* the place, each step in front of the next one */
 	if (moves.release)
 		zl3vni_svd_release(zl3vni);
-	if (moves.macs && before)
-		zl3vni_remote_flush(zl3vni);
 	if (moves.macs)
 		rows_kick(b);
 	if (moves.hops)
@@ -614,7 +612,6 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 		return;
 	}
 
-	zl3vni_remote_flush(zl3vni);
 	rows_kick(b);
 	hops_kick(b);
 	if (up && held->single)
