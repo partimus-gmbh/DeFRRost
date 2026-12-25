@@ -224,6 +224,7 @@ CASES = [
     "segment: a message behind the look keeps the doubt until the next answer",
     "segment: a question that failed says so, what was seen stays",
     "segment: nothing seen in the one bridge counts in the next",
+    "segment: what lasts gets its line anew when it left this node and came back",
     "port: no question goes out once zebra shuts down",
     "record: after terminate no record is left and a context is refused, twice changes nothing",
 ]

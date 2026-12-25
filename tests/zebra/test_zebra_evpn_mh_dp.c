@@ -4058,6 +4058,46 @@ static bool told_once(void)
 	return lines;
 }
 
+/*
+ * Five times four passes, each time with one of three reasons or in force: a line
+ * for each reason, whichever came between, until the filters are in force.
+ */
+static bool told_once_in_turns(void)
+{
+	enum { TURNS = 5, REASONS = 3 };
+	unsigned int all = 1;
+
+	for (unsigned int i = 0; i < TURNS; i++)
+		all *= REASONS + 1;
+	for (unsigned int n = 0; n < all; n++) {
+		struct zevpn_dp_lasting lasting = {};
+		unsigned int rest = n, told = 0;
+
+		for (unsigned int i = 0; i < TURNS * 4; i++) {
+			unsigned int is = rest % (REASONS + 1);
+			struct zevpn_dp_verdict verdict = { .state = ZEVPN_DP_ENFORCED };
+			bool want = is && i % 4 == 3 && !(told >> is & 1);
+
+			if (is) {
+				verdict.state = ZEVPN_DP_NOT_ENFORCED;
+				verdict.reason_count = 1;
+				verdict.reasons[0].kind = is == 1 ? ZEVPN_DP_REASON_FOREIGN
+								  : ZEVPN_DP_REASON_STRAY;
+				verdict.reasons[0].device = is == 3 ? VX : PORT;
+			} else {
+				told = 0;
+			}
+			/* the same reason twice in a row lasted before */
+			if (zevpn_dp_lasting_step(&lasting, &verdict, true) != want)
+				return false;
+			told |= want << is;
+			if (i % 4 == 3)
+				rest /= REASONS + 1;
+		}
+	}
+	return true;
+}
+
 /* A wrong step before the function. */
 static void verdict_of(struct zevpn_dp_verdict *verdict, const struct scene *s)
 {
@@ -4710,6 +4750,7 @@ int main(void)
 	check("verdict: a closed port", told_closed());
 	check("verdict: a VLAN that stays dark, and why", told_dark());
 	check("verdict: one line for a state that lasts", told_once());
+	check("verdict: one line for each reason, also when they take turns", told_once_in_turns());
 	check("verdict: the peer whose filter is missing", told_peer());
 	check("verdict: no pass and no read of the qdiscs", told_time());
 	check("verdict: a device that cannot be read", told_unreadable());

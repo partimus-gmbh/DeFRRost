@@ -3298,6 +3298,37 @@ static void segment_is_told(void)
 	zebra_evpn_es_detach(zif->es_info.es);
 }
 
+/* The segment leaves its bond and comes back, and a peer keeps it meanwhile */
+static void segment_forgets_its_lines(void)
+{
+	struct zebra_if *zif = bond_of_port(PORT_BOND, "pbo", PORT_BR);
+	struct ipaddr peer = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = htonl(0x0a000007) };
+	const struct zevpn_dp_verdict wrong = {
+		.state = ZEVPN_DP_NOT_ENFORCED,
+		.reason_count = 1,
+		.reasons = { { .kind = ZEVPN_DP_REASON_FOREIGN, .device = PORT_BOND } },
+	};
+	unsigned int lines = 0, again = 0;
+	struct zebra_evpn_es *es;
+	esi_t esi;
+
+	segment_comes(zif);
+	es = zif->es_info.es;
+	esi = es->esi;
+	zebra_evpn_remote_es_add(&esi, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 0, 0, 1);
+	for (int i = 0; i < 2 * ZEVPN_DP_LASTING_PASSES; i++)
+		lines += zevpn_dp_lasting_step(&es->dp_lasting, &wrong, true);
+	zebra_evpn_es_detach(es);
+	assert(zebra_evpn_es_find(&esi) == es);
+	segment_comes(zif);
+	for (int i = 0; i < 2 * ZEVPN_DP_LASTING_PASSES; i++)
+		again += zevpn_dp_lasting_step(&es->dp_lasting, &wrong, true);
+	check("segment: what lasts gets its line anew when it left this node and came back",
+	      lines == 1 && again == 1);
+	zebra_evpn_es_detach(es);
+	zebra_evpn_remote_es_del(&esi, &peer, 1);
+}
+
 static void port_end_of_zebra(void)
 {
 	int before;
@@ -3338,6 +3369,7 @@ static void vxlan_ports(void)
 	undeclared_walk();
 	port_of_a_segment();
 	segment_is_told();
+	segment_forgets_its_lines();
 	port_end_of_zebra();
 }
 
