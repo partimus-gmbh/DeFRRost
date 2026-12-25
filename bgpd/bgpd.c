@@ -10206,6 +10206,12 @@ void bgp_instances_end(void)
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 
+	/*
+	 * One leak hold over all of them, as over a commit that ends instances:
+	 * what they published is withdrawn at once, and nobody is left at the
+	 * release whose policy it would have to follow.
+	 */
+	vpn_leak_hold_take();
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		if (bgp_default == bgp || bgp_evpn == bgp)
 			continue;
@@ -10215,6 +10221,7 @@ void bgp_instances_end(void)
 		bgp_delete(bgp_evpn);
 	if (bgp_default)
 		bgp_delete(bgp_default);
+	vpn_leak_hold_release();
 }
 
 /*
