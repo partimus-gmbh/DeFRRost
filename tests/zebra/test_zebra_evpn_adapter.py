@@ -218,6 +218,12 @@ CASES = [
     "segment: it comes back with the look out, and the bond is asked for anew",
     "segment: it goes to another bond with the look out, and that one is asked for",
     "segment: its bond is asked for in a bridge alone",
+    "segment: with the first answer it has the PVID and what leaves untagged",
+    "segment: an answer that says the same again is no change",
+    "segment: from the first message on it is in doubt, the next one tells nothing",
+    "segment: a message behind the look keeps the doubt until the next answer",
+    "segment: a question that failed says so, what was seen stays",
+    "segment: nothing seen in the one bridge counts in the next",
     "port: no question goes out once zebra shuts down",
     "record: after terminate no record is left and a context is refused, twice changes nothing",
 ]

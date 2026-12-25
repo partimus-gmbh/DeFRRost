@@ -38,6 +38,7 @@
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_req.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -3223,6 +3224,80 @@ static void port_of_a_segment(void)
 	zebra_evpn_es_detach(other->es_info.es);
 }
 
+/* What the filters of the segment stand on, and whether its loop was told since *changes */
+static bool segment_has(const struct zebra_if *zif, bool seen, enum zevpn_rows_doubt doubt,
+			vlanid_t pvid, vlanid_t untagged, uint64_t *changes, bool told)
+{
+	const struct zebra_evpn_es *es = zif->es_info.es;
+	bool was_told = es->dp_changes.now != *changes;
+	struct zebra_tc_vlans want = {};
+	struct zevpn_dp_vlans vlans;
+
+	*changes = es->dp_changes.now;
+	if (untagged)
+		zebra_tc_vlans_set(&want, untagged);
+	zebra_evpn_es_dp_port(es, &vlans);
+	return vlans.port_seen == seen && vlans.doubt == doubt && vlans.pvid == pvid &&
+	       !memcmp(&vlans.untagged, &want, sizeof(want)) && was_told == told;
+}
+
+static void segment_is_told(void)
+{
+	static const struct one_vlan native = { 10, -1,
+						BRIDGE_VLAN_INFO_PVID | BRIDGE_VLAN_INFO_UNTAGGED };
+	static const struct one_vlan tagged = { 10, -1 };
+	struct zebra_if *zif = bond_of_port(PORT_BOND, "pbo", PORT_BR);
+	uint64_t changes;
+	bool ok;
+
+	port_wait(60000000);
+	segment_comes(zif);
+	port_run();
+	changes = zif->es_info.es->dp_changes.now;
+	ok = segment_has(zif, false, ZEVPN_ROWS_DOUBT_ASKED, 0, 0, &changes, false);
+	port_answer(&native, 0, 1000);
+	ok = ok && segment_has(zif, true, ZEVPN_ROWS_DOUBT_NONE, 10, 10, &changes, true);
+	check("segment: with the first answer it has the PVID and what leaves untagged", ok);
+
+	port_wait(30000000);
+	/* the wait of a new forwarder is over with that */
+	changes = zif->es_info.es->dp_changes.now;
+	port_answer(&native, 0, 1000);
+	check("segment: an answer that says the same again is no change",
+	      segment_has(zif, true, ZEVPN_ROWS_DOUBT_NONE, 10, 10, &changes, false));
+
+	port_bell(DPLANE_OP_VLAN_INSTALL, PORT_BOND);
+	ok = segment_has(zif, true, ZEVPN_ROWS_DOUBT_ASKED, 10, 10, &changes, true);
+	port_bell(DPLANE_OP_VLAN_INSTALL, PORT_BOND);
+	check("segment: from the first message on it is in doubt, the next one tells nothing",
+	      ok && segment_has(zif, true, ZEVPN_ROWS_DOUBT_ASKED, 10, 10, &changes, false));
+
+	/* the look, and then one more message in front of its answer */
+	port_wait(100000);
+	port_bell(DPLANE_OP_VLAN_INSTALL, PORT_BOND);
+	port_answer(&tagged, 0, 1000);
+	ok = segment_has(zif, true, ZEVPN_ROWS_DOUBT_ASKED, 0, 0, &changes, true);
+	port_wait(100000);
+	port_answer(&tagged, 0, 1000);
+	check("segment: a message behind the look keeps the doubt until the next answer",
+	      ok && segment_has(zif, true, ZEVPN_ROWS_DOUBT_NONE, 0, 0, &changes, true));
+
+	port_bell(DPLANE_OP_VLAN_DELETE, PORT_BOND);
+	port_wait(100000);
+	changes = zif->es_info.es->dp_changes.now;
+	port_answer(NULL, -EIO, 1000);
+	check("segment: a question that failed says so, what was seen stays",
+	      segment_has(zif, true, ZEVPN_ROWS_DOUBT_FAILED, 0, 0, &changes, true));
+	port_wait(1000000);
+	port_answer(&native, 0, 1000);
+	ok = segment_has(zif, true, ZEVPN_ROWS_DOUBT_NONE, 10, 10, &changes, true);
+
+	rec_new(PORT_BOND, "pbo", ZEBRA_IF_BOND, PORT_BR2);
+	check("segment: nothing seen in the one bridge counts in the next",
+	      ok && segment_has(zif, false, ZEVPN_ROWS_DOUBT_ASKED, 0, 0, &changes, false));
+	zebra_evpn_es_detach(zif->es_info.es);
+}
+
 static void port_end_of_zebra(void)
 {
 	int before;
@@ -3262,6 +3337,7 @@ static void vxlan_ports(void)
 	undeclared_rings();
 	undeclared_walk();
 	port_of_a_segment();
+	segment_is_told();
 	port_end_of_zebra();
 }
 
