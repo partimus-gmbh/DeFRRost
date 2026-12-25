@@ -593,6 +593,7 @@ tests/zebra/test_zebra_client_session.c
 tests/zebra/test_zebra_command_queues.c
 tests/zebra/test_zebra_connected.c
 tests/zebra/test_zebra_connected_rib.c
+tests/zebra/test_zebra_device_walks.c
 tests/zebra/test_zebra_errors.c
 tests/zebra/test_zebra_evpn_adapter.c
 tests/zebra/test_zebra_evpn_bgpd.c

@@ -1344,6 +1344,30 @@ EXTRA_DIST += \
 	# end
 
 if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_device_walks
+endif
+tests_zebra_test_zebra_device_walks_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_device_walks_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_device_walks_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
+	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
+	-Wl,--wrap=_rb_next -Wl,--wrap=zevpn_dev_walk \
+	-Wl,--wrap=dplane_ctx_tc_qdisc_notify_get_type \
+	-Wl,--wrap=dplane_ctx_tc_qdisc_notify_get_ifindex \
+	-Wl,--wrap=dplane_ctx_tc_qdisc_notify_get_kind
+tests_zebra_test_zebra_device_walks_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_device_walks_SOURCES = \
+	tests/zebra/test_zebra_device_walks.c \
+	tests/zebra/test_zebra_evpn_bgpd.c \
+	tests/zebra/test_zebra_evpn_bgpd.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_device_walks.py \
+	# end
+
+if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_next_hop
 endif
 tests_zebra_test_zebra_evpn_next_hop_CFLAGS = $(TESTS_CFLAGS)
