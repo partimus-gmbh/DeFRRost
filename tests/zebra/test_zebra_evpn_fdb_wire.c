@@ -1746,8 +1746,12 @@ static const char *told_text(struct stream *s)
 		stream_forward_getp(s, ETH_ALEN);
 		ip_len = stream_getl(s);
 		stream_forward_getp(s, ip_len);
-		if (hdr.command == ZEBRA_MACIP_DEL)
+		if (hdr.command == ZEBRA_MACIP_DEL) {
+			/* a state behind these two: a peer's route has it now */
+			if (stream_getl(s) > ZEBRA_NEIGH_ACTIVE)
+				return ip_len ? "address taken" : "MAC taken";
 			return ip_len ? "no address" : "no MAC";
+		}
 		flags = stream_getc(s);
 		told_static = CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
 		if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT))
@@ -2538,7 +2542,7 @@ static void own_and_peers(void)
 	zebra_evpn_remote_end_vni(100, 6);
 	check_told(bgpd, "the peer's static route ends", "", "bond1");
 	told(6, NULL, 0, zero_esi);
-	check_told(bgpd, "the host moves elsewhere", "no MAC", "remote");
+	check_told(bgpd, "the host moves elsewhere", "MAC taken", "remote");
 	zebra_evpn_remote_end_vni(100, 6);
 	check_told(bgpd, "the host elsewhere is gone", "", "none");
 
@@ -2557,7 +2561,7 @@ static void own_and_peers(void)
 	check_told(bgpd, "a peer of the segment has the MAC again", "proxy",
 		   "bond1 static inactive");
 	told(6, NULL, 0, zero_esi);
-	check_told(bgpd, "the MAC a peer had on the segment is elsewhere", "no MAC", "remote");
+	check_told(bgpd, "the MAC a peer had on the segment is elsewhere", "MAC taken", "remote");
 	zebra_evpn_remote_end_vni(100, 6);
 	check_told(bgpd, "it is gone there", "", "none");
 	told(6, &ip, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
@@ -2565,7 +2569,7 @@ static void own_and_peers(void)
 		   "bond1 static inactive");
 	told(6, &ip, 0, zero_esi);
 	/* bgpd tells of the MAC by itself */
-	check_told(bgpd, "the address a peer had on the segment is elsewhere", "no address",
+	check_told(bgpd, "the address a peer had on the segment is elsewhere", "address taken",
 		   "bond1 inactive");
 	zebra_evpn_remote_end_vni(100, 6);
 	zebra_evpn_del_local_mac(evpn, mac(), true);

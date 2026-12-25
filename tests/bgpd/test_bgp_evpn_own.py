@@ -16,6 +16,7 @@ RULES = [
     "a wait changes nothing, a host that zebra says is announced",
     "the same question again changes nothing",
     "zebra hears of the peer's path that is best",
+    "zebra does not hear again of a path that took the host",
 ]
 
 TestBgpEvpnOwn.okfail("evpn own path, every state")

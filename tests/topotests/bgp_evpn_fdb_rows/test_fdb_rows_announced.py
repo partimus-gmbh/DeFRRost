@@ -32,6 +32,7 @@ from fdb_rows_common import (  # noqa: E402
     LO,
     expect,
     forget,
+    is_behind,
     is_here,
     run,
     speak,
@@ -146,6 +147,18 @@ def words_of_zebra(leaf):
     return sum(count["add"] + count["delete"] for count in counts)
 
 
+def routes_told_to_zebra(leaf):
+    "How often bgpd has told zebra of a peer's MAC or address."
+    out = leaf.vtysh_cmd("show zebra client json", isjson=True)
+    counts = [
+        client["evpn"]["remoteMacIp"]["add"]
+        for client in out["bgp"]
+        if "remoteMacIp" in client.get("evpn", {})
+    ]
+    assert counts, "no session of bgpd: %s" % out
+    return sum(counts)
+
+
 def host_on_the_segment(leaves, mac):
     "A host with mac speaks on es1 at leaf1, which announces it."
     leaf1, _, leaf3 = leaves
@@ -222,6 +235,43 @@ def test_two_leaves_of_a_segment_hear_a_host(leaves, peer):
     stays(is_here(leaf2, mac, 100, **proxies), "leaf2 with leaf1's host")
     expect(heard, "leaf2 hears the host again")
     stays(is_here(leaf2, mac, 100, **both), "leaf2 with both again")
+
+
+def test_a_route_that_takes_a_host_is_told_once(leaves, peer):
+    """Hosts of leaf1 move to a peer. bgpd tells zebra each route once: zebra
+    takes its host back because of that route, and has it."""
+    leaf1, _, leaf3 = leaves
+    macs = ["02:00:5e:00:54:%02x" % i for i in range(50)]
+    peer.says(*segment_routes("es1"))
+
+    def all_say(check, *args):
+        return next((answer for mac in macs if (answer := check(mac, *args)())), None)
+
+    def heard():
+        speak(leaf1, *macs)
+        return all_say(lambda mac: is_here(leaf1, mac, 100, intf="p1"))
+
+    expect(heard, "the hosts on p1 of leaf1")
+    expect(
+        lambda: all_say(lambda mac: announced_by(leaf3, mac, "leaf1")),
+        "leaf1's routes of its hosts",
+    )
+    before = routes_told_to_zebra(leaf1)
+    peer.says(*segment_routes("es1"), *[mac_route(mac, seq=5) for mac in macs])
+    expect(
+        lambda: all_say(lambda mac: is_behind(leaf1, mac, 100, remoteVtep=VTEP)),
+        "the hosts behind the peer",
+    )
+    expect(
+        lambda: all_say(lambda mac: announced_by_nobody(leaf3, mac)),
+        "leaf1 has taken its routes back",
+    )
+
+    def told_once():
+        told = routes_told_to_zebra(leaf1) - before
+        return None if told == len(macs) else "%d routes for %d" % (told, len(macs))
+
+    stays(told_once, "each route told once")
 
 
 def test_a_peer_keeps_a_lower_number(leaves, peer):
