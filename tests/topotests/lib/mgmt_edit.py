@@ -554,3 +554,33 @@ def wait_lists_only_backend(node, daemon):
     if daemon in lists and daemon not in maps:
         return None
     return "%s: lists to %s, route-maps to %s" % (node.name, lists, maps)
+
+
+def mgmtd_asan_reports(node):
+    "The AddressSanitizer reports of node's mgmtd in its log directory, as text."
+    import glob
+
+    texts = []
+    pattern = os.path.join(node.net.logdir, "%s.asan.mgmtd*" % node.name)
+    for path in glob.glob(pattern):
+        with open(path, encoding="utf-8", errors="replace") as report:
+            texts.append(report.read())
+    return "\n".join(texts)
+
+
+def mgmtd_sound(node):
+    "AddressSanitizer reported nothing of node's mgmtd, and mgmtd runs."
+    reports = mgmtd_asan_reports(node)
+    assert not reports, "AddressSanitizer on mgmtd:\n%s" % reports[:4000]
+    assert "mgmtd" not in node.daemons_not_running(), "mgmtd does not run"
+
+
+def lock_holder(node, datastore, engine="legacy-cli"):
+    """The holder of the lock of engine on datastore in node's mgmtd: its
+    session-id (0: mgmtd itself), None when it is free."""
+    out = node.vtysh_cmd("show mgmt datastore %s" % datastore)
+    for line in out.splitlines():
+        m = re.search(r"Locked:\s+(\w+) Session-ID: (\d+) .*Engine: (\S+)", line)
+        if m and m.group(3) == engine:
+            return int(m.group(2)) if m.group(1) == "True" else None
+    raise AssertionError("no lock of %s on %s:\n%s" % (engine, datastore, out))

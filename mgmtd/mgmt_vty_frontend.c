@@ -763,10 +763,8 @@ static void vty_config_node_exit_mgmt(struct vty *vty)
 	 * A file load that leaves the configuration mode before its
 	 * end-of-file commit (end, exit, or its vtysh gone) applies none of its
 	 * lines: running goes back over the candidate, as for a refused load.
-	 * Not when mgmtd terminates: the datastores are gone with the candidate.
 	 */
-	if (vty->mgmt_num_pending_setcfg && vty->mgmt_locked_candidate_ds[CLI_ENGINE_LEGACY] &&
-	    !mm->terminating) {
+	if (vty->mgmt_num_pending_setcfg && vty->mgmt_locked_candidate_ds[CLI_ENGINE_LEGACY]) {
 		mgmt_fe_commit_put_back(MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, CLI_ENGINE_LEGACY);
 		vty->mgmt_num_pending_setcfg = 0;
 		vty->mgmt_load_failed = true;

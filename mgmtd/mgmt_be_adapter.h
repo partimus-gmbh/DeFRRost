@@ -35,7 +35,7 @@ PREDECL_LIST(mgmt_be_adapters);
  * happens. Once a client (by name) has a name subscribed it will retain that ID
  * henceforth regardless of dis- and re-connects.
  * @name: Name of the backend client. As with the ID, this is assigned on subscribe.
- * @cfg_stats: Configuration commit statistics for this backend client.
+ * @cfg_stats: The statistics of its first configuration, given at its end.
  * @link: Linkage for the global list of backend adapters.
  */
 struct mgmt_be_client_adapter {

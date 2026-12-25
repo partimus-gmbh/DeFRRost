@@ -76,7 +76,12 @@ struct txn_req_commit {
 
 	char *info_msgs; /* darr: collected info messages from backends */
 
-	struct mgmt_commit_stats *cmt_stats;
+	/*
+	 * The statistics of this commit. The frontend session or the backend
+	 * it is for may go while it runs: txn_finish_commit() gives them to
+	 * it only when it is still there.
+	 */
+	struct mgmt_commit_stats stats;
 };
 #define as_commit(txn_req)                                                                        \
 	({                                                                                        \
@@ -178,6 +183,9 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 
 	_dbg("Deleting COMMITCFG req-id: %" PRIu64 " txn-id: %" PRIu64, txn_req->req_id, txn_id);
 
+	/* an edit that no reply took: mgmtd ends the commit (mgmt_txn_destroy()) */
+	if (ccreq->edit)
+		nb_config_free(ccreq->edit->nb_backup);
 	XFREE(MTYPE_MGMTD_TXN_REQ, ccreq->edit);
 	darr_free(ccreq->info_msgs);
 
@@ -518,7 +526,7 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 
 	txn_cfg_add_proposed(&m, ccreq, proposed);
 
-	ccreq->cmt_stats->last_batch_cnt = m.items;
+	ccreq->stats.last_batch_cnt = m.items;
 
 	if (!RB_EMPTY(nb_config_cbs, &mgmtd_changes)) {
 		/* Create a northbound transaction for local mgmtd config changes */
@@ -552,7 +560,7 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 
 	/* Record txn create start time */
 	if (mm->perf_stats_en)
-		gettimeofday(&ccreq->cmt_stats->txn_create_start, NULL);
+		gettimeofday(&ccreq->stats.txn_create_start, NULL);
 
 	/*
 	 * Send the messages to the backends and wait for the reply of each. One
@@ -569,7 +577,7 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 
 		if (mgmt_be_adapter_send(adapter, m.msgs[id]))
 			SET_IDBIT(lost, id);
-		ccreq->cmt_stats->last_num_cfgdata_reqs++;
+		ccreq->stats.last_num_cfgdata_reqs++;
 	}
 
 	if (txn_cfg_unsent_lost(ccreq, lost)) {
@@ -638,7 +646,7 @@ static void txn_cfg_send_cfg_apply(struct txn_req_commit *ccreq)
 	assert(!ccreq->validate_only);
 
 	if (mm->perf_stats_en)
-		gettimeofday(&ccreq->cmt_stats->apply_cfg_start, NULL);
+		gettimeofday(&ccreq->stats.apply_cfg_start, NULL);
 
 	/*
 	 * The clients that validated their full configuration are done: what
@@ -675,7 +683,7 @@ static void txn_cfg_send_cfg_apply(struct txn_req_commit *ccreq)
 			SET_IDBIT(lost, id);
 			continue;
 		}
-		ccreq->cmt_stats->last_num_apply_reqs++;
+		ccreq->stats.last_num_apply_reqs++;
 	}
 	mgmt_msg_native_free_msg(msg);
 
@@ -771,6 +779,9 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		 * datastore if we are the last reader.
 		 */
 		txn_init_release(ccreq->dst_ds_ctx);
+		/* the statistics to the backend, unless it went (txn_cfg_backend_lost()) */
+		FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients)
+			adapter->cfg_stats = ccreq->stats;
 		/*
 		 * A backend that applied the configuration has all of it, see
 		 * struct mgmt_msg_cfg_init_done. One that rejected it gets it
@@ -797,17 +808,18 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 							    ? CLI_ENGINE_MD
 							    : CLI_ENGINE_LEGACY,
 						    txn_req->req_id, ccreq->validate_only,
-						    ccreq->unlock_info, result, error_if_any);
+						    ccreq->unlock_info, result, error_if_any,
+						    &ccreq->stats);
 	} else {
 		/* Session code will release it's reference on the TXN */
-		ret = mgmt_fe_adapter_send_edit_reply(txn->session_id, txn->txn_id, txn_req->req_id,
-						      &ccreq->edit, result, error_if_any);
+		ret = mgmt_fe_adapter_send_edit_reply(txn->session_id, txn->txn_id,
+						      txn_req->req_id, &ccreq->edit, result,
+						      error_if_any, &ccreq->stats);
 	}
 	if (ret)
 		_log_err("Failed sending config reply for txn-id: %" PRIu64 " session-id: %" PRIu64,
 			 txn->txn_id, txn->session_id);
 
-	ccreq->cmt_stats = NULL;
 	txn_req_free(txn_req);
 
 	FOREACH_BE_ADAPTER_BITS (id, adapter, retry) {
@@ -834,7 +846,7 @@ static void txn_cfg_next_phase(struct txn_req_commit *ccreq)
 		break;
 	case MGMTD_COMMIT_PHASE_APPLY_CFG:
 		if (mm->perf_stats_en)
-			gettimeofday(&ccreq->cmt_stats->apply_cfg_end, NULL);
+			gettimeofday(&ccreq->stats.apply_cfg_end, NULL);
 		ccreq->phase = MGMTD_COMMIT_PHASE_FINISH;
 		break;
 	case MGMTD_COMMIT_PHASE_FINISH:
@@ -852,7 +864,7 @@ static void txn_cfg_next_phase(struct txn_req_commit *ccreq)
 		break;
 	case MGMTD_COMMIT_PHASE_FINISH:
 		if (mm->perf_stats_en)
-			gettimeofday(&ccreq->cmt_stats->txn_del_start, NULL);
+			gettimeofday(&ccreq->stats.txn_del_start, NULL);
 		txn_finish_commit(ccreq, MGMTD_SUCCESS, ccreq->info_msgs);
 		return;
 	case MGMTD_COMMIT_PHASE_SEND_CFG:
@@ -927,7 +939,7 @@ static int txn_cfg_send_config_changes(struct txn_req_commit *ccreq,
 	int ret;
 
 	if (mm->perf_stats_en)
-		gettimeofday(&ccreq->cmt_stats->prep_cfg_start, NULL);
+		gettimeofday(&ccreq->stats.prep_cfg_start, NULL);
 
 	ret = txn_cfg_make_and_send_cfg_req(ccreq, cfg_chgs, init_client_mask);
 	nb_config_diff_del_changes(cfg_chgs);
@@ -1118,7 +1130,6 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	 * Set the changeset for transaction to commit and trigger the
 	 * commit request.
 	 */
-	memset(&adapter->cfg_stats, 0, sizeof(adapter->cfg_stats));
 	ccreq = txn_req_commit_alloc(txn, 0);
 	ccreq->src_ds_id = MGMTD_DS_NONE;
 	ccreq->src_ds_ctx = 0;
@@ -1127,7 +1138,6 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	ccreq->validate_only = false;
 	ccreq->abort = false;
 	ccreq->init = true;
-	ccreq->cmt_stats = &adapter->cfg_stats;
 
 	/*
 	 * Apply the initial changes.
@@ -1361,7 +1371,6 @@ void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt
 	ccreq->record = record;
 	ccreq->engines = engines;
 	ccreq->edit = edit;
-	ccreq->cmt_stats = mgmt_fe_get_session_commit_stats(txn->session_id);
 
 	ret = txn_get_config_changes(ccreq, &changes);
 	if (ret == 0)
