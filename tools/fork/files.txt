@@ -297,6 +297,7 @@ tests/bgpd/test_bgp_evpn_domain_status.c
 tests/bgpd/test_bgp_evpn_es_answer.c
 tests/bgpd/test_bgp_evpn_es_no_role.c
 tests/bgpd/test_bgp_evpn_es_peers.c
+tests/bgpd/test_bgp_evpn_es_settle.c
 tests/bgpd/test_bgp_evpn_es_told.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
 tests/bgpd/test_bgp_evpn_import_changes.c
