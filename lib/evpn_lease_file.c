@@ -44,14 +44,18 @@ static inline uint64_t sign_load(const uint64_t *at)
 
 uint64_t evpn_lease_now(void)
 {
+#ifdef CLOCK_BOOTTIME
 	struct timespec ts;
 
-#ifdef CLOCK_BOOTTIME
-	clock_gettime(CLOCK_BOOTTIME, &ts);
-#else
-	clock_gettime(CLOCK_MONOTONIC, &ts);
+	if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
+		return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 #endif
-	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+	return 0;
+}
+
+static bool supported(void)
+{
+	return SIGN_SUPPORTED && evpn_lease_now();
 }
 
 void evpn_lease_writer_close(struct evpn_lease_writer *writer)
@@ -91,15 +95,18 @@ int evpn_lease_writer_open(struct evpn_lease_writer *writer, const char *path, u
 	char made[MAXPATHLEN];
 	int error;
 
-	if (!SIGN_SUPPORTED)
+	if (!supported())
 		return -ENOTSUP;
 
-	if (snprintfrr(made, sizeof(made), "%s.new", path) >= (int)sizeof(made))
+	/* a name of this process alone: another one that starts now renames its own */
+	if (snprintfrr(made, sizeof(made), "%s.%d", path, (int)getpid()) >= (int)sizeof(made))
 		return -ENAMETOOLONG;
 
 	error = writer_make(writer, path, made, sign);
-	if (error)
+	if (error) {
 		evpn_lease_writer_close(writer);
+		unlink(made);
+	}
 	return error;
 }
 
@@ -119,20 +126,11 @@ void evpn_lease_reader_close(struct evpn_lease_reader *reader)
 	reader->told = false;
 }
 
-/* The file at path now. While the old one is open, no new one gets its number. */
-static int reader_open(struct evpn_lease_reader *reader, const char *path)
+static int reader_map(struct evpn_lease_reader *reader, const char *path)
 {
 	struct stat st;
 	void *map;
 
-	if (!SIGN_SUPPORTED)
-		return -ENOTSUP;
-	if (stat(path, &st) < 0)
-		return -errno;
-	if (reader->sign && st.st_dev == reader->dev && st.st_ino == reader->ino)
-		return 0;
-
-	evpn_lease_reader_close(reader);
 	reader->fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (reader->fd < 0 || fstat(reader->fd, &st) < 0)
 		return -errno;
@@ -145,6 +143,26 @@ static int reader_open(struct evpn_lease_reader *reader, const char *path)
 	reader->dev = st.st_dev;
 	reader->ino = st.st_ino;
 	return 0;
+}
+
+/* The file at path now. While the old one is open, no new one gets its number. */
+static int reader_open(struct evpn_lease_reader *reader, const char *path)
+{
+	struct stat st;
+	int error;
+
+	if (!supported())
+		return -ENOTSUP;
+	if (stat(path, &st) < 0)
+		return -errno;
+	if (reader->sign && st.st_dev == reader->dev && st.st_ino == reader->ino)
+		return 0;
+
+	evpn_lease_reader_close(reader);
+	error = reader_map(reader, path);
+	if (error)
+		evpn_lease_reader_close(reader);
+	return error;
 }
 
 /* 0 while the writer lives */

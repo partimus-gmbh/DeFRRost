@@ -15,11 +15,14 @@
  * store: in two, a reader could see the new deadline with the old count. A lock
  * of libatomic is private to a process, so the store has to be free of one. On
  * a target where it is not, a file cannot be opened (ENOTSUP) and the ports stay
- * closed.
+ * closed. The same without a clock that goes on while the machine sleeps: with
+ * another one a deadline would still hold behind a sleep, when the neighbors
+ * have given this node up.
  *
- * Each writer makes a file of its own under another name, locks it, stores the
- * first sign and renames it into place. So a reader never sees a file without a
- * writer that lived, and another file is another writer.
+ * Each writer makes a file of its own under a name with its pid, locks it, stores
+ * the first sign and renames it into place. So a reader never sees a file without
+ * a writer that lived, and another file is another writer. Of two writers the one
+ * that renames last is seen. The pid file keeps a second bgpd out before that.
  */
 
 #ifndef _FRR_EVPN_LEASE_FILE_H
@@ -36,7 +39,7 @@ extern "C" {
 /* In the run directory. */
 #define EVPN_LEASE_FILE "bgpd.lease"
 
-/* The clock of the lease, in ms. */
+/* The clock of the lease, in ms. 0: this system has none. */
 extern uint64_t evpn_lease_now(void);
 
 /* Zeroed and with fd -1 at first. */
