@@ -18,6 +18,8 @@ topology):
   on the DF too. So it does while bgpd has no session to its neighbor yet.
 - bgpd alone, with and without graceful restart: the filters are right at the
   end, and how long the host had frames twice is written down.
+- bgpd of the only node in service: without graceful restart nobody forwards until
+  it is back, with it nothing changes.
 - bgpd alone, in the wait of a graceful restart: the other node is the segment's
   next hop all the time, though bgpd says its ES route first.
 """
@@ -48,6 +50,8 @@ from mh_df_common import (
     case_bum_from_remote_once,
     evpn_zebra_es,
     from_hm,
+    port_down,
+    port_up,
     restore_prefs,
     running,
     set_pref,
@@ -66,6 +70,7 @@ from mh_df_filters import (
     OF_LONE_CLOSED,
     OF_LONE_DF,
     OF_NON_DF,
+    SOON,
     START,
     es_filter,
     filters,
@@ -520,6 +525,46 @@ def test_bgpd_alone(graceful, name):
         # leaf2 is asked at once. When leaf1 is back leaf2 yields to its route,
         # and leaf1 waits for those of others before it opens
         assert lost < DF_DELAY + 2
+
+
+@pytest.mark.parametrize("graceful", [False, True], ids=["plain", "graceful"])
+def test_bgpd_of_the_last_node_in_service(graceful):
+    """The other node's port is down when bgpd of leaf2 ends. Without graceful
+    restart nobody forwards until bgpd is back and has waited for the routes of
+    others. With it leaf2 stays the DF and no frame is lost."""
+    tgen = _whole()
+    leaf = tgen.gears["leaf2"]
+    if graceful:
+        _restarter(tgen, leaf)
+    try:
+        port_down(tgen, "leaf1", "bond")
+        filters_are(leaf, OF_LONE_DF)
+        stream = Stream(tgen, ES_LEAVES)
+        try:
+            kill_router_daemons(tgen, "leaf2", ["bgpd"], save_config=False)
+            try:
+                if graceful:
+                    # the end of a session that is not kept closes within that time
+                    holds(
+                        lambda: None if filters(leaf) == OF_LONE_DF else filters(leaf),
+                        seconds=SOON,
+                    )
+                else:
+                    filters_are(leaf, OF_LONE_CLOSED)
+            finally:
+                start_router_daemons(tgen, "leaf2", ["bgpd"])
+            filters_are(leaf, OF_LONE_DF, DF_DELAY + 5)
+        finally:
+            stream.stop()
+    finally:
+        port_up(tgen, "leaf1", "bond")
+        settled(tgen)
+        if graceful:
+            _no_restarter(tgen, leaf)
+    lost, doubled = stream.lost_and_doubled()
+    assert doubled == 0
+    if graceful:
+        assert lost == 0
 
 
 def _the_other_node(leaf):

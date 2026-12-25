@@ -1256,6 +1256,10 @@ def test_evpn_ead_update(tgen_and_ip_version):
     assert result is None, assertmsg
 
 
+# the seconds a node waits for the ES routes of the others before it is the DF
+DF_WAIT = 3
+
+
 def test_evpn_mh_peer_withdraw_during_bgpd_restart(tgen_and_ip_version):
     """
     A peer EAD withdrawal while bgpd is down must remove its ES VTEP in zebra.
@@ -1263,7 +1267,11 @@ def test_evpn_mh_peer_withdraw_during_bgpd_restart(tgen_and_ip_version):
     zebra stays alive on torm12 while its bgpd is stopped. torm11 then withdraws
     the Type-1/EAD for hostd11. Before the trigger, during the outage, and
     after bgpd returns, bgpd, zebra, and the kernel FDB nexthop must agree on
-    that VTEP. The victim must finish as DF.
+    that VTEP.
+
+    Nobody elects without bgpd, and no graceful restart keeps what it said: the
+    victim is no DF during the outage, though no other node serves the segment.
+    The new bgpd makes it the DF when it has waited for the routes of others.
     """
     tgen, ip_version = tgen_and_ip_version
 
@@ -1320,12 +1328,17 @@ def test_evpn_mh_peer_withdraw_during_bgpd_restart(tgen_and_ip_version):
             _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
             assert result is None, "during bgpd stop: %s" % (result,)
 
-        test_fn = partial(evpn_verify_df_role, victim, esi, "DF")
-        _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
+        result = evpn_verify_df_role(victim, esi, "nonDF")
         assert result is None, "during bgpd stop: %s" % (result,)
 
         start_router_daemons(tgen, victim_name, ["bgpd"])
         bgpd_stopped = False
+        topotest.expect_within(
+            partial(evpn_verify_df_role, victim, esi, "DF"),
+            None,
+            DF_WAIT + 7,
+            "%s is the DF behind the start of bgpd" % victim_name,
+        )
 
         # The new bgpd relearns the withdrawn EAD and must not put the VTEP
         # back. zebra and the kernel must still agree, and the victim stays DF.
