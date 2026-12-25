@@ -119,13 +119,15 @@ The "rnh" module provides the following APIs:
 +----------------------------+----------------------------------------------------------------------------------------------------------+
 | Function                   | Action                                                                                                   |
 +============================+==========================================================================================================+
-| zebra_add_rnh()            | add a recursive nexthop                                                                                  |
+| zebra_add_rnh()            | find or add a client's registration of a recursive nexthop, by its question                              |
 +----------------------------+----------------------------------------------------------------------------------------------------------+
 | zebra_delete_rnh()         | delete a recursive nexthop                                                                               |
 +----------------------------+----------------------------------------------------------------------------------------------------------+
-| zebra_lookup_rnh()         | lookup a recursive nexthop                                                                               |
+| zebra_lookup_rnh()         | lookup a client's registration of a recursive nexthop, by its question                                   |
 +----------------------------+----------------------------------------------------------------------------------------------------------+
-| zebra_add_rnh_client()     | register a client for nexthop notifications against a recursive nexthop                                  |
+| zebra_rnh_ask()            | note a register or unregister, and tell which registrations it answers                                   |
++----------------------------+----------------------------------------------------------------------------------------------------------+
+| zebra_add_rnh_client()     | answer a client from the stored state of its registration                                                |
 +----------------------------+----------------------------------------------------------------------------------------------------------+
 | zebra_remove_rnh_client()  | remove the client registration for a recursive nexthop                                                   |
 +----------------------------+----------------------------------------------------------------------------------------------------------+
@@ -133,6 +135,45 @@ The "rnh" module provides the following APIs:
 +----------------------------+----------------------------------------------------------------------------------------------------------+
 | zebra_cleanup_rnh_client() | Cleanup a client from the "rnh" module data structures (most probably because the client is going away). |
 +----------------------------+----------------------------------------------------------------------------------------------------------+
+
+Questions and registrations
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+What a client asks about a prefix is a question: the prefix, whether a
+connected (or static) route has to resolve it, and whether the default route
+may. The two flags of a register name it, so one prefix has four questions.
+
+zebra holds one registration per client session and question. Two questions
+of one prefix are resolved apart, each by its own flags, and each has its own
+answers. An unregister names the question it ends in the same two flags and
+leaves the client's other registrations of the prefix. An unregister of a
+question the session has not registered ends nothing.
+
+Every register is answered. One that repeats the session's last message about
+the prefix, the register of the same question, is answered from the stored
+state of that one registration. Every other register evaluates the whole
+prefix and answers every registration of it, those of other clients included.
+Both kinds of answer pass the client's route-map for next hops.
+
+bgpd can track one address for several users: a neighbor, the next hop of
+paths with and without a color, an EVPN gateway address, the import check of a
+network. Each has an entry of its own in bgpd's next hop cache. The instance
+keeps one request per question (``bgpd/bgp_zebra_assoc.h``) with the number of
+entries that hold it:
+
+- An entry holds the request of its question before it sends a register. Each
+  entry sends its own, that is how it learns the state of a question that is
+  registered already.
+- An entry whose question changes holds and registers the new one, then leaves
+  the old one.
+- The last entry that leaves a request sends the unregister.
+- An answer is given to the entries that ask the answered question, and to no
+  other entry of the address.
+
+Two kinds of entry ask nothing. A link-local next hop with a known interface is
+tracked by the events of that interface. A next hop that is the unspecified
+address (0.0.0.0 or ::) makes no path valid. The import check of a network
+0.0.0.0/32 or ::/128 asks as every other network does.
 
 4.2. Control flow
 
@@ -184,7 +225,9 @@ the prefix length, the address and the registration's 64-bit lifetime id.
 zebra stores the id with the registration, replaces it at every register
 and echoes it in every ``ZEBRA_NEXTHOP_UPDATE`` it makes from the
 registration, so a client can tell the answers of a registration's lifetime
-that it has ended. A client that sends id 0 is answered with id 0. A
+that it has ended. A client that sends id 0 is answered with id 0. An
+unregister carries the flags of the register it takes back. Its id is read
+and not compared. A
 VRF's registrations end with it: zebra drops a ZEBRA_NEXTHOP_UNREGISTER
 for a VRF id it does not have without the ZEBRA_NO_VRF error reply and
 without counting an error, while every other request for such an id
@@ -283,10 +326,14 @@ RNH table::
    struct rnh
    {
      uint8_t flags;
+     uint64_t id;
      struct route_entry *state;
-     struct list *client_list;
+     struct zserv *client;
      struct route_node *node;
    };
+
+A node of the table holds the registrations of its prefix, one ``struct rnh``
+per client session and question.
 
 User interface changes
 ^^^^^^^^^^^^^^^^^^^^^^

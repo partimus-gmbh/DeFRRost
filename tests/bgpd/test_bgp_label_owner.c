@@ -196,9 +196,9 @@ static void queued_case(void)
 /* An entry of the bind cache freed while its label is in flight. */
 static void bind_case(void)
 {
+	struct bgp_mplsvpn_nh_label_bind_key key = { .orig_label = 100 };
 	struct bgp_mplsvpn_nh_label_bind_cache *bmnc;
 	struct bgp *bgp;
-	struct prefix p;
 
 	begin("a label of the bind cache in flight, the entry is freed");
 	due("the default instance being made", model_committed(DEFAULT));
@@ -210,8 +210,8 @@ static void bind_case(void)
 	/* by hand: a chunk again, the last label given back took the chunk with it */
 	bm->labelpool.pending_count += 16;
 	bgp_lp_event_chunk(16, 31);
-	assert(str2prefix("192.0.2.9/32", &p));
-	bmnc = bgp_mplsvpn_nh_label_bind_new(&bgp->mplsvpn_nh_label_bind, &p, 100);
+	assert(str2prefix("192.0.2.9/32", &key.nexthop));
+	bmnc = bgp_mplsvpn_nh_label_bind_new(&bgp->mplsvpn_nh_label_bind, &key);
 	bmnc->bgp_vpn = bgp;
 	bmnc->allocation_in_progress = true;
 	gone = bmnc;

@@ -1617,6 +1617,62 @@ nodist_tests_bgpd_test_bgp_nht_vrf_link_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_nht_vrf_link.py
 
+# what the entries of one address ask zebra, and which of them take an answer
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_nht_question
+endif
+tests_bgpd_test_bgp_nht_question_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_nht_question_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_nht_question_LDADD = $(BGP_TEST_LDADD)
+# the zebra connection (test_bgp_nht_question.h says what each does)
+tests_bgpd_test_bgp_nht_question_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=zclient_send_rnh_id \
+	-Wl,--wrap=bgp_zebra_num_connects \
+	# end
+tests_bgpd_test_bgp_nht_question_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_nht_question.c \
+	tests/bgpd/test_bgp_nht_question.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_nht_question_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_nht_question.py
+
+# what the answers about one address do to the paths through it
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_nht_paths
+endif
+tests_bgpd_test_bgp_nht_paths_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_nht_paths_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_nht_paths_LDADD = $(BGP_TEST_LDADD)
+# what bgpd sees of zebra (test_bgp_nht_paths.h says what each does)
+tests_bgpd_test_bgp_nht_paths_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_num_connects \
+	-Wl,--wrap=bgp_zebra_send_nexthop_label \
+	-Wl,--wrap=bgp_zebra_request_label_range \
+	-Wl,--wrap=if_get_vrf_loopback \
+	# end
+tests_bgpd_test_bgp_nht_paths_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_nht_paths.c \
+	tests/bgpd/test_bgp_nht_paths.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_nht_paths_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_nht_paths.py
+
 # the binding of a bridge domain to zebra, every state against every input
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_bd_bind

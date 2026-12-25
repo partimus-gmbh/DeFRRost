@@ -125,28 +125,26 @@ static void requests(void)
 	check("a register and an unregister carry both flag bytes and the id", ok);
 }
 
-/* a register's flags and id in the registration: new, repeated, changed */
+/* a register's id in the registration: new, repeated, none */
 static void stored_id(void)
 {
-	struct rnh rnh = {};
-	bool ok;
+	bool ok = true;
 
-	/* a new registration: no flags yet */
-	ok = !zebra_rnh_register_set(&rnh, false, false, 5) && rnh.id == 5 && rnh.flags == 0;
-	/* repeated with the same flags and another id */
-	ok = ok && !zebra_rnh_register_set(&rnh, false, false, 6) && rnh.id == 6;
-	/* changed flags */
-	ok = ok && zebra_rnh_register_set(&rnh, true, false, 7) && rnh.id == 7 &&
-	     rnh.flags == ZEBRA_NHT_CONNECTED;
-	ok = ok && zebra_rnh_register_set(&rnh, true, true, 7) && rnh.id == 7 &&
-	     rnh.flags == (ZEBRA_NHT_CONNECTED | ZEBRA_NHT_RESOLVE_VIA_DEFAULT);
-	/* the same flags with id 0: the id is replaced, not compared */
-	ok = ok && !zebra_rnh_register_set(&rnh, true, true, 0) && rnh.id == 0;
-	/* the deleted mark is zebra's own: it stays and is not an answer's flag */
-	SET_FLAG(rnh.flags, ZEBRA_NHT_DELETED);
-	ok = ok && !zebra_rnh_register_set(&rnh, true, true, 9) &&
-	     CHECK_FLAG(rnh.flags, ZEBRA_NHT_DELETED);
-	check("zebra stores a register's id whatever the flags, outside their comparison", ok);
+	for (unsigned int f = 0; f < 4; f++) {
+		struct rnh rnh = {};
+		uint8_t flags = (f & 1 ? ZEBRA_NHT_CONNECTED : 0) |
+				(f & 2 ? ZEBRA_NHT_RESOLVE_VIA_DEFAULT : 0);
+
+		/* the flags are the registration's identity: no register moves them */
+		rnh.flags = flags;
+		zebra_rnh_register_set(&rnh, 5);
+		ok = ok && rnh.id == 5 && rnh.flags == flags;
+		zebra_rnh_register_set(&rnh, 6);
+		ok = ok && rnh.id == 6 && rnh.flags == flags;
+		zebra_rnh_register_set(&rnh, 0);
+		ok = ok && rnh.id == 0 && rnh.flags == flags;
+	}
+	check("zebra stores a register's id and leaves the registration's flags", ok);
 }
 
 /* a chain of n next hops, each with nlabels labels */

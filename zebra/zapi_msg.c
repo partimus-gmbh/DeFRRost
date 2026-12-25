@@ -1348,8 +1348,6 @@ static void zread_rnh_register(ZAPI_HANDLER_ARGS)
 	unsigned short l = 0;
 	uint8_t connected = 0;
 	uint8_t resolve_via_default;
-	bool exist;
-	bool flag_changed = false;
 	safi_t safi;
 	uint64_t id;
 
@@ -1400,24 +1398,23 @@ static void zread_rnh_register(ZAPI_HANDLER_ARGS)
 		}
 		STREAM_GETQ(s, id);
 		l += sizeof(id);
-		rnh = zebra_add_rnh(&p, zvrf_id(zvrf), safi, client, &exist);
+		rnh = zebra_add_rnh(&p, zvrf_id(zvrf), safi, client, connected,
+				    resolve_via_default);
 		if (!rnh)
 			return;
 
-		/* the client's flags and lifetime id for this registration */
-		if (zebra_rnh_register_set(rnh, connected, resolve_via_default, id))
-			flag_changed = true;
+		zebra_rnh_register_set(rnh, id);
 
-		/* zebra_add_rnh_client will send the update, so only evaluate
-		 * if we're not adding/notifying the client
+		/*
+		 * Either way the client has its answer: a repeated question from
+		 * the registration's stored state, any other with the evaluation
+		 * of the whole prefix.
 		 */
-		if (!exist || flag_changed)
-			zebra_evaluate_rnh(zvrf, family2afi(p.family), 1, &p,
-					   safi);
-		else {
-			/* This will send an RNH update to the client */
-			zebra_add_rnh_client(rnh, client, zvrf_id(zvrf));
-		}
+		if (zebra_rnh_ask(&p, zvrf_id(zvrf), safi, client, ZEBRA_RNH_ASK_REGISTER,
+				  connected, resolve_via_default) == ZEBRA_RNH_ANSWER_DIRECT)
+			zebra_add_rnh_client(rnh, client, zvrf);
+		else
+			zebra_evaluate_rnh(zvrf, family2afi(p.family), 1, &p, safi);
 	}
 
 stream_failure:
@@ -1443,15 +1440,10 @@ static void zread_rnh_unregister(ZAPI_HANDLER_ARGS)
 	s = msg;
 
 	while (l < hdr->length) {
-		uint8_t ignore;
+		uint8_t connected, resolve_via_default;
 
-		STREAM_GETC(s, ignore);
-		if (ignore != 0)
-			goto stream_failure;
-		STREAM_GETC(s, ignore);
-		if (ignore != 0)
-			goto stream_failure;
-
+		STREAM_GETC(s, connected);
+		STREAM_GETC(s, resolve_via_default);
 		STREAM_GETW(s, safi);
 		STREAM_GETW(s, p.family);
 		STREAM_GETC(s, p.prefixlen);
@@ -1486,7 +1478,10 @@ static void zread_rnh_unregister(ZAPI_HANDLER_ARGS)
 		/* the id is read; the registration goes whatever its id */
 		STREAM_GETQ(s, id);
 		l += sizeof(id);
-		rnh = zebra_lookup_rnh(&p, zvrf_id(zvrf), safi, client);
+		zebra_rnh_ask(&p, zvrf_id(zvrf), safi, client, ZEBRA_RNH_ASK_UNREGISTER, connected,
+			      resolve_via_default);
+		rnh = zebra_lookup_rnh(&p, zvrf_id(zvrf), safi, client, connected,
+				       resolve_via_default);
 		if (rnh) {
 			client->nh_dereg_time = monotime(NULL);
 			zebra_remove_rnh_client(rnh, client);

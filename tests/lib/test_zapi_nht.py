@@ -12,7 +12,7 @@ class TestZapiNht(frrtest.TestMultiOut):
 # the cases of test_zapi_nht.c, in the order it runs them
 CASES = [
     "a register and an unregister carry both flag bytes and the id",
-    "zebra stores a register's id whatever the flags, outside their comparison",
+    "zebra stores a register's id and leaves the registration's flags",
     "the RIB's answer: the header at its offset, today's bytes after it, decoded",
     "the policy's fallback: the header at its offset, today's bytes after it, decoded",
     "the RIB's empty answer: the header at its offset, today's bytes after it, decoded",

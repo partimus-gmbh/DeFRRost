@@ -392,5 +392,58 @@ def test_zebra_rnh_no_route_deletion(request):
     logger.info("NHT watch registration test completed successfully - route preserved")
 
 
+def sharp_registrations(r1, address, mrib=False):
+    """sharpd's registrations of address: connected and resolve-via-default
+    of each."""
+    table = " mrib" if mrib else ""
+    nht = json.loads(r1.vtysh_cmd("show ip nht{} json".format(table)))
+    entry = nht.get("default", {}).get("ipv4", {}).get(address, {})
+    return [
+        (client["nhtConnected"], client["nhtResolveViaDefault"])
+        for resolution in entry.get("resolutions", [])
+        for client in resolution["clientList"]
+        if client["protocol"] == "sharp"
+    ]
+
+
+def test_zebra_rnh_watch_replaced():
+    """
+    Test that a watch of sharpd replaces its other watch of the address.
+
+    A connected watch after one that takes any route, and the other way
+    round, leave one registration, the last one. So does the same watch
+    again. The watch of the multicast RIB is another one and stays.
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    address = "192.168.1.9"
+    free = [(False, False)]
+    connected = [(True, False)]
+
+    def watched_as(wanted, mrib=False):
+        found = sharp_registrations(r1, address, mrib)
+        return None if found == wanted else found
+
+    r1.vtysh_cmd("sharp watch nexthop {} mrib".format(address))
+    for kind, wanted in (
+        ("", free),
+        (" connected", connected),
+        (" connected", connected),
+        ("", free),
+    ):
+        r1.vtysh_cmd("sharp watch nexthop {}{}".format(address, kind))
+        test_func = functools.partial(watched_as, wanted)
+        _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+        assert result is None, "sharpd's registrations after '{}': {}".format(
+            kind, result
+        )
+        assert watched_as(free, mrib=True) is None, sharp_registrations(
+            r1, address, True
+        )
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main(["-s", "-v", __file__]))

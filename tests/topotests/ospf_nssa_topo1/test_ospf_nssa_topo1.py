@@ -52,6 +52,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import static_model
 from lib import topotest
+from lib.mgmt_edit import config
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -390,6 +391,54 @@ def test_rib_step10():
         router_compare_json_output(
             rname, "show ip ospf route json", "step10/show_ip_ospf_route.ref"
         )
+
+
+#
+# Step 11
+#
+# Action(s):
+# -rt3: give and take back an NSSA default route, twice, once with the area's
+#  type
+#
+# Expected changes:
+# -rt3: ospfd has one registration of the default route in zebra while the
+#  NSSA default is configured, and none after it
+#
+def test_default_route_registration_step11():
+    logger.info("Test (step 11): verify ospfd's registration of the default route")
+    tgen = get_topogen()
+
+    # Skip if previous fatal error condition is raised
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    rt3 = tgen.gears["rt3"]
+
+    def registered(wanted):
+        nht = json.loads(rt3.vtysh_cmd("show ip nht json"))
+        entry = nht.get("default", {}).get("ipv4", {}).get("0.0.0.0", {})
+        found = [
+            (client["nhtConnected"], client["nhtResolveViaDefault"])
+            for resolution in entry.get("resolutions", [])
+            for client in resolution["clientList"]
+            if client["protocol"] == "ospf"
+        ]
+        return None if found == wanted else found
+
+    for command, wanted in (
+        ("area 1 nssa default-information-originate", [(False, True)]),
+        ("area 1 nssa", []),
+        ("area 1 nssa default-information-originate", [(False, True)]),
+        ("no area 1 nssa", []),
+    ):
+        logger.info("rt3: %s", command)
+        config(rt3, "configure terminal\nrouter ospf\n" + command)
+        _, result = topotest.run_and_expect(
+            partial(registered, wanted), None, count=20, wait=1
+        )
+        assert result is None, "after '{}': ospfd registered {}".format(command, result)
+
+    config(rt3, "configure terminal\nrouter ospf\narea 1 nssa")
 
 
 # Memory leak test template

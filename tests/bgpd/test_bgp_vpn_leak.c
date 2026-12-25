@@ -731,14 +731,21 @@ static void interest_kept_case(void)
 static struct prefix_rd own_rd;
 static struct prefix own_p;
 
+/* The IPv4 next hop (host order) of a VPN route, in both members bgp_mp_reach_parse() fills. */
+static void vpn_next_hop(struct attr *attr, in_addr_t nexthop)
+{
+	attr->mp_nexthop_global_in.s_addr = htonl(nexthop);
+	attr->mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+	attr->nexthop = attr->mp_nexthop_global_in;
+}
+
 /* The attributes of a route the reflector sends: own with ORIGINATOR_ID us and ACCEPT_OWN. */
 static void reflected_attr(struct attr *attr, bool own)
 {
 	struct community *com;
 
 	bgp_attr_default_set(attr, def, BGP_ORIGIN_IGP);
-	attr->mp_nexthop_global_in.s_addr = htonl(0xc000020a);
-	attr->mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+	vpn_next_hop(attr, 0xc000020a);
 	if (own) {
 		attr->originator_id = def->router_id;
 		bgp_attr_set(attr, BGP_ATTR_ORIGINATOR_ID);
@@ -962,8 +969,7 @@ static void receive_plain(bool with_rt)
 	mpls_label_t label;
 
 	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
-	attr.mp_nexthop_global_in.s_addr = htonl(0xc000020a);
-	attr.mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+	vpn_next_hop(&attr, 0xc000020a);
 	if (with_rt)
 		bgp_attr_set_ecommunity(&attr,
 					ecommunity_intern(
@@ -1043,8 +1049,7 @@ static void receive_vpn(struct peer *from, uint32_t id, bool srv6, uint32_t valu
 	mpls_label_t label;
 
 	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
-	attr.mp_nexthop_global_in.s_addr = htonl(0xc000020a);
-	attr.mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+	vpn_next_hop(&attr, 0xc000020a);
 	bgp_attr_set_ecommunity(&attr,
 				ecommunity_intern(ecommunity_str2com("65001:1",
 								     ECOMMUNITY_ROUTE_TARGET, 0)));
@@ -2558,8 +2563,7 @@ static struct bgp_path_info *project(void)
 	struct attr attr;
 
 	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
-	attr.mp_nexthop_global_in.s_addr = htonl(0xc000020b);
-	attr.mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+	vpn_next_hop(&attr, 0xc000020b);
 	bgp_attr_set_ecommunity(&attr,
 				ecommunity_intern(ecommunity_str2com("65001:1",
 								     ECOMMUNITY_ROUTE_TARGET, 0)));
