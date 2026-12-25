@@ -16,6 +16,7 @@
 #include "vrf.h"
 #include "vty.h"
 #include "srv6.h"
+#include "evpn_lease.h"
 #include "iana_afi.h"
 #include "asn.h"
 #include "bgpd/bgp_gr_table.h"
@@ -1860,6 +1861,15 @@ struct peer_connection {
 	 * last_sendq_warn is only for ratelimiting log warning messages.
 	 */
 	time_t last_sendq_warn;
+
+	/* The first EVPN routes are out on this session, the main thread's. */
+	bool evpn_routes_out;
+	/*
+	 * What the neighbor has of this node (bgp_evpn_lease.h), under the
+	 * mutex there. The octets are those written since anybody counts them.
+	 */
+	struct evpn_lease_conn evpn_lease;
+	uint64_t evpn_lease_octets;
 };
 
 /* Declare the FIFO list implementation */

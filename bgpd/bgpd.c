@@ -82,6 +82,7 @@
 #include "bgpd/bgp_pbr.h"
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_mac.h"
 #include "bgpd/bgp_membership.h"
@@ -1631,6 +1632,7 @@ void bgp_peer_connection_buffers_free(struct peer_connection *connection)
 
 void bgp_peer_connection_free(struct peer_connection **connection)
 {
+	bgp_evpn_lease_socket_closes(*connection);
 	bgp_peer_connection_buffers_free(*connection);
 	pthread_mutex_destroy(&(*connection)->io_mtx);
 
@@ -4860,6 +4862,9 @@ void bgp_set_evpn(struct bgp *bgp)
 	if (was == bgp)
 		return;
 
+	if (was)
+		bgp_evpn_lease_instance_leaves();
+
 	/* First, release the reference count we hold on the instance */
 	if (was)
 		bgp_unlock(was);
@@ -4878,6 +4883,7 @@ void bgp_set_evpn(struct bgp *bgp)
 	/* the IP prefix routes of each tenant move to the table of bgp, or go without one */
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, tenant))
 		bgp_evpn_type5_vrf_pass(tenant);
+	bgp_evpn_lease_instance_changed();
 }
 
 /* Returns the BGP instance where EVPN is enabled, if any */
@@ -10111,6 +10117,7 @@ void bgp_init(void)
 
 	/* BGP VTY commands installation.  */
 	bgp_vty_init();
+	bgp_evpn_lease_init();
 
 	/* BGP inits. */
 	bgp_attr_init();

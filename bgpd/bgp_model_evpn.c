@@ -40,6 +40,7 @@
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_evpn_cfg.h"
+#include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_base_fate.h"
 #include "bgpd/bgp_evpn_bd_bind.h"
@@ -2233,7 +2234,9 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 	mevpn.went_on = false;
 	if (!base || !base->evpn_model_domain)
 		return;
+	bgp_evpn_lease_instance_leaves();
 	base->evpn_model_domain = false;
+	bgp_evpn_lease_instance_changed();
 	/*
 	 * It runs on: its segments have no RD any more, then the domain's
 	 * settings go back to their defaults. One that ends takes the routes of
@@ -2331,6 +2334,7 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 	bgp_set_evpn(base);
 	if (!base->evpn_model_domain) {
 		base->evpn_model_domain = true;
+		bgp_evpn_lease_instance_changed();
 		mevpn.went_on = true;
 	}
 	mevpn.on = true;

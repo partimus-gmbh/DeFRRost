@@ -50,6 +50,7 @@
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_script.h"
+#include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_model.h"
@@ -140,6 +141,7 @@ static FRR_NORETURN void bgp_shutdown(int status)
 {
 	assert(bm->terminating == false);
 	bm->terminating = true;	/* global flag that shutting down */
+	bgp_evpn_lease_end();
 
 	/* Disable BFD events to avoid wasting processing. */
 	bfd_protocol_integration_set_shutdown(true);

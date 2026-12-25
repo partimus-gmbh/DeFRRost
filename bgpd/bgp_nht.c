@@ -39,6 +39,7 @@
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_path_nht.h"
 #include "bgpd/bgp_ra_pass.h"
+#include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -491,13 +492,18 @@ static enum bgp_nht_known bgp_nht_entry_known(const struct bgp_nexthop_cache *bn
 	return BGP_NHT_UP;
 }
 
+enum bgp_nht_known bgp_nht_peer_known(const struct peer *peer)
+{
+	return peer->nht_entry ? bgp_nht_entry_known(peer->nht_entry) : BGP_NHT_UNKNOWN;
+}
+
 struct bgp_peer_nht_step bgp_peer_nht_event(struct peer *peer, enum bgp_peer_nht_event ev)
 {
 	struct peer_connection *connection = peer->connection;
 	struct peer *incoming = peer_incoming(peer);
 	struct bgp_peer_nht_facts facts = {
 		.told = peer->nht_told,
-		.known = peer->nht_entry ? bgp_nht_entry_known(peer->nht_entry) : BGP_NHT_UNKNOWN,
+		.known = bgp_nht_peer_known(peer),
 		.zebra_seen = bgp_zebra_num_connects() != 0,
 		.ask_again = connection->nht_ask_again,
 		.request_queued = event_is_scheduled(peer->t_nht_request),
@@ -537,6 +543,7 @@ void peer_nh_map(struct peer *peer, struct bgp_nexthop_cache *bnc)
 		event_cancel(&peer->t_nht_request);
 	/* what it was told was about the other entry */
 	bgp_peer_nht_event(peer, BGP_PEER_NHT_LOST);
+	bgp_evpn_lease_session(peer);
 	if (same_hop)
 		return;
 	peer->nht_was_up = false;
@@ -2584,6 +2591,10 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 	const struct bgp_path_info *in_hand = bnc->in_hand;
 	const uint32_t metric = bgp_nht_entry_metric(bnc);
 	struct bgp_nht_walk walk = {};
+
+	/* now: an answer that is taken back before the peers are told counts too */
+	LIST_FOREACH (peer, &bnc->peers, nht_thread)
+		bgp_evpn_lease_session(peer);
 
 	if (BGP_DEBUG(nht, NHT)) {
 		char bnc_buf[BNC_FLAG_DUMP_SIZE];

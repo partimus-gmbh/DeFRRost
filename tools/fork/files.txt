@@ -90,6 +90,8 @@ bgpd/bgp_evpn_import_pass.c
 bgpd/bgp_evpn_import_pass.h
 bgpd/bgp_evpn_import_plan.c
 bgpd/bgp_evpn_import_plan.h
+bgpd/bgp_evpn_lease.c
+bgpd/bgp_evpn_lease.h
 bgpd/bgp_evpn_irb.c
 bgpd/bgp_evpn_irb.h
 bgpd/bgp_evpn_link_bind.c

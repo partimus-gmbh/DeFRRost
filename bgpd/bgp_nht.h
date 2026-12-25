@@ -193,6 +193,8 @@ extern void bgp_unlink_nexthop(struct bgp_path_info *p);
  * bgp_nht_peer_ask(), let go here.
  */
 extern void bgp_nht_peer_release(struct peer *peer);
+/* What is known of the address of the neighbor now. */
+extern enum bgp_nht_known bgp_nht_peer_known(const struct peer *peer);
 /*
  * Whether only a connected route makes the next hop of the neighbor good, and
  * that of a route it sent in the family safi: a single-hop external neighbor
