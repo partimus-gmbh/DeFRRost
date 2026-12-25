@@ -197,6 +197,8 @@ tests/bfdd/test_sbfd_reflector_range.c
 tests/bgpd/test_bgp_af_cfg_rules.c
 tests/bgpd/test_bgp_af_cfg_rules.h
 tests/bgpd/test_bgp_af_cfg_rules_networks.c
+tests/bgpd/test_bgp_attr_owner.c
+tests/bgpd/test_bgp_attr_owner.h
 tests/bgpd/test_bgp_bfd_decide.c
 tests/bgpd/test_bgp_cfg_headers.c
 tests/bgpd/test_bgp_cfg_headers.h
