@@ -2315,13 +2315,13 @@ entry stays and no filter comes, so the hosts behind it are routed all the time.
 
 The node is closed as any backup, and its frames go to the master, while it is
 neither master nor backup (no vrrpd, for example), while the device is down or in
-another VRF, while another bridge domain has the MAC on the same SVI, while the
-reverse path filter would drop its IPv4 packets (:ref:`evpn-irb-rp-filter`), and while
-another drop filter of zebra's may be in front of the SVI, as for a moment after
-the bridge began to filter by VLAN. If the kernel refuses the local entry the
-filter comes in. If it refuses to take the filter out, or to put it in where the
-node cannot route any more, the entry goes out. Each is tried again as long as it
-is wanted.
+another VRF, while another bridge domain has the MAC on the same SVI or in the
+same VLAN of the bridge, while the reverse path filter would drop its IPv4
+packets (:ref:`evpn-irb-rp-filter`), and while another drop filter of zebra's may
+be in front of the SVI, as for a moment after the bridge began to filter by VLAN.
+If the kernel refuses the local entry the filter comes in. If it refuses to take
+the filter out, or to put it in where the node cannot route any more, the entry
+goes out. Each is tried again as long as it is wanted.
 
 ``ipv4-standby-state`` and ``ipv6-standby-state`` of the set's ``vrrp`` tell what a
 backup does with the frames: ``closed`` without the setting, ``opening`` while a

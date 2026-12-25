@@ -4932,8 +4932,19 @@ static void zsvc_kobj_sweep(void)
 }
 
 /*
- * Whether no other bridge domain has d's MAC on the same SVI, or on the same
- * bridge and VLAN: both would be one in the kernel. Of the pass that runs, one
+ * Whether other is another bridge domain's delivery of d's MAC on the same SVI, or
+ * on the same bridge and VLAN: both would be one in the kernel
+ */
+static bool zsvc_delivery_beside(const struct zsvc_delivery *d, const struct zsvc_delivery *other)
+{
+	return other != d && other->bound && other->cur.routes &&
+	       !memcmp(&other->mac, &d->mac, ETH_ALEN) &&
+	       (other->cur.svi == d->cur.svi ||
+		(other->cur.br == d->cur.br && other->cur.vid == d->cur.vid));
+}
+
+/*
+ * Whether no other bridge domain has d's MAC there. Of the pass that runs, one
  * that no part wants any more is still in the list.
  */
 static bool zsvc_delivery_alone(const struct zsvc_delivery *d)
@@ -4941,10 +4952,7 @@ static bool zsvc_delivery_alone(const struct zsvc_delivery *d)
 	struct zsvc_delivery **i;
 
 	darr_foreach_p (zsvc_deliveries, i)
-		if (*i != d && (*i)->seen && (*i)->bound && (*i)->cur.routes &&
-		    !memcmp(&(*i)->mac, &d->mac, ETH_ALEN) &&
-		    ((*i)->cur.svi == d->cur.svi ||
-		     ((*i)->cur.br == d->cur.br && (*i)->cur.vid == d->cur.vid)))
+		if ((*i)->seen && zsvc_delivery_beside(d, *i))
 			return false;
 	return true;
 }
@@ -5594,6 +5602,23 @@ static const struct zsvc_kobj *zsvc_standby_other_stays(const struct zsvc_delive
 	return NULL;
 }
 
+/* Where another bridge domain has d's MAC, into buf. False: none has it any more */
+static bool zsvc_standby_not_alone(const struct zsvc_delivery *d, char *buf, size_t len)
+{
+	bool same_svi = false, same_vlan = false;
+	struct zsvc_delivery **i;
+
+	darr_foreach_p (zsvc_deliveries, i) {
+		if (!zsvc_delivery_beside(d, *i))
+			continue;
+		same_svi = same_svi || (*i)->cur.svi == d->cur.svi;
+		same_vlan = true;
+	}
+	snprintfrr(buf, len, "another bridge domain has %pEA on the same %s", &d->mac,
+		   same_svi ? "SVI" : "bridge and VLAN");
+	return same_vlan;
+}
+
 /* Why a backup is closed that may route for d's MAC, into buf. False: for nothing that lasts */
 static bool zsvc_standby_closed_why(const struct zsvc_delivery *d, const struct zsvc_known *known,
 				    char *buf, size_t len)
@@ -5611,7 +5636,8 @@ static bool zsvc_standby_closed_why(const struct zsvc_delivery *d, const struct 
 			   &d->mac);
 		break;
 	case ZSVC_WHY_NOT_ALONE:
-		snprintfrr(buf, len, "another bridge domain has %pEA on the same SVI", &d->mac);
+		if (!zsvc_standby_not_alone(d, buf, len))
+			return false;
 		break;
 	case ZSVC_WHY_RPF:
 	case ZSVC_WHY_RPF_UNKNOWN:
@@ -5695,7 +5721,8 @@ static bool zsvc_standby_beside(const struct zsvc_vpls *vpls, const struct zsvc_
 					 .addr = d->cur.a[k].p };
 		const struct zsvc_kobj *o = zsvc_kobj_find(&key);
 
-		if (o && o->error) {
+		/* one MAC of both families has the addresses of both */
+		if (o && o->error && o->addr.family == (ipv6 ? AF_INET6 : AF_INET)) {
 			zsvc_standby_failure(o, buf, len);
 			return true;
 		}
@@ -5704,30 +5731,59 @@ static bool zsvc_standby_beside(const struct zsvc_vpls *vpls, const struct zsvc_
 }
 
 /*
- * What the families of the set with this node as a backup have to tell, one behind
- * the other. False if nothing.
+ * What one family of the set, with this node as its backup, has to tell: what keeps
+ * it from routing, and beside that its device. False if nothing.
  */
-static bool zsvc_standby_detail(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
-				char *buf, size_t len)
+static bool zsvc_standby_told(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
+			      bool ipv6, char *buf, size_t len)
 {
+	bool blocked = zsvc_standby_state(vpls, set, ipv6, buf, len) == ZSVC_STANDBY_BLOCKED;
+	char beside[240];
+
+	if (!zsvc_standby_beside(vpls, set, ipv6, beside, sizeof(beside)))
+		return blocked;
+	if (!blocked)
+		buf[0] = '\0';
+	strlcat(buf, blocked ? "; " : "", len);
+	strlcat(buf, beside, len);
+	return true;
+}
+
+/*
+ * The text of the show on a vrrp set: why the first family in initialize is there. With
+ * a backup that may route and has something to tell, each family by its name. False
+ * if there is nothing to tell.
+ */
+static bool zsvc_vrrp_detail(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
+			     char *buf, size_t len)
+{
+	bool standby = false;
+	char why[2][640];
 	size_t n = 0;
 
-	for (int ipv6 = 0; ipv6 < 2 && set->standby_forwarding; ipv6++) {
-		char why[400], none[160];
+	for (int ipv6 = 0; ipv6 < 2; ipv6++) {
+		enum zsvc_vrrp_state state;
 
-		if (!(ipv6 ? set->has6 : set->has4) ||
-		    zsvc_vrrp_state(set, ipv6 ? AF_INET6 : AF_INET, none, sizeof(none)) !=
-			    ZSVC_VRRP_BACKUP)
+		why[ipv6][0] = '\0';
+		if (!(ipv6 ? set->has6 : set->has4))
 			continue;
-		if (zsvc_standby_state(vpls, set, ipv6, why, sizeof(why)) != ZSVC_STANDBY_BLOCKED &&
-		    !zsvc_standby_beside(vpls, set, ipv6, why, sizeof(why)))
+		state = zsvc_vrrp_state(set, ipv6 ? AF_INET6 : AF_INET, why[ipv6],
+					sizeof(why[ipv6]));
+		if (state == ZSVC_VRRP_INITIALIZE)
 			continue;
-		n += snprintfrr(buf + n, len - n, "%s%s: %s", n ? "; " : "",
-				ipv6 ? "IPv6" : "IPv4", why);
-		if (n >= len)
-			break;
+		if (state == ZSVC_VRRP_BACKUP && set->standby_forwarding &&
+		    zsvc_standby_told(vpls, set, ipv6, why[ipv6], sizeof(why[ipv6])))
+			standby = true;
+		else
+			why[ipv6][0] = '\0';
 	}
-	return n != 0;
+	if (!standby)
+		return strlcpy(buf, why[0][0] ? why[0] : why[1], len) != 0;
+	for (int ipv6 = 0; ipv6 < 2 && n < len; ipv6++)
+		if (why[ipv6][0])
+			n += snprintfrr(buf + n, len - n, "%s%s: %s", n ? "; " : "",
+					ipv6 ? "IPv6" : "IPv4", why[ipv6]);
+	return true;
 }
 
 /* zebra stops: the kernel keeps the deliveries' entries, filters and holds */
@@ -5817,7 +5873,7 @@ void zebra_services_rp_filter_told(ifindex_t ifindex)
 	struct zsvc_delivery **i;
 
 	darr_foreach_p (zsvc_deliveries, i)
-		if ((*i)->bound && (*i)->pass_standby && (*i)->pass_ipv4 &&
+		if ((*i)->bound && zsvc_delivery_backup(*i) && (*i)->pass_ipv4 &&
 		    (ifindex == DPLANE_NETCONF_IFINDEX_ALL || (*i)->cur.dev == ifindex)) {
 			zsvc_irb_devices_schedule();
 			return;
@@ -6755,29 +6811,15 @@ zsvc_anycast_vrrp_ipv6_standby_state_get_elem(struct nb_cb_get_elem_args *args)
 	return zsvc_standby_state_elem(args, true);
 }
 
-/*
- * Why the first family of the set in initialize is there, if one is. Else what keeps
- * a backup from routing that may.
- */
 static struct yang_data *zsvc_anycast_vrrp_state_detail_get_elem(struct nb_cb_get_elem_args *args)
 {
 	const struct zsvc_anycast *set = args->list_entry;
-	char why[160], detail[900];
+	char detail[1300];
 
-	if (set->redundancy != ZSVC_VRRP)
+	if (set->redundancy != ZSVC_VRRP ||
+	    !zsvc_vrrp_detail(set->vpls, set, detail, sizeof(detail)))
 		return NULL;
-	for (int ipv6 = 0; ipv6 < 2; ipv6++) {
-		if (!(ipv6 ? set->has6 : set->has4))
-			continue;
-		why[0] = '\0';
-		if (zsvc_vrrp_state(set, ipv6 ? AF_INET6 : AF_INET, why, sizeof(why)) ==
-			    ZSVC_VRRP_INITIALIZE &&
-		    why[0])
-			return yang_data_new_string(args->xpath, why);
-	}
-	if (zsvc_standby_detail(set->vpls, set, detail, sizeof(detail)))
-		return yang_data_new_string(args->xpath, detail);
-	return NULL;
+	return yang_data_new_string(args->xpath, detail);
 }
 
 static struct yang_data *zsvc_anycast_mac_origin_get_elem(struct nb_cb_get_elem_args *args)
