@@ -125,8 +125,8 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return true;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
 }
 

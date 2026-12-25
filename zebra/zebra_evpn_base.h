@@ -45,10 +45,14 @@ struct zebra_evpn {
 	vni_t vni;
 
 	/*
-	 * Its entry of the inventory, with that one's incarnation, and the
-	 * number of the selection of the EVPN VRF it was made under
+	 * Its entry of the inventory, with that one's tenant ("" for none)
+	 * and incarnation, and the number of the selection of the EVPN VRF
+	 * it was made under. Key, tenant and VNI are its name in each
+	 * message to bgpd (zebra_evpn_name()), also in the last one, when
+	 * the inventory has its successor.
 	 */
 	struct zevpn_inst_key key;
+	char tenant[ZEVPN_INST_NAMSIZ];
 	uint64_t incarnation;
 	uint64_t selection;
 

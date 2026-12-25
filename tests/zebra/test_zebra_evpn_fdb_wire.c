@@ -33,6 +33,7 @@
 #include "lib/vrf.h"
 #include "lib/vty.h"
 #include "lib/yang.h"
+#include "lib/zapi_evpn.h"
 
 #include "zebra/debug.h"
 #include "zebra/interface.h"
@@ -869,7 +870,8 @@ static void device_changes(void)
 
 static void router_mac(void)
 {
-	struct zebra_l3vni *zl3vni = zl3vni_add(evpn->vni);
+	struct zebra_l3vni *zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 },
+						evpn->vni);
 	struct ipaddr ip = vtep(7);
 	struct ethaddr rmac = addr;
 
@@ -1502,6 +1504,7 @@ static struct zserv *bgpd_new(void)
 
 static const char *told_text(struct stream *s)
 {
+	struct zapi_evpn_name name;
 	struct ipaddr ip;
 	struct zmsghdr hdr;
 	uint32_t ip_len;
@@ -1519,7 +1522,9 @@ static const char *told_text(struct stream *s)
 		return "segment in the VNI";
 	case ZEBRA_MACIP_DEL:
 	case ZEBRA_MACIP_ADD:
-		stream_forward_getp(s, 4 + ETH_ALEN);
+		if (!zapi_evpn_name_decode(s, &name))
+			break;
+		stream_forward_getp(s, ETH_ALEN);
 		ip_len = stream_getl(s);
 		stream_forward_getp(s, ip_len);
 		if (hdr.command == ZEBRA_MACIP_DEL)
@@ -1991,7 +1996,8 @@ static void br_says(void)
 
 static struct zebra_l3vni *l3_new(vni_t vni, struct interface *ifp)
 {
-	struct zebra_l3vni *zl3vni = zl3vni_add(vni);
+	struct zebra_l3vni *zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 },
+						vni);
 
 	zevpn_set_vxlan(zl3vni->binding, ifp);
 	return zl3vni;
@@ -2372,6 +2378,7 @@ int main(int argc, char **argv)
 	vx = vxlan_new("vx", 100);
 	vx2 = vxlan_new("vx2", 100);
 	evpn = zebra_evpn_add(100);
+	evpn->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd100" };
 	zevpn_set_vxlan(evpn->binding, vx);
 
 	zfdb_rows_group_ends(1);

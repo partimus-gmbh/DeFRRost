@@ -425,10 +425,10 @@ static void remote_told(vni_t vni)
 	esi_t no_esi = {};
 
 	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
-	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, vni, &vtep, VXLAN_FLOOD_HEAD_END_REPL,
-					  client);
-	zebra_rib_queue_evpn_rem_macip_add(vni, &remote_mac, &no_ip, 0, 0, 0, &vtep, &no_esi,
-					   &vtep, client);
+	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, vni, bgpd_life(vni), &vtep,
+					  VXLAN_FLOOD_HEAD_END_REPL, client);
+	zebra_rib_queue_evpn_rem_macip_add(vni, bgpd_life(vni), &remote_mac, &no_ip, 0, 0, 0,
+					   &vtep, &no_esi, &vtep, client);
 }
 
 /* Per VNI of vnis what zebra holds: "101 none" or "101 1 MACs, 1 VTEPs", joined by "; " */
@@ -1445,9 +1445,9 @@ static void subnet_off_rows(void)
 	sent_hook = NULL;
 	check_told("subnets off: no bridge domain ends or starts", first, "");
 	check_members("subnets off: a member of its tenant's L3VNI when it comes", 1);
-	check_before("subnets off: the subnet goes behind the L3VNI",
-		     sent_pos(first, ZEBRA_L3VNI_ADD, RED_L3VNI),
-		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0));
+	check_before("subnets off: the subnet goes before the L3VNI comes",
+		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0),
+		     sent_pos(first, ZEBRA_L3VNI_ADD, RED_L3VNI));
 	check("subnets off: it is gone", bgpd_sent_prefix(RED_ID, "10.1.0.0/24") ? "no" : "yes",
 	      "yes");
 }
@@ -1595,7 +1595,7 @@ static unsigned int sent_times(unsigned int first, uint16_t command)
 
 #define ROUTED_BD2 BD_JSON("bd2", "\"vrf\":\"RED\",", "dc", "102", SUBNET_JSON)
 
-/* Two bridge domains have one subnet: it goes with the last of them. */
+/* Two bridge domains have one subnet: each ends its own. */
 static void order_shared_rows(void)
 {
 	unsigned int first;
@@ -1610,15 +1610,23 @@ static void order_shared_rows(void)
 	zebra_settle();
 	check_told("order, a shared subnet: one ends", first, "end 101");
 	check("order, a shared subnet: the other one keeps it",
-	      sent_times(first, ZEBRA_IP_PREFIX_ROUTE_DEL) ? "no" : "yes", "yes");
+	      sent_times(first, ZEBRA_IP_PREFIX_ROUTE_DEL) == 1 &&
+			      bgpd_sent_prefix(RED_ID, "10.1.0.0/24")
+		      ? "yes"
+		      : "no",
+	      "yes");
 	declare_as("dc", "default", true, L3VPN_JSON("dc"), ROUTED_BD "," ROUTED_BD2);
 	zebra_settle();
 	first = sent_count();
 	declare_as("dc", "default", true, "", "");
 	zebra_settle();
 	check_told("order, a shared subnet: both end", first, "end 101, end 102");
-	check("order, a shared subnet: it goes once",
-	      sent_times(first, ZEBRA_IP_PREFIX_ROUTE_DEL) == 1 ? "yes" : "no", "yes");
+	check("order, a shared subnet: each ends its own",
+	      sent_times(first, ZEBRA_IP_PREFIX_ROUTE_DEL) == 2 &&
+			      !bgpd_sent_prefix(RED_ID, "10.1.0.0/24")
+		      ? "yes"
+		      : "no",
+	      "yes");
 	check_before("order, a shared subnet: before the L3VNI",
 		     sent_pos(first, ZEBRA_IP_PREFIX_ROUTE_DEL, 0),
 		     sent_pos(first, ZEBRA_L3VNI_DEL, RED_L3VNI));
@@ -3556,16 +3564,18 @@ static void remote_host(vni_t vni, bool there)
 	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
 	inet_pton(AF_INET, "10.1.0.9", &ip.ipaddr_v4);
 	if (there) {
-		zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, vni, &vtep,
+		zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, vni, bgpd_life(vni), &vtep,
 						  VXLAN_FLOOD_HEAD_END_REPL, client);
 		/* its MAC route, then the one with the address */
-		zebra_rib_queue_evpn_rem_macip_add(vni, &remote_mac, &no_ip, 0, 0, 0, &vtep,
-						   &no_esi, &vtep, client);
-		zebra_rib_queue_evpn_rem_macip_add(vni, &remote_mac, &ip, 0, 0, 0, &vtep, &no_esi,
-						   &vtep, client);
+		zebra_rib_queue_evpn_rem_macip_add(vni, bgpd_life(vni), &remote_mac, &no_ip, 0, 0,
+						   0, &vtep, &no_esi, &vtep, client);
+		zebra_rib_queue_evpn_rem_macip_add(vni, bgpd_life(vni), &remote_mac, &ip, 0, 0, 0,
+						   &vtep, &no_esi, &vtep, client);
 	} else {
-		zebra_rib_queue_evpn_rem_macip_del(vni, &remote_mac, &no_ip, &vtep, client);
-		zebra_rib_queue_evpn_rem_macip_del(vni, &remote_mac, &ip, &vtep, client);
+		zebra_rib_queue_evpn_rem_macip_del(vni, bgpd_life(vni), &remote_mac, &no_ip, &vtep,
+						   client);
+		zebra_rib_queue_evpn_rem_macip_del(vni, bgpd_life(vni), &remote_mac, &ip, &vtep,
+						   client);
 	}
 	queue_settle();
 }
@@ -3732,10 +3742,10 @@ static void ep_neighbor_from_before(void)
 	ep_devices();
 	ep_declare(false, BD("bd1", "101"));
 	br = if_lookup_by_name("epbr701", RED_ID);
-	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 101, &vtep, VXLAN_FLOOD_HEAD_END_REPL,
-					  bgpd_session());
-	zebra_rib_queue_evpn_rem_macip_add(101, &remote_mac, &no_ip, 0, 0, 0, &vtep, &no_esi,
-					   &vtep, bgpd_session());
+	zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 101, bgpd_life(101), &vtep,
+					  VXLAN_FLOOD_HEAD_END_REPL, bgpd_session());
+	zebra_rib_queue_evpn_rem_macip_add(101, bgpd_life(101), &remote_mac, &no_ip, 0, 0, 0,
+					   &vtep, &no_esi, &vtep, bgpd_session());
 	queue_settle();
 	nr_rows = 0;
 	row_new(ROW_NEIGH, br, 0);
@@ -3949,12 +3959,12 @@ static void renamed_segment_rows(void)
 	both_told(renamed_svd);
 	first = sent_count();
 	ep_segment();
-	check_segment_sent("renamed, a segment: before, it is told", first, "segment, evi");
+	check_segment_sent("renamed, a segment: before, it is told", first, "segment, evi 101");
 	check_base("renamed, a segment: before, the base", "101 192.0.2.1");
 	first = sent_count();
 	declare_as("dc2", "default", true, "", DC2_BDS);
 	check_segment_sent("renamed, a segment: it goes once and comes once", first,
-			   "no evi, end 101, no segment, end 102, start 101, segment, evi, start 102");
+			   "no evi 101, end 101, no segment, end 102, start 101, segment, evi 101, start 102");
 	check_base("renamed, a segment: the base again", "101 192.0.2.1");
 	check("renamed, a segment: its peer still forwards", ep_df(), "blocks");
 	check_held("renamed, a segment: both VNIs are new", BOTH_NEW);
@@ -4174,7 +4184,7 @@ static void remote_mac_ended(vrf_id_t vrf_id, vni_t vni)
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
 
 	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
-	stream_putl(s, vni);
+	bgpd_name_put(s, ZAPI_EVPN_L2, vni);
 	stream_put(s, remote_mac.octet, ETH_ALEN);
 	stream_putw(s, 0);
 	stream_put_ipaddr(s, &vtep);
@@ -4314,6 +4324,7 @@ static void ep_many_rows(void)
 
 		(void)hash_get(zif->l2info.vxl.vni_info.vni_table, &tmp, zebra_vxlan_vni_alloc);
 		zevpn = zebra_evpn_add(10000 + i);
+		zevpn->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "many" };
 		zevpn_vxlan_if_set(zevpn, vx, true);
 		zevpn_bridge_if_set(zevpn, bridge, true);
 		zebra_evpn_send_add_to_client(zevpn);

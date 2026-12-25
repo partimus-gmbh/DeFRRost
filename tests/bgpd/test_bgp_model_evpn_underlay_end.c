@@ -81,11 +81,29 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return connected;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
 	if (scope == ZAPI_EVPN_REPLAY_ALL)
 		full_requests++;
+}
+
+/* zebra's name of the bridge domain bd100, one name at a time. */
+static const struct zapi_evpn_name *bd_name(void)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l2(&name, "dc", "bd100", "RED", L2VNI);
+	return &name;
+}
+
+/* zebra's name of the L3VNI of the vrf entry, one name at a time. */
+static const struct zapi_evpn_name *l3_name(const char *entry, vni_t vni)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l3(&name, "dc", entry, vni);
+	return &name;
 }
 
 void __wrap_bgp_evpn_domain_apply(struct bgp *bgp, const struct bgp_evpn_domain_want *want)
@@ -229,7 +247,8 @@ static void l3vni_add_as(vni_t vni)
 	struct ipaddr addr;
 
 	tunnel_address(&addr);
-	bgp_model_evpn_l3vni_add(vni, RED_ID, &svi_rmac, &vrr_rmac, &addr, 1000, false);
+	bgp_model_evpn_l3vni_add(l3_name("RED", vni), RED_ID, &svi_rmac, &vrr_rmac, &addr, 1000,
+				 false);
 }
 
 static void l3vni_add(void)
@@ -239,7 +258,7 @@ static void l3vni_add(void)
 
 static void l3vni_del(void)
 {
-	bgp_model_evpn_l3vni_del(L3VNI, RED_ID);
+	bgp_model_evpn_l3vni_del(l3_name("RED", L3VNI), RED_ID);
 }
 
 static void bd100_add(struct bgp *base)
@@ -248,7 +267,7 @@ static void bd100_add(struct bgp *base)
 	struct ipaddr addr;
 
 	tunnel_address(&addr);
-	bgp_model_evpn_vni_add(base, L2VNI, &addr, RED_ID, mcast, 1001);
+	bgp_model_evpn_vni_add(base, bd_name(), &addr, RED_ID, mcast, 1001);
 }
 
 /* What the domain was given to: how often an instance of vrf with the AS as. */
@@ -346,7 +365,7 @@ static void replaced_beside_cases(void)
 	      red_l3vni() == OTHER_L3VNI);
 	check("it and bd100 use the tunnel address of the new instance",
 	      bd100_live(base) && users(base) == 2);
-	bgp_model_evpn_l3vni_del(OTHER_L3VNI, RED_ID);
+	bgp_model_evpn_l3vni_del(l3_name("RED", OTHER_L3VNI), RED_ID);
 	check("the new L3VNI gone, the tunnel address stays for bd100", users(base) == 1);
 	declared_l3vni = L3VNI;
 

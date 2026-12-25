@@ -19,6 +19,8 @@
 #define _TESTS_FUZZ_BGP_WORLD_H
 
 #include "frrevent.h"
+#include "zapi_evpn.h"
+#include "zclient.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_fsm.h"
@@ -57,8 +59,8 @@ extern int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp
 extern int __wrap_bgp_getsockname(struct peer_connection *connection);
 extern int __wrap_bgp_event_update(struct peer_connection *connection, enum bgp_fsm_events event);
 extern bool __wrap_bgp_zebra_evpn_connected(void);
-extern void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-						 uint32_t id);
+extern void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+						 const struct zapi_evpn_name *name, uint32_t id);
 extern void __real__event_add_event(const struct xref_eventsched *xref, struct event_loop *m,
 				    void (*fn)(struct event *), void *arg, int val,
 				    struct event **tref);

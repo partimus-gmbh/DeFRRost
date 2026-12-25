@@ -26,6 +26,7 @@
 #include "sockunion.h"
 #include "vrf.h"
 #include "workqueue.h"
+#include "zapi_evpn.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
@@ -604,6 +605,7 @@ static void start(void)
 		"\"admin-state\":\"enable\"},\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}}]}";
 	static const uint8_t rd_octets[] = { 0, 0, 0xfd, 0xe9, 0, 0, 0x0f, 0xa1 };
 	struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
+	struct zapi_evpn_name name;
 	struct ipaddr originator;
 	union sockunion su;
 
@@ -611,7 +613,8 @@ static void start(void)
 	base = bgp_get_default();
 	given("the instance", !!base);
 	str2ipaddr("192.0.2.1", &originator);
-	bgp_model_evpn_l3vni_add(L3VNI, VRF_DEFAULT, &mac, &mac, &originator, 1000, false);
+	zapi_evpn_name_l3(&name, "dc", "default", L3VNI);
+	bgp_model_evpn_l3vni_add(&name, VRF_DEFAULT, &mac, &mac, &originator, 1000, false);
 	given("the L3VNI of the default VRF", base->l3vni == L3VNI);
 	str2sockunion("192.0.2.2", &su);
 	from = peer_lookup(base, &su);

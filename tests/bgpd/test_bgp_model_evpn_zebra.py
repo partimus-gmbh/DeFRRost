@@ -107,5 +107,18 @@ for case in [
     "after each sequence EAD per EVI is there exactly for each live membership",
     "after each sequence EAD per ES has the route targets of the live memberships",
     "after each sequence an ES-EVI that is not local has nothing of a local one",
+    "an add without a tenant makes bd100 without vrf live",
+    "an add of the tenant default leaves bd100 without vrf down",
+    "bgpd's own commit of vrf default then makes it live",
+    "what zebra was told of them ends by the names it was told with",
+    "a domain of another name ends the bridge domains that were live",
+    "a domain of another name asks the replay of its bridge domains",
+    "zebra's delete and add after its own commit make bd100 live",
+    "bd100 of another tenant asks its replay and waits for it",
+    "the DONE of an instance zebra does not have ends the wait",
+    "a full replay that was incomplete after it is asked again",
+    "a delete whose name differs in one part leaves bd100 live",
+    "an add whose name differs in one part leaves bd100 down",
+    "the add of its own name makes it live",
 ]:
     TestBgpModelEvpnZebra.okfail(case)

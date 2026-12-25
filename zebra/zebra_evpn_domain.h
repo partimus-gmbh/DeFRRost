@@ -94,6 +94,14 @@ extern const struct zevpn_inst_entry *zevpn_inventory_declared(void);
  * L2 instances takes it.
  */
 extern const struct zevpn_inst_entry *zevpn_l2_entry_applied(vni_t vni);
+/*
+ * The incarnation of the applied instance of kind that name is of, 0 for
+ * none: what bgpd says of it, what for the log, is dropped then. Nobody has to
+ * remember that. An instance that bgpd may talk about was announced to it,
+ * and with the end or the next announcement bgpd tells everything anew.
+ */
+extern uint64_t zevpn_msg_applied(enum zapi_evpn_kind kind, const struct zapi_evpn_name *name,
+				  const char *what);
 /* zebra ends, its VRFs are gone: the object goes, nothing is read. */
 extern void zevpn_domain_terminate(void);
 

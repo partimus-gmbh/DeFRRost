@@ -14,7 +14,7 @@ L3VNI is up, whichever daemon applied the commit first.
   the L3VNI's SVI is down. Which daemon applies first is not chosen here.
   Nothing asks zebra for a replay by hand.
 - PE2: vrf-red's BGP instance is there and its L3VNI is down. The replay of
-  the tenant, asked for by hand, brings the subnet's prefix once: bgpd's log
+  the bridge domain, asked for by hand, brings its subnet once: bgpd's log
   has it between the ends of two such replays. No commit makes a bgpd that
   lost the prefix beside a zebra that did not change, so the message itself
   is what is looked for.
@@ -140,11 +140,11 @@ def subnet_at(peer, subnet):
     return check
 
 
-def replay_of_red(router, ident):
-    """Ask zebra for the replay of vrf-red with the id ident, wait for its end
-    in bgpd's log, return the log's lines up to it."""
-    evpn_zebra_replay_ask(router, f"vrf vrf-red id {ident}")
-    end = f"EVPN replay {ident} of IP-VRF"
+def replay_of_the_bridge_domain(router, ident):
+    """Ask zebra for the replay of bd110 with the id ident, wait for its end in
+    bgpd's log, return the log's lines up to it."""
+    evpn_zebra_replay_ask(router, f"vni 110 id {ident}")
+    end = f"EVPN replay {ident} of "
     lines = []
 
     def check():
@@ -198,7 +198,7 @@ def test_tenant_and_announcement_in_one_commit(tgen):
 
 
 def test_replay_while_the_l3vni_is_down(tgen):
-    "PE2: the replay of vrf-red brings its subnet's prefix, its L3VNI is down"
+    "PE2: the replay of the bridge domain brings its subnet, the L3VNI is down"
     pe1, pe2 = tgen.gears["PE1"], tgen.gears["PE2"]
 
     edits_ok(pe2, [red_entry(l3vni=L3VNI), bridge_domain("enable")])
@@ -208,8 +208,8 @@ def test_replay_while_the_l3vni_is_down(tgen):
 
     # the first replay's end is behind everything zebra sent for the commit
     pe2.vtysh_cmd("debug bgp zebra")
-    before = replay_of_red(pe2, REPLAY_IDS[0])
-    after = replay_of_red(pe2, REPLAY_IDS[1])
+    before = replay_of_the_bridge_domain(pe2, REPLAY_IDS[0])
+    after = replay_of_the_bridge_domain(pe2, REPLAY_IDS[1])
     pe2.vtysh_cmd("no debug bgp zebra")
     prefix = f"Recv prefix {SUBNETS['PE2']} ADD on vrf vrf-red"
     got = [line for line in after[len(before) :] if prefix in line]

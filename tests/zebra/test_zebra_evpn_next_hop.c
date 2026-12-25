@@ -741,6 +741,8 @@ static void segment_next_hop(bool add)
 {
 	struct prefix_evpn p = { .family = AF_EVPN, .prefixlen = sizeof(struct evpn_addr) * 8 };
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+	const struct zebra_l3vni *l3 = zl3vni_lookup(RED_L3VNI);
+	uint64_t life = l3 ? l3->incarnation : 0;
 	struct ethaddr mac;
 
 	p.prefix.route_type = BGP_EVPN_AD_ROUTE;
@@ -748,10 +750,11 @@ static void segment_next_hop(bool add)
 	inet_pton(AF_INET, VTEP, &vtep.ipaddr_v4);
 	prefix_str2mac(RMAC_A, &mac);
 	if (add)
-		zebra_rib_queue_evpn_route_add(RED_ID, &mac, &vtep, (struct prefix *)&p,
+		zebra_rib_queue_evpn_route_add(RED_L3VNI, life, &mac, &vtep, (struct prefix *)&p,
 					       &bgp_session);
 	else
-		zebra_rib_queue_evpn_route_del(RED_ID, &vtep, (struct prefix *)&p, &bgp_session);
+		zebra_rib_queue_evpn_route_del(RED_L3VNI, life, &vtep, (struct prefix *)&p,
+					       &bgp_session);
 	queue_settle();
 }
 

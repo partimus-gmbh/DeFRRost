@@ -1402,7 +1402,7 @@ static void free_walk(void)
 	zebra_vxlan_init_tables(&zvrf_red);
 	l3vx = vxlan_new(7211, 0, NULL);
 	/* an instance bound to its device, as one is that is held or live */
-	zl3vni = zl3vni_add(7211);
+	zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, 7211);
 	zevpn_set_vxlan(zl3vni->binding, l3vx);
 
 	/* the pointers' values only, if_delete() clears them */
@@ -3341,7 +3341,7 @@ static void rmac_follows_the_source_family(void)
 
 	bgp_session();
 	evpn_goes(true);
-	zl3vni = zl3vni_add(7611);
+	zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, 7611);
 	zl3vni->vrf_id = VRF_DEFAULT;
 	zvrf_default.l3vni = 7611;
 	/* the device comes and takes the L3VNI, its bridge is the SVI */

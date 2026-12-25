@@ -128,8 +128,8 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return connected;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
 	if (scope == ZAPI_EVPN_REPLAY_ALL)
 		full_id = id;
@@ -292,14 +292,31 @@ static struct bgp *instance(const struct tenant *tenant)
 					     : bgp_lookup_by_name_filter(linux_vrf(tenant), false);
 }
 
+/* The name of zebra's instance of the bridge domain vni, declared as the tree has it. */
+static struct zapi_evpn_name name_of_bd(vni_t vni)
+{
+	struct zapi_evpn_name name;
+	char vpls[16], vrf[16] = "";
+
+	if (vni >= many_vni(0, 0))
+		snprintfrr(vrf, sizeof(vrf), "T%u", (vni - many_vni(0, 0)) / many_bds);
+	for (size_t i = 0; i < array_size(bds); i++)
+		if (bds[i].vni == vni && bds[i].vrf)
+			strlcpy(vrf, bds[i].vrf, sizeof(vrf));
+	snprintfrr(vpls, sizeof(vpls), "bd%u", vni);
+	zapi_evpn_name_l2(&name, "dc", vpls, vrf, vni);
+	return name;
+}
+
 /* zebra's add of vni with the SVI svi (0: none) in the VRF vrf_id, and its delete. */
 static void add_svi(vni_t vni, ifindex_t svi, vrf_id_t vrf_id)
 {
+	struct zapi_evpn_name name = name_of_bd(vni);
 	struct in_addr mcast = {};
 	struct ipaddr vtep;
 
 	str2ipaddr("10.0.0.1", &vtep);
-	bgp_model_evpn_vni_add(base, vni, &vtep, vrf_id, mcast, svi);
+	bgp_model_evpn_vni_add(base, &name, &vtep, vrf_id, mcast, svi);
 }
 
 static void add(vni_t vni, vrf_id_t vrf_id)
@@ -309,24 +326,31 @@ static void add(vni_t vni, vrf_id_t vrf_id)
 
 static void del(vni_t vni)
 {
-	bgp_model_evpn_vni_del(base, vni);
+	struct zapi_evpn_name name = name_of_bd(vni);
+
+	bgp_model_evpn_vni_del(base, &name);
 }
 
 /* zebra's add of tenant's L3VNI, and its delete. */
 static void l3vni_add(const struct tenant *tenant)
 {
+	struct zapi_evpn_name name;
 	struct ethaddr svi_rmac = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr_rmac = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct ipaddr originator;
 
 	str2ipaddr("10.0.0.1", &originator);
-	bgp_model_evpn_l3vni_add(tenant->l3vni, tenant->vrf_id, &svi_rmac, &vrr_rmac, &originator,
+	zapi_evpn_name_l3(&name, "dc", tenant->name, tenant->l3vni);
+	bgp_model_evpn_l3vni_add(&name, tenant->vrf_id, &svi_rmac, &vrr_rmac, &originator,
 				 SVI(tenant->l3vni), false);
 }
 
 static void l3vni_del(const struct tenant *tenant)
 {
-	bgp_model_evpn_l3vni_del(tenant->l3vni, tenant->vrf_id);
+	struct zapi_evpn_name name;
+
+	zapi_evpn_name_l3(&name, "dc", tenant->name, tenant->l3vni);
+	bgp_model_evpn_l3vni_del(&name, tenant->vrf_id);
 }
 
 /* bgpd connected to zebra again, in bgp_zebra_connected()'s order. */

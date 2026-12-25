@@ -5129,31 +5129,36 @@ static void bgp_evpn_run_consistency_checks(struct event *t)
  * that is setup using EAD routes (i.e. such NHGs do not include the
  * RMAC info).
  ****************************************************************************/
+/*
+ * The message names the L3VNI, the delete the one the add named. No VRF is
+ * asked for: it can be gone in zebra, or be another one than at the add. An
+ * add without a connection is told by the L3VNI's add of the new zebra.
+ */
 static void bgp_evpn_nh_zebra_update_send(struct bgp_evpn_nh *nh, bool add)
 {
 	struct stream *s;
-	struct bgp *bgp_vrf = nh->bgp_vrf;
+
+	if (add) {
+		if (!bgp_model_evpn_l3vni_name(nh->bgp_vrf, &nh->told_of))
+			return;
+		SET_FLAG(nh->flags, BGP_EVPN_NH_TOLD);
+	} else {
+		if (!CHECK_FLAG(nh->flags, BGP_EVPN_NH_TOLD))
+			return;
+		UNSET_FLAG(nh->flags, BGP_EVPN_NH_TOLD);
+	}
 
 	/* Check socket. */
 	if (!bgp_zclient || bgp_zclient->sock < 0)
 		return;
 
-	/* Don't try to register if Zebra doesn't know of this instance. */
-	if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bgp_vrf)) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("No zebra instance, not %s remote nh %s",
-				   add ? "adding" : "deleting", nh->nh_str);
-		return;
-	}
-
 	s = bgp_zclient->obuf;
 	stream_reset(s);
 
-	zclient_create_header(
-		s, add ? ZEBRA_EVPN_REMOTE_NH_ADD : ZEBRA_EVPN_REMOTE_NH_DEL,
-		bgp_vrf->vrf_id);
-	stream_putl(s, bgp_vrf->vrf_id);
-	stream_put(s, &nh->ip, sizeof(nh->ip));
+	zclient_create_header(s, add ? ZEBRA_EVPN_REMOTE_NH_ADD : ZEBRA_EVPN_REMOTE_NH_DEL,
+			      VRF_DEFAULT);
+	zapi_evpn_name_encode(s, &nh->told_of);
+	stream_put_ipaddr(s, &nh->ip);
 	if (add)
 		stream_put(s, &nh->rmac, sizeof(nh->rmac));
 
@@ -5298,8 +5303,7 @@ static void bgp_evpn_nh_flush_entry(struct bgp_evpn_nh *nh)
 
 	/* the VRF ends: its segments end their groups themselves */
 	bgp_evpn_nh_pending_unset(nh);
-	if (CHECK_FLAG(nh->flags, BGP_EVPN_NH_READY_FOR_ZEBRA))
-		bgp_evpn_nh_zebra_update_send(nh, false);
+	bgp_evpn_nh_zebra_update_send(nh, false);
 	list_delete(&nh->pi_list);
 }
 
@@ -5370,7 +5374,10 @@ static void bgp_evpn_nh_groups_update(struct bgp_evpn_nh *nh)
 		}
 }
 
-/* Choose the router MAC of nh again, and tell zebra what that changes. */
+/*
+ * Choose the router MAC of nh again, and tell zebra what that changes. In a
+ * VRF without its L3VNI there is none.
+ */
 static void bgp_evpn_nh_settle(struct bgp_evpn_nh *nh)
 {
 	const struct evpn_vtep_rmac_copies copies = {
@@ -5379,9 +5386,13 @@ static void bgp_evpn_nh_settle(struct bgp_evpn_nh *nh)
 		.rmac = bgp_evpn_nh_path_rmac,
 	};
 	enum evpn_vtep_rmac_step step;
-	struct ethaddr rmac;
+	struct ethaddr rmac = {};
 
-	nh->ref_pi = (struct bgp_path_info *)evpn_vtep_rmac_choose(&copies, nh->ref_pi, &rmac);
+	if (nh->bgp_vrf->l3vni)
+		nh->ref_pi = (struct bgp_path_info *)evpn_vtep_rmac_choose(&copies, nh->ref_pi,
+									   &rmac);
+	else
+		nh->ref_pi = NULL;
 	step = evpn_vtep_rmac_step(&nh->rmac, &rmac);
 	if (step == EVPN_VTEP_RMAC_NOTHING)
 		return;
@@ -5441,6 +5452,24 @@ static void bgp_evpn_nh_pending_set(struct bgp_evpn_nh *nh)
 	SET_FLAG(nh->flags, BGP_EVPN_NH_PENDING);
 	listnode_add(bgp_mh_info->pend_nh_list, nh);
 	event_add_event(bm->master, bgp_evpn_nh_settle_event, NULL, 0, &bgp_mh_info->t_nh_settle);
+}
+
+/* An add of the L3VNI can come again: zebra gets again what it has. */
+static void bgp_evpn_nh_look(struct hash_bucket *bucket, void *arg)
+{
+	struct bgp_evpn_nh *nh = bucket->data;
+
+	if (nh->bgp_vrf->l3vni && CHECK_FLAG(nh->flags, BGP_EVPN_NH_READY_FOR_ZEBRA))
+		bgp_evpn_nh_zebra_update_send(nh, true);
+	bgp_evpn_nh_pending_set(nh);
+}
+
+void bgp_evpn_nh_l3vni_changed(struct bgp *bgp_vrf)
+{
+	if (!bgp_vrf->evpn_nh_table)
+		return;
+	hash_iterate(bgp_vrf->evpn_nh_table, bgp_evpn_nh_look, NULL);
+	bgp_evpn_path_nh_settle();
 }
 
 static void bgp_evpn_path_nh_info_free(struct bgp_path_evpn_nh_info *nh_info)
@@ -6009,26 +6038,15 @@ void bgp_evpn_mh_zebra_sweep_stale(struct bgp *bgp)
 	}
 }
 
-static void bgp_evpn_nh_zebra_replay(struct hash_bucket *bucket, void *arg)
-{
-	struct bgp_evpn_nh *nh = bucket->data;
-
-	if (CHECK_FLAG(nh->flags, BGP_EVPN_NH_READY_FOR_ZEBRA))
-		bgp_evpn_nh_zebra_update_send(nh, true);
-}
-
 /*
- * The VRF's ES L3 nexthop groups and EVPN nexthops (router MACs) need the
- * L3VNI in zebra: replay them when zebra announces it, before the VRF's
- * routes that use the groups.
+ * The VRF's ES L3 nexthop groups need the L3VNI in zebra, and the next hops
+ * of it (bgp_evpn_nh_l3vni_changed()): replay them when zebra announces it,
+ * before the VRF's routes that use the groups.
  */
 void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf)
 {
 	struct bgp_evpn_es_vrf *es_vrf;
 
-	/* a neighbor is there before a group uses it */
-	if (bgp_vrf->evpn_nh_table)
-		hash_iterate(bgp_vrf->evpn_nh_table, bgp_evpn_nh_zebra_replay, NULL);
 	RB_FOREACH (es_vrf, bgp_es_vrf_rb_head, &bgp_vrf->es_vrf_rb_tree)
 		bgp_evpn_l3nhg_zebra_send(es_vrf);
 }

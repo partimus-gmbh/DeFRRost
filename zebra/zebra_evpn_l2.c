@@ -50,13 +50,16 @@ struct zebra_evpn *zevpn_l2_find(bool (*match)(struct zebra_evpn *zevpn, void *a
 
 static struct zevpn_l2_elem l2_elem_of(const struct zebra_evpn *zevpn)
 {
-	return (struct zevpn_l2_elem){
+	struct zevpn_l2_elem elem = {
 		.key = zevpn->key,
 		.vni = zevpn->vni,
 		.incarnation = zevpn->incarnation,
 		.selection = zevpn->selection,
 		.device = zevpn->binding->vxlan_if,
 	};
+
+	strlcpy(elem.tenant, zevpn->tenant, sizeof(elem.tenant));
+	return elem;
 }
 
 static struct zevpn_vrf_ref l2_selection_ref(struct zebra_vrf *zvrf)
@@ -146,6 +149,7 @@ static void l2_start(const struct zevpn_l2_elem *elem, bool announce)
 	struct zebra_evpn *zevpn = zebra_evpn_add(elem->vni);
 
 	zevpn->key = elem->key;
+	strlcpy(zevpn->tenant, elem->tenant, sizeof(zevpn->tenant));
 	zevpn->incarnation = elem->incarnation;
 	zevpn->selection = elem->selection;
 

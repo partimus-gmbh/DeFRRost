@@ -189,7 +189,9 @@ typedef enum {
 	ZEBRA_VNI_ADD,
 	ZEBRA_VNI_DEL,
 	/*
-	 * Body: uint32 VNI, the SVI's RMAC, the VTEP address (ipaddr), a
+	 * Body: the name of the instance (zapi_evpn.h), as in each message
+	 * of zebra about a bridge domain or an L3VNI, and nothing else in
+	 * the delete. Then the SVI's RMAC, the VTEP address (ipaddr), a
 	 * reserved uint32 (zero), uint32 the SVI's ifindex, the VRR RMAC,
 	 * uint32 whether the RMAC is an anycast MAC. A receiver skips the
 	 * reserved field.
@@ -283,13 +285,10 @@ typedef enum {
 	ZEBRA_REMOTE_MACIP_PEERS,
 	ZEBRA_EVPN_IRB_HOLD,
 	/*
-	 * bgpd asks for zebra's EVPN state. Body:
-	 * uint8 scope (enum zapi_evpn_replay_scope), uint32 vni (0: any, for
-	 * scope all and ip-vrf), and for scope ip-vrf the VRF name in
-	 * VRF_NAMSIZ bytes. zebra answers once it has read its configuration:
-	 * the state, then ZEBRA_EVPN_REPLAY_DONE with the scope and vni.
-	 * After the body an optional uint32 request id, echoed in the DONE
-	 * (0 if absent).
+	 * bgpd asks for zebra's EVPN state, all of it or that of one
+	 * instance (struct zapi_evpn_replay, zapi_evpn.h). zebra answers
+	 * once it has read its configuration: the state, then
+	 * ZEBRA_EVPN_REPLAY_DONE.
 	 */
 	ZEBRA_EVPN_REPLAY,
 	/*
@@ -331,25 +330,30 @@ typedef enum {
 	 */
 	ZEBRA_VRF_INVENTORY_DONE,
 	/*
-	 * bgpd's word that all it told of a VNI before this message is over
-	 * (body: uint32 vni, header VRF_DEFAULT): the remote MACs, neighbors
-	 * and VTEPs, the peers' marks on local MACs and neighbors, the peers'
-	 * paths for an IRB MAC. What it tells of the VNI behind it stands.
+	 * bgpd's word that all it told of a bridge domain before this message
+	 * is over (body: its name (lib/zapi_evpn.h), header VRF_DEFAULT): the
+	 * remote MACs, neighbors and VTEPs, the peers' marks on local MACs and
+	 * neighbors, the peers' paths for an IRB MAC. What it tells of it
+	 * behind the message stands.
 	 */
 	ZEBRA_EVPN_REMOTE_END,
 } zebra_message_types_t;
 
 /*
- * ZEBRA_EVPN_REPLAY and ZEBRA_EVPN_REPLAY_DONE (body: uint8 complete,
- * uint8 scope, uint32 vni, then uint8 ready, 0 when EVPN is off and zebra
- * keeps the request until it goes on, and uint32 the request id, 0 for a
- * replay nobody asked for). The DONE's VRF is the EVPN VRF it answers for:
- * that of zebra's read, which may be an underlay EVPN has left since.
+ * ZEBRA_EVPN_REPLAY and ZEBRA_EVPN_REPLAY_DONE (struct
+ * zapi_evpn_replay_done, zapi_evpn.h). The DONE's VRF is the EVPN VRF it
+ * answers for: that of zebra's read, which may be an underlay EVPN has
+ * left since.
+ *
+ * A request of one instance always gets its DONE, also where zebra has no
+ * instance of that name: one that starts later announces itself with all
+ * it has. A request for all is done after a full read that is eligible.
+ * Without the VRF of the underlay it is answered "not ready" and stays
+ * open for as long as that VRF is missing.
  */
 enum zapi_evpn_replay_scope {
 	ZAPI_EVPN_REPLAY_ALL = 0,
-	ZAPI_EVPN_REPLAY_L2VNI = 1,
-	ZAPI_EVPN_REPLAY_IPVRF = 2,
+	ZAPI_EVPN_REPLAY_INSTANCE = 1,
 };
 
 /*

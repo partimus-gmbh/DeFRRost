@@ -21,6 +21,7 @@
 
 #include "zebra/interface.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
@@ -37,6 +38,8 @@ struct known_vrf {
 
 struct cached_prefix {
 	struct prefix p;
+	/* the bridge domain that has it */
+	vni_t vni;
 	/* sent since the last full replay was asked */
 	bool seen;
 };
@@ -87,13 +90,19 @@ static struct {
 	bool sync_due;
 	uint32_t sync;
 	uint32_t last_id;
+	/* the requests for one instance that did not end (darr) */
+	struct asked {
+		uint32_t id;
+		struct zapi_evpn_name name;
+	} *asked;
 } bgpd;
 
 static struct sent *sent; /* darr */
 void (*sent_hook)(const struct sent *m);
-/* the prefixes held per VRF id, whoever listens */
+/* the prefixes held per VRF id and bridge domain, whoever listens */
 static struct {
 	vrf_id_t vrf_id;
+	vni_t vni;
 	char text[PREFIX_STRLEN];
 } *on_wire; /* darr */
 
@@ -220,7 +229,7 @@ static void got_l3vni_del(vrf_id_t vrf_id, vni_t vni)
 		instance->published = 0;
 }
 
-static void got_prefix(vrf_id_t vrf_id, const struct prefix *p, bool add)
+static void got_prefix(vrf_id_t vrf_id, vni_t vni, const struct prefix *p, bool add)
 {
 	struct tenant *t = instance_of(vrf_id);
 	struct cached_prefix *c, *found = NULL;
@@ -228,7 +237,7 @@ static void got_prefix(vrf_id_t vrf_id, const struct prefix *p, bool add)
 	if (!t)
 		return;
 	darr_foreach_p (t->prefixes, c)
-		if (prefix_same(&c->p, p))
+		if (c->vni == vni && prefix_same(&c->p, p))
 			found = c;
 	if (!add) {
 		if (found)
@@ -238,6 +247,7 @@ static void got_prefix(vrf_id_t vrf_id, const struct prefix *p, bool add)
 	if (!found) {
 		found = darr_append(t->prefixes);
 		found->p = *p;
+		found->vni = vni;
 	}
 	found->seen = true;
 }
@@ -366,20 +376,118 @@ static void got_sync(uint32_t id)
 	}
 }
 
-static void wire_prefix(vrf_id_t vrf_id, const char *text, bool add)
+static void wire_prefix(vrf_id_t vrf_id, vni_t vni, const char *text, bool add)
 {
 	unsigned int i;
 
 	for (i = 0; i < darr_len(on_wire); i++)
-		if (on_wire[i].vrf_id == vrf_id && strmatch(on_wire[i].text, text))
+		if (on_wire[i].vrf_id == vrf_id && on_wire[i].vni == vni &&
+		    strmatch(on_wire[i].text, text))
 			break;
 	if (add && i == darr_len(on_wire)) {
 		darr_append(on_wire);
 		on_wire[i].vrf_id = vrf_id;
+		on_wire[i].vni = vni;
 		strlcpy(on_wire[i].text, text, sizeof(on_wire[i].text));
 	} else if (!add && i < darr_len(on_wire)) {
 		darr_remove(on_wire, i);
 	}
+}
+
+/* zebra's applied inventory: its instance of kind with vni, NULL for none */
+static const struct zevpn_inst_entry *inventory_of(enum zapi_evpn_kind kind, vni_t vni)
+{
+	const struct zevpn_inst_entry *inventory, *e;
+	bool transport;
+
+	inventory = zevpn_inventory_applied(&transport);
+	darr_foreach_p (inventory, e)
+		if (e->vni == vni && (e->key.kind == ZEVPN_INST_L3) == (kind == ZAPI_EVPN_L3))
+			return e;
+	return NULL;
+}
+
+/* The name of an entry, put together here part by part and not by zebra. */
+static struct zapi_evpn_name name_of(const struct zevpn_inst_entry *e)
+{
+	struct zapi_evpn_name name = { .wire = { .encap = EVPN_ENCAP_VXLAN, .vni = e->vni } };
+
+	name.kind = e->key.kind == ZEVPN_INST_L3 ? ZAPI_EVPN_L3 : ZAPI_EVPN_L2;
+	strlcpy(name.domain, e->key.domain, sizeof(name.domain));
+	strlcpy(name.entry, e->key.entry, sizeof(name.entry));
+	strlcpy(name.tenant, e->tenant, sizeof(name.tenant));
+	return name;
+}
+
+/* the instances zebra added and did not delete, by the name of the add (darr) */
+static struct zapi_evpn_name *added;
+
+static struct zapi_evpn_name *added_of(enum zapi_evpn_kind kind, vni_t vni)
+{
+	struct zapi_evpn_name *name;
+
+	darr_foreach_p (added, name)
+		if (name->kind == kind && name->wire.vni == vni)
+			return name;
+	return NULL;
+}
+
+/*
+ * The name a message about an instance goes on with. An add has the one of
+ * the inventory, what follows until the delete has the one of the add: a
+ * message with another name is of no instance, or of another one, and ends
+ * the program.
+ */
+static void name_read(struct stream *msg, struct sent *m, enum zapi_evpn_kind kind)
+{
+	bool add = m->command == ZEBRA_VNI_ADD || m->command == ZEBRA_L3VNI_ADD;
+	bool del = m->command == ZEBRA_VNI_DEL || m->command == ZEBRA_L3VNI_DEL;
+	const struct zevpn_inst_entry *e;
+	struct zapi_evpn_name name, *before;
+	char text[ZAPI_EVPN_NAME_STRLEN];
+	bool right = true;
+
+	if (!zapi_evpn_name_decode(msg, &name) || name.kind != kind) {
+		printf("a message of command %u without the name of its instance\n", m->command);
+		exit(1);
+	}
+	m->vni = name.wire.vni;
+	before = added_of(kind, m->vni);
+	if (add) {
+		e = inventory_of(kind, m->vni);
+		if (e) {
+			struct zapi_evpn_name due = name_of(e);
+
+			right = zapi_evpn_name_same(&name, &due);
+		}
+		if (!before)
+			before = darr_append(added);
+		*before = name;
+	} else if (before) {
+		right = zapi_evpn_name_same(&name, before);
+		if (del)
+			darr_remove(added, before - added);
+	}
+	if (right)
+		return;
+	printf("a message of command %u with the wrong name: %s\n", m->command,
+	       zapi_evpn_name_str(&name, text, sizeof(text)));
+	exit(1);
+}
+
+/* The request id ends, once: whether it was one for the instance name */
+static bool asked_ends(uint32_t id, const struct zapi_evpn_name *name)
+{
+	bool same;
+
+	for (unsigned int i = 0; i < darr_len(bgpd.asked); i++) {
+		if (bgpd.asked[i].id != id)
+			continue;
+		same = zapi_evpn_name_same(name, &bgpd.asked[i].name);
+		darr_remove(bgpd.asked, i);
+		return same;
+	}
+	return false;
 }
 
 /* The body of a MACIP_ADD (add) or MACIP_DEL */
@@ -390,7 +498,7 @@ static void host_text(struct stream *msg, struct sent *m, bool add)
 	uint32_t len;
 	uint8_t flags = 0;
 
-	STREAM_GETL(msg, m->vni);
+	name_read(msg, m, ZAPI_EVPN_L2);
 	STREAM_GET(&mac, msg, sizeof(mac));
 	STREAM_GETL(msg, len);
 	if (len) {
@@ -421,7 +529,7 @@ static void vni_add_text(struct stream *msg, struct sent *m, vrf_id_t *tenant_id
 	struct in_addr group;
 	ifindex_t svi;
 
-	STREAM_GETL(msg, m->vni);
+	name_read(msg, m, ZAPI_EVPN_L2);
 	STREAM_GET_IPADDR(msg, &vtep);
 	STREAM_GET(&tenant, msg, sizeof(tenant));
 	STREAM_GET(&group, msg, sizeof(group));
@@ -441,7 +549,7 @@ static void l3vni_add_text(struct stream *msg, struct sent *m)
 	struct ipaddr vtep;
 	uint32_t reserved, svi, anycast;
 
-	STREAM_GETL(msg, m->vni);
+	name_read(msg, m, ZAPI_EVPN_L3);
 	STREAM_GET(&rmac, msg, sizeof(rmac));
 	STREAM_GET_IPADDR(msg, &vtep);
 	STREAM_GETL(msg, reserved);
@@ -461,7 +569,9 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 	bool heard = client == bgpd.session;
 	struct sent *m = darr_append(sent);
 	char name[VRF_NAMSIZ], text[PREFIX_STRLEN];
-	uint8_t complete, scope, ready;
+	struct zapi_evpn_replay_done done;
+	struct zapi_evpn_name about;
+	bool all;
 	vrf_id_t tenant = VRF_UNKNOWN;
 	struct vrf_data data;
 	struct zmsghdr hdr;
@@ -475,6 +585,7 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 	m->to = client;
 	m->command = hdr.command;
 	m->vrf_id = hdr.vrf_id;
+	m->whole = hdr.length == stream_get_endp(msg);
 	switch (hdr.command) {
 	case ZEBRA_VRF_ADD:
 		STREAM_GET(&data, msg, sizeof(data));
@@ -494,7 +605,7 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 			got_vni_add(m->vni, tenant);
 		break;
 	case ZEBRA_VNI_DEL:
-		STREAM_GETL(msg, m->vni);
+		name_read(msg, m, ZAPI_EVPN_L2);
 		snprintfrr(m->text, sizeof(m->text), "VNI_DEL vrf %u vni %u", hdr.vrf_id, m->vni);
 		if (heard)
 			got_vni_del(m->vni);
@@ -511,7 +622,7 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 			got_l3vni_add(hdr.vrf_id, m->vni);
 		break;
 	case ZEBRA_L3VNI_DEL:
-		STREAM_GETL(msg, m->vni);
+		name_read(msg, m, ZAPI_EVPN_L3);
 		snprintfrr(m->text, sizeof(m->text), "L3VNI_DEL vrf %u vni %u", hdr.vrf_id, m->vni);
 		if (heard)
 			got_l3vni_del(hdr.vrf_id, m->vni);
@@ -519,28 +630,43 @@ int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 	case ZEBRA_IP_PREFIX_ROUTE_ADD:
 	case ZEBRA_IP_PREFIX_ROUTE_DEL:
 		add = hdr.command == ZEBRA_IP_PREFIX_ROUTE_ADD;
+		name_read(msg, m, ZAPI_EVPN_L2);
 		STREAM_GET(&p, msg, sizeof(p));
 		prefix2str(&p, text, sizeof(text));
 		snprintfrr(m->text, sizeof(m->text), "PREFIX_%s vrf %u %s", add ? "ADD" : "DEL",
 			   hdr.vrf_id, text);
-		wire_prefix(hdr.vrf_id, text, add);
+		wire_prefix(hdr.vrf_id, m->vni, text, add);
 		if (heard)
-			got_prefix(hdr.vrf_id, &p, add);
+			got_prefix(hdr.vrf_id, m->vni, &p, add);
+		break;
+	case ZEBRA_LOCAL_ES_EVI_ADD:
+	case ZEBRA_LOCAL_ES_EVI_DEL:
+		stream_forward_getp(msg, sizeof(esi_t));
+		name_read(msg, m, ZAPI_EVPN_L2);
+		break;
+	case ZEBRA_EVPN_IRB_HOLD:
+		name_read(msg, m, ZAPI_EVPN_L2);
 		break;
 	case ZEBRA_EVPN_REPLAY_DONE:
-		STREAM_GETC(msg, complete);
-		STREAM_GETC(msg, scope);
-		STREAM_GETL(msg, m->vni);
-		STREAM_GETC(msg, ready);
-		STREAM_GETL(msg, id);
+		if (!zapi_evpn_replay_done_decode(msg, &done)) {
+			printf("cannot read the end of a replay\n");
+			exit(1);
+		}
+		about = done.request.name;
+		all = done.request.scope == ZAPI_EVPN_REPLAY_ALL;
+		m->vni = about.wire.vni;
 		snprintfrr(m->text, sizeof(m->text), "DONE vrf %u %s vni %u%s%s%s", hdr.vrf_id,
-			   scope == ZAPI_EVPN_REPLAY_ALL     ? "all"
-			   : scope == ZAPI_EVPN_REPLAY_IPVRF ? "ip-vrf"
-							     : "l2vni",
-			   m->vni, complete ? "" : " incomplete", ready ? "" : " not ready",
-			   id ? "" : " unasked");
-		if (heard && scope == ZAPI_EVPN_REPLAY_ALL)
-			got_done_all(hdr.vrf_id, ready, id);
+			   all				? "all"
+			   : about.kind == ZAPI_EVPN_L3 ? "ip-vrf"
+							: "l2vni",
+			   m->vni, done.complete ? "" : " incomplete",
+			   done.ready ? "" : " not ready", done.request.id ? "" : " unasked");
+		if (!all && !asked_ends(done.request.id, &about)) {
+			printf("the end of a replay has another name than its request\n");
+			exit(1);
+		}
+		if (heard && all)
+			got_done_all(hdr.vrf_id, done.ready, done.request.id);
 		break;
 	case ZEBRA_EVPN_REPLAY_SYNC:
 		STREAM_GETL(msg, id);
@@ -948,21 +1074,20 @@ void bgpd_ipvrf_set(const char *vrf, vni_t l3vni)
 }
 
 /* A request in zebra's hands: its handler reads the body from the stream. */
-static void ask(uint8_t scope, vni_t vni, const char *vrf, uint32_t id)
+static void ask(const struct zapi_evpn_name *name, uint32_t id)
 {
 	struct zmsghdr hdr = { .command = ZEBRA_EVPN_REPLAY, .vrf_id = VRF_DEFAULT };
-	char name[VRF_NAMSIZ] = "";
+	struct zapi_evpn_replay request = { .scope = ZAPI_EVPN_REPLAY_ALL, .id = id };
 	struct zserv *client = (struct zserv *)bgpd.session;
-	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 
 	assert(client);
-	stream_putc(s, scope);
-	stream_putl(s, vni);
-	if (scope == ZAPI_EVPN_REPLAY_IPVRF) {
-		strlcpy(name, vrf, sizeof(name));
-		stream_put(s, name, sizeof(name));
+	if (name) {
+		request.scope = ZAPI_EVPN_REPLAY_INSTANCE;
+		request.name = *name;
+		*darr_append(bgpd.asked) = (struct asked){ .id = id, .name = *name };
 	}
-	stream_putl(s, id);
+	zapi_evpn_replay_encode(s, &request);
 	zebra_vxlan_evpn_replay(client, &hdr, s, zebra_vrf_lookup_by_id(VRF_DEFAULT));
 	stream_free(s);
 }
@@ -984,17 +1109,67 @@ void bgpd_ask_all(void)
 	bgpd.sync = 0;
 	bgpd.sync_due = false;
 	bgpd.replay = ++bgpd.last_id;
-	ask(ZAPI_EVPN_REPLAY_ALL, 0, NULL, bgpd.replay);
+	ask(NULL, bgpd.replay);
 }
 
 void bgpd_ask_ipvrf(const char *vrf, vni_t vni)
 {
-	ask(ZAPI_EVPN_REPLAY_IPVRF, vni, vrf, ++bgpd.last_id);
+	const struct zevpn_inst_entry *inventory, *e;
+	struct zapi_evpn_name name;
+	const char *domain = "none";
+	bool transport;
+
+	/* one domain, the vrf entry has the name of its Linux VRF */
+	inventory = zevpn_inventory_applied(&transport);
+	darr_foreach_p (inventory, e)
+		domain = e->key.domain;
+	zapi_evpn_name_l3(&name, domain, vrf, vni);
+	ask(&name, ++bgpd.last_id);
+}
+
+void bgpd_ask_name(const struct zapi_evpn_name *name)
+{
+	ask(name, ++bgpd.last_id);
 }
 
 void bgpd_ask_l2vni(vni_t vni)
 {
-	ask(ZAPI_EVPN_REPLAY_L2VNI, vni, NULL, ++bgpd.last_id);
+	bgpd_ask_l2(vni);
+}
+
+struct zapi_evpn_name bgpd_name(enum zapi_evpn_kind kind, vni_t vni)
+{
+	const struct zevpn_inst_entry *e = inventory_of(kind, vni);
+	struct zapi_evpn_name name;
+
+	if (e)
+		return name_of(e);
+	if (kind == ZAPI_EVPN_L2)
+		zapi_evpn_name_l2(&name, "none", "none", "", vni);
+	else
+		zapi_evpn_name_l3(&name, "none", "none", vni);
+	return name;
+}
+
+void bgpd_ask_l2(vni_t vni)
+{
+	struct zapi_evpn_name name = bgpd_name(ZAPI_EVPN_L2, vni);
+
+	ask(&name, ++bgpd.last_id);
+}
+
+uint64_t bgpd_life(vni_t vni)
+{
+	const struct zevpn_inst_entry *e = inventory_of(ZAPI_EVPN_L2, vni);
+
+	return e ? e->incarnation : 0;
+}
+
+void bgpd_name_put(struct stream *s, enum zapi_evpn_kind kind, vni_t vni)
+{
+	struct zapi_evpn_name name = bgpd_name(kind, vni);
+
+	zapi_evpn_name_encode(s, &name);
 }
 
 void bgpd_sync(void)
@@ -1020,6 +1195,7 @@ void bgpd_holds_text(const char *vrf, char *buf, size_t size)
 {
 	const struct tenant *t = tenant_of(vrf);
 	const struct cached_prefix *c;
+	char p[PREFIX_STRLEN];
 
 	buf[0] = '\0';
 	if (!t || !t->instance) {
@@ -1028,9 +1204,13 @@ void bgpd_holds_text(const char *vrf, char *buf, size_t size)
 	}
 	if (t->published)
 		snprintfrr(buf, size, "L3VNI %u", t->published);
-	darr_foreach_p (t->prefixes, c)
-		snprintfrr(buf + strlen(buf), size - strlen(buf), "%s%pFX", buf[0] ? ", " : "",
-			   &c->p);
+	darr_foreach_p (t->prefixes, c) {
+		snprintfrr(p, sizeof(p), "%pFX", &c->p);
+		/* one route for the bridge domains that have it */
+		if (!strstr(buf, p))
+			snprintfrr(buf + strlen(buf), size - strlen(buf), "%s%s",
+				   buf[0] ? ", " : "", p);
+	}
 	if (!buf[0])
 		strlcpy(buf, "-", size);
 }

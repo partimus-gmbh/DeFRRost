@@ -65,6 +65,8 @@ CASES = [
     "an older session does not end the wait of a restart",
     "an older session asks for nothing and takes nothing back",
     "the newest session gives graceful restart up",
+    "pimd and pim6d are both there",
+    "pim6d outlives pimd",
     "vrrpd wants its device up",
     "a late up of the older vrrpd is dropped",
     "neither its leave nor its end takes the new one's word",

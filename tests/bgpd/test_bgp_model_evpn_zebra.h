@@ -16,15 +16,15 @@
 #define _FRR_TEST_BGP_MODEL_EVPN_ZEBRA_H
 
 #include "frrevent.h"
-#include "vxlan.h"
+#include "zapi_evpn.h"
 #include "zclient.h"
 
 struct bgp;
 
 extern bool __wrap_bgp_zebra_evpn_connected(void);
-extern void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-						 uint32_t id);
-extern void __wrap_bgp_zebra_evpn_remote_end(vni_t vni);
+extern void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+						 const struct zapi_evpn_name *name, uint32_t id);
+extern void __wrap_bgp_zebra_evpn_remote_end(const struct zapi_evpn_name *name);
 extern void __real_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named);
 extern void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named);
 extern enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient);

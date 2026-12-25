@@ -30,7 +30,8 @@
  * nothing of RED in the EVPN table of the fixture, where a case may have
  * put a route of another VRF, and, held, records the prefix).
  *
- * Answers what the case chose, writes no line: evpn_bd_lookup.
+ * Answers what the case chose, writes no line: evpn_bd_lookup,
+ * bgp_model_evpn_ipvrf_has_subnet.
  */
 
 #ifndef _TEST_BGP_COMMIT_HOLD_H
@@ -67,6 +68,8 @@ extern void __real_bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf);
 extern void __wrap_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
 extern void __real_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
 extern struct evpn_bd *__wrap_evpn_bd_lookup(struct bgp *bgp, vni_t vni);
+extern bool __wrap_bgp_model_evpn_ipvrf_has_subnet(const struct bgp *bgp_vrf,
+						   const struct prefix *p);
 
 extern void __wrap_bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest,
 					       struct bgp_path_info *pi, afi_t afi, safi_t safi);

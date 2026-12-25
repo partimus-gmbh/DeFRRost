@@ -93,9 +93,27 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return true;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
+}
+
+/* zebra's name of the bridge domain bd100, one name at a time. */
+static const struct zapi_evpn_name *bd_name(void)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l2(&name, "dc", "bd100", "RED", L2VNI);
+	return &name;
+}
+
+/* zebra's name of the L3VNI of the vrf entry, one name at a time. */
+static const struct zapi_evpn_name *l3_name(const char *entry, vni_t vni)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l3(&name, "dc", entry, vni);
+	return &name;
 }
 
 int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
@@ -859,10 +877,10 @@ static void start(void)
 		bgp_zclient = zclient_new(bm->master, &zclient_options_default, NULL, 0);
 	bgp_zclient->sock = open("/dev/null", O_WRONLY);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(base, L2VNI, &vtep, RED_ID, mcast, 1100);
+	bgp_model_evpn_vni_add(base, bd_name(), &vtep, RED_ID, mcast, 1100);
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
-	bgp_model_evpn_l3vni_add(L3VNI, RED_ID, &svi, &vrr, &vtep, 1000, false);
+	bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &svi, &vrr, &vtep, 1000, false);
 	given("RED holds its L3VNI", red->l3vni == L3VNI);
 
 	str2sockunion("192.0.2.2", &su);
