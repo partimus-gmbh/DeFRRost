@@ -2606,6 +2606,9 @@ without bgpd. The limits:
   its 3 seconds closes it at once.
 - **A PE that comes up while bgpd is away forwards beside this one**, and the hosts of
   the segment get the overlay's broadcast twice for the rest of that time.
+- An EVPN neighbor that is down is not counted: the other PE can be the neighbor that
+  died. If it lives and only the path to it is down, both forward already, and go on
+  for the same time when bgpd of one of them ends.
 - A PE whose other PE goes away after bgpd ended stays closed: nobody tells it.
 - An EVI, or a port, that comes while bgpd is away is closed, and a restart of zebra
   ends it for all.
