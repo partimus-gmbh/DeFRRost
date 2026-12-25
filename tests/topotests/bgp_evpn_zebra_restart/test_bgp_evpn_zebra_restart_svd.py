@@ -14,7 +14,7 @@ VNI here, and the L3 next hop has a second row on that device, which all L3VNIs
 share.
 
 - bgpd is back before the grace ends: the rows of 10.0.0.9 stay until its end,
-  then they go. The shared row stays: it is on no SVI, and no route uses it.
+  then they go, the shared one too.
 - A bridge domain is declared after the grace: its rows of 10.0.0.9 go.
 
 What r2 announces stays in each case.
@@ -168,8 +168,7 @@ def check_all_rows(router, vtep, vni):
 
 
 def check_rows_gone(router, vni):
-    "No row of DEAD is left but the shared one, which zebra never takes in."
-    left = set(rows_of(router, DEAD, vni)) - {SHARED}
+    left = set(rows_of(router, DEAD, vni))
     if not left:
         return None
     return "left of %s, VNI %d: %s, zebra has %s" % (
@@ -275,7 +274,7 @@ def test_bridge_domain_declared_after_the_grace(tgen):
 def test_bgpd_back_within_the_grace(tgen):
     """bgpd is back long before the grace ends. Nobody says the rows of
     10.0.0.9 again: they stay until the end of the grace, which removes them,
-    but for the shared next hop. What r2 announces stays."""
+    with the next hop that all L3VNIs share. What r2 announces stays."""
     r1 = tgen.gears["r1"]
     restart(r1, 30, vni=100)
     expect(check_live_known, r1, 100)
@@ -283,7 +282,5 @@ def test_bgpd_back_within_the_grace(tgen):
     assert check_grace_over(r1), "the grace ended before bgpd was back"
     assert result is None, result
     expect(check_grace_over, r1)
-    assert SHARED in rows_of(r1, DEAD, 100), "the shared next hop went with the grace"
     expect(check_rows_gone, r1, 100, count=20)
-    assert SHARED in rows_of(r1, DEAD, 100), "the shared next hop went"
     assert check_all_rows(r1, LIVE, 100) is None
