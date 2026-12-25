@@ -203,6 +203,8 @@ lib/model_driven.c
 lib/model_driven.h
 lib/nhg_numbers.c
 lib/nhg_numbers.h
+lib/northbound_order.c
+lib/northbound_order.h
 lib/policy_hold.c
 lib/policy_hold.h
 lib/policy_hold_engines.h
@@ -370,9 +372,9 @@ tests/bgpd/test_bgp_evpn_type5_pass.h
 tests/bgpd/test_bgp_evpn_type5_safi.c
 tests/bgpd/test_bgp_evpn_type5_step.c
 tests/bgpd/test_bgp_evpn_vrf_import.c
+tests/bgpd/test_bgp_evpn_vtep_address.c
 tests/bgpd/test_bgp_evpn_withdraw_ahead.c
 tests/bgpd/test_bgp_evpn_withdraw_ahead.h
-tests/bgpd/test_bgp_evpn_vtep_address.c
 tests/bgpd/test_bgp_exact_match_tables.c
 tests/bgpd/test_bgp_gr_deferred.c
 tests/bgpd/test_bgp_gr_evpn_wait.c
@@ -537,6 +539,7 @@ tests/lib/northbound/test_finish_object.c
 tests/lib/northbound/test_local_apply.c
 tests/lib/northbound/test_oper_rl_cursor.c
 tests/lib/northbound/test_oper_root_list.c
+tests/lib/northbound/test_order.c
 tests/lib/northbound/test_owned_paths.c
 tests/lib/northbound/test_roots_closed.c
 tests/lib/northbound/test_runtime_check.c
