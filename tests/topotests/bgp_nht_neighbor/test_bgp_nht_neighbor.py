@@ -314,6 +314,43 @@ MULTIHOP = {"ebgp-multihop": 5}
 
 
 #
+# Two users of one address
+#
+
+
+def test_multihop_session_beside_route_of_single_hop_neighbor(r1):
+    """r3 is a single-hop neighbor: its route through the loopback of r2 needs
+    a connected route and is refused. The multihop session with r2 there
+    does not, and stays."""
+    with instance_leaf(r1, "fast-convergence", True), loopback_reached(r1):
+        with neighbor(r1, R2_LOOPBACK, MULTIHOP):
+            expect(partial(session, r1, R2_LOOPBACK))
+            before = drops(r1, R2_LOOPBACK)
+            with announced(r1, "r3", VIA_R2, False):
+                settle(r1)
+                assert drops(r1, R2_LOOPBACK) == before
+                assert session(r1, R2_LOOPBACK) is None
+
+
+def test_multihop_start_beside_route_of_single_hop_neighbor(r1):
+    "The route of r3 stays refused when the multihop neighbor starts."
+    with loopback_reached(r1), announced(r1, "r3", VIA_R2, False):
+        with neighbor(r1, R2_LOOPBACK, MULTIHOP):
+            expect(partial(session, r1, R2_LOOPBACK))
+            settle(r1)
+            assert route_is(r1, VIA_R2, False) is None
+
+
+def test_internal_route_beside_single_hop_neighbor(r1):
+    """r2 as a single-hop neighbor at its loopback waits for a connected route.
+    The internal route of r4 through the same address takes any."""
+    with loopback_reached(r1), neighbor(r1, R2_LOOPBACK):
+        expect(partial(registered, r1, R2_LOOPBACK, True))
+        with announced(r1, "r4", VIA_R2, True):
+            assert session(r1, R2_LOOPBACK, False) is None
+
+
+#
 # The rule of a neighbor changes
 #
 

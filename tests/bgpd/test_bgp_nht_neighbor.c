@@ -499,11 +499,74 @@ static struct bgp_path_info *path(const char *prefix)
 	return pi;
 }
 
+static bool path_is(const char *prefix, bool valid)
+{
+	struct bgp_path_info *pi = path(prefix);
+
+	return pi && !!CHECK_FLAG(pi->flags, BGP_PATH_VALID) == valid;
+}
+
 /* ------------------------------------------------------------------ */
 /* two users of one address                                           */
 /* ------------------------------------------------------------------ */
 
 #define PREFIX "172.16.1.0/24"
+
+static void other_route_case(void)
+{
+	struct peer *peer, *single;
+
+	begin("a single-hop neighbor's route through a multihop neighbor");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	single = neighbor(EXTERNAL);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	starts(peer);
+	check("the neighbor dials", dials(peer) == 1);
+	session_up(peer);
+	session_up(single);
+	route(single, PREFIX, NEIGHBOR, 1);
+	check("the route needs a connected next hop", path_is(PREFIX, false));
+	check("the neighbor lost no next hop", told_of(peer, false) == 0);
+	end();
+}
+
+static void other_start_case(void)
+{
+	struct peer *peer, *single;
+
+	begin("a multihop neighbor starts beside a single-hop neighbor's route");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	single = neighbor(EXTERNAL);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	session_up(single);
+	route(single, PREFIX, NEIGHBOR, 1);
+	check("the route needs a connected next hop", path_is(PREFIX, false));
+	starts(peer);
+	check("the neighbor dials", dials(peer) == 1);
+	check("the route still needs a connected next hop", path_is(PREFIX, false));
+	end();
+}
+
+static void internal_route_case(void)
+{
+	struct peer *peer, *internal;
+
+	begin("an internal route through a single-hop neighbor");
+	fixture("");
+	peer = neighbor(NEIGHBOR);
+	internal = neighbor(INTERNAL);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	starts(peer);
+	check("the neighbor waits for a connected route", dials(peer) == 0);
+	session_up(internal);
+	route(internal, PREFIX, NEIGHBOR, 1);
+	check("the route takes any next hop that resolves", path_is(PREFIX, true));
+	events_run();
+	check("the neighbor still waits", dials(peer) == 0);
+	end();
+}
 
 static void copy_case(void)
 {
@@ -1496,6 +1559,9 @@ int main(void)
 	bgp_zclient->sock = sv[0];
 	vrf_get(RED_ID, "RED");
 
+	other_route_case();
+	other_start_case();
+	internal_route_case();
 	copy_case();
 	unchecked_case();
 	instance_check_case();

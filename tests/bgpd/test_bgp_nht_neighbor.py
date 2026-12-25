@@ -11,6 +11,9 @@ class TestBgpNhtNeighbor(frrtest.TestMultiOut):
 
 # the cases of test_bgp_nht_neighbor.c, in the order it runs them
 CASES = [
+    "a single-hop neighbor's route through a multihop neighbor",
+    "a multihop neighbor starts beside a single-hop neighbor's route",
+    "an internal route through a single-hop neighbor",
     "a VPN copy and its source, a single-hop neighbor's route",
     "the connected check ends for a neighbor on a connected route",
     "the instance's connected check ends while a neighbor waits",
