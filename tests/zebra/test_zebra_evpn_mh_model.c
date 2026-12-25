@@ -98,7 +98,7 @@ static bool same_match(const struct zebra_tc_content *a, const struct zebra_tc_c
 {
 	return a->match == b->match && a->match != ZEBRA_TC_MATCH_OTHER &&
 	       addr_same(&a->tunnel_src, &b->tunnel_src) && a->vid == b->vid &&
-	       a->vlan_ethtype == b->vlan_ethtype && !memcmp(&a->mac, &b->mac, sizeof(a->mac));
+	       !memcmp(&a->mac, &b->mac, sizeof(a->mac));
 }
 
 static int hook_refuses(const struct mdl_hooks *h, enum tc_filter_parent parent)
@@ -307,7 +307,7 @@ static const struct {
 	[MDL_PEER_MARKER] = { INGRESS, 0, 18, 0x60010000, 1, ZEBRA_TC_KIND_FLOWER },
 	[MDL_JUMP] = { EGRESS, 0, 20, 0x60030001, 0, ZEBRA_TC_KIND_FLOWER },
 	[MDL_BIAS_DROP] = { EGRESS, CHAIN_DROPS, 20, 0x80000000, 0x01000000, ZEBRA_TC_KIND_FW },
-	[MDL_NON_DF_DROP] = { EGRESS, CHAIN_DROPS, 21, 0x80000000, 0, ZEBRA_TC_KIND_FW },
+	[MDL_NON_DF_DROP] = { EGRESS, CHAIN_DROPS, 23, 0x80000000, 0, ZEBRA_TC_KIND_FW },
 	[MDL_CLEAR_IN] = { INGRESS, 0, 22, 0x60040001, 0, ZEBRA_TC_KIND_FLOWER },
 	[MDL_CLEAR_OUT] = { EGRESS, 0, 22, 0x60040001, 0, ZEBRA_TC_KIND_FLOWER },
 };
@@ -636,6 +636,8 @@ static void walk_chain(const struct mdl_hooks *h, enum tc_filter_parent parent, 
 			break;
 		case ZEBRA_TC_ACT_DROP:
 			fate->dropped = true;
+			return;
+		case ZEBRA_TC_ACT_PASS:
 			return;
 		case ZEBRA_TC_ACT_JUMP:
 			/* nothing behind the chain: a frame it does not take passes */

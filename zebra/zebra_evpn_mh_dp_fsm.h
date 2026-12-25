@@ -18,6 +18,7 @@
 #include "lib/prefix.h"
 #include "lib/vxlan.h"
 
+#include "zebra/zebra_evpn_mh_rows.h"
 #include "zebra/zebra_tc_ident.h"
 
 #ifdef __cplusplus
@@ -129,7 +130,8 @@ extern bool zevpn_es_port_step(struct zevpn_es_port *told, const struct zevpn_ro
  *   Each answer: the evidence event LOOK, then the loop event LOOKED.
  *   zevpn_dp_loop_step() says DECIDE: zevpn_dp_index_step(),
  *   zevpn_dp_decide(), the evidence event PUT for each put, the loop event
- *   DECIDED, then the writes of the plan. Each answer: the loop event WRITTEN.
+ *   DECIDED, then zevpn_dp_sending_next() until it has nothing more: what it
+ *   says goes out. Each answer: the loop event WRITTEN, once for each write.
  *
  * Times are monotonic and in microseconds, 0 is none. Arrays of devices are
  * sorted by ifindex, each device once.
@@ -160,6 +162,18 @@ struct zevpn_dp_dev {
 	ifindex_t bridge;
 };
 
+/* The VLANs of a segment's port, as in struct zevpn_rows_facts. */
+struct zevpn_dp_vlans {
+	/* the VLANs whose EVI has the answer "forwarder", and those with an EVI */
+	struct zebra_tc_vlans answers;
+	struct zebra_tc_vlans evis;
+	/* what the kernel said of the port. An all-active one without an EVI needs none of it */
+	bool port_seen;
+	enum zevpn_rows_doubt doubt;
+	vlanid_t pvid;
+	struct zebra_tc_vlans untagged;
+};
+
 /* A segment of this node. */
 struct zevpn_dp_es {
 	/* the interface that holds it */
@@ -169,6 +183,13 @@ struct zevpn_dp_es {
 	struct zevpn_role_answer role;
 	/* another node of the segment is known by its ES route */
 	bool peer_routed;
+	/*
+	 * Each VLAN of the port is closed both ways unless it is opened, in a
+	 * bridge or not. The frames of the other nodes are not told apart then.
+	 * Else the segment is all-active.
+	 */
+	bool closed;
+	struct zevpn_dp_vlans vlans;
 	/*
 	 * Counts each change of what a verdict of this segment stands on: role,
 	 * reason, peers, port, bridge, and the VXLAN devices there with their
@@ -217,6 +238,8 @@ struct zevpn_dp_evidence_dev {
 	bool old_drop;
 	/* the same of a drop of what a peer sent: the node had a peer then */
 	bool old_bias_drop;
+	/* the same of a row that only a port has whose VLANs are closed */
+	bool old_closed;
 
 	/* write the mark's byte */
 	bool mark;
@@ -351,12 +374,16 @@ enum zevpn_dp_op {
 	ZEVPN_DP_DELETE,
 	/* own is all zeros */
 	ZEVPN_DP_CLSACT,
+	/* the accepts of a device, one write for all. own is all zeros */
+	ZEVPN_DP_VLANS,
 };
 
 struct zevpn_dp_write {
 	ifindex_t ifindex;
 	enum zevpn_dp_op op;
 	struct zebra_tc_own own;
+	/* VLANS: a darr by enum zebra_tc_vlan_place, only in a plan. Else NULL */
+	struct zebra_tc_vlans_write *vlans;
 };
 
 /* What is written behind a pass. */
@@ -389,6 +416,59 @@ struct zevpn_dp_tried_for {
 	/* the changes of the segment whose port the device is */
 	uint64_t es_changes;
 };
+
+/* What a write was decided from: its device, and the segments there. */
+struct zevpn_dp_stand {
+	struct zevpn_dp_tried_for dev;
+	/* the segment whose port it is, those of the bridge it serves: how many, the newest change */
+	unsigned int es_count;
+	uint64_t es_newest;
+};
+
+/*
+ * A plan on its way out, in its order. Its accepts go in parts, each behind the
+ * answer to the one before it, and what comes behind them in the plan waits. A
+ * write that opens is not sent any more when what it was decided from changed.
+ */
+struct zevpn_dp_sending {
+	struct zevpn_dp_plan plan;
+	/* a darr as plan.writes */
+	struct zevpn_dp_stand *stands;
+	unsigned int at;
+	/* of the accepts at `at': a part is out, and the first error */
+	bool out;
+	int error;
+};
+
+enum zevpn_dp_send {
+	/* an answer comes first, or nothing is left */
+	ZEVPN_DP_SEND_NONE,
+	/* the write, as it is */
+	ZEVPN_DP_SEND_WRITE,
+	/* the sets, for the device of the write */
+	ZEVPN_DP_SEND_PART,
+	/* nothing (more) of the write: error is the answer to it */
+	ZEVPN_DP_SEND_DONE,
+};
+
+struct zevpn_dp_send_next {
+	enum zevpn_dp_send what;
+	/* without its sets */
+	struct zevpn_dp_write write;
+	struct zebra_tc_vlans_write part[ZEBRA_TC_VLANS_PLACES];
+	int error;
+};
+
+/* The sending is empty, or its plan is done. It takes *plan over. */
+extern void zevpn_dp_sending_begin(struct zevpn_dp_sending *sending, struct zevpn_dp_plan *plan,
+				   const struct zevpn_dp_facts *facts);
+/* Asked until it says NONE, and again behind the answer to a part. facts are those of now. */
+extern void zevpn_dp_sending_next(struct zevpn_dp_sending *sending,
+				  const struct zevpn_dp_facts *facts, unsigned int max,
+				  struct zevpn_dp_send_next *next);
+/* The part that is out has answered: 0 or an errno, ENODATA if it could not be queued. */
+extern void zevpn_dp_sending_answered(struct zevpn_dp_sending *sending, int error);
+extern void zevpn_dp_sending_fini(struct zevpn_dp_sending *sending);
 
 /* A device the loop has a wait or a count for. */
 struct zevpn_dp_loop_dev {
@@ -428,6 +508,8 @@ struct zevpn_dp_loop {
 	/* of the pass that runs, and of the last that ended */
 	int64_t began;
 	int64_t ended;
+	/* when the last of its looks and writes has answered */
+	int64_t done;
 	/* came since the last pass began */
 	bool changed;
 	bool bell;
@@ -451,11 +533,13 @@ struct zevpn_dp_loop {
 #define ZEVPN_DP_PERIOD 30000000
 /* the pause behind the begin of a pass (a change), or behind its end (a bell) */
 #define ZEVPN_DP_GAP 100000
+/* a pass waits as long as the one before took with its writes, up to here */
+#define ZEVPN_DP_PAUSE_MAX 250000
 /* the tries of a device before its writes are held, and the longest hold */
 #define ZEVPN_DP_FREE_TRIES 4
 #define ZEVPN_DP_HOLD_MAX   10000000
-/* the longest hold of a marker that has no clear */
-#define ZEVPN_DP_HOLD_MARKER 1000000
+/* the longest hold of a marker that has no clear, and of what closes a VLAN that is open */
+#define ZEVPN_DP_HOLD_SHORT 1000000
 /* without a write for so long a device is tried freely again */
 #define ZEVPN_DP_HOLD_FORGET 60000000
 /* what the start waits for has to hold for so long, and how long it waits */
@@ -535,6 +619,9 @@ enum zevpn_dp_todo {
 extern void zevpn_dp_loop_init(struct zevpn_dp_loop *loop, int64_t now);
 extern void zevpn_dp_loop_fini(struct zevpn_dp_loop *loop);
 
+/* Accepts of VLANs were written to the device, and what came of it is not settled. */
+extern bool zevpn_dp_accepts_sent(const struct zevpn_dp_loop *loop, ifindex_t ifindex);
+
 /* No look goes out while a write is, and no write while a look is. */
 extern enum zevpn_dp_todo zevpn_dp_loop_step(struct zevpn_dp_loop *loop,
 					     const struct zevpn_dp_loop_event *event,
@@ -577,8 +664,12 @@ enum zevpn_dp_reason_kind {
 	ZEVPN_DP_REASON_QDISCS,
 	/* not enforced: a filter nobody wants at pref on device stays: why */
 	ZEVPN_DP_REASON_STRAY,
+	/* unknown: the kernel does not tell the VLANs of the port */
+	ZEVPN_DP_REASON_VLANS_FAILED,
 	/* in progress: device is not known yet, had no look or was not there */
 	ZEVPN_DP_REASON_NOT_KNOWN,
+	/* in progress: the kernel is asked for the VLANs of the port */
+	ZEVPN_DP_REASON_VLANS_ASKED,
 	/* none: the port is in no bridge */
 	ZEVPN_DP_REASON_NOT_BRIDGED,
 	/* none: no VXLAN device in the bridge device */
@@ -635,12 +726,18 @@ enum zevpn_dp_why {
 	ZEVPN_DP_WHY_WAITS,
 	/* kept while a fact of the device is not known */
 	ZEVPN_DP_WHY_NOT_KNOWN,
+	/* kept while nothing that was seen stops what this one does: the VLAN stays closed */
+	ZEVPN_DP_WHY_STOPS,
 };
 
 struct zevpn_dp_reason {
 	enum zevpn_dp_reason_kind kind;
 	ifindex_t device;
 	uint16_t pref;
+	/* STRAY, MISSING: of this peer, or of this VLAN, if it is of one */
+	struct ipaddr peer;
+	bool has_vid;
+	vlanid_t vid;
 	unsigned int count;
 	int64_t since;
 	enum zevpn_dp_why why;
@@ -659,6 +756,35 @@ struct zevpn_dp_verdict {
 	int64_t seen_from;
 	int64_t seen_to;
 };
+
+/* A state lasts when so many passes in a row gave the same reason for it. */
+#define ZEVPN_DP_LASTING_PASSES 4
+/* The reasons, each with its device, that are known to have a line. */
+#define ZEVPN_DP_LASTING_SAID 8
+
+/* What the log says of the state of a segment's filters, a pass at a time. */
+struct zevpn_dp_lasting {
+	/* the reason of the last pass, and the passes in a row that had it */
+	enum zevpn_dp_reason_kind kind;
+	ifindex_t device;
+	unsigned int passes;
+	/* what has a line since the filters were in force. The next one takes the oldest's place */
+	struct {
+		enum zevpn_dp_reason_kind kind;
+		ifindex_t device;
+	} said[ZEVPN_DP_LASTING_SAID];
+	unsigned int said_count;
+};
+
+/* What lasted is over, or the segment is not on this node any more. */
+extern void zevpn_dp_lasting_over(struct zevpn_dp_lasting *lasting);
+
+/*
+ * The verdict of a pass that has ended. true: the filters are not in force, or
+ * nobody knows, it lasts, and no line has said so yet for this reason.
+ */
+extern bool zevpn_dp_lasting_step(struct zevpn_dp_lasting *lasting,
+				  const struct zevpn_dp_verdict *verdict, bool start_over);
 
 /*
  * Whether the filters of the segment es, one of the view's facts, are in force.

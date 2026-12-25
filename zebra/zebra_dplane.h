@@ -1269,7 +1269,12 @@ enum dplane_tc_own_ask {
 	DPLANE_TC_OWN_DELETE,
 	/* a clsact, where there is neither one nor a plain ingress qdisc */
 	DPLANE_TC_OWN_CLSACT,
+	/* accepts of single VLANs out and in, at most DPLANE_TC_OWN_ACCEPTS */
+	DPLANE_TC_OWN_VLANS,
 };
+
+/* Nobody reads the kernel's events while a request is worked on: some 13 ms with these. */
+#define DPLANE_TC_OWN_ACCEPTS 2000
 
 /*
  * The request and its answer. error: 0 or an errno. It is ENODATA from the
@@ -1284,10 +1289,14 @@ struct dplane_tc_own {
 	ifindex_t ifindex;
 	/* put, delete */
 	struct zebra_tc_own filter;
+	/* the accepts, by enum zebra_tc_vlan_place. Else NULL */
+	struct zebra_tc_vlans_write *vlans;
 
 	int error;
 	/* a look: whole if error is 0 */
 	struct zebra_tc_look look;
+	/* the accepts: error is the errno of the first that was not taken */
+	struct zebra_tc_vlans_result result;
 };
 
 /*
@@ -1300,6 +1309,10 @@ struct dplane_tc_own {
 struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifindex_t ifindex,
 					      const struct zebra_tc_own *filter, uint8_t tag_class,
 					      uint32_t tag_id);
+/* The same for the accepts of a port, by enum zebra_tc_vlan_place. */
+struct zebra_dplane_ctx *dplane_tagged_tc_vlans_ctx(ifindex_t ifindex,
+						    const struct zebra_tc_vlans_write vlans[],
+						    uint8_t tag_class, uint32_t tag_id);
 /* Request and answer of the context, which go with it. */
 struct dplane_tc_own *dplane_ctx_get_tc_own(struct zebra_dplane_ctx *ctx);
 

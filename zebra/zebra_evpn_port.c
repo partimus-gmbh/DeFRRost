@@ -14,6 +14,7 @@
 #include "lib/memory.h"
 
 #include "zebra/rib.h"
+#include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_pace.h"
 #include "zebra/zebra_evpn_port.h"
 
@@ -173,13 +174,15 @@ static enum zevpn_port_bad row_of(const struct entry *e, struct zevpn_port_row *
 		row->vni = e->tunnel_id;
 	}
 	row->state = state_of(e);
+	row->untagged = CHECK_FLAG(e->info.flags, BRIDGE_VLAN_INFO_UNTAGGED);
 	return ZEVPN_PORT_BAD_NONE;
 }
 
 /* The row goes on where the last one ends, and says the same */
 static bool row_joins(const struct zevpn_port_row *last, const struct zevpn_port_row *row)
 {
-	if (row->vlan != last->end + 1 || row->state != last->state)
+	if (row->vlan != last->end + 1 || row->state != last->state ||
+	    row->untagged != last->untagged)
 		return false;
 	if (!row->vni || !last->vni)
 		return row->vni == last->vni;
@@ -324,7 +327,7 @@ bool zevpn_port_facts_same(const struct zevpn_port_facts *a, const struct zevpn_
 		const struct zevpn_port_row *x = &a->rows[i], *y = &b->rows[i];
 
 		if (x->vlan != y->vlan || x->end != y->end || x->vni != y->vni ||
-		    x->state != y->state)
+		    x->state != y->state || x->untagged != y->untagged)
 			return false;
 	}
 	return true;
@@ -482,13 +485,23 @@ static void taken(struct zevpn_port_part *part, struct zevpn_port_event *event, 
 	}
 }
 
+/* The kernel answered, and nothing that can be read */
+static bool why_failed(enum zevpn_port_why why)
+{
+	return why == ZEVPN_PORT_WHY_UNREADABLE || why == ZEVPN_PORT_WHY_ERROR ||
+	       why == ZEVPN_PORT_WHY_NO_END;
+}
+
 static void not_taken(struct zevpn_port_part *part, const struct zevpn_port_verdict *verdict,
 		      int64_t sent, int64_t now, struct zevpn_port_out *out)
 {
 	if (!part->why)
 		part->doubt_since = now;
-	part->why = verdict->why;
-	part->error = verdict->error;
+	/* a question that did not reach the port takes back nothing it has said */
+	if (verdict->why != ZEVPN_PORT_WHY_NOT_READ || !why_failed(part->why)) {
+		part->why = verdict->why;
+		part->error = verdict->error;
+	}
 	if (verdict->why == ZEVPN_PORT_WHY_UNREADABLE) {
 		part->bad = verdict->bad;
 		out->tell_unreadable = !part->unreadable;
@@ -530,6 +543,32 @@ struct zevpn_port_out zevpn_port_step(struct zevpn_port_part *part, struct zevpn
 	part->rang = false;
 	part->rang_at = 0;
 	return out;
+}
+
+enum zevpn_rows_doubt zevpn_port_doubt(const struct zevpn_port_part *part)
+{
+	if (!part)
+		return ZEVPN_ROWS_DOUBT_ASKED;
+	if (why_failed(part->why))
+		return ZEVPN_ROWS_DOUBT_FAILED;
+	return part->seen && !part->why ? ZEVPN_ROWS_DOUBT_NONE : ZEVPN_ROWS_DOUBT_ASKED;
+}
+
+void zevpn_port_vlans(const struct zevpn_port_part *part, struct zevpn_dp_vlans *vlans)
+{
+	vlans->port_seen = part && part->seen;
+	vlans->doubt = zevpn_port_doubt(part);
+	vlans->pvid = 0;
+	memset(&vlans->untagged, 0, sizeof(vlans->untagged));
+	if (!vlans->port_seen)
+		return;
+	vlans->pvid = part->facts.pvid;
+	for (uint32_t i = 0; i < part->facts.count; i++) {
+		const struct zevpn_port_row *row = &part->facts.rows[i];
+
+		for (unsigned int vid = row->vlan; row->untagged && vid <= row->end; vid++)
+			zebra_tc_vlans_set(&vlans->untagged, vid);
+	}
 }
 
 bool zevpn_port_named(const struct zevpn_port_part *part, const struct zevpn_port_id *id)

@@ -1118,6 +1118,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 		break;
 	case DPLANE_OP_TC_OWN:
 		zebra_tc_look_fini(&ctx->u.tc_own->look);
+		XFREE(MTYPE_DP_TC_OWN, ctx->u.tc_own->vlans);
 		XFREE(MTYPE_DP_TC_OWN, ctx->u.tc_own);
 		break;
 	case DPLANE_OP_FDB_DEV_SET:
@@ -6573,15 +6574,14 @@ enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,
 				 false, 0, update_flags, 0);
 }
 
-struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifindex_t ifindex,
-					      const struct zebra_tc_own *filter, uint8_t tag_class,
+/* A request of so many messages, NULL for class 0. */
+static struct zebra_dplane_ctx *tagged_tc_ctx(enum dplane_tc_own_ask ask, ifindex_t ifindex,
+					      unsigned int messages, uint8_t tag_class,
 					      uint32_t tag_id)
 {
-	const bool write = ask == DPLANE_TC_OWN_PUT || ask == DPLANE_TC_OWN_DELETE;
 	struct zebra_dplane_ctx *ctx;
 	struct dplane_tc_own *own;
 
-	assert(write == !!filter);
 	if (tag_class == 0)
 		return NULL;
 
@@ -6590,17 +6590,50 @@ struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifinde
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_tag_class = tag_class;
 	ctx->zd_tag_id = tag_id;
-	/* a look asks for the qdisc, for the filters of two hooks and for the qdisc again */
-	dplane_ctx_ns_init_requests(ctx, zebra_ns_get(),
-				    ask == DPLANE_TC_OWN_LOOK ? 2 + 2 * NETLINK_TABLE_TRIES : 1);
+	dplane_ctx_ns_init_requests(ctx, zebra_ns_get(), messages);
 
 	own = XCALLOC(MTYPE_DP_TC_OWN, sizeof(*own));
 	own->ask = ask;
 	own->ifindex = ifindex;
 	own->error = ENODATA;
-	if (filter)
-		own->filter = *filter;
 	ctx->u.tc_own = own;
+	return ctx;
+}
+
+struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifindex_t ifindex,
+					      const struct zebra_tc_own *filter, uint8_t tag_class,
+					      uint32_t tag_id)
+{
+	const bool write = ask == DPLANE_TC_OWN_PUT || ask == DPLANE_TC_OWN_DELETE;
+	struct zebra_dplane_ctx *ctx;
+
+	assert(write == !!filter && ask != DPLANE_TC_OWN_VLANS);
+	/* a look asks for the qdisc, for the filters of two hooks and for the qdisc again */
+	ctx = tagged_tc_ctx(ask, ifindex,
+			    ask == DPLANE_TC_OWN_LOOK ? 2 + 2 * NETLINK_TABLE_TRIES : 1, tag_class,
+			    tag_id);
+	if (ctx && filter)
+		ctx->u.tc_own->filter = *filter;
+	return ctx;
+}
+
+struct zebra_dplane_ctx *dplane_tagged_tc_vlans_ctx(ifindex_t ifindex,
+						    const struct zebra_tc_vlans_write vlans[],
+						    uint8_t tag_class, uint32_t tag_id)
+{
+	const size_t size = ZEBRA_TC_VLANS_PLACES * sizeof(vlans[0]);
+	unsigned int count = zebra_tc_vlans_count(vlans);
+	struct zebra_dplane_ctx *ctx;
+
+	assert(count && count <= DPLANE_TC_OWN_ACCEPTS);
+	ctx = tagged_tc_ctx(DPLANE_TC_OWN_VLANS, ifindex, count, tag_class, tag_id);
+	if (!ctx)
+		return NULL;
+	ctx->u.tc_own->vlans = XCALLOC(MTYPE_DP_TC_OWN, size);
+	memcpy(ctx->u.tc_own->vlans, vlans, size);
+	/* so it stays if the kernel is not asked */
+	ctx->u.tc_own->result.unsent = count;
+	ctx->u.tc_own->result.lost_error = ENODATA;
 	return ctx;
 }
 
