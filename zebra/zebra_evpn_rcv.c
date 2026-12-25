@@ -279,6 +279,18 @@ static void zebra_evpn_rcv_route_apply(struct zebra_evpn *zevpn, struct zebra_ev
 		zebra_evpn_rcv_route_install(zevpn, r);
 }
 
+void zebra_evpn_rcv_mac_in_force(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				 bool remote_alone)
+{
+	struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_route_find(zevpn, mac, NULL);
+
+	if (!r || !zserv_session_is_open(r->session))
+		return;
+	if (remote_alone && zebra_evpn_rcv_outcome(zevpn, r) != ZEBRA_EVPN_RCV_REMOTE)
+		return;
+	zebra_evpn_rcv_route_apply(zevpn, r, NULL);
+}
+
 /*
  * A peer's route with I for ip replaces the kept one with I and another
  * MAC, see zebra_evpn_rcv.h. The next warning after a quiet interval

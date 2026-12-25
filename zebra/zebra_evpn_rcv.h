@@ -232,6 +232,16 @@ extern void zebra_evpn_rcv_remote_del(struct zebra_evpn *zevpn, const struct eth
 				      uint32_t session);
 
 /*
+ * What the MAC-only route kept for mac stood behind has ended, a host here or
+ * the hold of a peer: it goes in now. It is bgpd's word as long as it is kept,
+ * and the session that said it is open: what a bgpd before said stays where it
+ * is, but nothing new is made of it. remote_alone: not a route of a peer of a
+ * segment here, bgpd says those again when the segment changes.
+ */
+extern void zebra_evpn_rcv_mac_in_force(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+					bool remote_alone);
+
+/*
  * This node took or gave up mac (ip NULL) or ip (mac NULL): take out the
  * routes kept it refuses now, install those it does not refuse any more.
  */
