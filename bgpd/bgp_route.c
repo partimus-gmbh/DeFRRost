@@ -4912,8 +4912,8 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
  * Whether a wait of bgp, that of the EVPN instance for EVPN above all, can
  * still open: bgp restarts as a graceful restarter (bgp_gr_restarter()) and a
  * peer that comes up still enters its selection deferral, which opens the wait
- * (bgp_gr_select_deferral_applicable(): its startup or a graceful restart of
- * bgpd runs and a family has not ended its deferral). A wait that did not open
+ * (bgp_gr_select_deferral_applicable(): the window of its restart is open and a
+ * family has not ended its deferral). A wait that did not open
  * by the time every family ended its deferral never opens: also not for an
  * instance that became a restarter after that, in the same startup window.
  */
@@ -4963,7 +4963,7 @@ bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi)
 /* The load of the configuration has ended: what waits has opened its wait. */
 static bool bgp_gr_loaded(void)
 {
-	return CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED) && !bgp_config_inprocess();
+	return CHECK_FLAG(bm->flags, BM_FLAG_LOAD_OVER) && !bgp_config_inprocess();
 }
 
 /*
@@ -5121,7 +5121,6 @@ bool bgp_gr_wait_open(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_opene
 		gr_info->route_sync = false;
 		gr_info->route_sync_tier2 = false;
 		gr_info->af_enabled = true;
-		bgp->gr_route_sync_pending = true;
 		bgp_gr_words_open(bgp, afi, safi);
 		if (!neighbors)
 			return true;
@@ -5162,34 +5161,48 @@ void bgp_gr_peerless_start(struct bgp *bgp)
 			bgp_do_deferred_path_selection(bgp, afi, safi);
 }
 
+bool bgp_gr_tables_open(const struct bgp *bgp)
+{
+	afi_t afi;
+	safi_t safi;
+
+	/* its timers are cancelled, nothing ends a wait of it any more */
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return false;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		if (bgp_gr_table_open(bgp, afi, safi))
+			return true;
+	return false;
+}
+
 /*
- * The restart of bgpd ends when no instance has a table left that waits. What it
- * held back from the neighbors goes now, whatever instance was the last one.
- *
- * This says that every table is selected, not that every word is given, and it
- * has to come before the words: the updates of the VPN and of L2VPN EVPN wait
- * for it (bgp_updates_held()), and End-of-RIB goes behind them. Until its word
+ * What the restart of bgpd held back from the neighbors goes when it ends, in
+ * all instances: the updates of the VPN and of L2VPN EVPN wait for that
+ * (bgp_updates_held()). It says that every table is selected, not that every
+ * word is given, so the look at the words comes behind this one. Until its word
  * is given bgp_gr_end_of_rib_may_go() holds the End-of-RIB of a table back.
  */
-static void bgp_gr_restart_check(void)
+bool bgp_gr_restart_look(void)
 {
 	struct listnode *node, *nnode;
+	bool open = false;
 	struct bgp *bgp;
 
 	if (!bgp_in_graceful_restart())
-		return;
+		return false;
 
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-		if (bgp->gr_route_sync_pending)
-			return;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		open |= bgp_gr_tables_open(bgp);
+	if (!bgp_gr_restart_over(bgp_gr_load_over(), open))
+		return true;
 
 	SET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
 	bm->gr_completion_time = monotime(NULL);
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
 		bgp_send_delayed_eor(bgp);
-	/* no wait opens by the restart any more */
-	bgp_gr_words_ask();
+	return false;
 }
 
 /* The one place where a table completes: zebra and the neighbors hear of it. */
@@ -5202,6 +5215,8 @@ static void bgp_gr_table_completes(struct bgp *bgp, afi_t afi, safi_t safi)
 	/* the neighbors have waited for the installations as well */
 	if (gr_info->fib_install_over)
 		bgp_gr_words_install_over(bgp, afi, safi);
+	/* it can be the last one that the restart of bgpd waits for */
+	bgp_gr_words_ask();
 }
 
 /*
@@ -5214,7 +5229,6 @@ static bool bgp_gr_table_step(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
 	enum bgp_gr_table_hold hold;
-	bool route_sync_pending = false;
 
 	/* a timer ends with its tier: while it runs a route that comes is deferred */
 	if (gr_info->select_defer_over)
@@ -5225,7 +5239,7 @@ static bool bgp_gr_table_step(struct bgp *bgp, afi_t afi, safi_t safi)
 	    !gr_info->select_defer_over_tier2) {
 		const struct bgp_gr_awaited left = bgp_gr_awaited(bgp, afi, safi);
 
-		if (bgp_gr_wait_end(true, &left) == BGP_GR_WAIT_GOES_ON)
+		if (gr_info->af_enabled && bgp_gr_wait_end(true, &left) == BGP_GR_WAIT_GOES_ON)
 			bgp_start_tier2_deferral_timer(bgp, afi, safi);
 		else
 			gr_info->select_defer_over_tier2 = true;
@@ -5252,24 +5266,8 @@ static bool bgp_gr_table_step(struct bgp *bgp, afi_t afi, safi_t safi)
 	bgp->gr_info[afi][safi].route_sync = true;
 	/* the updates of the table may go */
 	bgp_send_delayed_eor(bgp);
-	/*
-	 * If this instance is all done,
-	 * check for GR completion overall
-	 */
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (bgp->gr_info[afi][safi].af_enabled &&
-		    !bgp->gr_info[afi][safi].route_sync_tier2) {
-			route_sync_pending = true;
-			break;
-		}
-	}
-
-	if (!route_sync_pending) {
-		bgp->gr_route_sync_pending = false;
-		/* Set bgp master GR COMPLETE flag */
+	if (!bgp_gr_tables_open(bgp))
 		frrtrace(3, frr_bgp, gr_update_complete, bgp->name_pretty, afi, safi);
-		bgp_gr_restart_check();
-	}
 
 	return hold == BGP_GR_HOLD_NONE;
 }
@@ -5401,7 +5399,7 @@ void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest)
 	bgp_gr_words_installed(bgp, afi, safi);
 	if (event_is_scheduled(bgp->gr_info[afi][safi].t_fib_install) ||
 	    (bgp->gr_info[afi][safi].select_defer_over && !bgp->gr_info[afi][safi].gr_deferred &&
-	     bgp->gr_route_sync_pending)) {
+	     bgp_gr_table_open(bgp, afi, safi))) {
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 			zlog_debug("%s: Triggering GR deferral completion from FIB notification for %s",
 				   bgp->name_pretty, get_afi_safi_str(afi, safi, false));

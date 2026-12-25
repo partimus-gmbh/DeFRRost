@@ -208,6 +208,8 @@ void bgp_gr_peer_expect(struct peer *peer);
 void bgp_gr_peer_expect_family(struct peer *peer, afi_t afi, safi_t safi);
 struct bgp_gr_awaited bgp_gr_awaited(const struct bgp *bgp, afi_t afi, safi_t safi);
 void bgp_gr_start_all_deferral_timers(struct bgp *bgp);
+/* bgp_gr_window_open() of bgp as it is now. */
+bool bgp_gr_window(const struct bgp *bgp);
 bool bgp_gr_select_deferral_applicable(struct bgp *bgp);
 extern bool bgp_rpki_cache_connected(struct bgp *bgp);
 #endif /* _QUAGGA_BGP_FSM_H */

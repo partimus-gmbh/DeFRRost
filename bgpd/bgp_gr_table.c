@@ -24,6 +24,16 @@ bool bgp_gr_vrf_keeps_nothing(const struct bgp_gr_vrf_facts *facts)
 	       !facts->terminating;
 }
 
+bool bgp_gr_window_open(const struct bgp_gr_window *window)
+{
+	return window->startup || window->loading || window->neighbors_awaited;
+}
+
+bool bgp_gr_restart_over(bool load_over, bool table_open)
+{
+	return load_over && !table_open;
+}
+
 bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait)
 {
 	switch (opener) {
@@ -34,7 +44,8 @@ bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait
 	case BGP_GR_OPENER_EVPN_WAIT:
 		return !wait->opened && !wait->own_wait_to_come;
 	case BGP_GR_OPENER_SECOND_TIER:
-		return !wait->second_tier_over && !wait->second_timer_runs && !wait->complete;
+		return wait->opened && !wait->second_tier_over && !wait->second_timer_runs &&
+		       !wait->complete;
 	case BGP_GR_OPENER_EVPN_ROLE:
 		return !wait->opened && wait->can_open && !wait->first_timer_runs;
 	case BGP_GR_OPENER_EVPN_MOVE:

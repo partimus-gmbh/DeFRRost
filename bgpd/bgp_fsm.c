@@ -1537,7 +1537,7 @@ static void bgp_advertisement_delay_begin(struct bgp *bgp)
  *
  * The peer that triggered this belongs to one instance, but the timer is
  * started for all of them, so graceful-restart has to be checked per instance
- * here.  gr_route_sync_pending is true only while that instance is actually
+ * here.  bgp_gr_tables_open() is true only while that instance is actually
  * retaining routes for a graceful restart, which is what advertisement-delay
  * has to stay out of the way of.
  */
@@ -1550,7 +1550,7 @@ static void bgp_peer_established_handle_all_vrfs(void)
 		if (!bgp_advertisement_delay_configured(bgp))
 			continue;
 
-		if (bgp->gr_route_sync_pending)
+		if (bgp_gr_tables_open(bgp))
 			continue;
 
 		if (bgp_advertisement_delay_applicable(bgp) && !bgp->advertisement_delay_started)
@@ -1705,6 +1705,7 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
 	const bool first_over = gr_info->select_defer_over;
 	struct bgp_gr_awaited awaited;
+	enum bgp_gr_wait_end end;
 
 	/* the wait has ended already */
 	if (first_over && !BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi))
@@ -1717,7 +1718,14 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 	frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 1);
 
 	awaited = bgp_gr_awaited(bgp, afi, safi);
-	switch (bgp_gr_wait_end(first_over, &awaited)) {
+	end = bgp_gr_wait_end(first_over, &awaited);
+	/*
+	 * A table without a wait has no tiers. With a neighbor left to wait for it
+	 * does not end either: the load or that neighbor can still open its wait.
+	 */
+	if (end == BGP_GR_FIRST_TIER_ENDS && !gr_info->af_enabled)
+		return;
+	switch (end) {
 	case BGP_GR_WAIT_GOES_ON:
 		return;
 	case BGP_GR_FIRST_TIER_ENDS:
@@ -1750,6 +1758,30 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 	bgp_do_deferred_path_selection(bgp, afi, safi);
 }
 
+/* Whether the wait of a table is open, also between the end of its first tier and the second. */
+static bool bgp_gr_waits(const struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	const struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+
+	return BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi) ||
+	       (gr_info->af_enabled && !gr_info->select_defer_over_tier2);
+}
+
+bool bgp_gr_window(const struct bgp *bgp)
+{
+	struct bgp_gr_window window = { .startup = event_is_scheduled(bgp->t_startup) };
+	afi_t afi;
+	safi_t safi;
+
+	if (bgp_in_graceful_restart()) {
+		window.loading = !bgp_gr_load_over();
+		FOREACH_AFI_SAFI_GR (afi, safi)
+			window.neighbors_awaited |= bgp_gr_waits(bgp, afi, safi);
+	}
+
+	return bgp_gr_window_open(&window);
+}
+
 /* Every table of bgp whose wait is open looks for whom it still waits. */
 void bgp_gr_waits_ask(struct bgp *bgp)
 {
@@ -1770,18 +1802,8 @@ void bgp_gr_end_of_rib_received(struct peer *peer, afi_t afi, safi_t safi)
 	if (!bgp_gr_supported_for_afi_safi(afi, safi))
 		return;
 	/* a table without a wait has none to end outside of a restart */
-	if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi) ||
-	    event_is_scheduled(bgp->t_startup) || bgp_in_graceful_restart())
+	if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi) || bgp_gr_window(bgp))
 		bgp_gr_check_path_select(bgp, afi, safi);
-}
-
-/* Whether the wait of a table is open, also between the end of its first tier and the second. */
-static bool bgp_gr_waits(const struct bgp *bgp, afi_t afi, safi_t safi)
-{
-	const struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
-
-	return BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi) ||
-	       (gr_info->af_enabled && !gr_info->select_defer_over_tier2);
 }
 
 /* A new session is the one that brings End-of-RIB of the family, if one is waited for. */
@@ -1888,7 +1910,7 @@ static void bgp_gr_process_peer_up_ignore(struct bgp *bgp, struct peer *peer, bo
 
 static void bgp_gr_process_peer_up_include(struct bgp *bgp, struct peer *peer, bool may_open)
 {
-	const bool window = event_is_scheduled(bgp->t_startup) || bgp_in_graceful_restart();
+	const bool window = bgp_gr_window(bgp);
 	afi_t afi;
 	safi_t safi;
 
@@ -1972,9 +1994,9 @@ static void bgp_gr_session_up(struct peer *peer, bool may_open)
 }
 
 /*
- * Whether a peer of bgp that comes up enters the selection deferral of its
- * startup or of a graceful restart of bgpd (bgp_gr_session_up()), which is where
- * a table opens its wait: that window runs and a family has not ended its
+ * Whether a peer of bgp that comes up enters the selection deferral of the
+ * restart of bgp (bgp_gr_session_up()), which is where a table opens its wait:
+ * the window for that is open (bgp_gr_window()) and a family has not ended its
  * deferral. Once every family ended it no peer opens a wait any more,
  * until a new cycle starts.
  */
@@ -1983,7 +2005,7 @@ bool bgp_gr_select_deferral_applicable(struct bgp *bgp)
 	afi_t afi;
 	safi_t safi;
 
-	if (!event_is_scheduled(bgp->t_startup) && !bgp_in_graceful_restart())
+	if (!bgp_gr_window(bgp))
 		return false;
 
 	FOREACH_AFI_SAFI_GR (afi, safi) {
