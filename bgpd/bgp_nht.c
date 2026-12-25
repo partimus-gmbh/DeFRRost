@@ -739,10 +739,12 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		bnc = bnc_new(tree, &p, srte_color, ifindex, evpn_gwip);
 		bnc->afi = afi;
 		bnc->bgp = bgp_nexthop;
+		/* made for networks alone, whose prefix has to be there itself */
+		if (is_bgp_static_route)
+			SET_FLAG(bnc->flags, BGP_STATIC_ROUTE | BGP_STATIC_ROUTE_EXACT_MATCH);
 		if (BGP_DEBUG(nht, NHT))
-			zlog_debug("Allocated bnc %pFX(%d)(%u)(%s) peer %p",
-				   &bnc->prefix, bnc->ifindex_ipv6_ll,
-				   bnc->srte_color, bnc->bgp->name_pretty,
+			zlog_debug("Allocated bnc %pFX(%d)(%u)(%s) peer %p", &bnc->prefix,
+				   bnc->ifindex_ipv6_ll, bnc->srte_color, bnc->bgp->name_pretty,
 				   peer);
 	} else {
 		if (BGP_DEBUG(nht, NHT))
@@ -752,22 +754,6 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 				   LIST_FIRST(&bnc->peers), &bnc->resolved_prefix);
 	}
 
-	if (is_bgp_static_route && !CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE)) {
-		SET_FLAG(bnc->flags, BGP_STATIC_ROUTE);
-
-		/* If we're toggling the type, re-register */
-		if ((CHECK_FLAG(bgp_route->flags, BGP_FLAG_IMPORT_CHECK))
-		    && !CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE_EXACT_MATCH)) {
-			SET_FLAG(bnc->flags, BGP_STATIC_ROUTE_EXACT_MATCH);
-			bgp_nht_entry_question_changed(bnc);
-		} else if ((!CHECK_FLAG(bgp_route->flags,
-					BGP_FLAG_IMPORT_CHECK))
-			   && CHECK_FLAG(bnc->flags,
-					 BGP_STATIC_ROUTE_EXACT_MATCH)) {
-			UNSET_FLAG(bnc->flags, BGP_STATIC_ROUTE_EXACT_MATCH);
-			bgp_nht_entry_question_changed(bnc);
-		}
-	}
 	/* When nexthop is already known, but now requires 'connected'
 	 * resolution,
 	 * re-register it. The reverse scenario where the nexthop currently
@@ -780,7 +766,7 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 	 * connected route. The need is that of the holders, the entry carries
 	 * the strictest one.
 	 */
-	else if (connected && !CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED)) {
+	if (connected && !CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED)) {
 		SET_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED);
 		bgp_nht_entry_question_changed(bnc);
 	} else if (peer && !connected && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED) &&
