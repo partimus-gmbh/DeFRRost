@@ -431,8 +431,7 @@ static void receive(const struct route *r)
 	      bgp_attr_parse(from->connection, &attr, stream_get_endp(s), &update, &withdraw,
 			     false) == BGP_ATTR_PARSE_PROCEED);
 	given("the EVPN NLRI of an UPDATE parses",
-	      update.length &&
-		      bgp_nlri_parse_evpn(from, &attr, &update, false) == BGP_NLRI_PARSE_OK);
+	      update.length && bgp_nlri_parse(from, &attr, &update, false) == BGP_NLRI_PARSE_OK);
 	bgp_attr_unintern_sub(&attr);
 }
 
@@ -446,7 +445,7 @@ static void withdraw(const struct route *r)
 	nlri.nlri = STREAM_DATA(s);
 	nlri.length = stream_get_endp(s);
 	given("the EVPN NLRI of a withdrawal parses",
-	      bgp_nlri_parse_evpn(from, NULL, &nlri, true) == BGP_NLRI_PARSE_OK);
+	      bgp_nlri_parse(from, NULL, &nlri, true) == BGP_NLRI_PARSE_OK);
 }
 
 /* The tables. */

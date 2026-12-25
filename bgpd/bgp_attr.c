@@ -1262,9 +1262,10 @@ struct attr_extra *bgp_attr_extra_dup(const struct attr_extra *src)
 	return dup;
 }
 
-static bool bgp_attr_owns_extra(const struct attr *attr)
+/* Whether attr is the caller's working copy, which gives its extra to the interned attributes */
+static bool bgp_attr_gives_extra(const struct attr *attr)
 {
-	return attr->extra && !attr->refcnt && attr->attr_intern_reuse.parsed_attr != attr;
+	return attr->extra && !attr->refcnt && !(attr->section && attr->section->parsed == attr);
 }
 
 void bgp_attr_extra_discard(struct attr *attr)
@@ -1282,8 +1283,7 @@ void bgp_attr_dup_into(struct attr *to, const struct attr *from)
 
 	*to = *from;
 	to->refcnt = 0;
-
-	memset(&to->attr_intern_reuse, 0, sizeof(to->attr_intern_reuse));
+	to->section = NULL;
 
 	if (to->extra)
 		to->extra = bgp_attr_extra_dup(to->extra);
@@ -1552,31 +1552,26 @@ static void *bgp_attr_hash_alloc(void *p)
 
 	attr = XMALLOC(MTYPE_ATTR, sizeof(struct attr));
 	*attr = *val;
-	memset(&attr->attr_intern_reuse, 0, sizeof(attr->attr_intern_reuse));
+	attr->section = NULL;
 	if (val->extra) {
-		if (bgp_attr_owns_extra(val))
+		if (bgp_attr_gives_extra(val))
 			val->extra = NULL;
 		else
 			attr->extra = bgp_attr_extra_dup(val->extra);
-	}
-	if (val->encap_subtlvs) {
-		val->encap_subtlvs = NULL;
 	}
 
 	attr->refcnt = 0;
 	return attr;
 }
 
-/* Internet argument attribute. */
-struct attr *bgp_attr_intern(struct attr *attr)
+/* One reference more on each counted part of attr, which is interned if it is not yet */
+static void bgp_attr_intern_sub(struct attr *attr)
 {
-	struct attr *find;
 	struct ecommunity *ecomm = NULL;
 	struct ecommunity *ipv6_ecomm = NULL;
 	struct lcommunity *lcomm = NULL;
 	struct community *comm = NULL;
 	struct bgp_route_evpn *bre = NULL;
-	struct attr *reuse_anchor = attr->attr_intern_reuse.parsed_attr;
 
 	/* Intern referenced structure. */
 	if (attr->aspath) {
@@ -1711,6 +1706,15 @@ struct attr *bgp_attr_intern(struct attr *attr)
 		else
 			bgp_attr_get_ls_attr(attr)->refcnt++;
 	}
+}
+
+/* Internet argument attribute. */
+struct attr *bgp_attr_intern(struct attr *attr)
+{
+	struct bgp_attr_section *section = attr->section;
+	struct attr *find;
+
+	bgp_attr_intern_sub(attr);
 
 	/* At this point, attr only contains intern'd pointers.  that means
 	 * if we find it in attrhash, it has all the same pointers and we
@@ -1718,31 +1722,23 @@ struct attr *bgp_attr_intern(struct attr *attr)
 	 * If we don't find it, we need to allocate a one because in all
 	 * cases this returns a new reference to a hashed attr, but the input
 	 * wasn't on hash.
-	 * Also, we are trying to avoid duplicate attr interning by cache
-	 * and reusing the already interned attr.
-	 * It is upto the caller to set the parsed_attr to make use of this code.
-	 * If the incoming attr equals the original parsed attr, reuse the
-	 * cached attr. Otherwise, do new intern and populate the cache.
+	 * Most routes of an UPDATE keep its attributes: those the section
+	 * holds are compared first, which saves the hash and the lookup.
 	 */
-	if (reuse_anchor && reuse_anchor->attr_intern_reuse.valid &&
-	    reuse_anchor->attr_intern_reuse.parsed_attr &&
-	    reuse_anchor->attr_intern_reuse.parsed_attr ==
-		    reuse_anchor && /* self-anchored by caller */
-	    attrhash_cmp(attr, reuse_anchor->attr_intern_reuse.parsed_attr)) {
-		find = reuse_anchor->attr_intern_reuse.interned;
-		find->refcnt++;
-	} else {
+	if (section && section->interned && attrhash_cmp(attr, section->interned))
+		find = section->interned;
+	else
 		find = (struct attr *)hash_get(attrhash, attr, bgp_attr_hash_alloc);
+	find->refcnt++;
+
+	/* the first of the field: the section takes a reference of its own */
+	if (section && !section->interned) {
+		bgp_attr_intern_sub(find);
 		find->refcnt++;
-		/* Populate cache only for the unchanged-parsed-attr case */
-		if (reuse_anchor && reuse_anchor->attr_intern_reuse.parsed_attr &&
-		    attrhash_cmp(find, reuse_anchor->attr_intern_reuse.parsed_attr)) {
-			reuse_anchor->attr_intern_reuse.valid = true;
-			reuse_anchor->attr_intern_reuse.interned = find;
-		}
+		section->interned = find;
 	}
 
-	if (bgp_attr_owns_extra(attr))
+	if (bgp_attr_gives_extra(attr))
 		bgp_attr_extra_discard(attr);
 
 	return find;
@@ -1975,21 +1971,19 @@ void bgp_attr_unintern_sub(struct attr *attr)
 	attr->extra = NULL;
 }
 
-/* Clear the cached intern_attr of parsed_attr if it is interned, which a holder gives back */
-void bgp_attr_intern_reuse_clear(struct attr *parsed_attr, const struct attr *interned)
+/* The routes of an NLRI field are taken with parsed from here to bgp_attr_section_end() */
+void bgp_attr_section_begin(struct bgp_attr_section *section, struct attr *parsed)
 {
-	if (parsed_attr && parsed_attr->attr_intern_reuse.valid &&
-	    parsed_attr->attr_intern_reuse.interned == interned) {
-		parsed_attr->attr_intern_reuse.valid = false;
-		parsed_attr->attr_intern_reuse.interned = NULL;
-	}
+	section->parsed = parsed;
+	section->interned = NULL;
+	parsed->section = section;
 }
 
-/* Clear cached intern_attr if it points to the attr that is being uninterned */
-void bgp_attr_unintern_clear_reuse(struct attr *parsed_attr, struct attr **p)
+void bgp_attr_section_end(struct bgp_attr_section *section, struct attr *parsed)
 {
-	bgp_attr_intern_reuse_clear(parsed_attr, *p);
-	bgp_attr_unintern(p);
+	parsed->section = NULL;
+	if (section->interned)
+		bgp_attr_unintern(&section->interned);
 }
 
 /* Free bgp attribute and aspath. */

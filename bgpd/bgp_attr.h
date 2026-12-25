@@ -266,6 +266,18 @@ extern struct attr_extra *bgp_attr_extra_dup(const struct attr_extra *src);
 extern void bgp_attr_extra_discard(struct attr *attr);
 extern void bgp_attr_dup_into(struct attr *to, const struct attr *from);
 
+/*
+ * The attributes of an UPDATE while the routes of one NLRI field are taken.
+ * bgp_nlri_parse() alone begins and ends it. parsed stays the receiver's:
+ * bgp_attr_intern() takes no part of it. interned, the first attributes
+ * interned for the field, is a reference of the section's own until the
+ * end: a route gives its reference back without a word to the others.
+ */
+struct bgp_attr_section {
+	const struct attr *parsed;
+	struct attr *interned;
+};
+
 /* BGP core attribute structure. */
 struct attr {
 	/* AS Path structure */
@@ -300,16 +312,8 @@ struct attr {
 	   Used on the peer outbound side. */
 	uint16_t rmap_change_flags;
 
-	/* Cache to avoid repeated interning within a single UPDATE section */
-	struct {
-		bool valid;
-
-		/* interned attr(reference) to reuse during prefix parsing */
-		struct attr *interned;
-
-		/* parsed attr pointer for equality check */
-		struct attr *parsed_attr;
-	} attr_intern_reuse;
+	/* The NLRI field these attributes are taken for, NULL when interned */
+	struct bgp_attr_section *section;
 
 	/* MP Nexthop length */
 	uint8_t mp_nexthop_len;
@@ -475,8 +479,8 @@ extern void bgp_attr_srv6_service_free(struct bgp_attr_srv6_service *service);
 extern void bgp_attr_unintern_sub(struct attr *attr);
 extern void bgp_attr_unintern(struct attr **pattr);
 extern void bgp_attr_flush(struct attr *attr);
-extern void bgp_attr_intern_reuse_clear(struct attr *parsed_attr, const struct attr *interned);
-extern void bgp_attr_unintern_clear_reuse(struct attr *parsed_attr, struct attr **p);
+extern void bgp_attr_section_begin(struct bgp_attr_section *section, struct attr *parsed);
+extern void bgp_attr_section_end(struct bgp_attr_section *section, struct attr *parsed);
 extern struct attr *bgp_attr_default_set(struct attr *attr, struct bgp *bgp,
 					 uint8_t origin);
 extern struct attr *bgp_attr_aggregate_intern(

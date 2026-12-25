@@ -778,22 +778,23 @@ static void reflected_attr(struct attr *attr, bool own)
 	bgp_attr_set_ecommunity(attr,
 				ecommunity_intern(ecommunity_str2com("65001:1",
 								     ECOMMUNITY_ROUTE_TARGET, 0)));
-	/* as bgp_nlri_parse_ip() does before handing the NLRI to bgp_update() */
-	memset(&attr->attr_intern_reuse, 0, sizeof(attr->attr_intern_reuse));
-	attr->attr_intern_reuse.parsed_attr = attr;
 }
 
 /* peer2 sends the route (own: as reflected back to us). */
 static void receive(bool own)
 {
 	struct attr attr;
+	struct bgp_attr_section section;
 	mpls_label_t label;
 
 	reflected_attr(&attr, own);
+	/* as bgp_nlri_parse() does around the parser of the family */
+	bgp_attr_section_begin(&section, &attr);
 	encode_label(100, &label);
 	bgp_set_valid_label(&label);
 	bgp_update(peer2, &own_p, 0, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
 		   BGP_ROUTE_NORMAL, &own_rd, &label, 1, 0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 }
 
@@ -988,6 +989,7 @@ static void subtype_change_case(void)
 static void receive_plain(bool with_rt)
 {
 	struct attr attr;
+	struct bgp_attr_section section;
 	mpls_label_t label;
 
 	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
@@ -997,12 +999,12 @@ static void receive_plain(bool with_rt)
 					ecommunity_intern(
 						ecommunity_str2com("65001:1",
 								   ECOMMUNITY_ROUTE_TARGET, 0)));
-	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
-	attr.attr_intern_reuse.parsed_attr = &attr;
+	bgp_attr_section_begin(&section, &attr);
 	encode_label(100, &label);
 	bgp_set_valid_label(&label);
 	bgp_update(peer2, &own_p, 0, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
 		   BGP_ROUTE_NORMAL, &own_rd, &label, 1, 0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 }
 
@@ -1028,6 +1030,7 @@ static void receive_vpn(struct peer *from, uint32_t id, bool srv6, uint32_t valu
 {
 	struct bgp_attr_srv6_service *service;
 	struct attr attr;
+	struct bgp_attr_section section;
 	mpls_label_t label;
 
 	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
@@ -1049,12 +1052,12 @@ static void receive_vpn(struct peer *from, uint32_t id, bool srv6, uint32_t valu
 		aspath_unintern(&attr.aspath);
 		attr.aspath = aspath_intern(aspath_str2aspath(aspath, ASNOTATION_PLAIN));
 	}
-	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
-	attr.attr_intern_reuse.parsed_attr = &attr;
+	bgp_attr_section_begin(&section, &attr);
 	encode_label(value, &label);
 	bgp_set_valid_label(&label);
 	bgp_update(from, &own_p, id, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
 		   BGP_ROUTE_NORMAL, &own_rd, &label, 1, 0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 }
 
@@ -2858,6 +2861,7 @@ static void imp_receive(int n)
 	struct bgp_path_info *pi;
 	struct community *com;
 	struct attr attr;
+	struct bgp_attr_section section;
 	mpls_label_t label;
 	char rt[16];
 
@@ -2888,10 +2892,10 @@ static void imp_receive(int n)
 		aspath_unintern(&attr.aspath);
 		attr.aspath = aspath_intern(aspath_str2aspath("65002", ASNOTATION_PLAIN));
 	}
-	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
-	attr.attr_intern_reuse.parsed_attr = &attr;
+	bgp_attr_section_begin(&section, &attr);
 	bgp_update(from, &imp_p, 0, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
 		   BGP_ROUTE_NORMAL, &imp_rd, &label, 1, 0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 }
 
@@ -3770,6 +3774,7 @@ static struct bgp_path_info *red_receive_from(struct peer *from, const char *pre
 					      struct community *com, struct ecommunity *ecom)
 {
 	struct attr attr;
+	struct bgp_attr_section section;
 	struct prefix p;
 
 	assert(str2prefix(prefix, &p));
@@ -3781,10 +3786,10 @@ static struct bgp_path_info *red_receive_from(struct peer *from, const char *pre
 		bgp_attr_set_community(&attr, community_intern(com));
 	if (ecom)
 		bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
-	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
-	attr.attr_intern_reuse.parsed_attr = &attr;
+	bgp_attr_section_begin(&section, &attr);
 	bgp_update(from, &p, 0, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
 		   NULL, NULL, 0, 0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 	return red_path_of(prefix, from, 0);
 }
@@ -5424,6 +5429,7 @@ static void two_importers_end(void)
 static void receive_rts(struct peer *from, const char *rts)
 {
 	struct attr attr;
+	struct bgp_attr_section section;
 	mpls_label_t label;
 
 	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
@@ -5431,12 +5437,12 @@ static void receive_rts(struct peer *from, const char *rts)
 	bgp_attr_set_ecommunity(&attr,
 				ecommunity_intern(
 					ecommunity_str2com(rts, ECOMMUNITY_ROUTE_TARGET, 0)));
-	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
-	attr.attr_intern_reuse.parsed_attr = &attr;
+	bgp_attr_section_begin(&section, &attr);
 	encode_label(100, &label);
 	bgp_set_valid_label(&label);
 	bgp_update(from, &own_p, 0, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
 		   BGP_ROUTE_NORMAL, &own_rd, &label, 1, 0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 }
 
@@ -5755,6 +5761,7 @@ static void static_route_peer_case(void)
 	struct bgp_dest *dest;
 	struct bgp *purple;
 	struct attr attr;
+	struct bgp_attr_section section;
 
 	assert(route_map_add_set(index, "extcommunity bandwidth", "100") == RMAP_COMPILE_SUCCESS);
 	made[I_PURPLE] = true;
@@ -5769,10 +5776,13 @@ static void static_route_peer_case(void)
 
 	probe_call("a static VPN route imported at its receipt, then by the walk of PURPLE");
 	reflected_attr(&attr, false);
+	/* as bgp_nlri_parse() does around the parser of the family */
+	bgp_attr_section_begin(&section, &attr);
 	dest = bgp_afi_node_get(def->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP, SAFI_MPLS_VPN, &own_p,
 				&own_rd);
 	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0, def->peer_self,
 		       bgp_attr_intern(&attr), dest);
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
 	bgp_path_info_add(dest, pi);
@@ -6176,6 +6186,7 @@ static void red_receive_path(struct peer *from, const char *prefix, uint32_t id,
 {
 	struct in_addr originator_id;
 	struct attr attr;
+	struct bgp_attr_section section;
 	struct prefix p;
 
 	assert(str2prefix(prefix, &p));
@@ -6194,10 +6205,10 @@ static void red_receive_path(struct peer *from, const char *prefix, uint32_t id,
 		assert(inet_pton(AF_INET, extra->originator_id, &originator_id) == 1);
 		bgp_attr_set_originator_id(&attr, originator_id);
 	}
-	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
-	attr.attr_intern_reuse.parsed_attr = &attr;
+	bgp_attr_section_begin(&section, &attr);
 	bgp_update(from, &p, id, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
 		   NULL, NULL, 0, 0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
 	bgp_attr_unintern_sub(&attr);
 }
 

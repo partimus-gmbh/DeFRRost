@@ -92,12 +92,12 @@ static bool exchange(const char *const *originators, bool withdraw)
 	nlri.nlri = STREAM_DATA(s);
 	nlri.length = stream_get_endp(s);
 	if (withdraw)
-		return bgp_nlri_parse_evpn(from, NULL, &nlri, true) == BGP_NLRI_PARSE_OK;
+		return bgp_nlri_parse(from, NULL, &nlri, true) == BGP_NLRI_PARSE_OK;
 
 	bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
 	given("a next hop", inet_pton(AF_INET, "192.0.2.2", &attr.mp_nexthop_global_in) == 1);
 	attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
-	ret = bgp_nlri_parse_evpn(from, &attr, &nlri, false);
+	ret = bgp_nlri_parse(from, &attr, &nlri, false);
 	bgp_attr_flush(&attr);
 	aspath_unintern(&attr.aspath);
 	return ret == BGP_NLRI_PARSE_OK;
