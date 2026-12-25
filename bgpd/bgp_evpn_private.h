@@ -128,8 +128,7 @@ struct evpn_bd {
 /* Bit 0x20 is unused: whether a MAC/IP route carries two labels is what
  * evpn_bd_macip_carries_l3vni() says.
  */
-#define EVPN_BD_FLAG_ADD	0x40 /* L2VNI Add */
-#define EVPN_BD_FLAG_ZEBRA_LOST 0x80 /* zebra lost its state, replay on add */
+#define EVPN_BD_FLAG_ADD 0x40 /* L2VNI Add */
 
 	struct bgp *bgp_vrf; /* back pointer to the vrf instance */
 
@@ -1195,6 +1194,16 @@ extern struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *or
 				   vrf_id_t tenant_vrf_id, struct in_addr mcast_grp,
 				   ifindex_t svi_ifindex);
 extern void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn);
+/*
+ * A live VNI after zebra connected again: its selected remote routes (the
+ * remote VTEPs and MAC/IP routes) sent to zebra again, which a re-import
+ * would not do, it skips paths whose attributes did not change. And at the
+ * echo of zebra's full replay, the local MACs and neighbors the replay
+ * left out deleted if zebra read them completely, the IRB entries it left
+ * out deleted.
+ */
+extern void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct evpn_bd *vpn);
+extern void bgp_evpn_vni_zebra_sweep(struct bgp *bgp, struct evpn_bd *vpn, bool complete);
 extern bool bgp_evpn_lookup_l3vni_l2vni_table(vni_t vni);
 extern int update_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn);
 /*
