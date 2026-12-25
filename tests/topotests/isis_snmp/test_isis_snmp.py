@@ -123,20 +123,12 @@ def setup_module(mod):
 
     # For all registered routers, load the zebra configuration file
     for rname, router in router_list.items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
+        daemons = ["zebra"]
         # Don't start the following in the CE nodes
         if router.name[0] == "r":
-            router.load_config(
-                TopoRouter.RD_ISIS,
-                os.path.join(CWD, "{}/isisd.conf".format(rname)),
-                "-M snmp",
-            )
-            router.load_config(
-                TopoRouter.RD_LDP,
-                os.path.join(CWD, "{}/ldpd.conf".format(rname)),
-            )
+            daemons += [("isisd", "-M snmp"), "ldpd"]
+        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)), daemons)
+        if router.name[0] == "r":
             router.load_config(
                 TopoRouter.RD_SNMP,
                 os.path.join(CWD, "{}/snmpd.conf".format(rname)),

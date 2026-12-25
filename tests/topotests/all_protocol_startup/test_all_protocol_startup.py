@@ -91,26 +91,14 @@ def setup_module(module):
     #
     # Main router
     for i in range(1, 2):
-        net["r{}".format(i)].loadConf("mgmtd", "{}/r{}/zebra.conf".format(thisDir, i))
-        net["r{}".format(i)].loadConf("zebra", "{}/r{}/zebra.conf".format(thisDir, i))
-        net["r{}".format(i)].loadConf("ospfd", "{}/r{}/ospfd.conf".format(thisDir, i))
-        if net["r1"].checkRouterVersion("<", "4.0"):
-            net["r{}".format(i)].loadConf(
-                "ospf6d", "{}/r{}/ospf6d.conf-pre-v4".format(thisDir, i)
-            )
-        else:
-            net["r{}".format(i)].loadConf(
-                "ospf6d", "{}/r{}/ospf6d.conf".format(thisDir, i)
-            )
-        net["r{}".format(i)].loadConf("isisd", "{}/r{}/isisd.conf".format(thisDir, i))
-        net["r{}".format(i)].loadConf(
-            "bgpd", "{}/r{}/bgpd.conf".format(thisDir, i), "--model"
-        )
+        daemons = ["mgmtd", "zebra", "ospfd", "ospf6d", "isisd", ("bgpd", "--model")]
         if net["r{}".format(i)].daemon_available("ldpd"):
             # Only test LDPd if it's installed and Kernel >= 4.5
-            net["r{}".format(i)].loadConf("ldpd", "{}/r{}/ldpd.conf".format(thisDir, i))
-        net["r{}".format(i)].loadConf("sharpd")
-        net["r{}".format(i)].loadConf("pbrd", "{}/r{}/pbrd.conf".format(thisDir, i))
+            daemons.append("ldpd")
+        daemons += ["sharpd", "pbrd"]
+        tgen.gears["r{}".format(i)].load_frr_config(
+            "{}/r{}/frr.conf".format(thisDir, i), daemons
+        )
         tgen.gears["r{}".format(i)].start()
 
     # For debugging after starting FRR daemons, uncomment the next line

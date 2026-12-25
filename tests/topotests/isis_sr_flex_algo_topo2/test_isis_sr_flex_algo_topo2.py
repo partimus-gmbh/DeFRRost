@@ -60,7 +60,7 @@ from lib.common_config import (
     create_interface_in_kernel,
     shutdown_bringup_interface_in_kernel,
 )
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
 
@@ -140,21 +140,11 @@ def setup_module(mod):
 
     # For all registered routers, load the zebra configuration file
     for rname, router in router_list.items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_ISIS, os.path.join(CWD, "{}/isisd.conf".format(rname))
-        )
+        daemons = ["zebra", "isisd"]
         if rname in ["rt0", "rt9"]:
-            router.load_config(
-                TopoRouter.RD_BGP,
-                os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-                "--model",
-            )
-            router.load_config(
-                TopoRouter.RD_PATH, os.path.join(CWD, "{}/pathd.conf".format(rname))
-            )
+            daemons += [("bgpd", "--model"), "pathd"]
+        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)), daemons)
+        if rname in ["rt0", "rt9"]:
             if rname == "rt0":
                 create_interface_in_kernel(tgen, rname, "dum0", "10.255.0.1/24")
             elif rname == "rt9":

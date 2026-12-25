@@ -6,9 +6,8 @@
 """
 isisd gets its route-maps, access-lists and prefix-lists from mgmtd.
 
-r1 (integrated configuration) redistributes static routes into level 2
-through the route-map RS, which matches the prefix-list PL. r2 keeps its
-IS-IS configuration in isisd.conf and observes.
+r1 redistributes static routes into level 2 through the route-map RS,
+which matches the prefix-list PL. r2 observes.
 
     r1 --- s1 --- r2
 """
@@ -17,7 +16,7 @@ import os
 
 import pytest
 from lib.mgmt_edit import config_loads_ok, native_edit_ok
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.isisd, pytest.mark.mgmtd]
@@ -79,11 +78,10 @@ def tgen(request):
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(os.path.join(CWD, "r1/frr.conf"))
-    r2 = tgen.gears["r2"]
-    r2.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r2/zebra.conf"))
-    r2.load_config(TopoRouter.RD_MGMTD, None)
-    r2.load_config(TopoRouter.RD_STATIC, None)
-    r2.load_config(TopoRouter.RD_ISIS, os.path.join(CWD, "r2/isisd.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "r2/frr.conf"),
+        ["zebra", "mgmtd", "staticd", "isisd"],
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

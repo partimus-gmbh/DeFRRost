@@ -33,7 +33,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.checkping import check_ping
 
@@ -106,23 +106,14 @@ def setup_module(mod):
     _enable_mpls_misc(router)
 
     for i, (rname, router) in enumerate(router_list.items(), 1):
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
+        daemons = ["zebra"]
         if rname in ("r1", "r3", "r5", "r7"):
-            router.load_config(
-                TopoRouter.RD_BGP,
-                os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-                "--model",
-            )
+            daemons.append(("bgpd", "--model"))
         if rname in ("r3", "r4", "r5"):
-            router.load_config(
-                TopoRouter.RD_ISIS, os.path.join(CWD, "{}/isisd.conf".format(rname))
-            )
+            daemons.append("isisd")
         if rname in ("r1", "r2", "r3", "r5", "r6", "r7"):
-            router.load_config(
-                TopoRouter.RD_OSPF, os.path.join(CWD, "{}/ospfd.conf".format(rname))
-            )
+            daemons.append("ospfd")
+        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)), daemons)
 
     tgen.start_router()
 
