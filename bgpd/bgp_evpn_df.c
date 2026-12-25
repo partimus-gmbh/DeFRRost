@@ -726,11 +726,10 @@ static const struct evpn_df_timer df_begun = { .wait = EVPN_DF_WAIT_RUNS };
  * in the tables of the bridge domains. So a port that opens has heard of an open one:
  * a node with an ES route and no A-D routes there does not serve the EVI, instead of
  * not being seen yet. Behind a restart it is so once the table has ended its wait.
- * Nobody watches the peers outside of that: they count as heard.
  */
 static bool df_first_routes_in(const struct bgp_evpn_es *es)
 {
-	return !df_table_waits(es);
+	return bgp_evpn_first_routes_in() && !df_table_waits(es);
 }
 
 static uint64_t df_now(void)
