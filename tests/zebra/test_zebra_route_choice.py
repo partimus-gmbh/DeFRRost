@@ -71,6 +71,9 @@ for mode in (
         "lost in the kernel, then both at once",
         "the one for the FIB lost, then another one for it",
         "the one for the FIB lost, then it goes",
+        "the map changes while a kernel's route waits",
+        "the map changes while a static route waits",
+        "lost in the kernel while a new one waits",
     ) + (OBJECTS_ONLY if "objects" in mode else ()):
         TestZebraRouteChoice.okfail("%s: %s" % (mode, case))
 

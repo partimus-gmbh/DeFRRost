@@ -289,8 +289,7 @@ enum dplane_op_e {
 #define DPLANE_MAC_SELF_ONLY (1 << 1)
 
 /* Neigh update flags - dplane_neigh_info.update_flags */
-#define DPLANE_NEIGH_REMOTE       (1 << 0)
-#define DPLANE_NEIGH_WAS_STATIC   (1 << 1)
+#define DPLANE_NEIGH_REMOTE	  (1 << 0)
 #define DPLANE_NEIGH_SET_STATIC   (1 << 2)
 #define DPLANE_NEIGH_SET_INACTIVE (1 << 3)
 #define DPLANE_NEIGH_NO_EXTENSION (1 << 4)
@@ -965,7 +964,6 @@ uint32_t dplane_ctx_neigh_get_update_flags(const struct zebra_dplane_ctx *ctx);
 /* The row a message has told of, with whose it is */
 const struct zneigh_row *dplane_ctx_neigh_get_row(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_neigh_get_is_router(const struct zebra_dplane_ctx *ctx);
-bool dplane_ctx_neigh_get_local_inactive(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_neigh_set_ipaddr(struct zebra_dplane_ctx *ctx, struct ipaddr *ip);
 void dplane_ctx_neigh_set_mac(struct zebra_dplane_ctx *ctx, const struct ethaddr *mac);
 int dplane_ctx_neigh_get_l2_len(const struct zebra_dplane_ctx *ctx);
@@ -975,7 +973,6 @@ union sockunion dplane_ctx_neigh_get_link_layer_ipv4(const struct zebra_dplane_c
 
 void dplane_ctx_neigh_set_row(struct zebra_dplane_ctx *ctx, const struct zneigh_row *row);
 void dplane_ctx_neigh_set_is_router(struct zebra_dplane_ctx *ctx, bool is_router);
-void dplane_ctx_neigh_set_local_inactive(struct zebra_dplane_ctx *ctx, bool local_inactive);
 void dplane_ctx_neigh_set_l2_len(struct zebra_dplane_ctx *ctx, int l2_len);
 void dplane_ctx_neigh_set_ndm_state(struct zebra_dplane_ctx *ctx, uint16_t ndm_state);	 //__u16
 void dplane_ctx_neigh_set_ndm_family(struct zebra_dplane_ctx *ctx, uint32_t ndm_family); //__u8
@@ -1396,10 +1393,6 @@ enum zebra_dplane_result dplane_nh_fdb_del(uint32_t id);
 /*
  * Enqueue evpn neighbor updates for the dataplane.
  */
-enum zebra_dplane_result dplane_rem_neigh_add(const struct interface *ifp,
-					  const struct ipaddr *ip,
-					  const struct ethaddr *mac,
-					  uint32_t flags, bool was_static);
 enum zebra_dplane_result dplane_local_neigh_add(const struct interface *ifp,
 					  const struct ipaddr *ip,
 					  const struct ethaddr *mac,

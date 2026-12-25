@@ -273,6 +273,8 @@ static void kernel_drop(struct kernel_row *at)
 
 /* What the kernel says to each row that is put, 0: it takes it */
 static int kernel_refuses;
+/* and to each that is deleted */
+static int kernel_keeps;
 
 /* The one message of an operation, and what the kernel says to it */
 static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_dev_msg msg,
@@ -298,6 +300,8 @@ static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_de
 	if (msg != ZFDB_DEV_MSG_DELETE && kernel_refuses)
 		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR,
 					       .err = kernel_refuses };
+	if (msg == ZFDB_DEV_MSG_DELETE && kernel_keeps)
+		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR, .err = kernel_keeps };
 	if (msg == ZFDB_DEV_MSG_DELETE)
 		kernel_drop(at);
 	else
@@ -308,12 +312,15 @@ static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_de
 /* an operation on a neighbor finds a device with its index */
 static unsigned int neigh_operations;
 
-static void answer_neigh(struct dplane_neigh_set *set)
+static void answer_neigh(struct dplane_neigh_set *set, bool withdrawn)
 {
 	struct zneigh_operation op = { .wish = set->wish };
 	struct zneigh_answer answer;
 	enum zfdb_dev_msg msg;
 
+	/* the dataplane ends it without the kernel */
+	if (withdrawn)
+		return;
 	neigh_operations++;
 	for (msg = zneigh_next(&op, NULL); msg != ZFDB_DEV_MSG_END; msg = zneigh_next(&op, &answer))
 		answer = kernel_does(&set->key, msg, &op.write);
@@ -332,7 +339,8 @@ static void answer_all(void)
 	n_asked = 0;
 	for (i = 0; i < n; i++) {
 		if (dplane_ctx_get_op(now[i]) == DPLANE_OP_NEIGH_SET) {
-			answer_neigh(dplane_ctx_get_neigh_set(now[i]));
+			answer_neigh(dplane_ctx_get_neigh_set(now[i]),
+				     dplane_ctx_is_withdrawn(now[i]));
 		} else if (dplane_ctx_get_op(now[i]) == DPLANE_OP_FDB_DEV_SET) {
 			struct dplane_fdb_dev *dev = dplane_ctx_get_fdb_dev(now[i]);
 
@@ -378,24 +386,23 @@ static void settle(void)
 	}
 }
 
+/* The pause behind a refused operation is over */
+static void pause_over(void)
+{
+	struct event *t = NULL;
+	struct event event;
+	bool done = false;
+
+	event_add_timer_msec(zrouter.master, work_done, &done, 500, &t);
+	while (!done && event_fetch(zrouter.master, &event))
+		event_call(&event);
+	settle();
+}
+
 /* ---- the writes of single callers ---- */
 
-__typeof__(dplane_rem_neigh_add) __wrap_dplane_rem_neigh_add;
 __typeof__(dplane_local_neigh_add) __wrap_dplane_local_neigh_add;
 __typeof__(dplane_rem_neigh_delete) __wrap_dplane_rem_neigh_delete;
-
-enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
-						     const struct ipaddr *addr,
-						     const struct ethaddr *mac, uint32_t flags,
-						     bool was_static)
-{
-	kernel_put(ifp->ifindex, addr,
-		   (struct zneigh_row){ .whose = ZNEIGH_REMOTE,
-					.router = !!CHECK_FLAG(flags, DPLANE_NTF_ROUTER),
-					.state = NUD_NOARP,
-					.mac = *mac });
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
 
 enum zebra_dplane_result __wrap_dplane_local_neigh_add(const struct interface *ifp,
 						       const struct ipaddr *addr,
@@ -416,7 +423,7 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *
 {
 	struct kernel_row *at = kernel_find(ifp->ifindex, addr);
 
-	if (at)
+	if (at && !kernel_keeps)
 		at->there = false;
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
@@ -550,6 +557,90 @@ static void host_answers_here(void)
 	check("the address is a remote host's, a host here answers for it", "local a");
 }
 
+/* ---- which states say that a host answers ---- */
+
+static bool state_answers(uint16_t state)
+{
+	return state == NUD_REACHABLE || state == NUD_NOARP || state == NUD_PERMANENT;
+}
+
+/* The kernel asks the host. It has said nothing new so far */
+static bool state_asks(uint16_t state)
+{
+	return state == NUD_DELAY || state == NUD_PROBE;
+}
+
+/*
+ * Every state behind every other one, 0: no row before. On a node with a
+ * segment a host whose row is stale is not here any more, without one it is.
+ * One that is asked is what it was, and one that is asked before anything was
+ * heard of it has not answered.
+ */
+static void states_of_a_host(bool segment, bool synchronized)
+{
+	static const uint16_t states[] = {
+		NUD_REACHABLE, NUD_NOARP, NUD_PERMANENT, NUD_STALE, NUD_DELAY, NUD_PROBE, 0
+	};
+	static const char *const names[] = { "reachable",    "noarp",	       "permanent",
+					     "stale",	     "before a probe", "in its probe",
+					     "without a row" };
+	const uint32_t was = zmh_info->flags;
+	char name[128];
+	bool here;
+
+	if (segment)
+		SET_FLAG(zmh_info->flags, ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY);
+	else
+		UNSET_FLAG(zmh_info->flags, ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY);
+	for (unsigned int before = 0; before < array_size(states); before++)
+		for (unsigned int now = 0; now < array_size(states) - 1; now++) {
+			struct zneigh_row row = {
+				.whose = synchronized ? ZNEIGH_SYNC : ZNEIGH_HOSTS,
+				.synced = synchronized,
+				.state = states[before],
+				.mac = mac_a,
+			};
+
+			/* zebra writes no other state into a synchronized row */
+			if (synchronized &&
+			    (states[before] == NUD_NOARP || states[before] == NUD_PERMANENT ||
+			     states[now] == NUD_NOARP || states[now] == NUD_PERMANENT))
+				continue;
+			clean();
+			if (synchronized)
+				peer_route(&mac_a);
+			if (states[before])
+				row_told(br, &ip, &row, true);
+			row.state = states[now];
+			row_told(br, &ip, &row, true);
+			here = !segment || state_answers(states[now]) ||
+			       (state_asks(states[now]) && state_answers(states[before]));
+			snprintfrr(name, sizeof(name), "%s%s, %s behind %s",
+				   segment ? "a node with a segment" : "a node without one",
+				   synchronized ? ", a synchronized row" : "", names[now],
+				   names[before]);
+			check(name, synchronized ? here ? "local a by the peer"
+							: "local a by the peer not active"
+				    : here	 ? "local a"
+						 : "local a not active");
+		}
+
+	/* another host has the address now, what was heard is not of it */
+	if (segment && !synchronized) {
+		struct zneigh_row row = { .whose = ZNEIGH_HOSTS,
+					  .state = NUD_REACHABLE,
+					  .mac = mac_b };
+
+		clean();
+		row_told(br, &ip, &row, true);
+		row.mac = mac_a;
+		row.state = NUD_PROBE;
+		row_told(br, &ip, &row, true);
+		check("the probe is for another MAC", "local a not active");
+	}
+	zmh_info->flags = was;
+}
+
 /* ---- more than one address, more than one device ---- */
 
 static struct zebra_evpn *evpn2;
@@ -614,6 +705,22 @@ static void route_in(struct zebra_evpn *zevpn, uint8_t last, const struct ethadd
 
 	zebra_evpn_rem_macip_add(zevpn->vni, mac, IPADDRSZ(&addr), &addr, flags, 0, ++sequence,
 				 &node, zero_esi, &node, 1);
+}
+
+/* The same node says that it has the MAC, of no address */
+static void mac_route_in(struct zebra_evpn *zevpn, const struct ethaddr *mac)
+{
+	struct ipaddr node = vtep(8);
+
+	zebra_evpn_rem_macip_add(zevpn->vni, mac, 0, NULL, 0, 0, ++sequence, &node, zero_esi,
+				 &node, 1);
+}
+
+static void mac_route_ends(struct zebra_evpn *zevpn, const struct ethaddr *mac)
+{
+	struct ipaddr node = vtep(8);
+
+	zebra_evpn_rem_macip_del(zevpn->vni, mac, 0, NULL, &node, 1);
 }
 
 static void route_ends(struct zebra_evpn *zevpn, uint8_t last, const struct ethaddr *mac)
@@ -1073,6 +1180,110 @@ static void index_again(void)
 	rows("the new device has the number of the old one", "");
 }
 
+/* The rows of the devices and of the bridge are out too, and nothing is answered */
+static void all_is_asked(void)
+{
+	for (unsigned int i = 0; i < 3; i++)
+		work();
+}
+
+/* What was asked for a row of the kind and is taken back, of all that was */
+static void taken_back(const char *name, enum dplane_op_e op, unsigned int want)
+{
+	unsigned int back = 0, all = 0;
+
+	for (unsigned int i = 0; i < n_asked; i++) {
+		all += dplane_ctx_get_op(asked[i]) == op;
+		back += dplane_ctx_get_op(asked[i]) == op && dplane_ctx_is_withdrawn(asked[i]);
+	}
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, all && back == want ? "OK" : "failed");
+	if (!all || back != want) {
+		printf("  %u of %u, wanted %u\n", back, all, want);
+		failed = 1;
+	}
+}
+
+/*
+ * A write names its device by the index, and it can wait in the dataplane's
+ * queue. When the device ends it is taken back: the next device with the index
+ * gets no row of the old one. That of another device goes on.
+ */
+static void queued_when_the_device_ends(void)
+{
+	mac_route_in(evpn, &mac_a);
+	mac_route_in(evpn2, &mac_b);
+	route_in(evpn, 1, &mac_a, 0);
+	route_in(evpn2, 2, &mac_b, 0);
+	all_is_asked();
+	taken_back("the writes are queued", DPLANE_OP_NEIGH_SET, 0);
+	svi10->flags = 0;
+	l2_on_svi(evpn, NULL);
+	device_ends(svi10);
+	taken_back("that of the SVI that ended is taken back", DPLANE_OP_NEIGH_SET, 1);
+	taken_back("no row of a VXLAN device is", DPLANE_OP_FDB_DEV_SET, 0);
+	taken_back("no row of the bridge is", DPLANE_OP_FDB_BR_SET, 0);
+	((struct zebra_if *)svi10->info)->l2info.vl.vid = 40;
+	zebra_l2_upper_set(svi10->info);
+	device_told(svi10);
+	settle();
+	rows("a new SVI has the index, in another VLAN", "svi20 2 remote b");
+}
+
+static void queued_when_a_vxlan_device_ends(void)
+{
+	mac_route_in(evpn, &mac_a);
+	mac_route_in(evpn2, &mac_b);
+	route_in(evpn, 1, &mac_a, 0);
+	route_in(evpn2, 2, &mac_b, 0);
+	all_is_asked();
+	device_ends(vx2);
+	taken_back("the row of the VXLAN device that ended is taken back", DPLANE_OP_FDB_DEV_SET,
+		   1);
+	taken_back("the row of an SVI is not", DPLANE_OP_NEIGH_SET, 0);
+	device_ends(br);
+	taken_back("the rows of the bridge that ended are taken back", DPLANE_OP_FDB_BR_SET, 2);
+}
+
+/* The MAC leaves in front of any answer: the first write is not waited for any more */
+static void forgotten_when_the_device_ends(const struct interface *ifp, enum dplane_op_e op,
+					   const char *name, unsigned int want)
+{
+	mac_route_in(evpn, &mac_a);
+	mac_route_in(evpn2, &mac_b);
+	all_is_asked();
+	mac_route_ends(evpn, &mac_a);
+	all_is_asked();
+	taken_back("a write goes on when another one follows it", op, 0);
+	device_ends(ifp);
+	taken_back(name, op, want);
+}
+
+static void forgotten_when_a_vxlan_device_ends(void)
+{
+	forgotten_when_the_device_ends(vx, DPLANE_OP_FDB_DEV_SET,
+				       "both writes for a row of the VXLAN device are taken back",
+				       2);
+	taken_back("no row of the bridge is, with its port", DPLANE_OP_FDB_BR_SET, 0);
+}
+
+static void forgotten_when_the_bridge_ends(void)
+{
+	forgotten_when_the_device_ends(br, DPLANE_OP_FDB_BR_SET,
+				       "all writes for rows of the bridge are taken back", 3);
+}
+
+/* A write that a newer one replaces is not taken back: the kernel may have it */
+static void queued_when_the_wish_changes(void)
+{
+	route_in(evpn, 1, &mac_a, 0);
+	work();
+	route_in(evpn, 1, &mac_b, 0);
+	work();
+	taken_back("a write that another one follows goes on", DPLANE_OP_NEIGH_SET, 0);
+	settle();
+	rows("the last route has the row", "svi10 1 remote b");
+}
+
 /* A synchronized row is told while the route of a remote host is on its way to the kernel */
 static void old_row_and_route(void)
 {
@@ -1509,10 +1720,11 @@ static void two_in_a_vlan(void)
 	rows_of_the_second("a device for each");
 }
 
-static void two_in_a_vlan_single(void)
+/* A device with both VNIs. The kernel is asked for its rows as for those of the others */
+static struct interface *single_new(const char *name, vni_t first, vni_t second)
 {
-	struct zebra_vxlan_vni vnis[] = { { .vni = 100 }, { .vni = 200 } };
-	struct interface *single = dev_new("vxs", ZEBRA_IF_VXLAN);
+	struct zebra_vxlan_vni vnis[] = { { .vni = first }, { .vni = second } };
+	struct interface *single = dev_new(name, ZEBRA_IF_VXLAN);
 	struct hash *table = zebra_vxlan_vni_table_create();
 	struct zebra_if *zif = single->info;
 
@@ -1523,6 +1735,69 @@ static void two_in_a_vlan_single(void)
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_SVD;
 	zif->l2info.vxl.vni_info.vni_table = table;
 	port_in(single);
+	return single;
+}
+
+static struct interface *tenant_on_a_single_one(void)
+{
+	struct interface *single = single_new("vxs", 301, 302);
+
+	vlan_of(vx3, 301, 0);
+	l3_on_vxlan(tenant, single);
+	vlan_of(single, 301, 30);
+	assert(zl3vni_oper_up(tenant));
+	next_hop(3, &mac_c, true);
+	settle();
+	rows("a next hop on a single VXLAN device", "svi30 3 remote c, vxs 3 remote c");
+	return single;
+}
+
+/*
+ * The next hops of all tenants on a single VXLAN device are neighbors of the
+ * device too. A row of theirs that the kernel does not let go is not forgotten.
+ */
+static void next_hop_of_a_single_device_is_kept(void)
+{
+	tenant_on_a_single_one();
+	kernel_keeps = EBUSY;
+	next_hop(3, &mac_c, false);
+	settle();
+	rows("the kernel refuses to delete the row", "svi30 3 remote c, vxs 3 remote c");
+	kernel_keeps = 0;
+	pause_over();
+	rows("the next try is taken", "");
+}
+
+static void next_hop_of_a_single_device_is_refused(void)
+{
+	struct interface *single = tenant_on_a_single_one();
+	struct ipaddr addr = host(3);
+
+	next_hop(3, &mac_c, false);
+	settle();
+	rows("the route is gone", "");
+	kernel_refuses = ENOBUFS;
+	next_hop(3, &mac_a, true);
+	settle();
+	rows("the kernel refuses the row", "");
+	kernel_refuses = 0;
+	pause_over();
+	rows("the next try to write it is taken", "svi30 3 remote a, vxs 3 remote a");
+	next_hop(3, &mac_b, true);
+	settle();
+	rows("its router has another MAC", "svi30 3 remote b, vxs 3 remote b");
+	kernel_drop(kernel_find(single->ifindex, &addr));
+	settle();
+	rows("the device goes down, and the kernel drops its rows", "svi30 3 remote b");
+	zl3vni_svd_hold(tenant, true);
+	settle();
+	rows("it is up again", "svi30 3 remote b, vxs 3 remote b");
+}
+
+static void two_in_a_vlan_single(void)
+{
+	struct interface *single = single_new("vxs", 100, 200);
+
 	vlan_of(vx, 100, 0);
 	vlan_of(vx2, 200, 0);
 	l2_on_vxlan(evpn, single);
@@ -1762,6 +2037,9 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < array_size(addresses); i++) {
 		if (str2ipaddr(addresses[i], &ip))
 			return 2;
+		states_of_a_host(false, false);
+		states_of_a_host(true, false);
+		states_of_a_host(true, true);
 		clean();
 		host_of_the_segment();
 		old_row_told_late();
@@ -1797,11 +2075,18 @@ int main(int argc, char **argv)
 		alone(svi_moves);
 		alone(svi_anew);
 		alone(index_again);
+		alone(queued_when_the_device_ends);
+		alone(queued_when_a_vxlan_device_ends);
+		alone(forgotten_when_a_vxlan_device_ends);
+		alone(forgotten_when_the_bridge_ends);
+		alone(queued_when_the_wish_changes);
 		alone(old_row_and_route);
 		alone(row_of_an_earlier_zebra);
 		alone(before_its_svi);
 		alone(two_in_a_vlan);
 		alone(two_in_a_vlan_single);
+		alone(next_hop_of_a_single_device_is_kept);
+		alone(next_hop_of_a_single_device_is_refused);
 		alone(more_than_are_out);
 		orders("HCTO", 0);
 	}

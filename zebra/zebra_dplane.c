@@ -351,7 +351,6 @@ struct dplane_neigh_info {
 	uint32_t ndm_family;
 	struct zneigh_row row;
 	bool is_router;
-	bool local_inactive;
 	int l2_len;
 	union sockunion link_layer_ipv4;
 };
@@ -3757,20 +3756,6 @@ bool dplane_ctx_neigh_get_is_router(const struct zebra_dplane_ctx *ctx)
 	return ctx->u.neigh.is_router;
 }
 
-void dplane_ctx_neigh_set_local_inactive(struct zebra_dplane_ctx *ctx, bool local_inactive)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	ctx->u.neigh.local_inactive = local_inactive;
-}
-
-bool dplane_ctx_neigh_get_local_inactive(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	return ctx->u.neigh.local_inactive;
-}
-
 void dplane_ctx_neigh_set_l2_len(struct zebra_dplane_ctx *ctx, int l2_len)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -6794,29 +6779,6 @@ mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct
 					  memory_order_relaxed);
 		dplane_ctx_free(&ctx);
 	}
-
-	return result;
-}
-
-/*
- * Enqueue evpn neighbor add for the dataplane.
- */
-enum zebra_dplane_result dplane_rem_neigh_add(const struct interface *ifp,
-					  const struct ipaddr *ip,
-					  const struct ethaddr *mac,
-					  uint32_t flags, bool was_static)
-{
-	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
-	uint32_t update_flags = 0;
-
-	update_flags |= DPLANE_NEIGH_REMOTE;
-
-	if (was_static)
-		update_flags |= DPLANE_NEIGH_WAS_STATIC;
-
-	result = neigh_update_internal(
-		DPLANE_OP_NEIGH_INSTALL, ifp, (const void *)mac, AF_ETHERNET,
-		ip, 0, flags, DPLANE_NUD_NOARP, update_flags, 0);
 
 	return result;
 }

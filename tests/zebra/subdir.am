@@ -1124,7 +1124,7 @@ endif
 tests_zebra_test_zebra_evpn_neigh_wire_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_neigh_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_neigh_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
-	-Wl,--wrap=dplane_provider_enqueue_to_zebra -Wl,--wrap=dplane_rem_neigh_add \
+	-Wl,--wrap=dplane_provider_enqueue_to_zebra \
 	-Wl,--wrap=dplane_local_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=hash_iterate
 tests_zebra_test_zebra_evpn_neigh_wire_LDADD = \
@@ -1353,7 +1353,7 @@ tests_zebra_test_zebra_evpn_look_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_m
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_rib_queue_evpn_look \
 	-Wl,--wrap=dplane_tagged_enqueue \
-	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
+	-Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=zevpn_place_decide -Wl,--wrap=zevpn_claim_now -Wl,--wrap=typed_rb_next \
 	-Wl,--wrap=clock_gettime -Wl,--wrap=_event_add_timer_msec \
 	-Wl,--wrap=dplane_port_vlan_read -Wl,--wrap=dplane_ctx_get_port_vlans \
@@ -1429,7 +1429,7 @@ tests_zebra_test_zebra_evpn_next_hop_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_se
 	-Wl,--wrap=dplane_tagged_enqueue \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_rib_queue_evpn_look \
-	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
+	-Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=zebra_evpn_sweep_rows
 tests_zebra_test_zebra_evpn_next_hop_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \

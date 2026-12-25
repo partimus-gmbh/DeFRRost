@@ -945,44 +945,6 @@ TRACEPOINT_LOGLEVEL(frr_zebra, zebra_vxlan_sg_del, TRACE_INFO)
 
 TRACEPOINT_EVENT(
 	frr_zebra,
-	evpn_dplane_remote_nh_add,
-	TP_ARGS(
-		struct ethaddr *, mac,
-		struct ipaddr *, ip,
-		vrf_id_t, vrf_id,
-		const struct interface *, ifp),
-	TP_FIELDS(
-		ctf_array(unsigned char, rmac, mac,
-			  sizeof(struct ethaddr))
-		ctf_array(unsigned char, nh_ip, ip,
-			  sizeof(struct ipaddr))
-		ctf_integer(int, vrf_id, vrf_id)
-		ctf_integer(unsigned int, ifindex, ifp->ifindex)
-	)
-)
-
-TRACEPOINT_LOGLEVEL(frr_zebra, evpn_dplane_remote_nh_add, TRACE_INFO)
-
-TRACEPOINT_EVENT(
-	frr_zebra,
-	evpn_dplane_remote_nh_del,
-	TP_ARGS(
-		struct ethaddr *, mac,
-		struct ipaddr *, ip,
-		const struct interface *, ifp),
-	TP_FIELDS(
-		ctf_array(unsigned char, rmac, mac,
-			  sizeof(struct ethaddr))
-		ctf_array(unsigned char, nh_ip, ip,
-			  sizeof(struct ipaddr))
-		ctf_integer(unsigned int, ifindex, ifp->ifindex)
-	)
-)
-
-TRACEPOINT_LOGLEVEL(frr_zebra, evpn_dplane_remote_nh_del, TRACE_INFO)
-
-TRACEPOINT_EVENT(
-	frr_zebra,
 	evpn_dplane_remote_rmac_add,
 	TP_ARGS(
 		struct zebra_mac *, zrmac,

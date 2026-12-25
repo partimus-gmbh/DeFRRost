@@ -127,6 +127,8 @@ struct zneigh_facts {
 	/* local: the host has answered here */
 	bool active;
 	bool router;
+	/* this node is on a segment, or was: it announces the hosts that answer here alone */
+	bool segments;
 	enum zneigh_kind kind;
 	struct ethaddr mac;
 	/* zebra does not let a host here have this MAC with the address */
@@ -193,11 +195,9 @@ extern bool zneigh_as_wished(const struct zneigh_row *row, const struct zneigh_w
 enum zneigh_news {
 	/* the tables hear nothing. The row may differ from the wish */
 	ZNEIGH_NEWS_NONE = 0,
-	/* a host has the address here, zebra's marks are not on its row */
-	ZNEIGH_NEWS_HOST,
-	/* a host of a segment has answered here */
+	/* a host here has the address, and it answers */
 	ZNEIGH_NEWS_ANSWERED,
-	/* it has not for a while, or it has said a new MAC */
+	/* it has not for a while, on a node with segments, or it has said a new MAC */
 	ZNEIGH_NEWS_NOT_ACTIVE,
 	/* the kernel has nobody at the address */
 	ZNEIGH_NEWS_GONE,
