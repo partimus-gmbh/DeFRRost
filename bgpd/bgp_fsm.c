@@ -2998,6 +2998,18 @@ bgp_fsm_delayopen_timer_expire(struct peer_connection *connection)
 }
 
 /*
+ * The session is back and its routes were kept. The new one can be on another
+ * link, with other capabilities and another class, and a route that comes again
+ * as it was asks nothing.
+ */
+static void bgp_peer_kept_routes_ask(struct peer *peer)
+{
+	for (enum bgp_nht_input input = 0; input < BGP_NHT_INPUTS; input++)
+		if (input != BGP_NHT_INPUT_IMPORT_CHECK)
+			bgp_nht_input_changed(peer->bgp, peer, input);
+}
+
+/*
  * Upon session becoming established, process the GR capabilities announced
  * by the peer, and clear stale routes if the peer has not announced a
  * previously announced (afi,safi) or doesn't preserve forwarding for them.
@@ -3015,6 +3027,8 @@ static void bgp_peer_process_gr_cap_clear_stale(struct peer *peer)
 			zlog_debug("%pBP: graceful restart timer stopped", peer);
 	}
 
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT))
+		bgp_peer_kept_routes_ask(peer);
 	UNSET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
 	peer->notify.hard_reset = false;
 	FOREACH_AFI_SAFI_NSF (afi, safi) {
@@ -3166,6 +3180,7 @@ bgp_establish(struct peer_connection *connection)
 	FOREACH_AFI_SAFI (afi, safi) {
 		paf = peer_af_find(peer, afi, safi);
 		if (paf && event_is_scheduled(paf->t_llgr_stale)) {
+			bgp_peer_kept_routes_ask(peer);
 			event_cancel(&paf->t_llgr_stale);
 			if (bgp_debug_neighbor_events(peer))
 				zlog_debug("%pBP Long-lived stale timer stopped for afi/safi: %d/%d for %s",
