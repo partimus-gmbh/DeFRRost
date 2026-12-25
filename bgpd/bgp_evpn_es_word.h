@@ -76,6 +76,8 @@ extern void bgp_evpn_es_words_bd_end(struct evpn_bd *vpn);
 /* The kept word, NULL for none. */
 extern const struct evpn_es_word *bgp_evpn_es_word_kept(const struct evpn_bd *vpn,
 							const esi_t *esi);
+/* Within the turn, for ask_hosts(): the kept word is a new one. */
+extern bool bgp_evpn_es_word_is_new(const struct evpn_bd *vpn, const esi_t *esi);
 
 /* The setters. True: it differs. */
 

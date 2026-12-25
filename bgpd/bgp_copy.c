@@ -59,6 +59,7 @@ static void copy_link_clear(struct bgp_copy_link *link)
 static void copy_record_free(struct bgp_copy_source *record)
 {
 	bgp_copy_sources_del(&copy_sources, record);
+	bgp_evpn_es_word_copies_end(record);
 	copy_counts.records--;
 	record->source->copies = NULL;
 	bgp_copy_links_fini(&record->links);
@@ -92,11 +93,14 @@ void bgp_copy_link(struct bgp_copy_link *link, struct bgp_path_info *copy,
 	link->kind = kind;
 	bgp_copy_links_add_tail(&record->links, link);
 	copy_counts.links++;
+	if (kind == BGP_COPY_EVPN_IMPORT)
+		bgp_evpn_es_word_copies_changed(record);
 }
 
 void bgp_copy_unlink(struct bgp_copy_link *link)
 {
 	struct bgp_copy_source *record = link->record;
+	const uint8_t kind = link->kind;
 
 	if (!record)
 		return;
@@ -105,6 +109,8 @@ void bgp_copy_unlink(struct bgp_copy_link *link)
 	copy_counts.links--;
 	if (!bgp_copy_links_count(&record->links))
 		copy_record_free(record);
+	else if (kind == BGP_COPY_EVPN_IMPORT)
+		bgp_evpn_es_word_copies_changed(record);
 }
 
 void bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi)

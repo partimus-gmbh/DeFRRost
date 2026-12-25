@@ -129,7 +129,7 @@ void bgp_evpn_es_words_ask_all(struct evpn_bd *vpn)
 /* A route without a segment has one way. When it gets a segment its import asks. */
 void bgp_evpn_es_word_copies_changed(struct bgp_copy_source *record)
 {
-	if (!bgp_mh_info || !bgp_evpn_is_esi_valid(bgp_evpn_attr_get_esi(record->source->attr)))
+	if (!turn.ops || !bgp_evpn_is_esi_valid(bgp_evpn_attr_get_esi(record->source->attr)))
 		return;
 	if (!bgp_evpn_es_words_sources_anywhere(record))
 		bgp_evpn_es_words_sources_add_tail(&turn.sources, record);
@@ -211,6 +211,13 @@ const struct evpn_es_word *bgp_evpn_es_word_kept(const struct evpn_bd *vpn, cons
 	const struct bgp_evpn_es_word *word = word_find(vpn, esi);
 
 	return word && !evpn_es_word_is_none(&word->kept) ? &word->kept : NULL;
+}
+
+bool bgp_evpn_es_word_is_new(const struct evpn_bd *vpn, const esi_t *esi)
+{
+	const struct bgp_evpn_es_word *word = word_find(vpn, esi);
+
+	return word && word->changed;
 }
 
 static void word_free(struct evpn_bd *vpn, struct bgp_evpn_es_word *word)

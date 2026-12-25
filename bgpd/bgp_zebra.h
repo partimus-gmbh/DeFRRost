@@ -158,6 +158,8 @@ extern void bgp_zebra_gr_keeps_nothing(const struct vrf *vrf);
 extern enum zclient_send_status bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 						 enum zserv_client_capabilities type);
 extern void bgp_zebra_announce_gr_word(struct bgp_gr_item *item);
+extern void bgp_zebra_announce_es_words(bool behind);
+extern void bgp_zebra_announce_es_words_end(void);
 extern int bgp_zebra_stale_timer_update(struct bgp *bgp);
 /*
  * Ask zebra to echo everything sent so far, see bgp_evpn_zebra_replay_done():

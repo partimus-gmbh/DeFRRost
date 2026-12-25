@@ -6065,6 +6065,7 @@ static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 	delete_routes_for_vni(bgp, vpn);
 	bgp_evpn_vni_es_evi_end(vpn);
 	bgp_evpn_es_words_bd_end(vpn);
+	bgp_evpn_es_words_ask_all(vpn);
 	bgp_evpn_irb_flush(vpn);
 
 	evpn_bd_unlink_from_svi_hash(bgp, vpn);
@@ -7757,6 +7758,7 @@ static void evpn_bd_link_to_l3vni(struct evpn_bd *vpn, struct bgp *bgp_vrf)
 	listnode_add_sort(bgp_vrf->l2vnis, vpn);
 
 	bgp_evpn_es_evi_vrf_ref(vpn);
+	bgp_evpn_es_words_ask_all(vpn);
 }
 
 /*

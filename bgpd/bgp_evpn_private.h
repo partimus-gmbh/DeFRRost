@@ -711,6 +711,7 @@ static inline void evpn_bd_unlink_from_l3vni(struct evpn_bd *vpn)
 		listnode_delete(vpn->bgp_vrf->l2vnis, vpn);
 
 	bgp_evpn_es_evi_vrf_deref(vpn);
+	bgp_evpn_es_words_ask_all(vpn);
 
 	/* remove the backpointer to the vrf instance */
 	bgp_unlock(vpn->bgp_vrf);

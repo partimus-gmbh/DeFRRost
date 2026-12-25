@@ -31,6 +31,8 @@ enum bgp_bp_install_type {
 	BGP_BP_INSTALL_ROUTE,
 	/* ptr: struct bgp_gr_item, the word of a table behind its routes */
 	BGP_BP_INSTALL_GR_WORD,
+	/* ptr: none. The turn of the words of the EVIs (bgp_evpn_es_word.h), one for all. */
+	BGP_BP_INSTALL_ES_WORDS,
 };
 
 struct bgp_bp_install_node {

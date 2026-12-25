@@ -42,6 +42,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_aspath.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_label.h"
@@ -3843,23 +3844,127 @@ enum bgp_evpn_es_group bgp_evpn_path_answers_group(struct bgp_path_info *pi, uin
 	return group;
 }
 
+/*
+ * The word for the copy that bgp_vrf has of a received host route. A bridge
+ * domain of the tenant that has a copy too is the EVI of the host. Of several it
+ * is the one with the lowest VNI, whether it has a word or not. One of another
+ * tenant does not count, however low its VNI is: what the nodes say there is
+ * about another VLAN. NULL: no word.
+ */
+static const struct evpn_es_word *bgp_evpn_host_word(const struct bgp_path_info *source,
+						     const struct bgp *bgp_vrf)
+{
+	const struct evpn_bd *evi = NULL, *vpn;
+	const struct bgp_copy_link *link;
+
+	if (!source->copies)
+		return NULL;
+	frr_each (bgp_copy_links_const, &source->copies->links, link) {
+		vpn = link->kind == BGP_COPY_EVPN_IMPORT ? bgp_evpn_path_bd(link->copy) : NULL;
+		if (vpn && vpn->bgp_vrf == bgp_vrf && (!evi || vpn->vni < evi->vni))
+			evi = vpn;
+	}
+	return evi ? bgp_evpn_es_word_kept(evi, bgp_evpn_attr_get_esi(source->attr)) : NULL;
+}
+
+/* The way that the tenant's copy pi is to go by a forwarder of *es_vrf, false for none. */
+static bool bgp_evpn_path_way(struct bgp_path_info *pi, struct bgp_evpn_es_vrf **es_vrf,
+			      struct evpn_es_way *way)
+{
+	struct ipaddr reporter = {};
+	bool macip;
+
+	if (!bgp_mh_info->host_routes_use_l3nhg ||
+	    !bgp_evpn_path_es_vrf(pi, es_vrf, &macip, &reporter) || !macip || !*es_vrf ||
+	    !(*es_vrf)->nhg_id || !bgp_evpn_es_is_single_active((*es_vrf)->es))
+		return false;
+	*way = evpn_es_way(&reporter,
+			   bgp_evpn_host_word(get_route_parent_evpn(pi), (*es_vrf)->bgp_vrf));
+	return true;
+}
+
 /* The forwarder that the copy pi is to go by, NULL for none. */
 static struct bgp_evpn_es_fwd *bgp_evpn_path_fwd_get(struct bgp_path_info *pi)
 {
 	struct bgp_evpn_es_vrf *es_vrf;
-	struct ipaddr reporter = {};
 	struct bgp_evpn_es_fwd *fwd;
 	struct evpn_es_way way;
-	bool macip;
 
-	if (!bgp_mh_info->host_routes_use_l3nhg ||
-	    !bgp_evpn_path_es_vrf(pi, &es_vrf, &macip, &reporter) || !macip || !es_vrf ||
-	    !es_vrf->nhg_id || !bgp_evpn_es_is_single_active(es_vrf->es))
+	if (!bgp_evpn_path_way(pi, &es_vrf, &way))
 		return NULL;
-	way = evpn_es_way(&reporter, NULL);
 	fwd = bgp_evpn_es_fwd_find(es_vrf, &way);
 	return fwd ? fwd : bgp_evpn_es_fwd_new(es_vrf, &way);
 }
+
+/*
+ * The turn of the words asks (bgp_evpn_es_word.h). A copy whose way is another
+ * than that of the forwarder it is linked to gets the one of now, and is told to
+ * zebra again as the same route. Nothing is selected here.
+ */
+static void bgp_evpn_host_ask(struct bgp_path_info *source)
+{
+	const struct bgp_path_evpn_nh_info *nh_info;
+	const struct bgp_evpn_es_fwd *fwd;
+	struct bgp_evpn_es_vrf *es_vrf;
+	struct bgp_path_info *copy;
+	struct bgp_copy_link *link;
+	struct evpn_es_way way;
+
+	if (!source->net || !source->copies)
+		return;
+	frr_each (bgp_copy_links, &source->copies->links, link) {
+		copy = link->copy;
+		if (link->kind != BGP_COPY_EVPN_IMPORT || !copy->net ||
+		    CHECK_FLAG(copy->flags, BGP_PATH_REMOVED) || bgp_evpn_path_bd(copy))
+			continue;
+		nh_info = bgp_evpn_path_nh_info(copy);
+		fwd = nh_info ? nh_info->fwd : NULL;
+		if (bgp_evpn_path_way(copy, &es_vrf, &way)
+			    ? fwd && fwd->es_vrf == es_vrf && evpn_es_way_is_same(&fwd->way, &way)
+			    : !fwd)
+			continue;
+		bgp_evpn_path_nh_link(bgp_dest_table(copy->net)->bgp, copy);
+		bgp_path_info_set_flag(copy->net, copy, BGP_PATH_IGP_CHANGED);
+	}
+}
+
+static size_t bgp_evpn_bd_hosts_ask(struct evpn_bd *vpn, bool all)
+{
+	struct bgp_path_info *pi, *source;
+	struct bgp_dest *dest;
+	const esi_t *esi;
+	size_t asked = 0;
+
+	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			source = get_route_parent_evpn(pi);
+			esi = source ? bgp_evpn_attr_get_esi(source->attr) : zero_esi;
+			if (!bgp_evpn_is_esi_valid(esi) ||
+			    (!all && !bgp_evpn_es_word_is_new(vpn, esi)))
+				continue;
+			bgp_evpn_host_ask(source);
+			asked++;
+		}
+	return asked;
+}
+
+/* zebra asks nothing of the words yet. */
+static enum zclient_send_status
+bgp_evpn_es_words_tell(struct evpn_bd *vpn, struct bgp_evpn_es_word *const *words, size_t count)
+{
+	return ZCLIENT_SEND_SUCCESS;
+}
+
+static const struct bgp_evpn_es_words_ops bgp_evpn_es_words_ops = {
+	.queue = bgp_zebra_announce_es_words,
+	.tell = bgp_evpn_es_words_tell,
+	.ask_hosts = bgp_evpn_bd_hosts_ask,
+	.ask_source = bgp_evpn_host_ask,
+	/* the copies are done: their router MACs can start or end groups */
+	.asked = bgp_evpn_path_nh_settle,
+	/* zebra's word of the table waited for it */
+	.done = bgp_gr_words_ask,
+};
 
 bool bgp_evpn_path_es_single_active(struct bgp_path_info *pi)
 {
@@ -5894,6 +5999,7 @@ void bgp_evpn_mh_init(void)
 	bgp_mh_info->evi_per_es_frag = BGP_EVPN_MAX_EVI_PER_ES_FRAG;
 
 	memset(&zero_esi_buf, 0, sizeof(esi_t));
+	bgp_evpn_es_words_ops_set(&bgp_evpn_es_words_ops);
 }
 
 /*
