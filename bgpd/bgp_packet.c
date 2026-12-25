@@ -2196,25 +2196,6 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 		}
 	}
 
-	/* rfc6286:
-	 * If the BGP Identifier field of the OPEN message
-	 * is zero, or if it is the same as the BGP Identifier
-	 * of the local BGP speaker and the message is from an
-	 * internal peer, then the Error Subcode is set to
-	 * "Bad BGP Identifier".
-	 */
-	if (remote_id.s_addr == INADDR_ANY
-	    || (peer->sort == BGP_PEER_IBGP
-		&& ntohl(peer->local_id.s_addr) == ntohl(remote_id.s_addr))) {
-		if (bgp_debug_neighbor_events(peer))
-			zlog_debug("%s bad OPEN, wrong router identifier %pI4",
-				   peer->host, &remote_id);
-		bgp_notify_send_with_data(connection, BGP_NOTIFY_OPEN_ERR,
-					  BGP_NOTIFY_OPEN_BAD_BGP_IDENT,
-					  notify_data_remote_id, 4);
-		return BGP_Stop;
-	}
-
 	/* Peer BGP version check. */
 	if (version != BGP_VERSION_4) {
 		uint16_t maxver = htons(BGP_VERSION_4);
@@ -2244,6 +2225,25 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 	}
 	/* its AS and, for auto, whether it is internal, together (a number teaches nothing) */
 	peer_remote_as_learn(peer, remote_as);
+
+	/* rfc6286:
+	 * If the BGP Identifier field of the OPEN message
+	 * is zero, or if it is the same as the BGP Identifier
+	 * of the local BGP speaker and the message is from an
+	 * internal peer, then the Error Subcode is set to
+	 * "Bad BGP Identifier". Whether it is from an internal
+	 * peer is known only with the AS of this OPEN.
+	 */
+	if (remote_id.s_addr == INADDR_ANY ||
+	    (peer->sort == BGP_PEER_IBGP &&
+	     ntohl(peer->local_id.s_addr) == ntohl(remote_id.s_addr))) {
+		if (bgp_debug_neighbor_events(peer))
+			zlog_debug("%s bad OPEN, wrong router identifier %pI4", peer->host,
+				   &remote_id);
+		bgp_notify_send_with_data(connection, BGP_NOTIFY_OPEN_ERR,
+					  BGP_NOTIFY_OPEN_BAD_BGP_IDENT, notify_data_remote_id, 4);
+		return BGP_Stop;
+	}
 
 	/*
 	 * When collision is detected and this peer is closed.
@@ -3098,14 +3098,8 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 	 * configured. The AS in use alternates between the configured local
 	 * AS and the instance's; the configured one stays as it is.
 	 */
-	if (inner.code == BGP_NOTIFY_OPEN_ERR &&
-	    inner.subcode == BGP_NOTIFY_OPEN_BAD_PEER_AS &&
-	    CHECK_FLAG(peer->flags, PEER_FLAG_DUAL_AS)) {
-		if (peer->change_local_as != peer->bgp->as)
-			peer->change_local_as = peer->bgp->as;
-		else
-			peer->change_local_as = peer->change_local_as_cfg;
-	}
+	if (inner.code == BGP_NOTIFY_OPEN_ERR && inner.subcode == BGP_NOTIFY_OPEN_BAD_PEER_AS)
+		peer_local_as_refused(peer);
 
 	/* If Graceful-Restart N-bit (Notification) is exchanged,
 	 * and it's not a Hard Reset, let's retain the routes.

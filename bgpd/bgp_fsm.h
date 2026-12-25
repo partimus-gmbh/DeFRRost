@@ -185,10 +185,21 @@ const char *print_global_gr_cmd(enum global_gr_command gl_gr_cmd);
 /*
  * The neighbor asks for the next hop at its present address, by its present
  * rule: after it the neighbor holds the entry of that question, or none
- * without an address. ev says why it asks (START, ATTACHED or TAKEOVER). True
- * when a start goes on. Nothing for the peer of an incoming connection.
+ * without an address. ev says why it asks (START, ATTACHED, SETTLED or
+ * TAKEOVER). True when a start goes on. Nothing for the peer of an incoming
+ * connection. A request that is queued is done with it.
  */
 bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev);
+/*
+ * What says whether the neighbor needs a connected route has changed: its
+ * class, its hop limit or a connected check. Every writer of these calls it
+ * after the write. The neighbor asks again once, in an event of its own, and
+ * until then no answer to the old question reaches it. One that holds no
+ * entry asks at its next start.
+ */
+void bgp_peer_nht_request(struct peer *peer);
+/* The same for every neighbor of the instance */
+void bgp_instance_nht_request(struct bgp *bgp);
 void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi);
 void bgp_gr_waits_ask(struct bgp *bgp);
 void bgp_gr_end_of_rib_received(struct peer *peer, afi_t afi, safi_t safi);

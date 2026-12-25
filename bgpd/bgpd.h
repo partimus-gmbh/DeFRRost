@@ -1938,6 +1938,8 @@ struct peer {
 	 */
 	struct bgp_nexthop_cache *nht_entry;
 	enum bgp_nht_known nht_told;
+	/* it asks again (bgp_peer_nht_request()), only while it holds an entry */
+	struct event *t_nht_request;
 
 	/* in the list of that entry (bgp_nexthop_cache.peers) */
 	LIST_ENTRY(peer) nht_thread;
@@ -3184,7 +3186,22 @@ extern as_t bgp_local_as_for_peer(struct peer *peer);
 /* The AS a neighbor is presented, and what an OPEN teaches of it (bgpd.c). */
 extern as_t peer_local_as_derive(struct bgp *bgp, as_t as, enum peer_asn_type as_type);
 extern void peer_local_as_update(struct peer *peer);
+/* peer's neighbor opened with as, on the connection peer has */
 extern void peer_remote_as_learn(struct peer *peer, as_t as);
+/*
+ * peer has taken the connection of from_peer, the peer of an incoming
+ * connection, and with it what that session taught. It asks for its next hop
+ * after it (bgp_peer_nht_sync()).
+ */
+extern void peer_session_take(struct peer *peer, const struct peer *from_peer);
+/*
+ * The neighbor refused the AS of peer's OPEN ("Bad Peer AS"): with dual-as the
+ * next one carries the other AS, the configured local AS or the instance's.
+ * The connection ends with it, so its socket stays as it is and the next start
+ * asks for the next hop. Asked here, an answer would start the next attempt
+ * without the start timer, again and again for a neighbor that refuses both.
+ */
+extern void peer_local_as_refused(struct peer *peer);
 /*
  * Whether as, the AS a neighbor opened with, is outside what peer sends it:
  * peer, given without a number (internal, external, auto), is sent the AS

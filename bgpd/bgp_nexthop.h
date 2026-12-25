@@ -47,6 +47,8 @@ enum bgp_peer_nht_event {
 	BGP_PEER_NHT_ATTACHED,
 	/* an answer or an interface event was applied to its entry */
 	BGP_PEER_NHT_CHANGED,
+	/* it asked again by a rule that changed (bgp_peer_nht_request()) */
+	BGP_PEER_NHT_SETTLED,
 	/* its incoming connection has become its own */
 	BGP_PEER_NHT_TAKEOVER,
 	/* the same, and it had no entry before */
