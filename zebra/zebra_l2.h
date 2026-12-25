@@ -120,6 +120,13 @@ struct zebra_vxlan_vni {
 	 * device per VNI is told of no state of its VLAN and has none.
 	 */
 	bool vlan_blocked;
+	/*
+	 * The device carries the VNI no more, and what hangs on it is about to
+	 * end. Until that is through the entry is in the device's table: who has
+	 * its VNI finds it (zebra_vxlan_if_vni_find()), for the VLAN that it had.
+	 * Who asks what the device or a VLAN has is not told of it.
+	 */
+	bool leaving;
 };
 
 struct zebra_vxlan_vni_array {
@@ -141,6 +148,7 @@ struct zebra_vxlan_if_update_ctx {
 	uint16_t chgflags;
 	struct ipaddr old_vtep_ip;
 	struct zebra_vxlan_vni old_vni;
+	/* what the device had before, of the VNIs that stay */
 	struct hash *old_vni_table;
 };
 

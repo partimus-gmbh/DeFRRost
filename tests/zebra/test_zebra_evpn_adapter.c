@@ -568,6 +568,8 @@ static void advertise_subnet(struct zebra_evpn *zevpn, struct interface *svi)
 
 static void device_end(void)
 {
+	struct zebra_vxlan_vni left = { .vni = 7205, .access_vlan = 25 };
+	struct hash *map;
 	struct interface *br, *vx, *svi;
 	uint32_t vnidel, prefixdel;
 
@@ -604,7 +606,9 @@ static void device_end(void)
 	svd_carry(vx, 7205, 25);
 	bind_to(zebra_evpn_add(7204), vx);
 	bind_to(zebra_evpn_add(7205), vx);
-	zebra_vxlan_if_vni_del(vx, 7204);
+	map = zebra_vxlan_vni_table_create();
+	(void)hash_get(map, &left, zebra_vxlan_vni_alloc);
+	zebra_vxlan_if_vni_table_add_update(vx, map);
 	check("device: a VNI removed from a single VXLAN device ends its instance, the other VNI's stays",
 	      !zebra_evpn_lookup(7204) && zebra_evpn_lookup(7205) &&
 		      zebra_evpn_lookup(7205)->binding->vxlan_if == vx);

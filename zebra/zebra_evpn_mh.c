@@ -743,7 +743,10 @@ int zebra_evpn_vl_vxl_bridge_lookup(uint16_t vid, struct zebra_if *vxlan_zif)
 }
 
 
-/* The VLAN names a VNI that its device still carries. */
+/*
+ * The VLAN names a VNI that its device still has. One that is leaving counts: it
+ * gives the VLAN back in its turn, and then the VLAN names one that is left.
+ */
 static bool zebra_evpn_acc_bd_vni_active(const struct zebra_evpn_access_bd *acc_bd)
 {
 	return acc_bd->vxlan_zif && zebra_vxlan_if_vni_find(acc_bd->vxlan_zif, acc_bd->vni);
@@ -759,10 +762,14 @@ bool zebra_evpn_vl_other_vni_holds(uint16_t vid, vni_t vni_id, const struct zebr
 	return acc_bd && acc_bd->vni != vni_id && zebra_evpn_acc_bd_vni_active(acc_bd);
 }
 
-/* The VNIs of a VLAN without one of them: how many, and the lowest with its device */
+/*
+ * The VNIs of a VLAN without one of them: how many, and the lowest with its device.
+ * The one that the VLAN names counts until it gives the VLAN back.
+ */
 struct evpn_vl_vnis {
 	const struct zebra_evpn_access_bd *acc_bd;
 	vni_t without;
+	bool named;
 	unsigned int count;
 	vni_t vni;
 	struct zebra_if *vxlan_zif;
@@ -775,6 +782,7 @@ static int evpn_vl_vni_take(struct zebra_if *zif, struct zebra_vxlan_vni *vni, v
 	if (vni->access_vlan != vnis->acc_bd->vid || vni->vlan_given_back ||
 	    vni->vni == vnis->without)
 		return 0;
+	vnis->named |= vni->vni == vnis->acc_bd->vni;
 	if (!vnis->count++ || vni->vni < vnis->vni) {
 		vnis->vni = vni->vni;
 		vnis->vxlan_zif = zif;
@@ -802,6 +810,9 @@ static struct evpn_vl_vnis evpn_vl_vnis_without(const struct zebra_evpn_access_b
 
 	if (acc_bd->bridge_zif)
 		zebra_l2_bridge_port_walk(acc_bd->bridge_zif->ifp, evpn_vl_port_take, &vnis);
+	/* its device has it no more, or in another VLAN: its turn to say so is to come */
+	if (acc_bd->vni != vni && !vnis.named && zebra_evpn_acc_bd_vni_active(acc_bd))
+		vnis.count++;
 	return vnis;
 }
 
@@ -877,8 +888,6 @@ void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id, struct zebra_if *vxlan_zi
 		count += evpn_vl_vnis_without(acc_bd, vni_id).count;
 	/* the VLAN goes on naming the one it has, whose turn to leave it may be to come */
 	active = zebra_evpn_acc_bd_vni_active(acc_bd);
-	if (active)
-		count = MAX(count, 2u);
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && acc_bd->vni)
 		zlog_debug("access_vlan %d VNI count: %u->%u", vid, acc_bd->vni_refcnt, count);
 	acc_bd->vni_refcnt = count;

@@ -79,6 +79,8 @@ static int zebra_vxlan_if_vni_walk_callback(struct hash_bucket *bucket,
 	vni = (struct zebra_vxlan_vni *)bucket->data;
 	ctx = (struct zebra_vxlan_if_ctx *)ctxt;
 
+	if (vni->leaving)
+		return HASHWALK_CONTINUE;
 	ret = ctx->func(ctx->zif, vni, ctx->arg);
 	return ret;
 }
@@ -92,7 +94,8 @@ static void zebra_vxlan_if_vni_iterate_callback(struct hash_bucket *bucket,
 	vni = (struct zebra_vxlan_vni *)bucket->data;
 	ctx = (struct zebra_vxlan_if_ctx *)ctxt;
 
-	ctx->func(ctx->zif, vni, ctx->arg);
+	if (!vni->leaving)
+		ctx->func(ctx->zif, vni, ctx->arg);
 }
 
 /*
@@ -144,7 +147,7 @@ static int vni_carriers_ns(struct interface *ifp, void *arg)
 	if (IS_ZEBRA_VXLAN_IF_SVD(zif) && !VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table)
 		return ZNS_WALK_CONTINUE;
 	vnip = zebra_vxlan_if_vni_find(zif, find->vni);
-	if (vnip)
+	if (vnip && !vnip->leaving)
 		find->func(ifp, vnip, find->arg);
 	return ZNS_WALK_CONTINUE;
 }
@@ -648,13 +651,28 @@ static int zebra_vxlan_if_add_vni(struct interface *ifp, struct zebra_vxlan_vni 
 	return 0;
 }
 
-static void zebra_vxlan_if_vni_entry_del(struct zebra_if *zif,
-					 struct zebra_vxlan_vni *vni)
+/* What hangs on the VNI of the device ends. For all others it has left before that. */
+static void zebra_vxlan_if_vni_entry_del(struct zebra_if *zif, struct zebra_vxlan_vni *vni)
 {
-	if (vni) {
-		zebra_vxlan_if_vlan_give(zif, vni);
-		zebra_vxlan_if_del_vni(zif->ifp, vni);
+	vni->leaving = true;
+	zebra_vxlan_if_vlan_give(zif, vni);
+	zebra_vxlan_if_del_vni(zif->ifp, vni);
+}
+
+/* VNIs of a single device that leave it at once (darr): each goes out of the table when it is through */
+static void vnis_leave(struct zebra_if *zif, struct zebra_vxlan_vni **leaving)
+{
+	struct zebra_vxlan_vni_info *vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
+	struct zebra_vxlan_vni **vni;
+
+	darr_foreach_p (leaving, vni)
+		(*vni)->leaving = true;
+	darr_foreach_p (leaving, vni) {
+		zebra_vxlan_if_vni_entry_del(zif, *vni);
+		hash_release(vni_info->vni_table, *vni);
+		zebra_vxlan_vni_free(*vni);
 	}
+	darr_free(leaving);
 }
 
 static int zebra_vxlan_if_vni_entry_add(struct zebra_if *zif,
@@ -666,19 +684,13 @@ static int zebra_vxlan_if_vni_entry_add(struct zebra_if *zif,
 	return zebra_vxlan_if_add_vni(zif->ifp, vni, NULL);
 }
 
-static int zebra_vxlan_if_add_update_vni(struct zebra_if *zif,
-					 struct zebra_vxlan_vni *vni,
-					 void *ctxt)
+static int zebra_vxlan_if_add_update_vni(struct zebra_if *zif, struct zebra_vxlan_vni *vni,
+					 struct zebra_vxlan_if_update_ctx *ctx)
 {
-	struct zebra_vxlan_vni vni_tmp;
-	struct zebra_vxlan_if_update_ctx *ctx;
 	struct zebra_vxlan_vni *old_vni = NULL;
 
-	ctx = (struct zebra_vxlan_if_update_ctx *)ctxt;
-	memcpy(&vni_tmp, vni, sizeof(*vni));
-
-	if ((hashcount(ctx->old_vni_table) == 0) ||
-	    !(old_vni = hash_release(ctx->old_vni_table, &vni_tmp))) {
+	if (!ctx->old_vni_table || hashcount(ctx->old_vni_table) == 0 ||
+	    !(old_vni = hash_release(ctx->old_vni_table, vni))) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("%s vxlan %s adding vni(%d, %d)", __func__,
 				   zif->ifp->name, vni->vni, vni->access_vlan);
@@ -748,12 +760,19 @@ static int zebra_vxlan_if_vni_entry_update_callback(struct zebra_if *zif,
 	return zebra_vxlan_if_update_vni(zif->ifp, vni, ctx);
 }
 
-static int zebra_vxlan_if_vni_entry_del_callback(struct zebra_if *zif,
-						 struct zebra_vxlan_vni *vni,
-						 void *ctxt)
+static int vni_take(struct zebra_if *zif, struct zebra_vxlan_vni *vni, void *arg)
 {
-	zebra_vxlan_if_vni_entry_del(zif, vni);
+	struct zebra_vxlan_vni ***vnis = arg;
+
+	*darr_append(*vnis) = vni;
 	return 0;
+}
+
+static int vni_ptr_cmp(const void *a, const void *b)
+{
+	const struct zebra_vxlan_vni *const *x = a, *const *y = b;
+
+	return numcmp((*x)->vni, (*y)->vni);
 }
 
 static int zebra_vxlan_if_vni_entry_down_callback(struct zebra_if *zif,
@@ -768,16 +787,6 @@ static int zebra_vxlan_if_vni_entry_up_callback(struct zebra_if *zif,
 						void *ctxt)
 {
 	return zebra_vxlan_if_vni_up(zif->ifp, vni);
-}
-
-static void zebra_vxlan_if_vni_clean(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_if *zif;
-	struct zebra_vxlan_vni *vni;
-
-	zif = (struct zebra_if *)arg;
-	vni = (struct zebra_vxlan_vni *)bucket->data;
-	zebra_vxlan_if_vni_entry_del(zif, vni);
 }
 
 void zebra_vxlan_vni_free(void *arg)
@@ -812,12 +821,13 @@ void zebra_vxlan_vni_table_destroy(struct hash *vni_table)
 
 int zebra_vxlan_if_vni_table_destroy(struct zebra_if *zif)
 {
+	struct zebra_vxlan_vni **leaving = NULL;
 	struct zebra_vxlan_vni_info *vni_info;
 
 	vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
 	if (vni_info->vni_table) {
-		zebra_vxlan_if_vni_iterate(
-			zif, zebra_vxlan_if_vni_entry_del_callback, NULL);
+		zebra_vxlan_if_vni_iterate(zif, vni_take, &leaving);
+		vnis_leave(zif, leaving);
 		zebra_vxlan_vni_table_destroy(vni_info->vni_table);
 		vni_info->vni_table = NULL;
 	}
@@ -945,7 +955,8 @@ void zebra_vxlan_if_vni_iterate(struct zebra_if *zif,
 	vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
 		vni = zebra_vxlan_if_vni_find(zif, 0);
-		func(zif, vni, arg);
+		if (!vni->leaving)
+			func(zif, vni, arg);
 		return;
 	}
 
@@ -969,7 +980,8 @@ void zebra_vxlan_if_vni_walk(struct zebra_if *zif,
 	vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
 		vni = zebra_vxlan_if_vni_find(zif, 0);
-		func(zif, vni, arg);
+		if (!vni->leaving)
+			func(zif, vni, arg);
 		return;
 	}
 
@@ -997,38 +1009,54 @@ vni_t zebra_vxlan_if_access_vlan_vni_find(struct zebra_if *zif,
 	return vni->vni;
 }
 
-/* SVD VLAN-VNI mapping update */
-int zebra_vxlan_if_vni_table_add_update(struct interface *ifp,
-					struct hash *vni_table)
+struct vni_table_change {
+	struct hash *before;
+	struct hash *now;
+	/* of before and not of now (darr) */
+	struct zebra_vxlan_vni **leaving;
+};
+
+static void vni_stays_or_leaves(struct hash_bucket *bucket, void *arg)
 {
-	struct zebra_if *zif;
-	struct zebra_vxlan_vni_info *vni_info;
-	struct zebra_vxlan_if_update_ctx ctx;
+	struct vni_table_change *change = arg;
+	struct zebra_vxlan_vni *vni = bucket->data;
 
-	zif = (struct zebra_if *)ifp->info;
+	if (hash_lookup(change->now, vni))
+		return;
+	hash_release(change->before, vni);
+	vni->leaving = true;
+	(void)hash_get(change->now, vni, hash_alloc_intern);
+	*darr_append(change->leaving) = vni;
+}
 
-	vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
+/*
+ * SVD VLAN-VNI mapping update: vni_table is the device's table from here on, and
+ * at each moment the only one. It has the VNIs that are not in the map too, as
+ * leaving ones, until they are through. So whoever asks for a VLAN while one VNI
+ * has its turn gets what the whole map says.
+ */
+int zebra_vxlan_if_vni_table_add_update(struct interface *ifp, struct hash *vni_table)
+{
+	struct zebra_if *zif = ifp->info;
+	struct zebra_vxlan_vni_info *vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
+	struct vni_table_change change = { .before = vni_info->vni_table, .now = vni_table };
+	struct zebra_vxlan_vni **vnis = NULL, **vni;
+	struct zebra_vxlan_if_update_ctx ctx = {};
 
-	memset(&ctx, 0, sizeof(ctx));
-	ctx.old_vni_table = vni_info->vni_table;
+	if (change.before)
+		hash_iterate(change.before, vni_stays_or_leaves, &change);
 	vni_info->vni_table = vni_table;
+	ctx.old_vni_table = change.before;
 
-	zebra_vxlan_if_vni_iterate(zif, zebra_vxlan_if_add_update_vni, &ctx);
-
-	/* release kernel deleted vnis */
-	if (ctx.old_vni_table) {
-		if (hashcount(ctx.old_vni_table)) {
-			/* UGLY HACK: Put back the old table so that delete of
-			 * MACs goes through and then flip back.
-			 */
-			vni_info->vni_table = ctx.old_vni_table;
-			hash_iterate(ctx.old_vni_table,
-				     zebra_vxlan_if_vni_clean, zif);
-			vni_info->vni_table = vni_table;
-		}
-		zebra_vxlan_vni_table_destroy(ctx.old_vni_table);
-		ctx.old_vni_table = NULL;
-	}
+	/* the lowest first: of several that come to a VLAN without a VNI it names that one */
+	zebra_vxlan_if_vni_iterate(zif, vni_take, &vnis);
+	if (darr_len(vnis) > 1)
+		qsort(vnis, darr_len(vnis), sizeof(*vnis), vni_ptr_cmp);
+	darr_foreach_p (vnis, vni)
+		zebra_vxlan_if_add_update_vni(zif, *vni, &ctx);
+	darr_free(vnis);
+	vnis_leave(zif, change.leaving);
+	zebra_vxlan_vni_table_destroy(change.before);
 
 	return 0;
 }
@@ -1248,31 +1276,6 @@ int zebra_vxlan_if_up(struct interface *ifp)
 	return 0;
 }
 
-int zebra_vxlan_if_vni_del(struct interface *ifp, vni_t vni)
-{
-	struct zebra_if *zif;
-	struct zebra_vxlan_vni *vnip;
-	struct zebra_vxlan_vni vni_tmp;
-	struct zebra_vxlan_vni_info *vni_info;
-
-	zif = ifp->info;
-	assert(zif);
-
-	/* This should be called in SVD context only */
-	assert(IS_ZEBRA_VXLAN_IF_SVD(zif));
-
-	vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
-	memset(&vni_tmp, 0, sizeof(vni_tmp));
-	vni_tmp.vni = vni;
-
-	vnip = hash_release(vni_info->vni_table, &vni_tmp);
-	if (vnip) {
-		zebra_vxlan_if_vni_entry_del(zif, vnip);
-		zebra_vxlan_vni_free(vnip);
-	}
-	return 0;
-}
-
 /*
  * Handle VxLAN interface delete. Locate and remove entry in hash table
  * and update BGP, if required.
@@ -1286,12 +1289,10 @@ int zebra_vxlan_if_del(struct interface *ifp)
 	assert(zif);
 	vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
 
-	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
-		zebra_vxlan_if_vlan_give(zif, &vni_info->vni);
-		zebra_vxlan_if_del_vni(ifp, &vni_info->vni);
-	} else {
+	if (IS_ZEBRA_VXLAN_IF_VNI(zif))
+		zebra_vxlan_if_vni_entry_del(zif, &vni_info->vni);
+	else
 		zebra_vxlan_if_vni_table_destroy(zif);
-	}
 
 	/*
 	 * The device carries no VNI after it: its kind goes with its VNIs, so

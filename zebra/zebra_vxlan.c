@@ -1058,7 +1058,7 @@ bool zebra_vxlan_bound_via(const struct interface *bound, vni_t vni, const struc
 	if (!IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
 		return true;
 	vnip = zebra_vxlan_if_vni_find(zif, vni);
-	return vnip && vnip->access_vlan == vid;
+	return vnip && !vnip->leaving && vnip->access_vlan == vid;
 }
 
 /* holder has the next hop of the tree, session said so: once, however often it is told */

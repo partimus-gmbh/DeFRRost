@@ -35,6 +35,11 @@ extern struct hash *zebra_vxlan_vni_table_create(void);
 extern void zebra_vxlan_vni_table_destroy(struct hash *vni_table);
 extern int zebra_vxlan_if_vni_table_create(struct zebra_if *zif);
 extern int zebra_vxlan_if_vni_table_destroy(struct zebra_if *zif);
+/*
+ * The device's entry of the VNI. One that is leaving is found: what hangs on the VNI
+ * ends with it. Whether the device carries the VNI is asked with !vnip->leaving, and
+ * the walks below pass over a leaving one.
+ */
 extern struct zebra_vxlan_vni *
 zebra_vxlan_if_vni_find(const struct zebra_if *zif, vni_t vni);
 /*
@@ -85,7 +90,6 @@ extern void zebra_vxlan_if_bridge_seen(struct interface *ifp, vni_t vni);
  */
 extern void zebra_vxlan_if_vlan_give(struct zebra_if *zif, struct zebra_vxlan_vni *vnip);
 extern void zebra_vxlan_if_vlan_take(struct zebra_if *zif, struct zebra_vxlan_vni *vnip);
-extern int zebra_vxlan_if_vni_del(struct interface *ifp, vni_t vni);
 extern int zebra_vxlan_if_del(struct interface *ifp);
 extern int zebra_vxlan_if_vni_table_add_update(struct interface *ifp,
 					       struct hash *vni_table);
