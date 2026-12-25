@@ -201,6 +201,7 @@ CHECKS += [
     "the bridge domain gone: no member is left",
     "the bridge domain back: its members are, from the routes that stayed",
     "the bridge domain back: the mode is",
+    "the process ends: no node is left in the counts of a segment",
     "groups on: a tenant's hosts go where the nodes say",
     "groups on: no route names a group zebra does not have",
     "groups on: a host keeps its route while the group gets another member",

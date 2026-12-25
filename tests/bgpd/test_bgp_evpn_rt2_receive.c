@@ -75,6 +75,7 @@
 #include <zebra.h>
 
 #include <fcntl.h>
+#include <sys/wait.h>
 
 #include "command.h"
 #include "frrevent.h"
@@ -3606,6 +3607,31 @@ static void segment_tenant_cases(void)
 	group_reader = NULL;
 }
 
+/*
+ * The process ends with a segment that still has its nodes: what the ES counts
+ * of them goes with them. In a child, as nothing of bgpd's works behind it.
+ */
+static void segment_forced_end_case(void)
+{
+	struct bgp_evpn_es *es = bgp_evpn_es_find(&peer_esi);
+	int status = -1;
+	pid_t child;
+
+	given("a segment with nodes that say single-active",
+	      es && es->ead_es_cnt && es->single_active_cnt);
+	fflush(NULL);
+	child = fork();
+	given("a child", child >= 0);
+	if (!child) {
+		/* a segment of other nodes stays itself */
+		bgp_evpn_mh_finish();
+		_exit(es->ead_es_cnt || es->single_active_cnt ? 3 : 0);
+	}
+	waitpid(child, &status, 0);
+	check("the process ends: no node is left in the counts of a segment",
+	      WIFEXITED(status) && !WEXITSTATUS(status));
+}
+
 static void segment_mode_cases(void)
 {
 	static const struct {
@@ -3696,6 +3722,7 @@ static void segment_mode_cases(void)
 	check("the bridge domain back: its members are, from the routes that stayed",
 	      nodes[0].told && !nodes[1].told && nodes[2].told);
 	check("the bridge domain back: the mode is", all_told(true));
+	segment_forced_end_case();
 	for (size_t i = 0; i < NODES; i++)
 		node_sends(i, 0);
 	segment_tenant_cases();
