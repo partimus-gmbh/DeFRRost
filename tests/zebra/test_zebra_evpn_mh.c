@@ -253,6 +253,7 @@ static struct zebra_evpn *instance_new(vni_t vni, struct interface *bridge, vlan
 	/* where it stands is the plan's to write, and none runs here */
 	struct zevpn_binding *at = (struct zevpn_binding *)zevpn->binding;
 
+	at->bridge_if = bridge;
 	at->filters = true;
 	at->vid = vid;
 	SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
@@ -290,17 +291,17 @@ static void word(vni_t vni, enum evpn_df_word word)
 /* The VLANs for which the segment's filters let the overlay's broadcast out, of those they ask for */
 static void check_vlans(const char *name, const char *want)
 {
-	struct zebra_tc_vlans answers, evis;
+	struct zevpn_dp_vlans vlans;
 	unsigned int vid;
 
-	zebra_evpn_es_dp_answers(port->es_info.es, &answers, &evis);
+	zebra_evpn_es_dp_answers(port->es_info.es, &vlans);
 	settle();
 	told[0] = '\0';
 	for (vid = 1; vid < VLANID_MAX; vid++)
-		if (zebra_tc_vlans_has(&evis, vid))
+		if (zebra_tc_vlans_has(&vlans.evis, vid))
 			snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%u %s",
 				   told[0] ? ", " : "", vid,
-				   zebra_tc_vlans_has(&answers, vid) ? "open" : "closed");
+				   zebra_tc_vlans_has(&vlans.answers, vid) ? "open" : "closed");
 	check(name, want);
 }
 
@@ -341,13 +342,15 @@ static void port_word(enum evpn_port_word word, unsigned int age)
 static void check_form(const char *name, const char *want)
 {
 	const struct zebra_evpn_es *es = port->es_info.es;
-	struct zebra_tc_vlans answers, evis;
+	struct zevpn_dp_vlans vlans;
 
-	zebra_evpn_es_dp_answers(es, &answers, &evis);
-	snprintfrr(told, sizeof(told), "%s%s%s%s", zebra_evpn_es_dp_closed(es) ? "closed" : "open",
+	zebra_evpn_es_dp_answers(es, &vlans);
+	snprintfrr(told, sizeof(told), "%s%s%s%s%s",
+		   zebra_evpn_es_dp_closed(es) ? "closed" : "open",
 		   es->port_lock.locked ? ", locked" : "",
-		   zebra_tc_vlans_has(&answers, 10) ? ", 10" : "",
-		   zebra_tc_vlans_has(&answers, 20) ? ", 20" : "");
+		   zebra_tc_vlans_has(&vlans.answers, 10) ? ", 10" : "",
+		   zebra_tc_vlans_has(&vlans.answers, 20) ? ", 20" : "",
+		   vlans.whole_open ? ", whole" : "");
 	check(name, want);
 }
 
@@ -1046,6 +1049,75 @@ static void mode_rows(void)
 	check_form("mode: and bgpd frees it", "open");
 }
 
+/* The kernel says whether the bridge filters VLANs. The look at the instance comes behind. */
+static void bridge_filters(bool filters)
+{
+	struct zebra_l2info_bridge said = {};
+
+	said.bridge.vlan_aware = filters;
+	zebra_l2_bridge_add_update(port->brslave_info.br_if, &said);
+}
+
+static void instance_look(vni_t vni, bool filters)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+
+	((struct zevpn_binding *)zevpn->binding)->filters = filters;
+	zebra_evpn_update_all_es(zevpn);
+}
+
+static void one_domain_rows(void)
+{
+	struct interface *bridge = port->brslave_info.br_if;
+
+	configure(true, false);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("one domain: the bridge filters, the VLAN of the EVI is open",
+		   "closed, locked, 10");
+	bridge_filters(false);
+	check_form("one domain: the bridge filters no more, the word was for a VLAN",
+		   "closed, locked");
+	instance_look(VNI_10, false);
+	check_form("one domain: the EVI has no word yet", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_NOT);
+	check_form("one domain: another node serves", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("one domain: a word for all-active opens nothing", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("one domain: the whole port is open", "closed, locked, whole");
+	word(VNI_10, EVPN_DF_WORD_NONE);
+	check_form("one domain: the word is taken back", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	instance_ready(zebra_evpn_lookup(VNI_10), false);
+	check_form("one domain: the EVI is announced no more", "closed, locked");
+	instance_ready(zebra_evpn_lookup(VNI_10), true);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("one domain: open again", "closed, locked, whole");
+
+	bridge_filters(true);
+	check_form("one domain: the bridge filters, the word was for the whole port",
+		   "closed, locked");
+	instance_look(VNI_10, true);
+	check_form("one domain: the VLAN has no word yet", "closed, locked");
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("one domain: its VLAN is open", "closed, locked, 10");
+
+	bridge_filters(false);
+	instance_look(VNI_10, false);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	port->brslave_info.br_if = NULL;
+	check_form("one domain: the port left the bridge, its EVI is there still",
+		   "closed, locked");
+	port->brslave_info.br_if = bridge;
+	configure(true, true);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	check_form("one domain: no word opens a disabled port", "closed, locked");
+	configure(false, false);
+	port_word(EVPN_PORT_FREE, 0);
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check_form("one domain: an all-active port is not closed", "open");
+}
+
 int main(int argc, char **argv)
 {
 	struct vrf *vrf;
@@ -1083,6 +1155,7 @@ int main(int argc, char **argv)
 	configured_first_rows();
 	line_rows();
 	mode_rows();
+	one_domain_rows();
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

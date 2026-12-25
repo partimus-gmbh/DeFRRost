@@ -1767,21 +1767,61 @@ static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi)
 	return moved || heard;
 }
 
-void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es, struct zebra_tc_vlans *answers,
-			      struct zebra_tc_vlans *evis)
+/*
+ * The EVI is that of its place in br_if as the bridge is now. Behind a change of
+ * either the instance is looked at a moment later, and until then what was said of
+ * the EVI is for another place.
+ */
+static bool zebra_evpn_es_evi_in_place(const struct zebra_evpn_es_evi *es_evi,
+				       const struct interface *br_if, bool filters)
 {
+	const struct zevpn_binding *b = es_evi->zevpn->binding;
+
+	return br_if && b->bridge_if == br_if && b->filters == filters &&
+	       !!es_evi->df_vid == filters;
+}
+
+void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es, struct zevpn_dp_vlans *vlans)
+{
+	const struct interface *br_if = es->zif->brslave_info.br_if;
+	const bool closed = zebra_evpn_es_dp_closed(es);
+	const bool filters = br_if && br_if->info &&
+			     IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info);
 	const struct zebra_evpn_es_evi *es_evi;
 	const struct listnode *node;
+	bool any = false, every = true;
 
-	memset(answers, 0, sizeof(*answers));
-	memset(evis, 0, sizeof(*evis));
+	memset(&vlans->answers, 0, sizeof(vlans->answers));
+	memset(&vlans->evis, 0, sizeof(vlans->evis));
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
-		if (!es_evi->df_counted || !es_evi->df_vid)
+		bool forwards = zebra_evpn_es_evi_role(es_evi).forwards;
+
+		if (!es_evi->df_counted)
 			continue;
-		zebra_tc_vlans_set(evis, es_evi->df_vid);
-		if (zebra_evpn_es_evi_role(es_evi).forwards)
-			zebra_tc_vlans_set(answers, es_evi->df_vid);
+		/* what is left out is closed at a closed port, and open at another one */
+		if (closed && !zebra_evpn_es_evi_in_place(es_evi, br_if, filters))
+			forwards = false;
+		if (!es_evi->df_vid) {
+			any = true;
+			every &= forwards;
+			continue;
+		}
+		every = false;
+		zebra_tc_vlans_set(&vlans->evis, es_evi->df_vid);
+		if (forwards)
+			zebra_tc_vlans_set(&vlans->answers, es_evi->df_vid);
 	}
+	vlans->whole_open = closed && br_if && !filters && any && every;
+}
+
+void zebra_evpn_es_bridge_switched(const struct interface *br_if)
+{
+	struct zebra_evpn_es *es;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		if (es->zif && es->zif->brslave_info.br_if == br_if)
+			zebra_evpn_mh_dp_es_changed(es);
 }
 
 uint32_t zebra_evpn_es_said_by(const struct zebra_evpn_es *es)

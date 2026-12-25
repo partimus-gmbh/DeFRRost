@@ -1502,6 +1502,7 @@ static void rows_facts(struct dp_rows_facts *f, const struct dp_ctx *ctx, const 
 	rows->doubt = es->vlans.doubt;
 	rows->pvid = es->vlans.pvid;
 	rows->untagged = es->vlans.untagged;
+	rows->whole_open = rows->closed && es->vlans.whole_open;
 }
 
 /*
@@ -1523,6 +1524,8 @@ static bool port_leaks(const struct dp_port *port, const struct zevpn_rows_facts
 		       !zebra_tc_vlans_none(&rows->del[chain].accept) ||
 		       (rows->want_jump && !facts->jump);
 	}
+	if (facts->whole_open)
+		return false;
 	for (unsigned int i = 0; i < ZEBRA_TC_VLAN_WORDS; i++) {
 		uint64_t shut = ~rows->want[ZEBRA_TC_VLANS_OUT].accept.w[i] & ~rows->closed.w[i];
 

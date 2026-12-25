@@ -470,12 +470,14 @@ extern void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_
  */
 extern void zebra_evpn_es_port_was_closed(struct zebra_evpn_es *es);
 /*
- * For the filters of the segment's port, both written whole: the VLANs of its EVIs,
- * and those among them that this node forwards for. An EVI in a bridge without
- * VLANs is in neither, then the role of the segment is that of each EVI.
+ * For the filters of the segment's port, evis, answers and whole_open of vlans are
+ * written: the VLANs of its EVIs, and those among them that this node forwards for.
+ * The EVI of a bridge without VLANs is in neither. At a closed port whole_open says
+ * that it is open, at another one the role of the segment is that of each EVI.
  */
-extern void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es,
-				     struct zebra_tc_vlans *answers, struct zebra_tc_vlans *evis);
+extern void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es, struct zevpn_dp_vlans *vlans);
+/* br_if filters VLANs from here on, or filters no more: what was open at its ports was of the other form */
+extern void zebra_evpn_es_bridge_switched(const struct interface *br_if);
 /*
  * The session of bgpd that said each word for the EVIs of the segment and each ES route of
  * its peers. 0: there is none, or more than one.
