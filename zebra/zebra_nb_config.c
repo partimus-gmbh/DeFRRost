@@ -32,6 +32,9 @@
 #include "zebra/table_manager.h"
 #include "zebra/ipforward.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_pbr.h"
+#include "zebra/kernel_netlink.h"
+#include "lib/frrscript.h"
 
 /*
  * XPath: /frr-zebra:zebra/ip-forwarding
@@ -368,6 +371,153 @@ int zebra_route_map_delay_modify(struct nb_cb_modify_args *args)
 
 	return NB_OK;
 }
+
+/*
+ * XPath: /frr-zebra:zebra/nexthop-group/kernel-install
+ */
+int zebra_nexthop_group_kernel_install_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_nhg_enable_kernel_nexthops(yang_dnode_get_bool(args->dnode, NULL));
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/nexthop-group/kernel-install-protocol-only
+ */
+int zebra_nexthop_group_kernel_install_protocol_only_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_nhg_set_proto_nexthops_only(yang_dnode_get_bool(args->dnode, NULL));
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/nexthop-group/keep-time
+ */
+int zebra_nexthop_group_keep_time_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zrouter.nhg_keep = yang_dnode_get_uint16(args->dnode, NULL);
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/resolve-via-backup
+ */
+int zebra_resolve_via_backup_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_nhg_set_recursive_use_backups(yang_dnode_get_bool(args->dnode, NULL));
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/pbr-nexthop-resolve
+ */
+int zebra_pbr_nexthop_resolve_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	zebra_pbr_expand_action_update(yang_dnode_get_bool(args->dnode, NULL));
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/netlink-batch-tx-buffer
+ */
+int zebra_netlink_batch_tx_buffer_create(struct nb_cb_create_args *args)
+{
+	/* handled in apply_finish callback of this node */
+	return NB_OK;
+}
+
+int zebra_netlink_batch_tx_buffer_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	netlink_set_batch_buffer_size(0, 0, false);
+
+	return NB_OK;
+}
+
+void zebra_netlink_batch_tx_buffer_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	netlink_set_batch_buffer_size(yang_dnode_get_uint32(args->dnode, "size"),
+				      yang_dnode_get_uint32(args->dnode, "send-threshold"), true);
+}
+
+/*
+ * XPath: /frr-zebra:zebra/netlink-batch-tx-buffer/size
+ */
+int zebra_netlink_batch_tx_buffer_size_modify(struct nb_cb_modify_args *args)
+{
+	/* handled in apply_finish callback of the parent node */
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/netlink-batch-tx-buffer/send-threshold
+ */
+int zebra_netlink_batch_tx_buffer_send_threshold_modify(struct nb_cb_modify_args *args)
+{
+	/* handled in apply_finish callback of the parent node */
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-zebra:zebra/protodown-reason-bit
+ */
+int zebra_protodown_reason_bit_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	if_netlink_set_frr_protodown_r_bit(yang_dnode_get_uint8(args->dnode, NULL));
+
+	return NB_OK;
+}
+
+#ifdef HAVE_SCRIPTING
+/*
+ * XPath: /frr-zebra:zebra/on-rib-process-script
+ */
+int zebra_on_rib_process_script_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	frrscript_names_set_script_name(ZEBRA_ON_RIB_PROCESS_HOOK_CALL,
+					yang_dnode_get_string(args->dnode, NULL));
+
+	return NB_OK;
+}
+
+int zebra_on_rib_process_script_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
+
+	frrscript_names_set_script_name(ZEBRA_ON_RIB_PROCESS_HOOK_CALL, "");
+
+	return NB_OK;
+}
+#endif
 
 /*
  * XPath: /frr-zebra:zebra/debugs/debug-events

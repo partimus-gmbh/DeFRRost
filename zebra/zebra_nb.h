@@ -59,6 +59,21 @@ int zebra_nexthop_group_resilience_idle_timer_modify(
 	struct nb_cb_modify_args *args);
 int zebra_nexthop_group_resilience_unbalanced_timer_modify(
 	struct nb_cb_modify_args *args);
+int zebra_nexthop_group_kernel_install_modify(struct nb_cb_modify_args *args);
+int zebra_nexthop_group_kernel_install_protocol_only_modify(struct nb_cb_modify_args *args);
+int zebra_nexthop_group_keep_time_modify(struct nb_cb_modify_args *args);
+int zebra_resolve_via_backup_modify(struct nb_cb_modify_args *args);
+int zebra_pbr_nexthop_resolve_modify(struct nb_cb_modify_args *args);
+int zebra_netlink_batch_tx_buffer_create(struct nb_cb_create_args *args);
+int zebra_netlink_batch_tx_buffer_destroy(struct nb_cb_destroy_args *args);
+void zebra_netlink_batch_tx_buffer_apply_finish(struct nb_cb_apply_finish_args *args);
+int zebra_netlink_batch_tx_buffer_size_modify(struct nb_cb_modify_args *args);
+int zebra_netlink_batch_tx_buffer_send_threshold_modify(struct nb_cb_modify_args *args);
+int zebra_protodown_reason_bit_modify(struct nb_cb_modify_args *args);
+#ifdef HAVE_SCRIPTING
+int zebra_on_rib_process_script_modify(struct nb_cb_modify_args *args);
+int zebra_on_rib_process_script_destroy(struct nb_cb_destroy_args *args);
+#endif
 #if HAVE_BFDD == 0
 int zebra_ptm_enable_modify(struct nb_cb_modify_args *args);
 #endif

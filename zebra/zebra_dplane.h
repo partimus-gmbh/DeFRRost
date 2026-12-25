@@ -1402,7 +1402,6 @@ dplane_ctx_get_vxlan_vlan_array(struct zebra_dplane_ctx *ctx);
  */
 int dplane_show_helper(struct vty *vty, bool detailed);
 int dplane_show_provs_helper(struct vty *vty, bool detailed);
-int dplane_config_write_helper(struct vty *vty);
 
 /*
  * Dataplane providers: modules that process or consume dataplane events.
