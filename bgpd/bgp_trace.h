@@ -1297,18 +1297,6 @@ TRACEPOINT_LOGLEVEL(frr_bgp, upd_attr_discarded_due_to_martian, TRACE_INFO)
 
 TRACEPOINT_EVENT(
 	frr_bgp,
-	upd_evpn_martian_change,
-	TP_ARGS(char *, peer, const char *, martian, uint8_t, soft_in),
-	TP_FIELDS(
-		ctf_string(peer, peer)
-		ctf_string(martian_type, martian)
-		ctf_integer(uint32_t, soft_reconfig_in, soft_in)
-	)
-)
-TRACEPOINT_LOGLEVEL(frr_bgp, upd_evpn_martian_change, TRACE_INFO)
-
-TRACEPOINT_EVENT(
-	frr_bgp,
 	upd_prefix_filtered_no_label,
 	TP_ARGS(uint64_t, updgrp_id, uint64_t, subgrp_id, char *, pfx),
 	TP_FIELDS(

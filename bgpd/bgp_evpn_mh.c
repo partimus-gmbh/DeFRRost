@@ -3803,21 +3803,67 @@ static struct bgp_evpn_es_vrf *bgp_evpn_es_vrf_find(struct bgp_evpn_es *es,
 }
 
 /*
- * The numbers of two L3 NHGs, both or none: zebra may not have said
- * yet which are free, or all are taken. The host routes go by next hop then
- * (bgp_evpn_es_vrf_group()). Returns whether there are numbers.
+ * The groups of an ES-VRF and those of a forwarder need two numbers. Zebra may
+ * not have said yet which are free, or all are taken: the host routes go by next
+ * hop then (bgp_evpn_es_vrf_group()), until the waiter is served (bgp_nhg_wait.h).
  */
-static bool bgp_evpn_nhg_ids_draw(uint32_t *nhg_id, uint32_t *v6_nhg_id)
+static bool bgp_evpn_es_vrf_nhg_draw(struct bgp_nhg_waiter *w)
 {
-	*nhg_id = bgp_nhg_id_alloc();
-	*v6_nhg_id = *nhg_id ? bgp_nhg_id_alloc() : 0;
-	if (*v6_nhg_id)
-		return true;
+	struct bgp_evpn_es_vrf *es_vrf = container_of(w, struct bgp_evpn_es_vrf, nhg_waiter);
 
-	bgp_nhg_id_free(*nhg_id);
-	*nhg_id = 0;
-	return false;
+	return bgp_nhg_ids_draw(&es_vrf->nhg_id, &es_vrf->v6_nhg_id);
 }
+
+/*
+ * A group that has a member by the hosts of another segment goes first, then
+ * its routes. Without one it starts with the router MACs these routes bring.
+ */
+static void bgp_evpn_es_vrf_nhg_drawn(struct bgp_nhg_waiter *w)
+{
+	struct bgp_evpn_es_vrf *es_vrf = container_of(w, struct bgp_evpn_es_vrf, nhg_waiter);
+
+	if (!bgp_mh_info->host_routes_use_l3nhg)
+		return;
+	bgp_evpn_l3nhg_zebra_send(es_vrf);
+	bgp_evpn_es_vrf_ask(es_vrf->es, es_vrf->bgp_vrf, BGP_EVPN_ES_VRF_GROUPS);
+}
+
+static const struct bgp_nhg_waiter_ops bgp_evpn_es_vrf_nhg_ops = {
+	.draw = bgp_evpn_es_vrf_nhg_draw,
+	.drawn = bgp_evpn_es_vrf_nhg_drawn,
+};
+
+static bool bgp_evpn_es_fwd_nhg_draw(struct bgp_nhg_waiter *w)
+{
+	struct bgp_evpn_es_fwd *fwd = container_of(w, struct bgp_evpn_es_fwd, nhg_waiter);
+
+	return bgp_nhg_ids_draw(&fwd->nhg_id, &fwd->v6_nhg_id);
+}
+
+/* The same for the hosts that one VTEP reports, and with no member they wait. */
+static void bgp_evpn_es_fwd_nhg_drawn(struct bgp_nhg_waiter *w)
+{
+	struct bgp_evpn_es_fwd *fwd = container_of(w, struct bgp_evpn_es_fwd, nhg_waiter);
+	struct bgp *bgp_vrf = fwd->es_vrf->bgp_vrf;
+	struct bgp_path_evpn_nh_info *nh_info;
+	struct listnode *node, *nnode;
+
+	for (int v6 = 0; v6 < 2; v6++)
+		bgp_evpn_es_fwd_update(fwd, v6);
+	for (ALL_LIST_ELEMENTS(fwd->nh_info_list, node, nnode, nh_info)) {
+		if (!nh_info->pi->net || CHECK_FLAG(nh_info->pi->flags, BGP_PATH_REMOVED))
+			continue;
+		bgp_evpn_path_nh_link(bgp_vrf, nh_info->pi);
+		bgp_path_info_set_flag(nh_info->pi->net, nh_info->pi, BGP_PATH_IGP_CHANGED);
+	}
+	/* the copies are done: their router MACs can start groups */
+	bgp_evpn_path_nh_settle();
+}
+
+static const struct bgp_nhg_waiter_ops bgp_evpn_es_fwd_nhg_ops = {
+	.draw = bgp_evpn_es_fwd_nhg_draw,
+	.drawn = bgp_evpn_es_fwd_nhg_drawn,
+};
 
 static struct bgp_evpn_es_fwd *bgp_evpn_es_fwd_find(const struct bgp_evpn_es_vrf *es_vrf,
 						    const struct ipaddr *reporter)
@@ -3842,7 +3888,8 @@ static struct bgp_evpn_es_fwd *bgp_evpn_es_fwd_new(struct bgp_evpn_es_vrf *es_vr
 	listset_app_node_mem(fwd->nh_info_list);
 	listnode_init(&fwd->es_vrf_listnode, fwd);
 	listnode_add(es_vrf->fwd_list, &fwd->es_vrf_listnode);
-	bgp_evpn_nhg_ids_draw(&fwd->nhg_id, &fwd->v6_nhg_id);
+	fwd->nhg_waiter.ops = &bgp_evpn_es_fwd_nhg_ops;
+	bgp_nhg_ask(&fwd->nhg_waiter);
 	/* the groups go to zebra before the first host that names them */
 	for (int v6 = 0; v6 < 2; v6++)
 		bgp_evpn_es_fwd_update(fwd, v6);
@@ -3855,6 +3902,7 @@ static void bgp_evpn_es_fwd_delete(struct bgp_evpn_es_fwd *fwd)
 		bgp_evpn_es_fwd_zebra_send(fwd, false, ZEBRA_NHG_DEL);
 	if (!IS_IPADDR_NONE(&fwd->v6_member))
 		bgp_evpn_es_fwd_zebra_send(fwd, true, ZEBRA_NHG_DEL);
+	bgp_nhg_leave(&fwd->nhg_waiter);
 	if (fwd->nhg_id) {
 		bgp_nhg_id_free(fwd->nhg_id);
 		bgp_nhg_id_free(fwd->v6_nhg_id);
@@ -3907,7 +3955,8 @@ static struct bgp_evpn_es_vrf *bgp_evpn_es_vrf_create(struct bgp_evpn_es *es,
 	listnode_add(es->es_vrf_list, &es_vrf->es_listnode);
 
 	/* setup the L3 NHG id for the ES */
-	bgp_evpn_nhg_ids_draw(&es_vrf->nhg_id, &es_vrf->v6_nhg_id);
+	es_vrf->nhg_waiter.ops = &bgp_evpn_es_vrf_nhg_ops;
+	bgp_nhg_ask(&es_vrf->nhg_waiter);
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("es %s vrf %u nhg %u v6_nhg %d create", es->esi_str,
@@ -3947,6 +3996,7 @@ static void bgp_evpn_es_vrf_delete(struct bgp_evpn_es_vrf *es_vrf)
 	for (int v6 = 0; v6 < 2; v6++)
 		bgp_evpn_l3nhg_step(es_vrf, v6, false, false);
 	before = bgp_evpn_es_vrf_group(es_vrf, true, false);
+	bgp_nhg_leave(&es_vrf->nhg_waiter);
 	if (es_vrf->nhg_id)
 		bgp_nhg_id_free(es_vrf->nhg_id);
 	es_vrf->nhg_id = 0;
@@ -4521,19 +4571,15 @@ bgp_evpn_es_evi_vtep_re_eval_active(struct bgp *bgp,
 
 /*
  * The EAD routes the VNI has of the VTEP are those of ead now, single_active is
- * what the one per ES says of the ES. One that says so is enough, also of a
- * VTEP that is not active (RFC 7432 section 14.1.1).
+ * what the one per ES says of the ES: write it to the entry and to the counts of
+ * the ES. True if the first or the last one says single-active with it.
  */
-static enum zclient_send_status bgp_evpn_es_evi_vtep_ead_set(struct bgp *bgp,
-							     struct bgp_evpn_es_evi_vtep *evi_vtep,
-							     uint32_t ead, bool single_active)
+static bool bgp_evpn_es_evi_vtep_ead_count(struct bgp_evpn_es_evi_vtep *evi_vtep, uint32_t ead,
+					   bool single_active)
 {
 	bool had = CHECK_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_EAD_PER_ES);
 	bool has = CHECK_FLAG(ead, BGP_EVPN_EVI_VTEP_EAD_PER_ES);
 	struct bgp_evpn_es *es = evi_vtep->es_evi->es;
-	bool mismatch = bgp_evpn_es_mode_mismatch(es);
-	enum zclient_send_status ret, told;
-	bool changed;
 
 	UNSET_FLAG(evi_vtep->flags, BGP_EVPN_EVI_VTEP_EAD);
 	SET_FLAG(evi_vtep->flags, ead);
@@ -4541,8 +4587,23 @@ static enum zclient_send_status bgp_evpn_es_evi_vtep_ead_set(struct bgp *bgp,
 		es->ead_es_cnt++;
 	else if (had && !has)
 		es->ead_es_cnt--;
-	changed = evpn_es_say(&es->single_active_cnt, &evi_vtep->single_active,
-			      has && single_active);
+	return evpn_es_say(&es->single_active_cnt, &evi_vtep->single_active, has && single_active);
+}
+
+/*
+ * The same with what follows from it. One route that says single-active is
+ * enough, also of a VTEP that is not active (RFC 7432 section 14.1.1).
+ */
+static enum zclient_send_status bgp_evpn_es_evi_vtep_ead_set(struct bgp *bgp,
+							     struct bgp_evpn_es_evi_vtep *evi_vtep,
+							     uint32_t ead, bool single_active)
+{
+	struct bgp_evpn_es *es = evi_vtep->es_evi->es;
+	bool mismatch = bgp_evpn_es_mode_mismatch(es);
+	enum zclient_send_status ret, told;
+	bool changed;
+
+	changed = bgp_evpn_es_evi_vtep_ead_count(evi_vtep, ead, single_active);
 	if (!mismatch && bgp_evpn_es_mode_mismatch(es))
 		zlog_warn("es %s: only some of its nodes say that it is single-active, it is used as single-active",
 			  es->esi_str);
@@ -4700,7 +4761,7 @@ static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_
 
 	/* free the VTEP list with its members (node memory by app); only a
 	 * forced free finds any, and drops the EVI reference each one held on
-	 * its ES VTEP
+	 * its ES VTEP and what the ES counts of it. Nobody is told.
 	 */
 	{
 		struct listnode *node, *next;
@@ -4709,6 +4770,7 @@ static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_
 		for (ALL_LIST_ELEMENTS(es_evi->es_evi_vtep_list, node, next, evi_vtep)) {
 			if (evi_vtep->es_vtep && evi_vtep->es_vtep->evi_cnt)
 				--evi_vtep->es_vtep->evi_cnt;
+			bgp_evpn_es_evi_vtep_ead_count(evi_vtep, 0, false);
 			list_delete_node(es_evi->es_evi_vtep_list, &evi_vtep->es_evi_listnode);
 			XFREE(MTYPE_BGP_EVPN_ES_EVI_VTEP, evi_vtep);
 		}
@@ -6518,31 +6580,6 @@ void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf)
  * their defaults without them when the EVPN instance ends (its routes go
  * with it).
  */
-
-void bgp_evpn_mh_nhg_window_told(struct nhg_window window)
-{
-	struct bgp_evpn_es *es;
-	struct bgp_evpn_es_vrf *es_vrf;
-	struct listnode *node;
-
-	if (!bgp_nhg_window_told(window))
-		return;
-
-	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree)
-		for (ALL_LIST_ELEMENTS_RO(es->es_vrf_list, node, es_vrf)) {
-			if (es_vrf->nhg_id ||
-			    !bgp_evpn_nhg_ids_draw(&es_vrf->nhg_id, &es_vrf->v6_nhg_id) ||
-			    !bgp_mh_info->host_routes_use_l3nhg)
-				continue;
-			/*
-			 * A group that has a member by the hosts of another
-			 * segment goes first, then its routes. Without one it
-			 * starts with the router MACs these routes bring.
-			 */
-			bgp_evpn_l3nhg_zebra_send(es_vrf);
-			bgp_evpn_es_vrf_ask(es, es_vrf->bgp_vrf, BGP_EVPN_ES_VRF_GROUPS);
-		}
-}
 
 /*
  * es-host-routes-use-nexthop-group (use-es-l3nhg) becomes use. A host route
