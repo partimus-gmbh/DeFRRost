@@ -45,6 +45,9 @@ extern void zebra_evpn_group_follow(struct zebra_evpn_es_group *group);
 extern void zebra_evpn_group_end(struct zebra_evpn_es_group *group);
 /* The number that a row or a port may name now, else 0 */
 extern uint32_t zebra_evpn_group_number(const struct zebra_evpn_es_group *group);
+/* By the last answer the kernel's group has this node and no other */
+extern bool zebra_evpn_group_leads_to(const struct zebra_evpn_es_group *group,
+				      const struct ipaddr *vtep_ip);
 /* A row names the group now in place of the group was, 0 for none: struct zfdb_calls */
 extern void zebra_evpn_group_named(void *arg, uint32_t now, uint32_t was);
 /* A row that names the group was refused: whether the kernel has it is asked */

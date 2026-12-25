@@ -2929,19 +2929,21 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 	const struct ipaddr *to;
 	enum evpn_es_answer answer;
 	json_object *json_fwd;
+	bool in_use;
 
 	for (ALL_LIST_ELEMENTS_RO(es->fwd_list, node, fwd)) {
 		/* one about to end */
 		if (!fwd->mac_cnt)
 			continue;
 		to = zebra_evpn_es_fwd_to(fwd, &answer);
+		in_use = to && zebra_evpn_group_leads_to(&fwd->group, to);
 		if (!json) {
 			vty_out(vty, " MACs to %pIA", &fwd->way.to);
 			if (!IS_IPADDR_NONE(&fwd->way.then))
 				vty_out(vty, ", then %pIA", &fwd->way.then);
 			vty_out(vty, ": %u, now ", fwd->mac_cnt);
 			if (to)
-				vty_out(vty, "%pIA", to);
+				vty_out(vty, "%pIA%s", to, in_use ? "" : " (wanted)");
 			else
 				vty_out(vty, "none");
 			vty_out(vty, ", nexthop group %u\n", fwd->nhg_id);
@@ -2955,6 +2957,7 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 		json_object_string_add(json_fwd, "answer", answers[answer]);
 		if (to)
 			json_object_string_addf(json_fwd, "vtep", "%pIA", to);
+		json_object_boolean_add(json_fwd, "vtepInUse", in_use);
 		json_object_int_add(json_fwd, "nexthopGroup", fwd->nhg_id);
 		zebra_evpn_group_show(vty, json_fwd, &fwd->group);
 		json_object_int_add(json_fwd, "macCount", fwd->mac_cnt);

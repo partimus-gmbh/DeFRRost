@@ -491,6 +491,86 @@ static void numbers_run_out(void)
 	check("numbers are free again, the peer is told again", got, "next hop: one, group: one");
 }
 
+/* What the show of the segment and that of the MAC say of the node the frames go to. */
+static void way_text(struct zebra_mac *mac, char *buf, size_t size)
+{
+	static const char *const from[] = { ", now ", "Forwarding VTEP: " };
+	struct vty *vty = vty_new();
+	const char *at;
+	char *out;
+
+	vty->type = VTY_TERM;
+	zebra_evpn_es_show_esi(vty, false, &mac->es->esi);
+	zebra_evpn_print_mac(mac, vty, NULL);
+	out = buffer_getstr(vty->obuf);
+	vty_close(vty);
+	buf[0] = '\0';
+	for (unsigned int i = 0; i < array_size(from); i++) {
+		at = strstr(out, from[i]);
+		if (!at)
+			continue;
+		at += strlen(from[i]);
+		snprintfrr(buf + strlen(buf), size - strlen(buf), "%s%.*s", buf[0] ? " | " : "",
+			   (int)strcspn(at, i ? "\r\n" : ",\r\n"), at);
+	}
+	XFREE(MTYPE_TMP, out);
+}
+
+/*
+ * The MAC's reporter becomes a next hop of the segment after another node, and
+ * the group of the way changes over once the kernel has its next hop.
+ */
+static void way_changes_over(void)
+{
+	static struct zevpn_binding binding;
+	static struct zebra_evpn zevpn = { .binding = &binding };
+	struct zebra_mac mac = { .zevpn = &zevpn,
+				 .flags = ZEBRA_MAC_REMOTE,
+				 .neigh_list = list_new(),
+				 .reporter = vtep_of(2) };
+	const uint16_t flags = ZAPI_ES_VTEP_FLAG_NEXT_HOP | ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE;
+	struct ipaddr preferred = vtep_of(2), other = vtep_of(3);
+	esi_t esi = esi_of(1);
+	struct event event;
+	char got[256];
+
+	zebra_evpn_remote_es_add(&esi, &other, flags, 1);
+	mac.es = zebra_evpn_es_find(&esi);
+	zebra_evpn_mac_es_fwd_set(&mac);
+	way_text(&mac, got, sizeof(got));
+	check("the kernel has no group of the way yet", got,
+	      "192.0.2.3 (wanted) | 192.0.2.3 (only other node, wanted)");
+	kernel_runs();
+	way_text(&mac, got, sizeof(got));
+	check("the kernel has the group of the way", got,
+	      "192.0.2.3 | 192.0.2.3 (only other node)");
+
+	refuses_changes = true;
+	zebra_evpn_remote_es_add(&esi, &preferred, flags, 1);
+	way_text(&mac, got, sizeof(got));
+	check("the way has another node, its group is not told yet", got,
+	      "192.0.2.2 (wanted) | 192.0.2.2 (reports it, wanted)");
+	zebra_sends();
+	way_text(&mac, got, sizeof(got));
+	check("the way has another node, the kernel is asked", got,
+	      "192.0.2.2 (wanted) | 192.0.2.2 (reports it, wanted)");
+	kernel_runs();
+	way_text(&mac, got, sizeof(got));
+	check("the way has another node, the kernel refuses it", got,
+	      "192.0.2.2 (wanted) | 192.0.2.2 (reports it, wanted)");
+	refuses_changes = false;
+	/* the timer brings the next try */
+	alarm(30);
+	for (int i = 0; i < 100 && strstr(got, "wanted"); i++) {
+		if (event_fetch(zrouter.master, &event))
+			event_call(&event);
+		kernel_runs();
+		way_text(&mac, got, sizeof(got));
+	}
+	check("the way has another node, the kernel has it", got,
+	      "192.0.2.2 | 192.0.2.2 (reports it)");
+}
+
 /* The bond of the local segment 1, without a bridge. */
 static void segment_configured(void)
 {
@@ -780,6 +860,7 @@ int main(int argc, char **argv)
 	in_child("a lost message", group_is_not_heard);
 	in_child("numbers", numbers_come_back);
 	in_child("no number", numbers_run_out);
+	in_child("a way", way_changes_over);
 	in_child("read, configured, swept, a peer", read_first_sweep_first);
 	in_child("read, configured, a peer, swept", read_first_sweep_late);
 	in_child("configured, read, swept, a peer", configured_first_sweep_first);

@@ -27,6 +27,13 @@ for case in [
     "no number is left, the peer that has one leaves",
     "numbers are free again, the peer is told again",
     "no number: ran to its end",
+    "the kernel has no group of the way yet",
+    "the kernel has the group of the way",
+    "the way has another node, its group is not told yet",
+    "the way has another node, the kernel is asked",
+    "the way has another node, the kernel refuses it",
+    "the way has another node, the kernel has it",
+    "a way: ran to its end",
 ]:
     TestZebraEvpnL2Nhg.okfail(case)
 

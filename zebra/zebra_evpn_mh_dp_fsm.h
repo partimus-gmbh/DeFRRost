@@ -679,9 +679,9 @@ enum zevpn_dp_reason_kind {
 	ZEVPN_DP_REASON_NOT_BRIDGED,
 	/* none: no VXLAN device in the bridge device */
 	ZEVPN_DP_REASON_NO_VXLAN,
-	/* none */
-	ZEVPN_DP_REASON_BYPASS,
 	/* not enforced, up to MISSING */
+	/* the port is in bypass, and its frames go on without a filter */
+	ZEVPN_DP_REASON_BYPASS,
 	/* device is no bond */
 	ZEVPN_DP_REASON_NO_BOND,
 	/* device is a VXLAN device for one VNI */
