@@ -1493,6 +1493,49 @@ static void unsourced_setting_cases(void)
 	primary_on();
 }
 
+/* Two bridge domains have a prefix, the tenant has one route of it: the audit counts one. */
+static void subnet_twice_case(void)
+{
+	struct bgp_copy_audit audit;
+	struct zapi_evpn_name name;
+	struct ipaddr ip;
+	bool ok;
+
+	restart(M_OFF, false);
+	primary_on();
+	zebra_comes();
+	zapi_evpn_name_l2(&name, "dc", "bd200", "RED", 200);
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		struct prefix p = prefix_of(P_ZEBRA, f);
+
+		bgp_model_evpn_subnet(&name, &p, true);
+	}
+	drain_all();
+	ok = as_due("a prefix of two bridge domains");
+
+	/* another primary IP that nobody was asked for: each route is another one then */
+	ip = red->evpn_info->pip_ip;
+	str2ipaddr("192.0.2.99", &red->evpn_info->pip_ip);
+	bgp_copy_audit(&audit, NULL, NULL);
+	red->evpn_info->pip_ip = ip;
+	if (audit.type5_not_as_due != N_FAMILIES)
+		printf("  counted %u\n", audit.type5_not_as_due);
+	check("a prefix of two bridge domains: the audit counts its route once",
+	      ok && audit.type5_not_as_due == N_FAMILIES);
+
+	zebra_goes();
+	now.zebra = true;
+	ok = as_due("one of them has it");
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		struct prefix p = prefix_of(P_ZEBRA, f);
+
+		bgp_model_evpn_subnet(&name, &p, false);
+	}
+	now.zebra = false;
+	check("a prefix of two bridge domains: the last one takes the route along",
+	      ends_as_due("none of them has it") && ok);
+}
+
 static void release_cases(void)
 {
 	bool ok;
@@ -1956,7 +1999,8 @@ static void random_cases(void)
 /* it has the subnet that zebra names */
 #define RED_BRIDGE_DOMAIN                                                                         \
 	",\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"  \
-	"\"vni\":100}}]}]"
+	"\"vni\":100}}]},{\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\","       \
+	"\"evpn\":{\"vni\":200}}]}]"
 
 /* What the tree says of the export of a tenant in both families. */
 static const char *exported_json(char *json, size_t size, enum mode mode, bool dflt)
@@ -2388,6 +2432,7 @@ int main(int argc, char **argv)
 
 	at_once_cases();
 	unsourced_setting_cases();
+	subnet_twice_case();
 	release_cases();
 	deferred_cases();
 	deferred_writer_cases();

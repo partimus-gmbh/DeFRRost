@@ -90,6 +90,9 @@ CHECKS += [
         "the primary IP and MAC again",
     )
     for when in ("", ", in a hold")
+] + [
+    "a prefix of two bridge domains: the audit counts its route once",
+    "a prefix of two bridge domains: the last one takes the route along",
 ]
 CHECKS += ["%s: %s" % (mode, what) for mode in MODES for what in RELEASE]
 CHECKS += [
