@@ -774,26 +774,18 @@ void zevpn_touched(ifindex_t ifindex)
 
 void zevpn_look_due(void)
 {
-	struct zevpn_l3_round *round = NULL;
 	struct zevpn_binding *b;
-	unsigned int due = 0;
 	bool asked;
 
 	event_cancel(&look_event);
-	frr_each (zevpn_bindings, &bindings, b)
-		due += b->due;
-	if (!due)
-		return;
-	round = zevpn_l3_round_begin(due);
 	/* no look makes or ends an instance */
 	frr_each (zevpn_bindings, &bindings, b) {
 		if (!b->due)
 			continue;
 		asked = b->asked;
 		b->due = b->asked = false;
-		zevpn_l3_look(b->inst.l3, asked, round);
+		zevpn_l3_look(b->inst.l3, asked);
 	}
-	zevpn_l3_round_end(&round);
 }
 
 void zevpn_interface_ends(const struct interface *ifp)

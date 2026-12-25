@@ -355,6 +355,7 @@ static struct interface *svi_new(const char *name, vrf_id_t vrf_id, vlanid_t vid
 	zif->link = bridge;
 	zif->link_ifindex = bridge->ifindex;
 	zif->l2info.vl.vid = vid;
+	zebra_l2_upper_set(zif);
 	svi->hw_addr[0] = 0x02;
 	svi->hw_addr[5] = vid;
 	svi->hw_addr_len = ETH_ALEN;
@@ -2106,6 +2107,7 @@ static void rmac_no_vlan(const char *device)
 	if (is_svd(device)) {
 		/* as the device's table of VNIs says it */
 		zebra_vxlan_if_vni_find(vx->info, RED_L3VNI)->access_vlan = 0;
+		zebra_vxlan_if_vni_written(vx->info, zebra_vxlan_if_vni_find(vx->info, RED_L3VNI));
 		device_looked_at(vx);
 	} else {
 		zebra_l2_vxlanif_update_access_vlan(vx, 0);

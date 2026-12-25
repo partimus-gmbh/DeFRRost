@@ -96,6 +96,8 @@ static void check(const char *name, const char *got, const char *want)
 #define LOWER	  106
 #define ABOVE	  107
 #define STRANGER  108
+/* from here on, and below 256: devices of others */
+#define CROWD	  110
 #define VLAN	  99
 #define OTHER_VID 98
 #define VTEP	  "192.0.2.2"
@@ -215,6 +217,17 @@ struct zevpn_l3_place __wrap_zevpn_l3_decide(const struct zevpn_l3_facts *facts)
 	if (facts->tenant && facts->tenant->vrf_id == RED_ID)
 		looks++;
 	return __real_zevpn_l3_decide(facts);
+}
+
+/* How often zebra went on to the next one of a sorted table, the interfaces are one */
+static unsigned int steps;
+
+__typeof__(typed_rb_next) __real_typed_rb_next, __wrap_typed_rb_next;
+
+struct typed_rb_entry *__wrap_typed_rb_next(const struct typed_rb_entry *entry)
+{
+	steps++;
+	return __real_typed_rb_next(entry);
 }
 
 /* zebra runs until nothing is due, the kernel takes each row it is asked for */
@@ -754,6 +767,87 @@ static void second_svi(void)
 	check_rows("second SVI: the next hop is on it", "99 svi2");
 }
 
+static struct interface *bridge_now(void)
+{
+	return if_lookup_by_index_per_ns(zebra_ns_get(), BR);
+}
+
+static void ask_carriers(void)
+{
+	struct zebra_vni_carriers found;
+
+	zebra_vxlan_vni_carriers(L3VNI, NULL, &found);
+	assert(found.count == 1 && strmatch(found.ifp[0]->name, "vx"));
+}
+
+static void ask_svi(void)
+{
+	const struct interface *found = zvni_map_to_svi(VLAN, bridge_now());
+
+	assert(found && strmatch(found->name, "svi"));
+	/* a VLAN without one, which is what a VLAN of an L2 instance alone is */
+	assert(!zvni_map_to_svi(VLAN + 1, bridge_now()));
+}
+
+static void ask_rows(void)
+{
+	zneigh_kick_vlan(bridge_now(), VLAN);
+	zneigh_kick_vlan(bridge_now(), VLAN + 1);
+}
+
+static void ask_look(void)
+{
+	looks = 0;
+	zevpn_due_vni(L3VNI);
+	zevpn_look_due();
+	assert(looks == 1);
+}
+
+/*
+ * What zebra asks for each message about a device of an instance: it looks at
+ * the devices of that instance, however many others there are.
+ */
+static void one_of_many(void)
+{
+	static const struct {
+		const char *name;
+		void (*ask)(void);
+	} questions[] = {
+		{ "one of many: who has the VNI", ask_carriers },
+		{ "one of many: what is the SVI of the VLAN", ask_svi },
+		{ "one of many: the rows on the SVI", ask_rows },
+		{ "one of many: a look of the instance", ask_look },
+	};
+	unsigned int alone[array_size(questions)];
+	char name[IFNAMSIZ], got[64];
+	struct says other;
+
+	red_is_up(false);
+	for (size_t i = 0; i < array_size(questions); i++) {
+		steps = 0;
+		questions[i].ask();
+		alone[i] = steps;
+	}
+	for (ifindex_t index = CROWD; index < 250; index += 2) {
+		snprintfrr(name, sizeof(name), "svi%d", index);
+		other = (struct says){ name, index, ZEBRA_IF_VLAN, .link = BR,
+				       .vlan = 1000 + index };
+		says(&other);
+		snprintfrr(name, sizeof(name), "vx%d", index);
+		other = (struct says){ name, index + 1, ZEBRA_IF_VXLAN, .in = BR,
+				       .vni = 6000 + index };
+		says(&other);
+	}
+	settle();
+	for (size_t i = 0; i < array_size(questions); i++) {
+		steps = 0;
+		questions[i].ask();
+		snprintfrr(got, sizeof(got), "%u for %u", steps, alone[i]);
+		check(questions[i].name, steps <= alone[i] ? "as many steps as alone" : got,
+		      "as many steps as alone");
+	}
+}
+
 /* Two VNIs on one VLAN of a bridge, each with a device of its own */
 static void two_on_a_vlan(bool other_first)
 {
@@ -1066,6 +1160,7 @@ int main(int argc, char **argv)
 		 ptm_fails_without_link_detection);
 	in_child("SVI of another tenant: the case ran to its end", svi_of_another_tenant);
 	in_child("second SVI: the case ran to its end", second_svi);
+	in_child("one of many: the case ran to its end", one_of_many);
 	in_child("two VNIs of a VLAN: the case ran to its end", two_on_a_vlan_in_order);
 	in_child("two VNIs of a VLAN, the other one first: the case ran to its end",
 		 two_on_a_vlan_other_first);
