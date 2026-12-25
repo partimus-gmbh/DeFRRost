@@ -43,6 +43,7 @@ from lib.common_config import (
 )
 from lib.mgmt_edit import config_loads_ok, edits_ok, typed_merge, vrf_entry, vrf_xpath
 from lib.topogen import Topogen, get_topogen
+from lib.topolog import logger
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
 
@@ -195,6 +196,44 @@ def _state(remote):
     return {"neighbors": _neighbors(remote), "reached": _reached(remote)}
 
 
+def _log_paths(remote):
+    """What pe1 and remote have of the way between them, for the log of a case
+    that fails: the route with its nexthop, the neighbors, the forwarding rows,
+    the VLANs and VNIs of the devices, and what one more ping adds to the counts"""
+    nodes = [get_topogen().gears[name] for name in ("pe1", remote)]
+    for tenant, data in TENANTS.items():
+        bridge, device = data["bridge"], data["device"]
+        counts = [
+            "bridge -s vni show dev %s" % device,
+            "ip -s link show dev %s" % device,
+        ]
+        before = [[node.cmd(cmd) for cmd in counts] for node in nodes]
+        _reached(remote)
+        for node, old in zip(nodes, before):
+            vni = L3VNI[node.name][tenant]
+            for cmd in (
+                "ip -d route show table %d" % data["table"],
+                "ip -d nexthop show",
+                "ip -d link show dev %s" % device,
+                "ip -d link show dev svi-%s" % tenant,
+                "ip -d neigh show dev svi-%s" % tenant,
+                "ip -d neigh show dev %s" % device,
+                "bridge -d link show dev %s" % device,
+                "bridge -d fdb show br %s" % bridge,
+                "bridge vlan show",
+                "bridge vlan tunnelshow",
+                "vtysh -c 'show evpn vni %d json'" % vni,
+                "vtysh -c 'show evpn next-hops vni %d json'" % vni,
+                "vtysh -c 'show evpn rmac vni %d json'" % vni,
+            ):
+                logger.error("%s, %s: %s\n%s", node.name, tenant, cmd, node.cmd(cmd))
+            for cmd, out in zip(counts, old):
+                logger.error(
+                    "%s, %s: %s, before and behind a ping\n%s\n%s",
+                    *(node.name, tenant, cmd, out, node.cmd(cmd))
+                )
+
+
 def _expect(remote, what, neighbors, reached, count=40):
     """pe1's kernel has neighbors for remote's VTEP and pe1 reaches remote in
     the tenants of reached, in READS looks one after the other"""
@@ -213,6 +252,8 @@ def _expect(remote, what, neighbors, reached, count=40):
         return want if len(good) >= READS else "%d good looks" % len(good)
 
     ok, got = topotest.run_and_expect(look, want, count=count, wait=1)
+    if not ok:
+        _log_paths(remote)
     assert ok, "%s, %s: %s, not %s" % (remote, what, got, want)
 
 

@@ -799,7 +799,7 @@ static void waiting_reset(struct waiting *w)
 	}
 }
 
-/* false: it cannot happen now */
+/* false: it cannot happen now, and nothing has changed */
 static bool neighbor_event_do(struct waiting *w, unsigned int event)
 {
 	struct graceful_restart_info *gr_info = tiers_info(&w->t);
@@ -816,11 +816,15 @@ static bool neighbor_event_do(struct waiting *w, unsigned int event)
 		return true;
 	}
 	if (event == NEIGHBORS_MAX * EVENTS_OF_ONE + 1) {
+		if (!event_is_scheduled(gr_info->t_select_deferral))
+			return false;
 		timer_gives_up(w, false);
 		w->second = true;
 		return expired(&gr_info->t_select_deferral);
 	}
 	if (event == NEIGHBORS_MAX * EVENTS_OF_ONE + 2) {
+		if (!event_is_scheduled(gr_info->t_select_deferral_tier2))
+			return false;
 		timer_gives_up(w, true);
 		return expired(&gr_info->t_select_deferral_tier2);
 	}
@@ -948,22 +952,34 @@ static void order_print(const struct waiting *w)
 	printf("\n");
 }
 
-/* Every order that goes on from w->order, whose steps were right so far. */
+/* The table as the steps of w->order leave it, which were right. */
+static void order_again(struct waiting *w)
+{
+	waiting_reset(w);
+	for (size_t i = 0; i < w->steps; i++) {
+		(void)neighbor_event_do(w, w->order[i]);
+		(void)waiting_wrong(w);
+	}
+}
+
+/*
+ * Every order that goes on from w->order, whose steps were right so far. The
+ * table is as they left it, and is made so again behind each event that happened.
+ */
 static void orders_from(struct waiting *w)
 {
-	for (unsigned int event = 0; event < EVENTS_OF_NEIGHBORS; event++) {
-		const char *wrong = NULL;
-		bool happens = true;
+	bool as_left = true;
 
-		w->order[w->steps] = event;
-		waiting_reset(w);
-		for (size_t i = 0; i <= w->steps && happens && !wrong; i++) {
-			happens = neighbor_event_do(w, w->order[i]);
-			if (happens)
-				wrong = waiting_wrong(w);
-		}
-		if (!happens)
+	for (unsigned int event = 0; event < EVENTS_OF_NEIGHBORS; event++) {
+		const char *wrong;
+
+		if (!as_left)
+			order_again(w);
+		as_left = !neighbor_event_do(w, event);
+		if (as_left)
 			continue;
+		wrong = waiting_wrong(w);
+		w->order[w->steps] = event;
 		w->orders++;
 		w->steps++;
 		if (wrong) {
@@ -1060,6 +1076,7 @@ static void neighbor_cases(void)
 			w.t.afi = kind & 2 ? AFI_L2VPN : AFI_IP;
 			w.t.safi = kind & 2 ? SAFI_EVPN : SAFI_UNICAST;
 			w.load = !(kind & 4);
+			waiting_reset(&w);
 			orders_from(&w);
 			waiting_reset(&w);
 			snprintfrr(line, sizeof(line), "who is waited for, %s%s%s: %s", w.says,

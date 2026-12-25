@@ -488,6 +488,31 @@ static double seconds(void)
 	return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
+/*
+ * The entries that zebra's walks of its hash tables went to. A cost is a number
+ * of them: how long they take is up to the host.
+ */
+static uint64_t hash_entries;
+
+__typeof__(hash_iterate) __real_hash_iterate;
+__typeof__(hash_iterate) __wrap_hash_iterate;
+__typeof__(hash_walk) __real_hash_walk;
+__typeof__(hash_walk) __wrap_hash_walk;
+
+void __wrap_hash_iterate(struct hash *hash, void (*func)(struct hash_bucket *bucket, void *arg),
+			 void *arg)
+{
+	hash_entries += hashcount(hash);
+	__real_hash_iterate(hash, func, arg);
+}
+
+void __wrap_hash_walk(struct hash *hash, int (*func)(struct hash_bucket *bucket, void *arg),
+		      void *arg)
+{
+	hash_entries += hashcount(hash);
+	__real_hash_walk(hash, func, arg);
+}
+
 static void access_bd_released_by_instance(void)
 {
 	struct interface *br, *vx;
@@ -534,6 +559,7 @@ static void access_bd_release_cost(void)
 	static struct zebra_evpn *inst[N];
 	struct interface *br, *vx;
 	double start, took;
+	uint64_t entries;
 	int i;
 
 	evpn_goes(true);
@@ -543,12 +569,17 @@ static void access_bd_release_cost(void)
 		inst[i] = zebra_evpn_add(20000 + i);
 		zebra_evpn_vl_vxl_ref(1 + i, 20000 + i, vx->info);
 	}
+	entries = hash_entries;
 	start = seconds();
 	for (i = 0; i < N; i++)
 		zebra_evpn_vxlan_del(inst[i]);
 	took = seconds() - start;
-	printf("cost: %d instances named by %d access BDs ended in %.3f s\n", N, N, took);
-	check("cost: 4000 instances named by 4000 access BDs end within 5 s", took < 5.0);
+	entries = hash_entries - entries;
+	printf("cost: %d instances named by %d access BDs ended in %.3f s, %" PRIu64 " entries\n",
+	       N, N, took, entries);
+	/* each looks through the access BDs once, for the ones that name it */
+	check("cost: 4000 instances named by 4000 access BDs end with one walk of them each",
+	      entries <= (uint64_t)N * N);
 	for (i = 0; i < N; i++)
 		zebra_evpn_vl_vxl_deref(1 + i, 20000 + i, vx->info);
 	zebra_l2_vxlanif_del(vx);
@@ -1360,6 +1391,7 @@ static void device_end_cost(void)
 	enum { N = 4000 };
 	struct interface *br, *vx;
 	double start, took;
+	uint64_t entries;
 	int i;
 
 	evpn_goes(true);
@@ -1369,13 +1401,17 @@ static void device_end_cost(void)
 		svd_carry(vx, 30000 + i, 1 + i);
 	for (i = 0; i < N; i++)
 		bind_to(zebra_evpn_add(30000 + i), vx);
+	entries = hash_entries;
 	start = seconds();
 	zebra_l2_vxlanif_del(vx);
 	took = seconds() - start;
-	printf("cost: a single VXLAN device of %d VNIs with %d instances deleted in %.3f s\n", N,
-	       N, took);
-	check("cost: a single VXLAN device of 4000 VNIs with 4000 instances is deleted within 5 s",
-	      took < 5.0 && !zevpn_domain_l2_count());
+	entries = hash_entries - entries;
+	printf("cost: a single VXLAN device of %d VNIs with %d instances deleted in %.3f s, %" PRIu64
+	       " entries\n",
+	       N, N, took, entries);
+	/* as above, and the access BD of an instance goes with it */
+	check("cost: a single VXLAN device of 4000 VNIs is deleted with one walk of the access BDs left each",
+	      entries <= (uint64_t)N * (N + 1) / 2 && !zevpn_domain_l2_count());
 	if_delete(&vx);
 	if_delete(&br);
 	evpn_goes(false);
@@ -1904,8 +1940,8 @@ static void device_record_cost(void)
 	took = seconds() - start;
 	printf("cost: one master made with %d waiting ports in %.3f s, %" PRIu64 " visits\n", N,
 	       took, st->visits - visits);
-	check("cost: one master with 4000 waiting ports visits 4000 at its make, within 5 s",
-	      st->visits - visits == N && took < 5.0);
+	check("cost: one master with 4000 waiting ports visits 4000 at its make",
+	      st->visits - visits == N);
 	for (i = 0; i < N; i++)
 		intake(DPLANE_OP_INTF_DELETE, 10000 + i, 0);
 	intake(DPLANE_OP_INTF_DELETE, 9999, 0);
@@ -1919,8 +1955,8 @@ static void device_record_cost(void)
 	took = seconds() - start;
 	printf("cost: %d masters made with one waiting port each in %.3f s, %" PRIu64 " visits\n",
 	       N, took, st->visits - visits);
-	check("cost: 4000 ports on 4000 distinct masters visit 4000 in all, within 5 s",
-	      st->visits - visits == N && took < 5.0);
+	check("cost: 4000 ports on 4000 distinct masters visit 4000 in all",
+	      st->visits - visits == N);
 	for (i = 0; i < N; i++) {
 		intake(DPLANE_OP_INTF_DELETE, 20000 + i, 0);
 		intake(DPLANE_OP_INTF_DELETE, 30000 + i, 0);
