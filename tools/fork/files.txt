@@ -745,6 +745,8 @@ zebra/zebra_evpn_es_plan.c
 zebra/zebra_evpn_es_plan.h
 zebra/zebra_evpn_es_vtep_said.c
 zebra/zebra_evpn_es_vtep_said.h
+zebra/zebra_evpn_es_word.c
+zebra/zebra_evpn_es_word.h
 zebra/zebra_evpn_fdb.c
 zebra/zebra_evpn_fdb.h
 zebra/zebra_evpn_fdb_br.c

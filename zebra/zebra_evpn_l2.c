@@ -16,6 +16,7 @@
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_es_word.h"
 #include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
@@ -138,6 +139,7 @@ static void l2_withdraw(struct zebra_evpn *zevpn, bool uninstall)
 	zebra_evpn_neigh_del_all(zevpn, uninstall, 0, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(zevpn, uninstall, 0, DEL_ALL_MAC, NULL);
 	zebra_evpn_vtep_del_all(zevpn, uninstall, NULL);
+	zebra_evpn_es_words_end(zevpn, RIB_CUT_ALL, NULL);
 	/* the addresses of the IRB sets went with the hosts, they stay the node's */
 	zebra_evpn_adv_schedule(zevpn, false);
 }

@@ -50,6 +50,7 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_es_word.h"
 #include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
@@ -5443,6 +5444,267 @@ static void flushed_rows(void)
 	check_kept("flushed: and they end again", false, "0 MACs, 0 addresses");
 }
 
+/* bgpd's words of remote_esi in bd101, each a line of test_zebra_evpn_member.py */
+
+#define WORDS_BD_JSON RED_BD_JSON("bd101", "101")
+
+static const struct ethaddr word_macs[] = {
+	{ .octet = { 2, 0, 0, 0, 9, 5 } },
+	{ .octet = { 2, 0, 0, 0, 9, 6 } },
+};
+
+static struct stream *words_begin(bool add, unsigned int records)
+{
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct zapi_evpn_name name;
+
+	zclient_create_header(s, add ? ZEBRA_EVPN_ES_FORWARDERS_ADD : ZEBRA_EVPN_ES_FORWARDERS_DEL,
+			      U_ID);
+	zapi_evpn_name_l2(&name, "dc", "bd101", "RED", 101);
+	zapi_evpn_name_encode(s, &name);
+	stream_putw(s, records);
+	return s;
+}
+
+/* "" for a name that is missing, with a second name alone closed is the third one */
+static void word_put(struct stream *s, const esi_t *esi, const char *first, const char *second,
+		     const char *closed)
+{
+	struct evpn_es_word word = { .rest = true };
+	struct ipaddr node = {};
+
+	if (*first)
+		str2ipaddr(first, &word.first);
+	if (*second)
+		str2ipaddr(second, &word.second);
+	if (*closed) {
+		str2ipaddr(closed, &node);
+		word.closed = &node;
+		word.closed_count = 1;
+	}
+	zapi_evpn_es_word_encode(s, esi, &word);
+}
+
+/* zebra reads one, its queue does not run yet. */
+static void word_said(const char *first, const char *second, const char *closed)
+{
+	struct stream *s = words_begin(true, 1);
+
+	word_put(s, &remote_esi, first, second, closed);
+	bgpd_says(s);
+}
+
+static void word_ended(void)
+{
+	struct stream *s = words_begin(false, 1);
+
+	stream_put(s, &remote_esi, sizeof(remote_esi));
+	bgpd_says(s);
+}
+
+/* The host i of the segment, which 192.0.2.9 reports in the session. */
+static void word_host(unsigned int i, uint32_t session)
+{
+	struct ipaddr vtep, none = { .ipa_type = IPADDR_V4 };
+
+	str2ipaddr("192.0.2.9", &vtep);
+	zebra_evpn_rem_macip_add(101, &word_macs[i], 0, NULL, 0, 0, 0, &none, &remote_esi, &vtep,
+				 session);
+}
+
+static void words_nodes(void)
+{
+	peer_single_active = true;
+	segment_peer(&remote_esi, "192.0.2.9", true);
+	segment_peer(&remote_esi, "192.0.2.10", true);
+	segment_peer(&remote_esi, "192.0.2.11", true);
+	peer_single_active = false;
+}
+
+/* bd101 over U, with the three nodes of the segment, and one host */
+static void words_begin_rows(void)
+{
+	vrf_device("U", U_ID, 1060);
+	vxlan_new("vx-bd2", false, 101, 11);
+	declare_over_u(RED_JSON, WORDS_BD_JSON);
+	kernel_reads_end();
+	words_nodes();
+	queue_settle();
+	word_host(0, zserv_client_number(zserv_find_client(ZEBRA_ROUTE_BGP, 0)));
+}
+
+/* What the queue makes of it: the way of the host i, and the node its group has. */
+static void check_word(const char *name, unsigned int i, const char *want)
+{
+	const struct zebra_evpn *zevpn;
+	const struct zebra_mac *mac;
+	char got[128] = "no host";
+
+	queue_settle();
+	zevpn = zebra_evpn_lookup(101);
+	mac = zevpn ? zebra_evpn_mac_lookup(zebra_evpn_lookup(101), &word_macs[i]) : NULL;
+	if (mac && !mac->es_fwd)
+		snprintfrr(got, sizeof(got), "no way");
+	else if (mac)
+		snprintfrr(got, sizeof(got), "%pIA then %pIA: %pIA", &mac->es_fwd->way.to,
+			   &mac->es_fwd->way.then,
+			   mac->es_fwd->nh ? &mac->es_fwd->nh->vtep_ip : &(struct ipaddr){});
+	check(name, got, want);
+}
+
+/* the way without a word, and by one that names W and X behind it */
+#define BY_REPORTER "192.0.2.9 then (null): 192.0.2.9"
+#define BY_WORD	    "192.0.2.10 then 192.0.2.11: 192.0.2.10"
+
+static bool word_kept(void)
+{
+	const struct zebra_evpn *zevpn = zebra_evpn_lookup(101);
+
+	return zevpn && zebra_evpn_es_word_find(zevpn, &remote_esi);
+}
+
+static void check_kept_word(const char *name, bool want)
+{
+	queue_settle();
+	check(name, word_kept() ? "a word" : "none", want ? "a word" : "none");
+}
+
+static void words_rows(void)
+{
+	static const esi_t other_esi = { { 0x00, 8, 8, 8, 8, 8, 8, 8, 8, 8 } };
+	struct stream *s;
+
+	words_begin_rows();
+	check_word("word: without one a host goes to its reporter", 0, BY_REPORTER);
+	word_said("192.0.2.10", "192.0.2.11", "");
+	check_word("word: the host that is there goes by it", 0, BY_WORD);
+	word_host(1, 1);
+	check_word("word: one that comes behind it too", 1, BY_WORD);
+	word_said("", "192.0.2.11", "192.0.2.10");
+	check_word("word: a backup alone, the reporter is not closed", 0,
+		   "192.0.2.9 then 192.0.2.11: 192.0.2.9");
+	word_said("", "192.0.2.11", "192.0.2.9");
+	check_word("word: a backup alone, the reporter is closed", 1,
+		   "192.0.2.11 then 192.0.2.9: 192.0.2.11");
+	word_said("192.0.2.10", "192.0.2.11", "");
+	segment_peer(&remote_esi, "192.0.2.10", false);
+	check_word("word: its first node leaves, the group has the second", 0,
+		   "192.0.2.10 then 192.0.2.11: 192.0.2.11");
+	words_nodes();
+	check_word("word: and the first again when it is back", 0, BY_WORD);
+	word_ended();
+	check_word("word: it ends, the reporter", 0, BY_REPORTER);
+	check_kept_word("word: and nothing of it is left", false);
+
+	s = words_begin(true, 2);
+	word_put(s, &remote_esi, "192.0.2.10", "192.0.2.11", "");
+	word_put(s, &other_esi, "192.0.2.10", "", "");
+	bgpd_says(s);
+	check_word("word: two records in a message, the first", 0, BY_WORD);
+	check("word: and the second, of a segment zebra does not have",
+	      zebra_evpn_es_word_find(zebra_evpn_lookup(101), &other_esi) ? "a word" : "none",
+	      "a word");
+	s = words_begin(true, 2);
+	word_put(s, &remote_esi, "192.0.2.11", "192.0.2.10", "");
+	bgpd_says(s);
+	check_word("word: a message that ends behind its first record, that one stands", 0,
+		   "192.0.2.11 then 192.0.2.10: 192.0.2.11");
+}
+
+/* The instance ends, or does not serve: the word that is kept and those that wait. */
+static void words_instance_rows(void)
+{
+	words_begin_rows();
+	word_said("192.0.2.10", "192.0.2.11", "");
+	check_kept_word("word, instance: it is kept", true);
+	word_said("192.0.2.11", "", "");
+	declare_over_u(RED_JSON, "");
+	declare_over_u(RED_JSON, WORDS_BD_JSON);
+	kernel_reads_end();
+	check_kept_word("word, instance: made again it has none, nor the one that waited", false);
+	word_host(0, 1);
+	check_word("word, instance: its host goes to the reporter", 0, BY_REPORTER);
+	word_said("192.0.2.10", "192.0.2.11", "");
+	check_word("word, instance: what is said to it counts", 0, BY_WORD);
+
+	word_said("192.0.2.11", "", "");
+	vxlan_up(if_lookup_by_name("vx-bd2", VRF_DEFAULT), false);
+	check_kept_word("word, instance: its device goes down, none is left", false);
+	vxlan_up(if_lookup_by_name("vx-bd2", VRF_DEFAULT), true);
+	kernel_reads_end();
+	check_kept_word("word, instance: and none when it is up again", false);
+}
+
+/* bgpd's word that a bridge domain is over: what waits in front of it ends with it. */
+static void words_end_rows(void)
+{
+	struct zapi_evpn_name name;
+
+	words_begin_rows();
+	word_said("192.0.2.10", "192.0.2.11", "");
+	zapi_evpn_name_l2(&name, "dc", "bd101", "RED", 101);
+	end_named(&name);
+	check_kept_word("word, bridge domain over: it ends with it", false);
+	end_named(&name);
+	word_said("192.0.2.10", "192.0.2.11", "");
+	check_kept_word("word, bridge domain over: one that is said behind stays", true);
+}
+
+/*
+ * bgpd's session ends while words wait in zebra's queue: an add goes with the
+ * session or stays with it, an end is done.
+ */
+static void words_session(bool gr)
+{
+	struct zserv *session = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	uint32_t before = zserv_client_number(session);
+	unsigned int left = 0;
+
+	words_begin_rows();
+	word_said("192.0.2.10", "192.0.2.11", "");
+	bgpd_close(session, gr);
+	check_kept_word(gr ? "word, graceful restart: the one that waited is kept"
+			   : "word, session end: the one that waited is dropped",
+			gr);
+	session = bgpd_connect();
+	if (gr) {
+		word_said("192.0.2.10", "192.0.2.11", "");
+		check_word("word, graceful restart: the same one again moves nothing", 0, BY_WORD);
+		zebra_evpn_es_words_end(zebra_evpn_lookup(101), before, NULL);
+		check_kept_word("word, graceful restart: it is the new session's then", true);
+	} else {
+		words_nodes();
+		word_said("192.0.2.10", "192.0.2.11", "");
+		check_kept_word("word, session end: the next one says it", true);
+	}
+	word_ended();
+	bgpd_close(session, gr);
+	check_kept_word(gr ? "word, graceful restart: an end that waited is done"
+			   : "word, session end: nothing is left",
+			false);
+	if (!gr)
+		return;
+	session = bgpd_connect();
+	word_said("192.0.2.10", "192.0.2.11", "");
+	queue_settle();
+	zebra_evpn_es_words_end(zebra_evpn_lookup(101), zserv_client_number(session), &left);
+	check_kept_word("word, graceful restart: a sweep that is through ends none more", true);
+	left = 2;
+	zebra_evpn_es_words_end(zebra_evpn_lookup(101), zserv_client_number(session), &left);
+	check_kept_word("word, graceful restart: the next turn does", false);
+	check("word, graceful restart: and counts it", left == 1 ? "one" : "not one", "one");
+}
+
+static void words_session_rows(void)
+{
+	words_session(false);
+}
+
+static void words_session_gr_rows(void)
+{
+	words_session(true);
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -5626,6 +5888,12 @@ int main(int argc, char **argv)
 	in_child("named, one part wrong: the cases ran to their end", told_parts_rows);
 	in_child("named, one part wrong, L3VNI: the cases ran to their end", told_l3_parts_rows);
 	in_child("asked: the cases ran to their end", asked_rows);
+
+	in_child("word: the cases ran to their end", words_rows);
+	in_child("word, instance: the cases ran to their end", words_instance_rows);
+	in_child("word, bridge domain over: the cases ran to their end", words_end_rows);
+	in_child("word, session end: the cases ran to their end", words_session_rows);
+	in_child("word, graceful restart: the cases ran to their end", words_session_gr_rows);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

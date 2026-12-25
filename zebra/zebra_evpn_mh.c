@@ -45,6 +45,7 @@
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_es_conf.h"
+#include "zebra/zebra_evpn_es_word.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_nhg.h"
 
@@ -1574,7 +1575,8 @@ void zebra_evpn_mac_es_fwd_set(struct zebra_mac *mac)
 
 	if (mac->es && zebra_evpn_es_is_single_active(mac->es) &&
 	    CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) && !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
-		way = evpn_es_way(&mac->reporter, NULL);
+		way = evpn_es_way(&mac->reporter,
+				  zebra_evpn_es_word_find(mac->zevpn, &mac->es->esi));
 		fwd = zebra_evpn_es_fwd_get(mac->es, &way);
 	}
 	if (fwd == was)
