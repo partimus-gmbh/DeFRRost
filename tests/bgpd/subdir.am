@@ -1886,6 +1886,28 @@ tests_bgpd_test_bgp_evpn_domain_status_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_domain_status.py
 
 
+# "show bgp vrfs" of few and of many tenants
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_show_vrfs
+endif
+tests_bgpd_test_bgp_show_vrfs_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_show_vrfs_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_show_vrfs_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_show_vrfs_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_nht_question_open \
+	# end
+tests_bgpd_test_bgp_show_vrfs_SOURCES = \
+	tests/bgpd/test_bgp_show_vrfs.c \
+	tests/bgpd/test_bgp_show_vrfs.h \
+	# end
+nodist_tests_bgpd_test_bgp_show_vrfs_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_show_vrfs.py
+
 # the registry of the EVPN domains as the apply keeps it
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_domain

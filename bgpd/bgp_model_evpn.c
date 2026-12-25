@@ -3010,14 +3010,8 @@ bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp)
 {
 	const char *vrf = bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ? VRF_DEFAULT_NAME
 								      : bgp->name;
-	const struct bgp_evpn_domain_link *link;
-	const struct bgp_evpn_domain *dom;
 
-	for (dom = bgp_evpn_domain_first(); dom; dom = bgp_evpn_domain_next(dom))
-		darr_foreach_p (dom->links, link)
-			if (vrf && strmatch(link->vrf, vrf))
-				return true;
-	return false;
+	return vrf && bgp_evpn_domain_vrf_linked(vrf);
 }
 
 int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
