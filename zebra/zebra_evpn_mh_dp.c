@@ -728,6 +728,9 @@ static int dp_qdiscs_listed(bool done)
 
 void zebra_evpn_mh_dp_es_changed(struct zebra_evpn_es *es)
 {
+	/* a peer can keep it, and what lasts when it comes back is told anew */
+	if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL))
+		zevpn_dp_lasting_over(&es->dp_lasting);
 	es->dp_changes.now = ++dp.changes;
 	dp.facts.stale = true;
 	dp.ring_change = true;

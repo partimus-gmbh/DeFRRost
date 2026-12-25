@@ -757,20 +757,27 @@ struct zevpn_dp_verdict {
 	int64_t seen_to;
 };
 
+/* A state lasts when so many passes in a row gave the same reason for it. */
+#define ZEVPN_DP_LASTING_PASSES 4
+/* The reasons, each with its device, that are known to have a line. */
+#define ZEVPN_DP_LASTING_SAID 8
+
 /* What the log says of the state of a segment's filters, a pass at a time. */
 struct zevpn_dp_lasting {
 	/* the reason of the last pass, and the passes in a row that had it */
 	enum zevpn_dp_reason_kind kind;
 	ifindex_t device;
 	unsigned int passes;
-	/* what a line was written for last, until the filters are in force */
-	bool said;
-	enum zevpn_dp_reason_kind said_kind;
-	ifindex_t said_device;
+	/* what has a line since the filters were in force. The next one takes the oldest's place */
+	struct {
+		enum zevpn_dp_reason_kind kind;
+		ifindex_t device;
+	} said[ZEVPN_DP_LASTING_SAID];
+	unsigned int said_count;
 };
 
-/* A state lasts when so many passes in a row gave the same reason for it. */
-#define ZEVPN_DP_LASTING_PASSES 4
+/* What lasted is over, or the segment is not on this node any more. */
+extern void zevpn_dp_lasting_over(struct zevpn_dp_lasting *lasting);
 
 /*
  * The verdict of a pass that has ended. true: the filters are not in force, or
