@@ -210,6 +210,20 @@ for case in [
     "domain again: what waited is not taken",
     "domain again: what is told now is",
     "domain again: ran to the end",
+    "word waits: withdrawn, it has nothing",
+    "word waits: what comes then is not taken",
+    "word waits: withdrawn meanwhile, it is not taken",
+    "word waits: withdrawn and told again meanwhile, it is not taken",
+    "word waits: what is told now is",
+    "word waits: it is taken back",
+    "word waits: ran to the end",
+    "word waits: the instance made again, it is not taken",
+    "word waits: what is told of the new one is",
+    "word waits, made again: ran to the end",
+    "flood row: the kernel has one of an instance that does not serve",
+    "flood row: it goes, it is not put back",
+    "flood row: it serves, a row that goes is put back",
+    "flood row: ran to the end",
 ]:
     TestZebraEvpnL2.okfail(case)
 

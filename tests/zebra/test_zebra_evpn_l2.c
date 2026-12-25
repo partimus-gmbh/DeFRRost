@@ -436,6 +436,17 @@ static void remote_told(vni_t vni)
 					   &vtep, &no_esi, &vtep, client);
 }
 
+/* bgpd takes both back, left in zebra's queue */
+static void remote_taken_back(vni_t vni)
+{
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 }, no_ip = {};
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
+	zebra_rib_queue_evpn_rem_macip_del(vni, bgpd_life(vni), &remote_mac, &no_ip, &vtep, client);
+	zebra_rib_queue_evpn_rem_vtep_del(VRF_DEFAULT, vni, bgpd_life(vni), &vtep, client);
+}
+
 /* Per VNI of vnis what zebra holds: "101 none" or "101 1 MACs, 1 VTEPs", joined by "; " */
 static void held_text(const vni_t *vnis, size_t n, char *buf, size_t size)
 {
@@ -941,6 +952,110 @@ static void domain_again_rows(void)
 	remote_told(101);
 	queue_settle();
 	check_held("domain again: what is told now is", "101 1 MACs, 1 VTEPs; 102 none");
+}
+
+/*
+ * What bgpd told of an instance waits in zebra's queue, and the instance is
+ * withdrawn meanwhile, or withdrawn and told again: bgpd takes it back then,
+ * and tells it anew behind the VNI. The device is up and on its bridge all along.
+ */
+static void word_waits_rows(void)
+{
+	const char *const none = "101 0 MACs, 0 VTEPs; 102 1 MACs, 1 VTEPs";
+	struct interface *vx;
+
+	both_told(true);
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	check_held("word waits: withdrawn, it has nothing", none);
+	remote_told(101);
+	queue_settle();
+	check_held("word waits: what comes then is not taken", none);
+
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	zebra_settle();
+	remote_told(101);
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	queue_settle();
+	check_held("word waits: withdrawn meanwhile, it is not taken", none);
+
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	zebra_settle();
+	remote_told(101);
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	queue_settle();
+	check_held("word waits: withdrawn and told again meanwhile, it is not taken", none);
+	remote_told(101);
+	queue_settle();
+	check_held("word waits: what is told now is", BOTH_TOLD);
+
+	/* what bgpd takes back goes in any case */
+	remote_taken_back(101);
+	queue_settle();
+	check_held("word waits: it is taken back", none);
+}
+
+/*
+ * The same, and the instance itself ends and starts meanwhile with its entry as it
+ * was: its VNI leaves the device and is back. The new one is told for the first
+ * time, as the one before was when bgpd spoke.
+ */
+static void word_waits_made_again_rows(void)
+{
+	struct interface *vx;
+
+	both_told(true);
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	remote_told(101);
+	vni_map_told_from(vx, 102, 1);
+	assert(!zebra_evpn_lookup(101));
+	vni_map_told(vx, 2);
+	zevpn_look_due();
+	assert(zebra_evpn_send_to_client_ok(zebra_evpn_lookup(101)));
+	queue_settle();
+	check_held("word waits: the instance made again, it is not taken",
+		   "101 0 MACs, 0 VTEPs; 102 1 MACs, 1 VTEPs");
+	remote_told(101);
+	queue_settle();
+	check_held("word waits: what is told of the new one is", BOTH_TOLD);
+}
+
+static unsigned int floods;
+
+__typeof__(dplane_vtep_add) __wrap_dplane_vtep_add;
+
+enum zebra_dplane_result __wrap_dplane_vtep_add(const struct interface *ifp,
+						const struct ipaddr *ip, vni_t vni)
+{
+	floods++;
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+/* A flood row that zebra found at its start: only an instance that is told has it put back. */
+static void flood_row_rows(void)
+{
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+	struct interface *vx;
+
+	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
+	both_told(true);
+	vx = if_lookup_by_name("vxs", VRF_DEFAULT);
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	zebra_vxlan_stale_hrep_add(vx, vtep, 101);
+	check_held("flood row: the kernel has one of an instance that does not serve",
+		   "101 0 MACs, 1 VTEPs; 102 1 MACs, 1 VTEPs");
+	floods = 0;
+	zebra_vxlan_check_readd_vtep(vx, 101, &vtep);
+	check("flood row: it goes, it is not put back", floods ? "put back" : "not", "not");
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_FORWARDING);
+	zebra_settle();
+	remote_told(101);
+	queue_settle();
+	floods = 0;
+	zebra_vxlan_check_readd_vtep(vx, 101, &vtep);
+	check("flood row: it serves, a row that goes is put back",
+	      floods == 1 ? "put back" : "not", "put back");
 }
 
 /* ------------------------------------------------------------------ */
@@ -4926,6 +5041,9 @@ int main(int argc, char **argv)
 	in_child("underlay renamed: ran to the end", device_underlay_renamed_rows);
 	in_child("blocked: ran to the end", blocked_rows);
 	in_child("domain again: ran to the end", domain_again_rows);
+	in_child("word waits: ran to the end", word_waits_rows);
+	in_child("word waits, made again: ran to the end", word_waits_made_again_rows);
+	in_child("flood row: ran to the end", flood_row_rows);
 	hosts_gap_all();
 	in_child("hosts, kinds: ran to the end", hosts_kinds_rows);
 	in_child("hosts, one instance: ran to the end", hosts_same_instance_rows);
