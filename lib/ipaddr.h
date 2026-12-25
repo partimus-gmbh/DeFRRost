@@ -81,8 +81,10 @@ static inline void ipv4_addr_copy(struct in_addr *dst,
 }
 #define IPV4_ADDR_COPY(D, S) ipv4_addr_copy((D), (S))
 
+/* All of *ip is written: an address is part of a prefix, and that is a key by its octets. */
 macro_inline void ipaddr_set_v4(struct ipaddr *ip, const struct in_addr addr)
 {
+	memset(ip, 0, sizeof(*ip));
 	SET_IPADDR_V4(ip);
 	ip->ipaddr_v4 = addr;
 }

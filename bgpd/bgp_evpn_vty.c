@@ -4089,6 +4089,7 @@ DEFUN(show_bgp_l2vpn_evpn_route_vni_multicast,
 	vni_t vni;
 	struct bgp *bgp;
 	int ret;
+	struct in_addr orig_ip4;
 	struct ipaddr orig_ip;
 	int idx = 0;
 	bool uj = use_json(argc, argv);
@@ -4105,10 +4106,10 @@ DEFUN(show_bgp_l2vpn_evpn_route_vni_multicast,
 	vni = strtoul(argv[idx + 3]->arg, NULL, 10);
 
 	/* get the ip */
-	ret = inet_aton(argv[idx + 5]->arg, &orig_ip.ipaddr_v4);
-	SET_IPADDR_V4(&orig_ip);
+	ret = inet_aton(argv[idx + 5]->arg, &orig_ip4);
 	if (!ret)
 		return vty_show_refuse(vty, uj, "Malformed Originating Router IP address");
+	ipaddr_set_v4(&orig_ip, orig_ip4);
 
 	if (uj)
 		json = json_object_new_object();
