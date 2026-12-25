@@ -10,7 +10,7 @@ Ethernet segment, and one ExaBGP that speaks for the nodes V, W and X of it,
 each a next hop and a router MAC of its own.
 
 leaf is a VTEP with the VRF RED (L3VNI 4001) and in it the bridges br100 and
-br200 (VNI 100 and 200).
+br200 (VNI 100 and 200), and the VRF BLUE (L3VNI 4002) with br50 (VNI 50).
 """
 
 import json
@@ -31,6 +31,7 @@ ESI = wire.esi_bytes("03:44:38:39:ff:ff:01:00:00:01")
 MAX_ET = 4294967295
 ASN = 65000
 L3VNI = 4001
+BLUE_L3VNI = 4002
 MULTIHOMING = "/frr-services:services/domain[name='dc']/evpn/multihoming"
 SETTINGS = ("es-host-routes-use-nexthop-group", "ead-evi-receive")
 # the hosts of the segment: MAC, addresses and VNI
@@ -51,12 +52,12 @@ def run(node, *commands):
         node.cmd_raises(command)
 
 
-def add_bridge(leaf, vni, *addresses):
-    "br<vni> in RED with vxlan<vni>, the leaf's addresses on the bridge."
+def add_bridge(leaf, vni, *addresses, vrf="RED"):
+    "br<vni> in the VRF with vxlan<vni>, the leaf's addresses on the bridge."
     run(
         leaf,
         "ip link add br%d type bridge" % vni,
-        "ip link set br%d master RED" % vni,
+        "ip link set br%d master %s" % (vni, vrf),
         "ip link add vxlan%d type vxlan id %d dstport 4789 local %s nolearning"
         % (vni, vni, LEAF),
         "ip link set vxlan%d master br%d addrgenmode none" % (vni, vni),
@@ -81,6 +82,9 @@ def start(request):
     add_bridge(leaf, L3VNI)
     add_bridge(leaf, 100, "10.10.100.1/24", "2001:db8:100::1/64")
     add_bridge(leaf, 200, "10.10.200.1/24", "2001:db8:200::1/64")
+    run(leaf, "ip link add BLUE type vrf table 20", "ip link set BLUE up")
+    add_bridge(leaf, BLUE_L3VNI, vrf="BLUE")
+    add_bridge(leaf, 50, "10.10.50.1/24", "2001:db8:50::1/64", vrf="BLUE")
     for address in (V, W, X):
         run(peer, "ip addr add %s/24 dev peer-eth0" % address)
     leaf.load_frr_config(extra_daemons=[("bgpd", "--model")])
@@ -118,9 +122,10 @@ def route(node, nlri, vnis, *communities):
     }
 
 
-def ead_es(node, single_active, vnis=(100, 200)):
-    "The A-D per ES route of node with the redundancy mode it says."
-    nlri = wire.type1_nlri(node + ":5", ESI, MAX_ET, 0)
+def ead_es(node, single_active, vnis=(100, 200), number=5):
+    """The A-D per ES route of node with the redundancy mode it says. A node can have
+    several, each with a number and VNIs of its own."""
+    nlri = wire.type1_nlri("%s:%d" % (node, number), ESI, MAX_ET, 0)
     return route(node, nlri, vnis, wire.esi_label_ec(single_active=single_active))
 
 
@@ -142,13 +147,14 @@ def member(node, single_active):
     return [ead_es(node, single_active)] + ead_evi(node)
 
 
-def report(node, *hosts):
-    "The MAC/IP routes of node for hosts, IPv4 and IPv6."
+def report(node, *hosts, vnis=()):
+    """The MAC/IP routes of node for hosts, IPv4 and IPv6. vnis are the VNIs of their
+    route targets beside RED's, if not the host's own alone."""
     return [
         route(
             node,
             wire.type2_nlri("%s:%d" % (node, vni), mac, ip, vni, L3VNI, esi=ESI),
-            (vni, L3VNI),
+            tuple(vnis or (vni,)) + (L3VNI,),
             wire.router_mac_ec(rmac(node)),
         )
         for mac, ips, vni in hosts
