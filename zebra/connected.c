@@ -131,20 +131,6 @@ static struct connected_routes connected_routes_of(const struct connected *ifc,
 }
 
 /*
- * The gateways of a subnet of ifp can be reached now. The groups that go on
- * without one of them get it back, the routes by it are asked for.
- */
-static void connected_subnet_comes(struct interface *ifp)
-{
-	struct zebra_if *zif = ifp->info;
-
-	if (if_is_operative(ifp))
-		zebra_interface_nhg_reinstall(ifp);
-	zif->came_at = zebra_router_get_next_sequence();
-	rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
-}
-
-/*
  * An address of ifp changed. The RIB hears of what is other than before, and
  * hears of a connected or local route from nowhere else.
  */
@@ -167,7 +153,7 @@ static void connected_routes_changed(struct interface *ifp, struct connected_rou
 	 */
 	if (subnet && after->subnet_from &&
 	    !(after->subnet.family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&after->subnet.u.prefix6)))
-		connected_subnet_comes(ifp);
+		zebra_if_usable_from_now(ifp);
 	if (host)
 		connected_route_tell(ifp, ZEBRA_ROUTE_LOCAL, &after->host, after->host_from, 0);
 
@@ -558,7 +544,7 @@ enum connected_kernel_route connected_kernel_route_comes(vrf_id_t vrf_id, uint32
 	ifp = ifindex ? if_lookup_by_index(ifindex, vrf_id) : NULL;
 	/* that of an address comes with it, any other brings its subnet by itself */
 	if (ifp && what != CONNECTED_KERNEL_DROP)
-		connected_subnet_comes(ifp);
+		zebra_if_usable_from_now(ifp);
 	return what;
 }
 
