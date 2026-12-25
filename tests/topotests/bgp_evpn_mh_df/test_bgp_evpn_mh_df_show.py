@@ -195,6 +195,12 @@ def test_a_filter_that_keeps_a_drop_out():
     leaf = tgen.gears["leaf1"]
     settled(tgen)
     at = "dev %s egress chain 17 pref 23" % ES_IF
+    line = "BUM filter not enforced: preference 23 on %s is missing" % ES_IF
+    before = leaf.net.getLog("log", "zebra").count(line)
+
+    def _lines():
+        return leaf.net.getLog("log", "zebra").count(line) - before
+
     leaf.cmd_raises("tc filter add %s protocol ip flower action continue" % at)
     try:
         state_is(
@@ -232,11 +238,14 @@ def test_a_filter_that_keeps_a_drop_out():
             SOON,
             "leaf1: the hold of the port",
         )
+        # and the log has said so once, whatever was tried since
+        topotest.expect_within(_lines, 1, SOON, "leaf1: the line in the log")
     finally:
         leaf.cmd_raises("tc filter del %s" % at)
         restore_prefs(tgen, ES_LEAVES)
     settled(tgen)
     state_is(leaf, ENFORCED)
+    assert _lines() == 1, "leaf1: more than one line for one state"
 
 
 def test_a_port_in_no_bridge():
