@@ -50,6 +50,44 @@ struct evpn_ho_said {
 /* values: the extended communities as they came, 8 octets each. A last one that is cut is no one. */
 extern struct evpn_ho_said evpn_ho_said_decode(const uint8_t *values, size_t octets);
 
+/*
+ * The question and the answer: a transitive extended community of a type that is kept for
+ * experiments (RFC 7153), and in its last six octets a number (evpn_ho_number()).
+ */
+#define EVPN_HO_COMMUNITY_TYPE	   0x8d
+#define EVPN_HO_COMMUNITY_QUESTION 0x01
+#define EVPN_HO_COMMUNITY_ANSWER   0x02
+
+/* What a member of the segment says of itself in its Ethernet A-D per EVI route. */
+struct evpn_ho_wire {
+	struct evpn_ho_said said;
+	/* it has the question community, also one that asks nothing. question is 0 without */
+	bool mark;
+	uint64_t question;
+	/* 0: none that counts */
+	uint64_t answer;
+};
+
+/*
+ * values as in evpn_ho_said_decode(). ignored: a question or an answer is there that does not
+ * count. Such are both of two of one kind, whatever they say, an answer without a question,
+ * with a number that asks nothing or of a node that says it is open, and all of them where
+ * the Layer 2 Attributes do not say whether it is.
+ */
+extern struct evpn_ho_wire evpn_ho_wire_decode(const uint8_t *values, size_t octets, bool *ignored);
+
+/* The Layer 2 Attributes, the question and the answer */
+#define EVPN_HO_WIRE_OCTETS (3 * 8)
+
+/*
+ * The communities of a node that is open (said.p) or the backup (said.b): the attributes with
+ * no other flag and no MTU, the question, and an answer if there is one and it would count.
+ * Returns the octets written, 8 for each community. mark and said.l2 are not read: a node that
+ * says something has both.
+ */
+extern size_t evpn_ho_wire_encode(const struct evpn_ho_wire *wire,
+				  uint8_t out[EVPN_HO_WIRE_OCTETS]);
+
 /* ------------------------------------------------------------------ */
 /* the number of a question                                           */
 /* ------------------------------------------------------------------ */

@@ -40,6 +40,69 @@ struct evpn_ho_said evpn_ho_said_decode(const uint8_t *values, size_t octets)
 	return said;
 }
 
+static uint64_t number_get(const uint8_t *community)
+{
+	uint64_t number = 0;
+
+	for (unsigned int i = 2; i < EXT_COMMUNITY_OCTETS; i++)
+		number = number << 8 | community[i];
+	return number;
+}
+
+static uint8_t *number_put(uint8_t *community, uint8_t sub_type, uint64_t number)
+{
+	community[0] = EVPN_HO_COMMUNITY_TYPE;
+	community[1] = sub_type;
+	for (unsigned int i = EXT_COMMUNITY_OCTETS - 1; i >= 2; i--, number >>= 8)
+		community[i] = number;
+	return community + EXT_COMMUNITY_OCTETS;
+}
+
+struct evpn_ho_wire evpn_ho_wire_decode(const uint8_t *values, size_t octets, bool *ignored)
+{
+	struct evpn_ho_wire wire = { .said = evpn_ho_said_decode(values, octets) };
+	const uint8_t *question = NULL, *answer = NULL;
+	unsigned int questions = 0, answers = 0;
+
+	for (; octets >= EXT_COMMUNITY_OCTETS;
+	     values += EXT_COMMUNITY_OCTETS, octets -= EXT_COMMUNITY_OCTETS) {
+		if (values[0] != EVPN_HO_COMMUNITY_TYPE)
+			continue;
+		if (values[1] == EVPN_HO_COMMUNITY_QUESTION) {
+			question = values;
+			questions++;
+		} else if (values[1] == EVPN_HO_COMMUNITY_ANSWER) {
+			answer = values;
+			answers++;
+		}
+	}
+
+	wire.mark = wire.said.l2 == EVPN_HO_L2_ONE && questions == 1;
+	if (wire.mark)
+		wire.question = number_get(question);
+	/* only a closed node answers */
+	if (wire.mark && !wire.said.p && answers == 1 && evpn_ho_asks(number_get(answer)))
+		wire.answer = number_get(answer);
+	*ignored = (questions && !wire.mark) || (answers && !wire.answer);
+	return wire;
+}
+
+size_t evpn_ho_wire_encode(const struct evpn_ho_wire *wire, uint8_t out[EVPN_HO_WIRE_OCTETS])
+{
+	uint8_t *end = out;
+
+	memset(end, 0, EXT_COMMUNITY_OCTETS);
+	end[0] = TYPE_EVPN;
+	end[1] = SUBTYPE_L2_ATTR;
+	end[3] = (wire->said.p ? EVPN_L2_ATTR_FLAG_PRIMARY : 0) |
+		 (wire->said.b ? EVPN_L2_ATTR_FLAG_BACKUP : 0);
+	end += EXT_COMMUNITY_OCTETS;
+	end = number_put(end, EVPN_HO_COMMUNITY_QUESTION, wire->question);
+	if (!wire->said.p && evpn_ho_asks(wire->answer))
+		end = number_put(end, EVPN_HO_COMMUNITY_ANSWER, wire->answer);
+	return end - out;
+}
+
 /* The upper half of the count goes up by one, the lower one is random. */
 uint64_t evpn_ho_next(uint64_t last, uint32_t random)
 {
