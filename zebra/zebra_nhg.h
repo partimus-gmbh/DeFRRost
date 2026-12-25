@@ -75,6 +75,12 @@ struct nhg_hash_entry {
 	/* The last request to the dataplane, what INSTALLED is said of. */
 	struct nhg_fib fib;
 
+	/*
+	 * The members the kernel forwards by, while it did not take those of nhg
+	 * or refused them. NULL: those of nhg, as far as zebra knows.
+	 */
+	struct nexthop_group *kept;
+
 	/* Dependency trees for other entries.
 	 * For instance a group with two
 	 * nexthops will have two dependencies
@@ -421,6 +427,12 @@ bool nexthop_leaf(const struct nexthop *nh, struct ipaddr *vtep_ip);
  * something to decide again (NEXTHOP_GROUP_TELLS).
  */
 bool zebra_nhg_evpn_look(vrf_id_t tenant);
+
+/* The members by which the kernel forwards what goes by the entry */
+static inline const struct nexthop_group *zebra_nhg_forwards(const struct nhg_hash_entry *nhe)
+{
+	return nhe->kept ? nhe->kept : &nhe->nhg;
+}
 
 /* The walk over the routes told those on each group with NEXTHOP_GROUP_TELLS */
 void zebra_nhg_told(void);

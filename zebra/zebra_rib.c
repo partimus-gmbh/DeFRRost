@@ -188,6 +188,8 @@ enum wq_evpn_type {
 	WQ_EVPN_WRAPPER_TYPE_NEXT_HOP,
 	/* zebra's own: a look at the routes that name the tenant vrf_id (struct evpn_look) */
 	WQ_EVPN_WRAPPER_TYPE_LOOK,
+	/* every tracked next hop is looked at: the kernel goes by other members of a group */
+	WQ_EVPN_WRAPPER_TYPE_NHT,
 	WQ_EVPN_WRAPPER_TYPE_REMOTE_END,
 	WQ_EVPN_WRAPPER_TYPE_ES_WORD,
 	WQ_EVPN_WRAPPER_TYPE_ES_ROLE,
@@ -2628,7 +2630,8 @@ static void rib_evpn_next_hop_settle(vrf_id_t tenant, const struct ipaddr *vtep,
 /* w is a word of bgpd: of an instance by its VNI and incarnation, or of a segment. */
 static bool wq_evpn_is_bgpds(const struct wq_evpn_wrapper *w)
 {
-	return w->type != WQ_EVPN_WRAPPER_TYPE_NEXT_HOP && w->type != WQ_EVPN_WRAPPER_TYPE_LOOK;
+	return w->type != WQ_EVPN_WRAPPER_TYPE_NEXT_HOP && w->type != WQ_EVPN_WRAPPER_TYPE_LOOK &&
+	       w->type != WQ_EVPN_WRAPPER_TYPE_NHT;
 }
 
 /*
@@ -2683,6 +2686,8 @@ static int evpn_look_cmp(const struct evpn_look *a, const struct evpn_look *b)
 DECLARE_RBTREE_UNIQ(evpn_looks, struct evpn_look, item, evpn_look_cmp);
 
 static struct evpn_looks_head evpn_looks_wait = INIT_RBTREE_UNIQ(evpn_looks_wait);
+/* an item WQ_EVPN_WRAPPER_TYPE_NHT is in the queue */
+static bool nht_look_waits;
 
 static void evpn_looks_free(struct evpn_looks_head *looks)
 {
@@ -2789,6 +2794,10 @@ static void process_subq_evpn(struct listnode *lnode)
 		rib_evpn_next_hop_settle(w->vrf_id, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_LOOK) {
 		process_evpn_look(lnode);
+	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_NHT) {
+		/* whatever is asked for from here on gets an item of its own */
+		nht_look_waits = false;
+		zebra_rnh_look_at_all();
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_VRFROUTE) {
 		/* bgpd's own hold on it, for a segment: no table of the RIB */
 		struct evpn_nh_holder holder = { .p = w->prefix, .vrf_id = VRF_UNKNOWN };
@@ -4164,6 +4173,19 @@ void zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work)
 	mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
+void zebra_rib_queue_nht_look(void)
+{
+	struct wq_evpn_wrapper *w;
+
+	if (nht_look_waits || !zrouter.ribq || zebra_router_in_shutdown())
+		return;
+	nht_look_waits = true;
+	w = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(struct wq_evpn_wrapper));
+	w->type = WQ_EVPN_WRAPPER_TYPE_NHT;
+	w->vrf_id = VRF_UNKNOWN;
+	mq_add_handler(w, rib_meta_queue_evpn_add);
+}
+
 /*
  * Each EVPN next hop of the entry re of rn is looked at once the queue gets
  * to it (rib_evpn_next_hop_settle()), as one that a route of vrf_id holds.
@@ -4541,7 +4563,7 @@ static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 	/* Free the node wrapper object, and the struct it wraps */
 	for (ALL_LIST_ELEMENTS(l, node, nnode, w)) {
 		if (!all && (wq_evpn_is_bgpds(w) || w->type == WQ_EVPN_WRAPPER_TYPE_LOOK ||
-			     w->vrf_id != zvrf->vrf->vrf_id))
+			     w->type == WQ_EVPN_WRAPPER_TYPE_NHT || w->vrf_id != zvrf->vrf->vrf_id))
 			continue;
 
 		node->data = NULL;
@@ -4552,6 +4574,7 @@ static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 		meta_queue_item_gone(mq);
 	}
 	if (all) {
+		nht_look_waits = false;
 		evpn_looks_free(&evpn_looks_wait);
 		event_cancel(&t_evpn_df_words_over);
 	}

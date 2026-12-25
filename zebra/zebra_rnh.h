@@ -171,6 +171,12 @@ extern void zebra_deregister_rnh_pseudowire(vrf_id_t vrf_id, struct zebra_pw *pw
 extern void zebra_remove_rnh_client(struct rnh *rnh, struct zserv *client);
 extern void zebra_evaluate_rnh(struct zebra_vrf *zvrf, afi_t afi, int force,
 			       const struct prefix *p, safi_t safi);
+/*
+ * Every registration of every VRF is evaluated, and who is answered otherwise
+ * hears it. Which one a group concerns cannot be told by where it resolves now:
+ * the member that it has left can be one that goes through the tracked address.
+ */
+extern void zebra_rnh_look_at_all(void);
 extern void zebra_print_rnh_table(vrf_id_t vrfid, afi_t afi, safi_t safi,
 				  struct vty *vty, const struct prefix *p,
 				  struct json_object *json);

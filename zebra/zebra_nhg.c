@@ -1175,6 +1175,7 @@ static struct nhg_ctx *nhg_ctx_init(uint32_t id, struct nexthop *nh, struct nh_g
 }
 
 static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fib_event event);
+static bool nhg_same_in_use(const struct nexthop_group *a, const struct nexthop_group *b);
 static bool nhg_dropped_by_kernel(uint32_t id);
 static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_hash_entry *member);
 static void nhg_fib_member_lost(struct nhg_hash_entry *nhe);
@@ -1434,6 +1435,10 @@ static void nhg_exchange(struct nhg_hash_entry *nhe, const struct nexthop_group 
 	struct nhg_connected_tree_head had = nhe->nhg_depends;
 	const uint32_t refs = nhg_member_refs(true, nhe->refcnt);
 	struct nhg_connected *dep;
+
+	/* with kept ones nothing changes yet for who tracks a next hop through it */
+	if (!nhe->kept && nhe->refcnt && !nhg_same_in_use(&nhe->nhg, nhg))
+		zebra_rib_queue_nht_look();
 
 	/* nobody finds it by what it was */
 	if (nhe->id < ZEBRA_NHG_PROTO_LOWER && hash_lookup(zrouter.nhgs, nhe) == nhe)
@@ -2004,6 +2009,7 @@ void zebra_nhg_free(struct nhg_hash_entry *nhe)
 
 	event_cancel(&nhe->timer);
 	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
+	nexthop_group_delete(&nhe->kept);
 
 	if (nhe->id)
 		frrtrace(1, frr_zebra, zebra_nhg_free_nhe_refcount, nhe);
@@ -2032,6 +2038,7 @@ void zebra_nhg_hash_free(void *p)
 
 	event_cancel(&nhe->timer);
 	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
+	nexthop_group_delete(&nhe->kept);
 
 	nhg_named_leave(nhe);
 	nexthops_free(nhe->nhg.nexthop);
@@ -4138,6 +4145,20 @@ static void nhg_fib_gone(struct nhg_hash_entry *nhe)
 }
 
 /*
+ * What the kernel forwards by is not what was kept, and zebra knows of nothing
+ * else than the members that the entry has. Who tracks a next hop through it
+ * hears of them.
+ */
+static void nhg_kept_ends(struct nhg_hash_entry *nhe)
+{
+	if (!nhe->kept)
+		return;
+	if (!nhg_same_in_use(nhe->kept, &nhe->nhg))
+		zebra_rib_queue_nht_look();
+	nexthop_group_delete(&nhe->kept);
+}
+
+/*
  * Something happened to what the dataplane has of the entry: take its state
  * over it and send the entry when it is to be sent. What is left to do is
  * the caller's, who asks for it at an answer only.
@@ -4169,6 +4190,8 @@ static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fi
 		nhg_fib_holds(&nhe->fib, nhg_any);
 		nhe->fib.request = 0;
 	}
+	if (nhg_fib_kept_end(event))
+		nhg_kept_ends(nhe);
 	if (action == NHG_FIB_SEND)
 		nhg_fib_send(nhe);
 	return action;
@@ -4898,19 +4921,24 @@ static const struct nexthop *nhg_next_in_use(const struct nexthop *member)
 	return member;
 }
 
-/* Whether the routes on a daemon's group have to be told that it has other members now */
-static bool nhg_members_tell(const struct nexthop_group *before, const struct nexthop_group *now)
+/* The members in use are the same */
+static bool nhg_same_in_use(const struct nexthop_group *a, const struct nexthop_group *b)
 {
-	const struct nexthop *was = nhg_next_in_use(before->nexthop);
-	const struct nexthop *is = nhg_next_in_use(now->nexthop);
-	bool could = was, can = is, same;
+	const struct nexthop *was = nhg_next_in_use(a->nexthop);
+	const struct nexthop *is = nhg_next_in_use(b->nexthop);
 
 	while (was && is && nexthop_same(was, is)) {
 		was = nhg_next_in_use(was->next);
 		is = nhg_next_in_use(is->next);
 	}
-	same = !was && !is;
-	return nhg_life_tells(could, can, same,
+	return !was && !is;
+}
+
+/* Whether the routes on a daemon's group have to be told that it has other members now */
+static bool nhg_members_tell(const struct nexthop_group *before, const struct nexthop_group *now)
+{
+	return nhg_life_tells(nhg_next_in_use(before->nexthop), nhg_next_in_use(now->nexthop),
+			      nhg_same_in_use(before, now),
 			      zrouter.zav.supports_nhgs && zebra_nhg_kernel_nexthops_enabled());
 }
 
@@ -5005,8 +5033,14 @@ static bool nhg_proto_exchange(struct nhg_hash_entry *nhe, const struct nexthop_
 			       afi_t afi, int type, bool again)
 {
 	bool tells = nhg_has_routes(nhe) && nhg_members_tell(&nhe->nhg, nhg);
+	const struct nhg_fib_state state = nhg_fib_get_state(nhe);
 	struct nhg_connected_tree_head depends;
 	struct nexthop *nh;
+
+	if (nhg_has_routes(nhe) && nhg_fib_keeps(&state, nhe->kept)) {
+		nhe->kept = nexthop_group_new();
+		nexthop_group_copy(nhe->kept, &nhe->nhg);
+	}
 
 	again = again || !nhg_same_resilience(&nhe->nhg.nhgr, &nhg->nhgr);
 	nhg_connected_tree_init(&depends);
@@ -5025,6 +5059,9 @@ static bool nhg_proto_exchange(struct nhg_hash_entry *nhe, const struct nexthop_
 	if (tells)
 		SET_FLAG(nhe->flags, NEXTHOP_GROUP_TELLS);
 	nhg_proto_send(nhe, again);
+	/* nothing was sent: the kernel has these members */
+	if (!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED | NEXTHOP_GROUP_REINSTALL))
+		nhg_kept_ends(nhe);
 	return tells;
 }
 

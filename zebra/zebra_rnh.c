@@ -894,7 +894,7 @@ static bool rnh_check_re_nexthops(const struct route_entry *re, const struct rnh
 
 	/* Check route's nexthops */
 	skip_children = false;
-	for (ALL_NEXTHOPS(re->nhe->nhg, nexthop)) {
+	for (ALL_NEXTHOPS_PTR(zebra_nhg_forwards(re->nhe), nexthop)) {
 		if (!nexthop->rparent) {
 			skip_children = tracked_host && !host_route &&
 					nexthop->vrf_id == re->vrf_id &&
@@ -1307,6 +1307,32 @@ void zebra_evaluate_rnh(struct zebra_vrf *zvrf, afi_t afi, int force,
 	}
 }
 
+void zebra_rnh_look_at_all(void)
+{
+	static const safi_t safis[] = { SAFI_UNICAST, SAFI_MULTICAST };
+	struct route_table *table;
+	struct zebra_vrf *zvrf;
+	struct route_node *nrn;
+	struct vrf *vrf;
+	unsigned int i;
+	afi_t afi;
+
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
+		zvrf = vrf->info;
+		if (!zvrf)
+			continue;
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			for (i = 0; i < array_size(safis); i++) {
+				table = get_rnh_table(vrf->vrf_id, afi, safis[i]);
+				for (nrn = table ? route_top(table) : NULL; nrn;
+				     nrn = route_next(nrn))
+					if (nrn->info)
+						zebra_rnh_evaluate_entry(zvrf, afi, 0, nrn);
+			}
+		}
+	}
+}
+
 void zebra_print_rnh_table(vrf_id_t vrfid, afi_t afi, safi_t safi,
 			   struct vty *vty, const struct prefix *p,
 			   json_object *json)
@@ -1403,6 +1429,10 @@ static void copy_state(struct rnh *rnh, const struct route_entry *re,
 	state->status = re->status;
 
 	state->nhe = zebra_nhe_copy(re->nhe, 0);
+	if (re->nhe->kept) {
+		nexthops_free(state->nhe->nhg.nexthop);
+		nexthop_group_copy(&state->nhe->nhg, re->nhe->kept);
+	}
 
 	rnh->state = state;
 }
@@ -1414,15 +1444,12 @@ static void copy_state(struct rnh *rnh, const struct route_entry *re,
 static struct nexthop *next_valid_primary_nh(struct route_entry *re,
 					     struct nexthop *nh)
 {
-	struct nexthop_group *nhg;
-
 	/* Default path: no special handling, just using the 'installed'
 	 * primary nexthops and the common validity test.
 	 */
-	if (nh == NULL) {
-		nhg = rib_get_fib_nhg(re);
-		nh = nhg->nexthop;
-	} else
+	if (nh == NULL)
+		nh = zebra_nhg_forwards(re->nhe)->nexthop;
+	else
 		nh = nexthop_next(nh);
 
 	while (nh) {

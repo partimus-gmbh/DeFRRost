@@ -547,6 +547,12 @@ int zebra_rib_queue_evpn_route_del(vni_t l3vni, uint64_t incarnation, const stru
  * caller says that something changed and not what is to come of it.
  */
 extern void zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work);
+/*
+ * Every tracked next hop is looked at when the queue gets to it, once for all
+ * that asked by then: groups go by other members in the kernel, and their
+ * routes, which stay on them, tell nobody.
+ */
+extern void zebra_rib_queue_nht_look(void);
 
 /*
  * The table of rn is the default VRF's again, and that VRF lends the device of
