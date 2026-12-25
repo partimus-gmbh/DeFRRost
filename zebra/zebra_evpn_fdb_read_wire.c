@@ -129,6 +129,13 @@ void zfdb_read_hosts(const struct interface *br_if, vlanid_t vid)
 	read_bridges_wake(zfdb_read_ask(&bridge->read, vid));
 }
 
+bool zfdb_read_open(const struct interface *br_if)
+{
+	const struct read_bridge key = { .ifindex = br_if->ifindex };
+
+	return read_bridges_const_find(&reads.bridges, &key);
+}
+
 void zfdb_read_ended(const struct zebra_dplane_ctx *ctx)
 {
 	struct read_bridge key = {}, *bridge;

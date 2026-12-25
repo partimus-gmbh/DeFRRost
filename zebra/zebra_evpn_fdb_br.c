@@ -53,11 +53,12 @@ static struct zfdb_br_wish claim_wish(const struct zfdb_br_claim *claim)
 {
 	const struct zfdb_br_wish release = { .want = ZFDB_BR_RELEASE };
 	const struct zfdb_br_wish gone = { .want = ZFDB_BR_RELEASE, .host_gone = true };
+	const struct zfdb_br_wish unread = { .want = ZFDB_BR_RELEASE, .unread = !claim->reads };
 	const struct zfdb_br_wish none = { .want = ZFDB_BR_NONE };
 
 	switch (claim->place) {
 	case ZFDB_DEV_PLACE_NONE:
-		return none;
+		return claim->ended && !claim->reads ? none : unread;
 	case ZFDB_DEV_PLACE_REMOTE:
 		return claim->frozen ? none : wish_net(claim);
 	case ZFDB_DEV_PLACE_LOCAL:
@@ -84,6 +85,7 @@ static struct zfdb_br_wish claim_wish(const struct zfdb_br_claim *claim)
 
 struct zfdb_br_wish zfdb_br_wish(const struct zfdb_br_facts *facts, bool *asleep)
 {
+	const struct zfdb_br_claim *l2 = &facts->l2, *l3 = &facts->l3;
 	struct zfdb_br_wish wish = { .want = ZFDB_BR_RELEASE };
 
 	/*
@@ -93,13 +95,12 @@ struct zfdb_br_wish zfdb_br_wish(const struct zfdb_br_facts *facts, bool *asleep
 	*asleep = facts->no_vlan;
 	if (facts->no_vlan || facts->stopping)
 		return wish;
-	if (!facts->l2.there && !facts->l3.there)
-		return wish;
-	wish.want = ZFDB_BR_NONE;
-	if (facts->l2.there)
-		wish = claim_wish(&facts->l2);
-	if (wish.want == ZFDB_BR_NONE && facts->l3.there)
-		wish = claim_wish(&facts->l3);
+	if (l2->there)
+		wish = claim_wish(l2);
+	/* a router MAC comes where the L2 instance has no row for the MAC */
+	if (l3->there && l3->place != ZFDB_DEV_PLACE_NONE &&
+	    (!l2->there || l2->place == ZFDB_DEV_PLACE_NONE || wish.want == ZFDB_BR_NONE))
+		wish = claim_wish(l3);
 	return wish;
 }
 
@@ -781,6 +782,11 @@ bool zfdb_br_places_hold(struct zfdb_br_obj *obj,
 	return obj->told.port && holds(arg, &obj->told.at);
 }
 
+bool zfdb_br_host_ended(const struct zfdb_br_obj *obj, uint32_t service)
+{
+	return obj->service == service && !obj->read_again;
+}
+
 static void obj_queued(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
 {
 	if (ev->request) {
@@ -798,6 +804,8 @@ static void obj_answered(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev
 	bool stands = ev->result.outcome == ZFDB_BR_STANDS && obj->sent.want == ZFDB_BR_NET;
 
 	obj->last = ev->result;
+	/* a host that speaks behind such a row would not be heard: the kernel has it already */
+	obj->read_again |= obj->sent.unread && ev->result.outcome == ZFDB_BR_LEFT;
 	/* any answer but "not known" says that no other VXLAN port has a row of zebra */
 	if (ev->result.outcome != ZFDB_BR_NOT_KNOWN) {
 		obj->before[0] = stands ? obj->sent.at : no_place;
@@ -1043,6 +1051,9 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 
 	todo.base = zfdb_step(&obj->base, &base);
 
+	/* also if the row is there already, and nothing is sent */
+	if ((ev->kind == ZFDB_EV_SEND || ev->kind == ZFDB_EV_PASS) && wish_has_row(&ev->wish))
+		obj->service = ev->service;
 	/* whether the port was unlearned is not heard any more */
 	if (todo.send && ev->kind == ZFDB_EV_PASS && !obj->unlearn.port)
 		obj->unlearn = obj->unlearn_out;
@@ -1056,6 +1067,8 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 	if (obj->read_again && (obj->state == ZFDB_SETTLED || obj->state == ZFDB_NONE)) {
 		todo.read = ev->kind != ZFDB_EV_DEVICE_ENDED;
 		obj->read_again = false;
+		/* nobody hears of the end of this read: until a row is wished again it is as before one */
+		obj->service = 0;
 	}
 	return todo;
 }
@@ -1191,7 +1204,7 @@ static void br_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfd
 
 	ev.port_lives = zfdb_br_places_hold(obj, br_holds, &ask);
 	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
-		calls->wish(table->arg, &key, &obj->told, &ev);
+		calls->wish(table->arg, &key, obj, &ev);
 	if (!zfdb_table_step(table, entry, &ev.base, &todo.base))
 		entry = NULL;
 	else

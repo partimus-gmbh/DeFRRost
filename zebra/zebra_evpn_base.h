@@ -67,6 +67,13 @@ struct zebra_evpn {
 	const struct zevpn_binding *binding;
 	/* the place of these, and whether it serves there: zevpn_l2_look() */
 	struct zevpn_place held;
+	/*
+	 * The number of its service: another one each time it begins to serve or
+	 * has another place. What the kernel has of the hosts is read anew then,
+	 * and until that has ended it can lack a MAC whose host is there. 0: it
+	 * has not served.
+	 */
+	uint32_t service;
 	/* the last VNI_ADD */
 	struct zevpn_told told;
 
