@@ -1751,9 +1751,9 @@ static void rmac_sweeps(const char *device)
  * Routes hold one next hop and the mapped form of a second, a segment the
  * second as IPv4: that one is chosen, and it is the one the sweep ends.
  */
-/* group n of bgpd, one for each family: over svi to the leaves of nh in the mask */
-static void leaves_group_add(unsigned int n, struct interface *svi, const char *const *nh,
-			     unsigned int mask)
+/* over svi to the leaves of nh in the mask */
+static struct nexthop_group *leaves_group(struct interface *svi, const char *const *nh,
+					  unsigned int mask)
 {
 	struct nexthop_group *nhg = nexthop_group_new();
 	struct nexthop *hop;
@@ -1777,13 +1777,41 @@ static void leaves_group_add(unsigned int n, struct interface *svi, const char *
 		}
 		nexthop_group_add_sorted(nhg, hop);
 	}
+	return nhg;
+}
+
+/* group n of bgpd, one for each family */
+static void leaves_group_add(unsigned int n, struct interface *svi, const char *const *nh,
+			     unsigned int mask)
+{
+	struct nexthop_group *nhg = leaves_group(svi, nh, mask);
+
 	assert(zebra_nhg_proto_add(zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + n, ZEBRA_ROUTE_BGP, 0,
 				   0, bgp_session.number, nhg, AFI_UNSPEC));
 	nexthop_group_delete(&nhg);
 }
 
-/* a host route of RED on group n, a prefix for each group */
-static void host_route_add(unsigned int n)
+/* bgpd's message with group n waits in the queue, its delete with an empty mask */
+static void leaves_group_waits(unsigned int n, struct interface *svi, const char *const *nh,
+			       unsigned int mask)
+{
+	struct nexthop_group *nhg = leaves_group(svi, nh, mask);
+	struct nhg_hash_entry *nhe = zebra_nhg_alloc();
+
+	nhe->id = zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + n;
+	nhe->type = ZEBRA_ROUTE_BGP;
+	nhe->session = bgp_session.number;
+	nhe->nhg.nexthop = nhg->nexthop;
+	nhg->nexthop = NULL;
+	nexthop_group_delete(&nhg);
+	if (mask)
+		rib_queue_nhe_add(nhe);
+	else
+		rib_queue_nhe_del(nhe);
+}
+
+/* a host route of RED on group n, a prefix for each group. It waits in the queue. */
+static void host_route_waits(unsigned int n)
 {
 	uint32_t id = zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + n;
 	struct route_entry *re = zebra_rib_route_entry_new(RED_ID, ZEBRA_ROUTE_BGP, 0,
@@ -1795,6 +1823,11 @@ static void host_route_add(unsigned int n)
 	snprintfrr(text, sizeof(text), "10.99.0.%u/32", n);
 	str2prefix(text, &p);
 	rib_add_multipath_nhe(AFI_IP, SAFI_UNICAST, &p, NULL, re, NULL, false, true);
+}
+
+static void host_route_add(unsigned int n)
+{
+	host_route_waits(n);
 	queue_settle();
 }
 
@@ -1874,6 +1907,7 @@ static void kept_groups(const char *device)
 		route_hold(nh[0], true);
 		restart = bgpd_restarts();
 		zebra_nhg_session_ended(ZEBRA_ROUTE_BGP, 0, 0, restart);
+		queue_settle();
 		check_leaves(device, family, "bgpd is gone", n, nh, "0 1 kept");
 
 		/* the next one says the leaves and a group, then a leaf goes */
@@ -1923,6 +1957,58 @@ static void kept_groups(const char *device)
 		check_leaves(device, family, "all are swept", n, nh, "0 1 kept");
 		route_hold(nh[0], false);
 	}
+}
+
+/*
+ * bgpd lets go of a group, or is gone, while a route waits that names it. The
+ * queue serves groups in front of routes, and a route that waits has no
+ * reference. Without objects in the kernel nothing else keeps the group.
+ */
+static void ending_groups(const char *device)
+{
+	const char *const *nh = leaf_forms[0].nh;
+	const char *family = "ending";
+	struct interface *vx;
+
+	zebra_nhg_enable_kernel_nexthops(false);
+	declare_red();
+	vx = vxlan_new("vx-leaves", is_svd(device), RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	vxlan_up(vx, true);
+	segment_hold(nh[0], true);
+	segment_hold(nh[1], true);
+	queue_settle();
+
+	leaves_group_waits(1, red_svi, nh, 0x3);
+	host_route_waits(1);
+	leaves_group_waits(1, red_svi, nh, 0);
+	queue_settle();
+	check_leaves(device, family, "a group is deleted while its route waits", 1, nh, "0 1 kept");
+
+	leaves_group_waits(2, red_svi, nh, 0x3);
+	leaves_group_waits(2, red_svi, nh, 0);
+	leaves_group_waits(2, red_svi, nh, 0x3);
+	queue_settle();
+	check_leaves(device, family, "a group is said again behind its delete", 2, nh, "0 1 held");
+	leaves_group_waits(2, red_svi, nh, 0);
+	queue_settle();
+	check_leaves(device, family, "a group without a route is deleted", 2, nh, "0 1 parked");
+
+	/* the groups go in one turn, one of them waits as its route does */
+	leaves_group_waits(3, red_svi, nh, 0x3);
+	queue_settle();
+	host_route_waits(3);
+	leaves_group_waits(4, red_svi, nh, 0x3);
+	host_route_waits(4);
+	leaves_group_waits(5, red_svi, nh, 0x3);
+	bgpd_disconnect(zserv_client_list_first(&zrouter.client_list));
+	zebra_nhg_session_ended(ZEBRA_ROUTE_BGP, 0, 0, bgp_session.number);
+	queue_settle();
+	check_leaves(device, family, "the session ends while a route waits", 3, nh, "0 1 kept");
+	check_leaves(device, family, "the session ends while a group and its route wait", 4, nh,
+		     "0 1 kept");
+	check_leaves(device, family, "the session ends while a group waits, without a route", 5,
+		     nh, "0 1 parked");
 }
 
 static void rmac_sweep_forms(const char *device)
@@ -3248,6 +3334,7 @@ int main(int argc, char **argv)
 	in_child(SVD, rmac_sweeps, " of a sweep");
 	in_child(OWN_DEVICE, kept_groups, " of a leaf");
 	in_child(SVD, kept_groups, " of a leaf");
+	in_child(OWN_DEVICE, ending_groups, " of a group that ends");
 	in_child(OWN_DEVICE, rmac_sweep_forms, " of two forms");
 	in_child(SVD, rmac_sweep_forms, " of two forms");
 	in_child(OWN_DEVICE, rmac_no_vlan, " of no VLAN");

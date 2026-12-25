@@ -163,6 +163,17 @@ for device in ["own device", "svd"]:
             TestZebraEvpnNextHop.okfail("%s: leaves, %s: %s" % (device, family, case))
     TestZebraEvpnNextHop.okfail("%s: the cases of a leaf ran to their end" % device)
 
+for case in [
+    "leaves, ending: a group is deleted while its route waits",
+    "leaves, ending: a group is said again behind its delete",
+    "leaves, ending: a group without a route is deleted",
+    "leaves, ending: the session ends while a route waits",
+    "leaves, ending: the session ends while a group and its route wait",
+    "leaves, ending: the session ends while a group waits, without a route",
+    "the cases of a group that ends ran to their end",
+]:
+    TestZebraEvpnNextHop.okfail("own device: %s" % case)
+
 for device in ["own device", "svd"]:
     for case in [
         "router MAC: a sweep, two forms: a route's next hop",
