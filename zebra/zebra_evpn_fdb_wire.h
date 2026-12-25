@@ -141,6 +141,8 @@ extern struct zfdb_br_about zfdb_br_about(const struct interface *br_if, vlanid_
  */
 extern bool zfdb_br_row_heard(const struct zfdb_br_about *about, const struct zfdb_br_word *word);
 extern bool zfdb_br_row_gone(const struct zfdb_br_about *about, ifindex_t port);
+/* The bridge is about to filter by VLAN: a remote FIB is told no row without one any more */
+extern void zfdb_br_filtering_begins(const struct interface *br_if);
 /* The bridge filters by VLAN now, or no more: all its keys are other ones */
 extern void zfdb_br_filtering_switched(struct interface *br_if);
 /*

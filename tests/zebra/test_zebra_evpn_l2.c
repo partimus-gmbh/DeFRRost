@@ -3894,6 +3894,9 @@ static void bridge_row_set(const struct dplane_fdb_br *br)
 	const struct zebra_if *zif;
 	unsigned int i, n = 0;
 
+	/* for who reads zebra's FIB, the kernel does not hear them */
+	if (br->op.words_alone)
+		return;
 	for (i = 0; i < nr_rows; i++) {
 		zif = rows[i].ifp->info;
 		if (rows[i].kind != ROW_BRIDGE || rows[i].key != br->key.vlan ||

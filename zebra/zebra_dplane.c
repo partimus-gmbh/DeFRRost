@@ -6659,7 +6659,7 @@ void dplane_fdb_br_told_init(struct zebra_dplane_ctx *ctx, const struct zfdb_key
 	ctx->zd_op = DPLANE_OP_FDB_BR_SET;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->u.fdb_br = (struct dplane_fdb_br){ .key = *key };
-	ctx->u.fdb_br.n_say = zfdb_br_words(&nothing, &wish, 0, false, true, ctx->u.fdb_br.say);
+	ctx->u.fdb_br.n_say = zfdb_br_words(&nothing, &wish, 0, NULL, true, ctx->u.fdb_br.say);
 }
 
 /*

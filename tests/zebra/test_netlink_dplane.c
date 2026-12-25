@@ -6543,7 +6543,9 @@ static void fib_br_words(void)
 		const struct zfdb_br_told *told;
 		const struct zfdb_br_wish *wish;
 		bool no_vlan;
+		/* another key has told of the row since then, or this of the one that is wished */
 		bool shared;
+		const struct zfdb_br_told *last;
 		/* the words */
 		int n;
 		size_t say[2];
@@ -6560,6 +6562,10 @@ static void fib_br_words(void)
 		{ &net_group, &none, .n = 1, .say = { FIB_NET_GONE_GROUP } },
 		{ &net_group, &to, .n = 2, .say = { FIB_NET_GONE_GROUP, FIB_NET } },
 		{ &net, &none, .shared = true, .n = 1, .say = { FIB_BRIDGE_GONE } },
+		{ &net, &to, .n = 0 },
+		{ &net, &to, .shared = true, .last = &net, .n = 1, .say = { FIB_NET } },
+		{ &nothing, &to, .last = &net_sticky, .n = 2, .say = { FIB_DEVICE_GONE, FIB_NET } },
+		{ &nothing, &to_sticky, .last = &net, .n = 1, .say = { FIB_NET_STICKY } },
 		{ &net, &on, .n = 2, .say = { FIB_DEVICE_GONE, FIB_PORT } },
 		{ &nothing, &on_inactive, .n = 1, .say = { FIB_PORT_INACTIVE } },
 		{ &nothing, &on, .no_vlan = true, .n = 1, .say = { FIB_PORT_NO_VLAN } },
@@ -6585,9 +6591,12 @@ static void fib_br_words(void)
 		struct dplane_fdb_br br = {
 			.key = { .ifindex = 22, .vlan = vlan, .mac = tag_mac },
 		};
+		struct zfdb_br_others others = { .shared = cases[i].shared };
 		struct zfdb_br_told told = *cases[i].told;
 
-		br.n_say = zfdb_br_words(&told, cases[i].wish, 0, cases[i].shared, true, br.say);
+		if (cases[i].last)
+			others.last = *cases[i].last;
+		br.n_say = zfdb_br_words(&told, cases[i].wish, 0, &others, true, br.say);
 		assert((int)br.n_say == cases[i].n);
 		for (unsigned int j = 0; j < br.n_say; j++) {
 			uint8_t buf[256] = {};

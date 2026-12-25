@@ -246,18 +246,6 @@ static struct zfdb_key key_of_vni(vni_t vni, const struct ethaddr *mac)
 	return binding ? key_at(binding, mac) : (struct zfdb_key){};
 }
 
-/* The place at which the VNI is now has told a remote FIB of the same row of the device */
-static bool told_elsewhere(const struct zfdb_key *key, const struct zfdb_br_told *told)
-{
-	const struct zfdb_key now = key_of_vni(told->vni, &key->mac);
-	const struct zfdb_br_obj *obj;
-
-	if (!now.incarnation || zfdb_key_same(&now, key))
-		return false;
-	obj = zfdb_br_table_find(&br_rows.table, &now);
-	return obj && obj->told.what == ZFDB_BR_NET && obj->told.vni == told->vni;
-}
-
 /* The one question about a place, whoever is about to write there */
 static bool call_holds(void *arg, const struct zfdb_key *key, const struct zfdb_br_place *place)
 {
@@ -298,7 +286,6 @@ static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_b
 	send->no_vlan = facts.no_vlan;
 	send->vxlan[0] = facts.l2.vxlan.port;
 	send->vxlan[1] = facts.l3.vxlan.port;
-	send->shared = obj->told.what == ZFDB_BR_NET && told_elsewhere(key, &obj->told);
 }
 
 /*
@@ -377,9 +364,9 @@ static void call_host_ends(void *arg, const struct zfdb_key *key, ifindex_t port
 }
 
 /* No kernel is asked: the index may be another bridge's by now */
-static void call_ended(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told)
+static void call_last_words(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
+			    bool shared)
 {
-	bool shared = told->what == ZFDB_BR_NET && told_elsewhere(key, told);
 	const struct zfdb_br_operation op = { .wish.want = ZFDB_BR_RELEASE, .words_alone = true };
 	struct zfdb_br_say say[ZFDB_BR_SAY_MAX];
 	unsigned int n = zfdb_br_last_words(told, shared, say);
@@ -462,7 +449,7 @@ static const struct zfdb_br_calls calls = {
 	.read = call_read,
 	.host_ends = call_host_ends,
 	.refused = call_refused,
-	.ended = call_ended,
+	.last_words = call_last_words,
 	.names = zebra_evpn_group_named,
 };
 
@@ -715,6 +702,13 @@ void zfdb_br_ring(const struct interface *br_if, vlanid_t vlan, const struct eth
 
 	if (table && key.incarnation)
 		zfdb_table_heard(table, &key);
+}
+
+void zfdb_br_filtering_begins(const struct interface *br_if)
+{
+	if (br_rows.made && br_if->ifindex > 0)
+		zfdb_br_table_filters(&br_rows.table, br_if->ifindex,
+				      zevpn_dev_live_incarnation(br_if->ifindex));
 }
 
 void zfdb_br_filtering_switched(struct interface *br_if)

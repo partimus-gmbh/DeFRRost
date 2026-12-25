@@ -3213,8 +3213,11 @@ static void br_filtering(bool on)
 	check_br("a peer's MAC before a switch", "dev .7, br net", "remote", "settled");
 	br_filters(on);
 	snprintfrr(name, sizeof(name), "%s: a peer's MAC", was);
-	/* a key without a VLAN sleeps while the bridge filters, the other one lets go */
-	check_br(name, on ? "dev .7, br net" : "br release, dev .7, br net", "remote", "settled");
+	/*
+	 * What a key without a VLAN has told is taken back when the bridge begins to
+	 * filter: that is for a remote FIB alone. The key with the VLAN lets go.
+	 */
+	check_br(name, "br release, dev .7, br net", "remote", "settled");
 	br_ends();
 	if (!on)
 		return;

@@ -325,6 +325,9 @@ void zebra_l2_bridge_add_update(struct interface *ifp,
 
 	br = BRIDGE_FROM_ZEBRA_IF(zif);
 	switched = br->vlan_aware != bridge_info->bridge.vlan_aware;
+	/* in front of all that asks for the mark */
+	if (switched && bridge_info->bridge.vlan_aware)
+		zfdb_br_filtering_begins(ifp);
 	br->vlan_aware = bridge_info->bridge.vlan_aware;
 	zebra_l2_bridge_if_add(ifp);
 

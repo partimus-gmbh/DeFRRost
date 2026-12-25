@@ -246,6 +246,8 @@ bool zfdb_table_step(struct zfdb_table *table, struct zfdb_entry *entry, struct 
 
 	state = entry->obj->state;
 	if (state == ZFDB_NONE) {
+		if (table->kind->leaves)
+			table->kind->leaves(table, entry);
 		zfdb_table_names(table, entry, 0);
 		zfdb_rows_del(&table->rows, entry);
 		table->kind->free(entry);
@@ -319,8 +321,8 @@ static bool device_lives(const struct zfdb_table *table, const struct zfdb_key *
 }
 
 /* The first entry of the device from the VNI on */
-static struct zfdb_entry *entry_find_from(struct zfdb_table *table, ifindex_t ifindex,
-					  int64_t incarnation, uint32_t vni)
+struct zfdb_entry *zfdb_table_from(struct zfdb_table *table, ifindex_t ifindex,
+				   int64_t incarnation, uint32_t vni)
 {
 	struct zfdb_entry ref = {
 		.key = { .ifindex = ifindex, .incarnation = incarnation, .vni = vni },
@@ -411,7 +413,7 @@ void zfdb_table_write(struct zfdb_table *table, const struct zfdb_key *key)
 unsigned int zfdb_table_open(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation,
 			     uint32_t vni)
 {
-	struct zfdb_entry *entry = entry_find_from(table, ifindex, incarnation, vni);
+	struct zfdb_entry *entry = zfdb_table_from(table, ifindex, incarnation, vni);
 	unsigned int n = 0;
 
 	while (entry_of(entry, ifindex, incarnation) && entry->key.vni == vni) {
@@ -429,7 +431,7 @@ void zfdb_table_kick_macs(struct zfdb_table *table, ifindex_t ifindex, int64_t i
 	struct zfdb_entry *entry;
 
 	/* a kick frees and makes no entry here */
-	for (entry = entry_find_from(table, ifindex, incarnation, 0);
+	for (entry = zfdb_table_from(table, ifindex, incarnation, 0);
 	     entry_of(entry, ifindex, incarnation); entry = zfdb_rows_next(&table->rows, entry))
 		if (!wanted || wanted(&entry->key.mac, arg))
 			zfdb_table_kick(table, &entry->key);
@@ -443,7 +445,7 @@ void zfdb_table_kick_device(struct zfdb_table *table, ifindex_t ifindex, int64_t
 void zfdb_table_kick_vni(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation,
 			 uint32_t vni)
 {
-	struct zfdb_entry *entry = entry_find_from(table, ifindex, incarnation, vni);
+	struct zfdb_entry *entry = zfdb_table_from(table, ifindex, incarnation, vni);
 
 	/* a kick frees and makes no entry here */
 	while (entry_of(entry, ifindex, incarnation) && entry->key.vni == vni) {
@@ -584,7 +586,7 @@ void zfdb_table_device_ended(struct zfdb_table *table, ifindex_t ifindex, int64_
 	struct zfdb_entry *entry, *next;
 	struct zfdb_do todo;
 
-	for (entry = entry_find_from(table, ifindex, incarnation, 0);
+	for (entry = zfdb_table_from(table, ifindex, incarnation, 0);
 	     entry_of(entry, ifindex, incarnation); entry = next) {
 		next = zfdb_rows_next(&table->rows, entry);
 		if (table->kind->ended)

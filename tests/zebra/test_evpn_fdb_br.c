@@ -92,6 +92,9 @@ enum fault {
 	FAULT_AGAIN_IS_TOLD,
 	FAULT_OLD_PLACE_NAMES_THE_NEW,
 	FAULT_SHARED_ROW_DELETED,
+	FAULT_NOT_TOLD_AGAIN,
+	FAULT_MARK_OF_ANOTHER,
+	FAULT_SWITCH_SAYS_NOTHING,
 	FAULT_UNLEARNED_IS_ADDED,
 	/* the object, and who calls all of this */
 	FAULT_KICK_DROPS_THE_REQUEST,
@@ -1004,8 +1007,7 @@ static const char *check_words(void)
 		unsigned int said;
 
 		for (int i = 0; i < 3; i++) {
-			said = zfdb_br_words(&told, seq[i], i == 2 ? unlearn : 0, false, lives,
-					     say);
+			said = zfdb_br_words(&told, seq[i], i == 2 ? unlearn : 0, NULL, lives, say);
 			fib_apply(&fib, 0, say, said);
 		}
 		if (last->want == ZFDB_BR_NET)
@@ -1028,7 +1030,7 @@ static const char *check_words(void)
 		ok &= last->want == ZFDB_BR_ACCESS || !fib.is_static[0];
 		/* the same wish again says nothing */
 		if (last->want == ZFDB_BR_NET || last->want == ZFDB_BR_ACCESS)
-			ok &= !zfdb_br_words(&told, last, 0, false, lives, say);
+			ok &= !zfdb_br_words(&told, last, 0, NULL, lives, say);
 	}
 	return ok ? NULL : "a FIB has not the last wish";
 }
@@ -1148,14 +1150,8 @@ struct world {
 	int sent[2];
 	const char *wrong;
 	bool overrun;
-	/*
-	 * A remote FIB was told of a destination at VLAN 0 that went while the
-	 * filtering went on, or whose mark changed then, or that one key took
-	 * away and the other has told of
-	 */
-	bool stray;
-	/* and has still a row at VLAN 0 */
-	bool stale;
+	/* a remote FIB was told of each row of the device by this key last, + 1 */
+	int speaker[2];
 };
 
 static void wrong(struct world *w, const char *why)
@@ -1344,27 +1340,71 @@ static void forget(struct world *w, int key)
 
 /* The words for a remote FIB go with the operation, so in the order of sending */
 static void say(struct world *w, int key, const struct zfdb_br_do *todo,
-		const struct zfdb_br_told *before)
+		const struct zfdb_br_told *before, bool shared)
 {
 	const struct zfdb_br_say *words = todo->say;
 	unsigned int n = todo->n_say;
 	ifindex_t unlearn = todo->op.unlearn;
 
-	if (n && !unlearn && !memcmp(before, &todo->tells, sizeof(*before)))
+	if (n && !unlearn && !shared && !memcmp(before, &todo->tells, sizeof(*before)))
 		wrong(w, "a remote FIB is told what it was told");
 	if (fault == FAULT_STICKY_IS_KEPT && n == 2 && words[0].row.what == ZFDB_BR_NET &&
 	    words[1].install && words[1].row.what == ZFDB_BR_NET) {
 		words++;
 		n--;
 	}
-	if (!key && n && words[n - 1].install)
-		w->stale = false;
 	fib_apply(&w->fib, fault == FAULT_OLD_PLACE_NAMES_THE_NEW ? w->filtering : key, words, n);
 	if (fault == FAULT_UNLEARNED_IS_ADDED && unlearn && n && !words[0].install)
 		w->fib.row[key] = unlearn;
 	if (unlearn && before->what == ZFDB_BR_ACCESS && before->port == unlearn &&
 	    w->fib.row[key] == unlearn && todo->op.wish.port != unlearn)
 		wrong(w, "a remote FIB has the port that was unlearned");
+}
+
+static bool speaks(const struct world *w, int key)
+{
+	const struct zfdb_br_told *told = &w->obj[key].told;
+
+	return told->what == ZFDB_BR_NET && w->speaker[told->vni == VNI_L3] == key + 1;
+}
+
+/* What other keys have told of the rows of the device, as the table knows it */
+static struct zfdb_br_others others_told(const struct world *w, int key,
+					 const struct zfdb_br_wish *wish)
+{
+	const int last = w->speaker[wish->vni == VNI_L3];
+	struct zfdb_br_others others = {};
+
+	if (w->obj[key].told.what == ZFDB_BR_NET && !speaks(w, key))
+		others.shared = fault != (key == w->filtering ? FAULT_NOT_TOLD_AGAIN
+							      : FAULT_SHARED_ROW_DELETED);
+	if (wish->want == ZFDB_BR_NET && last && last != key + 1 && fault != FAULT_MARK_OF_ANOTHER)
+		others.last = w->obj[last - 1].told;
+	return others;
+}
+
+/* As the table notes it: who told of a row of the device last */
+static void told_now(struct world *w, int key, const struct zfdb_br_told *told)
+{
+	const struct zfdb_br_told was = w->obj[key].told;
+
+	if (speaks(w, key))
+		w->speaker[was.vni == VNI_L3] = 0;
+	w->obj[key].told = *told;
+	if (told->what == ZFDB_BR_NET)
+		w->speaker[told->vni == VNI_L3] = key + 1;
+}
+
+/* The bridge is about to filter: what the key without a VLAN has told is taken back */
+static void filtering_begins(struct world *w)
+{
+	const struct zfdb_br_told none = {};
+	struct zfdb_br_say words[ZFDB_BR_SAY_MAX];
+	unsigned int n = zfdb_br_last_words(&w->obj[0].told, !speaks(w, 0), words);
+
+	if (fault != FAULT_SWITCH_SAYS_NOTHING)
+		fib_apply(&w->fib, 0, words, n);
+	told_now(w, 0, &none);
 }
 
 static void step(struct world *w, int key, struct zfdb_br_event *ev)
@@ -1408,13 +1448,13 @@ static void step(struct world *w, int key, struct zfdb_br_event *ev)
 		     w->left[todo.op.wish.port]) ||
 		    w->left[todo.op.unlearn])
 			wrong(w, "an operation names a port that is not in the bridge");
-		say(w, key, &todo, &told);
+		say(w, key, &todo, &told, ev->others.shared);
 		work.stop = w->stopping;
 		work.op.local_goes = !w->gateway;
 		work.op.all_vlans = !key;
 		work_push(w, work);
 		w->sent[key]++;
-		obj->told = todo.tells;
+		told_now(w, key, &todo.tells);
 		zfdb_br_step(obj, &queued);
 	}
 	if (todo.read && fault != FAULT_NOT_READ_AGAIN && !w->stopping)
@@ -1497,41 +1537,20 @@ static void name_ports(const struct world *w, int key, struct zfdb_br_event *ev)
 	ev->vxlan[1] = NET2;
 }
 
-/* The key has told of no destination, or a remote FIB has the mark it told */
-static bool told_as_is(const struct world *w, int key)
-{
-	const struct zfdb_br_told *told = &w->obj[key].told;
-
-	return told->what != ZFDB_BR_NET || told->sticky == w->fib.dev_sticky[0];
-}
-
 static void send_key(struct world *w, int key, enum zfdb_event_kind kind)
 {
 	struct zfdb_br_event ev = { .kind = kind };
-	bool others, sticky;
 
 	ev.port_lives = zfdb_br_places_hold(&w->obj[key], place_holds, w);
 	ev.wish = wish_now(w, key, &ev.asleep);
 	name_ports(w, key, &ev);
 	ev.no_vlan = !key && w->filtering;
 	ev.service = key == w->filtering ? w->service : 0;
-	if (ev.no_vlan && w->obj[0].told.what == ZFDB_BR_NET)
-		w->stray = true;
-	if (ev.no_vlan && w->obj[0].told.what != ZFDB_BR_NONE)
-		w->stale = true;
-	ev.shared = key != w->filtering && w->obj[w->filtering].told.what == ZFDB_BR_NET &&
-		    w->obj[w->filtering].told.vni == w->obj[key].told.vni &&
-		    fault != FAULT_SHARED_ROW_DELETED;
-	/* told of by the other key, and with another mark */
-	others = w->obj[!key].told.what == ZFDB_BR_NET && w->fib.dev[0];
-	sticky = w->obj[!key].told.sticky;
+	ev.others = others_told(w, key, &ev.wish);
 	/* the row it leads to stands in front of it */
 	if (ev.wish.want == ZFDB_BR_NET && fault != FAULT_BRIDGES_ROW_GOES_FIRST)
 		send_dev(w, ev.wish.port == NET2);
 	step(w, key, &ev);
-	if (others && ((!w->fib.dev[0] && key == w->filtering) ||
-		       (w->obj[key].told.what == ZFDB_BR_NET && w->obj[key].told.sticky != sticky)))
-		w->stray = true;
 }
 
 static void send_due(struct world *w)
@@ -1544,10 +1563,6 @@ static void send_due(struct world *w)
 	/* what is left goes behind the bridge's rows */
 	for (int i = 0; i < 2; i++)
 		send_dev(w, i);
-	/* made good: each key that has told of the destination told the mark it has */
-	if (w->fib.dev[0] && w->obj[w->filtering].told.what == ZFDB_BR_NET && told_as_is(w, 0) &&
-	    told_as_is(w, 1))
-		w->stray = false;
 }
 
 /* zebra stops. The tables go first, and what is due may be sent meanwhile */
@@ -1581,6 +1596,7 @@ static void stop_ends(struct world *w)
 		ev.wish = wish_now(w, key, &ev.asleep);
 		name_ports(w, key, &ev);
 		ev.no_vlan = !key && w->filtering;
+		ev.others = others_told(w, key, &ev.wish);
 		step(w, key, &ev);
 		memset(&w->obj[key], 0, sizeof(w->obj[key]));
 	}
@@ -1813,6 +1829,8 @@ static void read_one(struct world *w)
 			step(w, item.key, &ev);
 		break;
 	case I_FILTER:
+		if (item.on && !w->filtering)
+			filtering_begins(w);
 		w->filtering = item.on;
 		for (int key = 0; key < 2; key++)
 			if (w->obj[key].state != ZFDB_NONE)
@@ -2278,8 +2296,6 @@ static void check_rows(struct world *w)
 
 	net = net && !w->gateway && !w->refused && !w->unmapped;
 	port = synced(w) && !away(w) && !w->unmapped;
-	if (w->stray)
-		return;
 	if (w->fib.dev[0] != net || (net && w->fib.dev_sticky[0] != (w->route == ROUTE_STICKY)))
 		wrong(w, "a remote FIB has another destination");
 	if (w->fib.dev[1] !=
@@ -2287,8 +2303,6 @@ static void check_rows(struct world *w)
 		wrong(w, "a remote FIB has another router's destination");
 	if (!key && (w->fib.row[1] == NET || w->fib.is_static[1]))
 		wrong(w, "a remote FIB has a row at the old place");
-	if (!key && w->stale)
-		return;
 	if (w->fib.is_static[key] != port || (port && w->fib.row[key] != w->port))
 		wrong(w, "a remote FIB has another port");
 }
@@ -2427,8 +2441,9 @@ static void pack_world(struct packed *p, const struct world *w)
 			w->no_group << 7);
 	pack(p, w->reads << 1 | w->read_due);
 	pack(p, BITS(dev_is_due(w, 0), dev_is_due(w, 1), w->k_dev[0], w->k_dev[1]));
-	pack(p, BITS(w->stray | w->nobody, w->dev[0], w->dev[1], false) |
-			BITS(w->host_fresh, w->k.refuse > 0, w->k.filtering, w->stale) << 4);
+	pack(p, BITS(w->nobody, w->dev[0], w->dev[1], false) |
+			BITS(w->host_fresh, w->k.refuse > 0, w->k.filtering, false) << 4);
+	pack(p, w->speaker[0] | w->speaker[1] << 4);
 	pack(p, w->lose | (w->route < ROUTE_A ? w->route : ROUTE_A) << 4);
 	pack_port(p, w->route < ROUTE_A ? 0 : w->route - ROUTE_A + PORT_A);
 	pack_port(p, w->port);
@@ -2674,7 +2689,7 @@ static const struct walk_of {
 	{ "all: filtering, a refresh and the stop",
 	  EVENTS | EVENT(E_ROUTE_STICKY) | EVENT(E_AGE) | EVENT(E_FLUSH) | EVENT(E_FILTER) |
 		  EVENT(E_REFRESH) | EVENT(E_NO_MEMORY) | EVENT(E_STOP),
-	  5, true, 2932291 },
+	  5, true, 2729305 },
 };
 
 static bool walk_all(const struct walk_of *of)
@@ -2813,6 +2828,15 @@ static const struct {
 	ORDER("the late end of the old VLAN and the destination of the new one",
 	      FAULT_SHARED_ROW_DELETED, "a remote FIB has another destination",
 	      DONE(E_ROUTE_REMOTE), DONE(E_FILTER), DONE(E_FILTER)),
+	ORDER("back in the VLAN while its row is on its way", FAULT_NOT_TOLD_AGAIN,
+	      "a remote FIB has another destination", DONE(E_FILTER), DONE(E_ROUTE_REMOTE),
+	      E_ROUTE_STICKY, E_SEND, E_FILTER, E_READ_ONE, E_SEND, DONE(E_FILTER)),
+	ORDER("another mark, and another key that tells of it", FAULT_MARK_OF_ANOTHER,
+	      "a remote FIB has another destination", DONE(E_FILTER), DONE(E_ROUTE_STICKY),
+	      E_FILTER, E_READ_ONE, DONE(E_ROUTE_REMOTE)),
+	ORDER("a destination, and the bridge begins to filter", FAULT_SWITCH_SAYS_NOTHING,
+	      "a remote FIB has another destination", DONE(E_ROUTE_REMOTE), E_ROUTE_NONE,
+	      DONE(E_FILTER)),
 	ORDER("the segment of a flushed port", FAULT_UNLEARNED_IS_ADDED,
 	      "a remote FIB has the port that was unlearned", DONE(E_ROUTE_A), DONE(E_GATEWAY)),
 	ORDER("a route while an operation is out", FAULT_KICK_DROPS_THE_REQUEST,
@@ -3095,13 +3119,30 @@ static bool tab_call_holds(void *arg, const struct zfdb_key *key, const struct z
 	return place->entered == tab_entered;
 }
 
-static void tab_call_ended(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told)
+static void tab_call_last_words(void *arg, const struct zfdb_key *key,
+				const struct zfdb_br_told *told, bool shared)
 {
-	ask("ended", key, told->port);
+	ask(shared ? "ended, shared" : "ended", key, told->port);
+}
+
+/* the words that went with the last operation about the row of the device: +1 told, -1 taken back */
+static int tab_device_words;
+/* how many entries hold group 7, and whether there was none while one took over */
+static int tab_held;
+static bool tab_let_go;
+
+static void tab_call_names(void *arg, uint32_t now, uint32_t was)
+{
+	tab_held += (now == 7) - (was == 7);
+	tab_let_go |= !tab_held;
 }
 
 static uint32_t tab_call_send(void *arg, const struct zfdb_key *key, struct zfdb_br_do *todo)
 {
+	tab_device_words = 0;
+	for (unsigned int i = 0; i < todo->n_say; i++)
+		if (todo->say[i].device)
+			tab_device_words += todo->say[i].install ? 1 : -1;
 	ask("send", key, todo->op.unlearn);
 	return ++tab_request;
 }
@@ -3143,7 +3184,8 @@ static const struct zfdb_br_calls tab_calls = {
 	.read = tab_call_read,
 	.host_ends = tab_call_host_ends,
 	.refused = tab_call_refused,
-	.ended = tab_call_ended,
+	.last_words = tab_call_last_words,
+	.names = tab_call_names,
 };
 
 static void test_table(void)
@@ -3330,6 +3372,83 @@ static void test_table_ends(void)
 	check("table: a port to unlearn goes with its stay, and not with a skipped message", ok);
 }
 
+static int tab_send_with(struct zfdb_table *table, const struct zfdb_key *key,
+			 enum zfdb_br_want want)
+{
+	tab_send.wish = (struct zfdb_br_wish){ .want = want };
+	if (want == ZFDB_BR_NET) {
+		tab_send.wish.port = NET;
+		tab_send.wish.to = (struct zfdb_dev_wish){ .to = ZFDB_DEV_TO_GROUP, .group = 7 };
+	}
+	tab_device_words = 0;
+	zfdb_table_kick(table, key);
+	zfdb_table_send_due(table);
+	return tab_device_words;
+}
+
+/*
+ * A remote FIB has one row of the device for all keys of a MAC. The key that told
+ * of it last takes it back, and no other one, and it alone holds the row's group.
+ */
+static void test_table_speaks(void)
+{
+	const struct zfdb_br_result stands = { .outcome = ZFDB_BR_STANDS };
+	struct zfdb_key plain = { .ifindex = BRIDGE, .incarnation = 1 }, vlan;
+	struct zfdb_table table;
+	bool ok;
+
+	tab_entered = 0;
+	tab_send = (struct zfdb_br_event){};
+	plain.mac.octet[5] = 1;
+	vlan = plain;
+	vlan.vlan = 10;
+	zfdb_br_table_init(&table, &tab_calls, &table);
+	asked[0] = '\0';
+	ok = tab_send_with(&table, &plain, ZFDB_BR_NET) == 1 && tab_held == 1;
+	tab_let_go = false;
+	ok &= tab_send_with(&table, &vlan, ZFDB_BR_NET) == 1 && tab_held == 1 && !tab_let_go;
+	check("table: the group goes over to the key that tells of the device's row", ok);
+
+	ok = true;
+	asked[0] = '\0';
+	zfdb_br_table_filters(&table, BRIDGE, 1);
+	ok &= asked_is("ended, shared 0/1 8, ") && tab_held == 1;
+	/* the answer of what was out then brings nothing back */
+	zfdb_br_table_answer(&table, &plain, tab_request - 1, &stands);
+	ok &= !zfdb_br_table_find(&table, &plain) ||
+	      zfdb_br_table_find(&table, &plain)->told.what == ZFDB_BR_NONE;
+	zfdb_br_table_filters(&table, BRIDGE, 1);
+	ok &= asked_is("");
+	check("table: what a key without a VLAN has told is taken back once", ok);
+
+	/* back without the filtering: the key without a VLAN speaks last */
+	ok = tab_send_with(&table, &plain, ZFDB_BR_NET) == 1 && tab_held == 1;
+	zfdb_br_table_answer(&table, &vlan, tab_request - 1, &stands);
+	asked[0] = '\0';
+	ok &= tab_send_with(&table, &vlan, ZFDB_BR_NONE) == 0 && tab_held == 1;
+	ok &= asked_is("send 10/1 0, ");
+	check("table: a key that did not tell last leaves the device's row", ok);
+
+	/* the same destination is told again by the one that did not tell last */
+	zfdb_br_table_answer(&table, &vlan, tab_request, &stands);
+	zfdb_br_table_answer(&table, &plain, tab_request - 1, &stands);
+	ok = tab_send_with(&table, &vlan, ZFDB_BR_NET) == 1;
+	ok &= tab_send_with(&table, &plain, ZFDB_BR_NET) == 1;
+	zfdb_br_table_answer(&table, &plain, tab_request, &stands);
+	ok &= tab_send_with(&table, &plain, ZFDB_BR_NET) == 0;
+	zfdb_br_table_answer(&table, &plain, tab_request, &stands);
+	asked[0] = '\0';
+	ok &= tab_send_with(&table, &plain, ZFDB_BR_NONE) == -1;
+	ok &= asked_is("send 0/1 0, ") && !tab_held;
+	check("table: who told last takes the device's row back", ok);
+
+	asked[0] = '\0';
+	zfdb_table_device_ended(&table, BRIDGE, 1);
+	ok = asked_is("ended, shared 10/1 8, ") && !tab_held && !zfdb_table_count(&table);
+	zfdb_table_fini(&table);
+	check("table: the bridge ends, and nobody speaks or holds any more", ok);
+}
+
 /* The answer is older than the change: the row may be gone, or another's */
 static void test_table_changed(void)
 {
@@ -3401,6 +3520,7 @@ int main(int argc, char **argv)
 	test_overlap();
 	test_table();
 	test_table_ends();
+	test_table_speaks();
 	test_table_changed();
 	check_alone("wish: every value of what it is made of", check_wishes, &wish_starts, 491520);
 	check_alone("message: every one, operation that is out and place of the MAC", check_heard,

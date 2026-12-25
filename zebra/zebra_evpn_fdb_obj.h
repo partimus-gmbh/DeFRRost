@@ -173,6 +173,7 @@ PREDECL_RBTREE_UNIQ(zfdb_rows);
 PREDECL_DLIST(zfdb_due);
 PREDECL_RBTREE_UNIQ(zfdb_held);
 PREDECL_DLIST(zfdb_gws);
+PREDECL_RBTREE_UNIQ(zfdb_spoken);
 
 /* A kind's entry begins with this and has the kind's object behind it */
 struct zfdb_entry {
@@ -216,6 +217,8 @@ struct zfdb_kind {
 	void (*send)(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind);
 	/* the device of the entry has ended, whatever is out: the entry goes behind this. Or NULL */
 	void (*ended)(struct zfdb_table *table, struct zfdb_entry *entry);
+	/* the entry has no object any more and is freed behind this. Or NULL */
+	void (*leaves)(struct zfdb_table *table, struct zfdb_entry *entry);
 	/* see zfdb_event */
 	bool waits;
 };
@@ -257,6 +260,8 @@ struct zfdb_table {
 	struct zfdb_held_head held;
 	/* the records of gateway sets, of the bridge's kind alone */
 	struct zfdb_gws_head gws;
+	/* who told a remote FIB last of each device's row, of the bridge's kind alone */
+	struct zfdb_spoken_head spoken;
 	uint64_t orders;
 	/* whose next hops and groups go in front of each operation, or NULL */
 	const struct zfdb_turns *turns;
@@ -388,6 +393,9 @@ extern void zfdb_table_setup(struct zfdb_table *table, const struct zfdb_kind *k
 extern struct zfdb_entry *zfdb_table_entry(struct zfdb_table *table, const struct zfdb_key *key);
 /* The one behind entry, or the first one behind NULL */
 extern struct zfdb_entry *zfdb_table_next(struct zfdb_table *table, struct zfdb_entry *entry);
+/* The first one of the device's VNI, or of the bridge's VLAN, or one behind it. Or NULL */
+extern struct zfdb_entry *zfdb_table_from(struct zfdb_table *table, ifindex_t ifindex,
+					  int64_t incarnation, uint32_t vni);
 /*
  * What was queued for the entry last names the group, 0 for none. A group that is
  * held does not end. The table lets it go with the entry.
