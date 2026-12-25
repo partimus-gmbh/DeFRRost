@@ -353,6 +353,20 @@ tests_zebra_test_zebra_evpn_binding_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_binding.py \
 	# end
+# a kernel device's record by its index, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_device
+endif
+tests_zebra_test_zebra_evpn_device_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_device_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_device_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_device_SOURCES = \
+	tests/zebra/test_zebra_evpn_device.c \
+	zebra/zebra_evpn_device.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_device.py \
+	# end
 # the adapter of zebra's EVPN instances, all of zebra but its main()
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_adapter

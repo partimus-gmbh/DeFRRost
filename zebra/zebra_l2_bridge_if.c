@@ -96,7 +96,8 @@ static int zebra_l2_bridge_if_vlan_clean(struct zebra_if *zif,
 		zlog_debug("access vlan %d bridge %s cleanup", bvlan->vid,
 			   zif->ifp->name);
 
-	acc_bd = zebra_evpn_acc_vl_find(bvlan->vid, zif->ifp);
+	/* by the VLAN's own reference: the bridge may have another index by now */
+	acc_bd = bvlan->access_bd;
 	if (acc_bd)
 		zebra_evpn_access_bd_bridge_cleanup(bvlan->vid, zif->ifp,
 						    acc_bd);
@@ -143,9 +144,25 @@ static void zebra_l2_bridge_if_vlan_table_destroy(struct zebra_if *zif)
 	struct zebra_l2_bridge_if *br;
 
 	br = BRIDGE_FROM_ZEBRA_IF(zif);
+	/* a delete that could not reset the interface left it a bridge without one */
+	if (!br->vlan_table)
+		return;
 	zebra_l2_bridge_if_vlan_iterate(zif, zebra_l2_bridge_if_vlan_clean,
 					NULL);
 	zebra_l2_bridge_vlan_table_destroy(br->vlan_table);
+	br->vlan_table = NULL;
+}
+
+/*
+ * The storage of a bridge's VLAN table, if it still has one: the access
+ * bridge domains its VLANs name are left as they are.
+ */
+void zebra_l2_bridge_if_vlan_table_free(struct zebra_if *zif)
+{
+	struct zebra_l2_bridge_if *br = BRIDGE_FROM_ZEBRA_IF(zif);
+
+	if (br->vlan_table)
+		zebra_l2_bridge_vlan_table_destroy(br->vlan_table);
 	br->vlan_table = NULL;
 }
 

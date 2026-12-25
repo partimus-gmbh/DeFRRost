@@ -4,7 +4,7 @@
  * and the dplane pthread with its batches: the kernel is faked at
  * sendmsg(), recvmsg() and recv(). Checked: the sequence numbers the
  * messages carry, which context a reply belongs to, and the result each
- * context comes back with.
+ * context comes back with, and the link facts the parser gives a context.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -17,6 +17,10 @@
 #include <sys/wait.h>
 #include <linux/netconf.h>
 #include <linux/genetlink.h>
+#include <linux/if_link.h>
+/* netinet/ip.h has struct iphdr already, as in zebra/if_netlink.c */
+#define _LINUX_IP_H
+#include <linux/if_tunnel.h>
 #include <linux/if_ether.h>
 #include <linux/rtnetlink.h>
 #include <linux/seg6_genl.h>
@@ -24,6 +28,7 @@
 #include "lib/frr_pthread.h"
 #include "lib/frrevent.h"
 #include "lib/if.h"
+#include "lib/netlink_parser.h"
 #include "lib/privs.h"
 #include "lib/tc.h"
 
@@ -1974,6 +1979,451 @@ static void tagged_mac_refused(void)
 	assert(tag_ngot == 0);
 }
 
+/*
+ * The link facts zebra's parser gives a context, from messages built as the
+ * kernel sends them and handed to the production parser.
+ */
+struct lmsg {
+	struct nlmsghdr h;
+	struct ifinfomsg ifi;
+	char attrs[512];
+};
+
+static void lm_init(struct lmsg *m, uint16_t type, uint8_t family, int ifindex, const char *name,
+		    bool mtu)
+{
+	memset(m, 0, sizeof(*m));
+	m->h.nlmsg_type = type;
+	m->h.nlmsg_len = NLMSG_LENGTH(sizeof(m->ifi));
+	m->ifi.ifi_family = family;
+	m->ifi.ifi_index = ifindex;
+	assert(nl_attr_put(&m->h, sizeof(*m), IFLA_IFNAME, name, strlen(name) + 1));
+	if (mtu)
+		assert(nl_attr_put32(&m->h, sizeof(*m), IFLA_MTU, 1500));
+}
+
+static void lm_u32(struct lmsg *m, int type, uint32_t value)
+{
+	assert(nl_attr_put32(&m->h, sizeof(*m), type, value));
+}
+
+static void lm_str(struct lmsg *m, int type, const char *value)
+{
+	assert(nl_attr_put(&m->h, sizeof(*m), type, value, strlen(value) + 1));
+}
+
+/* A nest without NLA_F_NESTED, as the kernel writes IFLA_LINKINFO and its data. */
+static struct rtattr *lm_nest(struct lmsg *m, int type)
+{
+	struct rtattr *nest = NLMSG_TAIL(&m->h);
+
+	assert(nl_attr_put(&m->h, sizeof(*m), type, NULL, 0));
+	return nest;
+}
+
+static void lm_nest_end(struct lmsg *m, struct rtattr *nest)
+{
+	nl_attr_nest_end(&m->h, nest);
+}
+
+/* IFLA_LINKINFO with the kind, the slave kind and an empty slave data, each if given. */
+static void lm_kinds(struct lmsg *m, const char *kind, const char *slave_kind)
+{
+	struct rtattr *li = lm_nest(m, IFLA_LINKINFO);
+
+	if (kind)
+		lm_str(m, IFLA_INFO_KIND, kind);
+	if (slave_kind) {
+		lm_str(m, IFLA_INFO_SLAVE_KIND, slave_kind);
+		lm_nest_end(m, lm_nest(m, IFLA_INFO_SLAVE_DATA));
+	}
+	lm_nest_end(m, li);
+}
+
+/* IFLA_LINKINFO of kind with its IFLA_INFO_DATA holding one u32 attribute or two. */
+static void lm_kind_data(struct lmsg *m, const char *kind, int t1, uint32_t v1, int t2, uint32_t v2)
+{
+	struct rtattr *li = lm_nest(m, IFLA_LINKINFO);
+	struct rtattr *data;
+
+	lm_str(m, IFLA_INFO_KIND, kind);
+	data = lm_nest(m, IFLA_INFO_DATA);
+	if (t1)
+		lm_u32(m, t1, v1);
+	if (t2)
+		lm_u32(m, t2, v2);
+	lm_nest_end(m, data);
+	lm_nest_end(m, li);
+}
+
+static struct zebra_dplane_ctx *lm_parse(struct lmsg *m)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	assert(netlink_link_change(&m->h, 0, NULL) == 0);
+	take_results(&ctx, 1);
+	return ctx;
+}
+
+static void lm_check_new(const struct zebra_dplane_ctx *ctx, int ifindex, uint8_t family)
+{
+	assert(dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_INSTALL);
+	assert(dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	assert(dplane_ctx_get_ifindex(ctx) == ifindex);
+	assert(dplane_ctx_get_ifp_family(ctx) == family);
+}
+
+/* The master and slave type of a bridge, VRF and bond port, and of a port without master. */
+static void link_masters(void)
+{
+	struct lmsg m;
+	struct zebra_dplane_ctx *ctx;
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 31, "port31", true);
+	lm_u32(&m, IFLA_MASTER, 30);
+	lm_kinds(&m, NULL, "bridge");
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 31, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_master_ifindex(ctx) == 30);
+	assert(dplane_ctx_get_ifp_zif_slave_type(ctx) == ZEBRA_IF_SLAVE_BRIDGE);
+	assert(dplane_ctx_get_ifp_bridge_ifindex(ctx) == 30);
+	assert(dplane_ctx_get_ifp_bond_ifindex(ctx) == IFINDEX_INTERNAL);
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 32, "port32", true);
+	lm_u32(&m, IFLA_MASTER, 40);
+	lm_kinds(&m, NULL, "vrf");
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 32, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_master_ifindex(ctx) == 40);
+	assert(dplane_ctx_get_ifp_zif_slave_type(ctx) == ZEBRA_IF_SLAVE_VRF);
+	assert(dplane_ctx_get_ifp_vrf_id(ctx) == 40);
+	assert(dplane_ctx_get_ifp_bridge_ifindex(ctx) == IFINDEX_INTERNAL);
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 33, "port33", true);
+	lm_u32(&m, IFLA_MASTER, 41);
+	lm_kinds(&m, NULL, "bond");
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 33, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_master_ifindex(ctx) == 41);
+	assert(dplane_ctx_get_ifp_zif_slave_type(ctx) == ZEBRA_IF_SLAVE_BOND);
+	assert(dplane_ctx_get_ifp_bond_ifindex(ctx) == 41);
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 34, "port34", true);
+	lm_kinds(&m, "dummy", NULL);
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 34, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_master_ifindex(ctx) == IFINDEX_INTERNAL);
+	assert(dplane_ctx_get_ifp_zif_slave_type(ctx) == ZEBRA_IF_SLAVE_NONE);
+	dplane_ctx_fini(&ctx);
+}
+
+/* A port of a master kind zebra does not know: the master is the kernel's, the slave type OTHER. */
+static void link_other_masters(void)
+{
+	static const char *const slave_kinds[] = { "team", "openvswitch", NULL };
+	struct lmsg m;
+	struct zebra_dplane_ctx *ctx;
+
+	for (size_t i = 0; i < array_size(slave_kinds); i++) {
+		lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 44, "port44", true);
+		lm_u32(&m, IFLA_MASTER, 50);
+		if (slave_kinds[i])
+			lm_kinds(&m, NULL, slave_kinds[i]);
+		ctx = lm_parse(&m);
+		lm_check_new(ctx, 44, AF_UNSPEC);
+		assert(dplane_ctx_get_ifp_zif_slave_type(ctx) == ZEBRA_IF_SLAVE_OTHER);
+		assert(dplane_ctx_get_ifp_master_ifindex(ctx) == 50);
+		assert(dplane_ctx_get_ifp_bridge_ifindex(ctx) == IFINDEX_INTERNAL);
+		assert(dplane_ctx_get_ifp_bond_ifindex(ctx) == IFINDEX_INTERNAL);
+		assert(dplane_ctx_get_ifp_vrf_id(ctx) == VRF_DEFAULT);
+		dplane_ctx_fini(&ctx);
+	}
+}
+
+/*
+ * An IFLA_MASTER too short for an index, whatever the port's kind: the
+ * message is no observation of the port, which would have no master in it
+ * or the bytes after the attribute as one. The next message is taken.
+ */
+static void link_master_short(void)
+{
+	static const char *const slave_kinds[] = { "bridge", "vrf", "bond", "team", NULL };
+	static const uint8_t bytes[sizeof(ifindex_t)] = { 0x31, 0x32, 0x33, 0x34 };
+	struct lmsg m;
+	struct zebra_dplane_ctx *ctx;
+
+	for (size_t i = 0; i < array_size(slave_kinds); i++) {
+		for (size_t len = 0; len <= sizeof(bytes); len++) {
+			lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 45, "port45", true);
+			if (slave_kinds[i])
+				lm_kinds(&m, NULL, slave_kinds[i]);
+			assert(nl_attr_put(&m.h, sizeof(m), IFLA_MASTER, bytes, len));
+			/* what a read past the attribute finds */
+			memset((uint8_t *)&m + m.h.nlmsg_len, 0x7f, sizeof(ifindex_t));
+			assert(netlink_link_change(&m.h, 0, NULL) == 0);
+			assert(have_result() == (len == sizeof(bytes)));
+			if (len < sizeof(bytes))
+				continue;
+			take_results(&ctx, 1);
+			lm_check_new(ctx, 45, AF_UNSPEC);
+			assert(!memcmp(&(ifindex_t){ dplane_ctx_get_ifp_master_ifindex(ctx) },
+				       bytes, sizeof(bytes)));
+			dplane_ctx_fini(&ctx);
+		}
+	}
+}
+
+/* The generic link of a VLAN, the typed link of a VXLAN and of a GRE device. */
+static void link_lower_links(void)
+{
+	struct lmsg m;
+	struct zebra_dplane_ctx *ctx;
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 35, "vlan100", true);
+	lm_u32(&m, IFLA_LINK, 5);
+	lm_kind_data(&m, "vlan", IFLA_VLAN_ID, 100, 0, 0);
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 35, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_zif_type(ctx) == ZEBRA_IF_VLAN);
+	assert(dplane_ctx_get_ifp_link_ifindex(ctx) == 5);
+	assert(dplane_ctx_get_ifp_vlan_info(ctx)->vid == 100);
+	dplane_ctx_fini(&ctx);
+
+	/* the kernel sends a VXLAN device's link in its own data only */
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 36, "vxlan1000", true);
+	lm_kind_data(&m, "vxlan", IFLA_VXLAN_ID, 1000, IFLA_VXLAN_LINK, 7);
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 36, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_zif_type(ctx) == ZEBRA_IF_VXLAN);
+	assert(dplane_ctx_get_ifp_link_ifindex(ctx) == IFINDEX_INTERNAL);
+	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->ifindex_link == 7);
+	assert(!dplane_ctx_get_ifp_vxlan_info(ctx)->link_other_ns);
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 37, "gre1", true);
+	lm_kind_data(&m, "gre", IFLA_GRE_LINK, 8, 0, 0);
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 37, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_zif_type(ctx) == ZEBRA_IF_GRE);
+	assert(dplane_ctx_get_ifp_link_ifindex(ctx) == IFINDEX_INTERNAL);
+	assert(dplane_ctx_get_ifp_gre_info(ctx)->ifindex_link == 8);
+	dplane_ctx_fini(&ctx);
+}
+
+/*
+ * A link in another namespace, with and without the kind's data, and a
+ * VXLAN device whose data lacks the VNI: zebra keeps no link index. A
+ * single VXLAN device needs no VNI: its link is read.
+ */
+static void link_other_namespace(void)
+{
+	struct lmsg m;
+	struct zebra_dplane_ctx *ctx;
+	struct rtattr *li, *data;
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 38, "vxlan1001", true);
+	lm_u32(&m, IFLA_LINK, 9);
+	lm_u32(&m, IFLA_LINK_NETNSID, 1);
+	lm_kind_data(&m, "vxlan", IFLA_VXLAN_ID, 1001, IFLA_VXLAN_LINK, 7);
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 38, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_link_ifindex(ctx) == IFINDEX_INTERNAL);
+	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->ifindex_link == IFINDEX_INTERNAL);
+	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->link_other_ns);
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 39, "gre2", true);
+	lm_u32(&m, IFLA_LINK_NETNSID, 1);
+	lm_kind_data(&m, "gre", IFLA_GRE_LINK, 8, 0, 0);
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 39, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_gre_info(ctx)->ifindex_link == IFINDEX_INTERNAL);
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 40, "vlan101", true);
+	lm_u32(&m, IFLA_LINK, 5);
+	lm_u32(&m, IFLA_LINK_NETNSID, 1);
+	lm_kind_data(&m, "vlan", IFLA_VLAN_ID, 101, 0, 0);
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 40, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_link_ifindex(ctx) == IFINDEX_INTERNAL);
+	dplane_ctx_fini(&ctx);
+
+	/* no IFLA_INFO_DATA: the VXLAN info stays empty, the other namespace unmarked */
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 41, "vxlan1002", true);
+	lm_u32(&m, IFLA_LINK_NETNSID, 1);
+	lm_kinds(&m, "vxlan", NULL);
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 41, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_link_ifindex(ctx) == IFINDEX_INTERNAL);
+	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->ifindex_link == IFINDEX_INTERNAL);
+	assert(!dplane_ctx_get_ifp_vxlan_info(ctx)->link_other_ns);
+	dplane_ctx_fini(&ctx);
+
+	/* no VNI: the parse of the data stops before the link */
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 42, "vxlan1003", true);
+	lm_kind_data(&m, "vxlan", IFLA_VXLAN_LINK, 7, 0, 0);
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 42, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->ifindex_link == IFINDEX_INTERNAL);
+	dplane_ctx_fini(&ctx);
+
+	/* a single VXLAN device has no VNI of its own: its data parses with the link */
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 43, "vxlan-svd", true);
+	li = lm_nest(&m, IFLA_LINKINFO);
+	lm_str(&m, IFLA_INFO_KIND, "vxlan");
+	data = lm_nest(&m, IFLA_INFO_DATA);
+	assert(nl_attr_put8(&m.h, sizeof(m), IFLA_VXLAN_COLLECT_METADATA, 1));
+	lm_u32(&m, IFLA_VXLAN_LINK, 7);
+	lm_nest_end(&m, data);
+	lm_nest_end(&m, li);
+	ctx = lm_parse(&m);
+	lm_check_new(ctx, 43, AF_UNSPEC);
+	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->vni_info.iftype == ZEBRA_VXLAN_IF_SVD);
+	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->ifindex_link == 7);
+	dplane_ctx_fini(&ctx);
+}
+
+/* The link-namespace mark for every kind, with and without the kind's data */
+static void link_namespace_marked(void)
+{
+	static const char *const kinds[] = {
+		"vlan", "vxlan",  "gre",  "gretap", "ip6gre",	 "ip6gretap", "macvlan",
+		"veth", "bridge", "bond", "dummy",  "wireguard", NULL,
+	};
+	struct lmsg m;
+	struct zebra_dplane_ctx *ctx;
+
+	for (size_t i = 0; i < array_size(kinds); i++)
+		for (int other = 0; other < 2; other++) {
+			lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 45, "dev45", true);
+			lm_u32(&m, IFLA_LINK, 5);
+			if (other)
+				lm_u32(&m, IFLA_LINK_NETNSID, 1);
+			if (kinds[i])
+				lm_kinds(&m, kinds[i], NULL);
+			ctx = lm_parse(&m);
+			lm_check_new(ctx, 45, AF_UNSPEC);
+			assert(dplane_ctx_get_ifp_link_other_ns(ctx) == !!other);
+			assert(dplane_ctx_get_ifp_link_ifindex(ctx) ==
+			       (other ? IFINDEX_INTERNAL : 5));
+			dplane_ctx_fini(&ctx);
+		}
+}
+
+/*
+ * Whether a VXLAN or GRE kind's own data with its link was read: a VXLAN
+ * device's data with its VNI, a single VXLAN device's without one, a GRE
+ * device's; not a VXLAN device's without its VNI, not a message without
+ * the data, never another kind.
+ */
+static void link_typed_read(void)
+{
+	struct lmsg m;
+	struct zebra_dplane_ctx *ctx;
+	struct rtattr *li, *data;
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 46, "vxlan1004", true);
+	lm_kind_data(&m, "vxlan", IFLA_VXLAN_ID, 1004, IFLA_VXLAN_LINK, 7);
+	ctx = lm_parse(&m);
+	assert(dplane_ctx_get_ifp_typed_link_read(ctx));
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 46, "vxlan1004", true);
+	lm_kind_data(&m, "vxlan", IFLA_VXLAN_LINK, 7, 0, 0);
+	ctx = lm_parse(&m);
+	assert(!dplane_ctx_get_ifp_typed_link_read(ctx));
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 46, "vxlan-svd", true);
+	li = lm_nest(&m, IFLA_LINKINFO);
+	lm_str(&m, IFLA_INFO_KIND, "vxlan");
+	data = lm_nest(&m, IFLA_INFO_DATA);
+	assert(nl_attr_put8(&m.h, sizeof(m), IFLA_VXLAN_COLLECT_METADATA, 1));
+	lm_u32(&m, IFLA_VXLAN_LINK, 7);
+	lm_nest_end(&m, data);
+	lm_nest_end(&m, li);
+	ctx = lm_parse(&m);
+	assert(dplane_ctx_get_ifp_typed_link_read(ctx));
+	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->ifindex_link == 7);
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 46, "vxlan1004", true);
+	lm_kinds(&m, "vxlan", NULL);
+	ctx = lm_parse(&m);
+	assert(!dplane_ctx_get_ifp_typed_link_read(ctx));
+	dplane_ctx_fini(&ctx);
+
+	/* in another namespace the data is read, the link is not kept */
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 46, "vxlan1004", true);
+	lm_u32(&m, IFLA_LINK_NETNSID, 1);
+	lm_kind_data(&m, "vxlan", IFLA_VXLAN_ID, 1004, IFLA_VXLAN_LINK, 7);
+	ctx = lm_parse(&m);
+	assert(dplane_ctx_get_ifp_typed_link_read(ctx));
+	assert(dplane_ctx_get_ifp_link_other_ns(ctx));
+	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->ifindex_link == IFINDEX_INTERNAL);
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 47, "gre3", true);
+	lm_kind_data(&m, "gre", IFLA_GRE_LINK, 8, 0, 0);
+	ctx = lm_parse(&m);
+	assert(dplane_ctx_get_ifp_typed_link_read(ctx));
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 47, "gre3", true);
+	lm_kinds(&m, "ip6gretap", NULL);
+	ctx = lm_parse(&m);
+	assert(!dplane_ctx_get_ifp_typed_link_read(ctx));
+	dplane_ctx_fini(&ctx);
+
+	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 48, "vlan102", true);
+	lm_u32(&m, IFLA_LINK, 5);
+	lm_kind_data(&m, "vlan", IFLA_VLAN_ID, 102, 0, 0);
+	ctx = lm_parse(&m);
+	assert(!dplane_ctx_get_ifp_typed_link_read(ctx));
+	dplane_ctx_fini(&ctx);
+}
+
+/*
+ * The operation and family of every message the parser passes: AF_BRIDGE
+ * is an install from either message type, AF_INET6 and AF_UNSPEC follow the
+ * type, and a delete carries no master.
+ */
+static void link_families(void)
+{
+	static const struct {
+		uint16_t type;
+		uint8_t family;
+		enum dplane_op_e op;
+	} rows[] = {
+		{ RTM_NEWLINK, AF_BRIDGE, DPLANE_OP_INTF_INSTALL },
+		{ RTM_DELLINK, AF_BRIDGE, DPLANE_OP_INTF_INSTALL },
+		{ RTM_NEWLINK, AF_INET6, DPLANE_OP_INTF_INSTALL },
+		{ RTM_DELLINK, AF_INET6, DPLANE_OP_INTF_DELETE },
+		{ RTM_NEWLINK, AF_UNSPEC, DPLANE_OP_INTF_INSTALL },
+		{ RTM_DELLINK, AF_UNSPEC, DPLANE_OP_INTF_DELETE },
+	};
+	struct lmsg m;
+	struct zebra_dplane_ctx *ctx;
+
+	for (size_t i = 0; i < array_size(rows); i++) {
+		lm_init(&m, rows[i].type, rows[i].family, 31, "port31", true);
+		lm_u32(&m, IFLA_MASTER, 30);
+		lm_kinds(&m, NULL, "bridge");
+		ctx = lm_parse(&m);
+		assert(dplane_ctx_get_op(ctx) == rows[i].op);
+		assert(dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		assert(dplane_ctx_get_ifindex(ctx) == 31);
+		assert(dplane_ctx_get_ifp_family(ctx) == rows[i].family);
+		if (rows[i].op == DPLANE_OP_INTF_DELETE)
+			assert(dplane_ctx_get_ifp_master_ifindex(ctx) == IFINDEX_INTERNAL);
+		dplane_ctx_fini(&ctx);
+	}
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -2007,6 +2457,14 @@ static const struct {
 	{ "startup_no_tunnel_read", startup_no_tunnel_read },
 	{ "netconf_read", netconf_read },
 	{ "gate_reached_first", gate_reached_first },
+	{ "link_masters", link_masters },
+	{ "link_other_masters", link_other_masters },
+	{ "link_master_short", link_master_short },
+	{ "link_lower_links", link_lower_links },
+	{ "link_other_namespace", link_other_namespace },
+	{ "link_namespace_marked", link_namespace_marked },
+	{ "link_typed_read", link_typed_read },
+	{ "link_families", link_families },
 };
 
 /* All scenarios in order, or the one named by the argument. */
