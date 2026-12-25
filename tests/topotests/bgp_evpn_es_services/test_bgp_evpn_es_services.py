@@ -374,7 +374,7 @@ def preference(tgen, esi):
     for (_, prefix), path in routes(tgen, "es").items():
         if esi in prefix:
             text = path.get("extendedCommunity", {}).get("string", "")
-            found = re.search(r"DF: \(alg: 2, pref: (\d+)\)", text)
+            found = re.search(r"DF: \(alg: 2, bmap: 0x4000 pref: (\d+)\)", text)
             return int(found.group(1)) if found else text
     return None
 
