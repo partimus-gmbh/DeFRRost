@@ -125,6 +125,7 @@ void bgp_evpn_vni_want_get(struct evpn_bd *vpn, struct bgp_evpn_vni_want *want)
 	want->rfc8365_export = vpn->evi->autort_rfc8365_export;
 	want->flood = vpn->vxlan_flood_ctrl;
 	want->advertise_subnet = !!vpn->advertise_subnet;
+	want->ignore_immutable = vpn->ignore_immutable;
 }
 
 void bgp_evpn_vni_want_empty(const struct bgp *bgp, struct bgp_evpn_vni_want *want)
@@ -160,7 +161,7 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 	struct bgp_evpn_rt_config *rt_config = vpn->evi->rt_config;
 	struct prefix_rd new_prd;
 	bool live = evpn_bd_is_live(vpn);
-	bool rd_mark, rd_value, import, export, flood, subnet, configured;
+	bool rd_mark, rd_value, import, export, flood, subnet, configured, immutable;
 	bool import_moves, export_moves;
 
 	/* the configured mark is part of the want */
@@ -178,8 +179,10 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 		 !cfgd_rt_list_same(&want->rt.cfgd_export, &rt_config->cfgd_export);
 	flood = want->flood != vpn->vxlan_flood_ctrl;
 	subnet = want->advertise_subnet != !!vpn->advertise_subnet;
+	immutable = want->ignore_immutable != vpn->ignore_immutable;
 
-	if (!configured && !rd_value && !rd_mark && !import && !export && !flood && !subnet)
+	if (!configured && !rd_value && !rd_mark && !import && !export && !flood && !subnet &&
+	    !immutable)
 		return;
 
 	/*
@@ -243,6 +246,8 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 		vpn->vxlan_flood_ctrl = want->flood;
 	if (subnet)
 		vpn->advertise_subnet = want->advertise_subnet;
+	if (immutable)
+		vpn->ignore_immutable = want->ignore_immutable;
 
 	/*
 	 * Install new. Every changed member acts, none stands in for another:

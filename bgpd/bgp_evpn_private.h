@@ -146,6 +146,9 @@ struct evpn_bd {
 	 * advertising subnet for this VNI */
 	uint8_t advertise_subnet;
 
+	/* frr-services evpn/arp-nd-community/receive-immutable-flag is ignore */
+	bool ignore_immutable;
+
 	/* its EVPN instance: RD, route targets, import index entries */
 	struct evpn_evi *evi;
 

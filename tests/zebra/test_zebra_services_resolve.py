@@ -35,6 +35,12 @@ CASES += [
     "flooding: BD unset, domain head-end-replication",
     "flooding: both unset, head-end-replication",
 ]
+for bd in ("unset", "honor", "ignore"):
+    for domain in ("unset", "honor", "ignore"):
+        for node in ("unset", "honor", "ignore"):
+            CASES.append(
+                "receive-immutable-flag: BD %s, domain %s, node %s" % (bd, domain, node)
+            )
 for what in ("BD", "IP-VRF"):
     for direction in ("import", "export"):
         CASES += [
