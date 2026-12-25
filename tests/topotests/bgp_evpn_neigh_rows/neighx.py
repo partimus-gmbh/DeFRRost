@@ -29,6 +29,8 @@ object. The verbs:
   a neighbor solicitation that names its MAC.
 - cmd COMMAND [CARRIER]: run it, wait until v10 has a carrier (true) or none
   (false) if given, and answer once the kernel tells nothing more.
+- asks BITS: a write of a row with these extended flags for a device that nobody
+  has, without leave to create a row.
 - told: the messages since the last told step: new or del, the row, and
   whether the message names this program as its sender, nobody, or another.
 """
@@ -284,6 +286,11 @@ class Steps:
         self.quiet()
         return {"rc": r.returncode, "stderr": r.stderr}
 
+    def asks(self, bits):
+        body = encode(0x7FFFFFFF, "192.0.2.1", {"state": "STALE"})
+        body += attr(NDA_FLAGS_EXT, struct.pack("I", bits))
+        return {"errno": self.request.answer(NEW, ACK, body)}
+
     def told(self):
         self.quiet()
         kept, self.kept = self.kept, []
@@ -309,6 +316,7 @@ def main():
         "send": steps.send,
         "says": steps.says,
         "cmd": steps.cmd,
+        "asks": steps.asks,
         "told": steps.told,
     }
     out = [verbs[verb](*args) for verb, *args in json.loads(sys.argv[2])]

@@ -17,10 +17,16 @@ every case is neighx.py in a fresh network namespace, for both families.
   told, the message of a delete names nobody.
 - The host of a synchronized row that says another MAC gets it into the row,
   in STALE and with the marks as before. Each message shows the row as it was
-  then, and they come in that order.
+  then, and they come in that order. So does one that says it in the row of a
+  remote host with the mark, not in one that is NOARP.
+- A put without marks in PROBE makes such a row the kernel's own, which asks the
+  host and lets the row go when nobody answers.
+- A write for a device that nobody has misses the device if the kernel knows
+  each of its extended flags, and is refused before that if not.
 - The SVI or its bridge down, another MAC of the SVI and a move into a VRF
-  take all rows, each with a message. Without a carrier the remote rows and
-  the kernel's own go, synchronized and permanent ones stay. IPv6 switched
+  take all rows, each with a message. Without a carrier the remote rows that
+  are NOARP and the kernel's own go, permanent ones and those with the mark
+  stay. IPv6 switched
   off takes the IPv6 rows.
 - A put is taken while the SVI is down, and the row is there after it is up
   again, but not across a move out of a VRF. An IPv6 put is refused with
@@ -47,6 +53,8 @@ FAMILIES = tuple(NET)
 
 # what zebra writes: a peer's host, a host synchronized from a peer
 REMOTE = {"state": "NOARP", "learned": True, "mac": M1, "proto": ZEBRA}
+# the same, and the kernel hears the hosts
+HEARD = {"state": "STALE", "learned": True, "mac": M1, "valid": True, "proto": ZEBRA}
 SYNC = {"state": "STALE", "mac": M1, "valid": True, "proto": ZEBRA}
 HOST = {"state": "REACHABLE", "mac": M1}
 PERMANENT = {"state": "PERMANENT", "mac": M1}
@@ -171,6 +179,7 @@ FOUND = {
     "host-router": dict(HOST, router=True),
     "remote": REMOTE,
     "remote-router": dict(REMOTE, router=True),
+    "heard": HEARD,
     "sync": SYNC,
     "sync-reachable": dict(SYNC, state="REACHABLE"),
     "permanent": dict(PERMANENT, mac=M2),
@@ -186,11 +195,13 @@ def test_put_replaces_all_of_a_row(logdir, family, found):
     ip = NET[family] % 21
     old = FOUND[found]
     remote, sync = dict(REMOTE, mac=M2), dict(SYNC, mac=M2)
+    heard = dict(HEARD, mac=M2)
     bare = {"state": old["state"], "mac": old["mac"], "valid": False, "proto": ZEBRA}
     by_hand = {"state": "REACHABLE", "mac": M2}
     puts = {
         "remote": (remote, full(remote)),
         "remote without the mark": (dict(remote, valid=False), full(remote)),
+        "remote and heard": (heard, full(heard)),
         "synchronized": (sync, full(sync)),
         "the same state, no mark": (bare, full(bare)),
         "no protocol named": (by_hand, full(by_hand, proto=old.get("proto", 0))),
@@ -236,40 +247,91 @@ def test_a_row_being_resolved(logdir, family):
     assert steps[6:] == [OK, ABSENT], steps[6:]
 
 
+@pytest.mark.parametrize("name, row", [("sync", SYNC), ("remote", HEARD)])
 @pytest.mark.parametrize("family", FAMILIES)
-def test_host_of_a_synchronized_row_says_another_mac(logdir, family):
-    """The row takes the new MAC in STALE and keeps zebra's marks, and the
-    kernel tells of it at once. What it tells is in the order in which it
-    happened, also around a put that it does not tell its sender of."""
+def test_host_says_another_mac(logdir, family, name, row):
+    """A row of zebra's with the mark takes the new MAC in STALE and keeps zebra's
+    marks, and the kernel tells of it at once. What it tells is in the order in
+    which it happened, also around a put that it does not tell its sender of."""
     ip = NET[family] % 21
     steps = run(
         logdir,
-        "says-%s" % family,
+        "says-%s-%s" % (name, family),
         [
-            ["put", ip, dict(SYNC, state="REACHABLE")],
+            ["put", ip, dict(row, state="REACHABLE")],
             ["says", ip, M2],
             ["get", ip],
-            ["put", ip, SYNC],
+            ["put", ip, row],
             ["says", ip, M2],
             ["told"],
         ],
     )
     assert steps[0] == steps[3] == OK, steps
-    other = full(SYNC, mac=M2)
+    other = full(row, mac=M2)
     # the kernel answers a solicitation to the row it has just written
     state = "STALE" if family == "ipv4" else "DELAY"
     assert got(steps[2]) == dict(other, state=state), steps[2]
     told = [
-        ({k: v for k, v in row.items() if k != "ip"}, who)
-        for what, row, who in steps[5]["told"]
-        if row["ip"] == ip and row["state"] in ("REACHABLE", "STALE")
+        ({k: v for k, v in new.items() if k != "ip"}, who)
+        for what, new, who in steps[5]["told"]
+        if new["ip"] == ip and new["state"] in ("REACHABLE", "STALE")
     ]
     assert told[:4] == [
-        (full(SYNC, state="REACHABLE"), "own"),
+        (full(row, state="REACHABLE"), "own"),
         (other, None),
-        (full(SYNC), "own"),
+        (full(row), "own"),
         (other, None),
     ], told
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_remote_row_without_the_mark_keeps_its_mac(logdir, family):
+    "The kernel ignores what a host says of a row that is NOARP."
+    ip = NET[family] % 21
+    steps = run(
+        logdir,
+        "ignores-%s" % family,
+        [["put", ip, REMOTE], ["says", ip, M2], ["told"], ["get", ip]],
+    )
+    assert got(steps[3]) == full(REMOTE), steps[3]
+    assert [who for _, row, who in steps[2]["told"] if row["ip"] == ip] == ["own"]
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_host_that_gets_the_row_is_asked(logdir, family):
+    """A host has said its MAC in the row of a remote one, and the row is put
+    without marks in PROBE. It is the kernel's own, and goes when the host does
+    not answer. No delete is told in between."""
+    ip = NET[family] % 21
+    mine = {"state": "PROBE", "mac": M2, "valid": False, "proto": ZEBRA}
+    steps = run(
+        logdir,
+        "asked-%s" % family,
+        [
+            ["put", ip, HEARD],
+            ["says", ip, M2],
+            ["put", ip, mine],
+            ["get", ip],
+            ["told"],
+            # three questions, one a second
+            ["cmd", "sleep 5"],
+            ["told"],
+        ],
+    )
+    assert got(steps[3]) == full(mine), steps[3]
+    before, after = (
+        [(what, row) for what, row, _ in step["told"] if row["ip"] == ip]
+        for step in (steps[4], steps[6])
+    )
+    said = {(what, row["mac"]) for what, row in before}
+    assert said == {("new", M1), ("new", M2)}, before
+    assert "FAILED" in [row["state"] for _, row in after], after
+
+
+def test_which_extended_flags_the_kernel_knows(logdir):
+    "4 is the mark that a row is validated, nothing has the bit 128."
+    steps = run(logdir, "flags", [["asks", 4], ["asks", 128], ["told"]])
+    assert steps == [{"errno": "ENODEV"}, {"errno": "EINVAL"}, {"told": []}], steps
 
 
 @pytest.mark.parametrize(
@@ -289,9 +351,10 @@ ROWS = {
     33: dict(SYNC, state="REACHABLE"),
     34: PERMANENT,
     35: HOST,
+    36: HEARD,
 }
 ALL = frozenset(ROWS)
-KEPT = frozenset((32, 33, 34))
+KEPT = frozenset((32, 33, 34, 36))
 NOTHING = frozenset()
 
 # event: (command, undo, IPv4 rows left, IPv6 rows left, errno of an IPv4
