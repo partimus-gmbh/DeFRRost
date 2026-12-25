@@ -747,6 +747,71 @@ static void best_old_case(void)
 	end("the old selection of a destination is the path it names, wherever it is");
 }
 
+/*
+ * Two paths that equal each other in all that a neighbor says, and are not
+ * the same: which one is better is one truth, however they are compared.
+ */
+static void one_wins(const char *where, struct bgp *inst, struct bgp_path_info *a,
+		     struct bgp_path_info *b)
+{
+	enum bgp_path_selection_reason reason;
+	char buf[PREFIX2STR_BUFFER] = "";
+	int equal, ab, ba;
+
+	ab = bgp_path_info_cmp(inst, a, b, &equal, NULL, false, buf, AFI_IP, SAFI_UNICAST, &reason);
+	ba = bgp_path_info_cmp(inst, b, a, &equal, NULL, false, buf, AFI_IP, SAFI_UNICAST, &reason);
+	due(where, "paths that win over the other one", ab + ba, 1);
+}
+
+static struct bgp_path_info *imported(struct bgp_dest *dest, struct bgp_path_info *from)
+{
+	struct bgp_path_info *pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0,
+					     red->peer_self, bgp_attr_intern(from->attr), dest);
+
+	bgp_path_info_extra_get(pi)->vrfleak = XCALLOC(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK,
+						       sizeof(struct bgp_path_info_extra_vrfleak));
+	bgp_path_info_leak_parent_set(pi, from, BGP_COPY_VRF_IMPORT, 0);
+	bgp_path_info_add(dest, pi);
+	return pi;
+}
+
+static void order_case(void)
+{
+	struct attr *attr = attr_with_origin(BGP_ORIGIN_IGP);
+	struct bgp_dest *from[2] = { dest_new(T_V4), dest_new(T_V4) };
+	struct bgp_dest *dest = dest_new(T_V4);
+	struct bgp_path_info *said[3], *got[3];
+	unsigned int i;
+
+	peer->connection->su_remote = sockunion_dup(&peer->connection->su);
+	for (i = 0; i < 3; i++) {
+		said[i] = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer,
+				    bgp_attr_intern(attr), from[i / 2]);
+		said[i]->addpath_rx_id = i % 2 + 1;
+		bgp_path_info_add(from[i / 2], said[i]);
+	}
+	/* the third one comes over another import */
+	for (i = 0; i < 2; i++)
+		got[i] = imported(dest, said[i * 2]);
+	got[2] = imported(dest, got[0]);
+
+	one_wins("two paths of one neighbor", bgp, said[0], said[1]);
+	one_wins("two imports of routes of one neighbor", red, got[0], got[1]);
+	one_wins("an import and the import of an import", red, got[1], got[2]);
+
+	for (i = 3; i-- > 0;)
+		bgp_path_info_reap(dest, got[i]);
+	for (i = 0; i < 3; i++)
+		bgp_path_info_reap(from[i / 2], said[i]);
+	bgp_dest_unlock_node(dest);
+	bgp_dest_unlock_node(from[0]);
+	bgp_dest_unlock_node(from[1]);
+	sockunion_free(peer->connection->su_remote);
+	peer->connection->su_remote = NULL;
+	bgp_attr_unintern(&attr);
+	end("one of two paths is the better one, in whichever order they are compared");
+}
+
 static struct peer *lookup(const char *address)
 {
 	union sockunion su;
@@ -829,6 +894,7 @@ int main(void)
 	owner_case();
 	selected_case();
 	best_old_case();
+	order_case();
 	add_case();
 
 	bgp_table_unlock(vni_table);

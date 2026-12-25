@@ -567,9 +567,12 @@ bottom until one of the factors can be used.
 12. **Already-selected external check**
 
     Where both routes were received from eBGP peers, then prefer the route
-    which is already selected. Note that this check is not applied if
-    router-ID comparison is configured. This check can
-    prevent some cases of oscillation.
+    which is already selected in this table. Note that this check is not
+    applied if router-ID comparison is configured. This check can
+    prevent some cases of oscillation (:rfc:`5004`). It makes the choice depend
+    on which route came first, so it can be another one after a restart, and
+    another one on a second router with the same routes. Configure the
+    router-ID comparison where that is not wanted.
 
 13. **Router-ID check**
 
@@ -585,8 +588,34 @@ bottom until one of the factors can be used.
 
 15. **Peer address**
 
-    Prefer the route received from the peer with the higher transport layer
-    address, as a last-resort tie-breaker.
+    Prefer the route received from the peer with the lower transport layer
+    address.
+
+16. **Path source check**
+
+    Two routes that are still equal come from the same peer, or were both made
+    by this router. The last step tells them apart by where they come from. It
+    reads only what stays the same over a restart, and the order in which the
+    routes came plays no part:
+
+    - Prefer the route with fewer imports between it and its source: a route of
+      the VRF itself before an imported one, a route imported from EVPN or from
+      the VPN before one that was leaked over another VRF.
+    - Then compare the source: the name of its VRF, the lower route
+      distinguisher, the lower prefix it was received with (an EVPN MAC/IP
+      route before an IP prefix route), and of routes made by this router a
+      static network before an aggregate before a redistributed route.
+    - Then prefer the lower next hop, and then the lower path identifier
+      (:rfc:`7911`).
+    - Two routes leaked from one source over different VRFs are told apart by
+      the name of the VRF.
+
+    A route exported with both an MPLS label and an SRv6 SID is taken with its
+    SID, unless MPLS is preferred over SRv6 (see above).
+
+The reason of the choice is shown with the selected route, in the text as
+``best (Path Source)`` and in the JSON output as
+``"selectionReason": "Path Source"`` for the last of these steps.
 
 .. _bgp-capability-negotiation:
 

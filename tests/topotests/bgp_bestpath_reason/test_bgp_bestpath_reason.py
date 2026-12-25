@@ -433,6 +433,59 @@ def test_bgp_med_based_selection():
     ), "R4's MED should be lower than R3's"
 
 
+def test_bgp_bestpath_reason_path_source():
+    """
+    A network and an aggregate of one prefix on R1 are equal in all their
+    attributes. The network is the better one, in whichever order the two were
+    made, and the reason has its own word in the JSON output and in the text.
+    """
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    unicast = "/frr-vrf:vrf[name='default']/frr-bgp:bgp/address-family/ipv4-unicast"
+
+    def _add(kind, prefix):
+        edit_ok(
+            r1,
+            "merge",
+            f"{unicast}/{kind}[prefix='{prefix}']",
+            {f"frr-bgp:{kind}": [{"prefix": prefix}]},
+        )
+
+    def _network_is_best(prefix):
+        output = json.loads(r1.vtysh_cmd(f"show bgp ipv4 unicast {prefix} json"))
+        paths = output.get("paths", [])
+        if len(paths) != 2:
+            return f"{len(paths)} paths, expected 2"
+        for path in paths:
+            best = path.get("bestpath", {})
+            if best.get("overall"):
+                if path.get("aggregated"):
+                    return "the aggregate is the best path"
+                if best.get("selectionReason") != "Path Source":
+                    return f"the reason is {best.get('selectionReason')}"
+                return None
+        return "no best path"
+
+    for prefix, below, kinds in (
+        ("192.168.50.0/24", "192.168.50.0/25", ("network", "aggregate")),
+        ("192.168.60.0/24", "192.168.60.0/25", ("aggregate", "network")),
+    ):
+        step(f"{prefix}: the {kinds[0]} first, then the {kinds[1]}")
+        _add("network", below)
+        for kind in kinds:
+            _add(kind, prefix)
+        test_func = functools.partial(_network_is_best, prefix)
+        _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+        assert result is None, f"{prefix}: {result}"
+
+        output = r1.vtysh_cmd(f"show bgp ipv4 unicast {prefix}")
+        assert "best (Path Source)" in output, output
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))

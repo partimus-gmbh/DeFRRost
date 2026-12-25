@@ -29,6 +29,7 @@ for case in [
     "mark for delete and restore, the table of an ES",
     "the removal of a path counts in the instance that owns its table",
     "the selected path of a destination, through selections and reaps",
+    "one of two paths is the better one, in whichever order they are compared",
     "a path added waits for the selection of an owner that selects at once",
 ]:
     TestBgpPathSet.okfail("path set, %s" % case)
