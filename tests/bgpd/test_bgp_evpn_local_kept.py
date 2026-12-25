@@ -23,6 +23,7 @@ ON_A_SEGMENT = [
     "the host leaves this node, a peer of the segment has it with a lower number",
     "a proxy's route meets the word that the host is elsewhere",
     "the RD changes while a peer's static route is there, the host is announced behind it",
+    "the routes are built again while a peer's static route is there, the host is announced behind it",
     "the RD changes while a peer's static route is there, the host is not announced",
     "a host that moved away from the segment stays unannounced",
     "a proxy's route ends when the hold does",

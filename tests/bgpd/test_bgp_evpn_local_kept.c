@@ -95,6 +95,8 @@ enum step {
 	S_WITHDRAWN,
 	/* the RD of bd100 changes: its routes leave the global table and come again */
 	S_RD,
+	/* the routes of bd100 are built again, as with another router MAC or tunnel address */
+	S_BUILT,
 	S_COUNT
 };
 
@@ -114,6 +116,7 @@ static const struct {
 	[S_SEGMENT_STATIC] = { "peer on the segment, static", 0, true, true },
 	[S_WITHDRAWN] = { "peer withdraws" },
 	[S_RD] = { "RD changes" },
+	[S_BUILT] = { "routes built again" },
 };
 
 static struct bgp *bgp;
@@ -559,6 +562,7 @@ static bool step_possible(enum step step)
 	case S_WITHDRAWN:
 		return said != S_END;
 	case S_RD:
+	case S_BUILT:
 		return true;
 	case S_END:
 	case S_COUNT:
@@ -579,6 +583,8 @@ static void step_do(enum step step)
 		peer_withdraws();
 	else if (step == S_RD)
 		rd_changes();
+	else if (step == S_BUILT)
+		update_routes_for_vni(bgp, bd100);
 	else
 		peer_says(step);
 	drain();
@@ -753,6 +759,9 @@ static const struct story stories[] = {
 	  .crossing = true },
 	{ .name = "the RD changes while a peer's static route is there, the host is announced behind it",
 	  .order = { S_SPEAKS, S_SEGMENT_STATIC, S_RD, S_WITHDRAWN },
+	  .announced = true },
+	{ .name = "the routes are built again while a peer's static route is there, the host is announced behind it",
+	  .order = { S_SPEAKS, S_SEGMENT_STATIC, S_BUILT, S_WITHDRAWN },
 	  .announced = true },
 	/* these hold with a path that is kept and with one that is not */
 	{ .name = "the RD changes while a peer's static route is there, the host is not announced",
