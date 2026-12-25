@@ -4861,24 +4861,74 @@ static bool bgp_gr_own_wait_to_come(struct bgp *bgp, afi_t afi, safi_t safi)
 }
 
 /*
- * Whether zebra is told now that the routes of a table are complete: its
- * wait ended, every path it deferred is selected and it waits for no EVPN
- * wait. zebra sweeps what was not sent again then. The L2VPN EVPN table of a
- * restarter is the EVPN wait itself: it ends only after it opened, or when
- * it can no longer open.
+ * What keeps the wait of a table open, whoever ended its last part: the
+ * neighbors, a route left to select or one that zebra has not answered for, or
+ * the EVPN wait. zebra sweeps what was not sent again once it hears that the
+ * table is complete, so that is said only when nothing does. The answers for
+ * the routes of the first tier come before the wait for the second one: those
+ * routes go to the neighbors then.
  */
-static bool bgp_gr_table_completes(struct bgp *bgp, afi_t afi, safi_t safi)
+enum bgp_gr_table_hold bgp_gr_table_hold(const struct bgp_gr_table *table)
+{
+	if (table->complete)
+		return BGP_GR_COMPLETE;
+	if (!table->first_tier_over)
+		return BGP_GR_HOLD_NEIGHBORS;
+	if (table->installing)
+		return BGP_GR_HOLD_INSTALLATION;
+	if (!table->tiers_over)
+		return BGP_GR_HOLD_NEIGHBORS;
+	if (table->deferred)
+		return BGP_GR_HOLD_SELECTION;
+	if (table->evpn_wait)
+		return BGP_GR_HOLD_EVPN;
+	return BGP_GR_HOLD_NONE;
+}
+
+/*
+ * bgp_gr_table_hold() of a table of bgp. The L2VPN EVPN table of a restarter is
+ * the EVPN wait itself: it ends only after it opened, or when it can no longer
+ * open.
+ */
+static enum bgp_gr_table_hold bgp_gr_table_hold_get(struct bgp *bgp, afi_t afi, safi_t safi,
+						    bool installation_wait_over)
+{
+	const struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+	struct bgp_gr_table table = {
+		.complete = gr_info->route_sync_tier2,
+		.first_tier_over = gr_info->select_defer_over,
+		.tiers_over = BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi),
+		.installing = BGP_SUPPRESS_FIB_ENABLED(bgp) &&
+			      gr_info->gr_route_fib_install_pending_cnt && !installation_wait_over,
+		.deferred = gr_info->gr_deferred,
+	};
+
+	if (afi == AFI_L2VPN && safi == SAFI_EVPN)
+		table.evpn_wait = !gr_info->af_enabled && bgp_gr_wait_can_open(bgp);
+	else
+		table.evpn_wait = bgp_gr_waits_for_evpn(bgp, afi, safi);
+
+	return bgp_gr_table_hold(&table);
+}
+
+/*
+ * The wait of a table opens, and nothing of an earlier end is left: zebra keeps
+ * the routes of the table until it hears that it is complete. The caller sees to
+ * what ends the wait.
+ */
+void bgp_gr_table_open(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
 
-	if (gr_info->route_sync_tier2 || !BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi) ||
-	    gr_info->gr_deferred)
-		return false;
-
-	if (afi == AFI_L2VPN && safi == SAFI_EVPN)
-		return gr_info->af_enabled || !bgp_gr_wait_can_open(bgp);
-
-	return !bgp_gr_waits_for_evpn(bgp, afi, safi);
+	bgp_gr_info_timers_cancel(gr_info);
+	gr_info->select_defer_over = false;
+	gr_info->select_defer_over_tier2 = false;
+	gr_info->select_defer_tier2_required = false;
+	gr_info->route_sync = false;
+	gr_info->route_sync_tier2 = false;
+	gr_info->af_enabled = true;
+	bgp->gr_route_sync_pending = true;
+	bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
 }
 
 static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void);
@@ -4894,32 +4944,23 @@ void bgp_gr_peerless_start(struct bgp *bgp)
 	safi_t safi;
 
 	FOREACH_AFI_SAFI_GR (afi, safi) {
-		struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
-
-		gr_info->af_enabled = true;
-		gr_info->select_defer_over = true;
-		gr_info->route_sync_tier2 = false;
-		bgp->gr_route_sync_pending = true;
-		bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+		bgp_gr_table_open(bgp, afi, safi);
+		bgp->gr_info[afi][safi].select_defer_over = true;
 	}
 
 	FOREACH_AFI_SAFI_GR (afi, safi)
 		bgp_do_deferred_path_selection(bgp, afi, safi);
 }
 
-void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
+static void bgp_gr_table_go_on(struct bgp *bgp, afi_t afi, safi_t safi, bool installation_wait_over)
 {
 	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+	enum bgp_gr_table_hold hold;
 	bool route_sync_pending = false;
 
-	/*
-	 * The first tier has ended and no installation is waited for. While its
-	 * timer runs a route that comes is deferred.
-	 */
+	/* a timer ends with its tier: while it runs a route that comes is deferred */
 	if (gr_info->select_defer_over)
 		bgp_gr_timer_cancel(&gr_info->t_select_deferral);
-
-	bgp_send_delayed_eor(bgp);
 
 	/*
 	 * Check if tier2 timer needs to be started if this
@@ -4927,8 +4968,19 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 	 */
 	bgp_gr_start_tier2_timer_if_required(bgp, afi, safi);
 
+	/* the last answer comes here again, or the timer */
+	hold = bgp_gr_table_hold_get(bgp, afi, safi, installation_wait_over);
+	if (hold == BGP_GR_HOLD_INSTALLATION) {
+		if (!event_is_scheduled(gr_info->t_fib_install))
+			(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_fib_install);
+		return;
+	}
+	bgp_gr_timer_cancel(&gr_info->t_fib_install);
+
+	bgp_send_delayed_eor(bgp);
+
 	/* Send route processing complete message to RIB */
-	if (bgp_gr_table_completes(bgp, afi, safi)) {
+	if (hold == BGP_GR_HOLD_NONE) {
 		bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 		bgp->gr_info[afi][safi].route_sync_tier2 = true;
 	}
@@ -4958,6 +5010,18 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 		bgp_gr_evpn_wait_check();
 }
 
+/* A part of the wait of a table ended: what it still has open goes on. */
+void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	bgp_gr_table_go_on(bgp, afi, safi, false);
+}
+
+/* zebra did not answer in time: the table goes on without its answers. */
+void bgp_gr_installation_wait_over(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	bgp_gr_table_go_on(bgp, afi, safi, true);
+}
+
 /*
  * The EVPN wait ends when its L2VPN EVPN table completes after it opened, or
  * when it can no longer open: no peer that comes up opens it any more. What
@@ -4976,7 +5040,8 @@ void bgp_gr_evpn_wait_check(void)
 	if (!bgp_gr_evpn_wait_ended())
 		return;
 
-	if (bgp_evpn && bgp_gr_table_completes(bgp_evpn, AFI_L2VPN, SAFI_EVPN)) {
+	if (bgp_evpn &&
+	    bgp_gr_table_hold_get(bgp_evpn, AFI_L2VPN, SAFI_EVPN, false) == BGP_GR_HOLD_NONE) {
 		bgp_zebra_update(bgp_evpn, AFI_L2VPN, SAFI_EVPN,
 				 ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 		bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync_tier2 = true;
@@ -4985,7 +5050,11 @@ void bgp_gr_evpn_wait_check(void)
 	bgp_evpn_handle_deferred_bestpath_for_vrfs();
 }
 
-/* This function increments gr_route_fib_install_pending_cnt if needed based on BGP_NODE_FIB_INSTALL_PENDING flag */
+/*
+ * The count of the destinations with BGP_NODE_FIB_INSTALL_PENDING, which the
+ * caller sets behind this. It follows the mark, also outside of a wait: one can
+ * open while zebra still has to answer.
+ */
 void bgp_dest_increment_gr_fib_install_pending_count(struct bgp_dest *dest)
 {
 	struct bgp_table *table = NULL;
@@ -5001,8 +5070,7 @@ void bgp_dest_increment_gr_fib_install_pending_count(struct bgp_dest *dest)
 	afi = table->afi;
 	safi = table->safi;
 
-	if (BGP_SUPPRESS_FIB_ENABLED(bgp) && bgp->gr_route_sync_pending &&
-	    !CHECK_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING)) {
+	if (!CHECK_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING)) {
 		bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt++;
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART)) {
 			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
@@ -5016,7 +5084,7 @@ void bgp_dest_increment_gr_fib_install_pending_count(struct bgp_dest *dest)
 	}
 }
 
-/* This function decrements gr_route_fib_install_pending_cnt if needed based on BGP_NODE_FIB_INSTALL_PENDING flag */
+/* The counterpart: the caller takes the mark away behind this. */
 void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest)
 {
 	struct bgp_table *table = NULL;
@@ -5032,8 +5100,7 @@ void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest)
 	afi = table->afi;
 	safi = table->safi;
 
-	if (BGP_SUPPRESS_FIB_ENABLED(bgp) && bgp->gr_route_sync_pending &&
-	    CHECK_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING) &&
+	if (CHECK_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING) &&
 	    bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt > 0) {
 		bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt--;
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART)) {
@@ -5050,11 +5117,14 @@ void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest)
 	/*
 	 * Check if graceful restart deferral completion is needed. A wait that
 	 * is open ends by the End-of-RIB of the neighbors or by its timer, a
-	 * destination that needs no installation is no end of it.
+	 * destination that needs no installation is no end of it. A table that
+	 * waits for the answers goes on with the last one.
 	 */
-	if (bgp->gr_info[afi][safi].select_defer_over && !bgp->gr_info[afi][safi].gr_deferred &&
-	    !bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt &&
-	    bgp->gr_route_sync_pending) {
+	if (bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt)
+		return;
+	if (event_is_scheduled(bgp->gr_info[afi][safi].t_fib_install) ||
+	    (bgp->gr_info[afi][safi].select_defer_over && !bgp->gr_info[afi][safi].gr_deferred &&
+	     bgp->gr_route_sync_pending)) {
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 			zlog_debug("%s: Triggering GR deferral completion from FIB notification for %s",
 				   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
@@ -5172,10 +5242,7 @@ static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 				continue;
 
 			if (!gr_info->af_enabled) {
-				bgp_vrf->gr_route_sync_pending = true;
-				gr_info->af_enabled = true;
-				bgp_zebra_update(bgp_vrf, afi, safi,
-						 ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+				bgp_gr_table_open(bgp_vrf, afi, safi);
 				gr_info->select_defer_over = true;
 			}
 
@@ -5279,14 +5346,7 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 	 * not running or has expired.
 	 */
 	if (!bgp->gr_info[afi][safi].gr_deferred) {
-		/* t_select_deferral will be NULL when either gr_route_fib_install_pending_cnt is 0
-		 * or deferral timer for fib install expires.
-		 * Also proceed if pending count is already zero (e.g. EVPN
-		 * MACIP routes skip FIB tracking), no FIB acks to wait for.
-		 */
-		if (!BGP_SUPPRESS_FIB_ENABLED(bgp) || !bgp->gr_info[afi][safi].t_select_deferral ||
-		    !bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt)
-			bgp_process_gr_deferral_complete(bgp, afi, safi);
+		bgp_process_gr_deferral_complete(bgp, afi, safi);
 	} else {
 		/*
 		 * Check if there are more routes to be processed

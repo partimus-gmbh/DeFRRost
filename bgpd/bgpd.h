@@ -494,6 +494,8 @@ struct graceful_restart_info {
 	uint32_t gr_deferred;
 	/* Routes waiting for FIB install */
 	uint32_t gr_route_fib_install_pending_cnt;
+	/* Bounds the wait for their installation, once the neighbors' wait ended */
+	struct event *t_fib_install;
 	/* Best route select */
 	struct event *t_route_select;
 	/* AFI, SAFI enabled */

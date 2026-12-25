@@ -15,12 +15,21 @@
  *   RD. A has the MAC mobility sequence number 2, B has 0;
  * - zebra tells the host as local with the sequence number 1, or 3, or
  *   tells that it is gone;
+ * - the RD of bd100 changes: its routes go from the global table and come
+ *   again from the bridge domain's;
+ * - the segment of the host goes into LACP bypass, or leaves it;
  * - the wait opens, or ends with its walk.
  *
  * After each event the bridge domain's table and the global table hold the
  * local route as due, and zebra has the row of the route that won: "row" is
- * what it would hold, given what bgpd told it. Every sequence begins in the
- * wait, with A selected before it or with no route. It runs for a MAC, for an address, for an address whose routes are
+ * what it would hold, given what bgpd told it. bgpd queues one word for each
+ * destination, a later one takes the place of an earlier one: the queue goes
+ * out behind each event, on a segment also only behind every second one. What
+ * zebra knows of a peer that has the host of the segment too goes with the last
+ * peer's route.
+ *
+ * Every sequence begins in the wait, with A selected before it or with no
+ * route. It runs for a MAC, for an address, for an address whose routes are
  * all on one segment of this node, and for an address whose routes are all
  * static, where the local one stays beside the peer's that won.
  */
@@ -81,8 +90,11 @@ enum step {
 	S_LOCAL_1,
 	S_LOCAL_3,
 	S_LOCAL_GOES,
+	S_RD,
 	S_WAIT,
 	S_END,
+	/* on a segment only */
+	S_BYPASS,
 	S_COUNT
 };
 
@@ -94,8 +106,10 @@ static const char *const step_names[S_COUNT] = {
 	[S_LOCAL_1] = "local, number 1",
 	[S_LOCAL_3] = "local, number 3",
 	[S_LOCAL_GOES] = "local goes",
+	[S_RD] = "RD changes",
 	[S_WAIT] = "wait",
 	[S_END] = "end",
+	[S_BYPASS] = "bypass",
 };
 
 static struct bgp *bgp;
@@ -114,9 +128,20 @@ static struct {
 	bool waits;
 	/* the route the last selection took */
 	enum who selected;
-	/* the row of zebra */
+	/* the row of zebra, and whether it knows of a peer beside a local one */
 	enum who row;
+	bool peer;
+	/* the segment is in bypass */
+	bool bypass;
+	/* the queue goes out behind every second event */
+	bool slow;
 } now;
+
+/* the word that bgpd has queued for the host */
+static struct {
+	struct bgp_path_info *pi;
+	bool install;
+} queued;
 
 static char bad[512];
 /* the events of a sequence up to the one that went wrong */
@@ -158,15 +183,36 @@ void __wrap_bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info 
 				    struct bgp *of, bool install, struct evpn_bd *vpn, bool is_sync)
 {
 	const struct prefix_evpn *p = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
-	enum who who = who_is(info);
 
-	if (who == LOCAL || is_evpn_prefix_ipaddr_none(p) != (now.kind == K_MAC))
+	if (is_evpn_prefix_ipaddr_none(p) != (now.kind == K_MAC))
 		return;
-	/* a static row is configuration of this node, no peer takes it */
-	if (install && !(now.kind == K_STATIC && now.local))
+	bgp_path_info_lock(info);
+	if (queued.pi)
+		bgp_path_info_unlock(queued.pi);
+	queued.pi = info;
+	queued.install = install;
+}
+
+/* The queue goes out: the word says what the path is now (evpn_zebra_install()). */
+static void queue_out(void)
+{
+	enum who who = who_is(queued.pi);
+
+	if (!queued.pi)
+		return;
+	if (!queued.install) {
+		now.peer = false;
+		if (now.row != LOCAL && who != LOCAL)
+			now.row = NONE;
+	} else if (who == LOCAL) {
+		if (bgp_evpn_attr_is_sync(queued.pi->attr))
+			now.peer = true;
+	} else if (!(now.kind == K_STATIC && now.local)) {
+		/* a static row is configuration of this node, no peer takes it */
 		now.row = who;
-	else if (!install && now.row != LOCAL)
-		now.row = NONE;
+	}
+	bgp_path_info_unlock(queued.pi);
+	queued.pi = NULL;
 }
 
 static void given(const char *what, bool holds)
@@ -329,6 +375,23 @@ static void local_gone(void)
 	bgp_evpn_local_macip_del(bgp, VNI, &host_mac, &ip, ZEBRA_NEIGH_ACTIVE);
 }
 
+/* The bridge domain and its segment. */
+
+static void rd_changes(void)
+{
+	bgp_evpn_handle_rd_change(bgp, bd100, 1);
+	bgp_evpn_handle_rd_change(bgp, bd100, 0);
+}
+
+static void bypass_set(bool bypass)
+{
+	struct ipaddr vtep;
+
+	now.bypass = bypass;
+	str2ipaddr("192.0.2.1", &vtep);
+	bgp_evpn_local_es_add(bgp, &segment, vtep, true, 32767, bypass);
+}
+
 /* The wait. */
 
 static void never(struct event *event)
@@ -453,11 +516,19 @@ static void check(enum step step, enum who row_before)
 	}
 	due("the local route in the bridge domain", local_in_bd(), !!now.local);
 	due("the local route in the global table", local_in_global(), !!now.local);
-	due("the row of zebra", now.row, row);
+	/* a queued word can meet a row that changed: what counts is that none is left */
+	if (now.slow && (queued.pi || waits || now.a || now.b || now.local))
+		return;
+	due("the row of zebra", now.row, now.slow ? NONE : row);
+	if (!waits && !now.a && !now.b)
+		due("a peer in the row of zebra", now.peer, false);
 }
 
-/* False: the event can not happen here. */
-static bool step_do(enum step step)
+/*
+ * False: the event can not happen here. The queue stays for the next event:
+ * keep.
+ */
+static bool step_do(enum step step, bool keep)
 {
 	enum who row = now.row;
 
@@ -493,6 +564,14 @@ static bool step_do(enum step step)
 			return false;
 		local_gone();
 		break;
+	case S_RD:
+		rd_changes();
+		break;
+	case S_BYPASS:
+		if (now.kind != K_SEGMENT)
+			return false;
+		bypass_set(!now.bypass);
+		break;
 	case S_WAIT:
 		if (now.waits)
 			return false;
@@ -507,6 +586,8 @@ static bool step_do(enum step step)
 		assert(!"no such event");
 	}
 	drain();
+	if (!keep)
+		queue_out();
 	check(step, row);
 	return true;
 }
@@ -521,14 +602,14 @@ static bool sequence_run(const enum step *steps, bool selected_before)
 	bool taken = true;
 
 	if (selected_before)
-		step_do(S_A_COMES);
+		step_do(S_A_COMES, false);
 	wait_open();
 	for (size_t i = 0; i < STEPS && taken && !bad[0]; i++) {
-		taken = step_do(steps[i]);
+		taken = step_do(steps[i], now.slow && i % 2 == 0 && i + 1 < STEPS);
 		bad_steps = i + 1;
 	}
 	if (taken && !bad[0] && now.waits)
-		step_do(S_END);
+		step_do(S_END, false);
 
 	if (now.waits)
 		wait_end();
@@ -537,8 +618,15 @@ static bool sequence_run(const enum step *steps, bool selected_before)
 		withdraw(A);
 	if (now.b)
 		withdraw(B);
+	if (now.bypass)
+		bypass_set(false);
 	drain();
-	now.a = now.b = false;
+	queue_out();
+	if (taken && !bad[0]) {
+		due("the row of zebra in the end", now.row, NONE);
+		due("a peer in the row of zebra in the end", now.peer, false);
+	}
+	now.a = now.b = now.peer = false;
 	now.selected = now.row = NONE;
 	given("nothing left of a sequence",
 	      !deferred(&selected) && selected == NONE && !local_in_bd() && !local_in_global());
@@ -547,19 +635,24 @@ static bool sequence_run(const enum step *steps, bool selected_before)
 
 static void sequence_cases(void)
 {
-	for (now.kind = 0; now.kind < K_COUNT; now.kind++) {
+	/* the slow queue for a host on a segment, which no selection evicts */
+	for (size_t run = 0; run <= K_COUNT; run++) {
 		size_t total = 2, ran = 0, wrong = 0;
 		char first[1024] = "";
+		size_t kinds;
 
+		now.slow = run == K_COUNT;
+		now.kind = now.slow ? K_SEGMENT : run;
+		kinds = now.kind == K_SEGMENT ? S_COUNT : S_BYPASS;
 		for (size_t i = 0; i < STEPS; i++)
-			total *= S_COUNT;
+			total *= kinds;
 		for (size_t number = 0; number < total; number++) {
 			enum step steps[STEPS];
 			bool selected_before = number % 2;
 			size_t rest = number / 2;
 
-			for (size_t i = 0; i < STEPS; i++, rest /= S_COUNT)
-				steps[i] = rest % S_COUNT;
+			for (size_t i = 0; i < STEPS; i++, rest /= kinds)
+				steps[i] = rest % kinds;
 			if (sequence_run(steps, selected_before))
 				ran++;
 			if (!bad[0])
@@ -577,8 +670,9 @@ static void sequence_cases(void)
 			bad[0] = '\0';
 		}
 		given("sequences of the host", ran > 0);
-		printf("evpn local deferred, every sequence of events of %s: %s\n",
-		       kind_names[now.kind], wrong ? "failed" : "OK");
+		printf("evpn local deferred, every sequence of events of %s%s: %s\n",
+		       kind_names[now.kind], now.slow ? ", a slow queue" : "",
+		       wrong ? "failed" : "OK");
 		if (wrong) {
 			printf("  %zu of %zu sequences. The first: %s\n", wrong, ran, first);
 			failed = 1;
