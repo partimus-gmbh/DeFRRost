@@ -17,6 +17,10 @@ CASES = [
     "MAC only, 2 labels: on the wire",
     "MAC and IPv4 address, 2 labels: on the wire",
     "MAC and IPv6 address, 2 labels: on the wire",
+    "10.2.0.0 with a segment, none in the attributes: on the wire",
+    "10.2.0.0 with a segment, another one in the attributes: on the wire",
+    "2001:db8:2:: with a segment, none in the attributes: on the wire",
+    "2001:db8:2:: with a segment, another one in the attributes: on the wire",
 ]
 
 for case in CASES:

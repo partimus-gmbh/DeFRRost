@@ -7,7 +7,9 @@
  * The label fields of a MAC/IP Advertisement route (RFC 7432 section 7.2)
  * as bgpd writes them: every label of the route goes into the NLRI, with
  * and without an IP address, and the length of the NLRI counts it. The
- * receiver tells a second label by that length alone.
+ * receiver tells a second label by that length alone. And the Ethernet
+ * segment of an IP Prefix route (RFC 9136 section 3.1): the one that came
+ * with this route, whatever segment the other attributes hold.
  */
 
 #include <zebra.h>
@@ -22,6 +24,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_label.h"
+#include "bgpd/bgp_memory.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -80,6 +83,43 @@ static void encode_case(const char *kind, const char *address, uint8_t num_label
 	stream_free(s);
 }
 
+/* An IP prefix route whose overlay index is a segment, among attributes that hold other. */
+static void segment_case(const char *address, const char *other)
+{
+	struct prefix_evpn evp = {
+		.family = AF_EVPN,
+		.prefixlen = EVPN_ROUTE_PREFIXLEN,
+		.prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE,
+		.prefix.prefix_addr.ip_prefix_length = 24,
+	};
+	struct prefix_rd prd = { .family = AF_UNSPEC, .prefixlen = 64 };
+	struct stream *s = stream_new(BGP_MAX_PACKET_SIZE);
+	struct bgp_route_evpn *overlay;
+	mpls_label_t label = {};
+	struct attr attr = {};
+	char name[128];
+	esi_t esi;
+
+	assert(str2ipaddr(address, &evp.prefix.prefix_addr.ip) == 0);
+	overlay = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*overlay));
+	overlay->type = OVERLAY_INDEX_ESI;
+	assert(str_to_esi("03:00:00:5e:00:53:00:00:00:01", &overlay->eth_s_id));
+	bgp_attr_set_evpn_overlay(&attr, overlay);
+	if (other) {
+		assert(str_to_esi(other, &esi));
+		bgp_attr_set_esi(&attr, &esi);
+	}
+
+	bgp_evpn_encode_prefix(s, (struct prefix *)&evp, &prd, &label, 1, &attr, false, 0);
+
+	/* behind the route type, the length and the RD */
+	snprintfrr(name, sizeof(name), "%s with a segment, %s in the attributes: on the wire",
+		   address, other ? "another one" : "none");
+	check(name, !memcmp(STREAM_DATA(s) + 2 + 8, &overlay->eth_s_id, sizeof(esi_t)));
+	bgp_attr_flush(&attr);
+	stream_free(s);
+}
+
 int main(int argc, char **argv)
 {
 	uint8_t num_labels;
@@ -89,5 +129,9 @@ int main(int argc, char **argv)
 		encode_case("MAC and IPv4 address", "10.1.0.1", num_labels);
 		encode_case("MAC and IPv6 address", "2001:db8::1", num_labels);
 	}
+	segment_case("10.2.0.0", NULL);
+	segment_case("10.2.0.0", "03:00:00:5e:00:53:00:00:00:02");
+	segment_case("2001:db8:2::", NULL);
+	segment_case("2001:db8:2::", "03:00:00:5e:00:53:00:00:00:02");
 	return failed;
 }
