@@ -57,6 +57,15 @@ def no_segment_ok(node, name):
     return edit_ok(node, "delete", segment_path(name))
 
 
+def ac_influenced_ok(node, name, value):
+    "The entry gets ac-influenced, None: the default. All else of it stays."
+    path = segment_path(name)
+    if value is None:
+        return edit_ok(node, "delete", path + "/df-election/ac-influenced")
+    entry = {"name": name, "df-election": {"ac-influenced": value}}
+    return edit_ok(node, "merge", path, {"frr-services:ethernet-segment": [entry]})
+
+
 def preference_ok(node, name, preference):
     "The entry gets the preference, None: the default. All else of it stays."
     path = segment_path(name)
