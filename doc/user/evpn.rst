@@ -1695,10 +1695,18 @@ An address that the set no longer has goes from the macvlan of the master too,
 also when the whole set goes or moves to another MAC. An adopted one goes with
 it. It stays where the set that has it leaves the addresses to the operator or
 to another program: the set turns to ``all-active`` or ``external-vrrp``, or
-another set of that kind has the address and the MAC. An address that is put on
-the macvlan by hand afterwards is not zebra's and stays. The kernel can take the
-other IPv4 addresses of a subnet with the first one while
+another set of that kind has the address on this macvlan. An address that is put
+on the macvlan by hand afterwards is not zebra's and stays. The kernel can take
+the other IPv4 addresses of a subnet with the first one while
 ``promote_secondaries`` is off: zebra puts those of the set back.
+
+A set can turn to ``all-active`` or ``external-vrrp`` while the kernel still has
+to answer zebra about an address. Until that is settled the address does not
+count for the set. One that zebra's request puts on the macvlan after the change
+goes again. One that such a request takes off is not put back: the kernel reports
+it, and the operator or the program adds it. The same can happen to an address
+that the program itself adds in between, because the kernel does not tell the two
+apart.
 
 The states of a vrrp set
 """"""""""""""""""""""""
