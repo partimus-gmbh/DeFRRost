@@ -2059,8 +2059,13 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 						   sizeof(mac_buf)));
 			}
 
-			zebra_evpn_mac_clear_sync_info(mac);
+			/*
+			 * bgpd also has a MAC that is here by a peer's word
+			 * alone: it is asked while that word stands. bgpd's
+			 * route of the MAC ends with this message only.
+			 */
 			zebra_evpn_mac_send_del_to_client(mac, false);
+			zebra_evpn_mac_clear_sync_info(mac);
 			if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY)) {
 				/* a MAC of a local ES is linked to no port */
 				zlog_warn("Received remote mac add for MAC %pEA VNI %u VTEP %pIA, "
