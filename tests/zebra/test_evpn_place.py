@@ -45,6 +45,7 @@ CASES = [
     "place: L2, a single device needs it",
     "place: every combination of the facts",
     "place: every pair of MAC-VLANs",
+    "claims: with each word that frames pass with",
     "words: each has a name of its own, up has none",
     "told: the same content again is told on request alone",
     "told: another SVI",

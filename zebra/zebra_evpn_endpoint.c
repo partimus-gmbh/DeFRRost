@@ -288,7 +288,7 @@ struct zevpn_ep_look zevpn_ep_effects(const struct zevpn_ep_pair *held, const st
 
 enum zevpn_ep_base_answer zevpn_ep_base(const struct zevpn_ep_base_facts *facts)
 {
-	bool can = facts->announced && !ipaddr_is_zero(&facts->held->source);
+	bool can = facts->serves && !ipaddr_is_zero(&facts->held->source);
 
 	if (facts->is_base)
 		return can ? ZEVPN_EP_BASE_IS : ZEVPN_EP_BASE_RELEASE;

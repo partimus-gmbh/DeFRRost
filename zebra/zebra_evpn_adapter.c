@@ -547,7 +547,7 @@ void zevpn_free_walk(const struct interface *ifp)
 
 /* for who marks and has no zevpn_look_due() behind it */
 static struct event *look_event;
-/* somebody has marked an instance behind the last look at the marked ones */
+/* somebody has marked an instance, or asked, behind the last look at the marked ones */
 static bool any_due;
 
 static void look_event_run(struct event *event)
@@ -555,13 +555,18 @@ static void look_event_run(struct event *event)
 	zevpn_look_due();
 }
 
-void zevpn_due(const struct zevpn_binding *binding)
+void zevpn_look_ask(void)
 {
-	writable(binding)->due = true;
 	any_due = true;
 	/* at its end zebra takes every tenant away, there is nothing behind that */
 	if (!zebra_router_in_shutdown())
 		event_add_event(zrouter.master, look_event_run, NULL, 0, &look_event);
+}
+
+void zevpn_due(const struct zevpn_binding *binding)
+{
+	writable(binding)->due = true;
+	zevpn_look_ask();
 }
 
 void zevpn_due_vni(vni_t vni)
@@ -702,6 +707,7 @@ void zevpn_look_due(void)
 	/* a tenant's bridge domains find its L3VNI as it stands now */
 	look_due_of(ZEVPN_INST_L3);
 	look_due_of(ZEVPN_INST_L2);
+	zebra_evpn_es_base_settle();
 }
 
 void zevpn_interface_ends(const struct interface *ifp, bool freed)

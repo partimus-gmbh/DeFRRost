@@ -591,7 +591,7 @@ static void base_ask(unsigned int i)
 	struct zevpn_ep_base_facts f = {
 		.is_base = w->base == i + 1,
 		.other_base = w->base && w->base != i + 1,
-		.announced = in->ready,
+		.serves = in->ready,
 		.held = &held,
 		.source_fact = endpoint(i).source_fact,
 		.settled = settled(i),

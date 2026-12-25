@@ -58,6 +58,12 @@ enum zevpn_word {
 extern const char *zevpn_word_name(enum zevpn_word word);
 
 /*
+ * With this word the kernel passes frames to the instance where it is, so no other
+ * one of its kind can be there: it claims the VLAN, or the bridge without filtering.
+ */
+extern bool zevpn_place_claims(enum zevpn_word word);
+
+/*
  * An interface of the kernel in one of its lives, ifindex 0: none. A rename is the
  * same life. zebra makes a new interface of it and lets the old one go, and the
  * instance with it (zevpn_interface_ends()): what was held there is none then.

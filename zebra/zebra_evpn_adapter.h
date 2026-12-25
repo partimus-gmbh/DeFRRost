@@ -88,7 +88,8 @@ extern void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_d
  * be its SVI or the MAC-VLAN on that, it is a VXLAN device with its VNI.
  * zevpn_message_applied(): the same behind a link message, by what the device was
  * in front of it and by what it is now, if a look can find something else there.
- * zevpn_look_due(): the looks at the marked ones, now.
+ * zevpn_look_ask(): no instance alone, what is settled behind the looks is open.
+ * zevpn_look_due(): the looks at the marked ones, now, and what is settled then.
  */
 struct zevpn_dev_intake;
 
@@ -125,6 +126,7 @@ extern void zevpn_due(const struct zevpn_binding *binding);
 extern void zevpn_due_vni(vni_t vni);
 extern void zevpn_due_all(bool asked);
 extern void zevpn_touched(ifindex_t ifindex);
+extern void zevpn_look_ask(void);
 extern void zevpn_look_due(void);
 /*
  * The interface is about to end, or to be one of another kind. Its index and its

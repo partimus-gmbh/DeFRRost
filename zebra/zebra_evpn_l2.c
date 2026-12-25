@@ -232,7 +232,7 @@ static void l2_stand_log(const struct zebra_evpn *zevpn)
 			   b->svi_if && !zevpn->held.svi_up ? " (down)" : "", word ? word : "up");
 }
 
-/* The device has its reference on the VLAN, but not while an instance on it does not serve */
+/* The device has its reference on the VLAN, but not while no frame gets to the instance on it */
 static void l2_vlan_follow(const struct zebra_evpn *zevpn, bool has)
 {
 	struct interface *vxlan = zevpn->binding->vxlan_if;
@@ -301,7 +301,9 @@ void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked)
 	moves = zevpn_l2_moves(&held, &zevpn->held);
 	if (moves.write) {
 		l2_stand_log(zevpn);
-		l2_vlan_follow(zevpn, zevpn->held.word == ZEVPN_PLACE_UP);
+		l2_vlan_follow(zevpn, zevpn_place_claims(zevpn->held.word));
+		/* the segments are told with the address of a tunnel's end that works */
+		zebra_evpn_es_set_base_evpn(zevpn);
 		/* the gateways and the vrrp sets of the bridge domain look where they are */
 		zebra_evpn_adv_schedule(zevpn, false);
 		zsvc_irb_devices_schedule();

@@ -5047,6 +5047,8 @@ static void zevpn_full_abort(void)
  */
 static void zevpn_segments_went_off(void)
 {
+	/* no instance is left that has an address for them */
+	zebra_evpn_es_base_seek();
 	zebra_evpn_es_send_all_to_client(false /* add */);
 	zebra_evpn_remote_es_cleanup(RIB_CUT_ALL, NULL);
 }

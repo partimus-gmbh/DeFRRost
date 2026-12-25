@@ -32,6 +32,31 @@ const char *zevpn_word_name(enum zevpn_word word)
 	return names[word];
 }
 
+bool zevpn_place_claims(enum zevpn_word word)
+{
+	switch (word) {
+	case ZEVPN_PLACE_UP:
+	case ZEVPN_PLACE_NO_SVI:
+	case ZEVPN_PLACE_SVI_DOWN:
+	case ZEVPN_PLACE_VRF_MISMATCH:
+	case ZEVPN_PLACE_BRIDGE_UNSETTLED:
+		return true;
+	case ZEVPN_PLACE_EVPN_DISABLED:
+	case ZEVPN_PLACE_TRANSPORT_DISABLED:
+	case ZEVPN_PLACE_NO_VRF:
+	case ZEVPN_PLACE_AMBIGUOUS:
+	case ZEVPN_PLACE_NO_VXLAN_DEVICE:
+	case ZEVPN_PLACE_LINK_OTHER_NAMESPACE:
+	case ZEVPN_PLACE_VXLAN_DEVICE_DOWN:
+	case ZEVPN_PLACE_NO_BRIDGE:
+	case ZEVPN_PLACE_VLAN_BLOCKED:
+	case ZEVPN_PLACE_NO_VLAN:
+	case ZEVPN_PLACE_WORDS:
+		break;
+	}
+	return false;
+}
+
 /* An interface that can be the SVI, and how it stands there */
 struct svi {
 	struct zevpn_if_id id;

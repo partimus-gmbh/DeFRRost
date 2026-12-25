@@ -238,8 +238,8 @@ struct zevpn_ep_base_facts {
 	/* the instance is the base, or another one is */
 	bool is_base;
 	bool other_base;
-	/* bgpd was told of the instance (ZEVPN_READY_FOR_BGP) */
-	bool announced;
+	/* its tunnel's end works, whether its tenant lets it serve or not (zevpn_place_claims()) */
+	bool serves;
 	const struct zevpn_ep_pair *held;
 	/* the source of its endpoint of now, and whether its bridge is settled */
 	enum zevpn_fact source_fact;
@@ -256,7 +256,7 @@ enum zevpn_ep_base_answer {
 };
 
 /*
- * The base is announced and holds a source. An instance does not become it
+ * The base's tunnel end works and it holds a source. An instance does not become it
  * when its next look takes the source away: a device that serves many
  * instances loses it for all of them, one look after the other.
  */

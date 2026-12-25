@@ -1925,8 +1925,8 @@ static void base_address_rows(void)
 		   BD_JSON("bd1", "", "dc2", "101", "") "," BD_JSON("bd2", "", "dc2", "102", ""));
 	kernel_reads_end();
 	check_base("no address: the domain renamed, the same base", "102 192.0.2.5");
-	check_segment("no address: the domain renamed, once gone and once back", first,
-		      "+1 -1 segment, +1 -1 VNI");
+	check_segment("no address: the domain renamed, the segment stays", first,
+		      "+0 -0 segment, +1 -1 VNI");
 	check("no address: the domain renamed, the peer forwards", segment_df(zif), "blocks");
 
 	declare(both);
@@ -4200,8 +4200,8 @@ static void renamed_segment_rows(void)
 	check_base("renamed, a segment: before, the base", "101 192.0.2.1");
 	first = sent_count();
 	declare_as("dc2", "default", true, "", DC2_BDS);
-	check_segment_sent("renamed, a segment: it goes once and comes once", first,
-			   "no evi 101, end 101, no segment, end 102, start 101, segment, evi 101, start 102");
+	check_segment_sent("renamed, a segment: it stays, its instances go and come", first,
+			   "no evi 101, end 101, end 102, start 101, evi 101, start 102");
 	check_base("renamed, a segment: the base again", "101 192.0.2.1");
 	check("renamed, a segment: its peer still forwards", ep_df(), "blocks");
 	check_held("renamed, a segment: both VNIs are new", BOTH_NEW);
