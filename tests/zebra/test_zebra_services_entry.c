@@ -980,6 +980,123 @@ static void entry_steps(void)
 	say("nothing is waited for", !d->cur.entry_from);
 }
 
+/*
+ * The kernel tells of a filter at a key of zebra's that is not one that zebra
+ * writes: another version or somebody else did, and it may drop frames. mac:
+ * the one it matches, NULL if it does not match one MAC whole
+ */
+static void filter_found_other(const struct interface *ifp, uint32_t handle,
+			       const struct ethaddr *mac, enum tc_flower_action action)
+{
+	struct zebra_tc_filter f;
+	struct zebra_tc_filter_event ev = { .read = true, .filter = &f.filter };
+
+	zsvc_tc_filter_init(&f, ifp->ifindex, handle, mac, 0);
+	f.filter.u.flower.action = action;
+	f.filter.u.flower.filter_bm = TC_FLOWER_OTHER | (mac ? TC_FLOWER_DST_MAC : 0);
+	(void)zsvc_tc_filter_event(&ev);
+}
+
+/* A node that serves, and a filter in front of its gateway that zebra cannot judge */
+static void filter_of_unknown_match(bool filters)
+{
+	static const struct {
+		const char *name;
+		const struct ethaddr *mac;
+		enum tc_flower_action action;
+		bool may_drop;
+	} cases[] = {
+		{ "a filter that drops some frames", NULL, TC_FLOWER_ACTION_DROP, true },
+		{ "a filter that drops some frames to the MAC", &addr, TC_FLOWER_ACTION_DROP,
+		  true },
+		{ "a filter with another action", &addr, TC_FLOWER_ACTION_OTHER, true },
+		{ "a filter for another MAC", &plain_mac, TC_FLOWER_ACTION_DROP, false },
+	};
+	const uint32_t handle = HANDLE + 1;
+	char what[128];
+
+	for (unsigned int i = 0; i < array_size(cases); i++) {
+		enum zsvc_mac_delivery now = ZSVC_MAC_READY;
+		const char *at = filters ? " under the SVI" : "";
+
+		if (cases[i].may_drop)
+			now = ZSVC_MAC_ENTRY;
+
+		begin(&one_serves);
+		filtering(filters);
+		work();
+		snprintfrr(what, sizeof(what), "%s%s: the node was ready", cases[i].name, at);
+		state_is(what, ZSVC_MAC_READY);
+		filter_found_other(bridge, handle, cases[i].mac, cases[i].action);
+		pass();
+		snprintfrr(what, sizeof(what), "%s%s: the node waits if it may drop",
+			   cases[i].name, at);
+		state_is(what, now);
+		snprintfrr(what, sizeof(what), "%s%s: it is taken out", cases[i].name, at);
+		say(what, filter_goes(bridge, handle));
+		zsvc_kobj_result(filter_at(bridge, handle), EBUSY);
+		pass();
+		snprintfrr(what, sizeof(what), "%s%s: that is refused", cases[i].name, at);
+		state_is(what, now);
+		work();
+		snprintfrr(what, sizeof(what), "%s%s: it is out", cases[i].name, at);
+		state_is(what, ZSVC_MAC_READY);
+	}
+	filtering(false);
+}
+
+/* A filter drops the frames beside the one with the handle */
+static bool own_filter_in(uint32_t handle)
+{
+	for (unsigned int i = 0; i < kernel.n_filters; i++)
+		if (kernel.filters[i].handle != handle)
+			return true;
+	return false;
+}
+
+/*
+ * zebra starts again on a node that serves, and finds a filter that nobody
+ * wants: it goes behind the same steps as one that zebra has put itself, or
+ * once that one is in. A vrrp set stands by until vrrpd says otherwise
+ */
+static void filter_left_and_served(const char *name, bool vrrp, bool filters)
+{
+	const struct start s = { &addr, 1, 1, .vrrp = vrrp };
+	const uint32_t handle = HANDLE + 1;
+	bool early = false, asked = false;
+	char what[128];
+
+	begin(&s);
+	filtering(filters);
+	kernel_filter(bridge->ifindex, handle, &addr);
+	filter_found(bridge, handle, &addr);
+	for (bool elected = !vrrp;;) {
+		const struct connected *c = bds[0].addrs[filters];
+
+		pass();
+		vrrp_serves();
+		if (filter_goes(bridge, handle)) {
+			asked = true;
+			early = early || (!own_filter_in(handle) &&
+					  (!kernel.serves[0] || !kernel.entries[filters] ||
+					   !CHECK_FLAG(c->conf, ZEBRA_IFC_REAL)));
+		}
+		if (kernel_answers(0))
+			continue;
+		if (elected)
+			break;
+		(void)elects(0, true);
+		elected = true;
+	}
+	snprintfrr(what, sizeof(what), "%s: it stays until the gateway is there", name);
+	say(what, !early);
+	snprintfrr(what, sizeof(what), "%s: then it goes", name);
+	say(what, asked && !kernel_drops(bridge));
+	snprintfrr(what, sizeof(what), "%s: the node is ready", name);
+	state_is(what, ZSVC_MAC_READY);
+	filtering(false);
+}
+
 /* The set goes: nobody asks for the entry any more */
 /* Whether zebra still looks at the devices when no set is configured any more */
 static bool sets_gone_used(void)
@@ -1339,6 +1456,13 @@ int main(int argc, char **argv)
 	bds_new();
 	filter_left();
 	entry_steps();
+	filter_of_unknown_match(false);
+	filter_of_unknown_match(true);
+	filter_left_and_served("a left filter and a set that serves", false, false);
+	filter_left_and_served("a left filter under the SVI and a set that serves", false, true);
+	filter_left_and_served("a left filter and a vrrp set that serves", true, false);
+	filter_left_and_served("a left filter under the SVI and a vrrp set that serves", true,
+			       true);
 	set_goes("a set that serves goes", true, false);
 	set_goes("a set that stands by goes", false, false);
 	set_goes("a set that stands by goes, the bridge's address", false, true);
