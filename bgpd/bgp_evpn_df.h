@@ -59,6 +59,8 @@ struct bgp_evpn_df_conf {
 extern void bgp_evpn_df_confs_set(struct bgp_evpn_df_conf *confs);
 /* NULL: the segment has no entry, so it is not announced */
 extern const struct bgp_evpn_df_conf *bgp_evpn_df_conf_find(const esi_t *esi);
+/* What the entry says of the port. Without one it is an all-active one. */
+extern enum evpn_es_entry bgp_evpn_df_entry(const esi_t *esi);
 
 /* The name of an algorithm as the model has it, or its number, for which buf is. */
 #define BGP_EVPN_DF_NAME_LEN 16

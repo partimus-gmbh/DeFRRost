@@ -906,7 +906,8 @@ static void bgp_evpn_type1_es_route_extcomm_build(struct bgp_evpn_es_frag *es_fr
 	ecommunity_append_val_unchecked(ecom, &eval_tmp);
 
 	/* ESI label */
-	encode_esi_label_extcomm(&eval_tmp, false /*single_active*/);
+	encode_esi_label_extcomm(&eval_tmp, bgp_evpn_df_entry(&es_frag->es->esi) ==
+						    EVPN_ES_ENTRY_SINGLE_ACTIVE);
 	ecommunity_append_val_unchecked(ecom, &eval_tmp);
 
 	/* Add export RTs for all L2-VNIs associated with this ES */
@@ -1080,6 +1081,7 @@ static struct bgp_evpn_es_want bgp_evpn_es_wants(const struct bgp_evpn_es *es)
 			 !CHECK_FLAG(es->flags, BGP_EVPNES_ENDS) && bgp_evpn_df_conf_find(&es->esi),
 		.up = CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP),
 		.bypass = CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS),
+		.entry = bgp_evpn_df_entry(&es->esi),
 		.evi_tx = bgp_mh_info->enable_ead_evi_tx,
 		.evi_down_links = bgp_mh_info->ead_evi_adv_for_down_links,
 		.say_waits = bgp_evpn_df_own_waits(es),
@@ -4427,6 +4429,18 @@ struct bgp_evpn_es_evi_vtep *bgp_evpn_es_evi_vtep_find(struct bgp_evpn_es_evi *e
 	return NULL;
 }
 
+/*
+ * Whether a node needs its EAD per EVI route to count for an EVI of es. The setting
+ * that says no does not hold for a single-active segment this node is on: a node
+ * without that route does not serve the EVI there.
+ */
+static bool bgp_evpn_es_evi_routes_used(const struct bgp_evpn_es *es)
+{
+	return bgp_mh_info->enable_ead_evi_rx ||
+	       (CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) &&
+		bgp_evpn_df_entry(&es->esi) == EVPN_ES_ENTRY_SINGLE_ACTIVE);
+}
+
 /* A VTEP can be added as "active" attach to an ES if EAD-per-ES and
  * EAD-per-EVI routes are rxed from it.
  */
@@ -4438,7 +4452,7 @@ bgp_evpn_es_evi_vtep_re_eval_active(struct bgp *bgp,
 	uint32_t ead_activity_flags;
 	enum zclient_send_status ret = ZCLIENT_SEND_SUCCESS;
 
-	if (bgp_mh_info->enable_ead_evi_rx)
+	if (bgp_evpn_es_evi_routes_used(evi_vtep->es_evi->es))
 		/* Both EAD-per-ES and EAD-per-EVI routes must be rxed from a PE
 		 * before it can be activated.
 		 */
@@ -6430,42 +6444,36 @@ void bgp_evpn_switch_ead_evi_tx(void)
 	bgp_evpn_local_es_settle_all();
 }
 
+/*
+ * Whether the members of es are active by other routes than before
+ * (bgp_evpn_es_evi_routes_used()): each of them is looked at again.
+ */
+void bgp_evpn_es_members_look(struct bgp_evpn_es *es)
+{
+	struct listnode *evi_node, *evi_next, *vtep_node, *vtep_next;
+	struct bgp_evpn_es_evi_vtep *vtep;
+	struct bgp_evpn_es_evi *es_evi;
+	struct bgp *bgp = bgp_get_evpn();
+
+	if (!bgp || !CHECK_FLAG(es->flags, BGP_EVPNES_REMOTE))
+		return;
+	for (ALL_LIST_ELEMENTS(es->es_evi_list, evi_node, evi_next, es_evi)) {
+		if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_REMOTE))
+			continue;
+		for (ALL_LIST_ELEMENTS(es_evi->es_evi_vtep_list, vtep_node, vtep_next, vtep))
+			bgp_evpn_es_evi_vtep_re_eval_active(bgp, vtep);
+	}
+}
+
 /* This function is called when disable-ead-evi-rx knob flaps */
 void bgp_evpn_switch_ead_evi_rx(void)
 {
-	struct bgp *bgp;
 	struct bgp_evpn_es *es;
-	struct bgp_evpn_es_evi *es_evi;
-	struct listnode *evi_node = NULL;
-	struct listnode *evi_next = NULL;
-	struct bgp_evpn_es_evi_vtep *vtep;
-	struct listnode *vtep_node = NULL;
-	struct listnode *vtep_next = NULL;
 
 	/* whether this node says AC-DF */
 	bgp_evpn_local_es_settle_all();
-	bgp = bgp_get_evpn();
-	if (!bgp)
-		return;
-
-	/*
-	 * Process all the remote es_evi_vteps and reevaluate if the es_evi_vtep
-	 * is active.
-	 */
-	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree) {
-		if (!CHECK_FLAG(es->flags, BGP_EVPNES_REMOTE))
-			continue;
-
-		for (ALL_LIST_ELEMENTS(es->es_evi_list, evi_node, evi_next,
-				       es_evi)) {
-			if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_REMOTE))
-				continue;
-
-			for (ALL_LIST_ELEMENTS(es_evi->es_evi_vtep_list,
-					       vtep_node, vtep_next, vtep))
-				bgp_evpn_es_evi_vtep_re_eval_active(bgp, vtep);
-		}
-	}
+	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree)
+		bgp_evpn_es_members_look(es);
 }
 
 /*

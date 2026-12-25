@@ -635,6 +635,8 @@ extern void bgp_evpn_vrf_es_init(struct bgp *bgp_vrf);
  * Asked where it is needed: no route holds the answer (bgp_evpn_es_answer.h).
  */
 extern bool bgp_evpn_es_answers_local(const esi_t *esi);
+/* Behind a change of what makes the nodes of es active. */
+extern void bgp_evpn_es_members_look(struct bgp_evpn_es *es);
 extern void bgp_evpn_es_vrf_deref(struct bgp_evpn_es_evi *es_evi);
 extern void bgp_evpn_es_vrf_ref(struct bgp_evpn_es_evi *es_evi,
 				struct bgp *bgp_vrf);

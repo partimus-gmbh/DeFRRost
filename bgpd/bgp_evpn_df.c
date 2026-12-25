@@ -92,6 +92,13 @@ const struct bgp_evpn_df_conf *bgp_evpn_df_conf_find(const esi_t *esi)
 
 static void df_own_look(struct bgp_evpn_es *es, bool conf_changed);
 
+enum evpn_es_entry bgp_evpn_df_entry(const esi_t *esi)
+{
+	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(esi);
+
+	return conf ? conf->entry : EVPN_ES_ENTRY_ALL_ACTIVE;
+}
+
 static void df_conf_changed(const esi_t *esi, bool say)
 {
 	struct bgp_evpn_es *es = bgp_mh_info ? bgp_evpn_es_find(esi) : NULL;
@@ -100,6 +107,7 @@ static void df_conf_changed(const esi_t *esi, bool say)
 		return;
 	df_own_look(es, say);
 	bgp_evpn_es_settle(es);
+	bgp_evpn_es_members_look(es);
 	/* a range changes no route */
 	bgp_evpn_df_mark(es);
 }
@@ -164,12 +172,15 @@ static bool df_conf_lowest(const struct bgp_evpn_df_conf *conf, uint32_t v)
 
 /*
  * Why this node does not say AC-DF, NULL: it does. One that sends no A-D routes per
- * EVI, or was told that the others send none, does not ask them to go by these.
+ * EVI, or was told that the others send none, does not ask them to go by these. These
+ * two settings do not hold for a single-active segment (bgp_evpn_es_evi_routes_used()).
  */
 static const char *df_ac_unsaid(const struct bgp_evpn_df_conf *conf)
 {
 	if (!conf->ac_influenced)
 		return "ac-influenced is off";
+	if (conf->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE)
+		return NULL;
 	if (!bgp_mh_info->enable_ead_evi_tx)
 		return "ead-evi-send is off";
 	if (!bgp_mh_info->enable_ead_evi_rx)

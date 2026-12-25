@@ -31,5 +31,6 @@ for step in [
     "the wait for all new fragments at another limit",
     "the note that the ES route went",
     "the note that the ES route went out undecided",
+    "all routes at a change of the mode or the administrative state",
 ]:
     TestBgpEvpnEsWant.okfail("found when left out: " + step)

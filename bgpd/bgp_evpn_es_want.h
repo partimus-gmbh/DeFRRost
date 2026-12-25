@@ -24,12 +24,20 @@
 
 #include <stdbool.h>
 
+#include "lib/evpn_df_word.h"
+
 struct bgp_evpn_es_facts {
 	/* the segment is one of this node, and does not end */
 	bool local;
 	bool up;
 	/* LACP bypass: the port forwards for the one device behind it alone */
 	bool bypass;
+	/* a disabled one has no route at all, its port is closed */
+	enum evpn_es_entry entry;
+	/*
+	 * Of an all-active one alone. The routes of a single-active one say who can
+	 * serve an EVI, so they are out while this node can.
+	 */
 	/* EAD per EVI routes are sent at all, and also while the segment is not reachable */
 	bool evi_tx;
 	bool evi_down_links;
