@@ -17,6 +17,7 @@ device of each LEAF, as a VTEP with the address SOURCE. tagged sends one from
 PORT in each VLAN.
 """
 
+import errno
 import select
 import socket
 import struct
@@ -47,7 +48,13 @@ def listen(path, *ports):
         print("ready", file=out, flush=True)
         while True:
             for sock in select.select(list(sockets), [], [])[0]:
-                data, address = sock.recvfrom(2048)
+                try:
+                    data, address = sock.recvfrom(2048)
+                except OSError as error:
+                    # said once when the PORT goes down, it is heard again when up
+                    if error.errno != errno.ENETDOWN:
+                        raise
+                    continue
                 at = data.find(MAGIC, 0, 64)
                 if at < 0 or address[2] == PACKET_OUTGOING:
                     continue

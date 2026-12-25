@@ -63,6 +63,7 @@ from mh_df_filters import (
     MARKER,
     NON_DF_DROP,
     OF_DF,
+    OF_LONE_CLOSED,
     OF_LONE_DF,
     OF_NON_DF,
     START,
@@ -478,8 +479,9 @@ def test_a_neighbor_that_is_late(name, own):
 
 @pytest.mark.parametrize("graceful", (False, True), ids=("plain", "graceful"))
 def test_bgpd_alone(graceful):
-    """Without graceful restart zebra loses the other node with bgpd: leaf2 is the
-    DF until it is back. With it leaf2 keeps the other node."""
+    """Without graceful restart zebra loses the other node with bgpd, and what bgpd
+    said of the DF: leaf2 lets nothing of the overlay out until it is back, while
+    leaf1 forwards. With it leaf2 keeps both."""
     tgen = _whole()
     leaf = tgen.gears["leaf2"]
     if graceful:
@@ -487,11 +489,14 @@ def test_bgpd_alone(graceful):
     stream = Stream(tgen, ES_LEAVES)
     try:
         kill_router_daemons(tgen, "leaf2", ["bgpd"], save_config=False)
-        if not graceful:
-            filters_are(leaf, OF_LONE_DF)
-            peers = evpn_zebra_es(leaf, ESI)["bumFilter"]["splitHorizonVteps"]
-            assert peers == []
-        start_router_daemons(tgen, "leaf2", ["bgpd"])
+        try:
+            if not graceful:
+                filters_are(leaf, OF_LONE_CLOSED)
+                peers = evpn_zebra_es(leaf, ESI)["bumFilter"]["splitHorizonVteps"]
+                assert peers == []
+        finally:
+            # the cases behind this one need it
+            start_router_daemons(tgen, "leaf2", ["bgpd"])
         settled(tgen)
         state_is(leaf, ENFORCED)
     finally:
@@ -505,10 +510,9 @@ def test_bgpd_alone(graceful):
         lost,
         doubled,
     )
-    # leaf1 is the DF all the time
+    # leaf1 is the DF all the time, and no other one opens beside it
     assert lost == 0
-    if graceful:
-        assert doubled == 0
+    assert doubled == 0
 
 
 def _the_other_node(leaf):
