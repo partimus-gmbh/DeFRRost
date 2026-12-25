@@ -35,6 +35,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_own_wire.h"
@@ -281,6 +282,68 @@ static void route(int i, struct ethaddr mac)
 				  1);
 }
 
+/* The row of a MAC in the bridge, whose answer is out: a look at it is written down then */
+static const struct zfdb_br_obj *row(int vlan, struct ethaddr mac)
+{
+	const struct zfdb_key key = {
+		.ifindex = br->ifindex,
+		.incarnation = zevpn_dev_live_incarnation(br->ifindex),
+		.vlan = vlan,
+		.mac = mac,
+	};
+
+	return zfdb_br_table_find(zfdb_br_table(), &key);
+}
+
+/* A device takes the MAC and gives it up again: no route changes, but its row can be let in now */
+static void row_looks(struct interface *port)
+{
+	const struct ethaddr one = mac_of(4, 1), every = mac_of(4, 2), none = mac_of(4, 3);
+
+	for (int i = 7; i <= 8; i++) {
+		route(i, one);
+		route(i, every);
+		route(i, none);
+	}
+	work();
+	result("the rows are asked for, and nothing has changed since",
+	       row(7, one)->state == ZFDB_OUT && !row(7, one)->changed && !row(8, one)->changed &&
+		       !row(7, every)->changed && !row(8, every)->changed &&
+		       !row(7, none)->changed);
+	has_mac(svi[7], one);
+	has_mac(svi[7], mac_of(1, 7));
+	work();
+	result("a device was in one VLAN: its row there is looked at",
+	       row(7, one)->changed && !row(8, one)->changed);
+	has_mac(port, every);
+	port_of(port, br);
+	port_of(port, NULL);
+	work();
+	result("a port was there: the row in each VLAN is looked at",
+	       row(7, every)->changed && row(8, every)->changed);
+	result("no other row is", !row(7, none)->changed && !row(8, one)->changed);
+}
+
+/* A device that goes without a message of its own: another one has its name, or zebra lets go of it */
+static void devices_go(void)
+{
+	const struct ethaddr first = mac_of(5, 1), second = mac_of(5, 2);
+
+	route(9, first);
+	route(9, second);
+	has_mac(svi[9], first);
+	has_mac(macvlan[9], second);
+	work();
+	result("one event, two routes of an instance are refused",
+	       refused(9) == 2 && !installed(9, first) && !installed(9, second));
+	if_delete_update(&macvlan[9]);
+	work();
+	result("a device goes: the route is in", installed(9, second) && !installed(9, first));
+	if_delete(&svi[9]);
+	work();
+	result("zebra lets go of a device: the route is in", installed(9, first));
+}
+
 static void who(void)
 {
 	const struct ethaddr mac = mac_of(3, 1), other = mac_of(3, 2);
@@ -344,6 +407,9 @@ static void who(void)
 	has_mac(svi[6], mac_of(1, 6));
 	work();
 	result("an instance that ended is asked nothing", !zebra_evpn_lookup(10002));
+
+	row_looks(port);
+	devices_go();
 }
 
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };

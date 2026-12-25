@@ -25,6 +25,13 @@ for case in [
     "the instance comes to its VLAN and refuses the route",
     "the device there gives it up: the instance is asked at its new place",
     "an instance that ended is asked nothing",
+    "the rows are asked for, and nothing has changed since",
+    "a device was in one VLAN: its row there is looked at",
+    "a port was there: the row in each VLAN is looked at",
+    "no other row is",
+    "one event, two routes of an instance are refused",
+    "a device goes: the route is in",
+    "zebra lets go of a device: the route is in",
 ]:
     TestEvpnOwnAsk.okfail(case)
 
