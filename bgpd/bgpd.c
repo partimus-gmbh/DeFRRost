@@ -10163,6 +10163,24 @@ void bgp_terminate(void)
 	bgp_mac_finish();
 }
 
+void bgp_instances_end(void)
+{
+	struct bgp *bgp_default = bgp_get_default();
+	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
+		if (bgp_default == bgp || bgp_evpn == bgp)
+			continue;
+		bgp_delete(bgp);
+	}
+	if (bgp_evpn && bgp_evpn != bgp_default)
+		bgp_delete(bgp_evpn);
+	if (bgp_default)
+		bgp_delete(bgp_default);
+}
+
 /*
  * First member of peer-group @name, a bgpd peer-group or else a logical one
  * (bgp_membership.h). A NULL @bgp means "vrf all": search every

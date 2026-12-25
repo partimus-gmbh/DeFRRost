@@ -3021,6 +3021,11 @@ extern unsigned int multipath_num;
 
 /* Prototypes. */
 extern void bgp_terminate(void);
+/*
+ * Every instance ends with the process, once: the tenants first, then the one
+ * that has the EVPN role, the default instance last.
+ */
+extern void bgp_instances_end(void);
 extern void bgp_reset(void);
 extern void bgp_zclient_reset(void);
 extern struct bgp *bgp_get_default(void);
