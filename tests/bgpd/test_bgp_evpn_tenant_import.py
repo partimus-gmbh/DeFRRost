@@ -187,6 +187,7 @@ for family in FAMILIES:
         "the groups off, a host without a router MAC",
         "the groups on",
         "the groups on, a host without a router MAC",
+        "its members name the L3VNI",
         "a prefix route after a host in one UPDATE",
         "a prefix route before a host in one UPDATE",
     ):

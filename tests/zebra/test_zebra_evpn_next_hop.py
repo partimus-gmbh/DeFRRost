@@ -152,12 +152,14 @@ for device in ["own device", "svd"]:
             "a leaf goes, not of this group",
             "a leaf goes, three were there",
             "a leaf goes, no route is on the group",
-            "a leaf goes, another tenant's group",
+            "a leaf goes, the group of a tenant without an L3VNI",
             "a leaf goes, bgpd holds the group",
             "a leaf is swept",
             "a leaf is swept, three were there",
             "a leaf is swept, not of this group",
             "the last leaf goes",
+            "a leaf is back",
+            "a leaf is back, no route is on the group",
             "all are swept",
         ]:
             TestZebraEvpnNextHop.okfail("%s: leaves, %s: %s" % (device, family, case))
@@ -165,11 +167,14 @@ for device in ["own device", "svd"]:
 
 for case in [
     "leaves, ending: a group is deleted while its route waits",
+    "leaves, ending: a leaf goes while a deleted group is ending",
+    "leaves, ending: the leaf is back",
     "leaves, ending: a group is said again behind its delete",
     "leaves, ending: a group without a route is deleted",
     "leaves, ending: the session ends while a route waits",
     "leaves, ending: the session ends while a group and its route wait",
     "leaves, ending: the session ends while a group waits, without a route",
+    "leaves, ending: a leaf goes while the group of a session that ended is ending",
     "the cases of a group that ends ran to their end",
 ]:
     TestZebraEvpnNextHop.okfail("own device: %s" % case)
@@ -185,6 +190,29 @@ for case in [
     "told: the cases of a group that is told ran to their end",
 ]:
     TestZebraEvpnNextHop.okfail(case)
+
+for device in ["own device", "svd"]:
+    for case in [
+        "leaves, used: a group in front of its leaves",
+        "used, the route: a group in front of its leaves",
+        "leaves, used: its first leaf",
+        "used, the route: its first leaf",
+        "leaves, used: a leaf without a router MAC",
+        "leaves, used: the leaf's router MAC",
+        "used, a look without a change makes no other group",
+        "leaves, used: the L3VNI is down",
+        "used, the route: the L3VNI is down",
+        "leaves, used: it is up, a leaf went meanwhile",
+        "used, the route: it is up, a leaf went meanwhile",
+        "used, the route: the last leaf goes",
+        "used, the route: another leaf is there",
+        "leaves, used: a leaf of a group that nobody has",
+        "used, the group ends when it would have",
+        "leaves, used: the tenant went and is back",
+        "leaves, used: bgpd says a leaf to the tenant that is back",
+        "the cases of a group in use ran to their end",
+    ]:
+        TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
 
 for device in ["own device", "svd"]:
     for case in [
@@ -344,6 +372,8 @@ for case in [
     "IPv6 next hop with a label and without a name",
     "IPv4 next hop with a name",
     "IPv6 next hop with a name",
+    "IPv4 next hop with a name and not of EVPN",
+    "IPv6 next hop with a name and not of EVPN",
     "IPv4 next hop not of EVPN, with a VNI as its label",
     "IPv6 next hop not of EVPN, with a VNI as its label",
     "the reason is said once for the client",

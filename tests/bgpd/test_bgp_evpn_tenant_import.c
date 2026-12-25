@@ -237,6 +237,9 @@ static struct told_group told_group[8];
 static size_t told_neighbors, told_groups;
 /* no group ever named a VTEP without a neighbor */
 static bool told_in_order;
+/* each member of a group named RED's L3VNI, and brought no router MAC */
+static bool told_by_name = true;
+static unsigned int members_said;
 
 static bool neighbor_told(const struct ipaddr *vtep)
 {
@@ -309,6 +312,11 @@ enum zclient_send_status __wrap_zclient_nhg_send(struct zclient *zclient, int cm
 			ipaddr_set_v6(&g->member[j], &nh->gate.ipv6);
 		else
 			ipaddr_set_v4(&g->member[j], nh->gate.ipv4);
+		members_said++;
+		if (!CHECK_FLAG(nh->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED) ||
+		    CHECK_FLAG(nh->flags, ZAPI_NEXTHOP_FLAG_EVPN) || nh->vrf_id != RED_ID ||
+		    nh->evpn.own.vni != L3VNI || nh->evpn.target.encap != EVPN_ENCAP_NONE)
+			told_by_name = false;
 	}
 	if (i == told_groups)
 		told_groups++;
@@ -1754,6 +1762,8 @@ static void segment_group_cases(esi_t *esi, bool v6)
 	check(name, !copy_in(red, &bad));
 	withdraw(&bad);
 	withdraw(&r);
+	snprintfrr(name, sizeof(name), "a segment's group, %s: its members name the L3VNI", family);
+	check(name, members_said && told_by_name);
 }
 
 static unsigned int paths_of_vtep(bool v6)
