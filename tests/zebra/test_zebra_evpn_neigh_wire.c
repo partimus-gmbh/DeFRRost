@@ -44,6 +44,7 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
@@ -52,6 +53,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_neigh_row.h"
+#include "zebra/zebra_evpn_req.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -1272,6 +1274,38 @@ static void forgotten_when_the_bridge_ends(void)
 				       "all writes for rows of the bridge are taken back", 3);
 }
 
+static void nobody_reads(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
+{
+}
+
+/* The tc filters of a device are asked for by its index as well */
+static void filters_queued_when_their_device_ends(void)
+{
+	const uint8_t cls = zevpn_req_register(nobody_reads, NULL);
+	struct zebra_tc_vlans_write vlans[ZEBRA_TC_VLANS_PLACES] = {};
+	const struct zebra_tc_own filter = {};
+
+	assert(cls != ZEVPN_REQ_CLASS_NONE);
+	zebra_tc_vlans_set(&vlans[ZEBRA_TC_VLANS_IN].put, 7);
+	for (unsigned int i = 0; i < 2; i++) {
+		const ifindex_t ifindex = i ? vx2->ifindex : vx->ifindex;
+
+		zevpn_req_tc(cls, DPLANE_TC_OWN_CLSACT, ifindex, NULL);
+		zevpn_req_tc(cls, DPLANE_TC_OWN_PUT, ifindex, &filter);
+		zevpn_req_tc(cls, DPLANE_TC_OWN_DELETE, ifindex, &filter);
+		zevpn_req_tc(cls, DPLANE_TC_OWN_LOOK, ifindex, NULL);
+		zevpn_req_tc_vlans(cls, ifindex, vlans);
+	}
+	taken_back("the filters are asked for", DPLANE_OP_TC_OWN, 0);
+	device_ends(vx2);
+	taken_back("those of the device that ended are taken back", DPLANE_OP_TC_OWN, 5);
+	device_told(vx2);
+	zevpn_req_tc(cls, DPLANE_TC_OWN_PUT, vx2->ifindex, &filter);
+	taken_back("the next device with the index gets its own", DPLANE_OP_TC_OWN, 5);
+	device_ends(vx2);
+	taken_back("until it ends", DPLANE_OP_TC_OWN, 6);
+}
+
 /* A write that a newer one replaces is not taken back: the kernel may have it */
 static void queued_when_the_wish_changes(void)
 {
@@ -2079,6 +2113,7 @@ int main(int argc, char **argv)
 		alone(queued_when_a_vxlan_device_ends);
 		alone(forgotten_when_a_vxlan_device_ends);
 		alone(forgotten_when_the_bridge_ends);
+		alone(filters_queued_when_their_device_ends);
 		alone(queued_when_the_wish_changes);
 		alone(old_row_and_route);
 		alone(row_of_an_earlier_zebra);
