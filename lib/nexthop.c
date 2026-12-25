@@ -171,11 +171,17 @@ static int _nexthop_tunnel_src_cmp(const struct nexthop *nh1, const struct nexth
 }
 
 /* The VRF the owner named: a nexthop resolves from it, so it is identity */
-static int _nexthop_named_vrf_cmp(const struct nexthop *nh1, const struct nexthop *nh2)
+static int _nexthop_name_cmp(const struct nexthop *nh1, const struct nexthop *nh2)
 {
-	if (nh1->named_vrf_id == nh2->named_vrf_id)
-		return 0;
-	return nh1->named_vrf_id < nh2->named_vrf_id ? -1 : 1;
+	bool named1 = CHECK_FLAG(nh1->flags, NEXTHOP_FLAG_EVPN_NAMED);
+	bool named2 = CHECK_FLAG(nh2->flags, NEXTHOP_FLAG_EVPN_NAMED);
+	int ret = numcmp(nh1->named_vrf_id, nh2->named_vrf_id);
+
+	if (!ret)
+		ret = numcmp(named1, named2);
+	if (!ret)
+		ret = evpn_wire_id_cmp(&nh1->named_own, &nh2->named_own);
+	return ret;
 }
 
 static int _nexthop_cmp_no_labels(const struct nexthop *next1,
@@ -316,7 +322,7 @@ static int nexthop_cmp_internal(const struct nexthop *next1,
 	if (ret != 0)
 		return ret;
 
-	ret = _nexthop_named_vrf_cmp(next1, next2);
+	ret = _nexthop_name_cmp(next1, next2);
 	if (ret != 0)
 		return ret;
 
@@ -418,7 +424,7 @@ int nexthop_cmp_basic(const struct nexthop *nh1,
 	if (ret != 0)
 		return ret;
 
-	ret = _nexthop_named_vrf_cmp(nh1, nh2);
+	ret = _nexthop_name_cmp(nh1, nh2);
 	if (ret != 0)
 		return ret;
 
@@ -966,6 +972,8 @@ uint32_t nexthop_hash(const struct nexthop *nexthop)
 
 	if (nexthop->named_vrf_id != VRF_DEFAULT)
 		key = jhash_1word(nexthop->named_vrf_id, key);
+	if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_EVPN_NAMED))
+		key = jhash_2words(nexthop->named_own.encap, nexthop->named_own.vni, key);
 
 	/* Include backup nexthops, if present */
 	if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_HAS_BACKUP)) {
@@ -1014,6 +1022,9 @@ void nexthop_copy_evpn_resolution(struct nexthop *copy, const struct nexthop *ne
 	copy->tunnel_src = nexthop->tunnel_src;
 	copy->tunnel_src_status = nexthop->tunnel_src_status;
 	copy->named_vrf_id = nexthop->named_vrf_id;
+	copy->named_own = nexthop->named_own;
+	if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_EVPN_NAMED))
+		SET_FLAG(copy->flags, NEXTHOP_FLAG_EVPN_NAMED);
 }
 
 void nexthop_copy_no_recurse(struct nexthop *copy,

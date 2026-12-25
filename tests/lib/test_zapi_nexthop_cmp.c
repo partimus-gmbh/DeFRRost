@@ -40,6 +40,69 @@ static void evpn_nexthop(struct zapi_nexthop *nh, mpls_label_t vni)
 	nh->labels[0] = vni;
 }
 
+/* an EVPN next hop that names its L3 instance, 0 for none */
+static struct zapi_nexthop named(vni_t own, vni_t target)
+{
+	struct zapi_nexthop nh;
+
+	evpn_nexthop(&nh, 0);
+	UNSET_FLAG(nh.flags, ZAPI_NEXTHOP_FLAG_LABEL);
+	nh.label_num = 0;
+	nh.label_type = ZEBRA_LSP_NONE;
+	SET_FLAG(nh.flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
+	nh.evpn.own = evpn_wire_id_vni(own);
+	nh.evpn.target = evpn_wire_id_vni(target);
+	return nh;
+}
+
+static bool sent_and_read(struct zapi_nexthop *nh, struct zapi_nexthop *back)
+{
+	struct stream *s = stream_new(512);
+	bool ok = !zapi_nexthop_encode(s, nh, 0, 0) && !zapi_nexthop_decode(s, back, 0, 0) &&
+		  !STREAM_READABLE(s);
+
+	stream_free(s);
+	return ok;
+}
+
+static void test_names(void)
+{
+	static const vni_t vni[] = { 0, 3000, 3256 };
+	struct zapi_nexthop unnamed, back, one, two;
+	bool order = true, round = true;
+	unsigned int i, j;
+
+	evpn_nexthop(&unnamed, 0);
+	unnamed.label_num = 0;
+	unnamed.label_type = ZEBRA_LSP_NONE;
+	for (i = 0; i < 9; i++) {
+		one = named(vni[i % 3], vni[i / 3]);
+		for (j = 0; j < 9; j++) {
+			int cmp;
+
+			two = named(vni[j % 3], vni[j / 3]);
+			cmp = zapi_nexthop_cmp(&one, &two);
+			order = order && !cmp == (i == j) &&
+				(cmp < 0) == (zapi_nexthop_cmp(&two, &one) > 0);
+		}
+		order = order && zapi_nexthop_cmp(&one, &unnamed) > 0 &&
+			zapi_nexthop_cmp(&unnamed, &one) < 0;
+		round = round && sent_and_read(&one, &back) == !!i &&
+			(!i || !zapi_nexthop_cmp(&one, &back));
+	}
+	result("a name with another part is another nexthop, and one without a name", order);
+	result("a name is read as it was sent, one that says nothing is refused", round);
+
+	one = named(3000, 0);
+	SET_FLAG(one.flags, ZAPI_NEXTHOP_FLAG_LABEL);
+	one.label_type = ZEBRA_LSP_EVPN;
+	one.label_num = 1;
+	result("a nexthop with a name and a label is refused", !sent_and_read(&one, &back));
+	one = named(3000, 0);
+	one.type = NEXTHOP_TYPE_IPV4;
+	result("a gateway with a name is refused", !sent_and_read(&one, &back));
+}
+
 int main(int argc, char **argv)
 {
 	struct zapi_nexthop a, b;
@@ -79,6 +142,8 @@ int main(int argc, char **argv)
 	result("a count beyond the labels compares the labels alone", zapi_nexthop_cmp(c, d) == 0);
 	XFREE(MTYPE_TMP, c);
 	XFREE(MTYPE_TMP, d);
+
+	test_names();
 
 	return all_ok ? 0 : 1;
 }

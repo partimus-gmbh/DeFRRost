@@ -1747,6 +1747,26 @@ bool zserv_nexthop_num_warn(const char *caller, const struct prefix *p,
 /*
  * Create a new nexthop based on a zapi nexthop.
  */
+/*
+ * The L3 instance that an EVPN next hop names, and its downstream VNI as the
+ * label of the tunnel. The instance's own VNI is no downstream one: a next hop
+ * that says it twice has no label and leaves by the SVI. The next hop alone
+ * decides that, whatever VNI the instance has by now.
+ */
+static void nexthop_name_from_zapi(struct nexthop *nexthop, const struct zapi_nexthop *api_nh)
+{
+	const struct zapi_evpn_hop *hop = &api_nh->evpn;
+	mpls_label_t label = 0;
+
+	SET_FLAG(nexthop->flags, NEXTHOP_FLAG_EVPN_NAMED);
+	nexthop->named_vrf_id = api_nh->vrf_id;
+	nexthop->named_own = hop->own;
+	if (hop->target.encap == EVPN_ENCAP_NONE || !evpn_wire_id_cmp(&hop->own, &hop->target))
+		return;
+	vni2label(hop->target.vni, &label);
+	nexthop_add_labels(nexthop, ZEBRA_LSP_EVPN, 1, &label);
+}
+
 static struct nexthop *nexthop_from_zapi(const struct zapi_nexthop *api_nh,
 					 uint32_t flags, struct prefix *p,
 					 uint16_t backup_nexthop_num)
@@ -1847,6 +1867,9 @@ static struct nexthop *nexthop_from_zapi(const struct zapi_nexthop *api_nh,
 		if (ifp && connected_is_unnumbered(ifp))
 			SET_FLAG(nexthop->flags, NEXTHOP_FLAG_ONLINK);
 	}
+
+	if (CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED))
+		nexthop_name_from_zapi(nexthop, api_nh);
 
 	if (CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_WEIGHT))
 		nexthop->weight = api_nh->weight;

@@ -25,6 +25,13 @@ for line in (
     "replay: a request is whole or none",
     "replay: the end of one is whole or none",
     "replay: a scope that is none is refused",
+    "next hop: it has its own identity, a target or both",
+    "next hop: what is read is what was said",
+    "next hop: a message that ends in it is refused",
+    "next hop: neither of EVPN nor with a name, it is read",
+    "next hop: of EVPN and without a name, it is read",
+    "next hop: with a name and not of EVPN, it is refused",
+    "next hop: of EVPN and with a name, it is read",
 ):
     TestZapiEvpn.okfail(line)
 TestZapiEvpn.exit_cleanly()

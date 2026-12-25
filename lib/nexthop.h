@@ -12,6 +12,7 @@
 #include "prefix.h"
 #include "mpls.h"
 #include "vxlan.h"
+#include "zapi_evpn.h"
 #include "srv6.h"
 
 #ifdef __cplusplus
@@ -146,6 +147,8 @@ struct nexthop {
 #define NEXTHOP_FLAG_LINKDOWN   (1 << 9) /* is not removed on link down */
 /* was active until its device went, and is again when that is back (zebra) */
 #define NEXTHOP_FLAG_LOST (1 << 10)
+/* named_vrf_id and named_own say its L3 instance, zebra finds the interface from that */
+#define NEXTHOP_FLAG_EVPN_NAMED (1 << 11)
 
 	/* which flags are part of nexthop_hash().  Should probably be split
 	 * off into a separate field...
@@ -197,6 +200,14 @@ struct nexthop {
 	 * nexthop that is not EVPN.
 	 */
 	vrf_id_t named_vrf_id;
+
+	/*
+	 * With NEXTHOP_FLAG_EVPN_NAMED: the identity that the L3 instance of
+	 * named_vrf_id has for the route's owner, none for a tenant without one.
+	 * An instance with another one is another instance. Part of the name as
+	 * named_vrf_id is, and copied with it.
+	 */
+	struct evpn_wire_id named_own;
 
 	/* Count and index of corresponding backup nexthop(s) in a backup list;
 	 * only meaningful if the HAS_BACKUP flag is set.

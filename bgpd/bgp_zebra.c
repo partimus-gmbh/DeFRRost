@@ -1287,6 +1287,22 @@ static bool bgp_zebra_use_nhop_weighted(struct bgp *bgp, struct bgp_path_info *b
 }
 
 /*
+ * The name of an EVPN next hop of tenant: the L3VNI the tenant has now, and
+ * the VNI that the path brought for the packet. False if there is neither.
+ */
+static bool bgp_zebra_evpn_hop(const struct bgp *tenant, mpls_label_t *labels, uint8_t num_labels,
+			       struct zapi_nexthop *api_nh)
+{
+	const mpls_label_t *label =
+		num_labels ? bgp_evpn_path_info_labels_get_l3vni(labels, num_labels) : NULL;
+
+	api_nh->evpn.own = evpn_wire_id_vni(tenant->l3vni);
+	api_nh->evpn.target = evpn_wire_id_vni(label ? label2vni(label) : 0);
+	SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
+	return api_nh->evpn.own.vni || api_nh->evpn.target.vni;
+}
+
+/*
  * The next hop of the count ones of api that forwards as nh does, NULL
  * without one. The weight is no part of the forwarding.
  */
@@ -1511,43 +1527,33 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 		/*
 		 * The label of a path that forwards by EVPN is a VNI, which only
-		 * goes with an EVPN nexthop. A gateway IP overlay index nexthop
+		 * goes with an EVPN nexthop, in its name. A gateway IP overlay index nexthop
 		 * has no label: zebra resolves it through the route to the
 		 * gateway, which brings its own encapsulation if it needs one.
 		 * The label of every other path is an MPLS label, also where the
 		 * path descends from an EVPN route (an import by route target of
 		 * its VPN copy).
 		 */
-		if (num_labels &&
-		    (is_evpn || (!forwards_by_evpn && bgp_is_valid_label(&labels[0])))) {
-			enum lsp_types_t nh_label_type = ZEBRA_LSP_NONE;
+		if (is_evpn) {
+			/* a next hop that neither has a way for is none */
+			if (!bgp_zebra_evpn_hop(bgp_orig, labels, num_labels, api_nh))
+				continue;
+		} else if (num_labels && !forwards_by_evpn && bgp_is_valid_label(&labels[0])) {
+			uint8_t i;
+			int max_elements = MIN(array_size(api_nh->labels),
+					       array_size(mpinfo->extra->labels->label));
 
-			if (is_evpn) {
-				nh_label = *bgp_evpn_path_info_labels_get_l3vni(
-					labels, num_labels);
-				nh_label_type = ZEBRA_LSP_EVPN;
-
-				api_nh->label_num = 1;
-				api_nh->labels[0] = nh_label;
-			} else {
-				uint8_t i;
-				int max_elements = MIN(array_size(api_nh->labels),
-						       array_size(mpinfo->extra->labels->label));
-
-				api_nh->label_num = num_labels;
-				if (api_nh->label_num > max_elements) {
-					zlog_warn("%s: too many labels provided for zebra (%d), copying first %d",
-						  __func__, num_labels, max_elements);
-					api_nh->label_num = max_elements;
-				}
-				for (i = 0; i < api_nh->label_num; i++) {
-					mpls_lse_decode(labels[i], &api_nh->labels[i], &ttl, &exp,
-							&bos);
-				}
+			api_nh->label_num = num_labels;
+			if (api_nh->label_num > max_elements) {
+				zlog_warn("%s: too many labels provided for zebra (%d), copying first %d",
+					  __func__, num_labels, max_elements);
+				api_nh->label_num = max_elements;
 			}
+			for (i = 0; i < api_nh->label_num; i++)
+				mpls_lse_decode(labels[i], &api_nh->labels[i], &ttl, &exp, &bos);
 
 			SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_LABEL);
-			api_nh->label_type = nh_label_type;
+			api_nh->label_type = ZEBRA_LSP_NONE;
 		}
 
 		if (is_evpn && !(bre && bre->type == OVERLAY_INDEX_GATEWAY_IP))

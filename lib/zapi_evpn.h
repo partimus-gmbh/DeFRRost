@@ -29,9 +29,11 @@ struct stream;
 /*
  * What identifies an instance's traffic on the wire: a kind, then the
  * value of that kind. VXLAN is the one kind that is built. The others have
- * their number, the decoder refuses them.
+ * their number, the decoder refuses them. A next hop alone can have none: its
+ * tenant has no L3VNI, or nothing but the L3VNI goes into the packet.
  */
 enum evpn_encap {
+	EVPN_ENCAP_NONE = 0,
 	EVPN_ENCAP_VXLAN = 1,
 	EVPN_ENCAP_MPLS = 2,
 	EVPN_ENCAP_SRV6 = 3,
@@ -97,6 +99,31 @@ extern void zapi_evpn_name_encode(struct stream *s, const struct zapi_evpn_name 
  * name has to be, or an L3VNI has a tenant.
  */
 extern bool zapi_evpn_name_decode(struct stream *s, struct zapi_evpn_name *name);
+
+/*
+ * What an EVPN next hop says, beside the VRF of its tenant: the identity that
+ * the tenant's L3 instance has (own), and what goes into the packet where that
+ * is another one, a downstream VNI (target). Each can be none, not both. A VNI
+ * is never 0, and none has the VNI 0.
+ */
+struct zapi_evpn_hop {
+	struct evpn_wire_id own;
+	struct evpn_wire_id target;
+};
+
+/* The identity of vni, none for 0 */
+static inline struct evpn_wire_id evpn_wire_id_vni(vni_t vni)
+{
+	return (struct evpn_wire_id){ .encap = vni ? EVPN_ENCAP_VXLAN : EVPN_ENCAP_NONE,
+				      .vni = vni };
+}
+
+/* The order of two identities, 0 if they are the same */
+extern int evpn_wire_id_cmp(const struct evpn_wire_id *a, const struct evpn_wire_id *b);
+
+extern void zapi_evpn_hop_encode(struct stream *s, const struct zapi_evpn_hop *hop);
+/* False if the message ends in it or it says what the rules above exclude */
+extern bool zapi_evpn_hop_decode(struct stream *s, struct zapi_evpn_hop *hop);
 
 /*
  * bgpd's request for zebra's EVPN state (ZEBRA_EVPN_REPLAY): all of it, or
