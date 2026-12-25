@@ -332,7 +332,7 @@ static bool own_told(enum zebra_tc_row row, enum tc_filter_parent hook, uint8_t 
 static void answers_own(void)
 {
 	struct zebra_tc_own *f, vlan, other;
-	const struct zebra_tc_seen *s;
+	const struct zebra_tc_vlan_rows *rows;
 	bool ok = true;
 
 	darr_foreach_p (all, f) {
@@ -363,14 +363,8 @@ static void answers_own(void)
 	/* as the kernel tells a filter that was put without the type */
 	look_begin(ZEBRA_TC_PLACE_CLSACT, recorded_dev(told_egress[0]));
 	look_recorded(EGRESS, told_egress, array_size(told_egress));
-	s = NULL;
-	for (uint i = 0; i < look.others_count; i++)
-		if (look.others[i].key.handle == vlan.key.handle)
-			s = &look.others[i];
-	vlan.key.chain = 0;
-	ok &= s && s->content.match == ZEBRA_TC_MATCH_VLAN && s->content.vid == 100 &&
-	      !s->content.vlan_ethtype && s->content.act == ZEBRA_TC_ACT_DROP &&
-	      zebra_tc_fits(&vlan, s) == ZEBRA_TC_FIT_OTHER;
+	rows = look.vlans ? &look.vlans[ZEBRA_TC_VLANS_OUT] : NULL;
+	ok &= rows && zebra_tc_vlans_has(&rows->other, 100) && zebra_tc_vlans_none(&rows->right);
 	check("answers: a VLAN match reads back with its EtherType, and is another without it", ok);
 
 	ok = true;
@@ -438,10 +432,10 @@ static void answers_recorded(void)
 	      own_told(ZEBRA_TC_ROW_NON_DF_DROP, EGRESS, 0, NULL);
 	ok &= look.own[0].id.row == ZEBRA_TC_ROW_SVC_DROP &&
 	      zebra_tc_svc_fits(&look.own[0]) == ZEBRA_TC_FIT_RIGHT;
-	/* matchall for IPv4 and the VLAN's */
-	ok &= look.others_count == 2 && look.others[0].key.pref == 5 &&
+	/* matchall for IPv4 */
+	ok &= look.others_count == 1 && look.others[0].key.pref == 5 &&
 	      look.others[0].key.protocol == ETH_P_IP && look.others[0].key.handle == 1 &&
-	      look.others[0].marks == ZEBRA_TC_MARKS_NOT && look.others[1].key.pref == 17;
+	      look.others[0].marks == ZEBRA_TC_MARKS_NOT;
 	check("answers: the recorded filters of a clsact are all told, zebra's as right", ok);
 
 	look_begin(ZEBRA_TC_PLACE_UNKNOWN, recorded_dev(told_plain[0]));
@@ -833,7 +827,7 @@ static void test_clients(void)
 					      (at && (pref || handle));
 					ok &= zebra_tc_mh_reserved(&f, true) ==
 					      (at && (pref || !prefs[p]) &&
-					       (handle || !handles[h]) && e < 2);
+					       (handle || !handles[h]) && protocols[e] != ETH_P_IP);
 				}
 	/* each filter of zebra's at the one hook a client has */
 	for (uint i = 0; i < darr_len(all); i++) {

@@ -140,6 +140,8 @@ enum zebra_tc_act {
 	/* seen only */
 	ZEBRA_TC_ACT_OTHER,
 	ZEBRA_TC_ACT_DROP,
+	/* let it pass: no later filter of the hook sees it */
+	ZEBRA_TC_ACT_PASS,
 	/* go to chain */
 	ZEBRA_TC_ACT_JUMP,
 	/* write mark under mark_mask, then on to the next filter */
@@ -182,8 +184,18 @@ enum zebra_tc_row {
 	ZEBRA_TC_ROW_JUMP,
 	/* port: the drop of what the VTEP of an index sent */
 	ZEBRA_TC_ROW_BIAS_DROP,
+	/* port: what came from the overlay in a VLAN passes */
+	ZEBRA_TC_ROW_OVERLAY_ACCEPT,
+	/* port: the drop of what came from the overlay and has a tag */
+	ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP,
 	/* port: the drop of all that came from the overlay */
 	ZEBRA_TC_ROW_NON_DF_DROP,
+	/* port, both hooks: every frame of a VLAN passes */
+	ZEBRA_TC_ROW_ACCEPT,
+	/* port, both hooks: the drop of every frame with a tag */
+	ZEBRA_TC_ROW_TAGGED_DROP,
+	/* port, both hooks: the drop of every frame */
+	ZEBRA_TC_ROW_ALL_DROP,
 	/* bridge device, both hooks: no mark into the routing */
 	ZEBRA_TC_ROW_CLEAR,
 };
@@ -192,6 +204,8 @@ struct zebra_tc_row_id {
 	enum zebra_tc_row row;
 	/* PEER_MARKER, BIAS_DROP: 1 to ZEBRA_TC_INDEX_MAX, else 0 */
 	uint8_t index;
+	/* ACCEPT, OVERLAY_ACCEPT: the VLAN ID of the tag, else 0 */
+	vlanid_t vid;
 };
 
 const char *zebra_tc_row2str(enum zebra_tc_row row);
@@ -203,6 +217,14 @@ const char *zebra_tc_row2str(enum zebra_tc_row row);
  */
 bool zebra_tc_own_make(struct zebra_tc_own *own, enum zebra_tc_row row, enum tc_filter_parent hook,
 		       uint8_t index, const struct ipaddr *vtep);
+
+/*
+ * The row of a place: that of a VLAN's accept with the VLAN ID vid, 0 for the
+ * tag that has a priority alone, or that of a drop, which has no vid. false: no
+ * such row.
+ */
+bool zebra_tc_own_make_vlan(struct zebra_tc_own *own, enum zebra_tc_row row,
+			    enum tc_filter_parent hook, vlanid_t vid);
 
 /*
  * The row whose key and kind these are, whoever put the filter there. one_hook:
@@ -263,8 +285,8 @@ enum zebra_tc_fit zebra_tc_svc_fits(const struct zebra_tc_seen *seen);
  * Whether a client's request for a filter reaches what zebra keeps for a
  * segment. An add does at a preference or with a handle of the ranges. A
  * delete does if it can name a filter there: 0 names every preference,
- * handle or protocol, and those filters are for every protocol. A client
- * can so take out a filter of its own that has another protocol.
+ * handle or protocol, and those filters are for every protocol or for 802.1Q.
+ * A client can so take out a filter of its own that has another protocol.
  */
 bool zebra_tc_mh_reserved(const struct tc_filter *f, bool delete);
 
@@ -278,6 +300,15 @@ enum zebra_tc_place {
 	/* one hook, for arriving frames: it takes a filter for the egress too */
 	ZEBRA_TC_PLACE_INGRESS,
 	ZEBRA_TC_PLACE_NO_DEVICE,
+};
+
+/* The accepts at one place: up to 4,095, so they are sets and no filters. */
+struct zebra_tc_vlan_rows {
+	/* by VLAN ID: with the content of the row, and with another one */
+	struct zebra_tc_vlans right;
+	struct zebra_tc_vlans other;
+	/* one of right has an attribute this zebra does not know */
+	bool unknown;
 };
 
 /* The most filters of others that a look tells one by one. */
@@ -297,8 +328,10 @@ struct zebra_tc_look {
 	/* the hook has the filters of a block, which are not looked at */
 	bool shared_ingress;
 	bool shared_egress;
-	/* every filter with the key and the kind of a row, a darr */
+	/* every filter with the key and the kind of a row but an accept, a darr */
 	struct zebra_tc_seen *own;
+	/* the accepts, a darr by enum zebra_tc_vlan_place, NULL: there is none */
+	struct zebra_tc_vlan_rows *vlans;
 	/*
 	 * The first ZEBRA_TC_LOOK_OTHERS filters of others, the number of all,
 	 * and of those not told here the number that can write the mark's byte.

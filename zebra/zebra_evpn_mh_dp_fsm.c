@@ -304,7 +304,12 @@ static void can_row(struct zevpn_dp_evidence_dev *dev, struct zebra_tc_row_id id
 		can_use(dev, id.index);
 		break;
 	case ZEBRA_TC_ROW_JUMP:
+	case ZEBRA_TC_ROW_OVERLAY_ACCEPT:
+	case ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP:
 	case ZEBRA_TC_ROW_NON_DF_DROP:
+	case ZEBRA_TC_ROW_ACCEPT:
+	case ZEBRA_TC_ROW_TAGGED_DROP:
+	case ZEBRA_TC_ROW_ALL_DROP:
 		dev->drop = true;
 		break;
 	case ZEBRA_TC_ROW_BIAS_DROP:
@@ -382,6 +387,12 @@ static void evidence_look(struct zevpn_dp_evidence_dev *dev, const struct zebra_
 			drop = true;
 		else if (own->id.row == ZEBRA_TC_ROW_BIAS_DROP && seen_of_row(own))
 			bias_drop = true;
+	}
+	for (unsigned int i = 0; i < darr_len(look->vlans); i++) {
+		if (!zebra_tc_vlans_none(&look->vlans[i].right))
+			dev->drop = true;
+		if (!zebra_tc_vlans_none(&look->vlans[i].other))
+			can_everything(dev);
 	}
 	dev->old_drop = drop && (dev->old_drop || !dev->looked);
 	dev->old_bias_drop = bias_drop && (dev->old_bias_drop || !dev->looked);

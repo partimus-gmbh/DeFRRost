@@ -637,6 +637,8 @@ static void walk_chain(const struct mdl_hooks *h, enum tc_filter_parent parent, 
 		case ZEBRA_TC_ACT_DROP:
 			fate->dropped = true;
 			return;
+		case ZEBRA_TC_ACT_PASS:
+			return;
 		case ZEBRA_TC_ACT_JUMP:
 			/* nothing behind the chain: a frame it does not take passes */
 			walk_chain(h, parent, f->content.chain, frame, tunnel, fate, jumps + 1);

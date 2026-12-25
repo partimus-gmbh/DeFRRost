@@ -1105,9 +1105,11 @@ static bool tc_own_put_action(struct nlmsghdr *n, size_t datalen, int type,
 		    !nl_attr_put32(n, datalen, TCA_SKBEDIT_MASK, c->mark_mask))
 			return false;
 	} else {
-		const struct tc_gact parms = { .action = c->act == ZEBRA_TC_ACT_JUMP
-								 ? TC_ACT_GOTO_CHAIN | (int)c->chain
-								 : TC_ACT_SHOT };
+		const struct tc_gact parms = {
+			.action = c->act == ZEBRA_TC_ACT_JUMP	? TC_ACT_GOTO_CHAIN | (int)c->chain
+				  : c->act == ZEBRA_TC_ACT_PASS ? TC_ACT_OK
+								: TC_ACT_SHOT
+		};
 
 		if (!nl_attr_put(n, datalen, TCA_GACT_PARMS, &parms, sizeof(parms)))
 			return false;
@@ -1293,6 +1295,8 @@ static bool tc_look_action(struct zebra_tc_content *c, const struct rtattr *rta,
 			return true;
 		if (parms.action == TC_ACT_SHOT)
 			c->act = ZEBRA_TC_ACT_DROP;
+		else if (parms.action == TC_ACT_OK)
+			c->act = ZEBRA_TC_ACT_PASS;
 		else if (TC_ACT_EXT_CMP(parms.action, TC_ACT_GOTO_CHAIN)) {
 			c->act = ZEBRA_TC_ACT_JUMP;
 			c->chain = parms.action & TC_ACT_EXT_VAL_MASK;
