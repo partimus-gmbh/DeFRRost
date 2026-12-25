@@ -1009,7 +1009,7 @@ static void word_waits_made_again_rows(void)
 	check_held("word waits: what is told of the new one is", BOTH_TOLD);
 }
 
-static unsigned int floods;
+static unsigned int floods, floods_gone;
 
 __typeof__(dplane_vtep_add) __wrap_dplane_vtep_add;
 
@@ -1017,6 +1017,15 @@ enum zebra_dplane_result __wrap_dplane_vtep_add(const struct interface *ifp,
 						const struct ipaddr *ip, vni_t vni)
 {
 	floods++;
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+__typeof__(dplane_vtep_delete) __wrap_dplane_vtep_delete;
+
+enum zebra_dplane_result __wrap_dplane_vtep_delete(const struct interface *ifp,
+						   const struct ipaddr *ip, vni_t vni)
+{
+	floods_gone++;
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
@@ -1044,6 +1053,11 @@ static void flood_row_rows(void)
 	zebra_vxlan_check_readd_vtep(vx, 101, &vtep);
 	check("flood row: it serves, a row that goes is put back",
 	      floods == 1 ? "put back" : "not", "put back");
+	floods_gone = 0;
+	vlan_told(vx, 11, ZEBRA_DPLANE_BR_STATE_BLOCKING);
+	zebra_settle();
+	check("flood row: the instance has no VLAN any more, it goes",
+	      floods_gone == 1 ? "deleted" : "not", "deleted");
 }
 
 /* ------------------------------------------------------------------ */
