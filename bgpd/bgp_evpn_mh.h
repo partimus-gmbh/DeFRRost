@@ -174,11 +174,17 @@ struct bgp_evpn_es {
 	/*
 	 * The EAD-per-ES routes that the VNIs have imported, and those among them
 	 * that say single-active: the mode of the ES (evpn_es_mode()). Both counts
-	 * are of the entries in es_evi_vtep_list. An input of the words
+	 * are of the entries in es_evi_vtep_list, and see below. An input of the words
 	 * (bgp_evpn_es_word.h), as all that is const here.
 	 */
 	const unsigned int ead_es_cnt;
 	const unsigned int single_active_cnt;
+	/*
+	 * This node's ES route is out: it is one of the nodes. Then what its own entry
+	 * says of the mode counts too, in single_active_cnt alone.
+	 */
+	bool member;
+	const bool says_single_active;
 	/* one of these or a VTEP that is active changed */
 	struct bgp_evpn_es_words_segments_item word_mark;
 

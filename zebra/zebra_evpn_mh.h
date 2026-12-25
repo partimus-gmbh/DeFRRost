@@ -94,7 +94,10 @@ struct zebra_evpn_es {
 		struct zebra_evpn_es_group group;
 	};
 
-	/* the VTEPs with single_active, written with evpn_es_say(): the ES's mode is evpn_es_mode() */
+	/* this node is one of its nodes, and what it says itself (zebra_evpn_es_member_look()) */
+	bool member;
+	bool says_single_active;
+	/* those and the VTEPs with single_active, written with evpn_es_say(): the ES's mode is evpn_es_mode() */
 	unsigned int single_active_cnt;
 	/* the zebra_evpn_es_fwd of a single-active ES */
 	struct list *fwd_list;

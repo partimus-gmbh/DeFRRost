@@ -699,6 +699,19 @@ static void second_check(void)
 	evpn_es_see(&seen, &way, &addresses[2]);
 	ok = !seen.to && seen.then && seen.others == 1 && seen.other == &addresses[2];
 	check("a third node beside the second name is the one other member", ok);
+
+	/* this node is a member itself: who is left may be as closed as it is */
+	seen = (struct evpn_es_seen){ .member = true };
+	ok = evpn_es_forward(EVPN_ES_SINGLE_ACTIVE, &seen) == EVPN_ES_TO_NONE;
+	evpn_es_see(&seen, &way, &addresses[2]);
+	ok &= evpn_es_forward(EVPN_ES_SINGLE_ACTIVE, &seen) == EVPN_ES_TO_NONE;
+	ok &= evpn_es_forward(EVPN_ES_ALL_ACTIVE, &seen) == EVPN_ES_TO_ALL;
+	/* one that names itself is another matter */
+	evpn_es_see(&seen, &way, &addresses[1]);
+	ok &= evpn_es_forward(EVPN_ES_SINGLE_ACTIVE, &seen) == EVPN_ES_TO_SECOND;
+	evpn_es_see(&seen, &way, &addresses[0]);
+	ok &= evpn_es_forward(EVPN_ES_SINGLE_ACTIVE, &seen) == EVPN_ES_TO_FIRST;
+	check("a member sends to no only other node that says nothing", ok);
 }
 
 static void say_check(void)

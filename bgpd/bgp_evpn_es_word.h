@@ -95,6 +95,8 @@ extern bool bgp_evpn_es_evi_vtep_active_set(struct bgp_evpn_es_evi_vtep *evi_vte
 /* What the VTEP says in its A-D per EVI route, none without the route. */
 extern bool bgp_evpn_es_evi_vtep_said_set(struct bgp_evpn_es_evi_vtep *evi_vtep,
 					  const struct evpn_ho_said *said);
+/* What this node says of the mode, as long as it is a node of es. True: es has another mode. */
+extern bool bgp_evpn_es_own_mode_set(struct bgp_evpn_es *es, bool single_active);
 /*
  * The A-D routes the VNI has of the VTEP are those of ead now, single_active is
  * what the one per ES says of the segment: written to the entry and to the counts

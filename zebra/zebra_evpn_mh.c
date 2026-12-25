@@ -64,6 +64,7 @@ static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_e
 static int zebra_evpn_es_send_add_to_client(struct zebra_evpn_es *es);
 static void zebra_evpn_local_es_del(struct zebra_evpn_es **esp);
 static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller);
+static void zebra_evpn_es_member_look(struct zebra_evpn_es *es);
 static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi);
 static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi *es_evi);
 static void zebra_evpn_mh_update_protodown_es(struct zebra_evpn_es *es,
@@ -303,8 +304,10 @@ void zebra_evpn_es_port_said(const esi_t *esi, const struct zapi_evpn_es_port *p
 			   port->member ? "member" : "no member", port->newest, es->df_newest);
 	es->port_said = *port;
 	es->port_said_session = session;
-	if (!evpn_port_hear(&es->port_lock, es->entry, port->word, newest))
+	if (!evpn_port_hear(&es->port_lock, es->entry, port->word, newest)) {
+		zebra_evpn_es_member_look(es);
 		return;
+	}
 	zebra_evpn_es_lock_moved(es, __func__);
 	zebra_evpn_es_role_eval(es, __func__);
 }
@@ -350,8 +353,10 @@ static void zebra_evpn_es_roles_sweep(int64_t cut, unsigned int *left)
 			zebra_evpn_es_evi_count(es_evi);
 		}
 		/* the lock outlives the session, what it said last does not */
-		if (es->port_said.newest && rib_session_is_stale(es->port_said_session, cut))
+		if (es->port_said.newest && rib_session_is_stale(es->port_said_session, cut)) {
 			es->port_said = (struct zapi_evpn_es_port){};
+			zebra_evpn_es_member_look(es);
+		}
 		if (es->df_moved)
 			zebra_evpn_es_role_eval(es, __func__);
 	}
@@ -1425,7 +1430,7 @@ const struct ipaddr *zebra_evpn_es_fwd_to(const struct zebra_evpn_es_fwd *fwd,
 {
 	const struct zebra_evpn_es_vtep *es_vtep;
 	const struct listnode *node;
-	struct evpn_es_seen seen = {};
+	struct evpn_es_seen seen = { .member = fwd->es->member };
 
 	for (ALL_LIST_ELEMENTS_RO(fwd->es->es_vtep_list, node, es_vtep))
 		if (es_vtep->nh)
@@ -1903,8 +1908,36 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 			   es->df_evis, caller);
 }
 
+/*
+ * Whether this node is one of the nodes of the segment, as bgpd has it: its ES route
+ * is selected. Then its own mode is one more word for that of the segment, and the
+ * hosts do not go to an only other node by themselves. Behind each change of the
+ * port, the entry, and of what bgpd says.
+ */
+static void zebra_evpn_es_member_look(struct zebra_evpn_es *es)
+{
+	const bool member = CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL) &&
+			    CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP) &&
+			    !CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS) &&
+			    es->entry != EVPN_ES_ENTRY_DISABLED && es->port_said.member;
+	const bool moved = member != es->member;
+	struct zebra_evpn_es_fwd *fwd;
+	struct listnode *node;
+
+	es->member = member;
+	if (evpn_es_say(&es->single_active_cnt, &es->says_single_active,
+			member && es->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE))
+		zfdb_dev_kick_es(es);
+	if (!moved)
+		return;
+	zebra_evpn_group_follow(&es->group);
+	for (ALL_LIST_ELEMENTS_RO(es->fwd_list, node, fwd))
+		zebra_evpn_group_follow(&fwd->group);
+}
+
 static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller)
 {
+	zebra_evpn_es_member_look(es);
 	zebra_evpn_es_role_update(es, caller);
 	if (!zmh_info->ports_held)
 		zebra_evpn_es_port_sync(es, caller);

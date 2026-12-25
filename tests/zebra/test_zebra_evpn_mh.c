@@ -1118,6 +1118,41 @@ static void one_domain_rows(void)
 	check_form("one domain: an all-active port is not closed", "open");
 }
 
+/* Whether this node is one of the segment's, and the mode that it says of it with that */
+static void check_member(const char *name, const char *want)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+
+	snprintfrr(told, sizeof(told), "%s, %u single-active", es->member ? "member" : "no member",
+		   es->single_active_cnt);
+	check(name, want);
+}
+
+static void member_rows(void)
+{
+	zebra_evpn_remote_es_cleanup(session, NULL);
+	session++;
+	configure(false, false);
+	check_member("member: bgpd has said nothing", "no member, 0 single-active");
+	port_word(EVPN_PORT_WAIT, 0);
+	check_member("member: its ES route is out", "member, 0 single-active");
+	configure(true, false);
+	check_member("member: the mode of its entry counts at once", "member, 1 single-active");
+	port_word(EVPN_PORT_SHUT, 1);
+	check_member("member: said again with an older number", "member, 1 single-active");
+	zebra_evpn_es_if_oper_state_change(port, false);
+	check_member("member: the port is down", "no member, 0 single-active");
+	zebra_evpn_es_if_oper_state_change(port, true);
+	check_member("member: and up, with what bgpd said last", "member, 1 single-active");
+	configure(true, true);
+	check_member("member: disabled", "no member, 0 single-active");
+	configure(true, false);
+	check_member("member: enabled", "member, 1 single-active");
+	zebra_evpn_remote_es_cleanup(session, NULL);
+	session++;
+	check_member("member: the session of bgpd is over", "no member, 0 single-active");
+}
+
 int main(int argc, char **argv)
 {
 	struct vrf *vrf;
@@ -1156,6 +1191,7 @@ int main(int argc, char **argv)
 	line_rows();
 	mode_rows();
 	one_domain_rows();
+	member_rows();
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

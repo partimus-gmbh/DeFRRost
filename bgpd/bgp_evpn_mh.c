@@ -119,7 +119,9 @@ static void bgp_evpn_es_cons_checks_pend_add(struct bgp_evpn_es *es);
 static void bgp_evpn_es_cons_checks_pend_del(struct bgp_evpn_es *es);
 static struct bgp_evpn_es_evi *bgp_evpn_local_es_evi_do_del(struct bgp_evpn_es_evi *es_evi);
 static void bgp_evpn_l3nhg_update_on_vtep_chg(const struct bgp_evpn_es_vtep *es_vtep);
+static void bgp_evpn_l3nhg_update_on_member_chg(const struct bgp_evpn_es *es);
 static void bgp_evpn_es_mode_ask(struct bgp_evpn_es *es);
+static enum zclient_send_status bgp_evpn_es_mode_tell(struct bgp *bgp, struct bgp_evpn_es *es);
 static void bgp_evpn_path_fwd_set(struct bgp_path_evpn_nh_info *nh_info,
 				  struct bgp_evpn_es_fwd *fwd);
 
@@ -1106,6 +1108,29 @@ static enum bgp_evpn_es_act bgp_evpn_es_route_act(struct bgp *bgp, struct bgp_ta
 	return bgp_evpn_es_act(wanted, pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED));
 }
 
+/*
+ * This node is one of the nodes of es from here on, or is none any more. The way of
+ * a host of a single-active segment stands on it.
+ */
+static void bgp_evpn_es_member_set(struct bgp *bgp, struct bgp_evpn_es *es, bool member)
+{
+	const bool moved = member != es->member;
+	bool other_mode;
+
+	es->member = member;
+	other_mode = bgp_evpn_es_own_mode_set(es, member && bgp_evpn_df_entry(&es->esi) ==
+								    EVPN_ES_ENTRY_SINGLE_ACTIVE);
+	/* bridge domains and tenants are there with the EVPN role alone */
+	if (!bgp_get_evpn() || bm->terminating)
+		return;
+	if (other_mode)
+		bgp_evpn_es_mode_tell(bgp, es);
+	if (moved)
+		bgp_evpn_l3nhg_update_on_member_chg(es);
+	if (other_mode)
+		bgp_evpn_es_mode_ask(es);
+}
+
 /* The routes under the RD of a fragment: of the base one the ES route too. */
 static void bgp_evpn_es_frag_settle(struct bgp_evpn_es_frag *es_frag,
 				    const struct bgp_evpn_es_want *want)
@@ -1130,6 +1155,7 @@ static void bgp_evpn_es_frag_settle(struct bgp_evpn_es_frag *es_frag,
 			bgp_evpn_type4_route_update(bgp, es, &p);
 		else if (act == BGP_EVPN_ES_ACT_WITHDRAW)
 			bgp_evpn_mh_route_delete(bgp, es, NULL, es_frag, &p);
+		bgp_evpn_es_member_set(bgp, es, bgp_evpn_es_want_es(want, es_frag->rd_held));
 	}
 
 	build_evpn_type1_prefix(&p, BGP_EVPN_AD_ES_ETH_TAG, &es->esi, es->originator_ip);
@@ -1400,10 +1426,18 @@ static bool bgp_evpn_es_is_single_active(const struct bgp_evpn_es *es)
 	return evpn_es_mode(es->single_active_cnt) == EVPN_ES_SINGLE_ACTIVE;
 }
 
+/* How many EAD-per-ES routes of the other nodes say so. */
+static unsigned int bgp_evpn_es_peers_single_active(const struct bgp_evpn_es *es)
+{
+	return es->single_active_cnt - es->says_single_active;
+}
+
 /* The EAD-per-ES routes of the ES do not say the same, which is a wrong configuration. */
 static bool bgp_evpn_es_mode_mismatch(const struct bgp_evpn_es *es)
 {
-	return es->single_active_cnt && es->single_active_cnt != es->ead_es_cnt;
+	const unsigned int says = bgp_evpn_es_peers_single_active(es);
+
+	return says && says != es->ead_es_cnt;
 }
 
 static struct evpn_es_vtep_told es_vtep_to_tell_as(const struct bgp_evpn_es_vtep *es_vtep,
@@ -2975,8 +3009,8 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 		}
 		json_object_string_addf(json, "originator_ip", "%pIA", &es->originator_ip);
 		json_object_string_add(json, "redundancyMode",
-				       bgp_evpn_es_is_single_active(es) ? "single-active"
-									: "all-active");
+				       bgp_evpn_es_peers_single_active(es) ? "single-active"
+									   : "all-active");
 		json_object_boolean_add(json, "redundancyModeMismatch",
 					bgp_evpn_es_mode_mismatch(es));
 		json_object_int_add(json, "remoteVniCount",
@@ -3037,7 +3071,7 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 		if (CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS))
 			vty_out(vty, " LACP bypass: on\n");
 		vty_out(vty, " Redundancy mode of the peers: %s%s\n",
-			bgp_evpn_es_is_single_active(es) ? "single-active" : "all-active",
+			bgp_evpn_es_peers_single_active(es) ? "single-active" : "all-active",
 			bgp_evpn_es_mode_mismatch(es) ? ", not all say so" : "");
 		vty_out(vty, " VNI Count: %d\n", listcount(es->es_evi_list));
 		vty_out(vty, " Remote VNI Count: %d\n",
@@ -3436,7 +3470,7 @@ static bool bgp_evpn_es_fwd_gateway(const struct bgp_evpn_es_fwd *fwd, bool v6,
 {
 	struct bgp_evpn_es *es = fwd->es_vrf->es;
 	struct bgp_evpn_es_vtep *es_vtep;
-	struct evpn_es_seen seen = {};
+	struct evpn_es_seen seen = { .member = es->member };
 	const struct ipaddr *to;
 	struct listnode *node;
 
@@ -3513,6 +3547,17 @@ static void bgp_evpn_l3nhg_update_on_vtep_chg(const struct bgp_evpn_es_vtep *es_
 			bgp_evpn_l3nhg_update(es_vrf, v6,
 					      bgp_evpn_l3nhg_member_if(es_vrf, es_vtep, v6, true,
 								       &gateway));
+}
+
+/* This node is one of the ES's nodes, or no longer: no group has another member, a way can. */
+static void bgp_evpn_l3nhg_update_on_member_chg(const struct bgp_evpn_es *es)
+{
+	struct bgp_evpn_es_vrf *es_vrf;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_vrf_list, node, es_vrf))
+		for (int v6 = 0; v6 < 2; v6++)
+			bgp_evpn_l3nhg_update(es_vrf, v6, false);
 }
 
 /* compare ES-IDs for the ES-VRF RB tree maintained per-VRF */

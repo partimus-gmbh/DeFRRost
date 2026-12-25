@@ -135,6 +135,12 @@ struct evpn_es_seen {
 	/* the ones that are neither, and the last of these that was seen */
 	unsigned int others;
 	const struct ipaddr *other;
+	/*
+	 * Written by the caller: this node is a member of the segment itself. It is
+	 * one of those nobody says anything of, so an only other one is not known to
+	 * forward.
+	 */
+	bool member;
 };
 
 extern void evpn_es_see(struct evpn_es_seen *seen, const struct evpn_es_way *way,

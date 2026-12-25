@@ -186,5 +186,14 @@ for case in [
     "one domain: the port left the bridge, its EVI is there still",
     "one domain: no word opens a disabled port",
     "one domain: an all-active port is not closed",
+    "member: bgpd has said nothing",
+    "member: its ES route is out",
+    "member: the mode of its entry counts at once",
+    "member: said again with an older number",
+    "member: the port is down",
+    "member: and up, with what bgpd said last",
+    "member: disabled",
+    "member: enabled",
+    "member: the session of bgpd is over",
 ]:
     TestZebraEvpnMh.okfail(case)

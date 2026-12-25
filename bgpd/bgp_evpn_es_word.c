@@ -198,6 +198,15 @@ bool bgp_evpn_es_evi_vtep_ead_count(struct bgp_evpn_es_evi_vtep *evi_vtep, uint3
 	return true;
 }
 
+bool bgp_evpn_es_own_mode_set(struct bgp_evpn_es *es, bool single_active)
+{
+	if (!evpn_es_say((unsigned int *)&es->single_active_cnt, (bool *)&es->says_single_active,
+			 single_active))
+		return false;
+	segment_mark(es);
+	return true;
+}
+
 /* The words. */
 
 void bgp_evpn_es_words_bd_init(struct evpn_bd *vpn)
