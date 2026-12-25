@@ -1040,6 +1040,28 @@ void bgp_evpn_df_neighbors_look(void)
 	bgp_evpn_df_mark_all();
 }
 
+static struct event *t_df_neighbors;
+
+static void df_neighbors_changed(struct event *event)
+{
+	bgp_evpn_df_neighbors_look();
+}
+
+void bgp_evpn_df_neighbors_ask(void)
+{
+	if (bm->terminating)
+		return;
+	event_add_event(bm->master, df_neighbors_changed, NULL, 0, &t_df_neighbors);
+}
+
+void bgp_evpn_df_instance_moved(void)
+{
+	bgp_evpn_first_routes_finish();
+	df_neighbors_told = false;
+	bgp_evpn_df_neighbors_look();
+	bgp_evpn_df_mark_all();
+}
+
 void bgp_evpn_df_route_look(struct evpn_bd *vpn, const struct prefix_evpn *evp)
 {
 	struct bgp_evpn_es_evi *es_evi;
@@ -1115,6 +1137,7 @@ void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi)
 void bgp_evpn_df_finish(void)
 {
 	event_cancel(&t_df_pass);
+	event_cancel(&t_df_neighbors);
 	bgp_evpn_first_routes_finish();
 	df_neighbors_told = false;
 	df_confs_free(df_confs);

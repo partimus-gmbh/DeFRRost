@@ -42,6 +42,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_first_routes.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -237,10 +238,15 @@ static uint32_t evi[EVIS];
 static char beside[512];
 /* the second bridge domain is not in the configuration */
 static bool one_domain;
+/* more entries behind the neighbor */
+static const char *neighbors = "";
+#define DOWN(admin, family)                                                                       \
+	",{\"address\":\"192.0.2.33\",\"remote-as\":65001,\"admin-state\":\"" admin               \
+	"\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"" family "\"}}}"
 
 static bool configured(const char *is)
 {
-	char bd[EVIS][256], number[32], entry[1024] = "", json[3072];
+	char bd[EVIS][256], number[32], entry[1024] = "", json[4096];
 
 	df = is;
 	for (int i = 0; i < EVIS; i++) {
@@ -259,8 +265,8 @@ static bool configured(const char *is)
 	snprintfrr(json, sizeof(json),
 		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
 		   "\",\"neighbor\":[{\"address\":\"" NEIGHBOR
-		   "\",\"remote-as\":65001,\"admin-state\":\"disable\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
-		   bd[0], one_domain ? "" : ",", one_domain ? "" : bd[1], entry);
+		   "\",\"remote-as\":65001,\"admin-state\":\"disable\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}%s]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
+		   bd[0], one_domain ? "" : ",", one_domain ? "" : bd[1], entry, neighbors);
 	if (!model_committed(json)) {
 		printf("refused: %s\n", model_refusal());
 		return false;
@@ -1724,6 +1730,52 @@ static bool returns_by_default(void)
 	       elected(0, US, ABOVE);
 }
 
+/* A neighbor that is not up is waited for, and by a commit no more. */
+static bool neighbor_awaited(const char *left)
+{
+	bool right;
+
+	neighbor_told(false);
+	neighbors = DOWN("enable", "enable");
+	given("a second neighbor", configured(""));
+	neighbor_told(true);
+	right = !bgp_evpn_first_routes_in();
+	neighbors = left;
+	right &= configured("") && bgp_evpn_first_routes_in();
+	neighbors = "";
+	return configured("") && right;
+}
+
+static bool neighbor_removed(void)
+{
+	return neighbor_awaited("");
+}
+
+static bool neighbor_shut_down(void)
+{
+	return neighbor_awaited(DOWN("disable", "enable"));
+}
+
+static bool neighbor_without_the_family(void)
+{
+	return neighbor_awaited(DOWN("enable", "disable"));
+}
+
+/* What was heard in one instance is nothing for another one. */
+static bool the_instance_moves(void)
+{
+	bool right;
+
+	neighbor_told(true);
+	right = bgp_evpn_first_routes_in();
+	bgp_set_evpn(NULL);
+	right &= !bgp_evpn_first_routes_in();
+	bgp_set_evpn(base);
+	right &= bgp_evpn_first_routes_in();
+	settled();
+	return right;
+}
+
 /* That no other node is there is said while it is so, and only when it is sure. */
 static bool said_that_it_is_alone(void)
 {
@@ -2004,6 +2056,11 @@ int main(int argc, char **argv)
 		{ "a commit moves the role back", moved_by_a_commit, true },
 		{ "a node waits no more without the setting", waits_no_more_without_it, true },
 		{ "without the setting a node is back at once", returns_by_default, true },
+		{ "a neighbor that is removed is waited for no more", neighbor_removed },
+		{ "a neighbor that is shut down is waited for no more", neighbor_shut_down },
+		{ "a neighbor without the family is waited for no more",
+		  neighbor_without_the_family },
+		{ "another instance has first routes of its own", the_instance_moves },
 		{ "a kept word stands until another node is known", said_over_a_kept_word },
 		{ "the wait begins when updates may leave", said_when_updates_leave },
 		{ "an EVI without its bridge domain is not told", said_when_the_domain_is_there },

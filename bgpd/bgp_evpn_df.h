@@ -134,6 +134,13 @@ extern void bgp_evpn_df_route_look(struct evpn_bd *vpn, const struct prefix_evpn
 extern void bgp_evpn_df_bd_mark(struct evpn_bd *vpn);
 /* A session came up or went down, or gave its End-of-RIB: whether all neighbors told all. */
 extern void bgp_evpn_df_neighbors_look(void);
+/*
+ * Which neighbors have EVPN is another one: one is there or gone, or its family or its
+ * shutdown was set. All of a commit in one look, behind it.
+ */
+extern void bgp_evpn_df_neighbors_ask(void);
+/* The EVPN instance is another one, and nothing was heard in it yet. */
+extern void bgp_evpn_df_instance_moved(void);
 /* bgp has another time for which zebra keeps what its bgpd said. */
 extern void bgp_evpn_df_keep_say(const struct bgp *bgp);
 /* What held words back is over: the pass looks again at the EVIs that wait. */
