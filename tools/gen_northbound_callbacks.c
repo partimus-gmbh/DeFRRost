@@ -55,12 +55,6 @@ static struct nb_callback_info {
 		.arguments = "struct nb_cb_destroy_args *args",
 	},
 	{
-		.operation = NB_CB_MOVE,
-		.return_type = "int ",
-		.return_value = "NB_OK",
-		.arguments = "struct nb_cb_move_args *args",
-	},
-	{
 		.operation = NB_CB_APPLY_FINISH,
 		.optional = true,
 		.return_type = "void ",
@@ -267,7 +261,6 @@ static void generate_callback(const struct nb_callback_info *ncinfo,
 	case NB_CB_CREATE:
 	case NB_CB_MODIFY:
 	case NB_CB_DESTROY:
-	case NB_CB_MOVE:
 		printf("\tswitch (args->event) {\n"
 		       "\tcase NB_EV_VALIDATE:\n"
 		       "\tcase NB_EV_PREPARE:\n"

@@ -91,7 +91,6 @@ enum nb_cb_operation {
 	NB_CB_CREATE,
 	NB_CB_MODIFY,
 	NB_CB_DESTROY,
-	NB_CB_MOVE,
 	NB_CB_PRE_VALIDATE,
 	NB_CB_APPLY_FINISH,
 	NB_CB_GET_ELEM,
@@ -193,26 +192,6 @@ struct nb_cb_destroy_args {
 	enum nb_event event;
 
 	/* libyang data node that is being deleted. */
-	const struct lyd_node *dnode;
-
-	/* Buffer to store human-readable error message in case of error. */
-	char *errmsg;
-
-	/* Size of errmsg. */
-	size_t errmsg_len;
-};
-
-struct nb_cb_move_args {
-	/* Context of the configuration transaction. */
-	struct nb_context *context;
-
-	/*
-	 * The transaction phase. Refer to the documentation comments of
-	 * nb_event for more details.
-	 */
-	enum nb_event event;
-
-	/* libyang data node that is being moved. */
 	const struct lyd_node *dnode;
 
 	/* Buffer to store human-readable error message in case of error. */
@@ -415,24 +394,6 @@ struct nb_callbacks {
 	 * Flags to control the how northbound callbacks are invoked.
 	 */
 	uint flags;
-
-	/*
-	 * Configuration callback.
-	 *
-	 * A list entry or leaf-list entry has been moved. Only applicable when
-	 * the "ordered-by user" statement is present.
-	 *
-	 * args
-	 *    Refer to the documentation comments of nb_cb_move_args for
-	 *    details.
-	 *
-	 * Returns:
-	 *    - NB_OK on success.
-	 *    - NB_ERR_VALIDATION when a validation error occurred.
-	 *    - NB_ERR_INCONSISTENCY when an inconsistency was detected.
-	 *    - NB_ERR for other errors.
-	 */
-	int (*move)(struct nb_cb_move_args *args);
 
 	/*
 	 * Optional configuration callback.

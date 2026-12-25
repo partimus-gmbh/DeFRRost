@@ -296,8 +296,7 @@ static int nb_node_validate_cb(const struct nb_node *nb_node,
 	 * we have config callbacks for config false nodes.
 	 */
 	if (!valid && callback_implemented &&
-	    (operation == NB_CB_CREATE || operation == NB_CB_MODIFY ||
-	     operation == NB_CB_DESTROY || operation == NB_CB_MOVE))
+	    (operation == NB_CB_CREATE || operation == NB_CB_MODIFY || operation == NB_CB_DESTROY))
 		flog_warn(EC_LIB_NB_CB_UNNEEDED, "unneeded '%s' callback for '%s'",
 			  nb_cb_operation_name(operation), nb_node->xpath);
 
@@ -312,8 +311,8 @@ static int nb_node_validate_cb(const struct nb_node *nb_node,
 
 /*
  * A node at or below an F_NB_CB_FINISH_OBJECT node: the object's
- * apply_finish rebuilds the object, so the node needs no create, modify,
- * destroy or move callback of its own.
+ * apply_finish rebuilds the object, so the node needs no create, modify
+ * or destroy callback of its own.
  */
 static bool nb_node_in_object(const struct nb_node *nb_node)
 {
@@ -375,7 +374,6 @@ static unsigned int nb_node_validate_cbs(const struct nb_node *nb_node)
 	error += nb_node_validate_cb(nb_node, NB_CB_MODIFY, !!nb_node->cbs.modify, config_optional);
 	error += nb_node_validate_cb(nb_node, NB_CB_DESTROY, !!nb_node->cbs.destroy,
 				     config_optional);
-	error += nb_node_validate_cb(nb_node, NB_CB_MOVE, !!nb_node->cbs.move, config_optional);
 	error += nb_node_validate_cb(nb_node, NB_CB_PRE_VALIDATE,
 				     !!nb_node->cbs.pre_validate, true);
 	error += nb_node_validate_cb(nb_node, NB_CB_APPLY_FINISH,
@@ -2676,51 +2674,6 @@ static int nb_callback_destroy(struct nb_context *context,
 	return ret;
 }
 
-static int nb_callback_move(struct nb_context *context,
-			    const struct nb_node *nb_node, enum nb_event event,
-			    const struct lyd_node *dnode, char *errmsg,
-			    size_t errmsg_len)
-{
-	struct nb_cb_move_args args = {};
-	bool unexpected_error = false;
-	int ret;
-
-	assert(!CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS));
-
-	nb_log_config_callback(event, NB_CB_MOVE, dnode);
-
-	args.context = context;
-	args.event = event;
-	args.dnode = dnode;
-	args.errmsg = errmsg;
-	args.errmsg_len = errmsg_len;
-	ret = nb_node->cbs.move(&args);
-
-	/* Detect and log unexpected errors. */
-	switch (ret) {
-	case NB_OK:
-	case NB_ERR:
-		break;
-	case NB_ERR_VALIDATION:
-		if (event != NB_EV_VALIDATE)
-			unexpected_error = true;
-		break;
-	case NB_ERR_INCONSISTENCY:
-		if (event == NB_EV_VALIDATE)
-			unexpected_error = true;
-		break;
-	default:
-		unexpected_error = true;
-		break;
-	}
-	if (unexpected_error)
-		DEBUGD(&nb_dbg_cbs_config,
-		       "northbound callback: unexpected return value: %s",
-		       nb_err_name(ret));
-
-	return ret;
-}
-
 static int nb_callback_pre_validate(struct nb_context *context,
 				    const struct nb_node *nb_node,
 				    const struct lyd_node *dnode, char *errmsg,
@@ -2984,10 +2937,6 @@ static int nb_callback_configuration(struct nb_context *context,
 	case NB_CB_DESTROY:
 		ret = nb_callback_destroy(context, nb_node, event, dnode,
 					  errmsg, errmsg_len);
-		break;
-	case NB_CB_MOVE:
-		ret = nb_callback_move(context, nb_node, event, dnode, errmsg,
-				       errmsg_len);
 		break;
 	case NB_CB_PRE_VALIDATE:
 	case NB_CB_APPLY_FINISH:
@@ -3423,20 +3372,6 @@ bool nb_cb_operation_is_valid(enum nb_cb_operation operation,
 			return false;
 		}
 		return true;
-	case NB_CB_MOVE:
-		if (!CHECK_FLAG(snode->flags, LYS_CONFIG_W))
-			return false;
-
-		switch (snode->nodetype) {
-		case LYS_LIST:
-		case LYS_LEAFLIST:
-			if (!CHECK_FLAG(snode->flags, LYS_ORDBY_USER))
-				return false;
-			break;
-		default:
-			return false;
-		}
-		return true;
 	case NB_CB_PRE_VALIDATE:
 	case NB_CB_APPLY_FINISH:
 		if (!CHECK_FLAG(snode->flags, LYS_CONFIG_W))
@@ -3756,8 +3691,6 @@ const char *nb_cb_operation_name(enum nb_cb_operation operation)
 		return "modify";
 	case NB_CB_DESTROY:
 		return "destroy";
-	case NB_CB_MOVE:
-		return "move";
 	case NB_CB_PRE_VALIDATE:
 		return "pre_validate";
 	case NB_CB_APPLY_FINISH:
