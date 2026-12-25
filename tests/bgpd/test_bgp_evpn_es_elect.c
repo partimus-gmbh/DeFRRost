@@ -236,6 +236,7 @@ static const char *df = "";
 static const char *ac_influenced = "";
 #define AC_OFF "\"ac-influenced\":false"
 static uint32_t evi[EVIS];
+static const char *entry_esi = ESI;
 /* the entries of other segments, behind the one of the segment */
 static char beside[512];
 /* the second bridge domain is not in the configuration */
@@ -261,9 +262,9 @@ static bool configured(const char *is)
 	}
 	if (df)
 		snprintfrr(entry, sizeof(entry),
-			   ",\"ethernet-segment\":[{\"name\":\"z\",\"esi\":\"" ESI
-			   "\",\"df-election\":{%s%s%s}}%s]",
-			   ac_influenced, ac_influenced[0] && df[0] ? "," : "", df, beside);
+			   ",\"ethernet-segment\":[{\"name\":\"z\",\"esi\":\"%s\",\"df-election\":{%s%s%s}}%s]",
+			   entry_esi, ac_influenced, ac_influenced[0] && df[0] ? "," : "", df,
+			   beside);
 	snprintfrr(json, sizeof(json),
 		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
 		   "\",\"neighbor\":[{\"address\":\"" NEIGHBOR
@@ -669,6 +670,45 @@ static bool entry_after_the_segment(void)
 	port(true);
 	return own_says(NULL) && configured("\"preference\":300") &&
 	       own_says(&(struct says){ .alg = 2, .pref = 300 });
+}
+
+/*
+ * One commit gives the entry another ESI and another election. zebra tells of the
+ * segment's move in front of it or behind it: no route has a part of both.
+ */
+static bool esi_and_election(bool zebra_first)
+{
+	const struct says before = { .alg = 2, .pref = 32767 }, after = { .alg = 2, .pref = 300 };
+	struct ipaddr itself;
+	bool right = own_says(&before);
+	esi_t next;
+
+	str2ipaddr(US, &itself);
+	str_to_esi("03:00:00:5e:00:53:00:00:00:21", &next);
+	for (int step = 0; step < 2; step++) {
+		if ((step == 0) == zebra_first) {
+			bgp_evpn_local_es_del(base, &segment);
+			bgp_evpn_local_es_add(base, &next, itself, true, 1, false);
+			settled();
+		} else {
+			entry_esi = "03:00:00:5e:00:53:00:00:00:21";
+			right &= configured("\"preference\":300");
+		}
+		right &= own_says(NULL) && segment_says(&next, step ? &after : NULL);
+	}
+	bgp_evpn_local_es_del(base, &next);
+	entry_esi = ESI;
+	return right;
+}
+
+static bool esi_and_election_by_the_entry(void)
+{
+	return esi_and_election(false);
+}
+
+static bool esi_and_election_by_zebra(void)
+{
+	return esi_and_election(true);
 }
 
 static bool ranges_taken(void)
@@ -2138,6 +2178,8 @@ int main(int argc, char **argv)
 		{ "no route without an entry", route_without_an_entry },
 		{ "the entry comes after the segment", entry_after_the_segment },
 		{ "the entries of several segments", entries_of_several },
+		{ "another ESI and election, the entry first", esi_and_election_by_the_entry },
+		{ "another ESI and election, zebra first", esi_and_election_by_zebra },
 		{ "ranges are taken and not said", ranges_taken },
 		{ "ranges are refused", ranges_refused },
 		{ "a policy takes the community out", say_after_a_policy },

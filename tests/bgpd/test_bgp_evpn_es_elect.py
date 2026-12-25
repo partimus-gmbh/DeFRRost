@@ -17,6 +17,8 @@ for case in [
     "no route without an entry",
     "the entry comes after the segment",
     "the entries of several segments",
+    "another ESI and election, the entry first",
+    "another ESI and election, zebra first",
     "ranges are taken and not said",
     "ranges are refused",
     "a policy takes the community out",
