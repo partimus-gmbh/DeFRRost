@@ -2830,6 +2830,15 @@ static void play_note(struct play *p, const struct zevpn_dp_plan *plan)
 			darr_push(p->tries[plan->writes[i].ifindex - BR], p->s.now);
 }
 
+/* A write that is told has no sets: they were the plan's, which is gone. */
+static bool sent_without_sets(const struct zevpn_dp_loop *loop)
+{
+	for (unsigned int i = 0; i < darr_len(loop->sent); i++)
+		if (loop->sent[i].write.vlans)
+			return false;
+	return true;
+}
+
 /* The writes go out and answer one behind the other. */
 static enum zevpn_dp_todo play_writes(struct play *p, const struct zevpn_dp_plan *plan)
 {
@@ -2846,6 +2855,7 @@ static enum zevpn_dp_todo play_writes(struct play *p, const struct zevpn_dp_plan
 			p->broken = true;
 		p->s.now += p->write_takes;
 		todo = loop_step(&p->s.loop, &event, &p->start, p->s.now);
+		p->broken |= !sent_without_sets(&p->s.loop);
 	}
 	return todo;
 }
@@ -3065,6 +3075,33 @@ static bool loop_marker_without_clear(void)
 	     most_in_a_minute(p.tries[0]) <= 15;
 	for (unsigned int i = 0; ok && i + 1 < darr_len(tries); i++)
 		ok = tries[i + 1] - tries[i] < SEC + SEC / 50;
+	play_end(&p);
+	return ok;
+}
+
+/*
+ * One VLAN of an all-active port is closed. Its frames pass until the peers' are
+ * marked, and no marker comes before the clear at the bridge, which never holds.
+ */
+static bool loop_clear_closes(void)
+{
+	struct scene s = scene_bare();
+	int64_t *tries, most = 0;
+	struct play p;
+	bool ok;
+
+	show_port(&s);
+	show_accept(&s, PORT, ZEBRA_TC_VLANS_CHAIN, 10);
+	s.es.role.role = ZEVPN_ROLE_DF;
+	s.es.vlans.evis = vids(10, 20, 20);
+	s.es.vlans.answers = vids(10, 10, 10);
+	s.es.vlans.port_seen = true;
+	play_begin(&p, s);
+	play_until(&p, p.s.now + 600 * SEC);
+	tries = p.tries[0];
+	for (unsigned int i = 0; i + 1 < darr_len(tries); i++)
+		most = MAX(most, tries[i + 1] - tries[i]);
+	ok = !p.broken && darr_len(tries) > 500 && about(most, SEC);
 	play_end(&p);
 	return ok;
 }
@@ -4332,6 +4369,7 @@ int main(void)
 	check("loop: a put that never holds", loop_rival());
 	check("loop: a closed port that somebody opens again and again", loop_rival_closed());
 	check("loop: a marker whose clear goes again and again", loop_marker_without_clear());
+	check("loop: the clear that a closed VLAN waits for", loop_clear_closes());
 	check("loop: the count of the tries starts anew", loop_count_starts_anew());
 	check("loop: a look that fails", loop_look_fails());
 	check("loop: a look that failed leaves the list", loop_failed_leaves());

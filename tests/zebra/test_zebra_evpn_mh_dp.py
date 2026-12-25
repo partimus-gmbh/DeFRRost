@@ -67,6 +67,7 @@ for case in [
     "loop: a put that never holds",
     "loop: a closed port that somebody opens again and again",
     "loop: a marker whose clear goes again and again",
+    "loop: the clear that a closed VLAN waits for",
     "loop: the count of the tries starts anew",
     "loop: a look that fails",
     "loop: a look that failed leaves the list",
