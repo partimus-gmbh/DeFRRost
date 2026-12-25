@@ -33,6 +33,7 @@ for case in [
     "an import by target waits for the EVPN routes with a label",
     "a table is complete behind its routes in the queue",
     "a route that waits stays in front of the word",
+    "what a commit queues goes in front of the word",
     "a table whose routes are held is complete behind them",
     "a neighbor without a wait gets End-of-RIB at once",
     "a neighbor gets End-of-RIB behind the wait",
@@ -44,6 +45,10 @@ for case in [
     "a tenant that is deleted holds nothing back",
     "the neighbors of all instances are asked behind the restart",
     "End-of-RIB is configured when all has ended",
+    "End-of-RIB goes behind a route that zebra installs",
+    "End-of-RIB does not wait for ever for an installation",
+    "one time for the installations of a table and of its imports",
+    "zebra has no table of a view",
     "an instance that ends owes nothing",
     "the end of bgpd leaves zebra its records",
 ]:

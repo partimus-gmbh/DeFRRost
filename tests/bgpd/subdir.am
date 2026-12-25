@@ -1657,6 +1657,29 @@ EXTRA_DIST += tests/bgpd/test_bgp_neighbor_routes.py
 
 # the outbound maximum of a neighbor and the count it is held against
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_eor_refresh
+endif
+tests_bgpd_test_bgp_eor_refresh_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_eor_refresh_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_eor_refresh_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_eor_refresh_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_writes_on \
+	# end
+tests_bgpd_test_bgp_eor_refresh_SOURCES = \
+	tests/bgpd/test_bgp_eor_refresh.c \
+	tests/bgpd/test_bgp_eor_refresh.h \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_eor_refresh_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_eor_refresh.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_prefix_out_count
 endif
 tests_bgpd_test_bgp_prefix_out_count_CFLAGS = $(TESTS_CFLAGS)
@@ -1868,6 +1891,16 @@ tests_bgpd_test_bgp_gr_table_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_gr_table_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_gr_table_SOURCES = tests/bgpd/test_bgp_gr_table.c
 EXTRA_DIST += tests/bgpd/test_bgp_gr_table.py
+
+# the EVPN wait while commits move it: every order of events of two instances
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_gr_wait_moves
+endif
+tests_bgpd_test_bgp_gr_wait_moves_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_gr_wait_moves_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_gr_wait_moves_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_gr_wait_moves_SOURCES = tests/bgpd/test_bgp_gr_wait_moves.c
+EXTRA_DIST += tests/bgpd/test_bgp_gr_wait_moves.py
 
 # what zebra hears of a graceful restart
 if BGPD
@@ -2156,6 +2189,7 @@ tests_bgpd_test_bgp_model_evpn_zebra_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_evpn_mh_zebra_replay_es \
 	-Wl,--wrap=bgp_zebra_evpn_replay_sync \
+	-Wl,--wrap=zclient_send_message \
 	-Wl,--wrap=_event_add_timer \
 	# end
 tests_bgpd_test_bgp_model_evpn_zebra_SOURCES = \

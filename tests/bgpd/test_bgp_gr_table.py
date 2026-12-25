@@ -34,6 +34,7 @@ CASES = [
     "the daemon restarts",
     "the daemon restarts, an instance that feeds nobody is late",
     "routes held back from zebra",
+    "a leak, and updates behind the installation",
     "COMPLETE past the queue to zebra",
     "a queued route moves behind COMPLETE",
     "an own wait ends without its mark",
@@ -53,7 +54,6 @@ CASES = [
     "the second tier opens again",
     "the EVPN wait ends a wait to come",
     "the word asked in place of the own wait",
-    "the pass leaves a word that is not due",
     "nobody looks after a neighbors' word",
     "nobody looks after an own end",
     "nobody looks after the startup window",
@@ -65,6 +65,10 @@ CASES = [
     "the starter asks another question",
     "the starter sees held updates",
     "a table that ended for nobody gets the role",
+    "a word stays in front of what a commit queued",
+    "End-of-RIB does not ask for the installation",
+    "End-of-RIB waits for an installation without a time",
+    "nobody looks after the last answer",
 ]
 
 for case in CASES:

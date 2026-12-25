@@ -320,10 +320,14 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
 
 /* The mode of graceful restart of an instance. */
 
-static bool gr_record_tell(struct bgp *bgp)
+/* See bgp_instance_cfg.h. */
+bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
 {
 	bool wanted;
 
+	/* its end tells what stands then (bgp_gr_commit_ends()) */
+	if (bgp_commit_held())
+		return true;
 	/* its record has ended (bgp_gr_words_instance_ends()), or stays for the next bgpd */
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 		return true;
@@ -332,26 +336,6 @@ static bool gr_record_tell(struct bgp *bgp)
 		return true;
 
 	return bgp_zebra_send_capabilities(bgp, !wanted) == BGP_GR_SUCCESS;
-}
-
-/* See bgp_instance_cfg.h. */
-bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
-{
-	const struct listnode *node;
-	struct bgp *tenant;
-	bool told;
-
-	/* its end tells what stands then (bgp_gr_commit_ends()) */
-	if (bgp_commit_held())
-		return true;
-	told = gr_record_tell(bgp);
-	if (bgp != bgp_get_evpn())
-		return told;
-	/* those that follow it, when zebra does not know its VRF yet as well */
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, tenant))
-		if (tenant != bgp && bgp_gr_evpn_tenant(tenant))
-			(void)gr_record_tell(tenant);
-	return told;
 }
 
 struct bgp_gr_mode_step bgp_instance_gr_mode_command(struct bgp *bgp,

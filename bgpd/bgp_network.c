@@ -29,7 +29,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
-#include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_listen_range.h"
@@ -978,7 +978,7 @@ static void bgp_accept(struct event *event)
 	UNSET_FLAG(doppelganger->flags, PEER_FLAG_DYNAMIC_NEIGHBOR);
 	bgp_peer_gr_flags_update(doppelganger);
 
-	bgp_instance_gr_tell_zebra(bgp);
+	bgp_gr_ask();
 
 	if (bgp_peer_gr_mode_get(doppelganger) == PEER_DISABLE) {
 		UNSET_FLAG(doppelganger->sflags, PEER_STATUS_NSF_MODE);

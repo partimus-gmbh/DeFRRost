@@ -36,21 +36,39 @@ bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait
 	case BGP_GR_OPENER_SECOND_TIER:
 		return !wait->second_tier_over && !wait->second_timer_runs && !wait->complete;
 	case BGP_GR_OPENER_EVPN_ROLE:
-		return wait->first_tier_over && !wait->first_timer_runs &&
-		       !wait->second_timer_runs && wait->owing && wait->unsaid &&
-		       wait->imports_wait;
+		return !wait->opened && wait->can_open && !wait->first_timer_runs;
+	case BGP_GR_OPENER_EVPN_MOVE:
+		return wait->first_tier_over && wait->second_tier_over &&
+		       !wait->first_timer_runs && !wait->second_timer_runs && wait->owing &&
+		       wait->unsaid && wait->imports_wait;
 	}
 
 	return false;
 }
 
+enum bgp_gr_distance bgp_gr_distance(const struct bgp_gr_distance_facts *facts)
+{
+	if (facts->external)
+		return facts->multihop_configured ? BGP_GR_MULTIHOP : BGP_GR_DIRECT;
+	if (facts->session_known)
+		return facts->session_direct ? BGP_GR_DIRECT : BGP_GR_MULTIHOP;
+	return BGP_GR_DISTANCE_UNKNOWN;
+}
+
 enum bgp_gr_wait_end bgp_gr_wait_end(bool first_tier_over, const struct bgp_gr_awaited *awaited)
 {
-	if (!awaited->direct && !awaited->multihop)
+	if (!awaited->direct && !awaited->unknown && !awaited->multihop)
 		return BGP_GR_WAIT_ENDS;
 	if (first_tier_over || awaited->direct)
 		return BGP_GR_WAIT_GOES_ON;
+	if (awaited->unknown && !awaited->heard)
+		return BGP_GR_WAIT_GOES_ON;
 	return BGP_GR_FIRST_TIER_ENDS;
+}
+
+bool bgp_gr_timer_gives_up(bool second_tier, bool session_seen, enum bgp_gr_distance distance)
+{
+	return second_tier || !session_seen || distance == BGP_GR_DIRECT;
 }
 
 /*
@@ -92,9 +110,17 @@ bool bgp_gr_word_due(const struct bgp_gr_due *due)
 		return false;
 
 	if (due->hearer == BGP_GR_NEIGHBORS)
-		return !due->feeds_owing;
+		return !due->feeds_owing && !due->installing;
 
 	return !due->held_back && due->complete_can_go && (due->told || !due->pending_can_go);
+}
+
+bool bgp_gr_word_waits_for_install(const struct bgp_gr_due *due)
+{
+	struct bgp_gr_due answered = *due;
+
+	answered.installing = false;
+	return !bgp_gr_word_due(due) && bgp_gr_word_due(&answered);
 }
 
 /* The word has to be said (again), nothing in a queue stands for it. */
@@ -133,6 +159,10 @@ enum bgp_gr_word_action bgp_gr_word_step(struct bgp_gr_word *word, enum bgp_gr_h
 		if (!zebra && word->state == BGP_GR_WORD_NONE)
 			word->state = BGP_GR_WORD_OWED;
 		return BGP_GR_ACT_NONE;
+	case BGP_GR_WORD_GOES_BEHIND:
+		if (word->state != BGP_GR_WORD_MARKED && word->state != BGP_GR_WORD_QUEUED)
+			return BGP_GR_ACT_NONE;
+		return word_moves(word, BGP_GR_WORD_OWED, BGP_GR_ACT_LET_GO);
 	case BGP_GR_WORD_PENDING_CAN_GO:
 		if (!zebra || word->state != BGP_GR_WORD_OWED || word->told)
 			return BGP_GR_ACT_NONE;

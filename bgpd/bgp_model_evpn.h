@@ -70,6 +70,12 @@ struct evpn_bd;
 extern bool bgp_model_evpn_vni_live(vni_t vni);
 
 /*
+ * Whether it is live by the word of the zebra before alone: this one has not
+ * sent its add, and the echo of the replay takes it down then.
+ */
+extern bool bgp_model_evpn_vni_stale(vni_t vni);
+
+/*
  * Whether an IP-VRF is declared for the VRF of bgp, by the VRF's name: its
  * number is unknown until zebra names the VRF, which can be behind the load.
  * Only a commit changes the answer.

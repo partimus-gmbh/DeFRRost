@@ -191,6 +191,8 @@ struct bgp_master {
 
 	/* a look at what a graceful restart still has to say (bgp_gr_words.h) */
 	struct event *t_gr_words;
+	/* a look at whom it waits for, and at the records of zebra (bgp_gr_ask()) */
+	struct event *t_gr_look;
 
 	/* timer to dampen route map changes */
 	struct event *t_rmap_update; /* Handle route map updates */
@@ -507,6 +509,13 @@ struct graceful_restart_info {
 	/* the mark behind the last selection, and that it had its turn */
 	struct bgp_gr_item *own_item;
 	bool own_served;
+	/*
+	 * End-of-RIB waits for the installation of routes that were selected
+	 * behind the own wait of the table, once and for so long. zebra did not
+	 * answer in that time, or not in that of t_fib_install.
+	 */
+	struct event *t_late_install;
+	bool late_install_over;
 };
 
 enum global_mode {
@@ -917,6 +926,12 @@ struct bgp {
 
 	/* Is deferred path selection still not complete? */
 	bool gr_route_sync_pending;
+
+	/*
+	 * at the last look it had the EVPN role and a written neighbor that a
+	 * restart waits for (bgp_gr_commit_ends())
+	 */
+	bool gr_evpn_awaits;
 
 	/* BGP Per AF flags */
 	uint16_t af_flags[AFI_MAX][SAFI_MAX];

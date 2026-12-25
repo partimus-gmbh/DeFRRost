@@ -23,6 +23,8 @@
 #include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_commit_hold.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_ls.h"
@@ -890,6 +892,10 @@ static enum bgp_cfg_result bgp_neighbor_gr_changed(struct peer *peer, bool note,
 						   struct bgp_cfg_out *out)
 {
 	bool told = bgp_instance_gr_tell_zebra(peer->bgp);
+
+	/* a neighbor of a listen range has it from its group outside a commit */
+	if (!bgp_commit_held())
+		bgp_gr_ask();
 
 	if (note)
 		bgp_cfg_out_add(out, BGP_NEIGHBOR_GR_NOTE);

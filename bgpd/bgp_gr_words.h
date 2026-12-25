@@ -45,8 +45,13 @@ extern bool bgp_gr_restarter(const struct bgp *bgp);
 extern void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi);
 /* A table is complete, also one that never waited. */
 extern void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi);
-/* What a table deferred is selected. Its copies stand in the queues of others. */
+/* What a complete table deferred is selected. Its copies stand in the queues of others. */
 extern void bgp_gr_words_selected(struct bgp *bgp, afi_t afi, safi_t safi);
+
+/* zebra answered for the last route of a table that it installs. */
+extern void bgp_gr_words_installed(struct bgp *bgp, afi_t afi, safi_t safi);
+/* It did not in time: End-of-RIB of this wait goes without it. */
+extern void bgp_gr_words_install_over(struct bgp *bgp, afi_t afi, safi_t safi);
 
 /* zebra has a record of bgp from now on. Before the first route goes there. */
 extern void bgp_gr_relation_begins(struct bgp *bgp);
@@ -65,13 +70,23 @@ extern void bgp_gr_vrfs_look(void);
 extern void bgp_gr_words_ask(void);
 
 /*
- * A commit has ended (bgp_commit_hold.h). zebra hears what it changed for the
- * record of an instance, once and by what stands now: between two steps of a
- * commit no neighbor may be left, and an end of the record takes the routes of
- * the life before. A table does not wait for a neighbor that went, was shut or
- * lost its family.
+ * The one look at every instance, by what stands now: the record that zebra has
+ * of it, whether the EVPN wait opens, and for whom each open wait still waits.
+ *
+ * A commit looks when it ends (bgp_commit_hold.h): between two steps of a commit
+ * no neighbor may be left, and an end of the record takes the routes of the life
+ * before. Each word on its way goes behind the routes that the commit queued.
  */
 extern void bgp_gr_commit_ends(void);
+
+/*
+ * Something outside a commit can have changed what the look finds: a neighbor of
+ * a listen range that comes or goes, a session. The look follows in an event of
+ * its own, many requests are one. It may be asked for from any thread, and from
+ * a walk over the neighbors: the look goes over all instances and changes tables
+ * and queues, which only the main loop may do.
+ */
+extern void bgp_gr_ask(void);
 
 /*
  * What stands in a queue for a table: in the selection queue of its instance a

@@ -97,8 +97,10 @@ enum bgp_gr_opener {
 	BGP_GR_OPENER_EVPN_WAIT,
 	/* the end of the first tier, for the wait for multihop neighbors */
 	BGP_GR_OPENER_SECOND_TIER,
-	/* the end of a commit, for the L2VPN EVPN table of the EVPN instance */
+	/* these for the L2VPN EVPN table of the EVPN instance: each look at the tables */
 	BGP_GR_OPENER_EVPN_ROLE,
+	/* and the commit that gave it the role, or its first neighbor with the family */
+	BGP_GR_OPENER_EVPN_MOVE,
 };
 
 struct bgp_gr_wait {
@@ -113,7 +115,9 @@ struct bgp_gr_wait {
 	bool complete;
 	/* the table waits for its own neighbors later: the load has not ended */
 	bool own_wait_to_come;
-	/* these for the end of a commit: a neighbor owes End-of-RIB */
+	/* these for the EVPN instance: the load has ended, and the wait counts as one to come */
+	bool can_open;
+	/* a neighbor owes End-of-RIB */
 	bool owing;
 	/* zebra has not heard that the table is complete */
 	bool unsaid;
@@ -126,17 +130,46 @@ struct bgp_gr_wait {
  * that has ended does not open again: no neighbor sends another End-of-RIB
  * that would end it. A table that ended without a wait can still open one.
  *
- * The EVPN wait is that of the instance that has the role now. Its table can
- * have ended with nobody to wait for, before a commit gave it the role or its
- * neighbors the family: they owe what the imports wait for, so it opens again.
- * Not when it has given its word, or when no import waits.
+ * The EVPN wait is that of the instance that has the role now. The tenants wait
+ * for it also while it can still open. Behind the load that has to have an end,
+ * and no neighbor may come that brings it: so a table that never opened does it
+ * at the next look, with its timer. Without a neighbor to wait for it ends then.
+ *
+ * Its table can have ended with nobody to wait for, before a commit gave it the
+ * role or its first neighbor with the family. That one owes what the imports
+ * wait for, so the wait opens again. Not when the table has given its word, when
+ * no import waits, or behind a commit that moved neither.
  */
 extern bool bgp_gr_wait_opens(enum bgp_gr_opener opener, const struct bgp_gr_wait *wait);
+
+/*
+ * How far away a neighbor is. Of another AS its configuration says it, of this
+ * AS its session does. Of one that had no session yet nobody knows.
+ */
+enum bgp_gr_distance {
+	BGP_GR_DIRECT,
+	BGP_GR_DISTANCE_UNKNOWN,
+	BGP_GR_MULTIHOP,
+};
+
+struct bgp_gr_distance_facts {
+	/* of another AS */
+	bool external;
+	bool multihop_configured;
+	/* it has had a session, and that was over a link */
+	bool session_known;
+	bool session_direct;
+};
+
+extern enum bgp_gr_distance bgp_gr_distance(const struct bgp_gr_distance_facts *facts);
 
 /* The neighbors that a table waits for, by how far away they are. */
 struct bgp_gr_awaited {
 	bool direct;
+	bool unknown;
 	bool multihop;
+	/* one with a session has nothing left to say to this table */
+	bool heard;
 };
 
 enum bgp_gr_wait_end {
@@ -150,9 +183,23 @@ enum bgp_gr_wait_end {
 /*
  * What ends when those neighbors are left. In the second tier a neighbor is
  * waited for whatever its distance: a session can show that it is near.
+ *
+ * One of unknown distance stays in the first tier while no neighbor was heard:
+ * it can be direct, and the routes of a direct one are not to wait for the
+ * multihop ones. When one was, its routes can be those that the session of the
+ * unknown one needs, and they are not selected before the tier ends.
  */
 extern enum bgp_gr_wait_end bgp_gr_wait_end(bool first_tier_over,
 					    const struct bgp_gr_awaited *awaited);
+
+/*
+ * Whether the timer of a tier gives a neighbor up: that of the first one the
+ * direct ones, that of the second one all. The second tier is for sessions that
+ * need the routes of others, so without any session in the instance there is no
+ * reason for it: then the first timer gives all up.
+ */
+extern bool bgp_gr_timer_gives_up(bool second_tier, bool session_seen,
+				  enum bgp_gr_distance distance);
 
 /* What a table of a restarting instance still has open. */
 struct bgp_gr_table {
@@ -217,6 +264,11 @@ struct bgp_gr_due {
 	unsigned int feeds_open;
 	/* and whose word for the neighbors is not given (for the neighbors) */
 	unsigned int feeds_owing;
+	/*
+	 * the neighbors only: zebra has not answered for every selected route, and
+	 * is still waited for. The updates of those routes go behind the answer.
+	 */
+	bool installing;
 	/* zebra only: the instance holds its routes back from zebra */
 	bool held_back;
 	/* zebra only: it was told of the wait, or can be told of it now */
@@ -227,6 +279,8 @@ struct bgp_gr_due {
 };
 
 extern bool bgp_gr_word_due(const struct bgp_gr_due *due);
+/* Whether nothing but the answers of zebra is left. That wait has a time. */
+extern bool bgp_gr_word_waits_for_install(const struct bgp_gr_due *due);
 
 /* Where a word is. */
 enum bgp_gr_word_state {
@@ -250,12 +304,14 @@ enum bgp_gr_word_event {
 	BGP_GR_WORD_OPENS,
 	/* the table completed without a wait: zebra hears COMPLETE alone */
 	BGP_GR_WORD_COMPLETED_UNOPENED,
-	/*
-	 * The pass, or a neighbor's question, finds the word not due: a commit
-	 * can add a feed while the word is on its way, and that one can end
-	 * before the word has its turn, its routes behind it.
-	 */
+	/* the pass, or a neighbor's question, finds the word not due */
 	BGP_GR_WORD_NOT_YET,
+	/*
+	 * A commit ended. It can have added a feed, or routes of one that ended
+	 * long ago, and they stand in a queue behind a word on its way: that one
+	 * is owed again. One that was given is not.
+	 */
+	BGP_GR_WORD_GOES_BEHIND,
 	/* zebra can be told that the table waits */
 	BGP_GR_WORD_PENDING_CAN_GO,
 	/* what the last action sent failed */

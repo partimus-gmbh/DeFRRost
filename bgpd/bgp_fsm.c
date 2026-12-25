@@ -29,6 +29,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_network.h"
@@ -99,7 +100,8 @@ static void bgp_holdtime_timer(struct event *event);
 static void bgp_delayopen_timer(struct event *event);
 static void bgp_graceful_deferral_timer_expire(struct event *event);
 static void bgp_gr_fib_install_timer_expire(struct event *event);
-static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool multihop);
+static void bgp_gr_late_install_timer_expire(struct event *event);
+static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool second);
 
 bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
 {
@@ -326,7 +328,7 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	peer->remote_id = from_peer->remote_id;
 	peer->max_packet_size = from_peer->max_packet_size;
 
-	bgp_instance_gr_tell_zebra(bgp);
+	bgp_gr_ask();
 
 	if (bgp_peer_gr_mode_get(peer) == PEER_DISABLE) {
 
@@ -1037,6 +1039,9 @@ bool bgp_gr_timer_start(struct bgp *bgp, afi_t afi, safi_t safi, struct event **
 	else if (timer == &gr_info->t_fib_install)
 		event_add_timer(bm->master, bgp_gr_fib_install_timer_expire, info,
 				bgp->select_defer_time, timer);
+	else if (timer == &gr_info->t_late_install)
+		event_add_timer(bm->master, bgp_gr_late_install_timer_expire, info,
+				bgp->select_defer_time, timer);
 	else
 		event_add_timer(bm->master, bgp_graceful_deferral_timer_expire, info,
 				bgp->select_defer_time, timer);
@@ -1050,6 +1055,7 @@ void bgp_gr_info_timers_cancel(struct graceful_restart_info *gr_info)
 	bgp_gr_timer_cancel(&gr_info->t_select_deferral_tier2);
 	bgp_gr_timer_cancel(&gr_info->t_fib_install);
 	bgp_gr_timer_cancel(&gr_info->t_route_select);
+	bgp_gr_timer_cancel(&gr_info->t_late_install);
 }
 
 /* The wait for the End-of-RIBs of the multihop neighbors, bounded by a timer. */
@@ -1111,6 +1117,22 @@ static void bgp_gr_fib_install_timer_expire(struct event *event)
 			   bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt,
 			   get_afi_safi_str(afi, safi, false));
 	bgp_gr_installation_wait_over(bgp, afi, safi);
+}
+
+/* The same for the End-of-RIB of a table whose own wait has ended. */
+static void bgp_gr_late_install_timer_expire(struct event *event)
+{
+	struct afi_safi_info *info = EVENT_ARG(event);
+	struct bgp *bgp = info->bgp;
+	afi_t afi = info->afi;
+	safi_t safi = info->safi;
+
+	XFREE(MTYPE_TMP, info);
+	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+		zlog_debug("%s: End-of-RIB of %s goes without %u answers of zebra",
+			   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
+			   bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt);
+	bgp_gr_words_install_over(bgp, afi, safi);
 }
 
 static bool bgp_update_delay_applicable(struct bgp *bgp)
@@ -1604,35 +1626,53 @@ static bool bgp_gr_peer_awaited(const struct peer *peer, afi_t afi, safi_t safi)
 	       CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
 }
 
+/* One with disable-connected-check counts as direct: its session depends on no route. */
+static enum bgp_gr_distance bgp_gr_peer_distance(const struct peer *peer)
+{
+	const struct bgp_gr_distance_facts facts = {
+		.external = peer->sort != BGP_PEER_IBGP,
+		.multihop_configured = is_ebgp_multihop_configured(peer),
+		.session_known = peer->nexthop.ifp || peer_established(peer->connection),
+		.session_direct = peer->nexthop.shared_network,
+	};
+
+	return bgp_gr_distance(&facts);
+}
+
 /*
  * For whom a table still waits. The session of a multihop neighbor can depend
- * on routes of the others, so it has a tier of its own behind theirs. One with
- * disable-connected-check counts as directly connected: its session depends on
- * no route.
+ * on routes of the others, so it has a tier of its own behind theirs.
  */
 struct bgp_gr_awaited bgp_gr_awaited(const struct bgp *bgp, afi_t afi, safi_t safi)
 {
+	static const char *const says[] = {
+		[BGP_GR_DIRECT] = "directly connected",
+		[BGP_GR_DISTANCE_UNKNOWN] = "not yet connected",
+		[BGP_GR_MULTIHOP] = "multihop",
+	};
 	struct bgp_gr_awaited awaited = {};
 	const struct listnode *node;
 	struct peer *peer;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-		bool multihop;
+		enum bgp_gr_distance distance;
 
-		if (!bgp_gr_peer_awaited(peer, afi, safi))
+		if (!bgp_gr_peer_awaited(peer, afi, safi)) {
+			awaited.heard |= peer_is_config_node(peer) &&
+					 !CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) &&
+					 peer_established(peer->connection);
 			continue;
-		multihop = PEER_IS_MULTIHOP(peer);
-		if (multihop)
-			awaited.multihop = true;
-		else
-			awaited.direct = true;
+		}
+		distance = bgp_gr_peer_distance(peer);
+		awaited.direct |= distance == BGP_GR_DIRECT;
+		awaited.unknown |= distance == BGP_GR_DISTANCE_UNKNOWN;
+		awaited.multihop |= distance == BGP_GR_MULTIHOP;
 
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug(".... EOR still awaited from %s peer %s for %s",
-				   multihop ? "multihop" : "directly connected", peer->host,
-				   get_afi_safi_str(afi, safi, false));
+			zlog_debug(".... EOR still awaited from %s peer %s for %s", says[distance],
+				   peer->host, get_afi_safi_str(afi, safi, false));
 		frrtrace(5, frr_bgp, gr_eor_peer, bgp->name_pretty, afi, safi, peer->host,
-			 multihop ? 3 : 5);
+			 distance == BGP_GR_DIRECT ? 5 : 3);
 	}
 
 	return awaited;
@@ -1642,13 +1682,15 @@ struct bgp_gr_awaited bgp_gr_awaited(const struct bgp *bgp, afi_t afi, safi_t sa
  * The timer of a tier has expired: the neighbors it stood for are given up. One
  * whose session comes up later is waited for again, if the table still waits.
  */
-static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool multihop)
+static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool second)
 {
 	struct listnode *node;
 	struct peer *peer;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
-		if (bgp_gr_peer_awaited(peer, afi, safi) && (multihop || !PEER_IS_MULTIHOP(peer)))
+		if (bgp_gr_peer_awaited(peer, afi, safi) &&
+		    bgp_gr_timer_gives_up(second, bgp->gr_select_defer_evaluated,
+					  bgp_gr_peer_distance(peer)))
 			UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
 }
 
@@ -1733,9 +1775,26 @@ void bgp_gr_end_of_rib_received(struct peer *peer, afi_t afi, safi_t safi)
 		bgp_gr_check_path_select(bgp, afi, safi);
 }
 
+/* Whether the wait of a table is open, also between the end of its first tier and the second. */
+static bool bgp_gr_waits(const struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	const struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+
+	return BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi) ||
+	       (gr_info->af_enabled && !gr_info->select_defer_over_tier2);
+}
+
+/* A new session is the one that brings End-of-RIB of the family, if one is waited for. */
+void bgp_gr_peer_expect_family(struct peer *peer, afi_t afi, safi_t safi)
+{
+	if (bgp_gr_supported_for_afi_safi(afi, safi))
+		SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
+}
+
 /*
- * Nothing of a neighbor has come in this life of bgpd: its End-of-RIB of every
- * family is still to come. While no table waits nobody looks at it.
+ * Nothing of a neighbor has come in this life of bgpd, or graceful restart is
+ * new for it: its End-of-RIB of every family is still to come. While no table
+ * waits nobody looks at it, and a session settles it (bgp_gr_session_up()).
  */
 void bgp_gr_peer_expect(struct peer *peer)
 {
@@ -1743,8 +1802,7 @@ void bgp_gr_peer_expect(struct peer *peer)
 	safi_t safi;
 
 	FOREACH_AFI_SAFI_NSF (afi, safi)
-		if (bgp_gr_supported_for_afi_safi(afi, safi))
-			SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
+		bgp_gr_peer_expect_family(peer, afi, safi);
 }
 
 /* The session of peer brings no End-of-RIB that a restart waits for. */
@@ -1811,7 +1869,7 @@ void bgp_gr_start_all_deferral_timers(struct bgp *bgp)
 		(void)bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_LOAD, true);
 }
 
-static void bgp_gr_process_peer_up_ignore(struct bgp *bgp, struct peer *peer)
+static void bgp_gr_process_peer_up_ignore(struct bgp *bgp, struct peer *peer, bool may_open)
 {
 	afi_t afi;
 	safi_t safi;
@@ -1824,11 +1882,13 @@ static void bgp_gr_process_peer_up_ignore(struct bgp *bgp, struct peer *peer)
 	 */
 	bgp_gr_peer_expect_nothing(peer);
 	FOREACH_AFI_SAFI_GR (afi, safi)
-		bgp_gr_check_path_select(bgp, afi, safi);
+		if (may_open || bgp_gr_waits(bgp, afi, safi))
+			bgp_gr_check_path_select(bgp, afi, safi);
 }
 
-static void bgp_gr_process_peer_up_include(struct bgp *bgp, struct peer *peer)
+static void bgp_gr_process_peer_up_include(struct bgp *bgp, struct peer *peer, bool may_open)
 {
+	const bool window = event_is_scheduled(bgp->t_startup) || bgp_in_graceful_restart();
 	afi_t afi;
 	safi_t safi;
 
@@ -1840,28 +1900,38 @@ static void bgp_gr_process_peer_up_include(struct bgp *bgp, struct peer *peer)
 	 * we need to check if path-selection can proceed.
 	 */
 	FOREACH_AFI_SAFI_GR (afi, safi) {
-		if (peer->afc_nego[afi][safi]) {
+		const bool waits = bgp_gr_waits(bgp, afi, safi);
+
+		if (peer->afc_nego[afi][safi] && (window || waits))
 			SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
-			/*
-			 * A family that ended its wait before it opened one
-			 * (no peer that negotiated it was up) opens it now.
-			 */
-			(void)bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_NEIGHBOR, true);
-		} else {
+		else
 			UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
-		}
+		/*
+		 * A family that ended its wait before it opened one
+		 * (no peer that negotiated it was up) opens it now.
+		 */
+		if (may_open && peer->afc_nego[afi][safi])
+			(void)bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_NEIGHBOR, true);
 		/* a session can also make a multihop neighbor a direct one */
-		bgp_gr_check_path_select(bgp, afi, safi);
+		if (may_open || waits)
+			bgp_gr_check_path_select(bgp, afi, safi);
 	}
 }
 
-static void bgp_gr_process_peer_status_change(struct peer *peer)
+/*
+ * peer has a new session: that settles which of its End-of-RIBs are still to
+ * come, whatever was expected before, also what the peer of an incoming
+ * connection brought along (peer_xfer_conn()). Each table whose wait is open
+ * looks at it, however long the wait is open already. may_open: a wait can open
+ * by a session now (bgp_gr_select_deferral_applicable()).
+ */
+static void bgp_gr_session_up(struct peer *peer, bool may_open)
 {
 	struct bgp *bgp;
 
 	bgp = peer->bgp;
 
-	if (peer_established(peer->connection)) {
+	if (may_open) {
 		/*
 		 * If we haven't yet evaluated the presence of both directly
 		 * connected and multihop peers, do it now.
@@ -1870,29 +1940,29 @@ static void bgp_gr_process_peer_status_change(struct peer *peer)
 			bgp_gr_evaluate_mix_peer_type(bgp);
 			bgp->gr_select_defer_evaluated = true;
 		}
+	}
 
-		/*
-		 * Peer has come up. We need to figure out if we need to
-		 * wait for EOR from this peer for negotiated AFI/SAFI
-		 * and potentially start deferred path selection. For any
-		 * non-negotiated AFI/SAFI or if the peer has restarted etc.,
-		 * evaluate if path-selection deferral should end
-		 */
-		if (CHECK_FLAG(peer->cap, PEER_CAP_GRACEFUL_RESTART_R_BIT_RCV) ||
-		    !CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART) ||
-		    !BGP_PEER_GRACEFUL_RESTART_CAPABLE(peer)) {
-			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-				zlog_debug("%s: Peer %s cap 0x%" PRIx64 " flags 0x%" PRIx64
-					   " restarted or GR not negotiated, check for path-selection",
-					   bgp->name_pretty, peer->host, peer->cap, peer->flags);
+	/*
+	 * Peer has come up. We need to figure out if we need to
+	 * wait for EOR from this peer for negotiated AFI/SAFI
+	 * and potentially start deferred path selection. For any
+	 * non-negotiated AFI/SAFI or if the peer has restarted etc.,
+	 * evaluate if path-selection deferral should end
+	 */
+	if (CHECK_FLAG(peer->cap, PEER_CAP_GRACEFUL_RESTART_R_BIT_RCV) ||
+	    !CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART) ||
+	    !BGP_PEER_GRACEFUL_RESTART_CAPABLE(peer)) {
+		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+			zlog_debug("%s: Peer %s cap 0x%" PRIx64 " flags 0x%" PRIx64
+				   " restarted or GR not negotiated, check for path-selection",
+				   bgp->name_pretty, peer->host, peer->cap, peer->flags);
 
-			frrtrace(4, frr_bgp, gr_peer_up_ignore, bgp->name_pretty, peer->host,
-				 peer->cap, peer->flags);
+		frrtrace(4, frr_bgp, gr_peer_up_ignore, bgp->name_pretty, peer->host, peer->cap,
+			 peer->flags);
 
-			bgp_gr_process_peer_up_ignore(bgp, peer);
-		} else {
-			bgp_gr_process_peer_up_include(bgp, peer);
-		}
+		bgp_gr_process_peer_up_ignore(bgp, peer, may_open);
+	} else {
+		bgp_gr_process_peer_up_include(bgp, peer, may_open);
 	}
 	/*
 	 * A peer that went down before its EOR is waited for like one that has
@@ -1903,9 +1973,9 @@ static void bgp_gr_process_peer_status_change(struct peer *peer)
 
 /*
  * Whether a peer of bgp that comes up enters the selection deferral of its
- * startup or of a graceful restart of bgpd (bgp_gr_process_peer_status_change()),
- * which is where a table opens its wait: that window runs and a family has not
- * ended its deferral. Once every family ended it no peer opens a wait any more,
+ * startup or of a graceful restart of bgpd (bgp_gr_session_up()), which is where
+ * a table opens its wait: that window runs and a family has not ended its
+ * deferral. Once every family ended it no peer opens a wait any more,
  * until a new cycle starts.
  */
 bool bgp_gr_select_deferral_applicable(struct bgp *bgp)
@@ -2023,15 +2093,12 @@ void bgp_fsm_change_status(struct peer_connection *connection,
 			bgp->maxmed_onstartup_over = 1;
 	}
 
-	/* outside of a restart no session is one that a table waits for */
-	if (status == Established && !event_is_scheduled(bgp->t_startup) &&
-	    !bgp_in_graceful_restart())
-		bgp_gr_peer_expect_nothing(peer);
-
 	/* Check for GR restarter or update-delay. */
-	if (bgp_gr_select_deferral_applicable(bgp))
-		bgp_gr_process_peer_status_change(peer);
-	else if (bgp_update_delay_configured(bgp) && bgp_update_delay_applicable(bgp))
+	const bool may_open = bgp_gr_select_deferral_applicable(bgp);
+
+	if (status == Established)
+		bgp_gr_session_up(peer, may_open);
+	if (!may_open && bgp_update_delay_configured(bgp) && bgp_update_delay_applicable(bgp))
 		bgp_update_delay_process_status_change(peer);
 
 	/* advertisement-delay is VRF-aware: a peer reaching Established in any
@@ -2721,16 +2788,13 @@ static enum bgp_fsm_state_progress bgp_start(struct peer_connection *connection)
 static enum bgp_fsm_state_progress
 bgp_reconnect(struct peer_connection *connection)
 {
-	struct peer *peer = connection->peer;
-	struct bgp *bgp = peer->bgp;
 	enum bgp_fsm_state_progress ret;
 
 	ret = bgp_stop(connection);
 	if (ret < BGP_FSM_SUCCESS)
 		return ret;
 
-	/* Send graceful restart capability */
-	bgp_instance_gr_tell_zebra(bgp);
+	bgp_gr_ask();
 
 	return bgp_start(connection);
 }
@@ -3754,6 +3818,8 @@ void bgp_peer_move_to_gr_mode(struct peer *peer, enum peer_mode new_state)
 
 void bgp_peer_gr_flags_update(struct peer *peer)
 {
+	const bool restarter = CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART);
+
 	if (CHECK_FLAG(peer->peer_gr_new_status_flag,
 		       PEER_GRACEFUL_RESTART_NEW_STATE_HELPER))
 		SET_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART_HELPER);
@@ -3779,6 +3845,10 @@ void bgp_peer_gr_flags_update(struct peer *peer)
 			   ", GR flags 0x%x, GR mode %s",
 			   peer, peer->flags, peer->peer_gr_new_status_flag,
 			   print_peer_gr_mode(bgp_peer_gr_mode_get(peer)));
+
+	/* a restart waits for it from now on, as for a new neighbor */
+	if (!restarter && CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
+		bgp_gr_peer_expect(peer);
 
 	/*
 	 * If GR has been completely disabled for the peer and we were

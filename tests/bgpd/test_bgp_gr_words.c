@@ -39,6 +39,13 @@ static struct bgp dflt, red;
 static struct vrf red_vrf;
 static struct peer neighbor = { .flags = PEER_FLAG_CONFIG_NODE };
 static struct peer another = { .flags = PEER_FLAG_CONFIG_NODE };
+/* one of the default instance that a wait stays open for */
+static struct peer_connection awaited_connection;
+static struct peer awaited = { .bgp = &dflt,
+			       .connection = &awaited_connection,
+			       .sort = BGP_PEER_EBGP,
+			       .ttl = BGP_DEFAULT_TTL,
+			       .flags = PEER_FLAG_CONFIG_NODE | PEER_FLAG_GRACEFUL_RESTART };
 static struct zclient session;
 static int failed;
 
@@ -346,11 +353,11 @@ static void a_tenant(void)
 	bgp_gr_commit_ends();
 	zebra_hears("without it", "record@3");
 	dflt.global_gr_present_state = GLOBAL_HELPER;
-	bgp_instance_gr_tell_zebra(&dflt);
+	bgp_gr_commit_ends();
 	zebra_hears("when the EVPN instance is a helper", "no-record@0 no-record@3");
 	neighbor.bgp = &dflt;
 	listnode_add(dflt.peer, &neighbor);
-	bgp_instance_gr_tell_zebra(&dflt);
+	bgp_gr_commit_ends();
 	zebra_hears("when a neighbor of the EVPN instance restarts", "record@0 record@3");
 	bm->bgp_evpn = NULL;
 	bgp_gr_commit_ends();
@@ -517,9 +524,12 @@ static void behind_the_sources(void)
 	end();
 
 	red_waits_for_default("the import goes in the wait");
+	awaited.afc[AFI_IP][SAFI_UNICAST] = 1;
+	SET_FLAG(awaited.af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR);
+	listnode_add(dflt.peer, &awaited);
 	zebra_hears("at its own end", "");
 	red.vpn_policy[AFI_IP].import_vrf = NULL;
-	bgp_gr_evpn_wait_check();
+	bgp_gr_commit_ends();
 	zebra_hears("behind the commit", "complete/ipv4@3");
 	end();
 
@@ -617,6 +627,26 @@ static void behind_the_routes(void)
 	/* selected again, and no early one any more */
 	route_queued(dest[2], &path[2], false);
 	zebra_hears("when it goes on", "route/2@3 complete/ipv4@3");
+	end();
+
+	begin("what a commit queues goes in front of the word");
+	bgp_instance_gr_tell_zebra(&dflt);
+	bgp_instance_gr_tell_zebra(&red);
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("in the wait", "record@0 record@3 waits/ipv4@3");
+	buffer_full = true;
+	for (size_t i = 0; i < 2; i++)
+		route_queued(dest[i], &path[i], false);
+	zebra_hears("until the socket is full", "route/0@3");
+	buffer_full = true;
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("until it is full again", "route/1@3");
+	due("the word is in the queue to zebra",
+	    red.gr_info[AFI_IP][SAFI_UNICAST].zebra_word.state == BGP_GR_WORD_QUEUED, true);
+	/* an import that is added brings its first route */
+	route_queued(dest[2], &path[2], false);
+	bgp_gr_commit_ends();
+	zebra_hears("behind the commit", "route/2@3 complete/ipv4@3");
 	end();
 
 	begin("a table whose routes are held is complete behind them");
@@ -765,6 +795,83 @@ static void what_a_neighbor_hears(void)
 	list_delete(&names);
 }
 
+/* zebra has, or has not, answered for the route of dest */
+static void installing(struct bgp_dest *dest, bool on)
+{
+	if (on)
+		bgp_dest_increment_gr_fib_install_pending_count(dest);
+	else
+		bgp_dest_decrement_gr_fib_install_pending_count(dest);
+	COND_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING, on);
+}
+
+/* The updates of a route go behind its installation, so End-of-RIB does as well. */
+static void behind_the_installation(void)
+{
+	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+	struct graceful_restart_info *gr_info = &red.gr_info[AFI_IP][SAFI_UNICAST];
+	struct bgp_dest *dest;
+
+	p.u.prefix4.s_addr = htonl(0x0a000200);
+	dest = bgp_node_get(red.rib[AFI_IP][SAFI_UNICAST], &p);
+	SET_FLAG(red.flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+
+	begin_alone("End-of-RIB goes behind a route that zebra installs");
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&red, AFI_IP, SAFI_UNICAST);
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	/* a copy of a route of another instance is selected behind the own end */
+	installing(dest, true);
+	zebra_hears("until zebra answers", "complete/ipv4@3");
+	installing(dest, false);
+	zebra_hears("behind the answer", "eor/ipv4@3");
+	end();
+
+	begin_alone("End-of-RIB does not wait for ever for an installation");
+	red.select_defer_time = 1;
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&red, AFI_IP, SAFI_UNICAST);
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	installing(dest, true);
+	zebra_hears("until zebra answers", "complete/ipv4@3");
+	usleep(1200000);
+	zebra_hears("when the time is over", "eor/ipv4@3");
+	neighbor_comes(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at a session behind that", "eor/ipv4@3");
+	installing(dest, false);
+	zebra_hears("when zebra answers after all", "");
+	end();
+
+	begin_alone("one time for the installations of a table and of its imports");
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	neighbor_comes(&red, AFI_IP, SAFI_UNICAST);
+	installing(dest, true);
+	gr_info->select_defer_over = true;
+	bgp_process_gr_deferral_complete(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("until zebra answers", "");
+	usleep(1200000);
+	zebra_hears("when the time is over", "eor/ipv4@3 complete/ipv4@3");
+	installing(dest, false);
+	end();
+
+	red.select_defer_time = 3600;
+	UNSET_FLAG(red.flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+	bgp_dest_unlock_node(dest);
+}
+
+static void a_view(void)
+{
+	begin("zebra has no table of a view");
+	red.inst_type = BGP_INSTANCE_TYPE_VIEW;
+	wait_opens(&red, AFI_IP, SAFI_UNICAST);
+	ends(&red, AFI_IP, SAFI_UNICAST);
+	zebra_hears("at the end", "");
+	due("a word is owed to zebra",
+	    red.gr_info[AFI_IP][SAFI_UNICAST].zebra_word.state != BGP_GR_WORD_NONE, false);
+	red.inst_type = BGP_INSTANCE_TYPE_VRF;
+	end();
+}
+
 static void an_instance_ends(void)
 {
 	begin("an instance that ends owes nothing");
@@ -813,6 +920,8 @@ int main(void)
 	behind_the_sources();
 	behind_the_routes();
 	what_a_neighbor_hears();
+	behind_the_installation();
+	a_view();
 	an_instance_ends();
 
 	begin("");
