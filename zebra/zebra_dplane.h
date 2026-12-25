@@ -230,6 +230,9 @@ enum dplane_op_e {
 	/* EVPN-MH FDB (L2) nexthop update */
 	DPLANE_OP_NH_FDB_INSTALL,
 	DPLANE_OP_NH_FDB_DELETE,
+
+	/* the VLANs of up to DPLANE_PORT_VLAN_PORTS bridge ports, each read twice */
+	DPLANE_OP_PORT_VLAN_READ,
 };
 
 /* Operational status of Bridge Ports */
@@ -1339,6 +1342,70 @@ enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns, bool startup
  * DPLANE_OP_TC_FILTER_READ with its status.
  */
 enum zebra_dplane_result dplane_tc_filter_read(ifindex_t ifindex);
+
+/* The most ports of one dplane_port_vlan_read(), and how often each is read. */
+#define DPLANE_PORT_VLAN_PORTS 32
+#define DPLANE_PORT_VLAN_READS 2
+
+/* A bridge port to read, with its asker's numbers of what the index is now. */
+struct dplane_port_vlan_ask {
+	ifindex_t ifindex;
+	int64_t incarnation;
+	int64_t attachment;
+};
+
+/* One read of a port's VLANs, one request to the kernel. */
+struct dplane_port_vlan_dump {
+	bool asked;
+	/* asked: 0 if the read has its end mark and no error, else a negative errno */
+	int err;
+	/*
+	 * asked: the kernel's whole answer came, or an error it reported. An err
+	 * is the kernel's then. Else the read broke off or a part of it was cut,
+	 * and its err is the socket's, -EIO or -EMSGSIZE.
+	 */
+	bool answered;
+	/*
+	 * The kernel's netlink messages, one after the other, each padded to
+	 * NLMSG_ALIGN(). None from a read with an error. Nobody looked at them.
+	 */
+	char *msgs;
+	size_t len;
+	size_t size;
+};
+
+/*
+ * The answer about a port. reads[0] not asked: the port was not reached.
+ * The second read is the request right behind the first, and is asked only
+ * if the first has no error.
+ */
+struct dplane_port_vlan {
+	struct dplane_port_vlan_ask ask;
+	/* reached: when the first read began, monotime() */
+	struct timeval began;
+	struct dplane_port_vlan_dump reads[DPLANE_PORT_VLAN_READS];
+};
+
+/*
+ * Read the VLANs of 1 to DPLANE_PORT_VLAN_PORTS bridge ports, in this
+ * order. The first port is always read, no other is started once the
+ * reading took 3 ms. A read that fails is not repeated. The answer is the
+ * context itself, DPLANE_OP_PORT_VLAN_READ, which goes from the kernel
+ * provider straight to zebra. One that a provider before the kernel kept
+ * from it or failed comes back too, on the way of any other context, with
+ * no port reached. Its status says nothing: each read has its own error.
+ */
+enum zebra_dplane_result dplane_port_vlan_read(const struct dplane_port_vlan_ask *asks,
+					       unsigned int count);
+/* The ports of the context, count of them. Their messages go with it. */
+struct dplane_port_vlan *dplane_ctx_get_port_vlans(struct zebra_dplane_ctx *ctx,
+						   unsigned int *count);
+/* How long the reads took, without the time the context waited in a queue. */
+int64_t dplane_ctx_get_port_vlan_read_usec(const struct zebra_dplane_ctx *ctx);
+void dplane_ctx_set_port_vlan_read_usec(struct zebra_dplane_ctx *ctx, int64_t usec);
+struct nlmsghdr;
+/* Copy a message of the kernel into a read. */
+void dplane_port_vlan_dump_add(struct dplane_port_vlan_dump *dump, const struct nlmsghdr *h);
 
 /* Forward ref of zebra_pbr_rule */
 struct zebra_pbr_rule;

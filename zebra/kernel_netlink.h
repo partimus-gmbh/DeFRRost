@@ -64,6 +64,7 @@ struct netlink_read {
 	uint32_t seq;		    /* stamped on the request, carried by its reply */
 	enum netlink_expect expect; /* what the request gets back */
 	bool done;		    /* the reply's last message came */
+	bool answered;		    /* it came whole or as an error: the kernel's word */
 	bool truncated;		    /* a datagram was cut */
 	int status;		    /* the first error a message reported */
 	int sock_err;		    /* the errno of its send or receive that failed */
@@ -79,6 +80,10 @@ static inline void netlink_read_msg(struct netlink_read *rd, const struct nlmsgh
 	if (h->nlmsg_type == NLMSG_DONE ||
 	    (rd->expect != NETLINK_EXPECT_TABLE && !(h->nlmsg_flags & NLM_F_MULTI)))
 		rd->done = true;
+	if (err || (rd->done && !rd->truncated) ||
+	    (h->nlmsg_type == NLMSG_ERROR && h->nlmsg_len >= NLMSG_LENGTH(sizeof(struct nlmsgerr)) &&
+	     ((const struct nlmsgerr *)NLMSG_DATA(h))->error))
+		rd->answered = true;
 }
 
 /*
@@ -216,6 +221,13 @@ struct netlink_table {
 	netlink_parse_filter_t filter;
 	void *filter_arg;
 	bool startup;
+	/*
+	 * Read once, with the one number seq: the owner decides on a read that
+	 * failed, and tells of it
+	 */
+	bool once;
+	/* set if not NULL: whether the last read's result is the kernel's (netlink_read) */
+	bool *answered;
 };
 
 /*
@@ -224,7 +236,8 @@ struct netlink_table {
  * read that missed part of the table (the kernel interrupted the dump, a
  * datagram was cut, the reply never ended, the request or a datagram was
  * lost) is dropped whole and the table is read again, NETLINK_TABLE_TRIES
- * times at most. A filter that fails on an entry does not fail the read.
+ * times at most, or not at all (once). A filter that fails on an entry does
+ * not fail the read.
  *
  * 0: the table was read. A negative errno: no entry went to the filter.
  * It is the error of the last read, the kernel's or the socket's own
