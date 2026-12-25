@@ -45,9 +45,9 @@ class Configured:
         self.tgen = tgen
         self.settings = {}
 
-    def start(self):
-        "Both leaves have the segment without a mode, leaf1 is the forwarder."
-        self.settings = {name: {} for name in BOTH}
+    def start(self, **settings):
+        "Both leaves have the segment, without settings all-active with leaf1 as forwarder."
+        self.settings = {name: dict(settings) for name in BOTH}
         for name in BOTH:
             self.write(name)
         for name, other in (BOTH, BOTH[::-1]):
