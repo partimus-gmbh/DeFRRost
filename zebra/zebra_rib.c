@@ -3078,6 +3078,38 @@ static void rib_table_route_enters(struct route_table *table, vrf_id_t vrf_id)
 	info->has_routes = true;
 }
 
+/* Whether the entry goes by next hop nh too */
+static bool route_goes_by(const struct route_entry *re, const struct nexthop *nh)
+{
+	const struct nexthop *own;
+
+	for (ALL_NEXTHOPS(re->nhe->nhg, own))
+		if (nexthop_same_no_labels(own, nh))
+			return true;
+	return false;
+}
+
+/*
+ * The kernel tells a route of bgpd again, and re takes the place of replaced.
+ * The kernel knows of no gateway: the word on that is the one of the entry with
+ * these next hops. Another one can have come while the echo was on its way,
+ * then nobody knows it, until that one is in the kernel.
+ */
+static void route_echo_takes_source(struct route_entry *re, const struct route_entry *replaced)
+{
+	const struct nexthop *nh;
+
+	SET_FLAG(re->flags, CHECK_FLAG(replaced->flags, ZEBRA_FLAG_GATEWAY_SOURCE));
+	SET_FLAG(re->status, CHECK_FLAG(replaced->status, ROUTE_ENTRY_SOURCE_UNKNOWN));
+	if (re->nhe == replaced->nhe || re->nhe->id == replaced->nhe_installed_id)
+		return;
+	for (ALL_NEXTHOPS(re->nhe->nhg, nh))
+		if (!CHECK_FLAG(nh->flags, NEXTHOP_FLAG_RECURSIVE) && !route_goes_by(replaced, nh)) {
+			SET_FLAG(re->status, ROUTE_ENTRY_SOURCE_UNKNOWN);
+			return;
+		}
+}
+
 static void process_subq_early_route_add(struct zebra_early_route *ere)
 {
 	struct route_entry *re = ere->re;
@@ -3220,6 +3252,8 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 		}
 	}
 
+	if (same && re->type == ZEBRA_ROUTE_BGP && re->session == RIB_SESSION_KERNEL)
+		route_echo_takes_source(re, same);
 	if (same)
 		re->session = rib_session_in_place_of(re->session, same->session);
 

@@ -1579,6 +1579,7 @@ extern enum zclient_send_status zclient_send_rnh_id(struct zclient *zclient, int
 extern void zapi_rnh_encode(struct stream *s, int command, const struct prefix *p, safi_t safi,
 			    bool connected, bool resolve_via_default, vrf_id_t vrf_id, uint64_t id);
 extern void zapi_nht_answer_header_encode(struct stream *s, const struct zapi_nht_answer *answer);
+extern const char *zapi_nht_source_str(enum zapi_nht_source source);
 extern bool zapi_nexthop_update_decode(struct stream *s, struct prefix *match,
 				       struct zapi_route *nhr, struct zapi_nht_answer *answer);
 int zapi_nexthop_encode(struct stream *s, const struct zapi_nexthop *api_nh,

@@ -888,6 +888,8 @@ int zebra_add_import_table_entry(struct zebra_vrf *zvrf, safi_t safi, struct rou
 	import_flags = re->flags;
 	UNSET_FLAG(import_flags, ZEBRA_FLAG_SELECTED);
 	UNSET_FLAG(import_flags, ZEBRA_FLAG_RR_USE_DISTANCE);
+	/* the owner said it of the route in its own VRF */
+	UNSET_FLAG(import_flags, ZEBRA_FLAG_GATEWAY_SOURCE);
 
 	newre = zebra_rib_route_entry_new(0, ZEBRA_ROUTE_TABLE, re->table, import_flags,
 					  re->nhe_id, zvrf->table_id, re->metric, re->mtu,

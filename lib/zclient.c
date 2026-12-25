@@ -2897,6 +2897,19 @@ const char *zapi_nexthop2str(const struct zapi_nexthop *znh, char *buf,
 }
 
 /* The answer's header, the same for every producer */
+const char *zapi_nht_source_str(enum zapi_nht_source source)
+{
+	switch (source) {
+	case ZAPI_NHT_SOURCE_NO:
+		return "no";
+	case ZAPI_NHT_SOURCE_YES:
+		return "yes";
+	case ZAPI_NHT_SOURCE_UNKNOWN:
+		return "unknown";
+	}
+	return "invalid";
+}
+
 void zapi_nht_answer_header_encode(struct stream *s, const struct zapi_nht_answer *answer)
 {
 	stream_putc(s, answer->flags & (ZAPI_NHT_CONNECTED | ZAPI_NHT_RESOLVE_VIA_DEFAULT));

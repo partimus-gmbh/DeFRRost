@@ -1460,6 +1460,8 @@ static void copy_state(struct rnh *rnh, const struct route_entry *re,
 	state->metric = re->metric;
 	state->vrf_id = re->vrf_id;
 	state->status = re->status;
+	state->session = re->session;
+	state->flags = CHECK_FLAG(re->flags, ZEBRA_FLAG_GATEWAY_SOURCE);
 
 	state->nhe = zebra_nhe_copy(re->nhe, 0);
 	if (re->nhe->kept) {
@@ -1567,6 +1569,9 @@ static bool compare_state(struct route_entry *r1,
 	if (r1->metric != r2->metric)
 		return true;
 
+	if (zebra_rnh_source(r1) != zebra_rnh_source(r2))
+		return true;
+
 	if (!compare_valid_nexthops(r1, r2))
 		return true;
 
@@ -1582,6 +1587,10 @@ void zebra_rnh_answer_header(struct stream *s, const struct rnh *rnh,
 		.id = rnh->id,
 		.producer = producer,
 		.change = rnh->change,
+		/* a policy is no route of the tenant */
+		.source = rnh->state && producer != ZAPI_NHT_PRODUCER_POLICY_UP
+				  ? zebra_rnh_source(rnh->state)
+				  : ZAPI_NHT_SOURCE_NO,
 	};
 
 	zapi_nht_answer_header_encode(s, &answer);
@@ -1846,6 +1855,10 @@ static void print_rnh(struct route_node *rn, struct vty *vty, json_object *json)
 						       zebra_route_string(rnh->state->type));
 				json_object_string_addf(json_resolution, "prefix", "%pFX",
 							&rnh->resolved_route);
+				if (zebra_rnh_source(rnh->state) != ZAPI_NHT_SOURCE_NO)
+					json_object_string_add(json_resolution, "gatewaySource",
+							       zapi_nht_source_str(zebra_rnh_source(
+								       rnh->state)));
 			} else {
 				if (!first_resolution)
 					vty_out(vty, "\n");
