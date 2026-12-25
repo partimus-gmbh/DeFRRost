@@ -52,7 +52,7 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-/* every filter zebra can write, with a VTEP of each family per index */
+/* every filter zebra can write but the accepts, with a VTEP of each family per index */
 static struct zebra_tc_own *all;
 
 static struct ipaddr vtep(bool v6, uint8_t i)
@@ -69,8 +69,15 @@ static struct ipaddr vtep(bool v6, uint8_t i)
 
 static void make_all(void)
 {
-	static const enum zebra_tc_row plain[] = { ZEBRA_TC_ROW_MARKER, ZEBRA_TC_ROW_JUMP,
-						   ZEBRA_TC_ROW_NON_DF_DROP, ZEBRA_TC_ROW_CLEAR };
+	static const enum zebra_tc_row plain[] = {
+		ZEBRA_TC_ROW_MARKER,
+		ZEBRA_TC_ROW_JUMP,
+		ZEBRA_TC_ROW_NON_DF_DROP,
+		ZEBRA_TC_ROW_CLEAR,
+		ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP,
+		ZEBRA_TC_ROW_TAGGED_DROP,
+		ZEBRA_TC_ROW_ALL_DROP,
+	};
 	struct zebra_tc_own own;
 
 	for (size_t i = 0; i < array_size(plain); i++)
@@ -104,7 +111,7 @@ static enum zebra_tc_row row_at(struct zebra_tc_key key, enum zebra_tc_kind kind
 
 static void test_table(void)
 {
-	bool ok = darr_len(all) == 5 + 3 * ZEBRA_TC_INDEX_MAX;
+	bool ok = darr_len(all) == 10 + 3 * ZEBRA_TC_INDEX_MAX;
 	struct ipaddr v4 = vtep(false, 1), none = {};
 	enum tc_filter_parent hook;
 	struct zebra_tc_row_id id;
@@ -184,8 +191,12 @@ static void test_table(void)
 			k.parent = at;
 			one = zebra_tc_row_of(&k, f->kind, true, &hook);
 			ok &= one.row == id.row && one.index == id.index;
-			/* the clear has a row at each hook, one place holds one */
-			ok &= hook == (id.row == ZEBRA_TC_ROW_CLEAR ? INGRESS : f->key.parent);
+			/* some have a row at each hook, one place holds one */
+			ok &= hook == (id.row == ZEBRA_TC_ROW_CLEAR ||
+						       id.row == ZEBRA_TC_ROW_TAGGED_DROP ||
+						       id.row == ZEBRA_TC_ROW_ALL_DROP
+					       ? INGRESS
+					       : f->key.parent);
 		}
 	}
 	check("table: a plain ingress qdisc holds the rows of both hooks, each told with its own",
@@ -232,7 +243,7 @@ static void test_requests(void)
 			      *(uint32_t *)RTA_DATA(c) == f->key.chain;
 			ok &= t->tcm_ifindex == DEV && t->tcm_handle == f->key.handle &&
 			      t->tcm_handle && t->tcm_info >> 16 == f->key.pref &&
-			      (t->tcm_info & 0xffff) == htons(ETH_P_ALL) &&
+			      (t->tcm_info & 0xffff) == htons(f->key.protocol) &&
 			      t->tcm_parent == (f->key.parent == INGRESS ? 0xfffffff2 : 0xfffffff3);
 			ok &= buf.n.nlmsg_type == (i ? RTM_DELTFILTER : RTM_NEWTFILTER) &&
 			      buf.n.nlmsg_flags ==
@@ -802,6 +813,120 @@ static void heads_and_others(void)
 	check("others: the first 16 are told, the rest counted with those that can mark", ok);
 }
 
+/* the accepts, at each place they have */
+static const struct {
+	enum zebra_tc_row row;
+	enum tc_filter_parent hook;
+	enum zebra_tc_vlan_place place;
+} accepts[] = {
+	{ ZEBRA_TC_ROW_ACCEPT, INGRESS, ZEBRA_TC_VLANS_IN },
+	{ ZEBRA_TC_ROW_ACCEPT, EGRESS, ZEBRA_TC_VLANS_OUT },
+	{ ZEBRA_TC_ROW_OVERLAY_ACCEPT, EGRESS, ZEBRA_TC_VLANS_CHAIN },
+};
+
+/* The VLANs of a, and no other, are in vlans. */
+static bool vlans_are(const struct zebra_tc_vlans *vlans, const vlanid_t *a, size_t n)
+{
+	unsigned int found = 0, in = 0;
+
+	for (unsigned int vid = 0; vid <= VLANID_MAX; vid++)
+		in += zebra_tc_vlans_has(vlans, vid);
+	for (size_t i = 0; i < n; i++)
+		found += zebra_tc_vlans_has(vlans, a[i]);
+	return in == n && found == n;
+}
+
+/* Take a filter into the look that is there. */
+static void look_more(const struct zebra_tc_own *f)
+{
+	rd.hook = f->key.parent;
+	assert(!netlink_tc_look_filter(told(f), 0, &rd));
+}
+
+static void test_vlans(void)
+{
+	static const vlanid_t some[] = { 0, 1, 63, 64, 2047, 4094 };
+	struct zebra_tc_own own, back, other;
+	const struct zebra_tc_vlan_rows *rows;
+	enum tc_filter_parent hook;
+	struct zebra_tc_row_id id;
+	bool ok = true;
+
+	for (size_t a = 0; a < array_size(accepts); a++)
+		for (vlanid_t vid = 0; vid < VLANID_MAX; vid++) {
+			ok &= zebra_tc_own_make_vlan(&own, accepts[a].row, accepts[a].hook, vid);
+			id = zebra_tc_row_of(&own.key, own.kind, false, &hook);
+			ok &= id.row == accepts[a].row && id.vid == vid && !id.index &&
+			      hook == accepts[a].hook &&
+			      zebra_tc_own_make_vlan(&back, id.row, hook, id.vid) &&
+			      !memcmp(&own, &back, sizeof(own));
+			for (uint i = 0; i < 10; i++)
+				ok &= !same_key(&own.key, &all[i].key);
+		}
+	check("vlans: every accept is found again by its key and kind, with its VLAN ID", ok);
+
+	/* a drop is one filter, 4095 is no VLAN ID, and no mark arrives at the port */
+	ok = !zebra_tc_own_make_vlan(&own, ZEBRA_TC_ROW_ACCEPT, INGRESS, VLANID_MAX) &&
+	     !zebra_tc_own_make_vlan(&own, ZEBRA_TC_ROW_TAGGED_DROP, INGRESS, 0) &&
+	     !zebra_tc_own_make_vlan(&own, ZEBRA_TC_ROW_OVERLAY_ACCEPT, INGRESS, 1) &&
+	     !zebra_tc_own_make(&own, ZEBRA_TC_ROW_ACCEPT, INGRESS, 0, NULL) &&
+	     !zebra_tc_own_make(&own, ZEBRA_TC_ROW_ACCEPT, INGRESS, 1, NULL);
+	check("vlans: no accept without a VLAN ID in range and the right hook", ok);
+
+	ok = true;
+	for (size_t a = 0; a < array_size(accepts); a++) {
+		look_begin(ZEBRA_TC_PLACE_CLSACT, DEV);
+		for (size_t i = 0; i < array_size(some); i++) {
+			zebra_tc_own_make_vlan(&own, accepts[a].row, accepts[a].hook, some[i]);
+			look_more(&own);
+		}
+		ok &= !look.error && !darr_len(look.own) && !look.others_count && look.vlans;
+		for (int p = 0; ok && p < ZEBRA_TC_VLANS_PLACES; p++) {
+			bool here = p == (int)accepts[a].place;
+
+			rows = &look.vlans[p];
+			ok = vlans_are(&rows->right, some, here ? array_size(some) : 0) &&
+			     zebra_tc_vlans_none(&rows->other) && !rows->unknown;
+		}
+	}
+	check("vlans: what zebra writes reads back as right, in the set of its place", ok);
+
+	ok = true;
+	for (size_t a = 0; a < array_size(accepts); a++) {
+		zebra_tc_own_make_vlan(&own, accepts[a].row, accepts[a].hook, 64);
+		for (int change = 0; change < 5; change++) {
+			other = own;
+			if (change == 0)
+				other.content.act = ZEBRA_TC_ACT_DROP;
+			else if (change == 1)
+				other.content.vid = 65;
+			else if (change == 2)
+				other.content.vlan_ethtype = ETH_P_8021AD;
+			else if (change == 3) {
+				other.content.act = ZEBRA_TC_ACT_MARK;
+				other.content.mark_mask = ZEBRA_TC_MARK_FIELD;
+			} else
+				other.content.match = ZEBRA_TC_MATCH_ALL;
+			look_begin(ZEBRA_TC_PLACE_CLSACT, DEV);
+			look_more(&other);
+			rows = &look.vlans[accepts[a].place];
+			ok &= vlans_are(&rows->other, &(vlanid_t){ 64 }, 1) &&
+			      zebra_tc_vlans_none(&rows->right);
+			/* told twice, before the right one and behind it */
+			look_more(&own);
+			ok &= zebra_tc_vlans_none(&rows->right);
+			look_begin(ZEBRA_TC_PLACE_CLSACT, DEV);
+			look_more(&own);
+			look_more(&other);
+			rows = &look.vlans[accepts[a].place];
+			ok &= vlans_are(&rows->other, &(vlanid_t){ 64 }, 1) &&
+			      zebra_tc_vlans_none(&rows->right);
+		}
+	}
+	check("vlans: an accept with another content is told apart, also when it is told twice",
+	      ok);
+}
+
 static void test_clients(void)
 {
 	static const uint32_t prefs[] = { 0, 1, 15, 16, 17, 18, 19, 20, 22, 31, 32, 40, 65535 };
@@ -858,6 +983,7 @@ int main(void)
 	test_marks_several();
 	heads_and_others();
 	heads_of_another_group();
+	test_vlans();
 	test_clients();
 	zebra_tc_look_fini(&look);
 	darr_free(all);

@@ -25,6 +25,7 @@ for case in [
     "evidence: a put that is refused stays",
     "evidence: a look that failed keeps it",
     "evidence: a mark at the key of a clear",
+    "evidence: accepts of VLANs",
     "evidence: a drop of an earlier run",
     "evidence: kept in the start",
     "evidence: another device under the number",

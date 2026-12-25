@@ -35,6 +35,10 @@ CASES = [
     "heads: one before its filters is none, one alone is somebody else's filter",
     "others: the first 16 are told, the rest counted with those that can mark",
     "heads: one of another protocol or kind is none of the filter's",
+    "vlans: every accept is found again by its key and kind, with its VLAN ID",
+    "vlans: no accept without a VLAN ID in range and the right hook",
+    "vlans: what zebra writes reads back as right, in the set of its place",
+    "vlans: an accept with another content is told apart, also when it is told twice",
     "clients: an add is refused in the ranges, a delete where it can name a row",
 ]
 

@@ -1196,6 +1196,51 @@ static bool evidence_mark_at_clear(void)
 	       evidence_after(none, array_size(none), everything, false);
 }
 
+/* The accepts of a look are sets: one VLAN there counts as any other filter. */
+static bool evidence_accepts(void)
+{
+	static const struct {
+		enum zebra_tc_row row;
+		enum tc_filter_parent hook;
+	} accepts[] = { { ZEBRA_TC_ROW_ACCEPT, IN },
+			{ ZEBRA_TC_ROW_ACCEPT, OUT },
+			{ ZEBRA_TC_ROW_OVERLAY_ACCEPT, OUT } };
+	struct zevpn_dp_evidence_event listed = { .kind = ZEVPN_DP_EVIDENCE_LISTED,
+						  .ifindex = 5,
+						  .record = 1 };
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(accepts) * 2; i++) {
+		const bool changed = i % 2;
+		struct zebra_tc_look look = { .ifindex = 5, .place = ZEBRA_TC_PLACE_CLSACT };
+		struct zebra_tc_look none = look;
+		struct zevpn_dp_evidence_event looked = listed;
+		const struct zevpn_dp_evidence_dev *dev;
+		struct zevpn_dp_evidence evidence = {};
+		struct zebra_tc_own own;
+
+		zebra_tc_own_make_vlan(&own, accepts[i / 2].row, accepts[i / 2].hook, 4094);
+		if (changed)
+			own.content.act = ZEBRA_TC_ACT_DROP;
+		look_shows(&look, (struct zebra_tc_seen){ .key = own.key,
+							  .kind = own.kind,
+							  .content = own.content });
+		looked.kind = ZEVPN_DP_EVIDENCE_LOOK;
+		looked.look = &look;
+		zevpn_dp_evidence_step(&evidence, &listed);
+		zevpn_dp_evidence_step(&evidence, &looked);
+		dev = zevpn_dp_evidence_find(&evidence, 5);
+		ok &= dev && dev->drop && dev->mark == changed && dev->clear == changed;
+		looked.look = &none;
+		zevpn_dp_evidence_step(&evidence, &looked);
+		dev = zevpn_dp_evidence_find(&evidence, 5);
+		ok &= dev && !dev->drop && !dev->mark && !dev->clear;
+		zebra_tc_look_fini(&look);
+		darr_free(evidence.devs);
+	}
+	return ok;
+}
+
 /* With and without the drop at the first good look, and the same from then on. */
 static bool evidence_old_drop(void)
 {
@@ -3705,6 +3750,7 @@ int main(void)
 	check("evidence: a put that is refused stays", evidence_put_refused());
 	check("evidence: a look that failed keeps it", evidence_failed_look());
 	check("evidence: a mark at the key of a clear", evidence_mark_at_clear());
+	check("evidence: accepts of VLANs", evidence_accepts());
 	check("evidence: a drop of an earlier run", evidence_old_drop());
 	check("evidence: kept in the start", evidence_kept_in_start());
 	check("evidence: another device under the number", evidence_another_device());
