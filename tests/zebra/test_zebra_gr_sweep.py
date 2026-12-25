@@ -107,6 +107,8 @@ CASES = [
     "zebra ends in a restart: no client that is away is left",
     "zebra ends in a restart: no record and no sweep is left",
     "zebra ends in a restart: the routes are left to the next zebra",
+    "zebra ends: the routes of its clients go",
+    "zebra ends and retains a VRF: the routes of its clients stay",
 ]
 
 for case in CASES:

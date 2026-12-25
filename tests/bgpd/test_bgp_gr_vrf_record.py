@@ -21,6 +21,8 @@ for case in [
     "a tenant that follows the EVPN instance has a record",
     "it keeps it at the end of the load",
     "and at the next connection",
+    "the record stays while a load runs",
+    "it goes when the time of the load is over",
 ]:
     TestBgpGrVrfRecord.okfail(case)
 

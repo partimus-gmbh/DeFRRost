@@ -49,9 +49,14 @@ enum zebra_gr_event {
 	ZEBRA_GR_ENABLED,
 	/* the client gives graceful restart up in the VRF */
 	ZEBRA_GR_DISABLED,
-	/* the session that has the record ends, the next one takes the record over */
+	/*
+	 * The session that has the record ends, the next one takes the record over.
+	 * It can have given graceful restart up in the VRF before that: then nothing
+	 * is kept for it.
+	 */
 	ZEBRA_GR_SESSION_ENDS,
 	ZEBRA_GR_SESSION_BACK,
+	ZEBRA_GR_SESSION_BACK_WITHOUT,
 	/* the stale time is over, zebra's queue comes to the end of it */
 	ZEBRA_GR_TIME_OVER,
 	ZEBRA_GR_END_DUE,

@@ -2399,6 +2399,34 @@ static void zebra_ends(void)
 	check("zebra ends in a restart: the routes are left to the next zebra", left);
 }
 
+/*
+ * zebra ends and leaves the routes of the VRF in the kernel, or not. The daemon's
+ * sessions are closed by that, the main one and one beside it: their ends take
+ * nothing that zebra leaves.
+ */
+static void zebra_ends_with_a_vrf_retained(void)
+{
+	bool ok[2] = { true, true };
+
+	for (unsigned int i = 0; i < 4; i++) {
+		const bool retained = i % 2, beside = i / 2;
+		const uint8_t route = 210 + i;
+		struct zserv *client = &sessions[nsessions++];
+
+		says_hello_as(client, ZEBRA_ROUTE_SHARP, 0, beside, beside);
+		sends(client, route);
+		atomic_store_explicit(&zrouter.in_shutdown, true, memory_order_relaxed);
+		if (retained)
+			SET_FLAG(zvrf_default.flags, ZEBRA_VRF_RETAIN);
+		session_closes(client);
+		ok[retained] = present(route) == retained && ok[retained];
+		UNSET_FLAG(zvrf_default.flags, ZEBRA_VRF_RETAIN);
+		atomic_store_explicit(&zrouter.in_shutdown, false, memory_order_relaxed);
+	}
+	check("zebra ends: the routes of its clients go", ok[false]);
+	check("zebra ends and retains a VRF: the routes of its clients stay", ok[true]);
+}
+
 static void default_vrf(void)
 {
 	struct vrf *def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
@@ -2449,6 +2477,7 @@ int main(int argc, char **argv)
 	routes_by_their_vrf();
 	every_order_with_a_late_queue();
 	in_a_process(zebra_ends);
+	in_a_process(zebra_ends_with_a_vrf_retained);
 
 	printf("end.\n");
 	return failed;

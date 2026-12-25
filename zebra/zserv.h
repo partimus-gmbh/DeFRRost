@@ -75,6 +75,7 @@ struct client_gr_info {
 PREDECL_LIST(zserv_client_list);
 PREDECL_LIST(zserv_stale_client_list);
 PREDECL_DLIST(zserv_waiting_list);
+PREDECL_RBTREE_UNIQ(zebra_gr_given_up);
 
 /* Client structure. */
 struct zserv {
@@ -293,6 +294,12 @@ struct zserv {
 	 * each instance
 	 */
 	TAILQ_HEAD(info_list, client_gr_info) gr_info_queue;
+	/*
+	 * The VRFs in which the session gave graceful restart up and did not ask
+	 * for it since, with a record there or without. The record of an older
+	 * session, whose end zebra sees later, does not stay there.
+	 */
+	struct zebra_gr_given_up_head gr_given_up;
 };
 
 /* Declare the list operations */
@@ -511,6 +518,8 @@ FRR_NORETURN void zebra_finalize(struct event *event);
  * Graceful restart functions.
  */
 extern void zebra_gr_client_final_shutdown(struct zserv *client);
+/* The object goes: what the session gave up is forgotten. */
+extern void zebra_gr_given_up_free(struct zserv *client);
 extern bool zebra_gr_client_disconnect(struct zserv *client);
 /*
  * The session ends: the routes that the sessions said go, but for those that a
