@@ -151,8 +151,6 @@ struct zfdb_do {
 	bool send;
 	/* no result of this number is waited for any more, 0 for none */
 	uint32_t forget;
-	/* the same, and its device has ended: the kernel is not to get it any more */
-	uint32_t withdraw;
 	/* the answer was that of the operation that is out */
 	bool answered;
 };
@@ -222,7 +220,6 @@ struct zfdb_calls {
 	int64_t (*now)(void *arg);
 	bool (*device_lives)(void *arg, ifindex_t ifindex, int64_t incarnation);
 	void (*forget)(void *arg, uint32_t request);
-	void (*withdraw)(void *arg, uint32_t request);
 	/* something is due: call zfdb_turns_look(), nothing is sent in here */
 	void (*wake)(void *arg);
 	/*

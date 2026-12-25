@@ -255,11 +255,6 @@ static void call_forget(void *arg, uint32_t request)
 	zevpn_req_forget(rows.req_class, request);
 }
 
-static void call_withdraw(void *arg, uint32_t request)
-{
-	zevpn_req_withdraw(rows.req_class, request);
-}
-
 static void take_turn(struct event *event)
 {
 	zfdb_br_round(true);
@@ -294,7 +289,6 @@ static const struct zneigh_calls calls = {
 	.now = call_now,
 	.device_lives = call_device_lives,
 	.forget = call_forget,
-	.withdraw = call_withdraw,
 	.wake = zfdb_rows_look,
 	.wake_at = call_wake_at,
 	.facts = call_facts,

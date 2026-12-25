@@ -411,14 +411,11 @@ extern uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key,
 /* Where the request id for a row is on its way. One for a filter is always in the queue */
 extern struct zreq_look zevpn_req_look(uint8_t cls, uint32_t id);
 
-/* The requester lost interest in id: its result is counted and dropped */
-extern void zevpn_req_forget(uint8_t cls, uint32_t id);
 /*
- * The same, and the device of the row that it is for has ended. The request
- * names it by an index that another device can have: while it is in the queue
- * the dataplane ends it there, and the kernel never has it.
+ * The requester lost interest in id: its result is counted and dropped. The
+ * kernel gets the request all the same, unless the device of its row ends first.
  */
-extern void zevpn_req_withdraw(uint8_t cls, uint32_t id);
+extern void zevpn_req_forget(uint8_t cls, uint32_t id);
 
 /*
  * The result loop's routing point: true when ctx carries a class, which

@@ -552,7 +552,6 @@ static const struct zfdb_br_calls calls = {
 	.device_lives = call_lives,
 	.holds = call_holds,
 	.forget = call_forget,
-	.withdraw = call_forget,
 	.wake = call_wake,
 	.wake_at = call_wake_at,
 	.wish = call_wish,

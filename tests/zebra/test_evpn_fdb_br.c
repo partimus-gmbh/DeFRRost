@@ -1392,7 +1392,7 @@ static void step(struct world *w, int key, struct zfdb_br_event *ev)
 		obj->service = service;
 	if (todo.read && fault == FAULT_READ_THAT_IS_ASKED_IS_ENDED)
 		obj->service = service;
-	if (todo.forget || todo.withdraw)
+	if (todo.forget)
 		forget(w, key);
 
 	if (todo.send) {
@@ -3134,7 +3134,6 @@ static const struct zfdb_br_calls tab_calls = {
 	.now = tab_call_now,
 	.device_lives = tab_call_lives,
 	.forget = tab_call_forget,
-	.withdraw = tab_call_forget,
 	.wake = tab_call_wake,
 	.wake_at = tab_call_wake_at,
 	.holds = tab_call_holds,

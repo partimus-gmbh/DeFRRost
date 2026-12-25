@@ -1343,7 +1343,6 @@ static const struct zfdb_dev_calls bench_calls = {
 	.wish = bench_wish,
 	.send = bench_send,
 	.forget = bench_forget,
-	.withdraw = bench_forget,
 	.wake = bench_wake,
 	.wake_at = bench_wake_at,
 	.refused = bench_refused,
