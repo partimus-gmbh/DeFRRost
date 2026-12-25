@@ -544,6 +544,14 @@ int zebra_rib_queue_evpn_route_del(vni_t l3vni, uint64_t incarnation, const stru
 				   const struct prefix *host_prefix, const struct zserv *client);
 
 /*
+ * What the next hops that name the L3 instance of tenant leave by can be
+ * another one now: the routes are looked at once zebra has what waits already
+ * (work: EVPN_LOOK_*). tenant is a number, a VRF that is gone has one too. A
+ * caller says that something changed and not what is to come of it.
+ */
+extern void zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work);
+
+/*
  * bgpd's own hold on the next hop vtep_ip of a tenant ended. Behind the words
  * that wait already zebra looks at it once (zebra_vxlan_evpn_leaf_look()).
  */

@@ -493,16 +493,6 @@ extern void zebra_nhg_mark_keep(void);
 struct route_entry; /* Forward ref to avoid circular includes */
 extern void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vrf_id_t vrf_id);
 
-/*
- * An SVD-backed L3VNI came up or went down, which offers its single VXLAN
- * device to downstream VNI nexthops or takes it back, or it holds another
- * source (zevpn_ep_look()), the tunnel source of the nexthops that leave
- * through the device it lends: downstream VNI nexthops choose their device
- * and tunnel source again. A device that comes, goes
- * or changes its state does so through the L3VNIs it carries.
- */
-extern void zebra_nhg_svd_changed(const struct interface *ifp);
-
 struct zebra_sr_policy;
 
 /*

@@ -37,6 +37,7 @@
 #include "zebra/redistribute.h"
 #include "zebra/connected.h"
 #include "zebra/zebra_errors.h"
+#include "zebra/zebra_evpn_way.h"
 #include "lib_errors.h"
 
 static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
@@ -131,6 +132,9 @@ static int zebra_vrf_number_over(struct vrf *vrf)
 	struct number_told key = { .vrf_id = vrf->vrf_id };
 	struct number_told *told = numbers_told_find(&numbers_told, &key);
 
+	/* a next hop can name a VRF without an L3VNI, whose end is no event of EVPN */
+	zebra_rib_queue_evpn_look(vrf->vrf_id, EVPN_LOOK_TENANT);
+
 	if (!told || told->vrf != vrf)
 		return 0;
 
@@ -219,6 +223,7 @@ static int zebra_vrf_enable(struct vrf *vrf)
 
 	/* EVPN's VRF, an L3VNI that frr-services declares for the VRF's name */
 	zebra_evpn_vrf_changed(vrf);
+	zebra_rib_queue_evpn_look(vrf->vrf_id, EVPN_LOOK_TENANT);
 
 	return 0;
 }

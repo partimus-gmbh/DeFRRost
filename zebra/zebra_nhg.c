@@ -2326,20 +2326,6 @@ static bool nexthop_evpn_label_vni(const struct nexthop *nexthop, vni_t *vni)
 	return *vni != 0;
 }
 
-void zebra_nhg_svd_changed(const struct interface *ifp)
-{
-	if (IS_ZEBRA_DEBUG_NHG)
-		zlog_debug("%s: single VXLAN device %s or its L3VNIs changed, BGP routes resolve again",
-			   __func__, ifp->name);
-
-	/*
-	 * Downstream VNI nexthops come from bgpd alone. A route re-resolves
-	 * on a copy of its group and takes the group its nexthops resolve to
-	 * now (nexthop_active_update()), so no group keeps state for this.
-	 */
-	rib_update(RIB_UPDATE_OTHER, ZEBRA_ROUTE_BGP);
-}
-
 /* zl3vni if it lends a device to a downstream VNI: it is up on a single VXLAN device. Else NULL. */
 static const struct zebra_l3vni *l3vni_lends(const struct zebra_l3vni *zl3vni)
 {

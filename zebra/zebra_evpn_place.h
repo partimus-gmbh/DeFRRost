@@ -216,7 +216,6 @@ struct zevpn_l3_moves {
 	/* being up */
 	bool hold;	/* references on the neighbor of the single device */
 	bool neighbors; /* the neighbors of the single device are written */
-	bool offer;	/* routes of a downstream VNI look at the device again */
 };
 
 extern struct zevpn_l3_moves zevpn_l3_moves(const struct zevpn_stand *held,

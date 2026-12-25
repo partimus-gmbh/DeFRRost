@@ -27,6 +27,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_evpn_vxlan.h"
+#include "zebra/zebra_evpn_way.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
@@ -384,6 +385,28 @@ static void stand_log(const struct zebra_l3vni *zl3vni)
 		 b->mac_vlan_if ? b->mac_vlan_if->name : "NIL");
 }
 
+void zevpn_l3_offer(struct zebra_l3vni *zl3vni, vrf_id_t tenant)
+{
+	const struct interface *vxlan = zl3vni->binding->vxlan_if;
+	const struct evpn_way_offer now = {
+		.up = zl3vni_oper_up(zl3vni),
+		.svi = zl3vni->held.place.svi,
+		.device = zl3vni->held.place.vxlan,
+		.device_vrf = vxlan ? vxlan->vrf->vrf_id : VRF_UNKNOWN,
+		.source = zl3vni->pair.source,
+		.single = zl3vni->held.single,
+	};
+	unsigned int work;
+
+	/* it lost its tenant: whoever took it away knows whose routes these are */
+	if (tenant == VRF_UNKNOWN)
+		return;
+	work = evpn_way_offer_asks(&zl3vni->offered, &now);
+	zl3vni->offered = now;
+	if (work)
+		zebra_rib_queue_evpn_look(tenant, work);
+}
+
 void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 {
 	const struct zevpn_binding *b = zl3vni->binding;
@@ -429,8 +452,7 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 	if (moves.hold || moves.neighbors)
 		zl3vni_svd_hold(zl3vni, moves.neighbors);
 	zl3vni_tell(zl3vni, asked);
-	if (moves.offer && (devs.vxlan || before))
-		zebra_nhg_svd_changed(devs.vxlan ? devs.vxlan : before);
+	zevpn_l3_offer(zl3vni, zl3vni->vrf_id);
 }
 
 void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
@@ -439,7 +461,6 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 	struct zevpn_stand *held = &zl3vni->held;
 	struct zevpn_place *place = &held->place;
 	struct zevpn_devices left = {};
-	bool up = place->word == ZEVPN_PLACE_UP;
 
 	if (b->vxlan_if != ifp && b->bridge_if != ifp && b->svi_if != ifp) {
 		/* the MAC-VLAN alone, no row is on it */
@@ -456,8 +477,6 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 
 	rows_kick(b);
 	hops_kick(b);
-	if (up && held->single)
-		zebra_nhg_svd_changed(b->vxlan_if);
 	/* it loses its place, so the next look finds nothing to give back */
 	zl3vni_svd_release(zl3vni);
 	if (b->vxlan_if == ifp) {
@@ -472,6 +491,7 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 		};
 	}
 	zevpn_bind(b, &left, false);
+	zevpn_l3_offer(zl3vni, zl3vni->vrf_id);
 }
 
 /* ---- the set ---- */
@@ -492,12 +512,14 @@ static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_acti
 	item->elem.selection = act->selection;
 	zl3vni->vrf_id = vrf->vrf_id;
 	zvrf->l3vni = zl3vni->vni;
+	zebra_rib_queue_evpn_look(zl3vni->vrf_id, EVPN_LOOK_TENANT);
 }
 
 static void zevpn_l3_loss(struct zevpn_l3_item *item)
 {
 	struct zebra_l3vni *zl3vni = item->zl3vni;
 	struct zebra_vrf *zvrf = item->vrf->info;
+	vrf_id_t had = zl3vni->vrf_id;
 
 	/* bgpd hears of the end before anything goes that it counts on */
 	zl3vni_withdraw(zl3vni);
@@ -512,6 +534,9 @@ static void zevpn_l3_loss(struct zevpn_l3_item *item)
 	item->elem.selection = (struct zevpn_vrf_ref){};
 	/* every loss is told in front of every gain: bgpd takes an L3VNI for one VRF alone */
 	zevpn_l3_look(zl3vni, false);
+	/* next hops that name no L3VNI have a way out in a VRF without one, if it was up or not */
+	zevpn_l3_offer(zl3vni, had);
+	zebra_rib_queue_evpn_look(had, EVPN_LOOK_TENANT);
 }
 
 static void zevpn_l3_make(const struct zevpn_l3_action *act)
