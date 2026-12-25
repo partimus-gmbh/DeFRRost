@@ -55,6 +55,7 @@
 #include <stdint.h>
 
 #include "vrf.h"
+#include "zapi_evpn.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -75,11 +76,8 @@ struct zevpn_full_waiter {
 
 /* A replay request (any scope), kept until zebra has read its configuration. */
 struct zevpn_full_req {
-	uint8_t scope;
-	uint32_t vni;
-	char vrf[VRF_NAMSIZ];
-	/* the request's id, echoed in its DONE */
-	uint32_t id;
+	/* what is asked and its id, echoed in its DONE */
+	struct zapi_evpn_replay request;
 	/* zevpn_book_stamp() when zebra received it */
 	uint32_t stamp;
 	/* the session that sent it */
@@ -88,12 +86,7 @@ struct zevpn_full_req {
 
 /* An EVPN_REPLAY_DONE to send once the advertisement engine is idle. */
 struct zevpn_full_done {
-	bool complete;
-	uint8_t scope;
-	uint32_t vni;
-	/* false: EVPN is off, the request is parked */
-	bool ready;
-	uint32_t id;
+	struct zapi_evpn_replay_done done;
 	/*
 	 * The EVPN VRF the answer is about, sent as the message's VRF: the
 	 * VRF the read that answers it read, else the EVPN VRF when zebra

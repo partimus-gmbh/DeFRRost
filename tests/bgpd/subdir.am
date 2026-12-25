@@ -1564,6 +1564,7 @@ tests_bgpd_test_bgp_commit_hold_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_vrf_install_routes \
 	-Wl,--wrap=bgp_evpn_vrf_rt2_receive_apply \
 	-Wl,--wrap=bgp_evpn_handle_router_id_update \
+	-Wl,--wrap=bgp_model_evpn_ipvrf_has_subnet \
 	-Wl,--wrap=evpn_bd_lookup \
 	-Wl,--wrap=bgp_evpn_export_type5_route \
 	-Wl,--wrap=bgp_evpn_advertise_type5_route \
@@ -2236,6 +2237,32 @@ tests_bgpd_test_bgp_evpn_link_bind_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_link_bind_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_link_bind_SOURCES = tests/bgpd/test_bgp_evpn_link_bind.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_link_bind.py
+
+# what zebra tells of the EVPN instances, in every order of both daemons
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_names
+endif
+tests_bgpd_test_bgp_evpn_names_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_names_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_names_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_names_SOURCES = tests/bgpd/test_bgp_evpn_names.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_names.py
+
+# what bgpd tells zebra of an EVPN instance, in every order of both daemons
+if BGPD
+if ZEBRA
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_told
+endif
+endif
+tests_bgpd_test_bgp_evpn_told_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_told_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_told_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_told_SOURCES = \
+	tests/bgpd/test_bgp_evpn_told.c \
+	zebra/zebra_bd_tenant.c \
+	zebra/zebra_evpn_inst.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_told.py
 
 # a model bridge domain's binding through zebra's messages
 if BGPD

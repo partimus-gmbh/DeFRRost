@@ -12,6 +12,7 @@
 #include "memory.h"
 #include "prefix.h"
 #include "vlan.h"
+#include "zapi_evpn.h"
 #include "json.h"
 #include "printfrr.h"
 
@@ -1076,10 +1077,10 @@ void zebra_evpn_print_mac_hash_detail(struct hash_bucket *bucket, void *ctxt)
 /*
  * Inform BGP about local MACIP.
  */
-int zebra_evpn_macip_send_msg_to_client(vni_t vni, const struct ethaddr *macaddr,
-					const struct ipaddr *ip, uint8_t flags, uint8_t arp_nd,
-					uint32_t seq, int state, struct zebra_evpn_es *es,
-					uint16_t cmd)
+int zebra_evpn_macip_send_msg_to_client(const struct zebra_evpn *zevpn,
+					const struct ethaddr *macaddr, const struct ipaddr *ip,
+					uint8_t flags, uint8_t arp_nd, uint32_t seq, int state,
+					struct zebra_evpn_es *es, uint16_t cmd)
 {
 	int ipa_len;
 	struct zserv *client = NULL;
@@ -1092,13 +1093,13 @@ int zebra_evpn_macip_send_msg_to_client(vni_t vni, const struct ethaddr *macaddr
 		return 0;
 
 	/* The bridge domain advertises no MAC/IP routes, see zebra_evpn_adv. */
-	if (cmd == ZEBRA_MACIP_ADD && !zsvc_vni_mac_ip_advertise(vni))
+	if (cmd == ZEBRA_MACIP_ADD && !zsvc_vni_mac_ip_advertise(zevpn->vni))
 		return 0;
 
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 
 	zclient_create_header(s, cmd, zebra_vrf_get_evpn_id());
-	stream_putl(s, vni);
+	zebra_evpn_name_put(s, zevpn);
 	stream_put(s, macaddr->octet, ETH_ALEN);
 	if (ip) {
 		ipa_len = 0;
@@ -1132,7 +1133,7 @@ int zebra_evpn_macip_send_msg_to_client(vni_t vni, const struct ethaddr *macaddr
 		zlog_debug("Send MACIP %s f %s arp-nd 0x%x state %u MAC %pEA IP %pIA seq %u L2-VNI %u ESI %s to %s",
 			   (cmd == ZEBRA_MACIP_ADD) ? "Add" : "Del",
 			   zclient_evpn_dump_macip_flags(flags, flag_buf, sizeof(flag_buf)),
-			   arp_nd, state, macaddr, ip, seq, vni, es ? es->esi_str : "-",
+			   arp_nd, state, macaddr, ip, seq, zevpn->vni, es ? es->esi_str : "-",
 			   zebra_route_string(client->proto));
 	}
 
@@ -1444,7 +1445,7 @@ int zebra_evpn_mac_send_add_to_client(const struct zebra_mac *mac)
 	if (!zebra_evpn_send_to_client_ok(mac->zevpn))
 		return 0;
 	/* a MAC-only route carries no ARP/ND community (RFC 9047 3.1) */
-	return zebra_evpn_macip_send_msg_to_client(mac->zevpn->vni, &mac->macaddr, NULL, flags, 0,
+	return zebra_evpn_macip_send_msg_to_client(mac->zevpn, &mac->macaddr, NULL, flags, 0,
 						   mac->loc_seq, ZEBRA_NEIGH_ACTIVE, mac->es,
 						   ZEBRA_MACIP_ADD);
 }
@@ -1472,8 +1473,8 @@ int zebra_evpn_mac_send_del_to_client(const struct zebra_mac *mac, bool force)
 			state = ZEBRA_NEIGH_INACTIVE;
 	}
 
-	return zebra_evpn_macip_send_msg_to_client(mac->zevpn->vni, &mac->macaddr, NULL, 0, 0, 0,
-						   state, NULL, ZEBRA_MACIP_DEL);
+	return zebra_evpn_macip_send_msg_to_client(mac->zevpn, &mac->macaddr, NULL, 0, 0, 0, state,
+						   NULL, ZEBRA_MACIP_DEL);
 }
 
 /*

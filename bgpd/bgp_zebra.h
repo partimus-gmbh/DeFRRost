@@ -7,6 +7,8 @@
 #define _QUAGGA_BGP_ZEBRA_H
 
 #include "vxlan.h"
+#include "zapi_evpn.h"
+#include "zclient.h"
 
 /* the inline readers below look into struct bgp_path_info */
 #include "bgpd/bgp_route.h"
@@ -163,17 +165,16 @@ extern int bgp_zebra_stale_timer_update(struct bgp *bgp);
  */
 extern void bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id);
 /*
- * Ask zebra to replay its EVPN state of scope (enum zapi_evpn_replay_scope):
- * all, the L2VNI vni, or the IP-VRF of the VRF vrf_name (vni 0: its L3VNI,
- * whatever it is). Answered by ZEBRA_EVPN_REPLAY_DONE.
+ * Ask zebra to replay its EVPN state of scope: all (name NULL), or what it
+ * has of the instance name. Answered by ZEBRA_EVPN_REPLAY_DONE, which
+ * echoes id (0: none).
  */
-/* id, echoed in the DONE (0: none) */
-extern void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id);
+extern void bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id);
 /* bgpd has a connection to zebra */
 extern bool bgp_zebra_evpn_connected(void);
-/* All that zebra was told of vni so far ends (ZEBRA_EVPN_REMOTE_END). */
-extern void bgp_zebra_evpn_remote_end(vni_t vni);
+/* All that zebra was told of the bridge domain name so far ends (ZEBRA_EVPN_REMOTE_END). */
+extern void bgp_zebra_evpn_remote_end(const struct zapi_evpn_name *name);
 extern int bgp_zebra_srv6_manager_get_locator_chunk(const char *name);
 extern int bgp_zebra_srv6_manager_release_locator_chunk(const char *name);
 extern int bgp_zebra_srv6_manager_get_locator(const char *name);

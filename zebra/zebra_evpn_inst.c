@@ -319,6 +319,7 @@ static void l3_action(struct zevpn_l3_action **phase, enum zevpn_l3_action_kind 
 	a->kind = kind;
 	a->key = elem->entry.key;
 	a->vni = elem->entry.vni;
+	a->incarnation = elem->entry.incarnation;
 	if (kind == ZEVPN_L3_LOSS || kind == ZEVPN_L3_GAIN) {
 		a->vrf = elem->vrf;
 		a->selection = elem->selection;
@@ -507,6 +508,7 @@ void zevpn_l2_plan(const struct zevpn_l2_elem *set, unsigned int n_set,
 		if (due.device) {
 			due.key = e->key;
 			due.vni = e->vni;
+			strlcpy(due.tenant, e->tenant, sizeof(due.tenant));
 			due.incarnation = e->incarnation;
 			due.selection = selection;
 		}
@@ -546,4 +548,18 @@ struct zevpn_vlan_ref_answer zevpn_vlan_ref_step(bool given_back, enum zevpn_vla
 		return (struct zevpn_vlan_ref_answer){ .tell = given_back || !other_holds };
 	}
 	return (struct zevpn_vlan_ref_answer){ .given_back = given_back };
+}
+
+uint64_t zevpn_msg_entry(const struct zevpn_inst_entry *entry, const struct zapi_evpn_name *name)
+{
+	struct zapi_evpn_name own;
+
+	if (!entry)
+		return 0;
+	if (entry->key.kind == ZEVPN_INST_L2)
+		zapi_evpn_name_l2(&own, entry->key.domain, entry->key.entry, entry->tenant,
+				  entry->vni);
+	else
+		zapi_evpn_name_l3(&own, entry->key.domain, entry->key.entry, entry->vni);
+	return zapi_evpn_name_same(&own, name) ? entry->incarnation : 0;
 }

@@ -161,9 +161,18 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return true;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
+}
+
+/* zebra's name of the bridge domain bd100, one name at a time. */
+static const struct zapi_evpn_name *bd_name(void)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l2(&name, "dc", "bd100", "", VNI);
+	return &name;
 }
 
 int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
@@ -823,7 +832,7 @@ static void start(void)
 	bgp = bgp_get_default();
 	given("the default instance", !!bgp);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(bgp, VNI, &vtep, VRF_DEFAULT, mcast, 1100);
+	bgp_model_evpn_vni_add(bgp, bd_name(), &vtep, VRF_DEFAULT, mcast, 1100);
 	bd100 = evpn_bd_lookup(bgp, VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100) && evpn_bd_held_rd(bd100));
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &segment);

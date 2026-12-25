@@ -89,9 +89,9 @@ void zevpn_book_park(struct zevpn_full_book *book, uint32_t id, const void *clie
 		.client = client,
 	};
 	zevpn_book_done(book, &(struct zevpn_full_done){
-				      .scope = ZAPI_EVPN_REPLAY_ALL,
-				      .ready = false,
-				      .id = id,
+				      .done.request.scope = ZAPI_EVPN_REPLAY_ALL,
+				      .done.request.id = id,
+				      .done.ready = false,
 				      .vrf_id = vrf_id,
 				      .client = client,
 			      });
@@ -215,10 +215,10 @@ void zevpn_book_end(struct zevpn_full_book *book)
 	darr_foreach_p (book->waiters, w) {
 		if (w->after < book->sent)
 			zevpn_book_done(book, &(struct zevpn_full_done){
-						      .complete = book->complete,
-						      .scope = ZAPI_EVPN_REPLAY_ALL,
-						      .ready = true,
-						      .id = w->id,
+						      .done.request.scope = ZAPI_EVPN_REPLAY_ALL,
+						      .done.request.id = w->id,
+						      .done.complete = book->complete,
+						      .done.ready = true,
 						      .vrf_id = book->vrf_id,
 						      .client = w->client,
 					      });

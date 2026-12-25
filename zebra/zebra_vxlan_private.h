@@ -32,6 +32,16 @@ struct zebra_l3vni {
 	/* VNI key */
 	vni_t vni;
 
+	/*
+	 * Its entry of the inventory. With the VNI it is the L3VNI's name in
+	 * each message to bgpd (zl3vni_name()), also in the last one, when
+	 * the inventory has its successor. The incarnation is that entry's
+	 * for as long as the L3VNI lives: what bgpd told of another life of it
+	 * waits in zebra's queue under another one.
+	 */
+	struct zevpn_inst_key key;
+	uint64_t incarnation;
+
 	/* vrf_id */
 	vrf_id_t vrf_id;
 
@@ -92,8 +102,11 @@ extern struct interface *zl3vni_anycast_if(const struct zebra_l3vni *zl3vni);
 extern void zl3vni_remote_flush(struct zebra_l3vni *zl3vni);
 
 /* An instance made, held, and one freed, held: the L3 set's alone (zebra_evpn_l3.c). */
-extern struct zebra_l3vni *zl3vni_add(vni_t vni);
+extern struct zebra_l3vni *zl3vni_add(const struct zevpn_inst_key *key, vni_t vni);
 extern void zl3vni_del(struct zebra_l3vni *zl3vni);
+
+/* The name of the L3VNI in every message to bgpd about it, from what the instance holds. */
+extern void zl3vni_name(const struct zebra_l3vni *zl3vni, struct zapi_evpn_name *name);
 
 #define IS_ZL3VNI_SVD_BACKED(zl3vni)                                                              \
 	(zl3vni->binding->vxlan_if && zl3vni->binding->vxlan_if->info &&                          \

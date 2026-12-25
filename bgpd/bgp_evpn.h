@@ -278,22 +278,16 @@ extern void bgp_evpn_zebra_connected(struct bgp *bgp);
 extern void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete);
 extern void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id);
 extern void bgp_evpn_zebra_sync_forget(struct bgp *bgp);
-extern void bgp_evpn_zebra_prefix_seen(struct bgp *bgp_vrf, const struct prefix *p, bool add);
 /*
- * A source of bgp_vrf without a BGP path publishes p: a prefix zebra gave
- * it (advertise-subnet), or default-originate for the default prefix. Both
- * publish one route (no source path), which goes only when neither does.
+ * A source of bgp_vrf without a BGP path publishes p: the subnet of a bridge
+ * domain of the tenant (advertise-subnet), or default-originate for the
+ * default prefix. Both publish one route (no source path), which goes only
+ * when neither does.
  */
 extern bool bgp_evpn_type5_unsourced_published(struct bgp *bgp_vrf, afi_t afi,
 					       const struct prefix *p);
 /* One of those sources stopped publishing p: the route goes unless the other publishes it. */
 extern void bgp_evpn_type5_unsourced_withdraw(struct bgp *bgp_vrf, const struct prefix *p);
-/*
- * The prefixes zebra gave bgp_vrf are dropped, nothing published of them
- * (its L3VNI is not live): zebra sends them again, the replay of the
- * IP-VRF all of them.
- */
-extern void bgp_evpn_zebra_prefixes_drop(struct bgp *bgp_vrf);
 extern int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 				  struct ipaddr *originator_ip,
 				  vrf_id_t tenant_vrf_id,

@@ -195,6 +195,11 @@ struct wq_evpn_wrapper {
 	/* the RIB table of the route to prefix (NEXT_HOP) */
 	vrf_id_t rib_vrf_id;
 	uint32_t rib_table_id;
+	/*
+	 * What bgpd told of an instance: the VNI above and the incarnation of
+	 * the instance the message named.
+	 */
+	uint64_t incarnation;
 	/* zebra_evpn_selection_number() when it was queued */
 	uint64_t selection;
 	/* the number of the session that said it, RIB_SESSION_KERNEL for NEXT_HOP */
@@ -2599,6 +2604,35 @@ static void rib_evpn_next_hop_settle(const struct wq_evpn_wrapper *w)
 		zebra_vxlan_evpn_vrf_route_del(w->vrf_id, &w->ip, &holder);
 }
 
+/* w is a word of bgpd: of an instance by its VNI and incarnation, or of a segment. */
+static bool wq_evpn_is_bgpds(const struct wq_evpn_wrapper *w)
+{
+	return w->type != WQ_EVPN_WRAPPER_TYPE_NEXT_HOP && w->type != WQ_EVPN_WRAPPER_TYPE_LEAF;
+}
+
+/*
+ * Whether what bgpd said still means something: the EVPN VRF is selected as
+ * it was, and the instance is the one the message named. That one can have
+ * ended while the word waited, and the VNI can have another by now, also one
+ * of the same name. A next hop's L3VNI is asked where it is looked up.
+ */
+static bool wq_evpn_is_current(const struct wq_evpn_wrapper *w)
+{
+	const struct zebra_evpn *zevpn;
+
+	if (w->selection != zebra_evpn_selection_number())
+		return false;
+	switch (w->type) {
+	case WQ_EVPN_WRAPPER_TYPE_REM_MACIP:
+	case WQ_EVPN_WRAPPER_TYPE_REM_VTEP:
+	case WQ_EVPN_WRAPPER_TYPE_REMOTE_END:
+		zevpn = zebra_evpn_lookup(w->vni);
+		return zevpn && zevpn->incarnation == w->incarnation;
+	default:
+		return true;
+	}
+}
+
 /*
  * Process a node from the EVPN/VXLAN subqueue.
  */
@@ -2613,15 +2647,11 @@ static void process_subq_evpn(struct listnode *lnode)
 	if (!w)
 		return;
 
-	if (w->type != WQ_EVPN_WRAPPER_TYPE_VRFROUTE && w->type != WQ_EVPN_WRAPPER_TYPE_NEXT_HOP &&
-	    w->type != WQ_EVPN_WRAPPER_TYPE_LEAF && w->selection != zebra_evpn_selection_number()) {
-		/*
-		 * Remote state (REM_*) told to an EVPN VRF that is not
-		 * selected any more: that state ended with the selection.
-		 */
+	if (wq_evpn_is_bgpds(w) && !wq_evpn_is_current(w)) {
+		/* that state ended with the selection or the instance */
 		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-			zlog_debug("%s: remote EVPN %s of an earlier EVPN VRF dropped", __func__,
-				   w->add_p ? "add" : "delete");
+			zlog_debug("%s: remote EVPN %s of VNI %u of an earlier instance or EVPN VRF dropped",
+				   __func__, w->add_p ? "add" : "delete", w->vni);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_NEXT_HOP) {
 		rib_evpn_next_hop_settle(w);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_LEAF) {
@@ -2631,10 +2661,10 @@ static void process_subq_evpn(struct listnode *lnode)
 		struct evpn_nh_holder holder = { .p = w->prefix, .vrf_id = VRF_UNKNOWN };
 
 		if (w->add_p)
-			zebra_vxlan_evpn_vrf_route_add(w->vrf_id, &w->macaddr, &w->ip, &holder,
-						       w->session);
+			zebra_vxlan_evpn_l3vni_nh_add(w->vni, w->incarnation, &w->macaddr, &w->ip,
+						      &holder, w->session);
 		else
-			zebra_vxlan_evpn_vrf_route_del(w->vrf_id, &w->ip, &holder);
+			zebra_vxlan_evpn_l3vni_nh_del(w->vni, w->incarnation, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_ES) {
 		if (w->add_p)
 			zebra_evpn_remote_es_add(&w->esi, &w->ip, w->flags, w->df_alg, w->df_pref,
@@ -3903,7 +3933,7 @@ void rib_queued_nhgs(void (*cb)(uint32_t id, void *arg), void *arg)
 /*
  * Enqueue evpn route for processing
  */
-int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
+int zebra_rib_queue_evpn_route_add(vni_t l3vni, uint64_t incarnation, const struct ethaddr *rmac,
 				   const struct ipaddr *vtep_ip, const struct prefix *host_prefix,
 				   const struct zserv *client)
 {
@@ -3913,23 +3943,21 @@ int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 
 	w->type = WQ_EVPN_WRAPPER_TYPE_VRFROUTE;
 	w->add_p = true;
-	w->vrf_id = vrf_id;
+	w->vni = l3vni;
+	w->incarnation = incarnation;
 	w->macaddr = *rmac;
 	w->ip = *vtep_ip;
 	w->prefix = *host_prefix;
 	w->session = zserv_client_number(client);
 
-	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
-		struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(vrf_id);
-
-		zlog_debug("%s: %pIA, (%s:%u:%u)%pFX enqueued", __func__, vtep_ip, zvrf_name(zvrf),
-			   vrf_id, zvrf ? zvrf->table_id : 0, host_prefix);
-	}
+	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+		zlog_debug("%s: %pIA, L3VNI %u %pFX enqueued", __func__, vtep_ip, l3vni,
+			   host_prefix);
 
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
-int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
+int zebra_rib_queue_evpn_route_del(vni_t l3vni, uint64_t incarnation, const struct ipaddr *vtep_ip,
 				   const struct prefix *host_prefix, const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
@@ -3938,17 +3966,15 @@ int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip
 
 	w->type = WQ_EVPN_WRAPPER_TYPE_VRFROUTE;
 	w->add_p = false;
-	w->vrf_id = vrf_id;
+	w->vni = l3vni;
+	w->incarnation = incarnation;
 	w->ip = *vtep_ip;
 	w->prefix = *host_prefix;
 	w->session = zserv_client_number(client);
 
-	if (IS_ZEBRA_DEBUG_RIB_DETAILED) {
-		struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(vrf_id);
-
-		zlog_debug("%s: %pIA, (%s:%u:%u)%pFX enqueued", __func__, vtep_ip, zvrf_name(zvrf),
-			   vrf_id, zvrf ? zvrf->table_id : 0, host_prefix);
-	}
+	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+		zlog_debug("%s: %pIA, L3VNI %u %pFX enqueued", __func__, vtep_ip, l3vni,
+			   host_prefix);
 
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
@@ -4078,9 +4104,10 @@ int zebra_rib_queue_evpn_rem_es_del(const esi_t *esi, const struct ipaddr *vtep_
 /*
  * Enqueue EVPN remote macip update for processing
  */
-int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
-				       const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
-				       uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi,
+int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, uint64_t incarnation,
+				       const struct ethaddr *macaddr, const struct ipaddr *ipaddr,
+				       uint8_t flags, uint8_t arp_nd, uint32_t seq,
+				       struct ipaddr *vtep_ip, const esi_t *esi,
 				       const struct ipaddr *peer_vtep, const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
@@ -4091,6 +4118,7 @@ int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
 	w->type = WQ_EVPN_WRAPPER_TYPE_REM_MACIP;
 	w->add_p = true;
 	w->vni = vni;
+	w->incarnation = incarnation;
 	w->macaddr = *macaddr;
 	w->ip = *ipaddr;
 	w->flags = flags;
@@ -4114,9 +4142,9 @@ int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
-int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr,
-				       const struct ipaddr *ip, struct ipaddr *vtep_ip,
-				       const struct zserv *client)
+int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, uint64_t incarnation,
+				       const struct ethaddr *macaddr, const struct ipaddr *ip,
+				       struct ipaddr *vtep_ip, const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 
@@ -4125,6 +4153,7 @@ int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr,
 	w->type = WQ_EVPN_WRAPPER_TYPE_REM_MACIP;
 	w->add_p = false;
 	w->vni = vni;
+	w->incarnation = incarnation;
 	w->macaddr = *macaddr;
 	w->ip = *ip;
 	w->vtep_ip = *vtep_ip;
@@ -4139,8 +4168,9 @@ int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr,
 /*
  * Enqueue remote VTEP address for processing
  */
-int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
-				      int flood_control, const struct zserv *client)
+int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, uint64_t incarnation,
+				      struct ipaddr *vtep_ip, int flood_control,
+				      const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 
@@ -4150,6 +4180,7 @@ int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 	w->add_p = true;
 	w->vrf_id = vrf_id;
 	w->vni = vni;
+	w->incarnation = incarnation;
 	w->vtep_ip = *vtep_ip;
 	w->flags = flood_control;
 	w->session = zserv_client_number(client);
@@ -4160,8 +4191,8 @@ int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
-int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
-				      const struct zserv *client)
+int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, uint64_t incarnation,
+				      struct ipaddr *vtep_ip, const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 
@@ -4171,6 +4202,7 @@ int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 	w->add_p = false;
 	w->vrf_id = vrf_id;
 	w->vni = vni;
+	w->incarnation = incarnation;
 	w->vtep_ip = *vtep_ip;
 	w->session = zserv_client_number(client);
 
@@ -4185,7 +4217,7 @@ bool zebra_rib_queue_evpn_empty(void)
 	return !zrouter.mq || !listcount(zrouter.mq->subq[META_QUEUE_EVPN]);
 }
 
-int zebra_rib_queue_evpn_remote_end(vni_t vni, const struct zserv *client)
+int zebra_rib_queue_evpn_remote_end(vni_t vni, uint64_t incarnation, const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 
@@ -4195,6 +4227,7 @@ int zebra_rib_queue_evpn_remote_end(vni_t vni, const struct zserv *client)
 	/* a delete: the close of the session does not drop it */
 	w->add_p = false;
 	w->vni = vni;
+	w->incarnation = incarnation;
 	w->session = zserv_client_number(client);
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
@@ -4246,7 +4279,11 @@ static struct meta_queue *meta_queue_new(void)
 	return new;
 }
 
-/* Clean up the EVPN meta-queue list */
+/*
+ * Clean up the EVPN meta-queue list. With a VRF the RIB's own looks at its
+ * next hops go. A word of bgpd names an instance or a segment and no VRF: it
+ * waits for its turn, where the instance decides, or a delete would be lost.
+ */
 static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 				 struct zebra_vrf *zvrf)
 {
@@ -4258,7 +4295,7 @@ static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 		if (zvrf) {
 			vrf_id_t vrf_id = zvrf->vrf->vrf_id;
 
-			if (w->vrf_id != vrf_id)
+			if (wq_evpn_is_bgpds(w) || w->vrf_id != vrf_id)
 				continue;
 		}
 

@@ -31,6 +31,11 @@
  *   RED imports by the new one's route target alone, and no route target
  *   leads to RED's instance after its end;
  * - the instance made again, the IP-VRF ended in every published state;
+ * - a subnet whose bridge domain a commit ends before zebra says so, with the
+ *   L3VNI replaced by the same commit and without;
+ * - the subnet of a bridge domain that zebra has not added, and one whose VRF
+ *   is deleted and made again;
+ * - the domain gets another name, the L3VNI and the tenant stay;
  * - the instance lookups of a connect, a DONE and an echo do not grow with
  *   the number of IP-VRFs.
  */
@@ -72,13 +77,21 @@ static int failed;
 /* the tree of the next commit: RED's L3VNI (0: no IP-VRF), BLUE and GREEN beside RED */
 static vni_t red_l3vni;
 static bool three;
+/* and the bridge domains of RED, bd200 (VNI 200) and bd300 (VNI 300) */
+static bool bd200, bd300;
+/* the name of the EVPN domain */
+static const char *domain = "dc";
+/* RED announces a default route of its own */
+static bool red_default;
 
 /* the connection to zebra, and the requests of replays sent over it */
 static bool connected = true;
 struct request {
-	uint8_t scope;
+	/* 0 for the full one, else the kind of the instance */
+	uint8_t kind;
 	uint32_t id;
 };
+#define ASKED_ALL 0
 static struct request requests[64];
 static unsigned int nrequests;
 
@@ -95,11 +108,14 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return connected;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
 	assert(nrequests < array_size(requests));
-	requests[nrequests++] = (struct request){ .scope = scope, .id = id };
+	requests[nrequests++] = (struct request){
+		.kind = scope == ZAPI_EVPN_REPLAY_ALL ? ASKED_ALL : name->kind,
+		.id = id,
+	};
 }
 
 /* every next hop is reachable, none is tracked */
@@ -182,13 +198,16 @@ static void debug_command(const char *line)
 /* The vrf entry of a tenant with its instance and, with an l3vni, its IP-VRF. */
 static void tenant_text(char *text, size_t size, const char *name, vni_t l3vni)
 {
-	char ipvrf[128] = "";
+	char ipvrf[256] = "";
 
 	if (l3vni)
 		snprintfrr(ipvrf, sizeof(ipvrf),
-			   ",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\",\"evpn\":{"
-			   "\"l3vni\":%u}}]}",
-			   l3vni);
+			   ",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"%s\",\"evpn\":{"
+			   "\"l3vni\":%u%s}}]}",
+			   domain, l3vni,
+			   red_default && !strcmp(name, "RED")
+				   ? ",\"ip-prefix-routes\":{\"ipv4\":{\"originate-default-route\":\"enable\"}}"
+				   : "");
 	/* every line but the last ends with an opening brace */
 	snprintfrr(text, size,
 		   ",{"
@@ -197,24 +216,41 @@ static void tenant_text(char *text, size_t size, const char *name, vni_t l3vni)
 		   name, name, ipvrf);
 }
 
+/* The bridge domains of RED, bd200 and bd300 as far as the tree has them. */
+static void vpls_text(char *text, size_t size)
+{
+	static const char entry[] = "%s{"
+				    "\"name\":\"bd%u\",\"vrf\":\"RED\",\"domain\":[{"
+				    "\"name\":\"%s\",\"evpn\":{"
+				    "\"vni\":%u}}]}";
+	int len = 0;
+
+	text[0] = '\0';
+	if (bd200)
+		len = snprintfrr(text, size, entry, "", 200, domain, 200);
+	if (bd300)
+		snprintfrr(text + len, size - len, entry, bd200 ? "," : "", 300, domain, 300);
+}
+
 static void commit(void)
 {
-	char red_text[512], blue_text[512] = "", green_text[512] = "";
-	char text[2048];
+	char red_text[512], blue_text[512] = "", green_text[512] = "", bds_text[512];
+	char text[2560];
 
 	tenant_text(red_text, sizeof(red_text), "RED", red_l3vni);
 	if (three) {
 		tenant_text(blue_text, sizeof(blue_text), "BLUE", 5000);
 		tenant_text(green_text, sizeof(green_text), "GREEN", 6000);
 	}
+	vpls_text(bds_text, sizeof(bds_text));
 	snprintfrr(text, sizeof(text),
 		   "{\"frr-services:services\":{"
 		   "\"domain\":[{"
-		   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
-		   "\"vxlan\":{}}}]},\"frr-vrf:vrf\":[{"
+		   "\"name\":\"%s\",\"underlay-vrf\":\"default\",\"transport\":{"
+		   "\"vxlan\":{}}}],\"vpls\":[%s]},\"frr-vrf:vrf\":[{"
 		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		   "\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"}}%s%s%s]}",
-		   red_text, blue_text, green_text);
+		   domain, bds_text, red_text, blue_text, green_text);
 	if (model_committed(text))
 		return;
 	printf("refused: %s\n", model_refusal());
@@ -266,34 +302,67 @@ static bool pending(void)
 	return shown("replayPending", &out) && out;
 }
 
-/* The requests recorded of scope. */
-static unsigned int asked(uint8_t scope)
+/* The requests recorded of kind. */
+static unsigned int asked(uint8_t kind)
 {
 	unsigned int n = 0;
 
 	for (unsigned int i = 0; i < nrequests; i++)
-		if (requests[i].scope == scope)
+		if (requests[i].kind == kind)
 			n++;
 	return n;
 }
 
-static uint32_t last_id(uint8_t scope)
+static uint32_t last_id(uint8_t kind)
 {
 	for (unsigned int i = nrequests; i > 0; i--)
-		if (requests[i - 1].scope == scope)
+		if (requests[i - 1].kind == kind)
 			return requests[i - 1].id;
 	return 0;
+}
+
+/* The name of zebra's instance of l3vni, which the vrf entry of the id's VRF has. */
+static struct zapi_evpn_name name_of(vni_t l3vni, vrf_id_t vrf_id)
+{
+	struct zapi_evpn_name name;
+
+	zapi_evpn_name_l3(&name, domain,
+			  vrf_id == BLUE_ID    ? "BLUE"
+			  : vrf_id == GREEN_ID ? "GREEN"
+					       : "RED",
+			  l3vni);
+	return name;
+}
+
+/* The name of zebra's instance of the bridge domain vni of RED. */
+static struct zapi_evpn_name name_of_bd(vni_t vni)
+{
+	struct zapi_evpn_name name;
+	char vpls[16];
+
+	snprintfrr(vpls, sizeof(vpls), "bd%u", vni);
+	zapi_evpn_name_l2(&name, domain, vpls, "RED", vni);
+	return name;
+}
+
+/* zebra's DONE of the request id for RED's IP-VRF with l3vni. */
+static void request_done(vni_t l3vni, uint32_t id)
+{
+	struct zapi_evpn_name name = name_of(l3vni, RED_ID);
+
+	bgp_model_evpn_replay_done(&name, true, id);
 }
 
 /* zebra's add of l3vni with its MACs ending in mac, and its delete. */
 static int add_macs(vni_t l3vni, vrf_id_t vrf_id, uint8_t mac)
 {
+	struct zapi_evpn_name name = name_of(l3vni, vrf_id);
 	struct ethaddr svi_rmac = { .octet = { 0x02, 0, 0, 0, 1, mac } };
 	struct ethaddr vrr_rmac = { .octet = { 0x02, 0, 0, 0, 2, mac } };
 	struct ipaddr originator;
 
 	str2ipaddr("10.0.0.1", &originator);
-	return bgp_model_evpn_l3vni_add(l3vni, vrf_id, &svi_rmac, &vrr_rmac, &originator, 1000,
+	return bgp_model_evpn_l3vni_add(&name, vrf_id, &svi_rmac, &vrr_rmac, &originator, 1000,
 					false);
 }
 
@@ -304,7 +373,9 @@ static int add(vni_t l3vni, vrf_id_t vrf_id)
 
 static int del(vni_t l3vni, vrf_id_t vrf_id)
 {
-	return bgp_model_evpn_l3vni_del(l3vni, vrf_id);
+	struct zapi_evpn_name name = name_of(l3vni, vrf_id);
+
+	return bgp_model_evpn_l3vni_del(&name, vrf_id);
 }
 
 static bool red_macs(uint8_t mac)
@@ -331,8 +402,7 @@ static void reconnect(void)
 /* The DONE of the last full request, complete: bgpd takes it and sends a SYNC. */
 static void done(void)
 {
-	bool taken = bgp_model_evpn_replay_all_done(base->vrf_id, 1, true,
-						    last_id(ZAPI_EVPN_REPLAY_ALL));
+	bool taken = bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, last_id(ASKED_ALL));
 
 	given("the DONE of the full replay taken", taken);
 	bgp_evpn_zebra_replay_done(base, true);
@@ -416,6 +486,7 @@ static void red_link(vrf_id_t id)
 static void fresh(void)
 {
 	three = false;
+	bd200 = bd300 = false;
 	red_l3vni = 4000;
 	given("the empty configuration", model_committed(NULL) && !red());
 	vrf_gone("RED");
@@ -455,7 +526,7 @@ static void message_cases(void)
 
 	fresh();
 	check("the first commit asks one full replay, RED holds no L3VNI",
-	      asked(ZAPI_EVPN_REPLAY_ALL) == 1 && nrequests == 1 && holds("RED", 0));
+	      asked(ASKED_ALL) == 1 && nrequests == 1 && holds("RED", 0));
 	add(4000, RED_ID);
 	check("zebra's add of the L3VNI publishes it", holds("RED", 4000) && red_macs(1));
 	add_macs(4000, RED_ID, 2);
@@ -467,12 +538,10 @@ static void message_cases(void)
 	check("zebra's delete takes the L3VNI from RED", ret == 0 && holds("RED", 0));
 	commit();
 	check("a commit after the delete asks the IP-VRF's replay",
-	      asked(ZAPI_EVPN_REPLAY_IPVRF) == 1 && nrequests == 1 && holds("RED", 0));
-	bgp_model_evpn_replay_done(ZAPI_EVPN_REPLAY_IPVRF, 4000, 1,
-				   last_id(ZAPI_EVPN_REPLAY_IPVRF) + 1);
+	      asked(ZAPI_EVPN_L3) == 1 && nrequests == 1 && holds("RED", 0));
+	request_done(4000, last_id(ZAPI_EVPN_L3) + 1);
 	ok = pending();
-	bgp_model_evpn_replay_done(ZAPI_EVPN_REPLAY_IPVRF, 4000, 1,
-				   last_id(ZAPI_EVPN_REPLAY_IPVRF));
+	request_done(4000, last_id(ZAPI_EVPN_L3));
 	check("only the DONE of its own request ends the IP-VRF's pending replay",
 	      ok && !pending());
 
@@ -482,18 +551,18 @@ static void message_cases(void)
 	red_link(RED_ID);
 	bgp_model_evpn_vrf_back(red());
 	check("RED's VRF back asks the IP-VRF's replay",
-	      asked(ZAPI_EVPN_REPLAY_IPVRF) == 1 && nrequests == 1);
+	      asked(ZAPI_EVPN_L3) == 1 && nrequests == 1);
 
 	live();
 	ret = add(4001, RED_ID);
 	check("an add of an L3VNI not declared is dropped and logged",
 	      ret == 0 && holds("RED", 4000) && nrequests == 0 &&
-		      logged("Rx L3VNI ADD VRF RED VNI 4001 dropped, the IP-VRF declares another L3VNI") ==
-			      1);
+		      logged("Rx L3VNI ADD of vrf RED L3VNI 4001 (domain dc) dropped") == 1);
 	log_reset();
 	ret = del(4001, RED_ID);
-	check("a delete of an L3VNI not declared changes and logs nothing",
-	      ret == 0 && holds("RED", 4000) && nrequests == 0 && nlines == 0);
+	check("a delete of an L3VNI not declared changes nothing and is logged",
+	      ret == 0 && holds("RED", 4000) && nrequests == 0 &&
+		      logged("Rx L3VNI DEL of vrf RED L3VNI 4001 (domain dc) dropped") == 1);
 }
 
 /* zebra connected again, VRF ids unmoved. */
@@ -502,8 +571,8 @@ static void connect_cases(void)
 	live();
 	reconnect();
 	check("zebra connected again marks both instances and asks one full replay, RED keeps the L3VNI",
-	      marked(base) && marked(red()) && asked(ZAPI_EVPN_REPLAY_ALL) == 1 &&
-		      nrequests == 1 && holds("RED", 4000));
+	      marked(base) && marked(red()) && asked(ASKED_ALL) == 1 && nrequests == 1 &&
+		      holds("RED", 4000));
 	add(4000, RED_ID);
 	given("the add before the echo", !marked(red()));
 	done();
@@ -518,8 +587,7 @@ static void connect_cases(void)
 	check("the echo of a replay without the add takes the L3VNI and the mark",
 	      holds("RED", 0) && !marked(red()));
 	commit();
-	check("a commit after that asks no replay, zebra has no device",
-	      asked(ZAPI_EVPN_REPLAY_IPVRF) == 0);
+	check("a commit after that asks no replay, zebra has no device", asked(ZAPI_EVPN_L3) == 0);
 
 	live();
 	reconnect();
@@ -535,7 +603,6 @@ static void connect_cases(void)
 
 #define GONE_LINE      "L3VNI 4000 of VRF RED gone with the old zebra"
 #define NO_DEVICE_LINE "IP-VRF VNI 4000 done, zebra has no device of it"
-#define DEL_DROP_LINE  "VNI 4000 dropped, no IP-VRF is declared"
 #define NO_INSTANCE    "Could not find BGP instance"
 
 static void log_cases(void)
@@ -561,7 +628,7 @@ static void log_cases(void)
 	done();
 	echo();
 	check("debugging of a prefix logs the dropped add and the missing device, not the L3VNI gone",
-	      logged("VNI 4001 dropped, the IP-VRF declares another L3VNI") == 1 &&
+	      logged("L3VNI 4001 (domain dc) dropped, it is not declared") == 1 &&
 		      logged(NO_DEVICE_LINE) == 1 && logged(GONE_LINE) == 0 && holds("RED", 0));
 	debug_command("no debug bgp zebra");
 	debug_command("debug bgp zebra");
@@ -581,7 +648,7 @@ static void moved_cases(void)
 	del(4000, RED_ID);
 	commit();
 	check("the delete naming the instance's VRF id then takes it, a commit asks no replay",
-	      holds("RED", 0) && asked(ZAPI_EVPN_REPLAY_IPVRF) == 0);
+	      holds("RED", 0) && asked(ZAPI_EVPN_L3) == 0);
 
 	live();
 	reconnect();
@@ -594,7 +661,7 @@ static void moved_cases(void)
 	given("the echo clears the mark", !marked(red()));
 	commit();
 	check("the echo then takes the L3VNI, a commit asks the IP-VRF's replay",
-	      holds("RED", 0) && asked(ZAPI_EVPN_REPLAY_IPVRF) == 1);
+	      holds("RED", 0) && asked(ZAPI_EVPN_L3) == 1);
 }
 
 /* The instance made again, the IP-VRF ended. */
@@ -701,12 +768,11 @@ static void lost_cases(void)
 	done();
 	log_reset();
 	echo();
-	check("RED's VRF id gone, the echo logs the L3VNI gone and drops its delete",
-	      logged(GONE_LINE) == 1 && logged(DEL_DROP_LINE) == 1);
+	check("RED's VRF id gone, the echo logs the L3VNI gone", logged(GONE_LINE) == 1);
 	check("RED's VRF id gone, the echo takes the L3VNI", holds("RED", 0));
 	commit();
 	check("RED's VRF id gone, a commit after the echo asks no replay",
-	      asked(ZAPI_EVPN_REPLAY_IPVRF) == 0);
+	      asked(ZAPI_EVPN_L3) == 0);
 
 	live();
 	reconnect();
@@ -719,14 +785,14 @@ static void lost_cases(void)
 	check("RED's VRF id gone after an add naming the new one, the end of the replay finds the add",
 	      logged(NO_DEVICE_LINE) == 0);
 	echo();
-	check("RED's VRF id gone after an add naming the new one, the echo logs the L3VNI gone and drops its delete",
-	      logged(GONE_LINE) == 1 && logged(DEL_DROP_LINE) == 1);
+	check("RED's VRF id gone after an add naming the new one, the echo logs the L3VNI gone",
+	      logged(GONE_LINE) == 1);
 	check("RED's VRF id gone after an add naming the new one, the echo takes the L3VNI",
 	      holds("RED", 0));
 	red_link(RED_ID_NEXT);
 	commit();
 	check("RED linked to the new VRF id, a commit publishes the add the echo kept and asks no replay",
-	      holds("RED", 4000) && asked(ZAPI_EVPN_REPLAY_IPVRF) == 0);
+	      holds("RED", 4000) && asked(ZAPI_EVPN_L3) == 0);
 
 	live();
 	red_lost();
@@ -737,7 +803,7 @@ static void lost_cases(void)
 	nrequests = 0;
 	commit_l3vni(4000);
 	check("the first L3VNI declared again is not published and its replay asked",
-	      holds("RED", 0) && asked(ZAPI_EVPN_REPLAY_IPVRF) == 1);
+	      holds("RED", 0) && asked(ZAPI_EVPN_L3) == 1);
 
 	live();
 	red_unlinked();
@@ -868,6 +934,243 @@ static void replaced_cases(void)
 	drain(base);
 }
 
+/* The domain of RED's IP-VRF gets another name: it is another IP-VRF. */
+static void domain_cases(void)
+{
+	live();
+	domain = "dc2";
+	commit();
+	check("a domain of another name takes the L3VNI of the IP-VRF that was published",
+	      !holds("RED", 4000));
+	check("a domain of another name asks the IP-VRF's replay", asked(ZAPI_EVPN_L3) == 1);
+	del(4000, RED_ID);
+	add(4000, RED_ID);
+	check("zebra's delete and add after its own commit publish it", holds("RED", 4000));
+	domain = "dc";
+	commit();
+}
+
+/* zebra's add of the bridge domain vni, its SVI in RED. */
+static void add_bd(vni_t vni)
+{
+	struct zapi_evpn_name name = name_of_bd(vni);
+	struct in_addr mcast = {};
+	struct ipaddr originator;
+
+	str2ipaddr("10.0.0.1", &originator);
+	bgp_model_evpn_vni_add(base, &name, &originator, RED_ID, mcast, (ifindex_t)vni + 1000);
+}
+
+static void del_bd(vni_t vni)
+{
+	struct zapi_evpn_name name = name_of_bd(vni);
+
+	bgp_model_evpn_vni_del(base, &name);
+}
+
+/* The subnet of a case. */
+static const char *subnet_prefix = "192.0.2.0/24";
+
+/* zebra's word on the subnet of the bridge domain vni. */
+static void subnet(vni_t vni, bool up)
+{
+	struct zapi_evpn_name name = name_of_bd(vni);
+	struct prefix p;
+
+	str2prefix(subnet_prefix, &p);
+	bgp_model_evpn_subnet(&name, &p, up);
+}
+
+/* The IP prefix routes of the subnet that bgpd announces, whatever their RD. */
+static unsigned int subnet_routes(void)
+{
+	struct bgp_path_info *pi;
+	struct prefix_evpn evp;
+	struct bgp_table *table;
+	struct bgp_dest *dest;
+	struct bgp_rd_iter it;
+	unsigned int n = 0;
+	struct prefix p;
+
+	str2prefix(subnet_prefix, &p);
+	build_type5_prefix_from_ip_prefix(&evp, &p);
+	for (table = bgp_rd_first(&it, base->rib[AFI_L2VPN][SAFI_EVPN]); table;
+	     table = bgp_rd_next(&it)) {
+		dest = bgp_node_lookup(table, (struct prefix *)&evp);
+		if (!dest)
+			continue;
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+				n++;
+		bgp_dest_unlock_node(dest);
+	}
+	return n;
+}
+
+/*
+ * What a subnet's route has beside it: a bgpd that outlives zebra, and the
+ * default route the tenant originates itself.
+ */
+static void subnet_life_cases(void)
+{
+	/* a bridge domain that is not published has its subnet all the same */
+	live();
+	bd200 = true;
+	commit();
+	subnet(200, true);
+	given("the subnet of bd200 announced", subnet_routes() == 1);
+	reconnect();
+	add(4000, RED_ID);
+	done();
+	check("zebra back without the subnet of an unpublished bridge domain, it waits for the echo",
+	      subnet_routes() == 1);
+	echo();
+	check("the echo ends the subnet zebra did not tell again", subnet_routes() == 0);
+
+	live();
+	bd200 = true;
+	commit();
+	subnet(200, true);
+	reconnect();
+	add(4000, RED_ID);
+	subnet(200, true);
+	done();
+	echo();
+	check("the echo leaves the subnet zebra told again", subnet_routes() == 1);
+
+	subnet_prefix = "0.0.0.0/0";
+	red_default = true;
+	live();
+	bd200 = true;
+	commit();
+	subnet(200, true);
+	given("one default route", subnet_routes() == 1);
+	bd200 = false;
+	commit();
+	check("a commit that removes a bridge domain with the default prefix leaves the tenant's own",
+	      subnet_routes() == 1);
+	red_default = false;
+	commit();
+	check("the tenant's own default route goes with its setting", subnet_routes() == 0);
+
+	live();
+	bd200 = true;
+	commit();
+	subnet(200, true);
+	given("the default prefix of bd200 announced", subnet_routes() == 1);
+	bd200 = false;
+	commit();
+	check("a commit that removes the only bridge domain with the default prefix withdraws it",
+	      subnet_routes() == 0);
+	subnet_prefix = "192.0.2.0/24";
+}
+
+/* RED published with bd200, whose subnet is announced. */
+static void live_subnet(void)
+{
+	live();
+	bd200 = true;
+	commit();
+	add_bd(200);
+	subnet(200, true);
+	given("the subnet of bd200 announced", subnet_routes() == 1);
+}
+
+/*
+ * A subnet's IP prefix route lives as long as a bridge domain of the tenant
+ * has the subnet. One commit ends the bridge domain in bgpd, zebra says so
+ * later: with its own commit, whatever else that commit changes.
+ */
+static void subnet_cases(void)
+{
+	live_subnet();
+	bd200 = false;
+	commit();
+	check("a commit that removes the subnet's last bridge domain withdraws its route",
+	      subnet_routes() == 0);
+	subnet(200, false);
+	check("zebra's late delete of that subnet leaves no route", subnet_routes() == 0);
+
+	live_subnet();
+	bd200 = false;
+	commit_l3vni(4001);
+	check("a commit that replaces the L3VNI too withdraws the route", subnet_routes() == 0);
+	del(4000, RED_ID);
+	add(4001, RED_ID);
+	given("RED holds the other L3VNI", holds("RED", 4001));
+	check("zebra's add of the other L3VNI does not announce the subnet again",
+	      subnet_routes() == 0);
+	subnet(200, false);
+	check("zebra's late delete of the subnet after it leaves no route", subnet_routes() == 0);
+
+	live_subnet();
+	commit_l3vni(4001);
+	del(4000, RED_ID);
+	add(4001, RED_ID);
+	given("RED holds the other L3VNI", holds("RED", 4001));
+	check("a commit that replaces the L3VNI alone announces the subnet under the other one",
+	      subnet_routes() == 1);
+
+	live_subnet();
+	bd300 = true;
+	commit();
+	add_bd(300);
+	subnet(300, true);
+	bd200 = false;
+	commit();
+	check("a subnet two bridge domains have stays when a commit removes one",
+	      subnet_routes() == 1);
+}
+
+/*
+ * A bridge domain has its subnet from its SVI, whether zebra has added its VNI or
+ * not: it does not while the VXLAN device is down or missing.
+ */
+static void subnet_unpublished_cases(void)
+{
+	live();
+	bd200 = true;
+	commit();
+	subnet(200, true);
+	check("the subnet of a bridge domain zebra has not added is announced",
+	      subnet_routes() == 1);
+	commit_l3vni(4001);
+	del(4000, RED_ID);
+	add(4001, RED_ID);
+	given("RED holds the other L3VNI", holds("RED", 4001));
+	check("another L3VNI's add announces it again, the bridge domain still not added",
+	      subnet_routes() == 1);
+	add_bd(200);
+	del_bd(200);
+	check("it stays announced when zebra takes the bridge domain's VNI away",
+	      subnet_routes() == 1);
+	bd200 = false;
+	commit();
+	check("a commit that removes the bridge domain zebra has not added withdraws it",
+	      subnet_routes() == 0);
+}
+
+/*
+ * RED's Linux VRF is deleted and made again. zebra's delete of the subnet names the
+ * id that is gone, and no add comes before the SVI is in the new VRF.
+ */
+static void subnet_vrf_cases(void)
+{
+	live_subnet();
+	del(4000, RED_ID);
+	away();
+	vrf_gone("RED");
+	subnet(200, false);
+	check("the subnet is not announced while its VRF is away", subnet_routes() == 0);
+	vrf_get(RED_ID_NEXT, "RED");
+	red_link(RED_ID_NEXT);
+	add(4000, RED_ID_NEXT);
+	given("RED holds its L3VNI in the new VRF", holds("RED", 4000));
+	check("the VRF back without the SVI, the subnet is not announced", subnet_routes() == 0);
+	subnet(200, true);
+	check("the SVI in the new VRF, the subnet is announced", subnet_routes() == 1);
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -884,6 +1187,11 @@ int main(int argc, char **argv)
 	lookup_cases();
 	lost_cases();
 	replaced_cases();
+	subnet_cases();
+	subnet_unpublished_cases();
+	subnet_vrf_cases();
+	subnet_life_cases();
+	domain_cases();
 
 	zlog_target_replace(&capture, NULL);
 	model_committed(NULL);

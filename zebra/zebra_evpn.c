@@ -17,6 +17,7 @@
 #include "table.h"
 #include "vlan.h"
 #include "vxlan.h"
+#include "zapi_evpn.h"
 #include <linux/neighbour.h>
 
 #include "zebra/zebra_router.h"
@@ -252,8 +253,22 @@ void zebra_evpn_print_one_detail(struct zebra_evpn *zevpn, void *data)
 		vty_out(vty, "\n");
 }
 
-static int ip_prefix_send_to_client(vrf_id_t vrf_id, struct prefix *p,
-				    uint16_t cmd)
+void zebra_evpn_name(const struct zebra_evpn *zevpn, struct zapi_evpn_name *name)
+{
+	zapi_evpn_name_l2(name, zevpn->key.domain, zevpn->key.entry, zevpn->tenant, zevpn->vni);
+}
+
+void zebra_evpn_name_put(struct stream *s, const struct zebra_evpn *zevpn)
+{
+	struct zapi_evpn_name name;
+
+	zebra_evpn_name(zevpn, &name);
+	zapi_evpn_name_encode(s, &name);
+}
+
+/* A subnet of the instance, in the VRF it announces it into: which one is told. */
+static int ip_prefix_send_to_client(const struct zebra_evpn *zevpn, vrf_id_t vrf_id,
+				    const struct prefix *p, uint16_t cmd)
 {
 	struct zserv *client = NULL;
 	struct stream *s = NULL;
@@ -263,9 +278,10 @@ static int ip_prefix_send_to_client(vrf_id_t vrf_id, struct prefix *p,
 	if (!client)
 		return 0;
 
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 
 	zclient_create_header(s, cmd, vrf_id);
+	zebra_evpn_name_put(s, zevpn);
 	stream_put(s, p, sizeof(struct prefix));
 
 	/* Write packet size. */
@@ -298,33 +314,6 @@ static bool zebra_evpn_prefix_in(const struct prefix *ps, const struct prefix *p
 	return false;
 }
 
-struct zebra_evpn_subnet_find {
-	const struct zebra_evpn *self;
-	vrf_id_t vrf_id;
-	const struct prefix *p;
-};
-
-static bool zebra_evpn_subnet_is_held(struct zebra_evpn *zevpn, void *arg)
-{
-	const struct zebra_evpn_subnet_find *find = arg;
-
-	return zevpn != find->self && zevpn->subnets_vrf_id == find->vrf_id &&
-	       zebra_evpn_prefix_in(zevpn->subnets, find->p);
-}
-
-/*
- * Whether another VNI than self advertises p into the VRF vrf_id: BGP
- * holds one route per VRF and prefix, so a prefix two bridge domains
- * advertise is deleted when the last one stops.
- */
-static bool zebra_evpn_subnet_held_elsewhere(const struct zebra_evpn *self, vrf_id_t vrf_id,
-					     const struct prefix *p)
-{
-	struct zebra_evpn_subnet_find find = { .self = self, .vrf_id = vrf_id, .p = p };
-
-	return zevpn_l2_find(zebra_evpn_subnet_is_held, &find) != NULL;
-}
-
 void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 {
 	struct prefix *want = NULL, *p;
@@ -349,37 +338,35 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 		}
 	}
 	darr_foreach_p (zevpn->subnets, p)
-		if ((moved || !zebra_evpn_prefix_in(want, p)) &&
-		    /* the last producer deletes it */
-		    !zebra_evpn_subnet_held_elsewhere(zevpn, zevpn->subnets_vrf_id, p))
-			ip_prefix_send_to_client(zevpn->subnets_vrf_id, p,
+		if (moved || !zebra_evpn_prefix_in(want, p))
+			ip_prefix_send_to_client(zevpn, zevpn->subnets_vrf_id, p,
 						 ZEBRA_IP_PREFIX_ROUTE_DEL);
 	darr_foreach_p (want, p)
 		if (moved || !zebra_evpn_prefix_in(zevpn->subnets, p))
-			ip_prefix_send_to_client(zevpn->vrf_id, p, ZEBRA_IP_PREFIX_ROUTE_ADD);
+			ip_prefix_send_to_client(zevpn, zevpn->vrf_id, p,
+						 ZEBRA_IP_PREFIX_ROUTE_ADD);
 	darr_free(zevpn->subnets);
 	zevpn->subnets = want;
 	zevpn->subnets_vrf_id = zevpn->vrf_id;
 }
 
 /*
- * zevpn ends (zebra_evpn_del()): each prefix it holds is sent as deleted
- * unless another EVPN still produces it. zevpn is out of the set
- * already, the walk does not count it.
+ * Each prefix zevpn holds is sent as deleted. Another instance can have it
+ * too: bgpd keeps the subnets of each and withdraws the route with the last.
  */
 static void zebra_evpn_subnets_withdraw(struct zebra_evpn *zevpn)
 {
 	struct prefix *p;
 
 	darr_foreach_p (zevpn->subnets, p)
-		if (!zebra_evpn_subnet_held_elsewhere(zevpn, zevpn->subnets_vrf_id, p))
-			ip_prefix_send_to_client(zevpn->subnets_vrf_id, p,
-						 ZEBRA_IP_PREFIX_ROUTE_DEL);
+		ip_prefix_send_to_client(zevpn, zevpn->subnets_vrf_id, p,
+					 ZEBRA_IP_PREFIX_ROUTE_DEL);
 }
 
-void zebra_evpn_subnets_end_misplaced(struct zebra_evpn *zevpn)
+void zebra_evpn_subnets_end_undue(struct zebra_evpn *zevpn)
 {
-	if (!darr_len(zevpn->subnets) || zebra_evpn_in_owner_vrf(zevpn))
+	if (!darr_len(zevpn->subnets) ||
+	    (zebra_evpn_in_owner_vrf(zevpn) && zebra_evpn_subnets_declared(zevpn)))
 		return;
 	zebra_evpn_subnets_withdraw(zevpn);
 	darr_free(zevpn->subnets);
@@ -390,7 +377,8 @@ void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn)
 	struct prefix *p;
 
 	darr_foreach_p (zevpn->subnets, p)
-		ip_prefix_send_to_client(zevpn->subnets_vrf_id, p, ZEBRA_IP_PREFIX_ROUTE_ADD);
+		ip_prefix_send_to_client(zevpn, zevpn->subnets_vrf_id, p,
+					 ZEBRA_IP_PREFIX_ROUTE_ADD);
 }
 
 void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
@@ -399,6 +387,8 @@ void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
 	struct zebra_if *zif = ifp ? ifp->info : NULL;
 	bool ready = zebra_evpn_send_to_client_ok(zevpn);
 
+	/* the SVI has them, whatever its VXLAN device does */
+	zebra_evpn_subnets_resend(zevpn);
 	/* as a full read announces it (zevpn_l2_replay()) */
 	if (!zif || !if_is_operative(ifp) || !zif->brslave_info.br_if)
 		return;
@@ -414,7 +404,6 @@ void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
 		zebra_evpn_send_neigh_to_client(zevpn);
 	}
 	zebra_evpn_adv_schedule(zevpn, true /* replay */);
-	zebra_evpn_subnets_resend(zevpn);
 }
 
 /*
@@ -750,10 +739,7 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 	if (zl3vni)
 		listnode_delete(zl3vni->l2vnis, zevpn);
 	zevpn_set_svi(zevpn->binding, NULL);
-	/*
-	 * Its subnet prefixes go as deleted where it was their last producer,
-	 * on every path that destroys an EVPN.
-	 */
+	/* Its subnets go as deleted, on every path that destroys an EVPN. */
 	zebra_evpn_subnets_withdraw(zevpn);
 	darr_free(zevpn->subnets);
 
@@ -849,10 +835,10 @@ bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 
 	svi_index = zevpn->binding->svi_if ? zevpn->binding->svi_if->ifindex : 0;
 
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 
 	zclient_create_header(s, ZEBRA_VNI_ADD, zebra_vrf_get_evpn_id());
-	stream_putl(s, zevpn->vni);
+	zebra_evpn_name_put(s, zevpn);
 	source = zevpn->pair.source;
 	if (IS_IPADDR_NONE(&source)) {
 		SET_IPADDR_V4(&source);
@@ -927,11 +913,10 @@ int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn)
 	if (!client)
 		return 0;
 
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
-	stream_reset(s);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 
 	zclient_create_header(s, ZEBRA_VNI_DEL, zebra_vrf_get_evpn_id());
-	stream_putl(s, zevpn->vni);
+	zebra_evpn_name_put(s, zevpn);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));

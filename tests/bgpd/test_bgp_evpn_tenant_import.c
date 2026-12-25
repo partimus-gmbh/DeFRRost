@@ -164,9 +164,27 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return true;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
+}
+
+/* zebra's name of the bridge domain bd100 of the vrf entry tenant, one name at a time. */
+static const struct zapi_evpn_name *bd_name(const char *tenant)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l2(&name, "dc", "bd100", tenant, L2VNI);
+	return &name;
+}
+
+/* zebra's name of the L3VNI of the vrf entry, one name at a time. */
+static const struct zapi_evpn_name *l3_name(const char *entry, vni_t vni)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l3(&name, "dc", entry, vni);
+	return &name;
 }
 
 int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
@@ -239,13 +257,17 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 {
 	struct stream *s = zclient->obuf;
 	uint16_t command = stream_getw_from(s, ZEBRA_HEADER_SIZE - 2);
+	struct zapi_evpn_name name;
 	struct ipaddr vtep = {};
+	struct zmsghdr hdr;
 	size_t i;
 
 	if (command != ZEBRA_EVPN_REMOTE_NH_ADD && command != ZEBRA_EVPN_REMOTE_NH_DEL)
 		return __real_zclient_send_message(zclient);
-	/* the VRF is in front of it */
-	memcpy(&vtep, STREAM_DATA(s) + ZEBRA_HEADER_SIZE + 4, sizeof(vtep));
+	given("a next hop of RED's L3VNI",
+	      zapi_parse_header(s, &hdr) && zapi_evpn_name_decode(s, &name) &&
+		      zapi_evpn_name_same(&name, l3_name("RED", L3VNI)) &&
+		      stream_get_ipaddr(s, &vtep));
 	for (i = 0; i < told_neighbors; i++)
 		if (ipaddr_is_same(&told_neighbor[i], &vtep))
 			break;
@@ -636,12 +658,14 @@ static vni_t label_of(const struct bgp_path_info *pi)
 
 static void l3vni_add_on(vni_t l3vni, vrf_id_t vrf_id, ifindex_t svi_ifindex)
 {
+	const char *entry = vrf_id == VRF_DEFAULT ? "default" : vrf_id == RED_ID ? "RED" : "BLUE";
 	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, vrf_id } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, vrf_id } };
 	struct ipaddr originator;
 
 	str2ipaddr("192.0.2.1", &originator);
-	bgp_model_evpn_l3vni_add(l3vni, vrf_id, &svi, &vrr, &originator, svi_ifindex, false);
+	bgp_model_evpn_l3vni_add(l3_name(entry, l3vni), vrf_id, &svi, &vrr, &originator,
+				 svi_ifindex, false);
 }
 
 static void l3vni_add(vni_t l3vni, vrf_id_t vrf_id)
@@ -652,7 +676,7 @@ static void l3vni_add(vni_t l3vni, vrf_id_t vrf_id)
 /* RED loses its L3VNI and gets it again: it asks for every route it imports. */
 static void red_asks_again(void)
 {
-	bgp_model_evpn_l3vni_del(L3VNI, RED_ID);
+	bgp_model_evpn_l3vni_del(l3_name("RED", L3VNI), RED_ID);
 	drain_all();
 	l3vni_add(L3VNI, RED_ID);
 	drain_all();
@@ -1138,7 +1162,7 @@ static void no_vrf_id_cases(void)
 		withdraw(&r);
 
 		f = usable[j];
-		bgp_model_evpn_l3vni_del(L3VNI, RED_ID);
+		bgp_model_evpn_l3vni_del(l3_name("RED", L3VNI), RED_ID);
 		red->vrf_id = VRF_UNKNOWN;
 		receive(&r);
 		drain_all();
@@ -1200,8 +1224,8 @@ static void own_mac_cases(void)
 			check(name, !!copy_in(red, &r));
 			drain_all();
 
-			bgp_model_evpn_l3vni_add(L3VNI, RED_ID, &svi, &vrr, &originator, 1000,
-						 false);
+			bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &svi, &vrr,
+						 &originator, 1000, false);
 			snprintfrr(name, sizeof(name), "%s, %s: the tenant takes its router MAC",
 				   kinds[i]->name, family);
 			check(name, !copy_in(red, &r));
@@ -2144,7 +2168,7 @@ static void segment_event_cases(void)
 				ad_route_set(&esi, &far_vtep, false);
 			}
 			if (i == 3)
-				bgp_model_evpn_l3vni_del(L3VNI, RED_ID);
+				bgp_model_evpn_l3vni_del(l3_name("RED", L3VNI), RED_ID);
 			if (i == 4)
 				bgp_evpn_nh_finish(red);
 			rmac_event_run();
@@ -2210,6 +2234,66 @@ static void segment_zero_cases(void)
 }
 
 /*
+ * RED's L3VNI ends while copies that the walk over the routes does not find have the
+ * segment's next hop: their routes are hidden from that walk by hand. zebra is told the end
+ * of the next hop all the same, nothing of it while there is no L3VNI, and the next hop
+ * again with each add of the L3VNI: zebra can have lost it before that.
+ */
+static void segment_left_over_cases(const esi_t *esi, bool v6)
+{
+	const char *family = v6 ? "IPv6" : "IPv4";
+	struct form f = usable[0], g = usable[0];
+	const struct route r = { &f, 205, v6 }, second = { &g, 206, v6 };
+	char name[200];
+
+	f.esi = g.esi = esi;
+	g.rmac = &other_rmac;
+	bgp_zclient->sock = open("/dev/null", O_WRONLY);
+	given("a zebra", bgp_zclient->sock >= 0);
+	receive(&r);
+	receive(&second);
+	drain_all();
+	given("zebra has the next hop", told_neighbors == 1);
+	UNSET_FLAG(received(&r)->flags_w, BGP_PATH_VALID);
+	UNSET_FLAG(received(&second)->flags_w, BGP_PATH_VALID);
+	bgp_model_evpn_l3vni_del(l3_name("RED", L3VNI), RED_ID);
+	snprintfrr(name, sizeof(name), "a next hop a copy still has, %s: zebra is told its end",
+		   family);
+	check(name, !told_neighbors);
+	/* the cases behind this one ask for theirs, not for one left over here */
+	told_neighbors = 0;
+	drain_all();
+	/* the router MAC would be that of the other copy now */
+	copy_goes_alone(&r);
+	snprintfrr(name, sizeof(name),
+		   "a next hop a copy still has, %s: nothing is told of it without the L3VNI",
+		   family);
+	check(name, !told_neighbors);
+	told_neighbors = 0;
+	SET_FLAG(received(&r)->flags_w, BGP_PATH_VALID);
+	SET_FLAG(received(&second)->flags_w, BGP_PATH_VALID);
+	l3vni_add(L3VNI, RED_ID);
+	drain_all();
+	snprintfrr(name, sizeof(name), "a next hop a copy still has, %s: it is told again", family);
+	check(name, told_neighbors == 1);
+	told_neighbors = 0;
+	l3vni_add(L3VNI, RED_ID);
+	drain_all();
+	snprintfrr(name, sizeof(name),
+		   "a next hop a copy still has, %s: it is told with a repeated add too", family);
+	check(name, told_neighbors == 1);
+	withdraw(&r);
+	withdraw(&second);
+	drain_all();
+	snprintfrr(name, sizeof(name), "a next hop a copy still has, %s: it goes with the route",
+		   family);
+	check(name, !told_neighbors);
+	told_neighbors = 0;
+	close(bgp_zclient->sock);
+	bgp_zclient->sock = -1;
+}
+
+/*
  * The hosts of an Ethernet segment that is remote (local, in LACP bypass) and
  * linked to RED: zebra resolves the segment's next hop group by the MACs that
  * bgpd gives it for each VTEP. The MAC is one that a host's route has now.
@@ -2266,6 +2350,7 @@ static void segment_rmac_cases(void)
 		segment_choice_cases(&esi, v6);
 		segment_group_cases(&esi, v6);
 		segment_one_update_cases(&esi, v6);
+		segment_left_over_cases(&esi, v6);
 	}
 	bgp_evpn_local_es_evi_del(base, &esi, L2VNI);
 	bgp_evpn_local_es_del(base, &esi);
@@ -2367,7 +2452,7 @@ static void start(const struct setup *setup)
 	blue = bgp_lookup_by_vrf_id(BLUE_ID);
 	given("the instances", base && red && blue);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(base, L2VNI, &vtep, setup->tenant_id, mcast, 1100);
+	bgp_model_evpn_vni_add(base, bd_name(setup->tenant), &vtep, setup->tenant_id, mcast, 1100);
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	l3vni_add(L3VNI, RED_ID);

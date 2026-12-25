@@ -61,8 +61,8 @@ extern enum bgp_cfg_result bgp_global_local_mac_set(struct bgp *bgp, vni_t vni, 
  * address, no IP address and the state ZEBRA_NEIGH_ACTIVE. A negative
  * answer means the VNI is not there or not live, which holds no route to
  * withdraw: BGP_CFG_OK without a text. After a call that answered, zebra is
- * asked for a replay of the VNI (bgp_zebra_evpn_replay_request(), scope
- * L2VNI, id 0): a MAC zebra holds as local is announced again by zebra,
+ * asked for a replay of the VNI's bridge domain
+ * (bgp_zebra_evpn_replay_request(), id 0): a MAC zebra holds as local is announced again by zebra,
  * not left withdrawn, and the other MACs of the VNI keep their overrides.
  */
 extern enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni,
