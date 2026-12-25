@@ -1,0 +1,651 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The neighbor row of an address on an SVI, decided without I/O.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <linux/neighbour.h>
+#include <linux/rtnetlink.h>
+
+#include "lib/memory.h"
+
+#include "zebra/rib.h"
+#include "zebra/zebra_evpn_neigh_row.h"
+
+DEFINE_MTYPE_STATIC(ZEBRA, ZNEIGH_ROW, "EVPN neighbor row");
+
+/* A row in one of these has a MAC */
+#define STATES_WITH_MAC                                                                           \
+	(NUD_PERMANENT | NUD_NOARP | NUD_REACHABLE | NUD_STALE | NUD_DELAY | NUD_PROBE)
+/* The kernel asks and ages the host of such a row */
+#define STATES_KEPT (NUD_REACHABLE | NUD_STALE | NUD_DELAY | NUD_PROBE)
+
+static bool mac_same(const struct ethaddr *a, const struct ethaddr *b)
+{
+	return !memcmp(a, b, sizeof(*a));
+}
+
+/* ---- a row ---- */
+
+enum zneigh_whose zneigh_whose(uint8_t protocol, uint8_t flags, uint32_t ext_flags, uint16_t state)
+{
+	if (!CHECK_FLAG(state, STATES_WITH_MAC))
+		return ZNEIGH_NOBODYS;
+	if (protocol != RTPROT_ZEBRA)
+		return ZNEIGH_HOSTS;
+	if (CHECK_FLAG(flags, NTF_EXT_LEARNED))
+		return ZNEIGH_REMOTE;
+	return CHECK_FLAG(ext_flags, NTF_E_MH_PEER_SYNC) ? ZNEIGH_SYNC : ZNEIGH_HOSTS;
+}
+
+struct zneigh_row zneigh_row(uint8_t protocol, uint8_t flags, uint32_t ext_flags, uint16_t state,
+			     const struct ethaddr *mac)
+{
+	struct zneigh_row row = {
+		.whose = mac ? zneigh_whose(protocol, flags, ext_flags, state) : ZNEIGH_NOBODYS,
+		.state = state,
+	};
+
+	if (row.whose == ZNEIGH_NOBODYS)
+		return row;
+	row.synced = !!CHECK_FLAG(ext_flags, NTF_E_MH_PEER_SYNC);
+	row.router = !!CHECK_FLAG(flags, NTF_ROUTER);
+	row.mac = *mac;
+	return row;
+}
+
+static bool row_zebras(const struct zneigh_row *row)
+{
+	return row->whose == ZNEIGH_REMOTE || row->whose == ZNEIGH_SYNC;
+}
+
+/* ---- the wish ---- */
+
+enum zneigh_owner zneigh_claim(const struct zneigh_facts *facts)
+{
+	if (facts->has_l3 && facts->next_hop && !is_zero_mac(&facts->next_hop_mac))
+		return ZNEIGH_OWNER_L3;
+	return facts->has_l2 ? ZNEIGH_OWNER_L2 : ZNEIGH_OWNER_NOBODY;
+}
+
+/* The wish of the L2 instance but for the refused MAC */
+static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
+{
+	struct zneigh_wish wish = {};
+	bool has_mac = !is_zero_mac(&facts->mac);
+
+	if (facts->gateway) {
+		wish.want = ZNEIGH_WANT_EMPTY;
+	} else if (facts->kind == ZNEIGH_KIND_REMOTE && !facts->frozen && has_mac) {
+		wish.want = ZNEIGH_WANT_REMOTE;
+		wish.mac = facts->mac;
+		wish.router = facts->router;
+	} else if (facts->kind == ZNEIGH_KIND_LOCAL && (facts->peer_active || facts->peer_proxy) &&
+		   has_mac) {
+		wish.want = ZNEIGH_WANT_SYNC;
+		wish.mac = facts->mac;
+		wish.router = facts->router;
+		wish.router_stays = facts->active;
+	} else if (facts->kind == ZNEIGH_KIND_LOCAL) {
+		wish.want = ZNEIGH_WANT_KERNEL;
+	}
+	return wish;
+}
+
+/*
+ * The kernel tells of a host's row when it changes. Behind a route that has
+ * come and gone nobody would hear of the host again while its old row is there.
+ */
+static bool old_row_goes(const struct zneigh_facts *facts)
+{
+	return facts->refused || (facts->given_up && facts->kind == ZNEIGH_KIND_NONE);
+}
+
+struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts)
+{
+	struct zneigh_wish wish = {};
+
+	switch (zneigh_claim(facts)) {
+	case ZNEIGH_OWNER_L3:
+		wish.want = ZNEIGH_WANT_REMOTE;
+		wish.mac = facts->next_hop_mac;
+		wish.router = facts->next_hop_router;
+		break;
+
+	case ZNEIGH_OWNER_L2:
+		wish = wish_of_entry(facts);
+		if (old_row_goes(facts) &&
+		    (wish.want == ZNEIGH_WANT_NONE || wish.want == ZNEIGH_WANT_KERNEL))
+			wish.refused = facts->refused_mac;
+		break;
+
+	case ZNEIGH_OWNER_NOBODY:
+		break;
+	}
+	return wish;
+}
+
+bool zneigh_wish_same(const struct zneigh_wish *a, const struct zneigh_wish *b)
+{
+	return a->want == b->want && a->router == b->router &&
+	       a->router_stays == b->router_stays && mac_same(&a->mac, &b->mac) &&
+	       mac_same(&a->refused, &b->refused);
+}
+
+/* The wish is a row, not that there is none or none of zebra's */
+static bool wish_is_row(const struct zneigh_wish *wish)
+{
+	return wish->want == ZNEIGH_WANT_REMOTE || wish->want == ZNEIGH_WANT_SYNC;
+}
+
+/* A row goes for a wish that is no row */
+static bool row_goes(const struct zneigh_row *row, const struct zneigh_wish *wish)
+{
+	if (row->whose == ZNEIGH_NOBODYS)
+		return false;
+	if (wish->want == ZNEIGH_WANT_EMPTY)
+		return true;
+	if (!is_zero_mac(&wish->refused) && mac_same(&row->mac, &wish->refused))
+		return true;
+	return row->whose == ZNEIGH_REMOTE ||
+	       (row->whose == ZNEIGH_SYNC && wish->want == ZNEIGH_WANT_NONE);
+}
+
+/* It stays, without its mark */
+static bool row_loses_mark(const struct zneigh_row *row, const struct zneigh_wish *wish)
+{
+	return row->whose == ZNEIGH_SYNC && wish->want == ZNEIGH_WANT_KERNEL &&
+	       !row_goes(row, wish);
+}
+
+bool zneigh_as_wished(const struct zneigh_row *row, const struct zneigh_wish *wish)
+{
+	bool same_mac = mac_same(&row->mac, &wish->mac);
+
+	switch (wish->want) {
+	case ZNEIGH_WANT_REMOTE:
+		return row->whose == ZNEIGH_REMOTE && !row->synced && row->state == NUD_NOARP &&
+		       same_mac && row->router == wish->router;
+	case ZNEIGH_WANT_SYNC:
+		return row->whose == ZNEIGH_SYNC && CHECK_FLAG(row->state, STATES_KEPT) &&
+		       same_mac && (wish->router_stays || row->router == wish->router);
+	case ZNEIGH_WANT_NONE:
+	case ZNEIGH_WANT_KERNEL:
+	case ZNEIGH_WANT_EMPTY:
+		break;
+	}
+	return !row_goes(row, wish) && !row_loses_mark(row, wish);
+}
+
+/* ---- a message about the row ---- */
+
+static bool zebra_wrote(const struct ethaddr *mac, const struct ethaddr wrote[ZNEIGH_WROTE])
+{
+	for (unsigned int i = 0; i < ZNEIGH_WROTE; i++)
+		if (!is_zero_mac(&wrote[i]) && mac_same(mac, &wrote[i]))
+			return true;
+	return false;
+}
+
+enum zneigh_news zneigh_news(const struct zneigh_facts *facts, const struct zneigh_row *row,
+			     const struct ethaddr wrote[ZNEIGH_WROTE])
+{
+	if (zneigh_claim(facts) != ZNEIGH_OWNER_L2)
+		return ZNEIGH_NEWS_NONE;
+
+	switch (row->whose) {
+	case ZNEIGH_NOBODYS:
+		return ZNEIGH_NEWS_GONE;
+	case ZNEIGH_HOSTS:
+		return ZNEIGH_NEWS_HOST;
+	case ZNEIGH_REMOTE:
+		break;
+	case ZNEIGH_SYNC:
+		if (row->state == NUD_REACHABLE)
+			return ZNEIGH_NEWS_ANSWERED;
+		if (facts->kind == ZNEIGH_KIND_LOCAL &&
+		    (mac_same(&row->mac, &facts->mac) || !zebra_wrote(&row->mac, wrote)))
+			return ZNEIGH_NEWS_NOT_ACTIVE;
+		break;
+	}
+	return ZNEIGH_NEWS_NONE;
+}
+
+/* ---- the operation ---- */
+
+static enum zfdb_dev_msg op_send(struct zneigh_operation *op, enum zneigh_phase phase,
+				 enum zfdb_dev_msg msg)
+{
+	op->phase = phase;
+	return msg;
+}
+
+static enum zfdb_dev_msg op_end(struct zneigh_operation *op, enum zfdb_dev_outcome outcome, int err)
+{
+	op->phase = ZNEIGH_PHASE_END;
+	op->result.outcome = outcome;
+	op->result.err = err;
+	return ZFDB_DEV_MSG_END;
+}
+
+/* zebra does not say of a host that it answers if the kernel did not */
+static uint16_t op_state(const struct zneigh_operation *op, const struct ethaddr *mac)
+{
+	bool answers = op->found.whose != ZNEIGH_NOBODYS && op->found.state == NUD_REACHABLE &&
+		       mac_same(&op->found.mac, mac);
+
+	return answers ? NUD_REACHABLE : NUD_STALE;
+}
+
+/* Write the wish, over what the last look showed if there was one */
+static enum zfdb_dev_msg op_write(struct zneigh_operation *op, enum zneigh_phase phase,
+				  enum zfdb_dev_msg msg)
+{
+	const struct zneigh_wish *wish = &op->wish;
+	bool remote = wish->want == ZNEIGH_WANT_REMOTE;
+
+	op->write = (struct zneigh_write){
+		.learned = remote,
+		.synced = !remote,
+		.router = wish->router,
+		.state = remote ? NUD_NOARP : op_state(op, &wish->mac),
+		.mac = wish->mac,
+	};
+	if (wish->router_stays && op->found.whose != ZNEIGH_NOBODYS)
+		op->write.router = op->found.router;
+	return op_send(op, phase, msg);
+}
+
+/* The row that was found stays as the kernel's own */
+static enum zfdb_dev_msg op_unmark(struct zneigh_operation *op)
+{
+	op->write = (struct zneigh_write){
+		.router = op->found.router,
+		.state = op_state(op, &op->found.mac),
+		.mac = op->found.mac,
+	};
+	return op_send(op, ZNEIGH_PHASE_UNMARK, ZFDB_DEV_MSG_PUT);
+}
+
+static enum zfdb_dev_msg op_start(struct zneigh_operation *op)
+{
+	op->found = (struct zneigh_row){};
+	op->refused = 0;
+	op->result = (struct zfdb_dev_result){};
+
+	if (wish_is_row(&op->wish))
+		return op_write(op, ZNEIGH_PHASE_CREATE, ZFDB_DEV_MSG_CREATE);
+	return op_send(op, ZNEIGH_PHASE_LOOK_UNWANTED, ZFDB_DEV_MSG_LOOK);
+}
+
+/* A write was refused: a row of zebra's that is not the wished one must not stay */
+static enum zfdb_dev_msg op_refused(struct zneigh_operation *op)
+{
+	if (row_zebras(&op->found))
+		return op_send(op, ZNEIGH_PHASE_DELETE_REFUSED, ZFDB_DEV_MSG_DELETE);
+	return op_end(op, ZFDB_DEV_REFUSED, op->refused);
+}
+
+/* A row that is no host's any more was a host's until now */
+static enum zfdb_dev_msg op_end_replaced(struct zneigh_operation *op, enum zfdb_dev_outcome outcome)
+{
+	op->result.replaced = op->found.whose == ZNEIGH_HOSTS;
+	return op_end(op, outcome, 0);
+}
+
+enum zfdb_dev_msg zneigh_next(struct zneigh_operation *op, const struct zneigh_answer *answer)
+{
+	bool taken = answer && answer->kind == ZFDB_DEV_ANSWER_TAKEN;
+	bool found = answer && answer->kind == ZFDB_DEV_ANSWER_ROW;
+	bool error = answer && answer->kind == ZFDB_DEV_ANSWER_ERROR;
+	bool absent = error && answer->err == ENOENT;
+
+	if (found)
+		op->found = answer->row;
+
+	switch (op->phase) {
+	case ZNEIGH_PHASE_START:
+		return op_start(op);
+
+	case ZNEIGH_PHASE_CREATE:
+		if (taken)
+			return op_end(op, ZFDB_DEV_STANDS, 0);
+		if (!error)
+			break;
+		if (answer->err == EEXIST)
+			return op_send(op, ZNEIGH_PHASE_LOOK, ZFDB_DEV_MSG_LOOK);
+		op->refused = answer->err;
+		return op_send(op, ZNEIGH_PHASE_LOOK_REFUSED, ZFDB_DEV_MSG_LOOK);
+
+	case ZNEIGH_PHASE_LOOK:
+		if (found && zneigh_as_wished(&op->found, &op->wish))
+			return op_end(op, ZFDB_DEV_STANDS, 0);
+		/* a put creates too: a row that went meanwhile needs no message more */
+		if (found || absent)
+			return op_write(op, ZNEIGH_PHASE_PUT, ZFDB_DEV_MSG_PUT);
+		break;
+
+	case ZNEIGH_PHASE_LOOK_REFUSED:
+		if (found && zneigh_as_wished(&op->found, &op->wish))
+			return op_end(op, ZFDB_DEV_STANDS, 0);
+		if (found || absent)
+			return op_refused(op);
+		break;
+
+	case ZNEIGH_PHASE_PUT:
+		if (taken)
+			return op_end_replaced(op, ZFDB_DEV_STANDS);
+		if (!error)
+			break;
+		op->refused = answer->err;
+		return op_refused(op);
+
+	case ZNEIGH_PHASE_DELETE_REFUSED:
+		if (taken || absent)
+			return op_end(op, ZFDB_DEV_REFUSED, op->refused);
+		break;
+
+	case ZNEIGH_PHASE_LOOK_UNWANTED:
+		if (absent)
+			return op_end(op, ZFDB_DEV_NO_ROW, 0);
+		if (!found)
+			break;
+		if (row_goes(&op->found, &op->wish))
+			return op_send(op, ZNEIGH_PHASE_DELETE_UNWANTED, ZFDB_DEV_MSG_DELETE);
+		if (row_loses_mark(&op->found, &op->wish))
+			return op_unmark(op);
+		return op_end(op, ZFDB_DEV_LEFT, 0);
+
+	case ZNEIGH_PHASE_DELETE_UNWANTED:
+		if (taken)
+			return op_end_replaced(op, ZFDB_DEV_NO_ROW);
+		if (absent)
+			return op_end(op, ZFDB_DEV_NO_ROW, 0);
+		break;
+
+	case ZNEIGH_PHASE_UNMARK:
+		if (taken)
+			return op_end(op, ZFDB_DEV_LEFT, 0);
+		/* the row stays: with its mark it is better than none */
+		if (error)
+			return op_end(op, ZFDB_DEV_REFUSED, answer->err);
+		break;
+
+	case ZNEIGH_PHASE_END:
+		return ZFDB_DEV_MSG_END;
+	}
+	/* the answer does not say what the kernel has */
+	return op_end(op, ZFDB_DEV_NOT_KNOWN, answer ? answer->err : 0);
+}
+
+/* ---- the object ---- */
+
+/* The MAC of a wish that is sent, in front of the ones before it */
+static void obj_wrote(struct zneigh_obj *obj, const struct ethaddr *mac)
+{
+	if (is_zero_mac(mac) || mac_same(mac, &obj->wrote[0]))
+		return;
+	for (unsigned int i = ZNEIGH_WROTE - 1; i > 0; i--)
+		obj->wrote[i] = obj->wrote[i - 1];
+	obj->wrote[0] = *mac;
+}
+
+/*
+ * A row of an earlier zebra that nobody wants yet waits for its route. What
+ * this one has written, or has refused, is taken away at once.
+ */
+static bool obj_asleep(const struct zneigh_obj *obj, const struct zneigh_event *ev)
+{
+	bool unwanted = ev->wish.want == ZNEIGH_WANT_NONE || ev->wish.want == ZNEIGH_WANT_KERNEL;
+
+	return !ev->start_over && unwanted && !obj->sent_one && is_zero_mac(&obj->noted);
+}
+
+struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev)
+{
+	bool queued = ev->kind == ZFDB_EV_QUEUED && obj->state == ZFDB_OUT && !obj->request;
+	struct zfdb_event base = ev->base;
+	struct zfdb_do todo;
+
+	switch (ev->kind) {
+	case ZFDB_EV_KICK:
+		if (obj->state == ZFDB_NONE && ev->device_lives)
+			*obj = (struct zneigh_obj){};
+		break;
+	case ZFDB_EV_SEND:
+		base.same = zneigh_wish_same(&obj->sent, &ev->wish);
+		base.asleep = obj_asleep(obj, ev);
+		break;
+	case ZFDB_EV_ANSWER:
+		base.stands = ev->result.outcome == ZFDB_DEV_STANDS;
+		base.failed = zfdb_dev_failed(ev->result.outcome) ||
+			      ev->result.outcome == ZFDB_DEV_OUTCOME_NONE;
+		base.ends = ev->result.outcome == ZFDB_DEV_NO_ROW ||
+			    ev->result.outcome == ZFDB_DEV_LEFT;
+		break;
+	case ZFDB_EV_PASS:
+		/* the operations for one address wait for each other */
+		return (struct zfdb_do){};
+	case ZFDB_EV_QUEUED:
+	case ZFDB_EV_PAUSE_OVER:
+	case ZFDB_EV_DEVICE_ENDED:
+	case ZFDB_EV_STOP:
+		break;
+	}
+
+	todo = zfdb_step(&obj->base, &base);
+
+	if (todo.send) {
+		obj->sent = ev->wish;
+		obj_wrote(obj, &ev->wish.mac);
+	}
+	if (queued && ev->request)
+		obj->sent_one = true;
+	else if (queued)
+		obj->last = (struct zfdb_dev_result){ .outcome = ZFDB_DEV_NOT_KNOWN };
+	if (todo.answered)
+		obj->last = ev->result;
+	/* the host's row was replaced or taken away, or the host is here again */
+	if (obj->given_up && (obj->state == ZFDB_SETTLED || obj->state == ZFDB_NONE)) {
+		obj->given_up = false;
+		obj->noted = (struct ethaddr){};
+	}
+	return todo;
+}
+
+void zneigh_note(struct zneigh_obj *obj, const struct ethaddr *mac)
+{
+	obj->noted = *mac;
+	obj->given_up = false;
+}
+
+void zneigh_give_up(struct zneigh_obj *obj, const struct ethaddr *mac)
+{
+	obj->noted = *mac;
+	obj->given_up = true;
+}
+
+/* ---- the table ---- */
+
+struct neigh_entry {
+	struct zfdb_entry entry;
+	struct zneigh_obj obj;
+};
+
+static struct zneigh_obj *obj_of(struct zfdb_entry *entry)
+{
+	return &container_of(entry, struct neigh_entry, entry)->obj;
+}
+
+static const struct zneigh_calls *neigh_calls(const struct zfdb_table *table)
+{
+	return container_of(table->calls, struct zneigh_calls, base);
+}
+
+struct zfdb_key zneigh_key(ifindex_t ifindex, int64_t incarnation, const struct ipaddr *ip)
+{
+	return (struct zfdb_key){ .ifindex = ifindex, .incarnation = incarnation, .ip = *ip };
+}
+
+/*
+ * 169.254.0.1 is the next hop of IPv4 routes with an IPv6 one on any
+ * interface, and somebody else's.
+ */
+static bool neigh_is_key(const struct zfdb_key *key)
+{
+	if (IS_IPADDR_V4(&key->ip) && key->ip.ipaddr_v4.s_addr == htonl(0xa9fe0001))
+		return false;
+	return !ipaddr_is_zero(&key->ip) && !ipaddr_is_mcast(&key->ip);
+}
+
+static struct zfdb_entry *neigh_make(void)
+{
+	struct neigh_entry *neigh = XCALLOC(MTYPE_ZNEIGH_ROW, sizeof(*neigh));
+
+	neigh->entry.obj = &neigh->obj.base;
+	return &neigh->entry;
+}
+
+static void neigh_free(struct zfdb_entry *entry)
+{
+	struct neigh_entry *neigh = container_of(entry, struct neigh_entry, entry);
+
+	XFREE(MTYPE_ZNEIGH_ROW, neigh);
+}
+
+static void neigh_step(struct zfdb_entry *entry, const struct zfdb_event *ev, struct zfdb_do *todo)
+{
+	struct zneigh_event plain = {};
+
+	/* what the table makes itself has no wish and no result */
+	if (ev->kind == ZFDB_EV_SEND || ev->kind == ZFDB_EV_STOP || ev->kind == ZFDB_EV_ANSWER) {
+		*todo = zneigh_step(obj_of(entry), container_of(ev, struct zneigh_event, base));
+		return;
+	}
+	plain.base = *ev;
+	*todo = zneigh_step(obj_of(entry), &plain);
+}
+
+/* obj is NULL if the address has none */
+static struct zneigh_wish wish_now(struct zfdb_table *table, const struct zfdb_key *key,
+				   const struct zneigh_obj *obj)
+{
+	static const struct ethaddr none;
+	struct zneigh_facts facts = neigh_calls(table)->facts(table->arg, key,
+							      obj ? &obj->noted : &none);
+
+	facts.given_up = obj && obj->given_up;
+	return zneigh_wish(&facts);
+}
+
+static void neigh_send(struct zfdb_table *table, struct zfdb_entry *entry,
+		       enum zfdb_event_kind kind)
+{
+	const struct zneigh_obj *obj = obj_of(entry);
+	struct zneigh_event ev = { .kind = kind };
+	struct zfdb_do todo;
+
+	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
+		ev.wish = wish_now(table, &entry->key, obj);
+	ev.start_over = neigh_calls(table)->start_over(table->arg);
+	zfdb_table_step(table, entry, &ev.base, &todo);
+	if (todo.send)
+		zfdb_table_queued(table, entry,
+				  neigh_calls(table)->send(table->arg, &entry->key, &ev.wish));
+}
+
+static const struct zfdb_kind neigh_kind = {
+	.is_key = neigh_is_key,
+	.make = neigh_make,
+	.free = neigh_free,
+	.step = neigh_step,
+	.send = neigh_send,
+	.waits = true,
+};
+
+void zneigh_table_init(struct zfdb_table *table, const struct zneigh_calls *calls, void *arg)
+{
+	zfdb_table_setup(table, &neigh_kind, &calls->base, arg);
+}
+
+void zneigh_table_kick(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	struct zneigh_wish wish;
+
+	if (!entry) {
+		if (table->stopped || !neigh_is_key(key))
+			return;
+		wish = wish_now(table, key, NULL);
+		if (!wish_is_row(&wish) && wish.want != ZNEIGH_WANT_EMPTY)
+			return;
+	}
+	zfdb_table_kick_found(table, key, entry);
+}
+
+void zneigh_table_note(struct zfdb_table *table, const struct zfdb_key *key,
+		       const struct ethaddr *mac)
+{
+	struct zfdb_entry *entry = zfdb_table_kicked(table, key);
+
+	if (!entry)
+		return;
+	zneigh_note(obj_of(entry), mac);
+	table->calls->wake(table->arg);
+}
+
+void zneigh_table_give_up(struct zfdb_table *table, const struct zfdb_key *key,
+			  const struct ethaddr *mac)
+{
+	struct zfdb_entry *entry = zfdb_table_kicked(table, key);
+
+	if (!entry)
+		return;
+	zneigh_give_up(obj_of(entry), mac);
+	table->calls->wake(table->arg);
+}
+
+void zneigh_table_heard(struct zfdb_table *table, const struct zfdb_key *key,
+			const struct zneigh_row *row, const struct zneigh_facts *facts)
+{
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	const struct zneigh_obj *obj = entry ? obj_of(entry) : NULL;
+	struct zneigh_wish wish;
+
+	if (table->stopped || !neigh_is_key(key))
+		return;
+	wish = facts && (!obj || is_zero_mac(&obj->noted)) ? zneigh_wish(facts)
+							   : wish_now(table, key, obj);
+	if (zneigh_as_wished(row, &wish) && (entry || !row_zebras(row)))
+		return;
+	zfdb_table_kick_found(table, key, entry);
+}
+
+void zneigh_table_answer(struct zfdb_table *table, const struct zfdb_key *key, uint32_t request,
+			 const struct zfdb_dev_result *result)
+{
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	struct zneigh_event ev = {
+		.kind = ZFDB_EV_ANSWER,
+		.request = request,
+		.result = *result,
+	};
+	struct zfdb_do todo;
+
+	if (!entry || !zfdb_table_step(table, entry, &ev.base, &todo))
+		return;
+	if (todo.answered && result->outcome == ZFDB_DEV_REFUSED &&
+	    zfdb_table_refused(table, result->err))
+		neigh_calls(table)->refused(table->arg, key, &obj_of(entry)->sent, result->err);
+	zfdb_table_answered(table);
+}
+
+const struct zneigh_obj *zneigh_table_find(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+
+	return entry ? obj_of(entry) : NULL;
+}

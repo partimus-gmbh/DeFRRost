@@ -1153,6 +1153,7 @@ static void br_ended(struct zfdb_table *table, const struct zfdb_entry *entry)
 }
 
 static const struct zfdb_kind br_kind = {
+	.is_key = zfdb_key_of_station,
 	.make = br_make,
 	.free = br_free,
 	.step = br_step,

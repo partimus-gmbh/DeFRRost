@@ -573,8 +573,6 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 
 		/* Handle other changes. */
 		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_VLAN_CHANGE)) {
-			struct zebra_neigh *n;
-
 			/* Remove all existing local neigh and MACs for this VNI
 			 * (including from BGP)
 			 */
@@ -582,12 +580,6 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 			vnip->access_vlan = ctx->old_vni.access_vlan;
 			zebra_evpn_neigh_del_all(zevpn, 0, 1, DEL_LOCAL_MAC, NULL);
 			zebra_evpn_mac_del_all(zevpn, 0, 1, DEL_LOCAL_MAC, NULL);
-			/* Take remote neighs off the old SVI; SVD flags a VLAN
-			 * change even when the VLAN is the same.
-			 */
-			if (ctx->old_vni.access_vlan != access_vlan)
-				frr_each (zebra_neigh_db, zevpn->neigh_table, n)
-					zebra_evpn_neigh_uninstall(zevpn, n);
 			vnip->access_vlan = access_vlan;
 
 			/* No VLAN left: the VNI is gone from the bridge for now. */
@@ -614,6 +606,10 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 		/* the SVI of the VLAN now, with its tenant */
 		zebra_evpn_svi_bind(zevpn, zvni_map_to_svi(vnip->access_vlan, br_if));
 
+		/* the rows of its MACs and neighbors are where the VLAN is, whatever is up */
+		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_VLAN_CHANGE))
+			zfdb_dev_kick_instance(zevpn->binding, ifp);
+
 		/* Take further actions needed.
 		 * Note that if we are here, there is a change of interest.
 		 */
@@ -636,16 +632,8 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 		 */
 		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE))
 			zebra_evpn_read_mac_neigh(zevpn, ifp);
-		else if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_VLAN_CHANGE)) {
-			struct zebra_neigh *n;
-
+		else if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_VLAN_CHANGE))
 			zebra_evpn_read_mac_neigh(zevpn, ifp);
-
-			zfdb_dev_kick_instance(zevpn->binding, ifp);
-
-			frr_each (zebra_neigh_db, zevpn->neigh_table, n)
-				zebra_evpn_install_neigh_hash(zevpn, n);
-		}
 	}
 
 	return 0;

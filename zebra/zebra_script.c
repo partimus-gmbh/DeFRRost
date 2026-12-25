@@ -409,6 +409,7 @@ void lua_pushzebra_dplane_ctx(lua_State *L, const struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_FDB_DEV_SET:
 	case DPLANE_OP_INTF_PROTODOWN_READ:
 	case DPLANE_OP_FDB_BR_SET:
+	case DPLANE_OP_NEIGH_SET:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:

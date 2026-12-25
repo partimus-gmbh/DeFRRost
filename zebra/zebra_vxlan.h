@@ -268,13 +268,6 @@ extern bool zebra_vxlan_svi_l3vni_up(struct interface *svi);
 extern void zebra_vxlan_svi_vrf_changed(struct interface *svi, bool was_up);
 /* A MAC-VLAN moves to another VRF: it gives an L3VNI's MAC only in its SVI's. */
 extern void zebra_vxlan_macvlan_vrf_changed(struct interface *ifp);
-extern int zebra_vxlan_handle_kernel_neigh_update(struct interface *ifp, struct interface *link_if,
-						  struct ipaddr *ip, struct ethaddr *macaddr,
-						  uint16_t state, bool is_own, bool is_router,
-						  bool local_inactive, bool dp_static);
-extern int zebra_vxlan_handle_kernel_neigh_del(struct interface *ifp,
-				       struct interface *link_if,
-				       struct ipaddr *ip);
 extern int zebra_vxlan_local_mac_add_update(struct interface *ifp,
 					    struct interface *br_if,
 					    struct ethaddr *mac, vlanid_t vid,
@@ -341,8 +334,6 @@ extern void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx);
  */
 extern void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_ip,
 				       vni_t vni);
-/* An entry was taken in from the kernel: nobody has said it yet, a sweep has to come. */
-extern void zebra_evpn_row_restored(void);
 /* What no session behind the cut stale_up_to said goes (rib_session_is_stale()). */
 extern void zebra_evpn_stale_entries_cleanup(int64_t stale_up_to);
 /*

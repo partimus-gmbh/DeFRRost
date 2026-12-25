@@ -15,15 +15,15 @@
  *   what it resolved to is no next hop bgpd named for the prefix of both.
  * A device that goes down takes what zebra wrote to it out of the kernel, and
  * the L3VNI that comes up has it there again without a word of bgpd.
- * The last entry gone, nothing is left, and a next hop read from the kernel
- * that no entry names leaves with the sweep.
+ * The last entry gone, nothing is left. A next hop's row that an earlier zebra
+ * wrote is no next hop, it waits for the entry that names it.
  * An entry has the router MAC its route came with, also when it takes the
  * place of one with another.
  * Two tenants on two single VXLAN devices have a neighbor each.
  * A next hop that a sweep ends leaves its router MAC like a withdrawn one.
- * A router MAC has the next hops that zebra read from the kernel too, in
- * whatever order the two were read: its row goes to one of them when the one
- * it points to leaves.
+ * A router MAC has the next hops that routes and segments name, none that the
+ * kernel has a row of: its row goes to one of them when the one it points to
+ * leaves.
  * The next hop of a downstream VNI is sent from the address that the L3VNI
  * which lends it the device was given, not from what the device says.
  *
@@ -243,6 +243,16 @@ static void mac_rows_set(const struct dplane_fdb_br *br)
 			row->ifp = NULL;
 }
 
+static void neigh_row_set(const struct dplane_neigh_set *neigh)
+{
+	const struct interface *svi = if_lookup_by_index_per_ns(zebra_ns_get(), neigh->key.ifindex);
+
+	if (neigh_has_row(&neigh->wish))
+		kernel_write(svi, true, &neigh->wish.mac, &neigh->key.ip);
+	else
+		kernel_remove(svi, true, NULL, &neigh->key.ip);
+}
+
 enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
 						     const struct ipaddr *ip,
 						     const struct ethaddr *mac, uint32_t flags,
@@ -260,7 +270,7 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *
 }
 
 /* the VLAN-aware bridge, and the SVI of RED's L3VNI on it */
-/* What zebra has asked for of the rows of MACs, not answered yet */
+/* What zebra has asked for of the rows of MACs and neighbors, not answered yet */
 static struct dplane_ctx_list_head asked;
 
 __typeof__(dplane_tagged_enqueue) __real_dplane_tagged_enqueue;
@@ -274,6 +284,8 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 	}
 	if (dplane_ctx_get_op(*ctx) == DPLANE_OP_FDB_BR_SET)
 		mac_rows_set(dplane_ctx_get_fdb_br(*ctx));
+	else if (dplane_ctx_get_op(*ctx) == DPLANE_OP_NEIGH_SET)
+		neigh_row_set(dplane_ctx_get_neigh_set(*ctx));
 	dplane_ctx_enqueue_tail(&asked, *ctx);
 	*ctx = NULL;
 }
@@ -345,6 +357,7 @@ static struct interface *svi_new(const char *name, vrf_id_t vrf_id, vlanid_t vid
 	svi->hw_addr[0] = 0x02;
 	svi->hw_addr[5] = vid;
 	svi->hw_addr_len = ETH_ALEN;
+	link_told(svi);
 	return svi;
 }
 
@@ -546,8 +559,7 @@ static void kernel_has_next_hop(struct interface *vx)
 	kernel_write(vx, false, &mac, &vtep);
 	kernel_write(red_svi, true, &mac, &vtep);
 	zrouter.graceful_restart = true;
-	zebra_vxlan_handle_kernel_neigh_update(red_svi, bridge, &vtep, &mac, NUD_NOARP, true,
-					       false, false, false);
+	neigh_row_told(red_svi, &vtep, ZNEIGH_REMOTE, &mac);
 }
 
 static void route_add(const char *prefix, const char *rmac, uint32_t metric)
@@ -789,6 +801,36 @@ static bool svd_shown(void)
 	return shown;
 }
 
+static struct kernel_row *neighbor_find(const struct interface *ifp, const struct ipaddr *ip)
+{
+	for (unsigned int i = 0; i < array_size(kernel); i++)
+		if (kernel[i].ifp == ifp && kernel[i].neighbor &&
+		    ipaddr_is_same(&kernel[i].vtep_ip, ip))
+			return &kernel[i];
+	return NULL;
+}
+
+/* How the row on the SVI differs from the next hop */
+static const char *svi_text(const struct zebra_neigh *nh)
+{
+	const struct kernel_row *row = neighbor_find(red_svi, &nh->ip);
+
+	if (!row)
+		return ", none on the SVI";
+	return memcmp(&row->mac, &nh->emac, ETH_ALEN) ? ", an old row on the SVI" : "";
+}
+
+/* The rows on the SVI that no next hop has */
+static unsigned int svi_rows_of_nobody(struct zebra_l3vni *l3)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < array_size(kernel); i++)
+		n += kernel[i].ifp == red_svi && kernel[i].neighbor &&
+		     !zl3vni_nh_lookup(l3, &kernel[i].vtep_ip);
+	return n;
+}
+
 /*
  * The next hop of VTEP with its MAC and its prefixes, and the router MACs of
  * RED's L3VNI. Of an L3VNI that is up also where the kernel, or a single VXLAN
@@ -812,9 +854,8 @@ static void next_hop_text(const char *device, char *got, size_t size)
 		prefixes = 0;
 		RB_FOREACH (host, host_rb_tree_entry, &nh->host_rb)
 			prefixes++;
-		snprintfrr(got + strlen(got), size - strlen(got),
-			   "%pIA %pEA for %u prefixes%s%s, ", &nh->ip, &nh->emac, prefixes,
-			   up && !kernel_find(red_svi, true, &nh->emac) ? ", none on the SVI" : "",
+		snprintfrr(got + strlen(got), size - strlen(got), "%pIA %pEA for %u prefixes%s%s, ",
+			   &nh->ip, &nh->emac, prefixes, up ? svi_text(nh) : "",
 			   up && is_svd(device) && prefixes &&
 					   (!svd_shown() || !kernel_find(vx, true, &nh->emac))
 				   ? ", none on the device"
@@ -826,6 +867,9 @@ static void next_hop_text(const char *device, char *got, size_t size)
 		macs += kernel[i].ifp == vx && !kernel[i].neighbor;
 	if (up && macs != hashcount(l3->rmac_table))
 		snprintfrr(got + strlen(got), size - strlen(got), ", %u in the kernel", macs);
+	if (up && svi_rows_of_nobody(l3))
+		snprintfrr(got + strlen(got), size - strlen(got), ", %u of nobody on the SVI",
+			   svi_rows_of_nobody(l3));
 }
 
 static void check_show(const char *device, const char *name, vni_t vni, const char *want)
@@ -841,7 +885,7 @@ static void check_show(const char *device, const char *name, vni_t vni, const ch
 
 static void check_next_hop(const char *device, const char *name, const char *want)
 {
-	char title[128], got[128];
+	char title[128], got[256];
 
 	next_hop_text(device, got, sizeof(got));
 	snprintfrr(title, sizeof(title), "%s: %s", device, name);
@@ -1013,6 +1057,7 @@ static void rows(const char *device)
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
 	struct ethaddr mac;
 	uint32_t restart;
+	char want[256];
 
 	set_up(other, true);
 	downstream_vni = strmatch(device, SVD_DOWNSTREAM) ? OTHER_VNI : 0;
@@ -1224,31 +1269,34 @@ static void rows(const char *device)
 
 	kernel_has_next_hop(vx);
 	check_next_hop(device, "a next hop read from the kernel",
-		       VTEP " " RMAC_A " for 0 prefixes, 0 router MACs, 1 in the kernel");
+		       "0 router MACs, 1 in the kernel, 1 of nobody on the SVI");
 	svi_up(red_svi, false);
 	svi_up(red_svi, true);
 	device_bounce(vx);
-	check_next_hop(device, "read from the kernel, both devices were down",
-		       VTEP " " RMAC_A " for 0 prefixes, none on the SVI, 0 router MACs");
+	check_next_hop(device, "read from the kernel, both devices were down", NOTHING);
 	route_add(P1, RMAC_A, 1);
 	check_next_hop(device, "both devices were down, a route names it", ONE(RMAC_A));
 	route_del(P1);
 	check_next_hop(device, "both devices were down, the route is gone", NOTHING);
 
-	/* bgpd's word without a router MAC: zebra has it from the kernel */
+	/* bgpd's word without a router MAC: nothing says what the row is to be, it waits */
 	kernel_has_next_hop(vx);
 	route_add(P1, NO_RMAC, 1);
-	check_next_hop(device, "read from the kernel, a route without a router MAC names it",
-		       ONE(RMAC_A));
+	snprintfrr(want, sizeof(want), "%s for 1 prefixes, an old row on the SVI%s, 1 router MACs",
+		   VTEP " " NO_RMAC, svd ? ", none on the device" : "");
+	check_next_hop(device, "read from the kernel, a route without a router MAC names it", want);
 	device_bounce(vx);
-	check_next_hop(device, "named without a router MAC, the device was down", ONE(RMAC_A));
+	strlcat(want, ", 0 in the kernel", sizeof(want));
+	check_next_hop(device, "named without a router MAC, the device was down", want);
 	route_del(P1);
-	check_next_hop(device, "named without a router MAC, the route is gone", NOTHING);
+	check_next_hop(device, "named without a router MAC, the route is gone",
+		       NOTHING ", 1 of nobody on the SVI");
 
 	kernel_has_next_hop(vx);
 	zebra_evpn_stale_entries_cleanup(bgpd_restarts());
 	/* the router MAC's row is nobody's: the look for such rows takes it */
-	check_next_hop(device, "a sweep, no route has named it", "0 router MACs, 1 in the kernel");
+	check_next_hop(device, "a sweep, no route has named it",
+		       "0 router MACs, 1 in the kernel, 1 of nobody on the SVI");
 	kernel_drop(vx);
 
 	/* the tenant's routes stay for its restart, and what bgpd said of the EVPN VRF goes */
@@ -1539,8 +1587,7 @@ static void kernel_reads(const char *nh)
 	assert(str2ipaddr(nh, &vtep) == 0);
 	prefix_str2mac(RMAC_A, &mac);
 	zrouter.graceful_restart = true;
-	zebra_vxlan_handle_kernel_neigh_update(red_svi, bridge, &vtep, &mac, NUD_NOARP, true,
-					       false, false, false);
+	neigh_row_told(red_svi, &vtep, ZNEIGH_REMOTE, &mac);
 	zrouter.graceful_restart = false;
 }
 
@@ -2086,12 +2133,11 @@ static void rmac_reads(const char *device)
 
 		/* a route has the first and is withdrawn before one names the second */
 		named(P1, nh[0], RMAC_A);
-		check_rmacs(where, vx, "a route has the first", RMAC_A " > %s (%s %s)", row[0],
-			    nh[0], nh[1]);
+		check_rmacs(where, vx, "a route has the first", RMAC_A " > %s (%s)", row[0], nh[0]);
 		named(P1, nh[0], NULL);
-		check_rmacs(where, vx, "then it is withdrawn", RMAC_A " > %s (%s)", row[1], nh[1]);
+		check_rmacs(where, vx, "then it is withdrawn", "none");
 
-		/* no route has the second: the walk of an L3VNI that comes up leaves it out */
+		/* no route has the second: nothing is written for it */
 		vxlan_up(vx, false);
 		device_rows_settle();
 		mac_writes[0] = '\0';
@@ -2107,9 +2153,8 @@ static void rmac_reads(const char *device)
 		kernel_read(zl3vni, vx, f);
 		named(P1, nh[0], RMAC_A);
 		named(P1, nh[0], RMAC_B);
-		check_rmacs(where, vx, "the first has another router MAC",
-			    RMAC_A " > %s (%s), " RMAC_B " > %s (%s)", row[1], nh[1], row[0],
-			    nh[0]);
+		check_rmacs(where, vx, "the first has another router MAC", RMAC_B " > %s (%s)",
+			    row[0], nh[0]);
 		kernel_read(zl3vni, vx, f);
 		named(P1, nh[0], RMAC_B);
 		check_rmacs(where, vx, "the first is named with another router MAC",
@@ -2123,15 +2168,15 @@ static void rmac_reads(const char *device)
 		named(P1, nh[1], NULL);
 		check_rmacs(where, vx, "then the second", RMAC_A " only in the kernel");
 
-		/* one that a route has goes before one that none has */
+		/* what is left is behind a route */
 		kernel_read(zl3vni, vx, f);
 		named(P1, nh[1], RMAC_A);
 		named(P1, nh[2], RMAC_A);
 		named(P1, nh[2], NULL);
-		check_rmacs(where, vx, "the row goes to one that a route has",
-			    RMAC_A " > %s (%s %s)", row[1], nh[0], nh[1]);
+		check_rmacs(where, vx, "the row goes to one that a route has", RMAC_A " > %s (%s)",
+			    row[1], nh[1]);
 
-		/* claimed or not, the device was down with both in the list */
+		/* the device was down before a route has any */
 		kernel_read(zl3vni, vx, f);
 		vxlan_up(vx, false);
 		device_rows_settle();
@@ -2140,7 +2185,7 @@ static void rmac_reads(const char *device)
 		check_wrote(where, "the device was down, no route has any", "");
 		named(P1, nh[0], RMAC_A);
 		check_rmacs(where, vx, "the device was down, a route has the first",
-			    RMAC_A " > %s (%s %s)", row[0], nh[0], nh[1]);
+			    RMAC_A " > %s (%s)", row[0], nh[0]);
 		device_rows_settle();
 		mac_writes[0] = '\0';
 		named(P2, nh[0], RMAC_A);
@@ -2162,10 +2207,9 @@ static void rmac_reads(const char *device)
 		kernel_reads(nh[1]);
 		check_rmacs(where, vx, "two next hops", "none");
 		named(P1, nh[0], RMAC_A);
-		check_rmacs(where, vx, "a route has the first", RMAC_A " > %s (%s %s)", row[0],
-			    nh[0], nh[1]);
+		check_rmacs(where, vx, "a route has the first", RMAC_A " > %s (%s)", row[0], nh[0]);
 		named(P1, nh[0], NULL);
-		check_rmacs(where, vx, "then it is withdrawn", RMAC_A " > %s (%s)", row[1], nh[1]);
+		check_rmacs(where, vx, "then it is withdrawn", "none");
 
 		/* neither what left nor what stays is behind a row that no route names */
 		zl3vni_remote_flush(zl3vni);

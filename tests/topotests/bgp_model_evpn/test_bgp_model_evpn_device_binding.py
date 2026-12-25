@@ -863,6 +863,35 @@ def rmac_gone(router, rmac):
     return check
 
 
+def start_waits(router):
+    """The seconds zebra's start still has, None when it is over. Rows that nobody
+    names stay so long."""
+    rows = router.vtysh_cmd("show evpn json", isjson=True)["leftoverRows"]
+    return None if rows["startOver"] else rows["startEndsInSeconds"]
+
+
+def goes_with_the_start(router, rows, what):
+    """Each of rows() is in the kernel until zebra's start is over, and none
+    of them a few seconds later."""
+    looks = []
+
+    def start_over():
+        there = rows()
+        # asked behind the rows: they were read while the start went on
+        left = start_waits(router)
+        if left is None:
+            return None
+        assert all(there), "%s, %s s before the end: %s" % (what, left, there)
+        looks.append(left)
+        return "%s s left" % left
+
+    expect(start_over, "the end of zebra's start")
+    assert looks, "%s: the start was over before anybody looked" % what
+    topotest.expect_within(
+        lambda: [row for row in rows() if row], [], 10, "%s behind the end" % what
+    )
+
+
 def restart_zebra(router, options):
     "r1's zebra stopped and started again with options."
     router.net.killRouterDaemons(["zebra"])
@@ -874,9 +903,9 @@ def restart_zebra(router, options):
 def test_second_device_while_zebra_is_away(tgen):
     """r2 announces its subnet behind 4001: r1's kernel has r2's router MAC
     on vxlan4001. r1's zebra stopped, the kernel keeps the entries.
-    vxlan4001b made while zebra is away, zebra started gracefully (it
-    takes the kernel's entries as its own): 4001 is ambiguous and r2's
-    router MAC leaves vxlan4001. vxlan4001b deleted: 4001 is up on
+    vxlan4001b made while zebra is away, zebra started gracefully: 4001 is
+    ambiguous. r2's router MAC on vxlan4001 and its next hop on br4001 stay
+    until the start is over, then they go. vxlan4001b deleted: 4001 is up on
     vxlan4001 with r2's router MAC. zebra started once more without the
     graceful start, for the tests after this one."""
     r1 = tgen.gears["r1"]
@@ -891,11 +920,16 @@ def test_second_device_while_zebra_is_away(tgen):
             assert rmac_gone(r1, rmac)() is not None, "the kernel lost r2's MAC"
             add_bridge(r1, "br4001b", "RED")
             add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
-            r1.net.daemons_options["zebra"] = (options + " -K60").strip()
+            r1.net.daemons_options["zebra"] = (options + " -K15").strip()
             error = r1.net.startRouterDaemons(["zebra"])
             assert error == "", "starting zebra: %s" % error
             expect(lambda: l3vni_ambiguous(r1), "L3VNI ambiguous after the restart")
-            expect(rmac_gone(r1, rmac), "r2's router MAC gone with the ambiguity")
+            goes_with_the_start(
+                r1,
+                lambda: r2_rows_at_r1(r1, rmac)[:2],
+                "r2's next hop and router MAC under the ambiguous VNI",
+            )
+            assert l3vni_ambiguous(r1) is None, "the L3VNI is not ambiguous any more"
         finally:
             del_link(r1, "vxlan4001b")
             del_link(r1, "br4001b")
@@ -940,16 +974,6 @@ def svd_rows(router):
     return bridge, own
 
 
-def gr_cleanup_done(router):
-    """The graceful start's cleanup of the declared, ambiguous VNI 110 is
-    done: vxlan110's flood entry and vxsvd's own entry of 110 are gone."""
-    if flood_row(router, "vxlan110"):
-        return "vxlan110 keeps its flood entry to %s" % VTEP_ROW
-    if svd_rows(router)[1]:
-        return "vxsvd keeps its entry of %s for VNI 110" % MAC_SVD
-    return None
-
-
 def test_graceful_start_cleans_only_its_own_rows(tgen):
     """A single VXLAN device vxsvd on the VLAN-aware bridge brs carries VNI
     200 on VLAN 20, the bridge has MAC_SVD on VLAN 20 of vxsvd. VNI 130,
@@ -957,8 +981,9 @@ def test_graceful_start_cleans_only_its_own_rows(tgen):
     vxlan130b. vxlan110b makes the declared VNI 110 ambiguous. While zebra
     is away the kernel gets a flood entry of 110 on vxlan110, one of 130 on
     vxlan130, and vxsvd's own entry of MAC_SVD for VNI 110, which vxsvd
-    does not carry. zebra started gracefully removes the entries of 110:
-    the flood entry and vxsvd's own one. The bridge's entry of VNI 200 on
+    does not carry. zebra started gracefully removes the entries of 110: the
+    flood entry once it has read it, vxsvd's own one when its start is over
+    and not before. The bridge's entry of VNI 200 on
     VLAN 20 stays, and so does the flood entry of 130."""
     r1 = tgen.gears["r1"]
     options = r1.net.daemons_options.get("zebra", "")
@@ -999,14 +1024,17 @@ def test_graceful_start_cleans_only_its_own_rows(tgen):
             )
         bridge, own = svd_rows(r1)
         assert bridge and own, "vxsvd's entries not made: %s %s" % (bridge, own)
-        r1.net.daemons_options["zebra"] = (options + " -K60").strip()
+        r1.net.daemons_options["zebra"] = (options + " -K15").strip()
         error = r1.net.startRouterDaemons(["zebra"])
         assert error == "", "starting zebra: %s" % error
-        # The removal of the entries of 110 shows that zebra has read the
-        # kernel's FDB, the flood entry of 130 among it. Not its debug
-        # line: bgpd's reconnect can reach zebra before frr.conf turns
-        # the vxlan debugs on.
-        expect(lambda: gr_cleanup_done(r1), "the entries of 110 removed")
+        # The removal of the entries of 110 shows that zebra has gone
+        # through the kernel's FDB, the flood entry of 130 among it
+        expect(
+            lambda: flood_row(r1, "vxlan110") or None, "the flood entry of 110 removed"
+        )
+        goes_with_the_start(
+            r1, lambda: [svd_rows(r1)[1]], "vxsvd's own entry of VNI 110"
+        )
         # a route zebra installs after the cleanup: the kernel has had
         # every request zebra made before it
         static_model.config(

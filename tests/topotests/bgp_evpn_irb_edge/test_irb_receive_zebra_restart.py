@@ -55,7 +55,7 @@ from irb_receive_common import (
     ensure_es,
     fdb_entries,
     fdb_rows,
-    gr_reads,
+    fdb_writes,
     inject,
     leaf_python,
     reload_injector,
@@ -129,15 +129,16 @@ def test_restarted_zebra_makes_a_static_entry_read_after_bgp_dynamic():
         start_router_daemons(tgen, "leaf2", ["zebra"])
         expect(check_remote_mac, leaf2, 100, mac, True, count=90)
         expect(check_fdb_remote, leaf2, mac, 100, False)
-        assert not gr_reads(leaf2, mac), gr_reads(leaf2, mac)
+        before = len(fdb_writes(leaf2, mac))
+        assert before, "leaf2: zebra logged no write of %s" % mac
 
         leaf2.cmd_raises(retained)
         logger.info("handed to zebra: %s", fdb_rows(leaf2, mac))
 
         def read():
-            if gr_reads(leaf2, mac):
+            if len(fdb_writes(leaf2, mac)) > before:
                 return None
-            return "leaf2: zebra did not read the entry of %s as retained" % mac
+            return "leaf2: zebra did not take up the retained entry of %s" % mac
 
         expect(read)
         expect(check_fdb_remote, leaf2, mac, 100, False)

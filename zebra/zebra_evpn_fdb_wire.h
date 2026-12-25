@@ -64,14 +64,15 @@ extern const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni
 						const struct ethaddr *mac);
 
 /*
- * A row of either kind for the show of a MAC, as a part of json or as a line of
- * text: whether it stands, else what the kernel said and when it is tried again.
+ * A row of any kind for the show of a MAC or a neighbor, as a part of json or as
+ * a line of text: whether it stands, else what the kernel said and when it is
+ * tried again.
  */
 struct zfdb_shown {
 	/* the part of json, and whose row it is for the text */
 	const char *name;
 	const char *whose;
-	/* NULL: zebra has nothing to do with a row of the MAC */
+	/* NULL: zebra has nothing to do with the row */
 	const struct zfdb_obj *obj;
 	/* what the last answer said, NULL if there was none, and its errno or 0 */
 	const char *answer;
