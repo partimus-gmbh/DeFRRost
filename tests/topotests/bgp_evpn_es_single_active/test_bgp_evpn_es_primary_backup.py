@@ -214,7 +214,7 @@ class KernelWatch:
 @LAYERS
 @pytest.mark.parametrize(
     "row",
-    # not those with two address families, which need another underlay
+    # test_two_address_families has the others
     [r for r in evpn_es_word.ROWS if "6" not in {s.per_es for s in r.says.values()}],
     ids=lambda row: row.name,
 )
@@ -389,6 +389,242 @@ def test_settings(tgen, group, ead_evi_receive, l2, l3):
     goes_to(leaf, H1, [node], "groups %s" % group, l2, l3)
 
 
+@LAYERS
+def test_attributes_appear_without_a_bit(tgen, l2, l3):
+    """W says that it is the backup. V says nothing and keeps its hosts, until it
+    says that it is neither the primary nor the backup."""
+    leaf = tgen.gears["leaf"]
+    hosts = report(V, H1) + known(W)
+    announce_from_nothing(tgen)
+    announce_and_wait(tgen, says(V, NONE), says(W, B), hosts)
+    goes_to(leaf, H1, [V], "V says nothing", l2, l3)
+    announce_and_wait(tgen, says(V, NEITHER), says(W, B), hosts)
+    goes_to(leaf, H1, [W], "V has said that it is closed", l2, l3)
+
+
+@LAYERS
+def test_node_leaves_one_evi(tgen, l2, l3):
+    """V, the primary of both VNIs, has an A-D per ES route for each and withdraws
+    that of the VNI 100: its hosts go to the backup, those of the VNI 200 stay and
+    are not written."""
+    leaf = tgen.gears["leaf"]
+    evis = ead_evi(V, attributes=P) + says(W, B)
+    per_es = [ead_es(V, True, (100,)), ead_es(V, True, (200,), 6)]
+    hosts = report(V, H1, H3) + known(W)
+    announce_from_nothing(tgen)
+    announce_and_wait(tgen, per_es, evis, hosts)
+    for host in (H1, H3):
+        goes_to(leaf, host, [V], "V is in both", l2, l3)
+    watch = KernelWatch(tgen, "route" if l3 else "fdb")
+    try:
+        announce_and_wait(tgen, per_es[1:], evis, hosts)
+        goes_to(leaf, H1, [W], "V has left the VNI 100", l2, l3)
+        goes_to(leaf, H3, [V], "V is in the VNI 200", l2, l3)
+        written = watch.about(*(H3[1] if l3 else H3[:1]))
+        assert not written, "H3 is written: %s" % written
+    finally:
+        watch.stop()
+
+
+@LAYERS
+def test_last_ead_route_of_the_evi_goes(tgen, l2, l3):
+    """The nodes withdraw all A-D routes of the VNI 100, which stays: its hosts go to
+    their reporter. The VNI 200 keeps its primary. Then the VNI 100 has one again."""
+    leaf = tgen.gears["leaf"]
+    hosts = report(V, H1, H3) + known(W)
+    both = says(V, NEITHER) + says(W, P)
+    announce_from_nothing(tgen)
+    announce_and_wait(tgen, both, hosts)
+    for host in (H1, H3):
+        goes_to(leaf, host, [W], "the primary", l2, l3)
+    one = [ead_es(V, True, (200,)), ead_es(W, True, (200,))]
+    one += ead_evi(V, (200,), NEITHER) + ead_evi(W, (200,), P)
+    announce_and_wait(tgen, one, hosts)
+    goes_to(leaf, H1, [V], "nobody says anything of the VNI 100", l2, l3)
+    goes_to(leaf, H3, [W], "the primary of the VNI 200", l2, l3)
+    announce_and_wait(tgen, both, hosts)
+    goes_to(leaf, H1, [W], "the VNI 100 has a primary again", l2, l3)
+
+
+@pytest.mark.parametrize("first", ("hosts", "nodes"))
+@LAYERS
+def test_segment_ends_and_returns(tgen, first, l2, l3):
+    """All routes of the segment go, the hosts or the A-D routes first. When it is
+    back nobody says that it is the primary: the hosts go to their reporter."""
+    leaf = tgen.gears["leaf"]
+    nodes = says(V, NEITHER) + says(W, P)
+    hosts = report(V, H1) + known(W)
+    announce_from_nothing(tgen)
+    announce_and_wait(tgen, nodes, hosts)
+    goes_to(leaf, H1, [W], "the primary", l2, l3)
+    # one behind the other: ExaBGP can lose withdrawals it has not sent at a reload
+    announce_and_wait(tgen, nodes if first == "hosts" else hosts)
+    announce_and_wait(tgen)
+    goes_to(leaf, H1, None, "nothing is left", l2, l3)
+    shown = leaf.vtysh_cmd("show bgp l2vpn evpn es json", isjson=True)
+    assert not shown, "the segment is still there: %s" % json.dumps(shown)
+    announce_and_wait(tgen, says(V, NONE), says(W, NONE), hosts)
+    goes_to(leaf, H1, [V], "the segment is back", l2, l3)
+
+
+def vni_ended(leaf, vni):
+    "bgpd has the bridge domain of the VNI as one that is not in service."
+
+    def check():
+        show = "show bgp l2vpn evpn vni %d json" % vni
+        have = leaf.vtysh_cmd(show, isjson=True).get("inKernel")
+        return None if have == "False" else have
+
+    expect(check, "the VNI %d has ended" % vni)
+
+
+def tenant_is(leaf, vni, vrf):
+    "The bridge domain of the VNI is in the VRF."
+
+    def check():
+        out = leaf.vtysh_cmd("show evpn vni json", isjson=True)
+        have = out.get(str(vni), {}).get("tenantVrf")
+        return None if have == vrf else "the VNI %d: %s" % (vni, have)
+
+    expect(check, "the VNI %d in %s" % (vni, vrf))
+
+
+def evis_say(**words):
+    """The A-D routes of V, W and X, by VNI (vni100=...) the node that says it is
+    the primary there, None for nobody."""
+    vnis = tuple(int(name[3:]) for name in words)
+    out = [ead_es(node, True, vnis) for node in (V, W, X)]
+    for vni, primary in zip(vnis, words.values()):
+        for node in (V, W, X):
+            out += ead_evi(node, (vni,), P if node == primary else NEITHER)
+    return out
+
+
+@pytest.mark.parametrize("left", (None, X), ids=("nobody", "another"))
+def test_vni_of_the_word_ends(tgen, left):
+    """Two VNIs of a tenant have the host. The lower one names W and ends: the
+    tenant's route goes by what is said of the other one."""
+    leaf = tgen.gears["leaf"]
+    nodes = evis_say(vni100=W, vni200=left)
+    hosts = report(V, H1, vnis=(100, 200)) + known(W, X)
+    announce_from_nothing(tgen)
+    announce_and_wait(tgen, nodes, hosts)
+    goes_to(leaf, H1, [W], "the lower VNI", l2=False)
+    lab.run(leaf, "ip link set vxlan100 down")
+    try:
+        vni_ended(leaf, 100)
+        goes_to(leaf, H1, [left or V], "the lower VNI has ended", l2=False)
+    finally:
+        lab.run(leaf, "ip link set vxlan100 up")
+    expect(forwarded(leaf, H1, [W]), "the lower VNI is back")
+
+
+@pytest.mark.parametrize("change", ("in", "out"))
+def test_lower_vni_imports_the_host(tgen, change):
+    """The VNI 200 names W, of the VNI 100 nobody says that it is open. By a changed
+    route target the VNI 100 gets the host too, or lets it go."""
+    leaf = tgen.gears["leaf"]
+    nodes = evis_say(vni100=None, vni200=W)
+    states = [((200,), W), ((100, 200), V)]
+    announce_from_nothing(tgen)
+    for vnis, node in states if change == "in" else states[::-1]:
+        hosts = report(V, H3, vnis=vnis) + known(W, X)
+        announce_and_wait(tgen, nodes, hosts)
+        goes_to(leaf, H3, [node], "in the VNIs %s" % (vnis,), l2=False)
+
+
+BD100 = "/frr-services:services/vpls[name='bd100']"
+
+
+def test_tenant_of_the_word(tgen):
+    """The host comes to the VNI 50, which is BLUE's, and to 100 and 200 of RED:
+    RED's route goes by the lowest one of its own. Then the VNI 100 is BLUE's too."""
+    leaf = tgen.gears["leaf"]
+    nodes = evis_say(vni50=V, vni100=W, vni200=X)
+    hosts = report(V, H1, vnis=(50, 100, 200)) + known(W, X)
+    announce_from_nothing(tgen)
+    announce_and_wait(tgen, nodes, hosts)
+    goes_to(leaf, H1, [W], "the VNI 100 is RED's")
+
+    def move(vrf):
+        edit_ok(leaf, "merge", BD100 + "/vrf", {"frr-services:vrf": vrf})
+        lab.run(leaf, "ip link set br100 master %s" % vrf)
+        tenant_is(leaf, 100, vrf)
+
+    move("BLUE")
+    try:
+        goes_to(leaf, H1, [X], "the VNI 100 is BLUE's", l2=False)
+    finally:
+        move("RED")
+    expect(forwarded(leaf, H1, [W]), "the VNI 100 is RED's again")
+
+
+def test_word_of_another_tenant(tgen):
+    """Of RED's bridge domains none has the host, but one of BLUE has, by the same
+    route targets. What is said there is not about RED: the reporter."""
+    leaf = tgen.gears["leaf"]
+    nodes = evis_say(vni50=V, vni100=X, vni200=X)
+    hosts = report(W, H1, vnis=(50,)) + known(V, X)
+    announce_from_nothing(tgen)
+    announce_and_wait(tgen, nodes, hosts)
+    goes_to(leaf, H1, [W], "the reporter", l2=False)
+
+
+@pytest.mark.parametrize("word", ("P", "B"))
+def test_two_address_families(tgen, word):
+    """A node of the segment has an IPv6 address, the other one has IPv4. No bit is
+    read: with and without it all goes the same way, and nothing is written."""
+    leaf, peer = tgen.gears["leaf"], tgen.gears["peer"]
+
+    def six(routes):
+        return [dict(each, nexthop="2001:db8:9::3") for each in routes]
+
+    def ways():
+        out = [bridged(leaf, host) for host in (H1, H2)]
+        return out + [lab.routed(leaf, ip) for host in (H1, H2) for ip in host[1]]
+
+    lab.run(leaf, "ip addr add 2001:db8:9::1/64 dev leaf-eth0 nodad")
+    lab.run(peer, "ip addr add 2001:db8:9::3/64 dev peer-eth0 nodad")
+    hosts = report(V, H1) + six(report(W, H2))
+    watch = None
+    try:
+        announce_from_nothing(tgen)
+        announce_and_wait(tgen, says(V, NONE), six(says(W, NONE)), hosts)
+        goes_to(leaf, H1, [V], "nobody says anything", l3=False)
+        before = ways()
+        watch = KernelWatch(tgen, "fdb", "route")
+        bits = six(says(W, ATTRIBUTES[word]))
+        announce_and_wait(tgen, says(V, NEITHER), bits, hosts)
+        goes_to(leaf, H1, [V], "W says %s" % word, l3=False)
+        assert ways() == before
+        written = watch.about(H1[0], H2[0], *H1[1], *H2[1])
+        assert not written, "a host is written: %s" % written
+    finally:
+        if watch:
+            watch.stop()
+        announce(tgen)
+        lab.run(leaf, "ip addr del 2001:db8:9::1/64 dev leaf-eth0")
+        lab.run(peer, "ip addr del 2001:db8:9::3/64 dev peer-eth0")
+
+
+@pytest.mark.parametrize("there", (False, True), ids=("nothing", "per-es"))
+@LAYERS
+def test_setting_changes(tgen, there, l2, l3):
+    """V is in the VNI 200, and of the VNI 100 it has no A-D per EVI route, where W
+    says that it is the backup. The setting changes while the routes stand. Off: V
+    with an A-D per ES route there counts as one that says nothing, and keeps its
+    hosts. On, and without that route, it is no way."""
+    leaf = tgen.gears["leaf"]
+    nodes = [ead_es(V, True, (100, 200) if there else (200,))]
+    nodes += ead_evi(V, (200,), NEITHER) + says(W, B)
+    announce_from_nothing(tgen)
+    announce_and_wait(tgen, nodes, report(V, H1), known(W))
+    for value in (None, "disable", "enable", "disable", None):
+        lab.settings(leaf, ead_evi_receive=value)
+        node = V if there and value == "disable" else W
+        goes_to(leaf, H1, [node], "ead-evi-receive %s" % value, l2, l3)
+
+
 @pytest.mark.parametrize("daemon", ("zebra", "bgpd"))
 @pytest.mark.parametrize("primary", (V, W), ids=("reporter", "other"))
 def test_daemon_restarts(tgen, primary, daemon):
@@ -413,7 +649,8 @@ def test_daemon_restarts(tgen, primary, daemon):
 @pytest.fixture(name="graceful")
 def fixture_graceful(tgen):
     "bgpd and the peer restart gracefully."
-    leaf, peer = tgen.gears["leaf"], tgen.exabgp
+    # the leaf keeps no route of the last session that ended
+    leaf, peer = announce_from_nothing(tgen), tgen.exabgp
     path = "/frr-bgp:bgp/all-instances/graceful-restart"
     edit_ok(
         leaf,
@@ -441,9 +678,12 @@ def fixture_graceful(tgen):
     ((V, V), (W, W), (W, X)),
     ids=("reporter", "other", "moved"),
 )
-def test_graceful_restart(tgen, graceful, primary, last):  # pylint: disable=W0613
+def test_graceful_restart(
+    tgen, request, graceful, primary, last
+):  # pylint: disable=W0613
     """bgpd restarts gracefully: zebra keeps the way to the primary, also until the
-    End-of-RIB of the peer. Meanwhile the primary may have moved."""
+    End-of-RIB of the peer. Meanwhile the primary may have moved. If it has not, no
+    bridged frame leaves its way in the restart."""
     leaf = tgen.gears["leaf"]
     hosts = report(V, H1) + known(W, X)
     announce_from_nothing(tgen)
@@ -451,6 +691,10 @@ def test_graceful_restart(tgen, graceful, primary, last):  # pylint: disable=W06
     announce_and_wait(tgen, says(V, first), says(W, second), says(X, B), hosts)
     tgen.exabgp.end_of_rib()
     goes_to(leaf, H1, [primary], "before the restart")
+    groups = {"nhid %d" % number for number in group_of(leaf, H1, False)}
+    assert groups, "H1 has no group"
+    watch = KernelWatch(tgen, "fdb")
+    request.addfinalizer(watch.stop)
     kill_router_daemons(tgen, "leaf", ["bgpd"], save_config=False)
     goes_to(leaf, H1, [primary], "bgpd is down")
     if last != primary:
@@ -466,6 +710,14 @@ def test_graceful_restart(tgen, graceful, primary, last):  # pylint: disable=W06
     tgen.exabgp.end_of_rib()
     expect(forwarded(leaf, H1, [last]), "after the restart", 90)
     goes_to(leaf, H1, [last], "after the restart")
+    if last != primary:
+        return
+    left = [
+        line
+        for line in watch.about(H1[0])
+        if line.startswith("Deleted") or not any(g in line for g in groups)
+    ]
+    assert not left, "the row of H1 has left its way: %s" % left
 
 
 def test_changed_community_keeps_the_node(tgen):
