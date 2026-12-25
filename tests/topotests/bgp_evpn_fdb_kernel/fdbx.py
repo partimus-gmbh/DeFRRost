@@ -44,12 +44,23 @@ before it takes the read's answer.
 An ext step sends another writer's bridge-only write with
 NDA_FDB_EXT_ATTRS. A gone step waits for the row's DELNEIGH.
 
+A set step brings both rows of M to one wish, whatever is there: it reads
+them by key, compares and writes what differs. It gives the writes with
+their errnos. A wish is an object: "want" is none, own (the bridge's own
+entry), access (a static row with activity tracking on "port"), vxlan
+(both rows, to "dst") or learn (the kernel's own learning), with "sticky"
+and "inactive", and "unlearn" where a row on an access port has to go. A
+create step sends the one message for both rows, create only, without a
+look. A wipe step deletes whatever rows are there. A frame step sends a
+frame for M from an access port and tells where the VXLAN device sent it.
+
 Notifications are collected up to a barrier: a write of a marker MAC on a
 bridge of its own, so that a step may flush br0 or take it down, or
 for frames the learn of a marker source address sent from the same CPU
 after them, so that no step waits for a fixed time.
 """
 
+import errno
 import json
 import os
 import select
@@ -62,7 +73,7 @@ import time
 RTM_NEWNEIGH, RTM_DELNEIGH, RTM_GETNEIGH = 28, 29, 30
 NLM_F_REQUEST, NLM_F_ACK = 1, 4
 NLM_F_DUMP = 0x300
-NLM_F_REPLACE, NLM_F_CREATE = 0x100, 0x400
+NLM_F_REPLACE, NLM_F_EXCL, NLM_F_CREATE = 0x100, 0x200, 0x400
 NLMSG_ERROR, NLMSG_DONE = 2, 3
 NLM_F_ACK_TLVS = 0x200
 AF_BRIDGE = 7
@@ -74,6 +85,8 @@ NUD_REACHABLE, NUD_NOARP, NUD_PERMANENT = 0x02, 0x40, 0x80
 NDA_DST, NDA_LLADDR, NDA_VLAN, NDA_VNI = 1, 2, 5, 7
 NDA_MASTER, NDA_SRC_VNI, NDA_PROTOCOL, NDA_NH_ID = 9, 11, 12, 13
 NDA_FDB_EXT_ATTRS = 14
+NFEA_ACTIVITY_NOTIFY = 1
+FDB_NOTIFY_BIT, FDB_NOTIFY_INACTIVE_BIT = 1, 2
 RTPROT_ZEBRA = 11
 
 VLAN, VNI = 100, 100
@@ -207,6 +220,11 @@ def row(typ, body):
     if NDA_MASTER in a and not flags & NTF_SELF:
         r["kind"] = "bridge"
         r["vlan"] = struct.unpack("H", a[NDA_VLAN][:2])[0] if NDA_VLAN in a else 0
+        act = parse_attrs(a.get(NDA_FDB_EXT_ATTRS, b"")).get(
+            NFEA_ACTIVITY_NOTIFY, b"\0"
+        )
+        r["notify"] = bool(act[0] & FDB_NOTIFY_BIT)
+        r["inactive"] = bool(act[0] & FDB_NOTIFY_INACTIVE_BIT)
     elif flags & NTF_SELF and ifi == IDX.get("vxlan0"):
         r["kind"] = "device"
         if NDA_DST in a:
@@ -221,6 +239,58 @@ def row(typ, body):
     else:
         r["kind"] = "other"
     return r
+
+
+MARKS = ("local", "static", "sticky", "ext")
+
+
+def marks(r):
+    return {m for m in MARKS if r[m]}
+
+
+def bridge_steps(found, wish):
+    """What brings the bridge row found (None without one) to wish: a list
+    of put, delete (at the place where the row was found), clear (at the
+    VXLAN port, where a put has just moved it) and age (a dynamic put on
+    the port of the row). A dynamic put on the VXLAN port clears no mark of
+    the row it finds, and no put clears "ext", so a row with a mark too many
+    is deleted. A row on an access port makes no room for one on the VXLAN
+    port by a delete: it is overwritten first."""
+    want = wish["want"]
+    wanted = {
+        "own": {"local"},
+        "access": {"static"},
+        "vxlan": {"static"} if wish.get("sticky") else {"ext"},
+    }.get(want)
+    if wanted is not None and wish.get("sticky"):
+        wanted.add("sticky")
+    if found is None:
+        return ["put"] if wanted else []
+    dev = found["dev"]
+    own, vx = dev == "br0", dev == "vxlan0"
+    many = wanted is not None and bool(marks(found) - wanted)
+    marked = own or (found["notify"] if not vx else found["sticky"] or found["ext"])
+    if wanted is None:
+        if own:
+            return ["delete"] if want == "none" else []
+        if not vx and wish.get("unlearn"):
+            return ["delete"]
+        if not marked:
+            return []
+        return ["delete"] if vx or want == "none" else ["age"]
+    place = {"own": "br0", "access": wish.get("port"), "vxlan": "vxlan0"}[want]
+    if dev == place and marks(found) == wanted:
+        # inactive stays until a frame comes, a put does not clear it
+        if found["notify"] == (want == "access") and (
+            found["inactive"] or not wish.get("inactive")
+        ):
+            return []
+    zebras = vx and marked
+    if want == "access" and not zebras:
+        return ["put"]
+    if want == "vxlan" and not own and not zebras:
+        return ["put", "clear", "put"] if many else ["put"]
+    return ["delete", "put"] if many else ["put"]
 
 
 class Harness:
@@ -393,6 +463,123 @@ class Harness:
             "other": [r for r in out if r["kind"] == "other"],
         }
 
+    # -- one wish for both rows ----------------------------------------------
+
+    def look(self):
+        """The bridge row and the device row, None where there is none."""
+        got = []
+        for r in (self.bread()[0], self.vread()[0]):
+            if r.get("errno") not in (None, errno.ENOENT):
+                raise RuntimeError("read: %s" % r)
+            got.append(None if "errno" in r else r)
+        return got
+
+    def put(self, op, wish, excl=False):
+        dst = wish.get("dst")
+        typ, fl, body = self.msg(op, sticky=wish.get("sticky", False), dst=dst)
+        if excl:
+            fl = fl & ~NLM_F_REPLACE | NLM_F_EXCL
+        return self.ack(self.req.send(typ, fl, body))[0]
+
+    def put_access(self, name, sticky=False, static=True, inactive=False):
+        """zebra's row for a host on an access port."""
+        act = (FDB_NOTIFY_BIT if static else 0) | (
+            FDB_NOTIFY_BIT | FDB_NOTIFY_INACTIVE_BIT if inactive else 0
+        )
+        body = ndmsg(
+            port(name),
+            NUD_REACHABLE | (NUD_NOARP if static else 0),
+            NTF_MASTER | (NTF_STICKY if sticky else 0),
+        )
+        body += attr(NDA_PROTOCOL, bytes([RTPROT_ZEBRA])) + attr(NDA_LLADDR, macb(M))
+        body += attr(NDA_VLAN, struct.pack("H", VLAN))
+        body += attr(
+            NDA_FDB_EXT_ATTRS | 0x8000, attr(NFEA_ACTIVITY_NOTIFY, bytes([act]))
+        )
+        fl = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE
+        return self.ack(self.req.send(RTM_NEWNEIGH, fl, body))[0]
+
+    def put_bridge(self, wish):
+        if wish["want"] == "own":
+            return self.put("local_add", wish)
+        if wish["want"] == "vxlan":
+            return self.put("br_add", wish)
+        return self.put_access(
+            wish["port"], wish.get("sticky", False), True, wish.get("inactive", False)
+        )
+
+    def del_bridge(self, name):
+        body = ndmsg(port(name), 0, NTF_SELF if name == "br0" else NTF_MASTER)
+        body += attr(NDA_LLADDR, macb(M)) + attr(NDA_VLAN, struct.pack("H", VLAN))
+        return self.ack(self.req.send(RTM_DELNEIGH, NLM_F_REQUEST | NLM_F_ACK, body))[0]
+
+    def del_device(self, found):
+        typ, fl, body = self.msg("dev_del", dst=found.get("nh", found.get("dst")))
+        return self.ack(self.req.send(typ, fl, body))[0]
+
+    def writes(self, wish):
+        """The writes of a set step, each with its errno."""
+        sent = []
+
+        def did(what, err):
+            sent.append([what, err])
+            return err
+
+        bridge, device = self.look()
+        if wish["want"] == "vxlan":
+            if bridge is None:
+                if not did("create both", self.put("rem_add", wish, excl=True)):
+                    return sent
+                bridge, device = self.look()
+            nh = isinstance(wish["dst"], int)
+            new = {
+                "nh" if nh else "dst": DSTS.get(wish["dst"], wish["dst"]),
+                "sticky": bool(wish.get("sticky")),
+                "ext": not wish.get("sticky"),
+            }
+            old = (
+                {k: device[k] for k in ("nh", "dst", "sticky", "ext") if k in device}
+                if device
+                else None
+            )
+            if old != new:
+                # an address and a group do not replace each other, and a
+                # dynamic put does not clear sticky
+                other = old and (
+                    ("nh" in old) != nh
+                    or any(old[m] != new[m] for m in ("sticky", "ext"))
+                )
+                if other:
+                    did("device delete", self.del_device(device))
+                if did("device put", self.put("dev_add", wish)):
+                    # neither row stays on the VXLAN device: it looks up a
+                    # flooded frame in its own table
+                    if bridge and bridge["dev"] == "vxlan0":
+                        did("bridge delete vxlan0", self.del_bridge("vxlan0"))
+                    if old and not other:
+                        did("device delete", self.del_device(device))
+                    return sent
+        for s in bridge_steps(bridge, wish):
+            if s == "put":
+                did("bridge put", self.put_bridge(wish))
+            elif s == "age":
+                did("bridge age", self.put_access(bridge["dev"], static=False))
+            else:
+                at = bridge["dev"] if s == "delete" else "vxlan0"
+                did("bridge delete %s" % at, self.del_bridge(at))
+        if wish["want"] != "vxlan" and device and (device["sticky"] or device["ext"]):
+            did("device delete", self.del_device(device))
+        return sent
+
+    def wipe(self):
+        bridge, device = self.look()
+        if bridge:
+            self.del_bridge(bridge["dev"])
+        if device:
+            self.del_device(device)
+        if self.look() != [None, None]:
+            raise RuntimeError("a row stays: %s" % self.look())
+
     # -- frames -------------------------------------------------------------
 
     def learn(self, src, host="h1"):
@@ -406,6 +593,36 @@ class Harness:
             s.send(macb("02:00:00:00:ff:ff") + macb(a) + b"\x88\xb5" + b"\0" * 50)
         s.close()
         return {"ntf": self.collect(lambda r: r["mac"] == mark)}
+
+    def sent_to(self):
+        """Where the VXLAN device sends a frame for M from the host end of
+        p1: [outer destination, VNI] of each copy. A frame for a marker
+        behind it ends the step, so a flood entry has to be there."""
+        out = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+        out.bind(("und", 3))
+        out.settimeout(TIMEOUT_S)
+        s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+        s.bind(("h1", 0))
+        mark = "02:00:00:00:fd:01"
+        for a in (M, mark):
+            s.send(macb(a) + macb(HOST) + b"\x88\xb5" + b"\0" * 50)
+        s.close()
+        got = []
+        while True:
+            try:
+                f = out.recv(2048)
+            except socket.timeout:
+                raise RuntimeError("the marker frame was not sent")
+            # Ethernet, IPv4 without options, UDP to the VXLAN port
+            if f[12:14] != b"\x08\0" or f[23] != 17 or f[36:38] != b"\x12\xb5":
+                continue
+            inner = macs(f[50:56])
+            if inner == mark:
+                out.close()
+                return got
+            if inner == M:
+                vni = int.from_bytes(f[46:49], "big")
+                got.append([socket.inet_ntoa(f[30:34]), vni])
 
 
 def setup():
@@ -489,6 +706,17 @@ def step(h, verb, args):
         out = {"ntf": h.collect(lambda r: r["mac"] == M and r["msg"] == "DEL")}
     elif verb == "learn":
         out = h.learn(*args)
+    elif verb == "set":
+        out = {"found": h.look(), "sent": h.writes(args[0]), "ntf": h.barrier()}
+    elif verb == "create":
+        out = {"errno": h.put("rem_add", args[0], excl=True), "ntf": h.barrier()}
+    elif verb == "access":
+        out = {"errno": h.put_access(*args), "ntf": h.barrier()}
+    elif verb == "frame":
+        out = {"to": h.sent_to(), "ntf": h.barrier()}
+    elif verb == "wipe":
+        h.wipe()
+        out = {"ntf": h.barrier()}
     elif verb == "rows":
         out = {}
     elif verb == "links":
