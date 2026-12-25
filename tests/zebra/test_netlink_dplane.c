@@ -4215,6 +4215,9 @@ static int fdb_nwords;
 /* the answer carries the number of another request */
 static bool fdb_other_number;
 
+/* the one of the device that the operations of the test are for */
+static int64_t device_life = 3;
+
 /* device 7, VNI 100, MAC 00:00:5e:00:02:02, without the times at the end */
 static const char fdb_row_address[] =
 	"0700000007000000020012010a00020000005e0002020000080001000a00000208000b0064000000";
@@ -4794,6 +4797,7 @@ static void fdb_many_send(uint8_t mac, uint8_t vtep, bool ours)
 	struct zebra_dplane_ctx *ctx;
 
 	key.mac.octet[5] = mac;
+	key.incarnation = device_life;
 	if (vtep) {
 		wish = fdb_wish_address("10.0.0.0");
 		wish.vtep.ipaddr_v4.s_addr |= htonl(vtep);
@@ -4930,20 +4934,24 @@ static void fdb_dev_together_order(void)
 	const struct fk_msg *log = fk[FK_OUT].log;
 	const struct fdb_many_msg *m = fdb_many;
 
-	/* the same MAC again */
-	fdb_many_reset();
-	gate_hold();
-	fdb_many_send(1, 3, false);
-	fdb_many_send(2, 3, false);
-	fdb_many_send(1, 0, false);
-	gate_open();
-	take_results(r, 4);
-	assert(fdb_nmany == 4);
-	assert(m[0].mac == 1 && m[1].mac == 2 && m[0].send == m[1].send);
-	assert(m[2].send > m[1].send);
-	assert(m[2].mac == 1 && m[2].type == RTM_GETNEIGH && m[3].type == RTM_DELNEIGH);
-	assert(!fdb_macs[1].vtep && fdb_macs[2].vtep == 3);
-	free_results(r, 4);
+	/* the same MAC again, also on a new device with the index of the one before */
+	for (int again = 0; again <= 1; again++) {
+		fdb_many_reset();
+		gate_hold();
+		fdb_many_send(1, 3, false);
+		fdb_many_send(2, 3, false);
+		device_life += again;
+		fdb_many_send(1, 0, false);
+		gate_open();
+		take_results(r, 4);
+		assert(fdb_nmany == 4);
+		assert(m[0].mac == 1 && m[1].mac == 2 && m[0].send == m[1].send);
+		assert(m[2].send > m[1].send);
+		assert(m[2].mac == 1 && m[2].type == RTM_GETNEIGH && m[3].type == RTM_DELNEIGH);
+		assert(!fdb_macs[1].vtep && fdb_macs[2].vtep == 3);
+		free_results(r, 4);
+	}
+	device_life = 3;
 
 	/* a neighbor is passed */
 	fdb_many_reset();
@@ -6156,7 +6164,7 @@ static struct zfdb_key neigh_key(const char *address)
 	struct ipaddr ip = {};
 
 	assert(!str2ipaddr(address, &ip));
-	return zneigh_key(7, 3, &ip);
+	return zneigh_key(7, device_life, &ip);
 }
 
 static union row_msg neigh_row_msg(const struct neigh_word *word, const struct ipaddr *ip)
@@ -6281,7 +6289,8 @@ static struct zfdb_dev_result neigh_answer(struct zebra_dplane_ctx *ctx, uint32_
 	assert(dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET);
 	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == id);
 	set = dplane_ctx_get_neigh_set(ctx);
-	assert(set->key.incarnation == 3 && set->key.ifindex == 7);
+	assert(set->key.incarnation >= 3 && set->key.incarnation <= device_life);
+	assert(set->key.ifindex == 7);
 	assert((dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_FAILURE) ==
 	       zfdb_dev_failed(set->result.outcome));
 	return set->result;
@@ -6422,20 +6431,25 @@ static void neigh_together(void)
 	/* the first one is the gate's */
 	struct zebra_dplane_ctx *r[4];
 
-	neigh_reset(words, array_size(words));
-	gate_hold();
-	neigh_send("10.0.0.8", &remote, 1);
-	neigh_send("2001:db8::8", &remote, 2);
-	neigh_send("10.0.0.8", &none, 3);
-	gate_open();
-	take_results(r, 4);
-	assert(!strcmp(neigh_asked, "create 10.0.0.8 a noarp learned, "
-				    "create 2001:db8::8 a noarp learned, look 2001:db8::8, "
-				    "look 10.0.0.8"));
-	assert(neigh_answer(r[1], 1).outcome == ZFDB_DEV_STANDS);
-	assert(neigh_answer(r[2], 2).outcome == ZFDB_DEV_STANDS);
-	assert(neigh_answer(r[3], 3).outcome == ZFDB_DEV_NO_ROW);
-	free_results(r, 4);
+	/* the SVI can be a new one with the index of the one before, which is the kernel's key */
+	for (int again = 0; again <= 1; again++) {
+		neigh_reset(words, array_size(words));
+		gate_hold();
+		neigh_send("10.0.0.8", &remote, 1);
+		neigh_send("2001:db8::8", &remote, 2);
+		device_life += again;
+		neigh_send("10.0.0.8", &none, 3);
+		gate_open();
+		take_results(r, 4);
+		assert(!strcmp(neigh_asked, "create 10.0.0.8 a noarp learned, "
+					    "create 2001:db8::8 a noarp learned, look 2001:db8::8, "
+					    "look 10.0.0.8"));
+		assert(neigh_answer(r[1], 1).outcome == ZFDB_DEV_STANDS);
+		assert(neigh_answer(r[2], 2).outcome == ZFDB_DEV_STANDS);
+		assert(neigh_answer(r[3], 3).outcome == ZFDB_DEV_NO_ROW);
+		free_results(r, 4);
+	}
+	device_life = 3;
 }
 
 /* Whose the row of a message is */

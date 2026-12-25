@@ -2736,9 +2736,10 @@ static void test_overlap(void)
 	ok &= zfdb_br_keys_overlap(&a, &b) && zfdb_br_keys_overlap(&b, &a);
 	b.mac.octet[5] = 1;
 	ok &= !zfdb_br_keys_overlap(&a, &b);
+	/* the kernel knows an index alone: a bridge can have that of the one before */
 	b = a;
 	b.incarnation = 2;
-	ok &= !zfdb_br_keys_overlap(&a, &b);
+	ok &= zfdb_br_keys_overlap(&a, &b);
 	check("operation: one without a VLAN meets those of its MAC in every VLAN", ok);
 }
 
