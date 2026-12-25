@@ -188,7 +188,14 @@ struct df_members {
 	unsigned int own;
 	/* one of them says AC-DF */
 	bool ac_df;
+	/* the A-D routes of the others are not all selected, after a restart */
+	bool table_waits;
 };
+
+static bool df_table_waits(const struct bgp_evpn_es *es)
+{
+	return bgp_gr_table_waits(bgp_evpn_local_es_bgp(es), AFI_L2VPN, SAFI_EVPN);
+}
 
 static void df_members_free(struct df_members *m)
 {
@@ -204,7 +211,7 @@ static void df_members_free(struct df_members *m)
 static struct df_members df_members_get(struct bgp_evpn_es *es)
 {
 	struct bgp *bgp = bgp_evpn_local_es_bgp(es);
-	struct df_members m = { .own = EVPN_DF_NONE };
+	struct df_members m = { .own = EVPN_DF_NONE, .table_waits = df_table_waits(es) };
 	const struct bgp_path_info *pi;
 	const struct prefix_evpn *p;
 	struct evpn_df_member *member;
@@ -235,6 +242,7 @@ static struct df_members df_members_get(struct bgp_evpn_es *es)
 struct df_routes {
 	bool per_es;
 	bool per_evi;
+	enum evpn_df_seen seen;
 };
 
 /* A route of another node is selected in the table of the bridge domain of es_evi. */
@@ -261,29 +269,27 @@ static bool df_route_here(const struct bgp_evpn_es_evi *es_evi, uint32_t tag,
 static struct df_routes df_routes_of(const struct bgp_evpn_es_evi *es_evi,
 				     const struct df_members *m, unsigned int i)
 {
-	if (i == m->own)
-		return (struct df_routes){
-			.per_es = es_evi->es_frag && es_evi->es_frag->rd_held,
-			.per_evi = CHECK_FLAG(es_evi->es->flags, BGP_EVPNES_ADV_EVI) &&
-				   evpn_bd_is_live(es_evi->vpn) && evpn_bd_held_rd(es_evi->vpn),
-		};
-	return (struct df_routes){
-		.per_es = df_route_here(es_evi, BGP_EVPN_AD_ES_ETH_TAG, &m->next_hops[i]),
-		.per_evi = df_route_here(es_evi, BGP_EVPN_AD_EVI_ETH_TAG, &m->next_hops[i]),
-	};
+	struct df_routes routes;
+
+	if (i == m->own) {
+		routes.per_es = es_evi->es_frag && es_evi->es_frag->rd_held;
+		routes.per_evi = CHECK_FLAG(es_evi->es->flags, BGP_EVPNES_ADV_EVI) &&
+				 evpn_bd_is_live(es_evi->vpn) && evpn_bd_held_rd(es_evi->vpn);
+	} else {
+		routes.per_es = df_route_here(es_evi, BGP_EVPN_AD_ES_ETH_TAG, &m->next_hops[i]);
+		routes.per_evi = df_route_here(es_evi, BGP_EVPN_AD_EVI_ETH_TAG, &m->next_hops[i]);
+	}
+	routes.seen = evpn_df_seen(routes.per_es, routes.per_evi, m->table_waits && i != m->own);
+	return routes;
 }
 
 /* The members as they are for one EVI. Without AC-DF their routes do not count. */
 static void df_members_look(struct df_members *m, const struct bgp_evpn_es_evi *es_evi)
 {
-	struct df_routes routes;
-
 	if (!m->ac_df)
 		return;
-	for (unsigned int i = 0; i < darr_len(m->members); i++) {
-		routes = df_routes_of(es_evi, m, i);
-		m->members[i].routes = routes.per_es && routes.per_evi;
-	}
+	for (unsigned int i = 0; i < darr_len(m->members); i++)
+		m->members[i].routes = df_routes_of(es_evi, m, i).seen != EVPN_DF_SEEN_NOT;
 }
 
 /* The answer for one EVI, or with v 0 what does not depend on the EVI. */
@@ -600,7 +606,7 @@ static struct evpn_df_tell_facts df_tell_facts(const struct bgp_evpn_es *es)
 		.stale = CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE),
 		.rd_awaited = !(es->es_base_frag && es->es_base_frag->rd_held) &&
 			      bgp_model_evpn_rd_pass_waits(),
-		.table_waits = bgp_gr_table_waits(bgp_evpn_local_es_bgp(es), AFI_L2VPN, SAFI_EVPN),
+		.table_waits = df_table_waits(es),
 	};
 }
 
@@ -639,6 +645,8 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all
 	bool held = false, stands, looks;
 	unsigned int rest = 0, left, evis = 0, served = 0;
 
+	/* also where all words are said: who counts is another one behind the wait */
+	df_table_awaited |= segment.table_waits;
 	evpn_df_first_look(&es->df_first, m->own != EVPN_DF_NONE,
 			   !bgp_evpn_local_es_bgp(es)->main_peers_update_hold, now);
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
@@ -662,7 +670,6 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all
 		facts = df_evi_tell_facts(&segment, es_evi, m);
 		if (!connected || !evpn_df_may_tell(&es_evi->df, &facts, one.word)) {
 			df_evi_mark(es_evi);
-			df_table_awaited |= facts.table_waits;
 			continue;
 		}
 		held |= evpn_df_unsaid(&es_evi->df);
@@ -780,7 +787,7 @@ void bgp_evpn_df_table_look(bool waits)
 	if (waits || !df_table_awaited)
 		return;
 	df_table_awaited = false;
-	bgp_evpn_df_ask();
+	bgp_evpn_df_mark_all();
 }
 
 bool bgp_evpn_df_words_unsaid(void)
@@ -1020,7 +1027,7 @@ static void df_wait_json(const struct bgp_evpn_es *es, json_object *json)
 	json_object_string_add(json, "wait", df_wait_text(df_wait_of(es, &rest)));
 	if (rest)
 		json_object_int_add(json, "waitRemainingSec", (rest + 999) / 1000);
-	json_object_boolean_add(json, "tableWaits", df_tell_facts(es).table_waits);
+	json_object_boolean_add(json, "tableWaits", df_table_waits(es));
 	if (df_table_rest(es))
 		json_object_int_add(json, "tableRemainingSec", df_table_rest(es));
 }
@@ -1033,7 +1040,7 @@ static void df_wait_show(struct vty *vty, const struct bgp_evpn_es *es)
 	if (rest)
 		vty_out(vty, ", %u s left", (rest + 999) / 1000);
 	vty_out(vty, "\n");
-	if (!df_tell_facts(es).table_waits)
+	if (!df_table_waits(es))
 		return;
 	vty_out(vty, " Restart: the routes of the neighbors are awaited");
 	if (df_table_rest(es))
@@ -1210,26 +1217,37 @@ static void df_told_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
 	vty_out(vty, "\n");
 }
 
-/* Who stands for the EVI, and which route of one that does not is missing. */
+/*
+ * Who stands for the EVI, and which route of one that does not is missing. Of one whose
+ * routes are not known neither can be said.
+ */
 static void df_stand_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
 			  const struct df_members *m, json_object *json)
 {
 	json_object *json_list = json ? json_object_new_array() : NULL, *json_one;
 	struct df_routes routes;
-	bool stands;
+	bool stands, known;
 
 	for (unsigned int i = 0; i < darr_len(m->members); i++) {
 		routes = df_routes_of(es_evi, m, i);
-		stands = !m->ac_df || (routes.per_es && routes.per_evi);
+		known = routes.seen != EVPN_DF_SEEN_UNKNOWN;
+		stands = !m->ac_df || routes.seen == EVPN_DF_SEEN_BOTH;
 		if (json) {
 			json_one = json_object_new_object();
 			json_object_string_addf(json_one, "originator", "%pIA",
 						&m->members[i].originator);
 			json_object_string_addf(json_one, "nextHop", "%pIA", &m->next_hops[i]);
-			json_object_boolean_add(json_one, "adPerEs", routes.per_es);
-			json_object_boolean_add(json_one, "adPerEvi", routes.per_evi);
-			json_object_boolean_add(json_one, "stands", stands);
+			json_object_boolean_add(json_one, "routesKnown", known);
+			if (known) {
+				json_object_boolean_add(json_one, "adPerEs", routes.per_es);
+				json_object_boolean_add(json_one, "adPerEvi", routes.per_evi);
+				json_object_boolean_add(json_one, "stands", stands);
+			}
 			json_object_array_add(json_list, json_one);
+			continue;
+		}
+		if (!known) {
+			vty_out(vty, "  %pIA routes not selected yet\n", &m->members[i].originator);
 			continue;
 		}
 		vty_out(vty, "  %pIA%s", &m->members[i].originator,

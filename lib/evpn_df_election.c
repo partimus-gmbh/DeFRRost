@@ -110,6 +110,13 @@ static void agree(const struct evpn_df_member *members, unsigned int count,
 	}
 }
 
+enum evpn_df_seen evpn_df_seen(bool per_es, bool per_evi, bool table_waits)
+{
+	if (per_es && per_evi)
+		return EVPN_DF_SEEN_BOTH;
+	return table_waits ? EVPN_DF_SEEN_UNKNOWN : EVPN_DF_SEEN_NOT;
+}
+
 static bool stands(const struct evpn_df_member *member, const struct evpn_df_answer *answer)
 {
 	return member->routes || !answer->ac_df;

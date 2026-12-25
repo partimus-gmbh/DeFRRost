@@ -1581,6 +1581,31 @@ static void no_time_is_up(struct event *event)
 {
 }
 
+/*
+ * Behind a restart the ES route of another node is here, and whether its A-D routes are
+ * is not known before the table is selected: it counts until then, and no longer.
+ */
+static bool said_while_the_table_waits(void)
+{
+	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
+	bool right;
+
+	node_says(ABOVE, &above_us, 1, false);
+	event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
+	segment_comes(false);
+	right = words_heard("100 not 6, 200 not 7");
+	right &= wait_ends() && zebra_heard("");
+	right &= evi_shows(0, true, true, "\"routesKnown\":false");
+	right &= evi_shows(0, false, true, " routes not selected yet");
+	right &= evi_shows(0, false, false, "does not stand");
+	event_cancel(table);
+	bgp_evpn_df_table_look(false);
+	settled();
+	right &= zebra_heard("100 forwarder 6, 200 forwarder 7");
+	return right && evi_shows(0, true, false, "\"routesKnown\":false") &&
+	       evi_shows(0, false, true, "does not stand");
+}
+
 /* The show says what zebra was told, and what is waited for */
 static bool said_is_shown(void)
 {
@@ -1714,6 +1739,7 @@ int main(int argc, char **argv)
 		{ "an A-D route is about one EVI", said_of_one_evi, true },
 		{ "an EVI is not forgotten for the route of another", said_beside_a_route, true },
 		{ "an EVI waits for its import", said_behind_the_import, true },
+		{ "a node counts until its routes can be seen", said_while_the_table_waits, true },
 		{ "zebra is told in two messages", said_in_two_messages },
 		{ "zebra is told into the socket's buffer", said_into_the_buffer },
 		{ "the connection breaks between two EVIs", said_until_the_connection_breaks },

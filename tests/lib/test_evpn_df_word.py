@@ -32,6 +32,8 @@ for line in (
     "planted: this node opens before the routes of the peers are imported",
     "planted: a life that waited for the hold waits for no import",
     "planted: the pass forgets an EVI it could not tell",
+    "planted: a peer whose routes are not selected yet does not count",
+    "planted: the end of the hold asks for no pass",
 ):
     TestEvpnDfWord.okfail(line)
 TestEvpnDfWord.exit_cleanly()

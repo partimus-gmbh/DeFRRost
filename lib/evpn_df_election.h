@@ -55,11 +55,25 @@ struct evpn_df_say {
 extern bool evpn_df_say_decode(const uint8_t *octets, struct evpn_df_say *say);
 extern void evpn_df_say_encode(const struct evpn_df_say *say, uint8_t *octets);
 
+/* What this node can see of the two Ethernet A-D routes of a member for an EVI. */
+enum evpn_df_seen {
+	/* one of them is not there */
+	EVPN_DF_SEEN_NOT,
+	EVPN_DF_SEEN_BOTH,
+	/* the table they are selected in is not complete yet: none is no answer */
+	EVPN_DF_SEEN_UNKNOWN,
+};
+
+extern enum evpn_df_seen evpn_df_seen(bool per_es, bool per_evi, bool table_waits);
+
 /* One for each originator address. */
 struct evpn_df_member {
 	struct ipaddr originator;
 	struct evpn_df_say say;
-	/* both its Ethernet A-D routes for the EVI are there, per ES and per EVI */
+	/*
+	 * It counts for the EVI by its A-D routes. One whose routes are not known counts:
+	 * an EVI without a forwarder is better than one with two.
+	 */
 	bool routes;
 };
 
