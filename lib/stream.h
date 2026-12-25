@@ -96,6 +96,9 @@ struct stream {
 	size_t endp;	       /* last valid data position */
 	size_t size;	       /* size of data segment */
 	bool allow_expansion;  /* whether stream can be expanded */
+	size_t bound;	       /* what endp may not pass, 0: none is set */
+	size_t bound_from;     /* endp when the bound was set */
+	bool bound_passed;     /* a put behind that had no room */
 	unsigned char *data;   /* data pointer */
 };
 
@@ -134,6 +137,17 @@ struct stream_fifo {
  */
 extern struct stream *stream_new(size_t);
 extern struct stream *stream_new_expandable(size_t);
+
+/*
+ * For what can be longer than it may be. From stream_bound_begin() on a put that would
+ * take the end of s past max, or that a stream which does not grow has no room for,
+ * writes nothing, and no put behind it does. stream_bound_end() says whether all were
+ * written, and takes them all back if not. So the writer is the only one that knows
+ * how long its words are. A put without a bound that finds no room ends the program.
+ * stream_reset() gives a bound up.
+ */
+extern void stream_bound_begin(struct stream *s, size_t max);
+extern bool stream_bound_end(struct stream *s);
 extern void stream_free(struct stream *s);
 /* Copy 'src' into 'dest', returns 'dest' */
 extern struct stream *stream_copy(struct stream *dest,

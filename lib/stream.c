@@ -91,6 +91,8 @@ struct stream *stream_new(size_t size)
 	s->next = NULL;
 	s->size = size;
 	s->allow_expansion = false;
+	s->bound = s->bound_from = 0;
+	s->bound_passed = false;
 	return s;
 }
 
@@ -204,6 +206,53 @@ static void stream_expand(struct stream *s, size_t expand_size)
 
 	/* Update the stream's data size */
 	s->size = new_size;
+}
+
+/*
+ * Whether size octets have room behind the end of s, which grows for them where it
+ * can. With a bound, one that has none is remembered, and so is each one behind it.
+ * Without one the writer has to know that there is room.
+ */
+static bool stream_room(struct stream *s, size_t size)
+{
+	if (s->bound && (s->bound_passed || size > s->bound - s->endp)) {
+		s->bound_passed = true;
+		return false;
+	}
+	if (STREAM_WRITEABLE(s) >= size)
+		return true;
+	if (s->allow_expansion) {
+		stream_expand(s, STREAM_EXPAND_SIZE(s, size));
+		return true;
+	}
+	if (s->bound) {
+		s->bound_passed = true;
+		return false;
+	}
+	STREAM_BOUND_WARN(s, "put");
+	return false;
+}
+
+void stream_bound_begin(struct stream *s, size_t max)
+{
+	STREAM_VERIFY_SANE(s);
+	assert(max && s->endp <= max);
+
+	s->bound = max;
+	s->bound_from = s->endp;
+	s->bound_passed = false;
+}
+
+bool stream_bound_end(struct stream *s)
+{
+	bool all = !s->bound_passed;
+
+	STREAM_VERIFY_SANE(s);
+	if (!all)
+		s->endp = s->bound_from;
+	s->bound = 0;
+	s->bound_passed = false;
+	return all;
 }
 
 size_t stream_get_getp(const struct stream *s)
@@ -717,14 +766,8 @@ void stream_put(struct stream *s, const void *src, size_t size)
 {
 	STREAM_VERIFY_SANE(s);
 
-	if (STREAM_WRITEABLE(s) < size) {
-		if (s->allow_expansion) {
-			stream_expand(s, STREAM_EXPAND_SIZE(s, size));
-		} else {
-			STREAM_BOUND_WARN(s, "put");
-			return;
-		}
-	}
+	if (!stream_room(s, size))
+		return;
 
 	if (src)
 		memcpy(s->data + s->endp, src, size);
@@ -739,14 +782,8 @@ int stream_putc(struct stream *s, uint8_t c)
 {
 	STREAM_VERIFY_SANE(s);
 
-	if (STREAM_WRITEABLE(s) < sizeof(uint8_t)) {
-		if (s->allow_expansion) {
-			stream_expand(s, STREAM_EXPAND_SIZE(s, sizeof(uint8_t)));
-		} else {
-			STREAM_BOUND_WARN(s, "put");
-			return 0;
-		}
-	}
+	if (!stream_room(s, sizeof(uint8_t)))
+		return 0;
 
 	s->data[s->endp++] = c;
 	return sizeof(uint8_t);
@@ -757,14 +794,8 @@ int stream_putw(struct stream *s, uint16_t w)
 {
 	STREAM_VERIFY_SANE(s);
 
-	if (STREAM_WRITEABLE(s) < sizeof(uint16_t)) {
-		if (s->allow_expansion) {
-			stream_expand(s, STREAM_EXPAND_SIZE(s, sizeof(uint16_t)));
-		} else {
-			STREAM_BOUND_WARN(s, "put");
-			return 0;
-		}
-	}
+	if (!stream_room(s, sizeof(uint16_t)))
+		return 0;
 
 	s->data[s->endp++] = (uint8_t)(w >> 8);
 	s->data[s->endp++] = (uint8_t)w;
@@ -777,14 +808,8 @@ int stream_put3(struct stream *s, uint32_t l)
 {
 	STREAM_VERIFY_SANE(s);
 
-	if (STREAM_WRITEABLE(s) < 3) {
-		if (s->allow_expansion) {
-			stream_expand(s, STREAM_EXPAND_SIZE(s, 3));
-		} else {
-			STREAM_BOUND_WARN(s, "put");
-			return 0;
-		}
-	}
+	if (!stream_room(s, 3))
+		return 0;
 
 	s->data[s->endp++] = (uint8_t)(l >> 16);
 	s->data[s->endp++] = (uint8_t)(l >> 8);
@@ -798,14 +823,8 @@ int stream_putl(struct stream *s, uint32_t l)
 {
 	STREAM_VERIFY_SANE(s);
 
-	if (STREAM_WRITEABLE(s) < sizeof(uint32_t)) {
-		if (s->allow_expansion) {
-			stream_expand(s, STREAM_EXPAND_SIZE(s, sizeof(uint32_t)));
-		} else {
-			STREAM_BOUND_WARN(s, "put");
-			return 0;
-		}
-	}
+	if (!stream_room(s, sizeof(uint32_t)))
+		return 0;
 
 	s->data[s->endp++] = (uint8_t)(l >> 24);
 	s->data[s->endp++] = (uint8_t)(l >> 16);
@@ -820,14 +839,8 @@ int stream_putq(struct stream *s, uint64_t q)
 {
 	STREAM_VERIFY_SANE(s);
 
-	if (STREAM_WRITEABLE(s) < sizeof(uint64_t)) {
-		if (s->allow_expansion) {
-			stream_expand(s, STREAM_EXPAND_SIZE(s, sizeof(uint64_t)));
-		} else {
-			STREAM_BOUND_WARN(s, "put");
-			return 0;
-		}
-	}
+	if (!stream_room(s, sizeof(uint64_t)))
+		return 0;
 
 	s->data[s->endp++] = (uint8_t)(q >> 56);
 	s->data[s->endp++] = (uint8_t)(q >> 48);
@@ -946,16 +959,8 @@ int stream_put_ipv4(struct stream *s, uint32_t l)
 {
 	STREAM_VERIFY_SANE(s);
 
-	if (STREAM_WRITEABLE(s) < sizeof(uint32_t)) {
-		if (s->allow_expansion) {
-			stream_expand(s, STREAM_EXPAND_SIZE(s, sizeof(uint32_t)));
-		} else {
-			STREAM_BOUND_WARN(s, "put");
-			return 0;
-		}
-
+	if (!stream_room(s, sizeof(uint32_t)))
 		return 0;
-	}
 	memcpy(s->data + s->endp, &l, sizeof(uint32_t));
 	s->endp += sizeof(uint32_t);
 
@@ -967,14 +972,8 @@ int stream_put_in_addr(struct stream *s, const struct in_addr *addr)
 {
 	STREAM_VERIFY_SANE(s);
 
-	if (STREAM_WRITEABLE(s) < sizeof(uint32_t)) {
-		if (s->allow_expansion) {
-			stream_expand(s, STREAM_EXPAND_SIZE(s, sizeof(uint32_t)));
-		} else {
-			STREAM_BOUND_WARN(s, "put");
-			return 0;
-		}
-	}
+	if (!stream_room(s, sizeof(uint32_t)))
+		return 0;
 
 	memcpy(s->data + s->endp, addr, sizeof(uint32_t));
 	s->endp += sizeof(uint32_t);
@@ -1041,14 +1040,8 @@ int stream_put_prefix(struct stream *s, const struct prefix *p)
 
 	psize = PSIZE(p->prefixlen);
 
-	if (STREAM_WRITEABLE(s) < (psize + sizeof(uint8_t))) {
-		if (s->allow_expansion) {
-			stream_expand(s, STREAM_EXPAND_SIZE(s, psize + sizeof(uint8_t)));
-		} else {
-			STREAM_BOUND_WARN(s, "put");
-			return 0;
-		}
-	}
+	if (!stream_room(s, psize + sizeof(uint8_t)))
+		return 0;
 
 	s->data[s->endp++] = p->prefixlen;
 	memcpy(s->data + s->endp, &p->u.prefix, psize);
@@ -1172,14 +1165,8 @@ size_t stream_write(struct stream *s, const void *ptr, size_t size)
 {
 	STREAM_VERIFY_SANE(s);
 
-	if (STREAM_WRITEABLE(s) < size) {
-		if (s->allow_expansion) {
-			stream_expand(s, STREAM_EXPAND_SIZE(s, size));
-		} else {
-			STREAM_BOUND_WARN(s, "put");
-			return 0;
-		}
-	}
+	if (!stream_room(s, size))
+		return 0;
 
 	memcpy(s->data + s->endp, ptr, size);
 	s->endp += size;
@@ -1212,6 +1199,9 @@ void stream_reset(struct stream *s)
 	STREAM_VERIFY_SANE(s);
 
 	s->getp = s->endp = 0;
+	/* what was begun and not ended is given up */
+	s->bound = 0;
+	s->bound_passed = false;
 }
 
 /* Write stream contents to the file descriptor. */
