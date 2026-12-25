@@ -983,6 +983,54 @@ static void entry_steps(void)
 	say("nothing is waited for", !d->cur.entry_from);
 }
 
+static void count_entry(const struct zsvc_adv_entry *e, void *arg)
+{
+	(*(unsigned int *)arg)++;
+}
+
+/* Whether zebra has bgpd advertise the set of the bridge domain: its real answer */
+static bool advertised(unsigned int bd)
+{
+	char why[256] = "";
+	unsigned int n = 0;
+
+	return zsvc_set_eval(bds[bd].vpls, 0, count_entry, &n, why, sizeof(why)) ==
+		       ZSVC_ADV_ADVERTISED &&
+	       n;
+}
+
+/*
+ * A set of which another program elects the master: its device is up all the
+ * time, so nothing but the state of the delivery keeps its routes back.
+ */
+static void advertised_last(void)
+{
+	bool early;
+
+	begin(&one_serves);
+	pass();
+	early = advertised(0);
+	while (!n_rows && kernel_answers(0)) {
+		early = early || advertised(0);
+		pass();
+	}
+	say("routes: none before the entry is asked for", !early);
+	say("routes: none while the put of the entry is out", n_rows == 1 && !advertised(0));
+	row_answers(0, false);
+	pass();
+	say("routes: none while the filter's delete is out",
+	    filter_asked(bridge, false) && !advertised(0));
+	kernel_answers(ENOSPC);
+	pass();
+	say("routes: none when that is refused", !advertised(0));
+	pass_later();
+	say("routes: none while it is tried again", filter_asked(bridge, false) && !advertised(0));
+	kernel_answers(0);
+	pass();
+	say("routes: the filter is out", advertised(0));
+	services_reset();
+}
+
 /*
  * The kernel tells of a filter at a key of zebra's that is not one that zebra
  * writes: another version or somebody else did, and it may drop frames. mac:
@@ -1557,6 +1605,7 @@ int main(int argc, char **argv)
 	bds_new();
 	filter_left();
 	entry_steps();
+	advertised_last();
 	filter_of_unknown_match(false);
 	filter_of_unknown_match(true);
 	filter_left_and_served("a left filter and a set that serves", false, false);

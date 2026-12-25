@@ -169,6 +169,12 @@ TestZebraServicesEntry.okfail("it is late, and that is said")
 TestZebraServicesEntry.okfail("it is still waited for")
 TestZebraServicesEntry.okfail("the late answer counts")
 TestZebraServicesEntry.okfail("nothing is waited for")
+TestZebraServicesEntry.okfail("routes: none before the entry is asked for")
+TestZebraServicesEntry.okfail("routes: none while the put of the entry is out")
+TestZebraServicesEntry.okfail("routes: none while the filter's delete is out")
+TestZebraServicesEntry.okfail("routes: none when that is refused")
+TestZebraServicesEntry.okfail("routes: none while it is tried again")
+TestZebraServicesEntry.okfail("routes: the filter is out")
 TestZebraServicesEntry.okfail("a filter that drops some frames: the node was ready")
 TestZebraServicesEntry.okfail(
     "a filter that drops some frames: the node waits if it may drop"
