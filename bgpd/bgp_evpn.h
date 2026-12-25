@@ -277,9 +277,7 @@ extern void
 bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 						struct ecommunity *old_soo,
 						struct ecommunity *new_soo);
-extern void bgp_reimport_evpn_routes_upon_martian_change(
-	struct bgp *bgp, enum bgp_martian_type martian_type, void *old_martian,
-	void *new_martian);
+extern void bgp_evpn_own_address_gone(struct event *event);
 extern void
 bgp_filter_evpn_routes_upon_martian_change(struct bgp *bgp,
 					   enum bgp_martian_type martian_type);

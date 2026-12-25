@@ -7482,10 +7482,11 @@ void bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 	/* Unimport routes matching the new_soo */
 	bgp_filter_evpn_routes_upon_martian_change(bgp, BGP_MARTIAN_SOO);
 
-	/* Reimport routes with old_soo and !new_soo.
+	/* Reimport routes with old_soo and !new_soo. Without an old one no
+	 * route was left out.
 	 */
-	bgp_reimport_evpn_routes_upon_martian_change(
-		bgp, BGP_MARTIAN_SOO, (void *)old_soo, (void *)new_soo);
+	if (old_soo)
+		bgp_reimport_evpn_routes_upon_macvrf_soo_change(bgp, old_soo, new_soo);
 
 	/* Update locally originated routes for all L2VNIs */
 	hash_iterate(bgp->evpn_bd_hash,
@@ -8794,91 +8795,34 @@ void bgp_filter_evpn_routes_upon_martian_change(
 	}
 }
 
-/* Refresh previously-discarded EVPN routes carrying "self" attributes.
- * This function is the handler for deleted martian entries, which is triggered
- * by events occurring on the local system,
- * e.g.
- * - Del MAC-VRF Site-of-Origin
- *   + bgp_evpn_handle_global_macvrf_soo_change
- * This will likely be extended in the future to cover these events too:
- * - Del VTEP-IP
- *   + bgp_zebra_process_local_vni
- *   + bgp_zebra_process_local_l3vni
- * - Del Interface IP
- *   + bgp_interface_address_delete
- * - Del Interface MAC
- *   + bgp_ifp_down
- *   + bgp_ifp_destroy
- * - Del RMAC
- *   + bgp_zebra_process_local_l3vni
+/*
+ * A tunnel address is no address of this node any more. The routes that had it
+ * as next hop were dropped (bgp_nexthop_self()) and are in no table, so each
+ * neighbor's routes are read again from what is kept of them, or requested.
  */
-void bgp_reimport_evpn_routes_upon_martian_change(
-	struct bgp *bgp, enum bgp_martian_type martian_type, void *old_martian,
-	void *new_martian)
+void bgp_evpn_own_address_gone(struct event *event)
 {
+	struct bgp *bgp = EVENT_ARG(event);
 	struct listnode *node;
 	struct peer *peer;
-	safi_t safi;
-	afi_t afi;
-	struct ecommunity *old_soo, *new_soo;
 
-	afi = AFI_L2VPN;
-	safi = SAFI_EVPN;
-
-	/* Self-SoO routes are held in the global EVPN loc-rib, so we can
-	 * reimport routes w/o triggering soft-reconfig/route-refresh.
-	 */
-	if (martian_type == BGP_MARTIAN_SOO) {
-		old_soo = (struct ecommunity *)old_martian;
-		new_soo = (struct ecommunity *)new_martian;
-
-		/* If !old_soo, then we can skip the reimport because we
-		 * wouldn't have filtered anything via the self-SoO import check
-		 */
-		if (old_martian)
-			bgp_reimport_evpn_routes_upon_macvrf_soo_change(
-				bgp, old_soo, new_soo);
-
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 		return;
-	}
-
-	/* Self-TIP/IP/MAC/RMAC routes are deleted from the global EVPN
-	 * loc-rib, so we need to re-learn the routes via soft-reconfig/
-	 * route-refresh.
-	 */
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		bool kept = CHECK_FLAG(peer->af_flags[AFI_L2VPN][SAFI_EVPN],
+				       PEER_FLAG_SOFT_RECONFIG);
 
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
+		if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) ||
+		    !peer_established(peer->connection))
 			continue;
-
-		if (peer->connection->status != Established)
-			continue;
-
-		if (CHECK_FLAG(peer->af_flags[afi][safi],
-			       PEER_FLAG_SOFT_RECONFIG)) {
-			if (bgp_debug_update(peer, NULL, NULL, 1))
-				zlog_debug(
-					"Processing EVPN Martian/%s change on peer %s (inbound, soft-reconfig)",
-					bgp_martian_type2str(martian_type),
-					peer->host);
-
-			frrtrace(3, frr_bgp, upd_evpn_martian_change, peer->host,
-				 bgp_martian_type2str(martian_type), 1);
-
-			bgp_soft_reconfig_in(peer, afi, safi);
-		} else {
-			if (bgp_debug_update(peer, NULL, NULL, 1))
-				zlog_debug(
-					"Processing EVPN Martian/%s change on peer %s",
-					bgp_martian_type2str(martian_type),
-					peer->host);
-
-			frrtrace(3, frr_bgp, upd_evpn_martian_change, peer->host,
-				 bgp_martian_type2str(martian_type), 0);
-
-			bgp_route_refresh_send(peer->connection, afi, safi, 0, REFRESH_IMMEDIATE,
-					       0, BGP_ROUTE_REFRESH_NORMAL);
-		}
+		if (bgp_debug_update(peer, NULL, NULL, 1))
+			zlog_debug("%pBP: an own tunnel address has gone, its EVPN routes are %s",
+				   peer, kept ? "read again" : "requested");
+		if (kept)
+			bgp_soft_reconfig_in(peer, AFI_L2VPN, SAFI_EVPN);
+		else
+			bgp_route_refresh_send(peer->connection, AFI_L2VPN, SAFI_EVPN, 0,
+					       REFRESH_IMMEDIATE, 0, BGP_ROUTE_REFRESH_NORMAL);
 	}
 }
 
