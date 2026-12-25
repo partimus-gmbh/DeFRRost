@@ -334,6 +334,9 @@ extern void zevpn_dp_evidence_step(struct zevpn_dp_evidence *evidence,
 extern const struct zevpn_dp_evidence_dev *
 zevpn_dp_evidence_find(const struct zevpn_dp_evidence *evidence, ifindex_t ifindex);
 
+/* The port has rows of an earlier zebra that only a closed port has. */
+extern bool zevpn_dp_was_closed(const struct zevpn_dp_evidence *evidence, ifindex_t ifindex);
+
 /*
  * The devices a pass asks, a darr the caller frees: every port of a segment,
  * its bridge and the VXLAN devices there, every device that could do something

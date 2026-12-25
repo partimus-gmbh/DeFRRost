@@ -384,6 +384,13 @@ const struct zevpn_dp_evidence_dev *zevpn_dp_evidence_find(const struct zevpn_dp
 	return &evidence->devs[at];
 }
 
+bool zevpn_dp_was_closed(const struct zevpn_dp_evidence *evidence, ifindex_t ifindex)
+{
+	const struct zevpn_dp_evidence_dev *dev = zevpn_dp_evidence_find(evidence, ifindex);
+
+	return !evidence->start_over && dev && dev->old_closed;
+}
+
 static void evidence_look(struct zevpn_dp_evidence_dev *dev, const struct zebra_tc_look *look,
 			  bool bridge)
 {
