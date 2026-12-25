@@ -1165,6 +1165,32 @@ static void member_rows(void)
 	check_member("member: and bgpd says it anew", "member, 1 single-active");
 }
 
+/*
+ * The segment ends for bgpd and is back while a word of before still waits. A port that is
+ * locked, with no EVI that is ready: the word is about a segment that is over.
+ */
+static void word_of_before_rows(void)
+{
+	struct zebra_evpn *evpn_10 = zebra_evpn_lookup(VNI_10);
+	uint64_t before;
+
+	configure(true, false);
+	instance_ready(evpn_10, false);
+	configure(false, false);
+	check_form("before: the port waits for bgpd", "closed, locked");
+	before = port->es_info.es->df_newest;
+	zmh_info->es_base_evpn = NULL;
+	zebra_evpn_es_base_seek();
+	originator_set();
+	port_word(EVPN_PORT_FREE, port->es_info.es->df_newest - before);
+	check_form("before: a word for the segment of before frees no port", "closed, locked");
+	check_member("before: nor does it make this node one of the segment",
+		     "no member, 0 single-active");
+	port_word(EVPN_PORT_FREE, 0);
+	check_form("before: what bgpd says of the one of now does", "open");
+	instance_ready(evpn_10, true);
+}
+
 int main(int argc, char **argv)
 {
 	struct vrf *vrf;
@@ -1204,6 +1230,7 @@ int main(int argc, char **argv)
 	mode_rows();
 	one_domain_rows();
 	member_rows();
+	word_of_before_rows();
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

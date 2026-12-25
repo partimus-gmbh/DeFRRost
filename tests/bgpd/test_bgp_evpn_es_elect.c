@@ -2408,6 +2408,50 @@ static bool returns_by_default(void)
 	       elected(0, US, ABOVE);
 }
 
+/*
+ * The sessions are real here. One gave its routes, and an EVI is open. Another neighbor is
+ * configured and comes up, its End-of-RIB is owed. Then the first one goes: nobody is left
+ * that told who else opens, so what is open closes.
+ */
+static bool last_that_gave_goes(void)
+{
+	union sockunion su;
+	struct peer *new;
+	bool right;
+
+	neighbor_told(true);
+	segment_comes(false);
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	zebra_names_segment(9, true);
+	settled();
+	given("the wait", wait_ends());
+	neighbors = DOWN("enable", "enable");
+	given("a second neighbor", configured(""));
+	str2sockunion("192.0.2.33", &su);
+	new = peer_lookup(base, &su);
+	new->connection->status = Established;
+	new->afc_nego[AFI_L2VPN][SAFI_EVPN] = 1;
+	SET_FLAG(new->cap, PEER_CAP_RESTART_RCV);
+	new->uptime = monotime(NULL);
+	bgp_evpn_df_neighbors_look();
+	settled();
+	told_zebra[0] = '\0';
+	given("it is new", !bgp_evpn_first_routes_in() && bgp_evpn_first_routes_heard());
+	from->connection->status = Idle;
+	bgp_evpn_df_neighbors_look();
+	settled();
+	given("nobody has told", !bgp_evpn_first_routes_heard());
+	right = zebra_heard("100 not 9, 200 not 9");
+	from->connection->status = Established;
+	new->connection->status = Idle;
+	new->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
+	bgp_evpn_df_neighbors_look();
+	neighbors = "";
+	given("one neighbor", configured(""));
+	return right;
+}
+
 /* A neighbor that is not up is waited for, and by a commit no more. */
 static bool neighbor_awaited(const char *left)
 {
@@ -3143,6 +3187,8 @@ int main(int argc, char **argv)
 		{ "a neighbor that is new is waited for", neighbor_is_new },
 		{ "a return waits anew when the neighbor that told goes", neighbor_that_told_goes,
 		  true },
+		{ "the last session that gave its routes goes beside a new one",
+		  last_that_gave_goes },
 		{ "a neighbor that is removed is waited for no more", neighbor_removed },
 		{ "a neighbor that is shut down is waited for no more", neighbor_shut_down },
 		{ "a neighbor without the family is waited for no more",

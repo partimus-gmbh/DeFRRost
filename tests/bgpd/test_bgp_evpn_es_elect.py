@@ -99,6 +99,7 @@ for case in [
     "without the setting a node is back at once",
     "a neighbor that is new is waited for",
     "a return waits anew when the neighbor that told goes",
+    "the last session that gave its routes goes beside a new one",
     "a neighbor that is removed is waited for no more",
     "a neighbor that is shut down is waited for no more",
     "a neighbor without the family is waited for no more",

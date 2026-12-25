@@ -1116,7 +1116,7 @@ static bool evidence_old_drop(void)
 /* The rows of a closed port, by who put them. What the looks of the device 7 show in turn. */
 static bool evidence_old_closed(void)
 {
-	enum { FAILS, NOTHING, CLOSED, PUTS, OVER };
+	enum { FAILS, NOTHING, CLOSED, PUTS, OVER, ANOTHER };
 	static const struct {
 		int events[5];
 		unsigned int count;
@@ -1138,6 +1138,8 @@ static bool evidence_old_closed(void)
 		{ { FAILS, PUTS, OVER, CLOSED }, 4, false },
 		/* what it adds beside those that it found changes nothing */
 		{ { CLOSED, PUTS, CLOSED, OVER }, 4, true },
+		/* the device ended, and another one got its number */
+		{ { CLOSED, FAILS, ANOTHER, FAILS }, 4, false },
 	};
 	bool ok = true;
 
@@ -1147,6 +1149,7 @@ static bool evidence_old_closed(void)
 		struct zebra_tc_look fails = { .ifindex = 7, .error = EIO };
 		struct zevpn_dp_evidence e = {};
 		struct zebra_tc_own own;
+		int64_t record = 1;
 		bool old;
 
 		zebra_tc_own_make_vlan(&own, ZEBRA_TC_ROW_ACCEPT, IN, 10);
@@ -1154,8 +1157,15 @@ static bool evidence_old_closed(void)
 							    .kind = own.kind,
 							    .content = own.content });
 		for (unsigned int j = 0; j < rows[i].count; j++) {
-			struct zevpn_dp_evidence_event event = { .ifindex = 7, .record = 1 };
+			struct zevpn_dp_evidence_event event = { .ifindex = 7 };
 
+			if (rows[i].events[j] == ANOTHER) {
+				event.kind = ZEVPN_DP_EVIDENCE_ENDED;
+				zevpn_dp_evidence_step(&e, &event);
+				record++;
+				continue;
+			}
+			event.record = record;
 			event.kind = ZEVPN_DP_EVIDENCE_LISTED;
 			zevpn_dp_evidence_step(&e, &event);
 			event.kind = rows[i].events[j] == PUTS	 ? ZEVPN_DP_EVIDENCE_PUT

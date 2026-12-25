@@ -200,5 +200,9 @@ for case in [
     "member: said before bgpd heard of it",
     "member: an instance is back",
     "member: and bgpd says it anew",
+    "before: the port waits for bgpd",
+    "before: a word for the segment of before frees no port",
+    "before: nor does it make this node one of the segment",
+    "before: what bgpd says of the one of now does",
 ]:
     TestZebraEvpnMh.okfail(case)
