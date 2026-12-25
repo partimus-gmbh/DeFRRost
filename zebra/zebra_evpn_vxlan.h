@@ -29,36 +29,3 @@ zebra_get_vrr_intf_for_svi(struct interface *ifp)
 
 	return NULL;
 }
-
-/*
- * EVPN<=>vxlan_zif association. The clear writes the device only: the
- * destructor released the access bridge domains by the instance before
- * (zebra_evpn_acc_bd_evpn_release()).
- */
-static inline void zevpn_vxlan_if_set(struct zebra_evpn *zevpn,
-				      struct interface *ifp, bool set)
-{
-	if (!set) {
-		zevpn_set_vxlan(zevpn->binding, NULL);
-		return;
-	}
-	if (zevpn->binding->vxlan_if == ifp)
-		return;
-	zevpn_set_vxlan(zevpn->binding, ifp);
-	zebra_evpn_vxl_evpn_set(ifp ? ifp->info : NULL, zevpn);
-}
-
-/* EVPN<=>Bridge interface association */
-static inline void zevpn_bridge_if_set(struct zebra_evpn *zevpn,
-				       struct interface *ifp, bool set)
-{
-	if (set) {
-		if (zevpn_on_bridge(zevpn->binding, ifp))
-			return;
-		zevpn_set_bridge(zevpn->binding, ifp);
-	} else {
-		if (!zevpn->binding->bridge_if)
-			return;
-		zevpn_set_bridge(zevpn->binding, NULL);
-	}
-}

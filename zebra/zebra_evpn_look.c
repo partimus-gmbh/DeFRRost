@@ -145,6 +145,7 @@ static struct zevpn_place_facts facts_now(const struct zevpn_binding *b, struct 
 	if (!bridge)
 		return f;
 
+	f.vxlan.stay = zif->brslave_info.entered;
 	f.bridge.id = if_id(bridge);
 	f.bridge.filters = IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)bridge->info);
 	f.bridge.up = if_is_operative(bridge);
@@ -175,6 +176,7 @@ struct zevpn_stand zevpn_stand_now(const struct zevpn_binding *b, struct zevpn_d
 	*devs = (struct zevpn_devices){
 		.vxlan = if_of(place->vxlan),
 		.bridge = if_of(place->bridge),
+		.filters = place->filters,
 		.vlan = place->vlan,
 		.svi = if_of(place->svi),
 		.macvlan = if_of((struct zevpn_if_id){ .ifindex = place->macvlan }),

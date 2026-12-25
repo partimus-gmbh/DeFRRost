@@ -48,7 +48,6 @@ struct zevpn_mark_answer zevpn_mark_step(uint64_t *counter, const struct zevpn_m
 
 	switch (event->kind) {
 	case ZEVPN_MARK_START:
-	case ZEVPN_MARK_UNMAPPED:
 		return mark_take(counter);
 	case ZEVPN_MARK_WRITE:
 		if (event->differs && mark_counted(event->field))
@@ -69,49 +68,4 @@ struct zevpn_mark_answer zevpn_mark_step(uint64_t *counter, const struct zevpn_m
 		return (struct zevpn_mark_answer){ .value = value };
 	}
 	return (struct zevpn_mark_answer){};
-}
-
-static struct zevpn_end_answer end_of(bool uninstall)
-{
-	return (struct zevpn_end_answer){ .action = ZEVPN_END_END, .uninstall = uninstall };
-}
-
-static struct zevpn_end_answer free_walk(const struct zevpn_end_facts *f)
-{
-	struct zevpn_end_answer a = {};
-
-	/* every L2 instance ended with its device before the free walk */
-	if (f->kind == ZEVPN_INST_L2 && f->vxlan != ZEVPN_REF_OTHER) {
-		a.action = ZEVPN_END_VIOLATION;
-		return a;
-	}
-	a.clear_vxlan = f->kind == ZEVPN_INST_L3 && f->vxlan == ZEVPN_REF_X;
-	a.clear_bridge = f->bridge == ZEVPN_REF_X;
-	a.clear_svi = f->svi == ZEVPN_REF_X;
-	a.clear_macvlan = f->kind == ZEVPN_INST_L3 && f->macvlan == ZEVPN_REF_X;
-	if (a.clear_vxlan || a.clear_bridge || a.clear_svi || a.clear_macvlan)
-		a.action = ZEVPN_END_CLEAR;
-	return a;
-}
-
-struct zevpn_end_answer zevpn_end_rule(const struct zevpn_end_facts *facts)
-{
-	struct zevpn_end_answer nothing = {};
-
-	switch (facts->event) {
-	case ZEVPN_END_VNI:
-		/* an L3 instance's device is unbound by its own branch */
-		if (facts->kind != ZEVPN_INST_L2 || facts->vxlan != ZEVPN_REF_X ||
-		    !facts->vni_match)
-			return nothing;
-		return end_of(true);
-	case ZEVPN_END_HOOK:
-		if (facts->kind != ZEVPN_INST_L2 || facts->vxlan != ZEVPN_REF_X)
-			return nothing;
-		/* at the free hook the kernel is asked for nothing */
-		return end_of(false);
-	case ZEVPN_END_FREE_WALK:
-		return free_walk(facts);
-	}
-	return nothing;
 }

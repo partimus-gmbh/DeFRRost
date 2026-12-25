@@ -74,9 +74,6 @@ extern void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked);
  */
 extern void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp);
 
-/* The full read's part: every instance has its look, and bgpd is told of it if it is up */
-extern void zevpn_l3_replay(void);
-
 /* zebra ends: every instance goes, without a message */
 extern void zevpn_l3_terminate(void);
 

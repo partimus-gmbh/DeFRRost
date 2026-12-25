@@ -19,6 +19,7 @@
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_endpoint.h"
 #include "zebra/zebra_evpn_inst.h"
+#include "zebra/zebra_evpn_place.h"
 #include "zebra/zebra_evpn_rcv.h"
 
 PREDECL_HASH(zebra_neigh_db);
@@ -62,6 +63,10 @@ struct zebra_evpn {
 
 	/* The devices it is realized on, see zebra_evpn_adapter.h */
 	const struct zevpn_binding *binding;
+	/* the place of these, and whether it serves there: zevpn_l2_look() */
+	struct zevpn_place held;
+	/* the last VNI_ADD */
+	struct zevpn_told told;
 
 	/* Flag for advertising the SVI subnet */
 	uint8_t advertise_subnet;

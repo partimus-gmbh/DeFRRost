@@ -82,17 +82,20 @@ struct speakers_walk {
 	struct zfdb_br_speakers found;
 };
 
-static void speaker_l2(const struct zevpn_binding *binding, void *arg)
+/* The instance is at the VLAN of the bridge, 0: at a bridge that does not filter */
+static bool stands_at(const struct zevpn_binding *binding, const struct interface *br_if,
+		      vlanid_t vlan)
+{
+	return binding->vxlan_if && zevpn_on_bridge(binding, br_if) &&
+	       (binding->filters ? vlan && binding->vid == vlan : !vlan);
+}
+
+static void speaker_l2(struct zebra_evpn *zevpn, void *arg)
 {
 	struct speakers_walk *walk = arg;
-	struct zebra_evpn *zevpn;
 
-	if (binding->kind != ZEVPN_INST_L2)
-		return;
-	zevpn = binding->inst.l2;
-	if (walk->found.l2 && walk->found.l2->vni < zevpn->vni)
-		return;
-	if (zebra_vxlan_bound_via(zevpn->binding->vxlan_if, zevpn->vni, walk->br_if, walk->vlan))
+	/* in the order of the VNIs */
+	if (!walk->found.l2 && zevpn->held.word == ZEVPN_PLACE_UP)
 		walk->found.l2 = zevpn;
 }
 
@@ -100,17 +103,14 @@ static void speaker_l3(struct zebra_l3vni *zl3vni, struct speakers_walk *walk)
 {
 	if (walk->found.l3 && walk->found.l3->vni < zl3vni->vni)
 		return;
-	if (zebra_vxlan_bound_via(zl3vni->binding->vxlan_if, zl3vni->vni, walk->br_if, walk->vlan))
+	if (stands_at(zl3vni->binding, walk->br_if, walk->vlan))
 		walk->found.l3 = zl3vni;
 }
 
 static int speaker_vni(struct zebra_if *zif, struct zebra_vxlan_vni *vnip, void *arg)
 {
-	struct zebra_evpn *zevpn = zebra_evpn_lookup(vnip->vni);
 	struct zebra_l3vni *zl3vni = zl3vni_lookup(vnip->vni);
 
-	if (zevpn)
-		speaker_l2(zevpn->binding, arg);
 	if (zl3vni)
 		speaker_l3(zl3vni, arg);
 	return HASHWALK_CONTINUE;
@@ -123,38 +123,51 @@ static int speaker_port(struct interface *port, void *arg)
 	return ZNS_WALK_CONTINUE;
 }
 
+/* The VNI that the VLAN of the bridge names, 0: none. A row can outlive the bridge as a bridge */
+static vni_t vni_named(const struct interface *br_if, vlanid_t vlan)
+{
+	const struct zebra_if *zif = br_if->info;
+
+	if (!vlan || !IS_ZEBRA_IF_BRIDGE(br_if) || !zif->l2info.br.bridge.vlan_table)
+		return 0;
+	return zebra_l2_bridge_if_vni_find(zif, vlan);
+}
+
+/* The L2 instance that has the hosts of the VLAN: the one it names, else the lowest that serves there */
+static struct zebra_evpn *l2_speaker(const struct interface *br_if, vlanid_t vlan, vni_t named)
+{
+	const struct zown_place place = {
+		.bridge = br_if->ifindex,
+		.incarnation = zevpn_dev_live_incarnation(br_if->ifindex),
+		.vlan = vlan,
+	};
+	struct zebra_evpn *zevpn = named ? zebra_evpn_lookup(named) : NULL;
+	struct speakers_walk walk = {};
+
+	if (zevpn && zevpn->held.word == ZEVPN_PLACE_UP && stands_at(zevpn->binding, br_if, vlan))
+		return zevpn;
+	zevpn_l2_at(&place, speaker_l2, &walk);
+	return walk.found.l2;
+}
+
 static struct zfdb_br_speakers speakers_find(const struct interface *br_if, vlanid_t vlan)
 {
 	struct speakers_walk walk = { .br_if = br_if, .vlan = vlan };
-	bool filters = IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info);
-	struct speakers_walk others = walk;
 	struct zebra_l3vni *zl3vni;
-	struct zebra_evpn *zevpn;
-	vni_t vni;
+	vni_t vni = vni_named(br_if, vlan);
 
-	/* a VNI without a VLAN has no row on a bridge that filters */
-	if (filters != !!vlan)
-		return walk.found;
-	/* such a bridge has few instances, and there are as many bridges as instances */
-	if (!filters) {
+	walk.found.l2 = l2_speaker(br_if, vlan, vni);
+	/* a bridge without filtering has few instances, and there are as many bridges as those */
+	if (!vlan) {
 		zebra_l2_bridge_port_walk(br_if, speaker_port, &walk);
 		return walk.found;
 	}
-	vni = zebra_l2_bridge_if_vni_find(br_if->info, vlan);
-	zevpn = vni ? zebra_evpn_lookup(vni) : NULL;
-	if (zevpn && zebra_vxlan_bound_via(zevpn->binding->vxlan_if, vni, br_if, vlan))
-		walk.found.l2 = zevpn;
-	zl3vni = vni ? zl3vni_lookup(vni) : NULL;
-	if (zl3vni && zebra_vxlan_bound_via(zl3vni->binding->vxlan_if, vni, br_if, vlan))
-		walk.found.l3 = zl3vni;
-	if (walk.found.l2 && walk.found.l3)
-		return walk.found;
 	/* the bridge names one VNI of a VLAN, and none once that has left */
-	zebra_vxlan_vlan_carriers_walk(vlan, speaker_vni, &others);
-	if (!walk.found.l2)
-		walk.found.l2 = others.found.l2;
-	if (!walk.found.l3)
-		walk.found.l3 = others.found.l3;
+	zl3vni = vni ? zl3vni_lookup(vni) : NULL;
+	if (zl3vni && stands_at(zl3vni->binding, br_if, vlan))
+		walk.found.l3 = zl3vni;
+	else
+		zebra_vxlan_vlan_carriers_walk(vlan, speaker_vni, &walk);
 	return walk.found;
 }
 
@@ -173,23 +186,9 @@ struct zfdb_br_speakers zfdb_br_speakers(const struct interface *br_if, vlanid_t
 	return kept[slot].speakers;
 }
 
-static struct zebra_evpn *l2_bound(vni_t vni, const struct interface *br_if, vlanid_t vlan)
-{
-	struct zebra_evpn *zevpn = vni ? zebra_evpn_lookup(vni) : NULL;
-
-	return zevpn && zebra_vxlan_bound_via(zevpn->binding->vxlan_if, vni, br_if, vlan) ? zevpn
-											  : NULL;
-}
-
 struct zebra_evpn *zfdb_br_listener(const struct interface *br_if, vlanid_t vlan)
 {
-	struct zebra_evpn *zevpn;
-
-	/* without filtering a bridge has few instances */
-	if (!vlan || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info))
-		return zfdb_br_speakers(br_if, vlan).l2;
-	zevpn = l2_bound(zebra_l2_bridge_if_vni_find(br_if->info, vlan), br_if, vlan);
-	return zevpn ? zevpn : zfdb_br_speakers(br_if, vlan).l2;
+	return l2_speaker(br_if, vlan, vni_named(br_if, vlan));
 }
 
 /* ---- the claims ---- */
@@ -221,12 +220,15 @@ static struct zfdb_key key_of(const struct interface *br_if, vlanid_t vlan,
 /* The key of a MAC of the instance: without an incarnation if there is none */
 static struct zfdb_key key_at(const struct zevpn_binding *binding, const struct ethaddr *mac)
 {
-	vni_t vni = binding->kind == ZEVPN_INST_L2 ? binding->inst.l2->vni : binding->inst.l3->vni;
-	struct zevpn_facts facts = zevpn_dev_facts(binding->vxlan_if, vni);
+	struct zevpn_facts facts = zevpn_binding_facts(binding);
+	struct zfdb_key key;
 
 	if (facts.gap != ZEVPN_GAP_NONE)
 		return (struct zfdb_key){};
-	return key_of(facts.br_ifp, facts.fdb_vid, mac);
+	key = key_of(facts.br_ifp, facts.fdb_vid, mac);
+	/* another bridge can have the interface already */
+	key.incarnation = binding->bridge_incarnation;
+	return key;
 }
 
 static struct zfdb_br_claim claim_of(const struct zevpn_binding *binding, vni_t vni,
@@ -789,7 +791,7 @@ static void kick_all_of(const struct zevpn_binding *binding, void *arg)
 void zfdb_br_kick_vlan(struct interface *br_if, vlanid_t vlan)
 {
 	struct zfdb_br_speakers has = {};
-	const struct interface *svi;
+	struct interface *svi;
 
 	zfdb_br_kick_vlan_rows(br_if, vlan);
 	if (br_if && br_if->info)
@@ -799,20 +801,16 @@ void zfdb_br_kick_vlan(struct interface *br_if, vlanid_t vlan)
 	if (!has.l2)
 		return;
 	kick_all_of(has.l2->binding, br_if);
-	svi = zvni_map_to_svi(vlan, br_if);
-	if (svi && !zebra_evpn_full_read_ahead())
+	svi = zebra_evpn_svi(has.l2);
+	if (svi && !zebra_evpn_hosts_read_ahead())
 		dplane_neigh_read_for_vlan(zebra_ns_get(), svi);
 }
 
 void zfdb_br_filtering_switched(struct interface *br_if)
 {
+	/* the instances have their looks, and read the hosts of the VLANs they are at then */
 	zfdb_br_kick_bridge(br_if);
-	/*
-	 * The rows of plain hosts too: they stand at the old VLANs, about which
-	 * no message is for an instance any more.
-	 */
-	zevpn_bindings_each(kick_all_of, br_if);
-	/* and those of nobody, which another VLAN than before leads to now */
+	/* and the rows of nobody, which another VLAN than before leads to now */
 	zfdb_look_ask();
 }
 

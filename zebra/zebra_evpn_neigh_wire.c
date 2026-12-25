@@ -96,17 +96,6 @@ static const struct interface *svi_at(const struct interface *br_if, vlanid_t vl
 	return walk.found;
 }
 
-/* An L3 instance holds the one of its SVIs that it is on, and its next hops are there */
-static const struct interface *svi_of(const struct zevpn_binding *binding)
-{
-	struct zevpn_facts facts;
-
-	if (binding->kind == ZEVPN_INST_L3)
-		return binding->svi_if;
-	facts = zevpn_dev_facts(binding->vxlan_if, binding->inst.l2->vni);
-	return facts.gap == ZEVPN_GAP_NONE ? svi_at(facts.br_ifp, facts.fdb_vid) : NULL;
-}
-
 /* Without an incarnation if there is no such device */
 static struct zfdb_key key_on(const struct interface *svi, const struct ipaddr *ip)
 {
@@ -138,12 +127,15 @@ static struct zebra_l3vni *l3_on(const struct interface *svi)
 	return zl3vni && zl3vni->binding->svi_if == svi ? zl3vni : NULL;
 }
 
-/* The L2 instance on the SVI's VLAN. Asked for each neighbor */
+/* The L2 instance that the SVI's VLAN names, if it uses this SVI. Asked for each neighbor */
 static struct zebra_evpn *l2_on(const struct interface *svi)
 {
 	const struct svi_place place = place_of(svi);
 
-	return place_right(&place) ? zfdb_br_listener(place.br_if, place.vlan) : NULL;
+	struct zebra_evpn *zevpn;
+
+	zevpn = place_right(&place) ? zfdb_br_listener(place.br_if, place.vlan) : NULL;
+	return zevpn && zebra_evpn_svi(zevpn) == svi ? zevpn : NULL;
 }
 
 static void facts_l3(struct zneigh_facts *facts, const struct interface *svi,
@@ -307,11 +299,6 @@ unsigned int zneigh_out(void)
 
 /* ---- the kicks ---- */
 
-bool zneigh_has_svi(const struct zevpn_binding *binding)
-{
-	return !!svi_of(binding);
-}
-
 void zneigh_kick_on(const struct interface *svi, const struct ipaddr *ip)
 {
 	struct zfdb_table *table = zneigh_table();
@@ -323,14 +310,14 @@ void zneigh_kick_on(const struct interface *svi, const struct ipaddr *ip)
 
 void zneigh_kick(const struct zevpn_binding *binding, const struct ipaddr *ip)
 {
-	zneigh_kick_on(svi_of(binding), ip);
+	zneigh_kick_on(binding->svi_if, ip);
 }
 
 void zneigh_refused(const struct zevpn_binding *binding, const struct ipaddr *ip,
 		    const struct ethaddr *mac)
 {
 	struct zfdb_table *table = zneigh_table();
-	const struct zfdb_key key = key_on(svi_of(binding), ip);
+	const struct zfdb_key key = key_on(binding->svi_if, ip);
 
 	if (table && key.incarnation)
 		zneigh_table_note(table, &key, mac);
@@ -340,7 +327,7 @@ void zneigh_given_up(const struct zevpn_binding *binding, const struct ipaddr *i
 		     const struct ethaddr *mac)
 {
 	struct zfdb_table *table = zneigh_table();
-	const struct zfdb_key key = key_on(svi_of(binding), ip);
+	const struct zfdb_key key = key_on(binding->svi_if, ip);
 
 	if (table && key.incarnation)
 		zneigh_table_give_up(table, &key, mac);
@@ -351,10 +338,8 @@ static void kick_all_on(const struct zevpn_binding *binding, const struct interf
 	struct zebra_neigh *n;
 
 	if (binding->kind == ZEVPN_INST_L2)
-		frr_each (zebra_neigh_db, binding->inst.l2->neigh_table, n) {
-			zebra_evpn_neigh_remote_settle(n, true);
+		frr_each (zebra_neigh_db, binding->inst.l2->neigh_table, n)
 			zneigh_kick_on(svi, &n->ip);
-		}
 	else
 		frr_each (zebra_neigh_db, binding->inst.l3->nh_table, n)
 			zneigh_kick_on(svi, &n->ip);
@@ -362,7 +347,7 @@ static void kick_all_on(const struct zevpn_binding *binding, const struct interf
 
 void zneigh_kick_instance(const struct zevpn_binding *binding)
 {
-	const struct interface *svi = svi_of(binding);
+	const struct interface *svi = binding->svi_if;
 
 	if (svi)
 		kick_all_on(binding, svi);
@@ -419,7 +404,7 @@ void zneigh_show(struct vty *vty, struct json_object *json, const struct zevpn_b
 		 const struct ipaddr *ip)
 {
 	struct zfdb_table *table = zneigh_table();
-	const struct zfdb_key key = key_on(svi_of(binding), ip);
+	const struct zfdb_key key = key_on(binding->svi_if, ip);
 	const struct zneigh_obj *obj = NULL;
 	struct zfdb_shown row = {
 		.name = "kernelRow",

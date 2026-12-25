@@ -407,7 +407,7 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 		hops_kick(b);
 	zl3vni->held = now;
 	if (moves.write) {
-		zevpn_l3_bind(b, &devs, before != devs.vxlan || moves.leftovers);
+		zevpn_bind(b, &devs, before != devs.vxlan || moves.leftovers);
 		stand_log(zl3vni);
 	}
 	zl3vni_svi_vrf_check(zl3vni);
@@ -418,7 +418,7 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 		zfdb_look_ask();
 
 	/* being up needs the pair of the endpoint, which withdraws if that is another one */
-	zevpn_ep_look(b, ZEVPN_EP_BY_CALLER);
+	zevpn_ep_look(b);
 	if (*word == ZEVPN_PLACE_UP && !zl3vni->pair.held) {
 		*word = ZEVPN_PLACE_BRIDGE_UNSETTLED;
 		zl3vni_withdraw(zl3vni);
@@ -445,10 +445,11 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 		/* the MAC-VLAN alone, no row is on it */
 		left = (struct zevpn_devices){ .vxlan = b->vxlan_if,
 					       .bridge = b->bridge_if,
+					       .filters = b->filters,
 					       .vlan = b->vid,
 					       .svi = b->svi_if };
 		place->macvlan = 0;
-		zevpn_l3_bind(b, &left, false);
+		zevpn_bind(b, &left, false);
 		return;
 	}
 
@@ -468,7 +469,7 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 			.vxlan_mac = held->vxlan_mac,
 		};
 	}
-	zevpn_l3_bind(b, &left, false);
+	zevpn_bind(b, &left, false);
 }
 
 /* ---- the set ---- */
@@ -620,12 +621,6 @@ void zevpn_l3_run_starts(struct zevpn_l3_run *run)
 		/* what a gain has bound, and what follows from the selection and the transport */
 		zevpn_due_all(false);
 	}
-	zevpn_look_due();
-}
-
-void zevpn_l3_replay(void)
-{
-	zevpn_due_all(true);
 	zevpn_look_due();
 }
 

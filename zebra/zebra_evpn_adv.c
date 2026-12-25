@@ -248,8 +248,6 @@ static void zebra_evpn_adv_desired_add(const struct zsvc_adv_entry *e, void *arg
 static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 						const struct zebra_evpn_adv_entry *entry)
 {
-	struct zebra_if *zif = zevpn->binding->vxlan_if ? zevpn->binding->vxlan_if->info : NULL;
-	struct zebra_vxlan_vni *vni = zif ? zebra_vxlan_if_vni_find(zif, zevpn->vni) : NULL;
 	struct zebra_mac *mac;
 
 	mac = zebra_evpn_mac_lookup(zevpn, &entry->macaddr);
@@ -278,7 +276,7 @@ static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 	else
 		UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB_ANYCAST);
 	mac->fwd_info.local.ifindex = entry->ifindex;
-	mac->fwd_info.local.vid = zebra_vxlan_if_fdb_vid(zif, vni);
+	mac->fwd_info.local.vid = zebra_evpn_fdb_vid(zevpn);
 	/* a set's MAC is static, it does not move: sequence 0, as its routes say */
 	mac->loc_seq = 0;
 	zebra_evpn_mac_fwd_changed(mac);
