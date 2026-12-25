@@ -330,6 +330,7 @@ void zevpn_l2_let_go(struct zebra_evpn *zevpn, const struct interface *ifp)
 		place.filters = false;
 		place.stay = 0;
 		place.vlan = 0;
+		place.has = false;
 	} else {
 		left.bridge = b->bridge_if;
 		left.filters = b->filters;
