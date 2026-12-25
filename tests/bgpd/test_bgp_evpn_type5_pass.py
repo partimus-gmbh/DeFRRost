@@ -146,6 +146,9 @@ CHECKS += [
     )
 ]
 CHECKS += [
+    "gateway IP: the mode before the L3VNI, each path has its number",
+    "gateway IP: the mode behind the L3VNI, each path has its number",
+    "default-originate and a default route of a neighbor in both modes",
     "gateway IP: a reaped route that is still held is not taken back",
     "gateway IP: a walk writes a route again that has another label",
     "gateway IP, deferred: the metric of a next hop makes no route again",

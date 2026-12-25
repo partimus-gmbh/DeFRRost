@@ -292,6 +292,10 @@ static const char *route_wrong(const struct bgp *tenant, const struct found *r, 
 	vni2label(tenant == red ? RED_L3VNI : BLUE_L3VNI, &label);
 	if (r->label != label)
 		return "another label";
+	/* by its number a route differs from those of the other paths of the prefix */
+	if (r->id != (gateway_due ? r->source->tx_addpath.addpath_tx_id[BGP_ADDPATH_ALL] : 0) ||
+	    (gateway_due && !r->id))
+		return "another number";
 	if (!r->source)
 		return index && index->type == OVERLAY_INDEX_GATEWAY_IP ? "a gateway IP" : NULL;
 	metric = r->source->attr->med;
@@ -401,6 +405,33 @@ static bool tenant_as_due(const char *what, struct bgp *tenant)
 	return ok;
 }
 
+/*
+ * The hash of paths is for what a neighbor says again or withdraws: it finds
+ * each path of a neighbor and has no other, as routes that bgpd makes can have
+ * the same key.
+ */
+static bool hashed(const char *what, struct bgp_table *table)
+{
+	struct bgp_path_info *pi;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+	size_t own = 0;
+
+	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			struct bgp_path_info *found =
+				bgp_pi_hash_find(&bgp_dest_table(dest)->pi_hash, pi);
+
+			own += pi->peer == pi->peer->bgp->peer_self && found;
+			if (pi->peer != pi->peer->bgp->peer_self && !found)
+				return say(what, "a path that the hash does not find", red,
+					   bgp_dest_get_prefix(dest));
+		}
+	if (own)
+		printf("  %s: %zu paths of bgpd's own in the hash\n", what, own);
+	return !own;
+}
+
 static bool audited(const char *what)
 {
 	struct bgp_copy_audit audit;
@@ -419,6 +450,11 @@ static bool as_due(const char *what)
 {
 	bool ok = audited(what);
 
+	ok = hashed(what, base->rib[AFI_L2VPN][SAFI_EVPN]) && ok;
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		ok = hashed(what, red->rib[afis[f]][SAFI_UNICAST]) && ok;
+		ok = hashed(what, blue->rib[afis[f]][SAFI_UNICAST]) && ok;
+	}
 	ok = tenant_as_due(what, red) && ok;
 	return tenant_as_due(what, blue) && ok;
 }
@@ -2231,6 +2267,48 @@ static void made_cases(void)
 		check_mode(mode, "a setting changes while the path is gone for a moment",
 			   ends_as_due("a path that is back") && live_is(P_ONE, 1));
 	}
+
+	/* the numbers of the paths are there whichever comes first, and stay */
+	for (int l3vni_first = 0; l3vni_first <= 1; l3vni_first++) {
+		restart(M_OFF, false);
+		other_path_comes();
+		drain_all();
+		if (!l3vni_first)
+			red_l3vni_del();
+		mode_gateway();
+		drain_all();
+		if (!l3vni_first)
+			red_l3vni_add();
+		ok = live_is(P_ONE, 2);
+		drain_all();
+		ok = as_due("the gateway IP mode is set") && live_is(P_ONE, 2) && ok;
+		red_l3vni_del();
+		drain_all();
+		red_l3vni_add();
+		drain_all();
+		check(l3vni_first
+			      ? "gateway IP: the mode behind the L3VNI, each path has its number"
+			      : "gateway IP: the mode before the L3VNI, each path has its number",
+		      ends_as_due("the L3VNI is back") && live_is(P_ONE, 2) && ok);
+	}
+
+	/* a default route of a neighbor beside the one of default-originate */
+	restart(M_GATEWAY, false);
+	default_on();
+	announce(first, P_DEFAULT, 10);
+	drain_all();
+	ok = as_due("two default routes") && live_is(P_DEFAULT, 2);
+	mode_best();
+	drain_all();
+	ok = as_due("two default routes in best path mode") && live_is(P_DEFAULT, 2) && ok;
+	mode_gateway();
+	drain_all();
+	ok = ends_as_due("two default routes in gateway IP mode") && live_is(P_DEFAULT, 2) && ok;
+	mode_best();
+	withdraw(first, P_DEFAULT);
+	drain_all();
+	check("default-originate and a default route of a neighbor in both modes",
+	      ends_as_due("a default route withdrawn") && live_is(P_DEFAULT, 1) && ok);
 
 	/* a route that something still holds when it is reaped is not taken back */
 	restart(M_GATEWAY, false);
