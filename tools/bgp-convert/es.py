@@ -220,7 +220,8 @@ def join(res, section, skip_invalid=False):
     """The entries of the lines read, joined to those of the section's
     document: the list or None when the lines make no new entry. Adds to
     the notes and the refusals of res. With skip_invalid, a segment that no
-    entry can hold is left out and counted, without it it is refused."""
+    entry can hold is left out and counted, without it it is refused. Its ESI
+    at another interface is refused either way."""
     services = section.get(TOP, {})
     held = _get(services, LIST) if isinstance(services, dict) else None
     if held is None and isinstance(services, dict):
@@ -243,10 +244,12 @@ def join(res, section, skip_invalid=False):
         if invalid and skip_invalid:
             res.notes += [(n, HAD_SEGMENT % invalid[0]) for n in port.lines()]
             res.skipped += 1
-            continue
-        if invalid:
+        elif invalid:
             why, n = invalid
             res.refusals.append((n, res.taken[n].strip(), INVALID % (port.name, why)))
+        # nobody has the reserved ESI. Any other one is taken, also by a segment
+        # that is left out: the other nodes have it for the bond it was at
+        if esi == ONES:
             continue
         if esi in by_esi:
             other = by_esi[esi]
@@ -268,7 +271,7 @@ def join(res, section, skip_invalid=False):
                 n = port.lines()[0]
                 reason = IN_SECTION % ((_get(entry, "name"),) + words)
                 res.refusals.append((n, res.taken[n].strip(), reason))
-        if not same:
+        if not same and not invalid:
             new.append((port, esi))
     if res.refusals or not new:
         return None
