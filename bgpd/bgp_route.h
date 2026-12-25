@@ -760,13 +760,29 @@ static inline void bgp_bump_version(struct bgp_dest *dest)
 	dest->version = bgp_table_next_version(bgp_dest_table(dest));
 }
 
+/*
+ * The families whose selected routes are routes of a table of zebra: zebra
+ * answers for each whether it is installed. Labeled unicast is selected in the
+ * unicast table.
+ */
+static inline bool bgp_zebra_route_safi(safi_t safi)
+{
+	return safi == SAFI_UNICAST || safi == SAFI_MULTICAST || safi == SAFI_LABELED_UNICAST;
+}
+
+/*
+ * The families whose selection goes to zebra: those, and flowspec, whose rules
+ * go as policy routing, without an answer for the rule.
+ */
 static inline int bgp_fibupd_safi(safi_t safi)
 {
-	if (safi == SAFI_UNICAST || safi == SAFI_MULTICAST
-	    || safi == SAFI_LABELED_UNICAST
-	    || safi == SAFI_FLOWSPEC)
-		return 1;
-	return 0;
+	return bgp_zebra_route_safi(safi) || safi == SAFI_FLOWSPEC;
+}
+
+/* Whether a route of the family is advertised only after zebra installed it. */
+static inline bool bgp_waits_for_fib(struct bgp *bgp, safi_t safi)
+{
+	return bgp_zebra_route_safi(safi) && BGP_SUPPRESS_FIB_ENABLED(bgp);
 }
 
 /* Flag if the route path's family matches params. */
@@ -834,12 +850,9 @@ static inline bool bgp_path_info_extra_same(const struct bgp_path_info *old_bpi,
 static inline bool bgp_check_advertise(struct bgp *bgp, struct bgp_dest *dest,
 				       safi_t safi)
 {
-	if (!bgp_fibupd_safi(safi))
-		return true;
-
-	return (!(BGP_SUPPRESS_FIB_ENABLED(bgp) &&
+	return (!(bgp_waits_for_fib(bgp, safi) &&
 		  CHECK_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING) &&
-		 (!bgp_option_check(BGP_OPT_NO_FIB))));
+		  (!bgp_option_check(BGP_OPT_NO_FIB))));
 }
 
 /*
@@ -853,7 +866,7 @@ static inline bool bgp_check_withdrawal(struct bgp *bgp, struct bgp_dest *dest,
 {
 	struct bgp_path_info *pi, *selected = NULL;
 
-	if (!bgp_fibupd_safi(safi) || !BGP_SUPPRESS_FIB_ENABLED(bgp))
+	if (!bgp_waits_for_fib(bgp, safi))
 		return false;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
