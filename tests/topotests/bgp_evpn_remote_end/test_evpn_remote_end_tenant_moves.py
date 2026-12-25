@@ -81,7 +81,8 @@ def heard(pe4, since):
         log.seek(since)
         for line in log.read().decode(errors="replace").splitlines():
             found = UPDATE.search(line)
-            if found:
+            # bgpd names one that overtakes its withdrawal in a line more
+            if found and not line.endswith("flapped quicker than processing"):
                 rd, route, rest = found.groups()
                 seen = routes.setdefault((rd, route), [0, 0])
                 seen[0 if rest.endswith("withdrawn") else 1] += 1
