@@ -19,13 +19,15 @@ The wait takes select-defer-time, since one neighbor of r1 is not there.
 - session_lost: bgpd of r2 is away for some seconds of the wait. That is no
   word about its hosts: r1 goes on to send to them by r2.
 - moved_back: hv goes back to r2 in the same wait. r1 has announced it by then,
-  and gives it up in the wait too.
+  and can go on with that until the wait ends. From then on r2 alone has it, and
+  nothing of hv is lost.
 - segment: a new address of hm, on the segment of r1 and r2. r2 has seen it
   first. r2 loses its link to hm afterwards.
 """
 
 import os
 import sys
+import time
 
 import pytest
 
@@ -60,12 +62,15 @@ from leaf_lib import (
     show,
     speaks_through,
     start,
+    startup_ends,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 # the requests, ten a second, that a host may lose when it moves
 MOVE = 30
+# the seconds behind the end of the wait until a host is right everywhere
+HEALS = 10
 
 
 @pytest.fixture(scope="module")
@@ -161,7 +166,7 @@ def all_answer(tgen, addresses, leaves, limit):
     assert found == {
         address: {"announced by r1": True, "sent to": leaves, "lost": 0}
         for address in addresses
-    }, ("r3: the hosts of %s, and what h3 loses of 100 requests" % by)
+    }, ("r3: the hosts behind %s, and what h3 loses of 100 requests" % leaves)
 
 
 @pytest.mark.parametrize("waits", [False, True], ids=["running", "restarted"])
@@ -294,21 +299,74 @@ def goes_to(tgen, leaf, left):
 
 
 def in_the_wait_of_r1(tgen):
-    "hv is behind r2, then bgpd of r1 starts again and waits."
+    """hv is behind r2, then bgpd of r1 starts again and waits. r2 does not say
+    any more that it restarts, as it does behind a case that ended its bgpd."""
     no_wait_is_open(tgen.gears["r1"])
+    startup_ends(tgen.gears["r2"])
     fabric_is_whole(tgen, segment=False)
     bgpd_waits(tgen, True)
 
 
 def test_moved_back(tgen):
-    "What hv speaks to answers again when hv comes back to r2 in the wait."
-    r1, hv = tgen.gears["r1"], tgen.gears["hv"]
+    """hv comes back to r2 in the wait. r1 can hold on to hv until the wait ends,
+    so hv may lose what it asks its gateway. The end of the wait repairs it: r2
+    alone has hv, and every request is answered."""
+    r1, r2, r3 = (tgen.gears[name] for name in ("r1", "r2", "r3"))
+    hv = tgen.gears["hv"]
     addresses = [HV[family] for family in FAMILIES]
+    routes = [MAC["hv"]] + addresses
+
+    def leaves():
+        "Which leaves announce the routes of hv, by r3."
+        return {text: announced(r3, "macip", "[%s]" % text) for text in routes}
+
+    def whose():
+        "Who has hv, by zebra of r1 and of r2, by the kernels and by r3."
+        rows = show(r1, "evpn arp-cache vni 100")
+        return {
+            "announced by": leaves(),
+            "local at r2": local_at(r2, MAC["hv"], addresses),
+            "at r1 behind": [rows.get(a, {}).get("remoteVtep") for a in addresses],
+            "r1 sends to": [host_vteps(r1, a) for a in addresses],
+            "r3 sends to": [host_vteps(r3, a) for a in addresses],
+        }
+
     in_the_wait_of_r1(tgen)
     speaks_through(hv, "r1", addresses)
+    poll(
+        lambda: [text for text, by in leaves().items() if VTEP["r1"] not in by],
+        [],
+        "r3: the routes of hv that r1 does not announce",
+        count=20,
+    )
     goes_to(tgen, "r2", "r1")
-    streams = {family: Stream(hv, GATEWAY[family], 10) for family in FAMILIES}
-    lost = {family: stream.lost()[0] for family, stream in streams.items()}
     assert ("default", "l2VpnEvpn") in waiting(r1), "r1: the tables that wait"
-    late = {family: number for family, number in lost.items() if number > MOVE}
-    assert not late, "hv: what it loses of 100 requests to its gateway"
+
+    poll(
+        lambda: waiting(r1),
+        [],
+        "r1: the tables that wait",
+        count=DEFER + 20,
+    )
+    streams = {family: Stream(hv, GATEWAY[family], HEALS + 10) for family in FAMILIES}
+    only_r2 = [VTEP["r2"]]
+    ended = time.monotonic()
+    poll(
+        whose,
+        {
+            "announced by": {text: only_r2 for text in routes},
+            "local at r2": addresses,
+            "at r1 behind": only_r2 * 2,
+            "r1 sends to": [only_r2] * 2,
+            "r3 sends to": [only_r2] * 2,
+        },
+        "who has hv behind the wait",
+        count=20,
+    )
+    took = time.monotonic() - ended
+    assert took < HEALS, "the seconds behind the wait until r2 alone has hv"
+    lost = {family: stream.lost(behind=HEALS)[0] for family, stream in streams.items()}
+    assert lost == {family: 0 for family in FAMILIES}, (
+        "hv: what it loses of the requests to its gateway, from %d s behind the wait on"
+        % HEALS
+    )
