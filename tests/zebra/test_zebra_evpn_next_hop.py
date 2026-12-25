@@ -235,6 +235,7 @@ for device in ["own device", "svd"]:
         "exchange, each has another leaf again",
         "used, the route: another leaf by the members",
         "used, the route: another leaf by its hold",
+        "exchange, devices looked for",
         "the cases of what an exchange costs ran to their end",
     ]:
         TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))

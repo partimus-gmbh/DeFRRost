@@ -2288,9 +2288,21 @@ static void used_groups(const char *device)
 		     "0 (1) held");
 }
 
-/* The walks over the routes of RED, and the groups of bgpd given to the dataplane */
+/*
+ * The walks over the routes of RED, the groups of bgpd given to the dataplane,
+ * and the devices looked for by their number: that goes through all VRFs.
+ */
 static const struct route_table *walked;
-static unsigned int walks, installs;
+static unsigned int walks, installs, searches;
+
+__typeof__(if_lookup_by_index) __real_if_lookup_by_index;
+__typeof__(if_lookup_by_index) __wrap_if_lookup_by_index;
+
+struct interface *__wrap_if_lookup_by_index(ifindex_t ifindex, vrf_id_t vrf_id)
+{
+	searches++;
+	return __real_if_lookup_by_index(ifindex, vrf_id);
+}
 
 __typeof__(route_top) __real_route_top;
 __typeof__(route_top) __wrap_route_top;
@@ -2337,7 +2349,9 @@ static void segment_groups_wait(const char *const *nh, unsigned int mask)
 static void exchange_costs(const char *device)
 {
 	const char *const *nh = leaf_forms[0].nh;
+	char title[160], got[16];
 
+	zrouter.nhg_keep = ZEBRA_DEFAULT_NHG_KEEP_TIMER;
 	zebra_router_set_supports_nhgs(true);
 	declare_red();
 	(void)vxlan_new("vx-leaves", is_svd(device), RED_L3VNI, RED_VLAN);
@@ -2387,6 +2401,19 @@ static void exchange_costs(const char *device)
 	check_work(device, "each has another leaf again", "1 walks, 3 installs");
 	check_host_fib(device, "another leaf by the members", 1, "in");
 	check_host_fib(device, "another leaf by its hold", 2, "in");
+
+	/* the next hops of both leaves are there, each knows its device */
+	segment_groups_wait(nh, 0x1);
+	segment_leaf_waits(nh[1], true);
+	queue_settle();
+	searches = 0;
+	segment_groups_wait(nh, 0x3);
+	queue_settle();
+	segment_groups_wait(nh, 0x2);
+	queue_settle();
+	snprintfrr(title, sizeof(title), "%s: exchange, devices looked for", device);
+	snprintfrr(got, sizeof(got), "%u", searches);
+	check(title, got, "0");
 	walked = NULL;
 }
 
