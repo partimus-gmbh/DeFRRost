@@ -2062,7 +2062,7 @@ struct type5_ask {
 	struct bgp_path_info *source;
 	/* what the export map made of the source's attribute, interned, else NULL */
 	struct attr *mapped;
-	/* what can have changed since its live route was written */
+	/* what can have changed since the live route of source was written */
 	struct bgp_evpn_type5_changes changes;
 	/* the route as it is wanted: its attribute (interned, else NULL), label and path id */
 	struct attr *attr;
@@ -2317,10 +2317,14 @@ static void type5_values_make(struct type5_ask *ask, struct prefix_evpn *evp)
 	ask->attr = type5_attr_make(ask, evp);
 }
 
-/* The live route of the source is as it is wanted, seen without making its attribute. */
+/*
+ * The live route of the source is as it is wanted, seen without making its
+ * attribute. A route without a path has no source that a change would be marked
+ * on, so it is always made again and compared.
+ */
 static bool type5_stands(struct type5_ask *ask)
 {
-	if (!bgp_evpn_type5_attr_stands(&ask->changes))
+	if (!ask->source || !bgp_evpn_type5_attr_stands(&ask->changes))
 		return false;
 	type5_label_make(ask);
 	return type5_found(ask, type5_route_find(ask), true) == BGP_EVPN_TYPE5_SAME;
