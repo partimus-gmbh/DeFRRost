@@ -88,7 +88,11 @@ struct zebra_pd {
 	/* the direction wanted last, IN or OUT. KEEP does not change it */
 	enum zebra_pd_want dir;
 
-	/* the number of the look whose answer counts, 0: none is out */
+	/*
+	 * The number of the look whose answer counts, 0: none is out. It has no
+	 * limit of its own: the dataplane answers each look it was given, see
+	 * dplane_intf_protodown_read().
+	 */
 	uint32_t look;
 	/* the kernel told of the device while that look was out */
 	bool look_stale;

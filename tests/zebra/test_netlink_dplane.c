@@ -2144,12 +2144,13 @@ static void run_main_until(bool (*done)(void))
 /*
  * zebra knows the kernel's filters only once every read of them
  * succeeded. The startup read of the qdiscs that failed is no inventory:
- * it is read again by itself, and once that read succeeded zebra knows
- * them. A device's filter read that failed is none either, until it is
+ * it is read again by itself, that read names the devices as the first one
+ * would have, and once it and theirs succeeded zebra knows them. A device's filter read that failed is none either, until it is
  * read again: here the device is gone, so nothing is left to read.
  * Another device's filters are known meanwhile, those of all are not.
  */
 static unsigned int qdiscs_failed, qdiscs_done;
+static ifindex_t qdisc_named;
 
 static int qdiscs_listed_cb(bool done)
 {
@@ -2160,11 +2161,40 @@ static int qdiscs_listed_cb(bool done)
 	return 0;
 }
 
+/* before the word that the read is done */
+static int qdisc_named_cb(ifindex_t ifindex)
+{
+	assert(!qdisc_named && !qdiscs_done);
+	qdisc_named = ifindex;
+	return 0;
+}
+
+/* one device has a qdisc for filters */
+static void qdisc_of_a_device(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	struct {
+		struct nlmsghdr n;
+		struct tcmsg t;
+		char attrs[32];
+	} m = {};
+
+	if (h->nlmsg_type != RTM_GETQDISC) {
+		fk_default(f, h);
+		return;
+	}
+	m.n.nlmsg_len = NLMSG_LENGTH(sizeof(m.t));
+	m.t.tcm_ifindex = 4343;
+	nl_attr_put(&m.n, sizeof(m), TCA_KIND, "clsact", sizeof("clsact"));
+	fk_reply(f, RTM_NEWQDISC, NLM_F_MULTI, h->nlmsg_seq, &m.t, m.n.nlmsg_len - NLMSG_LENGTH(0));
+	fk_done(f, h->nlmsg_seq, 0);
+}
+
 static void tc_reads_known(void)
 {
 	struct zebra_dplane_ctx *r[2];
 
 	hook_register(zebra_tc_qdiscs_listed, qdiscs_listed_cb);
+	hook_register(zebra_tc_qdisc_listed, qdisc_named_cb);
 
 	qdisc_interrupts = INT_MAX;
 	fk_clear(qdisc_interrupted);
@@ -2178,20 +2208,30 @@ static void tc_reads_known(void)
 	free_results(r, 2);
 	assert(!zebra_tc_filters_known());
 	assert(!zebra_tc_filters_known_on(4343));
-	assert(qdiscs_failed == 1 && !qdiscs_done);
+	assert(qdiscs_failed == 1 && !qdiscs_done && !qdisc_named);
 
-	/* read again, whole: no second end of the startup reads */
-	qdisc_interrupts = 0;
-	fk_clear(qdisc_interrupted);
+	/* read again, whole: its one device, and no second end of the startup reads */
+	fk_clear(qdisc_of_a_device);
 	run_main_until(have_result);
-	take_results(r, 1);
-	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_TC_QDISC_READ);
-	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
-	zebra_tc_qdisc_read_result(r[0]);
-	free_results(r, 1);
-	assert(zebra_tc_filters_known());
+	take_results(r, 2);
+	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_TC_QDISC_NOTIFY);
+	zebra_tc_qdisc_handle_notify(r[0]);
+	assert(qdisc_named == 4343);
+	assert(dplane_ctx_get_op(r[1]) == DPLANE_OP_TC_QDISC_READ);
+	assert(dplane_ctx_get_status(r[1]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
+	zebra_tc_qdisc_read_result(r[1]);
+	free_results(r, 2);
 	assert(qdiscs_failed == 1 && qdiscs_done == 1);
 	hook_unregister(zebra_tc_qdiscs_listed, qdiscs_listed_cb);
+	hook_unregister(zebra_tc_qdisc_listed, qdisc_named_cb);
+	/* and the filters of that device */
+	assert(!zebra_tc_filters_known() && !zebra_tc_filters_known_on(4343));
+	take_results(r, 1);
+	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_TC_FILTER_READ);
+	assert(dplane_ctx_get_ifindex(r[0]) == 4343);
+	zebra_tc_filter_read_result(r[0]);
+	free_results(r, 1);
+	assert(zebra_tc_filters_known());
 
 	assert(zebra_tc_filters_known_on(4242) && zebra_tc_filters_known_on(4343));
 
@@ -5369,6 +5409,63 @@ static void protodown_look_answers(void)
 	free_results(r, 1);
 }
 
+static int pd_looks_sent;
+
+static bool fail_every_seventh_look(const struct nlmsghdr *h)
+{
+	return h->nlmsg_type == RTM_GETLINK && ++pd_looks_sent % 7 == 0;
+}
+
+/*
+ * Who looks waits for the answer and has no limit for it: every look that is
+ * queued gets one, in the order they were made. Also more than the dataplane
+ * takes at once, and those the kernel does not hear or does not answer.
+ */
+static void protodown_look_each_answered(void)
+{
+	enum { LOOKS = 230 };
+	static struct zebra_dplane_ctx *r[LOOKS + 1];
+	int seen = 0;
+
+	assert(LOOKS > 2 * zebra_dplane_get_work_limit());
+	pd_kernel.flag = true;
+	pd_kernel.reasons = 0;
+	pd_norder = pd_looks_sent = 0;
+	pd_says = NULL;
+	fk_clear(pd_kernel_answers);
+	fk_send_fails = fail_every_seventh_look;
+	gate_hold();
+	for (int i = 1; i <= LOOKS; i++)
+		assert(dplane_intf_protodown_read(&tag_vxlan, 100 + i) ==
+		       ZEBRA_DPLANE_REQUEST_QUEUED);
+	gate_open();
+	take_results(r, LOOKS + 1);
+	for (int i = 0; i <= LOOKS; i++) {
+		if (dplane_ctx_get_op(r[i]) != DPLANE_OP_INTF_PROTODOWN_READ)
+			continue;
+		seen++;
+		assert(dplane_ctx_get_intf_pd_seq(r[i]) == 100u + seen);
+		assert(dplane_ctx_get_ifp_protodown_set(r[i]) == (seen % 7 != 0));
+	}
+	assert(seen == LOOKS);
+	free_results(r, LOOKS + 1);
+
+	/* the answer is lost on its way: at the probe of its size, at its receive */
+	for (int i = 0; i < 2; i++) {
+		pd_norder = 0;
+		fk_clear(pd_kernel_answers);
+		fk_peek_fails = i == 0;
+		fk_recvmsg_fails = i == 1;
+		assert(dplane_intf_protodown_read(&tag_vxlan, 90 + i) ==
+		       ZEBRA_DPLANE_REQUEST_QUEUED);
+		take_results(r, 1);
+		assert(dplane_ctx_get_intf_pd_seq(r[0]) == 90u + i);
+		assert(!dplane_ctx_get_ifp_protodown_set(r[0]));
+		free_results(r, 1);
+	}
+	fk_clear(fk_default);
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -5445,6 +5542,7 @@ static const struct {
 	{ "fdb_dev_together_many", fdb_dev_together_many },
 	{ "protodown_look_order", protodown_look_order },
 	{ "protodown_look_answers", protodown_look_answers },
+	{ "protodown_look_each_answered", protodown_look_each_answered },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },

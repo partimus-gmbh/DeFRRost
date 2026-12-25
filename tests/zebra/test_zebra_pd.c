@@ -300,8 +300,10 @@ static void feed(struct world *w, struct zebra_pd_event ev)
 	enum zebra_pd_want want = wanted(w);
 	struct zebra_pd_action act;
 	bool counted = ev.type == ZEBRA_PD_EV_READING && before.look && ev.look == before.look;
-	bool sweep = ev.type == ZEBRA_PD_EV_START && ev.old_reason && !asked(w) &&
-		     !w->letting_go && (w->port || !w->owes_in);
+	/* an old reason goes, from a segment's port whoever else let go of it before */
+	bool sweep = ev.type == ZEBRA_PD_EV_START && ev.old_reason &&
+		     (w->port ? want == ZEBRA_PD_OUT || want == ZEBRA_PD_NOBODY
+			      : !asked(w) && !w->letting_go && !w->owes_in);
 	unsigned int looks = 0;
 
 	act = zebra_pd_step(&w->pd, &ev, &env, w->now);
@@ -335,6 +337,8 @@ static void feed(struct world *w, struct zebra_pd_event ev)
 	case ZEBRA_PD_NOBODY:
 		if (env.open && !w->port)
 			CHECK(w, !w->owes_in, "the write after the last client did not go");
+		CHECK(w, !env.open || !w->port || !sweep || w->evpn,
+		      "the old reason stays on a segment's port");
 		break;
 	case ZEBRA_PD_IN:
 		if (want == ZEBRA_PD_NOBODY) {
@@ -962,6 +966,26 @@ static void sequences(void)
 	w = world_new(K_OBEYS, true);
 	PLAY(&w, "a port at the start", E_PORT_ON, E_GATE, E_SEGMENT_HOLDS, E_CARRY_OUT);
 	CHECK(&w, w.writes == 1 && w.frr, "the segment's hold did not win");
+
+	/*
+	 * A release before the start is over goes the segment's way, once. When
+	 * that one was refused, the start's write takes the old hold off, and
+	 * the release is still seen through when the port is none any more.
+	 */
+	for (int i = 0; i < 3; i++) {
+		static const enum event lets_go[] = { E_SHARP_UP, E_VRRP_UP, E_SET_FREE };
+
+		w = world_new(K_OBEYS, true);
+		PLAY(&w, "a release of a port before the start is over", E_PORT_ON, lets_go[i],
+		     E_GATE, E_CARRY_OUT);
+		CHECK(&w, w.writes == 1 && !w.frr, "the old hold stays on");
+		CHECK(&w, i || w.pd.last == ZEBRA_PD_LAST_OUT, "the release was given up");
+		w.frr = w.flag = true;
+		w.carrier = false;
+		PLAY(&w, "a release of a port before the start is over", E_PORT_OFF, E_LINK);
+		drain(&w);
+		CHECK(&w, !w.frr && w.carrier, "the device stays down behind the segment");
+	}
 
 	/* the release is refused once, the second one goes */
 	w = world_new(K_REFUSES, false);

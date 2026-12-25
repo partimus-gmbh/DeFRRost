@@ -1674,6 +1674,8 @@ enum { BR = 10, PORT = 11, VX = 12, VX_2 = 13, ACC = 14 };
 struct scene {
 	struct zevpn_dp_dev devs[DEVS];
 	struct zevpn_dp_es es;
+	/* another segment, there if it has a port */
+	struct zevpn_dp_es other;
 	struct zebra_tc_look looks[DEVS];
 	/* seen since the start, or this is its first look */
 	bool looked[DEVS];
@@ -1809,6 +1811,7 @@ static void scene_fini(struct scene *s)
 /* The view of the scene, with a wrong step before it: the evidence is a copy. */
 struct seen_by {
 	struct zevpn_dp_dev devs[DEVS];
+	struct zevpn_dp_es ess[2];
 	struct zevpn_dp_facts facts;
 	struct zebra_tc_look looks[DEVS];
 	int64_t records[DEVS];
@@ -1837,8 +1840,10 @@ static void view_make(struct seen_by *v, const struct scene *s)
 		v->pass.look_count++;
 	}
 	v->facts.devs = v->devs;
-	v->facts.ess = &s->es;
-	v->facts.es_count = 1;
+	v->ess[0] = s->es;
+	v->ess[1] = s->other;
+	v->facts.ess = v->ess;
+	v->facts.es_count = s->other.port ? 2 : 1;
 	v->pass.began = s->now - 1000;
 	v->pass.ended = s->now;
 	v->pass.looks = v->looks;
@@ -1902,6 +1907,8 @@ static bool plan_is(struct scene *s, const char *want)
 	zevpn_dp_decide(&plan, &v.view, s->now);
 	plan_text(text, sizeof(text), &plan);
 	ok = strmatch(text, want);
+	for (unsigned int i = 1; i < darr_len(plan.needing); i++)
+		ok = ok && plan.needing[i - 1] < plan.needing[i];
 	if (!ok && fault == FAULT_NONE)
 		printf("  want: %s\n  plan: %s\n", want, text);
 	zevpn_dp_plan_fini(&plan);
@@ -1921,20 +1928,53 @@ static bool plan_steps_in(void)
 	/* the VXLAN devices need one when the clears are there */
 	ok = plan_is(&none, "clsact br, clsact port") && ok;
 	ok = plan_is(&bare,
-		     "put br clear in, put br clear out, put port jump, put port bias-drop 1, put port bias-drop 2, put port non-df-drop") &&
+		     "put br clear in, put br clear out, put port bias-drop 1, put port bias-drop 2, put port non-df-drop, put port jump") &&
 	     ok;
 	show_clears(&clears);
 	show_port(&clears);
 	look_of(&clears, VX_2)->place = ZEBRA_TC_PLACE_NONE;
 	return plan_is(&clears,
-		       "put vx marker, put vx peer-marker 1, put vx peer-marker 2, clsact vx2") &&
+		       "put vx peer-marker 1, put vx peer-marker 2, put vx marker, clsact vx2") &&
 	       ok;
+}
+
+/*
+ * What drops by a mark is there before what writes it, also where the VXLAN
+ * device has the lower number.
+ */
+static bool plan_drops_first(void)
+{
+	struct scene s = scene_bare();
+
+	s.devs[PORT - BR].kind = ZEVPN_DP_KIND_VXLAN_SINGLE;
+	s.devs[VX - BR].kind = ZEVPN_DP_KIND_BOND;
+	s.es.port = VX;
+	show_clears(&s);
+	show_markers(&s, VX_2);
+	return plan_is(&s,
+		       "put vx bias-drop 1, put vx bias-drop 2, put vx non-df-drop, put vx jump, put port peer-marker 1, put port peer-marker 2, put port marker");
 }
 
 /* The clear at the ingress of the bridge writes a mark. */
 static void damage_clear(struct scene *s)
 {
 	look_of(s, BR)->own[0].content.mark = ZEBRA_TC_MARK_OVERLAY;
+}
+
+/* A clear nobody wants stays while the damaged one beside it could mark; two of those both go. */
+static bool plan_clear_beside_a_broken_one(void)
+{
+	struct scene one = scene_bare(), both = scene_bare();
+	bool ok;
+
+	one.es.port = both.es.port = IFINDEX_INTERNAL;
+	show_clears(&one);
+	damage_clear(&one);
+	ok = plan_is(&one, "del br clear in");
+	show_clears(&both);
+	damage_clear(&both);
+	look_of(&both, BR)->own[1].content.mark = ZEBRA_TC_MARK_OVERLAY;
+	return plan_is(&both, "del br clear in, del br clear out") && ok;
 }
 
 #define NO_MARKERS                                                                                \
@@ -1996,7 +2036,7 @@ static bool plan_newcomer(void)
 	/* no pass asks the VXLAN devices of a bridge without a segment */
 	no_es.es.port = IFINDEX_INTERNAL;
 	return plan_is(&no_es,
-		       "del br clear in, del br clear out, del port jump, del port bias-drop 1, del port bias-drop 2, del port non-df-drop") &&
+		       "del br clear in, del port jump, del port bias-drop 1, del port bias-drop 2, del port non-df-drop") &&
 	       ok;
 }
 
@@ -2097,7 +2137,7 @@ static bool plan_start_unwanted(void)
 	show(&harm, PORT, ZEBRA_TC_ROW_NON_DF_DROP, OUT, 0, 0);
 	look_of(&harm, PORT)->own[0].content.fw_mask = UINT32_MAX;
 	/* no clear in the bridge, no such row on a port, another content */
-	ok = plan_is(&harm, "del port non-df-drop, del vx marker, del acc marker");
+	ok = plan_is(&harm, "del port non-df-drop, del acc marker, del vx marker");
 	ok = plan_is(&s, "") && ok;
 	over.es.port = IFINDEX_INTERNAL;
 	return plan_is(&over,
@@ -3184,23 +3224,21 @@ static void verdict_text(char *buf, size_t len, const struct zevpn_dp_verdict *v
 /* A wrong step before the function. */
 static void verdict_of(struct zevpn_dp_verdict *verdict, const struct scene *s)
 {
-	struct zevpn_dp_es es = s->es;
 	struct seen_by v;
 
 	view_make(&v, s);
-	v.facts.ess = &es;
 	if (s->loop.ended)
 		v.pass.ended = s->loop.ended;
 	if (s->loop.phase == ZEVPN_DP_LOOKING)
 		v.pass = (struct zevpn_dp_pass){};
 	if (fault == FAULT_CHANGE_BACK_IS_NONE)
-		es.changes = es.changes_began;
+		v.ess[0].changes = v.ess[0].changes_began;
 	if (fault == FAULT_ACCESS_PORT_LEFT_OUT)
 		darr_setlen(v.evidence.devs, 4);
 	for (unsigned int i = 0; i < DEVS; i++)
 		if (fault == FAULT_FOREIGN_LEFT_OUT)
 			v.looks[i].others_count = 0;
-	zevpn_dp_verdict(verdict, &v.view, &es, s->now);
+	zevpn_dp_verdict(verdict, &v.view, &v.ess[0], s->now);
 	darr_free(v.evidence.devs);
 }
 
@@ -3462,6 +3500,41 @@ static bool told_foreign(void)
 	return told_as(&gateway_port, "enforced") && ok;
 }
 
+/*
+ * The segments of a bridge have its VXLAN devices together: what nobody can
+ * read in the marker of a peer of one of them is unknown for the other one
+ * too. A drop at the port of the other one is that one's alone.
+ */
+static struct scene scene_of_two(void)
+{
+	struct scene s = scene_right();
+
+	s.devs[ACC - BR].kind = ZEVPN_DP_KIND_BOND;
+	s.other = (struct zevpn_dp_es){ .port = ACC, .port_known = true, .peer_routed = true };
+	s.other.role.role = ZEVPN_ROLE_NOT_DF;
+	s.other.role.reason = ZEVPN_ROLE_ELECTED;
+	s.other.role.peer_count = 1;
+	s.other.role.peers[0] = addr(33);
+	s.indexes.idx[3].vtep = addr(33);
+	show(&s, VX, ZEBRA_TC_ROW_PEER_MARKER, IN, 3, 33);
+	show(&s, VX_2, ZEBRA_TC_ROW_PEER_MARKER, IN, 3, 33);
+	show(&s, ACC, ZEBRA_TC_ROW_JUMP, OUT, 0, 0);
+	show(&s, ACC, ZEBRA_TC_ROW_BIAS_DROP, OUT, 3, 0);
+	show(&s, ACC, ZEBRA_TC_ROW_NON_DF_DROP, OUT, 0, 0);
+	return s;
+}
+
+static bool told_unknown_of_another(void)
+{
+	struct scene right = scene_of_two(), marker = scene_of_two(), drop = scene_of_two();
+	bool ok = told_as(&right, "enforced");
+
+	look_of(&marker, VX)->own[3].unknown = true;
+	ok = told_as(&marker, "unknown: unknown-attribute vx 18") && ok;
+	look_of(&drop, ACC)->own[1].unknown = true;
+	return told_as(&drop, "enforced") && ok;
+}
+
 /* The role went and came back during the pass. */
 static bool told_changed(void)
 {
@@ -3642,7 +3715,9 @@ int main(void)
 	check("index: taken over from markers", index_taken_over());
 	check("index: the qdiscs are not read", index_qdiscs_not_read());
 	check("plan: the filters come in", plan_steps_in());
+	check("plan: what drops by a mark comes before what writes it", plan_drops_first());
 	check("plan: a broken clear", plan_broken_clear());
+	check("plan: a clear beside a broken one", plan_clear_beside_a_broken_one());
 	check("plan: a clear on a device that is no bridge", plan_clear_elsewhere());
 	check("plan: a device that came during the pass", plan_newcomer());
 	check("index: a device that came during the pass", index_newcomers());
@@ -3681,6 +3756,8 @@ int main(void)
 	check("verdict: what is not supported", told_unsupported());
 	check("verdict: a filter is missing", told_missing());
 	check("verdict: filters of others", told_foreign());
+	check("verdict: an unknown attribute at another segment's filter",
+	      told_unknown_of_another());
 	check("verdict: changed and back", told_changed());
 	check("verdict: a write that was refused", told_refused());
 	check("verdict: every set of reasons, in their order", told_in_order());
