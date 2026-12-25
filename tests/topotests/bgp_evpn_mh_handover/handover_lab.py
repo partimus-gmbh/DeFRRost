@@ -11,13 +11,16 @@ Three leaves on one single-active Ethernet segment, a remote one, two reflectors
       ----------------+-----------+---------------- s1 (underlay)
          |          |          |          |
        leaf1      leaf2      leaf3      leaf4
-         |          |          |
-      sw-eth0    sw-eth1    sw-eth2
+         |          |          |          |
+      sw-eth0    sw-eth1    sw-eth2       h4
          +---------- sw -------+
+                      |
+                      h1
 
 Each leaf has a session with both reflectors and with nobody else. So it has each
 route of another leaf by two paths. sw is a Linux bridge that forwards between its
-trunks, with the VLANs 10 to 29.
+trunks, with the VLANs 10 to 29. h1 and h4 only send and hear numbered frames, see
+handover_frames.py.
 
 peer1 and peer2 are ExaBGP, clients of one reflector each. Together they speak for
 one more node of the segment, NODE, and can say two things about it. The leaves
@@ -44,6 +47,7 @@ LO = {name: "10.0.0.%d" % i for i, name in enumerate(LEAVES, start=1)}
 LO.update(rr1="10.0.0.11", rr2="10.0.0.12", peer1="10.0.0.21", peer2="10.0.0.22")
 PEERS = {"peer1": "rr1", "peer2": "rr2"}
 NODE = "198.51.100.9"
+MAC = {"h1": "00:00:5e:00:53:11", "h4": "00:00:5e:00:53:14"}
 ASN = 65000
 ESI = "03:44:38:39:ff:ff:01:00:00:01"
 ES_PORT = "hostbond1"
@@ -68,6 +72,10 @@ def build_topo(tgen):
     tgen.add_host("sw", "192.0.2.11/24", "via 192.0.2.1")
     for name in MEMBERS:
         tgen.add_link(tgen.gears[name], tgen.gears["sw"])
+    # the ports sw-eth3 and leaf4-eth1. No address stays: leaf_setup() of sw
+    for number, (name, host) in enumerate((("sw", "h1"), ("leaf4", "h4")), start=12):
+        tgen.add_host(host, "192.0.2.%d/24" % number, "via 192.0.2.1")
+        tgen.add_link(tgen.gears[name], tgen.gears[host])
 
 
 def add_bridge(node):
@@ -88,6 +96,19 @@ def trunk(node, port):
     )
 
 
+def bound(switch, port):
+    """Two open leaves are a loop, and it must not take the machine down: no frame of
+    h1 comes in again at port, and of the others some four times what h4 sends."""
+    run(
+        switch,
+        "tc qdisc add dev %s clsact" % port,
+        "tc filter add dev %s ingress pref 1 protocol all flower src_mac %s action drop"
+        % (port, MAC["h1"]),
+        "tc filter add dev %s ingress pref 2 protocol all matchall action"
+        " police pkts_rate 4000 pkts_burst 400 conform-exceed drop/ok" % port,
+    )
+
+
 def leaf_setup(leaf):
     "One VXLAN device for all VNIs, and on a member the port to sw, a bond."
     name = leaf.name
@@ -104,6 +125,7 @@ def leaf_setup(leaf):
         "ip link set vxlan0 up",
     )
     if name not in MEMBERS:
+        trunk(leaf, name + "-eth1")
         return
     run(
         leaf,
@@ -134,8 +156,14 @@ def lab(request):
     run(switch, "ip addr flush dev sw-eth0")
     add_bridge(switch)
     for number in range(len(MEMBERS)):
+        bound(switch, "sw-eth%d" % number)
         trunk(switch, "sw-eth%d" % number)
+    trunk(switch, "sw-eth%d" % len(MEMBERS))
+    for name in ("h1", "h4"):
+        run(tgen.gears[name], "ip addr flush dev %s-eth0" % name)
     tgen.start_router()
+    # (router, daemon) that handover_events.py has ended
+    tgen.ended = set()
     tgen.peers = {}
     for name, reflector in PEERS.items():
         tgen.peers[name] = exabgp6_peer.Peer(
