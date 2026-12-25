@@ -58,9 +58,16 @@ enum zneigh_whose {
 	ZNEIGH_SYNC,
 };
 
-/* A row the kernel has. One that is all zero is no row */
+/*
+ * What the kernel has at an address. All zero: there is no row. Whether there
+ * is one and whose it is are two facts: a row that nobody has is there while
+ * the kernel resolves and behind that, and it keeps the marks it has.
+ */
 struct zneigh_row {
 	enum zneigh_whose whose : 8;
+	bool there;
+	/* the row of nobody has the marks of a row of zebra's */
+	bool marks_left;
 	/* the mark of a synchronized row, one that is remote may have it too */
 	bool synced;
 	bool router;

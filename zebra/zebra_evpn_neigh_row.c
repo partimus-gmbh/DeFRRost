@@ -30,10 +30,9 @@ static bool mac_same(const struct ethaddr *a, const struct ethaddr *b)
 
 /* ---- a row ---- */
 
-enum zneigh_whose zneigh_whose(uint8_t protocol, uint8_t flags, uint32_t ext_flags, uint16_t state)
+/* Whose marks a row has, there is somebody at the address or not */
+static enum zneigh_whose marks_of(uint8_t protocol, uint8_t flags, uint32_t ext_flags)
 {
-	if (!CHECK_FLAG(state, STATES_WITH_MAC))
-		return ZNEIGH_NOBODYS;
 	if (protocol != RTPROT_ZEBRA)
 		return ZNEIGH_HOSTS;
 	if (CHECK_FLAG(flags, NTF_EXT_LEARNED))
@@ -41,25 +40,35 @@ enum zneigh_whose zneigh_whose(uint8_t protocol, uint8_t flags, uint32_t ext_fla
 	return CHECK_FLAG(ext_flags, NTF_E_MH_PEER_SYNC) ? ZNEIGH_SYNC : ZNEIGH_HOSTS;
 }
 
+enum zneigh_whose zneigh_whose(uint8_t protocol, uint8_t flags, uint32_t ext_flags, uint16_t state)
+{
+	return CHECK_FLAG(state, STATES_WITH_MAC) ? marks_of(protocol, flags, ext_flags)
+						  : ZNEIGH_NOBODYS;
+}
+
 struct zneigh_row zneigh_row(uint8_t protocol, uint8_t flags, uint32_t ext_flags, uint16_t state,
 			     const struct ethaddr *mac)
 {
 	struct zneigh_row row = {
 		.whose = mac ? zneigh_whose(protocol, flags, ext_flags, state) : ZNEIGH_NOBODYS,
+		.there = true,
 		.state = state,
 	};
 
-	if (row.whose == ZNEIGH_NOBODYS)
+	if (row.whose == ZNEIGH_NOBODYS) {
+		row.marks_left = marks_of(protocol, flags, ext_flags) != ZNEIGH_HOSTS;
 		return row;
+	}
 	row.synced = !!CHECK_FLAG(ext_flags, NTF_E_MH_PEER_SYNC);
 	row.router = !!CHECK_FLAG(flags, NTF_ROUTER);
 	row.mac = *mac;
 	return row;
 }
 
+/* zebra has made it, whether there is somebody at the address or not */
 static bool row_zebras(const struct zneigh_row *row)
 {
-	return row->whose == ZNEIGH_REMOTE || row->whose == ZNEIGH_SYNC;
+	return row->whose == ZNEIGH_REMOTE || row->whose == ZNEIGH_SYNC || row->marks_left;
 }
 
 /* ---- the wish ---- */
@@ -145,7 +154,7 @@ static bool wish_is_row(const struct zneigh_wish *wish)
 static bool row_goes(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
 	if (row->whose == ZNEIGH_NOBODYS)
-		return false;
+		return row->marks_left || (row->there && wish->want == ZNEIGH_WANT_EMPTY);
 	if (wish->want == ZNEIGH_WANT_EMPTY)
 		return true;
 	if (!is_zero_mac(&wish->refused) && mac_same(&row->mac, &wish->refused))
