@@ -38,6 +38,7 @@
 #include "lib/zclient.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
@@ -1026,6 +1027,10 @@ static const struct says below_us = { .alg = 2, .pref = 7 };
 
 static bool said_behind_the_wait(void)
 {
+	struct bgp_path_info *mac;
+	struct attr attr = {};
+	bool right;
+
 	segment_comes(false);
 	if (!zebra_heard("") || !wait_ends() || !zebra_heard("100 forwarder 6, 200 forwarder 7"))
 		return false;
@@ -1039,7 +1044,23 @@ static bool said_behind_the_wait(void)
 	/* a segment that goes and comes waits anew, also if another node has it meanwhile */
 	node_says(ABOVE, &below_us, 1, false);
 	segment_comes(false);
-	return waits() && zebra_heard("peer");
+	if (!waits() || !zebra_heard("peer") || !wait_ends())
+		return false;
+	/* the same, and a MAC route behind it keeps the segment in bgpd */
+	bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
+	mac = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer_lock(from),
+			bgp_attr_intern(&attr), NULL);
+	aspath_unintern(&attr.aspath);
+	bgp_path_info_lock(mac);
+	bgp_evpn_path_info_extra_get(mac);
+	given("the MAC is behind the segment", bgp_evpn_path_es_link(mac, vnis[0], &segment));
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	given("the segment stays", !!bgp_evpn_es_find(&segment));
+	segment_comes(false);
+	right = waits();
+	bgp_path_info_unlock(mac);
+	return right;
 }
 
 static bool said_not_at_once(void)
@@ -1218,6 +1239,48 @@ static bool said_when_updates_leave(void)
 	return right && wait_ends() && zebra_heard("100 forwarder 6, 200 forwarder 7");
 }
 
+static void no_time_is_up(struct event *event)
+{
+}
+
+/* The show says what zebra was told, and what is waited for */
+static bool said_is_shown(void)
+{
+	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
+	bool right;
+
+	segment_comes(false);
+	if (!SHOWN("election", "\"wait\":\"runs\"",
+		   "\"waitRemainingSec\":", "\"tableWaits\":false") ||
+	    !evi_shows(0, true, true, "\"told\":\"nothing yet\"") ||
+	    !evi_shows(0, true, true,
+		       "\"waitsFor\":\"the routes of the other nodes of the segment\"") ||
+	    !evi_shows(0, false, true, " Told zebra: nothing yet, number 6, waits for the routes") ||
+	    !wait_ends())
+		return false;
+	if (!SHOWN("election", "\"wait\":\"over\"") ||
+	    !evi_shows(1, true, true, "\"told\":\"forwarder\"") ||
+	    !evi_shows(1, true, true, "\"toldNumber\":7") ||
+	    !evi_shows(1, true, false, "waitsFor") ||
+	    !evi_shows(1, false, true, " Told zebra: forwarder, number 7\r\n"))
+		return false;
+	node_says(ABOVE, &above_us, 1, false);
+	if (!evi_shows(1, true, true, "\"told\":\"not forwarder\""))
+		return false;
+
+	/* behind a restart, while the routes of the neighbors are not all here */
+	event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
+	segment_comes(true);
+	right = SHOWN("election", "\"tableWaits\":true", "\"tableRemainingSec\":") &&
+		evi_shows(0, true, true, "it keeps what it was told before the restart") &&
+		evi_shows(0, true, true,
+			  "\"waitsFor\":\"the routes of the neighbors after a restart\"");
+	event_cancel(table);
+	bgp_evpn_df_mark_all();
+	settled();
+	return right && evi_shows(0, true, true, "\"told\":\"not forwarder\"");
+}
+
 static void process_start(void)
 {
 	struct in_addr no_group = {};
@@ -1307,6 +1370,7 @@ int main(int argc, char **argv)
 		{ "the end of bgpd takes nothing back", said_nothing_at_the_end },
 		{ "a new bgpd says the words of the one before", said_behind_a_restart },
 		{ "the wait begins when updates may leave", said_when_updates_leave },
+		{ "what zebra was told and what is waited for are shown", said_is_shown },
 	};
 
 	model_process_startup();
