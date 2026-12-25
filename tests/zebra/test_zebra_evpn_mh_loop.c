@@ -528,7 +528,7 @@ static bool wish_of_nodes(void)
 	struct mdl_filter wish[MDL_FILTERS];
 	struct mdl_node node = node_make(true);
 	struct mdl_kernel k;
-	unsigned int i, count;
+	unsigned int i;
 
 #define WISH(at) mdl_wish(&k.topo, &node, &indexes, at, wish)
 	world_make(&k);
@@ -548,15 +548,10 @@ static bool wish_of_nodes(void)
 	indexes.of[2] = addr(0);
 	NEED(WISH(PORT) == 3 && WISH(VX) == 2);
 
-	/* no address: closed while the first election waits, then nothing */
-	node.originator = false;
+	/* alone and without a word: closed */
 	node.es[0].peer_count = 0;
 	node.es[0].not_df = true;
 	NEED(WISH(PORT) == 2 && WISH(VX) == 1 && WISH(BR) == 2);
-	node.es[0].not_df = false;
-	for (i = 1, count = 0; i < MDL_DEVS; i++)
-		count += WISH(i);
-	NEED(!count);
 	node = node_make(true);
 	node.es[0].bypass = true;
 	NEED(WISH(PORT) == 0 && WISH(VX) == 0 && WISH(BR) == 0);

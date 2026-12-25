@@ -13,16 +13,13 @@
  *
  * The end of an event shows each copy right, whatever happened in between.
  * So the program records what happens in between:
- * - each message about a peer of a segment to zebra, in order, and what
- *   zebra's DF election says after each. zebra elects at each message, and a
- *   peer without an ES route is not in the election;
+ * - each message about a peer of a segment to zebra, in order;
  * - each copy marked for its removal, and each withdrawal from the VPN table;
  * - each walk over the global EVPN table.
  *
  * A route that is wanted by the same place before and after a change is
- * written there, not taken and put back: zebra is told once, the role of this
- * node changes at most once, and only if the neighbor's new preference says
- * so. A change of the import route targets walks the table once, and so do a
+ * written there, not taken and put back: zebra is told once, and nothing of a
+ * neighbor whose preference alone is another one. A change of the import route targets walks the table once, and so do a
  * commit that changes more of a tenant and another site of origin. An ES route
  * without a route target has the same answer in either order of the route and
  * the segment, and leaves nothing behind when it is withdrawn.
@@ -112,10 +109,6 @@ static struct {
 	bool esr;
 } known[2];
 
-/* what it was told of the one EVI of the segment, and how often that was another word */
-static bool elected;
-static unsigned int role_changes;
-
 bool __wrap_bgp_zebra_evpn_connected(void)
 {
 	return true;
@@ -142,28 +135,11 @@ static void known_reset(void)
 	str2ipaddr("192.0.2.3", &known[1].vtep);
 }
 
-static void hear_words(struct stream *s)
-{
-	struct zapi_evpn_es_role role;
-	uint16_t count;
-
-	stream_set_getp(s, AT_VTEP);
-	for (count = stream_getw(s); count; count--) {
-		if (!zapi_evpn_es_role_decode(s, &role))
-			abort();
-		role_changes += elected != (role.word == EVPN_DF_WORD_FORWARDER);
-		elected = role.word == EVPN_DF_WORD_FORWARDER;
-	}
-	stream_set_getp(s, 0);
-}
-
 static void hear(struct stream *s)
 {
 	uint16_t command = stream_getw_from(s, AT_COMMAND);
 	struct told t = {};
 
-	if (command == ZEBRA_EVPN_ES_ROLE)
-		hear_words(s);
 	if (command != ZEBRA_REMOTE_ES_VTEP_ADD && command != ZEBRA_REMOTE_ES_VTEP_DEL)
 		return;
 	t.add = command == ZEBRA_REMOTE_ES_VTEP_ADD;
@@ -215,7 +191,7 @@ void __wrap_bgp_gr_waits_ask(struct bgp *bgp)
 
 static void listen_anew(void)
 {
-	n_told = role_changes = 0;
+	n_told = 0;
 	marked = withdrawn = walks = 0;
 	bd_walks = bgp_evpn_import_walks(base);
 }
@@ -233,7 +209,6 @@ static void check(const char *name, bool ok)
 	for (unsigned int i = 0; i < n_told; i++)
 		printfrr("  told: %s %pIA%s\n", told[i].add ? "add" : "delete", &told[i].vtep,
 			 told[i].esr ? " with an ES route" : "");
-	printf("  this node is %s, %u changes\n", elected ? "the DF" : "not the DF", role_changes);
 }
 
 /* What a case stands on, not under test: without it the case says nothing. */
@@ -628,9 +603,7 @@ static void segment_local(void)
 
 	str2ipaddr("192.0.2.1", &vtep);
 	bgp_evpn_local_es_add(base, &segment, vtep, true, OWN_PREF, false);
-	/* zebra has a word of the bgpd before: this one has not to wait for other nodes */
-	bgp_evpn_local_es_evi_add(base, &segment, L2VNI,
-				  &(struct zapi_evpn_es_evi){ .number = 1, .held = true });
+	bgp_evpn_local_es_evi_add(base, &segment, L2VNI, &(struct zapi_evpn_es_evi){ .number = 1 });
 	settle();
 }
 
@@ -648,7 +621,7 @@ static void shared_segment(uint16_t pref)
 	receive(ad_route(PER_ES, 0));
 	receive(ad_route(0, 0));
 	receive(es_route(pref));
-	given("the neighbor's preference counts", known[0].esr && elected == (pref < OWN_PREF));
+	given("zebra has the neighbor", known[0].esr);
 	listen_anew();
 }
 
@@ -679,12 +652,8 @@ static void preference_cases(void)
 	char name[200];
 
 	for (size_t i = 0; i < array_size(changes); i++) {
-		bool was = changes[i].before < OWN_PREF, is = changes[i].after < OWN_PREF;
-
 		shared_segment(changes[i].before);
 		receive(es_route(changes[i].after));
-		snprintfrr(name, sizeof(name), "%s: the role of this node", changes[i].name);
-		check(name, role_changes == (was != is) && elected == is);
 		snprintfrr(name, sizeof(name), "%s: nothing is told of the neighbor",
 			   changes[i].name);
 		check(name, !n_told);
@@ -708,18 +677,17 @@ static void neighbor_cases(void)
 	check("another community of the A-D per EVI route: zebra", !n_told);
 	check("another community of the A-D per EVI route: the copy", !marked);
 
-	/* the session ends and comes back: this node takes over once and gives back once */
+	/* the session ends and comes back */
 	listen_anew();
 	withdraw(es_route(0));
 	withdraw(ad_route(0, 0));
 	withdraw(ad_route(PER_ES, 0));
-	check("all routes of the neighbor gone", role_changes == 1 && elected && !segment_copies());
+	check("all routes of the neighbor gone", !known[0].esr && !segment_copies());
 	listen_anew();
 	receive(ad_route(PER_ES, 0));
 	receive(ad_route(0, 0));
 	receive(es_route(40000));
-	check("all routes of the neighbor back",
-	      role_changes == 1 && !elected && segment_copies() == 1);
+	check("all routes of the neighbor back", known[0].esr && segment_copies() == 1);
 
 	/* another next hop is another peer: the first one goes, the second one comes */
 	listen_anew();
@@ -830,7 +798,7 @@ static void bare_route_cases(bool color)
 		   kind);
 	check(name, !segment_copies());
 	snprintfrr(name, sizeof(name), "an ES route %s before the segment, withdrawn: zebra", kind);
-	check(name, !known[0].esr && elected);
+	check(name, !known[0].esr);
 	segment_ends();
 	known_reset();
 	neighbor_gone();

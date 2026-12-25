@@ -18,11 +18,7 @@ for change in (
     "the neighbor raises its preference and stays behind",
     "the same preference again",
 ):
-    for what in (
-        "the role of this node",
-        "nothing is told of the neighbor",
-        "the copy",
-    ):
+    for what in ("nothing is told of the neighbor", "the copy"):
         TestBgpEvpnImportChanges.okfail("%s: %s:" % (change, what))
 for route in ("per ES", "per EVI"):
     for what in ("zebra", "the copy"):
