@@ -67,7 +67,7 @@ static bool claim_mac(const struct zfdb_key *key, struct zfdb_dev_claim *claim)
 		return false;
 
 	claim->owner = ZFDB_DEV_OWNER_MAC;
-	claim->bound = claim_bound(zevpn->binding, key);
+	claim->bound = claim_bound(zevpn->binding, key) && zevpn_has_place(zevpn->binding);
 	claim->frozen = zebra_evpn_mac_frozen(mac);
 	claim->is_static = zebra_evpn_rcv_mac_is_remote_static(zevpn, mac);
 	claim->peer_static = zebra_evpn_mac_is_static(mac);
@@ -95,7 +95,7 @@ static bool claim_router_mac(const struct zfdb_key *key, struct zfdb_dev_claim *
 		return false;
 
 	claim->owner = ZFDB_DEV_OWNER_ROUTER_MAC;
-	claim->bound = claim_bound(zl3vni->binding, key);
+	claim->bound = claim_bound(zl3vni->binding, key) && zevpn_has_place(zl3vni->binding);
 	if (CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE))
 		claim->place = ZFDB_DEV_PLACE_REMOTE;
 	claim->vtep = zl3vni_rmac_row(zl3vni, zrmac);
@@ -636,7 +636,9 @@ static vni_t vni_in_vlan(const struct interface *vxlan_if, const struct interfac
 	const struct zebra_if *br_zif = br_if->info;
 	struct zebra_if *zif = vxlan_if->info;
 	struct vlan_vni find = { .vlan = vlan };
+	const struct zevpn_binding *has;
 	const struct zebra_vxlan_vni *vnip;
+	const struct zevpn_vlan *place;
 
 	if (!IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif)) {
 		vnip = IS_ZEBRA_VXLAN_IF_VNI(zif) ? zebra_vxlan_if_vni_find(zif, 0) : NULL;
@@ -644,12 +646,11 @@ static vni_t vni_in_vlan(const struct interface *vxlan_if, const struct interfac
 	}
 	if (!vlan)
 		return 0;
-	/* the bridge's table names one of its ports, that need not be this one */
-	find.vni = zebra_l2_bridge_if_vni_find(br_zif, vlan);
-	vnip = find.vni ? zebra_vxlan_if_vni_find(zif, find.vni) : NULL;
-	if (vnip && vnip->access_vlan == vlan)
-		return vnip->vni;
-	find.vni = 0;
+	/* mostly it is the one that has the VLAN, but that can be on another port */
+	place = zevpn_vlan_at(br_if, vlan);
+	has = zevpn_vlan_holder(place, ZEVPN_INST_L2) ?: zevpn_vlan_holder(place, ZEVPN_INST_L3);
+	if (has && has->vxlan_if == vxlan_if && has->vid == vlan)
+		return has->kind == ZEVPN_INST_L2 ? has->inst.l2->vni : has->inst.l3->vni;
 	zebra_vxlan_if_vni_iterate(zif, vlan_vni_find, &find);
 	return find.vni;
 }

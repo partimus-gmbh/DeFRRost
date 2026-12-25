@@ -9,10 +9,10 @@
 
 #include "zebra/zebra_evpn_vlan.h"
 
-struct zevpn_vlan_state zevpn_vlan_step(const struct zevpn_vlan_state *before, const vni_t *claims,
-					unsigned int n_claims, int64_t now)
+struct zevpn_vlan_hold zevpn_vlan_step(const struct zevpn_vlan_hold *before, const vni_t *claims,
+				       unsigned int n_claims, int64_t now)
 {
-	struct zevpn_vlan_state state = {};
+	struct zevpn_vlan_hold state = {};
 	bool still = false;
 
 	if (n_claims == 1)

@@ -14,6 +14,7 @@
 
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_binding.h"
+#include "zebra/zebra_evpn_claim.h"
 #include "zebra/zebra_evpn_own.h"
 
 #ifdef __cplusplus
@@ -48,6 +49,8 @@ struct zevpn_binding {
 	int64_t bridge_incarnation;
 	bool filters;
 	vlanid_t vid;
+	/* that VLAN is its own (zevpn_has_place()) */
+	bool has;
 	/* the SVI of that VLAN on that bridge */
 	struct interface *svi_if;
 	/* L3: the MAC-VLAN on the SVI that gives the router MAC */
@@ -66,6 +69,9 @@ struct zevpn_binding {
 	struct zevpn_dues_item due_item;
 	/* bgpd has asked, it is told in any case */
 	bool asked;
+	/* the place it claims, NULL: none, and among those that do (zevpn_vlan_claim()) */
+	struct zevpn_vlan *claims;
+	struct zevpn_claims_item claim_item;
 
 	/* the change mark of its last counted change (zebra_evpn_binding.h) */
 	uint64_t mark;

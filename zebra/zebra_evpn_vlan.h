@@ -26,7 +26,7 @@ extern "C" {
 #define ZEVPN_VLAN_SHARED_USEC (10 * INT64_C(1000000))
 
 /* Of one kind on one VLAN */
-struct zevpn_vlan_state {
+struct zevpn_vlan_hold {
 	/* 0: none. A number and no pointer: one that is made again is the same holder */
 	vni_t holder;
 	/* the holder is not alone, since then (monotime()) */
@@ -35,9 +35,9 @@ struct zevpn_vlan_state {
 };
 
 /* What it is with these claims, in any order and each once, at the time now */
-extern struct zevpn_vlan_state zevpn_vlan_step(const struct zevpn_vlan_state *before,
-					       const vni_t *claims, unsigned int n_claims,
-					       int64_t now);
+extern struct zevpn_vlan_hold zevpn_vlan_step(const struct zevpn_vlan_hold *before,
+					      const vni_t *claims, unsigned int n_claims,
+					      int64_t now);
 
 #ifdef __cplusplus
 }

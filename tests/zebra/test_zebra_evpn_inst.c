@@ -2340,67 +2340,6 @@ static void vlan_blocked_cases(void)
 	check("VLAN: every sequence of six messages, the last that says it counts", ok);
 }
 
-/* The VLAN's record as zebra keeps it: it names one VNI and counts the references of the others. */
-struct vlan_record {
-	/* another VNI came first, the VNI's own references are counted in extra */
-	bool other;
-	/* no other VNI: the record names the VNI */
-	bool named;
-	unsigned int extra;
-};
-
-static void vlan_ref_cases(void)
-{
-	unsigned int code, i, at, n_events = 2, len = 8;
-	bool ok = true, broken = false;
-
-	for (i = 0; i < 8; i++) {
-		bool given = i & 1, other = i & 2;
-		enum zevpn_vlan_ref_event event = i & 4 ? ZEVPN_VLAN_REF_TAKE : ZEVPN_VLAN_REF_GIVE;
-		struct zevpn_vlan_ref_answer a = zevpn_vlan_ref_step(given, event, other);
-
-		if (a.given_back != (event == ZEVPN_VLAN_REF_GIVE))
-			ok = false;
-		if (a.tell != (event == ZEVPN_VLAN_REF_GIVE ? !given : given || !other))
-			ok = false;
-	}
-	check("VLAN reference: every event on every state", ok);
-
-	/* the device's own reference stands at the start of every sequence */
-	for (code = 0; code < 2U << len; code++) {
-		struct vlan_record vlan = { .other = code & 1 };
-		bool given = false;
-
-		vlan.named = !vlan.other;
-		vlan.extra = vlan.other;
-		for (i = 0, at = code >> 1; i < len; i++, at /= n_events) {
-			enum zevpn_vlan_ref_event event = at % n_events;
-			struct zevpn_vlan_ref_answer a = zevpn_vlan_ref_step(given, event,
-									     vlan.other);
-
-			given = a.given_back;
-			if (a.tell && event == ZEVPN_VLAN_REF_TAKE) {
-				if (vlan.other)
-					vlan.extra++;
-				else
-					vlan.named = true;
-			} else if (a.tell) {
-				if (vlan.other && !vlan.extra)
-					broken = true;
-				else if (vlan.other)
-					vlan.extra--;
-				else
-					vlan.named = false;
-			}
-			/* the device counts once, or not at all once it gave it back */
-			if (vlan.other ? vlan.extra != !given : vlan.named != !given)
-				broken = true;
-		}
-	}
-	check("VLAN reference: every sequence of eight events counts the device once at most",
-	      !broken);
-}
-
 /* The parts of an instance's name, one bit each: every pair of an entry and a name of a message */
 static void msg_entry_cases(void)
 {
@@ -2471,7 +2410,6 @@ int main(int argc, char **argv)
 	l2_settings();
 	l2_shared_vni();
 	vlan_blocked_cases();
-	vlan_ref_cases();
 	msg_entry_cases();
 
 	printf("end.\n");

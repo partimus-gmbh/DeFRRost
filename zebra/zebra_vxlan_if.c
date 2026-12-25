@@ -100,50 +100,15 @@ static void zebra_vxlan_if_vni_iterate_callback(struct hash_bucket *bucket,
 		ctx->func(ctx->zif, vni, ctx->arg);
 }
 
-/*
- * An instance of vnip's VNI gives the device's reference on the VLAN back or
- * takes it (zevpn_vlan_ref_step()). The device goes on carrying the VNI.
- */
-static void vni_vlan_ref_step(struct zebra_if *zif, struct zebra_vxlan_vni *vnip,
-			      enum zevpn_vlan_ref_event event)
-{
-	struct zevpn_vlan_ref_answer answer =
-		zevpn_vlan_ref_step(vnip->vlan_given_back, event,
-				    zebra_evpn_vl_other_vni_holds(vnip->access_vlan, vnip->vni,
-								  zif));
-
-	vnip->vlan_given_back = answer.given_back;
-	if (!answer.tell)
-		return;
-	if (event == ZEVPN_VLAN_REF_GIVE)
-		zebra_evpn_vl_vxl_deref(vnip->access_vlan, vnip->vni, zif);
-	else
-		zebra_evpn_vl_vxl_ref(vnip->access_vlan, vnip->vni, zif);
-}
-
-void zebra_vxlan_if_vlan_give(struct zebra_if *zif, struct zebra_vxlan_vni *vnip)
-{
-	vni_vlan_ref_step(zif, vnip, ZEVPN_VLAN_REF_GIVE);
-}
-
-void zebra_vxlan_if_vlan_take(struct zebra_if *zif, struct zebra_vxlan_vni *vnip)
-{
-	vni_vlan_ref_step(zif, vnip, ZEVPN_VLAN_REF_TAKE);
-}
-
 PREDECL_RBTREE_UNIQ(vni_carrier_tree);
-PREDECL_RBTREE_UNIQ(vlan_carrier_tree);
 
 /*
- * A device that has the VNI, also one that is leaving it: by the VNI, and by the
- * VLAN that it has there if any (vlan). zebra_vxlan_if_vni_written() and
- * vni_carrier_drop() alone write them.
+ * A device that has the VNI, also one that is leaving it. zebra_vxlan_if_vni_written()
+ * and vni_carrier_drop() alone write them.
  */
 struct vni_carrier {
 	struct vni_carrier_tree_item item;
-	struct vlan_carrier_tree_item vlan_item;
 	vni_t vni;
-	vlanid_t vlan;
 	ifindex_t ifindex;
 	struct interface *ifp;
 };
@@ -156,14 +121,6 @@ static int vni_carrier_cmp(const struct vni_carrier *a, const struct vni_carrier
 
 DECLARE_RBTREE_UNIQ(vni_carrier_tree, struct vni_carrier, item, vni_carrier_cmp);
 static struct vni_carrier_tree_head vni_carriers = INIT_RBTREE_UNIQ(vni_carriers);
-
-static int vlan_carrier_cmp(const struct vni_carrier *a, const struct vni_carrier *b)
-{
-	return numcmp(a->vlan, b->vlan) ?: vni_carrier_cmp(a, b);
-}
-
-DECLARE_RBTREE_UNIQ(vlan_carrier_tree, struct vni_carrier, vlan_item, vlan_carrier_cmp);
-static struct vlan_carrier_tree_head vlan_carriers = INIT_RBTREE_UNIQ(vlan_carriers);
 
 static struct vni_carrier *vni_carrier_first(vni_t vni)
 {
@@ -196,17 +153,13 @@ void zebra_vxlan_if_vni_written(const struct zebra_if *zif, const struct zebra_v
 	/* zero is no VNI: the ID of a traditional device made without one */
 	if (!vnip->vni)
 		return;
-	if (!carrier) {
-		carrier = XCALLOC(MTYPE_VNI_CARRIER, sizeof(*carrier));
-		carrier->vni = vnip->vni;
-		carrier->ifindex = zif->ifp->ifindex;
-		carrier->ifp = zif->ifp;
-		vni_carrier_tree_add(&vni_carriers, carrier);
-	} else if (carrier->vlan)
-		vlan_carrier_tree_del(&vlan_carriers, carrier);
-	carrier->vlan = vnip->access_vlan;
-	if (carrier->vlan)
-		vlan_carrier_tree_add(&vlan_carriers, carrier);
+	if (carrier)
+		return;
+	carrier = XCALLOC(MTYPE_VNI_CARRIER, sizeof(*carrier));
+	carrier->vni = vnip->vni;
+	carrier->ifindex = zif->ifp->ifindex;
+	carrier->ifp = zif->ifp;
+	vni_carrier_tree_add(&vni_carriers, carrier);
 }
 
 /* What hung on the VNI of the device is through, or the device goes */
@@ -216,8 +169,6 @@ static void vni_carrier_drop(const struct interface *ifp, vni_t vni)
 
 	if (!at)
 		return;
-	if (at->vlan)
-		vlan_carrier_tree_del(&vlan_carriers, at);
 	vni_carrier_tree_del(&vni_carriers, at);
 	XFREE(MTYPE_VNI_CARRIER, at);
 }
@@ -252,23 +203,6 @@ void zebra_vxlan_vni_carriers_walk(vni_t vni, const struct interface *except,
 		vnip = at->ifp != except ? vni_carried(at) : NULL;
 		if (vnip)
 			func(at->ifp, vnip, arg);
-	}
-}
-
-void zebra_vxlan_vlan_carriers_walk(vlanid_t vlan,
-				    int (*func)(struct zebra_if *zif, struct zebra_vxlan_vni *vnip,
-						void *arg),
-				    void *arg)
-{
-	const struct vni_carrier from = { .vlan = vlan };
-	struct zebra_vxlan_vni *vnip;
-	struct vni_carrier *at;
-
-	for (at = vlan ? vlan_carrier_tree_find_gteq(&vlan_carriers, &from) : NULL;
-	     at && at->vlan == vlan; at = vlan_carrier_tree_next(&vlan_carriers, at)) {
-		vnip = vni_carried(at);
-		if (vnip)
-			func(at->ifp->info, vnip, arg);
 	}
 }
 
@@ -417,8 +351,6 @@ static void vni_device_rebind(vni_t vni, const struct interface *ifp)
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u is left to %s alone, %s is gone", vni, c.ifp[0]->name,
 			   ifp->name);
-	/* the device that is gone may have been the one the VLAN counted */
-	zebra_vxlan_if_vlan_take(c.ifp[0]->info, c.vnip[0]);
 	if (!l3)
 		zebra_vxlan_if_add_vni(c.ifp[0], c.vnip[0], ifp);
 }
@@ -460,8 +392,6 @@ static int zebra_vxlan_if_del_vni(struct interface *ifp,
 
 	zevpn_due_vni(vni);
 	vni_device_rebind(vni, ifp);
-	/* nobody or another VNI speaks for the rows of its VLAN */
-	zfdb_br_kick_vlan(zif->brslave_info.br_if, vnip->access_vlan);
 	return 0;
 }
 
@@ -470,16 +400,6 @@ struct interface *zebra_vxlan_if_bridge(const struct zebra_if *zif)
 	struct interface *bridge = zif->brslave_info.br_if;
 
 	return bridge && bridge->ifindex == zif->brslave_info.bridge_ifindex ? bridge : NULL;
-}
-
-/* The VNI has another VLAN than old_vlan now */
-static void vni_vlan_changed(const struct zebra_if *zif, const struct zebra_vxlan_vni *vnip,
-			     vlanid_t old_vlan)
-{
-	/* an L2 instance hands the old VLAN over when it leaves it */
-	if (!zebra_evpn_lookup(vnip->vni))
-		zfdb_br_kick_vlan(zif->brslave_info.br_if, old_vlan);
-	zevpn_due_vni(vnip->vni);
 }
 
 static void zebra_vxlan_if_add_vni(struct interface *ifp, struct zebra_vxlan_vni *vnip,
@@ -519,7 +439,6 @@ static void zebra_vxlan_if_add_vni(struct interface *ifp, struct zebra_vxlan_vni
 static void zebra_vxlan_if_vni_entry_del(struct zebra_if *zif, struct zebra_vxlan_vni *vni)
 {
 	vni->leaving = true;
-	zebra_vxlan_if_vlan_give(zif, vni);
 	zebra_vxlan_if_del_vni(zif->ifp, vni);
 }
 
@@ -540,14 +459,6 @@ static void vnis_leave(struct zebra_if *zif, struct zebra_vxlan_vni **leaving)
 	darr_free(leaving);
 }
 
-static void zebra_vxlan_if_vni_entry_add(struct zebra_if *zif, struct zebra_vxlan_vni *vni)
-{
-	/* a device that was renamed comes with what it gave back before */
-	if (!vni->vlan_given_back)
-		zebra_evpn_vl_vxl_ref(vni->access_vlan, vni->vni, zif);
-	zebra_vxlan_if_add_vni(zif->ifp, vni, NULL);
-}
-
 /* before: the table of the map before, the entry of a VNI that stays is taken out of it */
 static void zebra_vxlan_if_add_update_vni(struct zebra_if *zif, struct zebra_vxlan_vni *vni,
 					  struct hash *before)
@@ -559,53 +470,27 @@ static void zebra_vxlan_if_add_update_vni(struct zebra_if *zif, struct zebra_vxl
 			zlog_debug("%s vxlan %s adding vni(%d, %d)", __func__,
 				   zif->ifp->name, vni->vni, vni->access_vlan);
 
-		zebra_vxlan_if_vni_entry_add(zif, vni);
+		zebra_vxlan_if_add_vni(zif->ifp, vni, NULL);
 		return;
 	}
 
 	/* copy mcast group from old_vni as that's not being changed here */
 	vni->mcast_grp = old_vni->mcast_grp;
-	/* a VLAN that is told of below is told of the device's own reference */
-	vni->vlan_given_back = false;
 	/* the map says nothing of the state of a VLAN that stays */
 	vni->vlan_blocked = zevpn_vlan_blocked(old_vni->vlan_blocked,
 					       old_vni->access_vlan == vni->access_vlan
 						       ? ZEVPN_VLAN_TOLD_SAME
 						       : ZEVPN_VLAN_TOLD_ANOTHER);
 
-	/*
-	 * Every bridge port notification carries the whole VLAN-to-VNI map. A
-	 * mapping that did not change, with its access VLAN known, is not a
-	 * VLAN change: flagging it would flush and re-advertise the VNI.
-	 */
-	if (old_vni->access_vlan == vni->access_vlan &&
-	    zebra_evpn_vl_vxl_bridge_lookup(vni->access_vlan, zif) == 1) {
-		vni->vlan_given_back = old_vni->vlan_given_back;
-		zebra_vxlan_vni_free(old_vni);
-		return;
-	}
-
+	/* every notification of a bridge port brings the whole map, also for one VLAN of it */
 	if (old_vni->access_vlan != vni->access_vlan) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("%s vxlan %s updating vni(%d, %d) -> vni(%d, %d)",
 				   __func__, zif->ifp->name, old_vni->vni,
 				   old_vni->access_vlan, vni->vni,
 				   vni->access_vlan);
-	} else if (zebra_evpn_vl_vxl_bridge_lookup(vni->access_vlan, zif) < 0) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("%s vxlan %s vni %u has error accessing bridge table.",
-				   __func__, zif->ifp->name, vni->vni);
-		zebra_vxlan_vni_free(old_vni);
-		return;
-	} else if (IS_ZEBRA_DEBUG_VXLAN) {
-		/* the access VLAN's bridge mapping is missing: re-establish it */
-		zlog_debug("%s vxlan %s vni (%u, %u) not present in bridge table", __func__,
-			   zif->ifp->name, vni->vni, vni->access_vlan);
+		zevpn_due_vni(vni->vni);
 	}
-
-	zebra_vxlan_if_vlan_give(zif, old_vni);
-	zebra_evpn_vl_vxl_ref(vni->access_vlan, vni->vni, zif);
-	vni_vlan_changed(zif, vni, old_vni->access_vlan);
 	zebra_vxlan_vni_free(old_vni);
 }
 
@@ -932,16 +817,6 @@ int zebra_vxlan_if_del(struct interface *ifp)
 	return 0;
 }
 
-void zebra_vxlan_if_vlan_changed(struct interface *ifp, vlanid_t old_vlan)
-{
-	struct zebra_if *zif = ifp->info;
-	struct zebra_vxlan_vni *vnip = &VNI_INFO_FROM_ZEBRA_IF(zif)->vni;
-
-	/* the new VLAN was told of the device (zebra_l2_vxlanif_update_access_vlan()) */
-	vnip->vlan_given_back = false;
-	vni_vlan_changed(zif, vnip, old_vlan);
-}
-
 /*
  * Handle VxLAN interface add.
  */
@@ -957,8 +832,6 @@ int zebra_vxlan_if_add(struct interface *ifp)
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
 		vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
 		zebra_vxlan_if_vni_written(zif, &vni_info->vni);
-		zebra_evpn_vl_vxl_ref(vni_info->vni.access_vlan,
-				      vni_info->vni.vni, zif);
 		zebra_vxlan_if_add_vni(ifp, &vni_info->vni, NULL);
 		return 0;
 	}

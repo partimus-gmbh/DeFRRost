@@ -398,7 +398,8 @@ void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
 	bool ready = zebra_evpn_send_to_client_ok(zevpn);
 
 	zebra_evpn_subnets_resend(zevpn);
-	zevpn_l2_look(zevpn, true);
+	zevpn_due_asked(zevpn->binding);
+	zevpn_look_due();
 	/*
 	 * After the first add a READY ES-EVI is sent again, which no evaluation does:
 	 * the flag does not change.
@@ -438,16 +439,6 @@ void zebra_evpn_l3vni_membership_sync(struct zebra_evpn *zevpn)
 		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
 	else
 		listnode_delete(zl3vni->l2vnis, zevpn);
-}
-
-/* The L2VNI that has the hosts of the VLAN of the SVI on its bridge */
-struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp, struct interface *br_if)
-{
-	const struct zebra_if *zif = ifp->info;
-
-	if (!br_if || !br_if->info)
-		return NULL;
-	return zfdb_br_listener(br_if, IS_ZEBRA_IF_VLAN(ifp) ? zif->l2info.vl.vid : 0);
 }
 
 int zebra_evpn_list_cmp(void *p1, void *p2)

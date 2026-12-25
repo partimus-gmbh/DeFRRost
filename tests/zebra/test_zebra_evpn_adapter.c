@@ -548,14 +548,13 @@ static void access_bd_released_by_instance(void)
 	br = bridge_new();
 	zevpn = zebra_evpn_add(7103);
 	vx = vxlan_new(7103, 12, br);
-	zebra_evpn_vl_vxl_ref(12, 7103, vx->info);
+	l2_on_vxlan(zevpn, vx);
 	gone = (uintptr_t)zevpn;
 	ok = acc_bd_names(gone);
 	l2_freed(zevpn);
 	ok = ok && !acc_bd_names(gone);
 	check("access BD: an instance without a device ended by its destructor is named by none",
 	      ok);
-	zebra_evpn_vl_vxl_deref(12, 7103, vx->info);
 	zebra_l2_vxlanif_del(vx);
 	if_delete(&vx);
 	if_delete(&br);
@@ -576,7 +575,7 @@ static void access_bd_release_cost(void)
 	vx = vxlan_new(1, 0, br);
 	for (i = 0; i < N; i++) {
 		inst[i] = zebra_evpn_add(20000 + i);
-		zebra_evpn_vl_vxl_ref(1 + i, 20000 + i, vx->info);
+		zebra_evpn_acc_bd_follow(inst[i], br, 1 + i);
 	}
 	entries = hash_entries;
 	start = seconds();
@@ -586,11 +585,7 @@ static void access_bd_release_cost(void)
 	entries = hash_entries - entries;
 	printf("cost: %d instances named by %d access BDs ended in %.3f s, %" PRIu64 " entries\n",
 	       N, N, took, entries);
-	/* each looks through the access BDs once, for the ones that name it */
-	check("cost: 4000 instances named by 4000 access BDs end with one walk of them each",
-	      entries <= (uint64_t)N * N);
-	for (i = 0; i < N; i++)
-		zebra_evpn_vl_vxl_deref(1 + i, 20000 + i, vx->info);
+	check("cost: 4000 instances named by 4000 access BDs end without a walk of them", !entries);
 	zebra_l2_vxlanif_del(vx);
 	if_delete(&vx);
 	if_delete(&br);
@@ -1306,11 +1301,11 @@ static void kind_bridge_ports(void)
 		zif = zif_of("kbr");
 		vx = vxlan_new(7301, 30, zif->ifp);
 		vx_zif = vx->info;
-		zebra_evpn_vl_vxl_ref(30, 7301, vx_zif);
+		zebra_evpn_acc_vl_get(30, zif->ifp);
 		table = zif->l2info.br.bridge.vlan_table;
 		link_facts("kbr", index, ZEBRA_IF_BRIDGE);
 		kept = zif->l2info.br.bridge.vlan_table == table &&
-		       zebra_l2_bridge_if_vni_find(zif, 30) == 7301;
+		       zebra_evpn_acc_vl_find_index(30, index);
 		if (!i)
 			check("kind: a bridge that stays a bridge keeps its VLAN table and its VLANs",
 			      kept);
@@ -3649,8 +3644,8 @@ static struct zebra_if *port_svd(const char *name, ifindex_t master)
 }
 
 /*
- * The device in a bridge with three VLANs: one as the bridge port said it, one
- * that the kernel blocks, one whose reference is given back.
+ * The device in a bridge with three VLANs: one with a group, one that the kernel
+ * blocks, one as the bridge port said it.
  */
 static struct zebra_if *port_svd_mapped(void)
 {
@@ -3667,34 +3662,7 @@ static struct zebra_if *port_svd_mapped(void)
 	zebra_vxlan_if_vni_table_add_update(zif->ifp, vnis);
 	zebra_vxlan_if_vni_find(zif, SVD_FIRST)->mcast_grp.s_addr = htonl(0xe0000101);
 	zebra_vxlan_if_vni_find(zif, SVD_FIRST + 1)->vlan_blocked = true;
-	zebra_vxlan_if_vlan_give(zif, zebra_vxlan_if_vni_find(zif, SVD_FIRST + 2));
 	return zif;
-}
-
-/* the bridge knows the first two VLANs with the device's VNIs, and not the third */
-static bool port_vlans_in(ifindex_t bridge, const struct zebra_if *zif)
-{
-	for (int i = 0; i < 3; i++) {
-		const struct zebra_evpn_access_bd *bd = zebra_evpn_acc_vl_find_index(10 * (i + 1),
-										     bridge);
-		bool known = bd && bd->vni == (vni_t)(SVD_FIRST + i) && bd->vxlan_zif == zif;
-
-		if (known != (i < 2) || (!known && bd && bd->vni))
-			return false;
-	}
-	return true;
-}
-
-static bool port_vlans_none(ifindex_t bridge)
-{
-	for (int i = 0; i < 3; i++) {
-		const struct zebra_evpn_access_bd *bd = zebra_evpn_acc_vl_find_index(10 * (i + 1),
-										     bridge);
-
-		if (bd && (bd->vni || bd->vxlan_zif))
-			return false;
-	}
-	return true;
 }
 
 /* what zebra knows of each VNI of the device, whatever the name of that */
@@ -3705,7 +3673,7 @@ static bool port_vnis_kept(const struct zebra_if *zif)
 	for (int i = 0; i < 3; i++) {
 		vni[i] = zebra_vxlan_if_vni_find(zif, SVD_FIRST + i);
 		if (!vni[i] || vni[i]->access_vlan != 10 * (i + 1) ||
-		    vni[i]->vlan_blocked != (i == 1) || vni[i]->vlan_given_back != (i == 2))
+		    vni[i]->vlan_blocked != (i == 1))
 			return false;
 	}
 	return vni[0]->mcast_grp.s_addr == htonl(0xe0000101);
@@ -3722,13 +3690,10 @@ static void port_renamed(void)
 	size_t tables = tables_live();
 	struct zebra_if *zif = port_svd_mapped();
 
-	check("port: the state of the VNIs before the rename",
-	      port_vnis_kept(zif) && port_vlans_in(SVD_BR, zif));
+	check("port: the state of the VNIs before the rename", port_vnis_kept(zif));
 	zif = port_svd("ptnew", SVD_BR);
-	check("port: renamed it has the state of each VNI, blocked and given back too",
+	check("port: renamed it has the state of each VNI, blocked too",
 	      zif && !zif_of("ptold") && port_vnis_kept(zif));
-	check("port: renamed it has the VLANs it had, and none that was given back",
-	      zif && port_vlans_in(SVD_BR, zif));
 	port_ends("ptnew");
 	check("port: renamed and deleted it leaves nothing", tables_live() == tables);
 }
@@ -3741,19 +3706,20 @@ static void port_changes_bridge(void)
 
 	port_bridge("ptbr2", SVD_BR2);
 	(void)port_svd("ptold", SVD_BR2);
-	check("port: from bridge to bridge its VNIs leave the first", port_vlans_none(SVD_BR));
-	check("port: from bridge to bridge its VNIs are in the second",
-	      port_vlans_in(SVD_BR2, zif) && port_vnis_kept(zif));
+	check("port: from bridge to bridge it keeps the state of its VNIs",
+	      zif->brslave_info.br_if == if_lookup_by_index_per_ns(zebra_ns_get(), SVD_BR2) &&
+		      port_vnis_kept(zif));
 
 	(void)port_svd("ptold", SVD_BR3);
 	check("port: until zebra knows the next bridge it is in the one it had",
-	      port_vlans_in(SVD_BR2, zif));
+	      zif->brslave_info.br_if == if_lookup_by_index_per_ns(zebra_ns_get(), SVD_BR2));
 	port_bridge("ptbr3", SVD_BR3);
 	check("port: and then in the next one alone",
-	      port_vlans_in(SVD_BR3, zif) && port_vlans_none(SVD_BR2));
+	      zif->brslave_info.br_if == if_lookup_by_index_per_ns(zebra_ns_get(), SVD_BR3) &&
+		      port_vnis_kept(zif));
 
 	(void)port_svd("ptold", 0);
-	check("port: out of its bridge it leaves no VNI there", port_vlans_none(SVD_BR3));
+	check("port: out of its bridge it is in none", !zif->brslave_info.br_if);
 	rec_del(SVD_BR3, "ptbr3");
 	rec_del(SVD_BR2, "ptbr2");
 	port_ends("ptold");

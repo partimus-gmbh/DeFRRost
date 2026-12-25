@@ -396,22 +396,6 @@ static void every_macvlan(void)
 	result("place: every pair of MAC-VLANs", ok);
 }
 
-static void every_claim(void)
-{
-	static const bool want[ZEVPN_PLACE_WORDS] = {
-		[ZEVPN_PLACE_UP] = true,
-		[ZEVPN_PLACE_NO_SVI] = true,
-		[ZEVPN_PLACE_SVI_DOWN] = true,
-		[ZEVPN_PLACE_VRF_MISMATCH] = true,
-		[ZEVPN_PLACE_BRIDGE_UNSETTLED] = true,
-	};
-	bool ok = true;
-
-	for (unsigned int word = 0; word < ZEVPN_PLACE_WORDS; word++)
-		ok &= zevpn_place_claims(word) == want[word];
-	result("claims: with each word that frames pass with", ok);
-}
-
 static void every_word(void)
 {
 	bool ok = !zevpn_word_name(ZEVPN_PLACE_UP);
@@ -1264,7 +1248,7 @@ static void look(struct node *n, unsigned int i, bool requested)
 	it->held.vxlan_mac = now.vxlan_mac;
 	if (m.release && fault == FAULT_RELEASED_BEHIND_THE_BIND)
 		ref(n, i, false);
-	if (m.leftovers || !now.place.vxlan.ifindex)
+	if (m.leftovers || !now.place.vxlan.ifindex || !now.place.has)
 		it->was_up = false;
 	if (m.macs && fault == FAULT_MOVE_EMPTIES)
 		entry_set(n, i, false);
@@ -1835,7 +1819,6 @@ int main(int argc, char **argv)
 	claim_words();
 	every_place();
 	every_macvlan();
-	every_claim();
 	every_word();
 	every_tell();
 	every_move();

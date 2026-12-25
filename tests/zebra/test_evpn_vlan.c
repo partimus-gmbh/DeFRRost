@@ -28,8 +28,8 @@ static void result(const char *name, bool ok)
 }
 
 /* The step with the claims of a set, turned: in the other order */
-static struct zevpn_vlan_state step(const struct zevpn_vlan_state *before, unsigned int set,
-				    int64_t now, bool turned)
+static struct zevpn_vlan_hold step(const struct zevpn_vlan_hold *before, unsigned int set,
+				   int64_t now, bool turned)
 {
 	vni_t claims[array_size(vnis)];
 	unsigned int n = 0;
@@ -43,7 +43,7 @@ static struct zevpn_vlan_state step(const struct zevpn_vlan_state *before, unsig
 	return zevpn_vlan_step(before, claims, n, now);
 }
 
-static bool same(const struct zevpn_vlan_state *a, const struct zevpn_vlan_state *b)
+static bool same(const struct zevpn_vlan_hold *a, const struct zevpn_vlan_hold *b)
 {
 	return a->holder == b->holder && a->shared == b->shared &&
 	       (!a->shared || a->since == b->since);
@@ -58,18 +58,18 @@ static bool has(unsigned int set, vni_t vni)
 }
 
 /* The table of the rules, line by line */
-static struct zevpn_vlan_state wanted(const struct zevpn_vlan_state *before, unsigned int set,
-				      int64_t now)
+static struct zevpn_vlan_hold wanted(const struct zevpn_vlan_hold *before, unsigned int set,
+				     int64_t now)
 {
-	const struct zevpn_vlan_state none = {};
+	const struct zevpn_vlan_hold none = {};
 	const unsigned int count = __builtin_popcount(set);
 
 	if (count == 1)
-		return (struct zevpn_vlan_state){ .holder = vnis[__builtin_ctz(set)] };
+		return (struct zevpn_vlan_hold){ .holder = vnis[__builtin_ctz(set)] };
 	if (!count || !before->holder || !has(set, before->holder))
 		return none;
 	if (!before->shared)
-		return (struct zevpn_vlan_state){ before->holder, true, now };
+		return (struct zevpn_vlan_hold){ before->holder, true, now };
 	return now < before->since + SHARED ? *before : none;
 }
 
@@ -81,17 +81,16 @@ static void every_step(void)
 	for (unsigned int state = 0; state < 2 * array_size(vnis) + 1; state++)
 		for (unsigned int set = 0; set < SETS; set++)
 			for (unsigned int age = 0; age < array_size(ages); age++) {
-				const struct zevpn_vlan_state before = {
+				const struct zevpn_vlan_hold before = {
 					.holder = state ? vnis[(state - 1) / 2] : 0,
 					.shared = state && state % 2,
 					.since = state % 2 ? START : 0,
 				};
 				const int64_t now = START + ages[age];
-				const struct zevpn_vlan_state want = wanted(&before, set, now);
-				const struct zevpn_vlan_state got = step(&before, set, now, false);
-				const struct zevpn_vlan_state turned = step(&before, set, now,
-									    true);
-				const struct zevpn_vlan_state twice = step(&got, set, now, false);
+				const struct zevpn_vlan_hold want = wanted(&before, set, now);
+				const struct zevpn_vlan_hold got = step(&before, set, now, false);
+				const struct zevpn_vlan_hold turned = step(&before, set, now, true);
+				const struct zevpn_vlan_hold twice = step(&got, set, now, false);
 
 				n++;
 				wrong += !same(&got, &want);
@@ -134,7 +133,7 @@ static vni_t holder_of(const struct past *past)
 
 static unsigned int n_ends, n_ill;
 
-static void sequence(struct past *past, const struct zevpn_vlan_state *state)
+static void sequence(struct past *past, const struct zevpn_vlan_hold *state)
 {
 	static const int64_t waits[] = { 0, SHARED / 2 - 1, SHARED / 2, SHARED };
 
@@ -145,7 +144,7 @@ static void sequence(struct past *past, const struct zevpn_vlan_state *state)
 	for (unsigned int set = 0; set < SETS; set++)
 		for (unsigned int wait = 0; wait < array_size(waits); wait++) {
 			const int64_t before = past->n ? past->at[past->n - 1] : START;
-			struct zevpn_vlan_state then;
+			struct zevpn_vlan_hold then;
 
 			past->set[past->n] = set;
 			past->at[past->n] = before + waits[wait];
@@ -163,7 +162,7 @@ static void sequence(struct past *past, const struct zevpn_vlan_state *state)
 
 int main(int argc, char **argv)
 {
-	const struct zevpn_vlan_state none = {};
+	const struct zevpn_vlan_hold none = {};
 	struct past past = {};
 
 	every_step();

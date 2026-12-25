@@ -55,6 +55,8 @@ struct zevpn_devices {
 	/* the bridge filters: its rows of the instance are at the VLAN, else at none */
 	bool filters;
 	vlanid_t vlan;
+	/* no other instance of its kind has that VLAN, or the bridge without filtering */
+	bool has;
 	struct interface *svi;
 	/* of an L3 instance */
 	struct interface *macvlan;
@@ -70,6 +72,13 @@ extern void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_d
 		       bool other_device);
 
 /*
+ * The one question of who writes a row of the kernel for an instance: the instance
+ * is where its binding says, the kernel passes its frames there, and no other one
+ * of its kind has the VLAN.
+ */
+extern bool zevpn_has_place(const struct zevpn_binding *binding);
+
+/*
  * The look behind an event. Whoever changes a device, or learns that one has
  * changed, marks the instances that may stand on it and does nothing else.
  * Behind the event, when zebra is through with all of it, each marked instance
@@ -83,13 +92,20 @@ extern void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_d
  * zevpn_due(): one instance. zevpn_due_vni(): that of the VNI, a device has it
  * now, or has it no more, or has something else of it.
  * zevpn_due_all(): each. asked: bgpd wants to be told again.
+ * zevpn_due_asked(): bgpd wants to be told of this one again.
  * zevpn_touched(): each that may stand on the device: it is one of its devices
  * or is below its tunnels, it is the bridge that its VXLAN device names, it can
- * be its SVI or the MAC-VLAN on that, it is a VXLAN device with its VNI.
- * zevpn_message_applied(): the same behind a link message, by what the device was
- * in front of it and by what it is now, if a look can find something else there.
- * zevpn_look_ask(): no instance alone, what is settled behind the looks is open.
- * zevpn_look_due(): the looks at the marked ones, now, and what is settled then.
+ * be its SVI or the MAC-VLAN on that, it is a VXLAN device with its VNI. To be
+ * asked in front of a change and behind it.
+ * zevpn_message_applied(): both for a link message, by what the device was in front
+ * of it and by what it is now, if a look can find something else there.
+ * zevpn_look_due(): the round behind an event, now. First each marked one claims
+ * the VLAN it is on or gives it up, then it is decided who has each VLAN of which
+ * that changed (zebra_evpn_claim.h), which marks those that gain or lose one, and
+ * then each marked one has its look. A look changes neither, so the order of the
+ * looks makes no difference. A mark that a look sets has the next round. What is
+ * settled behind the looks comes last.
+ * zevpn_look_ask(): a round is due, without a mark.
  */
 struct zevpn_dev_intake;
 
@@ -125,9 +141,10 @@ extern void zevpn_message_applied(const struct zevpn_if_facts *before,
 extern void zevpn_due(const struct zevpn_binding *binding);
 extern void zevpn_due_vni(vni_t vni);
 extern void zevpn_due_all(bool asked);
+extern void zevpn_due_asked(const struct zevpn_binding *binding);
 extern void zevpn_touched(ifindex_t ifindex);
-extern void zevpn_look_ask(void);
 extern void zevpn_look_due(void);
+extern void zevpn_look_ask(void);
 /*
  * The interface is about to end, or to be one of another kind. Its index and its
  * zebra_if are still there. The L2 instances whose VXLAN device it is end first,

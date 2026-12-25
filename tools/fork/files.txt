@@ -713,6 +713,8 @@ zebra/zebra_evpn_adv.c
 zebra/zebra_evpn_adv.h
 zebra/zebra_evpn_binding.c
 zebra/zebra_evpn_binding.h
+zebra/zebra_evpn_claim.c
+zebra/zebra_evpn_claim.h
 zebra/zebra_evpn_device.c
 zebra/zebra_evpn_device.h
 zebra/zebra_evpn_domain.c

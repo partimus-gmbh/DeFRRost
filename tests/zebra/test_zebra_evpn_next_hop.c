@@ -397,9 +397,7 @@ static void svi_up(struct interface *svi, bool up)
 {
 	set_up(svi, up);
 	if (up)
-		zebra_vxlan_svi_up(svi, bridge);
-	else
-		zebra_vxlan_svi_down(svi, bridge);
+		zebra_vxlan_svi_up(svi);
 	device_looked_at(svi);
 }
 

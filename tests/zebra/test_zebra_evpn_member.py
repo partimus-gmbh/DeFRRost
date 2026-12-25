@@ -160,16 +160,6 @@ for case in [
     TestZebraEvpnMember.okfail("a map: %s" % case)
 
 for case in [
-    "three VNIs were in each of the six",
-    "the named one leaves two behind",
-    "two come for the named one",
-    "two come, the named one goes to another VLAN",
-    "it comes back alone",
-    "the VLANs in between",
-]:
-    TestZebraEvpnMember.okfail("map orders: %s" % case)
-
-for case in [
     "one map takes a VNI out",
     "another device goes",
     "the same map again",

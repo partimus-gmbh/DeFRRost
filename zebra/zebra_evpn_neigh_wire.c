@@ -114,7 +114,7 @@ static bool place_right(const struct svi_place *place)
 		       !!place->vlan;
 }
 
-/* The tenant whose VRF the SVI is in, if its L3 instance is on this SVI. Asked for each neighbor */
+/* The tenant whose VRF the SVI is in, if its L3 instance has the VLAN of it. Asked for each neighbor */
 static struct zebra_l3vni *l3_on(const struct interface *svi)
 {
 	const struct svi_place place = place_of(svi);
@@ -124,10 +124,12 @@ static struct zebra_l3vni *l3_on(const struct interface *svi)
 	if (!place_right(&place) || !zvrf || !zvrf->l3vni)
 		return NULL;
 	zl3vni = zl3vni_lookup(zvrf->l3vni);
-	return zl3vni && zl3vni->binding->svi_if == svi ? zl3vni : NULL;
+	return zl3vni && zl3vni->binding->svi_if == svi && zevpn_has_place(zl3vni->binding)
+		       ? zl3vni
+		       : NULL;
 }
 
-/* The L2 instance that the SVI's VLAN names, if it uses this SVI. Asked for each neighbor */
+/* The L2 instance that has the SVI's VLAN, if it uses this SVI. Asked for each neighbor */
 static struct zebra_evpn *l2_on(const struct interface *svi)
 {
 	const struct svi_place place = place_of(svi);

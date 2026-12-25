@@ -436,32 +436,6 @@ enum zevpn_vlan_told {
  */
 extern bool zevpn_vlan_blocked(bool blocked, enum zevpn_vlan_told told);
 
-/*
- * The device counts once for its VLAN, from the VLAN's start to its end.
- * An instance of the VNI may give that reference back meanwhile (GIVE: an
- * L2 instance whose port goes down, an L3 instance on a single VXLAN device
- * that ends), and one that comes takes it again (TAKE).
- */
-enum zevpn_vlan_ref_event {
-	ZEVPN_VLAN_REF_GIVE,
-	ZEVPN_VLAN_REF_TAKE,
-};
-
-struct zevpn_vlan_ref_answer {
-	/* the reference is given back after the event */
-	bool given_back;
-	/* the VLAN's record is to be told: of the release at GIVE, of the reference at TAKE */
-	bool tell;
-};
-
-/*
- * other_holds: the VLAN names another VNI, which counts every reference it
- * is told of. A VLAN that names this VNI or none is told of a reference that
- * was not given back too: it counts none twice, and one that lost its name
- * (the device joined the bridge late) gets it.
- */
-extern struct zevpn_vlan_ref_answer
-zevpn_vlan_ref_step(bool given_back, enum zevpn_vlan_ref_event event, bool other_holds);
 
 /*
  * The life of an instance that a message of bgpd is for: the incarnation of

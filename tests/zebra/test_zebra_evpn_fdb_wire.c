@@ -2321,12 +2321,9 @@ static void vni_has_vlan(vlanid_t vlan)
 {
 	struct zebra_if *zif = vx->info;
 
-	zebra_evpn_vl_vxl_deref(br_vlan, 100, zif);
 	zif->l2info.vxl.vni_info.vni.access_vlan = vlan;
 	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
-	zebra_evpn_vl_vxl_ref(vlan, 100, zif);
 	device_moved(vx);
-	zfdb_br_kick_vlan(br, br_vlan);
 	zfdb_dev_kick_instance(evpn->binding, vx);
 	br_vlan = vlan;
 }
@@ -2531,14 +2528,10 @@ static void br_named_by_l3(void)
 	struct zebra_l3vni *zl3vni;
 
 	zl3vni = l3_new(301, vxlan_new("vx4", 301));
-	zebra_evpn_vl_vxl_deref(10, 100, vx->info);
-	zebra_evpn_vl_vxl_ref(10, 301, zl3vni->binding->vxlan_if->info);
 	row_told(access_port, "learned");
 	check_br("a host in a VLAN that has an L3 instance's name", "", "p1", "none");
 	row_told(access_port, "gone");
 	check_br("it ages there", "", "none", "none");
-	zebra_evpn_vl_vxl_deref(10, 301, zl3vni->binding->vxlan_if->info);
-	zebra_evpn_vl_vxl_ref(10, 100, vx->info);
 	zebra_l2_port_bridge_set(zl3vni->binding->vxlan_if->info, NULL);
 	l3_on_vxlan(zl3vni, NULL);
 }
@@ -2556,22 +2549,8 @@ void __wrap_hash_iterate(struct hash *hash, void (*fn)(struct hash_bucket *bucke
 	__real_hash_iterate(hash, fn, arg);
 }
 
-/* The bridge's table keeps the VNI that a VLAN had first: once that has left twice it names none */
-static void vlan_leaves_twice(vlanid_t vlan, struct zebra_if *first)
-{
-	zebra_evpn_vl_vxl_deref(vlan, 300, first);
-	zebra_evpn_vl_vxl_ref(vlan, 300, first);
-	zebra_evpn_vl_vxl_deref(vlan, 300, first);
-}
-
 static void br_second_vni(void)
 {
-	struct interface *first = vxlan_new("vx5", 300);
-
-	zebra_evpn_vl_vxl_deref(10, 100, vx->info);
-	zebra_evpn_vl_vxl_ref(10, 300, first->info);
-	zebra_evpn_vl_vxl_ref(10, 100, vx->info);
-	vlan_leaves_twice(10, first->info);
 	zfdb_dev_kick_instance(evpn->binding, vx);
 	walks = 0;
 	row_told(access_port, "learned");
@@ -2590,9 +2569,7 @@ static void br_second_vni(void)
 	row_told(access_port, "learned");
 	holds("nor one in a VLAN without an instance", !walks);
 	br_vlan = 10;
-	zebra_evpn_vl_vxl_ref(40, 300, first->info);
 	vni_has_vlan(40);
-	vlan_leaves_twice(40, first->info);
 	row_told(access_port, "learned");
 	check_br("a host in a VLAN that has an instance now", "", "p1", "none");
 	br_ends();
@@ -2600,7 +2577,6 @@ static void br_second_vni(void)
 	row_told(access_port, "learned");
 	check_br("a host in the VLAN it had before", "", "p1", "none");
 	br_ends();
-	zebra_l2_port_bridge_set(first->info, NULL);
 }
 
 /* The same as bgpd tells it: zebra keeps the route while it is refused */
@@ -3425,8 +3401,7 @@ static void bridge_rows(void)
 	port_in(p2);
 	port_in(bond);
 	br_filters(true);
-	zebra_evpn_vl_vxl_ref(10, 100, vx->info);
-	zebra_evpn_vxl_evpn_set(vx->info, evpn);
+	device_moved(vx);
 	zebra_evpn_vl_mbr_ref(10, zif);
 	br_hosts();
 	br_places();

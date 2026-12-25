@@ -77,16 +77,6 @@ extern void zebra_vxlan_if_vni_mcast_group_set(struct interface *ifp, vni_t vni_
 					       const struct in_addr *mcast_group, bool there);
 /* The device is up, told by every message about one that is */
 extern void zebra_vxlan_if_up(struct interface *ifp);
-/* The device of one VNI has another VLAN than old_vlan, written in its entry */
-extern void zebra_vxlan_if_vlan_changed(struct interface *ifp, vlanid_t old_vlan);
-/*
- * The reference of zif on the access VLAN of its VNI vnip, for the instances
- * of the VNI: one that no longer uses the VLAN gives it back, one that does
- * takes it. Each is told as often as it happens, the VLAN counts the device
- * once. vnip stays in the device's VNIs, which are the kernel's.
- */
-extern void zebra_vxlan_if_vlan_give(struct zebra_if *zif, struct zebra_vxlan_vni *vnip);
-extern void zebra_vxlan_if_vlan_take(struct zebra_if *zif, struct zebra_vxlan_vni *vnip);
 extern int zebra_vxlan_if_del(struct interface *ifp);
 extern int zebra_vxlan_if_vni_table_add_update(struct interface *ifp, struct hash *vni_table);
 extern int zebra_vxlan_if_add(struct interface *ifp);
@@ -131,11 +121,7 @@ extern void zebra_vxlan_vni_carriers_walk(vni_t vni, const struct interface *exc
 					  void (*func)(struct interface *ifp,
 						       struct zebra_vxlan_vni *vnip, void *arg),
 					  void *arg);
-/* The same for the VNIs that have the VLAN, on any bridge, the lowest VNI first */
-extern void zebra_vxlan_vlan_carriers_walk(vlanid_t vlan,
-					   int (*func)(struct zebra_if *zif,
-						       struct zebra_vxlan_vni *vnip, void *arg),
-					   void *arg);
+
 extern struct interface *zebra_vxlan_vni_device(vni_t vni, const struct interface *except);
 /* The same for all VNIs at once, by one walk over the devices, in the order of the VNIs (darr) */
 extern struct zevpn_l2_carrier *zebra_vxlan_carriers_all(void);

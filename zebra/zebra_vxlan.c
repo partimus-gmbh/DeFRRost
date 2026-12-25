@@ -4491,17 +4491,9 @@ stream_failure:
 }
 
 /* The rows of the neighbors on the SVI went when it was down, or with its MAC */
-void zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
+void zebra_vxlan_svi_up(struct interface *ifp)
 {
 	zneigh_svi_changed(ifp);
-	/* Link the SVI from the access VLAN */
-	zebra_evpn_acc_bd_svi_set(ifp->info, link_if->info, true);
-}
-
-void zebra_vxlan_svi_down(struct interface *ifp, struct interface *link_if)
-{
-	/* Unlink the SVI from the access VLAN */
-	zebra_evpn_acc_bd_svi_set(ifp->info, link_if->info, false);
 }
 
 /* The kernel drops the rows of an SVI that gets another VRF */
@@ -4961,8 +4953,10 @@ static void zevpn_replay_ipvrf(const struct zapi_evpn_name *name)
 {
 	struct zebra_l3vni *zl3vni = zl3vni_of_name(name);
 
-	if (zl3vni)
-		zevpn_l3_look(zl3vni, true);
+	if (zl3vni) {
+		zevpn_due_asked(zl3vni->binding);
+		zevpn_look_due();
+	}
 }
 
 /*

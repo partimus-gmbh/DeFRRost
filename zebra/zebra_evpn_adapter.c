@@ -20,9 +20,11 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_binding.h"
+#include "zebra/zebra_evpn_claim.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_l3.h"
+#include "zebra/zebra_evpn_look.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_own_wire.h"
 #include "zebra/zebra_evpn_req.h"
@@ -125,6 +127,7 @@ void zevpn_binding_end(const struct zevpn_binding **binding)
 		zevpn_moved_del(&moved, gone);
 	if (zevpn_dues_anywhere(gone))
 		zevpn_dues_del(&dues[gone->kind], gone);
+	zevpn_vlan_claim(gone, NULL);
 	XFREE(MTYPE_ZEVPN_BINDING, gone);
 	*binding = NULL;
 }
@@ -504,9 +507,18 @@ void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_devices 
 	b->bridge_incarnation = to->bridge ? zevpn_dev_live_incarnation(to->bridge->ifindex) : 0;
 	b->filters = to->filters;
 	b->vid = to->vlan;
+	b->has = to->has;
 	b->svi_if = to->svi;
 	b->mac_vlan_if = to->macvlan;
+	/* of a bridge that ends nobody claims anything any more */
+	if (!to->bridge)
+		zevpn_vlan_claim(b, NULL);
 	l2_settle(b);
+}
+
+bool zevpn_has_place(const struct zevpn_binding *binding)
+{
+	return binding->has;
 }
 
 void zevpn_source_settle(void)
@@ -596,6 +608,12 @@ void zevpn_due_all(bool asked)
 		b->asked |= asked;
 		zevpn_due(b);
 	}
+}
+
+void zevpn_due_asked(const struct zevpn_binding *binding)
+{
+	writable(binding)->asked = true;
+	zevpn_due(binding);
 }
 
 struct zevpn_if_facts zevpn_if_facts_of(ifindex_t ifindex)
@@ -688,30 +706,41 @@ void zevpn_message_applied(const struct zevpn_if_facts *before, const struct zev
 		touched(before, &now);
 }
 
-static void look_due_of(enum zevpn_inst_kind kind)
+static void claims_of(enum zevpn_inst_kind kind)
 {
-	struct zevpn_dues_head now = INIT_DLIST(now);
 	struct zevpn_binding *b;
-	bool asked;
 
-	/* no look makes or ends an instance. One that a look marks has the next turn */
-	zevpn_dues_swap_all(&dues[kind], &now);
-	while ((b = zevpn_dues_pop(&now))) {
-		asked = b->asked;
-		b->asked = false;
-		if (kind == ZEVPN_INST_L3)
-			zevpn_l3_look(b->inst.l3, asked);
-		else
-			zevpn_l2_look(b->inst.l2, asked);
-	}
+	frr_each (zevpn_dues, &dues[kind], b)
+		zevpn_vlan_claim(b, zevpn_claim_now(b));
 }
 
 void zevpn_look_due(void)
 {
+	struct zevpn_dues_head l2 = INIT_DLIST(l2), l3 = INIT_DLIST(l3);
+	struct zevpn_binding *b;
+	bool asked;
+
+	/* what an instance needs at zebra's end goes on without a round */
+	if (zebra_router_in_shutdown())
+		return;
+	claims_of(ZEVPN_INST_L3);
+	claims_of(ZEVPN_INST_L2);
+	zevpn_vlans_step();
+	/* those marked so far have their turn now */
 	event_cancel(&look_event);
-	/* a tenant's bridge domains find its L3VNI as it stands now */
-	look_due_of(ZEVPN_INST_L3);
-	look_due_of(ZEVPN_INST_L2);
+	zevpn_dues_swap_all(&dues[ZEVPN_INST_L3], &l3);
+	zevpn_dues_swap_all(&dues[ZEVPN_INST_L2], &l2);
+	/* no look makes or ends an instance. A tenant's bridge domains find its L3VNI as it is now */
+	while ((b = zevpn_dues_pop(&l3))) {
+		asked = b->asked;
+		b->asked = false;
+		zevpn_l3_look(b->inst.l3, asked);
+	}
+	while ((b = zevpn_dues_pop(&l2))) {
+		asked = b->asked;
+		b->asked = false;
+		zevpn_l2_look(b->inst.l2, asked);
+	}
 	zebra_evpn_es_base_settle();
 }
 
@@ -1081,6 +1110,7 @@ void zevpn_adapter_terminate(void)
 	struct zevpn_binding *binding;
 
 	event_cancel(&look_event);
+	zevpn_vlans_stop();
 	while ((binding = zevpn_bindings_pop(&bindings)))
 		XFREE(MTYPE_ZEVPN_BINDING, binding);
 
