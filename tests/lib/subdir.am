@@ -450,6 +450,7 @@ EXTRA_DIST += \
 	tests/lib/vrf_model_data/valid/ex09-option-c.json \
 	tests/lib/vrf_model_data/valid/ex10-shared-nested.json \
 	tests/lib/vrf_model_data/valid/rt2-irb-model-in-tenant.json \
+	tests/lib/vrf_model_data/valid/rt2-irb-model-receive-in-tenant.json \
 	tests/lib/vrf_model_data/valid/static-gateway-vrf.json \
 	tests/lib/vrf_model_data/valid/static-table-in-default.json \
 	tests/lib/vrf_model_data/valid/subnet-route-disabled-without-vrf.json \
@@ -472,6 +473,7 @@ EXTRA_DIST += \
 	tests/lib/vrf_model_data/invalid/l3vpn-domain-missing.json \
 	tests/lib/vrf_model_data/invalid/linux-vrf-default.json \
 	tests/lib/vrf_model_data/invalid/rt2-irb-model-in-plain.json \
+	tests/lib/vrf_model_data/invalid/rt2-irb-model-receive-in-plain.json \
 	tests/lib/vrf_model_data/invalid/static-gateway-vrf-missing.json \
 	tests/lib/vrf_model_data/invalid/static-table-in-other-vrf.json \
 	tests/lib/vrf_model_data/invalid/subnet-route-without-vrf.json \

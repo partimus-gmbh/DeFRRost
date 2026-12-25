@@ -28,9 +28,6 @@ import os
 import sys
 
 import pytest
-from scapy.all import rdpcap
-from scapy.layers.inet import ICMP, IP
-from scapy.layers.vxlan import VXLAN
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -38,45 +35,42 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.scapy_capture import start_capture, stop_capture
 from lib.topogen import get_topogen
-from lib.topolog import logger
 
 from irb_edge_common import (
     HOSTS,
-    LEAF_LO,
     LEAVES,
     ROOT,
-    add_svi,
     check_std,
     check_vteps,
     edit_ok,
     expect,
-    host_mac,
     host_ports,
     ping,
     start,
     std_dataplane,
     std_services,
     vip,
-    vni_map,
     ip_vrf,
+)
+from irb_symmetric_common import (
+    L3VNI,
+    PEER,
+    VxlanCapture,
+    check_host_route,
+    check_l3vni,
+    check_local_host,
+    check_vnis,
+    host_of,
+    l3vni_dataplane,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-L3VNI = 4000
-# the MAC of vlan4000, the Router's MAC
-SYS_MAC = {"leaf1": "02:be:ef:00:01:a0", "leaf2": "02:be:ef:00:02:a0"}
-PEER = {"leaf1": "leaf2", "leaf2": "leaf1"}
-
 
 def dataplane(leaf):
     std_dataplane(leaf)
-    vni_map(leaf, L3VNI)
-    leaf.cmd_raises("bridge vlan add vid %d dev bridge self" % L3VNI)
-    add_svi(leaf, L3VNI, SYS_MAC[leaf.name])
-    leaf.cmd_raises("bridge link set dev vxlan0 neigh_suppress on")
+    l3vni_dataplane(leaf)
     host_ports(leaf)
 
 
@@ -95,103 +89,6 @@ def _tgen():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     return tgen
-
-
-def host_of(leaf):
-    return next(h for h, v in HOSTS.items() if v["leaf"] == leaf)
-
-
-def check_l3vni(leaf):
-    "bgpd has L3VNI 4000 in the kernel, both L2VNIs linked to it."
-    out = leaf.vtysh_cmd("show bgp l2vpn evpn vni %d json" % L3VNI, isjson=True)
-    if out.get("inKernel") != "True" or sorted(out.get("l2Vnis", [])) != [100, 200]:
-        return "%s L3VNI %d: %s" % (leaf.name, L3VNI, out)
-    if out.get("rmac") != SYS_MAC[leaf.name]:
-        return "%s L3VNI %d Router's MAC: %s" % (leaf.name, L3VNI, out)
-    return None
-
-
-def check_local_host(leaf, host):
-    "zebra has host as a local entry of its VNI with its MAC."
-    h = HOSTS[host.name]
-    out = leaf.vtysh_cmd("show evpn arp-cache vni %d json" % h["vni"], isjson=True)
-    n = out.get(h["ip"])
-    if not n or n.get("type") != "local" or n.get("mac") != host_mac(host):
-        return "%s vni %d %s: %s" % (leaf.name, h["vni"], h["ip"], n)
-    return None
-
-
-def check_host_route(leaf, host):
-    """leaf has host's /32 in t10 from BGP, through the host's leaf over
-    vlan4000 (the L3VNI), and zebra has the remote host in the host's VNI
-    towards that leaf."""
-    h = HOSTS[host.name]
-    vtep = LEAF_LO[h["leaf"]]
-    prefix = h["ip"] + "/32"
-    out = leaf.vtysh_cmd("show ip route vrf t10 %s json" % prefix, isjson=True)
-    routes = [r for r in out.get(prefix, []) if r.get("selected")]
-    if not routes or routes[0].get("protocol") != "bgp":
-        return "%s: no selected BGP route %s in t10: %s" % (leaf.name, prefix, out)
-    hops = [(n.get("ip"), n.get("interfaceName")) for n in routes[0]["nexthops"]]
-    if hops != [(vtep, "vlan%d" % L3VNI)]:
-        return "%s: %s via %s, expected %s on vlan%d" % (
-            leaf.name,
-            prefix,
-            hops,
-            vtep,
-            L3VNI,
-        )
-    out = leaf.vtysh_cmd("show evpn arp-cache vni %d json" % h["vni"], isjson=True)
-    n = out.get(h["ip"])
-    if not n or n.get("type") != "remote" or n.get("remoteVtep") != vtep:
-        return "%s vni %d %s: %s, expected remote at %s" % (
-            leaf.name,
-            h["vni"],
-            h["ip"],
-            n,
-            vtep,
-        )
-    return None
-
-
-class VxlanCapture:
-    "ICMP inside VXLAN on a leaf's underlay port, from now until stop()."
-
-    count = 0
-
-    def __init__(self, leaf):
-        VxlanCapture.count += 1
-        self.node = leaf
-        self.path = os.path.join(
-            get_topogen().logdir, "vxlan-%s-%d.pcap" % (leaf.name, VxlanCapture.count)
-        )
-        self.proc = start_capture(
-            leaf, "%s-eth0" % leaf.name, self.path, "udp port 4789"
-        )
-
-    def stop(self):
-        "[(vni, icmp type, inner source, inner destination)] seen."
-        stop_capture(self.node, self.proc, self.path)
-        out = []
-        for p in rdpcap(self.path):
-            if p.haslayer(VXLAN) and p.haslayer(ICMP):
-                inner = p[VXLAN]
-                out.append((inner.vni, inner[ICMP].type, inner[IP].src, inner[IP].dst))
-        logger.info("%s: ICMP in VXLAN: %s", self.node.name, out)
-        return out
-
-
-def check_vnis(seen, src, dst, icmp_type, vni):
-    "Every packet src to dst of icmp_type in seen went in vni, at least one."
-    got = [s[0] for s in seen if s[1:] == (icmp_type, src, dst)]
-    assert got, "no ICMP type %d %s > %s inside VXLAN: %s" % (icmp_type, src, dst, seen)
-    assert set(got) == {vni}, "ICMP type %d %s > %s went in VNI %s, expected %d" % (
-        icmp_type,
-        src,
-        dst,
-        sorted(set(got)),
-        vni,
-    )
 
 
 #

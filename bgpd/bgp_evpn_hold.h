@@ -28,7 +28,8 @@
  *   (install_routes_for_vni());
  * - an IP-VRF (instance, its generation): the advertisement of all its
  *   type-5 sources (update_advertise_vrf_routes()), the install of its
- *   imports (install_routes_for_vrf());
+ *   imports (install_routes_for_vrf()), a change of its receive setting for
+ *   MAC/IP routes (bgp_evpn_vrf_rt2_receive_apply());
  * - the EVPN instance: the origination half of a router-id change
  *   (bgp_evpn_handle_router_id_update() with withdraw false), and a change
  *   of a flood mode, its own or a VNI's (bgp_evpn_flood_control_change():
@@ -60,7 +61,8 @@
  *    RDs and modes;
  * 3. per IP-VRF: all its type-5 sources advertised where recorded, then
  *    each recorded prefix derived again from its complete final source set
- *    (bgp_evpn_hold_type5_reconcile()), then its imports installed;
+ *    (bgp_evpn_hold_type5_reconcile()), then its MAC/IP routes moved to its
+ *    receive setting, then its imports installed;
  * 4. per L2VNI: its local routes regenerated, advertised under the RD, its
  *    imports installed.
  * IP-VRFs before L2VNIs (P4 of bgp_commit_hold.h): the IRB type-2 routes of an L2VNI
@@ -93,6 +95,15 @@ enum bgp_evpn_hold_act {
 	BGP_EVPN_HOLD_VRF_INSTALL = 1 << 5,
 	/* the EVPN instance: bgp_evpn_handle_router_id_update(bgp, false) */
 	BGP_EVPN_HOLD_ROUTER_ID = 1 << 6,
+	/*
+	 * an IP-VRF: bgp_evpn_vrf_rt2_receive_apply(), by the final value.
+	 * Stripping, it removes every copy of a MAC/IP route, which the full
+	 * install does not: that one refuses imports, and only of the routes it
+	 * would look at. Accepting, it imports MAC/IP routes alone, a part of
+	 * the full install. So a transaction that recorded both runs both, and
+	 * their order does not matter.
+	 */
+	BGP_EVPN_HOLD_VRF_RT2_RECEIVE = 1 << 7,
 };
 
 extern void bgp_evpn_hold_take(void);

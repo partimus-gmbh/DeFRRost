@@ -37,6 +37,12 @@ enum zsvc_rt2_send {
 	ZSVC_RT2_ASYMMETRIC_ONLY,
 };
 
+/* rt2-irb-model receive (typedef rt2-irb-receive) */
+enum zsvc_rt2_receive {
+	ZSVC_RT2_ACCEPT_SYMMETRIC,
+	ZSVC_RT2_STRIP_SYMMETRIC,
+};
+
 /* flooding (typedef flooding) */
 enum zsvc_flooding {
 	ZSVC_FLOOD_HEAD_END_REPLICATION,
@@ -51,6 +57,8 @@ enum zsvc_autort_format {
 
 /* auto-route-target (typedef auto-route-target) */
 enum zsvc_autort {
+	/* the leaf is not written: the effect of if-no-manual */
+	ZSVC_AUTORT_UNSET,
 	ZSVC_AUTORT_IF_NO_MANUAL,
 	ZSVC_AUTORT_ALWAYS,
 	ZSVC_AUTORT_NEVER,
@@ -94,6 +102,10 @@ extern const struct lyd_node *zsvc_domain_named(const struct lyd_node *node, con
  */
 extern enum zsvc_rt2_send zsvc_resolve_rt2_send(const struct lyd_node *tenant, const char *domain);
 
+/* rt2-irb-model receive, from the same levels as send: else accept-symmetric. */
+extern enum zsvc_rt2_receive zsvc_resolve_rt2_receive(const struct lyd_node *tenant,
+						      const char *domain);
+
 /* flooding of a BD: BD > domain/evpn > head-end-replication. */
 extern enum zsvc_flooding zsvc_resolve_flooding(const struct lyd_node *bd);
 
@@ -104,7 +116,7 @@ extern enum zsvc_flooding zsvc_resolve_flooding(const struct lyd_node *bd);
 extern enum zsvc_autort_format zsvc_resolve_autort_format(const struct lyd_node *entry,
 							  enum zsvc_rt_dir dir);
 
-/* auto-route-target of a BD or an IP-VRF (entry): its leaf > if-no-manual. */
+/* auto-route-target of a BD or an IP-VRF (entry): its leaf, or unset. */
 extern enum zsvc_autort zsvc_resolve_autort(const struct lyd_node *entry, enum zsvc_rt_dir dir);
 
 /* duplicate-address-detection of a domain, the whole set. */

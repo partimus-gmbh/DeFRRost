@@ -200,7 +200,8 @@ static void not_built(const char *name, const char *json, const char *xpath)
 
 /* The IP-VRF of t1 with every leaf it has. */
 #define BUILT_IPVRF                                                                                   \
-	"\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}},"                                \
+	"\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                                  \
+	"\"receive\":\"strip-symmetric\"}},"                                                          \
 	"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001,"                                      \
 	"\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":4001}},"                        \
 	"\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":4001}]}},"    \
@@ -211,7 +212,7 @@ static void not_built(const char *name, const char *json, const char *xpath)
 	"\"readvertise-evpn-routes\":\"enable\",\"originate-default-route\":\"disable\"}},"           \
 	"\"advertise-primary-ip\":{\"advertise\":\"enable\",\"address\":\"192.0.2.1\","               \
 	"\"mac\":\"02:00:00:00:00:01\"},"                                                             \
-	"\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"}}}]"
+	"\"rt2-irb-model\":{\"send\":\"prefer-symmetric\",\"receive\":\"accept-symmetric\"}}}]"
 
 /*
  * The built rows, each with a value: the node's evpn with node, the
@@ -233,9 +234,11 @@ static void not_built(const char *name, const char *json, const char *xpath)
 		 "}}]}]")
 /* Every row that is built, written with a value. */
 #define BUILT_TREE                                                                                \
-	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}",                      \
+	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                       \
+			"\"receive\":\"strip-symmetric\"}",                                       \
 			"\"underlay-vrf\":\"underlay\",",                                         \
-			"," BUILT_DOMAIN ",\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"},"    \
+			"," BUILT_DOMAIN ",\"rt2-irb-model\":{\"send\":\"prefer-symmetric\","     \
+			"\"receive\":\"accept-symmetric\"},"                                      \
 			"\"resolve-gateway-ip\":\"enable\"",                                      \
 			BUILT_IPVRF, "," BUILT_BD ",\"advertise-subnet-prefix-route\":\"enable\"")
 /* Every built row that zebra applies in every mode (none that a model bgpd's mode applies). */
@@ -461,8 +464,9 @@ static void not_built_rows(void)
 		not_built(name, not_built_cases[c].json, not_built_cases[c].xpath);
 	}
 
-	accepted("built: the default of the node's rt2-irb-model written itself",
-		 SVC("\"evpn\":{\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"}}"));
+	accepted("built: the defaults of the node's rt2-irb-model written themselves",
+		 SVC("\"evpn\":{\"rt2-irb-model\":{"
+		     "\"send\":\"prefer-symmetric\",\"receive\":\"accept-symmetric\"}}"));
 	accepted("built: the export route-map of each family beside the other leaves",
 		 IPVRF_RM1("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
 			   "\"advertise\":\"enable\",\"export-route-map\":\"rm1\"},"

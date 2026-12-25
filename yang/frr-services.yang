@@ -79,6 +79,11 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-21 {
+    description
+      "rt2-irb-model/receive: whether a tenant imports the MAC/IP routes
+       it receives as host routes.";
+  }
   revision 2026-12-19 {
     description
       "The tenants leave services: every routing table is an entry of
@@ -715,6 +720,34 @@ module frr-services {
        IP prefix routes (RT-5) are not affected.";
   }
 
+  typedef rt2-irb-receive {
+    type enumeration {
+      enum accept-symmetric {
+        description
+          "A received MAC/IP route with the tenant's route target is
+           imported into the tenant's IP-VRF as a host route, through
+           the L3VNI and the Router's MAC it carries (symmetric IRB).";
+      }
+      enum strip-symmetric {
+        description
+          "The tenant uses received MAC/IP routes as if they carried no
+           L3 attributes, as RFC 9135 section 5.2 asks of a PE that
+           supports asymmetric IRB only: its IP-VRF imports none of them
+           and has no host route from them. The hosts are reached
+           through their bridge domain, so every subnet of the tenant
+           needs its bridge domain with an IRB interface on this node,
+           or an IP prefix route that covers it.";
+      }
+    }
+    description
+      "Which IRB model this node follows with the MAC/IP routes (RT-2) it
+       receives. The received route itself is not changed: it is passed
+       on to peers as received, with its Label2, route targets and
+       Router's MAC extended community, and the bridge domain's use of it
+       is the same under both values. IP prefix routes (RT-5) are not
+       affected.";
+  }
+
   typedef flooding {
     type enumeration {
       enum head-end-replication {
@@ -862,18 +895,25 @@ module frr-services {
 
   grouping rt2-irb-model {
     description
-      "IRB model of originated MAC/IP routes at one level.";
+      "IRB model of originated and received MAC/IP routes at one level.";
     container rt2-irb-model {
       description
-        "IRB model of the MAC/IP routes this node originates. The value
-         comes from the most specific level that sets it: the tenant in
-         one domain (vrf/l3vpn/domain/evpn), the tenant
-         (vrf/l3vpn/evpn), the domain (domain/evpn), the node
-         (services/evpn).";
+        "IRB model of the MAC/IP routes this node originates and
+         receives. The value of each leaf comes from the most specific
+         level that sets it: the tenant in one domain
+         (vrf/l3vpn/domain/evpn), the tenant (vrf/l3vpn/evpn), the
+         domain (domain/evpn), the node (services/evpn).";
       leaf send {
         type rt2-irb-send;
         description
           "What sent MAC/IP routes carry.";
+      }
+      leaf receive {
+        type rt2-irb-receive;
+        description
+          "How the tenant uses received MAC/IP routes. The routes
+           themselves are not changed and are passed on to peers as
+           received.";
       }
     }
   }
@@ -941,6 +981,14 @@ module frr-services {
           description
             "What sent MAC/IP routes carry, where no domain or tenant
              sets it.";
+        }
+        leaf receive {
+          type rt2-irb-receive;
+          default "accept-symmetric";
+          description
+            "How a tenant uses received MAC/IP routes, where no domain or
+             tenant sets it. The routes themselves are not changed and
+             are passed on to peers as received.";
         }
       }
     }
@@ -2632,6 +2680,13 @@ module frr-services {
           "EVPN settings of the tenant for all its domains.";
         uses rt2-irb-model {
           refine "rt2-irb-model/send" {
+            must "../../../../frr-vrf:type = 'tenant'"
+               + " or ../../../../frr-vrf:type = 'shared'" {
+              error-message
+                "The l3vpn block is of a vrf of type tenant or shared.";
+            }
+          }
+          refine "rt2-irb-model/receive" {
             must "../../../../frr-vrf:type = 'tenant'"
                + " or ../../../../frr-vrf:type = 'shared'" {
               error-message

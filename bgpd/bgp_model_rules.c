@@ -4361,8 +4361,9 @@ static int evpn_primary_ip_validate(const struct lyd_node *evpn, char *errmsg, s
 /*
  * The IP-VRF rules of the l3vpn block of vrf (a vrf entry), each of its
  * nodes in turn:
- * - its evpn: rt2-irb-model/send written needs an l3vni in some domain
- *   entry of the block (the IRB model is one of the IP-VRF's routes);
+ * - its evpn: a leaf of rt2-irb-model written needs an l3vni in some
+ *   domain entry of the block (the IRB model is one of the IP-VRF's
+ *   routes);
  * - an IP-VRF (domain entry): every setting only bgpd applies needs the
  *   l3vni of the same entry (the IP-VRF exists only with it); with the
  *   l3vni, evpn_family_validate() per family, then
@@ -4371,6 +4372,7 @@ static int evpn_primary_ip_validate(const struct lyd_node *evpn, char *errmsg, s
 static int evpn_ipvrf_validate(const struct lyd_node *vrf, char *errmsg, size_t errmsg_len)
 {
 	static const char *const families[] = { "ipv4", "ipv6" };
+	static const char *const irb_model[] = { "rt2-irb-model/send", "rt2-irb-model/receive" };
 	const struct lyd_node *l3vpn = yang_dnode_get(vrf, "frr-services:l3vpn");
 	const struct lyd_node *sub, *evpn, *node;
 	size_t f;
@@ -4380,11 +4382,12 @@ static int evpn_ipvrf_validate(const struct lyd_node *vrf, char *errmsg, size_t 
 		return NB_OK;
 	LY_LIST_FOR (lyd_child(l3vpn), sub) {
 		if (is_named(sub, "evpn")) {
-			if (bgp_model_written_itself(sub, "rt2-irb-model/send") &&
-			    !tenant_declares_l3vni(vrf))
-				return evpn_refused_at(yang_dnode_get(sub, "rt2-irb-model/send"),
-						       BGP_MODEL_EVPN_RT2_NO_L3VNI, errmsg,
-						       errmsg_len);
+			for (f = 0; f < array_size(irb_model); f++)
+				if (bgp_model_written_itself(sub, irb_model[f]) &&
+				    !tenant_declares_l3vni(vrf))
+					return evpn_refused_at(yang_dnode_get(sub, irb_model[f]),
+							       BGP_MODEL_EVPN_RT2_NO_L3VNI, errmsg,
+							       errmsg_len);
 			continue;
 		}
 		if (!is_named(sub, "domain"))

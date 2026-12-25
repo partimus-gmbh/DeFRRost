@@ -2,15 +2,18 @@
 /*
  * The resolver of the EVPN service settings (zebra/zebra_services_resolve.c)
  * on trees of the real schema. Each chain with every level written and unset:
- * - rt2-irb-model send: l3vpn/domain/evpn > l3vpn/evpn > domain/evpn >
- *   services/evpn > prefer-symmetric. Each level written with a value over
- *   the other value written at every level below it; each level unset, the
- *   one below it deciding; a tenant without an IP-VRF in the domain;
+ * - rt2-irb-model, its leaves send and receive: l3vpn/domain/evpn >
+ *   l3vpn/evpn > domain/evpn > services/evpn > prefer-symmetric,
+ *   accept-symmetric. Each level written with a value over the other value
+ *   written at every level below it; each level unset, the one below it
+ *   deciding; a tenant without an IP-VRF in the domain; both leaves
+ *   written, each decided at another level;
  * - flooding of a bridge domain: BD > domain/evpn > head-end-replication;
  * - auto-route-target-format per direction of a bridge domain and of an
  *   IP-VRF: route-target/<dir> > domain/evpn > as-vni, the other direction's
  *   leaf not taken;
- * - auto-route-target per direction: the leaf > if-no-manual;
+ * - auto-route-target per direction: the leaf as written, an explicit
+ *   if-no-manual apart from unset;
  * - duplicate-address-detection as one set, multihoming, resolve-gateway-ip,
  *   mac-vrf-site-of-origin and advertise-subnet-prefix-route: each leaf
  *   written and unset.
@@ -148,7 +151,7 @@ static struct lyd_node *tree_of(const char *node, const char *domain, const char
 }
 
 /*
- * rt2-irb-model send.
+ * rt2-irb-model: the leaves send and receive, both through the same chain.
  */
 
 static const char *const rt2_levels[] = {
@@ -159,83 +162,151 @@ static const char *const rt2_levels[] = {
 };
 #define RT2_LEVELS array_size(rt2_levels)
 
-static const char *rt2_name(enum zsvc_rt2_send send)
+static const char *rt2_send(const struct lyd_node *tenant)
 {
-	return send == ZSVC_RT2_ASYMMETRIC_ONLY ? "asymmetric-only" : "prefer-symmetric";
+	return zsvc_resolve_rt2_send(tenant, "dc") == ZSVC_RT2_ASYMMETRIC_ONLY
+		       ? "asymmetric-only"
+		       : "prefer-symmetric";
 }
 
+static const char *rt2_receive(const struct lyd_node *tenant)
+{
+	return zsvc_resolve_rt2_receive(tenant, "dc") == ZSVC_RT2_STRIP_SYMMETRIC
+		       ? "strip-symmetric"
+		       : "accept-symmetric";
+}
+
+struct rt2_leaf {
+	const char *name;
+	/* its two values, the unset one last */
+	const char *values[2];
+	const char *(*resolved)(const struct lyd_node *tenant);
+};
+
+static const struct rt2_leaf rt2_leaves[] = {
+	{ "send", { "asymmetric-only", "prefer-symmetric" }, rt2_send },
+	{ "receive", { "strip-symmetric", "accept-symmetric" }, rt2_receive },
+};
+
 /*
- * The answer for the tree whose level i writes values[i] (NULL: unset),
- * levels as rt2_levels. with_ipvrf: t1 has its IP-VRF in dc.
+ * The tree whose level i writes send[i] and receive[i] (NULL: unset), levels
+ * as rt2_levels. with_ipvrf: t1 has its IP-VRF in dc.
  */
-static enum zsvc_rt2_send rt2_of(const char *const values[RT2_LEVELS], bool with_ipvrf, bool *ok)
+static struct lyd_node *rt2_tree(const char *const send[RT2_LEVELS],
+				 const char *const receive[RT2_LEVELS], bool with_ipvrf)
 {
 	char body[RT2_LEVELS][128], q[64];
 	const char *part[RT2_LEVELS];
-	struct lyd_node *tree;
-	enum zsvc_rt2_send send;
 	size_t i;
 
 	for (i = 0; i < RT2_LEVELS; i++) {
+		size_t at = 0;
+
 		part[i] = NULL;
-		if (!values[i])
+		if (!send[i] && !receive[i])
 			continue;
-		snprintfrr(body[i], sizeof(body[i]), "\"rt2-irb-model\":{\"send\":%s}",
-			   quoted(q, sizeof(q), values[i]));
+		at += snprintfrr(body[i], sizeof(body[i]), "\"rt2-irb-model\":{");
+		if (send[i])
+			at += snprintfrr(body[i] + at, sizeof(body[i]) - at, "\"send\":%s%s",
+					 quoted(q, sizeof(q), send[i]), receive[i] ? "," : "");
+		if (receive[i])
+			at += snprintfrr(body[i] + at, sizeof(body[i]) - at, "\"receive\":%s",
+					 quoted(q, sizeof(q), receive[i]));
+		snprintfrr(body[i] + at, sizeof(body[i]) - at, "}");
 		part[i] = body[i];
 	}
-	tree = tree_of(part[3], part[2], part[1], with_ipvrf ? (part[0] ? part[0] : "") : NULL,
+	return tree_of(part[3], part[2], part[1], with_ipvrf ? (part[0] ? part[0] : "") : NULL,
 		       NULL);
-	*ok = tree != NULL;
-	send = zsvc_resolve_rt2_send(node_at(tree, X_T1), "dc");
-	lyd_free_all(tree);
-	return send;
 }
 
-static void rt2_cases(void)
+/* Only one leaf written, as values says: it resolves to want. */
+static bool rt2_is(const struct rt2_leaf *leaf, const char *const values[RT2_LEVELS],
+		   bool with_ipvrf, const char *want)
 {
-	static const char *const values[] = { "asymmetric-only", "prefer-symmetric" };
+	static const char *const unset[RT2_LEVELS] = {};
+	bool sends = leaf->resolved == rt2_send;
+	struct lyd_node *tree = rt2_tree(sends ? values : unset, sends ? unset : values,
+					 with_ipvrf);
+	bool is = tree && !strcmp(leaf->resolved(node_at(tree, X_T1)), want);
+
+	lyd_free_all(tree);
+	return is;
+}
+
+static void rt2_leaf_cases(const struct rt2_leaf *leaf)
+{
+	const char *const *values = leaf->values;
 	const char *levels[RT2_LEVELS];
-	enum zsvc_rt2_send got;
 	char name[256];
 	size_t i, k, v;
-	bool ok;
 
 	/* level i writes a value, every level below it the other one */
 	for (i = 0; i < RT2_LEVELS; i++)
 		for (v = 0; v < 2; v++) {
 			for (k = 0; k < RT2_LEVELS; k++)
 				levels[k] = k < i ? NULL : k == i ? values[v] : values[!v];
-			got = rt2_of(levels, true, &ok);
 			snprintfrr(name, sizeof(name),
-				   "rt2-irb-model send: %s %s over the levels below",
+				   "rt2-irb-model %s: %s %s over the levels below", leaf->name,
 				   rt2_levels[i], values[v]);
-			check(name, ok && !strcmp(rt2_name(got), values[v]));
+			check(name, rt2_is(leaf, levels, true, values[v]));
 		}
 
 	/* level i unset: the level below it decides, over the one below that */
 	for (i = 0; i + 1 < RT2_LEVELS; i++) {
 		for (k = 0; k < RT2_LEVELS; k++)
 			levels[k] = k <= i ? NULL : k == i + 1 ? values[0] : values[1];
-		got = rt2_of(levels, true, &ok);
-		snprintfrr(name, sizeof(name), "rt2-irb-model send: %s unset, %s decides",
-			   rt2_levels[i], rt2_levels[i + 1]);
-		check(name, ok && got == ZSVC_RT2_ASYMMETRIC_ONLY);
+		snprintfrr(name, sizeof(name), "rt2-irb-model %s: %s unset, %s decides",
+			   leaf->name, rt2_levels[i], rt2_levels[i + 1]);
+		check(name, rt2_is(leaf, levels, true, values[0]));
 	}
 	for (k = 0; k < RT2_LEVELS; k++)
 		levels[k] = NULL;
-	got = rt2_of(levels, true, &ok);
-	check("rt2-irb-model send: every level unset, prefer-symmetric",
-	      ok && got == ZSVC_RT2_PREFER_SYMMETRIC);
+	snprintfrr(name, sizeof(name), "rt2-irb-model %s: every level unset, %s", leaf->name,
+		   values[1]);
+	check(name, rt2_is(leaf, levels, true, values[1]));
 
 	/* no IP-VRF entry: the tenant's level is the most specific one */
 	levels[0] = NULL;
 	levels[1] = values[0];
 	levels[2] = values[1];
 	levels[3] = values[1];
-	got = rt2_of(levels, false, &ok);
-	check("rt2-irb-model send: a tenant without an IP-VRF in the domain, l3vpn/evpn decides",
-	      ok && got == ZSVC_RT2_ASYMMETRIC_ONLY);
+	snprintfrr(name, sizeof(name),
+		   "rt2-irb-model %s: a tenant without an IP-VRF in the domain, l3vpn/evpn decides",
+		   leaf->name);
+	check(name, rt2_is(leaf, levels, false, values[0]));
+}
+
+/* Both leaves written, each decided at another level: neither reads the other. */
+static void rt2_apart(const char *name, const char *const send[RT2_LEVELS],
+		      const char *const receive[RT2_LEVELS], const char *want_send,
+		      const char *want_receive)
+{
+	struct lyd_node *tree = rt2_tree(send, receive, true);
+	const struct lyd_node *tenant = node_at(tree, X_T1);
+
+	check(name, tree && !strcmp(rt2_send(tenant), want_send) &&
+			    !strcmp(rt2_receive(tenant), want_receive));
+	lyd_free_all(tree);
+}
+
+static void rt2_cases(void)
+{
+	static const char *const send_below[RT2_LEVELS] = { NULL, NULL, "asymmetric-only",
+							    "prefer-symmetric" };
+	static const char *const receive_above[RT2_LEVELS] = { "accept-symmetric", NULL, NULL,
+							       "strip-symmetric" };
+	static const char *const send_above[RT2_LEVELS] = { "prefer-symmetric", NULL,
+							    "asymmetric-only", NULL };
+	static const char *const receive_below[RT2_LEVELS] = { NULL, "strip-symmetric",
+							       "accept-symmetric", NULL };
+
+	for (size_t i = 0; i < array_size(rt2_leaves); i++)
+		rt2_leaf_cases(&rt2_leaves[i]);
+
+	rt2_apart("rt2-irb-model: receive decided above send", send_below, receive_above,
+		  "asymmetric-only", "accept-symmetric");
+	rt2_apart("rt2-irb-model: send decided above receive", send_above, receive_below,
+		  "prefer-symmetric", "strip-symmetric");
 }
 
 /*
@@ -415,9 +486,15 @@ static void autort_cases(void)
 			      autort_of(dir, values[v].value, NULL, &ok) == values[v].want && ok);
 		}
 		snprintfrr(name, sizeof(name),
-			   "auto-route-target: %s unset, the other direction never, if-no-manual",
+			   "auto-route-target: %s unset, the other direction never", dir_name(dir));
+		check(name, autort_of(dir, NULL, "never", &ok) == ZSVC_AUTORT_UNSET && ok);
+		snprintfrr(name, sizeof(name),
+			   "auto-route-target: %s unset, the other direction if-no-manual",
 			   dir_name(dir));
-		check(name, autort_of(dir, NULL, "never", &ok) == ZSVC_AUTORT_IF_NO_MANUAL && ok);
+		check(name, autort_of(dir, NULL, "if-no-manual", &ok) == ZSVC_AUTORT_UNSET && ok);
+		snprintfrr(name, sizeof(name), "auto-route-target: %s unset, both unset",
+			   dir_name(dir));
+		check(name, autort_of(dir, NULL, NULL, &ok) == ZSVC_AUTORT_UNSET && ok);
 	}
 }
 

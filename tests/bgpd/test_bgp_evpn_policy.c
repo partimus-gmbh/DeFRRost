@@ -238,6 +238,12 @@ static void live(struct evpn_bd *vpn, bool on)
 #define RTS(import, export)                                                                       \
 	",\"route-target\":{\"import\":{\"as2\":[" import "]},\"export\":{\"as2\":[" export "]}}"
 #define RTS_IMPORT(list) ",\"route-target\":{\"import\":{\"as2\":[" list "]}}"
+#define AUTORT_ALONE(dir)                                                                         \
+	",\"route-target\":{\"" dir "\":{\"auto-route-target\":\"if-no-manual\"}}"
+#define AUTORT_RT(dir, list)                                                                      \
+	",\"route-target\":{\"" dir "\":{\"auto-route-target\":\"if-no-manual\",\"as2\":[" list   \
+	"]}}"
+#define RT_ONLY(dir, list) ",\"route-target\":{\"" dir "\":{\"as2\":[" list "]}}"
 #define FLOOD_OFF	 ",\"flooding\":\"disable\""
 #define PIP(ip, mac)	 ",\"advertise-primary-ip\":{\"address\":\"" ip "\",\"mac\":\"" mac "\"}"
 
@@ -339,6 +345,100 @@ static void vni_rt_cases(void)
 		    DUE([C_EXPORT] = 1));
 	vni_evpn = "";
 	tree_setup();
+	live(vni100, false);
+}
+
+/*
+ * What the auto route target of one direction comes from, for VNI 100 or
+ * RED's IP-VRF: the mode as stored and the effective set as text.
+ */
+struct autort_side {
+	const char *entry;
+	const char *dir;
+	const char **body;
+	const enum bgp_evpn_autort_cfgd *stored;
+	struct bgp_evpn_effective_fq_rt_slu_head *fq;
+	/* the import direction only */
+	struct bgp_evpn_effective_wildcard_rt_slu_head *wildcard;
+};
+
+static void autort_set_text(const struct autort_side *side, char *buf, size_t len)
+{
+	struct bgp_evpn_effective_wildcard_rt *wildcard_rt;
+	struct bgp_evpn_effective_fq_rt *fq_rt;
+	char one[ECOMMUNITY_STRLEN];
+
+	buf[0] = '\0';
+	frr_each (bgp_evpn_effective_fq_rt_slu, side->fq, fq_rt) {
+		bgp_evpn_format_fq_rt_ecom_val(one, sizeof(one), &fq_rt->ecom_val);
+		strlcat(buf, one, len);
+		strlcat(buf, " ", len);
+	}
+	if (!side->wildcard)
+		return;
+	frr_each (bgp_evpn_effective_wildcard_rt_slu, side->wildcard, wildcard_rt) {
+		bgp_evpn_format_wildcard_rt_local_admin(one, sizeof(one),
+							wildcard_rt->local_admin_nbo);
+		strlcat(buf, "*:", len);
+		strlcat(buf, one, len);
+		strlcat(buf, " ", len);
+	}
+}
+
+/*
+ * One commit that writes or removes if-no-manual: no stand-in runs, the
+ * mode is stored, the effective set is the one before it.
+ */
+static void autort_step(const struct autort_side *side, const char *body, const char *what,
+			enum bgp_evpn_autort_cfgd due)
+{
+	char call[128], before[256], after[256];
+
+	snprintfrr(call, sizeof(call), "auto-route-target %s of %s", side->dir, side->entry);
+	autort_set_text(side, before, sizeof(before));
+	*side->body = body;
+	commit_case(call, what, NONE);
+	probe_due("after it", "the mode stored", *side->stored, due);
+	autort_set_text(side, after, sizeof(after));
+	probe_due("after it", "another effective set", strcmp(before, after) != 0, false);
+	snprintfrr(before, sizeof(before), "%s, as stored", what);
+	probe_end_case(call, before);
+}
+
+/* An explicit if-no-manual is kept apart from unset and has unset's effect. */
+static void autort_cases(void)
+{
+	struct bgp_evpn_rt_config *vni_config = vni100->evi->rt_config;
+	struct bgp_evpn_rt_config *red_config = red->vrf_route_target_config;
+	const struct autort_side sides[] = {
+		{ "VNI 100", "import", &vni_evpn, &vni_config->autort_cfgd_import,
+		  &vni100->evi->effective_fq_import_rts,
+		  &vni100->evi->effective_wildcard_import_rts },
+		{ "VNI 100", "export", &vni_evpn, &vni_config->autort_cfgd_export,
+		  &vni100->evi->effective_fq_export_rts, NULL },
+		{ "RED", "import", &red_evpn, &red_config->autort_cfgd_import,
+		  &red->effective_fq_import_rts, &red->effective_wildcard_import_rts },
+		{ "RED", "export", &red_evpn, &red_config->autort_cfgd_export,
+		  &red->effective_fq_export_rts, NULL },
+	};
+
+	live(vni100, true);
+	for (size_t i = 0; i < array_size(sides); i++) {
+		const struct autort_side *side = &sides[i];
+		bool import = !strcmp(side->dir, "import");
+
+		autort_step(side, import ? AUTORT_ALONE("import") : AUTORT_ALONE("export"),
+			    "unset to if-no-manual", BGP_EVPN_AUTORT_ADD_IF_NO_MANUAL);
+		autort_step(side, "", "if-no-manual to unset", BGP_EVPN_AUTORT_NOT_CFGD);
+		/* a manual route target: the set that unset gives, without an auto one */
+		*side->body = import ? RT_ONLY("import", RT(6)) : RT_ONLY("export", RT(6));
+		tree_setup();
+		autort_step(side, import ? AUTORT_RT("import", RT(6)) : AUTORT_RT("export", RT(6)),
+			    "unset to if-no-manual beside a manual one",
+			    BGP_EVPN_AUTORT_ADD_IF_NO_MANUAL);
+		*side->body = "";
+		tree_setup();
+	}
 	live(vni100, false);
 }
 
@@ -564,6 +664,7 @@ int main(void)
 
 	vni_rd_cases();
 	vni_rt_cases();
+	autort_cases();
 	vni_flooding_cases();
 	vni_format_cases();
 	domain_cases();

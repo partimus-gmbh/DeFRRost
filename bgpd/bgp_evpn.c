@@ -3805,6 +3805,16 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 	struct ecommunity *ecom;
 	uint16_t es_flags;
 
+	/*
+	 * The one place where an IP-VRF that strips the symmetric attributes
+	 * refuses a MAC/IP route: every import comes through here, so no event
+	 * asks for the setting. The received path keeps its attributes and
+	 * labels, the bridge domain's copy does not depend on this.
+	 */
+	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE &&
+	    bgp_vrf->evpn_info->rt2_strip_symmetric)
+		return uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, parent_pi);
+
 	/* Never in the VRF, however the route got here. */
 	if (bgp_evpn_route_rmac_self_check(bgp_vrf, evp, parent_pi))
 		return uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, parent_pi);
@@ -4721,9 +4731,9 @@ int bgp_evpn_route_entry_install_if_vrf_match(struct bgp *bgp_vrf,
 
 /*
  * Install or uninstall mac-ip routes are appropriate for this
- * particular VRF.
+ * particular VRF. macip_only: the IP prefix routes stay out of it.
  */
-static int install_uninstall_routes_for_vrf(struct bgp *bgp_vrf, bool install)
+static int install_uninstall_routes_for_vrf(struct bgp *bgp_vrf, bool install, bool macip_only)
 {
 	struct bgp_rd_iter rd_it;
 	afi_t afi;
@@ -4754,7 +4764,7 @@ static int install_uninstall_routes_for_vrf(struct bgp *bgp_vrf, bool install)
 
 			/* if not mac-ip route skip this route */
 			if (!(evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE ||
-			      evp->prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE))
+			      (evp->prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE && !macip_only)))
 				continue;
 
 			/* if not a mac+ip route skip this route */
@@ -4995,7 +5005,7 @@ static int install_routes_for_vrf(struct bgp *bgp_vrf)
 	/* held, the release installs under the final RTs */
 	if (bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_INSTALL))
 		return 0;
-	return install_uninstall_routes_for_vrf(bgp_vrf, true);
+	return install_uninstall_routes_for_vrf(bgp_vrf, true, false);
 }
 
 void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
@@ -5023,7 +5033,61 @@ static int install_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 /* uninstall routes from l3vni vrf. */
 static int uninstall_routes_for_vrf(struct bgp *bgp_vrf)
 {
-	return install_uninstall_routes_for_vrf(bgp_vrf, false);
+	return install_uninstall_routes_for_vrf(bgp_vrf, false, false);
+}
+
+/* The MAC/IP route pi is a copy of, a path of a unicast table, NULL: of none. */
+static struct bgp_path_info *evpn_macip_copy_parent(const struct bgp_path_info *pi)
+{
+	struct bgp_path_info *parent;
+	const struct prefix_evpn *evp;
+
+	if (!pi->extra || !pi->extra->vrfleak ||
+	    pi->extra->vrfleak->link.kind != BGP_COPY_EVPN_IMPORT)
+		return NULL;
+	parent = pi->extra->vrfleak->parent;
+	evp = (const struct prefix_evpn *)bgp_dest_get_prefix(parent->net);
+	return evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE ? parent : NULL;
+}
+
+/*
+ * Every copy of a MAC/IP route out of the unicast tables of bgp_vrf. The
+ * copies that are there say what goes, never the routes: a route changes
+ * after its import, and one that no import would take as it is now (its host
+ * is on a local Ethernet segment) can have a copy of before.
+ */
+static void uninstall_macip_copies_in_vrf(struct bgp *bgp_vrf)
+{
+	static const afi_t afis[] = { AFI_IP, AFI_IP6 };
+	struct bgp_path_info *pi, *next, *parent;
+	const struct prefix_evpn *evp;
+	struct bgp_dest *dest;
+
+	for (size_t i = 0; i < array_size(afis); i++)
+		for (dest = bgp_table_top(bgp_vrf->rib[afis[i]][SAFI_UNICAST]); dest;
+		     dest = bgp_route_next(dest))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = next) {
+				/* bgp_process() moves pi to the front of dest's paths */
+				next = pi->next;
+				if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+					continue;
+				parent = evpn_macip_copy_parent(pi);
+				if (!parent)
+					continue;
+				evp = (const struct prefix_evpn *)bgp_dest_get_prefix(parent->net);
+				uninstall_evpn_route_entry_in_vrf(bgp_vrf, evp, parent);
+			}
+}
+
+void bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf)
+{
+	/* held, the release acts by the final value and under the final RTs */
+	if (bgp_evpn_hold_note(bgp_vrf, NULL, BGP_EVPN_HOLD_VRF_RT2_RECEIVE))
+		return;
+	if (bgp_vrf->evpn_info->rt2_strip_symmetric)
+		uninstall_macip_copies_in_vrf(bgp_vrf);
+	else if (bgp_vrf->l3vni)
+		install_uninstall_routes_for_vrf(bgp_vrf, true, true);
 }
 
 /*
@@ -7056,6 +7120,14 @@ void bgp_evpn_vrf_rt_policy_apply(struct bgp *bgp_vrf, struct bgp_evpn_rt_config
 		if (export_moves && is_l3vni_live(bgp_vrf))
 			bgp_evpn_handle_export_rt_change_for_vrf(bgp_vrf);
 	}
+}
+
+void bgp_evpn_vrf_rt2_strip_symmetric_set(struct bgp *bgp_vrf, bool strip)
+{
+	if (bgp_vrf->evpn_info->rt2_strip_symmetric == strip)
+		return;
+	bgp_vrf->evpn_info->rt2_strip_symmetric = strip;
+	bgp_evpn_vrf_rt2_receive_apply(bgp_vrf);
 }
 
 /*

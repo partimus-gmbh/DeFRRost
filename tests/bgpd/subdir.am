@@ -1402,6 +1402,7 @@ tests_bgpd_test_bgp_commit_hold_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_vni_advertise_global \
 	-Wl,--wrap=bgp_evpn_flood_control_change \
 	-Wl,--wrap=bgp_evpn_vrf_install_routes \
+	-Wl,--wrap=bgp_evpn_vrf_rt2_receive_apply \
 	-Wl,--wrap=bgp_evpn_handle_router_id_update \
 	-Wl,--wrap=evpn_bd_lookup \
 	-Wl,--wrap=bgp_evpn_export_type5_route \
@@ -1647,3 +1648,32 @@ nodist_tests_bgpd_test_bgp_model_evpn_zebra_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_zebra.py
+
+# the import of MAC/IP routes into an IP-VRF that strips or accepts them
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_rt2_receive
+endif
+tests_bgpd_test_bgp_evpn_rt2_receive_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_rt2_receive_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_rt2_receive_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_rt2_receive_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_mac_exist \
+	# end
+tests_bgpd_test_bgp_evpn_rt2_receive_SOURCES = \
+	tests/bgpd/test_bgp_evpn_rt2_receive.c \
+	tests/bgpd/test_bgp_evpn_rt2_receive.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_rt2_receive_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_rt2_receive.py

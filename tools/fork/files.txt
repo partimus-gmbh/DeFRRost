@@ -249,6 +249,8 @@ tests/bgpd/test_bgp_evpn_nexthop.c
 tests/bgpd/test_bgp_evpn_nlri_label.c
 tests/bgpd/test_bgp_evpn_policy.c
 tests/bgpd/test_bgp_evpn_policy.h
+tests/bgpd/test_bgp_evpn_rt2_receive.c
+tests/bgpd/test_bgp_evpn_rt2_receive.h
 tests/bgpd/test_bgp_evpn_type5_safi.c
 tests/bgpd/test_bgp_exact_match_tables.c
 tests/bgpd/test_bgp_gr_evpn_wait.c

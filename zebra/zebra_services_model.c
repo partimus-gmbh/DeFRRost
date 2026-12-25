@@ -619,6 +619,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "evpn/arp-nd-community/receive-immutable-flag", SVC_Z },
 	{ "evpn/arp-nd-community/anycast-override-flag", SVC_Z },
 	{ "evpn/rt2-irb-model/send", SVC_B },
+	{ "evpn/rt2-irb-model/receive", SVC_B },
 
 	/* a domain */
 	{ "domain", SVC_Z | SVC_B },
@@ -630,6 +631,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "domain/evpn/arp-nd-community/receive-immutable-flag", SVC_Z },
 	{ "domain/evpn/arp-nd-community/anycast-override-flag", SVC_Z },
 	{ "domain/evpn/rt2-irb-model/send", SVC_B },
+	{ "domain/evpn/rt2-irb-model/receive", SVC_B },
 	{ "domain/evpn/flooding", SVC_Z | SVC_B },
 	{ "domain/evpn/auto-route-target-format", SVC_B },
 	{ "domain/evpn/mac-vrf-site-of-origin", SVC_B, .below = true },
@@ -639,6 +641,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 
 	/* a tenant, and its IP-VRF in a domain */
 	{ "l3vpn/evpn/rt2-irb-model/send", SVC_B },
+	{ "l3vpn/evpn/rt2-irb-model/receive", SVC_B },
 	{ "l3vpn/domain", SVC_Z | SVC_B },
 	{ "l3vpn/domain/evpn/l3vni", SVC_Z | SVC_B },
 	{ "l3vpn/domain/evpn/rd", SVC_B, .below = true },
@@ -655,6 +658,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/originate-default-route", SVC_B },
 	{ "l3vpn/domain/evpn/advertise-primary-ip", SVC_B, .below = true },
 	{ "l3vpn/domain/evpn/rt2-irb-model/send", SVC_B },
+	{ "l3vpn/domain/evpn/rt2-irb-model/receive", SVC_B },
 
 	/* a bridge domain in a domain */
 	{ "vpls/domain", SVC_Z },

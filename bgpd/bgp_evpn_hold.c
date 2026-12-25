@@ -202,7 +202,10 @@ static void evpn_hold_rec_free(struct bgp_evpn_hold_rec *rec)
 	XFREE(MTYPE_TMP, rec);
 }
 
-/* 3. one IP-VRF: all its sources where recorded, the recorded prefixes, its imports */
+/*
+ * 3. one IP-VRF: all its sources where recorded, the recorded prefixes, its
+ * receive setting, its imports
+ */
 static void evpn_hold_release_vrf(struct bgp_evpn_hold_rec *rec)
 {
 	struct route_node *rn;
@@ -217,6 +220,8 @@ static void evpn_hold_release_vrf(struct bgp_evpn_hold_rec *rec)
 			if (rn->info)
 				bgp_evpn_hold_type5_reconcile(rec->bgp, afi, &rn->p);
 	}
+	if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VRF_RT2_RECEIVE))
+		bgp_evpn_vrf_rt2_receive_apply(rec->bgp);
 	if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VRF_INSTALL))
 		bgp_evpn_vrf_install_routes(rec->bgp);
 }
