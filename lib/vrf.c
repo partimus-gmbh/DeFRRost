@@ -206,6 +206,15 @@ struct vrf *vrf_get(vrf_id_t vrf_id, const char *name)
 	return vrf;
 }
 
+DEFINE_HOOK(vrf_number_ended, (struct vrf *vrf), (vrf));
+
+/* The one place where a VRF leaves the table by number. */
+static void vrf_number_end(struct vrf *vrf)
+{
+	if (RB_REMOVE_MEMBER(vrf_id_head, &vrfs_by_id, vrf))
+		hook_call(vrf_number_ended, vrf);
+}
+
 /* Update a VRF. If not found, create one.
  * Arg:
  *   name   - The name of the vrf.
@@ -242,7 +251,7 @@ struct vrf *vrf_update(vrf_id_t new_vrf_id, const char *name)
 		vrf_disable(vrf);
 
 
-		RB_REMOVE_MEMBER(vrf_id_head, &vrfs_by_id, vrf);
+		vrf_number_end(vrf);
 		vrf->vrf_id = new_vrf_id;
 		RB_INSERT(vrf_id_head, &vrfs_by_id, vrf);
 
@@ -270,7 +279,7 @@ void vrf_delete(struct vrf *vrf)
 		vrf_disable(vrf);
 
 	if (vrf->vrf_id != VRF_UNKNOWN) {
-		RB_REMOVE_MEMBER(vrf_id_head, &vrfs_by_id, vrf);
+		vrf_number_end(vrf);
 		vrf->vrf_id = VRF_UNKNOWN;
 	}
 

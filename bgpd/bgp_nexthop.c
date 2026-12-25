@@ -569,6 +569,34 @@ void bgp_connected_delete(struct bgp *bgp, struct connected *ifc)
 	bgp_dest_unlock_node(dest);
 }
 
+/*
+ * zebra took bgp's VRF: bgp is on no link and has no address of its own any
+ * more. The interfaces of the VRF may stay in it or go elsewhere, and zebra's
+ * messages on them name a VRF bgpd does not know, so none of them takes back
+ * what it added here. When the VRF is back zebra sends its interfaces again.
+ */
+void bgp_connected_drop(struct bgp *bgp)
+{
+	struct bgp_connected_ref *bc;
+	struct bgp_dest *dest;
+	afi_t afi;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		for (dest = bgp_table_top(bgp->connected_table[afi]); dest;
+		     dest = bgp_route_next(dest)) {
+			bc = bgp_dest_get_bgp_connected_ref_info(dest);
+			if (!bc)
+				continue;
+			XFREE(MTYPE_BGP_CONN, bc);
+			bgp_dest_set_bgp_connected_ref_info(dest, NULL);
+			/* the lock of bgp_connected_add(), the walk has its own */
+			bgp_dest_unlock_node(dest);
+		}
+	}
+
+	hash_clean(bgp->address_hash, bgp_address_hash_free);
+}
+
 static void bgp_connected_cleanup(struct route_table *table,
 				  struct route_node *rn)
 {

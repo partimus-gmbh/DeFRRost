@@ -189,6 +189,13 @@ struct route_entry {
 	/* Uptime. */
 	time_t uptime;
 
+	/*
+	 * Who gave zebra the entry: the session of the client that sent it
+	 * (struct zserv's generation), RIB_SESSION_KERNEL or
+	 * RIB_SESSION_ZEBRA, see rib_session_is_stale().
+	 */
+	uint32_t session;
+
 	struct re_opaque *opaque;
 };
 
@@ -373,11 +380,10 @@ extern void _route_entry_dump(const char *func, union prefixconstptr pp,
 
 void zebra_rib_route_entry_free(struct route_entry *re);
 
-struct route_entry *
-zebra_rib_route_entry_new(vrf_id_t vrf_id, int type, uint8_t instance,
-			  uint32_t flags, uint32_t nhe_id, uint32_t table_id,
-			  uint32_t metric, uint32_t mtu, uint8_t distance,
-			  route_tag_t tag);
+struct route_entry *zebra_rib_route_entry_new(vrf_id_t vrf_id, int type, uint16_t instance,
+					      uint32_t flags, uint32_t nhe_id, uint32_t table_id,
+					      uint32_t metric, uint32_t mtu, uint8_t distance,
+					      route_tag_t tag);
 
 #define ZEBRA_RIB_LOOKUP_ERROR -1
 #define ZEBRA_RIB_FOUND_EXACT 0
@@ -627,12 +633,53 @@ static inline struct nexthop_group *rib_get_fib_nhg(struct route_entry *re)
 	return &(re->nhe->nhg);
 }
 
-extern void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint8_t instance,
-				    time_t restart_time, time_t update_pending_time,
+/*
+ * Every session of a client has a number, a later one a higher one
+ * (zserv_client_identified(), 32 bits of hellos do not wrap), and a route
+ * entry holds the number of the session that sent it. The end of a session
+ * makes stale what that session sent and the ones before it: the cut of a
+ * client is the number of its last session that ended, and a sweep takes what
+ * is at or below the cut. So a session keeps its routes whatever it sends
+ * them before, the end of the session before it included.
+ *
+ * What the kernel tells is older than every session, at zebra's start and
+ * later. What zebra makes itself is never stale.
+ */
+#define RIB_SESSION_KERNEL 0
+#define RIB_SESSION_ZEBRA  UINT32_MAX
+
+/* the cut of a client none of whose sessions ended */
+#define RIB_CUT_NONE -1
+/* the cut of the start of zebra: what the kernel had */
+#define RIB_CUT_ZEBRA_START RIB_SESSION_KERNEL
+
+/* the cut of a client after its session ended too */
+static inline int64_t rib_cut_raise(int64_t cut, uint32_t session)
+{
+	return session > cut ? session : cut;
+}
+
+static inline bool rib_session_is_stale(uint32_t session, int64_t cut)
+{
+	return session <= cut;
+}
+
+/*
+ * The session of an entry in the place of another one: the kernel telling a
+ * route again does not take it from the session that sent it, and does not
+ * send it for one that did not.
+ */
+static inline uint32_t rib_session_in_place_of(uint32_t session, uint32_t replaced)
+{
+	return session == RIB_SESSION_KERNEL ? replaced : session;
+}
+
+extern void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
+				    int64_t stale_up_to, time_t update_pending_time,
 				    bool stale_client_cleanup);
 
-extern int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint8_t instance,
-			  time_t restart_time, time_t update_pending_time,
+extern int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
+			  int64_t stale_up_to, time_t update_pending_time,
 			  bool stale_client_cleanup);
 extern void rib_add_finished_startup(void);
 

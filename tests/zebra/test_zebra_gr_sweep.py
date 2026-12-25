@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestZebraGrSweep(frrtest.TestMultiOut):
+    program = "./test_zebra_gr_sweep"
+
+
+# the cases of test_zebra_gr_sweep.c, in the order it runs them
+CASES = [
+    "the numbers tell old from new in every order of two clients' events",
+    "nothing is stale for a client that never ended",
+    "the start of zebra makes stale what the kernel told alone",
+    "the kernel takes no route from a session, a session takes any",
+    "a client's cut never falls",
+    "a route sent in the second of the session's end and not again goes",
+    "a route the next session sent in the second of the end stays",
+    "a client that does not come back loses the route of its last second",
+    "a second end before the first sweep: the routes of both sessions go",
+    "a second end before the first sweep: what only the second session sent goes",
+    "a second end before the first sweep: what the third session sent stays",
+    "an instance's restart sweeps its own routes",
+    "an instance's restart keeps the routes of another one",
+    "the other instance's restart goes by its own end",
+    "the restart of an instance above 255 sweeps its routes",
+    "the end of an instance above 255 takes its routes",
+    "the end of an instance above 255 keeps those of another one",
+    "a route read at zebra's start and not sent goes when its client is complete",
+    "a route read at zebra's start and sent again stays",
+    "the start of zebra sweeps a route it read then",
+    "the start of zebra sweeps a route only the kernel named later",
+    "the start of zebra keeps a route zebra made",
+    "the kernel's word on a route takes the place of its entry",
+    "a route the kernel names again and nobody sent goes",
+    "a route the kernel names again stays its session's",
+    "a route the kernel names after its session's end is not sent again",
+    "the start of zebra leaves the kernel the route a client sent again",
+    "the start of zebra leaves the kernel the route it is about to get",
+    "the start of zebra deletes its old route below one that waits",
+    "the start of zebra deletes its old route below one the kernel refused",
+    "the start of zebra deletes its old route beside one of another protocol",
+    "in every order of two sessions a live one keeps its routes, an ended one loses them",
+    "in every order of two sessions another instance keeps its routes",
+    "a remote MAC read back from the kernel is there",
+    "a remote MAC read back from the kernel and not sent goes",
+    "a remote MAC sent after the start stays",
+]
+
+for case in CASES:
+    TestZebraGrSweep.okfail(case)

@@ -2305,6 +2305,7 @@ static void zread_route_add(ZAPI_HANDLER_ARGS)
 		vrf_id, api.type, api.instance, api.flags, api.nhgid,
 		api.tableid ? api.tableid : zvrf->table_id, api.metric, api.mtu,
 		api.distance, api.tag);
+	re->session = client->generation;
 
 	if (!CHECK_FLAG(api.message, ZAPI_MESSAGE_NHG)
 	    && (!CHECK_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP)

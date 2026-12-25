@@ -215,7 +215,9 @@ frr_northbound*
 /zebra/test_zebra_evpn_inst
 /zebra/test_zebra_evpn_req
 /zebra/test_zebra_client_session
+/zebra/test_zebra_gr_sweep
 /zebra/test_zebra_vrf_inventory
+/zebra/test_zebra_vrf_told
 /zebra/test_zebra_errors
 /zebra/test_zebra_nht_no_vrf
 /zebra/test_zebra_rnh_ask
