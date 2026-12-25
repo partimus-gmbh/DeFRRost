@@ -56,7 +56,8 @@ extern const struct frr_yang_module_info frr_services_info;
  * Gateway advertisement input for zebra_evpn_adv, see zebra_services.c.
  * zsvc_adv_begin() takes the device snapshot for a batch of
  * zsvc_adv_desired() calls (all: the batch covers every VNI, so the
- * waiting disagreements are collected anew), which hand the routes the IRB sets of the
+ * waiting disagreements are collected anew, commit: a commit asked for it,
+ * for the debug log), which hand the routes the IRB sets of the
  * bridge domain bound to vni want and the kernel confirms to cb, one per
  * address (mac_only: one per MAC, possibly twice). Returns false if no
  * single bridge domain with an IRB uses the VNI.
@@ -86,7 +87,7 @@ typedef void (*zsvc_adv_cb)(const struct zsvc_adv_entry *e, void *arg);
  */
 extern bool zsvc_vni_mac_ip_advertise(vni_t vni);
 
-extern void zsvc_adv_begin(bool all);
+extern void zsvc_adv_begin(bool all, bool commit);
 extern bool zsvc_adv_desired(vni_t vni, zsvc_adv_cb cb, void *arg);
 extern long zsvc_adv_warn_delay(void);
 

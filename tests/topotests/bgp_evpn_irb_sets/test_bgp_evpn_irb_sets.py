@@ -157,6 +157,12 @@ def setup_module(mod):
         if rname != "spine":
             config_dataplane(router)
         router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+    # no periodic GC of the neighbors the nodes learn, whatever else runs
+    # on the machine (topotest.neigh_gc_stale_time), and the kernel's
+    # default reachable time wherever it runs (topotest.neigh_reachable_time)
+    for gear in tgen.gears.values():
+        topotest.neigh_gc_stale_time(gear)
+        topotest.neigh_reachable_time(gear)
     tgen.start_router()
 
 
