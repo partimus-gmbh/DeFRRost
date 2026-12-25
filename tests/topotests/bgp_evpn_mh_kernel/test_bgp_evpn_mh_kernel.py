@@ -694,6 +694,34 @@ def test_qdisc_of_a_device(logdir):
     assert steps["shared"]["egress"] == [[-1, "0x8", 5]]
 
 
+def test_qdisc_that_is_gone(logdir):
+    """A device that had a qdisc at the ingress place answers a get with
+    success and no message, one that never had any with ENOENT."""
+    steps = {s["step"]: s for s in run(logdir, "gone", "gone", script="mhtc.py")}
+    want = {
+        "never": "ENOENT",
+        "clsact": 0,
+        "clsact_new_device": "ENOENT",
+        "ingress": 0,
+        "ingress_new_device": "ENOENT",
+    }
+    assert {n: st["gone_get"] for n, st in steps.items()} == want
+    for name, st in steps.items():
+        assert st["gone_get_answer"] == [], name
+        assert st["gone_get_no_echo"] == want[name], name
+        at_place = [q for q in st["gone_dump"]["own"] if q["parent"] == "0xfffffff1"]
+        assert (st["gone_dump"]["answer"], at_place) == ([0, False], []), name
+        # the delete is told to all, the get of what is gone to nobody
+        deleted = ["delq"] if name in ("clsact", "ingress") else []
+        heard = [e["event"] for e in st["heard_before"]]
+        assert [e for e in heard if e not in ("newc", "delc")] == deleted, name
+        assert st["heard_get"] == [], name
+        assert st["filters"] == [[], []], name
+        # and the place is free for an exclusive create
+        assert st["create"] == 0, name
+        assert [q["kind"] for q in st["then_get_answer"]] == ["clsact"], name
+
+
 def test_no_clsact_and_no_device(logdir):
     "A read finds nothing and says so without an error, a write is refused."
     qdisc, device = run(logdir, "missing", "missing", script="mhtc.py")

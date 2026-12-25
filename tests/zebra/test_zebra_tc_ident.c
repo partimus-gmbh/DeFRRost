@@ -570,14 +570,17 @@ static void answers_odd(void)
 	check("answers: the drop of one unicast MAC is a gateway drop, of a group MAC not", ok);
 }
 
-/* A filter of KIND with the actions, each skbedit, or gact when mask is 0. */
+/*
+ * A filter of KIND with the actions, each skbedit with a mark of its own, or
+ * gact with a jump when mask is 0.
+ */
 static struct nlmsghdr *actions(const char *kind, int act_type, const char *first,
 				const uint32_t *masks, int n)
 {
 	struct tcmsg *t = NLMSG_DATA(&buf.n);
 	struct rtattr *o, *l, *a, *p;
 	struct tc_skbedit s = { .action = TC_ACT_UNSPEC };
-	struct tc_gact g = { .action = TC_ACT_OK };
+	struct tc_gact g = { .action = TC_ACT_GOTO_CHAIN | 3 };
 
 	memset(&buf, 0, sizeof(buf));
 	buf.n.nlmsg_len = NLMSG_LENGTH(sizeof(*t));
@@ -598,7 +601,7 @@ static struct nlmsghdr *actions(const char *kind, int act_type, const char *firs
 		p = nl_attr_nest(&buf.n, sizeof(buf), TCA_ACT_OPTIONS);
 		if (masks[i]) {
 			nl_attr_put(&buf.n, sizeof(buf), TCA_SKBEDIT_PARMS, &s, sizeof(s));
-			nl_attr_put32(&buf.n, sizeof(buf), TCA_SKBEDIT_MARK, 0x81000000);
+			nl_attr_put32(&buf.n, sizeof(buf), TCA_SKBEDIT_MARK, 0x81000000 + i);
 			if (masks[i] != UINT32_MAX)
 				nl_attr_put32(&buf.n, sizeof(buf), TCA_SKBEDIT_MASK, masks[i]);
 		} else
@@ -623,6 +626,57 @@ static enum zebra_tc_marks marks_of(struct nlmsghdr *h)
 #define marks_told(kind, act, other, ...)                                                         \
 	marks_of(actions(kind, act, other, (const uint32_t[]){ __VA_ARGS__ },                     \
 			 array_size(((const uint32_t[]){ __VA_ARGS__ }))))
+
+/*
+ * What is told of a filter with several actions, the masks being those of
+ * actions(): one that zebra does not write, with this mark under this mask.
+ */
+static bool several_told(const char *first, const uint32_t *masks, int n,
+			 enum zebra_tc_marks marks, uint32_t mark, uint32_t mask)
+{
+	const struct zebra_tc_seen *s = seen_of(actions("flower", TCA_FLOWER_ACT, first, masks, n),
+						INGRESS);
+
+	return s && s->content.act == ZEBRA_TC_ACT_OTHER && !s->content.chain &&
+	       s->marks == marks && s->content.mark == mark && s->content.mark_mask == mask;
+}
+
+static void test_marks_several(void)
+{
+	static const struct {
+		const char *first;
+		uint32_t masks[3];
+		int n;
+		enum zebra_tc_marks marks;
+		uint32_t mark;
+		uint32_t mask;
+	} one[] = {
+		{ NULL, { 0xff000000, 0 }, 2, ZEBRA_TC_MARKS_BYTE, 0x81000000, 0xff000000 },
+		{ NULL, { 0, 0xff000000 }, 2, ZEBRA_TC_MARKS_BYTE, 0x81000001, 0xff000000 },
+		{ NULL, { 0, 0xffff, 0 }, 3, ZEBRA_TC_MARKS_NOT, 0x81000001, 0xffff },
+		{ NULL, { 0, 0 }, 2, ZEBRA_TC_MARKS_NOT, 0, 0 },
+	}, more[] = {
+		{ NULL, { 0xff000000, 0xffff }, 2, ZEBRA_TC_MARKS_UNREADABLE },
+		{ NULL, { 0xffff, 0xff000000 }, 2, ZEBRA_TC_MARKS_UNREADABLE },
+		{ NULL, { 0xff000000, 0xff000000 }, 2, ZEBRA_TC_MARKS_UNREADABLE },
+		{ NULL, { 0xff000000, 0, 0xffff }, 3, ZEBRA_TC_MARKS_UNREADABLE },
+		{ NULL, { 0xffff, 0xff0000, 0xff000000 }, 3, ZEBRA_TC_MARKS_UNREADABLE },
+		{ "connmark", { 0, 0xff000000 }, 2, ZEBRA_TC_MARKS_UNREADABLE },
+		{ "connmark", { 0, 0xffff }, 2, ZEBRA_TC_MARKS_UNREADABLE },
+		{ NULL, { 0xffff, 0xff0000 }, 2, ZEBRA_TC_MARKS_NOT },
+	};
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(one); i++)
+		ok &= several_told(one[i].first, one[i].masks, one[i].n, one[i].marks, one[i].mark,
+				   one[i].mask);
+	check("marks: the one action that writes the mark is told beside others", ok);
+
+	ok = true;
+	for (size_t i = 0; i < array_size(more); i++)
+		ok &= several_told(more[i].first, more[i].masks, more[i].n, more[i].marks, 0, 0);
+	check("marks: a mark that two actions write is told as that of neither", ok);
+}
 
 static void test_marks(void)
 {
@@ -770,6 +824,7 @@ int main(void)
 	answers_recorded();
 	answers_odd();
 	test_marks();
+	test_marks_several();
 	heads_and_others();
 	test_clients();
 	zebra_tc_look_fini(&look);

@@ -1261,19 +1261,18 @@ _Static_assert(TCA_ACT_MAX <= TC_LOOK_ACT_MAX && TCA_MAX <= TC_LOOK_MAX,
 	       "attributes nobody has looked at");
 
 /*
- * One action: what it does as far as zebra writes such a one, and what it
- * does to the mark. false: it cannot be read.
+ * One action: what it does as far as zebra writes such a one, into *c, which
+ * comes empty, and what it does to the mark. false: it cannot be read.
  */
-static bool tc_look_action(struct zebra_tc_seen *seen, const struct rtattr *rta,
-			   enum zebra_tc_marks *marks)
+static bool tc_look_action(struct zebra_tc_content *c, const struct rtattr *rta,
+			   enum zebra_tc_marks *marks, bool *unknown)
 {
 	/* the actions that leave the mark as it is, whatever they hold */
 	static const char *const quiet[] = { "gact", "mirred", "police", "vlan", "tunnel_key" };
-	struct zebra_tc_content *c = &seen->content;
 	struct rtattr *a[TC_LOOK_ACT_MAX + 1];
 
 	*marks = ZEBRA_TC_MARKS_UNREADABLE;
-	if (!tc_look_nested(a, TC_LOOK_ACT_MAX, rta, &seen->unknown) || !a[TCA_ACT_KIND] ||
+	if (!tc_look_nested(a, TC_LOOK_ACT_MAX, rta, unknown) || !a[TCA_ACT_KIND] ||
 	    !tc_look_str(a[TCA_ACT_KIND], NULL))
 		return false;
 	for (size_t i = 0; i < array_size(quiet); i++)
@@ -1286,7 +1285,7 @@ static bool tc_look_action(struct zebra_tc_seen *seen, const struct rtattr *rta,
 		struct rtattr *g[TCA_GACT_MAX + 1];
 		struct tc_gact parms;
 
-		if (!tc_look_nested(g, TCA_GACT_MAX, a[TCA_ACT_OPTIONS], &seen->unknown) ||
+		if (!tc_look_nested(g, TCA_GACT_MAX, a[TCA_ACT_OPTIONS], unknown) ||
 		    !g[TCA_GACT_PARMS] || RTA_PAYLOAD(g[TCA_GACT_PARMS]) < sizeof(parms))
 			return false;
 		memcpy(&parms, RTA_DATA(g[TCA_GACT_PARMS]), sizeof(parms));
@@ -1306,7 +1305,7 @@ static bool tc_look_action(struct zebra_tc_seen *seen, const struct rtattr *rta,
 		uint32_t mask = UINT32_MAX;
 		bool more = false;
 
-		if (!tc_look_nested(s, TCA_SKBEDIT_MAX, a[TCA_ACT_OPTIONS], &seen->unknown) ||
+		if (!tc_look_nested(s, TCA_SKBEDIT_MAX, a[TCA_ACT_OPTIONS], unknown) ||
 		    !s[TCA_SKBEDIT_PARMS] || RTA_PAYLOAD(s[TCA_SKBEDIT_PARMS]) < sizeof(parms))
 			return false;
 		memcpy(&parms, RTA_DATA(s[TCA_SKBEDIT_PARMS]), sizeof(parms));
@@ -1330,31 +1329,48 @@ static bool tc_look_action(struct zebra_tc_seen *seen, const struct rtattr *rta,
 }
 
 /*
- * The actions of a filter. Only a single one is what zebra writes, and of
- * two that write the mark nobody can say here what is left in it.
+ * The actions of a filter. Only a single one is what zebra writes. The mark is
+ * told if one action alone writes it: which of several run, and what they leave
+ * in it together, nobody can say here.
  */
 static void tc_look_actions(struct zebra_tc_seen *seen, const struct rtattr *rta)
 {
 	struct zebra_tc_content *c = &seen->content;
 	struct rtattr *acts[TCA_ACT_MAX_PRIO + 1];
-	unsigned int count = 0;
-	bool more = false, read;
+	unsigned int count = 0, writers = 0;
+	bool more = false;
 
 	seen->marks = ZEBRA_TC_MARKS_UNREADABLE;
 	if (!tc_look_nested(acts, TCA_ACT_MAX_PRIO, rta, &more) || more)
 		return;
 	seen->marks = ZEBRA_TC_MARKS_NOT;
 	for (int i = 0; i <= TCA_ACT_MAX_PRIO; i++) {
+		struct zebra_tc_content one = {};
 		enum zebra_tc_marks marks;
+		bool read;
 
 		if (!acts[i])
 			continue;
-		read = tc_look_action(seen, acts[i], &marks);
-		if (++count > 1 || !read)
+		read = tc_look_action(&one, acts[i], &marks, &seen->unknown);
+		if (++count == 1 && read) {
+			c->act = one.act;
+			c->chain = one.chain;
+		} else {
 			c->act = ZEBRA_TC_ACT_OTHER;
-		if (seen->marks == ZEBRA_TC_MARKS_NOT)
+			c->chain = 0;
+		}
+
+		if (marks == ZEBRA_TC_MARKS_NOT && !one.mark_mask)
+			continue;
+		if (++writers == 1) {
+			c->mark = one.mark;
+			c->mark_mask = one.mark_mask;
 			seen->marks = marks;
-		else if (marks != ZEBRA_TC_MARKS_NOT)
+			continue;
+		}
+		c->mark = 0;
+		c->mark_mask = 0;
+		if (seen->marks != ZEBRA_TC_MARKS_NOT || marks != ZEBRA_TC_MARKS_NOT)
 			seen->marks = ZEBRA_TC_MARKS_UNREADABLE;
 	}
 }
@@ -1635,7 +1651,9 @@ static int tc_own_talk(struct nlsock *nl, const struct zebra_dplane_info *dp_inf
 /*
  * What stands at the ingress place. The kernel's word that nothing does, or
  * that there is no such device, is an answer. The place comes as a message of
- * its own before the acknowledgement: that alone answers nothing.
+ * its own before the acknowledgement. That alone says that nothing stands there
+ * any more: a device that had a qdisc there keeps the place when it is deleted,
+ * and the kernel leaves an empty one out of what it tells.
  */
 static void tc_own_place(struct nlsock *nl, const struct zebra_dplane_info *dp_info,
 			 struct tc_look_read *r)
@@ -1654,7 +1672,7 @@ static void tc_own_place(struct nlsock *nl, const struct zebra_dplane_info *dp_i
 	else if (err)
 		look->error = -err;
 	else if (look->place == ZEBRA_TC_PLACE_UNKNOWN && !look->error)
-		look->error = ENODATA;
+		look->place = ZEBRA_TC_PLACE_NONE;
 	else {
 		/* the acknowledgement, so that it is not left on the socket */
 		rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
@@ -1717,6 +1735,9 @@ void kernel_tc_own(struct zebra_dplane_ctx *ctx)
 	/* no socket: the kernel is not asked */
 	if (!nl)
 		return;
+
+	/* a refused write is told to who asked: another may have come before it */
+	rd.errors_told = true;
 
 	switch (own->ask) {
 	case DPLANE_TC_OWN_LOOK:
