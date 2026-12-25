@@ -34,6 +34,7 @@ CASES = [
     "fault: a changed row is not told",
     "fault: a filter of somebody else is not told",
     "fault: a hook that cannot be read is written",
+    "fault: what this run has written waits for the start",
 ]
 
 for case in CASES:

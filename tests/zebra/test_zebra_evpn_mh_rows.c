@@ -11,7 +11,8 @@
  * What has to hold, whatever part of a pass's messages arrives and in any
  * order: a frame that has to stay stopped does not begin to pass. A word that
  * was said stays true. And when nothing changes any more the loop comes to
- * rest, with every frame where the wish has it. The put of a drop and the
+ * rest, with the rows of the wish and every frame where it has it, also before
+ * the start is over, but for what the run before has left. The put of a drop and the
  * delete of an accept never let a frame pass (this is checked first), so the
  * worst part of a pass is all that opens and nothing that closes.
  *
@@ -66,6 +67,7 @@ enum fault {
 	FAULT_CHANGED_IS_NONE,
 	FAULT_OTHERS_HIDDEN,
 	FAULT_UNREAD_IS_WRITTEN,
+	FAULT_ALL_IS_LEFT,
 };
 
 static enum fault fault;
@@ -334,11 +336,19 @@ struct world {
 	bool port_seen;
 	enum zevpn_rows_doubt doubt;
 	bool start_over;
+	/* the rows are those of the run before */
+	bool left;
 	enum peer peer;
 	/* a bit for each hook that cannot be read, IN and OUT */
 	uint8_t unread;
 	struct kernel k;
 };
+
+/* What the run before has left waits for the start. */
+static bool held(const struct world *w)
+{
+	return w->left && !w->start_over;
+}
 
 /* The frames that must not pass, and those that have to. The others: either. */
 static void wished(const struct world *w, uint32_t *shut, uint32_t *open)
@@ -348,7 +358,7 @@ static void wished(const struct world *w, uint32_t *shut, uint32_t *open)
 
 	*shut = *open = 0;
 	if (w->form == NO_SEGMENT) {
-		if (w->start_over)
+		if (!held(w))
 			*open = FRAMES;
 		else if ((w->k.rows | w->k.changed) & CHAIN0)
 			*shut = FRAMES;
@@ -459,6 +469,8 @@ struct pass {
 	uint32_t del;
 	uint8_t closed;
 	uint8_t open;
+	/* the rows the wish asks for, those of the path too */
+	uint32_t want;
 };
 
 static void facts_make(struct zevpn_rows_facts *f, struct zevpn_rows_dev *dev,
@@ -515,6 +527,7 @@ static void facts_make(struct zevpn_rows_facts *f, struct zevpn_rows_dev *dev,
 	f->vtep_count = 2;
 	f->segment = w->form != NO_SEGMENT;
 	f->start_over = w->start_over;
+	f->left = w->left || fault == FAULT_ALL_IS_LEFT;
 	f->closed = w->form == CLOSED;
 	f->forwards = w->forwards;
 	f->answers = vlans_of(w->answers);
@@ -576,8 +589,9 @@ static void pass_make(struct pass *pass, const struct world *w)
 	if (active && w->peer == PEER_INDEXED)
 		wanted |= BIT(INDEX_DROP) | BIT(PEER_MARKER);
 	pass->put |= wanted & ~there;
-	if (w->form != NO_SEGMENT || w->start_over)
+	if (w->form != NO_SEGMENT || !held(w))
 		pass->del |= w->k.changed & PATH;
+	pass->want = rows_of(plan.want) | wanted;
 	if (plan.path_goes)
 		pass->del |= w->k.rows & PATH & ~wanted;
 	if (w->unread & 2) {
@@ -606,11 +620,11 @@ static bool told;
 static bool broken(const struct world *w, const struct pass *pass, const char *what)
 {
 	if (fault == FAULT_NONE && !told)
-		printf("  %s: form %d answers %d evis %d forwards %d untagged %d pvid %d seen %d doubt %d over %d peer %d unread %d rows %#x changed %#x effect %d foreign %d %d %d: put %#x del %#x closed %d open %d\n",
+		printf("  %s: form %d answers %d evis %d forwards %d untagged %d pvid %d seen %d doubt %d over %d left %d peer %d unread %d rows %#x changed %#x effect %d foreign %d %d %d: put %#x del %#x closed %d open %d\n",
 		       what, w->form, w->answers, w->evis, w->forwards, w->untagged, w->pvid,
-		       w->port_seen, w->doubt, w->start_over, w->peer, w->unread, w->k.rows,
-		       w->k.changed, w->k.effect, w->k.foreign, w->k.behind, w->k.foreign_effect,
-		       pass->put, pass->del, pass->closed, pass->open);
+		       w->port_seen, w->doubt, w->start_over, w->left, w->peer, w->unread,
+		       w->k.rows, w->k.changed, w->k.effect, w->k.foreign, w->k.behind,
+		       w->k.foreign_effect, pass->put, pass->del, pass->closed, pass->open);
 	told = true;
 	return false;
 }
@@ -652,13 +666,12 @@ static bool messages_right(const struct world *w, const struct pass *pass, uint8
 	if ((w->unread & 1 && (pass->put | pass->del) & HOOK_IN) ||
 	    (w->unread & 2 && (pass->put | pass->del) & HOOK_OUT))
 		return broken(w, pass, "a message to a hook that cannot be read");
-	if (w->form == NO_SEGMENT && !w->start_over && there & CHAIN0 &&
-	    !(there & ~pass->del & CHAIN0))
+	if (w->form == NO_SEGMENT && held(w) && there & CHAIN0 && !(there & ~pass->del & CHAIN0))
 		return broken(w, pass, "the last trace goes");
 	if (w->form != NO_SEGMENT && in_doubt(w) && !as_one(w) &&
 	    (pass->put & ACCEPTS || dels || pass->closed || pass->open))
 		return broken(w, pass, "opens or speaks in doubt");
-	if (w->form == ALL_ACTIVE && !w->start_over && dels)
+	if (w->form == ALL_ACTIVE && held(w) && dels)
 		return broken(w, pass, "a drop of the run before goes in the start");
 
 	/* the worst: all that opens, and no more */
@@ -718,7 +731,7 @@ static bool comes_to_rest(struct world w)
 	wished(&w, &shut, &open);
 	passes = passing(&w.k, w.untagged);
 	/* no trace of a closed port: the start leaves all as it is */
-	if (w.form == NO_SEGMENT && !w.start_over)
+	if (w.form == NO_SEGMENT && held(&w))
 		w.k.changed &= shut ? ~PATH : 0;
 	if (w.k.changed || shut & passes)
 		return broken(&w, &pass, "at rest, and a frame passes that must not");
@@ -726,10 +739,12 @@ static bool comes_to_rest(struct world w)
 	    !(w.k.rows & (BIT(CHAIN_TAGGED) | BIT(CHAIN_ALL))))
 		return broken(&w, &pass, "at rest, and no drop where another node forwards");
 	/* in the start and in doubt some stay closed */
-	if ((in_doubt(&w) && !as_one(&w)) || !w.start_over)
+	if ((in_doubt(&w) && !as_one(&w) && w.form != NO_SEGMENT) || held(&w))
 		return true;
 	if (open & ~passes)
 		return broken(&w, &pass, "at rest, and a frame is stopped that must pass");
+	if (w.k.rows != pass.want)
+		return broken(&w, &pass, "at rest, and the rows are not those of the wish");
 	if (w.form != CLOSED)
 		return true;
 	for (int v = 0; v < VLANS; v++)
@@ -757,7 +772,7 @@ static bool next_facts(struct world *w, unsigned int *at)
 		w->pvid = i % 3, i /= 3;
 		w->doubt = i % 3, i /= 3;
 		w->port_seen = i % 2, i /= 2;
-		w->start_over = i % 2, i /= 2;
+		w->start_over = i % 3 == 0, w->left = i % 3 == 1, i /= 3;
 		w->forwards = i % 2, i /= 2;
 		w->peer = i % PEERS, i /= PEERS;
 		if (i)
@@ -769,9 +784,9 @@ static bool next_facts(struct world *w, unsigned int *at)
 			continue;
 		if (form == CLOSED && !w->start_over)
 			continue;
-		if (form == ALL_ACTIVE && (w->pvid || w->doubt == ZEVPN_ROWS_DOUBT_FAILED ||
-					   (!w->start_over && w->doubt != ZEVPN_ROWS_DOUBT_NONE) ||
-					   (!w->evis && w->answers)))
+		if (form == ALL_ACTIVE &&
+		    (w->pvid || w->doubt == ZEVPN_ROWS_DOUBT_FAILED ||
+		     (held(w) && w->doubt != ZEVPN_ROWS_DOUBT_NONE) || (!w->evis && w->answers)))
 			continue;
 		if (form == NO_SEGMENT && (w->answers || w->evis != 3 || w->port_seen ||
 					   w->doubt != ZEVPN_ROWS_DOUBT_ASKED))
@@ -1077,5 +1092,7 @@ int main(int argc, char **argv)
 		    foreign_filter);
 	check_fault("fault: a hook that cannot be read is written", FAULT_UNREAD_IS_WRITTEN,
 		    unread_hook);
+	check_fault("fault: what this run has written waits for the start", FAULT_ALL_IS_LEFT,
+		    all_active_every_state);
 	return failed;
 }

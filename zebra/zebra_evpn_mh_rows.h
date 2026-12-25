@@ -96,6 +96,11 @@ struct zevpn_rows_facts {
 	bool segment;
 	/* what an earlier run left is no more waited for */
 	bool start_over;
+	/*
+	 * Rows an earlier run left can stand at the port, and their wish may not
+	 * be known yet. Those this run has written wait for no start.
+	 */
+	bool left;
 	/* the form: each VLAN is closed both ways unless it is opened. Else all-active */
 	bool closed;
 	/* all-active: the answer for the segment as a whole is "forwarder" */
