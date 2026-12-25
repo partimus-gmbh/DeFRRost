@@ -910,6 +910,28 @@ static int svc_check_one_domain(const struct lyd_node *services, char *errmsg, s
 	return NB_OK;
 }
 
+/* Each endpoint of domain has an address of a VTEP, also one that nobody uses. */
+static int svc_check_endpoints(const struct lyd_node *domain, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *vxlan = yang_dnode_get(domain, "transport/vxlan"), *child, *leaf;
+	char xpath[XPATH_MAXLEN];
+	struct ipaddr ip;
+
+	LY_LIST_FOR (vxlan ? lyd_child(vxlan) : NULL, child) {
+		if (strcmp(child->schema->name, "endpoint"))
+			continue;
+		leaf = yang_dnode_get(child, "source-address");
+		yang_dnode_get_ip(&ip, leaf, NULL);
+		if (ipaddr_can_be_vtep(&ip))
+			continue;
+		yang_dnode_get_path(leaf, xpath, sizeof(xpath));
+		snprintfrr(errmsg, errmsg_len, "%s: %pIA cannot be the address of a VTEP", xpath,
+			   &ip);
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
 /*
  * One ESI is one segment of this node, and one interface has one segment.
  * The entries are compared as configured, whether their interface is there
@@ -948,6 +970,7 @@ static struct zevpn_inst_entry *svc_inventory_add(struct zevpn_inst_entry **inv,
 						  vni_t vni, const char *linux_vrf)
 {
 	struct zevpn_inst_entry *e = darr_append(*inv);
+	const struct lyd_node *endpoint;
 
 	memset(e, 0, sizeof(*e));
 	e->key.kind = kind;
@@ -955,6 +978,13 @@ static struct zevpn_inst_entry *svc_inventory_add(struct zevpn_inst_entry **inv,
 	strlcpy(e->key.entry, entry, sizeof(e->key.entry));
 	e->vni = vni;
 	strlcpy(e->linux_vrf, linux_vrf, sizeof(e->linux_vrf));
+	endpoint = zsvc_endpoint_of(dom);
+	if (endpoint) {
+		strlcpy(e->endpoint.name, yang_dnode_get_string(endpoint, "name"),
+			sizeof(e->endpoint.name));
+		yang_dnode_get_ip(&e->endpoint.source, endpoint, "source-address");
+		e->endpoint.udp_port = yang_dnode_get_uint16(endpoint, "udp-port");
+	}
 	return e;
 }
 
@@ -1011,6 +1041,9 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 	services = zsvc_services_of(tree);
 	if (services)
 		ret = svc_check_one_domain(services, errmsg, errmsg_len);
+	LY_LIST_FOR (ret == NB_OK ? svc_children(services) : NULL, dom)
+		if (!strcmp(dom->schema->name, "domain") && ret == NB_OK)
+			ret = svc_check_endpoints(dom, errmsg, errmsg_len);
 	if (ret == NB_OK)
 		ret = svc_check_segments(services, errmsg, errmsg_len);
 

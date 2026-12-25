@@ -79,6 +79,12 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-25 {
+    description
+      "endpoint: the VXLAN endpoints of a domain by name, each an
+       address and a UDP port, and the one that a bridge domain or a
+       tenant uses.";
+  }
   revision 2026-12-24 {
     description
       "ethernet-segment: the Ethernet segments of this node, each with
@@ -1078,6 +1084,45 @@ module frr-services {
               description
                 "Operational shutdown of the transport.";
             }
+            list endpoint {
+              key "name";
+              description
+                "The VXLAN endpoints of this node, by name. A bridge
+                 domain or a tenant that uses one serves only on a VXLAN
+                 device that has its address as local address and its
+                 port as destination port. On any other device it is
+                 down, and zebra shows the reason. An endpoint
+                 changes no device.
+
+                 The endpoint named 'default' is that of every bridge
+                 domain and every tenant that names none. While there is
+                 no such endpoint, those serve on whatever device they
+                 have.";
+              leaf name {
+                type frr-vrf:name-type;
+                description
+                  "Name of the endpoint.";
+              }
+              leaf source-address {
+                type inet:ip-address-no-zone;
+                mandatory true;
+                description
+                  "The local address of the VXLAN device. A device
+                   without a local address does not have it. Refused is
+                   an address that no VTEP can have: an unspecified, a
+                   loopback, a multicast or a link-local one, the
+                   limited broadcast address, and an IPv4-mapped IPv6
+                   address.";
+              }
+              leaf udp-port {
+                type inet:port-number {
+                  range "1..65535";
+                }
+                default "4789";
+                description
+                  "The UDP destination port of the VXLAN device.";
+              }
+            }
           }
         }
       }
@@ -1363,6 +1408,18 @@ module frr-services {
           }
           description
             "The domain.";
+        }
+
+        leaf endpoint {
+          type leafref {
+            path "/frr-svc:services/frr-svc:domain[frr-svc:name"
+               + " = current()/../frr-svc:name]/frr-svc:transport"
+               + "/frr-svc:vxlan/frr-svc:endpoint/frr-svc:name";
+          }
+          description
+            "The VXLAN endpoint of this bridge domain in the domain. Unset:
+             the endpoint named 'default' of the domain, or none if
+             there is no such endpoint.";
         }
 
         container evpn {
@@ -2999,6 +3056,22 @@ module frr-services {
           }
           description
             "The domain.";
+        }
+
+        leaf endpoint {
+          type leafref {
+            path "/frr-svc:services/frr-svc:domain[frr-svc:name"
+               + " = current()/../frr-svc:name]/frr-svc:transport"
+               + "/frr-svc:vxlan/frr-svc:endpoint/frr-svc:name";
+          }
+          must "../frr-svc:evpn/frr-svc:l3vni" {
+            error-message
+              "endpoint needs l3vni: without it the tenant has no tunnels.";
+          }
+          description
+            "The VXLAN endpoint of the tenant in the domain. Unset:
+             the endpoint named 'default' of the domain, or none if
+             there is no such endpoint.";
         }
 
         container evpn {

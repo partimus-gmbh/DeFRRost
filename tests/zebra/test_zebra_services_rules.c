@@ -1336,6 +1336,67 @@ static void inventory_cases(void)
 		     parsed_unvalidated(TREE(VRF_DFLT_ENTRY, DOM_ONLY "," VPLS_NO_VNI)), "");
 }
 
+/* "name address port", "none" */
+static void endpoint_text(const struct zevpn_inst_endpoint *ep, char *buf, size_t size)
+{
+	if (IS_IPADDR_NONE(&ep->source))
+		snprintfrr(buf, size, "none");
+	else
+		snprintfrr(buf, size, "%s %pIA %u", ep->name, &ep->source, ep->udp_port);
+}
+
+#define ENDPOINT_D ENDPOINT("default", SOURCE("192.0.2.11"))
+#define ENDPOINT_B ENDPOINT("b", SOURCE("2001:db8::1") ",\"udp-port\":8472")
+
+/*
+ * The endpoint of a bridge domain and of its tenant: with one named default
+ * or without, with one named b or without, each names b or none.
+ */
+static void inventory_endpoints(void)
+{
+	static const char *const lists[] = { "", ENDPOINT_D, ENDPOINT_B,
+					     ENDPOINT_D "," ENDPOINT_B };
+	unsigned int wrong = 0, n = 0;
+
+	for (unsigned int form = 0; form < 16; form++) {
+		const bool has_default = form & 1, has_b = form & 2;
+		const bool names[] = { form & 4, form & 8 };
+		struct zevpn_inst_entry *inv, *e;
+		struct lyd_node *tree;
+		char json[1024];
+
+		snprintfrr(json, sizeof(json), ENDPOINT_USERS("%s", L3VNI_4001, "%s", "%s"),
+			   names[1] ? NAMES("b") : "", lists[form % 4], names[0] ? NAMES("b") : "");
+		tree = parsed(json);
+		n++;
+		if ((names[0] || names[1]) && !has_b) {
+			wrong += tree != NULL;
+			lyd_free_all(tree);
+			continue;
+		}
+		inv = tree ? zsvc_inventory_build(tree) : NULL;
+		wrong += darr_len(inv) != 2;
+		darr_foreach_p (inv, e) {
+			const char *want = names[e->key.kind == ZEVPN_INST_L3]
+						   ? "b 2001:db8::1 8472"
+					   : has_default ? "default 192.0.2.11 4789"
+							 : "none";
+			char got[128];
+
+			endpoint_text(&e->endpoint, got, sizeof(got));
+			if (strmatch(got, want))
+				continue;
+			printf("form %u, VNI %u: got '%s' where '%s' was due\n", form, e->vni, got,
+			       want);
+			wrong++;
+		}
+		darr_free(inv);
+		lyd_free_all(tree);
+	}
+	printf("%u of %u forms wrong\n", wrong, n);
+	check("inventory: the endpoint of a bridge domain and of its tenant, every form", !wrong);
+}
+
 /*
  * zebra loads a bridge domain's IRB when the tree has the irb node (the
  * vpls finish): a tree with the defaults libyang adds has it only where
@@ -1407,6 +1468,7 @@ int main(int argc, char **argv)
 	mac_cases();
 	underlay_cases();
 	inventory_cases();
+	inventory_endpoints();
 	irb_presence_cases();
 	standby_cases();
 

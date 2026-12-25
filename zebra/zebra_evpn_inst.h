@@ -26,6 +26,7 @@
 #include <stdint.h>
 
 /* vni_t */
+#include "ipaddr.h"
 #include "vxlan.h"
 #include "zapi_evpn.h"
 
@@ -60,6 +61,15 @@ struct zevpn_inst_key {
 	char entry[ZEVPN_INST_NAMSIZ];
 };
 
+/* The VXLAN endpoint of an instance: what its device has to have for it to serve */
+struct zevpn_inst_endpoint {
+	char name[ZEVPN_INST_NAMSIZ];
+	/* IPADDR_NONE: the instance has no endpoint, any device will do */
+	struct ipaddr source;
+	/* in host order */
+	uint16_t udp_port;
+};
+
 /* An entry of the inventory, one declared instance. */
 struct zevpn_inst_entry {
 	struct zevpn_inst_key key;
@@ -72,6 +82,8 @@ struct zevpn_inst_entry {
 	/* settings (L2): remote VTEPs get no flooded frames, the subnets are announced */
 	bool flood_disable;
 	bool subnet;
+	/* a setting: its own, else the one named default, else none */
+	struct zevpn_inst_endpoint endpoint;
 	/* changes exactly when a fixed value changes or the key is new, 0 until numbered */
 	uint64_t incarnation;
 };

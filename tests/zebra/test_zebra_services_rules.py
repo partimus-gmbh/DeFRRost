@@ -143,6 +143,7 @@ CASES += [
     "inventory: RED's Linux VRF set to BLUE, the vpls and the vrf entry follow",
     "inventory: unvalidated, a vpls whose tenant has no vrf entry is skipped",
     "inventory: unvalidated, a vpls domain entry without its VNI is skipped",
+    "inventory: the endpoint of a bridge domain and of its tenant, every form",
     "irb: a bridge domain without irb has no irb node, defaults added",
     "irb: a bridge domain with irb has it",
     "standby-forwarding: the bridge domain's MACs are advertised by default",
