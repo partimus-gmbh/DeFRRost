@@ -170,6 +170,8 @@ struct bgp_nexthop_cache {
 	LIST_HEAD(nht_peer_list, peer) peers;
 	LIST_HEAD(path_list, bgp_path_info) paths;
 	unsigned int path_count;
+	/* those among them whose own prefix is the address: the import check asks for that */
+	unsigned int own_prefix_count;
 	struct bgp *bgp;
 
 	/*
@@ -178,6 +180,9 @@ struct bgp_nexthop_cache {
 	 */
 	struct bgp_nht_request *request;
 };
+
+/* Paths that are on no entry, linked as those of an entry are */
+LIST_HEAD(bgp_path_nht_list, bgp_path_info);
 
 extern int bgp_nexthop_cache_compare(const struct bgp_nexthop_cache *a,
 				     const struct bgp_nexthop_cache *b);

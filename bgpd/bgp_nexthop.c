@@ -1461,6 +1461,9 @@ void bgp_scan_init(struct bgp *bgp)
 {
 	afi_t afi;
 
+	LIST_INIT(&bgp->nht_by_neighbor);
+	LIST_INIT(&bgp->nht_by_check);
+
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		bgp_nexthop_cache_init(&bgp->nexthop_cache_table[afi]);
 		bgp_nexthop_cache_init(&bgp->import_check_table[afi]);
@@ -1479,6 +1482,8 @@ void bgp_scan_vty_init(void)
 void bgp_scan_finish(struct bgp *bgp)
 {
 	afi_t afi;
+
+	bgp_path_nht_lists_reset(bgp);
 
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		/* Only the current one needs to be reset. */

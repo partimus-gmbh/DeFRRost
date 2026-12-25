@@ -372,7 +372,11 @@ struct bgp_path_info {
 	/* Hash linkage for pi_hash in bgp_table */
 	struct bgp_pi_hash_item pi_hash_link;
 
-	/* For nexthop linked list */
+	/*
+	 * In the list of its next-hop entry, or without one in a list of an
+	 * instance (enum bgp_path_nht_by), or in none. Only path_nh_map() and
+	 * path_nh_list() write it.
+	 */
 	LIST_ENTRY(bgp_path_info) nh_thread;
 
 	/* Back pointer to the prefix node */

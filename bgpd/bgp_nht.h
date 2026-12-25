@@ -212,6 +212,15 @@ extern void bgp_nht_entry_release(struct bgp_nexthop_cache *bnc);
  */
 extern void path_nh_map(struct bgp_path_info *path,
 			struct bgp_nexthop_cache *bnc, bool make);
+
+/* The path is on no entry, but in list, NULL for in none. It holds none that is to be freed. */
+extern void path_nh_list(struct bgp_path_info *path, struct bgp_path_nht_list *list);
+
+/* The path is on an entry or in a list of an instance */
+extern bool bgp_path_nht_listed(const struct bgp_path_info *path);
+
+/* The lists of the instance end, whatever is still in them */
+extern void bgp_path_nht_lists_reset(struct bgp *bgp);
 /*
  * When we actually have the connection to
  * the zebra daemon, we need to reregister

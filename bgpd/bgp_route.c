@@ -587,7 +587,7 @@ void bgp_path_info_free_with_caller(const char *name,
 	bgp_path_info_attr_release(path);
 
 	/* it let go when it left its table */
-	assert(!path->nexthop);
+	assert(!path->nexthop && !bgp_path_nht_listed(path));
 	bgp_path_info_extra_free(&path->extra);
 	if (path->net)
 		bgp_addpath_free_info_data(&path->tx_addpath, &path->net->tx_addpath);

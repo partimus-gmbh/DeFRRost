@@ -978,6 +978,14 @@ struct bgp {
 	/* Tree for import-check */
 	struct bgp_nexthop_cache_head import_check_table[AFI_MAX];
 
+	/*
+	 * The paths that ask for no entry because of the link or the
+	 * capability of their neighbor in this instance, and because of the
+	 * import check of this instance (enum bgp_path_nht_by).
+	 */
+	struct bgp_path_nht_list nht_by_neighbor;
+	struct bgp_path_nht_list nht_by_check;
+
 	struct bgp_table *connected_table[AFI_MAX];
 
 	struct hash *address_hash;

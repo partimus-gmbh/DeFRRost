@@ -447,12 +447,10 @@ void bgp_unlink_nexthop(struct bgp_path_info *path)
 	bgp_mplsvpn_path_nh_label_unlink(path);
 	bgp_mplsvpn_path_nh_label_bind_unlink(path);
 
-	if (!bnc)
-		return;
-
 	path_nh_map(path, NULL, false);
 
-	bgp_unlink_nexthop_check(bnc);
+	if (bnc)
+		bgp_unlink_nexthop_check(bnc);
 }
 
 /* What is known of the next hop of an entry, for a neighbor that holds it */
@@ -717,6 +715,20 @@ static ifindex_t bgp_nht_peer_link(const struct peer *peer, const struct in6_add
 }
 
 /*
+ * The link of the session, on which hop is, is gone or not known. Such a next
+ * hop leads nowhere, and is not asked for: without a link zebra resolves
+ * fe80::/64 over any interface. A view knows no links.
+ */
+static bool bgp_nht_peer_link_gone(const struct peer *peer, const struct in6_addr *hop)
+{
+	const union sockunion *su = &peer->connection->su;
+
+	return su->sa.sa_family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(hop) &&
+	       !IPV6_ADDR_SAME(&su->sin6.sin6_addr, hop) && !peer->nexthop.ifindex &&
+	       peer->bgp->inst_type != BGP_INSTANCE_TYPE_VIEW;
+}
+
+/*
  * The neighbor is a reflector client in the family it uses for afi and safi.
  * A route whose prefix is its own next hop would loop here, but one of a client
  * is reflected all the same: it has to be selected for that.
@@ -880,8 +892,10 @@ static void bgp_path_nht_look(struct bgp_path_info *pi, struct bgp_path_nht_fact
 			return;
 		}
 	}
-	if (key->afi == AFI_IP6)
+	if (key->afi == AFI_IP6) {
 		key->ifindex = bgp_nht_peer_link(sender, &key->p.u.prefix6);
+		facts->no_link = bgp_nht_peer_link_gone(sender, &key->p.u.prefix6);
+	}
 }
 
 struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
@@ -948,6 +962,11 @@ struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
 			break;
 		}
 	}
+	if (!bnc)
+		path_nh_list(pi, want.by == BGP_PNHT_BY_NEIGHBOR ? &key.bgp->nht_by_neighbor
+				 : want.by == BGP_PNHT_BY_CHECK
+					 ? &bgp_dest_table(pi->net)->bgp->nht_by_check
+					 : NULL);
 
 	result = (struct bgp_path_nht_result){ .says = want.says,
 					       .valid = want.valid,
@@ -1933,6 +1952,18 @@ static void bgp_path_nht_publish(struct bgp_path_info *path, bool valid)
 	hook_call(bgp_nht_path_update, table->bgp, path, valid);
 }
 
+bool bgp_path_nht_listed(const struct bgp_path_info *path)
+{
+	return path->nh_thread.le_prev != NULL;
+}
+
+/* The address of the entry is the prefix of path itself */
+static bool bgp_path_is_own_next_hop(const struct bgp_path_info *path,
+				     const struct bgp_nexthop_cache *bnc)
+{
+	return path->net && prefix_same(bgp_dest_get_prefix(path->net), &bnc->prefix);
+}
+
 /**
  * evaluate_paths - Evaluate the paths/nets associated with a nexthop.
  * ARGUMENTS:
@@ -2127,15 +2158,39 @@ void path_nh_map(struct bgp_path_info *path, struct bgp_nexthop_cache *bnc,
 		 bool make)
 {
 	if (path->nexthop) {
-		LIST_REMOVE(path, nh_thread);
 		path->nexthop->path_count--;
+		if (bgp_path_is_own_next_hop(path, path->nexthop))
+			path->nexthop->own_prefix_count--;
 		path->nexthop = NULL;
+	}
+	if (bgp_path_nht_listed(path)) {
+		LIST_REMOVE(path, nh_thread);
+		path->nh_thread.le_prev = NULL;
 	}
 	if (make) {
 		LIST_INSERT_HEAD(&(bnc->paths), path, nh_thread);
 		path->nexthop = bnc;
 		path->nexthop->path_count++;
+		if (bgp_path_is_own_next_hop(path, bnc))
+			bnc->own_prefix_count++;
 	}
+}
+
+void path_nh_list(struct bgp_path_info *path, struct bgp_path_nht_list *list)
+{
+	path_nh_map(path, NULL, false);
+	if (list)
+		LIST_INSERT_HEAD(list, path, nh_thread);
+}
+
+void bgp_path_nht_lists_reset(struct bgp *bgp)
+{
+	struct bgp_path_info *path;
+
+	while ((path = LIST_FIRST(&bgp->nht_by_neighbor)))
+		path_nh_list(path, NULL);
+	while ((path = LIST_FIRST(&bgp->nht_by_check)))
+		path_nh_list(path, NULL);
 }
 
 /*
