@@ -4229,6 +4229,9 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 		} else {
 			attr.nexthop = bre->gw_ip.ipaddr_v4;
 			bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+			/* the VTEP can be an IPv6 address, the gateway is none then */
+			memset(&attr.mp_nexthop_global, 0, sizeof(attr.mp_nexthop_global));
+			attr.mp_nexthop_len = 0;
 		}
 	} else {
 		if (afi == AFI_IP) {

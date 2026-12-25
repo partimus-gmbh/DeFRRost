@@ -1383,6 +1383,28 @@ static void bgp_zebra_gateway_source(const struct bgp *bgp, const struct prefix 
 		SET_FLAG(api->flags, ZEBRA_FLAG_GATEWAY_SOURCE);
 }
 
+/*
+ * The next hop of a path through a gateway: this address in the tenant, which
+ * zebra resolves, and nothing else of the path. True: api_nh has it.
+ */
+static bool bgp_zebra_gateway_hop(const struct bgp *bgp, const struct bgp_path_info *pi,
+				  struct zapi_nexthop *api_nh)
+{
+	const struct ipaddr *gateway = bgp_path_evpn_gateway(pi);
+
+	if (!gateway)
+		return false;
+	api_nh->vrf_id = bgp->vrf_id;
+	if (IS_IPADDR_V6(gateway)) {
+		api_nh->type = NEXTHOP_TYPE_IPV6;
+		api_nh->gate.ipv6 = gateway->ipaddr_v6;
+	} else {
+		api_nh->type = NEXTHOP_TYPE_IPV4;
+		api_nh->gate.ipv4 = gateway->ipaddr_v4;
+	}
+	return true;
+}
+
 static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const struct prefix *p,
 					     struct bgp *bgp, struct zapi_route *api,
 					     unsigned int *valid_nh_count, afi_t afi, safi_t safi,
@@ -1447,6 +1469,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		uint64_t nh_weight;
 		bool is_evpn;
 		bool forwards_by_evpn;
+		bool gateway;
 
 		if (*valid_nh_count >= multipath_num)
 			break;
@@ -1480,8 +1503,13 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 		zapi_nexthop_init(api_nh);
 
-		/* the color of this path, which steers it, not the best path's */
-		api_nh->srte_color = bgp_path_info_get_srte_color(mpinfo);
+		gateway = bgp_zebra_gateway_hop(bgp, mpinfo, api_nh);
+		/*
+		 * the color of this path, which steers it, not the best path's.
+		 * A policy goes to an endpoint of the underlay, no gateway is one
+		 */
+		if (!gateway)
+			api_nh->srte_color = bgp_path_info_get_srte_color(mpinfo);
 
 		if (bgp_debug_zebra(&api->prefix)) {
 			if (BGP_PATH_INFO_NUM_LABELS(mpinfo)) {
@@ -1526,7 +1554,12 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		/* the path's own forwarding, not the one of its origin */
 		forwards_by_evpn = bgp_path_forwards_by_evpn(mpinfo);
 
-		if (nh_family == AF_INET) {
+		if (gateway) {
+			nh_updated = true;
+			/* it is a host, on no link that a single hop could ask for */
+			if (allow_recursion)
+				*allow_recursion = true;
+		} else if (nh_family == AF_INET) {
 			nh_updated = update_ipv4nh_for_route_install(nh_othervrf, bgp_orig,
 								     &mpinfo_cp->attr->nexthop,
 								     mpinfo_cp->attr,
@@ -1614,7 +1647,7 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 		if (((srv6_l3service && !sid_zero_ipv6(&srv6_l3service->sid)) ||
 		     (vpn_tmp && !sid_zero_ipv6(&vpn_tmp->sid))) &&
-		    !is_evpn) {
+		    !is_evpn && !gateway) {
 			struct in6_addr *sid_tmp = srv6_l3service ? (&srv6_l3service->sid)
 								  : (&vpn_tmp->sid);
 
