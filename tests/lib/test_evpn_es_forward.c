@@ -61,14 +61,18 @@ static bool is_single(enum member_state state)
 
 /* Their order is not that of their numbers. */
 static struct ipaddr addresses[REPORTERS];
+/* No node says anything about an EVI: the way of a host is its reporter alone. */
+static struct evpn_es_way ways[REPORTERS];
 
 static void addresses_make(void)
 {
 	static const char *const texts[REPORTERS] = { "192.0.2.9", "2001:db8::2", "192.0.2.3",
 						      "2001:db8::1", "::ffff:192.0.2.9" };
 
-	for (size_t i = 0; i < REPORTERS; i++)
+	for (size_t i = 0; i < REPORTERS; i++) {
 		assert(!str2ipaddr(texts[i], &addresses[i]));
+		ways[i] = evpn_es_way(&addresses[i], NULL);
+	}
 }
 
 /* The table. */
@@ -80,8 +84,8 @@ static const enum evpn_es_answer answers[2][2][3] = {
 		{ EVPN_ES_TO_ALL, EVPN_ES_TO_ALL, EVPN_ES_TO_ALL },
 	},
 	[EVPN_ES_SINGLE_ACTIVE] = {
-		{ EVPN_ES_TO_NONE, EVPN_ES_TO_BACKUP, EVPN_ES_TO_NONE },
-		{ EVPN_ES_TO_REPORTER, EVPN_ES_TO_REPORTER, EVPN_ES_TO_REPORTER },
+		{ EVPN_ES_TO_NONE, EVPN_ES_TO_ONLY_OTHER, EVPN_ES_TO_NONE },
+		{ EVPN_ES_TO_FIRST, EVPN_ES_TO_FIRST, EVPN_ES_TO_FIRST },
 	},
 };
 
@@ -101,7 +105,7 @@ static enum evpn_es_answer due(const enum member_state *members, int reporter, i
 		}
 	}
 	answer = answers[single][active][MIN(others, 2U)];
-	*to = answer == EVPN_ES_TO_REPORTER ? reporter : answer == EVPN_ES_TO_BACKUP ? other : -1;
+	*to = answer == EVPN_ES_TO_FIRST ? reporter : answer == EVPN_ES_TO_ONLY_OTHER ? other : -1;
 	return answer;
 }
 
@@ -216,9 +220,9 @@ static enum evpn_es_answer answer_of(const struct model *m, int r, const struct 
 
 	for (size_t i = 0; i < MEMBERS; i++)
 		if (is_active(m->members[i]))
-			evpn_es_see(&seen, &addresses[r], &addresses[i]);
+			evpn_es_see(&seen, &ways[r], &addresses[i]);
 	answer = evpn_es_forward(evpn_es_mode(m->said), &seen);
-	*to = evpn_es_forward_to(answer, &addresses[r], &seen);
+	*to = evpn_es_forward_to(answer, &ways[r], &seen);
 	return answer;
 }
 
@@ -256,7 +260,7 @@ static void host_asks(struct model *m, struct host *host)
 		return;
 	}
 	if (fault == ALWAYS_FORWARDER && answer == EVPN_ES_TO_ALL)
-		to = &addresses[r];
+		to = &ways[r].to;
 
 	if (before.with != r) {
 		host->with = r;
@@ -297,7 +301,7 @@ static void pass(struct model *m, bool mode_changed, bool active_changed)
 			continue;
 		answer_of(m, r, &to);
 		steps = evpn_es_forward_step(mode, f->has, to);
-		if (fault == BACKUP_KEPT && f->has && to == &addresses[r])
+		if (fault == BACKUP_KEPT && f->has && to == &ways[r].to)
 			steps = 0;
 		if (fault == ENDS_WITH_REPORTER && f->has && r < MEMBERS &&
 		    !is_active(m->members[r])) {
@@ -498,7 +502,11 @@ static void rules_check(const struct model *before, const struct model *m,
 		if (host->names != FORWARDER)
 			continue;
 		f = &m->forwarders[host->with];
-		rule(END_STATE, f->has == (to < 0 ? NULL : &addresses[to]), trace);
+		rule(END_STATE,
+		     f->has == (to < 0		   ? NULL
+				: to == host->with ? &ways[to].to
+						   : &addresses[to]),
+		     trace);
 		rule(END_STATE, f->refused || f->received == f->has, trace);
 	}
 	rule(SENT_FIRST, !m->named_absent, trace);
@@ -514,12 +522,12 @@ static void rules_check(const struct model *before, const struct model *m,
 		for (size_t i = 0; i < MEMBERS; i++) {
 			rule(SAME_ANSWER, m->told[i].here == is_active(m->members[i]), trace);
 			if (m->told[i].here)
-				evpn_es_see(&seen, &addresses[r], &addresses[i]);
+				evpn_es_see(&seen, &ways[r], &addresses[i]);
 		}
 		zebra = evpn_es_forward(evpn_es_mode(m->told_said), &seen);
 		bgpd = answer_of(m, r, &to);
 		rule(SAME_ANSWER,
-		     zebra == bgpd && to == evpn_es_forward_to(zebra, &addresses[r], &seen), trace);
+		     zebra == bgpd && to == evpn_es_forward_to(zebra, &ways[r], &seen), trace);
 
 		rule(HOSTS_COUNTED, f->hosts == counted[r], trace);
 		rule(HOSTS_COUNTED, f->hosts || (!f->has && !f->received), trace);
@@ -649,7 +657,7 @@ static void table_check(void)
 				for (int i = MEMBERS - 1; i >= 0; i--) {
 					if (!CHECK_FLAG(n, 1U << i))
 						continue;
-					evpn_es_see(&seen, &addresses[r], &addresses[i]);
+					evpn_es_see(&seen, &ways[r], &addresses[i]);
 					if (i == r)
 						active = true;
 					else {
@@ -660,10 +668,10 @@ static void table_check(void)
 				want = answers[mode][active][MIN(others, 2U)];
 				answer = evpn_es_forward(mode, &seen);
 				answer_ok &= answer == want;
-				to = evpn_es_forward_to(answer, &addresses[r], &seen);
-				if (want == EVPN_ES_TO_REPORTER)
-					to_ok &= to == &addresses[r];
-				else if (want == EVPN_ES_TO_BACKUP)
+				to = evpn_es_forward_to(answer, &ways[r], &seen);
+				if (want == EVPN_ES_TO_FIRST)
+					to_ok &= to == &ways[r].to;
+				else if (want == EVPN_ES_TO_ONLY_OTHER)
 					to_ok &= to == &addresses[other];
 				else
 					to_ok &= !to;

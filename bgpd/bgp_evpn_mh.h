@@ -10,6 +10,7 @@
 #define _FRR_BGP_EVPN_MH_H
 
 #include "vxlan.h"
+#include "lib/evpn_es_forward.h"
 #include "zapi_evpn.h"
 #include "bgpd/bgp_evpn_es_answer.h"
 #include "bgpd/bgp_evpn_es_told.h"
@@ -258,15 +259,15 @@ struct bgp_evpn_es_vrf {
 };
 
 /*
- * How the hosts of a tenant on a single-active ES are reached that one VTEP
- * reports (lib/evpn_es_forward.h). It is there while such a host route uses
+ * How the hosts of a tenant on a single-active ES are reached that go one way
+ * (lib/evpn_es_forward.h). It is there while such a host route uses
  * groups, also when nobody forwards for them. Its two groups have one member
  * each, so a change of the VTEPs is one message and none about a host.
  */
 struct bgp_evpn_es_fwd {
 	struct bgp_evpn_es_vrf *es_vrf;
-	/* the next hop of the hosts' EVPN routes, which can be none of the ES's VTEPs */
-	struct ipaddr reporter;
+	/* made of the next hop of the hosts' EVPN routes, which can be none of the ES's VTEPs */
+	struct evpn_es_way way;
 
 	/* for IPv4 and for IPv6 hosts, as in the ES-VRF. 0: it waits for numbers */
 	uint32_t nhg_id;

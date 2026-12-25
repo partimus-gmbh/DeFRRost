@@ -512,6 +512,7 @@ tests/lib/northbound/test_yang_xpathf.c
 tests/lib/test_config_load.c
 tests/lib/test_event_execute_threads.c
 tests/lib/test_evpn_es_forward.c
+tests/lib/test_evpn_es_word.c
 tests/lib/test_evpn_handover.c
 tests/lib/test_filter_rules.c
 tests/lib/test_frr_getopt.c

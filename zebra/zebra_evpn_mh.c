@@ -22,7 +22,6 @@
 #include "vxlan.h"
 #include "zapi_evpn.h"
 
-#include "lib/evpn_es_forward.h"
 
 #include "zebra/zebra_router.h"
 #include "zebra/debug.h"
@@ -1468,9 +1467,9 @@ static const struct ipaddr *zebra_evpn_es_fwd_to(const struct zebra_evpn_es_fwd 
 
 	for (ALL_LIST_ELEMENTS_RO(fwd->es->es_vtep_list, node, es_vtep))
 		if (es_vtep->nh)
-			evpn_es_see(&seen, &fwd->reporter, &es_vtep->vtep_ip);
+			evpn_es_see(&seen, &fwd->way, &es_vtep->vtep_ip);
 	*answer = evpn_es_forward(EVPN_ES_SINGLE_ACTIVE, &seen);
-	return evpn_es_forward_to(*answer, &fwd->reporter, &seen);
+	return evpn_es_forward_to(*answer, &fwd->way, &seen);
 }
 
 static void zebra_evpn_es_fwd_update(struct zebra_evpn_es_fwd *fwd)
@@ -1487,8 +1486,8 @@ static void zebra_evpn_es_fwd_update(struct zebra_evpn_es_fwd *fwd)
 		return;
 	fwd->nh = to ? zebra_evpn_l2_nh_ref(to) : NULL;
 	if (IS_ZEBRA_DEBUG_EVPN_MH_NH)
-		zlog_debug("es %s nhg %u of the MACs of %pIA: %pIA", fwd->es->esi_str, fwd->nhg_id,
-			   &fwd->reporter, to);
+		zlog_debug("es %s nhg %u of the MACs to %pIA, then %pIA: %pIA", fwd->es->esi_str,
+			   fwd->nhg_id, &fwd->way.to, &fwd->way.then, to);
 	if (CHECK_FLAG(steps, EVPN_ES_STEP_SEND)) {
 		member.id = fwd->nh->nh_id;
 		dplane_nhg_fdb_add(fwd->nhg_id, 1, &member);
@@ -1545,20 +1544,20 @@ static void zebra_evpn_es_fwd_end(struct event *event)
 	zebra_evpn_es_fwd_free(fwd);
 }
 
-/* The way to the MACs of reporter, made if there is none, with the nexthop of now */
+/* For the MACs that go this way, made if there is none, with the nexthop of now */
 static struct zebra_evpn_es_fwd *zebra_evpn_es_fwd_get(struct zebra_evpn_es *es,
-						       const struct ipaddr *reporter)
+						       const struct evpn_es_way *way)
 {
 	struct zebra_evpn_es_fwd *fwd;
 	struct listnode *node;
 
 	for (ALL_LIST_ELEMENTS_RO(es->fwd_list, node, fwd))
-		if (ipaddr_is_same(&fwd->reporter, reporter))
+		if (evpn_es_way_is_same(&fwd->way, way))
 			break;
 	if (!fwd) {
 		fwd = XCALLOC(MTYPE_ZES_FWD, sizeof(*fwd));
 		fwd->es = es;
-		fwd->reporter = *reporter;
+		fwd->way = *way;
 		fwd->nhg_id = zebra_evpn_nhid_alloc(EVPN_NHG_ID_TYPE_BIT);
 		listnode_init(&fwd->es_listnode, fwd);
 		listnode_add(es->fwd_list, &fwd->es_listnode);
@@ -1571,10 +1570,13 @@ static struct zebra_evpn_es_fwd *zebra_evpn_es_fwd_get(struct zebra_evpn_es *es,
 void zebra_evpn_mac_es_fwd_set(struct zebra_mac *mac)
 {
 	struct zebra_evpn_es_fwd *was = mac->es_fwd, *fwd = NULL;
+	struct evpn_es_way way;
 
 	if (mac->es && zebra_evpn_es_is_single_active(mac->es) &&
-	    CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) && !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
-		fwd = zebra_evpn_es_fwd_get(mac->es, &mac->reporter);
+	    CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) && !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
+		way = evpn_es_way(&mac->reporter, NULL);
+		fwd = zebra_evpn_es_fwd_get(mac->es, &way);
+	}
 	if (fwd == was)
 		return;
 
@@ -3119,10 +3121,9 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 					  json_object *json)
 {
 	static const char *const answers[] = {
-		[EVPN_ES_TO_NONE] = "none",
-		[EVPN_ES_TO_ALL] = "all",
-		[EVPN_ES_TO_REPORTER] = "reporter",
-		[EVPN_ES_TO_BACKUP] = "backup",
+		[EVPN_ES_TO_NONE] = "none",	    [EVPN_ES_TO_ALL] = "all",
+		[EVPN_ES_TO_FIRST] = "reporter",    [EVPN_ES_TO_SECOND] = "backup",
+		[EVPN_ES_TO_ONLY_OTHER] = "backup",
 	};
 	json_object *json_fwds = json ? json_object_new_array() : NULL;
 	const struct zebra_evpn_es_fwd *fwd;
@@ -3136,7 +3137,7 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 			continue;
 		zebra_evpn_es_fwd_to(fwd, &answer);
 		if (!json) {
-			vty_out(vty, " MACs of %pIA: %u, to ", &fwd->reporter, fwd->mac_cnt);
+			vty_out(vty, " MACs of %pIA: %u, to ", &fwd->way.to, fwd->mac_cnt);
 			if (fwd->nh)
 				vty_out(vty, "%pIA (%s)", &fwd->nh->vtep_ip, answers[answer]);
 			else
@@ -3145,7 +3146,7 @@ static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_ev
 			continue;
 		}
 		json_fwd = json_object_new_object();
-		json_object_string_addf(json_fwd, "reporter", "%pIA", &fwd->reporter);
+		json_object_string_addf(json_fwd, "reporter", "%pIA", &fwd->way.to);
 		json_object_string_add(json_fwd, "answer", answers[answer]);
 		if (fwd->nh)
 			json_object_string_addf(json_fwd, "vtep", "%pIA", &fwd->nh->vtep_ip);

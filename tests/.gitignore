@@ -182,6 +182,7 @@ frr_northbound*
 /lib/test_darr
 /lib/test_event_execute_threads
 /lib/test_evpn_es_forward
+/lib/test_evpn_es_word
 /lib/test_evpn_handover
 /lib/test_tmp_paths
 /lib/test_frrlua

@@ -19,7 +19,6 @@
 #include "zclient.h"
 #include "darr.h"
 
-#include "lib/evpn_es_forward.h"
 #include "lib/printfrr.h"
 
 #include "bgpd/bgp_attr_evpn.h"
@@ -3199,7 +3198,7 @@ static void bgp_evpn_es_fwd_zebra_send(const struct bgp_evpn_es_fwd *fwd, bool v
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("es %s vrf %u reporter %pIA nhg %u %s %pIA", fwd->es_vrf->es->esi_str,
-			   fwd->es_vrf->bgp_vrf->vrf_id, &fwd->reporter, api_nhg.id,
+			   fwd->es_vrf->bgp_vrf->vrf_id, &fwd->way.to, api_nhg.id,
 			   cmd == ZEBRA_NHG_ADD ? "by" : "without a member, was by", member);
 	zclient_nhg_send(bgp_zclient, cmd, &api_nhg);
 }
@@ -3381,9 +3380,8 @@ static bool bgp_evpn_es_fwd_gateway(const struct bgp_evpn_es_fwd *fwd, bool v6,
 
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
 		if (CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ACTIVE))
-			evpn_es_see(&seen, &fwd->reporter, &es_vtep->vtep_ip);
-	to = evpn_es_forward_to(evpn_es_forward(EVPN_ES_SINGLE_ACTIVE, &seen), &fwd->reporter,
-				&seen);
+			evpn_es_see(&seen, &fwd->way, &es_vtep->vtep_ip);
+	to = evpn_es_forward_to(evpn_es_forward(EVPN_ES_SINGLE_ACTIVE, &seen), &fwd->way, &seen);
 	/* the one that forwards is known before the tenant is asked for its router MAC */
 	es_vtep = to ? bgp_evpn_es_vtep_find(es, *to) : NULL;
 	return es_vtep && bgp_evpn_l3nhg_member(fwd->es_vrf, es_vtep, v6, gateway);
@@ -3514,7 +3512,7 @@ static bool bgp_evpn_es_fwd_nhg_draw(struct bgp_nhg_waiter *w)
 	return bgp_nhg_ids_draw(&fwd->nhg_id, &fwd->v6_nhg_id);
 }
 
-/* The same for the hosts that one VTEP reports, and with no member they wait. */
+/* The same for the hosts that go one way, and with no member they wait. */
 static void bgp_evpn_es_fwd_nhg_drawn(struct bgp_nhg_waiter *w)
 {
 	struct bgp_evpn_es_fwd *fwd = container_of(w, struct bgp_evpn_es_fwd, nhg_waiter);
@@ -3540,24 +3538,24 @@ static const struct bgp_nhg_waiter_ops bgp_evpn_es_fwd_nhg_ops = {
 };
 
 static struct bgp_evpn_es_fwd *bgp_evpn_es_fwd_find(const struct bgp_evpn_es_vrf *es_vrf,
-						    const struct ipaddr *reporter)
+						    const struct evpn_es_way *way)
 {
 	struct bgp_evpn_es_fwd *fwd;
 	struct listnode *node;
 
 	for (ALL_LIST_ELEMENTS_RO(es_vrf->fwd_list, node, fwd))
-		if (ipaddr_is_same(&fwd->reporter, reporter))
+		if (evpn_es_way_is_same(&fwd->way, way))
 			return fwd;
 	return NULL;
 }
 
 static struct bgp_evpn_es_fwd *bgp_evpn_es_fwd_new(struct bgp_evpn_es_vrf *es_vrf,
-						   const struct ipaddr *reporter)
+						   const struct evpn_es_way *way)
 {
 	struct bgp_evpn_es_fwd *fwd = XCALLOC(MTYPE_BGP_EVPN_ES_FWD, sizeof(*fwd));
 
 	fwd->es_vrf = es_vrf;
-	fwd->reporter = *reporter;
+	fwd->way = *way;
 	fwd->nh_info_list = list_new();
 	listset_app_node_mem(fwd->nh_info_list);
 	listnode_init(&fwd->es_vrf_listnode, fwd);
@@ -3818,6 +3816,7 @@ enum bgp_evpn_es_group bgp_evpn_path_answers_group(struct bgp_path_info *pi, uin
 	struct bgp_evpn_es_vrf *es_vrf;
 	enum bgp_evpn_es_group group;
 	struct ipaddr reporter = {};
+	struct evpn_es_way way;
 	bool macip, member;
 	bool v6;
 
@@ -3834,8 +3833,9 @@ enum bgp_evpn_es_group bgp_evpn_path_answers_group(struct bgp_path_info *pi, uin
 		return group;
 	}
 
-	/* the group of the node that reported the host */
-	fwd = bgp_evpn_es_fwd_find(es_vrf, &reporter);
+	/* the group of the hosts that go this way */
+	way = evpn_es_way(&reporter, NULL);
+	fwd = bgp_evpn_es_fwd_find(es_vrf, &way);
 	member = fwd && !IS_IPADDR_NONE(v6 ? &fwd->v6_member : &fwd->member);
 	group = bgp_evpn_es_answer_group(bgp_mh_info->host_routes_use_l3nhg, macip,
 					 member ? BGP_EVPN_ES_TENANT_ACTIVE
@@ -3852,14 +3852,16 @@ static struct bgp_evpn_es_fwd *bgp_evpn_path_fwd_get(struct bgp_path_info *pi)
 	struct bgp_evpn_es_vrf *es_vrf;
 	struct ipaddr reporter = {};
 	struct bgp_evpn_es_fwd *fwd;
+	struct evpn_es_way way;
 	bool macip;
 
 	if (!bgp_mh_info->host_routes_use_l3nhg ||
 	    !bgp_evpn_path_es_vrf(pi, &es_vrf, &macip, &reporter) || !macip || !es_vrf ||
 	    !es_vrf->nhg_id || !bgp_evpn_es_is_single_active(es_vrf->es))
 		return NULL;
-	fwd = bgp_evpn_es_fwd_find(es_vrf, &reporter);
-	return fwd ? fwd : bgp_evpn_es_fwd_new(es_vrf, &reporter);
+	way = evpn_es_way(&reporter, NULL);
+	fwd = bgp_evpn_es_fwd_find(es_vrf, &way);
+	return fwd ? fwd : bgp_evpn_es_fwd_new(es_vrf, &way);
 }
 
 bool bgp_evpn_path_es_single_active(struct bgp_path_info *pi)
@@ -3987,9 +3989,9 @@ static void bgp_evpn_es_vrf_show_forwarders(json_object *json, const struct bgp_
 	json_object *json_fwd;
 
 	for (ALL_LIST_ELEMENTS_RO(es_vrf->fwd_list, node, fwd)) {
-		es_vtep = bgp_evpn_es_vtep_find(es_vrf->es, fwd->reporter);
+		es_vtep = bgp_evpn_es_vtep_find(es_vrf->es, fwd->way.to);
 		json_fwd = json_object_new_object();
-		json_object_string_addf(json_fwd, "reporter", "%pIA", &fwd->reporter);
+		json_object_string_addf(json_fwd, "reporter", "%pIA", &fwd->way.to);
 		json_object_boolean_add(json_fwd, "reporterActive",
 					es_vtep && CHECK_FLAG(es_vtep->flags,
 							      BGP_EVPNES_VTEP_ACTIVE));

@@ -14,6 +14,7 @@
 #include "if.h"
 #include "linklist.h"
 #include "bitfield.h"
+#include "lib/evpn_es_forward.h"
 #include "typesafe.h"
 #include "zebra_vxlan.h"
 #include "zebra_vxlan_private.h"
@@ -182,14 +183,14 @@ struct zebra_evpn_mh_vtep {
 };
 
 /*
- * The way to the MACs that one node reports on a single-active ES: a group of
- * their own with one nexthop, the node that reports them or its backup
+ * The MACs on a single-active ES that go one way (evpn_es_way()): a group of
+ * their own with one nexthop, a node that the way names or the only other one
  * (evpn_es_forward()). It is there as long as a remote MAC goes by it, so that
  * a node that leaves the ES changes one group and no MAC.
  */
 struct zebra_evpn_es_fwd {
 	struct zebra_evpn_es *es;
-	struct ipaddr reporter;
+	struct evpn_es_way way;
 
 	/* taken when it is made, also while the kernel has no such group */
 	uint32_t nhg_id;

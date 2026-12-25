@@ -629,8 +629,17 @@ tests_lib_test_evpn_es_forward_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_evpn_es_forward_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_evpn_es_forward_SOURCES = tests/lib/test_evpn_es_forward.c
 EXTRA_DIST += tests/lib/test_evpn_es_forward.py
-# where frames for a segment go, by what its nodes say of an EVI
-EXTRA_DIST += tests/lib/test_evpn_es_word.tbl
+
+
+check_PROGRAMS += tests/lib/test_evpn_es_word
+tests_lib_test_evpn_es_word_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_es_word_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_evpn_es_word_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_es_word_SOURCES = tests/lib/test_evpn_es_word.c
+EXTRA_DIST += \
+	tests/lib/test_evpn_es_word.py \
+	tests/lib/test_evpn_es_word.tbl \
+	# end
 
 
 check_PROGRAMS += tests/lib/test_evpn_handover
