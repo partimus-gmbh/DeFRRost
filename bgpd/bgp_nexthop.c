@@ -55,6 +55,9 @@ int bgp_nexthop_cache_compare(const struct bgp_nexthop_cache *a,
 	if (a->ifindex_ipv6_ll > b->ifindex_ipv6_ll)
 		return 1;
 
+	if (a->must_be_connected != b->must_be_connected)
+		return a->must_be_connected ? 1 : -1;
+
 	return prefix_cmp(&a->prefix, &b->prefix);
 }
 
@@ -64,7 +67,8 @@ void bnc_nexthop_free(struct bgp_nexthop_cache *bnc)
 }
 
 struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree, struct prefix *prefix,
-				  uint32_t srte_color, ifindex_t ifindex, bool evpn_gwip)
+				  uint32_t srte_color, ifindex_t ifindex, bool evpn_gwip,
+				  bool must_be_connected)
 {
 	struct bgp_nexthop_cache *bnc;
 
@@ -74,6 +78,9 @@ struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree, struct pr
 	bnc->ifindex_ipv6_ll = ifindex;
 	bnc->srte_color = srte_color;
 	bnc->is_evpn_gwip_nexthop = evpn_gwip;
+	bnc->must_be_connected = must_be_connected;
+	if (must_be_connected)
+		SET_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED);
 	bnc->tree = tree;
 	LIST_INIT(&(bnc->paths));
 	LIST_INIT(&bnc->peers);
@@ -90,8 +97,9 @@ void bnc_free(struct bgp_nexthop_cache *bnc)
 	XFREE(MTYPE_BGP_NEXTHOP_CACHE, bnc);
 }
 
-struct bgp_nexthop_cache *bnc_find(struct bgp_nexthop_cache_head *tree, struct prefix *prefix,
-				   uint32_t srte_color, ifindex_t ifindex, bool evpn_gwip)
+struct bgp_nexthop_cache *bnc_find_need(struct bgp_nexthop_cache_head *tree, struct prefix *prefix,
+					uint32_t srte_color, ifindex_t ifindex, bool evpn_gwip,
+					bool must_be_connected)
 {
 	struct bgp_nexthop_cache bnc = {};
 
@@ -102,7 +110,14 @@ struct bgp_nexthop_cache *bnc_find(struct bgp_nexthop_cache_head *tree, struct p
 	bnc.srte_color = srte_color;
 	bnc.ifindex_ipv6_ll = ifindex;
 	bnc.is_evpn_gwip_nexthop = evpn_gwip;
+	bnc.must_be_connected = must_be_connected;
 	return bgp_nexthop_cache_find(tree, &bnc);
+}
+
+struct bgp_nexthop_cache *bnc_find(struct bgp_nexthop_cache_head *tree, struct prefix *prefix,
+				   uint32_t srte_color, ifindex_t ifindex, bool evpn_gwip)
+{
+	return bnc_find_need(tree, prefix, srte_color, ifindex, evpn_gwip, false);
 }
 
 /* Reset and free all BGP nexthop cache. */
@@ -1061,8 +1076,8 @@ static void bgp_show_nexthops_detail(struct vty *vty, struct bgp *bgp,
  * by each field of bgp_nexthop_cache_compare() that tells it from the other
  * entries of that address: the prefix length of an import check prefix
  * shorter than a host route, the interface of a link-local next hop, its
- * SR-TE color, and whether it is the gateway IP of EVPN type-5 routes. An
- * ordinary next hop is keyed by its address alone.
+ * SR-TE color, whether it is the gateway IP of EVPN type-5 routes, and whether
+ * it has to be connected. An ordinary next hop is keyed by its address alone.
  */
 static void bnc_json_key(const struct bgp_nexthop_cache *bnc, char *buf, size_t len)
 {
@@ -1085,6 +1100,8 @@ static void bnc_json_key(const struct bgp_nexthop_cache *bnc, char *buf, size_t 
 		snprintfrr(buf + strlen(buf), len - strlen(buf), " color %u", bnc->srte_color);
 	if (bnc->is_evpn_gwip_nexthop)
 		strlcat(buf, " evpn-gateway-ip", len);
+	if (bnc->must_be_connected)
+		strlcat(buf, " connected", len);
 }
 
 static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nexthop_cache *bnc,
@@ -1170,14 +1187,9 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 				json_object_string_add(json_nexthop, "peer",
 						       peer->host);
 			if (bnc->is_evpn_gwip_nexthop)
-				json_object_boolean_true_add(json_nexthop,
-							     "isEvpnGatewayIp");
-			if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED))
-				json_object_boolean_false_add(json_nexthop,
-							      "isConnected");
+				json_object_boolean_true_add(json_nexthop, "isEvpnGatewayIp");
 			if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED))
-				json_object_boolean_false_add(json_nexthop,
-							      "isRegistered");
+				json_object_boolean_false_add(json_nexthop, "isRegistered");
 		} else {
 			vty_out(vty, " %s invalid, #paths %d", buf,
 				bnc->path_count);
@@ -1186,12 +1198,15 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 			if (bnc->is_evpn_gwip_nexthop)
 				vty_out(vty, " EVPN Gateway IP");
 			vty_out(vty, "\n");
-			if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED))
-				vty_out(vty, "  Must be Connected\n");
 			if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED))
 				vty_out(vty, "  Is not Registered\n");
 		}
 	}
+	if (uj)
+		json_object_boolean_add(json_nexthop, "mustBeConnected",
+					CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED));
+	else if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED))
+		vty_out(vty, "  Must be Connected\n");
 	tbuf = time(NULL) - (monotime(NULL) - bnc->last_update);
 	if (uj) {
 		if (detail) {

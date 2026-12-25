@@ -501,7 +501,13 @@ struct bgp_peer_nht_step bgp_peer_nht_event(struct peer *peer, enum bgp_peer_nht
 
 void peer_nh_map(struct peer *peer, struct bgp_nexthop_cache *bnc)
 {
-	if (peer->nht_entry)
+	const struct bgp_nexthop_cache *held = peer->nht_entry;
+	/* the same next hop, by another rule */
+	bool same_hop = held && bnc && held->tree == bnc->tree &&
+			held->ifindex_ipv6_ll == bnc->ifindex_ipv6_ll &&
+			prefix_same(&held->prefix, &bnc->prefix);
+
+	if (held)
 		LIST_REMOVE(peer, nht_thread);
 	peer->nht_entry = bnc;
 	bgp_ra_schedule();
@@ -511,6 +517,8 @@ void peer_nh_map(struct peer *peer, struct bgp_nexthop_cache *bnc)
 		event_cancel(&peer->t_nht_request);
 	/* what it was told was about the other entry */
 	bgp_peer_nht_event(peer, BGP_PEER_NHT_LOST);
+	if (same_hop)
+		return;
 	peer->nht_was_up = false;
 	/* and so is the attempt under way */
 	if (peer->connection->status == Connect)
@@ -563,27 +571,6 @@ bool bgp_path_needs_connected(const struct peer *peer, safi_t safi)
 	return safi != SAFI_EVPN && bgp_peer_needs_connected(peer);
 }
 
-/*
- * Whether a holder of the entry other than peer needs a connected route: a
- * neighbor, or a route that a neighbor sent. Each is asked for its need of now.
- */
-static bool bgp_nht_entry_needs_connected(const struct bgp_nexthop_cache *bnc,
-					  const struct peer *peer)
-{
-	const struct bgp_path_info *path;
-	const struct peer *other;
-
-	LIST_FOREACH (other, &bnc->peers, nht_thread)
-		if (other != peer && bgp_peer_needs_connected(other))
-			return true;
-	LIST_FOREACH (path, &bnc->paths, nh_thread)
-		if (path->type == ZEBRA_ROUTE_BGP && path->sub_type == BGP_ROUTE_NORMAL &&
-		    !CHECK_FLAG(path->flags, BGP_PATH_REMOVED) &&
-		    bgp_path_needs_connected(path->peer, bgp_dest_table(path->net)->safi))
-			return true;
-	return false;
-}
-
 /* The entry of a question in the instance bgp, made if it is not there */
 struct bgp_nht_key {
 	struct bgp *bgp;
@@ -594,6 +581,8 @@ struct bgp_nht_key {
 	bool gateway;
 	/* a network, whose prefix has to be in the RIB itself */
 	bool import;
+	/* what the need of the user is for the entry, by bgp_nht_key_need() */
+	struct bgp_nht_need need;
 };
 
 static struct bgp_nexthop_cache_head *bgp_nht_key_tree(const struct bgp_nht_key *key)
@@ -602,15 +591,32 @@ static struct bgp_nexthop_cache_head *bgp_nht_key_tree(const struct bgp_nht_key 
 			   : &key->bgp->nexthop_cache_table[key->afi];
 }
 
+/* The user of key needs a connected route, or not. The other fields are there. */
+static void bgp_nht_key_need(struct bgp_nht_key *key, bool connected)
+{
+	const struct bgp_nht_need_facts facts = {
+		.needs = connected,
+		.color = key->color != 0,
+		.interface = key->ifindex != 0,
+		.unspecified = !key->import && is_default_host_route(&key->p),
+		.gateway = key->gateway,
+		.import = key->import,
+		.view = key->bgp->inst_type == BGP_INSTANCE_TYPE_VIEW,
+	};
+
+	key->need = bgp_nht_need(&facts);
+}
+
 static struct bgp_nexthop_cache *bgp_nht_entry_find(struct bgp_nht_key *key)
 {
-	return bnc_find(bgp_nht_key_tree(key), &key->p, key->color, key->ifindex, key->gateway);
+	return bnc_find_need(bgp_nht_key_tree(key), &key->p, key->color, key->ifindex,
+			     key->gateway, key->need.key);
 }
 
 static struct bgp_nexthop_cache *bgp_nht_entry_make(struct bgp_nht_key *key)
 {
 	struct bgp_nexthop_cache *bnc = bnc_new(bgp_nht_key_tree(key), &key->p, key->color,
-						key->ifindex, key->gateway);
+						key->ifindex, key->gateway, key->need.key);
 
 	bnc->afi = key->afi;
 	bnc->bgp = key->bgp;
@@ -622,10 +628,10 @@ static struct bgp_nexthop_cache *bgp_nht_entry_make(struct bgp_nht_key *key)
 	return bnc;
 }
 
-/* A holder of the entry needs a connected route: the entry has the strictest need */
-static void bgp_nht_entry_connected(struct bgp_nexthop_cache *bnc, bool connected)
+/* A holder of an entry with a color needs a connected route: from now on it asks for one */
+static void bgp_nht_entry_need_raise(struct bgp_nexthop_cache *bnc, const struct bgp_nht_need *need)
 {
-	if (!connected || CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED))
+	if (!need->raise || CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED))
 		return;
 	SET_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED);
 	bgp_nht_entry_question_changed(bnc);
@@ -643,7 +649,6 @@ static void bgp_nht_entry_start(struct bgp_nexthop_cache *bnc)
 bool bgp_nht_peer_ask(struct peer *peer)
 {
 	const union sockunion *su = &peer->connection->su;
-	bool connected = bgp_peer_needs_connected(peer);
 	struct bgp_nht_key key = { .bgp = peer->bgp, .afi = family2afi(su->sa.sa_family) };
 	struct bgp_nexthop_cache *bnc;
 
@@ -668,16 +673,10 @@ bool bgp_nht_peer_ask(struct peer *peer)
 		return false;
 	}
 
+	bgp_nht_key_need(&key, bgp_peer_needs_connected(peer));
 	bnc = bgp_nht_entry_find(&key);
 	if (!bnc)
 		bnc = bgp_nht_entry_make(&key);
-	bgp_nht_entry_connected(bnc, connected);
-	/* the need of a neighbor can go, if no other holder has it */
-	if (!connected && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED) &&
-	    !bgp_nht_entry_needs_connected(bnc, peer)) {
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED);
-		bgp_nht_entry_question_changed(bnc);
-	}
 	bgp_nht_entry_start(bnc);
 	/* the entry asks already, so its request is held before the old one goes */
 	bgp_nht_peer_hold(peer, bnc);
@@ -905,10 +904,11 @@ struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
 		return (struct bgp_path_nht_result){};
 
 	if (want.ask != BGP_PNHT_ASK_NONE) {
+		bgp_nht_key_need(&key, want.single_hop);
 		bnc = bgp_nht_entry_find(&key);
 		wants = held && bnc == held ? 1 : 2;
 		if (bnc)
-			bgp_nht_entry_connected(bnc, want.single_hop);
+			bgp_nht_entry_need_raise(bnc, &key.need);
 	}
 	step = bgp_path_nht_step(held ? 1 : 0, wants,
 				 held && CHECK_FLAG(held->flags, BGP_NEXTHOP_REGISTERED));
@@ -918,7 +918,7 @@ struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
 			if (bnc)
 				break;
 			bnc = bgp_nht_entry_make(&key);
-			bgp_nht_entry_connected(bnc, want.single_hop);
+			bgp_nht_entry_need_raise(bnc, &key.need);
 			break;
 		case BGP_PNHT_DO_ASK:
 			bgp_nht_entry_start(bnc);
@@ -1408,8 +1408,9 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route
 	 * second entry is looked up after the first one's paths are evaluated:
 	 * that can end it.
 	 */
-	taken = bgp_nht_entry_answer(bnc_find(tree, match, nhr->srte_color, 0, false), &answered,
-				     nhr);
+	taken = bgp_nht_entry_answer(bnc_find_need(tree, match, nhr->srte_color, 0, false,
+						   !nhr->srte_color && answered.connected),
+				     &answered, nhr);
 	if (bgp_nht_entry_answer(bnc_find(tree, match, nhr->srte_color, 0, true), &answered, nhr))
 		taken = true;
 
@@ -1447,7 +1448,7 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match, struct zapi_route
 	 * a more efficient and elegant way.
 	 *
 	 * The walk below is only useful when colored entries exist. The
-	 * cache tree is keyed by (srte_color, kind, ifindex, prefix), so colored
+	 * cache tree is keyed by (srte_color, kind, ifindex, need, prefix), so colored
 	 * entries always sort at the end of the tree: if the last entry is
 	 * colorless, there is no colored entry at all and the walk can be
 	 * skipped. Without this check, every colorless NH update walks the

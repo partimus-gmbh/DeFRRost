@@ -19,6 +19,7 @@ CASES = [
     "the instance's connected check ends while a neighbor waits",
     "each setting that says whether the route must be connected",
     "each of these settings on a session that is up",
+    "the instance's connected check ends in an attempt",
     "the instance's connected check ends with many neighbors",
     "the instance's connected check ends in the commit that deletes neighbors",
     "a deleted neighbor points to no interface",

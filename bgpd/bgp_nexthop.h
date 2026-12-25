@@ -88,6 +88,14 @@ struct bgp_nexthop_cache {
 	bool is_evpn_gwip_nexthop;
 
 	/*
+	 * The next hop has to be connected, as part of the entry's identity
+	 * (bgp_nht_need()): who needs it and who does not each have an entry
+	 * of their own. False for an entry with a color, which has the need of
+	 * the strictest of its holders in BGP_NEXTHOP_CONNECTED alone.
+	 */
+	bool must_be_connected;
+
+	/*
 	 * The path that an answer is handed to now (evaluate_paths()). It keeps
 	 * its entry until then, so the walk can go on from it.
 	 */
@@ -106,9 +114,10 @@ struct bgp_nexthop_cache {
  * If the nexthop is EVPN gateway IP NH, VALID flag is set only if the nexthop
  * is RIB reachable as well as MAC/IP is present
  */
-#define BGP_NEXTHOP_VALID             (1 << 0)
-#define BGP_NEXTHOP_REGISTERED        (1 << 1)
-#define BGP_NEXTHOP_CONNECTED         (1 << 2)
+#define BGP_NEXTHOP_VALID      (1 << 0)
+#define BGP_NEXTHOP_REGISTERED (1 << 1)
+/* the question asks for a connected route */
+#define BGP_NEXTHOP_CONNECTED (1 << 2)
 /*
  * What the entry asks now is answered: by zebra, or by the state of the
  * interface it is tracked by. An answer can say that there is no route.
@@ -215,17 +224,22 @@ extern bool bgp_multiaccess_check_v4(struct in_addr nexthop, struct peer *peer);
 extern bool bgp_multiaccess_check_v6(struct in6_addr nexthop,
 				     struct peer *peer);
 extern int bgp_config_write_scan_time(struct vty *vty);
-extern bool bgp_nexthop_self(struct bgp *bgp, afi_t afi, uint8_t type,
-			     uint8_t sub_type, struct attr *attr,
-			     struct bgp_dest *dest);
+extern bool bgp_nexthop_self(struct bgp *bgp, afi_t afi, uint8_t type, uint8_t sub_type,
+			     struct attr *attr, struct bgp_dest *dest);
 extern bool bgp_hostroute_self(struct bgp *bgp, const struct prefix *p);
-extern struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree, struct prefix *prefix,
-					 uint32_t srte_color, ifindex_t ifindex, bool evpn_gwip);
+extern struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree,
+					 struct prefix *prefix, uint32_t srte_color,
+					 ifindex_t ifindex, bool evpn_gwip, bool must_be_connected);
 /* The one end of an entry: it leaves the request it holds */
 extern void bnc_free(struct bgp_nexthop_cache *bnc);
+/* The entry without the need for a connected route, and the one with it or without */
 extern struct bgp_nexthop_cache *bnc_find(struct bgp_nexthop_cache_head *tree,
 					  struct prefix *prefix, uint32_t srte_color,
 					  ifindex_t ifindex, bool evpn_gwip);
+extern struct bgp_nexthop_cache *bnc_find_need(struct bgp_nexthop_cache_head *tree,
+					       struct prefix *prefix, uint32_t srte_color,
+					       ifindex_t ifindex, bool evpn_gwip,
+					       bool must_be_connected);
 extern void bnc_nexthop_free(struct bgp_nexthop_cache *bnc);
 extern void bgp_scan_init(struct bgp *bgp);
 extern void bgp_scan_finish(struct bgp *bgp);

@@ -58,6 +58,8 @@ UNICAST = "/address-family/ipv4-unicast"
 LEAKING = UNICAST + "/vpn-leaking"
 
 FAR, OTHER = "10.9.9.9", "10.9.9.8"
+# the entry of that address as a next hop that has to be connected
+FAR_CONNECTED = FAR + " connected"
 FAR_PREFIX = "203.0.113.4/32"
 EVPN_NEXT_HOP = "10.10.10.4"
 EVPN_PREFIX = "203.0.113.44/32"
@@ -767,6 +769,7 @@ def test_connected_check(r1, check, connected, valid):
     subnet, unless the check of the neighbor is off. The copies ask as the
     route does, on its entry."""
     r4 = get_topogen().gears["r4"]
+    entry = FAR if check is False else FAR_CONNECTED
     copies = [("default", "vpn", FAR_PREFIX), ("red", "unicast", FAR_PREFIX)]
     with single_hop(r1, check):
         if connected:
@@ -775,14 +778,14 @@ def test_connected_check(r1, check, connected, valid):
             r1.cmd_raises("ip route add %s/32 via 10.0.2.4 vrf blue" % FAR)
         announce(r4, FAR_PREFIX)
         try:
-            expect(partial(source_on, r1, FAR))
+            expect(partial(source_on, r1, entry))
             with behind_route(r1):
                 found = validity(r1, FAR_PREFIX, "blue", "vpn", "red")
                 assert [bool(v) for v in found.values()] == [valid] * 3, found
             assert nht_connected(r1, FAR) == [check is not False]
             if valid:
                 source = [("blue", "unicast", FAR_PREFIX)]
-                assert holders(r1, FAR) == source + copies
+                assert holders(r1, entry) == source + copies
         finally:
             announce(r4, FAR_PREFIX, False)
             r1.run("ip addr del 10.9.9.1/24 dev r1-eth2")
@@ -965,7 +968,10 @@ def client_route(r1):
 )
 @pytest.mark.parametrize(
     "route, prefix, address",
-    [(single_hop_route, FAR_PREFIX, FAR), (client_route, BEHIND_PREFIX, OWN)],
+    [
+        (single_hop_route, FAR_PREFIX, FAR_CONNECTED),
+        (client_route, BEHIND_PREFIX, OWN),
+    ],
     ids=["single-hop", "client"],
 )
 def test_export_next_hop_of_other_neighbors(

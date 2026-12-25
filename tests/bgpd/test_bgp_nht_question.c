@@ -385,6 +385,16 @@ static struct bgp_nexthop_cache *entry(struct bgp *bgp, const char *prefix, uint
 	return bnc_find(&bgp->nexthop_cache_table[family2afi(p.family)], &p, color, ifindex, false);
 }
 
+/* the one of a next hop that has to be connected */
+static struct bgp_nexthop_cache *connected_entry(const char *prefix)
+{
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	return bnc_find_need(&red->nexthop_cache_table[family2afi(p.family)], &p, 0, 0, false,
+			     true);
+}
+
 static struct bgp_nexthop_cache *network_entry(const char *prefix)
 {
 	struct prefix p;
@@ -685,7 +695,7 @@ static void connected_case(void)
 	end();
 }
 
-/* a neighbor asks for less, and a route of another one holds the same entry */
+/* a neighbor asks for less, and a route of another one still needs a connected route */
 static void connected_route_case(void)
 {
 	enum bgp_peer_sort sort;
@@ -706,40 +716,96 @@ static void connected_route_case(void)
 	route(other, "203.0.113.0/24", NEIGHBOR, 0);
 	check("the route is on the neighbor's entry",
 	      path("203.0.113.0/24") &&
-		      path("203.0.113.0/24")->nexthop == entry(red, NEIGHBOR_HOST, 0, 0));
+		      path("203.0.113.0/24")->nexthop == connected_entry(NEIGHBOR_HOST));
 	nsent = 0;
 	neighbor_starts(peer, false);
-	check("the neighbor no longer requires it: the route does", nsent == 0);
-	check("one question for a connected route", holders(red, NEIGHBOR_HOST, CONNECTED) == 1);
-	check_requests("the route requires it");
+	check("the neighbor asks for itself, the question of the route stays",
+	      nsent == 1 && registers(0, NEIGHBOR_HOST, PLAIN));
+	check("an entry for each",
+	      peer->nht_entry == entry(red, NEIGHBOR_HOST, 0, 0) &&
+		      path("203.0.113.0/24")->nexthop == connected_entry(NEIGHBOR_HOST));
+	check_requests("two needs of one address");
 
-	SET_FLAG(other->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK);
-	neighbor_starts(peer, false);
-	check("the route's neighbor is not checked: nobody requires it",
-	      nsent == 2 && registers(0, NEIGHBOR_HOST, PLAIN) &&
-		      unregisters(1, NEIGHBOR_HOST, CONNECTED));
-	UNSET_FLAG(other->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK);
-
-	neighbor_starts(peer, true);
+	nsent = 0;
 	route(other, "203.0.113.0/24", "203.0.113.9", 0);
-	nsent = 0;
-	neighbor_starts(peer, false);
-	check("the route has left the entry: nobody requires it",
-	      nsent == 2 && registers(0, NEIGHBOR_HOST, PLAIN) &&
-		      unregisters(1, NEIGHBOR_HOST, CONNECTED));
+	check("the route has left: its question ends",
+	      nsent == 2 && registers(0, "203.0.113.9/32", CONNECTED) &&
+		      unregisters(1, NEIGHBOR_HOST, CONNECTED) && !connected_entry(NEIGHBOR_HOST));
 
-	/* routes that require nothing leave the neighbor its answer */
-	neighbor_starts(peer, true);
 	other->sort = BGP_PEER_IBGP;
-	route(other, "203.0.113.0/24", NEIGHBOR, 0);
 	nsent = 0;
-	neighbor_starts(peer, false);
-	check("a route of an internal neighbor requires nothing",
-	      nsent == 2 && registers(0, NEIGHBOR_HOST, PLAIN) &&
-		      unregisters(1, NEIGHBOR_HOST, CONNECTED));
+	route(other, "203.0.113.0/24", NEIGHBOR, 0);
+	check("a route of an internal neighbor joins the neighbor",
+	      nsent == 1 && unregisters(0, "203.0.113.9/32", CONNECTED) &&
+		      path("203.0.113.0/24")->nexthop == peer->nht_entry);
 	check_requests("nobody requires it");
 	other->sort = sort;
 	other->ttl = ttl;
+	end();
+}
+
+/*
+ * An entry with a color has one question. A second one at that address makes
+ * zebra evaluate a policy's endpoint anew.
+ */
+static void colored_need_case(void)
+{
+	struct bgp_nexthop_cache *colored;
+	enum bgp_peer_sort sort;
+	struct peer *peer, *other;
+	int ttl;
+
+	begin("two needs of one next hop, with a color and without");
+	fixture(RIB_ROUTE);
+	UNSET_FLAG(red->flags, BGP_FLAG_EBGP_REQUIRES_POLICY);
+	peer = neighbor(NEIGHBOR);
+	other = neighbor(NEIGHBOR_6);
+	sort = other->sort;
+	ttl = other->ttl;
+	other->sort = BGP_PEER_EBGP;
+	other->ttl = BGP_DEFAULT_TTL;
+
+	route(peer, "10.1.0.0/24", HOP, COLOR);
+	colored = entry(red, HOP_HOST, COLOR, 0);
+	check("one question", nsent == 1 && registers(0, HOP_HOST, PLAIN));
+	nsent = 0;
+	route(other, "10.2.0.0/24", HOP, COLOR);
+	check("the second need changes the question of both",
+	      nsent == 2 && registers(0, HOP_HOST, CONNECTED) && unregisters(1, HOP_HOST, PLAIN));
+	nsent = 0;
+	route(peer, "10.3.0.0/24", HOP, COLOR);
+	check("one that does not need it joins them, zebra hears nothing", nsent == 0);
+	check("all on one entry", colored && path("10.1.0.0/24")->nexthop == colored &&
+					  path("10.2.0.0/24")->nexthop == colored &&
+					  path("10.3.0.0/24")->nexthop == colored);
+	check_requests("with a color");
+
+	route(peer, "10.4.0.0/24", HOP, 0);
+	route(other, "10.5.0.0/24", HOP, 0);
+	check("without a color each need has its entry",
+	      path("10.4.0.0/24")->nexthop == entry(red, HOP_HOST, 0, 0) &&
+		      path("10.5.0.0/24")->nexthop == connected_entry(HOP_HOST));
+	check("and its question",
+	      holders(red, HOP_HOST, PLAIN) == 1 && holders(red, HOP_HOST, CONNECTED) == 2);
+	check_requests("with a color and without");
+	other->sort = sort;
+	other->ttl = ttl;
+	end();
+}
+
+/* two entries that share a request: a path goes from the one to the other */
+static void color_goes_case(void)
+{
+	begin("a route loses its color");
+	fixture(RIB_ROUTE);
+	route(neighbor(NEIGHBOR), "10.1.0.0/24", HOP, COLOR);
+	nsent = 0;
+	route(neighbor(NEIGHBOR), "10.1.0.0/24", HOP, 0);
+	check("the request of both goes on", registered(HOP_HOST, PLAIN) == 1 && nsent == 1);
+	check("on the entry without a color, alone",
+	      !entry(red, HOP_HOST, COLOR, 0) &&
+		      path("10.1.0.0/24")->nexthop == entry(red, HOP_HOST, 0, 0));
+	check_requests("without a color");
 	end();
 }
 
@@ -958,7 +1024,7 @@ static void change_fails_case(void)
 	nsent = 0;
 	send_fails = true;
 	neighbor_starts(peer, true);
-	check("not marked", !marked(entry(red, NEIGHBOR_HOST, 0, 0)));
+	check("not marked", !marked(connected_entry(NEIGHBOR_HOST)));
 	check("the old question is released, the new one held",
 	      holders(red, NEIGHBOR_HOST, PLAIN) == 0 &&
 		      holders(red, NEIGHBOR_HOST, CONNECTED) == 1);
@@ -968,7 +1034,7 @@ static void change_fails_case(void)
 	zebra_connects();
 	check("the next connection registers the new question alone",
 	      nsent == 1 && registers(0, NEIGHBOR_HOST, CONNECTED) &&
-		      marked(entry(red, NEIGHBOR_HOST, 0, 0)));
+		      marked(connected_entry(NEIGHBOR_HOST)));
 	check_requests("replayed");
 	end();
 }
@@ -1048,6 +1114,8 @@ int main(void)
 	scoped_stays_case();
 	connected_case();
 	connected_route_case();
+	colored_need_case();
+	color_goes_case();
 	unspecified_before_case();
 	unspecified_after_case();
 	martian_refused_case();

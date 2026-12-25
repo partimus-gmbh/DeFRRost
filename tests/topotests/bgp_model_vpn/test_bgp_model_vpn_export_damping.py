@@ -311,14 +311,21 @@ def r1_reused(r1):
     return check
 
 
+def r1_entry(r1, nexthop):
+    """The next hop of a route of r3 in RED at r1, {} for none. r3 is a
+    single-hop neighbor in another AS: its next hops have to be connected, and
+    their keys say so."""
+    out = r1.vtysh_json("show bgp vrf red nexthop %s json" % nexthop) or {}
+    return out.get("ipv4", {}).get(nexthop + " connected", {})
+
+
 def r1_damped_under(r1, nexthop):
     """A check: dampening suppresses r1's path of the route, and r1's
     next-hop table of RED lists it under nexthop."""
 
     def check():
         state, _ = r1_state(r1)
-        out = r1.vtysh_json("show bgp vrf red nexthop %s json" % nexthop) or {}
-        entry = out.get("ipv4", {}).get(nexthop, {})
+        entry = r1_entry(r1, nexthop)
         listed = [path.get("prefix") for path in entry.get("paths", [])]
         if state == "damped" and ROUTE in listed:
             return None
@@ -336,8 +343,7 @@ def r1_resolves(r1, nexthop):
     "A check: r1's next-hop table of RED has nexthop as resolved."
 
     def check():
-        out = r1.vtysh_json("show bgp vrf red nexthop %s json" % nexthop) or {}
-        entry = out.get("ipv4", {}).get(nexthop, {})
+        entry = r1_entry(r1, nexthop)
         return None if entry.get("valid") else "%s at r1: %s" % (nexthop, entry)
 
     return check

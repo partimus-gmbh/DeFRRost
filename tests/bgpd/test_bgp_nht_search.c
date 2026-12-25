@@ -773,10 +773,19 @@ static uint32_t signature(uint32_t seed)
 	return jhash2(words, n, seed);
 }
 
+/* the neighbor tracks another address than before. The same one by another rule is none. */
+static bool another_hop(const struct prefix *before)
+{
+	if (!before || !peer->nht_entry)
+		return before || peer->nht_entry;
+	return !prefix_same(before, &peer->nht_entry->prefix);
+}
+
 /* checked: false on the way to a state, whose acts were checked when it was found */
 static void step(enum act act, bool checked, bool *fits)
 {
 	struct bgp_nexthop_cache *entry_before = peer->nht_entry;
+	struct prefix hop_before = {};
 	enum bgp_nht_known told_before = peer->nht_told;
 	struct peer_connection *own = peer->connection;
 	struct peer *incoming = incoming_of();
@@ -796,6 +805,8 @@ static void step(enum act act, bool checked, bool *fits)
 	bool requested = peer->t_nht_request;
 	bool settles = act == RUN && nqueue && queue[0].fn && !queue[0].connection;
 
+	if (entry_before)
+		prefix_copy(&hop_before, &entry_before->prefix);
 	snprintfrr(acts_so_far + strlen(acts_so_far), sizeof(acts_so_far) - strlen(acts_so_far),
 		   " %d", act);
 	ntold = 0;
@@ -807,14 +818,15 @@ static void step(enum act act, bool checked, bool *fits)
 	else if (peer->connection != own)
 		/* the other one can be gone */
 		owed = false;
-	else if (peer->nht_entry != entry_before && status == Connect && own->status == Connect)
+	else if (another_hop(entry_before ? &hop_before : NULL) && status == Connect &&
+		 own->status == Connect)
 		owed = true;
 	else if (own->status == Idle || own->status > Active)
 		owed = false;
 	if (checked)
 		step_check(act, entry_before, told_before, own, in, dials, starts, waits,
 			   requested, settles);
-	if (peer->nht_entry != entry_before)
+	if (another_hop(entry_before ? &hop_before : NULL))
 		was_up = false;
 	/* a word to an idle connection, whose start timer runs */
 	if (checked && peer->connection == own && status == Idle && own->status == Idle &&

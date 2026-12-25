@@ -702,7 +702,7 @@ static struct bgp_nexthop_cache *gateway_answer(ifindex_t ifindex)
 	struct prefix p;
 
 	str2prefix("10.10.100.11/32", &p);
-	bnc = bnc_new(&bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, true);
+	bnc = bnc_new(&bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, true, false);
 	bnc->bgp = bgp;
 	bnc->nexthop = nexthop_new();
 	bnc->nexthop->type = NEXTHOP_TYPE_IPV4_IFINDEX;

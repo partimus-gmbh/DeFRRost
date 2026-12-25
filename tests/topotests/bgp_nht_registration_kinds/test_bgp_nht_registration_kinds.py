@@ -459,7 +459,11 @@ def questions_of_neighbor(r1, wanted):
         "resolvedPrefix": HOST_ROUTE if shared else SUBNET,
     }
     colored = {"valid": True, "pathCount": 1, "resolvedPrefix": HOST_ROUTE}
-    expect(partial(entry_like, r1, NEIGHBOR, entry))
+    # an entry that must be connected is one of its own, and says so in its key
+    keys = [NEIGHBOR, NEIGHBOR + " connected"]
+    held, other = keys if shared else reversed(keys)
+    expect(partial(entry_like, r1, held, entry))
+    expect(partial(entry_like, r1, other, None))
     expect(partial(entry_like, r1, NEIGHBOR + " color 100", colored))
     expect(partial(all_valid, r1, True, "172.16.3.0/24"))
 

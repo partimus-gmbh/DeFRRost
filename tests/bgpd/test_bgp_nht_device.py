@@ -19,6 +19,7 @@ CASES = [
     "a device is gone, its index comes to another device",
     "a network whose route goes through a device",
     "a labelled VPN route through a device",
+    "a neighbor that needs a connected route, its route that does not",
     "a neighbor asks while the device is down",
 ]
 

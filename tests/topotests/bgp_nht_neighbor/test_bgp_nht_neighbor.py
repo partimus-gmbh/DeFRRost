@@ -156,11 +156,17 @@ def next_hops(r1, family):
 
 
 def tracked(r1, address, valid):
-    "None when bgpd's next hop is valid, or not, or None for no next hop."
-    entry = next_hops(r1, "ipv4").get(address)
-    if (entry and entry["valid"]) == valid:
+    """None when bgpd's one next hop of address is valid, or not, or None for no
+    next hop. The key says behind the address what else tells next hops apart."""
+    found = {
+        key: entry
+        for key, entry in next_hops(r1, "ipv4").items()
+        if key.split(" ")[0] == address
+    }
+    wanted = [] if valid is None else [valid]
+    if [entry["valid"] for entry in found.values()] == wanted:
         return None
-    return "{}: {}, wanted valid {}".format(address, entry, valid)
+    return "{}: {}, wanted valid {}".format(address, found, valid)
 
 
 def route_is(r1, prefix, valid):

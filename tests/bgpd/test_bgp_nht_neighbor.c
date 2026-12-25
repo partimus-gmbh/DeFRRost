@@ -752,6 +752,39 @@ static void rules_on_session_case(void)
 	end();
 }
 
+/*
+ * The same next hop by another rule: the attempt under way goes on, and its
+ * failure waits for the connect timer. Only another address owes it a new one
+ * at once.
+ */
+static void rule_in_attempt_case(void)
+{
+	struct peer_connection *connection;
+	struct peer *peer;
+
+	begin("the instance's connected check ends in an attempt");
+	fixture("");
+	peer = neighbor(NEIGHBOR);
+	connection = peer->connection;
+	starts(peer);
+	check("the neighbor dials, and no other attempt is owed",
+	      dials(peer) == 1 && !connection->nht_ask_again);
+	/* the attempt is under way, by its state only */
+	event_cancel(&connection->t_connect);
+	connection->status = Connect;
+	configured(NO_CHECK, AS_65002);
+	events_run();
+	zebra_answers();
+	events_run();
+	check("it asks for any route", asked(NEIGHBOR, false) && !asked(NEIGHBOR, true));
+	check("the attempt goes on, no other one is made",
+	      dials(peer) == 1 && connection->status == Connect);
+	bgp_event_update(connection, TCP_connection_open_failed);
+	check("its failure is followed by no attempt at once",
+	      !event_is_scheduled(connection->t_nht_retry));
+	end();
+}
+
 #define MANY 100
 
 /* neighbors 192.0.3.1 on, from to MANY */
@@ -1567,6 +1600,7 @@ int main(void)
 	instance_check_case();
 	rules_case();
 	rules_on_session_case();
+	rule_in_attempt_case();
 	instance_many_case();
 	instance_delete_case();
 	deleted_neighbor_case();
