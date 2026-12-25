@@ -9117,11 +9117,20 @@ static bool kernel_dplane_fdb_passes(const struct zebra_dplane_ctx *ctx)
 	}
 }
 
+/*
+ * No further work is taken once a pass took this long. What it has done is
+ * answered at its end, and on a loaded host each of a hundred reads can take a
+ * second: the answer to the first would wait for the last. The writes that go
+ * together in one flush do not ask for the time.
+ */
+#define KERNEL_DPLANE_PASS_USEC 20000
+
 static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 {
 	struct zebra_dplane_ctx *ctx;
 	struct dplane_ctx_list_head work_list;
 	struct kernel_dplane_fdb fdb;
+	struct timeval began;
 	int counter, limit;
 	bool waited;
 
@@ -9132,6 +9141,7 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 	dplane_ctx_list_init(&work_list);
 
 	limit = dplane_provider_get_work_limit(prov);
+	monotime(&began);
 
 	if (IS_ZEBRA_DEBUG_DPLANE_DETAIL)
 		zlog_debug("dplane provider '%s': processing",
@@ -9197,8 +9207,13 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			kernel_dplane_collect_fdb(prov, ctx, &fdb, &work_list);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_SPEED_GET)
 			kernel_dplane_process_if_speed(prov, ctx);
-		else
+		else {
 			dplane_ctx_list_add_tail(&work_list, ctx);
+			continue;
+		}
+		/* what is left in the queue has a pass of its own */
+		if (monotime_since(&began, NULL) >= KERNEL_DPLANE_PASS_USEC)
+			break;
 	}
 
 	kernel_dplane_flush_fdb(prov, &fdb);
