@@ -682,6 +682,25 @@ static void table_check(void)
 	check("the member of the group for every set of active members", to_ok);
 }
 
+/* The backup of a primary is the second name of a way, a third node an other member. */
+static void second_check(void)
+{
+	const struct evpn_es_way way = { .to = addresses[0], .then = addresses[1] };
+	struct evpn_es_seen seen = {};
+	bool ok = true;
+
+	evpn_es_see(&seen, &way, &addresses[1]);
+	ok &= !seen.to && seen.then && !seen.others && !seen.other;
+	check("the second name alone is no other member", ok);
+	ok = evpn_es_forward(EVPN_ES_ALL_ACTIVE, &seen) == EVPN_ES_TO_ALL;
+	ok &= evpn_es_forward(EVPN_ES_SINGLE_ACTIVE, &seen) == EVPN_ES_TO_SECOND;
+	check("the second name alone: all of an all-active segment, else that one", ok);
+
+	evpn_es_see(&seen, &way, &addresses[2]);
+	ok = !seen.to && seen.then && seen.others == 1 && seen.other == &addresses[2];
+	check("a third node beside the second name is the one other member", ok);
+}
+
 static void say_check(void)
 {
 	unsigned int said = 0;
@@ -756,6 +775,7 @@ int main(int argc, char **argv)
 
 	addresses_make();
 	table_check();
+	second_check();
 	say_check();
 	step_check();
 
