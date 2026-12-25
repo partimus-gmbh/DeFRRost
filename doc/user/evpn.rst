@@ -3973,9 +3973,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``backup`` of the VNI, it is the ``reporter`` of the MAC, or it is the
    ``only-other`` one while the reporter has left the segment.
 
-   ``bgpRoute`` is the route that BGP selected for the MAC, whatever IP address it
-   has: the ``vtep`` that sent it, its Ethernet segment ``esi`` if it has one, and
-   its sequence number ``mmSeqNum``. It is not there if no other node has the MAC.
+   ``bgpRoute`` is the route without an IP address that BGP selected for the MAC: the
+   ``vtep`` that sent it, its Ethernet segment ``esi`` if it has one, and its sequence
+   number ``mmSeqNum``. It is not there if no other node has the MAC, or if the
+   others announce it with IP addresses alone.
    zebra keeps the route also while something else on this node has the MAC. Then
    ``inForce`` is false, and ``reason`` says why:
 
