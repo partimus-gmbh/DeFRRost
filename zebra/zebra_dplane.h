@@ -1081,6 +1081,9 @@ void dplane_ctx_set_netconf_mcast(struct zebra_dplane_ctx *ctx,
 				  enum dplane_netconf_status_e val);
 void dplane_ctx_set_netconf_linkdown(struct zebra_dplane_ctx *ctx,
 				     enum dplane_netconf_status_e val);
+/* Whether the kernel told of a reverse path filter: its value is read where it counts */
+bool dplane_ctx_get_netconf_rp_filter(const struct zebra_dplane_ctx *ctx);
+void dplane_ctx_set_netconf_rp_filter(struct zebra_dplane_ctx *ctx, bool told);
 
 /* Namespace fd info - esp. for netlink communication */
 const struct zebra_dplane_info *dplane_ctx_get_ns(

@@ -1700,6 +1700,9 @@ static void zebra_if_netconf_update_ctx(struct zebra_dplane_ctx *ctx,
 		return;
 	}
 
+	if (dplane_ctx_get_netconf_rp_filter(ctx))
+		zebra_services_rp_filter_told(ifindex);
+
 	afi = dplane_ctx_get_afi(ctx);
 	mpls = dplane_ctx_get_netconf_mpls(ctx);
 	linkdown = dplane_ctx_get_netconf_linkdown(ctx);

@@ -717,6 +717,33 @@ module frr-services {
       "The state of a VRRP instance (RFC 5798 section 6.4).";
   }
 
+  typedef vrrp-standby-state {
+    type enumeration {
+      enum closed {
+        description
+          "The node bridges the frames to the master, as standby-forwarding
+           false has it.";
+      }
+      enum opening {
+        description
+          "It is about to route them: a step has no answer of the kernel
+           yet, or the drop filters are not read, or one has to go first.";
+      }
+      enum forwarding {
+        description
+          "It routes them.";
+      }
+      enum blocked {
+        description
+          "It may route them and cannot, see vrrp/state-detail.";
+      }
+    }
+    description
+      "What a VRRP backup does with the frames to a virtual MAC from its own
+       access ports. It says nothing of the gateway's own addresses, which a
+       backup never has.";
+  }
+
   typedef rt2-irb-send {
     type enumeration {
       enum prefer-symmetric {
@@ -2665,6 +2692,28 @@ module frr-services {
                  first (priority 0), and the set serves on no node of
                  this configuration.";
             }
+            leaf standby-forwarding {
+              type boolean;
+              default "false";
+              must ". = 'false' or not(../../advertise/routes = 'none')" {
+                error-message
+                  "standby-forwarding needs the set's MACs advertised: advertise routes must not be none.";
+              }
+              description
+                "true: while this node is backup it takes the frames to
+                 the set's virtual MACs from its own access ports and
+                 routes them, in place of bridging them to the master.
+                 It has none of the set's addresses, answers for none of
+                 them and advertises nothing, as any backup. The setting
+                 of this node alone counts. It does not look at the
+                 node's uplinks: a backup that has no way to the
+                 destination drops what the master would route. Without
+                 the MACs in EVPN every other node floods the frames to
+                 them, and the master and each such backup route a copy:
+                 so both switches of the advertisement must be on. RFC
+                 9568 section 6.4.2 has a backup discard frames to the
+                 virtual router MAC, which this leaf gives up.";
+            }
             container ipv4 {
               description
                 "The IPv4 instance.";
@@ -2779,6 +2828,20 @@ module frr-services {
                 "The state of the IPv6 instance, as zebra knows it from
                  vrrpd. Absent without IPv6 addresses.";
             }
+            leaf ipv4-standby-state {
+              config false;
+              type vrrp-standby-state;
+              description
+                "What this node does as backup with the frames to the
+                 virtual MAC of the IPv4 addresses. Absent on the master,
+                 in initialize and without IPv4 addresses.";
+            }
+            leaf ipv6-standby-state {
+              config false;
+              type vrrp-standby-state;
+              description
+                "The same for the virtual MAC of the IPv6 addresses.";
+            }
             leaf ipv4-version {
               config false;
               type uint8 {
@@ -2792,7 +2855,10 @@ module frr-services {
               config false;
               type string;
               description
-                "Why a family is in initialize.";
+                "Why a family is in initialize. With standby-forwarding
+                 also, for each family with this node as backup, why the
+                 node cannot route for it, or what of its device zebra
+                 cannot bring about.";
             }
           }
           container advertise {
