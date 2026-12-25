@@ -1368,6 +1368,19 @@ struct afi_safi_info {
 	 || (bgp->inst_type == BGP_INSTANCE_TYPE_VRF                           \
 	     && bgp->vrf_id != VRF_UNKNOWN))
 
+/*
+ * Whether bgp has routes of its own: its networks and aggregates, what it
+ * redistributes, and what it exports of all that. The instance of a VRF has
+ * none while the VRF has no device, whichever came first, the configuration
+ * or the device's end: nothing here could forward to them. bgp_instance_up()
+ * makes them all when the device comes. The default instance and a view have
+ * no such device and always may.
+ */
+static inline bool bgp_instance_originates(const struct bgp *bgp)
+{
+	return bgp->inst_type != BGP_INSTANCE_TYPE_VRF || bgp->vrf_id != VRF_UNKNOWN;
+}
+
 #define BGP_SELECT_DEFER_DISABLE(bgp)                                          \
 	(CHECK_FLAG(bgp->flags, BGP_FLAG_SELECT_DEFER_DISABLE))
 
