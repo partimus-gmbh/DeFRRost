@@ -2418,12 +2418,12 @@ static void check_segment(const char *name, const struct interface *port, const 
 static const esi_t local_esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
 static const esi_t remote_esi = { { 0x00, 9, 9, 9, 9, 9, 9, 9, 9, 9 } };
 
-/* A port with the local segment, its delay before the first election over */
-static struct interface *segment_new(void)
+/* A port on the segment, its delay before the first election over */
+static struct interface *segment_port_new(const esi_t *segment)
 {
 	struct interface *port = dev_new("bond1", ZEBRA_IF_BOND, VRF_DEFAULT);
 	struct zebra_if *zif = port->info;
-	esi_t esi = local_esi;
+	esi_t esi = *segment;
 
 	set_up(port, true);
 	zebra_evpn_if_init(zif);
@@ -2431,6 +2431,11 @@ static struct interface *segment_new(void)
 	assert(zif->es_info.es);
 	event_cancel(&zif->es_info.es->df_delay_timer);
 	return port;
+}
+
+static struct interface *segment_new(void)
+{
+	return segment_port_new(&local_esi);
 }
 
 /* The underlay's VRF loses its name and gets it back, each seen with another VRF's event. */
@@ -5668,6 +5673,29 @@ static void words_host_rows(void)
 		   "192.0.2.10 then 192.0.2.11: 192.0.2.11");
 }
 
+/*
+ * This node comes to the segment itself, and the host speaks at its port there: the
+ * MAC stays on the segment all the time, and has a way only while it is a remote one.
+ */
+static void words_own_port_rows(void)
+{
+	struct interface *port;
+
+	words_begin_rows();
+	word_said("192.0.2.10", "192.0.2.11", "");
+	check_word("word, own port: before that it goes by the word", 0, BY_WORD);
+	port = bridge_port(segment_port_new(&remote_esi));
+	check_word("word, own port: this node comes to the segment, the host is still remote", 0,
+		   BY_WORD);
+	word_host_here(port, true);
+	check_word("word, own port: the host speaks there, it has no way", 0, "no way");
+	word_said("192.0.2.11", "192.0.2.10", "");
+	check_word("word, own port: nor by another word", 0, "no way");
+	word_host_here(port, false);
+	check_word("word, own port: it ends, the route goes by the new word", 0,
+		   "192.0.2.11 then 192.0.2.10: 192.0.2.11");
+}
+
 /* The instance ends, or does not serve: the word that is kept and those that wait. */
 static void words_instance_rows(void)
 {
@@ -5948,6 +5976,7 @@ int main(int argc, char **argv)
 
 	in_child("word: the cases ran to their end", words_rows);
 	in_child("word, host here: the cases ran to their end", words_host_rows);
+	in_child("word, own port: the cases ran to their end", words_own_port_rows);
 	in_child("word, instance: the cases ran to their end", words_instance_rows);
 	in_child("word, bridge domain over: the cases ran to their end", words_end_rows);
 	in_child("word, session end: the cases ran to their end", words_session_rows);
