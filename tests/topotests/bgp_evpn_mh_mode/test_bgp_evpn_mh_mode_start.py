@@ -48,3 +48,8 @@ def test_start_waits_for_first_routes(tgen, driver, owed):
 
 def test_graceful_restart_waits_for_the_table(tgen, driver):
     cases.graceful_restart_waits_for_the_table(tgen, driver)
+
+
+@pytest.mark.parametrize("late", (0, 20))
+def test_graceful_restart_of_the_forwarder(tgen, driver, late):
+    cases.graceful_restart_of_the_forwarder(tgen, driver, late)
