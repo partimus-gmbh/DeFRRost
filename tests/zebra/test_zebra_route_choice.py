@@ -15,6 +15,7 @@ OBJECTS_ONLY = (
     "a group replaced before the answer",
     "a group replaced after a refusal",
     "a group replaced, its new member lost",
+    "a leaf let go while a member waits",
 )
 for mode in ("IPv4, objects", "IPv6, objects", "IPv4, next hops in the routes"):
     for case in (
