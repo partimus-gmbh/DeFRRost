@@ -6,28 +6,35 @@
 A configuration file before and after: the lines of the other daemons
 stay as they are, the BGP lines leave the text and come back as the YANG
 section at the end of the file (lib/model_driven.h, "yang-config json").
-A file whose section holds route-maps and lists already gets one section
-with those and its BGP, as if both had been converted together.
+A file whose section holds route-maps, lists and services already gets one
+section with those and its BGP, as if both had been converted together.
+Then the lines of Ethernet segments join the services (es.py), also in a
+file without BGP.
 """
 
 import json
 
 import classic
+import es
 import model
 import policy
 
 DIVIDER = classic.DIVIDER
 SECTION_NOT_JSON = classic.SECTION_NOT_JSON
-SECTION_NOT_POLICY = "the YANG section of the file holds more than route-maps and lists"
+SECTION_NOT_POLICY = (
+    "the YANG section of the file holds more than route-maps, lists and services"
+)
 SECTION_NOTE = "!\n! BGP is the tree below (bgpd --model).\n!\n"
 # the profile of defaults: a leaf of the section, no line of the text
 PROFILE_TOP = "frr-defaults:defaults"
 # the leaf in the container, with or without its module
 PROFILE_LEAF = {"profile", "frr-defaults:profile"}
-# what a section may hold that a conversion joins: the profile and policy
-JOINS = policy.MODULES | {PROFILE_TOP}
+# what a section may hold that a conversion joins: the profile, policy and
+# the services, which no line of BGP makes
+JOINS = policy.MODULES | {PROFILE_TOP, es.TOP}
 PROFILE_SECTION_NOTE = "dropped, the YANG section after it sets the profile"
 POLICY_NOTE = "!\n! Route-maps and lists are the tree below.\n!\n"
+SERVICES_NOTE = "!\n! The services are the tree below.\n!\n"
 
 
 class FileResult:
@@ -74,6 +81,8 @@ class FileResult:
                     for r in policy.undefined(self.policy.objects, self.result.refs)
                 ]
                 self.doc.update(policy.modules(self.policy.objects))
+            if es.TOP in (section or {}):
+                self.doc[es.TOP] = section[es.TOP]
             self.kept_text = _kept_text(kept)
         elif self.result.frr_lines:
             # no daemon takes the frr lines, a file without BGP loses them
@@ -160,6 +169,8 @@ def with_section(text, doc):
         note = "!\n"
     elif modules <= policy.MODULES:
         note = POLICY_NOTE
+    elif modules == {es.TOP}:
+        note = SERVICES_NOTE
     else:
         note = SECTION_NOTE
     if body.endswith("!\n"):
@@ -213,6 +224,30 @@ def with_profile_in_place(text, container):
     return prefix + body[:opened] + member + body[opened:]
 
 
+def with_segments(text, entries):
+    """A file's text whose section has entries as its Ethernet segments.
+    The rest of the section stays as it is, byte for byte but for the
+    services, which are written again. A file without a section gets one."""
+    head, body, lineno = split_text(text)
+    section = classic.section_data(body, lineno) if body is not None else {}
+    services = dict(section.get(es.TOP, {}))
+    held = "frr-services:" + es.LIST
+    services[held if held in services else es.LIST] = entries
+    if body is None:
+        return with_section(text, {es.TOP: services})
+    prefix = "".join(text.splitlines(True)[:lineno])
+    if not section:
+        return prefix + model.dumps({es.TOP: services}) + "\n"
+    value = model.dumps(services).replace("\n", "\n  ")
+    members, _ = _top_members(body)
+    for name, _, start, end in members:
+        if name == es.TOP:
+            return prefix + body[:start] + value + body[end:]
+    end = members[-1][3]
+    member = ",\n  %s: %s" % (json.dumps(es.TOP), value)
+    return prefix + body[:end] + member + body[end:]
+
+
 def split_text(text):
     """(the text before the section and its note, the text of the section,
     the line of its divider), or (text, None, None) for a file without a
@@ -221,7 +256,7 @@ def split_text(text):
     for i, line in enumerate(lines):
         if classic.is_divider(line):
             head = "".join(lines[:i])
-            for note in (SECTION_NOTE, POLICY_NOTE):
+            for note in (SECTION_NOTE, POLICY_NOTE, SERVICES_NOTE):
                 if head.endswith(note[2:]):
                     head = head[: -len(note[2:])]
                     break
@@ -254,8 +289,25 @@ def frr_lines(text):
 
 def convert_text(text, path="<text>"):
     """Convert one integrated file: (new text or None, FileResult). None
-    when the file was refused or has neither BGP nor frr lines."""
+    when the file was refused or has no line to convert: BGP, frr lines or
+    those of an Ethernet segment. The line numbers of all notes and
+    refusals are those of text: the segments are read there and join the
+    section that the BGP lines leave."""
     fres = FileResult(path, text)
-    if not fres.ok or not fres.converts:
+    segments = es.read(text)
+    entries = None
+    if segments.taken and fres.ok:
+        entries = es.join(segments, split_section(text)[1] or {})
+    fres.refusals += [r + (False,) for r in sorted(segments.refusals)]
+    notes = [
+        "%d: %s: %s" % (n, segments.taken[n].strip(), why) for n, why in segments.notes
+    ]
+    fres.notes += sorted(notes, key=lambda note: int(note.split(":")[0]))
+    if not fres.ok or not (fres.converts or segments.taken):
         return None, fres
-    return with_section(fres.kept_text, fres.doc), fres
+    new = with_section(fres.kept_text, fres.doc) if fres.converts else text
+    if segments.taken:
+        new = es.without_lines(new)
+    if entries is not None:
+        new = with_segments(new, entries)
+    return new, fres

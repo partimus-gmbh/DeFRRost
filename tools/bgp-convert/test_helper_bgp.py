@@ -1042,7 +1042,8 @@ def test_a_large_start_is_committed_in_edits_vtysh_takes():
     assert len(edits) > 1
     total = {}
     for op, xpath, data in edits:
-        assert op == "merge" and xpath == "/frr-vrf:vrf", (op, xpath)
+        assert op == "merge", (op, xpath)
+        assert xpath == "/frr-vrf:vrf[name='default']", (op, xpath)
         assert (
             len(json.dumps(data, separators=(",", ":"))) <= bgp_model_config.EDIT_LIMIT
         )
