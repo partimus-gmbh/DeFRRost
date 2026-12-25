@@ -1745,9 +1745,6 @@ bool zserv_nexthop_num_warn(const char *caller, const struct prefix *p,
 }
 
 /*
- * Create a new nexthop based on a zapi nexthop.
- */
-/*
  * The L3 instance that an EVPN next hop names, and its downstream VNI as the
  * label of the tunnel. The instance's own VNI is no downstream one: a next hop
  * that says it twice has no label and leaves by the SVI. The next hop alone
@@ -1767,6 +1764,34 @@ static void nexthop_name_from_zapi(struct nexthop *nexthop, const struct zapi_ne
 	nexthop_add_labels(nexthop, ZEBRA_LSP_EVPN, 1, &label);
 }
 
+/*
+ * Whether each EVPN next hop with a label names its L3 instance. A VNI in a
+ * label is how a client says it that knows of no names, a bgpd of another
+ * version: zebra finds the way out from the name alone, so what it sends is
+ * refused, and the log says why once for the client.
+ */
+static bool zapi_evpn_hops_named(struct zserv *client, const struct zapi_nexthop *nhops,
+				 uint16_t nexthop_num)
+{
+	for (uint16_t i = 0; i < nexthop_num; i++) {
+		if (!CHECK_FLAG(nhops[i].flags, ZAPI_NEXTHOP_FLAG_EVPN) ||
+		    CHECK_FLAG(nhops[i].flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED) ||
+		    !CHECK_FLAG(nhops[i].flags, ZAPI_NEXTHOP_FLAG_LABEL))
+			continue;
+		if (!client->evpn_unnamed_told)
+			flog_warn(EC_ZEBRA_NEXTHOP_CREATION_FAILED,
+				  "client %s instance %u session %u: routes through EVPN next hops with a label and without the L3 instance that they belong to are refused, is the daemon of another version?",
+				  zebra_route_string(client->proto), client->instance,
+				  client->session_id);
+		client->evpn_unnamed_told = true;
+		return false;
+	}
+	return true;
+}
+
+/*
+ * Create a new nexthop based on a zapi nexthop.
+ */
 static struct nexthop *nexthop_from_zapi(const struct zapi_nexthop *api_nh,
 					 uint32_t flags, struct prefix *p,
 					 uint16_t backup_nexthop_num)
@@ -1926,6 +1951,9 @@ static bool zapi_read_nexthops(struct zserv *client, struct prefix *p,
 	uint64_t tmp;
 
 	assert(!(png && pbnhg));
+
+	if (!zapi_evpn_hops_named(client, nhops, nexthop_num))
+		return false;
 
 	if (png)
 		ng = nexthop_group_new();
@@ -2505,8 +2533,6 @@ static void zread_route_del(ZAPI_HANDLER_ARGS)
 		/* read as the next hops of a route are: it is compared with one */
 		if (zapi_read_nexthops(client, &api.prefix, api.nexthops, api.flags, api.message,
 				       api.nexthop_num, 0, &leaf, NULL)) {
-			/* a route is kept without the VNI that is its tenant's own */
-			nexthop_list_set_evpn_dvni(leaf, get_l3vni_vni(zvrf_id(zvrf)));
 			rib_delete_by_leaf(afi, api.safi, zvrf_id(zvrf), api.type, api.instance,
 					   &api.prefix, table_id, leaf->nexthop,
 					   zserv_client_number(client));

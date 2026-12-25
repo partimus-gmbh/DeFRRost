@@ -493,29 +493,6 @@ extern void zebra_nhg_mark_keep(void);
 struct route_entry; /* Forward ref to avoid circular includes */
 extern void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vrf_id_t vrf_id);
 
-/* What nexthop_list_set_evpn_dvni() found and did */
-enum nhg_evpn_labels {
-	/* the first nexthop carries no EVPN label: not an EVPN list, untouched */
-	NHG_EVPN_LABELS_NONE,
-	/*
-	 * a label differs from the L3VNI of the route's VRF: downstream VNI
-	 * nexthops, which keep their labels, untouched
-	 */
-	NHG_EVPN_LABELS_DVNI,
-	/*
-	 * every label is the L3VNI of the route's VRF: the labels are removed,
-	 * the route goes as an ordinary EVPN route, so it changed
-	 */
-	NHG_EVPN_LABELS_REMOVED,
-};
-
-/*
- * The EVPN labels of a route's nexthops, of which the first decides
- * whether they are any: the VNIs to send with when one differs from
- * re_vrf_vni, the L3VNI of the route's VRF (0 without one); else removed.
- */
-extern enum nhg_evpn_labels nexthop_list_set_evpn_dvni(struct nexthop_group *nhg, vni_t re_vrf_vni);
-
 /*
  * An SVD-backed L3VNI came up or went down, which offers its single VXLAN
  * device to downstream VNI nexthops or takes it back, or it holds another

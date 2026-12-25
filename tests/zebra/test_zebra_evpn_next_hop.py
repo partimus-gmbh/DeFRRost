@@ -309,6 +309,14 @@ for case in [
     "and another next hop of the route waits for a device",
     "the tenant has another SVI",
     "the cases of an SVI that is replaced ran to their end",
+    "IPv4 next hop with a label and without a name",
+    "IPv6 next hop with a label and without a name",
+    "IPv4 next hop with a name",
+    "IPv6 next hop with a name",
+    "IPv4 next hop not of EVPN, with a VNI as its label",
+    "IPv6 next hop not of EVPN, with a VNI as its label",
+    "the reason is said once for the client",
+    "the cases of a next hop without a name ran to their end",
 ]:
     TestZebraEvpnNextHop.okfail("way out: %s" % case)
 

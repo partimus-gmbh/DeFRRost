@@ -602,7 +602,6 @@ tests/zebra/test_netlink_dplane.c
 tests/zebra/test_netlink_dump.c
 tests/zebra/test_netlink_told.c
 tests/zebra/test_netlink_walk.c
-tests/zebra/test_nhg_evpn_labels.c
 tests/zebra/test_nhg_resolved.c
 tests/zebra/test_rib_update.c
 tests/zebra/test_zebra_bd_tenant.c

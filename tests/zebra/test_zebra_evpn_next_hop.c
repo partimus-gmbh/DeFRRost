@@ -135,7 +135,6 @@ static void check(const char *name, const char *got, const char *want)
 
 #define RED_L3VNI  4001
 #define OTHER_VNI  4002
-#define BLUE_L3VNI 4002
 #define RED_VLAN   40
 #define BLUE_VLAN  50
 #define RED_ID	   10
@@ -520,6 +519,23 @@ static void queue_settle(void)
 		event_call(&event);
 }
 
+/* RED has no L3VNI as bgpd sees it */
+static bool red_is_bare;
+
+/* The name of a next hop: the tenant and the L3VNI that it has for bgpd */
+static void nexthop_name(struct nexthop *nh, vrf_id_t tenant)
+{
+	vni_t own = 0;
+
+	if (tenant == RED_ID && !red_is_bare)
+		own = RED_L3VNI;
+	else if (tenant == BLUE_ID)
+		own = BLUE_L3VNI;
+	SET_FLAG(nh->flags, NEXTHOP_FLAG_EVPN_NAMED);
+	nh->named_vrf_id = tenant;
+	nh->named_own = evpn_wire_id_vni(own);
+}
+
 /* bgpd's next hop of tenant: vtep behind rmac, over the tenant's SVI */
 static struct nexthop *evpn_nexthop(const char *vtep, struct interface *svi, vrf_id_t tenant,
 				    const char *rmac)
@@ -530,7 +546,7 @@ static struct nexthop *evpn_nexthop(const char *vtep, struct interface *svi, vrf
 	inet_pton(AF_INET, vtep, &ip);
 	nh = nexthop_from_ipv4_ifindex(&ip, NULL, svi->ifindex, svi->vrf->vrf_id);
 	SET_FLAG(nh->flags, NEXTHOP_FLAG_ONLINK | NEXTHOP_FLAG_EVPN);
-	nh->named_vrf_id = tenant;
+	nexthop_name(nh, tenant);
 	prefix_str2mac(rmac, &nh->rmac);
 	return nh;
 }
@@ -1450,7 +1466,7 @@ static void downstream_add(vrf_id_t vrf_id, uint32_t table, const char *prefix)
 	str2prefix(prefix, &p);
 	inet_pton(AF_INET, VTEP, &vtep);
 	nh = nexthop_from_ipv4_ifindex(&vtep, NULL, 0, vrf_id);
-	nh->named_vrf_id = vrf_id;
+	nexthop_name(nh, vrf_id);
 	SET_FLAG(nh->flags, NEXTHOP_FLAG_ONLINK | NEXTHOP_FLAG_EVPN);
 	prefix_str2mac(RMAC_A, &nh->rmac);
 	vni2label(DOWNSTREAM_VNI, &label);
@@ -2624,6 +2640,7 @@ static void way_leaked(const char *device)
 static void way_vrf_goes(const char *device)
 {
 	(void)two_devices();
+	red_is_bare = true;
 	declare_blue();
 	assert(is_l3vni_oper_up(zl3vni_lookup(BLUE_L3VNI)));
 
@@ -2664,6 +2681,7 @@ static bool table_route_sent(uint32_t table)
 static void way_table_moves(const char *device)
 {
 	(void)two_devices();
+	red_is_bare = true;
 	declare_blue();
 	assert(is_l3vni_oper_up(zl3vni_lookup(BLUE_L3VNI)));
 
@@ -2721,6 +2739,7 @@ static void way_table_given_back(const char *device)
 {
 	struct interface *svi = svi_new("svi-def", VRF_DEFAULT, DEF_VLAN);
 
+	red_is_bare = true;
 	(void)vxlan_new("vx-def", true, DEF_L3VNI, DEF_VLAN);
 	svi_up(svi, true);
 	declare_json(
@@ -2840,13 +2859,18 @@ static struct nexthop *host_nexthop(int family, const struct host_hop *hop)
 			     hop->in_blue ? BLUE_ID : RED_ID, hop->rmac ? hop->rmac : RMAC_A);
 	struct in_addr ip = nh->gate.ipv4;
 	mpls_label_t label;
+	vni_t vni;
 
 	if (family == AF_INET6) {
 		nh->type = NEXTHOP_TYPE_IPV6_IFINDEX;
 		ipv4_to_ipv4_mapped_ipv6(&nh->gate.ipv6, ip);
 	}
-	vni2label(hop->vni ? hop->vni : RED_L3VNI, &label);
-	nexthop_add_labels(nh, ZEBRA_LSP_EVPN, 1, &label);
+	/* a VNI that is its tenant's own is no downstream one */
+	vni = hop->vni ? hop->vni : RED_L3VNI;
+	if (vni != nh->named_own.vni) {
+		vni2label(vni, &label);
+		nexthop_add_labels(nh, ZEBRA_LSP_EVPN, 1, &label);
+	}
 	if (hop->weight)
 		nh->weight = hop->weight;
 	return nh;
@@ -2860,9 +2884,10 @@ static struct nexthop *host_nexthop_of_kernel(int family, const struct host_hop 
 	if (hop->vni && !hop->in_blue)
 		nh->ifindex = if_lookup_by_name("vx-red", VRF_DEFAULT)->ifindex;
 	nexthop_del_labels(nh);
-	UNSET_FLAG(nh->flags, NEXTHOP_FLAG_EVPN);
+	UNSET_FLAG(nh->flags, NEXTHOP_FLAG_EVPN | NEXTHOP_FLAG_EVPN_NAMED);
 	memset(&nh->rmac, 0, sizeof(nh->rmac));
 	nh->named_vrf_id = VRF_DEFAULT;
+	nh->named_own = evpn_wire_id_vni(0);
 	nh->weight = 1;
 	return nh;
 }
@@ -2904,8 +2929,15 @@ static void host_withdrawn(struct zserv *bgpd, const struct prefix *p, const str
 		SET_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP);
 		api.nexthop_num = 1;
 		zapi_nexthop_from_nexthop(&api.nexthops[0], nh);
-		/* not copied by it, bgpd sets it by itself */
+		/* not copied by it, bgpd sets them by itself: the VNI is in the name */
 		api.nexthops[0].rmac = nh->rmac;
+		SET_FLAG(api.nexthops[0].flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
+		api.nexthops[0].evpn.own = nh->named_own;
+		api.nexthops[0].evpn.target =
+			nh->nh_label ? evpn_wire_id_vni(label2vni(&nh->nh_label->label[0]))
+				     : nh->named_own;
+		UNSET_FLAG(api.nexthops[0].flags, ZAPI_NEXTHOP_FLAG_LABEL);
+		api.nexthops[0].label_num = 0;
 	}
 	assert(zapi_route_encode(ZEBRA_ROUTE_DELETE, s, &api) >= 0);
 	stream_fifo_push(fifo, s);
@@ -2942,6 +2974,98 @@ static bool host_there(const struct prefix *p)
  * with another VNI is on the VXLAN device. Without a leaf the route is meant,
  * whose ever it is.
  */
+/* the lines that say why a client's next hops are refused */
+static unsigned int unnamed_told;
+
+static void unnamed_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
+{
+	static const char want[] = "without the L3 instance";
+	const char *text;
+	size_t len;
+
+	for (size_t i = 0; i < nmsgs; i++) {
+		text = zlog_msg_text(msgs[i], &len);
+		if (memmem(text, len, want, strlen(want)))
+			unnamed_told++;
+	}
+}
+
+static struct zlog_target unnamed_target = { .prio_min = LOG_DEBUG, .logfn = unnamed_log };
+
+/* bgpd's route to a host whose next hop has a VNI: of EVPN or not, in a label or in its name */
+static void host_sent(const struct prefix *p, bool evpn, bool named)
+{
+	struct nexthop *nh = host_nexthop(p->family, &(struct host_hop){ .vni = BLUE_L3VNI });
+	struct stream_fifo *fifo = stream_fifo_new();
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct zapi_nexthop *hop;
+	struct zapi_route api;
+
+	if (!evpn)
+		UNSET_FLAG(nh->flags, NEXTHOP_FLAG_EVPN);
+	zapi_route_init(&api);
+	api.vrf_id = RED_ID;
+	api.type = ZEBRA_ROUTE_BGP;
+	api.safi = SAFI_UNICAST;
+	api.prefix = *p;
+	SET_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP);
+	api.nexthop_num = 1;
+	hop = &api.nexthops[0];
+	zapi_nexthop_from_nexthop(hop, nh);
+	hop->rmac = nh->rmac;
+	if (named) {
+		SET_FLAG(hop->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
+		hop->evpn.own = nh->named_own;
+		hop->evpn.target = evpn_wire_id_vni(BLUE_L3VNI);
+		UNSET_FLAG(hop->flags, ZAPI_NEXTHOP_FLAG_LABEL);
+		hop->label_num = 0;
+	}
+	assert(zapi_route_encode(ZEBRA_ROUTE_ADD, s, &api) >= 0);
+	stream_fifo_push(fifo, s);
+	zserv_handle_commands(zserv_find_client(ZEBRA_ROUTE_BGP, 0), fifo);
+	stream_fifo_free(fifo);
+	nexthop_free(nh);
+	queue_settle();
+}
+
+/*
+ * A client that puts the VNI of an EVPN next hop into a label and names no L3
+ * instance is refused, and that is said once. A VNI in the label of a next hop
+ * that is not EVPN's goes by the interface that it has.
+ */
+static void unnamed_hosts(const char *device)
+{
+	static const struct {
+		const char *name;
+		bool evpn, named, there;
+	} said[] = {
+		{ "with a label and without a name", true, false, false },
+		{ "with a name", true, true, true },
+		{ "not of EVPN, with a VNI as its label", false, false, true },
+	};
+	static const char *const hosts[] = { "10.9.0.1/32", "fd00:9::1/128" };
+	char title[160], told[32];
+
+	(void)vxlan_new("vx-red", is_svd(device), RED_L3VNI, RED_VLAN);
+	declare_red();
+	svi_up(red_svi, true);
+	zlog_target_replace(NULL, &unnamed_target);
+	for (unsigned int i = 0; i < array_size(said); i++)
+		for (unsigned int f = 0; f < array_size(hosts); f++) {
+			struct prefix p;
+
+			str2prefix(hosts[f], &p);
+			host_sent(&p, said[i].evpn, said[i].named);
+			snprintfrr(title, sizeof(title), "way out: %s next hop %s",
+				   f ? "IPv6" : "IPv4", said[i].name);
+			check(title, host_there(&p) ? "a route" : "refused",
+			      said[i].there ? "a route" : "refused");
+			host_withdrawn(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &p, NULL);
+		}
+	snprintfrr(told, sizeof(told), "%u lines", unnamed_told);
+	check("way out: the reason is said once for the client", told, "1 lines");
+}
+
 static void withdrawn_hosts(const char *device)
 {
 	static const struct host_hop its = {}, other = { .leaf = "192.0.2.12" },
@@ -3102,6 +3226,7 @@ int main(int argc, char **argv)
 	in_child("way out", way_table_moves, " of a table that moves");
 	in_child("way out", way_table_given_back, " of a table that is given back");
 	in_child("way out", way_svi_replaced, " of an SVI that is replaced");
+	in_child("way out", unnamed_hosts, " of a next hop without a name");
 	in_child(OWN_DEVICE, way_tenant_back, " of a tenant that is back");
 	in_child(SVD, way_tenant_back, " of a tenant that is back");
 	in_child(OWN_DEVICE, withdrawn_hosts, " of a withdrawn host");

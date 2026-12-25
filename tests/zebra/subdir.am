@@ -41,19 +41,6 @@ tests_zebra_test_rib_update_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_rib_update.py \
 	# end
-# the EVPN labels of a route's nexthops, all of zebra but its main()
-if ZEBRA
-check_PROGRAMS += tests/zebra/test_nhg_evpn_labels
-endif
-tests_zebra_test_nhg_evpn_labels_CFLAGS = $(TESTS_CFLAGS)
-tests_zebra_test_nhg_evpn_labels_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_nhg_evpn_labels_LDADD = \
-	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
-	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
-tests_zebra_test_nhg_evpn_labels_SOURCES = tests/zebra/test_nhg_evpn_labels.c
-EXTRA_DIST += \
-	tests/zebra/test_nhg_evpn_labels.py \
-	# end
 # a nexthop resolved through another one, all of zebra but its main()
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_nhg_resolved
