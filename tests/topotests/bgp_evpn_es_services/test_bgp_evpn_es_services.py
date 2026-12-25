@@ -24,6 +24,7 @@ hostbond2 (a dummy device) in br100, and no segment.
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -44,6 +45,7 @@ from lib.mgmt_edit import (
     edit_refused,
     edits_ok,
 )
+from lib.md_cli import body, md, md_ok
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
 
@@ -58,6 +60,9 @@ H1 = "10.10.100.11"
 H3 = "10.10.100.13"
 SERVICES = "/frr-services:services"
 FRR_CONF = "/etc/frr/frr.conf"
+# a file on a router that a test writes for a command
+FILE = "/tmp/es-services.txt"
+CONVERT = os.path.join(CWD, "../../../tools/bgp-convert/convert.py")
 SYSMAC = "44:38:39:ff:ff:01"
 # type 3: the system MAC and the local discriminator
 A = "03:44:38:39:ff:ff:01:00:00:01"
@@ -126,7 +131,8 @@ def tgen(request):
         for vni in (4001, 100, 200):
             add_bridge(leaf, vni)
     add_bond(tgen.gears["leaf2"], "hostbond1", "leaf2-eth1")
-    run(tgen.gears["leaf1"], "ip link add member2 type dummy")
+    for member in ("member2", "member3"):
+        run(tgen.gears["leaf1"], "ip link add %s type dummy" % member)
     run(
         tgen.gears["leaf3"],
         "ip link set leaf3-eth1 master br100",
@@ -196,6 +202,10 @@ def lines(leaf, port, *text):
     )
 
 
+def link_index(leaf, name):
+    return json.loads(leaf.cmd_raises("ip -j link show dev %s" % name))[0]["ifindex"]
+
+
 def has_link(leaf, name):
     return (
         leaf.run("ip link show dev %s > /dev/null 2>&1; echo $?" % name).strip() == "0"
@@ -242,6 +252,17 @@ def segments_are(leaf, want):
 def segment(leaf, esi):
     out = leaf.vtysh_cmd("show evpn es %s json" % esi, isjson=True)
     return out[0] if isinstance(out, list) and out else out or {}
+
+
+def member_is(leaf, member, bond):
+    "A check: member is a member of bond in zebra."
+    path = "/frr-interface:lib/interface[name='%s']/frr-zebra:zebra/state/bond" % member
+
+    def check():
+        read = leaf.vtysh_cmd("show mgmt get-data %s exact" % path)
+        return None if '"%s"' % bond in read else "%s is in %s" % (member, read)
+
+    return check
 
 
 def state_is(leaf, esi, name, state):
@@ -325,6 +346,27 @@ def ages(tgen):
         for kind in ("es", "ead")
         for key, path in routes(tgen, kind).items()
     }
+
+
+def settled_ages(tgen, esi):
+    "ages() of the routes of esi, each more than three seconds old."
+
+    def check():
+        got = ages_of(tgen, esi)
+        return None if got and time.time() - max(got.values()) > 3 else "too early"
+
+    expect(check, "routes that are three seconds old")
+    return ages_of(tgen, esi)
+
+
+def ages_of(tgen, esi):
+    return {key: when for key, when in ages(tgen).items() if esi in key[2]}
+
+
+def assert_same_age(before, after):
+    "No route came again. The clocks of ages() can be one second apart."
+    assert after.keys() == before.keys()
+    assert all(abs(after[k] - before[k]) <= 1 for k in before), (before, after)
 
 
 def preference(tgen, esi):
@@ -503,6 +545,46 @@ def test_bond_deleted_and_made_again(tgen):
     expect(peer_has(tgen, {B: [100]}), "leaf3 with the bond again")
 
 
+def test_bond_made_again_fifty_times_in_one_batch(tgen):
+    """zebra reads the ends and the beginnings of fifty bonds of one name in
+    the kernel's order: the segment is at the last of them, a MAC there is one
+    of its hosts, and nothing happens to the segment beside it."""
+    leaf1 = start(tgen)
+    configure(leaf1, {"hostbond1": A, "hostbond2": B})
+    expect(peer_has(tgen, {A: [100], B: [100]}), "both segments")
+    before = settled_ages(tgen, A)
+    again = (
+        "link del hostbond2",
+        "link add hostbond2 type bond mode active-backup miimon 100",
+        "link set member2 down",
+        "link set member2 master hostbond2",
+        "link set hostbond2 master br100",
+        "link set hostbond2 up",
+        "link set member2 up",
+    )
+    first = link_index(leaf1, "hostbond2")
+    write_daemon_file(leaf1, FILE, "\n".join(again * 50) + "\n")
+    run(leaf1, "ip -batch %s" % FILE)
+    last = link_index(leaf1, "hostbond2")
+    assert last >= first + 50, (first, last)
+
+    def index():
+        shown = leaf1.vtysh_cmd("show interface hostbond2 json", isjson=True)
+        have = shown.get("hostbond2", {}).get("index")
+        return None if have == last else "%s, the kernel has %d" % (have, last)
+
+    expect(index, "zebra's index of the bond")
+    expect(state_is(leaf1, B, "hostbond2", "attached"), "the last bond")
+    expect(segments_are(leaf1, {A: "hostbond1", B: "hostbond2"}), "both again")
+    expect(peer_has(tgen, {A: [100], B: [100]}), "leaf3 with both")
+    run(leaf1, "bridge fdb add %s dev hostbond2 master dynamic" % LEARNED)
+    expect(
+        lambda: None if segment(leaf1, B).get("macCount") else "no MAC",
+        "the MAC of the last bond",
+    )
+    assert_same_age(before, settled_ages(tgen, A))
+
+
 def rename(leaf, old, new):
     "The port is down while its name changes."
     run(
@@ -584,12 +666,8 @@ def test_an_entry_gets_another_name(tgen):
     leaf1 = start(tgen)
     configure(leaf1, {"hostbond1": A})
     expect(peer_has(tgen, {A: [100]}), "the segment")
-    before = ages(tgen)
     # from here on a route that is sent again has another age
-    expect(
-        lambda: None if time.time() - max(before.values()) > 3 else "too early",
-        "routes that are three seconds old",
-    )
+    before = settled_ages(tgen, A)
     edits_ok(
         leaf1,
         [
@@ -598,9 +676,7 @@ def test_an_entry_gets_another_name(tgen):
         ],
     )
     expect(state_is(leaf1, A, "seg", "attached"), "the new name")
-    after = ages(tgen)
-    assert after.keys() == before.keys()
-    assert all(abs(after[k] - before[k]) <= 1 for k in before), (before, after)
+    assert_same_age(before, ages_of(tgen, A))
 
 
 def test_an_entry_goes(tgen):
@@ -628,9 +704,37 @@ def test_a_bond_is_renamed_while_it_is_down(tgen):
         )
         if new == "hostbond3":
             expect(state_is(leaf1, B, "hostbond2", "interface-missing"), "renamed")
+            expect(member_is(leaf1, "member2", "hostbond3"), "the member")
             expect(peer_has(tgen, {}), "leaf3 with the other name")
     expect(segments_are(leaf1, {B: "hostbond2"}), "the first name again")
+    expect(member_is(leaf1, "member2", "hostbond2"), "the member of the first name")
     expect(peer_has(tgen, {B: [100]}), "leaf3 with the first name again")
+
+
+def test_a_bond_is_renamed_while_it_is_up(tgen):
+    """The device leaves the segment of its old name and has that of its new
+    name at once, with the bridge and the VLANs it never lost. A new bond of
+    the old name gets the segment that waits for it, and each entry that goes
+    takes its own segment alone."""
+    leaf1 = start(tgen)
+    configure(leaf1, {"hostbond2": B, "hostbond3": A})
+    expect(state_is(leaf1, A, "hostbond3", "interface-missing"), "no such bond yet")
+    expect(peer_has(tgen, {B: [100]}), "the segment")
+    run(leaf1, "ip link set hostbond2 name hostbond3")
+    expect(state_is(leaf1, B, "hostbond2", "interface-missing"), "the old name")
+    expect(state_is(leaf1, A, "hostbond3", "attached"), "the new name")
+    expect(segments_are(leaf1, {A: "hostbond3"}), "one bond, one segment")
+    expect(member_is(leaf1, "member2", "hostbond3"), "the member")
+    expect(peer_has(tgen, {A: [100]}), "leaf3 with the new name")
+    add_bond(leaf1, "hostbond2", "member3")
+    expect(
+        segments_are(leaf1, {A: "hostbond3", B: "hostbond2"}),
+        "a new bond of the old name",
+    )
+    expect(peer_has(tgen, {A: [100], B: [100]}), "leaf3 with both")
+    configure(leaf1, {"hostbond3": None})
+    expect(segments_are(leaf1, {B: "hostbond2"}), "without the renamed one")
+    expect(peer_has(tgen, {B: [100]}), "leaf3 without the renamed one")
 
 
 #
@@ -702,6 +806,23 @@ def test_daemon_restarts(tgen, daemon, meanwhile):
     expect(segments_are(leaf1, ports), "zebra after the restart of %s" % daemon, 10)
 
 
+def test_zebra_restarts_and_the_routes_stay(tgen):
+    """bgpd keeps the segments of a zebra that ends until the next one has
+    told all of its own. They are attached by then, so leaf3 is told nothing.
+    The segment that is configured last says that bgpd has read so far."""
+    leaf1 = start(tgen)
+    configure(leaf1, {"hostbond1": A})
+    expect(peer_has(tgen, {A: [100]}), "the segment")
+    before = settled_ages(tgen, A)
+    leaf1.vtysh_cmd("write memory")
+    kill_router_daemons(tgen, "leaf1", ["zebra"], save_config=False)
+    start_router_daemons(tgen, "leaf1", ["zebra"])
+    expect(segments_are(leaf1, {A: "hostbond1"}), "zebra after its restart")
+    configure(leaf1, {"hostbond2": B})
+    expect(peer_has(tgen, {A: [100], B: [100]}), "the next segment", 90)
+    assert_same_age(before, settled_ages(tgen, A))
+
+
 def test_mgmtd_restarts(tgen):
     """zebra gets the same configuration again from a new mgmtd: the segment
     stays attached. A segment that is attached or detached takes the learned
@@ -748,6 +869,136 @@ def test_domain_goes_and_comes(tgen):
     finally:
         edits_ok(leaf1, [("merge", SERVICES, services), ("merge", l3vpn, red)])
     expect(peer_has(tgen, {B: [100]}), "leaf3 with the domain again")
+
+
+@pytest.mark.parametrize("missing", ("domain", "bridge domain"))
+def test_an_entry_before_its_domain(tgen, missing):
+    """An entry that comes while there is no EVPN domain is attached and not
+    announced. Without a bridge domain at its bond only the ES route is sent:
+    the A-D routes are for the VNIs of a segment. What was missing brings the
+    rest, with no change of the entry."""
+    leaf1 = start(tgen)
+    services = datastore(leaf1, "running", SERVICES)
+    l3vpn = "/frr-vrf:vrf[name='RED']/frr-services:l3vpn"
+    red = datastore(leaf1, "running", l3vpn)
+    if missing == "domain":
+        gone = [("delete", l3vpn, None), ("delete", SERVICES, None)]
+        back = [("merge", SERVICES, services), ("merge", l3vpn, red)]
+        without = {}
+    else:
+        gone = [("delete", SERVICES + "/vpls[name='bd100']", None)]
+        back = [("merge", SERVICES, services)]
+        without = {B: {"es": True, "ead": False, "vnis": []}}
+    edits_ok(leaf1, gone)
+    try:
+        configure(leaf1, {"hostbond2": B})
+        expect(state_is(leaf1, B, "hostbond2", "attached"), "the entry")
+        expect(segments_are(leaf1, {B: "hostbond2"}), "zebra without the %s" % missing)
+        expect(
+            lambda: None if peer_segments(tgen) == without else peer_segments(tgen),
+            "leaf3 without the %s" % missing,
+        )
+    finally:
+        edits_ok(leaf1, back)
+    expect(peer_has(tgen, {B: [100]}), "leaf3 with the %s" % missing)
+
+
+#
+# what was stored before the segments were entries
+#
+
+
+def test_rollback_to_a_record_with_a_line_of_a_segment(tgen):
+    """A record of the commit history that holds a node of the lines is
+    refused as a whole: running and the segments are what they were."""
+    leaf1 = start(tgen)
+    configure(leaf1, {"hostbond1": A})
+    configure(leaf1, {"hostbond2": B})
+    running = datastore(leaf1, "running", SERVICES)
+    history = body(md_ok(leaf1, ["/show mgmt commit-history"]))
+    slots = dict(
+        words[:2] for words in map(str.split, history.splitlines()) if len(words) > 1
+    )
+    path = "/var/lib/frr/commit-%s.json" % slots["1"]
+    record = json.loads(leaf1.cmd_raises("cat " + path))
+    interfaces = record.setdefault("frr-interface:lib", {}).setdefault("interface", [])
+    names = [entry["name"] for entry in interfaces]
+    assert "hostbond2" not in names, names
+    line = {"type-3": {"system-mac": SYSMAC, "local-discriminator": 2}}
+    interfaces.append(
+        {"name": "hostbond2", "frr-zebra:zebra": {"evpn-mh": line}},
+    )
+    write_daemon_file(leaf1, FILE, json.dumps(record))
+    # the record belongs to mgmtd's user, root here has no override
+    run(leaf1, "runuser -u frr -- sh -c 'cat > %s' < %s" % (path, FILE))
+    out = md(leaf1, ["edit-config exclusive", "rollback 1", "commit", "quit-config"])
+    assert "The commit %s does not parse" % slots["1"] in out, out
+    assert datastore(leaf1, "running", SERVICES) == running
+    expect(segments_are(leaf1, {A: "hostbond1", B: "hostbond2"}), "zebra", 5)
+
+
+def converted(text, tmp_path):
+    "What the converter makes of the text of a stored file."
+    path = tmp_path / "frr.conf"
+    path.write_text(text)
+    done = subprocess.run(
+        [sys.executable, CONVERT, "file", str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout != text
+    return done.stdout
+
+
+def boot(tgen, text):
+    """All daemons of leaf1 start with text as the stored file. The status and
+    the output of its load."""
+    leaf1 = tgen.gears["leaf1"]
+    daemons = ["zebra", "bgpd", "staticd", "mgmtd"]
+    kill_router_daemons(tgen, "leaf1", daemons, save_config=False)
+    write_daemon_file(leaf1, FRR_CONF, text)
+    leaf1.net.config_loads = []
+    start_router_daemons(tgen, "leaf1", daemons)
+    loads, leaf1.net.config_loads = leaf1.net.config_loads, []
+    assert len(loads) == 1, loads
+    return loads[0]
+
+
+def test_boot_with_the_lines_of_a_segment(tgen, tmp_path):
+    """leaf1 starts with a stored file from before: the load names the line,
+    and nothing that mgmtd holds is there, no segment and no service. The
+    same file through the converter makes the node whole, and the segment has
+    the ESI and the preference of the lines."""
+    leaf1 = start(tgen)
+    with open(os.path.join(CWD, "leaf1/frr.conf"), encoding="utf-8") as conf:
+        new = conf.read()
+    delay = "evpn mh startup-delay 0\n"
+    old = new.replace(
+        delay,
+        delay
+        + "!\ninterface hostbond1\n evpn mh es-df-pref 50000\n evpn mh es-id 1\n"
+        + " evpn mh es-sys-mac %s\nexit\n" % SYSMAC,
+    )
+    assert old != new
+    try:
+        status, out = boot(tgen, old)
+        assert status != 0, out
+        assert "evpn mh es-id 1" in out, out
+        assert "was not submitted" in out, out
+        assert datastore(leaf1, "running", SERVICES) == {}
+        whole = leaf1.vtysh_cmd("show mgmt backend-adapter all")
+        assert re.search(r"Running-Config:\s*not whole", whole), whole
+        expect(segments_are(leaf1, {}), "zebra with the old file", 5)
+        expect(peer_has(tgen, {}), "leaf3 with the old file")
+    finally:
+        status, out = boot(tgen, converted(old, tmp_path))
+    assert status == 0, out
+    expect(peer_has(tgen, {A: [100]}), "leaf3 with the converted file", 90)
+    expect(segments_are(leaf1, {A: "hostbond1"}), "zebra with the converted file")
+    assert preference(tgen, A) == 50000
 
 
 def test_unknown_line_of_a_segment_in_the_stored_file(tgen):
