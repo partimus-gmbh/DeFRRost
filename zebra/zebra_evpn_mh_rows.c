@@ -391,10 +391,20 @@ static void plan_openings(struct zevpn_rows_plan *plan, const struct wish *wish,
 	accepts_less(plan, &vlans);
 }
 
+/* A row that only an all-active port has whose VLANs have different answers. */
+static bool split_before(const struct zevpn_rows_facts *facts)
+{
+	const struct zevpn_rows_seen *seen = &facts->seen[ZEBRA_TC_VLANS_CHAIN];
+
+	return seen->right.tagged || !zebra_tc_vlans_none(&seen->right.accept) ||
+	       seen->other.tagged || !zebra_tc_vlans_none(&seen->other.accept);
+}
+
 /* No VLAN is told apart, and none was. Its rows come and go as they are wished. */
 static bool as_ever(const struct zevpn_rows_facts *facts)
 {
-	return !facts->closed && zebra_tc_vlans_none(&facts->evis) && !closed_before(facts, false);
+	return !facts->closed && zebra_tc_vlans_none(&facts->evis) &&
+	       !closed_before(facts, false) && !split_before(facts);
 }
 
 /* What closes: it always goes. What opens goes if plan_openings() leaves it. */
