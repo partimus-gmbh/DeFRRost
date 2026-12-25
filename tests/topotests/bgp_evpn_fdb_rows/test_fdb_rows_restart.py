@@ -279,6 +279,14 @@ def test_the_stop_leaves_no_row(tgen, leaves, device, retain):
             }
             return None if macs <= have else "%d rows" % len(macs & have)
 
+        def known():
+            out = leaf1.vtysh_cmd("show evpn mac vni 100 json", isjson=True) or {}
+            told = out.get("macs", {}).items()
+            have = {mac for mac, entry in told if entry.get("type") == "remote"}
+            return None if macs <= have else "%d MACs" % len(macs & have)
+
+        # the rows can be those of the zebra that was killed, zebra ends its own
+        expect(known, "zebra has 1,000 MACs", 60)
         expect(written, "the rows of 1,000 MACs", 60)
         zebra = leaf1.claim_locked_pidfile("/var/run/frr/zebra.pid")
         assert zebra.signal(signal.SIGTERM), "zebra is not there"
