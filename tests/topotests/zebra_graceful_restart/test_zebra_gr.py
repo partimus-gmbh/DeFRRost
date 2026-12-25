@@ -24,12 +24,14 @@ Steps:
   8. Wait for the 40-second sweep timer to expire.
   9. Verify the stale routes and NHGs are cleaned up.
   10. Verify the static ECMP route survives the sweep (staticd reclaims it).
-  11. Restart zebra with -K40 again, have sharpd reclaim a kernel-read
+  11. Restart zebra with -K 40 and a word that belongs to no option, which
+      zebra logs, and have sharpd reclaim a kernel-read
       nexthop group that routes still use, and verify the reclaimed group
       stays installed after the nexthop-group keep timer expires.
 """
 
 import os
+import re
 import sys
 import json
 from functools import partial
@@ -445,9 +447,20 @@ def test_zebra_gr_proto_nhg_reclaim():
     step("Kill zebra and sharpd, leaving the routes and NHG in the kernel")
     kill_router_daemons(tgen, "r1", ["zebra", "sharpd"], save_config=False)
 
-    step("Restart zebra with -K{} and sharpd".format(GR_SWEEP_TIME))
-    r1.net.daemons_options["zebra"] = "-K{}".format(GR_SWEEP_TIME)
+    step("Restart zebra with -K {} and sharpd".format(GR_SWEEP_TIME))
+    r1.net.daemons_options["zebra"] = "-K {} spare".format(GR_SWEEP_TIME)
     start_router_daemons(tgen, "r1", ["zebra", "sharpd"])
+
+    step("Verify zebra names the word that no option takes, and that one alone")
+
+    def _unused_words():
+        with open(os.path.join(r1.gearlogdir, "zebra.log")) as log:
+            return re.findall(
+                r'"(.*)" on the command line belongs to no option', log.read()
+            )
+
+    _, result = topotest.run_and_expect(_unused_words, ["spare"], count=30, wait=1)
+    assert result == ["spare"], result
 
     step("Verify the kernel routes and NHG are read back into zebra")
     _, result = topotest.run_and_expect(check_nhg_and_routes, None, count=30, wait=1)
