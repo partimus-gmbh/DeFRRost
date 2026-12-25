@@ -73,6 +73,7 @@ tests_bgpd_test_bgp_membership_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_membership_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -140,6 +141,7 @@ tests_bgpd_test_bgp_model_neighbor_rules_SOURCES = tests/bgpd/test_bgp_model_nei
 # the schema the rules read, as mgmtd and bgpd embed it
 nodist_tests_bgpd_test_bgp_model_neighbor_rules_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -156,6 +158,7 @@ tests_bgpd_test_bgp_model_dynamic_rules_SOURCES = tests/bgpd/test_bgp_model_dyna
 # the schema the rules read, as mgmtd and bgpd embed it
 nodist_tests_bgpd_test_bgp_model_dynamic_rules_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -176,6 +179,7 @@ tests_bgpd_test_bgp_model_dynamic_apply_SOURCES = tests/bgpd/test_bgp_model_dyna
 # the schema bgpd applies, as it embeds it
 nodist_tests_bgpd_test_bgp_model_dynamic_apply_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -192,6 +196,7 @@ tests_bgpd_test_bgp_model_af_rules_SOURCES = tests/bgpd/test_bgp_model_af_rules.
 # the schema the rules read, as mgmtd and bgpd embed it
 nodist_tests_bgpd_test_bgp_model_af_rules_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -208,6 +213,7 @@ tests_bgpd_test_bgp_model_policy_refs_SOURCES = tests/bgpd/test_bgp_model_policy
 # the schema the rules read, with the clause modules mgmtd loads
 nodist_tests_bgpd_test_bgp_model_policy_refs_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	yang/frr-bgp-types.yang.c \
@@ -228,6 +234,7 @@ tests_bgpd_test_bgp_model_vpn_rules_SOURCES = tests/bgpd/test_bgp_model_vpn_rule
 # the schema the rules read, as mgmtd and bgpd embed it
 nodist_tests_bgpd_test_bgp_model_vpn_rules_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -244,6 +251,7 @@ tests_bgpd_test_bgp_model_bmp_rules_SOURCES = tests/bgpd/test_bgp_model_bmp_rule
 # the schema the rules read, as mgmtd and bgpd embed it
 nodist_tests_bgpd_test_bgp_model_bmp_rules_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-bmp.yang.c \
 	yang/frr-services.yang.c \
@@ -261,6 +269,7 @@ tests_bgpd_test_bgp_model_rpki_rules_SOURCES = tests/bgpd/test_bgp_model_rpki_ru
 # the schema the rules read, as mgmtd and bgpd embed it
 nodist_tests_bgpd_test_bgp_model_rpki_rules_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-bgp-rpki.yang.c \
 	yang/frr-services.yang.c \
@@ -278,6 +287,7 @@ tests_bgpd_test_bgp_model_families_SOURCES = tests/bgpd/test_bgp_model_families.
 # the schema the table is checked against, as mgmtd and bgpd embed it
 nodist_tests_bgpd_test_bgp_model_families_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -294,6 +304,7 @@ tests_bgpd_test_bgp_profile_defaults_SOURCES = tests/bgpd/test_bgp_profile_defau
 # the schema whose profile blocks are checked, as mgmtd and bgpd embed it
 nodist_tests_bgpd_test_bgp_profile_defaults_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -313,6 +324,7 @@ tests_bgpd_test_capability_SOURCES = \
 	# end
 nodist_tests_bgpd_test_capability_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -371,6 +383,7 @@ tests_bgpd_test_mp_attr_SOURCES = \
 	# end
 nodist_tests_bgpd_test_mp_attr_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -389,6 +402,7 @@ tests_bgpd_test_orf_defer_SOURCES = \
 	# end
 nodist_tests_bgpd_test_orf_defer_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -408,6 +422,7 @@ tests_bgpd_test_bgp_conditional_adv_SOURCES = \
 	# end
 nodist_tests_bgpd_test_bgp_conditional_adv_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -426,6 +441,7 @@ tests_bgpd_test_orf_instance_SOURCES = \
 	# end
 nodist_tests_bgpd_test_orf_instance_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -445,6 +461,7 @@ tests_bgpd_test_packet_SOURCES = \
 	# end
 nodist_tests_bgpd_test_packet_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -463,6 +480,7 @@ tests_bgpd_test_attr_parse_SOURCES = \
 	# end
 nodist_tests_bgpd_test_attr_parse_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -482,6 +500,7 @@ tests_bgpd_test_allowas_rmap_SOURCES = \
 	# end
 nodist_tests_bgpd_test_allowas_rmap_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -496,6 +515,7 @@ tests_bgpd_test_bgp_routemap_clauses_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_routemap_clauses_SOURCES = tests/bgpd/test_bgp_routemap_clauses.c
 nodist_tests_bgpd_test_bgp_routemap_clauses_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -552,6 +572,7 @@ tests_bgpd_test_bgp_rd_table_release_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_rd_table_release_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -581,6 +602,7 @@ tests_bgpd_test_bgp_instance_life_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_instance_life_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -599,6 +621,7 @@ tests_bgpd_test_bgp_main_listener_SOURCES = \
 	# end
 nodist_tests_bgpd_test_bgp_main_listener_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -621,6 +644,7 @@ tests_bgpd_test_bgp_confed_session_SOURCES = \
 	# end
 nodist_tests_bgpd_test_bgp_confed_session_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -640,6 +664,7 @@ tests_bgpd_test_bgp_label_owner_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_label_owner_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -663,6 +688,7 @@ tests_bgpd_test_bgp_model_global_apply_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_model_global_apply_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -688,6 +714,7 @@ tests_bgpd_test_bgp_vpn_label_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_vpn_label_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -711,6 +738,7 @@ tests_bgpd_test_bgp_model_distance_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_model_distance_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -735,6 +763,7 @@ tests_bgpd_test_bgp_labelpool_retry_SOURCES = \
 	# end
 nodist_tests_bgpd_test_bgp_labelpool_retry_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -968,6 +997,7 @@ tests_bgpd_test_bgp_vpn_policy_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_vpn_policy_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -1015,6 +1045,7 @@ tests_bgpd_test_bgp_vpn_leak_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_vpn_leak_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -1042,6 +1073,7 @@ tests_bgpd_test_bgp_listen_range_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_listen_range_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -1080,6 +1112,7 @@ tests_bgpd_test_bgp_session_hold_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_session_hold_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -1104,6 +1137,7 @@ tests_bgpd_test_bgp_model_evpn_rules_SOURCES = tests/bgpd/test_bgp_model_evpn_ru
 # the schema the rules read, as mgmtd and bgpd embed it
 nodist_tests_bgpd_test_bgp_model_evpn_rules_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -1124,6 +1158,7 @@ tests_bgpd_test_bgp_model_evpn_claims_SOURCES = \
 	# end
 nodist_tests_bgpd_test_bgp_model_evpn_claims_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -1144,6 +1179,7 @@ tests_bgpd_test_bgp_model_evpn_rd_wait_SOURCES = \
 	# end
 nodist_tests_bgpd_test_bgp_model_evpn_rd_wait_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -1158,6 +1194,7 @@ tests_bgpd_test_bgp_evpn_local_macip_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_local_macip_SOURCES = tests/bgpd/test_bgp_evpn_local_macip.c
 nodist_tests_bgpd_test_bgp_evpn_local_macip_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -1181,6 +1218,7 @@ tests_bgpd_test_bgp_model_default_end_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_model_default_end_SOURCES = tests/bgpd/test_bgp_model_default_end.c
 nodist_tests_bgpd_test_bgp_model_default_end_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end
@@ -1223,6 +1261,7 @@ tests_bgpd_test_bgp_evpn_policy_SOURCES = \
 # the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
 nodist_tests_bgpd_test_bgp_evpn_policy_SOURCES = \
 	yang/frr-bgp.yang.c \
+	yang/frr-bfdd.yang.c \
 	yang/frr-bgp-policy.yang.c \
 	yang/frr-services.yang.c \
 	# end

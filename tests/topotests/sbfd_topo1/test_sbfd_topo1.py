@@ -313,71 +313,77 @@ def sbfd_reflector_config(router, command):
     return bfdd_vtysh(router, "configure terminal", "bfd", command)
 
 
-def sbfd_reflector_discrs(router):
-    "Return the set of reflector discriminators in 'show sbfd reflector'."
+def sbfd_reflector_entries(router):
+    """Return the entries of 'show sbfd reflector' as a set of (first, last),
+    a single discriminator as (N, N)."""
     _, output = bfdd_vtysh(router, "show sbfd reflector")
-    discrs = set()
+    entries = set()
     for line in output.splitlines():
         fields = line.split()
-        if fields and fields[0].isdigit():
-            discrs.add(int(fields[0]))
-    return discrs
+        if fields and re.match(r"^\d+(-\d+)?$", fields[0]):
+            first, _, last = fields[0].partition("-")
+            entries.add((int(first), int(last or first)))
+    return entries
 
 
-# step 5: discriminator ranges and limits
+# step 5: discriminator ranges
 def test_sbfd_reflector_discriminator_range():
-    "Assert that discriminator ranges up to 4294967295 add and delete what they cover."
+    "Assert that a discriminator range, up to 4294967295, is one reflector entry."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     r2 = tgen.net["r2"]
-    before = sbfd_reflector_discrs(r2)
-    top = {4294967293, 4294967294, 4294967295}
+    before = sbfd_reflector_entries(r2)
+    top = {(4294967293, 4294967295)}
 
     step("Add a range that ends at 4294967295")
     rc, output = sbfd_reflector_config(
         r2, "sbfd reflector source-address 2001::20 discriminator 4294967293-4294967295"
     )
     assert rc == 0, "range 4294967293-4294967295 rejected: {}".format(output)
-    assert sbfd_reflector_discrs(r2) == before | top
+    assert sbfd_reflector_entries(r2) == before | top
 
     step("Reject illegal discriminators without adding any reflector")
-    for discr, error in [
-        ("4294967295-4294967295", "is illegal"),
-        ("200-100", "is illegal"),
-        ("0", "is illegal"),
-        ("4294967296", "is illegal"),
-        ("100-102 -50", "is illegal"),
-        ("7 abc", "is illegal"),
-        ("1-65536 4294967290", "Too many discriminators (65537)"),
+    for discr in [
+        "4294967295-4294967295",
+        "200-100",
+        "0",
+        "4294967296",
+        "100-102 -50",
+        "7 abc",
     ]:
         rc, output = sbfd_reflector_config(
             r2, "sbfd reflector source-address 2001::20 discriminator " + discr
         )
         assert rc != 0, "discriminator {} accepted".format(discr)
-        assert error in output, "discriminator {}: expected '{}' in: {}".format(
-            discr, error, output
-        )
-        assert sbfd_reflector_discrs(r2) == before | top, "discriminator {}".format(
+        assert (
+            "is illegal" in output
+        ), "discriminator {}: expected 'is illegal' in: {}".format(discr, output)
+        assert sbfd_reflector_entries(r2) == before | top, "discriminator {}".format(
             discr
         )
 
-    step("Add and delete the largest range one command allows")
-    many = set(range(1000001, 1065537))
-    rc, output = sbfd_reflector_config(
-        r2, "sbfd reflector source-address 2001::20 discriminator 1000001-1065536"
-    )
-    assert rc == 0, "range 1000001-1065536 rejected: {}".format(output)
-    assert sbfd_reflector_discrs(r2) == before | top | many
-    rc, output = sbfd_reflector_config(r2, "no sbfd reflector 1000001 1065536")
-    assert rc == 0, "no sbfd reflector 1000001 1065536 failed: {}".format(output)
-    assert sbfd_reflector_discrs(r2) == before | top
+    for first, last in [(1000001, 1065536), (2000000, 4294967292)]:
+        step("Add and delete the range {}-{}".format(first, last))
+        rc, output = sbfd_reflector_config(
+            r2,
+            "sbfd reflector source-address 2001::20 discriminator {}-{}".format(
+                first, last
+            ),
+        )
+        assert rc == 0, "range {}-{} rejected: {}".format(first, last, output)
+        assert sbfd_reflector_entries(r2) == before | top | {(first, last)}
+        rc, output = sbfd_reflector_config(
+            r2, "no sbfd reflector {} {}".format(first, last)
+        )
+        assert rc == 0, "no sbfd reflector {} {} failed: {}".format(first, last, output)
+        assert sbfd_reflector_entries(r2) == before | top
 
     step("Delete a range that ends at 4294967295")
     rc, output = sbfd_reflector_config(r2, "no sbfd reflector 4294967293 4294967295")
     assert rc == 0, "no sbfd reflector 4294967293 4294967295 failed: {}".format(output)
-    assert sbfd_reflector_discrs(r2) == before
+    assert sbfd_reflector_entries(r2) == before
 
 
 # Memory leak test template

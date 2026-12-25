@@ -11,11 +11,12 @@ endif
 
 bfdd_libbfd_a_SOURCES = \
 	bfdd/bfd.c \
+	bfdd/bfd_hold.c \
 	bfdd/bfdd_nb.c \
+	bfdd/bfdd_nb_check.c \
 	bfdd/bfdd_nb_config.c \
 	bfdd/bfdd_nb_state.c \
 	bfdd/bfdd_vty.c \
-	bfdd/bfdd_cli.c \
 	bfdd/bfd_packet.c \
 	bfdd/dplane.c \
 	bfdd/event.c \
@@ -38,8 +39,10 @@ clippy_scan += \
 noinst_HEADERS += \
 	bfdd/bfdd_nb.h \
 	bfdd/bfd.h \
+	bfdd/bfd_hold.h \
 	bfdd/bfd_timer.h \
 	bfdd/bfd_trace.h \
+	bfdd/sbfd_reflector_range.h \
 	# end
 
 nodist_bfdd_bfdd_SOURCES = \

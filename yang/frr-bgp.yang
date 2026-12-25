@@ -31,6 +31,9 @@ module frr-bgp {
   import frr-filter {
     prefix frr-filter;
   }
+  import frr-bfdd {
+    prefix frr-bfdd;
+  }
   import frr-interface {
     prefix frr-interface;
   }
@@ -105,6 +108,11 @@ module frr-bgp {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-15 {
+    description
+      "The BFD profile of a neighbor refers to the profiles of
+       frr-bfdd.";
+  }
   revision 2026-12-10 {
     description
       "How a leaked EVPN route is forwarded,
@@ -211,12 +219,10 @@ module frr-bgp {
   }
 
   typedef bfd-profile-name {
-    type string {
-      length "1..64";
-    }
+    type frr-bfdd:profile-ref;
     description
-      "Name of a BFD profile of bfdd. bfdd is configured in the legacy
-       CLI, so the name is not checked here.";
+      "Name of a BFD profile of bfdd. A name without a profile is
+       valid: the session takes the profile when it is configured.";
   }
 
   typedef srv6-sid-allocation {

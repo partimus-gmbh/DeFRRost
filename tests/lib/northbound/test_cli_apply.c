@@ -383,9 +383,8 @@ int main(int argc, char **argv)
 	config_print("running  ", running_config);
 	run(vty, "configure terminal", RUN);
 
-	printf("\n== more changes than a vty holds: the command is refused whole\n");
+	printf("\n== a command's changes, more than sixteen: all of them applied\n");
 	run(vty, "test-many 17", RUN);
-	run(vty, "test-many 16", RUN);
 
 	printf("end.\n");
 

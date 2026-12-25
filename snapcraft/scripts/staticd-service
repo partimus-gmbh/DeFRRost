@@ -13,7 +13,6 @@ if ! [ -e $SNAP_DATA/staticd.conf ]; then
     fi
 fi
 exec $SNAP/sbin/staticd \
-    -f $SNAP_DATA/staticd.conf \
     --pid_file $SNAP_DATA/staticd.pid \
     --socket $SNAP_DATA/zsock \
     --vty_socket $SNAP_DATA

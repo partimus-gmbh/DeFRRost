@@ -106,7 +106,18 @@ EXPECTED = {
     },
     "ospfd": {"config": {FILTER, ROUTE_MAP, DEFAULTS}},
     "isisd": {"config": {FILTER, ROUTE_MAP, DEFAULTS}},
-    "bfdd": {"config": {FILTER, DEFAULTS}},
+    "bfdd": {
+        "config": {
+            FILTER,
+            DEFAULTS,
+            "/frr-host:host",
+            "/frr-logging:logging",
+            "/frr-bfdd:bfdd",
+            "/ietf-key-chain:key-chains",
+        },
+        "oper": {"/frr-bfdd:bfdd"},
+        "rpc": {"/frr-logging"},
+    },
     "pbrd": {"config": {FILTER, DEFAULTS}},
 }
 

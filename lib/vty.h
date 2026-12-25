@@ -29,7 +29,7 @@ struct frregex;
 #define VTY_MAXHIST 20
 #define VTY_MAXDEPTH 8
 
-#define VTY_MAXCFGCHANGES 16
+#define VTY_MAXRPCPARAMS 16
 
 struct vty_error {
 	char error_buf[VTY_BUFSIZ];
@@ -118,15 +118,15 @@ struct vty {
 	/* History insert end point */
 	int hindex;
 
-	/* Changes enqueued to be applied in the candidate configuration. */
-	size_t num_cfg_changes;
-	struct nb_cfg_change cfg_changes[VTY_MAXCFGCHANGES];
-	/* the command enqueued more changes than cfg_changes holds */
-	bool cfg_changes_overflow;
+	/*
+	 * The changes the command enqueued for the candidate configuration
+	 * (darr), as many as it makes.
+	 */
+	struct nb_cfg_change *cfg_changes;
 
 	/* Input parameters */
 	size_t num_rpc_params;
-	struct nb_cfg_change rpc_params[VTY_MAXCFGCHANGES];
+	struct nb_cfg_change rpc_params[VTY_MAXRPCPARAMS];
 
 	/* XPath of the current node */
 	int xpath_index;
@@ -489,6 +489,8 @@ extern void (*vty_close_mgmt_cb)(struct vty *vty);
 extern int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool file_lock);
 extern void (*vty_config_node_exit_mgmt_cb)(struct vty *vty);
 extern int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_base_abs);
+extern int (*nb_cli_apply_computed_mgmt_cb)(struct vty *vty, const char *xpath_base_abs,
+					    int (*compute)(struct vty *vty, void *arg), void *arg);
 extern int (*nb_cli_rpc_mgmt_cb)(struct vty *vty, const char *xpath, const struct lyd_node *input);
 
 

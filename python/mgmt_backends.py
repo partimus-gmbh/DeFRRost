@@ -50,7 +50,7 @@ DAEMONS = {
     "zebra": {"always": True, "owned": True, "client": True},
     "staticd": {"always": True, "owned": True, "client": True},
     "bgpd": {"client": True},
-    "bfdd": {"client": True},
+    "bfdd": {"owned": True, "client": True},
     "fabricd": {"client": True},
     "isisd": {"client": True},
     "ldpd": {"client": True},
