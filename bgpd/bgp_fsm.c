@@ -2093,15 +2093,18 @@ static void bgp_gr_process_peer_status_change(struct peer *peer)
 	}
 }
 
-static bool gr_path_select_deferral_applicable(struct bgp *bgp)
+/*
+ * Whether a peer of bgp that comes up enters the selection deferral of its
+ * startup or of a graceful restart of bgpd (bgp_gr_process_peer_status_change()),
+ * which is where a table opens its wait: that window runs and a family has not
+ * ended its deferral. Once every family ended it no peer opens a wait any more,
+ * until a new cycle starts.
+ */
+bool bgp_gr_select_deferral_applicable(struct bgp *bgp)
 {
 	afi_t afi;
 	safi_t safi;
 
-	/* True if BGP has (re)started gracefully (based on start
-	 * settings and GR is not complete and path selection
-	 * deferral not yet done for this instance
-	 */
 	if (!event_is_scheduled(bgp->t_startup) && !bgp_in_graceful_restart())
 		return false;
 
@@ -2213,7 +2216,7 @@ void bgp_fsm_change_status(struct peer_connection *connection,
 	}
 
 	/* Check for GR restarter or update-delay. */
-	if (gr_path_select_deferral_applicable(bgp))
+	if (bgp_gr_select_deferral_applicable(bgp))
 		bgp_gr_process_peer_status_change(peer);
 	else if (bgp_update_delay_configured(bgp) && bgp_update_delay_applicable(bgp))
 		bgp_update_delay_process_status_change(peer);

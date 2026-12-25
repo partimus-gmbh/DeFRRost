@@ -150,6 +150,8 @@ struct vty {
 	/* Dynamic transaction information. */
 	size_t buffer_cmd_count;
 	bool pending_allowed;
+	/* a load of configuration began on this vty and has not ended (lib/command.h) */
+	bool config_load;
 	bool pending_commit;
 	/* a commit of pending commands failed and no command has said so yet */
 	bool pending_commit_failed;

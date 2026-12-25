@@ -658,12 +658,18 @@ struct mgmt_msg_commit_reply {
  * @fresh: The client asks for its full configuration first: it holds no
  *	   configuration from mgmtd and asked for this order (see
  *	   mgmt_be_client_cbs.config_first). Until mgmtd has sent it struct
- *	   mgmt_msg_cfg_init_done, mgmtd leaves it out of every other commit
- *	   (validate-only included). A commit that changes running cannot run
- *	   while the initial configuration is read and applied, so the full
- *	   configuration carries every commit the client did not get. 0 keeps
- *	   the old order: the client may get a commit before its full
- *	   configuration.
+ *	   mgmt_msg_cfg_init_done, mgmtd applies no other commit to it: in a
+ *	   commit (validate-only included) that changes a path of the client
+ *	   and leaves it a configuration, the client validates the full
+ *	   configuration the commit would give it (struct mgmt_msg_cfg_req,
+ *	   proposed), which is never applied. A commit sent before the client
+ *	   subscribed is not sent to it. No commit, validate-only included,
+ *	   runs while the initial configuration is read and applied, so the
+ *	   full configuration carries every commit the client did not get.
+ *	   0 keeps the old order: the client may get a commit before its full
+ *	   configuration, also while mgmtd holds that back
+ *	   (mgmtd/mgmt_startup.h). Every client of lib that takes
+ *	   configuration sets it (lib/mgmt_be_client.c).
  * @nmodules: Number of YANG module names that end the strings: the modules
  *	      the client has implemented. mgmtd sends the client the change of
  *	      a configuration node only when the client has the module of the
@@ -733,10 +739,21 @@ struct mgmt_msg_txn_reply {
  * remove. For "m" (modify) consume 2 strings, the first is the xpath to modify
  * and the second is the new value. The value may be zero length for YANG value
  * type "empty".
+ *
+ * @proposed: The client waits for its full configuration (struct
+ *	      mgmt_msg_subscribe, fresh), and @config is that full configuration
+ *	      as a commit of mgmtd would make it, the same changes as the full
+ *	      configuration it will get: the client builds the same candidate.
+ *	      The client validates and prepares it as the commit it is, not as
+ *	      mgmtd's snapshot of what is committed (nb_context.snapshot), so
+ *	      a refusal refuses the commit. It is never applied: mgmtd ends the
+ *	      transaction with a delete (struct mgmt_msg_txn_req), also when
+ *	      the commit succeeds.
  */
 struct mgmt_msg_cfg_req {
 	struct mgmt_msg_header;
-	uint8_t resv2[8]; /* bug in compiler */
+	uint8_t proposed;
+	uint8_t resv2[7]; /* bug in compiler */
 
 	alignas(8) char config[];
 };

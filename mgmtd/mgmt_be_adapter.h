@@ -52,11 +52,19 @@ struct mgmt_be_client_adapter {
 	struct mgmt_commit_stats cfg_stats;
 
 	/*
-	 * Subscribed with fresh set and has no CFG_INIT_DONE yet: commits leave
-	 * it out (mgmt_be_cfg_pending_clients()). Lives and dies with the
-	 * adapter, so a disconnect leaves nothing behind.
+	 * Subscribed with fresh set and has no CFG_INIT_DONE yet: commits apply
+	 * nothing to it, it validates them as its full configuration
+	 * (mgmt_be_cfg_pending_clients()). Lives and dies with the adapter, so
+	 * a disconnect leaves nothing behind.
 	 */
 	bool cfg_pending;
+	/*
+	 * Its first configuration waits for mgmtd's startup configuration
+	 * (mgmtd/mgmt_startup.h): nothing of running is read for it yet.
+	 */
+	bool cfg_held;
+	/* mgmtd sent it CFG_INIT_DONE on this connection */
+	bool cfg_init_sent;
 
 	LIST_ENTRY(mgmt_be_client_adapter) link;
 };
@@ -133,17 +141,27 @@ extern struct mgmt_be_client_adapter *mgmt_be_get_adapter_by_id(mgmt_be_client_i
 extern void mgmt_be_adapter_send_cfg_init_done(struct mgmt_be_client_adapter *adapter);
 
 /*
- * The clients that wait for their full configuration (cfg_pending). An
- * ordinary commit, validate-only included, leaves them out: the full
- * configuration they get later carries the commit.
+ * The clients that wait for their full configuration (cfg_pending), held
+ * until mgmtd's startup configuration is complete (mgmtd/mgmt_startup.h) or
+ * about to get it. An ordinary commit, validate-only included, applies
+ * nothing to them: each validates the full configuration the commit would
+ * give it, and the full configuration it gets later carries the commit.
  */
 extern uint64_t mgmt_be_cfg_pending_clients(void);
 
 /* Toggle debug on or off for connected clients. */
 extern void mgmt_be_adapter_toggle_client_debug(bool set);
 
-/* Fetch backend adapter config. */
-extern struct nb_config_cbs mgmt_be_adapter_get_config(struct mgmt_be_client_adapter *adapter);
+/*
+ * The full configuration of adapter in config, as changes: running for its
+ * first configuration, the target of a commit for what it validates of it
+ * meanwhile (mgmt_be_cfg_pending_clients()).
+ */
+extern struct nb_config_cbs mgmt_be_adapter_get_config(struct mgmt_be_client_adapter *adapter,
+						       const struct nb_config *config);
+
+/* mgmtd's startup configuration is complete: send the held their first one. */
+extern void mgmt_be_adapter_startup_complete(void);
 
 /*
  * Dump backend adapter status to vty.

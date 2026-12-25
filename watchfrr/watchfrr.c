@@ -1555,7 +1555,7 @@ int main(int argc, char **argv)
 	master = frr_init();
 	watchfrr_error_init();
 	watchfrr_init(argc, argv);
-	cmd_init_config_callbacks(watchfrr_start_config, watchfrr_end_config);
+	cmd_init_config_callbacks(watchfrr_start_config, watchfrr_end_config, watchfrr_end_config);
 	watchfrr_vty_init();
 
 	frr_config_fork();

@@ -19,6 +19,7 @@ how each is read).
 
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -95,6 +96,46 @@ def test_written_back_and_read_after_a_restart(tgen):
     assert running_profile(r1) == "datacenter"
     assert wait_bgpd(r1, "datacenter") is None
     zebra_ok(r1, "datacenter")
+
+
+def profile_applied(router, offset):
+    "The profile values zebra's callbacks applied after offset of its log."
+    with open(os.path.join(router.gearlogdir, "zebra.log"), "rb") as log:
+        log.seek(offset)
+        text = log.read().decode("utf-8", "replace")
+    found = re.findall(
+        r"event \[apply\] op \[\w+\] xpath \[/frr-defaults:defaults/profile\] "
+        r"value \[([^\]]*)\]",
+        text,
+    )
+    return [value.split(":")[-1] for value in found]
+
+
+def test_mgmtd_restarting_alone_with_the_leaf(tgen):
+    """zebra holds datacenter, mgmtd restarts with the leaf datacenter in
+    its file: zebra, which lives on, never applies another profile."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert running_profile(r1) == "datacenter"
+    zebra_ok(r1, "datacenter")
+    r1.vtysh_cmd("debug northbound callbacks configuration", daemon="zebra")
+    offset = os.path.getsize(os.path.join(r1.gearlogdir, "zebra.log"))
+
+    r1.net.killRouterDaemons(["mgmtd"])
+    r1.net.killRouterDaemons(["bgpd"])
+    error = r1.net.startRouterDaemons(["mgmtd", "bgpd"])
+    assert error == "", error
+    config_loads_ok(r1)
+    assert wait_backends(r1, ["bgpd", "zebra"]) is None
+    assert running_profile(r1) == "datacenter"
+    assert wait_bgpd(r1, "datacenter") is None
+    zebra_ok(r1, "datacenter")
+    applied = profile_applied(r1, offset)
+    r1.vtysh_cmd("no debug northbound callbacks configuration", daemon="zebra")
+    assert set(applied) <= {"datacenter"}, (
+        "zebra applied the profiles %s across the restart of mgmtd" % applied
+    )
 
 
 def test_mgmtd_restarting_alone_without_the_leaf(tgen):

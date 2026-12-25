@@ -20,6 +20,7 @@
 #include "mgmtd/mgmt_memory.h"
 #include "mgmt_be_client.h"
 #include "mgmtd/mgmt_be_adapter.h"
+#include "mgmtd/mgmt_startup.h"
 
 #define _dbg_nf(fmt, ...)   DEBUGD(&mgmt_debug_be, "BE-ADAPTER: " fmt, ##__VA_ARGS__)
 #define _dbg(fmt, ...)	    DEBUGD(&mgmt_debug_be, "BE-ADAPTER: %s: " fmt, __func__, ##__VA_ARGS__)
@@ -44,6 +45,7 @@ struct mgmt_be_xpath_map {
 
 /* Forward declarations */
 static void be_adapter_sched_init_event(struct mgmt_be_client_adapter *adapter);
+static const char *be_adapter_init_state(const struct mgmt_be_client_adapter *adapter);
 
 static void be_adapter_delete(struct mgmt_be_client_adapter *adapter);
 
@@ -315,21 +317,20 @@ static bool be_client_wants_cfg(const char *xpath, const struct lyd_node *dnode,
 }
 
 /*
- * Get full config changes for adapter.
- *
- * Walk the entire running config building a set of create-changes to send to
- * the adapter and return a set of config changes.
+ * The full configuration of adapter in config: the create-changes of what
+ * config holds that the adapter takes.
  */
-struct nb_config_cbs mgmt_be_adapter_get_config(struct mgmt_be_client_adapter *adapter)
+struct nb_config_cbs mgmt_be_adapter_get_config(struct mgmt_be_client_adapter *adapter,
+						const struct nb_config *config)
 {
 	struct nb_config_cbs changes = { 0 };
 	const struct lyd_node *root, *dnode;
 	uint32_t seq = 0;
 	char *xpath;
 
-	_dbg("Getting initial config for backend client: %s", adapter->name);
+	_dbg("Getting the full config for backend client: %s", adapter->name);
 
-	LY_LIST_FOR (running_config->dnode, root) {
+	LY_LIST_FOR (config->dnode, root) {
 		LYD_TREE_DFS_BEGIN (root, dnode) {
 			/*
 			 * Implicit defaults are not configuration: the backend
@@ -721,11 +722,13 @@ void mgmt_be_adapter_status_write(struct vty *vty)
 	uint count = 0;
 
 	vty_out(vty, "MGMTD Backend Adapters\n");
+	mgmt_startup_status_write(vty);
 
 	LIST_FOREACH (adapter, &be_adapters, link) {
 		vty_out(vty, "  Client: \t\t\t%s\n", adapter->name);
 		vty_out(vty, "    Conn-FD: \t\t\t%d\n", adapter->conn->fd);
 		vty_out(vty, "    Client-Id: \t\t\t%d\n", adapter->id);
+		vty_out(vty, "    Initial-Config: \t\t%s\n", be_adapter_init_state(adapter));
 		vty_out(vty, "    Msg-Recvd: \t\t\t%" PRIu64 "\n", adapter->conn->mstate.nrxm);
 		vty_out(vty, "    Bytes-Recvd: \t\t%" PRIu64 "\n", adapter->conn->mstate.nrxb);
 		vty_out(vty, "    Msg-Sent: \t\t\t%" PRIu64 "\n", adapter->conn->mstate.ntxm);
@@ -883,9 +886,11 @@ void mgmt_be_adapter_send_cfg_init_done(struct mgmt_be_client_adapter *adapter)
 	msg->code = MGMT_MSG_CODE_CFG_INIT_DONE;
 	if (mgmt_be_adapter_send(adapter, msg))
 		msg_conn_disconnect(adapter->conn, false);
-	else
+	else {
 		/* queued behind the configuration: commits may follow it now */
 		adapter->cfg_pending = false;
+		adapter->cfg_init_sent = true;
+	}
 	mgmt_msg_native_free_msg(msg);
 }
 
@@ -901,12 +906,43 @@ uint64_t mgmt_be_cfg_pending_clients(void)
 }
 
 /*
- * Schedule the initialization of the BE client connection.
+ * Schedule the initialization of the BE client connection: its first
+ * configuration, read from running. Not before mgmtd's startup configuration
+ * is complete (mgmt_startup.h): until then the adapter is held, and
+ * mgmt_be_adapter_startup_complete() schedules it.
  */
 static void be_adapter_sched_init_event(struct mgmt_be_client_adapter *adapter)
 {
+	if (!mgmt_startup_complete()) {
+		adapter->cfg_held = true;
+		_dbg("first configuration of %s held until the startup configuration is complete",
+		     adapter->name);
+		return;
+	}
+	adapter->cfg_held = false;
 	event_add_timer_msec(mgmt_loop, be_adapter_conn_init, adapter,
 			     MGMTD_BE_CONN_INIT_DELAY_MSEC, &adapter->conn_init_ev);
+}
+
+void mgmt_be_adapter_startup_complete(void)
+{
+	struct mgmt_be_client_adapter *adapter;
+
+	LIST_FOREACH (adapter, &be_adapters, link)
+		if (adapter->cfg_held)
+			be_adapter_sched_init_event(adapter);
+}
+
+static const char *be_adapter_init_state(const struct mgmt_be_client_adapter *adapter)
+{
+	if (adapter->id >= MGMTD_BE_CLIENT_ID_MAX)
+		return "not subscribed";
+	/* mgmtd's own adapter gets no configuration (txn_cfg_be_client_connect()) */
+	if (adapter->id == MGMTD_BE_CLIENT_ID_MGMTD)
+		return "none";
+	if (adapter->cfg_held)
+		return "held";
+	return adapter->cfg_init_sent ? "sent" : "sending";
 }
 
 /*
