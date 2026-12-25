@@ -3394,6 +3394,49 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    Display detailed information about MAC addresses for
    a specified VNI.
 
+.. clicmd:: show evpn vni (1-16777215) [json]
+
+   Display one L2VNI or L3VNI: its VXLAN device, bridge, SVI and tenant, and
+   from which address it sends.
+
+   What bgpd, PIM, the router MACs and the Ethernet segments were given of the
+   VXLAN device is ``vtepIp`` and ``mcastGroup`` of an L2VNI and
+   ``localVtepIp`` of an L3VNI. It follows the device's local address and
+   group. A message of the kernel that brings a new address and a new bridge
+   is taken as a whole: until zebra knows the bridge, the VNI keeps what it was
+   given before, and one that came meanwhile is not announced, an L3VNI is
+   down with the reason ``bridge-unsettled``.
+
+   ``endpoint`` is what the kernel's devices say now. The command only reads
+   it, nothing in zebra acts on what it shows.
+
+   - ``device``: the VXLAN device, or ``noDeviceReason`` if there is none.
+   - ``source``, ``udpPort`` and ``group``: the local address, the
+     destination port and the multicast group. Each has a state beside it
+     (``sourceState``, ``udpPortState``, ``groupState``): ``set``, ``none``
+     or ``unknown`` where the kernel's message did not say or could not be
+     read. The value is left out unless it is set. A device whose address is
+     unknown keeps the last one in its routes. A unicast remote is no group,
+     and an L3VNI has none.
+   - ``link`` and ``linkIfindex``: the lower link of the device, with its
+     ``linkState``: ``found``, ``none``, ``unseen`` (zebra has no device of
+     that index yet), ``unknown`` or ``otherNamespace``.
+   - ``underlayVrf``: the VRF in which the tunnel's packets are looked up,
+     the one the lower link is in, also through a bridge or a bond. Without a
+     lower link it is the default VRF, whichever VRF the VXLAN device is in.
+     Left out if it is not known.
+   - ``declaredUnderlayVrf``: the ``underlay-vrf`` of the domain, left out
+     without one.
+   - ``underlay``: ``match``, ``mismatch``, ``unknown`` (one of the two is not
+     known, or the declared VRF is not active) or ``notDeclared``. A mismatch
+     changes nothing: the VNI stays announced, and its packets leave in
+     ``underlayVrf``.
+
+   The kernel reads the VRF of the lower link when the VXLAN device goes up.
+   After a move of the lower link into another VRF, or another lower link,
+   the device has to go down and up. Until then the tunnel stays where it was,
+   while the show already has the VRF of now.
+
 .. clicmd:: show evpn domain [json]
 
    Display zebra's EVPN domain of ``frr-services``, the EVPN instances it
@@ -3415,7 +3458,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    Beside it: the mode, the transport's admin-state, the underlay VRF, whether bgpd is connected, and the EVPN
    VRF (``evpnVrf``): ``none``, ``not listed`` (zebra holds an EVPN VRF that
    is in no VRF list, the domain's state is then ``unknown``), or the VRF
-   that holds it, with its ID and whether it is the underlay.
+   that holds it, with its ID and whether it is the underlay. The VNIs whose
+   tunnels run in another VRF than the underlay are named
+   (``underlayMismatch``), see ``endpoint`` in ``show evpn vni``.
 
    Each declared instance (``instances``) is listed by its kind (``L2``, a
    vpls in the domain with a VNI, or ``L3``, a vrf entry's L3VNI), domain and
@@ -3505,7 +3550,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    device's port, as with spanning tree per VLAN: it stays down until the
    kernel forwards the VLAN again), ``no-svi`` (no SVI up on the device's
    bridge and VLAN),
-   ``svi-down`` or ``vrf-mismatch`` (the SVI is in another VRF).
+   ``svi-down``, ``vrf-mismatch`` (the SVI is in another VRF) or
+   ``bridge-unsettled`` (the VXLAN device was bound while its last message
+   names a bridge that zebra does not know yet, or did not take yet).
 
    A VNI that two or more VXLAN devices carry (Linux allows this on
    different UDP ports) is bound to none of them: zebra takes it down as if

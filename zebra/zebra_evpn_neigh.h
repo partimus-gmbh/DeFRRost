@@ -387,19 +387,15 @@ void zebra_evpn_print_dad_neigh_hash(struct neigh_walk_ctx *ctx, const struct ze
 				     int addr_width, int r_vtep_width);
 void zebra_evpn_print_dad_neigh_hash_detail(struct neigh_walk_ctx *ctx,
 					    const struct zebra_neigh *n);
-void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vrf *zvrf,
-				       const struct ipaddr *ipaddr, struct zebra_mac *mac,
-				       struct ipaddr *vtep_ip, uint8_t flags, uint8_t arp_nd,
-				       uint32_t seq);
+void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ipaddr *ipaddr,
+				       struct zebra_mac *mac, struct ipaddr *vtep_ip,
+				       uint8_t flags, uint8_t arp_nd, uint32_t seq);
 struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const struct ipaddr *ip,
 					     struct zebra_mac *mac, ifindex_t ifindex,
 					     uint32_t flags, uint8_t arp_nd);
 extern void zebra_evpn_neigh_arp_nd_reconcile(void);
-void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn,
-				       struct zebra_vrf *zvrf,
-				       struct zebra_neigh *n,
-				       struct zebra_mac *mac,
-				       const struct ipaddr *ipaddr);
+void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn, struct zebra_neigh *n,
+				       struct zebra_mac *mac, const struct ipaddr *ipaddr);
 int zebra_evpn_neigh_del_ip(struct zebra_evpn *zevpn, const struct ipaddr *ip);
 
 

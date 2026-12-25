@@ -2323,24 +2323,19 @@ static int nexthop_evpn_remote_family(const struct nexthop *nexthop)
 	return AF_UNSPEC;
 }
 
-/* The single VXLAN device of a working, SVD-backed L3VNI, or NULL */
-static struct interface *l3vni_svd(const struct zebra_l3vni *zl3vni)
+/*
+ * A working, SVD-backed L3VNI offers its single VXLAN device, with the
+ * family of the source it was given (struct zevpn_ep_pair). NULL if zl3vni is
+ * none.
+ */
+static const struct zebra_l3vni *dvni_offer(const struct zebra_l3vni *zl3vni,
+					    struct dvni_src_candidate *candidate)
 {
-	if (!zl3vni || !zl3vni_oper_up(zl3vni) || !IS_ZL3VNI_SVD_BACKED(zl3vni))
-		return NULL;
-	return zl3vni->binding->vxlan_if;
-}
-
-/* A device the search offers, with the family of its local address */
-static struct interface *dvni_offer(struct interface *ifp, struct dvni_src_candidate *candidate)
-{
-	struct zebra_vxlan_endpoint endpoint = {};
-
-	candidate->offered = ifp != NULL;
-	candidate->local_family = AF_UNSPEC;
-	if (ifp && zebra_vxlan_if_endpoint(ifp, &endpoint))
-		candidate->local_family = ipaddr_family(&endpoint.source);
-	return ifp;
+	if (zl3vni && (!zl3vni_oper_up(zl3vni) || !IS_ZL3VNI_SVD_BACKED(zl3vni)))
+		zl3vni = NULL;
+	candidate->offered = zl3vni != NULL;
+	candidate->local_family = zl3vni ? ipaddr_family(&zl3vni->pair.source) : AF_UNSPEC;
+	return zl3vni;
 }
 
 /*
@@ -2359,8 +2354,9 @@ static struct interface *dvni_offer(struct interface *ifp, struct dvni_src_candi
  * is encapsulated with the source VRF's own L3VNI, and the remote VTEP
  * drops it.
  *
- * The source comes from the device's endpoint (zebra_vxlan_if_endpoint()),
- * the only place it is read from. Sets the device, the source and its
+ * The source is the one the offering L3VNI holds, for the family and for
+ * the nexthop: two L3VNIs on one device can hold different ones while a
+ * message left its address unread. Sets the device, the source and its
  * status on the nexthop, returns whether the nexthop is active.
  */
 static bool nexthop_set_evpn_dvni_svd(vrf_id_t re_vrf_id, struct nexthop *nexthop)
@@ -2368,38 +2364,36 @@ static bool nexthop_set_evpn_dvni_svd(vrf_id_t re_vrf_id, struct nexthop *nextho
 	struct dvni_src_facts facts = {};
 	struct dvni_src_outcome outcome;
 	struct dvni_src_device device = {};
-	struct zebra_vxlan_endpoint endpoint = {};
-	struct interface *offered[DVNI_DEVICE_NAMED_VRF_L3VNI + 1] = {};
-	struct interface *ifp;
+	const struct zebra_l3vni *offered[DVNI_DEVICE_NAMED_VRF_L3VNI + 1] = {};
+	const struct zebra_l3vni *zl3vni;
+	const struct interface *ifp = NULL;
 	vrf_id_t named = nexthop->named_vrf_id;
 	vni_t nh_vni = 0;
 	vni_t named_vni;
 	bool have_vni = nexthop_evpn_label_vni(nexthop, &nh_vni);
 
-	offered[DVNI_DEVICE_VRF_L3VNI] = dvni_offer(l3vni_svd(zl3vni_from_vrf(re_vrf_id)),
-						    &facts.vrf_l3vni);
-	offered[DVNI_DEVICE_LABEL_L3VNI] =
-		dvni_offer(have_vni ? l3vni_svd(zl3vni_lookup(nh_vni)) : NULL, &facts.label_l3vni);
+	offered[DVNI_DEVICE_VRF_L3VNI] = dvni_offer(zl3vni_from_vrf(re_vrf_id), &facts.vrf_l3vni);
+	offered[DVNI_DEVICE_LABEL_L3VNI] = dvni_offer(have_vni ? zl3vni_lookup(nh_vni) : NULL,
+						      &facts.label_l3vni);
 	/*
 	 * A leaked route whose VNI is the named VRF's L3VNI is unlabeled by
 	 * bgpd and never comes here.
 	 */
 	named_vni = named != re_vrf_id ? get_l3vni_vni(named) : 0;
 	offered[DVNI_DEVICE_NAMED_VRF_L3VNI] =
-		dvni_offer(named_vni && (!have_vni || nh_vni != named_vni)
-				   ? l3vni_svd(zl3vni_from_vrf(named))
-				   : NULL,
+		dvni_offer(named_vni && (!have_vni || nh_vni != named_vni) ? zl3vni_from_vrf(named)
+									   : NULL,
 			   &facts.named_vrf_l3vni);
 	facts.remote_family = nexthop_evpn_remote_family(nexthop);
 
 	outcome = dvni_src_decide(&facts);
 
-	ifp = outcome.active ? offered[outcome.device] : NULL;
-	if (ifp) {
+	zl3vni = outcome.active ? offered[outcome.device] : NULL;
+	if (zl3vni) {
+		ifp = zl3vni->binding->vxlan_if;
 		device.ifindex = ifp->ifindex;
 		device.vrf_id = ifp->vrf->vrf_id;
-		if (zebra_vxlan_if_endpoint(ifp, &endpoint))
-			device.source = endpoint.source;
+		device.source = zl3vni->pair.source;
 	}
 	dvni_src_apply(nexthop, &outcome, ifp ? &device : NULL);
 

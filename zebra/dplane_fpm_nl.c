@@ -1236,6 +1236,7 @@ static void fpm_enqueue_rmac_table(struct hash_bucket *bucket, void *arg)
 	struct zebra_mac *zrmac = bucket->data;
 	struct zebra_if *zif = fra->zl3vni->binding->vxlan_if->info;
 	struct zebra_vxlan_vni *vni;
+	struct ipaddr row;
 	vlanid_t vid;
 	bool sticky;
 
@@ -1243,6 +1244,7 @@ static void fpm_enqueue_rmac_table(struct hash_bucket *bucket, void *arg)
 	if (CHECK_FLAG(zrmac->flags, ZEBRA_MAC_FPM_SENT) || !fra->complete)
 		return;
 
+	row = zl3vni_rmac_row(fra->zl3vni, zrmac);
 	sticky = !!CHECK_FLAG(zrmac->flags, (ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW));
 	vni = zebra_vxlan_if_vni_find(zif, fra->zl3vni->vni);
 	vid = zebra_vxlan_if_fdb_vid(zif, vni);
@@ -1250,8 +1252,7 @@ static void fpm_enqueue_rmac_table(struct hash_bucket *bucket, void *arg)
 	dplane_ctx_reset(fra->ctx);
 	dplane_ctx_set_op(fra->ctx, DPLANE_OP_MAC_INSTALL);
 	dplane_mac_init(fra->ctx, fra->zl3vni->binding->vxlan_if, zif->brslave_info.br_if, vid,
-			&zrmac->macaddr, vni->vni, &zrmac->fwd_info.r_vtep_ip, sticky, 0 /*nhg*/,
-			0 /*update_flags*/);
+			&zrmac->macaddr, vni->vni, &row, sticky, 0 /*nhg*/, 0 /*update_flags*/);
 	if (fpm_nl_enqueue(fra->fnc, fra->ctx) == -1) {
 		event_add_timer(zrouter.master, fpm_rmac_send, fra->fnc, 1,
 				&fra->fnc->t_rmacwalk);

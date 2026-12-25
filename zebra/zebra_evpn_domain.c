@@ -528,7 +528,28 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 	json_object_array_add(json_list, j);
 }
 
-/* The domain's lines: state, mode, the selected VRF, the client. */
+/* The VNIs whose tunnels run in another VRF than the underlay, in the order of the entries (darr) */
+static vni_t *zevpn_vnis_beside_underlay(const struct zebra_evpn_why *why)
+{
+	const struct zevpn_inst_entry *e;
+	const struct zevpn_binding *b;
+	const struct zebra_l3vni *zl3vni;
+	const struct zebra_evpn *zevpn;
+	vni_t *vnis = NULL;
+
+	if (!zevpn_domain || why->selection != ZEBRA_EVPN_SEL_LIVE)
+		return NULL;
+	darr_foreach_p (zevpn_domain->inventory, e) {
+		zevpn = e->key.kind == ZEVPN_INST_L2 ? zebra_evpn_lookup(e->vni) : NULL;
+		zl3vni = e->key.kind == ZEVPN_INST_L3 ? zl3vni_lookup(e->vni) : NULL;
+		b = zevpn ? zevpn->binding : zl3vni ? zl3vni->binding : NULL;
+		if (b && zevpn_ep_now(b).underlay == ZEVPN_EP_UNDERLAY_MISMATCH)
+			*darr_append(vnis) = e->vni;
+	}
+	return vnis;
+}
+
+/* The domain's lines: state, mode, the selected VRF, the client, what runs beside its underlay. */
 static void zevpn_show_domain(struct vty *vty, json_object *json, const struct zebra_evpn_why *why)
 {
 	const char *state = why->selection == ZEBRA_EVPN_SEL_UNLISTED ? "unknown"
@@ -541,6 +562,7 @@ static void zevpn_show_domain(struct vty *vty, json_object *json, const struct z
 								      : why->vrf->name;
 	bool underlay = why->selection == ZEBRA_EVPN_SEL_LIVE && zevpn_domain &&
 			!strcmp(why->vrf->name, zevpn_domain->underlay);
+	vni_t *beside = zevpn_vnis_beside_underlay(why), *vni;
 	json_object *j;
 
 	if (!json) {
@@ -556,6 +578,13 @@ static void zevpn_show_domain(struct vty *vty, json_object *json, const struct z
 			vty_out(vty, " (ID %u)%s", why->vrf->vrf_id,
 				underlay ? ", the underlay" : ", not the underlay");
 		vty_out(vty, "\n  bgpd %s\n", bgp ? "connected" : "not connected");
+		if (beside)
+			vty_out(vty, "  VNIs in another VRF than the underlay:");
+		darr_foreach_p (beside, vni)
+			vty_out(vty, " %u", *vni);
+		if (beside)
+			vty_out(vty, "\n");
+		darr_free(beside);
 		return;
 	}
 	if (zevpn_domain) {
@@ -579,6 +608,11 @@ static void zevpn_show_domain(struct vty *vty, json_object *json, const struct z
 	}
 	json_object_object_add(json, "evpnVrf", j);
 	json_object_boolean_add(json, "bgpConnected", bgp);
+	j = json_object_new_array();
+	darr_foreach_p (beside, vni)
+		json_object_array_add(j, json_object_new_int64(*vni));
+	json_object_object_add(json, "underlayMismatch", j);
+	darr_free(beside);
 }
 
 void zebra_evpn_domain_show(struct vty *vty, bool uj)

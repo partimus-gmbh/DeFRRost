@@ -185,6 +185,7 @@ static void devices_make(void)
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bridge->ifindex;
 	zif->brslave_info.br_if = bridge;
+	link_told(vx);
 }
 
 /* the VLAN device of the bridge domain, up, with an address, in the VRF vrf_id */
@@ -480,10 +481,12 @@ static struct interface *vxlan_new(const char *name, bool svd, vni_t vni, vlanid
 	if (!svd) {
 		zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 		zif->l2info.vxl.vni_info.vni = carried;
+		link_told(vx);
 		zebra_vxlan_if_add(vx);
 		return vx;
 	}
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_SVD;
+	link_told(vx);
 	zebra_vxlan_if_add(vx);
 	vnis = zebra_vxlan_vni_table_create();
 	(void)hash_get(vnis, &carried, zebra_vxlan_vni_alloc);
@@ -493,6 +496,7 @@ static struct interface *vxlan_new(const char *name, bool svd, vni_t vni, vlanid
 
 static void vxlan_free(struct interface *vx)
 {
+	link_gone(vx);
 	zebra_vxlan_if_del(vx);
 	if_delete(&vx);
 }
@@ -1086,6 +1090,7 @@ static void vxlan_changed(struct interface *vx, uint16_t chgflags)
 {
 	struct zebra_vxlan_if_update_ctx ctx = { .chgflags = chgflags };
 
+	link_told(vx);
 	zebra_vxlan_if_update(vx, &ctx);
 }
 
