@@ -55,12 +55,24 @@ enum bgp_evpn_own_step {
 /* What happens to the route of the path in the global table. */
 extern enum bgp_evpn_own_step bgp_evpn_own_step(const struct bgp_evpn_own *own);
 
+/* What zebra says of the path */
+enum bgp_evpn_own_word {
+	/* the host is here */
+	BGP_EVPN_OWN_SAID,
+	/* it is not any more */
+	BGP_EVPN_OWN_GONE,
+	/* a peer's route has it now, one that bgpd told */
+	BGP_EVPN_OWN_TAKEN,
+};
+
 /*
  * Whether zebra is told the best path again. It declines a peer's route while
  * it has the host, and nothing changes in bgpd when that ends: so it hears of
- * the winner when it says a host that is beaten here, and when it takes one
- * back (ends).
+ * the winner when it says a host that is beaten here, and when the host is
+ * gone. Where a route has taken the host zebra declines none: it has the best
+ * path, or that is on its way behind the one it has. Each new best path is told
+ * when it wins, and zebra hears them in their order.
  */
-extern bool bgp_evpn_own_tells_winner(const struct bgp_evpn_own *own, bool ends);
+extern bool bgp_evpn_own_tells_winner(const struct bgp_evpn_own *own, enum bgp_evpn_own_word word);
 
 #endif /* _FRR_BGP_EVPN_OWN_H */

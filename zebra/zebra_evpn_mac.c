@@ -1626,11 +1626,14 @@ int zebra_evpn_mac_send_add_to_client(struct zebra_mac *mac)
  */
 int zebra_evpn_mac_send_del_to_client(struct zebra_mac *mac)
 {
+	bool taken = zebra_evpn_mac_owners(mac).remote == ZEVPN_MAC_REMOTE_SAID;
+
 	if (!mac->told)
 		return 0;
 	mac->told = false;
 	return zebra_evpn_macip_send_msg_to_client(mac->zevpn, &mac->macaddr, NULL, 0, 0, 0,
-						   ZEBRA_NEIGH_ACTIVE, NULL, ZEBRA_MACIP_DEL);
+						   taken ? ZEBRA_NEIGH_TAKEN : ZEBRA_NEIGH_ACTIVE,
+						   NULL, ZEBRA_MACIP_DEL);
 }
 
 /*

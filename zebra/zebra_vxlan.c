@@ -3879,6 +3879,7 @@ void zebra_vxlan_remote_macip_del(ZAPI_HANDLER_ARGS)
 		if (!zebra_vxlan_remote_macip_helper(false, s, &name, &macaddr, &ipa_len, &ip,
 						     &vtep_ip, NULL, NULL, NULL, NULL, NULL))
 			return;
+		client->remote_macipdel_cnt++;
 		vni = name.wire.vni;
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -3938,6 +3939,7 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 						     &vtep_ip, &flags, &seq, &esi, &arp_nd,
 						     &peer_vtep))
 			return;
+		client->remote_macipadd_cnt++;
 		vni = name.wire.vni;
 
 		if (IS_ZEBRA_DEBUG_VXLAN) {

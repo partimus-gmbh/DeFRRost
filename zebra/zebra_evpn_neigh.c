@@ -1941,7 +1941,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, const struct ip
 						n->zevpn->vni, &n->ip, &n->emac,
 						seq, n->flags);
 				if (IS_ZEBRA_NEIGH_ACTIVE(n))
-					zebra_evpn_neigh_send_del_to_client(n, n->state,
+					zebra_evpn_neigh_send_del_to_client(n, ZEBRA_NEIGH_TAKEN,
 									    false /*force*/);
 				zebra_evpn_neigh_clear_sync_info(n);
 			}

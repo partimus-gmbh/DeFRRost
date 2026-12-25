@@ -1103,7 +1103,15 @@ extern char *zclient_evpn_dump_macip_flags(uint8_t flags, char *buf,
  */
 #define ZAPI_ES_VTEP_FLAG_NEXT_HOP (1 << 2)
 
-enum zebra_neigh_state { ZEBRA_NEIGH_INACTIVE = 0, ZEBRA_NEIGH_ACTIVE = 1 };
+enum zebra_neigh_state {
+	ZEBRA_NEIGH_INACTIVE = 0,
+	ZEBRA_NEIGH_ACTIVE = 1,
+	/*
+	 * In ZEBRA_MACIP_DEL alone: a route of a peer that bgpd told has the
+	 * host now. ACTIVE there: the host is gone.
+	 */
+	ZEBRA_NEIGH_TAKEN = 2,
+};
 
 struct zclient_options {
 	bool synchronous;

@@ -3086,7 +3086,7 @@ static void bgp_evpn_own_beaten_tell(struct bgp *bgp, struct evpn_bd *vpn, struc
 {
 	const struct bgp_evpn_own own = bgp_evpn_own_view(dest, pi);
 
-	if (!bgp_evpn_own_tells_winner(&own, false))
+	if (!bgp_evpn_own_tells_winner(&own, BGP_EVPN_OWN_SAID))
 		return;
 	if (bgp_debug_zebra(NULL)) {
 		struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
@@ -3359,7 +3359,9 @@ static void delete_global_evpn_route(struct bgp *bgp, struct evpn_bd *vpn,
 	bgp_dest_unlock_node(global_dest);
 }
 
-static int delete_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix_evpn *p)
+/* word: why zebra has the host no more, BGP_EVPN_OWN_GONE for a route that is no host's */
+static int delete_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix_evpn *p,
+			     enum bgp_evpn_own_word word)
 {
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
@@ -3401,7 +3403,7 @@ static int delete_evpn_route(struct bgp *bgp, struct evpn_bd *vpn, struct prefix
 
 		evpn_route_select_install(bgp, vpn, dest, pi);
 		/* beside the best one: zebra had the host, not the route of that one */
-		if (bgp_evpn_own_tells_winner(&own, true))
+		if (bgp_evpn_own_tells_winner(&own, word))
 			evpn_zebra_reinstall_best_route(bgp, vpn, dest);
 	}
 
@@ -3811,7 +3813,7 @@ static int delete_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
 	 *       pop all the dest that wait with this vni.
 	 */
 	SET_FLAG(bgp->flags, BGP_FLAG_VNI_DOWN);
-	ret = delete_evpn_route(bgp, vpn, &p);
+	ret = delete_evpn_route(bgp, vpn, &p, BGP_EVPN_OWN_GONE);
 	UNSET_FLAG(bgp->flags, BGP_FLAG_VNI_DOWN);
 	if (ret)
 		return ret;
@@ -3834,7 +3836,7 @@ static int bgp_evpn_mcast_grp_change(struct bgp *bgp, struct evpn_bd *vpn, struc
 
 	if (evpn_bd_is_live(vpn)) {
 		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
-		delete_evpn_route(bgp, vpn, &p);
+		delete_evpn_route(bgp, vpn, &p, BGP_EVPN_OWN_GONE);
 	}
 
 	return 0;
@@ -3898,7 +3900,7 @@ void bgp_evpn_handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn,
 		 * of the key.
 		 */
 		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
-		delete_evpn_route(bgp_evpn, vpn, &p);
+		delete_evpn_route(bgp_evpn, vpn, &p, BGP_EVPN_OWN_GONE);
 
 		vpn->originator_ip = *originator_ip;
 	} else
@@ -5524,7 +5526,7 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 		 * Without one published this finds nothing.
 		 */
 		build_evpn_type3_prefix(&p, vpn->eth_tag, &vpn->originator_ip);
-		delete_evpn_route(bgp, vpn, &p);
+		delete_evpn_route(bgp, vpn, &p, BGP_EVPN_OWN_GONE);
 	}
 }
 
@@ -8084,9 +8086,11 @@ int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 	}
 
 	build_evpn_type2_prefix(&p, vpn->eth_tag, mac, ip);
-	if (state == ZEBRA_NEIGH_ACTIVE) {
+	if (state != ZEBRA_NEIGH_INACTIVE) {
 		/* Remove EVPN type-2 route and schedule for processing. */
-		delete_evpn_route(bgp, vpn, &p);
+		delete_evpn_route(bgp, vpn, &p,
+				  state == ZEBRA_NEIGH_TAKEN ? BGP_EVPN_OWN_TAKEN
+							     : BGP_EVPN_OWN_GONE);
 	} else {
 		/* Re-instate the current remote best path if any */
 		dest = evpn_bd_node_lookup(vpn, &p, NULL);
@@ -8716,7 +8720,7 @@ static void bgp_evpn_local_type2_sweep(struct bgp *bgp, struct evpn_bd *vpn, boo
 	darr_foreach_p (stale, p) {
 		if (bgp_debug_zebra(NULL))
 			zlog_debug("VNI %u: %pFX gone with the old zebra", vpn->vni, p);
-		delete_evpn_route(bgp, vpn, p);
+		delete_evpn_route(bgp, vpn, p, BGP_EVPN_OWN_GONE);
 	}
 	darr_free(stale);
 }

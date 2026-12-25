@@ -31,6 +31,9 @@ enum event_kind {
 	E_SAID,
 	E_SAID_STATIC,
 	E_TAKEN_BACK,
+	/* in zebra, and its word of that is on its way: nothing overtakes it */
+	E_ROUTE_TAKES,
+	E_WORD_COMES,
 	E_PEER_GOES,
 	E_PEER_LOSES,
 	E_PEER_WINS,
@@ -45,6 +48,8 @@ static const char *const event_names[E_COUNT] = {
 	[E_SAID] = "zebra says the host",
 	[E_SAID_STATIC] = "zebra says a static host",
 	[E_TAKEN_BACK] = "zebra takes it back",
+	[E_ROUTE_TAKES] = "the peer's route takes it in zebra",
+	[E_WORD_COMES] = "zebra's word of that comes",
 	[E_PEER_GOES] = "the peer's route goes",
 	[E_PEER_LOSES] = "a peer's route that loses",
 	[E_PEER_WINS] = "a peer's route that wins",
@@ -64,9 +69,11 @@ struct state {
 	bool announced;
 	/* zebra has heard of the best path since it last had the host, or lost it */
 	bool heard;
+	/* a peer's route has the host in zebra, and bgpd does not know it yet */
+	bool taken;
 };
 
-enum rule { R_WINNER, R_BEATEN, R_GONE, R_WAIT, R_AGAIN, R_HEARD, R_COUNT };
+enum rule { R_WINNER, R_BEATEN, R_GONE, R_WAIT, R_AGAIN, R_HEARD, R_ONCE, R_COUNT };
 
 static const char *const rule_names[R_COUNT] = {
 	[R_WINNER] = "a host that wins is announced",
@@ -75,9 +82,12 @@ static const char *const rule_names[R_COUNT] = {
 	[R_WAIT] = "a wait changes nothing, a host that zebra says is announced",
 	[R_AGAIN] = "the same question again changes nothing",
 	[R_HEARD] = "zebra hears of the peer's path that is best",
+	[R_ONCE] = "zebra does not hear again of a path that took the host",
 };
 
 static struct state now;
+/* the last event had zebra told of the best path once more */
+static bool told_again;
 static unsigned long runs;
 static struct {
 	unsigned long bad;
@@ -140,23 +150,30 @@ static void selection(bool peer_changed)
 		now.best = BEST_OWN;
 	else
 		now.best = now.peer != PEER_NONE ? BEST_PEER : BEST_NONE;
-	if (now.best == BEST_PEER && (old != BEST_PEER || peer_changed))
+	if (now.best != BEST_PEER)
+		now.heard = false;
+	else if (old != BEST_PEER || peer_changed)
 		now.heard = true;
 }
 
-static void tell(bool ends)
+static void tell(enum bgp_evpn_own_word word)
 {
 	struct bgp_evpn_own own = view();
 
-	if (bgp_evpn_own_tells_winner(&own, ends))
-		now.heard = true;
+	told_again = bgp_evpn_own_tells_winner(&own, word);
+	now.heard |= told_again;
 }
 
 static bool possible(enum event_kind event)
 {
 	switch (event) {
 	case E_TAKEN_BACK:
-		return now.own != OWN_NONE;
+		return now.own != OWN_NONE && !now.taken;
+	case E_ROUTE_TAKES:
+		return now.own != OWN_NONE && !now.taken && now.best == BEST_PEER && now.heard &&
+		       !(now.own == OWN_STATIC && now.peer == PEER_STATIC);
+	case E_WORD_COMES:
+		return now.taken;
 	case E_PEER_GOES:
 		return now.peer != PEER_NONE;
 	case E_WAIT:
@@ -165,6 +182,7 @@ static bool possible(enum event_kind event)
 		return now.waits;
 	case E_SAID:
 	case E_SAID_STATIC:
+		return !now.taken;
 	case E_PEER_LOSES:
 	case E_PEER_WINS:
 	case E_PEER_STATIC:
@@ -177,6 +195,7 @@ static bool possible(enum event_kind event)
 
 static void step(enum event_kind event)
 {
+	told_again = false;
 	switch (event) {
 	case E_SAID:
 	case E_SAID_STATIC:
@@ -186,7 +205,7 @@ static void step(enum event_kind event)
 		now.heard = false;
 		selection(false);
 		settle();
-		tell(false);
+		tell(BGP_EVPN_OWN_SAID);
 		break;
 	case E_TAKEN_BACK:
 		now.heard = false;
@@ -195,7 +214,19 @@ static void step(enum event_kind event)
 			now.best = BEST_NONE;
 		settle();
 		selection(false);
-		tell(true);
+		tell(BGP_EVPN_OWN_GONE);
+		break;
+	case E_ROUTE_TAKES:
+		now.taken = true;
+		break;
+	case E_WORD_COMES:
+		now.taken = false;
+		now.own = OWN_NONE;
+		if (now.best == BEST_OWN)
+			now.best = BEST_NONE;
+		settle();
+		selection(false);
+		tell(BGP_EVPN_OWN_TAKEN);
 		break;
 	case E_PEER_GOES:
 	case E_PEER_LOSES:
@@ -216,7 +247,7 @@ static void step(enum event_kind event)
 		now.waits = false;
 		selection(true);
 		settle();
-		tell(false);
+		tell(BGP_EVPN_OWN_SAID);
 		break;
 	case E_GLOBAL_LOST:
 		now.announced = false;
@@ -257,6 +288,8 @@ static bool rule_holds(enum rule rule, const struct state *before, enum event_ki
 		    (now.own == OWN_STATIC && now.peer == PEER_STATIC))
 			return true;
 		return now.heard;
+	case R_ONCE:
+		return event != E_WORD_COMES || !told_again;
 	case R_COUNT:
 		break;
 	}
@@ -371,6 +404,10 @@ static bool step_table(void)
 		else if (!own.announced)
 			want = BGP_EVPN_OWN_LEAVE;
 		ok &= bgp_evpn_own_step(&own) == want;
+		ok &= bgp_evpn_own_tells_winner(&own, BGP_EVPN_OWN_SAID) ==
+		      (own.live && !own.waits && beaten);
+		ok &= bgp_evpn_own_tells_winner(&own, BGP_EVPN_OWN_GONE) == own.other_best;
+		ok &= !bgp_evpn_own_tells_winner(&own, BGP_EVPN_OWN_TAKEN);
 	}
 	return ok;
 }

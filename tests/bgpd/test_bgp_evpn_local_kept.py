@@ -15,6 +15,8 @@ PLAIN = [
     "a peer's static route elsewhere takes the host",
     "a static host of this node stays beside a peer's higher number",
     "a static host of this node stays beside a peer's static one",
+    "a static host of this node goes, a peer's static route has it",
+    "a static host of this node goes, a peer's static route has it, words cross",
 ]
 ON_A_SEGMENT = [
     "a peer's static route comes and goes, the host is announced again",
@@ -39,6 +41,7 @@ RULES = [
     "a proxy's route is one of a host not heard here",
     "a host that a static route beats is not announced",
     "the path and zebra know that a peer of the segment has the host",
+    "a route that took the host is not told again for it",
 ]
 
 # The cases in the order the program prints them.
