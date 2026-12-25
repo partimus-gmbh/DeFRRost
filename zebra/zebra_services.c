@@ -4635,23 +4635,29 @@ static bool zsvc_set_has_addr(const struct zsvc_anycast *set, const struct prefi
 }
 
 /*
- * Whether a set whose devices zebra does not hold has the address of o on
- * ifp, which has the set's MAC: the operator or an outside program decides
- * the addresses there, and it counts on those that are there already.
+ * Whether a set whose devices zebra does not hold has the address of o, and
+ * ifp is its device for it: the operator or an outside program decides the
+ * addresses there, and it counts on those that are there already. A set of
+ * another bridge domain has devices of its own, also with the same MAC.
  */
 static bool zsvc_addr_let_go(const struct zsvc_kobj *o, const struct interface *ifp)
 {
-	const struct zsvc_anycast *set;
+	bool v4 = o->addr.family == AF_INET;
 	struct zsvc_vpls *vpls;
 
-	if (ifp->hw_addr_len != ETH_ALEN)
-		return false;
-	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
-		darr_foreach_p (vpls->anycasts, set)
-			if (set->redundancy != ZSVC_VRRP &&
-			    zsvc_set_has_mac(set, (const struct ethaddr *)ifp->hw_addr) &&
-			    zsvc_set_has_addr(set, &o->addr))
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
+		struct interface *svi = zsvc_vpls_svi(vpls);
+
+		for (uint i = 0; svi && i < darr_len(vpls->anycasts); i++) {
+			const struct zsvc_anycast *set = &vpls->anycasts[i];
+
+			if (set->redundancy != ZSVC_VRRP && (v4 ? set->has4 : set->has6) &&
+			    zsvc_set_has_addr(set, &o->addr) &&
+			    zsvc_set_device(svi, vpls->svi_anycast == (int)i,
+					    v4 ? &set->mac4 : &set->mac6) == ifp)
 				return true;
+		}
+	}
 	return false;
 }
 
