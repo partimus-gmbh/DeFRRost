@@ -12,7 +12,9 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 
 #include "lib/evpn_lease_file.h"
 #include "lib/printfrr.h"
@@ -21,6 +23,32 @@
 
 static int failed;
 static char path[256];
+
+/* What is done in the middle of the next writer's start, before its file has its name. */
+static void (*before_rename)(void);
+
+/* In place of the C library's, also for the calls of the library under test. */
+int rename(const char *from, const char *to)
+{
+	void (*first)(void) = before_rename;
+
+	before_rename = NULL;
+	if (first)
+		first();
+	return renameat(AT_FDCWD, from, AT_FDCWD, to);
+}
+
+/* The system has no clock that goes on while the machine sleeps. */
+static bool no_boottime;
+
+int clock_gettime(clockid_t clock, struct timespec *ts)
+{
+	if (no_boottime && clock == CLOCK_BOOTTIME) {
+		errno = EINVAL;
+		return -1;
+	}
+	return syscall(SYS_clock_gettime, clock, ts);
+}
 
 static void check(const char *name, bool ok)
 {
@@ -92,6 +120,53 @@ static void child_end(struct child *child, int sig)
 	close(child->from);
 }
 
+/*
+ * Another writer that starts in the middle of this one's start, and goes on when
+ * this one is ready.
+ */
+static struct {
+	pid_t pid;
+	int go[2], at[2];
+} beside;
+
+static void beside_waits(void)
+{
+	char go;
+
+	assert(write(beside.at[1], "", 1) == 1);
+	assert(read(beside.go[0], &go, 1) == 1);
+}
+
+static void beside_starts(void)
+{
+	struct evpn_lease_writer writer = { .fd = -1 };
+	char at;
+
+	assert(pipe(beside.go) == 0 && pipe(beside.at) == 0);
+	beside.pid = fork();
+	assert(beside.pid >= 0);
+	if (!beside.pid) {
+		close(beside.at[0]);
+		before_rename = beside_waits;
+		if (evpn_lease_writer_open(&writer, path, sign_of(3, NOW + 9000)))
+			_exit(1);
+		assert(write(beside.at[1], "", 1) == 1);
+		while (true)
+			pause();
+	}
+	close(beside.at[1]);
+	assert(read(beside.at[0], &at, 1) == 1);
+}
+
+/* false: it could not make its file */
+static bool beside_goes_on(void)
+{
+	char at;
+
+	assert(write(beside.go[1], "", 1) == 1);
+	return read(beside.at[0], &at, 1) == 1;
+}
+
 int main(int argc, char **argv)
 {
 	struct evpn_lease_reader reader = { .fd = -1 };
@@ -103,7 +178,7 @@ int main(int argc, char **argv)
 
 	assert(mkdtemp(dir));
 	snprintfrr(path, sizeof(path), "%s/bgpd.lease", dir);
-	snprintfrr(made, sizeof(made), "%s.new", path);
+	snprintfrr(made, sizeof(made), "%s.%d", path, (int)getpid());
 
 	check("without a file it waits, and says why",
 	      evpn_lease_reader_ask(&reader, path, NOW) == EVPN_LEASE_WAITS &&
@@ -165,9 +240,9 @@ int main(int argc, char **argv)
 	assert(fd >= 0);
 	close(fd);
 	evpn_lease_reader_close(&reader);
-	check("a file of another length waits",
+	check("a file of another length waits, and is not kept open",
 	      evpn_lease_reader_ask(&reader, path, NOW) == EVPN_LEASE_WAITS &&
-		      reader.error == EINVAL);
+		      reader.error == EINVAL && reader.fd == -1);
 
 	assert(unlink(path) == 0);
 	check("a file that went waits",
@@ -184,6 +259,32 @@ int main(int argc, char **argv)
 	close(fd);
 	check("and makes it at the next try, over what is left of another one",
 	      !evpn_lease_writer_open(&writer, path, 0) && access(made, F_OK) < 0);
+	evpn_lease_writer_close(&writer);
+
+	before_rename = beside_starts;
+	assert(!evpn_lease_writer_open(&writer, path, sign_of(2, NOW + 9000)));
+	check("two writers that start at once have a file each", beside_goes_on());
+	check("the one in place has a writer that lives",
+	      evpn_lease_reader_ask(&reader, path, NOW) == EVPN_LEASE_BROKEN && reader.breaks == 3);
+	kill(beside.pid, SIGKILL);
+	assert(waitpid(beside.pid, &status, 0) == beside.pid);
+	evpn_lease_reader_close(&reader);
+	evpn_lease_writer_close(&writer);
+	unlink(path);
+
+	no_boottime = true;
+	check("without a clock that goes on while the machine sleeps there is no file",
+	      evpn_lease_writer_open(&writer, path, 0) == -ENOTSUP && writer.fd == -1 &&
+		      access(path, F_OK) < 0);
+	evpn_lease_writer_close(&writer);
+	no_boottime = false;
+	assert(!evpn_lease_writer_open(&writer, path, 0));
+	no_boottime = true;
+	check("and a file that is there says nothing",
+	      evpn_lease_reader_ask(&reader, path, 0) == EVPN_LEASE_WAITS &&
+		      reader.error == ENOTSUP);
+	no_boottime = false;
+	evpn_lease_reader_close(&reader);
 	evpn_lease_writer_close(&writer);
 
 	before = evpn_lease_now();
