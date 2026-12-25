@@ -317,6 +317,7 @@ tests/bgpd/test_bgp_evpn_import_walk.c
 tests/bgpd/test_bgp_evpn_link_bind.c
 tests/bgpd/test_bgp_evpn_local_deferred.c
 tests/bgpd/test_bgp_evpn_local_deferred.h
+tests/bgpd/test_bgp_evpn_local_kept.c
 tests/bgpd/test_bgp_evpn_local_macip.c
 tests/bgpd/test_bgp_evpn_names.c
 tests/bgpd/test_bgp_evpn_nexthop.c
