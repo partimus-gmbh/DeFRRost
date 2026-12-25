@@ -21,10 +21,12 @@ default instance starts shut down with a restart time of 2 seconds and
 start() enables it, which starts the window again.
 """
 
+import datetime
 import json
 import os
 import re
-import re
+import signal
+import subprocess
 
 import pytest
 from lib import topotest
@@ -41,8 +43,10 @@ RED_GONE = "10.30.8.0/24"
 # r2's router MAC of RED
 RMAC = "00:bb:00:00:40:01"
 DEFAULT_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
+RED_BGP = "/frr-vrf:vrf[name='RED']/frr-bgp:bgp"
 ALL = "/frr-bgp:bgp/all-instances"
 NEIGHBOR = DEFAULT_BGP + "/neighbor[address='%s']" % R2
+ZEBRA_PID = "/var/run/frr/zebra.pid"
 AFI = {"ipv4": 1, "ipv6": 2, "l2vpn": 3}
 SEGMENT_MAC = "44:38:39:ff:ff:01"
 
@@ -132,6 +136,13 @@ def topology(module, size, build=build_topo):
     if size.nets:
         nets = ["route add blackhole %s" % net_of(n) for n in range(size.nets)]
         batch(r2, "ip", nets)
+    # the monitors' sentinels: a bridge zebra has no VNI for, a table
+    # zebra does not read
+    r1.cmd_raises("ip link add brmon type bridge")
+    r1.cmd_raises("ip link add dmon type dummy")
+    r1.cmd_raises("ip link set dmon master brmon")
+    r1.cmd_raises("ip link set brmon up")
+    r1.cmd_raises("ip link set dmon up")
     for name in LO:
         tgen.gears[name].load_frr_config(
             os.path.join(CWD, "%s/frr.conf" % name),
@@ -146,6 +157,21 @@ def expect(check, what, count=60, wait=1):
     "Run check until it answers None (topotest.run_and_expect()), else fail."
     _, result = topotest.run_and_expect(check, None, count=count, wait=wait)
     assert result is None, "%s: %s" % (what, result)
+
+
+def settled(check, what, count=60):
+    """Run check until it answers None three times in a row, a second apart. Then
+    the rows it looks at are older than the second in which bgpd stops:
+    zebra compares whole seconds and keeps what came in that one."""
+    answers = []
+
+    def three_times():
+        answers.append(check())
+        if len(answers) >= 3 and answers[-3:] == [None] * 3:
+            return None
+        return answers[-1] or "not long enough"
+
+    expect(three_times, what, count=count)
 
 
 def show(router, cmd, daemon=None):
@@ -202,6 +228,112 @@ class Log:
             if line in got:
                 return " ".join(got.split()[:2])
         return None
+
+
+class Heard(Log):
+    """What r1's zebra hears of bgpd from the time this is made on, in the
+    order it comes."""
+
+    LINES = re.compile(
+        r"Client bgp vrf (?P<vrf>\S+?)\(\d+\) route update (?P<word>pending|complete)"
+        r" for AFI (?P<afi>\d+)"
+        r"|zread_route_add: \((?P<table>[^:]+):\d+:\d+\)(?P<net>[^ ,]+)"
+        r"|Recv \S*MACIP ADD VNI (?P<vni>\d+) MAC (?P<mac>[0-9a-f:]{17})"
+    )
+
+    def __init__(self, r1):
+        super().__init__(r1, "zebra")
+        # their states last as long as zebra runs
+        r1.vtysh_cmd("debug zebra packet recv\ndebug zebra vxlan")
+
+    def events(self):
+        """("pending" or "complete", vrf, AFI), ("route", vrf, prefix) and
+        ("mac", vni, MAC), a list."""
+        got = []
+        for line in self.LINES.finditer(self.text()):
+            if line["word"]:
+                got.append((line["word"], line["vrf"], int(line["afi"])))
+            elif line["net"]:
+                got.append(("route", line["table"], line["net"]))
+            else:
+                got.append(("mac", int(line["vni"]), line["mac"]))
+        return got
+
+    def ended(self, vrf, *families):
+        "A check: zebra heard of a wait of these tables and then of its end."
+
+        def check():
+            got = self.events()
+            for name in families:
+                table = (vrf, AFI[name])
+                said = [event[0] for event in got if event[1:] == table]
+                if "pending" not in said:
+                    return "%s %s: zebra heard of no wait: %s" % (vrf, name, said)
+                if said[-1] != "complete":
+                    return "%s %s: zebra heard of no end: %s" % (vrf, name, said)
+            return None
+
+        return check
+
+    def end_is_behind(self, vrf, family, rows):
+        """Asserts that zebra heard the end of the last wait of this table once,
+        and behind every one of rows (events)."""
+        got = self.events()
+        table = (vrf, AFI[family])
+        opened = [i for i, event in enumerate(got) if event == ("pending",) + table]
+        assert opened, "%s %s: zebra heard of no wait" % (vrf, family)
+        got = got[opened[-1] + 1 :]
+        ends = [i for i, event in enumerate(got) if event == ("complete",) + table]
+        assert ends, "%s %s: zebra heard of no end" % (vrf, family)
+        early = set(got[: ends[0]])
+        late = [row for row in rows if row not in early]
+        assert not late, "%s %s: complete before %d of %d rows: %s" % (
+            vrf,
+            family,
+            len(late),
+            len(rows),
+            late[:3],
+        )
+        assert len(ends) == 1, "%s %s: %d ends" % (vrf, family, len(ends))
+
+
+RELAY = "/var/run/frr/bgpd-zserv.api"
+
+
+class Relay:
+    """zapi_relay.py at r1: what bgpd sends to a zebra that runs all the time
+    can be held up or lost with the connection."""
+
+    def __init__(self, r1):
+        path = os.path.join(CWD, "zapi_relay.py")
+        self.proc = r1.popen(
+            ["python3", path, RELAY, "/var/run/frr/zserv.api"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+        self._answer("the start")
+
+    def _answer(self, what):
+        got = self.proc.stdout.readline().strip()
+        assert got == "ok", "the relay at %s: %r" % (what, got)
+
+    def do(self, command):
+        "The relay carries on as command (see zapi_relay.py) says."
+        self.proc.stdin.write(command + "\n")
+        self.proc.stdin.flush()
+        self._answer(command)
+
+    def close(self):
+        self.proc.communicate(timeout=10)
+
+
+def queued(r1, vrf="default"):
+    "How many routes of its instance vrf r1's bgpd has queued for zebra."
+    cmd = "show bgp vrf %s l2vpn evpn statistics json" % vrf
+    text = json.dumps(show(r1, cmd, daemon="bgpd"))
+    counts = re.findall(r'"zebraAnnounceQueue": (\d+)', text)
+    assert counts, "no queue in %s" % text
+    return int(counts[0])
 
 
 #
@@ -271,6 +403,18 @@ def is_selected(paths):
     return bool(best) and not any(p.get("selectDefered") for p in paths)
 
 
+def deferred(r1, net, vrf=None):
+    "A check: r1's bgpd has a path of net and defers its selection."
+
+    def check():
+        got = paths_of(r1, net, vrf)
+        if any(p.get("selectDefered") for p in got):
+            return None
+        return "%s not deferred: %s" % (net, got)
+
+    return check
+
+
 def selected(r1, net, vrf=None):
     "A check: r1's bgpd has selected a path of net."
 
@@ -294,6 +438,21 @@ def told(log, vrf, word, *families):
             if not re.search(line % (vrf, word, AFI[name]), text)
         ]
         return None if not missing else "%s: not %s: %s" % (vrf, word, missing)
+
+    return check
+
+
+def macs_selected(r1, size):
+    "A check: r1's bgpd selected MACs of size in every bridge domain."
+
+    def check():
+        for vni in VNIS:
+            for host in (1, size.macs // 2, size.macs - 1):
+                mac = mac_of(vni, host)
+                cmd = "show bgp l2vpn evpn route vni %d mac %s json" % (vni, mac)
+                if "'overall': True" not in str(show(r1, cmd, daemon="bgpd")):
+                    return "%s not selected in VNI %d" % (mac, vni)
+        return None
 
     return check
 
@@ -333,6 +492,29 @@ def segment_shared(r1):
             if LO["r2"] in vteps and "local" in item.get("type", []):
                 return None
         return "no segment shared with r2: %s" % out
+
+    return check
+
+
+def zebra_record(r1, vrf):
+    """zebra's graceful restart record of bgpd for vrf: {afi: complete},
+    None without a record."""
+    got = None
+    for client in show(r1, "show zebra client json", daemon="zebra").get("bgp", []):
+        for item in client.get("gracefulRestartInfo", []):
+            if item["vrf"] == vrf and item["capabilities"] == "gracefulRestart":
+                got = {afi["afi"]: afi["routeSync"] for afi in item["afis"]}
+    return got
+
+
+def zebra_complete(r1, vrf, afis):
+    "A check: zebra's record of vrf has the families afis, all complete."
+
+    def check():
+        got = zebra_record(r1, vrf)
+        if got is not None and all(got.get(AFI[afi]) for afi in afis):
+            return None
+        return "zebra's record of %s: %s, not %s complete" % (vrf, got, afis)
 
     return check
 
@@ -399,6 +581,157 @@ def r1_holds(r1, size, gone=False, tenant=True):
 
 
 #
+# what changed in r1's kernel meanwhile
+#
+
+
+class Monitor:
+    """An iproute2 monitor at r1 from start() to stop(). It reports a
+    sentinel change before it counts as started."""
+
+    def __init__(self, tgen, cmd, sentinel_add, sentinel_del, mark):
+        self.net = tgen.net["r1"]
+        self.cmd = cmd
+        self.add = sentinel_add
+        self.delete = sentinel_del
+        self.mark = mark
+        self.path = os.path.join(tgen.logdir, "r1", cmd.split()[0] + "-monitor.log")
+        self.proc = None
+
+    def _seen(self):
+        with open(self.path) as f:
+            if any(self.mark in line for line in f):
+                return True
+        self.net.cmd(self.delete)
+        self.net.cmd(self.add)
+        return False
+
+    def start(self):
+        pid = self.net.cmd(
+            "stdbuf -oL timeout 900 %s > %s 2>&1 & echo $!" % (self.cmd, self.path)
+        ).strip()
+
+        def claim():
+            self.proc = self.net.claim_process(pid, "timeout")
+            return self.proc is not None
+
+        ok, _ = topotest.run_and_expect(claim, True, count=100, wait=0.05)
+        assert ok, "%s did not start" % self.cmd
+        ok, _ = topotest.run_and_expect(self._seen, True, count=30, wait=0.5)
+        self.net.cmd(self.delete)
+        assert ok, "%s did not start: %s" % (self.cmd, self.path)
+
+    def stop(self):
+        if self.proc is not None:
+            self.proc.stop()
+            self.proc.close()
+            self.proc = None
+        with open(self.path) as f:
+            return f.read().splitlines()
+
+
+def split_lines(lines):
+    """(time, whether it is a delete, the rest) of each line of a monitor. ip
+    has the time in front of a line, bridge in a line of its own."""
+    stamp = None
+    for line in lines:
+        if line.startswith("Timestamp: "):
+            day, micro = line[len("Timestamp: ") :].rsplit(None, 1)[0].rsplit(None, 1)
+            stamp = datetime.datetime.strptime(day, "%a %b %d %H:%M:%S %Y")
+            stamp += datetime.timedelta(microseconds=int(micro))
+            continue
+        if line.startswith("["):
+            day, _, line = line[1:].partition("] ")
+            stamp = datetime.datetime.fromisoformat(day)
+        if stamp is None or not line.strip():
+            continue
+        delete = line.startswith("Deleted ")
+        yield stamp, delete, line[len("Deleted ") :] if delete else line
+
+
+class Watch:
+    """The kernel's rows of r2 at r1 while the block runs. gaps() after it:
+    what was deleted and how long it was away."""
+
+    def __init__(self, tgen):
+        self.monitors = [
+            Monitor(
+                tgen,
+                "ip -rcvbuf 16777216 -ts monitor route neigh",
+                "ip route add 192.0.2.99/32 dev lo table 99",
+                "ip route del 192.0.2.99/32 dev lo table 99",
+                "192.0.2.99",
+            ),
+            Monitor(
+                tgen,
+                "bridge -timestamp monitor fdb",
+                "bridge fdb add 02:00:00:00:ff:01 dev dmon master static",
+                "bridge fdb del 02:00:00:00:ff:01 dev dmon master static",
+                "02:00:00:00:ff:01",
+            ),
+        ]
+        self.changes = []
+        # the monitors ("ip", "bridge") that were too slow and missed changes
+        self.lost = set()
+
+    def __enter__(self):
+        for monitor in self.monitors:
+            monitor.start()
+        return self
+
+    def __exit__(self, *_):
+        for monitor in self.monitors:
+            lines = monitor.stop()
+            if any(line.startswith("netlink receive error") for line in lines):
+                self.lost.add(monitor.cmd.split()[0])
+            self.changes += split_lines(lines)
+
+    @staticmethod
+    def _key(rest):
+        "The row of r2 the line speaks of, or None."
+        words = rest.split()
+        dev = words[words.index("dev") + 1] if "dev" in words[:-1] else ""
+        if words and words[0] == LO["r2"] and dev == "br%d" % L3VNI:
+            return "next hop"
+        if dev == "vxlan%d" % L3VNI and words[0] == RMAC:
+            return "router MAC"
+        if dev in ["vxlan%d" % vni for vni in VNIS] and LO["r2"] in words:
+            return "%s %s" % (dev, words[0])
+        if "proto bgp" in rest:
+            return words[0]
+        return None
+
+    def gaps(self):
+        "{row: seconds it was away, None when it did not come back}"
+        away, gaps = {}, {}
+        for stamp, delete, row in self.changes:
+            key = self._key(row)
+            if key is None:
+                continue
+            if delete:
+                away[key] = stamp
+                gaps.setdefault(key, None)
+            elif key in away:
+                seconds = (stamp - away.pop(key)).total_seconds()
+                gaps[key] = max(seconds, gaps[key] or 0)
+        for key in away:
+            gaps[key] = None
+        return gaps
+
+
+def gaps_told(gaps, lost):
+    "gaps in a few words: how many rows, the longest and three of them."
+    known = [seconds for seconds in gaps.values() if seconds is not None]
+    return "%d rows deleted, the longest gap %.3f s, %d not seen to come back%s: %s" % (
+        len(gaps),
+        max(known, default=0),
+        len(gaps) - len(known),
+        " (the monitor missed changes)" if lost else "",
+        dict(sorted(gaps.items())[:3]),
+    )
+
+
+#
 # the steps of a test
 #
 
@@ -415,19 +748,37 @@ def r2_end_of_rib(r2, send, vrf="default"):
 
 def r1_mode(r1, where):
     """r1 is a graceful restarter by the mode of all instances ("instances"),
-    of its neighbor r2 ("neighbor") or not at all (None)."""
+    of its neighbor r2 in vrf default ("neighbor"), of r2 and of RED ("tenant")
+    or not at all (None). RED has no mode in the first two and follows vrf default,
+    so zebra keeps its routes in all three. It does not where RED has a word of its
+    own: "tenant disables" is "neighbor" with that, "tenant helps" is "instances"
+    with the mode helper in RED."""
+    red = ("remove", RED_BGP + "/graceful-restart/mode", None)
     edits = [
         ("remove", ALL + "/graceful-restart/mode", None),
         ("remove", NEIGHBOR + "/graceful-restart/mode", None),
+        red,
     ]
     gr = {"graceful-restart": {"mode": "restarter"}}
     if where == "instances":
         edits = [("merge", "/frr-bgp:bgp", {"frr-bgp:bgp": {"all-instances": gr}})]
         edits.append(("remove", NEIGHBOR + "/graceful-restart/mode", None))
-    elif where == "neighbor":
+        edits.append(red)
+    elif where == "tenant helps":
+        edits = [("merge", "/frr-bgp:bgp", {"frr-bgp:bgp": {"all-instances": gr}})]
+        edits.append(("remove", NEIGHBOR + "/graceful-restart/mode", None))
+        gr = {"graceful-restart": {"mode": "helper"}}
+        edits.append(("merge", RED_BGP, {"frr-bgp:bgp": gr}))
+    elif where in ("neighbor", "tenant", "tenant disables"):
         edits = [("remove", ALL + "/graceful-restart/mode", None)]
         bgp = {"neighbor": [dict(gr, address=R2)]}
         edits.append(("merge", DEFAULT_BGP, {"frr-bgp:bgp": bgp}))
+        if where == "tenant":
+            red = ("merge", RED_BGP, {"frr-bgp:bgp": gr})
+        elif where == "tenant disables":
+            gr = {"graceful-restart": {"mode": "disable"}}
+            red = ("merge", RED_BGP, {"frr-bgp:bgp": gr})
+        edits.append(red)
     edits_ok(r1, edits)
 
 
@@ -443,15 +794,71 @@ def start(tgen, size):
     expect(r1_holds(r1, size, gone=True), "r1 holds r2's routes", count=120)
 
 
-def start_bgpd(r1):
+def r2_first_ones(r2, size, on):
+    "r2 has the first host, route and network, or not."
+    for vni in VNIS:
+        batch(r2, "bridge", host_lines("replace" if on else "del", vni, [0]))
+    if size.nets:
+        op = "replace" if on else "del"
+        r2.cmd_raises("ip route %s blackhole %s" % (op, net_of(0)))
+    path = RED_BGP + "/address-family/ipv4-unicast"
+    if not on:
+        edit_ok(r2, "remove", path + "/network[prefix='%s']" % RED_GONE)
+        return
+    networks = {"ipv4-unicast": {"network": [{"prefix": RED_GONE}]}}
+    edit_ok(r2, "merge", RED_BGP, {"frr-bgp:bgp": {"address-family": networks}})
+
+
+def start_bgpd(r1, load=True):
     """r1's bgpd starts. Returns when its load of the configuration has ended:
-    that opens the waits of its instances."""
+    that opens the waits of its instances. Without load that is a load of
+    the debugs only: bgpd has what mgmtd holds, frr.conf changes none of it."""
     log = Log(r1, "bgpd")
-    error = r1.net.startRouterDaemons(["bgpd"])
+    error = r1.net.startRouterDaemons(["bgpd"], replay_config=load)
     assert not error, "starting bgpd: %s" % error
     expect(backends(r1), "bgpd is no backend again", count=90)
+    if not load:
+        path = os.path.join(r1.gearlogdir, "debugs.conf")
+        with open(path, "w") as f:
+            f.write("debug bgp graceful-restart\n")
+        r1.cmd_raises("vtysh -f %s" % path)
     expect(
         log.has("GR peer_unshut_after_cfg: All peers in VRF default "),
         "bgpd's load of its configuration does not end",
         count=30,
     )
+
+
+def cpu_seconds(router, daemon, seconds):
+    "The processor time daemon uses at router in that many seconds."
+    held = router.claim_locked_pidfile("/var/run/frr/%s.pid" % daemon)
+    assert held is not None, "%s does not run on %s" % (daemon, router.name)
+
+    def used():
+        with open("/proc/%d/stat" % held.pid) as f:
+            fields = f.read().rpartition(")")[2].split()
+        # utime and stime, the 14th and 15th field of the whole line
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+    before = used()
+    topotest.sleep(seconds, "the processor time of %s" % daemon)
+    after = used()
+    held.close()
+    return after - before
+
+
+class ZebraStopped:
+    "r1's zebra is stopped while the block runs."
+
+    def __init__(self, r1):
+        self.zebra = r1.claim_locked_pidfile(ZEBRA_PID)
+        assert self.zebra is not None, "zebra does not run on r1"
+
+    def __enter__(self):
+        assert self.zebra.signal(signal.SIGSTOP), "zebra on r1 exited"
+        return self
+
+    def __exit__(self, *_):
+        continued = self.zebra.signal(signal.SIGCONT)
+        self.zebra.close()
+        assert continued, "zebra on r1 exited while it was stopped"

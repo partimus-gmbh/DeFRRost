@@ -250,6 +250,7 @@ void bgp_world_start(void)
 	fuzz_mem_ignore("Thread stats");
 
 	/* made with the first next hop group: its command node and the identifiers */
+	bgp_nhg_window_told((struct nhg_window){ .first = 1, .last = 4096 });
 	bgp_nhg_id_free(bgp_nhg_id_alloc());
 
 	started = true;

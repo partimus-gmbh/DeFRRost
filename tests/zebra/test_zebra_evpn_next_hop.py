@@ -53,6 +53,10 @@ for device in ["own device", "svd", "svd, another VNI"]:
         "a sweep, the route was told again and went before",
         "a sweep, a segment is told again",
         "a sweep, then the segment is gone",
+        "a late route of the life before, the router MAC stays",
+        "the late route is gone, the segment is left",
+        "a route of the same life has another router MAC",
+        "both of them are gone",
         "a static route resolves through a route of bgpd",
         "the static route is as it was",
         "beside a static route, another router MAC",
@@ -70,6 +74,8 @@ for device in ["own device", "svd", "svd, another VNI"]:
         "named without a router MAC, the device was down",
         "named without a router MAC, the route is gone",
         "a sweep, no route has named it",
+        "bgpd ended, the tenant's route keeps its next hop",
+        "bgpd ended, then the tenant's route is gone",
         "the cases ran to their end",
     ]:
         # a device of its own has no next hops of a single device
@@ -93,6 +99,10 @@ for device in ["own device", "svd"]:
         "router MAC: the chosen one leaves, the other one is left",
         "router MAC: the other router MAC goes",
         "router MAC: the last one leaves, the row goes",
+        "router MAC: bgpd is there again",
+        "router MAC: a late one of the life before is not chosen",
+        "router MAC: the one of this life leaves, the late one is left",
+        "router MAC: the late one leaves, the row goes",
         "router MAC: no source and no router MAC, nothing is written",
         "router MAC: one read from the kernel, its next hop comes: written as IPv4",
         "router MAC: it leaves, the row goes",
@@ -131,6 +141,27 @@ for device in ["own device", "svd"]:
                 "%s: router MAC, %s: %s" % (device, family, case)
             )
     TestZebraEvpnNextHop.okfail("%s: the cases of a sweep ran to their end" % device)
+
+for device in ["own device", "svd"]:
+    for family in ["IPv4", "IPv6"]:
+        for case in [
+            "bgpd is gone",
+            "a leaf is said again at once",
+            "not before the words that wait",
+            "a leaf goes",
+            "a leaf goes, not of this group",
+            "a leaf goes, three were there",
+            "a leaf goes, no route is on the group",
+            "a leaf goes, another tenant's group",
+            "a leaf goes, bgpd holds the group",
+            "a leaf is swept",
+            "a leaf is swept, three were there",
+            "a leaf is swept, not of this group",
+            "the last leaf goes",
+            "all are swept",
+        ]:
+            TestZebraEvpnNextHop.okfail("%s: leaves, %s: %s" % (device, family, case))
+    TestZebraEvpnNextHop.okfail("%s: the cases of a leaf ran to their end" % device)
 
 for device in ["own device", "svd"]:
     for case in [

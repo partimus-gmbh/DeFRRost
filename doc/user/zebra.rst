@@ -667,6 +667,34 @@ A route whose VRF is gone when the stale time ends is not reached by it.
 A restart of *Zebra* without its option ``--graceful_restart`` removes all routes that
 no daemon has.
 
+.. _zebra-graceful-restart-of-a-daemon:
+
+Graceful Restart of a Daemon
+============================
+
+When a daemon ends or loses its connection, *Zebra* removes what the daemon told
+it, or keeps it for a restart and removes later what the daemon did not tell
+again. Which of the two goes by VRF:
+
+- The IPv4 and IPv6 unicast routes of a VRF stay if the daemon has graceful restart
+  in that VRF. Those are the routes of the VRF in every table, also in one that a
+  route map named by its number.
+- The EVPN state of bgpd stays if bgpd has graceful restart in the EVPN VRF: the
+  hosts, tunnel endpoints and segment peers of other nodes. The routes that bgpd
+  imports from EVPN into another VRF are routes of that VRF: without graceful restart
+  there they go, and with graceful restart there alone they stay while the EVPN state
+  goes. bgpd has it there too if the EVPN VRF has it and that VRF says nothing about it
+  itself, see :ref:`bgp-route-selection-deferral-timer`.
+- Routes of another family, multicast for example, never stay, and labels do not.
+
+A restart ends in each VRF by itself. When the daemon says that it has sent all
+IPv4 routes of the VRF, *Zebra* removes the IPv4 routes that did not come again, and
+the same for IPv6. bgpd says it for EVPN in the EVPN VRF, which ends the EVPN
+state. A family the daemon says nothing about ends with the stale time. When the
+daemon switches graceful restart off in the VRF, what did not come again goes at
+once. A daemon that ends again before that gets the rest of
+the stale time and no new one.
+
 .. _zebra-table-allocation:
 
 Table Allocation

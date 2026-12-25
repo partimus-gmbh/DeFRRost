@@ -7,6 +7,7 @@
 #include <zebra.h>
 #include <linux/if.h>
 
+#include "lib/darr.h"
 #include "lib/nexthop.h"
 #include "lib/nexthop_group_private.h"
 #include "lib/routemap.h"
@@ -4701,8 +4702,8 @@ void zebra_nhg_set_resilience(uint16_t buckets, uint32_t idle_timer,
 }
 
 /* Add NHE from upper level proto */
-struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
-					   uint16_t instance, uint32_t session,
+struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t instance,
+					   uint32_t zapi_session, uint32_t session,
 					   struct nexthop_group *nhg, afi_t afi)
 {
 	struct nhg_hash_entry lookup;
@@ -4796,7 +4797,8 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 
 	/* Capture zapi client info */
 	new->zapi_instance = instance;
-	new->zapi_session = session;
+	new->zapi_session = zapi_session;
+	new->session = session;
 
 	zebra_nhg_set_valid_if_active(new);
 
@@ -4865,6 +4867,12 @@ static bool nhg_proto_let_go(struct nhg_hash_entry *nhe)
 	return true;
 }
 
+void zebra_nhg_proto_release(struct nhg_hash_entry *nhe)
+{
+	if (nhg_proto_let_go(nhe))
+		zebra_nhg_decrement_ref(nhe);
+}
+
 /* Delete NHE from upper level proto, caller must decrement ref */
 struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type)
 {
@@ -4911,62 +4919,184 @@ struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type)
 	return nhe;
 }
 
-struct nhg_score_proto_iter {
+bool nexthop_leaf(const struct nexthop *nh, struct ipaddr *vtep_ip)
+{
+	memset(vtep_ip, 0, sizeof(*vtep_ip));
+	if (nh->type == NEXTHOP_TYPE_IPV4_IFINDEX) {
+		vtep_ip->ipa_type = IPADDR_V4;
+		vtep_ip->ipaddr_v4 = nh->gate.ipv4;
+	} else if (nh->type == NEXTHOP_TYPE_IPV6_IFINDEX) {
+		vtep_ip->ipa_type = IPADDR_V6;
+		vtep_ip->ipaddr_v6 = nh->gate.ipv6;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static bool nexthop_is_leaf(const struct nexthop *nh, const struct ipaddr *leaf)
+{
+	struct ipaddr vtep_ip;
+
+	return nh && nexthop_leaf(nh, &vtep_ip) && ipaddr_is_same(&vtep_ip, leaf);
+}
+
+/* One group with the leaf, which is written anew if it goes on without it */
+static void zebra_nhg_leaf_left(uint32_t id, const struct ipaddr *leaf,
+				bool (*needed)(const struct nexthop *nh, void *arg), void *arg)
+{
+	struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
+	/* a member is named by its place in the group, from 1 on */
+	struct nhg_kept_member members[MULTIPATH_NUM];
+	uint16_t count = 0, left, next = 0;
+	uint32_t place = 0, gone = 0;
+	struct nexthop_group *nhg;
+	struct nexthop *nh, *kept;
+
+	/* the groups of other daemons are nothing bgpd says something of */
+	if (!nhe || !zebra_evpn_owner(nhe->type, nhe->zapi_instance))
+		return;
+
+	for (ALL_NEXTHOPS(nhe->nhg, nh)) {
+		if (count == array_size(members))
+			return;
+		members[count].id = ++place;
+		members[count++].held = needed(nh, arg);
+		if (nexthop_is_leaf(nh, leaf))
+			gone = place;
+	}
+	left = nhg_kept_left(CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD),
+			     nhe->refcnt && !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEP_AROUND),
+			     members, count, gone);
+	if (left == count)
+		return;
+
+	nhg = nexthop_group_new();
+	nhg->nhgr = nhe->nhg.nhgr;
+	place = 0;
+	for (ALL_NEXTHOPS(nhe->nhg, nh)) {
+		if (++place != members[next].id)
+			continue;
+		kept = nexthop_dup(nh, NULL);
+		UNSET_FLAG(kept->flags, NEXTHOP_FLAG_ACTIVE | NEXTHOP_FLAG_LOST | NEXTHOP_FLAG_FIB);
+		nexthop_group_add_sorted(nhg, kept);
+		if (++next == left)
+			break;
+	}
+	if (IS_ZEBRA_DEBUG_NHG)
+		zlog_debug("%s: %pNG goes on without %pIA, %u of %u left", __func__, nhe, leaf,
+			   left, count);
+	/* as if the session that said it last had said it so, before its end */
+	nhe = zebra_nhg_proto_add(id, nhe->type, nhe->zapi_instance, nhe->zapi_session,
+				  nhe->session, nhg, AFI_UNSPEC);
+	if (nhe)
+		zebra_nhg_proto_release(nhe);
+	nexthop_group_delete(&nhg);
+}
+
+void zebra_nhg_leaf_gone(struct interface *ifp, const struct ipaddr *leaf,
+			 bool (*needed)(const struct nexthop *nh, void *arg), void *arg)
+{
+	struct zebra_if *zif = ifp->info;
+	struct nhg_connected *member, *group;
+	uint32_t *ids = NULL, *id;
+
+	/* the trees change with each group that is written */
+	frr_each (nhg_connected_tree, &zif->nhg_dependents, member) {
+		if (!nexthop_is_leaf(member->nhe->nhg.nexthop, leaf))
+			continue;
+		frr_each (nhg_connected_tree, &member->nhe->nhg_dependents, group)
+			if (PROTO_OWNED(group->nhe))
+				*darr_append(ids) = group->nhe->id;
+	}
+	darr_foreach_p (ids, id)
+		zebra_nhg_leaf_left(*id, leaf, needed, arg);
+	darr_free(ids);
+}
+
+static void zebra_nhg_number(uint32_t id, void *arg)
+{
+	uint32_t **held = arg;
+
+	*darr_append(*held) = id;
+}
+
+static void zebra_nhg_number_of(struct hash_bucket *bucket, void *arg)
+{
+	const struct nhg_hash_entry *nhe = bucket->data;
+
+	if (PROTO_OWNED(nhe))
+		zebra_nhg_number(nhe->id, arg);
+}
+
+static int zebra_nhg_number_cmp(const void *a, const void *b)
+{
+	return numcmp(*(const uint32_t *)a, *(const uint32_t *)b);
+}
+
+struct nhg_window zebra_nhg_free_window(uint8_t proto)
+{
+	uint32_t start = zclient_get_nhg_start(proto);
+	struct nhg_window range = { start, start + ZEBRA_NHG_PROTO_SPACING - 1 }, window;
+	uint32_t *held = NULL;
+
+	hash_iterate(zrouter.nhgs_id, zebra_nhg_number_of, &held);
+	rib_queued_nhgs(zebra_nhg_number, &held);
+	if (held)
+		qsort(held, darr_len(held), sizeof(*held), zebra_nhg_number_cmp);
+	window = nhg_window(held, darr_len(held), range, ZEBRA_NHG_PROTO_SPACING / 8);
+	darr_free(held);
+
+	if (IS_ZEBRA_DEBUG_NHG)
+		zlog_debug("%s: %s, no group from %u to %u", __func__, zebra_route_string(proto),
+			   window.first, window.last);
+	return window;
+}
+
+struct nhg_session_iter {
 	int type;
+	uint16_t instance;
+	uint32_t session;
 	struct list *found;
 };
 
-static void zebra_nhg_score_proto_entry(struct hash_bucket *bucket, void *arg)
+static void zebra_nhg_of_session(struct hash_bucket *bucket, void *arg)
 {
-	struct nhg_hash_entry *nhe;
-	struct nhg_score_proto_iter *iter;
+	struct nhg_hash_entry *nhe = bucket->data;
+	struct nhg_session_iter *iter = arg;
 
-	nhe = (struct nhg_hash_entry *)bucket->data;
-	iter = arg;
+	/* Needs to match the client and outside zebra ID space */
+	if (nhe->type != iter->type || nhe->zapi_instance != iter->instance || !PROTO_OWNED(nhe) ||
+	    !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD) ||
+	    !rib_session_is_stale(nhe->session, iter->session))
+		return;
 
-	/* Needs to match type and outside zebra ID space */
-	if (nhe->type == iter->type && PROTO_OWNED(nhe)) {
-		if (IS_ZEBRA_DEBUG_NHG_DETAIL)
-			zlog_debug(
-				"%s: found nhe %p (%pNG), vrf %d, type %s after client disconnect",
-				__func__, nhe, nhe, nhe->vrf_id,
-				zebra_route_string(nhe->type));
-
-		/* Add to removal list */
-		listnode_add(iter->found, nhe);
-	}
+	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
+		zlog_debug("%s: found nhe %p (%pNG), vrf %d, type %s after client disconnect",
+			   __func__, nhe, nhe, nhe->vrf_id, zebra_route_string(nhe->type));
+	listnode_add(iter->found, nhe);
 }
 
-/* Remove specific by proto NHGs */
-unsigned long zebra_nhg_score_proto(int type)
+unsigned long zebra_nhg_session_ended(int type, uint16_t instance, uint32_t session)
 {
+	struct nhg_session_iter iter = {
+		.type = type,
+		.instance = instance,
+		.session = session,
+		.found = list_new(),
+	};
 	struct nhg_hash_entry *nhe;
-	struct nhg_score_proto_iter iter = {};
 	struct listnode *ln;
 	unsigned long count;
 
-	iter.type = type;
-	iter.found = list_new();
+	hash_iterate(zrouter.nhgs_id, zebra_nhg_of_session, &iter);
 
-	/* Find matching entries to remove */
-	hash_iterate(zrouter.nhgs_id, zebra_nhg_score_proto_entry, &iter);
+	/* the last reference, but for the routes that are kept on it */
+	for (ALL_LIST_ELEMENTS_RO(iter.found, ln, nhe))
+		zebra_nhg_proto_release(nhe);
 
-	/* Now remove them */
-	for (ALL_LIST_ELEMENTS_RO(iter.found, ln, nhe)) {
-		/*
-		 * This should be the last ref if we remove client routes too,
-		 * and thus should remove and free them.
-		 */
-		if (nhg_proto_let_go(nhe))
-			zebra_nhg_decrement_ref(nhe);
-		else if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-			zlog_debug("%s: nhe %u (%p) refcount %u, none of them its daemon's",
-				   __func__, nhe->id, nhe, nhe->refcnt);
-	}
-
-	count = iter.found->count;
+	count = listcount(iter.found);
 	list_delete(&iter.found);
-
 	return count;
 }
 

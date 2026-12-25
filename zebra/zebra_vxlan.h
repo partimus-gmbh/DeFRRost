@@ -193,7 +193,7 @@ extern void zebra_vxlan_remote_macip_del(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_remote_vtep_add_zapi(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_remote_vtep_del_zapi(ZAPI_HANDLER_ARGS);
 void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
-				 int flood_control);
+				 int flood_control, uint32_t session);
 extern void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip);
 /* ZEBRA_EVPN_REPLAY: a client asks for the EVPN state of a scope. */
 extern void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS);
@@ -298,9 +298,15 @@ extern void zebra_vxlan_terminate(void);
 extern void zebra_vxlan_disable(void);
 extern void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 					   const struct ipaddr *ip,
-					   const struct evpn_nh_holder *holder);
+					   const struct evpn_nh_holder *holder, uint32_t session);
 extern void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
 					   const struct evpn_nh_holder *holder);
+/*
+ * bgpd's own hold on the next hop vtep_ip of a tenant ended a moment ago: if it
+ * has none again, the groups that are kept for their routes alone go on without
+ * that member.
+ */
+extern void zebra_vxlan_evpn_leaf_look(vrf_id_t tenant, const struct ipaddr *vtep_ip);
 extern int zebra_vxlan_clear_dup_detect_vni_mac(struct zebra_vrf *zvrf,
 						vni_t vni,
 						struct ethaddr *macaddr,
@@ -351,10 +357,18 @@ extern void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipadd
 				       vni_t vni);
 extern void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethaddr *macaddr,
 					     struct ipaddr vtep_ip, bool sticky, vni_t vni);
-/* The gr_refresh_time of an entry taken in from the kernel: nobody has said it yet. */
-extern void zebra_evpn_restored(uint64_t *refreshed);
-extern bool zebra_evpn_is_restored(uint64_t refreshed);
-extern void zebra_evpn_stale_entries_cleanup(uint64_t gr_cleanup_time);
+/* An entry was taken in from the kernel: nobody has said it yet, a sweep has to come. */
+extern void zebra_evpn_row_restored(void);
+/* What no session behind the cut stale_up_to said goes (rib_session_is_stale()). */
+extern void zebra_evpn_stale_entries_cleanup(int64_t stale_up_to);
+/*
+ * The client of zebra's EVPN messages: bgpd's asynchronous session of
+ * instance 0 (zserv_find_client(ZEBRA_ROUTE_BGP, 0)), which gets the
+ * VNIs, the MACs and the replay answers. Only it asks for replays and says the
+ * peers of a segment: a bgpd -I N or the synchronous label-manager session does
+ * not.
+ */
+extern bool zevpn_client_owns(const struct zserv *client);
 #ifdef __cplusplus
 }
 #endif

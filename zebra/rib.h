@@ -202,7 +202,7 @@ struct route_entry {
 
 	/*
 	 * Who gave zebra the entry: the session of the client that sent it
-	 * (struct zserv's generation), RIB_SESSION_KERNEL or
+	 * (struct zserv's number), RIB_SESSION_KERNEL or
 	 * RIB_SESSION_ZEBRA, see rib_session_is_stale().
 	 */
 	uint32_t session;
@@ -353,6 +353,15 @@ struct rib_table_info {
 	afi_t afi;
 	safi_t safi;
 	uint32_t table_id;
+
+	/*
+	 * Whose routes entered it: a table has routes of other VRFs than zvrf
+	 * when a route names it by its number. routes_vrf is the VRF of all of
+	 * them, unless there are several.
+	 */
+	bool has_routes;
+	bool has_several_vrfs;
+	vrf_id_t routes_vrf;
 };
 
 enum rib_tables_iter_state {
@@ -458,10 +467,36 @@ extern void rib_sweep_table(struct route_table *table);
 extern void rib_close_table(struct route_table *table);
 extern void zebra_rib_init(void);
 extern void zebra_rib_terminate(void);
-extern unsigned long rib_score_proto(uint8_t proto, unsigned short instance);
-extern unsigned long rib_score_proto_table(uint8_t proto,
-					   unsigned short instance,
-					   struct route_table *table);
+/* the SAFIs a sweep is for: graceful restart keeps unicast routes only */
+enum rib_sweep_safis {
+	RIB_SWEEP_EVERY_SAFI,
+	RIB_SWEEP_UNICAST,
+	RIB_SWEEP_NOT_UNICAST,
+};
+
+/*
+ * Which routes of a client a sweep takes: those that no session behind the cut
+ * said (rib_session_is_stale()), by the VRF the route is of. The table says
+ * nothing: a route can be in one of another VRF, or of none.
+ */
+struct rib_sweep {
+	uint8_t proto;
+	uint16_t instance;
+	int64_t cut;
+	/* IPv4 or IPv6, AFI_UNSPEC for both */
+	afi_t afi;
+	enum rib_sweep_safis safis;
+	/* whether it is for the routes of vrf_id, NULL: for those of each VRF */
+	bool (*of_vrf)(const struct rib_sweep *sweep, vrf_id_t vrf_id);
+	/* what of_vrf asks for: one VRF, or something of the caller */
+	vrf_id_t vrf_id;
+	const void *arg;
+};
+
+/* Take the routes, at most max of them if that is not 0. Returns how many went. */
+extern unsigned long rib_sweep_client(const struct rib_sweep *sweep, unsigned long max);
+/* Take the adds of such routes that still wait in the queue. */
+extern void rib_sweep_client_queued(const struct rib_sweep *sweep);
 
 extern int rib_queue_add(struct route_node *rn);
 
@@ -473,33 +508,41 @@ extern int rib_queue_nhg_ctx_add(struct nhg_ctx *ctx);
 /* Enqueue incoming nhg from proto daemon for processing */
 extern int rib_queue_nhe_add(struct nhg_hash_entry *nhe);
 extern int rib_queue_nhe_del(struct nhg_hash_entry *nhe);
+/* The number of each group of a daemon whose add waits. */
+extern void rib_queued_nhgs(void (*cb)(uint32_t id, void *arg), void *arg);
 
 /*
  * bgpd's own hold on an EVPN next hop, for a segment. The routes of the RIB
  * are no callers: their next hops follow the entries of the RIB by themselves.
  */
 int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
-				   const struct ipaddr *vtep_ip,
-				   const struct prefix *host_prefix);
-int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id,
-				   const struct ipaddr *vtep_ip,
-				   const struct prefix *host_prefix);
+				   const struct ipaddr *vtep_ip, const struct prefix *host_prefix,
+				   const struct zserv *client);
+int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
+				   const struct prefix *host_prefix, const struct zserv *client);
+
+/*
+ * bgpd's own hold on the next hop vtep_ip of a tenant ended. Behind the words
+ * that wait already zebra looks at it once (zebra_vxlan_evpn_leaf_look()).
+ */
+void zebra_rib_queue_evpn_leaf_look(vrf_id_t tenant, const struct ipaddr *vtep_ip);
 
 /*
  * How many paths of holder's route go through vtep in the VRF vrf_id: read
  * from the live entries of the RIB when asked, bgpd's own hold is one. rmac,
- * unless it is NULL, gets the router MAC of the first one of the RIB.
+ * unless it is NULL, gets the router MAC of the first one of the RIB, of the
+ * newest session if several said one, and session that session.
  */
 struct evpn_nh_holder;
 extern unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 					    const struct evpn_nh_holder *holder,
-					    struct ethaddr *rmac);
+					    struct ethaddr *rmac, uint32_t *session);
 /* The entry re of rn, one of the VRF old_vrf_id before, is one of another VRF now. */
 extern void rib_evpn_next_hops_moved(const struct route_node *rn, const struct route_entry *re,
 				     vrf_id_t old_vrf_id);
 /*
- * The remote EVPN state a client session sent (ESs, MAC/IP routes, VTEPs),
- * queued for processing. It belongs to that session: its close drops the
+ * The remote EVPN state a client session sent (ESs, MAC/IP routes, VTEPs, the
+ * next hops of ESs), queued for processing. It belongs to that session: its close drops the
  * adds still queued and keeps the deletes (zebra_rib_queue_evpn_client_gone()).
  */
 /* Enqueue EVPN remote ES for processing */
@@ -669,8 +712,8 @@ static inline struct nexthop_group *rib_get_fib_nhg(struct route_entry *re)
 
 /*
  * Every session of a client has a number, a later one a higher one
- * (zserv_client_identified(), 32 bits of hellos do not wrap), and a route
- * entry holds the number of the session that sent it. The end of a session
+ * (zserv_client_connected()), and a route entry holds the number of the
+ * session that sent it. The end of a session
  * makes stale what that session sent and the ones before it: the cut of a
  * client is the number of its last session that ended, and a sweep takes what
  * is at or below the cut. So a session keeps its routes whatever it sends
@@ -686,6 +729,8 @@ static inline struct nexthop_group *rib_get_fib_nhg(struct route_entry *re)
 #define RIB_CUT_NONE -1
 /* the cut of the start of zebra: what the kernel had */
 #define RIB_CUT_ZEBRA_START RIB_SESSION_KERNEL
+/* the cut behind every session: all goes */
+#define RIB_CUT_ALL RIB_SESSION_ZEBRA
 
 /* the cut of a client after its session ended too */
 static inline int64_t rib_cut_raise(int64_t cut, uint32_t session)
@@ -709,11 +754,11 @@ static inline uint32_t rib_session_in_place_of(uint32_t session, uint32_t replac
 }
 
 extern void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-				    int64_t stale_up_to, time_t update_pending_time,
-				    uint64_t stale_over);
+				    int64_t stale_up_to, uint64_t stale_over);
 
+/* zebra_gr_process_client() behind all that waits in the queue. */
 extern int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-			  int64_t stale_up_to, time_t update_pending_time, uint64_t stale_over);
+			  int64_t stale_up_to, uint64_t stale_over);
 extern void rib_add_finished_startup(void);
 
 extern void zebra_vty_init(void);

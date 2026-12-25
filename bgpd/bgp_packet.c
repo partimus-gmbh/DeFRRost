@@ -32,6 +32,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_open.h"
@@ -47,6 +48,7 @@
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_io.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_keepalives.h"
 #include "bgpd/bgp_flowspec.h"
 #include "bgpd/bgp_unreach.h"
@@ -388,6 +390,45 @@ static void bgp_process_pending_refresh(struct peer_connection *connection, afi_
 }
 
 /*
+ * The two questions behind each packet of a family, asked by the one who starts
+ * bgp_generate_updgrp_packets() and by that function itself. An answer that is
+ * yes for the first and no for the second would start it without end.
+ */
+
+/*
+ * Whether updates wait for the end of the restart of bgpd. Those of L2VPN EVPN
+ * and the VPN wait for all instances: only then every route of theirs is in the
+ * default one. With neighbors over more than one hop a unicast table goes ahead
+ * when it is selected, for they can need its routes to come up.
+ */
+static bool bgp_updates_held(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	const struct graceful_restart_info *gr_info = &peer->bgp->gr_info[afi][safi];
+
+	if (!bgp_in_graceful_restart())
+		return false;
+	if (!peer->bgp->gr_multihop_peer_exists || safi != SAFI_UNICAST)
+		return true;
+
+	return gr_info->af_enabled && !gr_info->route_sync;
+}
+
+/*
+ * Whether End-of-RIB goes now, with no packet left. While the coalesce timer of
+ * the subgroup runs, its routes are not there yet.
+ */
+static bool bgp_eor_due(struct peer_af *paf)
+{
+	struct peer *peer = paf->peer;
+	afi_t afi = paf->afi;
+	safi_t safi = paf->safi;
+
+	return !event_is_scheduled(PAF_SUBGRP(paf)->t_coalesce) && peer->afc_nego[afi][safi] &&
+	       peer->synctime && !CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EOR_SEND) &&
+	       advertise_list_is_empty(PAF_SUBGRP(paf)) && BGP_SEND_EOR(peer->bgp, afi, safi);
+}
+
+/*
  * Checks a variety of conditions to determine whether the peer needs to be
  * rescheduled for packet generation again, and does so if necessary.
  *
@@ -396,8 +437,6 @@ static void bgp_process_pending_refresh(struct peer_connection *connection, afi_
 static void bgp_write_proceed_actions(struct peer_connection *connection)
 {
 	struct peer *peer = connection->peer;
-	afi_t afi;
-	safi_t safi;
 	struct peer_af *paf;
 	struct bpacket *next_pkt;
 	struct update_subgroup *subgrp;
@@ -409,7 +448,7 @@ static void bgp_write_proceed_actions(struct peer_connection *connection)
 			continue;
 
 		subgrp = paf->subgroup;
-		if (!subgrp)
+		if (!subgrp || bgp_updates_held(peer, paf->afi, paf->safi))
 			continue;
 
 		next_pkt = paf->next_pkt_to_send;
@@ -430,20 +469,11 @@ static void bgp_write_proceed_actions(struct peer_connection *connection)
 			return;
 		}
 
-		afi = paf->afi;
-		safi = paf->safi;
-
 		/* No packets to send, see if EOR is pending */
-		if (CHECK_FLAG(peer->cap, PEER_CAP_RESTART_RCV)) {
-			if (!event_is_scheduled(subgrp->t_coalesce) && peer->afc_nego[afi][safi]
-			    && peer->synctime
-			    && !CHECK_FLAG(peer->af_sflags[afi][safi],
-					   PEER_STATUS_EOR_SEND)
-			    && safi != SAFI_MPLS_VPN) {
-				BGP_TIMER_ON(connection->t_generate_updgrp_packets,
-					     bgp_generate_updgrp_packets, 0);
-				return;
-			}
+		if (bgp_eor_due(paf)) {
+			BGP_TIMER_ON(connection->t_generate_updgrp_packets,
+				     bgp_generate_updgrp_packets, 0);
+			return;
 		}
 	}
 }
@@ -525,14 +555,6 @@ void bgp_generate_updgrp_packets(struct event *event)
 		return;
 	}
 
-	/* If a GR restarter, we have to wait till path-selection
-	 * is complete.
-	 */
-	if (!peer->bgp->gr_multihop_peer_exists && bgp_in_graceful_restart()) {
-		UNSET_FLAG(peer->sflags, PEER_STATUS_COND_ADV_PENDING);
-		return;
-	}
-
 	do {
 		enum bgp_af_index index;
 
@@ -545,19 +567,7 @@ void bgp_generate_updgrp_packets(struct event *event)
 			afi = paf->afi;
 			safi = paf->safi;
 
-			/*
-			 * L2VPN EVPN routes must be advertised to peers only if
-			 * GR is done for all the VRFs. Waiting for overall GR
-			 * to be done will ensure that all the routes from
-			 * non-default VRFs will be exported to default VRF
-			 * before sending updates and EOR to peers.
-			 */
-			if (safi != SAFI_UNICAST && bgp_in_graceful_restart())
-				continue;
-
-			if (peer->bgp->gr_multihop_peer_exists && bgp_in_graceful_restart() &&
-			    peer->bgp->gr_info[afi][safi].af_enabled &&
-			    !peer->bgp->gr_info[afi][safi].route_sync)
+			if (bgp_updates_held(peer, afi, safi))
 				continue;
 
 			next_pkt = paf->next_pkt_to_send;
@@ -625,16 +635,7 @@ void bgp_generate_updgrp_packets(struct event *event)
 				 *   general, and thus the practice is
 				 *   recommended.
 				 */
-				if (!event_is_scheduled((PAF_SUBGRP(paf))->t_coalesce) &&
-				    peer->afc_nego[afi][safi] && peer->synctime &&
-				    !CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EOR_SEND) &&
-				    advertise_list_is_empty(PAF_SUBGRP(paf))) {
-					/* If EOR is disabled, the message is
-					 * not sent.
-					 */
-					if (!BGP_SEND_EOR(peer->bgp, afi, safi))
-						continue;
-
+				if (bgp_eor_due(paf)) {
 					SET_FLAG(peer->af_sflags[afi][safi],
 						 PEER_STATUS_EOR_SEND);
 
@@ -1173,8 +1174,7 @@ static void bgp_notify_send_internal(struct peer_connection *connection,
 		SET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
 
 	bgp_peer_gr_flags_update(peer);
-	BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(peer->bgp,
-							  peer->bgp->peer);
+	bgp_instance_gr_tell_zebra(peer->bgp);
 
 	bgp_write_notify(connection);
 }
@@ -2490,23 +2490,7 @@ static void bgp_update_receive_eor(struct peer_connection *connection, afi_t afi
 		bgp_update_explicit_eors(connection);
 
 		/* graceful-restart related processing */
-		UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
-
-		if ((event_is_scheduled(bgp->t_startup) || bgp_in_graceful_restart() ||
-		     BGP_MULTIHOP_GR_PENDING(bgp, afi, safi)) &&
-		    bgp_gr_supported_for_afi_safi(afi, safi)) {
-			struct graceful_restart_info *gr_info;
-
-			gr_info = &(bgp->gr_info[afi][safi]);
-			if (!gr_info->select_defer_over ||
-			    BGP_MULTIHOP_GR_PENDING(bgp, afi, safi)) {
-				if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-					zlog_debug("%s: check for deferred path-selection",
-						   bgp->name_pretty);
-				frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 6);
-				bgp_gr_check_path_select(bgp, afi, safi);
-			}
-		}
+		bgp_gr_end_of_rib_received(peer, afi, safi);
 	}
 
 	/* NSF delete stale route */
@@ -3131,8 +3115,7 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 		SET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
 
 	bgp_peer_gr_flags_update(peer);
-	BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(peer->bgp,
-							  peer->bgp->peer);
+	bgp_instance_gr_tell_zebra(peer->bgp);
 
 	return Receive_NOTIFICATION_message;
 }
@@ -4748,7 +4731,6 @@ void bgp_send_delayed_eor(struct bgp *bgp)
 	struct peer *peer;
 	struct listnode *node, *nnode;
 
-	/* EOR message sent in bgp_write_proceed_actions */
 	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
 		bgp_write_proceed_actions(peer->connection);
 }

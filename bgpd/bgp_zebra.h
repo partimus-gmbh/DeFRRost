@@ -140,9 +140,12 @@ extern void bgp_send_pbr_iptable(struct bgp_pbr_action *pba,
 
 extern void bgp_zebra_announce_default(struct bgp *bgp, struct nexthop *nh,
 				afi_t afi, uint32_t table_id, bool announce);
+struct bgp_gr_item;
+extern bool bgp_zebra_gr_can_tell(const struct bgp *bgp);
 extern int bgp_zebra_send_capabilities(struct bgp *bgp, bool disable);
-extern int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
-			    enum zserv_client_capabilities type);
+extern enum zclient_send_status bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
+						 enum zserv_client_capabilities type);
+extern void bgp_zebra_announce_gr_word(struct bgp_gr_item *item);
 extern int bgp_zebra_stale_timer_update(struct bgp *bgp);
 /*
  * Ask zebra to echo everything sent so far, see bgp_evpn_zebra_replay_done():

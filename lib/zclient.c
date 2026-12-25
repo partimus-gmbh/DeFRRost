@@ -4942,6 +4942,10 @@ static int zclient_capability_decode(ZAPI_CALLBACK_ARGS)
 	cap.mpls_enabled = !!mpls_enabled;
 	STREAM_GETL(s, cap.ecmp);
 	STREAM_GETC(s, cap.v6_with_v4_nexthop);
+	/* no daemon asks how zebra started */
+	STREAM_FORWARD_GETP(s, 1);
+	STREAM_GETL(s, cap.nhg_window.first);
+	STREAM_GETL(s, cap.nhg_window.last);
 
 	if (zclient->zebra_capabilities)
 		(*zclient->zebra_capabilities)(&cap);

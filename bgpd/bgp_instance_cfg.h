@@ -173,22 +173,18 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
  *     mode).
  *   - BGP_ERR_GR_OPERATION_FAILED: the mode in place is none
  *     (GLOBAL_INVALID) and stays none, for every command.
- * - whatever that answer: when a peer of the instance has
- *   PEER_FLAG_GRACEFUL_RESTART and zebra was last told that BGP does not
- *   restart gracefully here, or when no peer has it and zebra was told
- *   that it does, bgp_zebra_send_capabilities() with the other.
- *   zebra_failed: that call was due and answered a failure. The answer is
- *   the one of the function on this side, which it can give before it
- *   sent anything. Neither of its answers is an acknowledgement of zebra.
+ * - whatever that answer: bgp_instance_gr_tell_zebra(). zebra_failed: its
+ *   message was due and could not be sent.
  */
 /*
- * Tell zebra whether BGP restarts gracefully in this instance, when what
- * zebra was told last is not what the peers of the instance say. false: a
- * message was due and bgp_zebra_send_capabilities() answered a failure.
- * That is the answer of the function on this side, which it can give
- * before it sent anything. Neither of its answers is an acknowledgement
- * of zebra. The step below calls it. It is extern for the graceful restart
- * setters of a neighbor (bgp_neighbor_cfg.c).
+ * Tell zebra whether BGP restarts gracefully in this instance
+ * (bgp_gr_restarter()), when that is not what zebra was told last. Everything
+ * that changes the answer calls it, and so does everything that begins with a
+ * zebra that knows nothing of the instance: a connection, a VRF that comes. The
+ * EVPN instance brings its tenants along, they can follow it. Inside a commit
+ * nothing is told, its end calls it for every instance. false: a message of bgp
+ * itself was due and could not be sent. Without a connection or a VRF nothing is
+ * due yet. No answer is an acknowledgement of zebra.
  */
 extern bool bgp_instance_gr_tell_zebra(struct bgp *bgp);
 

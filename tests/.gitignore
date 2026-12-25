@@ -165,6 +165,7 @@ frr_northbound*
 /lib/test_network_address
 /lib/test_nexthop
 /lib/test_nexthop_iter
+/lib/test_nhg_numbers
 /lib/test_ntop
 /lib/test_plist
 /lib/test_prefix2str

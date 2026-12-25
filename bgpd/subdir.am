@@ -51,6 +51,8 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_flowspec_util.c \
 	bgpd/bgp_flowspec_vty.c \
 	bgpd/bgp_fsm.c \
+	bgpd/bgp_gr_table.c \
+	bgpd/bgp_gr_words.c \
 	bgpd/bgp_unreach.c \
 	bgpd/bgp_unreach_vty.c \
 	bgpd/bgp_io.c \
@@ -170,6 +172,8 @@ noinst_HEADERS += \
 	bgpd/bgp_flowspec_private.h \
 	bgpd/bgp_flowspec_util.h \
 	bgpd/bgp_fsm.h \
+	bgpd/bgp_gr_table.h \
+	bgpd/bgp_gr_words.h \
 	bgpd/bgp_unreach.h \
 	bgpd/bgp_io.h \
 	bgpd/bgp_keepalives.h \

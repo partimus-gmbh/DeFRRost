@@ -122,6 +122,7 @@ struct zebra_evpn_rcv_mac {
 	struct ethaddr mac;
 	struct zebra_evpn_rcv_path *paths; /* darr */
 	bool incomplete;		   /* bgpd had more paths than it sent */
+	uint32_t session;		   /* that said it, see rib_session_is_stale() */
 };
 
 /* A peer route BGP selected, see above. */
@@ -138,6 +139,7 @@ struct zebra_evpn_rcv_route {
 	uint8_t arp_nd;	    /* ZEBRA_MACIP_ARP_ND_* the route carried */
 	uint32_t seq;
 	esi_t esi;
+	uint32_t session; /* that said it, see rib_session_is_stale() */
 	bool refused;	 /* this node owns its MAC or address */
 	uint8_t applied; /* ZEBRA_EVPN_RCV_* zebra installed for it */
 };
@@ -190,12 +192,30 @@ extern const char *zebra_evpn_rcv_reason_name(enum zebra_evpn_rcv_reason reason)
 /*
  * A peer's MAC/IP route BGP selected (ip NULL for a MAC-only route). vtep
  * is its forwarding next hop (zero on an ES), peer the VTEP of the peer that
- * sent it (of the ES peer for a sync path), for reports.
+ * sent it (of the ES peer for a sync path), for reports. session said it: one
+ * before the session of the route kept changes nothing.
  */
 extern void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 				      const struct ipaddr *ip, uint8_t flags, uint8_t arp_nd,
 				      uint32_t seq, const struct ipaddr *vtep, const esi_t *esi,
-				      const struct ipaddr *peer);
+				      const struct ipaddr *peer, uint32_t session);
+
+/*
+ * Whether zebra has a remote entry for the route kept of mac (ip NULL) or of ip,
+ * and the route is not stale at the cut. The remote MACs and neighbors are made
+ * of the routes kept: one without a route is from before zebra's start or was
+ * left behind. A route of a MAC with an address makes the neighbor, the MAC is
+ * only held for it.
+ */
+extern bool zebra_evpn_rcv_names(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				 const struct ipaddr *ip, int64_t cut);
+
+/*
+ * What no session behind the cut said goes (rib_session_is_stale()): a route
+ * kept as at a withdrawal, the peers' paths for an IRB MAC. left: the rows it
+ * may still end, as in struct l2vni_walk_ctx.
+ */
+extern void zebra_evpn_rcv_sweep(struct zebra_evpn *zevpn, int64_t cut, unsigned int *left);
 
 /* BGP withdrew a peer route, see above. */
 extern void zebra_evpn_rcv_remote_del(struct zebra_evpn *zevpn, const struct ethaddr *mac,

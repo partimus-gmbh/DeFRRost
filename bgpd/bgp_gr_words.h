@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What a restarting bgpd still has to say of its tables: the words of
+ * bgp_gr_table.h, with the messages behind them.
+ *
+ * zebra holds a record of graceful restart for each VRF of a client, from the
+ * message that asks for it until the connection, the VRF or the record itself
+ * ends. That span is the relation of an instance. What zebra was told belongs
+ * to it: in the next one it has to be told again (bgp_gr_relation_begins(),
+ * bgp_gr_relation_ends()).
+ *
+ * bgp_gr_words_ask() asks for a look at all words, in an event of its own. It
+ * is called wherever a word can become due.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _FRR_BGP_GR_WORDS_H
+#define _FRR_BGP_GR_WORDS_H
+
+#include "zclient.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_gr_table.h"
+#include "bgpd/bgp_table.h"
+
+/*
+ * Whether bgp is a tenant of EVPN. The declaration of its IP-VRF decides, which
+ * is there with the configuration. zebra says the L3VNI later, and takes it back
+ * and says it again with its device: bgpd has one only of an IP-VRF that is
+ * declared, so none of that changes the answer.
+ */
+extern bool bgp_gr_evpn_tenant(const struct bgp *bgp);
+
+/* bgp_gr_retention() of bgp as it is now. */
+extern enum bgp_gr_retention bgp_gr_retention_of(const struct bgp *bgp);
+
+/*
+ * Whether bgp restarts gracefully: zebra has a record of the instance if and
+ * only if it does, and only then a table of it waits.
+ */
+extern bool bgp_gr_restarter(const struct bgp *bgp);
+
+/* The wait of a table opened: its words are owed, zebra hears that it waits. */
+extern void bgp_gr_words_open(struct bgp *bgp, afi_t afi, safi_t safi);
+/* A table is complete, also one that never waited. */
+extern void bgp_gr_words_completed(struct bgp *bgp, afi_t afi, safi_t safi);
+/* What a table deferred is selected. Its copies stand in the queues of others. */
+extern void bgp_gr_words_selected(struct bgp *bgp, afi_t afi, safi_t safi);
+
+/* zebra has a record of bgp from now on. Before the first route goes there. */
+extern void bgp_gr_relation_begins(struct bgp *bgp);
+/* zebra has none any more: nothing that it was told of bgp counts. */
+extern void bgp_gr_relation_ends(struct bgp *bgp);
+
+extern void bgp_gr_words_ask(void);
+
+/*
+ * A commit has ended (bgp_commit_hold.h). zebra hears what it changed for the
+ * record of an instance, once and by what stands now: between two steps of a
+ * commit no neighbor may be left, and an end of the record takes the routes of
+ * the life before. A table does not wait for a neighbor that went, was shut or
+ * lost its family.
+ */
+extern void bgp_gr_commit_ends(void);
+
+/*
+ * What stands in a queue for a table: in the selection queue of its instance a
+ * mark (dest is no destination of a table), in the queue to zebra the entry of
+ * a word. It never moves, so it has its turn behind everything that was queued
+ * before. The table holds the pointer to it and lets go of it when it stands
+ * for nothing any more, then its turn does nothing.
+ */
+struct bgp_gr_item {
+	struct bgp_dest dest;
+	struct bgp *bgp;
+	afi_t afi;
+	safi_t safi;
+	/* the pointer of the table to this item, NULL: the table let go */
+	struct bgp_gr_item **holder;
+};
+
+/* The turn of a mark and that of an entry. Both free the item. */
+extern void bgp_gr_mark_turn(struct bgp_dest *dest);
+extern enum zclient_send_status bgp_gr_entry_turn(struct bgp_gr_item *item);
+/*
+ * Whether the neighbors of bgp may get End-of-RIB of a family: a neighbor throws
+ * away then what it did not get again. No: they are asked again when the answer
+ * changes (bgp_send_delayed_eor()).
+ */
+extern bool bgp_gr_end_of_rib_may_go(struct bgp *bgp, afi_t afi, safi_t safi);
+/* An item goes with its queue. */
+extern void bgp_gr_item_free(struct bgp_gr_item *item);
+
+/*
+ * Whether zebra keeps the routes of bgp over a restart and by whose word, into
+ * json as "gracefulRestartRetention". The words of bgp, and for each table the
+ * first one it waits for, as "gracefulRestartTables". Without json as lines, none
+ * for an instance that does not restart gracefully and waits for none.
+ */
+extern void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json);
+
+/* bgp ends and owes nothing. zebra has no record of it any more, unless bgpd ends. */
+extern void bgp_gr_words_instance_ends(struct bgp *bgp);
+/* bgpd ends. */
+extern void bgp_gr_words_finish(void);
+
+#endif /* _FRR_BGP_GR_WORDS_H */

@@ -1277,9 +1277,9 @@ TRACEPOINT_EVENT(frr_zebra, gr_delete_stale_route_table_afi, TP_ARGS(char *, vrf
 TRACEPOINT_LOGLEVEL(frr_zebra, gr_delete_stale_route_table_afi, TRACE_INFO)
 
 TRACEPOINT_EVENT(frr_zebra, gr_evpn_stale_entries_cleanup,
-		 TP_ARGS(const char *, vrf, uint64_t, gr_cleanup_time),
+		 TP_ARGS(const char *, vrf, int64_t, stale_up_to),
 		 TP_FIELDS(ctf_string(vrf, vrf)
-				   ctf_integer(uint64_t, gr_cleanup_time, gr_cleanup_time)))
+				   ctf_integer(int64_t, stale_up_to, stale_up_to)))
 TRACEPOINT_LOGLEVEL(frr_zebra, gr_evpn_stale_entries_cleanup, TRACE_INFO)
 
 /* clang-format on */

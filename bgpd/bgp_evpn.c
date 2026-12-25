@@ -1868,11 +1868,8 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 	    && !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED)
 	    && !bgp_addpath_is_addpath_used(&bgp->tx_addpath, afi, safi)) {
 		if (bgp_zebra_has_route_changed(old_select)) {
-			/* BP is disabled when  BGP instance is being deleted or
-			 * GR is in progress.
-			 */
-			if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
-			    CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP))
+			/* an instance that ends has no queue */
+			if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 				ret = evpn_zebra_install(bgp, vpn,
 							 (const struct prefix_evpn *)
 								 bgp_dest_get_prefix(dest),
@@ -1910,8 +1907,7 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 	if (new_select && new_select->type == ZEBRA_ROUTE_BGP
 	    && (new_select->sub_type == BGP_ROUTE_IMPORTED ||
 			bgp_evpn_attr_is_sync(new_select->attr))) {
-		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
-		    CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP))
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			ret = evpn_zebra_install(bgp, vpn,
 						 (const struct prefix_evpn *)bgp_dest_get_prefix(
 							 dest),
@@ -1942,8 +1938,7 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 		    (old_select->sub_type == BGP_ROUTE_IMPORTED ||
 		     bgp_evpn_attr_is_sync(old_select->attr))) {
 			if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
-			    CHECK_FLAG(bgp->flags, BGP_FLAG_VNI_DOWN) ||
-			    CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP))
+			    CHECK_FLAG(bgp->flags, BGP_FLAG_VNI_DOWN))
 				ret = evpn_zebra_uninstall(bgp, vpn,
 							   (const struct prefix_evpn *)
 								   bgp_dest_get_prefix(dest),
@@ -9769,6 +9764,14 @@ void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete)
 	if (++sync_id == 0)
 		sync_id = 1;
 	bgp->evpn_info->zebra_sync_id = sync_id;
+	/*
+	 * zebra refuses the VTEPs of a segment while its EVPN is off, and the
+	 * connect can be before its configuration. It is on now. They go in
+	 * front of the SYNC: its echo tells zebra that it has them, and until
+	 * then it keeps a segment closed that an earlier run had closed. The
+	 * sweep behind the echo takes back those of a VNI zebra no longer has.
+	 */
+	bgp_evpn_mh_zebra_replay_es(bgp);
 	bgp_zebra_evpn_replay_sync(bgp, sync_id);
 }
 
@@ -9820,13 +9823,6 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 	}
 
 	bgp_evpn_mh_zebra_sweep_stale(bgp);
-
-	/*
-	 * zebra refuses the VTEPs of a segment while its EVPN is off, and the
-	 * connect can be before its configuration. It echoes only when it has
-	 * read that, and the VTEPs of VNIs it no longer has are gone by now.
-	 */
-	bgp_evpn_mh_zebra_replay_es(bgp);
 }
 
 void bgp_evpn_vni_zebra_sweep(struct bgp *bgp, struct evpn_bd *vpn, bool complete)

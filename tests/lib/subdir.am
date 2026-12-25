@@ -615,6 +615,14 @@ tests_lib_test_nexthop_iter_SOURCES = tests/lib/test_nexthop_iter.c tests/helper
 EXTRA_DIST += tests/lib/test_nexthop_iter.py
 
 
+check_PROGRAMS += tests/lib/test_nhg_numbers
+tests_lib_test_nhg_numbers_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_nhg_numbers_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_nhg_numbers_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_nhg_numbers_SOURCES = tests/lib/test_nhg_numbers.c tests/helpers/c/prng.c
+EXTRA_DIST += tests/lib/test_nhg_numbers.py
+
+
 check_PROGRAMS += tests/lib/test_nexthop
 tests_lib_test_nexthop_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_nexthop_CPPFLAGS = $(TESTS_CPPFLAGS)

@@ -83,17 +83,24 @@ def local_at(leaf, mac, addresses):
     ]
 
 
+def waiting(r1):
+    "The tables of r1 whose end zebra or the neighbors have not heard of."
+    return [
+        (name, table["addressFamily"])
+        for name, vrf in show(r1, "bgp vrfs")["vrfs"].items()
+        for table in vrf["gracefulRestartTables"]
+        if table.get("zebraWord", "none") != "none" or table["neighborWord"] != "none"
+    ]
+
+
 def no_wait_is_open(r1):
-    "The wait of an earlier restart is over in every instance of r1."
+    """The wait of an earlier restart is over in every instance of r1, also of one
+    that could still begin to wait: 120 s behind the start of its bgpd."""
     poll(
-        lambda: [
-            name
-            for name, vrf in show(r1, "bgp vrfs")["vrfs"].items()
-            if vrf.get("grRouteSyncPending")
-        ],
+        lambda: waiting(r1),
         [],
-        "r1: the instances that wait for the end of a restart",
-        count=DEFER + 60,
+        "r1: the tables that wait for the end of a restart",
+        count=DEFER + 120,
     )
 
 
@@ -110,6 +117,7 @@ def bgpd_waits(tgen, waits):
             False,
             "r1: whether %s says that it restarts" % address,
         )
+    assert ("default", "l2VpnEvpn") in waiting(r1), "r1: the tables that wait"
 
 
 def all_answer(tgen, addresses, leaves, limit):

@@ -157,7 +157,9 @@ def test_sync_session_end_ends_both(tgen):
     r1.vtysh_cmd("test bgp zebra session-end label-manager")
     # zebra read the end of the label manager session, and closed the other
     expect(check_log, r1, "connection closed socket", 1, at)
-    expect(check_log, r1, "client bgp has GR disabled. Cleaning up", 1, at)
+    expect(
+        check_log, r1, "client bgp has GR disabled in the EVPN VRF. Cleaning up", 1, at
+    )
     expect(lambda: None if bgp_clients(r1) == (1, 1) else bgp_clients(r1))
     expect(check_evpn_on, r1)
     expect(

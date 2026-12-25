@@ -28,6 +28,7 @@
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_network.h"
@@ -42,6 +43,7 @@
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_keepalives.h"
 #include "bgpd/bgp_io.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_trace.h"
@@ -97,12 +99,7 @@ static void bgp_holdtime_timer(struct event *event);
 static void bgp_delayopen_timer(struct event *event);
 static void bgp_graceful_deferral_timer_expire(struct event *event);
 static void bgp_gr_fib_install_timer_expire(struct event *event);
-static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
-				     struct graceful_restart_info *gr_info);
-
-/* BGP GR functions. */
-static bool bgp_gr_check_all_eors(struct bgp *bgp, afi_t afi, safi_t safi,
-				  bool *multihop_eors_pending);
+static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool multihop);
 
 /* Register peer with NHT */
 int bgp_peer_connection_reg_with_nht(struct peer_connection *connection)
@@ -297,7 +294,7 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	peer->remote_id = from_peer->remote_id;
 	peer->max_packet_size = from_peer->max_packet_size;
 
-	BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
+	bgp_instance_gr_tell_zebra(bgp);
 
 	if (bgp_peer_gr_mode_get(peer) == PEER_DISABLE) {
 
@@ -1015,45 +1012,10 @@ void bgp_gr_info_timers_cancel(struct graceful_restart_info *gr_info)
 	bgp_gr_timer_cancel(&gr_info->t_route_select);
 }
 
-/*
- * Start the tier-2 selection deferral timer thread for the specified AFI, SAFI,
- * mark peers from whom we need an EOR
- */
+/* The wait for the End-of-RIBs of the multihop neighbors, bounded by a timer. */
 void bgp_start_tier2_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	struct graceful_restart_info *gr_info = &(bgp->gr_info[afi][safi]);
-
-	/*
-	 * A tier that has ended does not open again in this wait, however often
-	 * the End-of-RIBs are looked at: a multihop peer that stays away would
-	 * hold the table back for as long as it is away.
-	 */
-	if (gr_info->select_defer_over_tier2 || gr_info->route_sync_tier2)
-		return;
-
-	/*
-	 * tier-2 deferral timer is already running
-	 */
-	if (event_is_scheduled(gr_info->t_select_deferral_tier2)) {
-		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%s: tier-2 path-select deferral timer for %s, duration %d is running",
-				   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
-				   bgp->select_defer_time);
-		return;
-	}
-
-	if (!bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral_tier2))
-		return;
-
-	gr_info->select_defer_tier2_required = true;
-
-	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-		zlog_debug("%s: Started tier-2 path-select deferral timer for %s, duration %ds",
-			   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
-			   bgp->select_defer_time);
-
-	frrtrace(5, frr_bgp, gr_deferral_timer_start, bgp->name_pretty, afi, safi,
-		 bgp->select_defer_time, 2);
+	(void)bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_SECOND_TIER, true);
 }
 
 /* Selection deferral timer processing function */
@@ -1081,6 +1043,7 @@ static void bgp_graceful_deferral_timer_expire(struct event *event)
 		bgp->gr_info[afi][safi].select_defer_over_tier2 = true;
 	else
 		bgp->gr_info[afi][safi].select_defer_over = true;
+	bgp_gr_awaited_give_up(bgp, afi, safi, tier2_gr);
 
 	/* Best path selection */
 	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
@@ -1586,293 +1549,172 @@ static void bgp_update_delay_process_status_change(struct peer *peer)
 	}
 }
 
-static bool bgp_gr_check_all_eors(struct bgp *bgp, afi_t afi, safi_t safi,
-				  bool *multihop_eors_pending)
+/*
+ * Whether the wait of a table of the instance of peer is for peer. This is the
+ * one place that says it, of facts alone: the neighbor is configured and not
+ * shut, has the family and graceful restart, and its End-of-RIB is still to
+ * come. A neighbor without a session is waited for like one that sends its
+ * routes, until the timer of its tier gives it up.
+ */
+static bool bgp_gr_peer_awaited(const struct peer *peer, afi_t afi, safi_t safi)
 {
-	struct listnode *node, *nnode;
-	struct peer *peer = NULL;
-	bool eor_rcvd_from_all_mh_peers = true;
-
-	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-		zlog_debug("%s: Checking all peers for EOR receipt for %s", bgp->name_pretty,
-			   get_afi_safi_str(afi, safi, false));
-
-	frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 1);
-
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("....examining peer %s status %s flags 0x%" PRIx64
-				   " af_sflags 0x%x",
-				   peer->host,
-				   lookup_msg(bgp_status_msg, peer->connection->status, NULL),
-				   peer->flags, peer->af_sflags[afi][safi]);
-		if (!peer_is_config_node(peer) || CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) ||
-		    !CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
-			continue;
-
-		if (!CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR))
-			continue;
-
-		if (!CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_EOR_RECEIVED)) {
-			/*
-			 * Skip peers that do not have this AFI/SAFI
-			 * configured/activated; they cannot have negotiated
-			 * the AF nor send an EOR for it, so waiting for one
-			 * would block GR fast-cancel indefinitely.
-			 */
-			if (!peer->afc[afi][safi]) {
-				if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-					zlog_debug(".... Ignoring EOR from %s. %s is not configured",
-						   peer->host, get_afi_safi_str(afi, safi, false));
-				continue;
-			}
-
-			if (!bgp->gr_multihop_peer_exists) {
-				/*
-				 * This instance doesn't have a mix of directly
-				 * connected and multihop peers. So we don't
-				 * need to do 2 level deferred bestpath
-				 * calculation.
-				 */
-				if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-					zlog_debug(".... EOR still awaited from this peer for %s",
-						   get_afi_safi_str(afi, safi, false));
-				frrtrace(5, frr_bgp, gr_eor_peer, bgp->name_pretty, afi, safi,
-					 peer->host, 1);
-
-				return false;
-			}
-
-			/*
-			 * This afi-safi(v4-uni or v6-unicast) has a mix
-			 * of directly connected and multihop peers.
-			 * Since multihop peers could depend on prefixes
-			 * learnt from directly connected peers to form
-			 * the BGP session, BGP needs to do 2 level
-			 * deferred bestpath selection.
-			 *
-			 * 1st level of deferred bestpath selection will
-			 * be done when EORs are received from all the
-			 * directly connected peers, or when the
-			 * select-deferral-timer expires. If the timer
-			 * expired, it means that some of the directly
-			 * connected peers didn't come up at all. So on
-			 * timer expiry, BGP will check to see if
-			 * there's a mix of directly-connected and
-			 * multihop peers for that afi-safi. if yes,
-			 * then BGP will start the tier2-select-deferral
-			 * timer and wait for all the multihop peers to
-			 * come up, send EORs and then do 2nd deferred
-			 * bestpath selection.
-			 *
-			 * After EORs are rcvd from all the directly
-			 * connected peers, BGP will check if there are
-			 * any multihop peers from whom we are yet to
-			 * rcv EORs. If yes, BGP will start
-			 * tier2-select-deferral timer and wait for all
-			 * the multihop peers to come up and send EORs.
-			 *
-			 * If before tier2-select-deferral timer expiry,
-			 * if all multihop peers send EOR then BGP will
-			 * cancel the tier2 timer and do 2nd deferred
-			 * bestpath selection.
-			 *
-			 * Here, even if the peerB has
-			 * disable-connected-check configured, it will
-			 * be treated as directly connected peer. This
-			 * is because, peerB's session coming up
-			 * wouldn't depend on some other BGP session
-			 * coming up and learning prefixes.
-			 */
-			if (PEER_IS_MULTIHOP(peer)) {
-				/*
-				 * If we have not received EOR from a
-				 * multihop peer, start the tier2
-				 * select-deferral-timer only if EORs
-				 * are rcvd from all the directly
-				 * connected peers
-				 */
-				eor_rcvd_from_all_mh_peers = false;
-				if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-					zlog_debug(".... EOR still awaited from this multihop peer for %s",
-						   get_afi_safi_str(afi, safi, false));
-				frrtrace(5, frr_bgp, gr_eor_peer, bgp->name_pretty, afi, safi,
-					 peer->host, 3);
-			} else {
-				/*
-				 * If EOR from directly connected peer
-				 * is not rcvd even after tier1 timer
-				 * expiry, then we are going to ignore
-				 * this peer since this peer may not
-				 * come up at all.
-				 */
-				if (bgp->gr_info[afi][safi].select_defer_over) {
-					if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-						zlog_debug(".... Ignoring directly connected peer %s. Tier1 GR timer has expired already for %s",
-							   peer->host,
-							   get_afi_safi_str(afi, safi, false));
-					frrtrace(5, frr_bgp, gr_eor_peer, bgp->name_pretty, afi,
-						 safi, peer->host, 2);
-					continue;
-				}
-				/*
-				 * If this is a directly connected peer
-				 * and if we haven't received EOR from
-				 * this peer yet, then we will wait to
-				 * do the 1st round of deferred
-				 * bestpath.
-				 */
-				if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-					zlog_debug(".... EOR still awaited from this directly connected peer for %s",
-						   get_afi_safi_str(afi, safi, false));
-				frrtrace(5, frr_bgp, gr_eor_peer, bgp->name_pretty, afi, safi,
-					 peer->host, 5);
-
-				return false;
-			}
-		}
-	}
-
-	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-		zlog_debug(".... EOR received from all directly connected peers for %s",
-			   get_afi_safi_str(afi, safi, false));
-	frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 2);
-
-	/*
-	 * EOR is rcvd from all the directly connected peers at this point.
-	 *
-	 * If EOR is not rcvd from all of the multihop(MH) peers
-	 * for this AFI-SAFI then start the tier2-select-deferral-timer
-	 * and wait for all MH peers to comeup.
-	 *
-	 * Note that tier2 GR select deferral timer is started only
-	 * after EOR is rcvd from all the directly connected peers.
-	 *
-	 * If EORs is not rcvd from all the directly connected peers
-	 * then select deferral timer will expire. So when select deferral timer
-	 * expires, we will check if there are any multihop peers from whom
-	 * we have not rcvd EOR yet. If we find any and if the tier2 timer has
-	 * not been started yet, then we will start the timer there.
-	 */
-	if (!eor_rcvd_from_all_mh_peers) {
-		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug(".... EOR NOT received from all multihop peers for %s",
-				   get_afi_safi_str(afi, safi, false));
-		frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 3);
-
-		bgp_start_tier2_deferral_timer(bgp, afi, safi);
-		*multihop_eors_pending = true;
-	} else {
-		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug(".... EOR received from all expected peers for %s",
-				   get_afi_safi_str(afi, safi, false));
-		frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 4);
-	}
-
-	return true;
+	return peer_is_config_node(peer) && !CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) &&
+	       !CHECK_FLAG(peer->bgp->flags, BGP_FLAG_SHUTDOWN) &&
+	       CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART) && peer->afc[afi][safi] &&
+	       CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
 }
 
+/*
+ * For whom a table still waits. The session of a multihop neighbor can depend
+ * on routes of the others, so it has a tier of its own behind theirs. One with
+ * disable-connected-check counts as directly connected: its session depends on
+ * no route.
+ */
+struct bgp_gr_awaited bgp_gr_awaited(const struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	struct bgp_gr_awaited awaited = {};
+	const struct listnode *node;
+	struct peer *peer;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		bool multihop;
+
+		if (!bgp_gr_peer_awaited(peer, afi, safi))
+			continue;
+		multihop = PEER_IS_MULTIHOP(peer);
+		if (multihop)
+			awaited.multihop = true;
+		else
+			awaited.direct = true;
+
+		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+			zlog_debug(".... EOR still awaited from %s peer %s for %s",
+				   multihop ? "multihop" : "directly connected", peer->host,
+				   get_afi_safi_str(afi, safi, false));
+		frrtrace(5, frr_bgp, gr_eor_peer, bgp->name_pretty, afi, safi, peer->host,
+			 multihop ? 3 : 5);
+	}
+
+	return awaited;
+}
+
+/*
+ * The timer of a tier has expired: the neighbors it stood for are given up. One
+ * whose session comes up later is waited for again, if the table still waits.
+ */
+static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool multihop)
+{
+	struct listnode *node;
+	struct peer *peer;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		if (bgp_gr_peer_awaited(peer, afi, safi) && (multihop || !PEER_IS_MULTIHOP(peer)))
+			UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
+}
+
+/*
+ * What a table waits for may have changed: End-of-RIB, a session, a commit, the
+ * end of a load. The wait ends, or its first tier does, as soon as the
+ * neighbors that are left say so. A table without a wait ends here as well,
+ * while one can still open.
+ */
 void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	struct graceful_restart_info *gr_info;
-	bool multihop_eors_pending = false;
+	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+	const bool first_over = gr_info->select_defer_over;
+	struct bgp_gr_awaited awaited;
 
-	/*
-	 * This function returns true if EORs are rcvd from all the
-	 * directly connected peers for this AFI-SAFI in this BGP
-	 * instance.
-	 *  OR
-	 * If none of the directly connected peers have negotiated
-	 * this AFI-SAFI.
-	 *
-	 * This function returns false if EORs are not rcvd for this AFI-SAFI
-	 * from all the directly connected peers.
-	 */
-	if (bgp_gr_check_all_eors(bgp, afi, safi, &multihop_eors_pending)) {
-		gr_info = &(bgp->gr_info[afi][safi]);
-		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%s: GR check path select for %s, gr_deferred=%u",
-				   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
-				   bgp->gr_info[afi][safi].gr_deferred);
-		/* no directly connected neighbor is waited for any more */
+	/* the wait has ended already */
+	if (first_over && !BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi))
+		return;
+
+	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+		zlog_debug("%s: Checking all peers for EOR receipt for %s, gr_deferred=%u",
+			   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
+			   gr_info->gr_deferred);
+	frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 1);
+
+	awaited = bgp_gr_awaited(bgp, afi, safi);
+	switch (bgp_gr_wait_end(first_over, &awaited)) {
+	case BGP_GR_WAIT_GOES_ON:
+		return;
+	case BGP_GR_FIRST_TIER_ENDS:
+		frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 3);
 		bgp_gr_timer_cancel(&gr_info->t_select_deferral);
-
-		/*
-		 * If there are no pending EORs from multihop peers
-		 * then cancel the timer.
-		 */
-		if (!multihop_eors_pending) {
-			bgp_gr_timer_cancel(&gr_info->t_select_deferral_tier2);
-
-			gr_info->select_defer_over_tier2 = true;
-			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-				zlog_debug("%s: No multihop EORs pending for %s, #routes %d -- EORs recvd",
-					   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
-					   gr_info->gr_deferred);
-
-			frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 5);
-		} else {
-			/*
-			 * For afi-safi like l2VPN EVPN, we are here because
-			 * EORs were rcvd from all directly connected peers and
-			 * BGP is waiting to rcv EORs from all multihop peers.
-			 * Wait for all directly connected and multihop peers to
-			 * send EORs before doing deferred bestpath selection.
-			 */
-			if (afi == AFI_L2VPN) {
-				gr_info->select_defer_over = true;
-				return;
-			}
-
-			/*
-			 * For IPv4/IPv6 unicast, we are here either because
-			 * EORs are rcvd for all directly connected peers or
-			 * none of the directly connected peers have this
-			 * AFI-SAFI negotiated.
-			 *
-			 * Return if we have already done 1st round of deferred
-			 * bestpath selection (Either because tier1
-			 * select-deferral-timeout or EORs were rcvd from all
-			 * the directly connected peers)
-			 * and if we are still waiting on all multihop bgp peers
-			 * to come up.
-			 */
-			if (gr_info->select_defer_over)
-				return;
+		bgp_start_tier2_deferral_timer(bgp, afi, safi);
+		/* its routes are selected behind the End-of-RIBs of all */
+		if (afi == AFI_L2VPN) {
+			gr_info->select_defer_over = true;
+			return;
 		}
-
-		gr_info->select_defer_over = true;
-		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-			zlog_debug("%s: Starting deferred path selection for %s, #routes %d -- EORs recvd",
-				   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
-				   gr_info->gr_deferred);
-
-		frrtrace(4, frr_bgp, gr_start_deferred_path_selection, bgp->name_pretty, afi, safi,
-			 gr_info->gr_deferred);
-
-		bgp_do_deferred_path_selection(bgp, afi, safi);
+		break;
+	case BGP_GR_WAIT_ENDS:
+		frrtrace(4, frr_bgp, gr_eors, bgp->name_pretty, afi, safi, 4);
+		bgp_gr_timer_cancel(&gr_info->t_select_deferral);
+		bgp_gr_timer_cancel(&gr_info->t_select_deferral_tier2);
+		gr_info->select_defer_over_tier2 = true;
+		break;
 	}
+
+	gr_info->select_defer_over = true;
+	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+		zlog_debug("%s: Starting deferred path selection for %s, #routes %d -- EORs recvd",
+			   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
+			   gr_info->gr_deferred);
+
+	frrtrace(4, frr_bgp, gr_start_deferred_path_selection, bgp->name_pretty, afi, safi,
+		 gr_info->gr_deferred);
+
+	bgp_do_deferred_path_selection(bgp, afi, safi);
 }
 
-static void bgp_gr_mark_for_deferred_selection(struct bgp *bgp)
+/* Every table of bgp whose wait is open looks for whom it still waits. */
+void bgp_gr_waits_ask(struct bgp *bgp)
 {
-	struct listnode *node, *nnode;
-	struct peer *peer;
 	afi_t afi;
 	safi_t safi;
 
-	/*
-	 * Mark all peers in the instance for EOR wait for the
-	 * AFI/SAFI supported for GR.
-	 */
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-		FOREACH_AFI_SAFI_NSF (afi, safi) {
-			if (bgp_gr_supported_for_afi_safi(afi, safi))
-				SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
-			else
-				UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
-		}
-	}
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi))
+			bgp_gr_check_path_select(bgp, afi, safi);
+}
+
+/* peer sent End-of-RIB: its table can have waited for that. */
+void bgp_gr_end_of_rib_received(struct peer *peer, afi_t afi, safi_t safi)
+{
+	struct bgp *bgp = peer->bgp;
+
+	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
+	if (!bgp_gr_supported_for_afi_safi(afi, safi))
+		return;
+	/* a table without a wait has none to end outside of a restart */
+	if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi) ||
+	    event_is_scheduled(bgp->t_startup) || bgp_in_graceful_restart())
+		bgp_gr_check_path_select(bgp, afi, safi);
+}
+
+/*
+ * Nothing of a neighbor has come in this life of bgpd: its End-of-RIB of every
+ * family is still to come. While no table waits nobody looks at it.
+ */
+void bgp_gr_peer_expect(struct peer *peer)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI_NSF (afi, safi)
+		if (bgp_gr_supported_for_afi_safi(afi, safi))
+			SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
+}
+
+/* The session of peer brings no End-of-RIB that a restart waits for. */
+static void bgp_gr_peer_expect_nothing(struct peer *peer)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI_NSF (afi, safi)
+		UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
 }
 
 /*
@@ -1915,30 +1757,6 @@ static void bgp_gr_evaluate_mix_peer_type(struct bgp *bgp)
 }
 
 /*
- * Start the selection deferral timer thread for the specified AFI, SAFI,
- * mark peers from whom we need an EOR and inform zebra
- */
-static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
-				     struct graceful_restart_info *gr_info)
-{
-	/* no wait opens in an instance that ends, it would have no timer */
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
-		return;
-
-	/* also one that ended while no neighbor with the family was up */
-	bgp_gr_table_open(bgp, afi, safi);
-	(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_select_deferral);
-
-	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-		zlog_debug("%s: Started path-select deferral timer for %s, duration %ds",
-			   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
-			   bgp->select_defer_time);
-
-	frrtrace(5, frr_bgp, gr_deferral_timer_start, bgp->name_pretty, afi, safi,
-		 bgp->select_defer_time, 1);
-}
-
-/*
  * A load of the configuration has ended: the tables that wait for End-of-RIB
  * begin to. A first tier that has ended stays so: its End-of-RIBs came before
  * the load's end, or in an earlier wait, and no neighbor sends another one
@@ -1946,15 +1764,11 @@ static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
  */
 void bgp_gr_start_all_deferral_timers(struct bgp *bgp)
 {
-	struct graceful_restart_info *gr_info;
 	afi_t afi;
 	safi_t safi;
 
-	FOREACH_AFI_SAFI_GR (afi, safi) {
-		gr_info = &(bgp->gr_info[afi][safi]);
-		if (!gr_info->select_defer_over && !event_is_scheduled(gr_info->t_select_deferral))
-			bgp_start_deferral_timer(bgp, afi, safi, gr_info);
-	}
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		(void)bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_LOAD, true);
 }
 
 static void bgp_gr_process_peer_up_ignore(struct bgp *bgp, struct peer *peer)
@@ -1968,18 +1782,15 @@ static void bgp_gr_process_peer_up_ignore(struct bgp *bgp, struct peer *peer)
 	 * might also be the last peer we were waiting for, so check if
 	 * we can move forward with path-selection.
 	 */
-	FOREACH_AFI_SAFI_NSF (afi, safi) {
-		UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
-		if (bgp_gr_supported_for_afi_safi(afi, safi))
-			bgp_gr_check_path_select(bgp, afi, safi);
-	}
+	bgp_gr_peer_expect_nothing(peer);
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		bgp_gr_check_path_select(bgp, afi, safi);
 }
 
 static void bgp_gr_process_peer_up_include(struct bgp *bgp, struct peer *peer)
 {
 	afi_t afi;
 	safi_t safi;
-	struct graceful_restart_info *gr_info;
 
 	/*
 	 * If peer has not restarted and is potentially a valid Helper,
@@ -1988,45 +1799,34 @@ static void bgp_gr_process_peer_up_include(struct bgp *bgp, struct peer *peer)
 	 * deferral, if not yet done. OTOH, for non-negotiated AFI/SAFI,
 	 * we need to check if path-selection can proceed.
 	 */
-	FOREACH_AFI_SAFI_NSF (afi, safi) {
-		if (!peer->afc_nego[afi][safi]) {
-			UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
-			if (bgp_gr_supported_for_afi_safi(afi, safi))
-				bgp_gr_check_path_select(bgp, afi, safi);
-		} else if (!bgp_gr_supported_for_afi_safi(afi, safi)) {
-			UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
-		} else {
+	FOREACH_AFI_SAFI_GR (afi, safi) {
+		if (peer->afc_nego[afi][safi]) {
 			SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
-			gr_info = &(bgp->gr_info[afi][safi]);
 			/*
 			 * A family that ended its wait before it opened one
 			 * (no peer that negotiated it was up) opens it now.
 			 */
-			if (!event_is_scheduled(gr_info->t_select_deferral) &&
-			    (!gr_info->select_defer_over || !gr_info->af_enabled))
-				bgp_start_deferral_timer(bgp, afi, safi, gr_info);
+			(void)bgp_gr_wait_open(bgp, afi, safi, BGP_GR_OPENER_NEIGHBOR, true);
+		} else {
+			UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
 		}
+		/* a session can also make a multihop neighbor a direct one */
+		bgp_gr_check_path_select(bgp, afi, safi);
 	}
 }
 
 static void bgp_gr_process_peer_status_change(struct peer *peer)
 {
 	struct bgp *bgp;
-	afi_t afi;
-	safi_t safi;
 
 	bgp = peer->bgp;
 
 	if (peer_established(peer->connection)) {
 		/*
-		 * If we haven't yet evaluated for path selection deferral,
-		 * do it now.
-		 *
 		 * If we haven't yet evaluated the presence of both directly
 		 * connected and multihop peers, do it now.
 		 */
 		if (!bgp->gr_select_defer_evaluated) {
-			bgp_gr_mark_for_deferred_selection(bgp);
 			bgp_gr_evaluate_mix_peer_type(bgp);
 			bgp->gr_select_defer_evaluated = true;
 		}
@@ -2053,15 +1853,12 @@ static void bgp_gr_process_peer_status_change(struct peer *peer)
 		} else {
 			bgp_gr_process_peer_up_include(bgp, peer);
 		}
-	} else if (peer->connection->ostatus == Established) {
-		/*
-		 * If a peer (Helper) went down after establishing the
-		 * session, we will not wait for a EOR from it.
-		 * Note: This is not spelt out well in the RFC.
-		 */
-		FOREACH_AFI_SAFI_NSF (afi, safi)
-			UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
 	}
+	/*
+	 * A peer that went down before its EOR is waited for like one that has
+	 * not come up yet: it can come back, and until then its routes are not
+	 * to be taken from zebra.
+	 */
 }
 
 /*
@@ -2185,6 +1982,11 @@ void bgp_fsm_change_status(struct peer_connection *connection,
 		else
 			bgp->maxmed_onstartup_over = 1;
 	}
+
+	/* outside of a restart no session is one that a table waits for */
+	if (status == Established && !event_is_scheduled(bgp->t_startup) &&
+	    !bgp_in_graceful_restart())
+		bgp_gr_peer_expect_nothing(peer);
 
 	/* Check for GR restarter or update-delay. */
 	if (bgp_gr_select_deferral_applicable(bgp))
@@ -2862,7 +2664,7 @@ bgp_reconnect(struct peer_connection *connection)
 		return ret;
 
 	/* Send graceful restart capability */
-	BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
+	bgp_instance_gr_tell_zebra(bgp);
 
 	return bgp_start(connection);
 }

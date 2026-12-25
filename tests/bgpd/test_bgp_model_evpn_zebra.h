@@ -7,7 +7,8 @@
  * The stand-ins of the unit program of a model bridge domain's binding
  * (test_bgp_model_evpn_zebra.c), linked in place of bgpd's connection to
  * zebra (--wrap, tests/bgpd/subdir.am): whether zebra is connected is a
- * flag of the program, the requests of replays are recorded.
+ * flag of the program, the requests of replays, the SYNCs and the peers of
+ * the segments are recorded.
  */
 
 #ifndef _FRR_TEST_BGP_MODEL_EVPN_ZEBRA_H
@@ -15,8 +16,12 @@
 
 #include "vxlan.h"
 
+struct bgp;
+
 extern bool __wrap_bgp_zebra_evpn_connected(void);
 extern void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
 						 uint32_t id);
+extern void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp);
+extern void __wrap_bgp_zebra_evpn_replay_sync(struct bgp *bgp, uint32_t id);
 
 #endif /* _FRR_TEST_BGP_MODEL_EVPN_ZEBRA_H */

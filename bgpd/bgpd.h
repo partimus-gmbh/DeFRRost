@@ -18,6 +18,7 @@
 #include "srv6.h"
 #include "iana_afi.h"
 #include "asn.h"
+#include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_zebra_slot.h"
 
 PREDECL_LIST(zebra_announce);
@@ -26,7 +27,10 @@ PREDECL_LIST(bgp_emptied_rd_tables);
 PREDECL_HASH(bgp_upa_prefix_hash);
 
 enum bgp_bp_install_type {
+	/* ptr: the destination */
 	BGP_BP_INSTALL_ROUTE,
+	/* ptr: struct bgp_gr_item, the word of a table behind its routes */
+	BGP_BP_INSTALL_GR_WORD,
 };
 
 struct bgp_bp_install_node {
@@ -182,6 +186,9 @@ struct bgp_master {
 
 	uint64_t updgrp_idspace;
 	uint64_t subgrp_idspace;
+
+	/* a look at what a graceful restart still has to say (bgp_gr_words.h) */
+	struct event *t_gr_words;
 
 	/* timer to dampen route map changes */
 	struct event *t_rmap_update; /* Handle route map updates */
@@ -428,39 +435,13 @@ enum bgp_instance_type {
 };
 
 /*
- * If BGP has started gracefully and if this VRF has
- * multihop peer and tier1 processing is done already,
- * then check if tier2 timer
- * was started but tier2 GR processing is still pending.
- */
-#define BGP_MULTIHOP_GR_PENDING(bgp, afi, safi)                                                   \
-	((CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART) && bgp->gr_multihop_peer_exists &&      \
-	  bgp->gr_info[afi][safi].select_defer_over &&                                            \
-	  bgp->gr_info[afi][safi].select_defer_tier2_required &&                                  \
-	  !bgp->gr_info[afi][safi].select_defer_over_tier2))
-
-/*
- * If this VRF has a bgp multihop peer, then
- * 1. If tier2 processing is not required, then check if tier1
- *    processing is complete
- *           OR
- * 2. If tier2 processing is required, then check if tier2
- *    processing is complete
- */
-#define BGP_GR_MULTIHOP_SELECT_DEFER_DONE(bgp, afi, safi)                                         \
-	((bgp->gr_multihop_peer_exists &&                                                         \
-	  ((!bgp->gr_info[afi][safi].select_defer_tier2_required &&                               \
-	    bgp->gr_info[afi][safi].select_defer_over) ||                                         \
-	   (bgp->gr_info[afi][safi].select_defer_tier2_required &&                                \
-	    bgp->gr_info[afi][safi].select_defer_over_tier2))))
-
-/*
- * Check if tier1 and tier2 processing (if required)
- * is complete
+ * Whether a table waits for no neighbor any more: its first tier is over, and
+ * the second one if it was opened.
  */
 #define BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi)                                                  \
-	((!bgp->gr_multihop_peer_exists && bgp->gr_info[afi][safi].select_defer_over) ||          \
-	 BGP_GR_MULTIHOP_SELECT_DEFER_DONE(bgp, afi, safi))
+	((bgp)->gr_info[afi][safi].select_defer_over &&                                           \
+	 (!(bgp)->gr_info[afi][safi].select_defer_tier2_required ||                               \
+	  (bgp)->gr_info[afi][safi].select_defer_over_tier2))
 
 /*
  * Send eor if:
@@ -470,7 +451,8 @@ enum bgp_instance_type {
  * 2. GR is enabled and complete
  */
 #define BGP_SEND_EOR(bgp, afi, safi)                                                              \
-	(!CHECK_FLAG(bgp->flags, BGP_FLAG_GR_DISABLE_EOR) && !bgp_in_graceful_restart())
+	(!CHECK_FLAG(bgp->flags, BGP_FLAG_GR_DISABLE_EOR) && !bgp_in_graceful_restart() &&        \
+	 bgp_gr_end_of_rib_may_go(bgp, afi, safi))
 
 /*
  * Checks is tier1 or tier2 GR select deferral timer is
@@ -510,12 +492,19 @@ struct graceful_restart_info {
 	/* Route update completed */
 	bool route_sync;
 	bool select_defer_over;
-	uint8_t flags;
-/* Flag to skip backpressure logic for GR */
-#define BGP_GR_SKIP_BP (1 << 0)
 	bool select_defer_tier2_required;
 	bool select_defer_over_tier2;
 	bool route_sync_tier2;
+	/* what zebra still has to hear of the table (bgp_gr_words.h) */
+	struct bgp_gr_word zebra_word;
+	/* and where it is on its way, NULL: in no queue */
+	struct bgp_gr_item *zebra_item;
+	/* the same for End-of-RIB to the neighbors, also of the VPN families */
+	struct bgp_gr_word neighbor_word;
+	struct bgp_gr_item *neighbor_item;
+	/* the mark behind the last selection, and that it had its turn */
+	struct bgp_gr_item *own_item;
+	bool own_served;
 };
 
 enum global_mode {
@@ -909,6 +898,8 @@ struct bgp {
 	enum global_mode GLOBAL_GR_FSM[BGP_GLOBAL_GR_MODE]
 				      [BGP_GLOBAL_GR_EVENT_CMD];
 	enum global_mode global_gr_present_state;
+	/* the configuration gives the instance a mode of its own, whatever it is */
+	bool gr_mode_written;
 
 	/* This variable stores the current Graceful Restart state of Zebra
 	 * - ZEBRA_GR_ENABLE / ZEBRA_GR_DISABLE
@@ -2298,7 +2289,13 @@ struct peer {
  * (bgp_maximum_prefix_defer_end()), which check once.
  */
 #define PEER_STATUS_PREFIX_DEFERRED (1U << 13)
-#define PEER_STATUS_GR_WAIT_EOR	    (1U << 14) /* wait for EOR */
+/*
+ * The End-of-RIB that a restart of bgpd waits for is still to come. Set from the
+ * creation of the neighbor on (bgp_gr_peer_expect()) and by a session that can
+ * bring it, bgp_stop() keeps it. It goes with the End-of-RIB, with a session
+ * that brings none and with the timer that gives the neighbor up.
+ */
+#define PEER_STATUS_GR_WAIT_EOR (1U << 14)
 /* Paths-Limit tuple received in the current CAPABILITY message */
 #define PEER_STATUS_PATHS_LIMIT_MSG_RCV (1U << 15)
 	/* Configured timer values. */
@@ -3494,7 +3491,6 @@ extern void bgp_shutdown_disable(struct bgp *bgp);
 
 extern void bgp_close(void);
 extern void bgp_free(struct bgp *bgp);
-void bgp_gr_apply_running_config(void);
 extern void bgp_gr_start_peers(void);
 
 /* BGP GR */
@@ -3507,26 +3503,6 @@ int bgp_enqueue_conn_err(struct bgp *bgp, struct peer_connection *connection,
 struct peer_connection *bgp_dequeue_conn_err(struct bgp *bgp, bool *more_p);
 void bgp_conn_err_reschedule(struct bgp *bgp);
 static inline bool bgp_gr_supported_for_afi_safi(afi_t afi, safi_t safi);
-
-#define BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(_bgp, _peer_list)    \
-	do {                                                                   \
-		struct peer *peer_loop;                                        \
-		bool gr_router_detected = false;                               \
-		struct listnode *node = {0};                                   \
-		for (ALL_LIST_ELEMENTS_RO(_peer_list, node, peer_loop)) {      \
-			if (CHECK_FLAG(peer_loop->flags,                       \
-				       PEER_FLAG_GRACEFUL_RESTART))            \
-				gr_router_detected = true;                     \
-		}                                                              \
-		if (gr_router_detected                                         \
-		    && _bgp->present_zebra_gr_state == ZEBRA_GR_DISABLE) {     \
-			bgp_zebra_send_capabilities(_bgp, false);              \
-		} else if (!gr_router_detected                                 \
-			   && _bgp->present_zebra_gr_state                     \
-				      == ZEBRA_GR_ENABLE) {                    \
-			bgp_zebra_send_capabilities(_bgp, true);               \
-		}                                                              \
-	} while (0)
 
 static inline struct bgp *bgp_lock(struct bgp *bgp)
 {
@@ -3939,30 +3915,6 @@ static inline bool bgp_is_graceful_restart_complete(void)
 	 */
 	return (CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART) &&
 		CHECK_FLAG(bm->flags, BM_FLAG_GR_COMPLETE));
-}
-
-static inline void bgp_update_gr_completion(void)
-{
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-
-	/*
-	 * Check and mark GR complete. This is done when deferred
-	 * path selection has been completed for all instances and
-	 * route-advertisement/EOR and route-sync with zebra has
-	 * been invoked.
-	 */
-	if (!CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART) ||
-	    CHECK_FLAG(bm->flags, BM_FLAG_GR_COMPLETE))
-		return;
-
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		if (bgp->gr_route_sync_pending)
-			return;
-	}
-
-	SET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
-	bm->gr_completion_time = monotime(NULL);
 }
 
 static inline bool bgp_gr_is_forwarding_preserved(struct bgp *bgp)
