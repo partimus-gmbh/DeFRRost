@@ -1219,6 +1219,7 @@ static bool keys_right(void)
 static void every_key(void)
 {
 	struct zsvc_vpls *bd = XCALLOC(MTYPE_TMP, KEYS * sizeof(*bd));
+	const size_t keys = zsvc_vni_macs_count(&zsvc_vni_macs);
 	bool right = true;
 	int asked = 0;
 
@@ -1256,6 +1257,7 @@ static void every_key(void)
 	say("the first delivery of a MAC answers, wherever they go", right && asked == 8748);
 	say("without a delivery nobody answers",
 	    zsvc_vni_mac_delivery(1, &addr) == ZSVC_MAC_NOT_DELIVERED);
+	say("and no element is kept for its key", zsvc_vni_macs_count(&zsvc_vni_macs) == keys);
 	for (int i = 0; i < KEYS; i++)
 		darr_free(bd[i].domains);
 	XFREE(MTYPE_TMP, bd);

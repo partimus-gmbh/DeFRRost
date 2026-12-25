@@ -328,6 +328,7 @@ TestZebraServicesEntry.okfail(
 )
 TestZebraServicesEntry.okfail("the first delivery of a MAC answers, wherever they go")
 TestZebraServicesEntry.okfail("without a delivery nobody answers")
+TestZebraServicesEntry.okfail("and no element is kept for its key")
 TestZebraServicesEntry.okfail("two sets with one MAC on one SVI")
 TestZebraServicesEntry.okfail("the bridge begins to filter by VLAN")
 TestZebraServicesEntry.okfail("the bridge began to filter while zebra was away")
