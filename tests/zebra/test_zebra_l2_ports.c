@@ -2,7 +2,8 @@
 /*
  * Which devices zebra asks when an event is about one bridge: the VXLAN
  * devices that are ports of that bridge, whatever became of the ports and
- * the bridges before, and as many with two hundred bridges as with one.
+ * the bridges before, and as many with two hundred bridges as with one. And
+ * which broadcast domains a port is in: those of its VLANs in its bridge.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -20,6 +21,7 @@
 #include "zebra/interface.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_mpls.h"
@@ -229,6 +231,145 @@ static void every_sequence(void)
 			if_delete(&bridges[i]);
 }
 
+#define VLAN 10
+#define VNI  1000
+
+/* a bond with the VLAN, or without it, and a VXLAN device that maps it to VNI */
+static struct interface *bond, *vxlan;
+static bool bond_has_vlan;
+
+enum member_event {
+	BOND_TO_A,
+	BOND_TO_B,
+	BOND_OUT,
+	BOND_VLAN,
+	VXLAN_TO_A,
+	VXLAN_TO_B,
+	VXLAN_OUT,
+	BRIDGE_A,
+	BRIDGE_B,
+	MEMBER_EVENTS
+};
+
+/* The kernel takes a port out of the one bridge before it puts it into another */
+static void port_to(struct interface *ifp, ifindex_t bridge)
+{
+	zebra_l2if_update_bridge_slave(ifp, IFINDEX_INTERNAL, ZEBRA_BRIDGE_NO_ACTION);
+	if (bridge != IFINDEX_INTERNAL)
+		zebra_l2if_update_bridge_slave(ifp, bridge, ZEBRA_BRIDGE_NO_ACTION);
+}
+
+/* The VLANs go first, and are told behind the bridge */
+static void vxlan_to(ifindex_t bridge)
+{
+	zebra_l2_vxlanif_update_access_vlan(vxlan, 0);
+	port_to(vxlan, bridge);
+	if (bridge != IFINDEX_INTERNAL)
+		zebra_l2_vxlanif_update_access_vlan(vxlan, VLAN);
+}
+
+static void bond_vlan_told(bool has)
+{
+	struct zebra_if *zif = bond->info;
+	bitfield_t old = bf_copy(zif->vlan_bitmap);
+
+	bond_has_vlan = has;
+	if (has)
+		zebra_vlan_bitmap_compute(bond, VLAN, VLAN);
+	else
+		bf_release_index(zif->vlan_bitmap, VLAN);
+	zebra_vlan_mbr_re_eval(bond, old);
+	bf_free(old);
+}
+
+static void member_event(enum member_event ev)
+{
+	switch (ev) {
+	case BOND_TO_A:
+	case BOND_TO_B:
+		port_to(bond, 10 + ev - BOND_TO_A);
+		break;
+	case BOND_OUT:
+		port_to(bond, IFINDEX_INTERNAL);
+		break;
+	case BOND_VLAN:
+		bond_vlan_told(!bond_has_vlan);
+		break;
+	case VXLAN_TO_A:
+	case VXLAN_TO_B:
+		vxlan_to(10 + ev - VXLAN_TO_A);
+		break;
+	case VXLAN_OUT:
+		vxlan_to(IFINDEX_INTERNAL);
+		break;
+	case BRIDGE_A:
+	case BRIDGE_B:
+		event_run(PORTS * PORT_EVENTS + ev - BRIDGE_A);
+		break;
+	case MEMBER_EVENTS:
+		break;
+	}
+}
+
+/* The domain of the VLAN in every bridge has its ports, and one that ended has none. */
+static bool domains_have_their_ports(void)
+{
+	struct zebra_if *bond_zif = bond->info, *vxlan_zif = vxlan->info;
+	bool ok = true;
+
+	for (unsigned int b = 0; b < BRIDGES; b++) {
+		struct zebra_evpn_access_bd *bd = zebra_evpn_acc_vl_find_index(VLAN, 10 + b);
+		bool member = bd && listnode_lookup(bd->mbr_zifs, bond_zif);
+		bool device = bd && bd->vxlan_zif == vxlan_zif && bd->vni == VNI;
+		bool there = !!bridges[b];
+
+		ok = ok &&
+		     member == (there && bond_has_vlan &&
+				bond_zif->brslave_info.bridge_ifindex == 10 + (ifindex_t)b) &&
+		     device == (there &&
+				vxlan_zif->brslave_info.bridge_ifindex == 10 + (ifindex_t)b) &&
+		     !!bd == (member || device);
+	}
+	return ok;
+}
+
+static void every_membership(void)
+{
+	unsigned int seq, i, n = 0, bad = 0;
+
+	for (i = 0; i < BRIDGES; i++)
+		bridges[i] = bridge_new(bridge_names[i], 10 + i);
+	vxlan = port_new("vx1", 20, VNI);
+	bond = dev_new("bond1", ZEBRA_IF_BOND, 21);
+	((struct zebra_if *)bond->info)->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
+	zebra_evpn_if_init(bond->info);
+
+	/* each goes on from where the one before ended */
+	for (seq = 0; seq < MEMBER_EVENTS * MEMBER_EVENTS * MEMBER_EVENTS; seq++) {
+		unsigned int evs[] = { seq / (MEMBER_EVENTS * MEMBER_EVENTS),
+				       seq / MEMBER_EVENTS % MEMBER_EVENTS, seq % MEMBER_EVENTS };
+
+		for (i = 0; i < array_size(evs); i++) {
+			member_event(evs[i]);
+			n++;
+			if (domains_have_their_ports())
+				continue;
+			if (!bad++)
+				printf("  first at event %u of %u %u %u\n", i, evs[0], evs[1],
+				       evs[2]);
+		}
+	}
+	printf("  %u events, %u with other members\n", n, bad);
+	check("ports: a port is in the domains of its bridge, after every sequence of three events",
+	      !bad);
+
+	if_delete(&bond);
+	if_delete(&vxlan);
+	for (i = 0; i < BRIDGES; i++)
+		if (bridges[i])
+			if_delete(&bridges[i]);
+}
+
 /* What one event about the last of n bridges asks */
 static void cost_with(unsigned int n, unsigned int *neigh, unsigned int *mac)
 {
@@ -327,6 +468,7 @@ int main(int argc, char **argv)
 
 	with_200_bridges();
 	every_sequence();
+	every_membership();
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

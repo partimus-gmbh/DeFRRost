@@ -47,8 +47,8 @@ DECLARE_RBTREE_NONUNIQ(zebra_brports, struct zebra_if, brport_item, brport_cmp);
 /*
  * The one writer of a port's pointer to its bridge: with it goes the port's
  * entry in the ports of that bridge, so a question about one bridge is asked
- * of its ports and not of every interface there is. What a VXLAN device has
- * of remote MACs follows it too.
+ * of its ports and not of every interface there is. The broadcast domains
+ * the port is in and what a VXLAN device has of remote MACs follow it too.
  */
 void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 {
@@ -59,6 +59,7 @@ void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 		return;
 
 	if (old) {
+		zebra_evpn_port_bridge_leave(zif);
 		br_zif = old->info;
 		zebra_brports_del(br_zif->brports, zif);
 	}
@@ -67,6 +68,7 @@ void zebra_l2_port_bridge_set(struct zebra_if *zif, struct interface *br_if)
 	if (br_if) {
 		br_zif = br_if->info;
 		zebra_brports_add(br_zif->brports, zif);
+		zebra_evpn_port_bridge_join(zif);
 	}
 	if (zif->zif_type == ZEBRA_IF_VXLAN)
 		zfdb_dev_kick_device(zif->ifp);
@@ -189,14 +191,14 @@ static void zebra_l2_bond_lacp_bypass_eval(struct zebra_if *bond_zif)
 					    new_bypass);
 }
 
-/* Returns true if member was newly linked to bond */
-void zebra_l2_map_slave_to_bond(struct zebra_if *zif, vrf_id_t vrf_id)
+/* The bond is wherever its index is: in a VRF its members are not in that one */
+static void zebra_l2_map_slave_to_bond(struct zebra_if *zif)
 {
 	struct interface *bond_if;
 	struct zebra_if *bond_zif;
 	struct zebra_l2info_bondslave *bond_slave = &zif->bondslave_info;
 
-	bond_if = if_lookup_by_index(bond_slave->bond_ifindex, vrf_id);
+	bond_if = if_lookup_by_index_per_ns(zebra_ns_get(), bond_slave->bond_ifindex);
 	if (bond_if == bond_slave->bond_if)
 		return;
 
@@ -252,6 +254,17 @@ void zebra_l2_unmap_slave_from_bond(struct zebra_if *zif)
 	zebra_l2_bond_lacp_bypass_eval(bond_zif);
 }
 
+/* The members came before the bond, or it is an interface again under its index */
+static int map_slave_to_new_bond(struct interface *ifp, void *arg)
+{
+	const struct interface *bond_if = arg;
+	struct zebra_if *zif = ifp->info;
+
+	if (IS_ZEBRA_IF_BOND_SLAVE(ifp) && zif->bondslave_info.bond_ifindex == bond_if->ifindex)
+		zebra_l2_map_slave_to_bond(zif);
+	return ZNS_WALK_CONTINUE;
+}
+
 void zebra_l2if_update_bond(struct interface *ifp, bool add)
 {
 	struct zebra_if *zif;
@@ -266,6 +279,7 @@ void zebra_l2if_update_bond(struct interface *ifp, bool add)
 			if (IS_ZEBRA_DEBUG_EVPN_MH_ES || IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug("bond %s mbr list create", ifp->name);
 			bond->mbr_zifs = list_new();
+			zebra_ns_ifp_walk(zebra_ns_get(), map_slave_to_new_bond, ifp);
 		}
 	} else {
 		struct listnode *node;
@@ -537,20 +551,6 @@ void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifin
 		if (zif->es_info.es)
 			zebra_evpn_es_local_br_port_update(zif);
 
-		/* Remove the zif from all access-BD member lists while
-		 * brslave_info.br_if is still valid. zebra_evpn_vl_mbr_deref
-		 * needs br_if to locate the acc_bd; once br_if is cleared,
-		 * the deref can no longer find the acc_bd and the zif would be left
-		 * as a dangling pointer on acc_bd->mbr_zifs.
-		 */
-		if (bf_is_inited(zif->vlan_bitmap)) {
-			vlanid_t vid;
-
-			bf_for_each_set_bit(zif->vlan_bitmap, vid, IF_VLAN_BITMAP_MAX) {
-				zebra_evpn_vl_mbr_deref(vid, zif);
-			}
-		}
-
 		zebra_l2_port_bridge_set(zif, NULL);
 	}
 }
@@ -593,7 +593,7 @@ void zebra_l2if_update_bond_slave(struct interface *ifp, ifindex_t bond_ifindex,
 
 	/* Set up or remove link with master */
 	if (bond_ifindex != IFINDEX_INTERNAL)
-		zebra_l2_map_slave_to_bond(zif, ifp->vrf->vrf_id);
+		zebra_l2_map_slave_to_bond(zif);
 	else if (old_bond_ifindex != IFINDEX_INTERNAL)
 		zebra_l2_unmap_slave_from_bond(zif);
 }
