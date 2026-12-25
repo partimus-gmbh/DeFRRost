@@ -2656,41 +2656,6 @@ void zebra_vxlan_print_nh_all_l3vni(struct vty *vty, bool use_json)
 		vty_json(vty, json);
 }
 
-/*
- * Display L3 VNI information (VTY command handler).
- */
-void zebra_vxlan_print_l3vni(struct vty *vty, vni_t vni, bool use_json)
-{
-	void *args[2];
-	json_object *json = NULL;
-	struct zebra_l3vni *zl3vni = NULL;
-
-	if (use_json)
-		json = json_object_new_object();
-
-	if (!zebra_evpn_on()) {
-		if (use_json)
-			vty_json_empty(vty, json);
-		return;
-	}
-
-	zl3vni = zl3vni_lookup(vni);
-	if (!zl3vni) {
-		if (use_json)
-			vty_json_empty(vty, json);
-		else
-			vty_out(vty, "%% VNI %u does not exist\n", vni);
-		return;
-	}
-
-	args[0] = vty;
-	args[1] = json;
-	zl3vni_print(zl3vni, (void *)args);
-
-	if (use_json)
-		vty_json(vty, json);
-}
-
 void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 			       json_object *json_vrfs)
 {
@@ -5356,30 +5321,6 @@ void zebra_vxlan_disable(void)
 	zebra_evpn_mh_terminate();
 }
 
-/* get the l3vni svi ifindex */
-ifindex_t get_l3vni_svi_ifindex(vrf_id_t vrf_id)
-{
-	struct zebra_l3vni *zl3vni = NULL;
-
-	zl3vni = zl3vni_from_vrf(vrf_id);
-	if (!zl3vni || !is_l3vni_oper_up(zl3vni))
-		return 0;
-
-	return zl3vni->binding->svi_if->ifindex;
-}
-
-/* get the l3vni vxlan ifindex */
-ifindex_t get_l3vni_vxlan_ifindex(vrf_id_t vrf_id)
-{
-	struct zebra_l3vni *zl3vni = NULL;
-
-	zl3vni = zl3vni_from_vrf(vrf_id);
-	if (!zl3vni || !is_l3vni_oper_up(zl3vni))
-		return 0;
-
-	return zl3vni->binding->vxlan_if->ifindex;
-}
-
 /* get the l3vni vni */
 vni_t get_l3vni_vni(vrf_id_t vrf_id)
 {
@@ -5390,18 +5331,6 @@ vni_t get_l3vni_vni(vrf_id_t vrf_id)
 		return 0;
 
 	return zl3vni->vni;
-}
-
-/* is the vrf l3vni SVD backed? */
-bool is_vrf_l3vni_svd_backed(vrf_id_t vrf_id)
-{
-	struct zebra_l3vni *zl3vni = NULL;
-
-	zl3vni = zl3vni_from_vrf(vrf_id);
-	if (!zl3vni || !is_l3vni_oper_up(zl3vni))
-		return false;
-
-	return IS_ZL3VNI_SVD_BACKED(zl3vni);
 }
 
 /************************** vxlan SG cache management ************************/
