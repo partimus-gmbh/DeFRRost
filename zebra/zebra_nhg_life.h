@@ -83,6 +83,13 @@ extern bool nhg_member_used(bool way, bool held, bool rmac);
  */
 extern bool nhg_life_tells(bool could, bool can, bool same, bool by_object);
 
+/*
+ * The references that a group with refs of its own has on a nexthop: one for
+ * each of them, and one for as long as it has the nexthop as a member. A group
+ * whose members are exchanged gives and takes the difference.
+ */
+extern uint32_t nhg_member_refs(bool member, uint32_t refs);
+
 #ifdef __cplusplus
 }
 #endif

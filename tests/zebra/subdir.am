@@ -216,6 +216,22 @@ tests_zebra_test_zebra_nhg_life_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_nhg_life.py \
 	# end
+# the members of such a group are exchanged: a walk over all orders, with the
+# dataplane on its way
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_nhg_exchange
+endif
+tests_zebra_test_zebra_nhg_exchange_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_nhg_exchange_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_nhg_exchange_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_nhg_exchange_SOURCES = \
+	tests/zebra/test_zebra_nhg_exchange.c \
+	zebra/zebra_nhg_fib.c \
+	zebra/zebra_nhg_life.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_nhg_exchange.py \
+	# end
 # who holds an incoming label among FECs
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_fec_label
