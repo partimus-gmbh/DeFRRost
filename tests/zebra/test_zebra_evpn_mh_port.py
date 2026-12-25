@@ -15,6 +15,7 @@ for case in [
     "closed as a whole, every two things",
     "all-active with answers that differ, every two things",
     "all-active and not the forwarder, every two things",
+    "the VLANs of the port change while zebra asks for them",
     "closed beside a device for one VNI",
     "somebody deletes a drop again and again",
     "somebody deletes the clsact again and again",

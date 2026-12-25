@@ -9,10 +9,15 @@
  * look, a request, an answer at a time. Two things that happen are put at every
  * place of that: the answers of the VLANs change, the form, the segment goes,
  * the device is another one, somebody else deletes a filter, a request is
- * refused or ends in between, zebra is killed and begins anew.
+ * refused or ends in between, zebra is killed and begins anew. And the VLANs of
+ * the port: one leaves untagged, another one is the PVID, the port has another
+ * bridge. The kernel's message about that comes in front of the next request or
+ * some of them later, and zebra asks as it does (zebra/zebra_evpn_port.c), the
+ * question stands among the other requests and can fail.
  *
  * What has to hold: no message of zebra's lets a frame begin to pass that is to
- * stay stopped by what zebra knew when it sent it. A state that is told as
+ * stay stopped by what zebra knew when it sent it, and none at all does while it
+ * is in doubt about the VLANs of a closed port. A state that is told as
  * enforced is that of the filters. When nothing happens any more each frame
  * comes to where it is wished, and zebra writes nothing any more.
  *
@@ -21,10 +26,18 @@
 
 #include <zebra.h>
 
+#include <linux/if_bridge.h>
+#include <linux/rtnetlink.h>
+
 #include "lib/darr.h"
 #include "lib/ipaddr.h"
+#include "lib/memory.h"
 
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
+#include "zebra/zebra_evpn_port.h"
+
+DECLARE_MGROUP(ZEBRA);
+DEFINE_MGROUP(ZEBRA, "zebra");
 
 static int failed;
 
@@ -49,13 +62,23 @@ struct hooks {
 	struct zebra_tc_seen *filters;
 };
 
-/* The VLANs: one of the first word that leaves untagged, one of the last */
+/* The VLANs: one of the first word that leaves untagged at first, one of the last */
 enum { NATIVE, A, B, C, VLANS };
 static const vlanid_t vids[VLANS] = { 64, 1, 63, 4094 };
 
 /* The frames of a VLAN: what the site sends, and what leaves to it */
 enum { ARRIVES, OF_NODE, UNICAST, OF_OVERLAY, OF_PEER, KINDS };
 #define FRAME(kind, vlan) (1u << ((kind) * VLANS + (vlan)))
+
+/* What the bridge does with the VLANs of the port */
+struct port {
+	/* bits by VLAN: those whose frames leave without a tag */
+	uint8_t untagged;
+	/* the VLAN of a frame that comes without one */
+	uint8_t pvid;
+};
+
+static const struct port port_at_first = { 1u << NATIVE, NATIVE };
 
 static struct ipaddr addr(uint8_t last)
 {
@@ -138,14 +161,15 @@ static bool walk(const struct hooks *h, enum tc_filter_parent hook, struct frame
 	return true;
 }
 
-static uint32_t passing(const struct hooks devs[])
+static uint32_t passing(const struct hooks devs[], const struct port *port)
 {
 	uint32_t pass = 0;
 
 	for (unsigned int v = 0; v < VLANS; v++)
 		for (unsigned int kind = 0; kind < KINDS; kind++) {
+			bool bare = kind == ARRIVES ? v == port->pvid : port->untagged >> v & 1;
 			struct frame frame = {
-				.tag = v == NATIVE ? 0 : vids[v],
+				.tag = bare ? 0 : vids[v],
 				.group = kind != UNICAST,
 			};
 			bool passes = true;
@@ -219,12 +243,18 @@ struct wish {
 /* a request on its way */
 struct request {
 	bool look;
+	/* zebra asks for the VLANs of the port, named by the number of its attachment */
+	bool question;
+	int64_t attachment;
 	bool part;
 	ifindex_t ifindex;
 	struct zevpn_dp_write write;
 	struct zebra_tc_vlans_write vlans[ZEBRA_TC_VLANS_PLACES];
-	/* the frames that may begin to pass by it */
+	/* the frames that may begin to pass by it, and what they are for zebra */
 	uint32_t may_open;
+	struct port port;
+	/* zebra did not know that when it sent it */
+	bool doubt;
 };
 
 enum becomes { RUNS, REFUSED, ENDS_HALFWAY, UNQUEUED };
@@ -236,6 +266,19 @@ struct world {
 	/* the filter of the port that somebody else has changed */
 	struct zebra_tc_key changed;
 	int64_t records;
+
+	/* the bridge, and the steps until its message about a change is there, 0: none */
+	struct port port;
+	unsigned int bell_in;
+	/* zebra's look at it, if there is a segment. The question fails next time */
+	struct zevpn_port_part part;
+	struct zevpn_port_loop port_loop;
+	int64_t attachments;
+	bool question_fails;
+	/* the bridge has answered, and zebra has it with the next step */
+	bool answered;
+	struct zevpn_port_id answer_for;
+	struct zevpn_port_event answer;
 
 	struct wish wish;
 	/* the segment is not known yet */
@@ -280,9 +323,13 @@ static void redden(struct world *w, const char *what)
 		w->red = what;
 }
 
-/* The frames that are to pass by what zebra knows. */
-static uint32_t wished(const struct world *w)
+/*
+ * The frames that are to pass by what zebra knows. Those that leave untagged look
+ * alike: they pass where each of their VLANs is open.
+ */
+static uint32_t wished(const struct world *w, const struct port *port)
 {
+	bool bare_open = !(port->untagged & ~(w->wish.answers & w->wish.evis));
 	uint32_t pass = 0;
 
 	for (unsigned int v = 0; v < VLANS; v++) {
@@ -290,9 +337,14 @@ static uint32_t wished(const struct world *w)
 
 		if (!w->wish.evis && !w->wish.closed)
 			open = w->wish.forwards;
+		if (w->wish.closed && w->wish.there && open)
+			pass |= FRAME(ARRIVES, v);
+		if (w->wish.evis && port->untagged >> v & 1)
+			open = bare_open;
 		if (!w->wish.there || (w->wish.closed && open)) {
 			for (unsigned int kind = 0; kind < KINDS; kind++)
-				pass |= FRAME(kind, v);
+				if (kind != ARRIVES || !w->wish.there)
+					pass |= FRAME(kind, v);
 			continue;
 		}
 		if (w->wish.closed)
@@ -329,14 +381,16 @@ static bool shows_closed(const struct world *w)
  * The frames that a message may let pass that is sent now. In all-active what a
  * peer sent holds nothing back, but where a filter of a closed port is shown.
  */
-static uint32_t may_open(const struct world *w)
+static uint32_t may_open(const struct world *w, const struct request *r)
 {
-	uint32_t may = wished(w);
+	uint32_t may = wished(w, &r->port);
 
 	/* what stands there may be of a segment that is not known yet */
 	if (w->unknown)
 		return 0;
-	if (!w->wish.there || w->wish.closed || shows_closed(w))
+	if (w->wish.there && (w->wish.closed || (w->wish.evis && shows_closed(w))))
+		return r->doubt ? 0 : may;
+	if (!w->wish.there || shows_closed(w))
 		return may;
 	return may | frames_of(OF_PEER);
 }
@@ -372,14 +426,11 @@ static const struct zevpn_dp_facts *facts_of(struct world *w)
 			  .peers = { addr(31) } },
 		.peer_routed = true,
 		.closed = w->wish.closed,
-		.vlans = { .answers = vlans_of(w->wish.answers),
-			   .evis = vlans_of(w->wish.evis),
-			   .port_seen = true,
-			   .pvid = vids[NATIVE],
-			   .untagged = vlans_of(1u << NATIVE) },
+		.vlans = { .answers = vlans_of(w->wish.answers), .evis = vlans_of(w->wish.evis) },
 		.changes = w->changes,
 		.changes_began = w->changes_began,
 	};
+	zevpn_port_vlans(w->part.id.attachment ? &w->part : NULL, &es->vlans);
 	w->facts = (struct zevpn_dp_facts){
 		.devs = w->dev_facts,
 		.dev_count = DEVS,
@@ -411,14 +462,36 @@ static void written(struct world *w, const struct zevpn_dp_write *write, int err
 	step(w, &event);
 }
 
+/* The bridge as zebra last saw it, where that is not in doubt. Else as it is. */
+static void request_port(const struct world *w, struct request *r)
+{
+	const struct zevpn_port_part *part = w->part.id.attachment ? &w->part : NULL;
+
+	r->port = w->port;
+	r->doubt = zevpn_port_doubt(part) != ZEVPN_ROWS_DOUBT_NONE;
+	if (r->doubt)
+		return;
+	r->port = (struct port){ .pvid = VLANS };
+	for (unsigned int v = 0; v < VLANS; v++) {
+		const struct zevpn_port_row *row = zevpn_port_find_vlan(&part->facts, vids[v]);
+
+		if (row && row->untagged)
+			r->port.untagged |= 1u << v;
+		if (part->facts.pvid == vids[v])
+			r->port.pvid = v;
+	}
+}
+
 /* What goes out is on its way at once, in its order. */
 static void send_plan(struct world *w)
 {
 	struct zevpn_dp_send_next next;
 
 	for (;;) {
-		struct request r = { .may_open = may_open(w) };
+		struct request r = {};
 
+		request_port(w, &r);
+		r.may_open = may_open(w, &r);
 		zevpn_dp_sending_next(&w->sending, facts_of(w), 2, &next);
 		r.ifindex = next.write.ifindex;
 		r.write = next.write;
@@ -621,7 +694,9 @@ static int message(struct world *w, const struct request *r, enum zevpn_dp_op op
 		   const struct zebra_tc_own *own)
 {
 	struct hooks *h = &w->devs[r->ifindex];
-	uint32_t before = passing(w->devs);
+	/* in doubt it is that of now */
+	const struct port *port = r->doubt ? &w->port : &r->port;
+	uint32_t before = passing(w->devs, port);
 	int at = filter_find(h, &own->key), error = 0;
 	/* it goes whatever it did */
 	bool changed = op == ZEVPN_DP_DELETE && at >= 0 && r->ifindex == PORT &&
@@ -635,12 +710,145 @@ static int message(struct world *w, const struct request *r, enum zevpn_dp_op op
 		h->place = ZEBRA_TC_PLACE_CLSACT;
 	if (!w->red) {
 		w->red_own = *own;
-		w->red_frames = passing(w->devs) & ~before & ~r->may_open;
+		w->red_frames = passing(w->devs, port) & ~before & ~r->may_open;
 	}
 	if (!w->disturbed && !changed && w->red_frames && !w->red)
 		redden(w, op == ZEVPN_DP_PUT ? "a put lets a frame begin to pass"
 					     : "a delete lets a frame begin to pass");
 	return error;
+}
+
+/* ---- zebra asks for the VLANs of the port ---- */
+
+static void port_step(struct world *w, struct zevpn_port_event *event)
+{
+	const enum zevpn_rows_doubt before = zevpn_port_doubt(&w->part);
+	struct zevpn_port_out out;
+
+	out = zevpn_port_step(&w->part, event, w->port_loop.sent, w->now);
+	if (!out.changed && zevpn_port_doubt(&w->part) == before)
+		return;
+	w->changes++;
+	tell(w, ZEVPN_DP_LOOP_CHANGE);
+}
+
+/* The bond has a part as long as zebra has a segment for it. */
+static void port_settle(struct world *w)
+{
+	bool wanted = w->wish.there && !w->unknown;
+
+	if (wanted == !!w->part.id.attachment)
+		return;
+	if (wanted)
+		zevpn_port_make(&w->part,
+				&(struct zevpn_port_id){ .ifindex = PORT,
+							 .incarnation = w->devs[PORT].record,
+							 .attachment = w->attachments },
+				w->now);
+	else
+		zevpn_port_end(&w->part);
+}
+
+/* The next question if it is due. INT64_MAX: something else has to come first */
+static int64_t port_ask(struct world *w)
+{
+	struct zevpn_port_event asked = { .type = ZEVPN_PORT_EV_ASKED };
+	const struct zevpn_port_part *const parts[] = { &w->part };
+	struct request r = { .question = true, .attachment = w->part.id.attachment };
+	struct zevpn_port_ask ask;
+
+	zevpn_port_next(&w->port_loop, parts, w->part.id.attachment ? 1 : 0, w->now, &ask);
+	if (!ask.count)
+		return ask.at;
+	zevpn_port_step(&w->part, &asked, w->now, w->now);
+	zevpn_port_sent(&w->port_loop, w->now);
+	darr_push(w->requests, r);
+	return INT64_MAX;
+}
+
+/* What the bridge says of the port, as the kernel writes it. */
+static void port_read(const struct port *port, struct zevpn_port_read *read)
+{
+	uint8_t bytes[NLMSG_LENGTH(sizeof(struct br_vlan_msg)) + VLANS * 24] = {};
+	struct nlmsghdr *h = (struct nlmsghdr *)bytes;
+	struct br_vlan_msg *bvm = NLMSG_DATA(h);
+
+	h->nlmsg_len = NLMSG_LENGTH(sizeof(*bvm));
+	h->nlmsg_type = RTM_NEWVLAN;
+	bvm->family = AF_BRIDGE;
+	bvm->ifindex = PORT;
+	for (unsigned int vid = 0; vid <= vids[C]; vid++)
+		for (unsigned int v = 0; v < VLANS; v++) {
+			struct bridge_vlan_info info = { .vid = vid };
+			struct rtattr *entry = (struct rtattr *)(bytes + h->nlmsg_len), *in;
+
+			if (vids[v] != vid)
+				continue;
+			if (port->untagged >> v & 1)
+				SET_FLAG(info.flags, BRIDGE_VLAN_INFO_UNTAGGED);
+			if (port->pvid == v)
+				SET_FLAG(info.flags, BRIDGE_VLAN_INFO_PVID);
+			in = RTA_DATA(entry);
+			in->rta_type = BRIDGE_VLANDB_ENTRY_INFO;
+			in->rta_len = RTA_LENGTH(sizeof(info));
+			memcpy(RTA_DATA(in), &info, sizeof(info));
+			entry->rta_type = BRIDGE_VLANDB_ENTRY;
+			entry->rta_len = RTA_LENGTH(RTA_ALIGN(in->rta_len));
+			h->nlmsg_len += RTA_ALIGN(entry->rta_len);
+		}
+	read->ended = true;
+	read->bad = zevpn_port_read(PORT, bytes, h->nlmsg_len, &read->facts);
+	if (read->bad)
+		check("the kernel's answer can be read", false);
+}
+
+static void question_runs(struct world *w, const struct request *r, bool reached, int error)
+{
+	const struct zevpn_port_id id = { .ifindex = PORT,
+					  .incarnation = w->devs[PORT].record,
+					  .attachment = r->attachment };
+	struct zevpn_port_read reads[2] = { { .ended = true, .error = error },
+					    { .ended = true, .error = error } };
+	struct zevpn_port_verdict verdict;
+
+	for (unsigned int i = 0; reached && !error && i < array_size(reads); i++)
+		port_read(&w->port, &reads[i]);
+	verdict = zevpn_port_pair(&reads[0], &reads[1]);
+	w->answer = zevpn_port_result(reached, reached, &verdict, w->now);
+	if (w->answer.type == ZEVPN_PORT_EV_TAKEN) {
+		w->answer.facts = reads[0].facts;
+		memset(&reads[0].facts, 0, sizeof(reads[0].facts));
+	}
+	w->answer_for = id;
+	w->answered = true;
+	zevpn_port_facts_free(&reads[0].facts);
+	zevpn_port_facts_free(&reads[1].facts);
+}
+
+static void question_back(struct world *w)
+{
+	struct zevpn_port_event event = w->answer;
+
+	w->answered = false;
+	memset(&w->answer, 0, sizeof(w->answer));
+	zevpn_port_back(&w->port_loop, 1000, w->now);
+	if (zevpn_port_named(w->part.id.attachment ? &w->part : NULL, &w->answer_for))
+		port_step(w, &event);
+	zevpn_port_facts_free(&event.facts);
+}
+
+/* The bridge did something. Its message is there some steps later. */
+static void port_changes(struct world *w)
+{
+	w->bell_in = 1 + w->records++ % 3 * 2;
+}
+
+static void port_bell(struct world *w)
+{
+	struct zevpn_port_event bell = { .type = ZEVPN_PORT_EV_BELL };
+
+	if (w->part.id.attachment)
+		port_step(w, &bell);
 }
 
 static void request_runs(struct world *w)
@@ -650,6 +858,13 @@ static void request_runs(struct world *w)
 	int error = is == REFUSED ? ENOSPC : is == ENDS_HALFWAY ? EIO : 0;
 
 	darr_remove(w->requests, 0);
+	if (r.question) {
+		bool fails = w->question_fails;
+
+		w->question_fails = false;
+		question_runs(w, &r, is != UNQUEUED, fails ? ENODEV : 0);
+		return;
+	}
 	w->next = RUNS;
 	if (r.look) {
 		look_runs(w, r.ifindex, error);
@@ -681,13 +896,27 @@ static void request_runs(struct world *w)
 /* A thing at a time: a request that runs, or the time the loop waits for. */
 static void world_step(struct world *w)
 {
+	int64_t due;
+
 	w->now += 1000;
+	if (w->bell_in && !--w->bell_in)
+		port_bell(w);
+	if (w->answered)
+		question_back(w);
+	due = port_ask(w);
 	if (darr_len(w->requests)) {
 		request_runs(w);
 		return;
 	}
 	if (w->loop.phase != ZEVPN_DP_IDLE)
 		redden(w, "the loop waits for nothing");
+	/* a message or an answer on its way is there before a timer runs */
+	if (w->bell_in || w->answered)
+		return;
+	if (due < w->loop.wake) {
+		w->now = MAX(w->now, due);
+		return;
+	}
 	w->now = MAX(w->now, w->loop.wake);
 	tell(w, ZEVPN_DP_LOOP_TIMER);
 }
@@ -711,6 +940,11 @@ enum happens {
 	IS_HALF,
 	IS_UNQUEUED,
 	KILLED,
+	UNTAGS,
+	PVID_MOVES,
+	OTHER_BRIDGE,
+	RETURNS,
+	QUESTION_FAILS,
 	HAPPENS,
 };
 
@@ -733,6 +967,11 @@ static const char *const happens_names[HAPPENS] = {
 	"a request ends halfway",
 	"a request is not queued",
 	"zebra is killed",
+	"another VLAN leaves untagged",
+	"the PVID moves",
+	"another bridge",
+	"the segment leaves its bond and comes back",
+	"the question for the VLANs fails",
 };
 
 #define EVIS ((1u << VLANS) - 1)
@@ -763,6 +1002,8 @@ static void zebra_begins(struct world *w)
 			evidence(w, ZEVPN_DP_EVIDENCE_LISTED, i);
 	evidence(w, ZEVPN_DP_EVIDENCE_QDISCS_READ, 0);
 	w->unknown = true;
+	port_settle(w);
+	memset(&w->port_loop, 0, sizeof(w->port_loop));
 	w->next = RUNS;
 	w->changes_run = w->changes_began = 0;
 	tell(w, ZEVPN_DP_LOOP_TIMER);
@@ -778,11 +1019,14 @@ static void zebra_ends(struct world *w)
 		zebra_tc_look_fini(&w->looks[i]);
 	w->look_count = 0;
 	darr_reset(w->requests);
+	zevpn_port_facts_free(&w->answer.facts);
+	w->answered = false;
 }
 
 static void configured(struct world *w)
 {
 	w->unknown = false;
+	port_settle(w);
 	w->start.configured = true;
 	w->changes++;
 	tell(w, ZEVPN_DP_LOOP_CHANGE);
@@ -796,6 +1040,8 @@ static void world_begin(struct world *w, enum happens from, bool per_vni)
 	for (ifindex_t i = BR; i <= DEVS; i++)
 		w->devs[i] = (struct hooks){ .record = i, .place = ZEBRA_TC_PLACE_NONE };
 	w->records = DEVS;
+	w->attachments = 1;
+	w->port = port_at_first;
 	w->devs[BR].kind = ZEVPN_DP_KIND_BRIDGE;
 	w->devs[PORT].kind = ZEVPN_DP_KIND_BOND;
 	w->devs[VX].kind = per_vni ? ZEVPN_DP_KIND_VXLAN_PER_VNI : ZEVPN_DP_KIND_VXLAN_SINGLE;
@@ -810,6 +1056,7 @@ static void world_end(struct world *w)
 		darr_free(w->devs[i].filters);
 	darr_free(w->requests);
 	darr_free(w->tries);
+	zevpn_port_end(&w->part);
 }
 
 /* Nothing happens any more: each frame where it is wished, told so, and no write. */
@@ -824,7 +1071,7 @@ static void settles(struct world *w)
 		world_step(w);
 	if (w->red)
 		return;
-	if (passing(w->devs) != wished(w))
+	if (passing(w->devs, &w->port) != wished(w, &w->port))
 		redden(w, "at rest a frame is not where it is wished");
 	if (w->writes)
 		redden(w, "at rest zebra still writes");
@@ -848,11 +1095,11 @@ static void judge_word(struct world *w)
 	struct zevpn_dp_verdict verdict;
 	struct zevpn_dp_view view;
 
-	if (w->disturbed || w->unknown || !w->wish.there || darr_len(w->requests))
+	if (w->disturbed || w->bell_in || w->unknown || !w->wish.there || darr_len(w->requests))
 		return;
 	view = view_of(w);
 	zevpn_dp_verdict(&verdict, &view, &w->es_fact, w->now);
-	if (verdict.state == ZEVPN_DP_ENFORCED && passing(w->devs) != wished(w))
+	if (verdict.state == ZEVPN_DP_ENFORCED && passing(w->devs, &w->port) != wished(w, &w->port))
 		redden(w, "told as enforced, and a frame is elsewhere");
 }
 
@@ -885,6 +1132,16 @@ static void rival(struct world *w, enum happens what)
 	tell(w, ZEVPN_DP_LOOP_BELL);
 }
 
+/* What was seen of the port ends, and the question that is out is of nobody. */
+static void attached_anew(struct world *w)
+{
+	if (w->part.id.attachment)
+		zevpn_port_end(&w->part);
+	port_settle(w);
+	w->changes++;
+	tell(w, ZEVPN_DP_LOOP_CHANGE);
+}
+
 static void happen(struct world *w, enum happens what)
 {
 	switch (what) {
@@ -897,16 +1154,38 @@ static void happen(struct world *w, enum happens what)
 	case NO_VLAN:
 	case GOES:
 		w->wish = wishes[what];
+		port_settle(w);
 		w->changes++;
 		tell(w, ZEVPN_DP_LOOP_CHANGE);
 		return;
+	case UNTAGS:
+		w->port.untagged ^= 1u << A;
+		port_changes(w);
+		return;
+	case PVID_MOVES:
+		w->port.pvid = w->port.pvid == NATIVE ? B : NATIVE;
+		port_changes(w);
+		return;
+	case OTHER_BRIDGE:
+		w->port = (struct port){ .untagged = 1u << A, .pvid = A };
+		w->attachments++;
+		attached_anew(w);
+		return;
+	case RETURNS:
+		attached_anew(w);
+		return;
+	case QUESTION_FAILS:
+		w->question_fails = true;
+		return;
 	case REPLACED:
+		w->attachments++;
+		w->port = port_at_first;
 		evidence(w, ZEVPN_DP_EVIDENCE_ENDED, PORT);
 		w->devs[PORT].record = ++w->records;
 		w->devs[PORT].place = ZEBRA_TC_PLACE_NONE;
 		darr_reset(w->devs[PORT].filters);
 		w->disturbed = true;
-		w->changes++;
+		attached_anew(w);
 		tell(w, ZEVPN_DP_LOOP_BELL);
 		return;
 	case RIVAL_DELETES:
@@ -974,7 +1253,7 @@ static bool run(enum happens from, enum happens first, enum happens second, unsi
 }
 
 /* The steps between two things: each of the first passes, then some. */
-static unsigned int stride = 7;
+static unsigned int stride = 9;
 
 static bool every_two(enum happens from)
 {
@@ -986,6 +1265,19 @@ static bool every_two(enum happens from)
 			     between += stride)
 				if (red < 5)
 					red += !run(from, first, second, between, false);
+	return !red;
+}
+
+/* The bridge changes the VLANs of the port while zebra asks for them, at each step. */
+static bool while_asked(void)
+{
+	unsigned int red = 0;
+
+	for (enum happens first = UNTAGS; first < HAPPENS; first++)
+		for (enum happens second = UNTAGS; second < HAPPENS; second++)
+			for (unsigned int between = 0; between < 25; between++)
+				if (red < 5)
+					red += !run(OPENS, first, second, between, false);
 	return !red;
 }
 
@@ -1049,6 +1341,7 @@ int main(int argc, char **argv)
 	check("closed as a whole, every two things", every_two(NO_VLAN));
 	check("all-active with answers that differ, every two things", every_two(SPLITS));
 	check("all-active and not the forwarder, every two things", every_two(NOT_FORWARDER));
+	check("the VLANs of the port change while zebra asks for them", while_asked());
 	check("closed beside a device for one VNI", per_vni());
 	check("somebody deletes a drop again and again", rival_for_ever(OPENS, RIVAL_DELETES_DROP));
 	check("somebody deletes the clsact again and again", rival_for_ever(OPENS, RIVAL_CLSACT));
