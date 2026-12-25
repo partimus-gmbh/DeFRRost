@@ -17,14 +17,37 @@ It obeys the lines it reads from its standard input and answers "ok" to each:
          does not get it
   drop   closes every connection to both sides with what is under way, and
          carries what comes in new ones. zebra and bgpd run on.
+  hold NUMBER...
+         carries everything but zebra's messages of these commands. It keeps
+         them and sends them in one piece, in their order, when it passes.
 
-What zebra sends is always carried. The relay ends with its standard input.
+The relay ends with its standard input.
 """
 
 import os
 import select
 import socket
+import struct
 import sys
+
+# length, marker, version, VRF and command of a message
+HEADER = struct.Struct("!HBBIH")
+
+
+def sort_out(data, commands):
+    """The messages at the start of data that are carried, those of commands, and
+    the rest: the start of a message that has not come whole."""
+    carried, kept = b"", b""
+    while len(data) >= HEADER.size:
+        length, _, _, _, command = HEADER.unpack_from(data)
+        if len(data) < length:
+            break
+        if command in commands:
+            kept += data[:length]
+        else:
+            carried += data[:length]
+        data = data[length:]
+    return carried, kept, data
 
 
 def main(path, zserv):
@@ -37,9 +60,14 @@ def main(path, zserv):
     # bgpd's end of each connection -> zebra's
     peers = {}
     mode = "pass"
+    commands = set()
+    # bgpd's end -> the start of a message of zebra, and its messages kept back
+    begun, held = {}, {}
 
     def close(client):
         peers.pop(client).close()
+        begun.pop(client, None)
+        held.pop(client, None)
         client.close()
 
     print("ok", flush=True)
@@ -50,10 +78,15 @@ def main(path, zserv):
             ready += list(peers)
         for sock in select.select(ready, [], [])[0]:
             if sock is sys.stdin:
-                command = sys.stdin.readline().strip()
-                if not command:
+                words = sys.stdin.readline().split()
+                if not words:
                     return
-                mode = command
+                command = mode = words[0]
+                commands = {int(word) for word in words[1:]}
+                if command == "pass":
+                    for client, data in held.items():
+                        client.sendall(data)
+                    held.clear()
                 if command == "drop":
                     for client in list(peers):
                         close(client)
@@ -78,8 +111,16 @@ def main(path, zserv):
             other = peers[client] if sock is client else client
             try:
                 data = sock.recv(65536)
-                if data and not (sock is client and mode == "lose"):
-                    other.sendall(data)
+                if sock is client:
+                    if data and mode != "lose":
+                        other.sendall(data)
+                elif data:
+                    # whole messages: a hold can begin between any two
+                    carried, kept, begun[client] = sort_out(
+                        begun.get(client, b"") + data, commands
+                    )
+                    held[client] = held.get(client, b"") + kept
+                    client.sendall(carried)
             except OSError:
                 data = b""
             if not data:

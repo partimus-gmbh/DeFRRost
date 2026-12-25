@@ -298,11 +298,27 @@ class Heard(Log):
 
 
 RELAY = "/var/run/frr/bgpd-zserv.api"
+ZCLIENT_H = os.path.join(CWD, "../../../lib/zclient.h")
+
+
+def zapi_commands(*names):
+    "The numbers of the ZAPI commands with these names in this tree."
+    with open(ZCLIENT_H, encoding="utf-8") as header:
+        text = header.read()
+    enum = re.search(r"typedef enum \{(.*?)\} zebra_message_types_t;", text, re.S)
+    body = re.sub(r"/\*.*?\*/", "", enum.group(1), flags=re.S)
+    numbers, number = {}, -1
+    # an entry with a value stands behind a gap
+    for name, value in re.findall(r"(ZEBRA_\w+)(?:\s*=\s*(\d+))?", body):
+        number = int(value) if value else number + 1
+        numbers[name] = number
+    return [numbers[name] for name in names]
 
 
 class Relay:
     """zapi_relay.py at r1: what bgpd sends to a zebra that runs all the time
-    can be held up or lost with the connection."""
+    can be held up or lost with the connection, and some of what zebra sends can
+    be held back."""
 
     def __init__(self, r1):
         path = os.path.join(CWD, "zapi_relay.py")
@@ -524,10 +540,10 @@ def zebra_complete(r1, vrf, afis):
 #
 
 
-def fdb_macs(r1, dev):
-    "The MACs of r1's entries on dev toward r2."
-    rows = ip_json(r1, "bridge -j fdb show dev %s" % dev)
-    return {row.get("mac") for row in rows if row.get("dst") == LO["r2"]}
+def fdb_macs(router, dev, other="r2"):
+    "The MACs of router's entries on dev toward the other."
+    rows = ip_json(router, "bridge -j fdb show dev %s" % dev)
+    return {row.get("mac") for row in rows if row.get("dst") == LO[other]}
 
 
 def tenant_rows(r1):
@@ -700,6 +716,15 @@ class Watch:
         if "proto bgp" in rest:
             return words[0]
         return None
+
+    def deletes(self):
+        "{row: when it was deleted, a list}"
+        got = {}
+        for stamp, delete, row in self.changes:
+            key = self._key(row)
+            if delete and key is not None:
+                got.setdefault(key, []).append(stamp)
+        return got
 
     def gaps(self):
         "{row: seconds it was away, None when it did not come back}"

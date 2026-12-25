@@ -3335,3 +3335,10 @@ void bgp_model_evpn_vty_init(void)
 	/* the RD index space filled and given back, both modes */
 	bgp_rd_index_vty_init();
 }
+
+bool bgp_model_evpn_replay_open(void)
+{
+	const struct bgp *base = mevpn.on ? mevpn_base() : NULL;
+
+	return base && (mevpn.replay_all || (base->evpn_info && base->evpn_info->zebra_sync_id));
+}

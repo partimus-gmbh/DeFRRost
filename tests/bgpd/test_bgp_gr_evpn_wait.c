@@ -39,6 +39,7 @@
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_gr_words.h"
+#include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
@@ -692,19 +693,27 @@ static struct {
 	/* zebra answers for this one, its mark goes behind that */
 	const struct bgp_dest *answered;
 	bool pending, complete;
-	/* the timer of the installations expires now */
+	/* the timer of the installations expired behind the last selection */
 	bool gives_up;
 	const char *wrong;
 } table;
 
+/* the same for the orders of the ends of more than one table, see below */
+static struct {
+	bool runs, suppress;
+	/* how often a table was asked whether it goes on, by the event that runs */
+	unsigned int steps;
+	char order[512];
+} many;
+
 /* zebra is given the route of a destination that is selected */
 void __wrap_bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, safi_t safi)
 {
-	if (!table.runs) {
+	if (!table.runs && !many.runs) {
 		__real_bgp_process_main_one(bgp, dest, afi, safi);
 		return;
 	}
-	if (!table.suppress)
+	if (!table.suppress && !many.suppress)
 		return;
 	bgp_dest_increment_gr_fib_install_pending_count(dest);
 	SET_FLAG(dest->flags, BGP_NODE_FIB_INSTALL_PENDING);
@@ -726,10 +735,14 @@ bool __wrap_bgp_zebra_gr_can_tell(const struct bgp *bgp)
 /* how often zebra was told that a table waits */
 static unsigned int pending_said;
 
+static void ends_said(const struct bgp *bgp, afi_t afi, safi_t safi,
+		      enum zserv_client_capabilities type);
+
 enum zclient_send_status __wrap_bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 						 enum zserv_client_capabilities type)
 {
 	pending_said += type == ZEBRA_CLIENT_ROUTE_UPDATE_PENDING;
+	ends_said(bgp, afi, safi, type);
 	if (!table.runs || bgp != &red || afi != AFI_IP || safi != SAFI_UNICAST)
 		return ZCLIENT_SEND_SUCCESS;
 
@@ -759,8 +772,15 @@ static bool expired(struct event **timer)
 static void words_go(void)
 {
 	bool more;
+	int looks = 0;
 
 	do {
+		if (++looks > 100) {
+			printf("  a look asks for the next one without an end\n");
+			case_bad = 1;
+			end();
+			exit(1);
+		}
 		more = expired(&bm->t_gr_words) || !STAILQ_EMPTY(&marks);
 		marks_go(bgp_gr_mark_turn);
 		more |= expired(&bm->t_bgp_zebra_route);
@@ -829,6 +849,7 @@ static bool table_happens(enum table_event now)
 	case TABLE_INSTALLED:
 		if (!table_waits_for_zebra())
 			return false;
+		table.gives_up = false;
 		for (size_t i = 0; i < array_size(dests); i++) {
 			if (!CHECK_FLAG(dests[i]->flags, BGP_NODE_FIB_INSTALL_PENDING))
 				continue;
@@ -842,15 +863,11 @@ static bool table_happens(enum table_event now)
 		return expired(&gr_info->t_select_deferral);
 	case TABLE_SECOND_TIMER:
 		return expired(&gr_info->t_select_deferral_tier2);
-	case TABLE_INSTALL_TIMER: {
-		bool ran;
-
+	case TABLE_INSTALL_TIMER:
+		if (!event_is_scheduled(gr_info->t_fib_install))
+			return false;
 		table.gives_up = true;
-		ran = expired(&gr_info->t_fib_install);
-		words_go();
-		table.gives_up = false;
-		return ran;
-	}
+		return expired(&gr_info->t_fib_install);
 	case TABLE_OTHER_NEIGHBOR:
 		bgp_gr_check_path_select(&red, AFI_IP, SAFI_UNICAST);
 		return true;
@@ -926,8 +943,13 @@ static bool table_order(int order, bool late_l3vni, char *what, size_t len)
 	     i++, rest /= TABLE_EVENTS) {
 		enum table_event now = i < TABLE_LENGTH ? (enum table_event)(rest % TABLE_EVENTS)
 							: last[i - TABLE_LENGTH];
+		const uint32_t deferred = red.gr_info[AFI_IP][SAFI_UNICAST].gr_deferred;
+		const bool can_now = table_happens(now);
 
-		if (!table_happens(now)) {
+		/* zebra answers for a route that is selected now, and is waited for */
+		if (red.gr_info[AFI_IP][SAFI_UNICAST].gr_deferred < deferred)
+			table.gives_up = false;
+		if (!can_now) {
 			if (i >= TABLE_LENGTH)
 				continue;
 			can = false;
@@ -1063,9 +1085,54 @@ static void routes_of_a_bridge_domain(void)
  * The rule itself: every state of a table is held by the first of what is open,
  * and the end of that one alone never opens an earlier one again.
  */
+/* one connection to zebra was made */
+int __wrap_bgp_zebra_num_connects(void)
+{
+	return 1;
+}
+
+/*
+ * zebra has not answered about a next hop of bgp when the tables of bgp end
+ * their own wait, behind the EVPN wait or in front of its end (evpn_later).
+ */
+static void question_open(struct bgp *bgp, bool evpn_later)
+{
+	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+	struct bgp_path_info path = {};
+	struct bgp_nexthop_cache *bnc;
+
+	reset();
+	wait_done(&evpn, AFI_L2VPN, SAFI_EVPN);
+	if (!evpn_later)
+		bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	wait_done(bgp, AFI_IP, SAFI_UNICAST);
+	wait_done(bgp, AFI_IP6, SAFI_UNICAST);
+	if (evpn_later)
+		bgp_process_gr_deferral_complete(bgp, AFI_IP, SAFI_UNICAST);
+
+	bnc = bnc_new(&bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, false);
+	SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
+	LIST_INSERT_HEAD(&bnc->paths, &path, nh_thread);
+	if (evpn_later && bgp != &evpn) {
+		bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	} else {
+		bgp_process_gr_deferral_complete(bgp, AFI_IP, SAFI_UNICAST);
+		bgp_process_gr_deferral_complete(bgp, AFI_IP6, SAFI_UNICAST);
+	}
+	due("IPv4 complete with an open question", completed(bgp, AFI_IP, SAFI_UNICAST), false);
+	due("IPv6 complete with an open question", completed(bgp, AFI_IP6, SAFI_UNICAST), false);
+
+	LIST_REMOVE(&path, nh_thread);
+	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
+	bnc_free(bnc);
+	words_go();
+	due("IPv4 complete behind the answer", completed(bgp, AFI_IP, SAFI_UNICAST), true);
+	due("IPv6 complete behind the answer", completed(bgp, AFI_IP6, SAFI_UNICAST), true);
+}
+
 static void every_hold(void)
 {
-	for (unsigned int bits = 0; bits < 1U << 6; bits++) {
+	for (unsigned int bits = 0; bits < 1U << 9; bits++) {
 		struct bgp_gr_table t = {
 			.complete = bits & 1,
 			.first_tier_over = bits & 2,
@@ -1073,10 +1140,13 @@ static void every_hold(void)
 			.installing = bits & 8,
 			.deferred = bits & 16,
 			.evpn_wait = bits & 32,
+			.opened = bits & 64,
+			.work_open = bits & 128,
+			.answers_over = bits & 256,
 		};
 		enum bgp_gr_table_hold hold = bgp_gr_table_hold(&t);
 		bool open = !t.first_tier_over || !t.tiers_over || t.installing || t.deferred ||
-			    t.evpn_wait;
+			    t.evpn_wait || (t.opened && t.work_open && !t.answers_over);
 		char what[64];
 
 		snprintfrr(what, sizeof(what), "state %#x complete, or completes", bits);
@@ -1097,6 +1167,9 @@ static void every_hold(void)
 			case BGP_GR_HOLD_SELECTION:
 				t.deferred = false;
 				break;
+			case BGP_GR_HOLD_ANSWERS:
+				t.work_open = false;
+				break;
 			case BGP_GR_HOLD_EVPN:
 				t.evpn_wait = false;
 				break;
@@ -1105,7 +1178,7 @@ static void every_hold(void)
 				break;
 			}
 			hold = bgp_gr_table_hold(&t);
-			if (ends > 5) {
+			if (ends > 6) {
 				due("an end of the wait", false, true);
 				return;
 			}
@@ -1372,8 +1445,456 @@ static void a_commit_in_the_selection(void)
 	XFREE(MTYPE_TMP, far.host);
 }
 
+/*
+ * Two tables of the EVPN instance and one of a tenant wait: for a neighbor each,
+ * and as the case has it for the selection of a route, for the installation of
+ * what is selected and for the answer about a next hop. Everything that can end
+ * a part of that comes in every order, a commit and a neighbor that goes among
+ * them. Whoever comes last:
+ *
+ * - the end of one table does not ask the others without an end;
+ * - a table completes once, and zebra hears it once;
+ * - zebra is waited for no more behind the time for its installations, unless a
+ *   route is selected after that;
+ * - a table that is not complete has something to come that ends its wait, and in
+ *   the end all are complete and the restart is over;
+ * - a look asks for the next one only a few times in a row.
+ */
+enum ends_event {
+	ENDS_DEFAULT_TIMER,
+	ENDS_EVPN_TIMER,
+	ENDS_RED_TIMER,
+	ENDS_NEIGHBOR_GOES,
+	ENDS_DEFAULT_SELECTS,
+	ENDS_RED_SELECTS,
+	ENDS_DEFAULT_INSTALLED,
+	ENDS_RED_INSTALLED,
+	ENDS_DEFAULT_INSTALL_TIMER,
+	ENDS_RED_INSTALL_TIMER,
+	ENDS_DEFAULT_ANSWER,
+	ENDS_RED_ANSWER,
+	ENDS_LOOK,
+	ENDS_ANSWERS_OVER,
+	ENDS_COMMIT,
+	ENDS_L3VNI_GOES,
+	ENDS_EVENTS
+};
+
+static const char *const ends_event_names[ENDS_EVENTS] = {
+	"the timer of default",
+	"the timer of EVPN",
+	"the timer of RED",
+	"the neighbor of default goes",
+	"default selects",
+	"RED selects",
+	"the routes of default are installed",
+	"the routes of RED are installed",
+	"the timer of the installations of default",
+	"the timer of the installations of RED",
+	"the answer for default",
+	"the answer for RED",
+	"the look",
+	"the time for the answers is over",
+	"a commit",
+	"a commit takes the L3VNI of RED",
+};
+
+#define ENDS_LENGTH 4
+/*
+ * No event asks a table more often: the two of default can end by one, and each
+ * end asks all of them again until none of them moves.
+ */
+#define ENDS_STEPS 32
+#define ENDS_TIME  10
+/* as often the timers and zebra are asked for what is left */
+#define ENDS_ROUNDS 16
+
+enum { ENDS_DEFAULT, ENDS_EVPN, ENDS_RED, ENDS_TABLES };
+
+static struct ends_table {
+	struct bgp *bgp;
+	afi_t afi;
+	safi_t safi;
+	/* selected behind the wait, and one that has no valid next hop before the answer */
+	struct bgp_dest *route, *late;
+	struct bgp_nexthop_cache *bnc;
+	struct bgp_path_info path;
+	unsigned int pending, complete;
+	bool ended, given_up;
+} ends_tables[ENDS_TABLES] = {
+	[ENDS_DEFAULT] = { .bgp = &evpn, .afi = AFI_IP, .safi = SAFI_UNICAST },
+	[ENDS_EVPN] = { .bgp = &evpn, .afi = AFI_L2VPN, .safi = SAFI_EVPN },
+	[ENDS_RED] = { .bgp = &red, .afi = AFI_IP, .safi = SAFI_UNICAST },
+};
+
+static struct graceful_restart_info *ends_info(const struct ends_table *t)
+{
+	return &t->bgp->gr_info[t->afi][t->safi];
+}
+
+static void ends_said(const struct bgp *bgp, afi_t afi, safi_t safi,
+		      enum zserv_client_capabilities type)
+{
+	for (size_t i = 0; many.runs && i < ENDS_TABLES; i++) {
+		struct ends_table *t = &ends_tables[i];
+
+		if (t->bgp != bgp || t->afi != afi || t->safi != safi)
+			continue;
+		t->pending += type == ZEBRA_CLIENT_ROUTE_UPDATE_PENDING;
+		t->complete += type == ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE;
+	}
+}
+
+/* a table that goes on comes by here */
+void __wrap_bgp_send_delayed_eor(struct bgp *bgp)
+{
+	if (many.runs && ++many.steps > ENDS_STEPS) {
+		printf("  the tables are asked without an end: %s\n", many.order);
+		case_bad = 1;
+		end();
+		exit(1);
+	}
+	__real_bgp_send_delayed_eor(bgp);
+}
+
+static void ends_route_comes(struct ends_table *t, struct bgp_dest *dest)
+{
+	if (BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(t->bgp, t->afi, t->safi) ||
+	    bgp_gr_waits_for_evpn(t->bgp, t->afi, t->safi))
+		bgp_dest_defer(dest);
+	else
+		__wrap_bgp_process_main_one(t->bgp, dest, t->afi, t->safi);
+}
+
+static void ends_ask_zebra(struct ends_table *t)
+{
+	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+
+	t->bnc = bnc_new(&t->bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, false);
+	SET_FLAG(t->bnc->flags, BGP_NEXTHOP_REGISTERED);
+	LIST_INSERT_HEAD(&t->bnc->paths, &t->path, nh_thread);
+}
+
+/* false: nothing was asked. A route that comes behind the answer is a new one. */
+static bool ends_answer(struct ends_table *t, bool route)
+{
+	if (!t->bnc)
+		return false;
+	LIST_REMOVE(&t->path, nh_thread);
+	UNSET_FLAG(t->bnc->flags, BGP_NEXTHOP_REGISTERED);
+	bnc_free(t->bnc);
+	t->bnc = NULL;
+	if (route)
+		ends_route_comes(t, t->late);
+	return true;
+}
+
+static bool ends_wait_timer(struct ends_table *t)
+{
+	return expired(&ends_info(t)->t_select_deferral) ||
+	       expired(&ends_info(t)->t_select_deferral_tier2);
+}
+
+static bool ends_selects(struct ends_table *t)
+{
+	if (ends_info(t)->gr_deferred)
+		t->given_up = false;
+	return expired(&ends_info(t)->t_route_select);
+}
+
+static bool ends_installed(struct ends_table *t)
+{
+	struct bgp_dest *dests[] = { t->route, t->late };
+	bool any = false;
+
+	for (size_t i = 0; i < array_size(dests); i++) {
+		if (!CHECK_FLAG(dests[i]->flags, BGP_NODE_FIB_INSTALL_PENDING))
+			continue;
+		any = true;
+		t->given_up = false;
+		bgp_dest_decrement_gr_fib_install_pending_count(dests[i]);
+		UNSET_FLAG(dests[i]->flags, BGP_NODE_FIB_INSTALL_PENDING);
+	}
+	return any;
+}
+
+static bool ends_install_timer(struct ends_table *t)
+{
+	if (!event_is_scheduled(ends_info(t)->t_fib_install))
+		return false;
+	t->given_up = true;
+	return expired(&ends_info(t)->t_fib_install);
+}
+
+static bool ends_answers_over(void)
+{
+	bool any = false;
+
+	for (size_t i = 0; i < ENDS_TABLES; i++) {
+		struct graceful_restart_info *gr_info = ends_info(&ends_tables[i]);
+
+		if (!gr_info->answers_since || gr_info->route_sync_tier2)
+			continue;
+		any = true;
+		gr_info->answers_since = monotime(NULL) - ENDS_TIME;
+	}
+	return any && (expired(&bm->t_gr_words) || expired(&bm->t_gr_look_again));
+}
+
+/* false: it cannot happen now */
+static bool ends_happens(enum ends_event now)
+{
+	struct ends_table *of_default = &ends_tables[ENDS_DEFAULT];
+	struct ends_table *of_red = &ends_tables[ENDS_RED];
+
+	switch (now) {
+	case ENDS_DEFAULT_TIMER:
+		return ends_wait_timer(of_default);
+	case ENDS_EVPN_TIMER:
+		return ends_wait_timer(&ends_tables[ENDS_EVPN]);
+	case ENDS_RED_TIMER:
+		return ends_wait_timer(of_red);
+	case ENDS_NEIGHBOR_GOES:
+		if (!listcount(evpn.peer))
+			return false;
+		list_delete_all_node(evpn.peer);
+		bgp_gr_waits_ask(&evpn);
+		return true;
+	case ENDS_DEFAULT_SELECTS:
+		return ends_selects(of_default);
+	case ENDS_RED_SELECTS:
+		return ends_selects(of_red);
+	case ENDS_DEFAULT_INSTALLED:
+		return ends_installed(of_default);
+	case ENDS_RED_INSTALLED:
+		return ends_installed(of_red);
+	case ENDS_DEFAULT_INSTALL_TIMER:
+		return ends_install_timer(of_default);
+	case ENDS_RED_INSTALL_TIMER:
+		return ends_install_timer(of_red);
+	case ENDS_DEFAULT_ANSWER:
+		return ends_answer(of_default, true);
+	case ENDS_RED_ANSWER:
+		return ends_answer(of_red, true);
+	case ENDS_LOOK:
+		if (!expired(&bm->t_gr_words) && !expired(&bm->t_gr_look_again) &&
+		    STAILQ_EMPTY(&marks))
+			return false;
+		words_go();
+		return true;
+	case ENDS_ANSWERS_OVER:
+		return ends_answers_over();
+	case ENDS_L3VNI_GOES:
+		if (!red.l3vni)
+			return false;
+		red.l3vni = 0;
+		fallthrough;
+	case ENDS_COMMIT:
+		bgp_gr_commit_ends();
+		bgp_gr_evpn_wait_check();
+		return true;
+	case ENDS_EVENTS:
+		break;
+	}
+	return false;
+}
+
+/* NULL: nothing is wrong behind an event */
+static const char *ends_wrong(void)
+{
+	const bool look = event_is_scheduled(bm->t_gr_words) ||
+			  event_is_scheduled(bm->t_gr_look_again);
+
+	for (size_t i = 0; i < ENDS_TABLES; i++) {
+		struct ends_table *t = &ends_tables[i];
+		const struct graceful_restart_info *gr_info = ends_info(t);
+		const bool waits = BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(t->bgp, t->afi, t->safi);
+
+		if (t->ended && !gr_info->route_sync_tier2)
+			return "a table that is complete waits again";
+		t->ended = gr_info->route_sync_tier2;
+		if (t->pending > 1 || t->complete > 1)
+			return "zebra hears a word of a table again";
+		if (t->ended && gr_info->gr_deferred)
+			return "complete with a route left to select";
+		if (t->given_up && event_is_scheduled(gr_info->t_fib_install))
+			return "zebra is waited for again behind the time for it";
+		if (!t->ended && !waits && !event_is_scheduled(gr_info->t_route_select) &&
+		    !event_is_scheduled(gr_info->t_fib_install) &&
+		    !(gr_info->answers_since && look) && bgp_gr_evpn_wait_ended())
+			return "nothing ends the wait of a table";
+	}
+	return NULL;
+}
+
+static void ends_begin(unsigned int open, bool deferred)
+{
+	reset();
+	many.steps = 0;
+	many.order[0] = '\0';
+	for (size_t i = 0; i < ENDS_TABLES; i++) {
+		struct ends_table *t = &ends_tables[i];
+
+		t->pending = t->complete = 0;
+		t->ended = t->given_up = false;
+		COND_FLAG(t->bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING, many.suppress);
+		SET_FLAG(red_neighbor.af_sflags[t->afi][t->safi], PEER_STATUS_GR_WAIT_EOR);
+	}
+	SET_FLAG(red_multihop.af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR);
+	listnode_add(evpn.peer, &red_neighbor);
+	listnode_add(red.peer, &red_multihop);
+	for (size_t i = 0; i < ENDS_TABLES; i++) {
+		struct ends_table *t = &ends_tables[i];
+
+		(void)bgp_gr_wait_open(t->bgp, t->afi, t->safi, BGP_GR_OPENER_LOAD, true);
+		if (t->route && deferred)
+			bgp_dest_defer(t->route);
+		if (t->route && (open & (1U << i)))
+			ends_ask_zebra(t);
+	}
+	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED);
+	bgp_gr_commit_ends();
+	words_go();
+}
+
+/* zebra and the timers do what is left. NULL: all is complete */
+static const char *ends_rest(void)
+{
+	const char *wrong = NULL;
+	bool any = true;
+
+	for (int i = 0; any && !wrong; i++) {
+		any = false;
+		if (i == ENDS_ROUNDS)
+			return "something goes on without an end";
+		for (enum ends_event now = 0; now < ENDS_COMMIT && !wrong; now++) {
+			many.steps = 0;
+			if (!ends_happens(now))
+				continue;
+			any = true;
+			wrong = ends_wrong();
+		}
+	}
+	for (size_t i = 0; i < ENDS_TABLES && !wrong; i++)
+		if (!ends_tables[i].ended || ends_tables[i].complete != 1)
+			wrong = "zebra does not hear that a table is complete";
+	if (!wrong && !CHECK_FLAG(bm->flags, BM_FLAG_GR_COMPLETE))
+		wrong = "the restart does not end";
+	return wrong;
+}
+
+static void ends_order_over(void)
+{
+	for (size_t i = 0; i < ENDS_TABLES; i++) {
+		struct ends_table *t = &ends_tables[i];
+		struct bgp_dest *dests[] = { t->route, t->late };
+
+		if (!t->route)
+			continue;
+		(void)ends_answer(t, false);
+		for (size_t k = 0; k < array_size(dests); k++) {
+			bgp_dest_defer_end(dests[k]);
+			UNSET_FLAG(dests[k]->flags, BGP_NODE_FIB_INSTALL_PENDING);
+		}
+	}
+	list_delete_all_node(evpn.peer);
+	list_delete_all_node(red.peer);
+}
+
+/* open: the tables with a question to zebra, by their bit */
+static void ends_every_order(unsigned int open, bool deferred, bool suppress)
+{
+	enum ends_event order[ENDS_LENGTH] = {};
+	size_t ran = 0, wrongs = 0;
+	int at;
+
+	many.runs = true;
+	many.suppress = suppress;
+	do {
+		const char *wrong = NULL;
+
+		ends_begin(open, deferred);
+		for (at = 0; at < ENDS_LENGTH && !wrong; at++) {
+			many.steps = 0;
+			strlcat(many.order, at ? ", " : "", sizeof(many.order));
+			strlcat(many.order, ends_event_names[order[at]], sizeof(many.order));
+			if (!ends_happens(order[at]))
+				break;
+			wrong = ends_wrong();
+		}
+		/* what cannot happen here cannot with another end of the order either */
+		if (at == ENDS_LENGTH || wrong)
+			ran++;
+		if (at == ENDS_LENGTH && !wrong)
+			wrong = ends_rest();
+		ends_order_over();
+		if (wrong && !wrongs++)
+			printf("  %s: %s\n", wrong, many.order);
+
+		at = MIN(at, ENDS_LENGTH - 1);
+		for (int i = at + 1; i < ENDS_LENGTH; i++)
+			order[i] = 0;
+		while (at >= 0 && ++order[at] == ENDS_EVENTS)
+			order[at--] = 0;
+	} while (at >= 0);
+	many.runs = many.suppress = false;
+
+	if (wrongs)
+		printf("  %zu of %zu orders\n", wrongs, ran);
+	due("a wrong end of the tables", wrongs || !ran, false);
+}
+
+static void tables_end_in_every_order(void)
+{
+	/* no question, one of default, one of RED, one of each */
+	static const unsigned int questions[] = { 0, 1U << ENDS_DEFAULT, 1U << ENDS_RED,
+						  1U << ENDS_DEFAULT | 1U << ENDS_RED };
+	const struct prefix late = { .family = AF_INET, .prefixlen = 24 };
+	const struct prefix p = { .family = AF_INET, .prefixlen = 16 };
+
+	table_neighbor(&red_neighbor, &red_connection, false);
+	red_neighbor.bgp = &evpn;
+	red_neighbor.afc[AFI_L2VPN][SAFI_EVPN] = 1;
+	table_neighbor(&red_multihop, &red_multihop_connection, false);
+	evpn.select_defer_time = red.select_defer_time = ENDS_TIME;
+	for (size_t i = 0; i < ENDS_TABLES; i++) {
+		struct ends_table *t = &ends_tables[i];
+
+		if (t->safi != SAFI_UNICAST)
+			continue;
+		t->route = bgp_node_get(t->bgp->rib[t->afi][t->safi], &p);
+		t->late = bgp_node_get(t->bgp->rib[t->afi][t->safi], &late);
+	}
+
+	for (unsigned int i = 0; i < 4 * array_size(questions); i++) {
+		static char name[128];
+		const unsigned int open = questions[i / 4];
+
+		snprintfrr(name, sizeof(name), "tables end in every order%s%s%s%s",
+			   open & (1U << ENDS_DEFAULT) ? ", a question of default" : "",
+			   open & (1U << ENDS_RED) ? ", a question of RED" : "",
+			   i & 1 ? ", deferred routes" : "", i & 2 ? ", fib suppress" : "");
+		begin(name);
+		ends_every_order(open, i & 1, i & 2);
+		end();
+	}
+
+	reset();
+	for (size_t i = 0; i < ENDS_TABLES; i++) {
+		if (!ends_tables[i].route)
+			continue;
+		bgp_dest_unlock_node(ends_tables[i].route);
+		bgp_dest_unlock_node(ends_tables[i].late);
+	}
+	XFREE(MTYPE_TMP, red_neighbor.host);
+	XFREE(MTYPE_TMP, red_multihop.host);
+	evpn.select_defer_time = red.select_defer_time = 3600;
+}
+
 int main(void)
 {
+	/* a case that never ends or aborts leaves the lines in front of it */
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	master = event_master_create(NULL);
 	bm = &test_bm;
 	bm->master = master;
@@ -1632,6 +2153,15 @@ int main(void)
 	every_hold();
 	end();
 
+	begin("a table waits for the open questions of a tenant");
+	question_open(&red, false);
+	question_open(&red, true);
+	end();
+
+	begin("a table waits for the open questions of the EVPN instance");
+	question_open(&evpn, false);
+	end();
+
 	begin("every route of a bridge domain is selected before EVPN is complete");
 	routes_of_a_bridge_domain();
 	end();
@@ -1663,6 +2193,8 @@ int main(void)
 	begin("a table ends in every order, a neighbor, a late L3VNI, fib suppress");
 	table_every_order(true, true, true);
 	end();
+
+	tables_end_in_every_order();
 
 	reset();
 	return failed;
