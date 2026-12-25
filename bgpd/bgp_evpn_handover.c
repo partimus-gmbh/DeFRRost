@@ -380,6 +380,12 @@ static struct handover_segment *segment_of_route(const struct bgp *bgp,
 	return es && bgp_evpn_local_es_bgp(es) == bgp ? segment_of(es) : NULL;
 }
 
+/*
+ * What the answer stands on beside the path: the records of the segment and their numbers, the
+ * import route targets of its EVIs, and the address of this node. Whoever sets one of them has
+ * the paths asked again (segment_ask_again()): no route comes for it. What is read here in
+ * addition needs the same.
+ */
 void bgp_evpn_handover_wants(struct bgp *bgp, const struct prefix_evpn *evp,
 			     const struct bgp_path_info *path,
 			     void (*want)(void *arg, struct bgp_evpn_handover *record,
@@ -573,6 +579,14 @@ static void segment_ask_again(struct handover_segment *segment)
 		segments_due_add_tail(&to_ask, segment);
 	if (!bm->terminating)
 		event_add_event(bm->master, ask_event, NULL, 0, &t_ask);
+}
+
+void bgp_evpn_handover_address_changed(const struct bgp_evpn_es *es)
+{
+	struct handover_segment *segment = segment_of(es);
+
+	if (segment)
+		segment_ask_again(segment);
 }
 
 void bgp_evpn_handover_targets_changed(struct evpn_bd *bd)

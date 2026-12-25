@@ -105,6 +105,8 @@ bgp_evpn_handover_word_next_hop(const struct bgp_evpn_handover_word *word);
  * all that changes in this turn, and in front of whoever reads a record before that.
  */
 extern void bgp_evpn_handover_targets_changed(struct evpn_bd *bd);
+/* The same for the address of this node at the segment: a path with it is no other node's. */
+extern void bgp_evpn_handover_address_changed(const struct bgp_evpn_es *es);
 
 /* The shows, of one EVI and of one segment. json: NULL for text. */
 extern void bgp_evpn_handover_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi,

@@ -2635,6 +2635,7 @@ static void bgp_evpn_local_es_address_set(struct bgp_evpn_es *es,
 			   &es->originator_ip, originator_ip);
 	bgp_evpn_es_settle_to(es, &bgp_evpn_es_want_nothing);
 	es->originator_ip = *originator_ip;
+	bgp_evpn_handover_address_changed(es);
 }
 
 static void bgp_evpn_local_es_do_del(struct bgp *bgp, struct bgp_evpn_es *es)
