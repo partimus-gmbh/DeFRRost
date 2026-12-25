@@ -2337,6 +2337,7 @@ static void check_devices(const char *name, const struct interface *const vx[2],
 {
 	char title[128], got[128] = "";
 
+	device_rows_settle();
 	for (unsigned int i = 0; i < 2; i++) {
 		const struct kernel_row *row = kernel_find(vx[i], true, NULL);
 

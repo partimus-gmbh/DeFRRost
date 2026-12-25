@@ -273,6 +273,8 @@ static void kernel_drop(struct kernel_row *at)
 
 /* What the kernel says to each row that is put, 0: it takes it */
 static int kernel_refuses;
+/* and to each that is deleted */
+static int kernel_keeps;
 
 /* The one message of an operation, and what the kernel says to it */
 static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_dev_msg msg,
@@ -298,6 +300,8 @@ static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_de
 	if (msg != ZFDB_DEV_MSG_DELETE && kernel_refuses)
 		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR,
 					       .err = kernel_refuses };
+	if (msg == ZFDB_DEV_MSG_DELETE && kernel_keeps)
+		return (struct zneigh_answer){ .kind = ZFDB_DEV_ANSWER_ERROR, .err = kernel_keeps };
 	if (msg == ZFDB_DEV_MSG_DELETE)
 		kernel_drop(at);
 	else
@@ -382,6 +386,19 @@ static void settle(void)
 	}
 }
 
+/* The pause behind a refused operation is over */
+static void pause_over(void)
+{
+	struct event *t = NULL;
+	struct event event;
+	bool done = false;
+
+	event_add_timer_msec(zrouter.master, work_done, &done, 500, &t);
+	while (!done && event_fetch(zrouter.master, &event))
+		event_call(&event);
+	settle();
+}
+
 /* ---- the writes of single callers ---- */
 
 __typeof__(dplane_rem_neigh_add) __wrap_dplane_rem_neigh_add;
@@ -420,7 +437,7 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *
 {
 	struct kernel_row *at = kernel_find(ifp->ifindex, addr);
 
-	if (at)
+	if (at && !kernel_keeps)
 		at->there = false;
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
@@ -1682,10 +1699,11 @@ static void two_in_a_vlan(void)
 	rows_of_the_second("a device for each");
 }
 
-static void two_in_a_vlan_single(void)
+/* A device with both VNIs. The kernel is asked for its rows as for those of the others */
+static struct interface *single_new(const char *name, vni_t first, vni_t second)
 {
-	struct zebra_vxlan_vni vnis[] = { { .vni = 100 }, { .vni = 200 } };
-	struct interface *single = dev_new("vxs", ZEBRA_IF_VXLAN);
+	struct zebra_vxlan_vni vnis[] = { { .vni = first }, { .vni = second } };
+	struct interface *single = dev_new(name, ZEBRA_IF_VXLAN);
 	struct hash *table = zebra_vxlan_vni_table_create();
 	struct zebra_if *zif = single->info;
 
@@ -1696,6 +1714,69 @@ static void two_in_a_vlan_single(void)
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_SVD;
 	zif->l2info.vxl.vni_info.vni_table = table;
 	port_in(single);
+	return single;
+}
+
+static struct interface *tenant_on_a_single_one(void)
+{
+	struct interface *single = single_new("vxs", 301, 302);
+
+	vlan_of(vx3, 301, 0);
+	l3_on_vxlan(tenant, single);
+	vlan_of(single, 301, 30);
+	assert(zl3vni_oper_up(tenant));
+	next_hop(3, &mac_c, true);
+	settle();
+	rows("a next hop on a single VXLAN device", "svi30 3 remote c, vxs 3 remote c");
+	return single;
+}
+
+/*
+ * The next hops of all tenants on a single VXLAN device are neighbors of the
+ * device too. A row of theirs that the kernel does not let go is not forgotten.
+ */
+static void next_hop_of_a_single_device_is_kept(void)
+{
+	tenant_on_a_single_one();
+	kernel_keeps = EBUSY;
+	next_hop(3, &mac_c, false);
+	settle();
+	rows("the kernel refuses to delete the row", "svi30 3 remote c, vxs 3 remote c");
+	kernel_keeps = 0;
+	pause_over();
+	rows("the next try is taken", "");
+}
+
+static void next_hop_of_a_single_device_is_refused(void)
+{
+	struct interface *single = tenant_on_a_single_one();
+	struct ipaddr addr = host(3);
+
+	next_hop(3, &mac_c, false);
+	settle();
+	rows("the route is gone", "");
+	kernel_refuses = ENOBUFS;
+	next_hop(3, &mac_a, true);
+	settle();
+	rows("the kernel refuses the row", "");
+	kernel_refuses = 0;
+	pause_over();
+	rows("the next try to write it is taken", "svi30 3 remote a, vxs 3 remote a");
+	next_hop(3, &mac_b, true);
+	settle();
+	rows("its router has another MAC", "svi30 3 remote b, vxs 3 remote b");
+	kernel_drop(kernel_find(single->ifindex, &addr));
+	settle();
+	rows("the device goes down, and the kernel drops its rows", "svi30 3 remote b");
+	zl3vni_svd_hold(tenant, true);
+	settle();
+	rows("it is up again", "svi30 3 remote b, vxs 3 remote b");
+}
+
+static void two_in_a_vlan_single(void)
+{
+	struct interface *single = single_new("vxs", 100, 200);
+
 	vlan_of(vx, 100, 0);
 	vlan_of(vx2, 200, 0);
 	l2_on_vxlan(evpn, single);
@@ -1981,6 +2062,8 @@ int main(int argc, char **argv)
 		alone(before_its_svi);
 		alone(two_in_a_vlan);
 		alone(two_in_a_vlan_single);
+		alone(next_hop_of_a_single_device_is_kept);
+		alone(next_hop_of_a_single_device_is_refused);
 		alone(more_than_are_out);
 		orders("HCTO", 0);
 	}

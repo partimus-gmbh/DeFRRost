@@ -180,6 +180,16 @@ for family in ("IPv4", "IPv6"):
         "a host is heard there, a single one",
         "no look through all instances, there, a single one",
         "a route ends there, a single one",
+        "a next hop on a single VXLAN device",
+        "the kernel refuses to delete the row",
+        "the next try is taken",
+        "a next hop on a single VXLAN device",
+        "the route is gone",
+        "the kernel refuses the row",
+        "the next try to write it is taken",
+        "its router has another MAC",
+        "the device goes down, and the kernel drops its rows",
+        "it is up again",
         "more rows than are out at a time",
     ]:
         TestZebraEvpnNeighWire.okfail("%s, %s" % (family, case))
