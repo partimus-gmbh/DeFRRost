@@ -2926,6 +2926,8 @@ enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind)
 	case ZEVPN_DP_REASON_NOT_BRIDGED:
 	case ZEVPN_DP_REASON_NO_VXLAN:
 		return ZEVPN_DP_NONE;
+	case ZEVPN_DP_REASON_STAYS_CLOSED:
+		return ZEVPN_DP_ENFORCED;
 	case ZEVPN_DP_REASON_STRAY:
 	case ZEVPN_DP_REASON_BYPASS:
 	case ZEVPN_DP_REASON_NO_BOND:

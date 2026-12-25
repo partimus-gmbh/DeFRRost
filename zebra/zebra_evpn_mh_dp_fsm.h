@@ -790,6 +790,11 @@ enum zevpn_dp_reason_kind {
 	ZEVPN_DP_REASON_UNKNOWN_ATTRIBUTE,
 	/* in progress: a fact changed since the pass began */
 	ZEVPN_DP_REASON_CHANGED,
+	/*
+	 * enforced: device stands on the closed port and is in the bridge why_device with a
+	 * VXLAN device. No EVI of the segment opens its VLAN
+	 */
+	ZEVPN_DP_REASON_STAYS_CLOSED,
 
 	ZEVPN_DP_REASON_MAX,
 };
@@ -842,7 +847,10 @@ struct zevpn_dp_reason {
  * not cover. This stands on the facts alone, whatever the looks showed.
  */
 struct zevpn_dp_uncovered {
-	/* START: in none, or the port is closed. Else with the device and the bridge it is in */
+	/*
+	 * START: in none. PER_VNI or ON_TOP: past the filters of an all-active port.
+	 * STAYS_CLOSED: not at all, the port is closed. With the device and the bridge it is in
+	 */
 	enum zevpn_dp_reason_kind kind;
 	ifindex_t device;
 	ifindex_t bridge;

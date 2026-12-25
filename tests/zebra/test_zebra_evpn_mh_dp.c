@@ -3960,6 +3960,7 @@ static const char *const reason_names[ZEVPN_DP_REASON_MAX] = {
 	[ZEVPN_DP_REASON_SHARED_BLOCK] = "shared-block",
 	[ZEVPN_DP_REASON_UNKNOWN_ATTRIBUTE] = "unknown-attribute",
 	[ZEVPN_DP_REASON_CHANGED] = "changed",
+	[ZEVPN_DP_REASON_STAYS_CLOSED] = "stays-closed",
 };
 
 /* "not-enforced: missing port 23 error 28 held, changed port" */
