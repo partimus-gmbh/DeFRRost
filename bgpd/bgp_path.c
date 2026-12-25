@@ -58,6 +58,17 @@ static void bgp_path_dest_select_pending(struct bgp_dest *dest)
 	SET_FLAG(dest->flags, BGP_NODE_SELECT_PENDING);
 }
 
+/*
+ * The table's hash of paths finds the path that a neighbor sends again or
+ * withdraws (bgp_received_path_find()). A path that bgpd originates is no path
+ * of a neighbor and is in no hash: its key is not its own, as two sources can
+ * give a tenant two routes of one prefix.
+ */
+static bool bgp_path_is_hashed(const struct bgp_path_info *pi)
+{
+	return pi->peer != pi->peer->bgp->peer_self;
+}
+
 void bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
 				   struct bgp_path_info *pi)
 {
@@ -73,9 +84,8 @@ void bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
 		top->prev = pi;
 	bgp_dest_set_bgp_path_info(dest, pi);
 
-	/* Add this path info to global hash (per AFI/SAFI table) */
 	table = bgp_dest_table(dest);
-	if (table)
+	if (table && bgp_path_is_hashed(pi))
 		bgp_pi_hash_add(&table->pi_hash, pi);
 
 	SET_FLAG(pi->flags_w, BGP_PATH_UNSORTED);
@@ -516,21 +526,15 @@ bool bgp_path_labels_set(struct bgp_dest *dest, struct bgp_path_info *pi,
 }
 
 /*
- * The path id is part of the key of the table's hash of paths. The hash can
- * refuse pi under its new id: a removed path has it still, or two paths change
- * their ids one after the other. pi is in no hash then, which only a search
- * for the path of a neighbor would miss, and its reap finds nothing to take
- * out.
+ * The path id of a path that bgpd originates. That of a neighbor's path is part
+ * of its key in the table's hash and stays.
  */
 void bgp_path_rx_id_set(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t id)
 {
-	struct bgp_table *table = bgp_dest_table(dest);
-
+	assert(!bgp_path_is_hashed(pi));
 	if (pi->addpath_rx_id == id)
 		return;
-	bgp_pi_hash_del(&table->pi_hash, pi);
 	pi->addpath_rx_id = id;
-	bgp_pi_hash_add(&table->pi_hash, pi);
 	bgp_path_dest_mark(dest, pi);
 }
 
