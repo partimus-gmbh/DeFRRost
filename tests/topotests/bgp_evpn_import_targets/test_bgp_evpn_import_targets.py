@@ -18,9 +18,12 @@ A peer that changes its preference is in the election all the time. leaf1
 changes its role once if the new preference says so, else not at all: in
 between it would forward the broadcast, unknown and multicast frames that the
 peer forwards too. The state at the end is right in either case, so the test
-reads what zebra elected on the way, from its log: a role that lasts for less
-than a millisecond is in no answer of a show command. bgpd's log tells what
-it said about the peer.
+reads what zebra did on the way, from its log: a role that lasts for less than a
+millisecond is in no answer of a show command. bgpd elects and says for each EVI
+whether leaf1 forwards: zebra logs each word that is news to it, and each role
+of the segment that follows with the number of EVIs it forwards for. Both have to
+be what is due, no more and no less. bgpd's log tells what it said about the
+peer.
 
 An ES route without any route target, whose ES-Import target a policy took, is
 gone when it is withdrawn: leaf1 is the DF again.
@@ -53,7 +56,13 @@ ES_IF = "hostbond1"
 X = "10.0.0.9"
 OWN = 30000
 
-ROLE = re.compile(r"df-change es (\S+) (non-df|df) to (non-df|df);")
+ROLE = re.compile(
+    r"df-change es (\S+) (non-df|df) to (non-df|df), for (\d+) of (\d+) EVIs;"
+)
+WORD = re.compile(r"es (\S+) evi (\d+): word (\d+) with number \d+ is news")
+# enum evpn_df_word
+WORDS = {"0": "none", "1": "non-df", "2": "df"}
+VNI = "100"
 
 
 def build_topo(tgen):
@@ -230,13 +239,30 @@ class Log:
 
 
 def roles(log):
-    "The roles zebra gave leaf1 on the segment, each change with its time."
+    """The roles zebra gave leaf1 on the segment, each change with the EVIs it
+    forwards for, of how many."""
     out = []
     for line in log.lines():
         m = ROLE.search(line)
         if m and m.group(1) == ESI and m.group(2) != m.group(3):
-            out.append((m.group(3), line.split(" ")[1]))
+            out.append((m.group(3), int(m.group(4)), int(m.group(5))))
     return out
+
+
+def words(log):
+    "What zebra heard of bgpd for the EVIs of the segment, each word that was news."
+    found = [WORD.search(line) for line in log.lines()]
+    return [(m.group(2), WORDS[m.group(3)]) for m in found if m and m.group(1) == ESI]
+
+
+def check_way(zebra, bgpd, due, peer):
+    "On the way leaf1 had the roles due, for its one EVI, and none beside them."
+    told = "told by bgpd: %s, %s" % (words(zebra), said(bgpd, peer))
+    got = roles(zebra)
+    assert got == [
+        (role, 1 if role == "df" else 0, 1) for role in due
+    ], "leaf1 was %s, %s" % (got, told)
+    assert words(zebra) == [(VNI, role) for role in due], told
 
 
 def said(log, peer):
@@ -251,11 +277,7 @@ def changed(tgen, action, df, peers, due, peer):
     zebra, bgpd = Log(leaf1, "zebra"), Log(leaf1, "bgpd")
     action()
     expect(check_df, leaf1, df, peers)
-    got = roles(zebra)
-    assert [role for role, _ in got] == due, "leaf1 was %s, told by bgpd: %s" % (
-        got,
-        said(bgpd, peer),
-    )
+    check_way(zebra, bgpd, due, peer)
 
 
 def leaf2_preference(tgen, pref):
@@ -336,7 +358,7 @@ def test_another_route_target_of_the_ad_route():
     second_domain(tgen.gears["leaf2"])
     expect(per_es_targets)
     expect(check_df, leaf1, False, {"10.0.0.2": 40000})
-    assert not roles(zebra), said(bgpd, "10.0.0.2")
+    check_way(zebra, bgpd, [], "10.0.0.2")
 
 
 def test_the_session_of_the_df_ends_and_comes_back():
