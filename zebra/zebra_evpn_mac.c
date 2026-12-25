@@ -2344,9 +2344,11 @@ int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 	old_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
 	if (!clear_static && zebra_evpn_mac_is_static(mac)) {
 		/* this is a synced entry and can only be removed when the
-		 * es-peers stop advertising it.
+		 * es-peers stop advertising it. The static mark is the host's
+		 * that went, a peer's entry has none.
 		 */
 		zebra_evpn_mac_clear_fwd_info(mac);
+		zebra_evpn_mac_sticky_set(mac, false);
 
 		if (IS_ZEBRA_DEBUG_EVPN_MH_MAC) {
 			char mac_buf[MAC_BUF_SIZE];
