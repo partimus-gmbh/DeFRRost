@@ -125,6 +125,9 @@ static void dp_fact_dev(const struct zevpn_dev_record *rec, void *arg)
 	dev->ifindex = rec->ifindex;
 	dev->record = rec->incarnation;
 	dev->kind = dp_kind(rec);
+	if ((rec->kind == ZEBRA_IF_VLAN || rec->kind == ZEBRA_IF_MACVLAN) &&
+	    rec->link_state == ZEVPN_LINK_INDEX)
+		dev->lower = rec->link;
 	switch (rec->attachment.state) {
 	case ZEVPN_MASTER_NONE:
 		dev->bridge_known = true;

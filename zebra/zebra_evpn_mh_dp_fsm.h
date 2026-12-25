@@ -163,6 +163,8 @@ struct zevpn_dp_dev {
 	bool bridge_known;
 	/* IFINDEX_INTERNAL: in none. Else a device of kind bridge */
 	ifindex_t bridge;
+	/* a VLAN or MACVLAN device: the one beneath, whose frames it takes. Else IFINDEX_INTERNAL */
+	ifindex_t lower;
 };
 
 /* The VLANs of a segment's port, as in struct zevpn_rows_facts. */
@@ -684,6 +686,8 @@ enum zevpn_dp_reason_kind {
 	ZEVPN_DP_REASON_NO_BOND,
 	/* device is a VXLAN device for one VNI */
 	ZEVPN_DP_REASON_PER_VNI,
+	/* device stands on the port, and is itself in the bridge why_device with a VXLAN device */
+	ZEVPN_DP_REASON_ON_TOP,
 	/* count peers, more than can be filtered */
 	ZEVPN_DP_REASON_TOO_MANY_PEERS,
 	/* a peer has no index */

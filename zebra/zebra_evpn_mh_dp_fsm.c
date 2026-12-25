@@ -2397,6 +2397,7 @@ enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind)
 	case ZEVPN_DP_REASON_STRAY:
 	case ZEVPN_DP_REASON_NO_BOND:
 	case ZEVPN_DP_REASON_PER_VNI:
+	case ZEVPN_DP_REASON_ON_TOP:
 	case ZEVPN_DP_REASON_TOO_MANY_PEERS:
 	case ZEVPN_DP_REASON_NO_INDEX:
 	case ZEVPN_DP_REASON_NO_CLEAR:

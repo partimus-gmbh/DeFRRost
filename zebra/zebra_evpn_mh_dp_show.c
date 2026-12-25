@@ -146,7 +146,7 @@ static void dp_whose_text(struct fbuf *fb, const struct zevpn_dp_reason *reason)
 static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdict,
 			   const struct zevpn_dp_reason *reason)
 {
-	char name[DP_DEV_LEN], at[DP_TIME_LEN];
+	char name[DP_DEV_LEN], other[DP_DEV_LEN], at[DP_TIME_LEN];
 	const char *dev = dp_dev_name(name, reason->device);
 
 	switch (reason->kind) {
@@ -193,6 +193,10 @@ static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdi
 		break;
 	case ZEVPN_DP_REASON_PER_VNI:
 		bprintfrr(fb, "per-VNI device %s unsupported", dev);
+		break;
+	case ZEVPN_DP_REASON_ON_TOP:
+		bprintfrr(fb, "sub-interface %s of the port is in %s, unsupported", dev,
+			  dp_dev_name(other, reason->why_device));
 		break;
 	case ZEVPN_DP_REASON_TOO_MANY_PEERS:
 		bprintfrr(fb, "%u peers, limit %d", reason->count, ES_VTEP_MAX_CNT);
