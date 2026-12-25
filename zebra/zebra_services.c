@@ -3306,7 +3306,7 @@ static void zsvc_kobj_seen(struct zsvc_kobj *o, enum zsvc_kstate st, const struc
 	if (o->req.op) {
 		bool in = !!o->op_want;
 
-		if ((st == ZSVC_K_IN) != in ||
+		if (st != (in ? ZSVC_K_IN : ZSVC_K_OUT) ||
 		    (o->kind == ZSVC_KF && in && mac && memcmp(mac, &o->op_mac, ETH_ALEN)))
 			zsvc_kobj_contradicts(o);
 	}
