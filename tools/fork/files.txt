@@ -602,7 +602,6 @@ tests/zebra/test_netlink_dplane.c
 tests/zebra/test_netlink_dump.c
 tests/zebra/test_netlink_told.c
 tests/zebra/test_netlink_walk.c
-tests/zebra/test_nhg_evpn_labels.c
 tests/zebra/test_nhg_resolved.c
 tests/zebra/test_rib_update.c
 tests/zebra/test_zebra_bd_tenant.c
@@ -646,6 +645,8 @@ tests/zebra/test_zebra_evpn_req.c
 tests/zebra/test_zebra_evpn_tenants.c
 tests/zebra/test_zebra_evpn_undeclared.c
 tests/zebra/test_zebra_evpn_undeclared_wire.c
+tests/zebra/test_zebra_evpn_way.c
+tests/zebra/test_zebra_evpn_way.h
 tests/zebra/test_zebra_fpm_router_mac.c
 tests/zebra/test_zebra_gr_record.c
 tests/zebra/test_zebra_gr_sweep.c
@@ -787,6 +788,8 @@ zebra/zebra_evpn_undeclared_wire.c
 zebra/zebra_evpn_undeclared_wire.h
 zebra/zebra_evpn_vlan.c
 zebra/zebra_evpn_vlan.h
+zebra/zebra_evpn_way.c
+zebra/zebra_evpn_way.h
 zebra/zebra_fec_label.c
 zebra/zebra_fec_label.h
 zebra/zebra_fpm_conf.c

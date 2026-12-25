@@ -26,6 +26,10 @@
  * leaves.
  * The next hop of a downstream VNI is sent from the address that the L3VNI
  * which lends it the device was given, not from what the device says.
+ * A next hop leaves by the SVI or the device that the tenant it names has now,
+ * without a word of bgpd, and by none if that tenant is gone, is down or has
+ * another VNI. The VRF of the route's table lends a device to a tenant without
+ * an L3VNI. A tenant that gets its L3VNI has the holds of its routes.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -131,7 +135,6 @@ static void check(const char *name, const char *got, const char *want)
 
 #define RED_L3VNI  4001
 #define OTHER_VNI  4002
-#define BLUE_L3VNI 4002
 #define RED_VLAN   40
 #define BLUE_VLAN  50
 #define RED_ID	   10
@@ -144,6 +147,8 @@ static void check(const char *name, const char *got, const char *want)
 #define DOWN_TABLE 1040
 #define BLUE_L3VNI 4002
 #define BLUE_VLAN  50
+#define DEF_L3VNI  4005
+#define DEF_VLAN   60
 #define VTEP	   "192.0.2.2"
 #define OTHER_VTEP "192.0.2.3"
 #define RMAC_A	   "02:00:00:00:02:0a"
@@ -514,6 +519,23 @@ static void queue_settle(void)
 		event_call(&event);
 }
 
+/* RED has no L3VNI as bgpd sees it */
+static bool red_is_bare;
+
+/* The name of a next hop: the tenant and the L3VNI that it has for bgpd */
+static void nexthop_name(struct nexthop *nh, vrf_id_t tenant)
+{
+	vni_t own = 0;
+
+	if (tenant == RED_ID && !red_is_bare)
+		own = RED_L3VNI;
+	else if (tenant == BLUE_ID)
+		own = BLUE_L3VNI;
+	SET_FLAG(nh->flags, NEXTHOP_FLAG_EVPN_NAMED);
+	nh->named_vrf_id = tenant;
+	nh->named_own = evpn_wire_id_vni(own);
+}
+
 /* bgpd's next hop of tenant: vtep behind rmac, over the tenant's SVI */
 static struct nexthop *evpn_nexthop(const char *vtep, struct interface *svi, vrf_id_t tenant,
 				    const char *rmac)
@@ -524,7 +546,7 @@ static struct nexthop *evpn_nexthop(const char *vtep, struct interface *svi, vrf
 	inet_pton(AF_INET, vtep, &ip);
 	nh = nexthop_from_ipv4_ifindex(&ip, NULL, svi->ifindex, svi->vrf->vrf_id);
 	SET_FLAG(nh->flags, NEXTHOP_FLAG_ONLINK | NEXTHOP_FLAG_EVPN);
-	nh->named_vrf_id = tenant;
+	nexthop_name(nh, tenant);
 	prefix_str2mac(rmac, &nh->rmac);
 	return nh;
 }
@@ -1444,7 +1466,7 @@ static void downstream_add(vrf_id_t vrf_id, uint32_t table, const char *prefix)
 	str2prefix(prefix, &p);
 	inet_pton(AF_INET, VTEP, &vtep);
 	nh = nexthop_from_ipv4_ifindex(&vtep, NULL, 0, vrf_id);
-	nh->named_vrf_id = vrf_id;
+	nexthop_name(nh, vrf_id);
 	SET_FLAG(nh->flags, NEXTHOP_FLAG_ONLINK | NEXTHOP_FLAG_EVPN);
 	prefix_str2mac(RMAC_A, &nh->rmac);
 	vni2label(DOWNSTREAM_VNI, &label);
@@ -2500,6 +2522,315 @@ static void table_rows(const char *device)
 	check_next_hop(device, "came and went while down, the route is gone", NOTHING);
 }
 
+/* ---- the way out of a next hop follows the tenant that it names ---- */
+
+#define WAY_PREFIX "10.7.3.0/24"
+#define NEW_VNI	   4003
+
+/* bgpd's route of a table to WAY_PREFIX, its next hop is in tenant and is sent with DOWNSTREAM_VNI */
+static void way_add(vrf_id_t vrf_id, uint32_t table, uint64_t flags, vrf_id_t tenant)
+{
+	struct route_entry *re = zebra_rib_route_entry_new(vrf_id, ZEBRA_ROUTE_BGP, 0,
+							   ZEBRA_FLAG_EVPN_ROUTE | flags, 0, table,
+							   0, 0, 200, 0);
+	struct nexthop_group *ng = nexthop_group_new();
+	struct nexthop *nh = evpn_nexthop(VTEP, red_svi, tenant, RMAC_A);
+	mpls_label_t label;
+	struct prefix p;
+
+	str2prefix(WAY_PREFIX, &p);
+	vni2label(DOWNSTREAM_VNI, &label);
+	nexthop_add_labels(nh, ZEBRA_LSP_EVPN, 1, &label);
+	nexthop_group_add_sorted(ng, nh);
+	rib_add_multipath(AFI_IP, SAFI_UNICAST, &p, NULL, re, ng, false, true);
+	queue_settle();
+}
+
+/* The interface, in its VRF, of the next hop of the route to prefix, and whether it is active */
+static void check_way(const char *name, vrf_id_t vrf_id, uint32_t table, const char *prefix,
+		      const char *want)
+{
+	char title[128], got[128] = "no route";
+	const struct interface *ifp;
+	const struct nexthop *nh;
+	struct route_table *rt;
+	struct route_entry *re;
+	struct route_node *rn;
+	struct prefix p;
+
+	queue_settle();
+	str2prefix(prefix, &p);
+	rt = zebra_vrf_lookup_table_with_table_id(AFI_IP, SAFI_UNICAST, vrf_id, table);
+	rn = rt ? route_node_lookup(rt, &p) : NULL;
+	if (rn) {
+		RNODE_FOREACH_RE (rn, re) {
+			nh = re->nhe->nhg.nexthop;
+			if (!CHECK_FLAG(nh->flags, NEXTHOP_FLAG_ACTIVE)) {
+				snprintfrr(got, sizeof(got), "inactive");
+				continue;
+			}
+			ifp = if_lookup_by_index(nh->ifindex, nh->vrf_id);
+			if (!ifp) {
+				snprintfrr(got, sizeof(got), "by an interface that is not there");
+				continue;
+			}
+			snprintfrr(got, sizeof(got), "by %s%s", ifp->name,
+				   ifp->vrf->vrf_id == nh->vrf_id ? "" : " in the VRF that it had");
+		}
+		route_unlock_node(rn);
+	}
+	snprintfrr(title, sizeof(title), "way out: %s", name);
+	check(title, got, want);
+}
+
+/* RED on one single VXLAN device and BLUE on another, both up. RED's device is returned. */
+static struct interface *two_devices(void)
+{
+	struct interface *red = vxlan_new("vx-red", true, RED_L3VNI, RED_VLAN);
+	struct interface *blue_svi = svi_new("svi-blue", BLUE_ID, BLUE_VLAN);
+
+	(void)vxlan_new("vx-blue", true, BLUE_L3VNI, BLUE_VLAN);
+	svi_up(red_svi, true);
+	svi_up(blue_svi, true);
+	return red;
+}
+
+static void declare_blue(void)
+{
+	declare_tenants(TENANT_JSON("BLUE", "4002"));
+	zebra_settle();
+	queue_settle();
+}
+
+/*
+ * A route that BLUE has from RED leaves by the device of RED, whose L3VNI has
+ * the neighbor, and by none while that is down. RED's own route follows RED's
+ * device into another VRF.
+ */
+static void way_leaked(const char *device)
+{
+	struct interface *red = two_devices();
+
+	declare_red_and_blue();
+	assert(is_l3vni_oper_up(zl3vni_lookup(RED_L3VNI)));
+	assert(is_l3vni_oper_up(zl3vni_lookup(BLUE_L3VNI)));
+
+	way_add(BLUE_ID, BLUE_TABLE, 0, RED_ID);
+	check_way("a leaked route, each tenant has a device", BLUE_ID, BLUE_TABLE, WAY_PREFIX,
+		  "by vx-red");
+	svi_up(red_svi, false);
+	check_way("a leaked route, the tenant it names is down", BLUE_ID, BLUE_TABLE, WAY_PREFIX,
+		  "inactive");
+	svi_up(red_svi, true);
+	check_way("a leaked route, the tenant it names is up again", BLUE_ID, BLUE_TABLE,
+		  WAY_PREFIX, "by vx-red");
+
+	way_add(RED_ID, RED_TABLE, 0, RED_ID);
+	check_way("the tenant's own route", RED_ID, RED_TABLE, WAY_PREFIX, "by vx-red");
+	if_handle_vrf_change(red, BLUE_ID);
+	zebra_settle();
+	check_way("the VXLAN device changed its own VRF", RED_ID, RED_TABLE, WAY_PREFIX,
+		  "by vx-red");
+}
+
+/*
+ * RED has no L3VNI, BLUE lends its device to the route that it has from RED.
+ * It lends none for a tenant that is gone, and does again when that is back.
+ */
+static void way_vrf_goes(const char *device)
+{
+	(void)two_devices();
+	red_is_bare = true;
+	declare_blue();
+	assert(is_l3vni_oper_up(zl3vni_lookup(BLUE_L3VNI)));
+
+	way_add(BLUE_ID, BLUE_TABLE, 0, RED_ID);
+	check_way("a tenant without an L3VNI", BLUE_ID, BLUE_TABLE, WAY_PREFIX, "by vx-blue");
+	vrf_disable(vrf_lookup_by_id(RED_ID));
+	zebra_settle();
+	check_way("the VRF of a tenant without an L3VNI goes", BLUE_ID, BLUE_TABLE, WAY_PREFIX,
+		  "inactive");
+	zebra_vrf_device_table(vrf_lookup_by_id(RED_ID), RED_TABLE);
+	zebra_settle();
+	check_way("the VRF of a tenant without an L3VNI is back", BLUE_ID, BLUE_TABLE, WAY_PREFIX,
+		  "by vx-blue");
+}
+
+/* Whether zebra has a route for the kernel in a table that no VRF has */
+static bool table_route_sent(uint32_t table)
+{
+	struct route_table *rt = zebra_vrf_lookup_table_with_table_id(AFI_IP, SAFI_UNICAST,
+								      VRF_DEFAULT, table);
+	struct route_node *rn;
+	struct prefix p;
+	bool sent;
+
+	str2prefix(WAY_PREFIX, &p);
+	rn = rt ? route_node_lookup(rt, &p) : NULL;
+	assert(rn);
+	sent = rib_dest_from_rnode(rn)->selected_fib;
+	route_unlock_node(rn);
+	return sent;
+}
+
+/*
+ * The VRF that a table belongs to lends its device to the routes in it. A
+ * table that gets another VRF has its routes decided again, as a route that
+ * comes afterwards is.
+ */
+static void way_table_moves(const char *device)
+{
+	(void)two_devices();
+	red_is_bare = true;
+	declare_blue();
+	assert(is_l3vni_oper_up(zl3vni_lookup(BLUE_L3VNI)));
+
+	way_add(BLUE_ID, LATE_TABLE, ZEBRA_FLAG_TABLEID, RED_ID);
+	check_way("a table of BLUE's", BLUE_ID, LATE_TABLE, WAY_PREFIX, "by vx-blue");
+	vrf_device("LATE", LATE_ID, LATE_TABLE);
+	check_way("a VRF without an L3VNI takes the table", LATE_ID, LATE_TABLE, WAY_PREFIX,
+		  "inactive");
+	way_add(LATE_ID, LATE_TABLE, ZEBRA_FLAG_TABLEID, RED_ID);
+	check_way("a route that comes behind it", LATE_ID, LATE_TABLE, WAY_PREFIX, "inactive");
+
+	way_add(BLUE_ID, BLUE_TABLE, ZEBRA_FLAG_TABLEID, RED_ID);
+	check_way("the table of BLUE", BLUE_ID, BLUE_TABLE, WAY_PREFIX, "by vx-blue");
+	vrf_disable(vrf_lookup_by_id(BLUE_ID));
+	check("way out: the VRF of the table goes, nothing is written in front of the decision",
+	      table_route_sent(BLUE_TABLE) ? "written" : "it waits", "it waits");
+	zebra_settle();
+	check_way("the VRF of the table goes, the default one has it", VRF_DEFAULT, BLUE_TABLE,
+		  WAY_PREFIX, "inactive");
+}
+
+/*
+ * A device that comes starts a walk over the routes that have no way out. One
+ * that waits for its tenant is left alone, also with the mark that a next hop
+ * of another kind sets for the whole route.
+ */
+static void check_device_comes(const char *name, bool marked)
+{
+	struct route_entry *re;
+	struct route_node *rn;
+	char title[128];
+	struct prefix p;
+
+	str2prefix(P1, &p);
+	rn = route_node_lookup(red_table(), &p);
+	assert(rn);
+	if (marked)
+		RNODE_FOREACH_RE (rn, re)
+			SET_FLAG(re->status, ROUTE_ENTRY_NO_WAY);
+	rib_update_table(red_table(), RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+	snprintfrr(title, sizeof(title), "way out: %s", name);
+	check(title, zrouter.mq->size ? "decided again" : "left alone", "left alone");
+	if (marked)
+		RNODE_FOREACH_RE (rn, re)
+			UNSET_FLAG(re->status, ROUTE_ENTRY_NO_WAY);
+	route_unlock_node(rn);
+	queue_settle();
+}
+
+/*
+ * BLUE goes and its table stays, with a route in it that RED's name is on. The
+ * default VRF has the table then, and lends its own device to it.
+ */
+static void way_table_given_back(const char *device)
+{
+	struct interface *svi = svi_new("svi-def", VRF_DEFAULT, DEF_VLAN);
+
+	red_is_bare = true;
+	(void)vxlan_new("vx-def", true, DEF_L3VNI, DEF_VLAN);
+	svi_up(svi, true);
+	declare_json(
+		"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-services:l3vpn\":{\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4005}}]}}],\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}]}}");
+	zebra_settle();
+	queue_settle();
+	assert(is_l3vni_oper_up(zl3vni_lookup(DEF_L3VNI)));
+
+	way_add(BLUE_ID, BLUE_TABLE, ZEBRA_FLAG_TABLEID, RED_ID);
+	check_way("the VRF of the table has no device", BLUE_ID, BLUE_TABLE, WAY_PREFIX,
+		  "inactive");
+	vrf_disable(vrf_lookup_by_id(BLUE_ID));
+	zebra_settle();
+	check_way("the default VRF has the table and lends its device", VRF_DEFAULT, BLUE_TABLE,
+		  WAY_PREFIX, "by vx-def");
+}
+
+/* zebra has bgpd's routes of RED, and bgpd says nothing: they leave by the SVI that RED has now */
+static void way_svi_replaced(const char *device)
+{
+	struct interface *svi;
+
+	(void)vxlan_new("vx-l3", false, RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	declare_red();
+	route_add(P1, RMAC_A, 0);
+	check_way("the tenant's SVI", RED_ID, RED_TABLE, P1, "by svi-l3");
+	svi_up(red_svi, false);
+	check_way("the tenant's SVI is down", RED_ID, RED_TABLE, P1, "inactive");
+	check_device_comes("a device comes that the route does not wait for", false);
+	check_device_comes("and another next hop of the route waits for a device", true);
+	svi = svi_new("svi-new", RED_ID, RED_VLAN);
+	svi_up(svi, true);
+	zebra_settle();
+	assert(zl3vni_lookup(RED_L3VNI)->binding->svi_if == svi);
+	check_way("the tenant has another SVI", RED_ID, RED_TABLE, P1, "by svi-new");
+}
+
+/* How many next hops the L3VNI vni of RED holds */
+static void check_holds(const char *device, const char *name, vni_t vni, const char *want)
+{
+	struct zebra_l3vni *l3 = zl3vni_lookup(vni);
+	char title[128], got[64] = "no L3VNI";
+
+	if (l3)
+		snprintfrr(got, sizeof(got), "%zu next hops", zebra_neigh_db_count(l3->nh_table));
+	snprintfrr(title, sizeof(title), "%s: %s", device, name);
+	check(title, got, want);
+}
+
+/*
+ * The holds of a tenant's routes are those of the RIB, whenever its L3VNI came:
+ * behind the routes, and after it was gone. A route of the VNI that the tenant
+ * had before holds nothing in the L3VNI that it has now.
+ */
+static void way_tenant_back(const char *device)
+{
+	struct interface *vx = vxlan_new("vx-l3", is_svd(device), RED_L3VNI, RED_VLAN);
+	struct zebra_vxlan_vni carried = { .vni = NEW_VNI, .access_vlan = RED_VLAN };
+	struct hash *vnis;
+
+	svi_up(red_svi, true);
+	declare_blue();
+	route_add(P1, RMAC_A, 0);
+	declare_red();
+	zebra_settle();
+	queue_settle();
+	check_next_hop(device, "a route from before its L3VNI", ONE(RMAC_A));
+	route_add(P1, RMAC_A, 0);
+	check_next_hop(device, "it is replaced behind its L3VNI", ONE(RMAC_A));
+
+	declare_blue();
+	check_holds(device, "the tenant has no L3VNI", RED_L3VNI, "no L3VNI");
+	declare_red();
+	zebra_settle();
+	queue_settle();
+	check_next_hop(device, "the tenant has its L3VNI again", ONE(RMAC_A));
+
+	/* bgpd's route names 4001 */
+	declare_tenants(TENANT_JSON("RED", "4003"));
+	if (is_svd(device)) {
+		vnis = zebra_vxlan_vni_table_create();
+		(void)hash_get(vnis, &carried, zebra_vxlan_vni_alloc);
+		zebra_vxlan_if_vni_table_add_update(vx, vnis);
+		device_looked_at(vx);
+		zebra_settle();
+	}
+	route_look(P1, RMAC_A);
+	check_holds(device, "a route of the VNI before", NEW_VNI, "0 next hops");
+}
+
 /* who said a host's route: bgpd's session, one that ended, or none, the kernel had it */
 enum sayer { SAYS_NOW, SAID_BEFORE, SAID_BY_NONE, SAYERS };
 
@@ -2528,13 +2859,18 @@ static struct nexthop *host_nexthop(int family, const struct host_hop *hop)
 			     hop->in_blue ? BLUE_ID : RED_ID, hop->rmac ? hop->rmac : RMAC_A);
 	struct in_addr ip = nh->gate.ipv4;
 	mpls_label_t label;
+	vni_t vni;
 
 	if (family == AF_INET6) {
 		nh->type = NEXTHOP_TYPE_IPV6_IFINDEX;
 		ipv4_to_ipv4_mapped_ipv6(&nh->gate.ipv6, ip);
 	}
-	vni2label(hop->vni ? hop->vni : RED_L3VNI, &label);
-	nexthop_add_labels(nh, ZEBRA_LSP_EVPN, 1, &label);
+	/* a VNI that is its tenant's own is no downstream one */
+	vni = hop->vni ? hop->vni : RED_L3VNI;
+	if (vni != nh->named_own.vni) {
+		vni2label(vni, &label);
+		nexthop_add_labels(nh, ZEBRA_LSP_EVPN, 1, &label);
+	}
 	if (hop->weight)
 		nh->weight = hop->weight;
 	return nh;
@@ -2548,9 +2884,10 @@ static struct nexthop *host_nexthop_of_kernel(int family, const struct host_hop 
 	if (hop->vni && !hop->in_blue)
 		nh->ifindex = if_lookup_by_name("vx-red", VRF_DEFAULT)->ifindex;
 	nexthop_del_labels(nh);
-	UNSET_FLAG(nh->flags, NEXTHOP_FLAG_EVPN);
+	UNSET_FLAG(nh->flags, NEXTHOP_FLAG_EVPN | NEXTHOP_FLAG_EVPN_NAMED);
 	memset(&nh->rmac, 0, sizeof(nh->rmac));
 	nh->named_vrf_id = VRF_DEFAULT;
+	nh->named_own = evpn_wire_id_vni(0);
 	nh->weight = 1;
 	return nh;
 }
@@ -2592,8 +2929,15 @@ static void host_withdrawn(struct zserv *bgpd, const struct prefix *p, const str
 		SET_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP);
 		api.nexthop_num = 1;
 		zapi_nexthop_from_nexthop(&api.nexthops[0], nh);
-		/* not copied by it, bgpd sets it by itself */
+		/* not copied by it, bgpd sets them by itself: the VNI is in the name */
 		api.nexthops[0].rmac = nh->rmac;
+		SET_FLAG(api.nexthops[0].flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
+		api.nexthops[0].evpn.own = nh->named_own;
+		api.nexthops[0].evpn.target =
+			nh->nh_label ? evpn_wire_id_vni(label2vni(&nh->nh_label->label[0]))
+				     : nh->named_own;
+		UNSET_FLAG(api.nexthops[0].flags, ZAPI_NEXTHOP_FLAG_LABEL);
+		api.nexthops[0].label_num = 0;
 	}
 	assert(zapi_route_encode(ZEBRA_ROUTE_DELETE, s, &api) >= 0);
 	stream_fifo_push(fifo, s);
@@ -2630,6 +2974,98 @@ static bool host_there(const struct prefix *p)
  * with another VNI is on the VXLAN device. Without a leaf the route is meant,
  * whose ever it is.
  */
+/* the lines that say why a client's next hops are refused */
+static unsigned int unnamed_told;
+
+static void unnamed_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
+{
+	static const char want[] = "without the L3 instance";
+	const char *text;
+	size_t len;
+
+	for (size_t i = 0; i < nmsgs; i++) {
+		text = zlog_msg_text(msgs[i], &len);
+		if (memmem(text, len, want, strlen(want)))
+			unnamed_told++;
+	}
+}
+
+static struct zlog_target unnamed_target = { .prio_min = LOG_DEBUG, .logfn = unnamed_log };
+
+/* bgpd's route to a host whose next hop has a VNI: of EVPN or not, in a label or in its name */
+static void host_sent(const struct prefix *p, bool evpn, bool named)
+{
+	struct nexthop *nh = host_nexthop(p->family, &(struct host_hop){ .vni = BLUE_L3VNI });
+	struct stream_fifo *fifo = stream_fifo_new();
+	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+	struct zapi_nexthop *hop;
+	struct zapi_route api;
+
+	if (!evpn)
+		UNSET_FLAG(nh->flags, NEXTHOP_FLAG_EVPN);
+	zapi_route_init(&api);
+	api.vrf_id = RED_ID;
+	api.type = ZEBRA_ROUTE_BGP;
+	api.safi = SAFI_UNICAST;
+	api.prefix = *p;
+	SET_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP);
+	api.nexthop_num = 1;
+	hop = &api.nexthops[0];
+	zapi_nexthop_from_nexthop(hop, nh);
+	hop->rmac = nh->rmac;
+	if (named) {
+		SET_FLAG(hop->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
+		hop->evpn.own = nh->named_own;
+		hop->evpn.target = evpn_wire_id_vni(BLUE_L3VNI);
+		UNSET_FLAG(hop->flags, ZAPI_NEXTHOP_FLAG_LABEL);
+		hop->label_num = 0;
+	}
+	assert(zapi_route_encode(ZEBRA_ROUTE_ADD, s, &api) >= 0);
+	stream_fifo_push(fifo, s);
+	zserv_handle_commands(zserv_find_client(ZEBRA_ROUTE_BGP, 0), fifo);
+	stream_fifo_free(fifo);
+	nexthop_free(nh);
+	queue_settle();
+}
+
+/*
+ * A client that puts the VNI of an EVPN next hop into a label and names no L3
+ * instance is refused, and that is said once. A VNI in the label of a next hop
+ * that is not EVPN's goes by the interface that it has.
+ */
+static void unnamed_hosts(const char *device)
+{
+	static const struct {
+		const char *name;
+		bool evpn, named, there;
+	} said[] = {
+		{ "with a label and without a name", true, false, false },
+		{ "with a name", true, true, true },
+		{ "not of EVPN, with a VNI as its label", false, false, true },
+	};
+	static const char *const hosts[] = { "10.9.0.1/32", "fd00:9::1/128" };
+	char title[160], told[32];
+
+	(void)vxlan_new("vx-red", is_svd(device), RED_L3VNI, RED_VLAN);
+	declare_red();
+	svi_up(red_svi, true);
+	zlog_target_replace(NULL, &unnamed_target);
+	for (unsigned int i = 0; i < array_size(said); i++)
+		for (unsigned int f = 0; f < array_size(hosts); f++) {
+			struct prefix p;
+
+			str2prefix(hosts[f], &p);
+			host_sent(&p, said[i].evpn, said[i].named);
+			snprintfrr(title, sizeof(title), "way out: %s next hop %s",
+				   f ? "IPv6" : "IPv4", said[i].name);
+			check(title, host_there(&p) ? "a route" : "refused",
+			      said[i].there ? "a route" : "refused");
+			host_withdrawn(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &p, NULL);
+		}
+	snprintfrr(told, sizeof(told), "%u lines", unnamed_told);
+	check("way out: the reason is said once for the client", told, "1 lines");
+}
+
 static void withdrawn_hosts(const char *device)
 {
 	static const struct host_hop its = {}, other = { .leaf = "192.0.2.12" },
@@ -2785,6 +3221,14 @@ int main(int argc, char **argv)
 	in_child("two devices", device_rows, "");
 	in_child(OWN_DEVICE, table_rows, " of a table");
 	in_child(SVD, table_rows, " of a table");
+	in_child("way out", way_leaked, " of a leaked route");
+	in_child("way out", way_vrf_goes, " of a VRF that goes");
+	in_child("way out", way_table_moves, " of a table that moves");
+	in_child("way out", way_table_given_back, " of a table that is given back");
+	in_child("way out", way_svi_replaced, " of an SVI that is replaced");
+	in_child("way out", unnamed_hosts, " of a next hop without a name");
+	in_child(OWN_DEVICE, way_tenant_back, " of a tenant that is back");
+	in_child(SVD, way_tenant_back, " of a tenant that is back");
 	in_child(OWN_DEVICE, withdrawn_hosts, " of a withdrawn host");
 	in_child(SVD, withdrawn_hosts, " of a withdrawn host");
 

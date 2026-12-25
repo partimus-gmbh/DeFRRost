@@ -2195,15 +2195,28 @@ and used as the source VNI for sending traffic to the destination IP-VRF.
 Note that in FRR, Downstream VNI requires the use of single VXLAN devices (SVD)
 for the dataplane and will not work with traditional VXLAN devices.
 
+The nexthop of an EVPN route belongs to a tenant, the VRF that imported the
+route, also where the route was leaked to another VRF from there (in JSON
+``namedVrf``). It is active only while that VRF is there and its L3VNI is up and
+has the VNI the route was imported with. It leaves through the SVI that the
+L3VNI has, and zebra finds that by itself: with another SVI, or an L3VNI that
+comes up or goes down, the routes follow without bgpd sending them again.
+
 A downstream VNI route leaves through a single VXLAN device: the device of the
-L3VNI of the route's VRF; else the device of the L3VNI of the route's VNI, if
-that VNI is an L3VNI of this router; else the device of the L3VNI of the
-instance the route was leaked from (in JSON ``namedVrf``). Each L3VNI lends its
-device only while it is up. A route none of these serves stays inactive, also
-in a VRF without an L3VNI and also when the router has a single VXLAN device
-only: no device is guessed, and its nexthop names no interface until an L3VNI
-lends one. zebra chooses again whenever such an L3VNI comes up or goes down or
-the device's local address changes, without bgpd sending the route again.
+tenant's own L3VNI. If the tenant has no L3VNI, or one on a VXLAN device of its
+own, it is the device of the L3VNI of the VRF whose table the route is in; else
+the device of the L3VNI of the route's VNI, if that VNI is an L3VNI of this
+router. Each L3VNI lends its device only while it is up. A route none of these
+serves stays inactive, also when the router has a single VXLAN device only: no
+device is guessed, and its nexthop names no interface until an L3VNI lends one.
+zebra chooses again whenever such an L3VNI comes up or goes down or the device
+changes, its local address and its VRF included.
+
+``show ip route`` and ``show ipv6 route`` say why such a nexthop has no way out
+(in JSON ``evpnInactiveReason``): ``no-vrf`` if the tenant's VRF is not there,
+``no-l3vni`` if it has no L3VNI, ``vni-mismatch`` if that has another VNI by now,
+``no-device`` if no L3VNI lends a device, or the reason why the L3VNI is down,
+the one that ``show evpn vni`` has.
 
 zebra keeps one remote neighbour entry per remote VTEP address, on the device of
 the first L3VNI that imported a route from that VTEP. A second single VXLAN

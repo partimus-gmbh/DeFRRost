@@ -5321,18 +5321,6 @@ void zebra_vxlan_disable(void)
 	zebra_evpn_mh_terminate();
 }
 
-/* get the l3vni vni */
-vni_t get_l3vni_vni(vrf_id_t vrf_id)
-{
-	struct zebra_l3vni *zl3vni = NULL;
-
-	zl3vni = zl3vni_from_vrf(vrf_id);
-	if (!zl3vni || !is_l3vni_oper_up(zl3vni))
-		return 0;
-
-	return zl3vni->vni;
-}
-
 /************************** vxlan SG cache management ************************/
 /* Inform PIM about the mcast group */
 static void zebra_vxlan_sg_send(struct zserv *client, const struct zebra_vxlan_sg *vxlan_sg,

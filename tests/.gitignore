@@ -260,7 +260,6 @@ frr_northbound*
 /zebra/test_lm_plugin
 /zebra/test_netlink_told
 /zebra/test_netlink_walk
-/zebra/test_nhg_evpn_labels
 /zebra/test_nhg_resolved
 /zebra/test_rib_update
 /zebra/test_zebra_services_commit
@@ -305,6 +304,7 @@ frr_northbound*
 /zebra/test_zebra_zserv_turn
 /zebra/test_zebra_evpn_undeclared
 /zebra/test_zebra_evpn_undeclared_wire
+/zebra/test_zebra_evpn_way
 /zebra/test_zebra_client_session
 /zebra/test_zebra_vxlan_sg
 /zebra/test_zebra_gr_sweep

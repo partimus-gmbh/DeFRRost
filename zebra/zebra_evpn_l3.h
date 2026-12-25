@@ -78,6 +78,13 @@ extern void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked);
  */
 extern void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp);
 
+/*
+ * What next hops take from the instance, beside what it offered them last: the
+ * routes that a difference concerns are looked at. tenant is its VRF, or the
+ * one it had where that was taken from it.
+ */
+extern void zevpn_l3_offer(struct zebra_l3vni *zl3vni, vrf_id_t tenant);
+
 /* zebra ends: every instance goes, without a message */
 extern void zevpn_l3_terminate(void);
 

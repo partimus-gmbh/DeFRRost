@@ -98,6 +98,43 @@ bool zapi_evpn_name_decode(struct stream *s, struct zapi_evpn_name *name)
 	return stream_getl2(s, &name->wire.vni);
 }
 
+int evpn_wire_id_cmp(const struct evpn_wire_id *a, const struct evpn_wire_id *b)
+{
+	int ret = numcmp(a->encap, b->encap);
+
+	return ret ? ret : numcmp(a->vni, b->vni);
+}
+
+static void hop_id_encode(struct stream *s, const struct evpn_wire_id *id)
+{
+	stream_putc(s, id->encap);
+	stream_putl(s, id->vni);
+}
+
+static bool hop_id_decode(struct stream *s, struct evpn_wire_id *id)
+{
+	uint8_t encap;
+
+	if (!stream_getc2(s, &encap) || !stream_getl2(s, &id->vni))
+		return false;
+	id->encap = encap;
+	/* the value of another encapsulation has a form this decoder does not know */
+	return encap == EVPN_ENCAP_NONE ? id->vni == 0 : encap == EVPN_ENCAP_VXLAN && id->vni != 0;
+}
+
+void zapi_evpn_hop_encode(struct stream *s, const struct zapi_evpn_hop *hop)
+{
+	hop_id_encode(s, &hop->own);
+	hop_id_encode(s, &hop->target);
+}
+
+bool zapi_evpn_hop_decode(struct stream *s, struct zapi_evpn_hop *hop)
+{
+	memset(hop, 0, sizeof(*hop));
+	return hop_id_decode(s, &hop->own) && hop_id_decode(s, &hop->target) &&
+	       (hop->own.encap != EVPN_ENCAP_NONE || hop->target.encap != EVPN_ENCAP_NONE);
+}
+
 void zapi_evpn_replay_encode(struct stream *s, const struct zapi_evpn_replay *request)
 {
 	stream_putc(s, request->scope);

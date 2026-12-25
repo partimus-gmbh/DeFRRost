@@ -9,18 +9,12 @@ class TestDvniSrc(frrtest.TestMultiOut):
     program = "./test_dvni_src"
 
 
-# the cases of test_dvni_src.c, in the order it runs them
-CASES = [
-    "the route's VRF's L3VNI offers its device: it wins over every other",
-    "else the L3VNI of the route's VNI lends its device, also to a VRF with an L3VNI",
-    "else the L3VNI of the VRF named for the nexthop",
-    "a device without a local address: active, no source",
-    "a local address of the other family: active, no source",
-    "nothing offered: inactive, no device, whatever the route's VRF has",
-    "an inactive outcome leaves no device of an earlier resolution on the nexthop",
-    "an active outcome without a source writes its device and no source",
-    "every combination of the facts follows the rule",
-]
-
-for case in CASES:
-    TestDvniSrc.okfail(case)
+# in the order test_dvni_src.c runs them
+for local in (
+    "no device",
+    "a device without a local address",
+    "an IPv4 local address",
+    "an IPv6 local address",
+):
+    for remote in ("an IPv4 VTEP", "an IPv6 VTEP", "a mapped IPv4 VTEP"):
+        TestDvniSrc.okfail("{}, {}".format(local, remote))

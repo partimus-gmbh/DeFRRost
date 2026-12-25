@@ -51,8 +51,8 @@ extern uint32_t __wrap_dplane_ctx_get_macfdb_read_number(const struct zebra_dpla
 extern ifindex_t __wrap_dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx);
 
 /* the shared next hops of a single VXLAN device look at it again: counted, then done */
-extern void __wrap_zebra_nhg_svd_changed(const struct interface *ifp);
-extern void __real_zebra_nhg_svd_changed(const struct interface *ifp);
+extern void __wrap_zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work);
+extern void __real_zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work);
 extern unsigned int svd_notices(void);
 
 /*

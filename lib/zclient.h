@@ -624,6 +624,9 @@ struct zapi_nexthop {
 
 	struct ethaddr rmac;
 
+	/* the L3 instance it belongs to and its target, with ZAPI_NEXTHOP_FLAG_EVPN_NAMED */
+	struct zapi_evpn_hop evpn;
+
 	uint64_t weight;
 
 	/* Backup nexthops, for IP-FRR, TI-LFA, etc */
@@ -657,6 +660,12 @@ struct zapi_nexthop {
 #define ZAPI_NEXTHOP_FLAG_SEG6		0x10
 #define ZAPI_NEXTHOP_FLAG_SEG6LOCAL	0x20
 #define ZAPI_NEXTHOP_FLAG_EVPN		0x40
+/*
+ * An EVPN next hop names the L3 instance of its tenant, zebra finds the interface
+ * from that. The VNI of the packet is in the name, so it has no label. bgpd
+ * alone says it: an answer of zebra has an interface and no name.
+ */
+#define ZAPI_NEXTHOP_FLAG_EVPN_NAMED 0x80
 
 /*
  * ZAPI Nexthop Group. For use with protocol creation of nexthop groups.
