@@ -992,10 +992,24 @@ enum nb_operation {
 	NB_OP_MOVE,		/* "move" */
 };
 
+/* Where NB_OP_MOVE puts an entry of a list or leaf-list the user orders. */
+enum nb_move_place {
+	NB_MOVE_FIRST,
+	NB_MOVE_LAST,
+	NB_MOVE_BEFORE,
+	NB_MOVE_AFTER,
+};
+
 struct nb_cfg_change {
 	char xpath[XPATH_MAXLEN];
 	enum nb_operation operation;
 	const char *value;
+	/*
+	 * NB_OP_MOVE alone: the place, and for NB_MOVE_BEFORE and
+	 * NB_MOVE_AFTER the data path of the entry it is counted from.
+	 */
+	enum nb_move_place place;
+	const char *anchor;
 };
 
 /* Callback function used by nb_oper_data_iterate(). */
