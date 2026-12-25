@@ -5098,6 +5098,9 @@ static void zevpn_segments_went_off(void)
 	zebra_evpn_remote_es_cleanup(RIB_CUT_ALL, NULL);
 }
 
+/* no pass or run over every tenant was behind a VRF's new name so far */
+static bool zevpn_vrf_renamed;
+
 static void zevpn_subnets_end_undue_one(struct zebra_evpn *zevpn, void *arg)
 {
 	zebra_evpn_subnets_end_undue(zevpn);
@@ -5108,9 +5111,18 @@ static void zevpn_subnets_end_undue(void)
 	zevpn_l2_walk(zevpn_subnets_end_undue_one, NULL);
 }
 
+/* The same for those announced into one VRF */
+static void zevpn_subnets_end_undue_in(struct zebra_evpn *zevpn, void *arg)
+{
+	const struct vrf *vrf = arg;
+
+	if (darr_len(zevpn->subnets) && zevpn->subnets_vrf_id == vrf->vrf_id)
+		zebra_evpn_subnets_end_undue(zevpn);
+}
+
 /*
  * The pass at zebra's start and at its end, after a change of what is declared or
- * of a VRF, and for a request for everything:
+ * of the EVPN VRF, and for a request for everything:
  * the EVPN VRF, the L3 instances and the L2 instances as the declaration
  * and the VRFs of now ask for them. The EVPN VRF that is selected goes off
  * with all it holds where it is not the one asked for, and the one asked
@@ -5138,7 +5150,8 @@ static void zebra_evpn_model_change(bool for_all)
 	struct zevpn_l2_plan l2;
 	struct zevpn_l3_run l3;
 
-	zevpn_l3_run_plan(&l3, held, asked);
+	zevpn_vrf_renamed = false;
+	zevpn_l3_run_plan(&l3, held, asked, NULL);
 	zevpn_l2_pass_plan(&l2, held, asked);
 	if (held && moved)
 		zevpn_full_abort();
@@ -5174,13 +5187,11 @@ static void zevpn_tenant_follow(struct zebra_evpn *zevpn, void *arg)
 	zebra_evpn_subnets_sync(zevpn);
 }
 
-/*
- * After a pass that left the settings alone, every zevpn: the VRF that
- * changed is not always the one the event was about.
- */
-static void zevpn_tenants_follow(void)
+/* Behind a change of a VRF: the instance follows if its SVI is in that */
+static void zevpn_tenant_follow_in(struct zebra_evpn *zevpn, void *vrf)
 {
-	zevpn_l2_walk(zevpn_tenant_follow, NULL);
+	if (zevpn->binding->svi_if && zevpn->binding->svi_if->vrf == vrf)
+		zevpn_tenant_follow(zevpn, NULL);
 }
 
 /* One zevpn's model settings; its flood entries follow a change, of the global flooding too. */
@@ -5306,10 +5317,16 @@ void zebra_evpn_stop(void)
 	zevpn_full_next();
 }
 
-void zebra_evpn_vrf_state_changed(void)
+void zebra_evpn_vrf_renamed(void)
 {
-	struct zebra_vrf *held = zebra_vrf_get_evpn(), *asked = zevpn_underlay_zvrf();
+	zevpn_vrf_renamed = true;
+}
+
+void zebra_evpn_vrf_changed(struct vrf *vrf)
+{
+	struct zebra_vrf *held, *asked;
 	struct zevpn_l3_run run;
+	bool all = zevpn_vrf_renamed;
 
 	if (!zevpn_started)
 		return;
@@ -5317,17 +5334,19 @@ void zebra_evpn_vrf_state_changed(void)
 		zebra_evpn_stop();
 		return;
 	}
-	/* whichever VRF it is: the kernel may have renamed another one before */
+	held = zebra_vrf_get_evpn();
+	asked = zevpn_underlay_zvrf();
 	if (held != asked) {
 		zebra_evpn_model_change(false);
 		zevpn_full_next();
 		return;
 	}
-	zevpn_l3_run_plan(&run, held, asked);
+	zevpn_vrf_renamed = false;
+	zevpn_l3_run_plan(&run, held, asked, all ? NULL : vrf);
 	zevpn_l3_run_ends(&run);
-	zevpn_subnets_end_undue();
+	zevpn_l2_walk(all ? zevpn_subnets_end_undue_one : zevpn_subnets_end_undue_in, vrf);
 	zevpn_l3_run_starts(&run);
-	zevpn_tenants_follow();
+	zevpn_l2_walk(all ? zevpn_tenant_follow : zevpn_tenant_follow_in, vrf);
 }
 
 void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS)

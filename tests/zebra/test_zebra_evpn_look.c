@@ -1006,7 +1006,6 @@ static void segment_without_tenant(void)
 	red_is_up(false);
 	zl3vni = zl3vni_lookup(L3VNI);
 	vrf_disable(vrf);
-	zebra_evpn_vrf_state_changed();
 	check_told("next hop without a tenant: the end is told", "del 4001");
 	check("next hop without a tenant: that is the reason", reason(L3VNI), "no-vrf");
 	check("next hop without a tenant: the end is told in front of what the routes hold",

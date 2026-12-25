@@ -218,7 +218,7 @@ static int zebra_vrf_enable(struct vrf *vrf)
 	}
 
 	/* EVPN's VRF, an L3VNI that frr-services declares for the VRF's name */
-	zebra_evpn_vrf_state_changed();
+	zebra_evpn_vrf_changed(vrf);
 
 	return 0;
 }
@@ -384,7 +384,7 @@ static int zebra_vrf_disable(struct vrf *vrf)
 			   zvrf_id(zvrf));
 
 	/* what EVPN has in the VRF goes, before the clients hear of its end */
-	zebra_evpn_vrf_state_changed();
+	zebra_evpn_vrf_changed(vrf);
 
 	rtadv_vrf_terminate(zvrf);
 
@@ -785,6 +785,8 @@ void zebra_vrf_renamed(struct vrf *vrf)
 
 	/* the settings of an l3vpn's router follow the name, not the VRF */
 	zebra_router_vrf_changed();
+
+	zebra_evpn_vrf_renamed();
 }
 
 /* table_id is no VRF's own any more: the first VRF that waits for it takes it. */

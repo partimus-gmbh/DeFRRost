@@ -50,6 +50,12 @@ struct zevpn_l3_item {
 /* in the order of the keys (darr) */
 static struct zevpn_l3_item *zevpn_l3_set;
 
+/*
+ * The places in the set in the order of the Linux VRFs their entries name
+ * (darr), which no two entries share. Behind each run over the whole set.
+ */
+static unsigned int *zevpn_l3_by_vrf;
+
 /* the VRFs whose ids led to another VRF at the last run (darr): objects compared, never read */
 static struct zevpn_vrf_ref *zevpn_vrfs_refused;
 
@@ -85,24 +91,34 @@ static bool zevpn_vrf_ref_in(const struct zevpn_vrf_ref *refs, const struct zevp
 	return false;
 }
 
-/* The VRF of the name joins refused if its id leads to another VRF, new there it is logged. */
-static void zevpn_vrf_refused_note(struct zevpn_vrf_ref **refused, const char *name)
+/* Whether zebra has the VRF and its id leads to another one, or to none */
+static bool zevpn_vrf_facts_refused(const struct zevpn_vrf_facts *facts)
 {
-	struct zevpn_vrf_facts facts = zevpn_vrf_facts_of(name);
-	const struct vrf *other;
+	return facts->active && facts->known && !facts->found_by_id;
+}
 
-	if (!facts.active || !facts.known || facts.found_by_id ||
-	    zevpn_vrf_ref_in(*refused, &facts.ref))
-		return;
-	*darr_append(*refused) = facts.ref;
-	if (zevpn_vrf_ref_in(zevpn_vrfs_refused, &facts.ref))
-		return;
-	other = vrf_lookup_by_id(facts.ref.id);
-	zlog_warn("EVPN does not use the VRF %s: its id %u leads to %s%s", name, facts.ref.id,
+static void zevpn_vrf_refused_say(const struct zevpn_vrf_facts *facts)
+{
+	const struct vrf *other = vrf_lookup_by_id(facts->ref.id);
+
+	zlog_warn("EVPN does not use the VRF %s: its id %u leads to %s%s", facts->name,
+		  facts->ref.id,
 		  !other	   ? "no VRF"
 		  : other->name[0] ? "the VRF "
 				   : "a VRF without a name",
 		  other ? other->name : "");
+}
+
+/* The VRF of the name joins refused if its id leads to another VRF, new there it is logged. */
+static void zevpn_vrf_refused_note(struct zevpn_vrf_ref **refused, const char *name)
+{
+	struct zevpn_vrf_facts facts = zevpn_vrf_facts_of(name);
+
+	if (!zevpn_vrf_facts_refused(&facts) || zevpn_vrf_ref_in(*refused, &facts.ref))
+		return;
+	*darr_append(*refused) = facts.ref;
+	if (!zevpn_vrf_ref_in(zevpn_vrfs_refused, &facts.ref))
+		zevpn_vrf_refused_say(&facts);
 }
 
 /*
@@ -129,24 +145,114 @@ static void zevpn_vrfs_refused_log(void)
 	zevpn_vrfs_refused = refused;
 }
 
+/* How many items of the set are in front of the key */
+static unsigned int zevpn_l3_place_of(const struct zevpn_inst_key *key)
+{
+	unsigned int lo = 0, hi = darr_len(zevpn_l3_set), mid;
+
+	while (lo < hi) {
+		mid = lo + (hi - lo) / 2;
+		if (zevpn_inst_key_cmp(&zevpn_l3_set[mid].elem.entry.key, key) < 0)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo;
+}
+
 static struct zevpn_l3_item *zevpn_l3_item_of(const struct zevpn_inst_key *key)
 {
-	struct zevpn_l3_item *item;
+	unsigned int i = zevpn_l3_place_of(key);
 
-	darr_foreach_p (zevpn_l3_set, item)
-		if (!zevpn_inst_key_cmp(&item->elem.entry.key, key))
-			return item;
-	return NULL;
+	if (i == darr_len(zevpn_l3_set) || zevpn_inst_key_cmp(&zevpn_l3_set[i].elem.entry.key, key))
+		return NULL;
+	return &zevpn_l3_set[i];
+}
+
+static int l3_by_vrf_cmp(const void *a, const void *b)
+{
+	const struct zevpn_l3_item *x = &zevpn_l3_set[*(const unsigned int *)a];
+	const struct zevpn_l3_item *y = &zevpn_l3_set[*(const unsigned int *)b];
+
+	return strcmp(x->elem.entry.linux_vrf, y->elem.entry.linux_vrf);
+}
+
+static int l3_vrf_name_cmp(const void *name, const void *place)
+{
+	return strcmp(name, zevpn_l3_set[*(const unsigned int *)place].elem.entry.linux_vrf);
+}
+
+static void zevpn_l3_by_vrf_build(void)
+{
+	unsigned int i;
+
+	darr_free(zevpn_l3_by_vrf);
+	for (i = 0; i < darr_len(zevpn_l3_set); i++)
+		*darr_append(zevpn_l3_by_vrf) = i;
+	if (i > 1)
+		qsort(zevpn_l3_by_vrf, i, sizeof(*zevpn_l3_by_vrf), l3_by_vrf_cmp);
+}
+
+/* The item whose entry names the Linux VRF, NULL for none */
+static const struct zevpn_l3_item *zevpn_l3_item_naming(const char *vrf)
+{
+	const unsigned int *place = NULL;
+
+	if (darr_len(zevpn_l3_by_vrf))
+		place = bsearch(vrf, zevpn_l3_by_vrf, darr_len(zevpn_l3_by_vrf),
+				sizeof(*zevpn_l3_by_vrf), l3_vrf_name_cmp);
+	return place ? &zevpn_l3_set[*place] : NULL;
+}
+
+/* The item bound to the VRF, NULL for none */
+static const struct zevpn_l3_item *zevpn_l3_item_in(const struct vrf *vrf)
+{
+	const struct zebra_vrf *zvrf = vrf->info;
+	const struct zebra_l3vni *zl3vni = zvrf && zvrf->l3vni ? zl3vni_lookup(zvrf->l3vni) : NULL;
+
+	return zl3vni ? zevpn_l3_item_of(&zl3vni->key) : NULL;
+}
+
+/* Whether the declaration names the Linux VRF: for the underlay or in an entry, of either kind */
+static bool zevpn_vrf_declared(const char *name)
+{
+	const char *underlay = zebra_evpn_underlay_name();
+	const struct zevpn_inst_entry *inventory, *e;
+	bool transport;
+
+	if (underlay && strmatch(underlay, name))
+		return true;
+	inventory = zevpn_inventory_applied(&transport);
+	darr_foreach_p (inventory, e)
+		if (strmatch(e->linux_vrf, name))
+			return true;
+	return false;
+}
+
+/* The same as zevpn_vrfs_refused_log() for the one VRF that an event was about */
+static void zevpn_vrf_refused_log(const struct vrf *vrf)
+{
+	struct zevpn_vrf_facts facts = zevpn_vrf_facts_of(vrf->name);
+	bool refused = zevpn_vrf_facts_refused(&facts) && zevpn_vrf_declared(vrf->name);
+	unsigned int i;
+
+	if (refused && zevpn_vrf_ref_in(zevpn_vrfs_refused, &facts.ref))
+		return;
+	for (i = darr_len(zevpn_vrfs_refused); i--;)
+		if (zevpn_vrfs_refused[i].object == vrf)
+			darr_remove(zevpn_vrfs_refused, i);
+	if (!refused)
+		return;
+	*darr_append(zevpn_vrfs_refused) = facts.ref;
+	zevpn_vrf_refused_say(&facts);
 }
 
 bool zebra_evpn_l3vni_admitted(vni_t vni)
 {
-	const struct zevpn_l3_item *item;
+	const struct zebra_l3vni *zl3vni = zl3vni_lookup(vni);
+	const struct zevpn_l3_item *item = zl3vni ? zevpn_l3_item_of(&zl3vni->key) : NULL;
 
-	darr_foreach_p (zevpn_l3_set, item)
-		if (item->elem.entry.vni == vni)
-			return zevpn_l3_live(&item->elem);
-	return false;
+	return item && zevpn_l3_live(&item->elem);
 }
 
 static struct zevpn_vrf_ref zevpn_selection_ref(struct zebra_vrf *zvrf)
@@ -154,7 +260,27 @@ static struct zevpn_vrf_ref zevpn_selection_ref(struct zebra_vrf *zvrf)
 	return (struct zevpn_vrf_ref){ .object = zvrf, .id = zvrf ? zvrf_id(zvrf) : 0 };
 }
 
-void zevpn_l3_run_plan(struct zevpn_l3_run *run, struct zebra_vrf *held, struct zebra_vrf *asked)
+/*
+ * The elements that a change of the VRF can be about: the instance that has it
+ * and the one whose entry names it, in the order of the keys.
+ */
+static struct zevpn_l3_elem *zevpn_l3_elems_of(const struct vrf *vrf)
+{
+	const struct zevpn_l3_item *in = zevpn_l3_item_in(vrf);
+	const struct zevpn_l3_item *naming = zevpn_l3_item_naming(vrf->name);
+	const struct zevpn_l3_item *first = in && naming ? MIN(in, naming) : in ?: naming;
+	const struct zevpn_l3_item *second = in && naming ? MAX(in, naming) : NULL;
+	struct zevpn_l3_elem *elems = NULL;
+
+	if (first)
+		*darr_append(elems) = first->elem;
+	if (second && second != first)
+		*darr_append(elems) = second->elem;
+	return elems;
+}
+
+void zevpn_l3_run_plan(struct zevpn_l3_run *run, struct zebra_vrf *held, struct zebra_vrf *asked,
+		       const struct vrf *vrf)
 {
 	struct zevpn_l3_world world = {
 		.held = zevpn_selection_ref(held),
@@ -165,26 +291,36 @@ void zevpn_l3_run_plan(struct zevpn_l3_run *run, struct zebra_vrf *held, struct 
 	struct zevpn_vrf_facts *vrfs = NULL;
 	struct zevpn_l3_elem *set = NULL;
 	const struct zevpn_l3_item *item;
+	const struct zevpn_l3_elem *elem;
 
-	darr_foreach_p (zevpn_l3_set, item)
-		*darr_append(set) = item->elem;
+	run->vrf = vrf;
+	if (vrf)
+		set = zevpn_l3_elems_of(vrf);
+	else
+		darr_foreach_p (zevpn_l3_set, item)
+			*darr_append(set) = item->elem;
 	if (zebra_router_in_shutdown()) {
 		/*
 		 * zebra ends: what the set was given last stays declared and
 		 * no VRF is usable, so every instance loses its VRF while the
 		 * VRFs are there, and none ends or starts.
 		 */
-		darr_foreach_p (zevpn_l3_set, item)
-			*darr_append(entries) = item->elem.entry;
+		darr_foreach_p (set, elem)
+			*darr_append(entries) = elem->entry;
 	} else {
 		inventory = zevpn_inventory_applied(&world.transport);
-		darr_foreach_p (inventory, e) {
-			if (e->key.kind != ZEVPN_INST_L3)
-				continue;
-			*darr_append(entries) = *e;
-			/* two entries with one Linux VRF are refused at the commit */
-			*darr_append(vrfs) = zevpn_vrf_facts_of(e->linux_vrf);
+		if (vrf) {
+			/* each run over the whole set leaves the entries of the inventory in it */
+			darr_foreach_p (set, elem)
+				*darr_append(entries) = elem->entry;
+		} else {
+			darr_foreach_p (inventory, e)
+				if (e->key.kind == ZEVPN_INST_L3)
+					*darr_append(entries) = *e;
 		}
+		/* two entries with one Linux VRF are refused at the commit */
+		darr_foreach_p (entries, e)
+			*darr_append(vrfs) = zevpn_vrf_facts_of(e->linux_vrf);
 	}
 	world.entries = entries;
 	world.n_entries = darr_len(entries);
@@ -196,12 +332,19 @@ void zevpn_l3_run_plan(struct zevpn_l3_run *run, struct zebra_vrf *held, struct 
 	darr_free(vrfs);
 }
 
-static void zevpn_l3_member_add(struct zebra_evpn *zevpn, void *arg)
+static int vrf_id_cmp(const void *a, const void *b)
 {
-	struct zebra_l3vni *zl3vni = arg;
+	return numcmp(*(const vrf_id_t *)a, *(const vrf_id_t *)b);
+}
 
-	if (zevpn->vrf_id == zl3vni->vrf_id && zebra_evpn_l3vni_member(zevpn))
-		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
+/* The instance joins its tenant's L3VNI if that is bound anew. arg: those VRFs, in order (darr) */
+static void zevpn_l3_member_join(struct zebra_evpn *zevpn, void *arg)
+{
+	const vrf_id_t *gained = arg;
+
+	if (bsearch(&zevpn->vrf_id, gained, darr_len(gained), sizeof(*gained), vrf_id_cmp) &&
+	    zebra_evpn_l3vni_member(zevpn))
+		listnode_add_sort_nodup(zl3vni_from_vrf(zevpn->vrf_id)->l2vnis, zevpn);
 }
 
 /* ---- the look ---- */
@@ -498,7 +641,6 @@ static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_acti
 	if (vxlan)
 		zebra_vxlan_if_vlan_take(vxlan->info,
 					 zebra_vxlan_if_vni_find(vxlan->info, zl3vni->vni));
-	zevpn_l2_walk(zevpn_l3_member_add, zl3vni);
 }
 
 static void zevpn_l3_loss(struct zevpn_l3_item *item)
@@ -534,16 +676,12 @@ static void zevpn_l3_loss(struct zevpn_l3_item *item)
 static void zevpn_l3_make(const struct zevpn_l3_action *act)
 {
 	struct zevpn_l3_item item = {}, *at;
-	unsigned int i;
 
 	item.elem.entry.key = act->key;
 	item.elem.entry.vni = act->vni;
 	item.zl3vni = zl3vni_add(&act->key, act->vni);
 	item.zl3vni->incarnation = act->incarnation;
-	for (i = 0; i < darr_len(zevpn_l3_set); i++)
-		if (zevpn_inst_key_cmp(&zevpn_l3_set[i].elem.entry.key, &act->key) > 0)
-			break;
-	at = darr_insert(zevpn_l3_set, i);
+	at = darr_insert(zevpn_l3_set, zevpn_l3_place_of(&act->key));
 	*at = item;
 }
 
@@ -557,6 +695,9 @@ static void zevpn_l3_run_kinds(struct zevpn_l3_run *run, bool ends)
 	};
 	const struct zevpn_l3_action *act;
 	struct zevpn_l3_item *item;
+	vrf_id_t *gained = NULL;
+	unsigned int i, kept = 0;
+	bool retired = false;
 
 	darr_foreach_p (run->plan.actions, act) {
 		if (ends != (act->kind == ZEVPN_L3_LOSS || act->kind == ZEVPN_L3_RETIRE))
@@ -572,16 +713,30 @@ static void zevpn_l3_run_kinds(struct zevpn_l3_run *run, bool ends)
 			break;
 		case ZEVPN_L3_RETIRE:
 			zl3vni_del(item->zl3vni);
-			darr_remove(zevpn_l3_set, item - zevpn_l3_set);
+			/* it leaves the set below, with all that retire */
+			item->zl3vni = NULL;
+			retired = true;
 			break;
 		case ZEVPN_L3_MAKE:
 			zevpn_l3_make(act);
 			break;
 		case ZEVPN_L3_GAIN:
 			zevpn_l3_gain(item, act);
+			*darr_append(gained) = item->zl3vni->vrf_id;
 			break;
 		}
 	}
+	if (retired) {
+		for (i = 0; i < darr_len(zevpn_l3_set); i++)
+			if (zevpn_l3_set[i].zl3vni)
+				zevpn_l3_set[kept++] = zevpn_l3_set[i];
+		darr_setlen(zevpn_l3_set, kept);
+	}
+	if (!gained)
+		return;
+	qsort(gained, darr_len(gained), sizeof(*gained), vrf_id_cmp);
+	zevpn_l2_walk(zevpn_l3_member_join, gained);
+	darr_free(gained);
 }
 
 void zevpn_l3_run_ends(struct zevpn_l3_run *run)
@@ -591,16 +746,26 @@ void zevpn_l3_run_ends(struct zevpn_l3_run *run)
 
 void zevpn_l3_run_starts(struct zevpn_l3_run *run)
 {
-	unsigned int i;
+	const struct zevpn_l3_elem *elem;
+	struct zevpn_l3_item *item;
 
 	zevpn_l3_run_kinds(run, false);
-	assert(darr_len(zevpn_l3_set) == darr_len(run->plan.after));
-	for (i = 0; i < darr_len(zevpn_l3_set); i++)
-		zevpn_l3_set[i].elem = run->plan.after[i];
+	assert(run->vrf || darr_len(zevpn_l3_set) == darr_len(run->plan.after));
+	darr_foreach_p (run->plan.after, elem) {
+		item = zevpn_l3_item_of(&elem->entry.key);
+		item->elem = *elem;
+		if (run->vrf)
+			zevpn_due(item->zl3vni->binding);
+	}
 	zevpn_l3_plan_free(&run->plan);
-	zevpn_vrfs_refused_log();
-	/* what a gain has bound, and what follows from the selection and the transport */
-	zevpn_due_all(false);
+	if (run->vrf) {
+		zevpn_vrf_refused_log(run->vrf);
+	} else {
+		zevpn_l3_by_vrf_build();
+		zevpn_vrfs_refused_log();
+		/* what a gain has bound, and what follows from the selection and the transport */
+		zevpn_due_all(false);
+	}
 	zevpn_look_due();
 }
 
@@ -617,5 +782,6 @@ void zevpn_l3_terminate(void)
 	darr_foreach_p (zevpn_l3_set, item)
 		zl3vni_del(item->zl3vni);
 	darr_free(zevpn_l3_set);
+	darr_free(zevpn_l3_by_vrf);
 	darr_free(zevpn_vrfs_refused);
 }
