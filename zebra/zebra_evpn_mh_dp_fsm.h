@@ -454,6 +454,8 @@ struct zevpn_dp_loop {
 	/* of the pass that runs, and of the last that ended */
 	int64_t began;
 	int64_t ended;
+	/* when the last of its looks and writes has answered */
+	int64_t done;
 	/* came since the last pass began */
 	bool changed;
 	bool bell;
@@ -477,6 +479,8 @@ struct zevpn_dp_loop {
 #define ZEVPN_DP_PERIOD 30000000
 /* the pause behind the begin of a pass (a change), or behind its end (a bell) */
 #define ZEVPN_DP_GAP 100000
+/* a pass waits as long as the one before took with its writes, up to here */
+#define ZEVPN_DP_PAUSE_MAX 250000
 /* the tries of a device before its writes are held, and the longest hold */
 #define ZEVPN_DP_FREE_TRIES 4
 #define ZEVPN_DP_HOLD_MAX   10000000

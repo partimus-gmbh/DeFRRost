@@ -2016,7 +2016,8 @@ static int64_t loop_due(const struct zevpn_dp_loop *loop)
 	due = earlier(due, loop->index_due);
 	for (unsigned int i = 0; i < darr_len(loop->devs); i++)
 		due = earlier(due, loop->devs[i].look_due);
-	return due;
+	/* whatever asks for it: the kernel's events and the routes wait for the passes */
+	return MAX(due, loop->done + MIN(loop->done - loop->began, ZEVPN_DP_PAUSE_MAX));
 }
 
 /* No request is out: the next pass is due, or wake says when to ask again. */
@@ -2046,7 +2047,7 @@ static bool list_has(const struct zevpn_dp_loop_event *event, ifindex_t ifindex)
 static enum zevpn_dp_todo loop_looked_all(struct zevpn_dp_loop *loop, int64_t now)
 {
 	loop->phase = ZEVPN_DP_DECIDING;
-	loop->ended = now;
+	loop->ended = loop->done = now;
 	return ZEVPN_DP_TODO_DECIDE;
 }
 
@@ -2237,7 +2238,7 @@ static void loop_written(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_
 		return;
 	/* only a look says what is there now */
 	loop->phase = ZEVPN_DP_IDLE;
-	loop->write_due = now;
+	loop->write_due = loop->done = now;
 }
 
 enum zevpn_dp_todo zevpn_dp_loop_step(struct zevpn_dp_loop *loop,
