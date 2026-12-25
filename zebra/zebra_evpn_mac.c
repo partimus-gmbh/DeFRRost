@@ -359,7 +359,7 @@ void zebra_evpn_mac_local_release(struct zebra_evpn *zevpn, struct zebra_mac *ma
 	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) || CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
 		return;
 	if (zebra_evpn_mac_is_ready_for_bgp(mac->flags))
-		zebra_evpn_mac_send_del_to_client(mac, false /* force */);
+		zebra_evpn_mac_send_del_to_client(mac);
 	zebra_evpn_mac_unlearn(mac, zebra_evpn_mac_access_port(mac));
 	zebra_evpn_mac_clear_sync_info(mac);
 	UNSET_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE);
@@ -508,9 +508,7 @@ bool zebra_evpn_mac_for_bgp(const struct zebra_mac *mac)
  * What duplicate address detection holds of mac changed, by a recovery, a
  * clear or the freeze policy: mac was frozen if was_frozen and BGP had it
  * if was_adv. The kernel gets or loses a remote MAC, BGP a local one that
- * is ready for it. A local MAC BGP had is withdrawn there, the freeze's
- * own delete would only ask BGP for its remote path
- * (zebra_evpn_mac_send_del_to_client()).
+ * is ready for it.
  */
 static void zebra_evpn_mac_dad_settle(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 				      bool was_frozen, bool was_adv)
@@ -1396,7 +1394,7 @@ static int zebra_evpn_mac_del_hash_entry(struct hash_bucket *bucket, void *arg)
 	zebra_evpn_sweep_row_ends(wctx->left);
 
 	if (wctx->upd_client && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
-		zebra_evpn_mac_send_del_to_client(mac, false);
+		zebra_evpn_mac_send_del_to_client(mac);
 	}
 	zebra_evpn_mac_del(wctx->zevpn, mac);
 
@@ -1447,7 +1445,7 @@ struct zebra_mac *zebra_evpn_mac_lookup(struct zebra_evpn *zevpn,
 /*
  * Inform BGP about local MAC addition.
  */
-int zebra_evpn_mac_send_add_to_client(const struct zebra_mac *mac)
+int zebra_evpn_mac_send_add_to_client(struct zebra_mac *mac)
 {
 	uint8_t flags = 0;
 
@@ -1481,8 +1479,11 @@ int zebra_evpn_mac_send_add_to_client(const struct zebra_mac *mac)
 	 * bgpd takes no host before its VNI: the VNI's announcement sends the
 	 * hosts (zebra_evpn_send_add_to_client())
 	 */
-	if (!zebra_evpn_send_to_client_ok(mac->zevpn))
+	if (!zebra_evpn_send_to_client_ok(mac->zevpn) ||
+	    !zsvc_vni_mac_ip_advertise(mac->zevpn->vni))
 		return 0;
+	/* one that is not there hears of it at the replay */
+	mac->told = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	/* a MAC-only route carries no ARP/ND community (RFC 9047 3.1) */
 	return zebra_evpn_macip_send_msg_to_client(mac->zevpn, &mac->macaddr, NULL, flags, 0,
 						   mac->loc_seq, ZEBRA_NEIGH_ACTIVE, mac->es,
@@ -1492,28 +1493,13 @@ int zebra_evpn_mac_send_add_to_client(const struct zebra_mac *mac)
 /*
  * Inform BGP about local MAC deletion.
  */
-int zebra_evpn_mac_send_del_to_client(const struct zebra_mac *mac, bool force)
+int zebra_evpn_mac_send_del_to_client(struct zebra_mac *mac)
 {
-	int state = ZEBRA_NEIGH_ACTIVE;
-
-	if (!force) {
-		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE) &&
-		    !CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE))
-			/* the host was not advertised - nothing  to delete */
-			return 0;
-
-		/* Duplicate detect action is freeze enabled and
-		 * Local MAC is duplicate detected, this local
-		 * mobility event is not known to bgpd.
-		 * Upon receiving local delete ask bgp to reinstall
-		 * the best route (remote entry).
-		 */
-		if (zebra_evpn_mac_frozen(mac))
-			state = ZEBRA_NEIGH_INACTIVE;
-	}
-
-	return zebra_evpn_macip_send_msg_to_client(mac->zevpn, &mac->macaddr, NULL, 0, 0, 0, state,
-						   NULL, ZEBRA_MACIP_DEL);
+	if (!mac->told)
+		return 0;
+	mac->told = false;
+	return zebra_evpn_macip_send_msg_to_client(mac->zevpn, &mac->macaddr, NULL, 0, 0, 0,
+						   ZEBRA_NEIGH_ACTIVE, NULL, ZEBRA_MACIP_DEL);
 }
 
 /*
@@ -1531,7 +1517,7 @@ void zebra_evpn_mac_send_add_del_to_client(struct zebra_mac *mac,
 	if (new_bgp_ready)
 		zebra_evpn_mac_send_add_to_client(mac);
 	else if (old_bgp_ready)
-		zebra_evpn_mac_send_del_to_client(mac, true);
+		zebra_evpn_mac_send_del_to_client(mac);
 }
 
 /* MAC hold timer is used to age out peer-active flag.
@@ -2061,10 +2047,9 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 
 			/*
 			 * bgpd also has a MAC that is here by a peer's word
-			 * alone: it is asked while that word stands. bgpd's
-			 * route of the MAC ends with this message only.
+			 * alone. Its route of the MAC ends with this message only.
 			 */
-			zebra_evpn_mac_send_del_to_client(mac, false);
+			zebra_evpn_mac_send_del_to_client(mac);
 			zebra_evpn_mac_clear_sync_info(mac);
 			if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY)) {
 				/* a MAC of a local ES is linked to no port */
@@ -2387,7 +2372,7 @@ int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 	zebra_evpn_process_neigh_on_local_mac_del(zevpn, mac);
 
 	/* Remove MAC from BGP. */
-	zebra_evpn_mac_send_del_to_client(mac, clear_static);
+	zebra_evpn_mac_send_del_to_client(mac);
 
 	zebra_evpn_es_mac_deref_entry(mac);
 
