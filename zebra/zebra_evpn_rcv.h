@@ -32,24 +32,16 @@ extern "C" {
  * Locally, a neighbor never takes over an IRB address or an address a peer
  * advertises as static (RFC 7432 section 15.2), nor has the MAC of an IRB
  * device, and a host never takes over a peer's static MAC. Nor does a host
- * take over with another MAC an address a peer binds as immutable (the
- * ARP/ND community's I flag where frr-services
- * evpn/arp-nd-community/receive-immutable-flag is honor, RFC 9047 section
- * 3.2). Which of a host's binding and a peer's binding of one address with
- * different MACs wins is BGP's per-address selection by sequence, which
- * does not read I: such a peer route does not take the address from a host
- * with a higher sequence.
+ * take over with another MAC an address that a peer binds immutably (RFC 9047
+ * section 3.2), and such a route takes the address from a host whatever its
+ * sequence. Which of several bindings of one address wins is BGP's
+ * per-address selection. It reads frr-services
+ * evpn/arp-nd-community/receive-immutable-flag, zebra is told I only where it
+ * counts.
  *
  * Every refusal except a peer serving the same anycast set counts per
  * reason, records the last offender and logs a warning at most once per
  * ZEBRA_EVPN_RCV_WARN_SECS and reason.
- *
- * Two peer routes with I for one address and different MACs are a
- * misconfiguration or a transient error (RFC 9047 section 3.2). BGP
- * selects one per address and hands zebra only that one: when its
- * selection moves the address from one such route to the other, zebra
- * warns, at most once per ZEBRA_EVPN_RCV_WARN_SECS and bridge domain. A
- * route that loses BGP's selection never reaches zebra.
  *
  * zebra keeps every route BGP selected and handed it, one per address
  * (the binding of the address) and one per MAC for the MAC-only routes,
@@ -164,9 +156,6 @@ struct zebra_evpn_rcv {
 	struct zebra_evpn_rcv_bymac_head bymac;
 	bool default_gateway_as_static; /* the policy the remote MACs have */
 	bool default_router;		/* the default R the remote neighbors have */
-	bool honor_immutable;		/* the receive-immutable-flag last applied */
-	time_t immutable_warned;	/* monotime of the last immutable conflict logged */
-	uint32_t immutable_unlogged;	/* immutable conflicts since, not logged */
 };
 
 extern void zebra_evpn_rcv_init(struct zebra_evpn *zevpn);
@@ -310,20 +299,19 @@ extern bool zebra_evpn_rcv_router(const struct zebra_evpn *zevpn, const struct i
 
 /*
  * Whether a peer's binding of ip with arp_nd (ZEBRA_MACIP_ARP_ND_*) is
- * immutable, the one rule for zebra: an address, I, and the bridge domain
- * honors I (frr-services evpn/arp-nd-community/receive-immutable-flag). I is
- * about the MAC and the address: the route itself can have come without the
- * community (RFC 9047 section 3.2). A route without an address ignores I.
+ * immutable, the one rule for zebra: an address, and I. bgpd sets it for the
+ * MAC and the address where the bridge domain honors I (frr-services
+ * evpn/arp-nd-community/receive-immutable-flag): the route itself can have come
+ * without the community (RFC 9047 section 3.2). A route without an address
+ * ignores I.
  */
-extern bool zebra_evpn_rcv_immutable(const struct zebra_evpn *zevpn, const struct ipaddr *ip,
-				     uint8_t arp_nd);
+extern bool zebra_evpn_rcv_immutable(const struct ipaddr *ip, uint8_t arp_nd);
 
 /*
  * A receive setting changed somewhere (evpn/default-gateway-community/
- * receive, evpn/arp-nd-community/default-router-flag and
- * receive-immutable-flag): in every EVPN whose value differs from the one
- * its routes were installed with, apply it to the routes kept that it
- * decides for.
+ * receive, evpn/arp-nd-community/default-router-flag): in every EVPN whose
+ * value differs from the one its routes were installed with, apply it to the
+ * routes kept that it decides for.
  */
 extern void zebra_evpn_rcv_settings_reconcile(void);
 

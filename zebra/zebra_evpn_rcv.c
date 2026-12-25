@@ -291,33 +291,6 @@ void zebra_evpn_rcv_mac_in_force(struct zebra_evpn *zevpn, const struct ethaddr 
 	zebra_evpn_rcv_route_apply(zevpn, r, NULL);
 }
 
-/*
- * A peer's route with I for ip replaces the kept one with I and another
- * MAC, see zebra_evpn_rcv.h. The next warning after a quiet interval
- * counts those left out.
- */
-static void zebra_evpn_rcv_immutable_conflict(struct zebra_evpn *zevpn, const struct ipaddr *ip,
-					      const struct zebra_evpn_rcv_route *old,
-					      const struct ethaddr *mac, const struct ipaddr *peer)
-{
-	struct zebra_evpn_rcv *rcv = &zevpn->rcv;
-	time_t now = monotime(NULL);
-	char more[48] = "";
-
-	if (rcv->immutable_warned && now - rcv->immutable_warned < ZEBRA_EVPN_RCV_WARN_SECS) {
-		rcv->immutable_unlogged++;
-		return;
-	}
-	if (rcv->immutable_unlogged)
-		snprintfrr(more, sizeof(more), " (%u more like it not logged)",
-			   rcv->immutable_unlogged);
-	rcv->immutable_warned = now;
-	rcv->immutable_unlogged = 0;
-	flog_warn(EC_ZEBRA_EVPN_IMMUTABLE_CONFLICT,
-		  "VNI %u: two peer bindings of %pIA with the immutable flag: MAC %pEA from VTEP %pIA replaces MAC %pEA from VTEP %pIA%s",
-		  zevpn->vni, ip, mac, peer, &old->mac, &old->peer, more);
-}
-
 void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 			       const struct ipaddr *ip, uint8_t flags, uint8_t arp_nd,
 			       uint32_t seq, const struct ipaddr *vtep, const esi_t *esi,
@@ -346,10 +319,6 @@ void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *m
 		r->mac = *mac;
 		zebra_evpn_rcv_bymac_add(&zevpn->rcv.bymac, r);
 	}
-	if (had && ip && memcmp(&old.mac, mac, ETH_ALEN) &&
-	    zebra_evpn_rcv_immutable(zevpn, ip, old.arp_nd) &&
-	    zebra_evpn_rcv_immutable(zevpn, ip, arp_nd))
-		zebra_evpn_rcv_immutable_conflict(zevpn, ip, &old, mac, peer);
 	r->vtep = *vtep;
 	r->peer = *peer;
 	r->session = session;
@@ -555,7 +524,7 @@ static struct zebra_evpn_rcv_route *zebra_evpn_rcv_immutable_owner(struct zebra_
 	struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_route_find(zevpn, NULL, ip);
 
 	if (!r || r->applied == ZEBRA_EVPN_RCV_NONE || !memcmp(&r->mac, mac, ETH_ALEN) ||
-	    !zebra_evpn_rcv_immutable(zevpn, ip, r->arp_nd))
+	    !zebra_evpn_rcv_immutable(ip, r->arp_nd))
 		return NULL;
 	return r;
 }
@@ -629,12 +598,9 @@ bool zebra_evpn_rcv_router(const struct zebra_evpn *zevpn, const struct ipaddr *
 	return zsvc_vni_arp_nd_default_router(zevpn->vni);
 }
 
-bool zebra_evpn_rcv_immutable(const struct zebra_evpn *zevpn, const struct ipaddr *ip,
-			      uint8_t arp_nd)
+bool zebra_evpn_rcv_immutable(const struct ipaddr *ip, uint8_t arp_nd)
 {
-	if (!ip || IS_IPADDR_NONE(ip) || !CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE))
-		return false;
-	return zsvc_vni_arp_nd_honor_immutable(zevpn->vni);
+	return ip && !IS_IPADDR_NONE(ip) && CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE);
 }
 
 bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
@@ -714,32 +680,10 @@ static void zebra_evpn_rcv_default_router_apply(struct zebra_evpn *zevpn)
 	darr_free(rs);
 }
 
-/*
- * The routes kept with I (an address and the ARP/ND community with I, see
- * zebra_evpn_rcv_immutable()) under honor, entered now, through the same
- * step as a route update: such a binding gets back the address that a
- * local neighbor took under ignore while BGP still hands zebra the route
- * (the neighbor is not advertised, its MAC is not local). Entering ignore
- * calls nothing: what is installed stays until the host or BGP changes it.
- */
-static void zebra_evpn_rcv_immutable_apply(struct zebra_evpn *zevpn)
-{
-	struct zebra_evpn_rcv_route **rs = NULL, **rp, *r;
-
-	frr_each (zebra_evpn_rcv_bymac, &zevpn->rcv.bymac, r)
-		if (!IS_IPADDR_NONE(&r->ip) && CHECK_FLAG(r->arp_nd, ZEBRA_MACIP_ARP_ND_SEND) &&
-		    CHECK_FLAG(r->arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE))
-			*darr_append(rs) = r;
-	darr_foreach_p (rs, rp)
-		zebra_evpn_rcv_route_apply(zevpn, *rp, NULL);
-	darr_free(rs);
-}
-
 static void zebra_evpn_rcv_settings_reconcile_evpn(struct zebra_evpn *zevpn, void *arg)
 {
 	bool as_static = zsvc_vni_default_gateway_as_static(zevpn->vni);
 	bool router = zsvc_vni_arp_nd_default_router(zevpn->vni);
-	bool honor = zsvc_vni_arp_nd_honor_immutable(zevpn->vni);
 
 	if (as_static != zevpn->rcv.default_gateway_as_static) {
 		zevpn->rcv.default_gateway_as_static = as_static;
@@ -748,11 +692,6 @@ static void zebra_evpn_rcv_settings_reconcile_evpn(struct zebra_evpn *zevpn, voi
 	if (router != zevpn->rcv.default_router) {
 		zevpn->rcv.default_router = router;
 		zebra_evpn_rcv_default_router_apply(zevpn);
-	}
-	if (honor != zevpn->rcv.honor_immutable) {
-		zevpn->rcv.honor_immutable = honor;
-		if (honor)
-			zebra_evpn_rcv_immutable_apply(zevpn);
 	}
 }
 
@@ -839,7 +778,6 @@ void zebra_evpn_rcv_init(struct zebra_evpn *zevpn)
 	zebra_evpn_rcv_bymac_init(&zevpn->rcv.bymac);
 	zevpn->rcv.default_gateway_as_static = zsvc_vni_default_gateway_as_static(zevpn->vni);
 	zevpn->rcv.default_router = zsvc_vni_arp_nd_default_router(zevpn->vni);
-	zevpn->rcv.honor_immutable = zsvc_vni_arp_nd_honor_immutable(zevpn->vni);
 }
 
 static void zebra_evpn_rcv_mac_free(struct zebra_evpn_rcv_mac *m)
