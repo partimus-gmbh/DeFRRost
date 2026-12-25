@@ -4,7 +4,8 @@
  * route: zebra's RIB queues what the new entry has and what the old one had,
  * and the L3VNI counts them. The next hop and the router MAC are there as
  * long as an entry with them is, for an L3VNI on a VXLAN device of its own
- * and on a single VXLAN device:
+ * and on a single VXLAN device, there also for routes with a VNI other than
+ * RED's, whose next hops zebra moves to the device and its VRF:
  * - an entry replaced by one like it, alone and with two more prefixes;
  * - an entry with another router MAC;
  * - an entry older than the L3VNI's last start, which it was not counted in.
@@ -89,6 +90,7 @@ static void check(const char *name, const char *got, const char *want)
 }
 
 #define RED_L3VNI  4001
+#define OTHER_VNI  4002
 #define RED_VLAN   40
 #define RED_ID	   10
 #define RED_TABLE  1010
@@ -188,6 +190,19 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *
 
 /* the VLAN-aware bridge, and the SVI of RED's L3VNI on it */
 static struct interface *bridge, *red_svi;
+
+/* The kinds of runs: RED's VXLAN device, and the VNI bgpd's routes have */
+#define OWN_DEVICE     "own device"
+#define SVD	       "svd"
+#define SVD_DOWNSTREAM "svd, another VNI"
+
+static bool is_svd(const char *device)
+{
+	return !strmatch(device, OWN_DEVICE);
+}
+
+/* the VNI of bgpd's routes where it is not that of the tenant they are in, else 0 */
+static vni_t downstream_vni;
 
 /* An interface of zebra in the VRF vrf_id, which it makes where there is none. */
 static struct interface *dev_new(const char *name, enum zebra_iftype type, vrf_id_t vrf_id)
@@ -354,13 +369,19 @@ static void route_add_in(vrf_id_t vrf_id, uint32_t table, const char *prefix, co
 	struct nexthop_group *ng = nexthop_group_new();
 	struct nexthop *nh;
 	struct in_addr vtep;
+	mpls_label_t label;
 	struct prefix p;
 
 	str2prefix(prefix, &p);
 	inet_pton(AF_INET, VTEP, &vtep);
 	nh = nexthop_from_ipv4_ifindex(&vtep, NULL, red_svi->ifindex, RED_ID);
 	SET_FLAG(nh->flags, NEXTHOP_FLAG_ONLINK | NEXTHOP_FLAG_EVPN);
+	nh->named_vrf_id = RED_ID;
 	prefix_str2mac(rmac, &nh->rmac);
+	if (downstream_vni) {
+		vni2label(downstream_vni, &label);
+		nexthop_add_labels(nh, ZEBRA_LSP_EVPN, 1, &label);
+	}
 	nexthop_group_add_sorted(ng, nh);
 	rib_add_multipath(AFI_IP, SAFI_UNICAST, &p, NULL, re, ng, false, true);
 	queue_settle();
@@ -444,7 +465,7 @@ static void next_hop_text(const char *device, char *got, size_t size)
 		snprintfrr(got + strlen(got), size - strlen(got),
 			   "%pIA %pEA for %u prefixes%s%s, ", &nh->ip, &nh->emac, prefixes,
 			   up && !kernel_find(red_svi, true, &nh->emac) ? ", none on the SVI" : "",
-			   strmatch(device, "svd") && prefixes &&
+			   is_svd(device) && prefixes &&
 					   (!nh->svd_refs ||
 					    (up && !kernel_find(vx, true, &nh->emac)))
 				   ? ", none on the device"
@@ -603,9 +624,10 @@ static void sequences(const char *device, struct interface **vx, bool svd)
 
 static void rows(const char *device)
 {
-	bool svd = strmatch(device, "svd");
+	bool svd = is_svd(device);
 	struct interface *vx = vxlan_new("vx-l3", svd, RED_L3VNI, RED_VLAN);
 
+	downstream_vni = strmatch(device, SVD_DOWNSTREAM) ? OTHER_VNI : 0;
 	svi_up(red_svi, true);
 	declare_red();
 
@@ -787,8 +809,9 @@ int main(int argc, char **argv)
 	zebra_vxlan_evpn_declared_set(false, VRF_DEFAULT_NAME);
 	zrouter.mgmt_config_ready = true;
 
-	in_child("own device");
-	in_child("svd");
+	in_child(OWN_DEVICE);
+	in_child(SVD);
+	in_child(SVD_DOWNSTREAM);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);
