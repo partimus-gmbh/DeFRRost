@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What a node says of its preference for an Ethernet segment (RFC 9785 section
+ * 4.3, do not preempt).
+ *
+ * A node that comes back to a segment takes over the preference of the node in
+ * charge and leaves it the role. It says its own again when it is the best with
+ * the one it took: the other went. Who is in charge is read from the routes of
+ * the others: the best of them, if it says that it does not want to be preempted.
+ * No node keeps that it is the forwarder.
+ *
+ * Where the lowest preference forwards for some EVIs there are two ends, and a
+ * node can be in charge at each of them. One that is the best at an end with a
+ * preference it took would let the next one that comes back take the role, so
+ * it says its own then.
+ *
+ * The state belongs to a local segment. Nothing here reads a table, sends or
+ * sets a timer.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _FRR_EVPN_DF_OWN_H
+#define _FRR_EVPN_DF_OWN_H
+
+#include "lib/evpn_df_election.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum evpn_df_own_state {
+	/* no ES route of this node is out */
+	EVPN_DF_OWN_AWAY = 0,
+	/* it says what is configured */
+	EVPN_DF_OWN_CONFIGURED,
+	/* it says the preference of the node that was in charge, and may be preempted */
+	EVPN_DF_OWN_TAKEN,
+};
+
+/* Zeroed: EVPN_DF_OWN_AWAY. */
+struct evpn_df_own {
+	enum evpn_df_own_state state;
+	/* EVPN_DF_OWN_TAKEN: the preference */
+	uint16_t pref;
+};
+
+struct evpn_df_own_conf {
+	uint8_t alg;
+	uint16_t pref;
+	/* counts with the two algorithms that have a preference */
+	bool non_revertive;
+	/* the lowest preference forwards for some EVIs, though alg is the highest */
+	bool both_ends;
+};
+
+/* What a step stands on beside the settings. */
+struct evpn_df_own_facts {
+	/* the ES route may be out: the port is up, and the first routes of the others are here */
+	bool may_be_out;
+	/* a commit changed the algorithm, the preference or non_revertive since the last step */
+	bool conf_changed;
+	/* the address in this node's ES route */
+	struct ipaddr originator;
+	/* what the ES routes of the others say, without this node's */
+	const struct evpn_df_member *others;
+	unsigned int count;
+};
+
+/*
+ * The next state. A second step with the same facts, conf_changed aside, changes
+ * nothing. The withdrawal of the ES route has a step of its own at once, so that a port
+ * which goes and comes before anybody looks has gone.
+ */
+extern struct evpn_df_own evpn_df_own_step(const struct evpn_df_own *own,
+					   const struct evpn_df_own_conf *conf,
+					   const struct evpn_df_own_facts *facts);
+
+/* What the ES route says, but for the bit AC influenced. Not for EVPN_DF_OWN_AWAY. */
+extern struct evpn_df_say evpn_df_own_say(const struct evpn_df_own *own,
+					  const struct evpn_df_own_conf *conf);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _FRR_EVPN_DF_OWN_H */
