@@ -22,7 +22,9 @@
 extern "C" {
 #endif
 
+struct interface;
 struct vrf;
+struct zebra_l3vni;
 struct zebra_vrf;
 
 /*
@@ -50,11 +52,29 @@ extern void zevpn_l3_run_ends(struct zevpn_l3_run *run);
 extern void zevpn_l3_run_starts(struct zevpn_l3_run *run);
 
 /*
- * The full read's part: every instance whose VNI has one device zebra may
- * use is mapped to it, and announced if it is up. carriers:
- * zebra_vxlan_carriers_all().
+ * The one place that says where an instance stands. zevpn_l3_look() gathers the
+ * facts (zebra_evpn_l3_bind.h), writes the binding and the reason, has the rows
+ * and the references of the instance follow and tells bgpd what differs from
+ * what that was told. It asks nobody what has happened and does nothing if
+ * nothing differs. asked: bgpd is told in any case. Nobody else calls it than
+ * zevpn_look_due(), a tenant's loss and a request for one tenant.
+ *
+ * A round is one look behind the other with nothing changed in between.
+ * More than a few search the interfaces once for all of them. NULL: a round of one.
  */
-extern void zevpn_l3_replay(const struct zevpn_l2_carrier *carriers);
+struct zevpn_l3_round;
+extern struct zevpn_l3_round *zevpn_l3_round_begin(unsigned int looks);
+extern void zevpn_l3_round_end(struct zevpn_l3_round **round);
+extern void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked, struct zevpn_l3_round *round);
+/*
+ * The interface ends and the instance stands on it. Its rows are looked at under
+ * the interface's index of now, then the binding names it no more. bgpd is told
+ * nothing: zevpn_interface_ends() marks the instance.
+ */
+extern void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp);
+
+/* The full read's part: every instance has its look, and bgpd is told of it if it is up */
+extern void zevpn_l3_replay(void);
 
 /* zebra ends: every instance goes, without a message */
 extern void zevpn_l3_terminate(void);

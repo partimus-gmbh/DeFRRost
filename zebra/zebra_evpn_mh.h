@@ -253,8 +253,8 @@ struct zebra_evpn_access_bd {
 	struct zebra_evpn *zevpn;
 	/* SVI associated with the VLAN */
 	struct zebra_if *vlan_zif;
-	/* VNI count */
-	uint8_t vni_refcnt;
+	/* the VNIs that have the VLAN, vni is one of them */
+	uint32_t vni_refcnt;
 };
 
 /* multihoming information stored in zrouter */

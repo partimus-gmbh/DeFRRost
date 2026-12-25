@@ -61,6 +61,8 @@ extern unsigned int svd_notices(void);
  * for none), as the link message in front of its handler gives it.
  */
 extern void link_told(const struct interface *vx);
+/* the same, and its link is in another namespace from then on */
+extern void link_told_away(const struct interface *vx);
 extern void link_told_in(const struct interface *vx, ifindex_t in);
 /* the kernel has the device no more */
 extern void link_gone(const struct interface *vx);

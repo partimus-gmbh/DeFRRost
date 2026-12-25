@@ -45,6 +45,8 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zserv.h"
 
+#include "tests/zebra/test_evpn_l3_place.h"
+
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
 uint32_t rt_table_main_id = RT_TABLE_MAIN;
@@ -336,9 +338,9 @@ static void router_mac(void)
 	      "add " ROW("2001:db8::9", "10"));
 
 	/* the router MAC stays in zebra's table each time */
-	zevpn_set_vxlan(zl3vni->binding, NULL);
+	l3_on_vxlan(zl3vni, NULL);
 	check("the L3 VNI has no device", GONE("2001:db8::9", "10"), "");
-	zevpn_set_vxlan(zl3vni->binding, vx);
+	l3_on_vxlan(zl3vni, vx);
 	check("it has one again", "add " ROW("2001:db8::9", "10"), "add " ROW("2001:db8::9", "10"));
 	in_bridge(false);
 	settle();
@@ -407,7 +409,8 @@ int main(int argc, char **argv)
 	has_vlan(true);
 	lives(vx);
 	zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, 300);
-	zevpn_set_vxlan(zl3vni->binding, vx);
+	zl3vni->vrf_id = VRF_DEFAULT;
+	l3_on_vxlan(zl3vni, vx);
 
 	listener_init(&live);
 	listener_init(&late);

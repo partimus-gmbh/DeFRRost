@@ -65,6 +65,7 @@
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_evpn_fdb_answer.h"
+#include "tests/zebra/test_evpn_l3_place.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -972,8 +973,9 @@ static void router_mac(void)
 	struct zebra_l3vni *zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 },
 						evpn->vni);
 
+	zl3vni->vrf_id = VRF_DEFAULT;
 	zevpn_set_vxlan(evpn->binding, NULL);
-	zevpn_set_vxlan(zl3vni->binding, vx);
+	l3_on_vxlan(zl3vni, vx);
 	check("an L3 instance without a router MAC", "", "none", "none");
 	router_mac_told(zl3vni, &addr, 7, true);
 	check("a route gives a router MAC", "dev .7, br net", ".7", "none");
@@ -985,10 +987,11 @@ static void router_mac(void)
 	check("the L3 instance forgets its router MACs", "br none, dev none", "none", "none");
 	router_mac_told(zl3vni, &addr, 7, true);
 	check("a route gives one once more", "dev .7, br net", ".7", "none");
-	zevpn_set_vxlan(zl3vni->binding, NULL);
+	l3_on_vxlan(zl3vni, NULL);
 	zevpn_set_vxlan(evpn->binding, vx);
 	check("its device ends with its instance", "br none, dev none", "none", "none");
 	zl3vni_remote_flush(zl3vni);
+	zl3vni->vrf_id = VRF_UNKNOWN;
 	zl3vni_del(zl3vni);
 }
 
@@ -2509,7 +2512,8 @@ static struct zebra_l3vni *l3_new(vni_t vni, struct interface *ifp)
 	struct zebra_l3vni *zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 },
 						vni);
 
-	zevpn_set_vxlan(zl3vni->binding, ifp);
+	zl3vni->vrf_id = VRF_DEFAULT;
+	l3_on_vxlan(zl3vni, ifp);
 	return zl3vni;
 }
 
@@ -2528,7 +2532,7 @@ static void br_named_by_l3(void)
 	zebra_evpn_vl_vxl_deref(10, 301, zl3vni->binding->vxlan_if->info);
 	zebra_evpn_vl_vxl_ref(10, 100, vx->info);
 	zebra_l2_port_bridge_set(zl3vni->binding->vxlan_if->info, NULL);
-	zevpn_set_vxlan(zl3vni->binding, NULL);
+	l3_on_vxlan(zl3vni, NULL);
 }
 
 /* How often all instances were looked through */
@@ -2733,14 +2737,14 @@ static void br_router_mac(void)
 	check_br("a peer's host has it", "dev .7, br net", "remote", "settled");
 	route_goes();
 	check_br("the peer's host goes", "br net, dev none", "none", "settled");
-	zevpn_set_vxlan(zl3vni->binding, NULL);
+	l3_on_vxlan(zl3vni, NULL);
 	check_br("the L3 instance has no device", "br none, dev none", "none", "none");
 	check_ports("bridge, a place of one instance", vx, NULL);
-	zevpn_set_vxlan(zl3vni->binding, vx3);
+	l3_on_vxlan(zl3vni, vx3);
 	check_br("it has one again", "dev .9, br net", "none", "settled");
 	zl3vni_remote_flush(zl3vni);
 	check_br("the router MAC goes", "br none, dev none", "none", "none");
-	zevpn_set_vxlan(zl3vni->binding, NULL);
+	l3_on_vxlan(zl3vni, NULL);
 	zebra_l2_port_bridge_set(vx3->info, NULL);
 }
 
@@ -3387,7 +3391,7 @@ static void looks(void)
 	vxl3 = vxlan_new("vxl3", 302);
 	zl3vni = l3_new(302, vxl3);
 	look_runs("an L3 instance has a device");
-	zevpn_set_vxlan(zl3vni->binding, NULL);
+	l3_on_vxlan(zl3vni, NULL);
 	zebra_l2_port_bridge_set(vxl3->info, NULL);
 	br_filters(false);
 	look_runs("the bridge filters no more");

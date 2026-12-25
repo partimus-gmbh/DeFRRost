@@ -535,7 +535,6 @@ static void netlink_interface_update_l2info(struct zebra_dplane_ctx *ctx,
 		/* the link is read only when the data parsed in full */
 		if (netlink_extract_vxlan_info(link_data, &vxlan_info) == 0)
 			dplane_ctx_set_ifp_typed_link_read(ctx, true);
-		vxlan_info.link_other_ns = link_other_ns;
 		if (link_other_ns)
 			vxlan_info.ifindex_link = IFINDEX_INTERNAL;
 		dplane_ctx_set_ifp_vxlan_info(ctx, &vxlan_info);
