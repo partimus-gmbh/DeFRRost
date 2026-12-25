@@ -3741,14 +3741,18 @@ static bool zsvc_f_drive(struct zsvc_delivery *d, struct zsvc_real *r, int want,
  * as long as it takes, a late answer is not lost. It is said once that the
  * kernel had the time.
  */
-static void zsvc_e_waits(const struct zsvc_delivery *d, struct zsvc_real *r)
+static void zsvc_e_waits(const struct zsvc_delivery *d, struct zsvc_real *r, int want)
 {
 	const struct zfdb_gw *e = zsvc_real_e(r, &d->mac);
 	const struct interface *br = zsvc_if_lookup(r->br);
 	int64_t late;
 
-	/* a step before is waited for, or the kernel has answered: refused */
-	if (!e || !br || e->wait || e->err) {
+	/*
+	 * A step before is waited for, the kernel has answered: refused, or a set of
+	 * another bridge domain with the same bridge and VLAN has asked first
+	 */
+	if (!e || !br || want < 0 || e->wait || e->err ||
+	    e->word != (want ? ZFDB_GW_ON : ZFDB_GW_OFF)) {
 		r->entry_from = 0;
 		return;
 	}
@@ -3790,7 +3794,7 @@ static bool zsvc_e_drive(struct zsvc_delivery *d, struct zsvc_real *r, int want,
 		r->entry_from = 0;
 		return true;
 	}
-	zsvc_e_waits(d, r);
+	zsvc_e_waits(d, r, want);
 	return false;
 }
 

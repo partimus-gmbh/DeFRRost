@@ -1340,6 +1340,7 @@ bool zfdb_br_table_ask(struct zfdb_table *table, const struct zfdb_key *key,
 		       enum zfdb_gw_event_kind kind)
 {
 	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	const struct zfdb_gw *gw;
 
 	if (table->stopped)
 		return false;
@@ -1353,7 +1354,10 @@ bool zfdb_br_table_ask(struct zfdb_table *table, const struct zfdb_key *key,
 		br_gw_make(table, entry);
 	if (br_gw_event(table, entry, kind) == ZFDB_GW_DO_SEND)
 		br_gw_write(table, entry);
-	return zfdb_gw_confirmed(br_obj(entry)->gw);
+	gw = br_obj(entry)->gw;
+	/* a set of another bridge domain can have asked first, and for something else */
+	return zfdb_gw_confirmed(gw) &&
+	       kind == (gw->word == ZFDB_GW_ON ? ZFDB_GW_EV_ON : ZFDB_GW_EV_OFF);
 }
 
 void zfdb_br_table_pass_ends(struct zfdb_table *table)
