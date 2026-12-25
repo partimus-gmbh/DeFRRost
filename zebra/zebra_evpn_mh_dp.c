@@ -66,6 +66,17 @@ static struct {
 	struct dp_looks last;
 	struct zevpn_dp_pass pass;
 
+	/* the plan behind the last pass, until all of it was sent */
+	struct zevpn_dp_sending sending;
+
+	/*
+	 * The devices of the pass that show many filters: each is asked behind the
+	 * answer to the one before, big_out, so that the dataplane's thread reads
+	 * the kernel's events in between. A darr in the order of the pass.
+	 */
+	ifindex_t *big;
+	ifindex_t big_out;
+
 	/* the last number a segment got for a change */
 	uint64_t changes;
 	bool echoed;
@@ -151,6 +162,7 @@ static void dp_fact_es(const struct zebra_evpn_es *es)
 	fact->port = ifp->ifindex;
 	fact->port_known = rec && !strcmp(rec->name, ifp->name);
 	fact->role = *zebra_evpn_es_role(es, NULL);
+	zebra_evpn_es_dp_port(es, &fact->vlans);
 	fact->changes = es->dp_changes.now;
 	fact->changes_began = es->dp_changes.began;
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
@@ -280,6 +292,33 @@ static void dp_looked(struct zebra_tc_look *look, int error)
 	dp_step(&looked);
 }
 
+/* The look at the device tells a filter for each VLAN, as far as is known. */
+static bool dp_look_big(ifindex_t ifindex)
+{
+	int at = dp_look_at(&dp.last, ifindex);
+
+	return (at >= 0 && dp.last.looks[at].vlans) || zevpn_dp_accepts_sent(&dp.loop, ifindex);
+}
+
+/* A look that cannot be sent has answered with that, and the last answer ends the pass. */
+static bool dp_look_send(ifindex_t ifindex)
+{
+	if (zevpn_req_tc(dp.req_class, DPLANE_TC_OWN_LOOK, ifindex, NULL))
+		return true;
+	dp_looked(&dp.run.looks[dp_look_at(&dp.run, ifindex)], ENODATA);
+	return false;
+}
+
+static void dp_big_send(void)
+{
+	while (!dp.big_out && darr_len(dp.big)) {
+		dp.big_out = dp.big[0];
+		darr_remove(dp.big, 0);
+		if (!dp_look_send(dp.big_out))
+			dp.big_out = IFINDEX_INTERNAL;
+	}
+}
+
 static void dp_pass_begin(void)
 {
 	struct zevpn_dp_loop_event event = { .kind = ZEVPN_DP_LOOP_PASS };
@@ -305,9 +344,24 @@ static void dp_pass_begin(void)
 	 * taken: the pass has then ended, and nothing of the list is left.
 	 */
 	darr_foreach_p (list, i)
-		if (!zevpn_req_tc(dp.req_class, DPLANE_TC_OWN_LOOK, *i, NULL))
-			dp_looked(&dp.run.looks[dp_look_at(&dp.run, *i)], ENODATA);
+		if (dp_look_big(*i))
+			darr_push(dp.big, *i);
+	darr_foreach_p (list, i)
+		if (!dp_look_big(*i))
+			dp_look_send(*i);
+	dp_big_send();
 	darr_free(list);
+}
+
+static void dp_written(const struct zevpn_dp_write *write, int error)
+{
+	struct zevpn_dp_loop_event event = {
+		.kind = ZEVPN_DP_LOOP_WRITTEN,
+		.write = write,
+		.error = error,
+	};
+
+	dp_step(&event);
 }
 
 static enum dplane_tc_own_ask dp_ask(enum zevpn_dp_op op)
@@ -318,9 +372,11 @@ static enum dplane_tc_own_ask dp_ask(enum zevpn_dp_op op)
 	case ZEVPN_DP_DELETE:
 		return DPLANE_TC_OWN_DELETE;
 	case ZEVPN_DP_CLSACT:
+		return DPLANE_TC_OWN_CLSACT;
+	case ZEVPN_DP_VLANS:
 		break;
 	}
-	return DPLANE_TC_OWN_CLSACT;
+	return DPLANE_TC_OWN_VLANS;
 }
 
 static void dp_write_debug(const struct zevpn_dp_write *w)
@@ -335,15 +391,49 @@ static void dp_write_debug(const struct zevpn_dp_write *w)
 		   ops[w->op], w->ifindex, w->own.key.pref, w->own.key.handle, w->own.key.chain);
 }
 
-static void dp_written(const struct zevpn_dp_write *write, int error)
+/* What the plan has left, up to a part that has to be answered first. */
+static void dp_send(void)
 {
-	struct zevpn_dp_loop_event event = {
-		.kind = ZEVPN_DP_LOOP_WRITTEN,
-		.write = write,
-		.error = error,
-	};
+	struct zevpn_dp_send_next next;
 
-	dp_step(&event);
+	/* the last answer to a plan can end in the next pass, and in its plan */
+	for (;;) {
+		zevpn_dp_sending_next(&dp.sending, dp_facts(), DPLANE_TC_OWN_ACCEPTS, &next);
+		switch (next.what) {
+		case ZEVPN_DP_SEND_NONE:
+			return;
+		case ZEVPN_DP_SEND_WRITE:
+			if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+				dp_write_debug(&next.write);
+			if (!zevpn_req_tc(dp.req_class, dp_ask(next.write.op), next.write.ifindex,
+					  next.write.op == ZEVPN_DP_CLSACT ? NULL
+									   : &next.write.own))
+				dp_written(&next.write, ENODATA);
+			break;
+		case ZEVPN_DP_SEND_PART:
+			if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+				zlog_debug("segment filters: %u accepts of VLANs come or go on device %d",
+					   zebra_tc_vlans_count(next.part), next.write.ifindex);
+			if (!zevpn_req_tc_vlans(dp.req_class, next.write.ifindex, next.part))
+				zevpn_dp_sending_answered(&dp.sending, ENODATA);
+			break;
+		case ZEVPN_DP_SEND_DONE:
+			dp_written(&next.write, next.error);
+			break;
+		}
+	}
+}
+
+static void dp_accepts_answered(ifindex_t ifindex, const struct zebra_tc_vlans_result *result,
+				int error)
+{
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && error)
+		zlog_debug("segment filters: accepts on device %d: %u taken, %u refused, the first of VLAN %u (%s), %u lost and %u not sent (%s)",
+			   ifindex, result->taken, result->refused, result->refused_row.vid,
+			   safe_strerror(result->refused_error), result->lost, result->unsent,
+			   safe_strerror(result->lost_error));
+	zevpn_dp_sending_answered(&dp.sending, error);
+	dp_send();
 }
 
 static struct zevpn_dp_view dp_view(void)
@@ -355,6 +445,24 @@ static struct zevpn_dp_view dp_view(void)
 		.pass = &dp.pass,
 		.loop = &dp.loop,
 	};
+}
+
+/* A state that is not in force and lasts gets a line in the log, one for each reason. */
+static void dp_tell_lasting(const struct zevpn_dp_view *view)
+{
+	const struct zevpn_dp_es *fact;
+	struct zevpn_dp_verdict verdict;
+	struct zebra_evpn_es *es;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
+		fact = zebra_evpn_mh_dp_es_of(view->facts, es);
+		if (!fact)
+			continue;
+		zevpn_dp_verdict(&verdict, view, fact, dp.now);
+		if (zevpn_dp_lasting_step(&es->dp_lasting, &verdict, dp.loop.start_over))
+			zebra_evpn_mh_dp_es_log(es, &verdict);
+	}
 }
 
 static void dp_pass_end(void)
@@ -390,27 +498,34 @@ static void dp_pass_end(void)
 			.record = zevpn_dev_live_incarnation(w->ifindex),
 			.own = &w->own,
 		};
+		struct zebra_tc_vlans_row row;
+		struct zebra_tc_own accept;
+		unsigned int next = 0;
 
 		if (w->op == ZEVPN_DP_PUT)
 			zevpn_dp_evidence_step(&dp.evidence, &put);
+		if (w->op != ZEVPN_DP_VLANS)
+			continue;
+		/* they are alike in what they can do */
+		while (zebra_tc_vlans_next(w->vlans, &next, &row))
+			if (row.put && zebra_tc_own_make_accept(&accept, &row)) {
+				put.own = &accept;
+				zevpn_dp_evidence_step(&dp.evidence, &put);
+				break;
+			}
 	}
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && (dp.pass.look_count || darr_len(plan.writes)))
 		zlog_debug("segment filters: a pass over %u devices took %" PRId64 " us, %u writes",
 			   dp.pass.look_count, dp.pass.ended - dp.pass.began,
 			   (unsigned int)darr_len(plan.writes));
-	event.plan = &plan;
+	dp_tell_lasting(&view);
+	zevpn_dp_sending_begin(&dp.sending, &plan, view.facts);
+	event.plan = &dp.sending.plan;
 	event.facts = view.facts;
 	event.pass = &dp.pass;
 	dp_step(&event);
 	/* as the looks of a pass: the last answer ends the writes */
-	darr_foreach_p (plan.writes, w) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-			dp_write_debug(w);
-		if (!zevpn_req_tc(dp.req_class, dp_ask(w->op), w->ifindex,
-				  w->op == ZEVPN_DP_CLSACT ? NULL : &w->own))
-			dp_written(w, ENODATA);
-	}
-	zevpn_dp_plan_fini(&plan);
+	dp_send();
 }
 
 static void dp_wake(struct event *event);
@@ -504,7 +619,10 @@ static void dp_answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
 		*look = own->look;
 		memset(&own->look, 0, sizeof(own->look));
 		look->ifindex = own->ifindex;
+		if (own->ifindex == dp.big_out)
+			dp.big_out = IFINDEX_INTERNAL;
 		dp_looked(look, own->error ? own->error : look->error);
+		dp_big_send();
 		return;
 	case DPLANE_TC_OWN_PUT:
 		write.op = ZEVPN_DP_PUT;
@@ -517,6 +635,9 @@ static void dp_answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
 	case DPLANE_TC_OWN_CLSACT:
 		write.op = ZEVPN_DP_CLSACT;
 		break;
+	case DPLANE_TC_OWN_VLANS:
+		dp_accepts_answered(own->ifindex, &own->result, own->error);
+		return;
 	}
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && own->error)
 		zlog_debug("segment filters: a write on device %d, preference %u: %s",
@@ -607,6 +728,9 @@ static int dp_qdiscs_listed(bool done)
 
 void zebra_evpn_mh_dp_es_changed(struct zebra_evpn_es *es)
 {
+	/* a peer can keep it, and what lasts when it comes back is told anew */
+	if (!CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL))
+		zevpn_dp_lasting_over(&es->dp_lasting);
 	es->dp_changes.now = ++dp.changes;
 	dp.facts.stale = true;
 	dp.ring_change = true;
@@ -680,6 +804,9 @@ void zebra_evpn_mh_dp_stop(void)
 		zevpn_dp_loop_fini(&dp.loop);
 	dp_looks_free(&dp.run);
 	dp_looks_free(&dp.last);
+	zevpn_dp_sending_fini(&dp.sending);
+	darr_free(dp.big);
+	dp.big_out = IFINDEX_INTERNAL;
 	darr_free(dp.evidence.devs);
 	darr_free(dp.facts.devs);
 	darr_free(dp.facts.ess);

@@ -647,6 +647,8 @@ tests/zebra/test_zebra_evpn_mh_dp.c
 tests/zebra/test_zebra_evpn_mh_loop.c
 tests/zebra/test_zebra_evpn_mh_model.c
 tests/zebra/test_zebra_evpn_mh_model.h
+tests/zebra/test_zebra_evpn_mh_port.c
+tests/zebra/test_zebra_evpn_mh_rows.c
 tests/zebra/test_zebra_evpn_neigh_wire.c
 tests/zebra/test_zebra_evpn_next_hop.c
 tests/zebra/test_zebra_evpn_next_hop.h
@@ -694,6 +696,7 @@ tests/zebra/test_zebra_services_step.c
 tests/zebra/test_zebra_tables.c
 tests/zebra/test_zebra_tc_ident.c
 tests/zebra/test_zebra_tc_ident.h
+tests/zebra/test_zebra_tc_kernel.c
 tests/zebra/test_zebra_vrf_inventory.c
 tests/zebra/test_zebra_vrf_settings.c
 tests/zebra/test_zebra_vrf_table.c
@@ -784,6 +787,8 @@ zebra/zebra_evpn_mh_dp.h
 zebra/zebra_evpn_mh_dp_fsm.c
 zebra/zebra_evpn_mh_dp_fsm.h
 zebra/zebra_evpn_mh_dp_show.c
+zebra/zebra_evpn_mh_rows.c
+zebra/zebra_evpn_mh_rows.h
 zebra/zebra_evpn_neigh_row.c
 zebra/zebra_evpn_neigh_row.h
 zebra/zebra_evpn_neigh_wire.c

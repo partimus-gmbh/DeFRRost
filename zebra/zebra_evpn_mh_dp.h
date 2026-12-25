@@ -20,6 +20,9 @@ extern "C" {
 #endif
 
 struct zebra_evpn_es;
+struct zevpn_dp_es;
+struct zevpn_dp_facts;
+struct zevpn_dp_verdict;
 struct zevpn_dp_view;
 
 /*
@@ -67,6 +70,12 @@ extern void zebra_evpn_mh_dp_view(struct zevpn_dp_view *view, int64_t *now);
  */
 extern void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es *es,
 				     json_object *json);
+/* The segment as the loop has it, NULL: the loop has none for it */
+extern const struct zevpn_dp_es *zebra_evpn_mh_dp_es_of(const struct zevpn_dp_facts *facts,
+							const struct zebra_evpn_es *es);
+/* A line in the log: the filters of the segment are not in force, and the first reason. */
+extern void zebra_evpn_mh_dp_es_log(const struct zebra_evpn_es *es,
+				    const struct zevpn_dp_verdict *verdict);
 /* What the last pass saw, and the indexes. */
 extern void zebra_evpn_mh_dp_show(struct vty *vty, bool uj);
 

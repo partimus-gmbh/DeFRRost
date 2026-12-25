@@ -1196,6 +1196,51 @@ static bool evidence_mark_at_clear(void)
 	       evidence_after(none, array_size(none), everything, false);
 }
 
+/* The accepts of a look are sets: one VLAN there counts as any other filter. */
+static bool evidence_accepts(void)
+{
+	static const struct {
+		enum zebra_tc_row row;
+		enum tc_filter_parent hook;
+	} accepts[] = { { ZEBRA_TC_ROW_ACCEPT, IN },
+			{ ZEBRA_TC_ROW_ACCEPT, OUT },
+			{ ZEBRA_TC_ROW_OVERLAY_ACCEPT, OUT } };
+	struct zevpn_dp_evidence_event listed = { .kind = ZEVPN_DP_EVIDENCE_LISTED,
+						  .ifindex = 5,
+						  .record = 1 };
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(accepts) * 2; i++) {
+		const bool changed = i % 2;
+		struct zebra_tc_look look = { .ifindex = 5, .place = ZEBRA_TC_PLACE_CLSACT };
+		struct zebra_tc_look none = look;
+		struct zevpn_dp_evidence_event looked = listed;
+		const struct zevpn_dp_evidence_dev *dev;
+		struct zevpn_dp_evidence evidence = {};
+		struct zebra_tc_own own;
+
+		zebra_tc_own_make_vlan(&own, accepts[i / 2].row, accepts[i / 2].hook, 4094);
+		if (changed)
+			own.content.act = ZEBRA_TC_ACT_DROP;
+		look_shows(&look, (struct zebra_tc_seen){ .key = own.key,
+							  .kind = own.kind,
+							  .content = own.content });
+		looked.kind = ZEVPN_DP_EVIDENCE_LOOK;
+		looked.look = &look;
+		zevpn_dp_evidence_step(&evidence, &listed);
+		zevpn_dp_evidence_step(&evidence, &looked);
+		dev = zevpn_dp_evidence_find(&evidence, 5);
+		ok &= dev && dev->drop && dev->mark == changed && dev->clear == changed;
+		looked.look = &none;
+		zevpn_dp_evidence_step(&evidence, &looked);
+		dev = zevpn_dp_evidence_find(&evidence, 5);
+		ok &= dev && !dev->drop && !dev->mark && !dev->clear;
+		zebra_tc_look_fini(&look);
+		darr_free(evidence.devs);
+	}
+	return ok;
+}
+
 /* With and without the drop at the first good look, and the same from then on. */
 static bool evidence_old_drop(void)
 {
@@ -1870,10 +1915,42 @@ static const char *device_name(ifindex_t ifindex)
 	return ifindex < BR || ifindex >= BR + DEVS ? "?" : names[ifindex - BR];
 }
 
-/* "put port jump, del vx peer-marker 1", a clear with its hook */
+/* " +10,20" */
+static size_t vlans_text(char *buf, size_t len, char sign, const struct zebra_tc_vlans *vlans)
+{
+	size_t at = 0;
+
+	for (unsigned int vid = 0; vid <= VLANID_MAX && at < len; vid++) {
+		if (!zebra_tc_vlans_has(vlans, vid))
+			continue;
+		if (at)
+			at += snprintfrr(buf + at, len - at, ",%u", vid);
+		else
+			at += snprintfrr(buf + at, len - at, " %c%u", sign, vid);
+	}
+	return at;
+}
+
+/* " in +10,20 -30 out +10", what is put and what goes at each place */
+static size_t accepts_text(char *buf, size_t len, const struct zebra_tc_vlans_write *vlans)
+{
+	static const char *const places[] = { " in", " out", " chain" };
+	size_t at = 0;
+
+	for (unsigned int p = 0; p < ZEBRA_TC_VLANS_PLACES && at < len; p++) {
+		if (zebra_tc_vlans_none(&vlans[p].put) && zebra_tc_vlans_none(&vlans[p].del))
+			continue;
+		at += snprintfrr(buf + at, len - at, "%s", places[p]);
+		at += vlans_text(buf + at, len - at, '+', &vlans[p].put);
+		at += vlans_text(buf + at, len - at, '-', &vlans[p].del);
+	}
+	return at;
+}
+
+/* "put port jump, del vx peer-marker 1", what can stand at both hooks with its hook */
 static void plan_text(char *buf, size_t len, const struct zevpn_dp_plan *plan)
 {
-	static const char *const ops[] = { "put", "del", "clsact" };
+	static const char *const ops[] = { "put", "del", "clsact", "vlans" };
 	size_t at = 0;
 
 	buf[0] = '\0';
@@ -1884,12 +1961,16 @@ static void plan_text(char *buf, size_t len, const struct zevpn_dp_plan *plan)
 
 		at += snprintfrr(buf + at, len - at, "%s%s %s", i ? ", " : "", ops[w->op],
 				 device_name(w->ifindex));
-		if (w->op == ZEVPN_DP_CLSACT || at >= len)
+		if (w->op == ZEVPN_DP_VLANS && at < len)
+			at += accepts_text(buf + at, len - at, w->vlans);
+		if (w->op == ZEVPN_DP_CLSACT || w->op == ZEVPN_DP_VLANS || at >= len)
 			continue;
 		at += snprintfrr(buf + at, len - at, " %s", zebra_tc_row2str(id.row));
 		if (id.index && at < len)
 			at += snprintfrr(buf + at, len - at, " %u", id.index);
-		if (id.row == ZEBRA_TC_ROW_CLEAR && at < len)
+		if ((id.row == ZEBRA_TC_ROW_CLEAR || id.row == ZEBRA_TC_ROW_TAGGED_DROP ||
+		     id.row == ZEBRA_TC_ROW_ALL_DROP) &&
+		    at < len)
 			at += snprintfrr(buf + at, len - at, " %s", hook == IN ? "in" : "out");
 	}
 }
@@ -2316,6 +2397,357 @@ static bool plan_holds(void)
 	       plan_held(VX, SEC / 2, false, no_vx, SEC) && plan_held(VX, SEC, false, all, 0);
 }
 
+/* ---- the rows for single VLANs ---- */
+
+static struct zebra_tc_vlans vids(vlanid_t a, vlanid_t b, vlanid_t c)
+{
+	struct zebra_tc_vlans vlans = {};
+
+	zebra_tc_vlans_set(&vlans, a);
+	zebra_tc_vlans_set(&vlans, b);
+	zebra_tc_vlans_set(&vlans, c);
+	return vlans;
+}
+
+static void show_accept(struct scene *s, ifindex_t ifindex, enum zebra_tc_vlan_place place,
+			vlanid_t vid)
+{
+	struct zebra_tc_seen seen = {};
+	struct zebra_tc_own own;
+
+	assert(zebra_tc_own_make_vlan(&own,
+				      place == ZEBRA_TC_VLANS_CHAIN ? ZEBRA_TC_ROW_OVERLAY_ACCEPT
+								    : ZEBRA_TC_ROW_ACCEPT,
+				      place == ZEBRA_TC_VLANS_IN ? IN : OUT, vid));
+	seen.key = own.key;
+	seen.kind = own.kind;
+	seen.content = own.content;
+	zebra_tc_look_add(look_of(s, ifindex), &seen);
+}
+
+/* The drops only a closed port has. */
+static void show_closed(struct scene *s)
+{
+	show(s, PORT, ZEBRA_TC_ROW_TAGGED_DROP, IN, 0, 0);
+	show(s, PORT, ZEBRA_TC_ROW_ALL_DROP, IN, 0, 0);
+	show(s, PORT, ZEBRA_TC_ROW_TAGGED_DROP, OUT, 0, 0);
+	show(s, PORT, ZEBRA_TC_ROW_ALL_DROP, OUT, 0, 0);
+}
+
+static void show_open(struct scene *s, vlanid_t vid)
+{
+	show_accept(s, PORT, ZEBRA_TC_VLANS_IN, vid);
+	show_accept(s, PORT, ZEBRA_TC_VLANS_OUT, vid);
+}
+
+#define CLOSES                                                                                    \
+	"put port tagged-drop in, put port all-drop in, put port tagged-drop out, put port all-drop out"
+#define PATH_GOES "del port jump, del port bias-drop 1, del port bias-drop 2, del port non-df-drop"
+
+/* VLAN 10 and 20 are open, 30 has an EVI and is not, 1 is native and has none. */
+static void close_port(struct scene *s)
+{
+	s->es.closed = true;
+	s->es.vlans = (struct zevpn_dp_vlans){
+		.answers = vids(10, 20, 20),
+		.evis = vids(10, 20, 30),
+		.port_seen = true,
+		.pvid = 1,
+		.untagged = vids(1, 1, 1),
+	};
+}
+
+/* What an all-active port needs is not there. 0: nothing is missing. */
+static void scene_without(struct scene *s, int without)
+{
+	if (without == 1)
+		s->es.role.reason = ZEVPN_ROLE_BYPASS;
+	else if (without == 2)
+		s->es.role.reason = ZEVPN_ROLE_NOT_READY;
+	else if (without == 3)
+		s->devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	else if (without == 4)
+		s->devs[VX - BR].kind = s->devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_PER_VNI;
+	else if (without == 5)
+		s->devs[VX - BR].bridge = s->devs[VX_2 - BR].bridge = IFINDEX_INTERNAL;
+}
+
+/* A closed port needs no bridge, no address and no VXLAN device, and tells no peer apart. */
+static bool plan_closes(void)
+{
+	bool ok = true;
+
+	for (int without = 0; without < 6; without++) {
+		struct scene s = scene_bare();
+
+		close_port(&s);
+		scene_without(&s, without);
+		ok = plan_is(&s, CLOSES ", vlans port in +10,20 out +10,20") && ok;
+	}
+	return ok;
+}
+
+/* One VLAN closes, another one opens. A port in doubt opens none. */
+static bool plan_vlan_changes(void)
+{
+	struct scene right = scene_bare(), other = scene_bare(), doubt = scene_bare(),
+		     native = scene_bare(), changed = scene_bare();
+	struct scene *all[] = { &right, &other, &doubt, &native, &changed };
+	struct zebra_tc_seen seen;
+	bool ok;
+
+	for (size_t i = 0; i < array_size(all); i++) {
+		close_port(all[i]);
+		show_closed(all[i]);
+		show_open(all[i], 10);
+		if (i != 4)
+			show_open(all[i], 20);
+	}
+	ok = plan_is(&right, "");
+	other.es.vlans.answers = vids(20, 30, 30);
+	doubt.es.vlans = other.es.vlans;
+	doubt.es.vlans.doubt = ZEVPN_ROWS_DOUBT_ASKED;
+	ok = plan_is(&other, "vlans port in +30 -10 out +30 -10") && ok;
+	ok = plan_is(&doubt, "vlans port in -10 out -10") && ok;
+	/* the native one opens: what has no tag goes with it */
+	native.es.vlans.pvid = 10;
+	native.es.vlans.untagged = vids(10, 10, 10);
+	ok = plan_is(&native, "del port all-drop in, del port all-drop out, vlans port in +0") &&
+	     ok;
+	/* somebody has changed one: it goes, and as long as it is there no other comes */
+	seen = shown_row(ZEBRA_TC_ROW_TAGGED_DROP, IN, 0, 0);
+	seen.key.pref--;
+	seen.key.handle += 20;
+	zebra_tc_look_add(look_of(&changed, PORT), &seen);
+	return plan_is(&changed, "vlans port in -20 out +20") && ok;
+}
+
+/* From all-active to closed: the path stays until the new drops were seen. */
+static bool plan_path_waits(void)
+{
+	struct scene first = scene_right(), seen = scene_right();
+	bool ok;
+
+	close_port(&first);
+	ok = plan_is(&first, CLOSES ", vlans port in +10,20 out +10,20");
+	close_port(&seen);
+	show_closed(&seen);
+	show_open(&seen, 10);
+	show_open(&seen, 20);
+	return plan_is(&seen, PATH_GOES ", " NO_MARKERS) && ok;
+}
+
+/* And back: the port stays closed until all of the path was seen. */
+static bool plan_closed_waits(void)
+{
+	struct scene first = scene_bare(), marks = scene_right(), seen = scene_right(),
+		     unread = scene_right();
+	bool ok;
+
+	show_closed(&first);
+	show_open(&first, 10);
+	ok = plan_is(&first,
+		     "put br clear in, put br clear out, put port bias-drop 1, put port bias-drop 2, put port non-df-drop, put port jump, vlans port in -10 out -10");
+	marks.es.role.role = ZEVPN_ROLE_DF;
+	show_closed(&marks);
+	darr_setlen(look_of(&marks, VX_2)->own, 2);
+	ok = plan_is(&marks, "put vx2 peer-marker 2") && ok;
+	show_closed(&seen);
+	ok = plan_is(&seen,
+		     "del port tagged-drop in, del port all-drop in, del port tagged-drop out, del port all-drop out") &&
+	     ok;
+	/* the bridge was not read: nothing touches the markers, and they mark */
+	show_closed(&unread);
+	look_of(&unread, BR)->error = EIO;
+	return plan_is(&unread,
+		       "del port tagged-drop in, del port all-drop in, del port tagged-drop out, del port all-drop out") &&
+	       ok;
+}
+
+/* The answers of the EVIs differ: the drop of today, with accepts in front. */
+static bool plan_split(void)
+{
+	struct scene was_all = scene_right(), was_none = scene_right(), all = scene_right(),
+		     lost = scene_right();
+	bool ok;
+
+	was_all.es.role.role = ZEVPN_ROLE_DF;
+	was_all.es.vlans.evis = vids(10, 20, 20);
+	was_all.es.vlans.answers = vids(10, 10, 10);
+	was_all.es.vlans.port_seen = true;
+	was_none.es = all.es = was_all.es;
+	darr_setlen(look_of(&was_all, PORT)->own, 3);
+	/* the open VLAN does not lose its broadcast in between */
+	ok = plan_is(&was_all, "vlans port chain +10, put port non-df-drop");
+	ok = plan_is(&was_none, "vlans port chain +10") && ok;
+	all.es.vlans.answers = vids(10, 20, 20);
+	show_accept(&all, PORT, ZEBRA_TC_VLANS_CHAIN, 10);
+	ok = plan_is(&all, "del port non-df-drop, vlans port chain -10") && ok;
+	/* nobody can say which bridge it is in: what is open stays so */
+	lost.es = was_none.es;
+	show_accept(&lost, PORT, ZEBRA_TC_VLANS_CHAIN, 10);
+	lost.devs[PORT - BR].bridge_known = false;
+	return plan_is(&lost, NO_MARKERS) && ok;
+}
+
+/* A port that an earlier run had closed is closed before any segment is known. */
+static bool plan_start_closed(void)
+{
+	struct scene drop = scene_bare(), accept = scene_bare(), young = scene_bare(),
+		     over = scene_bare(), changed = scene_bare();
+	struct scene *all[] = { &drop, &accept, &young, &over };
+	struct zebra_tc_seen seen;
+	bool ok;
+
+	for (size_t i = 0; i < array_size(all); i++) {
+		all[i]->es.port = IFINDEX_INTERNAL;
+		all[i]->loop.start_over = all[i] == &over;
+		all[i]->looked[PORT - BR] = all[i] == &young;
+		show_open(all[i], 10);
+		if (all[i] != &accept)
+			show(all[i], PORT, ZEBRA_TC_ROW_TAGGED_DROP, IN, 0, 0);
+	}
+	ok = plan_is(&drop,
+		     "put port all-drop in, put port tagged-drop out, put port all-drop out, vlans port in -10 out -10");
+	/* the last trace of it stays until a drop was seen */
+	ok = plan_is(&accept, CLOSES) && ok;
+	ok = plan_is(&young, "del port tagged-drop in, vlans port in -10 out -10") && ok;
+	ok = plan_is(&over, "del port tagged-drop in, vlans port in -10 out -10") && ok;
+	/* somebody has changed the one row that is left: it is the last trace */
+	changed.es.port = IFINDEX_INTERNAL;
+	changed.loop.start_over = changed.looked[PORT - BR] = false;
+	seen = shown_row(ZEBRA_TC_ROW_TAGGED_DROP, IN, 0, 0);
+	seen.content.act = ZEBRA_TC_ACT_PASS;
+	zebra_tc_look_add(look_of(&changed, PORT), &seen);
+	return plan_is(&changed,
+		       "put port all-drop in, put port tagged-drop out, put port all-drop out") &&
+	       ok;
+}
+
+/* An accept is at home on a bond alone. Without a record nobody knows what the device is. */
+static bool plan_accept_elsewhere(void)
+{
+	struct scene s = scene_right(), gone = scene_right();
+	bool ok;
+
+	show_accept(&s, ACC, ZEBRA_TC_VLANS_IN, 10);
+	show_accept(&s, VX, ZEBRA_TC_VLANS_CHAIN, 20);
+	ok = plan_is(&s, "vlans acc in -10, vlans vx chain -20");
+	show_accept(&gone, ACC, ZEBRA_TC_VLANS_IN, 10);
+	forget_record(&gone, ACC);
+	return plan_is(&gone, "") && ok;
+}
+
+/* A closed port with VLAN 10 and 20 open, as it is at rest. */
+static struct scene scene_closed(void)
+{
+	struct scene s = scene_bare();
+
+	close_port(&s);
+	show_closed(&s);
+	show_open(&s, 10);
+	show_open(&s, 20);
+	return s;
+}
+
+/* The port is under a hold for 10 s. */
+static bool plan_held_vlans(struct scene *s, int64_t tried_ago, const char *want, int64_t due)
+{
+	struct zevpn_dp_loop_dev held = {
+		.ifindex = PORT,
+		.tries = 9,
+		.last_try = s->now - tried_ago,
+		.hold = 10 * SEC,
+		.held_until = s->now - tried_ago + 10 * SEC,
+	};
+	struct zevpn_dp_plan plan;
+	struct seen_by v;
+	char text[1024];
+	bool ok;
+
+	held.tried_for.dev = *scene_dev(s, PORT);
+	darr_push(s->loop.devs, held);
+	scene_enter(s);
+	view_make(&v, s);
+	zevpn_dp_decide(&plan, &v.view, s->now);
+	plan_text(text, sizeof(text), &plan);
+	ok = strmatch(text, want) && plan.held_until == (due ? held.last_try + due : 0);
+	if (!ok && fault == FAULT_NONE)
+		printf("  want: %s\n  plan: %s\n  held until %" PRId64 "\n", want, text,
+		       plan.held_until ? plan.held_until - held.last_try : 0);
+	zevpn_dp_plan_fini(&plan);
+	darr_free(v.evidence.devs);
+	scene_fini(s);
+	return ok;
+}
+
+static bool plan_holds_vlans(void)
+{
+	struct scene early = scene_closed(), later = scene_closed(), opens = scene_closed(),
+		     gone = scene_bare(), split = scene_right();
+	bool ok;
+
+	/* 20 closes and 30 opens: the first is tried again each second */
+	early.es.vlans.answers = later.es.vlans.answers = vids(10, 30, 30);
+	ok = plan_held_vlans(&early, SEC / 2, "", SEC);
+	ok = plan_held_vlans(&later, SEC, "vlans port in -20 out -20", 10 * SEC) && ok;
+	opens.es.vlans.answers = vids(10, 20, 30);
+	ok = plan_held_vlans(&opens, SEC, "", 10 * SEC) && ok;
+	/* somebody takes the clsact again and again */
+	close_port(&gone);
+	look_of(&gone, PORT)->place = ZEBRA_TC_PLACE_NONE;
+	ok = plan_held_vlans(&gone, SEC, "clsact port", 0) && ok;
+	/* all-active with one answer: a missing drop is held as ever */
+	split.es.vlans.evis = vids(10, 20, 20);
+	darr_setlen(look_of(&split, PORT)->own, 3);
+	return plan_held_vlans(&split, SEC, "", 10 * SEC) && ok;
+}
+
+/* It stops nothing, so it does not keep the index from a peer that waits for one. */
+static bool plan_unmarked_index(void)
+{
+	struct scene idle = scene_right(), marked = scene_right();
+	bool ok;
+
+	/* the port closes: the path waits until its drops were seen */
+	close_port(&idle);
+	close_port(&marked);
+	/* the index is still that of a VTEP which is no peer any more */
+	idle.indexes.idx[9].vtep = marked.indexes.idx[9].vtep = addr(9);
+	show(&idle, PORT, ZEBRA_TC_ROW_BIAS_DROP, OUT, 9, 0);
+	ok = plan_is(&idle, "del port bias-drop 9, " CLOSES ", vlans port in +10,20 out +10,20");
+	show(&marked, PORT, ZEBRA_TC_ROW_BIAS_DROP, OUT, 9, 0);
+	show(&marked, VX, ZEBRA_TC_ROW_PEER_MARKER, IN, 9, 9);
+	return plan_is(&marked, CLOSES ", vlans port in +10,20 out +10,20") && ok;
+}
+
+/* The frames of its peers are not told apart, so none of them takes an index. */
+static bool closed_no_index(void)
+{
+	bool ok = true;
+
+	for (int closed = 0; closed < 2; closed++) {
+		struct scene s = scene_bare();
+		struct seen_by v;
+
+		if (closed)
+			close_port(&s);
+		memset(s.indexes.idx, 0, sizeof(s.indexes.idx));
+		/* each is free for long */
+		for (unsigned int i = 1; i <= s.indexes.pool; i++) {
+			s.indexes.idx[i].free_since = 1;
+			s.indexes.idx[i].free_passes = 9;
+		}
+		scene_enter(&s);
+		view_make(&v, &s);
+		zevpn_dp_index_step(&s.indexes, v.view.facts, v.view.evidence, v.view.pass);
+		ok &= (zevpn_dp_index_of(&s.indexes, &s.es.role.peers[0]) == 0) == closed;
+		darr_free(v.evidence.devs);
+		scene_fini(&s);
+	}
+	return ok;
+}
+
 /* Until the qdiscs are read any device could mark. */
 static bool plan_qdiscs_not_read(void)
 {
@@ -2332,6 +2764,217 @@ static bool plan_qdiscs_not_read(void)
 	return plan_is(&over,
 		       "del port jump, del port bias-drop 1, del port bias-drop 2, del port non-df-drop, " NO_MARKERS) &&
 	       ok;
+}
+
+/* ---- what is sent of a plan ---- */
+
+/* What can happen while a part of the accepts is out. */
+enum {
+	NOTHING,
+	ES_CHANGES,
+	OTHER_ES_CHANGES,
+	OTHER_ES_GOES,
+	PORT_REPLACED,
+	VX_GOES,
+	HAPPENINGS,
+};
+
+/* Two segments of one bridge, at PORT and ACC. */
+struct outlet {
+	struct zevpn_dp_dev devs[DEVS];
+	struct zevpn_dp_es ess[2];
+	unsigned int es_count;
+	uint64_t changes;
+	/* by what happened */
+	bool was[HAPPENINGS];
+};
+
+static struct zevpn_dp_facts outlet_facts(const struct outlet *o)
+{
+	return (struct zevpn_dp_facts){
+		.devs = o->devs, .dev_count = DEVS, .ess = o->ess, .es_count = o->es_count
+	};
+}
+
+static void outlet_happens(struct outlet *o, unsigned int what)
+{
+	o->was[what] = true;
+	if (what == ES_CHANGES)
+		o->ess[0].changes = ++o->changes;
+	else if (what == OTHER_ES_CHANGES)
+		o->ess[1].changes = ++o->changes;
+	else if (what == OTHER_ES_GOES)
+		o->es_count = 1;
+	else if (what == PORT_REPLACED)
+		o->devs[PORT - BR].record = 77;
+	else if (what == VX_GOES)
+		o->devs[VX - BR].record = 0;
+}
+
+/* What a write stands on is not as it was, by the list above. */
+static bool outlet_moved(const struct outlet *o, ifindex_t ifindex)
+{
+	bool other = o->was[OTHER_ES_CHANGES] || o->was[OTHER_ES_GOES];
+
+	switch (ifindex) {
+	case PORT:
+		return o->was[ES_CHANGES] || o->was[PORT_REPLACED];
+	case ACC:
+		return other;
+	case VX:
+		return o->was[ES_CHANGES] || other || o->was[VX_GOES];
+	}
+	return o->was[ES_CHANGES] || other;
+}
+
+static bool outlet_gone(const struct outlet *o, ifindex_t ifindex)
+{
+	return (ifindex == PORT && o->was[PORT_REPLACED]) || (ifindex == VX && o->was[VX_GOES]);
+}
+
+static const struct {
+	ifindex_t ifindex;
+	enum zevpn_dp_op op;
+	/* of the accepts: a delete in the first place, puts in the last */
+	vlanid_t del, put[3];
+} outlet_writes[] = {
+	{ BR, ZEVPN_DP_PUT },
+	{ PORT, ZEVPN_DP_PUT },
+	{ PORT, ZEVPN_DP_VLANS, 10, { 20, 63, 64 } },
+	{ PORT, ZEVPN_DP_DELETE },
+	{ ACC, ZEVPN_DP_VLANS, 30, { 20, 1, 4094 } },
+	{ VX, ZEVPN_DP_PUT },
+	{ VX, ZEVPN_DP_DELETE },
+	{ BR, ZEVPN_DP_CLSACT },
+};
+
+static void outlet_plan(struct zevpn_dp_plan *plan)
+{
+	memset(plan, 0, sizeof(*plan));
+	for (unsigned int i = 0; i < array_size(outlet_writes); i++) {
+		struct zevpn_dp_write write = {
+			.ifindex = outlet_writes[i].ifindex,
+			.op = outlet_writes[i].op,
+			.own.key.pref = i,
+		};
+
+		if (write.op == ZEVPN_DP_VLANS) {
+			darr_append_nz(write.vlans, ZEBRA_TC_VLANS_PLACES);
+			zebra_tc_vlans_set(&write.vlans[0].del, outlet_writes[i].del);
+			for (unsigned int n = 0; n < 3; n++)
+				zebra_tc_vlans_set(&write.vlans[ZEBRA_TC_VLANS_CHAIN].put,
+						   outlet_writes[i].put[n]);
+		}
+		darr_push(plan->writes, write);
+	}
+}
+
+static bool outlet_part_is(const struct zebra_tc_vlans_write part[], vlanid_t del,
+			   const vlanid_t *puts, unsigned int count)
+{
+	struct zebra_tc_vlans want_del = {}, want_put = {};
+
+	if (del)
+		zebra_tc_vlans_set(&want_del, del);
+	for (unsigned int i = 0; i < count; i++)
+		zebra_tc_vlans_set(&want_put, puts[i]);
+	return !memcmp(&part[0].del, &want_del, sizeof(want_del)) &&
+	       !memcmp(&part[ZEBRA_TC_VLANS_CHAIN].put, &want_put, sizeof(want_put)) &&
+	       zebra_tc_vlans_count(part) == count + (del ? 1 : 0);
+}
+
+/*
+ * order is a number with one digit for each answer to a part: what happened
+ * before it, and the errno. Each write is completed once, in the order of the plan.
+ */
+static bool outlet_run(unsigned int order)
+{
+	static const int errors[] = { 0, EIO, ENODATA };
+	struct outlet o = { .es_count = 2, .changes = 5 };
+	struct scene s = scene_bare();
+	struct zevpn_dp_sending sending = {};
+	struct zevpn_dp_facts facts;
+	struct zevpn_dp_plan plan;
+	bool ok = true;
+
+	memcpy(o.devs, s.devs, sizeof(o.devs));
+	o.ess[0] = (struct zevpn_dp_es){ .port = PORT, .port_known = true, .changes = 5 };
+	/* when this one goes the newest change is still the other's */
+	o.ess[1] = (struct zevpn_dp_es){ .port = ACC, .port_known = true, .changes = 4 };
+	facts = outlet_facts(&o);
+	outlet_plan(&plan);
+	zevpn_dp_sending_begin(&sending, &plan, &facts);
+	ok = !plan.writes;
+	for (unsigned int i = 0; ok && i < array_size(outlet_writes); i++) {
+		ifindex_t ifindex = outlet_writes[i].ifindex;
+		enum zevpn_dp_op op = outlet_writes[i].op;
+		struct zevpn_dp_send_next next;
+		vlanid_t puts[3], del = outlet_writes[i].del;
+		unsigned int left = op == ZEVPN_DP_VLANS ? 3 : 0;
+		int error = 0;
+
+		/* the lowest first */
+		memcpy(puts, outlet_writes[i].put, sizeof(puts));
+		if (puts[0] > puts[1])
+			puts[0] = outlet_writes[i].put[1], puts[1] = outlet_writes[i].put[0];
+		while (op == ZEVPN_DP_VLANS && (left || del)) {
+			bool moved = outlet_moved(&o, ifindex);
+			unsigned int count = MIN(left, del ? 1U : 2U);
+
+			if (outlet_gone(&o, ifindex) || (moved && !del)) {
+				error = error ? error : ENODATA;
+				break;
+			}
+			if (moved)
+				left = count = 0;
+			facts = outlet_facts(&o);
+			zevpn_dp_sending_next(&sending, &facts, 2, &next);
+			ok = ok && next.what == ZEVPN_DP_SEND_PART &&
+			     next.write.ifindex == ifindex && !next.write.vlans &&
+			     outlet_part_is(next.part, del, &puts[3 - left], count);
+			del = 0;
+			left -= count;
+			/* nothing goes out beside it */
+			zevpn_dp_sending_next(&sending, &facts, 2, &next);
+			ok = ok && next.what == ZEVPN_DP_SEND_NONE;
+			outlet_happens(&o, order % HAPPENINGS);
+			order /= HAPPENINGS;
+			zevpn_dp_sending_answered(&sending, errors[order % array_size(errors)]);
+			error = error ? error : errors[order % array_size(errors)];
+			order /= array_size(errors);
+		}
+		facts = outlet_facts(&o);
+		zevpn_dp_sending_next(&sending, &facts, 2, &next);
+		if (op != ZEVPN_DP_VLANS && (outlet_gone(&o, ifindex) ||
+					     (op == ZEVPN_DP_DELETE && outlet_moved(&o, ifindex))))
+			error = ENODATA;
+		ok = ok && next.write.own.key.pref == i && next.write.op == op &&
+		     next.write.ifindex == ifindex && !next.write.vlans && next.error == error &&
+		     next.what == (op == ZEVPN_DP_VLANS || error ? ZEVPN_DP_SEND_DONE
+								 : ZEVPN_DP_SEND_WRITE);
+	}
+	if (ok) {
+		struct zevpn_dp_send_next next;
+
+		zevpn_dp_sending_next(&sending, &facts, 2, &next);
+		ok = next.what == ZEVPN_DP_SEND_NONE;
+	}
+	zevpn_dp_sending_fini(&sending);
+	scene_fini(&s);
+	return ok;
+}
+
+static bool sending_every_order(void)
+{
+	/* two devices with two parts each */
+	const unsigned int each = HAPPENINGS * 3;
+
+	for (unsigned int order = 0; order < each * each * each * each; order++)
+		if (!outlet_run(order)) {
+			printf("  order %u\n", order);
+			return false;
+		}
+	return true;
 }
 
 /* ---- the loop ---- */
@@ -2398,6 +3041,15 @@ static void play_note(struct play *p, const struct zevpn_dp_plan *plan)
 			darr_push(p->tries[plan->writes[i].ifindex - BR], p->s.now);
 }
 
+/* A write that is told has no sets: they were the plan's, which is gone. */
+static bool sent_without_sets(const struct zevpn_dp_loop *loop)
+{
+	for (unsigned int i = 0; i < darr_len(loop->sent); i++)
+		if (loop->sent[i].write.vlans)
+			return false;
+	return true;
+}
+
 /* The writes go out and answer one behind the other. */
 static enum zevpn_dp_todo play_writes(struct play *p, const struct zevpn_dp_plan *plan)
 {
@@ -2414,6 +3066,7 @@ static enum zevpn_dp_todo play_writes(struct play *p, const struct zevpn_dp_plan
 			p->broken = true;
 		p->s.now += p->write_takes;
 		todo = loop_step(&p->s.loop, &event, &p->start, p->s.now);
+		p->broken |= !sent_without_sets(&p->s.loop);
 	}
 	return todo;
 }
@@ -2575,6 +3228,48 @@ static bool loop_rival(void)
 	return ok;
 }
 
+/*
+ * What closes the port never holds: while a frame of a closed VLAN passes, the
+ * next try is a second away at most. An accept that never holds waits as ever.
+ */
+static bool loop_rival_closed(void)
+{
+	static const int64_t longest[] = { SEC, SEC, SEC, SEC, 10 * SEC };
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(longest); i++) {
+		struct scene s = scene_closed();
+		int64_t *tries, most = 0;
+		struct play p;
+
+		if (i == 0)
+			darr_setlen(look_of(&s, PORT)->own, 3);
+		else if (i == 1)
+			s.es.vlans.answers = vids(10, 10, 10);
+		else if (i == 2)
+			look_of(&s, PORT)->own[0].content.act = ZEBRA_TC_ACT_PASS;
+		else if (i == 3)
+			zebra_tc_look_fini(look_of(&s, PORT));
+		else
+			s.es.vlans.answers = vids(10, 20, 30);
+		if (i == 3)
+			look_of(&s, PORT)->place = ZEBRA_TC_PLACE_NONE;
+		play_begin(&p, s);
+		play_until(&p, p.s.now + 600 * SEC);
+		tries = p.tries[PORT - BR];
+		for (unsigned int n = 0; n + 1 < darr_len(tries); n++)
+			most = MAX(most, tries[n + 1] - tries[n]);
+		if (p.broken || !about(most, longest[i])) {
+			ok = false;
+			if (fault == FAULT_NONE)
+				printf("  case %u: %u tries, %" PRId64 " us between two\n", i,
+				       darr_len(tries), most);
+		}
+		play_end(&p);
+	}
+	return ok;
+}
+
 /* The clear is taken out again and again: no marker is without one for more than a second. */
 static bool loop_marker_without_clear(void)
 {
@@ -2591,6 +3286,33 @@ static bool loop_marker_without_clear(void)
 	     most_in_a_minute(p.tries[0]) <= 15;
 	for (unsigned int i = 0; ok && i + 1 < darr_len(tries); i++)
 		ok = tries[i + 1] - tries[i] < SEC + SEC / 50;
+	play_end(&p);
+	return ok;
+}
+
+/*
+ * One VLAN of an all-active port is closed. Its frames pass until the peers' are
+ * marked, and no marker comes before the clear at the bridge, which never holds.
+ */
+static bool loop_clear_closes(void)
+{
+	struct scene s = scene_bare();
+	int64_t *tries, most = 0;
+	struct play p;
+	bool ok;
+
+	show_port(&s);
+	show_accept(&s, PORT, ZEBRA_TC_VLANS_CHAIN, 10);
+	s.es.role.role = ZEVPN_ROLE_DF;
+	s.es.vlans.evis = vids(10, 20, 20);
+	s.es.vlans.answers = vids(10, 10, 10);
+	s.es.vlans.port_seen = true;
+	play_begin(&p, s);
+	play_until(&p, p.s.now + 600 * SEC);
+	tries = p.tries[0];
+	for (unsigned int i = 0; i + 1 < darr_len(tries); i++)
+		most = MAX(most, tries[i + 1] - tries[i]);
+	ok = !p.broken && darr_len(tries) > 500 && about(most, SEC);
 	play_end(&p);
 	return ok;
 }
@@ -2708,8 +3430,55 @@ static bool loop_slow_write(void)
 	p.write_takes = 31 * SEC;
 	/* two writes a pass */
 	play_until(&p, p.s.now + 70 * SEC);
-	ok = !p.broken && darr_len(p.passes) == 2 && about(p.passes[1] - p.passes[0], 62 * SEC);
+	ok = !p.broken && darr_len(p.passes) == 2 &&
+	     about(p.passes[1] - p.passes[0], 62 * SEC + SEC / 4);
 	play_end(&p);
+	return ok;
+}
+
+/*
+ * Passes leave half of the time to others: each waits as long as the one before
+ * it took with its writes, 250 ms at most. A write that is to be tried anew waits
+ * for the later of its hold and the pause.
+ */
+static bool loop_pauses(void)
+{
+	static const struct {
+		int64_t look, write, gap;
+	} takes[] = {
+		{ 200, 200, 2800 },	  { 10000, 0, 100000 },	    { 0, 20000, 80000 },
+		{ 10000, 20000, 180000 }, { 40000, 50000, 550000 }, { SEC, 0, 5 * SEC + SEC / 4 },
+	};
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(takes); i++) {
+		struct scene s = scene_right();
+		struct play p;
+		bool right;
+
+		/* two filters are missing: two writes a pass */
+		darr_setlen(look_of(&s, PORT)->own, 2);
+		play_begin(&p, s);
+		p.look_takes = takes[i].look;
+		p.write_takes = takes[i].write;
+		play_until(&p, p.s.now + 300 * SEC);
+		right = !p.broken && darr_len(p.passes) > 12 &&
+			p.passes[1] - p.passes[0] == takes[i].gap;
+		/* nor does a hold end it. Some passes write nothing */
+		for (unsigned int n = 0; n + 1 < darr_len(p.passes); n++)
+			right = right &&
+				p.passes[n + 1] - p.passes[n] >=
+					5 * takes[i].look + MIN(5 * takes[i].look, SEC / 4);
+		if (!right && fault == FAULT_NONE)
+			printf("  case %u: %" PRId64 " us between the first two of %u\n", i,
+			       p.passes[1] - p.passes[0], darr_len(p.passes));
+		ok = ok && right;
+		/* nothing has happened for long: a change waits for nothing */
+		p.s.now = p.s.loop.ended + 5 * SEC;
+		if (i < 5)
+			ok = ok && play_event(&p, ZEVPN_DP_LOOP_CHANGE) == ZEVPN_DP_TODO_PASS;
+		play_end(&p);
+	}
 	return ok;
 }
 
@@ -2733,8 +3502,12 @@ static bool loop_paces(void)
 	/* that one took 100 ms: four times as long behind it for a bell */
 	ok = ok && play_event(&p, ZEVPN_DP_LOOP_BELL) == ZEVPN_DP_TODO_NONE &&
 	     p.s.loop.wake == ended + 400000;
-	/* a change waits for nothing but the 100 ms from its begin */
-	ok = ok && play_event(&p, ZEVPN_DP_LOOP_CHANGE) == ZEVPN_DP_TODO_PASS;
+	/* a change waits as long as the pass took */
+	ok = ok && play_event(&p, ZEVPN_DP_LOOP_CHANGE) == ZEVPN_DP_TODO_NONE &&
+	     p.s.loop.wake == ended + 100000;
+	p.s.now = ended + 100000;
+	ok = ok && play_event(&p, ZEVPN_DP_LOOP_TIMER) == ZEVPN_DP_TODO_PASS;
+	/* and 100 ms from the begin of a short one */
 	p.look_takes = 0;
 	ok = ok && play_pass(&p) == ZEVPN_DP_TODO_NONE;
 	ok = ok && play_event(&p, ZEVPN_DP_LOOP_CHANGE) == ZEVPN_DP_TODO_NONE &&
@@ -2951,6 +3724,8 @@ struct order {
 	bool deciding;
 	int64_t began;
 	int64_t ended;
+	/* the last look or write has answered */
+	int64_t done;
 	/* the earliest that a change, a bell or a plan asked for, 0: none */
 	int64_t asked;
 	bool changed;
@@ -2992,7 +3767,8 @@ static int64_t order_due(const struct order *o)
 	for (unsigned int i = 0; i < 2; i++)
 		if (o->failed[i])
 			due = MIN(due, o->failed_at[i] + MIN((SEC / 10) << o->failed[i], 10 * SEC));
-	return due;
+	/* and not before the last pass is over as long as it took */
+	return MAX(due, o->done + MIN(o->done - o->began, SEC / 4));
 }
 
 static bool order_pass(struct order *o)
@@ -3034,7 +3810,7 @@ static bool order_answer(struct order *o, struct zevpn_dp_loop_event *event)
 		event->kind = ZEVPN_DP_LOOP_WRITTEN;
 		event->write = &write;
 		if (!o->writes_out)
-			o->asked = o->now;
+			o->asked = o->done = o->now;
 		return order_right(o, loop_step(&o->loop, event, &started, o->now));
 	}
 	event->kind = ZEVPN_DP_LOOP_LOOKED;
@@ -3045,7 +3821,7 @@ static bool order_answer(struct order *o, struct zevpn_dp_loop_event *event)
 	if (o->looks_out)
 		return order_right(o, loop_step(&o->loop, event, &started, o->now));
 	o->deciding = true;
-	o->ended = o->now;
+	o->ended = o->done = o->now;
 	return loop_step(&o->loop, event, &started, o->now) == ZEVPN_DP_TODO_DECIDE;
 }
 
@@ -3171,6 +3947,8 @@ static const char *const reason_names[ZEVPN_DP_REASON_MAX] = {
 	[ZEVPN_DP_REASON_UNREADABLE] = "unreadable",
 	[ZEVPN_DP_REASON_QDISCS] = "qdiscs",
 	[ZEVPN_DP_REASON_STRAY] = "stray",
+	[ZEVPN_DP_REASON_VLANS_FAILED] = "vlans-failed",
+	[ZEVPN_DP_REASON_VLANS_ASKED] = "vlans-asked",
 	[ZEVPN_DP_REASON_NOT_KNOWN] = "not-known",
 	[ZEVPN_DP_REASON_NOT_BRIDGED] = "not-bridged",
 	[ZEVPN_DP_REASON_NO_VXLAN] = "no-vxlan",
@@ -3189,7 +3967,7 @@ static const char *const reason_names[ZEVPN_DP_REASON_MAX] = {
 	[ZEVPN_DP_REASON_CHANGED] = "changed",
 };
 
-/* "not-enforced: missing port 21 error 28 held, changed port" */
+/* "not-enforced: missing port 23 error 28 held, changed port" */
 static void verdict_text(char *buf, size_t len, const struct zevpn_dp_verdict *verdict)
 {
 	static const char *const states[] = { "in-progress", "unknown", "not-enforced", "none",
@@ -3197,7 +3975,7 @@ static void verdict_text(char *buf, size_t len, const struct zevpn_dp_verdict *v
 	static const char *const whys[] = { "",		  " in-work",	    " error",
 					    " no-error",  " plain-ingress", " shared-block",
 					    " no-device", " start",	    " waits",
-					    " not-known" };
+					    " not-known", " stops" };
 	size_t at = snprintfrr(buf, len, "%s", states[verdict->state]);
 
 	for (unsigned int i = 0; i < verdict->reason_count && at < len; i++) {
@@ -3216,9 +3994,108 @@ static void verdict_text(char *buf, size_t len, const struct zevpn_dp_verdict *v
 			at += snprintfrr(buf + at, len - at, " %d", r->error);
 		if (r->why_device && at < len)
 			at += snprintfrr(buf + at, len - at, " %s", device_name(r->why_device));
+		if (r->has_vid && at < len)
+			at += snprintfrr(buf + at, len - at, " vlan %u", r->vid);
 		if (r->held_until && at < len)
 			at += snprintfrr(buf + at, len - at, " held");
 	}
+}
+
+/*
+ * A line for a state that lasts, for every nine passes: once four passes in
+ * a row have the same reason, and once until the filters are in force.
+ */
+static bool told_once(void)
+{
+	/* a letter for each verdict: the state, the first reason and its device */
+	static const struct {
+		enum zevpn_dp_state state;
+		enum zevpn_dp_reason_kind kind;
+		ifindex_t device;
+		bool start;
+	} says[] = {
+		{ ZEVPN_DP_ENFORCED },
+		{ ZEVPN_DP_IN_PROGRESS, ZEVPN_DP_REASON_CHANGED, PORT },
+		{ ZEVPN_DP_NOT_ENFORCED, ZEVPN_DP_REASON_STRAY, PORT },
+		{ ZEVPN_DP_NOT_ENFORCED, ZEVPN_DP_REASON_STRAY, VX },
+		{ ZEVPN_DP_UNKNOWN, ZEVPN_DP_REASON_FOREIGN, PORT },
+		{ ZEVPN_DP_NOT_ENFORCED, ZEVPN_DP_REASON_STRAY, PORT, true },
+	};
+	enum { PASSES = 9, KINDS = array_size(says) };
+	struct zevpn_dp_verdict verdicts[KINDS] = {};
+	unsigned int all = 1, lines = 0;
+
+	for (unsigned int i = 0; i < KINDS; i++) {
+		verdicts[i].state = says[i].state;
+		verdicts[i].reason_count = i ? 1 : 0;
+		verdicts[i].reasons[0].kind = says[i].kind;
+		verdicts[i].reasons[0].device = says[i].device;
+	}
+
+	for (unsigned int i = 0; i < PASSES; i++)
+		all *= KINDS;
+	for (unsigned int n = 0; n < all; n++) {
+		struct zevpn_dp_lasting lasting = {};
+		unsigned int was[PASSES], rest = n;
+		/* what the last line was about, 0: it is in force since */
+		unsigned int line = 0;
+
+		for (unsigned int i = 0; i < PASSES; i++, rest /= KINDS) {
+			unsigned int is = rest % KINDS;
+			bool want = i >= 3 && is >= 2 && is <= 4 && line != is &&
+				    was[i - 1] == is && was[i - 2] == is && was[i - 3] == is;
+
+			was[i] = is;
+			if (!is)
+				line = 0;
+			if (zevpn_dp_lasting_step(&lasting, &verdicts[is], !says[is].start) != want)
+				return false;
+			if (want)
+				line = is;
+			lines += want;
+		}
+	}
+	return lines;
+}
+
+/*
+ * Five times four passes, each time with one of three reasons or in force: a line
+ * for each reason, whichever came between, until the filters are in force.
+ */
+static bool told_once_in_turns(void)
+{
+	enum { TURNS = 5, REASONS = 3 };
+	unsigned int all = 1;
+
+	for (unsigned int i = 0; i < TURNS; i++)
+		all *= REASONS + 1;
+	for (unsigned int n = 0; n < all; n++) {
+		struct zevpn_dp_lasting lasting = {};
+		unsigned int rest = n, told = 0;
+
+		for (unsigned int i = 0; i < TURNS * 4; i++) {
+			unsigned int is = rest % (REASONS + 1);
+			struct zevpn_dp_verdict verdict = { .state = ZEVPN_DP_ENFORCED };
+			bool want = is && i % 4 == 3 && !(told >> is & 1);
+
+			if (is) {
+				verdict.state = ZEVPN_DP_NOT_ENFORCED;
+				verdict.reason_count = 1;
+				verdict.reasons[0].kind = is == 1 ? ZEVPN_DP_REASON_FOREIGN
+								  : ZEVPN_DP_REASON_STRAY;
+				verdict.reasons[0].device = is == 3 ? VX : PORT;
+			} else {
+				told = 0;
+			}
+			/* the same reason twice in a row lasted before */
+			if (zevpn_dp_lasting_step(&lasting, &verdict, true) != want)
+				return false;
+			told |= want << is;
+			if (i % 4 == 3)
+				rest /= REASONS + 1;
+		}
+	}
+	return true;
 }
 
 /* A wrong step before the function. */
@@ -3324,10 +4201,10 @@ static bool told_strays(void)
 
 	s.es.role.role = ZEVPN_ROLE_DF;
 	start.es = s.es;
-	ok = told_as(&s, "not-enforced: stray port 21 in-work");
+	ok = told_as(&s, "not-enforced: stray port 23 in-work");
 	start.loop.start_over = false;
 	start.looked[PORT - BR] = false;
-	ok = told_as(&start, "not-enforced: stray port 21 start") && ok;
+	ok = told_as(&start, "not-enforced: stray port 23 start") && ok;
 	damage_clear(&waits);
 	ok = told_as(&waits, "not-enforced: stray br 22 waits vx, no-clear br 22 in-work") && ok;
 	show(&acc, ACC, ZEBRA_TC_ROW_MARKER, IN, 0, 0);
@@ -3338,7 +4215,7 @@ static bool told_strays(void)
 	ok = told_as(&other_bridge, "enforced") && ok;
 	show(&lost, ACC, ZEBRA_TC_ROW_NON_DF_DROP, OUT, 0, 0);
 	lost.devs[ACC - BR].bridge_known = false;
-	ok = told_as(&lost, "not-enforced: stray acc 21 not-known, not-known acc") && ok;
+	ok = told_as(&lost, "not-enforced: stray acc 23 not-known, not-known acc") && ok;
 	darr_setlen(look_of(&plain, PORT)->own, 0);
 	look_of(&plain, PORT)->place = ZEBRA_TC_PLACE_INGRESS;
 	show(&plain, PORT, ZEBRA_TC_ROW_JUMP, OUT, 0, 0);
@@ -3425,7 +4302,7 @@ static bool told_missing(void)
 	darr_setlen(look_of(&clear, VX_2)->own, 0);
 	ok = told_as(&clear, "not-enforced: no-clear br 22 in-work");
 	darr_setlen(look_of(&drop, PORT)->own, 3);
-	ok = told_as(&drop, "not-enforced: missing port 21 in-work") && ok;
+	ok = told_as(&drop, "not-enforced: missing port 23 in-work") && ok;
 	darr_setlen(look_of(&peer, VX_2)->own, 2);
 	ok = told_as(&peer, "not-enforced: missing vx2 18 in-work") && ok;
 	darr_setlen(look_of(&shared, PORT)->own, 0);
@@ -3500,6 +4377,113 @@ static bool told_foreign(void)
 	return told_as(&gateway_port, "enforced") && ok;
 }
 
+/* Its own two hooks say it all: what the others need is no reason here. */
+static bool told_closed(void)
+{
+	struct scene drop = scene_closed(), accept = scene_closed(), stray = scene_closed(),
+		     front = scene_closed(), behind = scene_closed(), asked = scene_closed(),
+		     no_answer = scene_closed(), known = scene_closed(), path = scene_right(),
+		     no_bond = scene_closed(), unread = scene_closed(), native = scene_closed();
+	bool ok = true;
+
+	for (int without = 0; without < 6; without++) {
+		struct scene s = scene_closed();
+
+		scene_without(&s, without);
+		ok = told_as(&s, "enforced") && ok;
+	}
+	darr_setlen(look_of(&drop, PORT)->own, 3);
+	ok = told_as(&drop, "not-enforced: missing port 19 in-work") && ok;
+	accept.es.vlans.answers = vids(10, 20, 30);
+	ok = told_as(&accept, "not-enforced: missing port 17 in-work vlan 30") && ok;
+	stray.es.vlans.answers = vids(10, 10, 10);
+	ok = told_as(&stray, "not-enforced: stray port 17 in-work vlan 20") && ok;
+	show_foreign(&front, PORT, IN, 5);
+	ok = told_as(&front, "unknown: foreign port 5") && ok;
+	show_foreign(&behind, PORT, IN, 40);
+	ok = told_as(&behind, "enforced") && ok;
+	asked.es.vlans.doubt = ZEVPN_ROWS_DOUBT_ASKED;
+	ok = told_as(&asked, "in-progress: vlans-asked port") && ok;
+	no_answer.es.vlans.doubt = ZEVPN_ROWS_DOUBT_FAILED;
+	ok = told_as(&no_answer, "unknown: vlans-failed port") && ok;
+	look_of(&known, PORT)->own[0].unknown = true;
+	ok = told_as(&known, "unknown: unknown-attribute port 18") && ok;
+	/* what the all-active port left goes when the drops were seen */
+	close_port(&path);
+	ok = told_as(&path, "not-enforced: stray port 20 stops, missing port 18 in-work") && ok;
+	no_bond.devs[PORT - BR].kind = ZEVPN_DP_KIND_OTHER;
+	ok = told_as(&no_bond, "not-enforced: stray port 18 in-work, no-bond port") && ok;
+	look_of(&unread, PORT)->error = EIO;
+	ok = told_as(&unread, "unknown: unreadable port 5") && ok;
+	/* VLAN 10 leaves without a tag beside one that is closed: that is how it is configured */
+	native.es.vlans.untagged = vids(1, 10, 10);
+	return told_as(&native, "enforced") && ok;
+}
+
+/*
+ * The answers differ, and VLAN 10 leaves without a tag beside one that is closed
+ * here: the drop of all has to go for it, and stays where nobody knows what the
+ * drop of the tagged ones does.
+ */
+static bool told_dark(void)
+{
+	struct scene ports[4];
+	static const char *const wants[] = {
+		"not-enforced: stray port 23 in-work",
+		"not-enforced: stray port 23 stops vlan 10, unknown-attribute port 22",
+		"not-enforced: stray port 23 stops vlan 10, foreign vx 5",
+		"unknown: vlans-failed port vlan 10",
+	};
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(ports); i++) {
+		struct scene *s = &ports[i];
+
+		*s = scene_right();
+		s->es.vlans = (struct zevpn_dp_vlans){
+			.answers = vids(10, 10, 10),
+			.evis = vids(10, 20, 20),
+			.port_seen = true,
+			.pvid = 10,
+			.untagged = vids(10, 10, 10),
+		};
+		show_accept(s, PORT, ZEBRA_TC_VLANS_CHAIN, 10);
+		if (i != 3)
+			show(s, PORT, ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP, OUT, 0, 0);
+		if (i == 1)
+			darr_last(look_of(s, PORT)->own)->unknown = true;
+		if (i == 2)
+			show_foreign(s, VX, IN, 5);
+		if (i == 3)
+			s->es.vlans.doubt = ZEVPN_ROWS_DOUBT_FAILED;
+		ok = told_as(s, wants[i]) && ok;
+	}
+	return ok;
+}
+
+/* The peer whose broadcast comes back to the site is told. */
+static bool told_peer(void)
+{
+	struct scene drop = scene_right(), index = scene_right();
+	struct zevpn_dp_verdict verdict;
+	bool ok;
+
+	darr_remove(look_of(&drop, PORT)->own, 1);
+	scene_enter(&drop);
+	verdict_of(&verdict, &drop);
+	ok = verdict.reason_count == 1 && verdict.reasons[0].kind == ZEVPN_DP_REASON_MISSING &&
+	     ipaddr_is_same(&verdict.reasons[0].peer, &drop.es.role.peers[0]);
+	scene_fini(&drop);
+	index.es.role.peers[index.es.role.peer_count++] = addr(33);
+	scene_enter(&index);
+	verdict_of(&verdict, &index);
+	ok = ok && verdict.reason_count == 1 &&
+	     verdict.reasons[0].kind == ZEVPN_DP_REASON_NO_INDEX &&
+	     ipaddr_is_same(&verdict.reasons[0].peer, &index.es.role.peers[2]);
+	scene_fini(&index);
+	return ok;
+}
+
 /*
  * The segments of a bridge have its VXLAN devices together: what nobody can
  * read in the marker of a peer of one of them is unknown for the other one
@@ -3569,8 +4553,8 @@ static bool told_refused(void)
 	play_until(&p, p.s.now + SEC / 5);
 	verdict_of(&verdict, &p.s);
 	verdict_text(text[1], sizeof(text[1]), &verdict);
-	ok = !p.broken && strmatch(text[0], "not-enforced: missing port 21 error 28 held") &&
-	     strmatch(text[1], "not-enforced: missing port 21 no-error held") &&
+	ok = !p.broken && strmatch(text[0], "not-enforced: missing port 23 error 28 held") &&
+	     strmatch(text[1], "not-enforced: missing port 23 no-error held") &&
 	     verdict.reasons[0].held_until == p.s.loop.wake;
 	/* a look shows it, and another role makes the word old */
 	show(&p.s, PORT, ZEBRA_TC_ROW_NON_DF_DROP, OUT, 0, 0);
@@ -3584,7 +4568,7 @@ static bool told_refused(void)
 	p.s.es.changes_began++;
 	verdict_of(&verdict, &p.s);
 	verdict_text(text[0], sizeof(text[0]), &verdict);
-	ok = ok && strmatch(text[0], "not-enforced: missing port 21 in-work");
+	ok = ok && strmatch(text[0], "not-enforced: missing port 23 in-work");
 	if (!ok && fault == FAULT_NONE)
 		printf("  told: %s\n  then: %s\n", text[0], text[1]);
 	play_end(&p);
@@ -3705,6 +4689,7 @@ int main(void)
 	check("evidence: a put that is refused stays", evidence_put_refused());
 	check("evidence: a look that failed keeps it", evidence_failed_look());
 	check("evidence: a mark at the key of a clear", evidence_mark_at_clear());
+	check("evidence: accepts of VLANs", evidence_accepts());
 	check("evidence: a drop of an earlier run", evidence_old_drop());
 	check("evidence: kept in the start", evidence_kept_in_start());
 	check("evidence: another device under the number", evidence_another_device());
@@ -3732,13 +4717,27 @@ int main(void)
 	check("plan: other wishes", plan_other_wishes());
 	check("plan: holds", plan_holds());
 	check("plan: the qdiscs are not read", plan_qdiscs_not_read());
+	check("plan: a closed port, whatever the bridge has", plan_closes());
+	check("plan: a VLAN closes, another one opens", plan_vlan_changes());
+	check("plan: the path of a port that closes waits", plan_path_waits());
+	check("plan: a port that was closed waits for the path", plan_closed_waits());
+	check("plan: single VLANs of an all-active port", plan_split());
+	check("plan: a closed port of the run before, in the start", plan_start_closed());
+	check("plan: accepts where there is no port", plan_accept_elsewhere());
+	check("plan: what closes a port is held a second at most", plan_holds_vlans());
+	check("plan: a drop of an index nobody marks with", plan_unmarked_index());
+	check("index: none for the peers of a closed port", closed_no_index());
+	check("sending: parts, their answers and changes in between", sending_every_order());
 	check("loop: every order of eight events", loop_every_order());
 	check("loop: a put that never holds", loop_rival());
+	check("loop: a closed port that somebody opens again and again", loop_rival_closed());
 	check("loop: a marker whose clear goes again and again", loop_marker_without_clear());
+	check("loop: the clear that a closed VLAN waits for", loop_clear_closes());
 	check("loop: the count of the tries starts anew", loop_count_starts_anew());
 	check("loop: a look that fails", loop_look_fails());
 	check("loop: a look that failed leaves the list", loop_failed_leaves());
 	check("loop: a write that takes 31 s", loop_slow_write());
+	check("loop: half of the time is for others", loop_pauses());
 	check("loop: the pace", loop_paces());
 	check("loop: a peer waits for an index", loop_index_waits());
 	check("start: 3 s behind the last condition", start_conditions());
@@ -3748,6 +4747,11 @@ int main(void)
 	check("start: the ports that wait for a peer", start_ports());
 	check("start: a drop of what a peer sent", start_split_horizon());
 	check("verdict: enforced", told_right());
+	check("verdict: a closed port", told_closed());
+	check("verdict: a VLAN that stays dark, and why", told_dark());
+	check("verdict: one line for a state that lasts", told_once());
+	check("verdict: one line for each reason, also when they take turns", told_once_in_turns());
+	check("verdict: the peer whose filter is missing", told_peer());
 	check("verdict: no pass and no read of the qdiscs", told_time());
 	check("verdict: a device that cannot be read", told_unreadable());
 	check("verdict: filters nobody wants", told_strays());

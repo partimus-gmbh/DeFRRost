@@ -124,9 +124,23 @@ static void dp_why_text(struct fbuf *fb, const struct zevpn_dp_reason *reason)
 	case ZEVPN_DP_WHY_NOT_KNOWN:
 		bprintfrr(fb, ": bridge or mode of the device not known");
 		break;
+	case ZEVPN_DP_WHY_STOPS:
+		bprintfrr(fb, ": nothing else stops its frames yet");
+		if (reason->has_vid)
+			bprintfrr(fb, ", so broadcast of VLAN %u stays closed", reason->vid);
+		break;
 	}
 	if (reason->held_until)
 		bprintfrr(fb, ", held until %s", dp_time(at, reason->held_until));
+}
+
+/* Of a peer: its broadcast comes back to the site meanwhile. Of a VLAN: that one waits. */
+static void dp_whose_text(struct fbuf *fb, const struct zevpn_dp_reason *reason)
+{
+	if (reason->peer.ipa_type != IPADDR_NONE)
+		bprintfrr(fb, " (peer %pIA)", &reason->peer);
+	if (reason->has_vid && reason->why != ZEVPN_DP_WHY_STOPS)
+		bprintfrr(fb, " (VLAN %u)", reason->vid);
 }
 
 static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdict,
@@ -150,8 +164,17 @@ static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdi
 	case ZEVPN_DP_REASON_QDISCS:
 		bprintfrr(fb, "the qdiscs cannot be read");
 		break;
+	case ZEVPN_DP_REASON_VLANS_FAILED:
+		bprintfrr(fb, "the VLANs of %s cannot be read", dev);
+		if (reason->has_vid)
+			bprintfrr(fb, ", broadcast of VLAN %u stays closed", reason->vid);
+		break;
+	case ZEVPN_DP_REASON_VLANS_ASKED:
+		bprintfrr(fb, "the VLANs of %s are not known yet", dev);
+		break;
 	case ZEVPN_DP_REASON_STRAY:
 		bprintfrr(fb, "an old filter at preference %u on %s stays", reason->pref, dev);
+		dp_whose_text(fb, reason);
 		break;
 	case ZEVPN_DP_REASON_NOT_KNOWN:
 		bprintfrr(fb, "%s not known yet", dev);
@@ -179,12 +202,14 @@ static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdi
 		break;
 	case ZEVPN_DP_REASON_NO_INDEX:
 		bprintfrr(fb, "no free peer index");
+		dp_whose_text(fb, reason);
 		break;
 	case ZEVPN_DP_REASON_NO_CLEAR:
 		bprintfrr(fb, "the mark is not cleared on %s", dev);
 		break;
 	case ZEVPN_DP_REASON_MISSING:
 		bprintfrr(fb, "preference %u on %s is missing", reason->pref, dev);
+		dp_whose_text(fb, reason);
 		break;
 	case ZEVPN_DP_REASON_FOREIGN:
 		bprintfrr(fb, "a filter of another at preference %u on %s", reason->pref, dev);
@@ -227,9 +252,18 @@ static const char *dp_reasons_text(char *buf, size_t len, const struct zevpn_dp_
 /* a text for each kind of reason */
 #define DP_REASONS_LEN (ZEVPN_DP_REASON_MAX * 160)
 
-/* The segment as the loop has it, NULL: the loop has none for it */
-static const struct zevpn_dp_es *dp_es_of(const struct zevpn_dp_facts *facts,
-					  const struct zebra_evpn_es *es)
+void zebra_evpn_mh_dp_es_log(const struct zebra_evpn_es *es, const struct zevpn_dp_verdict *verdict)
+{
+	struct zevpn_dp_verdict first = *verdict;
+	char reason[DP_REASONS_LEN];
+
+	first.reason_count = MIN(first.reason_count, 1);
+	zlog_warn("Ethernet segment %s on %s: BUM filter %s: %s", es->esi_str, es->zif->ifp->name,
+		  dp_state_text(first.state), dp_reasons_text(reason, sizeof(reason), &first));
+}
+
+const struct zevpn_dp_es *zebra_evpn_mh_dp_es_of(const struct zevpn_dp_facts *facts,
+						 const struct zebra_evpn_es *es)
 {
 	for (unsigned int i = 0; es->zif && i < facts->es_count; i++)
 		if (facts->ess[i].port == es->zif->ifp->ifindex)
@@ -270,7 +304,7 @@ void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es *es, j
 	int64_t now;
 
 	zebra_evpn_mh_dp_view(&view, &now);
-	fact = dp_es_of(view.facts, es);
+	fact = zebra_evpn_mh_dp_es_of(view.facts, es);
 	if (!fact)
 		return;
 	zevpn_dp_verdict(&verdict, &view, fact, now);

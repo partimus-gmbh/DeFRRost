@@ -267,6 +267,8 @@ static bool bond_has_vlan;
 enum member_event {
 	BOND_TO_A,
 	BOND_TO_B,
+	BOND_OVER_TO_A,
+	BOND_OVER_TO_B,
 	BOND_OUT,
 	BOND_VLAN,
 	VXLAN_TO_A,
@@ -283,6 +285,24 @@ static void port_to(struct interface *ifp, ifindex_t bridge)
 	zebra_l2if_update_bridge_slave(ifp, IFINDEX_INTERNAL);
 	if (bridge != IFINDEX_INTERNAL)
 		zebra_l2if_update_bridge_slave(ifp, bridge);
+}
+
+/*
+ * Its VLANs were those of the port in that bridge, also when the messages about
+ * their end are missing. In the next one it has what the kernel says there, and
+ * that can be nothing. The message between two bridges that zebra knows can be
+ * missing too.
+ */
+static void bond_to(ifindex_t bridge, bool over)
+{
+	ifindex_t was = ((struct zebra_if *)bond->info)->brslave_info.bridge_ifindex;
+
+	if (over && bridges[bridge - 10])
+		zebra_l2if_update_bridge_slave(bond, bridge);
+	else
+		port_to(bond, bridge);
+	if (was != IFINDEX_INTERNAL && (!over || was != bridge || !bridges[bridge - 10]))
+		bond_has_vlan = false;
 }
 
 /* The VLANs go first, and are told behind the bridge */
@@ -313,10 +333,14 @@ static void member_event(enum member_event ev)
 	switch (ev) {
 	case BOND_TO_A:
 	case BOND_TO_B:
-		port_to(bond, 10 + ev - BOND_TO_A);
+		bond_to(10 + ev - BOND_TO_A, false);
+		break;
+	case BOND_OVER_TO_A:
+	case BOND_OVER_TO_B:
+		bond_to(10 + ev - BOND_OVER_TO_A, true);
 		break;
 	case BOND_OUT:
-		port_to(bond, IFINDEX_INTERNAL);
+		bond_to(IFINDEX_INTERNAL, false);
 		break;
 	case BOND_VLAN:
 		bond_vlan_told(!bond_has_vlan);
@@ -341,7 +365,7 @@ static void member_event(enum member_event ev)
 static bool domains_have_their_ports(void)
 {
 	struct zebra_if *bond_zif = bond->info;
-	bool ok = true;
+	bool ok = !!bf_test_index(bond_zif->vlan_bitmap, VLAN) == bond_has_vlan;
 
 	for (unsigned int b = 0; b < BRIDGES; b++) {
 		struct zebra_evpn_access_bd *bd = zebra_evpn_acc_vl_find_index(VLAN, 10 + b);

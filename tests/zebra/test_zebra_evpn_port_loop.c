@@ -127,6 +127,21 @@ static int64_t due_by_log(const struct port_log *l)
 	return soon < due ? soon : due;
 }
 
+/*
+ * The reason of the last question that was not taken. One that did not reach the
+ * port says nothing about it: a failure the port gave before stays the reason.
+ */
+static enum zevpn_port_why why_by_log(const struct port_log *l, int ok)
+{
+	enum zevpn_port_why why = ZEVPN_PORT_WHY_BELL;
+
+	for (int n = ok + 1; n < l->questions; n++)
+		if (l->question[n].why != ZEVPN_PORT_WHY_NOT_READ ||
+		    why != ZEVPN_PORT_WHY_UNREADABLE)
+			why = l->question[n].why;
+	return why;
+}
+
 static void check_part(const struct zevpn_port_part *p, const struct port_log *l)
 {
 	int ok = last_ok(l), b = first_bell(l, ok), q = l->questions - 1;
@@ -159,7 +174,7 @@ static void check_part(const struct zevpn_port_part *p, const struct port_log *l
 	       "in doubt from a message or a failure to an answer asked behind it");
 	if (since != INT64_MAX) {
 		expect(p->doubt_since == since, "in doubt since the first reason");
-		expect(p->why == (failed_last ? l->question[q].why : ZEVPN_PORT_WHY_BELL),
+		expect(p->why == why_by_log(l, ok),
 		       "the reason is the last failure, else a message");
 	}
 	expect(p->in_question == l->named, "the open question names the parts it was sent with");
@@ -594,7 +609,7 @@ static void walk_all(void)
 	printf("walk: %zu states, %zu steps\n", states, steps);
 	check("walk: the parts, the due times and each next question are those of the log",
 	      !broken);
-	check("walk: it has the size it was written for", states == 99880 && steps == 1862782);
+	check("walk: it has the size it was written for", states == 99409 && steps == 1853228);
 	broken = NULL;
 }
 

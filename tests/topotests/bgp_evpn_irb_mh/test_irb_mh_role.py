@@ -377,7 +377,7 @@ def _first_opened(told):
     hostbond1 and its first delete, from what tc monitor told. None: no delete."""
     put = None
     for line in told.splitlines():
-        if "dev hostbond1 egress" not in line or " pref 21 " not in line:
+        if "dev hostbond1 egress" not in line or " pref 23 " not in line:
             continue
         at = datetime.fromisoformat(re.search(r"\[([^]]+)\]", line).group(1))
         if "deleted" not in line:

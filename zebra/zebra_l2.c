@@ -520,6 +520,23 @@ void zebra_l2_vxlanif_del(struct interface *ifp)
 }
 
 /*
+ * The port's stay in its bridge is over, and the VLANs it had there with it: it
+ * is a member of none. The kernel tells the end of each VLAN before the port
+ * leaves. If zebra has missed that, nothing repairs it: in the next bridge a
+ * port without a VLAN is told with none.
+ */
+static void zebra_l2_port_vlans_end(struct zebra_if *zif)
+{
+	bitfield_t had = zif->vlan_bitmap;
+
+	if (!bf_is_inited(had))
+		return;
+	bf_init(zif->vlan_bitmap, IF_VLAN_BITMAP_MAX);
+	zebra_vlan_mbr_re_eval(zif->ifp, had);
+	bf_free(had);
+}
+
+/*
  * Map or unmap interface from bridge.
  * NOTE: It is currently assumped that an interface has to be unmapped
  * from a bridge before it can be mapped to another bridge.
@@ -536,6 +553,8 @@ void zebra_l2if_update_bridge_slave(struct interface *ifp, ifindex_t bridge_ifin
 	if (old_bridge_ifindex == bridge_ifindex)
 		return;
 
+	if (old_bridge_ifindex != IFINDEX_INTERNAL)
+		zebra_l2_port_vlans_end(zif);
 	zebra_l2_port_names_bridge(zif, bridge_ifindex);
 	/* Set up or remove link with master */
 	if (bridge_ifindex != IFINDEX_INTERNAL) {

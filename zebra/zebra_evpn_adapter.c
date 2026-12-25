@@ -15,6 +15,7 @@
 #include "lib/monotime.h"
 #include "lib/vty.h"
 
+#include "zebra/debug.h"
 #include "zebra/interface.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn.h"
@@ -26,6 +27,7 @@
 #include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_evpn_look.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_own_wire.h"
 #include "zebra/zebra_evpn_req.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
@@ -1011,6 +1013,20 @@ uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex
 	return ans.id;
 }
 
+uint32_t zevpn_req_tc_vlans(uint8_t cls, ifindex_t ifindex,
+			    const struct zebra_tc_vlans_write vlans[])
+{
+	struct zevpn_req_answer ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);
+	struct zebra_dplane_ctx *ctx;
+
+	if (ans.verdict != ZEVPN_REQ_DONE)
+		return 0;
+	/* only class 0 is refused, and that has no id */
+	ctx = dplane_tagged_tc_vlans_ctx(ifindex, vlans, cls, ans.id);
+	dplane_tagged_enqueue(&ctx);
+	return ans.id;
+}
+
 static void req_row_send(uint8_t cls, uint32_t id, const struct zfdb_key *key,
 			 struct zebra_dplane_ctx *ctx)
 {
@@ -1164,7 +1180,10 @@ struct zevpn_dev {
 	/* in its master's waiters while its attachment is unseen */
 	struct zevpn_unseen_item unseen;
 	struct zevpn_dev_record rec;
-	/* a VXLAN device in a bridge: its VLANs, and its place in port_parts */
+	/*
+	 * a VXLAN device or the bond of a segment, in a bridge: its VLANs, and
+	 * its place in port_parts
+	 */
 	struct zevpn_port_part *port;
 	unsigned int port_at;
 	/*
@@ -1291,7 +1310,7 @@ static void waiters_settle(enum zevpn_dev_action action, ifindex_t master, int64
 }
 
 /*
- * The VLANs of the VXLAN ports. What to do is decided in zebra_evpn_port.c,
+ * The VLANs of the ports. What to do is decided in zebra_evpn_port.c,
  * here are the parts, the question that is out and the timer of the next.
  */
 
@@ -1365,12 +1384,36 @@ static void port_make(struct zevpn_dev *dev)
 	ports_wake();
 }
 
-/* The record took a link message: its part is the one of its attachment */
-static void port_follow(struct zevpn_dev *dev, enum zevpn_dev_class dev_class)
+/* The segment that the device of the record holds, NULL for none */
+static struct zebra_evpn_es *port_es(const struct zevpn_dev_record *rec)
+{
+	struct interface *ifp;
+	struct zebra_if *zif;
+
+	if (rec->kind != ZEBRA_IF_BOND)
+		return NULL;
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), rec->ifindex);
+	zif = ifp ? ifp->info : NULL;
+	return zif ? zif->es_info.es : NULL;
+}
+
+/* The part is the one of the device's attachment, if somebody asks for its VLANs */
+static void port_settle(struct zevpn_dev *dev)
 {
 	const struct zevpn_dev_record *rec = &dev->rec;
-	bool is_port;
+	bool is_port = !dev->port_refused && rec->slave_type == ZEBRA_IF_SLAVE_BRIDGE &&
+		       rec->attachment.state != ZEVPN_MASTER_NONE &&
+		       (rec->kind == ZEBRA_IF_VXLAN || port_es(rec));
 
+	if (dev->port && (!is_port || dev->port->id.attachment != rec->attachment.number))
+		port_end(dev);
+	if (is_port && !dev->port)
+		port_make(dev);
+}
+
+/* The record took a link message */
+static void port_follow(struct zevpn_dev *dev, enum zevpn_dev_class dev_class)
+{
 	switch (dev_class) {
 	case ZEVPN_DEV_MADE:
 	case ZEVPN_DEV_ATTACHMENT:
@@ -1389,13 +1432,41 @@ static void port_follow(struct zevpn_dev *dev, enum zevpn_dev_class dev_class)
 	case ZEVPN_DEV_REFUSED:
 		return;
 	}
-	is_port = !dev->port_refused && rec->kind == ZEBRA_IF_VXLAN &&
-		  rec->slave_type == ZEBRA_IF_SLAVE_BRIDGE &&
-		  rec->attachment.state != ZEVPN_MASTER_NONE;
-	if (dev->port && (!is_port || dev->port->id.attachment != rec->attachment.number))
-		port_end(dev);
-	if (is_port && !dev->port)
-		port_make(dev);
+	port_settle(dev);
+}
+
+void zevpn_port_segment(ifindex_t ifindex)
+{
+	struct zevpn_dev *dev = dev_find(ifindex);
+
+	if (dev)
+		port_settle(dev);
+}
+
+void zebra_evpn_es_dp_port(const struct zebra_evpn_es *es, struct zevpn_dp_vlans *vlans)
+{
+	const struct zevpn_dev *dev = es->zif ? dev_find(es->zif->ifp->ifindex) : NULL;
+
+	zevpn_port_vlans(dev ? dev->port : NULL, vlans);
+}
+
+/* A step of the part: its segment stands on the facts and on the doubt */
+static struct zevpn_port_out port_step(struct zevpn_dev *dev, struct zevpn_port_event *event,
+				       int64_t sent, int64_t now)
+{
+	const enum zevpn_rows_doubt before = zevpn_port_doubt(dev->port);
+	const struct zevpn_port_out out = zevpn_port_step(dev->port, event, sent, now);
+	struct zebra_evpn_es *es = port_es(&dev->rec);
+
+	if (!es || (!out.changed && zevpn_port_doubt(dev->port) == before))
+		return out;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("es %s: the VLANs of %s(%d), %u rows, PVID %u, seen %d, asked again: %s",
+			   es->esi_str, dev->rec.name, dev->rec.ifindex, dev->port->facts.count,
+			   dev->port->facts.pvid, dev->port->seen,
+			   zevpn_port_why_name(dev->port->why));
+	zebra_evpn_mh_dp_es_changed(es);
+	return out;
 }
 
 void zevpn_port_bell(ifindex_t ifindex)
@@ -1405,7 +1476,7 @@ void zevpn_port_bell(ifindex_t ifindex)
 
 	if (!dev || !dev->port)
 		return;
-	zevpn_port_step(dev->port, &event, port_loop.sent, now_usec());
+	port_step(dev, &event, port_loop.sent, now_usec());
 	ports_wake();
 }
 
@@ -1477,10 +1548,10 @@ static void port_answered(const struct dplane_port_vlan *answer, bool any_reache
 		states_applied(id.ifindex, &(struct port_states){ .before = &dev->port->facts,
 								  .now = &event.facts });
 	}
-	out = zevpn_port_step(dev->port, &event, sent, now);
+	out = port_step(dev, &event, sent, now);
 	zevpn_port_facts_free(&first.facts);
 	zevpn_port_facts_free(&second.facts);
-	if (out.changed)
+	if (out.changed && dev->rec.kind == ZEBRA_IF_VXLAN)
 		zevpn_undeclared_bell();
 	if (out.tell_unreadable)
 		zlog_warn("The VLANs of %s(%d) cannot be read: %s. What was last seen of them stays",

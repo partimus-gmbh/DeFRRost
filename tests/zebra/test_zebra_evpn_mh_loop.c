@@ -861,6 +861,8 @@ struct sys {
 	unsigned int write_count;
 	unsigned int ran;
 	unsigned int answered;
+	/* when the last answer came */
+	int64_t done;
 	struct zevpn_dp_write writes[WRITES];
 	struct ipaddr put_for[WRITES];
 	int errors[WRITES];
@@ -1287,7 +1289,7 @@ static bool left_out(const struct sys *s, const struct zevpn_dp_write *w)
 	case FAULT_START_KEEPS_STRAY:
 		return !s->loop.start_over && s->heard.links[d].kind == MDL_PLAIN;
 	case FAULT_OWN_DROP_HELD:
-		return f.key.pref == 21 && !s->loop.start_over;
+		return f.key.pref == 23 && !s->loop.start_over;
 	default:
 		return false;
 	}
@@ -1389,6 +1391,12 @@ static enum zevpn_dp_todo z_loop(struct sys *s, const struct zevpn_dp_loop_event
 		wrong = *event;
 	}
 	todo = zevpn_dp_loop_step(&s->loop, &wrong, &told, s->now);
+	/* and nobody else gets a pause */
+	if (fault == FAULT_FIRST_ANSWER && event->kind == ZEVPN_DP_LOOP_WRITTEN)
+		todo = zevpn_dp_loop_step(&s->loop,
+					  &(struct zevpn_dp_loop_event){
+						  .kind = ZEVPN_DP_LOOP_TIMER },
+					  &told, s->now + SEC / 4);
 	for (i = 0; i < darr_len(s->loop.devs); i++) {
 		struct zevpn_dp_loop_dev *dev = &s->loop.devs[i];
 
@@ -2787,24 +2795,26 @@ static void judge_start(struct sys *s, const struct zevpn_dp_start *start)
 static void judge_wake(const struct sys *s)
 {
 	int64_t wake = s->loop.wake;
+	/* a quarter of a second behind the last answer can be for others */
+	int64_t soon = MAX(s->now, s->done + SEC / 4);
 	unsigned int i, n;
 	uint8_t index;
 
 	JUDGE(8, wake > 0);
 	if (!s->last)
 		return;
-	JUDGE(11, wake <= MAX(s->now, s->last->pass.ended + 30 * (int64_t)SEC));
+	JUDGE(11, wake <= MAX(soon, s->last->pass.ended + 30 * (int64_t)SEC));
 	for (i = 0; i < s->last->pass.look_count; i++) {
 		const struct mdl_look *look = &s->last->looks[i];
 		ifindex_t d = look->ifindex, bridge = mdl_bridge_of(&s->heard, d);
 
 		if (look->error)
-			JUDGE(3, wake <= MAX(s->now, s->last->pass.ended + 10 * (int64_t)SEC));
+			JUDGE(3, wake <= MAX(soon, s->last->pass.ended + 10 * (int64_t)SEC));
 		else if (bridge && shown(s, bridge) && !clears_right(s, bridge))
 			for (n = 0; n < look->shown.count; n++)
 				if (is_marker(mdl_row_of(&look->shown.filters[n], false, &index)))
 					JUDGE(3, s->tried[d] == 0 ||
-							 wake <= MAX(s->now,
+							 wake <= MAX(soon,
 								     s->tries[d][(s->tried[d] - 1) %
 										 TRIES] +
 									     SEC));
@@ -2923,6 +2933,7 @@ static void look_answer(struct sys *s, struct mdl_look *look)
 	struct zebra_tc_look told;
 
 	look->steps = 3;
+	s->done = s->now;
 	s->looked++;
 	mdl_look_tell(look, &told);
 	seen.look = &told;
@@ -3027,6 +3038,7 @@ static void write_run(struct sys *s)
 	mdl_book_answer(&s->book, &req, s->now, s->passes);
 	written.write = &s->writes[s->answered];
 	written.error = s->errors[s->answered];
+	s->done = s->now;
 	s->answered++;
 	sys_event(s, &written);
 }
