@@ -780,9 +780,12 @@ static void filtering_switches(void)
 	peer_has(4, &mac_c);
 	settle();
 	rows("three VLANs", on);
+	/* the tenant's instance has the bridge as its SVI then */
+	l3_on_svi(tenant, br);
 	filtering(false);
 	settle();
 	rows("the bridge ends to filter", off);
+	l3_on_svi(tenant, svi30);
 	filtering(true);
 	settle();
 	rows("the bridge begins to filter", on);
