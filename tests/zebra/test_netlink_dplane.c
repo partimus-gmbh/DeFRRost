@@ -6226,6 +6226,41 @@ struct addr_msg {
 	size_t len;
 };
 
+/* A route with it, in the last of two next hops if the attribute is RTA_MULTIPATH */
+static void route_msg_tell(const struct addr_msg *m, const uint8_t *octets)
+{
+	const struct rtmsg rtm = {
+		.rtm_family = m->family,
+		.rtm_dst_len = 32,
+		.rtm_table = RT_TABLE_MAIN,
+		.rtm_protocol = RTPROT_KERNEL,
+		.rtm_type = RTN_UNICAST,
+	};
+	const size_t right = m->family == AF_INET ? IPV4_MAX_BYTELEN : IPV6_MAX_BYTELEN;
+	const uint32_t oif = 7;
+	union row_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(rtm)) };
+	struct rtattr *hops;
+	struct rtnexthop *hop;
+
+	memcpy(NLMSG_DATA(&msg.n), &rtm, sizeof(rtm));
+	if (m->attr != RTA_DST)
+		nl_attr_put(&msg.n, sizeof(msg), RTA_DST, octets, right);
+	if (m->attr != RTA_MULTIPATH) {
+		nl_attr_put(&msg.n, sizeof(msg), RTA_OIF, &oif, sizeof(oif));
+		nl_attr_put(&msg.n, sizeof(msg), m->attr, octets, m->len);
+	} else {
+		hops = nl_attr_nest(&msg.n, sizeof(msg), RTA_MULTIPATH);
+		for (unsigned int i = 0; i < 2; i++) {
+			hop = nl_attr_rtnh(&msg.n, sizeof(msg));
+			hop->rtnh_ifindex = oif + i;
+			nl_attr_put(&msg.n, sizeof(msg), RTA_GATEWAY, octets, i ? m->len : right);
+			nl_attr_rtnh_end(&msg.n, hop);
+		}
+		nl_attr_nest_end(&msg.n, hops);
+	}
+	fk_reply(&fk[FK_IN], m->type, 0, 0, NLMSG_DATA(&msg.n), msg.n.nlmsg_len - NLMSG_HDRLEN);
+}
+
 static void addr_msg_tell(const struct addr_msg *m)
 {
 	static const uint8_t octets[128] = { 0x20, 0x01, 0x0d, 0xb8, 5, 6, 7, 8 };
@@ -6243,6 +6278,10 @@ static void addr_msg_tell(const struct addr_msg *m)
 	bool neigh = m->type == RTM_NEWNEIGH;
 	union row_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(neigh ? sizeof(ndm) : sizeof(ifa)) };
 
+	if (m->type == RTM_NEWROUTE) {
+		route_msg_tell(m, octets);
+		return;
+	}
 	if (m->type == RTM_NEWNEXTHOP) {
 		memcpy(NLMSG_DATA(&msg.n), &nhm, sizeof(nhm));
 		msg.n.nlmsg_len = NLMSG_LENGTH(sizeof(nhm));
@@ -6306,6 +6345,17 @@ static void addresses_of_a_wrong_length(void)
 		{ RTM_NEWNEXTHOP, AF_INET, NHA_ID, 0 },
 		{ RTM_NEWNEXTHOP, AF_INET, NHA_ID, 2 },
 		{ RTM_NEWNEXTHOP, AF_INET, NHA_ID, 8 },
+		{ RTM_NEWROUTE, AF_INET, RTA_DST, 16 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_DST, 4 },
+		{ RTM_NEWROUTE, AF_INET, RTA_PREFSRC, 2 },
+		{ RTM_NEWROUTE, AF_INET, RTA_PREFSRC, 16 },
+		{ RTM_NEWROUTE, AF_INET, RTA_PREFSRC, 128 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_PREFSRC, 4 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_PREFSRC, 128 },
+		{ RTM_NEWROUTE, AF_INET, RTA_GATEWAY, 2 },
+		{ RTM_NEWROUTE, AF_INET, RTA_GATEWAY, 16 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_GATEWAY, 4 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_GATEWAY, 20 },
 	};
 	static const struct addr_msg right[] = {
 		{ RTM_NEWNEIGH, AF_INET, NDA_DST, 4 },
@@ -6317,6 +6367,13 @@ static void addresses_of_a_wrong_length(void)
 		{ RTM_NEWADDR, AF_INET, IFA_BROADCAST, 4 },
 		{ RTM_NEWNEIGH, AF_INET, NDA_LLADDR, 32 },
 		{ RTM_NEWNEXTHOP, AF_INET, NHA_ID, 4 },
+		{ RTM_NEWROUTE, AF_INET, RTA_DST, 4 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_DST, 16 },
+		{ RTM_NEWROUTE, AF_INET, RTA_PREFSRC, 4 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_PREFSRC, 16 },
+		{ RTM_NEWROUTE, AF_INET, RTA_GATEWAY, 4 },
+		{ RTM_NEWROUTE, AF_INET6, RTA_GATEWAY, 16 },
+		{ RTM_NEWROUTE, AF_INET, RTA_MULTIPATH, 4 },
 	};
 	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } };
 	struct zfdb_key key = br_key(2, 10);
@@ -6336,6 +6393,39 @@ static void addresses_of_a_wrong_length(void)
 		assert(dplane_ctx_get_op(r[heard]) == DPLANE_OP_NEIGH_IP_INSTALL);
 		assert(dplane_ctx_get_op(r[1 + heard]) == DPLANE_OP_FDB_BR_SET);
 		free_results(r, 2 + heard);
+	}
+	events_off();
+}
+
+/* A next hop whose gateway has another length is none, the others of the route are heard */
+static void gateway_of_a_wrong_length_beside_others(void)
+{
+	static const struct {
+		struct addr_msg msg;
+		unsigned int hops;
+	} cases[] = {
+		{ { RTM_NEWROUTE, AF_INET, RTA_MULTIPATH, 4 }, 2 },
+		{ { RTM_NEWROUTE, AF_INET, RTA_MULTIPATH, 2 }, 1 },
+		{ { RTM_NEWROUTE, AF_INET, RTA_MULTIPATH, 16 }, 1 },
+		{ { RTM_NEWROUTE, AF_INET6, RTA_MULTIPATH, 16 }, 2 },
+		{ { RTM_NEWROUTE, AF_INET6, RTA_MULTIPATH, 4 }, 1 },
+		{ { RTM_NEWROUTE, AF_INET6, RTA_MULTIPATH, 20 }, 1 },
+	};
+	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } };
+	struct zfdb_key key = br_key(2, 10);
+	struct zebra_dplane_ctx *r[3];
+
+	events_on();
+	for (size_t i = 0; i < array_size(cases); i++) {
+		printf("family %u gateway of %zu octets\n", cases[i].msg.family, cases[i].msg.len);
+		fflush(stdout);
+		addr_msg_told = &cases[i].msg;
+		fk_clear(addr_events_kernel);
+		br_send(&key, &op, 9);
+		take_results(r, 3);
+		assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_ROUTE_INSTALL);
+		assert(nexthop_group_nexthop_num(dplane_ctx_get_ng(r[0])) == cases[i].hops);
+		free_results(r, 3);
 	}
 	events_off();
 }
@@ -8187,6 +8277,7 @@ static const struct {
 	{ "fdb_br_together", fdb_br_together },
 	{ "fdb_br_events", fdb_br_events },
 	{ "addresses_of_a_wrong_length", addresses_of_a_wrong_length },
+	{ "gateway_of_a_wrong_length_beside_others", gateway_of_a_wrong_length_beside_others },
 	{ "request_tracked", request_tracked },
 	{ "request_tracked_behind_a_batch", request_tracked_behind_a_batch },
 	{ "request_withdrawn", request_withdrawn },
