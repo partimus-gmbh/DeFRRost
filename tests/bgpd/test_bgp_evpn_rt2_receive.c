@@ -69,7 +69,9 @@
  * and advertises them as its own IP prefix routes: the overlay index and the
  * segment of a received route say how to reach the VTEP or the gateway of that
  * route. The route that BLUE originates has none of them, but the gateway IP
- * that BLUE's own setting gives it, and the received route keeps its own.
+ * that BLUE's own setting gives it, and the received route keeps its own. Then
+ * the SVI of RED's L3VNI becomes another one: zebra has it for the routes of RED
+ * and for those that BLUE forwards by it.
  */
 
 #include <zebra.h>
@@ -739,6 +741,31 @@ enum zclient_send_status __wrap_zclient_nhg_send(struct zclient *zclient, int cm
 	return ZCLIENT_SEND_SUCCESS;
 }
 
+/* An IPv4 and an IPv6 prefix that BLUE imports from RED */
+#define IMPORTED_V4 "10.6.4.0/24"
+#define IMPORTED_V6 "2001:db8:6:4::/64"
+
+/* How often zebra is told of these two in a tenant, and the interface it was told last. */
+struct routes_told {
+	unsigned int routes[2];
+	ifindex_t ifindex[2];
+};
+static struct routes_told red_told, blue_told;
+
+static void routes_told_note(uint8_t cmd, const struct zapi_route *api)
+{
+	struct routes_told *t = api->vrf_id == RED_ID ? &red_told : &blue_told;
+	bool v6 = api->prefix.family == AF_INET6;
+	struct prefix p;
+
+	str2prefix(v6 ? IMPORTED_V6 : IMPORTED_V4, &p);
+	if ((api->vrf_id != RED_ID && api->vrf_id != BLUE_ID) || cmd != ZEBRA_ROUTE_ADD ||
+	    !prefix_same(&api->prefix, &p))
+		return;
+	t->routes[v6]++;
+	t->ifindex[v6] = api->nexthop_num == 1 ? api->nexthops[0].ifindex : 0;
+}
+
 enum zclient_send_status __wrap_zclient_route_send(uint8_t cmd, struct zclient *zclient,
 						   struct zapi_route *api)
 {
@@ -748,6 +775,7 @@ enum zclient_send_status __wrap_zclient_route_send(uint8_t cmd, struct zclient *
 		route_reader(cmd, api);
 		return ZCLIENT_SEND_SUCCESS;
 	}
+	routes_told_note(cmd, api);
 	str2prefix(CHANGING_HOST, &host);
 	if (api->vrf_id != RED_ID || !prefix_same(&api->prefix, &host))
 		return __real_zclient_route_send(cmd, zclient, api);
@@ -4049,6 +4077,79 @@ static void own_index_cases(void)
 	drain_all();
 }
 
+static void red_svi_set(ifindex_t svi)
+{
+	struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
+	struct ipaddr originator;
+
+	memset(&red_told, 0, sizeof(red_told));
+	memset(&blue_told, 0, sizeof(blue_told));
+	str2ipaddr("192.0.2.1", &originator);
+	bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &mac, &mac, &originator, svi,
+				 false);
+	drain_all();
+	drain_to_zebra();
+}
+
+static bool told_once(const struct routes_told *t, ifindex_t ifindex)
+{
+	return t->routes[0] == 1 && t->routes[1] == 1 && t->ifindex[0] == ifindex &&
+	       t->ifindex[1] == ifindex;
+}
+
+/*
+ * RED's L3VNI is added again, with the number of its SVI or with another one:
+ * the routes that name the SVI go to zebra again, each once. Those are RED's and
+ * what BLUE imports direct, not what it imports through RED's VRF device.
+ */
+static void svi_import_cases(void)
+{
+	static const struct route from_peer[] = {
+		{ .name = "an IPv4 prefix",
+		  .address = IMPORTED_V4,
+		  .prefix_route = true,
+		  .l3label = L3VNI,
+		  .rmac = &peer_rmac },
+		{ .name = "an IPv6 prefix",
+		  .address = IMPORTED_V6,
+		  .prefix_route = true,
+		  .l3label = L3VNI,
+		  .rmac = &peer_rmac },
+	};
+	static const struct routes_told nothing;
+
+	given("BLUE imports direct", blue_committed(",\"evpn-route-next-hop\":\"direct\"", ""));
+	red_svi_set(1000);
+	for (size_t i = 0; i < array_size(from_peer); i++)
+		receive(&from_peer[i]);
+	drain_all();
+	drain_to_zebra();
+	given("the routes of both tenants",
+	      told_once(&red_told, 1000) && told_once(&blue_told, 1000));
+
+	red_svi_set(1000);
+	check("the SVI has its number: zebra is told nothing",
+	      !memcmp(&red_told, &nothing, sizeof(nothing)) &&
+		      !memcmp(&blue_told, &nothing, sizeof(nothing)));
+	red_svi_set(1002);
+	check("the SVI has another number: the routes of its tenant", told_once(&red_told, 1002));
+	check("the SVI has another number: the routes imported direct",
+	      told_once(&blue_told, 1002));
+
+	given("BLUE imports through RED", blue_committed("", ""));
+	drain_all();
+	drain_to_zebra();
+	given("RED's device", blue_told.ifindex[0] == 110 && blue_told.ifindex[1] == 110);
+	red_svi_set(1003);
+	check("the SVI has another number: the routes imported through the VRF device stay",
+	      told_once(&red_told, 1003) && !memcmp(&blue_told, &nothing, sizeof(nothing)));
+
+	for (size_t i = 0; i < array_size(from_peer); i++)
+		withdraw(&from_peer[i]);
+	drain_all();
+	drain_to_zebra();
+}
+
 static void start(void)
 {
 	struct in_addr mcast = {};
@@ -4174,6 +4275,9 @@ int main(int argc, char **argv)
 	own_endpoint_cases();
 	one_update_cases();
 	own_index_cases();
+	zebra_connect();
+	svi_import_cases();
+	zebra_disconnect();
 
 	instance_end_prepare();
 	stop();
