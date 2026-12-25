@@ -50,6 +50,13 @@ extern void vpn_leak_from_vrf_update(struct bgp *to_bgp, struct bgp *from_bgp,
 
 extern void vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
 				       struct bgp_path_info *path_vrf);
+/*
+ * The reap of pi from dest, while dest is held: a source of VPN export (a
+ * VPN export copy on its record, a per-next-hop label, a wait) is
+ * withdrawn, unless its instance is being deleted (whose deletion withdrew
+ * its exports and flushed its waits first).
+ */
+extern void vpn_leak_from_vrf_reap(struct bgp_dest *dest, struct bgp_path_info *pi);
 
 extern void vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp,
 					   struct bgp *from_bgp, afi_t afi);

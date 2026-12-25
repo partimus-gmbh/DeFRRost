@@ -1103,6 +1103,7 @@ tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=vpn_leak_to_vrf_update \
 	-Wl,--wrap=vpn_leak_to_vrf_withdraw \
 	-Wl,--wrap=if_get_vrf_loopback \
+	-Wl,--wrap=bgp_lp_get \
 	# end
 tests_bgpd_test_bgp_vpn_leak_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \
@@ -1494,5 +1495,19 @@ endif
 tests_bgpd_test_bgp_copy_link_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_copy_link_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_copy_link_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_copy_link_SOURCES = tests/bgpd/test_bgp_copy_link.c
+tests_bgpd_test_bgp_copy_link_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=bgp_process
+tests_bgpd_test_bgp_copy_link_SOURCES = \
+	tests/bgpd/test_bgp_copy_link.c \
+	tests/bgpd/test_bgp_copy_link.h \
+	# end
 EXTRA_DIST += tests/bgpd/test_bgp_copy_link.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_vpn_export_plan
+endif
+tests_bgpd_test_bgp_vpn_export_plan_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_vpn_export_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_vpn_export_plan_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_vpn_export_plan_SOURCES = tests/bgpd/test_bgp_vpn_export_plan.c
+EXTRA_DIST += tests/bgpd/test_bgp_vpn_export_plan.py

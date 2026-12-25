@@ -28,8 +28,13 @@
 #include "if.h"
 #include "linklist.h"
 #include "memory.h"
+#include "network.h"
+#include "json.h"
 #include "prefix.h"
 #include "printfrr.h"
+#include "routemap.h"
+#include "srv6.h"
+#include "workqueue.h"
 #include "sockunion.h"
 #include "vrf.h"
 #include "vty.h"
@@ -44,10 +49,13 @@
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_path.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vpn_export.h"
+#include "bgpd/bgp_vpn_label.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
 #include "tests/bgpd/test_bgp_model_process.h"
@@ -73,11 +81,16 @@ void __wrap_vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp,
 				     afi, 0, 0, 0);
 }
 
+/* the export walks run as in bgpd, outside the probe */
+static bool export_walks;
+
 void __wrap_vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp, afi_t afi)
 {
 	if (probe_running())
 		probe_note_call_args("vpn_leak_from_vrf_withdraw_all", from_bgp, (uintptr_t)to_bgp,
 				     afi, 0, 0, 0);
+	else if (export_walks)
+		__real_vpn_leak_from_vrf_withdraw_all(to_bgp, from_bgp, afi);
 }
 
 void __wrap_vpn_leak_from_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp, afi_t afi)
@@ -85,6 +98,8 @@ void __wrap_vpn_leak_from_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bg
 	if (probe_running())
 		probe_note_call_args("vpn_leak_from_vrf_update_all", from_bgp, (uintptr_t)to_bgp,
 				     afi, 0, 0, 0);
+	else if (export_walks)
+		__real_vpn_leak_from_vrf_update_all(to_bgp, from_bgp, afi);
 }
 
 void __wrap_vpn_leak_no_retain(struct bgp *to_bgp, struct bgp *vpn_from, afi_t afi)
@@ -186,6 +201,17 @@ void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 	probe_note_call_args("vpn_leak_to_vrf_withdraw", NULL, (uintptr_t)path_vpn, 0, 0, 0, 0);
 }
 
+/* The callback of the last request for RED's IPv4 export label, NULL for none. */
+static int (*red_label_request)(mpls_label_t label, void *labelid, bool allocated);
+
+void __wrap_bgp_lp_get(int type, void *labelid,
+		       int (*cbfunc)(mpls_label_t label, void *labelid, bool allocated))
+{
+	if (red && labelid == &red->vpn_policy[AFI_IP])
+		red_label_request = cbfunc;
+	__real_bgp_lp_get(type, labelid, cbfunc);
+}
+
 /*
  * The tree. Per vrf entry: the members of the vpn-leaking container of its
  * IPv4 unicast ("" none), its networks and aggregates (the other members
@@ -210,6 +236,7 @@ void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 #define IMPORT_ON	  "\"import-from-vpn\":true"
 #define EXPORT_ON	  "\"export-to-vpn\":true"
 #define LABEL		  "\"export-label\":100"
+#define LABEL_AUTO	  "\"export-label\":\"auto\""
 #define NETWORKS(list)	  "\"network\":[" list "]"
 #define NETWORK(prefix)	  "{\"prefix\":\"" prefix "\"}"
 #define AGGREGATE	  "\"aggregate\":[{\"prefix\":\"10.11.0.0/16\",\"summary-only\":true}]"
@@ -1300,6 +1327,816 @@ static void history_path_case(void)
 }
 
 /*
+ * The route-leak show lists a prefix while one of its sources waits for its
+ * label. RED exports 65001:9 under 65001:7 with an automatic label that is
+ * not given, so its network 10.14.1.0/24 waits for it. A redistributed
+ * route of the same prefix, of origin incomplete, is denied by the export
+ * route-map. Its export, after the network's or before it, ends no wait of
+ * the network.
+ */
+
+/* RED's show lists prefix in routesWaiting, waiting for a label. */
+static bool waiting_for_label(const char *prefix)
+{
+	json_object *json = json_object_new_object(), *export, *routes, *why;
+	bool found;
+
+	bgp_vpn_label_show_json(red, AFI_IP, json);
+	found = json_object_object_get_ex(json, "labelExport", &export) &&
+		json_object_object_get_ex(export, "routesWaiting", &routes) &&
+		json_object_object_get_ex(routes, prefix, &why) &&
+		!strcmp(json_object_get_string(why), "label");
+	json_object_free(json);
+	return found;
+}
+
+static void source_wait_case(void)
+{
+	struct route_map *map = route_map_get("RED-EXPORT");
+	struct route_map_index *deny = route_map_index_get(map, RMAP_DENY, 10);
+	struct bgp_path_info *network, *redist;
+	struct bgp_dest *dest;
+	struct attr attr;
+	struct prefix p;
+
+	assert(route_map_add_match(deny, "origin", "incomplete", RMAP_EVENT_MATCH_ADDED) ==
+	       RMAP_COMPILE_SUCCESS);
+	route_map_index_get(map, RMAP_PERMIT, 20);
+	leak[I_RED] = RD(7) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	unicast[I_RED] = NETWORKS(NETWORK("10.14.1.0/24"));
+	tree_setup();
+	network = red_path("10.14.1.0/24", BGP_ROUTE_STATIC);
+	assert(network);
+
+	assert(str2prefix("10.14.1.0/24", &p));
+	dest = bgp_node_get(red->rib[AFI_IP][SAFI_UNICAST], &p);
+	bgp_attr_default_set(&attr, red, BGP_ORIGIN_INCOMPLETE);
+	redist = info_make(ZEBRA_ROUTE_STATIC, BGP_ROUTE_REDISTRIBUTE, 0, red->peer_self,
+			   bgp_attr_intern(&attr), dest);
+	bgp_path_info_add(dest, redist);
+
+	probe_call("the network exported, then the redistributed route");
+	probe_due("before it", "the prefix waiting for a label", waiting_for_label("10.14.1.0/24"),
+		  true);
+	vpn_leak_from_vrf_update(def, red, redist);
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.14.1.0/24"),
+		  true);
+	probe_end_case("two sources of one prefix",
+		       "the denied one exported after the waiting one");
+
+	vpn_leak_from_vrf_withdraw(def, red, network);
+	probe_call("the redistributed route exported, then the network");
+	vpn_leak_from_vrf_update(def, red, redist);
+	vpn_leak_from_vrf_update(def, red, network);
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.14.1.0/24"),
+		  true);
+	probe_end_case("two sources of one prefix",
+		       "the denied one exported before the waiting one");
+
+	vpn_leak_from_vrf_withdraw(def, red, redist);
+	bgp_path_info_reap(dest, redist);
+	bgp_dest_unlock_node(dest);
+	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	red->vrf_id = VRF_UNKNOWN;
+	tree_reset();
+}
+
+/*
+ * The VPN export copies of a source are those its state and RED's policy
+ * want, found through the source's record: RED exports 65001:9 under
+ * 65001:7 with the label 100. Each case is due whatever the copies were
+ * before, and what each event changes is read in the default instance's
+ * VPN table after its processing.
+ */
+
+/* The processing of every instance, until no destination waits. */
+static void run_queues(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	struct event ev = { .master = bm->master, .yield = ULONG_MAX };
+	bool busy = true;
+
+	monotime(&ev.real);
+	while (busy) {
+		busy = false;
+		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+			if (bgp->process_queue && !work_queue_empty(bgp->process_queue)) {
+				ev.arg = bgp->process_queue;
+				work_queue_run(&ev);
+				busy = true;
+			}
+	}
+}
+
+/* The copies not removed of pi under rd_text, with an SRv6 service or without. */
+static int copies_of(const struct bgp_path_info *pi, const char *rd_text, bool srv6)
+{
+	const struct prefix *p = bgp_dest_get_prefix(pi->net);
+	struct bgp_path_info *child;
+	struct bgp_dest *dest;
+	struct prefix_rd rd;
+	int n = 0;
+
+	assert(str2prefix_rd(rd_text, &rd));
+	dest = bgp_safi_node_lookup(def->rib[AFI_IP][SAFI_MPLS_VPN], SAFI_MPLS_VPN, p, &rd);
+	if (!dest)
+		return 0;
+	for (child = bgp_dest_get_bgp_path_info(dest); child; child = child->next)
+		if (!CHECK_FLAG(child->flags, BGP_PATH_REMOVED) && child->extra &&
+		    child->extra->vrfleak && child->extra->vrfleak->parent == pi &&
+		    !!bgp_attr_get_srv6_l3service(child->attr) == srv6)
+			n++;
+	bgp_dest_unlock_node(dest);
+	return n;
+}
+
+/* The VPN paths not removed of prefix under 65001:7 that RED exported. */
+static int red_exports_of(const char *prefix)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct prefix_rd rd;
+	struct prefix p;
+	int n = 0;
+
+	assert(str2prefix_rd("65001:7", &rd) && str2prefix(prefix, &p));
+	dest = bgp_safi_node_lookup(def->rib[AFI_IP][SAFI_MPLS_VPN], SAFI_MPLS_VPN, &p, &rd);
+	if (!dest)
+		return 0;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) && pi->extra && pi->extra->vrfleak &&
+		    pi->extra->vrfleak->bgp_orig == red)
+			n++;
+	bgp_dest_unlock_node(dest);
+	return n;
+}
+
+/* An SRv6 SID of RED's IPv4 export, set by hand, or taken away. */
+static void red_sid(bool set)
+{
+	struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
+
+	if (set) {
+		policy->tovpn_sid_locator = srv6_locator_alloc("RED-LOC");
+		policy->tovpn_sid = XCALLOC(MTYPE_BGP_SRV6_SID, sizeof(struct in6_addr));
+		assert(inet_pton(AF_INET6, "2001:db8:7::100", policy->tovpn_sid) == 1);
+		return;
+	}
+	srv6_locator_free(policy->tovpn_sid_locator);
+	policy->tovpn_sid_locator = NULL;
+	XFREE(MTYPE_BGP_SRV6_SID, policy->tovpn_sid);
+}
+
+static struct bgp_path_info *red_network_exported(const char *prefix)
+{
+	static char networks[64];
+
+	leak[I_RED] = RED_LEAKS;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	snprintfrr(networks, sizeof(networks), NETWORKS(NETWORK("%s")), prefix);
+	unicast[I_RED] = networks;
+	tree_setup();
+	run_queues();
+	return red_path(prefix, BGP_ROUTE_STATIC);
+}
+
+static void red_end(void)
+{
+	run_queues();
+	red->vrf_id = VRF_UNKNOWN;
+	tree_reset();
+	run_queues();
+}
+
+static void export_removed_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.16.1.0/24");
+
+	assert(pi);
+	probe_call("RED's network flagged removed without a withdrawal, then exported");
+	probe_due("before it", "the network's copy", copies_of(pi, "65001:7", false), 1);
+	bgp_path_info_set_flag(pi->net, pi, BGP_PATH_REMOVED);
+	vpn_leak_from_vrf_update(def, red, pi);
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+	probe_end_case("a source and its copies", "flagged removed, exported");
+	bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_REMOVED);
+	red_end();
+}
+
+static void export_two_transports_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.16.2.0/24");
+	struct bgp_labels labels = { .num_labels = 1 };
+
+	assert(pi);
+	encode_label(500, &labels.label[0]);
+	bgp_path_info_extra_get(pi);
+	pi->extra->labels = bgp_labels_intern(&labels);
+	red_sid(true);
+	probe_call("RED's labelled network exported over MPLS and SRv6, then withdrawn");
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	probe_due("before it", "the MPLS copy", copies_of(pi, "65001:7", false), 1);
+	probe_due("before it", "the SRv6 copy", copies_of(pi, "65001:7", true), 1);
+	vpn_leak_from_vrf_withdraw(def, red, pi);
+	run_queues();
+	probe_due("after it", "the MPLS copy", copies_of(pi, "65001:7", false), 0);
+	probe_due("after it", "the SRv6 copy", copies_of(pi, "65001:7", true), 0);
+	probe_end_case("a source and its copies", "of two transports, withdrawn");
+	red_sid(false);
+	bgp_labels_unintern(&pi->extra->labels);
+	red_end();
+}
+
+static void export_inactive_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.16.3.0/24");
+	uint16_t *flags = &red->af_flags[AFI_IP][SAFI_UNICAST];
+
+	assert(pi);
+	probe_call("RED's export off by hand, without the walk, then its network exported");
+	UNSET_FLAG(*flags, BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT);
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+	probe_due("after it", "the network on a per-next-hop label",
+		  CHECK_FLAG(pi->flags, BGP_PATH_MPLSVPN_LABEL_NH), 0);
+	probe_end_case("a source and its copies", "its family not exporting");
+	SET_FLAG(*flags, BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT);
+	red_end();
+}
+
+static void export_summary_replaced_case(void)
+{
+	struct bgp_path_info *pi, *summary, *contributor;
+	struct bgp_dest *dest;
+	struct attr attr;
+	struct prefix p;
+
+	leak[I_RED] = RED_LEAKS;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	unicast[I_RED] = AGGREGATE "," NETWORKS(NETWORK("10.11.3.0/24"));
+	tree_setup();
+	run_queues();
+	summary = red_path("10.11.0.0/16", BGP_ROUTE_AGGREGATE);
+	assert(summary);
+
+	probe_call("a contributor of origin incomplete replaces RED's summary");
+	probe_due("before it", "the summary's copies", copies_of(summary, "65001:7", false), 1);
+	assert(str2prefix("10.11.4.0/24", &p));
+	dest = bgp_node_get(red->rib[AFI_IP][SAFI_UNICAST], &p);
+	bgp_attr_default_set(&attr, red, BGP_ORIGIN_INCOMPLETE);
+	contributor = info_make(ZEBRA_ROUTE_STATIC, BGP_ROUTE_REDISTRIBUTE, 0, red->peer_self,
+				bgp_attr_intern(&attr), dest);
+	/* usable, so the aggregate takes it at its add and gives it up at its reap */
+	bgp_path_info_flags_init(contributor, BGP_PATH_VALID);
+	bgp_path_info_add(dest, contributor);
+	run_queues();
+	pi = red_path("10.11.0.0/16", BGP_ROUTE_AGGREGATE);
+	probe_due("after it", "a new summary", pi && pi != summary, true);
+	probe_due("after it", "the VPN paths of the summary's prefix",
+		  red_exports_of("10.11.0.0/16"), 1);
+	probe_end_case("a source and its copies", "a summary replaced by another origin");
+
+	bgp_path_info_reap(dest, contributor);
+	bgp_dest_unlock_node(dest);
+	red_end();
+}
+
+static void export_rd_changed_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.16.5.0/24");
+
+	assert(pi);
+	probe_call("RED's RD 65001:7 to 65001:1 without the walk, then its network exported");
+	leak[I_RED] = RD(1) "," EXPORT_RT(RT(9)) "," LABEL "," EXPORT_ON
+						 "," IMPORT_RT(RT(1)) "," IMPORT_ON;
+	tree_setup();
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	probe_due("after it", "the copy under 65001:7", copies_of(pi, "65001:7", false), 0);
+	probe_due("after it", "the copy under 65001:1", copies_of(pi, "65001:1", false), 1);
+	probe_end_case("a source and its copies", "an RD changed without the walk");
+	red_end();
+}
+
+static void export_wait_no_default_case(void)
+{
+	struct bgp_path_info *pi;
+
+	leak[I_RED] = RD(7) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	unicast[I_RED] = NETWORKS(NETWORK("10.16.6.0/24"));
+	tree_setup();
+	pi = red_path("10.16.6.0/24", BGP_ROUTE_STATIC);
+
+	assert(pi);
+	probe_call("RED's network waiting for its label, withdrawn without a default instance");
+	probe_due("before it", "the prefix waiting", waiting_for_label("10.16.6.0/24"), true);
+	vpn_leak_from_vrf_withdraw(NULL, red, pi);
+	probe_due("after it", "the prefix waiting", waiting_for_label("10.16.6.0/24"), false);
+	probe_end_case("a source and its copies", "waiting, withdrawn without a default instance");
+	red_end();
+}
+
+/* The copy not removed of pi under 65001:7, NULL for none. */
+static struct bgp_path_info *the_copy(const struct bgp_path_info *pi)
+{
+	return copies_of(pi, "65001:7", false) + copies_of(pi, "65001:7", true) == 1
+		       ? vpn_child_of(pi)
+		       : NULL;
+}
+
+static void export_transport_kept_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.16.7.0/24");
+	struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
+	struct bgp_path_info *copy;
+
+	assert(pi);
+	copy = the_copy(pi);
+	probe_call("RED's label 100 set to none by hand, with the walks");
+	probe_due("before it", "one copy", !!copy, true);
+	export_walks = true;
+	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+	policy->tovpn_label = MPLS_LABEL_NONE;
+	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+	run_queues();
+	probe_due("after it", "the same copy", copy && the_copy(pi) == copy, true);
+	probe_due("after it", "the copy with the implicit null",
+		  copy && bgp_labels_is_implicit_null(copy), true);
+	probe_end_case("a source and its copies", "a label value to no label, the same path");
+
+	probe_call("an SRv6 SID set by hand while the label is none, with the walks");
+	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+	red_sid(true);
+	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+	run_queues();
+	probe_due("after it", "the same copy", copy && the_copy(pi) == copy, true);
+	probe_due("after it", "the copy with an SRv6 service",
+		  copy && !!bgp_attr_get_srv6_l3service(copy->attr), true);
+	probe_end_case("a source and its copies", "no label to an SRv6 SID, the same path");
+
+	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+	red_sid(false);
+	policy->tovpn_label = 100;
+	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+	export_walks = false;
+	red_end();
+}
+
+/*
+ * A copy's transport is what bgpd reads of the path: an SRv6 L3 service,
+ * the source's own one that the copy inherits or the exporter's SID, else
+ * its label. The source's own service is set by hand, as a route received
+ * with one carries it.
+ */
+static void source_service(struct bgp_path_info *pi)
+{
+	struct bgp_attr_srv6_service *service;
+	struct attr attr;
+
+	service = XCALLOC(MTYPE_BGP_SRV6_SERVICE, sizeof(*service));
+	service->endpoint_behavior = SRV6_ENDPOINT_BEHAVIOR_END_DT4;
+	assert(inet_pton(AF_INET6, "2001:db8:99::1", &service->sid) == 1);
+	bgp_attr_dup_into(&attr, pi->attr);
+	bgp_attr_set_srv6_l3service(&attr, service);
+	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+	bgp_attr_flush(&attr);
+}
+
+/* The transport pi's record names for the copy, 0 for none. */
+static uint8_t transport_of(const struct bgp_path_info *copy)
+{
+	return copy && copy->extra && copy->extra->vrfleak ? copy->extra->vrfleak->link.transport
+							   : 0;
+}
+
+static void export_inherited_service_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.16.9.0/24");
+	struct bgp_path_info *before, *after;
+	struct in6_addr own;
+
+	assert(pi);
+	before = the_copy(pi);
+	probe_call(
+		"RED's network exported with the label 100, then with an SRv6 service of its own");
+	probe_due("before it", "the copy recorded as MPLS", transport_of(before),
+		  BGP_VPN_EXPORT_MPLS);
+	source_service(pi);
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	after = the_copy(pi);
+	probe_due("after it", "the copies with an SRv6 service", copies_of(pi, "65001:7", true), 1);
+	probe_due("after it", "the copies without", copies_of(pi, "65001:7", false), 0);
+	probe_due("after it", "a new path", after && after != before, true);
+	probe_due("after it", "the copy recorded as SRv6", transport_of(after),
+		  BGP_VPN_EXPORT_SRV6);
+	probe_end_case("a source and its copies",
+		       "an SRv6 service of its own, the copy a new path of SRv6");
+
+	probe_call("RED's SID set by hand, the network exported again");
+	before = the_copy(pi);
+	red_sid(true);
+	vpn_leak_from_vrf_update(def, red, pi);
+	run_queues();
+	after = the_copy(pi);
+	probe_due("after it", "the same path", after && after == before, true);
+	assert(inet_pton(AF_INET6, "2001:db8:99::1", &own) == 1);
+	probe_due("after it", "the copies with an SRv6 service", copies_of(pi, "65001:7", true), 1);
+	probe_due("after it", "the copies without", copies_of(pi, "65001:7", false), 0);
+	probe_due("after it", "the copy with RED's SID, not the network's own",
+		  after && bgp_attr_get_srv6_l3service(after->attr) &&
+			  memcmp(&bgp_attr_get_srv6_l3service(after->attr)->sid, &own, sizeof(own)),
+		  true);
+	probe_due("after it", "the copy recorded as SRv6", transport_of(after),
+		  BGP_VPN_EXPORT_SRV6);
+	probe_end_case("a source and its copies",
+		       "an SRv6 service of its own, a label and RED's SID, one copy");
+	red_sid(false);
+	red_end();
+}
+
+/*
+ * A take-over the write refuses changes no record: RED's copy, flagged
+ * removed and waiting for its reap, is taken over by the null label while
+ * RED's VRF is unknown.
+ */
+static void export_refused_takeover_case(void)
+{
+	struct bgp_path_info *pi = red_network_exported("10.16.10.0/24");
+	struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
+	struct bgp_path_info *copy;
+
+	assert(pi);
+	copy = the_copy(pi);
+	assert(copy);
+	probe_call("RED's copy flagged removed, no label, RED's VRF unknown, then exported");
+	bgp_path_info_set_flag(copy->net, copy, BGP_PATH_REMOVED);
+	policy->tovpn_label = MPLS_LABEL_NONE;
+	red->vrf_id = VRF_UNKNOWN;
+	vpn_leak_from_vrf_update(def, red, pi);
+	probe_due("after it", "the copy still removed",
+		  !!CHECK_FLAG(copy->flags, BGP_PATH_REMOVED), true);
+	probe_due("after it", "the copy recorded as MPLS", transport_of(copy), BGP_VPN_EXPORT_MPLS);
+	probe_end_case("a source and its copies", "a take-over refused, the record unchanged");
+	red->vrf_id = FAKE_VRF_ID;
+	policy->tovpn_label = 100;
+	vpn_leak_from_vrf_update(def, red, pi);
+	red_end();
+}
+
+/*
+ * A source kept as history asks for the automatic label as the export of
+ * any source does: the grant of that label exports it once it is usable
+ * again. RED's network is kept as history before RED exports, so no other
+ * source asked for the label.
+ */
+static void export_history_label_case(void)
+{
+	struct bgp_path_info *pi;
+
+	unicast[I_RED] = NETWORKS(NETWORK("10.16.8.0/24"));
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	run_queues();
+	pi = red_path("10.16.8.0/24", BGP_ROUTE_STATIC);
+	assert(pi);
+	bgp_path_info_set_flag(pi->net, pi, BGP_PATH_HISTORY);
+
+	probe_call("RED exports with an automatic label, its only network kept as history");
+	red_label_request = NULL;
+	leak[I_RED] = RD(7) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON;
+	export_walks = true;
+	tree_setup();
+	export_walks = false;
+	run_queues();
+	probe_due("after it", "the automatic label asked for", !!red_label_request, true);
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.16.8.0/24"),
+		  true);
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
+	probe_end_case("a source and its copies", "kept as history, the automatic label asked for");
+
+	probe_call("the network usable again without an export, then the label given");
+	bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_HISTORY);
+	export_walks = true;
+	if (red_label_request)
+		red_label_request(200, &red->vpn_policy[AFI_IP], true);
+	export_walks = false;
+	run_queues();
+	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 1);
+	probe_due("after it", "the prefix waiting for a label", waiting_for_label("10.16.8.0/24"),
+		  false);
+	probe_end_case("a source and its copies",
+		       "back from history, exported at the label's grant");
+	red_end();
+}
+
+/*
+ * The oracle: the VPN export copies of RED's sources after any sequence of
+ * events are what a rebuild from RED's state gives (the exporter-wide
+ * withdrawal and export of bgpd, the processing run until idle): for each
+ * copy not removed its source, RD, transport, attribute and label, and
+ * each source's wait and per-next-hop label. The record's audit finds no
+ * error. Checked after each group of cases and after each event of 200
+ * seeded sequences of 10 events over RED (exporting under 65001:7 or 65001:1 with
+ * the label 100, automatic or none, an SRv6 SID or none, an export
+ * route-map denying or none, two networks, BLUE importing or not).
+ */
+struct oracle_copy {
+	const struct bgp_path_info *source;
+	struct prefix_rd rd;
+	uint8_t transport;
+	const struct attr *attr;
+	mpls_label_t label;
+};
+
+struct oracle_snapshot {
+	struct oracle_copy copies[64];
+	unsigned int n;
+	/* per source of RED: whether it waits, whether it holds a per-next-hop label */
+	const struct bgp_path_info *sources[16];
+	bool waits[16];
+	bool on_label[16];
+	unsigned int sources_n;
+};
+
+/* the copies the sequences compared, so a run that compares none shows */
+static unsigned long oracle_copies;
+
+static int oracle_copy_cmp(const void *a, const void *b)
+{
+	const struct oracle_copy *x = a, *y = b;
+
+	if (x->source != y->source)
+		return x->source < y->source ? -1 : 1;
+	if (memcmp(x->rd.val, y->rd.val, sizeof(x->rd.val)))
+		return memcmp(x->rd.val, y->rd.val, sizeof(x->rd.val));
+	return (int)x->transport - (int)y->transport;
+}
+
+static void oracle_take(struct oracle_snapshot *snap)
+{
+	struct bgp_rd_iter it;
+	struct bgp_table *table;
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+
+	memset(snap, 0, sizeof(*snap));
+	for (table = bgp_rd_first(&it, def->rib[AFI_IP][SAFI_MPLS_VPN]); table;
+	     table = bgp_rd_next(&it))
+		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+				if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) || !pi->extra ||
+				    !pi->extra->vrfleak || pi->extra->vrfleak->bgp_orig != red ||
+				    snap->n == array_size(snap->copies))
+					continue;
+				snap->copies[snap->n++] = (struct oracle_copy){
+					.source = pi->extra->vrfleak->parent,
+					.rd = table->rd,
+					.transport = pi->extra->vrfleak->link.transport,
+					.attr = pi->attr,
+					.label = BGP_PATH_INFO_NUM_LABELS(pi)
+							 ? pi->extra->labels->label[0]
+							 : MPLS_INVALID_LABEL,
+				};
+			}
+	qsort(snap->copies, snap->n, sizeof(snap->copies[0]), oracle_copy_cmp);
+	for (dest = bgp_table_top(red->rib[AFI_IP][SAFI_UNICAST]); dest;
+	     dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			if (snap->sources_n == array_size(snap->sources))
+				continue;
+			snap->sources[snap->sources_n] = pi;
+			snap->waits[snap->sources_n] = bgp_vpn_label_wait_of(red, AFI_IP, pi);
+			snap->on_label[snap->sources_n++] = CHECK_FLAG(pi->flags,
+								       BGP_PATH_MPLSVPN_LABEL_NH);
+		}
+}
+
+static bool oracle_same(const struct oracle_snapshot *a, const struct oracle_snapshot *b)
+{
+	if (a->n != b->n || a->sources_n != b->sources_n)
+		return false;
+	for (unsigned int i = 0; i < a->n; i++)
+		if (oracle_copy_cmp(&a->copies[i], &b->copies[i]) ||
+		    a->copies[i].attr != b->copies[i].attr ||
+		    a->copies[i].label != b->copies[i].label)
+			return false;
+	for (unsigned int i = 0; i < a->sources_n; i++)
+		if (a->sources[i] != b->sources[i] || a->waits[i] != b->waits[i] ||
+		    a->on_label[i] != b->on_label[i])
+			return false;
+	return true;
+}
+
+/* After what: the copies of RED against a rebuild, and the audit. */
+static bool oracle_check(const char *after)
+{
+	struct oracle_snapshot *now = XCALLOC(MTYPE_TMP, sizeof(*now));
+	struct oracle_snapshot *again = XCALLOC(MTYPE_TMP, sizeof(*again));
+	struct bgp_copy_audit audit;
+	bool same;
+
+	run_queues();
+	oracle_take(now);
+	__real_vpn_leak_from_vrf_withdraw_all(def, red, AFI_IP);
+	__real_vpn_leak_from_vrf_update_all(def, red, AFI_IP);
+	run_queues();
+	oracle_take(again);
+	same = oracle_same(now, again);
+	oracle_copies += now->n;
+	bgp_copy_audit(&audit, NULL, NULL);
+	if (!same || bgp_copy_audit_errors(&audit))
+		printf("the oracle, %s: %u copies, %u after the rebuild, %u errors of the audit\n",
+		       after, now->n, again->n, bgp_copy_audit_errors(&audit));
+	same = same && !bgp_copy_audit_errors(&audit);
+	XFREE(MTYPE_TMP, now);
+	XFREE(MTYPE_TMP, again);
+	return same;
+}
+
+/* The state of a sequence over RED. */
+static bool seq_net[2];
+static bool seq_rd1, seq_auto, seq_blue;
+
+static void seq_commit(void)
+{
+	static char networks[128];
+
+	leak[I_RED] = seq_rd1 ? (seq_auto ? RD(1) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON
+					  : RD(1) "," EXPORT_RT(RT(9)) "," LABEL "," EXPORT_ON)
+			      : (seq_auto ? RD(7) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON
+					  : RD(7) "," EXPORT_RT(RT(9)) "," LABEL "," EXPORT_ON);
+	leak[I_BLUE] = seq_blue ? IMPORT_RT(RT(9)) "," IMPORT_ON : "";
+	snprintfrr(networks, sizeof(networks), "%s%s%s%s%s",
+		   seq_net[0] || seq_net[1] ? "\"network\":[" : "",
+		   seq_net[0] ? NETWORK("10.19.1.0/24") : "", seq_net[0] && seq_net[1] ? "," : "",
+		   seq_net[1] ? NETWORK("10.19.2.0/24") : "", seq_net[0] || seq_net[1] ? "]" : "");
+	unicast[I_RED] = networks;
+	tree_setup();
+}
+
+/* Every source of RED exported, as a walk would. */
+static void seq_pass_all(void)
+{
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+
+	for (dest = bgp_table_top(red->rib[AFI_IP][SAFI_UNICAST]); dest;
+	     dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			vpn_leak_from_vrf_update(def, red, pi);
+}
+
+/* A source of RED, the n-th, NULL for none. */
+static struct bgp_path_info *seq_source(unsigned int n)
+{
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+
+	for (dest = bgp_table_top(red->rib[AFI_IP][SAFI_UNICAST]); dest;
+	     dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (!n--) {
+				bgp_dest_unlock_node(dest);
+				return pi;
+			}
+	return NULL;
+}
+
+static void seq_event(struct route_map *deny, unsigned int ev)
+{
+	struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
+	struct bgp_path_info *pi;
+
+	switch (ev) {
+	case 0:
+	case 1:
+		seq_net[ev] = !seq_net[ev];
+		seq_commit();
+		return;
+	case 2:
+		/* the RD, with the walks */
+		seq_rd1 = !seq_rd1;
+		seq_commit();
+		return;
+	case 3:
+		/* the RD without the walks, then a pass of every source */
+		seq_rd1 = !seq_rd1;
+		export_walks = false;
+		seq_commit();
+		export_walks = true;
+		seq_pass_all();
+		return;
+	case 4:
+		/* the label, manual or automatic and not granted */
+		seq_auto = !seq_auto;
+		seq_commit();
+		return;
+	case 5:
+		/* no label, or the label of the configuration again */
+		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		policy->tovpn_label = policy->tovpn_label == MPLS_LABEL_NONE ? 100
+									     : MPLS_LABEL_NONE;
+		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		return;
+	case 6:
+		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		red_sid(!policy->tovpn_sid);
+		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		return;
+	case 7:
+		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		policy->rmap[BGP_VPN_POLICY_DIR_TOVPN] = policy->rmap[BGP_VPN_POLICY_DIR_TOVPN]
+								 ? NULL
+								 : deny;
+		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
+		return;
+	case 8:
+		/* the hold taken, every source exported under it, released */
+		vpn_leak_hold_take();
+		seq_pass_all();
+		vpn_leak_hold_release();
+		return;
+	case 9:
+	case 10:
+		/* a source flagged removed, with its withdrawal or without */
+		pi = seq_source(frr_weak_random() % 2);
+		if (!pi || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			return;
+		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_REMOVED);
+		if (ev == 9)
+			vpn_leak_from_vrf_withdraw(def, red, pi);
+		return;
+	case 11:
+		/* the removed paths of RED reaped, the processing run */
+		for (unsigned int i = 0; (pi = seq_source(i)); i++)
+			if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
+				bgp_path_info_reap(pi->net, pi);
+				i = (unsigned int)-1;
+			}
+		run_queues();
+		return;
+	case 12:
+		seq_blue = !seq_blue;
+		blue->vrf_id = seq_blue ? FAKE_VRF_ID + 1 : VRF_UNKNOWN;
+		seq_commit();
+		return;
+	}
+}
+#define SEQ_EVENTS 13
+#define SEQ_DEPTH  10
+#define SEQUENCES  200
+
+static void oracle_sequences(void)
+{
+	struct route_map *deny = route_map_get("RED-DENY");
+	unsigned int seed = 20261221, failed = 0;
+	char after[64];
+
+	route_map_index_get(deny, RMAP_DENY, 10);
+	printf("the oracle: seed %u\n", seed);
+	srandom(seed);
+	for (unsigned int n = 0; n < SEQUENCES; n++) {
+		memset(seq_net, 0, sizeof(seq_net));
+		seq_rd1 = seq_auto = seq_blue = false;
+		export_walks = true;
+		seq_net[0] = true;
+		seq_commit();
+		/* the VRF known: the exports the walk of its arrival makes */
+		red->vrf_id = FAKE_VRF_ID;
+		__real_vpn_leak_from_vrf_update_all(def, red, AFI_IP);
+		for (unsigned int d = 0; d < SEQ_DEPTH; d++) {
+			seq_event(deny, frr_weak_random() % SEQ_EVENTS);
+			snprintfrr(after, sizeof(after), "sequence %u, event %u", n, d);
+			failed += !oracle_check(after);
+		}
+		red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+		if (red->vpn_policy[AFI_IP].tovpn_sid)
+			red_sid(false);
+		export_walks = false;
+		red->vrf_id = VRF_UNKNOWN;
+		blue->vrf_id = VRF_UNKNOWN;
+		tree_reset();
+		run_queues();
+	}
+	printf("the oracle: %lu copies compared\n", oracle_copies);
+	probe_call("200 sequences of 10 events over RED");
+	probe_due("after them", "the sequences whose copies are not a rebuild's", failed, 0);
+	probe_due("after them", "some copies compared", oracle_copies > 0, true);
+	probe_end_case("the oracle", "200 seeded sequences");
+}
+
+/*
  * The import of a VPN path into a VRF that refuses the path takes back
  * every import an earlier version of it made there, of every transport.
  * PURPLE (AS 65002) imports 65001:1. A path comes with an MPLS label,
@@ -1645,8 +2482,9 @@ static void rt_of_rd_case(void)
 
 /*
  * After each group of cases: the record of copies agrees with the
- * references of the copies the leak functions made (bgp_copy.h), and no
- * copy was set twice and no source freed while copies held it.
+ * references of the copies the leak functions made (bgp_copy.h), every
+ * link's copy is in a table, no copy was set twice and no source freed
+ * while copies held it.
  */
 static void copy_audit(const char *after)
 {
@@ -1657,6 +2495,8 @@ static void copy_audit(const char *after)
 	probe_due(after, "the errors", bgp_copy_audit_errors(&audit), 0);
 	probe_due(after, "the copies set twice", audit.relinks, 0);
 	probe_due(after, "the sources freed while copies held them", audit.sources_freed, 0);
+	probe_due(after, "the links whose copy is in no table walked", audit.links_not_found, 0);
+	probe_due(after, "RED's copies a rebuild's", oracle_check(after), true);
 	probe_end_case("the copy record", after);
 }
 
@@ -1716,6 +2556,20 @@ int main(void)
 	copy_audit("a contributor of a summary-only aggregate");
 	history_path_case();
 	copy_audit("a path kept as history");
+	source_wait_case();
+	copy_audit("two sources of one prefix");
+	export_removed_case();
+	export_two_transports_case();
+	export_inactive_case();
+	export_summary_replaced_case();
+	export_rd_changed_case();
+	export_wait_no_default_case();
+	export_transport_kept_case();
+	export_history_label_case();
+	export_inherited_service_case();
+	export_refused_takeover_case();
+	copy_audit("a source and its copies");
+	oracle_sequences();
 	refused_import_case();
 	copy_audit("an import refused");
 	projection_case();

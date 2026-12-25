@@ -20,6 +20,7 @@
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -49,6 +50,7 @@ static void copy_link_clear(struct bgp_copy_link *link)
 	link->copy = NULL;
 	link->record = NULL;
 	link->kind = 0;
+	link->transport = 0;
 }
 
 /* A record without links: off the process-wide list, its source's copies cleared, freed. */
@@ -103,6 +105,30 @@ void bgp_copy_unlink(struct bgp_copy_link *link)
 		copy_record_free(record);
 }
 
+void bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	vpn_leak_from_vrf_reap(dest, pi);
+	if (pi->extra && pi->extra->vrfleak)
+		bgp_copy_unlink(&pi->extra->vrfleak->link);
+}
+
+void bgp_copy_retag(struct bgp_copy_link *link, uint8_t transport)
+{
+	link->transport = transport;
+}
+
+bool bgp_copy_has_kind(const struct bgp_path_info *source, enum bgp_copy_kind kind)
+{
+	const struct bgp_copy_link *link;
+
+	if (!source->copies)
+		return false;
+	frr_each (bgp_copy_links_const, &source->copies->links, link)
+		if (link->kind == kind)
+			return true;
+	return false;
+}
+
 unsigned int bgp_copy_source_free(struct bgp_path_info *path)
 {
 	struct bgp_copy_source *record = path->copies;
@@ -127,12 +153,49 @@ unsigned int bgp_copy_source_free(struct bgp_path_info *path)
 void bgp_copy_audit_begin(struct bgp_copy_audit *audit)
 {
 	memset(audit, 0, sizeof(*audit));
-	audit->gen = ++copy_audit_gen;
+	/* 0 is the mark of a record or link no audit walked */
+	if (!++copy_audit_gen)
+		++copy_audit_gen;
+	audit->gen = copy_audit_gen;
 }
 
 static bool copy_kind_valid(uint8_t kind)
 {
 	return kind >= BGP_COPY_VPN_EXPORT && kind < BGP_COPY_KINDS;
+}
+
+/* A VPN export copy not removed, with its transport. */
+static bool copy_export_live(const struct bgp_copy_link *link)
+{
+	return link->kind == BGP_COPY_VPN_EXPORT && link->transport && link->copy &&
+	       !CHECK_FLAG(link->copy->flags, BGP_PATH_REMOVED);
+}
+
+/* The VPN export copies not removed of record whose key an earlier one has. */
+static uint32_t copy_export_keys_shared(const struct bgp_copy_source *record)
+{
+	const struct bgp_copy_link *link, *other;
+	const struct prefix_rd *rd, *other_rd;
+	uint32_t shared = 0;
+
+	frr_each (bgp_copy_links_const, &record->links, link) {
+		if (!copy_export_live(link))
+			continue;
+		rd = bgp_dest_rd(link->copy->net);
+		frr_each (bgp_copy_links_const, &record->links, other) {
+			if (other == link)
+				break;
+			if (!copy_export_live(other) || other->transport != link->transport)
+				continue;
+			other_rd = bgp_dest_rd(other->copy->net);
+			if (rd == other_rd ||
+			    (rd && other_rd && !memcmp(rd->val, other_rd->val, sizeof(rd->val)))) {
+				shared++;
+				break;
+			}
+		}
+	}
+	return shared;
 }
 
 static void copy_audit_record(struct bgp_copy_audit *audit, struct bgp_copy_source *record)
@@ -165,6 +228,9 @@ static void copy_audit_record(struct bgp_copy_audit *audit, struct bgp_copy_sour
 	}
 	if (walked != bgp_copy_links_count(&record->links))
 		audit->record_count++;
+	audit->export_key += copy_export_keys_shared(record);
+	if (!walked)
+		audit->record_empty++;
 	audit->links_walked += walked;
 }
 
@@ -198,14 +264,42 @@ static bool copy_second_in_dest(const struct bgp_path_info *first,
 	return false;
 }
 
+/*
+ * The tables a copy of kind lives in: a VPN export in an RD's table of a
+ * VPN RIB, a VRF import in a unicast RIB, an EVPN import in a unicast RIB
+ * or a table of a broadcast domain, an ES import in the table of an
+ * Ethernet segment. The last two are plain EVPN tables alike.
+ */
+static bool copy_kind_fits(uint8_t kind, const struct bgp_table *table)
+{
+	bool unicast = table->role == BGP_TABLE_PLAIN && table->safi == SAFI_UNICAST;
+	bool evpn_plain = table->role == BGP_TABLE_PLAIN && table->afi == AFI_L2VPN &&
+			  table->safi == SAFI_EVPN;
+
+	switch (kind) {
+	case BGP_COPY_VPN_EXPORT:
+		return table->role == BGP_TABLE_RD_CHILD && table->safi == SAFI_MPLS_VPN;
+	case BGP_COPY_VRF_IMPORT:
+		return unicast;
+	case BGP_COPY_EVPN_IMPORT:
+		return unicast || evpn_plain;
+	case BGP_COPY_ES_IMPORT:
+		return evpn_plain;
+	}
+	return false;
+}
+
 void bgp_copy_audit_paths(struct bgp_copy_audit *audit, struct bgp_path_info *first,
 			  struct bgp_dest *dest, bgp_copy_found_fn found, void *arg)
 {
+	const struct bgp_table *table = dest ? bgp_dest_table(dest) : NULL;
 	struct bgp_path_info *pi;
 	struct bgp_path_info_extra_vrfleak *vrfleak;
 	struct bgp_copy_link *link;
 
 	for (pi = first; pi; pi = pi->next) {
+		if (pi->copies && pi->copies->source != pi)
+			audit->path_record++;
 		vrfleak = pi->extra ? pi->extra->vrfleak : NULL;
 		if (!vrfleak || !vrfleak->parent)
 			continue;
@@ -225,6 +319,8 @@ void bgp_copy_audit_paths(struct bgp_copy_audit *audit, struct bgp_path_info *fi
 			audit->links_found++;
 		if (link->record->source != vrfleak->parent)
 			audit->copy_source++;
+		if (table && copy_kind_valid(link->kind) && !copy_kind_fits(link->kind, table))
+			audit->kind_table++;
 		if (copy_second_in_dest(first, pi, link))
 			audit->second_copies++;
 		if (found)
@@ -245,8 +341,9 @@ void bgp_copy_audit_end(struct bgp_copy_audit *audit)
 uint32_t bgp_copy_audit_errors(const struct bgp_copy_audit *audit)
 {
 	return audit->source_not_naming + audit->link_record + audit->link_not_its_copy +
-	       audit->link_parent + audit->link_kind + audit->record_count + audit->numbers +
-	       audit->copy_link_copy + audit->copy_unwalked + audit->copy_source + audit->orphans;
+	       audit->link_parent + audit->link_kind + audit->record_count + audit->record_empty +
+	       audit->export_key + audit->numbers + audit->copy_link_copy + audit->copy_unwalked +
+	       audit->copy_source + audit->orphans + audit->kind_table + audit->path_record;
 }
 
 struct copy_audit_walk {
@@ -451,11 +548,15 @@ static void copy_show_result(struct vty *vty, struct json_object *json,
 		{ "linkParentNotSource", audit->link_parent },
 		{ "linkWithoutKind", audit->link_kind },
 		{ "recordCount", audit->record_count },
+		{ "recordWithoutLink", audit->record_empty },
+		{ "exportCopiesOfOneKey", audit->export_key },
 		{ "processNumbers", audit->numbers },
 		{ "copyLinkOfAnotherPath", audit->copy_link_copy },
 		{ "copyLinkNotWalked", audit->copy_unwalked },
 		{ "copySourceNotParent", audit->copy_source },
 		{ "orphans", audit->orphans },
+		{ "copyKindNotOfItsTable", audit->kind_table },
+		{ "pathNamingRecordOfAnother", audit->path_record },
 		{},
 	};
 	const struct copy_number events[] = {

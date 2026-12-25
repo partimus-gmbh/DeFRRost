@@ -12,6 +12,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_route.h"
@@ -96,6 +97,7 @@ struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest, struct bgp_path_info 
 {
 	struct bgp_table *table;
 
+	bgp_copy_reap(dest, pi);
 	bgp_path_aggregates_take(dest, pi, false);
 	if (pi->next)
 		pi->next->prev = pi->prev;
@@ -130,6 +132,7 @@ struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest, struct bgp_p
 {
 	struct bgp_table *table;
 
+	bgp_copy_reap(dest, pi);
 	bgp_path_aggregates_take(dest, pi, false);
 	pi->next = NULL;
 	pi->prev = NULL;
