@@ -2457,6 +2457,21 @@ static void close_port(struct scene *s)
 	};
 }
 
+/* What an all-active port needs is not there. 0: nothing is missing. */
+static void scene_without(struct scene *s, int without)
+{
+	if (without == 1)
+		s->es.role.reason = ZEVPN_ROLE_BYPASS;
+	else if (without == 2)
+		s->es.role.reason = ZEVPN_ROLE_NOT_READY;
+	else if (without == 3)
+		s->devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	else if (without == 4)
+		s->devs[VX - BR].kind = s->devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_PER_VNI;
+	else if (without == 5)
+		s->devs[VX - BR].bridge = s->devs[VX_2 - BR].bridge = IFINDEX_INTERNAL;
+}
+
 /* A closed port needs no bridge, no address and no VXLAN device, and tells no peer apart. */
 static bool plan_closes(void)
 {
@@ -2466,16 +2481,7 @@ static bool plan_closes(void)
 		struct scene s = scene_bare();
 
 		close_port(&s);
-		if (without == 1)
-			s.es.role.reason = ZEVPN_ROLE_BYPASS;
-		else if (without == 2)
-			s.es.role.reason = ZEVPN_ROLE_NOT_READY;
-		else if (without == 3)
-			s.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
-		else if (without == 4)
-			s.devs[VX - BR].kind = s.devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_PER_VNI;
-		else if (without == 5)
-			s.devs[VX - BR].bridge = s.devs[VX_2 - BR].bridge = IFINDEX_INTERNAL;
+		scene_without(&s, without);
 		ok = plan_is(&s, CLOSES ", vlans port in +10,20 out +10,20") && ok;
 	}
 	return ok;
@@ -2607,6 +2613,88 @@ static bool plan_accept_elsewhere(void)
 	show_accept(&gone, ACC, ZEBRA_TC_VLANS_IN, 10);
 	forget_record(&gone, ACC);
 	return plan_is(&gone, "") && ok;
+}
+
+/* A closed port with VLAN 10 and 20 open, as it is at rest. */
+static struct scene scene_closed(void)
+{
+	struct scene s = scene_bare();
+
+	close_port(&s);
+	show_closed(&s);
+	show_open(&s, 10);
+	show_open(&s, 20);
+	return s;
+}
+
+/* The port is under a hold for 10 s. */
+static bool plan_held_vlans(struct scene *s, int64_t tried_ago, const char *want, int64_t due)
+{
+	struct zevpn_dp_loop_dev held = {
+		.ifindex = PORT,
+		.tries = 9,
+		.last_try = s->now - tried_ago,
+		.hold = 10 * SEC,
+		.held_until = s->now - tried_ago + 10 * SEC,
+	};
+	struct zevpn_dp_plan plan;
+	struct seen_by v;
+	char text[1024];
+	bool ok;
+
+	held.tried_for.dev = *scene_dev(s, PORT);
+	darr_push(s->loop.devs, held);
+	scene_enter(s);
+	view_make(&v, s);
+	zevpn_dp_decide(&plan, &v.view, s->now);
+	plan_text(text, sizeof(text), &plan);
+	ok = strmatch(text, want) && plan.held_until == (due ? held.last_try + due : 0);
+	if (!ok && fault == FAULT_NONE)
+		printf("  want: %s\n  plan: %s\n  held until %" PRId64 "\n", want, text,
+		       plan.held_until ? plan.held_until - held.last_try : 0);
+	zevpn_dp_plan_fini(&plan);
+	darr_free(v.evidence.devs);
+	scene_fini(s);
+	return ok;
+}
+
+static bool plan_holds_vlans(void)
+{
+	struct scene early = scene_closed(), later = scene_closed(), opens = scene_closed(),
+		     gone = scene_bare(), split = scene_right();
+	bool ok;
+
+	/* 20 closes and 30 opens: the first is tried again each second */
+	early.es.vlans.answers = later.es.vlans.answers = vids(10, 30, 30);
+	ok = plan_held_vlans(&early, SEC / 2, "", SEC);
+	ok = plan_held_vlans(&later, SEC, "vlans port in -20 out -20", 10 * SEC) && ok;
+	opens.es.vlans.answers = vids(10, 20, 30);
+	ok = plan_held_vlans(&opens, SEC, "", 10 * SEC) && ok;
+	/* somebody takes the clsact again and again */
+	close_port(&gone);
+	look_of(&gone, PORT)->place = ZEBRA_TC_PLACE_NONE;
+	ok = plan_held_vlans(&gone, SEC, "clsact port", 0) && ok;
+	/* all-active with one answer: a missing drop is held as ever */
+	darr_setlen(look_of(&split, PORT)->own, 3);
+	return plan_held_vlans(&split, SEC, "", 10 * SEC) && ok;
+}
+
+/* It stops nothing, so it does not keep the index from a peer that waits for one. */
+static bool plan_unmarked_index(void)
+{
+	struct scene idle = scene_right(), marked = scene_right();
+	bool ok;
+
+	/* the port closes: the path waits until its drops were seen */
+	close_port(&idle);
+	close_port(&marked);
+	/* the index is still that of a VTEP which is no peer any more */
+	idle.indexes.idx[9].vtep = marked.indexes.idx[9].vtep = addr(9);
+	show(&idle, PORT, ZEBRA_TC_ROW_BIAS_DROP, OUT, 9, 0);
+	ok = plan_is(&idle, "del port bias-drop 9, " CLOSES ", vlans port in +10,20 out +10,20");
+	show(&marked, PORT, ZEBRA_TC_ROW_BIAS_DROP, OUT, 9, 0);
+	show(&marked, VX, ZEBRA_TC_ROW_PEER_MARKER, IN, 9, 9);
+	return plan_is(&marked, CLOSES ", vlans port in +10,20 out +10,20") && ok;
 }
 
 /* Until the qdiscs are read any device could mark. */
@@ -3464,6 +3552,8 @@ static const char *const reason_names[ZEVPN_DP_REASON_MAX] = {
 	[ZEVPN_DP_REASON_UNREADABLE] = "unreadable",
 	[ZEVPN_DP_REASON_QDISCS] = "qdiscs",
 	[ZEVPN_DP_REASON_STRAY] = "stray",
+	[ZEVPN_DP_REASON_VLANS_FAILED] = "vlans-failed",
+	[ZEVPN_DP_REASON_VLANS_ASKED] = "vlans-asked",
 	[ZEVPN_DP_REASON_NOT_KNOWN] = "not-known",
 	[ZEVPN_DP_REASON_NOT_BRIDGED] = "not-bridged",
 	[ZEVPN_DP_REASON_NO_VXLAN] = "no-vxlan",
@@ -3490,7 +3580,7 @@ static void verdict_text(char *buf, size_t len, const struct zevpn_dp_verdict *v
 	static const char *const whys[] = { "",		  " in-work",	    " error",
 					    " no-error",  " plain-ingress", " shared-block",
 					    " no-device", " start",	    " waits",
-					    " not-known" };
+					    " not-known", " stops" };
 	size_t at = snprintfrr(buf, len, "%s", states[verdict->state]);
 
 	for (unsigned int i = 0; i < verdict->reason_count && at < len; i++) {
@@ -3509,6 +3599,8 @@ static void verdict_text(char *buf, size_t len, const struct zevpn_dp_verdict *v
 			at += snprintfrr(buf + at, len - at, " %d", r->error);
 		if (r->why_device && at < len)
 			at += snprintfrr(buf + at, len - at, " %s", device_name(r->why_device));
+		if (r->has_vid && at < len)
+			at += snprintfrr(buf + at, len - at, " vlan %u", r->vid);
 		if (r->held_until && at < len)
 			at += snprintfrr(buf + at, len - at, " held");
 	}
@@ -3793,6 +3885,113 @@ static bool told_foreign(void)
 	return told_as(&gateway_port, "enforced") && ok;
 }
 
+/* Its own two hooks say it all: what the others need is no reason here. */
+static bool told_closed(void)
+{
+	struct scene drop = scene_closed(), accept = scene_closed(), stray = scene_closed(),
+		     front = scene_closed(), behind = scene_closed(), asked = scene_closed(),
+		     no_answer = scene_closed(), known = scene_closed(), path = scene_right(),
+		     no_bond = scene_closed(), unread = scene_closed(), native = scene_closed();
+	bool ok = true;
+
+	for (int without = 0; without < 6; without++) {
+		struct scene s = scene_closed();
+
+		scene_without(&s, without);
+		ok = told_as(&s, "enforced") && ok;
+	}
+	darr_setlen(look_of(&drop, PORT)->own, 3);
+	ok = told_as(&drop, "not-enforced: missing port 19 in-work") && ok;
+	accept.es.vlans.answers = vids(10, 20, 30);
+	ok = told_as(&accept, "not-enforced: missing port 17 in-work vlan 30") && ok;
+	stray.es.vlans.answers = vids(10, 10, 10);
+	ok = told_as(&stray, "not-enforced: stray port 17 in-work vlan 20") && ok;
+	show_foreign(&front, PORT, IN, 5);
+	ok = told_as(&front, "unknown: foreign port 5") && ok;
+	show_foreign(&behind, PORT, IN, 40);
+	ok = told_as(&behind, "enforced") && ok;
+	asked.es.vlans.doubt = ZEVPN_ROWS_DOUBT_ASKED;
+	ok = told_as(&asked, "in-progress: vlans-asked port") && ok;
+	no_answer.es.vlans.doubt = ZEVPN_ROWS_DOUBT_FAILED;
+	ok = told_as(&no_answer, "unknown: vlans-failed port") && ok;
+	look_of(&known, PORT)->own[0].unknown = true;
+	ok = told_as(&known, "unknown: unknown-attribute port 18") && ok;
+	/* what the all-active port left goes when the drops were seen */
+	close_port(&path);
+	ok = told_as(&path, "not-enforced: stray port 20 stops, missing port 18 in-work") && ok;
+	no_bond.devs[PORT - BR].kind = ZEVPN_DP_KIND_OTHER;
+	ok = told_as(&no_bond, "not-enforced: stray port 18 in-work, no-bond port") && ok;
+	look_of(&unread, PORT)->error = EIO;
+	ok = told_as(&unread, "unknown: unreadable port 5") && ok;
+	/* VLAN 10 leaves without a tag beside one that is closed: that is how it is configured */
+	native.es.vlans.untagged = vids(1, 10, 10);
+	return told_as(&native, "enforced") && ok;
+}
+
+/*
+ * The answers differ, and VLAN 10 leaves without a tag beside one that is closed
+ * here: the drop of all has to go for it, and stays where nobody knows what the
+ * drop of the tagged ones does.
+ */
+static bool told_dark(void)
+{
+	struct scene ports[4];
+	static const char *const wants[] = {
+		"not-enforced: stray port 23 in-work",
+		"not-enforced: stray port 23 stops vlan 10, unknown-attribute port 22",
+		"not-enforced: stray port 23 stops vlan 10, foreign vx 5",
+		"unknown: vlans-failed port vlan 10",
+	};
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(ports); i++) {
+		struct scene *s = &ports[i];
+
+		*s = scene_right();
+		s->es.vlans = (struct zevpn_dp_vlans){
+			.answers = vids(10, 10, 10),
+			.evis = vids(10, 20, 20),
+			.port_seen = true,
+			.pvid = 10,
+			.untagged = vids(10, 10, 10),
+		};
+		show_accept(s, PORT, ZEBRA_TC_VLANS_CHAIN, 10);
+		if (i != 3)
+			show(s, PORT, ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP, OUT, 0, 0);
+		if (i == 1)
+			darr_last(look_of(s, PORT)->own)->unknown = true;
+		if (i == 2)
+			show_foreign(s, VX, IN, 5);
+		if (i == 3)
+			s->es.vlans.doubt = ZEVPN_ROWS_DOUBT_FAILED;
+		ok = told_as(s, wants[i]) && ok;
+	}
+	return ok;
+}
+
+/* The peer whose broadcast comes back to the site is told. */
+static bool told_peer(void)
+{
+	struct scene drop = scene_right(), index = scene_right();
+	struct zevpn_dp_verdict verdict;
+	bool ok;
+
+	darr_remove(look_of(&drop, PORT)->own, 1);
+	scene_enter(&drop);
+	verdict_of(&verdict, &drop);
+	ok = verdict.reason_count == 1 && verdict.reasons[0].kind == ZEVPN_DP_REASON_MISSING &&
+	     ipaddr_is_same(&verdict.reasons[0].peer, &drop.es.role.peers[0]);
+	scene_fini(&drop);
+	index.es.role.peers[index.es.role.peer_count++] = addr(33);
+	scene_enter(&index);
+	verdict_of(&verdict, &index);
+	ok = ok && verdict.reason_count == 1 &&
+	     verdict.reasons[0].kind == ZEVPN_DP_REASON_NO_INDEX &&
+	     ipaddr_is_same(&verdict.reasons[0].peer, &index.es.role.peers[2]);
+	scene_fini(&index);
+	return ok;
+}
+
 /*
  * The segments of a bridge have its VXLAN devices together: what nobody can
  * read in the marker of a peer of one of them is unknown for the other one
@@ -4033,6 +4232,8 @@ int main(void)
 	check("plan: single VLANs of an all-active port", plan_split());
 	check("plan: a closed port of the run before, in the start", plan_start_closed());
 	check("plan: accepts where there is no port", plan_accept_elsewhere());
+	check("plan: what closes a port is held a second at most", plan_holds_vlans());
+	check("plan: a drop of an index nobody marks with", plan_unmarked_index());
 	check("loop: every order of eight events", loop_every_order());
 	check("loop: a put that never holds", loop_rival());
 	check("loop: a marker whose clear goes again and again", loop_marker_without_clear());
@@ -4049,6 +4250,9 @@ int main(void)
 	check("start: the ports that wait for a peer", start_ports());
 	check("start: a drop of what a peer sent", start_split_horizon());
 	check("verdict: enforced", told_right());
+	check("verdict: a closed port", told_closed());
+	check("verdict: a VLAN that stays dark, and why", told_dark());
+	check("verdict: the peer whose filter is missing", told_peer());
 	check("verdict: no pass and no read of the qdiscs", told_time());
 	check("verdict: a device that cannot be read", told_unreadable());
 	check("verdict: filters nobody wants", told_strays());
