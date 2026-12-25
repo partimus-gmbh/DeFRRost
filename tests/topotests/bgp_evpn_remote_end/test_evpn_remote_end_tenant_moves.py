@@ -46,6 +46,8 @@ RD = "10.0.0.1:100"
 UPDATE = re.compile(
     r"10\.0\.0\.1\(pe1\) rcvd (?:UPDATE about )?RD (\S+) (\[\d\]:\S+)(.*)$"
 )
+# in the route of a host's address
+HOST = "]:[32]:[10.10."
 ROUNDS = 5
 
 
@@ -100,7 +102,8 @@ def move(pe1, order, vrf):
 @pytest.mark.parametrize("order", ["device", "commit"])
 def test_peer_hears_one_move(tgen, tenants, order):
     """bd100 goes to T2 and back, five times: at each move pe4 loses each of its
-    routes once and gets it once, and hears nothing of the segment's route."""
+    routes once and gets it once, and hears nothing of the segment's route. A route
+    that is back before pe1 has sent its withdrawal is not told at all."""
     pe4 = tgen.gears["pe4"]
     size = functools.partial(
         os.path.getsize, os.path.join(pe4.logdir, pe4.name, "bgpd.log")
@@ -112,18 +115,19 @@ def test_peer_hears_one_move(tgen, tenants, order):
         move(tenants, order, vrf)
 
         def back():
-            "The multicast route has come back"
-            routes = heard(pe4, since)
-            return any(
-                rd == RD and route.startswith("[3]") and seen[1]
-                for (rd, route), seen in routes.items()
-            )
+            "What pe4 has lost it has again"
+            told = [
+                seen
+                for (rd, route), seen in heard(pe4, since).items()
+                if rd == RD and HOST not in route
+            ]
+            return bool(told) and all(lost <= got for lost, got in told)
 
         expect(back, True, "move %d, bd100 of pe1 in %s at pe4" % (look, vrf))
         topotest.sleep(2, "a second end would be heard")
         for (rd, route), seen in heard(pe4, since).items():
             # the address of a host goes with the neighbor, which the host has to bring back
-            told = max(seen) == 1 if "]:[32]:[10.10." in route else seen == [1, 1]
+            told = max(seen) == 1 if HOST in route else seen == [1, 1]
             if route.startswith("[4]") or (rd == RD and not told):
                 wrong.append((look, vrf, rd, route, seen))
     assert not wrong, "(move, VRF, RD, route, [withdrawn, announced]): %s" % wrong
