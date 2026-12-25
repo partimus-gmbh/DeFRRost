@@ -6143,6 +6143,35 @@ static void request_tracked_behind_a_batch(void)
 	}
 }
 
+/*
+ * What a request that waits in the queue was for has gone: the kernel does not
+ * get it, those around it go on in their order
+ */
+static void request_withdrawn(void)
+{
+	struct zebra_tc_filter f[3] = { filter(20), filter(21), filter(22) };
+	struct zebra_dplane_ctx *r[4];
+
+	fk_clear(fk_default);
+	gate_hold();
+	for (int i = 0; i < 3; i++) {
+		f[i].track = zreq_track_new();
+		dplane_tc_filter_add(&f[i]);
+	}
+	zreq_track_withdraw(&f[1].track);
+	gate_open();
+	take_results(r, 4);
+	assert(fk[FK_OUT].nlog == 3);
+	assert(fk[FK_OUT].log[1].handle == 20 && fk[FK_OUT].log[2].handle == 22);
+	for (int i = 0; i < 3; i++) {
+		assert(dplane_ctx_tc_filter_get_handle(r[1 + i]) == 20u + i);
+		assert(dplane_ctx_get_status(r[1 + i]) ==
+		       (i == 1 ? ZEBRA_DPLANE_REQUEST_FAILURE : ZEBRA_DPLANE_REQUEST_SUCCESS));
+		zreq_track_leave(&f[i].track);
+	}
+	free_results(r, 4);
+}
+
 static void fdb_br_events(void)
 {
 	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } };
@@ -7984,6 +8013,7 @@ static const struct {
 	{ "fdb_br_events", fdb_br_events },
 	{ "request_tracked", request_tracked },
 	{ "request_tracked_behind_a_batch", request_tracked_behind_a_batch },
+	{ "request_withdrawn", request_withdrawn },
 	{ "fdb_dev_rows_heard", fdb_dev_rows_heard },
 	{ "bridge_read_vlans", bridge_read_vlans },
 	{ "fdb_br_rows_heard", fdb_br_rows_heard },

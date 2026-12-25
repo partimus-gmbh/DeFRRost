@@ -1230,6 +1230,20 @@ static const struct zsvc_delivery *entry_late(void)
 }
 
 /*
+ * The filter's device ends while its delete waits. The next device can have the
+ * same number, so nobody sends the delete any more
+ */
+static void device_ends_behind_request(void)
+{
+	(void)delete_out();
+	say("a device ends behind a request: it was asked for", !zreq_track_withdrawn(carried));
+	zebra_services_if_gone(bridge);
+	say("a device ends behind a request: it is taken back", zreq_track_withdrawn(carried));
+	zreq_track_dropped(&carried);
+	services_reset();
+}
+
+/*
  * The time for the bridge's own entry runs from the first request that the
  * kernel gets about it, over answers that are not clear. No pass need see the
  * first one: here the second is out when the next pass runs.
@@ -1989,6 +2003,7 @@ int main(int argc, char **argv)
 	answer_is_late();
 	request_is_lost();
 	message_beside_request();
+	device_ends_behind_request();
 	entry_unclear();
 	entry_other_way();
 	addresses_leave();

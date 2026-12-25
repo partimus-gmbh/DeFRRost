@@ -196,6 +196,8 @@ TestZebraServicesEntry.okfail("a request is lost: the answer counts")
 TestZebraServicesEntry.okfail("a message from before the request: the answer counts")
 TestZebraServicesEntry.okfail("a message beside the request: nothing is known")
 TestZebraServicesEntry.okfail("a message beside the request: it is asked again")
+TestZebraServicesEntry.okfail("a device ends behind a request: it was asked for")
+TestZebraServicesEntry.okfail("a device ends behind a request: it is taken back")
 TestZebraServicesEntry.okfail("no clear answer about the entry: not late after 4 s")
 TestZebraServicesEntry.okfail(
     "no clear answer about the entry: late 11 s after the first request"
