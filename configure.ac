@@ -2050,8 +2050,8 @@ AC_SUBST([SNMP_CFLAGS])
 dnl ---------------
 dnl libyang
 dnl ---------------
-PKG_CHECK_MODULES([LIBYANG], [libyang >= 2.1.128], , [
-AC_MSG_ERROR([m4_normalize([libyang >= 2.1.128 is required, and was not found on your system.
+PKG_CHECK_MODULES([LIBYANG], [libyang >= 6.4.13], , [
+AC_MSG_ERROR([m4_normalize([libyang >= 6.4.13 is required, and was not found on your system.
 Please consult doc/developer/building-libyang.rst for instructions on installing or building libyang.])])])
 
 ac_cflags_save="$CFLAGS"
@@ -2069,11 +2069,7 @@ AC_CHECK_MEMBER([struct lyd_node.priv], [], [
   ])
 ], [[#include <libyang/libyang.h>]])
 
-AC_CHECK_LIB([yang],[lyd_find_xpath3],[LIBS="$LIBYANG_LIBS $LIBS"],[AC_MSG_ERROR([m4_normalize([
-libyang missing lyd_find_xpath3])])])
-dnl -- don't add lyd_new_list3 to this list unless bug is fixed upstream
-dnl -- https://github.com/CESNET/libyang/issues/2149
-AC_CHECK_FUNCS([ly_yang_module_dir lyd_trim_xpath])
+LIBS="$LIBYANG_LIBS $LIBS"
 
 CFLAGS="$ac_cflags_save"
 LDFLAGS="$ac_ldflags_save"

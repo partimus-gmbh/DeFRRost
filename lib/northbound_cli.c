@@ -707,7 +707,7 @@ static int nb_cli_show_config_libyang(struct vty *vty, LYD_FORMAT format,
 		return CMD_WARNING;
 	}
 
-	SET_FLAG(options, LYD_PRINT_WITHSIBLINGS);
+	SET_FLAG(options, LYD_PRINT_SIBLINGS);
 	if (with_defaults)
 		SET_FLAG(options, LYD_PRINT_WD_ALL);
 	else
@@ -1514,7 +1514,7 @@ DEFPY (show_yang_operational_data,
 	struct ly_ctx *ly_ctx;
 	struct lyd_node *dnode;
 	char *strp;
-	uint32_t print_options = LYD_PRINT_WITHSIBLINGS;
+	uint32_t print_options = LYD_PRINT_SIBLINGS;
 	int ret;
 
 	if (xml)
@@ -1617,9 +1617,8 @@ DEFPY (show_yang_module,
 	while ((module = ly_ctx_get_module_iter(ly_ctx, &idx))) {
 		char flags[8];
 
-		snprintf(flags, sizeof(flags), "%c%c",
-			 module->implemented ? 'I' : ' ',
-			 LY_ARRAY_COUNT(module->deviated_by) ? 'D' : ' ');
+		snprintf(flags, sizeof(flags), "%c%c", module->implemented ? 'I' : ' ',
+			 LYA_COUNT(module->deviated_by) ? 'D' : ' ');
 
 		ttable_add_row(tt, "%s|%s|%s|%s|%s", module->name,
 			       (module->parsed->version == 2) ? "1.1" : "1.0",

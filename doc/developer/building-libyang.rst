@@ -4,18 +4,7 @@ Therefore we provide two options below to install this library.
 
 .. note::
 
-   ``libyang`` version 2.1.128 or newer is required to build FRR.
-
-   ``libyang`` version 3 is recommended, with support added in FRR 10.2.
-
-   ``libyang`` version 4 is not preferred to version 3. V4 has placed
-   restrictions on the use of the internal binary encoding format (LYD_LYB). As
-   a result internal FRR messages have to fall back to using either JSON or XML
-   encoding.
-
-   ``libyang`` version 5 restores support for using the binary encoding that was
-   removed in version 4, however, a few minor changes in FRR are required before
-   it will again be taken advantage of.
+   ``libyang`` version 6.4.13 or newer is required to build FRR.
 
 **Option 1: Binary Install**
 
@@ -48,7 +37,7 @@ DEB packages are available in our `DEB repository <https://deb.frrouting.org>`_.
 
    git clone https://github.com/CESNET/libyang.git
    cd libyang
-   git checkout v3.13.6
+   git checkout v6.4.13
    mkdir build; cd build
    cmake --install-prefix /usr \
          -D CMAKE_BUILD_TYPE:String="Release" ..

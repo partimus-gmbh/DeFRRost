@@ -197,22 +197,13 @@ static ssize_t vty_mgmt_libyang_print(void *user_data, const void *buf, size_t c
 
 static void vty_out_yang_error(struct vty *vty, LYD_FORMAT format, const struct ly_err_item *ei)
 {
-#if (LY_VERSION_MAJOR < 3)
-#define data_path path
-#else
-#define data_path data_path
-#endif
 	bool have_apptag = ei->apptag && ei->apptag[0] != 0;
 	bool have_path = ei->data_path && ei->data_path[0] != 0;
 	bool have_msg = ei->msg && ei->msg[0] != 0;
 	const char *severity = NULL;
 	const char *evalid = NULL;
 	const char *ecode = NULL;
-#if (LY_VERSION_MAJOR < 3)
-	LY_ERR err = ei->no;
-#else
 	LY_ERR err = ei->err;
-#endif
 
 	if (ei->level == LY_LLERR)
 		severity = "error";
@@ -261,6 +252,7 @@ static void vty_out_yang_error(struct vty *vty, LYD_FORMAT format, const struct 
 		break;
 	case LYD_UNKNOWN:
 	case LYD_LYB:
+	case LYD_CBOR:
 	default:
 		vty_out(vty, "%% error");
 		if (severity)
@@ -275,7 +267,6 @@ static void vty_out_yang_error(struct vty *vty, LYD_FORMAT format, const struct 
 			vty_out(vty, " msg: %s", ei->msg);
 		break;
 	}
-#undef data_path
 }
 
 static uint vty_out_yang_errors(struct vty *vty, LYD_FORMAT format)
@@ -550,13 +541,13 @@ static int vty_mgmt_handle_get_tree_reply(struct mgmt_fe_client *client, uintptr
 		 */
 		result_type = vty->mgmt_req_pending_data;
 
-#ifdef LYD_PARSE_LYB_SKIP_CTX_CHECK
-		parse_options |= LYD_PARSE_LYB_SKIP_CTX_CHECK;
+#ifdef LYD_PARSE_LYB_SKIP_MODULE_CHECK
+		parse_options |= LYD_PARSE_LYB_SKIP_MODULE_CHECK;
 #endif
 		err = lyd_parse_data_mem(ly_native_ctx, result, LYD_LYB, parse_options, 0, &dnode);
 		if (!err)
 			err = lyd_print_clb(vty_mgmt_libyang_print, vty, dnode, result_type,
-					    LYD_PRINT_WITHSIBLINGS);
+					    LYD_PRINT_SIBLINGS);
 		lyd_free_all(dnode);
 
 		if (vty_out_yang_errors(vty, result_type) || err)

@@ -258,9 +258,9 @@ void mgmt_txn_handle_tree_data_reply(struct mgmt_be_client_adapter *adapter,
 	get_tree = as_get_tree(txn_req);
 
 	/* store the result */
-#ifdef LYD_PARSE_LYB_SKIP_CTX_CHECK
+#ifdef LYD_PARSE_LYB_SKIP_MODULE_CHECK
 	if (data_msg->result_type == LYD_LYB)
-		parse_options |= LYD_PARSE_LYB_SKIP_CTX_CHECK;
+		parse_options |= LYD_PARSE_LYB_SKIP_MODULE_CHECK;
 #endif
 	err = lyd_parse_data_mem(ly_native_ctx, (const char *)data_msg->result,
 				 data_msg->result_type, parse_options,
@@ -396,13 +396,8 @@ state:
 	msg->refer_id = txn_id;
 	msg->req_id = req_id;
 	msg->code = MGMT_MSG_CODE_GET_TREE;
-#if (LY_VERSION_MAJOR < 4) || (LY_VERSION_MAJOR >= 5)
 	/* Always operate with the binary format in the backend */
 	msg->result_type = LYD_LYB;
-#else
-	/* Libyang4 has severe restrictions on LYB so we can't use it anymore */
-	msg->result_type = result_type;
-#endif
 	strlcpy(msg->xpath, xpath, slen + 1);
 
 	assert(clients);
