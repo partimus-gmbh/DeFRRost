@@ -105,7 +105,6 @@ static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool
 
 bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
 {
-	int connected = 0;
 	struct bgp *bgp = peer->bgp;
 
 	/*
@@ -120,13 +119,9 @@ bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
 	if (ev == BGP_PEER_NHT_TAKEOVER && !peer->nht_entry)
 		ev = BGP_PEER_NHT_TAKEOVER_ATTACHED;
 
-	if (peer->sort == BGP_PEER_EBGP && peer->ttl == BGP_DEFAULT_TTL &&
-	    !CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK) &&
-	    !CHECK_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK))
-		connected = 1;
-
 	bgp_find_or_add_nexthop(bgp, bgp, family2afi(peer->connection->su.sa.sa_family),
-				SAFI_UNICAST, NULL, peer, connected, NULL, NULL);
+				SAFI_UNICAST, NULL, peer, bgp_peer_needs_connected(peer), NULL,
+				NULL);
 	return bgp_peer_nht_event(peer, ev).go;
 }
 
