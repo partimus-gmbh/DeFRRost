@@ -103,7 +103,7 @@ static void step_check(enum bgp_peer_nht_event ev, const struct bgp_peer_nht_fac
 	bool passed_over = ev == BGP_PEER_NHT_CHANGED && facts->request_queued;
 	enum who tell;
 	unsigned int row;
-	char where[80];
+	char where[96];
 	bool ask;
 
 	for (row = 0; row < array_size(rows); row++)
@@ -113,8 +113,9 @@ static void step_check(enum bgp_peer_nht_event ev, const struct bgp_peer_nht_fac
 			break;
 	assert(row < array_size(rows));
 	snprintfrr(where, sizeof(where),
-		   "event %d, known %d, told %d, seen %d, ask %d, request %d", ev, facts->known,
-		   facts->told, facts->zebra_seen, facts->ask_again, facts->request_queued);
+		   "event %d, known %d, told %d, seen %d, ask %d, request %d, was up %d", ev,
+		   facts->known, facts->told, facts->zebra_seen, facts->ask_again,
+		   facts->request_queued, facts->was_up);
 	tell = passed_over ? NOBODY : rows[row].tell;
 
 	check("what the neighbor was told",
@@ -129,6 +130,8 @@ static void step_check(enum bgp_peer_nht_event ev, const struct bgp_peer_nht_fac
 	      where);
 	ask = ev == BGP_PEER_NHT_START ? facts->known != UP : facts->ask_again && !attempt_ends;
 	check("the attempt may ask again", step.ask_again == ask, where);
+	check("whether it was up",
+	      step.was_up == (step.told == NONE ? facts->was_up : step.told == UP), where);
 }
 
 static bool every_step(void)
@@ -137,12 +140,13 @@ static bool every_step(void)
 
 	bad = false;
 	for (int ev = 0; ev < BGP_PEER_NHT_EVENT_MAX; ev++)
-		for (int i = 0; i < BGP_NHT_KNOWN_MAX * BGP_NHT_KNOWN_MAX * 8; i++) {
+		for (int i = 0; i < BGP_NHT_KNOWN_MAX * BGP_NHT_KNOWN_MAX * 16; i++) {
 			facts.zebra_seen = i & 1;
 			facts.ask_again = i & 2;
 			facts.request_queued = i & 4;
-			facts.known = i / 8 % BGP_NHT_KNOWN_MAX;
-			facts.told = i / 8 / BGP_NHT_KNOWN_MAX;
+			facts.was_up = i & 8;
+			facts.known = i / 16 % BGP_NHT_KNOWN_MAX;
+			facts.told = i / 16 / BGP_NHT_KNOWN_MAX;
 			step_check(ev, &facts);
 		}
 	return end("every event in every state of the neighbor");
@@ -160,7 +164,7 @@ static enum bgp_nht_reaction reaction_due(const struct bgp_nht_listener *l, bool
 	if (!up)
 		return l->status == Connect || l->ends_at_loss ? loss[l->status]
 							       : BGP_NHT_REACT_NOTHING;
-	if (l->status == Idle && l->may_start)
+	if (l->status == Idle && l->may_start && !l->was_up)
 		return BGP_NHT_REACT_START;
 	if (l->status == Active && !(l->has_socket || l->retry_queued || l->passive || l->bfd_held))
 		return BGP_NHT_REACT_RETRY;
@@ -173,7 +177,7 @@ static bool every_reaction(void)
 
 	bad = false;
 	for (int status = Idle; status < BGP_STATUS_MAX; status++)
-		for (unsigned int bits = 0; bits < 1 << 7; bits++) {
+		for (unsigned int bits = 0; bits < 1 << 8; bits++) {
 			struct bgp_nht_listener listener = {
 				.status = status,
 				.has_socket = bits & 1,
@@ -182,8 +186,9 @@ static bool every_reaction(void)
 				.bfd_held = bits & 8,
 				.may_start = bits & 16,
 				.ends_at_loss = bits & 32,
+				.was_up = bits & 64,
 			};
-			bool up = bits & 64;
+			bool up = bits & 128;
 
 			snprintfrr(where, sizeof(where), "status %d, inputs 0x%x", status, bits);
 			check("the reaction",
@@ -218,6 +223,8 @@ struct world {
 	struct bgp_peer_nht_facts facts;
 	/* since the entry or its question is the one it is: what the neighbor heard or read */
 	enum bgp_nht_known heard;
+	/* the last word it heard or read was UP, whatever came to an end since */
+	bool was_up;
 	/* an attempt runs that began without a good next hop, or whose entry changed */
 	bool attempt;
 	bool owed;
@@ -239,9 +246,11 @@ static void stepped(struct world *w, enum bgp_peer_nht_event ev, const char *whe
 	}
 	w->facts.told = step.told;
 	w->facts.ask_again = step.ask_again;
+	w->facts.was_up = step.was_up;
 	if (ev == BGP_PEER_NHT_LOST) {
 		w->heard = BGP_NHT_UNKNOWN;
 		check("a lost next hop tells nobody", !step.tell && !step.tell_incoming, where);
+		check("that it was up outlasts the answer", step.was_up == w->was_up, where);
 		return;
 	}
 	check("what is not known is told to nobody",
@@ -252,8 +261,11 @@ static void stepped(struct world *w, enum bgp_peer_nht_event ev, const char *whe
 	check("what was told is what is known",
 	      known == BGP_NHT_UNKNOWN || step.told == known || w->facts.request_queued, where);
 	/* the end of an attempt tells nothing */
-	if (known != BGP_NHT_UNKNOWN && ev != BGP_PEER_NHT_FAILED)
+	if (known != BGP_NHT_UNKNOWN && ev != BGP_PEER_NHT_FAILED) {
 		w->heard = known;
+		w->was_up = known == BGP_NHT_UP;
+	}
+	check("it was up after that word, and only after it", step.was_up == w->was_up, where);
 	if (ev == BGP_PEER_NHT_START) {
 		check("a start goes on by a good next hop only",
 		      step.go == (known == BGP_NHT_UP || !w->facts.zebra_seen), where);
@@ -272,6 +284,9 @@ static void moved(struct world *w, enum bgp_nht_known known, enum bgp_peer_nht_e
 {
 	w->facts.known = known;
 	stepped(w, BGP_PEER_NHT_LOST, where);
+	/* as the attach does: that was about the other entry */
+	w->facts.was_up = false;
+	w->was_up = false;
 	/* as the attach does for a connection in Connect */
 	if (w->attempt) {
 		w->facts.ask_again = true;

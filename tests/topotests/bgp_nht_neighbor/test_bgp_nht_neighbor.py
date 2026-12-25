@@ -550,7 +550,8 @@ def test_instance_check_on_while_up(r1, fast):
 @pytest.mark.parametrize("before, after", [(None, False), (False, None)])
 def test_connected_check_changes_on_a_session(r1, before, after):
     """The neighbor's connected-check set and unset on a session that is up,
-    over a connected route: the session starts again at once."""
+    over a connected route: the session starts again without its connect
+    timer."""
     leaves = {} if before is None else {"connected-check": before}
     with neighbor(r1, R2, leaves):
         expect(partial(session, r1, R2), count=SOON)
