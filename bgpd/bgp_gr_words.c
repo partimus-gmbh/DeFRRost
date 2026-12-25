@@ -718,7 +718,8 @@ static bool config_loaded(void)
 
 bool bgp_gr_load_over(void)
 {
-	return CHECK_FLAG(bm->flags, BM_FLAG_LOAD_OVER) && !mgmt_be_client_config_awaited(NULL);
+	return CHECK_FLAG(bm->flags, BM_FLAG_LOAD_OVER) && !bgp_config_inprocess() &&
+	       !mgmt_be_client_config_awaited(NULL);
 }
 
 void bgp_gr_vrf_look(struct vrf *vrf)
