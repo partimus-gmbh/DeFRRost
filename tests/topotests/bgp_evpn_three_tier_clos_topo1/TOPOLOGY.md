@@ -794,7 +794,7 @@ Generic EVPN helper functions for reuse across topotests:
 - **`evpn_verify_vni_remote_vteps`** - Verify expected remote VTEPs are learned for each L2VNI (validates IMET route info synced in zebra via EVPN control plane and bridge FDB HREP entries with MAC=00:00:00:00:00:00 and src_vni)
 - **`evpn_verify_vni_vtep_src_ip`** - Verify VTEP source IP in kernel/FRR/BGP for VNIs
 - **`evpn_verify_vni_state`** - Verify VNI operational state (L2/L3, remote VTEPs, VRF association)
-- **`evpn_verify_bgp_vni_state`** - Verify L2VNI state using `show bgp l2vpn evpn vni {vni} json` with flexible field validation (supports RD, advertiseGatewayMacip, inKernel checks)
+- **`evpn_verify_bgp_vni_state`** - Verify L2VNI state using `show bgp l2vpn evpn vni {vni} json` with flexible field validation (supports RD, originatorIp, inKernel checks)
 
 #### EVPN Route Verification
 - **`evpn_verify_route_advertisement`** - Verify EVPN route types (Type-2, Type-3, Type-5) in BGP
@@ -858,8 +858,6 @@ ToRs (tor-21, tor-22) advertise static blackhole routes via BGP to test EVPN Typ
 - `ipv6 route 2001:db8:73:22::/64 blackhole`
 
 These routes are redistributed via `redistribute static` under BGP VRF address families and advertised as EVPN Type-5 routes to the fabric.
-
-**Note:** `advertise-default-gw` is removed from `l2vpn evpn` address family VRF configuration to avoid conflicts with Type-5 route advertisement.
 
 ### Test Data Files
 

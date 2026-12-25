@@ -404,7 +404,6 @@ corresponding Linux interface configuration is correct, compatible, and active:
     address-family l2vpn evpn
      neighbor 192.168.122.12 activate
      advertise-all-vni
-     advertise-svi-ip
     exit-address-family
    exit
    !
@@ -473,9 +472,9 @@ In this example, we plan to exchange EVPN routes with 192.168.122.12, so we
 will activate the l2vpn evpn address-family for this peer in order to allow
 EVPN NLRI to be advertised and received.
 
-The ``advertise-svi-ip`` command also belongs in the BGP instance where EVPN is
-enabled. This command tells FRR to originate "self" Type-2 routes for all the
-MAC/IP pairs associated with the local SVI interfaces.
+FRR originates "self" Type-2 routes for the IRB and gateway addresses of the
+bridge domains configured in frr-services, not for addresses it finds on an
+SVI, see :ref:`evpn-irb-sets`.
 
 .. code-block:: frr
 
@@ -489,7 +488,6 @@ MAC/IP pairs associated with the local SVI interfaces.
     address-family l2vpn evpn
      neighbor 192.168.122.12 activate
      advertise-all-vni
-     advertise-svi-ip
     exit-address-family
    exit
 
@@ -543,6 +541,297 @@ prefixes will then be exported into EVPN as Type-5 routes as a result of the
      advertise ipv6 unicast
     exit-address-family
    exit
+
+.. _evpn-irb-sets:
+
+IRB addresses and anycast gateways
+----------------------------------
+
+The IRB of a bridge domain (``/frr-services:services/l3vpn/vpls/irb``)
+routes the bridge domain in the tenant VRF. It carries two kinds of
+address sets:
+
+- ``unique``: this node's own MAC and addresses on the bridge domain. Use
+  it when the node itself must be reachable or must resolve hosts from an
+  address of its own, e.g. for monitoring, BGP sessions to hosts, or
+  centralized routing where hosts point at one node.
+- ``anycast <name>``: a first-hop gateway with the same MAC and addresses
+  on every node (RFC 9135 section 4.1, option 1). Hosts use it as their
+  default gateway, and it stays the same when a host moves to another
+  node or a bond member fails.
+
+A bridge domain needs no unique addresses to route: an anycast set alone
+is enough (mode 1 below), and saves one address per node.
+
+zebra creates no devices and installs no addresses. The kernel layout is
+built by the operator or an automation tool, and the configuration says
+which device carries which set. A set is advertised only while the device
+that carries it has the addresses, is up and is not protodown.
+
+Device layout
+^^^^^^^^^^^^^
+
+Each set has one MAC. ``dataplane linux`` says which Linux device carries
+which set: the SVI carries one set, every other set is a macvlan device
+with the set's MAC stacked on the SVI. zebra finds a macvlan by its MAC.
+
+``dataplane linux unique-on-interface macvlan`` (the default)
+   An anycast set is on the SVI. With several anycast sets,
+   ``anycast-on-svi`` names the one on the SVI. If the unique set has
+   addresses, it is a macvlan and needs an explicit ``unique mac``. This
+   node's ARP requests and neighbor solicitations leave with the shared
+   MAC, so it needs ``unsolicited-neighbor-learning enable``.
+
+``dataplane linux unique-on-interface svi``
+   The SVI carries the unique set, each anycast set is a macvlan. This
+   node resolves hosts from its unique address and MAC, so every anycast
+   family needs a unique address of the same family.
+
+Without anycast sets the unique set is on the SVI. Without unique
+addresses an anycast set is. This gives three layouts:
+
+Mode 1: anycast only
+   The SVI has the shared MAC and the gateway addresses, no macvlan. The
+   fewest devices and addresses. Needs unsolicited neighbor learning.
+
+Mode 2: unique on the SVI, anycast on a macvlan
+   The SVI has the node's unique MAC and address, a macvlan has the
+   gateway. Use it when the node needs its own address anyway, or when
+   ARP/ND replies must reach the node that asked (no unsolicited
+   learning, see below).
+
+Mode 4: anycast on the SVI, unique on a macvlan
+   Like mode 1, plus a unique address on a macvlan, e.g. to reach one
+   node for debugging while the gateway stays on the SVI.
+
+The mode 2 kernel layout:
+
+.. code-block:: shell
+
+   ip addr add 10.0.100.11/24 dev vlan100
+   ip link add link vlan100 name gw100 type macvlan mode private
+   ip link set gw100 address 00:00:5e:00:01:01 addrgenmode none master t10
+   ip addr add 10.0.100.1/32 dev gw100
+   ip link set gw100 up
+   # answer ARP for an address only on the device that carries it
+   sysctl -w net.ipv4.conf.vlan100.arp_ignore=1 net.ipv4.conf.gw100.arp_ignore=1
+   # deliver frames to both MACs locally on the bridge
+   bridge fdb add 00:00:5e:00:01:01 dev bridge self local vlan 100
+   bridge fdb add <vlan100 MAC> dev bridge self local vlan 100
+   # keep a request for a local address from leaving the node
+   bridge link set dev vxlan0 neigh_suppress on
+
+Without ``arp_ignore`` the SVI also answers ARP for the shared address,
+with the unique MAC. A Linux bridge only delivers its own address
+locally, so the other MACs need local FDB entries. Mode 1 only needs the
+shared MAC and the addresses on the SVI.
+
+Learning hosts behind other nodes
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With the shared MAC on the SVI (modes 1 and 4), this node's ARP request
+or neighbor solicitation leaves with a MAC every node owns. The host's
+reply goes to the shared MAC, and the bridge delivers it to the nearest
+node, which did not ask. That node must learn the host from the
+unsolicited reply and advertise it, so the node that asked learns it
+from the EVPN route. ``unsolicited-neighbor-learning enable`` makes zebra
+set ``arp_accept`` and ``accept_untracked_na`` to 2 on the SVI (learn only
+for addresses in a subnet of the SVI), ``disable`` sets them to 0, unset
+leaves them as they are. An anycast set on the SVI is refused without
+``enable``.
+
+The cost: any host on the bridge domain can create a neighbor entry with
+an unsolicited reply. With EVPN multihoming the same applies when a bond
+hashes the reply to the other node of the segment. The alternative is
+mode 2 with learning disabled: the reply goes to the asking node's unique
+MAC, and the other node forwards it over VXLAN, at the price of one
+unique address per node.
+
+What is advertised
+^^^^^^^^^^^^^^^^^^
+
+Each address of a set becomes one Type-2 MAC/IP route with the static
+flag (MAC Mobility sticky, sequence 0) and without the Default Gateway
+extended community. An address only in the kernel is never advertised,
+and a configured address the device lacks is reported as missing. Not
+advertised: tentative or DAD-failed IPv6 addresses.
+
+``ipv6 link-local`` of a set
+   ``auto`` (the default) advertises the link-locals the device carrying
+   the set has, e.g. the kernel's EUI-64 one built from the set's MAC,
+   while the set has an IPv6 address. The EUI-64 link-local of an anycast
+   set is the same on every node. ``none`` advertises no link-local. An
+   address advertises only that link-local and reports it when missing.
+   A link-local route is an L2-only route: it carries no L3VNI label and
+   no Router MAC and is not imported into the VRF.
+
+``advertise routes``
+   ``mac-ip`` (the default) sends one MAC/IP route per address. ``mac``
+   sends one MAC-only route per MAC instead, e.g. when the peers resolve
+   the addresses themselves. ``none`` sends nothing for the set.
+
+``evpn mac-ip advertise disable`` on a domain of the bridge domain
+   Stops every MAC/IP route of the bridge domain in that domain, learned
+   hosts included, as SR OS does with ``mac-ip advertise false``. Remote
+   traffic to the gateway then arrives as unknown unicast.
+
+``advertise-router-flag enable``
+   Sets the router flag of the ARP/ND extended community (RFC 9047) on the
+   IPv6 routes of the IRB. A node that answers neighbor solicitations from
+   its EVPN neighbor table (``neigh_suppress``) without owning the
+   address, e.g. a leaf without an IRB in this bridge domain, then answers
+   with the router flag set. Without it a host that uses the address as
+   its router receives a neighbor advertisement without the router flag
+   and removes it from its default router list (RFC 4861 section 7.2.5).
+   Enable it when IPv6 hosts use the IRB as their router and some node of
+   the bridge domain suppresses ND without an anycast set of its own.
+   Unset means disable.
+
+IPv6 hosts and router advertisements
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+IPv6 hosts learn their default router only from router advertisements.
+frr-services does not send them yet. Configure zebra's router
+advertisements on the device that carries the IPv6 anycast set, on every
+node: the macvlan in mode 2, the SVI in modes 1 and 4. The RAs then come
+from the shared link-local and the shared MAC everywhere, so a host has
+one default router whichever node it is attached to, and keeps it when it
+moves or a node stops sending:
+
+.. code-block:: frr
+
+   interface gw100v6 vrf t10
+    no ipv6 nd suppress-ra
+    ipv6 nd prefix 2001:db8:100::/64
+
+Never send RAs from the device carrying the unique set (the SVI in mode
+2): every node would become a separate default router, and a host would
+keep using a node's unique MAC after moving away from it. The device
+needs a link-local to send RAs: configure one, or keep the kernel's
+(``link-local auto``, no ``addrgenmode none`` on that macvlan). With
+``redundancy-mode external-vrrp``, only the active node should send RAs.
+
+Shared MACs
+^^^^^^^^^^^
+
+``mac auto`` (the default) uses ``00:00:5e:00:01:<auto-mac-id>`` for IPv4
+and ``00:00:5e:00:02:<auto-mac-id>`` for IPv6, the MAC scheme of VRRP
+(RFC 9135 section 4.1). ``auto-mac-id`` defaults to 1. It is not a VRRP
+group: give two anycast sets of one bridge domain different ids. A
+dual-stack set with ``mac auto`` has two MACs, so it needs two macvlans,
+one per family, and cannot be on the SVI (refused). Set ``mac`` to use
+one MAC for both families.
+
+Refused combinations: two sets with the same MAC, an anycast MAC equal to
+the unique MAC, a dual-stack anycast set with ``mac auto`` on the SVI, an
+anycast set without addresses, and the layout rules above.
+
+Redundancy
+^^^^^^^^^^
+
+``redundancy-mode all-active`` (the default)
+   Every node serves and advertises the set.
+
+``redundancy-mode external-vrrp``
+   VRRP outside FRR (e.g. keepalived) makes one node active and moves the
+   addresses to its device. A node advertises the addresses while its
+   device has them. A standby node without them reads ``standby`` and
+   raises no warning. VRRP run by FRR itself follows later.
+
+State and warnings
+^^^^^^^^^^^^^^^^^^
+
+``advertise-state`` of each set reports what it advertises, and
+``advertise-detail`` names the device or address that disagrees with the
+configuration:
+
+- ``advertised``: all addresses are advertised.
+- ``disabled``: nothing to advertise (``advertise routes none``,
+  ``mac-ip advertise disable``, or a set without addresses and MAC).
+- ``not-bound``: the bridge domain is not bound to an SVI.
+- ``domain-down``: the domain's transport is shut down.
+- ``device-down``: the device carrying the set is down or protodown.
+- ``standby``: ``external-vrrp``, this node's device lacks the addresses.
+- ``no-device``: no device carries the set's MAC.
+- ``no-mac``: ``unique mac auto``, but the SVI carries an anycast set.
+- ``address-missing``: a configured address is not on the device.
+
+``no-device``, ``no-mac`` and ``address-missing`` are also logged
+(``EC_ZEBRA_SVC_IRB_MISMATCH``) once they last a minute, and again when
+they end.
+
+Interoperability
+^^^^^^^^^^^^^^^^
+
+Behavior and settings chosen for interoperability, with the reason. The
+SR OS findings come from SR SIM 25.10.R3 and 26.3.R1.
+
+Static flag, no Default Gateway community
+   SR OS sends its interface and VRRP routes with MAC Mobility static
+   (sequence 0) and without the Default Gateway community, also without
+   VRRP. A receiver installs a static MAC as protected and never moves it
+   to a host. The Default Gateway community would ask receivers for RFC
+   7432 section 10.1 aliasing, which SR OS ignores and which the anycast
+   layouts do not need.
+
+Keeping the local static route
+   Every node sends the same static anycast route. bgpd keeps its own
+   route installed against a peer's identical static route instead of
+   evicting it, as SR OS keeps its local interface MAC when a peer
+   advertises the same static MAC.
+
+``ipv6 link-local auto``
+   SR OS always advertises its interface link-local, the EUI-64 one when
+   none is configured, so the default gives peers that suppress ND the
+   same route set.
+
+``advertise-router-flag``
+   Proxy ND on a peer (FRR ``neigh_suppress``, SR OS proxy-ND) sets the
+   router flag in its answer only if the route carries it, and hosts drop
+   a router whose answer lacks it (RFC 4861 section 7.2.5). It is off by
+   default because SR OS sends no router flag on its interface routes.
+
+``auto-mac-id``
+   The auto MAC is the VRRP virtual MAC. With ``auto-mac-id`` equal to the
+   VRID, a node using passive VRRP for the same gateway, e.g. SR OS, has
+   the same MAC. This mix is not tested yet.
+
+``advertise routes mac``
+   For layouts that reuse one IP on every node with per-node MACs, as
+   Cumulus deployments do (FRR commit 243b74eda6): MAC/IP routes would
+   claim one IP from several MACs, while a MAC-only route still lets a
+   multihoming peer forward an ARP reply to the right node.
+
+``evpn mac-ip advertise disable``
+   The same scope as SR OS ``bgp-evpn routes mac-ip advertise false``:
+   every RT-2 of the bridge domain, learned hosts included.
+
+Not interoperable: an SR OS IRB as one of the nodes of an anycast-only
+gateway (mode 1). It would need the shared MAC as its interface MAC, and
+SR OS drops flooded ARP requests and routed frames whose source MAC is its
+own protected interface MAC, so it cannot reach hosts behind other nodes.
+With SR OS IRBs in the bridge domain use mode 2, with the SR OS side as
+passive VRRP on a unique interface address.
+
+Example
+^^^^^^^
+
+Mode 2, dual-stack, with the kernel layout above plus ``gw100v6``
+(``00:00:5e:00:02:01``, ``fe80::1`` and ``2001:db8:100::1/128``):
+
+.. code-block:: frr
+
+   mgmt edit merge /frr-services:services lock commit {"frr-services:services":{
+     "domain":[{"name":"dc","transport":["vxlan"]}],
+     "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
+       "domain":[{"name":"dc","evpn":{"vni":100}}],
+       "irb":{"dataplane":{"linux":{"unique-on-interface":"svi"}},
+              "advertise-router-flag":"enable",
+              "unique":{"ipv4":{"address":["10.0.100.11/24"]},
+                        "ipv6":{"address":["2001:db8:100::11/64"]}},
+              "anycast":[{"name":"gw","ipv4":["10.0.100.1"],
+                          "ipv6":{"link-local":"fe80::1",
+                                  "address":["2001:db8:100::1"]}}]}}]}]}}
 
 .. _evpn-linux-interface-configuration:
 

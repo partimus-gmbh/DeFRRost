@@ -23,6 +23,7 @@ import os
 import re
 
 import pytest
+from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen
 from munet.base import Timeout
 from munet.testing.util import readline, retry
@@ -73,11 +74,8 @@ def be(tgen):
 
 
 def _edit(r1, op, xpath, data=None):
-    "Apply a mgmt edit and commit it, return the vtysh output."
-    cmd = f"mgmt edit {op} {xpath} lock commit"
-    if data is not None:
-        cmd += " " + json.dumps(data, separators=(",", ":"))
-    return r1.net.cmd_raises(f"vtysh -c 'conf term' -c '{cmd}'")
+    "Apply a mgmt edit and commit it: it must succeed. Returns the vtysh output."
+    return edit_ok(r1, op, xpath, data)
 
 
 def _read_apply(p, timeout=30):
@@ -263,7 +261,7 @@ def test_load_config_merge_keeps_explicit(tgen, be):
     with open(path, "w") as f:
         json.dump({MODULE: {"test-family": ["ipv4"]}}, f)
     _barrier(r1, be["p"])
-    out = r1.vtysh_cmd(f"conf t\nmgmt load-config {path} merge\n")
+    out = config(r1, f"configure terminal\nmgmt load-config {path} merge\n")
     assert "error" not in out.lower() and "fail" not in out.lower(), out
     # Commit the loaded candidate. mgmt edit takes the datastore locks.
     out = _edit(r1, "merge", ROOT, {MODULE: {"test-value": "after-load"}})
@@ -286,7 +284,7 @@ def test_set_config_leaflist_value(tgen, be, xpath):
     _read_apply(be["p"])
 
     _barrier(r1, be["p"])
-    out = r1.vtysh_cmd(f"conf t\nmgmt set-config {xpath} ipv4\n")
+    out = config(r1, f"configure terminal\nmgmt set-config {xpath} ipv4\n")
     assert "error" not in out.lower() and "fail" not in out.lower(), out
     # Commit the edited candidate. mgmt edit takes the datastore locks.
     out = _edit(r1, "merge", ROOT, {MODULE: {"test-value": "after-set"}})

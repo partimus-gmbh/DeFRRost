@@ -81,6 +81,10 @@ Version History
   and ZEBRA_CAPABILITIES no longer starts with the VRF backend byte, since
   VRFs are always VRF devices.
 
+  ZEBRA_ADVERTISE_DEFAULT_GW and ZEBRA_ADVERTISE_SVI_MACIP are removed, which
+  renumbers the commands after them. zebra derives gateway advertisement from
+  the frr-services configuration.
+
 
 Zebra Protocol Definition
 =========================
