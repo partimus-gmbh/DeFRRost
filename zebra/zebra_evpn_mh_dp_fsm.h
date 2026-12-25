@@ -753,11 +753,25 @@ struct zevpn_dp_reason {
 	int64_t held_until;
 };
 
+/*
+ * How the segment's frames get to a VXLAN device in a way that its filters do
+ * not cover. This stands on the facts alone, whatever the looks showed.
+ */
+struct zevpn_dp_uncovered {
+	/* START: in none, or the port is closed. Else with the device and the bridge it is in */
+	enum zevpn_dp_reason_kind kind;
+	ifindex_t device;
+	ifindex_t bridge;
+	/* START: a device is not known yet, so nobody can say that there is none */
+	bool not_known;
+};
+
 struct zevpn_dp_verdict {
 	enum zevpn_dp_state state;
 	/* the first gives the state. One of each kind, for the first device that has it */
 	unsigned int reason_count;
 	struct zevpn_dp_reason reasons[ZEVPN_DP_REASON_MAX];
+	struct zevpn_dp_uncovered uncovered;
 	/* the pass it stands on */
 	int64_t seen_from;
 	int64_t seen_to;

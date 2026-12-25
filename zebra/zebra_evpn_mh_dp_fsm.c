@@ -760,6 +760,24 @@ struct dp_dev {
 	bool cleared;
 };
 
+/* What the filters of a segment do not cover, the first device of each kind. */
+struct dp_uncovered {
+	ifindex_t per_vni;
+	ifindex_t on_top;
+	/* the bridge of on_top. Without that one: a bridge a device on the port is in */
+	ifindex_t top_bridge;
+	/* a device that could be one of them, nobody knows yet */
+	ifindex_t unknown;
+	/* a VXLAN device in a bridge nobody knows, which could be the segment's */
+	ifindex_t unplaced;
+};
+
+static bool nobody_knows(const struct dp_uncovered *un)
+{
+	return un->unknown != IFINDEX_INTERNAL || un->unplaced != IFINDEX_INTERNAL;
+}
+
+
 struct dp_want {
 	ifindex_t ifindex;
 	struct zebra_tc_own own;
@@ -801,6 +819,75 @@ static struct dp_dev *ctx_bridge(const struct dp_ctx *ctx, const struct zevpn_dp
 	ifindex_t bridge = dev_bridge(dev);
 
 	return bridge == IFINDEX_INTERNAL ? NULL : ctx_dev(ctx, bridge);
+}
+
+static bool dp_dev_unknown(const struct dp_dev *dev)
+{
+	return !dev || dev->port_unknown || !dev->dev->bridge_known ||
+	       dev->dev->kind == ZEVPN_DP_KIND_VXLAN_UNKNOWN;
+}
+
+/* The kernel lets no more devices stand on one another (MAX_NEST_DEV) */
+#define DP_ON_TOP_MAX 8
+
+/* The device takes frames that come to the port, by way of other devices or not. */
+static bool dev_on_top(const struct zevpn_dp_facts *facts, const struct zevpn_dp_dev *dev,
+		       ifindex_t port)
+{
+	for (unsigned int i = 0; i < DP_ON_TOP_MAX && dev && dev->lower != IFINDEX_INTERNAL; i++) {
+		if (dev->lower == port)
+			return true;
+		dev = facts_dev(facts, dev->lower);
+	}
+	return false;
+}
+
+static void first_is(ifindex_t *first, ifindex_t ifindex)
+{
+	if (*first == IFINDEX_INTERNAL)
+		*first = ifindex;
+}
+
+/* The one place that says whether the filters can cover a segment as it is built. */
+static struct dp_uncovered es_uncovered(const struct dp_ctx *ctx, const struct zevpn_dp_es *es)
+{
+	const struct zevpn_dp_facts *facts = ctx->view->facts;
+	const ifindex_t bridge = es_bridge(facts, es);
+	const struct dp_dev *port = es->port_known ? ctx_dev(ctx, es->port) : NULL;
+	struct dp_uncovered un = {};
+
+	if (dp_dev_unknown(port))
+		un.unknown = es->port;
+	for (unsigned int i = 0; port && i < facts->dev_count; i++) {
+		const struct zevpn_dp_dev *dev = &facts->devs[i];
+		const struct dp_dev *in;
+
+		if (dev_vxlan(dev)) {
+			if (!dev->bridge_known)
+				first_is(&un.unplaced, dev->ifindex);
+			else if (bridge == IFINDEX_INTERNAL || dev->bridge != bridge)
+				continue;
+			else if (dev->kind == ZEVPN_DP_KIND_VXLAN_PER_VNI)
+				first_is(&un.per_vni, dev->ifindex);
+			else if (dev->kind == ZEVPN_DP_KIND_VXLAN_UNKNOWN)
+				first_is(&un.unknown, dev->ifindex);
+			continue;
+		}
+		if (!dev_on_top(facts, dev, es->port))
+			continue;
+		if (!dev->bridge_known)
+			first_is(&un.unknown, dev->ifindex);
+		in = ctx_bridge(ctx, dev);
+		if (!in || un.on_top != IFINDEX_INTERNAL)
+			continue;
+		if (in->vxlan)
+			un.on_top = dev->ifindex;
+		if (in->vxlan || un.top_bridge == IFINDEX_INTERNAL)
+			un.top_bridge = in->dev->ifindex;
+	}
+	if (bridge == IFINDEX_INTERNAL && un.top_bridge == IFINDEX_INTERNAL)
+		un.unplaced = IFINDEX_INTERNAL;
+	return un;
 }
 
 static int key_cmp(const struct zebra_tc_key *a, const struct zebra_tc_key *b)
@@ -1088,12 +1175,6 @@ static bool row_of_kind(enum zebra_tc_row row, const struct zevpn_dp_dev *dev)
 	if (row_marks(row))
 		return dev_vxlan(dev);
 	return dev->kind == (row == ZEBRA_TC_ROW_CLEAR ? ZEVPN_DP_KIND_BRIDGE : ZEVPN_DP_KIND_BOND);
-}
-
-static bool dp_dev_unknown(const struct dp_dev *dev)
-{
-	return !dev || dev->port_unknown || !dev->dev->bridge_known ||
-	       dev->dev->kind == ZEVPN_DP_KIND_VXLAN_UNKNOWN;
 }
 
 /* This pass showed that a mark of the device is not taken out in its bridge. */
@@ -2418,6 +2499,7 @@ struct judge {
 	/* the port with its record, NULL: not known. Its bridge, NULL: none, or not known */
 	const struct dp_dev *port;
 	const struct dp_dev *bridge;
+	struct dp_uncovered un;
 	/* darrs: the segment's devices, and the filters it needs itself */
 	ifindex_t *devs;
 	struct dp_want *wants;
@@ -2491,6 +2573,7 @@ static void judge_init(struct judge *j)
 	ctx_init(&j->ctx, j->view);
 	j->port = j->es->port_known ? ctx_dev(&j->ctx, j->es->port) : NULL;
 	j->bridge = j->port ? ctx_bridge(&j->ctx, j->port->dev) : NULL;
+	j->un = es_uncovered(&j->ctx, j->es);
 	judge_devs(j);
 	port = ctx_port(&j->ctx, j->es->port);
 	if (!port || (!j->es->closed && !es_active(&j->ctx, j->es)))
@@ -2721,17 +2804,23 @@ static void judge_known(struct judge *j)
 		    (look_good(look) && look->place == ZEBRA_TC_PLACE_NO_DEVICE))
 			judge_say(j, ZEVPN_DP_REASON_NOT_KNOWN, j->devs[i]);
 	}
+	if (j->un.unknown != IFINDEX_INTERNAL)
+		judge_say(j, ZEVPN_DP_REASON_NOT_KNOWN, j->un.unknown);
 }
 
 /* true: the segment needs no filter */
 static bool judge_none(struct judge *j)
 {
 	unsigned int before = j->verdict->reason_count;
+	ifindex_t bridge = j->bridge ? j->bridge->dev->ifindex : j->un.top_bridge;
 
-	if (!dp_dev_unknown(j->port) && !j->bridge)
+	/* frames that go through a device on the port need a filter as others do */
+	if (j->un.on_top != IFINDEX_INTERNAL)
+		bridge = IFINDEX_INTERNAL;
+	else if (!dp_dev_unknown(j->port) && bridge == IFINDEX_INTERNAL)
 		judge_say(j, ZEVPN_DP_REASON_NOT_BRIDGED, j->es->port);
-	if (j->bridge && !j->bridge->vxlan)
-		judge_say(j, ZEVPN_DP_REASON_NO_VXLAN, j->bridge->dev->ifindex);
+	if (bridge != IFINDEX_INTERNAL && (!j->bridge || !j->bridge->vxlan))
+		judge_say(j, ZEVPN_DP_REASON_NO_VXLAN, bridge);
 	if (j->es->role.reason == ZEVPN_ROLE_BYPASS)
 		judge_say(j, ZEVPN_DP_REASON_BYPASS, j->es->port);
 	return j->verdict->reason_count > before;
@@ -2739,16 +2828,19 @@ static bool judge_none(struct judge *j)
 
 static void judge_unsupported(struct judge *j)
 {
-	const struct zevpn_dp_facts *facts = j->view->facts;
 	const struct zevpn_dp_es *es = j->es;
+	struct zevpn_dp_reason *on_top;
 	unsigned int i;
 
 	if (j->port && j->port->dev->kind != ZEVPN_DP_KIND_BOND)
 		judge_say(j, ZEVPN_DP_REASON_NO_BOND, es->port);
-	for (i = 0; j->bridge && i < facts->dev_count; i++)
-		if (facts->devs[i].kind == ZEVPN_DP_KIND_VXLAN_PER_VNI &&
-		    dev_bridge(&facts->devs[i]) == j->bridge->dev->ifindex)
-			judge_say(j, ZEVPN_DP_REASON_PER_VNI, facts->devs[i].ifindex);
+	if (j->un.per_vni != IFINDEX_INTERNAL)
+		judge_say(j, ZEVPN_DP_REASON_PER_VNI, j->un.per_vni);
+	if (j->un.on_top != IFINDEX_INTERNAL) {
+		on_top = judge_say(j, ZEVPN_DP_REASON_ON_TOP, j->un.on_top);
+		if (on_top)
+			on_top->why_device = j->un.top_bridge;
+	}
 	if (zevpn_role_too_many_peers(&es->role))
 		judge_say(j, ZEVPN_DP_REASON_TOO_MANY_PEERS, es->port)->count = es->role.peer_count;
 	for (i = 0; i < es_peers(es); i++)
@@ -2984,6 +3076,23 @@ static void judge_closed(struct judge *j)
 		judge_say(j, ZEVPN_DP_REASON_NOT_KNOWN, j->es->port);
 }
 
+static struct zevpn_dp_uncovered judge_uncovered(const struct judge *j)
+{
+	/* a closed port tells no broadcast apart, so it needs no mark on any device */
+	if (j->es->closed)
+		return (struct zevpn_dp_uncovered){ .kind = ZEVPN_DP_REASON_START };
+	if (j->un.per_vni != IFINDEX_INTERNAL)
+		return (struct zevpn_dp_uncovered){ .kind = ZEVPN_DP_REASON_PER_VNI,
+						    .device = j->un.per_vni,
+						    .bridge = j->bridge->dev->ifindex };
+	if (j->un.on_top != IFINDEX_INTERNAL)
+		return (struct zevpn_dp_uncovered){ .kind = ZEVPN_DP_REASON_ON_TOP,
+						    .device = j->un.on_top,
+						    .bridge = j->un.top_bridge };
+	return (struct zevpn_dp_uncovered){ .kind = ZEVPN_DP_REASON_START,
+					    .not_known = nobody_knows(&j->un) };
+}
+
 void zevpn_dp_verdict(struct zevpn_dp_verdict *verdict, const struct zevpn_dp_view *view,
 		      const struct zevpn_dp_es *es, int64_t now)
 {
@@ -2994,6 +3103,7 @@ void zevpn_dp_verdict(struct zevpn_dp_verdict *verdict, const struct zevpn_dp_vi
 	verdict->seen_from = view->pass->began;
 	verdict->seen_to = view->pass->ended;
 	judge_init(&j);
+	verdict->uncovered = judge_uncovered(&j);
 
 	/* in the order of enum zevpn_dp_reason_kind */
 	start = judge_looks_old(&j);
