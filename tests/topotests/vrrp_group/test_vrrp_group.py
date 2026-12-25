@@ -141,7 +141,8 @@ def test_equal_priorities_elect_one_master(pair, fam):
 @pytest.mark.parametrize("fam", ["v4", "v6"])
 def test_equal_priorities_after_a_split_segment(pair, fam):
     """Neither router hears the other for a while and both are master. When
-    they hear each other again one gives the role up."""
+    they hear each other again one gives the role up.
+    v6 can fail: both vrrpds send from one link-local address, so nothing decides."""
     tgen, r1, r2 = pair
     start_group(tgen, fam, 100, 100)
     for node in (r1, r2):
