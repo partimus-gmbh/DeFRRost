@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Where an instance of EVPN stands now, see zebra_evpn_look.h.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/darr.h"
+#include "lib/if.h"
+#include "lib/vrf.h"
+
+#include "zebra/interface.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_device.h"
+#include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_look.h"
+#include "zebra/zebra_l2.h"
+#include "zebra/zebra_ns.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_vxlan_if.h"
+#include "zebra/zebra_vxlan_private.h"
+
+/* What can be the SVI of an instance, and the MAC-VLANs on that: its facts point to it (darr) */
+struct svis {
+	const struct interface *bridge;
+	struct zevpn_place_vlan *vlan_ifs;
+	struct zevpn_place_macvlan *macvlan_ifs;
+};
+
+static struct zevpn_if_id if_id(const struct interface *ifp)
+{
+	if (!ifp || ifp->ifindex <= 0)
+		return (struct zevpn_if_id){};
+	return (struct zevpn_if_id){
+		.ifindex = ifp->ifindex,
+		.incarnation = zevpn_dev_live_incarnation(ifp->ifindex),
+	};
+}
+
+/* The VRF of the bridge or a VLAN device, whose number can lead to another one */
+static bool vrf_found(const struct interface *ifp)
+{
+	return vrf_lookup_by_id(ifp->vrf->vrf_id) == ifp->vrf;
+}
+
+static struct zevpn_place_vlan vlan_if_of(struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	return (struct zevpn_place_vlan){
+		.id = if_id(ifp),
+		.vlan = zif->l2info.vl.vid,
+		.up = if_is_operative(ifp),
+		.vrf = ifp->vrf,
+		.vrf_found = vrf_found(ifp),
+	};
+}
+
+static struct zevpn_place_macvlan macvlan_if_of(struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+
+	return (struct zevpn_place_macvlan){
+		.ifindex = ifp->ifindex,
+		.lower = zif->link->ifindex,
+		.up = if_is_operative(ifp),
+		.vrf = ifp->vrf,
+	};
+}
+
+static int macvlan_take(struct interface *ifp, void *arg)
+{
+	struct svis *svis = arg;
+
+	if (IS_ZEBRA_IF_MACVLAN(ifp) && ((const struct zebra_if *)ifp->info)->link)
+		*darr_append(svis->macvlan_ifs) = macvlan_if_of(ifp);
+	return ZNS_WALK_CONTINUE;
+}
+
+static int vlan_take(struct interface *ifp, void *arg)
+{
+	struct svis *svis = arg;
+
+	if (!IS_ZEBRA_IF_VLAN(ifp) || ((const struct zebra_if *)ifp->info)->link != svis->bridge)
+		return ZNS_WALK_CONTINUE;
+	*darr_append(svis->vlan_ifs) = vlan_if_of(ifp);
+	zebra_l2_uppers_walk(ifp->ifindex, 0, macvlan_take, svis);
+	return ZNS_WALK_CONTINUE;
+}
+
+/* zevpn_place_facts.tenant */
+static const struct vrf *tenant_of(const struct zevpn_binding *b)
+{
+	const struct zevpn_inst_entry *e;
+
+	if (b->kind == ZEVPN_INST_L3)
+		/* the bound VRF is the one its id leads to */
+		return b->inst.l3->vrf_id == VRF_UNKNOWN ? NULL
+							 : vrf_lookup_by_id(b->inst.l3->vrf_id);
+	e = zevpn_l2_entry_applied(b->inst.l2->vni);
+	return e && e->linux_vrf[0] ? vrf_lookup_by_name(e->linux_vrf) : NULL;
+}
+
+/*
+ * What zebra has of the instance's VNI now, and of the interfaces it can stand
+ * on, for zevpn_place_decide(). It holds as long as svis. This is the one place
+ * that accepts a device for an instance: a reason why it is not fit is a fact
+ * here and a word there.
+ */
+static struct zevpn_place_facts facts_now(const struct zevpn_binding *b, struct svis *svis)
+{
+	const vni_t vni = b->kind == ZEVPN_INST_L2 ? b->inst.l2->vni : b->inst.l3->vni;
+	struct zevpn_place_facts f = {
+		.kind = b->kind,
+		.evpn = is_evpn_enabled(),
+		.transport = zevpn_domain_transport(),
+		.tenant = tenant_of(b),
+		.default_vrf = vrf_lookup_by_id(VRF_DEFAULT),
+	};
+	struct zebra_vni_carriers carriers;
+	const struct zebra_vxlan_vni *vnip;
+	struct interface *vxlan, *bridge;
+	const struct zebra_if *zif;
+
+	if (b->kind == ZEVPN_INST_L3 && !f.tenant)
+		return f;
+	zebra_vxlan_vni_carriers(vni, NULL, &carriers);
+	f.carriers = carriers.count;
+	if (carriers.count != 1)
+		return f;
+
+	vxlan = carriers.ifp[0];
+	vnip = carriers.vnip[0];
+	zif = vxlan->info;
+	f.vxlan.id = if_id(vxlan);
+	f.vxlan.up = if_is_operative(vxlan);
+	f.vxlan.link_other_ns = zevpn_dev_link_is_away(vxlan);
+	f.vxlan.single = IS_ZEBRA_VXLAN_IF_SVD(zif);
+	f.vxlan.vlan = vnip->access_vlan;
+	f.vxlan.blocked = vnip->vlan_blocked;
+	bridge = zebra_vxlan_if_bridge(zif);
+	if (!bridge)
+		return f;
+
+	f.bridge.id = if_id(bridge);
+	f.bridge.filters = IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)bridge->info);
+	f.bridge.up = if_is_operative(bridge);
+	f.bridge.vrf = bridge->vrf;
+	f.bridge.vrf_found = vrf_found(bridge);
+	svis->bridge = bridge;
+	zebra_l2_uppers_walk(bridge->ifindex, f.vxlan.vlan, vlan_take, svis);
+	zebra_l2_uppers_walk(bridge->ifindex, 0, macvlan_take, svis);
+	f.vlan_ifs = svis->vlan_ifs;
+	f.n_vlan_ifs = darr_len(svis->vlan_ifs);
+	f.macvlan_ifs = svis->macvlan_ifs;
+	f.n_macvlan_ifs = darr_len(svis->macvlan_ifs);
+	return f;
+}
+
+static struct interface *if_of(struct zevpn_if_id id)
+{
+	return id.ifindex ? if_lookup_by_index_per_ns(zebra_ns_get(), id.ifindex) : NULL;
+}
+
+struct zevpn_stand zevpn_stand_now(const struct zevpn_binding *b, struct zevpn_devices *devs)
+{
+	struct svis svis = {};
+	const struct zevpn_place_facts facts = facts_now(b, &svis);
+	struct zevpn_stand now = { .place = zevpn_place_decide(&facts) };
+	const struct zevpn_place *place = &now.place;
+
+	*devs = (struct zevpn_devices){
+		.vxlan = if_of(place->vxlan),
+		.bridge = if_of(place->bridge),
+		.vlan = place->vlan,
+		.svi = if_of(place->svi),
+		.macvlan = if_of((struct zevpn_if_id){ .ifindex = place->macvlan }),
+	};
+	if (devs->vxlan) {
+		now.single = facts.vxlan.single;
+		memcpy(&now.vxlan_mac, devs->vxlan->hw_addr, ETH_ALEN);
+	}
+	if (devs->svi) {
+		now.svi_vrf = devs->svi->vrf;
+		memcpy(&now.svi_mac, devs->svi->hw_addr, ETH_ALEN);
+	}
+	darr_free(svis.vlan_ifs);
+	darr_free(svis.macvlan_ifs);
+	return now;
+}
