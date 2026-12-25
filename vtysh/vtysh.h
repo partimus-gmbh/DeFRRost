@@ -155,6 +155,11 @@ void vtysh_config_discard(void);
  * behind that divider.
  */
 int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace);
+/* The text part of the file was not committed: its YANG section, from fp's
+ * position on, is not sent, it is saved behind the file's divider and the
+ * load fails.
+ */
+int vtysh_yang_section_withhold(FILE *fp, const char *path, bool file_replace);
 int vtysh_load_complete(void);
 
 void vtysh_config_init(void);

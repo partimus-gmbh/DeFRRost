@@ -91,6 +91,14 @@ static bool get_state(struct md_state *st)
 	return st->valid;
 }
 
+bool vtysh_mdcli_exclusive(void)
+{
+	struct md_state st;
+
+	/* a session never connected was never in a mode */
+	return vtysh_mdcli_connected() && get_state(&st) && !strcmp(st.mode, "ex");
+}
+
 static bool in_show(const struct md_state *st)
 {
 	return !strncmp(st->path, "/show", 5) && (!st->path[5] || st->path[5] == ' ');

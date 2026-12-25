@@ -22,10 +22,12 @@
  *   section in base64 chunks (XFRR_yang_section_data) and ask mgmtd to load
  *   it (XFRR_yang_section_load). mgmtd may not be able to read the file
  *   itself, as it runs as the frr user. vtysh does that before it leaves
- *   the configuration mode, while the file holds the legacy CLI's locks
- *   ("configure terminal file-lock"): the initial configuration of a
- *   backend needs the locks of every engine, so it cannot take running
- *   between the text part and the section.
+ *   the configuration mode of the load ("configure terminal file-lock"),
+ *   which holds candidate and running for it from its begin to its exit:
+ *   neither another session nor the initial configuration of a backend
+ *   comes between the text part and the section. The section comes only
+ *   in a file load, once, after the commit of its text, not after a part
+ *   of the load failed.
  * - mgmtd's own file in the per-daemon configuration, read at startup.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -42,6 +44,7 @@
 
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_ds.h"
+#include "mgmtd/mgmt_fe_adapter.h"
 #include "mgmtd/mgmt_memory.h"
 
 #define SECTION "The YANG section"
@@ -194,44 +197,61 @@ static int merge_copy(struct lyd_node **dst, const struct lyd_node *src)
 	return yang_config_merge(dst, yang_dnode_dup(src), LYD_MERGE_DESTRUCT) ? -1 : 0;
 }
 
+/*
+ * The YANG section of the session's file load, after the end of its text:
+ * nothing else loads a section. mgmt_owner admits it before anything
+ * changes: only in the load's own session, once, after its text, while the
+ * load has not failed and the model-driven candidate holds no change that
+ * is not committed. The section replaces
+ * the model-driven part of the candidate and commits in an op of its own,
+ * recorded in the commit history. A section that does not parse or merge,
+ * and a commit that fails before its apply, leave running as it was and
+ * fail the load.
+ */
 DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	     "XFRR_yang_section_load [replace]",
 	     "Load the YANG section of a configuration file\n"
 	     "Replace the model-driven configuration instead of merging into it\n")
 {
+	const unsigned int md = CLI_ENGINE_BIT(CLI_ENGINE_MD);
+	struct nb_config *candidate =
+		mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE));
+	struct mgmt_owner_event event = {
+		.type = MGMT_OWNER_EDIT,
+		.session = vty->mgmt_session_id,
+		.origin = MGMT_OWNER_LOAD_SECTION,
+		.engines = md,
+		/*
+		 * The load commits the whole model-driven part of the candidate.
+		 * Changes a global MD-CLI session has not committed would go
+		 * along, or be lost when the load fails: the section is refused
+		 * and the load fails.
+		 */
+		.dirty = yang_dnode_engines_differ(candidate->dnode, running_config->dnode) & md,
+	};
+	struct mgmt_owner_event done = {
+		.type = MGMT_OWNER_EDIT_DONE,
+		.session = vty->mgmt_session_id,
+	};
+	struct mgmt_owner_answer answer;
 	bool replace = argc > 1;
-	struct nb_config *candidate;
 	struct lyd_node *tree, *target;
 	char errmsg[BUFSIZ];
 	int ret;
+
+	mgmt_ds_owner_step(&event, &answer, NULL);
+	if (answer.verdict != MGMT_OWNER_ADMIT) {
+		mgmt_yang_section_free(vty);
+		vty_mgmt_refuse_part(vty, "YANG section", &answer);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 
 	ret = mgmt_md_config_parse(vty->mgmt_yang_section ? vty->mgmt_yang_section : "",
 				   vty->mgmt_yang_section_len, SECTION, &tree, errmsg,
 				   sizeof(errmsg));
 	mgmt_yang_section_free(vty);
-	if (ret) {
+	if (ret)
 		vty_out(vty, "%% %s\n", errmsg);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (vty_mgmt_lock_for_change(vty, CLI_ENGINE_MD)) {
-		lyd_free_all(tree);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/*
-	 * The load commits the whole model-driven part of the candidate. Changes
-	 * a global MD-CLI session has not committed would go along, or be lost
-	 * when the load fails: the load waits until they are committed or
-	 * discarded.
-	 */
-	candidate = mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE));
-	if (yang_dnode_engines_differ(candidate->dnode, running_config->dnode) &
-	    CLI_ENGINE_BIT(CLI_ENGINE_MD)) {
-		vty_out(vty,
-			"%% The candidate holds model-driven changes that are not committed, commit or discard them and load the file again\n");
-		ret = -1;
-	}
 
 	/* what running becomes: running with the section merged in, or the section */
 	target = NULL;
@@ -243,26 +263,23 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 			vty_out(vty, "%% %s does not merge into the configuration\n", SECTION);
 			ret = -1;
 		}
-	}
-	if (!replace || ret)
 		lyd_free_all(tree);
+	}
 	if (ret) {
-		if (target != tree)
-			lyd_free_all(target);
-		vty_mgmt_unlock_for_change(vty, CLI_ENGINE_MD);
+		lyd_free_all(target);
+		/* nothing of it reached the candidate: the load failed */
+		mgmt_ds_owner_step(&done, &answer, NULL);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	/*
-	 * One commit of the model-driven modules, recorded in the commit
-	 * history. A refusal puts running back over the candidate.
-	 */
 	yang_dnode_replace_engine(&candidate->dnode, target, CLI_ENGINE_MD);
-	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD, VTY_MGMT_COMMIT_LOAD)) {
-		yang_dnode_copy_engine(&candidate->dnode, running_config->dnode, CLI_ENGINE_MD);
-		vty_mgmt_unlock_for_change(vty, CLI_ENGINE_MD);
+	done.ok = true;
+	done.changed = md;
+	mgmt_fe_vty_op_step(vty->mgmt_session_id, &done, &answer, NULL);
+	assert(answer.verdict == MGMT_OWNER_ADMIT);
+	/* not sent: the op ends failed and puts running back over the candidate */
+	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD, VTY_MGMT_COMMIT_LOAD))
 		return CMD_WARNING_CONFIG_FAILED;
-	}
 	return CMD_SUCCESS;
 }
 
@@ -355,9 +372,8 @@ void mgmt_yang_section_init(void)
 	hook_register(cmd_config_write_tail, yang_section_write);
 
 	install_element(ENABLE_NODE, &yang_section_data_cmd);
-	install_element(ENABLE_NODE, &yang_section_load_cmd);
 	install_element(ENABLE_NODE, &yang_section_print_cmd);
-	/* a file load sends its section before "end", under the file's lock */
+	/* a file load sends its section before "end", in its configuration mode */
 	install_element(CONFIG_NODE, &yang_section_data_cmd);
 	install_element(CONFIG_NODE, &yang_section_load_cmd);
 }

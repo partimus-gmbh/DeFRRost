@@ -500,33 +500,30 @@ def backend_init_held(node):
     """Hold up the init of every backend that connects to node's mgmtd
     meanwhile: it gets its configuration only after the block.
 
-    A vtysh that talks to mgmtd alone runs `configure terminal file-lock`
-    from a pipe that stays open. vtysh reads a pipe line by line in its
-    event loop and keeps its connection (vtysh/vtysh_main.c,
-    vtysh_rl_run()). mgmtd's session of that connection then holds the
-    legacy CLI's locks on candidate and running
-    (mgmtd/mgmt_vty_frontend.c, vty_config_enter_mgmt()). The init of a
-    backend needs the locks of every engine on running and retries every
-    50 ms (mgmtd/mgmt_txn_cfg.c, txn_cfg_be_client_connect(),
-    mgmtd/mgmt_be_adapter.c, be_adapter_conn_init()), while an MD-CLI
-    commit takes the md-cli locks and goes on. The end of the input ends
-    vtysh, and the end of its session releases the locks
-    (mgmtd/mgmt_fe_adapter.c)."""
-    vtysh = node.net.popen(
-        ["vtysh", "-d", "mgmtd"],
+    A native session of mgmtd (fe_client.py --hold-lock running) holds the
+    legacy CLI's lock of running until its input ends. The init of a
+    backend needs running free of every session's lock and retries every
+    50 ms, logging "Unable to lock DS:running for init config"
+    (mgmtd/mgmt_txn_cfg.c, txn_init_hold(), mgmtd/mgmt_be_adapter.c,
+    be_adapter_conn_init()). The model-driven parts stay free: native edits
+    and MD-CLI commits of model-driven modules go on. The end of the input
+    ends the session and releases the lock (mgmtd/mgmt_fe_adapter.c)."""
+    holder = node.net.popen(
+        [FE_CLIENT, "--hold-lock", "running"],
         stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        text=True,
     )
     try:
-        vtysh.stdin.write("configure terminal file-lock\n")
-        vtysh.stdin.flush()
+        line = holder.stdout.readline().split()
+        assert line[:1] == ["LOCKED"], "the barrier holds no lock: %s" % line
         assert _wait_running_locked(node) is None, "the barrier holds no lock"
         yield
     finally:
-        vtysh.stdin.close()
-        if _wait_exited(vtysh) is not None:
-            vtysh.kill()
+        holder.stdin.close()
+        if _wait_exited(holder) is not None:
+            holder.kill()
 
 
 def config_subscribers(node):

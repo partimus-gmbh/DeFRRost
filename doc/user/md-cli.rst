@@ -350,7 +350,8 @@ Each loader treats the section as it treats the text:
    ``YANG Section To Load``. With ``--daemon`` other than ``mgmtd`` the
    section is not handled. A section that is not one JSON object is not
    loaded: the text part is, the reload fails and keeps the section in
-   ``FILE.yang-rejected``.
+   ``FILE.yang-rejected``. After a text stage that failed, the section is
+   not sent and is kept there as well (:ref:`frr-reload`).
 
 ``vtysh -f``
    Merges. The section is merged into the model-driven configuration, a file
@@ -369,6 +370,20 @@ MD-CLI session has changes in the candidate that are not committed, the
 section is refused before either datastore changes: commit or discard them
 and load the file again.
 
+A load holds every part of mgmtd's candidate and running, of both engines,
+from ``configure terminal file-lock`` to the end of its configuration mode.
+Nothing of another session comes between its text and its section: an
+MD-CLI change or commit, a native client's lock, edit or commit and a
+legacy command of another session are refused meanwhile and name the
+session of the load, and the initial configuration of a backend waits for
+it. A load does not begin while another session holds a part, an exclusive
+MD-CLI session for example, or a commit runs: vtysh waits and prints who
+holds it. A part of the load that fails (its text or its section) ends the
+hold at once, so another session works without waiting for the load to
+leave, and mgmtd takes no further part of that load: a section sent after
+a failed text is refused. mgmtd takes a section only in such a load, after
+the end of its text, and once.
+
 vtysh applies the section in a commit of its own after the text, mgmtd adds
 the section of its own file to its one startup commit. When the section is
 refused (it does not parse, names a module that is not model-driven, or its
@@ -376,6 +391,19 @@ commit fails), the text part stays applied and the section is saved to
 ``FILE.yang-rejected`` next to the file, so that a later ``write memory``
 cannot lose it. vtysh prints where it saved it, mgmtd logs it. A file with a
 section fails the same way when mgmtd does not run.
+
+When the commit of the text part fails (a daemon refuses it, or running
+changed while its lines waited), the file is not loaded: vtysh does not send
+the section, saves it to ``FILE.yang-rejected``, says that the commit of the
+text part failed and exits with an error. Half a file never takes effect
+this way. ``vtysh -b``, ``vtysh -f`` and ``copy FILE running-config`` all do
+so. A line that fails on its own, such as an unknown command, does not stop
+the section: the rest of the text is committed, the section is loaded, and
+the load fails at its end. ``vtysh -b`` and ``vtysh -f`` hand the file to
+each daemon in a process of its own, and the process that sends the section
+sees the commit of the text that goes through mgmtd only. A daemon that is
+no backend of mgmtd and refuses its text fails the load, but does not keep
+the section from being loaded.
 
 ``vtysh -f`` and the startup loaders hand the text on while they read it, line
 by line, and not as one transaction. When the file cannot be read to its end,

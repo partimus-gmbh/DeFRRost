@@ -42,8 +42,8 @@ static struct {
 	/* the integrated file, and whether it existed at the start */
 	char integrated[MAXPATHLEN];
 	bool await_load;
-	/* the session of the load under way, the first one only */
-	const struct vty *load;
+	/* the session id of the load under way, the first one only, 0 none */
+	uint64_t load;
 	/* a load ended before mgmtd had read its files */
 	bool load_ended;
 	/*
@@ -180,17 +180,17 @@ void mgmt_startup_files_read(bool complete)
 		    startup.integrated, MGMTD_STARTUP_WAIT_SEC);
 }
 
-void mgmt_startup_load_begin(struct vty *vty)
+void mgmt_startup_load_begin(uint64_t session)
 {
 	if (startup.state != STARTUP_COMPLETE && !startup.load)
-		startup.load = vty;
+		startup.load = session;
 }
 
-void mgmt_startup_load_end(struct vty *vty, bool complete)
+void mgmt_startup_load_end(uint64_t session, bool complete)
 {
 	/* the gate first: while it is closed, its end releases everybody */
-	if (startup.load && startup.load == vty) {
-		startup.load = NULL;
+	if (startup.load && startup.load == session) {
+		startup.load = 0;
 		if (startup.state == STARTUP_LOAD) {
 			startup.whole = startup.whole || complete;
 			startup_complete(CAUSE_LOAD);

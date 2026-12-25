@@ -100,11 +100,12 @@ extern void mgmt_startup_terminate(void);
 extern void mgmt_startup_files_read(bool complete);
 
 /*
- * vty entered the configuration mode with file-lock, or left it. complete:
- * the loader declared the load complete and nothing of it failed.
+ * The load of a file by the frontend session (configure terminal
+ * file-lock) began, or ended (mgmt_owner's LOAD_ENDED, once per load).
+ * complete: the loader declared the load complete and nothing of it failed.
  */
-extern void mgmt_startup_load_begin(struct vty *vty);
-extern void mgmt_startup_load_end(struct vty *vty, bool complete);
+extern void mgmt_startup_load_begin(uint64_t session);
+extern void mgmt_startup_load_end(uint64_t session, bool complete);
 
 /* Whether the backends that hold nothing may get their first configuration. */
 extern bool mgmt_startup_complete(void);

@@ -29,29 +29,26 @@
 #include "mgmtd/mgmt_mdcli.h"
 
 /*
- * A change of the candidate: begin() keeps a copy, end() checks that the
- * change left the modules of the legacy CLI as they were and puts the copy
- * back when it did not, or when the change failed.
+ * A change of the candidate, admitted by mgmt_owner: begin() keeps a copy,
+ * end() tells mgmt_owner what the change changed. A change that failed, or
+ * that changed the modules of the legacy CLI, is undone from the copy.
  */
-static struct nb_config *change_begin(void)
+static struct nb_config *change_begin(struct mdcli_session *s, bool replace, bool destructive)
 {
+	if (!mdcli_change_begin(s, replace, destructive))
+		return NULL;
 	return nb_config_dup(mdcli_candidate());
 }
 
-static int change_end(struct vty *vty, struct nb_config *backup, const char *errmsg)
+static int change_end(struct mdcli_session *s, struct nb_config *backup, const char *errmsg)
 {
-	struct nb_config *candidate = mdcli_candidate();
+	unsigned int changed = yang_dnode_engines_differ(backup->dnode, mdcli_candidate()->dnode);
+	bool stays = mdcli_change_end(s, !errmsg, changed, backup);
 
-	if (!errmsg && (yang_dnode_engines_differ(backup->dnode, candidate->dnode) &
-			CLI_ENGINE_BIT(CLI_ENGINE_LEGACY)))
-		errmsg = "The data holds configuration of a module that is not model-driven, the legacy CLI configures it";
-	if (errmsg) {
-		nb_config_replace(candidate, backup, false);
-		vty_out(vty, "%% %s\n", errmsg);
-		return CMD_WARNING;
-	}
 	nb_config_free(backup);
-	return CMD_SUCCESS;
+	if (errmsg)
+		vty_out(s->vty, "%% %s\n", errmsg);
+	return stays ? CMD_SUCCESS : CMD_WARNING;
 }
 
 /*
@@ -175,12 +172,14 @@ int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 	if (!mdcli_may_change(s) || !edit_xpath_ok(s->vty, xpath))
 		return CMD_WARNING;
 
-	backup = change_begin();
+	backup = change_begin(s, false, false);
+	if (!backup)
+		return CMD_WARNING;
 	ret = nb_candidate_edit_tree(candidate, edit_ops[k].op, format, xpath, data, &created,
 				     xpath_created, errmsg, sizeof(errmsg));
 	if (ret != NB_OK && ret != NB_ERR_NO_CHANGES && !errmsg[0])
 		strlcpy(errmsg, "The edit failed", sizeof(errmsg));
-	return change_end(s->vty, backup, ret == NB_OK || ret == NB_ERR_NO_CHANGES ? NULL : errmsg);
+	return change_end(s, backup, ret == NB_OK || ret == NB_ERR_NO_CHANGES ? NULL : errmsg);
 }
 
 /*
@@ -232,20 +231,25 @@ int mdcli_cmd_load(struct mdcli_session *s, struct mdcli_word *w, int n)
 		return CMD_WARNING;
 	}
 
-	backup = change_begin();
+	/* a replace takes the pending changes: refused on a candidate with some */
+	backup = change_begin(s, !merge, !merge);
+	if (!backup) {
+		lyd_free_all(tree);
+		return CMD_WARNING;
+	}
 	if (!merge) {
 		yang_dnode_replace_engine(&candidate->dnode, tree, CLI_ENGINE_MD);
 	} else if (tree) {
 		/* a destructive merge consumes tree, also when it fails */
 		if (yang_config_merge(&candidate->dnode, tree, LYD_MERGE_DESTRUCT))
-			return change_end(s->vty, backup,
+			return change_end(s, backup,
 					  yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
 		if (lyd_new_implicit_all(&candidate->dnode, ly_native_ctx, LYD_IMPLICIT_NO_STATE,
 					 NULL))
-			return change_end(s->vty, backup,
+			return change_end(s, backup,
 					  yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
 	}
-	return change_end(s->vty, backup, NULL);
+	return change_end(s, backup, NULL);
 }
 
 /*
@@ -291,8 +295,13 @@ int mdcli_cmd_rollback(struct mdcli_session *s, struct mdcli_word *w, int n)
 		return CMD_WARNING;
 	}
 
-	backup = change_begin();
+	/* it replaces the pending changes: refused on a candidate with some */
+	backup = change_begin(s, true, true);
+	if (!backup) {
+		lyd_free_all(tree);
+		return CMD_WARNING;
+	}
 	yang_dnode_copy_engine(&candidate->dnode, tree, CLI_ENGINE_MD);
 	lyd_free_all(tree);
-	return change_end(s->vty, backup, NULL);
+	return change_end(s, backup, NULL);
 }

@@ -13,6 +13,7 @@
 #include "mgmt_fe_client.h"
 #include "mgmt_msg.h"
 #include "mgmt_defines.h"
+#include "mgmtd/mgmt_owner.h"
 
 struct mgmt_commit_stats {
 	struct timeval last_start;
@@ -37,10 +38,6 @@ struct mgmt_edit_req {
 	char xpath_created[XPATH_MAXLEN];
 	struct nb_config *nb_backup;
 	bool created;
-	/* the engines (CLI_ENGINE_BIT) the edit changes, and the locks it took */
-	unsigned int engines;
-	unsigned int unlock_candidate;
-	unsigned int unlock_running;
 };
 
 /* Initialise frontend adapter module */
@@ -64,11 +61,23 @@ extern int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id,
 					 const struct mgmt_commit_stats *stats);
 
 /*
- * Put the modules of engine in running (dst_ds_id) back over the candidate
- * (src_ds_id): an implicit commit that failed or never came.
+ * An operation of mgmtd's vty whose origin only the vty knows, asked of
+ * mgmt_owner on the vty's session session_id: event is mgmt_owner's EDIT_DONE
+ * of a command committed at once or of the YANG section of a file load, or
+ * its COMMIT of the MD-CLI's commit or validate or of the text of a load. Its txn is the session's commit transaction, made here and
+ * freed again unless the op is admitted. An admitted op is started by the
+ * session's next COMMIT, which the vty sends at once and short-circuit.
  */
-extern void mgmt_fe_commit_put_back(enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
-				    enum cli_engine engine);
+extern void mgmt_fe_vty_op_step(uint64_t session_id, struct mgmt_owner_event *event,
+				struct mgmt_owner_answer *answer,
+				struct mgmt_owner_effects *effects);
+
+/*
+ * The COMMIT of the vty's admitted op could not be sent: the op ends as
+ * failed before its apply, with its origin's put-back. False when no
+ * admitted op waited for it.
+ */
+extern bool mgmt_fe_vty_op_unsent(uint64_t session_id);
 
 /**
  * Send get-tree data reply back to client.
