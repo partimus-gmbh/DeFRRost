@@ -780,7 +780,7 @@ static struct log_ref ferr_zebra_err[] = {
 	{
 		.code = EC_ZEBRA_EVPN_RECEIVE_CONFLICT,
 		.title = "EVPN route or neighbor claims an entry of this node",
-		.description = "A peer advertised a MAC/IP route for this node's unique IRB MAC, for an IRB address with another MAC or for the MAC of a local interface, or a local host claimed an IRB address or a peer's static MAC or address. Zebra keeps its own entry and installs or learns nothing.",
+		.description = "A peer advertised a MAC/IP route for this node's unique IRB MAC, for an IRB address with another MAC or for the MAC of a local interface, or a local host claimed an IRB address, a peer's static MAC or address, or with another MAC an address a peer binds as immutable (the ARP/ND extended community's I flag, RFC 9047 section 3.2). Zebra keeps its own entry and installs or learns nothing.",
 		.suggestion = "Look for a duplicate MAC or address in the configuration of this node, the VTEP named in the message, or the host. The bridge domain's receive counters show the last offender.",
 	},
 	{
@@ -794,6 +794,12 @@ static struct log_ref ferr_zebra_err[] = {
 		.title = "A default router's routes carry no ARP/ND community",
 		.description = "A frr-services bridge domain advertises a default router (router-advertisement with a router-lifetime other than 0) while evpn arp-nd-community send is none in one of its domains. A node that answers neighbor solicitations for the router from its EVPN table then answers with its own default router flag, and with R 0 hosts drop the router from their default router list (RFC 4861 section 7.2.5).",
 		.suggestion = "Set evpn arp-nd-community send to gateway-only or always for the bridge domain, unless no node of the domain suppresses neighbor discovery. The IRB's router-advertisement warning leaf shows the case.",
+	},
+	{
+		.code = EC_ZEBRA_EVPN_IMMUTABLE_CONFLICT,
+		.title = "Two peers bind an address immutably to different MACs",
+		.description = "Peer MAC/IP routes with the ARP/ND extended community's I flag bind one address to two MACs, a misconfiguration or a transient error (RFC 9047 section 3.2). BGP selects one binding per address, by MAC Mobility sequence first, and zebra installs it: the message comes when that selection moves the address from one such binding to the other. A binding that loses the selection is not reported. A binding the peer changes by withdrawing the old route first is no conflict. At most one such message a minute per bridge domain, the next one counts those left out.",
+		.suggestion = "Find the static or configured binding of the address on the VTEPs named in the message and remove the wrong one.",
 	},
 	{
 		.code = EC_ZEBRA_FPM_ENCODE_FAIL,
