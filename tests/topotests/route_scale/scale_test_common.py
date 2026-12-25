@@ -161,15 +161,16 @@ def route_install_helper(iter):
 
     r1 = tgen.gears["r1"]
 
-    # Avoid top ecmp case for runs with < 4G memory
+    # Avoid top ecmp case for runs with < 4G memory. The columns of free are
+    # total, used, free and so on, in KiB.
     output = tgen.net.cmd_raises("free")
-    m = re.search(r"Mem:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", output)
-    total_mem = int(m.group(2))
+    total_mem = int(re.search(r"Mem:\s+(\d+)", output).group(1))
     if total_mem < 4000000 and iter == 5:
-        logger.info(
-            "Limited memory available: {}, skipping x32 testcase".format(total_mem)
+        pytest.skip(
+            "32 next hops need 4000000 KiB of memory, this machine has {}".format(
+                total_mem
+            )
         )
-        return
 
     installed_file = "{}/r1/installed.routes.json".format(CWD)
     expected_installed = json.loads(open(installed_file).read())
