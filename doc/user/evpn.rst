@@ -3572,7 +3572,9 @@ To have the broadcast filtered, and the link up:
   on the same UDP port: replace all of a node's devices together.
 
 - The filters are about broadcast and multicast by the group bit of the
-  destination MAC. Unknown unicast from the overlay passes on every node.
+  destination MAC. Unknown unicast from the overlay passes on every node. A
+  switch below an all-active segment that has no bundle over its ports to the
+  nodes gets each such frame more than once, also those it sent itself.
 - A segment can have up to 10 other nodes, counted by their Ethernet segment
   routes (Type 4). With more, only the DF role is enforced, zebra logs a warning,
   and the nexthop group of the segment has the first 10 next hops.
