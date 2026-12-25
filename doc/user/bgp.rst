@@ -2558,6 +2558,8 @@ Without bgpd nobody elects. When bgpd ends without graceful restart, the PE lets
 no BUM traffic of the overlay out to its segments until bgpd is back and has
 waited its 3 seconds. Another PE of the segment forwards it meanwhile. With graceful
 restart nothing changes until the new bgpd has the routes or the restart time is over.
+If the preference is changed meanwhile so that another PE is the DF, both forward until
+the new bgpd has the End-of-RIB of its neighbors, for ``select-defer-time`` at most.
 
 A PE that was alone at an all-active segment when bgpd ended forwards on without
 graceful restart too, until the new bgpd knows better. It was alone if bgpd knew no
