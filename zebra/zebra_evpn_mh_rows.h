@@ -105,7 +105,10 @@ struct zevpn_rows_facts {
 	bool closed;
 	/* all-active: the answer for the segment as a whole is "forwarder" */
 	bool forwards;
-	/* the VLANs whose EVI has the answer "forwarder", and those with an EVI */
+	/*
+	 * The VLANs whose EVI has the answer "forwarder", and those with an EVI.
+	 * All-active: none, if each EVI has the answer of the segment.
+	 */
 	struct zebra_tc_vlans answers;
 	struct zebra_tc_vlans evis;
 
@@ -148,8 +151,10 @@ struct zevpn_rows_plan {
  * order, each can be refused, and those that were not sent when a fact changes
  * are left out: only the others can still go.
  *
- * One delete is outside of this: that of a row whose content somebody else has
- * changed. It goes at once, whatever the row did.
+ * Two deletes are outside of this. That of a row whose content somebody else has
+ * changed: it goes at once, whatever the row did. And those of an all-active port
+ * with one answer for all that shows no row of a closed one: its drop does not
+ * wait for the filters of its peers, which can be missing for good.
  */
 extern void zevpn_rows_decide(struct zevpn_rows_plan *plan, const struct zevpn_rows_facts *facts);
 

@@ -388,6 +388,17 @@ static bool closed_before(const struct zevpn_rows_facts *facts, bool drop)
 	return false;
 }
 
+/*
+ * An all-active port with one answer for all that was not closed before has no
+ * row for a single VLAN. It is the only one that may let the broadcast into its
+ * site, and what keeps the filters for its peers out can last. So its drop does
+ * not wait for them: their echo is the smaller harm.
+ */
+static bool as_ever(const struct zevpn_rows_facts *facts)
+{
+	return !facts->closed && zebra_tc_vlans_none(&facts->evis) && !closed_before(facts, false);
+}
+
 /* What closes: it always goes. What opens goes if plan_openings() leaves it. */
 static void plan_place(struct zevpn_rows_plan *plan, const struct zevpn_rows_seen *seen,
 		       enum zebra_tc_vlan_place place)
@@ -518,7 +529,8 @@ void zevpn_rows_decide(struct zevpn_rows_plan *plan, const struct zevpn_rows_fac
 			memset(&every, 0xff, sizeof(every));
 			accepts_less(plan, &every);
 		}
-		plan_openings(plan, &wish, &seen);
+		if (!as_ever(facts))
+			plan_openings(plan, &wish, &seen);
 	}
 	if (plan->path_goes)
 		plan_drops(plan, facts);
