@@ -3345,6 +3345,150 @@ static void hosts_checked(size_t i, unsigned int state, bool setting)
 			tenant_ok.silent &= !tenant_hosts[h].messages;
 }
 
+static void events_end(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/*
+ * What bgpd does of its own accord by now, and what zebra gets of it. The
+ * neighbor has no socket: what is due for its session is not done.
+ */
+static void events_run(void)
+{
+	struct event event;
+	bool end = false;
+
+	event_add_event(bm->master, events_end, &end, 0, NULL);
+	while (!end && event_fetch(bm->master, &event))
+		if (event.arg != from && event.arg != from->connection)
+			event_call(&event);
+	drain_to_zebra();
+}
+
+/* bgpd knows nothing of the segment any more, and has count numbers for groups. */
+static void numbers_anew(unsigned int count)
+{
+	for (size_t i = 0; i < NODES; i++)
+		node_sends(i, 0);
+	events_run();
+	given("no group at the start", !nr_groups_told);
+	bgp_nhg_finish();
+	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1000 + count });
+	named_unknown_group = false;
+}
+
+/* The nodes whose hosts go by a group. */
+static unsigned int grouped_reporters(void)
+{
+	unsigned int bits = 0;
+
+	for (size_t i = 0; i < TENANT_HOSTS; i++)
+		if (tenant_hosts[i].way == BY_GROUP)
+			bits |= 1 << tenant_hosts[i].reporter;
+	return bits;
+}
+
+static bool one_bit(unsigned int bits)
+{
+	return bits && !(bits & (bits - 1));
+}
+
+/*
+ * Each host goes to the node that reports it, by a group for those of the nodes
+ * in grouped. The hosts of the nodes in without are withdrawn.
+ */
+static bool hosts_to_reporters(unsigned int grouped, unsigned int without)
+{
+	bool ok = true;
+
+	for (size_t i = 0; i < TENANT_HOSTS; i++) {
+		unsigned int reporter = 1 << tenant_hosts[i].reporter;
+
+		ok &= host_goes(i, without & reporter ? 0 : reporter, grouped & reporter);
+	}
+	return ok;
+}
+
+/* Who got no numbers for its groups gets them when some come free. */
+static void segment_number_cases(void)
+{
+	unsigned int had, seen, count;
+	uint32_t held[12];
+	bool ok;
+
+	/* the segment in the tenant has two, the forwarder of one node the others */
+	numbers_anew(4);
+	for (size_t i = 0; i < NODES; i++)
+		node_sends(i, 5);
+	drain_to_zebra();
+	seen = had = grouped_reporters();
+	check("single-active: numbers for one forwarder, the hosts of the others by next hop",
+	      one_bit(had) && hosts_to_reporters(had, 0));
+
+	ok = true;
+	for (unsigned int turn = 0; had && turn < 2 * NODES; turn++) {
+		unsigned int before = had;
+
+		for (size_t i = 0; i < TENANT_HOSTS; i++)
+			if (before & 1 << tenant_hosts[i].reporter)
+				withdraw(&tenant_hosts[i].route);
+		drain_to_zebra();
+		events_run();
+		had = grouped_reporters();
+		seen |= had;
+		ok &= one_bit(had) && had != before && hosts_to_reporters(had, before);
+		med++;
+		for (size_t i = 0; i < TENANT_HOSTS; i++)
+			if (before & 1 << tenant_hosts[i].reporter)
+				receive(&tenant_hosts[i].route);
+		drain_to_zebra();
+		events_run();
+		ok &= hosts_to_reporters(had, 0);
+	}
+	check("single-active: a forwarder ends and another one gets its numbers", had && ok);
+	check("single-active: each forwarder has its turn", seen == (1 << NODES) - 1);
+	check("single-active: a group is there before a host that got it names it",
+	      !named_unknown_group);
+
+	/* all numbers are taken elsewhere, and come back one by one */
+	for (int single = 0; single <= 1; single++) {
+		numbers_anew(array_size(held));
+		for (count = 0; count < array_size(held); count++)
+			held[count] = bgp_nhg_id_alloc();
+		given("no number is left", held[count - 1] && !bgp_nhg_id_alloc());
+		node_sends(0, 4 + single);
+		node_sends(1, 4 + single);
+		events_run();
+		ok = hosts_go(false);
+		bgp_nhg_id_free(held[--count]);
+		events_run();
+		ok &= hosts_go(false);
+		check(single ? "single-active: no number is free, or one: the hosts by next hop"
+			     : "all-active: no number is free, or one: the hosts by next hop",
+		      ok);
+		bgp_nhg_id_free(held[--count]);
+		events_run();
+		ok = hosts_go(!single);
+		check(single ? "single-active: two numbers, for the segment: the hosts by next hop"
+			     : "all-active: two numbers, for the segment: the hosts by its group",
+		      ok);
+		while (count) {
+			bgp_nhg_id_free(held[--count]);
+			events_run();
+		}
+		check(single ? "single-active: all numbers are free, each host by its group"
+			     : "all-active: all numbers are free, each host by the group",
+		      hosts_go(true) && !named_unknown_group);
+	}
+
+	numbers_anew(64);
+	node_sends(0, 5);
+	node_sends(1, 5);
+	drain_to_zebra();
+	given("the hosts by their groups", hosts_go(true));
+}
+
 static void segment_tenant_cases(void)
 {
 	static const char *const addresses[] = { "10.1.1.21/32",       "10.1.1.22/32",
@@ -3430,6 +3574,7 @@ static void segment_tenant_cases(void)
 	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1064 });
 	drain_to_zebra();
 	check("single-active: the numbers come, each host by its group", hosts_go(true));
+	segment_number_cases();
 
 	/* the bridge domain goes, and the segment from the tenant with it */
 	l2vni_set(false);
