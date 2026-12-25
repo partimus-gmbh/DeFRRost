@@ -173,6 +173,41 @@ const struct frr_yang_module_info frr_bgp_route_map_info = {
 			}
 		},
 		{
+			.xpath = "/frr-route-map:lib/route-map/entry/match-condition/rmap-match-condition/frr-bgp-route-map:evpn-l2vni",
+			.cbs = {
+				.modify = lib_route_map_entry_match_condition_rmap_match_condition_evpn_label_modify,
+				.destroy = lib_route_map_entry_match_condition_rmap_match_condition_evpn_label_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-route-map:lib/route-map/entry/match-condition/rmap-match-condition/frr-bgp-route-map:evpn-l3vni",
+			.cbs = {
+				.modify = lib_route_map_entry_match_condition_rmap_match_condition_evpn_label_modify,
+				.destroy = lib_route_map_entry_match_condition_rmap_match_condition_evpn_label_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-route-map:lib/route-map/entry/match-condition/rmap-match-condition/frr-bgp-route-map:evpn-rt2-mpls-label1",
+			.cbs = {
+				.modify = lib_route_map_entry_match_condition_rmap_match_condition_evpn_label_modify,
+				.destroy = lib_route_map_entry_match_condition_rmap_match_condition_evpn_label_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-route-map:lib/route-map/entry/match-condition/rmap-match-condition/frr-bgp-route-map:evpn-rt2-mpls-label2",
+			.cbs = {
+				.modify = lib_route_map_entry_match_condition_rmap_match_condition_evpn_label_modify,
+				.destroy = lib_route_map_entry_match_condition_rmap_match_condition_evpn_label_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-route-map:lib/route-map/entry/match-condition/rmap-match-condition/frr-bgp-route-map:evpn-rt5-mpls-label",
+			.cbs = {
+				.modify = lib_route_map_entry_match_condition_rmap_match_condition_evpn_label_modify,
+				.destroy = lib_route_map_entry_match_condition_rmap_match_condition_evpn_label_destroy,
+			}
+		},
+		{
 			.xpath = "/frr-route-map:lib/route-map/entry/match-condition/rmap-match-condition/frr-bgp-route-map:evpn-route-type",
 			.cbs = {
 				.modify = lib_route_map_entry_match_condition_rmap_match_condition_evpn_route_type_modify,
@@ -525,6 +560,41 @@ const struct frr_yang_module_info frr_bgp_route_map_info = {
 			.cbs = {
 				.modify = lib_route_map_entry_set_action_rmap_set_action_extcommunity_evpn_rmac_modify,
 				.destroy = lib_route_map_entry_set_action_rmap_set_action_extcommunity_evpn_rmac_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-route-map:lib/route-map/entry/set-action/rmap-set-action/frr-bgp-route-map:evpn-l2vni",
+			.cbs = {
+				.modify = lib_route_map_entry_set_action_rmap_set_action_evpn_label_modify,
+				.destroy = lib_route_map_entry_set_action_rmap_set_action_evpn_label_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-route-map:lib/route-map/entry/set-action/rmap-set-action/frr-bgp-route-map:evpn-l3vni",
+			.cbs = {
+				.modify = lib_route_map_entry_set_action_rmap_set_action_evpn_label_modify,
+				.destroy = lib_route_map_entry_set_action_rmap_set_action_evpn_label_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-route-map:lib/route-map/entry/set-action/rmap-set-action/frr-bgp-route-map:evpn-rt2-mpls-label1",
+			.cbs = {
+				.modify = lib_route_map_entry_set_action_rmap_set_action_evpn_label_modify,
+				.destroy = lib_route_map_entry_set_action_rmap_set_action_evpn_label_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-route-map:lib/route-map/entry/set-action/rmap-set-action/frr-bgp-route-map:evpn-rt2-mpls-label2",
+			.cbs = {
+				.modify = lib_route_map_entry_set_action_rmap_set_action_evpn_label_modify,
+				.destroy = lib_route_map_entry_set_action_rmap_set_action_evpn_label_destroy,
+			}
+		},
+		{
+			.xpath = "/frr-route-map:lib/route-map/entry/set-action/rmap-set-action/frr-bgp-route-map:evpn-rt5-mpls-label",
+			.cbs = {
+				.modify = lib_route_map_entry_set_action_rmap_set_action_evpn_label_modify,
+				.destroy = lib_route_map_entry_set_action_rmap_set_action_evpn_label_destroy,
 			}
 		},
 		{

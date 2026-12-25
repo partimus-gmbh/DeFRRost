@@ -196,6 +196,7 @@ tests/bfdd/test_bfd_state.c
 tests/bfdd/test_dplane_keys.c
 tests/bfdd/test_ptm_msg.c
 tests/bfdd/test_sbfd_reflector_range.c
+tests/bgpd/test_bgp_adv_labels.c
 tests/bgpd/test_bgp_af_cfg_rules.c
 tests/bgpd/test_bgp_af_cfg_rules.h
 tests/bgpd/test_bgp_af_cfg_rules_networks.c
@@ -245,6 +246,7 @@ tests/bgpd/test_bgp_evpn_domain.c
 tests/bgpd/test_bgp_evpn_domain_status.c
 tests/bgpd/test_bgp_evpn_local_macip.c
 tests/bgpd/test_bgp_evpn_nexthop.c
+tests/bgpd/test_bgp_evpn_nlri_label.c
 tests/bgpd/test_bgp_evpn_policy.c
 tests/bgpd/test_bgp_evpn_policy.h
 tests/bgpd/test_bgp_evpn_type5_safi.c

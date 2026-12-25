@@ -7425,7 +7425,7 @@ void bgp_evpn_encode_prefix(struct stream *s, const struct prefix *p,
 			ipa_len = IPV6_MAX_BYTELEN;
 		/* RD, ESI, EthTag, MAC+len, IP len, [IP], 1 VNI */
 		len = 8 + 10 + 4 + 1 + 6 + 1 + ipa_len + 3;
-		if (ipa_len && num_labels > 1) /* There are 2 VNIs */
+		if (num_labels > 1) /* There are 2 VNIs */
 			len += 3;
 		stream_putc(s, len);
 		stream_put(s, prd->val, 8);   /* RD */
@@ -7442,8 +7442,12 @@ void bgp_evpn_encode_prefix(struct stream *s, const struct prefix *p,
 				   ipa_len);
 		/* 1st label is the L2 VNI */
 		stream_put(s, label, BGP_LABEL_BYTES);
-		/* Include 2nd label (L3 VNI) if advertising MAC+IP */
-		if (ipa_len && num_labels > 1)
+		/*
+		 * Include the 2nd label (L3VNI) if the route has one. A
+		 * MAC-only route has one only if a route-map set it, or if it
+		 * was received with one.
+		 */
+		if (num_labels > 1)
 			stream_put(s, label + 1, BGP_LABEL_BYTES);
 		break;
 

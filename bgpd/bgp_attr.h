@@ -122,6 +122,11 @@ struct bgp_attr_srv6_vpn {
 	struct in6_addr sid;
 };
 
+/* Number of EVPN NLRI label fields a route-map can set, see evpn_label of struct attr_extra */
+#define BGP_ATTR_EVPN_LABELS 2
+/* evpn_label_set flag, omit the RT-2 MPLS Label2 */
+#define BGP_ATTR_EVPN_LABEL2_NONE (1 << BGP_ATTR_EVPN_LABELS)
+
 struct attr_extra {
 	unsigned long refcnt;
 
@@ -208,6 +213,18 @@ struct attr_extra {
 
 	/* EVPN local router-mac */
 	struct ethaddr rmac;
+
+	/*
+	 * EVPN NLRI label fields set by a route-map, indexed by their position
+	 * in the NLRI (RT-2 MPLS Label1 or RT-5 MPLS Label, RT-2 MPLS Label2).
+	 * The bits of evpn_label_set say which are valid, and
+	 * BGP_ATTR_EVPN_LABEL2_NONE that the RT-2 MPLS Label2 is omitted.
+	 * They replace the labels of the one route the map ran for: inbound
+	 * bgp_update() takes them out before the attribute is stored, outbound
+	 * they go with the attribute of the update. No path of the RIB has them.
+	 */
+	uint8_t evpn_label_set;
+	mpls_label_t evpn_label[BGP_ATTR_EVPN_LABELS];
 
 	/* EVPN ES */
 	esi_t esi;
@@ -1031,6 +1048,84 @@ static inline void bgp_attr_set_evpn_overlay(struct attr *attr,
 		attr->extra->evpn_overlay = NULL;
 		bgp_attr_extra_put(attr);
 	}
+}
+
+/* The NLRI label fields a route-map set, 0 for none, see evpn_label of struct attr_extra */
+static inline uint8_t bgp_attr_get_evpn_label_set(const struct attr *attr)
+{
+	return attr->extra ? attr->extra->evpn_label_set : 0;
+}
+
+/* Set NLRI label field idx of an EVPN route */
+static inline void bgp_attr_set_evpn_label(struct attr *attr, uint8_t idx, mpls_label_t label)
+{
+	struct attr_extra *extra = bgp_attr_get_evpn_label_set(attr) ? attr->extra
+								     : bgp_attr_extra_get(attr);
+
+	assert(idx < BGP_ATTR_EVPN_LABELS);
+	SET_FLAG(extra->evpn_label_set, 1 << idx);
+	extra->evpn_label[idx] = label;
+	if (idx == 1)
+		UNSET_FLAG(extra->evpn_label_set, BGP_ATTR_EVPN_LABEL2_NONE);
+}
+
+/* Omit the RT-2 MPLS Label2 */
+static inline void bgp_attr_set_evpn_label2_none(struct attr *attr)
+{
+	struct attr_extra *extra = bgp_attr_get_evpn_label_set(attr) ? attr->extra
+								     : bgp_attr_extra_get(attr);
+
+	UNSET_FLAG(extra->evpn_label_set, 1 << 1);
+	extra->evpn_label[1] = 0;
+	SET_FLAG(extra->evpn_label_set, BGP_ATTR_EVPN_LABEL2_NONE);
+}
+
+static inline bool bgp_attr_evpn_labels_same(const struct attr *attr1, const struct attr *attr2)
+{
+	uint8_t set = bgp_attr_get_evpn_label_set(attr1);
+
+	return set == bgp_attr_get_evpn_label_set(attr2) &&
+	       (!set || !memcmp(attr1->extra->evpn_label, attr2->extra->evpn_label,
+				sizeof(attr1->extra->evpn_label)));
+}
+
+/*
+ * Replace the NLRI label fields of an EVPN route by those a route-map set in
+ * attr. A Label2 set on a route with only one label is added, and a Label2
+ * set to none is removed.
+ */
+static inline void bgp_attr_evpn_labels_apply(const struct attr *attr, mpls_label_t *labels,
+					      uint8_t *num_labels)
+{
+	uint8_t set = bgp_attr_get_evpn_label_set(attr);
+	uint8_t idx;
+
+	for (idx = 0; idx < BGP_ATTR_EVPN_LABELS; idx++) {
+		if (!CHECK_FLAG(set, 1 << idx))
+			continue;
+		/* Label1 is mandatory, so it exists before a Label2 is added */
+		if (*num_labels < idx)
+			continue;
+		labels[idx] = attr->extra->evpn_label[idx];
+		if (*num_labels <= idx)
+			*num_labels = idx + 1;
+	}
+
+	if (CHECK_FLAG(set, BGP_ATTR_EVPN_LABEL2_NONE) && *num_labels > 1)
+		*num_labels = 1;
+}
+
+/* The same, and attr holds them no longer. */
+static inline void bgp_attr_evpn_labels_take(struct attr *attr, mpls_label_t *labels,
+					     uint8_t *num_labels)
+{
+	if (!bgp_attr_get_evpn_label_set(attr))
+		return;
+
+	bgp_attr_evpn_labels_apply(attr, labels, num_labels);
+	attr->extra->evpn_label_set = 0;
+	memset(attr->extra->evpn_label, 0, sizeof(attr->extra->evpn_label));
+	bgp_attr_extra_put(attr);
 }
 
 static inline struct bgp_ls_attr *bgp_attr_get_ls_attr(const struct attr *attr)

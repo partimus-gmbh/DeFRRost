@@ -5516,7 +5516,7 @@ void bgp_mplsvpn_path_nh_label_bind_unlink(struct bgp_path_info *pi)
 	pi->mplsvpn.bmnc.nh_label_bind_cache = NULL;
 	/*
 	 * The path is advertised with its received label again from now on
-	 * (bgp_updgrp_packet.c needs the binding for the local one): unbound,
+	 * (bgp_path_adv_labels() needs the binding for the local one): unbound,
 	 * and its destination is sent again even where its best path stays, as
 	 * the label callback does for a new local label. Otherwise a peer
 	 * would keep the local label whose swap the free below takes out of
