@@ -566,6 +566,7 @@ tests/ospfd/test_ospf_routemap_metric.c
 tests/ospfd/test_ospf_summary_lsid.c
 tests/ospfd/test_ospf_te.c
 tests/pathd/test_srte_policy_name.c
+tests/pbrd/test_pbr_rule_state.c
 tests/staticd/test_static_backend.c
 tests/staticd/test_static_model_bfd_session.c
 tests/staticd/test_static_model_plan.c
