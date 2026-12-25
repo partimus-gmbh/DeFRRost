@@ -47,6 +47,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.kernel_nexthop import gone, kernel_nexthop
 from lib.mgmt_edit import (
     edits_ok,
     vrf_xpath,
@@ -155,13 +156,10 @@ def _kernel_weights(prefix):
         return []
     route = routes[0]
     if "nhid" in route:
-        group = json.loads(r1.cmd_raises("ip -j nexthop get id %d" % route["nhid"]))[0]
-        members = group.get("group", [{"id": route["nhid"]}])
+        top = kernel_nexthop(r1, route["nhid"]) or {}
         result = []
-        for member in members:
-            entry = json.loads(r1.cmd_raises("ip -j nexthop get id %d" % member["id"]))[
-                0
-            ]
+        for member in top.get("group", [{"id": route["nhid"]}]):
+            entry = kernel_nexthop(r1, member["id"]) or {"gateway": gone(member["id"])}
             result.append((entry.get("gateway"), member.get("weight", 1)))
         return sorted(result)
     if "nexthops" in route:

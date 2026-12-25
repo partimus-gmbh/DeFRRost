@@ -182,14 +182,17 @@ def resolve(fam, dev, srcip, ip):
 {"recv": recv, "tx": tx, "resolve": resolve}[sys.argv[1]](*sys.argv[2:])
 """
 
+# The echo requests of measure() by their MAC and the advertisements by the MAC
+# they leave from. Not every frame: the kernels' neighbor discovery sends to and
+# from the same MACs whenever an entry gets old.
 COUNTERS = """
 table netdev cnt {
     chain in {
         type filter hook ingress device eth0 priority 0;
-        ether daddr %s counter name d4
-        ether daddr %s counter name d6
-        ether saddr %s counter name s4
-        ether saddr %s counter name s6
+        ether daddr %s icmp type echo-request counter name d4
+        ether daddr %s icmpv6 type echo-request counter name d6
+        ether saddr %s ip protocol 112 counter name s4
+        ether saddr %s ip6 nexthdr 112 counter name s6
     }
     counter d4 {}
     counter d6 {}
@@ -350,7 +353,7 @@ def fdb_state(kb, state):
 def measure(tgen, expect):
     """Ten echo requests per family from h1 to h3 through the gateway MAC.
     expect maps routed4, routed6 (what reached h3, so what kb routed) and
-    master4, master6 (frames to the shared MAC that reached m, the bridged
+    master4, master6 (those to the shared MAC that reached m, the bridged
     copy) to the count expected. Polls until the counts match, the ping's
     reply wait bounds the zero counts."""
     h1, h3, m = tgen.gears["h1"], tgen.gears["h3"], tgen.gears["m"]

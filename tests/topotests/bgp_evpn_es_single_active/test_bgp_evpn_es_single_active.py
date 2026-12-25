@@ -32,6 +32,7 @@ import pytest
 from lib import evpn_wire as wire
 from lib import exabgp6_peer, topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.kernel_nexthop import gone, kernel_nexthop
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
@@ -218,15 +219,12 @@ def hop(entry):
 
 def nexthops(leaf, number):
     "The addresses of the kernel's next hop or next hop group number."
-    out = json.loads(leaf.run("ip -j nexthop show id %d" % number) or "[]")
-    got = []
-    for entry in out:
-        if "group" in entry:
-            for each in entry["group"]:
-                got += nexthops(leaf, each["id"])
-        elif hop(entry):
-            got.append(hop(entry))
-    return sorted(got)
+    entry = kernel_nexthop(leaf, number)
+    if entry is None:
+        return [gone(number)]
+    if "group" in entry:
+        return sorted(a for m in entry["group"] for a in nexthops(leaf, m["id"]))
+    return [hop(entry)] if hop(entry) else []
 
 
 def bridged(leaf, host):

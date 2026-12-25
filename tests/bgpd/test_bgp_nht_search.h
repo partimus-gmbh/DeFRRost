@@ -30,6 +30,8 @@ extern void __wrap__event_add_read_write(const struct xref_eventsched *xref,
 					 void *arg, int fd, struct event **ref);
 extern void __wrap_event_cancel(struct event **event);
 extern void __wrap_event_cancel_event_ready(struct event_loop *master, void *arg);
+extern void __real_event_cancel_async(struct event_loop *master, struct event **event, void *arg);
+extern void __wrap_event_cancel_async(struct event_loop *master, struct event **event, void *arg);
 extern void __wrap_bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
 				      bool has_valid_nexthops, bool was_up);
 
