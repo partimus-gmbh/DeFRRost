@@ -13,6 +13,7 @@
 
 #include <sys/wait.h>
 #include <linux/if.h>
+#include <linux/if_bridge.h>
 #include <linux/rtnetlink.h>
 
 #include "lib/buffer.h"
@@ -23,6 +24,7 @@
 #include "lib/lib_vty.h"
 #include "lib/memory.h"
 #include "lib/monotime.h"
+#include "lib/netlink_parser.h"
 #include "lib/northbound.h"
 #include "lib/printfrr.h"
 #include "lib/privs.h"
@@ -34,6 +36,7 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_look.h"
@@ -3048,6 +3051,278 @@ static void one_walk(void)
 	}
 }
 
+/* ---- the state of a VLAN on the port ---- */
+
+/* zebra's question about the VLANs of its ports: nobody answers it but a case */
+static struct {
+	unsigned int count;
+	struct dplane_port_vlan_ask asks[DPLANE_PORT_VLAN_PORTS];
+} port_question;
+static struct dplane_port_vlan port_replies[DPLANE_PORT_VLAN_PORTS];
+
+__typeof__(dplane_port_vlan_read) __wrap_dplane_port_vlan_read;
+__typeof__(dplane_ctx_get_port_vlans) __wrap_dplane_ctx_get_port_vlans;
+__typeof__(dplane_ctx_get_port_vlan_read_usec) __wrap_dplane_ctx_get_port_vlan_read_usec;
+
+enum zebra_dplane_result __wrap_dplane_port_vlan_read(const struct dplane_port_vlan_ask *asks,
+						      unsigned int count)
+{
+	port_question.count = count;
+	memcpy(port_question.asks, asks, count * sizeof(*asks));
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+struct dplane_port_vlan *__wrap_dplane_ctx_get_port_vlans(struct zebra_dplane_ctx *ctx,
+							  unsigned int *count)
+{
+	*count = port_question.count;
+	return port_replies;
+}
+
+int64_t __wrap_dplane_ctx_get_port_vlan_read_usec(const struct zebra_dplane_ctx *ctx)
+{
+	return 100;
+}
+
+struct vlan_state {
+	vlanid_t vlan;
+	/* BR_STATE_... */
+	uint8_t state;
+};
+
+/* The kernel's answer to the open question, that has these VLANs on the port */
+static void port_replies_to(ifindex_t port, const struct vlan_state *vlans, int count)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	static char msgs[512];
+	struct nlmsghdr *h = (struct nlmsghdr *)msgs;
+	struct br_vlan_msg *bvm = NLMSG_DATA(h);
+	struct rtattr *entry;
+
+	memset(msgs, 0, sizeof(msgs));
+	h->nlmsg_len = NLMSG_LENGTH(sizeof(*bvm));
+	h->nlmsg_type = RTM_NEWVLAN;
+	bvm->family = AF_BRIDGE;
+	bvm->ifindex = port;
+	for (int i = 0; i < count; i++) {
+		struct bridge_vlan_info info = { .vid = vlans[i].vlan };
+
+		entry = nl_attr_nest(h, sizeof(msgs), BRIDGE_VLANDB_ENTRY);
+		nl_attr_put(h, sizeof(msgs), BRIDGE_VLANDB_ENTRY_INFO, &info, sizeof(info));
+		nl_attr_put8(h, sizeof(msgs), BRIDGE_VLANDB_ENTRY_STATE, vlans[i].state);
+		nl_attr_nest_end(h, entry);
+	}
+	memset(port_replies, 0, sizeof(port_replies));
+	for (unsigned int i = 0; i < port_question.count; i++) {
+		port_replies[i].ask = port_question.asks[i];
+		monotime(&port_replies[i].began);
+		for (int j = 0; j < DPLANE_PORT_VLAN_READS; j++)
+			if (port_question.asks[i].ifindex == port)
+				port_replies[i].reads[j] = (struct dplane_port_vlan_dump){
+					.asked = true,
+					.answered = true,
+					.msgs = msgs,
+					.len = NLMSG_ALIGN(h->nlmsg_len),
+				};
+	}
+	dplane_ctx_set_op(ctx, DPLANE_OP_PORT_VLAN_READ);
+	zevpn_port_answer(ctx);
+	dplane_ctx_fini(&ctx);
+	port_question.count = 0;
+}
+
+static bool port_is_asked_for(ifindex_t port)
+{
+	for (unsigned int i = 0; i < port_question.count; i++)
+		if (port_question.asks[i].ifindex == port)
+			return true;
+	return false;
+}
+
+/* The kernel has these VLANs on the port from now on and says that something changed. zebra asks */
+static void port_states(const struct says *port, const struct vlan_state *vlans, int count)
+{
+	/* a question that was sent before may have read what was there then */
+	settle();
+	if (port_question.count)
+		port_replies_to(0, NULL, 0);
+	zevpn_port_bell(port->index);
+	for (int i = 0; i < 400 && !port_is_asked_for(port->index); i++) {
+		zebra_settle();
+		if (port_question.count && !port_is_asked_for(port->index))
+			port_replies_to(0, NULL, 0);
+	}
+	assert(port_is_asked_for(port->index));
+	port_replies_to(port->index, vlans, count);
+	settle();
+}
+
+static void port_state(const struct says *port, uint8_t state)
+{
+	port_states(port, &(struct vlan_state){ .vlan = VLAN, .state = state }, 1);
+}
+
+/* The VLAN of an instance goes through every state at the VXLAN device's port */
+static void vlan_goes_through_its_states(bool l3, bool single)
+{
+	static const struct {
+		uint8_t state;
+		const char *what;
+		bool serves;
+	} events[] = {
+		{ BR_STATE_FORWARDING, "forwarding, as it was", true },
+		{ BR_STATE_BLOCKING, "blocking", false },
+		{ BR_STATE_LISTENING, "then listening", false },
+		{ BR_STATE_LEARNING, "then learning", false },
+		{ BR_STATE_FORWARDING, "then forwarding", true },
+		{ BR_STATE_LEARNING, "learning", false },
+		{ BR_STATE_FORWARDING, "forwarding again", true },
+		{ BR_STATE_DISABLED, "disabled", false },
+		{ BR_STATE_FORWARDING, "forwarding behind that", true },
+	};
+	const char *of = l3 ? (single ? "L3 single" : "L3 own") : (single ? "L2 single" : "L2 own");
+	const vni_t vni = l3 ? L3VNI : L2VNI;
+	char name[128], want[64];
+	bool served = true;
+
+	if (l3)
+		red_is_up(single);
+	else
+		l2_is_up(single);
+	for (size_t i = 0; i < array_size(events); i++) {
+		start_over();
+		port_state(&vx, events[i].state);
+		snprintfrr(name, sizeof(name), "VLAN state, %s: %s: what bgpd hears", of,
+			   events[i].what);
+		snprintfrr(want, sizeof(want),
+			   events[i].serves == served ? "nothing"
+			   : served		      ? "del %u"
+						      : "add %u on svi",
+			   vni);
+		check_told(name, want);
+		snprintfrr(name, sizeof(name), "VLAN state, %s: %s: the reason", of,
+			   events[i].what);
+		check(name, reason(vni), events[i].serves ? "Up" : "vlan-blocked");
+		served = events[i].serves;
+		if (l3 && !served) {
+			snprintfrr(name, sizeof(name), "VLAN state, %s: %s: no row", of,
+				   events[i].what);
+			check_rows(name, "- -");
+		}
+	}
+	if (l3) {
+		snprintfrr(name, sizeof(name), "VLAN state, %s: the rows are back", of);
+		check_rows(name, single ? "99 svi,vx" : "99 svi");
+	}
+}
+
+static void vlan_state_l3_own(void)
+{
+	vlan_goes_through_its_states(true, false);
+}
+
+static void vlan_state_l3_single(void)
+{
+	vlan_goes_through_its_states(true, true);
+}
+
+static void vlan_state_l2_own(void)
+{
+	vlan_goes_through_its_states(false, false);
+}
+
+static void vlan_state_l2_single(void)
+{
+	vlan_goes_through_its_states(false, true);
+}
+
+/* The state is the port's, in the bridge it is in now, and counts while that filters */
+static void vlan_state_of_the_port(void)
+{
+	l2_is_up(false);
+	port_state(&vx, BR_STATE_BLOCKING);
+	check("VLAN state: blocked", reason(L2VNI), "vlan-blocked");
+	br.filtering = false;
+	says(&br);
+	settle();
+	check("VLAN state: a bridge that does not filter asks for none", reason(L2VNI), "Up");
+	br.filtering = true;
+	says(&br);
+	settle();
+	check("VLAN state: it filters again", reason(L2VNI), "vlan-blocked");
+	one_vlan(&vx, OTHER_VID, 0);
+	settle();
+	check("VLAN state: another VLAN has its own", reason(L2VNI), "Up");
+	one_vlan(&vx, VLAN, 0);
+	settle();
+	check("VLAN state: the VLAN of before as it was seen last", reason(L2VNI), "vlan-blocked");
+	port_states(&vx, NULL, 0);
+	check("VLAN state: the answer has it no more", reason(L2VNI), "Up");
+	port_state(&vx, BR_STATE_BLOCKING);
+	gone(&vx);
+	vx.index = VX_AGAIN;
+	joins(&vx, VLAN);
+	settle();
+	check("VLAN state: a device made again has none", reason(L2VNI), "Up");
+	port_state(&vx, BR_STATE_BLOCKING);
+	check("VLAN state: until its answer is there", reason(L2VNI), "vlan-blocked");
+	vx.in = 0;
+	says(&vx);
+	vx.in = BR;
+	joins(&vx, VLAN);
+	settle();
+	check("VLAN state: a port that came anew has none", reason(L2VNI), "Up");
+}
+
+/* Of four VNIs of a port the one whose VLAN has another state has a look */
+static void vlan_state_of_one(void)
+{
+	struct port_vlan vlans[] = { { .vlan = VLAN, .vni = L3VNI },
+				     { .vlan = OTHER_VID, .vni = OTHER_L3 },
+				     { .vlan = OTHER_VID - 1, .vni = L2VNI },
+				     { .vlan = OTHER_VID - 2, .vni = OTHER_L2 } };
+	struct vlan_state states[] = { { OTHER_VID - 2, BR_STATE_FORWARDING },
+				       { OTHER_VID - 1, BR_STATE_FORWARDING },
+				       { OTHER_VID, BR_STATE_FORWARDING },
+				       { VLAN, BR_STATE_FORWARDING } };
+
+	bds_declared();
+	vx.vni = 0;
+	says(&br);
+	says(&svi);
+	says(&vx);
+	vlans_say(&vx, vlans, 4);
+	serves(L3VNI);
+	all_looks = 0;
+	port_states(&vx, states, 4);
+	check_looks("VLAN state of one: all forward, as they were taken to", 0);
+	states[1].state = BR_STATE_BLOCKING;
+	port_states(&vx, states, 4);
+	check_looks("VLAN state of one: one is blocked", 1);
+	check("VLAN state of one: that one is down", reason(L2VNI), "vlan-blocked");
+	states[1].state = BR_STATE_LISTENING;
+	port_states(&vx, states, 4);
+	check_looks("VLAN state of one: listening is no news", 0);
+	states[1].state = BR_STATE_FORWARDING;
+	states[3].state = BR_STATE_BLOCKING;
+	port_states(&vx, states, 4);
+	check_looks("VLAN state of one: another one is blocked in its place", 2);
+}
+
+/* A VLAN that is blocked at its port is claimed by nobody there */
+static void vlan_state_ends_a_claim(void)
+{
+	l2_is_up(false);
+	vx2.vni = OTHER_L2;
+	joins(&vx2, VLAN);
+	settle();
+	check("VLAN state ends a claim: two are there", vlan_named("br", VLAN), "101 of 2");
+	port_state(&vx, BR_STATE_BLOCKING);
+	check("VLAN state ends a claim: the one that had it is blocked", vlan_named("br", VLAN),
+	      "102 of 1");
+	check("VLAN state ends a claim: the other one serves", reason(OTHER_L2), "Up");
+}
+
 /* ---- any order of the claims ---- */
 
 /*
@@ -3413,6 +3688,13 @@ int main(int argc, char **argv)
 		 claim_segments_plain);
 	in_child("segments, two VNIs: the case ran to its end", claim_segments_exchange);
 	in_child("shared walks: the case ran to its end", shared_walks);
+	in_child("VLAN state, L3 own: the case ran to its end", vlan_state_l3_own);
+	in_child("VLAN state, L3 single: the case ran to its end", vlan_state_l3_single);
+	in_child("VLAN state, L2 own: the case ran to its end", vlan_state_l2_own);
+	in_child("VLAN state, L2 single: the case ran to its end", vlan_state_l2_single);
+	in_child("VLAN state: the case ran to its end", vlan_state_of_the_port);
+	in_child("VLAN state of one: the case ran to its end", vlan_state_of_one);
+	in_child("VLAN state ends a claim: the case ran to its end", vlan_state_ends_a_claim);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

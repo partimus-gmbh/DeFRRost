@@ -1326,6 +1326,8 @@ tests_zebra_test_zebra_evpn_look_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_m
 	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=zevpn_place_decide -Wl,--wrap=zevpn_claim_now -Wl,--wrap=typed_rb_next \
 	-Wl,--wrap=clock_gettime -Wl,--wrap=_event_add_timer_msec \
+	-Wl,--wrap=dplane_port_vlan_read -Wl,--wrap=dplane_ctx_get_port_vlans \
+	-Wl,--wrap=dplane_ctx_get_port_vlan_read_usec \
 	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=dplane_ctx_get_macfdb_read_ifindex -Wl,--wrap=dplane_ctx_get_macfdb_read_number \
 	-Wl,--wrap=dplane_ctx_get_neigh_read_ifindex
