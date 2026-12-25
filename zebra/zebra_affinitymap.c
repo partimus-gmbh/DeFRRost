@@ -43,9 +43,12 @@ static void zebra_affinity_map_update(const char *affmap_name, uint16_t old_pos,
 	}
 }
 
+/*
+ * The affinity maps come from mgmtd alone: zebra installs no command for
+ * them, and a line of zebra.conf for one is unknown (lib/mgmt_be_client.h,
+ * config_xpaths).
+ */
 void zebra_affinity_map_init(void)
 {
-	affinity_map_init();
-
 	affinity_map_set_update_hook(zebra_affinity_map_update);
 }

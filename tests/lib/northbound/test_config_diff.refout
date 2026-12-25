@@ -96,4 +96,19 @@
    create /frr-test-ordered:c/defaulted[.='second']
    create /frr-test-ordered:c/defaulted[.='first']
    daemon has {"frr-test-ordered:c":{"plain":["a"],"defaulted":["second","first"]}}
+== an entry goes with its nodes: leaves set explicitly get their defaults first
+   from {"frr-test-ordered:unit":[{"name":"u1","plain":"p","defaulted":"x","inner":{"deep":"z"},"held":{"in-held":"q"}},{"name":"u2"}]}
+   to   {"frr-test-ordered:unit":[{"name":"u2"}]}
+   destroy /frr-test-ordered:unit[name='u1']/plain
+   destroy /frr-test-ordered:unit[name='u1']/held
+   modify /frr-test-ordered:unit[name='u1']/defaulted (implicit default)
+   modify /frr-test-ordered:unit[name='u1']/inner/deep (implicit default)
+   destroy /frr-test-ordered:unit[name='u1']
+   daemon has {"frr-test-ordered:unit":[{"name":"u2"}]}
+== a default value set explicitly goes with its entry
+   from {"frr-test-ordered:unit":[{"name":"u1","defaulted":"d"}]}
+   to   {}
+   modify /frr-test-ordered:unit[name='u1']/defaulted (implicit default)
+   destroy /frr-test-ordered:unit[name='u1']
+   daemon has {}
 end.

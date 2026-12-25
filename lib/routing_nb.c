@@ -20,6 +20,12 @@ const struct frr_yang_module_info frr_routing_info = {
 			.cbs = {
 				.create = routing_control_plane_protocols_control_plane_protocol_create,
 				.destroy = routing_control_plane_protocols_control_plane_protocol_destroy,
+				/*
+				 * The protocol's own nodes in an entry (staticd's routes and
+				 * SIDs, say) are destroyed by their own callbacks before the
+				 * entry, as when they are deleted one by one.
+				 */
+				.flags = F_NB_CB_DESTROY_RECURSE,
 			}
 		},
 		{

@@ -11,6 +11,7 @@
 #include "libfrr.h"
 #include "log.h"
 #include "lib_errors.h"
+#include "mgmt_be_client.h"
 #include "model_driven.h"
 #include "hash.h"
 #include "command.h"
@@ -458,8 +459,9 @@ void nb_config_replace(struct nb_config *config_dst,
 static inline int nb_config_cb_compare(const struct nb_config_cb *a,
 				       const struct nb_config_cb *b)
 {
-	bool a_destroy = a->operation == NB_CB_DESTROY;
-	bool b_destroy = b->operation == NB_CB_DESTROY;
+	/* a leaf that goes with its entry gets its default among the destroys */
+	bool a_destroy = a->operation == NB_CB_DESTROY || a->deleted;
+	bool b_destroy = b->operation == NB_CB_DESTROY || b->deleted;
 
 	/*
 	 * Sort by operation first. All "destroys" must come first, to correctly
@@ -502,15 +504,10 @@ static inline int nb_config_cb_compare(const struct nb_config_cb *a,
 }
 RB_GENERATE(nb_config_cbs, nb_config_cb, entry, nb_config_cb_compare);
 
-void nb_config_diff_add_change(struct nb_config_cbs *changes,
-			       enum nb_cb_operation operation, uint32_t *seq,
-			       const struct lyd_node *dnode)
+static struct nb_config_change *nb_config_change_new(enum nb_cb_operation operation, uint32_t *seq,
+						     const struct lyd_node *dnode)
 {
 	struct nb_config_change *change;
-
-	/* Ignore unimplemented nodes. */
-	if (!dnode->schema->priv)
-		return;
 
 	change = XCALLOC(MTYPE_NB_CONFIG, sizeof(*change));
 	change->cb.operation = operation;
@@ -518,7 +515,19 @@ void nb_config_diff_add_change(struct nb_config_cbs *changes,
 	*seq = *seq + 1;
 	change->cb.nb_node = dnode->schema->priv;
 	change->cb.dnode = dnode;
+	return change;
+}
 
+void nb_config_diff_add_change(struct nb_config_cbs *changes, enum nb_cb_operation operation,
+			       uint32_t *seq, const struct lyd_node *dnode)
+{
+	struct nb_config_change *change;
+
+	/* Ignore unimplemented nodes. */
+	if (!dnode->schema->priv)
+		return;
+
+	change = nb_config_change_new(operation, seq, dnode);
 	RB_INSERT(nb_config_cbs, changes, &change->cb);
 }
 
@@ -530,6 +539,7 @@ void nb_config_diff_del_changes(struct nb_config_cbs *changes)
 		change = (struct nb_config_change *)RB_ROOT(nb_config_cbs,
 							    changes);
 		RB_REMOVE(nb_config_cbs, changes, &change->cb);
+		lyd_free_all(change->owned);
 		XFREE(MTYPE_NB_CONFIG, change);
 	}
 }
@@ -609,16 +619,89 @@ void nb_config_diff_created(const struct lyd_node *dnode, uint32_t *seq,
 	}
 }
 
-static void nb_config_diff_deleted(const struct lyd_node *dnode, uint32_t *seq,
-				   struct nb_config_cbs *changes)
+/*
+ * A leaf that goes with its entry and has a schema default: deleted alone,
+ * it would get its modify with the default value (nb_config_diff(), a
+ * replace or a default-only change). It gets the same when its entry goes,
+ * so an object that outlives its entry (an interface the kernel still has)
+ * keeps nothing of it. A leaf that was never set has nothing to undo.
+ */
+static bool nb_config_diff_leaf_to_reset(const struct lyd_node *dnode)
+{
+	return dnode->schema->nodetype == LYS_LEAF && !CHECK_FLAG(dnode->flags, LYD_DEFAULT) &&
+	       yang_snode_get_default(dnode->schema) &&
+	       !nb_cb_operation_is_valid(NB_CB_DESTROY, dnode->schema) &&
+	       nb_cb_operation_is_valid(NB_CB_MODIFY, dnode->schema);
+}
+
+/*
+ * Add the modifies that give the leaves in resets (all below entry) their
+ * defaults. The default values are taken from a copy of entry that holds
+ * its keys and the implicit defaults alone, the first change owns it.
+ */
+static void nb_config_diff_resets(const struct lyd_node *entry, const struct lyd_node **resets,
+				  uint32_t *seq, struct nb_config_cbs *changes)
+{
+	struct nb_config_change *change, *owner = NULL;
+	struct lyd_node *copy = NULL, *top;
+	const struct lyd_node **leaf;
+	const struct lyd_node *dflt;
+	char xpath[XPATH_MAXLEN];
+
+	if (!darr_len(resets))
+		return;
+	if (lyd_dup_single(entry, NULL, LYD_DUP_WITH_PARENTS, &copy) ||
+	    lyd_new_implicit_tree(copy, LYD_IMPLICIT_NO_STATE, NULL)) {
+		flog_err(EC_LIB_LIBYANG, "%s: cannot copy the defaults of %s", __func__,
+			 yang_dnode_get_path(entry, xpath, sizeof(xpath)));
+		lyd_free_all(copy);
+		return;
+	}
+	for (top = copy; lyd_parent(top); top = lyd_parent(top))
+		;
+
+	darr_foreach_p (resets, leaf) {
+		yang_dnode_get_path(*leaf, xpath, sizeof(xpath));
+		dflt = yang_dnode_get(top, xpath);
+		/* not reached through containers alone: its own node's destroy takes it */
+		if (!dflt || !CHECK_FLAG(dflt->flags, LYD_DEFAULT))
+			continue;
+		change = nb_config_change_new(NB_CB_MODIFY, seq, dflt);
+		change->cb.deleted = *leaf;
+		if (!owner) {
+			owner = change;
+			owner->owned = top;
+		}
+		RB_INSERT(nb_config_cbs, changes, &change->cb);
+	}
+	if (!owner)
+		lyd_free_all(top);
+}
+
+/*
+ * resets is NULL outside an entry whose nodes go with it, else where the
+ * leaves to reset are collected for the nearest such entry.
+ */
+static void nb_config_diff_deleted_worker(const struct lyd_node *dnode, uint32_t *seq,
+					  struct nb_config_cbs *changes,
+					  const struct lyd_node ***resets)
 {
 	struct nb_node *nb_node = dnode->schema->priv;
+	const struct lyd_node **own = NULL, **leaf;
 	struct lyd_node *child;
 	bool recursed = false;
+	bool destroy;
 
 	/* Ignore unimplemented nodes. */
 	if (!nb_node)
 		return;
+
+	if (resets && nb_config_diff_leaf_to_reset(dnode)) {
+		darr_push(*resets, dnode);
+		return;
+	}
+
+	destroy = nb_cb_operation_is_valid(NB_CB_DESTROY, dnode->schema);
 
 	/*
 	 * If the CB structure indicates it (recurse flag set), call the destroy
@@ -628,11 +711,18 @@ static void nb_config_diff_deleted(const struct lyd_node *dnode, uint32_t *seq,
 	    CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_DESTROY_RECURSE)) {
 		recursed = true;
 		LY_LIST_FOR (lyd_child(dnode), child) {
-			nb_config_diff_deleted(child, seq, changes);
+			nb_config_diff_deleted_worker(child, seq, changes, &own);
 		}
+		/* the defaults come after the children's destroys, before this node's */
+		if (destroy || !resets)
+			nb_config_diff_resets(dnode, own, seq, changes);
+		else
+			darr_foreach_p (own, leaf)
+				darr_push(*resets, *leaf);
+		darr_free(own);
 	}
 
-	if (nb_cb_operation_is_valid(NB_CB_DESTROY, dnode->schema))
+	if (destroy)
 		nb_config_diff_add_change(changes, NB_CB_DESTROY, seq, dnode);
 	else if (CHECK_FLAG(dnode->schema->nodetype, LYS_CONTAINER) && !recursed) {
 		/*
@@ -641,9 +731,15 @@ static void nb_config_diff_deleted(const struct lyd_node *dnode, uint32_t *seq,
 		 * no destroy CB themselves.
 		 */
 		LY_LIST_FOR (lyd_child(dnode), child) {
-			nb_config_diff_deleted(child, seq, changes);
+			nb_config_diff_deleted_worker(child, seq, changes, resets);
 		}
 	}
+}
+
+static void nb_config_diff_deleted(const struct lyd_node *dnode, uint32_t *seq,
+				   struct nb_config_cbs *changes)
+{
+	nb_config_diff_deleted_worker(dnode, seq, changes, NULL);
 }
 
 static int nb_lyd_diff_get_op(const struct lyd_node *dnode)
@@ -1922,17 +2018,20 @@ int nb_candidate_validate(struct nb_context *context,
 }
 
 /*
- * A model-driven module (lib/model_driven.h) is mgmtd's: a northbound of
- * the daemon's own (gRPC, sysrepo, PCEP) does not change it past mgmtd, as
- * the legacy CLI does not (nb_cli_refuse_model_driven()). True when changes
- * hold a change of one, with errmsg set.
+ * A model-driven module (lib/model_driven.h) is mgmtd's, and in a backend of
+ * mgmtd what it takes from mgmtd (mgmt_be_client_owns_xpath()): a northbound
+ * of the daemon's own (gRPC, sysrepo, PCEP) does not change it past mgmtd,
+ * as the legacy CLI does not (nb_cli_refuse_mgmtd_owned()). True when
+ * changes hold a change of one, with errmsg set.
  */
-static bool nb_changes_refuse_model_driven(enum nb_client client,
-					   const struct nb_config_cbs *changes, char *errmsg,
-					   size_t errmsg_len)
+static bool nb_changes_refuse_mgmtd_owned(enum nb_client client,
+					  const struct nb_config_cbs *changes, char *errmsg,
+					  size_t errmsg_len)
 {
 	const struct nb_config_cb *cb;
 	const struct lyd_node *top;
+	char *xpath;
+	bool owned;
 
 	switch (client) {
 	case NB_CLIENT_GRPC:
@@ -1946,7 +2045,17 @@ static bool nb_changes_refuse_model_driven(enum nb_client client,
 		return false;
 	}
 	RB_FOREACH (cb, nb_config_cbs, changes) {
-		if (!cb->dnode || yang_dnode_engine(cb->dnode) != CLI_ENGINE_MD)
+		if (!cb->dnode)
+			continue;
+		xpath = lyd_path(cb->dnode, LYD_PATH_STD, NULL, 0);
+		owned = xpath && mgmt_be_client_owns_xpath(xpath);
+		if (owned)
+			snprintfrr(errmsg, errmsg_len,
+				   "%s is configured through mgmtd, not in this daemon", xpath);
+		free(xpath);
+		if (owned)
+			return true;
+		if (yang_dnode_engine(cb->dnode) != CLI_ENGINE_MD)
 			continue;
 		for (top = cb->dnode; lyd_parent(top); top = lyd_parent(top))
 			;
@@ -1981,7 +2090,7 @@ int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *can
 		return NB_ERR_NO_CHANGES;
 	}
 
-	if (nb_changes_refuse_model_driven(context.client, &changes, errmsg, errmsg_len)) {
+	if (nb_changes_refuse_mgmtd_owned(context.client, &changes, errmsg, errmsg_len)) {
 		nb_config_diff_del_changes(&changes);
 		return NB_ERR_VALIDATION;
 	}
@@ -2856,7 +2965,7 @@ static struct nb_config_cb *nb_apply_finish_cb_find(struct nb_config_cbs *cbs,
 						    const struct nb_node *nb_node,
 						    const struct lyd_node *dnode)
 {
-	struct nb_config_cb s;
+	struct nb_config_cb s = {};
 
 	s.operation = operation;
 	s.seq = nb_apply_finish_seq(operation, dnode);
@@ -2904,14 +3013,16 @@ static void nb_transaction_apply_finish(struct nb_transaction *transaction,
 	/* Identify the 'apply_finish' callbacks that need to be called. */
 	RB_FOREACH (cb, nb_config_cbs, &transaction->changes) {
 		struct nb_config_change *change = (struct nb_config_change *)cb;
-		const struct lyd_node *dnode = change->cb.dnode;
+		/* a leaf that gets its default because its entry goes, goes too */
+		bool gone = change->cb.operation == NB_CB_DESTROY || change->cb.deleted;
+		const struct lyd_node *dnode = change->cb.deleted ?: change->cb.dnode;
 
 		/*
 		 * A deletion below an object, or of the object itself, is
 		 * reported to that object only: as a change if the object
 		 * survives, as a deletion if it does not.
 		 */
-		if (change->cb.operation == NB_CB_DESTROY) {
+		if (gone) {
 			const struct lyd_node *obj = nb_apply_finish_object(dnode);
 
 			if (obj) {
@@ -2940,7 +3051,7 @@ static void nb_transaction_apply_finish(struct nb_transaction *transaction,
 		 * (the 'apply_finish' callbacks from the node ancestors should
 		 * be called though).
 		 */
-		if (change->cb.operation == NB_CB_DESTROY) {
+		if (gone) {
 			char xpath[XPATH_MAXLEN];
 
 			dnode = lyd_parent(dnode);

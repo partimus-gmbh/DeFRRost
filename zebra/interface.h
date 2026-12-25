@@ -315,6 +315,8 @@ extern void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
 				  const char *label, struct prefix *pp);
 extern void if_ip_address_uninstall(struct interface *ifp,
 				    struct prefix *prefix, struct prefix *pp);
+extern void if_ip_address_relabel(struct interface *ifp, struct prefix *prefix, const char *label,
+				  struct prefix *pp);
 extern void if_ipv6_address_install(struct interface *ifp,
 				    struct prefix *prefix);
 extern void if_ipv6_address_uninstall(struct interface *ifp,

@@ -4102,28 +4102,119 @@ void if_ip_address_install(struct interface *ifp, struct prefix *prefix,
 	}
 }
 
-void if_ip_address_uninstall(struct interface *ifp, struct prefix *prefix,
-			     struct prefix *pp)
+/*
+ * A configured address ifc of ifp is no longer configured. One that is in the
+ * kernel (REAL) is in the subnet list and its clients know it: it goes with
+ * the kernel's word only (connected_withdraw()), also when its delete is on
+ * its way already. One that is neither there nor on its way is freed here.
+ */
+static void if_address_uninstall(struct interface *ifp, struct connected *ifc)
 {
-	struct connected *ifc;
-
-	ifc = connected_check_ptp(ifp, prefix, pp);
-	assert(ifc);
-
 	UNSET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
 
-	/* This is not real address or interface is not active. */
-	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED)
-	    || !CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
+	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL) &&
+	    (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED) ||
+	     !CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE))) {
 		if_connected_del(ifp->connected, ifc);
 		connected_free(&ifc);
 		return;
 	}
 
-	/* This is real route. */
-	dplane_intf_addr_unset(ifp, ifc);
+	/* not queued: its delete was sent already */
+	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED))
+		return;
 
+	dplane_intf_addr_unset(ifp, ifc);
 	UNSET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
+}
+
+void if_ip_address_uninstall(struct interface *ifp, struct prefix *prefix, struct prefix *pp)
+{
+	struct connected *ifc;
+
+	ifc = connected_check_ptp(ifp, prefix, pp);
+	assert(ifc);
+	if_address_uninstall(ifp, ifc);
+}
+
+/*
+ * The other configured IPv4 addresses of ifp in the subnet whose primary
+ * address may be ifc, in the kernel or on their way there, in a new list
+ * (empty when ifc is a secondary or neither in the kernel nor on its way).
+ * Linux takes them out with their primary unless promote_secondaries is set.
+ * They are taken from what is configured: the subnet list holds an address
+ * only once the kernel announced it.
+ */
+static struct list *if_subnet_secondaries(struct interface *ifp, struct connected *ifc)
+{
+	struct list *secondaries = list_new();
+	struct connected *other;
+	struct prefix cp, op;
+
+	if (CHECK_FLAG(ifc->flags, ZEBRA_IFA_SECONDARY) ||
+	    !CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL | ZEBRA_IFC_QUEUED))
+		return secondaries;
+
+	cp = *CONNECTED_PREFIX(ifc);
+	apply_mask(&cp);
+	frr_each (if_connected, ifp->connected, other) {
+		if (other == ifc || other->address->family != AF_INET ||
+		    !CHECK_FLAG(other->conf, ZEBRA_IFC_CONFIGURED) ||
+		    !CHECK_FLAG(other->conf, ZEBRA_IFC_QUEUED))
+			continue;
+		op = *CONNECTED_PREFIX(other);
+		apply_mask(&op);
+		if (prefix_same(&op, &cp))
+			listnode_add(secondaries, other);
+	}
+	return secondaries;
+}
+
+/*
+ * A configured IPv4 address gets label (NULL: none). The kernel keeps the
+ * label of an address for its life: the address goes out and comes in again
+ * with the new one. Nothing to do when it has that label already.
+ *
+ * On a primary address the configured secondaries of its subnet go out before
+ * it and come in again after it, so that they are back whether the kernel
+ * takes them out with their primary or promotes one of them.
+ */
+void if_ip_address_relabel(struct interface *ifp, struct prefix *prefix, const char *label,
+			   struct prefix *pp)
+{
+	struct list *secondaries = NULL;
+	struct connected *ifc, *other;
+	struct listnode *node;
+
+	ifc = connected_check_ptp(ifp, prefix, pp);
+	if (ifc && !strcmp(ifc->label ?: "", label ?: ""))
+		return;
+	if (ifc && CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE))
+		secondaries = if_subnet_secondaries(ifp, ifc);
+
+	/* queued and active: the uninstall keeps them, only the kernel's word frees them */
+	if (secondaries)
+		for (ALL_LIST_ELEMENTS_RO(secondaries, node, other))
+			if_ip_address_uninstall(ifp, other->address,
+						CONNECTED_PEER(other) ? other->destination : NULL);
+	if (ifc)
+		if_ip_address_uninstall(ifp, prefix, pp);
+
+	/* still there while the kernel has not taken it out */
+	ifc = connected_check_ptp(ifp, prefix, pp);
+	if (ifc) {
+		XFREE(MTYPE_CONNECTED_LABEL, ifc->label);
+		if (label)
+			ifc->label = XSTRDUP(MTYPE_CONNECTED_LABEL, label);
+	}
+	if_ip_address_install(ifp, prefix, label, pp);
+
+	if (secondaries) {
+		for (ALL_LIST_ELEMENTS_RO(secondaries, node, other))
+			if_ip_address_install(ifp, other->address, other->label,
+					      CONNECTED_PEER(other) ? other->destination : NULL);
+		list_delete(&secondaries);
+	}
 }
 
 void if_ipv6_address_install(struct interface *ifp, struct prefix *prefix)
@@ -4175,21 +4266,7 @@ void if_ipv6_address_uninstall(struct interface *ifp, struct prefix *prefix)
 
 	ifc = connected_check(ifp, prefix);
 	assert(ifc);
-
-	UNSET_FLAG(ifc->conf, ZEBRA_IFC_CONFIGURED);
-
-	/* This is not real address or interface is not active. */
-	if (!CHECK_FLAG(ifc->conf, ZEBRA_IFC_QUEUED)
-	    || !CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE)) {
-		if_connected_del(ifp->connected, ifc);
-		connected_free(&ifc);
-		return;
-	}
-
-	/* This is real route. */
-	dplane_intf_addr_unset(ifp, ifc);
-
-	UNSET_FLAG(ifc->conf, ZEBRA_IFC_QUEUED);
+	if_address_uninstall(ifp, ifc);
 }
 
 /* Allocate and initialize interface vector. */

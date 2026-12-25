@@ -870,6 +870,13 @@ struct nb_config_cb {
 	uint32_t seq;
 	const struct nb_node *nb_node;
 	const struct lyd_node *dnode;
+	/*
+	 * Set for the modify that gives a leaf its default value because the
+	 * leaf goes with its entry (F_NB_CB_DESTROY_RECURSE): the leaf in the
+	 * old configuration. dnode then holds the default. The change is
+	 * processed with the destroys, before the entry's own destroy.
+	 */
+	const struct lyd_node *deleted;
 };
 RB_HEAD(nb_config_cbs, nb_config_cb);
 RB_PROTOTYPE(nb_config_cbs, nb_config_cb, entry, nb_config_cb_compare);
@@ -879,6 +886,8 @@ struct nb_config_change {
 	struct nb_config_cb cb;
 	union nb_resource resource;
 	bool prepare_ok;
+	/* a tree the change owns (the defaults of an entry that goes), or NULL */
+	struct lyd_node *owned;
 };
 
 /* Northbound configuration transaction. */

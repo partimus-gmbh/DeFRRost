@@ -19,6 +19,7 @@
 #include "yang_translator.h"
 #include "northbound.h"
 #include "northbound_cli.h"
+#include "mgmt_be_client.h"
 #include "model_driven.h"
 #include "lib/northbound_cli_clippy.c"
 
@@ -248,11 +249,13 @@ static void create_xpath_base_abs(struct vty *vty, char *xpath_base_abs,
 }
 
 /*
- * The legacy CLI never writes a model-driven module (lib/model_driven.h): a
- * command with a change that reaches one is refused whole, in every daemon
- * and on every vty, files included. True when it was refused.
+ * The legacy CLI never writes what mgmtd owns: a model-driven module
+ * (lib/model_driven.h), in every daemon, and in a backend of mgmtd what the
+ * backend takes from mgmtd (mgmt_be_client_owns_xpath()). A command with a
+ * change that reaches one is refused whole, on every vty, files included.
+ * True when it was refused.
  */
-static bool nb_cli_refuse_model_driven(struct vty *vty, const char *xpath_base)
+static bool nb_cli_refuse_mgmtd_owned(struct vty *vty, const char *xpath_base)
 {
 	char xpath[XPATH_MAXLEN];
 	enum cli_engine engine;
@@ -266,6 +269,11 @@ static bool nb_cli_refuse_model_driven(struct vty *vty, const char *xpath_base)
 			strlcat(xpath, change + 1, sizeof(xpath));
 		} else {
 			strlcpy(xpath, change, sizeof(xpath));
+		}
+		if (mgmt_be_client_owns_xpath(xpath)) {
+			vty_out(vty, "%% %s is configured through mgmtd, not in this daemon\n",
+				xpath);
+			return true;
 		}
 		if (!yang_xpath_engine(xpath, &engine) || engine != CLI_ENGINE_MD)
 			continue;
@@ -290,7 +298,7 @@ static int _nb_cli_apply_changes(struct vty *vty, const char *xpath_base, bool c
 	if (vty->cfg_changes_overflow)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (nb_cli_refuse_model_driven(vty, xpath_base_abs))
+	if (nb_cli_refuse_mgmtd_owned(vty, xpath_base_abs))
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (vty->type != VTY_FILE && nb_cli_apply_changes_mgmt_cb)

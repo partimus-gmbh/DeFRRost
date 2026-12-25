@@ -116,6 +116,8 @@ static void static_startup(void)
 	static_zebra_init();
 	vty_init(master, true);
 	static_vrf_init();
+	/* mgmtd's `vrf` node, which the route commands of static_vty_init() use */
+	vrf_cmd_init(NULL);
 	static_vty_init();
 
 	hook_register(routing_conf_event,

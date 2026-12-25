@@ -291,9 +291,10 @@ static void yang_section_save_rejected(const char *path, bool replace, const cha
  * describe one configuration together: the section merges into what the
  * files read before it gave, as their text does, and the start replaces
  * the model-driven configuration with the sum. A section that does not
- * validate is left out and saved next to the file.
+ * validate is left out and saved next to the file. Whether the section went
+ * into the candidate.
  */
-void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bool replace)
+bool mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bool replace)
 {
 	struct nb_context context = { .client = NB_CLIENT_CLI, .user = vty };
 	struct nb_config *check;
@@ -307,7 +308,7 @@ void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bo
 	data = yang_config_read(fp, &len);
 	if (!data) {
 		zlog_err("Could not read the YANG section of %s: %s", path, safe_strerror(errno));
-		return;
+		return false;
 	}
 
 	ret = mgmt_md_config_parse(data, len, SECTION, &tree, errmsg, sizeof(errmsg));
@@ -340,6 +341,7 @@ void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bo
 		yang_section_save_rejected(path, replace, data, len);
 	}
 	XFREE(MTYPE_TMP, data);
+	return !ret;
 }
 
 void mgmt_yang_section_init(void)

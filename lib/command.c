@@ -1347,6 +1347,24 @@ static bool config_file_line_is(const char *line, const char *word)
 	return line[strspn(line, " \t\r\n")] == '\0';
 }
 
+bool config_file_read_ends(enum node_type node, const char *line, FILE *fp, bool *rest)
+{
+	char buf[VTY_BUFSIZ];
+	const char *text;
+
+	*rest = false;
+	if (node != CONFIG_NODE ||
+	    (!config_file_line_is(line, "exit") && !config_file_line_is(line, "quit")))
+		return false;
+
+	while (fgets(buf, sizeof(buf), fp)) {
+		text = buf + strspn(buf, " \t\r\n");
+		if (*text != '\0' && *text != '!' && *text != '#')
+			*rest = true;
+	}
+	return true;
+}
+
 /* Configuration make from file. */
 int config_from_file(struct vty *vty, FILE *fp, unsigned int *line_num)
 {
@@ -1359,6 +1377,8 @@ int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, boo
 			  bool *replace)
 {
 	int ret, error_ret = 0;
+	bool rest;
+
 	*line_num = 0;
 	*section = false;
 	*replace = false;
@@ -1375,14 +1395,18 @@ int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, boo
 		 * The configuration mode is the file's until its end: an "end"
 		 * line ("show running-config" has one before the section) would
 		 * close it, with its candidate, before the rest of the file and
-		 * its section, as vtysh skips it. An "exit" from the
-		 * configuration node ends the file, its section with it.
+		 * its section, as vtysh skips it. An "exit" or "quit" from
+		 * the configuration node ends the read, its section with it:
+		 * with lines behind it, the read is not complete.
 		 */
 		if (config_file_line_is(vty->buf, "end"))
 			continue;
-		if (vty->node == CONFIG_NODE && config_file_line_is(vty->buf, "exit")) {
-			zlog_warn("Configuration file: early exit at line %u, the rest is ignored",
-				  *line_num);
+		if (config_file_read_ends(vty->node, vty->buf, fp, &rest)) {
+			if (rest) {
+				zlog_err("Configuration file: line %u ends the read, the lines behind it are not read",
+					 *line_num);
+				error_ret = CMD_WARNING_CONFIG_FAILED;
+			}
 			break;
 		}
 

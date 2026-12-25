@@ -63,6 +63,14 @@ struct mgmt_be_client_adapter {
 	 * (mgmtd/mgmt_startup.h): nothing of running is read for it yet.
 	 */
 	bool cfg_held;
+	/* It subscribed holding configuration (struct mgmt_msg_subscribe). */
+	bool holds_config;
+	/*
+	 * Not in sync: it holds configuration, and running is not whole
+	 * (mgmt_startup_running_whole()). Its first configuration waits for a
+	 * load that is applied, it keeps what it holds meanwhile.
+	 */
+	bool cfg_unsynced;
 	/* mgmtd sent it CFG_INIT_DONE on this connection */
 	bool cfg_init_sent;
 
@@ -141,9 +149,9 @@ extern struct mgmt_be_client_adapter *mgmt_be_get_adapter_by_id(mgmt_be_client_i
 extern void mgmt_be_adapter_send_cfg_init_done(struct mgmt_be_client_adapter *adapter);
 
 /*
- * The clients that wait for their full configuration (cfg_pending), held
- * until mgmtd's startup configuration is complete (mgmtd/mgmt_startup.h) or
- * about to get it. An ordinary commit, validate-only included, applies
+ * The clients that wait for their full configuration (cfg_pending): held
+ * until mgmtd's startup configuration is complete (mgmtd/mgmt_startup.h),
+ * not in sync until running is whole, or about to get it. An ordinary commit, validate-only included, applies
  * nothing to them: each validates the full configuration the commit would
  * give it, and the full configuration it gets later carries the commit.
  */
@@ -160,13 +168,14 @@ extern void mgmt_be_adapter_toggle_client_debug(bool set);
 extern struct nb_config_cbs mgmt_be_adapter_get_config(struct mgmt_be_client_adapter *adapter,
 						       const struct nb_config *config);
 
-/* mgmtd's startup configuration is complete: send the held their first one. */
-extern void mgmt_be_adapter_startup_complete(void);
-
 /*
- * Dump backend adapter status to vty.
+ * mgmtd's startup configuration is complete, or running became whole: send
+ * the held and the not in sync whose wait is over their first one.
  */
-extern void mgmt_be_adapter_status_write(struct vty *vty);
+extern void mgmt_be_adapter_startup_release(void);
+
+/* `show mgmt backend-adapter all [json]`. */
+extern void mgmt_be_adapter_status_write(struct vty *vty, bool uj);
 
 /*
  * Dump xpath registry for each backend client to vty.

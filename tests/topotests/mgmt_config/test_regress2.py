@@ -106,15 +106,15 @@ def test_regression_disconnect_after_abort(tgen):
     # Last dump is after no vrf; VRF_CONFIGURED is gone, kernel VRF remains.
     assert "(configured)" not in red_lines[-1], red_lines[-1]
 
-    step("Trigger a VALIDATE abort via no interface on an active interface")
+    step("Trigger a VALIDATE abort via an interface name the backends refuse")
     output = r1g.vtysh_multicmd(
         """
         conf t
-            no interface r1-eth0
+            interface name-longer-than-16
         end
         """
     )
-    assert "only inactive interfaces can be deleted" in output.lower()
+    assert "maximum interface name length is 16 characters" in output.lower()
 
     logged = wl.snapshot()
 

@@ -141,14 +141,16 @@ void vty_resume_response(struct vty *vty, int ret)
 {
 	uint8_t header[4] = {0, 0, 0, 0};
 
+	/*
+	 * A client lost while the command ran shows here, as the answer cannot
+	 * be written: no read waits for the session, so it is closed below,
+	 * with what it holds (the locks of a load among it).
+	 */
 	if (vty->type != VTY_FILE) {
 		header[3] = ret;
 		buffer_put(vty->obuf, header, 4);
-		if (!event_is_scheduled(vty->t_write) && (vtysh_flush(vty) < 0)) {
-			zlog_err("failed to vtysh_flush");
-			/* Try to flush results; exit if a write error occurs */
-			return;
-		}
+		if (!event_is_scheduled(vty->t_write) && (vtysh_flush(vty) < 0))
+			zlog_err("failed to vtysh_flush, closing the session");
 	}
 
 	if (vty->status == VTY_CLOSE)
@@ -614,7 +616,18 @@ static int vty_command(struct vty *vty, char *buf)
 
 	GETRUSAGE(&before);
 
+	/*
+	 * A declaration that the load is complete holds for the command right
+	 * after it, any command: only the end of the session may come then,
+	 * and every other command withdraws it.
+	 */
+	vty->mgmt_load_after_complete = vty->mgmt_load_complete;
+	vty->mgmt_load_complete = false;
 	ret = cmd_execute(vty, buf, NULL, 0);
+	vty->mgmt_load_after_complete = false;
+	/* a command that answers later tells it in vty_mgmt_resume_response() */
+	if (vty->mgmt_load && ret != CMD_SUCCESS && ret != CMD_SUSPEND)
+		vty->mgmt_load_failed = true;
 
 	GETRUSAGE(&after);
 
@@ -2778,10 +2791,16 @@ void vty_read_file(struct nb_config *config, FILE *confp)
 	vty_read_file_finish(vty, config);
 }
 
-void vty_read_file_finish(struct vty *vty, struct nb_config *config)
+/*
+ * Log the errors of a file read into vty and, with config NULL, commit what
+ * it read. Whether every commit of the read succeeded: this one (true without
+ * one) and each batch committed before it.
+ */
+bool vty_read_file_finish(struct vty *vty, struct nb_config *config)
 {
 	struct vty_error *ve;
 	struct listnode *node;
+	bool committed = true;
 
 	/* Flush any previous errors before printing messages below */
 	buffer_flush_all(vty->obuf, vty->wfd);
@@ -2840,13 +2859,22 @@ void vty_read_file_finish(struct vty *vty, struct nb_config *config)
 		context.client = NB_CLIENT_CLI;
 		context.user = vty;
 		ret = nb_candidate_commit(context, vty->candidate_config, errmsg, sizeof(errmsg));
-		if (ret != NB_OK && ret != NB_ERR_NO_CHANGES)
+		if (ret != NB_OK && ret != NB_ERR_NO_CHANGES) {
 			zlog_err(
 				"%s: failed to read configuration file: %s (%s)",
 				__func__, nb_err_name(ret), errmsg);
+			committed = false;
+		}
+	}
+
+	/* a batch of the read whose commit failed before this one */
+	if (vty->pending_commit_failed) {
+		vty->pending_commit_failed = false;
+		committed = false;
 	}
 
 	vty_close(vty);
+	return committed;
 }
 
 /* write() may take a part of the data: go on until all of it is written. */

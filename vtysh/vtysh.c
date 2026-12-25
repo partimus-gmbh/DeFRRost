@@ -987,6 +987,7 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 	int retcode = CMD_SUCCESS;
 	char *vty_buf_copy = XCALLOC(MTYPE_VTYSH_CMD, VTY_BUFSIZ);
 	char *vty_buf_trimmed = NULL;
+	bool rest;
 
 	*section = false;
 	*replace = false;
@@ -1009,10 +1010,17 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 		if (strmatch(vty_buf_trimmed, "end"))
 			continue;
 
-		if (strmatch(vty_buf_trimmed, "exit") &&
-		    vty->node == CONFIG_NODE) {
-			fprintf(stderr, "line %d: Warning[%d]...: %s\n", lineno,
-				vty->node, "early exit from config file");
+		/*
+		 * "exit" or "quit" at the top level ends the read: with lines
+		 * behind it, the read is not complete and fails.
+		 */
+		if (config_file_read_ends(vty->node, vty->buf, fp, &rest)) {
+			if (rest) {
+				fprintf(stderr,
+					"line %d: %s ends the read, the lines behind it are not read\n",
+					lineno, vty_buf_trimmed);
+				retcode = CMD_WARNING_CONFIG_FAILED;
+			}
 			break;
 		}
 
@@ -4660,6 +4668,35 @@ static int yang_section_send(struct vtysh_client *mgmtd, const char *data, size_
 		}
 	}
 	XFREE(MTYPE_TMP, line);
+	return ret;
+}
+
+/*
+ * Tell mgmtd, in the locked session of the startup load, that the load is the
+ * complete configuration and all of it applied (XFRR_load_complete,
+ * mgmtd/mgmt_startup.h). On the connection of the load only, right before the
+ * end of its session: a new one is no load, and mgmtd takes the word only from
+ * the command before that end. No file can say it: vtysh has no such command.
+ * Without mgmtd there is nobody to tell.
+ */
+int vtysh_load_complete(void)
+{
+	struct vtysh_client *mgmtd;
+	int idx, ret;
+
+	idx = vtysh_client_lookup("mgmtd");
+	if (idx < 0 || vtysh_client[idx].fd == -1)
+		return CMD_SUCCESS;
+	mgmtd = &vtysh_client[idx];
+
+	mgmtd->held = true;
+	ret = vtysh_client_execute(mgmtd, "XFRR_load_complete");
+	if (mgmtd->fd < 0) {
+		fprintf(stderr,
+			"%% The connection to mgmtd was lost before it took the end of the load\n");
+		ret = CMD_WARNING_CONFIG_FAILED;
+	}
+	mgmtd->held = false;
 	return ret;
 }
 

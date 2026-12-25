@@ -7,6 +7,9 @@
  */
 
 #include <zebra.h>
+
+#include <sys/stat.h>
+
 #include <libyang/libyang.h>
 #include <libyang/version.h>
 #include "lib/debug.h"
@@ -93,6 +96,8 @@ void vty_mgmt_resume_response(struct vty *vty, int ret)
 			ret == CMD_SUCCESS ? "success" : "failed");
 
 	vty->mgmt_req_pending_cmd = NULL;
+	if (vty->mgmt_load && ret != CMD_SUCCESS)
+		vty->mgmt_load_failed = true;
 
 	vty_resume_response(vty, ret);
 }
@@ -101,15 +106,58 @@ void vty_mgmt_resume_response(struct vty *vty, int ret)
 /* Startup Read Config Files for all mgmt-enabled daemons. */
 /* ======================================================= */
 
+/* Whether path is proven absent: an open that failed for another cause is no absence. */
+static bool mgmt_config_absent(const char *path)
+{
+	struct stat st;
+
+	return stat(path, &st) && (errno == ENOENT || errno == ENOTDIR);
+}
+
+/*
+ * One configuration file of mgmtd's own into vty, if it exists. Whether all of
+ * it went into the candidate: absent, or opened and read without an error,
+ * its YANG section included.
+ */
+static bool mgmt_vty_read_own_file(struct vty *vty, const char *path, uint *count)
+{
+	uint line_num = 0;
+	bool section, replace;
+	bool complete = true;
+	FILE *confp;
+
+	confp = vty_open_config(path, config_default);
+	if (!confp) {
+		if (mgmt_config_absent(path))
+			return true;
+		zlog_err("mgmtd: could not open config file: %s", path);
+		return false;
+	}
+
+	zlog_info("mgmtd: reading config file: %s", path);
+
+	if (config_text_from_file(vty, confp, &line_num, &section, &replace) != CMD_SUCCESS)
+		complete = false;
+	if (section && !mgmt_yang_section_read_file(vty, confp, path, replace))
+		complete = false;
+	(*count)++;
+
+	fclose(confp);
+	return complete;
+}
+
+/*
+ * Whether every file that exists was opened, read and committed without an
+ * error: only then do the files give a complete configuration
+ * (mgmt_startup_files_read()).
+ */
 static bool mgmt_vty_read_configs(void)
 {
 	char path[PATH_MAX];
 	struct vty *vty;
-	FILE *confp;
-	uint line_num = 0;
 	uint count = 0;
 	uint index;
-	bool section, replace;
+	bool complete = true;
 
 	vty = vty_new();
 	vty->wfd = STDERR_FILENO;
@@ -132,36 +180,13 @@ static bool mgmt_vty_read_configs(void)
 
 	for (index = 0; index < array_size(mgmt_daemons); index++) {
 		snprintf(path, sizeof(path), "%s/%s.conf", frr_sysconfdir, mgmt_daemons[index]);
-
-		confp = vty_open_config(path, config_default);
-		if (!confp)
-			continue;
-
-		zlog_info("mgmtd: reading config file: %s", path);
-
-		/* Execute configuration file */
-		line_num = 0;
-		(void)config_text_from_file(vty, confp, &line_num, &section, &replace);
-		if (section)
-			mgmt_yang_section_read_file(vty, confp, path, replace);
-		count++;
-
-		fclose(confp);
+		if (!mgmt_vty_read_own_file(vty, path, &count))
+			complete = false;
 	}
 
 	snprintf(path, sizeof(path), "%s/mgmtd.conf", frr_sysconfdir);
-	confp = vty_open_config(path, config_default);
-	if (confp) {
-		zlog_info("mgmtd: reading config file: %s", path);
-
-		line_num = 0;
-		(void)config_text_from_file(vty, confp, &line_num, &section, &replace);
-		if (section)
-			mgmt_yang_section_read_file(vty, confp, path, replace);
-		count++;
-
-		fclose(confp);
-	}
+	if (!mgmt_vty_read_own_file(vty, path, &count))
+		complete = false;
 
 	/* Conditionally unlock as the config file may have "exit"d early which
 	 * would then have unlocked things.
@@ -173,15 +198,16 @@ static bool mgmt_vty_read_configs(void)
 
 	if (!count)
 		vty_close(vty);
-	else
-		vty_read_file_finish(vty, NULL);
+	else if (!vty_read_file_finish(vty, NULL))
+		complete = false;
 
 	/* a refused commit leaves the lines of the files in the candidate only */
 	nb_config_replace(vty_mgmt_candidate_config, running_config, true);
 
-	zlog_info("mgmtd: finished reading config files");
+	zlog_info("mgmtd: finished reading config files%s",
+		  complete ? "" : ", not all of them applied");
 
-	return true;
+	return complete;
 }
 
 
@@ -193,8 +219,7 @@ static bool mgmt_vty_read_configs(void)
 static void mgmt_config_read_in(struct event *event)
 {
 	if (vty_mgmt_fe_enabled()) {
-		mgmt_vty_read_configs();
-		mgmt_startup_files_read();
+		mgmt_startup_files_read(mgmt_vty_read_configs());
 	} else {
 		zlog_warn("%s: no connection to front-end server, retry in 1s", __func__);
 		event_add_timer(mm->master, mgmt_config_read_in, NULL, 1,
@@ -729,6 +754,10 @@ static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 	vty->pending_allowed = true;
 	vty->mgmt_config_locked = true;
 	/* a load of a file: the first one may be the startup configuration */
+	vty->mgmt_load = true;
+	vty->mgmt_load_failed = false;
+	vty->mgmt_load_declared = false;
+	vty->mgmt_load_complete = false;
 	mgmt_startup_load_begin(vty);
 
 	return CMD_SUCCESS;
@@ -746,11 +775,58 @@ static void vty_config_node_exit_mgmt(struct vty *vty)
 	    !mm->terminating) {
 		mgmt_fe_commit_put_back(MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, CLI_ENGINE_LEGACY);
 		vty->mgmt_num_pending_setcfg = 0;
+		vty->mgmt_load_failed = true;
 	}
+	/* a commit whose answer is still out: the load is not known applied */
+	if (vty->mgmt_req_pending_cmd)
+		vty->mgmt_load_failed = true;
 	vty->mgmt_config_locked = false;
 	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_LEGACY);
 	/* after the unlock: a backend's first configuration takes the locks */
-	mgmt_startup_load_end(vty);
+	if (vty->mgmt_load) {
+		vty->mgmt_load = false;
+		/*
+		 * complete only when the command that ends the session came
+		 * right after the declaration: not on a session that is lost
+		 */
+		mgmt_startup_load_end(vty, vty->mgmt_load_after_complete && !vty->mgmt_load_failed);
+		vty->mgmt_load_declared = false;
+		vty->mgmt_load_complete = false;
+	}
+}
+
+/*
+ * The loader of a complete configuration declares, in the locked session of
+ * its load and after all of it applied, that running now is that
+ * configuration (mgmt_startup.h). Taken once per load, only while nothing of
+ * the load failed and nothing of it waits uncommitted, and never from a file:
+ * it is the loader's word, no line of a configuration. The load counts as
+ * complete only if the next command ends the session: any other command
+ * withdraws the word (vty_command()).
+ */
+DEFUN_NOSH(mgmt_load_complete, mgmt_load_complete_cmd, "XFRR_load_complete",
+	   "The load is the complete configuration, all of it applied\n")
+{
+	const char *why = NULL;
+
+	if (vty->type == VTY_FILE)
+		why = "the loader says so, it is no line of a file";
+	else if (!vty->mgmt_load)
+		why = "the session is no load of a file (configure terminal file-lock)";
+	else if (vty->mgmt_load_declared)
+		why = "the load said so already, it is taken once";
+	else if (vty->mgmt_load_failed)
+		why = "a command or a commit of the load failed";
+	else if (vty->mgmt_num_pending_setcfg || vty->mgmt_yang_section)
+		why = "a part of the load is not committed";
+	if (vty->mgmt_load)
+		vty->mgmt_load_declared = true;
+	if (why) {
+		vty_out(vty, "%% The load is not complete: %s\n", why);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	vty->mgmt_load_complete = true;
+	return CMD_SUCCESS;
 }
 
 static void vty_end_config_mgmt(struct vty *vty)
@@ -910,6 +986,8 @@ void vty_mgmt_init(void)
 	vty_new_mgmt_cb = vty_new_mgmt;
 	vty_close_mgmt_cb = vty_close_mgmt;
 	assert(mgmt_fe_client);
+
+	install_element(CONFIG_NODE, &mgmt_load_complete_cmd);
 
 	event_add_event(mm->master, mgmt_config_read_in, NULL, 0, &mgmt_daemon_info->read_in);
 }

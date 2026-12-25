@@ -12,8 +12,10 @@ is refused at the load, by `vtysh -b` at the start of every daemon and by
 `vtysh -b` after mgmtd restarted under zebra and staticd: vtysh exits
 non-zero and says why, a refused YANG section is kept in
 frr.conf.yang-rejected, running does not hold the refused content, and
-every backend then gets its first configuration without it, on the
-connection it has: none refuses it and reconnects. The checks:
+every backend that holds no configuration then gets its first
+configuration without it, on the connection it has: none refuses it and
+reconnects. staticd, which outlived mgmtd with its route, keeps it after a
+refused load, not in sync, until a load is applied. The checks:
 
 - zebra and bgpd refuse a route-map entry that adds 0 to the metric,
 - bgpd without -M rpki refuses a match on rpki: a check of what the
@@ -41,6 +43,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from startup_lib import (
     FRR_CONF,
+    not_in_sync_ok,
     route_ok,
     run_ok,
     wait_connected,
@@ -178,13 +181,22 @@ def text_refused(router, command, path):
     assert STATIC not in statics(router), statics(router)
 
 
-def backends_took_running(router):
-    """Every backend is connected and has its first configuration, and
-    mgmtd saw none refuse one."""
-    wait_connected(router, DAEMONS)
-    wait_first_config(router, DAEMONS)
+def backends_took_running(router, daemons=DAEMONS):
+    """Every backend of daemons is connected and has its first
+    configuration, and mgmtd saw none refuse one."""
+    wait_connected(router, daemons)
+    wait_first_config(router, daemons)
     got = init_refusals(router)
     assert not got, "these refused their first configuration: %s" % got
+
+
+def survivors_kept(router):
+    """bgpd started with mgmtd and zebra holds nothing of mgmtd's: both take
+    running. staticd outlived mgmtd with its route and keeps it, not in
+    sync."""
+    backends_took_running(router, ["bgpd", "zebra"])
+    not_in_sync_ok(router, ["staticd"])
+    route_ok(router)
 
 
 def restart_mgmtd(router):
@@ -213,7 +225,7 @@ def test_mgmtd_alone_with_a_section_bgpd_cannot_apply(tgen):
     restart_mgmtd(r1)
     wait_connected(r1, DAEMONS)
     section_refused(r1, "vtysh -b", FRR_CONF, RPKI, RPKI_WHY)
-    backends_took_running(r1)
+    survivors_kept(r1)
 
 
 def test_mgmtd_alone_with_a_text_staticd_refuses(tgen):
@@ -223,12 +235,13 @@ def test_mgmtd_alone_with_a_text_staticd_refuses(tgen):
     restart_mgmtd(r1)
     wait_connected(r1, DAEMONS)
     text_refused(r1, "vtysh -b", FRR_CONF)
-    backends_took_running(r1)
+    survivors_kept(r1)
 
 
 def test_mgmtd_alone_with_a_file_every_backend_takes(tgen):
     """The backends that outlived mgmtd and its refused loads validate the
-    whole file against what they hold, and refuse nothing of it."""
+    whole file as their configuration, refuse nothing of it, and take
+    running once it is applied."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]

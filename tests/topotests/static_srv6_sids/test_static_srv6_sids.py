@@ -30,6 +30,7 @@ from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.checkping import check_ping
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import native_edit_ok
 
 pytestmark = [pytest.mark.staticd]
 
@@ -119,6 +120,32 @@ def check_srv6_static_sid_installed(router, sid):
     func = functools.partial(_check_srv6_static_sid_installed, router, sid)
     _, result = topotest.run_and_expect(func, None, count=15, wait=1)
     assert result is None, result
+
+
+STATICD_ENTRY = (
+    "/frr-routing:routing/control-plane-protocols/control-plane-protocol"
+    "[type='frr-staticd:staticd'][name='staticd'][vrf='default']"
+)
+
+
+def add_all_sids(router):
+    "Configure the static SIDs of r1/frr.conf."
+    router.vtysh_cmd(
+        """
+        configure terminal
+         segment-routing
+          srv6
+           static-sids
+            sid fcbb:bbbb:1::/48 locator MAIN behavior uN
+            sid fcbb:bbbb:1:fe10::/64 locator MAIN behavior uDT4 vrf Vrf10
+            sid fcbb:bbbb:1:fe20::/64 locator MAIN behavior uDT6 vrf Vrf20
+            sid fcbb:bbbb:1:fe30::/64 locator MAIN behavior uDT46 vrf Vrf30
+            sid fcbb:bbbb:1:fe40::/64 locator MAIN behavior uA interface sr0 nexthop 2001::2
+            sid fcbb:bbbb:1:fe60::/64 locator MAIN behavior uDT4 vrf default
+            sid fcbb:bbbb:1:fe70::/64 locator MAIN behavior uDT6 vrf default
+            sid fcbb:bbbb:1:fe80::/64 locator MAIN behavior uDT46 vrf default
+        """
+    )
 
 
 def setup_module(mod):
@@ -375,28 +402,32 @@ def test_srv6_static_sids_sid_readd_all():
         pytest.skip(tgen.errors)
     router = tgen.gears["r1"]
 
-    router.vtysh_cmd(
-        """
-        configure terminal
-         segment-routing
-          srv6
-           static-sids
-            sid fcbb:bbbb:1::/48 locator MAIN behavior uN
-            sid fcbb:bbbb:1:fe10::/64 locator MAIN behavior uDT4 vrf Vrf10
-            sid fcbb:bbbb:1:fe20::/64 locator MAIN behavior uDT6 vrf Vrf20
-            sid fcbb:bbbb:1:fe30::/64 locator MAIN behavior uDT46 vrf Vrf30
-            sid fcbb:bbbb:1:fe40::/64 locator MAIN behavior uA interface sr0 nexthop 2001::2
-            sid fcbb:bbbb:1:fe60::/64 locator MAIN behavior uDT4 vrf default
-            sid fcbb:bbbb:1:fe70::/64 locator MAIN behavior uDT6 vrf default
-            sid fcbb:bbbb:1:fe80::/64 locator MAIN behavior uDT46 vrf default
-        """
-    )
+    add_all_sids(router)
 
     # FOR DEVELOPER:
     # If you want to stop some specific line and start interactive shell,
     # please use tgen.mininet_cli() to start it.
 
     logger.info("Test for srv6 sids configuration")
+    check_srv6_static_sids(router, "expected_srv6_sids.json")
+
+
+def test_srv6_static_sids_protocol_entry_delete():
+    """
+    Delete the whole staticd control-plane-protocol entry in one commit:
+    zebra loses every static SID, staticd keeps running and takes the same
+    SIDs again
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    router = tgen.gears["r1"]
+
+    native_edit_ok(router, "delete", STATICD_ENTRY)
+    check_srv6_static_sids(router, "expected_srv6_sids_delete_all.json", exact=True)
+    assert router.check_router_running() == ""
+
+    add_all_sids(router)
     check_srv6_static_sids(router, "expected_srv6_sids.json")
 
 
@@ -599,8 +630,8 @@ def test_srv6_static_sids_ua_neighbor_down():
     # Bring down r2 interface
     logger.info("Taking down r2-eth0 interface")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['r2'].tgen,
-        tgen.gears['r2'].name,
+        tgen.gears["r2"].tgen,
+        tgen.gears["r2"].name,
         "r2-eth0",
         False,
     )
@@ -631,8 +662,8 @@ def test_srv6_static_sids_ua_neighbor_recovery():
     # Bring up r2 interface
     logger.info("Bringing up r2-eth0 interface")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['r2'].tgen,
-        tgen.gears['r2'].name,
+        tgen.gears["r2"].tgen,
+        tgen.gears["r2"].name,
         "r2-eth0",
         True,
     )

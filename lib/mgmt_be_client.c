@@ -12,7 +12,6 @@
 #include "libfrr.h"
 #include "lib_errors.h"
 #include "mgmt_be_client.h"
-#include "mgmt_be_policy.h"
 #include "mgmt_msg.h"
 #include "mgmt_msg_native.h"
 #include "network.h"
@@ -71,14 +70,9 @@ struct mgmt_be_client {
 	struct mgmt_be_txn_ctx *config_txn;
 
 	/*
-	 * This process started to apply a configuration of mgmtd. Set once,
-	 * never cleared: a fact of the process, not of the connection.
-	 */
-	bool holds_config;
-
-	/*
 	 * mgmtd sent struct mgmt_msg_cfg_init_done: the first configuration
-	 * is applied. Set once, never cleared, as holds_config.
+	 * is applied. Set once, never cleared: a fact of the process, not of
+	 * the connection.
 	 */
 	bool config_arrived;
 
@@ -88,13 +82,17 @@ struct mgmt_be_client {
 	 * (mgmt_msg_cfg_init_done), so a transaction meanwhile is mgmtd's
 	 * snapshot (nb_context.snapshot), or the full configuration of a
 	 * commit to validate (mgmt_msg_cfg_req, proposed). replaced: a
-	 * transaction of that snapshot replaced the client's replace_xpaths.
+	 * transaction of that snapshot replaced what the client held at its
+	 * drop_xpaths.
 	 */
 	bool snapshot_pending;
 	bool snapshot_replaced;
 
-	/* the policy roots among cbs.config_xpaths (darr) */
-	const char **replace_xpaths;
+	/*
+	 * Where mgmtd's configuration replaces what the client holds, made
+	 * from config_xpaths (be_client_drop_xpaths()), strings of the darr.
+	 */
+	char **drop_xpaths;
 	/* cbs.config_xpaths: the daemon's and those of lib (darr) */
 	const char **config_xpaths;
 
@@ -436,6 +434,23 @@ static bool be_client_change_edit_config(struct nb_config *candidate_config, con
 	return error;
 }
 
+/* The nodes of tree at xpath, every top-level node for "/". False on a failure. */
+static bool be_client_find(const struct lyd_node *tree, const char *xpath, struct ly_set **set)
+{
+	const struct lyd_node *node;
+
+	if (strcmp(xpath, "/"))
+		return !lyd_find_xpath(tree, xpath, set);
+	if (ly_set_new(set))
+		return false;
+	LY_LIST_FOR (lyd_first_sibling(tree), node)
+		if (ly_set_add(*set, (void *)node, true, NULL)) {
+			ly_set_free(*set, NULL);
+			return false;
+		}
+	return true;
+}
+
 /* Take what *tree holds at xpath out of it. False on a failed lookup. */
 static bool be_client_subtree_drop(struct lyd_node **tree, const char *xpath)
 {
@@ -444,7 +459,7 @@ static bool be_client_subtree_drop(struct lyd_node **tree, const char *xpath)
 
 	if (!*tree)
 		return true;
-	if (lyd_find_xpath(*tree, xpath, &set))
+	if (!be_client_find(*tree, xpath, &set))
 		return false;
 	for (uint32_t k = 0; k < set->count; k++) {
 		node = set->dnodes[k];
@@ -457,15 +472,57 @@ static bool be_client_subtree_drop(struct lyd_node **tree, const char *xpath)
 	return true;
 }
 
-/* Take what config holds at the client's replace roots out of it. False on a failure. */
+/* Take what config holds at the client's drop paths out of it. False on a failure. */
 static bool be_client_subtrees_drop(struct mgmt_be_client *client, struct nb_config *config)
 {
-	const char **xpath;
+	char **xpath;
 
-	darr_foreach_p (client->replace_xpaths, xpath)
+	darr_foreach_p (client->drop_xpaths, xpath)
 		if (!be_client_subtree_drop(&config->dnode, *xpath))
 			return false;
 	return true;
+}
+
+/* A node of the subtree at root is configuration: no implicit default. */
+static bool be_client_subtree_holds(const struct lyd_node *root)
+{
+	const struct lyd_node *node;
+	const struct lysc_node *snode;
+
+	LYD_TREE_DFS_BEGIN (root, node) {
+		snode = node->schema;
+		if (snode && !(node->flags & LYD_DEFAULT) &&
+		    ((snode->nodetype & (LYS_LEAF | LYS_LEAFLIST | LYS_LIST)) ||
+		     (snode->nodetype == LYS_CONTAINER && !lysc_is_np_cont(snode))))
+			return true;
+		LYD_TREE_DFS_END(root, node);
+	}
+	return false;
+}
+
+/*
+ * The process holds configuration where mgmtd's would replace it. Read from
+ * running, not from what the process applied: a configuration that deleted
+ * all it had left nothing to keep. A failed lookup counts as holding.
+ */
+static bool be_client_holds_config(struct mgmt_be_client *client)
+{
+	struct ly_set *set;
+	char **xpath;
+	bool holds = false;
+
+	if (!running_config->dnode)
+		return false;
+	darr_foreach_p (client->drop_xpaths, xpath) {
+		if (!be_client_find(running_config->dnode, *xpath, &set))
+			return true;
+		for (uint32_t k = 0; k < set->count && !holds; k++)
+			holds = be_client_subtree_holds(set->dnodes[k]);
+		ly_set_free(set, NULL);
+		if (holds)
+			return true;
+	}
+	return false;
 }
 
 /**
@@ -534,8 +591,8 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 	if (proposed)
 		SET_FLAG(txn->flags, MGMTD_BE_TXN_FLAGS_PROPOSED);
 
-	/* mgmtd's snapshot replaces what the client holds at its replace roots */
-	if (client_ctx->snapshot_pending && darr_len(client_ctx->replace_xpaths) &&
+	/* mgmtd's snapshot replaces what the client holds at its drop paths */
+	if (client_ctx->snapshot_pending && darr_len(client_ctx->drop_xpaths) &&
 	    !be_client_subtrees_drop(client_ctx, txn->candidate_config)) {
 		log_err_be_client("client %s: txn-id %" PRIu64
 				  ": its subtrees could not be taken out of the candidate",
@@ -695,11 +752,10 @@ static int mgmt_be_send_apply_reply(struct mgmt_be_client *client_ctx, uint64_t 
  * host and logging commands): this client, and the vty. The vty commits from
  * vty_shared_candidate_config and makes running what that candidate holds, so
  * a candidate without what mgmtd sent would take it all away at the next
- * local command. After every commit of mgmtd the client's subtrees of the
- * shared candidate are made those of running. The vty does not write them: a
- * model-driven module is refused there, and a module that mgmtd sends has its
- * commands in mgmtd. So the commands the vty has not committed yet are in
- * other subtrees and stay.
+ * local command. After every commit of mgmtd the client's subtrees (its drop
+ * paths) of the shared candidate are made those of running. The vty does not
+ * write them, it refuses a change there (mgmt_be_client_owns_xpath()). So the
+ * commands the vty has not committed yet are in other subtrees and stay.
  *
  * The apply made running a version newer, and a vty takes a candidate older
  * than running for stale and replaces it with running before its next
@@ -727,14 +783,14 @@ static bool be_client_shared_candidate_rebuild(struct mgmt_be_client *client,
 	struct lyd_node *dup;
 	struct ly_set *set;
 
-	for (uint i = 0; i < client->cbs.nconfig_xpaths; i++) {
-		const char *xpath = client->cbs.config_xpaths[i];
+	for (uint i = 0; i < darr_len(client->drop_xpaths); i++) {
+		const char *xpath = client->drop_xpaths[i];
 
 		if (!be_client_subtree_drop(tree, xpath))
 			return false;
 		if (!running_config->dnode)
 			continue;
-		if (lyd_find_xpath(running_config->dnode, xpath, &set))
+		if (!be_client_find(running_config->dnode, xpath, &set))
 			return false;
 		for (uint32_t k = 0; k < set->count; k++) {
 			if (lyd_dup_single(set->dnodes[k], NULL, dup_flags, &dup)) {
@@ -798,8 +854,6 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	 * Now apply all the batches we have applied in one go.
 	 */
 	gettimeofday(&apply_nb_cfg_start, NULL);
-	/* before the apply: a partial apply also leaves configuration behind */
-	client_ctx->holds_config = true;
 	if (client_ctx->snapshot_pending)
 		client_ctx->snapshot_replaced = true;
 	nb_candidate_commit_apply(txn->nb_txn, err_buf, sizeof(err_buf) - 1);
@@ -1252,8 +1306,8 @@ static void be_client_handle_notify_select(struct mgmt_be_client *client, void *
 /*
  * mgmtd holds nothing of what the client subscribed to: it sends no
  * transaction, only CFG_INIT_DONE. What the client still holds at its
- * replace roots (from before a loss of mgmtd) goes in one transaction of
- * its own. False when that failed: the next connection does it again.
+ * drop paths (from before a loss of mgmtd) goes in one transaction of its
+ * own. False when that failed: the next connection does it again.
  */
 static bool be_client_snapshot_empty(struct mgmt_be_client *client)
 {
@@ -1270,7 +1324,6 @@ static bool be_client_snapshot_empty(struct mgmt_be_client *client)
 		nb_config_free(candidate);
 		return false;
 	}
-	client->holds_config = true;
 	ret = nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg));
 	nb_config_free(candidate);
 	if (ret == NB_OK)
@@ -1302,7 +1355,7 @@ static void be_client_handle_native_msg(struct mgmt_be_client *client,
 		break;
 	case MGMT_MSG_CODE_CFG_INIT_DONE:
 		debug_be_client("initial config of client %s complete", client->name);
-		if (client->snapshot_pending && darr_len(client->replace_xpaths) &&
+		if (client->snapshot_pending && darr_len(client->drop_xpaths) &&
 		    !client->snapshot_replaced && !be_client_snapshot_empty(client)) {
 			/* not replaced: this connection does not count as having it */
 			msg_conn_disconnect(&client->client.conn, true);
@@ -1411,20 +1464,22 @@ static int mgmt_be_send_subscribe(struct mgmt_be_client *client)
 	}
 
 	/*
-	 * A client that asked for it while it holds nothing, and a client
-	 * with policy roots on every connection: mgmtd's configuration
-	 * replaces what it holds there, so mgmtd leaves it out of a commit
-	 * until that configuration is applied (mgmtd/mgmt_be_adapter.h,
-	 * cfg_pending).
+	 * Every client with configuration on every connection: mgmtd's
+	 * configuration replaces what it holds at its drop paths, so mgmtd
+	 * leaves it out of a commit until that configuration is applied
+	 * (mgmtd/mgmt_be_adapter.h, cfg_pending). Whether it holds some tells
+	 * mgmtd whether running may replace it before running is whole
+	 * (mgmtd/mgmt_startup.h).
 	 */
-	msg->fresh = (cbs->config_first && !client->holds_config) ||
-		     darr_len(client->replace_xpaths);
+	msg->fresh = cbs->nconfig_xpaths > 0;
+	msg->holds_config = msg->fresh && be_client_holds_config(client);
 	client->snapshot_pending = msg->fresh;
 	client->snapshot_replaced = false;
 
-	debug_be_client("Sending SUBSCRIBE name: %s xpaths: config %d oper: %d notify: %d rpc: %d modules: %u fresh: %s",
+	debug_be_client("Sending SUBSCRIBE name: %s xpaths: config %d oper: %d notify: %d rpc: %d modules: %u fresh: %s holds config: %s",
 			client->name, cbs->nconfig_xpaths, cbs->noper_xpaths, cbs->nnotify_xpaths,
-			cbs->nrpc_xpaths, msg->nmodules, msg->fresh ? "yes" : "no");
+			cbs->nrpc_xpaths, msg->nmodules, msg->fresh ? "yes" : "no",
+			msg->holds_config ? "yes" : "no");
 
 	ret = be_client_send_native_msg(client, msg, mgmt_msg_native_get_msg_len(msg), false);
 	mgmt_msg_native_free_msg(msg);
@@ -1799,6 +1854,100 @@ static void config_xpaths_lib(struct mgmt_be_client *client)
 	client->cbs.nconfig_xpaths = darr_len(client->config_xpaths);
 }
 
+/* Past the predicates that start at xpath, quoted values included. */
+static const char *xpath_skip_predicates(const char *xpath)
+{
+	char quote = 0;
+
+	while (*xpath == '[') {
+		for (xpath++; *xpath && (quote || *xpath != ']'); xpath++) {
+			if (quote && *xpath == quote)
+				quote = 0;
+			else if (!quote && (*xpath == '\'' || *xpath == '"'))
+				quote = *xpath;
+		}
+		if (*xpath)
+			xpath++;
+	}
+	return xpath;
+}
+
+/* xpath, a data path with or without predicates, is at or below path, a schema path. */
+static bool xpath_at_or_below(const char *xpath, const char *path)
+{
+	if (!strcmp(path, "/"))
+		return true;
+	while (*path) {
+		xpath = xpath_skip_predicates(xpath);
+		if (*xpath != *path)
+			return false;
+		xpath++;
+		path++;
+	}
+	xpath = xpath_skip_predicates(xpath);
+	return *xpath == '\0' || *xpath == '/';
+}
+
+bool mgmt_be_client_owns_xpath(const char *xpath)
+{
+	char **path;
+
+	if (!__be_client)
+		return false;
+	darr_foreach_p (__be_client->drop_xpaths, path)
+		if (xpath_at_or_below(xpath, *path))
+			return true;
+	return false;
+}
+
+static bool be_client_drop_xpath_has(struct mgmt_be_client *client, const char *path)
+{
+	char **xpath;
+
+	darr_foreach_p (client->drop_xpaths, xpath)
+		if (!strcmp(*xpath, path))
+			return true;
+	return false;
+}
+
+/*
+ * Where mgmtd's configuration replaces what the client holds: for each config
+ * path the outermost list on its schema path, else the path. mgmtd sends the
+ * entries of such a list as ancestors of the path (mgmtd/mgmt_be_adapter.c,
+ * mgmt_be_xpath_prefix()), so the client holds them from mgmtd only, and an
+ * entry mgmtd no longer has goes with its subtree. "/" is the whole tree. A
+ * path of a module the process did not load holds nothing.
+ */
+static void be_client_drop_xpaths(struct mgmt_be_client *client)
+{
+	const struct lysc_node *snode, *top;
+	uint32_t llopts = 0;
+	char *path;
+
+	for (uint i = 0; i < client->cbs.nconfig_xpaths; i++) {
+		const char *xpath = client->cbs.config_xpaths[i];
+
+		if (!strcmp(xpath, "/")) {
+			path = strdup(xpath);
+		} else {
+			ly_temp_log_options(&llopts);
+			snode = yang_find_snode(ly_native_ctx, xpath, 0);
+			ly_temp_log_options(NULL);
+			if (!snode)
+				continue;
+			top = NULL;
+			for (; snode; snode = snode->parent)
+				if (snode->nodetype == LYS_LIST)
+					top = snode;
+			path = top ? lysc_path(top, LYSC_PATH_DATA, NULL, 0) : strdup(xpath);
+		}
+		assert(path);
+		if (!be_client_drop_xpath_has(client, path))
+			*darr_append(client->drop_xpaths) = darr_strdup(path);
+		free(path);
+	}
+}
+
 struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 					     struct mgmt_be_client_cbs *cbs,
 					     uintptr_t user_data,
@@ -1825,8 +1974,7 @@ struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 	if (cbs)
 		client->cbs = *cbs;
 	config_xpaths_lib(client);
-	client->replace_xpaths = mgmt_be_policy_replace_roots(client->cbs.config_xpaths,
-							      client->cbs.nconfig_xpaths);
+	be_client_drop_xpaths(client);
 
 	snprintf(server_path, sizeof(server_path), MGMTD_BE_SOCK_NAME);
 
@@ -1868,7 +2016,7 @@ void mgmt_be_client_destroy(struct mgmt_be_client *client)
 	msg_client_cleanup(&client->client);
 	mgmt_be_cleanup_all_txns(client);
 
-	darr_free(client->replace_xpaths);
+	darr_free_free(client->drop_xpaths);
 	darr_free(client->config_xpaths);
 	XFREE(MTYPE_MGMTD_BE_CLIENT_NAME, client->name);
 	XFREE(MTYPE_MGMTD_BE_CLIENT, client);

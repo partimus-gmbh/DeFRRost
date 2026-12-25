@@ -959,9 +959,6 @@ int lib_interface_zebra_ipv4_addrs_create(struct nb_cb_create_args *args)
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		if_ip_address_install(ifp, &p, label, NULL);
-
-		/* set something for checking on label modify */
-		nb_running_set_entry(args->dnode, (void *)0x1);
 		break;
 	}
 
@@ -983,8 +980,6 @@ int lib_interface_zebra_ipv4_addrs_destroy(struct nb_cb_destroy_args *args)
 	case NB_EV_ABORT:
 		break;
 	case NB_EV_APPLY:
-		nb_running_unset_entry(args->dnode);
-
 		ifp = nb_running_get_entry(args->dnode, NULL, false);
 		if_ip_address_uninstall(ifp, &p, NULL);
 		break;
@@ -994,41 +989,65 @@ int lib_interface_zebra_ipv4_addrs_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
+ * The label of the IPv4 address addr (an entry of ipv4-addrs or
+ * ipv4-p2p-addrs) becomes label, NULL for none: added, changed or removed on
+ * an address zebra has, the address goes out of the kernel and comes in again
+ * with it (if_ip_address_relabel()). The create of a new address installs it
+ * with its label already: nothing to do then.
+ */
+static void ipv4_address_label_apply(const struct lyd_node *addr, const char *label)
+{
+	struct interface *ifp;
+	struct prefix p, pp;
+	bool p2p = yang_dnode_exists(addr, "peer-ip");
+
+	ifp = nb_running_get_entry(addr, NULL, true);
+	p.family = AF_INET;
+	yang_dnode_get_ipv4(&p.u.prefix4, addr, "ip");
+	if (p2p) {
+		p.prefixlen = 32;
+		pp.family = AF_INET;
+		yang_dnode_get_ipv4(&pp.u.prefix4, addr, "peer-ip");
+		pp.prefixlen = yang_dnode_get_uint8(addr, "peer-prefix-length");
+	} else {
+		p.prefixlen = yang_dnode_get_uint8(addr, "prefix-length");
+	}
+	if_ip_address_relabel(ifp, &p, label, p2p ? &pp : NULL);
+}
+
+/*
+ * The kernel takes a label of at most IFNAMSIZ - 1 bytes: a longer one is
+ * refused here, so that its install cannot fail for a cause known at commit.
+ */
+static int ipv4_address_label_validate(struct nb_cb_modify_args *args)
+{
+	const char *label = yang_dnode_get_string(args->dnode, NULL);
+
+	if (strlen(label) < IFNAMSIZ)
+		return NB_OK;
+	snprintfrr(args->errmsg, args->errmsg_len,
+		   "the label %s is longer than %d bytes, which the kernel takes at most", label,
+		   IFNAMSIZ - 1);
+	return NB_ERR_VALIDATION;
+}
+
+/*
  * XPath: /frr-interface:lib/interface/frr-zebra:zebra/ipv4-addrs/label
  */
 int lib_interface_zebra_ipv4_addrs_label_modify(struct nb_cb_modify_args *args)
 {
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-		if (nb_running_get_entry_non_rec(lyd_parent(args->dnode), NULL,
-						 false)) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "Changing label is not allowed");
-			return NB_ERR_VALIDATION;
-		}
-		break;
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		break;
-	}
-
+	if (args->event == NB_EV_VALIDATE)
+		return ipv4_address_label_validate(args);
+	if (args->event == NB_EV_APPLY)
+		ipv4_address_label_apply(lyd_parent(args->dnode),
+					 yang_dnode_get_string(args->dnode, NULL));
 	return NB_OK;
 }
 
 int lib_interface_zebra_ipv4_addrs_label_destroy(struct nb_cb_destroy_args *args)
 {
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-		snprintf(args->errmsg, args->errmsg_len,
-			 "Removing label is not allowed");
-		return NB_ERR_VALIDATION;
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		break;
-	}
-
+	if (args->event == NB_EV_APPLY)
+		ipv4_address_label_apply(lyd_parent(args->dnode), NULL);
 	return NB_OK;
 }
 
@@ -1066,9 +1085,6 @@ int lib_interface_zebra_ipv4_p2p_addrs_create(struct nb_cb_create_args *args)
 	case NB_EV_APPLY:
 		ifp = nb_running_get_entry(args->dnode, NULL, true);
 		if_ip_address_install(ifp, &p, label, &pp);
-
-		/* set something for checking on label modify */
-		nb_running_set_entry(args->dnode, (void *)0x1);
 		break;
 	}
 
@@ -1094,8 +1110,6 @@ int lib_interface_zebra_ipv4_p2p_addrs_destroy(struct nb_cb_destroy_args *args)
 	case NB_EV_ABORT:
 		break;
 	case NB_EV_APPLY:
-		nb_running_unset_entry(args->dnode);
-
 		ifp = nb_running_get_entry(args->dnode, NULL, false);
 		if_ip_address_uninstall(ifp, &p, &pp);
 		break;
@@ -1109,38 +1123,18 @@ int lib_interface_zebra_ipv4_p2p_addrs_destroy(struct nb_cb_destroy_args *args)
  */
 int lib_interface_zebra_ipv4_p2p_addrs_label_modify(struct nb_cb_modify_args *args)
 {
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-		if (nb_running_get_entry_non_rec(lyd_parent(args->dnode), NULL,
-						 false)) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "Changing label is not allowed");
-			return NB_ERR_VALIDATION;
-		}
-		break;
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		break;
-	}
-
+	if (args->event == NB_EV_VALIDATE)
+		return ipv4_address_label_validate(args);
+	if (args->event == NB_EV_APPLY)
+		ipv4_address_label_apply(lyd_parent(args->dnode),
+					 yang_dnode_get_string(args->dnode, NULL));
 	return NB_OK;
 }
 
-int lib_interface_zebra_ipv4_p2p_addrs_label_destroy(
-	struct nb_cb_destroy_args *args)
+int lib_interface_zebra_ipv4_p2p_addrs_label_destroy(struct nb_cb_destroy_args *args)
 {
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-		snprintf(args->errmsg, args->errmsg_len,
-			 "Removing label is not allowed");
-		return NB_ERR_VALIDATION;
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-	case NB_EV_APPLY:
-		break;
-	}
-
+	if (args->event == NB_EV_APPLY)
+		ipv4_address_label_apply(lyd_parent(args->dnode), NULL);
 	return NB_OK;
 }
 
