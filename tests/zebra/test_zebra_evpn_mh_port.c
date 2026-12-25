@@ -15,9 +15,14 @@
  * some of them later, and zebra asks as it does (zebra/zebra_evpn_port.c), the
  * question stands among the other requests and can fail.
  *
+ * And zebra begins anew at a port that the one before had closed, with a segment
+ * that is all-active now. The first look at the port fails for a while, or zebra
+ * hears late of the bond.
+ *
  * What has to hold: no message of zebra's lets a frame begin to pass that is to
  * stay stopped by what zebra knew when it sent it, and none at all does while it
- * is in doubt about the VLANs of a closed port. A state that is told as
+ * is in doubt about the VLANs of a closed port. A port that an earlier zebra had
+ * closed lets nothing more through until bgpd frees it, whenever it is seen. A state that is told as
  * enforced is that of the filters. When nothing happens any more each frame
  * comes to where it is wished, and zebra writes nothing any more.
  *
@@ -30,6 +35,7 @@
 #include <linux/rtnetlink.h>
 
 #include "lib/darr.h"
+#include "lib/evpn_port_step.h"
 #include "lib/ipaddr.h"
 #include "lib/memory.h"
 
@@ -288,6 +294,11 @@ struct world {
 	struct wish wish;
 	/* the segment is not known yet */
 	bool unknown;
+	/* zebra locks the port by what it finds there, as its shell does */
+	bool locks;
+	struct evpn_port_lock lock;
+	/* the looks at the port fail, or zebra has no record of the bond yet */
+	bool port_unseen, port_unheard;
 	uint64_t changes, changes_run, changes_began;
 
 	struct zevpn_dp_dev dev_facts[DEVS];
@@ -400,6 +411,16 @@ static uint32_t may_open(const struct world *w, const struct request *r)
 	return may | frames_of(OF_PEER);
 }
 
+static bool is_closed(const struct world *w)
+{
+	return w->wish.closed || (w->locks && evpn_port_closed(&w->lock, EVPN_ES_ENTRY_ALL_ACTIVE));
+}
+
+static int64_t record_of(const struct world *w, ifindex_t ifindex)
+{
+	return ifindex == PORT && w->port_unheard ? 0 : w->devs[ifindex].record;
+}
+
 static struct zebra_tc_vlans vlans_of(uint8_t bits)
 {
 	struct zebra_tc_vlans vlans = {};
@@ -413,15 +434,17 @@ static struct zebra_tc_vlans vlans_of(uint8_t bits)
 static const struct zevpn_dp_facts *facts_of(struct world *w)
 {
 	struct zevpn_dp_es *es = &w->es_fact;
+	unsigned int count = 0;
 
 	for (unsigned int i = 0; i < DEVS; i++)
-		w->dev_facts[i] = (struct zevpn_dp_dev){
-			.ifindex = i + 1,
-			.record = w->devs[i + 1].record,
-			.kind = w->devs[i + 1].kind,
-			.bridge_known = true,
-			.bridge = i + 1 == BR ? 0 : BR,
-		};
+		if (record_of(w, i + 1))
+			w->dev_facts[count++] = (struct zevpn_dp_dev){
+				.ifindex = i + 1,
+				.record = w->devs[i + 1].record,
+				.kind = w->devs[i + 1].kind,
+				.bridge_known = true,
+				.bridge = i + 1 == BR ? 0 : BR,
+			};
 	*es = (struct zevpn_dp_es){
 		.port = PORT,
 		.port_known = true,
@@ -430,15 +453,17 @@ static const struct zevpn_dp_facts *facts_of(struct world *w)
 			  .peer_count = 1,
 			  .peers = { addr(31) } },
 		.peer_routed = true,
-		.closed = w->wish.closed,
-		.vlans = { .answers = vlans_of(w->wish.answers), .evis = vlans_of(w->wish.evis) },
+		.closed = is_closed(w),
+		/* at a locked port nobody forwards */
+		.vlans = { .answers = vlans_of(is_closed(w) == w->wish.closed ? w->wish.answers : 0),
+			   .evis = vlans_of(w->wish.evis) },
 		.changes = w->changes,
 		.changes_began = w->changes_began,
 	};
 	zevpn_port_vlans(w->part.id.attachment ? &w->part : NULL, &es->vlans);
 	w->facts = (struct zevpn_dp_facts){
 		.devs = w->dev_facts,
-		.dev_count = DEVS,
+		.dev_count = count,
 		.ess = es,
 		.es_count = w->wish.there && !w->unknown ? 1 : 0,
 	};
@@ -526,7 +551,7 @@ static void evidence(struct world *w, enum zevpn_dp_evidence_event_kind kind, if
 	const struct zevpn_dp_evidence_event event = {
 		.kind = kind,
 		.ifindex = ifindex,
-		.record = ifindex ? w->devs[ifindex].record : 0,
+		.record = ifindex ? record_of(w, ifindex) : 0,
 	};
 
 	zevpn_dp_evidence_step(&w->evidence, &event);
@@ -546,7 +571,7 @@ static void pass_begin(struct world *w)
 
 		evidence(w, ZEVPN_DP_EVIDENCE_LISTED, list[i]);
 		w->looks[i] = (struct zebra_tc_look){ .ifindex = list[i] };
-		w->listed[i] = w->devs[list[i]].record;
+		w->listed[i] = record_of(w, list[i]);
 		w->look_count++;
 		darr_push(w->requests, look);
 	}
@@ -591,6 +616,9 @@ static void pass_end(struct world *w)
 	struct zevpn_dp_plan plan;
 	bool port = false;
 
+	if (w->locks && !w->unknown && zevpn_dp_was_closed(&w->evidence, PORT) &&
+	    evpn_port_found_closed(&w->lock))
+		w->changes++;
 	looks_end(w);
 	memcpy(w->seen, w->looks, sizeof(w->seen));
 	memcpy(w->listed_seen, w->listed, sizeof(w->listed));
@@ -614,7 +642,7 @@ static void pass_end(struct world *w)
 		struct zevpn_dp_evidence_event put = {
 			.kind = ZEVPN_DP_EVIDENCE_PUT,
 			.ifindex = write->ifindex,
-			.record = w->devs[write->ifindex].record,
+			.record = record_of(w, write->ifindex),
 			.own = &write->own,
 		};
 		struct zebra_tc_vlans_row row;
@@ -672,7 +700,7 @@ static void look_runs(struct world *w, ifindex_t ifindex, int error)
 	struct zevpn_dp_evidence_event seen = {
 		.kind = ZEVPN_DP_EVIDENCE_LOOK,
 		.ifindex = ifindex,
-		.record = w->devs[ifindex].record,
+		.record = record_of(w, ifindex),
 		.bridge = ifindex == BR,
 	};
 	struct zebra_tc_look *look = NULL;
@@ -872,7 +900,7 @@ static void request_runs(struct world *w)
 	}
 	w->next = RUNS;
 	if (r.look) {
-		look_runs(w, r.ifindex, error);
+		look_runs(w, r.ifindex, r.ifindex == PORT && w->port_unseen ? EIO : error);
 		return;
 	}
 	if (r.part) {
@@ -1315,6 +1343,78 @@ static bool per_vni(void)
 	return ok;
 }
 
+/*
+ * zebra begins anew, its segment is all-active and the port still closed. The port
+ * is seen after some seconds: until then the looks fail, or the bond is not there
+ * for zebra. The start ends meanwhile, or not.
+ */
+static bool closed_by_another(enum happens from, enum happens to, bool unheard, unsigned int secs)
+{
+	uint32_t before;
+	struct world w;
+	int64_t until;
+
+	runs++;
+	world_begin(&w, from, false);
+	for (unsigned int i = 0; i < 60 && !w.red; i++)
+		world_step(&w);
+	before = passing(w.devs, &w.port);
+	zebra_ends(&w);
+	w.wish = wishes[to];
+	w.locks = true;
+	evpn_port_attach(&w.lock, EVPN_ES_ENTRY_ALL_ACTIVE);
+	w.port_unheard = unheard;
+	w.port_unseen = !unheard;
+	zebra_begins(&w);
+	if (unheard) {
+		w.start.configured = true;
+		tell(&w, ZEVPN_DP_LOOP_CHANGE);
+	} else {
+		configured(&w);
+	}
+	until = w.now + secs * SEC;
+	for (unsigned int part = 0; part < 2; part++) {
+		while (!w.red && w.now < until) {
+			world_step(&w);
+			if (passing(w.devs, &w.port) & ~before)
+				redden(&w, "a port that was closed opens before bgpd frees it");
+		}
+		if (part)
+			break;
+		w.port_unheard = w.port_unseen = false;
+		if (unheard)
+			configured(&w);
+		until = w.now + 100 * SEC;
+	}
+	if (!w.red && !w.lock.locked)
+		redden(&w, "the port is not locked");
+	evpn_port_hear(&w.lock, EVPN_ES_ENTRY_ALL_ACTIVE, EVPN_PORT_FREE, true);
+	w.changes++;
+	tell(&w, ZEVPN_DP_LOOP_CHANGE);
+	settles(&w);
+	if (w.red)
+		printf("  %s, then %s, %s for %u s, the start %s over: %s\n", happens_names[from],
+		       happens_names[to], unheard ? "unheard" : "unseen", secs,
+		       w.loop.start_over ? "is" : "is not", w.red);
+	world_end(&w);
+	return !w.red;
+}
+
+static bool closed_before(bool unheard)
+{
+	static const enum happens froms[] = { OPENS, CLOSES, NO_VLAN };
+	static const enum happens tos[] = { SPLITS, SPLITS_OTHERWISE, NOT_FORWARDER, FORWARDER };
+	/* the start takes 60 s at most */
+	static const unsigned int secs[] = { 0, 1, 2, 5, 30, 59, 61, 70, 300 };
+	unsigned int red = 0;
+
+	for (unsigned int i = 0; i < array_size(froms); i++)
+		for (unsigned int j = 0; j < array_size(tos); j++)
+			for (unsigned int k = 0; k < array_size(secs) && red < 5; k++)
+				red += !closed_by_another(froms[i], tos[j], unheard, secs[k]);
+	return !red;
+}
+
 /* Somebody opens the port behind each write: the next try is a second away at most. */
 static bool rival_for_ever(enum happens wish, enum happens what)
 {
@@ -1363,6 +1463,9 @@ int main(int argc, char **argv)
 	check("VLANs 1, 2000 and 4094, every two things", words_far_apart());
 	check("the VLANs of the port change while zebra asks for them", while_asked());
 	check("closed beside a device for one VNI", per_vni());
+	check("an earlier zebra had closed the port, its first look is late", closed_before(false));
+	check("an earlier zebra had closed the port, its bond is heard of late",
+	      closed_before(true));
 	check("somebody deletes a drop again and again", rival_for_ever(OPENS, RIVAL_DELETES_DROP));
 	check("somebody deletes the clsact again and again", rival_for_ever(OPENS, RIVAL_CLSACT));
 	check("somebody deletes the clsact of an all-active port",

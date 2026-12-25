@@ -22,9 +22,12 @@ for line in (
     "planted: a question that was asked behind the 3 s is a later route's",
     "planted: a route counts when it is parsed",
     "work: so does one of a single-active segment",
-    "other mode: open waits beside another node",
     "other mode: open waits where no other node is known",
+    "other mode: open waits beside another node",
     "other mode: what closes is said at once",
+    "single-active: what closes waits for nothing",
+    "single-active: what opens waits for all",
+    "single-active: nothing is said of what the new zebra has not told",
     "every event and every second event, in every order of the steps",
     "single-active: every event and every second event",
     "planted: the number of a word is not asked for",
@@ -66,7 +69,7 @@ for line in (
     "planted: single-active: a life that waited for the hold opens at once",
     "planted: single-active: only the beginning of the segment has a wait",
     "planted: single-active: this node opens before the first routes",
-    "planted: single-active: a held word is replaced before the first routes",
+    "planted: single-active: what closes waits as what opens does",
 ):
     TestEvpnDfWord.okfail(line)
 TestEvpnDfWord.exit_cleanly()

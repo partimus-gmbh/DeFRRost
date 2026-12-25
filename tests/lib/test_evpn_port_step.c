@@ -57,6 +57,8 @@ enum fault {
 	DELETE_MARKS_NOTHING,
 	ROWS_FORGOTTEN,
 	MEMBER_NOT_TOLD,
+	HOSTS_BY_SAID,
+	MOVED_NOT_TOLD,
 	FAULTS,
 };
 
@@ -81,6 +83,8 @@ static const char *const fault_text[] = {
 	[DELETE_MARKS_NOTHING] = "the end of an EVI marks nothing",
 	[ROWS_FORGOTTEN] = "a new zebra forgets that the port was closed",
 	[MEMBER_NOT_TOLD] = "zebra is not told that this node is no member any more",
+	[HOSTS_BY_SAID] = "bgpd takes the port for free because it said so",
+	[MOVED_NOT_TOLD] = "zebra does not tell that the port was locked or freed",
 };
 
 static enum fault fault;
@@ -187,6 +191,7 @@ struct bgpd {
 	enum evpn_port_word port;
 	uint64_t port_number, word_number[EVIS];
 	enum evpn_df_word word[EVIS];
+	/* the port, as zebra told it last */
 	struct evpn_port_lock lock;
 	unsigned int differ;
 	bool hosts_local, marked, out;
@@ -371,6 +376,8 @@ static void z_hears_port(struct node *n, const struct msg *msg)
 		if (msg->undecided)
 			bad("the port is freed while an EVI was not compared yet");
 	}
+	if (was != z->lock.locked && fault != MOVED_NOT_TOLD && fault != HOSTS_BY_SAID)
+		z_say_es(n, msg->waited_by);
 	z_look(z, msg->waited_by);
 }
 
@@ -672,6 +679,12 @@ static enum evpn_port_word b_port(const struct bgpd *b)
 	return evpn_port_say(&facts);
 }
 
+static void b_hosts_look(struct bgpd *b)
+{
+	b->hosts_local = fault == LOCAL_BY_ENTRY ? b->entry == EVPN_ES_ENTRY_ALL_ACTIVE
+						 : !evpn_port_closed(&b->lock, b->entry);
+}
+
 /* What closes is said first, and that the port is free last. */
 static void b_pass(struct net *net, unsigned int i)
 {
@@ -700,10 +713,11 @@ static void b_pass(struct net *net, unsigned int i)
 	b_say_words(n, words, true, waited_by);
 	if (port != EVPN_PORT_SHUT)
 		b_say_port(n, port, waited_by);
-	evpn_port_entry(&b->lock, b->entry);
-	evpn_port_hear(&b->lock, b->entry, port, true);
-	b->hosts_local = fault == LOCAL_BY_ENTRY ? b->entry == EVPN_ES_ENTRY_ALL_ACTIVE
-						 : !evpn_port_closed(&b->lock, b->entry);
+	if (fault == HOSTS_BY_SAID) {
+		evpn_port_entry(&b->lock, b->entry);
+		evpn_port_hear(&b->lock, b->entry, port, true);
+	}
+	b_hosts_look(b);
 }
 
 static void b_reads(struct node *n)
@@ -722,6 +736,7 @@ static void b_reads(struct node *n)
 		b->up = msg.up;
 		b->es_number = msg.number;
 		b->lock.locked = msg.locked;
+		b_hosts_look(b);
 		break;
 	case EVI_ADD:
 		b->local |= evi;
@@ -1290,6 +1305,17 @@ static void check_node(const struct net *net, unsigned int i)
 				bad("a route of a disabled segment stays");
 }
 
+/*
+ * bgpd has read all that zebra has told, a number it drew while a word of bgpd was
+ * on its way too: the hosts behind a closed port are not here.
+ */
+static void check_hosts(const struct node *n)
+{
+	if (n->b.alive && n->b.es && !n->to_bgpd.count && !n->b.marked && !n->z.commits.count &&
+	    !n->b.commits.count && n->b.hosts_local && z_closed(&n->z))
+		bad("the hosts are here at a port that is closed");
+}
+
 static void check(const struct net *was, struct net *net)
 {
 	struct steps steps;
@@ -1299,6 +1325,7 @@ static void check(const struct net *was, struct net *net)
 	for (unsigned int i = 0; i < net->nodes; i++) {
 		net->n[i].z.was_locked |= net->n[i].z.lock.locked;
 		all_alive &= net->n[i].b.alive;
+		check_hosts(&net->n[i]);
 	}
 	if (two_open(net, &pair) && !two_open(was, &before)) {
 		check_opens(was, net, pair.a, pair.b, pair.evi);

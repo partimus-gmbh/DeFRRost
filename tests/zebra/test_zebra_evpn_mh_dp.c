@@ -1113,6 +1113,70 @@ static bool evidence_old_drop(void)
 	       evidence_after(again, array_size(again), only_drop, false);
 }
 
+/* The rows of a closed port, by who put them. What the looks of the device 7 show in turn. */
+static bool evidence_old_closed(void)
+{
+	enum { FAILS, NOTHING, CLOSED, PUTS, OVER };
+	static const struct {
+		int events[5];
+		unsigned int count;
+		bool old;
+	} rows[] = {
+		{ { CLOSED }, 1, true },
+		/* the first look that tells something is the first, whenever it comes */
+		{ { FAILS, CLOSED }, 2, true },
+		{ { FAILS, OVER, FAILS, CLOSED }, 4, true },
+		{ { OVER, CLOSED }, 2, true },
+		{ { CLOSED, OVER }, 2, true },
+		{ { CLOSED, OVER, CLOSED }, 3, true },
+		{ { CLOSED, FAILS, OVER }, 3, true },
+		{ { CLOSED, NOTHING, OVER, CLOSED }, 4, false },
+		{ { NOTHING, PUTS, CLOSED }, 3, false },
+		{ { NOTHING, OVER, PUTS, CLOSED }, 4, false },
+		/* a closed port is written without a look: these are of this zebra */
+		{ { FAILS, PUTS, CLOSED }, 3, false },
+		{ { FAILS, PUTS, OVER, CLOSED }, 4, false },
+		/* what it adds beside those that it found changes nothing */
+		{ { CLOSED, PUTS, CLOSED, OVER }, 4, true },
+	};
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(rows); i++) {
+		struct zebra_tc_look closed = { .ifindex = 7, .place = ZEBRA_TC_PLACE_CLSACT };
+		struct zebra_tc_look nothing = closed;
+		struct zebra_tc_look fails = { .ifindex = 7, .error = EIO };
+		struct zevpn_dp_evidence e = {};
+		struct zebra_tc_own own;
+		bool old;
+
+		zebra_tc_own_make_vlan(&own, ZEBRA_TC_ROW_ACCEPT, IN, 10);
+		look_shows(&closed, (struct zebra_tc_seen){ .key = own.key,
+							    .kind = own.kind,
+							    .content = own.content });
+		for (unsigned int j = 0; j < rows[i].count; j++) {
+			struct zevpn_dp_evidence_event event = { .ifindex = 7, .record = 1 };
+
+			event.kind = ZEVPN_DP_EVIDENCE_LISTED;
+			zevpn_dp_evidence_step(&e, &event);
+			event.kind = rows[i].events[j] == PUTS	 ? ZEVPN_DP_EVIDENCE_PUT
+				     : rows[i].events[j] == OVER ? ZEVPN_DP_EVIDENCE_START_OVER
+								 : ZEVPN_DP_EVIDENCE_LOOK;
+			event.own = &own;
+			event.look = rows[i].events[j] == CLOSED    ? &closed
+				     : rows[i].events[j] == NOTHING ? &nothing
+								    : &fails;
+			zevpn_dp_evidence_step(&e, &event);
+		}
+		old = zevpn_dp_was_closed(&e, 7);
+		if (old != rows[i].old)
+			printf("  row %zu: %s\n", i, old ? "of an earlier zebra" : "of nobody");
+		ok = ok && old == rows[i].old;
+		zebra_tc_look_fini(&closed);
+		darr_free(e.devs);
+	}
+	return ok;
+}
+
 /* The look was sent to the device before. */
 static bool evidence_another_device(void)
 {
@@ -5016,6 +5080,7 @@ int main(void)
 	check("evidence: a mark at the key of a clear", evidence_mark_at_clear());
 	check("evidence: accepts of VLANs", evidence_accepts());
 	check("evidence: a drop of an earlier run", evidence_old_drop());
+	check("evidence: the rows of a closed port", evidence_old_closed());
 	check("evidence: kept in the start", evidence_kept_in_start());
 	check("evidence: another device under the number", evidence_another_device());
 	check("evidence: devices beside each other", evidence_side_by_side());

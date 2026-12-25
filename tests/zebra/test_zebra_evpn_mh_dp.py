@@ -23,6 +23,7 @@ for case in [
     "evidence: a mark at the key of a clear",
     "evidence: accepts of VLANs",
     "evidence: a drop of an earlier run",
+    "evidence: the rows of a closed port",
     "evidence: kept in the start",
     "evidence: another device under the number",
     "evidence: devices beside each other",

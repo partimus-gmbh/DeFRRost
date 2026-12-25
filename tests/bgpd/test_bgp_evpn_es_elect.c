@@ -1694,6 +1694,13 @@ static void zebra_draws(uint64_t number)
 	settled();
 }
 
+/* zebra tells the segment again: whether its port is locked, and its newest number. */
+static void zebra_tells_port(bool locked, uint64_t newest)
+{
+	bgp_evpn_df_es_port(&segment, locked, newest);
+	settled();
+}
+
 /* The port of an all-active segment: free behind the wait, and with each new number. */
 static bool port_is_free(void)
 {
@@ -1722,7 +1729,10 @@ static bool port_is_free(void)
 	return right && port_heard("| free 9 member") && zebra_heard("100 forwarder 9");
 }
 
-/* Another node says the other mode: the whole port closes, and its hosts are elsewhere. */
+/*
+ * Another node says the other mode: the whole port closes, and its hosts are elsewhere
+ * while zebra has it locked, whatever bgpd has said since.
+ */
 static bool port_is_shut(void)
 {
 	bool right;
@@ -1739,21 +1749,29 @@ static bool port_is_shut(void)
 	node_route(OTHER, PER_ES, true);
 	/* in front of the words, and the EVI alone that both have is not served */
 	right &= port_heard("shut 7 member") && words_heard("200 not 7");
-	right &= !bgp_evpn_es_answers_local(&segment);
+	zebra_tells_port(true, 7);
+	right &= port_heard("") && !bgp_evpn_es_answers_local(&segment);
 	right &= SHOWN("election", "\"why\":\"another node says single-active\"") &&
 		 SHOWN("mismatch", "\"modes\":");
 	/* the last EVI of the difference goes, and takes it along */
 	bgp_evpn_local_es_evi_del(base, &segment, vnis[1]);
 	settled();
-	right &= port_heard("| free 7 member") && bgp_evpn_es_answers_local(&segment);
+	right &= port_heard("| free 7 member") && !bgp_evpn_es_answers_local(&segment);
+	/* a number that zebra drew meanwhile has refused that word */
 	told_zebra[0] = '\0';
-	zebra_names_evi(1, 8, false);
+	zebra_tells_port(true, 8);
+	right &= port_heard("free 8 member") && zebra_heard("") &&
+		 !bgp_evpn_es_answers_local(&segment);
+	zebra_tells_port(false, 8);
+	right &= port_heard("") && bgp_evpn_es_answers_local(&segment);
+	told_zebra[0] = '\0';
+	zebra_names_evi(1, 9, false);
 	settled();
-	right &= port_heard("shut 8 member") && words_heard("200 not 8");
+	right &= port_heard("shut 9 member") && words_heard("200 not 9");
 	/* it changes its mind */
 	says_single_active = false;
 	node_route(OTHER, PER_ES, true);
-	right &= port_heard("| free 8 member") && words_heard("200 forwarder 8");
+	right &= port_heard("| free 9 member") && words_heard("200 forwarder 9");
 	per_es_evis = (1U << EVIS) - 1;
 	return right;
 }

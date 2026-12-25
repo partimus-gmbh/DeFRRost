@@ -36,6 +36,8 @@ for line in (
     "planted: the end of an EVI marks nothing",
     "planted: a new zebra forgets that the port was closed",
     "planted: zebra is not told that this node is no member any more",
+    "planted: bgpd takes the port for free because it said so",
+    "planted: zebra does not tell that the port was locked or freed",
 ):
     TestEvpnPortStep.okfail(line)
 TestEvpnPortStep.exit_cleanly()

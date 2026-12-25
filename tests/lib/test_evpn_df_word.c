@@ -75,7 +75,7 @@ enum fault {
 	RELEASED_FROM_WAIT,
 	WAIT_ONCE,
 	BEFORE_FIRST_ROUTES,
-	NOT_BEFORE_FIRST_ROUTES,
+	CLOSES_WAIT,
 	FAULTS,
 };
 
@@ -119,8 +119,7 @@ static const char *const fault_text[] = {
 	[RELEASED_FROM_WAIT] = "single-active: a life that waited for the hold opens at once",
 	[WAIT_ONCE] = "single-active: only the beginning of the segment has a wait",
 	[BEFORE_FIRST_ROUTES] = "single-active: this node opens before the first routes",
-	[NOT_BEFORE_FIRST_ROUTES] =
-		"single-active: a held word is replaced before the first routes",
+	[CLOSES_WAIT] = "single-active: what closes waits as what opens does",
 };
 
 static enum fault fault;
@@ -510,7 +509,6 @@ static struct evpn_df_tell_facts b_facts(const struct state *s, const struct evp
 	return (struct evpn_df_tell_facts){
 		.single_active = single_active &&
 				 (!teller->released || fault != RELEASED_FROM_WAIT),
-		.first_routes = s->first_routes || fault == NOT_BEFORE_FIRST_ROUTES,
 		.stale = (s->es_stale || s->evi_stale) && fault != TOLD_WHILE_STALE,
 		.rd_awaited = s->rd_pass && !s->rd && fault != HOLD_WITHOUT_RD,
 		.table_waits = s->hold && fault != NO_HOLD,
@@ -528,11 +526,13 @@ static struct evpn_df_tell_facts b_facts(const struct state *s, const struct evp
 static bool b_may_tell(const struct evpn_df_teller *teller, const struct evpn_df_tell_facts *facts,
 		       uint8_t word)
 {
+	struct evpn_df_tell_facts known = *facts;
 	struct evpn_df_teller seen = *teller;
 
+	known.single_active &= fault != CLOSES_WAIT || word != EVPN_DF_WORD_NOT;
 	if (fault == ALONE_NOT_TAKEN_BACK && seen.told == EVPN_DF_WORD_ALONE)
 		seen.told = EVPN_DF_WORD_FORWARDER;
-	return evpn_df_may_tell(&seen, facts, word);
+	return evpn_df_may_tell(&seen, &known, word);
 }
 
 /* bgpd's half of the EVI ends, whatever ends it */
@@ -677,6 +677,8 @@ static bool step_pass(struct state *s)
 		return true;
 	}
 	if (!b_may_tell(&teller, &facts, word)) {
+		if (single_active && word == EVPN_DF_WORD_NOT && !facts.stale)
+			bad("what bgpd knows does not close a single-active port");
 		/* what ends the reason asks for the pass again */
 		if (fault == MARK_LOST)
 			s->marked = false;
@@ -792,7 +794,9 @@ static bool step_peer_ad(struct state *s)
 /* The last End-of-RIB: what the neighbors had is received. */
 static bool step_neighbors_told(struct state *s)
 {
-	if (!s->alive || s->heard || s->es_here != s->peer || s->ad_here != s->peer_ad)
+	/* nor is one of those ever said to be alone */
+	if (single_active || !s->alive || s->heard || s->es_here != s->peer ||
+	    s->ad_here != s->peer_ad)
 		return false;
 	s->heard = true;
 	s->told_owes = work_left(s);
@@ -827,7 +831,7 @@ static bool step_wait_over(struct state *s)
 		return false;
 	s->wait_owes = work_left(s);
 	b_look(s, EVPN_DF_WAIT_MS);
-	s->waited = true;
+	s->waited = single_active;
 	return true;
 }
 
@@ -847,7 +851,8 @@ static bool step_first_over(struct state *s)
 /* Of itself: that it comes behind the peer's route is what the first routes are. */
 static bool step_first_routes(struct state *s)
 {
-	if (!s->alive || s->first_routes || s->peer_known != s->peer)
+	/* only a single-active segment asks for them */
+	if (!single_active || !s->alive || s->first_routes || s->peer_known != s->peer)
 		return false;
 	s->first_routes = s->marked = true;
 	b_look(s, 0);
@@ -1002,6 +1007,9 @@ static void bgpd_ends(struct state *s, bool graceful)
 	s->graceful = graceful;
 	s->quiet = quiet;
 	s->role = graceful ? z_opens(s) : quiet;
+	/* what a single-active port may do that was open needs no question */
+	if (single_active && s->role)
+		s->quiet = s->role = 0;
 	if (graceful)
 		return;
 	/* zebra keeps nothing of a session that has not asked for it */
@@ -1742,7 +1750,6 @@ static void test_other_mode(void)
 {
 	struct evpn_df_tell_facts facts = {
 		.single_active = true,
-		.first_routes = true,
 		.wait = EVPN_DF_WAIT_RUNS,
 		.other = true,
 		.sure = true,
@@ -1772,6 +1779,44 @@ static void test_other_mode(void)
 	result("other mode: what closes is said at once", ok);
 }
 
+/* All that can be unsettled, and what a single-active EVI has said before. */
+static void test_closing(void)
+{
+	bool closes = true, stale = true, opens = true;
+
+	for (unsigned int bits = 0; bits < 256; bits++) {
+		const struct evpn_df_tell_facts facts = {
+			.single_active = true,
+			.stale = bits & 1,
+			.rd_awaited = bits & 2,
+			.table_waits = bits & 4,
+			.import_waits = bits & 8,
+			.other = bits & 16,
+			.wait = bits & 32 ? EVPN_DF_WAIT_RUNS : EVPN_DF_WAIT_OVER,
+		};
+		const bool settled = !(bits & (2 | 8 | 32)) && !(bits & 4 && bits / 64 == 1);
+		struct evpn_df_teller teller = {};
+
+		evpn_df_teller_add(&teller, 1,
+				   bits / 64 == 1   ? EVPN_DF_OLDER_HELD
+				   : bits / 64 == 2 ? EVPN_DF_OLDER_KEPT
+						    : EVPN_DF_OLDER_NONE,
+				   false);
+		if (bits / 64 == 3)
+			evpn_df_teller_told(&teller, EVPN_DF_WORD_OPEN);
+		if (facts.stale) {
+			stale = stale && !evpn_df_may_tell(&teller, &facts, EVPN_DF_WORD_NOT) &&
+				!evpn_df_may_tell(&teller, &facts, EVPN_DF_WORD_OPEN);
+			continue;
+		}
+		closes = closes && evpn_df_may_tell(&teller, &facts, EVPN_DF_WORD_NOT);
+		opens = opens && evpn_df_may_tell(&teller, &facts, EVPN_DF_WORD_OPEN) == settled;
+	}
+	result("single-active: what closes waits for nothing", closes);
+	result("single-active: what opens waits for all", opens);
+	result("single-active: nothing is said of what the new zebra has not told", stale);
+}
+
 int main(int argc, char **argv)
 {
 	char line[128];
@@ -1781,6 +1826,7 @@ int main(int argc, char **argv)
 	test_read();
 	test_work();
 	test_other_mode();
+	test_closing();
 
 	states = explore(2);
 	if (found)

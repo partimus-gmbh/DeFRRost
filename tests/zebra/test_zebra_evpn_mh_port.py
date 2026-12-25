@@ -18,6 +18,8 @@ for case in [
     "VLANs 1, 2000 and 4094, every two things",
     "the VLANs of the port change while zebra asks for them",
     "closed beside a device for one VNI",
+    "an earlier zebra had closed the port, its first look is late",
+    "an earlier zebra had closed the port, its bond is heard of late",
     "somebody deletes a drop again and again",
     "somebody deletes the clsact again and again",
     "somebody deletes the clsact of an all-active port",
