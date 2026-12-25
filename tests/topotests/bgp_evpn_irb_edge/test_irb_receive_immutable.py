@@ -128,20 +128,27 @@ def kernel_entry(leaf, dev, ip):
     return have[0] if have else None
 
 
-def check_binding(leaf, vni, ip, mac):
+def check_binding(leaf, vni, ip, mac, immutable=None):
     """zebra has the peer's binding of ip to mac as remote neighbor and the
-    kernel has it as zebra installs it (NOARP)."""
+    kernel has it as zebra installs it: NOARP if it is immutable, else in a
+    state in which the kernel hears the hosts. None: in either form."""
     res = check_neigh(leaf, vni, ip, "remote", mac)
     if res:
         return res
     k = kernel_entry(leaf, "vlan%d" % vni, ip)
-    if not k or k.get("lladdr") != mac or "NOARP" not in k.get("state", []):
-        return "%s vlan%d %s: kernel %s, expected %s NOARP" % (
+    if (
+        not k
+        or k.get("lladdr") != mac
+        or "extern_learn" not in k
+        or immutable not in (None, "NOARP" in k.get("state", []))
+    ):
+        return "%s vlan%d %s: kernel %s, expected %s%s" % (
             leaf.name,
             vni,
             ip,
             k,
             mac,
+            {None: "", True: " NOARP", False: " not NOARP"}[immutable],
         )
     return None
 
@@ -295,7 +302,7 @@ def test_host_messages_keep_immutable_binding():
     x4, x6, free = "10.0.200.77", "2001:db8:200::77", "10.0.200.79"
     inject(tgen, [imm_route(MAC1, x4), imm_route(MAC1, x6)])
     for ip in (x4, x6):
-        expect(check_binding, leaf2, 200, ip, MAC1)
+        expect(check_binding, leaf2, 200, ip, MAC1, True)
     refused = refusals(leaf2, 200)
     events = len(neigh_events(leaf2, (x4, x6)))
     pcap = os.path.join(tgen.logdir, "host-claims.pcap")
@@ -314,7 +321,7 @@ def test_host_messages_keep_immutable_binding():
     assert not late, "zebra got neighbor updates: %s" % late
     assert refusals(leaf2, 200) == refused
     for ip in (x4, x6):
-        assert check_binding(leaf2, 200, ip, MAC1) is None
+        assert check_binding(leaf2, 200, ip, MAC1, True) is None
     stop_injector()
     forget(leaf2, 200, free)
 
@@ -345,11 +352,11 @@ def test_kernel_learn_of_immutable_binding_refused():
         ],
     )
     for ip in (a4, a6, i0, none):
-        expect(check_binding, leaf2, 200, ip, MAC1)
+        expect(check_binding, leaf2, 200, ip, MAC1, ip in (a4, a6))
     for ip in (a4, a6):
         before = refusals(leaf2, 200)
         kernel_learns(leaf2, 200, ip, MAC2)
-        expect(check_binding, leaf2, 200, ip, MAC1)
+        expect(check_binding, leaf2, 200, ip, MAC1, True)
         expect(check_claim_refused, leaf2, 200, ip, MAC2, before + 1)
     for ip in (i0, none):
         kernel_learns(leaf2, 200, ip, MAC2)
@@ -413,7 +420,7 @@ def test_same_mac_learn_keeps_immutable_binding():
     inject(tgen, [imm_route(MAC1, ip) for ip in (h4, h6, j4, j6)])
     try:
         for ip in (h4, h6, j4, j6):
-            expect(check_binding, leaf2, 200, ip, MAC1)
+            expect(check_binding, leaf2, 200, ip, MAC1, True)
         up = sessions(leaf2)
         for ip in (h4, h6):
             same_mac_learn(leaf2, ip)
@@ -433,7 +440,7 @@ def test_same_mac_learn_keeps_immutable_binding():
         )
         # BGP says the route again, without I: the neighbor is the peer's
         for ip in (j4, j6):
-            expect(check_binding, leaf2, 200, ip, MAC1)
+            expect(check_binding, leaf2, 200, ip, MAC1, False)
         for ip in (j4, j6):
             other_mac_learn(leaf2, ip, False)
         assert sessions(leaf2) == up, "the injector's session went down"
