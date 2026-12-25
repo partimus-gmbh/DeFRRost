@@ -2849,6 +2849,7 @@ tests_bgpd_test_bgp_nht_search_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=_event_add_read_write \
 	-Wl,--wrap=event_cancel \
 	-Wl,--wrap=event_cancel_event_ready \
+	-Wl,--wrap=event_cancel_async \
 	-Wl,--wrap=bgp_fsm_nht_update \
 	# end
 tests_bgpd_test_bgp_nht_search_SOURCES = \
