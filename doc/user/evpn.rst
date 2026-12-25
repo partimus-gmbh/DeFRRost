@@ -3547,7 +3547,13 @@ The same goes for a segment whose bond is not itself in the bridge, but has
 ``vlan`` sub-interfaces that are, as with :ref:`traditional bridges
 <evpn-traditional-bridge-traditional-vxlan-devices>`.
 
-**zebra sets the members of such a bond down for as long as this lasts.** The host
+A single-active segment needs no such filter, and works with either VXLAN device: a
+VLAN of the bond is closed on each node but the elected one. It opens by the EVI that
+the bond's own bridge has for it. With ``vlan`` sub-interfaces there is none, so every
+VLAN stays closed on all nodes: use one bridge that filters by VLAN.
+
+**zebra sets the members of the bond of an all-active segment down for as long as this
+lasts.** The host
 then uses its links to the other nodes. If all nodes of the segment are built this
 way, the host has no link left. zebra logs a warning when it begins, with the
 port, the device and the bridge, and a line when it is over. ``show interface`` of
@@ -3561,7 +3567,7 @@ a member says ``link held down`` with the reason.
 - The link stays down while zebra is away. What goes wrong while zebra is
   away, or before it has started, it sees after its start.
 
-To have the broadcast filtered, and the link up:
+To have the broadcast of an all-active segment filtered, and the link up:
 
 - Put the bond itself into a bridge with ``vlan_filtering 1``, with the VLANs it
   has to carry, tagged or not.
@@ -4260,8 +4266,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
      yet, ``not enforced``, also for a port in bypass whose frames reach a VXLAN
      device, and ``unknown``, when a device cannot be read or a filter of
      somebody else is at one of the hooks.
-   - ``reason``: null for ``enforced``, else why, the one that gives the state
-     first.
+   - ``reason``: why, the one that gives the state first. Null for ``enforced``,
+     unless a VLAN stays closed for good: that of a sub-interface of the port of a
+     single-active segment.
    - ``seenFrom`` and ``seenTo``: when the last look at the devices began and
      ended, null before the first.
    - ``backend``: ``tc``.

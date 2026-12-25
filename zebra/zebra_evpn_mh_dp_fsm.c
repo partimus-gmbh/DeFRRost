@@ -3432,6 +3432,12 @@ static void judge_attributes(struct judge *j)
 	}
 }
 
+/* Nobody answers for the VLANs of such a port, because it has none. */
+static bool in_no_bridge(const struct dp_dev *port)
+{
+	return !dp_dev_unknown(port) && dev_bridge(port->dev) == IFINDEX_INTERNAL;
+}
+
 /* What is known of the port's VLANs, where it counts: closed, or the answers differ. */
 static void judge_port_vlans(struct judge *j, enum zevpn_dp_reason_kind kind)
 {
@@ -3443,6 +3449,8 @@ static void judge_port_vlans(struct judge *j, enum zevpn_dp_reason_kind kind)
 	if (!j->es->closed && (!es_active(j->ctx, j->es) || es_one_answer(j->es)))
 		return;
 	if (vlans->port_seen && vlans->doubt == ZEVPN_ROWS_DOUBT_NONE)
+		return;
+	if (in_no_bridge(j->port))
 		return;
 	if (failed != (kind == ZEVPN_DP_REASON_VLANS_FAILED))
 		return;
@@ -3533,7 +3541,7 @@ static void judge_closed(struct judge *j)
 		judge_hook(j, j->es->port, TC_FILTER_PARENT_CLSACT_INGRESS, kind);
 		judge_hook(j, j->es->port, TC_FILTER_PARENT_CLSACT_EGRESS, kind);
 	}
-	if (!j->verdict->reason_count)
+	if (!j->verdict->reason_count && !in_no_bridge(j->port))
 		judge_say(j, ZEVPN_DP_REASON_NOT_KNOWN, j->es->port);
 }
 
@@ -3564,9 +3572,11 @@ static void judge_peers(struct judge *j)
 static struct zevpn_dp_uncovered judge_uncovered(const struct judge *j)
 {
 	/* a closed port tells no broadcast apart, so it needs no mark on any device */
-	if (j->es->closed)
-		return (struct zevpn_dp_uncovered){ .kind = ZEVPN_DP_REASON_START };
-	if (j->un.per_vni != IFINDEX_INTERNAL)
+	if (j->es->closed && j->un.on_top != IFINDEX_INTERNAL)
+		return (struct zevpn_dp_uncovered){ .kind = ZEVPN_DP_REASON_STAYS_CLOSED,
+						    .device = j->un.on_top,
+						    .bridge = j->un.top_bridge };
+	if (!j->es->closed && j->un.per_vni != IFINDEX_INTERNAL)
 		return (struct zevpn_dp_uncovered){ .kind = ZEVPN_DP_REASON_PER_VNI,
 						    .device = j->un.per_vni,
 						    .bridge = j->bridge->dev->ifindex };
@@ -3645,6 +3655,9 @@ void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
 	}
 	if (!none && view->pass->ended && es->changes != es->changes_began)
 		judge_say(&j, ZEVPN_DP_REASON_CHANGED, es->port);
+	if (es->closed && j.un.on_top != IFINDEX_INTERNAL)
+		judge_say(&j, ZEVPN_DP_REASON_STAYS_CLOSED, j.un.on_top)->why_device =
+			j.un.top_bridge;
 
 	verdict->state = verdict->reason_count ? zevpn_dp_reason_state(verdict->reasons[0].kind)
 					       : ZEVPN_DP_ENFORCED;
