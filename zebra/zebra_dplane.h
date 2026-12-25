@@ -23,6 +23,7 @@
 #include "zebra/zebra_evpn_neigh_row.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_tc_ident.h"
+#include "zebra/zebra_vlan_set.h"
 #include "zebra/ge_netlink.h"
 
 #ifdef __cplusplus
@@ -1038,6 +1039,9 @@ dplane_ctx_get_br_port_backup_nhg_id(const struct zebra_dplane_ctx *ctx);
  */
 ifindex_t dplane_ctx_get_macfdb_read_ifindex(const struct zebra_dplane_ctx *ctx);
 ifindex_t dplane_ctx_get_macfdb_read_br_ifindex(const struct zebra_dplane_ctx *ctx);
+const struct zebra_vlan_set *dplane_ctx_get_macfdb_read_vlans(const struct zebra_dplane_ctx *ctx);
+/* the number a read of a bridge was given, 0: a read of another kind */
+uint32_t dplane_ctx_get_macfdb_read_number(const struct zebra_dplane_ctx *ctx);
 vlanid_t dplane_ctx_get_macfdb_read_vid(const struct zebra_dplane_ctx *ctx);
 vni_t dplane_ctx_get_macfdb_read_vni(const struct zebra_dplane_ctx *ctx);
 const struct ethaddr *dplane_ctx_get_macfdb_read_mac(const struct zebra_dplane_ctx *ctx);
@@ -1439,9 +1443,16 @@ bool dplane_ctx_read_again(struct zebra_dplane_ctx *ctx);
  * evpn_replay: zebra does not start without it (netlink_startup_stop()).
  */
 bool dplane_ctx_is_startup_read(const struct zebra_dplane_ctx *ctx);
+/*
+ * The kernel gives the table of the whole bridge, whatever is wanted of it:
+ * one read for all VLANs, not one for each (zebra_evpn_fdb_read.h). Rows of
+ * another VLAN than these are passed over; with 0 in vlans, and on a bridge
+ * that is not VLAN-aware, none is. number, not 0, comes back with its end.
+ */
 enum zebra_dplane_result dplane_fdb_read_for_bridge(struct zebra_ns *zns,
-						    const struct interface *ifp,
-						    const struct interface *br_ifp, vlanid_t vid);
+						    const struct interface *br_ifp,
+						    const struct zebra_vlan_set *vlans,
+						    uint32_t number);
 enum zebra_dplane_result dplane_fdb_read_mcast_for_vni(struct zebra_ns *zns,
 						       const struct interface *ifp, vni_t vni);
 enum zebra_dplane_result dplane_fdb_read_specific_mac(struct zebra_ns *zns,

@@ -41,6 +41,7 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_l3.h"
+#include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
@@ -3977,6 +3978,7 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		zebra_evpn_mh_print(vty);
 	}
 	zfdb_look_show(vty, json);
+	zfdb_read_show(vty, json);
 	zevpn_undeclared_show(vty, json);
 
 	if (uj)
@@ -5134,8 +5136,10 @@ void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx)
 			return;
 		if (op == DPLANE_OP_FDB_READ && !dplane_ctx_get_macfdb_read_ifindex(ctx))
 			zfdb_look_read_done(ok);
-		else
+		else {
+			zfdb_read_ended(ctx);
 			zevpn_host_read_done(ctx);
+		}
 		return;
 	case ZEVPN_BOOK_READ_OK:
 		break;
