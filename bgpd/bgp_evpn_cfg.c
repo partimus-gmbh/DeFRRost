@@ -34,6 +34,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_immutable.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_memory.h"
@@ -263,6 +264,8 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 		bgp_evpn_handle_export_rt_change(bgp, vpn);
 	if (rd_value && live)
 		bgp_evpn_handle_rd_change(bgp, vpn, 0);
+	if (immutable && live)
+		bgp_evpn_immutable_setting_changed(bgp, vpn);
 	if (flood)
 		bgp_evpn_flood_control_change(bgp);
 }

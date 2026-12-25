@@ -74,6 +74,8 @@ bgpd/bgp_evpn_es_word.c
 bgpd/bgp_evpn_es_word.h
 bgpd/bgp_evpn_hold.c
 bgpd/bgp_evpn_hold.h
+bgpd/bgp_evpn_immutable.c
+bgpd/bgp_evpn_immutable.h
 bgpd/bgp_evpn_import.c
 bgpd/bgp_evpn_import.h
 bgpd/bgp_evpn_import_pass.c
