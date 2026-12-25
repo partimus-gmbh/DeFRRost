@@ -42,6 +42,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.mgmt_edit import datastore, edit_ok
@@ -270,12 +271,13 @@ def test_aggregate_upa_origination():
 
     # Remove static routes to trigger UPA
     print("\n=== DEBUG: Removing static routes ===")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ipv6 route 2001:db8:10:1::/64 Null0
         no ipv6 route 2001:db8:10:2::/64 Null0
-    """
+    """,
     )
 
     print("\n=== DEBUG: After withdrawal ===")
@@ -364,7 +366,9 @@ def test_aggregate_upa_withdrawal():
     _aggregate_upa(r1)
 
     # Add route, wait for it to enter BGP, then remove it to trigger UPA
-    r1.vtysh_cmd("configure terminal\nipv6 route 2001:db8:10:3::/64 Null0")
+    static_model.vtysh_cmd(
+        r1, "configure terminal\nipv6 route 2001:db8:10:3::/64 Null0"
+    )
 
     def _constituent_in_bgp():
         output = r1.vtysh_cmd("show bgp ipv6 unicast json")
@@ -374,7 +378,9 @@ def test_aggregate_upa_withdrawal():
     success, _ = topotest.run_and_expect(_constituent_in_bgp, True, count=30, wait=1)
     assert success, "Constituent route 2001:db8:10:3::/64 not in BGP RIB"
 
-    r1.vtysh_cmd("configure terminal\nno ipv6 route 2001:db8:10:3::/64 Null0")
+    static_model.vtysh_cmd(
+        r1, "configure terminal\nno ipv6 route 2001:db8:10:3::/64 Null0"
+    )
 
     # Wait for UPA
     def _upa_present():
@@ -387,7 +393,9 @@ def test_aggregate_upa_withdrawal():
     assert success, "IPv6 UPA not originated"
 
     # Restore route (should withdraw UPA)
-    r1.vtysh_cmd("configure terminal\nipv6 route 2001:db8:10:3::/64 Null0")
+    static_model.vtysh_cmd(
+        r1, "configure terminal\nipv6 route 2001:db8:10:3::/64 Null0"
+    )
 
     # Wait for UPA withdrawal
     def _upa_withdrawn():
@@ -400,11 +408,12 @@ def test_aggregate_upa_withdrawal():
     assert success, "IPv6 UPA not withdrawn after route restoration"
 
     # Cleanup
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ipv6 route 2001:db8:10:3::/64 Null0
-    """
+    """,
     )
     _no_aggregate(r1)
 
@@ -432,13 +441,14 @@ def test_aggregate_upa_max_routes():
     _aggregate_upa(r1, maximum_routes=2)
 
     # Add 3 routes then remove them
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         ipv6 route 2001:db8:10:a::/64 Null0
         ipv6 route 2001:db8:10:b::/64 Null0
         ipv6 route 2001:db8:10:c::/64 Null0
-    """
+    """,
     )
 
     def _constituents_in_bgp():
@@ -454,13 +464,14 @@ def test_aggregate_upa_max_routes():
     success, _ = topotest.run_and_expect(_constituents_in_bgp, True, count=30, wait=1)
     assert success, "Constituent routes not in BGP RIB"
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ipv6 route 2001:db8:10:a::/64 Null0
         no ipv6 route 2001:db8:10:b::/64 Null0
         no ipv6 route 2001:db8:10:c::/64 Null0
-    """
+    """,
     )
 
     # Count only UPA routes under the aggregate (2001:db8:10::/48)
@@ -511,7 +522,9 @@ def test_global_upa_originate_all():
     _originate_all(r1, True)
 
     # Add a route, wait for it to enter BGP, then remove it
-    r1.vtysh_cmd("configure terminal\nipv6 route 2001:db8:20:1::/64 Null0")
+    static_model.vtysh_cmd(
+        r1, "configure terminal\nipv6 route 2001:db8:20:1::/64 Null0"
+    )
 
     def _route_in_bgp():
         output = r1.vtysh_cmd("show bgp ipv6 unicast json")
@@ -521,7 +534,9 @@ def test_global_upa_originate_all():
     success, _ = topotest.run_and_expect(_route_in_bgp, True, count=30, wait=1)
     assert success, "Route 2001:db8:20:1::/64 not in BGP RIB"
 
-    r1.vtysh_cmd("configure terminal\nno ipv6 route 2001:db8:20:1::/64 Null0")
+    static_model.vtysh_cmd(
+        r1, "configure terminal\nno ipv6 route 2001:db8:20:1::/64 Null0"
+    )
 
     # Wait for UPA
     def _global_upa_originated():
@@ -562,7 +577,9 @@ def test_upa_vs_reachable_precedence():
     _aggregate_upa(r1)
 
     # Add route, wait for it to enter BGP, then remove it
-    r1.vtysh_cmd("configure terminal\nipv6 route 2001:db8:10:d::/64 Null0")
+    static_model.vtysh_cmd(
+        r1, "configure terminal\nipv6 route 2001:db8:10:d::/64 Null0"
+    )
 
     def _route_in_bgp():
         output = r1.vtysh_cmd("show bgp ipv6 unicast json")
@@ -572,7 +589,9 @@ def test_upa_vs_reachable_precedence():
     success, _ = topotest.run_and_expect(_route_in_bgp, True, count=30, wait=1)
     assert success, "Route 2001:db8:10:d::/64 not in BGP RIB"
 
-    r1.vtysh_cmd("configure terminal\nno ipv6 route 2001:db8:10:d::/64 Null0")
+    static_model.vtysh_cmd(
+        r1, "configure terminal\nno ipv6 route 2001:db8:10:d::/64 Null0"
+    )
 
     # Wait for UPA to be best path
     def _upa_is_best():
@@ -589,7 +608,9 @@ def test_upa_vs_reachable_precedence():
     assert success, "UPA not best path when no reachable path exists"
 
     # Restore route
-    r1.vtysh_cmd("configure terminal\nipv6 route 2001:db8:10:d::/64 Null0")
+    static_model.vtysh_cmd(
+        r1, "configure terminal\nipv6 route 2001:db8:10:d::/64 Null0"
+    )
 
     # Wait for reachable to be best
     def _reachable_is_best():
@@ -606,11 +627,12 @@ def test_upa_vs_reachable_precedence():
     assert success, "Reachable path did not win over UPA in best-path"
 
     # Cleanup
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ipv6 route 2001:db8:10:d::/64 Null0
-    """
+    """,
     )
     _no_aggregate(r1)
 

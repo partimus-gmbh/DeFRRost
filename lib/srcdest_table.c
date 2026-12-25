@@ -61,6 +61,12 @@ static void srcdest_rnode_destroy(route_table_delegate_t *delegate,
 	 */
 	src_table = srn->src_table;
 	srn->src_table = NULL;
+	/* The routes of a source prefix are routes of the destination's
+	 * table: its cleanup frees what they still hold, as it does for the
+	 * destination's own.
+	 */
+	if (src_table)
+		src_table->cleanup = table->cleanup;
 	route_table_finish(src_table);
 	XFREE(MTYPE_ROUTE_NODE, rn);
 }

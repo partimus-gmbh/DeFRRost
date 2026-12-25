@@ -23,6 +23,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topolog import logger
 
@@ -66,7 +67,9 @@ def expect_router_ospf_lsa(router, lsa, missing=False):
     tgen = get_topogen()
 
     def router_lsa_exists():
-        output = tgen.gears[router].vtysh_cmd("show ip ospf database detail json", isjson=True)
+        output = tgen.gears[router].vtysh_cmd(
+            "show ip ospf database detail json", isjson=True
+        )
         result = topotest.json_cmp(output, lsa)
         if result is None:
             return True
@@ -91,66 +94,70 @@ def test_default_route_generation():
 
     # Expect that default route doesn't exist
     logger.info("Expect default route missing")
-    expect_router_ospf_lsa("r2", {
-        "asExternalLinkStates": [{
-            "forwardAddress": "0.0.0.0"
-        }]
-    }, missing=True)
+    expect_router_ospf_lsa(
+        "r2", {"asExternalLinkStates": [{"forwardAddress": "0.0.0.0"}]}, missing=True
+    )
 
     # Create default route and expect it to exist
-    tgen.gears["r1"].vtysh_cmd("""
+    static_model.vtysh_cmd(
+        tgen.gears["r1"],
+        """
     configure terminal
     ip route 0.0.0.0/0 lo
     router ospf
      default-information originate
-    """)
+    """,
+    )
 
     logger.info("Expect default route learned from 'default-information originate'")
-    expect_router_ospf_lsa("r2", {
-        "asExternalLinkStates": [{
-            "forwardAddress": "0.0.0.0"
-        }]
-    })
+    expect_router_ospf_lsa(
+        "r2", {"asExternalLinkStates": [{"forwardAddress": "0.0.0.0"}]}
+    )
 
     # Re-use default route with originate always
-    tgen.gears["r1"].vtysh_cmd("""
+    tgen.gears["r1"].vtysh_cmd(
+        """
     configure terminal
     router ospf
      default-information originate always
-    """)
+    """
+    )
 
-    logger.info("Expect default route learned from 'default-information originate always'")
-    expect_router_ospf_lsa("r2", {
-        "asExternalLinkStates": [{
-            "forwardAddress": "0.0.0.0"
-        }]
-    })
+    logger.info(
+        "Expect default route learned from 'default-information originate always'"
+    )
+    expect_router_ospf_lsa(
+        "r2", {"asExternalLinkStates": [{"forwardAddress": "0.0.0.0"}]}
+    )
 
     # Remove static default route
-    tgen.gears["r1"].vtysh_cmd("""
+    static_model.vtysh_cmd(
+        tgen.gears["r1"],
+        """
     configure terminal
     no ip route 0.0.0.0/0 lo
-    """)
+    """,
+    )
 
-    logger.info("Expect default route still present from 'default-information originate always'")
-    expect_router_ospf_lsa("r2", {
-        "asExternalLinkStates": [{
-            "forwardAddress": "0.0.0.0"
-        }]
-    })
+    logger.info(
+        "Expect default route still present from 'default-information originate always'"
+    )
+    expect_router_ospf_lsa(
+        "r2", {"asExternalLinkStates": [{"forwardAddress": "0.0.0.0"}]}
+    )
 
     # Remove default route
-    tgen.gears["r1"].vtysh_cmd("""
+    tgen.gears["r1"].vtysh_cmd(
+        """
     configure terminal
     router ospf
      no default-information originate always
-    """)
+    """
+    )
 
-    expect_router_ospf_lsa("r2", {
-        "asExternalLinkStates": [{
-            "forwardAddress": "0.0.0.0"
-        }]
-    }, missing=True)
+    expect_router_ospf_lsa(
+        "r2", {"asExternalLinkStates": [{"forwardAddress": "0.0.0.0"}]}, missing=True
+    )
 
 
 def expect_ospf_default_route(router, nexthop, missing=False):

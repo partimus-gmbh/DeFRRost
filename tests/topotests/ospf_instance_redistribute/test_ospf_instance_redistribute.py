@@ -27,6 +27,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -181,7 +182,7 @@ def test_ospf_instance_default_information():
     r1 = tgen.gears["r1"]
     r1.vtysh_cmd("conf\nrouter ospf 3\ndefault-information originate")
 
-    r1.vtysh_cmd("conf\nip route 0.0.0.0/0 192.168.100.2")
+    static_model.vtysh_cmd(r1, "conf\nip route 0.0.0.0/0 192.168.100.2")
     json_file = "{}/r1/ospf_default_information.json".format(CWD)
     expected = json.loads(open(json_file).read())
 

@@ -20,6 +20,7 @@ extern "C" {
 DECLARE_MGROUP(STATIC);
 
 #include "staticd/static_vrf.h"
+#include "staticd/static_publish.h"
 
 /* Static route label information */
 struct static_nh_label {
@@ -122,10 +123,19 @@ PREDECL_DLIST(static_nexthop_list);
 
 /* Static route information */
 struct static_route_info {
+	/* the VRF, held while the info lives */
 	struct static_vrf *svrf;
+	/*
+	 * A route-list entry of frr-staticd holds the info. Without it the
+	 * info lives while it has a path (frr-static's routes, of which a
+	 * prefix can have several: one per kernel table).
+	 */
+	bool classic;
 	safi_t safi;
 	/* path list */
 	struct static_path_list_head path_list;
+	/* the publisher's records of the tables of the prefix */
+	struct static_dest_list_head dests;
 };
 
 /* Static path information */
@@ -138,8 +148,6 @@ struct static_path {
 	uint8_t distance;
 	/* Metric */
 	uint32_t metric;
-	/* Tag */
-	route_tag_t tag;
 	/* Table-id */
 	uint32_t table_id;
 	/* Nexthop list */
@@ -147,6 +155,15 @@ struct static_path {
 };
 
 DECLARE_DLIST(static_path_list, struct static_path, list);
+
+/* The settings of the BFD session that monitors a gateway, as configured. */
+struct static_bfd_settings {
+	bool multi_hop;
+	bool has_source;
+	struct ipaddr source;
+	/* empty for none */
+	char profile[BFD_PROFILE_NAME_LEN];
+};
 
 /* Static route information. */
 struct static_nexthop {
@@ -175,7 +192,13 @@ struct static_nexthop {
 	union g_addr addr;
 	ifindex_t ifindex;
 	bool nh_registered;
-	bool nh_valid;
+	/* the gateway also registered in unicast tracking, for an automatic BFD source */
+	bool nh_src_registered;
+	/* the answer of the next hop tracking, of the connection generation given */
+	enum static_pub_nht nht;
+	uint32_t nht_generation;
+	/* which answer nht is (static_pub_facts.nht_answer) */
+	uint32_t nht_answer;
 
 	char ifname[IFNAMSIZ + 1];
 
@@ -188,10 +211,9 @@ struct static_nexthop {
 	/* Weight to be used by the nexthop for purposes of ECMP */
 	uint16_t weight;
 
-	/* Tag configured for this individual nexthop (YANG per-nexthop value).
-	 * pn->tag is the maximum nh->tag across the path's nexthops; this
-	 * field is read by static_path_recalc_tag() when nexthops are added,
-	 * removed, or migrated between paths.
+	/*
+	 * Tag configured for this next hop. zebra holds the highest tag of
+	 * the path's next hops (static_path_tag()), taken at every projection.
 	 */
 	route_tag_t tag;
 
@@ -207,6 +229,8 @@ struct static_nexthop {
 
 	/** BFD integration data. */
 	struct bfd_session_params *bsp;
+	/** The settings of bsp, as configured (bsp NULL: not monitored). */
+	struct static_bfd_settings bfd;
 	/** Hold-down timer for admin-down to down transition. */
 	struct event *t_bfd_admin_holddown;
 	/** Back pointer for route node. */
@@ -252,9 +276,6 @@ static inline void static_get_nh_type(enum static_nh_type stype, char *type,
 	};
 }
 
-extern bool mpls_enabled;
-extern uint32_t zebra_ecmp_count;
-
 extern struct zebra_privs_t static_privs;
 
 extern void static_fixup_vrf_ids(struct vrf *vrf);
@@ -264,21 +285,46 @@ extern struct static_nexthop *
 static_add_nexthop(struct static_path *pn, enum static_nh_type type,
 		   struct ipaddr *ipaddr, const char *ifname,
 		   const char *nh_vrf, uint32_t color);
-extern void static_install_nexthop(struct static_nexthop *nh);
-extern void static_uninstall_nexthop(struct static_nexthop *nh);
+/* static_add_nexthop(), with a warning for a gateway that is a local address */
+extern struct static_nexthop *static_nexthop_new(struct static_path *pn, enum static_nh_type type,
+						 struct ipaddr *ipaddr, const char *ifname,
+						 const char *nh_vrf, uint32_t color);
+/* Delete nh, and its path when it was the last next hop there. */
+extern void static_nexthop_remove(struct static_nexthop *nh);
+/*
+ * Move nh into the path of distance and metric of its table, installed
+ * there before its old path is sent without it.
+ */
+extern void static_nexthop_move(struct static_nexthop *nh, uint8_t distance, uint32_t metric);
+extern void static_nexthop_track(struct static_nexthop *nh);
+/*
+ * The unicast tracking of nh's gateway for its BFD session's automatic
+ * source, registered or ended as the session now asks.
+ */
+extern void static_nexthop_track_source(struct static_nexthop *nh);
+/* The tag zebra holds for the path: the highest of its next hops. */
+extern route_tag_t static_path_tag(struct static_path *pn);
 
-extern void static_path_recalc_tag(struct static_path *pn);
 extern void static_delete_nexthop(struct static_nexthop *nh);
 
 extern void static_ifindex_update(struct interface *ifp, bool up);
 
-extern void static_install_path(struct static_path *pn);
 
 extern struct route_node *static_add_route(afi_t afi, safi_t safi,
 					   struct prefix *p,
 					   struct prefix_ipv6 *src_p,
 					   struct static_vrf *svrf);
 extern void static_del_route(struct route_node *rn);
+
+/*
+ * The node of prefix p (src_p) in the table afi safi of svrf, with its
+ * info, created when missing (holding svrf). static_route_release() frees
+ * the info of a node that has no path and no route-list entry.
+ */
+extern struct route_node *static_route_get(afi_t afi, safi_t safi, const struct prefix *p,
+					   const struct prefix_ipv6 *src_p,
+					   struct static_vrf *svrf);
+extern void static_route_release(struct route_node *rn);
 
 extern struct static_path *static_add_path(struct route_node *rn, uint32_t table_id,
 					   uint8_t distance, uint32_t metric);
@@ -308,22 +354,21 @@ extern void static_get_nh_str(struct static_nexthop *nh, char *nexthop,
 /*
  * BFD integration.
  */
-extern void static_next_hop_bfd_source(struct static_nexthop *sn,
-				       const struct ipaddr *source);
-extern void static_next_hop_bfd_auto_source(struct static_nexthop *sn);
+/* Monitor sn with the settings bfd, or give its session these settings. */
 extern void static_next_hop_bfd_monitor_enable(struct static_nexthop *sn,
-					       const struct lyd_node *dnode);
+					       const struct static_bfd_settings *bfd);
 extern void static_next_hop_bfd_monitor_disable(struct static_nexthop *sn);
-extern void static_next_hop_bfd_profile(struct static_nexthop *sn,
-					const char *name);
-extern void static_next_hop_bfd_multi_hop(struct static_nexthop *sn, bool mhop);
+/* The VRF of sn came or went: its session follows it. */
+extern void static_next_hop_bfd_vrf(struct static_nexthop *sn);
+/* A gateway in the VRF vrf_id with an automatic BFD source asks zebra again. */
+extern void static_next_hop_bfd_source_recheck(vrf_id_t vrf_id);
 
 /** Call this function after zebra client initialization. */
 extern void static_bfd_initialize(struct zclient *zc, struct event_loop *tm);
 
 extern void static_bfd_show(struct vty *vty, bool isjson);
 
-extern void static_install_nexthops_on_startup(void);
+extern void static_track_all(void);
 #ifdef __cplusplus
 }
 #endif

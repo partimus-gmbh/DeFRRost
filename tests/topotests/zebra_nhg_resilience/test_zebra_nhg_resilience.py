@@ -23,6 +23,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, TopoRouter, get_topogen
@@ -161,10 +162,11 @@ def test_resilience_removal():
     step("Removing the configuration stops new groups from being resilient")
 
     edit_ok(router, "remove", "/frr-router:router/nexthop-group/resilience")
-    router.vtysh_cmd(
+    static_model.vtysh_cmd(
+        router,
         "configure terminal\n"
         "ip route 10.2.2.0/24 192.168.1.2 r1-eth0\n"
-        "ip route 10.2.2.0/24 192.168.2.2 r1-eth1"
+        "ip route 10.2.2.0/24 192.168.2.2 r1-eth1",
     )
 
     test_func = functools.partial(_check_nhg_not_resilient, router, "10.2.2.0/24")

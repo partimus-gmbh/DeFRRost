@@ -20,7 +20,7 @@ the route via an arbitrary interface, black-holing the traffic.  The kernel
 rejects such a route ("Egress device not specified").
 
 Verify that:
-  - staticd rejects an IPv6 static route with a link-local gateway and no
+  - frr-static refuses an IPv6 static route with a link-local gateway and no
     interface.
   - the same route with an interface is installed via that interface and
     forwards traffic.
@@ -48,13 +48,17 @@ pytestmark = [pytest.mark.staticd, pytest.mark.sharpd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
+from lib import static_model
 from lib import topotest
+from lib.mgmt_edit import edit_refused
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
 
-LL_ERR = "Interface has to be specified for a link-local nexthop"
+LL_ERR = "A link-local gateway needs its interface: gateway-on-interface."
 STATIC_PREFIX = "2001:db8:5c1::/48"
+SERVICES_MODULE = "frr-services:services"
+SERVICES = "/" + SERVICES_MODULE
 SHARP_PREFIX = "2001:db8:5c2::/128"
 
 
@@ -144,7 +148,7 @@ def _check_route_inactive(router, prefix, protocol, gateway):
 
 
 def test_static_ll_nexthop_without_interface_rejected():
-    "staticd must reject a link-local gateway without an interface."
+    "frr-static must refuse a link-local gateway without an interface."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -152,15 +156,23 @@ def test_static_ll_nexthop_without_interface_rejected():
     r1 = tgen.gears["r1"]
 
     step("Configure {} via fe80::2 without an interface".format(STATIC_PREFIX))
-    output = r1.vtysh_cmd(
-        "configure terminal\nipv6 route {} fe80::2\n".format(STATIC_PREFIX)
+    route = {"prefix": STATIC_PREFIX, "gateway": [{"address": "fe80::2"}]}
+    edit_refused(
+        r1,
+        "merge",
+        SERVICES,
+        {
+            SERVICES_MODULE: {
+                "l3vpn": [
+                    {"name": "default", "frr-static:static-routes": {"route": [route]}}
+                ]
+            }
+        },
+        LL_ERR,
+        SERVICES,
     )
-    logger.info("vtysh output: %s", output)
-    assert LL_ERR in output, "expected '{}' in output, got: {}".format(LL_ERR, output)
 
-    step("Verify the route is neither in the running config nor in the RIB")
-    running = r1.vtysh_cmd("show running-config")
-    assert "ipv6 route {} fe80::2\n".format(STATIC_PREFIX) not in running
+    step("Verify the route is not in the RIB")
     assert _route_json(r1, STATIC_PREFIX) == []
 
     output = r1.cmd("ip -6 route show {}".format(STATIC_PREFIX)).strip()
@@ -176,8 +188,8 @@ def test_static_ll_nexthop_with_interface():
     r1 = tgen.gears["r1"]
 
     step("Configure {} via fe80::2 r1-eth0".format(STATIC_PREFIX))
-    output = r1.vtysh_cmd(
-        "configure terminal\nipv6 route {} fe80::2 r1-eth0\n".format(STATIC_PREFIX)
+    output = static_model.vtysh_cmd(
+        r1, "configure terminal\nipv6 route {} fe80::2 r1-eth0\n".format(STATIC_PREFIX)
     )
     assert LL_ERR not in output, output
 
@@ -194,8 +206,9 @@ def test_static_ll_nexthop_with_interface():
     output = r1.cmd("ping -6 -c 3 -W 1 -I 2001:db8:ffff::1 2001:db8:5c1::1")
     assert " 0% packet loss" in output, output
 
-    r1.vtysh_cmd(
-        "configure terminal\nno ipv6 route {} fe80::2 r1-eth0\n".format(STATIC_PREFIX)
+    static_model.vtysh_cmd(
+        r1,
+        "configure terminal\nno ipv6 route {} fe80::2 r1-eth0\n".format(STATIC_PREFIX),
     )
 
 

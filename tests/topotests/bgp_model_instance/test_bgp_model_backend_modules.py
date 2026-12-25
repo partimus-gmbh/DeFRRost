@@ -30,6 +30,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 L3VPN = "/frr-services:services/l3vpn[name='default']"
 BGP = L3VPN + "/frr-bgp:bgp"
 BGP_MODULE = "frr-bgp:bgp"
+STATIC_MODULE = "frr-static:static-routes"
 PEER = "192.0.2.2"
 
 
@@ -140,15 +141,19 @@ def config_takers(router, xpath):
 
 def test_each_backend_takes_the_paths_of_its_modules(tgen):
     """A subscription to a tree takes the nodes of the modules the backend
-    has: the BGP below an l3vpn goes to bgpd, the l3vpn entry to bgpd and
-    zebra. zebra's settings of a VRF (module frr-zebra) go to zebra, not to
-    staticd, which subscribes to the VRFs and has no frr-zebra."""
+    has: the BGP below an l3vpn goes to bgpd, the static routes below it
+    (module frr-static) to staticd, the l3vpn entry to bgpd, staticd and
+    zebra, staticd for the VRF the entry binds its routes to. zebra's
+    settings of a VRF (module frr-zebra) go to zebra, not to staticd,
+    which subscribes to the VRFs and has no frr-zebra."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert wait_backend(r1, "staticd") is None
     assert config_takers(r1, BGP + "/autonomous-system") == ["bgpd"]
-    assert config_takers(r1, L3VPN) == ["bgpd", "zebra"]
+    assert config_takers(r1, L3VPN + "/" + STATIC_MODULE) == ["staticd"]
+    assert config_takers(r1, L3VPN) == ["bgpd", "staticd", "zebra"]
+    assert "staticd" in config_takers(r1, L3VPN + "/vrf")
     vrf = "/frr-vrf:lib/vrf[name='default']"
     assert "staticd" in config_takers(r1, vrf)
     assert config_takers(r1, vrf + "/frr-zebra:zebra/l3vni-id") == ["zebra"]

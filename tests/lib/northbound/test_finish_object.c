@@ -8,6 +8,9 @@
  *   callback, a state leaf in the object included. Nodes that another
  *   module augments into the object need no callbacks either: the
  *   object's finish owns their changes.
+ * - An object inside a node that is deleted hears its own deletion, also
+ *   where the node is an entry of another module's list between it and
+ *   the enclosing object, or the enclosing object itself.
  * - The finish gets the tree being committed (args->tree), also for a
  *   deleted object, while its transaction is open.
  * - A module's validate_candidate runs when its nodes change, also when
@@ -36,6 +39,8 @@ static struct event_loop *master;
 
 #define OBJ   "/frr-test-objects:top/obj[name='a']"
 #define OTHER "/frr-test-objects:top/other"
+#define GROUP OBJ "/frr-test-objects-aug:group[id='1']"
+#define ITEM  GROUP "/item[name='i']"
 
 /* clang-format off */
 static const char objects_module[] =
@@ -75,6 +80,21 @@ static const char augment_module[] =
 	"    container ext {\n"
 	"      leaf x {\n"
 	"        type uint8;\n"
+	"      }\n"
+	"    }\n"
+	"    list group {\n"
+	"      key \"id\";\n"
+	"      leaf id {\n"
+	"        type uint8;\n"
+	"      }\n"
+	"      list item {\n"
+	"        key \"name\";\n"
+	"        leaf name {\n"
+	"          type string;\n"
+	"        }\n"
+	"        leaf v {\n"
+	"          type uint8;\n"
+	"        }\n"
 	"      }\n"
 	"    }\n"
 	"  }\n"
@@ -141,7 +161,16 @@ static const struct frr_yang_module_info frr_test_objects_info = {
 static const struct frr_yang_module_info frr_test_objects_aug_info = {
 	.name = "frr-test-objects-aug",
 	.validate_candidate = validate_augment,
-	.nodes = { { .xpath = NULL } },
+	.nodes = {
+		{
+			.xpath = "/frr-test-objects:top/obj/frr-test-objects-aug:group/item",
+			.cbs.apply_finish = obj_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = NULL,
+		},
+	}
 };
 /* clang-format on */
 
@@ -220,6 +249,18 @@ int main(int argc, char **argv)
 	commit(NB_OP_MODIFY, OTHER, "3");
 
 	printf("== the object deleted, the augment in it\n");
+	commit(NB_OP_DESTROY, OBJ, NULL);
+
+	printf("== an object inside the object, in a list entry of another module\n");
+	commit(NB_OP_MODIFY, ITEM "/v", "1");
+
+	printf("== the list entry between the two objects deleted\n");
+	commit(NB_OP_DESTROY, GROUP, NULL);
+
+	printf("== the inner object made again\n");
+	commit(NB_OP_MODIFY, ITEM "/v", "2");
+
+	printf("== the outer object deleted with the inner one in it\n");
 	commit(NB_OP_DESTROY, OBJ, NULL);
 
 	printf("== a path of a module the daemon does not have\n");

@@ -5104,32 +5104,21 @@ unsigned long rib_score_proto_table(uint8_t proto, unsigned short instance,
 	return n;
 }
 
-/* Remove specific by protocol routes. */
+/*
+ * Remove the routes of a client, by protocol and instance: those still
+ * queued and those of every table zebra has, of every VRF, AFI and SAFI
+ * and the other tables, which zrouter.tables holds each once.
+ */
 unsigned long rib_score_proto(uint8_t proto, unsigned short instance)
 {
-	struct vrf *vrf;
-	struct zebra_vrf *zvrf;
-	struct other_route_table *ort;
+	struct zebra_router_table *zrt;
 	unsigned long cnt = 0;
 
-	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
-		zvrf = vrf->info;
-		if (!zvrf)
-			continue;
+	early_route_meta_queue_free(zrouter.mq, zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], NULL,
+				    proto, instance);
 
-		early_route_meta_queue_free(zrouter.mq,
-					    zrouter.mq->subq[META_QUEUE_EARLY_ROUTE],
-					    zvrf, proto, instance);
-
-		cnt += rib_score_proto_table(proto, instance,
-					     zvrf->table[AFI_IP][SAFI_UNICAST])
-		       + rib_score_proto_table(
-			       proto, instance,
-			       zvrf->table[AFI_IP6][SAFI_UNICAST]);
-
-		frr_each(otable, &zvrf->other_tables, ort) cnt +=
-			rib_score_proto_table(proto, instance, ort->table);
-	}
+	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables)
+		cnt += rib_score_proto_table(proto, instance, zrt->table);
 
 	return cnt;
 }

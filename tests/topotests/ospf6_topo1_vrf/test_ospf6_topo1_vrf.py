@@ -73,7 +73,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
-from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.topotest import iproute2_is_vrf_capable
 from lib.common_config import create_interface_in_kernel, required_linux_kernel_version
@@ -174,11 +174,9 @@ def setup_module(mod):
                 output = tgen.net[rname].cmd(cmd.format(rname))
 
     for rname, router in tgen.routers().items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_OSPF6, os.path.join(CWD, "{}/ospf6d.conf".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            ["zebra", "ospf6d"],
         )
 
     # Initialize all routers.
@@ -254,7 +252,6 @@ def compare_show_ipv6_vrf(rname, expected):
 
 
 def test_ospfv3_routingTable():
-
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip("skipped because of router(s) failure")
@@ -276,7 +273,6 @@ def test_ospfv3_routingTable():
 
 
 def test_linux_ipv6_kernel_routingTable():
-
     # Required linux kernel version for this suite to run.
     result = required_linux_kernel_version("4.15")
     if result is not True:
@@ -381,7 +377,6 @@ def test_linux_ipv6_kernel_routingTable():
 
 
 def test_ospfv3_routingTable_write_multiplier():
-
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip("skipped because of router(s) failure")
@@ -410,7 +405,6 @@ def test_ospfv3_routingTable_write_multiplier():
 
 
 def test_shutdown_check_stderr():
-
     tgen = get_topogen()
 
     if tgen.routers_have_failure():
@@ -458,7 +452,6 @@ def test_shutdown_check_memleak():
 
 
 if __name__ == "__main__":
-
     # To suppress tracebacks, either use the following pytest call or
     # add "--tb=no" to cli
     # retval = pytest.main(["-s", "--tb=no"])

@@ -20,14 +20,26 @@ struct static_vrf {
 	struct vrf *vrf;
 
 	struct route_table *stable[AFI_MAX][SAFI_MAX];
+
+	/*
+	 * Who holds it: the instance of frr-staticd of the VRF, and each
+	 * route of its tables (static_route_info).
+	 */
+	unsigned int refs;
 };
 RB_HEAD(svrf_name_head, static_vrf);
 RB_PROTOTYPE(svrf_name_head, static_vrf, entry, svrf_name_compare)
 
 extern struct svrf_name_head svrfs;
 
-struct static_vrf *static_vrf_alloc(const char *name);
-void static_vrf_free(struct static_vrf *svrf);
+/*
+ * The static_vrf of the VRF name with a reference for the caller, created
+ * when no one holds it. static_vrf_hold() takes another reference,
+ * static_vrf_put() drops one and frees it with its tables at the last.
+ */
+struct static_vrf *static_vrf_get(const char *name);
+void static_vrf_hold(struct static_vrf *svrf);
+void static_vrf_put(struct static_vrf *svrf);
 
 struct stable_info {
 	struct static_vrf *svrf;

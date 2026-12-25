@@ -11,17 +11,16 @@ and leaves running and the candidate as they were. The other commands of
 the same input apply.
 
 frr-test-config is model-driven, mgmtd still has its legacy command
-"mgmt test-config-value". frr-staticd is not model-driven.
+"mgmt test-config-value". frr-affinity-map is not model-driven.
 
 - the command on a terminal session (vtysh -c), set and "no";
-- the command in a file loaded with vtysh -f, next to a static route;
+- the command in a file loaded with vtysh -f, next to an affinity map;
 - the MD-CLI sets the same value, the legacy "no" form is refused too;
 - the command in mgmtd's own file of the per-daemon configuration (r2),
-  read by mgmtd at startup next to a static route.
+  read by mgmtd at startup next to an affinity map.
 """
 
 import glob
-import json
 import os
 
 import pytest
@@ -69,17 +68,18 @@ def value_of(node, name="running"):
     )
 
 
-def has_route(node, prefix):
-    out = json.loads(node.vtysh_cmd("show ip route %s json" % prefix))
-    return prefix in out
+def has_map(node, name):
+    "Whether node's running configuration holds the affinity map name."
+    out = node.vtysh_cmd("show running-config")
+    return ("affinity-map %s bit-position" % name) in out
 
 
-def expect_route(node, prefix, present=True):
+def expect_map(node, name, present=True):
     _, result = topotest.run_and_expect(
-        lambda: has_route(node, prefix), present, count=30, wait=1
+        lambda: has_map(node, name), present, count=30, wait=1
     )
-    assert result == present, "route %s %s" % (
-        prefix,
+    assert result == present, "affinity map %s %s" % (
+        name,
         "missing" if present else "still there",
     )
 
@@ -102,21 +102,21 @@ def test_terminal(tgen):
 
 def test_file(tgen):
     """In a file loaded with vtysh -f the legacy command is refused and the
-    static route of the same file applies."""
+    affinity map of the same file applies."""
     r1 = tgen.gears["r1"]
     fname = topotest.get_file(
-        "ip route 198.51.100.0/24 blackhole\nmgmt test-config-value file\n"
+        "affinity-map legacy bit-position 7\nmgmt test-config-value file\n"
     )
     try:
         _, out, err = r1.net.cmd_status("vtysh -f " + fname, warn=False)
     finally:
         os.unlink(fname)
     assert MESSAGE in out + err, out + err
-    expect_route(r1, "198.51.100.0/24")
+    expect_map(r1, "legacy")
     assert value_of(r1) is None
     assert value_of(r1, "candidate") is None
-    config(r1, "configure terminal\nno ip route 198.51.100.0/24 blackhole\n")
-    expect_route(r1, "198.51.100.0/24", False)
+    config(r1, "configure terminal\nno affinity-map legacy\n")
+    expect_map(r1, "legacy", False)
 
 
 def test_no_form(tgen):
@@ -146,17 +146,17 @@ def test_no_form(tgen):
         ],
     )
     assert value_of(r1) is None
-    assert not rejections(legacy(r1, ["ip route 198.51.100.0/24 blackhole"]))
-    expect_route(r1, "198.51.100.0/24")
-    legacy(r1, ["no ip route 198.51.100.0/24 blackhole"])
+    assert not rejections(legacy(r1, ["affinity-map legacy bit-position 7"]))
+    expect_map(r1, "legacy")
+    legacy(r1, ["no affinity-map legacy"])
 
 
 def test_per_daemon_file(tgen):
     """mgmtd reads its own file of the per-daemon configuration at startup:
-    the legacy command is refused there too, the static route of the same
+    the legacy command is refused there too, the affinity map of the same
     file applies."""
     r2 = tgen.gears["r2"]
-    expect_route(r2, "198.51.100.0/24")
+    expect_map(r2, "legacy")
     assert value_of(r2) is None
     assert value_of(r2, "candidate") is None
     logs = ""

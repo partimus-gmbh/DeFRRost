@@ -28,10 +28,11 @@ table-direct 2000.
   with different metrics: a path per table, each withdrawn on its own.
 - RED redistributes table 20, BLUE's own table: no route of it, neither
   at the registration nor afterwards.
-- A static route of the default VRF in table 20, BLUE's own table: no
+- A sharpd route of the default VRF in table 20, BLUE's own table: no
   route of table-direct 20 for RED, neither at the registration nor
-  afterwards, and no static route of the base instance when BLUE
-  registers static (it is in no table of the default VRF).
+  afterwards, and no route of the base instance or of BLUE when both
+  redistribute sharp (it is in no table of the default VRF and no route
+  of BLUE).
 - RED redistributes static (metric 3), connected (metric 4) and
   table-direct 2004 (metric 5), and 10.9.9.0/24 is in table 2004 and a
   static route of RED. An address of the prefix on red-if makes zebra
@@ -72,10 +73,12 @@ sys.path.append(os.path.join(CWD, "../bgp_model_af"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config, edit_ok
+from lib import static_model
+from lib.mgmt_edit import edit_ok
 from scalars_lib import same_tree
 from tenant_af_lib import (
     NAMES,
+    R2,
     DIRECT,
     DIRECT_TABLE,
     TOPOLOGY,
@@ -103,7 +106,12 @@ from tenant_lib import (
     wait_for,
 )
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+    pytest.mark.sharpd,
+    pytest.mark.staticd,
+]
 
 RED_KERNEL = "10.9.1.0/24"
 RED_KERNEL6 = "2001:db8:91::/64"
@@ -156,7 +164,7 @@ TENANT_PREFIXES = [
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
-    tgen = start(request)
+    tgen = start(request, more_daemons=["sharpd"])
     yield tgen
     tgen.stop_topology()
 
@@ -183,7 +191,7 @@ def table_direct():
 
 def static_later(router, add=True):
     "The static route DIRECT_LATER in table 2000 of r1, added or removed."
-    config(
+    static_model.config(
         router,
         "configure terminal\n%sip route %s lo table %d\n"
         % ("" if add else "no ", DIRECT_LATER, DIRECT_TABLE),
@@ -364,7 +372,7 @@ def test_a_tenant_registers_when_its_vrf_appears(tgen):
 
 def shared_route(router, table, add=True):
     "The static route SHARED in table table of r1, added or removed."
-    config(
+    static_model.config(
         router,
         "configure terminal\n%sip route %s lo table %d\n"
         % ("" if add else "no ", SHARED, table),
@@ -453,17 +461,18 @@ def test_a_vrf_table_is_no_table_direct_source(tgen):
 
 
 def foreign_route(router, add=True):
-    "The static route FOREIGN of the default VRF in table 20, BLUE's, added or removed."
-    config(
-        router,
-        "configure terminal\n%sip route %s blackhole table 20\n"
-        % ("" if add else "no ", FOREIGN),
-    )
+    """The sharpd route FOREIGN of the default VRF in table 20, BLUE's,
+    via r2, added or removed."""
+    prefix = FOREIGN.split("/")[0]
+    if add:
+        router.vtysh_cmd("sharp install routes %s nexthop %s 1 table 20" % (prefix, R2))
+    else:
+        router.vtysh_cmd("sharp remove routes %s 1 table 20" % prefix)
 
 
 def blue_static(router, add=True):
     "The static route BLUE_STATIC of BLUE, added or removed."
-    config(
+    static_model.config(
         router,
         "configure terminal\nvrf blue\n%sip route %s blackhole\nexit-vrf\n"
         % ("" if add else "no ", BLUE_STATIC),
@@ -471,7 +480,7 @@ def blue_static(router, add=True):
 
 
 def foreign_in_blue(router, present=True):
-    """A check: zebra's table of BLUE has FOREIGN as its selected static
+    """A check: zebra's table of BLUE has FOREIGN as its selected sharpd
     route of the default VRF (present), or no route of it."""
 
     def check():
@@ -481,7 +490,7 @@ def foreign_in_blue(router, present=True):
         selected = [
             route
             for route in out.get(FOREIGN, [])
-            if route.get("protocol") == "static"
+            if route.get("protocol") == "sharp"
             and route.get("selected")
             and route.get("vrfName") == "default"
         ]
@@ -495,9 +504,10 @@ def foreign_in_blue(router, present=True):
 
 
 def test_a_default_vrf_route_in_a_vrf_table(tgen):
-    """A static route of the default VRF in table 20, BLUE's own table: it
+    """A sharpd route of the default VRF in table 20, BLUE's own table: it
     is no route of table-direct 20, at RED's registration and afterwards,
-    and no route of the base instance at BLUE's registration of static."""
+    and no route of the base instance or of BLUE when both redistribute
+    sharp."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
@@ -529,8 +539,10 @@ def test_a_default_vrf_route_in_a_vrf_table(tgen):
     differ = bgp_has(r1, "red", {FOREIGN: None})()
     assert differ is None, "table-direct 20 afterwards: %s" % differ
 
-    # the base instance redistributes static, then BLUE does: BLUE's
-    # registration finds the route in its table, the base instance gets none
+    # the base instance redistributes sharp and static, then BLUE does,
+    # sharp before static: BLUE's registration of sharp finds the route in
+    # its table, answered before its static route comes; the base instance
+    # gets none
     edit_ok(
         r1,
         "merge",
@@ -538,12 +550,19 @@ def test_a_default_vrf_route_in_a_vrf_table(tgen):
         {
             "frr-bgp:bgp": {
                 "address-family": {
-                    "ipv4-unicast": {"redistribute": [{"protocol": "static"}]}
+                    "ipv4-unicast": {
+                        "redistribute": [{"protocol": "sharp"}, {"protocol": "static"}]
+                    }
                 }
             }
         },
     )
     blue_static(r1)
+    commit_tenant(
+        r1,
+        "BLUE",
+        {"ipv4-unicast": {"redistribute": [{"protocol": "sharp"}]}},
+    )
     commit_tenant(
         r1,
         "BLUE",
@@ -555,12 +574,14 @@ def test_a_default_vrf_route_in_a_vrf_table(tgen):
     differ = bgp_has(r1, "blue", {FOREIGN: None})()
     assert differ is None, "BLUE at its registration: %s" % differ
 
-    remove_tenant(r1, "BLUE", "ipv4-unicast/redistribute[protocol='static']")
-    edit_ok(
-        r1,
-        "remove",
-        "%s/address-family/ipv4-unicast/redistribute[protocol='static']" % BGP,
-    )
+    for protocol in ("sharp", "static"):
+        remove_tenant(r1, "BLUE", "ipv4-unicast/redistribute[protocol='%s']" % protocol)
+        edit_ok(
+            r1,
+            "remove",
+            "%s/address-family/ipv4-unicast/redistribute[protocol='%s']"
+            % (BGP, protocol),
+        )
     for table in (20, later):
         remove_tenant(
             r1, "RED", "ipv4-unicast/redistribute-table-direct[table-id='%d']" % table
@@ -575,7 +596,7 @@ def test_a_default_vrf_route_in_a_vrf_table(tgen):
 
 def red_static(router, prefix, add=True):
     "The static route prefix of RED, added or removed."
-    config(
+    static_model.config(
         router,
         "configure terminal\nvrf red\n%sip route %s blackhole\nexit-vrf\n"
         % ("" if add else "no ", prefix),
@@ -791,7 +812,7 @@ def test_a_table_gets_an_owner_and_loses_it(tgen):
 
 def base_statics(router, lines, add=True):
     "The static routes of the default VRF of lines, added or removed."
-    config(
+    static_model.config(
         router,
         "configure terminal\n"
         + "".join("%s%s\n" % ("" if add else "no ", line) for line in lines),

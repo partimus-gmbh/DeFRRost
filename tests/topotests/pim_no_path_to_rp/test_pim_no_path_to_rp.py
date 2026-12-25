@@ -31,6 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -213,8 +214,8 @@ def test_mcast_stream_from_r2():
 
     logger.info("Adding routes to/from the RP")
     rp = tgen.gears["rp"]
-    rp.vtysh_cmd("configure terminal\nip route 10.0.2.0/24 10.0.1.1")
-    r1.vtysh_cmd("configure terminal\nip route 10.255.0.3/32 10.0.1.3")
+    static_model.vtysh_cmd(rp, "configure terminal\nip route 10.0.2.0/24 10.0.1.1")
+    static_model.vtysh_cmd(r1, "configure terminal\nip route 10.255.0.3/32 10.0.1.3")
 
     def _rp_loopback_reachable():
         output = r1.vtysh_cmd("show ip route 10.255.0.3/32")

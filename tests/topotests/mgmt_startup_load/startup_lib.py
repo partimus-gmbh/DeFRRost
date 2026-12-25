@@ -18,8 +18,8 @@ whole: a load of a file that was applied. A backend tells by `mgmt backend test 
 and has its first configuration (initialConfig).
 
 r1 runs mgmtd, zebra and staticd. r1/frr.conf and r1/mgmtd.conf hold the
-same: a static route, the profile datacenter, a prefix-list and a
-route-map that uses it.
+same: a static SID of staticd, the profile datacenter, a prefix-list and
+a route-map that uses it.
 """
 
 import json
@@ -28,11 +28,13 @@ import re
 
 from lib import topotest
 from lib.mgmt_apply_order import apply_state
+from lib.static_sids import has_sid, staticd_sids
 
 BACKENDS = ["zebra", "staticd"]
 FRR_CONF = "/etc/frr/frr.conf"
 BOUND = 60
-ROUTE = "10.1.9.0/24"
+# the static SID of the configuration
+SID = "fcbb:bbbb:1:fe09::/64"
 DEBUG = "debug northbound callbacks configuration"
 
 LOADED = "complete: a configuration load ended"
@@ -227,12 +229,13 @@ def applied_once(router, offsets):
     assert not deleted, "zebra deleted %s" % deleted
 
 
-def route_ok(router):
-    "zebra has the static route of the configuration."
+def sid_ok(router):
+    "staticd runs the static SID of the configuration."
 
     def check():
-        out = json.loads(router.vtysh_cmd("show ip route %s json" % ROUTE))
-        return None if ROUTE in out else "no route %s: %s" % (ROUTE, out)
+        if has_sid(router, SID):
+            return None
+        return "no SID %s: %s" % (SID, staticd_sids(router))
 
     ok, why = topotest.run_and_expect(check, None, count=60, wait=0.5)
     assert ok, why

@@ -35,6 +35,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
@@ -175,7 +176,8 @@ def _counters(rname, peer):
 
 def _unbind(rname, prefix, nexthop):
     "Keep the static route, without BFD."
-    get_topogen().gears[rname].vtysh_cmd(
+    static_model.vtysh_cmd(
+        get_topogen().gears[rname],
         """
         configure terminal
         no ip route {0} {1} bfd
@@ -183,7 +185,7 @@ def _unbind(rname, prefix, nexthop):
         end
         """.format(
             prefix, nexthop
-        )
+        ),
     )
 
 

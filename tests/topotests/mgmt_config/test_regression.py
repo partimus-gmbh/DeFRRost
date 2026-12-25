@@ -33,31 +33,6 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def test_regression_issue_13920(tgen):
-    """Issue #13920
-
-    ubuntu2204# conf t
-    ubuntu2204(config)# ip route 3.2.4.0/24 6.5.5.11 loop3
-    ubuntu2204(config)# nexthop-group nh2
-    ubuntu2204(config-nh-group)# nexthop 6.5.5.12
-    ubuntu2204(config-nh-group)# exi
-    ubuntu2204(config)# ip route 3.22.4.0/24 6.5.5.12
-    crash
-    """
-
-    r1 = tgen.gears["r1"]
-    r1.vtysh_multicmd(
-        """
-    conf t
-    nexthop-group nh2
-    exit
-    ip route 3.22.4.0/24 6.5.5.12
-    """
-    )
-    output = r1.net.checkRouterCores()
-    assert not output.strip()
-
-
 # a prefix-list and an access-list named case, with one entry each
 PLIST = "/frr-filter:lib/prefix-list[type='ipv4'][name='case']"
 ACL = "/frr-filter:lib/access-list[type='ipv4'][name='case']"

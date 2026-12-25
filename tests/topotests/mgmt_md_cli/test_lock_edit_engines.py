@@ -35,7 +35,8 @@ from lock_lib import (
     merged,
     names,
     reset,
-    route_data,
+    sid_data,
+    sid_steps,
     routing,
     services_data,
 )
@@ -63,11 +64,11 @@ def skip_on_failure(tgen):
 
 def test_legacy_path_edit_with_model_driven_sibling(tgen):
     """A native session holds the model-driven candidate. Another edits
-    running at /frr-routing:routing with a route and, as a sibling in its
+    running at /frr-routing:routing with a SID and, as a sibling in its
     data, the l3vpn T9: the edit is refused, the candidate holds neither
-    T9 nor the route, running neither."""
+    T9 nor the SID, running neither."""
     r1 = tgen.gears["r1"]
-    route = "198.51.100.31/32"
+    sid = "fcbb:bbbb:1:fe31::/64"
     holder = NativeSession(r1, "holder")
     editor = None
     try:
@@ -76,7 +77,7 @@ def test_legacy_path_edit_with_model_driven_sibling(tgen):
         req = editor.edit(
             "merge",
             ROUTING,
-            merged(route_data(r1, route), services_data("T9")),
+            merged(sid_data(r1, sid), services_data("T9")),
             "running",
             commit=True,
         )
@@ -88,7 +89,7 @@ def test_legacy_path_edit_with_model_driven_sibling(tgen):
         )
         assert answer["code"] == "error", "the edit was taken: %s" % answer
         for name in ("candidate", "running"):
-            assert route not in routing(r1, name), name
+            assert sid not in routing(r1, name), name
         assert names(r1) == []
         editor.close()
         holder.close()
@@ -96,17 +97,17 @@ def test_legacy_path_edit_with_model_driven_sibling(tgen):
         holder.stop()
         if editor:
             editor.stop()
-        reset(r1, [route])
+        reset(r1, [sid])
 
 
 def test_classic_batch_without_the_legacy_lock(tgen):
     """A native session holds the legacy locks. A vtysh enters the
-    configuration mode without file-lock and batches a route with
+    configuration mode without file-lock and batches a SID with
     XFRR_start_configuration: the line is refused naming the holder, the
-    candidate does not take the route, and the holder's commit does not
+    candidate does not take the SID, and the holder's commit does not
     apply it."""
     r1 = tgen.gears["r1"]
-    route = "198.51.100.32/32"
+    sid = "fcbb:bbbb:1:fe32::/64"
     holder = NativeSession(r1, "holder")
     try:
         for name in ("candidate", "running"):
@@ -116,28 +117,31 @@ def test_classic_batch_without_the_legacy_lock(tgen):
             [
                 {"send": "configure terminal"},
                 {"send": "XFRR_start_configuration"},
-                {"send": "ip route %s blackhole" % route},
+            ]
+            + sid_steps(sid)
+            + [
                 contents("candidate", ROUTING),
                 {"send": "XFRR_end_configuration"},
                 {"send": "end"},
             ],
         )
-        assert route not in res[3], (
-            "a batched line without the legacy lock changed the candidate "
-            "the native session holds:\n%s\n%s" % (res[2], res[3])
+        batched = "".join(res[2:9])
+        assert sid not in res[9], (
+            "batched lines without the legacy lock changed the candidate "
+            "the native session holds:\n%s\n%s" % (batched, res[9])
         )
-        lines = [line for line in res[2].splitlines() if line.startswith("%")]
+        lines = [line for line in batched.splitlines() if line.startswith("%")]
         refusals = [line for line in lines if "WARNING" not in line]
-        assert refusals, "the batched line was not refused:\n" + res[2]
+        assert refusals, "the batched lines were not refused:\n" + batched
         assert (
-            str(holder.session_id) in res[2]
-        ), "the refusal does not name the holder %s:\n%s" % (holder.session_id, res[2])
+            str(holder.session_id) in batched
+        ), "the refusal does not name the holder %s:\n%s" % (holder.session_id, batched)
         holder.ok(holder.commit("apply"), "commit", "the holder's commit")
-        assert route not in routing(r1), "the holder's commit took the line along"
+        assert sid not in routing(r1), "the holder's commit took the line along"
         holder.close()
     finally:
         holder.stop()
-        reset(r1, [route])
+        reset(r1, [sid])
 
 
 if __name__ == "__main__":

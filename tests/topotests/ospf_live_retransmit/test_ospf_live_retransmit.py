@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 
@@ -197,7 +198,9 @@ def test_live_retransmit_set_unset_and_address_override():
         r1.vtysh_cmd(
             "configure terminal\ninterface r1-eth0\nip ospf retransmit-interval 1"
         )
-        r1.vtysh_cmd("configure terminal\nip route {} Null0".format(PREFIX))
+        static_model.vtysh_cmd(
+            r1, "configure terminal\nip route {} Null0".format(PREFIX)
+        )
         for label, command, expected in [
             ("set-one", None, 1),
             ("address-two", "ip ospf retransmit-interval 2 192.0.2.1", 2),
@@ -214,8 +217,9 @@ def test_live_retransmit_set_unset_and_address_override():
             ]
     finally:
         r2.cmd("tc qdisc del dev r2-eth0 root")
-        r1.vtysh_cmd(
+        static_model.vtysh_cmd(
+            r1,
             "configure terminal\nno ip route {} Null0\n"
             "interface r1-eth0\nno ip ospf retransmit-interval 192.0.2.1\n"
-            "ip ospf retransmit-interval 5".format(PREFIX)
+            "ip ospf retransmit-interval 5".format(PREFIX),
         )

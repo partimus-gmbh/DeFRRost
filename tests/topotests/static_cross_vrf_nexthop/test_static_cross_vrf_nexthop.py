@@ -24,6 +24,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.common_config import (
     create_interface_in_kernel,
@@ -316,11 +317,12 @@ def test_vrf_teardown_cleanup():
     # registration reports 9.9.9.9 as valid (blackhole nexthops are always
     # ACTIVE in zebra).  No physical interface needs to be enslaved to vrf_a
     # for this to work, which is the key to the test design (see docstring).
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
 configure terminal
 ip route 9.9.9.9/32 blackhole vrf vrf_a
-"""
+""",
     )
 
     # Add a dummy interface to vrf_b so 10.2.0.0/24 is connected there,
@@ -330,12 +332,13 @@ ip route 9.9.9.9/32 blackhole vrf vrf_a
     # Configure ECMP route 10.3.0.0/24 in vrf_b with two nexthops:
     #   - 9.9.9.9 resolved in vrf_a (cross-VRF, via blackhole → always active)
     #   - 10.2.0.2 resolved locally in vrf_b (via connected 10.2.0.0/24 on dummy_b)
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
 configure terminal
 ip route 10.3.0.0/24 9.9.9.9 nexthop-vrf vrf_a vrf vrf_b
 ip route 10.3.0.0/24 10.2.0.2 vrf vrf_b
-"""
+""",
     )
 
     def _check_both_nexthops_active():
@@ -369,7 +372,9 @@ ip route 10.3.0.0/24 10.2.0.2 vrf vrf_b
     #
     # 2. "no vrf vrf_a" via vtysh — FRR only permits this after the kernel
     #    device is gone (VRF inactive).  This completes the FRR config removal.
-    logger.info("Deleting kernel vrf_a device (no enslaved interfaces → no RTM_DELADDR)")
+    logger.info(
+        "Deleting kernel vrf_a device (no enslaved interfaces → no RTM_DELADDR)"
+    )
     r1.run("ip link delete vrf_a")
 
     logger.info("Removing FRR vrf_a config to complete teardown")
@@ -393,8 +398,10 @@ ip route 10.3.0.0/24 10.2.0.2 vrf vrf_b
                 if nh.get("active", False):
                     active_nhs.append(nh.get("ip"))
         if "10.2.0.2" not in active_nhs:
-            return "Nexthop 10.2.0.2 (vrf_b) not active after vrf_a teardown: {}".format(
-                active_nhs
+            return (
+                "Nexthop 10.2.0.2 (vrf_b) not active after vrf_a teardown: {}".format(
+                    active_nhs
+                )
             )
         # With the fix, static_zebra_route_add() skips VRF_UNKNOWN nexthops,
         # so the ZAPI ADD after cleanup contains only 10.2.0.2; zebra installs
@@ -415,12 +422,13 @@ ip route 10.3.0.0/24 10.2.0.2 vrf vrf_b
 
     # Cleanup: remove test routes and dummy interface, then restore vrf_a
     # (kernel device + FRR config + interface binding) for subsequent tests.
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
 configure terminal
 no ip route 10.3.0.0/24 9.9.9.9 nexthop-vrf vrf_a vrf vrf_b
 no ip route 10.3.0.0/24 10.2.0.2 vrf vrf_b
-"""
+""",
     )
     r1.run("ip link delete dummy_b")
     r1.run("ip link add vrf_a type vrf table 100")

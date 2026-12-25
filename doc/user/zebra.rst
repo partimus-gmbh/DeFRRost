@@ -740,22 +740,13 @@ MPLS Push Action
 
 The push action is generally used for LER devices, which want to encapsulate
 all traffic for a wished destination into an MPLS label. This action is stored
-in routing entry, and can be configured like a route:
+in routing entry, and is configured on a static route: the ``label`` list of a
+gateway of ``frr-static`` (:ref:`static-route-commands`) holds the labels to
+push, outermost first. The route to 1.1.1.1/32 through 10.0.1.1 with label
+777 shows in the RIB:
 
-.. clicmd:: ip route NETWORK MASK GATEWAY|INTERFACE label LABEL
+::
 
-   NETWORK and MASK stand for the IP prefix entry to be added as static
-   route entry.
-   GATEWAY is the gateway IP address to reach, in order to reach the prefix.
-   INTERFACE is the interface behind which the prefix is located.
-   LABEL is the MPLS label to use to reach the prefix abovementioned.
-
-   You can check that the static entry is stored in the zebra RIB database, by
-   looking at the presence of the entry.
-
-   ::
-
-      zebra(configure)# ip route 1.1.1.1/32 10.0.1.1 label 777
       zebra# show ip route
       Codes: K - kernel route, C - connected, S - static,
       O - OSPF, I - IS-IS, B - BGP,

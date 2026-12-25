@@ -98,6 +98,7 @@ drain has a bug — check ospf_r4_nbr_send_timer() and the re-arm logic.
 import pytest
 import time
 
+from lib import static_model
 from lib.topogen import Topogen
 
 
@@ -200,10 +201,11 @@ def _disable_pacing(r1):
 
 def _add_routes(r1):
     """Inject TEST_PREFIXES as blackhole static routes on R1."""
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         "configure terminal\n"
         + "".join("ip route {} null0\n".format(p) for p in TEST_PREFIXES)
-        + "end"
+        + "end",
     )
 
 
@@ -498,10 +500,11 @@ def test_pacing_enable_disable_mid_session(tgen):
 
     # Remove routes (triggers MaxAge withdrawal) and wait for R2 LSDB to
     # drain before Phase B, so we get a clean count baseline.
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         "configure terminal\n"
         + "".join("no ip route {} null0\n".format(p) for p in TEST_PREFIXES)
-        + "end"
+        + "end",
     )
     _wait_lsas(r2, 0, timeout_s=20)
 

@@ -21,6 +21,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
@@ -63,11 +64,12 @@ def test_keeparound_reuse_keeps_dependency_refs():
     nexthops = ["192.168.1.2", "192.168.1.3"]
 
     def route_cmd(action):
-        r1.vtysh_cmd(
+        static_model.vtysh_cmd(
+            r1,
             "configure terminal\n"
             f" {action} ip route {prefix} {nexthops[0]}\n"
             f" {action} ip route {prefix} {nexthops[1]}\n"
-            "end"
+            "end",
         )
 
     def nhg(nhg_id):
@@ -102,13 +104,21 @@ def test_keeparound_reuse_keeps_dependency_refs():
         # (and keep around) both singleton NHGs up front so they are already
         # present when the baseline is recorded and cannot change it later.
         step("Create the single nexthop NHGs used by the transient route states")
-        r1.vtysh_cmd(f"configure terminal\n ip route {prefix} {nexthops[0]}\nend")
+        static_model.vtysh_cmd(
+            r1, f"configure terminal\n ip route {prefix} {nexthops[0]}\nend"
+        )
         wait_for_nexthops({nexthops[0]})
-        r1.vtysh_cmd(f"configure terminal\n ip route {prefix} {nexthops[1]}\nend")
+        static_model.vtysh_cmd(
+            r1, f"configure terminal\n ip route {prefix} {nexthops[1]}\nend"
+        )
         wait_for_nexthops(set(nexthops))
-        r1.vtysh_cmd(f"configure terminal\n no ip route {prefix} {nexthops[0]}\nend")
+        static_model.vtysh_cmd(
+            r1, f"configure terminal\n no ip route {prefix} {nexthops[0]}\nend"
+        )
         wait_for_nexthops({nexthops[1]})
-        r1.vtysh_cmd(f"configure terminal\n no ip route {prefix} {nexthops[1]}\nend")
+        static_model.vtysh_cmd(
+            r1, f"configure terminal\n no ip route {prefix} {nexthops[1]}\nend"
+        )
         wait_for_nexthops(set())
 
         step("Install a static ECMP route")

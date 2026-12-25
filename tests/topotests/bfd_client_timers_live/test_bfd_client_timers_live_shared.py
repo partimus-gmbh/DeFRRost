@@ -40,6 +40,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.md_cli import md_ok
@@ -199,8 +200,8 @@ def test_staticd_joins_the_session_tightens():
     before = r1_session()
     registered(
         "the static route",
-        lambda r1: r1.vtysh_cmd(
-            "configure terminal\nip route %s %s bfd" % (STATIC_PREFIX, R2)
+        lambda r1: static_model.vtysh_cmd(
+            r1, "configure terminal\nip route %s %s bfd" % (STATIC_PREFIX, R2)
         ),
     )
     want = {"detect-multiplier": 3, "transmit-interval": 300, "receive-interval": 300}
@@ -252,8 +253,9 @@ def test_each_client_asks_through_its_own_profile():
     )
     registered(
         "staticd's profile fast",
-        lambda r1: r1.vtysh_cmd(
-            "configure terminal\nip route %s %s bfd profile fast" % (STATIC_PREFIX, R2)
+        lambda r1: static_model.vtysh_cmd(
+            r1,
+            "configure terminal\nip route %s %s bfd profile fast" % (STATIC_PREFIX, R2),
         ),
     )
     want = {"detect-multiplier": 4, "transmit-interval": 200, "receive-interval": 250}
@@ -299,8 +301,8 @@ def test_staticd_leaves_bgp_s_settings_run():
         pytest.skip(tgen.errors)
     before = bfd_peer(tgen.gears["r2"], R1)
     since = r1_session()
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nno ip route %s %s" % (STATIC_PREFIX, R2)
+    static_model.vtysh_cmd(
+        tgen.gears["r1"], "configure terminal\nno ip route %s %s" % (STATIC_PREFIX, R2)
     )
     wait_for(
         r2_sees(5, before),
@@ -335,8 +337,9 @@ def bgp_bfd(bfd):
 def static_route(add):
     "Add or remove staticd's route through r2 with BFD on r1."
     command = "ip route %s %s bfd" % (STATIC_PREFIX, R2)
-    get_topogen().gears["r1"].vtysh_cmd(
-        "configure terminal\n" + (command if add else "no " + command)
+    static_model.vtysh_cmd(
+        get_topogen().gears["r1"],
+        "configure terminal\n" + (command if add else "no " + command),
     )
 
 

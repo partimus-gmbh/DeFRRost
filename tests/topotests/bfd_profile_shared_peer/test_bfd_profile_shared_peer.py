@@ -32,7 +32,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import bfd_config, topotest
+from lib import bfd_config, static_model, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok, edits_ok
@@ -123,8 +123,9 @@ def expect_timers(interval, count=10):
     expect_session(SHOP, expected, count)
 
 
-def configure(commands):
-    get_topogen().gears["r1"].vtysh_cmd("configure terminal\n" + commands)
+def configure(line):
+    "Apply the static route line to r1's routes of frr-static."
+    static_model.lines_ok(get_topogen().gears["r1"], [line])
 
 
 def bfd(lines):
@@ -387,26 +388,28 @@ def test_bfd_two_clients_most_demanding():
     register_static("slow")
     expect_timers(900)
 
-    step("bgpd asks for medium, staticd names very-slow, which does not exist")
+    step("bgpd asks for medium, a route naming very-slow, which does not exist")
     register_bgp_bfd({"profile": "medium"})
     expect_timers(1200)
-    register_static("very-slow")
-    expect_timers(300)
+    line = "ip route {} {} bfd profile very-slow".format(STATIC_PREFIX, SHOP)
+    result = static_model.configure(get_topogen().gears["r1"], [line])
+    assert result is not True and 'Invalid leafref value "very-slow"' in result, result
+    expect_timers(1200)
 
-    step("Profile very-slow appears, then changes, then goes")
+    step("Profile very-slow made, staticd names it, then it changes")
     very_slow = bfd_config.profile("very-slow")
     bfd([very_slow + " transmit-interval 2000", very_slow + " receive-interval 2000"])
+    register_static("very-slow")
     expect_timers(1200)
     bfd([very_slow + " transmit-interval 500", very_slow + " receive-interval 500"])
     expect_timers(500)
-    bfd([bfd_config.remove(very_slow)])
-    expect_timers(300)
 
     step("staticd leaves: the session relaxes to bgpd's profile medium, still up")
     before = session_kept()
     configure("no ip route {} {}".format(STATIC_PREFIX, SHOP))
     expect_timers(1200)
     assert session_kept() == before, "the session went down or was made again"
+    bfd([bfd_config.remove(very_slow)])
 
     step("bgpd registers with profile slow alone again")
     register_bgp_bfd({"profile": "slow"})

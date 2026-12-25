@@ -45,6 +45,7 @@ from lib.mgmt_edit import (
     native_edit_refused,
     vtysh_ok,
 )
+from lib.static_sids import SID_LINE, has_sid, sid_appears, sid_stays_absent, sid_text
 from lib.topogen import Topogen
 from lib.topolog import logger
 from lib.topotest import write_daemon_file
@@ -119,6 +120,12 @@ def dataplane(r1):
         r1.cmd_raises(cmd)
 
 
+# the static SID of r1/frr.conf, its line and its line in the text part
+BASE_SID = "fcbb:bbbb:1:fe00::/64"
+BASE_LINE = SID_LINE % BASE_SID
+BASE_TEXT_LINE = "   " + BASE_LINE
+
+
 @pytest.fixture(scope="module")
 def tgen(request):
     if not topotest.platform_has_evpn():
@@ -181,13 +188,17 @@ def check_irb_resolved(node):
     return None
 
 
+def stripped(text):
+    "The lines of text without their indentation."
+    return [line.strip() for line in text.splitlines()]
+
+
 def check_text_config(node):
-    "The text part reached its daemons: staticd's route."
-    route = json.loads(node.vtysh_cmd("show ip route 192.0.2.0/24 json"))
-    if "192.0.2.0/24" not in route:
-        return "no static route 192.0.2.0/24: %s" % route
-    text = [line.strip() for line in node.vtysh_cmd("show running-config").splitlines()]
-    line = "ip route 192.0.2.0/24 blackhole"
+    "The text part reached its daemons: staticd's static SID."
+    if not has_sid(node, BASE_SID):
+        return "staticd has no static SID %s" % BASE_SID
+    text = stripped(node.vtysh_cmd("show running-config"))
+    line = BASE_LINE
     if line not in text:
         return "%r missing from show running-config" % line
     return None
@@ -307,7 +318,7 @@ def test_no_section_without_model_driven_config(tgen):
     out = r1.vtysh_cmd("show running-config")
     assert DIVIDER not in out, out
     assert out.rstrip().endswith("\nend"), out
-    assert "ip route 192.0.2.0/24 blackhole" in out.splitlines(), out
+    assert BASE_LINE in stripped(out), out
 
     out = r1.vtysh_cmd("write memory")
     assert "[OK]" in out, out
@@ -322,7 +333,7 @@ def test_show_running_config(tgen):
     r1 = tgen.gears["r1"]
     configure(r1, EXPECTED)
     text, section = running_config(r1)
-    assert "ip route 192.0.2.0/24 blackhole" in text.splitlines(), text
+    assert BASE_LINE in stripped(text), text
     assert "services" not in text, text
     assert section == EXPECTED, section
     expect(check_irb_resolved, r1)
@@ -340,7 +351,7 @@ def test_write_memory_and_restart(tgen):
     logger.info("frr.conf after write memory:\n%s", saved)
     text, section = split(saved)
     assert section == EXPECTED
-    assert "ip route 192.0.2.0/24 blackhole" in text.splitlines(), saved
+    assert BASE_LINE in stripped(text), saved
 
     restart(tgen)
     assert {MODULE: services(r1)} == EXPECTED
@@ -865,18 +876,18 @@ TEST_ROOT = "/frr-test-config:frr-test-config"
 
 def test_file_load_refused_with_explicit_default(tgen):
     """A global MD-CLI session sets test-default to its default value 10, an
-    explicit value running does not have. A file load with a new text route
+    explicit value running does not have. A file load with a new text SID
     and an unrelated section is refused like for any other pending change:
-    status not 0, the route applied, the section in the sidecar, and the
+    status not 0, the SID applied, the section in the sidecar, and the
     explicit 10 still in the candidate."""
     r1 = tgen.gears["r1"]
-    route = "198.51.100.120/32"
+    new_sid = "fcbb:bbbb:1:fe20::/64"
     path = "/tmp/default.conf"
     section = json.dumps(T20, indent=2) + "\n"
     write_daemon_file(
         r1,
         path,
-        with_section(text_part(r1) + "\nip route %s blackhole" % route, section),
+        with_section(text_part(r1) + "\n" + sid_text(new_sid), section),
     )
     show = "vtysh -c 'show mgmt datastore-contents %s xpath " + TEST_ROOT + " json'"
     try:
@@ -900,11 +911,11 @@ def test_file_load_refused_with_explicit_default(tgen):
         assert "test-default" not in running, running
         kept = r1.cmd_raises("cat %s.yang-rejected" % path)
         assert kept == DIVIDER + "\n" + section, kept
-        assert route in r1.vtysh_cmd("show ip route %s" % route)
+        assert sid_appears(r1, new_sid)
         assert {MODULE: services(r1)} == EXPECTED
     finally:
         r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
-        r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
+        r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
 
 
 def big_services(count):
@@ -1297,14 +1308,14 @@ def test_section_read_error(tgen):
     complete JSON object of the YANG section is no end of file: vtysh -C,
     vtysh -m and vtysh -f fail with the reader's message and status, and a
     reload (vtysh -m on its file) fails before it changes anything, its new
-    route included. Running keeps T10. In the text part the reader has three
+    SID included. Running keeps T10. In the text part the reader has three
     lines of the file by then: a reload that took them for the file would
-    remove the rest of the text (the route 192.0.2.0/24) and
+    remove the rest of the text (the static SID of r1/frr.conf) and
     all of frr-services, so the reload goes first there. The same for vtysh
     -f without mgmtd, where the child for mgmtd only looks for the section."""
     r1 = tgen.gears["r1"]
-    route = "198.51.100.131/32"
-    text = text_part(r1) + "\nip route %s blackhole" % route
+    new_sid = "fcbb:bbbb:1:fe31::/64"
+    text = text_part(r1) + "\n" + sid_text(new_sid)
     script = topotest.get_file(INJECT)
     fifo = "/tmp/section.fifo"
     wrapdir = "/tmp/vtyshwrap"
@@ -1338,8 +1349,9 @@ def test_section_read_error(tgen):
             assert READ_ERROR[where] in out + err, (where, out + err)
             assert {MODULE: services(r1)} == EXPECTED, where
             assert check_text_config(r1) is None, (where, check_text_config(r1))
-            rib = json.loads(r1.vtysh_cmd("show ip route %s json" % route))
-            assert route not in rib, "the reload applied its text: %s" % where
+            assert sid_stays_absent(r1, new_sid), (
+                "the reload applied its text: %s" % where
+            )
 
         for where in ("text", "divider", "object"):
             a, b = read_error_parts(text, where)
@@ -1357,7 +1369,7 @@ def test_section_read_error(tgen):
                 assert READ_ERROR[where] in out + err, (where, args, out + err)
                 assert {MODULE: services(r1)} == EXPECTED, (where, args)
                 assert {MODULE: services(r1, "candidate")} == EXPECTED, (where, args)
-            r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
+            r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
             if where != "text":
                 reload(where)
 
@@ -1385,7 +1397,7 @@ def test_section_read_error(tgen):
             "rm -rf %s %s %s %s %s.yang-rejected /tmp/part-a /tmp/part-b"
             % (fifo, wrapdir, sockdir, path, path)
         )
-        r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
+        r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
         # a reload that took a part of the file for the file removed the rest
         if check_text_config(r1) is not None:
             r1.cmd("vtysh -f " + CONF)
@@ -1715,8 +1727,8 @@ def test_frr_reload_c_locale_text(tgen):
 
 def test_frr_reload(tgen):
     """frr-reload.py compares the YANG section as data and loads a changed
-    one, an object the file no longer has is removed, and a reload of one
-    other daemon never touches it. frr-reload replaces the configuration
+    one, an object the file no longer has is removed, and a reload of a
+    daemon that reads the change is refused and never touches it. frr-reload replaces the configuration
     with the file's, so a file without a section means no model-driven
     configuration: the reload removes frr-services."""
     r1 = tgen.gears["r1"]
@@ -1740,9 +1752,13 @@ def test_frr_reload(tgen):
     assert "YANG Section To Load" in out, out
     assert {MODULE: services(r1)} == EXPECTED
 
-    out = reload("test", with_section(text, new), daemon="staticd")
-    assert "YANG Section To Load" not in out, out
-    reload("reload", with_section(text, new), daemon="staticd")
+    # staticd reads the vrf of every l3vpn: a reload of staticd alone cannot
+    # add one, it is refused and leaves the section as it was
+    fname = topotest.get_file(with_section(text, new))
+    try:
+        refused_for(r1, fname, ("staticd",), ("frr-services",))
+    finally:
+        os.unlink(fname)
     assert {MODULE: services(r1)} == EXPECTED
 
     reload("reload", with_section(text, new))
@@ -1852,14 +1868,15 @@ def test_frr_reload_daemon_held_by_mgmtd(tgen):
     """A reload of one daemon whose configuration in the file's YANG section
     changed fails and names mgmtd, as preview and as reload: the section is
     mgmtd's, so that reload would apply none of it. A daemon whose
-    configuration the change leaves alone reloads."""
+    configuration the change leaves alone reloads: staticd takes nothing of
+    a bridge domain."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new = copy(EXPECTED)
     new[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
     fname = topotest.get_file(with_section(text, new))
     try:
-        for daemon in ("bgpd", "zebra"):
+        for daemon in ("bgpd", "zebra", "staticd"):
             for mode in ("test", "reload"):
                 cmd = "%s --%s %s --daemon %s" % (RELOAD, mode, fname, daemon)
                 status, out, err = r1.net.cmd_status(cmd, warn=False)
@@ -1868,7 +1885,13 @@ def test_frr_reload_daemon_held_by_mgmtd(tgen):
                 assert "YANG Section To Load" not in out, (cmd, out)
                 assert {MODULE: services(r1)} == EXPECTED
 
-        r1.cmd_raises("%s --reload %s --daemon staticd" % (RELOAD, fname))
+        vni = copy(EXPECTED)
+        vni[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"] = 101
+        other = topotest.get_file(with_section(text, vni))
+        try:
+            r1.cmd_raises("%s --reload %s --daemon staticd" % (RELOAD, other))
+        finally:
+            os.unlink(other)
         assert {MODULE: services(r1)} == EXPECTED
 
         r1.cmd_raises("%s --reload %s" % (RELOAD, fname))
@@ -1895,7 +1918,7 @@ def test_frr_reload_daemon_file_without_section(tgen):
     r1 = tgen.gears["r1"]
     fname = topotest.get_file(text_part(r1) + "\n")
     try:
-        for daemon in ("bgpd", "zebra"):
+        for daemon in ("bgpd", "zebra", "staticd"):
             for mode in ("test", "reload"):
                 cmd = "%s --%s %s --daemon %s" % (RELOAD, mode, fname, daemon)
                 status, out, err = r1.net.cmd_status(cmd, warn=False)
@@ -2219,7 +2242,7 @@ if any(a.startswith("show running-config") for a in args):
     try:
         out.write(b"this is no command\n")
         for _ in range(4096):
-            out.write(b"ip route 192.0.2.0/24 blackhole\n" * 64)
+            out.write(b"affinity-map big bit-position 2\n" * 64)
         out.flush()
     except BrokenPipeError:
         os._exit(1)
@@ -2298,9 +2321,9 @@ def test_frr_reload_apply_files(tgen):
     wrapdir = "/tmp/vtysh-apply"
     rundir = "/tmp/reload-apply-run"
     text = text_part(r1)
-    route = "ip route 192.0.2.0/24 blackhole\n"
-    assert route in text, text
-    more = text.replace(route, route + "ip route 192.0.2.128/25 blackhole\n", 1)
+    line = BASE_TEXT_LINE + "\n"
+    assert line in text, text
+    more = text.replace(line, line + BASE_TEXT_LINE.replace("fe00", "fe01") + "\n", 1)
     new = copy(EXPECTED)
     new[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
     files = []
@@ -2475,19 +2498,19 @@ def test_frr_reload_running_not_utf8(tgen):
 
 def test_frr_reload_section_equal_to_running(tgen):
     """A reload sends a section to mgmtd even when it equals running: with
-    T31 pending in a global session, the reload of a file with a new route
-    and running's section T10 is refused (status, sidecar), the route is
+    T31 pending in a global session, the reload of a file with a new SID
+    and running's section T10 is refused (status, sidecar), the SID is
     applied, running keeps T10 and the candidate T31. A section with a
     duplicate member ("vni" twice) is no configuration: the reload fails
     with the section in the sidecar, running and the candidate keep T10."""
     r1 = tgen.gears["r1"]
-    route = "198.51.100.121/32"
+    new_sid = "fcbb:bbbb:1:fe21::/64"
     path = "/tmp/equal.conf"
     section = json.dumps(EXPECTED, indent=2) + "\n"
     write_daemon_file(
         r1,
         path,
-        with_section(text_part(r1) + "\nip route %s blackhole" % route, section),
+        with_section(text_part(r1) + "\n" + sid_text(new_sid), section),
     )
     t31 = copy(EXPECTED)
     t31[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
@@ -2511,7 +2534,7 @@ def test_frr_reload_section_equal_to_running(tgen):
         assert json.loads(cand) == t31, cand
         kept = r1.cmd_raises("cat %s.yang-rejected" % path)
         assert kept == DIVIDER + "\n" + section, kept
-        assert route in r1.vtysh_cmd("show ip route %s" % route)
+        assert sid_appears(r1, new_sid)
 
         r1.cmd("rm -f %s.yang-rejected" % path)
         dup = section.replace('"vni": 100', '"vni": "invalid", "vni": 100')
@@ -2525,7 +2548,7 @@ def test_frr_reload_section_equal_to_running(tgen):
         assert {MODULE: services(r1, "candidate")} == EXPECTED
     finally:
         r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
-        r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
+        r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
 
 
 BAD_SECTIONS = [
@@ -2548,7 +2571,7 @@ def test_frr_reload_bad_section(tgen):
     what such a section changes of staticd: it fails and applies nothing."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
-    route = "198.51.100.0/24"
+    new_sid = "fcbb:bbbb:1:fe50::/64"
     path = "/tmp/bad-section.conf"
     invalid = copy(EXPECTED)
     del invalid[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"]
@@ -2558,30 +2581,29 @@ def test_frr_reload_bad_section(tgen):
     as_float = json.dumps(as_float, indent=2) + "\n"
     assert '"vni": 100.0' in as_float
 
-    def has_route():
-        out = json.loads(r1.vtysh_cmd("show ip route %s json" % route))
-        return None if route in out else "no route %s" % route
+    def sid_there():
+        return None if has_sid(r1, new_sid) else "no SID %s" % new_sid
 
     try:
         for bad in BAD_SECTIONS + [invalid, as_float]:
             r1.cmd("rm -f %s.yang-rejected /var/run/frr/reload-yang-*" % path)
-            r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
-            content = with_section(text + "\nip route %s blackhole" % route, bad)
+            r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
+            content = with_section(text + "\n" + sid_text(new_sid), bad)
             write_daemon_file(r1, path, content)
             status, out, err = r1.net.cmd_status(
                 "%s --reload %s" % (RELOAD, path), warn=False
             )
             logger.info("reload of section %r: %d\n%s%s", bad, status, out, err)
             assert status != 0, "a reload of section %r succeeded" % bad
-            expect(has_route)
+            expect(sid_there)
             assert {MODULE: services(r1)} == EXPECTED, bad
             kept = r1.cmd_raises("cat %s.yang-rejected" % path)
             assert kept == DIVIDER + "\n" + bad, kept
             left = r1.cmd("ls /var/run/frr/ | grep reload-yang")
             assert not left.strip(), left
 
-        r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
-        static = text + "\nip route %s blackhole" % route
+        r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
+        static = text + "\n" + sid_text(new_sid)
         r1.cmd("rm -f %s.yang-rejected" % path)
         write_daemon_file(r1, path, with_section(static, BAD_SECTIONS[-1]))
         status, out, err = r1.net.cmd_status(
@@ -2589,11 +2611,11 @@ def test_frr_reload_bad_section(tgen):
         )
         assert status == 1, (out, err)
         assert "no configuration" in err, err
-        assert has_route() is not None
+        assert sid_there() is not None
         assert r1.cmd("ls %s.yang-rejected 2>/dev/null" % path).strip() == ""
         assert {MODULE: services(r1)} == EXPECTED
     finally:
-        r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
+        r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
         write_daemon_file(r1, CONF, with_section(text, EXPECTED))
     expect(check_text_config, r1)
 
@@ -2630,10 +2652,10 @@ def test_frr_reload_failed_step_not_saved(tgen):
     wrapdir = "/tmp/vtysh-refusing"
     path = "/tmp/failed-step.conf"
     text = text_part(r1)
-    route = "ip route 192.0.2.0/24 blackhole"
-    added = "ip route 198.51.100.0/24 blackhole"
-    assert route + "\n" in text, text
-    new_text = text.replace(route + "\n", added + "\n", 1)
+    new_sid = BASE_LINE
+    added = SID_LINE % "fcbb:bbbb:1:fe50::/64"
+    assert BASE_TEXT_LINE + "\n" in text, text
+    new_text = text.replace(BASE_TEXT_LINE + "\n", "   " + added + "\n", 1)
     saved = r1.cmd_raises("cat " + CONF)
 
     def reload(refuse):
@@ -2651,12 +2673,16 @@ def test_frr_reload_failed_step_not_saved(tgen):
         ]
 
     def restore():
-        r1.vtysh_cmd("configure terminal\n%s\nno %s" % (route, added))
+        r1.vtysh_cmd(
+            "configure terminal\n"
+            + sid_text(BASE_SID)
+            + sid_text("fcbb:bbbb:1:fe50::/64", no=True)
+        )
         write_daemon_file(r1, CONF, saved)
 
     try:
         status, out = reload("adds")
-        assert route not in running() and added not in running(), out
+        assert new_sid not in running() and added not in running(), out
         now = r1.cmd_raises("cat " + CONF)
         assert now == saved, "a reload whose lines to add were refused saved:\n" + now
         assert status != 0, out
@@ -2671,8 +2697,8 @@ def test_frr_reload_failed_step_not_saved(tgen):
 
         status, out = reload(None)
         assert status == 0, out
-        now = r1.cmd_raises("cat " + CONF).splitlines()
-        assert added in now and route not in now, now
+        now = [line.strip() for line in r1.cmd_raises("cat " + CONF).splitlines()]
+        assert added in now and new_sid not in now, now
     finally:
         restore()
         r1.cmd("rm -rf %s %s" % (wrapdir, path))

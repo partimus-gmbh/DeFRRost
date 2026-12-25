@@ -861,6 +861,14 @@ struct nb_context {
 	 * is refused as usual. Checks ask nb_runtime_check().
 	 */
 	bool snapshot;
+
+	/*
+	 * The transaction is the full configuration mgmtd proposes to a
+	 * backend on a new connection, before its snapshot (mgmtd's
+	 * txn_cfg_add_proposed()). What the process held before is not what
+	 * is committed, so the process cannot tell what the transaction adds.
+	 */
+	bool connect_proposed;
 };
 
 /* What a check that depends on the process does with a configuration. */

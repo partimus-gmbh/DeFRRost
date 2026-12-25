@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -268,7 +269,7 @@ def test_redistribute_metrics():
     configure terminal
     ipv6 route 2001:db8:500::/64 Null0
     """
-    tgen.gears["r3"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r3"], config)
 
     route = {
         "2001:db8:500::/64": {
@@ -287,7 +288,7 @@ def test_redistribute_metrics():
     router ospf6
     redistribute static metric 50 metric-type 1
     """
-    tgen.gears["r3"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r3"], config)
 
     # Check if r3 reinstalled 2001:db8:500::/64 using the new metric type and value.
     route = {
@@ -318,7 +319,7 @@ def test_nssa_lsa_type7():
     configure terminal
     ipv6 route 2001:db8:100::/64 Null0
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r2"], config)
 
     lsas = [
         {
@@ -346,7 +347,7 @@ def test_nssa_lsa_type7():
     configure terminal
     no ipv6 route 2001:db8:100::/64 Null0
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r2"], config)
 
     def dont_expect_lsa(unexpected_lsa):
         "Specialized test function to expect LSA go missing"
@@ -410,7 +411,7 @@ def test_nssa_no_summary():
     router ospf6
     area 2 nssa no-summary
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r2"], config)
 
     logger.info("Expecting inter-area routes to be removed")
     for route in ["2001:db8:1::/64", "2001:db8:2::/64"]:
@@ -431,7 +432,7 @@ def test_nssa_no_summary():
     router ospf6
     area 2 nssa
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r2"], config)
 
     logger.info("Expecting inter-area routes to be re-added")
     routes = {"2001:db8:1::/64": {}, "2001:db8:2::/64": {}}
@@ -465,7 +466,7 @@ def test_nssa_default_originate():
     no default-information originate
     area 2 nssa default-information-originate
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r2"], config)
 
     logger.info("Expecting Type-7 default-route to be added")
     routes = {"::/0": {}}
@@ -479,7 +480,7 @@ def test_nssa_default_originate():
     router ospf6
     area 2 nssa
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r2"], config)
 
     logger.info("Expecting Type-7 default route to be removed")
     test_func = partial(dont_expect_route, "r4", "::/0", type="external-2")
@@ -612,7 +613,7 @@ def test_area_filters():
     no area 1 import-list ACL_IMPORT
     no area 1 export-list ACL_EXPORT
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r2"], config)
 
     logger.info("Expecting ::/0 to be re-added on r1")
     routes = {"::/0": {}}
@@ -637,7 +638,7 @@ def test_nssa_range():
     router ospf6
     redistribute connected
     """
-    tgen.gears["r4"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r4"], config)
     logger.info("Expecting NSSA-translated external routes to be added on r3")
     routes = {"2001:db8:1000::1/128": {}, "2001:db8:1000::2/128": {}}
     expect_ospfv3_routes("r3", routes, wait=30, type="external-2")
@@ -648,7 +649,7 @@ def test_nssa_range():
     router ospf6
     area 2 nssa range 2001:db8:1000::/64
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r2"], config)
     logger.info("Expecting summarized routes to be removed from r3")
     for route in ["2001:db8:1000::1/128", "2001:db8:1000::2/128"]:
         test_func = partial(dont_expect_route, "r3", route, type="external-2")
@@ -671,7 +672,7 @@ def test_nssa_range():
     router ospf6
     area 2 nssa range 2001:db8:1000::/64 cost 1000
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r2"], config)
     logger.info("Expecting NSSA range to be updated with new cost")
     routes = {
         "2001:db8:1000::/64": {
@@ -688,7 +689,7 @@ def test_nssa_range():
     router ospf6
     area 2 nssa range 2001:db8:1000::/64 not-advertise
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r2"], config)
     logger.info("Expecting NSSA summary route to be removed")
     route = "2001:db8:1000::/64"
     test_func = partial(dont_expect_route, "r3", route, type="external-2")
@@ -702,7 +703,7 @@ def test_nssa_range():
     router ospf6
     no area 2 nssa range 2001:db8:1000::/64
     """
-    tgen.gears["r2"].vtysh_cmd(config)
+    static_model.vtysh_cmd(tgen.gears["r2"], config)
     logger.info("Expecting previously summarized routes to be re-added")
     routes = {
         "2001:db8:1000::1/128": {

@@ -6,7 +6,7 @@
 """
 A backend that goes while mgmtd waits for its reply to a commit.
 
-A native edit of running, committed at once, adds a static route.
+A native edit of running, committed at once, adds a static SID.
 staticd keeps the CFG_REQ of its commit (`mgmt backend test hold-validate`)
 or its CFG_APPLY_REQ (`mgmt backend test hold-apply`), and the test stops
 staticd while mgmtd waits for the reply.
@@ -29,6 +29,7 @@ import subprocess
 import pytest
 from lib.mgmt_apply_order import HOLD, apply_state, held, hook, wait
 from lib.mgmt_edit import FE_CLIENT, datastore
+from lib.static_sids import has_sid, sid_text
 from lib.topogen import Topogen
 from lib.topolog import logger
 
@@ -38,7 +39,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 HOLD_VALIDATE = "mgmt backend test hold-validate"
 RELEASE_VALIDATE = "mgmt backend test release-validate"
-BASE = "10.20.0.0/24"
+BASE = "fcbb:bbbb:1:fe20::/64"
 ROUTING = "/frr-routing:routing"
 LOST_VALIDATING = "staticd went away before it validated the changes"
 LOST_APPLYING = "STATICD: went away before it applied the changes"
@@ -51,8 +52,8 @@ def tgen(request):
     r1 = tgen.gears["r1"]
     r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd"])
     tgen.start_router()
-    r1.vtysh_cmd("configure terminal\nip route %s blackhole" % BASE)
-    wait(lambda: None if BASE in running(r1) else "no %s" % BASE, "the base route")
+    r1.vtysh_cmd("configure terminal\n" + sid_text(BASE))
+    wait(lambda: None if BASE in running(r1) else "no %s" % BASE, "the base SID")
     yield tgen
     tgen.stop_topology()
 
@@ -69,21 +70,21 @@ def running(router):
 
 
 def proposal(router, prefix):
-    """The routing tree of running with the base route renamed to prefix
-    alone: a merge of it adds that route, which concerns staticd only."""
+    """The routing tree of running with the base SID renamed to prefix
+    alone: a merge of it adds that SID, which concerns staticd only."""
     tree = datastore(router, "running", ROUTING)
     proto = tree["frr-routing:routing"]["control-plane-protocols"][
         "control-plane-protocol"
     ][0]
-    routes = proto["frr-staticd:staticd"]["route-list"]
-    route = copy.deepcopy([r for r in routes if r["prefix"] == BASE][0])
-    route["prefix"] = prefix
-    proto["frr-staticd:staticd"]["route-list"] = [route]
+    sids = proto["frr-staticd:staticd"]["segment-routing"]["srv6"]["static-sids"]
+    entry = copy.deepcopy([e for e in sids["sid"] if e["sid"] == BASE][0])
+    entry["sid"] = prefix
+    sids["sid"] = [entry]
     return tree
 
 
 def start_commit(router, prefix):
-    """A native edit of running that adds the route prefix, committed at
+    """A native edit of running that adds the SID prefix, committed at
     once, running. fe_client prints CHANGED and the notes of the answer,
     or REFUSED and the reason (exit 3)."""
     path = os.path.join(router.gearlogdir, "proposal-%s.json" % prefix.split("/")[0])
@@ -130,16 +131,16 @@ def restart_staticd(router):
     wait(first_config, "staticd after its start")
 
 
-def zebra_route(router, prefix):
-    "Whether zebra has prefix."
-    return prefix in json.loads(router.vtysh_cmd("show ip route %s json" % prefix))
+def staticd_sid(router, prefix):
+    "Whether staticd runs the static SID prefix."
+    return has_sid(router, prefix)
 
 
 def test_validation_released(tgen):
     """A hold of the validation keeps the commit open, its release lets it
     succeed. The hook shows the hold off, set, holding and off again."""
     r1 = tgen.gears["r1"]
-    prefix = "10.21.0.0/24"
+    prefix = "fcbb:bbbb:1:fe21::/64"
     state = apply_state(r1, "staticd")
     assert not state.get("validateHold") and not state.get("validateHeld"), state
     hook(r1, "staticd", HOLD_VALIDATE)
@@ -157,7 +158,7 @@ def test_validation_released(tgen):
     state = apply_state(r1, "staticd")
     assert not state.get("validateHold") and not state.get("validateHeld"), state
     assert prefix in running(r1)
-    wait(lambda: None if zebra_route(r1, prefix) else "no route", "the route")
+    wait(lambda: None if staticd_sid(r1, prefix) else "no SID", "the SID")
 
 
 def test_lost_while_validating(tgen):
@@ -165,7 +166,7 @@ def test_lost_while_validating(tgen):
     the reason, running stays as it was, and staticd does not get the
     change when it starts again."""
     r1 = tgen.gears["r1"]
-    prefix = "10.22.0.0/24"
+    prefix = "fcbb:bbbb:1:fe22::/64"
     before = running(r1)
     hook(r1, "staticd", HOLD_VALIDATE)
     proc = start_commit(r1, prefix)
@@ -184,15 +185,17 @@ def test_lost_while_validating(tgen):
     assert running(r1) == before, running(r1)
     restart_staticd(r1)
     assert prefix not in running(r1)
-    assert zebra_route(r1, BASE) and not zebra_route(r1, prefix)
+    # the base SID shows that staticd applied its first configuration
+    wait(lambda: None if staticd_sid(r1, BASE) else "no SID", "the base SID")
+    assert not staticd_sid(r1, prefix)
 
 
 def test_lost_while_applying(tgen):
     """staticd goes while it applies the commit: running takes it, the
-    answer notes that staticd went, and staticd gets the route when it
+    answer notes that staticd went, and staticd gets the SID when it
     starts again."""
     r1 = tgen.gears["r1"]
-    prefix = "10.23.0.0/24"
+    prefix = "fcbb:bbbb:1:fe23::/64"
     hook(r1, "staticd", HOLD)
     proc = start_commit(r1, prefix)
     try:
@@ -207,4 +210,4 @@ def test_lost_while_applying(tgen):
     assert status == 0 and "CHANGED" in out.split(), out
     assert prefix in running(r1)
     restart_staticd(r1)
-    wait(lambda: None if zebra_route(r1, prefix) else "no route", "the route")
+    wait(lambda: None if staticd_sid(r1, prefix) else "no SID", "the SID")

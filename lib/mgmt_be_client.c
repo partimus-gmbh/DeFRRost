@@ -567,6 +567,7 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 	num_processed = 0;
 	nb_ctx.client = NB_CLIENT_CLI;
 	nb_ctx.snapshot = client_ctx->snapshot_pending && !proposed;
+	nb_ctx.connect_proposed = client_ctx->snapshot_pending && proposed;
 	err_buf[0] = 0;
 
 	debug_be_client("Creating new txn-id %" PRIu64, txn_id);

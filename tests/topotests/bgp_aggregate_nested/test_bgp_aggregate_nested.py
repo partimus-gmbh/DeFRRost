@@ -36,6 +36,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -134,7 +135,9 @@ def test_bgp_aggregate_nested():
 
     # Step 4: add a second more-specific 10.1.2.0/24 from r2.
     logger.info("Add second more-specific 10.1.2.0/24 from r2")
-    tgen.gears["r2"].vtysh_cmd("configure terminal\nip route 10.1.2.0/24 blackhole")
+    static_model.vtysh_cmd(
+        tgen.gears["r2"], "configure terminal\nip route 10.1.2.0/24 blackhole"
+    )
     edit_ok(
         tgen.gears["r2"],
         "merge",
@@ -200,7 +203,9 @@ def test_bgp_aggregate_nested():
     # aggregate but not under the /16 aggregate, so it increments count_8
     # directly without affecting count_16.
     logger.info("Add 10.2.0.0/16 from r2 (contributes to /8 only)")
-    tgen.gears["r2"].vtysh_cmd("configure terminal\nip route 10.2.0.0/16 blackhole")
+    static_model.vtysh_cmd(
+        tgen.gears["r2"], "configure terminal\nip route 10.2.0.0/16 blackhole"
+    )
     edit_ok(
         tgen.gears["r2"],
         "merge",

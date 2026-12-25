@@ -22,7 +22,7 @@
 #include "lib/queue.h"
 
 #include "bfdd/bfd_hold.h"
-#include "bfdd/bfd_key.h"
+#include "lib/bfd_key.h"
 #include "bfdd/bfd_settings.h"
 #include "bfdd/bfd_state.h"
 #include "lib/vrf.h"

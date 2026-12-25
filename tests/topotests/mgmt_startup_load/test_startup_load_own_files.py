@@ -26,7 +26,7 @@ from startup_lib import (
     debug_on,
     no_root_callbacks,
     restart_mgmtd,
-    route_ok,
+    sid_ok,
     startup_config,
     wait_first_config,
 )
@@ -53,7 +53,7 @@ def test_own_files(tgen):
     r1 = tgen.gears["r1"]
     wait_first_config(r1, timeout=20)
     assert startup_config(r1) == OWN_FILES
-    route_ok(r1)
+    sid_ok(r1)
 
 
 def test_mgmtd_alone_with_its_files(tgen):
@@ -66,6 +66,6 @@ def test_mgmtd_alone_with_its_files(tgen):
         wait_first_config(r1, timeout=20)
         assert startup_config(r1) == OWN_FILES
         no_root_callbacks(r1, offsets)
-        route_ok(r1)
+        sid_ok(r1)
     finally:
         debug_off(r1)

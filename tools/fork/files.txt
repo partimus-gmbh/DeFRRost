@@ -15,8 +15,6 @@
 bfdd/bfd_discr.c
 bfdd/bfd_hold.c
 bfdd/bfd_hold.h
-bfdd/bfd_key.c
-bfdd/bfd_key.h
 bfdd/bfd_model.c
 bfdd/bfd_model.h
 bfdd/bfd_model_rules.c
@@ -102,6 +100,8 @@ bgpd/bgp_vpn_label.h
 isisd/isis_cfg_hold.c
 isisd/isis_cfg_hold.h
 isisd/isis_nb_check.c
+lib/bfd_key.c
+lib/bfd_key.h
 lib/defaults_nb.c
 lib/defaults_nb.h
 lib/defaults_show.c
@@ -142,6 +142,18 @@ mgmtd/mgmt_owner.h
 mgmtd/mgmt_startup.c
 mgmtd/mgmt_startup.h
 mgmtd/mgmt_yang_section.c
+staticd/static_model.c
+staticd/static_model.h
+staticd/static_model_plan.c
+staticd/static_model_plan.h
+staticd/static_model_rules.c
+staticd/static_model_rules.h
+staticd/static_publish.c
+staticd/static_publish.h
+staticd/static_publisher.c
+staticd/static_publisher.h
+staticd/static_publisher_conf.c
+tests/bfdd/test_bfd_client_regs.c
 tests/bfdd/test_bfd_discr.c
 tests/bfdd/test_bfd_hold.c
 tests/bfdd/test_bfd_model_rules.c
@@ -155,6 +167,7 @@ tests/bfdd/test_sbfd_reflector_range.c
 tests/bgpd/test_bgp_af_cfg_rules.c
 tests/bgpd/test_bgp_af_cfg_rules.h
 tests/bgpd/test_bgp_af_cfg_rules_networks.c
+tests/bgpd/test_bgp_bfd_decide.c
 tests/bgpd/test_bgp_cfg_headers.c
 tests/bgpd/test_bgp_cfg_headers.h
 tests/bgpd/test_bgp_cfg_headers_af_cfg.c
@@ -306,6 +319,10 @@ tests/mgmtd/test_mgmt_be_reply.c
 tests/mgmtd/test_mgmt_edit_way.c
 tests/mgmtd/test_mgmt_owner.c
 tests/pathd/test_srte_policy_name.c
+tests/staticd/test_static_model_bfd_session.c
+tests/staticd/test_static_model_plan.c
+tests/staticd/test_static_model_rules.c
+tests/staticd/test_static_publisher.c
 tests/vrrpd/test_vrrp_vrid.c
 tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c
@@ -314,6 +331,7 @@ tests/zebra/test_netlink_dump.c
 tests/zebra/test_zebra_client_session.c
 tests/zebra/test_zebra_errors.c
 tests/zebra/test_zebra_evpn_full.c
+tests/zebra/test_zebra_otable.c
 tests/zebra/test_zebra_pw_name.c
 tests/zebra/test_zebra_router_rules.c
 tests/zebra/test_zebra_services_resolve.c

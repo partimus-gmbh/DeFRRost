@@ -14,6 +14,7 @@ Test static route functionality
 import time
 
 import pytest
+from lib import static_model
 from lib.common_config import step
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -71,7 +72,7 @@ def test_client_debug_enable(tgen):
         watch_staticd_log.snapshot()
 
         # Add ip route and look for debug.
-        r1.vtysh_cmd("conf t\nip route 11.11.11.11/32 1.1.1.2")
+        static_model.vtysh_cmd(r1, "conf t\nip route 11.11.11.11/32 1.1.1.2")
         try:
             fe_cl_msg = "Sending COMMIT "
             fe_ad_msg = "Got COMMIT "
@@ -92,7 +93,7 @@ def test_client_debug_enable(tgen):
                 assert not error, error
         finally:
             # Remove ip route to cleanup
-            r1.vtysh_cmd("conf t\nno ip route 11.11.11.11/32 1.1.1.2")
+            static_model.vtysh_cmd(r1, "conf t\nno ip route 11.11.11.11/32 1.1.1.2")
 
     step("test debug off")
     __test_debug(r1, False)

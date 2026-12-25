@@ -45,6 +45,7 @@ import pytest
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -498,7 +499,9 @@ def test_bgp_ls_static_route_add():
     router = tgen.gears["r1"]
 
     # Add static route on r1
-    router.vtysh_cmd("configure terminal\nip route 192.168.100.0/24 Null0")
+    static_model.vtysh_cmd(
+        router, "configure terminal\nip route 192.168.100.0/24 Null0"
+    )
 
     # Wait for ISIS to propagate to r2, then BGP-LS to advertise the new prefix (protocol ID 2 = ISIS)
     test_func = functools.partial(
@@ -550,7 +553,9 @@ def test_bgp_ls_static_route_remove():
     router = tgen.gears["r1"]
 
     # Remove static route from r1
-    router.vtysh_cmd("configure terminal\nno ip route 192.168.100.0/24 Null0")
+    static_model.vtysh_cmd(
+        router, "configure terminal\nno ip route 192.168.100.0/24 Null0"
+    )
 
     # Wait for ISIS to propagate to r2, then BGP-LS to withdraw the prefix
     test_func = functools.partial(
@@ -808,7 +813,7 @@ def test_bgp_ls_ipv6_static_route_add():
     router = tgen.gears["r1"]
 
     # Add static IPv6 route on r1
-    router.vtysh_cmd("configure terminal\nipv6 route fc00:100::/64 Null0")
+    static_model.vtysh_cmd(router, "configure terminal\nipv6 route fc00:100::/64 Null0")
 
     # Wait for ISIS to propagate to r2, then BGP-LS to advertise the new prefix (protocol ID 2 = ISIS)
     r2 = tgen.gears["r2"]
@@ -839,7 +844,9 @@ def test_bgp_ls_ipv6_static_route_remove():
     router = tgen.gears["r1"]
 
     # Remove static IPv6 route from r1
-    router.vtysh_cmd("configure terminal\nno ipv6 route fc00:100::/64 Null0")
+    static_model.vtysh_cmd(
+        router, "configure terminal\nno ipv6 route fc00:100::/64 Null0"
+    )
 
     # Wait for ISIS to propagate to r2, then BGP-LS to withdraw the prefix
     r2 = tgen.gears["r2"]

@@ -33,6 +33,7 @@ import subprocess
 import pytest
 from lib.mgmt_apply_order import apply_state, hook, wait
 from lib.mgmt_edit import FE_CLIENT, backend_init_held, lock_holder, mgmtd_sound
+from lib.static_sids import sid_text
 from lib.topogen import Topogen
 from lib.topolog import logger
 
@@ -51,7 +52,7 @@ def tgen(request):
     r1 = tgen.gears["r1"]
     r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd"])
     tgen.start_router()
-    r1.vtysh_cmd("configure terminal\nip route 10.50.0.0/24 blackhole")
+    r1.vtysh_cmd("configure terminal\n" + sid_text("fcbb:bbbb:1:fe50::/64"))
     yield tgen
     tgen.stop_topology()
 

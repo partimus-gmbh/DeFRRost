@@ -2890,6 +2890,27 @@ static const struct lyd_node *nb_apply_finish_object(const struct lyd_node *dnod
 	return NULL;
 }
 
+/*
+ * Every object strictly inside gone, a node of the previous configuration
+ * that is deleted, goes with it: each is reported as deleted. Its own diff
+ * may hold gone alone (a list entry has a destroy of its own, its children
+ * get none), so the objects inside are found in gone's subtree.
+ */
+static void nb_apply_finish_nested_gone(struct nb_config_cbs *cbs, const struct lyd_node *gone)
+{
+	struct lyd_node *dnode;
+
+	LYD_TREE_DFS_BEGIN ((struct lyd_node *)gone, dnode) {
+		const struct nb_node *nb_node = dnode->schema->priv;
+
+		if (dnode != gone && nb_node && nb_node->cbs.apply_finish &&
+		    CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_FINISH_OBJECT) &&
+		    !nb_apply_finish_cb_find(cbs, NB_CB_DESTROY, nb_node, dnode))
+			nb_apply_finish_cb_new(cbs, NB_CB_DESTROY, nb_node, dnode);
+		LYD_TREE_DFS_END(gone, dnode);
+	}
+}
+
 /* Call the 'apply_finish' callbacks. */
 static void nb_transaction_apply_finish(struct nb_transaction *transaction,
 					char *errmsg, size_t errmsg_len)
@@ -2914,11 +2935,14 @@ static void nb_transaction_apply_finish(struct nb_transaction *transaction,
 
 		/*
 		 * A deletion below an object, or of the object itself, is
-		 * reported to that object only: as a change if the object
-		 * survives, as a deletion if it does not.
+		 * reported to that object: as a change if the object survives,
+		 * as a deletion if it does not. The objects inside the deleted
+		 * node are reported as deleted.
 		 */
 		if (gone) {
 			const struct lyd_node *obj = nb_apply_finish_object(dnode);
+
+			nb_apply_finish_nested_gone(&cbs, dnode);
 
 			if (obj) {
 				const struct nb_node *nb_node = obj->schema->priv;

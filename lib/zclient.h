@@ -487,6 +487,13 @@ struct zclient {
 	 */
 	void (*zebra_buffer_write_ready)(void);
 
+	/*
+	 * Called with begin true before lib's handler and the daemon's
+	 * handler of a message from zebra run, and with begin false after
+	 * them: what the callbacks of one message do is one event.
+	 */
+	void (*message_hold)(bool begin);
+
 	zclient_handler *const *handlers;
 	size_t n_handlers;
 };

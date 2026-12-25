@@ -6,7 +6,7 @@
 # Copyright (c) 2025, LabN Consulting, L.L.C.
 #
 """
-Test static route functionality
+Test a quit of the router during a large configuration load
 """
 import datetime
 import logging
@@ -50,25 +50,22 @@ def test_quit_during_config(tgen):
     r1 = r1g.net
     wl = WatchLog(r1.rundir / "mgmtd.log")
 
-    # Get a config file with `count` static IPv4 routes
+    # Get a config file with `count` static SIDs
     count = 10 * 1024
     config_file = os.path.join(r1.logdir, "bigconfig.conf")
     with open(config_file, "w") as cfile:
-        for i in range((1 << 24), (1 << 24) + count * 4, 4):
-            dq0 = (i >> 24) & 0xFF
-            dq1 = (i >> 16) & 0xFF
-            dq2 = (i >> 8) & 0xFF
-            dq3 = i & 0xFF
-            cfile.write(f"ip route {dq0}.{dq1}.{dq2}.{dq3}/30 101.0.0.2\n")
+        cfile.write("segment-routing\nsrv6\nstatic-sids\n")
+        for i in range(1, count + 1):
+            cfile.write("sid fcbb:bbbb:1:%x::/64 locator MAIN behavior uN\n" % i)
 
-    step(f"add {count} static routes", reset=True)
+    step(f"add {count} static SIDs", reset=True)
     load_command = 'vtysh -f "{}"'.format(config_file)
 
     wl.snapshot()
     config_proc = r1.popen(load_command)
     try:
         # Wait for part of the configuration to start being applied
-        wl.wait_for_match(re.escape(r"ip route 1.0.1.0/30 101.0.0.2"), timeout=30)
+        wl.wait_for_match(re.escape(r"sid fcbb:bbbb:1:101::/64"), timeout=30)
         logging.info("partial config applied, waiting for completion")
 
         # Now stop the router to see if we get any core files

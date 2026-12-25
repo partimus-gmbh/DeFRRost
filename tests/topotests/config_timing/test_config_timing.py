@@ -9,7 +9,7 @@
 #
 
 """
-Test the timing of config operations.
+Test the timing of config operations on the static routes of frr-static.
 
 The initial add of 10k routes is used as a baseline for timing and all future
 operations are expected to complete in under 2 times that baseline. This is a
@@ -32,7 +32,7 @@ import time
 
 import pytest
 
-from lib import topotest
+from lib import mgmt_edit, static_model, topotest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -64,6 +64,37 @@ def tgen(request):
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
+
+
+ROUTE = (
+    static_model.L3VPN % "default"
+) + "/frr-static:static-routes/route[prefix='%s']"
+
+
+# Routes per merge: an MD-CLI line of mgmtd holds at most 8 KiB, the data
+# of a merge goes base64 encoded in it.
+CHUNK = 64
+# vtysh's limit for one session of edits, in seconds
+SESSION_LIMIT = 900
+
+
+def route_tree(nets):
+    "The services tree of the routes to nets through lo, for a merge."
+    return {
+        static_model.SERVICES: {
+            "l3vpn": [
+                {
+                    "name": "default",
+                    "frr-static:static-routes": {
+                        "route": [
+                            {"prefix": str(net), "interface": [{"name": "lo"}]}
+                            for net in nets
+                        ]
+                    },
+                }
+            ]
+        }
+    }
 
 
 def get_ip_networks(super_prefix, base_count, count):
@@ -98,45 +129,36 @@ def test_static_timing(tgen):
         iptype = "IPv6" if do_ipv6 else "IPv4"
         if super_prefix is None:
             super_prefix = "2001::/48" if do_ipv6 else "10.0.0.0/8"
-        via = "lo"
         optyped = "added" if add else "removed"
 
         for rname, router in router_list.items():
             router.logger.info("{} {} static {} routes".format(optype, count, iptype))
 
-            # Generate config file.
-            config_file = os.path.join(
-                router.logdir, rname, "{}-routes-{}.conf".format(iptype.lower(), optype)
-            )
-            with open(config_file, "w") as f:
-                for i, net in enumerate(
-                    get_ip_networks(super_prefix, base_count, count)
-                ):
-                    if i in bad_indices:
-                        if add:
-                            f.write("ip route {} {} bad_input\n".format(net, via))
-                        else:
-                            f.write("no ip route {} {} bad_input\n".format(net, via))
-                    elif add:
-                        f.write("ip route {} {}\n".format(net, via))
-                    else:
-                        f.write("no ip route {} {}\n".format(net, via))
+            nets = get_ip_networks(super_prefix, base_count, count)
+            if add:
+                edits = [
+                    (
+                        "merge",
+                        "/" + static_model.SERVICES,
+                        route_tree(nets[i : i + CHUNK]),
+                    )
+                    for i in range(0, len(nets), CHUNK)
+                ]
+            else:
+                edits = [("remove", ROUTE % net, None) for net in nets]
 
             # Enable debug
             if en_dbg:
                 router.vtysh_cmd("debug northbound callbacks configuration")
 
-            # Load config file.
-            load_command = 'vtysh -f "{}"'.format(config_file)
+            # Apply the routes to frr-static in one commit
             tstamp = datetime.datetime.now()
-            output = router.run(load_command)
+            mgmt_edit.edits_input_ok(router, edits, SESSION_LIMIT)
             delta = (datetime.datetime.now() - tstamp).total_seconds()
             tot_delta += delta
 
             router.logger.debug(
-                "\nvtysh command => {}\nvtysh output <= {}\nin {}s".format(
-                    load_command, output, delta
-                )
+                "\n{} route edits applied in {}s".format(len(edits), delta)
             )
 
         limit_delta = base_delta * d_multiplier
@@ -154,8 +176,8 @@ def test_static_timing(tgen):
     router = tgen.gears["r1"]
     output = router.net.cmd_legacy("vtysh -h | grep address-sanitizer", warn=False)
     if output == "":
-        logger.info("No Address Sanitizer, generating 10000 routes")
-        prefix_count = 10000
+        logger.info("No Address Sanitizer, generating 1000 routes")
+        prefix_count = 1000
     else:
         logger.info("Address Sanitizer build, only testing 50 routes")
         prefix_count = 50

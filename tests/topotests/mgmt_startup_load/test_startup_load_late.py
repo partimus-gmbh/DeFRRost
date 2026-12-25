@@ -36,7 +36,7 @@ from startup_lib import (
     held_ok,
     no_root_callbacks,
     restart_mgmtd,
-    route_ok,
+    sid_ok,
     run_ok,
     startup_config,
     wait_first_config,
@@ -71,7 +71,7 @@ def test_held_until_the_boot_load(tgen):
         wait_first_config(r1)
         assert startup_config(r1) == LOADED
         applied_once(r1, offsets)
-        route_ok(r1)
+        sid_ok(r1)
     finally:
         debug_off(r1)
 
@@ -88,6 +88,6 @@ def test_mgmtd_alone_and_its_boot_load(tgen):
         wait_first_config(r1)
         assert startup_config(r1) == LOADED
         no_root_callbacks(r1, offsets, "apply")
-        route_ok(r1)
+        sid_ok(r1)
     finally:
         debug_off(r1)

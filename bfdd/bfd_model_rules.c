@@ -25,7 +25,7 @@
 #include "lib/printfrr.h"
 #include "lib/yang.h"
 
-#include "bfd_key.h"
+#include "lib/bfd_key.h"
 #include "bfd_model.h"
 #include "sbfd_reflector_range.h"
 

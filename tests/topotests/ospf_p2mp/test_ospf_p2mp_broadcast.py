@@ -14,6 +14,7 @@ import pytest
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -771,7 +772,7 @@ def test_p2mp_broadcast_neighbor_filter_delay_reflood():
         "20.1.1.4/32",
         "20.1.1.5/32",
     ]:
-        r1.vtysh_cmd(f"conf t\nip route {prefix} null0")
+        static_model.vtysh_cmd(r1, f"conf t\nip route {prefix} null0")
         test_func = partial(check_static_route_installed, prefix)
         _, route_ready = topotest.run_and_expect(test_func, True, count=20, wait=0.5)
         assert route_ready is True, f"Static route {prefix} not installed on r1"

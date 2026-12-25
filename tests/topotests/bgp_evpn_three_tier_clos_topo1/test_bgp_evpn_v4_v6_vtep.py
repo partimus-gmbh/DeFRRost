@@ -77,6 +77,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -1259,7 +1260,7 @@ def configure_route_leak_common(tor21, tor22, bordertor11, ip_version, route_con
         exit
         """
 
-    tor21.vtysh_multicmd(cmd_string)
+    static_model.vtysh_cmd(tor21, cmd_string)
 
     # Configure AS path prepending
     afi, suffix, prefix = (
@@ -1684,7 +1685,8 @@ def cleanup_route_leak_common(tor21, tor22, bordertor11, ip_version, test_route)
     # Step 1: Remove static routes from tor-21
     logger.info("Removing static routes from tor-21")
     if ip_version == "ipv4":
-        tor21.vtysh_multicmd(
+        static_model.vtysh_cmd(
+            tor21,
             """
             configure terminal
             vrf vrf1
@@ -1693,10 +1695,11 @@ def cleanup_route_leak_common(tor21, tor22, bordertor11, ip_version, test_route)
             vrf vrf2
              no ip route 203.0.118.250/24 blackhole
             exit
-            """
+            """,
         )
     else:
-        tor21.vtysh_multicmd(
+        static_model.vtysh_cmd(
+            tor21,
             """
             configure terminal
             vrf vrf1
@@ -1705,7 +1708,7 @@ def cleanup_route_leak_common(tor21, tor22, bordertor11, ip_version, test_route)
             vrf vrf2
              no ipv6 route 2001:db8:99:250::/64 blackhole
             exit
-            """
+            """,
         )
 
     # Step 2: Remove filters from bordertor-11 and tor-22 with their bindings
@@ -1832,8 +1835,8 @@ def test_skip_evpn_imported_ebgp_runtime_toggle_and_withdrawal(tgen_and_ip_versi
     try:
         _set_ebgp_skip(tor21, address_family, False)
         _set_ebgp_skip(tor22, address_family, False)
-        tor21.vtysh_multicmd(
-            "configure terminal\nvrf vrf1\n{0}\nexit\n".format(route_command)
+        static_model.vtysh_cmd(
+            tor21, "configure terminal\nvrf vrf1\n{0}\nexit\n".format(route_command)
         )
 
         def _origin_present():
@@ -1853,8 +1856,8 @@ def test_skip_evpn_imported_ebgp_runtime_toggle_and_withdrawal(tgen_and_ip_versi
         for router in (tor21, tor22):
             _assert_ebgp_skip_running(router, address_family)
 
-        tor21.vtysh_multicmd(
-            "configure terminal\nvrf vrf1\nno {0}\nexit\n".format(route_command)
+        static_model.vtysh_cmd(
+            tor21, "configure terminal\nvrf vrf1\nno {0}\nexit\n".format(route_command)
         )
 
         def _origin_withdrawn():
@@ -1869,8 +1872,8 @@ def test_skip_evpn_imported_ebgp_runtime_toggle_and_withdrawal(tgen_and_ip_versi
             prefix, tor21.vtysh_cmd("show bgp l2vpn evpn route self-originate")
         )
     finally:
-        tor21.vtysh_multicmd(
-            "configure terminal\nvrf vrf1\nno {0}\nexit\n".format(route_command)
+        static_model.vtysh_cmd(
+            tor21, "configure terminal\nvrf vrf1\nno {0}\nexit\n".format(route_command)
         )
         _set_ebgp_skip(tor21, address_family, False)
         _set_ebgp_skip(tor22, address_family, False)
@@ -3196,11 +3199,12 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
         )
         logger.info(f"        Prepending AS: {as_prepend}")
         logger.info(f"        Will strip: {as_to_strip} (middle AS)")
-        ext1.vtysh_multicmd(
+        static_model.vtysh_cmd(
+            ext1,
             """
             configure terminal
             ip route 203.0.119.0/24 Null0
-            """
+            """,
         )
         _policy_add(
             ext1,
@@ -3422,8 +3426,8 @@ def test_as_path_strip_survives_config_change(tgen_and_ip_version):
             logger.warning(f"bordertor-11 cleanup error: {e}")
 
         try:
-            ext1.vtysh_multicmd(
-                "configure terminal\nno ip route 203.0.119.0/24 Null0\n"
+            static_model.vtysh_cmd(
+                ext1, "configure terminal\nno ip route 203.0.119.0/24 Null0\n"
             )
             _policy_remove(
                 ext1,
@@ -4080,13 +4084,14 @@ def test_import_vrf_preserves_dvni_label(tgen_and_ip_version):
             True,
         )
 
-        tor21.vtysh_multicmd(
+        static_model.vtysh_cmd(
+            tor21,
             f"""
             configure terminal
             vrf {tenant_vrf}
              ip route {dvni_route} blackhole
             exit-vrf
-            """
+            """,
         )
         edits_ok(
             tor21,
@@ -4096,13 +4101,14 @@ def test_import_vrf_preserves_dvni_label(tgen_and_ip_version):
     def _setup_hub_import_and_leak():
         """Import D-VNI RT into hub VRF and leak hub→dest; also leak a local route."""
         logger.info("Configuring hub RT import and dest import-vrf on bordertor-11")
-        bordertor11.vtysh_multicmd(
+        static_model.vtysh_cmd(
+            bordertor11,
             f"""
             configure terminal
             vrf {hub_vrf}
              ip route {local_leak_route} blackhole
             exit-vrf
-            """
+            """,
         )
         edits_ok(
             bordertor11,
@@ -4138,13 +4144,14 @@ def test_import_vrf_preserves_dvni_label(tgen_and_ip_version):
                     ("remove", _redistribute_static_xpath(hub_vrf, "ipv4"), None),
                 ],
             )
-            bordertor11.vtysh_multicmd(
+            static_model.vtysh_cmd(
+                bordertor11,
                 f"""
                 configure terminal
                 vrf {hub_vrf}
                  no ip route {local_leak_route} blackhole
                 exit-vrf
-                """
+                """,
             )
         except Exception as e:
             logger.warning("bordertor-11 cleanup failed: %s", e)
@@ -4411,6 +4418,15 @@ def _wait_for_vrf_active(router, vrf):
         raise AssertionError(result)
 
 
+def _static_quiet(router, static_lines):
+    """Apply the static route lines for a cleanup: a refusal (a route that
+    is already gone) is logged, not raised."""
+    try:
+        static_model.vtysh_cmd(router, "\n".join(["configure terminal", *static_lines]))
+    except AssertionError as exc:
+        logger.warning("%s: cleanup noted: %s", router.name, exc)
+
+
 def _blackhole_static_config(vrf, prefixes, delete=False):
     families = []
     lines = ["vrf {}".format(vrf)]
@@ -4473,7 +4489,7 @@ def _create_tenant_type5_origin(
     _wait_for_vrf_active(router, vrf)
 
     families, static_lines = _blackhole_static_config(vrf, prefixes)
-    _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]))
+    static_model.vtysh_cmd(router, "\n".join(["configure terminal", *static_lines]))
     edits_ok(router, [_tenant_origin(vrf, asn, vni, router_id, families)])
 
 
@@ -4612,7 +4628,7 @@ def _remove_tenant_type5_origin(router, vrf, vlan, vni, prefixes):
         prefixes,
     )
     _, static_lines = _blackhole_static_config(vrf, prefixes, delete=True)
-    _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]), quiet=True)
+    _static_quiet(router, static_lines)
     _edits_quiet(router, [("remove", _l3vpn_xpath(vrf, "domain"), None)])
 
     def _l3vni_released():
@@ -4652,7 +4668,7 @@ def _remove_hub_rt_import(router, vrf):
 def _configure_hub_blackholes(router, vrf, prefixes):
     """Add non-EVPN statics. The leak must not give these a VXLAN label."""
     families, static_lines = _blackhole_static_config(vrf, prefixes)
-    _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]))
+    static_model.vtysh_cmd(router, "\n".join(["configure terminal", *static_lines]))
     edits_ok(router, [_redistribute_static(vrf, family) for family in families])
 
 
@@ -4666,7 +4682,7 @@ def _remove_hub_blackholes(router, vrf, prefixes):
             for family in families
         ],
     )
-    _vtysh_apply(router, "\n".join(["configure terminal", *static_lines]), quiet=True)
+    _static_quiet(router, static_lines)
 
 
 def _create_nol3vni_leak_vrf(

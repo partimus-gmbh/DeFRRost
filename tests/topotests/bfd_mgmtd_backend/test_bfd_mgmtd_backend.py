@@ -40,10 +40,9 @@ import signal
 import subprocess
 
 import pytest
-from lib import bfd_config, key_chain_config, vty_recorder
+from lib import bfd_config, key_chain_config, static_model, vty_recorder
 from lib.mgmt_apply_order import HOLD, RELEASE, held, hook, wait
 from lib.mgmt_edit import (
-    config,
     config_loads_ok,
     datastore,
     native_edit_refused,
@@ -441,13 +440,15 @@ def test_validated_first_configuration_leaves_no_mark(tgen):
     route = "ipv6 route 2001:db8:9::/64 %s bfd" % V6PEER
     entry = {"address": V6PEER, "interface": "r1-eth0"}
     line = bfd_config.single_hop(V6PEER, "r1-eth0")
-    config(r1, "configure terminal\n%s\n" % route)
+    static_model.lines_ok(r1, [route])
     assert wait_one_session(r1, V6PEER, "dynamic") is None
 
     def with_entry(tree):
         default_bfd(tree)["single-hop"].append(entry)
+        services = tree.get(static_model.SERVICES, {})
+        tree[static_model.SERVICES] = static_model.changed(services, [route])
 
-    with frr_conf_with(r1, [route], with_entry):
+    with frr_conf_with(r1, [], with_entry):
         r1.net.killRouterDaemons(["mgmtd"])
         error = r1.net.startRouterDaemons(["mgmtd"], replay_config=False)
         assert error == "", error
@@ -459,7 +460,7 @@ def test_validated_first_configuration_leaves_no_mark(tgen):
     assert wait_one_session(r1, V6PEER, "configured") is None
     bfd_config.commit(r1, ["delete " + line])
     assert wait_one_session(r1, V6PEER, "dynamic") is None
-    config(r1, "configure terminal\nno %s\n" % route)
+    static_model.lines_ok(r1, ["no " + route])
     assert wait_no_session(r1, V6PEER) is None
     assert wait_session(r1) is None
 
@@ -475,7 +476,7 @@ def test_registration_between_prepare_and_apply_shares_the_session(tgen):
     r1 = tgen.gears["r1"]
     route = "ip route 192.0.2.0/24 %s bfd multi-hop" % MHOP_CLIENT_PEER
     line = bfd_config.multi_hop(MHOP_CLIENT_PEER, "10.0.1.1")
-    config(r1, "configure terminal\n%s\n" % route)
+    static_model.lines_ok(r1, [route])
     assert wait_no_session(r1, MHOP_CLIENT_PEER) is None
     hook(r1, "bfdd", HOLD)
     commit = None
@@ -507,7 +508,7 @@ def test_registration_between_prepare_and_apply_shares_the_session(tgen):
             vtysh_ok(r1, "the commit of the entry", commit.returncode, out)
     assert wait_one_session(r1, MHOP_CLIENT_PEER, "configured") is None
     bfd_config.commit(r1, ["delete " + line])
-    config(r1, "configure terminal\nno %s\n" % route)
+    static_model.lines_ok(r1, ["no " + route])
     r1.cmd_raises("ip route del 10.0.8.0/24 via %s" % PEER)
     assert wait_no_session(r1, MHOP_CLIENT_PEER) is None
 

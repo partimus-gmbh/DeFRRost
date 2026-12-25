@@ -51,10 +51,6 @@ Test cases:
      nexthop leaves the other intact — exercising zebra's delete-lookup loop
      metric check (rib_compare_routes / process_subq_early_route_delete).
 
-  6. Running-config format: metric appears after distance in the
-     'show running-config' output; distance=default is omitted; metric=0
-     is omitted.
-
   7. ECMP primaries + metric-based standby: NH1 and NH2 at metric=100 form
      an ECMP primary group; NH3 at metric=200 is the standby.  Removing NH1
      shrinks the ECMP group to NH2 alone without promoting NH3.  Removing NH2
@@ -68,7 +64,7 @@ import sys
 
 import pytest
 
-from lib import topotest
+from lib import static_model, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -144,14 +140,6 @@ def _active_metric(router, prefix, ipv6=False):
     return None
 
 
-def _running_config_routes(router, prefix, ipv6=False):
-    """Return static-route lines for prefix from 'show running-config'."""
-    ip_ver = "v6" if ipv6 else ""
-    output = router.vtysh_cmd("show running-config")
-    keyword = f"ip{ip_ver} route {prefix}"
-    return [l.strip() for l in output.splitlines() if keyword in l]
-
-
 def _check_keys(router, prefix, expected, ipv6=False):
     actual = _route_keys(router, prefix, ipv6)
     return None if actual == expected else actual
@@ -168,8 +156,9 @@ def _check_metric(router, prefix, expected, ipv6=False):
 
 
 def _check_running(router, prefix, expected_lines, ipv6=False):
-    actual = set(_running_config_routes(router, prefix, ipv6))
-    return None if actual == set(expected_lines) else actual
+    """None when frr-static holds the route of prefix as expected_lines
+    alone set it, else the entry it holds."""
+    return static_model.route_is(router, prefix, expected_lines)
 
 
 def _expect_keys(router, prefix, expected, ipv6=False):
@@ -223,38 +212,42 @@ def run_metric_replacement(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: install at (AD=10, metric=100)
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
     result = _expect_keys(r1, prefix, {(10, 100)}, ipv6)
-    assert result is None, f"Metric replacement [1]: expected {{(10,100)}}, got {result}"
+    assert (
+        result is None
+    ), f"Metric replacement [1]: expected {{(10,100)}}, got {result}"
 
     # Step 2: same nexthop, new metric — must replace, not duplicate
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 200\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 200\n")
     result = _expect_keys(r1, prefix, {(10, 200)}, ipv6)
-    assert result is None, (
-        f"Metric replacement [2]: stale metric 100 present or metric 200 missing; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric replacement [2]: stale metric 100 present or metric 200 missing; got {result}"
 
     # Verify zebra reports the updated metric value
     result = _expect_metric(r1, prefix, 200, ipv6)
-    assert result is None, (
-        f"Metric replacement [2]: active metric should be 200 in RIB; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric replacement [2]: active metric should be 200 in RIB; got {result}"
 
     # Step 3: running-config shows exactly one entry at metric 200
     expected_line = f"ip{ip_ver} route {prefix} {nh1} 10 metric 200"
     result = _expect_running(r1, prefix, [expected_line], ipv6)
-    assert result is None, (
-        f"Metric replacement [3]: running-config mismatch; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric replacement [3]: running-config mismatch; got {result}"
 
     # Step 4: clean up
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 10 metric 200\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10 metric 200\n")
     result = _expect_keys(r1, prefix, set(), ipv6)
-    assert result is None, f"Metric replacement [cleanup]: route not removed; got {result}"
+    assert (
+        result is None
+    ), f"Metric replacement [cleanup]: route not removed; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Metric replacement [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric replacement [cleanup]: stale running-config entry; got {result}"
 
 
 def test_metric_replacement_ipv4():
@@ -294,35 +287,37 @@ def run_ecmp_same_metric(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: two nexthops at same (AD, metric)
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} 10 metric 100\n"
-        f"ip{ip_ver} route {prefix} {nh2} 10 metric 100\n"
+        f"ip{ip_ver} route {prefix} {nh2} 10 metric 100\n",
     )
     result = _expect_keys(r1, prefix, {(10, 100)}, ipv6)
     assert result is None, f"ECMP same metric [1]: expected {{(10,100)}}, got {result}"
 
     # Step 2: both nexthops active (ECMP)
     result = _expect_nexthops(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"ECMP same metric [2]: expected both {nh1},{nh2} active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP same metric [2]: expected both {nh1},{nh2} active, got {result}"
 
     # Step 3: remove one ECMP member
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
     result = _expect_nexthops(r1, prefix, {nh2}, ipv6)
-    assert result is None, (
-        f"ECMP same metric [3]: expected only {nh2} active after {nh1} removed, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP same metric [3]: expected only {nh2} active after {nh1} removed, got {result}"
     result = _expect_keys(r1, prefix, {(10, 100)}, ipv6)
-    assert result is None, (
-        f"ECMP same metric [3]: RIB key should still be {{(10,100)}}, got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP same metric [3]: RIB key should still be {{(10,100)}}, got {result}"
 
     # Step 4: clean up
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh2} 10 metric 100\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 10 metric 100\n")
     result = _expect_keys(r1, prefix, set(), ipv6)
-    assert result is None, f"ECMP same metric [cleanup]: route not removed; got {result}"
+    assert (
+        result is None
+    ), f"ECMP same metric [cleanup]: route not removed; got {result}"
 
 
 def test_ecmp_same_metric_ipv4():
@@ -364,39 +359,39 @@ def run_metric_floating(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: primary (lower metric) + standby (higher metric), same distance
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} 10 metric 100\n"
-        f"ip{ip_ver} route {prefix} {nh2} 10 metric 200\n"
+        f"ip{ip_ver} route {prefix} {nh2} 10 metric 200\n",
     )
     result = _expect_keys(r1, prefix, {(10, 100), (10, 200)}, ipv6)
-    assert result is None, (
-        f"Metric floating [1]: expected {{(10,100),(10,200)}}, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric floating [1]: expected {{(10,100),(10,200)}}, got {result}"
 
     # Step 2: lower-metric nexthop is active
     result = _expect_nexthops(r1, prefix, {nh1}, ipv6)
-    assert result is None, (
-        f"Metric floating [2]: expected {nh1} active (lower metric), got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric floating [2]: expected {nh1} active (lower metric), got {result}"
     result = _expect_metric(r1, prefix, 100, ipv6)
-    assert result is None, (
-        f"Metric floating [2]: expected active metric=100, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric floating [2]: expected active metric=100, got {result}"
 
     # Step 3: remove primary → standby promoted
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
     result = _expect_nexthops(r1, prefix, {nh2}, ipv6)
-    assert result is None, (
-        f"Metric floating [3]: expected {nh2} promoted after {nh1} removed, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric floating [3]: expected {nh2} promoted after {nh1} removed, got {result}"
     result = _expect_metric(r1, prefix, 200, ipv6)
-    assert result is None, (
-        f"Metric floating [3]: expected active metric=200 after promotion, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric floating [3]: expected active metric=200 after promotion, got {result}"
 
     # Step 4: clean up
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh2} 10 metric 200\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 10 metric 200\n")
     result = _expect_keys(r1, prefix, set(), ipv6)
     assert result is None, f"Metric floating [cleanup]: route not removed; got {result}"
 
@@ -442,87 +437,89 @@ def run_metric_change(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: NH1 primary at metric=100, NH2 standby at metric=200
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} 10 metric 100\n"
-        f"ip{ip_ver} route {prefix} {nh2} 10 metric 200\n"
+        f"ip{ip_ver} route {prefix} {nh2} 10 metric 200\n",
     )
     result = _expect_nexthops(r1, prefix, {nh1}, ipv6)
-    assert result is None, (
-        f"Metric change [1]: expected only {nh1} active, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric change [1]: expected only {nh1} active, got {result}"
     result = _expect_keys(r1, prefix, {(10, 100), (10, 200)}, ipv6)
-    assert result is None, (
-        f"Metric change [1]: expected {{(10,100),(10,200)}} in RIB, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric change [1]: expected {{(10,100),(10,200)}} in RIB, got {result}"
 
     # Step 2: promote NH2 into ECMP group (metric=200 → 100)
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh2} 10 metric 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh2} 10 metric 100\n")
     result = _expect_nexthops(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"Metric change [2]: expected both {nh1},{nh2} active after NH2 promoted, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric change [2]: expected both {nh1},{nh2} active after NH2 promoted, got {result}"
     result = _expect_keys(r1, prefix, {(10, 100)}, ipv6)
-    assert result is None, (
-        f"Metric change [2]: stale (10,200) still present after NH2 promoted, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric change [2]: stale (10,200) still present after NH2 promoted, got {result}"
     result = _expect_running(
-        r1, prefix,
+        r1,
+        prefix,
         [
             f"ip{ip_ver} route {prefix} {nh1} 10 metric 100",
             f"ip{ip_ver} route {prefix} {nh2} 10 metric 100",
         ],
         ipv6,
     )
-    assert result is None, (
-        f"Metric change [2]: running-config mismatch after NH2 promoted; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric change [2]: running-config mismatch after NH2 promoted; got {result}"
 
     # Step 3: demote NH1 to standby (metric=100 → 200)
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 200\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 200\n")
     result = _expect_nexthops(r1, prefix, {nh2}, ipv6)
-    assert result is None, (
-        f"Metric change [3]: expected only {nh2} active after NH1 demoted, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric change [3]: expected only {nh2} active after NH1 demoted, got {result}"
     result = _expect_keys(r1, prefix, {(10, 100), (10, 200)}, ipv6)
-    assert result is None, (
-        f"Metric change [3]: expected {{(10,100),(10,200)}} in RIB after NH1 demoted, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric change [3]: expected {{(10,100),(10,200)}} in RIB after NH1 demoted, got {result}"
     result = _expect_running(
-        r1, prefix,
+        r1,
+        prefix,
         [
             f"ip{ip_ver} route {prefix} {nh2} 10 metric 100",
             f"ip{ip_ver} route {prefix} {nh1} 10 metric 200",
         ],
         ipv6,
     )
-    assert result is None, (
-        f"Metric change [3]: running-config mismatch after NH1 demoted; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric change [3]: running-config mismatch after NH1 demoted; got {result}"
 
     # Step 4: NH1 rejoins ECMP group (metric=200 → 100)
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
     result = _expect_nexthops(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"Metric change [4]: expected both {nh1},{nh2} active after NH1 rejoined, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric change [4]: expected both {nh1},{nh2} active after NH1 rejoined, got {result}"
     result = _expect_keys(r1, prefix, {(10, 100)}, ipv6)
-    assert result is None, (
-        f"Metric change [4]: stale (10,200) still present after NH1 rejoined, got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric change [4]: stale (10,200) still present after NH1 rejoined, got {result}"
 
     # Step 5: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"no ip{ip_ver} route {prefix} {nh1} 10 metric 100\n"
-        f"no ip{ip_ver} route {prefix} {nh2} 10 metric 100\n"
+        f"no ip{ip_ver} route {prefix} {nh2} 10 metric 100\n",
     )
     result = _expect_keys(r1, prefix, set(), ipv6)
     assert result is None, f"Metric change [cleanup]: route not removed; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Metric change [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric change [cleanup]: stale running-config entry; got {result}"
 
 
 def test_metric_change_ipv4():
@@ -594,42 +591,48 @@ def run_nexthop_identity_deletion(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Case (a): exact-key delete removes the route
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
     result = _expect_keys(r1, prefix, {(10, 100)}, ipv6)
-    assert result is None, f"Metric deletion (a) [1]: expected {{(10,100)}}, got {result}"
+    assert (
+        result is None
+    ), f"Metric deletion (a) [1]: expected {{(10,100)}}, got {result}"
 
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
     result = _expect_keys(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Metric deletion (a) [2]: exact-key delete failed; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric deletion (a) [2]: exact-key delete failed; got {result}"
 
     # Case (b): delete with distance but no metric — lazy search removes the route
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
     result = _expect_keys(r1, prefix, {(10, 100)}, ipv6)
-    assert result is None, f"Metric deletion (b) [4]: expected {{(10,100)}}, got {result}"
+    assert (
+        result is None
+    ), f"Metric deletion (b) [4]: expected {{(10,100)}}, got {result}"
 
     # Delete without metric — lazy search finds NH1 regardless of metric
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 10\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10\n")
     result = _expect_keys(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Metric deletion (b) [5]: lazy delete (distance only) should remove route; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric deletion (b) [5]: lazy delete (distance only) should remove route; got {result}"
 
     # Case (c): lazy delete (no distance, no metric) finds and removes the route
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
     result = _expect_keys(r1, prefix, {(10, 100)}, ipv6)
-    assert result is None, f"Metric deletion (c) [7]: expected {{(10,100)}}, got {result}"
+    assert (
+        result is None
+    ), f"Metric deletion (c) [7]: expected {{(10,100)}}, got {result}"
 
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1}\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1}\n")
     result = _expect_keys(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Metric deletion (c) [8]: lazy delete should remove route at any metric; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric deletion (c) [8]: lazy delete should remove route at any metric; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Metric deletion (c) [9]: stale running-config after lazy delete; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric deletion (c) [9]: stale running-config after lazy delete; got {result}"
 
     # Case (d): two routes at different metrics; delete one; the other must survive.
     # NH1 and NH2 are used so both path-lists co-exist (nexthop uniqueness only
@@ -637,38 +640,40 @@ def run_nexthop_identity_deletion(ipv6=False):
     # This directly exercises zebra's delete-lookup loop: the loop must skip the
     # metric=200 entry and remove only metric=100.
     nh2 = NH2_V6 if ipv6 else NH2_V4
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} 10 metric 100\n"
-        f"ip{ip_ver} route {prefix} {nh2} 10 metric 200\n"
+        f"ip{ip_ver} route {prefix} {nh2} 10 metric 200\n",
     )
     result = _expect_keys(r1, prefix, {(10, 100), (10, 200)}, ipv6)
-    assert result is None, (
-        f"Metric deletion (d) [11]: expected {{(10,100),(10,200)}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric deletion (d) [11]: expected {{(10,100),(10,200)}}; got {result}"
 
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
     result = _expect_keys(r1, prefix, {(10, 200)}, ipv6)
     assert result is None, (
         f"Metric deletion (d) [13]: metric=200 entry should survive deletion of "
         f"metric=100; got {result}"
     )
 
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh2} 10 metric 200\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2} 10 metric 200\n")
     result = _expect_keys(r1, prefix, set(), ipv6)
     assert result is None, f"Metric deletion (d) [cleanup]: got {result}"
 
     # Case (e): metric-only delete (no distance) — lazy search removes the route
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} metric 100\n")
+    static_model.lines_ok(r1, f"ip{ip_ver} route {prefix} {nh1} metric 100\n")
     result = _expect_keys(r1, prefix, {(1, 100)}, ipv6)
-    assert result is None, f"Metric deletion (e) [15]: expected {{(1,100)}}; got {result}"
+    assert (
+        result is None
+    ), f"Metric deletion (e) [15]: expected {{(1,100)}}; got {result}"
 
     # Metric value in 'no' command is ignored — lazy search finds NH1 and removes it
-    r1.vtysh_multicmd(f"configure\nno ip{ip_ver} route {prefix} {nh1} metric 200\n")
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1} metric 200\n")
     result = _expect_keys(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Metric deletion (e) [16]: lazy delete (metric-only) should remove route; got {result}"
-    )
+    assert (
+        result is None
+    ), f"Metric deletion (e) [16]: lazy delete (metric-only) should remove route; got {result}"
 
 
 def test_nexthop_identity_deletion_ipv4():
@@ -682,102 +687,9 @@ def test_nexthop_identity_deletion_ipv6():
 
 
 # ---------------------------------------------------------------------------
-# Test 6: Running-config format
-# ---------------------------------------------------------------------------
-
-
-def run_running_config_format(ipv6=False):
-    """
-    Verify that metric appears after distance in 'show running-config' output,
-    that a zero metric is omitted, and that the default distance (1) is omitted.
-
-    Steps:
-      1. Install NH1 at (AD=10, metric=100): expect '... NH1 10 metric 100'.
-      2. Install NH2 at (AD=1 default, metric=50): expect '... NH2 metric 50'
-         (distance 1 is default → omitted).
-      3. Install NH3 at (AD=20, metric=0 default): expect '... NH3 20'
-         (metric 0 is default → omitted).
-      4. Clean up all three.
-    """
-    tgen = get_topogen()
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-
-    r1 = tgen.gears["r1"]
-    ip_ver = "v6" if ipv6 else ""
-    nh1 = NH1_V6 if ipv6 else NH1_V4
-    nh2 = NH2_V6 if ipv6 else NH2_V4
-    nh3 = NH3_V6 if ipv6 else NH3_V4
-    prefix = PREFIX_V6 if ipv6 else PREFIX_V4
-
-    # Step 1: non-default AD, non-zero metric
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh1} 10 metric 100\n")
-    result = _expect_running(
-        r1, prefix, [f"ip{ip_ver} route {prefix} {nh1} 10 metric 100"], ipv6
-    )
-    assert result is None, (
-        f"Running-config format [1]: expected '... NH1 10 metric 100'; got {result}"
-    )
-
-    # Step 2: default AD (omitted), non-zero metric
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh2} metric 50\n")
-    result = _expect_running(
-        r1, prefix,
-        [
-            f"ip{ip_ver} route {prefix} {nh1} 10 metric 100",
-            f"ip{ip_ver} route {prefix} {nh2} metric 50",
-        ],
-        ipv6,
-    )
-    assert result is None, (
-        f"Running-config format [2]: expected '... NH2 metric 50' (no distance); got {result}"
-    )
-
-    # Step 3: non-default AD, zero metric (omitted)
-    r1.vtysh_multicmd(f"configure\nip{ip_ver} route {prefix} {nh3} 20\n")
-    result = _expect_running(
-        r1, prefix,
-        [
-            f"ip{ip_ver} route {prefix} {nh1} 10 metric 100",
-            f"ip{ip_ver} route {prefix} {nh2} metric 50",
-            f"ip{ip_ver} route {prefix} {nh3} 20",
-        ],
-        ipv6,
-    )
-    assert result is None, (
-        f"Running-config format [3]: expected '... NH3 20' (no metric); got {result}"
-    )
-
-    # Step 4: clean up
-    r1.vtysh_multicmd(
-        f"configure\n"
-        f"no ip{ip_ver} route {prefix} {nh1} 10 metric 100\n"
-        f"no ip{ip_ver} route {prefix} {nh2}\n"
-        f"no ip{ip_ver} route {prefix} {nh3} 20\n"
-    )
-    result = _expect_keys(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"Running-config format [cleanup]: route not fully removed; got {result}"
-    )
-    result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"Running-config format [cleanup]: stale running-config; got {result}"
-    )
-
-
-def test_running_config_format_ipv4():
-    "IPv4: metric appears after distance in running-config; defaults (dist=1, metric=0) omitted."
-    run_running_config_format(ipv6=False)
-
-
-def test_running_config_format_ipv6():
-    "IPv6: metric appears after distance in running-config; defaults (dist=1, metric=0) omitted."
-    run_running_config_format(ipv6=True)
-
-
-# ---------------------------------------------------------------------------
 # Test 7: ECMP primaries + metric-based standby — partial ECMP removal
 # ---------------------------------------------------------------------------
+
 
 def run_ecmp_primary_metric_standby(ipv6=False):
     """
@@ -809,73 +721,63 @@ def run_ecmp_primary_metric_standby(ipv6=False):
     prefix = PREFIX_V6 if ipv6 else PREFIX_V4
 
     # Step 1: two primaries at metric=100, one standby at metric=200
-    r1.vtysh_multicmd(
-        f"configure\n"
+    static_model.lines_ok(
+        r1,
         f"ip{ip_ver} route {prefix} {nh1} metric 100\n"
         f"ip{ip_ver} route {prefix} {nh2} metric 100\n"
-        f"ip{ip_ver} route {prefix} {nh3} metric 200\n"
+        f"ip{ip_ver} route {prefix} {nh3} metric 200\n",
     )
 
     # Step 2: NH1 and NH2 active (metric=100 wins); NH3 inactive standby
     result = _expect_keys(r1, prefix, {(1, 100), (1, 200)}, ipv6)
-    assert result is None, (
-        f"ECMP+standby [2]: expected path keys {{(1,100),(1,200)}}; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [2]: expected path keys {{(1,100),(1,200)}}; got {result}"
     result = _expect_metric(r1, prefix, 100, ipv6)
-    assert result is None, (
-        f"ECMP+standby [2]: expected selected metric=100; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [2]: expected selected metric=100; got {result}"
     result = _expect_nexthops(r1, prefix, {nh1, nh2}, ipv6)
-    assert result is None, (
-        f"ECMP+standby [2]: expected NH1+NH2 active; got {result}"
-    )
+    assert result is None, f"ECMP+standby [2]: expected NH1+NH2 active; got {result}"
 
     # Step 3: remove NH1 → NH2 alone at metric=100 (still best); NH3 still standby
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh1}\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh1}\n")
     result = _expect_keys(r1, prefix, {(1, 100), (1, 200)}, ipv6)
-    assert result is None, (
-        f"ECMP+standby [3]: NH3 standby entry disappeared; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [3]: NH3 standby entry disappeared; got {result}"
     result = _expect_metric(r1, prefix, 100, ipv6)
-    assert result is None, (
-        f"ECMP+standby [3]: expected selected metric still 100; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [3]: expected selected metric still 100; got {result}"
     result = _expect_nexthops(r1, prefix, {nh2}, ipv6)
-    assert result is None, (
-        f"ECMP+standby [3]: expected only NH2 active; got {result}"
-    )
+    assert result is None, f"ECMP+standby [3]: expected only NH2 active; got {result}"
 
     # Step 4: remove NH2 (last primary) → NH3 promoted to active
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh2}\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh2}\n")
     result = _expect_keys(r1, prefix, {(1, 200)}, ipv6)
-    assert result is None, (
-        f"ECMP+standby [4]: expected only metric=200 path remaining; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [4]: expected only metric=200 path remaining; got {result}"
     result = _expect_metric(r1, prefix, 200, ipv6)
-    assert result is None, (
-        f"ECMP+standby [4]: expected selected metric=200 after NH3 promoted; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [4]: expected selected metric=200 after NH3 promoted; got {result}"
     result = _expect_nexthops(r1, prefix, {nh3}, ipv6)
-    assert result is None, (
-        f"ECMP+standby [4]: expected NH3 active after promotion; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [4]: expected NH3 active after promotion; got {result}"
 
     # Step 5: clean up
-    r1.vtysh_multicmd(
-        f"configure\nno ip{ip_ver} route {prefix} {nh3}\n"
-    )
+    static_model.lines_ok(r1, f"no ip{ip_ver} route {prefix} {nh3}\n")
     result = _expect_keys(r1, prefix, set(), ipv6)
-    assert result is None, (
-        f"ECMP+standby [cleanup]: route not fully removed; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [cleanup]: route not fully removed; got {result}"
     result = _expect_running(r1, prefix, [], ipv6)
-    assert result is None, (
-        f"ECMP+standby [cleanup]: stale running-config entry; got {result}"
-    )
+    assert (
+        result is None
+    ), f"ECMP+standby [cleanup]: stale running-config entry; got {result}"
 
 
 def test_ecmp_primary_metric_standby_ipv4():

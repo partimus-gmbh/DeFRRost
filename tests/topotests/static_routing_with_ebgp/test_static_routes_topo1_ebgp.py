@@ -685,11 +685,15 @@ def test_static_route_2nh_admin_dist_p0_tc_2_ebgp(request):
                 "static_routes": [
                     {
                         "network": next_hop_ip["nh1"][addr_type] + "/32",
-                        "next_hop": topo["routers"]["r2"]["links"]["r3"][addr_type],
+                        "next_hop": topo["routers"]["r2"]["links"]["r3"][
+                            addr_type
+                        ].split("/")[0],
                     },
                     {
                         "network": next_hop_ip["nh2"][addr_type] + "/32",
-                        "next_hop": topo["routers"]["r2"]["links"]["r3"][addr_type],
+                        "next_hop": topo["routers"]["r2"]["links"]["r3"][
+                            addr_type
+                        ].split("/")[0],
                     },
                 ]
             }
@@ -1233,13 +1237,13 @@ def test_same_rte_from_bgp_static_p0_tc5_ebgp(request):
                         "network": NETWORK[addr_type],
                         "next_hop": topo["routers"]["r1"]["links"]["r3-link0"][
                             addr_type
-                        ],
+                        ].split("/")[0],
                     },
                     {
                         "network": NETWORK[addr_type],
                         "next_hop": topo["routers"]["r1"]["links"]["r3-link1"][
                             addr_type
-                        ],
+                        ].split("/")[0],
                     },
                 ]
             }
@@ -1277,14 +1281,14 @@ def test_same_rte_from_bgp_static_p0_tc5_ebgp(request):
                         "network": NETWORK[addr_type],
                         "next_hop": topo["routers"]["r1"]["links"]["r3-link0"][
                             addr_type
-                        ],
+                        ].split("/")[0],
                         "delete": True,
                     },
                     {
                         "network": NETWORK[addr_type],
                         "next_hop": topo["routers"]["r1"]["links"]["r3-link1"][
                             addr_type
-                        ],
+                        ].split("/")[0],
                         "delete": True,
                     },
                 ]

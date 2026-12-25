@@ -82,7 +82,7 @@ from lib.evpn import (
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.frr_conf_yang import yang_section
-from lib.mgmt_edit import datastore, edit_ok, edits_ok
+from lib.mgmt_edit import datastore, edit_ok, edits_input_ok, edits_ok
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -344,6 +344,17 @@ def _prefix_routes_merge(vrf, leaves, family="ipv4"):
     "An edit that merges leaves into the vrf's IP prefix routes of family."
     evpn = {"ip-prefix-routes": {family: leaves}}
     l3vpn = {"name": vrf, "domain": [{"name": "dc", "evpn": evpn}]}
+    return ("merge", SERVICES, {SERVICES_KEY: {"l3vpn": [l3vpn]}})
+
+
+# Routes per merge: an MD-CLI line of mgmtd holds at most 8 KiB.
+ROUTES_PER_MERGE = 64
+
+
+def _static_blackholes_merge(vrf, prefixes):
+    "An edit that merges blackhole static routes to prefixes into the vrf."
+    routes = [{"prefix": prefix, "blackhole": {}} for prefix in prefixes]
+    l3vpn = {"name": vrf, "frr-static:static-routes": {"route": routes}}
     return ("merge", SERVICES, {SERVICES_KEY: {"l3vpn": [l3vpn]}})
 
 
@@ -859,21 +870,13 @@ def test_skip_evpn_imported_scale_and_repeated_toggle():
 
     try:
         logger.info("Inject 1,000 Type-5 origins in r1 GREEN")
-        result = create_static_routes(
-            tgen,
-            {
-                r1.name: {
-                    "static_routes": [
-                        {
-                            "network": prefixes,
-                            "interface": "Null0",
-                            "vrf": "GREEN",
-                        }
-                    ]
-                }
-            },
+        edits_input_ok(
+            r1,
+            [
+                _static_blackholes_merge("GREEN", prefixes[i : i + ROUTES_PER_MERGE])
+                for i in range(0, len(prefixes), ROUTES_PER_MERGE)
+            ],
         )
-        assert result is True, result
 
         logger.info("Verify all 1,000 prefixes are initially exported once")
         for router in (r1, r2, r3):

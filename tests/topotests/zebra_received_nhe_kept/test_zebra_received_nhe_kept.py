@@ -15,6 +15,7 @@ import json
 import sys
 
 import pytest
+from lib import static_model
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -119,8 +120,8 @@ def test_zebra_received_nhe_kept_remove_routes():
     step("Remove routes 10.0.0.3, 10.0.0.4, and 10.0.0.5")
     # Remove the routes
     for i in range(3, 6):
-        r1.vtysh_cmd(
-            "configure terminal\n no ip route 10.0.0.{}/32 10.0.0.0\n end".format(i)
+        static_model.vtysh_cmd(
+            r1, "configure terminal\n no ip route 10.0.0.{}/32 10.0.0.0\n end".format(i)
         )
 
     # Wait for zebra to process the route removals
@@ -182,8 +183,8 @@ def test_zebra_received_nhe_kept_add_routes():
     step("Add routes 10.0.0.3 through 10.0.0.10")
     # Add the routes
     for i in range(3, 11):
-        r1.vtysh_cmd(
-            "configure terminal\n ip route 10.0.0.{}/32 10.0.0.0\n end".format(i)
+        static_model.vtysh_cmd(
+            r1, "configure terminal\n ip route 10.0.0.{}/32 10.0.0.0\n end".format(i)
         )
 
     # Wait for zebra to process the route additions
@@ -267,8 +268,8 @@ def test_zebra_received_nhe_kept_remove_all_routes():
     step("Remove all routes 10.0.0.1 through 10.0.0.10")
     # Remove all routes
     for i in range(1, 11):
-        r1.vtysh_cmd(
-            "configure terminal\n no ip route 10.0.0.{}/32 10.0.0.0\n end".format(i)
+        static_model.vtysh_cmd(
+            r1, "configure terminal\n no ip route 10.0.0.{}/32 10.0.0.0\n end".format(i)
         )
 
     # Wait for zebra to process the route removals
@@ -326,7 +327,9 @@ def test_zebra_received_nhe_kept_nexthop_change():
     step(
         "Add route 10.0.0.1/32 via 10.0.0.0 and record original receivedNexthopGroupId"
     )
-    r1.vtysh_cmd("configure terminal\n ip route 10.0.0.1/32 10.0.0.0\n end")
+    static_model.vtysh_cmd(
+        r1, "configure terminal\n ip route 10.0.0.1/32 10.0.0.0\n end"
+    )
 
     def get_received_nhg_id():
         route_info = r1.vtysh_cmd("show ip route 10.0.0.1/32 json")
@@ -347,11 +350,12 @@ def test_zebra_received_nhe_kept_nexthop_change():
     ), "Route 10.0.0.1/32 missing receivedNexthopGroupId"
 
     step("Update route 10.0.0.1/32 to use a different nexthop 192.168.1.1")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         "configure terminal\n"
         " no ip route 10.0.0.1/32 10.0.0.0\n"
         " ip route 10.0.0.1/32 192.168.1.1\n"
-        "end"
+        "end",
     )
 
     step("Verify new route has valid receivedNexthopGroupId")
@@ -385,7 +389,9 @@ def test_zebra_received_nhe_kept_nexthop_change():
     )
 
     step("Cleanup: remove the test route")
-    r1.vtysh_cmd("configure terminal\n no ip route 10.0.0.1/32 192.168.1.1\n end")
+    static_model.vtysh_cmd(
+        r1, "configure terminal\n no ip route 10.0.0.1/32 192.168.1.1\n end"
+    )
 
 
 if __name__ == "__main__":

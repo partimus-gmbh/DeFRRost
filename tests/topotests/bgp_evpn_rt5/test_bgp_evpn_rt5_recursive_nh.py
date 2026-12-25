@@ -33,6 +33,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
@@ -302,13 +303,14 @@ def test_recursive_route_fpm_encap():
 
     r2 = tgen.gears["r2"]
 
-    r2.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r2,
         """
 configure terminal
  ip route {} {} vrf vrf-101
 """.format(
             RECURSIVE_PREFIX, EVPN_GATEWAY
-        )
+        ),
     )
 
     expected = {
@@ -359,13 +361,14 @@ def test_recursive_route_fpm_withdraw():
 
     r2 = tgen.gears["r2"]
 
-    r2.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r2,
         """
 configure terminal
  no ip route {} {} vrf vrf-101
 """.format(
             RECURSIVE_PREFIX, EVPN_GATEWAY
-        )
+        ),
     )
 
     test_func = partial(

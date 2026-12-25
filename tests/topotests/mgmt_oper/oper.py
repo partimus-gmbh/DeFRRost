@@ -7,12 +7,10 @@
 #
 
 import copy
-import datetime
 import ipaddress
 import json
 import logging
 import math
-import os
 import pprint
 import re
 
@@ -247,84 +245,3 @@ def check_kernel_32(r1, start_addr, count, vrf, step=1):
 
     for addr in addrgen(start, count, step):
         assert str(addr) in kernel, f"Failed to find '{addr}' in {nentries} entries"
-
-
-def do_config(
-    r1,
-    count,
-    add=True,
-    do_ipv6=False,
-    via=None,
-    vrf=None,
-    use_cli=False,
-):
-    optype = "adding" if add else "removing"
-    iptype = "IPv6" if do_ipv6 else "IPv4"
-
-    #
-    # Set the route details
-    #
-
-    if vrf:
-        super_prefix = "2111::/48" if do_ipv6 else "111.0.0.0/8"
-    else:
-        super_prefix = "2055::/48" if do_ipv6 else "55.0.0.0/8"
-
-    matchvia = ""
-    if via == "blackhole":
-        pass
-    elif via:
-        matchvia = f"dev {via}"
-    else:
-        if vrf:
-            via = "2102::2" if do_ipv6 else "3.3.3.2"
-            matchvia = f"via {via} dev r1-eth1"
-        else:
-            via = "2101::2" if do_ipv6 else "1.1.1.2"
-            matchvia = f"via {via} dev r1-eth0"
-
-    vrfdbg = " in vrf {}".format(vrf) if vrf else ""
-    logger.debug("{} {} static {} routes{}".format(optype, count, iptype, vrfdbg))
-
-    #
-    # Generate config file in a retrievable place
-    #
-
-    config_file = os.path.join(
-        r1.logdir, r1.name, "{}-routes-{}.conf".format(iptype.lower(), optype)
-    )
-    with open(config_file, "w") as f:
-        if use_cli:
-            f.write("configure terminal\n")
-        if vrf:
-            f.write("vrf {}\n".format(vrf))
-
-        for _, net in enumerate(get_ip_networks(super_prefix, count)):
-            if add:
-                f.write("ip route {} {}\n".format(net, via))
-            else:
-                f.write("no ip route {} {}\n".format(net, via))
-
-    #
-    # Load config file.
-    #
-
-    if use_cli:
-        load_command = 'vtysh < "{}"'.format(config_file)
-    else:
-        load_command = 'vtysh -f "{}"'.format(config_file)
-    tstamp = datetime.datetime.now()
-    r1.cmd_raises(load_command)
-    delta = (datetime.datetime.now() - tstamp).total_seconds()
-
-    #
-    # Verify the results are in the kernel
-    #
-    check_kernel(r1, super_prefix, count, add, via == "blackhole", vrf, matchvia)
-
-    optyped = "added" if add else "removed"
-    logger.debug(
-        "{} {} {} static routes under {}{} in {}s".format(
-            optyped, count, iptype.lower(), super_prefix, vrfdbg, delta
-        )
-    )

@@ -22,6 +22,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
@@ -134,7 +135,8 @@ def test_bgp_peer_graceful_shutdown_originated_routes():
     r3 = tgen.gears["r3"]
 
     step("Configure R2 to originate routes (network, connected, static)")
-    r2.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r2,
         """
         configure terminal
         interface lo
@@ -142,7 +144,7 @@ def test_bgp_peer_graceful_shutdown_originated_routes():
         ip address 10.30.30.2/32
         exit
         ip route 10.20.20.2/32 Null0
-        """
+        """,
     )
     edit_ok(
         r2,
@@ -246,7 +248,8 @@ def test_bgp_peer_graceful_shutdown_originated_routes():
             ),
         ],
     )
-    r2.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r2,
         """
         configure terminal
         no ip route 10.20.20.2/32 Null0
@@ -255,7 +258,7 @@ def test_bgp_peer_graceful_shutdown_originated_routes():
         no ip address 10.30.30.2/32
         exit
         end
-        """
+        """,
     )
 
 

@@ -33,6 +33,7 @@ import pytest
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -625,7 +626,8 @@ def test_7_routemap_match_clause_change():
             }
         },
     )
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 10.0.0.0/24 Null0
@@ -634,7 +636,7 @@ def test_7_routemap_match_clause_change():
         address-family ipv4 unicast
         redistribute static route-map RM_TEST
         end
-        """
+        """,
     )
 
     def _check_present():
@@ -677,13 +679,14 @@ def test_7_routemap_match_clause_change():
     _, result = topotest.run_and_expect(_check_gone, None, count=30, wait=1)
     assert result is None, "Route should be withdrawn after changing match tag"
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
         no ip route 10.0.0.0/24 Null0 tag 100
         ip route 10.0.0.0/24 Null0
         end
-        """
+        """,
     )
     edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='RM_TEST']")
     r1.vtysh_cmd(

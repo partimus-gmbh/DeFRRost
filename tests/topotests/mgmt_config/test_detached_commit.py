@@ -34,6 +34,7 @@ import subprocess
 import pytest
 from lib.mgmt_apply_order import HOLD, RELEASE, apply_state, held, hook, wait
 from lib.mgmt_edit import FE_CLIENT, backend_init_held, datastore
+from lib.static_sids import sid_text
 from lib.topogen import Topogen
 from lib.topolog import logger
 
@@ -43,7 +44,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 HOLD_VALIDATE = "mgmt backend test hold-validate"
 RELEASE_VALIDATE = "mgmt backend test release-validate"
-BASE = "10.40.0.0/24"
+BASE = "fcbb:bbbb:1:fe40::/64"
 ROUTING = "/frr-routing:routing"
 CLIENT = "test-client"
 
@@ -55,8 +56,8 @@ def tgen(request):
     r1 = tgen.gears["r1"]
     r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd"])
     tgen.start_router()
-    r1.vtysh_cmd("configure terminal\nip route %s blackhole" % BASE)
-    wait(lambda: None if BASE in running(r1) else "no %s" % BASE, "the base route")
+    r1.vtysh_cmd("configure terminal\n" + sid_text(BASE))
+    wait(lambda: None if BASE in running(r1) else "no %s" % BASE, "the base SID")
     yield tgen
     tgen.stop_topology()
 
@@ -73,21 +74,21 @@ def running(router):
 
 
 def proposal(router, prefix):
-    """The routing tree of running with the base route renamed to prefix
-    alone: a merge of it adds that route, which concerns staticd only."""
+    """The routing tree of running with the base SID renamed to prefix
+    alone: a merge of it adds that SID, which concerns staticd only."""
     tree = datastore(router, "running", ROUTING)
     proto = tree["frr-routing:routing"]["control-plane-protocols"][
         "control-plane-protocol"
     ][0]
-    routes = proto["frr-staticd:staticd"]["route-list"]
-    route = copy.deepcopy([r for r in routes if r["prefix"] == BASE][0])
-    route["prefix"] = prefix
-    proto["frr-staticd:staticd"]["route-list"] = [route]
+    sids = proto["frr-staticd:staticd"]["segment-routing"]["srv6"]["static-sids"]
+    entry = copy.deepcopy([e for e in sids["sid"] if e["sid"] == BASE][0])
+    entry["sid"] = prefix
+    sids["sid"] = [entry]
     return tree
 
 
 def start_commit(router, prefix, validate=False):
-    """A native client that adds the route prefix: an edit of running,
+    """A native client that adds the SID prefix: an edit of running,
     committed at once, or with validate a COMMIT that validates the
     candidate only."""
     path = os.path.join(router.gearlogdir, "proposal-%s.json" % prefix.split("/")[0])
@@ -184,9 +185,9 @@ def client_gone_while_held(router, prefix, hold, is_held, release, validate=Fals
 
 def test_client_gone_while_validating(tgen):
     """The client goes while staticd validates its commit: the commit runs
-    on to the apply at the release, running takes the route."""
+    on to the apply at the release, running takes the SID."""
     r1 = tgen.gears["r1"]
-    prefix = "10.41.0.0/24"
+    prefix = "fcbb:bbbb:1:fe41::/64"
     client_gone_while_held(r1, prefix, HOLD_VALIDATE, validation_held, RELEASE_VALIDATE)
     mgmtd_sound(r1)
     assert prefix in running(r1)
@@ -194,9 +195,9 @@ def test_client_gone_while_validating(tgen):
 
 def test_client_gone_while_applying(tgen):
     """The client goes while staticd applies its commit: the commit ends at
-    the release, running takes the route."""
+    the release, running takes the SID."""
     r1 = tgen.gears["r1"]
-    prefix = "10.42.0.0/24"
+    prefix = "fcbb:bbbb:1:fe42::/64"
     client_gone_while_held(r1, prefix, HOLD, lambda r: held(r, "staticd"), RELEASE)
     mgmtd_sound(r1)
     assert prefix in running(r1)
@@ -264,13 +265,13 @@ PER_COMMIT_COUNTS = ("Last-Commit-CfgData-Reqs", "Last-Commit-CfgApply-Reqs")
 
 
 def test_statistics_of_a_commit_whose_client_stayed(tgen):
-    """Two commits of a route each by mgmtd's vty client, which stays: the
+    """Two commits of a SID each by mgmtd's vty client, which stays: the
     statistics show each as the last commit, its times are its own and its
     counts are those of one commit, not a sum."""
     r1 = tgen.gears["r1"]
     shown = []
-    for prefix in ("10.43.0.0/24", "10.44.0.0/24"):
-        r1.vtysh_cmd("configure terminal\nip route %s blackhole" % prefix)
+    for prefix in ("fcbb:bbbb:1:fe43::/64", "fcbb:bbbb:1:fe44::/64"):
+        r1.vtysh_cmd("configure terminal\n" + sid_text(prefix))
         wait(lambda: None if prefix in running(r1) else "no %s" % prefix, prefix)
         shown.append(vty_commit_stats(r1))
     logger.info("statistics: %s", shown)
@@ -289,7 +290,7 @@ def test_client_gone_while_validating_only(tgen):
     """The client of a validate-only COMMIT goes while staticd validates
     it: the commit ends at the release, running stays."""
     r1 = tgen.gears["r1"]
-    prefix = "10.45.0.0/24"
+    prefix = "fcbb:bbbb:1:fe45::/64"
     client_gone_while_held(
         r1, prefix, HOLD_VALIDATE, validation_held, RELEASE_VALIDATE, validate=True
     )
@@ -301,7 +302,7 @@ def test_end_with_a_commit_whose_client_went(tgen):
     """mgmtd ends on SIGTERM while staticd keeps the CFG_REQ of a commit
     whose client went. Last: mgmtd does not start again."""
     r1 = tgen.gears["r1"]
-    prefix = "10.46.0.0/24"
+    prefix = "fcbb:bbbb:1:fe46::/64"
     hook(r1, "staticd", HOLD_VALIDATE)
     proc = start_commit(r1, prefix)
     try:

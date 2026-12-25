@@ -91,6 +91,7 @@ import time
 
 import pytest
 
+from lib import static_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib import topotest
@@ -242,18 +243,20 @@ def _disable_pacing(r1):
 
 
 def _add_routes(r1):
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         "configure terminal\n"
         + "".join("ip route {} null0\n".format(p) for p in TEST_PREFIXES)
-        + "end"
+        + "end",
     )
 
 
 def _remove_routes(r1):
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         "configure terminal\n"
         + "".join("no ip route {} null0\n".format(p) for p in TEST_PREFIXES)
-        + "end"
+        + "end",
     )
 
 
@@ -818,10 +821,11 @@ def test_congested_heavy_load_no_duplicate_retransmits():
 
     try:
         # -- 4. Heavy LSA load while ACKs are lost.
-        r1.vtysh_cmd(
+        static_model.vtysh_cmd(
+            r1,
             "configure terminal\n"
             + "".join("ip route {} null0\n".format(p) for p in HEAVY_PREFIXES)
-            + "end"
+            + "end",
         )
 
         # Confirm R1 actually originated all NUM_ROUTES_HEAVY external
@@ -921,10 +925,11 @@ def test_congested_heavy_load_no_duplicate_retransmits():
     assert _adjacency_is_full(r1), "Adjacency not Full after blackout recovery."
 
     # Cleanup
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         "configure terminal\n"
         + "".join("no ip route {} null0\n".format(p) for p in HEAVY_PREFIXES)
-        + "end"
+        + "end",
     )
     _disable_pacing(r1)
 

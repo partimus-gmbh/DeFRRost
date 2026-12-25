@@ -12,7 +12,7 @@ import pytest
 import functools
 import ipaddress
 
-from lib import topotest
+from lib import static_model, topotest
 from lib.topogen import Topogen, get_topogen, TopoRouter
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -79,11 +79,12 @@ def run_static_weight(prefix, nexthops, vrf=""):
         return None
 
     # Step 1: single nexthop (expected weight: 255)
-    r1.vtysh_multicmd(
+    static_model.vtysh_cmd(
+        r1,
         f"""
         configure
         ip{ip_version} route {prefix} {nexthops[0]} weight 10{vrf_str}
-        """
+        """,
     )
 
     test_func = functools.partial(
@@ -93,11 +94,12 @@ def run_static_weight(prefix, nexthops, vrf=""):
     assert result is None, result
 
     # Step 2: add second nexthop (expected weights: 25 and 255)
-    r1.vtysh_multicmd(
+    static_model.vtysh_cmd(
+        r1,
         f"""
         configure
         ip{ip_version} route {prefix} {nexthops[1]} weight 100{vrf_str}
-        """
+        """,
     )
 
     test_func = functools.partial(
@@ -107,12 +109,13 @@ def run_static_weight(prefix, nexthops, vrf=""):
     assert result is None, result
 
     # Step 3: update first nexthop (expected weights: 127 and 255)
-    r1.vtysh_multicmd(
+    static_model.vtysh_cmd(
+        r1,
         f"""
         configure
         no ip{ip_version} route {prefix} {nexthops[0]}{vrf_str}
         ip{ip_version} route {prefix} {nexthops[0]} weight 50{vrf_str}
-        """
+        """,
     )
 
     test_func = functools.partial(
@@ -122,11 +125,12 @@ def run_static_weight(prefix, nexthops, vrf=""):
     assert result is None, result
 
     # Step 4: remove second nexthop (expected weight: 255)
-    r1.vtysh_multicmd(
+    static_model.vtysh_cmd(
+        r1,
         f"""
         configure
         no ip{ip_version} route {prefix} {nexthops[1]}{vrf_str}
-        """
+        """,
     )
 
     test_func = functools.partial(

@@ -17,6 +17,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
@@ -72,11 +73,12 @@ def test_bgp_conditional_advertisement_mrai():
 
     step("Delete static route which is the condition for advertising")
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
     configure terminal
      no ip route 10.10.10.1/32 r1-eth0
-    """
+    """,
     )
 
     def _bgp_check_advertised_after_update():
@@ -103,11 +105,12 @@ def test_bgp_conditional_advertisement_mrai():
 
     step("Add static route back which is the condition for advertising")
 
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
     configure terminal
      ip route 10.10.10.1/32 r1-eth0
-    """
+    """,
     )
 
     test_func = functools.partial(

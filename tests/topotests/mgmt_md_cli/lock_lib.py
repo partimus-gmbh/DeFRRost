@@ -20,12 +20,13 @@ from lib.fe_session import NativeSession, transactions
 from lib.md_cli import md_ok
 from lib.mgmt_apply_order import apply_state, hook, wait
 from lib.mgmt_edit import datastore
+from lib.static_sids import SID_LINE, has_sid, sid_header, sid_text
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 ROUTING = "/frr-routing:routing"
-# the route of r1/frr.conf
-BASE = "192.0.2.0/24"
+# the static SID of r1/frr.conf
+BASE = "fcbb:bbbb:1:fe00::/64"
 
 HOLD_VALIDATE = "mgmt backend test hold-validate"
 RELEASE_VALIDATE = "mgmt backend test release-validate"
@@ -79,42 +80,53 @@ def routing(node, name="running"):
     return json.dumps(datastore(node, name, ROUTING))
 
 
+def sids_steps(prefixes):
+    """Terminal steps of a legacy session that add the static SIDs prefixes,
+    from the top of the configuration back to it."""
+    lines = sid_header() + [SID_LINE % prefix for prefix in prefixes]
+    return [{"send": line} for line in lines + ["exit", "exit", "exit"]]
+
+
+def sid_steps(prefix):
+    "Terminal steps of a legacy session that add the static SID prefix."
+    return sids_steps([prefix])
+
+
+def _sids(proto):
+    "The list of static SIDs of staticd's protocol entry proto."
+    return proto["frr-staticd:staticd"]["segment-routing"]["srv6"]["static-sids"]["sid"]
+
+
 def _base_tree(node):
-    "The routing tree of running, the protocol entry of staticd and its base route."
+    "The routing tree of running, the protocol entry of staticd and its base SID."
     tree = datastore(node, "running", ROUTING)
     proto = tree["frr-routing:routing"]["control-plane-protocols"][
         "control-plane-protocol"
     ][0]
-    routes = proto["frr-staticd:staticd"]["route-list"]
-    base = [r for r in routes if r["prefix"] == BASE]
-    assert base, "no route %s in running: %s" % (BASE, tree)
+    base = [s for s in _sids(proto) if s["sid"] == BASE]
+    assert base, "no SID %s in running: %s" % (BASE, tree)
     return tree, proto, base[0]
 
 
-def route_data(node, prefix):
-    """The routing tree of running with only a blackhole route to prefix,
-    as JSON data: a merge of it adds that route, which concerns staticd
-    only."""
+def sid_data(node, prefix):
+    """The routing tree of running with only the static SID prefix, as JSON
+    data: a merge of it adds that SID, which concerns staticd only."""
     tree, proto, base = _base_tree(node)
-    route = copy.deepcopy(base)
-    route["prefix"] = prefix
-    proto["frr-staticd:staticd"]["route-list"] = [route]
+    entry = copy.deepcopy(base)
+    entry["sid"] = prefix
+    _sids(proto)[:] = [entry]
     return tree
 
 
-def refused_route_data(node):
-    """The routing tree of running with the base route given a gateway next
-    to its blackhole, as JSON data: staticd refuses a merge of it in its
-    validation (a blackhole and a non-blackhole nexthop on one route)."""
+def refused_sid_data(node):
+    """The routing tree of running with the base SID given a path to an IPv4
+    next hop, as JSON data: staticd refuses a merge of it in its validation
+    (the next hop of a SID's path is an IPv6 address)."""
     tree, proto, base = _base_tree(node)
-    route = copy.deepcopy(base)
-    paths = route["path-list"]
-    gateway = copy.deepcopy(paths[0])
-    gateway.pop("bh-type", None)
-    gateway["nh-type"] = "ip4"
-    gateway["gateway"] = "10.10.10.1"
-    route["path-list"] = paths + [gateway]
-    proto["frr-staticd:staticd"]["route-list"] = [route]
+    entry = copy.deepcopy(base)
+    entry["behavior"] = "uA"
+    entry["paths"] = [{"path-index": 1, "interface": "lo", "next-hop": "10.10.10.1"}]
+    _sids(proto)[:] = [entry]
     return tree
 
 
@@ -126,22 +138,14 @@ def merged(*trees):
     return data
 
 
-def route_xpath(node, prefix):
-    "The xpath of the static route to prefix, as route_data() writes it."
-    _, proto, base = _base_tree(node)
+def sid_xpath(node, prefix):
+    "The xpath of the static SID prefix, as sid_data() writes it."
+    _, proto, _ = _base_tree(node)
     return (
         "%s/control-plane-protocols/control-plane-protocol"
         "[type='%s'][name='%s'][vrf='%s']/frr-staticd:staticd"
-        "/route-list[prefix='%s'][src-prefix='%s'][afi-safi='%s']"
-        % (
-            ROUTING,
-            proto["type"],
-            proto["name"],
-            proto["vrf"],
-            prefix,
-            base["src-prefix"],
-            base["afi-safi"],
-        )
+        "/segment-routing/srv6/static-sids/sid[sid='%s']"
+        % (ROUTING, proto["type"], proto["name"], proto["vrf"], prefix)
     )
 
 
@@ -167,17 +171,12 @@ def no_transaction(node):
     return None if count == 0 else "%d transactions" % count
 
 
-def has_route(node, prefix):
-    out = json.loads(node.vtysh_cmd("show ip route %s json" % prefix))
-    return prefix in out
-
-
 def reset(node, prefixes=()):
-    """Take the test's changes away: the routes to prefixes from running,
+    """Take the test's changes away: the static SIDs prefixes from running,
     the legacy candidate back to running by an abort, frr-services empty
     in both datastores."""
     for prefix in prefixes:
-        node.vtysh_cmd("configure terminal\nno ip route %s blackhole" % prefix)
+        node.vtysh_cmd("configure terminal\n" + sid_text(prefix, no=True))
     wait(lambda: no_transaction(node), "a transaction outlived the test")
     session = NativeSession(node, "reset")
     try:
@@ -202,9 +201,9 @@ def reset(node, prefixes=()):
     assert routing(node, "candidate") == routing(node)
     for prefix in prefixes:
         _, result = topotest.run_and_expect(
-            lambda p=prefix: has_route(node, p), False, count=30, wait=1
+            lambda p=prefix: has_sid(node, p), False, count=30, wait=1
         )
-        assert result is False, "%s: route %s still there" % (node.name, prefix)
+        assert result is False, "%s: SID %s still there" % (node.name, prefix)
 
 
 def write_file(node, name, text):

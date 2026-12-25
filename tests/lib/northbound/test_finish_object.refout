@@ -18,6 +18,28 @@
    validate frr-test-objects-aug
    finish /frr-test-objects:top/obj[name='a']: deleted, old yes, in the tree no, other 3, transaction open
    commit: ok
+== an object inside the object, in a list entry of another module
+   validate frr-test-objects
+   validate frr-test-objects-aug
+   finish /frr-test-objects:top/obj[name='a']: changed, old no, in the tree yes, other 3, transaction open
+   finish /frr-test-objects:top/obj[name='a']/frr-test-objects-aug:group[id='1']/item[name='i']: changed, old no, in the tree yes, other 3, transaction open
+   commit: ok
+== the list entry between the two objects deleted
+   validate frr-test-objects-aug
+   finish /frr-test-objects:top/obj[name='a']/frr-test-objects-aug:group[id='1']/item[name='i']: deleted, old yes, in the tree no, other 3, transaction open
+   finish /frr-test-objects:top/obj[name='a']: changed, old yes, in the tree yes, other 3, transaction open
+   commit: ok
+== the inner object made again
+   validate frr-test-objects-aug
+   finish /frr-test-objects:top/obj[name='a']: changed, old yes, in the tree yes, other 3, transaction open
+   finish /frr-test-objects:top/obj[name='a']/frr-test-objects-aug:group[id='1']/item[name='i']: changed, old no, in the tree yes, other 3, transaction open
+   commit: ok
+== the outer object deleted with the inner one in it
+   validate frr-test-objects
+   validate frr-test-objects-aug
+   finish /frr-test-objects:top/obj[name='a']/frr-test-objects-aug:group[id='1']/item[name='i']: deleted, old yes, in the tree no, other 3, transaction open
+   finish /frr-test-objects:top/obj[name='a']: deleted, old yes, in the tree no, other 3, transaction open
+   commit: ok
 == a path of a module the daemon does not have
    in a backend: taken, candidate unchanged
    elsewhere: refused, candidate unchanged

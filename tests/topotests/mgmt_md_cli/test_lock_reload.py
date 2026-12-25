@@ -34,6 +34,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.static_sids import sid_text
 from lock_lib import names, reset, routing, services_data
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
@@ -78,11 +79,11 @@ def skip_on_failure(tgen):
 
 
 def test_no_section_after_failed_text_stage(tgen):
-    """A reload of a file that adds a route in its text and T50 in its
+    """A reload of a file that adds a SID in its text and T50 in its
     section, with the adds refused: the reload fails, T50 is not in
     running, the section is kept in FILE.yang-rejected."""
     r1 = tgen.gears["r1"]
-    route = "198.51.100.51/32"
+    sid = "fcbb:bbbb:1:fe51::/64"
     vtysh = r1.cmd_raises("command -v vtysh").strip()
     r1.cmd_raises("mkdir -p " + WRAPDIR)
     write_daemon_file(
@@ -94,7 +95,7 @@ def test_no_section_after_failed_text_stage(tgen):
     write_daemon_file(
         r1,
         FILE,
-        "%s\nip route %s blackhole\n%s\n%s" % (text, route, DIVIDER, section),
+        "%s\n%s%s\n%s" % (text, sid_text(sid), DIVIDER, section),
     )
     r1.cmd("rm -f " + REJECTED)
     try:
@@ -103,7 +104,7 @@ def test_no_section_after_failed_text_stage(tgen):
         )
         logger.info("reload: %d\n%s%s", status, out, err)
         assert "refused for the test" in out + err, out + err
-        assert route not in routing(r1), "the refused text was applied"
+        assert sid not in routing(r1), "the refused text was applied"
         loaded = names(r1)
         assert loaded == [], (
             "the reload sent its YANG section after a failed text stage: "
@@ -114,7 +115,7 @@ def test_no_section_after_failed_text_stage(tgen):
         assert "T50" in kept and kept.startswith(DIVIDER), kept
     finally:
         r1.cmd("rm -rf %s %s %s" % (FILE, REJECTED, WRAPDIR))
-        reset(r1, [route])
+        reset(r1, [sid])
 
 
 # vtysh for frr-reload: a file of line deletes is not read past its first

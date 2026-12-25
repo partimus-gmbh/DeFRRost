@@ -359,15 +359,9 @@ addresses but unicast addresses.
 This table is fully separate from the default unicast table. However,
 RPF lookup can include the unicast table.
 
-.. clicmd:: ip mroute PREFIX NEXTHOP [DISTANCE]
-
-   Adds a static route entry to the Multicast RIB. This performs exactly as the
-   ``ip route`` command, except that it inserts the route in the Multicast RIB
-   instead of the Unicast RIB.
-   These routes are only used for RPF lookup and will not be used by zebra for
-   insertion into the kernel *or* for normal rib processing. As such it is
-   possible to create weird states with these commands. Use with caution. Most
-   of the time this will not be necessary.
+Its static routes are the ``multicast-route`` entries of ``frr-static``
+(:ref:`static-route-commands`). They are only used for RPF lookup and are
+not installed into the kernel.
 
 .. clicmd:: show [ip|ipv6] rpf
 

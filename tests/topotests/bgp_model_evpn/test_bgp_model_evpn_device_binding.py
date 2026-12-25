@@ -88,6 +88,7 @@ import os
 import sys
 
 import pytest
+from lib import static_model
 from lib import topotest
 from lib.evpn import evpn_zebra_replay_barrier
 from lib.mgmt_edit import config, edit_ok, edits_ok
@@ -998,7 +999,9 @@ def test_graceful_start_cleans_only_its_own_rows(tgen):
         expect(lambda: gr_cleanup_done(r1), "the entries of 110 removed")
         # a route zebra installs after the cleanup: the kernel has had
         # every request zebra made before it
-        config(r1, "configure terminal\nip route %s blackhole\n" % STATIC_MARK)
+        static_model.config(
+            r1, "configure terminal\nip route %s blackhole\n" % STATIC_MARK
+        )
         marked = True
         expect(
             lambda: (
@@ -1016,7 +1019,9 @@ def test_graceful_start_cleans_only_its_own_rows(tgen):
         assert not lost, "the graceful start removed %s" % " and ".join(lost)
     finally:
         if marked:
-            config(r1, "configure terminal\nno ip route %s blackhole\n" % STATIC_MARK)
+            static_model.config(
+                r1, "configure terminal\nno ip route %s blackhole\n" % STATIC_MARK
+            )
         for dev in devices:
             del_link(r1, dev)
         if flood_row(r1, "vxlan110"):
