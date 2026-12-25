@@ -80,6 +80,19 @@ def test_frames_go_to_one_peer(leaf):
     reach(leaf, H2, "pe1", "pe2")
 
 
+def test_the_show_has_the_kernels_word(leaf):
+    "The groups and the next hops stand, and the show says how many groups have each."
+    for segment in ("es1", "es2"):
+        state = zebra_segment(leaf, segment)["nexthopGroupState"]
+        assert state["state"] == "stands" and "errno" not in state, state
+        assert "answeredSecondsAgo" in state and "nextTryMsecs" not in state, state
+    shown = {
+        nh["vtep"]: (nh["nexthopState"]["state"], nh["refCnt"], nh["namedBy"])
+        for nh in leaf.vtysh_cmd("show evpn l2-nh json", isjson=True)
+    }
+    assert shown == {LO["pe1"]: ("stands", 2, 2), LO["pe2"]: ("stands", 2, 2)}
+
+
 def test_a_peer_comes_and_goes(tgen, leaf):
     """pe3 joins es1 and leaves it: the group changes in place, so H1's row is not
     written, and frames follow the peers."""

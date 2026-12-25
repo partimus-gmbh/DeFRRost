@@ -14,6 +14,7 @@ es1 is in it no more, also when the kernel has refused the change: pe2 stays a p
 of es2, so its next hop stays in the kernel.
 """
 
+import errno
 import os
 import sys
 
@@ -105,15 +106,32 @@ def test_a_peer_of_the_other_family_comes(leaf):
 
 
 def test_the_refusal_is_shown(leaf):
-    "The show of es1 says that the kernel has kept the older members."
+    """The show of es1 says that the kernel has kept the older members, and why. The
+    next hop to pe3 stands, and no group has it."""
 
     def check():
-        shown = zebra_segment(leaf, "es1")
-        if shown.get("nexthopGroupState") == "kept":
+        state = zebra_segment(leaf, "es1").get("nexthopGroupState", {})
+        if (state.get("state"), state.get("errno")) == ("kept", errno.EINVAL):
             return None
-        return "zebra shows %s" % shown
+        return "zebra shows %s" % state
 
     expect(check, "the state of es1's group", 15)
+    state = zebra_segment(leaf, "es2")["nexthopGroupState"]
+    assert state["state"] == "stands" and "errno" not in state, state
+
+    def next_hops_shown():
+        shown = {
+            nh["vtep"]: (nh["nexthopState"]["state"], nh["installed"], nh["namedBy"])
+            for nh in leaf.vtysh_cmd("show evpn l2-nh json", isjson=True)
+        }
+        want = {
+            LO["pe1"]: ("stands", True, 2),
+            LO["pe2"]: ("stands", True, 2),
+            PE3: ("stands", True, 0),
+        }
+        return None if shown == want else "zebra shows %s" % shown
+
+    expect(next_hops_shown, "the next hops", 15)
 
 
 def test_a_peer_goes_from_a_refused_group(tgen, leaf):
