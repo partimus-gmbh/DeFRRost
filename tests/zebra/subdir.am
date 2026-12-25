@@ -897,6 +897,19 @@ tests_zebra_test_evpn_neigh_table_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_neigh_table.py \
 	# end
+# which device of this node has a MAC in a bridge domain, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_own
+endif
+tests_zebra_test_evpn_own_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_own_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_own_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_own_SOURCES = \
+	tests/zebra/test_evpn_own.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_own.py \
+	# end
 # where an L3 instance stands and what bgpd is told of it, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_l3_bind
