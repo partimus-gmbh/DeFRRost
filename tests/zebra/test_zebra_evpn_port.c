@@ -338,6 +338,7 @@ struct plain {
 	vlanid_t pvid;
 	struct {
 		bool there;
+		bool untagged;
 		int state;
 		int64_t vni;
 	} vlan[SOME];
@@ -372,6 +373,7 @@ static struct plain plain_of(const int *list, int n)
 				if (vni > 0 && o != v && p.vlan[o].there && p.vlan[o].vni == vni)
 					p.readable = false;
 			p.vlan[v].there = true;
+			p.vlan[v].untagged = e->flags & UNTAGGED;
 			p.vlan[v].state = e->state;
 			p.vlan[v].vni = vni;
 		}
@@ -396,7 +398,8 @@ static bool plain_same(const struct plain *a, const struct plain *b)
 		if (a->vlan[v].there != b->vlan[v].there)
 			return false;
 		if (a->vlan[v].there &&
-		    (state_for(a->vlan[v].state) != state_for(b->vlan[v].state) ||
+		    (a->vlan[v].untagged != b->vlan[v].untagged ||
+		     state_for(a->vlan[v].state) != state_for(b->vlan[v].state) ||
 		     a->vlan[v].vni != b->vlan[v].vni))
 			return false;
 	}
@@ -531,7 +534,7 @@ static void pairs_of_lists(void)
 		zevpn_port_facts_free(&reads[i].facts);
 	printf("pairs: %d same, %d differ, %d unreadable\n", same, differ, unreadable);
 	check("pairs: taken exactly when both are readable and each VLAN says the same",
-	      ok && same + differ + unreadable == 361201 && same == 138);
+	      ok && same + differ + unreadable == 361201 && same == 116);
 }
 
 /* Every pair of ways a read can end */
