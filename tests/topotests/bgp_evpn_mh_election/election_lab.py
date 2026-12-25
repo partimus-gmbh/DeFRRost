@@ -397,12 +397,14 @@ class Stream:
         self.vlans, self.every = vlans, every
         tgen.probes += 1
         self.first = tgen.probes << 16
+        self.sent = "%s-sent-%d" % (self.path, tgen.probes)
         self.sender = tgen.gears["peer"].popen(
-            "exec python3 -I %s stream %d %d %s %s %s"
+            "exec python3 -I %s stream %d %d %s %s %s %s"
             % (
                 shlex.quote(FRAMES),
                 self.first,
                 every,
+                shlex.quote(self.sent),
                 PROBE,
                 ",".join("%d:%d" % pair for pair in vlans.items()),
                 " ".join(LO[name] for name in PAIR),
@@ -422,9 +424,13 @@ class Stream:
         return sum(map(int, re.findall(r",d(\d+)\)", sockets)))
 
     def rounds(self):
-        "{VLAN: for each round so far the ports of h1 that had it}, but for the last ones."
+        """{VLAN: for each round so far the ports of h1 that had it}, but for the last
+        ones. A round that nobody let out is there too, also at the end."""
         got = {vlan: {} for vlan in self.vlans}
         last = self.first
+        if os.path.exists(self.sent):
+            with open(self.sent, encoding="utf-8") as lines:
+                last += sum(line.endswith("\n") for line in lines)
         with open(self.path, encoding="utf-8") as lines:
             for line in lines:
                 words = line.split()
@@ -433,7 +439,6 @@ class Stream:
                 port, number, vlan = words[0], int(words[1]), int(words[2])
                 if number >= self.first and vlan in got:
                     got[vlan].setdefault(number, []).append(port)
-                    last = max(last, number)
         ends = last - max(2, 100 // self.every)
         return {
             vlan: [ports.get(number, []) for number in range(self.first, ends)]

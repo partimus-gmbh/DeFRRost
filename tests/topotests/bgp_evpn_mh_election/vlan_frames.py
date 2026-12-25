@@ -80,12 +80,15 @@ def vxlan(tag, source, vlans, *leaves):
                 sock.sendto(header + frame(int(tag), vlan, False), (leaf, 4789))
 
 
-def stream(tag, every, source, vlans, *leaves):
+def stream(tag, every, path, source, vlans, *leaves):
+    "path gets the number of each round that is out, whether anybody hears it or not."
     due = time.monotonic()
-    for number in itertools.count(int(tag)):
-        vxlan(number, source, vlans, *leaves)
-        due += int(every) / 1000
-        time.sleep(max(0, due - time.monotonic()))
+    with open(path, "w", encoding="utf-8") as sent:
+        for number in itertools.count(int(tag)):
+            vxlan(number, source, vlans, *leaves)
+            print(number, file=sent, flush=True)
+            due += int(every) / 1000
+            time.sleep(max(0, due - time.monotonic()))
 
 
 def tagged(tag, port, vlans):

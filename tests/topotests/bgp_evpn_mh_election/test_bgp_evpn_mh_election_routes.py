@@ -311,6 +311,12 @@ def vid_range(first, last):
     return "%d-%d" % (first, last) if last > first else str(first)
 
 
+def some_at_a_time(leaf, edits, some):
+    "A command has at most 128 KB, so that many edits a commit."
+    for at in range(0, len(edits), some):
+        edits_ok(leaf, edits[at : at + some])
+
+
 def new_vlans(tgen, new):
     "VLANs of a commit at both leaves: their devices are there, bgpd is not told yet."
     vpls = [
@@ -331,7 +337,7 @@ def new_vlans(tgen, new):
             "bridge vlan add dev %s vid %s" % (ONE.port, vids),
         )
     for name in PAIR:
-        edits_ok(
+        some_at_a_time(
             tgen.gears[name],
             [
                 (
@@ -341,14 +347,16 @@ def new_vlans(tgen, new):
                 )
                 for at in range(0, len(vpls), 10)
             ],
+            100,
         )
 
 
 def no_new_vlans(tgen, new):
     for name in PAIR:
-        edits_ok(
+        some_at_a_time(
             tgen.gears[name],
             [("remove", SERVICES + "/vpls[name='bd%d']" % vlan, None) for vlan in new],
+            1000,
         )
         lab.run(
             tgen.gears[name],
@@ -485,7 +493,10 @@ def test_how_long_two_are_open(tgen, count):
             topotest.expect_within(stream.steady, None, 20, "one of each before")
             before = len(stream.rounds()[new[-1]])
             flap()
-            topotest.expect_within(stream.steady, None, 30, "one of each behind it")
+            topotest.expect_within(
+                lambda: stream.steady("h1-eth0"), None, 30, "leaf1 forwards again"
+            )
+            assert not stream.lost()
             seen = [len(ports) for ports in stream.rounds()[new[-1]][before:]]
         double = sum(count > 1 for count in seen) * stream.every
         dark = sum(count == 0 for count in seen) * stream.every
@@ -507,11 +518,13 @@ def test_how_long_two_are_open(tgen, count):
 def test_a_start_beside_a_forwarder(tgen, count):
     """leaf1 starts with count VLANs on the segment and takes over from leaf2, which has
     the lower preference. Each of them opens when leaf2 has the routes for it: none is
-    open at both, however long the routes of all take."""
+    open at both, however long the routes of all take. Its port is down while it is
+    away, as that of a machine that is off, and comes as soon as its daemons run."""
     lab.start(tgen)
     new = range(4095 - count, 4095)
     every = 250 if count <= 1000 else 1000
     ports = {name: "h1-eth%d" % at for at, name in enumerate(PAIR)}
+    host = tgen.gears["h1"]
     stopped = False
     try:
         new_vlans(tgen, new)
@@ -522,6 +535,7 @@ def test_a_start_beside_a_forwarder(tgen, count):
                 120 + count // 10,
                 name,
             )
+        lab.run(host, "ip link set %s down" % ports["leaf1"])
         kill_router_daemons(tgen, "leaf1", ["bgpd", "zebra"], save_config=False)
         stopped = True
         topotest.expect_within(
@@ -531,9 +545,10 @@ def test_a_start_beside_a_forwarder(tgen, count):
             topotest.expect_within(
                 lambda: stream.steady(ports["leaf2"]), None, 120, "leaf2 forwards all"
             )
-            before = len(stream.rounds()[new[0]])
             start_router_daemons(tgen, "leaf1", ["zebra", "bgpd"])
             stopped = False
+            before = len(stream.rounds()[new[0]])
+            lab.run(host, "ip link set %s up" % ports["leaf1"])
             topotest.expect_within(
                 lambda: stream.steady(ports["leaf1"]), None, 300, "leaf1 forwards all"
             )
@@ -548,7 +563,7 @@ def test_a_start_beside_a_forwarder(tgen, count):
         ]
         dark = max(sum(not had for had in got) for got in seen.values())
         result = (
-            "%d VLANs: leaf1 opened the first %d ms behind its start and the last %d ms, "
+            "%d VLANs: leaf1 opened the first %d ms behind its port and the last %d ms, "
             "%d VLANs were open at both, one was dark for %d ms at most"
             % (
                 count,
@@ -564,4 +579,5 @@ def test_a_start_beside_a_forwarder(tgen, count):
     finally:
         if stopped:
             start_router_daemons(tgen, "leaf1", ["zebra", "bgpd"])
+        lab.run(host, "ip link set %s up" % ports["leaf1"])
         no_new_vlans(tgen, new)
