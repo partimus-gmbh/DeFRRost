@@ -191,6 +191,8 @@ static struct df_members df_members_get(struct bgp_evpn_es *es)
 		member = darr_append(m.members);
 		member->originator = p->prefix.es_addr.ip;
 		member->say = bgp_evpn_df_attr_say(pi->attr);
+		/* each member stands for every EVI */
+		member->routes = true;
 	}
 	return m;
 }

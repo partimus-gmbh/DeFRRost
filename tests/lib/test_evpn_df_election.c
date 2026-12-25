@@ -7,6 +7,7 @@
  * The election of the forwarder of an Ethernet segment (lib/evpn_df_election.h)
  * against the table of the RFCs' answers, and over every segment of up to three
  * members of five addresses, each with every say, and of four with fewer says.
+ * Each member has its Ethernet A-D routes for the EVI or not, in every pattern.
  *
  * by_the_text() is the election once more, written from the text of the RFCs
  * without a look at speed. It stands beside the function for each segment, and
@@ -39,6 +40,10 @@ enum fault {
 	EQUAL_HIGHER,
 	RANGE_FALLBACK,
 	RANGE_LOWEST,
+	BIT_OF_ALL,
+	FALLBACK_LEFT,
+	OWN_ROUTES,
+	NONE_STANDS,
 	FAULTS,
 };
 
@@ -60,6 +65,10 @@ static const char *const planted[FAULTS] = {
 	[EQUAL_HIGHER] = "of equal weights the higher address wins",
 	[RANGE_FALLBACK] = "a range counts during a fallback",
 	[RANGE_LOWEST] = "a range turns the lowest preference round",
+	[BIT_OF_ALL] = "the routes count only when all say AC influenced",
+	[FALLBACK_LEFT] = "one that does not stand has no part in the algorithm",
+	[OWN_ROUTES] = "the one that computes takes its own routes for granted",
+	[NONE_STANDS] = "where nobody stands all of them do",
 };
 
 static enum fault fault;
@@ -143,6 +152,16 @@ static uint8_t text_algorithm(const struct evpn_df_member *members, unsigned int
 	return *reason == EVPN_DF_AGREED ? alg : EVPN_DF_ALG_MODULO;
 }
 
+/* Whether the routes of the members for the EVI count: one of them says that they do. */
+static bool text_ac_df(const struct evpn_df_member *members, unsigned int count)
+{
+	unsigned int say = 0;
+
+	for (unsigned int i = 0; i < count; i++)
+		say += !!(members[i].say.caps & EVPN_DF_CAP_AC_INFLUENCED);
+	return fault == BIT_OF_ALL ? say == count : say;
+}
+
 /* a wins over b. */
 static bool text_wins(const struct evpn_df_member *a, const struct evpn_df_member *b, uint8_t alg,
 		      bool lowest, uint32_t digest)
@@ -168,23 +187,14 @@ static bool text_wins(const struct evpn_df_member *a, const struct evpn_df_membe
 	return text_before(&a->originator, &b->originator);
 }
 
-static void by_the_text(const struct evpn_df_member *asked, unsigned int count, const esi_t *esi,
-			uint32_t v, bool lowest_here, struct evpn_df_answer *answer)
+/* Among count members, all of which stand, by the algorithm in answer. */
+static void text_order(const struct evpn_df_member *members, unsigned int count, const esi_t *esi,
+		       uint32_t v, bool lowest_here, struct evpn_df_answer *answer)
 {
-	struct evpn_df_member members[8];
 	unsigned int order[8], place, at;
 	uint32_t digest;
 	bool lowest, before;
 
-	*answer = (struct evpn_df_answer){ .forwarder = EVPN_DF_NONE, .backup = EVPN_DF_NONE };
-	if (!count)
-		return;
-	memcpy(members, asked, count * sizeof(*members));
-	/* the one that computes takes its own address from elsewhere */
-	if (fault == OTHER_ADDRESS)
-		str2ipaddr("172.16.0.1", &members[0].originator);
-
-	answer->alg = text_algorithm(members, count, &answer->reason, &answer->caps_differ);
 	lowest = answer->alg == EVPN_DF_ALG_LOWEST;
 	if (lowest_here && (answer->alg == EVPN_DF_ALG_HIGHEST || fault == RANGE_LOWEST))
 		lowest = !lowest;
@@ -234,6 +244,46 @@ static void by_the_text(const struct evpn_df_member *asked, unsigned int count, 
 	}
 }
 
+static void by_the_text(const struct evpn_df_member *asked, unsigned int count, const esi_t *esi,
+			uint32_t v, bool lowest_here, struct evpn_df_answer *answer)
+{
+	struct evpn_df_member members[8], left[8];
+	unsigned int places[8], standing = 0;
+
+	*answer = (struct evpn_df_answer){ .forwarder = EVPN_DF_NONE, .backup = EVPN_DF_NONE };
+	if (!count)
+		return;
+	memcpy(members, asked, count * sizeof(*members));
+	/* the one that computes takes its own address from elsewhere */
+	if (fault == OTHER_ADDRESS)
+		str2ipaddr("172.16.0.1", &members[0].originator);
+	/* and does not look for its own routes */
+	if (fault == OWN_ROUTES)
+		members[0].routes = true;
+
+	answer->ac_df = text_ac_df(members, count);
+	for (unsigned int i = 0; i < count; i++)
+		if (!answer->ac_df || members[i].routes) {
+			places[standing] = i;
+			left[standing++] = members[i];
+		}
+	if (!standing && fault == NONE_STANDS)
+		for (; standing < count; standing++) {
+			places[standing] = standing;
+			left[standing] = members[standing];
+		}
+	if (fault == FALLBACK_LEFT && standing)
+		answer->alg = text_algorithm(left, standing, &answer->reason, &answer->caps_differ);
+	else
+		answer->alg = text_algorithm(members, count, &answer->reason, &answer->caps_differ);
+	if (!standing)
+		return;
+	text_order(left, standing, esi, v, lowest_here, answer);
+	answer->forwarder = places[answer->forwarder];
+	if (answer->backup != EVPN_DF_NONE)
+		answer->backup = places[answer->backup];
+}
+
 /* The rules, over one segment. */
 
 static esi_t segment;
@@ -251,6 +301,7 @@ static bool same_answer(const struct evpn_df_member *a, const struct evpn_df_ans
 			const struct evpn_df_member *b, const struct evpn_df_answer *to_b)
 {
 	return to_a->alg == to_b->alg && to_a->reason == to_b->reason &&
+	       to_a->ac_df == to_b->ac_df &&
 	       same_address(a, to_a->forwarder, b, to_b->forwarder) &&
 	       same_address(a, to_a->backup, b, to_b->backup);
 }
@@ -298,6 +349,57 @@ static bool algorithm_right(const struct evpn_df_member *members, unsigned int c
 	return answer->alg == members[0].say.alg && answer->reason == EVPN_DF_AGREED;
 }
 
+/* Who stands, in the order of members. Returns how many. */
+static unsigned int standing(const struct evpn_df_member *members, unsigned int count,
+			     unsigned int *who)
+{
+	unsigned int n = 0;
+	bool counts = false;
+
+	for (unsigned int i = 0; i < count; i++)
+		counts |= !!(members[i].say.caps & EVPN_DF_CAP_AC_INFLUENCED);
+	for (unsigned int i = 0; i < count; i++)
+		if (members[i].routes || !counts)
+			who[n++] = i;
+	return n;
+}
+
+static bool among(const unsigned int *who, unsigned int n, unsigned int one)
+{
+	for (unsigned int i = 0; i < n; i++)
+		if (who[i] == one)
+			return true;
+	return false;
+}
+
+/*
+ * The routes of one come or go. The algorithm does not follow them. Without the
+ * bit nothing does. With it one that comes to stand is the forwarder or changes
+ * nothing, but for modulo.
+ */
+static bool routes_right(elect_fn elect, const struct evpn_df_member *members, unsigned int count,
+			 uint32_t v, bool range, const struct evpn_df_answer *answer)
+{
+	struct evpn_df_answer other;
+	struct evpn_df_member list[4];
+
+	memcpy(list, members, count * sizeof(*list));
+	for (unsigned int i = 0; i < count; i++) {
+		list[i].routes = !members[i].routes;
+		elect(list, count, &segment, v, range, &other);
+		list[i].routes = members[i].routes;
+		if (other.alg != answer->alg || other.reason != answer->reason ||
+		    other.caps_differ != answer->caps_differ || other.ac_df != answer->ac_df)
+			return false;
+		if (!answer->ac_df && !same_answer(members, answer, list, &other))
+			return false;
+		if (answer->alg && !members[i].routes && other.forwarder != i &&
+		    other.forwarder != answer->forwarder)
+			return false;
+	}
+	return true;
+}
+
 /*
  * One leaves. If it was the forwarder, the backup is the new one. If it was
  * not, the forwarder stays, but for modulo. An election with another algorithm
@@ -317,7 +419,7 @@ static bool leaving_right(elect_fn elect, const struct evpn_df_member *members, 
 		memcpy(list + gone, members + gone + 1, (count - gone - 1) * sizeof(*list));
 		elect(list, count - 1, &segment, v, range, &without);
 		expected = gone == answer->forwarder ? answer->backup : answer->forwarder;
-		if (count > 1 && without.alg != answer->alg)
+		if (count > 1 && (without.alg != answer->alg || without.ac_df != answer->ac_df))
 			continue;
 		if (!same_address(members, expected, list, without.forwarder))
 			return false;
@@ -342,6 +444,9 @@ static bool bits_right(elect_fn elect, const struct evpn_df_member *members, uns
 			continue;
 		list[0].say.caps = members[0].say.caps ^ bits[i];
 		elect(list, count, &segment, v, range, &other);
+		/* the first to say it, or the last */
+		if (other.ac_df != answer->ac_df)
+			continue;
 		if (!same_answer(members, answer, list, &other))
 			return false;
 	}
@@ -350,18 +455,21 @@ static bool bits_right(elect_fn elect, const struct evpn_df_member *members, uns
 
 /* members are in the order of their addresses, as numbers and IPv4 first. */
 static bool winner_right(const struct evpn_df_member *members, unsigned int count, uint32_t v,
-			 bool range, const struct evpn_df_answer *answer)
+			 bool range, const unsigned int *who, unsigned int n,
+			 const struct evpn_df_answer *answer)
 {
 	const struct evpn_df_say *wins = &members[answer->forwarder].say;
 	const bool lowest = answer->alg == 3 || range;
 	bool stays, other_stays;
 
 	if (!answer->alg)
-		return answer->forwarder == v % count;
+		return answer->forwarder == who[v % n];
 	if (answer->alg == 1)
 		return true;
 	stays = wins->caps & EVPN_DF_CAP_DONT_PREEMPT;
 	for (unsigned int i = 0; i < count; i++) {
+		if (!among(who, n, i))
+			continue;
 		if (members[i].say.pref != wins->pref) {
 			if ((members[i].say.pref < wins->pref) == lowest)
 				return false;
@@ -379,12 +487,13 @@ static bool segment_right(elect_fn elect, const struct evpn_df_member *members, 
 			  uint32_t v, bool range)
 {
 	struct evpn_df_answer answer, text;
+	unsigned int who[4], n = standing(members, count, who);
 
 	elect(members, count, &segment, v, range, &answer);
-	if (answer.forwarder >= count)
+	if (n ? !among(who, n, answer.forwarder) : answer.forwarder != EVPN_DF_NONE)
 		return false;
-	if (count == 1 ? answer.backup != EVPN_DF_NONE
-		       : answer.backup >= count || answer.backup == answer.forwarder)
+	if (n < 2 ? answer.backup != EVPN_DF_NONE
+		  : !among(who, n, answer.backup) || answer.backup == answer.forwarder)
 		return false;
 	if (elect == evpn_df_elect) {
 		by_the_text(members, count, &segment, v, range, &text);
@@ -393,10 +502,11 @@ static bool segment_right(elect_fn elect, const struct evpn_df_member *members, 
 			return false;
 	}
 	return algorithm_right(members, count, &answer) &&
-	       winner_right(members, count, v, range, &answer) &&
+	       (!n || winner_right(members, count, v, range, who, n, &answer)) &&
 	       all_agree(elect, members, count, v, range, &answer) &&
 	       leaving_right(elect, members, count, v, range, &answer) &&
-	       bits_right(elect, members, count, v, range, &answer);
+	       bits_right(elect, members, count, v, range, &answer) &&
+	       routes_right(elect, members, count, v, range, &answer);
 }
 
 /* Every segment. */
@@ -458,21 +568,46 @@ static bool numbers_right(elect_fn elect, const struct evpn_df_member *members, 
 	return true;
 }
 
+enum routes {
+	ALL_ROUTES,
+	EVERY_PATTERN,
+	/* one pattern for each segment */
+	IN_TURN,
+};
+
+static bool routes_every(elect_fn elect, struct evpn_df_member *members, unsigned int count,
+			 enum routes routes, unsigned long *segments)
+{
+	const unsigned int patterns = 1U << count;
+	unsigned int pattern = routes == IN_TURN ? *segments % patterns : 0;
+	const unsigned int end = routes == EVERY_PATTERN ? patterns : pattern + 1;
+
+	for (; pattern < end; pattern++) {
+		for (unsigned int i = 0; i < count; i++)
+			members[i].routes = routes == ALL_ROUTES || pattern & 1U << i;
+		if (!numbers_right(elect, members, count, segments))
+			return false;
+	}
+	return true;
+}
+
 static bool every_say(elect_fn elect, struct evpn_df_member *members, unsigned int count,
-		      unsigned int at, const struct says *says, unsigned long *segments)
+		      unsigned int at, const struct says *says, enum routes routes,
+		      unsigned long *segments)
 {
 	if (at == count)
-		return numbers_right(elect, members, count, segments);
+		return routes_every(elect, members, count, routes, segments);
 	for (unsigned int i = 0; i < says->count; i++) {
 		members[at].say = says->say[i];
-		if (!every_say(elect, members, count, at + 1, says, segments))
+		if (!every_say(elect, members, count, at + 1, says, routes, segments))
 			return false;
 	}
 	return true;
 }
 
 /* Every choice of count addresses, each with every say. */
-static bool every_segment(elect_fn elect, unsigned int count, const struct says *says)
+static bool every_segment(elect_fn elect, unsigned int count, const struct says *says,
+			  enum routes routes)
 {
 	struct evpn_df_member members[4];
 	unsigned long segments = 0;
@@ -485,13 +620,13 @@ static bool every_segment(elect_fn elect, unsigned int count, const struct says 
 				members[chosen - 1].originator = addresses[i];
 		if (chosen != count)
 			continue;
-		if (every_say(elect, members, count, 0, says, &segments))
+		if (every_say(elect, members, count, 0, says, routes, &segments))
 			continue;
 		if (elect == evpn_df_elect)
 			for (unsigned int i = 0; i < count; i++)
-				printf("%pIA alg %u caps %04x pref %u\n", &members[i].originator,
-				       members[i].say.alg, members[i].say.caps,
-				       members[i].say.pref);
+				printf("%pIA alg %u caps %04x pref %u%s\n", &members[i].originator,
+				       members[i].say.alg, members[i].say.caps, members[i].say.pref,
+				       members[i].routes ? "" : " without its routes");
 		return false;
 	}
 	return true;
@@ -557,7 +692,7 @@ static bool named(const struct evpn_df_member *members, unsigned int at, const c
 	return str2ipaddr(text, &address) == 0 && ipaddr_is_same(&address, &members[at].originator);
 }
 
-/* section esi v in_range members -> algorithm forwarder backup */
+/* section esi v in_range members -> algorithm forwarder backup. A ! at a member: without its routes */
 static bool elect_row(char **word, int words, elect_fn elect)
 {
 	struct evpn_df_member members[8] = {};
@@ -570,6 +705,8 @@ static bool elect_row(char **word, int words, elect_fn elect)
 	given(word[1], str_to_esi(word[1], &esi));
 	for (char *text = strtok_r(word[4], ",", &more); text; text = strtok_r(NULL, ",", &more)) {
 		given(text, count < array_size(members));
+		members[count].routes = *text != '!';
+		text += *text == '!';
 		member_read(text, &members[count++]);
 	}
 	elect(members, count, &esi, number(word[2], 10), !strcmp(word[3], "yes"), &answer);
@@ -657,6 +794,56 @@ static bool table_right(FILE *table, const char *name,
 	return right;
 }
 
+/*
+ * Nodes that do not agree whether the routes count have two lists, of all members
+ * and of those that stand. Two forwarders that both have the EVI are possible with
+ * modulo and three members only. Returns the segments in which there are two.
+ */
+static unsigned int two_lists(unsigned int count, uint8_t alg)
+{
+	const unsigned int patterns = 1U << count;
+	struct evpn_df_member all[4], left[4];
+	struct evpn_df_answer by_all, by_left;
+	unsigned int two = 0;
+
+	for (unsigned int bits = 0; bits < patterns * patterns * patterns; bits++) {
+		const unsigned int stand = bits % patterns, high = bits / patterns % patterns,
+				   stays = bits / patterns / patterns;
+
+		if (alg < 2 && (high || stays))
+			break;
+		for (unsigned int i = 0; i < count; i++) {
+			all[i] = (struct evpn_df_member){
+				.originator = addresses[i],
+				.say = { .alg = alg, .pref = high >> i & 1 ? 200 : 100 },
+				.routes = stand >> i & 1,
+			};
+			if (alg < 2)
+				all[i].say.pref = 0;
+			if (stays >> i & 1)
+				all[i].say.caps = EVPN_DF_CAP_DONT_PREEMPT;
+			left[i] = all[i];
+			left[i].say.caps |= EVPN_DF_CAP_AC_INFLUENCED;
+		}
+		for (size_t n = 0; n < array_size(numbers); n++) {
+			evpn_df_elect(all, count, &segment, numbers[n], false, &by_all);
+			evpn_df_elect(left, count, &segment, numbers[n], false, &by_left);
+			two += by_left.forwarder != EVPN_DF_NONE && all[by_all.forwarder].routes &&
+			       by_all.forwarder != by_left.forwarder;
+		}
+	}
+	return two;
+}
+
+static bool two_lists_right(void)
+{
+	for (unsigned int count = 2; count <= 4; count++)
+		for (uint8_t alg = 0; alg <= EVPN_DF_ALG_LOWEST; alg++)
+			if (!!two_lists(count, alg) != (!alg && count > 2))
+				return false;
+	return true;
+}
+
 /* No member, and one: nothing is divided by 0. */
 static bool few_members(void)
 {
@@ -696,17 +883,25 @@ int main(int argc, char **argv)
 	check("table hear", table_right(table, "hear", hear_row, NULL));
 	check("table say", table_right(table, "say", say_row, NULL));
 	check("no member, one member", few_members());
-	check("one to three members, every say", every_segment(evpn_df_elect, 1, &every) &&
-							 every_segment(evpn_df_elect, 2, &every) &&
-							 every_segment(evpn_df_elect, 3, &every));
-	check("four members", every_segment(evpn_df_elect, 4, &some));
+	check("one to three members, every say",
+	      every_segment(evpn_df_elect, 1, &every, ALL_ROUTES) &&
+		      every_segment(evpn_df_elect, 2, &every, ALL_ROUTES) &&
+		      every_segment(evpn_df_elect, 3, &every, ALL_ROUTES));
+	check("one to three members, with and without their routes",
+	      every_segment(evpn_df_elect, 1, &every, EVERY_PATTERN) &&
+		      every_segment(evpn_df_elect, 2, &every, EVERY_PATTERN) &&
+		      every_segment(evpn_df_elect, 3, &some, EVERY_PATTERN));
+	check("four members", every_segment(evpn_df_elect, 4, &some, IN_TURN));
+	check("two lists give two forwarders with modulo and three members only",
+	      two_lists_right());
 
 	/* the text itself is right, and wrong with each fault */
-	given("the text", every_segment(by_the_text, 2, &every) &&
+	given("the text", every_segment(by_the_text, 2, &every, EVERY_PATTERN) &&
+				  every_segment(by_the_text, 3, &some, EVERY_PATTERN) &&
 				  table_right(table, "elect", elect_row, by_the_text));
 	for (fault = NO_FAULT + 1; fault < FAULTS; fault++) {
-		found = !every_segment(by_the_text, 2, &every) ||
-			!every_segment(by_the_text, 3, &every);
+		found = !every_segment(by_the_text, 2, &every, EVERY_PATTERN) ||
+			!every_segment(by_the_text, 3, &every, ALL_ROUTES);
 		if (!found && !table_right(table, "elect", elect_row, by_the_text)) {
 			printf("(by the table alone) ");
 			found = true;

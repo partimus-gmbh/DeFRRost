@@ -23,7 +23,9 @@ for line in (
     "table say",
     "no member, one member",
     "one to three members, every say",
+    "one to three members, with and without their routes",
     "four members",
+    "two lists give two forwarders with modulo and three members only",
     "planted: ordinals by arrival",
     "planted: the backup of modulo by V + 1",
     "planted: the backup may be the forwarder",
@@ -41,5 +43,9 @@ for line in (
     "planted: of equal weights the higher address wins",
     "planted: a range counts during a fallback",
     "planted: a range turns the lowest preference round",
+    "planted: the routes count only when all say AC influenced",
+    "planted: one that does not stand has no part in the algorithm",
+    "planted: the one that computes takes its own routes for granted",
+    "planted: where nobody stands all of them do",
 ):
     TestEvpnDfElection.okfail(line)

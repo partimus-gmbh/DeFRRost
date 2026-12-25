@@ -59,6 +59,8 @@ extern void evpn_df_say_encode(const struct evpn_df_say *say, uint8_t *octets);
 struct evpn_df_member {
 	struct ipaddr originator;
 	struct evpn_df_say say;
+	/* both its Ethernet A-D routes for the EVI are there, per ES and per EVI */
+	bool routes;
 };
 
 /* Why the algorithm in use is the one it is. */
@@ -80,13 +82,18 @@ struct evpn_df_answer {
 	enum evpn_df_reason reason;
 	/* the bits that some of the members say and others do not, whatever the algorithm is */
 	uint16_t caps_differ;
-	/* indexes of members */
+	/* AC-DF is in use: a member without its routes does not stand for the EVI */
+	bool ac_df;
+	/* indexes of members, EVPN_DF_NONE both where nobody stands */
 	unsigned int forwarder;
 	/* who forwards when the forwarder leaves */
 	unsigned int backup;
 };
 
 /*
+ * AC-DF (RFC 8584 section 4) is in use where one say has the bit. The algorithm
+ * in use comes from what all members say, also those that do not stand.
+ *
  * v: the number of the EVI in the election. lowest_here: this node's settings
  * let the lowest preference win for v (RFC 9785 section 4.2), which counts only
  * while all say the highest.
