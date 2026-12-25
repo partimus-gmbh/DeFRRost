@@ -161,6 +161,13 @@ struct frr_daemon_info {
 	const struct frr_yang_module_info *const *yang_modules;
 	size_t n_yang_modules;
 
+	/*
+	 * FRR_POLICY_BACKEND: more config paths the process's client of mgmtd
+	 * subscribes besides the policy roots (lib/mgmt_be_policy.h).
+	 */
+	const char *const *mgmt_config_xpaths;
+	size_t n_mgmt_config_xpaths;
+
 	bool log_always;
 
 	/* Optional upper limit on the number of fds used in select/poll */

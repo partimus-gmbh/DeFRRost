@@ -198,7 +198,7 @@ bool zebra_evpn_mac_frozen(const struct zebra_mac *mac)
 int zebra_evpn_rem_mac_install(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 			       bool was_static)
 {
-	const struct zebra_if *zif, *br_zif;
+	const struct zebra_if *zif;
 	const struct zebra_vxlan_vni *vni;
 	bool sticky;
 	enum zebra_dplane_result res;
@@ -242,12 +242,7 @@ int zebra_evpn_rem_mac_install(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 		vtep_ip = mac->fwd_info.r_vtep_ip;
 	}
 
-	br_zif = (const struct zebra_if *)(br_ifp->info);
-
-	if (IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
-		vid = vni->access_vlan;
-	else
-		vid = 0;
+	vid = zebra_vxlan_if_fdb_vid(zif, vni);
 
 	/* without a VLAN the entry would apply to every VLAN of the port */
 	if (zebra_evpn_vlan_unmapped(zevpn)) {
@@ -283,7 +278,7 @@ int zebra_evpn_rem_mac_install(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 int zebra_evpn_rem_mac_uninstall(struct zebra_evpn *zevpn,
 				 struct zebra_mac *mac, bool force)
 {
-	const struct zebra_if *zif, *br_zif;
+	const struct zebra_if *zif;
 	struct zebra_vxlan_vni *vni;
 	struct ipaddr vtep_ip;
 	const struct interface *ifp, *br_ifp;
@@ -323,12 +318,7 @@ int zebra_evpn_rem_mac_uninstall(struct zebra_evpn *zevpn,
 	if (!vni)
 		return -1;
 
-	br_zif = (const struct zebra_if *)br_ifp->info;
-
-	if (IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
-		vid = vni->access_vlan;
-	else
-		vid = 0;
+	vid = zebra_vxlan_if_fdb_vid(zif, vni);
 
 	/* without a VLAN the entry would apply to every VLAN of the port */
 	if (zebra_evpn_vlan_unmapped(zevpn)) {

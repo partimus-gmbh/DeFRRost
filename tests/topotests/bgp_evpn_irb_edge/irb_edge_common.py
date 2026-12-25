@@ -31,11 +31,16 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 import time
 from functools import partial
 
+from scapy.all import rdpcap
+from scapy.layers.l2 import Ether
+
 from lib import topotest
 from lib.evpn import evpn_verify_vni_remote_vteps
+from lib.scapy_capture import start_capture, stop_capture
 from lib.topogen import Topogen
 
 # pylint: disable=W0611
@@ -286,15 +291,16 @@ def add_bridge(leaf):
     leaf.cmd_raises("ip link set bridge up")
 
 
-def base_dataplane(leaf, vnis=(100, 200)):
-    "VRF t10, the VLAN-aware bridge and the VXLAN device carrying the VNIs."
-    name = leaf.name
+def base_dataplane(leaf, vnis=(100, 200), local=None):
+    """VRF t10, the VLAN-aware bridge and the VXLAN device carrying the
+    VNIs, with local (the leaf's loopback unless given) as local address."""
+    local = local or LEAF_LO[leaf.name]
     leaf.cmd_raises("ip link add t10 type vrf table 10")
     leaf.cmd_raises("ip link set t10 up")
     add_bridge(leaf)
     leaf.cmd_raises(
         "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning external"
-        % LEAF_LO[name]
+        % local
     )
     leaf.cmd_raises("ip link set vxlan0 master bridge addrgenmode none")
     leaf.cmd_raises("bridge link set dev vxlan0 vlan_tunnel on")
@@ -336,9 +342,10 @@ def add_svi(leaf, vni, mac, vrf="t10", up=True, addrgen=True):
     return dev
 
 
-def add_macvlan(leaf, name, link, mac, up=True):
+def add_macvlan(leaf, name, link, mac, up=True, mode="private"):
+    "A macvlan name on link with mac in VRF t10, in mode (private, bridge, ...)."
     leaf.cmd_raises(
-        "ip link add link %s name %s type macvlan mode private" % (link, name)
+        "ip link add link %s name %s type macvlan mode %s" % (link, name, mode)
     )
     leaf.cmd_raises("ip link set %s address %s addrgenmode none" % (name, mac))
     leaf.cmd_raises("ip link set %s master t10" % name)
@@ -363,6 +370,92 @@ def local_fdb(leaf, mac, vid):
     """Make mac a local FDB hit of the bridge on vid: frames to a gateway or
     SVI MAC other than the bridge's own would flood fabric-wide."""
     leaf.cmd_raises("bridge fdb replace %s dev bridge vlan %d self local" % (mac, vid))
+
+
+#
+# the local delivery of a set's MAC: the bridge's own entry while the node
+# serves, zebra's drop filter on the SVI's clsact ingress while it does not
+#
+
+# zebra's preference on the SVI's clsact ingress
+DELIVERY_PREF = 16
+
+
+def delivery_handle(mac):
+    "zebra's handle of the drop filter of a VRRP MAC: 0x5e0001VV, 0x5e0002VV."
+    octets = [int(x, 16) for x in mac.split(":")]
+    return 0x5E000000 | (octets[4] << 8) | octets[5]
+
+
+def ingress_filters(node, dev):
+    """The filters of dev's clsact ingress: a sorted list of (preference,
+    protocol, handle, dst_mac, gact drop actions)."""
+    raw = node.cmd_raises("tc -j filter show dev %s ingress" % dev).strip()
+    found = []
+    for f in json.loads(raw or "[]"):
+        opts = f.get("options")
+        if not opts or "handle" not in opts:
+            continue
+        handle = opts["handle"]
+        if isinstance(handle, str):
+            handle = int(handle, 0)
+        drops = [
+            a
+            for a in opts.get("actions", [])
+            if a.get("kind") == "gact"
+            and a.get("control_action", {}).get("type") == "drop"
+        ]
+        found.append(
+            (
+                f.get("pref"),
+                f.get("protocol"),
+                handle,
+                opts.get("keys", {}).get("dst_mac"),
+                len(drops),
+            )
+        )
+    return sorted(found)
+
+
+def zebra_filter(mac):
+    "The ingress_filters() entry of zebra's drop filter for mac."
+    return (DELIVERY_PREF, "all", delivery_handle(mac), mac, 1)
+
+
+def bridge_local(node, mac, vid):
+    "The bridge's own entries of mac on vid."
+    out = json.loads(node.cmd_raises("bridge -j fdb show br bridge") or "[]")
+    return [
+        e
+        for e in out
+        if e.get("mac") == mac and e.get("vlan") == vid and e.get("ifname") == "bridge"
+    ]
+
+
+def check_delivery(node, mac, serving, vni, dev=None):
+    """The local delivery of mac on node: serving, the bridge's own entry
+    and no filter of zebra's for it; not serving, zebra's drop filter on
+    the SVI's clsact ingress, exactly once, and no entry of the bridge."""
+    filters = [f for f in ingress_filters(node, dev or "vlan%d" % vni) if f[3] == mac]
+    local = bridge_local(node, mac, vni)
+    if serving:
+        if not local or filters:
+            return "%s %s: serving, but local entry %s, filters %s" % (
+                node.name,
+                mac,
+                local,
+                filters,
+            )
+        return None
+    if filters != [zebra_filter(mac)] or local:
+        return "%s %s: not serving, but filters %s (expected %s), local entry %s" % (
+            node.name,
+            mac,
+            filters,
+            [zebra_filter(mac)],
+            local,
+        )
+    return None
 
 
 def access_port(leaf, port, vid):
@@ -733,6 +826,294 @@ def ping(host, target, vrf=None):
         cmd = "ip vrf exec %s %s" % (vrf, cmd)
     out = host.run(cmd)
     return None if " 0% packet loss" in out else out
+
+
+ECHO_CAPTURES = [0]
+
+
+def echo_routers(tgen, src, target, dst, count=5):
+    """{source MAC: count} of the echo requests host dst receives on its
+    port while host src sends count of them to target, dst's address. A
+    routed request carries the MAC of the SVI that routed it as source, so
+    this names the nodes that routed. src must reach target already (a
+    reply came back), so that no request waits for a neighbor entry."""
+    ECHO_CAPTURES[0] += 1
+    node = tgen.gears[dst]
+    path = os.path.join(tgen.logdir, "echo-%s-%d.pcap" % (dst, ECHO_CAPTURES[0]))
+    proc = start_capture(
+        node, "%s-eth0" % dst, path, "icmp[icmptype] == icmp-echo and dst %s" % target
+    )
+    try:
+        tgen.gears[src].run("ping -c %d -i 0.2 -W 1 %s" % (count, target))
+    finally:
+        stop_capture(node, proc, path)
+    out = {}
+    for pkt in rdpcap(path):
+        out[pkt[Ether].src] = out.get(pkt[Ether].src, 0) + 1
+    return out
+
+
+#
+# traffic and netlink events through a transition
+#
+
+# Echo requests every interval seconds to target until stdin closes, then
+# {"interval", "sent": [[seq, time], ...], "replies": [seq, ...]} as JSON.
+PINGER = r"""
+import json, os, select, socket, struct, sys, time
+
+target, interval = sys.argv[1], float(sys.argv[2])
+s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+ident = os.getpid() & 0xFFFF
+
+
+def csum(b):
+    t = sum(struct.unpack("!%dH" % (len(b) // 2), b))
+    t = (t >> 16) + (t & 0xFFFF)
+    return ~(t + (t >> 16)) & 0xFFFF
+
+
+sent, replies, seq, nxt = [], set(), 0, time.monotonic()
+print("ready", flush=True)
+while True:
+    now = time.monotonic()
+    if now >= nxt:
+        seq += 1
+        body = b"frr-pinger-body!"
+        hdr = struct.pack("!BBHHH", 8, 0, 0, ident, seq)
+        pkt = struct.pack("!BBHHH", 8, 0, csum(hdr + body), ident, seq) + body
+        try:
+            s.sendto(pkt, (target, 0))
+        except OSError:
+            pass
+        sent.append((seq, now))
+        nxt += interval
+        continue
+    r, _, _ = select.select([s, sys.stdin], [], [], nxt - now)
+    if sys.stdin in r and not sys.stdin.readline():
+        break
+    if s in r:
+        data = s.recv(2048)
+        ihl = (data[0] & 0xF) * 4
+        typ, _, _, rid, rseq = struct.unpack("!BBHHH", data[ihl : ihl + 8])
+        if typ == 0 and rid == ident:
+            replies.add(rseq)
+print(json.dumps({"interval": interval, "sent": sent, "replies": sorted(replies)}))
+"""
+
+
+class Pinger:
+    """Echo requests from host to target every interval seconds, from now
+    until stop(). Sequence numbers start at 1."""
+
+    def __init__(self, host, target, interval=0.05):
+        self.name = "%s->%s" % (host.name, target)
+        self.proc = host.popen(
+            ["python3", "-I", "-S", "-c", PINGER, target, str(interval)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        line = self.proc.stdout.readline().strip()
+        assert line == "ready", "pinger %s: %s %s" % (
+            self.name,
+            line,
+            self.proc.stderr.read(),
+        )
+
+    def stop(self):
+        """{"interval", "sent": [(seq, time)], "replies": [seq]}; the
+        unanswered requests at the end that were sent in the last second
+        are left out, their replies may be on the way."""
+        out, err = self.proc.communicate(timeout=30)
+        assert self.proc.returncode == 0, "pinger %s: %s" % (self.name, err)
+        res = json.loads(out)
+        got = set(res["replies"])
+        sent = res["sent"]
+        end = sent[-1][1] - 1.0 if sent else 0
+        while sent and sent[-1][0] not in got and sent[-1][1] > end:
+            sent.pop()
+        return res
+
+
+def loss_window(res):
+    """(seconds, requests) of the longest run of requests without a reply
+    in a Pinger result, and the total number of requests and replies."""
+    got = set(res["replies"])
+    longest = run = 0
+    for seq, _ in res["sent"]:
+        run = 0 if seq in got else run + 1
+        longest = max(longest, run)
+    replied = sum(1 for seq, _ in res["sent"] if seq in got)
+    return {
+        "window": round(longest * res["interval"], 3),
+        "lost": longest,
+        "sent": len(res["sent"]),
+        "replied": replied,
+    }
+
+
+class EchoCapture:
+    """The echo requests to target that host dst receives on its port, from
+    now until stop(): a request routed by a node carries the MAC of that
+    node's SVI as source."""
+
+    def __init__(self, tgen, dst, target):
+        ECHO_CAPTURES[0] += 1
+        self.node = tgen.gears[dst]
+        self.path = os.path.join(
+            tgen.logdir, "echo-%s-%d.pcap" % (dst, ECHO_CAPTURES[0])
+        )
+        self.proc = start_capture(
+            self.node,
+            "%s-eth0" % dst,
+            self.path,
+            "icmp[icmptype] == icmp-echo and dst %s" % target,
+        )
+
+    def stop(self):
+        """[(source MAC, source address, ICMP id, ICMP sequence, time)] in
+        the order received."""
+        stop_capture(self.node, self.proc, self.path)
+        out = []
+        for pkt in rdpcap(self.path):
+            ip = pkt.payload
+            icmp = ip.payload
+            out.append((pkt[Ether].src, ip.src, icmp.id, icmp.seq, float(pkt.time)))
+        return out
+
+
+def echo_duplicates(requests):
+    "The (source address, id, sequence) that arrived more than once, with their MACs."
+    seen = {}
+    for mac, src, ident, seq, _ in requests:
+        seen.setdefault((src, ident, seq), []).append(mac)
+    return {k: v for k, v in seen.items() if len(v) > 1}
+
+
+def echo_by_mac(requests):
+    "{source MAC: count} of captured echo requests."
+    out = {}
+    for mac, _, _, _, _ in requests:
+        out[mac] = out.get(mac, 0) + 1
+    return out
+
+
+# The node's link (protodown), bridge FDB and tc filter notifications until
+# stdin closes, then a JSON list of [time, kind, ...]:
+# [t, "link", ifindex, proto_down], [t, "fdb", "new"|"del", ifindex, mac,
+# vlan, ndm_flags], [t, "filter", "new"|"del", ifindex, handle, preference],
+# [t, "addr", "new"|"del", ifindex, address, prefix length].
+NETLINK_WATCH = r"""
+import json, select, socket, struct, sys, time
+
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
+s.bind((0, 0x1 | 0x4 | 0x8 | 0x10 | 0x100))
+
+
+def attrs(b):
+    out = {}
+    while len(b) >= 4:
+        ln, typ = struct.unpack("HH", b[:4])
+        if ln < 4:
+            break
+        out[typ & 0x3FFF] = b[4:ln]
+        b = b[(ln + 3) & ~3 :]
+    return out
+
+
+events, protodown = [], {}
+print("ready", flush=True)
+while True:
+    r, _, _ = select.select([s, sys.stdin], [], [])
+    if sys.stdin in r and not sys.stdin.readline():
+        break
+    if s not in r:
+        continue
+    try:
+        data = s.recv(1 << 20)
+    except OSError as e:
+        events.append([time.monotonic(), "overrun", str(e)])
+        continue
+    t = time.monotonic()
+    while len(data) >= 16:
+        ln, typ = struct.unpack("IH", data[:6])
+        msg = data[16:ln]
+        if typ == 16 and len(msg) >= 16:
+            idx = struct.unpack("i", msg[4:8])[0]
+            a = attrs(msg[16:])
+            if 39 in a and protodown.get(idx) != a[39][0]:
+                protodown[idx] = a[39][0]
+                events.append([t, "link", idx, a[39][0]])
+        elif typ in (28, 29) and len(msg) >= 12 and msg[0] == 7:
+            idx = struct.unpack("i", msg[4:8])[0]
+            a = attrs(msg[12:])
+            if 2 in a:
+                mac = ":".join("%02x" % c for c in a[2])
+                vlan = struct.unpack("H", a[5][:2])[0] if 5 in a else 0
+                kind = "new" if typ == 28 else "del"
+                events.append([t, "fdb", kind, idx, mac, vlan, msg[10]])
+        elif typ in (20, 21) and len(msg) >= 8:
+            fam, plen = msg[0], msg[1]
+            idx = struct.unpack("i", msg[4:8])[0]
+            a = attrs(msg[8:])
+            raw = a.get(2, a.get(1))
+            if raw is not None:
+                ip = socket.inet_ntop(fam, raw)
+                kind = "new" if typ == 20 else "del"
+                events.append([t, "addr", kind, idx, ip, plen])
+        elif typ in (44, 45) and len(msg) >= 20:
+            idx, handle, _, info = struct.unpack("iIII", msg[4:20])
+            kind = "new" if typ == 44 else "del"
+            events.append([t, "filter", kind, idx, handle, info >> 16])
+        data = data[(ln + 3) & ~3 :]
+print(json.dumps(events))
+"""
+
+
+class NetlinkWatch:
+    """The protodown changes, bridge FDB entries, tc filters and addresses
+    the kernel of node reports, from now until stop()."""
+
+    def __init__(self, node):
+        self.node = node
+        self.ifindex = {
+            l["ifname"]: l["ifindex"]
+            for l in json.loads(node.cmd_raises("ip -j link show"))
+        }
+        self.proc = node.popen(
+            ["python3", "-I", "-S", "-c", NETLINK_WATCH],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        line = self.proc.stdout.readline().strip()
+        assert line == "ready", "netlink watch on %s: %s %s" % (
+            node.name,
+            line,
+            self.proc.stderr.read(),
+        )
+
+    def stop(self):
+        out, err = self.proc.communicate(timeout=30)
+        assert self.proc.returncode == 0, "netlink watch on %s: %s" % (
+            self.node.name,
+            err,
+        )
+        self.events = json.loads(out)
+        return self.events
+
+    def first(self, *match, after=None):
+        """The time of the first event whose leading fields are match (names
+        of devices given as such), after the time after; None if none."""
+        want = [self.ifindex.get(m, m) if isinstance(m, str) else m for m in match]
+        for ev in self.events:
+            if ev[1 : 1 + len(want)] == want and (after is None or ev[0] >= after):
+                return ev[0]
+        return None
 
 
 def host_speaks(host, leaf, vni, ip, mac, target):

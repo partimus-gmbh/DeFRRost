@@ -12,6 +12,7 @@
 #include <linux/rtnetlink.h>
 #include <linux/pkt_cls.h>
 #include <linux/pkt_sched.h>
+#include <linux/tc_act/tc_gact.h>
 #include <netinet/if_ether.h>
 #include <sys/socket.h>
 
@@ -147,7 +148,26 @@ static int tc_flower_get_inet_mask(const struct prefix *prefix,
 }
 
 /*
- * Traffic control queue discipline encoding (only "htb" supported)
+ * The kernel's parent handle of a filter's place on its device, 0 for a
+ * place zebra does not install filters at.
+ */
+static uint32_t tc_filter_parent_handle(enum tc_filter_parent parent)
+{
+	switch (parent) {
+	case TC_FILTER_PARENT_ZEBRA_HTB:
+		return TC_H_MAKE(TC_QDISC_MAJOR_ZEBRA, 0);
+	case TC_FILTER_PARENT_CLSACT_INGRESS:
+		return TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_INGRESS);
+	case TC_FILTER_PARENT_OTHER:
+		break;
+	}
+
+	return 0;
+}
+
+/*
+ * Traffic control queue discipline encoding: zebra's root qdisc (htb,
+ * noqueue) is created or replaced, a clsact only created where none is.
  */
 static ssize_t netlink_qdisc_msg_encode(int cmd, struct zebra_dplane_ctx *ctx,
 					void *data, size_t datalen)
@@ -173,8 +193,6 @@ static ssize_t netlink_qdisc_msg_encode(int cmd, struct zebra_dplane_ctx *ctx,
 	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(struct tcmsg));
 	req->n.nlmsg_flags = NLM_F_CREATE | NLM_F_REQUEST;
 
-	req->n.nlmsg_flags |= NLM_F_REPLACE;
-
 	req->n.nlmsg_type = cmd;
 
 	req->n.nlmsg_pid = nl->snl.nl_pid;
@@ -184,6 +202,32 @@ static ssize_t netlink_qdisc_msg_encode(int cmd, struct zebra_dplane_ctx *ctx,
 	req->t.tcm_info = 0;
 	req->t.tcm_handle = 0;
 	req->t.tcm_parent = TC_H_ROOT;
+
+	/* an operator's, decoded only: zebra never creates one */
+	if (dplane_ctx_tc_qdisc_get_kind(ctx) == TC_QDISC_INGRESS)
+		return 0;
+
+	if (dplane_ctx_tc_qdisc_get_kind(ctx) == TC_QDISC_CLSACT) {
+		/*
+		 * Shared with the operator's: an existing clsact answers
+		 * EEXIST, which is success (netlink_error_is_expected()), and
+		 * is never replaced. Never deleted (dplane_tc_qdisc_uninstall()).
+		 */
+		if (cmd != RTM_NEWQDISC)
+			return 0;
+
+		req->n.nlmsg_flags |= NLM_F_EXCL;
+		req->t.tcm_parent = TC_H_CLSACT;
+		req->t.tcm_handle = TC_H_MAKE(TC_H_CLSACT, 0);
+
+		kind_str = dplane_ctx_tc_qdisc_get_kind_str(ctx);
+		if (!nl_attr_put(&req->n, datalen, TCA_KIND, kind_str, strlen(kind_str) + 1))
+			return 0;
+
+		return NLMSG_ALIGN(req->n.nlmsg_len);
+	}
+
+	req->n.nlmsg_flags |= NLM_F_REPLACE;
 
 	if (cmd == RTM_NEWQDISC) {
 		req->t.tcm_handle = TC_H_MAKE(TC_QDISC_MAJOR_ZEBRA, 0);
@@ -473,15 +517,57 @@ static int netlink_tfilter_flower_put_options(struct nlmsghdr *n, size_t datalen
 			return 0;
 	}
 
-	classid = TC_H_MAKE(TC_QDISC_MAJOR_ZEBRA,
-			    dplane_ctx_tc_filter_get_classid(ctx));
-	if (!nl_attr_put32(n, datalen, TCA_FLOWER_CLASSID, classid))
+	if (filter_bm & TC_FLOWER_DST_MAC) {
+		static const uint8_t exact[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+
+		if (!nl_attr_put(n, datalen, TCA_FLOWER_KEY_ETH_DST,
+				 dplane_ctx_tc_filter_get_dst_mac(ctx), ETH_ALEN))
+			return 0;
+		if (!nl_attr_put(n, datalen, TCA_FLOWER_KEY_ETH_DST_MASK, exact, ETH_ALEN))
+			return 0;
+	}
+
+	switch (dplane_ctx_tc_filter_get_action(ctx)) {
+	case TC_FLOWER_ACTION_CLASSIFY:
+		classid = TC_H_MAKE(TC_QDISC_MAJOR_ZEBRA, dplane_ctx_tc_filter_get_classid(ctx));
+		if (!nl_attr_put32(n, datalen, TCA_FLOWER_CLASSID, classid))
+			return 0;
+		break;
+	case TC_FLOWER_ACTION_DROP: {
+		struct tc_gact gact = { .action = TC_ACT_SHOT };
+		struct rtattr *acts, *act, *opts;
+		static const char kind[] = "gact";
+
+		acts = nl_attr_nest(n, datalen, TCA_FLOWER_ACT);
+		if (!acts)
+			return 0;
+		/* the first action of the list */
+		act = nl_attr_nest(n, datalen, 1);
+		if (!act)
+			return 0;
+		if (!nl_attr_put(n, datalen, TCA_ACT_KIND, kind, sizeof(kind)))
+			return 0;
+		opts = nl_attr_nest(n, datalen, TCA_ACT_OPTIONS);
+		if (!opts)
+			return 0;
+		if (!nl_attr_put(n, datalen, TCA_GACT_PARMS, &gact, sizeof(gact)))
+			return 0;
+		nl_attr_nest_end(n, opts);
+		nl_attr_nest_end(n, act);
+		nl_attr_nest_end(n, acts);
+		break;
+	}
+	case TC_FLOWER_ACTION_OTHER:
+		/* what a read of the kernel reports, never asked for */
 		return 0;
+	}
 
 	if (!nl_attr_put32(n, datalen, TCA_FLOWER_FLAGS, flags))
 		return 0;
 
-	if (!nl_attr_put16(n, datalen, TCA_FLOWER_KEY_ETH_TYPE, protocol))
+	/* a key on ETH_P_ALL would match no frame: all protocols means no key */
+	if (dplane_ctx_tc_filter_get_eth_proto(ctx) != ETH_P_ALL &&
+	    !nl_attr_put16(n, datalen, TCA_FLOWER_KEY_ETH_TYPE, protocol))
 		return 0;
 
 	return 1;
@@ -536,7 +622,9 @@ static ssize_t netlink_tfilter_msg_encode(int cmd, struct zebra_dplane_ctx *ctx,
 
 	req->t.tcm_info = TC_H_MAKE(priority << 16, protocol);
 	req->t.tcm_handle = dplane_ctx_tc_filter_get_handle(ctx);
-	req->t.tcm_parent = TC_H_MAKE(TC_QDISC_MAJOR_ZEBRA, 0);
+	req->t.tcm_parent = tc_filter_parent_handle(dplane_ctx_tc_filter_get_parent(ctx));
+	if (!req->t.tcm_parent)
+		return 0;
 
 	kind_str = dplane_ctx_tc_filter_get_kind_str(ctx);
 
@@ -705,6 +793,25 @@ static int netlink_request_qdiscs(const struct netlink_table *t, struct netlink_
 	return netlink_request(t->nl, &req, rd);
 }
 
+/* Request the ingress filters of the device t->arg */
+static int netlink_request_filters(const struct netlink_table *t, struct netlink_read *rd)
+{
+	struct {
+		struct nlmsghdr n;
+		struct tcmsg tc;
+	} req;
+
+	memset(&req, 0, sizeof(req));
+	req.n.nlmsg_type = t->type;
+	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
+	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct tcmsg));
+	req.tc.tcm_family = t->family;
+	req.tc.tcm_ifindex = t->arg;
+	req.tc.tcm_parent = tc_filter_parent_handle(TC_FILTER_PARENT_CLSACT_INGRESS);
+
+	return netlink_request(t->nl, &req, rd);
+}
+
 int netlink_qdisc_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct tcmsg *tcm;
@@ -782,9 +889,93 @@ int netlink_tclass_change(struct nlmsghdr *h, int startup, void *arg)
 	return 0;
 }
 
+/* The place of a filter seen in the kernel on its device. */
+static enum tc_filter_parent tc_filter_parent_of(uint32_t handle)
+{
+	if (handle == tc_filter_parent_handle(TC_FILTER_PARENT_CLSACT_INGRESS))
+		return TC_FILTER_PARENT_CLSACT_INGRESS;
+	if (handle == tc_filter_parent_handle(TC_FILTER_PARENT_ZEBRA_HTB))
+		return TC_FILTER_PARENT_ZEBRA_HTB;
+
+	return TC_FILTER_PARENT_OTHER;
+}
+
+/* Whether a flower filter's actions are exactly one plain gact drop. */
+static bool netlink_tfilter_drops(struct rtattr *act)
+{
+	struct rtattr *acts[TCA_ACT_MAX_PRIO + 1];
+	struct rtattr *a[TCA_ACT_MAX + 1];
+	struct rtattr *g[TCA_GACT_MAX + 1];
+	const struct tc_gact *parms;
+	uint n = 0;
+
+	netlink_parse_rtattr_nested(acts, TCA_ACT_MAX_PRIO, act);
+	for (uint i = 1; i <= TCA_ACT_MAX_PRIO; i++)
+		n += !!acts[i];
+	if (n != 1 || !acts[1])
+		return false;
+	netlink_parse_rtattr_nested(a, TCA_ACT_MAX, acts[1]);
+	if (!a[TCA_ACT_KIND] || !a[TCA_ACT_OPTIONS] ||
+	    strncmp(RTA_DATA(a[TCA_ACT_KIND]), "gact", RTA_PAYLOAD(a[TCA_ACT_KIND])))
+		return false;
+	netlink_parse_rtattr_nested(g, TCA_GACT_MAX, a[TCA_ACT_OPTIONS]);
+	if (!g[TCA_GACT_PARMS] || RTA_PAYLOAD(g[TCA_GACT_PARMS]) < sizeof(*parms) ||
+	    g[TCA_GACT_PROB])
+		return false;
+	parms = RTA_DATA(g[TCA_GACT_PARMS]);
+	return parms->action == TC_ACT_SHOT;
+}
+
+/*
+ * A flower filter as the kernel reports it: the destination MAC only when
+ * it is matched whole, TC_FLOWER_OTHER for any other key or restriction
+ * (another device, not in software), the action drop only when it is one
+ * plain gact drop.
+ */
+static void netlink_tfilter_flower(struct tc_flower *fl, struct rtattr *options)
+{
+	static const uint8_t whole[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	struct rtattr *opts[TCA_FLOWER_MAX + 1];
+
+	netlink_parse_rtattr_nested(opts, TCA_FLOWER_MAX, options);
+	fl->action = opts[TCA_FLOWER_ACT] && netlink_tfilter_drops(opts[TCA_FLOWER_ACT])
+			     ? TC_FLOWER_ACTION_DROP
+			     : TC_FLOWER_ACTION_OTHER;
+	for (int t = TCA_FLOWER_UNSPEC + 1; t <= TCA_FLOWER_MAX; t++) {
+		if (!opts[t])
+			continue;
+		switch (t) {
+		case TCA_FLOWER_KEY_ETH_DST:
+			if (RTA_PAYLOAD(opts[t]) >= ETH_ALEN && opts[TCA_FLOWER_KEY_ETH_DST_MASK] &&
+			    RTA_PAYLOAD(opts[TCA_FLOWER_KEY_ETH_DST_MASK]) >= ETH_ALEN &&
+			    !memcmp(RTA_DATA(opts[TCA_FLOWER_KEY_ETH_DST_MASK]), whole, ETH_ALEN)) {
+				memcpy(&fl->dst_mac, RTA_DATA(opts[t]), ETH_ALEN);
+				fl->filter_bm |= TC_FLOWER_DST_MAC;
+			} else
+				fl->filter_bm |= TC_FLOWER_OTHER;
+			break;
+		case TCA_FLOWER_KEY_ETH_DST_MASK:
+		case TCA_FLOWER_ACT:
+		case TCA_FLOWER_CLASSID:
+		case TCA_FLOWER_IN_HW_COUNT:
+			break;
+		case TCA_FLOWER_FLAGS:
+			if (RTA_PAYLOAD(opts[t]) >= sizeof(uint32_t) &&
+			    (*(uint32_t *)RTA_DATA(opts[t]) & TCA_CLS_FLAGS_SKIP_SW))
+				fl->filter_bm |= TC_FLOWER_OTHER;
+			break;
+		default:
+			fl->filter_bm |= TC_FLOWER_OTHER;
+			break;
+		}
+	}
+}
+
 int netlink_tfilter_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct tcmsg *tcm;
+	struct tc_filter filter = {};
+	uint32_t chain = 0;
 
 	int len;
 	struct rtattr *tb[TCA_MAX + 1];
@@ -803,7 +994,60 @@ int netlink_tfilter_change(struct nlmsghdr *h, int startup, void *arg)
 	tcm = NLMSG_DATA(h);
 	netlink_parse_rtattr(tb, TCA_MAX, TCA_RTA(tcm), len);
 
+	/* a filter of a shared block names no device */
+	if ((uint32_t)tcm->tcm_ifindex == TCM_IFINDEX_MAGIC_BLOCK)
+		return 0;
+
+	filter.ifindex = tcm->tcm_ifindex;
+	filter.parent = tc_filter_parent_of(tcm->tcm_parent);
+	filter.priority = TC_H_MAJ(tcm->tcm_info) >> 16;
+	filter.protocol = ntohs(TC_H_MIN(tcm->tcm_info));
+	filter.handle = tcm->tcm_handle;
+	if (tb[TCA_KIND])
+		filter.kind = tc_filter_str2kind((const char *)RTA_DATA(tb[TCA_KIND]));
+	if (tb[TCA_CHAIN] && RTA_PAYLOAD(tb[TCA_CHAIN]) >= sizeof(uint32_t))
+		chain = *(uint32_t *)RTA_DATA(tb[TCA_CHAIN]);
+
+	if (filter.kind == TC_FILTER_FLOWER && tb[TCA_OPTIONS])
+		netlink_tfilter_flower(&filter.u.flower, tb[TCA_OPTIONS]);
+
+	/* decoded only: what an event means is decided in the main thread */
+	dplane_tc_filter_notify_enqueue(h->nlmsg_type == RTM_DELTFILTER, !!startup, chain, &filter);
+
 	return 0;
+}
+
+void kernel_read_tc_filters(struct zebra_dplane_ctx *ctx)
+{
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct netlink_table t = {
+		.what = "tc filters",
+		.dp_info = dp_info,
+		.seq = dp_info->seq,
+		.request = netlink_request_filters,
+		.family = AF_UNSPEC,
+		.type = RTM_GETTFILTER,
+		.arg = dplane_ctx_get_ifindex(ctx),
+		.filter = netlink_tfilter_change,
+		.startup = true,
+	};
+	struct nlsock *nl;
+	int nl_err;
+
+	nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
+	if (!nl) {
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
+		return;
+	}
+
+	t.nl = nl;
+	nl_err = netlink_table_read(&t);
+	if (nl_err)
+		dplane_ctx_set_errno(ctx, -nl_err);
+
+	/* a read that did not get the whole dump failed, and passed no filter on */
+	dplane_ctx_set_status(ctx, nl_err ? ZEBRA_DPLANE_REQUEST_FAILURE
+					  : ZEBRA_DPLANE_REQUEST_SUCCESS);
 }
 
 void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)

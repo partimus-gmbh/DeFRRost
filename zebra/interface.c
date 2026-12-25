@@ -766,6 +766,8 @@ void if_delete_update(struct interface **pifp)
 	zebra_evpn_rcv_if_update(ifp);
 	/* and with it what a sender of router advertisements knew of its hosts */
 	rtadv_if_gone(ifp);
+	/* and what zebra delivered on it for the sets of frr-services */
+	zebra_services_if_gone(ifp);
 
 	/* An IRB set may have lost the device carrying it. */
 	zebra_evpn_adv_schedule_if(ifp);
@@ -1010,7 +1012,7 @@ void if_up(struct interface *ifp, bool install_connected)
 	 * the interfaces is otherwise an event after this one.
 	 */
 	if (zif->rtadv.AdvSendAdvertisements)
-		zsvc_ra_sync();
+		zsvc_irb_devices_sync();
 	rtadv_if_up(zif);
 
 	/* Install connected routes to the kernel. */
@@ -1282,20 +1284,34 @@ int zebra_if_update_protodown_rc(struct interface *ifp, bool new_down,
 	return 0;
 }
 
-int zebra_if_set_protodown(struct interface *ifp, bool new_down,
-			   enum protodown_reasons new_reason)
+void zebra_if_protodown_request(struct interface *ifp, uint32_t rc, uint32_t req_id)
 {
-	struct zebra_if *zif;
+	struct zebra_if *zif = ifp->info;
+
+	zlog_info("Setting protodown %s - interface %s (%u): reason bitfield change from 0x%x --> 0x%x",
+		  rc ? "on" : "off", ifp->name, ifp->ifindex, zif->protodown_rc, rc);
+	/* another program's reason stays as the kernel was seen to hold it */
+	zif->protodown_rc = rc | (zif->protodown_rc & ZEBRA_PROTODOWN_EXTERNAL);
+	UNSET_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN | ZIF_FLAG_UNSET_PROTODOWN);
+	SET_FLAG(zif->flags, rc ? ZIF_FLAG_SET_PROTODOWN : ZIF_FLAG_UNSET_PROTODOWN);
+#ifdef HAVE_NETLINK
+	dplane_intf_update_request(ifp, req_id);
+#else
+	zlog_warn("Protodown is not supported on this platform");
+#endif
+}
+
+int zebra_if_protodown_reason(struct interface *ifp, enum protodown_reasons reason, bool hold)
+{
+	struct zebra_if *zif = ifp->info;
 	uint32_t new_protodown_rc;
 
-	zif = ifp->info;
-
-	if (new_down)
-		new_protodown_rc = zif->protodown_rc | new_reason;
+	if (hold)
+		new_protodown_rc = zif->protodown_rc | reason;
 	else
-		new_protodown_rc = zif->protodown_rc & ~new_reason;
+		new_protodown_rc = zif->protodown_rc & ~reason;
 
-	return zebra_if_update_protodown_rc(ifp, new_down, new_protodown_rc);
+	return zebra_if_update_protodown_rc(ifp, new_protodown_rc != 0, new_protodown_rc);
 }
 
 /*
@@ -1395,6 +1411,8 @@ static void zebra_if_addr_update_ctx(struct zebra_dplane_ctx *ctx,
 	if (op != DPLANE_OP_INTF_ADDR_ADD && addr->family == AF_INET &&
 	    !if_has_connected_with_family(ifp, AF_INET))
 		rib_update(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
+
+	zebra_services_addr_seen(ifp, addr, op == DPLANE_OP_INTF_ADDR_ADD);
 }
 
 static void zebra_if_update_ctx(struct zebra_dplane_ctx *ctx,
@@ -1455,6 +1473,8 @@ done:
 	/* Clear our dplane flags */
 	UNSET_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN);
 	UNSET_FLAG(zif->flags, ZIF_FLAG_UNSET_PROTODOWN);
+	if (dplane_ctx_get_req_id(ctx))
+		zebra_services_protodown_result(ifp, ctx);
 }
 
 /*
@@ -1684,9 +1704,11 @@ static void interface_update_l2info(struct zebra_dplane_ctx *ctx, struct interfa
 		if (gre_info->ifindex_link)
 			zebra_if_update_link(ifp, gre_info->ifindex_link);
 		break;
+	case ZEBRA_IF_MACVLAN:
+		((struct zebra_if *)ifp->info)->l2info.mvl = *dplane_ctx_get_ifp_macvlan_info(ctx);
+		break;
 	case ZEBRA_IF_OTHER:
 	case ZEBRA_IF_VRF:
-	case ZEBRA_IF_MACVLAN:
 	case ZEBRA_IF_VETH:
 	case ZEBRA_IF_BOND:
 	case ZEBRA_IF_DUMMY:
@@ -1717,6 +1739,9 @@ static void interface_if_protodown(struct interface *ifp, bool protodown,
 	COND_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_EXTERNAL,
 		  protodown && rc_bitfield &&
 			  !is_if_protodown_reason_only_frr(rc_bitfield));
+	zebra_services_protodown_seen(ifp,
+				      !!(rc_bitfield &
+					 (((uint32_t)1) << if_netlink_get_frr_protodown_r_bit())));
 
 
 	old_protodown = !!ZEBRA_IF_IS_PROTODOWN(zif);
@@ -2790,6 +2815,9 @@ const char *zebra_protodown_rc_str(uint32_t protodown_rc, char *pd_buf,
 
 	if (CHECK_FLAG(protodown_rc, ZEBRA_PROTODOWN_SHARP))
 		strlcat(pd_buf, "sharp,", pd_buf_len);
+
+	if (CHECK_FLAG(protodown_rc, ZEBRA_PROTODOWN_SERVICES))
+		strlcat(pd_buf, "services,", pd_buf_len);
 
 	len = strnlen(pd_buf, pd_buf_len);
 

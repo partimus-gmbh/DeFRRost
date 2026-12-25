@@ -4291,6 +4291,10 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data,
 			nfy = true;
 		if (update_flags & DPLANE_MAC_SELF_ONLY)
 			flags &= ~NTF_MASTER;
+	} else if (update_flags & DPLANE_MAC_BRIDGE_LOCAL) {
+		/* bridge fdb add MAC dev BRIDGE self local [vlan VID] */
+		flags = NTF_SELF;
+		state = NUD_PERMANENT;
 	} else {
 		/*
 		 * local mac: static with activity tracking, and inactive only
@@ -4321,7 +4325,7 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data,
 		else
 			vid_buf[0] = '\0';
 
-		zlog_debug("Tx %s family %s IF %s(%u)%s %sMAC %pEA dst %pIA nhg %u%s%s%s%s%s%s seq %d",
+		zlog_debug("Tx %s family %s IF %s(%u)%s %sMAC %pEA dst %pIA nhg %u%s%s%s%s%s%s%s seq %d",
 			   nl_msg_type_to_str(cmd), nl_family_to_str(AF_BRIDGE),
 			   dplane_ctx_get_ifname(ctx), dplane_ctx_get_ifindex(ctx), vid_buf,
 			   dplane_ctx_mac_is_sticky(ctx) ? "sticky " : "", mac, &vtep_ip, nhg_id,
@@ -4330,6 +4334,7 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data,
 			   (update_flags & DPLANE_MAC_SET_STATIC) ? " static" : "",
 			   (update_flags & DPLANE_MAC_SET_INACTIVE) ? " inactive" : "",
 			   (update_flags & DPLANE_MAC_SELF_ONLY) ? " self_only" : "",
+			   (update_flags & DPLANE_MAC_BRIDGE_LOCAL) ? " bridge_local" : "",
 			   nfy ? " nfy" : "",
 			   /* netlink_batch_add_msg() stamps this seq on the
 			    * message, so a kernel error for it can be matched

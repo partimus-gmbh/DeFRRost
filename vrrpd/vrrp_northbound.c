@@ -42,6 +42,12 @@ static int lib_interface_vrrp_vrrp_group_create(struct nb_cb_create_args *args)
 					vrid, ifp->name);
 				return NB_ERR_VALIDATION;
 			}
+			if (vr && vr->services) {
+				snprintfrr(args->errmsg, args->errmsg_len,
+					   "Virtual Router with ID %d already exists on interface '%s'; it runs for an anycast set of frr-services",
+					   vrid, ifp->name);
+				return NB_ERR_VALIDATION;
+			}
 		}
 		return NB_OK;
 	case NB_EV_PREPARE:
@@ -140,7 +146,7 @@ lib_interface_vrrp_vrrp_group_version_modify(struct nb_cb_modify_args *args)
 	vrrp_event(vr->v4, VRRP_EVENT_SHUTDOWN);
 	vrrp_event(vr->v6, VRRP_EVENT_SHUTDOWN);
 	version = yang_dnode_get_enum(args->dnode, NULL);
-	vr->version = version;
+	vrrp_set_version(vr, version);
 
 	vrrp_check_start(vr);
 

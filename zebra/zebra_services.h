@@ -30,7 +30,8 @@ enum zsvc_unique_on {
  *
  * zsvc_l3vpn_vrf(): the VRF name in use, the configured vrf or the l3vpn
  * name. zsvc_anycast_mac(): an anycast set's MAC for one address family,
- * the configured mac or the RFC 9135 auto MAC. Returns true if configured.
+ * the configured mac, the VRRP MAC of a vrrp set or the RFC 9135 auto MAC.
+ * Returns true if configured.
  * zsvc_anycast_has_af(): whether the set has addresses of the family.
  * zsvc_link_local(): a set's ipv6/link-local (af is the ipv6 node, may be
  * NULL). Returns true and fills ll for an address, sets is_auto for auto.
@@ -134,6 +135,19 @@ typedef void (*zsvc_adv_cb)(const struct zsvc_adv_entry *e, void *arg);
  */
 extern bool zsvc_vni_mac_ip_advertise(vni_t vni);
 
+/*
+ * The local delivery of a MAC in the bridge domain of a VNI: none (no set
+ * with a standby has a device of the MAC here), serving, or not serving.
+ * The receive classifier refuses a peer's route for a MAC this node serves
+ * quietly, and installs one for a MAC it does not serve.
+ */
+enum zsvc_mac_delivery {
+	ZSVC_MAC_NOT_DELIVERED,
+	ZSVC_MAC_SERVING,
+	ZSVC_MAC_NOT_SERVING,
+};
+extern enum zsvc_mac_delivery zsvc_vni_mac_delivery(vni_t vni, const struct ethaddr *mac);
+
 extern void zsvc_adv_begin(bool all, bool commit);
 extern bool zsvc_adv_desired(vni_t vni, zsvc_adv_cb cb, void *arg);
 extern long zsvc_adv_warn_delay(void);
@@ -150,17 +164,21 @@ extern long zsvc_adv_warn_delay(void);
 extern void zsvc_adv_peers_check(vni_t vni);
 
 /*
- * A device, an address, a bridge VLAN or a tunnel may have changed: the
- * IRBs look again where their router advertisements come from. Cheap
- * without any.
+ * A device, an address, a bridge VLAN or a tunnel may have changed, or
+ * whether EVPN is ready for a VNI: the IRBs look again where their router
+ * advertisements come from, which vrrp sets can serve and which devices
+ * of them are protodown. Cheap without any.
  */
-extern void zsvc_ra_schedule(void);
+extern void zsvc_irb_devices_schedule(void);
+/* mgmtd applied the initial configuration */
+extern void zebra_services_config_ready(void);
 /*
  * The same look, now: for the one caller that must know the answer before
  * it goes on, an interface that came up and is about to advertise for
- * itself. Cheap without any IRB that has router advertisements.
+ * itself. Cheap without any IRB that has router advertisements or a vrrp
+ * set.
  */
-extern void zsvc_ra_sync(void);
+extern void zsvc_irb_devices_sync(void);
 extern bool zsvc_vni_default_gateway_as_static(vni_t vni);
 /*
  * Whether the learned hosts' IPv6 routes of the VNI carry the ARP/ND
@@ -181,8 +199,56 @@ extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
  */
 extern bool zsvc_vni_arp_nd_honor_immutable(vni_t vni);
 
+/*
+ * A client's protodown request for ifp (reason on or off): true if a vrrp
+ * set holds the device's protodown, which records the request and applies
+ * it when it lets the device go. false: the request is the client's to make.
+ */
+extern bool zebra_services_protodown_client(struct interface *ifp, uint32_t reason, bool on);
+/* The kernel reports whether FRR's protodown reason is set on ifp. */
+extern void zebra_services_protodown_seen(struct interface *ifp, bool frr_reason);
+
+struct zebra_dplane_ctx;
+/* The result of a request for the bridge's own entry of a MAC (DPLANE_MAC_BRIDGE_LOCAL). */
+extern void zebra_services_bridge_local_result(struct zebra_dplane_ctx *ctx);
+/* The result of an address request (DPLANE_OP_ADDR_INSTALL or _UNINSTALL). */
+extern void zebra_services_addr_result(struct zebra_dplane_ctx *ctx);
+/* The result of a protodown request made with a request id. */
+extern void zebra_services_protodown_result(struct interface *ifp, struct zebra_dplane_ctx *ctx);
+/* The kernel added (present) or deleted the address p of ifp. */
+extern void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present);
+/* The kernel holds, or no longer holds, the bridge's own entry of mac on vid. */
+extern void zebra_services_bridge_local_seen(ifindex_t br, uint16_t vid, const struct ethaddr *mac,
+					     bool present);
+struct tc_filter;
+/*
+ * Whether a filter request reaches a key zebra keeps for its own drop
+ * filters: a clsact ingress at preference 16, or a handle in 0x5e000000 to
+ * 0x5fffffff, or (delete) every preference at once. A ZAPI client's request
+ * there is refused.
+ */
+extern bool zebra_services_tc_reserved(const struct tc_filter *f, bool delete);
+/* ifp left the kernel, and what the kernel had on it went with it. */
+extern void zebra_services_if_gone(struct interface *ifp);
+
+/* Set up what frr-services needs of zebra's clients (zebra_router_init()). */
+extern void zebra_services_init(void);
 /* Free all frr-services objects at shutdown. */
 extern void zebra_services_terminate(void);
+
+struct zserv;
+/*
+ * ZEBRA_SVC_VRRP_SUBSCRIBE: client (vrrpd) takes the bindings of the VRRP
+ * instances of the vrrp sets, all of them now and every change.
+ */
+extern void zsvc_vrrp_subscribe(struct zserv *client);
+/*
+ * ZEBRA_SVC_VRRP_STATE: the state of a VRRP instance, from the client that
+ * subscribed. zebra serves a family of a vrrp set only while it reports
+ * master, and drops every state when the client goes.
+ */
+struct zapi_svc_vrrp_state;
+extern void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_vrrp_state *st);
 
 /*
  * L3VNIs: who may own the L3VNI of a VRF, by VRF name. ZSVC_L3_LEGACY is

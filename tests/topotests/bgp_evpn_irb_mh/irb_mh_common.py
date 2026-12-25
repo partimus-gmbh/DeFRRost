@@ -206,17 +206,20 @@ def build_topo(tgen):
         )
 
 
-def start(mod, dataplane):
+def start(mod, dataplane, vrrpd=()):
     """Start the topology, run dataplane(leaf) on each leaf, set up the
-    hosts, load frr.conf and start the daemons."""
+    hosts, load frr.conf and start the daemons, vrrpd on the leaves named
+    in vrrpd."""
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
     for rname, router in tgen.routers().items():
         if rname != "spine":
             dataplane(router)
+        extra = [("bgpd", "--model")]
+        if rname in vrrpd:
+            extra.append("vrrpd")
         router.load_frr_config(
-            os.path.join(CWD, "{}/frr.conf".format(rname)),
-            extra_daemons=[("bgpd", "--model")],
+            os.path.join(CWD, "{}/frr.conf".format(rname)), extra_daemons=extra
         )
     hm_setup(tgen.gears["hm"])
     for host, h in HOSTS.items():

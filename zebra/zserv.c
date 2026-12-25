@@ -626,8 +626,7 @@ int zserv_send_batch(struct zserv *client, struct stream_fifo *fifo)
 	return 0;
 }
 
-/* Hooks for client connect / disconnect */
-DEFINE_HOOK(zserv_client_connect, (struct zserv *client), (client));
+DEFINE_HOOK(zserv_client_hello, (struct zserv *client), (client));
 DEFINE_KOOH(zserv_client_close, (struct zserv *client), (client));
 
 /*
@@ -848,6 +847,7 @@ void zserv_client_identified(struct zserv *client)
 		}
 		client->generation = newest;
 	}
+	hook_call(zserv_client_hello, client);
 }
 
 /* A listed session of generation that is (not) synchronous, NULL for none. */
@@ -962,9 +962,6 @@ static struct zserv *zserv_client_create(int sock)
 
 	/* start read loop */
 	zserv_client_event(client, ZSERV_CLIENT_READ);
-
-	/* call callbacks */
-	hook_call(zserv_client_connect, client);
 
 	/* start pthread */
 	frr_pthread_run(client->pthread, NULL);

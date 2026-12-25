@@ -12,6 +12,7 @@
 #include "zebra_router.h"
 #include "zebra_pbr.h"
 #include "zebra_vxlan.h"
+#include "zebra_services.h"
 #include "zebra_nhg.h"
 #include "zebra_neigh.h"
 #include "zebra/zebra_tc.h"
@@ -279,6 +280,7 @@ void zebra_router_init(bool asic_offload, bool notify_on_ack, bool v6_with_v4_ne
 				      NULL);
 
 	zebra_vxlan_init();
+	zebra_services_init();
 	zebra_neigh_init();
 
 	zrouter.rules_hash = hash_create_size(8, zebra_pbr_rules_hash_key,

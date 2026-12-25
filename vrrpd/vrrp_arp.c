@@ -99,9 +99,8 @@ static ssize_t vrrp_build_garp(uint8_t *buf, const struct interface *ifp,
 	return arp_ptr - buf;
 }
 
-void vrrp_garp_send(struct vrrp_router *r, struct in_addr *v4)
+void vrrp_garp_send(struct vrrp_router *r, struct interface *ifp, const struct in_addr *v4)
 {
-	struct interface *ifp = r->mvl_ifp;
 	uint8_t garpbuf[GARP_BUFFER_SIZE];
 	ssize_t garpbuf_len;
 	ssize_t sent_len;
@@ -147,17 +146,8 @@ void vrrp_garp_send(struct vrrp_router *r, struct in_addr *v4)
 		++r->stats.garp_tx_cnt;
 }
 
-void vrrp_garp_send_all(struct vrrp_router *r)
+void vrrp_garp_send_all(struct vrrp_router *r, struct interface *ifp, struct list *addrs)
 {
-	struct interface *ifp = r->mvl_ifp;
-
-	if (r->family != AF_INET) {
-		zlog_warn(VRRP_LOGPFX VRRP_LOGPFX_VRID VRRP_LOGPFX_FAM
-			  "Unable to send gratuitous ARP on %s; not INET",
-			  r->vr->vrid, family2str(r->family), ifp->name);
-		return;
-	}
-
 	/* If the interface doesn't support ARP, don't try sending */
 	if (ifp->flags & IFF_NOARP) {
 		zlog_warn(
@@ -170,8 +160,9 @@ void vrrp_garp_send_all(struct vrrp_router *r)
 	struct listnode *ln;
 	struct ipaddr *ip;
 
-	for (ALL_LIST_ELEMENTS_RO(r->addrs, ln, ip))
-		vrrp_garp_send(r, &ip->ipaddr_v4);
+	for (ALL_LIST_ELEMENTS_RO(addrs, ln, ip))
+		if (IS_IPADDR_V4(ip))
+			vrrp_garp_send(r, ifp, &ip->ipaddr_v4);
 }
 
 
