@@ -529,6 +529,8 @@ extern int rib_queue_nhg_ctx_add(struct nhg_ctx *ctx);
 /* Enqueue incoming nhg from proto daemon for processing */
 extern int rib_queue_nhe_add(struct nhg_hash_entry *nhe);
 extern int rib_queue_nhe_del(struct nhg_hash_entry *nhe);
+/* Groups are ending: zebra_nhg_settle() behind all routes that wait */
+extern int rib_queue_nhg_settle(void);
 /* The number of each group of a daemon whose add waits. */
 extern void rib_queued_nhgs(void (*cb)(uint32_t id, void *arg), void *arg);
 

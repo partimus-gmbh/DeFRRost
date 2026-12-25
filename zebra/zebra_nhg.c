@@ -19,6 +19,7 @@
 #include "zebra/connected.h"
 #include "zebra/debug.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_nhg_life.h"
 #include "zebra/zebra_nhg_private.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_routemap.h"
@@ -4665,6 +4666,115 @@ void zebra_nhg_set_resilience(uint16_t buckets, uint32_t idle_timer,
 	zrouter.nhg_resilience.unbalanced_timer = unbalanced_timer;
 }
 
+/* The numbers of the groups that are ending, in no order (darr). One can be there twice. */
+static uint32_t *nhg_ending;
+
+/* A daemon's group: nobody but its routes has it, if not for a flag */
+static enum nhg_life nhg_proto_life(const struct nhg_hash_entry *nhe)
+{
+	if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEP_AROUND))
+		return NHG_LIFE_PARKED;
+	if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_ENDING))
+		return NHG_LIFE_ENDING;
+	return CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD) ? NHG_LIFE_HELD : NHG_LIFE_RELEASED;
+}
+
+/*
+ * What the daemon says of a group, or the end of its session, or that no route
+ * waits: here alone its reference comes and goes. What routes do is in the
+ * references themselves. nhe can be gone behind NHG_LIFE_SETTLED.
+ */
+static void nhg_proto_event(struct nhg_hash_entry *nhe, enum nhg_life_event event)
+{
+	enum nhg_life before = nhg_proto_life(nhe), life;
+	bool held = nhg_life_is_held(before);
+
+	life = nhg_life_step(before, event, nhe->refcnt > held,
+			     CHECK_FLAG(nhe->flags,
+					NEXTHOP_GROUP_INSTALLED | NEXTHOP_GROUP_QUEUED));
+	if (life == before)
+		return;
+
+	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
+		zlog_debug("%s: %pNG, event %d, life %d => %d, refcnt %u", __func__, nhe, event,
+			   before, life, nhe->refcnt);
+
+	UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_ENDING);
+	if (life == NHG_LIFE_ENDING) {
+		SET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_ENDING);
+		if (!nhg_ending)
+			rib_queue_nhg_settle();
+		*darr_append(nhg_ending) = nhe->id;
+	} else if (life == NHG_LIFE_HELD) {
+		UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_RELEASED);
+		SET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD);
+		if (!held)
+			zebra_nhg_increment_ref(nhe);
+	} else {
+		UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD);
+		SET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_RELEASED);
+		zebra_nhg_decrement_ref(nhe);
+	}
+}
+
+bool zebra_nhg_proto_ends(struct nhg_hash_entry *nhe)
+{
+	if (nhg_proto_life(nhe) != NHG_LIFE_HELD)
+		return false;
+	nhg_proto_event(nhe, NHG_LIFE_SESSION_ENDED);
+	return true;
+}
+
+void zebra_nhg_settle(void)
+{
+	uint32_t *ids = nhg_ending, *id;
+	struct nhg_hash_entry *nhe;
+
+	nhg_ending = NULL;
+	/* one that was replaced or said again since is what its entry of now says */
+	darr_foreach_p (ids, id) {
+		nhe = zebra_nhg_lookup_id(*id);
+		if (nhe)
+			nhg_proto_event(nhe, NHG_LIFE_SETTLED);
+	}
+	darr_free(ids);
+}
+
+void zebra_nhg_settle_forget(void)
+{
+	darr_free(nhg_ending);
+}
+
+bool zebra_nhg_proto_del(uint32_t id, int type)
+{
+	struct nhg_hash_entry *nhe;
+
+	nhe = zebra_nhg_lookup_id(id);
+
+	if (!nhe) {
+		if (IS_ZEBRA_DEBUG_NHG)
+			zlog_debug("%s: id %u, lookup failed", __func__, id);
+
+		return false;
+	}
+
+	if (type != nhe->type) {
+		if (IS_ZEBRA_DEBUG_NHG)
+			zlog_debug("%s: id %u, type %s mismatch, sent by %s, ignoring", __func__,
+				   id, zebra_route_string(nhe->type), zebra_route_string(type));
+		return false;
+	}
+
+	if (nhg_proto_life(nhe) != NHG_LIFE_HELD) {
+		if (IS_ZEBRA_DEBUG_NHG)
+			zlog_debug("%s: id %u, not held by its daemon", __func__, id);
+
+		return false;
+	}
+	nhg_proto_event(nhe, NHG_LIFE_DELETED);
+	return true;
+}
+
 /* Add NHE from upper level proto */
 struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t instance,
 					   uint32_t zapi_session, uint32_t session,
@@ -4756,8 +4866,7 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t insta
 		return NULL;
 	}
 
-	zebra_nhg_increment_ref(new);
-	SET_FLAG(new->flags, NEXTHOP_GROUP_PROTO_HELD);
+	nhg_proto_event(new, NHG_LIFE_SAID);
 
 	/* Capture zapi client info */
 	new->zapi_instance = instance;
@@ -4819,68 +4928,6 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t insta
 			   new->vrf_id, zebra_route_string(new->type));
 
 	return new;
-}
-
-/* The daemon gives its reference back: true when it had one to drop. */
-static bool nhg_proto_let_go(struct nhg_hash_entry *nhe)
-{
-	if (!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD))
-		return false;
-	UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD);
-	SET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_RELEASED);
-	return true;
-}
-
-void zebra_nhg_proto_release(struct nhg_hash_entry *nhe)
-{
-	if (nhg_proto_let_go(nhe))
-		zebra_nhg_decrement_ref(nhe);
-}
-
-/* Delete NHE from upper level proto, caller must decrement ref */
-struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type)
-{
-	struct nhg_hash_entry *nhe;
-
-	nhe = zebra_nhg_lookup_id(id);
-
-	if (!nhe) {
-		if (IS_ZEBRA_DEBUG_NHG)
-			zlog_debug("%s: id %u, lookup failed", __func__, id);
-
-		return NULL;
-	}
-
-	if (type != nhe->type) {
-		if (IS_ZEBRA_DEBUG_NHG)
-			zlog_debug(
-				"%s: id %u, type %s mismatch, sent by %s, ignoring",
-				__func__, id, zebra_route_string(nhe->type),
-				zebra_route_string(type));
-		return NULL;
-	}
-
-	if (!nhg_proto_let_go(nhe)) {
-		if (IS_ZEBRA_DEBUG_NHG)
-			zlog_debug("%s: id %u, not held by its daemon", __func__, id);
-
-		return NULL;
-	}
-
-	if (nhe->refcnt > 1) {
-		if (IS_ZEBRA_DEBUG_NHG)
-			zlog_debug(
-				"%s: %pNG, still being used by routes refcnt %u",
-				__func__, nhe, nhe->refcnt);
-		return nhe;
-	}
-
-	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
-		zlog_debug("%s: deleted nhe %p (%pNG), vrf %d, type %s",
-			   __func__, nhe, nhe, nhe->vrf_id,
-			   zebra_route_string(nhe->type));
-
-	return nhe;
 }
 
 bool nexthop_leaf(const struct nexthop *nh, struct ipaddr *vtep_ip)
@@ -4954,7 +5001,7 @@ static void zebra_nhg_leaf_left(uint32_t id, const struct ipaddr *leaf,
 	nhe = zebra_nhg_proto_add(id, nhe->type, nhe->zapi_instance, nhe->zapi_session,
 				  nhe->session, nhg, AFI_UNSPEC);
 	if (nhe)
-		zebra_nhg_proto_release(nhe);
+		zebra_nhg_proto_ends(nhe);
 	nexthop_group_delete(&nhg);
 }
 
@@ -5031,7 +5078,7 @@ static void zebra_nhg_of_session(struct hash_bucket *bucket, void *arg)
 
 	/* Needs to match the client and outside zebra ID space */
 	if (nhe->type != iter->type || nhe->zapi_instance != iter->instance || !PROTO_OWNED(nhe) ||
-	    !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD) || nhe->session < iter->first ||
+	    nhg_proto_life(nhe) != NHG_LIFE_HELD || nhe->session < iter->first ||
 	    !rib_session_is_stale(nhe->session, iter->last))
 		return;
 
@@ -5056,9 +5103,8 @@ unsigned long zebra_nhg_session_ended(int type, uint16_t instance, uint32_t firs
 
 	hash_iterate(zrouter.nhgs_id, zebra_nhg_of_session, &iter);
 
-	/* the last reference, but for the routes that are kept on it */
 	for (ALL_LIST_ELEMENTS_RO(iter.found, ln, nhe))
-		zebra_nhg_proto_release(nhe);
+		zebra_nhg_proto_ends(nhe);
 
 	count = listcount(iter.found);
 	list_delete(&iter.found);

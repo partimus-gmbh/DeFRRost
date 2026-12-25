@@ -194,6 +194,12 @@ struct nhg_hash_entry {
  * A group zebra read from the kernel has none until its daemon adds it.
  */
 #define NEXTHOP_GROUP_PROTO_HELD (1 << 12)
+
+/*
+ * The daemon gave its reference back, and it is still on: routes may wait in
+ * the queue that name the group by its number (zebra_nhg_settle()).
+ */
+#define NEXTHOP_GROUP_PROTO_ENDING (1 << 13)
 };
 
 /* Upper 4 bits of the NHG are reserved for indicating the NHG type */
@@ -387,10 +393,16 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t insta
 					   struct nexthop_group *nhg, afi_t afi);
 
 /*
- * The daemon's hold on a group ends, if it has one: from then on the group is
- * there for the routes on it alone. nhe can be gone behind it.
+ * The daemon's hold on a group ends, if it has one, once no route waits in the
+ * queue any more: from then on the group is there for the routes on it alone.
+ * True if there was a hold to end.
  */
-void zebra_nhg_proto_release(struct nhg_hash_entry *nhe);
+bool zebra_nhg_proto_ends(struct nhg_hash_entry *nhe);
+
+/* No route waits: the holds go that are ending. The queue calls it behind the routes. */
+void zebra_nhg_settle(void);
+/* zebra ends, and its queue with it */
+void zebra_nhg_settle_forget(void);
 
 /* The VTEP that a next hop over an SVI goes to, false for any other next hop. */
 bool nexthop_leaf(const struct nexthop *nh, struct ipaddr *vtep_ip);
@@ -411,19 +423,13 @@ void zebra_nhg_leaf_gone(struct interface *ifp, const struct ipaddr *leaf,
  */
 struct nhg_window zebra_nhg_free_window(uint8_t proto);
 
-/*
- * Del NHE.
- *
- * Returns deleted NHE on success, otherwise NULL.
- *
- * Caller must decrement ref with zebra_nhg_decrement_ref() when done.
- */
-struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type);
+/* A daemon deletes a group, see zebra_nhg_proto_ends(). False if it does not hold it. */
+bool zebra_nhg_proto_del(uint32_t id, int type);
 
 /*
  * A session of a daemon ended, with graceful restart or without: the holds end
- * that the sessions first to last took. A route that is kept
- * for the restart keeps the group it is on, and what no route is on goes after
+ * that the sessions first to last took, behind the routes that wait. A route that
+ * is kept for the restart keeps the group it is on, and what no route is on goes after
  * the time zebra keeps an unused group. Nobody has to sweep groups.
  *
  * Returns the number of holds.

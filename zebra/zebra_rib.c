@@ -2828,8 +2828,9 @@ static void process_subq_evpn(struct listnode *lnode)
 static void process_subq_nhg(struct listnode *lnode)
 {
 	struct nhg_ctx *ctx;
-	struct nhg_hash_entry *nhe, *newnhe, *oldnhe;
+	struct nhg_hash_entry *nhe, *newnhe;
 	struct wq_nhg_wrapper *w;
+	bool deleted;
 	uint8_t qindex = META_QUEUE_NHG;
 
 	w = listgetdata(lnode);
@@ -2864,16 +2865,9 @@ static void process_subq_nhg(struct listnode *lnode)
 			/*
 			 * Delete the received nhg id
 			 */
-			oldnhe = zebra_nhg_proto_del(nhe->id, nhe->type);
-			if (oldnhe) {
-				zsend_nhg_notify(nhe->type, nhe->zapi_instance,
-						 nhe->zapi_session, nhe->id,
-						 ZAPI_NHG_REMOVED);
-				zebra_nhg_decrement_ref(oldnhe);
-			} else
-				zsend_nhg_notify(nhe->type, nhe->zapi_instance,
-						 nhe->zapi_session, nhe->id,
-						 ZAPI_NHG_REMOVE_FAIL);
+			deleted = zebra_nhg_proto_del(nhe->id, nhe->type);
+			zsend_nhg_notify(nhe->type, nhe->zapi_instance, nhe->zapi_session, nhe->id,
+					 deleted ? ZAPI_NHG_REMOVED : ZAPI_NHG_REMOVE_FAIL);
 
 		} else {
 			newnhe = zebra_nhg_proto_add(nhe->id, nhe->type, nhe->zapi_instance,
@@ -2884,7 +2878,7 @@ static void process_subq_nhg(struct listnode *lnode)
 			 * else has it.
 			 */
 			if (newnhe && !zserv_session_is_open(nhe->session))
-				zebra_nhg_proto_release(newnhe);
+				zebra_nhg_proto_ends(newnhe);
 
 			/* Report error to daemon via ZAPI */
 			if (newnhe == NULL)
@@ -3533,14 +3527,19 @@ struct meta_q_gr_run {
 	int64_t stale_up_to;
 	/* the stale time that is over (client_gr_info), 0: a sweep of routes */
 	uint64_t stale_over;
+	/* of no client: the groups that are ending (zebra_nhg_settle()) */
+	bool groups;
 };
 
 static void process_subq_gr_run(struct listnode *lnode)
 {
 	struct meta_q_gr_run *gr_run = listgetdata(lnode);
 
-	zebra_gr_process_client(gr_run->afi, gr_run->vrf_id, gr_run->proto, gr_run->instance,
-				gr_run->stale_up_to, gr_run->stale_over);
+	if (gr_run->groups)
+		zebra_nhg_settle();
+	else
+		zebra_gr_process_client(gr_run->afi, gr_run->vrf_id, gr_run->proto,
+					gr_run->instance, gr_run->stale_up_to, gr_run->stale_over);
 
 	XFREE(MTYPE_WQ_WRAPPER, gr_run);
 }
@@ -3830,18 +3829,19 @@ static int rib_meta_queue_nhg_process(struct meta_queue *mq, void *data,
 	if (!nhe)
 		return -1;
 
-	/* For NHG wrapper type, replace any existing queue entry with the
-	 * same nh id: keep the current NHE and remove the old one.
+	/*
+	 * A word about a group takes the place of the one that waits, but for a
+	 * delete behind an add: a route that waits may name what was added.
 	 */
 	for (ALL_LIST_ELEMENTS(mq->subq[qindex], node, nnode, ow)) {
-		if (ow->type == WQ_NHG_WRAPPER_TYPE_NHG && ow->u.nhe->id == nhe->id) {
+		if (ow->type == WQ_NHG_WRAPPER_TYPE_NHG && ow->u.nhe->id == nhe->id &&
+		    (!deletion || ow->deletion)) {
 			list_delete_node(mq->subq[qindex], node);
 			meta_queue_item_gone(mq);
 			atomic_fetch_sub_explicit(&mq->total_metaq, 1, memory_order_relaxed);
 			atomic_fetch_sub_explicit(&mq->total_subq[qindex], 1, memory_order_relaxed);
 			zebra_nhg_free(ow->u.nhe);
 			XFREE(MTYPE_WQ_WRAPPER, ow);
-			break;
 		}
 	}
 
@@ -4594,8 +4594,11 @@ static void rib_meta_queue_gr_run_free(struct meta_queue *mq, struct list *l,
 
 	for (ALL_LIST_ELEMENTS(l, node, nnode, gr_run)) {
 		/* what is left of a client goes also when the VRF is gone by then */
-		if (zvrf && (gr_run->stale_over || zvrf->vrf->vrf_id != gr_run->vrf_id))
+		if (zvrf &&
+		    (gr_run->stale_over || gr_run->groups || zvrf->vrf->vrf_id != gr_run->vrf_id))
 			continue;
+		if (gr_run->groups)
+			zebra_nhg_settle_forget();
 
 		XFREE(MTYPE_WQ_WRAPPER, gr_run);
 		node->data = NULL;
@@ -5151,6 +5154,14 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 			early_route_memory_free(ere);
 		}
 	}
+}
+
+int rib_queue_nhg_settle(void)
+{
+	struct meta_q_gr_run *item = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(*item));
+
+	item->groups = true;
+	return mq_add_handler(item, rib_meta_queue_gr_run_add);
 }
 
 int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
