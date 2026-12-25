@@ -40,6 +40,18 @@ CASES = [
     "a register of the question not asked last installs a waiting pseudowire",
     "a route's changes reach another protocol and a pseudowire once each",
     "a route's changes reach each question of a session once",
+    "the result of a replaced route says nothing of its successor",
+    "a route in place of another is told when it is in the kernel",
+    "a register while a route is replaced has its answer with the result",
+    "a register while the only route fails has its answer with the result",
+    "a replacement that fails is no route",
+    "a covering route is not told while the route is replaced",
+    "a route that goes while the dataplane has it is no route",
+    "the node of the last answer goes while a covering route is with the dataplane",
+    "a session ends while its question has no answer yet",
+    "an entry that is replaced answers until the RIB looks",
+    "an entry that is taken back answers until the RIB looks",
+    "no route is said at once when nothing is with the dataplane",
 ]
 
 for case in CASES:

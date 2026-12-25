@@ -290,6 +290,20 @@ tests_zebra_test_zebra_rnh_key_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_rnh_key.py \
 	# end
+# what zebra says of a next hop whose route changes hands, all of zebra but
+# its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_rnh_word
+endif
+tests_zebra_test_zebra_rnh_word_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_rnh_word_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_rnh_word_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_rnh_word_SOURCES = tests/zebra/test_zebra_rnh_word.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_rnh_word.py \
+	# end
 # the rules of frr-services as mgmtd and zebra check them
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_services_rules
