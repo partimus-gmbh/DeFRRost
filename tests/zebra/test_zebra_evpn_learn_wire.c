@@ -87,7 +87,7 @@ static void check(const char *name, const char *got, const char *want)
 	}
 }
 
-enum { BR1 = 11, BR2 = 12, VX1 = 21, VX2 = 22, P1 = 31, P2 = 32, SVD = 41 };
+enum { BR1 = 11, BR2 = 12, VX1 = 21, VX2 = 22, P1 = 31, P2 = 32, SVD = 41, UNKNOWN = 99 };
 
 static const struct ethaddr h = { { 0x02, 0, 0, 0, 0, 0xa } };
 static struct zebra_evpn *bd100, *bd200;
@@ -536,6 +536,14 @@ static void group_of_a_vni(void)
 	svd_says(BR1);
 	settle();
 	check("group: and in the bridge again", group_known(), "239.1.1.6");
+	/* its next bridge, which zebra has not heard of */
+	svd_says(0);
+	svd_says(UNKNOWN);
+	settle();
+	group_told("239.1.1.6", false);
+	check("group: it goes in a bridge that is not known yet", group_known(), "0.0.0.0");
+	group_told("239.1.1.5", true);
+	check("group: one that comes there is there", group_known(), "239.1.1.5");
 }
 
 /* ---- the program ---- */

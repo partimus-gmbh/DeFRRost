@@ -56,6 +56,8 @@ CASES = [
     "group: it goes with its row outside of a bridge",
     "group: one that comes outside of a bridge is there",
     "group: and in the bridge again",
+    "group: it goes in a bridge that is not known yet",
+    "group: one that comes there is there",
     "group: the case ran to its end",
 ]
 
