@@ -294,6 +294,20 @@ tests_zebra_test_zebra_client_session_SOURCES = tests/zebra/test_zebra_client_se
 EXTRA_DIST += \
 	tests/zebra/test_zebra_client_session.py \
 	# end
+# which client sessions are told the multicast groups of the VXLAN devices
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_vxlan_sg
+endif
+tests_zebra_test_zebra_vxlan_sg_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_vxlan_sg_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_vxlan_sg_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message
+tests_zebra_test_zebra_vxlan_sg_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_vxlan_sg_SOURCES = tests/zebra/test_zebra_vxlan_sg.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_vxlan_sg.py \
+	# end
 # what the sweeps after a restart of a client or of zebra take
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_gr_sweep
