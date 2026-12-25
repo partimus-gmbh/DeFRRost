@@ -61,7 +61,9 @@ struct node {
 	struct frag frags[FRAGS];
 	struct evi evis[EVIS];
 	/* the settings */
-	bool evi_tx, evi_down_links;
+	bool evi_tx, evi_down_links, non_revertive;
+	/* the ES route was decided, and is out. Else this node is away */
+	bool decided;
 	uint8_t limit;
 	/* the RDs: which there are, and the router ID */
 	uint8_t rds, router;
@@ -82,6 +84,8 @@ enum leave_out {
 	THE_PREFERENCE,
 	THE_ROUTES_OF_AN_EVI,
 	THE_WAIT_FOR_THE_NEW_FRAGMENTS,
+	THE_NOTE_THAT_IT_IS_AWAY,
+	THE_NOTE_THAT_IT_IS_OUT,
 	LEFT_OUT_COUNT
 };
 
@@ -97,6 +101,8 @@ static const char *const left_out_names[LEFT_OUT_COUNT] = {
 	[THE_PREFERENCE] = "the ES route at a change of the preference",
 	[THE_ROUTES_OF_AN_EVI] = "the withdrawal of an EVI that leaves",
 	[THE_WAIT_FOR_THE_NEW_FRAGMENTS] = "the wait for all new fragments at another limit",
+	[THE_NOTE_THAT_IT_IS_AWAY] = "the note that the ES route went",
+	[THE_NOTE_THAT_IT_IS_OUT] = "the note that the ES route went out undecided",
 };
 
 static enum leave_out left_out;
@@ -136,6 +142,7 @@ static struct bgp_evpn_es_want wants(const struct node *n)
 		.bypass = n->bypass,
 		.evi_tx = n->evi_tx,
 		.evi_down_links = n->evi_down_links,
+		.say_waits = n->non_revertive && !n->decided,
 	};
 
 	return bgp_evpn_es_want(&facts);
@@ -158,9 +165,17 @@ static void frag_settle(struct node *n, int place, const struct bgp_evpn_es_want
 
 	if (!f->rd_held)
 		return;
-	if (!place)
+	if (!place) {
+		if (!bgp_evpn_es_may_have_es(want, true)) {
+			if (left_out != THE_NOTE_THAT_IT_IS_AWAY)
+				n->decided = false;
+		} else if (!want->say_waits) {
+			if (left_out != THE_NOTE_THAT_IT_IS_OUT)
+				n->decided = true;
+		}
 		act(n, &n->table.es[n->address][f->router][place], bgp_evpn_es_want_es(want, true),
 		    n->preference);
+	}
 	act(n, &n->table.ead_es[n->address][f->router][place],
 	    bgp_evpn_es_want_ead_es(want, true, __builtin_popcount(f->evis)),
 	    targets_of(n, f->evis));
@@ -381,7 +396,9 @@ static const struct what {
 		LIMIT,
 		RDS,
 		ROUTER,
-		RD_PASS
+		RD_PASS,
+		NON_REVERTIVE,
+		STEP
 	} kind;
 	uint8_t address, value;
 	bool up, bypass;
@@ -410,6 +427,8 @@ static const struct what {
 	{ RDS, .value = RDS_NONE },
 	{ .kind = ROUTER },
 	{ .kind = RD_PASS },
+	{ .kind = NON_REVERTIVE },
+	{ .kind = STEP },
 };
 
 static void happens(struct node *n, const struct what *what)
@@ -452,6 +471,18 @@ static void happens(struct node *n, const struct what *what)
 	case RD_PASS:
 		rd_pass(n);
 		break;
+	case NON_REVERTIVE:
+		n->non_revertive = !n->non_revertive;
+		if (n->local)
+			es_settle(n);
+		break;
+	case STEP:
+		/* of a route that could be out and waits */
+		if (wants(n).say_waits && n->frags[0].rd_held) {
+			n->decided = true;
+			es_settle(n);
+		}
+		break;
 	}
 }
 
@@ -466,7 +497,7 @@ static struct table table_of(const struct node *n)
 
 		if (!reachable || !f->there || !f->rd_held)
 			continue;
-		if (!place)
+		if (!place && n->decided)
 			t.es[n->address][f->router][0] = OUT | n->preference;
 		if (f->evis)
 			t.ead_es[n->address][f->router][place] = OUT | targets_of(n, f->evis);
@@ -500,6 +531,24 @@ static bool preference_right(const struct node *n, const struct what *what)
 	return what->kind != SEGMENT || n->preference == what->value;
 }
 
+/* What is noted of the ES route is so, and without the setting it waits for nothing. */
+static bool note_right(const struct node *n)
+{
+	const struct table none = {};
+	const bool may = n->local && n->up && !n->bypass && n->frags[0].rd_held;
+
+	return n->decided == !!memcmp(n->table.es, none.es, sizeof(none.es)) &&
+	       (n->decided || !may || n->non_revertive);
+}
+
+/* A commit of the setting takes no route back. */
+static bool nothing_taken_back(const struct what *what)
+{
+	const struct table none = {};
+
+	return what->kind != NON_REVERTIVE || !memcmp(&gone, &none, sizeof(none));
+}
+
 /* No route went in the event and came back as it was. */
 static bool nothing_flapped(const struct node *n)
 {
@@ -512,7 +561,7 @@ static bool nothing_flapped(const struct node *n)
 }
 
 /* Every event in every state that is reached, by a queue of the states. */
-#define STATES (1 << 16)
+#define STATES (1 << 18)
 
 static struct node *states;
 static uint32_t *places;
@@ -556,7 +605,8 @@ static unsigned int wrong_events(bool says, uint32_t *reached)
 			happens(&n, &events[e]);
 			due = table_of(&n);
 			if (!memcmp(&due, &n.table, sizeof(due)) && fragments_right(&n) &&
-			    preference_right(&n, &events[e]) && nothing_flapped(&n)) {
+			    preference_right(&n, &events[e]) && nothing_flapped(&n) &&
+			    note_right(&n) && nothing_taken_back(&events[e])) {
 				state_new(&n, &count);
 				continue;
 			}
@@ -577,13 +627,14 @@ static bool answers_right(void)
 {
 	bool ok = true;
 
-	for (unsigned int bits = 0; bits < 1 << 5; bits++) {
+	for (unsigned int bits = 0; bits < 1 << 6; bits++) {
 		const struct bgp_evpn_es_facts facts = {
 			.local = bits & 1,
 			.up = bits & 2,
 			.bypass = bits & 4,
 			.evi_tx = bits & 8,
 			.evi_down_links = bits & 16,
+			.say_waits = bits & 32,
 		};
 		const struct bgp_evpn_es_want want = bgp_evpn_es_want(&facts);
 		/* local and up without bypass */
@@ -593,7 +644,9 @@ static bool answers_right(void)
 
 		ok = ok && want.reach == reach && want.evis == evis;
 		for (int rd = 0; rd < 2; rd++) {
-			ok = ok && bgp_evpn_es_want_es(&want, rd) == (reach && rd);
+			ok = ok && bgp_evpn_es_may_have_es(&want, rd) == (reach && rd);
+			/* it alone waits for what it says */
+			ok = ok && bgp_evpn_es_want_es(&want, rd) == (reach && rd && !(bits & 32));
 			for (unsigned int n = 0; n < 3; n++)
 				ok = ok && bgp_evpn_es_want_ead_es(&want, rd, n) ==
 						   (reach && rd && n > 0);

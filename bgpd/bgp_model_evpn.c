@@ -2352,6 +2352,8 @@ static void mevpn_segments_apply(const struct lyd_node *new)
 				.pref = yang_dnode_get_uint16(child, "df-election/preference"),
 				.ac_influenced = yang_dnode_get_bool(child,
 								     "df-election/ac-influenced"),
+				.non_revertive = yang_dnode_get_bool(child,
+								     "df-election/non-revertive"),
 			};
 			str_to_esi(yang_dnode_get_string(child, "esi"), &conf->esi);
 			election = yang_dnode_get(child, "df-election");

@@ -2520,6 +2520,41 @@ forward BUM traffic received via the overlay network. The settings are in
    an SR OS with ``ac-df include`` leave ``ead-evi-send`` on: a PE that sends no A-D
    routes per EVI forwards nothing there.
 
+``non-revertive``
+   ``false`` by default: the PE with the best preference forwards, also when it has just
+   come back. With ``true`` a PE that comes back leaves the role to the PE that is in
+   charge meanwhile (Don't Preempt, RFC 9785). It needs ``preference`` or
+   ``lowest-preference``, and all PEs of the segment need it: beside one without it the
+   role goes back as before. SR OS calls it ``non-revertive`` too.
+
+   ``show bgp l2vpn evpn es ESI`` names each PE that does not say Don't Preempt while this
+   one has the setting (``no Don't Preempt from 192.0.2.1``, in JSON
+   ``dontPreemptNotFrom``). A PE that took a preference over is one of them, so that is no
+   warning. An SR OS that stays there while it is the DF lacks its ``non-revertive``. A PE
+   that lacks the setting itself names those that say it (``dontPreemptFrom``), and has
+   it in its log as a mismatch.
+
+   A PE that comes back takes over the preference of the one in charge and says it
+   without Don't Preempt. ``show bgp l2vpn evpn es ESI`` has both, the configured
+   preference and the one in use. It says its own again when it is the best with the one
+   it took, so the forwarder can have a lower configured preference than a PE that
+   stands by. A new ``preference`` or ``algorithm``, or ``non-revertive`` itself, set by a
+   commit counts at once: that is how the role is moved back by hand.
+
+   Everything that withdraws the ES route is such a return: the port that goes down, a
+   new RD or router ID, and each restart of bgpd, graceful or not. Before the ES route
+   goes out again the PE has to know who is in charge. It waits 3 seconds, and until all
+   EVPN neighbors have sent their End-of-RIB. A neighbor that is down, or that has no
+   graceful restart, is waited for 10 seconds at most, one that owes its End-of-RIB 120
+   seconds. A PE that is alone at the segment forwards nothing for that time. A graceful
+   restart of bgpd is the exception: it forwards on as long as it knows no other PE of
+   the segment. If there is one, a graceful restart of the DF moves the role once, and
+   nobody forwards for about half a second to a second: the DF closes when it has the
+   routes of its neighbors again, the other PE opens at the DF's End-of-RIB.
+
+   With an equal preference a PE with ``non-revertive`` wins against one without it.
+   Where some PEs have it already, the first of them gets the role.
+
 The number of an EVI in the election is the leaf ``evi`` in
 ``services/vpls/domain/evpn``, by default the VLAN ID of the bridge domain. With
 SR OS on the segment it is the EVI of SR OS.
@@ -2575,6 +2610,9 @@ without bgpd. The limits:
   its 3 seconds closes it at once.
 - **A PE that comes up while bgpd is away forwards beside this one**, and the hosts of
   the segment get the overlay's broadcast twice for the rest of that time.
+- An EVPN neighbor that is down is not counted: the other PE can be the neighbor that
+  died. If it lives and only the path to it is down, both forward already, and go on
+  for the same time when bgpd of one of them ends.
 - A PE whose other PE goes away after bgpd ended stays closed: nobody tells it.
 - An EVI, or a port, that comes while bgpd is away is closed, and a restart of zebra
   ends it for all.

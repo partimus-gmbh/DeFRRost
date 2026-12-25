@@ -43,6 +43,10 @@ for line in (
     "planted: a kept word stays when the new bgpd knows a peer",
     "planted: a kept word has no end of its own",
     "planted: bgpd takes a word for kept that its own replaced",
+    "planted: a node that is alone closes until its route is out again",
+    "planted: a node that returns goes on beside a peer that it knows",
+    "planted: a node that returns opens a life that had no word",
+    "planted: a return that ends without the route asks for no pass",
 ):
     TestEvpnDfWord.okfail(line)
 TestEvpnDfWord.exit_cleanly()

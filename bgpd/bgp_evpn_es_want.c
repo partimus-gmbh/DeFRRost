@@ -16,13 +16,19 @@ struct bgp_evpn_es_want bgp_evpn_es_want(const struct bgp_evpn_es_facts *facts)
 	if (!facts->local)
 		return want;
 	want.reach = facts->up && !facts->bypass;
+	want.say_waits = want.reach && facts->say_waits;
 	want.evis = facts->evi_tx && (want.reach || facts->evi_down_links);
 	return want;
 }
 
-bool bgp_evpn_es_want_es(const struct bgp_evpn_es_want *want, bool rd)
+bool bgp_evpn_es_may_have_es(const struct bgp_evpn_es_want *want, bool rd)
 {
 	return want->reach && rd;
+}
+
+bool bgp_evpn_es_want_es(const struct bgp_evpn_es_want *want, bool rd)
+{
+	return bgp_evpn_es_may_have_es(want, rd) && !want->say_waits;
 }
 
 bool bgp_evpn_es_want_ead_es(const struct bgp_evpn_es_want *want, bool rd, unsigned int evis)

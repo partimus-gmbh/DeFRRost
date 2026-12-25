@@ -1971,6 +1971,8 @@ struct peer {
 		struct timeval logged;
 		unsigned int unlogged;
 	} evpn_malformed;
+	/* since when it counts for the first routes of EVPN, in ms (bgp_evpn_first_routes.c) */
+	uint64_t evpn_counted;
 	/* Address families whose routes from the peer are ignored, or NULL */
 	struct peer_af_rx_disabled *af_rx_disabled[AFI_MAX][SAFI_MAX];
 	time_t readtime;     /* Last read time */

@@ -135,14 +135,25 @@ def test_a_peer_with_hrw(driver):
         ),
         ({"evi-range": [(1, 5), (5, 9)]}, "two ranges overlap"),
         ({"evi-range": [(1, 9), (3, 5)]}, "two ranges overlap"),
+        (
+            {"algorithm": "modulo", "non-revertive": True},
+            "non-revertive needs an algorithm with a preference",
+        ),
+        (
+            {"algorithm": "hrw", "non-revertive": True},
+            "non-revertive needs an algorithm with a preference",
+        ),
     ),
-    ids=("modulo", "hrw", "lowest", "touching", "inside"),
+    ids=("modulo", "hrw", "lowest", "touching", "inside", "stay-modulo", "stay-hrw"),
 )
 def test_refused(tgen, election, message):
     "The commit is refused with the reason, and the entry is as it was."
     entry = segment_entry(lab.ONE.port, lab.ONE.esi, preference=200)
     settings = dict(election)
-    settings["evi-range"] = [{"start": a, "end": b} for a, b in settings["evi-range"]]
+    if "evi-range" in settings:
+        settings["evi-range"] = [
+            {"start": a, "end": b} for a, b in settings["evi-range"]
+        ]
     entry["frr-services:ethernet-segment"][0]["df-election"].update(settings)
     path = segment_path(lab.ONE.port)
     edits_refused(tgen.gears["leaf1"], [("replace", path, entry)], message, [path])

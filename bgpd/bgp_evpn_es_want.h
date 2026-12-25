@@ -33,12 +33,16 @@ struct bgp_evpn_es_facts {
 	/* EAD per EVI routes are sent at all, and also while the segment is not reachable */
 	bool evi_tx;
 	bool evi_down_links;
+	/* what the ES route would say is not decided yet */
+	bool say_waits;
 };
 
 /* What the segment gives its routes. A zeroed one wants nothing. */
 struct bgp_evpn_es_want {
 	/* the ES route and the EAD per ES routes */
 	bool reach;
+	/* the ES route waits, the others do not */
+	bool say_waits;
 	/* the EAD per EVI routes */
 	bool evis;
 };
@@ -46,6 +50,7 @@ struct bgp_evpn_es_want {
 extern struct bgp_evpn_es_want bgp_evpn_es_want(const struct bgp_evpn_es_facts *facts);
 
 /* rd: the fragment, of the ES route the base one, holds an RD and it stays */
+extern bool bgp_evpn_es_may_have_es(const struct bgp_evpn_es_want *want, bool rd);
 extern bool bgp_evpn_es_want_es(const struct bgp_evpn_es_want *want, bool rd);
 /* evis: those in the fragment. An empty one has no route, the base one neither. */
 extern bool bgp_evpn_es_want_ead_es(const struct bgp_evpn_es_want *want, bool rd,
