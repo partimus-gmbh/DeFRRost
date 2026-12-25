@@ -55,6 +55,7 @@
 #include "lib/zclient.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_af_cfg.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
@@ -930,6 +931,78 @@ static void vpn_prefix_cases(void)
 		}
 }
 
+/* The copies not removed in RED's unicast table at the host of r. */
+static unsigned int summary_host_copies(const struct route *r)
+{
+	struct bgp_dest *dest;
+	struct prefix p;
+	unsigned int n;
+
+	address_of(r, &p);
+	dest = bgp_node_lookup(red->rib[family2afi(p.family)][SAFI_UNICAST], &p);
+	live_path(dest, NULL, &n);
+	if (dest)
+		bgp_dest_unlock_node(dest);
+	return n;
+}
+
+/*
+ * A host the neighbor announces with four paths, the first copy of which in
+ * the tenant's list has another MED than the others: the tenant's summary
+ * comes with its removal and suppresses the others, and all of them go.
+ */
+static void summary_cases(void)
+{
+	static struct route host[] = {
+		{ .path_id = 1 },
+		{ .path_id = 2 },
+		{ .path_id = 3 },
+		{ .path_id = 4 },
+	};
+	const size_t n = array_size(host);
+	struct prefix summary;
+	unsigned int left;
+	bool ok;
+
+	restart(false);
+	str2prefix("10.1.0.0/16", &summary);
+	given("the tenant's aggregate",
+	      bgp_af_aggregate_set(red, AFI_IP, SAFI_UNICAST, &summary, NULL, 1, 0,
+				   BGP_ORIGIN_UNSPECIFIED, true, NULL, false, false, 0,
+				   NULL) == BGP_CFG_OK);
+	SET_FLAG(from->af_cap[AFI_L2VPN][SAFI_EVPN], PEER_CAP_ADDPATH_AF_RX_ADV);
+	SET_FLAG(from->af_cap[AFI_L2VPN][SAFI_EVPN], PEER_CAP_ADDPATH_AF_TX_RCV);
+	for (size_t i = 0; i < n; i++) {
+		host[i].name = "MAC/IP of a host with four paths";
+		host[i].address = "10.1.7.1/32";
+		host[i].mac = 7;
+		host[i].l3label = L3VNI;
+		host[i].rmac = &peer_rmac;
+		med = i == n - 1 ? 7 : 100;
+		beside_receive(&host[i]);
+	}
+	left = summary_host_copies(&host[0]);
+	given("a copy of each path", left == n);
+	strip();
+	left = summary_host_copies(&host[0]);
+	ok = !left;
+	if (!ok)
+		printf("  strip-symmetric: %u copies left\n", left);
+	check("the copies of one host under a summary: strip-symmetric takes all", ok);
+
+	accept_symmetric();
+	for (size_t i = 0; i < n; i++)
+		beside_withdraw(&host[i]);
+	UNSET_FLAG(from->af_cap[AFI_L2VPN][SAFI_EVPN], PEER_CAP_ADDPATH_AF_RX_ADV);
+	UNSET_FLAG(from->af_cap[AFI_L2VPN][SAFI_EVPN], PEER_CAP_ADDPATH_AF_TX_RCV);
+	med = 0;
+	drain(base);
+	drain(red);
+	given("the aggregate gone",
+	      bgp_af_aggregate_unset(red, AFI_IP, SAFI_UNICAST, &summary, NULL) == BGP_CFG_OK);
+	drain(red);
+}
+
 /*
  * Hosts whose peer moves them to an Ethernet segment that is local here and
  * linked to the tenant already: no tenant holds a copy of them there.
@@ -1478,6 +1551,7 @@ int main(int argc, char **argv)
 	before_add_case();
 	replaced_cases();
 	vpn_prefix_cases();
+	summary_cases();
 	local_segment_cases();
 	segment_change_cases();
 	segment_copies_cases();

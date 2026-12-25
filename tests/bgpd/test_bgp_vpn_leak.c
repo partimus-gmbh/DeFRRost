@@ -41,6 +41,7 @@
 #include "vty.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_clist.h"
@@ -58,6 +59,7 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_path.h"
+#include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_route.h"
@@ -6161,6 +6163,974 @@ static void drained_siblings_case(void)
 	session_up(peer3, false);
 }
 
+/* What else a path of red_receive_path() carries. */
+struct red_path_extra {
+	struct community *com;
+	const char *originator_id;
+};
+
+/* from, a neighbor of RED, sends a path of prefix, with the path id given. */
+static void red_receive_path(struct peer *from, const char *prefix, uint32_t id, uint32_t med,
+			     uint32_t local_pref, uint8_t origin, const char *aspath,
+			     const struct red_path_extra *extra)
+{
+	struct in_addr originator_id;
+	struct attr attr;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	bgp_attr_default_set(&attr, red, origin);
+	aspath_unintern(&attr.aspath);
+	attr.aspath = aspath_intern(aspath_str2aspath(aspath, ASNOTATION_PLAIN));
+	attr.nexthop = from->connection->su.sin.sin_addr;
+	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+	attr.mp_nexthop_len = 0;
+	bgp_attr_set_med(&attr, med);
+	attr.local_pref = local_pref;
+	bgp_attr_set(&attr, BGP_ATTR_LOCAL_PREF);
+	if (extra && extra->com)
+		bgp_attr_set_community(&attr, community_intern(community_dup(extra->com)));
+	if (extra && extra->originator_id) {
+		assert(inet_pton(AF_INET, extra->originator_id, &originator_id) == 1);
+		bgp_attr_set_originator_id(&attr, originator_id);
+	}
+	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
+	attr.attr_intern_reuse.parsed_attr = &attr;
+	bgp_update(from, &p, id, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		   NULL, NULL, 0, 0, NULL, NULL);
+	bgp_attr_unintern_sub(&attr);
+}
+
+static void red_receive_id(const char *prefix, uint32_t id, uint32_t med, uint32_t local_pref,
+			   uint8_t origin, const char *aspath)
+{
+	red_receive_path(red_peer, prefix, id, med, local_pref, origin, aspath, NULL);
+}
+
+static void red_withdraw_ids(const char *prefix, uint32_t first, uint32_t last)
+{
+	struct prefix p;
+	uint32_t id;
+
+	assert(str2prefix(prefix, &p));
+	for (id = first; id <= last; id++)
+		bgp_withdraw(red_peer, &p, id, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP,
+			     BGP_ROUTE_NORMAL, NULL, NULL, 0);
+}
+
+#define RED_SUMMARY_ONLY "\"aggregate\":[{\"prefix\":\"10.30.0.0/15\",\"summary-only\":true}]"
+
+enum walk_event {
+	WALK_CLEARING,
+	WALK_CLEAR_QUEUE,
+	WALK_STALE,
+	WALK_LLGR,
+};
+
+/* The live paths of the list of dest, those of them not long-lived stale for WALK_LLGR. */
+static unsigned int walk_missed(struct bgp_dest *dest, enum walk_event event)
+{
+	struct bgp_path_info *pi;
+	struct community *com;
+	unsigned int n = 0;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		com = bgp_attr_get_community(pi->attr);
+		if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) ||
+		    (event == WALK_LLGR && com && community_include(com, COMMUNITY_LLGR_STALE)))
+			continue;
+		n++;
+	}
+	return n;
+}
+
+/* The queue of the destinations that a clear of the routes of from walks. */
+static void run_clear_queue(struct peer *from)
+{
+	struct event ev = { .arg = from->clear_node_queue,
+			    .master = bm->master,
+			    .yield = ULONG_MAX };
+
+	monotime(&ev.real);
+	assert(!work_queue_empty(from->clear_node_queue));
+	while (!work_queue_empty(from->clear_node_queue)) {
+		event_cancel(&from->clear_node_queue->event);
+		work_queue_run(&ev);
+	}
+}
+
+/*
+ * RED's neighbor sends n paths of a prefix, the first one with another MED,
+ * and an event of its session walks them: the clearing of a session that
+ * went, alone or in a batch, the end of its stale routes or the long-lived
+ * stale mark. The first path the walk takes can
+ * bring the summary, which suppresses the others. The walk takes them all.
+ */
+static void walked_siblings_case(enum walk_event event, unsigned int n, const char *aggregate,
+				 const char *name)
+{
+	struct bgp_clearing_info *cinfo;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	unsigned int i;
+
+	covering_setup(BLUE_LEAKS_NO_IMPORT, "", NULL);
+	unicast[I_RED] = aggregate;
+	more[I_RED] = RED_NEIGHBOR;
+	tree_setup();
+	red_peer = lookup(red, "192.0.2.9");
+	assert(red_peer);
+	session_up(red_peer, true);
+	for (i = 0; i < n; i++)
+		red_receive_id("10.30.4.0/24", i, i ? 100 : 0, 100, BGP_ORIGIN_IGP, "65010");
+	run_queues();
+	pi = red_path_of("10.30.4.0/24", red_peer, 0);
+	assert(pi);
+	dest = pi->net;
+	probe_call(name);
+	probe_due("before it", "the paths", walk_missed(dest, event), n);
+	probe_due("before it", "the MED of the first path",
+		  bgp_dest_get_bgp_path_info(dest)->attr->med, 0);
+	switch (event) {
+	case WALK_CLEARING:
+		bgp_clearing_batch_begin(red);
+		assert(bgp_clearing_batch_add_peer(red, red_peer));
+		cinfo = bgp_clearing_info_first(&red->clearing_list);
+		assert(cinfo);
+		bgp_clear_route_batch(cinfo);
+		break;
+	case WALK_CLEAR_QUEUE:
+		bgp_clear_route_remove(red_peer, AFI_IP, SAFI_UNICAST);
+		run_clear_queue(red_peer);
+		break;
+	case WALK_STALE:
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			bgp_path_info_set_flag(dest, pi, BGP_PATH_STALE);
+		bgp_clear_stale_route(red_peer, AFI_IP, SAFI_UNICAST);
+		break;
+	case WALK_LLGR:
+		bgp_set_llgr_stale(red_peer, AFI_IP, SAFI_UNICAST);
+		break;
+	}
+	probe_due("after it", "the paths missed", walk_missed(dest, event), 0);
+	probe_due("after it", "the summary", !!red_summary(),
+		  event == WALK_LLGR && !strcmp(aggregate, RED_SUMMARY_ONLY));
+	probe_end_case("a walk over the paths of a prefix", name);
+	/* what the walk left */
+	red_withdraw_ids("10.30.4.0/24", 0, n - 1);
+	run_queues();
+	session_up(red_peer, false);
+	covering_end();
+}
+
+/* RED's route of prefix that the kernel has, redistributed. */
+static void red_kernel_route(const char *prefix, uint32_t metric)
+{
+	union g_addr nexthop = { .ipv4.s_addr = htonl(0xc000020a) };
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	bgp_redistribute_add(red, &p, &nexthop, 0, NEXTHOP_TYPE_IPV4, 0, BLACKHOLE_UNSPEC, metric,
+			     ZEBRA_ROUTE_KERNEL, 0, 0, 0, NULL);
+}
+
+/*
+ * RED has a prefix as a network, from its neighbor and redistributed, in the
+ * order of the list, the network with another MED, and its VRF goes down:
+ * the walk that takes the first and the last one passes the second.
+ */
+static void walked_own_case(void)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	unsigned int own = 0;
+
+	covering_setup(BLUE_LEAKS_NO_IMPORT, "", NULL);
+	unicast[I_RED] = RED_ONE_MED "," REDIST_KERNEL;
+	more[I_RED] = RED_NEIGHBOR;
+	tree_setup();
+	red_peer = lookup(red, "192.0.2.9");
+	assert(red_peer);
+	session_up(red_peer, true);
+	red_kernel_route("10.30.4.0/24", 100);
+	red_receive_id("10.30.4.0/24", 0, 100, 100, BGP_ORIGIN_IGP, "65010");
+	unicast[I_RED] = RED_ONE_MED "," REDIST_KERNEL "," NETWORKS(NETWORK("10.30.4.0/24"));
+	tree_setup();
+	pi = red_path_of("10.30.4.0/24", red_peer, 0);
+	assert(pi);
+	dest = pi->net;
+	run_queues();
+	/* the neighbor's path changes, then the network: both wait for the selection */
+	red_receive_id("10.30.4.0/24", 0, 100, 50, BGP_ORIGIN_IGP, "65010");
+	pi = red_path("10.30.4.0/24", BGP_ROUTE_STATIC);
+	assert(pi);
+	bgp_process(red, dest, pi, AFI_IP, SAFI_UNICAST);
+	probe_call("RED's VRF goes down");
+	pi = bgp_dest_get_bgp_path_info(dest);
+	probe_due("before it", "the network is first", pi->sub_type == BGP_ROUTE_STATIC, true);
+	probe_due("before it", "the neighbor's path is next",
+		  pi->next && pi->next->peer == red_peer, true);
+	bgp_purge_static_redist_routes(red);
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		own += pi->peer == red->peer_self && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
+	probe_due("after it", "RED's own paths", own, 0);
+	probe_end_case("a walk over the paths of a prefix", "RED's own ones, its VRF down");
+	red_withdraw_ids("10.30.4.0/24", 0, 0);
+	run_queues();
+	session_up(red_peer, false);
+	covering_end();
+}
+
+static void walked_siblings_cases(void)
+{
+	walked_siblings_case(WALK_CLEARING, 3, RED_ONE_MED, "a clearing, 3 paths, one MED");
+	walked_siblings_case(WALK_CLEARING, 4, RED_ONE_MED, "a clearing, 4 paths, one MED");
+	walked_siblings_case(WALK_CLEARING, 3, RED_SUMMARY_ONLY, "a clearing, 3 paths, any MED");
+	walked_siblings_case(WALK_CLEARING, 4, RED_SUMMARY_ONLY, "a clearing, 4 paths, any MED");
+	walked_siblings_case(WALK_CLEAR_QUEUE, 3, RED_ONE_MED, "a queued clear, 3 paths");
+	walked_siblings_case(WALK_CLEAR_QUEUE, 4, RED_ONE_MED, "a queued clear, 4 paths");
+	walked_siblings_case(WALK_STALE, 4, RED_ONE_MED, "the end of stale routes, 4 paths");
+	walked_siblings_case(WALK_LLGR, 4, RED_ONE_MED, "the long-lived stale mark, 4 paths");
+	walked_own_case();
+}
+
+/* The path ids of dest in the order of its list, a digit each. */
+static unsigned int id_order(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+	unsigned int order = 0;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		order = order * 10 + pi->addpath_rx_id;
+	return order;
+}
+
+#define TIED_PREFIX "10.30.6.0/24"
+#define RED_EBGP_NEIGHBORS                                                                        \
+	"\"router-id\":\"192.0.2.7\",\"ebgp-requires-policy\":false,\"neighbor\":["               \
+	"{\"address\":\"192.0.2.9\",\"remote-as\":65009},"                                        \
+	"{\"address\":\"192.0.2.10\",\"remote-as\":65009},"                                       \
+	"{\"address\":\"192.0.2.11\",\"remote-as\":65009}]"
+#define RED_TWO_PATHS "\"maximum-paths\":{\"ebgp\":2}"
+
+/* The neighbors of RED that send the paths of TIED_PREFIX, their sessions up. */
+static struct peer *tied_from[3];
+
+/* The neighbor has the router ID and is known by the address of its session. */
+static void tied_neighbor(unsigned int i, const char *address, const char *router_id)
+{
+	struct peer *from = lookup(red, address);
+
+	assert(from && !from->connection->su_remote);
+	assert(inet_pton(AF_INET, router_id, &from->remote_id) == 1);
+	from->connection->su_remote = sockunion_dup(&from->connection->su);
+	session_up(from, true);
+	tied_from[i] = from;
+}
+
+/* RED has the neighbors and, in red_unicast, its aggregate over TIED_PREFIX. */
+static void tied_setup(const char *neighbors, const char *red_unicast)
+{
+	covering_setup(BLUE_LEAKS_NO_IMPORT, "", NULL);
+	unicast[I_RED] = red_unicast;
+	more[I_RED] = neighbors;
+	tree_setup();
+	memset(tied_from, 0, sizeof(tied_from));
+}
+
+static void tied_receive(unsigned int i, uint32_t id, uint8_t origin, const char *aspath,
+			 const struct red_path_extra *extra)
+{
+	red_receive_path(tied_from[i], TIED_PREFIX, id, 100, 100, origin, aspath, extra);
+}
+
+static void tied_withdraw(unsigned int i, uint32_t id)
+{
+	struct prefix p;
+
+	assert(str2prefix(TIED_PREFIX, &p));
+	bgp_withdraw(tied_from[i], &p, id, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		     NULL, NULL, 0);
+}
+
+/* The destination of TIED_PREFIX, NULL where it has none. */
+static struct bgp_dest *tied_dest(void)
+{
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	assert(str2prefix(TIED_PREFIX, &p));
+	dest = bgp_node_lookup(red->rib[AFI_IP][SAFI_UNICAST], &p);
+	if (dest)
+		bgp_dest_unlock_node(dest);
+	return dest;
+}
+
+static struct bgp_path_info *tied_path(struct bgp_dest *dest, uint32_t id)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->addpath_rx_id == id)
+			return pi;
+	assert(!"a path with this id");
+	return NULL;
+}
+
+static void tied_mark(struct bgp_dest *dest, uint32_t id)
+{
+	bgp_process(red, dest, tied_path(dest, id), AFI_IP, SAFI_UNICAST);
+}
+
+static uint32_t best_id(struct bgp_dest *dest)
+{
+	return bgp_dest_selected(dest) ? bgp_dest_selected(dest)->addpath_rx_id : 0;
+}
+
+static unsigned int suppressed_of(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+	unsigned int n = 0;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		n += bgp_path_suppressed(pi);
+	return n;
+}
+
+/* The paths of dest that have a history of flaps. */
+static unsigned int flaps_known(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+	unsigned int n = 0;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		n += pi->extra && pi->extra->damp_info;
+	return n;
+}
+
+static unsigned int damped_of(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+	unsigned int n = 0;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		n += suppressed(pi);
+	return n;
+}
+
+/*
+ * The base has n paths of a prefix that all flapped, in the order of their
+ * ids in the list, the first one with another MED, and an operator clears the
+ * dampening of the prefix. Two flaps suppress a path, one is only remembered.
+ * The first path has two and the others have rest_flaps. What the clear makes
+ * usable goes into the aggregate at once, which frees the others where the
+ * MEDs differ. The clear forgets the flaps of every path.
+ */
+#define DAMPING_TWO_FLAPS                                                                         \
+	"\"dampening\":{\"enabled\":true,\"half-life\":1,\"reuse-threshold\":750,"                \
+	"\"suppress-threshold\":1200,\"max-suppress-time\":1}"
+
+static void walked_dampening_case(unsigned int n, unsigned int rest_flaps, const char *name)
+{
+	struct bgp_path_info *pi, *next;
+	unsigned int i, flap;
+	struct bgp_dest *dest;
+	struct prefix p;
+	struct vty *vty;
+
+	def_unicast = RED_ONE_MED "," DAMPING_TWO_FLAPS;
+	tree_setup();
+	session_up(peer2, true);
+	for (i = 0; i < n; i++)
+		red_receive_path(peer2, "10.30.5.0/24", i, i ? 100 : 0, 100, BGP_ORIGIN_IGP,
+				 "65010", NULL);
+	run_queues();
+	assert(str2prefix("10.30.5.0/24", &p));
+	dest = bgp_node_lookup(def->rib[AFI_IP][SAFI_UNICAST], &p);
+	assert(dest);
+	for (i = 0; i < n; i++) {
+		pi = tied_path(dest, i);
+		for (flap = 0; flap < (i ? rest_flaps : 2); flap++) {
+			bgp_damp_withdraw(pi, dest, AFI_IP, SAFI_UNICAST, 0);
+			bgp_damp_update(pi, dest, AFI_IP, SAFI_UNICAST);
+		}
+	}
+	run_queues();
+	for (i = n; i > 0; i--)
+		bgp_process(def, dest, tied_path(dest, i - 1), AFI_IP, SAFI_UNICAST);
+
+	probe_call(name);
+	for (pi = bgp_dest_get_bgp_path_info(dest), i = 0; pi; pi = pi->next, i++)
+		probe_due("before it", "the path at its place", pi->addpath_rx_id, i);
+	probe_due("before it", "the paths", i, n);
+	probe_due("before it", "the paths whose flaps are known", flaps_known(dest), n);
+	probe_due("before it", "the paths the dampening suppresses", damped_of(dest),
+		  rest_flaps == 2 ? n : 1);
+	probe_due("before it", "the paths the summary suppresses", suppressed_of(dest),
+		  rest_flaps == 2 ? 0 : n - 1);
+	vty = vty_new();
+	vty->type = VTY_TERM;
+	vty->node = ENABLE_NODE;
+	probe_due("the clear", "its answer",
+		  cmd_execute(vty, "clear ip bgp dampening 10.30.5.0/24", NULL, 0), CMD_SUCCESS);
+	vty_close(vty);
+	probe_due("after it", "the paths whose flaps are known", flaps_known(dest), 0);
+	probe_due("after it", "the paths the dampening suppresses", damped_of(dest), 0);
+	probe_due("after it", "the paths the summary suppresses", suppressed_of(dest), 0);
+	probe_end_case("a walk over the paths of a prefix", name);
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = next) {
+		next = pi->next;
+		if (pi->extra && pi->extra->damp_info)
+			bgp_damp_info_free(pi->extra->damp_info, NULL, 0);
+		bgp_withdraw(peer2, &p, pi->addpath_rx_id, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP,
+			     BGP_ROUTE_NORMAL, NULL, NULL, 0);
+	}
+	bgp_dest_unlock_node(dest);
+	run_queues();
+	session_up(peer2, false);
+	tree_reset();
+	run_queues();
+}
+
+static void walked_dampening_cases(void)
+{
+	walked_dampening_case(3, 1, "the clear of its dampening, one of 3 paths suppressed");
+	walked_dampening_case(4, 1, "the clear of its dampening, one of 4 paths suppressed");
+	walked_dampening_case(3, 2, "the clear of its dampening, all 3 paths suppressed");
+}
+
+/* The aggregate goes: every path of TIED_PREFIX is free again, and selected. */
+static void tied_aggregate_gone(const char *red_unicast)
+{
+	unicast[I_RED] = red_unicast;
+	tree_setup();
+	run_queues();
+	probe_due("after it", "the suppressed paths", suppressed_of(tied_dest()), 0);
+}
+
+static void tied_end(void)
+{
+	struct bgp_dest *dest = tied_dest();
+	struct bgp_path_info *pi, *next;
+	unsigned int i;
+
+	for (pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi; pi = next) {
+		next = pi->next;
+		bgp_withdraw(pi->peer, bgp_dest_get_prefix(dest), pi->addpath_rx_id, AFI_IP,
+			     SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, NULL, NULL, 0);
+	}
+	run_queues();
+	for (i = 0; i < array_size(tied_from) && tied_from[i]; i++) {
+		session_up(tied_from[i], false);
+		sockunion_free(tied_from[i]->connection->su_remote);
+		tied_from[i]->connection->su_remote = NULL;
+	}
+	covering_end();
+}
+
+/*
+ * Three external paths of one AS, 2 selected first, 3 with a lower router ID
+ * after it, then 1 by its origin, which it loses again: 1 stays as the oldest,
+ * 2 and 3 were last compared while 2 was selected. The end of the summary
+ * sorts all three again: 3 goes before 2, in the multipath, under a limit of
+ * announced paths, which is taken in the order of the list, and as the next
+ * best path.
+ */
+static void freed_oldest_case(void)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	uint32_t multipath = 0;
+
+	tied_setup(RED_EBGP_NEIGHBORS, RED_SUMMARY_ONLY "," RED_TWO_PATHS);
+	tied_neighbor(0, "192.0.2.9", "192.0.2.30");
+	tied_neighbor(1, "192.0.2.10", "192.0.2.20");
+	tied_neighbor(2, "192.0.2.11", "192.0.2.10");
+	tied_receive(1, 2, BGP_ORIGIN_INCOMPLETE, "65009", NULL);
+	run_queues();
+	tied_receive(2, 3, BGP_ORIGIN_INCOMPLETE, "65009", NULL);
+	run_queues();
+	tied_receive(0, 1, BGP_ORIGIN_IGP, "65009", NULL);
+	run_queues();
+	tied_receive(0, 1, BGP_ORIGIN_INCOMPLETE, "65009", NULL);
+	run_queues();
+	dest = tied_dest();
+	probe_call("the summary goes, three external paths of one AS");
+	probe_due("before it", "the suppressed paths", suppressed_of(dest), 3);
+	probe_due("before it", "the order of the paths", id_order(dest), 123);
+	probe_due("before it", "the path id of the best path", best_id(dest), 1);
+	tied_aggregate_gone(RED_TWO_PATHS);
+	probe_due("after it", "the order of the paths", id_order(dest), 132);
+	probe_due("after it", "the path id of the best path", best_id(dest), 1);
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH) && !bgp_path_is_selected(pi))
+			multipath = multipath * 10 + pi->addpath_rx_id;
+	probe_due("after it", "the path id of the other multipath", multipath, 3);
+	probe_call("the best path is withdrawn");
+	tied_withdraw(0, 1);
+	run_queues();
+	probe_due("after it", "the path id of the best path", best_id(dest), 3);
+	probe_end_case("the order of the paths of a prefix", "freed, the oldest external path");
+	tied_end();
+}
+
+/*
+ * Two paths of one neighbor with nothing between them, 1 not to be announced
+ * outside of the AS. The end of the summary sorts both again: the comparison
+ * within their AS and the one of the prefix choose the same path, and the
+ * best path per AS leaves nothing to announce to an external neighbor.
+ */
+static void freed_best_per_as_case(void)
+{
+	struct community *no_export = community_str2com("no-export");
+	struct red_path_extra extra = { .com = no_export };
+	unsigned int eligible = 0, outside = 0;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+
+	assert(no_export);
+	tied_setup(RED_NEIGHBOR ",\"best-path\":{\"med\":{\"deterministic\":true}}",
+		   RED_SUMMARY_ONLY);
+	assert(CHECK_FLAG(red->flags, BGP_FLAG_DETERMINISTIC_MED));
+	tied_neighbor(0, "192.0.2.9", "192.0.2.9");
+	tied_receive(0, 2, BGP_ORIGIN_IGP, "65010", NULL);
+	run_queues();
+	tied_receive(0, 1, BGP_ORIGIN_IGP, "65010", &extra);
+	run_queues();
+	dest = tied_dest();
+	probe_call("the summary goes, two equal paths of one neighbor");
+	probe_due("before it", "the suppressed paths", suppressed_of(dest), 2);
+	probe_due("before it", "the order of the paths", id_order(dest), 12);
+	tied_aggregate_gone("");
+	probe_due("after it", "the path id of the best path", best_id(dest), 1);
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		if (!bgp_addpath_tx_path(BGP_ADDPATH_BEST_PER_AS, pi))
+			continue;
+		eligible = eligible * 10 + pi->addpath_rx_id;
+		outside += !bgp_attr_get_community(pi->attr);
+	}
+	probe_due("after it", "the path id of the best path of the AS", eligible, 1);
+	probe_due("after it", "the paths for an external neighbor", outside, 0);
+	probe_end_case("the order of the paths of a prefix", "freed, the best path per AS");
+	community_free(&no_export);
+	tied_end();
+}
+
+/*
+ * Two reflected paths of one originator, 1 selected by the address of its
+ * neighbor, which then starts to refresh its routes: 1 is stale, which sorts
+ * nothing by itself. The end of the summary sorts both again, the fresh path
+ * is selected.
+ */
+static void freed_stale_case(void)
+{
+	struct red_path_extra extra = { .originator_id = "192.0.2.99" };
+	struct bgp_dest *dest;
+
+	tied_setup(RED_NEIGHBORS, RED_SUMMARY_ONLY);
+	tied_neighbor(0, "192.0.2.9", "192.0.2.9");
+	tied_neighbor(1, "192.0.2.10", "192.0.2.10");
+	tied_receive(0, 1, BGP_ORIGIN_IGP, "65010", &extra);
+	tied_receive(1, 2, BGP_ORIGIN_IGP, "65010", &extra);
+	run_queues();
+	dest = tied_dest();
+	probe_call("the summary goes while a neighbor refreshes its routes");
+	probe_due("before it", "the suppressed paths", suppressed_of(dest), 2);
+	bgp_path_info_set_flag(dest, tied_path(dest, 1), BGP_PATH_STALE);
+	run_queues();
+	probe_due("before it", "the path id of the best path", best_id(dest), 1);
+	tied_aggregate_gone("");
+	probe_due("after it", "the path id of the best path", best_id(dest), 2);
+	probe_end_case("the order of the paths of a prefix", "freed, a stale best path");
+	tied_end();
+}
+
+/*
+ * Two paths of one neighbor with nothing between them: the one sorted last is
+ * selected, and what changed last is sorted first. A path that changes twice
+ * counts with its later change.
+ */
+static void tied_changes_case(void)
+{
+	static const struct {
+		const char *name;
+		uint32_t changed[3];
+		uint32_t best;
+	} changes[] = {
+		{ "1, then 2", { 1, 2 }, 1 },
+		{ "2, then 1", { 2, 1 }, 2 },
+		{ "1, then 2, then 1", { 1, 2, 1 }, 2 },
+		{ "2, then 1, then 2", { 2, 1, 2 }, 1 },
+	};
+	struct bgp_dest *dest;
+	unsigned int i, j;
+
+	tied_setup(RED_NEIGHBOR, "");
+	tied_neighbor(0, "192.0.2.9", "192.0.2.9");
+	probe_call("two equal paths of one neighbor arrive before one selection");
+	tied_receive(0, 1, BGP_ORIGIN_IGP, "65010", NULL);
+	tied_receive(0, 2, BGP_ORIGIN_IGP, "65010", NULL);
+	run_queues();
+	dest = tied_dest();
+	probe_due("after it", "the path id of the best path", best_id(dest), 1);
+	for (i = 0; i < array_size(changes); i++) {
+		for (j = 0; j < array_size(changes[i].changed) && changes[i].changed[j]; j++)
+			tied_mark(dest, changes[i].changed[j]);
+		run_queues();
+		probe_due(changes[i].name, "the path id of the best path", best_id(dest),
+			  changes[i].best);
+	}
+	probe_end_case("the order of the paths of a prefix", "equal paths, changed in turn");
+	tied_end();
+}
+
+/* The steps of a walk over the paths of a destination, each marks or reaps another path. */
+enum walk_step {
+	STEP_NEXT,
+	STEP_FIRST,
+	STEP_LAST,
+	STEP_ALL,
+	STEP_REAP_NEXT,
+	STEP_ADD,
+	STEP_LEAVE
+};
+
+static const struct {
+	const char *name;
+	enum walk_step step;
+	/* the path ids the walk gives */
+	unsigned int gives;
+} walk_steps[] = {
+	{ "marks the next path", STEP_NEXT, 12345 },
+	{ "marks the first path", STEP_FIRST, 12345 },
+	{ "marks the last path", STEP_LAST, 12345 },
+	{ "marks every path", STEP_ALL, 12345 },
+	{ "removes and reaps the next path", STEP_REAP_NEXT, 135 },
+	{ "adds a path", STEP_ADD, 12345 },
+	{ "leaves the walk at the third path", STEP_LEAVE, 123 },
+};
+
+static void walk_step(struct bgp_dest *dest, struct bgp_path_info *pi, enum walk_step step)
+{
+	uint32_t id = pi->addpath_rx_id, other;
+
+	switch (step) {
+	case STEP_NEXT:
+		if (id < 5)
+			tied_mark(dest, id + 1);
+		break;
+	case STEP_FIRST:
+		tied_mark(dest, 1);
+		break;
+	case STEP_LAST:
+		tied_mark(dest, 5);
+		break;
+	case STEP_ALL:
+		for (other = 1; other <= 5; other++)
+			tied_mark(dest, other);
+		break;
+	case STEP_REAP_NEXT:
+		if (id == 5)
+			break;
+		pi = tied_path(dest, id + 1);
+		bgp_path_info_mark_for_delete(dest, pi);
+		bgp_path_info_reap(dest, pi);
+		break;
+	case STEP_ADD:
+		if (id == 1)
+			tied_receive(0, 6, BGP_ORIGIN_IGP, "65010", NULL);
+		break;
+	case STEP_LEAVE:
+		break;
+	}
+}
+
+#define MANY_PATHS 4000
+
+/* The paths of dest that are not locked held times. */
+static unsigned int locked_otherwise(struct bgp_dest *dest, unsigned int held)
+{
+	struct bgp_path_info *pi;
+	unsigned int n = 0;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		n += (unsigned int)pi->lock != held;
+	return n;
+}
+
+/*
+ * A walk each step of which changes another path gives every path once, in
+ * the order of the list at its start, but one that was reaped, and holds no
+ * path after it.
+ */
+static void path_walk_case(void)
+{
+	struct bgp_path_info *pi, *last, *last_before;
+	struct bgp_path_walk walk;
+	struct bgp_dest *dest;
+	unsigned int i, order, held, other;
+	uint32_t id;
+
+	for (i = 0; i < array_size(walk_steps); i++) {
+		tied_setup(RED_NEIGHBOR, "");
+		tied_neighbor(0, "192.0.2.9", "192.0.2.9");
+		for (id = 5; id; id--) {
+			tied_receive(0, id, BGP_ORIGIN_IGP, "65010", NULL);
+			run_queues();
+		}
+		dest = tied_dest();
+		probe_call(walk_steps[i].name);
+		probe_due("before it", "the order of the paths", id_order(dest), 12345);
+		held = bgp_dest_get_bgp_path_info(dest)->lock;
+		probe_due("before it", "the paths with another lock", locked_otherwise(dest, held),
+			  0);
+		order = 0;
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
+			order = order * 10 + pi->addpath_rx_id;
+			walk_step(dest, pi, walk_steps[i].step);
+			if (walk_steps[i].step == STEP_LEAVE && pi->addpath_rx_id == 3)
+				break;
+		}
+		bgp_path_walk_end(&walk);
+		probe_due("after it", "the paths it gave", order, walk_steps[i].gives);
+		probe_due("after it", "the paths with another lock", locked_otherwise(dest, held),
+			  0);
+		run_queues();
+		tied_end();
+	}
+	probe_end_case("a walk over the paths of a prefix", "each step changes another one");
+
+	tied_setup(RED_NEIGHBOR, "");
+	tied_neighbor(0, "192.0.2.9", "192.0.2.9");
+	for (id = 0; id < MANY_PATHS; id++)
+		tied_receive(0, id, BGP_ORIGIN_IGP, "65010", NULL);
+	dest = tied_dest();
+	probe_call("many paths, each step marks the last one of the list");
+	held = bgp_dest_get_bgp_path_info(dest)->lock;
+	for (last = bgp_dest_get_bgp_path_info(dest); last->next; last = last->next)
+		;
+	order = other = 0;
+	id = MANY_PATHS;
+	bgp_path_walk_start(&walk, dest);
+	while ((pi = bgp_path_walk_next(&walk))) {
+		other += pi->addpath_rx_id != --id;
+		order++;
+		last_before = last->prev ? last->prev : last;
+		bgp_path_dest_mark(dest, last);
+		last = last_before;
+	}
+	probe_due("after it", "the paths it gave", order, MANY_PATHS);
+	probe_due("after it", "the paths out of their turn", other, 0);
+	probe_due("after it", "the paths with another lock", locked_otherwise(dest, held), 0);
+	probe_end_case("a walk over the paths of a prefix", "many paths");
+	tied_end();
+}
+
+/*
+ * The order in which a selection takes the paths of a destination: a path
+ * that is added goes to the head of the list, and so does a path that is
+ * marked, at each mark. This is that rule, kept beside the list of one
+ * destination.
+ */
+#define RULE_PATHS 9
+
+static struct {
+	const struct bgp_dest *dest;
+	const struct bgp_path_info *path[RULE_PATHS];
+	unsigned int n;
+	unsigned int moves;
+} rule;
+
+static void rule_leaves(const struct bgp_path_info *pi)
+{
+	unsigned int i;
+
+	for (i = 0; i < rule.n && rule.path[i] != pi; i++)
+		;
+	if (i == rule.n)
+		return;
+	rule.n--;
+	memmove(&rule.path[i], &rule.path[i + 1], (rule.n - i) * sizeof(rule.path[0]));
+}
+
+static void rule_to_head(const struct bgp_dest *dest, const struct bgp_path_info *pi)
+{
+	if (!rule.dest || dest != rule.dest)
+		return;
+	rule_leaves(pi);
+	assert(rule.n < RULE_PATHS);
+	memmove(&rule.path[1], &rule.path[0], rule.n * sizeof(rule.path[0]));
+	rule.path[0] = pi;
+	rule.n++;
+	rule.moves++;
+}
+
+void __wrap_bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	rule_to_head(dest, pi);
+	__real_bgp_path_info_unsorted(dest, pi);
+}
+
+void __wrap_bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
+					  struct bgp_path_info *pi)
+{
+	rule_to_head(dest, pi);
+	__real_bgp_path_info_add_with_caller(name, dest, pi);
+}
+
+/* The list as it stands is what the rule goes on from. */
+static void rule_from_list(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+
+	memset(&rule, 0, sizeof(rule));
+	rule.dest = dest;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		assert(rule.n < RULE_PATHS);
+		rule.path[rule.n++] = pi;
+	}
+}
+
+/*
+ * The selection takes dest while the session is down: it compares nothing
+ * and puts each path aside as it takes it, the last one first. Whether the
+ * list is then the one of the rule, less the paths withdrawn, in reverse.
+ */
+static bool rule_holds(struct bgp_dest *dest)
+{
+	const struct bgp_path_info *pi;
+	unsigned int i;
+
+	for (i = rule.n; i; i--)
+		if (CHECK_FLAG(rule.path[i - 1]->flags, BGP_PATH_REMOVED))
+			rule_leaves(rule.path[i - 1]);
+	session_up(tied_from[0], false);
+	run_queues();
+	session_up(tied_from[0], true);
+	i = rule.n;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi && i; pi = pi->next)
+		if (pi != rule.path[--i])
+			return false;
+	return !pi && !i;
+}
+
+/* The next of a fixed row of numbers, below n. */
+static unsigned int row_next(uint32_t *row, unsigned int n)
+{
+	*row = *row * 1103515245U + 12345U;
+	return (*row >> 16) % n;
+}
+
+/*
+ * Paths of a prefix arrive, change, change again, go and come back, and the
+ * summary suppresses and frees them, in many orders, several events for each
+ * selection.
+ */
+static void taken_order_case(void)
+{
+	unsigned int round, events, compared = 0, wrong = 0, moves = 0;
+	bool known[RULE_PATHS] = { true };
+	uint8_t origin[RULE_PATHS] = {};
+	struct bgp_path_info *other = NULL;
+	struct bgp_dest *dest;
+	uint32_t id, row = 1;
+
+	tied_setup(RED_NEIGHBOR, RED_ONE_MED);
+	tied_neighbor(0, "192.0.2.9", "192.0.2.9");
+	/* path 0 never goes, so the destination stays */
+	tied_receive(0, 0, BGP_ORIGIN_IGP, "65010", NULL);
+	run_queues();
+	dest = tied_dest();
+	rule_from_list(dest);
+	probe_call("many orders of events");
+	for (round = 0; round < 500; round++) {
+		for (events = 1 + row_next(&row, 8); events; events--) {
+			id = row_next(&row, RULE_PATHS);
+			switch (row_next(&row, 6)) {
+			case 0:
+				/* a route of another MED ends the summary */
+				if (other)
+					ce_route_lost(red, other);
+				other = other ? NULL : ce_route(red, "10.30.1.0/24", 5);
+				break;
+			case 1:
+				if (id && known[id])
+					tied_withdraw(0, id);
+				known[id] = !id;
+				break;
+			case 2:
+				if (known[id])
+					tied_mark(dest, id);
+				break;
+			default:
+				/* a path that is new, comes back or has another origin */
+				origin[id] = (origin[id] + 1) % 3;
+				tied_receive(0, id, origin[id], "65010", NULL);
+				known[id] = true;
+				break;
+			}
+		}
+		/* a round without an event for the prefix has no selection */
+		if (!rule.moves)
+			tied_mark(dest, 0);
+		moves += rule.moves;
+		compared++;
+		wrong += !rule_holds(dest);
+		/* every other time the next events meet a sorted list */
+		if (round % 2) {
+			for (id = 0; id < RULE_PATHS; id++)
+				if (known[id])
+					tied_mark(dest, id);
+			run_queues();
+		}
+		rule_from_list(dest);
+	}
+	probe_due("over all", "the lists compared", compared, 500);
+	probe_due("over all", "many paths moved", moves > 1000, true);
+	probe_due("over all", "the lists in another order", wrong, 0);
+	probe_end_case("the order of the paths of a prefix", "many orders of events");
+	memset(&rule, 0, sizeof(rule));
+	if (other)
+		ce_route_lost(red, other);
+	tied_end();
+}
+
+/*
+ * The clear of a prefix gives its selection a path to sort: the one that
+ * waits for it, where one does, else the first one of the list.
+ */
+static void cleared_prefix_case(void)
+{
+	struct bgp_dest *dest;
+
+	tied_setup(RED_NEIGHBOR, "");
+	tied_neighbor(0, "192.0.2.9", "192.0.2.9");
+	tied_receive(0, 2, BGP_ORIGIN_INCOMPLETE, "65010", NULL);
+	run_queues();
+	tied_receive(0, 1, BGP_ORIGIN_IGP, "65010", NULL);
+	run_queues();
+	dest = tied_dest();
+	probe_call("the clear of a prefix");
+	probe_due("before it", "the order of the paths", id_order(dest), 12);
+	rule_from_list(dest);
+	assert(probe_command(NULL, "do clear ip bgp vrf RED prefix " TIED_PREFIX) == CMD_SUCCESS);
+	probe_due("no path waits", "the paths marked", rule.moves, 1);
+	probe_due("no path waits", "the path id of the one marked", rule.path[0]->addpath_rx_id, 1);
+	run_queues();
+	tied_mark(dest, 2);
+	rule_from_list(dest);
+	assert(probe_command(NULL, "do clear ip bgp vrf RED prefix " TIED_PREFIX) == CMD_SUCCESS);
+	probe_due("path 2 waits", "the paths marked", rule.moves, 1);
+	probe_due("path 2 waits", "the path id of the one marked", rule.path[0]->addpath_rx_id, 2);
+	run_queues();
+	probe_due("after it", "the path id of the best path", best_id(dest), 1);
+	probe_end_case("the order of the paths of a prefix", "the clear of the prefix");
+	memset(&rule, 0, sizeof(rule));
+	tied_end();
+}
+
 /*
  * The end of an instance that imports: from the start of its end on it has
  * no import, also when its RD goes, which decides the accept-own routes
@@ -6409,6 +7379,17 @@ int main(void)
 	copy_audit("an aggregate of one MED");
 	drained_siblings_case();
 	copy_audit("the drain of a target");
+	walked_siblings_cases();
+	walked_dampening_cases();
+	copy_audit("a walk over the paths of a prefix");
+	path_walk_case();
+	freed_oldest_case();
+	freed_best_per_as_case();
+	freed_stale_case();
+	tied_changes_case();
+	taken_order_case();
+	cleared_prefix_case();
+	copy_audit("the order of the paths of a prefix");
 	reap_selection_cases();
 	reap_clearing_cases();
 	copy_audit("the reap of a VPN path");

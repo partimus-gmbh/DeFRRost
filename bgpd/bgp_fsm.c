@@ -28,6 +28,7 @@
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_path_walk.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_dump.h"
@@ -805,16 +806,17 @@ static void bgp_llgr_stale_timer_expire(struct event *event)
 void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 {
 	struct bgp *bgp = peer->bgp;
-	struct bgp_path_info *pi, *next;
+	struct bgp_path_walk walk;
+	struct bgp_path_info *pi;
 	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
 	struct attr attr;
 	bool vpn_export = safi == SAFI_UNICAST && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
 						   bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT);
 
-	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it))
-		for (pi = bgp_dest_get_bgp_path_info(dest); (pi != NULL) && (next = pi->next, 1);
-		     pi = next) {
+	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it)) {
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
 			if (pi->peer != peer)
 				continue;
 
@@ -839,6 +841,7 @@ void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 			if (vpn_export)
 				vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
 		}
+	}
 }
 
 static void bgp_graceful_restart_timer_expire(struct event *event)

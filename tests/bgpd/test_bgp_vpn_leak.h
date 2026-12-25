@@ -118,6 +118,12 @@ extern void __wrap_bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi
 extern void __real_bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi);
 extern void __wrap_bgp_vpn_leak_unimport(struct bgp *bgp);
 extern void __real_bgp_vpn_leak_unimport(struct bgp *bgp);
+extern void __wrap_bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi);
+extern void __real_bgp_path_info_unsorted(struct bgp_dest *dest, struct bgp_path_info *pi);
+extern void __wrap_bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
+						 struct bgp_path_info *pi);
+extern void __real_bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
+						 struct bgp_path_info *pi);
 extern void __wrap_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
 				       const struct prefix_rd *new_rd);
 extern void __real_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
