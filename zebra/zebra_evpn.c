@@ -1454,7 +1454,7 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 
 /* Process a remote MACIP delete from BGP. */
 void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
-			      const struct ipaddr *ipaddr, struct ipaddr *vtep_ip)
+			      const struct ipaddr *ipaddr, struct ipaddr *vtep_ip, uint32_t session)
 {
 	struct zebra_evpn *zevpn;
 
@@ -1471,7 +1471,7 @@ void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t
 			zlog_debug("Unknown VNI %u upon remote MACIP DEL", vni);
 		return;
 	}
-	zebra_evpn_rcv_remote_del(zevpn, macaddr, ipa_len ? ipaddr : NULL, vtep_ip);
+	zebra_evpn_rcv_remote_del(zevpn, macaddr, ipa_len ? ipaddr : NULL, vtep_ip, session);
 }
 
 void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,

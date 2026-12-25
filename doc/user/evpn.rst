@@ -738,7 +738,9 @@ default VRF's or a tenant's:
   and router MACs) complete at that end too, and the tables of an instance
   that lost its L3VNI meanwhile. Until then zebra keeps the routes and
   entries it held over the restart, and then removes those that bgpd did not
-  send again. The EVPN wait ends only after it opened: where
+  send again. A host outside a segment goes earlier: when a neighbor whose
+  End-of-RIB came withdraws it and no other path to it is left, zebra removes
+  what it has of the host on the VTEP that was withdrawn. The EVPN wait ends only after it opened: where
   no wait is open when a neighbor that carries EVPN comes up, that neighbor
   opens one. The wait does not wait for zebra to resolve next hops: an IP
   prefix route whose next hop is not yet resolved when the wait ends is

@@ -1676,12 +1676,17 @@ static void bgp_debug_zebra_nh(struct zapi_route *api)
 	}
 }
 
-/* The route of dest goes from the table of zebra it is in. */
+/*
+ * The route of dest goes from the table of zebra it is in. leaf: this bgpd did
+ * not tell zebra of it, only what goes by the leaf of that path is meant.
+ */
 static enum zclient_send_status bgp_zebra_send_withdraw(struct bgp_dest *dest, struct bgp *bgp,
-							uint32_t table_id)
+							uint32_t table_id,
+							struct bgp_path_info *leaf)
 {
 	struct bgp_table *table = bgp_dest_table(dest);
 	const struct prefix *p = bgp_dest_get_prefix(dest);
+	unsigned int nexthops = 0;
 	struct zapi_route api;
 
 	zapi_route_init(&api);
@@ -1693,6 +1698,17 @@ static enum zclient_send_status bgp_zebra_send_withdraw(struct bgp_dest *dest, s
 	if (table_id) {
 		SET_FLAG(api.message, ZAPI_MESSAGE_TABLEID);
 		api.tableid = table_id;
+	}
+
+	if (leaf) {
+		bgp_zebra_announce_parse_nexthop(leaf, p, bgp, &api, &nexthops, table->afi,
+						 table->safi, NULL, NULL, NULL, NULL,
+						 BGP_WECMP_BEHAVIOR_NONE);
+		/* without the name of the leaf it would be about any route */
+		if (nexthops != 1 || !CHECK_FLAG(api.nexthops[0].flags, ZAPI_NEXTHOP_FLAG_EVPN))
+			return ZCLIENT_SEND_SUCCESS;
+		SET_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP);
+		api.nexthop_num = nexthops;
 	}
 
 	if (bgp_debug_zebra(p))
@@ -1873,7 +1889,7 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 
 	/* a route of another table is another route to zebra */
 	if (dest->za_told && dest->za_table != api.tableid)
-		bgp_zebra_send_withdraw(dest, bgp, dest->za_table);
+		bgp_zebra_send_withdraw(dest, bgp, dest->za_table, NULL);
 	dest->za_told = true;
 	dest->za_table = api.tableid;
 	return zclient_route_send(ZEBRA_ROUTE_ADD, bgp_zclient, &api);
@@ -1981,7 +1997,8 @@ enum zclient_send_status bgp_zebra_withdraw_actual(struct bgp_dest *dest,
 
 	/* the attributes of the path can be newer than what zebra was told */
 	return bgp_zebra_send_withdraw(dest, bgp,
-				       dest->za_told ? dest->za_table : info->attr->rmap_table_id);
+				       dest->za_told ? dest->za_table : info->attr->rmap_table_id,
+				       NULL);
 }
 
 /*
@@ -2089,6 +2106,17 @@ static enum zclient_send_status bgp_zebra_announce_serve_evpn(struct bgp_bp_inst
 	return evpn_zebra_uninstall(bgp, inode->vpn, p, inode->path, false);
 }
 
+/* Whether a path of dest is left that does not go. */
+static bool bgp_dest_has_path_left(const struct bgp_dest *dest)
+{
+	const struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			return true;
+	return false;
+}
+
 static enum zclient_send_status bgp_zebra_announce_serve(struct bgp_bp_install_node *inode)
 {
 	struct bgp_dest *dest = inode->ptr;
@@ -2098,6 +2126,10 @@ static enum zclient_send_status bgp_zebra_announce_serve(struct bgp_bp_install_n
 	bool install = inode->slot.word == BGP_ZEBRA_WORD_INSTALL;
 	enum zclient_send_status status;
 
+	/* a path came meanwhile: what zebra has can be its, the selection decides */
+	if (inode->ahead && bgp_dest_has_path_left(dest))
+		return ZCLIENT_SEND_SUCCESS;
+
 	if (bgp_debug_zebra(bgp_dest_get_prefix(dest))) {
 		struct bgp_debug_vrf dv = bgp_debug_vrf_get(bgp);
 
@@ -2106,6 +2138,9 @@ static enum zclient_send_status bgp_zebra_announce_serve(struct bgp_bp_install_n
 			   dv.name, dv.id, dv.table_id, dest, dest, dest->flags);
 	}
 
+	if (!is_evpn && inode->ahead && !dest->za_told)
+		return bgp_zebra_send_withdraw(dest, bgp, inode->path->attr->rmap_table_id,
+					       inode->path);
 	if (!is_evpn)
 		return install ? bgp_zebra_announce_actual(dest, inode->path, bgp)
 			       : bgp_zebra_withdraw_actual(dest, inode->path, bgp);
@@ -2329,6 +2364,7 @@ void bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *info, 
 	} else {
 		bgp_zebra_announce_inode_requeue(inode, want_early);
 	}
+	inode->ahead = false;
 
 	is_host = is_evpn &&
 		  ((const struct prefix_evpn *)bgp_dest_get_prefix(dest))->prefix.route_type ==
@@ -2350,6 +2386,19 @@ void bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *info, 
 
 	event_add_event(bm->master, bgp_handle_route_announcements_to_zebra,
 			NULL, 0, &bm->t_bgp_zebra_route);
+}
+
+void bgp_zebra_route_withdraw_ahead(struct bgp_dest *dest, struct bgp_path_info *info,
+				    struct bgp *bgp, struct evpn_bd *vpn)
+{
+	/* what a selection queued is of this bgpd: its end is told in any case */
+	bool ahead = !dest->za_inode || dest->za_inode->ahead;
+
+	if (bgp_dest_has_path_left(dest))
+		return;
+	bgp_zebra_route_install(dest, info, bgp, false, vpn, false);
+	if (dest->za_inode)
+		dest->za_inode->ahead = ahead;
 }
 
 /* Withdraw all entries in a BGP instances RIB table from Zebra */

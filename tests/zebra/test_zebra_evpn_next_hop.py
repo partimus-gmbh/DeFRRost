@@ -281,3 +281,19 @@ for device in ["own device", "svd"]:
         "the cases of a table ran to their end",
     ]:
         TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
+for device in ["own device", "svd"]:
+    for family in ["IPv4", "IPv6"]:
+        for sayer in ["of the session", "of one that ended", "of none"]:
+            for case in [
+                "on the leaf that withdraws it",
+                "on another leaf",
+                "on the leaf that withdraws it and another one",
+                "with no leaf named",
+            ]:
+                TestZebraEvpnNextHop.okfail(
+                    "%s: %s host route %s, %s" % (device, family, sayer, case)
+                )
+    TestZebraEvpnNextHop.okfail(
+        "%s: the cases of a withdrawn host ran to their end" % device
+    )

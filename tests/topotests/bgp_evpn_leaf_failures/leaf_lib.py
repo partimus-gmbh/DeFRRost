@@ -66,7 +66,11 @@ ESI = "03:02:00:00:00:00:01:00:00:01"
 # the neighbors of r1 that are not there
 AWAY = {"default": "10.0.0.4", "red": "10.11.0.9"}
 # the VRFs with BGP, of the leaves whose bgpd the tests start again
-INSTANCES = {"r1": {"default", "red", "blue"}, "r3": {"default", "red"}}
+INSTANCES = {
+    "r1": {"default", "red", "blue"},
+    "r2": {"default", "red"},
+    "r3": {"default", "red"},
+}
 # r1's select-defer-time
 DEFER = 40
 

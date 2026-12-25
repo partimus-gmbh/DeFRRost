@@ -278,6 +278,8 @@ tests/bgpd/test_bgp_evpn_rt2_receive.c
 tests/bgpd/test_bgp_evpn_rt2_receive.h
 tests/bgpd/test_bgp_evpn_stored_routes.c
 tests/bgpd/test_bgp_evpn_type5_safi.c
+tests/bgpd/test_bgp_evpn_withdraw_ahead.c
+tests/bgpd/test_bgp_evpn_withdraw_ahead.h
 tests/bgpd/test_bgp_exact_match_tables.c
 tests/bgpd/test_bgp_gr_deferred.c
 tests/bgpd/test_bgp_gr_evpn_wait.c

@@ -2474,9 +2474,18 @@ static void zread_route_del(ZAPI_HANDLER_ARGS)
 	prefix2str(&api.prefix, lttng_buf_prefix, sizeof(lttng_buf_prefix));
 	frrtrace(3, frr_zebra, zread_route_del, api, lttng_buf_prefix, table_id);
 
-	rib_delete(afi, api.safi, zvrf_id(zvrf), api.type, api.instance,
-		   api.flags, &api.prefix, src_p, NULL, 0, table_id, api.metric,
-		   api.distance, false);
+	/* a client that names an EVPN next hop means what goes to that leaf */
+	if (CHECK_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP) && api.nexthop_num == 1 &&
+	    CHECK_FLAG(api.nexthops[0].flags, ZAPI_NEXTHOP_FLAG_EVPN)) {
+		struct nexthop *leaf = nexthop_from_zapi_nexthop(&api.nexthops[0]);
+
+		rib_delete_by_leaf(afi, api.safi, zvrf_id(zvrf), api.type, api.instance,
+				   &api.prefix, table_id, leaf, zserv_client_number(client));
+		nexthop_free(leaf);
+	} else {
+		rib_delete(afi, api.safi, zvrf_id(zvrf), api.type, api.instance, api.flags,
+			   &api.prefix, src_p, NULL, 0, table_id, api.metric, api.distance, false);
+	}
 
 	/* Stats */
 	switch (api.prefix.family) {
