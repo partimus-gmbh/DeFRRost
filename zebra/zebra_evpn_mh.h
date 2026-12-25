@@ -93,11 +93,13 @@ struct zebra_evpn_es {
 	uint64_t df_number;
 
 	/*
-	 * The EVIs that bgpd was told of, those it has said a word for, and those
-	 * this node forwards for by it. moved: they changed and the filters were
-	 * not told yet. Written by zebra_evpn_es_evi_count() alone.
+	 * The EVIs at the port, those that bgpd was told of, those it has said a
+	 * word for, and those this node forwards for by it. moved: they or their
+	 * VLANs changed and the filters were not told yet. The numbers are written
+	 * by zebra_evpn_es_evi_count() alone.
 	 */
 	unsigned int df_evis;
+	unsigned int df_announced;
 	unsigned int df_heard;
 	unsigned int df_forwarding;
 	bool df_moved;
@@ -144,10 +146,11 @@ struct zebra_evpn_es_evi {
 
 	/* bgpd's word whether this node forwards for the EVI, and its number */
 	struct evpn_df_said df_said;
-	/* the VLAN ID that bgpd was told, by which the EVI is elected */
+	/* its VLAN ID at the port. bgpd was told this one, the EVI is elected by it */
 	vlanid_t df_vid;
 	/* how it stands in the counts of the segment */
 	bool df_counted;
+	bool df_announced;
 	bool df_heard;
 	bool df_forwards;
 

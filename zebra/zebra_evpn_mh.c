@@ -153,18 +153,21 @@ static void zebra_evpn_es_evi_re_eval_send_to_client(
 	new_ready = !!(es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP);
 
 	/* with another VLAN ID it is elected anew, as one that comes */
-	if (old_ready == new_ready && (!new_ready || es_evi->df_vid == vid))
+	if (es_evi->df_counted && old_ready == new_ready && es_evi->df_vid == vid)
 		return;
 
 	/* in front of the message: from here on bgpd's word is for what was */
 	evpn_df_forget(&es_evi->df_said);
-	if (new_ready) {
+	if (new_ready)
 		es_evi->df_said.number = ++zmh_info->df_numbers;
-		es_evi->df_vid = vid;
-	}
-	zebra_evpn_es_evi_send_to_client(es_evi, new_ready);
-	/* one that comes has no word yet, one that goes needs none */
-	if (zebra_evpn_es_evi_count(es_evi))
+	/* the port asks by the VLAN, and it is another one */
+	if (es_evi->df_vid != vid)
+		es_evi->es->df_moved = true;
+	es_evi->df_vid = vid;
+	if (old_ready || new_ready)
+		zebra_evpn_es_evi_send_to_client(es_evi, new_ready);
+	/* one that comes has no word yet, one that is not announced needs none */
+	if (zebra_evpn_es_evi_count(es_evi) || es_evi->es->df_moved)
 		zebra_evpn_es_role_eval(es_evi->es, __func__);
 }
 
@@ -1985,20 +1988,25 @@ static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi
 /*
  * The one place that counts the EVIs of a segment: behind each change of what
  * bgpd was told of es_evi or said of it. Whether the role can be another one.
+ * One that is at the port and not announced counts: this node does not forward
+ * for it, and the frames of a multicast group come in all the same.
  */
 static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi)
 {
+	const bool attached = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_LOCAL);
 	const bool announced = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP);
 	const bool forwards = announced && es_evi->df_said.word == EVPN_DF_WORD_FORWARDER;
 	const bool said = announced && es_evi->df_said.word != EVPN_DF_WORD_NONE;
-	const bool moved = announced != es_evi->df_counted || forwards != es_evi->df_forwards;
-	const bool heard = said != es_evi->df_heard;
+	const bool moved = attached != es_evi->df_counted || forwards != es_evi->df_forwards;
+	const bool heard = said != es_evi->df_heard || announced != es_evi->df_announced;
 	struct zebra_evpn_es *es = es_evi->es;
 
-	es->df_evis += announced - es_evi->df_counted;
+	es->df_evis += attached - es_evi->df_counted;
+	es->df_announced += announced - es_evi->df_announced;
 	es->df_heard += said - es_evi->df_heard;
 	es->df_forwarding += forwards - es_evi->df_forwards;
-	es_evi->df_counted = announced;
+	es_evi->df_counted = attached;
+	es_evi->df_announced = announced;
 	es_evi->df_heard = said;
 	es_evi->df_forwards = forwards;
 	es->df_moved |= moved;
@@ -2040,6 +2048,7 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 		.bypass = CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS),
 		.up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP),
 		.evis = es->df_evis,
+		.evis_announced = es->df_announced,
 		.evis_said = es->df_heard,
 		.evis_forwarding = es->df_forwarding,
 	};
@@ -3496,10 +3505,10 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 				    listcount(es->es_evi_list));
 		json_object_int_add(json, "macCount", listcount(es->mac_list));
 		if (es->flags & ZEBRA_EVPNES_LOCAL) {
-			json_object_int_add(json, "eviCount", es->df_evis);
+			json_object_int_add(json, "eviCount", es->df_announced);
 			json_object_int_add(json, "forwarderEviCount",
 					    CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS)
-						    ? es->df_evis
+						    ? es->df_announced
 						    : es->df_forwarding);
 		}
 		if (es->flags & ZEBRA_EVPNES_LOCAL)
@@ -3550,9 +3559,9 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		if (es->flags & ZEBRA_EVPNES_LOCAL) {
 			vty_out(vty, " DF status: %s, forwarder for %u of %u EVIs\n",
 				role->role == ZEVPN_ROLE_NOT_DF ? "non-df" : "df",
-				CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS) ? es->df_evis
+				CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS) ? es->df_announced
 									   : es->df_forwarding,
-				es->df_evis);
+				es->df_announced);
 			zebra_evpn_mh_dp_es_show(vty, es, NULL);
 		}
 		vty_out(vty, " Nexthop group: %u\n", es->nhg_id);

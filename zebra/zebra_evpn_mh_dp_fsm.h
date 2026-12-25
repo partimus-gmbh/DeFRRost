@@ -59,8 +59,12 @@ struct zevpn_role_facts {
 	bool local;
 	bool bypass;
 	bool up;
-	/* the EVIs bgpd was told of, those it has a word for, and those this node forwards for */
+	/*
+	 * The EVIs at the port, those bgpd was told of, those it has a word for, and
+	 * those this node forwards for
+	 */
 	unsigned int evis;
+	unsigned int evis_announced;
 	unsigned int evis_said;
 	unsigned int evis_forwarding;
 	unsigned int peer_count;

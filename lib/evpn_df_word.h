@@ -97,7 +97,7 @@ struct evpn_df_role_facts {
 extern struct evpn_df_role evpn_df_role(const struct evpn_df_role_facts *facts);
 extern const char *evpn_df_role_reason_text(enum evpn_df_role_reason reason);
 
-/* For how many of the EVIs that bgpd was told of this node forwards. */
+/* For how many of the EVIs at the port this node forwards. */
 enum evpn_df_extent {
 	/* there is no EVI: nobody to forward for */
 	EVPN_DF_NO_EVI,

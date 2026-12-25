@@ -139,7 +139,7 @@ static void decide(const struct zevpn_role_facts *facts, struct zevpn_role_answe
 	if (fault == FAULT_DOWN_OPEN)
 		wrong.up = true;
 	if (fault == FAULT_NO_EVI_OPEN && !facts->evis)
-		wrong.evis = wrong.evis_said = wrong.evis_forwarding = 1;
+		wrong.evis = wrong.evis_announced = wrong.evis_said = wrong.evis_forwarding = 1;
 	if (fault == FAULT_ONE_IS_ALL && facts->evis_forwarding)
 		wrong.evis_forwarding = facts->evis;
 	if (fault == FAULT_SOME_IS_NONE && facts->evis_forwarding < facts->evis)
@@ -179,7 +179,7 @@ static bool role_right(const struct zevpn_role_facts *f, const struct zevpn_role
 
 	if (!f->evis_said)
 		reason = ZEVPN_ROLE_NO_WORD;
-	if (!f->evis)
+	if (!f->evis_announced)
 		reason = ZEVPN_ROLE_NO_EVI;
 	if (!f->up) {
 		role = ZEVPN_ROLE_NOT_DF;
@@ -240,7 +240,7 @@ static bool every_two_peers(struct zevpn_role_facts *f)
 	return true;
 }
 
-/* Up to four EVIs, with every number of words and of those that say "forwarder" */
+/* Up to four EVIs, all announced or one not, every number of words and of those for "forwarder" */
 static bool every_input(void)
 {
 	for (unsigned int flags = 0; flags < 8; flags++)
@@ -253,10 +253,14 @@ static bool every_input(void)
 						.bypass = flags & 2,
 						.up = flags & 4,
 						.evis = evis,
+						.evis_announced = evis,
 						.evis_said = said,
 						.evis_forwarding = forwarding,
 					};
 
+					if (!every_two_peers(&f))
+						return false;
+					f.evis++;
 					if (!every_two_peers(&f))
 						return false;
 				}
@@ -348,6 +352,7 @@ static bool world_settle(struct world *w, bool refused)
 		.bypass = w->bypass,
 		.up = w->up,
 		.evis = words[w->words].evis,
+		.evis_announced = words[w->words].evis,
 		.evis_said = words[w->words].said,
 		.evis_forwarding = words[w->words].forwarding,
 		.peers = peers,
