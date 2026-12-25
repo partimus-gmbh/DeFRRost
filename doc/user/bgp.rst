@@ -3522,6 +3522,19 @@ Displaying EVPN Domains
    specified, output is displayed in JSON format, an object of the domains
    by name.
 
+Displaying VNIs
+---------------
+
+.. clicmd:: show bgp l2vpn evpn vni [(1-16777215)] [json]
+
+   This command displays the VNIs of the EVPN instance, or one with its
+   details.
+
+   A bridge domain that is new gets the routes that came before it a moment
+   later, by a walk over the EVPN table. The list says how many still wait
+   for that (``waitingForImport`` in JSON). The details of a bridge domain say
+   whether it waits (``waitsForImport``).
+
 Displaying Routes by Route Target
 ----------------------------------------
 

@@ -13,7 +13,7 @@
  * Never run, so no route is withdrawn, advertised, installed or
  * uninstalled:
  *   bgp_evpn_handle_rd_change (counted apart for withdraw and advertise),
- *   bgp_evpn_install_routes, bgp_evpn_uninstall_routes,
+ *   bgp_evpn_install_routes,
  *   bgp_evpn_handle_export_rt_change, bgp_evpn_flood_control_change,
  *   bgp_evpn_handle_vrf_rd_change (withdraw and advertise apart),
  *   bgp_evpn_type5_vrf_pass, update_routes_for_vni,
@@ -39,7 +39,6 @@ struct ecommunity;
 
 extern void __wrap_bgp_evpn_handle_rd_change(struct bgp *bgp, struct evpn_bd *vpn, int withdraw);
 extern int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn);
-extern int __wrap_bgp_evpn_uninstall_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern int __wrap_bgp_evpn_handle_export_rt_change(struct bgp *bgp, struct evpn_bd *vpn);
 extern void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void __wrap_bgp_evpn_handle_vrf_rd_change(struct bgp *bgp_vrf, int withdraw);

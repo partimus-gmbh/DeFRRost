@@ -11,7 +11,9 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_evpn_import.h"
 #include "bgpd/bgp_evpn_vrf_import.h"
+#include "bgpd/bgp_rib_key.h"
 
 /* An IP-VRF advertises its primary IP unless told not to (advertise-primary-ip). */
 #define BGP_EVPN_ADVERTISE_PIP_DEFAULT true
@@ -132,10 +134,9 @@ struct evpn_bd {
  * VNI_FLAG_{IMPRT,EXPRT}_CFGD flags, which are superseded by the
  * rt_config structure.
  */
-/* Bit 0x20 is unused: whether a MAC/IP route carries two labels is what
+	/* Bit 0x20 is unused: whether a MAC/IP route carries two labels is what
  * evpn_bd_macip_carries_l3vni() says.
  */
-#define EVPN_BD_FLAG_ADD 0x40 /* L2VNI Add */
 
 	struct bgp *bgp_vrf; /* back pointer to the vrf instance */
 
@@ -181,7 +182,8 @@ struct evpn_bd {
 	/* List of local ESs */
 	struct list *local_es_evi_list;
 
-	struct zebra_l2_vni_item zl2vni;
+	/* whether it still needs the routes that came before it */
+	struct evpn_import_member import;
 
 	enum vxlan_flood_control vxlan_flood_ctrl;
 
@@ -189,8 +191,6 @@ struct evpn_bd {
 };
 
 DECLARE_QOBJ_TYPE(evpn_bd);
-
-DECLARE_LIST(zebra_l2_vni, struct evpn_bd, zl2vni);
 
 /* Mapping of a fully qualified Import RT to VNIs.
  * The fully qualified import RTs of all VNIs are maintained in a hash
@@ -533,6 +533,12 @@ extern int bgp_evpn_nlri_keyed_malformed(struct peer *peer, afi_t afi, safi_t sa
 struct bgp_evpn_info {
 	/* enable disable dup detect */
 	bool dup_addr_detect;
+
+	/* the bridge domains that need the routes that came before them */
+	struct evpn_import import;
+	/* the next step of the walk that brings them, and where it goes on */
+	struct event *t_import;
+	struct bgp_rib_key import_key;
 
 	/* zebra's replay read the kernel's tables completely */
 	bool zebra_reads_complete;
@@ -1137,8 +1143,20 @@ extern void bgp_evpn_handle_vrf_rd_change(struct bgp *bgp_vrf, int withdraw);
 extern void bgp_evpn_handle_rd_change(struct bgp *bgp, struct evpn_bd *vpn, int withdraw);
 void bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 					      struct ecommunity *new_soo);
+/*
+ * The routes that came before a bridge domain went live come to it later, by a
+ * walk over the EVPN table: whether it still waits for them, how many of the
+ * instance do, and how many walks there were.
+ */
+extern bool bgp_evpn_import_waits(const struct evpn_bd *vpn);
+extern size_t bgp_evpn_import_open(const struct bgp *bgp);
+extern uint64_t bgp_evpn_import_walks(const struct bgp *bgp);
+/* All that wait get their routes before it returns. */
+extern void bgp_evpn_import_finish(struct bgp *bgp);
+/* None waits any more: the instance ends. */
+extern void bgp_evpn_import_stop(struct bgp *bgp);
+extern void bgp_evpn_prune_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern int bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn);
-extern int bgp_evpn_uninstall_routes(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_map_vrf_to_its_rts(struct bgp *bgp_vrf);
 extern void bgp_evpn_unmap_vrf_from_its_rts(struct bgp *bgp_vrf);
 /*
