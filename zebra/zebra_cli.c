@@ -129,10 +129,10 @@ static void lib_interface_zebra_enabled_cli_write(struct vty *vty,
 {
 	bool enabled = yang_dnode_get_bool(dnode, NULL);
 
-	if (!enabled)
-		vty_out(vty, " shutdown\n");
-	else if (show_defaults)
+	if (enabled)
 		vty_out(vty, " no shutdown\n");
+	else
+		vty_out(vty, " shutdown\n");
 }
 
 DEFPY_YANG (bandwidth_if,
