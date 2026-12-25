@@ -19,6 +19,7 @@ forwarder by its preference, leaf2 is not.
   the kernel has it.
 """
 
+import json
 import os
 import re
 import signal
@@ -118,15 +119,35 @@ def restart_zebra(leaf, late):
     load_classic(leaf)
 
 
+def marked_indexes(leaf):
+    """The index of each node, as the kernel's peer markers have it: handle
+    0x60010000 + index, by the node's address."""
+    raw = leaf.cmd_raises("tc -j filter show dev vxlan0 ingress").strip()
+    found = {}
+    for entry in json.loads(raw) if raw else []:
+        options = entry.get("options", {})
+        vtep = options.get("keys", {}).get("enc_src_ip")
+        if vtep:
+            handle = options["handle"]
+            handle = handle if isinstance(handle, int) else int(handle, 0)
+            found[vtep] = handle - 0x60010000
+    return found
+
+
 def filters_shown(leaf, reason, vteps, state=("enforced", None)):
     """The state of the segment's broadcast filters beside the role's reason and
-    the nodes to filter."""
+    the nodes to filter, each with the index that its marker has in the kernel.
+    Which one that is depends on what the kernel held when zebra started."""
     es = evpn_zebra_es(leaf, ESI)
+    marked = marked_indexes(leaf)
+    missing = [vtep for vtep in vteps if vtep not in marked]
+    if missing:
+        return "%s: no marker of %s in the kernel: %s" % (leaf.name, missing, marked)
     want = {
         "state": state[0],
         "reason": state[1],
         "dfReason": reason,
-        "splitHorizonVteps": [{"vtep": vtep, "index": 1} for vtep in vteps],
+        "splitHorizonVteps": [{"vtep": vtep, "index": marked[vtep]} for vtep in vteps],
     }
     found = es.get("bumFilter", {})
     got = {key: found.get(key) for key in want}

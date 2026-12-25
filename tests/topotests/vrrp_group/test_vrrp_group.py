@@ -122,8 +122,16 @@ def test_equal_priorities_elect_one_master(pair, fam):
     start_group(tgen, fam, 100, 100)
 
     def one():
-        got = sorted(router(r).get(fam, {}).get("status", "") for r in (r1, r2))
-        return None if got == ["Backup", "Master"] else "roles of %s: %s" % (fam, got)
+        got = {r.name: router(r).get(fam, {}) for r in (r1, r2)}
+        roles = sorted(inst.get("status", "") for inst in got.values())
+        if roles != ["Backup", "Master"]:
+            return "roles of %s: %s" % (fam, roles)
+        # A master is silent until its device is up. A router that has not heard
+        # it goes on to become master too: the election is not over yet.
+        for name, inst in got.items():
+            if inst["status"] == "Backup" and not inst["stats"]["adverRx"]:
+                return "%s: the %s backup has heard no master: %s" % (name, fam, inst)
+        return None
 
     expect(one, count=20)
     holds(one, seconds=6)
