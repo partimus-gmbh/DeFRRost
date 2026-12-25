@@ -2766,6 +2766,217 @@ static bool plan_qdiscs_not_read(void)
 	       ok;
 }
 
+/* ---- what is sent of a plan ---- */
+
+/* What can happen while a part of the accepts is out. */
+enum {
+	NOTHING,
+	ES_CHANGES,
+	OTHER_ES_CHANGES,
+	OTHER_ES_GOES,
+	PORT_REPLACED,
+	VX_GOES,
+	HAPPENINGS,
+};
+
+/* Two segments of one bridge, at PORT and ACC. */
+struct outlet {
+	struct zevpn_dp_dev devs[DEVS];
+	struct zevpn_dp_es ess[2];
+	unsigned int es_count;
+	uint64_t changes;
+	/* by what happened */
+	bool was[HAPPENINGS];
+};
+
+static struct zevpn_dp_facts outlet_facts(const struct outlet *o)
+{
+	return (struct zevpn_dp_facts){
+		.devs = o->devs, .dev_count = DEVS, .ess = o->ess, .es_count = o->es_count
+	};
+}
+
+static void outlet_happens(struct outlet *o, unsigned int what)
+{
+	o->was[what] = true;
+	if (what == ES_CHANGES)
+		o->ess[0].changes = ++o->changes;
+	else if (what == OTHER_ES_CHANGES)
+		o->ess[1].changes = ++o->changes;
+	else if (what == OTHER_ES_GOES)
+		o->es_count = 1;
+	else if (what == PORT_REPLACED)
+		o->devs[PORT - BR].record = 77;
+	else if (what == VX_GOES)
+		o->devs[VX - BR].record = 0;
+}
+
+/* What a write stands on is not as it was, by the list above. */
+static bool outlet_moved(const struct outlet *o, ifindex_t ifindex)
+{
+	bool other = o->was[OTHER_ES_CHANGES] || o->was[OTHER_ES_GOES];
+
+	switch (ifindex) {
+	case PORT:
+		return o->was[ES_CHANGES] || o->was[PORT_REPLACED];
+	case ACC:
+		return other;
+	case VX:
+		return o->was[ES_CHANGES] || other || o->was[VX_GOES];
+	}
+	return o->was[ES_CHANGES] || other;
+}
+
+static bool outlet_gone(const struct outlet *o, ifindex_t ifindex)
+{
+	return (ifindex == PORT && o->was[PORT_REPLACED]) || (ifindex == VX && o->was[VX_GOES]);
+}
+
+static const struct {
+	ifindex_t ifindex;
+	enum zevpn_dp_op op;
+	/* of the accepts: a delete in the first place, puts in the last */
+	vlanid_t del, put[3];
+} outlet_writes[] = {
+	{ BR, ZEVPN_DP_PUT },
+	{ PORT, ZEVPN_DP_PUT },
+	{ PORT, ZEVPN_DP_VLANS, 10, { 20, 63, 64 } },
+	{ PORT, ZEVPN_DP_DELETE },
+	{ ACC, ZEVPN_DP_VLANS, 30, { 20, 1, 4094 } },
+	{ VX, ZEVPN_DP_PUT },
+	{ VX, ZEVPN_DP_DELETE },
+	{ BR, ZEVPN_DP_CLSACT },
+};
+
+static void outlet_plan(struct zevpn_dp_plan *plan)
+{
+	memset(plan, 0, sizeof(*plan));
+	for (unsigned int i = 0; i < array_size(outlet_writes); i++) {
+		struct zevpn_dp_write write = {
+			.ifindex = outlet_writes[i].ifindex,
+			.op = outlet_writes[i].op,
+			.own.key.pref = i,
+		};
+
+		if (write.op == ZEVPN_DP_VLANS) {
+			darr_append_nz(write.vlans, ZEBRA_TC_VLANS_PLACES);
+			zebra_tc_vlans_set(&write.vlans[0].del, outlet_writes[i].del);
+			for (unsigned int n = 0; n < 3; n++)
+				zebra_tc_vlans_set(&write.vlans[ZEBRA_TC_VLANS_CHAIN].put,
+						   outlet_writes[i].put[n]);
+		}
+		darr_push(plan->writes, write);
+	}
+}
+
+static bool outlet_part_is(const struct zebra_tc_vlans_write part[], vlanid_t del,
+			   const vlanid_t *puts, unsigned int count)
+{
+	struct zebra_tc_vlans want_del = {}, want_put = {};
+
+	if (del)
+		zebra_tc_vlans_set(&want_del, del);
+	for (unsigned int i = 0; i < count; i++)
+		zebra_tc_vlans_set(&want_put, puts[i]);
+	return !memcmp(&part[0].del, &want_del, sizeof(want_del)) &&
+	       !memcmp(&part[ZEBRA_TC_VLANS_CHAIN].put, &want_put, sizeof(want_put)) &&
+	       zebra_tc_vlans_count(part) == count + (del ? 1 : 0);
+}
+
+/*
+ * order is a number with one digit for each answer to a part: what happened
+ * before it, and the errno. Each write is completed once, in the order of the plan.
+ */
+static bool outlet_run(unsigned int order)
+{
+	static const int errors[] = { 0, EIO, ENODATA };
+	struct outlet o = { .es_count = 2, .changes = 5 };
+	struct scene s = scene_bare();
+	struct zevpn_dp_sending sending = {};
+	struct zevpn_dp_facts facts;
+	struct zevpn_dp_plan plan;
+	bool ok = true;
+
+	memcpy(o.devs, s.devs, sizeof(o.devs));
+	o.ess[0] = (struct zevpn_dp_es){ .port = PORT, .port_known = true, .changes = 5 };
+	/* when this one goes the newest change is still the other's */
+	o.ess[1] = (struct zevpn_dp_es){ .port = ACC, .port_known = true, .changes = 4 };
+	facts = outlet_facts(&o);
+	outlet_plan(&plan);
+	zevpn_dp_sending_begin(&sending, &plan, &facts);
+	ok = !plan.writes;
+	for (unsigned int i = 0; ok && i < array_size(outlet_writes); i++) {
+		ifindex_t ifindex = outlet_writes[i].ifindex;
+		enum zevpn_dp_op op = outlet_writes[i].op;
+		struct zevpn_dp_send_next next;
+		vlanid_t puts[3], del = outlet_writes[i].del;
+		unsigned int left = op == ZEVPN_DP_VLANS ? 3 : 0;
+		int error = 0;
+
+		/* the lowest first */
+		memcpy(puts, outlet_writes[i].put, sizeof(puts));
+		if (puts[0] > puts[1])
+			puts[0] = outlet_writes[i].put[1], puts[1] = outlet_writes[i].put[0];
+		while (op == ZEVPN_DP_VLANS && (left || del)) {
+			bool moved = outlet_moved(&o, ifindex);
+			unsigned int count = MIN(left, del ? 1U : 2U);
+
+			if (outlet_gone(&o, ifindex) || (moved && !del)) {
+				error = error ? error : ENODATA;
+				break;
+			}
+			if (moved)
+				left = count = 0;
+			facts = outlet_facts(&o);
+			zevpn_dp_sending_next(&sending, &facts, 2, &next);
+			ok = ok && next.what == ZEVPN_DP_SEND_PART &&
+			     next.write.ifindex == ifindex && !next.write.vlans &&
+			     outlet_part_is(next.part, del, &puts[3 - left], count);
+			del = 0;
+			left -= count;
+			/* nothing goes out beside it */
+			zevpn_dp_sending_next(&sending, &facts, 2, &next);
+			ok = ok && next.what == ZEVPN_DP_SEND_NONE;
+			outlet_happens(&o, order % HAPPENINGS);
+			order /= HAPPENINGS;
+			zevpn_dp_sending_answered(&sending, errors[order % array_size(errors)]);
+			error = error ? error : errors[order % array_size(errors)];
+			order /= array_size(errors);
+		}
+		facts = outlet_facts(&o);
+		zevpn_dp_sending_next(&sending, &facts, 2, &next);
+		if (op != ZEVPN_DP_VLANS && (outlet_gone(&o, ifindex) ||
+					     (op == ZEVPN_DP_DELETE && outlet_moved(&o, ifindex))))
+			error = ENODATA;
+		ok = ok && next.write.own.key.pref == i && next.write.op == op &&
+		     next.write.ifindex == ifindex && !next.write.vlans && next.error == error &&
+		     next.what == (op == ZEVPN_DP_VLANS || error ? ZEVPN_DP_SEND_DONE
+								 : ZEVPN_DP_SEND_WRITE);
+	}
+	if (ok) {
+		struct zevpn_dp_send_next next;
+
+		zevpn_dp_sending_next(&sending, &facts, 2, &next);
+		ok = next.what == ZEVPN_DP_SEND_NONE;
+	}
+	zevpn_dp_sending_fini(&sending);
+	scene_fini(&s);
+	return ok;
+}
+
+static bool sending_every_order(void)
+{
+	/* two devices with two parts each */
+	const unsigned int each = HAPPENINGS * 3;
+
+	for (unsigned int order = 0; order < each * each * each * each; order++)
+		if (!outlet_run(order)) {
+			printf("  order %u\n", order);
+			return false;
+		}
+	return true;
+}
+
 /* ---- the loop ---- */
 
 /* A wrong step around the function: what it is told, or what it leaves. */
@@ -4419,6 +4630,7 @@ int main(void)
 	check("plan: what closes a port is held a second at most", plan_holds_vlans());
 	check("plan: a drop of an index nobody marks with", plan_unmarked_index());
 	check("index: none for the peers of a closed port", closed_no_index());
+	check("sending: parts, their answers and changes in between", sending_every_order());
 	check("loop: every order of eight events", loop_every_order());
 	check("loop: a put that never holds", loop_rival());
 	check("loop: a closed port that somebody opens again and again", loop_rival_closed());
