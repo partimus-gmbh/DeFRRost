@@ -432,6 +432,37 @@ def test_zebra_restarts_on_the_backup(both_on):
     expect(check_forwarding, tgen, gw2, "gw1", count=90)
 
 
+def test_set_goes_while_zebra_is_away(both_on):
+    """A forwarding backup has no filter that tells of the bridge's own entry:
+    of a set that has gone when zebra is back the entry stays, as on a master.
+    Deleted by hand it is gone for good"""
+    tgen = both_on
+    gw2 = tgen.gears["gw2"]
+    expect(check_forwarding, tgen, gw2, "gw1", count=60)
+    try:
+        kill_router_daemons(tgen, "gw2", ["zebra"], save_config=False)
+        try:
+            edit_ok(gw2, "remove", SET)
+        finally:
+            start_router_daemons(tgen, "gw2", ["zebra"])
+        expect(check_vteps, tgen, count=60)
+
+        def entry_stays():
+            if not bridge_local(gw2, VRRP_MAC4, VNI):
+                return "the entry has gone"
+            return [f for f in ingress_filters(gw2) if f[3] == VRRP_MAC4] or None
+
+        holds(entry_stays, seconds=5)
+        gw2.cmd_raises(
+            "bridge fdb del %s dev bridge self local vlan %d" % (VRRP_MAC4, VNI)
+        )
+        holds(lambda: bridge_local(gw2, VRRP_MAC4, VNI) or None, seconds=5)
+    finally:
+        sets = [vrrp_set({"priority": PRIORITY["gw2"]})]
+        edit_ok(gw2, "merge", ROOT, gateway_services("gw2", sets=sets))
+    expect(check_closed, gw2, state="closed", count=60)
+
+
 @pytest.mark.parametrize("value", [1, 2])
 @pytest.mark.parametrize("where", ["all", VRRP_DEV4])
 def test_reverse_path_filter_keeps_it_closed(both_on, where, value):
