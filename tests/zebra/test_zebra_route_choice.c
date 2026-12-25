@@ -7,7 +7,8 @@
  * - A next hop that a route map denies stays denied when its device or an
  *   address of that comes back.
  * - A device that is new and up already, or moves to another VRF while it is up,
- *   brings back what waits for it as one does whose link comes up.
+ *   brings back what waits for it as one does whose link comes up. One that is held
+ *   protodown, or is down in the other VRF, does not.
  * - An answer has a prefix looked at only when that changes something, for
  *   every pair of entries.
  * - The kernel's own route is there when the kernel has it, also where the last
@@ -796,6 +797,9 @@ static bool own_subnet_goes(enum own_gateway where)
 }
 
 /* It sends the route again after the map changed, zebra has not looked at the old one since. */
+/* what the kernel holds protodown, it can say all the same that it is up */
+static devices_t held_down;
+
 /* The kernel says something of a device. */
 static void kernel_says(enum dplane_op_e op, const char *name, ifindex_t ifindex,
 			enum zebra_iftype type, vrf_id_t vrf_id, uint64_t flags)
@@ -817,6 +821,9 @@ static void kernel_says(enum dplane_op_e op, const char *name, ifindex_t ifindex
 	dplane_ctx_set_ifp_zif_slave_type(ctx, vrf_id != VRF_DEFAULT && type != ZEBRA_IF_VRF
 						       ? ZEBRA_IF_SLAVE_VRF
 						       : ZEBRA_IF_SLAVE_NONE);
+	dplane_ctx_set_ifp_protodown_set(ctx, true);
+	dplane_ctx_set_ifp_protodown(ctx, ifindex == IFINDEX(B) &&
+						  CHECK_FLAG(held_down, DEVICE_BIT(B)));
 	zebra_if_dplane_result(ctx);
 	dplane_ctx_fini(&ctx);
 }
@@ -965,6 +972,68 @@ static bool device_moves(bool by_group, bool kernels)
 	route_goes(ZEBRA_ROUTE_BGP);
 	if (by_group)
 		zebra_nhg_proto_del(GROUP_ID, ZEBRA_ROUTE_BGP);
+	subject_vrf = VRF_DEFAULT;
+	device_says(B, VRF_DEFAULT, true);
+	device_addressed(true);
+	return good;
+}
+
+/*
+ * The kernel says that the device is up and that it is held protodown. There is
+ * no way over it before that ends, whatever else comes. is_new: this is its first
+ * message, else it is there without a carrier and gets one, and an address.
+ */
+static bool device_is_held(bool is_new)
+{
+	bool good;
+
+	device_addressed(false);
+	SET_FLAG(held_down, DEVICE_BIT(B));
+	if (is_new)
+		device_goes(B);
+	else
+		device_says(B, VRF_DEFAULT, false);
+	assert(rest());
+	daemon_sends_on_link();
+	assert(goes_by(0));
+	device_says(B, VRF_DEFAULT, true);
+	good = rest() && goes_by(0);
+	if (!is_new) {
+		device_addressed(true);
+		good = goes_by(0) && good;
+	}
+	UNSET_FLAG(held_down, DEVICE_BIT(B));
+	device_says(B, VRF_DEFAULT, true);
+	good = rest() && goes_by(DEVICE_BIT(B)) && good;
+
+	route_goes(ZEBRA_ROUTE_BGP);
+	if (is_new)
+		device_addressed(true);
+	return good;
+}
+
+/*
+ * The message that the device is in the VRF of the route now says as well that it
+ * is down, those in between are lost.
+ */
+static bool device_moves_down(void)
+{
+	bool good;
+
+	device_addressed(false);
+	subject_vrf = RED;
+	daemon_sends_on_link();
+	assert(goes_by(DEVICE_BIT(B)));
+	device_says(B, VRF_DEFAULT, false);
+	assert(rest());
+	device_says(B, VRF_DEFAULT, true);
+	assert(rest() && goes_by(0));
+	device_says(B, RED, false);
+	good = rest() && goes_by(0);
+	device_says(B, RED, true);
+	good = rest() && goes_by(DEVICE_BIT(B)) && good;
+
+	route_goes(ZEBRA_ROUTE_BGP);
 	subject_vrf = VRF_DEFAULT;
 	device_says(B, VRF_DEFAULT, true);
 	device_addressed(true);
@@ -1699,6 +1768,9 @@ static void every_case(const char *mode)
 	}
 	says(mode, "its device moves to its VRF, up all the time", device_moves(false, false));
 	says(mode, "its device moves to its VRF, down and up", device_moves(false, true));
+	says(mode, "its device moves to its VRF and is down there", device_moves_down());
+	says(mode, "its device is new and held protodown", device_is_held(true));
+	says(mode, "its device is held protodown and gets an address", device_is_held(false));
 	says(mode, "many devices are new, one walk", many_devices_are_new());
 	says(mode, "lost in the kernel, then a better one", lost_and_replaced(0));
 	says(mode, "lost in the kernel, then one for the FIB and a better one",
