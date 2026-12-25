@@ -274,7 +274,7 @@ static bool call_no_vlan(void *arg, const struct zfdb_key *key)
 	return br_if && IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info);
 }
 
-static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
+static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_br_obj *obj,
 		      struct zfdb_br_event *send)
 {
 	const struct interface *br_if = bridge_of(key);
@@ -285,8 +285,12 @@ static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_b
 		facts.no_vlan = !key->vlan && call_no_vlan(arg, key);
 		speakers = zfdb_br_speakers(br_if, key->vlan);
 	}
-	if (speakers.l2)
+	if (speakers.l2) {
+		send->service = speakers.l2->service;
 		facts.l2 = claim_mac(speakers.l2, key, br_if);
+		facts.l2.ended = zfdb_br_host_ended(obj, send->service);
+		facts.l2.reads = zfdb_read_open(br_if);
+	}
 	if (speakers.l3)
 		facts.l3 = claim_router_mac(speakers.l3, key, br_if);
 
@@ -294,7 +298,7 @@ static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_b
 	send->no_vlan = facts.no_vlan;
 	send->vxlan[0] = facts.l2.vxlan.port;
 	send->vxlan[1] = facts.l3.vxlan.port;
-	send->shared = told->what == ZFDB_BR_NET && told_elsewhere(key, told);
+	send->shared = obj->told.what == ZFDB_BR_NET && told_elsewhere(key, &obj->told);
 }
 
 /*

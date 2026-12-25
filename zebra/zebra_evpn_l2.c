@@ -235,6 +235,16 @@ static void l2_segments_follow(struct zebra_evpn *zevpn)
 		zebra_evpn_acc_bd_follow(zevpn, NULL, 0);
 }
 
+/* What it had of the hosts is of the service before */
+static void l2_serves_anew(struct zebra_evpn *zevpn)
+{
+	static uint32_t services;
+
+	/* 0 is no service's number */
+	services = services + 1 ? services + 1 : 1;
+	zevpn->service = services;
+}
+
 /* What the kernel has at the place now. The full read brings the hosts of every instance. */
 static void l2_read(struct zebra_evpn *zevpn, const struct zevpn_l2_moves *moves)
 {
@@ -287,6 +297,8 @@ void zevpn_l2_look(struct zebra_evpn *zevpn, bool asked)
 	}
 	/* from here on what the endpoint left of it counts */
 	moves = zevpn_l2_moves(&held, &zevpn->held);
+	if (moves.read_hosts)
+		l2_serves_anew(zevpn);
 	if (moves.write) {
 		l2_stand_log(zevpn);
 		l2_segments_follow(zevpn);
