@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Where an L3 instance stands and what bgpd is told of it, see
+ * Where an instance of EVPN stands and what bgpd is told of it, see
  * zebra_evpn_place.h.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -37,6 +37,7 @@ struct svi {
 	struct zevpn_if_id id;
 	bool up;
 	const struct vrf *vrf;
+	bool vrf_found;
 };
 
 /* Of several SVIs one that serves the tenant, else one that is up, else any */
@@ -54,7 +55,9 @@ static struct svi svi_of_vlan(const struct zevpn_place_facts *f)
 
 	for (unsigned int i = 0; f->vxlan.vlan && i < f->n_vlan_ifs; i++) {
 		const struct zevpn_place_vlan *v = &f->vlan_ifs[i];
-		const struct svi svi = { .id = v->id, .up = v->up, .vrf = v->vrf };
+		const struct svi svi = {
+			.id = v->id, .up = v->up, .vrf = v->vrf, .vrf_found = v->vrf_found
+		};
 		int differs;
 
 		if (v->vlan != f->vxlan.vlan)
@@ -82,11 +85,21 @@ static ifindex_t macvlan_on(const struct zevpn_place_facts *f, const struct svi 
 	return lowest;
 }
 
+/* An L2 instance serves without an SVI too, but not on one that bgpd takes for another tenant's */
+static enum zevpn_word l2_svi_word(const struct zevpn_place_facts *f, const struct svi *svi)
+{
+	if (!svi->up || (svi->vrf_found && (svi->vrf == f->tenant || svi->vrf == f->default_vrf)))
+		return ZEVPN_PLACE_UP;
+	return ZEVPN_PLACE_VRF_MISMATCH;
+}
+
 static enum zevpn_word word_of(const struct zevpn_place_facts *f, const struct svi *svi)
 {
+	bool l2 = f->kind == ZEVPN_INST_L2;
+
 	if (!f->evpn)
 		return ZEVPN_PLACE_EVPN_DISABLED;
-	if (!f->tenant)
+	if (!l2 && !f->tenant)
 		return f->transport ? ZEVPN_PLACE_NO_VRF : ZEVPN_PLACE_TRANSPORT_DISABLED;
 	if (f->carriers != 1)
 		return f->carriers ? ZEVPN_PLACE_AMBIGUOUS : ZEVPN_PLACE_NO_VXLAN_DEVICE;
@@ -101,6 +114,8 @@ static enum zevpn_word word_of(const struct zevpn_place_facts *f, const struct s
 	/* a single device takes the VNI from the VLAN, which only a bridge that filters gives */
 	if (f->bridge.filters ? !f->vxlan.vlan : f->vxlan.single)
 		return ZEVPN_PLACE_NO_VLAN;
+	if (l2)
+		return l2_svi_word(f, svi);
 	if (!svi->id.ifindex)
 		return ZEVPN_PLACE_NO_SVI;
 	if (!svi->up)
@@ -116,17 +131,26 @@ struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f)
 	struct svi svi = {};
 
 	/* only one device that EVPN may use gives the rest */
-	if (f->tenant && f->carriers == 1 && !f->vxlan.link_other_ns) {
+	if ((f->tenant || f->kind == ZEVPN_INST_L2) && f->carriers == 1 && !f->vxlan.link_other_ns) {
 		place.vxlan = f->vxlan.id;
 		place.vlan = f->vxlan.vlan;
 		place.bridge = f->bridge.id;
 	}
+	if (place.bridge.ifindex) {
+		place.filters = f->bridge.filters;
+		place.stay = f->vxlan.stay;
+	}
 	if (place.bridge.ifindex && f->bridge.filters)
 		svi = svi_of_vlan(f);
 	else if (place.bridge.ifindex)
-		svi = (struct svi){ .id = f->bridge.id, .up = f->bridge.up, .vrf = f->bridge.vrf };
+		svi = (struct svi){ .id = f->bridge.id,
+				    .up = f->bridge.up,
+				    .vrf = f->bridge.vrf,
+				    .vrf_found = f->bridge.vrf_found };
 	place.svi = svi.id;
-	place.macvlan = macvlan_on(f, &svi);
+	place.svi_up = svi.up;
+	if (f->kind == ZEVPN_INST_L3)
+		place.macvlan = macvlan_on(f, &svi);
 	place.word = word_of(f, &svi);
 	return place;
 }
@@ -136,15 +160,17 @@ static bool same_content(const struct zevpn_content *a, const struct zevpn_conte
 	return a->vrf_id == b->vrf_id && a->svi == b->svi &&
 	       !memcmp(&a->svi_mac, &b->svi_mac, ETH_ALEN) &&
 	       !memcmp(&a->anycast_mac, &b->anycast_mac, ETH_ALEN) &&
-	       a->is_anycast == b->is_anycast && ipaddr_is_same(&a->source, &b->source);
+	       a->is_anycast == b->is_anycast && ipaddr_is_same(&a->source, &b->source) &&
+	       a->group.s_addr == b->group.s_addr;
 }
 
-enum zevpn_tell zevpn_place_tell(const struct zevpn_told *told, uint32_t session,
-				 const struct zevpn_content *now, bool up, bool requested)
+enum zevpn_tell zevpn_place_tell(enum zevpn_inst_kind kind, const struct zevpn_told *told,
+				 uint32_t session, const struct zevpn_content *now, bool up,
+				 bool requested)
 {
 	bool there = told->there && told->session == session;
 
-	if (there && (!up || told->content.vrf_id != now->vrf_id))
+	if (there && (!up || (kind == ZEVPN_INST_L3 && told->content.vrf_id != now->vrf_id)))
 		return ZEVPN_TELL_DEL;
 	if (up && (requested || !there || !same_content(&told->content, now)))
 		return ZEVPN_TELL_ADD;
@@ -156,6 +182,13 @@ static bool same_if(struct zevpn_if_id a, struct zevpn_if_id b)
 	return a.ifindex == b.ifindex && a.incarnation == b.incarnation;
 }
 
+/* The rows of the instance on the device and the bridge are at another place */
+static bool rows_move(const struct zevpn_place *h, const struct zevpn_place *n)
+{
+	return !same_if(h->vxlan, n->vxlan) || !same_if(h->bridge, n->bridge) ||
+	       h->filters != n->filters || h->stay != n->stay || h->vlan != n->vlan;
+}
+
 struct zevpn_l3_moves zevpn_l3_moves(const struct zevpn_stand *held, const struct zevpn_stand *now)
 {
 	const struct zevpn_place *h = &held->place, *n = &now->place;
@@ -165,7 +198,7 @@ struct zevpn_l3_moves zevpn_l3_moves(const struct zevpn_stand *held, const struc
 	struct zevpn_l3_moves m = {};
 
 	m.release = device && held->single && h->vxlan.ifindex;
-	m.macs = device || !same_if(h->bridge, n->bridge) || h->vlan != n->vlan;
+	m.macs = rows_move(h, n);
 	m.write = m.macs || svi || h->macvlan != n->macvlan || h->word != n->word;
 	m.hops = svi || held->svi_vrf != now->svi_vrf ||
 		 memcmp(&held->svi_mac, &now->svi_mac, ETH_ALEN) || (is && !was);
@@ -174,5 +207,21 @@ struct zevpn_l3_moves zevpn_l3_moves(const struct zevpn_stand *held, const struc
 	m.neighbors = m.hold ||
 		      (is && now->single && memcmp(&held->vxlan_mac, &now->vxlan_mac, ETH_ALEN));
 	m.offer = (was && held->single) != (is && now->single) || (is && now->single && device);
+	return m;
+}
+
+struct zevpn_l2_moves zevpn_l2_moves(const struct zevpn_place *h, const struct zevpn_place *n)
+{
+	bool was = h->word == ZEVPN_PLACE_UP, is = n->word == ZEVPN_PLACE_UP;
+	struct zevpn_l2_moves m = {};
+
+	m.rows = rows_move(h, n);
+	m.svi = m.rows || !same_if(h->svi, n->svi) || h->svi_up != n->svi_up;
+	m.write = m.svi || h->word != n->word;
+	m.leftovers = n->vxlan.ifindex &&
+		      (!same_if(h->vxlan, n->vxlan) || (n->vlan && h->vlan != n->vlan));
+	m.read_hosts = is && (m.rows || !was);
+	/* those that the kernel kept over a down of the SVI ended here, and it says nothing of them */
+	m.read_neighbors = is && n->svi_up && (m.svi || !was);
 	return m;
 }

@@ -53,6 +53,7 @@ static bool same_if(struct zevpn_if_id a, struct zevpn_if_id b)
 /* an instance that serves: its device in a bridge that filters, its SVI in its VRF */
 static const struct zevpn_place_vlan one_svi[] = { { V1, VID, true, A } };
 static const struct zevpn_place_facts serving = {
+	.kind = ZEVPN_INST_L3,
 	.evpn = true,
 	.transport = true,
 	.tenant = A,
@@ -373,20 +374,23 @@ static void every_tell(void)
 						  : ZEVPN_TELL_NOTHING;
 
 		result(names[field],
-		       zevpn_place_tell(&told, 7, &now, true, false) == want &&
-			       zevpn_place_tell(&told, 7, &now, true, true) ==
+		       zevpn_place_tell(ZEVPN_INST_L3, &told, 7, &now, true, false) == want &&
+			       zevpn_place_tell(ZEVPN_INST_L3, &told, 7, &now, true, true) ==
 				       (field == 6 ? ZEVPN_TELL_DEL : ZEVPN_TELL_ADD));
 		for (unsigned int asked = 0; asked < 2; asked++) {
 			/* down: the end once, to the session that was told */
 			told.there = true;
-			over &= zevpn_place_tell(&told, 7, &now, false, asked) == ZEVPN_TELL_DEL &&
-				zevpn_place_tell(&told, 8, &now, false, asked) ==
+			over &= zevpn_place_tell(ZEVPN_INST_L3, &told, 7, &now, false, asked) ==
+					ZEVPN_TELL_DEL &&
+				zevpn_place_tell(ZEVPN_INST_L3, &told, 8, &now, false, asked) ==
 					ZEVPN_TELL_NOTHING;
-			first &= zevpn_place_tell(&told, 8, &now, true, asked) == ZEVPN_TELL_ADD;
+			first &= zevpn_place_tell(ZEVPN_INST_L3, &told, 8, &now, true, asked) ==
+				 ZEVPN_TELL_ADD;
 			told.there = false;
-			over &= zevpn_place_tell(&told, 7, &now, false, asked) ==
+			over &= zevpn_place_tell(ZEVPN_INST_L3, &told, 7, &now, false, asked) ==
 				ZEVPN_TELL_NOTHING;
-			first &= zevpn_place_tell(&told, 7, &now, true, asked) == ZEVPN_TELL_ADD;
+			first &= zevpn_place_tell(ZEVPN_INST_L3, &told, 7, &now, true, asked) ==
+				 ZEVPN_TELL_ADD;
 		}
 	}
 	result("told: a session that was told nothing gets it", first);
@@ -623,6 +627,7 @@ static struct zevpn_place_facts facts_of(const struct node *n, unsigned int i,
 					 struct zevpn_place_macvlan macvlan_ifs[2])
 {
 	struct zevpn_place_facts f = {
+		.kind = ZEVPN_INST_L3,
 		.evpn = n->evpn,
 		.transport = true,
 		.tenant = vrf_of(n->inst[i].tenant),
@@ -830,7 +835,7 @@ static void tell(struct node *n, unsigned int i, bool up, bool requested)
 
 		if (fault == FAULT_FLAG_NOT_COMPARED && told->there)
 			now.is_anycast = told->content.is_anycast;
-		what = zevpn_place_tell(told,
+		what = zevpn_place_tell(ZEVPN_INST_L3, told,
 					fault == FAULT_TOLD_OUTLIVES_SESSION ? told->session
 									     : n->session,
 					&now, up, requested);

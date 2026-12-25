@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Where an L3 instance stands and what bgpd is told of it, without I/O.
+ * Where an instance of either kind stands and what bgpd is told of it, without
+ * I/O.
  *
- * zebra keeps for each L3VNI a VXLAN device, a bridge, a VLAN, an SVI and a
- * MAC-VLAN. zevpn_place_decide() says all five and why the instance does not
- * serve, from what zebra has of the interfaces now and never from what the
- * instance had before. zevpn_l3_moves() says what follows from the difference
- * and zevpn_place_tell() what bgpd hears. zebra_evpn_l3.c gathers the facts and
- * does the rest.
+ * zebra keeps for each VNI of EVPN a VXLAN device, a bridge, a VLAN and an SVI,
+ * for an L3VNI a MAC-VLAN too. zevpn_place_decide() says them and why the
+ * instance does not serve, from what zebra has of the interfaces now and never
+ * from what the instance had before. zevpn_l2_moves() and zevpn_l3_moves() say
+ * what follows from the difference and zevpn_place_tell() what bgpd hears.
+ * Who asks gathers the facts and does the rest (zebra_evpn_l2.c, zebra_evpn_l3.c).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -22,6 +23,8 @@
 #include "lib/prefix.h"
 #include "lib/vlan.h"
 #include "lib/vrf.h"
+
+#include "zebra/zebra_evpn_inst.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,7 +60,7 @@ extern const char *zevpn_word_name(enum zevpn_word word);
 /*
  * An interface of the kernel in one of its lives, ifindex 0: none. A rename is the
  * same life. zebra makes a new interface of it and lets the old one go, and the
- * instance with it (zevpn_l3_let_go()): what was held there is none then.
+ * instance with it (zevpn_interface_ends()): what was held there is none then.
  */
 struct zevpn_if_id {
 	ifindex_t ifindex;
@@ -71,6 +74,8 @@ struct zevpn_place_vlan {
 	bool up;
 	/* compared, never read: two VRFs can have one number */
 	const struct vrf *vrf;
+	/* the number of its VRF leads to that VRF */
+	bool vrf_found;
 };
 
 /* A MAC-VLAN on an interface that may be the SVI */
@@ -81,12 +86,18 @@ struct zevpn_place_macvlan {
 	const struct vrf *vrf;
 };
 
-/* What zebra has of one L3VNI now, by value */
+/* What zebra has of the VNI of an instance now, by value */
 struct zevpn_place_facts {
+	enum zevpn_inst_kind kind;
 	bool evpn;
 	bool transport;
-	/* NULL: the instance has no tenant */
+	/*
+	 * L3: the VRF that the instance is bound to, NULL: none.
+	 * L2: the VRF that its entry names, NULL: it is not there.
+	 */
 	const struct vrf *tenant;
+	/* where an SVI is that has no VRF of its own */
+	const struct vrf *default_vrf;
 	/* how many VXLAN devices have the VNI, and the one if it is alone */
 	unsigned int carriers;
 	struct {
@@ -97,6 +108,8 @@ struct zevpn_place_facts {
 		/* of the VNI in zebra's table, 0: none */
 		vlanid_t vlan;
 		bool blocked;
+		/* the number of the port's stay in its bridge */
+		uint32_t stay;
 	} vxlan;
 	/* its bridge, none too if zebra does not know the one the device names */
 	struct {
@@ -104,6 +117,7 @@ struct zevpn_place_facts {
 		bool filters;
 		bool up;
 		const struct vrf *vrf;
+		bool vrf_found;
 	} bridge;
 	/* in any order */
 	const struct zevpn_place_vlan *vlan_ifs;
@@ -115,8 +129,17 @@ struct zevpn_place_facts {
 struct zevpn_place {
 	struct zevpn_if_id vxlan;
 	struct zevpn_if_id bridge;
+	/*
+	 * The bridge's rows and its SVI are others when it starts or stops to filter,
+	 * and the kernel drops the rows at a port that leaves, also if it comes back.
+	 */
+	bool filters;
+	uint32_t stay;
 	vlanid_t vlan;
 	struct zevpn_if_id svi;
+	/* an L2 instance has its SVI also while that is down, bgpd hears of it while it is up */
+	bool svi_up;
+	/* of an L3 instance */
 	ifindex_t macvlan;
 	enum zevpn_word word;
 };
@@ -124,7 +147,7 @@ struct zevpn_place {
 /* Each field is decided whatever the word is: down and up is no move. */
 extern struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f);
 
-/* What an L3VNI_ADD says, as it is encoded */
+/* What a VNI_ADD or an L3VNI_ADD says, as it is encoded: a field that it does not have is zero */
 struct zevpn_content {
 	vrf_id_t vrf_id;
 	ifindex_t svi;
@@ -132,9 +155,10 @@ struct zevpn_content {
 	struct ethaddr anycast_mac;
 	bool is_anycast;
 	struct ipaddr source;
+	struct in_addr group;
 };
 
-/* The last L3VNI_ADD, and the session of bgpd that got it */
+/* The last VNI_ADD or L3VNI_ADD, and the session of bgpd that got it */
 struct zevpn_told {
 	bool there;
 	uint32_t session;
@@ -148,9 +172,13 @@ enum zevpn_tell {
 	ZEVPN_TELL_DEL,
 };
 
-/* now is read if the instance is up. requested: bgpd has asked, it is told in any case. */
-extern enum zevpn_tell zevpn_place_tell(const struct zevpn_told *told, uint32_t session,
-					const struct zevpn_content *now, bool up, bool requested);
+/*
+ * now is read if the instance is up. requested: bgpd has asked, it is told in any case.
+ * bgpd takes an L3 instance for one VRF alone, an L2 one follows its SVI into another.
+ */
+extern enum zevpn_tell zevpn_place_tell(enum zevpn_inst_kind kind, const struct zevpn_told *told,
+					uint32_t session, const struct zevpn_content *now, bool up,
+					bool requested);
 
 /* What zebra has written of an instance, or is about to write */
 struct zevpn_stand {
@@ -181,6 +209,21 @@ struct zevpn_l3_moves {
 
 extern struct zevpn_l3_moves zevpn_l3_moves(const struct zevpn_stand *held,
 					    const struct zevpn_stand *now);
+
+/* The same for an L2 instance, which has hosts. The kernel's ones end where the place does. */
+struct zevpn_l2_moves {
+	/* the place */
+	bool write; /* the fields or the word */
+	bool rows;  /* rows of the bridge and the device, old place and new one; its MACs end */
+	bool svi;   /* rows of the SVI's neighbors, the old one's and the new one's; they end */
+	bool leftovers; /* a device or a VLAN new to the instance: rows of an earlier zebra */
+	/* being up */
+	bool read_hosts;     /* the MACs of the VLAN and the row of the group */
+	bool read_neighbors; /* the neighbors of the SVI */
+};
+
+extern struct zevpn_l2_moves zevpn_l2_moves(const struct zevpn_place *held,
+					    const struct zevpn_place *now);
 
 #ifdef __cplusplus
 }

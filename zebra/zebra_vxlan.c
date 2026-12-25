@@ -2031,12 +2031,12 @@ static void zl3vni_tell_state(struct zebra_l3vni *zl3vni, bool up, bool asked)
 	/* BGP may not be running. */
 	if (!session)
 		return;
-	tell = zevpn_place_tell(told, session, &now, up, asked);
+	tell = zevpn_place_tell(ZEVPN_INST_L3, told, session, &now, up, asked);
 	if (tell == ZEVPN_TELL_DEL) {
 		zl3vni_send_del_to_client(zl3vni, told->content.vrf_id);
 		told->there = false;
 		/* under another VRF it begins anew */
-		tell = zevpn_place_tell(told, session, &now, up, asked);
+		tell = zevpn_place_tell(ZEVPN_INST_L3, told, session, &now, up, asked);
 	}
 	if (tell == ZEVPN_TELL_ADD) {
 		zl3vni_send_add_to_client(zl3vni, &now);
