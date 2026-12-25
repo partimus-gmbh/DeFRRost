@@ -414,6 +414,22 @@ int sockopt_tcp_rtt(int sock)
 #endif
 }
 
+bool sockopt_tcp_peer_closed(int sock)
+{
+#ifdef TCP_INFO
+	struct tcp_info ti;
+	socklen_t len = sizeof(ti);
+
+	if (getsockopt(sock, IPPROTO_TCP, TCP_INFO, &ti, &len) != 0)
+		return false;
+
+	/* its end was received, or a reset */
+	return ti.tcpi_state == TCP_CLOSE_WAIT || ti.tcpi_state == TCP_CLOSE;
+#else
+	return false;
+#endif
+}
+
 /*
  * The key of password for su on sock: for the prefix of su and prefixlen
  * where prefix is set (prefixlen 0 is the key of every address of the
