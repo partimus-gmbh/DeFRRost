@@ -541,6 +541,72 @@ static void sweep_waits(void)
 	      "it waits for a read of the FDB");
 }
 
+/* The kernel tells of a next hop of another program, to VTEP 9 */
+static void others_told(uint32_t number, bool read, bool deleted)
+{
+	const struct dplane_nh_fdb_told told = {
+		.number = number,
+		.read = read,
+		.deleted = deleted,
+		.found.what = deleted ? ZNH_NONE : ZNH_HOP,
+		.found.gateway = vtep_of(9),
+	};
+	const struct znh_wish is = { .what = ZNH_HOP, .gateway = vtep_of(9) };
+	struct zebra_dplane_ctx *ctx = dplane_nh_fdb_told_ctx(&told);
+
+	if (deleted)
+		assert(!kernel_delete(number));
+	else
+		assert(!kernel_put(number, &is, ZFDB_DEV_MSG_CREATE));
+	zebra_evpn_nh_told(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/* The segment 1 and its one peer after what was told of number */
+static void others_stay(const char *name, uint32_t number)
+{
+	const struct ipaddr vtep = vtep_of(9);
+	const struct thing *t;
+	char got[128];
+
+	peer_comes(1, 2);
+	kernel_runs();
+	peers_text(1, got, sizeof(got));
+	t = kernel_find(number);
+	if (t && ipaddr_is_same(&t->is.gateway, &vtep))
+		strlcat(got, ", the other one stays", sizeof(got));
+	check(name, got, "es1 192.0.2.2, the other one stays");
+}
+
+/* An old group and another program's next hop have their low bits in common */
+static void others_and_old(void)
+{
+	start_reads();
+	others_told(EVPN_NH_ID_TYPE_BIT | 1, true, false);
+	sweep();
+	others_stay("an old group ends, another program has the next hop of its low bits",
+		    EVPN_NH_ID_TYPE_BIT | 1);
+}
+
+static void others_come_later(void)
+{
+	others_told(EVPN_NH_ID_TYPE_BIT | 1, false, false);
+	others_told(EVPN_NH_ID_TYPE_BIT | 2, false, false);
+	others_stay("another program makes a next hop while zebra runs", EVPN_NH_ID_TYPE_BIT | 1);
+}
+
+static void others_go(void)
+{
+	char got[128];
+
+	others_told(EVPN_NH_ID_TYPE_BIT | 1, true, false);
+	others_told(EVPN_NH_ID_TYPE_BIT | 1, false, true);
+	peer_comes(1, 2);
+	kernel_runs();
+	snprintfrr(got, sizeof(got), "0x%x", next_hop_of(2));
+	check("another program deletes its next hop, and the number is free", got, "0x10000001");
+}
+
 /* What another program has at a number of zebra's range is no old thing of zebra */
 static void sweep_leaves_others(void)
 {
@@ -648,6 +714,9 @@ int main(int argc, char **argv)
 	in_child("the other segment first", other_segment_first);
 	in_child("the sweep", sweep_waits);
 	in_child("the sweep and another program", sweep_leaves_others);
+	in_child("another program and an old group", others_and_old);
+	in_child("another program comes", others_come_later);
+	in_child("another program goes", others_go);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

@@ -39,6 +39,7 @@ from l2_nhg_common import (  # noqa: E402
     LO,
     ROUTERS,
     carrier,
+    delete_next_hop,
     expect,
     expect_reached,
     kernel_peers,
@@ -211,3 +212,58 @@ def test_each_segment_has_its_group(tgen, pe1, graceful):
             expect_reached(all_three, what, pe1, mac, name, count=10)
     finally:
         carrier(pe3, "es3", False)
+
+
+def test_another_programs_next_hops_stay(tgen, pe1):
+    """Another program has next hops whose numbers have their low bits in common with
+    those of the groups of the zebra before. Those groups end behind a graceful start,
+    when zebra has new ones already. The next hops that it makes after that leave the
+    other program's alone."""
+    pe2, pe3 = tgen.gears["pe2"], tgen.gears["pe3"]
+    other = "192.0.2.99"
+    before = len(log_of(pe1))
+    kill(pe1, "zebra")
+    there = next_hops(pe1)
+    kind = min(i for i, n in there.items() if "fdb" in n and "gateway" in n) & ~COUNT
+    numbers = [kind | i for i in range(1, 25) if kind | i not in there]
+    run(pe1, *("ip nexthop add id %d via %s fdb" % (i, other) for i in numbers))
+    try:
+        start_daemon(pe1, "zebra", "-K%d" % GRACE)
+        load_classic(pe1)
+        has_peers(pe1)
+
+        def swept():
+            log = log_of(pe1)[before:]
+            return None if "Sweeping the RIB" in log else "it has not run"
+
+        expect(swept, "the sweep", GRACE + 30)
+        carrier(pe3, "es3", True)
+
+        def whole(peers):
+            def check():
+                known = {s: zebra_peers(pe1, s) for s in peers}
+                has = {s: kernel_peers(pe1, s) for s in peers if peers[s]}
+                want = {s: v for s, v in peers.items() if v}
+                if known == peers and has == want:
+                    return None
+                return "peers %s, in the kernel %s" % (known, has)
+
+            return check
+
+        es3 = {"es3": [LO["pe3"]]}
+        expect(whole(es3), "es3 at pe1", 60)
+        for segment in ("es1", "es2"):
+            carrier(pe2, segment, False)
+        expect(whole({"es1": [], "es2": [], **es3}), "pe2 has left", 60)
+        for segment in ("es1", "es2"):
+            carrier(pe2, segment, True)
+        back = {"es1": [LO["pe2"]], "es2": [LO["pe2"]], **es3}
+        expect(whole(back), "pe2 is back", 60)
+        there = next_hops(pe1)
+        lost = [i for i in numbers if there.get(i, {}).get("gateway") != other]
+        assert not lost, "the other program has lost %s of %s" % (lost, there)
+    finally:
+        carrier(pe3, "es3", False)
+        for segment in ("es1", "es2"):
+            carrier(pe2, segment, True)
+        delete_next_hop(pe1, *(i for i in numbers if i in next_hops(pe1)))

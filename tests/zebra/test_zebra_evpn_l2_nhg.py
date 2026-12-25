@@ -46,5 +46,11 @@ for case in [
     "the sweep: ran to its end",
     "another program's next hop at the sweep",
     "the sweep and another program: ran to its end",
+    "an old group ends, another program has the next hop of its low bits",
+    "another program and an old group: ran to its end",
+    "another program makes a next hop while zebra runs",
+    "another program comes: ran to its end",
+    "another program deletes its next hop, and the number is free",
+    "another program goes: ran to its end",
 ]:
     TestZebraEvpnL2Nhg.okfail(case)

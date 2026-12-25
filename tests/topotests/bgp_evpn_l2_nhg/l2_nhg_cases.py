@@ -193,8 +193,8 @@ def test_a_peer_goes_after_a_next_hop_was_deleted(tgen, leaf):
 
 @pytest.fixture
 def taken(tgen, leaf):
-    """es2 has ended, and the numbers its group can get have a next hop of another
-    program, which is no group. Then es2 starts again. Gives those numbers."""
+    """es2 has ended, and another program has next hops, which are no groups, at the
+    first numbers that no group has. Then es2 starts again. Gives those numbers."""
     kind = number_of(leaf, "es1") & ~COUNT
     for name in ("pe1", "pe2"):
         carrier(tgen.gears[name], "es2", False)
@@ -229,16 +229,44 @@ def give_back(leaf, numbers):
     delete_next_hop(leaf, *left)
 
 
-def test_a_foreign_next_hop_has_the_number(leaf, taken):
-    "zebra's group takes the place of what another program has at its number."
-    assert number_of(leaf, "es2") in taken
+def test_another_program_has_the_free_numbers(leaf, taken):
+    "zebra's group gets a number that nobody has, and the other program keeps its own."
+    whole = segment_is(leaf, "es2", "pe1", "pe2")
+    expect_reached(whole, "es2 is whole", leaf, H2, "pe1", "pe2", count=REPAIR)
+    assert number_of(leaf, "es2") not in taken
+    there = next_hops(leaf)
+    lost = [i for i in taken if there.get(i, {}).get("blackhole", 0) is not None]
+    assert not lost, "the other program has lost %s" % lost
+
+
+@pytest.fixture
+def replaced(leaf):
+    """Another program has deleted es2's group and has a next hop at its number, which
+    is no group. Gives the number."""
+    number = number_of(leaf, "es2")
+    batch = "nexthop del id %d\\nnexthop add id %d blackhole\\n" % (number, number)
+
+    def replace():
+        # zebra can be faster, and has its group there again
+        status, out, _ = leaf.net.cmd_status(
+            "printf '%s' | ip -batch - 2>&1" % batch, warn=False
+        )
+        return out if status else None
+
+    expect(replace, "a next hop at the number of es2's group", REPAIR)
+    yield number
+    give_back(leaf, [number])
+
+
+def test_a_foreign_next_hop_has_the_number(leaf, replaced):
+    "zebra's group takes the place of what another program has put at its number."
     whole = segment_is(leaf, "es2", "pe1", "pe2")
     expect_reached(whole, "es2 is whole", leaf, H2, "pe1", "pe2", count=REPAIR)
 
 
-def test_a_refused_group_is_not_active(leaf, taken):
+@pytest.mark.usefixtures("replaced")
+def test_a_refused_group_is_not_active(leaf):
     "zebra calls the group active if the kernel has it, and only then."
-    assert number_of(leaf, "es2") in taken
 
     def agree():
         flags = zebra_segment(leaf, "es2").get("flags", [])
@@ -250,9 +278,9 @@ def test_a_refused_group_is_not_active(leaf, taken):
     expect(agree, "zebra says what the kernel has", REPAIR)
 
 
-def test_a_refused_group_is_tried_again(leaf, taken):
+def test_a_refused_group_is_tried_again(leaf, replaced):
     "The other program gives the number back: es2 gets its group."
-    give_back(leaf, taken)
+    give_back(leaf, [replaced])
     expect(segment_is(leaf, "es2", "pe1", "pe2"), "es2 is whole", REPAIR)
 
 
