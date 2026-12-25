@@ -1868,7 +1868,8 @@ static int bgp_collision_detect(struct peer_connection *connection, struct in_ad
 	/*
 	 * Do not accept the new connection in Established or Clearing
 	 * states. Note that a peer GR is handled by closing the existing
-	 * connection upon receipt of new one.
+	 * connection upon receipt of new one, whose OPEN exchange begins only
+	 * when the existing one has left Clearing (bgp_accept_waits()).
 	 */
 	if (peer_established(other) ||
 	    other->status == Clearing) {
