@@ -164,7 +164,7 @@ enum zfdb_br_msg {
 };
 
 /* The most messages one operation sends */
-#define ZFDB_BR_MSG_MAX 7
+#define ZFDB_BR_MSG_MAX 11
 
 struct zfdb_br_answer {
 	/* a device that was asked for is a row here */
@@ -204,7 +204,10 @@ struct zfdb_br_result {
 	bool unlearn_again : 1;
 	/* refused, no place: the errno of the write, 0 for a local row. Not known: the last */
 	int16_t err;
-	/* the put of the own entry was refused with this errno, and the outcome is the row beneath */
+	/*
+	 * What was asked of the own entry was refused with this errno: the put, and
+	 * the outcome is the row beneath, or the delete, and the outcome is the entry
+	 */
 	int16_t own_err;
 };
 
@@ -236,7 +239,7 @@ enum zfdb_br_phase {
 
 struct zfdb_br_operation {
 	struct zfdb_br_wish wish;
-	/* that of the wish, but for a refused put of the own entry that waits for its pause */
+	/* that of the wish, but for a refused put or delete of the own entry that waits for its pause */
 	enum zfdb_gw_ask gateway;
 	/* the VXLAN port on which the last answer left zebra's row, or 0 */
 	ifindex_t own;
@@ -270,6 +273,10 @@ struct zfdb_br_operation {
 	/* release: the access port of a row that does not age, and gets one that does */
 	ifindex_t ages;
 	int refused;
+	/* the errno of a refused delete and its port, and that a put behind it was looked at */
+	int kept_err;
+	ifindex_t kept;
+	bool put_looked;
 	struct zfdb_br_result result;
 };
 
@@ -383,7 +390,7 @@ struct zfdb_br_obj {
 	};
 	/* read the MAC once the key is settled or ends */
 	bool read_again : 1;
-	/* the operation that is out goes in the pause of a refused own entry, without its put */
+	/* the operation that is out goes in the pause of a refused own entry, and leaves that */
 	bool in_pause : 1;
 	/* the gateway's record knows that no frame finds the key's row */
 	bool gw_sleeps : 1;

@@ -149,12 +149,22 @@ static bool err_no_place(int err)
 	return err == EPERM || err == EINVAL || err == EOPNOTSUPP || err == ENODEV;
 }
 
-/* Behind a delete with this answer the row is not on the port */
+/* Behind a delete with this answer the row is not there: it went, nobody had it, or its device ended */
 static bool answer_gone(const struct zfdb_br_answer *answer)
 {
 	return answer->kind == ZFDB_DEV_ANSWER_TAKEN ||
 	       (answer->kind == ZFDB_DEV_ANSWER_ERROR &&
-		(answer->err == ENOENT || err_no_place(answer->err)));
+		(answer->err == ENOENT || answer->err == ENODEV));
+}
+
+/*
+ * The kernel refused the delete, which says nothing of the row: a port or the
+ * bridge that has lost the VLAN keeps the rows there that do not age.
+ */
+static bool answer_refused(const struct zfdb_br_answer *answer)
+{
+	return answer->kind == ZFDB_DEV_ANSWER_ERROR && !answer_gone(answer) &&
+	       err_no_place(answer->err);
 }
 
 /* A VXLAN port that zebra knows of for this key */
@@ -201,9 +211,33 @@ static enum zfdb_br_msg op_not_known(struct zfdb_br_operation *op,
 	return op_end(op, ZFDB_BR_NOT_KNOWN, answer ? answer->err : 0);
 }
 
+/* The put was refused, or the delete, or both */
+static enum zfdb_br_msg op_end_refused(struct zfdb_br_operation *op)
+{
+	/* the static row has gone with the delete: frames are flooded */
+	if (op->wish.want == ZFDB_BR_RELEASE && !op->kept_err)
+		return op_end(op, ZFDB_BR_NO_ROW, 0);
+	if (op->wish.want == ZFDB_BR_HOST && err_no_place(op->refused))
+		return op_end(op, ZFDB_BR_NO_PLACE, op->refused);
+	return op_end(op, ZFDB_BR_REFUSED, op->refused ?: op->kept_err);
+}
+
+/* The row is where it was, and the kernel does not take it away */
+static enum zfdb_br_msg op_end_kept(struct zfdb_br_operation *op)
+{
+	op->result.inactive = false;
+	if (!op->row.on_bridge || op->gateway == ZFDB_GW_ASK_NOTHING)
+		return op_end_refused(op);
+	op->result.own_err = op->kept_err;
+	return op_end(op, ZFDB_BR_OWN_ENTRY, 0);
+}
+
 static enum zfdb_br_msg op_delete(struct zfdb_br_operation *op, enum zfdb_br_phase phase,
 				  ifindex_t port)
 {
+	/* it was refused there, and the row was found there again */
+	if (op->kept_err && op->kept == port)
+		return op_end_kept(op);
 	op->phase = phase;
 	op->port = port;
 	return ZFDB_BR_MSG_DELETE;
@@ -235,6 +269,30 @@ static enum zfdb_br_msg op_put(struct zfdb_br_operation *op)
 							     : op->wish.inactive,
 	};
 	return ZFDB_BR_MSG_PUT;
+}
+
+static bool wish_has_row(const struct zfdb_br_wish *wish)
+{
+	return wish->want == ZFDB_BR_NET || wish->want == ZFDB_BR_ACCESS ||
+	       wish->want == ZFDB_BR_HOST;
+}
+
+/*
+ * A refused delete. What has become of the row says a look, once: a put in
+ * front of it takes the row to the wished port, where the kernel deletes it if
+ * the put has left a mark. A destination that ages does not take "local" away.
+ */
+static enum zfdb_br_msg op_delete_refused(struct zfdb_br_operation *op, int err)
+{
+	if (op->kept_err)
+		return op_end_kept(op);
+	op->kept_err = err;
+	op->kept = op->port;
+	if (op->phase == ZFDB_BR_PHASE_DELETE_FOUND && wish_has_row(&op->wish) &&
+	    !(op->row.state == ZFDB_BR_ROW_LOCAL && op->wish.want == ZFDB_BR_NET &&
+	      !op->wish.sticky))
+		return op_put(op);
+	return op_look(op);
 }
 
 /* What the other owners wish */
@@ -365,12 +423,6 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, bool vxlan)
 	return op_end(op, ZFDB_BR_LEFT, 0);
 }
 
-static bool wish_has_row(const struct zfdb_br_wish *wish)
-{
-	return wish->want == ZFDB_BR_NET || wish->want == ZFDB_BR_ACCESS ||
-	       wish->want == ZFDB_BR_HOST;
-}
-
 static enum zfdb_br_msg op_found_none(struct zfdb_br_operation *op)
 {
 	return wish_has_row(&op->wish) ? op_put(op) : op_end(op, ZFDB_BR_NO_ROW, 0);
@@ -390,16 +442,6 @@ static enum zfdb_br_msg op_looked(struct zfdb_br_operation *op, const struct zfd
 	return ZFDB_BR_MSG_KIND;
 }
 
-static enum zfdb_br_msg op_end_refused(struct zfdb_br_operation *op)
-{
-	/* the static row has gone with the delete: frames are flooded */
-	if (op->wish.want == ZFDB_BR_RELEASE)
-		return op_end(op, ZFDB_BR_NO_ROW, 0);
-	if (op->wish.want == ZFDB_BR_HOST && err_no_place(op->refused))
-		return op_end(op, ZFDB_BR_NO_PLACE, op->refused);
-	return op_end(op, ZFDB_BR_REFUSED, op->refused);
-}
-
 enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br_answer *answer)
 {
 	switch (op->phase) {
@@ -409,7 +451,8 @@ enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br
 		return op_begin(op);
 
 	case ZFDB_BR_PHASE_UNLEARN:
-		op->result.unlearn_again = !answer_gone(answer);
+		/* it is a learned one, which goes with its port and with the VLAN there */
+		op->result.unlearn_again = !answer_gone(answer) && !answer_refused(answer);
 		if (answer->kind == ZFDB_DEV_ANSWER_LOST)
 			break;
 		return op_begin(op);
@@ -423,6 +466,8 @@ enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br
 		return op_beneath(op);
 
 	case ZFDB_BR_PHASE_DELETE_OWN:
+		if (answer_refused(answer))
+			return op_delete_refused(op, answer->err);
 		if (!answer_gone(answer))
 			break;
 		/* what is not there is elsewhere: a host has moved it, and the mark with it */
@@ -447,6 +492,8 @@ enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br
 		return op_found_none(op);
 
 	case ZFDB_BR_PHASE_DELETE_FOUND:
+		if (answer_refused(answer))
+			return op_delete_refused(op, answer->err);
 		if (!answer_gone(answer))
 			break;
 		op->found = 0;
@@ -462,11 +509,17 @@ enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br
 		return op_delete(op, ZFDB_BR_PHASE_DELETE_ENTRY, op->row.port);
 
 	case ZFDB_BR_PHASE_DELETE_ENTRY:
+		if (answer_refused(answer))
+			return op_delete_refused(op, answer->err);
 		if (!answer_gone(answer))
 			break;
 		return op_found_none(op);
 
 	case ZFDB_BR_PHASE_PUT:
+		if (answer->kind == ZFDB_DEV_ANSWER_TAKEN && op->kept_err && !op->put_looked) {
+			op->put_looked = true;
+			return op_look(op);
+		}
 		if (answer->kind == ZFDB_DEV_ANSWER_TAKEN) {
 			/* a put takes "inactive" from no row */
 			op->result.inactive = op->put.watched &&
@@ -486,7 +539,10 @@ enum zfdb_br_msg zfdb_br_next(struct zfdb_br_operation *op, const struct zfdb_br
 		return op_end_refused(op);
 
 	case ZFDB_BR_PHASE_DELETE_REFUSED:
-		if (!answer_gone(answer))
+		/* of a wished row nothing is said but that it is refused */
+		if (answer_refused(answer) && op->wish.want == ZFDB_BR_RELEASE)
+			return op_delete_refused(op, answer->err);
+		if (!answer_gone(answer) && !answer_refused(answer))
 			break;
 		return op_end_refused(op);
 
@@ -768,10 +824,11 @@ static enum zfdb_gw_ask obj_asks(const struct zfdb_br_obj *obj, bool pause_runs)
 }
 
 /*
- * The put of the own entry was refused and is still wanted. The pause belongs
- * to it: the row beneath can change and is written, the put waits for its time.
+ * The put or the delete of the own entry was refused and is still wanted. The
+ * pause belongs to it: the row beneath can change and is written, what was
+ * refused waits for its time.
  */
-static bool obj_put_was_refused(const struct zfdb_br_obj *obj)
+static bool obj_entry_was_refused(const struct zfdb_br_obj *obj)
 {
 	return obj_asks(obj, true) != obj_asks(obj, false);
 }
@@ -802,7 +859,7 @@ static enum zfdb_gw_event_kind obj_entry_answer(const struct zfdb_br_obj *obj,
 	case ZFDB_BR_NOT_KNOWN:
 		return ZFDB_GW_EV_NOT_KNOWN;
 	case ZFDB_BR_OWN_ENTRY:
-		return ZFDB_GW_EV_IN;
+		return result->own_err ? ZFDB_GW_EV_KEPT : ZFDB_GW_EV_IN;
 	case ZFDB_BR_NO_KERNEL:
 		/* a kernel that is not asked has what is wanted */
 		if (asked == ZFDB_GW_ASK_ON ||
@@ -846,7 +903,8 @@ static void obj_gw_answered(struct zfdb_br_obj *obj, const struct zfdb_br_event 
 	}
 	/* a remote FIB was told of another row than the one that stands */
 	if (gw.kind != ZFDB_GW_EV_NOT_KNOWN && !gw.asleep &&
-	    (gw.kind == ZFDB_GW_EV_IN) != (obj->told.what == ZFDB_BR_OWN))
+	    (ev->result.outcome == ZFDB_BR_OWN_ENTRY || gw.kind == ZFDB_GW_EV_IN) !=
+		    (obj->told.what == ZFDB_BR_OWN))
 		obj->changed = true;
 }
 
@@ -855,8 +913,12 @@ static void obj_words(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev,
 		      struct zfdb_br_do *todo)
 {
 	const struct zfdb_br_wish entry = { .want = ZFDB_BR_OWN };
-	bool own = (todo->op.gateway == ZFDB_GW_ASK_ON && !obj->gw->err) ||
-		   (todo->op.gateway == ZFDB_GW_ASK_LEAVE && obj->gw->known == ZFDB_GW_IN);
+	bool in = obj->gw && obj->gw->known == ZFDB_GW_IN;
+	/* what was refused once is not taken to go through now, and one whose delete was is there */
+	bool own = todo->op.gateway == ZFDB_GW_ASK_ON	   ? !obj->gw->err
+		   : todo->op.gateway == ZFDB_GW_ASK_OFF   ? obj->gw->err
+		   : todo->op.gateway == ZFDB_GW_ASK_LEAVE ? in
+							   : false;
 
 	todo->tells = obj->told;
 	/* the entry stays when zebra stops, so nothing is said of it */
@@ -892,7 +954,7 @@ static void obj_send(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev, bo
 	obj_words(obj, ev, todo);
 	obj->sent = ev->wish;
 	obj->sent.gateway = asks ? obj_asks(obj, false) : ZFDB_GW_ASK_NOTHING;
-	obj->in_pause = asks && pause_runs && obj_put_was_refused(obj);
+	obj->in_pause = asks && pause_runs && obj_entry_was_refused(obj);
 	if (asks)
 		zfdb_gw_step(obj->gw, &sent);
 	obj->unlearn_out = obj->unlearn;
@@ -904,7 +966,8 @@ static bool host_is_gone(const struct zfdb_br_wish *sent, enum zfdb_br_outcome o
 {
 	if (sent->want == ZFDB_BR_HOST)
 		return outcome == ZFDB_BR_NO_PLACE;
-	return sent->host_gone && !zfdb_br_failed(outcome);
+	/* also if the kernel keeps the row of a port that cannot have it any more */
+	return sent->host_gone && (!zfdb_br_failed(outcome) || outcome == ZFDB_BR_REFUSED);
 }
 
 struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev)
@@ -928,7 +991,7 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 		wish.gateway = obj_asks(obj, false);
 		/* a port to unlearn does not wait for a wish that is refused */
 		base.same = !woken && !obj->unlearn.port && zfdb_br_wish_same(&obj->sent, &wish);
-		base.keeps = !woken && obj_put_was_refused(obj);
+		base.keeps = !woken && obj_entry_was_refused(obj);
 		if (ev->asleep && ev->no_vlan) {
 			memset(&obj->told, 0, sizeof(obj->told));
 			/* what becomes of the row meanwhile is not heard */
@@ -942,7 +1005,7 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 		 */
 		wish.gateway = obj_asks(obj, false);
 		base.same = obj->sent.want != ZFDB_BR_NET || zfdb_br_wish_same(&obj->sent, &wish);
-		base.keeps = obj_put_was_refused(obj);
+		base.keeps = obj_entry_was_refused(obj);
 		break;
 	case ZFDB_EV_QUEUED:
 		base.keeps = obj->in_pause;
@@ -991,8 +1054,8 @@ struct zfdb_br_do zfdb_br_step(struct zfdb_br_obj *obj, const struct zfdb_br_eve
 
 bool zfdb_br_keys_overlap(const struct zfdb_key *a, const struct zfdb_key *b)
 {
-	return a->ifindex == b->ifindex && a->incarnation == b->incarnation &&
-	       !memcmp(&a->mac, &b->mac, sizeof(a->mac)) &&
+	/* the kernel knows the index alone, and a new bridge can have that of an older one */
+	return a->ifindex == b->ifindex && !memcmp(&a->mac, &b->mac, sizeof(a->mac)) &&
 	       (a->vlan == b->vlan || !a->vlan || !b->vlan);
 }
 
@@ -1207,7 +1270,7 @@ void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key, 
 	};
 	struct zfdb_br_wish sent;
 	struct zfdb_br_do todo;
-	bool asked;
+	bool asked, kept;
 
 	if (!entry)
 		return;
@@ -1221,11 +1284,17 @@ void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key, 
 	if (!todo.answered)
 		return;
 	zfdb_table_answered(table);
+	/* what stays is another matter than what does not come */
+	kept = sent.want == ZFDB_BR_NONE || sent.want == ZFDB_BR_RELEASE;
 	if (result->outcome == ZFDB_BR_REFUSED && result->err &&
-	    zfdb_table_refused(table, result->err))
+	    zfdb_table_refused(table, kept ? -result->err : result->err))
 		calls->refused(table->arg, key, &sent, result->err);
-	if (result->own_err && zfdb_table_refused(table, result->own_err))
-		calls->refused(table->arg, key, &(struct zfdb_br_wish){ .want = ZFDB_BR_OWN },
+	kept = result->outcome == ZFDB_BR_OWN_ENTRY;
+	if (result->own_err && zfdb_table_refused(table, kept ? -result->own_err : result->own_err))
+		calls->refused(table->arg, key,
+			       &(struct zfdb_br_wish){ .want = ZFDB_BR_OWN,
+						       .gateway = kept ? ZFDB_GW_ASK_OFF
+								       : ZFDB_GW_ASK_ON },
 			       result->own_err);
 	if (todo.read)
 		calls->read(table->arg, key);
@@ -1271,6 +1340,7 @@ bool zfdb_br_table_ask(struct zfdb_table *table, const struct zfdb_key *key,
 		       enum zfdb_gw_event_kind kind)
 {
 	struct zfdb_entry *entry = zfdb_table_entry(table, key);
+	const struct zfdb_gw *gw;
 
 	if (table->stopped)
 		return false;
@@ -1284,7 +1354,10 @@ bool zfdb_br_table_ask(struct zfdb_table *table, const struct zfdb_key *key,
 		br_gw_make(table, entry);
 	if (br_gw_event(table, entry, kind) == ZFDB_GW_DO_SEND)
 		br_gw_write(table, entry);
-	return zfdb_gw_confirmed(br_obj(entry)->gw);
+	gw = br_obj(entry)->gw;
+	/* a set of another bridge domain can have asked first, and for something else */
+	return zfdb_gw_confirmed(gw) &&
+	       kind == (gw->word == ZFDB_GW_ON ? ZFDB_GW_EV_ON : ZFDB_GW_EV_OFF);
 }
 
 void zfdb_br_table_pass_ends(struct zfdb_table *table)

@@ -1258,7 +1258,10 @@ static void test_br_rows(void)
 		[ZFDB_BR_RELEASE] = ZFDB_HEARD_SENT_NO_ROW,
 	};
 	const struct zfdb_br_row row = br_row_on(NET, false), other = br_row_on(NET2, false),
-				 fixed = br_row_on(NET, true), plain = { .port = NET };
+				 fixed = br_row_on(NET, true), plain = { .port = NET },
+				 host = { .port = NET,
+					  .state = ZFDB_BR_ROW_STATIC,
+					  .watched = true };
 	struct zfdb_br_obj obj;
 	bool sent = zfdb_heard_br_sent(NULL) == ZFDB_HEARD_SENT_BY_NOBODY;
 	bool rows = zfdb_heard_br_row(NULL, NULL) == ZFDB_HEARD_NO_ROW &&
@@ -1280,6 +1283,10 @@ static void test_br_rows(void)
 			rows &= zfdb_heard_br_row(&other, &obj) == ZFDB_HEARD_MARKED;
 			rows &= zfdb_heard_br_row(&fixed, &obj) == ZFDB_HEARD_MARKED;
 			rows &= zfdb_heard_br_row(&plain, &obj) == ZFDB_HEARD_UNMARKED;
+			/* that of a host on its access port, as a peer has it too */
+			rows &= zfdb_heard_br_row(&host, &obj) == (!own && want == ZFDB_BR_ACCESS
+									   ? ZFDB_HEARD_AS_SENT
+									   : ZFDB_HEARD_UNMARKED);
 			obj.sent.sticky = true;
 			rows &= zfdb_heard_br_row(&fixed, &obj) ==
 				(net ? ZFDB_HEARD_AS_SENT : ZFDB_HEARD_MARKED);

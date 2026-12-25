@@ -20,19 +20,10 @@
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_vrf_settings.h"
 
-/*
- * The child of parent named name, NULL if there is none. Not an XPath: on a
- * list entry at the top of the tree each XPath walks over all entries before
- * it, which makes one reading of all entries cost their square.
- */
+/* The child of parent named name, NULL if there is none or no parent */
 static const struct lyd_node *child_named(const struct lyd_node *parent, const char *name)
 {
-	const struct lyd_node *child;
-
-	LY_LIST_FOR (parent ? lyd_child(parent) : NULL, child)
-		if (!strcmp(child->schema->name, name))
-			return child;
-	return NULL;
+	return parent ? yang_dnode_get(parent, name) : NULL;
 }
 
 /* A setting of kind, family and protocol, value. Its VRF is the caller's to name. */
@@ -58,6 +49,8 @@ static void vrf_entry_filter(struct zvs_setting **list, enum zvs_kind kind, bool
 	const struct lyd_node *child;
 
 	LY_LIST_FOR (filter ? lyd_child(filter) : NULL, child) {
+		if (child->schema->module != filter->schema->module)
+			continue;
 		if (!strcmp(child->schema->name, "all-protocols"))
 			setting_add(list, kind, ipv6, ZVS_ALL_PROTOCOLS, child);
 		else if (!strcmp(child->schema->name, "protocol"))
@@ -97,7 +90,7 @@ void zebra_router_wanted(const struct lyd_node *root, struct zvs_setting **list)
 		    strcmp(top->schema->module->name, "frr-vrf") ||
 		    top->schema->nodetype != LYS_LIST)
 			continue;
-		vrf_entry_settings(list, child_named(top, "router"));
+		vrf_entry_settings(list, child_named(top, "frr-router:router"));
 		/* the entry's Linux VRF is read only for an entry with settings */
 		if (darr_len(*list) == first)
 			continue;

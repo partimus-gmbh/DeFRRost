@@ -329,7 +329,8 @@ extern char *yang_dnode_get_path(const struct lyd_node *dnode, char *xpath,
 
 /*
  * The nodes yang_dnode_find_by_names() found: count siblings side by side
- * from first on. looked_at is the number of data nodes it had to look at.
+ * from first on, NULL for none. looked_at is the number of data nodes on the
+ * way that a search has found.
  */
 struct yang_dnode_hits {
 	struct lyd_node *first;

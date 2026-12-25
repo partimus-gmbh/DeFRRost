@@ -4215,6 +4215,9 @@ static int fdb_nwords;
 /* the answer carries the number of another request */
 static bool fdb_other_number;
 
+/* the one of the device that the operations of the test are for */
+static int64_t device_life = 3;
+
 /* device 7, VNI 100, MAC 00:00:5e:00:02:02, without the times at the end */
 static const char fdb_row_address[] =
 	"0700000007000000020012010a00020000005e0002020000080001000a00000208000b0064000000";
@@ -4229,6 +4232,9 @@ static const char fdb_row_v6_permanent_sticky[] =
 /* not recorded: the first one with another MAC */
 static const char fdb_row_other_mac[] =
 	"0700000007000000020012010a00020000005e0002030000080001000a00000208000b0064000000";
+/* not recorded: the first one without its address, as a row to 0.0.0.0 is told */
+static const char fdb_row_nowhere[] =
+	"0700000007000000020012010a00020000005e000202000008000b0064000000";
 /* not recorded: its address is 5 bytes long */
 static const char fdb_row_unreadable[] =
 	"0700000007000000020012010a00020000005e0002020000090001000a0000020000000008000b0064000000";
@@ -4794,6 +4800,7 @@ static void fdb_many_send(uint8_t mac, uint8_t vtep, bool ours)
 	struct zebra_dplane_ctx *ctx;
 
 	key.mac.octet[5] = mac;
+	key.incarnation = device_life;
 	if (vtep) {
 		wish = fdb_wish_address("10.0.0.0");
 		wish.vtep.ipaddr_v4.s_addr |= htonl(vtep);
@@ -4930,20 +4937,24 @@ static void fdb_dev_together_order(void)
 	const struct fk_msg *log = fk[FK_OUT].log;
 	const struct fdb_many_msg *m = fdb_many;
 
-	/* the same MAC again */
-	fdb_many_reset();
-	gate_hold();
-	fdb_many_send(1, 3, false);
-	fdb_many_send(2, 3, false);
-	fdb_many_send(1, 0, false);
-	gate_open();
-	take_results(r, 4);
-	assert(fdb_nmany == 4);
-	assert(m[0].mac == 1 && m[1].mac == 2 && m[0].send == m[1].send);
-	assert(m[2].send > m[1].send);
-	assert(m[2].mac == 1 && m[2].type == RTM_GETNEIGH && m[3].type == RTM_DELNEIGH);
-	assert(!fdb_macs[1].vtep && fdb_macs[2].vtep == 3);
-	free_results(r, 4);
+	/* the same MAC again, also on a new device with the index of the one before */
+	for (int again = 0; again <= 1; again++) {
+		fdb_many_reset();
+		gate_hold();
+		fdb_many_send(1, 3, false);
+		fdb_many_send(2, 3, false);
+		device_life += again;
+		fdb_many_send(1, 0, false);
+		gate_open();
+		take_results(r, 4);
+		assert(fdb_nmany == 4);
+		assert(m[0].mac == 1 && m[1].mac == 2 && m[0].send == m[1].send);
+		assert(m[2].send > m[1].send);
+		assert(m[2].mac == 1 && m[2].type == RTM_GETNEIGH && m[3].type == RTM_DELNEIGH);
+		assert(!fdb_macs[1].vtep && fdb_macs[2].vtep == 3);
+		free_results(r, 4);
+	}
+	device_life = 3;
 
 	/* a neighbor is passed */
 	fdb_many_reset();
@@ -5523,6 +5534,12 @@ static void fdb_dev_rows_heard(void)
 		}
 	row = dev_row_heard(fdb_row_own_path, RTM_NEWNEIGH);
 	assert(row.dev.own_path && zfdb_dev_row_marked(&row.dev));
+	/* a change of zebra's row by somebody else, and the end of such a row */
+	for (int del = 0; del <= 1; del++) {
+		row = dev_row_heard(fdb_row_nowhere, del ? RTM_DELNEIGH : RTM_NEWNEIGH);
+		assert(row.of == DPLANE_FDB_ROW_OF_DEVICE && row.dev.to == ZFDB_DEV_TO_NONE);
+		assert(!zfdb_dev_row_as_wished(&row.dev, &a));
+	}
 	assert(dev_row_heard(fdb_row_unreadable, RTM_NEWNEIGH).of == DPLANE_FDB_ROW_OF_NONE);
 }
 
@@ -6156,7 +6173,7 @@ static struct zfdb_key neigh_key(const char *address)
 	struct ipaddr ip = {};
 
 	assert(!str2ipaddr(address, &ip));
-	return zneigh_key(7, 3, &ip);
+	return zneigh_key(7, device_life, &ip);
 }
 
 static union row_msg neigh_row_msg(const struct neigh_word *word, const struct ipaddr *ip)
@@ -6281,7 +6298,8 @@ static struct zfdb_dev_result neigh_answer(struct zebra_dplane_ctx *ctx, uint32_
 	assert(dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET);
 	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == id);
 	set = dplane_ctx_get_neigh_set(ctx);
-	assert(set->key.incarnation == 3 && set->key.ifindex == 7);
+	assert(set->key.incarnation >= 3 && set->key.incarnation <= device_life);
+	assert(set->key.ifindex == 7);
 	assert((dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_FAILURE) ==
 	       zfdb_dev_failed(set->result.outcome));
 	return set->result;
@@ -6422,20 +6440,25 @@ static void neigh_together(void)
 	/* the first one is the gate's */
 	struct zebra_dplane_ctx *r[4];
 
-	neigh_reset(words, array_size(words));
-	gate_hold();
-	neigh_send("10.0.0.8", &remote, 1);
-	neigh_send("2001:db8::8", &remote, 2);
-	neigh_send("10.0.0.8", &none, 3);
-	gate_open();
-	take_results(r, 4);
-	assert(!strcmp(neigh_asked, "create 10.0.0.8 a noarp learned, "
-				    "create 2001:db8::8 a noarp learned, look 2001:db8::8, "
-				    "look 10.0.0.8"));
-	assert(neigh_answer(r[1], 1).outcome == ZFDB_DEV_STANDS);
-	assert(neigh_answer(r[2], 2).outcome == ZFDB_DEV_STANDS);
-	assert(neigh_answer(r[3], 3).outcome == ZFDB_DEV_NO_ROW);
-	free_results(r, 4);
+	/* the SVI can be a new one with the index of the one before, which is the kernel's key */
+	for (int again = 0; again <= 1; again++) {
+		neigh_reset(words, array_size(words));
+		gate_hold();
+		neigh_send("10.0.0.8", &remote, 1);
+		neigh_send("2001:db8::8", &remote, 2);
+		device_life += again;
+		neigh_send("10.0.0.8", &none, 3);
+		gate_open();
+		take_results(r, 4);
+		assert(!strcmp(neigh_asked, "create 10.0.0.8 a noarp learned, "
+					    "create 2001:db8::8 a noarp learned, look 2001:db8::8, "
+					    "look 10.0.0.8"));
+		assert(neigh_answer(r[1], 1).outcome == ZFDB_DEV_STANDS);
+		assert(neigh_answer(r[2], 2).outcome == ZFDB_DEV_STANDS);
+		assert(neigh_answer(r[3], 3).outcome == ZFDB_DEV_NO_ROW);
+		free_results(r, 4);
+	}
+	device_life = 3;
 }
 
 /* Whose the row of a message is */
@@ -7066,6 +7089,7 @@ enum turns_kind {
 	TURNS_GROUP,	/* the answer to the write of a group */
 	TURNS_LINK,	/* the kernel's message about a link */
 	TURNS_START,	/* the read of the qdiscs at the start, or that all is read */
+	TURNS_GATE,	/* the write that gate_hold() stops */
 	TURNS_KINDS,
 };
 static int turns_got[TURNS_KINDS], turns_place[TURNS_KINDS], turns_places;
@@ -7165,6 +7189,8 @@ static enum turns_kind turns_kind_of(const struct zebra_dplane_ctx *ctx)
 		assert(dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS);
 		return TURNS_READ;
 	}
+	if (op == DPLANE_OP_TC_FILTER_ADD)
+		return TURNS_GATE;
 	if (op == DPLANE_OP_FDB_DEV_SET)
 		return TURNS_MAC;
 	if (op == DPLANE_OP_NEIGH_SET)
@@ -7533,6 +7559,51 @@ static void writes_between_table_reads(void)
 	turns_over();
 }
 
+/*
+ * A write that is queued behind a read is written behind its dump, also if both
+ * are taken in one pass. What was queued in front of the read is in the dump.
+ */
+static void writes_around_queued_table_read(void)
+{
+	const struct zfdb_dev_wish wish = fdb_wish_address("10.0.0.3");
+
+	turns_begin();
+	gate_hold();
+	fdb_send(&wish, false, 1);
+	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_send(&wish, false, 2);
+	fdb_send(&wish, false, 3);
+	gate_open();
+	turns_until(TURNS_MAC, 3);
+	assert(turns_got[TURNS_READ] == 1 && turns.asked == 1);
+	assert(!turns.at_write);
+	assert(turns.rows_before == 1 && turns.rows == 3);
+	assert(turns_place[TURNS_READ] < turns_place[TURNS_MAC]);
+	turns_over();
+}
+
+/* The same for a read that has to wait for the one before it */
+static void writes_around_waiting_table_read(void)
+{
+	const struct zfdb_dev_wish wish = fdb_wish_address("10.0.0.3");
+
+	turns_begin();
+	turns.goes_on = true;
+	turns_read();
+	fdb_send(&wish, false, 1);
+	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_send(&wish, false, 2);
+	/* another table, and nothing waits for it */
+	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	turns_until(TURNS_GROUP, 1);
+	turns_look(1, 0, false);
+	turns_until(TURNS_MAC, 2);
+	assert(turns_got[TURNS_READ] == 2 && turns.asked == 2);
+	assert(turns.rows_before == 1 && turns.rows == 2);
+	assert(turns_place[TURNS_READ] < turns_place[TURNS_MAC]);
+	turns_over();
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -7637,6 +7708,8 @@ static const struct {
 	{ "row_leaves_during_table_read", row_leaves_during_table_read },
 	{ "table_reads_one_by_one", table_reads_one_by_one },
 	{ "writes_between_table_reads", writes_between_table_reads },
+	{ "writes_around_queued_table_read", writes_around_queued_table_read },
+	{ "writes_around_waiting_table_read", writes_around_waiting_table_read },
 	{ "rows_need_room", rows_need_room },
 	{ "start_during_table_read", start_during_table_read },
 	{ "writes_stay_in_order_at_start", writes_stay_in_order_at_start },
