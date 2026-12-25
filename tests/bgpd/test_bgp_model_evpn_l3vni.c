@@ -61,6 +61,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
@@ -92,6 +93,8 @@ static bool red_default;
 static bool red_entry;
 static bool red_rt;
 static bool evpn_off;
+/* the domain resolves the gateway IP of a prefix route */
+static bool resolves;
 
 /* the connection to zebra, and the requests of replays sent over it */
 static bool connected = true;
@@ -272,11 +275,12 @@ static bool committed(void)
 		   "{\"frr-services:services\":{"
 		   "\"domain\":[{"
 		   "\"name\":\"%s\",\"underlay-vrf\":\"default\",\"transport\":{"
-		   "\"vxlan\":{%s}}}],\"vpls\":[%s]},\"frr-vrf:vrf\":[{"
+		   "\"vxlan\":{%s}}%s}],\"vpls\":[%s]},\"frr-vrf:vrf\":[{"
 		   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 		   "\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"}}%s%s%s]}",
-		   domain, evpn_off ? "\"admin-state\":\"disable\"" : "", bds_text, red_text,
-		   blue_text, green_text);
+		   domain, evpn_off ? "\"admin-state\":\"disable\"" : "",
+		   resolves ? ",\"evpn\":{\"resolve-gateway-ip\":\"enable\"}" : "", bds_text,
+		   red_text, blue_text, green_text);
 	if (model_committed(text))
 		return true;
 	printf("refused: %s\n", model_refusal());
@@ -522,6 +526,7 @@ static void fresh(void)
 	red_entry = false;
 	red_rt = false;
 	evpn_off = false;
+	resolves = false;
 	red_l3vni = 4000;
 	given("the empty configuration", model_committed(NULL) && !red());
 	vrf_gone("RED");
@@ -867,8 +872,9 @@ static void drain(struct bgp *bgp)
 	}
 }
 
-/* An IP prefix route to prefix of a remote VTEP, with the route target of L3VNI 4000. */
-static void remote_route(struct peer *peer, const char *prefix)
+/* The route evp of a remote VTEP, with the route target of L3VNI 4000. */
+static void remote_update(struct peer *peer, const struct prefix_evpn *evp, mpls_label_t *labels,
+			  uint8_t n_labels)
 {
 	struct ecommunity_val vxlan = { .val = { ECOMMUNITY_ENCODE_OPAQUE,
 						 ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, 0, 0, 0, 0, 0,
@@ -876,16 +882,11 @@ static void remote_route(struct peer *peer, const char *prefix)
 	struct ecommunity_val router_mac = { .val = { ECOMMUNITY_ENCODE_EVPN,
 						      ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 0x02, 0,
 						      0, 0, 3, 1 } };
-	mpls_label_t label = {};
-	struct prefix_evpn evp = {};
 	struct attr attr = {};
 	struct ecommunity *ecom;
 	struct prefix_rd prd;
-	struct prefix p;
 
-	str2prefix(prefix, &p);
 	str2prefix_rd("192.0.2.1:1", &prd);
-	build_type5_prefix_from_ip_prefix(&evp, &p);
 	bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
 	inet_pton(AF_INET, "192.0.2.1", &attr.mp_nexthop_global_in);
 	attr.nexthop = attr.mp_nexthop_global_in;
@@ -896,10 +897,44 @@ static void remote_route(struct peer *peer, const char *prefix)
 	ecommunity_add_val(ecom, &router_mac, false, false);
 	/* interned, as an UPDATE's are */
 	bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
-	vni2label(4000, &label);
-	bgp_update(peer, (struct prefix *)&evp, 0, &attr, AFI_L2VPN, SAFI_EVPN, ZEBRA_ROUTE_BGP,
-		   BGP_ROUTE_NORMAL, &prd, &label, 1, 0, NULL, NULL);
+	bgp_update(peer, (const struct prefix *)evp, 0, &attr, AFI_L2VPN, SAFI_EVPN,
+		   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, labels, n_labels, 0, NULL, NULL);
 	bgp_attr_unintern_sub(&attr);
+}
+
+/* An IP prefix route to prefix. */
+static void remote_route(struct peer *peer, const char *prefix)
+{
+	struct prefix_evpn evp = {};
+	mpls_label_t label = {};
+	struct prefix p;
+
+	str2prefix(prefix, &p);
+	build_type5_prefix_from_ip_prefix(&evp, &p);
+	vni2label(4000, &label);
+	remote_update(peer, &evp, &label, 1);
+}
+
+/* The MAC/IP route of the host address behind a remote VTEP: it comes, or it goes. */
+static void remote_host(struct peer *peer, const char *address, bool comes)
+{
+	struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 3, 2 } };
+	struct prefix_evpn evp = {};
+	mpls_label_t labels[2] = {};
+	struct prefix_rd prd;
+	struct ipaddr ip;
+
+	str2ipaddr(address, &ip);
+	build_evpn_type2_prefix(&evp, 0, &mac, &ip);
+	vni2label(100, &labels[0]);
+	vni2label(4000, &labels[1]);
+	if (comes) {
+		remote_update(peer, &evp, labels, 2);
+		return;
+	}
+	str2prefix_rd("192.0.2.1:1", &prd);
+	bgp_withdraw(peer, (struct prefix *)&evp, 0, AFI_L2VPN, SAFI_EVPN, ZEBRA_ROUTE_BGP,
+		     BGP_ROUTE_NORMAL, &prd, labels, 2);
 }
 
 /* The tenant instances that have a path to prefix. */
@@ -994,15 +1029,20 @@ static void domain_cases(void)
 	commit();
 }
 
-/* zebra's add of the bridge domain vni, its SVI in RED. */
-static void add_bd(vni_t vni)
+/* zebra's add of the bridge domain vni with the SVI svi in RED. */
+static void add_bd_on(vni_t vni, ifindex_t svi)
 {
 	struct zapi_evpn_name name = name_of_bd(vni);
 	struct in_addr mcast = {};
 	struct ipaddr originator;
 
 	str2ipaddr("10.0.0.1", &originator);
-	bgp_model_evpn_vni_add(base, &name, &originator, RED_ID, mcast, (ifindex_t)vni + 1000);
+	bgp_model_evpn_vni_add(base, &name, &originator, RED_ID, mcast, svi);
+}
+
+static void add_bd(vni_t vni)
+{
+	add_bd_on(vni, (ifindex_t)vni + 1000);
 }
 
 static void del_bd(vni_t vni)
@@ -1369,6 +1409,174 @@ static void detach_cases(void)
 	drain(base);
 }
 
+/* The gateway IP of a prefix route of RED, and the host of that address */
+#define GATEWAY	     "10.9.0.9"
+#define GATEWAY_HOST GATEWAY "/32"
+#define GATEWAY_NET  "10.9.0.0/24"
+/* an interface of no bridge domain: the VXLAN device that a host route leaves by */
+#define VXLAN_IFINDEX 77
+
+/* zebra reaches GATEWAY by its route to prefix, over ifindex: resolved as bgpd says now. */
+static struct bgp_nexthop_cache *gateway_answer(const char *prefix, ifindex_t ifindex)
+{
+	struct bgp_nexthop_cache *bnc;
+	struct prefix p;
+
+	str2prefix(GATEWAY_HOST, &p);
+	bnc = bnc_new(&red()->nexthop_cache_table[AFI_IP], &p, 0, 0, true, false);
+	bnc->bgp = red();
+	bnc->nexthop = nexthop_new();
+	bnc->nexthop->type = NEXTHOP_TYPE_IPV4_IFINDEX;
+	bnc->nexthop->ifindex = ifindex;
+	str2prefix(prefix, &bnc->resolved_prefix);
+	SET_FLAG(bnc->flags, bgp_evpn_is_gateway_ip_resolved(bnc) ? BGP_NEXTHOP_VALID
+								  : BGP_NEXTHOP_EVPN_INCOMPLETE);
+	return bnc;
+}
+
+static bool resolved(const struct bgp_nexthop_cache *bnc)
+{
+	return CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID) &&
+	       !CHECK_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
+}
+
+/* GATEWAY as a host that zebra reports in bd200. */
+static void local_host(void)
+{
+	struct ethaddr mac = { .octet = { 0x02, 0, 0, 0, 3, 3 } };
+	struct ipaddr ip;
+	esi_t esi = {};
+
+	str2ipaddr(GATEWAY, &ip);
+	given("the host in bd200",
+	      bgp_evpn_local_macip_add(base, 200, &mac, &ip, 0, 0, 0, &esi) == 0);
+}
+
+/* RED has no L3VNI and imports 65001:4000, gateways are resolved. */
+static void consumer_that_resolves(void)
+{
+	fresh();
+	red_l3vni = 0;
+	red_entry = true;
+	red_rt = true;
+	resolves = true;
+	commit();
+	done();
+	echo();
+}
+
+/* The gateway is a host behind another VTEP, whose route RED imports. */
+static void gateway_host_cases(void)
+{
+	struct bgp_nexthop_cache *bnc;
+	struct peer *peer;
+	bool was;
+
+	consumer_that_resolves();
+	peer = remote_vtep();
+	remote_host(peer, GATEWAY, true);
+	given("RED has the host route", importers(GATEWAY_HOST) == 1);
+	bnc = gateway_answer(GATEWAY_HOST, VXLAN_IFINDEX);
+	check("no L3VNI: a gateway behind an imported host route is resolved", resolved(bnc));
+	bnc_free(bnc);
+	bnc = gateway_answer(GATEWAY_NET, VXLAN_IFINDEX);
+	check("no L3VNI: a gateway that zebra reaches by a covering route is not", !resolved(bnc));
+	bnc_free(bnc);
+
+	bnc = gateway_answer(GATEWAY_HOST, VXLAN_IFINDEX);
+	was = resolved(bnc);
+	remote_host(peer, GATEWAY, false);
+	check("no L3VNI: the host route goes, its gateway is unresolved at once",
+	      was && importers(GATEWAY_HOST) == 0 && !resolved(bnc));
+	remote_host(peer, GATEWAY, true);
+	check("no L3VNI: the host route is back, its gateway is resolved at once", resolved(bnc));
+	drain(red());
+
+	was = resolved(bnc);
+	resolves = false;
+	commit();
+	check("no L3VNI: resolve-gateway-ip disabled, a gateway is unresolved at once",
+	      was && importers(GATEWAY_HOST) == 1 && !resolved(bnc));
+	resolves = true;
+	commit();
+	check("no L3VNI: resolve-gateway-ip enabled, a gateway is resolved at once", resolved(bnc));
+	bnc_free(bnc);
+
+	remote_host(peer, GATEWAY, false);
+	drain(red());
+	remote_route(peer, GATEWAY_HOST);
+	given("RED has a prefix route of that length", importers(GATEWAY_HOST) == 1);
+	bnc = gateway_answer(GATEWAY_HOST, VXLAN_IFINDEX);
+	check("no L3VNI: a prefix route of a host's length makes no gateway", !resolved(bnc));
+	remote_host(peer, GATEWAY, true);
+	was = resolved(bnc);
+	red_entry = false;
+	red_rt = false;
+	commit();
+	check("no L3VNI: the end of the entry leaves no gateway resolved", was && !resolved(bnc));
+	bnc_free(bnc);
+	drain(red());
+	drain(base);
+}
+
+/* The gateway is a host of RED's bridge domain bd200. */
+static void gateway_bd_cases(void)
+{
+	struct bgp_nexthop_cache *bnc;
+	bool was;
+
+	consumer_that_resolves();
+	bd200 = true;
+	commit();
+	echo();
+	add_bd(200);
+	bnc = gateway_answer(GATEWAY_NET, 200 + 1000);
+	given("unknown behind bd200's SVI", !resolved(bnc));
+	local_host();
+	check("no L3VNI: a host of a bridge domain appears, it is a gateway at once",
+	      resolved(bnc));
+	was = resolved(bnc);
+	red_entry = false;
+	red_rt = false;
+	commit();
+	check("no L3VNI: the entry ends, a host of its bridge domain is no gateway at once",
+	      was && !resolved(bnc));
+	red_entry = true;
+	red_rt = true;
+	commit();
+	check("no L3VNI: the entry is back, a host of its bridge domain is a gateway at once",
+	      resolved(bnc));
+	was = resolved(bnc);
+	resolves = false;
+	commit();
+	check("no L3VNI: resolve-gateway-ip disabled, a host of a bridge domain is no gateway",
+	      was && !resolved(bnc));
+	resolves = true;
+	commit();
+	check("no L3VNI: resolve-gateway-ip enabled, a host of a bridge domain is a gateway",
+	      resolved(bnc));
+	was = resolved(bnc);
+	add_bd_on(200, 200 + 2000);
+	check("no L3VNI: a bridge domain gets another SVI, its host is no gateway behind the old one",
+	      was && !resolved(bnc));
+	add_bd(200);
+	check("no L3VNI: the bridge domain has its SVI again, its host is a gateway at once",
+	      resolved(bnc));
+	was = resolved(bnc);
+	del_bd(200);
+	check("no L3VNI: zebra deletes the bridge domain, its host is no gateway at once",
+	      was && !resolved(bnc));
+	add_bd(200);
+	local_host();
+	was = resolved(bnc);
+	bd200 = false;
+	commit();
+	check("no L3VNI: the bridge domain is declared no more, its host is no gateway at once",
+	      was && !resolved(bnc));
+	bnc_free(bnc);
+	drain(base);
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -1392,6 +1600,8 @@ int main(int argc, char **argv)
 	domain_cases();
 	consumer_cases();
 	detach_cases();
+	gateway_host_cases();
+	gateway_bd_cases();
 
 	zlog_target_replace(&capture, NULL);
 	model_committed(NULL);
