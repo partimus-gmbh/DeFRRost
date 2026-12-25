@@ -102,6 +102,8 @@ static struct zneigh_wish wish_of_entry(const struct zneigh_facts *facts)
 		   (facts->kind == ZNEIGH_KIND_NONE && !facts->known)) {
 		wish.want = ZNEIGH_WANT_KERNEL;
 		wish.ask = facts->kind == ZNEIGH_KIND_NONE;
+		if (facts->kind == ZNEIGH_KIND_LOCAL)
+			wish.mac = facts->mac;
 	}
 	return wish;
 }
@@ -156,6 +158,13 @@ static bool wish_is_row(const struct zneigh_wish *wish)
 	return wish->want == ZNEIGH_WANT_REMOTE || wish->want == ZNEIGH_WANT_SYNC;
 }
 
+/* The kernel keeps zebra's row of a host elsewhere, and a host here has the address */
+static bool row_is_for_host(const struct zneigh_row *row, const struct zneigh_wish *wish)
+{
+	return row->whose == ZNEIGH_REMOTE && row->synced && wish->want == ZNEIGH_WANT_KERNEL &&
+	       !is_zero_mac(&wish->mac);
+}
+
 /* A row goes for a wish that is no row */
 static bool row_goes(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
@@ -165,15 +174,16 @@ static bool row_goes(const struct zneigh_row *row, const struct zneigh_wish *wis
 		return true;
 	if (!is_zero_mac(&wish->refused) && mac_same(&row->mac, &wish->refused))
 		return true;
-	return row->whose == ZNEIGH_REMOTE ||
-	       (row->whose == ZNEIGH_SYNC && wish->want == ZNEIGH_WANT_NONE);
+	if (row->whose == ZNEIGH_REMOTE)
+		return !row_is_for_host(row, wish);
+	return row->whose == ZNEIGH_SYNC && wish->want == ZNEIGH_WANT_NONE;
 }
 
 /* It stays, without its mark */
 static bool row_loses_mark(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
-	return row->whose == ZNEIGH_SYNC && wish->want == ZNEIGH_WANT_KERNEL &&
-	       !row_goes(row, wish);
+	return (row->whose == ZNEIGH_SYNC || row->whose == ZNEIGH_REMOTE) &&
+	       wish->want == ZNEIGH_WANT_KERNEL && !row_goes(row, wish);
 }
 
 bool zneigh_as_wished(const struct zneigh_row *row, const struct zneigh_wish *wish)
@@ -311,13 +321,19 @@ static enum zfdb_dev_msg op_write(struct zneigh_operation *op, enum zneigh_phase
 	return op_send(op, phase, msg);
 }
 
-/* The row that was found stays as the kernel's own, or until its host does not answer */
+/*
+ * The row that was found stays as the kernel's own, or until its host does not
+ * answer. A delete would be told as the end of the host that has a remote row now.
+ */
 static enum zfdb_dev_msg op_unmark(struct zneigh_operation *op)
 {
+	bool to_host = row_is_for_host(&op->found, &op->wish);
+	const struct ethaddr *mac = to_host ? &op->wish.mac : &op->found.mac;
+
 	op->write = (struct zneigh_write){
-		.router = op->found.router,
-		.state = op->wish.ask ? NUD_PROBE : op_state(op, &op->found.mac),
-		.mac = op->found.mac,
+		.router = op->found.router && mac_same(mac, &op->found.mac),
+		.state = op->wish.ask || to_host ? NUD_PROBE : op_state(op, mac),
+		.mac = *mac,
 	};
 	return op_send(op, ZNEIGH_PHASE_UNMARK, ZFDB_DEV_MSG_PUT);
 }
@@ -496,7 +512,8 @@ struct zfdb_do zneigh_step(struct zneigh_obj *obj, const struct zneigh_event *ev
 			obj->service = ev->service;
 		obj->sent = ev->wish;
 		obj->told = false;
-		obj_wrote(obj, &ev->wish.mac);
+		if (wish_is_row(&ev->wish))
+			obj_wrote(obj, &ev->wish.mac);
 	}
 	if (queued && ev->request)
 		obj->sent_one = true;

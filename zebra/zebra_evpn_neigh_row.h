@@ -151,7 +151,10 @@ extern enum zneigh_owner zneigh_claim(const struct zneigh_facts *facts);
 enum zneigh_want {
 	/* no row of zebra, any other is left */
 	ZNEIGH_WANT_NONE = 0,
-	/* the kernel's own: a synchronized row loses its mark and stays */
+	/*
+	 * the kernel's own: a synchronized row loses its mark and stays, and so does
+	 * a remote one that a host here has put its MAC into
+	 */
 	ZNEIGH_WANT_KERNEL,
 	/* a row for a host behind another node */
 	ZNEIGH_WANT_REMOTE,
@@ -168,14 +171,18 @@ struct zneigh_wish {
 	bool router;
 	/* sync: a row that is there keeps its own router flag, the host is active here */
 	bool router_stays;
-	/* remote and sync */
+	/*
+	 * remote and sync. kernel: that of the host here, zero without one. A remote
+	 * row that the kernel keeps for a host goes to it, any other remote row goes
+	 */
 	struct ethaddr mac;
 	/* none and kernel: a row with this MAC goes, whoever wrote it. Zero for none */
 	struct ethaddr refused;
 	/*
 	 * kernel: nobody knows whether the host is still there. A row that loses its
 	 * mark is written in NUD_PROBE: the kernel asks the host, and without an
-	 * answer the row ends. Left as it is it could stay for good
+	 * answer the row ends. Left as it is it could stay for good. The host that
+	 * gets a remote row is asked in any case: it has only claimed the address
 	 */
 	bool ask;
 };
