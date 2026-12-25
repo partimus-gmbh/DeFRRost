@@ -3219,8 +3219,55 @@ static bool loop_slow_write(void)
 	p.write_takes = 31 * SEC;
 	/* two writes a pass */
 	play_until(&p, p.s.now + 70 * SEC);
-	ok = !p.broken && darr_len(p.passes) == 2 && about(p.passes[1] - p.passes[0], 62 * SEC);
+	ok = !p.broken && darr_len(p.passes) == 2 &&
+	     about(p.passes[1] - p.passes[0], 62 * SEC + SEC / 4);
 	play_end(&p);
+	return ok;
+}
+
+/*
+ * Passes leave half of the time to others: each waits as long as the one before
+ * it took with its writes, 250 ms at most. A write that is to be tried anew waits
+ * for the later of its hold and the pause.
+ */
+static bool loop_pauses(void)
+{
+	static const struct {
+		int64_t look, write, gap;
+	} takes[] = {
+		{ 200, 200, 2800 },	  { 10000, 0, 100000 },	    { 0, 20000, 80000 },
+		{ 10000, 20000, 180000 }, { 40000, 50000, 550000 }, { SEC, 0, 5 * SEC + SEC / 4 },
+	};
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(takes); i++) {
+		struct scene s = scene_right();
+		struct play p;
+		bool right;
+
+		/* two filters are missing: two writes a pass */
+		darr_setlen(look_of(&s, PORT)->own, 2);
+		play_begin(&p, s);
+		p.look_takes = takes[i].look;
+		p.write_takes = takes[i].write;
+		play_until(&p, p.s.now + 300 * SEC);
+		right = !p.broken && darr_len(p.passes) > 12 &&
+			p.passes[1] - p.passes[0] == takes[i].gap;
+		/* nor does a hold end it. Some passes write nothing */
+		for (unsigned int n = 0; n + 1 < darr_len(p.passes); n++)
+			right = right &&
+				p.passes[n + 1] - p.passes[n] >=
+					5 * takes[i].look + MIN(5 * takes[i].look, SEC / 4);
+		if (!right && fault == FAULT_NONE)
+			printf("  case %u: %" PRId64 " us between the first two of %u\n", i,
+			       p.passes[1] - p.passes[0], darr_len(p.passes));
+		ok = ok && right;
+		/* nothing has happened for long: a change waits for nothing */
+		p.s.now = p.s.loop.ended + 5 * SEC;
+		if (i < 5)
+			ok = ok && play_event(&p, ZEVPN_DP_LOOP_CHANGE) == ZEVPN_DP_TODO_PASS;
+		play_end(&p);
+	}
 	return ok;
 }
 
@@ -3244,8 +3291,12 @@ static bool loop_paces(void)
 	/* that one took 100 ms: four times as long behind it for a bell */
 	ok = ok && play_event(&p, ZEVPN_DP_LOOP_BELL) == ZEVPN_DP_TODO_NONE &&
 	     p.s.loop.wake == ended + 400000;
-	/* a change waits for nothing but the 100 ms from its begin */
-	ok = ok && play_event(&p, ZEVPN_DP_LOOP_CHANGE) == ZEVPN_DP_TODO_PASS;
+	/* a change waits as long as the pass took */
+	ok = ok && play_event(&p, ZEVPN_DP_LOOP_CHANGE) == ZEVPN_DP_TODO_NONE &&
+	     p.s.loop.wake == ended + 100000;
+	p.s.now = ended + 100000;
+	ok = ok && play_event(&p, ZEVPN_DP_LOOP_TIMER) == ZEVPN_DP_TODO_PASS;
+	/* and 100 ms from the begin of a short one */
 	p.look_takes = 0;
 	ok = ok && play_pass(&p) == ZEVPN_DP_TODO_NONE;
 	ok = ok && play_event(&p, ZEVPN_DP_LOOP_CHANGE) == ZEVPN_DP_TODO_NONE &&
@@ -3462,6 +3513,8 @@ struct order {
 	bool deciding;
 	int64_t began;
 	int64_t ended;
+	/* the last look or write has answered */
+	int64_t done;
 	/* the earliest that a change, a bell or a plan asked for, 0: none */
 	int64_t asked;
 	bool changed;
@@ -3503,7 +3556,8 @@ static int64_t order_due(const struct order *o)
 	for (unsigned int i = 0; i < 2; i++)
 		if (o->failed[i])
 			due = MIN(due, o->failed_at[i] + MIN((SEC / 10) << o->failed[i], 10 * SEC));
-	return due;
+	/* and not before the last pass is over as long as it took */
+	return MAX(due, o->done + MIN(o->done - o->began, SEC / 4));
 }
 
 static bool order_pass(struct order *o)
@@ -3545,7 +3599,7 @@ static bool order_answer(struct order *o, struct zevpn_dp_loop_event *event)
 		event->kind = ZEVPN_DP_LOOP_WRITTEN;
 		event->write = &write;
 		if (!o->writes_out)
-			o->asked = o->now;
+			o->asked = o->done = o->now;
 		return order_right(o, loop_step(&o->loop, event, &started, o->now));
 	}
 	event->kind = ZEVPN_DP_LOOP_LOOKED;
@@ -3556,7 +3610,7 @@ static bool order_answer(struct order *o, struct zevpn_dp_loop_event *event)
 	if (o->looks_out)
 		return order_right(o, loop_step(&o->loop, event, &started, o->now));
 	o->deciding = true;
-	o->ended = o->now;
+	o->ended = o->done = o->now;
 	return loop_step(&o->loop, event, &started, o->now) == ZEVPN_DP_TODO_DECIDE;
 }
 
@@ -4374,6 +4428,7 @@ int main(void)
 	check("loop: a look that fails", loop_look_fails());
 	check("loop: a look that failed leaves the list", loop_failed_leaves());
 	check("loop: a write that takes 31 s", loop_slow_write());
+	check("loop: half of the time is for others", loop_pauses());
 	check("loop: the pace", loop_paces());
 	check("loop: a peer waits for an index", loop_index_waits());
 	check("start: 3 s behind the last condition", start_conditions());

@@ -72,6 +72,7 @@ for case in [
     "loop: a look that fails",
     "loop: a look that failed leaves the list",
     "loop: a write that takes 31 s",
+    "loop: half of the time is for others",
     "loop: the pace",
     "loop: a peer waits for an index",
     "start: 3 s behind the last condition",
