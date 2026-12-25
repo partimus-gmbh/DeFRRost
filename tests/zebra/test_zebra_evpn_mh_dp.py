@@ -30,6 +30,7 @@ for case in [
     "fault: a port that is down is open",
     "fault: the backup group is told one change late",
     "fault: another bridge is not seen",
+    "fault: another device is not seen",
     "fault: a port with peers is not told again",
 ]:
     TestZebraEvpnMhDp.okfail(case)

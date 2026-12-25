@@ -1999,10 +1999,14 @@ static void queue_settle(void)
 		zebra_settle();
 }
 
-/* bgpd tells the VTEP ip of the segment esi, which prefers itself as the DF, or its end. */
+/*
+ * bgpd's instance in the underlay U tells the VTEP ip of the segment esi,
+ * which prefers itself as the DF, or its end.
+ */
 static void segment_peer(const esi_t *esi, const char *address, bool add)
 {
 	struct zmsghdr hdr = {
+		.vrf_id = U_ID,
 		.command = add ? ZEBRA_REMOTE_ES_VTEP_ADD : ZEBRA_REMOTE_ES_VTEP_DEL,
 	};
 	struct stream *s = stream_new(128);
@@ -2016,7 +2020,8 @@ static void segment_peer(const esi_t *esi, const char *address, bool add)
 		stream_putc(s, EVPN_MH_DF_ALG_PREF);
 		stream_putw(s, 60000);
 	}
-	zebra_evpn_proc_remote_es(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &hdr, s, zvrf_default());
+	zebra_evpn_proc_remote_es(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &hdr, s,
+				  zebra_vrf_lookup_by_id(U_ID));
 	stream_free(s);
 }
 

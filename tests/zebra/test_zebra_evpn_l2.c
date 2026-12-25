@@ -14,7 +14,9 @@
  *   that is told late, and the VLAN an instance has back from one before it;
  * - the first word of the mode, by a bgpd that is new and by one that
  *   outlived the last zebra;
- * - the Linux VRF of a tenant changed alone.
+ * - the Linux VRF of a tenant changed alone;
+ * - what a segment's port is told while its base changes;
+ * - what bgpd tells from a VRF that EVPN has left.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -2940,6 +2942,154 @@ static void ep_segment_move_rows(void)
 	check("segment moves: it does not stay blocked", ep_df(), "forwards");
 }
 
+/* what the dataplane was told of a segment's port since the last check */
+static char port_told[512];
+
+__typeof__(dplane_br_port_update) __wrap_dplane_br_port_update;
+
+enum zebra_dplane_result __wrap_dplane_br_port_update(const struct interface *ifp, bool non_df,
+						      uint32_t sph_filter_cnt,
+						      const struct ipaddr *sph_filters,
+						      uint32_t backup_nhg_id)
+{
+	size_t used = strlen(port_told);
+
+	snprintfrr(port_told + used, sizeof(port_told) - used, "%s%s, %u peers%s",
+		   used ? " | " : "", non_df ? "closed" : "open", sph_filter_cnt,
+		   backup_nhg_id ? ", group" : "");
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+static void check_port(const char *name, const char *want)
+{
+	zebra_settle();
+	check(name, port_told, want);
+	port_told[0] = '\0';
+}
+
+/* The base of the segments ends and another one starts in one commit: the port is told what is left of it. */
+static void segment_port_rows(void)
+{
+	struct interface *vx102;
+	struct link_says says;
+
+	vxlan_new("vx101", 101, 11, false);
+	vx102 = vxlan_new("vx102", 102, 12, false);
+	declare(BD("bd1", "101"));
+	kernel_reads_end();
+	ep_segment();
+	check_base("segment's port: the base", "101 192.0.2.1");
+	port_told[0] = '\0';
+
+	declare(BD("bd2", "102"));
+	check_base("segment's port: another base with the same address", "102 192.0.2.1");
+	check_port("segment's port: nothing changed for it", "");
+	declare(BD("bd1", "101"));
+	check_base("segment's port: the first one again", "101 192.0.2.1");
+	says = (struct link_says){ .name = "vx102",
+				   .ifindex = vx102->ifindex,
+				   .vni = 102,
+				   .source = "192.0.2.5",
+				   .in = bridge->ifindex };
+	link_message(&says);
+	declare(BD("bd2", "102"));
+	check_base("segment's port: another base with another address", "102 192.0.2.5");
+	check_port("segment's port: nothing changed for it either", "");
+
+	declare("");
+	check_base("segment's port: no base", "none");
+	check_port("segment's port: it is open, told once", "open, 0 peers, group");
+	declare(BD("bd1", "101"));
+	check_port("segment's port: a base again", "closed, 1 peers, group");
+	declare_as("dc", "U", true, "", BD("bd1", "101"));
+	check_port("segment's port: EVPN moves, the base and the peer go", "open, 0 peers");
+}
+
+/* bgpd's instance in the VRF vrf_id tells that 192.0.2.99 is a node of the segment, or is none */
+static void segment_peer_told(vrf_id_t vrf_id, bool add)
+{
+	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	struct zmsghdr hdr = { .vrf_id = vrf_id,
+			       .command = add ? ZEBRA_REMOTE_ES_VTEP_ADD
+					      : ZEBRA_REMOTE_ES_VTEP_DEL };
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	struct ipaddr peer = { .ipa_type = IPADDR_V4 };
+
+	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
+	stream_put(s, &ep_es->esi, sizeof(ep_es->esi));
+	stream_put_ipaddr(s, &peer);
+	if (add) {
+		stream_putl(s, ZAPI_ES_VTEP_FLAG_ESR_RXED);
+		stream_putc(s, EVPN_MH_DF_ALG_PREF);
+		stream_putw(s, 65535);
+	}
+	hdr.length = stream_get_endp(s);
+	zebra_evpn_proc_remote_es(client, &hdr, s, zebra_vrf_lookup_by_id(vrf_id));
+	stream_free(s);
+	queue_settle();
+}
+
+/* bgpd's instance in the VRF vrf_id takes back the MAC of remote_told() */
+static void remote_mac_ended(vrf_id_t vrf_id, vni_t vni)
+{
+	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	struct zmsghdr hdr = { .vrf_id = vrf_id, .command = ZEBRA_REMOTE_MACIP_DEL };
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+
+	inet_pton(AF_INET, "192.0.2.2", &vtep.ipaddr_v4);
+	stream_putl(s, vni);
+	stream_put(s, remote_mac.octet, ETH_ALEN);
+	stream_putw(s, 0);
+	stream_put_ipaddr(s, &vtep);
+	hdr.length = stream_get_endp(s);
+	zebra_vxlan_remote_macip_del(client, &hdr, s, zebra_vrf_lookup_by_id(vrf_id));
+	stream_free(s);
+	queue_settle();
+}
+
+static void check_segment_peers(const char *name, const char *want)
+{
+	char got[16];
+
+	snprintfrr(got, sizeof(got), "%u", listcount(ep_es->es_vtep_list));
+	check(name, got, want);
+}
+
+/* EVPN moved, the VRF it was in is still there, and so is bgpd's instance in it. */
+static void intake_moved_rows(void)
+{
+	vxlan_new("vx101", 101, 11, false);
+	declare(BD("bd1", "101"));
+	kernel_reads_end();
+	ep_segment();
+	check_segment_peers("other VRF: the segment's peer before", "1");
+	declare_as("dc", "U", true, "", BD("bd1", "101"));
+	kernel_reads_end();
+	queue_settle();
+	check_segment_peers("other VRF: EVPN moved, the peer ended with it", "0");
+
+	segment_peer_told(VRF_DEFAULT, true);
+	check_segment_peers("other VRF: a peer told from the old one is not taken", "0");
+	check("other VRF: it does not close the port", ep_df(), "forwards");
+	segment_peer_told(U_ID, true);
+	check_segment_peers("other VRF: one told from the new one is", "1");
+	segment_peer_told(VRF_DEFAULT, false);
+	check_segment_peers("other VRF: its end told from the old one leaves it", "1");
+	segment_peer_told(U_ID, false);
+	check_segment_peers("other VRF: its end told from the new one", "0");
+
+	remote_told(101);
+	queue_settle();
+	check_held("other VRF: a MAC told", "101 1 MACs, 1 VTEPs; 102 none");
+	remote_mac_ended(VRF_DEFAULT, 101);
+	check_held("other VRF: the MAC's end told from the old one leaves it",
+		   "101 1 MACs, 1 VTEPs; 102 none");
+	remote_mac_ended(U_ID, 101);
+	check_held("other VRF: the MAC's end told from the new one",
+		   "101 0 MACs, 1 VTEPs; 102 none");
+}
+
 /* bgpd goes with graceful restart, the address changes, the next bgpd asks for all. */
 static void ep_session_rows(void)
 {
@@ -3251,6 +3401,8 @@ int main(int argc, char **argv)
 	in_child("segment, no bgpd: ran to the end", ep_segment_rows);
 	ep_no_bgpd = false;
 	in_child("segment moves: ran to the end", ep_segment_move_rows);
+	in_child("segment's port: ran to the end", segment_port_rows);
+	in_child("other VRF: ran to the end", intake_moved_rows);
 	in_child("session: ran to the end", ep_session_rows);
 	in_child("many: ran to the end", ep_many_rows);
 	in_child("underlay: ran to the end", ep_underlay_rows);

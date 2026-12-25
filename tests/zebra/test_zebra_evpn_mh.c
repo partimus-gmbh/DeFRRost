@@ -62,6 +62,36 @@ static char told[1024];
 
 __typeof__(dplane_br_port_update) __wrap_dplane_br_port_update;
 
+/* the group of the segment's peers is told there too, in the order of the messages */
+static bool groups_too;
+
+__typeof__(dplane_nhg_fdb_add) __wrap_dplane_nhg_fdb_add;
+__typeof__(dplane_nh_fdb_del) __wrap_dplane_nh_fdb_del;
+
+static void group_told(const char *what, uint32_t count)
+{
+	size_t used = strlen(told);
+
+	if (!groups_too)
+		return;
+	snprintfrr(told + used, sizeof(told) - used, "%s%s", used ? " | " : "", what);
+	if (count)
+		snprintfrr(told + strlen(told), sizeof(told) - strlen(told), " of %u", count);
+}
+
+enum zebra_dplane_result __wrap_dplane_nhg_fdb_add(uint32_t nhg_id, uint32_t nh_cnt,
+						   const struct nh_grp *nh_ids)
+{
+	group_told("group", nh_cnt);
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result __wrap_dplane_nh_fdb_del(uint32_t id)
+{
+	group_told(id >> NHG_ID_TYPE_POS == NHG_TYPE_L2 ? "group ends" : "nexthop ends", 0);
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
 enum zebra_dplane_result __wrap_dplane_br_port_update(const struct interface *ifp, bool non_df,
 						      uint32_t sph_filter_cnt,
 						      const struct ipaddr *sph_filters,
@@ -256,6 +286,89 @@ static void rows(void)
 	check("a segment whose peers were there first", "closed, 1 peers, group");
 }
 
+/* The port refers to the group and drops what a peer sends: which of the two is told first */
+static void order_rows(void)
+{
+	delay_over();
+	check("order: the first election ran", "");
+	groups_too = true;
+	peer(8, WEAK);
+	check("order: a second peer joins the group", "group of 2 | closed, 2 peers, group");
+	peer(8, 0);
+	check("order: it goes, the port is told before the group",
+	      "closed, 1 peers, group | group of 1 | nexthop ends");
+	peer(7, 0);
+	check("order: the last peer goes, the port once and before the group ends",
+	      "open, 0 peers | group ends | nexthop ends");
+	peer(7, STRONG);
+	check("order: a first peer, the group is there before the port refers to it",
+	      "group of 1 | closed, 1 peers, group");
+	groups_too = false;
+}
+
+/* The kernel replaced the bond and zebra did not hear of the old one's end */
+static void replaced_rows(void)
+{
+	if_set_index(port->ifp, 300);
+	peer(7, STRONG);
+	check("another device of the same name: a peer said again tells its port",
+	      "closed, 1 peers, group");
+	peer(7, STRONG);
+	check("another device of the same name: once", "");
+}
+
+static void member_bypass(bool on)
+{
+	if (on)
+		SET_FLAG(port->flags, ZIF_FLAG_LACP_BYPASS);
+	else
+		UNSET_FLAG(port->flags, ZIF_FLAG_LACP_BYPASS);
+	zebra_evpn_es_bypass_update(port->es_info.es, port->ifp, on);
+}
+
+/* A segment whose configuration is there before its bond has all of it */
+static void configured_first_rows(void)
+{
+	struct zebra_evpn_es *es = port->es_info.es;
+	struct interface *bridge = port->brslave_info.br_if, *bond;
+	esi_t none = {}, mine = esi;
+
+	zebra_evpn_es_type0_esi_update(port, &none);
+	assert(!port->es_info.es);
+
+	bond = if_get_by_name("bond2", VRF_DEFAULT, NULL);
+	port = bond->info;
+	zebra_evpn_es_type0_esi_update(port, &mine);
+	zebra_evpn_es_bypass_cfg_update(port, true);
+	zebra_evpn_es_df_pref_update(port, WEAK + 1);
+	assert(!port->es_info.es);
+	dev_new("bond2", ZEBRA_IF_BOND);
+	zebra_evpn_if_init(port);
+	es = port->es_info.es;
+	assert(es);
+	event_cancel(&es->df_delay_timer);
+	told[0] = '\0';
+	bridge_set(bridge);
+	check("configured first: the bond comes and is in bypass", "open, 0 peers, group");
+	snprintfrr(told, sizeof(told), "%u", es->df_pref);
+	check("configured first: it has the preference", "101");
+
+	member_bypass(true);
+	check("configured first: a member is in bypass too", "");
+	member_bypass(false);
+	check("configured first: the member is not any more, it stays configured", "");
+	zebra_evpn_es_bypass_cfg_update(port, false);
+	check("bypass is configured no more", "closed, 1 peers, group");
+	member_bypass(true);
+	check("a member is in bypass alone", "open, 0 peers, group");
+	zebra_evpn_es_bypass_cfg_update(port, true);
+	check("it is configured beside the member", "");
+	zebra_evpn_es_bypass_cfg_update(port, false);
+	check("it is configured no more, the member still is in bypass", "");
+	member_bypass(false);
+	check("none asks for bypass", "closed, 1 peers, group");
+}
+
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
@@ -285,6 +398,9 @@ int main(int argc, char **argv)
 	vrf_enable(vrf);
 
 	rows();
+	order_rows();
+	replaced_rows();
+	configured_first_rows();
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

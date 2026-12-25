@@ -95,6 +95,8 @@ static inline bool zevpn_role_too_many_peers(const struct zevpn_role_answer *ans
 
 /* What the dataplane was told of a segment's bridge port, all zeros at first */
 struct zevpn_es_port {
+	/* the device it was told of, IFINDEX_INTERNAL: the kernel has none */
+	ifindex_t port;
 	/* IFINDEX_INTERNAL: in none, there is nothing to tell */
 	ifindex_t bridge;
 	bool non_df;
@@ -104,13 +106,13 @@ struct zevpn_es_port {
 };
 
 /*
- * The port is in bridge, or in none, and is to have the role of answer and the
- * nexthop group backup_nhg behind it. True: the dataplane has to be told
- * *told, which is what it knows from now on. A port that comes into a bridge
- * has nothing set.
+ * The device port is in bridge, or in none, and is to have the role of answer
+ * and the nexthop group backup_nhg behind it. True: the dataplane has to be
+ * told *told, which is what it knows from now on. Another device has nothing
+ * set, and so has one that comes into a bridge.
  */
 extern bool zevpn_es_port_step(struct zevpn_es_port *told, const struct zevpn_role_answer *answer,
-			       ifindex_t bridge, uint32_t backup_nhg);
+			       ifindex_t port, ifindex_t bridge, uint32_t backup_nhg);
 
 #ifdef __cplusplus
 }

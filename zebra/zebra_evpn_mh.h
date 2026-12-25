@@ -259,6 +259,8 @@ struct zebra_evpn_mh_info {
 	 */
 	struct zebra_evpn *es_base_evpn;
 	struct ipaddr es_originator_ip;
+	/* above 0: elections tell no port, zebra_evpn_es_ports_release() does */
+	unsigned int ports_held;
 
 	/* L2 NH and NHG ids -
 	 * Most significant 4 bits is type. Lower 28 bits is the value
@@ -357,6 +359,8 @@ extern void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zev
 extern void zebra_evpn_acc_bd_evpn_release(struct zebra_evpn *zevpn);
 extern void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn);
 extern void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn);
+extern void zebra_evpn_es_ports_hold(void);
+extern void zebra_evpn_es_ports_release(void);
 extern void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 				  struct zebra_if *vxlan_zif);
 extern void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
