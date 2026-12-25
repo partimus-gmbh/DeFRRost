@@ -419,13 +419,17 @@ static void df_wait_look(struct bgp_evpn_es *es, bool out)
 struct df_word {
 	struct bgp_evpn_es_evi *es_evi;
 	enum evpn_df_word word;
+	/* it is in a message */
+	bool encoded;
 };
 
 /*
  * Say words, of EVIs of es, with as many in a message as fit. False: not all of
  * them went out. A word that did is told, also one that waits in the socket's buffer.
+ * No other one is: its EVI has no bridge domain in the configuration, and the commit
+ * that brings one asks for the pass.
  */
-static bool df_say(struct bgp_evpn_es *es, const struct df_word *words)
+static bool df_say(struct bgp_evpn_es *es, struct df_word *words)
 {
 	struct bgp *bgp = bgp_evpn_local_es_bgp(es);
 	struct stream *s = bgp_zclient->obuf;
@@ -433,6 +437,7 @@ static bool df_say(struct bgp_evpn_es *es, const struct df_word *words)
 	struct zapi_evpn_es_role role;
 	unsigned int count;
 	size_t count_at;
+	bool all = true;
 
 	while (from < darr_len(words)) {
 		stream_reset(s);
@@ -446,9 +451,11 @@ static bool df_say(struct bgp_evpn_es *es, const struct df_word *words)
 		     at++) {
 			const struct bgp_evpn_es_evi *es_evi = words[at].es_evi;
 
-			/* its bridge domain has left the configuration, zebra's ends too */
-			if (!bgp_model_evpn_vni_name(es_evi->vpn->vni, &role.name))
+			words[at].encoded = bgp_model_evpn_vni_name(es_evi->vpn->vni, &role.name);
+			if (!words[at].encoded) {
+				all = false;
 				continue;
+			}
 			role.number = evpn_df_life(es->df_number, es_evi->df.number);
 			role.word = words[at].word;
 			zapi_evpn_es_role_encode(s, &role);
@@ -458,12 +465,13 @@ static bool df_say(struct bgp_evpn_es *es, const struct df_word *words)
 		stream_putw_at(s, 0, stream_get_endp(s));
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 			zlog_debug("Tx %u words of the election at ES %s", count, es->esi_str);
-		if (zclient_send_message(bgp_zclient) == ZCLIENT_SEND_FAILURE)
+		if (count && zclient_send_message(bgp_zclient) == ZCLIENT_SEND_FAILURE)
 			return false;
 		for (; from < at; from++)
-			evpn_df_teller_told(&words[from].es_evi->df, words[from].word);
+			if (words[from].encoded)
+				evpn_df_teller_told(&words[from].es_evi->df, words[from].word);
 	}
-	return true;
+	return all;
 }
 
 /* What this node does for the EVI by the members m. */
@@ -788,6 +796,18 @@ static const char *df_hold_text(enum evpn_df_hold hold)
 	return "?";
 }
 
+/* What keeps word from being said, or that nothing does. */
+static const char *df_awaits(const struct bgp_evpn_es_evi *es_evi,
+			     const struct evpn_df_tell_facts *facts, enum evpn_df_word word)
+{
+	const enum evpn_df_hold hold = evpn_df_hold(&es_evi->df, facts, word);
+	struct zapi_evpn_name name;
+
+	if (hold == EVPN_DF_HOLD_NONE && !bgp_model_evpn_vni_name(es_evi->vpn->vni, &name))
+		return "its bridge domain in the configuration";
+	return df_hold_text(hold);
+}
+
 /* The seconds until the table of the segments gives up what it waits for, 0: no timer runs. */
 static unsigned long df_table_rest(const struct bgp_evpn_es *es)
 {
@@ -969,7 +989,7 @@ static void df_told_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
 	const char *awaits = NULL;
 
 	if (word != es_evi->df.told)
-		awaits = df_hold_text(evpn_df_hold(&es_evi->df, &facts, word));
+		awaits = df_awaits(es_evi, &facts, word);
 	if (json) {
 		json_object_string_add(json, "told", df_told_text(&es_evi->df));
 		json_object_int_add(json, "toldNumber", number);

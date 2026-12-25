@@ -2437,7 +2437,8 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 		evi = yang_dnode_exists(d->entry, "evpn/evi")
 			      ? yang_dnode_get_uint32(d->entry, "evpn/evi")
 			      : 0;
-		evis_moved |= evi != bd->evi;
+		/* a word for the EVI of a new one may have waited for its name */
+		evis_moved |= made || evi != bd->evi;
 		bd->evi = evi;
 	}
 	if (evis_moved)
