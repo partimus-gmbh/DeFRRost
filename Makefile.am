@@ -244,14 +244,6 @@ EXTRA_DIST += \
 	redhat/frr.pam \
 	redhat/frr.spec \
 	\
-	snapcraft/snapcraft.yaml \
-	snapcraft/README.snap_build.md \
-	snapcraft/README.usage.md \
-	snapcraft/extra_version_info.txt \
-	snapcraft/scripts \
-	snapcraft/defaults \
-	snapcraft/helpers \
-	snapcraft/snap \
 	mgmtd/Makefile \
 	bgpd/Makefile \
 	doc/Makefile \

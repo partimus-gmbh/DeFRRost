@@ -500,32 +500,31 @@ def test_section_bytes(tgen):
 
 
 def refused_section(tgen, section, message):
-    """Start r1 with a YANG section that mgmtd refuses: the text part loads,
-    frr-services stays empty, the section is kept in frr.conf.yang-rejected,
-    and loading the file again says why."""
+    """Start r1 with a YANG section that mgmtd refuses: mgmtd's share of
+    frr.conf is one request, refused whole: frr-services stays empty, the
+    text part's static SID is not applied, no sidecar is written, and
+    loading the file again says why. The good file is loaded back after."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     r1.cmd("rm -f " + REJECTED)
     write_daemon_file(r1, CONF, with_section(text, section))
+    try:
+        r1.stop()
+        r1.start()
+        assert services(r1) == {}
+        assert services(r1, "candidate") == {}
+        assert sid_stays_absent(r1, BASE_SID), "the refused share's SID applied"
+        rejected = r1.cmd("ls %s 2>&1" % REJECTED)
+        assert "No such file" in rejected, rejected
 
-    restart(tgen)
-    assert services(r1) == {}
-    assert services(r1, "candidate") == {}
-    kept = r1.cmd_raises("cat " + REJECTED)
-    assert kept == DIVIDER + "\n" + section, kept
-
-    status, out = vtysh_status(r1, "-f " + CONF)
-    assert status != 0, out
-    assert message in out, out
-    assert "it is saved in " + REJECTED in out, out
-    expect(check_text_config, r1)
-    assert services(r1) == {}
-
-    # Saving now writes the empty section, the refused one stays aside.
-    assert "[OK]" in r1.vtysh_cmd("write memory")
-    assert r1.cmd_raises("cat " + REJECTED) == kept
-    write_daemon_file(r1, CONF, with_section(text, EXPECTED))
-    r1.cmd("rm -f " + REJECTED)
+        status, out = vtysh_status(r1, "-f " + CONF)
+        assert status != 0, out
+        assert message in out, out
+        assert services(r1) == {}
+    finally:
+        write_daemon_file(r1, CONF, with_section(text, EXPECTED))
+        r1.cmd("rm -f " + REJECTED)
+        restart(tgen)
 
 
 def test_section_does_not_parse(tgen):
@@ -876,7 +875,8 @@ def test_file_load_refused_with_explicit_default(tgen):
     """A global MD-CLI session sets test-default to its default value 10, an
     explicit value running does not have. A file load with a new text SID
     and an unrelated section is refused like for any other pending change:
-    status not 0, the SID applied, the section in the sidecar, and the
+    mgmtd's share is one request, refused with the engine named: status
+    not 0, neither the SID nor the section applied, no sidecar, and the
     explicit 10 still in the candidate."""
     r1 = tgen.gears["r1"]
     new_sid = "fcbb:bbbb:1:fe20::/64"
@@ -904,12 +904,12 @@ def test_file_load_refused_with_explicit_default(tgen):
         )
         out, cand, running = res[3:6]
         assert "rc=0" not in out, "the load was not refused: " + out
-        assert "changes that are not committed" in out, out
+        assert "load-answer refused reason=dirty names=md-cli" in out, out
         assert '"test-default": 10' in cand, "the explicit 10 is gone: " + cand
         assert "test-default" not in running, running
-        kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-        assert kept == DIVIDER + "\n" + section, kept
-        assert sid_appears(r1, new_sid)
+        rejected = r1.cmd("ls %s.yang-rejected 2>&1" % path)
+        assert "No such file" in rejected, rejected
+        assert sid_stays_absent(r1, new_sid), "the refused load's SID applied"
         assert {MODULE: services(r1)} == EXPECTED
     finally:
         r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
@@ -951,9 +951,9 @@ def test_section_in_chunks(tgen):
 
 
 # A vty socket that answers every line with success, as mgmtd's would,
-# and drops the connection in the middle of a section's delivery: after it
-# acknowledged the first chunk ("chunk"), or when the load comes, without a
-# reply ("load"). It accepts a new connection afterwards.
+# and drops the connection in the middle of a load request: after it
+# acknowledged the first chunk ("chunk"), or when the submit comes, without
+# a reply ("load"). It accepts a new connection afterwards.
 FAKE_MGMTD = r"""
 import os, socket, sys
 
@@ -977,12 +977,12 @@ while True:
             word = line.split(b" ")[0].decode(errors="replace")
             with open(log, "a") as fh:
                 fh.write(word + "\n")
-            if not dropped and mode == "load" and word == "XFRR_yang_section_load":
+            if not dropped and mode == "load" and word == "XFRR_load_submit":
                 dropped = True
                 conn.close()
                 break
             conn.sendall(b"\0\0\0\0")
-            if not dropped and mode == "chunk" and word == "XFRR_yang_section_data":
+            if not dropped and mode == "chunk" and word == "XFRR_load_chunk":
                 dropped = True
                 conn.close()
                 break
@@ -992,10 +992,10 @@ while True:
 
 
 def test_section_delivery_lost(tgen):
-    """mgmtd's connection goes away while vtysh delivers a section of
-    several chunks, after an acknowledged chunk or before the reply to the
-    load: vtysh -f fails and keeps the whole section in the sidecar, a lost
-    reply to the load says that the outcome is unknown."""
+    """mgmtd's connection goes away while vtysh sends a load request of
+    several chunks, after an acknowledged chunk or before the answer to
+    the submit: vtysh -f fails and writes no sidecar; a request not
+    submitted says so, a lost answer says that the outcome is unknown."""
     r1 = tgen.gears["r1"]
     sockdir = "/tmp/fakevty"
     path = "/tmp/lost.conf"
@@ -1020,12 +1020,15 @@ def test_section_delivery_lost(tgen):
             log = r1.cmd("cat %s/log" % sockdir)
             stop_held(r1, fake)
             fake = None
-            assert "XFRR_yang_section_data" in log, (mode, log, out + err)
+            assert "XFRR_load_chunk" in log, (mode, log, out + err)
             assert status != 0, (mode, out + err, log)
-            kept = r1.cmd("cat %s.yang-rejected" % path)
-            assert kept == DIVIDER + "\n" + section, (mode, kept[:200], out + err)
+            rejected = r1.cmd("ls %s.yang-rejected 2>&1" % path)
+            assert "No such file" in rejected, (mode, rejected)
             if mode == "load":
                 assert "unknown" in out + err, out + err
+            else:
+                assert "XFRR_load_submit" not in log, (mode, log)
+                assert "was not submitted" in out + err, out + err
     finally:
         stop_held(r1, fake)
         os.unlink(script)
@@ -1034,7 +1037,7 @@ def test_section_delivery_lost(tgen):
 
 # A relay between vtysh and mgmtd's vty socket that logs the first word of
 # every line with the number of its connection. On the first connection it
-# drops vtysh right after the reply to the last of its chunks: it stops
+# drops vtysh right after the reply to its chunk number CHUNKS: it stops
 # reading from vtysh before that reply (a write of vtysh fails from then on)
 # and closes both sides after it. Later connections are relayed as they are.
 RELAY_MGMTD = r"""
@@ -1083,7 +1086,7 @@ while True:
             if answer is None:
                 dropped = True
                 break
-            if nconn == 1 and word == "XFRR_yang_section_data":
+            if nconn == 1 and word == "XFRR_load_chunk":
                 seen += 1
                 if seen == chunks:
                     conn.shutdown(socket.SHUT_RD)
@@ -1099,17 +1102,17 @@ while True:
 
 
 def test_section_load_not_retried(tgen):
-    """mgmtd's connection goes away after the reply to the last chunk of a
-    replacement and before vtysh sends the load: vtysh -f fails and keeps
-    the whole section in the sidecar, no other connection gets a load (its
-    vty has none of the chunks, the empty replacement would clear
-    frr-services), and running keeps T10."""
+    """mgmtd's connection goes away after the reply to a chunk of a load
+    request whose section replaces, before vtysh sends the rest: vtysh -f
+    fails, says the request was not submitted and writes no sidecar, no
+    other connection gets a submit (its vty has none of the chunks), and
+    running keeps T10."""
     r1 = tgen.gears["r1"]
     sockdir = "/tmp/relayvty"
     path = "/tmp/retry.conf"
     section = json.dumps(big_services(100), indent=2) + "\n"
-    chunks = (len(section.encode()) + 2999) // 3000
-    assert chunks > 2
+    chunks = 1
+    assert len(section.encode()) > 2 * 3000
     write_daemon_file(r1, path, "!\n" + REPLACE_DIVIDER + "\n" + section)
     script = topotest.get_file(RELAY_MGMTD)
     r1.cmd("rm -rf %s %s.yang-rejected; mkdir -p %s" % (sockdir, path, sockdir))
@@ -1131,14 +1134,15 @@ def test_section_load_not_retried(tgen):
         log = r1.cmd("cat %s/log" % sockdir)
         logger.info("relay log:\n%s", log)
         lines = [line.split() for line in log.splitlines() if line.strip()]
-        data = [w for n, w in lines if n == "1" and w == "XFRR_yang_section_data"]
+        data = [w for n, w in lines if n == "1" and w == "XFRR_load_chunk"]
         assert len(data) == chunks, (chunks, log)
-        loads = [n for n, w in lines if w == "XFRR_yang_section_load" and n != "1"]
-        assert not loads, "a load went to connection %s:\n%s" % (loads, log)
+        submits = [n for n, w in lines if w == "XFRR_load_submit"]
+        assert not submits, "a submit went to connection %s:\n%s" % (submits, log)
         assert status != 0, out + err
+        assert "was not submitted" in out + err, out + err
         assert {MODULE: services(r1)} == EXPECTED
-        kept = r1.cmd("cat %s.yang-rejected" % path)
-        assert kept == REPLACE_DIVIDER + "\n" + section, (kept[:200], out + err)
+        rejected = r1.cmd("ls %s.yang-rejected 2>&1" % path)
+        assert "No such file" in rejected, rejected
     finally:
         stop_held(r1, relay)
         os.unlink(script)
@@ -1293,24 +1297,31 @@ def put_parts(node, a, b):
     write_daemon_file(node, "/tmp/part-b", b)
 
 
-# what a reader says about a read error, by the place of the error
+# what vtysh -m, which reads the file line by line, says about a read
+# error, by the place of the error
 READ_ERROR = {
     "text": "Could not read the configuration file",
     "divider": "Could not read the YANG section",
     "object": "Could not read the YANG section",
 }
 
+# what a load (vtysh -f, also with -C) says: it reads its whole input once,
+# before it sends anything, wherever the error is
+LOAD_READ_ERROR = "%% Could not read the configuration file %s: "
+
 
 def test_section_read_error(tgen):
     """A read error in the text part, right after the divider or after a
     complete JSON object of the YANG section is no end of file: vtysh -C,
-    vtysh -m and vtysh -f fail with the reader's message and status, and a
-    reload (vtysh -m on its file) fails before it changes anything, its new
-    SID included. Running keeps T10. In the text part the reader has three
-    lines of the file by then: a reload that took them for the file would
-    remove the rest of the text (the static SID of r1/frr.conf) and
-    all of frr-services, so the reload goes first there. The same for vtysh
-    -f without mgmtd, where the child for mgmtd only looks for the section."""
+    vtysh -m and vtysh -f fail with status 13, vtysh -m with the message of
+    its reader, a load (-C, -f) with the one of its input, read whole before
+    anything is sent: nothing of the file is applied, its text part
+    included. A reload (vtysh -m on its file) fails before it changes
+    anything, its new SID included. Running keeps T10. In the text part the
+    reader has three lines of the file by then: a reload that took them for
+    the file would remove the rest of the text (the static SID of
+    r1/frr.conf) and all of frr-services, so the reload goes first there.
+    The same for vtysh -f without mgmtd: no vtysh per daemon starts."""
     r1 = tgen.gears["r1"]
     new_sid = "fcbb:bbbb:1:fe31::/64"
     text = text_part(r1) + "\n" + sid_text(new_sid)
@@ -1364,16 +1375,23 @@ def test_section_read_error(tgen):
                 logger.info("%s, %s: %d\n%s%s", where, args, status, out, err)
                 # vtysh's own status: 124 would be INJECT's timeout
                 assert status == 13, (where, args, status, out + err)
-                assert READ_ERROR[where] in out + err, (where, args, out + err)
+                if args.startswith("-m"):
+                    message = READ_ERROR[where]
+                else:
+                    message = LOAD_READ_ERROR % fifo
+                assert message in out + err, (where, args, out + err)
                 assert {MODULE: services(r1)} == EXPECTED, (where, args)
                 assert {MODULE: services(r1, "candidate")} == EXPECTED, (where, args)
-            r1.vtysh_cmd("configure terminal\n" + sid_text(new_sid, no=True))
+                assert sid_stays_absent(r1, new_sid), (
+                    "the text part applied",
+                    where,
+                    args,
+                )
             if where != "text":
                 reload(where)
 
         # mgmtd is not there for this vtysh (its socket directory has
-        # staticd only): the child for mgmtd looks for the section, the
-        # child for staticd reads the text, and both get the read error
+        # staticd only): the input is read before a vtysh per daemon starts
         a, b = read_error_parts(text, "text")
         put_parts(r1, a, b)
         r1.cmd_raises(
@@ -1386,8 +1404,8 @@ def test_section_read_error(tgen):
         status, out, err = r1.net.cmd_status(cmd, warn=False)
         logger.info("without mgmtd: %d\n%s%s", status, out, err)
         assert status == 13, (status, out + err)
-        assert "to find its YANG section" in out + err, out + err
-        assert READ_ERROR["text"] + " after line" in out + err, out + err
+        assert LOAD_READ_ERROR % fifo in out + err, out + err
+        assert "sending configuration" not in out + err, out + err
         assert {MODULE: services(r1)} == EXPECTED
     finally:
         os.unlink(script)
@@ -1972,8 +1990,9 @@ def test_frr_reload_daemon_section_not_compared(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
-# A mgmtd vty socket that takes one connection and is gone at its first
-# command: mgmtd is lost while it answers and does not come back.
+# A mgmtd vty socket that takes one connection, answers its commands with
+# success and is gone when it is asked for its configuration: mgmtd is lost
+# while it answers and does not come back.
 LOST_MGMTD = r"""
 import os, socket, sys
 
@@ -1986,7 +2005,11 @@ srv.listen(5)
 conn, _ = srv.accept()
 os.unlink(path)
 srv.close()
-conn.recv(65536)
+while True:
+    line = conn.recv(65536)
+    if not line or b"write terminal" in line:
+        break
+    conn.sendall(b"\0\0\0\0")
 conn.close()
 """
 
@@ -2632,8 +2655,9 @@ def test_frr_reload_daemon_mgmtd(tgen):
 
 
 def test_section_without_mgmtd(tgen):
-    """mgmtd does not run: vtysh -f of a file with a section fails, forked
-    (a child per daemon) or not, and keeps the section next to the file."""
+    """mgmtd does not run: vtysh -f of a file with a section, forked (a
+    child per daemon) or not, does not submit mgmtd's share, status 1, and
+    keeps no sidecar."""
     r1 = tgen.gears["r1"]
     section = json.dumps(T20, indent=2) + "\n"
     path = "/tmp/no-mgmtd.conf"
@@ -2648,10 +2672,10 @@ def test_section_without_mgmtd(tgen):
         for args in ("-f", "--no-fork -f"):
             r1.cmd("rm -f %s.yang-rejected" % path)
             status, out = vtysh_status(r1, "%s %s" % (args, path))
-            assert status != 0, "vtysh %s: %s" % (args, out)
-            assert "mgmtd is not running" in out, out
-            kept = r1.cmd_raises("cat %s.yang-rejected" % path)
-            assert kept == DIVIDER + "\n" + section, kept
+            assert status == 1, "vtysh %s: %s" % (args, out)
+            assert "mgmtd's share of %s was not submitted" % path in out, out
+            rejected = r1.cmd("ls %s.yang-rejected 2>&1" % path)
+            assert "No such file" in rejected, (args, rejected)
     finally:
         mgmtd.close()
         restart(tgen)
@@ -2918,23 +2942,16 @@ def fake_reload_tool(node, workdir, status):
     node.cmd_raises("rm -f %s/reload.args" % workdir)
 
 
-INIT_SCRIPT = "/usr/lib/frr/frr"
-INIT_DAEMONS = "/etc/frr/daemons"
-
-
 @contextlib.contextmanager
 def fake_service(node, space):
     """The path space space, whose daemons file makes frrinit.sh start
     FAKE_WATCHFRR for watchfrr and run FAKE_RELOAD for the reload tool.
-    Yields the directory of the two (the tool is its reload). /etc/frr/daemons
-    makes the init script frr run the tool too: the init script knows no
-    path space. Everything is stopped and removed after the block."""
+    Yields the directory of the two (the tool is its reload). Everything is
+    stopped and removed after the block."""
     confdir = "/etc/frr/" + space
     workdir = "/tmp/" + space
     rundir = "/var/run/frr/" + space
     tool = workdir + "/reload"
-    had_daemons = node.cmd("test -e %s && echo yes" % INIT_DAEMONS).strip() == "yes"
-    saved_daemons = node.cmd("cat %s 2>/dev/null" % INIT_DAEMONS)
     try:
         node.cmd_raises(
             "rm -rf %s %s %s; mkdir -p %s %s"
@@ -2949,28 +2966,17 @@ def fake_service(node, space):
             "watchfrr_wrap=%s/watchfrr\nRELOAD_SCRIPT=%s\n" % (workdir, tool),
         )
         write_daemon_file(node, confdir + "/frr.conf", "!\n")
-        write_daemon_file(node, INIT_DAEMONS, "RELOAD_SCRIPT=%s\n" % tool)
-        assert node.cmd("test -x %s && echo yes" % INIT_SCRIPT).strip() == "yes"
         yield workdir
     finally:
         service_script(node, space, "stop " + space, workdir)
-        if had_daemons:
-            write_daemon_file(node, INIT_DAEMONS, saved_daemons)
-        else:
-            node.cmd("rm -f %s" % INIT_DAEMONS)
         node.cmd("rm -rf %s %s %s" % (confdir, workdir, rundir))
 
 
-def init_script(node, args, cwd="/"):
-    "The init script frr with args: (exit status, output, error output)."
-    return node.net.cmd_status("cd %s && %s %s" % (cwd, INIT_SCRIPT, args), warn=False)
-
-
 def test_service_script_reload_status(tgen):
-    """A reload of the service scripts (frrinit.sh, which the systemd units
-    run for a reload, and the init script frr) exits with the status of the
-    reload tool. It fails when the tool is missing, and frrinit.sh fails
-    when it cannot restart watchfrr."""
+    """A reload of the service script frrinit.sh, which the systemd units run
+    for a reload, exits with the status of the reload tool. It fails when the
+    tool is missing, naming the package that ships it, and when it cannot
+    restart watchfrr."""
     r1 = tgen.gears["r1"]
     space = "reload-status"
     with fake_service(r1, space) as workdir:
@@ -3001,24 +3007,13 @@ def test_service_script_reload_status(tgen):
         r1.cmd_raises("mv %s %s.gone" % (tool, tool))
         status, out = service_script(r1, space, "reload " + space, workdir)
         assert status != 0, out
+        assert "frr-pythontools" in out, out
         r1.cmd_raises("mv %s.gone %s" % (tool, tool))
-
-        for want in (0, 3):
-            fake_reload_tool(r1, workdir, want)
-            status, out, err = init_script(r1, "reload", workdir)
-            assert status == want, (want, status, out + err)
-            assert r1.cmd("cat %s/reload.args" % workdir).strip(), out + err
-        write_daemon_file(r1, INIT_DAEMONS, "RELOAD_SCRIPT=%s.gone\n" % tool)
-        status, out, err = init_script(r1, "reload", workdir)
-        assert status != 0, "frr reload without its tool exits 0: %s" % (out + err)
-        assert "frr-pythontools" in err, (out, err)
 
 
 def test_service_script_reload_file(tgen):
-    """A reload of the service scripts loads frr.conf of the configuration
-    directory, the one of the path space for frrinit.sh: the second word is
-    the path space of frrinit.sh and a daemon to the init script frr, no
-    file."""
+    """A reload of the service script frrinit.sh loads frr.conf of the
+    configuration directory of the path space its second word names."""
     r1 = tgen.gears["r1"]
     space = "reload-file"
     with fake_service(r1, space) as workdir:
@@ -3030,13 +3025,6 @@ def test_service_script_reload_file(tgen):
         args = r1.cmd_raises("cat %s/reload.args" % workdir).split()
         assert "/etc/frr/%s/frr.conf" % space in args, args
         assert args[-2:] == ["-N", space], args
-
-        for words in ("reload", "reload staticd"):
-            fake_reload_tool(r1, workdir, 0)
-            status, out, err = init_script(r1, words)
-            assert status == 0, (words, out + err)
-            args = r1.cmd_raises("cat %s/reload.args" % workdir).split()
-            assert args[-1] == "/etc/frr/frr.conf", (words, args)
 
 
 #
@@ -3076,17 +3064,6 @@ def check_initial_config(node, name):
     return "%s has no initial configuration from mgmtd: %s" % (name, state)
 
 
-def blocked_reading(node, pid, path):
-    """Whether process pid of node sleeps in a read of path:
-    /proc/PID/syscall gives the number of the call (read: 0 on x86_64, 63 on
-    arm64) and its arguments, the first the descriptor."""
-    fields = node.cmd("cat /proc/%s/syscall 2>/dev/null" % pid).split()
-    if len(fields) < 2 or fields[0] not in ("0", "63"):
-        return False
-    target = node.cmd("readlink /proc/%s/fd/%d 2>/dev/null" % (pid, int(fields[1], 16)))
-    return target.strip() == path
-
-
 def ended(proc):
     return None if proc.poll() is not None else "pid %d still runs" % proc.pid
 
@@ -3105,115 +3082,16 @@ def staticd_back(node):
     expect(check_text_config, node)
 
 
-def test_a_backend_that_registers_during_a_load_waits_for_its_section(tgen):
-    """A backend that registers while a load of a file is between its text
-    part and its YANG section gets its initial configuration after the
-    section. The load keeps running locked from the text part to the
-    section: the init of the backend, which needs the locks of every engine,
-    finds running locked and retries. Without that the init took running
-    between the parts and the section was refused (exit 13, "could not lock
-    running DS"), its configuration only in the .yang-rejected file.
-
-    vtysh --no-fork reads the file from a FIFO whose writer stops after the
-    divider, so vtysh waits in a read for the section. staticd starts in that
-    wait. Its init comes 50 ms after it registered, and nothing else holds
-    a lock then: either the init retries, or staticd has its configuration
-    already."""
-    r1 = tgen.gears["r1"]
-    fifo = "/tmp/lock-span.fifo"
-    go = "/tmp/lock-span.go"
-    parts = ("/tmp/lock-span-a", "/tmp/lock-span-b")
-    pidfile = "/tmp/lock-span.pid"
-    out = "/tmp/lock-span.out"
-    head, sep, tail = with_section(text_part(r1), T20).partition("\n" + DIVIDER + "\n")
-    writer = load = None
-    try:
-        write_daemon_file(r1, parts[0], head + sep)
-        write_daemon_file(r1, parts[1], tail)
-        r1.cmd_raises("rm -f %s %s %s.yang-rejected" % (fifo, go, fifo))
-        r1.cmd_raises("mkfifo -m 0644 %s %s" % (fifo, go))
-        r1.net.killRouterDaemons(["staticd"])
-        offset = log_offset(r1, "mgmtd")
-        writer = r1.net.popen(
-            [
-                "sh",
-                "-c",
-                "exec 3>%s; cat %s >&3; read word < %s; cat %s >&3"
-                % (fifo, parts[0], go, parts[1]),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        load = r1.net.popen(
-            [
-                "sh",
-                "-c",
-                "echo $$ > %s; exec vtysh --no-fork -f %s > %s 2>&1"
-                % (pidfile, fifo, out),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-        def between_the_parts():
-            if not log_records(r1, "mgmtd", offset, ("XFRR_end_configuration",)):
-                return "mgmtd did not get the end of the text part"
-            pid = r1.cmd("cat %s 2>/dev/null" % pidfile).strip()
-            if not pid or not blocked_reading(r1, pid, fifo):
-                return "vtysh (pid %r) does not wait for the section" % pid
-            return None
-
-        expect(between_the_parts)
-
-        offset = log_offset(r1, "mgmtd")
-        error = r1.net.startRouterDaemons(["staticd"], replay_config=False)
-        assert error == "", "starting staticd: %s" % error
-        retries = ("init config of BE client 'staticd' will retry",)
-
-        def init_retries():
-            if log_records(r1, "mgmtd", offset, retries):
-                return None
-            return "the init of staticd did not find running locked: %s" % (
-                backend_state(r1, "staticd")
-            )
-
-        expect(init_retries)
-
-        r1.cmd_raises("echo go > %s" % go)
-        expect(ended, load)
-        output = r1.cmd("cat %s" % out)
-        assert load.returncode == 0, "vtysh -f exited %s\n%s" % (
-            load.returncode,
-            output,
-        )
-        rejected = r1.cmd("ls %s.yang-rejected 2>&1" % fifo)
-        assert "No such file" in rejected, (rejected, output)
-        assert l3vpns(r1) == ["T10", "T20"], services(r1)
-        expect(check_initial_config, r1, "staticd")
-        expect(check_text_config, r1)
-    finally:
-        stop(writer)
-        stop(load)
-        r1.cmd(
-            "rm -f %s %s %s.yang-rejected %s %s %s %s"
-            % (fifo, go, fifo, parts[0], parts[1], pidfile, out)
-        )
-        staticd_back(r1)
-        configure(r1, EXPECTED)
-    assert {MODULE: services(r1)} == EXPECTED
-
-
 def test_a_load_waits_for_the_initial_configuration_of_a_backend(tgen):
     """A load of a file that starts while mgmtd holds running for the initial
     configuration of a backend waits for its end and then loads the text
-    part and the section. The refusal of its lock names the holder, and
-    vtysh asks again. staticd's init is kept in its apply by the backend's
+    part and the section. Its submit is answered busy (not logged: a busy
+    answer does not end the request) and vtysh submits again (the vty logs
+    every command). staticd's init is kept in its apply by the backend's
     test hook (hold-apply), set while a barrier holds the init back."""
     r1 = tgen.gears["r1"]
     path = "/tmp/lock-wait.conf"
-    holder = ("held by mgmtd for the initial configuration of a backend",)
+    submit = ("XFRR_load_submit ",)
     load = None
     released = False
     try:
@@ -3246,9 +3124,9 @@ def test_a_load_waits_for_the_initial_configuration_of_a_backend(tgen):
         )
         expect(
             lambda: None
-            if log_records(r1, "mgmtd", offset, holder)
-            else "no lock refusal names the init: %s"
-            % log_records(r1, "mgmtd", offset, ("Locking for DS",))
+            if len(log_records(r1, "mgmtd", offset, submit)) > 1
+            else "the submit was not sent again: %s"
+            % log_records(r1, "mgmtd", offset, submit)
         )
         assert load.poll() is None, "vtysh -f ended while the init held running"
 

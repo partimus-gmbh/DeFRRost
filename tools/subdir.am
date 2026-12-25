@@ -23,7 +23,6 @@ endif
 
 sbin_SCRIPTS += \
 	tools/frr-reload \
-	tools/frr \
 	\
 	tools/frrcommon.sh \
 	tools/frrinit.sh \

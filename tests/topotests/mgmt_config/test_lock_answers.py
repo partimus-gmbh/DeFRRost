@@ -271,15 +271,17 @@ def first_config(router, daemon):
 
 class HeldCommit:
     """A command of the legacy CLI that adds prefix, committed by vtysh,
-    whose CFG_REQ staticd keeps until release()."""
+    whose CFG_REQ staticd keeps until release(). daemon: the one daemon
+    the vtysh talks to, else all of them."""
 
-    def __init__(self, router, prefix):
+    def __init__(self, router, prefix, daemon=None):
         self.router = router
         self.prefix = prefix
         hook(router, "staticd", HOLD_VALIDATE)
         self.proc = router.net.popen(
-            [
-                "vtysh",
+            ["vtysh"]
+            + (["-d", daemon] if daemon else [])
+            + [
                 "-c",
                 "configure terminal",
             ]
@@ -530,7 +532,9 @@ def test_commit_holds_back_a_first_configuration(tgen):
     """While a commit for staticd runs, zebra's first configuration waits,
     it comes when the commit ends."""
     r1 = tgen.gears["r1"]
-    commit = HeldCommit(r1, "fcbb:bbbb:1:fe65::/64")
+    # a vtysh that talks to mgmtd alone: zebra, restarted below, is no
+    # daemon of its configuration, whose loss would end it
+    commit = HeldCommit(r1, "fcbb:bbbb:1:fe65::/64", daemon="mgmtd")
     try:
         r1.net.killRouterDaemons(["zebra"])
         error = r1.net.startRouterDaemons(["zebra"], replay_config=False)

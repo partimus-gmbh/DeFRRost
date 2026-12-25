@@ -152,8 +152,6 @@ Stage 2 - Staging
    Contact Martin Winter for this step. Ensure all release packages build
    successfully.
 
-#. Kick off the Snapcraft build plan for the release.
-
 #. Build Docker images
 
    1. Log into the Netdef Docker build VM
@@ -224,11 +222,6 @@ Stage 3 - Publish
    Do not attach any packages or source tarballs to the GitHub release.
 
    Publish the release once it is reviewed.
-
-#. Deploy Snapcraft release. Remember that this will automatically upgrade Snap
-   users.
-
-   Current maintainer: *Martin Winter*
 
 #. Build and publish the Docker containers.
 

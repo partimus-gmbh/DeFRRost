@@ -249,3 +249,173 @@ char *yang_config_read(FILE *fp, size_t *lenp)
 	*lenp = len;
 	return data;
 }
+
+/*
+ * A strict JSON (RFC 8259) syntax check: no comments, no single quotes, no
+ * trailing commas, which json-c accepts. Each json_*() takes p at the start
+ * of its token and returns the position after it, NULL on a syntax error.
+ */
+#define JSON_MAX_DEPTH 512
+
+static const char *json_value(const char *p, int depth);
+
+static const char *json_ws(const char *p)
+{
+	while (yang_config_json_ws(*p))
+		p++;
+	return p;
+}
+
+/* The length of the UTF-8 sequence at p, 0 when it is none (RFC 3629) */
+static size_t utf8_len(const char *s)
+{
+	const unsigned char *p = (const unsigned char *)s;
+	unsigned int cp;
+	size_t len;
+
+	if (p[0] < 0x80)
+		return 1;
+	if (p[0] >= 0xc2 && p[0] <= 0xdf)
+		len = 2, cp = p[0] & 0x1f;
+	else if (p[0] >= 0xe0 && p[0] <= 0xef)
+		len = 3, cp = p[0] & 0x0f;
+	else if (p[0] >= 0xf0 && p[0] <= 0xf4)
+		len = 4, cp = p[0] & 0x07;
+	else
+		return 0;
+	for (size_t i = 1; i < len; i++) {
+		if ((p[i] & 0xc0) != 0x80)
+			return 0;
+		cp = (cp << 6) | (p[i] & 0x3f);
+	}
+	if ((len == 3 && (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff))) ||
+	    (len == 4 && (cp < 0x10000 || cp > 0x10ffff)))
+		return 0;
+	return len;
+}
+
+static const char *json_string(const char *p)
+{
+	size_t len;
+
+	if (*p++ != '"')
+		return NULL;
+	for (; *p != '"'; p++) {
+		if ((unsigned char)*p < 0x20)
+			return NULL;
+		if ((unsigned char)*p >= 0x80) {
+			len = utf8_len(p);
+			if (!len)
+				return NULL;
+			p += len - 1;
+			continue;
+		}
+		if (*p != '\\')
+			continue;
+		p++;
+		if (*p == 'u') {
+			for (int i = 1; i <= 4; i++)
+				if (!isxdigit((unsigned char)p[i]))
+					return NULL;
+			p += 4;
+		} else if (!*p || !strchr("\"\\/bfnrt", *p)) {
+			return NULL;
+		}
+	}
+	return p + 1;
+}
+
+static const char *json_number(const char *p)
+{
+	if (*p == '-')
+		p++;
+	if (*p == '0')
+		p++;
+	else if (isdigit((unsigned char)*p))
+		while (isdigit((unsigned char)*p))
+			p++;
+	else
+		return NULL;
+	if (*p == '.') {
+		if (!isdigit((unsigned char)*++p))
+			return NULL;
+		while (isdigit((unsigned char)*p))
+			p++;
+	}
+	if (*p == 'e' || *p == 'E') {
+		p++;
+		if (*p == '+' || *p == '-')
+			p++;
+		if (!isdigit((unsigned char)*p))
+			return NULL;
+		while (isdigit((unsigned char)*p))
+			p++;
+	}
+	return p;
+}
+
+/* an object ('{') or an array ('['): members separated by commas */
+static const char *json_container(const char *p, int depth)
+{
+	char close = *p == '{' ? '}' : ']';
+	bool object = *p == '{';
+
+	if (depth > JSON_MAX_DEPTH)
+		return NULL;
+	p = json_ws(p + 1);
+	if (*p == close)
+		return p + 1;
+	for (;;) {
+		if (object) {
+			p = json_string(p);
+			if (!p)
+				return NULL;
+			p = json_ws(p);
+			if (*p++ != ':')
+				return NULL;
+		}
+		p = json_value(p, depth + 1);
+		if (!p)
+			return NULL;
+		if (*p == close)
+			return p + 1;
+		if (*p != ',')
+			return NULL;
+		p = json_ws(p + 1);
+	}
+}
+
+/* a value with the whitespace around it */
+static const char *json_value(const char *p, int depth)
+{
+	p = json_ws(p);
+	if (*p == '{' || *p == '[')
+		p = json_container(p, depth);
+	else if (*p == '"')
+		p = json_string(p);
+	else if (!strncmp(p, "true", 4))
+		p += 4;
+	else if (!strncmp(p, "false", 5))
+		p += 5;
+	else if (!strncmp(p, "null", 4))
+		p += 4;
+	else
+		p = json_number(p);
+	return p ? json_ws(p) : NULL;
+}
+
+bool yang_config_json_is_section(const char *data, size_t len)
+{
+	const char *p;
+
+	/* every byte counts: a NUL would end the section early for a C string */
+	if (memchr(data, '\0', len))
+		return false;
+	p = json_ws(data);
+	if (!*p)
+		return true;
+	if (*p != '{')
+		return false;
+	p = json_value(p, 0);
+	return p && !*p;
+}

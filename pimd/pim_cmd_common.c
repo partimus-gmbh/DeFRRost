@@ -4708,10 +4708,16 @@ int pim_debug_pim_cmd(void)
 	PIM_DO_DEBUG_PIM_EVENTS;
 	PIM_DO_DEBUG_PIM_PACKETS;
 	PIM_DO_DEBUG_PIM_TRACE;
+	PIM_DO_DEBUG_BSM;
+#if PIM_IPV == 4
+	/*
+	 * MSDP and VXLAN are IPv4 only: pim6d has no line that sets or
+	 * writes these debugs.
+	 */
 	PIM_DO_DEBUG_MSDP_EVENTS;
 	PIM_DO_DEBUG_MSDP_PACKETS;
-	PIM_DO_DEBUG_BSM;
 	PIM_DO_DEBUG_VXLAN;
+#endif
 	return CMD_SUCCESS;
 }
 

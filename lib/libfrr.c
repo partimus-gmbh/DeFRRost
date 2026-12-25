@@ -763,10 +763,8 @@ struct event_loop *frr_init(void)
 	else {
 		cmd_init(1);
 		/* a client of mgmtd takes host and logging from it */
-		if (!mgmt_client) {
-			host_cli_init();
+		if (!mgmt_client)
 			log_cli_init();
-		}
 	}
 
 	vty_init(master, di->log_always);

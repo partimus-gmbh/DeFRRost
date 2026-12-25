@@ -55,22 +55,10 @@ choices.  The options only control frr-snmp and frr-rpki-rtrlib packages.
 
 The Debian package uses /etc/frr/daemons to tell the
 initscript which daemons to start. It's in the format
-<daemon>=<yes|no|priority>
+<daemon>=<yes|no>
 with no spaces (it's simply source-d into the initscript).
 Default is not to start anything, since it can hose your
 system's routing table if not set up properly.
-
-Priorities were suggested by Dancer <dancer@zeor.simegen.com>.
-They're used to start the FRR daemons in more than one step
-(for example start one or two at network initialization and the
-rest later). The number of FRR daemons being small, priorities
-must be between 1 and 9, inclusive (or the initscript has to be
-changed). /etc/init.d/frr then can be started as
-
-/etc/init.d/frr <start|stop|restart|<priority>>
-
-where priority 0 is the same as 'stop', priority 10 or 'start'
-means 'start all'
 
 
 * Error message "privs_init: initial cap_set_proc failed":

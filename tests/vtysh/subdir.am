@@ -1,0 +1,27 @@
+if !VTYSH
+PYTEST_IGNORE += --ignore=vtysh/
+endif
+
+if VTYSH
+check_PROGRAMS += tests/vtysh/test_vtysh_deliver
+check_PROGRAMS += tests/vtysh/test_vtysh_load
+endif
+tests_vtysh_test_vtysh_deliver_CFLAGS = $(TESTS_CFLAGS)
+tests_vtysh_test_vtysh_deliver_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the decisions alone: they call nothing of libfrr
+tests_vtysh_test_vtysh_deliver_LDADD =
+tests_vtysh_test_vtysh_deliver_SOURCES = \
+	tests/vtysh/test_vtysh_deliver.c \
+	vtysh/vtysh_deliver.c \
+	# end
+EXTRA_DIST += tests/vtysh/test_vtysh_deliver.py
+
+tests_vtysh_test_vtysh_load_CFLAGS = $(TESTS_CFLAGS)
+tests_vtysh_test_vtysh_load_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_vtysh_test_vtysh_load_LDADD = $(ALL_TESTS_LDADD)
+tests_vtysh_test_vtysh_load_SOURCES = \
+	tests/vtysh/test_vtysh_load.c \
+	vtysh/vtysh_deliver.c \
+	vtysh/vtysh_load.c \
+	# end
+EXTRA_DIST += tests/vtysh/test_vtysh_load.py

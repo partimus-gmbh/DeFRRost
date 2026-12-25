@@ -34,6 +34,14 @@ extern struct yang_data *yang_data_new_enum(const char *xpath, int value);
 extern int yang_dnode_get_enum(const struct lyd_node *dnode,
 			       const char *xpath_fmt, ...) PRINTFRR(2, 3);
 extern int yang_get_default_enum(const char *xpath_fmt, ...) PRINTFRR(1, 2);
+/*
+ * The enum of the leaf at xpath below dnode, or the leaf's schema default
+ * while it is absent: a tree that is not validated can lack a leaf with a
+ * default (an edit tree merged into the candidate brings none), and a
+ * reader of such a tree (a command that computes its changes from the
+ * candidate) reads the default there.
+ */
+extern int yang_dnode_get_enum_or_default(const struct lyd_node *dnode, const char *xpath);
 
 /* int8 */
 extern int8_t yang_str2int8(const char *value);

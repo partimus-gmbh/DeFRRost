@@ -15,14 +15,12 @@ The lines are read in their order, a later one takes back or changes what
 an earlier one set, as the classic commands do. What is not converted and
 stays: the vty login and service lines ("password", "enable password",
 "line vty", "banner", "service ..."), "log monitor" (it does nothing),
-"allow-reserved-ranges", and everything inside another block.
-"allow-reserved-ranges" stays because the text of a file is committed
-before its YANG section: the interface addresses of the text may be in a
-reserved range, so the permission has to come with the text. A file that
-also sets the host's name or domain is refused: frr-system's host settings
-beside frr-host's are refused. A "hostname" that names the router itself
-leaves the file and adds nothing: the router's name is the system's. A
-relative log file is taken in log_dir, the directory the daemons start in.
+and everything inside another block. "allow-reserved-ranges" goes into
+the section beside the addresses of a reserved range the text may hold: a
+load commits the text and the section in one. A "hostname" that names the
+router itself leaves the file and adds nothing: the router's name is the
+system's. A relative log file is taken in log_dir, the directory the
+daemons start in.
 
 A classic key's lifetime with a duration of N seconds holds N + 1 seconds
 (start and start + N included), frr-key-chain's duration holds its N
@@ -59,10 +57,6 @@ LIFETIME = "a lifetime that cannot be read"
 RELATIVE = "frr-system takes an absolute path of a log file"
 FACILITY = "a syslog facility without logging to syslog"
 FILTER = "a filter text without a filtered file"
-HOST_BESIDE_CLASSIC = (
-    "allow-reserved-ranges stays in frr-host, frr-system cannot hold the host's name or "
-    "domain beside it"
-)
 IN_SECTION = "the YANG section of the file holds frr-system or frr-key-chain already"
 CLASSIC_IN_SECTION = (
     "the YANG section of the file holds frr-host, frr-logging or ietf-key-chain"
@@ -87,7 +81,7 @@ MONTHS = "january february march april may june july august september october no
 DURATION_MAX = 2147483646
 
 # the order of the schema
-SYSTEM_ORDER = ["name", "domain-name", "logging"]
+SYSTEM_ORDER = ["name", "domain-name", "allow-reserved-ranges", "logging"]
 LOGGING_ORDER = [
     "stdout",
     "syslog",
@@ -116,7 +110,6 @@ FLAGS = {
 STAYS = re.compile(
     r"((enable )?password .*|line vty|banner .*|service .*|(no )?log monitor.*)$"
 )
-RESERVED = re.compile(r"(no )?allow-reserved-ranges$")
 KEY_CHAIN = re.compile(r"key chain (\S+)$")
 
 
@@ -144,8 +137,7 @@ def _destination(words):
 class Result:
     """A file read: frr-system's document, the chains of frr-key-chain,
     the line numbers that leave, the refusals [(line number, line,
-    reason)], the last allow-reserved-ranges line that stays (its number
-    and text)."""
+    reason)]."""
 
     def __init__(self):
         self.doc = {}
@@ -154,7 +146,6 @@ class Result:
         self.refusals = []
         self.filters = None
         self.facility = None
-        self.reserved = None
 
 
 def _set(doc, path, value):
@@ -255,6 +246,12 @@ def _top_line(res, line, names, log_dir):
             _unset(doc, ["name"])
         else:
             _set(doc, ["name"], words[1])
+        return True
+    if flag == "allow-reserved-ranges":
+        if no:
+            _unset(doc, ["allow-reserved-ranges"])
+        else:
+            _set(doc, ["allow-reserved-ranges"], True)
         return True
     if words[0] == "domainname":
         if no:
@@ -411,9 +408,6 @@ def read(text, names=(), log_dir=None):
             continue
         if STAYS.match(line):
             continue
-        if RESERVED.match(line):
-            res.reserved = (i, line)
-            continue
         try:
             if _top_line(res, line, names, log_dir):
                 res.taken.add(i)
@@ -441,8 +435,6 @@ def read(text, names=(), log_dir=None):
         if not res.doc["logging"]:
             del res.doc["logging"]
     res.doc = _ordered(res.doc, SYSTEM_ORDER)
-    if res.reserved and ("name" in res.doc or "domain-name" in res.doc):
-        res.refusals.append(res.reserved + (HOST_BESIDE_CLASSIC,))
     return res
 
 

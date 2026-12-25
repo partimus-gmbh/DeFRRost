@@ -140,24 +140,18 @@ bool mdcli_change_begin(struct mdcli_session *s, bool replace, bool destructive)
 {
 	struct mgmt_owner_answer answer;
 	struct vty *vty = s->vty;
+	char holder[80];
 
 	if (owner_edit(s, replace, destructive, &answer))
 		return true;
 	if (answer.reason == MGMT_OWNER_DIRTY)
 		vty_out(vty,
 			"%% Refused, the candidate holds changes that are not committed: commit them, or discard them in the global mode\n");
-	else if (answer.holder == MGMT_OWNER_HOLDER_OP)
-		vty_out(vty,
-			"%% A commit in progress (txn-id %" PRIu64
-			") holds the candidate, try again\n",
-			answer.holder_id);
-	else if (answer.holder == MGMT_OWNER_HOLDER_LOAD)
-		vty_out(vty,
-			"%% The load of a file by session %" PRIu64
-			" holds the candidate, try again\n",
-			answer.holder_id);
-	else if (answer.holder == MGMT_OWNER_HOLDER_READ)
-		vty_out(vty, "%% mgmtd has not read its configuration files yet, try again\n");
+	else if (answer.holder == MGMT_OWNER_HOLDER_OP ||
+		 answer.holder == MGMT_OWNER_HOLDER_SESSION ||
+		 answer.holder == MGMT_OWNER_HOLDER_INIT)
+		vty_out(vty, "%% Busy, %s holds the candidate, try again\n",
+			mgmt_ds_holder_text(&answer, holder, sizeof(holder)));
 	else if (answer.reason == MGMT_OWNER_TERMINATING)
 		vty_out(vty, "%% mgmtd is shutting down\n");
 	else
@@ -302,6 +296,13 @@ static int mode_leave(struct mdcli_session *s)
 	mdcli_pos_root(&s->pos);
 	vty_out(vty, "Left the %s mode\n", mode_names[mode]);
 	return CMD_SUCCESS;
+}
+
+const char *mgmt_mdcli_session_mode(struct vty *vty)
+{
+	struct mdcli_session *s = session_find(vty);
+
+	return s && s->mode != MDCLI_MODE_NONE ? mode_names[s->mode] : NULL;
 }
 
 void mgmt_mdcli_session_close(struct vty *vty)
@@ -930,7 +931,7 @@ static int cmd_commit(struct mdcli_session *s, bool validate_only)
 
 	mgmt_fe_vty_op_step(vty->mgmt_session_id, &event, &answer, NULL);
 	if (answer.verdict != MGMT_OWNER_ADMIT) {
-		vty_mgmt_refuse_op(vty, CLI_ENGINE_MD, &answer);
+		vty_mgmt_refuse_op(vty, &answer);
 		return CMD_WARNING;
 	}
 	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD,
@@ -1087,11 +1088,16 @@ static const char *command_args(const char *line, const char *word)
 
 static int mdcli_execute(struct vty *vty, const char *line)
 {
-	struct mdcli_session *s = session_get(vty);
+	struct mdcli_session *s;
 	struct mdcli_word w[MDCLI_WORDS];
 	const char *args;
 	char *buf;
 	int n, ret;
+
+	/* every line, whatever it does: the vty may be in another workflow */
+	if (!vty_mgmt_workflow_admit(vty, MGMT_WORKFLOW_MDCLI))
+		return CMD_WARNING;
+	s = session_get(vty);
 
 	/* edit takes data the words of a line cannot hold, JSON say */
 	args = command_args(line, "edit");

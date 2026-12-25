@@ -4,11 +4,6 @@
  * them, on trees of the real modules:
  * - each refusal of the schema comes with libyang's text, the trees that
  *   set every node are accepted;
- * - one model at a time for the host settings: those of frr-system
- *   beside those of frr-host are refused, naming both, for every node
- *   that counts and from either side of a change. A switch from one model to the other in one change passes.
- *   Leaves at their implicit default do not count, a leaf set to its
- *   default does;
  * - a lifetime that ends before it starts is refused.
  *
  * The rules run as a commit runs them (nb_candidate_validate_modules() on
@@ -295,91 +290,6 @@ static void schema_cases(void)
 #endif
 }
 
-/* A node of one side of a rule: its name in the case and its tree. */
-struct side_node {
-	const char *name;
-	const char *json;
-};
-
-/* frr-system's host settings */
-static const struct side_node system_host[] = {
-	{ "name", SYS("\"name\": \"r1\"") },
-	{ "domain-name", SYS("\"domain-name\": \"example.net\"") },
-	{ "allow-reserved-ranges", SYS("\"allow-reserved-ranges\": true") },
-	{ "allow-reserved-ranges set to its default", SYS("\"allow-reserved-ranges\": false") },
-};
-
-/* frr-host's settings */
-static const struct side_node host_host[] = {
-	{ "allow-reserved-ranges", "\"frr-host:host\": {\"allow-reserved-ranges\": true}" },
-	{ "allow-reserved-ranges set to its default",
-	  "\"frr-host:host\": {\"allow-reserved-ranges\": false}" },
-};
-
-/*
- * For each pair of a node of one side and one of the other: each alone
- * passes, both in one change, one then the other, and the other then the
- * one are refused naming both models. A switch from one to the other in
- * one change passes. Every node of each side meets the first node of the
- * other, the first of each meets every node of the other.
- */
-static void pair_cases(const char *area, const char *one_model, const struct side_node *one,
-		       size_t none, const char *two_model, const struct side_node *two, size_t ntwo)
-{
-	const char *const parts[] = { one_model, two_model, NULL };
-	char name[256], j1[1024], j2[1024], both[2048];
-
-	for (size_t i = 0; i < none + ntwo - 1; i++) {
-		const struct side_node *a = i < none ? &one[i] : &one[0];
-		const struct side_node *b = i < none ? &two[0] : &two[i - none + 1];
-
-		snprintfrr(j1, sizeof(j1), "{%s}", a->json);
-		snprintfrr(j2, sizeof(j2), "{%s}", b->json);
-		snprintfrr(both, sizeof(both), "{%s, %s}", a->json, b->json);
-
-		snprintfrr(name, sizeof(name), "%s: %s's %s alone", area, one_model, a->name);
-		accepted(name, "{}", j1);
-		snprintfrr(name, sizeof(name), "%s: %s's %s alone", area, two_model, b->name);
-		accepted(name, "{}", j2);
-		snprintfrr(name, sizeof(name), "%s: %s's %s and %s's %s in one change", area,
-			   one_model, a->name, two_model, b->name);
-		refused(name, "{}", both, parts);
-		snprintfrr(name, sizeof(name), "%s: %s's %s, then %s's %s", area, one_model,
-			   a->name, two_model, b->name);
-		refused(name, j1, both, parts);
-		snprintfrr(name, sizeof(name), "%s: %s's %s, then %s's %s", area, two_model,
-			   b->name, one_model, a->name);
-		refused(name, j2, both, parts);
-		snprintfrr(name, sizeof(name), "%s: from %s's %s to %s's %s in one change", area,
-			   one_model, a->name, two_model, b->name);
-		accepted(name, j1, j2);
-		snprintfrr(name, sizeof(name), "%s: from %s's %s to %s's %s in one change", area,
-			   two_model, b->name, one_model, a->name);
-		accepted(name, j2, j1);
-	}
-}
-
-static void one_model_cases(void)
-{
-	pair_cases("host", "frr-system", system_host, array_size(system_host), "frr-host",
-		   host_host, array_size(host_host));
-}
-
-static void not_counted_cases(void)
-{
-	accepted("areas: frr-system's logging beside frr-host", "{}",
-		 "{" LOGGING(
-			 "\"stdout\": {}") ", \"frr-host:host\": {\"allow-reserved-ranges\": true}}");
-	accepted("areas: frr-key-chain beside frr-host", "{}",
-		 "{" CHAINS(CHAIN("kc1", KEY("1", ""))) ", \"frr-host:host\": {"
-							"\"allow-reserved-ranges\": true}}");
-	accepted("not counted: frr-system's containers written empty beside frr-host", "{}",
-		 "{" SYS("\"logging\": {}") ", \"frr-host:host\": {\"allow-reserved-ranges\": true}}");
-	accepted("not counted: the removal of frr-host's last setting beside frr-system",
-		 "{\"frr-host:host\": {\"allow-reserved-ranges\": true}}",
-		 "{" SYS("\"name\": \"r1\"") "}");
-}
-
 static void lifetime_cases(void)
 {
 	static const char *const send_parts[] = { "ends before it starts", "send-lifetime", "kc1",
@@ -442,8 +352,6 @@ int main(int argc, char **argv)
 	nb_init(master, modules, array_size(modules), false);
 
 	schema_cases();
-	one_model_cases();
-	not_counted_cases();
 	lifetime_cases();
 
 	printf("end.\n");

@@ -39,10 +39,9 @@ FRR dependency. However, any distro packages
 should have an "exact-match" dependency onto the FRR package. Using a
 module from a different FRR version will probably blow up nicely.
 
-For snapcraft (and during development), modules can be loaded with full
-path (e.g. -M ``$SNAP/lib/frr/modules/zebra_snmp.so``). Note that
-libtool puts output files in the .libs directory, so during development
-you have to use ``./zebra -M .libs/zebra_snmp.so``.
+Modules can also be loaded with their full path. Note that libtool puts
+output files in the .libs directory, so during development you have to
+use ``./zebra -M .libs/zebra_snmp.so``.
 
 Creating a module
 -----------------

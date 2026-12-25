@@ -431,11 +431,9 @@ static bool fe_session_holds(struct mgmt_fe_session_ctx *session, enum mgmt_ds_i
 	return mgmt_ds_holder(ds_id, engine) == session->session_id;
 }
 
-/* The text of a refusal every operation can get: mgmtd reads or ends. */
+/* The text of a refusal every operation can get: mgmtd ends. */
 static const char *fe_session_refusal(const struct mgmt_owner_answer *answer)
 {
-	if (answer->holder == MGMT_OWNER_HOLDER_READ)
-		return "mgmtd has not read its configuration files yet, try again";
 	if (answer->reason == MGMT_OWNER_TERMINATING)
 		return "mgmtd is shutting down";
 	return "the datastores are busy, try again";
@@ -922,6 +920,24 @@ void mgmt_fe_vty_op_step(uint64_t session_id, struct mgmt_owner_event *event,
 	mgmt_destroy_txn(&event->txn);
 }
 
+uint64_t mgmt_fe_vty_op_take(uint64_t session_id)
+{
+	struct mgmt_fe_session_ctx *session = fe_session_lookup(session_id);
+
+	assert(session && session->vty_op);
+	session->vty_op = false;
+	return session->cfg_txn_id;
+}
+
+void mgmt_fe_vty_op_done(uint64_t session_id, uint64_t txn_id)
+{
+	struct mgmt_fe_session_ctx *session = fe_session_lookup(session_id);
+
+	/* a session that went freed its transaction with it */
+	if (session && session->cfg_txn_id == txn_id)
+		mgmt_destroy_txn(&session->cfg_txn_id);
+}
+
 bool mgmt_fe_vty_op_unsent(uint64_t session_id)
 {
 	struct mgmt_fe_session_ctx *session = fe_session_lookup(session_id);
@@ -992,7 +1008,6 @@ static void fe_session_refuse_lock(struct mgmt_fe_session_ctx *session,
 					      engine, ds);
 		return;
 	case MGMT_OWNER_HOLDER_SESSION:
-	case MGMT_OWNER_HOLDER_LOAD:
 		if (msg->lock)
 			fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY,
 					      "Lock of the %s already taken on datastore %s by session: %" PRIu64
@@ -1012,7 +1027,6 @@ static void fe_session_refuse_lock(struct mgmt_fe_session_ctx *session,
 			engine, ds, holder);
 		return;
 	case MGMT_OWNER_HOLDER_NONE:
-	case MGMT_OWNER_HOLDER_READ:
 		break;
 	}
 	fe_session_send_error(session, msg->req_id, short_circuit_ok, EBUSY, "%s",
@@ -1369,10 +1383,9 @@ int mgmt_fe_adapter_send_edit_reply(uint64_t session_id, uint64_t txn_id, uint64
 
 /* The answer to an edit mgmt_owner did not admit, with or without commit. */
 static void fe_session_refuse_edit(struct mgmt_fe_session_ctx *session, uint64_t req_id,
-				   unsigned int engines, const struct mgmt_owner_answer *answer)
+				   const struct mgmt_owner_answer *answer)
 {
-	enum cli_engine engine;
-	uint64_t holder;
+	bool running;
 
 	if (answer->reason == MGMT_OWNER_DIRTY) {
 		fe_session_send_error(
@@ -1392,22 +1405,12 @@ static void fe_session_refuse_edit(struct mgmt_fe_session_ctx *session, uint64_t
 				      answer->holder_id);
 		return;
 	case MGMT_OWNER_HOLDER_SESSION:
-	case MGMT_OWNER_HOLDER_LOAD:
-		/* the candidate's parts are asked first */
-		FOREACH_CLI_ENGINE (engine) {
-			holder = mgmt_ds_holder(MGMTD_DS_CANDIDATE, engine);
-			if ((engines & CLI_ENGINE_BIT(engine)) && holder &&
-			    holder != session->session_id) {
-				fe_session_send_error(session, req_id, false, -EBUSY,
-						      "Candidate DS is locked by another session");
-				return;
-			}
-		}
+		running = mgmt_ds_holder_ds(answer, MGMTD_DS_CANDIDATE) == MGMTD_DS_RUNNING;
 		fe_session_send_error(session, req_id, false, -EBUSY,
-				      "Running DS is locked by another session");
+				      "%s DS is locked by another session",
+				      running ? "Running" : "Candidate");
 		return;
 	case MGMT_OWNER_HOLDER_NONE:
-	case MGMT_OWNER_HOLDER_READ:
 		break;
 	}
 	fe_session_send_error(session, req_id, false, -EBUSY, "%s", fe_session_refusal(answer));
@@ -1487,7 +1490,7 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	event.origin = commit ? MGMT_OWNER_NATIVE_EDIT_COMMIT : MGMT_OWNER_NATIVE_EDIT;
 	mgmt_ds_owner_step(&event, &answer, NULL);
 	if (answer.verdict != MGMT_OWNER_ADMIT) {
-		fe_session_refuse_edit(session, msg->req_id, event.engines, &answer);
+		fe_session_refuse_edit(session, msg->req_id, &answer);
 		return;
 	}
 

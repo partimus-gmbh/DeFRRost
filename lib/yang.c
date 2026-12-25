@@ -87,7 +87,6 @@ static LY_ERR yang_module_imp_clb(const char *mod_name, const char *mod_rev,
 /* clang-format off */
 static const char *const frr_native_modules[] = {
 	"frr-affinity-map",
-	"frr-host",
 	"frr-interface",
 	"frr-isisd",
 	"frr-nexthop",
@@ -492,30 +491,6 @@ struct lyd_node *yang_dnode_getf(const struct lyd_node *dnode,
 	return yang_dnode_get(dnode, xpath);
 }
 
-/* Whether node holds a value of its own (yang_dnode_first_set()). */
-static bool yang_dnode_is_set(const struct lyd_node *node)
-{
-	if (node->flags & LYD_DEFAULT)
-		return false;
-	if (node->schema->nodetype == LYS_CONTAINER)
-		return !lysc_is_np_cont(node->schema);
-	return true;
-}
-
-const struct lyd_node *yang_dnode_first_set(const struct lyd_node *top)
-{
-	const struct lyd_node *node;
-
-	if (!top)
-		return NULL;
-	LYD_TREE_DFS_BEGIN (top, node) {
-		if (yang_dnode_is_set(node))
-			return node;
-		LYD_TREE_DFS_END(top, node);
-	}
-	return NULL;
-}
-
 bool yang_dnode_exists(const struct lyd_node *dnode, const char *xpath)
 {
 	struct ly_set *set = NULL;
@@ -865,6 +840,13 @@ LY_ERR yang_config_new_path(struct lyd_node **root, const char *xpath, const cha
 	err = yang_new_path2(*root, ly_native_ctx, xpath, value, 0, options, &top, new_node);
 	if (err)
 		return err;
+	/*
+	 * What the path created holds its defaults, the containers it made on
+	 * the way to the last node as well as that node.
+	 */
+	if (top && lyd_new_implicit_tree(top, LYD_IMPLICIT_NO_STATE, NULL))
+		flog_warn(EC_LIB_LIBYANG, "%s: the defaults below %s were not created", __func__,
+			  xpath);
 	/* a node of a module that sorts first goes before *root */
 	*root = lyd_first_sibling(*root ?: top);
 	return LY_SUCCESS;

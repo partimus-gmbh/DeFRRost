@@ -68,5 +68,5 @@ package() {
 	install -m 0644 tools/etc/frr/daemons $pkgdir/$_sysconfdir/frr/daemons
 
 	install -d $pkgdir/$_sysconfdir/init.d
-	ln -s ${_sbindir}/frr $pkgdir/$_sysconfdir/init.d/frr
+	ln -s ${_sbindir}/frrinit.sh $pkgdir/$_sysconfdir/init.d/frr
 }

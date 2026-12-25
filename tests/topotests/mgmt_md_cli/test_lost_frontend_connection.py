@@ -8,14 +8,9 @@ mgmtd's vtys reach mgmtd through a frontend connection inside mgmtd. When
 that connection ends (`mgmt frontend test drop-connection`, at the end of
 the vtys or at the end of mgmtd's adapter, as on an error of its socket),
 every vty of mgmtd closes and its session ends. A vty that held something
-ends it under its session, before the session is gone:
-
-- a file load with a line staged and not committed: the line goes, running
-  is back over the candidate, the load's hold of the datastores ends;
-- the exclusive mode of the MD-CLI with a change not committed: the change
-  goes, the exclusive lock ends.
-
-mgmtd runs on, its vtys come back, and nothing of the two stays.
+ends it under its session, before the session is gone: the exclusive mode
+of the MD-CLI with a change not committed loses the change, the exclusive
+lock ends. mgmtd runs on, its vtys come back, and nothing of it stays.
 """
 
 import os
@@ -32,13 +27,11 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.static_sids import SID_LINE, sid_header
-from lock_lib import l3vpn, names, reset, routing
+from lock_lib import l3vpn, names, reset
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 DROP = "mgmt frontend test drop-connection %s"
-STAGED = "fcbb:bbbb:1:fe77::/64"
 CELLS = [
     (ds, engine)
     for ds in ("candidate", "running")
@@ -114,41 +107,6 @@ def drop(node, end):
     node.net.cmd_status("vtysh -d mgmtd -c '%s'" % (DROP % end), warn=False)
     wait(lambda: mgmtd_answers(node), "mgmtd's vtys did not come back")
     mgmtd_sound(node)
-
-
-@pytest.mark.parametrize("end", ["client-end", "server-end"])
-def test_load_with_a_staged_line(tgen, end):
-    """A file load of a vtysh to mgmtd has staged a SID of staticd, not
-    committed. The connection ends: mgmtd runs, the line is gone from the
-    candidate, nothing holds a part of a datastore."""
-    r1 = tgen.gears["r1"]
-    before = routing(r1)
-    load = vtysh_session(
-        r1,
-        ["-d", "mgmtd"],
-        [
-            "configure terminal file-lock",
-            "XFRR_start_configuration",
-        ]
-        + sid_header()
-        + [SID_LINE % STAGED],
-    )
-    try:
-        wait(
-            lambda: None if STAGED in routing(r1, "candidate") else "not staged",
-            "the load did not stage its line",
-        )
-        assert lock_holder(r1, "running") is not None, "the load holds nothing"
-        drop(r1, end)
-        wait(lambda: free_cells(r1), "a part stays held after the sessions ended")
-        assert routing(r1, "candidate") == before, (
-            "the staged line of the load stays in the candidate after its session ended: %s"
-            % routing(r1, "candidate")
-        )
-        assert routing(r1) == before
-    finally:
-        end_session(load)
-        reset_if_running(r1)
 
 
 @pytest.mark.parametrize("end", ["client-end", "server-end"])

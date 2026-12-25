@@ -38,7 +38,6 @@ frr_top_src = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 daemon_flags = {
     "lib/libagentx.c": "VTYSH_ISISD|VTYSH_FABRICD|VTYSH_OSPFD|VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_LDPD|VTYSH_ZEBRA",
     "lib/filter.c": "VTYSH_ACL_SHOW",
-    "lib/host_cli.c": "VTYSH_MGMTD",
     "lib/if.c": "VTYSH_INTERFACE",
     "lib/mgmt_be_client.c": "VTYSH_MGMT_CLIENT",
     "lib/mgmt_fe_client.c": "VTYSH_MGMT_FRONTEND",

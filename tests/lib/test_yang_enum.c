@@ -155,7 +155,6 @@ static const char *const models[] = {
 	"frr-defaults",
 	"frr-filter",
 	"frr-gmp",
-	"frr-host",
 	"frr-interface",
 	"frr-isisd",
 	"frr-nexthop",

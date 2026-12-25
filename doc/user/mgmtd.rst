@@ -379,6 +379,16 @@ their configuration, ``show mgmt backend-adapter all`` shows the state
 each backend whether it holds configuration (``Holds-Config``) and whether
 its first configuration is held (``Initial-Config``).
 
+Committed means that mgmtd has made its decision and published the running
+configuration. The daemons that take part apply it when they answer. A
+daemon that leaves during the commit, or connects later, gets the running
+configuration when it connects. The answer names a daemon that left during
+the commit. It does not confirm that every daemon applied the configuration.
+A load that changes nothing writes no entry to the commit history.
+
+A boot file with one bad line leaves mgmtd's part unapplied and names the
+line.
+
 MGMTD Transaction Engine
 ========================
 

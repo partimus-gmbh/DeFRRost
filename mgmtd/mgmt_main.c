@@ -12,7 +12,6 @@
 #include "frr_pthread.h"
 #include "keychain.h"
 #include "lib/version.h"
-#include "host_nb.h"
 #include "libfrr.h"
 #include "model_driven.h"
 #include "log_vty.h"
@@ -201,7 +200,6 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_backend_info,
 	&frr_cli_info,
 	&frr_filter_cli_info,
-	&frr_host_nb_info,
 	&frr_system_nb_info,
 	&frr_interface_cli_info,
 	&frr_route_map_cli_info,
@@ -274,8 +272,6 @@ int main(int argc, char **argv)
 {
 	int opt;
 	int buffer_size = MGMTD_SOCKET_BUF_SIZE;
-
-	frr_host_merge_cli_to_nb_info();
 
 	frr_preinit(&mgmtd_di, argc, argv);
 	frr_opt_add("s:" DEPRECATED_OPTIONS, longopts,

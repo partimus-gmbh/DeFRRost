@@ -75,7 +75,6 @@ CLIENT_CONFIG = [
     ("frr-filter", "/frr-filter:lib"),
     ("frr-route-map", "/frr-route-map:lib"),
     ("frr-defaults", "/frr-defaults:defaults"),
-    ("frr-host", "/frr-host:host"),
     ("frr-system", "/frr-system:system"),
     ("frr-key-chain", "/frr-key-chain:key-chains"),
 ]

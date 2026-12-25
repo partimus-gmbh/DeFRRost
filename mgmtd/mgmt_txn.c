@@ -837,6 +837,23 @@ int mgmt_txn_handle_be_adapter_connect(struct mgmt_be_client_adapter *adapter, b
 	return 0;
 }
 
+bool mgmt_txn_end_apply(uint64_t txn_id)
+{
+	struct mgmt_txn *txn = txn_lookup(txn_id);
+
+	return txn && txn->type == MGMTD_TXN_TYPE_CONFIG && txn_cfg_end_apply(txn);
+}
+
+void mgmt_txn_end_applies(void)
+{
+	struct mgmt_txn *txn, *next;
+
+	/* a commit's end may free its own transaction */
+	TAILQ_FOREACH_SAFE (txn, &txn_txns, link, next)
+		if (txn->type == MGMTD_TXN_TYPE_CONFIG)
+			txn_cfg_end_apply(txn);
+}
+
 void mgmt_txn_status_write(struct vty *vty)
 {
 	struct mgmt_txn *txn;

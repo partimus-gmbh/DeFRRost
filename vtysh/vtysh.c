@@ -45,6 +45,9 @@
 #include "base64.h"
 #include "model_driven.h"
 #include "vtysh/vtysh_mdcli.h"
+#include "vtysh/vtysh_deliver.h"
+#include "vtysh/vtysh_load.h"
+#include "config_load.h"
 
 DEFINE_MTYPE_STATIC(MVTYSH, VTYSH_CMD, "Vtysh cmd copy");
 
@@ -156,6 +159,34 @@ enum vtysh_write_integrated vtysh_write_integrated =
 
 static int vtysh_reconnect(struct vtysh_client *vclient);
 
+unsigned int vtysh_deliver_excluded;
+unsigned int vtysh_deliver_unreachable;
+
+/*
+ * The load this vtysh runs (vtysh_load_begin() to vtysh_load_finish()) and
+ * the configuration it is in (configure to end) fix their recipients: the
+ * connections open when the load began (vtysh_client.load_gen) and those
+ * that took configure (vtysh_client.cfg_gen). A recipient lost stops both
+ * (vtysh_stop()).
+ */
+static bool vtysh_load_open;
+static bool vtysh_cfg_open;
+/* the running load was stopped: nothing more of it is sent */
+static bool vtysh_load_halted;
+/* counted at each stop: a command during which it moved was stopped */
+static unsigned int vtysh_stops;
+/* the daemons the file reader named as not running in this configuration */
+static unsigned int vtysh_cfg_named;
+/* counted at each connect: a connection's identity */
+static unsigned int vtysh_conn_gen;
+
+/* vtysh_client_run(): written, the answer did not come; the connection is closed */
+#define VTYSH_LOST (-1)
+/* nothing of the line was written; the connection is closed */
+#define VTYSH_NOT_SENT (-2)
+/* only a part of the line was written; the connection is closed */
+#define VTYSH_PART (-3)
+
 static void vclient_close(struct vtysh_client *vclient)
 {
 	if (vclient->fd >= 0) {
@@ -236,7 +267,9 @@ static ssize_t vtysh_client_receive(struct vtysh_client *vclient, char *buf,
  *    optional first argument to pass to callback
  *
  * Returns:
- *    a status code
+ *    a status code; VTYSH_NOT_SENT when nothing of the line was written,
+ *    VTYSH_PART when only a part was, VTYSH_LOST when the answer did not
+ *    come: the connection is closed then. Only vtysh_send() calls it.
  */
 static int vtysh_client_run(struct vtysh_client *vclient, const char *line,
 			    void (*callback)(void *, const char *), void *cbarg,
@@ -251,33 +284,19 @@ static int vtysh_client_run(struct vtysh_client *vclient, const char *line,
 
 	vclient->sent = false;
 
-	/* vclinet was previously active, try to reconnect */
-	if (vclient->fd == VTYSH_WAS_ACTIVE) {
-		if (vclient->held)
-			goto out_err;
-		ret = vtysh_reconnect(vclient);
-		if (ret < 0)
-			goto out_err;
-	}
-
 	if (vclient->fd < 0)
-		return CMD_SUCCESS;
+		return VTYSH_NOT_SENT;
 
 	ret = write(vclient->fd, line, strlen(line) + 1);
 	if (ret <= 0) {
-		/* close connection and try to reconnect */
 		vclient_close(vclient);
-		if (vclient->held)
-			goto out_err;
-		ret = vtysh_reconnect(vclient);
-		if (ret < 0)
-			goto out_err;
-		/* retry line */
-		ret = write(vclient->fd, line, strlen(line) + 1);
-		if (ret <= 0)
-			goto out_err;
+		return VTYSH_NOT_SENT;
 	}
 	vclient->sent = true;
+	if ((size_t)ret < strlen(line) + 1) {
+		vclient_close(vclient);
+		return VTYSH_PART;
+	}
 
 	bufvalid = buf;
 	do {
@@ -406,43 +425,357 @@ static int vtysh_client_run(struct vtysh_client *vclient, const char *line,
 
 out_err:
 	vclient_close(vclient);
-	ret = CMD_SUCCESS;
+	ret = VTYSH_LOST;
 out:
 	if (buf != stackbuf)
 		XFREE(MTYPE_TMP, buf);
 	return ret;
 }
 
-static int vtysh_client_run_all(struct vtysh_client *head_client,
-				const char *line, int continue_on_err,
-				void (*callback)(void *, const char *),
-				void *cbarg)
-{
-	struct vtysh_client *client;
-	int rc, rc_all = CMD_SUCCESS;
-	int correct_instance = 0, wrong_instance = 0;
+/* What vtysh asks of a send, beside the line. */
+struct vtysh_send_req {
+	enum vtysh_deliver_executor executor;
+	enum vtysh_send_kind kind;
+	bool apart; /* a connection of its own, in no load and no configuration */
+	void (*callback)(void *arg, const char *line);
+	void *cbarg;
+	int *pass_fd;
+};
 
-	for (client = head_client; client; client = client->next) {
-		rc = vtysh_client_run(client, line, callback, cbarg, NULL);
-		if (rc == CMD_NOT_MY_INSTANCE) {
-			wrong_instance++;
+/* The connection vc as the load and the configuration know it */
+static void vtysh_send_view(const struct vtysh_client *vc, const struct vtysh_send_req *req,
+			    struct vtysh_scope *scope, struct vtysh_conn *c)
+{
+	unsigned int left_out = vtysh_deliver_excluded;
+
+	scope->load = vtysh_load_open && !req->apart;
+	scope->config = vtysh_cfg_open && !req->apart;
+	/* the file reader leaves out what this vtysh cannot reach as well */
+	if (req->executor == VTYSH_DELIVER_FILE)
+		left_out |= vtysh_deliver_unreachable;
+	memset(c, 0, sizeof(*c));
+	c->excluded = vc->flag & left_out;
+	if (vc->flag & vtysh_deliver_unreachable)
+		return;
+	c->load_member = vc->load_gen != 0;
+	c->cfg_member = vc->cfg_gen != 0;
+	c->open = vc->fd >= 0;
+	c->remade = c->open && ((vc->load_gen && vc->load_gen != vc->gen) ||
+				(vc->cfg_gen && vc->cfg_gen != vc->gen));
+	c->armed = vc->armed;
+	c->can_reconnect = vc->fd == VTYSH_WAS_ACTIVE;
+	c->held = vc->held;
+}
+
+static enum vtysh_send_result vtysh_send_result(int rc)
+{
+	switch (rc) {
+	case VTYSH_NOT_SENT:
+		return VTYSH_SENT_NOTHING;
+	case VTYSH_PART:
+		return VTYSH_SENT_PART;
+	case VTYSH_LOST:
+		return VTYSH_SENT_ANSWER_LOST;
+	case CMD_SUCCESS:
+		return VTYSH_SENT_TAKEN;
+	case CMD_WARNING:
+		return VTYSH_SENT_WARNING;
+	case CMD_NOT_MY_INSTANCE:
+		return VTYSH_SENT_OTHER_INSTANCE;
+	default:
+		return VTYSH_SENT_REFUSED;
+	}
+}
+
+/*
+ * The one place vtysh writes to a daemon: line to the connection vc, as
+ * req says (vtysh_send_plan()): nothing to a daemon this vtysh leaves out,
+ * in a load or a configuration nothing to a connection that is not its
+ * recipient, outside them a lost connection made again quietly and a line
+ * written once more only when nothing of it was written. *status: the
+ * daemon's answer, or VTYSH_NOT_SENT, VTYSH_PART, VTYSH_LOST.
+ */
+static enum vtysh_send_outcome vtysh_send(struct vtysh_client *vc, const char *line,
+					  const struct vtysh_send_req *req,
+					  struct vtysh_send_plan *plan, int *status)
+{
+	struct vtysh_scope scope;
+	struct vtysh_conn c;
+	struct vtysh_send_done done;
+	bool retried = false;
+	int rc;
+
+	*status = CMD_SUCCESS;
+	vtysh_send_view(vc, req, &scope, &c);
+	vtysh_send_plan(&scope, &c, req->kind, plan);
+	if (plan->action != VTYSH_SEND_WRITE)
+		return plan->action == VTYSH_SEND_STOP ? VTYSH_SENT_ENDS : VTYSH_SENT_TOOK;
+
+	for (;;) {
+		bool connected = true;
+
+		if (plan->connect || retried)
+			connected = vtysh_reconnect(vc) == 0;
+		rc = connected
+			     ? vtysh_client_run(vc, line, req->callback, req->cbarg, req->pass_fd)
+			     : VTYSH_NOT_SENT;
+		vtysh_send_done(&scope, &c, req->kind, plan, retried || !connected,
+				vtysh_send_result(rc), &done);
+		if (!req->apart) {
+			if (done.cfg_member && !vc->cfg_gen)
+				vc->cfg_gen = vc->gen;
+			if (!done.cfg_member)
+				vc->cfg_gen = 0;
+			vc->armed = done.armed;
+		}
+		if (!done.retry)
+			break;
+		retried = true;
+	}
+	*status = rc;
+	return done.outcome;
+}
+
+/* A send of a line to the daemons of a mask, and its outcome. */
+struct vtysh_line {
+	struct vtysh_send_req req;
+	const char *line;
+	unsigned int mask;
+	int lineno;
+	struct vtysh_line_out out;
+	int status;	  /* the line's status */
+	const char *lost; /* the daemon whose loss stops the load and the configuration */
+};
+
+static void vtysh_stop(const char *daemon, int lineno, const char *line, bool lost);
+
+/*
+ * Send l->line to every connection of the daemons of l->mask, in the order
+ * of vtysh_client[], as long as the outcomes let it go on
+ * (vtysh_send_next()), and decide the line (vtysh_line_decide()). A
+ * recipient lost stops the load and the configuration, a configure not
+ * taken by all is taken back.
+ */
+static void vtysh_deliver(struct vtysh_line *l)
+{
+	struct vtysh_line_in in = {
+		.executor = l->req.executor,
+		.kind = l->req.kind,
+		.mask = l->mask,
+		.sole = l->mask && !(l->mask & (l->mask - 1)),
+	};
+	char where[32] = "";
+	int refusal = CMD_SUCCESS;
+	bool go = true;
+
+	l->lost = NULL;
+	if (l->lineno)
+		snprintfrr(where, sizeof(where), "line %d: ", l->lineno);
+	for (unsigned int i = 0; i < vtysh_client_count && go; i++) {
+		if (!(l->mask & vtysh_client[i].flag))
 			continue;
-		}
-		if (client->fd > 0)
-			correct_instance++;
-		if (rc != CMD_SUCCESS) {
-			if (!continue_on_err)
-				return rc;
-			rc_all = rc;
+		for (struct vtysh_client *vc = &vtysh_client[i]; vc && go; vc = vc->next) {
+			struct vtysh_send_plan plan;
+			enum vtysh_send_outcome o;
+			int rc;
+
+			o = vtysh_send(vc, l->line, &l->req, &plan, &rc);
+			vtysh_line_add(&in, vc->flag, &plan, o, vtysh_send_result(rc));
+			if (o == VTYSH_SENT_ENDS && !l->lost)
+				l->lost = vc->name;
+			if (plan.action != VTYSH_SEND_WRITE && plan.action != VTYSH_SEND_STOP)
+				continue;
+			if (o == VTYSH_SENT_DID_NOT_TAKE && refusal == CMD_SUCCESS &&
+			    rc != CMD_WARNING) {
+				refusal = rc;
+				if (l->lineno)
+					fprintf(stderr,
+						"%sFailure to communicate[%d] to %s, line: %s\n",
+						where, rc, vc->name, l->line);
+			}
+			if (o == VTYSH_SENT_BROKE)
+				fprintf(stderr, "%s%% The answer of %s broke off, line: %s\n",
+					where, vc->name, l->line);
+			go = plan.action == VTYSH_SEND_WRITE &&
+			     vtysh_send_next(l->req.executor, l->req.kind, o,
+					     vtysh_send_result(rc));
 		}
 	}
-	if (wrong_instance && !correct_instance && gvty->of) {
-		vty_out(gvty,
-			"%% [%s]: command ignored as it targets an instance that is not running\n",
-			head_client->name);
-		rc_all = CMD_WARNING_CONFIG_FAILED;
+	vtysh_line_decide(&in, &l->out);
+
+	for (unsigned int i = 0; i < vtysh_client_count; i++) {
+		unsigned int bit = vtysh_client[i].flag;
+
+		if ((l->out.absent & bit) && l->req.executor == VTYSH_DELIVER_FILE &&
+		    l->req.kind == VTYSH_SEND_LINE && !(vtysh_cfg_named & bit)) {
+			fprintf(stderr,
+				"%s%% %s is not running, the configuration is not sent to it\n",
+				where, vtysh_client[i].name);
+			vtysh_cfg_named |= bit;
+		}
+		if ((l->out.no_instance & bit) && gvty->of)
+			vty_out(gvty,
+				"%% [%s]: command ignored as it targets an instance that is not running\n",
+				vtysh_client[i].name);
+		if (l->out.verdict == VTYSH_LINE_NO_DAEMON && (l->mask & bit))
+			fprintf(stderr, "%s is not running\n", vtysh_client[i].name);
 	}
-	return rc_all;
+
+	switch (l->out.verdict) {
+	case VTYSH_LINE_OK:
+		l->status = CMD_SUCCESS;
+		break;
+	case VTYSH_LINE_WARNING:
+		l->status = CMD_WARNING;
+		break;
+	case VTYSH_LINE_REFUSED:
+		l->status = refusal;
+		break;
+	case VTYSH_LINE_NO_DAEMON:
+		l->status = CMD_ERR_NO_DAEMON;
+		break;
+	case VTYSH_LINE_NO_INSTANCE:
+	case VTYSH_LINE_BROKE:
+	case VTYSH_LINE_ENDS:
+	case VTYSH_LINE_VERDICT_COUNT:
+		l->status = CMD_WARNING_CONFIG_FAILED;
+		break;
+	}
+	if (l->out.verdict == VTYSH_LINE_ENDS)
+		vtysh_stop(l->lost, l->lineno, l->line, true);
+	else if (l->out.undo)
+		vtysh_stop(NULL, l->lineno, l->line, false);
+}
+
+/* Close vc quietly: its vty in the daemon leaves the load and the configuration */
+static void vtysh_abandon(struct vtysh_client *vc)
+{
+	if (vc->fd < 0)
+		return;
+	close(vc->fd);
+	vc->fd = VTYSH_WAS_ACTIVE;
+}
+
+/*
+ * The stop (vtysh_stop_conn()). lost: a recipient was lost (daemon names
+ * it, NULL for a load that did not end normally): the load and the
+ * configuration end, every connection the load armed is closed. Else a
+ * configure not taken by all is taken back and the load goes on. The
+ * recipients of the configuration get end, and are closed when they do
+ * not take it.
+ */
+static void vtysh_stop(const char *daemon, int lineno, const char *line, bool lost)
+{
+	struct vtysh_send_req req = {
+		.executor = VTYSH_DELIVER_COMMAND,
+		.kind = VTYSH_SEND_END,
+	};
+
+	if (daemon) {
+		if (lineno)
+			fprintf(stderr, "line %d: ", lineno);
+		fprintf(stderr, "%% %s went away, the configuration ends at: %s\n", daemon, line);
+	}
+	if (lost) {
+		vtysh_stops++;
+		if (vtysh_load_open)
+			vtysh_load_halted = true;
+	}
+	/* those that took configure are its recipients until they got end */
+	vtysh_cfg_open = true;
+	for (unsigned int i = 0; i < vtysh_client_count; i++)
+		for (struct vtysh_client *vc = &vtysh_client[i]; vc; vc = vc->next) {
+			struct vtysh_scope scope;
+			struct vtysh_conn c;
+			enum vtysh_stop_action a;
+
+			vtysh_send_view(vc, &req, &scope, &c);
+			a = vtysh_stop_conn(&c, lost);
+			if (a == VTYSH_STOP_END) {
+				struct vtysh_send_plan plan;
+				int rc;
+
+				vtysh_send(vc, "end", &req, &plan, &rc);
+				a = vtysh_stop_end_done(vtysh_send_result(rc));
+			}
+			if (a == VTYSH_STOP_ABANDON)
+				vtysh_abandon(vc);
+			vc->cfg_gen = 0;
+			if (lost) {
+				vc->load_gen = 0;
+				vc->armed = false;
+			}
+		}
+	vtysh_cfg_open = false;
+	if (lost)
+		vtysh_load_open = false;
+	if (gvty->node >= CONFIG_NODE)
+		gvty->node = ENABLE_NODE;
+}
+
+void vtysh_load_begin(void)
+{
+	vtysh_load_open = true;
+	vtysh_load_halted = false;
+	for (unsigned int i = 0; i < vtysh_client_count; i++)
+		for (struct vtysh_client *vc = &vtysh_client[i]; vc; vc = vc->next) {
+			vc->load_gen = vc->fd >= 0 ? vc->gen : 0;
+			vc->armed = false;
+		}
+}
+
+void vtysh_load_finish(void)
+{
+	bool held = false;
+
+	/* a load that did not end normally leaves no daemon holding state of it */
+	for (unsigned int i = 0; i < vtysh_client_count; i++)
+		for (struct vtysh_client *vc = &vtysh_client[i]; vc; vc = vc->next)
+			if (vc->fd >= 0 && (vc->armed || vc->cfg_gen))
+				held = true;
+	if (vtysh_load_open && held)
+		vtysh_stop(NULL, 0, NULL, true);
+	for (unsigned int i = 0; i < vtysh_client_count; i++)
+		for (struct vtysh_client *vc = &vtysh_client[i]; vc; vc = vc->next) {
+			vc->load_gen = 0;
+			vc->armed = false;
+		}
+	vtysh_load_open = false;
+}
+
+bool vtysh_load_stopped(void)
+{
+	return vtysh_load_halted;
+}
+
+/* The flags of the daemons vtysh talks to. */
+static unsigned int vtysh_client_flags(void)
+{
+	unsigned int flags = 0;
+
+	for (unsigned int i = 0; i < vtysh_client_count; i++)
+		flags |= vtysh_client[i].flag;
+	return flags;
+}
+
+/* line to every connection of the daemon head as kind: its status. */
+static int vtysh_client_send(struct vtysh_client *head_client, const char *line,
+			     enum vtysh_send_kind kind, void (*callback)(void *, const char *),
+			     void *cbarg)
+{
+	struct vtysh_line l = {
+		.req = {
+			.executor = VTYSH_DELIVER_COMMAND,
+			.kind = kind,
+			.callback = callback,
+			.cbarg = cbarg,
+		},
+		.line = line,
+		.mask = head_client->flag,
+	};
+
+	vtysh_deliver(&l);
+	return l.status;
 }
 
 /*
@@ -460,19 +793,30 @@ static int vtysh_client_run_all(struct vtysh_client *head_client,
 static int vtysh_client_execute(struct vtysh_client *head_client,
 				const char *line)
 {
-	return vtysh_client_run_all(head_client, line, 0, NULL, NULL);
+	return vtysh_client_send(head_client, line, VTYSH_SEND_QUERY, NULL, NULL);
 }
 
 /*
- * Send a marker of a configuration load to every connected instance of a
- * daemon type. A daemon arms state at the start marker that only its end
- * marker takes back (ospfd sends no Hello in between), so an instance
- * that fails does not keep the marker from the instances after it. The
- * failure is returned once all of them have the marker.
+ * Send a marker of a configuration load to every connection of every
+ * daemon this vtysh does not leave out. A daemon arms state at the start
+ * marker that only its end marker takes back (ospfd sends no Hello in
+ * between), so a daemon that fails does not keep the marker from the
+ * daemons after it (vtysh_send_next()). The failure is returned once all
+ * of them have the marker; a recipient lost stops the load.
  */
-static int vtysh_client_execute_marker(struct vtysh_client *head_client, const char *line)
+static int vtysh_marker_all(const char *line, enum vtysh_send_kind kind)
 {
-	return vtysh_client_run_all(head_client, line, 1, NULL, NULL);
+	struct vtysh_line l = {
+		.req = {
+			.executor = VTYSH_DELIVER_COMMAND,
+			.kind = kind,
+		},
+		.line = line,
+		.mask = vtysh_client_flags(),
+	};
+
+	vtysh_deliver(&l);
+	return l.status;
 }
 
 /* Execute by name */
@@ -490,6 +834,36 @@ static int vtysh_client_execute_name(const char *name, const char *line)
 	}
 
 	return ret;
+}
+
+
+/*
+ * line to the one connection vc as kind: the daemon's answer, or
+ * VTYSH_LOST when vc got nothing or did not answer. apart: a connection of
+ * its own, in no load and no configuration.
+ */
+static int vtysh_send_conn(struct vtysh_client *vc, const char *line, enum vtysh_send_kind kind,
+			   bool apart, void (*callback)(void *, const char *), void *cbarg,
+			   int *pass_fd)
+{
+	struct vtysh_send_req req = {
+		.executor = VTYSH_DELIVER_COMMAND,
+		.kind = kind,
+		.apart = apart,
+		.callback = callback,
+		.cbarg = cbarg,
+		.pass_fd = pass_fd,
+	};
+	struct vtysh_send_plan plan;
+	enum vtysh_send_outcome o;
+	int rc;
+
+	o = vtysh_send(vc, line, &req, &plan, &rc);
+	if (o == VTYSH_SENT_ENDS && !apart)
+		vtysh_stop(vc->name, 0, line, true);
+	if (plan.action != VTYSH_SEND_WRITE || rc < 0)
+		return VTYSH_LOST;
+	return rc;
 }
 
 /*
@@ -516,7 +890,7 @@ static int vtysh_client_config(struct vtysh_client *head_client, char *line)
 	/* suppress output to user */
 	gvty->of_saved = gvty->of;
 	gvty->of = NULL;
-	ret = vtysh_client_run_all(head_client, line, 1, vtysh_config_parse_line, NULL);
+	ret = vtysh_client_send(head_client, line, VTYSH_SEND_QUERY, vtysh_config_parse_line, NULL);
 	vtysh_config_yang_section_done();
 	gvty->of = gvty->of_saved;
 	return ret;
@@ -525,26 +899,82 @@ static int vtysh_client_config(struct vtysh_client *head_client, char *line)
 /*
  * mgmtd holds the model-driven configuration, which no other daemon writes:
  * its part is whole only when mgmtd answered the command. A daemon that is
- * not connected or lost on the way answers nothing (vtysh_client_run()
- * reports that as a success), which leaves the connection closed.
+ * not connected or lost on the way answers nothing, which leaves the
+ * connection closed. A vtysh that leaves mgmtd out shows the others' part.
  */
 static bool vtysh_client_config_whole(const struct vtysh_client *vclient, int ret)
 {
-	if (vclient->flag != VTYSH_MGMTD)
+	if (vclient->flag != VTYSH_MGMTD || (vtysh_deliver_excluded & VTYSH_MGMTD))
 		return true;
 	return vclient->fd >= 0 && ret == CMD_SUCCESS;
 }
 
-/* Command execution over the vty interface. */
 /* Command execution over the vty interface: the legacy CLI engine. */
+/*
+ * The kind of a line an executor sends: configure opens the configuration,
+ * end (and exit or quit at the configuration node) closes it.
+ */
+static enum vtysh_send_kind vtysh_line_kind(const struct cmd_element *cmd, enum node_type node)
+{
+	if (node == ENABLE_NODE && !strncmp(cmd->string, "configure", strlen("configure")))
+		return VTYSH_SEND_CONFIGURE;
+	if (!strcmp(cmd->string, "end"))
+		return VTYSH_SEND_END;
+	if (node == CONFIG_NODE && (!strcmp(cmd->string, "exit") || !strcmp(cmd->string, "quit")))
+		return VTYSH_SEND_END;
+	return VTYSH_SEND_LINE;
+}
+
+/* A line cmd matched in node, ready for vtysh_deliver() */
+static void vtysh_line_prepare(struct vtysh_line *l, enum vtysh_deliver_executor executor,
+			       const struct cmd_element *cmd, const char *line,
+			       enum node_type node, int lineno)
+{
+	memset(l, 0, sizeof(*l));
+	l->req.executor = executor;
+	l->req.kind = vtysh_line_kind(cmd, node);
+	l->line = line;
+	l->lineno = lineno;
+	l->mask = cmd->daemon & vtysh_client_flags();
+}
+
+/* vtysh after the line: the configuration it is in, its own handler. */
+static void vtysh_line_follow(const struct vtysh_line *l, const struct cmd_element *cmd,
+			      struct vty *vty)
+{
+	switch (l->req.kind) {
+	case VTYSH_SEND_CONFIGURE:
+		if (!l->out.handler)
+			return;
+		vtysh_cfg_open = true;
+		vtysh_cfg_named = 0;
+		break;
+	case VTYSH_SEND_END:
+		if (!l->out.handler)
+			return;
+		vtysh_cfg_open = false;
+		for (unsigned int i = 0; i < vtysh_client_count; i++)
+			for (struct vtysh_client *vc = &vtysh_client[i]; vc; vc = vc->next)
+				vc->cfg_gen = 0;
+		break;
+	case VTYSH_SEND_LINE:
+	case VTYSH_SEND_MARKER:
+	case VTYSH_SEND_MARKER_END:
+	case VTYSH_SEND_QUERY:
+	case VTYSH_SEND_KIND_COUNT:
+		break;
+	}
+	if (l->out.handler && cmd->func)
+		(*cmd->func)(cmd, vty, 0, NULL);
+}
 static int vtysh_execute_legacy_func(const char *line, int pager)
 {
 	int ret, cmd_stat;
-	unsigned int i;
 	vector vline;
 	const struct cmd_element *cmd;
 	int tried = 0;
 	int saved_ret, saved_node;
+	unsigned int stops = vtysh_stops;
 
 	/* Split readline string up into the vector. */
 	vline = cmd_make_strvec(line);
@@ -584,8 +1014,15 @@ static int vtysh_execute_legacy_func(const char *line, int pager)
 	 */
 	if (ret == CMD_SUCCESS || ret == CMD_SUCCESS_DAEMON
 	    || ret == CMD_WARNING) {
-		while (tried-- > 0)
-			vtysh_execute("exit");
+		while (tried-- > 0) {
+			int up = vtysh_execute("exit");
+
+			/* the line does not run where vtysh could not go */
+			if (up != CMD_SUCCESS && up != CMD_WARNING) {
+				cmd_free_strvec(vline);
+				return vtysh_command_stopped(up, vtysh_stops != stops, &gvty->node);
+			}
+		}
 	}
 	/*
 	 * If command didn't succeed in any node, continue with return value
@@ -614,6 +1051,8 @@ static int vtysh_execute_legacy_func(const char *line, int pager)
 		vty_out(gvty, "%% Command incomplete: %s\n", line);
 		break;
 	case CMD_SUCCESS_DAEMON: {
+		struct vtysh_line l;
+
 		/*
 		 * FIXME: Don't open pager for exit commands. popen() causes
 		 * problems if exited from vtysh at all. This hack shouldn't
@@ -622,78 +1061,21 @@ static int vtysh_execute_legacy_func(const char *line, int pager)
 		if (pager && strncmp(line, "exit", 4))
 			vty_open_pager(gvty);
 
-		if (!strcmp(cmd->string, "configure")) {
-			for (i = 0; i < array_size(vtysh_client); i++) {
-				cmd_stat = vtysh_client_execute(
-					&vtysh_client[i], line);
-				if (cmd_stat == CMD_WARNING)
-					break;
-			}
-
-			if (cmd_stat) {
-				line = "end";
-				vline = cmd_make_strvec(line);
-
-
-				if (vline == NULL) {
-					if (gvty->is_paged)
-						vty_close_pager(gvty);
-					return CMD_SUCCESS;
-				}
-
-				ret = cmd_execute_command(vline, gvty, &cmd, 1);
-				cmd_free_strvec(vline);
-				if (ret != CMD_SUCCESS_DAEMON)
-					break;
-			} else if (cmd->func) {
-				(*cmd->func)(cmd, gvty, 0, NULL);
-				break;
-			}
-		}
-
-		cmd_stat = CMD_SUCCESS;
-		struct vtysh_client *vc;
-		for (i = 0; i < array_size(vtysh_client); i++) {
-			if (cmd->daemon & vtysh_client[i].flag) {
-				if (vtysh_client[i].fd < 0
-				    && (cmd->daemon == vtysh_client[i].flag)) {
-					for (vc = &vtysh_client[i]; vc;
-					     vc = vc->next)
-						if (vc->fd == VTYSH_WAS_ACTIVE)
-							vtysh_reconnect(vc);
-				}
-				if (vtysh_client[i].fd < 0
-				    && (cmd->daemon == vtysh_client[i].flag)) {
-					bool any_inst = false;
-					for (vc = &vtysh_client[i]; vc;
-					     vc = vc->next)
-						any_inst = any_inst
-							   || (vc->fd > 0);
-					if (!any_inst) {
-						fprintf(stderr,
-							"%s is not running\n",
-							vtysh_client[i].name);
-						cmd_stat = CMD_ERR_NO_DAEMON;
-						break;
-					}
-				}
-				cmd_stat = vtysh_client_execute(
-					&vtysh_client[i], line);
-				if (cmd_stat != CMD_SUCCESS)
-					break;
-			}
-		}
-		if (cmd_stat != CMD_SUCCESS && cmd_stat != CMD_ERR_NO_DAEMON)
-			break;
-
-		if (cmd->func)
-			(*cmd->func)(cmd, gvty, 0, NULL);
+		vtysh_line_prepare(&l, VTYSH_DELIVER_COMMAND, cmd, line, gvty->node, 0);
+		vtysh_deliver(&l);
+		cmd_stat = l.status;
+		vtysh_line_follow(&l, cmd, gvty);
 	}
 	}
 	if (gvty->is_paged)
 		vty_close_pager(gvty);
 
-	return cmd_stat;
+	/*
+	 * A recipient lost on the way stopped the configuration: the command
+	 * fails whatever a handler that collected over the daemons returned,
+	 * and vtysh stays out of it, also where a do put the node back.
+	 */
+	return vtysh_command_stopped(cmd_stat, vtysh_stops != stops, &gvty->node);
 }
 
 /* The switch between the engines sits in front of the legacy engine. */
@@ -763,6 +1145,11 @@ int vtysh_mdcli_run(const char *line, void (*callback)(void *, const char *), vo
 	FILE *saved = gvty->of;
 	int ret;
 
+	/* the MD-CLI is mgmtd's: a vtysh that leaves mgmtd out does not open it */
+	if ((vtysh_deliver_excluded | vtysh_deliver_unreachable) & VTYSH_MGMTD) {
+		vty_out(gvty, "%% The MD-CLI needs mgmtd, which this vtysh leaves out\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 	vtysh_mdcli_probe();
 	if (mdcli_client.fd < 0 && vtysh_connect(&mdcli_client) < 0) {
 		mdcli_client.fd = -1;
@@ -772,7 +1159,7 @@ int vtysh_mdcli_run(const char *line, void (*callback)(void *, const char *), vo
 	/* with a callback the lines go to it only */
 	if (callback)
 		gvty->of = NULL;
-	ret = vtysh_client_run(&mdcli_client, line, callback, arg, NULL);
+	ret = vtysh_send_conn(&mdcli_client, line, VTYSH_SEND_QUERY, true, callback, arg, NULL);
 	gvty->of = saved;
 	if (mdcli_client.fd < 0) {
 		mdcli_close();
@@ -820,13 +1207,15 @@ static void vtysh_hostname_refresh(void)
 	FILE *saved;
 	int ret;
 
-	if (idx < 0 || vtysh_client[idx].fd < 0)
+	if (idx < 0 || vtysh_client[idx].fd < 0 ||
+	    ((vtysh_deliver_excluded | vtysh_deliver_unreachable) & VTYSH_MGMTD))
 		return;
 	if (hostname_client.fd < 0 && vtysh_connect(&hostname_client) < 0)
 		return;
 	saved = gvty->of;
 	gvty->of = NULL;
-	ret = vtysh_client_run(&hostname_client, "XFRR_hostname", hostname_line, name, NULL);
+	ret = vtysh_send_conn(&hostname_client, "XFRR_hostname", VTYSH_SEND_QUERY, true,
+			      hostname_line, name, NULL);
 	gvty->of = saved;
 	if (ret == CMD_SUCCESS && name[0])
 		cmd_hostname_set(name);
@@ -1060,11 +1449,61 @@ int vtysh_mark_file(const char *filename)
 	return ret;
 }
 
-/* Configuration make from file. The text ends at the line of the YANG
- * section, *section then says that fp is at the section's first line and
- * *replace whether the line asks for replacement.
+/* Whether lines with content follow in fp, which is read to its end */
+static bool vtysh_file_rest(FILE *fp)
+{
+	char buf[VTY_BUFSIZ];
+	const char *text;
+	bool rest = false;
+
+	while (fgets(buf, sizeof(buf), fp)) {
+		text = buf + strspn(buf, " \t\r\n");
+		if (*text != '\0' && *text != '!' && *text != '#')
+			rest = true;
+	}
+	return rest;
+}
+
+/* The registered parent of each node, for the capture of mgmtd's share */
+static const enum node_type *vtysh_node_parents(void)
+{
+	static enum node_type parent[NODE_TYPE_MAX];
+	static bool built;
+	struct cmd_node *cnode;
+
+	if (built)
+		return parent;
+	for (unsigned int n = 0; n < NODE_TYPE_MAX; n++) {
+		cnode = n > CONFIG_NODE && n < vector_active(cmdvec) ? vector_slot(cmdvec, n)
+								     : NULL;
+		parent[n] = cnode ? cnode->parent_node : CONFIG_NODE;
+	}
+	built = true;
+	return parent;
+}
+
+/*
+ * A line of the file into the capture of mgmtd's share, when the load has
+ * one: as the parser took it, the node it matched in and vtysh's node after
+ * it.
  */
-int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *replace)
+static void vtysh_file_capture(struct vtysh_load_capture *capture, int lineno, const char *line,
+			       enum vtysh_load_line kind, enum node_type match,
+			       enum node_type after)
+{
+	if (capture)
+		vtysh_load_capture_file_line(capture, vtysh_node_parents(), lineno, line, kind,
+					     match, after);
+}
+
+/* Configuration make from file. The text ends at the line of the YANG
+ * section, *section is then its line number (else 0), fp is at the
+ * section's first line and *replace says whether the line asks for
+ * replacement. capture: mgmtd's share of the text goes into it, NULL when
+ * the load has no capture.
+ */
+int vtysh_config_from_file(struct vty *vty, FILE *fp, struct vtysh_load_capture *capture,
+			   int *section, bool *replace)
 {
 	int ret;
 	const struct cmd_element *cmd;
@@ -1073,18 +1512,22 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 	int retcode = CMD_SUCCESS;
 	char *vty_buf_copy = XCALLOC(MTYPE_VTYSH_CMD, VTY_BUFSIZ);
 	char *vty_buf_trimmed = NULL;
-	bool rest;
+	bool read_ends = false;
 
-	*section = false;
+	*section = 0;
 	*replace = false;
-	while (fgets(vty->buf, VTY_BUFSIZ, fp)) {
+	/* a load that stopped, at a line or at any write before it, takes no more */
+	while (!read_ends && !vtysh_load_stopped() && fgets(vty->buf, VTY_BUFSIZ, fp)) {
+		enum vtysh_load_line kind = VTYSH_LOAD_LINE_OTHER;
+		enum node_type match = vty->node;
+
 		lineno++;
 
 		strlcpy(vty_buf_copy, vty->buf, VTY_BUFSIZ);
 		vty_buf_trimmed = trim(vty_buf_copy);
 
 		if (yang_config_section_is_divider(vty->buf, replace)) {
-			*section = true;
+			*section = lineno;
 			break;
 		}
 
@@ -1093,21 +1536,9 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 		 * appropriate, otherwise we never execute
 		 * XFRR_end_configuration, and start/end markers do not work.
 		 */
-		if (strmatch(vty_buf_trimmed, "end"))
+		if (strmatch(vty_buf_trimmed, "end")) {
+			vtysh_file_capture(capture, lineno, vty->buf, kind, match, match);
 			continue;
-
-		/*
-		 * "exit" or "quit" at the top level ends the read: with lines
-		 * behind it, the read is not complete and fails.
-		 */
-		if (config_file_read_ends(vty->node, vty->buf, fp, &rest)) {
-			if (rest) {
-				fprintf(stderr,
-					"line %d: %s ends the read, the lines behind it are not read\n",
-					lineno, vty_buf_trimmed);
-				retcode = CMD_WARNING_CONFIG_FAILED;
-			}
-			break;
 		}
 
 		ret = command_config_read_one_line(vty, &cmd, lineno, 1);
@@ -1126,54 +1557,60 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 				"line %d: %% Ambiguous command[%d]: %s\n",
 				lineno, vty->node, vty->buf);
 			retcode = CMD_ERR_AMBIGUOUS;
+			kind = VTYSH_LOAD_LINE_UNMATCHED;
 			break;
 		case CMD_ERR_NO_MATCH:
 			fprintf(stderr, "line %d: %% Unknown command[%d]: %s",
 				lineno, vty->node, vty->buf);
 			retcode = CMD_ERR_NO_MATCH;
+			kind = VTYSH_LOAD_LINE_UNMATCHED;
 			break;
 		case CMD_ERR_INCOMPLETE:
 			fprintf(stderr,
 				"line %d: %% Command incomplete[%d]: %s\n",
 				lineno, vty->node, vty->buf);
 			retcode = CMD_ERR_INCOMPLETE;
+			kind = VTYSH_LOAD_LINE_UNMATCHED;
 			break;
 		case CMD_SUCCESS_DAEMON: {
-			unsigned int i;
-			int cmd_stat = CMD_SUCCESS;
+			struct vtysh_line l;
 
-			for (i = 0; i < array_size(vtysh_client); i++) {
-				if (cmd->daemon & vtysh_client[i].flag) {
-					cmd_stat = vtysh_client_execute(
-						&vtysh_client[i], vty->buf);
-					/*
-					 * CMD_WARNING - Can mean that the
-					 * command was parsed successfully but
-					 * it was already entered in a few
-					 * spots. As such if we receive a
-					 * CMD_WARNING from a daemon we
-					 * shouldn't stop talking to the other
-					 * daemons for the particular command.
-					 */
-					if (cmd_stat != CMD_SUCCESS
-					    && cmd_stat != CMD_WARNING) {
-						fprintf(stderr,
-							"line %d: Failure to communicate[%d] to %s, line: %s\n",
-							lineno, cmd_stat,
-							vtysh_client[i].name,
-							vty->buf);
-						retcode = cmd_stat;
-						break;
-					}
+			/*
+			 * CMD_WARNING - Can mean that the command was parsed
+			 * successfully but it was already entered in a few
+			 * spots. As such if we receive a CMD_WARNING from a
+			 * daemon we shouldn't stop talking to the other daemons
+			 * for the particular command.
+			 */
+			match = vty->node;
+			vtysh_line_prepare(&l, VTYSH_DELIVER_FILE, cmd, vty->buf, vty->node,
+					   lineno);
+			/*
+			 * The command exit or quit at the top level, also
+			 * abbreviated, ends the read: with lines behind it,
+			 * the read is not complete and fails.
+			 */
+			if (l.req.kind == VTYSH_SEND_END && strcmp(cmd->string, "end")) {
+				read_ends = true;
+				if (vtysh_file_rest(fp)) {
+					fprintf(stderr,
+						"line %d: %s ends the read, the lines behind it are not read\n",
+						lineno, vty_buf_trimmed);
+					retcode = CMD_WARNING_CONFIG_FAILED;
+					if (capture)
+						vtysh_load_capture_incomplete(capture);
 				}
-			}
-			if (cmd_stat != CMD_SUCCESS)
 				break;
-
-			if (cmd->func)
-				(*cmd->func)(cmd, vty, 0, NULL);
+			}
+			vtysh_deliver(&l);
+			if (l.out.failed)
+				retcode = l.status;
+			vtysh_line_follow(&l, cmd, vty);
+			if (cmd->daemon & VTYSH_MGMTD)
+				kind = VTYSH_LOAD_LINE_MGMTD;
 		}
 		}
+		vtysh_file_capture(capture, lineno, vty->buf, kind, match, vty->node);
 	}
 	/*
 	 * fgets() ends the loop on a read error as at the end of the file.
@@ -1187,7 +1624,12 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 		fprintf(stderr, "%% Could not read the configuration file after line %d: %s\n",
 			lineno, safe_strerror(errno));
 		retcode = CMD_WARNING_CONFIG_FAILED;
+		if (capture)
+			vtysh_load_capture_incomplete(capture);
 	}
+	/* a load that stopped refuses its capture (vtysh_read_file()) */
+	if (capture && !vtysh_load_stopped())
+		vtysh_load_capture_end(capture, vtysh_node_parents());
 
 	XFREE(MTYPE_VTYSH_CMD, vty_buf_copy);
 
@@ -2127,10 +2569,9 @@ DEFUNSH(VTYSH_REALLYALL, vtysh_disable, vtysh_disable_cmd, "disable",
 }
 
 DEFUNSH(VTYSH_REALLYALL, vtysh_config_terminal, vtysh_config_terminal_cmd,
-	"configure [terminal [file-lock]]",
+	"configure [terminal]",
 	"Configuration from vty interface\n"
-	"Configuration terminal\n"
-	"Configuration with locked datastores\n")
+	"Configuration terminal\n")
 {
 	vty->node = CONFIG_NODE;
 	return CMD_SUCCESS;
@@ -2865,7 +3306,8 @@ static void show_collate_send(int flags, const char *daemon, const char *command
 				vty_out(gvty, "%s\"%s\":", first ? "" : ",", procname);
 			}
 			first = false;
-			vtysh_client_run(client, command_line, NULL, NULL, NULL);
+			vtysh_send_conn(client, command_line, VTYSH_SEND_QUERY, false, NULL, NULL,
+					NULL);
 		}
 	}
 
@@ -3437,7 +3879,7 @@ static void backup_config_file(const char *fbackup)
 	free(integrate_sav);
 }
 
-int vtysh_write_config_integrated(void)
+static int vtysh_write_config_file(void)
 {
 	unsigned int i;
 	char line[] = "do write terminal";
@@ -3563,41 +4005,21 @@ int vtysh_write_config_integrated(void)
 DEFUN_HIDDEN(await_config, await_config_cmd, "XFRR_await_configuration",
 	     "Wait for the first configuration from mgmtd\n")
 {
-	unsigned int i;
-	char line[] = "XFRR_await_configuration";
-
-	for (i = 0; i < array_size(vtysh_client); i++)
-		vtysh_client_execute_marker(&vtysh_client[i], line);
-
+	vtysh_marker_all("XFRR_await_configuration", VTYSH_SEND_MARKER);
 	return CMD_SUCCESS;
 }
 
 DEFUN_HIDDEN(start_config, start_config_cmd, "XFRR_start_configuration",
 	     "The Beginning of Configuration\n")
 {
-	unsigned int i;
-	char line[] = "XFRR_start_configuration";
-
-	for (i = 0; i < array_size(vtysh_client); i++)
-		vtysh_client_execute_marker(&vtysh_client[i], line);
-
+	vtysh_marker_all("XFRR_start_configuration", VTYSH_SEND_MARKER);
 	return CMD_SUCCESS;
 }
 
 DEFUN_HIDDEN(end_config, end_config_cmd, "XFRR_end_configuration",
 	     "The End of Configuration\n")
 {
-	unsigned int i;
-	char line[] = "XFRR_end_configuration";
-	int ret, err_gathered = CMD_SUCCESS;
-
-	for (i = 0; i < array_size(vtysh_client); i++) {
-		ret = vtysh_client_execute_marker(&vtysh_client[i], line);
-		if (ret != CMD_SUCCESS)
-			err_gathered = ret;
-	}
-
-	return err_gathered;
+	return vtysh_marker_all("XFRR_end_configuration", VTYSH_SEND_MARKER_END);
 }
 
 static bool want_config_integrated(void)
@@ -3617,6 +4039,39 @@ static bool want_config_integrated(void)
 	return true;
 }
 
+/*
+ * The integrated save, of -w, write memory, write file and copy
+ * running-config startup-config. It writes the configuration of every
+ * daemon, so a vtysh that leaves a daemon out (--deliver-not-mgmtd, -d)
+ * or reaches none (-C) refuses it before the old file is touched, also
+ * where watchfrr would write it with a vtysh of its own. A display of
+ * the same vtysh may be partial.
+ */
+int vtysh_write_config_integrated(bool via_watchfrr)
+{
+	unsigned int i;
+
+	if (!vtysh_save_whole(vtysh_deliver_excluded, vtysh_deliver_unreachable)) {
+		vty_out(gvty,
+			"%% Not saved: this vtysh leaves daemons out (--deliver-not-mgmtd, -d or -C), %s is kept as it is\n",
+			frr_config);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	if (!via_watchfrr)
+		return vtysh_write_config_file();
+
+	/* first attempt to use watchfrr if it's available */
+	for (i = 0; i < array_size(vtysh_client); i++)
+		if (vtysh_client[i].flag == VTYSH_WATCHFRR)
+			break;
+	if (i < array_size(vtysh_client) && vtysh_client[i].fd != -1)
+		return vtysh_client_execute(&vtysh_client[i], "do write integrated");
+
+	/* If we didn't use watchfrr, fallback to writing the config ourselves */
+	printf("\nWarning: attempting direct configuration write without watchfrr.\nFile permissions and ownership may be incorrect, or write may fail.\n\n");
+	return vtysh_write_config_file();
+}
+
 DEFUN (vtysh_write_memory,
        vtysh_write_memory_cmd,
        "write [<memory|file>]",
@@ -3631,31 +4086,8 @@ DEFUN (vtysh_write_memory,
 	vty_out(vty, "Note: this version of vtysh never writes vtysh.conf\n");
 
 	/* If integrated frr.conf explicitly set. */
-	if (want_config_integrated()) {
-		ret = CMD_WARNING_CONFIG_FAILED;
-
-		/* first attempt to use watchfrr if it's available */
-		bool used_watchfrr = false;
-
-		for (i = 0; i < array_size(vtysh_client); i++)
-			if (vtysh_client[i].flag == VTYSH_WATCHFRR)
-				break;
-		if (i < array_size(vtysh_client) && vtysh_client[i].fd != -1) {
-			used_watchfrr = true;
-			ret = vtysh_client_execute(&vtysh_client[i],
-						   "do write integrated");
-		}
-
-		/*
-		 * If we didn't use watchfrr, fallback to writing the config
-		 * ourselves
-		 */
-		if (!used_watchfrr) {
-			printf("\nWarning: attempting direct configuration write without watchfrr.\nFile permissions and ownership may be incorrect, or write may fail.\n\n");
-			ret = vtysh_write_config_integrated();
-		}
-		return ret;
-	}
+	if (want_config_integrated())
+		return vtysh_write_config_integrated(true);
 
 	vty_out(vty, "Building Configuration...\n");
 
@@ -3697,12 +4129,13 @@ DEFUN (vtysh_copy_to_running,
 	}
 
 	/* Don't fork, no dry-run */
-	ret = vtysh_apply_config(fname, false, false, false);
+	ret = vtysh_apply_config(fname, false, false, VTYSH_APPLY_MERGE);
 
 	/* Return to enable mode - the 'apply_config' api leaves us up a level */
 	vtysh_execute_no_pager("enable");
 
-	return ret;
+	/* the run's exit status is no command's: mgmtd's answer is printed */
+	return ret ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS;
 }
 
 DEFUN (vtysh_terminal_paginate,
@@ -4012,7 +4445,8 @@ DEFPY (vtysh_terminal_monitor,
 			}
 
 			fd = -1;
-			ret = vtysh_client_run(vclient, line, NULL, NULL, &fd);
+			ret = vtysh_send_conn(vclient, line, VTYSH_SEND_QUERY, false, NULL, NULL,
+					      &fd);
 			if (fd != -1) {
 				set_nonblocking(fd);
 				vclient->log_fd = fd;
@@ -4059,7 +4493,8 @@ DEFPY (no_vtysh_terminal_monitor,
 			/* run this even if log_fd == -1, in case something
 			 * got desync'd
 			 */
-			ret = vtysh_client_run(vclient, line, NULL, NULL, NULL);
+			ret = vtysh_send_conn(vclient, line, VTYSH_SEND_QUERY, false, NULL, NULL,
+					      NULL);
 			if (ret != CMD_SUCCESS) {
 				vty_out(vty,
 					"%% failed to disable logs on %s\n",
@@ -4356,39 +4791,6 @@ static void vtysh_install_default(enum node_type node)
 	_install_element(node, &no_vtysh_output_file_cmd);
 }
 
-/* A YANG section that was not loaded (mgmtd refused it, or it was not sent)
- * is saved next to the file it came from, so
- * that a later "write memory" cannot lose it, behind the divider the file
- * had (file_replace). The copy is configuration: the owner's alone,
- * whatever the umask and an older copy had.
- */
-static void vtysh_yang_section_save_rejected(const char *path, bool file_replace, const char *data,
-					     size_t len)
-{
-	char rejected[MAXPATHLEN];
-	FILE *fp = NULL;
-	int fd;
-
-	snprintfrr(rejected, sizeof(rejected), "%s.yang-rejected", path);
-	fd = open(rejected, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-	if (fd >= 0 && fchmod(fd, 0600) == 0)
-		fp = fdopen(fd, "w");
-	if (!fp && fd >= 0)
-		close(fd);
-	if (!fp) {
-		fprintf(stderr, "%% Could not save the refused YANG section to %s: %s\n", rejected,
-			safe_strerror(errno));
-		return;
-	}
-	fprintf(fp, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, file_replace ? " " : "",
-		file_replace ? YANG_CONFIG_SECTION_REPLACE : "");
-	if (fwrite(data, 1, len, fp) != len)
-		fprintf(stderr, "%% Could not save the refused YANG section to %s\n", rejected);
-	fclose(fp);
-	fprintf(stderr, "%% The YANG section of %s was not loaded, it is saved in %s\n", path,
-		rejected);
-}
-
 /* a multiple of 3, so that every chunk encodes on its own */
 #define YANG_SECTION_CHUNK 3000
 
@@ -4424,106 +4826,72 @@ static int yang_section_send(struct vtysh_client *mgmtd, const char *data, size_
 	return ret;
 }
 
-/*
- * Tell mgmtd, in the locked session of the startup load, that the load is the
- * complete configuration and all of it applied (XFRR_load_complete,
- * mgmtd/mgmt_startup.h). On the connection of the load only, right before the
- * end of its session: a new one is no load, and mgmtd takes the word only from
- * the command before that end. No file can say it: vtysh has no such command.
- * Without mgmtd there is nobody to tell.
- */
-int vtysh_load_complete(void)
+/* mgmtd's connection when it is there and this vtysh does not leave it out */
+static struct vtysh_client *vtysh_load_mgmtd(void)
 {
-	struct vtysh_client *mgmtd;
-	int idx, ret;
+	int idx = vtysh_client_lookup("mgmtd");
 
-	idx = vtysh_client_lookup("mgmtd");
-	if (idx < 0 || vtysh_client[idx].fd == -1)
-		return CMD_SUCCESS;
-	mgmtd = &vtysh_client[idx];
-
-	mgmtd->held = true;
-	ret = vtysh_client_execute(mgmtd, "XFRR_load_complete");
-	if (mgmtd->fd < 0) {
-		fprintf(stderr,
-			"%% The connection to mgmtd was lost before it took the end of the load\n");
-		ret = CMD_WARNING_CONFIG_FAILED;
-	}
-	mgmtd->held = false;
-	return ret;
+	if (idx < 0 || ((vtysh_deliver_excluded | vtysh_deliver_unreachable) & VTYSH_MGMTD) ||
+	    vtysh_client[idx].fd < 0)
+		return NULL;
+	return &vtysh_client[idx];
 }
 
-int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace)
+bool vtysh_load_hold(bool hold)
 {
+	int idx = vtysh_client_lookup("mgmtd");
 	struct vtysh_client *mgmtd;
-	char *data;
-	size_t len;
-	int idx, ret;
 
-	/* the file still has the section, a part of it would be no sidecar */
-	data = yang_config_read(fp, &len);
-	if (!data) {
-		fprintf(stderr, "%% Could not read the YANG section of %s: %s\n", path,
-			safe_strerror(errno));
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	idx = vtysh_client_lookup("mgmtd");
-	if (idx < 0 || vtysh_client[idx].fd < 0) {
-		fprintf(stderr, "%% mgmtd is not running, it takes the YANG section of %s\n", path);
-		vtysh_yang_section_save_rejected(path, file_replace, data, len);
-		XFREE(MTYPE_TMP, data);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	mgmtd = &vtysh_client[idx];
-
-	/*
-	 * The chunks gather in the vty of one connection: every chunk and the
-	 * load go on the connection of the first, which is never replaced. A
-	 * lost connection answers CMD_SUCCESS: it is checked after each line.
-	 */
-	mgmtd->held = true;
-	ret = yang_section_send(mgmtd, data, len, path);
-	if (ret == CMD_SUCCESS) {
-		ret = vtysh_client_execute(mgmtd, replace ? "XFRR_yang_section_load replace"
-							  : "XFRR_yang_section_load");
-		if (mgmtd->fd < 0 && mgmtd->sent) {
-			fprintf(stderr,
-				"%% The connection to mgmtd was lost before it answered the load of the YANG section of %s, whether it was loaded is unknown\n",
-				path);
-			ret = CMD_WARNING_CONFIG_FAILED;
-		} else if (mgmtd->fd < 0) {
-			fprintf(stderr,
-				"%% The connection to mgmtd was lost before the load of the YANG section of %s was sent\n",
-				path);
-			ret = CMD_WARNING_CONFIG_FAILED;
-		}
-	}
-	mgmtd->held = false;
-	if (ret != CMD_SUCCESS)
-		vtysh_yang_section_save_rejected(path, file_replace, data, len);
-
-	XFREE(MTYPE_TMP, data);
-	return ret;
+	if (idx >= 0)
+		vtysh_client[idx].held = hold;
+	if (!hold)
+		return true;
+	/* a new connection is in the view node, the words of a request in enable */
+	mgmtd = vtysh_load_mgmtd();
+	return mgmtd && vtysh_client_execute(mgmtd, "enable") == CMD_SUCCESS && mgmtd->fd >= 0;
 }
 
-int vtysh_yang_section_withhold(FILE *fp, const char *path, bool file_replace)
+void vtysh_load_drop(void)
 {
-	char *data;
-	size_t len;
+	int idx = vtysh_client_lookup("mgmtd");
 
-	fprintf(stderr,
-		"%% The commit of the text part of %s failed: the file is not loaded, its YANG section is not sent\n",
-		path);
-	data = yang_config_read(fp, &len);
-	if (!data) {
-		fprintf(stderr, "%% Could not read the YANG section of %s: %s\n", path,
-			safe_strerror(errno));
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	vtysh_yang_section_save_rejected(path, file_replace, data, len);
-	XFREE(MTYPE_TMP, data);
-	return CMD_WARNING_CONFIG_FAILED;
+	/* mgmtd ends a begun request as dropped when its sender goes */
+	if (idx >= 0)
+		vtysh_abandon(&vtysh_client[idx]);
+}
+
+/* The answer line of a frame's output, every other line to stderr */
+static void vtysh_load_answer_line(void *arg, const char *line)
+{
+	char *answer = arg;
+
+	if (!answer[0] &&
+	    !strncmp(line, CONFIG_LOAD_WORD_ANSWER " ", strlen(CONFIG_LOAD_WORD_ANSWER " ")))
+		strlcpy(answer, line, CONFIG_LOAD_ANSWER_MAX);
+	else if (line[0])
+		fprintf(stderr, "%s\n", line);
+}
+
+enum vtysh_load_ev_kind vtysh_load_frame(const char *frame, char *answer)
+{
+	struct vtysh_client *mgmtd = vtysh_load_mgmtd();
+	FILE *saved = gvty->of;
+	int rc;
+
+	answer[0] = '\0';
+	if (!mgmtd)
+		return VTYSH_LOAD_EV_UNSENT;
+	/* the callback prints a frame's output: the answer once, at the request's end */
+	gvty->of = NULL;
+	rc = vtysh_client_send(mgmtd, frame, VTYSH_SEND_QUERY, vtysh_load_answer_line, answer);
+	gvty->of = saved;
+	if (rc == VTYSH_NOT_SENT || rc == VTYSH_PART)
+		return VTYSH_LOAD_EV_UNSENT;
+	if (answer[0])
+		return VTYSH_LOAD_EV_ANSWER;
+	if (rc == VTYSH_LOST || mgmtd->fd < 0)
+		return VTYSH_LOAD_EV_GONE;
+	return VTYSH_LOAD_EV_TAKEN;
 }
 
 /*
@@ -4555,6 +4923,11 @@ DEFUN_HIDDEN(vtysh_yang_section_canonical, vtysh_yang_section_canonical_cmd,
 		return CMD_WARNING;
 	}
 	idx = vtysh_client_lookup("mgmtd");
+	if ((vtysh_deliver_excluded | vtysh_deliver_unreachable) & VTYSH_MGMTD) {
+		vty_out(vty, "%% mgmtd is left out of this vtysh\n");
+		XFREE(MTYPE_TMP, data);
+		return CMD_WARNING;
+	}
 	if (idx < 0 || vtysh_client[idx].fd < 0) {
 		vty_out(vty, "%% mgmtd is not running\n");
 		XFREE(MTYPE_TMP, data);
@@ -4647,6 +5020,9 @@ static int vtysh_connect(struct vtysh_client *vclient)
 	}
 
 	vclient->fd = sock;
+	if (++vtysh_conn_gen == 0)
+		vtysh_conn_gen++;
+	vclient->gen = vtysh_conn_gen;
 
 	return 0;
 }
@@ -4662,9 +5038,10 @@ static int vtysh_reconnect(struct vtysh_client *vclient)
 		return ret;
 	}
 	fprintf(stderr, "success!\n");
-	if (vtysh_client_execute(vclient, "enable") < 0)
+	/* outside a configuration only: the new vty goes where vtysh is */
+	if (vtysh_client_run(vclient, "enable", NULL, NULL, NULL) == VTYSH_LOST)
 		return -1;
-	return vtysh_execute_no_pager("end");
+	return 0;
 }
 
 /* Return true if str ends with suffix, else return false */
@@ -4721,9 +5098,9 @@ static void vtysh_update_all_instances(struct vtysh_client *head_client)
 						vtydir, n);
 					break;
 				}
-				client = (struct vtysh_client *)malloc(
-					sizeof(struct vtysh_client));
+				client = calloc(1, sizeof(struct vtysh_client));
 				client->fd = -1;
+				client->log_fd = -1;
 				client->name = "ospfd";
 				client->flag = VTYSH_OSPFD;
 				snprintf(client->path, sizeof(client->path),
@@ -4764,6 +5141,9 @@ int vtysh_connect_all(const char *daemon_name)
 		if (!daemon_name
 		    || !strcmp(daemon_name, vtysh_client[i].name)) {
 			matches++;
+			/* nothing goes to a daemon this vtysh leaves out */
+			if (vtysh_deliver_excluded & vtysh_client[i].flag)
+				continue;
 			if (vtysh_connect(&vtysh_client[i]) == 0)
 				rc++;
 
@@ -4835,8 +5215,7 @@ static void vtysh_autocomplete(vector comps, struct cmd_token *token)
 	gvty->of_saved = gvty->of;
 	gvty->of = NULL;
 	for (i = 0; i < array_size(vtysh_client); i++)
-		vtysh_client_run_all(&vtysh_client[i], accmd, 1, vtysh_ac_line,
-				     comps);
+		vtysh_client_send(&vtysh_client[i], accmd, VTYSH_SEND_QUERY, vtysh_ac_line, comps);
 	gvty->of = gvty->of_saved;
 }
 

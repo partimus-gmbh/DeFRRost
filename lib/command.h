@@ -373,6 +373,10 @@ struct cmd_node {
 #define ALIAS_YANG(funcname, cmdname, cmdstr, helpstr)                         \
 	ALIAS_ATTR(funcname, cmdname, cmdstr, helpstr, CMD_ATTR_YANG)
 
+#define ALIAS_YANG_HIDDEN(funcname, cmdname, cmdstr, helpstr)                  \
+	ALIAS_ATTR(funcname, cmdname, cmdstr, helpstr,                         \
+		   CMD_ATTR_YANG | CMD_ATTR_HIDDEN)
+
 /* clang-format on */
 
 /* Some macroes */
@@ -627,6 +631,32 @@ extern int cmd_execute_command(vector vline, struct vty *vty, const struct cmd_e
 			       int vtysh);
 extern int cmd_execute_command_strict(vector vline, struct vty *vty,
 				      const struct cmd_element **cmd);
+
+/*
+ * The staging of a load's lines (VTY_STAGE): a line is matched apart from
+ * running it, so the caller decides between the two from the matched
+ * element alone.
+ */
+struct cmd_stage_match {
+	vector vline;
+	struct list *argv;
+	const struct cmd_element *el;
+};
+
+/*
+ * Match line in the vty's node only, never in a parent node. CMD_SUCCESS:
+ * it matched one element (m->el). CMD_ERR_NOTHING_TODO: an empty line or
+ * a comment. Else the matcher's error. Free m with cmd_stage_match_free()
+ * on every result.
+ */
+extern int cmd_stage_match(struct vty *vty, const char *line, struct cmd_stage_match *m);
+
+/*
+ * Run the matched element's handler on a staging vty: its edits only, no
+ * refresh of the candidate from running, no commit of pending lines.
+ */
+extern int cmd_stage_run(struct vty *vty, const struct cmd_stage_match *m);
+extern void cmd_stage_match_free(struct cmd_stage_match *m);
 extern void cmd_init(int terminal);
 /*
  * A load of configuration on a vty: vtysh -b and -f send a daemon
@@ -708,15 +738,6 @@ extern void command_setup_early_logging(const char *dest, const char *level);
  * under the lib directory to output their debug status
  */
 extern void cmd_show_lib_debugs(struct vty *vty);
-
-/*
- * The host's commands, in a process without a client of mgmtd: mgmtd
- * itself (python/mgmt_backends.py, "client"). mgmtd, which shows the
- * host's configuration from its datastore and applies it to itself as
- * well, takes the host's text into the callbacks of frr-host.
- */
-extern void frr_host_merge_cli_to_nb_info(void);
-extern void host_cli_init(void);
 
 extern void log_cli_init(void);
 

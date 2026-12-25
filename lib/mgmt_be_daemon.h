@@ -11,9 +11,9 @@
  * Every such client subscribes to the roots of the table of
  * python/mgmt_backends.py, each where the process loaded its module: the
  * route-maps and the access- and prefix-lists (/frr-route-map:lib,
- * /frr-filter:lib), the profile of defaults, the host (/frr-host:host),
- * frr-system and the key chains (/frr-key-chain:key-chains). Then to the
- * daemon's own configuration paths that are not among them. The paths
+ * /frr-filter:lib), the profile of defaults, frr-system and the key
+ * chains (/frr-key-chain:key-chains). Then to the daemon's own
+ * configuration paths that are not among them. The paths
  * must be closed under their required references (a leafref that must
  * find its target): the process does not start otherwise, see
  * mgmt_be_roots_unreached(). It takes the logging RPCs and installs

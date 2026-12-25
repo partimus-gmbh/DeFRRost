@@ -23,8 +23,9 @@ state the one before left.
 - A load that mgmtd refuses after a restart of mgmtd: zebra and staticd
   keep what they hold and forward on it, mgmtd shows them not in sync. A
   command in a configuration session meanwhile is validated by them and
-  applied to neither. A later load that is applied brings both into sync
-  with running, and what they held before is gone.
+  applied to neither. A later load that is applied replaces running with
+  its file and brings both into sync with it: what they held before and
+  the command are gone.
 - mgmtd and staticd restart, nobody loads: staticd holds nothing and gets
   its first configuration at the bound, zebra holds configuration and
   stays not in sync past it.
@@ -337,8 +338,8 @@ def test_adapters_json(tgen):
 
 
 def test_manual_edit_applies_nothing(tgen):
-    """A command in a configuration session while running holds only the
-    text of the refused file: staticd validates it, applies nothing, keeps
+    """A command in a configuration session while running holds nothing of
+    the refused file: staticd validates it, applies nothing, keeps
     what it holds and stays not in sync."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -359,13 +360,14 @@ def test_later_load_brings_into_sync(tgen):
     r1 = tgen.gears["r1"]
     load_ok(r1, FINAL, "vtysh -b -d mgmtd")
     in_sync_ok(r1)
-    # running: the text of the refused file, the command and the file
+    # running is the file: the refused file applied nothing, and the boot
+    # load replaces the command
     sids_ok(
         r1,
         {
             P_FINAL: ["uN"],
-            P_NEW: ["uN"],
-            P_TEXT: ["uN"],
+            P_NEW: [],
+            P_TEXT: [],
             P_KEEP: [],
             P_MIX: [],
         },

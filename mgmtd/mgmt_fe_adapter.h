@@ -79,6 +79,15 @@ extern void mgmt_fe_vty_op_step(uint64_t session_id, struct mgmt_owner_event *ev
  */
 extern bool mgmt_fe_vty_op_unsent(uint64_t session_id);
 
+/*
+ * The vty's admitted op goes on without a COMMIT: its caller commits it
+ * under the returned transaction (a load: mgmt_txn_send_load_commit()).
+ * Once its commit ended, mgmt_fe_vty_op_done() frees the session's hold
+ * of that transaction.
+ */
+extern uint64_t mgmt_fe_vty_op_take(uint64_t session_id);
+extern void mgmt_fe_vty_op_done(uint64_t session_id, uint64_t txn_id);
+
 /**
  * Send get-tree data reply back to client.
  *

@@ -88,8 +88,11 @@ extern int nb_cli_apply_changes(struct vty *vty, const char *xpath_base_fmt,
 /*
  * Apply the changes of a command that computes them from what the candidate
  * holds: compute(vty, arg) reads vty->candidate_config, enqueues the changes
- * (nb_cli_enqueue_change()) and returns CMD_SUCCESS, or prints why not and
- * returns another code. Where mgmtd admits edits (mgmtd's vty), compute is
+ * (nb_cli_enqueue_change()) and returns CMD_SUCCESS. A no-op the command
+ * means (what it removes is not there) returns CMD_ERR_NOTHING_TODO, which is
+ * no failure. An edit compute does not make although the line asks for it
+ * is a failure: it prints why and returns CMD_WARNING_CONFIG_FAILED, never
+ * CMD_SUCCESS. Where mgmtd admits edits (mgmtd's vty), compute is
  * called only after mgmtd admitted the command's edit, so it reads a
  * candidate that no other writer holds, and a command that is not admitted
  * is refused, also one that would change nothing. The values the changes
@@ -100,7 +103,8 @@ extern int nb_cli_apply_changes(struct vty *vty, const char *xpath_base_fmt,
  *
  * Returns:
  *    CMD_SUCCESS on success, compute's code or CMD_WARNING_CONFIG_FAILED
- *    otherwise.
+ *    otherwise. On a staging vty every code but CMD_SUCCESS and
+ *    CMD_ERR_NOTHING_TODO sets its sticky flag.
  */
 typedef int (*nb_cli_compute_cb)(struct vty *vty, void *arg);
 extern int nb_cli_apply_computed_changes(struct vty *vty, const char *xpath_base,

@@ -1880,15 +1880,13 @@ CPP_NOTICE("remove this compatibility block");
  * so we wrote br0ken configs.  let's silently accept those "broken" configs
  * for a bit.  (Luckily there is no ambiguity.)
  */
-ALIAS_HIDDEN(
-      ipv6_nd_pref64,
-      ipv6_nd_pref64_compat_cmd,
-      "ipv6 nd nat64 [X:X::X:X/M]$prefix (0-65535)$lifetime",
-      "Interface IPv6 config commands\n"
-      "Neighbor discovery\n"
-      "NAT64 prefix advertisement (RFC8781)\n"
-      "NAT64 prefix to advertise (default: 64:ff9b::/96)\n"
-      "Valid lifetime in seconds\n")
+ALIAS_YANG_HIDDEN(ipv6_nd_pref64, ipv6_nd_pref64_compat_cmd,
+		  "ipv6 nd nat64 [X:X::X:X/M]$prefix (0-65535)$lifetime",
+		  "Interface IPv6 config commands\n"
+		  "Neighbor discovery\n"
+		  "NAT64 prefix advertisement (RFC8781)\n"
+		  "NAT64 prefix to advertise (default: 64:ff9b::/96)\n"
+		  "Valid lifetime in seconds\n")
 
 static void lib_interface_zebra_ipv6_router_advertisements_pref64_pref64_prefix_cli_write(
 	struct vty *vty, const struct lyd_node *dnode, bool show_defaults)

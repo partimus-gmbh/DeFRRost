@@ -47,3 +47,70 @@ tests_mgmtd_test_mgmt_conf_files_SOURCES = \
 	mgmtd/mgmt_conf_files.c \
 	# end
 EXTRA_DIST += tests/mgmtd/test_mgmt_conf_files.py
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_load
+endif
+tests_mgmtd_test_mgmt_load_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_load_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the decisions alone: they call nothing of libfrr
+tests_mgmtd_test_mgmt_load_LDADD =
+tests_mgmtd_test_mgmt_load_SOURCES = \
+	tests/mgmtd/test_mgmt_load.c \
+	mgmtd/mgmt_load.c \
+	# end
+EXTRA_DIST += tests/mgmtd/test_mgmt_load.py
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_load_run
+endif
+tests_mgmtd_test_mgmt_load_run_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_load_run_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the decisions and the answer's codec
+tests_mgmtd_test_mgmt_load_run_LDADD = $(ALL_TESTS_LDADD)
+tests_mgmtd_test_mgmt_load_run_SOURCES = \
+	tests/mgmtd/test_mgmt_load_run.c \
+	mgmtd/mgmt_load.c \
+	mgmtd/mgmt_load_run.c \
+	# end
+EXTRA_DIST += tests/mgmtd/test_mgmt_load_run.py
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_stage
+endif
+tests_mgmtd_test_mgmt_stage_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_stage_CPPFLAGS = $(TESTS_CPPFLAGS)
+# the decisions alone: they call nothing of libfrr
+tests_mgmtd_test_mgmt_stage_LDADD =
+tests_mgmtd_test_mgmt_stage_SOURCES = \
+	tests/mgmtd/test_mgmt_stage.c \
+	mgmtd/mgmt_stage.c \
+	# end
+EXTRA_DIST += tests/mgmtd/test_mgmt_stage.py
+
+if MGMTD
+check_PROGRAMS += tests/mgmtd/test_mgmt_stage_table
+endif
+tests_mgmtd_test_mgmt_stage_table_CFLAGS = $(TESTS_CFLAGS)
+tests_mgmtd_test_mgmt_stage_table_CPPFLAGS = $(TESTS_CPPFLAGS)
+# mgmtd's command init with its tables, without its event loop
+tests_mgmtd_test_mgmt_stage_table_LDADD = mgmtd/libmgmtd.a mgmtd/libmgmt_be_nb.la \
+	$(ALL_TESTS_LDADD) $(LIBM) $(LIBYANG_LIBS)
+tests_mgmtd_test_mgmt_stage_table_SOURCES = tests/mgmtd/test_mgmt_stage_table.c
+nodist_tests_mgmtd_test_mgmt_stage_table_SOURCES = \
+	yang/frr-router.yang.c \
+	yang/frr-zebra.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-vrrpd.yang.c \
+	yang/frr-isisd.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-bgp-bmp.yang.c \
+	yang/frr-bgp-rpki.yang.c \
+	yang/ietf/ietf-netconf.yang.c \
+	yang/ietf/ietf-netconf-with-defaults.yang.c \
+	# end
+if STATICD
+nodist_tests_mgmtd_test_mgmt_stage_table_SOURCES += yang/frr-staticd.yang.c
+endif

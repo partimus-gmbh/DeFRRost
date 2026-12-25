@@ -12,7 +12,8 @@ candidate keeps T5. A change that would replace the whole model-driven
 part of the candidate is then refused, with "the candidate holds changes
 that are not committed", and T5 stays: entering the exclusive mode, load
 replace and rollback of the MD-CLI, a native replace or delete of the
-root, and the load of a YANG section (with the text it has today). Taking
+root, and the load of a file with a YANG section (refused by mgmtd's
+answer to the load request, the engine that holds the changes named). Taking
 T5 back with a whole discard is allowed: it is the way out of the refusal.
 """
 
@@ -37,7 +38,8 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 DIRTY = "the candidate holds changes that are not committed"
 # the refusal of a YANG section on such a candidate (mgmtd/mgmt_yang_section.c)
-SECTION_DIRTY = "The candidate holds model-driven changes that are not committed"
+# mgmtd's answer to a load request on a candidate the MD-CLI changed
+SECTION_DIRTY = "load-answer refused reason=dirty names=md-cli"
 FILE = "/tmp/lock-dirty.json"
 
 
@@ -162,9 +164,9 @@ def test_native_root_delete_on_dirty_candidate(tgen):
 
 
 def test_section_load_on_dirty_candidate(tgen):
-    """vtysh -f of a file with a YANG section only: the section is refused
-    with its own text, before it replaced anything, T5 stays and T8 is not
-    loaded."""
+    """vtysh -f of a file with a YANG section only: the load request is
+    refused with the engine named, before it replaced anything, T5 stays
+    and T8 is not loaded."""
     r1 = tgen.gears["r1"]
     conf = "/tmp/lock-dirty.conf"
     try:
@@ -177,7 +179,7 @@ def test_section_load_on_dirty_candidate(tgen):
         assert SECTION_DIRTY in out + err, out + err
         assert names(r1, "candidate") == ["T5"] and names(r1) == []
     finally:
-        r1.cmd("rm -f %s %s.yang-rejected" % (conf, conf))
+        r1.cmd("rm -f " + conf)
         reset(r1)
 
 

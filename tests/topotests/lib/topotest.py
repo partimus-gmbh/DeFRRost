@@ -3014,13 +3014,13 @@ class Router(Node):
             # mechanisms) can set skip_unified_vtysh = True on the router
             # instance before calling start_router().
             #
-            # mgmtd started under daemons that run on (daemons named): the
-            # file is mgmtd's complete configuration, loaded as the service
-            # script loads it ("vtysh -b"). Only that load makes mgmtd's
-            # running whole for the daemons that kept configuration
-            # (mgmtd/mgmt_startup.h); "vtysh -f" loads a part.
+            # A start of mgmtd: the file is mgmtd's complete configuration,
+            # loaded as the service script loads it ("vtysh -b"). Its load
+            # request is what completes mgmtd's startup configuration and
+            # makes running whole (mgmtd/mgmt_startup.h); "vtysh -f" loads
+            # a part, for daemons started while mgmtd runs.
             if not self.skip_unified_vtysh:
-                if daemons is not None and "mgmtd" in daemons:
+                if "mgmtd" in started:
                     loader = "vtysh -b"
                 else:
                     loader = "vtysh -f /etc/frr/frr.conf"

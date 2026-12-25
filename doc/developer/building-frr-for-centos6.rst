@@ -251,7 +251,7 @@ Add init.d startup file
 
 .. code-block:: shell
 
-   sudo install -p -m 755 tools/frr /etc/init.d/frr
+   sudo install -p -m 755 tools/frrinit.sh /etc/init.d/frr
    sudo chkconfig --add frr
 
 Enable FRR daemon at startup

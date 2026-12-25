@@ -997,6 +997,13 @@ int lib_interface_zebra_enabled_destroy(struct nb_cb_destroy_args *args)
 	ifp = nb_running_get_entry(args->dnode, NULL, true);
 	zif = ifp->info;
 
+	/*
+	 * Unset, zebra does not hold the link down, as for an interface nobody
+	 * configured: lift its own shutdown (an interface the kernel does not
+	 * have yet only loses the mark).
+	 */
+	if (zif->shutdown == IF_ZEBRA_DATA_ON)
+		if_no_shutdown(ifp);
 	zif->shutdown = IF_ZEBRA_DATA_UNSPEC;
 
 	return NB_OK;

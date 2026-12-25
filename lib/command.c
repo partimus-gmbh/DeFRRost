@@ -49,7 +49,6 @@
 #include "northbound_cli.h"
 #include "network.h"
 #include "routemap.h"
-#include "system_model.h"
 #include "frregex_real.h"
 #include "json.h"
 
@@ -446,30 +445,9 @@ static char *zencrypt(const char *passwd)
 
 static bool full_cli;
 
-/*
- * Whether the configuration of the process prints the leaf of frr-host
- * from its datastore (mgmtd), or frr-system holds the host settings and
- * its tree prints them: this host's value then is not printed again.
- */
-static bool host_leaf_shown_by_model(const char *xpath)
-{
-	struct nb_node *nb_node;
-
-	if (!ly_native_ctx)
-		return false;
-	if (running_config && system_model_holds_host(running_config->dnode))
-		return true;
-	nb_node = nb_node_find(xpath);
-	return nb_node && nb_node->cbs.cli_show;
-}
-
 /* This function write configuration of this host. */
 static int config_write_host(struct vty *vty)
 {
-	if (cmd_allow_reserved_ranges_get() &&
-	    !host_leaf_shown_by_model("/frr-host:host/allow-reserved-ranges"))
-		vty_out(vty, "allow-reserved-ranges\n");
-
 	/* The following are all configuration commands that are not sent to
 	 * watchfrr.  For instance watchfrr is hardcoded to log to syslog so
 	 * we would always display 'log syslog informational' in the config
@@ -1048,6 +1026,58 @@ static int cmd_execute_command_real(vector vline, struct vty *vty,
 	return ret;
 }
 
+int cmd_stage_match(struct vty *vty, const char *line, struct cmd_stage_match *m)
+{
+	enum matcher_rv status;
+
+	memset(m, 0, sizeof(*m));
+	m->vline = cmd_make_strvec(line);
+	if (!m->vline)
+		return CMD_ERR_NOTHING_TODO;
+
+	status = command_match(cmd_node_graph(cmdvec, vty->node), m->vline, &m->argv, &m->el);
+	switch (status) {
+	case MATCHER_OK:
+		return CMD_SUCCESS;
+	case MATCHER_INCOMPLETE:
+		return CMD_ERR_INCOMPLETE;
+	case MATCHER_AMBIGUOUS:
+		return CMD_ERR_AMBIGUOUS;
+	case MATCHER_NO_MATCH:
+		break;
+	}
+	return CMD_ERR_NO_MATCH;
+}
+
+int cmd_stage_run(struct vty *vty, const struct cmd_stage_match *m)
+{
+	struct cmd_token **argv;
+	struct listnode *ln;
+	struct cmd_token *token;
+	int argc = 0;
+	int ret;
+
+	assert(vty->type == VTY_STAGE && m->el && m->argv);
+	argv = XMALLOC(MTYPE_TMP, (m->argv->count ? m->argv->count : 1) * sizeof(*argv));
+	for (ALL_LIST_ELEMENTS_RO(m->argv, ln, token))
+		argv[argc++] = token;
+
+	darr_reset(vty->cfg_changes);
+	ret = m->el->func(m->el, vty, argc, argv);
+
+	XFREE(MTYPE_TMP, argv);
+	return ret;
+}
+
+void cmd_stage_match_free(struct cmd_stage_match *m)
+{
+	if (m->argv)
+		list_delete(&m->argv);
+	if (m->vline)
+		cmd_free_strvec(m->vline);
+	memset(m, 0, sizeof(*m));
+}
+
 /**
  * Execute a given command, handling things like "do ..." and checking
  * whether the given command might apply at a parent node if doesn't
@@ -1458,12 +1488,11 @@ int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, boo
 /* Configuration from terminal */
 DEFUN (config_terminal,
        config_terminal_cmd,
-       "configure [terminal [file-lock]]",
+       "configure [terminal]",
        "Configuration from vty interface\n"
-       "Configuration terminal\n"
-       "Configuration with locked datastores\n")
+       "Configuration terminal\n")
 {
-	return vty_config_enter(vty, argc == 3);
+	return vty_config_enter(vty);
 }
 
 /* Enable command */
@@ -1499,6 +1528,11 @@ DEFUN_YANG (config_exit,
        "exit",
        "Exit current mode and down to previous mode\n")
 {
+	/* a load's lines end where they began: nothing to leave */
+	if (vty->type == VTY_STAGE && vty->node <= CONFIG_NODE) {
+		vty_out(vty, "%% exit at the configuration node\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 	cmd_exit(vty);
 	return CMD_SUCCESS;
 }

@@ -33,11 +33,10 @@ single file using ``vtysh`` as well.
 Basic Config Commands
 ---------------------
 
-mgmtd holds the router's name, its domain name, its logging (``frr-system``)
-and its key chains (``frr-key-chain``), set in the MD-CLI (see
-:ref:`md-cli-system`), and ``allow-reserved-ranges``. Every other daemon takes
-them from mgmtd: ``vtysh`` sends ``allow-reserved-ranges`` to mgmtd alone, a
-daemon's own vty and its own configuration file do not know it. A daemon that
+mgmtd holds the router's name, its domain name, whether it takes reserved
+address ranges (``allow-reserved-ranges``), its logging (``frr-system``) and
+its key chains (``frr-key-chain``), set in the MD-CLI (see
+:ref:`md-cli-system`). Every other daemon takes them from mgmtd. A daemon that
 starts logs to the targets of its start
 options (:option:`--log`) until it has its first configuration from mgmtd,
 which brings the logging settings, and keeps those targets besides them. A
@@ -142,23 +141,6 @@ whole again (see :ref:`mgmtd`).
 .. clicmd:: banner motd line LINE
 
    Set motd string from an input.
-
-.. clicmd:: allow-reserved-ranges
-
-   Allow using reserved ranges (e.g. 127.0.0.0/8, 0.0.0.0/8).
-
-   For example, this is necessary in case of multiple FRR instances
-   (or FRR + any other daemon) peering via loopback interfaces
-   running on the same router.
-
-   Another example is when you need to announce a reserved range via
-   a routing protocol.
-
-   ``240.0.0.0/4`` is a reserved range too, but it's allowed by default,
-   because it's already widely used in private networks
-   (especially in data centers).
-
-   Default: off.
 
 Line VTY Commands
 ------------------
