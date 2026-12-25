@@ -145,71 +145,12 @@ static struct zebra_l3vni *l3_on(const struct interface *svi)
 		       : NULL;
 }
 
-/*
- * The L2 instances that were found by a look through all of them, for a VLAN
- * whose VNI the bridge's table does not name: it keeps one VNI of a VLAN, and
- * none any more once that has left, whoever else is there. Most VLANs without
- * a VNI are in no instance at all, and each of their neighbors asks. So what
- * was found is kept until somebody tells that who has a VLAN has changed.
- */
-#define LOOKS_KEPT 4096
-
-static struct {
-	/* it grows with each change, what was found before counts no more */
-	uint64_t change;
-	struct {
-		uint64_t change;
-		ifindex_t br_ifindex;
-		vlanid_t vlan;
-		/* 0: there is none */
-		vni_t vni;
-	} kept[LOOKS_KEPT];
-} looks = { .change = 1 };
-
-static struct zebra_evpn *l2_bound(vni_t vni, const struct svi_place *place)
-{
-	struct zebra_evpn *zevpn = vni ? zebra_evpn_lookup(vni) : NULL;
-
-	return zevpn && zebra_vxlan_bound_via(zevpn->binding->vxlan_if, vni, place->br_if,
-					      place->vlan)
-		       ? zevpn
-		       : NULL;
-}
-
-static struct zebra_evpn *l2_looked_for(const struct svi_place *place)
-{
-	ifindex_t br_ifindex = place->br_if->ifindex;
-	__typeof__(looks.kept[0]) *kept =
-		&looks.kept[(br_ifindex * 31U + place->vlan) % LOOKS_KEPT];
-	struct zebra_evpn *zevpn;
-
-	if (kept->change == looks.change && kept->br_ifindex == br_ifindex &&
-	    kept->vlan == place->vlan) {
-		zevpn = l2_bound(kept->vni, place);
-		if (zevpn || !kept->vni)
-			return zevpn;
-	}
-	zevpn = zfdb_br_speakers(place->br_if, place->vlan).l2;
-	kept->change = looks.change;
-	kept->br_ifindex = br_ifindex;
-	kept->vlan = place->vlan;
-	kept->vni = zevpn ? zevpn->vni : 0;
-	return zevpn;
-}
-
 /* The L2 instance on the SVI's VLAN. Asked for each neighbor */
 static struct zebra_evpn *l2_on(const struct interface *svi)
 {
 	const struct svi_place place = place_of(svi);
-	struct zebra_evpn *zevpn;
 
-	if (!place_right(&place))
-		return NULL;
-	/* such a bridge has few instances */
-	if (!place.vlan)
-		return zfdb_br_speakers(place.br_if, 0).l2;
-	zevpn = l2_bound(zebra_l2_bridge_if_vni_find(place.br_if->info, place.vlan), &place);
-	return zevpn ? zevpn : l2_looked_for(&place);
+	return place_right(&place) ? zfdb_br_listener(place.br_if, place.vlan) : NULL;
 }
 
 static void facts_l3(struct zneigh_facts *facts, const struct interface *svi,
@@ -430,7 +371,6 @@ void zneigh_kick_instance(const struct zevpn_binding *binding)
 {
 	const struct interface *svi = svi_of(binding);
 
-	looks.change++;
 	if (svi)
 		kick_all_on(binding, svi);
 }
@@ -449,7 +389,6 @@ void zneigh_kick_vlan(const struct interface *br_if, vlanid_t vlan)
 {
 	const struct interface *svi = svi_at(br_if, vlan);
 
-	looks.change++;
 	if (svi)
 		kick_rows_on(svi);
 }
@@ -463,7 +402,6 @@ static int kick_svi_of(struct interface *ifp, void *arg)
 
 void zneigh_kick_bridge(const struct interface *br_if)
 {
-	looks.change++;
 	if (!br_if)
 		return;
 	kick_rows_on(br_if);
@@ -584,8 +522,6 @@ void zneigh_start_ends(void)
 
 void zneigh_device_ended(ifindex_t ifindex, int64_t incarnation)
 {
-	/* another bridge can have the number */
-	looks.change++;
 	if (rows.made)
 		zfdb_table_device_ended(&rows.table, ifindex, incarnation);
 }
