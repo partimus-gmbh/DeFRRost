@@ -77,6 +77,9 @@
 #define RED_ID_NEXT 12
 #define GREEN_ID    13
 
+/* the SVI of RED's L3VNI */
+#define L3VNI_SVI 1000
+
 static struct bgp *base;
 static int failed;
 
@@ -390,7 +393,7 @@ static void request_done(vni_t l3vni, uint32_t id)
 }
 
 /* zebra's add of l3vni with its MACs ending in mac, and its delete. */
-static int add_macs(vni_t l3vni, vrf_id_t vrf_id, uint8_t mac)
+static int add_on(vni_t l3vni, vrf_id_t vrf_id, uint8_t mac, ifindex_t svi)
 {
 	struct zapi_evpn_name name = name_of(l3vni, vrf_id);
 	struct ethaddr svi_rmac = { .octet = { 0x02, 0, 0, 0, 1, mac } };
@@ -398,8 +401,13 @@ static int add_macs(vni_t l3vni, vrf_id_t vrf_id, uint8_t mac)
 	struct ipaddr originator;
 
 	str2ipaddr("10.0.0.1", &originator);
-	return bgp_model_evpn_l3vni_add(&name, vrf_id, &svi_rmac, &vrr_rmac, &originator, 1000,
+	return bgp_model_evpn_l3vni_add(&name, vrf_id, &svi_rmac, &vrr_rmac, &originator, svi,
 					false);
+}
+
+static int add_macs(vni_t l3vni, vrf_id_t vrf_id, uint8_t mac)
+{
+	return add_on(l3vni, vrf_id, mac, L3VNI_SVI);
 }
 
 static int add(vni_t l3vni, vrf_id_t vrf_id)
@@ -1577,6 +1585,46 @@ static void gateway_bd_cases(void)
 	drain(base);
 }
 
+/* The SVI of RED's L3VNI: the L3VNI is taken away, or it gets another one. */
+static void gateway_l3vni_cases(void)
+{
+	struct bgp_nexthop_cache *bnc;
+	struct peer *peer;
+
+	live();
+	red_entry = true;
+	red_rt = true;
+	resolves = true;
+	commit();
+	red_l3vni = 0;
+	commit();
+	peer = remote_vtep();
+	remote_host(peer, GATEWAY, true);
+	given("RED imports the host without an L3VNI",
+	      holds("RED", 0) && importers(GATEWAY_HOST) == 1);
+	bnc = gateway_answer(GATEWAY_HOST, L3VNI_SVI);
+	check("the L3VNI taken away: a gateway behind a host route over its former SVI is resolved",
+	      resolved(bnc));
+	bnc_free(bnc);
+	drain(red());
+
+	live();
+	bd200 = true;
+	resolves = true;
+	commit();
+	echo();
+	add_bd(200);
+	local_host();
+	bnc = gateway_answer(GATEWAY_HOST, L3VNI_SVI + 1);
+	given("no gateway over another interface", !resolved(bnc));
+	add_on(4000, RED_ID, 1, L3VNI_SVI + 1);
+	check("the L3VNI gets another SVI, a gateway behind that one is resolved at once",
+	      resolved(bnc));
+	bnc_free(bnc);
+	drain(red());
+	drain(base);
+}
+
 int main(int argc, char **argv)
 {
 	model_process_startup();
@@ -1602,6 +1650,7 @@ int main(int argc, char **argv)
 	detach_cases();
 	gateway_host_cases();
 	gateway_bd_cases();
+	gateway_l3vni_cases();
 
 	zlog_target_replace(&capture, NULL);
 	model_committed(NULL);
