@@ -1059,6 +1059,110 @@ static void vlan_left_in_a_map(void)
 	check_vlan("a map: the device gone", 93, "none");
 }
 
+/* The place of each of three VNIs in the walk through the map that has them, first is 0 */
+static void map_order(const vni_t vnis[3], unsigned int place[3])
+{
+	struct hash *map = zebra_vxlan_vni_table_create();
+	struct zebra_vxlan_vni vni = {};
+	struct list *walk;
+	struct listnode *node;
+	unsigned int at = 0;
+	const struct zebra_vxlan_vni *vnip;
+
+	for (unsigned int i = 0; i < 3; i++) {
+		vni.vni = vnis[i];
+		(void)hash_get(map, &vni, zebra_vxlan_vni_alloc);
+	}
+	walk = hash_to_list(map);
+	for (ALL_LIST_ELEMENTS_RO(walk, node, vnip)) {
+		for (unsigned int i = 0; i < 3; i++)
+			if (vnis[i] == vnip->vni)
+				place[i] = at;
+		at++;
+	}
+	list_delete(&walk);
+	zebra_vxlan_vni_table_destroy(map);
+}
+
+/* Whether the VLAN names the VNI and count VNIs have it */
+static bool vlan_has(vlanid_t vid, vni_t vni, unsigned int count)
+{
+	const struct zebra_evpn_access_bd *acc_bd = zebra_evpn_acc_vl_find(vid, bridge);
+
+	if (!vni)
+		return !acc_bd || !acc_bd->vni;
+	return acc_bd && acc_bd->vni == vni && acc_bd->vni_refcnt == count;
+}
+
+/*
+ * One map takes the VNI that a VLAN names away from it: out of the map, out with
+ * two that come for it, or to another VLAN. Whatever place the three have in the
+ * walk through the map, and whichever of them is named, the VLAN names the lowest
+ * of the two that have it then.
+ */
+static void vlan_left_in_each_order(void)
+{
+	bool stays = true, replaced = true, moved = true, back = true, others = true;
+	unsigned int seen = 0, orders = 0;
+
+	for (vni_t from = 4100; from < 4400; from += 3) {
+		const vni_t vnis[3] = { from, from + 1, from + 2 };
+		struct interface *vx = vxlan_new("vx-order", true, vnis[0], 0);
+		unsigned int place[3];
+
+		map_order(vnis, place);
+		seen |= 1u << (place[0] * 3 + place[1]);
+		for (unsigned int named = 0; named < 3; named++) {
+			const vni_t one = vnis[(named + 1) % 3], two = vnis[(named + 2) % 3];
+			const struct zebra_vxlan_vni alone = { .vni = vnis[named],
+							       .access_vlan = 93 };
+			const struct zebra_vxlan_vni all[] = {
+				{ .vni = vnis[named], .access_vlan = 93 },
+				{ .vni = one, .access_vlan = 93 },
+				{ .vni = two, .access_vlan = 93 },
+			};
+			const struct zebra_vxlan_vni left[] = {
+				{ .vni = one, .access_vlan = 93 },
+				{ .vni = two, .access_vlan = 93 },
+			};
+			const struct zebra_vxlan_vni other_vlan[] = {
+				{ .vni = vnis[named], .access_vlan = 94 },
+				{ .vni = one, .access_vlan = 93 },
+				{ .vni = two, .access_vlan = 93 },
+			};
+			const vni_t lowest = MIN(one, two);
+
+			vni_maps_told(vx, &alone, 1);
+			vni_maps_told(vx, all, array_size(all));
+			others &= vlan_has(93, vnis[named], 3);
+			vni_maps_told(vx, left, array_size(left));
+			stays &= vlan_has(93, lowest, 2);
+
+			vni_maps_told(vx, &alone, 1);
+			others &= vlan_has(93, vnis[named], 1);
+			vni_maps_told(vx, left, array_size(left));
+			replaced &= vlan_has(93, lowest, 2);
+
+			vni_maps_told(vx, &alone, 1);
+			vni_maps_told(vx, other_vlan, array_size(other_vlan));
+			moved &= vlan_has(93, lowest, 2) && vlan_has(94, vnis[named], 1);
+			vni_maps_told(vx, &alone, 1);
+			back &= vlan_has(93, vnis[named], 1) && vlan_has(94, 0, 0);
+		}
+		vxlan_free(vx);
+		others &= vlan_has(93, 0, 0);
+	}
+	for (unsigned int i = 0; i < 9; i++)
+		orders += seen >> i & 1;
+	check("map orders: three VNIs were in each of the six", orders == 6 ? "yes" : "no", "yes");
+	check("map orders: the named one leaves two behind", stays ? "yes" : "no", "yes");
+	check("map orders: two come for the named one", replaced ? "yes" : "no", "yes");
+	check("map orders: two come, the named one goes to another VLAN", moved ? "yes" : "no",
+	      "yes");
+	check("map orders: it comes back alone", back ? "yes" : "no", "yes");
+	check("map orders: the VLANs in between", others ? "yes" : "no", "yes");
+}
+
 /* RED's L3VNI in the domain named domain: another name, another instance */
 static void declare_domain(const char *domain, const char *vni)
 {
@@ -5392,6 +5496,7 @@ int main(int argc, char **argv)
 	vlan_left(false);
 	vlan_left(true);
 	vlan_left_in_a_map();
+	vlan_left_in_each_order();
 
 	in_child("members: the cases ran to their end", members_rows);
 	in_child("held: the cases ran to their end", held_rows);

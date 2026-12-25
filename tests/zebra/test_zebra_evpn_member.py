@@ -156,6 +156,16 @@ for case in [
     TestZebraEvpnMember.okfail("a map: %s" % case)
 
 for case in [
+    "three VNIs were in each of the six",
+    "the named one leaves two behind",
+    "two come for the named one",
+    "two come, the named one goes to another VLAN",
+    "it comes back alone",
+    "the VLANs in between",
+]:
+    TestZebraEvpnMember.okfail("map orders: %s" % case)
+
+for case in [
     "members: a bound instance lists its bridge domain",
     "members: an instance outlives its VRF and lists none",
     "members: a bridge domain made again joins no held instance",
