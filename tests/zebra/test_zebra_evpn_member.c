@@ -2390,12 +2390,9 @@ static void segment_peer(const esi_t *esi, const char *address, bool add)
 	str2ipaddr(address, &ip);
 	stream_put(s, esi, sizeof(*esi));
 	stream_put_ipaddr(s, &ip);
-	if (add) {
+	if (add)
 		stream_putl(s, ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP |
 				       (peer_single_active ? ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE : 0));
-		stream_putc(s, EVPN_MH_DF_ALG_PREF);
-		stream_putw(s, 60000);
-	}
 	zebra_evpn_proc_remote_es(zserv_find_client(ZEBRA_ROUTE_BGP, 0), &hdr, s,
 				  zebra_vrf_lookup_by_id(U_ID));
 	stream_free(s);
@@ -2427,7 +2424,7 @@ static struct interface *segment_port_new(const esi_t *segment)
 
 	set_up(port, true);
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(zif, &esi);
 	assert(zif->es_info.es);
 	zif->brslave_info.br_if = bridge;
 	zebra_evpn_vl_mbr_ref(11, zif);

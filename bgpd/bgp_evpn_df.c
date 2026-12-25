@@ -209,9 +209,7 @@ static struct evpn_df_answer df_elect(const struct bgp_evpn_es *es, const struct
 /* the words for it                                                   */
 /* ------------------------------------------------------------------ */
 
-#define DF_NAME_LEN 16
-
-static const char *df_alg_name(uint8_t alg, char buf[DF_NAME_LEN])
+const char *bgp_evpn_df_alg_name(uint8_t alg, char buf[BGP_EVPN_DF_NAME_LEN])
 {
 	switch (alg) {
 	case EVPN_DF_ALG_MODULO:
@@ -223,7 +221,7 @@ static const char *df_alg_name(uint8_t alg, char buf[DF_NAME_LEN])
 	case EVPN_DF_ALG_LOWEST:
 		return "lowest-preference";
 	}
-	snprintfrr(buf, DF_NAME_LEN, "algorithm %u", alg);
+	snprintfrr(buf, BGP_EVPN_DF_NAME_LEN, "algorithm %u", alg);
 	return buf;
 }
 
@@ -235,13 +233,13 @@ static uint16_t df_bit(unsigned int bit)
 	return 1U << (DF_BITS - 1 - bit);
 }
 
-static const char *df_bit_name(unsigned int bit, char buf[DF_NAME_LEN])
+static const char *df_bit_name(unsigned int bit, char buf[BGP_EVPN_DF_NAME_LEN])
 {
 	if (df_bit(bit) == EVPN_DF_CAP_DONT_PREEMPT)
 		return "DP";
 	if (df_bit(bit) == EVPN_DF_CAP_AC_INFLUENCED)
 		return "AC-DF";
-	snprintfrr(buf, DF_NAME_LEN, "bit %u", bit);
+	snprintfrr(buf, BGP_EVPN_DF_NAME_LEN, "bit %u", bit);
 	return buf;
 }
 
@@ -269,14 +267,15 @@ static const char *df_reason_text(enum evpn_df_reason reason)
 static char *df_mismatch_text(const struct df_members *m, const struct evpn_df_answer *answer)
 {
 	const struct evpn_df_member *own = &m->members[m->own], *member;
-	char one[DF_NAME_LEN], two[DF_NAME_LEN];
+	char one[BGP_EVPN_DF_NAME_LEN], two[BGP_EVPN_DF_NAME_LEN];
 	char *text = NULL;
 
 	darr_foreach_p (m->members, member) {
 		if (member->say.alg != own->say.alg)
 			darr_in_strcatf(text, "%s%pIA says %s, this node %s", text ? "; " : "",
-					&member->originator, df_alg_name(member->say.alg, one),
-					df_alg_name(own->say.alg, two));
+					&member->originator,
+					bgp_evpn_df_alg_name(member->say.alg, one),
+					bgp_evpn_df_alg_name(own->say.alg, two));
 		for (unsigned int bit = 0; bit < DF_BITS; bit++) {
 			if (!CHECK_FLAG(member->say.caps ^ own->say.caps, df_bit(bit)))
 				continue;
@@ -292,7 +291,7 @@ static char *df_mismatch_text(const struct df_members *m, const struct evpn_df_a
 	if (text)
 		darr_in_strcatf(text, " (%s: %s)",
 				answer->reason == EVPN_DF_AGREED ? "kept" : "fallback",
-				df_alg_name(answer->alg, one));
+				bgp_evpn_df_alg_name(answer->alg, one));
 	return text;
 }
 
@@ -335,7 +334,7 @@ static void df_log(struct bgp_evpn_es *es, const struct df_members *m)
 	const struct evpn_df_answer answer = df_elect(es, m, 0, false);
 	const bool member = m->own != EVPN_DF_NONE;
 	char *mismatch = member ? df_mismatch_text(m, &answer) : NULL;
-	char name[DF_NAME_LEN];
+	char name[BGP_EVPN_DF_NAME_LEN];
 
 	switch (bgp_evpn_df_tell(&es->df_told, member, mismatch, answer.alg)) {
 	case BGP_EVPN_DF_NEWS_NONE:
@@ -346,11 +345,11 @@ static void df_log(struct bgp_evpn_es *es, const struct df_members *m)
 		break;
 	case BGP_EVPN_DF_NEWS_MISMATCH_OVER:
 		zlog_notice("ES %s: the mismatch in the election of the forwarder is over, all say %s",
-			    es->esi_str, df_alg_name(answer.alg, name));
+			    es->esi_str, bgp_evpn_df_alg_name(answer.alg, name));
 		break;
 	case BGP_EVPN_DF_NEWS_ALGORITHM:
 		zlog_info("ES %s: the forwarder is elected by %s now", es->esi_str,
-			  df_alg_name(answer.alg, name));
+			  bgp_evpn_df_alg_name(answer.alg, name));
 		break;
 	}
 	darr_free(mismatch);
@@ -656,7 +655,7 @@ bool bgp_evpn_df_mismatched(struct bgp_evpn_es *es)
 static json_object *df_caps_json(uint16_t caps)
 {
 	json_object *json = json_object_new_array();
-	char name[DF_NAME_LEN];
+	char name[BGP_EVPN_DF_NAME_LEN];
 
 	for (unsigned int bit = 0; bit < DF_BITS; bit++)
 		if (CHECK_FLAG(caps, df_bit(bit)))
@@ -681,7 +680,7 @@ static void df_mismatch_json(const struct df_members *m, const struct evpn_df_an
 {
 	json_object *json_mismatch, *json_list, *json_one;
 	const struct evpn_df_member *member;
-	char name[DF_NAME_LEN];
+	char name[BGP_EVPN_DF_NAME_LEN];
 
 	if (!df_differs(answer))
 		return;
@@ -693,7 +692,7 @@ static void df_mismatch_json(const struct df_members *m, const struct evpn_df_an
 			json_object_string_addf(json_one, "originator", "%pIA",
 						&member->originator);
 			json_object_string_add(json_one, "algorithm",
-					       df_alg_name(member->say.alg, name));
+					       bgp_evpn_df_alg_name(member->say.alg, name));
 			json_object_array_add(json_list, json_one);
 		}
 		json_object_object_add(json_mismatch, "algorithms", json_list);
@@ -711,7 +710,7 @@ static void df_mismatch_json(const struct df_members *m, const struct evpn_df_an
 		}
 		json_object_object_add(json_mismatch, "capabilities", json_list);
 	}
-	json_object_string_add(json_mismatch, "inUse", df_alg_name(answer->alg, name));
+	json_object_string_add(json_mismatch, "inUse", bgp_evpn_df_alg_name(answer->alg, name));
 	json_object_boolean_add(json_mismatch, "fallback", answer->reason != EVPN_DF_AGREED);
 	json_object_object_add(json, "mismatch", json_mismatch);
 }
@@ -751,7 +750,7 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 	json_object *json_df, *json_list, *json_one;
 	const struct bgp_evpn_df_range *range;
 	struct evpn_df_answer answer;
-	char name[DF_NAME_LEN];
+	char name[BGP_EVPN_DF_NAME_LEN];
 	struct df_members m;
 
 	if (!bgp_evpn_is_es_local(es))
@@ -760,7 +759,7 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 	answer = df_elect(es, &m, 0, false);
 	json_df = json_object_new_object();
 	if (conf) {
-		json_object_string_add(json_df, "algorithm", df_alg_name(conf->alg, name));
+		json_object_string_add(json_df, "algorithm", bgp_evpn_df_alg_name(conf->alg, name));
 		json_object_int_add(json_df, "preference", conf->pref);
 		json_list = json_object_new_array();
 		darr_foreach_p (conf->ranges, range) {
@@ -773,7 +772,7 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 	}
 	json_object_string_add(json_df, "ownRoute", df_own_route(es, &m));
 	if (answer.reason != EVPN_DF_NO_MEMBER)
-		json_object_string_add(json_df, "inUse", df_alg_name(answer.alg, name));
+		json_object_string_add(json_df, "inUse", bgp_evpn_df_alg_name(answer.alg, name));
 	json_object_string_add(json_df, "reason", df_reason_text(answer.reason));
 	json_list = json_object_new_array();
 	for (unsigned int i = 0; i < darr_len(m.members); i++) {
@@ -781,7 +780,7 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 		json_object_string_addf(json_one, "originator", "%pIA", &m.members[i].originator);
 		json_object_boolean_add(json_one, "thisNode", i == m.own);
 		json_object_string_add(json_one, "algorithm",
-				       df_alg_name(m.members[i].say.alg, name));
+				       bgp_evpn_df_alg_name(m.members[i].say.alg, name));
 		json_object_int_add(json_one, "preference", m.members[i].say.pref);
 		json_object_object_add(json_one, "capabilities",
 				       df_caps_json(m.members[i].say.caps));
@@ -797,7 +796,7 @@ static void df_mismatch_show(struct vty *vty, const struct df_members *m,
 			     const struct evpn_df_answer *answer)
 {
 	const struct evpn_df_member *member;
-	char name[DF_NAME_LEN];
+	char name[BGP_EVPN_DF_NAME_LEN];
 	const char *sep = " ";
 
 	if (!df_differs(answer))
@@ -806,7 +805,7 @@ static void df_mismatch_show(struct vty *vty, const struct df_members *m,
 	if (answer->reason == EVPN_DF_ALGS_DIFFER)
 		darr_foreach_p (m->members, member) {
 			vty_out(vty, "%s%pIA says %s", sep, &member->originator,
-				df_alg_name(member->say.alg, name));
+				bgp_evpn_df_alg_name(member->say.alg, name));
 			sep = ", ";
 		}
 	for (unsigned int bit = 0; bit < DF_BITS; bit++) {
@@ -820,7 +819,7 @@ static void df_mismatch_show(struct vty *vty, const struct df_members *m,
 		}
 	}
 	vty_out(vty, " (%s: %s)\n", answer->reason == EVPN_DF_AGREED ? "kept" : "fallback",
-		df_alg_name(answer->alg, name));
+		bgp_evpn_df_alg_name(answer->alg, name));
 }
 
 void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
@@ -828,7 +827,7 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
 	const struct bgp_evpn_df_range *range;
 	struct evpn_df_answer answer;
-	char name[DF_NAME_LEN];
+	char name[BGP_EVPN_DF_NAME_LEN];
 	struct df_members m;
 
 	if (!bgp_evpn_is_es_local(es))
@@ -837,7 +836,7 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 	answer = df_elect(es, &m, 0, false);
 	if (conf) {
 		vty_out(vty, " Election configured: %s, preference %u%s\n",
-			df_alg_name(conf->alg, name), conf->pref,
+			bgp_evpn_df_alg_name(conf->alg, name), conf->pref,
 			bgp_evpn_df_conf_say(conf).pref == conf->pref ? "" : " (without effect)");
 		darr_foreach_p (conf->ranges, range)
 			vty_out(vty, "  lowest preference for EVIs %u to %u\n", range->start,
@@ -846,14 +845,14 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 			vty_out(vty, "  the ranges of the other nodes are not known\n");
 	}
 	vty_out(vty, " Election in use: %s (%s)\n",
-		answer.reason == EVPN_DF_NO_MEMBER ? "-" : df_alg_name(answer.alg, name),
+		answer.reason == EVPN_DF_NO_MEMBER ? "-" : bgp_evpn_df_alg_name(answer.alg, name),
 		df_reason_text(answer.reason));
 	vty_out(vty, " Own ES route: %s\n", df_own_route(es, &m));
 	df_mismatch_show(vty, &m, &answer);
 	for (unsigned int i = 0; i < darr_len(m.members); i++) {
 		vty_out(vty, "  %pIA%s: %s, preference %u, capabilities", &m.members[i].originator,
-			i == m.own ? " (this node)" : "", df_alg_name(m.members[i].say.alg, name),
-			m.members[i].say.pref);
+			i == m.own ? " (this node)" : "",
+			bgp_evpn_df_alg_name(m.members[i].say.alg, name), m.members[i].say.pref);
 		if (!m.members[i].say.caps)
 			vty_out(vty, " none");
 		for (unsigned int bit = 0; bit < DF_BITS; bit++)
@@ -871,7 +870,7 @@ void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_
 	const bool lowest = conf && df_conf_lowest(conf, v);
 	struct evpn_df_answer answer;
 	json_object *json_df;
-	char name[DF_NAME_LEN];
+	char name[BGP_EVPN_DF_NAME_LEN];
 	struct df_members m;
 
 	if (!bgp_evpn_is_es_local(es_evi->es) || !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
@@ -885,7 +884,8 @@ void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_
 			json_object_boolean_add(json_df, "lowestPreferenceRange", lowest);
 		}
 		if (answer.reason != EVPN_DF_NO_MEMBER)
-			json_object_string_add(json_df, "inUse", df_alg_name(answer.alg, name));
+			json_object_string_add(json_df, "inUse",
+					       bgp_evpn_df_alg_name(answer.alg, name));
 		if (answer.forwarder != EVPN_DF_NONE)
 			json_object_string_addf(json_df, "primary", "%pIA",
 						&m.members[answer.forwarder].originator);
@@ -900,7 +900,7 @@ void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_
 		if (answer.reason == EVPN_DF_NO_MEMBER)
 			vty_out(vty, " %s", df_reason_text(answer.reason));
 		else
-			vty_out(vty, " by %s%s", df_alg_name(answer.alg, name),
+			vty_out(vty, " by %s%s", bgp_evpn_df_alg_name(answer.alg, name),
 				lowest && answer.alg == EVPN_DF_ALG_HIGHEST ? ", the lowest" : "");
 		if (!v)
 			vty_out(vty, ", without a number of its own it is elected as 0");

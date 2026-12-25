@@ -40,7 +40,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import exabgp6_peer, topotest
-from lib.evpn import evpn_zebra_es
+from lib.evpn import evpn_df_preferences, evpn_zebra_es
 from lib.evpn_segment import no_segment_ok, preference_ok, segment_ok
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen, get_topogen
@@ -196,7 +196,11 @@ def check_df(leaf, df, peers=None):
     {address: preference, None without an ES route}."""
     state = evpn_zebra_es(leaf, ESI)
     flags = state.get("flags", [])
-    known = {v["vtep"]: v.get("dfPreference") for v in state.get("vteps", [])}
+    said = evpn_df_preferences(leaf, ESI)
+    known = {
+        v["vtep"]: said.get(v["vtep"]) if v["esRoute"] else None
+        for v in state.get("vteps", [])
+    }
     if "local" not in flags or "operUp" not in flags:
         return "%s: the segment is not up: %s" % (leaf.name, state)
     if peers is not None and known != peers:

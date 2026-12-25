@@ -236,7 +236,7 @@ static void queue_remote(enum queued_kind kind, bool add, struct zserv *client)
 		break;
 	case QUEUED_ES:
 		if (add)
-			zebra_rib_queue_evpn_rem_es_add(&esi, &vtep, PEER_FLAGS, 0, 0, client);
+			zebra_rib_queue_evpn_rem_es_add(&esi, &vtep, PEER_FLAGS, client);
 		else
 			zebra_rib_queue_evpn_rem_es_del(&esi, &vtep, client);
 		break;
@@ -737,7 +737,7 @@ static void say_evpn(struct zserv *client, struct zebra_evpn *zevpn, struct evpn
 {
 	zebra_evpn_rcv_remote_add(zevpn, &w->host, NULL, 0, 0, 0, &w->vtep, zero_esi, &w->vtep,
 				  zserv_client_number(client));
-	zebra_evpn_remote_es_add(&segment, &w->vtep, PEER_FLAGS, 0, 0, zserv_client_number(client));
+	zebra_evpn_remote_es_add(&segment, &w->vtep, PEER_FLAGS, zserv_client_number(client));
 	say_gateway_path(client, &w->gateway, &w->vtep);
 }
 
@@ -853,7 +853,7 @@ static void say_turn_rows(struct zserv *client, struct zebra_evpn *zevpn, unsign
 		if (!CHECK_FLAG(rows, 1 << row))
 			continue;
 		if (row % 2)
-			zebra_evpn_remote_es_add(&segment, &vtep, PEER_FLAGS, 0, 0,
+			zebra_evpn_remote_es_add(&segment, &vtep, PEER_FLAGS,
 						 zserv_client_number(client));
 		else
 			zebra_evpn_rcv_remote_add(zevpn, &host, NULL, 0, 0, 0, &vtep, zero_esi,
@@ -998,7 +998,7 @@ static void queue_done(void)
 static void peer_queued(struct zserv *client, const struct ipaddr *vtep, uint32_t flags)
 {
 	if (flags)
-		zebra_rib_queue_evpn_rem_es_add(&segment, vtep, flags, 0, 0, client);
+		zebra_rib_queue_evpn_rem_es_add(&segment, vtep, flags, client);
 	else
 		zebra_rib_queue_evpn_rem_es_del(&segment, vtep, client);
 }

@@ -229,7 +229,8 @@ static void put_attributes(struct stream *s)
 	memcpy(&mac, &segment.val[1], ETH_ALEN);
 	encode_es_rt_extcomm(&val, &mac);
 	stream_put(s, &val, sizeof(val));
-	encode_df_elect_extcomm(&val, 7);
+	evpn_df_say_encode(&(struct evpn_df_say){ .alg = EVPN_DF_ALG_HIGHEST, .pref = 7 },
+			   (uint8_t *)val.val);
 	stream_put(s, &val, sizeof(val));
 }
 
@@ -510,7 +511,8 @@ static bool has_preference(const struct attr *attr, uint16_t preference)
 	const struct ecommunity *ecom = bgp_attr_get_ecommunity(attr);
 	struct ecommunity_val due;
 
-	encode_df_elect_extcomm(&due, preference);
+	evpn_df_say_encode(&(struct evpn_df_say){ .alg = EVPN_DF_ALG_HIGHEST, .pref = preference },
+			   (uint8_t *)due.val);
 	for (uint32_t i = 0; ecom && i < ecom->size; i++)
 		if (!memcmp(ecom->val + i * ecom->unit_size, &due, sizeof(due)))
 			return true;

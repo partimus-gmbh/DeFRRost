@@ -30,30 +30,24 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-#define PREF 2 /* the algorithm of the DF election */
-
 static const struct evpn_es_vtep_known pairs[] = {
 	{},
 	{ .active = true },
-	{ .es_route = true, .df_alg = PREF, .df_pref = 100 },
-	{ .es_route = true, .df_alg = PREF, .df_pref = 100, .active = true },
+	{ .es_route = true },
+	{ .es_route = true, .active = true },
 };
 
 /* the same four */
 static const struct evpn_es_vtep_told messages[] = {
 	{},
 	{ .there = true, .flags = ZAPI_ES_VTEP_FLAG_NEXT_HOP },
-	{ .there = true, .flags = ZAPI_ES_VTEP_FLAG_ESR_RXED, .df_alg = PREF, .df_pref = 100 },
-	{ .there = true,
-	  .flags = ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP,
-	  .df_alg = PREF,
-	  .df_pref = 100 },
+	{ .there = true, .flags = ZAPI_ES_VTEP_FLAG_ESR_RXED },
+	{ .there = true, .flags = ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP },
 };
 
 static bool same(const struct evpn_es_vtep_told *a, const struct evpn_es_vtep_told *b)
 {
-	return a->there == b->there && a->flags == b->flags && a->df_alg == b->df_alg &&
-	       a->df_pref == b->df_pref;
+	return a->there == b->there && a->flags == b->flags;
 }
 
 static bool message_of(size_t pair)
@@ -81,27 +75,6 @@ static bool every_change(void)
 			printfrr("  from %zu to %zu\n", from, to);
 			ok = false;
 		}
-	}
-	return ok;
-}
-
-/* What the ES route says is news as long as it is there. */
-static bool other_election(void)
-{
-	struct evpn_es_vtep_known other_pref = pairs[2], other_alg = pairs[2];
-	struct evpn_es_vtep_told before, pref, alg;
-	bool ok = true;
-
-	for (int active = 0; active < 2; active++) {
-		other_pref.df_pref = 200;
-		other_alg.df_alg = 0;
-		other_pref.active = other_alg.active = active;
-		before = evpn_es_vtep_to_tell(&pairs[2 + active]);
-		pref = evpn_es_vtep_to_tell(&other_pref);
-		alg = evpn_es_vtep_to_tell(&other_alg);
-		ok = ok && evpn_es_vtep_news(&before, &pref) == EVPN_ES_VTEP_ADD &&
-		     evpn_es_vtep_news(&before, &alg) == EVPN_ES_VTEP_ADD &&
-		     evpn_es_vtep_news(&pref, &alg) == EVPN_ES_VTEP_ADD;
 	}
 	return ok;
 }
@@ -137,14 +110,12 @@ enum fault {
 	FAULT_END_WITH_THE_NEXT_HOP,
 	FAULT_NO_REPLAY,
 	FAULT_REPLAY_OF_NEXT_HOPS,
-	FAULT_ELECTION_IS_NO_NEWS,
 };
 
 static enum fault fault;
 
 enum happens {
 	ES_ROUTE,
-	ES_ROUTE_OTHER,
 	ES_ROUTE_GOES,
 	EVI_COMES,
 	EVI_GOES,
@@ -187,7 +158,6 @@ static bool can(const struct node *n, enum happens what)
 	switch (what) {
 	case ES_ROUTE:
 		return !n->known.es_route;
-	case ES_ROUTE_OTHER:
 	case ES_ROUTE_GOES:
 		return n->known.es_route;
 	case EVI_COMES:
@@ -212,16 +182,9 @@ static void node_step(struct node *n, enum happens what)
 	switch (what) {
 	case ES_ROUTE:
 		n->known.es_route = true;
-		n->known.df_alg = PREF;
-		n->known.df_pref = 100;
-		break;
-	case ES_ROUTE_OTHER:
-		n->known.df_pref++;
 		break;
 	case ES_ROUTE_GOES:
 		n->known.es_route = false;
-		n->known.df_alg = 0;
-		n->known.df_pref = 0;
 		break;
 	case EVI_COMES:
 		n->evis++;
@@ -247,8 +210,6 @@ static void node_step(struct node *n, enum happens what)
 	n->known.active = n->evis;
 	now = bgpd_tells(n);
 	word = evpn_es_vtep_news(&before, &now);
-	if (fault == FAULT_ELECTION_IS_NO_NEWS && before.flags == now.flags)
-		return;
 	if (fault == FAULT_END_WITH_THE_NEXT_HOP && what == EVI_GOES && !n->evis)
 		now = (struct evpn_es_vtep_told){};
 	if (word != EVPN_ES_VTEP_NO_NEWS)
@@ -264,8 +225,7 @@ static bool holds(const struct node *n)
 		return true;
 	return z->there == (n->known.es_route || n->evis) &&
 	       !!CHECK_FLAG(z->flags, ZAPI_ES_VTEP_FLAG_ESR_RXED) == n->known.es_route &&
-	       !!CHECK_FLAG(z->flags, ZAPI_ES_VTEP_FLAG_NEXT_HOP) == !!n->evis &&
-	       z->df_alg == n->known.df_alg && z->df_pref == n->known.df_pref;
+	       !!CHECK_FLAG(z->flags, ZAPI_ES_VTEP_FLAG_NEXT_HOP) == !!n->evis;
 }
 
 static unsigned long orders;
@@ -313,7 +273,6 @@ int main(void)
 	check("an ES route without a next hop", message_of(2));
 	check("both", message_of(3));
 	check("every change between the four", every_change());
-	check("the ES route says something else", other_election());
 	check("the segment is single-active or not", other_mode());
 	check("every order of five events", every_order());
 	printfrr("  %lu orders\n", orders);
@@ -321,6 +280,5 @@ int main(void)
 	check_fault("found: the VTEP ends with its next hop", FAULT_END_WITH_THE_NEXT_HOP);
 	check_fault("found: a new zebra is told nothing", FAULT_NO_REPLAY);
 	check_fault("found: a new zebra is told of next hops alone", FAULT_REPLAY_OF_NEXT_HOPS);
-	check_fault("found: another preference is no news", FAULT_ELECTION_IS_NO_NEWS);
 	return failed;
 }

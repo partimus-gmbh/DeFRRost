@@ -16,14 +16,12 @@ CASES = [
     "an ES route without a next hop",
     "both",
     "every change between the four",
-    "the ES route says something else",
     "the segment is single-active or not",
     "every order of five events",
     "found: only next hops are told",
     "found: the VTEP ends with its next hop",
     "found: a new zebra is told nothing",
     "found: a new zebra is told of next hops alone",
-    "found: another preference is no news",
 ]
 
 for case in CASES:

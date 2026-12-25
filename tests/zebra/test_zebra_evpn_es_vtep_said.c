@@ -30,21 +30,18 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-#define PREF 2 /* the algorithm of the DF election */
-
 static const struct zevpn_es_vtep_word words[] = {
 	{},
-	{ .es_route = true, .df_alg = PREF, .df_pref = 100 },
-	{ .es_route = true, .df_alg = PREF, .df_pref = 200 },
+	{ .es_route = true },
 	{ .next_hop = true },
-	{ .es_route = true, .df_alg = PREF, .df_pref = 100, .next_hop = true },
-	{ .es_route = true, .df_alg = PREF, .df_pref = 100, .single_active = true },
-	{ .es_route = true, .df_alg = PREF, .df_pref = 100, .next_hop = true, .single_active = true },
+	{ .es_route = true, .next_hop = true },
+	{ .es_route = true, .single_active = true },
+	{ .es_route = true, .next_hop = true, .single_active = true },
 };
 
 #define WORDS array_size(words)
 
-enum { NONE, ROUTE, OTHER_ROUTE, HOP, BOTH, ROUTE_SINGLE, BOTH_SINGLE };
+enum { NONE, ROUTE, HOP, BOTH, ROUTE_SINGLE, BOTH_SINGLE };
 
 enum fault {
 	RIGHT,
@@ -144,8 +141,6 @@ static bool holds(const struct zevpn_es_vtep_facts *facts, const struct step *st
 	    facts->single_active != (hop ? hop : last_word(steps, n))->single_active)
 		return false;
 	return facts->es_route == !!route && facts->next_hop == !!hop &&
-	       facts->df_alg == (route ? route->df_alg : 0) &&
-	       facts->df_pref == (route ? route->df_pref : 0) &&
 	       zevpn_es_vtep_there(facts) == (route || hop);
 }
 
@@ -209,10 +204,9 @@ static void says(uint32_t session, int word)
 	zevpn_es_vtep_hear(&facts, &said);
 }
 
-static bool is(uint16_t df_pref, bool next_hop)
+static bool is(bool es_route, bool next_hop)
 {
-	return facts.es_route == !!df_pref && facts.df_pref == df_pref &&
-	       facts.next_hop == next_hop;
+	return facts.es_route == es_route && facts.next_hop == next_hop;
 }
 
 int main(void)
@@ -220,40 +214,40 @@ int main(void)
 	bool ok;
 
 	says(1, BOTH);
-	check("both facts", is(100, true) && zevpn_es_vtep_there(&facts));
+	check("both facts", is(true, true) && zevpn_es_vtep_there(&facts));
 	says(1, ROUTE);
-	check("the session takes the next hop back", is(100, false));
+	check("the session takes the next hop back", is(true, false));
 	says(1, BOTH);
-	says(2, OTHER_ROUTE);
-	check("a later session has the ES route alone, the next hop stays", is(200, true));
+	says(2, ROUTE);
+	check("a later session has the ES route alone, the next hop stays", is(true, true));
 	says(2, NONE);
-	check("it takes its ES route back, the next hop stays", is(0, true));
+	check("it takes its ES route back, the next hop stays", is(false, true));
 	says(2, ROUTE);
 	ok = zevpn_es_vtep_sweep(&facts, 1);
-	check("the end of its restart takes the next hop", ok && is(100, false));
+	check("the end of its restart takes the next hop", ok && is(true, false));
 	ok = zevpn_es_vtep_sweep(&facts, 1);
-	check("once", !ok && is(100, false));
+	check("once", !ok && is(true, false));
 	says(3, HOP);
-	check("a later session has the next hop alone, the ES route stays", is(100, true));
+	check("a later session has the next hop alone, the ES route stays", is(true, true));
 	says(3, BOTH);
-	says(2, OTHER_ROUTE);
+	says(2, ROUTE);
 	says(2, NONE);
-	check("a late word of the session before changes nothing", is(100, true));
+	check("a late word of the session before changes nothing", is(true, true));
 	says(3, BOTH_SINGLE);
 	says(4, ROUTE);
 	check("the segment is single-active as long as the next hop of the session that said so stays",
-	      is(100, true) && facts.single_active);
+	      is(true, true) && facts.single_active);
 	says(4, BOTH);
 	check("the next session has the next hop too and says all-active",
-	      is(100, true) && !facts.single_active);
+	      is(true, true) && !facts.single_active);
 	says(5, ROUTE_SINGLE);
 	check("a later session has no next hop yet, it is all-active until then",
-	      is(100, true) && !facts.single_active);
+	      is(true, true) && !facts.single_active);
 	zevpn_es_vtep_sweep(&facts, 4);
 	check("the next hop ends with the restart, what the session said holds",
-	      is(100, false) && facts.single_active);
+	      is(true, false) && facts.single_active);
 	says(5, NONE);
-	check("the last fact", is(0, false) && !zevpn_es_vtep_there(&facts));
+	check("the last fact", is(false, false) && !zevpn_es_vtep_there(&facts));
 
 	check("every order of five events", every_order());
 	check_fault("fault: a word of a later session takes what it does not have",

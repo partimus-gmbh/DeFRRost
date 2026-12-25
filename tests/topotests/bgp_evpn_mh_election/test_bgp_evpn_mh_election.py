@@ -199,10 +199,8 @@ def test_no_preference_of_a_segment_that_left(tgen):
         return None if "remote" in flags and "local" not in flags else flags
 
     topotest.expect_within(remote, None, 20, "the segment is a remote one")
-    shown = lab.zebra_segment(leaf).get("dfPreference")
-    assert shown != lab.PREFERENCE[ONE]["leaf1"], (
-        "zebra shows the preference %s" % shown
-    )
+    assert "election" not in lab.bgp_segment(leaf), "bgpd shows the old one"
+    assert "dfPreference" not in lab.zebra_segment(leaf), "zebra shows one"
 
 
 def test_a_mismatch_is_told(tgen):

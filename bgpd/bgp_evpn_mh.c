@@ -114,8 +114,7 @@ void bgp_evpn_vtep_ip_to_attr_nh(const struct ipaddr *vtep_ip, struct attr *attr
 
 static void bgp_evpn_local_es_end(struct bgp_evpn_es *es);
 static struct bgp_evpn_es_vtep *bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp_evpn_es *es,
-						     struct ipaddr vtep_ip, bool esr,
-						     uint8_t df_alg, uint16_t df_pref, int *zret);
+						     struct ipaddr vtep_ip, bool esr, int *zret);
 static void bgp_evpn_es_cons_checks_pend_add(struct bgp_evpn_es *es);
 static void bgp_evpn_es_cons_checks_pend_del(struct bgp_evpn_es *es);
 static struct bgp_evpn_es_evi *bgp_evpn_local_es_evi_do_del(struct bgp_evpn_es_evi *es_evi);
@@ -1400,8 +1399,6 @@ static struct evpn_es_vtep_told es_vtep_to_tell_as(const struct bgp_evpn_es_vtep
 {
 	const struct evpn_es_vtep_known known = {
 		.es_route = CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR),
-		.df_alg = es_vtep->df_alg,
-		.df_pref = es_vtep->df_pref,
 		.active = active,
 		.single_active = bgp_evpn_es_is_single_active(es_vtep->es),
 	};
@@ -1465,11 +1462,8 @@ static enum zclient_send_status bgp_zebra_send_remote_es_vtep(struct bgp *bgp,
 		bgp->vrf_id);
 	stream_put(s, &es->esi, sizeof(esi_t));
 	stream_put_ipaddr(s, &es_vtep->vtep_ip);
-	if (add) {
+	if (add)
 		stream_putl(s, told->flags);
-		stream_putc(s, told->df_alg);
-		stream_putw(s, told->df_pref);
-	}
 
 	stream_putw_at(s, 0, stream_get_endp(s));
 
@@ -1514,9 +1508,8 @@ static enum zclient_send_status bgp_evpn_es_vtep_re_eval_active(struct bgp *bgp,
 	 */
 	if (evpn_es_vtep_news(&es_vtep->told, &now) != EVPN_ES_VTEP_NO_NEWS) {
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-			zlog_debug("es %s vtep %pIA %s flags 0x%x df %u/%u", es_vtep->es->esi_str,
-				   &es_vtep->vtep_ip, active ? "active" : "inactive", now.flags,
-				   now.df_alg, now.df_pref);
+			zlog_debug("es %s vtep %pIA %s flags 0x%x", es_vtep->es->esi_str,
+				   &es_vtep->vtep_ip, active ? "active" : "inactive", now.flags);
 
 		es_vtep->told = now;
 		ret = bgp_zebra_send_remote_es_vtep(bgp, es_vtep);
@@ -1552,10 +1545,8 @@ static enum zclient_send_status bgp_evpn_es_mode_tell(struct bgp *bgp, struct bg
 	return ret;
 }
 
-static struct bgp_evpn_es_vtep *
-bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp_evpn_es *es,
-		     struct ipaddr vtep_ip, bool esr, uint8_t df_alg,
-		     uint16_t df_pref, int *zret)
+static struct bgp_evpn_es_vtep *bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp_evpn_es *es,
+						     struct ipaddr vtep_ip, bool esr, int *zret)
 {
 	struct bgp_evpn_es_vtep *es_vtep;
 
@@ -1565,16 +1556,13 @@ bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp_evpn_es *es,
 		es_vtep = bgp_evpn_es_vtep_new(es, vtep_ip);
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
-		zlog_debug("es %s vtep %pIA add %s df %u/%u", es_vtep->es->esi_str,
-			   &es_vtep->vtep_ip, esr ? "esr" : "ead", df_alg, df_pref);
+		zlog_debug("es %s vtep %pIA add %s", es_vtep->es->esi_str, &es_vtep->vtep_ip,
+			   esr ? "esr" : "ead");
 
-	if (esr) {
+	if (esr)
 		SET_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR);
-		es_vtep->df_pref = df_pref;
-		es_vtep->df_alg = df_alg;
-	} else {
+	else
 		++es_vtep->evi_cnt;
-	}
 
 	*zret = bgp_evpn_es_vtep_re_eval_active(bgp, es_vtep);
 
@@ -1592,8 +1580,6 @@ bgp_evpn_es_vtep_do_del(struct bgp *bgp, struct bgp_evpn_es_vtep *es_vtep,
 			   esr ? "esr" : "ead");
 	if (esr) {
 		UNSET_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR);
-		es_vtep->df_pref = 0;
-		es_vtep->df_alg = 0;
 	} else {
 		if (es_vtep->evi_cnt)
 			--es_vtep->evi_cnt;
@@ -1654,7 +1640,6 @@ static void bgp_evpn_es_peer_settle(struct bgp *bgp, struct bgp_evpn_es *es,
 {
 	const struct bgp_path_info *pi;
 	struct bgp_evpn_es_vtep *es_vtep;
-	struct evpn_df_say say;
 	bool peer;
 	int zret = 0;
 
@@ -1669,9 +1654,8 @@ static void bgp_evpn_es_peer_settle(struct bgp *bgp, struct bgp_evpn_es *es,
 			bgp_evpn_es_vtep_do_del(bgp, es_vtep, true);
 		return;
 	}
-	say = bgp_evpn_df_attr_say(pi->attr);
-	if (!peer || es_vtep->df_alg != say.alg || es_vtep->df_pref != say.pref)
-		bgp_evpn_es_vtep_add(bgp, es, *vtep_ip, true /*esr*/, say.alg, say.pref, &zret);
+	if (!peer)
+		bgp_evpn_es_vtep_add(bgp, es, *vtep_ip, true /*esr*/, &zret);
 }
 
 /* The ES table was emptied without a selection: its peers go. */
@@ -2758,12 +2742,25 @@ static bool bgp_evpn_es_vtep_says_single_active(const struct bgp_evpn_es_vtep *e
 	return false;
 }
 
+/* What the ES route that makes es_vtep a peer says for the election. False: none does. */
+static bool bgp_evpn_es_vtep_say(const struct bgp_evpn_es_vtep *es_vtep, struct evpn_df_say *say)
+{
+	const struct bgp_path_info *pi = NULL;
+
+	if (CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR))
+		pi = bgp_evpn_es_peer_route_of(es_vtep->es, &es_vtep->vtep_ip);
+	if (pi)
+		*say = bgp_evpn_df_attr_say(pi->attr);
+	return !!pi;
+}
+
 static void bgp_evpn_es_json_vtep_fill(json_object *json_vteps,
 		struct bgp_evpn_es_vtep *es_vtep)
 {
 	json_object *json_vtep_entry;
 	json_object *json_flags;
-	char alg_buf[EVPN_DF_ALG_STR_LEN];
+	char alg[BGP_EVPN_DF_NAME_LEN];
+	struct evpn_df_say say;
 
 	json_vtep_entry = json_object_new_object();
 
@@ -2775,13 +2772,10 @@ static void bgp_evpn_es_json_vtep_fill(json_object *json_vteps,
 		if (es_vtep->active)
 			json_array_string_add(json_flags, "active");
 		json_object_object_add(json_vtep_entry, "flags", json_flags);
-		if (CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR)) {
-			json_object_int_add(json_vtep_entry, "dfPreference",
-					    es_vtep->df_pref);
-			json_object_string_add(
-				json_vtep_entry, "dfAlgorithm",
-				evpn_es_df_alg2str(es_vtep->df_alg, alg_buf,
-						   sizeof(alg_buf)));
+		if (bgp_evpn_es_vtep_say(es_vtep, &say)) {
+			json_object_int_add(json_vtep_entry, "dfPreference", say.pref);
+			json_object_string_add(json_vtep_entry, "dfAlgorithm",
+					       bgp_evpn_df_alg_name(say.alg, alg));
 		}
 	}
 	json_object_boolean_add(json_vtep_entry, "singleActive",
@@ -2797,7 +2791,8 @@ static void bgp_evpn_es_vteps_show_detail(struct vty *vty,
 	char vtep_flag_str[BGP_EVPN_FLAG_STR_SZ];
 	struct listnode *node;
 	struct bgp_evpn_es_vtep *es_vtep;
-	char alg_buf[EVPN_DF_ALG_STR_LEN];
+	char alg[BGP_EVPN_DF_NAME_LEN];
+	struct evpn_df_say say;
 
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
 		vtep_flag_str[0] = '\0';
@@ -2813,11 +2808,9 @@ static void bgp_evpn_es_vteps_show_detail(struct vty *vty,
 		if (bgp_evpn_es_vtep_says_single_active(es_vtep))
 			vty_out(vty, " single-active");
 
-		if (CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR))
+		if (bgp_evpn_es_vtep_say(es_vtep, &say))
 			vty_out(vty, " df_alg: %s df_pref: %u\n",
-				evpn_es_df_alg2str(es_vtep->df_alg, alg_buf,
-						   sizeof(alg_buf)),
-				es_vtep->df_pref);
+				bgp_evpn_df_alg_name(say.alg, alg), say.pref);
 		else
 			vty_out(vty, "\n");
 	}
@@ -4399,10 +4392,8 @@ bgp_evpn_es_evi_vtep_re_eval_active(struct bgp *bgp,
 
 	/* add VTEP to parent es */
 	if (new_active) {
-		evi_vtep->es_vtep =
-			bgp_evpn_es_vtep_add(bgp, evi_vtep->es_evi->es,
-					     evi_vtep->vtep_ip, false /*esr*/,
-					     0, 0, &ret);
+		evi_vtep->es_vtep = bgp_evpn_es_vtep_add(bgp, evi_vtep->es_evi->es,
+							 evi_vtep->vtep_ip, false /*esr*/, &ret);
 	} else {
 		if (evi_vtep->es_vtep) {
 			ret = bgp_evpn_es_vtep_do_del(bgp, evi_vtep->es_vtep,

@@ -226,10 +226,6 @@ struct bgp_evpn_es_vtep {
 
 	uint32_t evi_cnt; /* es_evis referencing this vtep as an active path */
 
-	/* Algorithm and preference for DF election. Rxed via the ESR */
-	uint8_t df_alg;
-	uint16_t df_pref;
-
 	/* the last word to zebra, or what the replay to a new zebra brings */
 	struct evpn_es_vtep_told told;
 

@@ -197,8 +197,6 @@ struct wq_evpn_wrapper {
 	enum wq_evpn_type type;
 	bool add_p;
 	vrf_id_t vrf_id;
-	uint8_t df_alg;
-	uint16_t df_pref;
 	uint32_t flags; /* of a remote MAC/IP route or a VTEP of a segment */
 	uint8_t arp_nd; /* ZEBRA_MACIP_ARP_ND_* of a remote MAC/IP route */
 	uint32_t seq;
@@ -2833,8 +2831,7 @@ static void process_subq_evpn(struct listnode *lnode)
 			zebra_vxlan_evpn_l3vni_nh_del(w->vni, w->tenancy, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_ES) {
 		if (w->add_p)
-			zebra_evpn_remote_es_add(&w->esi, &w->ip, w->flags, w->df_alg, w->df_pref,
-						 w->session);
+			zebra_evpn_remote_es_add(&w->esi, &w->ip, w->flags, w->session);
 		else
 			zebra_evpn_remote_es_del(&w->esi, &w->ip, w->session);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_MACIP) {
@@ -4256,7 +4253,7 @@ void rib_evpn_next_hops_moved(const struct route_node *rn, const struct route_en
 
 /* Enqueue EVPN remote ES for processing */
 int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_ip, uint32_t flags,
-				    uint8_t df_alg, uint16_t df_pref, const struct zserv *client)
+				    const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 	char buf[ESI_STR_LEN];
@@ -4268,13 +4265,11 @@ int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_
 	w->esi = *esi;
 	w->ip = *vtep_ip;
 	w->flags = flags;
-	w->df_alg = df_alg;
-	w->df_pref = df_pref;
 	w->session = zserv_client_number(client);
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-		zlog_debug("%s: vtep %pIA, esi %s df_alg %u df_pref %u enqueued", __func__, vtep_ip,
-			   esi_to_str(esi, buf, sizeof(buf)), df_alg, df_pref);
+		zlog_debug("%s: vtep %pIA, esi %s enqueued", __func__, vtep_ip,
+			   esi_to_str(esi, buf, sizeof(buf)));
 
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }

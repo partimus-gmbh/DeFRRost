@@ -648,7 +648,7 @@ static bool entries_of_several(void)
 static bool say_after_a_policy(void)
 {
 	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 100 }, 1, true);
-	return SHOWN("vteps", "\"dfPreference\":0", "\"dfAlgorithm\":\"service-carving\"");
+	return SHOWN("vteps", "\"dfPreference\":0", "\"dfAlgorithm\":\"modulo\"");
 }
 
 static bool say_of_two(void)
@@ -656,7 +656,7 @@ static bool say_of_two(void)
 	static const struct says two[] = { { .alg = 2, .pref = 100 }, { .alg = 2, .pref = 100 } };
 
 	node_says(ABOVE, two, 2, false);
-	return SHOWN("vteps", "\"dfPreference\":0", "\"dfAlgorithm\":\"service-carving\"") &&
+	return SHOWN("vteps", "\"dfPreference\":0", "\"dfAlgorithm\":\"modulo\"") &&
 	       SHOWN("mismatch", ABOVE, "modulo");
 }
 
@@ -1034,7 +1034,12 @@ static bool said_behind_the_wait(void)
 	if (!zebra_heard("peer | 100 not 6, 200 not 7"))
 		return false;
 	node_goes(ABOVE);
-	return zebra_heard("100 forwarder 6, 200 forwarder 7") && !waits();
+	if (!zebra_heard("100 forwarder 6, 200 forwarder 7") || waits())
+		return false;
+	/* a segment that goes and comes waits anew, also if another node has it meanwhile */
+	node_says(ABOVE, &below_us, 1, false);
+	segment_comes(false);
+	return waits() && zebra_heard("peer");
 }
 
 static bool said_not_at_once(void)
@@ -1120,6 +1125,11 @@ static bool said_until_the_connection_breaks(void)
 	segment_comes(false);
 	messages_left = 1;
 	right = wait_ends() && zebra_heard("100 forwarder 6");
+	/* what did not go out is not said */
+	messages_left = -1;
+	bgp_evpn_df_mark_all();
+	settled();
+	right = right && zebra_heard("200 forwarder 7");
 	zebra_restarts();
 	/* it has not named the segment, and then one EVI of it */
 	right = right && zebra_heard("");

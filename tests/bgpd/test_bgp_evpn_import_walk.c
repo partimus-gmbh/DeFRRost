@@ -268,8 +268,6 @@ struct told_member {
 	esi_t esi;
 	struct ipaddr vtep;
 	uint32_t flags;
-	uint8_t df_alg;
-	uint16_t df_pref;
 };
 
 /* A host of this node as the neighbor hears of it: its extended communities. */
@@ -469,8 +467,6 @@ static void member_told(struct stream *s, bool add)
 	m->esi = esi;
 	m->vtep = vtep;
 	m->flags = stream_getl(s);
-	m->df_alg = stream_getc(s);
-	m->df_pref = stream_getw(s);
 }
 
 enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)

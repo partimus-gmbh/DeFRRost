@@ -1960,7 +1960,7 @@ static void order_segment_rows(void)
 	zebra_vxlan_if_add(vx);
 	set_up(bond, true);
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(zif, &esi);
 	declare(BD("bd1", "101"));
 	kernel_reads_end();
 	check_base("segments: the base", "101 192.0.2.1");
@@ -2069,12 +2069,11 @@ static void base_address_rows(void)
 		vxlan_from("vx101", 101, 11, NULL);
 	zif->zif_type = ZEBRA_IF_BOND;
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(zif, &esi);
 	zebra_evpn_vl_mbr_ref(12, zif);
 	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
 	zebra_evpn_remote_es_add(&esi, &peer,
-				 ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP,
-				 EVPN_MH_DF_ALG_PREF, 65535, 1);
+				 ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP, 1);
 
 	first = sent_count();
 	declare(both);
@@ -3265,7 +3264,7 @@ static void segment_off(const char *when)
 
 	snprintfrr(name, sizeof(name), "off, %s: a segment made", when);
 	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "detects");
-	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(zif, &esi);
 	snprintfrr(name, sizeof(name), "off, %s: with it nothing detects duplicates", when);
 	check(name, zebra_evpn_mh_do_dup_addr_detect() ? "detects" : "does not", "does not");
 	zebra_evpn_es_detach(zif->es_info.es);
@@ -3282,7 +3281,7 @@ static void segments_end(void)
 
 	set_up(port, true);
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(zif, &esi);
 	zebra_vxlan_cleanup_tables(zebra_vrf_lookup_by_id(U_ID));
 	check("off: a segment stays over the end of another VRF",
 	      zebra_evpn_es_find(&esi) ? "there" : "gone", "there");
@@ -4329,13 +4328,12 @@ static void ep_segment(void)
 	zif->zif_type = ZEBRA_IF_BOND;
 	set_up(bond, true);
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(zif, &esi);
 	ep_es = zif->es_info.es;
 	zebra_evpn_vl_mbr_ref(11, zif);
 	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
 	zebra_evpn_remote_es_add(&esi, &peer,
-				 ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP,
-				 EVPN_MH_DF_ALG_PREF, 65535, 1);
+				 ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP, 1);
 }
 
 static const char *ep_df(void)
@@ -4785,11 +4783,8 @@ static void segment_peer_told(vrf_id_t vrf_id, bool add)
 	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
 	stream_put(s, &ep_es->esi, sizeof(ep_es->esi));
 	stream_put_ipaddr(s, &peer);
-	if (add) {
+	if (add)
 		stream_putl(s, ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP);
-		stream_putc(s, EVPN_MH_DF_ALG_PREF);
-		stream_putw(s, 65535);
-	}
 	hdr.length = stream_get_endp(s);
 	zebra_evpn_proc_remote_es(client, &hdr, s, zebra_vrf_lookup_by_id(vrf_id));
 	stream_free(s);
@@ -4903,23 +4898,18 @@ static const char *segment_at(void)
 	return at;
 }
 
-/* Whose the segment is, and the preference it has of an entry */
+/* Whose the segment is */
 static const char *segment_own(const esi_t *esi)
 {
 	const struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
-	static char own[40];
-	const char *whose;
 
 	if (!es)
 		return "none";
 	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL))
-		whose = "local";
-	else if ((es->flags & ~ZEBRA_EVPNES_NHG_ACTIVE) == ZEBRA_EVPNES_REMOTE)
-		whose = "remote alone";
-	else
-		whose = "with a flag of a local one";
-	snprintfrr(own, sizeof(own), "%s, %u", whose, es->df_pref);
-	return own;
+		return "local";
+	if ((es->flags & ~ZEBRA_EVPNES_NHG_ACTIVE) == ZEBRA_EVPNES_REMOTE)
+		return "remote alone";
+	return "with a flag of a local one";
 }
 
 /* What waits for the end of the first configuration finds the segments of it */
@@ -4949,13 +4939,13 @@ static void segment_commit_rows(void)
 
 	str_to_esi(SHOWN_ESI, &esi);
 	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
-	zebra_evpn_remote_es_add(&esi, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 0, 0, 1);
-	check("segment's commit: what a peer's segment has", segment_own(&esi), "remote alone, 0");
+	zebra_evpn_remote_es_add(&esi, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 1);
+	check("segment's commit: what a peer's segment has", segment_own(&esi), "remote alone");
 	segments_commit("{\"name\":\"s1\",\"esi\":\"" SHOWN_ESI
 			"\",\"interface\":\"bond-a\",\"df-election\":{\"preference\":700}}");
-	check("segment's commit: attached beside a peer", segment_own(&esi), "local, 700");
+	check("segment's commit: attached beside a peer", segment_own(&esi), "local");
 	segments_commit("");
-	check("segment's commit: a peer's segment again", segment_own(&esi), "remote alone, 0");
+	check("segment's commit: a peer's segment again", segment_own(&esi), "remote alone");
 }
 
 /* What a show of the segments says, with one space for several and one line for all */
@@ -5015,7 +5005,7 @@ static void segment_shown_rows(void)
 	      "\"attachmentState\":\"no-attachment\" } ");
 	check("segment shown: its row", segment_row(), "- - no-attachment s1 ");
 
-	zebra_evpn_remote_es_add(&esi, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 0, 0, 1);
+	zebra_evpn_remote_es_add(&esi, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 1);
 	check("segment shown: its row, a peer has the segment", segment_row(),
 	      "R - no-attachment s1 192.0.2.99 ");
 	segments_commit("{\"name\":\"s1\",\"esi\":\"" SHOWN_ESI "\",\"interface\":\"bond-none\"}");

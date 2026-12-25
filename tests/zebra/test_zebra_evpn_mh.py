@@ -103,7 +103,6 @@ for case in [
     "another device of the same name: a peer said again tells its port",
     "another device of the same name: once",
     "configured first: the bond comes and is in bypass",
-    "configured first: it has the preference",
     "configured first: a member is in bypass too",
     "configured first: the member is not any more, it stays configured",
     "bypass is configured no more",

@@ -161,7 +161,7 @@ static void peer_said(uint8_t last, uint32_t flags)
 
 	ip.ipaddr_v4.s_addr = htonl(0xc0000200 | last);
 	if (flags)
-		zebra_evpn_remote_es_add(&esi, &ip, flags, EVPN_MH_DF_ALG_PREF, 0, session);
+		zebra_evpn_remote_es_add(&esi, &ip, flags, session);
 	else
 		zebra_evpn_remote_es_del(&esi, &ip, session);
 }
@@ -209,7 +209,7 @@ static void segment_new(void)
 {
 	esi_t mine = esi;
 
-	zebra_evpn_es_attach(port, &mine, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(port, &mine);
 	assert(port->es_info.es);
 }
 
@@ -561,7 +561,6 @@ static void member_bypass(bool on)
 /* A segment whose configuration is there before its bond has all of it */
 static void configured_first_rows(void)
 {
-	struct zebra_evpn_es *es = port->es_info.es;
 	struct interface *bridge = port->brslave_info.br_if, *bond;
 	esi_t mine = esi;
 
@@ -574,14 +573,11 @@ static void configured_first_rows(void)
 	dev_new("bond2", ZEBRA_IF_BOND);
 	zebra_evpn_if_init(port);
 	port_vlans();
-	zebra_evpn_es_attach(port, &mine, 101);
-	es = port->es_info.es;
-	assert(es);
+	zebra_evpn_es_attach(port, &mine);
+	assert(port->es_info.es);
 	told[0] = '\0';
 	bridge_set(bridge);
 	check("configured first: the bond comes and is in bypass", "open, 0 peers, group");
-	snprintfrr(told, sizeof(told), "%u", es->df_pref);
-	check("configured first: it has the preference", "101");
 
 	member_bypass(true);
 	check("configured first: a member is in bypass too", "");

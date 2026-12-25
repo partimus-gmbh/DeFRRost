@@ -42,7 +42,6 @@ struct zebra_es_plan_entry {
 	/* without one the segment has no port */
 	bool names_interface;
 	struct zebra_es_plan_port port;
-	uint16_t df_pref;
 };
 
 /* One segment that is attached */
@@ -50,7 +49,6 @@ struct zebra_es_plan_attached {
 	esi_t esi;
 	/* the index the segment was attached with */
 	ifindex_t ifindex;
-	uint16_t df_pref;
 };
 
 enum zebra_es_plan_op {
@@ -58,13 +56,11 @@ enum zebra_es_plan_op {
 	ZEBRA_ES_PLAN_DETACH = 1,
 	/* it comes to the device of its entry */
 	ZEBRA_ES_PLAN_ATTACH,
-	/* it stays where it is and has another preference */
-	ZEBRA_ES_PLAN_PREFERENCE,
 };
 
 struct zebra_es_plan_step {
 	enum zebra_es_plan_op op;
-	/* detach: of the attached segments. attach, preference: of the entries */
+	/* detach: of the attached segments. attach: of the entries */
 	size_t at;
 };
 

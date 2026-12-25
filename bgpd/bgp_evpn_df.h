@@ -48,6 +48,10 @@ extern void bgp_evpn_df_confs_set(struct bgp_evpn_df_conf *confs);
 /* NULL: the segment has no entry, so it is not announced */
 extern const struct bgp_evpn_df_conf *bgp_evpn_df_conf_find(const esi_t *esi);
 
+/* The name of an algorithm as the model has it, or its number, for which buf is. */
+#define BGP_EVPN_DF_NAME_LEN 16
+extern const char *bgp_evpn_df_alg_name(uint8_t alg, char buf[BGP_EVPN_DF_NAME_LEN]);
+
 /* What this node's ES route says under conf. */
 extern struct evpn_df_say bgp_evpn_df_conf_say(const struct bgp_evpn_df_conf *conf);
 /* What an ES route with attr says. One without the community, or with several, says nothing. */

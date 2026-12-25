@@ -85,9 +85,6 @@ struct zebra_evpn_es {
 	/* the zebra_evpn_es_fwd of a single-active ES */
 	struct list *fwd_list;
 
-	/* Preference config for BUM-DF election */
-	uint16_t df_pref;
-
 	/*
 	 * [EVPNES_LOCAL] The number of the segment for bgpd's words
 	 * (evpn_df_life()): another one when it is attached and when its port
@@ -443,7 +440,7 @@ extern void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS);
  * flags: ZAPI_ES_VTEP_FLAG_*.
  */
 int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t flags,
-			     uint8_t df_alg, uint16_t df_pref, uint32_t session);
+			     uint32_t session);
 int zebra_evpn_remote_es_del(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t session);
 extern void zebra_evpn_es_evi_show(struct vty *vty, bool uj, int detail);
 extern void zebra_evpn_es_evi_show_vni(struct vty *vty, bool uj,
@@ -500,9 +497,8 @@ extern struct zebra_evpn_es_evi *zebra_evpn_es_evi_find(struct zebra_evpn_es *es
 							struct zebra_evpn *zevpn);
 
 /* The steps of zebra_evpn_es_plan.h, taken by zebra_evpn_es_conf.c */
-void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi, uint16_t df_pref);
+void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi);
 void zebra_evpn_es_detach(struct zebra_evpn_es *es);
-void zebra_evpn_es_df_pref_update(struct zebra_evpn_es *es, uint16_t df_pref);
 void zebra_evpn_es_bypass_cfg_update(struct zebra_if *zif, bool bypass);
 void zebra_evpn_mh_uplink_cfg_update(struct zebra_if *zif, bool set);
 

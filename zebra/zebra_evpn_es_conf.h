@@ -33,7 +33,6 @@ struct zebra_es_conf {
 	esi_t esi;
 	/* empty: the segment has no port */
 	char ifname[IFNAMSIZ];
-	uint16_t df_pref;
 };
 
 /*

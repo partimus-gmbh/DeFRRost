@@ -581,7 +581,7 @@ static void segment_vtep(const esi_t *esi, uint8_t last, bool there)
 	struct ipaddr ip = vtep(last);
 
 	if (there)
-		zebra_evpn_remote_es_add(esi, &ip, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 0, 0, 1);
+		zebra_evpn_remote_es_add(esi, &ip, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 1);
 	else
 		zebra_evpn_remote_es_del(esi, &ip, 1);
 }
@@ -645,7 +645,7 @@ static void own_segment(void)
 	esi_t mine = own;
 
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_attach(zif, &mine, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(zif, &mine);
 	segment_vtep(&own, 7, true);
 	route(7, 0, zero_esi);
 	check("a MAC of a VTEP", "dev .7, br net", ".7", "settled");
@@ -764,7 +764,7 @@ static void static_by_a_peer(void)
 	/* the port is in no bridge: nobody flushes the MAC */
 	zebra_evpn_es_detach(zif->es_info.es);
 	check("the segment has no port any more", "dev group, br net", "group", "settled");
-	zebra_evpn_es_attach(zif, &mine, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(zif, &mine);
 	check("the segment has a port that is up", "dev group, br net", "group", "settled");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check("the segment is empty", "br none, dev none", "none", "none");
@@ -1667,7 +1667,7 @@ static void br_segment(void)
 	bond2 = dev_new("bond2", ZEBRA_IF_BOND);
 	port_in(bond2);
 	zebra_evpn_if_init(bond2->info);
-	zebra_evpn_es_attach(bond2->info, &second, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(bond2->info, &second);
 	zebra_evpn_vl_mbr_ref(10, bond2->info);
 	row_told(bond, "learned");
 	peer_has_mac(0);
@@ -2062,7 +2062,7 @@ static void member(const esi_t *esi, uint8_t last, bool single)
 
 	if (single)
 		SET_FLAG(flags, ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE);
-	zebra_evpn_remote_es_add(esi, &ip, flags, 0, 0, 1);
+	zebra_evpn_remote_es_add(esi, &ip, flags, 1);
 }
 
 /* Where the device's row sends the host's frames */
@@ -2202,8 +2202,7 @@ static void own_segment_all_active(void)
 	segment_vtep(&own, 7, false);
 	settle();
 	ops[0] = '\0';
-	zebra_evpn_remote_es_add(&own, &peer, ZAPI_ES_VTEP_FLAG_ESR_RXED, EVPN_MH_DF_ALG_PREF, 100,
-				 1);
+	zebra_evpn_remote_es_add(&own, &peer, ZAPI_ES_VTEP_FLAG_ESR_RXED, 1);
 	peer_has_mac(0);
 	zebra_evpn_es_if_oper_state_change(bond->info, false);
 	check_goes("a host of the own segment, its port is down and no peer is a next hop",
@@ -3310,7 +3309,7 @@ static void route_shown(void)
 	port = dev_new("bond4", ZEBRA_IF_BOND);
 	port_in(port);
 	zebra_evpn_if_init(port->info);
-	zebra_evpn_es_attach(port->info, &third, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(port->info, &third);
 	zebra_evpn_vl_mbr_ref(10, port->info);
 	SET_FLAG(zebra_evpn_es_find(&third)->flags, ZEBRA_EVPNES_READY_FOR_BGP);
 	row_told(bond, "learned");
