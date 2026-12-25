@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# 7.1 kernel: Debian trixie-backports 7.1.13-1~bpo13+1, the last 7.1
+# upload to Debian, from snapshot.debian.org (first seen
+# 20260927T203404Z, the signed linux-binary 20260928T143321Z), sha256
+# from the trixie-backports Packages index of 20260928T143321Z. Debian's
+# 7.x packages split a kernel: linux-binary holds boot/vmlinuz (signed),
+# linux-base boot/config, linux-modules the modules.
+# Format: <file> <sha256> <url>
+linux-binary-7.1.13+deb13-amd64_7.1.13-1~bpo13+1_amd64.deb 454df41f72dbc25c02c7941055d1c8d2a0deb891b8d962241423e8ca4ab81d1e https://snapshot.debian.org/archive/debian/20260928T143321Z/pool/main/l/linux-signed-amd64/linux-binary-7.1.13%2Bdeb13-amd64_7.1.13-1~bpo13%2B1_amd64.deb
+linux-base-7.1.13+deb13-amd64_7.1.13-1~bpo13+1_amd64.deb 7676c768de8ac2e8936e402f72c577adff64080c099a5dea246112c7ae7710b2 https://snapshot.debian.org/archive/debian/20260927T203404Z/pool/main/l/linux/linux-base-7.1.13%2Bdeb13-amd64_7.1.13-1~bpo13%2B1_amd64.deb
+linux-modules-7.1.13+deb13-amd64_7.1.13-1~bpo13+1_amd64.deb 613b3e774eec036688ea3b3693d33de4ccb8d721ae10ab8697eb2854a99aadc8 https://snapshot.debian.org/archive/debian/20260927T203404Z/pool/main/l/linux/linux-modules-7.1.13%2Bdeb13-amd64_7.1.13-1~bpo13%2B1_amd64.deb

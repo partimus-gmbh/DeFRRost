@@ -83,6 +83,9 @@ after every check passed, the rootfs image together with its checksum
 in `out/manifest/rootfs.img.sha256`, and the runners read `out/` under
 a shared lock, so they never see one without the other.
 
+`TOPOTEST_VM_BUILD_CPUS=N` caps the builder container at N CPUs and
+its make jobs at N, its label `frr-topotest-vm.build=<out>` tells it
+from other containers.
 `build.sh --out DIR` builds into another directory, `--kernels "NAME..."`
 builds only some kernels, `--kernel-dir NAME=DIR` adds a kernel built
 elsewhere (see below, a NAME of `kernels/` takes the place of the
@@ -176,10 +179,13 @@ parallel job.
 
 - a name from `kernels/`:
   - `mainline`: Ubuntu mainline build of the newest mainline tag,
-  - `6.18-ubuntu`: Ubuntu mainline build of the newest 6.18 LTS
-    release,
-  - `6.18`: Debian's last 6.18 package (trixie-backports, from
-    snapshot.debian.org),
+  - `6.18-ubuntu`, `6.12-ubuntu`: Ubuntu mainline builds of the newest
+    6.18 and 6.12 LTS releases, the two newest longterm series of
+    kernel.org,
+  - `6.12`: the kernel of Debian stable (trixie, from trixie-security
+    on snapshot.debian.org),
+  - `6.18`, `7.1`: Debian's last 6.18 and 7.1 packages
+    (trixie-backports, from snapshot.debian.org),
   - `pve-7.0`, `pve-6.17`: the Proxmox VE 9 default kernel series and
     the previous one, from the PVE trixie pve-no-subscription
     repository,
@@ -198,10 +204,13 @@ checks its config like for a locked kernel.
 1. Find the packages: for Ubuntu mainline the `linux-image-unsigned`
    and `linux-modules` `.deb` of the build and their sha256 from its
    `CHECKSUMS`, for Debian the `linux-image-*-unsigned` `.deb` on
-   snapshot.debian.org, for Proxmox VE the `proxmox-kernel-<ver>-pve`
+   snapshot.debian.org (from 7.x on the three packages `linux-binary`,
+   `linux-base` and `linux-modules`, sha256 from the `Packages` index
+   of the snapshot), for Proxmox VE the `proxmox-kernel-<ver>-pve`
    `.deb` and its sha256 from the repository's `Packages` index. Any
    `.deb` set works that holds `boot/vmlinuz-<release>`,
-   `boot/config-<release>` and one `lib/modules/<release>` directory.
+   `boot/config-<release>` and one `lib/modules/<release>` (or
+   `usr/lib/modules/<release>`) directory.
 2. Write `kernels/<name>.lock` with one `<file> <sha256> <url>` line per
    package.
 3. Run `build.sh --no-rootfs --kernels <name>`. It fails when a

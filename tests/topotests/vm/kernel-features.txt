@@ -63,9 +63,24 @@ CONFIG_NET_SCH_INGRESS          tc ingress and clsact qdiscs
 CONFIG_NET_CLS_ACT              tc actions
 CONFIG_NET_CLS_FLOWER           tc flower filters
 CONFIG_NET_CLS_BASIC            tc basic filters
+CONFIG_NET_CLS_FW               tc fw filters on packet marks
+CONFIG_NET_CLS_U32              tc u32 filters
+CONFIG_NET_CLS_BPF              tc bpf filters (eBPF dataplane)
 CONFIG_NET_ACT_GACT             tc gact action
 CONFIG_NET_ACT_MIRRED           tc mirred action
+CONFIG_NET_ACT_SKBEDIT          tc skbedit action
 CONFIG_NET_SCH_NETEM            tc netem delay tests
+
+# eBPF dataplane and its tests: programs, JIT, type information for
+# CO-RE programs (bpftool, libbpf)
+CONFIG_BPF_SYSCALL              bpf(2)
+CONFIG_BPF_JIT                  JIT compiled programs
+CONFIG_BPF_JIT_DEFAULT_ON       JIT on at boot (net.core.bpf_jit_enable)
+CONFIG_DEBUG_INFO_BTF           /sys/kernel/btf/vmlinux
+CONFIG_DEBUG_INFO_BTF_MODULES   BTF of programs attached to module code
+
+# Traffic generation
+CONFIG_NET_PKTGEN               pktgen (module)
 
 # Netfilter used by a few suites
 CONFIG_NETFILTER                iptables
