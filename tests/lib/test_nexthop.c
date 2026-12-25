@@ -371,6 +371,21 @@ static void test_named_vrf(void)
 	assert(copy->named_vrf_id == 6);
 	nexthop_free(copy);
 
+	/* and with the L3 instance that it names in that VRF */
+	nh2->named_vrf_id = 5;
+	SET_FLAG(nh1->flags, NEXTHOP_FLAG_EVPN_NAMED);
+	assert_distinct(nh1, nh2, true);
+	SET_FLAG(nh2->flags, NEXTHOP_FLAG_EVPN_NAMED);
+	assert_distinct(nh1, nh2, false);
+	nh1->named_own = evpn_wire_id_vni(5000);
+	assert_distinct(nh1, nh2, true);
+	nh2->named_own = evpn_wire_id_vni(6000);
+	assert_distinct(nh1, nh2, true);
+	copy = nexthop_dup(nh1, NULL);
+	assert_distinct(nh1, copy, false);
+	assert(copy->named_own.vni == 5000);
+	nexthop_free(copy);
+
 	/* a lookup by the forwarding fields alone matches whatever was named */
 	assert(nexthop_same_no_labels(nh1, nh2));
 

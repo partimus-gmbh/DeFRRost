@@ -188,6 +188,9 @@ struct zserv {
 	/* it asked for the multicast groups of the VXLAN devices: told every change */
 	bool vxlan_sg_asked;
 
+	/* the log has why its EVPN next hops are refused (zapi_evpn_hops_named()) */
+	bool evpn_unnamed_told;
+
 	/* Indicates if client is synchronous. */
 	bool synchronous;
 

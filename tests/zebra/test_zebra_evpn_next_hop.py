@@ -282,6 +282,55 @@ for device in ["own device", "svd"]:
     ]:
         TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
 
+for case in [
+    "a leaked route, each tenant has a device",
+    "a leaked route, the tenant it names is down",
+    "a leaked route, the tenant it names is up again",
+    "the tenant's own route",
+    "the VXLAN device changed its own VRF",
+    "the cases of a leaked route ran to their end",
+    "a tenant without an L3VNI",
+    "the VRF of a tenant without an L3VNI goes",
+    "the VRF of a tenant without an L3VNI is back",
+    "the cases of a VRF that goes ran to their end",
+    "a table of BLUE's",
+    "a VRF without an L3VNI takes the table",
+    "a route that comes behind it",
+    "the table of BLUE",
+    "the VRF of the table goes, nothing is written in front of the decision",
+    "the VRF of the table goes, the default one has it",
+    "the cases of a table that moves ran to their end",
+    "the VRF of the table has no device",
+    "the default VRF has the table and lends its device",
+    "the cases of a table that is given back ran to their end",
+    "the tenant's SVI",
+    "the tenant's SVI is down",
+    "a device comes that the route does not wait for",
+    "and another next hop of the route waits for a device",
+    "the tenant has another SVI",
+    "the cases of an SVI that is replaced ran to their end",
+    "IPv4 next hop with a label and without a name",
+    "IPv6 next hop with a label and without a name",
+    "IPv4 next hop with a name",
+    "IPv6 next hop with a name",
+    "IPv4 next hop not of EVPN, with a VNI as its label",
+    "IPv6 next hop not of EVPN, with a VNI as its label",
+    "the reason is said once for the client",
+    "the cases of a next hop without a name ran to their end",
+]:
+    TestZebraEvpnNextHop.okfail("way out: %s" % case)
+
+for device in ["own device", "svd"]:
+    for case in [
+        "a route from before its L3VNI",
+        "it is replaced behind its L3VNI",
+        "the tenant has no L3VNI",
+        "the tenant has its L3VNI again",
+        "a route of the VNI before",
+        "the cases of a tenant that is back ran to their end",
+    ]:
+        TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
 for device in ["own device", "svd"]:
     for family in ["IPv4", "IPv6"]:
         for sayer in ["of the session", "of one that ended", "of none"]:

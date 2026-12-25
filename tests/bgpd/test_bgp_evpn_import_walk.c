@@ -340,7 +340,7 @@ static void told_hop_set(struct told_hop *hop, const struct zapi_nexthop *nh)
 		ipaddr_set_v4(&hop->gate, nh->gate.ipv4);
 	hop->rmac = nh->rmac;
 	hop->ifindex = nh->ifindex;
-	hop->label = nh->label_num ? nh->labels[0] : 0;
+	hop->label = nh->evpn.target.vni;
 }
 
 /* The groups are RED's: it alone has a bridge domain. */
