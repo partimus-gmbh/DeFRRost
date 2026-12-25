@@ -43,7 +43,7 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
 - A MAC-VLAN of the L3VNI's SVI in another VRF gives no router MAC, neither
   when it comes up nor when the one in use goes down.
 - The SVI of bd110 moves to BLUE and back with no other event: zebra's
-  L2VNI 110 and bgpd's bridge domain follow its VRF (wrong VRF in BLUE).
+  L2VNI 110 and bgpd's bridge domain follow its VRF (vrf-mismatch in BLUE).
 - The L3VNI's SVI moves RED, BLUE, GREEN, BLUE: zebra warns once for BLUE
   and once for GREEN, BLUE again without the SVI back in RED is no news.
 - On a VLAN-unaware bridge the SVI is the bridge: a VLAN child of it in
@@ -698,7 +698,7 @@ def l2vni_up_on(router, dev):
     result = access_vlan(router, dev)
     if result is not None:
         return "access VLAN: %s" % result
-    return check_bd110(router, "RED", "none", True)
+    return check_bd110(router, "RED", None)
 
 
 def l2vni_ambiguous(router):
@@ -1201,32 +1201,36 @@ def bgpd_vni(router, vni):
     return out if isinstance(out, dict) else None
 
 
-def check_bd110(router, tenant, reason, live):
-    "zebra's L2VNI 110 is in tenant, bgpd's bd110 has reason and is live or not."
+def check_bd110(router, tenant, reason):
+    """zebra's L2VNI 110 is in tenant and up, or down for reason, bgpd's bd110 is
+    live or not with it."""
     out = router.vtysh_cmd("show evpn vni 110 json", isjson=True)
-    result = topotest.json_cmp(out, {"vni": 110, "type": "L2", "tenantVrf": tenant})
+    want = {"vni": 110, "type": "L2", "tenantVrf": tenant, "state": "Up"}
+    if reason:
+        want.update({"state": "Down", "downReason": reason})
+    result = topotest.json_cmp(out, want)
     if result is not None:
         return "zebra: %s" % result
     out = bgpd_vni(router, 110)
     if out is None:
         return "bgpd gave no answer"
-    want = {"modelReason": reason, "inKernel": "True" if live else "False"}
+    want = {"modelReason": "none", "inKernel": "False" if reason else "True"}
     result = topotest.json_cmp(out, want)
     return None if result is None else "bgpd: %s" % result
 
 
 def test_l2_svi_vrf_move(tgen):
     """brv.10, the SVI of bd110, moves from RED to BLUE: zebra's L2VNI 110
-    has the tenant BLUE, bgpd's bd110 is not live (wrong VRF). Back in RED:
-    tenant RED, live."""
+    is down (vrf-mismatch), bgpd's bd110 is not live. Back in RED: tenant RED,
+    live."""
     r1 = tgen.gears["r1"]
-    expect(lambda: check_bd110(r1, "RED", "none", True), "bd110 live in RED")
+    expect(lambda: check_bd110(r1, "RED", None), "bd110 live in RED")
     try:
         r1.cmd_raises("ip link set brv.10 master BLUE")
-        expect(lambda: check_bd110(r1, "BLUE", "wrong VRF", False), "bd110 in BLUE")
+        expect(lambda: check_bd110(r1, "BLUE", "vrf-mismatch"), "bd110 in BLUE")
     finally:
         r1.cmd_raises("ip link set brv.10 master RED")
-    expect(lambda: check_bd110(r1, "RED", "none", True), "bd110 live in RED again")
+    expect(lambda: check_bd110(r1, "RED", None), "bd110 live in RED again")
 
 
 def test_vrf_mismatch_warned_once_per_vrf(tgen):

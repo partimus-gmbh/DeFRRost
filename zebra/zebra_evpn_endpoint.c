@@ -244,8 +244,7 @@ struct zevpn_ep_look zevpn_ep_effects(const struct zevpn_ep_pair *held, const st
 {
 	struct zevpn_ep_look look = { .before = *held, .now = *held };
 	bool l3 = state->kind == ZEVPN_INST_L3;
-	bool can_be_told = state->bound && state->up && state->selected;
-	bool source_differs, group_differs, withdraw;
+	bool source_differs, group_differs;
 
 	if (state->bound && !state->settled)
 		return look;
@@ -266,8 +265,8 @@ struct zevpn_ep_look zevpn_ep_effects(const struct zevpn_ep_pair *held, const st
 	if (!look.changed)
 		return look;
 
-	withdraw = state->told && (l3 ? source_differs || !state->bound : !can_be_told);
-	if (withdraw)
+	/* bgpd is told an L2 instance's new pair as it is, and its end by the look around this one */
+	if (l3 && state->told && (source_differs || !state->bound))
 		effect_add(&look, ZEVPN_EP_WITHDRAW);
 	if (!l3 && (source_differs || group_differs)) {
 		if (zevpn_ep_pim(held))
@@ -280,10 +279,6 @@ struct zevpn_ep_look zevpn_ep_effects(const struct zevpn_ep_pair *held, const st
 		effect_add(&look, ZEVPN_EP_RMACS);
 	if (!l3 && source_differs)
 		effect_add(&look, ZEVPN_EP_BASE);
-	/* an L3 instance that was withdrawn can have another SVI now, and be up on that */
-	if (state->announcer == ZEVPN_EP_BY_LOOK &&
-	    (can_be_told || (l3 && withdraw && state->bound && state->selected)))
-		effect_add(&look, ZEVPN_EP_ANNOUNCE);
 	if (l3 && source_differs && state->single)
 		effect_add(&look, ZEVPN_EP_NEXTHOPS);
 	return look;
@@ -293,7 +288,7 @@ struct zevpn_ep_look zevpn_ep_effects(const struct zevpn_ep_pair *held, const st
 
 enum zevpn_ep_base_answer zevpn_ep_base(const struct zevpn_ep_base_facts *facts)
 {
-	bool can = facts->announced && !ipaddr_is_zero(&facts->held->source);
+	bool can = facts->serves && !ipaddr_is_zero(&facts->held->source);
 
 	if (facts->is_base)
 		return can ? ZEVPN_EP_BASE_IS : ZEVPN_EP_BASE_RELEASE;

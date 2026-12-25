@@ -16,7 +16,8 @@ all is as before, and no frame was lost on the way.
 
 And what must not change: an SVI in another VRF that exists is wrong, whether
 the tenant's VRF is there or not, and so is one that stays in the default VRF
-when the tenant's VRF is back. bgpd does not publish the bridge domain then.
+when the tenant's VRF is back. The bridge domain is not published then: zebra
+ends its VNI in the first case, bgpd withholds it in the second.
 
 Topology: remote_end_common.py, at pe1 with an SVI of its own on br100. Every
 test starts from the whole state.
@@ -45,6 +46,7 @@ from remote_end_common import (
     VTEP,
     arrived,
     bd100_at_bgpd,
+    bd100_down_at_zebra,
     becomes,
     begin,
     complete,
@@ -279,8 +281,9 @@ def test_an_svi_in_another_vrf_is_wrong(tgen, tenant):
         svi_vrf("t2")
         if not tenant:
             _away()
-        expect(reason, "wrong VRF", "bd100")
-        keeps(reason, "wrong VRF", "bd100")
+        expect(bd100_down_at_zebra, "vrf-mismatch", "bd100")
+        keeps(bd100_down_at_zebra, "vrf-mismatch", "bd100")
+        expect(functools.partial(bd100_at_bgpd, "inKernel"), "False", "bd100")
         expect(
             lambda: has_routes_of(tgen.gears["pe4"], "pe1"), False, "pe1's VTEP at pe4"
         )

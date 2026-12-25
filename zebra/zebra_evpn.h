@@ -65,56 +65,15 @@ struct zebra_vtep {
 	uint32_t session;
 };
 
-/* for parsing evpn and vni contexts */
-struct zebra_from_svi_param {
-	struct interface *br_if;
-	struct interface *svi_if;
-	struct interface *ret_ifp;
-	struct zebra_if *zif;
-	struct zebra_evpn *zevpn;
-	struct zebra_l3vni *zl3vni;
-	uint8_t bridge_vlan_aware;
-	vlanid_t vid;
-};
-
 struct interface *zvni_map_to_svi(vlanid_t vid, struct interface *br_if);
 
 /*
- * This function is called whenever a remote neigh is to be installed or
- * removed.
- * At the time of remote neigh istalltion, if the ifp is oper down,
- * the remote neigh will not be installed. However, at the time of
- * remote neigh uninstall, neigh will be uninstalled even if ifp is
- * oper down. Caller must set check_oper_state = true at the time of
- * installation and `false` during removal.
+ * The SVI that the instance uses: the one it has, while that is up. NULL: none, its
+ * neighbors are nowhere and bgpd has none of it.
  */
-static inline struct interface *zevpn_map_to_svi(struct zebra_evpn *zevpn, bool check_oper_state)
+static inline struct interface *zebra_evpn_svi(const struct zebra_evpn *zevpn)
 {
-	struct interface *ifp;
-	struct zebra_if *zif = NULL;
-	struct zebra_vxlan_vni *vni;
-
-	ifp = zevpn->binding->vxlan_if;
-	if (!ifp)
-		return NULL;
-	zif = ifp->info;
-	if (!zif)
-		return NULL;
-	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
-	if (!vni)
-		return NULL;
-	/*
-	 * Caller has asked to check operation state of interface and
-	 * interface is operationally down. We're done.
-	 */
-	if (check_oper_state && !if_is_operative(ifp))
-		return NULL;
-
-	/* If not mapped to a bridge, we're done. */
-	if (!zif->brslave_info.br_if)
-		return NULL;
-
-	return zvni_map_to_svi(vni->access_vlan, zif->brslave_info.br_if);
+	return zevpn->held.svi_up ? zevpn->binding->svi_if : NULL;
 }
 
 struct l2vni_walk_ctx {
@@ -162,16 +121,14 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt);
 void zebra_evpn_print_one(struct zebra_evpn *zevpn, void *arg);
 void zebra_evpn_print_one_detail(struct zebra_evpn *zevpn, void *arg);
 /*
- * Bind an L2VNI to its SVI, NULL for none. The SVI decides the tenant VRF,
- * the L3VNI the VNI belongs to and the subnets advertise-subnet sends to
- * BGP: the old binding goes as a whole before the new one comes. True if
- * the binding changed, BGP must hear of it (zebra_evpn_send_add_to_client).
+ * The VRF of the SVI that the instance uses, as bgpd hears it, the default one
+ * without an SVI. VRF_UNKNOWN: another VRF has the number of that VRF.
  */
-bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi);
+vrf_id_t zebra_evpn_svi_vrf_id(const struct zebra_evpn *zevpn);
 /*
- * Whether zevpn is a member of the L3VNI of the VRF it is bound into: while
- * it is bound to an SVI there, and only where that VRF is its declared
- * tenant's (zebra_evpn_in_owner_vrf()). Without a tenant it is of none.
+ * Whether zevpn is a member of the L3VNI of its tenant, and has subnets there:
+ * while it serves and the SVI it uses is in the VRF that its entry declares
+ * (zebra_evpn_in_owner_vrf()).
  */
 bool zebra_evpn_l3vni_member(const struct zebra_evpn *zevpn);
 /* zevpn in the L3VNI of its VRF, or out of it, as zebra_evpn_l3vni_member() says. */
@@ -202,17 +159,10 @@ void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn);
  */
 void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn);
 struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp, struct interface *br_if);
-void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp);
 int zebra_evpn_list_cmp(void *p1, void *p2);
 struct zebra_evpn *zebra_evpn_lookup(vni_t vni);
 struct zebra_evpn *zebra_evpn_add(vni_t vni);
 int zebra_evpn_del(struct zebra_evpn *zevpn);
-/*
- * A VNI on a VLAN-aware bridge whose port lost the VNI's VLAN (its PVID)
- * maps to no VLAN: it is not announced and nothing is installed for it.
- * An FDB entry without a VLAN would apply to every VLAN left on the port.
- */
-bool zebra_evpn_vlan_unmapped(const struct zebra_evpn *zevpn);
 /*
  * The VLAN of the kernel's FDB entries of zevpn on the ports of its bridge:
  * the VNI's access VLAN on a VLAN-aware bridge, 0 on a bridge without VLAN
@@ -221,12 +171,19 @@ bool zebra_evpn_vlan_unmapped(const struct zebra_evpn *zevpn);
  */
 vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn);
 /*
- * Tell BGP the EVPN, true if the message went out. The first time, which makes
- * the EVPN announced (zebra_evpn_send_to_client_ok()), its local MACs and
- * neighbors follow: until then no host of it goes to BGP. A caller that says
- * an announced EVPN again and wants its hosts said again sends them itself.
+ * Tell BGP the EVPN, if it serves and BGP has it with another content or not at
+ * all, or has asked. Its local MACs and neighbors follow where BGP has asked or
+ * is another one, and the first time, which makes the EVPN announced
+ * (zebra_evpn_send_to_client_ok()): until then no host of it goes to BGP.
  */
-bool zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn);
+void zebra_evpn_tell(struct zebra_evpn *zevpn, bool asked);
+/*
+ * The number of the time for which BGP has the instance of that incarnation, 0 if
+ * it has not. No two times of any instances have one number. What BGP adds to an instance is for the time in which it said so: at a
+ * withdrawal it takes all back, and behind the next VNI_ADD it says all anew.
+ */
+uint32_t zebra_evpn_publication(vni_t vni, uint64_t incarnation);
+/* The end, to a BGP that was told of it. Its published state ends in any case. */
 int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn);
 struct zebra_vtep *zebra_evpn_vtep_find(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
 struct zebra_vtep *zebra_evpn_vtep_add(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip,

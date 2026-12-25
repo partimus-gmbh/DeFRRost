@@ -476,19 +476,11 @@ void zebra_evpn_es_evi_cleanup(struct zebra_evpn *zevpn)
 	zebra_evpn_es_clear_base_evpn(zevpn);
 }
 
-/* called when the oper state or bridge membership changes for the
- * vxlan device
- */
+/* called when bgpd is told of the EVPN, and of its end */
 void zebra_evpn_update_all_es(struct zebra_evpn *zevpn)
 {
 	struct zebra_evpn_es_evi *es_evi;
 	struct listnode *node;
-
-	/* the EVPN is now eligible as a base for EVPN-MH */
-	if (zebra_evpn_send_to_client_ok(zevpn))
-		zebra_evpn_es_set_base_evpn(zevpn);
-	else
-		zebra_evpn_es_clear_base_evpn(zevpn);
 
 	for (ALL_LIST_ELEMENTS_RO(zevpn->local_es_evi_list, node, es_evi))
 		zebra_evpn_es_evi_re_eval_send_to_client(es_evi);
@@ -1037,7 +1029,6 @@ void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zevpn)
 	if (!acc_bd)
 		return;
 
-	zebra_evpn_es_set_base_evpn(zevpn);
 	if (acc_bd->vni && acc_bd->vni != zevpn->vni)
 		return;
 	if (acc_bd->zevpn != zevpn) {
@@ -2237,6 +2228,7 @@ void zebra_evpn_es_ports_release(void)
 	assert(zmh_info->ports_held);
 	if (--zmh_info->ports_held)
 		return;
+	zebra_evpn_es_base_settle();
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
 		zebra_evpn_es_port_sync(es, __func__);
 }
@@ -2794,10 +2786,8 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 	 */
 	if (!zmh_info->es_base_evpn)
 		zebra_evpn_es_get_one_base_evpn();
-	else
-		/* send notification to bgp */
-		zebra_evpn_es_re_eval_send_to_client(es,
-			false /* es_evi_re_reval */);
+	/* send notification to bgp, if that did not */
+	zebra_evpn_es_re_eval_send_to_client(es, false /* es_evi_re_reval */);
 
 	/* See if the local VTEP can function as DF on the ES */
 	zebra_evpn_es_role_eval(es, __func__);
@@ -3926,12 +3916,12 @@ static enum zevpn_ep_base_answer zebra_evpn_es_base_answer(struct zebra_evpn *ze
 	struct zevpn_ep_base_facts facts = {
 		.is_base = zmh_info->es_base_evpn == zevpn,
 		.other_base = zmh_info->es_base_evpn && zmh_info->es_base_evpn != zevpn,
-		.announced = zebra_evpn_send_to_client_ok(zevpn),
+		.serves = zevpn_place_claims(zevpn->held.word),
 		.held = &zevpn->pair,
 	};
 
 	/* the two that cost lookups, for one that may become it */
-	if (!zmh_info->es_base_evpn && facts.announced) {
+	if (!zmh_info->es_base_evpn && facts.serves) {
 		facts.source_fact = zevpn_ep_now(zevpn->binding).source_fact;
 		facts.settled = zevpn_ep_bridge_settled(zevpn->binding);
 	}
@@ -3939,9 +3929,8 @@ static enum zevpn_ep_base_answer zebra_evpn_es_base_answer(struct zebra_evpn *ze
 }
 
 /*
- * called when a new vni is added or becomes oper up or becomes a bridge
- * port, or its local vtep-ip is another one. The base has one, a base that
- * loses it gives way to another EVPN.
+ * called when an EVPN stands somewhere else, or its local vtep-ip is another
+ * one. The base has one, a base that loses it gives way to another EVPN.
  */
 void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 {
@@ -3953,6 +3942,9 @@ void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 		return;
 	case ZEVPN_EP_BASE_RELEASE:
 		zebra_evpn_es_clear_base_evpn(zevpn);
+		/* it is where it was, without an address: bgpd hears that of the segments first */
+		if (zevpn_place_claims(zevpn->held.word))
+			zebra_evpn_es_base_seek();
 		return;
 	case ZEVPN_EP_BASE_IS:
 		break;
@@ -3986,37 +3978,56 @@ void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 	}
 }
 
-/* called when a vni is removed or becomes oper down or is removed from a
- * bridge, or lost its local vtep-ip. Every end of the originator is here.
+/*
+ * called when a vni is removed or its tunnel's end serves no more, or lost its
+ * local vtep-ip. The segments keep the address until the instances have looked
+ * where they stand: one that is made again, or another one, can have it then.
  */
 void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn)
 {
-	struct listnode *node;
-	struct zebra_evpn_es *es;
-
 	if (zmh_info->es_base_evpn != zevpn)
 		return;
 
 	zmh_info->es_base_evpn = NULL;
-	/* lost current base EVPN; try to find a new one */
+	/* no look comes behind zebra's end */
+	if (zebra_router_in_shutdown())
+		zebra_evpn_es_base_seek();
+	else
+		zevpn_look_ask();
+}
+
+/* Behind the looks, and behind the whole of a commit, which ends instances and starts them again */
+void zebra_evpn_es_base_settle(void)
+{
+	if (!zmh_info->ports_held)
+		zebra_evpn_es_base_seek();
+}
+
+/* Another base for the one that was lost, now. Every end of the originator is here. */
+void zebra_evpn_es_base_seek(void)
+{
+	struct listnode *node;
+	struct zebra_evpn_es *es;
+
+	if (zmh_info->es_base_evpn || ipaddr_is_zero(&zmh_info->es_originator_ip))
+		return;
+
 	zebra_evpn_es_get_one_base_evpn();
+	if (zmh_info->es_base_evpn)
+		return;
 
 	/* couldn't locate an eligible base evpn */
-	if (!zmh_info->es_base_evpn && !ipaddr_is_zero(&zmh_info->es_originator_ip)) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-			zlog_debug("es originator ip cleared");
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("es originator ip cleared");
 
-		memset(&zmh_info->es_originator_ip, 0, sizeof(struct ipaddr));
-		SET_IPADDR_V4(&zmh_info->es_originator_ip);
-		zebra_evpn_mh_dp_start_bell();
-		/* lost originator ip */
-		for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
-			zebra_evpn_es_re_eval_send_to_client(es,
-					true /* es_evi_re_reval */);
-		}
-		for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
-			zebra_evpn_es_role_eval(es, __func__);
-	}
+	memset(&zmh_info->es_originator_ip, 0, sizeof(struct ipaddr));
+	SET_IPADDR_V4(&zmh_info->es_originator_ip);
+	zebra_evpn_mh_dp_start_bell();
+	/* lost originator ip */
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		zebra_evpn_es_re_eval_send_to_client(es, true /* es_evi_re_reval */);
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		zebra_evpn_es_role_eval(es, __func__);
 }
 
 /* Whether an L2-VNI is "eligible" to be followed */

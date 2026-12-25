@@ -1026,6 +1026,8 @@ struct zserv *bgpd_connect(void)
 	zserv_client_connected(client);
 	/* its hello: the session of a new bgpd, also while the one before is listed */
 	zserv_client_identified(client);
+	/* one that has asked for all, as each does at its start */
+	client->evpn_replay_all_cnt = 1;
 	bgpd.session = client;
 	/* a binding is the word of the zebra session that gave it, what is published stays */
 	darr_foreach_p (bgpd.tenants, t) {

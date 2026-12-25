@@ -910,8 +910,8 @@ def test_bridge_domain_loses_its_tenant(tgen):
 
 
 def test_bridge_domain_loses_its_tenant_before_its_svi_moves(tgen):
-    """bd200 of RED loses its vrf while its SVI stays in VRF RED: bgpd
-    withdraws the VNI for the wrong VRF, r2 loses r1 as its VTEP, and no
+    """bd200 of RED loses its vrf while its SVI stays in VRF RED: zebra
+    ends the VNI (vrf-mismatch), r2 loses r1 as its VTEP, and no
     L3VNI of zebra or bgpd has it. The SVI moves to the default VRF: published
     again, and routed nowhere."""
     r1 = tgen.gears["r1"]
@@ -923,8 +923,11 @@ def test_bridge_domain_loses_its_tenant_before_its_svi_moves(tgen):
     put(r1, services(no_tenant=(200,), red_ipvrf=True))
     expect(
         lambda: topotest.json_cmp(
-            show(r1, "show bgp l2vpn evpn vni 200 json"),
-            {"modelReason": "wrong VRF"},
+            show(r1, "show evpn vni 200 json"),
+            {"state": "Down", "downReason": "vrf-mismatch"},
+        )
+        or topotest.json_cmp(
+            show(r1, "show bgp l2vpn evpn vni 200 json"), {"inKernel": "False"}
         ),
         "bd200 without a tenant, its SVI in RED",
     )

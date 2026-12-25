@@ -213,6 +213,10 @@ static uint64_t mark_of(vni_t vni)
 static void the_mark(void)
 {
 	struct devs d, d2;
+	const struct zevpn_devices there = {
+		.vxlan = &d.vx, .bridge = &d.br, .filters = true, .vlan = 20
+	};
+	struct zevpn_devices to;
 	struct zebra_evpn *zevpn;
 	uint64_t m0, m;
 	bool ok;
@@ -223,31 +227,36 @@ static void the_mark(void)
 	devs_make(&d, 41, 42, 6001, 20, true);
 	devs_make(&d2, 43, 44, 6001, 20, true);
 	zevpn = zebra_evpn_add(6001);
-	zevpn_set_vxlan(zevpn->binding, &d.vx);
-	zevpn_set_bridge(zevpn->binding, &d.br);
-	zevpn_set_vid(zevpn->binding, 20);
+	zevpn_bind(zevpn->binding, &there, false);
 
 	m0 = mark_of(6001);
 	ok = m0 != 0 && mark_of(6001) == m0;
 	/* a write of the same value takes none, neither does an SVI */
-	zevpn_set_bridge(zevpn->binding, &d.br);
-	zevpn_set_vid(zevpn->binding, 20);
-	zevpn_set_svi(zevpn->binding, &d2.br);
-	zevpn_set_svi(zevpn->binding, NULL);
+	zevpn_bind(zevpn->binding, &there, false);
+	to = there;
+	to.svi = &d2.br;
+	zevpn_bind(zevpn->binding, &to, false);
+	zevpn_bind(zevpn->binding, &there, false);
 	ok = ok && mark_of(6001) == m0;
 	check("mark: equal between two answers without a counted change, also over same-value and SVI writes",
 	      ok);
 
 	/* a detach and a reattach, a VLAN change and back, unmapped and mapped again */
-	zevpn_set_bridge(zevpn->binding, NULL);
-	zevpn_set_bridge(zevpn->binding, &d.br);
+	to = there;
+	to.bridge = NULL;
+	zevpn_bind(zevpn->binding, &to, false);
+	zevpn_bind(zevpn->binding, &there, false);
 	m = mark_of(6001);
 	ok = m > m0;
-	zevpn_set_vid(zevpn->binding, 21);
-	zevpn_set_vid(zevpn->binding, 20);
+	to = there;
+	to.vlan = 21;
+	zevpn_bind(zevpn->binding, &to, false);
+	zevpn_bind(zevpn->binding, &there, false);
 	ok = ok && mark_of(6001) > m;
 	m = mark_of(6001);
-	zevpn_mark_unmapped(zevpn->binding);
+	to.vlan = 0;
+	zevpn_bind(zevpn->binding, &to, false);
+	zevpn_bind(zevpn->binding, &there, false);
 	ok = ok && mark_of(6001) > m;
 	check("mark: greater after a detach and reattach, a VLAN changed and back, a VLAN unmapped and mapped again",
 	      ok);
@@ -278,8 +287,8 @@ static void the_mark(void)
 	check("mark: the setter of the EVPN VRF takes a value only when the selection changes, also undone",
 	      ok);
 
-	zevpn_set_vxlan(zevpn->binding, NULL);
-	zevpn_set_bridge(zevpn->binding, NULL);
+	to = (struct zevpn_devices){};
+	zevpn_bind(zevpn->binding, &to, false);
 	zebra_evpn_del(zevpn);
 	evpn_declared(false);
 }
@@ -383,12 +392,7 @@ static void svd_carry(struct interface *svd, vni_t vni, vlanid_t vid)
 /* zevpn bound to vx as a device's add binds it: device, bridge, VLAN */
 static void bind_to(struct zebra_evpn *zevpn, struct interface *vx)
 {
-	struct zebra_if *zif = vx->info;
-	struct zebra_vxlan_vni *vnip = zebra_vxlan_if_vni_find(zif, zevpn->vni);
-
-	zevpn_vxlan_if_set(zevpn, vx, true);
-	zevpn_bridge_if_set(zevpn, zif->brslave_info.br_if, true);
-	zevpn_set_vid(zevpn->binding, vnip->access_vlan);
+	l2_on_vxlan(zevpn, vx);
 }
 
 static bool binding_names(const struct zevpn_binding *b, const struct interface *ifp)
@@ -478,8 +482,11 @@ static void bgp_session(void)
 	bgp.proto = ZEBRA_ROUTE_BGP;
 	bgp.sock = -1;
 	bgp.ended = true;
+	bgp.generation = 1;
 	TAILQ_INIT(&bgp.gr_info_queue);
 	zserv_client_connected(&bgp);
+	/* it has asked for all, as each does at its start */
+	bgp.evpn_replay_all_cnt = 1;
 }
 
 static double seconds(void)
@@ -530,7 +537,7 @@ static void access_bd_released_by_instance(void)
 	gone = (uintptr_t)zevpn;
 	ok = acc_bd_names(gone);
 	/* detached from its bridge, then deleted */
-	zebra_l2if_update_bridge_slave(vx, IFINDEX_INTERNAL, ZEBRA_BRIDGE_NO_ACTION);
+	zebra_l2if_update_bridge_slave(vx, IFINDEX_INTERNAL);
 	zebra_l2_vxlanif_del(vx);
 	ok = ok && !zebra_evpn_lookup(7101) && !acc_bd_names(gone);
 	check("access BD: an instance whose device left its bridge and was deleted is named by none",
@@ -544,7 +551,7 @@ static void access_bd_released_by_instance(void)
 	zebra_evpn_vl_vxl_ref(12, 7103, vx->info);
 	gone = (uintptr_t)zevpn;
 	ok = acc_bd_names(gone);
-	zebra_evpn_vxlan_del(zevpn);
+	l2_freed(zevpn);
 	ok = ok && !acc_bd_names(gone);
 	check("access BD: an instance without a device ended by its destructor is named by none",
 	      ok);
@@ -574,7 +581,7 @@ static void access_bd_release_cost(void)
 	entries = hash_entries;
 	start = seconds();
 	for (i = 0; i < N; i++)
-		zebra_evpn_vxlan_del(inst[i]);
+		l2_freed(inst[i]);
 	took = seconds() - start;
 	entries = hash_entries - entries;
 	printf("cost: %d instances named by %d access BDs ended in %.3f s, %" PRIu64 " entries\n",
@@ -594,7 +601,7 @@ static struct prefix subnet = { .family = AF_INET, .prefixlen = 24 };
 
 static void advertise_subnet(struct zebra_evpn *zevpn, struct interface *svi)
 {
-	zevpn_set_svi(zevpn->binding, svi);
+	l2_on_svi(zevpn, svi);
 	*darr_append(zevpn->subnets) = subnet;
 	zevpn->subnets_vrf_id = VRF_DEFAULT;
 }
@@ -604,6 +611,7 @@ static void device_end(void)
 	struct zebra_vxlan_vni left = { .vni = 7205, .access_vlan = 25 };
 	struct hash *map;
 	struct interface *br, *vx, *svi;
+	struct zebra_evpn *zevpn;
 	uint32_t vnidel, prefixdel;
 
 	bgp_session();
@@ -612,7 +620,11 @@ static void device_end(void)
 	evpn_goes(true);
 	br = bridge_new();
 	vx = vxlan_new(7202, 21, br);
-	bind_to(zebra_evpn_add(7202), vx);
+	zevpn = zebra_evpn_add(7202);
+	bind_to(zevpn, vx);
+	/* bgpd has it */
+	SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+	zevpn->told = (struct zevpn_told){ .there = true, .session = bgp.generation };
 	vnidel = bgp.vnidel_cnt;
 	zebra_l2_vxlanif_del(vx);
 	check("device: its delete ends its instance, one VNI delete",
@@ -1411,9 +1423,12 @@ static void device_end_cost(void)
 	printf("cost: a single VXLAN device of %d VNIs with %d instances deleted in %.3f s, %" PRIu64
 	       " entries\n",
 	       N, N, took, entries);
-	/* as above, and the access BD of an instance goes with it */
+	/*
+	 * the access BD of an instance has gone when its end walks them, and the
+	 * device's VNIs are walked twice
+	 */
 	check("cost: a single VXLAN device of 4000 VNIs is deleted with one walk of the access BDs left each",
-	      entries <= (uint64_t)N * (N + 1) / 2 && !zevpn_domain_l2_count());
+	      entries <= (uint64_t)N * (N - 1) / 2 + 2 * N && !zevpn_domain_l2_count());
 	if_delete(&vx);
 	if_delete(&br);
 	evpn_goes(false);
@@ -1438,7 +1453,7 @@ static void free_walk(void)
 	svi_zif->link_ifindex = br->ifindex;
 	zebra_l2_upper_set(svi_zif);
 	bind_to(zebra_evpn_add(7210), vx);
-	zebra_evpn_svi_bind(zebra_evpn_lookup(7210), svi);
+	l2_on_svi(zebra_evpn_lookup(7210), svi);
 
 	zvrf_red.vrf = vrf_get(42, "red");
 	zvrf_red.vrf->info = &zvrf_red;
@@ -3275,7 +3290,8 @@ static struct zebra_evpn *ep_instance(vni_t vni, ifindex_t index)
 	struct zebra_evpn *zevpn = zebra_evpn_add(vni);
 
 	bind_to(zevpn, if_lookup_by_index_per_ns(zebra_ns_get(), index));
-	zevpn_l2_replay();
+	zevpn_due_all(true);
+	zevpn_look_due();
 	assert(CHECK_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP));
 	return zevpn;
 }
@@ -3358,7 +3374,7 @@ static void endpoint_follows_a_message(void)
 	check("endpoint: and the instance has the new address and group",
 	      ep_shows(show, NULL, "mcastGroup", says.group) && ok);
 
-	zebra_evpn_vxlan_del(zebra_evpn_lookup(7601));
+	l2_freed(zebra_evpn_lookup(7601));
 	rec_del(7602, "epvx");
 	evpn_goes(false);
 }
@@ -3453,8 +3469,8 @@ static void base_has_an_address(void)
 	check("segments: the one they followed lost its address, the originator is of the other",
 	      ep_shows(show, NULL, "esOriginatorIp", "192.0.2.22"));
 
-	zebra_evpn_vxlan_del(zebra_evpn_lookup(7621));
-	zebra_evpn_vxlan_del(zebra_evpn_lookup(7622));
+	l2_freed(zebra_evpn_lookup(7621));
+	l2_freed(zebra_evpn_lookup(7622));
 	rec_del(7623, "epb1");
 	rec_del(7624, "epb2");
 	evpn_goes(false);
@@ -3487,7 +3503,7 @@ static bool ip_moves_here_twice(bool detect_evpn, bool detect_default, bool evpn
 	br = bridge_new();
 	zevpn = zebra_evpn_add(7631);
 	bind_to(zevpn, vxlan_new(7631, 60, br));
-	zevpn_set_svi(zevpn->binding, br);
+	l2_on_svi(zevpn, br);
 	if (!evpn)
 		zevpn_domain_select(NULL);
 
@@ -3503,7 +3519,7 @@ static bool ip_moves_here_twice(bool detect_evpn, bool detect_default, bool evpn
 
 	zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
-	zebra_evpn_vxlan_del(zevpn);
+	l2_freed(zevpn);
 	zvrf_default.dup_addr_detect = of_default;
 	evpn_goes(false);
 	return found;
@@ -3539,7 +3555,7 @@ static void neighbor_without_the_devices_vrf(void)
 	vx = vxlan_new(7641, 60, br);
 	zevpn = zebra_evpn_add(7641);
 	bind_to(zevpn, vx);
-	zevpn_set_svi(zevpn->binding, br);
+	l2_on_svi(zevpn, br);
 	of_device = vx->vrf;
 	vx->vrf = vrf_get(7642, "ep-unknown");
 	assert(!vx->vrf->info);
@@ -3554,7 +3570,7 @@ static void neighbor_without_the_devices_vrf(void)
 	vx->vrf = of_device;
 	zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
 	zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
-	zebra_evpn_vxlan_del(zevpn);
+	l2_freed(zevpn);
 	evpn_goes(false);
 }
 

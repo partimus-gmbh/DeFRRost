@@ -30,7 +30,6 @@ extern "C" {
 typedef struct json_object json_object;
 struct zebra_dplane_ctx;
 struct evpn_nh_holder;
-struct zebra_vxlan_if_update_ctx;
 
 /*
  * EVPN is on while a VRF is selected for it. The selection follows the domain
@@ -58,6 +57,8 @@ extern bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf);
  * request for everything and none runs.
  */
 extern bool zebra_evpn_full_read_ahead(void);
+/* A read of every host is still to be asked for, by that or by the full run that goes on: none is read alone */
+extern bool zebra_evpn_hosts_read_ahead(void);
 
 /*
  * Why EVPN is off, for a show, read only. The EVPN VRF is checked first:
@@ -185,20 +186,6 @@ is_vxlan_flooding_head_end(void)
 	return !zvrf || zvrf->vxlan_flood_ctrl == VXLAN_FLOOD_HEAD_END_REPL;
 }
 
-/* VxLAN interface change flags of interest. */
-#define ZEBRA_VXLIF_LOCAL_IP_CHANGE     (1 << 0)
-#define ZEBRA_VXLIF_MASTER_CHANGE       (1 << 1)
-#define ZEBRA_VXLIF_VLAN_CHANGE         (1 << 2)
-#define ZEBRA_VXLIF_MCAST_GRP_CHANGE    (1 << 3)
-#define ZEBRA_VXLIF_MASTER_MAC_CHANGE (1 << 4)
-/* with a master change: the bridge the device is on came up */
-#define ZEBRA_VXLIF_MASTER_UP (1 << 5)
-
-#define ZEBRA_VXLIF_VNI_UPDATE(__flags)                                        \
-	((__flags) & (ZEBRA_VXLIF_VLAN_CHANGE | ZEBRA_VXLIF_MCAST_GRP_CHANGE))
-#define ZEBRA_VXLIF_UPDATE(__flags)                                            \
-	((__flags) & (ZEBRA_VXLIF_LOCAL_IP_CHANGE | ZEBRA_VXLIF_MASTER_CHANGE))
-
 #define VNI_STR_LEN 32
 
 /* ZAPI message handlers */
@@ -269,12 +256,11 @@ extern void zebra_vxlan_print_nh_all_l3vni(struct vty *vty, bool use_json);
 extern void zebra_vxlan_print_l3vni(struct vty *vty, vni_t vni, bool use_json);
 extern void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 				      json_object *json_vrfs);
-extern int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if);
-extern int zebra_vxlan_svi_down(struct interface *ifp,
-				struct interface *link_if);
+extern void zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if);
+extern void zebra_vxlan_svi_down(struct interface *ifp, struct interface *link_if);
 /*
- * An SVI has moved to another VRF (if_handle_vrf_change()): the L2VNI it serves
- * has the SVI's VRF as its tenant. An L3VNI has its look (zevpn_touched()).
+ * What the kernel did to the rows of the neighbors on an SVI, whatever the looks at
+ * the instances find: it is up again or has another MAC, or it is in another VRF.
  */
 extern void zebra_vxlan_svi_vrf_changed(struct interface *svi);
 extern int zebra_vxlan_local_mac_add_update(struct interface *ifp,
@@ -286,11 +272,8 @@ extern int zebra_vxlan_local_mac_del(struct interface *ifp,
 				     struct interface *br_if,
 				     struct ethaddr *mac, vlanid_t vid);
 extern int zebra_vxlan_check_readd_vtep(struct interface *ifp, vni_t vni, struct ipaddr *vtep_ip);
-extern int zebra_vxlan_if_up(struct interface *ifp);
-extern int zebra_vxlan_if_down(struct interface *ifp);
+extern void zebra_vxlan_if_up(struct interface *ifp);
 extern int zebra_vxlan_if_add(struct interface *ifp);
-extern int zebra_vxlan_if_update(struct interface *ifp,
-				 struct zebra_vxlan_if_update_ctx *ctx);
 extern int zebra_vxlan_if_del(struct interface *ifp);
 extern void zebra_vxlan_if_ref_cleanup(struct interface *ifp);
 extern void zebra_vxlan_init_tables(struct zebra_vrf *zvrf);

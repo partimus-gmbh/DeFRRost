@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Where an instance of EVPN stands now: the facts for zevpn_place_decide() out
+ * of what zebra has of the interfaces, for both kinds of instance.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _ZEBRA_EVPN_LOOK_H
+#define _ZEBRA_EVPN_LOOK_H
+
+#include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_place.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The place of now, whatever the instance has, with the interfaces that are there */
+extern struct zevpn_stand zevpn_stand_now(const struct zevpn_binding *binding,
+					  struct zevpn_devices *devs);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ZEBRA_EVPN_LOOK_H */

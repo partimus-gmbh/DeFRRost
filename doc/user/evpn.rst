@@ -3902,8 +3902,14 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``localVtepIp`` of an L3VNI. It follows the device's local address and
    group. A message of the kernel that brings a new address and a new bridge
    is taken as a whole: until zebra knows the bridge, the VNI keeps what it was
-   given before, and one that came meanwhile is not announced, an L3VNI is
-   down with the reason ``bridge-unsettled``.
+   given before, and one that came meanwhile is down with the reason
+   ``bridge-unsettled``.
+
+   ``state`` is ``Up`` while the VNI serves, else ``Down`` with ``downReason``.
+   The reasons are those of ``show vrf vni``, but an L2VNI serves without an SVI
+   too, and on one that is down. ``vrf-mismatch`` of an L2VNI: the SVI is up in a
+   VRF that is neither that of its vpls nor the default one. bgpd has an L2VNI
+   exactly while it is ``Up``.
 
    ``ownedMacs`` of an L2VNI has the MACs that are this node's in its bridge
    domain, each with the ``interface`` that has it: the bridge, its ports, the
@@ -4033,9 +4039,11 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``no carrier`` (no VXLAN device carries the VNI), ``several carriers`` (with
    their count), ``sole carrier linked in another namespace``, ``no EVPN
    VRF``, ``no instance``, ``carrier down``,
-   ``carrier not a bridge port``, ``no access VLAN`` (the carrier's bridge
-   filters VLANs and the VNI has no VLAN on the port, zebra then withdraws
-   the instance), ``bridge unsettled`` (the carrier was bound while its last
+   ``carrier not a bridge port``, ``access VLAN blocked`` (the kernel does not
+   forward the VLAN on the carrier's port), ``no access VLAN`` (the carrier's bridge
+   filters VLANs and the VNI has no VLAN on the port, or the carrier is a
+   single VXLAN device on a bridge that does not filter), ``SVI in the VRF of
+   another tenant``, ``bridge unsettled`` (the carrier was bound while its last
    message named a bridge that zebra did not know yet, zebra announces the
    instance once it does), and for an L3 instance ``Linux VRF not active``, ``Linux
    VRF not found by its id`` (another VRF has the same ID), ``Linux VRF not

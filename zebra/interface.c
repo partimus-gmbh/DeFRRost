@@ -305,7 +305,7 @@ static int if_zebra_delete_hook(struct interface *ifp)
 	if (ifp->info) {
 		zebra_if = ifp->info;
 		/* at shutdown no delete came before */
-		zevpn_interface_ends(ifp);
+		zevpn_interface_ends(ifp, true);
 
 		/*
 		 * A device's protodown stays as it is, FRR's reason with its
@@ -1007,8 +1007,11 @@ void zebra_if_usable_from_now(struct interface *ifp)
 	rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
 }
 
-/* Interface is up. */
-void if_up(struct interface *ifp, bool install_connected)
+/*
+ * The interface is up for everyone who uses it. Each message of a device that is
+ * up comes here, whether it says something new or not.
+ */
+static void if_up_users(struct interface *ifp, bool install_connected)
 {
 	struct zebra_if *zif;
 	struct interface *link_if;
@@ -1058,7 +1061,6 @@ void if_up(struct interface *ifp, bool install_connected)
 		if (link_if)
 			zebra_vxlan_svi_up(ifp, link_if);
 	}
-	zevpn_touched(ifp->ifindex);
 	zebra_evpn_adv_schedule_if(ifp);
 
 	if (zif->es_info.es)
@@ -1073,6 +1075,13 @@ void if_up(struct interface *ifp, bool install_connected)
 	if_addr_wakeup(ifp);
 
 	if_handle_bond_speed_change(ifp);
+}
+
+/* Interface comes up. */
+void if_up(struct interface *ifp, bool install_connected)
+{
+	if_up_users(ifp, install_connected);
+	zevpn_touched(ifp->ifindex);
 }
 
 /*
@@ -1095,9 +1104,7 @@ static void if_down_users(struct interface *ifp)
 	 * are checked to see if (remote) neighbor entries need to be purged
 	 * for ARP suppression.
 	 */
-	if (IS_ZEBRA_IF_VXLAN(ifp))
-		zebra_vxlan_if_down(ifp);
-	else if (IS_ZEBRA_IF_BRIDGE(ifp)) {
+	if (IS_ZEBRA_IF_BRIDGE(ifp)) {
 		link_if = ifp;
 		zebra_vxlan_svi_down(ifp, link_if);
 	} else if (IS_ZEBRA_IF_VLAN(ifp)) {
@@ -1833,9 +1840,13 @@ static inline void zebra_if_set_ziftype(struct interface *ifp,
 
 	if (zif->zif_type != zif_type) {
 		/*
-		 * the kind ends as with a delete of its device: a VXLAN device's
-		 * L2 instances, a bridge's access BDs and the links of its ports
+		 * the kind ends as with a delete of its device: the EVPN instances
+		 * on it, a VXLAN device's VNIs, a bridge's access BDs and the links
+		 * of its ports
 		 */
+		if (zif->zif_type == ZEBRA_IF_VXLAN || zif->zif_type == ZEBRA_IF_BRIDGE ||
+		    zif->zif_type == ZEBRA_IF_VLAN || zif->zif_type == ZEBRA_IF_MACVLAN)
+			zevpn_interface_ends(ifp, false);
 		if (zif->zif_type == ZEBRA_IF_VXLAN)
 			zebra_l2_vxlanif_del(ifp);
 		else if (zif->zif_type == ZEBRA_IF_BRIDGE)
@@ -2222,8 +2233,10 @@ void zebra_if_bridge_vlans_del(struct zebra_dplane_ctx *ctx)
  */
 static void zebra_if_device_gone(struct interface *ifp)
 {
-	/* the L3 instances on it, while everything of it is still there */
-	zevpn_interface_ends(ifp);
+	/* it can end by the message of another device, which took its name */
+	zevpn_touched(ifp->ifindex);
+	/* the EVPN instances on it, while everything of it is still there */
+	zevpn_interface_ends(ifp, false);
 
 	if (if_is_up(ifp)) {
 		UNSET_FLAG(ifp->flags, LINK_IS_UP_FLAGS);
@@ -2432,8 +2445,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 			if (IS_ZEBRA_IF_BOND(ifp))
 				zebra_l2if_update_bond(ifp, true);
 			if (IS_ZEBRA_IF_BRIDGE_SLAVE(ifp))
-				zebra_l2if_update_bridge_slave(ifp, bridge_ifindex,
-							       ZEBRA_BRIDGE_NO_ACTION);
+				zebra_l2if_update_bridge_slave(ifp, bridge_ifindex);
 			else if (IS_ZEBRA_IF_BOND_SLAVE(ifp))
 				zebra_l2if_update_bond_slave(ifp, bond_ifindex,
 							     !!bypass);
@@ -2475,7 +2487,6 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 				zebra_if_usable_from_now(ifp);
 		} else {
 			bool was_bridge_slave, was_bond_slave;
-			uint8_t chgflags = ZEBRA_BRIDGE_NO_ACTION;
 
 			zif = ifp->info;
 
@@ -2578,7 +2589,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 							   kernel_pd_cleared);
 					frrtrace(3, frr_zebra, if_dplane_ifp_handling, name,
 						 ifp->ifindex, 2);
-					if_up(ifp, kernel_pd_cleared || !is_up);
+					if_up_users(ifp, kernel_pd_cleared || !is_up);
 
 					/*
 					 * Update EVPN VNI when SVI MAC change
@@ -2605,8 +2616,6 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 							name, ifp->ifindex);
 						frrtrace(3, frr_zebra, if_dplane_ifp_handling,
 							 name, ifp->ifindex, 3);
-						chgflags =
-							ZEBRA_BRIDGE_MASTER_MAC_CHANGE;
 					}
 				}
 			} else {
@@ -2621,9 +2630,6 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 					frrtrace(3, frr_zebra, if_dplane_ifp_handling, name,
 						 ifp->ifindex, 4);
 					if_up(ifp, true);
-					if (IS_ZEBRA_IF_BRIDGE(ifp))
-						chgflags =
-							ZEBRA_BRIDGE_MASTER_UP;
 				} else {
 					if (IS_ZEBRA_DEBUG_KERNEL)
 						zlog_debug(
@@ -2641,12 +2647,10 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 			 * additional actions.
 			 */
 			interface_update_l2info(ctx, ifp, zif_type, 0);
-			if (IS_ZEBRA_IF_BRIDGE(ifp))
-				zebra_l2if_update_bridge(ifp, chgflags);
 			if (IS_ZEBRA_IF_BOND(ifp))
 				zebra_l2if_update_bond(ifp, true);
 			if (IS_ZEBRA_IF_BRIDGE_SLAVE(ifp) || was_bridge_slave)
-				zebra_l2if_update_bridge_slave(ifp, bridge_ifindex, chgflags);
+				zebra_l2if_update_bridge_slave(ifp, bridge_ifindex);
 			else if (IS_ZEBRA_IF_BOND_SLAVE(ifp) || was_bond_slave)
 				zebra_l2if_update_bond_slave(ifp, bond_ifindex,
 							     !!bypass);
@@ -2830,8 +2834,10 @@ static void zebra_if_device_renamed(struct zebra_dplane_ctx *ctx, struct interfa
 
 /*
  * Another device has the name of ifp. Whether that of ifp is deleted or has a
- * new name as well is not said yet: its hosts stay until its own end is told,
- * and those behind a port are read anew, for the interface it may have then.
+ * new name as well is not said yet: the hosts behind a port stay until its own
+ * end is told, and are read anew, for the interface it may have then. An address
+ * on an SVI goes with the interface, and the look that finds the SVI under its
+ * new name reads its neighbors.
  */
 static void zebra_if_name_taken(struct interface *ifp)
 {
@@ -2896,6 +2902,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
 	const char *name = dplane_ctx_get_ifname(ctx);
 	ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
+	struct zevpn_if_facts before;
 	struct zevpn_dev_intake dev;
 
 	if (IS_ZEBRA_DEBUG_DPLANE)
@@ -2913,10 +2920,10 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 	if (zebra_if_carries_vnis(&dev))
 		zevpn_undeclared_bell();
 
-	/* what stands on the device now, and behind the message what stands on it then */
-	zevpn_touched(ifindex);
+	before = zevpn_if_facts_of(ifindex);
 	zebra_if_dplane_ifp_named(ctx);
-	zevpn_touched(ifindex);
+	/* the kernel tells of a bridge for each of its ports, most messages change nothing */
+	zevpn_message_applied(&before, &dev);
 
 	/* whatever it says of the device, it can be about its protodown too */
 	if (op != DPLANE_OP_INTF_DELETE && dplane_ctx_get_ifp_family(ctx) != AF_BRIDGE) {
@@ -2927,14 +2934,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 			if_pd_event(ifp, &ev);
 	}
 
-	/*
-	 * However it was applied, also where that ended early: the EVPN
-	 * instances on a VXLAN device follow its address and its bridge.
-	 */
-	if (op != DPLANE_OP_INTF_DELETE && ((dev.had_record && dev.before.kind == ZEBRA_IF_VXLAN) ||
-					    (dev.has_record && dev.after.kind == ZEBRA_IF_VXLAN)))
-		zevpn_ep_link_message(ifindex);
-	/* and whose MAC the device has, by what all of the message left */
+	/* whose MAC the device has, by what all of the message left */
 	zevpn_own_look(ifindex);
 	zevpn_look_due();
 }

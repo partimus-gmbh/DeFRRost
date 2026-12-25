@@ -530,6 +530,19 @@ def rt5_at(router, net, want):
     return check
 
 
+def bd100_not_live(r1, reason):
+    "A check: r1's zebra has ended the VNI 100 for reason, and bgpd has it no more."
+
+    def check():
+        zebra = r1.vtysh_json("show evpn vni 100 json")
+        bgp = r1.vtysh_json("show bgp l2vpn evpn vni 100 json")
+        return topotest.json_cmp(
+            zebra, {"state": "Down", "downReason": reason}
+        ) or topotest.json_cmp(bgp, {"inKernel": "False"})
+
+    return check
+
+
 def bd100_reason(r1, reason):
     "A check: bgpd's bridge domain of VNI 100 has the model reason reason."
 
@@ -545,8 +558,8 @@ def bd100_reason(r1, reason):
 
 def test_bridge_domain_svi_in_another_tenant(tgen):
     """bd100 of RED advertises its subnet, BLUE is a live IP-VRF that
-    exports nothing of its own. br100, bd100's SVI, moves to BLUE: bgpd
-    holds bd100 as wrong VRF and the subnet is neither at r1 nor at r2,
+    exports nothing of its own. br100, bd100's SVI, moves to BLUE: zebra
+    ends the VNI (vrf-mismatch) and the subnet is neither at r1 nor at r2,
     under no RD (BLUE's RD above all). Back in RED: under RED's RD again."""
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
@@ -569,8 +582,8 @@ def test_bridge_domain_svi_in_another_tenant(tgen):
     try:
         r1.cmd_raises("ip link set br100 master BLUE")
         r1.cmd_raises("ip addr replace 10.10.100.1/24 dev br100")
-        expect(bd100_reason(r1, "wrong VRF"), "bd100 in the wrong VRF")
-        # zebra sends a subnet ahead of the VNI's tenant: bgpd has it by now
+        expect(bd100_not_live(r1, "vrf-mismatch"), "bd100 in the wrong VRF")
+        # zebra ends a subnet ahead of the VNI: bgpd has it by now
         assert rt5_at(r1, BD_NET, [])() is None, rt5_at(r1, BD_NET, [])()
         expect(rt5_at(r2, BD_NET, []), "the subnet gone at r2")
         assert rt5_at(r1, BD_NET, [])() is None, rt5_at(r1, BD_NET, [])()
