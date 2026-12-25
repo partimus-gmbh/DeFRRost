@@ -1923,27 +1923,17 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 }
 
 
-/* The selected path of dest to zebra again, where zebra takes it. */
-static void bgp_zebra_announce_dest(struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_dest *dest)
+/*
+ * The selected path of dest to zebra again, where zebra takes it. What a
+ * table-map leaves of the route is asked where the message is made, for each of
+ * its paths, and one that leaves nothing is withdrawn there.
+ */
+static void bgp_zebra_announce_dest(struct bgp *bgp, struct bgp_dest *dest)
 {
 	struct bgp_path_info *pi = bgp_dest_selected(dest);
-	bool is_add = true;
 
-	if (!pi || !bgp_zebra_announce_eligible(pi))
-		return;
-
-	if (bgp->table_map[afi][safi].name) {
-		struct attr local_attr;
-		struct bgp_path_info local_info;
-
-		bgp_attr_dup_into(&local_attr, pi->attr);
-		bgp_path_info_copy_for_eval(&local_info, pi, &local_attr);
-
-		is_add = bgp_table_map_apply(bgp->table_map[afi][safi].map,
-					     bgp_dest_get_prefix(dest), &local_info);
-	}
-
-	bgp_zebra_route_install(dest, pi, bgp, is_add, NULL, false);
+	if (pi && bgp_zebra_announce_eligible(pi))
+		bgp_zebra_route_install(dest, pi, bgp, true, NULL, false);
 }
 
 /* Announce all routes of a table to zebra */
@@ -1963,7 +1953,7 @@ void bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi)
 		return;
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
-		bgp_zebra_announce_dest(bgp, afi, safi, dest);
+		bgp_zebra_announce_dest(bgp, dest);
 }
 
 /*
@@ -1981,7 +1971,7 @@ void bgp_zebra_announce_prefix(struct bgp *bgp, afi_t afi, safi_t safi, const st
 	dest = bgp_node_lookup(bgp->rib[afi][safi], p);
 	if (!dest)
 		return;
-	bgp_zebra_announce_dest(bgp, afi, safi, dest);
+	bgp_zebra_announce_dest(bgp, dest);
 	bgp_dest_unlock_node(dest);
 }
 
