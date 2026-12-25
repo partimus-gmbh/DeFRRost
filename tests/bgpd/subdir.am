@@ -2608,6 +2608,16 @@ tests_bgpd_test_bgp_evpn_es_told_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_es_told_SOURCES = tests/bgpd/test_bgp_evpn_es_told.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_es_told.py
 
+# what the log is told of the election of a segment's forwarder, over every sequence
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_df_tell
+endif
+tests_bgpd_test_bgp_evpn_df_tell_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_df_tell_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_df_tell_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_df_tell_SOURCES = tests/bgpd/test_bgp_evpn_df_tell.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_df_tell.py
+
 # which routes of its own a node has out for a local Ethernet segment, over all
 # facts and through every event in every state
 if BGPD

@@ -254,6 +254,9 @@ static int bgp_evpn_es_route_select_install_from(struct bgp *bgp, struct bgp_evp
 	bgp_evpn_es_peer_settle(bgp, es, &named);
 	if (!ipaddr_is_same(&named, was))
 		bgp_evpn_es_peer_settle(bgp, es, was);
+	if (((const struct prefix_evpn *)bgp_dest_get_prefix(dest))->prefix.route_type ==
+	    BGP_EVPN_ES_ROUTE)
+		bgp_evpn_df_mark(es);
 	bgp_path_dest_selection_taken(dest);
 	return ret;
 }
@@ -1556,21 +1559,9 @@ bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp_evpn_es *es,
 			   &es_vtep->vtep_ip, esr ? "esr" : "ead", df_alg, df_pref);
 
 	if (esr) {
-		bool news = !CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR) ||
-			    es_vtep->df_alg != df_alg || es_vtep->df_pref != df_pref;
-
 		SET_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR);
 		es_vtep->df_pref = df_pref;
 		es_vtep->df_alg = df_alg;
-		/* FRR only implements preference-based DF election */
-		if (df_alg != EVPN_MH_DF_ALG_PREF && news) {
-			char alg_buf[EVPN_DF_ALG_STR_LEN];
-
-			zlog_warn("es %s vtep %pIA Type-4 ESR df_alg %s (%u); only preference (%u) is supported",
-				  es->esi_str, &vtep_ip,
-				  evpn_es_df_alg2str(df_alg, alg_buf, sizeof(alg_buf)), df_alg,
-				  EVPN_MH_DF_ALG_PREF);
-		}
 	} else {
 		++es_vtep->evi_cnt;
 	}
@@ -1684,6 +1675,7 @@ static void bgp_evpn_es_peers_settle(struct bgp *bgp, struct bgp_evpn_es *es)
 
 		bgp_evpn_es_peer_settle(bgp, es, &vtep_ip);
 	}
+	bgp_evpn_df_mark(es);
 }
 
 /********************** ES MAC-IP paths *************************************
@@ -2279,6 +2271,8 @@ static void bgp_evpn_es_local_info_clear(struct bgp_evpn_es *es, bool finish)
 
 	was_local = bgp_evpn_es_answers_local(&esi);
 	UNSET_FLAG(es->flags, BGP_EVPNES_LOCAL | BGP_EVPNES_ENDS);
+	es->df_marked = false;
+	bgp_evpn_df_told_fini(&es->df_told);
 
 	/* remove from the ES local list */
 	list_delete_node(bgp_mh_info->local_es_list, &es->es_listnode);
@@ -2855,8 +2849,9 @@ static void bgp_evpn_es_show_entry(struct vty *vty,
 		}
 		json_object_int_add(json, "vniCount",
 				listcount(es->es_evi_list));
+		bgp_evpn_df_mismatch_json(es, json);
 	} else {
-		char type_str[4];
+		char type_str[8];
 		char vtep_str[ES_VTEP_LIST_STR_SZ + BGP_EVPN_VTEPS_FLAG_STR_SZ];
 
 		type_str[0] = '\0';
@@ -2868,6 +2863,8 @@ static void bgp_evpn_es_show_entry(struct vty *vty,
 			strlcat(type_str, "R", sizeof(type_str));
 		if (es->inconsistencies)
 			strlcat(type_str, "I", sizeof(type_str));
+		if (bgp_evpn_df_mismatched(es))
+			strlcat(type_str, "M", sizeof(type_str));
 
 		bgp_evpn_es_vteps_str(vtep_str, es, sizeof(vtep_str));
 
@@ -2885,12 +2882,12 @@ static void bgp_evpn_es_show_entry(struct vty *vty,
 static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 		struct bgp_evpn_es *es, json_object *json)
 {
-	const struct bgp_evpn_df_conf *conf = bgp_evpn_is_es_local(es)
-						      ? bgp_evpn_df_conf_find(&es->esi)
-						      : NULL;
 	char rd[RD_ADDRSTRLEN + 64];
 
 	if (json) {
+		const struct bgp_evpn_df_conf *conf = bgp_evpn_is_es_local(es)
+							      ? bgp_evpn_df_conf_find(&es->esi)
+							      : NULL;
 		json_object *json_flags;
 		json_object *json_incons;
 		json_object *json_vteps;
@@ -2932,6 +2929,7 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 				es->incons_evi_vtep_cnt);
 		if (conf)
 			json_object_int_add(json, "localEsDfPreference", conf->pref);
+		bgp_evpn_df_es_json(es, json);
 		if (listcount(es->es_vtep_list)) {
 			json_vteps = json_object_new_array();
 			for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node,
@@ -2973,8 +2971,7 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 			strlcpy(rd, "-", sizeof(rd));
 		vty_out(vty, " RD: %s\n", rd);
 		vty_out(vty, " Originator-IP: %pIA\n", &es->originator_ip);
-		if (conf)
-			vty_out(vty, " Local ES DF preference: %u\n", conf->pref);
+		bgp_evpn_df_es_show(vty, es);
 		if (CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS))
 			vty_out(vty, " LACP bypass: on\n");
 		vty_out(vty, " Redundancy mode of the peers: %s%s\n",
@@ -3026,7 +3023,7 @@ void bgp_evpn_es_show(struct vty *vty, bool uj, bool detail)
 	} else {
 		if (!detail) {
 			vty_out(vty,
-				"ES Flags: B - bypass, L local, R remote, I inconsistent\n");
+				"ES Flags: B - bypass, L local, R remote, I inconsistent, M mismatch in the election\n");
 			vty_out(vty,
 				"VTEP Flags: E ESR/Type-4, A active nexthop\n");
 			vty_out(vty,

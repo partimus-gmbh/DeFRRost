@@ -12,6 +12,7 @@
 #include "vxlan.h"
 #include "lib/evpn_es_forward.h"
 #include "zapi_evpn.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_es_answer.h"
 #include "bgpd/bgp_evpn_es_told.h"
 #include "bgpd/bgp_evpn_es_word.h"
@@ -188,6 +189,13 @@ struct bgp_evpn_es {
 	 * with the ES's
 	 */
 	uint32_t incons_evi_vtep_cnt;
+
+	/*
+	 * [EVPNES_LOCAL] The election of the forwarder (bgp_evpn_df.h): the pass
+	 * has to look at the ES, and what the log knows.
+	 */
+	bool df_marked;
+	struct bgp_evpn_df_told df_told;
 
 	QOBJ_FIELDS;
 };

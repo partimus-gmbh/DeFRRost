@@ -5,16 +5,23 @@
 
 /*
  * The election of the forwarder of a local Ethernet segment, around the
- * function of lib/evpn_df_election.h: what this node has set, and what an ES
- * route says.
+ * function of lib/evpn_df_election.h: what this node has set, what the ES routes
+ * in the segment's table say, and what is shown and logged of both.
+ *
+ * This node takes part by its own ES route in that table and by nothing else.
+ * No answer is kept, who wants one asks again. Kept is only what the log was
+ * told last, so that a difference between the nodes is told once.
  */
 
 #ifndef _FRR_BGP_EVPN_DF_H
 #define _FRR_BGP_EVPN_DF_H
 
 #include "lib/evpn_df_election.h"
+#include "lib/json.h"
 
 struct attr;
+struct bgp_evpn_es;
+struct vty;
 
 /* EVIs for which the lowest preference forwards, both ends among them */
 struct bgp_evpn_df_range {
@@ -44,6 +51,42 @@ extern struct evpn_df_say bgp_evpn_df_conf_say(const struct bgp_evpn_df_conf *co
 /* What an ES route with attr says. One without the community, or with several, says nothing. */
 extern struct evpn_df_say bgp_evpn_df_attr_say(const struct attr *attr);
 
+/* What the log knows of a segment. */
+struct bgp_evpn_df_told {
+	/* darr, NULL: no difference */
+	char *mismatch;
+	/* alg is the one in use when this node was last a member */
+	bool elected;
+	uint8_t alg;
+};
+
+enum bgp_evpn_df_news {
+	BGP_EVPN_DF_NEWS_NONE,
+	/* a difference comes, or is another one now */
+	BGP_EVPN_DF_NEWS_MISMATCH,
+	BGP_EVPN_DF_NEWS_MISMATCH_OVER,
+	/* all say the same as before and after, and it is another algorithm */
+	BGP_EVPN_DF_NEWS_ALGORITHM,
+};
+
+/*
+ * What is new for the log, and told follows it. member: this node's route is in
+ * the table. Without it this node compares nobody with itself, and what it told
+ * stands: a port that flaps is no news. mismatch: the differences of now, NULL
+ * without one.
+ */
+extern enum bgp_evpn_df_news bgp_evpn_df_tell(struct bgp_evpn_df_told *told, bool member,
+					      const char *mismatch, uint8_t alg);
+extern void bgp_evpn_df_told_fini(struct bgp_evpn_df_told *told);
+
+/* An ES route in the table of es was selected, changed or went. */
+extern void bgp_evpn_df_mark(struct bgp_evpn_es *es);
 extern void bgp_evpn_df_finish(void);
+
+/* The shows. All write nothing for a segment that is not local. */
+extern bool bgp_evpn_df_mismatched(struct bgp_evpn_es *es);
+extern void bgp_evpn_df_mismatch_json(struct bgp_evpn_es *es, json_object *json);
+extern void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json);
+extern void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es);
 
 #endif /* _FRR_BGP_EVPN_DF_H */
