@@ -37,6 +37,7 @@ extern "C" {
 
 struct interface;
 struct zebra_evpn;
+struct zebra_evpn_es;
 struct zebra_l3vni;
 struct zevpn_binding;
 
@@ -340,14 +341,19 @@ extern int64_t zevpn_dev_live_incarnation(ifindex_t ifindex);
 extern bool zevpn_dev_take_down(ifindex_t ifindex);
 
 /*
- * The VLANs of the VXLAN devices in a bridge as zebra has last seen them
- * (zebra_evpn_port.h). The intake makes and ends the part of a device with
- * its attachment, the adapter asks the dataplane for them by itself.
+ * The VLANs of the VXLAN devices and of the bonds of segments in a bridge as
+ * zebra has last seen them (zebra_evpn_port.h). The intake makes and ends the
+ * part of a device with its attachment, that of a bond with its segment too. The
+ * adapter asks the dataplane for them by itself, and tells the segment's loop when
+ * they or the reason to doubt them are others.
  *
  * zevpn_port_bell(): the kernel told something about the VLANs of the device
  * ifindex. It is asked soon, what the message says is not looked at.
  * zevpn_port_answer(): a question of dplane_port_vlan_read() is back, read or
  * not. The context stays the caller's.
+ * zevpn_port_segment(): a segment came to the device ifindex or left it.
+ * zebra_evpn_es_dp_port(): what the kernel said of the segment's port, none of the
+ * rest of *vlans (zevpn_port_vlans()).
  * zevpn_port_view_of(): the VXLAN device ifindex as a reader sees it, false
  * if the record of that index is none. The view is good until the next
  * message or answer is handled.
@@ -356,6 +362,8 @@ extern bool zevpn_dev_take_down(ifindex_t ifindex);
  */
 extern void zevpn_port_bell(ifindex_t ifindex);
 extern void zevpn_port_answer(struct zebra_dplane_ctx *ctx);
+extern void zevpn_port_segment(ifindex_t ifindex);
+extern void zebra_evpn_es_dp_port(const struct zebra_evpn_es *es, struct zevpn_dp_vlans *vlans);
 extern bool zevpn_port_view_of(ifindex_t ifindex, struct zevpn_port_view *view);
 extern bool zevpn_port_blocked(ifindex_t ifindex, vlanid_t vlan);
 
