@@ -115,7 +115,7 @@ static void requests(void)
 				ok = ok && length == stream_get_endp(s) &&
 				     length == stream_get_getp(s) &&
 				     marker == ZEBRA_HEADER_MARKER && version == ZSERV_VERSION &&
-				     version == 8 && vrf_id == 12 && command_read == command &&
+				     version == 9 && vrf_id == 12 && command_read == command &&
 				     connected == !!(f & 1) && resolve == !!(f & 2) &&
 				     safi == SAFI_UNICAST && family == p->family &&
 				     plen == p->prefixlen &&
@@ -207,12 +207,16 @@ static bool header_at(struct stream *s, size_t off, const struct zapi_nht_answer
 	const uint8_t *d = STREAM_DATA(s);
 	size_t len = stream_get_endp(s);
 	uint64_t id = 0;
+	uint32_t change = 0;
 
 	if (len != off + ZAPI_NHT_ANSWER_HEADER_SIZE + stream_get_endp(t))
 		return false;
 	for (int i = 0; i < 8; i++)
 		id = id << 8 | d[off + 1 + i];
+	for (int i = 0; i < 4; i++)
+		change = change << 8 | d[off + 10 + i];
 	return d[off] == want->flags && id == want->id && d[off + 9] == want->producer &&
+	       change == want->change &&
 	       !memcmp(d + off + ZAPI_NHT_ANSWER_HEADER_SIZE, STREAM_DATA(t), stream_get_endp(t)) &&
 	       (size_t)(d[0] << 8 | d[1]) == len;
 }
@@ -260,7 +264,8 @@ static bool decodes(struct stream *s, const struct prefix *match,
 	if (!ok)
 		return true;
 	if (!prefix_same(&m, match) || got.flags != want->flags || got.id != want->id ||
-	    got.producer != want->producer || nhr.srte_color != today.srte_color)
+	    got.producer != want->producer || got.change != want->change ||
+	    nhr.srte_color != today.srte_color)
 		return false;
 	if (nhr.type != today.type || nhr.instance != today.instance ||
 	    nhr.distance != today.distance || nhr.metric != today.metric ||
@@ -308,12 +313,14 @@ static void rib_answers(void)
 	rnh.state = &re;
 	rnh.flags = ZEBRA_NHT_CONNECTED | ZEBRA_NHT_DELETED;
 	rnh.id = 0x1122334455667788ULL;
+	rnh.change = 0x99aabbcc;
 
 	for (int c = 0; c < 2; c++) {
 		uint32_t color = c ? 10 : 0;
 		struct zapi_nht_answer want = {
 			.flags = ZAPI_NHT_CONNECTED,
 			.id = rnh.id,
+			.change = rnh.change,
 			.producer = c ? ZAPI_NHT_PRODUCER_POLICY_DOWN : ZAPI_NHT_PRODUCER_RIB,
 		};
 
@@ -333,7 +340,9 @@ static void rib_answers(void)
 	/* no resolving route: the empty answer, with the registration's header */
 	rnh.state = NULL;
 	{
-		struct zapi_nht_answer want = { .flags = ZAPI_NHT_CONNECTED, .id = rnh.id };
+		struct zapi_nht_answer want = { .flags = ZAPI_NHT_CONNECTED,
+						.id = rnh.id,
+						.change = rnh.change };
 
 		s = zebra_rnh_answer_encode(&rnh, 12, 0, ZAPI_NHT_PRODUCER_RIB);
 		t = stream_new_expandable(ZEBRA_MAX_PACKET_SIZ);

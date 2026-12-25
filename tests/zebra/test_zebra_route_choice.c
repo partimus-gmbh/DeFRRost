@@ -1415,22 +1415,26 @@ static bool tracked_over_a_group(void)
 static bool tracked_over_a_refused_group(void)
 {
 	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(subject_vrf);
+	uint32_t change;
 	bool good;
 
 	daemon_has_group(DEVICE_BIT(A));
 	daemon_sends(0, GROUP_ID);
 	assert(rest() && goes_by(DEVICE_BIT(A)));
 	tracking_starts();
+	change = tracked()->change;
 	kernel.refuses_group = true;
 	daemon_has_group(DEVICE_BIT(B));
 	good = rest() && kernel_goes_by() == DEVICE_BIT(A) &&
 	       answered_by(DEVICE_BIT(A), "refused") && !answers;
 	/* also for somebody who asks only now */
 	zebra_evaluate_rnh(zvrf, afi, 1, &subject, SAFI_UNICAST);
-	good = answered_by(DEVICE_BIT(A), "asked again") && answers == 1 && good;
+	good = answered_by(DEVICE_BIT(A), "asked again") && answers == 1 &&
+	       tracked()->change == change && good;
 	kernel.refuses_group = false;
 	daemon_has_group(BOTH);
-	good = rest() && good && goes_by(BOTH) && answered_by(BOTH, "taken") && answers == 2;
+	good = rest() && good && goes_by(BOTH) && answered_by(BOTH, "taken") && answers == 2 &&
+	       tracked()->change != change;
 	zebra_remove_rnh_client(tracked(), &tracker);
 	route_goes(ZEBRA_ROUTE_BGP);
 	return good;
