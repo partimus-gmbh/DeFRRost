@@ -124,6 +124,37 @@ for device in ["a device per VNI", "single VXLAN device"]:
     ]:
         TestZebraEvpnMember.okfail("%s, %s" % (device, case))
 
+for device in ["a device per VNI", "single VXLAN device"]:
+    for case in [
+        "it names the first",
+        "the second's domain waits",
+        "the first gone",
+        "the second's domain has it",
+        "the SVI finds the second",
+        "the second down",
+        "the second down, no domain",
+        "the second up",
+        "the second up, its domain waits",
+        "the third gone",
+        "the third gone, the domain",
+        "none is left",
+    ]:
+        TestZebraEvpnMember.okfail("%s, VLAN of three: %s" % (device, case))
+
+for case in [
+    "a VLAN of two",
+    "two exchange their VLANs, the first",
+    "two exchange their VLANs, the second",
+    "one leaves the VLAN of two, one comes",
+    "and to the VLAN that one left",
+    "the first map again, the first",
+    "the first map again, the second",
+    "all go and one comes",
+    "nobody has the VLAN",
+    "the device gone",
+]:
+    TestZebraEvpnMember.okfail("a map: %s" % case)
+
 for case in [
     "members: a bound instance lists its bridge domain",
     "members: an instance outlives its VRF and lists none",

@@ -839,6 +839,31 @@ static void check_vlan(const char *name, vlanid_t vid, const char *want)
 	check(name, got, want);
 }
 
+/* The VNI of the L2 instance that a VLAN's segments and neighbors belong to */
+static void check_vlan_domain(const char *name, vlanid_t vid, const char *want)
+{
+	const struct zebra_evpn_access_bd *acc_bd = zebra_evpn_acc_vl_find(vid, bridge);
+	char got[64] = "none";
+
+	if (acc_bd && acc_bd->zevpn)
+		snprintfrr(got, sizeof(got), "VNI %u", acc_bd->zevpn->vni);
+	check(name, got, want);
+}
+
+/* The kernel tells the VLAN-to-VNI map of a single VXLAN device, n VNIs with their VLANs */
+static void vni_maps_told(struct interface *vx, const struct zebra_vxlan_vni *carried,
+			  unsigned int n)
+{
+	struct hash *vnis = zebra_vxlan_vni_table_create();
+	struct zebra_vxlan_vni vni;
+
+	for (unsigned int i = 0; i < n; i++) {
+		vni = carried[i];
+		(void)hash_get(vnis, &vni, zebra_vxlan_vni_alloc);
+	}
+	zebra_vxlan_if_vni_table_add_update(vx, vnis);
+}
+
 static const char *kind(bool svd)
 {
 	return svd ? "single VXLAN device" : "a device per VNI";
@@ -948,6 +973,90 @@ static void vlan_next_vni(void)
 	declare_red(RED_JSON, "");
 	red_svi_free(svi);
 	vxlan_free(vx2);
+}
+
+/*
+ * Several VNIs have a VLAN and the one it names goes: it names one that is
+ * left, the lowest, and its SVI finds that one's bridge domain.
+ */
+static void vlan_left(bool svd)
+{
+	struct interface *first = vxlan_new("vx-left1", svd, 4050, 90);
+	struct interface *second = vxlan_new("vx-left2", svd, 4051, 90);
+	struct interface *third = vxlan_new("vx-left3", svd, 4052, 90);
+	struct interface *svi = red_svi_new("svi-left", 90);
+	const struct zebra_evpn *zevpn;
+	char name[128], got[64];
+
+	declare_red(RED_JSON, RED_BD_JSON("bd-left", "4051"));
+	svi_up(svi, true);
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: it names the first", kind(svd));
+	check_vlan(name, 90, "vni 4050 count 3");
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second's domain waits", kind(svd));
+	check_vlan_domain(name, 90, "none");
+	vxlan_free(first);
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the first gone", kind(svd));
+	check_vlan(name, 90, "vni 4051 count 2");
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second's domain has it", kind(svd));
+	check_vlan_domain(name, 90, "VNI 4051");
+	zevpn = zebra_evpn_from_svi(svi, bridge);
+	snprintfrr(got, sizeof(got), "VNI %u", zevpn ? zevpn->vni : 0);
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the SVI finds the second", kind(svd));
+	check(name, got, "VNI 4051");
+	vxlan_up(second, false);
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second down", kind(svd));
+	check_vlan(name, 90, "vni 4052 count 1");
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second down, no domain", kind(svd));
+	check_vlan_domain(name, 90, "none");
+	vxlan_up(second, true);
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second up", kind(svd));
+	check_vlan(name, 90, "vni 4052 count 2");
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second up, its domain waits",
+		   kind(svd));
+	check_vlan_domain(name, 90, "none");
+	vxlan_free(third);
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the third gone", kind(svd));
+	check_vlan(name, 90, "vni 4051 count 1");
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the third gone, the domain", kind(svd));
+	check_vlan_domain(name, 90, "VNI 4051");
+	declare_red(RED_JSON, "");
+	red_svi_free(svi);
+	vxlan_free(second);
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: none is left", kind(svd));
+	check_vlan(name, 90, "none");
+}
+
+/* One map has another VLAN for several VNIs, whichever of them has its turn first */
+static void vlan_left_in_a_map(void)
+{
+	const struct zebra_vxlan_vni before[] = { { .vni = 4053, .access_vlan = 91 },
+						  { .vni = 4054, .access_vlan = 92 },
+						  { .vni = 4055, .access_vlan = 93 },
+						  { .vni = 4056, .access_vlan = 93 },
+						  { .vni = 4057, .access_vlan = 94 } };
+	const struct zebra_vxlan_vni behind[] = { { .vni = 4053, .access_vlan = 92 },
+						  { .vni = 4054, .access_vlan = 91 },
+						  { .vni = 4055, .access_vlan = 94 },
+						  { .vni = 4056, .access_vlan = 93 },
+						  { .vni = 4057, .access_vlan = 93 } };
+	const struct zebra_vxlan_vni last[] = { { .vni = 4058, .access_vlan = 93 } };
+	struct interface *vx = vxlan_new("vx-map", true, 4053, 91);
+
+	vni_maps_told(vx, before, array_size(before));
+	check_vlan("a map: a VLAN of two", 93, "vni 4055 count 2");
+	vni_maps_told(vx, behind, array_size(behind));
+	check_vlan("a map: two exchange their VLANs, the first", 91, "vni 4054 count 1");
+	check_vlan("a map: two exchange their VLANs, the second", 92, "vni 4053 count 1");
+	check_vlan("a map: one leaves the VLAN of two, one comes", 93, "vni 4056 count 2");
+	check_vlan("a map: and to the VLAN that one left", 94, "vni 4055 count 1");
+	vni_maps_told(vx, before, array_size(before));
+	check_vlan("a map: the first map again, the first", 91, "vni 4053 count 1");
+	check_vlan("a map: the first map again, the second", 92, "vni 4054 count 1");
+	vni_maps_told(vx, last, array_size(last));
+	check_vlan("a map: all go and one comes", 93, "vni 4058 count 1");
+	check_vlan("a map: nobody has the VLAN", 94, "none");
+	vxlan_free(vx);
+	check_vlan("a map: the device gone", 93, "none");
 }
 
 /* RED's L3VNI in the domain named domain: another name, another instance */
@@ -1918,14 +2027,12 @@ static void vlans_told(struct interface *port, vlanid_t first, vlanid_t last, ui
 	dplane_ctx_fini(&ctx);
 }
 
-/* The kernel tells the VLAN-to-VNI map of a single VXLAN device: vni on vid. */
+/* The same map with vni on vid alone */
 static void vni_map_told(struct interface *vx, vni_t vni, vlanid_t vid)
 {
-	struct zebra_vxlan_vni carried = { .vni = vni, .access_vlan = vid };
-	struct hash *vnis = zebra_vxlan_vni_table_create();
+	const struct zebra_vxlan_vni carried = { .vni = vni, .access_vlan = vid };
 
-	(void)hash_get(vnis, &carried, zebra_vxlan_vni_alloc);
-	zebra_vxlan_if_vni_table_add_update(vx, vnis);
+	vni_maps_told(vx, &carried, 1);
 }
 
 /* How often zebra sent command since first */
@@ -5282,6 +5389,9 @@ int main(int argc, char **argv)
 	vlan_next_vni();
 	vlan_shared(false);
 	vlan_shared(true);
+	vlan_left(false);
+	vlan_left(true);
+	vlan_left_in_a_map();
 
 	in_child("members: the cases ran to their end", members_rows);
 	in_child("held: the cases ran to their end", held_rows);
