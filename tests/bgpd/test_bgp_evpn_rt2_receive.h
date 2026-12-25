@@ -14,6 +14,7 @@
 #define _FRR_TEST_BGP_EVPN_RT2_RECEIVE_H
 
 #include "prefix.h"
+#include "lib/zclient.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_route.h"
@@ -29,5 +30,14 @@ extern void __wrap_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *fr
 					      struct bgp_path_info *path_vrf);
 extern void __real_bgp_evpn_path_es_local_settle(struct bgp_path_info *pi);
 extern void __wrap_bgp_evpn_path_es_local_settle(struct bgp_path_info *pi);
+extern void __wrap_bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf);
+extern void __wrap_bgp_zebra_announce_table(struct bgp *bgp, afi_t a, safi_t safi);
+extern void __wrap_bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *info,
+					   struct bgp *bgp, bool install, struct evpn_bd *vpn,
+					   bool is_sync);
+extern enum zclient_send_status __real_zclient_send_message(struct zclient *zclient);
+extern enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient);
+extern enum zclient_send_status __wrap_zclient_nhg_send(struct zclient *zclient, int cmd,
+							struct zapi_nhg *api_nhg);
 
 #endif /* _FRR_TEST_BGP_EVPN_RT2_RECEIVE_H */

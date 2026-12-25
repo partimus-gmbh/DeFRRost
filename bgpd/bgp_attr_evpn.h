@@ -55,6 +55,13 @@ extern char *ecom_mac2str(char *ecom_mac);
 
 extern void bgp_add_routermac_ecom(struct attr *attr, struct ethaddr *routermac);
 extern bool bgp_attr_rmac(struct attr *attr, struct ethaddr *rmac);
+/*
+ * The encapsulations a route names in its Encapsulation extended communities
+ * (RFC 8365 5.1.3), the one meaning for all who ask. named: at least one.
+ * vxlan: VXLAN is among them. Tunnel type 0 is reserved and names nothing, and
+ * the Tunnel Encapsulation attribute does not count.
+ */
+extern void bgp_attr_evpn_encaps(const struct attr *attr, bool *named, bool *vxlan);
 extern bool bgp_attr_esi_label(struct attr *attr, mpls_label_t *label);
 extern uint32_t bgp_attr_mac_mobility_seqnum(struct attr *attr);
 extern void bgp_attr_default_gw(struct attr *attr);

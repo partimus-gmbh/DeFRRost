@@ -10,7 +10,9 @@
  * the neighbor of its route:
  * - an IP prefix route with a VXLAN encapsulation is imported into the
  *   unicast RIB of the default VRF;
- * - one with a label and no encapsulation is projected into the VPN RIB.
+ * - one with a label and no encapsulation is projected into the VPN RIB;
+ * - a MAC/IP route with a second label is a host route of the unicast RIB. The
+ *   unicast cases run again with hosts in the place of the prefixes.
  * In each of the four RIBs (IPv4 and IPv6, unicast and VPN) the neighbor has
  * one prefix by EVPN alone, one by EVPN and by the family itself, and one by
  * the family alone. What the family ends is what the neighbor sent in it.
@@ -56,9 +58,11 @@ struct rib {
 	afi_t afi;
 	safi_t safi;
 	const char *prefixes[SENT_BY_MAX];
+	/* the EVPN routes are those of hosts, MAC/IP routes */
+	bool hosts;
 };
 
-static const struct rib ribs[] = {
+static const struct rib prefix_ribs[] = {
 	{ "IPv4 unicast", AFI_IP, SAFI_UNICAST, { "10.1.1.0/24", "10.1.2.0/24", "10.1.3.0/24" } },
 	{ "IPv6 unicast",
 	  AFI_IP6,
@@ -70,6 +74,23 @@ static const struct rib ribs[] = {
 	  SAFI_MPLS_VPN,
 	  { "2001:db8:2:1::/64", "2001:db8:2:2::/64", "2001:db8:2:3::/64" } },
 };
+
+static const struct rib host_ribs[] = {
+	{ "IPv4 hosts",
+	  AFI_IP,
+	  SAFI_UNICAST,
+	  { "10.3.1.1/32", "10.3.1.2/32", "10.3.1.3/32" },
+	  .hosts = true },
+	{ "IPv6 hosts",
+	  AFI_IP6,
+	  SAFI_UNICAST,
+	  { "2001:db8:3::1/128", "2001:db8:3::2/128", "2001:db8:3::3/128" },
+	  .hosts = true },
+};
+
+/* the RIBs of the cases that run */
+static const struct rib *ribs = prefix_ribs;
+static size_t ribs_count = array_size(prefix_ribs);
 
 static struct bgp *base;
 static struct peer *from;
@@ -128,8 +149,13 @@ static void route_attr(struct attr *attr, const struct rib *rib, bool evpn)
 		.val = { ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, 0, 0, 0, 0, 0,
 			 BGP_ENCAP_TYPE_VXLAN },
 	};
+	/* the router MAC, without which an IP-VRF imports nothing over VXLAN */
+	static const struct ecommunity_val router_mac = {
+		.val = { ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 0x02, 0, 0, 0,
+			 3, 1 },
+	};
 	bool unicast = rib->safi == SAFI_UNICAST;
-	struct ecommunity_val val = vxlan;
+	struct ecommunity_val val = vxlan, mac = router_mac;
 	struct ecommunity *ecom;
 
 	bgp_attr_default_set(attr, base, BGP_ORIGIN_IGP);
@@ -145,6 +171,7 @@ static void route_attr(struct attr *attr, const struct rib *rib, bool evpn)
 	ecom = ecommunity_str2com(unicast ? "65001:4000" : "65001:9", ECOMMUNITY_ROUTE_TARGET, 0);
 	if (unicast) {
 		ecommunity_add_val(ecom, &val, false, false);
+		ecommunity_add_val(ecom, &mac, false, false);
 		attr->encap_tunneltype = BGP_ENCAP_TYPE_VXLAN;
 	}
 	bgp_attr_set_ecommunity(attr, ecommunity_intern(ecom));
@@ -163,6 +190,18 @@ static void evpn_prefix_of(const struct rib *rib, enum sent_by by, struct prefix
 	memset(evp, 0, sizeof(*evp));
 	evp->family = AF_EVPN;
 	evp->prefixlen = EVPN_ROUTE_PREFIXLEN;
+	if (rib->hosts) {
+		struct ipaddr *ip = &evp->prefix.macip_addr.ip;
+
+		evp->prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
+		evp->prefix.macip_addr.mac =
+			(struct ethaddr){ .octet = { 0x02, 0, 0, rib->afi, 4, by } };
+		if (rib->afi == AFI_IP)
+			ipaddr_set_v4(ip, p.u.prefix4);
+		else
+			ipaddr_set_v6(ip, &p.u.prefix6);
+		return;
+	}
 	evp->prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
 	evp->prefix.prefix_addr.ip_prefix_length = p.prefixlen;
 	if (rib->afi == AFI_IP) {
@@ -176,15 +215,17 @@ static void evpn_prefix_of(const struct rib *rib, enum sent_by by, struct prefix
 
 static void evpn_receive(const struct rib *rib, enum sent_by by)
 {
-	mpls_label_t label = MPLS_INVALID_LABEL;
+	/* a MAC/IP route has that of the bridge domain first */
+	mpls_label_t labels[2] = { MPLS_INVALID_LABEL, MPLS_INVALID_LABEL };
 	struct prefix_evpn evp;
 	struct attr attr;
 
 	evpn_prefix_of(rib, by, &evp);
 	route_attr(&attr, rib, true);
-	vni2label(L3VNI, &label);
+	vni2label(rib->hosts ? 100 : L3VNI, &labels[0]);
+	vni2label(L3VNI, &labels[1]);
 	bgp_update(from, (struct prefix *)&evp, 0, &attr, AFI_L2VPN, SAFI_EVPN, ZEBRA_ROUTE_BGP,
-		   BGP_ROUTE_NORMAL, &rd, &label, 1, 0, NULL, NULL);
+		   BGP_ROUTE_NORMAL, &rd, labels, rib->hosts ? 2 : 1, 0, NULL, NULL);
 	bgp_attr_unintern_sub(&attr);
 }
 
@@ -284,21 +325,21 @@ static unsigned int marked(const struct rib *rib, bool copy,
 /* The state every case starts from: all routes of the neighbor there, none stale. */
 static void all_received(void)
 {
-	for (size_t i = 0; i < array_size(ribs); i++) {
+	for (size_t i = 0; i < ribs_count; i++) {
 		evpn_withdraw(&ribs[i], BY_EVPN);
 		evpn_withdraw(&ribs[i], BY_BOTH);
 		family_withdraw(&ribs[i], BY_BOTH);
 		family_withdraw(&ribs[i], BY_FAMILY);
 	}
 	drain();
-	for (size_t i = 0; i < array_size(ribs); i++) {
+	for (size_t i = 0; i < ribs_count; i++) {
 		evpn_receive(&ribs[i], BY_EVPN);
 		evpn_receive(&ribs[i], BY_BOTH);
 		family_receive(&ribs[i], BY_BOTH);
 		family_receive(&ribs[i], BY_FAMILY);
 	}
 	drain();
-	for (size_t i = 0; i < array_size(ribs); i++) {
+	for (size_t i = 0; i < ribs_count; i++) {
 		given("the copies", copies_live(&ribs[i]) && !marked(&ribs[i], true, is_stale) &&
 					    !marked(&ribs[i], true, is_long_lived_stale));
 		given("the received routes",
@@ -310,7 +351,7 @@ static void all_received(void)
 /* The other RIBs, which the family of rib has no part in, are as they were. */
 static bool others_live(const struct rib *rib)
 {
-	for (size_t i = 0; i < array_size(ribs); i++)
+	for (size_t i = 0; i < ribs_count; i++)
 		if (&ribs[i] != rib && !(copies_live(&ribs[i]) && received_live(&ribs[i])))
 			return false;
 	return true;
@@ -578,7 +619,7 @@ static void start(void)
 	/* what its session would have brought */
 	from->connection->status = Established;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 1;
-	for (size_t i = 0; i < array_size(ribs); i++)
+	for (size_t i = 0; i < ribs_count; i++)
 		from->afc_nego[ribs[i].afi][ribs[i].safi] = 1;
 
 	rd.family = AF_UNSPEC;
@@ -586,13 +627,9 @@ static void start(void)
 	memcpy(rd.val, rd_octets, sizeof(rd_octets));
 }
 
-int main(int argc, char **argv)
+static void cases_run(void)
 {
-	setvbuf(stdout, NULL, _IOLBF, 0);
-	model_process_startup();
-	start();
-
-	for (size_t i = 0; i < array_size(ribs); i++) {
+	for (size_t i = 0; i < ribs_count; i++) {
 		refresh_case(&ribs[i]);
 		restart_cases(&ribs[i], false);
 		restart_cases(&ribs[i], true);
@@ -603,13 +640,27 @@ int main(int argc, char **argv)
 		if (ribs[i].safi == SAFI_MPLS_VPN)
 			vpn_import_case(&ribs[i]);
 	}
+}
+
+int main(int argc, char **argv)
+{
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	model_process_startup();
+	start();
+
+	cases_run();
+	bgp_clear_route_all(from);
+	drain();
+	ribs = host_ribs;
+	ribs_count = array_size(host_ribs);
+	cases_run();
 
 	/* the instance ends with every route and copy there */
 	all_received();
 	from->connection->status = Idle;
 	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
-	for (size_t i = 0; i < array_size(ribs); i++)
-		from->afc_nego[ribs[i].afi][ribs[i].safi] = 0;
+	for (size_t i = 0; i < array_size(prefix_ribs); i++)
+		from->afc_nego[prefix_ribs[i].afi][prefix_ribs[i].safi] = 0;
 	model_committed(NULL);
 	printf("end.\n");
 	model_process_shutdown();

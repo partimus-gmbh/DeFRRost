@@ -139,19 +139,27 @@ for what, sources in (
     (
         "BLUE imports from RED",
         (
+            "an IPv4 prefix",
+            "an IPv6 prefix",
+            "an IPv4 prefix with a gateway",
             "an IPv4 prefix with a segment",
             "an IPv6 prefix with a segment",
-            "an IPv4 prefix with a gateway",
             "an IPv6 prefix with a gateway",
             "a host on a segment",
         ),
     ),
     (
         "BLUE has gateway-ip",
-        ("an IPv4 prefix with a segment", "an IPv4 prefix with a gateway"),
+        ("an IPv4 prefix", "an IPv4 prefix with a gateway"),
     ),
 ):
     for source in sources:
+        if source.endswith("prefix with a segment"):
+            CHECKS += [
+                "%s: %s, BLUE has none" % (what, source),
+                "%s: %s, the received route keeps its own" % (what, source),
+            ]
+            continue
         CHECKS += [
             "%s: %s, BLUE advertises it" % (what, source),
             "%s: %s, BLUE's route has its own overlay index" % (what, source),

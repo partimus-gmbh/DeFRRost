@@ -2062,6 +2062,26 @@ tests_bgpd_test_bgp_evpn_bd_link_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_bd_link_SOURCES = tests/bgpd/test_bgp_evpn_bd_link.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_bd_link.py
 
+# what an EVPN route may be in an IP-VRF, every combination of the facts
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_vrf_import
+endif
+tests_bgpd_test_bgp_evpn_vrf_import_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_vrf_import_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_vrf_import_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_vrf_import_SOURCES = tests/bgpd/test_bgp_evpn_vrf_import.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_vrf_import.py
+
+# the members of a segment's nexthop groups, every state and two events
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_nhg_member
+endif
+tests_bgpd_test_bgp_evpn_nhg_member_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_nhg_member_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_nhg_member_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_nhg_member_SOURCES = tests/bgpd/test_bgp_evpn_nhg_member.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_nhg_member.py
+
 # the binding of an IP-VRF to zebra, every state against every input
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_link_bind
@@ -2189,6 +2209,41 @@ nodist_tests_bgpd_test_bgp_evpn_rt2_receive_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_rt2_receive.py
+
+# the forms of MAC/IP and IP prefix routes that an IP-VRF imports
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_tenant_import
+endif
+tests_bgpd_test_bgp_evpn_tenant_import_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_tenant_import_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_tenant_import_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_tenant_import_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_mac_exist \
+	-Wl,--wrap=bgp_evpn_mh_zebra_replay_vrf \
+	-Wl,--wrap=bgp_zebra_announce_table \
+	-Wl,--wrap=vpn_leak_from_vrf_withdraw \
+	-Wl,--wrap=zclient_send_message \
+	-Wl,--wrap=zclient_nhg_send \
+	-Wl,--wrap=bgp_zebra_route_install \
+	# end
+tests_bgpd_test_bgp_evpn_tenant_import_SOURCES = \
+	tests/bgpd/test_bgp_evpn_tenant_import.c \
+	tests/bgpd/test_bgp_evpn_rt2_receive.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_tenant_import_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_tenant_import.py
 
 # the receipt of type 3 routes by their originating router's IP address
 if BGPD

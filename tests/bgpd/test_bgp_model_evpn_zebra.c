@@ -830,9 +830,7 @@ static bool remote_halves_clean(void)
 		struct bgp_evpn_es_evi *entry = es_evi(segments[n], 100);
 
 		if (entry && !CHECK_FLAG(entry->flags, BGP_EVPNES_EVI_LOCAL) &&
-		    (entry->es_frag ||
-		     CHECK_FLAG(entry->flags,
-				BGP_EVPNES_EVI_ZEBRA_STALE | BGP_EVPNES_EVI_SWEEP_LOCAL_ROUTES)))
+		    (entry->es_frag || CHECK_FLAG(entry->flags, BGP_EVPNES_EVI_ZEBRA_STALE)))
 			return false;
 	}
 	return true;

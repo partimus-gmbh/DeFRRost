@@ -772,6 +772,9 @@ static void remote_route(struct peer *peer, const char *prefix)
 	struct ecommunity_val vxlan = { .val = { ECOMMUNITY_ENCODE_OPAQUE,
 						 ECOMMUNITY_OPAQUE_SUBTYPE_ENCAP, 0, 0, 0, 0, 0,
 						 BGP_ENCAP_TYPE_VXLAN } };
+	struct ecommunity_val router_mac = { .val = { ECOMMUNITY_ENCODE_EVPN,
+						      ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 0x02, 0,
+						      0, 0, 3, 1 } };
 	mpls_label_t label = {};
 	struct prefix_evpn evp = {};
 	struct attr attr = {};
@@ -789,6 +792,7 @@ static void remote_route(struct peer *peer, const char *prefix)
 	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
 	ecom = ecommunity_str2com("65001:4000", ECOMMUNITY_ROUTE_TARGET, 0);
 	ecommunity_add_val(ecom, &vxlan, false, false);
+	ecommunity_add_val(ecom, &router_mac, false, false);
 	/* interned, as an UPDATE's are */
 	bgp_attr_set_ecommunity(&attr, ecommunity_intern(ecom));
 	vni2label(4000, &label);
