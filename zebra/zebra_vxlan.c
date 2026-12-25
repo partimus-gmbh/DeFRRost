@@ -864,8 +864,8 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		vty_out(vty, "  State: %s\n", zl3vni_state2str(zl3vni));
 		if (!is_l3vni_oper_up(zl3vni))
 			vty_out(vty, "  Down Reason: %s\n",
-				zevpn_l3_word_name(zl3vni_down_reason(zl3vni)));
-		if (zl3vni_down_reason(zl3vni) == ZEVPN_L3_AMBIGUOUS)
+				zevpn_word_name(zl3vni_down_reason(zl3vni)));
+		if (zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, vty, NULL);
 		vty_out(vty, "  System MAC: %s\n",
 			zl3vni_sysmac2str(zl3vni, buf, sizeof(buf)));
@@ -899,8 +899,8 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		json_object_string_add(json, "state", zl3vni_state2str(zl3vni));
 		if (!is_l3vni_oper_up(zl3vni))
 			json_object_string_add(json, "downReason",
-					       zevpn_l3_word_name(zl3vni_down_reason(zl3vni)));
-		if (zl3vni_down_reason(zl3vni) == ZEVPN_L3_AMBIGUOUS)
+					       zevpn_word_name(zl3vni_down_reason(zl3vni)));
+		if (zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, NULL, json);
 		json_object_string_add(
 			json, "sysMac",
@@ -916,7 +916,7 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		json_object_int_add(json, "numArpNd", zebra_neigh_db_count(zl3vni->nh_table));
 		json_object_object_add(json, "l2Vnis", json_evpn_list);
 	}
-	zevpn_ep_show(zl3vni->binding, zevpn_l3_word_name(zl3vni_down_reason(zl3vni)), vty, json);
+	zevpn_ep_show(zl3vni->binding, zevpn_word_name(zl3vni_down_reason(zl3vni)), vty, json);
 }
 
 /* print a L3 VNI hash entry */
@@ -1804,7 +1804,7 @@ struct zebra_l3vni *zl3vni_add(const struct zevpn_inst_key *key, vni_t vni)
 
 	zl3vni->key = *key;
 	zl3vni->vrf_id = VRF_UNKNOWN;
-	zl3vni->held.place.word = ZEVPN_L3_NO_VRF;
+	zl3vni->held.place.word = ZEVPN_PLACE_NO_VRF;
 	zl3vni->misplaced_svi = IFINDEX_INTERNAL;
 	zl3vni->l2vnis = list_new();
 	zl3vni->l2vnis->cmp = zebra_evpn_list_cmp;
@@ -1931,11 +1931,11 @@ bool zl3vni_told(const struct zebra_l3vni *zl3vni)
 }
 
 /* What bgpd is told of an L3VNI that is up, as it is now */
-static struct zevpn_l3_content zl3vni_content(const struct zebra_l3vni *zl3vni)
+static struct zevpn_content zl3vni_content(const struct zebra_l3vni *zl3vni)
 {
-	const struct zevpn_l3_stand *held = &zl3vni->held;
+	const struct zevpn_stand *held = &zl3vni->held;
 	const struct interface *macvlan = zl3vni->binding->mac_vlan_if;
-	struct zevpn_l3_content content = {
+	struct zevpn_content content = {
 		.vrf_id = zl3vni->vrf_id,
 		.svi = held->place.svi.ifindex,
 		.svi_mac = held->svi_mac,
@@ -1966,7 +1966,7 @@ static struct zevpn_l3_content zl3vni_content(const struct zebra_l3vni *zl3vni)
  * Inform BGP about l3-vni.
  */
 static void zl3vni_send_add_to_client(const struct zebra_l3vni *zl3vni,
-				      const struct zevpn_l3_content *content)
+				      const struct zevpn_content *content)
 {
 	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
@@ -2023,25 +2023,24 @@ static void zl3vni_send_del_to_client(const struct zebra_l3vni *zl3vni, vrf_id_t
 
 static void zl3vni_tell_state(struct zebra_l3vni *zl3vni, bool up, bool asked)
 {
-	const struct zevpn_l3_content now = up ? zl3vni_content(zl3vni)
-					       : (struct zevpn_l3_content){};
-	struct zevpn_l3_told *told = &zl3vni->told;
+	const struct zevpn_content now = up ? zl3vni_content(zl3vni) : (struct zevpn_content){};
+	struct zevpn_told *told = &zl3vni->told;
 	uint32_t session = bgpd_session();
-	enum zevpn_l3_tell tell;
+	enum zevpn_tell tell;
 
 	/* BGP may not be running. */
 	if (!session)
 		return;
-	tell = zevpn_l3_tell(told, session, &now, up, asked);
-	if (tell == ZEVPN_L3_TELL_DEL) {
+	tell = zevpn_place_tell(told, session, &now, up, asked);
+	if (tell == ZEVPN_TELL_DEL) {
 		zl3vni_send_del_to_client(zl3vni, told->content.vrf_id);
 		told->there = false;
 		/* under another VRF it begins anew */
-		tell = zevpn_l3_tell(told, session, &now, up, asked);
+		tell = zevpn_place_tell(told, session, &now, up, asked);
 	}
-	if (tell == ZEVPN_L3_TELL_ADD) {
+	if (tell == ZEVPN_TELL_ADD) {
 		zl3vni_send_add_to_client(zl3vni, &now);
-		*told = (struct zevpn_l3_told){ .there = true, .session = session, .content = now };
+		*told = (struct zevpn_told){ .there = true, .session = session, .content = now };
 	}
 }
 
@@ -2705,7 +2704,7 @@ void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 			zl3vni->vni, zl3vni_vxlan_if_name(zl3vni), zl3vni_svi_if_name(zl3vni),
 			zl3vni_state2str(zl3vni), zl3vni_rmac2str(zl3vni, buf, sizeof(buf)),
 			is_l3vni_oper_up(zl3vni) ? "-"
-						 : zevpn_l3_word_name(zl3vni_down_reason(zl3vni)));
+						 : zevpn_word_name(zl3vni_down_reason(zl3vni)));
 	} else {
 		json_object *json_vrf = NULL;
 
@@ -2720,8 +2719,8 @@ void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 				       zl3vni_state2str(zl3vni));
 		if (!is_l3vni_oper_up(zl3vni))
 			json_object_string_add(json_vrf, "downReason",
-					       zevpn_l3_word_name(zl3vni_down_reason(zl3vni)));
-		if (zl3vni_down_reason(zl3vni) == ZEVPN_L3_AMBIGUOUS)
+					       zevpn_word_name(zl3vni_down_reason(zl3vni)));
+		if (zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_AMBIGUOUS)
 			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, NULL, json_vrf);
 		json_object_string_add(
 			json_vrf, "routerMac",

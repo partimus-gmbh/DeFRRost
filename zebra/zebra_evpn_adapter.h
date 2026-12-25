@@ -61,7 +61,7 @@ extern void zevpn_set_svi(const struct zevpn_binding *binding, struct interface 
 extern void zevpn_set_macvlan(const struct zevpn_binding *binding, struct interface *ifp);
 
 /* The devices of an L3 instance, NULL and 0 for none */
-struct zevpn_l3_devices {
+struct zevpn_devices {
 	struct interface *vxlan;
 	struct interface *bridge;
 	vlanid_t vlan;
@@ -74,7 +74,7 @@ struct zevpn_l3_devices {
  * interface for another device of the kernel. The instance gives back the pair
  * it has of the one before, and is withdrawn with that.
  */
-extern void zevpn_l3_bind(const struct zevpn_binding *binding, const struct zevpn_l3_devices *to,
+extern void zevpn_l3_bind(const struct zevpn_binding *binding, const struct zevpn_devices *to,
 			  bool other_device);
 
 /*

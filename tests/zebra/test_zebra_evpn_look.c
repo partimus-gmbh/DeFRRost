@@ -36,7 +36,7 @@
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
-#include "zebra/zebra_evpn_l3_bind.h"
+#include "zebra/zebra_evpn_place.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -209,14 +209,14 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *
 /* How often zebra has decided where RED's L3VNI stands */
 static unsigned int looks;
 
-__typeof__(zevpn_l3_decide) __real_zevpn_l3_decide;
-__typeof__(zevpn_l3_decide) __wrap_zevpn_l3_decide;
+__typeof__(zevpn_place_decide) __real_zevpn_place_decide;
+__typeof__(zevpn_place_decide) __wrap_zevpn_place_decide;
 
-struct zevpn_l3_place __wrap_zevpn_l3_decide(const struct zevpn_l3_facts *facts)
+struct zevpn_place __wrap_zevpn_place_decide(const struct zevpn_place_facts *facts)
 {
 	if (facts->tenant && facts->tenant->vrf_id == RED_ID)
 		looks++;
-	return __real_zevpn_l3_decide(facts);
+	return __real_zevpn_place_decide(facts);
 }
 
 /* How often zebra went on to the next one of a sorted table, the interfaces are one */

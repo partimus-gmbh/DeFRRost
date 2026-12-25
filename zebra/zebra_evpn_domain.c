@@ -471,7 +471,7 @@ static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_
 {
 	struct vrf *vrf;
 	struct zebra_l3vni *zl3vni;
-	enum zevpn_l3_word down;
+	enum zevpn_word down;
 
 	st->reason = zevpn_domain_reason(why);
 	if (st->reason)
@@ -484,8 +484,8 @@ static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_
 	/* live, also in a VRF the kernel renamed since */
 	if (zl3vni && zebra_evpn_l3vni_admitted(e->vni)) {
 		down = zl3vni_down_reason(zl3vni);
-		if (down != ZEVPN_L3_UP)
-			st->reason = zevpn_l3_word_name(down);
+		if (down != ZEVPN_PLACE_UP)
+			st->reason = zevpn_word_name(down);
 		return;
 	}
 	vrf = vrf_lookup_by_name(e->linux_vrf);

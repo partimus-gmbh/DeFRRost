@@ -32,7 +32,7 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_adapter.h"
-#include "zebra/zebra_evpn_l3_bind.h"
+#include "zebra/zebra_evpn_place.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
@@ -81,7 +81,7 @@ static unsigned int work;
 static bool walking;
 
 __typeof__(typed_rb_next) __real_typed_rb_next, __wrap_typed_rb_next;
-__typeof__(zevpn_l3_decide) __real_zevpn_l3_decide, __wrap_zevpn_l3_decide;
+__typeof__(zevpn_place_decide) __real_zevpn_place_decide, __wrap_zevpn_place_decide;
 __typeof__(strcmp) __real_strcmp, __wrap_strcmp;
 
 struct typed_rb_entry *__wrap_typed_rb_next(const struct typed_rb_entry *entry)
@@ -107,10 +107,10 @@ void __wrap_zevpn_look_due(void)
 	walking = false;
 }
 
-struct zevpn_l3_place __wrap_zevpn_l3_decide(const struct zevpn_l3_facts *facts)
+struct zevpn_place __wrap_zevpn_place_decide(const struct zevpn_place_facts *facts)
 {
 	work++;
-	return __real_zevpn_l3_decide(facts);
+	return __real_zevpn_place_decide(facts);
 }
 
 int __wrap_strcmp(const char *a, const char *b)

@@ -6,7 +6,7 @@ import frrtest
 
 
 class TestEvpnL3Bind(frrtest.TestMultiOut):
-    program = "./test_evpn_l3_bind"
+    program = "./test_evpn_place"
 
 
 # the checks of the program, in the order it runs them

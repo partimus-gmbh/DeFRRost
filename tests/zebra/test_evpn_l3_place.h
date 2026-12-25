@@ -15,11 +15,11 @@
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_vxlan_private.h"
 
-static inline struct zevpn_l3_devices l3_devices(const struct zebra_l3vni *zl3vni)
+static inline struct zevpn_devices l3_devices(const struct zebra_l3vni *zl3vni)
 {
 	const struct zevpn_binding *b = zl3vni->binding;
 
-	return (struct zevpn_l3_devices){
+	return (struct zevpn_devices){
 		.vxlan = b->vxlan_if,
 		.bridge = b->bridge_if,
 		.vlan = b->vid,
@@ -32,7 +32,7 @@ static inline struct zevpn_l3_devices l3_devices(const struct zebra_l3vni *zl3vn
 static inline void l3_on_vxlan(struct zebra_l3vni *zl3vni, struct interface *vxlan)
 {
 	const struct zevpn_binding *b = zl3vni->binding;
-	struct zevpn_l3_devices to = l3_devices(zl3vni);
+	struct zevpn_devices to = l3_devices(zl3vni);
 	const struct interface *before = to.vxlan;
 
 	to.vxlan = vxlan;
@@ -49,12 +49,12 @@ static inline void l3_on_vxlan(struct zebra_l3vni *zl3vni, struct interface *vxl
 /* It has this SVI and is up on it, or has none and is down */
 static inline void l3_on_svi(struct zebra_l3vni *zl3vni, struct interface *svi)
 {
-	struct zevpn_l3_devices to = l3_devices(zl3vni);
+	struct zevpn_devices to = l3_devices(zl3vni);
 
 	to.svi = svi;
 	zevpn_l3_bind(zl3vni->binding, &to, false);
 	zl3vni->held.place.svi.ifindex = svi ? svi->ifindex : 0;
-	zl3vni->held.place.word = svi ? ZEVPN_L3_UP : ZEVPN_L3_NO_SVI;
+	zl3vni->held.place.word = svi ? ZEVPN_PLACE_UP : ZEVPN_PLACE_NO_SVI;
 }
 
 /* What zebra does behind a message about the device, once its handlers are through */

@@ -3254,7 +3254,7 @@ static void ep_move_rows(void)
 
 static const char *l3_reason(void)
 {
-	const char *reason = zevpn_l3_word_name(zl3vni_down_reason(zl3vni_lookup(RED_L3VNI)));
+	const char *reason = zevpn_word_name(zl3vni_down_reason(zl3vni_lookup(RED_L3VNI)));
 
 	return reason ? reason : "up";
 }

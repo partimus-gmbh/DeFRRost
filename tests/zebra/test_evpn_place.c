@@ -18,9 +18,9 @@
 #include "lib/printfrr.h"
 #include "lib/typesafe.h"
 
-#include "zebra/zebra_evpn_l3_bind.h"
+#include "zebra/zebra_evpn_place.h"
 
-DEFINE_MGROUP(TEST_L3_BIND, "test_evpn_l3_bind");
+DEFINE_MGROUP(TEST_L3_BIND, "test_evpn_place");
 DEFINE_MTYPE_STATIC(TEST_L3_BIND, NODE, "States of the model");
 
 static int failed;
@@ -37,7 +37,7 @@ static const struct vrf vrf_a, vrf_b;
 #define A (&vrf_a)
 #define B (&vrf_b)
 
-static bool same_if(struct zevpn_l3_if a, struct zevpn_l3_if b)
+static bool same_if(struct zevpn_if_id a, struct zevpn_if_id b)
 {
 	return a.ifindex == b.ifindex && a.incarnation == b.incarnation;
 }
@@ -51,8 +51,8 @@ static bool same_if(struct zevpn_l3_if a, struct zevpn_l3_if b)
 #define VID 99
 
 /* an instance that serves: its device in a bridge that filters, its SVI in its VRF */
-static const struct zevpn_l3_vlan_if one_svi[] = { { V1, VID, true, A } };
-static const struct zevpn_l3_facts serving = {
+static const struct zevpn_place_vlan one_svi[] = { { V1, VID, true, A } };
+static const struct zevpn_place_facts serving = {
 	.evpn = true,
 	.transport = true,
 	.tenant = A,
@@ -64,17 +64,17 @@ static const struct zevpn_l3_facts serving = {
 };
 
 /* "vxlan 10 bridge 20 vlan 99 svi 31 macvlan 0 up" */
-static void decides(const char *name, const struct zevpn_l3_facts *f, const char *want)
+static void decides(const char *name, const struct zevpn_place_facts *f, const char *want)
 {
-	struct zevpn_l3_place p = zevpn_l3_decide(f);
-	const char *word = zevpn_l3_word_name(p.word);
+	struct zevpn_place p = zevpn_place_decide(f);
+	const char *word = zevpn_word_name(p.word);
 	char got[128];
 
 	snprintfrr(got, sizeof(got), "vxlan %d bridge %d vlan %u svi %d macvlan %d %s",
 		   p.vxlan.ifindex, p.bridge.ifindex, p.vlan, p.svi.ifindex, p.macvlan,
-		   word			   ? word
-		   : p.word == ZEVPN_L3_UP ? "up"
-					   : "without a name");
+		   word			      ? word
+		   : p.word == ZEVPN_PLACE_UP ? "up"
+					      : "without a name");
 	result(name, strmatch(got, want));
 	if (!strmatch(got, want))
 		printf("  got:  %s\n  want: %s\n", got, want);
@@ -82,7 +82,7 @@ static void decides(const char *name, const struct zevpn_l3_facts *f, const char
 
 #define DECIDES(name, want, ...)                                                                  \
 	do {                                                                                      \
-		struct zevpn_l3_facts f = serving;                                                \
+		struct zevpn_place_facts f = serving;                                             \
                                                                                                   \
 		__VA_ARGS__;                                                                      \
 		decides("place: " name, &f, want);                                                \
@@ -90,18 +90,18 @@ static void decides(const char *name, const struct zevpn_l3_facts *f, const char
 
 static void places(void)
 {
-	static const struct zevpn_l3_vlan_if down_first[] = { { V1, VID, false, A },
+	static const struct zevpn_place_vlan down_first[] = { { V1, VID, false, A },
 							      { V2, VID, true, A } };
-	static const struct zevpn_l3_vlan_if stranger_first[] = { { V1, VID, true, B },
+	static const struct zevpn_place_vlan stranger_first[] = { { V1, VID, true, B },
 								  { V2, VID, true, A } };
-	static const struct zevpn_l3_vlan_if both_up[] = { { V2, VID, true, A },
+	static const struct zevpn_place_vlan both_up[] = { { V2, VID, true, A },
 							   { V1, VID, true, A } };
-	static const struct zevpn_l3_vlan_if strangers[] = { { V2, VID, true, B },
+	static const struct zevpn_place_vlan strangers[] = { { V2, VID, true, B },
 							     { V1, VID, false, A } };
-	static const struct zevpn_l3_vlan_if other_vlan[] = { { V1, VID + 1, true, A } };
-	static const struct zevpn_l3_vlan_if no_vlan[] = { { V1, 0, true, A } };
-	static const struct zevpn_l3_vlan_if down[] = { { V1, VID, false, A } };
-	static const struct zevpn_l3_macvlan_if macvlans[] = { { 44, 31, true, A },
+	static const struct zevpn_place_vlan other_vlan[] = { { V1, VID + 1, true, A } };
+	static const struct zevpn_place_vlan no_vlan[] = { { V1, 0, true, A } };
+	static const struct zevpn_place_vlan down[] = { { V1, VID, false, A } };
+	static const struct zevpn_place_macvlan macvlans[] = { { 44, 31, true, A },
 							       { 43, 31, true, A },
 							       { 42, 31, false, A },
 							       { 41, 31, true, B },
@@ -154,9 +154,9 @@ static void places(void)
 }
 
 /* An SVI of the walk: absent, down in either VRF, up in either, up in another VLAN */
-static bool svi_of(unsigned int form, struct zevpn_l3_if id, struct zevpn_l3_vlan_if *svi)
+static bool svi_of(unsigned int form, struct zevpn_if_id id, struct zevpn_place_vlan *svi)
 {
-	*svi = (struct zevpn_l3_vlan_if){
+	*svi = (struct zevpn_place_vlan){
 		.id = id,
 		.vlan = form == 5 ? VID + 1 : VID,
 		.up = form >= 3,
@@ -166,40 +166,40 @@ static bool svi_of(unsigned int form, struct zevpn_l3_if id, struct zevpn_l3_vla
 }
 
 /* The first reason that holds, by a list and not by branches */
-static enum zevpn_l3_word word_of(const struct zevpn_l3_facts *f,
-				  const struct zevpn_l3_vlan_if *svi)
+static enum zevpn_word word_of(const struct zevpn_place_facts *f,
+			       const struct zevpn_place_vlan *svi)
 {
 	const struct {
-		enum zevpn_l3_word word;
+		enum zevpn_word word;
 		bool holds;
 	} words[] = {
-		{ ZEVPN_L3_EVPN_DISABLED, !f->evpn },
-		{ ZEVPN_L3_TRANSPORT_DISABLED, !f->tenant && !f->transport },
-		{ ZEVPN_L3_NO_VRF, !f->tenant },
-		{ ZEVPN_L3_AMBIGUOUS, f->carriers > 1 },
-		{ ZEVPN_L3_NO_VXLAN_DEVICE, !f->carriers },
-		{ ZEVPN_L3_LINK_OTHER_NAMESPACE, f->vxlan.link_other_ns },
-		{ ZEVPN_L3_VXLAN_DEVICE_DOWN, !f->vxlan.up },
-		{ ZEVPN_L3_NO_BRIDGE, !f->bridge.id.ifindex },
-		{ ZEVPN_L3_VLAN_BLOCKED, f->vxlan.blocked },
-		{ ZEVPN_L3_NO_VLAN, f->bridge.filters && !f->vxlan.vlan },
-		{ ZEVPN_L3_NO_VLAN, !f->bridge.filters && f->vxlan.single },
-		{ ZEVPN_L3_NO_SVI, !svi },
-		{ ZEVPN_L3_SVI_DOWN, svi && !svi->up },
-		{ ZEVPN_L3_VRF_MISMATCH, svi && svi->vrf != f->tenant },
+		{ ZEVPN_PLACE_EVPN_DISABLED, !f->evpn },
+		{ ZEVPN_PLACE_TRANSPORT_DISABLED, !f->tenant && !f->transport },
+		{ ZEVPN_PLACE_NO_VRF, !f->tenant },
+		{ ZEVPN_PLACE_AMBIGUOUS, f->carriers > 1 },
+		{ ZEVPN_PLACE_NO_VXLAN_DEVICE, !f->carriers },
+		{ ZEVPN_PLACE_LINK_OTHER_NAMESPACE, f->vxlan.link_other_ns },
+		{ ZEVPN_PLACE_VXLAN_DEVICE_DOWN, !f->vxlan.up },
+		{ ZEVPN_PLACE_NO_BRIDGE, !f->bridge.id.ifindex },
+		{ ZEVPN_PLACE_VLAN_BLOCKED, f->vxlan.blocked },
+		{ ZEVPN_PLACE_NO_VLAN, f->bridge.filters && !f->vxlan.vlan },
+		{ ZEVPN_PLACE_NO_VLAN, !f->bridge.filters && f->vxlan.single },
+		{ ZEVPN_PLACE_NO_SVI, !svi },
+		{ ZEVPN_PLACE_SVI_DOWN, svi && !svi->up },
+		{ ZEVPN_PLACE_VRF_MISMATCH, svi && svi->vrf != f->tenant },
 	};
 
 	for (size_t i = 0; i < array_size(words); i++)
 		if (words[i].holds)
 			return words[i].word;
-	return ZEVPN_L3_UP;
+	return ZEVPN_PLACE_UP;
 }
 
 /* The SVI by its rank: down, up in another VRF, up in the tenant's, then the index */
-static const struct zevpn_l3_vlan_if *svi_wanted(const struct zevpn_l3_facts *f,
-						 const struct zevpn_l3_vlan_if *bridge)
+static const struct zevpn_place_vlan *svi_wanted(const struct zevpn_place_facts *f,
+						 const struct zevpn_place_vlan *bridge)
 {
-	const struct zevpn_l3_vlan_if *best = NULL, *svi;
+	const struct zevpn_place_vlan *best = NULL, *svi;
 	int best_rank = -1, rank;
 
 	if (!f->bridge.id.ifindex)
@@ -220,13 +220,13 @@ static const struct zevpn_l3_vlan_if *svi_wanted(const struct zevpn_l3_facts *f,
 	return best;
 }
 
-static bool decided_well(const struct zevpn_l3_facts *f)
+static bool decided_well(const struct zevpn_place_facts *f)
 {
-	const struct zevpn_l3_vlan_if bridge = { f->bridge.id, 0, f->bridge.up, f->bridge.vrf };
+	const struct zevpn_place_vlan bridge = { f->bridge.id, 0, f->bridge.up, f->bridge.vrf };
 	const bool device = f->tenant && f->carriers == 1 && !f->vxlan.link_other_ns;
-	const struct zevpn_l3_vlan_if *svi = device ? svi_wanted(f, &bridge) : NULL;
-	const struct zevpn_l3_if none = {};
-	const struct zevpn_l3_place p = zevpn_l3_decide(f);
+	const struct zevpn_place_vlan *svi = device ? svi_wanted(f, &bridge) : NULL;
+	const struct zevpn_if_id none = {};
+	const struct zevpn_place p = zevpn_place_decide(f);
 
 	return same_if(p.vxlan, device ? f->vxlan.id : none) &&
 	       same_if(p.bridge, device ? f->bridge.id : none) &&
@@ -236,14 +236,14 @@ static bool decided_well(const struct zevpn_l3_facts *f)
 
 static void every_place(void)
 {
-	const struct zevpn_l3_if v1 = V1, v2 = V2;
+	const struct zevpn_if_id v1 = V1, v2 = V2;
 	unsigned int wrong = 0, n = 0;
 
 	for (unsigned int bits = 0; bits < 1 << 11; bits++)
 		for (unsigned int carriers = 0; carriers < 3; carriers++)
 			for (unsigned int svis = 0; svis < 72; svis++) {
-				struct zevpn_l3_facts f = serving;
-				struct zevpn_l3_vlan_if vlan_ifs[2];
+				struct zevpn_place_facts f = serving;
+				struct zevpn_place_vlan vlan_ifs[2];
 				bool turned = svis >= 36;
 
 				f.evpn = bits & 1;
@@ -256,7 +256,7 @@ static void every_place(void)
 				f.vxlan.vlan = bits & 64 ? VID : 0;
 				f.vxlan.blocked = bits & 128;
 				if (bits & 256)
-					f.bridge.id = (struct zevpn_l3_if){};
+					f.bridge.id = (struct zevpn_if_id){};
 				f.bridge.filters = bits & 512;
 				f.bridge.up = !(bits & 1024);
 				f.bridge.vrf = svis % 6 == 4 ? B : A;
@@ -280,8 +280,8 @@ static void every_macvlan(void)
 
 	for (unsigned int form = 0; form < 50; form++) {
 		const unsigned int forms[] = { form % 5, form / 5 % 5 };
-		struct zevpn_l3_macvlan_if macvlans[2];
-		struct zevpn_l3_facts f = serving;
+		struct zevpn_place_macvlan macvlans[2];
+		struct zevpn_place_facts f = serving;
 		ifindex_t want = 0;
 
 		for (unsigned int i = 0; i < 2; i++) {
@@ -289,35 +289,35 @@ static void every_macvlan(void)
 
 			if (!forms[i])
 				continue;
-			macvlans[f.n_macvlan_ifs++] = (struct zevpn_l3_macvlan_if){
+			macvlans[f.n_macvlan_ifs++] = (struct zevpn_place_macvlan){
 				index, forms[i] == 4 ? 32 : 31, forms[i] > 1, forms[i] == 3 ? B : A
 			};
 			if (forms[i] == 2 && (!want || index < want))
 				want = index;
 		}
 		f.macvlan_ifs = macvlans;
-		ok &= zevpn_l3_decide(&f).macvlan == want;
+		ok &= zevpn_place_decide(&f).macvlan == want;
 	}
 	result("place: every pair of MAC-VLANs", ok);
 }
 
 static void every_word(void)
 {
-	bool ok = !zevpn_l3_word_name(ZEVPN_L3_UP);
+	bool ok = !zevpn_word_name(ZEVPN_PLACE_UP);
 
-	for (enum zevpn_l3_word i = ZEVPN_L3_UP + 1; i < ZEVPN_L3_WORDS; i++) {
-		const char *name = zevpn_l3_word_name(i);
+	for (enum zevpn_word i = ZEVPN_PLACE_UP + 1; i < ZEVPN_PLACE_WORDS; i++) {
+		const char *name = zevpn_word_name(i);
 
 		ok &= name != NULL;
-		for (enum zevpn_l3_word j = ZEVPN_L3_UP + 1; ok && j < i; j++)
-			ok &= !strmatch(name, zevpn_l3_word_name(j));
+		for (enum zevpn_word j = ZEVPN_PLACE_UP + 1; ok && j < i; j++)
+			ok &= !strmatch(name, zevpn_word_name(j));
 	}
 	result("words: each has a name of its own, up has none", ok);
 }
 
 /* ---- what bgpd is told ---- */
 
-static const struct zevpn_l3_content content = {
+static const struct zevpn_content content = {
 	.vrf_id = 10,
 	.svi = 31,
 	.svi_mac = { { 2, 0, 0, 0, 0, 1 } },
@@ -325,9 +325,9 @@ static const struct zevpn_l3_content content = {
 	.source = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = 1 },
 };
 
-static struct zevpn_l3_content other_content(unsigned int field)
+static struct zevpn_content other_content(unsigned int field)
 {
-	struct zevpn_l3_content other = content;
+	struct zevpn_content other = content;
 
 	switch (field) {
 	case 1:
@@ -366,27 +366,27 @@ static void every_tell(void)
 	bool first = true, over = true;
 
 	for (unsigned int field = 0; field < array_size(names); field++) {
-		const struct zevpn_l3_content now = other_content(field);
-		struct zevpn_l3_told told = { true, 7, content };
-		enum zevpn_l3_tell want = field == 6 ? ZEVPN_L3_TELL_DEL
-					  : field    ? ZEVPN_L3_TELL_ADD
-						     : ZEVPN_L3_TELL_NOTHING;
+		const struct zevpn_content now = other_content(field);
+		struct zevpn_told told = { true, 7, content };
+		enum zevpn_tell want = field == 6 ? ZEVPN_TELL_DEL
+				       : field	  ? ZEVPN_TELL_ADD
+						  : ZEVPN_TELL_NOTHING;
 
 		result(names[field],
-		       zevpn_l3_tell(&told, 7, &now, true, false) == want &&
-			       zevpn_l3_tell(&told, 7, &now, true, true) ==
-				       (field == 6 ? ZEVPN_L3_TELL_DEL : ZEVPN_L3_TELL_ADD));
+		       zevpn_place_tell(&told, 7, &now, true, false) == want &&
+			       zevpn_place_tell(&told, 7, &now, true, true) ==
+				       (field == 6 ? ZEVPN_TELL_DEL : ZEVPN_TELL_ADD));
 		for (unsigned int asked = 0; asked < 2; asked++) {
 			/* down: the end once, to the session that was told */
 			told.there = true;
-			over &= zevpn_l3_tell(&told, 7, &now, false, asked) == ZEVPN_L3_TELL_DEL &&
-				zevpn_l3_tell(&told, 8, &now, false, asked) ==
-					ZEVPN_L3_TELL_NOTHING;
-			first &= zevpn_l3_tell(&told, 8, &now, true, asked) == ZEVPN_L3_TELL_ADD;
+			over &= zevpn_place_tell(&told, 7, &now, false, asked) == ZEVPN_TELL_DEL &&
+				zevpn_place_tell(&told, 8, &now, false, asked) ==
+					ZEVPN_TELL_NOTHING;
+			first &= zevpn_place_tell(&told, 8, &now, true, asked) == ZEVPN_TELL_ADD;
 			told.there = false;
-			over &= zevpn_l3_tell(&told, 7, &now, false, asked) ==
-				ZEVPN_L3_TELL_NOTHING;
-			first &= zevpn_l3_tell(&told, 7, &now, true, asked) == ZEVPN_L3_TELL_ADD;
+			over &= zevpn_place_tell(&told, 7, &now, false, asked) ==
+				ZEVPN_TELL_NOTHING;
+			first &= zevpn_place_tell(&told, 7, &now, true, asked) == ZEVPN_TELL_ADD;
 		}
 	}
 	result("told: a session that was told nothing gets it", first);
@@ -398,18 +398,18 @@ static void every_tell(void)
 /* Where an instance may stand: a device in two lives and a second one, and so on */
 #define STANDS (4 * 3 * 2 * 3 * 2)
 
-static struct zevpn_l3_stand stand_of(unsigned int n, unsigned int more)
+static struct zevpn_stand stand_of(unsigned int n, unsigned int more)
 {
-	static const struct zevpn_l3_if vxlans[] = { {}, { 10, 1 }, { 10, 2 }, { 11, 3 } };
-	static const struct zevpn_l3_if bridges[] = { {}, { 20, 4 }, { 20, 5 } };
-	static const struct zevpn_l3_if svis[] = { {}, { 31, 6 }, { 31, 7 } };
-	struct zevpn_l3_stand s = {
+	static const struct zevpn_if_id vxlans[] = { {}, { 10, 1 }, { 10, 2 }, { 11, 3 } };
+	static const struct zevpn_if_id bridges[] = { {}, { 20, 4 }, { 20, 5 } };
+	static const struct zevpn_if_id svis[] = { {}, { 31, 6 }, { 31, 7 } };
+	struct zevpn_stand s = {
 		.place = { .vxlan = vxlans[n % 4],
 			   .bridge = bridges[n / 4 % 3],
 			   .vlan = VID + n / 12 % 2,
 			   .svi = svis[n / 24 % 3],
 			   .macvlan = more & 1 ? 41 : 0,
-			   .word = n / 72 % 2 ? ZEVPN_L3_UP : ZEVPN_L3_VLAN_BLOCKED },
+			   .word = n / 72 % 2 ? ZEVPN_PLACE_UP : ZEVPN_PLACE_VLAN_BLOCKED },
 		/* a device is of one kind as long as it lives */
 		.single = n % 4 >= 2,
 		.svi_vrf = more & 2 ? B : A,
@@ -421,7 +421,7 @@ static struct zevpn_l3_stand stand_of(unsigned int n, unsigned int more)
 }
 
 /* The change from h to n asks for what the rules say, the first letter of what it does not */
-static char moved_ill(const struct zevpn_l3_stand *h, const struct zevpn_l3_stand *n)
+static char moved_ill(const struct zevpn_stand *h, const struct zevpn_stand *n)
 {
 	const struct zevpn_l3_moves m = zevpn_l3_moves(h, n);
 	const bool device = !same_if(h->place.vxlan, n->place.vxlan);
@@ -429,8 +429,8 @@ static char moved_ill(const struct zevpn_l3_stand *h, const struct zevpn_l3_stan
 	const bool rows = device || !same_if(h->place.bridge, n->place.bridge) ||
 			  h->place.vlan != n->place.vlan;
 	/* the single device that carries it while it is up, nothing else is offered or held */
-	const bool on = h->place.word == ZEVPN_L3_UP && h->single && h->place.vxlan.ifindex;
-	const bool on_now = n->place.word == ZEVPN_L3_UP && n->single && n->place.vxlan.ifindex;
+	const bool on = h->place.word == ZEVPN_PLACE_UP && h->single && h->place.vxlan.ifindex;
+	const bool on_now = n->place.word == ZEVPN_PLACE_UP && n->single && n->place.vxlan.ifindex;
 	const bool new_mac = memcmp(&h->vxlan_mac, &n->vxlan_mac, ETH_ALEN);
 
 	if (m.release != (device && h->single && h->place.vxlan.ifindex))
@@ -442,7 +442,7 @@ static char moved_ill(const struct zevpn_l3_stand *h, const struct zevpn_l3_stan
 		return 'w';
 	if (m.hops !=
 	    (svi || h->svi_vrf != n->svi_vrf || memcmp(&h->svi_mac, &n->svi_mac, ETH_ALEN) ||
-	     (h->place.word != ZEVPN_L3_UP && n->place.word == ZEVPN_L3_UP)))
+	     (h->place.word != ZEVPN_PLACE_UP && n->place.word == ZEVPN_PLACE_UP)))
 		return 'h';
 	if (m.leftovers != (device && n->place.vxlan.ifindex))
 		return 'l';
@@ -456,9 +456,9 @@ static char moved_ill(const struct zevpn_l3_stand *h, const struct zevpn_l3_stan
 }
 
 /* an instance that is up has a device */
-static bool stand_is(const struct zevpn_l3_stand *s)
+static bool stand_is(const struct zevpn_stand *s)
 {
-	return s->place.vxlan.ifindex || s->place.word != ZEVPN_L3_UP;
+	return s->place.vxlan.ifindex || s->place.word != ZEVPN_PLACE_UP;
 }
 
 static void every_move(void)
@@ -478,8 +478,8 @@ static void every_move(void)
 	for (unsigned int from = 0; from < STANDS; from++)
 		for (unsigned int to = 0; to < STANDS; to++)
 			for (unsigned int more = 0; more < 16; more++) {
-				const struct zevpn_l3_stand h = stand_of(from, 0);
-				const struct zevpn_l3_stand n = stand_of(to, more);
+				const struct zevpn_stand h = stand_of(from, 0);
+				const struct zevpn_stand n = stand_of(to, more);
 
 				if (stand_is(&h) && stand_is(&n))
 					ill[(uint8_t)moved_ill(&h, &n)]++;
@@ -559,11 +559,11 @@ struct inst {
 	/* the declaration */
 	uint8_t tenant;
 	/* zebra */
-	struct zevpn_l3_stand held;
+	struct zevpn_stand held;
 	/* the life of the device the endpoint has a pair on, and its source */
-	struct zevpn_l3_if pair;
+	struct zevpn_if_id pair;
 	uint8_t source;
-	struct zevpn_l3_told told;
+	struct zevpn_told told;
 	/* a route's next hop and router MAC are in the tables */
 	bool entry;
 	/* it has a reference on the neighbor of this VXLAN device */
@@ -575,7 +575,7 @@ struct inst {
 	uint16_t hops;
 	/* bgpd: what it was told, and that a peer has a route for the tenant */
 	bool has;
-	struct zevpn_l3_content content;
+	struct zevpn_content content;
 	bool route;
 };
 
@@ -599,10 +599,10 @@ static void breaks(const char *what)
 		broken = what;
 }
 
-static struct zevpn_l3_if if_id(const struct node *n, uint8_t index)
+static struct zevpn_if_id if_id(const struct node *n, uint8_t index)
 {
-	return index && n->ifs[index].there ? (struct zevpn_l3_if){ index, n->ifs[index].life }
-					    : (struct zevpn_l3_if){};
+	return index && n->ifs[index].there ? (struct zevpn_if_id){ index, n->ifs[index].life }
+					    : (struct zevpn_if_id){};
 }
 
 static const struct vrf *vrf_of(uint8_t vrf)
@@ -618,11 +618,11 @@ static bool carries(const struct node *n, unsigned int device, unsigned int i)
 }
 
 /* what zebra gathers */
-static struct zevpn_l3_facts facts_of(const struct node *n, unsigned int i,
-				      struct zevpn_l3_vlan_if vlan_ifs[3],
-				      struct zevpn_l3_macvlan_if macvlan_ifs[2])
+static struct zevpn_place_facts facts_of(const struct node *n, unsigned int i,
+					 struct zevpn_place_vlan vlan_ifs[3],
+					 struct zevpn_place_macvlan macvlan_ifs[2])
 {
-	struct zevpn_l3_facts f = {
+	struct zevpn_place_facts f = {
 		.evpn = n->evpn,
 		.transport = true,
 		.tenant = vrf_of(n->inst[i].tenant),
@@ -657,7 +657,7 @@ static struct zevpn_l3_facts facts_of(const struct node *n, unsigned int i,
 		const struct dev *svi = &n->ifs[SVI(k)];
 
 		if (svi->there && svi->lower == vx->lower)
-			vlan_ifs[f.n_vlan_ifs++] = (struct zevpn_l3_vlan_if){ if_id(n, SVI(k)),
+			vlan_ifs[f.n_vlan_ifs++] = (struct zevpn_place_vlan){ if_id(n, SVI(k)),
 									      svi->vlan, svi->up,
 									      vrf_of(svi->vrf) };
 	}
@@ -665,19 +665,19 @@ static struct zevpn_l3_facts facts_of(const struct node *n, unsigned int i,
 		const struct dev *mv = &n->ifs[MACVLAN(k)];
 
 		if (mv->there)
-			macvlan_ifs[f.n_macvlan_ifs++] = (struct zevpn_l3_macvlan_if){
+			macvlan_ifs[f.n_macvlan_ifs++] = (struct zevpn_place_macvlan){
 				MACVLAN(k), mv->lower, mv->up, vrf_of(mv->vrf)
 			};
 	}
 	return f;
 }
 
-static struct zevpn_l3_stand stand_now(const struct node *n, unsigned int i)
+static struct zevpn_stand stand_now(const struct node *n, unsigned int i)
 {
-	struct zevpn_l3_vlan_if vlan_ifs[3];
-	struct zevpn_l3_macvlan_if macvlan_ifs[2];
-	const struct zevpn_l3_facts f = facts_of(n, i, vlan_ifs, macvlan_ifs);
-	struct zevpn_l3_stand s = { .place = zevpn_l3_decide(&f) };
+	struct zevpn_place_vlan vlan_ifs[3];
+	struct zevpn_place_macvlan macvlan_ifs[2];
+	const struct zevpn_place_facts f = facts_of(n, i, vlan_ifs, macvlan_ifs);
+	struct zevpn_stand s = { .place = zevpn_place_decide(&f) };
 
 	if (s.place.vxlan.ifindex) {
 		s.single = f.vxlan.single;
@@ -690,10 +690,10 @@ static struct zevpn_l3_stand stand_now(const struct node *n, unsigned int i)
 	return s;
 }
 
-static struct zevpn_l3_content content_now(const struct node *n, unsigned int i)
+static struct zevpn_content content_now(const struct node *n, unsigned int i)
 {
-	const struct zevpn_l3_place *p = &n->inst[i].held.place;
-	struct zevpn_l3_content c = {
+	const struct zevpn_place *p = &n->inst[i].held.place;
+	struct zevpn_content c = {
 		.vrf_id = n->inst[i].tenant,
 		.svi = p->svi.ifindex,
 		.svi_mac.octet[5] = n->ifs[p->svi.ifindex].mac,
@@ -705,7 +705,7 @@ static struct zevpn_l3_content content_now(const struct node *n, unsigned int i)
 	return c;
 }
 
-static bool same_content(const struct zevpn_l3_content *a, const struct zevpn_l3_content *b)
+static bool same_content(const struct zevpn_content *a, const struct zevpn_content *b)
 {
 	return a->vrf_id == b->vrf_id && a->svi == b->svi &&
 	       a->svi_mac.octet[5] == b->svi_mac.octet[5] &&
@@ -720,7 +720,7 @@ static bool same_content(const struct zevpn_l3_content *a, const struct zevpn_l3
  * it. It counts as gone here.
  */
 
-static uint16_t mac_bit(const struct zevpn_l3_place *p, const struct node *n)
+static uint16_t mac_bit(const struct zevpn_place *p, const struct node *n)
 {
 	const bool filters = n->ifs[p->bridge.ifindex].filters;
 
@@ -740,9 +740,9 @@ static void macs_sent(struct node *n, unsigned int i, bool old_too)
 
 static uint16_t hop_bit(const struct node *n, unsigned int i)
 {
-	const struct zevpn_l3_stand *s = &n->inst[i].held;
+	const struct zevpn_stand *s = &n->inst[i].held;
 
-	return n->inst[i].entry && s->place.word == ZEVPN_L3_UP ? 1 << s->place.svi.ifindex : 0;
+	return n->inst[i].entry && s->place.word == ZEVPN_PLACE_UP ? 1 << s->place.svi.ifindex : 0;
 }
 
 /* a reference on the neighbor of the single device that the instance has now */
@@ -764,7 +764,7 @@ static void ref(struct node *n, unsigned int i, bool take)
 static void entry_set(struct node *n, unsigned int i, bool there)
 {
 	struct inst *it = &n->inst[i];
-	const bool up = it->held.place.word == ZEVPN_L3_UP;
+	const bool up = it->held.place.word == ZEVPN_PLACE_UP;
 
 	if (there && !it->tenant && fault != FAULT_ROUTE_WITHOUT_TENANT)
 		return;
@@ -788,17 +788,17 @@ static void entry_set(struct node *n, unsigned int i, bool there)
 static struct was {
 	bool up;
 	uint8_t tenant;
-	struct zevpn_l3_if vxlan;
+	struct zevpn_if_id vxlan;
 	uint8_t source;
 } was[2];
 static bool ended[2];
 
-static void bgpd_gets(struct node *n, unsigned int i, enum zevpn_l3_tell what, bool requested)
+static void bgpd_gets(struct node *n, unsigned int i, enum zevpn_tell what, bool requested)
 {
 	struct inst *it = &n->inst[i], *other = &n->inst[!i];
-	const struct zevpn_l3_content now = content_now(n, i);
+	const struct zevpn_content now = content_now(n, i);
 
-	if (what == ZEVPN_L3_TELL_DEL) {
+	if (what == ZEVPN_TELL_DEL) {
 		if (!it->has)
 			breaks("an end that nobody was told the start of");
 		it->has = false;
@@ -814,30 +814,30 @@ static void bgpd_gets(struct node *n, unsigned int i, enum zevpn_l3_tell what, b
 		breaks("two L3VNIs of one tenant");
 	it->has = true;
 	it->content = now;
-	it->told = (struct zevpn_l3_told){ true, n->session, now };
+	it->told = (struct zevpn_told){ true, n->session, now };
 }
 
 static void tell(struct node *n, unsigned int i, bool up, bool requested)
 {
 	struct inst *it = &n->inst[i];
-	struct zevpn_l3_content now = content_now(n, i);
-	enum zevpn_l3_tell what;
+	struct zevpn_content now = content_now(n, i);
+	enum zevpn_tell what;
 
 	if (!n->session)
 		return;
 	for (unsigned int turns = 0; turns < 3; turns++) {
-		const struct zevpn_l3_told *told = &it->told;
+		const struct zevpn_told *told = &it->told;
 
 		if (fault == FAULT_FLAG_NOT_COMPARED && told->there)
 			now.is_anycast = told->content.is_anycast;
-		what = zevpn_l3_tell(told,
-				     fault == FAULT_TOLD_OUTLIVES_SESSION ? told->session
-									  : n->session,
-				     &now, up, requested);
-		if (what == ZEVPN_L3_TELL_NOTHING)
+		what = zevpn_place_tell(told,
+					fault == FAULT_TOLD_OUTLIVES_SESSION ? told->session
+									     : n->session,
+					&now, up, requested);
+		if (what == ZEVPN_TELL_NOTHING)
 			return;
 		bgpd_gets(n, i, what, requested);
-		if (what == ZEVPN_L3_TELL_ADD)
+		if (what == ZEVPN_TELL_ADD)
 			return;
 	}
 	breaks("the telling has no end");
@@ -845,9 +845,9 @@ static void tell(struct node *n, unsigned int i, bool up, bool requested)
 
 /* ---- the look ---- */
 
-static struct zevpn_l3_if if_alone(struct zevpn_l3_if from)
+static struct zevpn_if_id if_alone(struct zevpn_if_id from)
 {
-	struct zevpn_l3_if to;
+	struct zevpn_if_id to;
 
 	memset(&to, 0, sizeof(to));
 	to.ifindex = from.ifindex;
@@ -855,9 +855,9 @@ static struct zevpn_l3_if if_alone(struct zevpn_l3_if from)
 	return to;
 }
 
-static void content_alone(struct zevpn_l3_content *said)
+static void content_alone(struct zevpn_content *said)
 {
-	const struct zevpn_l3_content from = *said;
+	const struct zevpn_content from = *said;
 
 	memset(said, 0, sizeof(*said));
 	said->vrf_id = from.vrf_id;
@@ -872,8 +872,8 @@ static void content_alone(struct zevpn_l3_content *said)
 /* The states are compared byte by byte: what is between the fields is no part of them */
 static void fields_alone(struct inst *it)
 {
-	const struct zevpn_l3_stand from = it->held;
-	struct zevpn_l3_stand *to = &it->held;
+	const struct zevpn_stand from = it->held;
+	struct zevpn_stand *to = &it->held;
 
 	memset(to, 0, sizeof(*to));
 	to->place.vxlan = if_alone(from.place.vxlan);
@@ -894,9 +894,9 @@ static void fields_alone(struct inst *it)
 static void look(struct node *n, unsigned int i, bool requested)
 {
 	struct inst *it = &n->inst[i];
-	const struct zevpn_l3_stand held = it->held;
-	struct zevpn_l3_stand now = stand_now(n, i);
-	const struct zevpn_l3_if none = {};
+	const struct zevpn_stand held = it->held;
+	struct zevpn_stand now = stand_now(n, i);
+	const struct zevpn_if_id none = {};
 	const struct dev *vx = &n->ifs[now.place.vxlan.ifindex];
 	struct zevpn_l3_moves m;
 
@@ -912,7 +912,7 @@ static void look(struct node *n, unsigned int i, bool requested)
 	}
 
 	m = zevpn_l3_moves(&held, &now);
-	if (now.place.word != ZEVPN_L3_UP)
+	if (now.place.word != ZEVPN_PLACE_UP)
 		tell(n, i, false, false);
 	if (m.release && fault != FAULT_RELEASED_BEHIND_THE_BIND)
 		ref(n, i, false);
@@ -937,22 +937,22 @@ static void look(struct node *n, unsigned int i, bool requested)
 		it->pair = now.place.vxlan.ifindex && !vx->no_source ? now.place.vxlan : none;
 		it->source = it->pair.ifindex ? vx->source : 0;
 	}
-	if (now.place.word == ZEVPN_L3_UP && !it->pair.ifindex &&
+	if (now.place.word == ZEVPN_PLACE_UP && !it->pair.ifindex &&
 	    fault != FAULT_WORD_BEFORE_ENDPOINT) {
-		now.place.word = it->held.place.word = ZEVPN_L3_BRIDGE_UNSETTLED;
+		now.place.word = it->held.place.word = ZEVPN_PLACE_BRIDGE_UNSETTLED;
 		tell(n, i, false, false);
 	}
 
 	m = zevpn_l3_moves(&held, &now);
 	if (m.hops || held.place.word != now.place.word)
 		it->hops = hop_bit(n, i);
-	if (now.place.word == ZEVPN_L3_UP)
+	if (now.place.word == ZEVPN_PLACE_UP)
 		it->was_up = it->entry;
 	if (m.hold)
 		ref(n, i, true);
 	if (m.neighbors && n->refs[1])
 		n->neighbor[1] = true;
-	tell(n, i, now.place.word == ZEVPN_L3_UP, requested);
+	tell(n, i, now.place.word == ZEVPN_PLACE_UP, requested);
 	fields_alone(it);
 }
 
@@ -964,7 +964,7 @@ static unsigned int touched(const struct node *n, uint8_t index)
 	unsigned int due = 0;
 
 	for (unsigned int i = 0; i < 2; i++) {
-		const struct zevpn_l3_place *p = &n->inst[i].held.place;
+		const struct zevpn_place *p = &n->inst[i].held.place;
 		const struct dev *vx = &n->ifs[p->vxlan.ifindex];
 
 		if (index == p->vxlan.ifindex || index == p->bridge.ifindex ||
@@ -1185,7 +1185,7 @@ static void event_runs(struct node *n, const struct happening *e)
 	for (unsigned int i = 0; i < 2; i++) {
 		const struct inst *it = &n->inst[i];
 
-		was[i] = (struct was){ it->held.place.word == ZEVPN_L3_UP, it->tenant,
+		was[i] = (struct was){ it->held.place.word == ZEVPN_PLACE_UP, it->tenant,
 				       it->held.place.vxlan, it->source };
 		ended[i] = false;
 	}
@@ -1235,14 +1235,14 @@ static void holds(const struct node *n)
 
 	for (unsigned int i = 0; i < 2; i++) {
 		const struct inst *it = &n->inst[i];
-		const struct zevpn_l3_place *p = &it->held.place;
-		struct zevpn_l3_stand now = stand_now(n, i);
+		const struct zevpn_place *p = &it->held.place;
+		struct zevpn_stand now = stand_now(n, i);
 		const struct dev *vx = &n->ifs[now.place.vxlan.ifindex];
-		const struct zevpn_l3_content told = content_now(n, i);
-		const bool up = p->word == ZEVPN_L3_UP;
+		const struct zevpn_content told = content_now(n, i);
+		const bool up = p->word == ZEVPN_PLACE_UP;
 
-		if (now.place.word == ZEVPN_L3_UP && vx->no_source)
-			now.place.word = ZEVPN_L3_BRIDGE_UNSETTLED;
+		if (now.place.word == ZEVPN_PLACE_UP && vx->no_source)
+			now.place.word = ZEVPN_PLACE_BRIDGE_UNSETTLED;
 		if (!same_if(p->vxlan, now.place.vxlan) || !same_if(p->bridge, now.place.bridge) ||
 		    !same_if(p->svi, now.place.svi) || p->vlan != now.place.vlan ||
 		    p->macvlan != now.place.macvlan || p->word != now.place.word)

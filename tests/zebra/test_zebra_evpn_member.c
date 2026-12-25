@@ -2203,7 +2203,7 @@ static void check_count(const char *name, unsigned int first, uint16_t command, 
 
 static void check_reason(const char *name, vni_t vni, const char *want)
 {
-	const char *reason = zevpn_l3_word_name(zl3vni_down_reason(zl3vni_lookup(vni)));
+	const char *reason = zevpn_word_name(zl3vni_down_reason(zl3vni_lookup(vni)));
 
 	check(name, reason ? reason : "up", want);
 }

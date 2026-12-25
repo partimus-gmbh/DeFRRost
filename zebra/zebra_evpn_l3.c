@@ -22,7 +22,7 @@
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_l3.h"
-#include "zebra/zebra_evpn_l3_bind.h"
+#include "zebra/zebra_evpn_place.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_evpn_vxlan.h"
@@ -352,25 +352,25 @@ static void zevpn_l3_member_join(struct zebra_evpn *zevpn, void *arg)
 /* What can be the SVI of an instance, and the MAC-VLANs on that: its facts point to it (darr) */
 struct l3_svis {
 	const struct interface *bridge;
-	struct zevpn_l3_vlan_if *vlan_ifs;
-	struct zevpn_l3_macvlan_if *macvlan_ifs;
+	struct zevpn_place_vlan *vlan_ifs;
+	struct zevpn_place_macvlan *macvlan_ifs;
 };
 
-static struct zevpn_l3_if if_id(const struct interface *ifp)
+static struct zevpn_if_id if_id(const struct interface *ifp)
 {
 	if (!ifp || ifp->ifindex <= 0)
-		return (struct zevpn_l3_if){};
-	return (struct zevpn_l3_if){
+		return (struct zevpn_if_id){};
+	return (struct zevpn_if_id){
 		.ifindex = ifp->ifindex,
 		.incarnation = zevpn_dev_live_incarnation(ifp->ifindex),
 	};
 }
 
-static struct zevpn_l3_vlan_if vlan_if_of(struct interface *ifp)
+static struct zevpn_place_vlan vlan_if_of(struct interface *ifp)
 {
 	const struct zebra_if *zif = ifp->info;
 
-	return (struct zevpn_l3_vlan_if){
+	return (struct zevpn_place_vlan){
 		.id = if_id(ifp),
 		.vlan = zif->l2info.vl.vid,
 		.up = if_is_operative(ifp),
@@ -378,11 +378,11 @@ static struct zevpn_l3_vlan_if vlan_if_of(struct interface *ifp)
 	};
 }
 
-static struct zevpn_l3_macvlan_if macvlan_if_of(struct interface *ifp)
+static struct zevpn_place_macvlan macvlan_if_of(struct interface *ifp)
 {
 	const struct zebra_if *zif = ifp->info;
 
-	return (struct zevpn_l3_macvlan_if){
+	return (struct zevpn_place_macvlan){
 		.ifindex = ifp->ifindex,
 		.lower = zif->link->ifindex,
 		.up = if_is_operative(ifp),
@@ -412,13 +412,14 @@ static int vlan_take(struct interface *ifp, void *arg)
 
 /*
  * What zebra has of the instance's VNI now, and of the interfaces it can stand
- * on, for zevpn_l3_decide(). It holds as long as svis. This is the one place
+ * on, for zevpn_place_decide(). It holds as long as svis. This is the one place
  * that accepts a device for an L3 instance: a reason why it is not fit is a fact
  * here and a word there.
  */
-static struct zevpn_l3_facts zevpn_l3_facts(const struct zebra_l3vni *zl3vni, struct l3_svis *svis)
+static struct zevpn_place_facts zevpn_l3_facts(const struct zebra_l3vni *zl3vni,
+					       struct l3_svis *svis)
 {
-	struct zevpn_l3_facts f = {
+	struct zevpn_place_facts f = {
 		.evpn = is_evpn_enabled(),
 		.transport = zevpn_domain_transport(),
 		/* the bound VRF is the one its id leads to */
@@ -463,25 +464,24 @@ static struct zevpn_l3_facts zevpn_l3_facts(const struct zebra_l3vni *zl3vni, st
 	return f;
 }
 
-static struct interface *if_of(struct zevpn_l3_if id)
+static struct interface *if_of(struct zevpn_if_id id)
 {
 	return id.ifindex ? if_lookup_by_index_per_ns(zebra_ns_get(), id.ifindex) : NULL;
 }
 
-static struct zevpn_l3_stand stand_now(const struct zebra_l3vni *zl3vni,
-				       struct zevpn_l3_devices *devs)
+static struct zevpn_stand stand_now(const struct zebra_l3vni *zl3vni, struct zevpn_devices *devs)
 {
 	struct l3_svis svis = {};
-	const struct zevpn_l3_facts facts = zevpn_l3_facts(zl3vni, &svis);
-	struct zevpn_l3_stand now = { .place = zevpn_l3_decide(&facts) };
-	const struct zevpn_l3_place *place = &now.place;
+	const struct zevpn_place_facts facts = zevpn_l3_facts(zl3vni, &svis);
+	struct zevpn_stand now = { .place = zevpn_place_decide(&facts) };
+	const struct zevpn_place *place = &now.place;
 
-	*devs = (struct zevpn_l3_devices){
+	*devs = (struct zevpn_devices){
 		.vxlan = if_of(place->vxlan),
 		.bridge = if_of(place->bridge),
 		.vlan = place->vlan,
 		.svi = if_of(place->svi),
-		.macvlan = if_of((struct zevpn_l3_if){ .ifindex = place->macvlan }),
+		.macvlan = if_of((struct zevpn_if_id){ .ifindex = place->macvlan }),
 	};
 	if (devs->vxlan) {
 		now.single = facts.vxlan.single;
@@ -517,7 +517,7 @@ static void hops_kick(const struct zevpn_binding *b)
 static void stand_log(const struct zebra_l3vni *zl3vni)
 {
 	const struct zevpn_binding *b = zl3vni->binding;
-	const char *word = zevpn_l3_word_name(zl3vni->held.place.word);
+	const char *word = zevpn_word_name(zl3vni->held.place.word);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("L3VNI %u: device %s, bridge %s, VLAN %u, SVI %s, MAC-VLAN %s, %s",
@@ -533,15 +533,15 @@ static void stand_log(const struct zebra_l3vni *zl3vni)
 void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 {
 	const struct zevpn_binding *b = zl3vni->binding;
-	const struct zevpn_l3_stand held = zl3vni->held;
+	const struct zevpn_stand held = zl3vni->held;
 	const struct interface *before = b->vxlan_if;
-	struct zevpn_l3_devices devs;
-	struct zevpn_l3_stand now = stand_now(zl3vni, &devs);
+	struct zevpn_devices devs;
+	struct zevpn_stand now = stand_now(zl3vni, &devs);
 	struct zevpn_l3_moves moves = zevpn_l3_moves(&held, &now);
-	enum zevpn_l3_word *word = &zl3vni->held.place.word;
+	enum zevpn_word *word = &zl3vni->held.place.word;
 
 	/* first the end: what follows takes things away that bgpd counts on */
-	if (now.place.word != ZEVPN_L3_UP)
+	if (now.place.word != ZEVPN_PLACE_UP)
 		zl3vni_withdraw(zl3vni);
 
 	/* the place, each step in front of the next one */
@@ -565,8 +565,8 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 
 	/* being up needs the pair of the endpoint, which withdraws if that is another one */
 	zevpn_ep_look(b, ZEVPN_EP_BY_CALLER);
-	if (*word == ZEVPN_L3_UP && !zl3vni->pair.held) {
-		*word = ZEVPN_L3_BRIDGE_UNSETTLED;
+	if (*word == ZEVPN_PLACE_UP && !zl3vni->pair.held) {
+		*word = ZEVPN_PLACE_BRIDGE_UNSETTLED;
 		zl3vni_withdraw(zl3vni);
 	}
 	moves = zevpn_l3_moves(&held, &zl3vni->held);
@@ -582,17 +582,17 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 {
 	const struct zevpn_binding *b = zl3vni->binding;
-	struct zevpn_l3_stand *held = &zl3vni->held;
-	struct zevpn_l3_place *place = &held->place;
-	struct zevpn_l3_devices left = {};
-	bool up = place->word == ZEVPN_L3_UP;
+	struct zevpn_stand *held = &zl3vni->held;
+	struct zevpn_place *place = &held->place;
+	struct zevpn_devices left = {};
+	bool up = place->word == ZEVPN_PLACE_UP;
 
 	if (b->vxlan_if != ifp && b->bridge_if != ifp && b->svi_if != ifp) {
 		/* the MAC-VLAN alone, no row is on it */
-		left = (struct zevpn_l3_devices){ .vxlan = b->vxlan_if,
-						  .bridge = b->bridge_if,
-						  .vlan = b->vid,
-						  .svi = b->svi_if };
+		left = (struct zevpn_devices){ .vxlan = b->vxlan_if,
+					       .bridge = b->bridge_if,
+					       .vlan = b->vid,
+					       .svi = b->svi_if };
 		place->macvlan = 0;
 		zevpn_l3_bind(b, &left, false);
 		return;
@@ -604,12 +604,12 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 		zebra_nhg_svd_changed(b->vxlan_if);
 	if (b->vxlan_if == ifp) {
 		zl3vni_svd_release(zl3vni);
-		*held = (struct zevpn_l3_stand){ .place.word = ZEVPN_L3_NO_VXLAN_DEVICE };
+		*held = (struct zevpn_stand){ .place.word = ZEVPN_PLACE_NO_VXLAN_DEVICE };
 	} else {
 		/* the device stays, and with it the pair: what bgpd was told can hold again */
 		left.vxlan = b->vxlan_if;
-		*held = (struct zevpn_l3_stand){
-			.place = { .vxlan = place->vxlan, .word = ZEVPN_L3_NO_BRIDGE },
+		*held = (struct zevpn_stand){
+			.place = { .vxlan = place->vxlan, .word = ZEVPN_PLACE_NO_BRIDGE },
 			.single = held->single,
 			.vxlan_mac = held->vxlan_mac,
 		};

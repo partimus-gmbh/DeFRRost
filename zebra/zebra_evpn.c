@@ -102,7 +102,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 			vty_out(vty, " VxLAN interface: unknown\n");
 		else
 			json_object_string_add(json, "vxlanInterface", "unknown");
-		zevpn_ep_show(zevpn->binding, zevpn_l3_word_name(ZEVPN_L3_NO_VXLAN_DEVICE), vty,
+		zevpn_ep_show(zevpn->binding, zevpn_word_name(ZEVPN_PLACE_NO_VXLAN_DEVICE), vty,
 			      json);
 		return;
 	}

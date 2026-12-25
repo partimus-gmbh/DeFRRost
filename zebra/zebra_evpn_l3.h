@@ -60,7 +60,7 @@ extern void zevpn_l3_run_starts(struct zevpn_l3_run *run);
 
 /*
  * The one place that says where an instance stands. zevpn_l3_look() gathers the
- * facts (zebra_evpn_l3_bind.h), writes the binding and the reason, has the rows
+ * facts (zebra_evpn_place.h), writes the binding and the reason, has the rows
  * and the references of the instance follow and tells bgpd what differs from
  * what that was told. It asks nobody what has happened and does nothing if
  * nothing differs. asked: bgpd is told in any case. Nobody else calls it than

@@ -614,7 +614,7 @@ void zevpn_set_macvlan(const struct zevpn_binding *binding, struct interface *if
 	b->mac_vlan_if = ifp;
 }
 
-void zevpn_l3_bind(const struct zevpn_binding *binding, const struct zevpn_l3_devices *to,
+void zevpn_l3_bind(const struct zevpn_binding *binding, const struct zevpn_devices *to,
 		   bool other_device)
 {
 	struct zevpn_binding *b = writable(binding);

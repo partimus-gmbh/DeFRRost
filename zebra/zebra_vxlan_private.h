@@ -19,7 +19,7 @@
 #include "zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_endpoint.h"
-#include "zebra/zebra_evpn_l3_bind.h"
+#include "zebra/zebra_evpn_place.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,12 +59,12 @@ struct zebra_l3vni {
 	 * last. The binding has the same devices as interfaces. Between a change
 	 * and the look behind it this is what was before, and what bgpd has.
 	 */
-	struct zevpn_l3_stand held;
+	struct zevpn_stand held;
 	/*
 	 * What bgpd was told of it last, and in which session (the generation in
 	 * zebra/zserv.h). For another session that is nothing, see zl3vni_told().
 	 */
-	struct zevpn_l3_told told;
+	struct zevpn_told told;
 
 	/* list of L2 VNIs associated with the L3 VNI */
 	struct list *l2vnis;
@@ -198,18 +198,18 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
 }
 
 /*
- * Whether the L3VNI is up, and the first reason why it is not (ZEVPN_L3_UP if it
- * is): what the last look found, see zebra_evpn_l3_bind.h. All of zebra has this
+ * Whether the L3VNI is up, and the first reason why it is not (ZEVPN_PLACE_UP if it
+ * is): what the last look found, see zebra_evpn_place.h. All of zebra has this
  * one answer, a device is not asked for it.
  */
-static inline enum zevpn_l3_word zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
+static inline enum zevpn_word zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
 {
 	return zl3vni->held.place.word;
 }
 
 static inline bool zl3vni_oper_up(const struct zebra_l3vni *zl3vni)
 {
-	return zl3vni_down_reason(zl3vni) == ZEVPN_L3_UP;
+	return zl3vni_down_reason(zl3vni) == ZEVPN_PLACE_UP;
 }
 
 /*
