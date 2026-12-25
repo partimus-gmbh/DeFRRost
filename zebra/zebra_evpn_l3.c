@@ -458,8 +458,9 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 	hops_kick(b);
 	if (up && held->single)
 		zebra_nhg_svd_changed(b->vxlan_if);
+	/* it loses its place, so the next look finds nothing to give back */
+	zl3vni_svd_release(zl3vni);
 	if (b->vxlan_if == ifp) {
-		zl3vni_svd_release(zl3vni);
 		*held = (struct zevpn_stand){ .place.word = ZEVPN_PLACE_NO_VXLAN_DEVICE };
 	} else {
 		/* the device stays, and with it the pair: what bgpd was told can hold again */
