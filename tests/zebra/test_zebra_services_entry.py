@@ -549,6 +549,18 @@ TestZebraServicesEntry.okfail("a backup whose entry is refused")
 TestZebraServicesEntry.okfail("a backup whose filter does not go")
 TestZebraServicesEntry.okfail("a backup that is let")
 TestZebraServicesEntry.okfail("a backup that cannot route and gets no filter")
+TestZebraServicesEntry.okfail("a backup goes by the reverse path filter")
+TestZebraServicesEntry.okfail("a master does not go by the reverse path filter")
+TestZebraServicesEntry.okfail("a blocked backup with an address that stays")
+TestZebraServicesEntry.okfail("a blocked family beside one in initialize")
+TestZebraServicesEntry.okfail(
+    "without the setting the family in initialize is told of alone"
+)
+TestZebraServicesEntry.okfail("one MAC, each family with its own address that stays")
+TestZebraServicesEntry.okfail("two bridge domains with one MAC on one SVI")
+TestZebraServicesEntry.okfail(
+    "two bridge domains with one MAC in one VLAN of the bridge"
+)
 TestZebraServicesEntry.okfail("the bridge begins to filter by VLAN, backups that route")
 TestZebraServicesEntry.okfail(
     "the bridge began to filter while zebra was away, backups that route"

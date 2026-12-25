@@ -618,6 +618,8 @@ enum refuses {
 	/* the filter on the bridge under the SVIs */
 	REFUSES_OLD_FILTER_OUT = 16,
 	REFUSES_ALL = 32,
+	/* that an address goes: no walk has it */
+	REFUSES_ADDRESS_OUT = 64,
 };
 /* the answer goes by kernel.mood */
 #define BY_MOOD -1
@@ -637,6 +639,8 @@ static int mood_error(const struct zsvc_kobj *o)
 		bit = REFUSES_FILTER_IN;
 	else if (o->kind == ZSVC_KF && kernel_drops(zsvc_if_lookup(o->ifindex)))
 		bit = o->ifindex == bridge->ifindex ? REFUSES_OLD_FILTER_OUT : REFUSES_FILTER_OUT;
+	else if (o->kind == ZSVC_KA && !o->op_want)
+		bit = REFUSES_ADDRESS_OUT;
 	return kernel.mood & bit ? EBUSY : 0;
 }
 
@@ -1181,20 +1185,36 @@ static const char *settle(const struct start *s)
 }
 
 /* What a backup of the first bridge domain shows, NULL: no reason */
+/* The show's one text on the first set, "" if it has none */
+static const char *detail_shown(void)
+{
+	static char text[1300];
+	struct nb_cb_get_elem_args args = {
+		.xpath = "/state-detail",
+		.list_entry = &bds[0].vpls->anycasts[0],
+	};
+	struct yang_data *data = zsvc_anycast_vrrp_state_detail_get_elem(&args);
+
+	strlcpy(text, data ? data->value : "", sizeof(text));
+	if (data)
+		yang_data_free(data);
+	return text;
+}
+
 static bool standby_shows(const char *state, const char *reason)
 {
 	const struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
+	const char *text = detail_shown();
 	enum zsvc_standby is;
-	char buf[900];
-	bool ok, any;
+	char buf[640];
+	bool ok;
 
 	is = zsvc_standby_state(bds[0].vpls, set, false, buf, sizeof(buf));
-	ok = !strcmp(zsvc_standby_names[is], state);
-	any = zsvc_standby_detail(bds[0].vpls, set, buf, sizeof(buf));
-	ok = ok && any == !!reason && (!any || (strstr(buf, reason) && !strncmp(buf, "IPv4: ", 6)));
+	ok = !strcmp(zsvc_standby_names[is], state) && !!text[0] == !!reason &&
+	     (!reason || (strstr(text, reason) && !strncmp(text, "IPv4: ", 6)));
 	if (!ok)
-		printf("shown: %s, %s, not %s, %s\n", zsvc_standby_names[is], any ? buf : "-",
-		       state, reason ?: "-");
+		printf("shown: %s, %s, not %s, %s\n", zsvc_standby_names[is], text, state,
+		       reason ?: "-");
 	return ok;
 }
 
@@ -1259,6 +1279,114 @@ static void standby_shown(void)
 }
 
 /* ---- one set ---- */
+
+/* Whether the show's one text on the set has each of these, and not the other */
+static bool detail_has(const char *const want[2], const char *other)
+{
+	const char *text = detail_shown();
+	bool ok = strstr(text, want[0]) && strstr(text, want[1]) && !(other && strstr(text, other));
+
+	if (!ok)
+		printf("shown: %s\n", text);
+	return ok;
+}
+
+/* Whether a message about the reverse path filter of all devices starts a pass */
+static bool rp_filter_starts_pass(void)
+{
+	bool starts;
+
+	event_cancel(&zsvc_irb_devices_ev);
+	zebra_services_rp_filter_told(DPLANE_NETCONF_IFINDEX_ALL);
+	starts = zsvc_irb_devices_ev != NULL;
+	event_cancel(&zsvc_irb_devices_ev);
+	return starts;
+}
+
+/* Whether the show names the IPv4 address under IPv4 alone, the IPv6 one under IPv6 */
+static bool families_told_apart(void)
+{
+	char text[1300];
+	char *ipv6;
+	bool ok = false;
+
+	strlcpy(text, detail_shown(), sizeof(text));
+	ipv6 = strstr(text, "; IPv6: ");
+	if (ipv6) {
+		*ipv6++ = '\0';
+		ok = strstr(text, "10.0.0.1/") && !strstr(text, "2001:db8::1/") &&
+		     strstr(ipv6, "2001:db8::1/") && !strstr(ipv6, "10.0.0.1/");
+	}
+	if (!ok)
+		printf("shown: %s, %s\n", text, ipv6 ?: "-");
+	return ok;
+}
+
+/* What is shown where more than one thing is to be told */
+static void standby_shown_together(void)
+{
+	static const struct start one = { .mac = &addr, .n = 1, .vrrp = true, .standby = 1 };
+	static const struct start two = { .mac = &addr, .n = 2, .vrrp = true, .standby = 3 };
+	struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
+	struct zsvc_delivery *other;
+	ifindex_t svi_of_other;
+
+	begin(&one);
+	(void)settle(&one);
+	say("a backup goes by the reverse path filter", rp_filter_starts_pass());
+	(void)elects(0, true);
+	standby_goes_on(0);
+	say("a master does not go by the reverse path filter",
+	    announces(0) && !rp_filter_starts_pass());
+
+	/* the address stays on the device of a backup that cannot route either */
+	(void)elects(0, false);
+	kernel_rp_filter = 2;
+	standby_goes_on(REFUSES_ADDRESS_OUT);
+	say("a blocked backup with an address that stays",
+	    detail_has((const char *const[]){ "rp_filter is 2", "10.0.0.1/32" }, NULL));
+	/* no device has the MAC of the other family, so that one is in initialize */
+	set->has6 = true;
+	set->mac6 = vrrp_mac6;
+	say("a blocked family beside one in initialize",
+	    detail_has((const char *const[]){ "IPv4: net.ipv4.conf.all.rp_filter is 2",
+					      "IPv6: no device with MAC" },
+		       NULL));
+	set->standby_forwarding = false;
+	say("without the setting the family in initialize is told of alone",
+	    detail_has((const char *const[]){ "no device with MAC", "" }, "IPv"));
+	kernel_rp_filter = 0;
+
+	/* one MAC for both families, IPv6 elects */
+	begin(&one);
+	set->has6 = set->vrrp_ipv4_over_ipv6 = true;
+	kernel.family = AF_INET6;
+	(void)settle(&one);
+	(void)elects(0, true);
+	standby_goes_on(0);
+	(void)elects(0, false);
+	standby_goes_on(REFUSES_ADDRESS_OUT);
+	say("one MAC, each family with its own address that stays",
+	    detail_has((const char *const[]){ "IPv4: the kernel refused", "; IPv6: the kernel" },
+		       NULL) &&
+		    families_told_apart());
+	set->vrrp_ipv4_over_ipv6 = false;
+
+	begin(&two);
+	(void)settle(&two);
+	say("two bridge domains with one MAC on one SVI",
+	    detail_has((const char *const[]){ "another bridge domain has", "on the same SVI" },
+		       NULL));
+	other = (struct zsvc_delivery *)delivery_of(1);
+	svi_of_other = other->cur.svi;
+	other->cur.svi = bds[1].svi->ifindex;
+	say("two bridge domains with one MAC in one VLAN of the bridge",
+	    detail_has((const char *const[]){ "another bridge domain has",
+					      "on the same bridge and VLAN" },
+		       "same SVI"));
+	other->cur.svi = svi_of_other;
+	kernel.mood = 0;
+}
 
 static const struct start one_serves = { &addr, 1, 1 };
 static const struct start one_stands_by = { &addr, 1, 0 };
@@ -3053,6 +3181,7 @@ int main(int argc, char **argv)
 	filtering_changes(false, true, true, true,
 			  "the bridge no longer filters by VLAN, IPv6 vrrp sets");
 	standby_shown();
+	standby_shown_together();
 	filtering_changes_standby(false, false,
 				  "the bridge begins to filter by VLAN, backups that route");
 	filtering_changes_standby(true, false,
