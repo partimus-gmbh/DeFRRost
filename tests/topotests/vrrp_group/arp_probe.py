@@ -38,8 +38,10 @@ def ask(sock, dev, ip):
         host = FIRST + count % HOSTS
         arp = struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1)
         arp += mac + ip[:3] + bytes([host]) + bytes(6) + ip
+        # the reply can be on its way before send() is back
+        now = time.time()
         sock.send(b"\xff" * 6 + mac + struct.pack("!H", ETH_ARP) + arp)
-        show(time=time.time(), host=host)
+        show(time=now, host=host)
         count += 1
         due += INTERVAL
 
