@@ -73,6 +73,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_l2.c \
 	zebra/zebra_evpn_l3.c \
 	zebra/zebra_evpn_place.c \
+	zebra/zebra_evpn_vlan.c \
 	zebra/zebra_evpn_look.c \
 	zebra/zebra_evpn_own.c \
 	zebra/zebra_evpn_own_wire.c \
@@ -242,6 +243,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_evpn_neigh.h \
 	zebra/zebra_evpn_neigh_row.h \
 	zebra/zebra_evpn_neigh_wire.h \
+	zebra/zebra_evpn_vlan.h \
 	zebra/zebra_evpn_vxlan.h \
 	zebra/zebra_gr_record.h \
 	zebra/zebra_l2.h \
