@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Where an L3 instance stands and what bgpd is told of it, without I/O: the
- * functions that tests/zebra/test_evpn_l3_bind.c asks. Its stand-ins in
- * test_evpn_l3_bind_stub.c decide nothing.
+ * Where an L3 instance stands and what bgpd is told of it, without I/O.
+ *
+ * zebra keeps for each L3VNI a VXLAN device, a bridge, a VLAN, an SVI and a
+ * MAC-VLAN. zevpn_l3_decide() says all five and why the instance does not
+ * serve, from what zebra has of the interfaces now and never from what the
+ * instance had before. zevpn_l3_moves() says what follows from the difference
+ * and zevpn_l3_tell() what bgpd hears. zebra_evpn_l3.c gathers the facts and
+ * does the rest.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
-#ifndef _TEST_EVPN_L3_BIND_H
-#define _TEST_EVPN_L3_BIND_H
+#ifndef _ZEBRA_EVPN_L3_BIND_H
+#define _ZEBRA_EVPN_L3_BIND_H
 
 #include <zebra.h>
 
@@ -18,7 +23,14 @@
 #include "lib/vlan.h"
 #include "lib/vrf.h"
 
-/* Why an instance does not serve. The first one that holds is shown, but for the last. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Why an instance does not serve: the first one that applies, in this order.
+ * The last one is not zevpn_l3_decide()'s.
+ */
 enum zevpn_l3_word {
 	ZEVPN_L3_UP = 0,
 	ZEVPN_L3_EVPN_DISABLED,
@@ -42,7 +54,11 @@ enum zevpn_l3_word {
 /* the word as the show has it, NULL for "up" */
 extern const char *zevpn_l3_word_name(enum zevpn_l3_word word);
 
-/* An interface of the kernel in one of its lives, ifindex 0: none */
+/*
+ * An interface of the kernel in one of its lives, ifindex 0: none. A rename is the
+ * same life. zebra makes a new interface of it and lets the old one go, and the
+ * instance with it (zevpn_l3_let_go()): what was held there is none then.
+ */
 struct zevpn_l3_if {
 	ifindex_t ifindex;
 	int64_t incarnation;
@@ -167,4 +183,8 @@ struct zevpn_l3_moves {
 extern struct zevpn_l3_moves zevpn_l3_moves(const struct zevpn_l3_stand *held,
 					    const struct zevpn_l3_stand *now);
 
-#endif /* _TEST_EVPN_L3_BIND_H */
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ZEBRA_EVPN_L3_BIND_H */

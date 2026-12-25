@@ -891,8 +891,7 @@ tests_zebra_test_evpn_l3_bind_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_evpn_l3_bind_LDADD = $(ALL_TESTS_LDADD)
 tests_zebra_test_evpn_l3_bind_SOURCES = \
 	tests/zebra/test_evpn_l3_bind.c \
-	tests/zebra/test_evpn_l3_bind.h \
-	tests/zebra/test_evpn_l3_bind_stub.c \
+	zebra/zebra_evpn_l3_bind.c \
 	# end
 EXTRA_DIST += \
 	tests/zebra/test_evpn_l3_bind.py \

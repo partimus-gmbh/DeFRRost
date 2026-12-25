@@ -18,7 +18,7 @@
 #include "lib/printfrr.h"
 #include "lib/typesafe.h"
 
-#include "tests/zebra/test_evpn_l3_bind.h"
+#include "zebra/zebra_evpn_l3_bind.h"
 
 DEFINE_MGROUP(TEST_L3_BIND, "test_evpn_l3_bind");
 DEFINE_MTYPE_STATIC(TEST_L3_BIND, NODE, "States of the model");
