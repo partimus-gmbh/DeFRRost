@@ -304,6 +304,21 @@ def kernel_devices(leaf, vrf, prefix):
     return sorted(found)
 
 
+def leaves(leaf, prefix):
+    "the leaves red's route to prefix goes to, [] unless the kernel has it"
+    hops = zebra_route(leaf, "red", prefix).get("nexthops", [])
+    if not kernel_devices(leaf, "red", prefix):
+        return []
+    # an IPv6 route has the IPv4-mapped address
+    return sorted(
+        {
+            hop["ip"].rsplit(":", 1)[-1]
+            for hop in hops
+            if hop.get("active") and "ip" in hop
+        }
+    )
+
+
 def ways_out(leaf, vrf, prefixes):
     return {
         prefix: (zebra_devices(leaf, vrf, prefix), kernel_devices(leaf, vrf, prefix))
@@ -421,6 +436,25 @@ def converged(tgen, device, vrfs=("red", "blue")):
             True,
             f"{prefix} answers before the change",
         )
+
+
+def go_to(tgen, names):
+    "red's routes to hm go to the leaves names and to no other"
+    leaf = tgen.gears["leaf1"]
+    want = {p: sorted(VTEPS[name] for name in names) for v in (4, 6) for p in HOST[v]}
+
+    def got():
+        found = {prefix: leaves(leaf, prefix) for prefix in want}
+        if found != want and names:
+            speak(tgen)
+        return found
+
+    soon(got, want, f"red's routes to hm go to {names}")
+
+
+def segment_link(tgen, name, up):
+    "the link of the leaf name to hm, its part of the Ethernet segment"
+    run(tgen.gears[name], f"ip link set {name}-eth1 {'up' if up else 'down'}")
 
 
 def layout(tgen, device):

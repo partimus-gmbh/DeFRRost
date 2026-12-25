@@ -30,7 +30,7 @@ for line in (
     "next hop: a message that ends in it is refused",
     "next hop: neither of EVPN nor with a name, it is read",
     "next hop: of EVPN and without a name, it is read",
-    "next hop: with a name and not of EVPN, it is refused",
+    "next hop: with a name and not of EVPN, it is read",
     "next hop: of EVPN and with a name, it is read",
 ):
     TestZapiEvpn.okfail(line)

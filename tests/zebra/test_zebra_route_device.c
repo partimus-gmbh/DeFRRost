@@ -351,6 +351,7 @@ static void start(bool objects)
 		zebra_settles();
 	}
 	kernel.objects = objects;
+	zebra_router_set_supports_nhgs(objects);
 	zebra_nhg_enable_kernel_nexthops(objects);
 	for (device = 0; device < DEVICES; device++)
 		kernel.in_group[device] = true;

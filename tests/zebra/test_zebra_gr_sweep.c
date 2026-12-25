@@ -1095,17 +1095,22 @@ static void end_round(struct event *event)
 	*(bool *)EVENT_ARG(event) = true;
 }
 
+/* what is due now */
+static void events_run(void)
+{
+	struct event ev;
+	bool done = false;
+
+	event_add_event(zrouter.master, end_round, &done, 0, NULL);
+	while (!done && event_fetch(zrouter.master, &ev))
+		event_call(&ev);
+}
+
 /* zebra comes to all that is in its queue, and to what is due behind that */
 static void queue_runs(void)
 {
-	for (int idle = 0; idle < 3; idle = zrouter.mq->size ? 0 : idle + 1) {
-		struct event ev;
-		bool done = false;
-
-		event_add_event(zrouter.master, end_round, &done, 0, NULL);
-		while (!done && event_fetch(zrouter.master, &ev))
-			event_call(&ev);
-	}
+	for (int idle = 0; idle < 3; idle = zrouter.mq->size ? 0 : idle + 1)
+		events_run();
 }
 
 /*
@@ -2022,6 +2027,42 @@ static void what_waits_when_the_session_ends(void)
 }
 
 /*
+ * The next hop of a segment waits when bgpd's session ends, and its restart will
+ * end it. The next session has no graceful restart, so no restart is waited for
+ * once it ended too: what the first one said would stay for good.
+ */
+static void what_waits_when_two_sessions_end(void)
+{
+	struct zserv *first, *second, *third;
+	bool gone, stays;
+
+	zevpn_domain_select(&zvrf_default);
+	kinds_instances(5555, 5557);
+	/* the queue is long: what follows happens in front of its turn */
+	work_queue_plug(zrouter.ribq);
+	first = kinds_session(IN_EVPN_VRF | IN_RED);
+	queues_kind(first, NEXT_HOP, 0);
+	session_closes(first);
+	second = kinds_session(0);
+	gr_says(second, VRF_DEFAULT, ZEBRA_CLIENT_GR_DISABLE);
+	gr_says(second, RED_ID, ZEBRA_CLIENT_GR_DISABLE);
+	events_run();
+	third = kinds_session(0);
+	queues_kind(third, NEXT_HOP, 1);
+	session_closes(second);
+	events_run();
+	work_queue_unplug(zrouter.ribq);
+	evpn_queue_runs();
+	gone = !kind_there(NEXT_HOP, 0);
+	stays = kind_there(NEXT_HOP, 1);
+	session_closes(third);
+	evpn_queue_runs();
+	check("a next hop that waits does not outlive the last session behind it", gone);
+	check("a next hop that waits stays when a session before it ends", stays);
+	zevpn_domain_select(NULL);
+}
+
+/*
  * The next bgpd has no graceful restart in one of the two VRFs any more. It says
  * so and nothing else: what was kept for that VRF goes, and nothing more.
  */
@@ -2246,6 +2287,7 @@ static void routes_by_their_vrf(void)
 	in_a_process(older_session_ends_with_its_records);
 	in_a_process(every_kind);
 	in_a_process(what_waits_when_the_session_ends);
+	in_a_process(what_waits_when_two_sessions_end);
 	in_a_process(restart_given_up);
 	in_a_process(bgpd_never_comes_back);
 }

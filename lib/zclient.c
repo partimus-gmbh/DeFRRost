@@ -1928,8 +1928,7 @@ int zapi_nexthop_decode(struct stream *s, struct zapi_nexthop *api_nh,
 	}
 
 	if (CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED) &&
-	    (!CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN) ||
-	     CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_LABEL) ||
+	    (CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_LABEL) || api_nh->ifindex ||
 	     (api_nh->type != NEXTHOP_TYPE_IPV4_IFINDEX &&
 	      api_nh->type != NEXTHOP_TYPE_IPV6_IFINDEX) ||
 	     !zapi_evpn_hop_decode(s, &api_nh->evpn))) {

@@ -1768,12 +1768,16 @@ static void nexthop_name_from_zapi(struct nexthop *nexthop, const struct zapi_ne
  * Whether each EVPN next hop with a label names its L3 instance. A VNI in a
  * label is how a client says it that knows of no names, a bgpd of another
  * version: zebra finds the way out from the name alone, so what it sends is
- * refused, and the log says why once for the client.
+ * refused, and the log says why once for the client. A route's next hop with a
+ * name brings its router MAC, or nobody would have the VTEP for it.
  */
 static bool zapi_evpn_hops_named(struct zserv *client, const struct zapi_nexthop *nhops,
-				 uint16_t nexthop_num)
+				 uint16_t nexthop_num, bool of_route)
 {
 	for (uint16_t i = 0; i < nexthop_num; i++) {
+		if (of_route && CHECK_FLAG(nhops[i].flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED) &&
+		    !CHECK_FLAG(nhops[i].flags, ZAPI_NEXTHOP_FLAG_EVPN))
+			return false;
 		if (!CHECK_FLAG(nhops[i].flags, ZAPI_NEXTHOP_FLAG_EVPN) ||
 		    CHECK_FLAG(nhops[i].flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED) ||
 		    !CHECK_FLAG(nhops[i].flags, ZAPI_NEXTHOP_FLAG_LABEL))
@@ -1952,7 +1956,7 @@ static bool zapi_read_nexthops(struct zserv *client, struct prefix *p,
 
 	assert(!(png && pbnhg));
 
-	if (!zapi_evpn_hops_named(client, nhops, nexthop_num))
+	if (!zapi_evpn_hops_named(client, nhops, nexthop_num, p))
 		return false;
 
 	if (png)

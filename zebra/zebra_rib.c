@@ -184,7 +184,6 @@ enum wq_evpn_type {
 	WQ_EVPN_WRAPPER_TYPE_REM_MACIP,
 	WQ_EVPN_WRAPPER_TYPE_REM_VTEP,
 	WQ_EVPN_WRAPPER_TYPE_NEXT_HOP,
-	WQ_EVPN_WRAPPER_TYPE_LEAF,
 	/* zebra's own: a look at the routes that name the tenant vrf_id (struct evpn_look) */
 	WQ_EVPN_WRAPPER_TYPE_LOOK,
 	WQ_EVPN_WRAPPER_TYPE_REMOTE_END,
@@ -215,6 +214,8 @@ struct wq_evpn_wrapper {
 	 * the instance the message named.
 	 */
 	uint64_t incarnation;
+	/* and zebra_vxlan_l3vni_tenancy() then, of a next hop (VRFROUTE) */
+	uint64_t tenancy;
 	/* and zebra_evpn_publication() then, of what it adds to an L2 instance */
 	uint32_t publication;
 	/* zebra_evpn_selection_number() when it was queued */
@@ -554,52 +555,48 @@ done:
 	return ret;
 }
 
-int rib_handle_nhg_replace(struct nhg_hash_entry *old_entry,
-			   struct nhg_hash_entry *new_entry)
+void rib_handle_nhgs_replaced(void)
 {
 	struct zebra_router_table *zrt;
+	struct nhg_hash_entry *old, *new;
 	struct route_node *rn;
 	struct route_entry *re, *next;
-	int ret = 0;
-
-	if (IS_ZEBRA_DEBUG_RIB_DETAILED || IS_ZEBRA_DEBUG_NHG_DETAIL)
-		zlog_debug("%s: replacing routes nhe (%u) OLD %p NEW %p",
-			   __func__, new_entry->id, new_entry, old_entry);
+	bool told;
 
 	/* We have to do them ALL */
 	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables) {
-		for (rn = route_top(zrt->table); rn;
-		     rn = srcdest_route_next(rn)) {
+		for (rn = route_top(zrt->table); rn; rn = srcdest_route_next(rn)) {
+			told = false;
 			RNODE_FOREACH_RE_SAFE (rn, re, next) {
-				if (re->nhe && re->nhe == old_entry) {
-					/*
-					 * If nhe_received points to old_entry,
-					 * migrate it to new_entry before
-					 * route_entry_update_nhe() releases
-					 * old_entry's re->nhe ref. This prevents
-					 * nhe_received from becoming a dangling
-					 * pointer when old_entry is force-freed
-					 * below. nhe_received that already points
-					 * to a different NHG (the true original
-					 * received NHG) is left untouched.
-					 */
-					if (re->nhe_received == old_entry) {
-						zebra_nhg_decrement_ref(old_entry);
-						zebra_nhg_increment_ref(new_entry);
-						re->nhe_received = new_entry;
-					}
-					ret += route_entry_update_nhe(re,
-								      new_entry);
+				old = re->nhe;
+				new = old ? old->replacement : NULL;
+				if (!new)
+					continue;
+				if (old->replacement_tells) {
+					SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+					told = true;
 				}
+				/*
+				 * If nhe_received points to the old entry,
+				 * migrate it to the new one before
+				 * route_entry_update_nhe() releases the ref of
+				 * re->nhe: the old one is freed behind the walk.
+				 * nhe_received that already points to a different
+				 * NHG (the true original received NHG) is left
+				 * untouched.
+				 */
+				if (re->nhe_received == old) {
+					zebra_nhg_decrement_ref(old);
+					zebra_nhg_increment_ref(new);
+					re->nhe_received = new;
+				}
+				(void)route_entry_update_nhe(re, new);
 			}
+			/* also a prefix that waits: an entry is resolved only if it is marked */
+			if (told)
+				rib_queue_add(rn);
 		}
 	}
-
-	/*
-	 * if ret > 0, some previous re->nhe has freed the address to which
-	 * old_entry is pointing.
-	 */
-	return ret;
 }
 
 struct route_entry *rib_match(afi_t afi, safi_t safi, vrf_id_t vrf_id,
@@ -2616,8 +2613,7 @@ static void rib_evpn_next_hop_settle(vrf_id_t tenant, const struct ipaddr *vtep,
 /* w is a word of bgpd: of an instance by its VNI and incarnation, or of a segment. */
 static bool wq_evpn_is_bgpds(const struct wq_evpn_wrapper *w)
 {
-	return w->type != WQ_EVPN_WRAPPER_TYPE_NEXT_HOP && w->type != WQ_EVPN_WRAPPER_TYPE_LEAF &&
-	       w->type != WQ_EVPN_WRAPPER_TYPE_LOOK;
+	return w->type != WQ_EVPN_WRAPPER_TYPE_NEXT_HOP && w->type != WQ_EVPN_WRAPPER_TYPE_LOOK;
 }
 
 /*
@@ -2690,8 +2686,8 @@ static const struct evpn_look *evpn_look_of(const struct evpn_looks_head *looks,
  * Whether one of looks is about the entry, which is in a table of the VRF that
  * table's look is of (NULL: none). A route of the tenant's own can go through a
  * gateway that another one leads to, so all of bgpd's there are looked at.
- * One on a group that a daemon or somebody outside owns is left alone: its
- * members are no result of the route's decision.
+ * One on a group that a daemon or somebody outside owns is left alone: the
+ * group is looked at, and tells its routes what they have to know.
  */
 static bool evpn_look_means(const struct evpn_looks_head *looks, const struct evpn_look *table,
 			    bool all, const struct route_entry *re)
@@ -2776,17 +2772,15 @@ static void process_subq_evpn(struct listnode *lnode)
 		rib_evpn_next_hop_settle(w->vrf_id, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_LOOK) {
 		process_evpn_look(lnode);
-	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_LEAF) {
-		zebra_vxlan_evpn_leaf_look(w->vrf_id, &w->ip);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_VRFROUTE) {
 		/* bgpd's own hold on it, for a segment: no table of the RIB */
 		struct evpn_nh_holder holder = { .p = w->prefix, .vrf_id = VRF_UNKNOWN };
 
 		if (w->add_p)
-			zebra_vxlan_evpn_l3vni_nh_add(w->vni, w->incarnation, &w->macaddr, &w->ip,
+			zebra_vxlan_evpn_l3vni_nh_add(w->vni, w->tenancy, &w->macaddr, &w->ip,
 						      &holder, w->session);
 		else
-			zebra_vxlan_evpn_l3vni_nh_del(w->vni, w->incarnation, &w->ip, &holder);
+			zebra_vxlan_evpn_l3vni_nh_del(w->vni, w->tenancy, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_ES) {
 		if (w->add_p)
 			zebra_evpn_remote_es_add(&w->esi, &w->ip, w->flags, w->df_alg, w->df_pref,
@@ -2828,8 +2822,9 @@ static void process_subq_evpn(struct listnode *lnode)
 static void process_subq_nhg(struct listnode *lnode)
 {
 	struct nhg_ctx *ctx;
-	struct nhg_hash_entry *nhe, *newnhe, *oldnhe;
+	struct nhg_hash_entry *nhe, *newnhe;
 	struct wq_nhg_wrapper *w;
+	bool deleted;
 	uint8_t qindex = META_QUEUE_NHG;
 
 	w = listgetdata(lnode);
@@ -2864,16 +2859,9 @@ static void process_subq_nhg(struct listnode *lnode)
 			/*
 			 * Delete the received nhg id
 			 */
-			oldnhe = zebra_nhg_proto_del(nhe->id, nhe->type);
-			if (oldnhe) {
-				zsend_nhg_notify(nhe->type, nhe->zapi_instance,
-						 nhe->zapi_session, nhe->id,
-						 ZAPI_NHG_REMOVED);
-				zebra_nhg_decrement_ref(oldnhe);
-			} else
-				zsend_nhg_notify(nhe->type, nhe->zapi_instance,
-						 nhe->zapi_session, nhe->id,
-						 ZAPI_NHG_REMOVE_FAIL);
+			deleted = zebra_nhg_proto_del(nhe->id, nhe->type);
+			zsend_nhg_notify(nhe->type, nhe->zapi_instance, nhe->zapi_session, nhe->id,
+					 deleted ? ZAPI_NHG_REMOVED : ZAPI_NHG_REMOVE_FAIL);
 
 		} else {
 			newnhe = zebra_nhg_proto_add(nhe->id, nhe->type, nhe->zapi_instance,
@@ -2884,7 +2872,7 @@ static void process_subq_nhg(struct listnode *lnode)
 			 * else has it.
 			 */
 			if (newnhe && !zserv_session_is_open(nhe->session))
-				zebra_nhg_proto_release(newnhe);
+				zebra_nhg_proto_ends(newnhe);
 
 			/* Report error to daemon via ZAPI */
 			if (newnhe == NULL)
@@ -3261,14 +3249,19 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 static bool route_goes_to_leaf_only(const struct route_entry *re, const struct nexthop *leaf)
 {
 	const struct nexthop *nh = re->nhe->nhg.nexthop;
+	const struct interface *svi;
 	struct nexthop *said;
 	bool same;
 
 	if (!nh || nh->next)
 		return false;
 	/* the kernel tells no VNI: by a tenant's SVI it is the tenant's own */
-	if (re->session == RIB_SESSION_KERNEL)
-		return !leaf->nh_label && nexthop_same_no_labels(nh, leaf);
+	if (re->session == RIB_SESSION_KERNEL) {
+		svi = zebra_vxlan_l3vni_svi(leaf->named_vrf_id, leaf->named_own.vni);
+		return svi && !leaf->nh_label && nh->ifindex == svi->ifindex &&
+		       nh->vrf_id == svi->vrf->vrf_id && nh->type == leaf->type &&
+		       !nexthop_g_addr_cmp(nh->type, &nh->gate, &leaf->gate);
+	}
 	if (!CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN))
 		return false;
 
@@ -3533,14 +3526,19 @@ struct meta_q_gr_run {
 	int64_t stale_up_to;
 	/* the stale time that is over (client_gr_info), 0: a sweep of routes */
 	uint64_t stale_over;
+	/* of no client: the groups that are ending (zebra_nhg_settle()) */
+	bool groups;
 };
 
 static void process_subq_gr_run(struct listnode *lnode)
 {
 	struct meta_q_gr_run *gr_run = listgetdata(lnode);
 
-	zebra_gr_process_client(gr_run->afi, gr_run->vrf_id, gr_run->proto, gr_run->instance,
-				gr_run->stale_up_to, gr_run->stale_over);
+	if (gr_run->groups)
+		zebra_nhg_settle();
+	else
+		zebra_gr_process_client(gr_run->afi, gr_run->vrf_id, gr_run->proto,
+					gr_run->instance, gr_run->stale_up_to, gr_run->stale_over);
 
 	XFREE(MTYPE_WQ_WRAPPER, gr_run);
 }
@@ -3830,18 +3828,19 @@ static int rib_meta_queue_nhg_process(struct meta_queue *mq, void *data,
 	if (!nhe)
 		return -1;
 
-	/* For NHG wrapper type, replace any existing queue entry with the
-	 * same nh id: keep the current NHE and remove the old one.
+	/*
+	 * A word about a group takes the place of the one that waits, but for a
+	 * delete behind an add: a route that waits may name what was added.
 	 */
 	for (ALL_LIST_ELEMENTS(mq->subq[qindex], node, nnode, ow)) {
-		if (ow->type == WQ_NHG_WRAPPER_TYPE_NHG && ow->u.nhe->id == nhe->id) {
+		if (ow->type == WQ_NHG_WRAPPER_TYPE_NHG && ow->u.nhe->id == nhe->id &&
+		    (!deletion || ow->deletion)) {
 			list_delete_node(mq->subq[qindex], node);
 			meta_queue_item_gone(mq);
 			atomic_fetch_sub_explicit(&mq->total_metaq, 1, memory_order_relaxed);
 			atomic_fetch_sub_explicit(&mq->total_subq[qindex], 1, memory_order_relaxed);
 			zebra_nhg_free(ow->u.nhe);
 			XFREE(MTYPE_WQ_WRAPPER, ow);
-			break;
 		}
 	}
 
@@ -4070,7 +4069,7 @@ int zebra_rib_queue_evpn_route_add(vni_t l3vni, uint64_t incarnation, const stru
 	w->type = WQ_EVPN_WRAPPER_TYPE_VRFROUTE;
 	w->add_p = true;
 	w->vni = l3vni;
-	w->incarnation = incarnation;
+	w->tenancy = zebra_vxlan_l3vni_tenancy(l3vni, incarnation);
 	w->macaddr = *rmac;
 	w->ip = *vtep_ip;
 	w->prefix = *host_prefix;
@@ -4093,7 +4092,7 @@ int zebra_rib_queue_evpn_route_del(vni_t l3vni, uint64_t incarnation, const stru
 	w->type = WQ_EVPN_WRAPPER_TYPE_VRFROUTE;
 	w->add_p = false;
 	w->vni = l3vni;
-	w->incarnation = incarnation;
+	w->tenancy = zebra_vxlan_l3vni_tenancy(l3vni, incarnation);
 	w->ip = *vtep_ip;
 	w->prefix = *host_prefix;
 	w->session = zserv_client_number(client);
@@ -4105,32 +4104,13 @@ int zebra_rib_queue_evpn_route_del(vni_t l3vni, uint64_t incarnation, const stru
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
-void zebra_rib_queue_evpn_leaf_look(vrf_id_t tenant, const struct ipaddr *vtep_ip)
-{
-	struct wq_evpn_wrapper *w;
-
-	/* no queue: zebra ends */
-	if (!zrouter.ribq)
-		return;
-
-	w = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(struct wq_evpn_wrapper));
-	w->type = WQ_EVPN_WRAPPER_TYPE_LEAF;
-	w->vrf_id = tenant;
-	w->ip = *vtep_ip;
-
-	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-		zlog_debug("%s: %pIA in VRF %u enqueued", __func__, vtep_ip, tenant);
-
-	mq_add_handler(w, rib_meta_queue_evpn_add);
-}
-
 bool rib_evpn_way_moved(struct route_node *rn, struct route_entry *re)
 {
 	const struct nexthop *nh = re->nhe ? re->nhe->nhg.nexthop : NULL;
 
 	while (nh && !CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN_NAMED))
 		nh = nh->next;
-	if (!nh || PROTO_OWNED(re->nhe))
+	if (!nh && !(re->nhe && PROTO_OWNED(re->nhe)))
 		return false;
 	SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 	rib_queue_add(rn);
@@ -4594,8 +4574,11 @@ static void rib_meta_queue_gr_run_free(struct meta_queue *mq, struct list *l,
 
 	for (ALL_LIST_ELEMENTS(l, node, nnode, gr_run)) {
 		/* what is left of a client goes also when the VRF is gone by then */
-		if (zvrf && (gr_run->stale_over || zvrf->vrf->vrf_id != gr_run->vrf_id))
+		if (zvrf &&
+		    (gr_run->stale_over || gr_run->groups || zvrf->vrf->vrf_id != gr_run->vrf_id))
 			continue;
+		if (gr_run->groups)
+			zebra_nhg_settle_forget();
 
 		XFREE(MTYPE_WQ_WRAPPER, gr_run);
 		node->data = NULL;
@@ -4780,9 +4763,9 @@ static void evpn_look_settle(const struct evpn_looks_head *looks, const struct r
 }
 
 /*
- * The routes that looks are about are decided again. A prefix that waits
- * already is queued all the same: its processing resolves only an entry that is
- * marked.
+ * The groups that looks are about are decided again, then the routes. A prefix
+ * that waits already is queued all the same: its processing resolves only an
+ * entry that is marked.
  */
 static void evpn_looks_run(const struct evpn_looks_head *looks)
 {
@@ -4790,12 +4773,18 @@ static void evpn_looks_run(const struct evpn_looks_head *looks)
 	struct rib_table_info *info;
 	struct route_entry *re;
 	struct route_node *rn;
-	bool all = false, settle = false, changed;
+	bool all = false, settle = false, routes = false, changed;
+	struct nhg_hash_entry **replaced = NULL;
 
 	frr_each (evpn_looks_const, looks, look) {
 		all = all || CHECK_FLAG(look->work, EVPN_LOOK_ALL);
 		settle = settle || CHECK_FLAG(look->work, EVPN_LOOK_SETTLE);
+		routes = routes || CHECK_FLAG(look->work, ~EVPN_LOOK_GROUPS);
+		zebra_nhg_evpn_look(look->tenant, &replaced);
 	}
+	zebra_nhg_replaced_done(&replaced);
+	if (!routes)
+		return;
 
 	frr_each_safe (rib_routed_tables, &routed_tables, info) {
 		table = info->zvrf ? evpn_look_of(looks, zvrf_id(info->zvrf)) : NULL;
@@ -5151,6 +5140,14 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 			early_route_memory_free(ere);
 		}
 	}
+}
+
+int rib_queue_nhg_settle(void)
+{
+	struct meta_q_gr_run *item = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(*item));
+
+	item->groups = true;
+	return mq_add_handler(item, rib_meta_queue_gr_run_add);
 }
 
 int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,

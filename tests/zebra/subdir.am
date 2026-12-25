@@ -202,6 +202,20 @@ tests_zebra_test_zebra_evpn_way_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_way.py \
 	# end
+# the owner of a daemon's nexthop group: tables, and a walk over all orders
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_nhg_life
+endif
+tests_zebra_test_zebra_nhg_life_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_nhg_life_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_nhg_life_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_nhg_life_SOURCES = \
+	tests/zebra/test_zebra_nhg_life.c \
+	zebra/zebra_nhg_life.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_nhg_life.py \
+	# end
 # who holds an incoming label among FECs
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_fec_label

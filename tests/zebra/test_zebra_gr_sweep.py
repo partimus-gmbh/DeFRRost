@@ -99,6 +99,8 @@ CASES = [
     "what waits of EVPN stays with the end of a session where its restart will end it",
     "the end of the restart takes what waited and was not said again",
     "nothing of it is left behind the last session",
+    "a next hop that waits does not outlive the last session behind it",
+    "a next hop that waits stays when a session before it ends",
     "a restart given up in one VRF ends what was kept for that one alone",
     "nothing is left of a bgpd that never comes back",
     "in every order of sessions the end of a stale time ends its own restart alone",
