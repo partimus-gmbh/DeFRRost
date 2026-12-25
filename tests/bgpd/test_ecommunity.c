@@ -522,6 +522,209 @@ static void redirect_vrf_test(const struct redirect_vrf_case *t)
 		ecommunity_unintern(&ecom);
 }
 
+/*
+ * A received attribute keeps repeated DF Election communities, RFC 8584
+ * 2.2 gives their number a meaning: two equal ones stay two through
+ * ecommunity_parse() and through bgp_upa_extcom_filter() of the attribute
+ * as received, two equal Route Targets become one.
+ */
+#define DF_PREF_300                                                                               \
+	ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, 2, 0, 0, 0, 0x01, 0x2c
+#define RT_65000_100 ECOMMUNITY_ENCODE_AS, ECOMMUNITY_ROUTE_TARGET, 0xfd, 0xe8, 0, 0, 0, 100
+#define UPA	     ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_OPAQUE_SUBTYPE_UPA, 0, 0, 0, 0, 0, 0
+
+static void count_kinds(const struct ecommunity *ecom, int *df, int *rt, int *upa)
+{
+	*df = *rt = *upa = 0;
+	for (uint32_t i = 0; ecom && i < ecom->size; i++) {
+		const uint8_t *p = ecom->val + i * ECOMMUNITY_SIZE;
+
+		*df += p[0] == ECOMMUNITY_ENCODE_EVPN &&
+		       p[1] == ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION;
+		*rt += p[0] == ECOMMUNITY_ENCODE_AS && p[1] == ECOMMUNITY_ROUTE_TARGET;
+		*upa += p[0] == ECOMMUNITY_ENCODE_OPAQUE && p[1] == ECOMMUNITY_OPAQUE_SUBTYPE_UPA;
+	}
+}
+
+static void repeated_df_election_test(void)
+{
+	uint8_t data[] = { DF_PREF_300, RT_65000_100, UPA, DF_PREF_300, RT_65000_100 };
+	/* as received, before the parse: the filter must not merge either */
+	struct ecommunity raw = { .size = sizeof(data) / ECOMMUNITY_SIZE,
+				  .unit_size = ECOMMUNITY_SIZE,
+				  .val = data };
+	struct ecommunity *ecom, *filtered;
+	int df, rt, upa;
+
+	ecom = ecommunity_parse(data, sizeof(data), false);
+	count_kinds(ecom, &df, &rt, &upa);
+	printf("parsed: %d DF Election, %d Route Target, %d UPA\n", df, rt, upa);
+	if (df == 2 && rt == 1 && upa == 1) {
+		printf("repeated DF Election parsed ... OK\n");
+	} else {
+		failed++;
+		printf("repeated DF Election parsed ... failed\n");
+	}
+
+	filtered = bgp_upa_extcom_filter(&raw);
+	count_kinds(filtered, &df, &rt, &upa);
+	printf("filtered: %d DF Election, %d Route Target, %d UPA\n", df, rt, upa);
+	if (df == 2 && rt == 1 && upa == 0) {
+		printf("repeated DF Election without UPA ... OK\n");
+	} else {
+		failed++;
+		printf("repeated DF Election without UPA ... failed\n");
+	}
+	ecommunity_free(&filtered);
+	ecommunity_unintern(&ecom);
+}
+
+/*
+ * A multipath route's attribute (bgp_path_info_mpath_aggregate_update())
+ * takes the DF Election communities of the selected path, as many as it
+ * has: neither the merge of equal ones nor a sum across the paths.
+ */
+#define DF_PREF_100                                                                               \
+	ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, 2, 0, 0, 0, 0, 0x64
+
+static struct ecommunity *ecom_with_dfs(int n, bool pref_300)
+{
+	uint8_t data[3 * ECOMMUNITY_SIZE] = { RT_65000_100 };
+	uint8_t df300[] = { DF_PREF_300 };
+	uint8_t df100[] = { DF_PREF_100 };
+
+	for (int i = 0; i < n; i++)
+		memcpy(data + (i + 1) * ECOMMUNITY_SIZE, pref_300 ? df300 : df100, ECOMMUNITY_SIZE);
+	return ecommunity_parse(data, (n + 1) * ECOMMUNITY_SIZE, false);
+}
+
+static void multipath_df_election_test(void)
+{
+	static const struct {
+		const char *name;
+		int selected, other;
+	} cases[] = {
+		{ "multipath DF Election pair and pair", 2, 2 },
+		{ "multipath DF Election one and one", 1, 1 },
+		{ "multipath DF Election pair and one", 2, 1 },
+		{ "multipath DF Election one and pair", 1, 2 },
+		{ "multipath DF Election none and pair", 0, 2 },
+	};
+
+	for (size_t c = 0; c < array_size(cases); c++) {
+		/* the selected path's with preference 300, the other's with 100 */
+		struct ecommunity *selected = ecom_with_dfs(cases[c].selected, true);
+		struct ecommunity *other = ecom_with_dfs(cases[c].other, false);
+		struct ecommunity *merged, *mp;
+		int df, rt, upa, df300 = 0;
+
+		merged = ecommunity_merge(ecommunity_dup(selected), other);
+		mp = ecommunity_uniq_sort(merged);
+		ecommunity_free(&merged);
+		mp = ecommunity_once_from_selected(mp, selected);
+		count_kinds(mp, &df, &rt, &upa);
+		for (uint32_t i = 0; mp && i < mp->size; i++)
+			df300 += mp->val[i * ECOMMUNITY_SIZE + 7] == 0x2c;
+		printf("%s: %d DF Election, %d of preference 300, %d Route Target\n",
+		       cases[c].name, df, df300, rt);
+		if (df == cases[c].selected && df300 == df && rt == 1) {
+			printf("%s ... OK\n", cases[c].name);
+		} else {
+			failed++;
+			printf("%s ... failed\n", cases[c].name);
+		}
+		ecommunity_free(&mp);
+		ecommunity_unintern(&selected);
+		ecommunity_unintern(&other);
+	}
+}
+
+/*
+ * The same for the communities a receiver reads the first of: the
+ * multipath route's attribute has the selected path's ARP/ND, Router's MAC
+ * and MAC Mobility community alone, whichever way the two paths' sort, and
+ * none when the selected path has none. Route targets stay the union.
+ */
+#define RT_65000_200 ECOMMUNITY_ENCODE_AS, ECOMMUNITY_ROUTE_TARGET, 0xfd, 0xe8, 0, 0, 0, 200
+#define ND_O	     ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ND, 0x02, 0, 0, 0, 0, 0
+#define ND_RO	     ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ND, 0x03, 0, 0, 0, 0, 0
+#define RMAC_1	     ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 2, 0, 0, 0, 0, 1
+#define RMAC_9	     ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 2, 0, 0, 0, 0, 9
+#define MM_5	     ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY, 0, 0, 0, 0, 0, 5
+#define MM_7	     ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY, 0, 0, 0, 0, 0, 7
+
+static void multipath_first_only_test(void)
+{
+	uint8_t low[] = { RT_65000_100, ND_O, RMAC_1, MM_5 };
+	uint8_t high[] = { RT_65000_200, ND_RO, RMAC_9, MM_7 };
+	uint8_t none[] = { RT_65000_100 };
+	static const struct {
+		const char *name;
+		int selected, other; /* 0 low, 1 high, 2 none */
+		int rts;
+	} cases[] = {
+		{ "multipath first-only selected sorts first", 0, 1, 2 },
+		{ "multipath first-only selected sorts last", 1, 0, 2 },
+		{ "multipath first-only selected has none", 2, 0, 1 },
+		{ "multipath first-only other has none", 1, 2, 2 },
+	};
+	struct {
+		uint8_t *data;
+		size_t len;
+	} in[] = { { low, sizeof(low) }, { high, sizeof(high) }, { none, sizeof(none) } };
+
+	for (size_t c = 0; c < array_size(cases); c++) {
+		struct ecommunity *selected = ecommunity_parse(in[cases[c].selected].data,
+							       in[cases[c].selected].len, false);
+		struct ecommunity *other = ecommunity_parse(in[cases[c].other].data,
+							    in[cases[c].other].len, false);
+		struct ecommunity *merged, *mp;
+		int once = 0, own = 0, rt = 0, want = 3;
+
+		if (cases[c].selected == 2)
+			want = 0;
+		merged = ecommunity_merge(ecommunity_dup(selected), other);
+		mp = ecommunity_uniq_sort(merged);
+		ecommunity_free(&merged);
+		mp = ecommunity_once_from_selected(mp, selected);
+		for (uint32_t i = 0; mp && i < mp->size; i++) {
+			const uint8_t *p = mp->val + i * ECOMMUNITY_SIZE;
+
+			if (p[0] != ECOMMUNITY_ENCODE_EVPN) {
+				rt += p[1] == ECOMMUNITY_ROUTE_TARGET;
+				continue;
+			}
+			once++;
+			for (uint32_t k = 0; k < selected->size; k++)
+				own += !memcmp(p, selected->val + k * ECOMMUNITY_SIZE,
+					       ECOMMUNITY_SIZE);
+		}
+		printf("%s: %d single-instance communities, %d of the selected path, %d Route Targets\n",
+		       cases[c].name, once, own, rt);
+		if (once == want && own == want && rt == cases[c].rts) {
+			printf("%s ... OK\n", cases[c].name);
+		} else {
+			failed++;
+			printf("%s ... failed\n", cases[c].name);
+		}
+		ecommunity_free(&mp);
+		ecommunity_unintern(&selected);
+		ecommunity_unintern(&other);
+	}
+}
+
+#undef MM_7
+#undef MM_5
+#undef RMAC_9
+#undef RMAC_1
+#undef ND_RO
+#undef ND_O
+#undef RT_65000_200
+#undef DF_PREF_100
+#undef DF_PREF_300
+#undef RT_65000_100
+#undef UPA
+
 int main(void)
 {
 	int i = 0;
@@ -540,6 +743,10 @@ int main(void)
 
 	for (i = 0; str_segments[i].str; i++)
 		str_test(&str_segments[i]);
+
+	repeated_df_election_test();
+	multipath_df_election_test();
+	multipath_first_only_test();
 
 	printf("failures: %d\n", failed);
 	// printf ("aspath count: %ld\n", aspath_count());

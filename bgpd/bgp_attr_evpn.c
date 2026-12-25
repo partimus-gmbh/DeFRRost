@@ -240,11 +240,9 @@ uint32_t bgp_attr_mac_mobility_seqnum(struct attr *attr)
 	if (!ecom || !ecom->size)
 		return 0;
 
-	/* If there is a MAC Mobility extended community, return its
-	 * sequence number.
-	 * TODO: RFC is silent on handling of multiple MAC mobility extended
-	 * communities for the same route. We will bail out upon the first
-	 * one.
+	/*
+	 * The sequence number of the MAC Mobility community. The parse kept
+	 * only the first on the wire (enum ecommunity_evpn_once).
 	 */
 	for (i = 0; i < ecom->size; i++) {
 		const uint8_t *pnt;
