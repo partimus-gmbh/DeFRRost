@@ -11,6 +11,7 @@ class TestBgpEvpnVrfImport(frrtest.TestMultiOut):
 
 # The checks in the order the program prints them.
 for check in [
+    "an address of one host, seen from another node",
     "a route without communities names no encapsulation",
     "the encapsulations of every set of communities",
     "the answer is the table's for every combination",
