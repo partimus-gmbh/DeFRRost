@@ -164,6 +164,7 @@ static const struct rule rules[] = {
 	{ PASS_ENDS, W(ON), NO, ANY, ANY, YES, NO, SAME, SAME, SAME, SAME, 1, NOTHING, ENDS_IF_SO },
 	{ PASS_ENDS, ANY, ANY, ANY, ANY, YES, NO, ON, 0, SAME, 0, 1, SEND_IF_NOT_SO, ENDS_IF_SO },
 	{ PASS_ENDS, W(OFF), NO, ANY, ANY, NO, NO, SAME, SAME, SAME, SAME, 1, NOTHING, ENDS_IF_SO },
+	{ PASS_ENDS, W(ON), NO, ANY, YES, YES, NO, SAME, SAME, SAME, SAME, 1, NOTHING, ENDS },
 	{ PASS_ENDS, ANY, ANY, ANY, ANY, NO, NO, OFF, 0, SAME, 0, 1, SEND_IF_NOT_SO, ENDS_IF_SO },
 
 	/*
@@ -819,7 +820,8 @@ static void hears(struct world *w, enum event ev)
 		/* the row is that of the other owners again */
 		w->due = w->hold = false;
 		/* what somebody else wrote in that very moment stays, as what a refusal left */
-		if (ev == SAYS_REFUSED || ev == BRIDGE_ENDS || w->f.asleep || w->other)
+		if (ev == SAYS_REFUSED || (ev == PASS_ENDS && was.refused) || ev == BRIDGE_ENDS ||
+		    w->f.asleep || w->other)
 			w->excused = true;
 	}
 	if (!was.there && w->r.there) {

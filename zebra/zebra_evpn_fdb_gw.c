@@ -94,7 +94,8 @@ static enum zfdb_gw_do gw_nobody_asks(struct zfdb_gw *gw, const struct zfdb_gw_e
 		return gw_end(gw);
 	todo = gw_word(gw, ev, ev->own_address ? ZFDB_GW_ON : ZFDB_GW_OFF);
 	gw->unasked = true;
-	return gw_is_so(gw) ? gw_end(gw) : todo;
+	/* the put of the bridge's own address was tried, and refused */
+	return gw_is_so(gw) || (gw->word == ZFDB_GW_ON && gw->err) ? gw_end(gw) : todo;
 }
 
 static enum zfdb_gw_do gw_answer(struct zfdb_gw *gw, const struct zfdb_gw_event *ev)
