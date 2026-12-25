@@ -9,6 +9,8 @@ line: a JSON object on stdin is a request, one line on stdout its answer.
 {"do": "dial", "from": ADDRESS, "to": ADDRESS, "name": NAME}   open one
    both send the OPEN at once. "restarted": the Restart State bit.
    "slow": the KEEPALIVE that answers the router's OPEN waits for "confirm"
+{"do": "called", "from": ADDRESS, "within": SECONDS}
+   whether a connection of the router waits to be taken, or comes by then
 {"do": "confirm", "name": NAME}
 {"do": "announce", "name": NAME, "count": N}   N routes and End-of-RIB
 {"do": "leave", "name": NAME, "how": HOW}
@@ -154,6 +156,9 @@ def main():
             else:
                 answer = {"error": "the router opened no connection"}
             listener.close()
+        elif do == "called":
+            ready = select.select([listeners[address]], [], [], request["within"])
+            answer = {"called": bool(ready[0])}
         elif do == "dial":
             sock = bound(address, 0)
             sock.settimeout(10)

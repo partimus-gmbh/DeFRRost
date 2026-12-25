@@ -11,8 +11,14 @@ One that the peer has closed before r1 accepts it, as the loser of a connection
 collision, means nothing. r1's bgpd is held while such a connection is opened
 and closed, so that it finds it closed.
 
-r1 has a neighbor for each graceful restart mode, all of them at h1, whose
-speaker opens and closes the connections.
+While a connection of the peer comes up, r1 opens none beside it: the peer would
+take the late one for a restart. When the peer's ends before it is the session,
+r1 opens its own at once, and when the peer says no more, after half of its
+connect-retry time.
+
+r1 has a neighbor for each graceful restart mode, one with a long connect-retry
+time and a passive one, all of them at h1, whose speaker opens and closes the
+connections.
 """
 
 import functools
@@ -31,6 +37,8 @@ R1 = "192.0.2.1"
 UNSET, HELPER, RESTARTER, DISABLED = ("192.0.2.%d" % n for n in (2, 3, 4, 5))
 GRACEFUL = {"unset": UNSET, "helper": HELPER, "restarter": RESTARTER}
 MODES = dict(GRACEFUL, disable=DISABLED)
+# connect-retry of 20 s
+DIALLED, PASSIVE = "192.0.2.6", "192.0.2.7"
 ROUTES = 1500
 
 
@@ -43,7 +51,7 @@ def build_topo(tgen):
 def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
-    for address in (HELPER, RESTARTER, DISABLED):
+    for address in (HELPER, RESTARTER, DISABLED, DIALLED, PASSIVE):
         tgen.gears["h1"].cmd_raises("ip addr add %s/24 dev h1-eth0" % address)
     for name, router in tgen.routers().items():
         router.load_frr_config(
@@ -250,3 +258,92 @@ def test_a_new_connection_without_graceful_restart(speak):
     )
     _still_there(speak, DISABLED, session)
     _over(speak, DISABLED)
+
+
+def _coming_up(speak, address):
+    """The connection "first" waits at r1 for the peer's KEEPALIVE, and the
+    peer takes connections of r1 from now on. Gives how often a session was up"""
+    before = _ready(address)
+    speak("dial", name="first", from_=address, to=R1, slow=True)
+    _expect(lambda: speak("seen", name="first")["keepalive"], 1, "r1's KEEPALIVE")
+    speak("listen", from_=address)
+    return before
+
+
+def _connect_timer_ends(address):
+    """r1's connect timer ran out: it is off, or it runs anew"""
+    due = [None]
+
+    def ended():
+        last, due[0] = due[0], _neighbor(address).get("nextConnectTimerDueInMsecs")
+        return last is not None and (due[0] is None or due[0] > last)
+
+    _, result = topotest.run_and_expect(ended, True, count=300, wait=0.2)
+    assert result, "%s: the connect timer never ended, %s ms left" % (address, due)
+
+
+def _no_dial(speak, address, within=2):
+    assert speak("called", from_=address, within=within) == {
+        "called": False
+    }, "r1 opened a connection of its own"
+
+
+def _is_the_session(speak, address, name, before):
+    _expect(
+        lambda: _session(address)[:2], ("Established", before + 1), "session on " + name
+    )
+    seen = speak("seen", name=name)
+    assert (seen["notification"], seen["end"]) == (None, False), seen
+
+
+def test_no_dial_beside_one_that_comes_up(speak):
+    """r1's connect timer ends while the peer's connection is in OpenConfirm:
+    r1 opens none, and that connection becomes the session"""
+    before = _coming_up(speak, DIALLED)
+    _connect_timer_ends(DIALLED)
+    _no_dial(speak, DIALLED)
+    speak("confirm", name="first")
+    _is_the_session(speak, DIALLED, "first", before)
+    _no_dial(speak, DIALLED)
+    _over(speak, DIALLED)
+
+
+@pytest.mark.parametrize("how", ["refused", "closed", "reset"])
+def test_a_dial_when_the_other_ends(speak, how):
+    """The peer's connection ends before it is the session: r1 opens its own at
+    once, not at the next end of its connect timer"""
+    before = _coming_up(speak, DIALLED)
+    _connect_timer_ends(DIALLED)
+    _no_dial(speak, DIALLED)
+    speak("leave", name="first", how=how)
+    assert speak("called", from_=DIALLED, within=3)["called"], "r1 does not dial"
+    speak("take", name="own", from_=DIALLED)
+    _is_the_session(speak, DIALLED, "own", before)
+    speak("leave", name="own", how="refused")
+    _expect(lambda: _session(DIALLED)[0] != "Established", True, "the session is over")
+
+
+def test_a_dial_beside_a_silent_one(speak):
+    """The peer says no more on its connection: r1 waits for half of its
+    connect-retry time and opens its own. The peer's still wins the collision"""
+    before = _coming_up(speak, DIALLED)
+    _connect_timer_ends(DIALLED)
+    _no_dial(speak, DIALLED)
+    assert speak("called", from_=DIALLED, within=15)["called"], "r1 does not dial"
+    assert not speak("seen", name="first")["end"]
+    speak("take", name="own", from_=DIALLED)
+    _expect(lambda: speak("seen", name="own")["notification"], [6, 7], "r1's refusal")
+    speak("confirm", name="first")
+    _is_the_session(speak, DIALLED, "first", before)
+    _over(speak, DIALLED)
+
+
+def test_a_passive_neighbor_never_dials(speak):
+    """r1 is passive: it waits for the next connection of the peer"""
+    before = _coming_up(speak, PASSIVE)
+    speak("leave", name="first", how="closed")
+    _no_dial(speak, PASSIVE, within=5)
+    speak("dial", name="second", from_=PASSIVE, to=R1)
+    _is_the_session(speak, PASSIVE, "second", before)
+    speak("leave", name="second", how="refused")
+    _expect(lambda: _session(PASSIVE)[0] != "Established", True, "the session is over")
