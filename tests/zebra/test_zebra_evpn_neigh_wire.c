@@ -308,12 +308,15 @@ static struct zneigh_answer kernel_does(const struct zfdb_key *key, enum zfdb_de
 /* an operation on a neighbor finds a device with its index */
 static unsigned int neigh_operations;
 
-static void answer_neigh(struct dplane_neigh_set *set)
+static void answer_neigh(struct dplane_neigh_set *set, bool withdrawn)
 {
 	struct zneigh_operation op = { .wish = set->wish };
 	struct zneigh_answer answer;
 	enum zfdb_dev_msg msg;
 
+	/* the dataplane ends it without the kernel */
+	if (withdrawn)
+		return;
 	neigh_operations++;
 	for (msg = zneigh_next(&op, NULL); msg != ZFDB_DEV_MSG_END; msg = zneigh_next(&op, &answer))
 		answer = kernel_does(&set->key, msg, &op.write);
@@ -332,7 +335,8 @@ static void answer_all(void)
 	n_asked = 0;
 	for (i = 0; i < n; i++) {
 		if (dplane_ctx_get_op(now[i]) == DPLANE_OP_NEIGH_SET) {
-			answer_neigh(dplane_ctx_get_neigh_set(now[i]));
+			answer_neigh(dplane_ctx_get_neigh_set(now[i]),
+				     dplane_ctx_is_withdrawn(now[i]));
 		} else if (dplane_ctx_get_op(now[i]) == DPLANE_OP_FDB_DEV_SET) {
 			struct dplane_fdb_dev *dev = dplane_ctx_get_fdb_dev(now[i]);
 
@@ -698,6 +702,15 @@ static void route_in(struct zebra_evpn *zevpn, uint8_t last, const struct ethadd
 
 	zebra_evpn_rem_macip_add(zevpn->vni, mac, IPADDRSZ(&addr), &addr, flags, 0, ++sequence,
 				 &node, zero_esi, &node, 1);
+}
+
+/* The same node says that it has the MAC, of no address */
+static void mac_route_in(struct zebra_evpn *zevpn, const struct ethaddr *mac)
+{
+	struct ipaddr node = vtep(8);
+
+	zebra_evpn_rem_macip_add(zevpn->vni, mac, 0, NULL, 0, 0, ++sequence, &node, zero_esi,
+				 &node, 1);
 }
 
 static void route_ends(struct zebra_evpn *zevpn, uint8_t last, const struct ethaddr *mac)
@@ -1155,6 +1168,82 @@ static void index_again(void)
 	if (before != neigh_operations)
 		failed = 1;
 	rows("the new device has the number of the old one", "");
+}
+
+/* The rows of the devices and of the bridge are out too, and nothing is answered */
+static void all_is_asked(void)
+{
+	for (unsigned int i = 0; i < 3; i++)
+		work();
+}
+
+/* What was asked for a row of the kind and is taken back, of all that was */
+static void taken_back(const char *name, enum dplane_op_e op, unsigned int want)
+{
+	unsigned int back = 0, all = 0;
+
+	for (unsigned int i = 0; i < n_asked; i++) {
+		all += dplane_ctx_get_op(asked[i]) == op;
+		back += dplane_ctx_get_op(asked[i]) == op && dplane_ctx_is_withdrawn(asked[i]);
+	}
+	printf("%s, %s: %s\n", ipv6 ? "IPv6" : "IPv4", name, all && back == want ? "OK" : "failed");
+	if (!all || back != want) {
+		printf("  %u of %u, wanted %u\n", back, all, want);
+		failed = 1;
+	}
+}
+
+/*
+ * A write names its device by the index, and it can wait in the dataplane's
+ * queue. When the device ends it is taken back: the next device with the index
+ * gets no row of the old one. That of another device goes on.
+ */
+static void queued_when_the_device_ends(void)
+{
+	mac_route_in(evpn, &mac_a);
+	mac_route_in(evpn2, &mac_b);
+	route_in(evpn, 1, &mac_a, 0);
+	route_in(evpn2, 2, &mac_b, 0);
+	all_is_asked();
+	taken_back("the writes are queued", DPLANE_OP_NEIGH_SET, 0);
+	svi10->flags = 0;
+	l2_on_svi(evpn, NULL);
+	device_ends(svi10);
+	taken_back("that of the SVI that ended is taken back", DPLANE_OP_NEIGH_SET, 1);
+	taken_back("no row of a VXLAN device is", DPLANE_OP_FDB_DEV_SET, 0);
+	taken_back("no row of the bridge is", DPLANE_OP_FDB_BR_SET, 0);
+	((struct zebra_if *)svi10->info)->l2info.vl.vid = 40;
+	zebra_l2_upper_set(svi10->info);
+	device_told(svi10);
+	settle();
+	rows("a new SVI has the index, in another VLAN", "svi20 2 remote b");
+}
+
+static void queued_when_a_vxlan_device_ends(void)
+{
+	mac_route_in(evpn, &mac_a);
+	mac_route_in(evpn2, &mac_b);
+	route_in(evpn, 1, &mac_a, 0);
+	route_in(evpn2, 2, &mac_b, 0);
+	all_is_asked();
+	device_ends(vx2);
+	taken_back("the row of the VXLAN device that ended is taken back", DPLANE_OP_FDB_DEV_SET,
+		   1);
+	taken_back("the row of an SVI is not", DPLANE_OP_NEIGH_SET, 0);
+	device_ends(br);
+	taken_back("the rows of the bridge that ended are taken back", DPLANE_OP_FDB_BR_SET, 2);
+}
+
+/* A write that a newer one replaces is not taken back: the kernel may have it */
+static void queued_when_the_wish_changes(void)
+{
+	route_in(evpn, 1, &mac_a, 0);
+	work();
+	route_in(evpn, 1, &mac_b, 0);
+	work();
+	taken_back("a write that another one follows goes on", DPLANE_OP_NEIGH_SET, 0);
+	settle();
+	rows("the last route has the row", "svi10 1 remote b");
 }
 
 /* A synchronized row is told while the route of a remote host is on its way to the kernel */
@@ -1884,6 +1973,9 @@ int main(int argc, char **argv)
 		alone(svi_moves);
 		alone(svi_anew);
 		alone(index_again);
+		alone(queued_when_the_device_ends);
+		alone(queued_when_a_vxlan_device_ends);
+		alone(queued_when_the_wish_changes);
 		alone(old_row_and_route);
 		alone(row_of_an_earlier_zebra);
 		alone(before_its_svi);
