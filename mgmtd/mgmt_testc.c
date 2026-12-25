@@ -230,7 +230,7 @@ FRR_DAEMON_INFO(mgmtd_testc, MGMTD_TESTC,
 		.n_yang_modules = array_size(mgmt_yang_modules),
 
 		/* avoid libfrr trying to read our config file for us */
-		.flags = FRR_MANUAL_VTY_START,
+		.flags = FRR_MANUAL_VTY_START | FRR_TAKES_WORDS,
 	);
 /* clang-format on */
 

@@ -613,6 +613,10 @@ int frr_getopt(int argc, char *const argv[], int *longindex)
 
 	if (opt == -1 && errors)
 		frr_help_exit(1);
+	if (opt == -1) {
+		di->spare_words = argv + optind;
+		di->n_spare_words = argc - optind;
+	}
 	if (longindex)
 		*longindex = lidx;
 	return opt;
@@ -1178,6 +1182,9 @@ void frr_run(struct event_loop *loop)
 
 	zlog_notice("%s %s starting: %svty@%d%s", di->name, FRR_VERSION,
 		    instanceinfo, di->vty_port, di->startinfo);
+	for (int i = 0; !(di->flags & FRR_TAKES_WORDS) && i < di->n_spare_words; i++)
+		zlog_warn("\"%s\" on the command line belongs to no option and is not used",
+			  di->spare_words[i]);
 
 	if (di->terminal) {
 		nodetach_term = true;
