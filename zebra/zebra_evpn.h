@@ -216,7 +216,7 @@ void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethad
 				    uint16_t ipa_len, const struct ipaddr *ipaddr,
 				    const struct ipaddr *vtep_ip);
 /*
- * What bgpd told of the VNI's hosts and VTEPs in its sessions up to the cut
+ * What bgpd told of the VNI's hosts, VTEPs and segments in its sessions up to the cut
  * (RIB_CUT_ALL: in each) goes from zebra and from the kernel, with it the
  * remote entries no session told. What is local stays, without the marks of
  * the peers. The peers of an IRB MAC are not among it

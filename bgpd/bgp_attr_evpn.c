@@ -154,6 +154,14 @@ bool bgp_attr_esi_single_active(const struct attr *attr)
 	return false;
 }
 
+struct evpn_ho_said bgp_attr_evpn_said(const struct attr *attr)
+{
+	const struct ecommunity *ecom = bgp_attr_get_ecommunity(attr);
+
+	return ecom ? evpn_ho_said_decode(ecom->val, ecom->size * ECOMMUNITY_SIZE)
+		    : (struct evpn_ho_said){};
+}
+
 /*
  * Determine whether 'attr' contains default gw extended community
  */

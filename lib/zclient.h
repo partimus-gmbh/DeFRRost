@@ -333,10 +333,17 @@ typedef enum {
 	 * bgpd's word that all it told of a bridge domain before this message
 	 * is over (body: its name (lib/zapi_evpn.h), header VRF_DEFAULT): the
 	 * remote MACs, neighbors and VTEPs, the peers' marks on local MACs and
-	 * neighbors, the peers' paths for an IRB MAC. What it tells of it
-	 * behind the message stands.
+	 * neighbors, the peers' paths for an IRB MAC, the words of its Ethernet
+	 * segments. What it tells of it behind the message stands.
 	 */
 	ZEBRA_EVPN_REMOTE_END,
+	/*
+	 * bgpd's words of Ethernet segments in a bridge domain: which nodes say
+	 * that they forward there (zapi_evpn_es_word_encode() in lib/zapi_evpn.h,
+	 * header VRF: the EVPN underlay's), and their end.
+	 */
+	ZEBRA_EVPN_ES_FORWARDERS_ADD,
+	ZEBRA_EVPN_ES_FORWARDERS_DEL,
 } zebra_message_types_t;
 
 /*

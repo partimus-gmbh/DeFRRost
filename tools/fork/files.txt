@@ -66,6 +66,8 @@ bgpd/bgp_evpn_es_told.c
 bgpd/bgp_evpn_es_told.h
 bgpd/bgp_evpn_es_want.c
 bgpd/bgp_evpn_es_want.h
+bgpd/bgp_evpn_es_word.c
+bgpd/bgp_evpn_es_word.h
 bgpd/bgp_evpn_hold.c
 bgpd/bgp_evpn_hold.h
 bgpd/bgp_evpn_import.c
@@ -166,6 +168,8 @@ lib/defaults_yang.c
 lib/defaults_yang.h
 lib/evpn_es_forward.c
 lib/evpn_es_forward.h
+lib/evpn_handover.c
+lib/evpn_handover.h
 lib/filter_rules.c
 lib/filter_rules.h
 lib/keychain_model.c
@@ -310,6 +314,7 @@ tests/bgpd/test_bgp_evpn_es_peers.c
 tests/bgpd/test_bgp_evpn_es_settle.c
 tests/bgpd/test_bgp_evpn_es_told.c
 tests/bgpd/test_bgp_evpn_es_want.c
+tests/bgpd/test_bgp_evpn_es_word.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
 tests/bgpd/test_bgp_evpn_import_changes.c
 tests/bgpd/test_bgp_evpn_import_changes.h
@@ -510,6 +515,8 @@ tests/lib/northbound/test_yang_xpathf.c
 tests/lib/test_config_load.c
 tests/lib/test_event_execute_threads.c
 tests/lib/test_evpn_es_forward.c
+tests/lib/test_evpn_es_word.c
+tests/lib/test_evpn_handover.c
 tests/lib/test_filter_rules.c
 tests/lib/test_frr_getopt.c
 tests/lib/test_frrstr_xpath.c
@@ -738,6 +745,8 @@ zebra/zebra_evpn_es_plan.c
 zebra/zebra_evpn_es_plan.h
 zebra/zebra_evpn_es_vtep_said.c
 zebra/zebra_evpn_es_vtep_said.h
+zebra/zebra_evpn_es_word.c
+zebra/zebra_evpn_es_word.h
 zebra/zebra_evpn_fdb.c
 zebra/zebra_evpn_fdb.h
 zebra/zebra_evpn_fdb_br.c
