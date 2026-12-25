@@ -77,8 +77,11 @@ extern "C" {
  */
 
 struct zebra_evpn;
+struct zebra_mac;
 struct zebra_neigh;
 struct interface;
+struct json_object;
+struct vty;
 
 enum zebra_evpn_rcv_reason {
 	ZEBRA_EVPN_RCV_UNIQUE_MAC,	       /* peer route for the unique MAC */
@@ -324,6 +327,23 @@ extern bool zebra_evpn_rcv_immutable(const struct zebra_evpn *zevpn, const struc
  * decides for.
  */
 extern void zebra_evpn_rcv_settings_reconcile(void);
+
+/*
+ * What a MAC's entry is to the MAC-only route that is kept for it. A route that
+ * is not in force stays kept, and is when what stands against it ends.
+ */
+enum zebra_evpn_rcv_force {
+	ZEBRA_EVPN_RCV_IN_FORCE,
+	ZEBRA_EVPN_RCV_OWN_MAC,		  /* refused: a gateway set or a device has the MAC */
+	ZEBRA_EVPN_RCV_STATIC_ON_SEGMENT, /* a peer's static MAC of a segment here */
+	ZEBRA_EVPN_RCV_SEGMENT_NOT_READY,
+	ZEBRA_EVPN_RCV_HOST,	/* a host here won against it */
+	ZEBRA_EVPN_RCV_WAITING, /* nobody has the MAC, bgpd has to say the route again */
+};
+
+/* That route for the show of one MAC: into json, the MAC's object, or to vty without one */
+extern void zebra_evpn_rcv_route_show(struct vty *vty, struct json_object *json,
+				      const struct zebra_mac *mac);
 
 /* A local claim of a peer's static entry refused elsewhere, see above. */
 extern void zebra_evpn_rcv_local_claim(struct zebra_evpn *zevpn, const struct ethaddr *mac,

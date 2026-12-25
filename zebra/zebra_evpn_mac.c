@@ -888,6 +888,7 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 		json_object_string_add(json_mac, "uptime", up_str);
 		json_object_int_add(json_mac, "localSequence", mac->loc_seq);
 		json_object_int_add(json_mac, "remoteSequence", mac->rem_seq);
+		zebra_evpn_rcv_route_show(vty, json_mac, mac);
 
 		json_object_int_add(json_mac, "detectionCount", mac->dad_count);
 		if (mac->dad_duplicate)
@@ -1005,6 +1006,7 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 		vty_out(vty, "\n");
 		vty_out(vty, " Local Seq: %u Remote Seq: %u\n", mac->loc_seq,
 			mac->rem_seq);
+		zebra_evpn_rcv_route_show(vty, NULL, mac);
 		zfdb_dev_show(vty, NULL, mac->zevpn->binding->vxlan_if, mac->zevpn->vni,
 			      &mac->macaddr);
 		zfdb_br_show(vty, NULL, mac->zevpn->binding, &mac->macaddr);
