@@ -386,6 +386,50 @@ void zebra_l2_vlanif_update(struct interface *ifp,
 
 	/* Copy over the L2 information. */
 	memcpy(&zif->l2info.vl, vlan_info, sizeof(*vlan_info));
+	zebra_l2_upper_set(zif);
+}
+
+static int zif_upper_cmp(const struct zif_upper *a, const struct zif_upper *b)
+{
+	return numcmp(a->lower, b->lower) ?: numcmp(a->vlan, b->vlan)
+	       ?: numcmp(a->ifindex, b->ifindex) ?: numcmp((uintptr_t)a->zif, (uintptr_t)b->zif);
+}
+
+DECLARE_RBTREE_UNIQ(zif_uppers, struct zif_upper, item, zif_upper_cmp);
+static struct zif_uppers_head uppers = INIT_RBTREE_UNIQ(uppers);
+
+void zebra_l2_upper_drop(struct zebra_if *zif)
+{
+	if (zif->upper.lower)
+		zif_uppers_del(&uppers, &zif->upper);
+	zif->upper.lower = 0;
+}
+
+void zebra_l2_upper_set(struct zebra_if *zif)
+{
+	struct zif_upper *upper = &zif->upper;
+
+	zebra_l2_upper_drop(zif);
+	if ((zif->zif_type != ZEBRA_IF_VLAN && zif->zif_type != ZEBRA_IF_MACVLAN) ||
+	    zif->link_ifindex == IFINDEX_INTERNAL)
+		return;
+	upper->lower = zif->link_ifindex;
+	upper->vlan = zif->zif_type == ZEBRA_IF_VLAN ? zif->l2info.vl.vid : 0;
+	upper->ifindex = zif->ifp->ifindex;
+	upper->zif = zif;
+	zif_uppers_add(&uppers, upper);
+}
+
+void zebra_l2_uppers_walk(ifindex_t lower, vlanid_t vlan,
+			  int (*func)(struct interface *ifp, void *arg), void *arg)
+{
+	const struct zif_upper from = { .lower = lower, .vlan = vlan };
+	struct zif_upper *at;
+
+	for (at = zif_uppers_find_gteq(&uppers, &from);
+	     at && at->lower == lower && at->vlan == vlan; at = zif_uppers_next(&uppers, at))
+		if (func(at->zif->ifp, arg) == ZNS_WALK_STOP)
+			return;
 }
 
 /*

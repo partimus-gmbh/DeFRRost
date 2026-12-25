@@ -1434,6 +1434,7 @@ static void free_walk(void)
 	svi_zif->l2info.vl.vid = 30;
 	svi_zif->link = br;
 	svi_zif->link_ifindex = br->ifindex;
+	zebra_l2_upper_set(svi_zif);
 	bind_to(zebra_evpn_add(7210), vx);
 	zebra_evpn_svi_bind(zebra_evpn_lookup(7210), svi);
 

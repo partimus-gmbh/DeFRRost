@@ -403,6 +403,7 @@ static struct interface *svi_new(const char *name, vlanid_t vid, vrf_id_t vrf_id
 	zif->link = bridge;
 	zif->link_ifindex = bridge->ifindex;
 	zif->l2info.vl.vid = vid;
+	zebra_l2_upper_set(zif);
 	svi->hw_addr[0] = 0x02;
 	svi->hw_addr[5] = vid;
 	svi->hw_addr_len = ETH_ALEN;

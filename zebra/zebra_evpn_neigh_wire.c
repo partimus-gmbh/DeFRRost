@@ -85,9 +85,6 @@ static int svi_find(struct interface *ifp, void *arg)
 static const struct interface *svi_at(const struct interface *br_if, vlanid_t vlan)
 {
 	struct svi_walk walk = { .br_if = br_if, .vlan = vlan };
-	/* the addresses of an instance come one behind the other */
-	static ifindex_t last;
-	struct interface *ifp;
 
 	if (!br_if || !br_if->info)
 		return NULL;
@@ -95,11 +92,7 @@ static const struct interface *svi_at(const struct interface *br_if, vlanid_t vl
 		return br_if;
 	if (!vlan)
 		return NULL;
-	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), last);
-	if (ifp && svi_find(ifp, &walk) == ZNS_WALK_STOP)
-		return ifp;
-	zebra_ns_ifp_walk_all(svi_find, &walk);
-	last = walk.found ? walk.found->ifindex : IFINDEX_INTERNAL;
+	zebra_l2_uppers_walk(br_if->ifindex, vlan, svi_find, &walk);
 	return walk.found;
 }
 

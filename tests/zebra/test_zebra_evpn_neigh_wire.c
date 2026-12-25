@@ -698,6 +698,7 @@ static struct interface *svi_new(const char *name, vlanid_t vlan)
 	zif->link = br;
 	zif->link_ifindex = br->ifindex;
 	zif->l2info.vl.vid = vlan;
+	zebra_l2_upper_set(zif);
 	device_told(ifp);
 	return ifp;
 }
@@ -1006,6 +1007,7 @@ static void index_again(void)
 	zevpn_set_svi(evpn->binding, NULL);
 	device_ends(svi10);
 	((struct zebra_if *)svi10->info)->l2info.vl.vid = 40;
+	zebra_l2_upper_set(svi10->info);
 	device_told(svi10);
 	answer_all();
 	memset(kernel, 0, sizeof(kernel));
