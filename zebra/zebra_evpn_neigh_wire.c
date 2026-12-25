@@ -145,26 +145,71 @@ static struct zebra_l3vni *l3_on(const struct interface *svi)
 		       : NULL;
 }
 
+/*
+ * The L2 instances that were found by a look through all of them, for a VLAN
+ * whose VNI the bridge's table does not name: it keeps one VNI of a VLAN, and
+ * none any more once that has left, whoever else is there. Most VLANs without
+ * a VNI are in no instance at all, and each of their neighbors asks. So what
+ * was found is kept until somebody tells that who has a VLAN has changed.
+ */
+#define LOOKS_KEPT 4096
+
+static struct {
+	/* it grows with each change, what was found before counts no more */
+	uint64_t change;
+	struct {
+		uint64_t change;
+		ifindex_t br_ifindex;
+		vlanid_t vlan;
+		/* 0: there is none */
+		vni_t vni;
+	} kept[LOOKS_KEPT];
+} looks = { .change = 1 };
+
+static struct zebra_evpn *l2_bound(vni_t vni, const struct svi_place *place)
+{
+	struct zebra_evpn *zevpn = vni ? zebra_evpn_lookup(vni) : NULL;
+
+	return zevpn && zebra_vxlan_bound_via(zevpn->binding->vxlan_if, vni, place->br_if,
+					      place->vlan)
+		       ? zevpn
+		       : NULL;
+}
+
+static struct zebra_evpn *l2_looked_for(const struct svi_place *place)
+{
+	ifindex_t br_ifindex = place->br_if->ifindex;
+	__typeof__(looks.kept[0]) *kept =
+		&looks.kept[(br_ifindex * 31U + place->vlan) % LOOKS_KEPT];
+	struct zebra_evpn *zevpn;
+
+	if (kept->change == looks.change && kept->br_ifindex == br_ifindex &&
+	    kept->vlan == place->vlan) {
+		zevpn = l2_bound(kept->vni, place);
+		if (zevpn || !kept->vni)
+			return zevpn;
+	}
+	zevpn = zfdb_br_speakers(place->br_if, place->vlan).l2;
+	kept->change = looks.change;
+	kept->br_ifindex = br_ifindex;
+	kept->vlan = place->vlan;
+	kept->vni = zevpn ? zevpn->vni : 0;
+	return zevpn;
+}
+
 /* The L2 instance on the SVI's VLAN. Asked for each neighbor */
 static struct zebra_evpn *l2_on(const struct interface *svi)
 {
 	const struct svi_place place = place_of(svi);
 	struct zebra_evpn *zevpn;
-	vni_t vni;
 
 	if (!place_right(&place))
 		return NULL;
-	if (place.vlan) {
-		/* the binding of an L2 instance gives a VLAN without a VNI its own */
-		vni = zebra_l2_bridge_if_vni_find(place.br_if->info, place.vlan);
-		if (!vni)
-			return NULL;
-		zevpn = zebra_evpn_lookup(vni);
-		if (zevpn &&
-		    zebra_vxlan_bound_via(zevpn->binding->vxlan_if, vni, place.br_if, place.vlan))
-			return zevpn;
-	}
-	return zfdb_br_speakers(place.br_if, place.vlan).l2;
+	/* such a bridge has few instances */
+	if (!place.vlan)
+		return zfdb_br_speakers(place.br_if, 0).l2;
+	zevpn = l2_bound(zebra_l2_bridge_if_vni_find(place.br_if->info, place.vlan), &place);
+	return zevpn ? zevpn : l2_looked_for(&place);
 }
 
 static void facts_l3(struct zneigh_facts *facts, const struct interface *svi,
@@ -177,7 +222,6 @@ static void facts_l3(struct zneigh_facts *facts, const struct interface *svi,
 	if (!nh)
 		return;
 	facts->next_hop = true;
-	facts->next_hop_router = CHECK_FLAG(nh->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	facts->next_hop_mac = nh->emac;
 }
 
@@ -329,6 +373,11 @@ unsigned int zneigh_out(void)
 
 /* ---- the kicks ---- */
 
+bool zneigh_has_svi(const struct zevpn_binding *binding)
+{
+	return !!svi_of(binding);
+}
+
 void zneigh_kick_on(const struct interface *svi, const struct ipaddr *ip)
 {
 	struct zfdb_table *table = zneigh_table();
@@ -368,8 +417,10 @@ static void kick_all_on(const struct zevpn_binding *binding, const struct interf
 	struct zebra_neigh *n;
 
 	if (binding->kind == ZEVPN_INST_L2)
-		frr_each (zebra_neigh_db, binding->inst.l2->neigh_table, n)
+		frr_each (zebra_neigh_db, binding->inst.l2->neigh_table, n) {
+			zebra_evpn_neigh_remote_settle(n, true);
 			zneigh_kick_on(svi, &n->ip);
+		}
 	else
 		frr_each (zebra_neigh_db, binding->inst.l3->nh_table, n)
 			zneigh_kick_on(svi, &n->ip);
@@ -379,6 +430,7 @@ void zneigh_kick_instance(const struct zevpn_binding *binding)
 {
 	const struct interface *svi = svi_of(binding);
 
+	looks.change++;
 	if (svi)
 		kick_all_on(binding, svi);
 }
@@ -397,6 +449,7 @@ void zneigh_kick_vlan(const struct interface *br_if, vlanid_t vlan)
 {
 	const struct interface *svi = svi_at(br_if, vlan);
 
+	looks.change++;
 	if (svi)
 		kick_rows_on(svi);
 }
@@ -410,6 +463,7 @@ static int kick_svi_of(struct interface *ifp, void *arg)
 
 void zneigh_kick_bridge(const struct interface *br_if)
 {
+	looks.change++;
 	if (!br_if)
 		return;
 	kick_rows_on(br_if);
@@ -481,7 +535,7 @@ static void news(struct zebra_evpn *zevpn, struct interface *ifp, const struct i
 void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const struct zneigh_row *row,
 		      bool local_inactive)
 {
-	static const struct ethaddr none[ZNEIGH_WROTE];
+	static const struct ethaddr none;
 	enum zneigh_news what = ZNEIGH_NEWS_NONE;
 	struct zfdb_table *table = zneigh_table();
 	const struct zfdb_key key = key_on(ifp, ip);
@@ -503,13 +557,17 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		/* a gateway set that is to take the address or the MAC has it first */
 		if (row->whose != ZNEIGH_NOBODYS)
 			zebra_evpn_adv_settle(zevpn);
-		facts_l2(&facts, zevpn, ip, &none[0]);
-		/* what zebra wrote matters for a synchronized row alone */
+		facts_l2(&facts, zevpn, ip, &none);
+		/* what is known of the row matters for a synchronized one alone */
 		obj = row->whose == ZNEIGH_SYNC ? zneigh_table_find(table, &key) : NULL;
-		what = zneigh_news(&facts, row, obj ? obj->wrote : none);
+		what = zneigh_news(&facts, row, obj);
 		news(zevpn, ifp, ip, row, local_inactive, what);
 	}
-	/* the news change what the tables have */
+	/*
+	 * The news change what the tables have, and what they change is kicked by
+	 * itself. The row is compared with the wish of now all the same: compared
+	 * with the one from before it would be sent for once more for nothing.
+	 */
 	zneigh_table_heard(table, &key, row, what == ZNEIGH_NEWS_NONE ? &facts : NULL);
 }
 
@@ -526,6 +584,8 @@ void zneigh_start_ends(void)
 
 void zneigh_device_ended(ifindex_t ifindex, int64_t incarnation)
 {
+	/* another bridge can have the number */
+	looks.change++;
 	if (rows.made)
 		zfdb_table_device_ended(&rows.table, ifindex, incarnation);
 }
@@ -534,8 +594,6 @@ void zneigh_stop(void)
 {
 	struct zfdb_table *table = zneigh_table();
 
-	/* no route comes any more for which a row could wait */
-	rows.start_over = true;
 	if (table)
 		zfdb_table_stop(table);
 	event_cancel(&rows.turn);

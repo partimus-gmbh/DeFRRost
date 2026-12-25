@@ -25,6 +25,8 @@ object. The verbs:
 - del IP, get IP [TYPE]: the errno, or the row. TYPE is the type in the
   header of the read.
 - send IP: a datagram to IP, so that the kernel resolves it.
+- says IP MAC: the host IP with MAC asks for the address of v10, by ARP or by
+  a neighbor solicitation that names its MAC.
 - cmd COMMAND [CARRIER]: run it, wait until v10 has a carrier (true) or none
   (false) if given, and answer once the kernel tells nothing more.
 - told: the messages since the last told step: new or del, the row, and
@@ -247,6 +249,34 @@ class Steps:
             s.sendto(b"x", (ip, 9))
         return {}
 
+    @staticmethod
+    def says(ip, mac):
+        src, own = ipaddress.ip_address(ip).packed, bytes.fromhex(mac.replace(":", ""))
+        if len(src) == 4:
+            dst = ipaddress.ip_address("10.0.0.1").packed
+            body = struct.pack("!HHBBH", 1, 0x800, 6, 4, 1)
+            body += own + src + bytes(6) + dst
+            frame = b"\xff" * 6 + own + b"\x08\x06" + body
+        else:
+            target = ipaddress.ip_address("fd00::1").packed
+            dst = ipaddress.ip_address("ff02::1:ff00:1").packed
+            body = bytes(4) + target + b"\x01\x01" + own
+            total = (
+                src + dst + struct.pack("!II", len(body) + 4, 58) + b"\x87" + bytes(3)
+            )
+            total = sum(
+                struct.unpack("!%dH" % ((len(total) + len(body)) // 2), total + body)
+            )
+            while total >> 16:
+                total = (total & 0xFFFF) + (total >> 16)
+            body = struct.pack("!BBH", 135, 0, ~total & 0xFFFF) + body
+            head = struct.pack("!IHBB", 6 << 28, len(body), 58, 255) + src + dst
+            frame = b"\x33\x33\xff\x00\x00\x01" + own + b"\x86\xdd" + head + body
+        with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as s:
+            s.bind(("h0", 0))
+            s.send(frame)
+        return {}
+
     def cmd(self, command, carrier=None):
         r = shell(command)
         if carrier is not None:
@@ -277,6 +307,7 @@ def main():
         "del": steps.delete,
         "get": steps.get,
         "send": steps.send,
+        "says": steps.says,
         "cmd": steps.cmd,
         "told": steps.told,
     }

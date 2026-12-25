@@ -74,6 +74,10 @@ enum fault {
 	FAULT_ANY_PROTOCOL,
 	FAULT_PROBE_TAKES_REMOTE,
 	FAULT_PROBE_BRINGS_OLD_MAC,
+	FAULT_UNKNOWN_ROW_BRINGS_MAC,
+	FAULT_STEP_BRINGS_OLD_MAC,
+	FAULT_ANSWER_HIDES_WHAT_WAS_TOLD,
+	FAULT_HOST_IS_NOT_HEARD,
 	FAULT_REFUSED_UNMARK_DELETES,
 	FAULT_REFUSED_PUT_DELETES_HOST,
 	FAULT_REFUSAL_AT_THE_KICK,
@@ -275,6 +279,12 @@ static bool krow_zebras(const struct krow *k)
 	       (k->learned || k->synced);
 }
 
+/* The same whether there is somebody at the address or not */
+static bool krow_marked(const struct krow *k)
+{
+	return k->there && k->protocol == RTPROT_ZEBRA && (k->learned || k->synced);
+}
+
 static bool krow_hosts(const struct krow *k)
 {
 	return k->there && state_has_mac(k->state) && !krow_zebras(k);
@@ -290,10 +300,10 @@ static bool row_right(const struct krow *k, enum wish_name name)
 		return krow_zebras(k) && !k->learned && k->synced && k->state != NUD_NOARP &&
 		       k->state != NUD_PERMANENT && k->mac == wish_mac(name) &&
 		       (name >= W_SYNC_A_ACTIVE || k->router == wish_router(name));
-	if (krow_zebras(k))
+	if (krow_marked(k))
 		return false;
 	if (name == W_EMPTY)
-		return !krow_hosts(k);
+		return !k->there;
 	if (name == W_NONE_NOT_A || name == W_KERNEL_NOT_A)
 		return !krow_hosts(k) || k->mac != A;
 	return true;
@@ -358,7 +368,6 @@ static struct zneigh_facts facts_of(unsigned int n, int l3)
 	return (struct zneigh_facts){
 		.has_l3 = l3 != L3_NONE && l3 != L3_OTHER_VRF,
 		.next_hop = l3 >= L3_NO_MAC,
-		.next_hop_router = bits & 1,
 		.next_hop_mac = mac_of(l3 == L3_NO_MAC || l3 < L3_NO_MAC ? NO_MAC : C),
 		.kind = (n >> 8) % 3,
 		.given_up = n >> 8 >= 3,
@@ -393,8 +402,7 @@ static bool wish_line_right(const struct zneigh_facts *facts, int l3)
 	    mac_number(&got.refused) != (line->refusal && goes ? B : NO_MAC))
 		return false;
 	if (line->of_next_hop)
-		return mac_number(&got.mac) == C && got.router == facts->next_hop_router &&
-		       !got.router_stays;
+		return mac_number(&got.mac) == C && !got.router && !got.router_stays;
 	if (line->of_entry)
 		return mac_number(&got.mac) == A && got.router == facts->router &&
 		       got.router_stays == (line->want == ZNEIGH_WANT_SYNC && facts->active);
@@ -421,43 +429,60 @@ static bool wishes_right(void)
 
 /* ---- the news of a message ---- */
 
+/* obj is NULL for an address without one */
 static enum zneigh_news news_of(const struct zneigh_facts *facts, const struct zneigh_row *row,
-				const struct ethaddr *wrote)
+				const struct zneigh_obj *obj)
 {
 	struct zneigh_facts seen = *facts;
-	static const struct ethaddr nothing[ZNEIGH_WROTE];
+	struct zneigh_obj known = obj ? *obj : (struct zneigh_obj){};
+	const struct ethaddr nobodys = { { 0x02, 0xff } };
 
 	if (fault == FAULT_PROBE_TAKES_REMOTE && seen.kind == ZNEIGH_KIND_REMOTE)
 		seen.kind = ZNEIGH_KIND_LOCAL;
 	if (fault == FAULT_PROBE_TAKES_REMOTE || fault == FAULT_PROBE_BRINGS_OLD_MAC)
-		wrote = nothing;
-	return zneigh_news(&seen, row, wrote);
+		memset(known.wrote, 0, sizeof(known.wrote));
+	/* the row is taken for one that had another MAC before */
+	if (fault == FAULT_STEP_BRINGS_OLD_MAC ||
+	    (fault == FAULT_UNKNOWN_ROW_BRINGS_MAC && is_zero_mac(&known.shown)))
+		known.shown = nobodys;
+	if (fault == FAULT_HOST_IS_NOT_HEARD)
+		known.shown = row->mac;
+	return zneigh_news(&seen, row, obj || fault != FAULT_NONE ? &known : NULL);
 }
 
 enum entry_name { E_NONE, E_LOCAL, E_SYNC, E_REMOTE, E_NEXT_HOP, E_NO_L2, E_MAX };
 
-/* The entry has MAC A. zebra wrote A last and B before, C is new */
+/*
+ * The entry has MAC A. zebra wrote A last and B before, C is new.
+ * newer: the row has the entry's MAC, or one that a host has put into it
+ */
 static const struct news_line {
 	enum zneigh_whose whose;
-	int reachable, local, wrote_another;
+	int reachable, local, newer;
 	enum zneigh_news news;
 } news_lines[] = {
 	{ ZNEIGH_NOBODYS, X, X, X, ZNEIGH_NEWS_GONE },
 	{ ZNEIGH_HOSTS, X, X, X, ZNEIGH_NEWS_HOST },
 	{ ZNEIGH_REMOTE, X, X, X, ZNEIGH_NEWS_NONE },
 	{ ZNEIGH_SYNC, 1, X, X, ZNEIGH_NEWS_ANSWERED },
-	{ ZNEIGH_SYNC, 0, 1, 0, ZNEIGH_NEWS_NOT_ACTIVE },
+	{ ZNEIGH_SYNC, 0, 1, 1, ZNEIGH_NEWS_NOT_ACTIVE },
 	{ ZNEIGH_SYNC, 0, X, X, ZNEIGH_NEWS_NONE },
 };
 
 static unsigned int walked_news;
 
+/* What is known of the row, the MAC it had last is one of A to C */
+enum { KNOWS_NO_OBJECT, KNOWS_NOTHING, KNOWS_A, KNOWS_B, KNOWS_C, KNOWS_MAX };
+
 /* wrote_a: zebra has written the entry's MAC. If not, the entry is newer than the operation */
 static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum entry_name entry,
-			    bool wrote_a)
+			    bool wrote_a, int knows)
 {
-	const struct ethaddr wrote[ZNEIGH_WROTE] = { mac_of(B),
-						     wrote_a ? mac_of(A) : mac_of(NO_MAC) };
+	const int had = knows >= KNOWS_A ? knows - KNOWS_A + A : NO_MAC;
+	const struct zneigh_obj obj = {
+		.wrote = { mac_of(B), mac_of(wrote_a ? A : NO_MAC) },
+		.shown = mac_of(had),
+	};
 	struct zneigh_facts facts = {
 		.has_l2 = entry != E_NO_L2,
 		.has_l3 = entry == E_NEXT_HOP,
@@ -470,14 +495,15 @@ static bool news_line_right(const struct krow *k, enum zneigh_whose whose, enum 
 		.mac = mac_of(entry == E_NONE ? NO_MAC : A),
 	};
 	struct zneigh_row row = read_row(k);
-	enum zneigh_news news = news_of(&facts, &row, wrote);
+	enum zneigh_news news = news_of(&facts, &row, knows == KNOWS_NO_OBJECT ? NULL : &obj);
+	bool newer = k->mac == A || (k->mac == C && had != NO_MAC && had != C);
 	bool local = entry == E_LOCAL || entry == E_SYNC;
 	const struct news_line *line = news_lines;
 
 	if (entry == E_NEXT_HOP || entry == E_NO_L2)
 		return news == ZNEIGH_NEWS_NONE;
 	while (line->whose != whose || !fits(line->reachable, k->state == NUD_REACHABLE) ||
-	       !fits(line->local, local) || !fits(line->wrote_another, k->mac == B))
+	       !fits(line->local, local) || !fits(line->newer, newer))
 		line++;
 	return news == line->news;
 }
@@ -488,7 +514,7 @@ static bool news_right(void)
 	for (unsigned int m = 0; m < array_size(marks); m++)
 		for (unsigned int s = 0; s < array_size(states); s++)
 			for (int mac = A; mac <= C; mac++)
-				for (int entry = 0; entry < 2 * E_MAX; entry++) {
+				for (int entry = 0; entry < 2 * E_MAX * KNOWS_MAX; entry++) {
 					struct krow k = { .there = true,
 							  .learned = marks[m].learned,
 							  .synced = marks[m].synced,
@@ -501,7 +527,8 @@ static bool news_right(void)
 							     state_has_mac(states[s])
 								     ? marks[m].whose
 								     : ZNEIGH_NOBODYS,
-							     entry / 2, entry % 2))
+							     entry / 2 % E_MAX, entry % 2,
+							     entry / (2 * E_MAX)))
 						return false;
 				}
 	return true;
@@ -728,6 +755,11 @@ static const struct krow found_rows[] = {
 	{ true, false, true, false, RTPROT_ZEBRA, B, NUD_STALE },
 	{ true, false, true, true, RTPROT_ZEBRA, A, NUD_STALE },
 	{ true, false, true, true, RTPROT_ZEBRA, B, NUD_STALE },
+	/* nobody has answered, the marks of the row stay */
+	{ true, false, false, false, RTPROT_UNSPEC, A, NUD_FAILED },
+	{ true, true, false, false, RTPROT_ZEBRA, A, NUD_FAILED },
+	{ true, false, true, false, RTPROT_ZEBRA, A, NUD_FAILED },
+	{ true, true, false, false, OTHER_PROTOCOL, A, NUD_FAILED },
 };
 
 static bool wants_row(enum wish_name name)
@@ -786,7 +818,7 @@ static bool operation_right(const struct krow *found, const struct krow *k, enum
 		/* the mark could not be taken off */
 		if (!wants_row(name))
 			return krow_same(found, k);
-		return !krow_zebras(k);
+		return !krow_marked(k);
 	case ZFDB_DEV_NOT_KNOWN:
 		return lost || no;
 	case ZFDB_DEV_OUTCOME_NONE:
@@ -935,7 +967,16 @@ static const struct {
 	{ 2, W_KERNEL_NOT_A, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 14, W_KERNEL_NOT_A, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 15, W_KERNEL_NOT_A, "", "LP", ZFDB_DEV_LEFT },
-	{ 1, W_EMPTY, "", "L", ZFDB_DEV_LEFT },
+	{ 1, W_EMPTY, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 18, W_EMPTY, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 1, W_NONE, "", "L", ZFDB_DEV_LEFT },
+	{ 18, W_NONE_NOT_A, "", "L", ZFDB_DEV_LEFT },
+	{ 19, W_NONE, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 20, W_NONE, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 20, W_KERNEL, "", "LD", ZFDB_DEV_NO_ROW },
+	{ 21, W_NONE, "", "L", ZFDB_DEV_LEFT },
+	{ 20, W_REMOTE_A, "R", "CLD", ZFDB_DEV_REFUSED },
+	{ 18, W_REMOTE_A, "R", "CL", ZFDB_DEV_REFUSED },
 	{ 4, W_EMPTY, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 5, W_NONE, "", "LD", ZFDB_DEV_NO_ROW, .goes_at = 1 },
 	{ 5, W_NONE, ".R", "LD", ZFDB_DEV_NOT_KNOWN },
@@ -974,6 +1015,23 @@ static bool plains_right(void)
 			return false;
 		}
 	}
+	return true;
+}
+
+/* A message about a row is compared as an operation compares what it finds */
+static bool compared_right(void)
+{
+	for (unsigned int found = 0; found < array_size(found_rows); found++)
+		for (int name = 0; name < W_MAX; name++) {
+			struct zneigh_row row = read_row(&found_rows[found]);
+			struct zneigh_wish wish = wish_of(name);
+
+			if (zneigh_as_wished(&row, &wish) != row_right(&found_rows[found], name)) {
+				if (!quiet)
+					printf("  row %u, wish %d\n", found, name);
+				return false;
+			}
+		}
 	return true;
 }
 
@@ -1541,6 +1599,349 @@ static bool objects_right(void)
 	return ok;
 }
 
+/* ---- who has said the MAC of a synchronized row ---- */
+
+/*
+ * A row of a host of the segment, zebra's entry and what is under way between
+ * them. Each MAC has the time at which somebody said it, a host by a message
+ * that the row's MAC changes, the peer by a route.
+ */
+#define UNDER_WAY_MAX 5
+
+struct under_way {
+	bool answer;
+	/* a host has put the MAC into the row, not a step of the row */
+	bool host_says;
+	/* nothing else was under way then */
+	bool alone;
+	uint8_t mac, over;
+	uint16_t state;
+	uint8_t said;
+	uint32_t request;
+};
+
+struct saying {
+	struct zneigh_obj obj;
+	uint8_t row, entry;
+	uint16_t state;
+	bool peer;
+	/* the time now, and that of the MAC of the row, the entry and what is sent */
+	uint8_t now, row_said, entry_said, sent_said;
+	/* the MAC this zebra has put last, and the one of its that the row's was put over, or 0 */
+	uint8_t put, over;
+	uint32_t requests;
+	/* an operation is out, and was done */
+	bool out, done;
+	unsigned int n;
+	/* the messages and the answers, in the order in which zebra reads them */
+	struct under_way way[UNDER_WAY_MAX];
+};
+
+enum say {
+	SAY_HOST_A,
+	SAY_HOST_C,
+	SAY_PEER_A,
+	SAY_PEER_B,
+	SAY_STEP,
+	SAY_ANSWERS,
+	SAY_SEND,
+	SAY_WORK,
+	SAY_ANSWER,
+	SAY_READ,
+	SAY_RESTART,
+	SAY_MAX
+};
+
+static struct zneigh_wish saying_wish(const struct saying *w)
+{
+	const struct zneigh_facts facts = {
+		.has_l2 = true,
+		.kind = w->entry ? ZNEIGH_KIND_LOCAL : ZNEIGH_KIND_NONE,
+		.peer_active = w->peer,
+		.mac = mac_of(w->entry),
+	};
+
+	return zneigh_wish(&facts);
+}
+
+static void saying_step(struct saying *w, enum zfdb_event_kind kind)
+{
+	struct zneigh_event ev = { .kind = kind };
+
+	if (fault == FAULT_ANSWER_HIDES_WHAT_WAS_TOLD)
+		w->obj.told = false;
+	ev.waits = true;
+	ev.device_lives = true;
+	ev.request = w->requests;
+	ev.wish = saying_wish(w);
+	ev.result.outcome = ZFDB_DEV_STANDS;
+	if (!zneigh_step(&w->obj, &ev).send)
+		return;
+	w->sent_said = w->entry_said;
+	w->out = true;
+	w->done = false;
+	ev.kind = ZFDB_EV_QUEUED;
+	ev.request = ++w->requests;
+	zneigh_step(&w->obj, &ev);
+}
+
+static void saying_told(struct saying *w, bool host_says)
+{
+	const struct zneigh_obj *obj = &w->obj;
+
+	w->way[w->n] = (struct under_way){
+		.host_says = host_says,
+		.alone = !w->n && obj->state == ZFDB_SETTLED && !is_zero_mac(&obj->shown),
+		.mac = w->row,
+		.over = w->over,
+		.state = w->state,
+		.said = w->row_said,
+	};
+	w->n++;
+}
+
+/* false: the entry has something older now, or did not hear a host */
+static bool saying_read(struct saying *w)
+{
+	const struct under_way first = w->way[0];
+	const struct krow k = { true, false, true, false, RTPROT_ZEBRA, first.mac, first.state };
+	const struct zneigh_facts facts = {
+		.has_l2 = true,
+		.kind = w->entry ? ZNEIGH_KIND_LOCAL : ZNEIGH_KIND_NONE,
+		.peer_active = w->peer,
+		.mac = mac_of(w->entry),
+	};
+	const struct zneigh_row row = read_row(&k);
+	bool wrote = false;
+	struct zneigh_wish wish;
+	enum zneigh_news news;
+
+	w->n--;
+	memmove(w->way, w->way + 1, w->n * sizeof(w->way[0]));
+	if (first.answer) {
+		saying_step(w, ZFDB_EV_ANSWER);
+		return true;
+	}
+	for (unsigned int i = 0; i < ZNEIGH_WROTE; i++)
+		wrote |= mac_number(&w->obj.wrote[i]) == first.mac;
+	news = news_of(&facts, &row, w->obj.state == ZFDB_NONE ? NULL : &w->obj);
+	/* a host that has put it over the entry's MAC may be later than the peer, or not */
+	if (news == ZNEIGH_NEWS_NOT_ACTIVE && first.mac != w->entry && !first.host_says &&
+	    first.said < w->entry_said && first.over != w->entry)
+		return false;
+	if (news == ZNEIGH_NEWS_NONE && first.host_says && first.alone && !wrote && w->entry &&
+	    first.said > w->entry_said)
+		return false;
+	if (news != ZNEIGH_NEWS_NONE && first.mac != w->entry) {
+		w->entry = first.mac;
+		w->entry_said = first.said;
+		saying_step(w, ZFDB_EV_KICK);
+	}
+	wish = saying_wish(w);
+	if (w->obj.state == ZFDB_NONE || !zneigh_as_wished(&row, &wish))
+		saying_step(w, ZFDB_EV_KICK);
+	zneigh_shown(&w->obj, &row);
+	return true;
+}
+
+/* 0: it cannot happen now, -1: what it leads to is wrong */
+static int saying_event(struct saying *w, enum say e)
+{
+	int mac;
+
+	if (w->n == UNDER_WAY_MAX && e != SAY_READ && e != SAY_SEND)
+		return 0;
+	switch (e) {
+	case SAY_HOST_A:
+	case SAY_HOST_C:
+		mac = e == SAY_HOST_A ? A : C;
+		if (w->row == mac)
+			return 0;
+		if (w->row == w->put)
+			w->over = w->put;
+		w->row = mac;
+		w->state = NUD_STALE;
+		w->row_said = ++w->now;
+		saying_told(w, true);
+		return 1;
+	case SAY_PEER_A:
+	case SAY_PEER_B:
+		mac = e == SAY_PEER_A ? A : B;
+		if (w->entry == mac && w->peer)
+			return 0;
+		w->entry = mac;
+		w->entry_said = ++w->now;
+		w->peer = true;
+		saying_step(w, ZFDB_EV_KICK);
+		return 1;
+	case SAY_STEP:
+		w->state = w->state == NUD_STALE ? NUD_PROBE : NUD_STALE;
+		saying_told(w, false);
+		return 1;
+	case SAY_ANSWERS:
+		if (w->state == NUD_REACHABLE)
+			return 0;
+		w->state = NUD_REACHABLE;
+		w->row_said = ++w->now;
+		saying_told(w, false);
+		return 1;
+	case SAY_SEND:
+		if (w->obj.state != ZFDB_DUE)
+			return 0;
+		saying_step(w, ZFDB_EV_SEND);
+		return 1;
+	case SAY_WORK:
+		if (!w->out || w->done)
+			return 0;
+		w->done = true;
+		mac = mac_number(&w->obj.sent.mac);
+		w->put = mac;
+		w->over = NO_MAC;
+		if (mac == w->row)
+			return 1;
+		w->row = mac;
+		w->state = NUD_STALE;
+		w->row_said = w->sent_said;
+		return 1;
+	case SAY_ANSWER:
+		if (!w->out || !w->done)
+			return 0;
+		w->out = false;
+		w->way[w->n++] = (struct under_way){ .answer = true };
+		return 1;
+	case SAY_READ:
+		if (!w->n)
+			return 0;
+		return saying_read(w) ? 1 : -1;
+	case SAY_RESTART:
+		/* another zebra, which reads the row that is there */
+		if (w->obj.state == ZFDB_NONE)
+			return 0;
+		*w = (struct saying){
+			.row = w->row, .state = w->state, .now = w->now, .row_said = w->row_said
+		};
+		saying_told(w, false);
+		return 1;
+	case SAY_MAX:
+		break;
+	}
+	return 0;
+}
+
+/* All is sent, answered and read: the row has the MAC of the entry */
+static bool saying_drains(const struct saying *from)
+{
+	struct saying w = *from;
+	int happened = 1;
+
+	for (unsigned int i = 0; i < 40 && happened; i++) {
+		happened = 0;
+		for (int e = SAY_SEND; e <= SAY_READ && !happened; e++)
+			happened = saying_event(&w, e);
+		if (happened < 0)
+			return false;
+	}
+	return !happened && (!w.peer || w.row == w.entry);
+}
+
+/* The order of the times counts, not the times */
+static uint8_t rank_of(const struct saying *w, uint8_t said)
+{
+	const uint8_t own[] = { w->row_said, w->entry_said, w->sent_said };
+	uint64_t below = 0;
+
+	for (unsigned int i = 0; i < array_size(own); i++)
+		if (own[i] < said)
+			below |= 1ULL << own[i];
+	for (unsigned int i = 0; i < w->n; i++)
+		if (w->way[i].said < said)
+			below |= 1ULL << w->way[i].said;
+	return __builtin_popcountll(below);
+}
+
+static uint64_t saying_hash(const struct saying *w)
+{
+	struct {
+		uint8_t row, entry, state, peer, out, done, n, row_said, entry_said, sent_said;
+		uint8_t put, over, told, obj[6], macs[4];
+		uint8_t way[UNDER_WAY_MAX][7];
+	} c;
+
+	memset(&c, 0, sizeof(c));
+	c.row = w->row;
+	c.entry = w->entry;
+	c.state = w->state;
+	c.peer = w->peer;
+	c.out = w->out;
+	c.done = w->done;
+	c.n = w->n;
+	c.row_said = rank_of(w, w->row_said);
+	c.entry_said = rank_of(w, w->entry_said);
+	c.sent_said = rank_of(w, w->sent_said);
+	c.put = w->put;
+	c.over = w->over;
+	c.told = w->obj.told;
+	c.obj[0] = w->obj.state;
+	c.obj[1] = w->obj.changed;
+	c.obj[2] = w->obj.asleep;
+	c.obj[3] = w->obj.stands;
+	c.obj[4] = w->obj.sent_one;
+	c.obj[5] = w->obj.sent.want;
+	c.macs[0] = mac_number(&w->obj.shown);
+	c.macs[1] = mac_number(&w->obj.wrote[0]);
+	c.macs[2] = mac_number(&w->obj.wrote[1]);
+	c.macs[3] = mac_number(&w->obj.sent.mac);
+	for (unsigned int i = 0; i < w->n; i++) {
+		c.way[i][0] = w->way[i].answer;
+		c.way[i][1] = w->way[i].host_says;
+		c.way[i][2] = w->way[i].alone;
+		c.way[i][3] = w->way[i].mac;
+		c.way[i][4] = w->way[i].state;
+		c.way[i][5] = rank_of(w, w->way[i].said);
+		c.way[i][6] = w->way[i].over;
+	}
+	return ((uint64_t)jhash(&c, sizeof(c), 1) << 32 | jhash(&c, sizeof(c), 2)) | 1;
+}
+
+static bool walk_sayings(const struct saying *from, uint8_t left)
+{
+	bool new;
+	int ret;
+
+	if (seen_before(saying_hash(from), left, &new))
+		return true;
+	if (new && !saying_drains(from))
+		return false;
+	for (int e = 0; left && e < SAY_MAX; e++) {
+		struct saying w = *from;
+
+		ret = saying_event(&w, e);
+		if (ret < 0 || (ret && !walk_sayings(&w, left - 1))) {
+			if (!quiet)
+				printf("  event %d, %d to come\n", e, left - 1);
+			return false;
+		}
+	}
+	return true;
+}
+
+static unsigned int walked_sayings;
+
+static bool sayings_right(void)
+{
+	/* an earlier zebra's row is there */
+	struct saying w = { .row = A, .state = NUD_STALE, .now = 1, .row_said = 1 };
+	bool ok;
+
+	walked_states = 0;
+	seen = XCALLOC(MTYPE_TEST_STATES, SEEN_SIZE * sizeof(*seen));
+	saying_told(&w, false);
+	ok = walk_sayings(&w, 9);
+	XFREE(MTYPE_TEST_STATES, seen);
+	walked_sayings = walked_states;
+	return ok;
+}
+
 /* ---- sequences that are written down ---- */
 
 static void turn(struct world *w)
@@ -1847,6 +2248,7 @@ static const struct {
 	{ "rows: each protocol, mark and state has the owner of the list", rows_right },
 	{ "tables: each value of what two instances know has the wish of the list", wishes_right },
 	{ "news: each message about a row says what the list has", news_right },
+	{ "rows: each one is compared with each wish as the list of rows has it", compared_right },
 	{ "operation: the messages of each answer are those of the list", plains_right },
 	{ "operation: every found row, wish and fate of each message", operations_right },
 	{ "operation: another writer in it, the next one brings the row there", writers_right },
@@ -1870,6 +2272,7 @@ static const struct {
 	{ "object: an answer for an SVI that has ended changes nothing", seq_answer_of_an_old_svi },
 	{ "object: a host the kernel has learned makes no object", seq_host_without_object },
 	{ "object: the last two MACs that were written are known", seq_wrote },
+	{ "news: every order of a host, the peer, the row and a restart", sayings_right },
 	{ "object: every order of the events", objects_right },
 };
 
@@ -1885,6 +2288,18 @@ static const struct {
 	{ FAULT_STALE_IS_A_HOST, "a stale row with the mark is taken for a host's", rows_right },
 	{ FAULT_PROBE_TAKES_REMOTE, "a probe turns a remote entry local", news_right },
 	{ FAULT_PROBE_BRINGS_OLD_MAC, "a probe brings an older MAC back", news_right },
+	{ FAULT_UNKNOWN_ROW_BRINGS_MAC, "a row nothing is known of is taken for a host's word",
+	  news_right },
+	{ FAULT_UNKNOWN_ROW_BRINGS_MAC,
+	  "a row nothing is known of is taken for a host's word, in every order", sayings_right },
+	{ FAULT_STEP_BRINGS_OLD_MAC, "a step of a row is taken for a host's word", news_right },
+	{ FAULT_STEP_BRINGS_OLD_MAC, "a step of a row is taken for a host's word, in every order",
+	  sayings_right },
+	{ FAULT_ANSWER_HIDES_WHAT_WAS_TOLD, "an answer hides what was told while it was out",
+	  sayings_right },
+	{ FAULT_HOST_IS_NOT_HEARD, "a host with a new MAC is not heard", news_right },
+	{ FAULT_HOST_IS_NOT_HEARD, "a host with a new MAC is not heard, in every order",
+	  sayings_right },
 	{ FAULT_EXISTS_IS_DONE, "a row that is there already is taken for the wished one",
 	  operations_right },
 	{ FAULT_ALWAYS_REACHABLE, "each synchronized row is written as one that answers",
@@ -1921,12 +2336,13 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < array_size(checks); i++)
 		check(checks[i].name, checks[i].run());
 
-	printf("%u sets of facts, %u messages, %u starts, %u paths, %u with a writer, %u orders, %u states\n",
+	printf("%u sets of facts, %u messages, %u starts, %u paths, %u with a writer, %u orders, %u states, %u of who has said a MAC\n",
 	       walked_facts, walked_news, walked_starts, walked_paths, walked_writers,
-	       walked_orders, walked_states);
+	       walked_orders, walked_states, walked_sayings);
 	check("the walks have the size they were written for",
-	      walked_facts == 15360 && walked_news == 3888 && walked_starts == 270 &&
-		      walked_paths == 6958 && walked_writers == 147312 && walked_states == 322447);
+	      walked_facts == 15360 && walked_news == 19440 && walked_starts == 330 &&
+		      walked_paths == 8510 && walked_writers == 180212 &&
+		      walked_states == 322447 && walked_sayings == 111010);
 
 	quiet = true;
 	for (unsigned int i = 0; i < array_size(faults); i++) {
