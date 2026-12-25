@@ -36,6 +36,8 @@ static struct {
 	uint8_t req_class;
 	struct event *due;
 	struct event *turn;
+	/* the time turn is planned for */
+	int64_t turn_at;
 } dev_rows;
 
 /* ---- the claims ---- */
@@ -164,8 +166,16 @@ static void take_turn(struct event *event)
 
 static void call_wake_at(void *arg, int64_t when)
 {
-	int64_t left = when - now_usec();
+	int64_t now = now_usec(), left = when - now;
 
+	/*
+	 * This is asked with each answer. A turn that is due waits behind the
+	 * loop's other work already: planned anew it would never come while
+	 * that goes on.
+	 */
+	if (event_is_scheduled(dev_rows.turn) && dev_rows.turn_at <= MAX(when, now))
+		return;
+	dev_rows.turn_at = when;
 	event_cancel(&dev_rows.turn);
 	/* rounded up: a turn before its time finds nothing */
 	event_add_timer_msec(zrouter.master, take_turn, NULL, left > 0 ? left / 1000 + 1 : 0,

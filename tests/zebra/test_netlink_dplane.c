@@ -2329,8 +2329,8 @@ static void untagged_mac_results(void)
 	assert(tag_ngot == 0);
 }
 
-/* A device-only request without a bridge: NTF_SELF, no NTF_MASTER, NDA_MASTER the device */
-static void tagged_mac_bridgeless(void)
+/* The device's row that goes alone, as FPM is told: NTF_SELF, no NTF_MASTER */
+static void device_only_mac(void)
 {
 	struct zebra_dplane_ctx *ctx;
 	uint8_t buf[512];
@@ -2339,12 +2339,12 @@ static void tagged_mac_bridgeless(void)
 	struct rtattr *tb[NDA_MAX + 1] = {};
 	ssize_t len;
 
-	tag_class();
-	ctx = dplane_tagged_mac_ctx(DPLANE_OP_MAC_DELETE, DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY,
-				    &tag_vxlan, NULL, 0, &tag_mac, 9, &tag_vtep, false, 0, 1, 5);
-	assert(ctx);
-	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == 5);
-	len = netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BRIDGE, buf, sizeof(buf));
+	fk_clear(fk_default);
+	assert(dplane_rem_mac_net_del(&tag_vxlan, &tag_br, &tag_mac, 9, &tag_vtep) ==
+	       ZEBRA_DPLANE_REQUEST_QUEUED);
+	take_results(&ctx, 1);
+	assert(!fk[FK_OUT].nlog && dplane_ctx_is_skip_kernel(ctx));
+	len = netlink_macfdb_update_ctx(ctx, NETLINK_MACFDB_BOTH, buf, sizeof(buf));
 	assert(len > 0);
 	assert(h->nlmsg_type == RTM_DELNEIGH);
 	ndm = NLMSG_DATA(h);
@@ -2354,26 +2354,34 @@ static void tagged_mac_bridgeless(void)
 				   (struct rtattr *)((char *)ndm + NLMSG_ALIGN(sizeof(*ndm))),
 				   h->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)), 0);
 	assert(tb[NDA_MASTER]);
-	assert(*(uint32_t *)RTA_DATA(tb[NDA_MASTER]) == (uint32_t)tag_vxlan.ifindex);
-	dplane_ctx_fini(&ctx);
+	assert(*(uint32_t *)RTA_DATA(tb[NDA_MASTER]) == (uint32_t)tag_br.ifindex);
+	free_results(&ctx, 1);
 }
 
-/* Refused before publication: no id kept, nothing sent, no result */
+/*
+ * Refused before publication: no id kept, nothing sent, no result. The
+ * device's row alone is not this request's, with a bridge or without.
+ */
 static void tagged_mac_refused(void)
 {
 	static const uint32_t flags[] = {
+		DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY,
 		DPLANE_MAC_SELF_ONLY,
 		DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY | DPLANE_MAC_BRIDGE_LOCAL,
-		DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY,
+		DPLANE_MAC_REMOTE,
 	};
-	static const vlanid_t vids[] = { 0, 0, 10 };
+	static const struct interface *const bridges[] = { NULL, &tag_br };
 	uint8_t cls = tag_class();
 
 	fk_clear(fk_default);
 	tag_ngot = 0;
 	for (size_t i = 0; i < array_size(flags); i++)
-		assert(zevpn_req_mac(cls, DPLANE_OP_MAC_INSTALL, flags[i], &tag_vxlan, NULL,
-				     vids[i], &tag_mac, 9, &tag_vtep, false, 0) == 0);
+		for (size_t j = 0; j < array_size(bridges); j++) {
+			if (flags[i] == DPLANE_MAC_REMOTE && bridges[j])
+				continue;
+			assert(zevpn_req_mac(cls, DPLANE_OP_MAC_INSTALL, flags[i], &tag_vxlan,
+					     bridges[j], 0, &tag_mac, 9, &tag_vtep, false, 0) == 0);
+		}
 	assert(zevpn_req_held(cls) == 0);
 	/* class 0 and a class nobody registered */
 	assert(zevpn_req_mac(0, DPLANE_OP_MAC_INSTALL, DPLANE_MAC_REMOTE, &tag_vxlan, &tag_br, 10,
@@ -4303,6 +4311,15 @@ static int fdb_nmany;
 static uint8_t fdb_many_lose;
 /* the row of this MAC comes without its end, 0: none */
 static uint8_t fdb_many_cut;
+/* what comes in place of the answer to this MAC's next message, or in front of it */
+static uint8_t fdb_many_odd;
+static enum fdb_odd {
+	ODD_OVERRUN,	   /* its number on a message that says that some were lost */
+	ODD_OTHER_ROW,	   /* its number on the row of another MAC */
+	ODD_OVERRUN_ALONE, /* in front of it: some were lost, nobody's number */
+	ODD_REMNANT,	   /* in front of it: bytes that are no message */
+	ODD_N,
+} fdb_many_odd_kind;
 
 static void fdb_many_row(struct fake_sock *f, uint32_t seq, uint8_t mac)
 {
@@ -4316,6 +4333,30 @@ static void fdb_many_row(struct fake_sock *f, uint32_t seq, uint8_t mac)
 	fdb_reply_row(f, seq, hex);
 	if (mac == fdb_many_cut)
 		fk_cut(f);
+}
+
+/* True if the message has no other answer */
+static bool fdb_many_odd_answer(struct fake_sock *f, uint32_t seq)
+{
+	switch (fdb_many_odd_kind) {
+	case ODD_OVERRUN:
+		fk_reply(f, NLMSG_OVERRUN, 0, seq, NULL, 0);
+		return true;
+	case ODD_OTHER_ROW:
+		fdb_macs[FDB_MACS - 1].vtep = 3;
+		fdb_many_row(f, seq, FDB_MACS - 1);
+		return true;
+	case ODD_OVERRUN_ALONE:
+		fk_reply(f, NLMSG_OVERRUN, 0, 0, NULL, 0);
+		return false;
+	case ODD_REMNANT:
+		fk_reply(f, NLMSG_NOOP, 0, 0, NULL, 0);
+		((struct nlmsghdr *)f->dgram[(f->tail + FK_DGRAMS - 1) % FK_DGRAMS])->nlmsg_len = 4;
+		return false;
+	case ODD_N:
+		break;
+	}
+	return false;
 }
 
 static void fdb_many_kernel(struct fake_sock *f, const struct nlmsghdr *h)
@@ -4352,6 +4393,11 @@ static void fdb_many_kernel(struct fake_sock *f, const struct nlmsghdr *h)
 		fdb_many_lose = 0;
 		return;
 	}
+	if (mac == fdb_many_odd) {
+		fdb_many_odd = 0;
+		if (fdb_many_odd_answer(f, h->nlmsg_seq))
+			return;
+	}
 	row = &fdb_macs[mac];
 	if (h->nlmsg_type == RTM_NEWNEIGH) {
 		if (row->vtep && (h->nlmsg_flags & NLM_F_EXCL))
@@ -4382,6 +4428,7 @@ static void fdb_many_reset(void)
 	fdb_nmany = 0;
 	fdb_many_lose = 0;
 	fdb_many_cut = 0;
+	fdb_many_odd = 0;
 }
 
 /* The row of the MAC to 10.0.0.vtep, 0: none, with the MAC as the request's number */
@@ -4664,6 +4711,68 @@ static void fdb_dev_together_lost(void)
 	free_results(r, 4);
 }
 
+/*
+ * Only a usable answer to the last message says that all in front of it were
+ * worked on. What comes with the number of a message and is none is no "taken"
+ * of that message either, and behind bytes that are no message or a word that
+ * some were lost an error can be missing.
+ */
+static void fdb_dev_together_unusable(void)
+{
+	struct zebra_dplane_ctx *r[4];
+
+	/* the last is a create, or the look of a removal, behind a create and a delete */
+	for (int look = 0; look < 2; look++)
+		for (int kind = 0; kind < ODD_N; kind++) {
+			fdb_many_reset();
+			fdb_macs[2].vtep = 2;
+			gate_hold();
+			fdb_many_odd = 3;
+			fdb_many_odd_kind = kind;
+			fdb_many_send(1, 3, false);
+			fdb_many_send(2, 0, true);
+			fdb_many_send(3, look ? 0 : 3, false);
+			gate_open();
+			take_results(r, 4);
+			for (int i = 1; i <= 3; i++)
+				assert(fdb_many_outcome(r, 4, i) == ZFDB_DEV_NOT_KNOWN);
+			free_results(r, 4);
+		}
+
+	/* it is another one's than the last: that one alone is not known */
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_odd = 1;
+	fdb_many_odd_kind = ODD_OTHER_ROW;
+	for (int i = 1; i <= 3; i++)
+		fdb_many_send(i, 3, false);
+	gate_open();
+	take_results(r, 4);
+	for (int i = 1; i <= 3; i++)
+		assert(fdb_many_outcome(r, 4, i) ==
+		       (i == 1 ? ZFDB_DEV_NOT_KNOWN : ZFDB_DEV_STANDS));
+	free_results(r, 4);
+}
+
+/* An operation that lost its answer names the error of the socket */
+static void fdb_dev_lost_errno(void)
+{
+	struct zebra_dplane_ctx *r[3];
+
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_lose = 2;
+	fdb_many_send(1, 3, false);
+	fdb_many_send(2, 3, false);
+	gate_open();
+	take_results(r, 3);
+	fk_recvmsg_fail_at = 0;
+	assert(fdb_answer(r[1], 1).outcome == ZFDB_DEV_NOT_KNOWN);
+	assert(fdb_answer(r[1], 1).err == ENOBUFS);
+	assert(fdb_answer(r[2], 2).err == ENOBUFS);
+	free_results(r, 3);
+}
+
 /* More operations than one call takes, or one round of the provider */
 static void fdb_dev_together_many(void)
 {
@@ -4691,15 +4800,28 @@ static void fdb_dev_together_many(void)
 }
 
 /* A provider in front of the kernel, and one behind it that counts what passes. */
-static enum { FRONT_PASS, FRONT_SKIP, FRONT_FAIL } front;
+static enum {
+	FRONT_PASS,
+	FRONT_SKIP,
+	FRONT_FAIL,
+	/* the end of a group, and the removal of a VXLAN device's row */
+	FRONT_SKIP_ENDS,
+} front;
 static int behind;
+
+static bool front_skips_end(struct zebra_dplane_ctx *ctx)
+{
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
+		return dplane_ctx_get_fdb_dev(ctx)->wish.to == ZFDB_DEV_TO_NONE;
+	return dplane_ctx_get_op(ctx) == DPLANE_OP_NH_FDB_DELETE;
+}
 
 static int front_process(struct zebra_dplane_provider *prov)
 {
 	struct zebra_dplane_ctx *ctx;
 
 	while ((ctx = dplane_provider_dequeue_in_ctx(prov))) {
-		if (front == FRONT_SKIP)
+		if (front == FRONT_SKIP || (front == FRONT_SKIP_ENDS && front_skips_end(ctx)))
 			dplane_ctx_set_skip_kernel(ctx);
 		if (front == FRONT_FAIL)
 			dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
@@ -4719,6 +4841,19 @@ static int behind_process(struct zebra_dplane_provider *prov)
 	return 0;
 }
 
+static void other_providers(void)
+{
+	static bool there;
+
+	if (there)
+		return;
+	there = true;
+	dplane_provider_register("front", DPLANE_PRIO_PRE_KERNEL, DPLANE_PROV_FLAGS_DEFAULT, NULL,
+				 front_process, NULL, NULL, NULL);
+	dplane_provider_register("behind", DPLANE_PRIO_POSTPROCESS, DPLANE_PROV_FLAGS_DEFAULT,
+				 NULL, behind_process, NULL, NULL, NULL);
+}
+
 /*
  * The answer does not pass the providers behind the kernel. A question
  * that a provider in front keeps from the kernel, or fails, comes back
@@ -4731,10 +4866,7 @@ static void port_vlans_other_providers(void)
 						       { .ifindex = 9, .msgs = 1 } };
 	struct zebra_dplane_ctx *r[1];
 
-	dplane_provider_register("front", DPLANE_PRIO_PRE_KERNEL, DPLANE_PROV_FLAGS_DEFAULT, NULL,
-				 front_process, NULL, NULL, NULL);
-	dplane_provider_register("behind", DPLANE_PRIO_POSTPROCESS, DPLANE_PROV_FLAGS_DEFAULT,
-				 NULL, behind_process, NULL, NULL, NULL);
+	other_providers();
 	for (front = FRONT_PASS; front <= FRONT_FAIL; front++) {
 		struct dplane_port_vlan *p;
 
@@ -4825,6 +4957,48 @@ static void fdb_dev_other_providers(void)
 	front = FRONT_PASS;
 }
 
+/*
+ * What does not go to the kernel keeps its place among the operations that
+ * do: a group ends what was collected, and an operation on a MAC is behind
+ * the one in front of it on the same MAC.
+ */
+static void fdb_dev_skipped_order(void)
+{
+	struct zebra_dplane_ctx *r[5];
+
+	other_providers();
+	front = FRONT_SKIP_ENDS;
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_send(1, 3, false);
+	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_many_send(2, 3, false);
+	gate_open();
+	take_results(r, 4);
+	assert(fdb_answer(r[1], 1).outcome == ZFDB_DEV_STANDS);
+	assert(dplane_ctx_get_op(r[2]) == DPLANE_OP_NH_FDB_DELETE);
+	assert(fdb_answer(r[3], 2).outcome == ZFDB_DEV_STANDS);
+	assert(fdb_nmany == 2 && fdb_many[0].send < fdb_many[1].send);
+	free_results(r, 4);
+
+	/* the removal of MAC 2 is skipped, then it has a VTEP and none again */
+	fdb_many_reset();
+	gate_hold();
+	fdb_many_send(1, 3, false);
+	fdb_many_send(2, 0, true);
+	fdb_many_send(2, 3, false);
+	fdb_many_send(2, 0, true);
+	gate_open();
+	take_results(r, 5);
+	assert(fdb_answer(r[1], 1).outcome == ZFDB_DEV_STANDS);
+	assert(fdb_answer(r[2], 2).outcome == ZFDB_DEV_NO_KERNEL);
+	assert(fdb_answer(r[3], 2).outcome == ZFDB_DEV_STANDS);
+	assert(fdb_answer(r[4], 2).outcome == ZFDB_DEV_NO_KERNEL);
+	assert(fdb_nmany == 2 && fdb_macs[2].vtep == 3);
+	free_results(r, 5);
+	front = FRONT_PASS;
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -4833,7 +5007,7 @@ static const struct {
 	{ "tagged_mac_results", tagged_mac_results },
 	{ "tagged_mac_forgotten", tagged_mac_forgotten },
 	{ "untagged_mac_results", untagged_mac_results },
-	{ "tagged_mac_bridgeless", tagged_mac_bridgeless },
+	{ "device_only_mac", device_only_mac },
 	{ "tagged_mac_refused", tagged_mac_refused },
 	{ "write_without_ack", write_without_ack },
 	{ "stale_reply_in_batch", stale_reply_in_batch },
@@ -4893,10 +5067,13 @@ static const struct {
 	{ "fdb_dev_together", fdb_dev_together },
 	{ "fdb_dev_together_order", fdb_dev_together_order },
 	{ "fdb_dev_together_lost", fdb_dev_together_lost },
+	{ "fdb_dev_together_unusable", fdb_dev_together_unusable },
+	{ "fdb_dev_lost_errno", fdb_dev_lost_errno },
 	{ "fdb_dev_together_many", fdb_dev_together_many },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },
+	{ "fdb_dev_skipped_order", fdb_dev_skipped_order },
 };
 
 /* All scenarios in order, or the one named by the argument. */

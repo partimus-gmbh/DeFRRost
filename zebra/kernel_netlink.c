@@ -1419,7 +1419,7 @@ int netlink_request(struct nlsock *nl, void *req, struct netlink_read *rd)
 
 int netlink_talk_together(struct nlsock *nl, void *buf, size_t len,
 			  const struct netlink_batch_msg *msgs, size_t n,
-			  void (*said)(void *owner, struct nlmsghdr *h, int err))
+			  bool (*said)(void *owner, struct nlmsghdr *h, int err))
 {
 	struct sockaddr_nl snl;
 	struct msghdr msg = { .msg_name = (void *)&snl, .msg_namelen = sizeof(snl) };
@@ -1427,6 +1427,7 @@ int netlink_talk_together(struct nlsock *nl, void *buf, size_t len,
 	struct nlmsghdr *h;
 	size_t hint = 0;
 	int status, err;
+	bool usable;
 
 	for (size_t i = 0; i < n; i++)
 		((struct nlmsghdr *)((char *)buf + msgs[i].offset))->nlmsg_pid = nl->snl.nl_pid;
@@ -1439,8 +1440,11 @@ int netlink_talk_together(struct nlsock *nl, void *buf, size_t len,
 			return -EMSGSIZE;
 		if (snl.nl_pid)
 			continue;
-		for (h = (struct nlmsghdr *)nl->buf; NLMSG_OK(h, (unsigned int)status);
-		     h = NLMSG_NEXT(h, status)) {
+		for (h = (struct nlmsghdr *)nl->buf;
+		     status >= 0 && NLMSG_OK(h, (unsigned int)status); h = NLMSG_NEXT(h, status)) {
+			/* some were lost, and nobody knows whose */
+			if (h->nlmsg_type == NLMSG_OVERRUN)
+				return -ENOBUFS;
 			/* a late answer to an earlier request is none to these */
 			m = netlink_batch_msg_of(msgs, n, h->nlmsg_seq, &hint);
 			if (!m)
@@ -1450,10 +1454,13 @@ int netlink_talk_together(struct nlsock *nl, void *buf, size_t len,
 			if (h->nlmsg_type == NLMSG_ERROR &&
 			    netlink_parse_error(nl, h, NULL, true, true, false, &err) != 1 && !err)
 				return -EBADMSG;
-			said(m->owner, h, err);
+			usable = said(m->owner, h, err);
 			if (m == &msgs[n - 1])
-				return 0;
+				return usable ? 0 : -EBADMSG;
 		}
+		/* what is left is no message and can have been an error */
+		if (status)
+			return -EBADMSG;
 	}
 	return status < 0 ? -errno : -EIO;
 }

@@ -281,6 +281,18 @@ void zebra_evpn_mac_fwd_changed(struct zebra_mac *mac)
 		zfdb_dev_kick(mac->zevpn->binding->vxlan_if, mac->zevpn->vni, &mac->macaddr);
 }
 
+/* A row of the VXLAN device has the mark too, also that of a local MAC */
+static void zebra_evpn_mac_sticky_set(struct zebra_mac *mac, bool sticky)
+{
+	if (sticky == !!CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY))
+		return;
+	if (sticky)
+		SET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
+	else
+		UNSET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
+	zebra_evpn_mac_fwd_changed(mac);
+}
+
 /*
  * Uninstall remote MAC from the forwarding plane.
  */
@@ -2323,11 +2335,7 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 		SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
 		mac->fwd_info.r_vtep_ip = *vtep_ip;
 
-		if (sticky)
-			SET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
-		else
-			UNSET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
-
+		zebra_evpn_mac_sticky_set(mac, sticky);
 		if (remote_gw)
 			SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW);
 		else
@@ -2387,8 +2395,7 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 		mac = zebra_evpn_mac_add(zevpn, macaddr);
 		SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
 		es_change = zebra_evpn_local_mac_update_fwd_info(mac, ifp, vid);
-		if (sticky)
-			SET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
+		zebra_evpn_mac_sticky_set(mac, sticky);
 		inform_client = true;
 	} else {
 		mac->gr_refresh_time = monotime(NULL);
@@ -2437,10 +2444,7 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 				return 0;
 			}
 			if (mac_sticky != sticky) {
-				if (sticky)
-					SET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
-				else
-					UNSET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
+				zebra_evpn_mac_sticky_set(mac, sticky);
 				inform_client = true;
 			}
 
@@ -2508,10 +2512,7 @@ int zebra_evpn_add_update_local_mac(struct zebra_evpn *zevpn, struct interface *
 			es_change = zebra_evpn_local_mac_update_fwd_info(mac,
 									 ifp,
 									 vid);
-			if (sticky)
-				SET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
-			else
-				UNSET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
+			zebra_evpn_mac_sticky_set(mac, sticky);
 			zebra_evpn_mac_fwd_changed(mac);
 			/*
 			 * We have to inform BGP of this MAC as well as process
