@@ -268,20 +268,21 @@ enum evpn_df_hold evpn_df_hold(const struct evpn_df_teller *teller,
 
 	if (facts->stale)
 		return EVPN_DF_HOLD_STALE;
-	/* two open ports of a single-active segment are a loop: that word waits always */
-	if (facts->other && word != EVPN_DF_WORD_OPEN &&
+	/* two open ports are a loop there: what closes waits for nothing, what opens for all */
+	if (facts->single_active && !evpn_df_opens(word))
+		return EVPN_DF_HOLD_NONE;
+	if (facts->other && !facts->single_active &&
 	    (kept ? word == EVPN_DF_WORD_NOT : teller->told == EVPN_DF_WORD_ALONE))
 		return EVPN_DF_HOLD_NONE;
 	if (facts->rd_awaited)
 		return EVPN_DF_HOLD_RD;
 	if (facts->import_waits && (evpn_df_opens(word) || evpn_df_unsaid(teller)))
 		return EVPN_DF_HOLD_IMPORT;
-	if (held && !teller->released &&
-	    (facts->table_waits || (facts->single_active && !facts->first_routes)))
+	if (held && !teller->released && facts->table_waits)
 		return EVPN_DF_HOLD_TABLE;
 	if ((held || teller->released) && !facts->single_active)
 		return EVPN_DF_HOLD_NONE;
-	if (kept && word == EVPN_DF_WORD_NOT && !facts->single_active)
+	if (kept && word == EVPN_DF_WORD_NOT)
 		return EVPN_DF_HOLD_OWN;
 	return !evpn_df_opens(word) || facts->wait == EVPN_DF_WAIT_OVER ? EVPN_DF_HOLD_NONE
 									: EVPN_DF_HOLD_WAIT;

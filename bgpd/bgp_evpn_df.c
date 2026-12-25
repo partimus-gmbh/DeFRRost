@@ -952,7 +952,6 @@ static struct evpn_df_tell_facts df_tell_facts(const struct bgp_evpn_es *es)
 {
 	return (struct evpn_df_tell_facts){
 		.single_active = bgp_evpn_df_entry(&es->esi) == EVPN_ES_ENTRY_SINGLE_ACTIVE,
-		.first_routes = df_first_routes_in(es),
 		.stale = CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE),
 		.rd_awaited = !(es->es_base_frag && es->es_base_frag->rd_held) &&
 			      bgp_model_evpn_rd_pass_waits(),

@@ -335,8 +335,6 @@ struct evpn_df_tell_facts {
 	bool rd_awaited;
 	/* bgpd's own table still waits for the routes of the peers after a restart */
 	bool table_waits;
-	/* the peers have sent what they had. Only a single-active segment asks for it */
-	bool first_routes;
 	/* the routes that came before the bridge domain are not all in its table yet */
 	bool import_waits;
 	/* of the EVI */
@@ -379,7 +377,8 @@ enum evpn_df_hold {
 };
 
 /*
- * What word waits for. EVPN_DF_WORD_NOT opens nothing and waits for no time. But
+ * What word waits for. At a single-active segment a word that opens nothing waits for
+ * nothing but a stale number. At an all-active one EVPN_DF_WORD_NOT waits for no time, but
  * where zebra holds a word, that one is right until bgpd knows as much as its
  * predecessor did.
  *
