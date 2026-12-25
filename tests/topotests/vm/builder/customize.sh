@@ -1,0 +1,102 @@
+#!/bin/bash
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Runs inside the rootfs chroot during mmdebstrap. Installs what
+# tests/topotests/Dockerfile installs beyond Debian packages, from the
+# verified downloads in /tmp/vm-build, and the VM guest init.
+
+set -eux -o pipefail
+
+B=/tmp/vm-build
+# shellcheck source=/dev/null
+. "$B/pins.conf"
+export LC_ALL=C.UTF-8
+
+# libyang, built as in the Dockerfile
+mkdir -p /tmp/libyang
+tar xzf "$B/libyang-6.4.13.tar.gz" -C /tmp/libyang --strip-components=1
+cmake -S /tmp/libyang -B /tmp/libyang/build -DCMAKE_INSTALL_PREFIX=/usr \
+	-DCMAKE_BUILD_TYPE=Release -DENABLE_TESTS=OFF
+make -C /tmp/libyang/build -j "$(nproc)" install
+ldconfig
+rm -rf /tmp/libyang
+
+# pytest, pytest-xdist, scapy, xmltodict at the versions of the docker
+# image, every file checked against its hash
+python3 -m pip install --break-system-packages --no-cache-dir \
+	--require-hashes --no-deps --ignore-installed \
+	-r "$B/requirements-topotests.txt"
+
+# ExaBGP 4 at the Dockerfile's commit for the existing tests
+python3 -m pip install --break-system-packages --no-cache-dir \
+	--no-deps --no-build-isolation \
+	"$B/exabgp-0659057837cd6c6351579e9f0fa47e9fb7de7311.tar.gz"
+
+# ExaBGP 6 with its own Python 3.12 in /opt/exabgp6, as in the Dockerfile
+tar xzf "$B/uv-0.13.10-x86_64-unknown-linux-gnu.tar.gz" -C /tmp
+install -m 755 /tmp/uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv
+rm -rf /tmp/uv-x86_64-unknown-linux-gnu
+export UV_CACHE_DIR=/tmp/uv-cache UV_PYTHON_INSTALL_DIR=/opt/python
+uv venv --python "$EXABGP6_PYTHON" /opt/exabgp6
+uv pip install --python /opt/exabgp6/bin/python --require-hashes \
+	-r "$B/requirements-exabgp6-build.txt"
+uv pip install --python /opt/exabgp6/bin/python --no-deps \
+	--no-build-isolation \
+	"$B/exabgp-dd95677b7ecc2f2818227b858439a13240cc9ca2.tar.gz"
+rm -rf /tmp/uv-cache
+
+# Users and core dump limits as in the Dockerfile
+groupadd -r -g 92 frr
+groupadd -r -g 85 frrvty
+useradd -c "FRRouting suite" -d /var/run/frr -g frr -G frrvty -r \
+	-s /sbin/nologin frr
+useradd -d /var/run/exabgp/ -s /bin/false exabgp
+cat >> /etc/security/limits.conf <<'EOF'
+
+* soft core unlimited
+root soft core unlimited
+* hard core unlimited
+root hard core unlimited
+EOF
+
+# The docker image has no OVS database, openvswitch.sh creates it at
+# start. The package's postinst made one with a random system id.
+rm -f /etc/openvswitch/conf.db /etc/openvswitch/.conf.db.~lock~ \
+	/etc/openvswitch/system-id.conf
+
+# VM specifics: mount points of the shares, guest init, host name. The
+# VM has no network, root logs in without a password (the consoles
+# start a root shell anyway).
+mkdir -p /root/host-frr /root/persist /usr/lib/modules
+# The guest scripts, as listed in guest-sum.sh
+install -m 755 "$B/guest/topotest-vm-init" /usr/local/sbin/topotest-vm-init
+install -m 755 "$B/guest/topotest-vm-job" /usr/local/sbin/topotest-vm-job
+sed -i 's/^root:[^:]*:/root::/' /etc/shadow
+echo topotest-vm > /etc/hostname
+cat > /etc/hosts <<'EOF'
+127.0.0.1	localhost
+127.0.1.1	topotest-vm
+::1		localhost ip6-localhost ip6-loopback
+ff02::1		ip6-allnodes
+ff02::2		ip6-allrouters
+EOF
+
+# Files that differ between otherwise identical builds: logs, caches,
+# byte code compiled during the build (Python writes it again at run
+# time), uv's install timestamp, and the info index, whose entry order
+# follows the order the install-info triggers ran in.
+rm -f /var/log/*.log /var/log/apt/*.log /var/cache/ldconfig/aux-cache
+find /usr/lib/python3 /usr/local/lib/python3* /opt/exabgp6 \
+	-name '*.pyc' -newermt "@$SOURCE_DATE_EPOCH" -delete 2>/dev/null || true
+find /opt/python /opt/exabgp6 -name __pycache__ -prune -exec rm -rf {} +
+for f in /opt/exabgp6/lib/python3.12/site-packages/*.dist-info/uv_cache.json; do
+	[ -e "$f" ] || continue
+	sed -i "\#/uv_cache.json,#d" "$(dirname "$f")/RECORD"
+	rm -f "$f"
+done
+rm -f /usr/share/info/dir /usr/share/info/dir.old
+find /usr/share/info -name '*.info*' | LC_ALL=C sort | while read -r f; do
+	install-info "$f" /usr/share/info/dir 2>/dev/null || true
+done

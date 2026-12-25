@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Kernel options the topotest VM needs, checked by check-kernel-config.sh
+# against the config of every kernel. Each option must be y or m.
+# Format: <option> <what needs it>
+
+# VM boot: console, root disk, shares, memory return
+CONFIG_DEVTMPFS                 initramfs /dev
+CONFIG_SERIAL_8250_CONSOLE      kernel console on ttyS0
+CONFIG_VIRTIO_PCI               all virtio devices
+CONFIG_VIRTIO_BLK               root disk
+CONFIG_VIRTIO_CONSOLE           job output on hvc0
+CONFIG_VIRTIO_BALLOON           free page reporting to the host
+CONFIG_EXT4_FS                  root filesystem
+CONFIG_FUSE_FS                  virtiofs
+CONFIG_VIRTIO_FS                source tree, build cache, logs, modules
+CONFIG_TMPFS                    /run, /dev/shm
+CONFIG_CGROUPS                  munet cgroup moves
+CONFIG_MAGIC_SYSRQ              poweroff at the end of the job
+
+# Namespaces the topotests (munet) use per router
+CONFIG_NAMESPACES               munet
+CONFIG_NET_NS                   router network namespaces
+CONFIG_UTS_NS                   router hostnames
+CONFIG_PID_NS                   munet unshare
+CONFIG_IPC_NS                   munet unshare
+
+# Link types
+CONFIG_VETH                     links between routers
+CONFIG_DUMMY                    loopback-like interfaces
+CONFIG_MACVLAN                  EVPN anycast gateway MACs
+CONFIG_BRIDGE                   EVPN bridges
+CONFIG_BRIDGE_VLAN_FILTERING    VLAN-aware bridges, SVD
+CONFIG_VLAN_8021Q               VLAN subinterfaces, SVIs
+CONFIG_VXLAN                    EVPN VTEPs
+CONFIG_BONDING                  EVPN multihoming ES bonds
+CONFIG_NET_VRF                  VRFs
+CONFIG_NET_IPGRE                GRE tunnels
+CONFIG_TUN                      tun/tap devices
+
+# Routing. Nexthop objects have no option of their own, they come with
+# CONFIG_INET (net/ipv4/nexthop.c). The boot check of build.sh creates
+# one, together with an instance of every link type above.
+CONFIG_INET                     IPv4, nexthop objects
+CONFIG_IP_ADVANCED_ROUTER       policy routing and multipath
+CONFIG_IP_MULTIPLE_TABLES       VRF and PBR rules
+CONFIG_IPV6_MULTIPLE_TABLES     VRF and PBR rules for IPv6
+CONFIG_IP_ROUTE_MULTIPATH       ECMP and nexthop objects with groups
+CONFIG_IPV6                     IPv6
+CONFIG_IP_MROUTE                PIM
+CONFIG_IPV6_MROUTE              PIM6
+CONFIG_LWTUNNEL                 MPLS and SRv6 encap routes
+CONFIG_MPLS                     MPLS
+CONFIG_MPLS_ROUTING             MPLS forwarding
+CONFIG_MPLS_IPTUNNEL            MPLS encap routes
+CONFIG_IPV6_SEG6_LWTUNNEL       SRv6 encap routes
+
+# Traffic control
+CONFIG_NET_SCHED                tc
+CONFIG_NET_SCH_INGRESS          tc ingress and clsact qdiscs
+CONFIG_NET_CLS_ACT              tc actions
+CONFIG_NET_CLS_FLOWER           tc flower filters
+CONFIG_NET_CLS_BASIC            tc basic filters
+CONFIG_NET_ACT_GACT             tc gact action
+CONFIG_NET_ACT_MIRRED           tc mirred action
+CONFIG_NET_SCH_NETEM            tc netem delay tests
+
+# Netfilter used by a few suites
+CONFIG_NETFILTER                iptables
+CONFIG_NF_TABLES                nft based iptables

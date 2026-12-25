@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Debian packages of the VM rootfs, one per line. The list follows
+# tests/topotests/Dockerfile. Differences to it:
+# - snmp-mibs-downloader is left out: it is in non-free and fetches the
+#   MIBs from the internet at install time, which cannot be pinned.
+# - librtr-dev comes from Debian instead of deb.frrouting.org.
+# - grpcio, grpcio-tools and protobuf come from Debian, the pip packages
+#   of the Dockerfile are in requirements-topotests.txt.
+# - The VM extras at the end replace what docker provides.
+
+# Basic build requirements from documentation
+autoconf
+automake
+bison
+build-essential
+flex
+git
+install-info
+libc-ares-dev
+libcap-dev
+libelf-dev
+libjson-c-dev
+libpam0g-dev
+libreadline-dev
+libsnmp-dev
+libsqlite3-dev
+lsb-release
+libtool
+lcov
+make
+perl
+pkg-config
+python3-dev
+python3-sphinx
+screen
+texinfo
+tmux
+
+# Protobuf build requirements
+libprotobuf-c-dev
+protobuf-c-compiler
+
+# libyang extra build requirements
+cmake
+libpcre2-dev
+
+# GRPC extra build requirements
+libgrpc-dev
+libgrpc++-dev
+protobuf-compiler-grpc
+
+# Runtime/triage/testing requirements
+rsync
+curl
+gdb
+kmod
+iproute2
+iputils-ping
+liblua5.3-dev
+libssl-dev
+lua5.3
+net-tools
+python3
+python3-pip
+snmp
+snmpd
+sudo
+time
+tshark
+valgrind
+yodl
+strace
+tcpdump
+wget
+librtr-dev
+openvswitch-switch
+
+# Python modules the Dockerfile installs with pip
+python3-grpcio
+python3-grpc-tools
+python3-protobuf
+python3-setuptools
+
+# VM extras: PID 1 like docker --init, and basic tools a container
+# inherits from the image
+tini
+e2fsprogs
+zstd
+
+# Proxmox VE runner: control and logs through the QEMU guest agent
+qemu-guest-agent
+procps
+psmisc
+ethtool
+ca-certificates
