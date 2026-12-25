@@ -2427,6 +2427,7 @@ static void port_wait(int64_t usec)
 struct one_vlan {
 	vlanid_t vlan;
 	int64_t id;
+	uint16_t flags;
 };
 
 static char port_msgs[DPLANE_PORT_VLAN_READS][256];
@@ -2450,6 +2451,7 @@ static void port_read_of(int read, ifindex_t ifindex, const struct one_vlan *v, 
 	bvm->family = AF_BRIDGE;
 	bvm->ifindex = ifindex;
 	info.vid = v->vlan;
+	info.flags = v->flags;
 	if (v->vlan) {
 		entry = nl_attr_nest(h, sizeof(port_msgs[read]), BRIDGE_VLANDB_ENTRY);
 		nl_attr_put(h, sizeof(port_msgs[read]), BRIDGE_VLANDB_ENTRY_INFO, &info,
@@ -3117,6 +3119,110 @@ static void undeclared_walk(void)
 }
 
 /* zebra ends with a question out, its answer in the queue and one due */
+static void vxlan_walker(const struct zevpn_dev_record *r, void *arg)
+{
+	struct zevpn_dev_record **found = arg;
+
+	if (r->kind == ZEBRA_IF_VXLAN)
+		*darr_append(*found) = *r;
+}
+
+#define PORT_BOND  6005
+#define PORT_BOND2 6006
+
+static struct zebra_if *bond_of_port(ifindex_t ifindex, const char *name, ifindex_t bridge)
+{
+	struct zebra_if *zif;
+
+	rec_new(ifindex, name, ZEBRA_IF_BOND, bridge);
+	zif = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex)->info;
+	zebra_evpn_if_init(zif);
+	return zif;
+}
+
+static void segment_comes(struct zebra_if *zif)
+{
+	esi_t esi = { .val = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
+
+	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
+}
+
+/* The bond of a segment has a part as long as it holds the segment and is in the bridge */
+static void port_of_a_segment(void)
+{
+	struct zevpn_dev_record *left = NULL, *r;
+	struct zebra_if *zif, *other;
+	int before;
+	bool ok;
+
+	/* no other port is asked for */
+	zevpn_dev_walk(vxlan_walker, &left);
+	darr_foreach_p (left, r)
+		rec_del(r->ifindex, r->name);
+	darr_free(left);
+	port_wait(60000000);
+	port_unread();
+	port_back(1000);
+	port_wait(60000000);
+
+	before = question.count;
+	rec_new(PORT_BR, "pbr1", ZEBRA_IF_BRIDGE, 0);
+	rec_new(PORT_BR2, "pbr2", ZEBRA_IF_BRIDGE, 0);
+	zif = bond_of_port(PORT_BOND, "pbo", PORT_BR);
+	other = bond_of_port(PORT_BOND2, "pbo2", PORT_BR);
+	port_wait(60000000);
+	check("segment: a bond without one is not asked for", question.count == before);
+
+	segment_comes(zif);
+	port_run();
+	check("segment: it comes to a bond that is a port already, and that is asked for at once",
+	      port_asked(before, PORT_BOND));
+
+	/* it leaves while the question is out, the bond stays a port */
+	before = question.count;
+	zebra_evpn_es_detach(zif->es_info.es);
+	port_answer(&vlan_10, 0, 1000);
+	port_wait(60000000);
+	check("segment: it leaves with the look out, and the bond is not asked for any more",
+	      question.count == before);
+
+	/* it leaves and comes back while the question is out */
+	segment_comes(zif);
+	port_run();
+	ok = port_asked(before, PORT_BOND);
+	before = question.count;
+	zebra_evpn_es_detach(zif->es_info.es);
+	segment_comes(zif);
+	port_run();
+	ok = ok && question.count == before;
+	port_answer(&vlan_10, 0, 1000);
+	port_wait(4000);
+	check("segment: it comes back with the look out, and the bond is asked for anew",
+	      ok && port_asked(before, PORT_BOND));
+
+	/* it goes to the bond beside it while the question is out */
+	before = question.count;
+	zebra_evpn_es_detach(zif->es_info.es);
+	segment_comes(other);
+	port_answer(&vlan_10, 0, 1000);
+	port_wait(4000);
+	check("segment: it goes to another bond with the look out, and that one is asked for",
+	      port_asked(before, PORT_BOND2));
+	port_answer(&vlan_10, 0, 1000);
+
+	/* the bond of it leaves the bridge, and comes into another */
+	before = question.count;
+	rec_new(PORT_BOND2, "pbo2", ZEBRA_IF_BOND, 0);
+	port_wait(60000000);
+	ok = question.count == before;
+	rec_new(PORT_BOND2, "pbo2", ZEBRA_IF_BOND, PORT_BR2);
+	port_run();
+	check("segment: its bond is asked for in a bridge alone",
+	      ok && port_asked(before, PORT_BOND2));
+	port_answer(&vlan_10, 0, 1000);
+	zebra_evpn_es_detach(other->es_info.es);
+}
+
 static void port_end_of_zebra(void)
 {
 	int before;
@@ -3129,14 +3235,6 @@ static void port_end_of_zebra(void)
 	rec_new(PORT_VX2, "pvy", ZEBRA_IF_VXLAN, PORT_BR);
 	port_wait(60000000);
 	check("port: no question goes out once zebra shuts down", question.count == before);
-}
-
-static void vxlan_walker(const struct zevpn_dev_record *r, void *arg)
-{
-	struct zevpn_dev_record **found = arg;
-
-	if (r->kind == ZEBRA_IF_VXLAN)
-		*darr_append(*found) = *r;
 }
 
 static void vxlan_ports(void)
@@ -3163,6 +3261,7 @@ static void vxlan_ports(void)
 	port_many();
 	undeclared_rings();
 	undeclared_walk();
+	port_of_a_segment();
 	port_end_of_zebra();
 }
 

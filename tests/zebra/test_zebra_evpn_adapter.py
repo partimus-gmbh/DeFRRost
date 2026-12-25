@@ -212,6 +212,12 @@ CASES = [
     "undeclared: an entry that went in a pause has a next one",
     "undeclared: behind the last entry, which went, there is none",
     "undeclared: but one that came just above it",
+    "segment: a bond without one is not asked for",
+    "segment: it comes to a bond that is a port already, and that is asked for at once",
+    "segment: it leaves with the look out, and the bond is not asked for any more",
+    "segment: it comes back with the look out, and the bond is asked for anew",
+    "segment: it goes to another bond with the look out, and that one is asked for",
+    "segment: its bond is asked for in a bridge alone",
     "port: no question goes out once zebra shuts down",
     "record: after terminate no record is left and a context is refused, twice changes nothing",
 ]
