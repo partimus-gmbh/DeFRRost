@@ -56,7 +56,7 @@ enum mevpn_reason {
 	MEVPN_WRONG_VRF,
 	/*
 	 * another holder has the index of the object's RD: the object is
-	 * live and imports, and originates nothing (bgp_evpn_vni_held_rd(),
+	 * live and imports, and originates nothing (evpn_bd_held_rd(),
 	 * bgp_evpn_vrf_held_rd()) until it claims the index
 	 */
 	MEVPN_RD_CONFLICT,
@@ -355,20 +355,20 @@ static struct mevpn_bd *mevpn_find(vni_t vni)
 }
 
 /* The VNI of the EVPN instance that bd's object publishes through, NULL if none. */
-static struct bgpevpn *mevpn_vpn(const struct mevpn_bd *bd, struct bgp **bgpp)
+static struct evpn_bd *mevpn_vpn(const struct mevpn_bd *bd, struct bgp **bgpp)
 {
 	struct bgp *bgp = mevpn_base();
 
 	*bgpp = bgp;
-	return bgp ? bgp_evpn_lookup_vni(bgp, bd->vni) : NULL;
+	return bgp ? evpn_bd_lookup(bgp, bd->vni) : NULL;
 }
 
 static bool mevpn_live(const struct mevpn_bd *bd)
 {
 	struct bgp *bgp;
-	struct bgpevpn *vpn = mevpn_vpn(bd, &bgp);
+	struct evpn_bd *vpn = mevpn_vpn(bd, &bgp);
 
-	return vpn && is_vni_live(vpn);
+	return vpn && evpn_bd_is_live(vpn);
 }
 
 /*
@@ -380,11 +380,11 @@ static bool mevpn_live(const struct mevpn_bd *bd)
 static void mevpn_unpublish(struct mevpn_bd *bd)
 {
 	struct bgp *bgp;
-	struct bgpevpn *vpn = mevpn_vpn(bd, &bgp);
+	struct evpn_bd *vpn = mevpn_vpn(bd, &bgp);
 
 	bd->dropped = true;
 	/* a configured VNI stays (bgp_evpn_local_vni_del()) */
-	if (vpn && is_vni_live(vpn))
+	if (vpn && evpn_bd_is_live(vpn))
 		bgp_evpn_local_vni_del(bgp, bd->vni);
 }
 
@@ -540,7 +540,7 @@ static const char *mevpn_holder_text(const struct bgp_rd_index_holder *h, char *
 			   ((const struct bgp *)h->object)->name_pretty);
 		break;
 	case BGP_RD_INDEX_VNI:
-		snprintfrr(buf, size, "VNI %u", ((const struct bgpevpn *)h->object)->vni);
+		snprintfrr(buf, size, "VNI %u", ((const struct evpn_bd *)h->object)->vni);
 		break;
 	case BGP_RD_INDEX_ES_FRAG:
 		snprintfrr(buf, size, "an ES fragment");
@@ -788,11 +788,11 @@ static void mevpn_claims(struct bgp *base)
  * tables. Then an auto RD's VNI takes the claim as its index. prd_was is
  * the VNI's RD before, for mevpn_rd_enter().
  */
-static void mevpn_rd_leave(struct bgp *base, struct mevpn_bd *bd, struct bgpevpn *vpn,
+static void mevpn_rd_leave(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd *vpn,
 			   struct prefix_rd *prd_was)
 {
 	*prd_was = vpn->prd;
-	if (bd->rd_held && !mevpn_rd_holds(bd) && is_vni_live(vpn))
+	if (bd->rd_held && !mevpn_rd_holds(bd) && evpn_bd_is_live(vpn))
 		bgp_evpn_handle_rd_change(base, vpn, 1);
 	if (bd->rd_auto)
 		vpn->rd_id = bd->claim;
@@ -803,12 +803,12 @@ static void mevpn_rd_leave(struct bgp *base, struct mevpn_bd *bd, struct bgpevpn
  * moves the routes of a live VNI to a changed RD): a live VNI that gets
  * its RD back under the same value advertises its local routes under it.
  */
-static void mevpn_rd_enter(struct bgp *base, struct mevpn_bd *bd, struct bgpevpn *vpn,
+static void mevpn_rd_enter(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd *vpn,
 			   const struct prefix_rd *prd_was)
 {
 	bool holds = mevpn_rd_holds(bd);
 
-	if (!bd->rd_held && holds && is_vni_live(vpn) &&
+	if (!bd->rd_held && holds && evpn_bd_is_live(vpn) &&
 	    !memcmp(prd_was->val, vpn->prd.val, sizeof(prd_was->val)))
 		bgp_evpn_handle_rd_change(base, vpn, 0);
 	bd->rd_held = holds;
@@ -821,7 +821,7 @@ static void mevpn_rd_enter(struct bgp *base, struct mevpn_bd *bd, struct bgpevpn
  */
 static void mevpn_rd_bind(struct bgp *base, struct mevpn_bd *bd)
 {
-	struct bgpevpn *vpn = bgp_evpn_lookup_vni(base, bd->vni);
+	struct evpn_bd *vpn = evpn_bd_lookup(base, bd->vni);
 	struct bgp_evpn_vni_want want;
 	struct prefix_rd prd_was;
 
@@ -1493,7 +1493,7 @@ static void mevpn_vrf_rt2_apply(struct bgp *bgp_vrf, bool asymmetric)
 {
 	struct bgp *bgp_evpn = bgp_get_evpn();
 	struct listnode *node;
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 
 	if (!bgp_vrf->l3vni ||
 	    !!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY) == asymmetric)
@@ -1910,11 +1910,11 @@ void bgp_model_evpn_reserve(const struct lyd_node *new)
 static void mevpn_retire(struct mevpn_bd *bd)
 {
 	struct bgp *bgp;
-	struct bgpevpn *vpn = mevpn_vpn(bd, &bgp);
+	struct evpn_bd *vpn = mevpn_vpn(bd, &bgp);
 
 	if (vpn) {
 		mevpn_unpublish(bd);
-		vpn = bgp_evpn_lookup_vni(bgp, bd->vni);
+		vpn = evpn_bd_lookup(bgp, bd->vni);
 		/* not live now: freed */
 		if (vpn)
 			bgp_evpn_vni_unset(bgp, vpn);
@@ -1978,7 +1978,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	struct mevpn_ipvrf *ip;
 	struct prefix_rd prd_was;
 	struct bgp *bgp_vrf;
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 	struct mevpn_bd *bd;
 	bool made;
 
@@ -2054,7 +2054,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 
 	darr_foreach_p (decls, d) {
 		bd = mevpn_find(d->vni);
-		vpn = bgp_evpn_lookup_vni(base, d->vni);
+		vpn = evpn_bd_lookup(base, d->vni);
 		if (!vpn && bgp_evpn_vni_set(base, d->vni, &vpn, &out) != BGP_CFG_OK) {
 			/* the rules keep a VNI of an L3VNI out of a bridge domain */
 			zlog_err("EVPN: l3vpn %s vpls %s VNI %u: no VNI made", bd->l3vpn, bd->vpls,
@@ -2132,7 +2132,7 @@ void bgp_model_evpn_router_id_changed(struct bgp *bgp)
 	 * claims and originates what holds one.
 	 */
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
-		struct bgpevpn *vpn = bgp_evpn_lookup_vni(bgp, bd->vni);
+		struct evpn_bd *vpn = evpn_bd_lookup(bgp, bd->vni);
 
 		if (vpn)
 			mevpn_rd_leave(bgp, bd, vpn, &prd_was);
@@ -2533,7 +2533,7 @@ void bgp_model_evpn_vrf_known(const struct vrf *vrf)
 bool bgp_model_evpn_vni_rd_held(vni_t vni)
 {
 	struct mevpn_bd *bd = mevpn_find(vni);
-	struct bgpevpn *vpn;
+	struct evpn_bd *vpn;
 	struct bgp *bgp;
 
 	/* a VNI no bridge domain declares has nothing claimed to lose */

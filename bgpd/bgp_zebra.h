@@ -55,9 +55,8 @@ extern void bgp_zebra_destroy(void);
 extern int bgp_zebra_get_table_range(struct zclient *zc, uint32_t chunk_size,
 				     uint32_t *start, uint32_t *end);
 extern int bgp_if_update_all(void);
-extern void bgp_zebra_route_install(struct bgp_dest *dest,
-				    struct bgp_path_info *path, struct bgp *bgp,
-				    bool install, struct bgpevpn *vpn,
+extern void bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *path,
+				    struct bgp *bgp, bool install, struct evpn_bd *vpn,
 				    bool is_sync);
 extern void bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_zebra_announce_prefix(struct bgp *bgp, afi_t afi, safi_t safi,

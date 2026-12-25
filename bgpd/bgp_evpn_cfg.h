@@ -165,32 +165,32 @@ extern enum bgp_cfg_result bgp_evpn_ead_es_rt_unset(struct bgp *bgp, struct ecom
 
 /*
  * The VNI node (BGP_EVPN_VNI_NODE) below the EVPN address family: one
- * L2VNI of an instance (struct bgpevpn in the instance's vnihash), its
+ * L2VNI of an instance (struct evpn_bd in the instance's evpn_bd_hash), its
  * creation and removal, its RD, route targets, flooding mode and the
  * subnet advertisement.
  */
 
 /* CLI: "vni " CMD_VNI_RANGE */
 /*
- * The VNI vni of bgp, made where bgp has none (bgp_evpn_new() with the
+ * The VNI vni of bgp, made where bgp has none (evpn_bd_new() with the
  * router-id of bgp as originator) and marked configured. *vpnp gets the
  * VNI. Refused, with a log of EC_BGP_VNI first and nothing made, when bgp
  * has no such VNI and an instance has vni as its L3VNI: BGP_CFG_WARNED,
  * *vpnp NULL. The refusal stays here because the log comes before the
  * text in the classic CLI.
  */
-extern enum bgp_cfg_result bgp_evpn_vni_set(struct bgp *bgp, vni_t vni, struct bgpevpn **vpnp,
+extern enum bgp_cfg_result bgp_evpn_vni_set(struct bgp *bgp, vni_t vni, struct evpn_bd **vpnp,
 					    struct bgp_cfg_out *out);
 
 /* CLI: "no vni " CMD_VNI_RANGE */
 /*
  * vpn, a VNI of bgp: one that is not live is freed
- * (bgp_evpn_free()). A live one keeps living as a VNI zebra announced: it
+ * (evpn_bd_free()). A live one keeps living as a VNI zebra announced: it
  * becomes the empty want (bgp_evpn_vni_want_empty(), not configured) in one
  * change, the subnet advertisement and its message to
  * zebra included.
  */
-extern enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, struct bgpevpn *vpn);
+extern enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, struct evpn_bd *vpn);
 
 /*
  * The primitives of the EVPN objects, for both
@@ -229,7 +229,7 @@ extern enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, struct bgpevpn *v
 /* One L2VNI (MAC-VRF). */
 struct bgp_evpn_vni_want {
 	/*
-	 * The VNI is configured (VNI_FLAG_CFGD; classic: it is in the running
+	 * The VNI is configured (EVPN_BD_FLAG_CFGD; classic: it is in the running
 	 * configuration). A change of it alone acts on no route.
 	 */
 	bool configured;
@@ -249,7 +249,7 @@ struct bgp_evpn_vni_want {
 };
 
 /* The want of what vpn holds now: its lists are copies. */
-extern void bgp_evpn_vni_want_get(struct bgpevpn *vpn, struct bgp_evpn_vni_want *want);
+extern void bgp_evpn_vni_want_get(struct evpn_bd *vpn, struct bgp_evpn_vni_want *want);
 /* The empty want of a VNI of bgp: not configured, the instance's format. */
 extern void bgp_evpn_vni_want_empty(const struct bgp *bgp, struct bgp_evpn_vni_want *want);
 /* Frees the route targets the want holds. */
@@ -259,7 +259,7 @@ extern void bgp_evpn_vni_want_fini(struct bgp_evpn_vni_want *want);
  * into the VNI; the caller calls bgp_evpn_vni_want_fini() after it in any
  * case.
  */
-extern void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn,
+extern void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn,
 				      struct bgp_evpn_vni_want *want);
 
 /*

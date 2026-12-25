@@ -190,7 +190,7 @@ struct bgp_path_info_extra_evpn {
 	struct bgp_path_info *type5_originator;
 	/*
 	 * the object that published this local route (bgp_evpn.c,
-	 * bgp_evpn_mh.c): the L2VNI (struct bgpevpn) of a MAC/IP, IMET or
+	 * bgp_evpn_mh.c): the L2VNI (struct evpn_bd) of a MAC/IP, IMET or
 	 * EAD per EVI route, the Ethernet segment (struct bgp_evpn_es) of an
 	 * ES or EAD per ES route, the VRF instance (struct bgp) of an IP
 	 * prefix route, with type5_originator. A withdrawal or an update

@@ -16,7 +16,7 @@
  * - One object per bridge domain in the domain, by its VNI, with three
  *   identities: declared (the service, the tenant's VRF name, the
  *   VNI, its settings), bound (zebra's last VNI add), published (the VNI
- *   of the default instance is live: VNI_FLAG_LIVE). An object is live only
+ *   of the default instance is live: EVPN_BD_FLAG_LIVE). An object is live only
  *   while it is declared, zebra has it and its SVI is in the tenant's VRF
  *   (or it has none); it originates only while it also has its RD. Else
  *   it is kept apart with the reason shown (show bgp l2vpn evpn vni [N]
@@ -132,7 +132,7 @@ extern uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf);
  * RD conflict, and an auto RD derived from that index (an index granted
  * is held at once, the VNI takes it at the retry that follows). A VNI
  * without an object answers true, its own fields decide.
- * bgp_evpn_vni_held_rd() asks it for every local route of the VNI.
+ * evpn_bd_held_rd() asks it for every local route of the VNI.
  */
 extern bool bgp_model_evpn_vni_rd_held(vni_t vni);
 

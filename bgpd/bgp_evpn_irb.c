@@ -50,7 +50,7 @@ DECLARE_HASH(bgp_evpn_irb_macs, struct bgp_evpn_irb_mac, item, bgp_evpn_irb_mac_
 /* Upper bound of the paths in one report, more are left out and logged. */
 #define BGP_EVPN_IRB_MAX_PATHS 256
 
-void bgp_evpn_irb_init(struct bgpevpn *vpn)
+void bgp_evpn_irb_init(struct evpn_bd *vpn)
 {
 	bgp_evpn_irb_macs_init(&vpn->irb_macs);
 }
@@ -62,15 +62,15 @@ static void bgp_evpn_irb_mac_free(struct bgp_evpn_irb_mac *m)
 	XFREE(MTYPE_BGP_EVPN_IRB_MAC, m);
 }
 
-void bgp_evpn_irb_flush(struct bgpevpn *vpn);
+void bgp_evpn_irb_flush(struct evpn_bd *vpn);
 
-void bgp_evpn_irb_fini(struct bgpevpn *vpn)
+void bgp_evpn_irb_fini(struct evpn_bd *vpn)
 {
 	bgp_evpn_irb_flush(vpn);
 	bgp_evpn_irb_macs_fini(&vpn->irb_macs);
 }
 
-static struct bgp_evpn_irb_mac *bgp_evpn_irb_find(struct bgpevpn *vpn, const struct ethaddr *mac)
+static struct bgp_evpn_irb_mac *bgp_evpn_irb_find(struct evpn_bd *vpn, const struct ethaddr *mac)
 {
 	struct bgp_evpn_irb_mac ref = { .mac = *mac };
 
@@ -140,7 +140,7 @@ static void bgp_evpn_irb_put_path(struct stream *s, const struct bgp_path_info *
  * every path with the MAC, and every path for one of its addresses with
  * another MAC.
  */
-static void bgp_evpn_irb_send(struct bgp *bgp, struct bgpevpn *vpn, const struct ethaddr *mac,
+static void bgp_evpn_irb_send(struct bgp *bgp, struct evpn_bd *vpn, const struct ethaddr *mac,
 			      const struct bgp_evpn_irb_mac *m)
 {
 	struct ipaddr none = { .ipa_type = IPADDR_NONE };
@@ -219,7 +219,7 @@ static void bgp_evpn_irb_send(struct bgp *bgp, struct bgpevpn *vpn, const struct
 	zclient_send_message(bgp_zclient);
 }
 
-void bgp_evpn_irb_hold(struct bgp *bgp, struct bgpevpn *vpn, const struct ethaddr *mac,
+void bgp_evpn_irb_hold(struct bgp *bgp, struct evpn_bd *vpn, const struct ethaddr *mac,
 		       struct ipaddr *ips, uint8_t flags)
 {
 	struct bgp_evpn_irb_mac *m = bgp_evpn_irb_find(vpn, mac);
@@ -254,7 +254,7 @@ void bgp_evpn_irb_hold(struct bgp *bgp, struct bgpevpn *vpn, const struct ethadd
 	bgp_evpn_irb_send(bgp, vpn, mac, m);
 }
 
-void bgp_evpn_irb_mark_stale(struct bgpevpn *vpn)
+void bgp_evpn_irb_mark_stale(struct evpn_bd *vpn)
 {
 	struct bgp_evpn_irb_mac *m;
 
@@ -262,7 +262,7 @@ void bgp_evpn_irb_mark_stale(struct bgpevpn *vpn)
 		m->stale = true;
 }
 
-void bgp_evpn_irb_sweep_stale(struct bgp *bgp, struct bgpevpn *vpn)
+void bgp_evpn_irb_sweep_stale(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	struct bgp_evpn_irb_mac *m;
 
@@ -275,7 +275,7 @@ void bgp_evpn_irb_sweep_stale(struct bgp *bgp, struct bgpevpn *vpn)
 	}
 }
 
-void bgp_evpn_irb_peers_changed(struct bgp *bgp, struct bgpevpn *vpn, const struct ethaddr *mac)
+void bgp_evpn_irb_peers_changed(struct bgp *bgp, struct evpn_bd *vpn, const struct ethaddr *mac)
 {
 	struct bgp_evpn_irb_mac *m = bgp_evpn_irb_find(vpn, mac);
 
@@ -283,7 +283,7 @@ void bgp_evpn_irb_peers_changed(struct bgp *bgp, struct bgpevpn *vpn, const stru
 		bgp_evpn_irb_send(bgp, vpn, mac, m);
 }
 
-void bgp_evpn_irb_ip_changed(struct bgp *bgp, struct bgpevpn *vpn, const struct ipaddr *ip)
+void bgp_evpn_irb_ip_changed(struct bgp *bgp, struct evpn_bd *vpn, const struct ipaddr *ip)
 {
 	struct bgp_evpn_irb_mac *m;
 
@@ -292,7 +292,7 @@ void bgp_evpn_irb_ip_changed(struct bgp *bgp, struct bgpevpn *vpn, const struct 
 			bgp_evpn_irb_send(bgp, vpn, &m->mac, m);
 }
 
-void bgp_evpn_irb_flush(struct bgpevpn *vpn)
+void bgp_evpn_irb_flush(struct evpn_bd *vpn)
 {
 	struct bgp_evpn_irb_mac *m;
 

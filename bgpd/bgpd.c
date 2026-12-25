@@ -5023,7 +5023,7 @@ int bgp_delete(struct bgp *bgp)
 	afi_t afi;
 	safi_t safi;
 	uint32_t vni_count;
-	struct bgpevpn *vpn = NULL;
+	struct evpn_bd *vpn = NULL;
 	struct graceful_restart_info *gr_info;
 	struct bgp *bgp_default = bgp_get_default();
 	struct bgp_clearing_info *cinfo;
@@ -5051,7 +5051,7 @@ int bgp_delete(struct bgp *bgp)
 		vni_count = b_l2_cnt;
 		while (vni_count) {
 			vpn = zebra_l2_vni_pop(&bm->zebra_l2_vni_head);
-			UNSET_FLAG(vpn->flags, VNI_FLAG_ADD);
+			UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ADD);
 			vni_count--;
 		}
 	}
@@ -5357,13 +5357,13 @@ int bgp_delete(struct bgp *bgp)
 		 *
 		 * This must run on every teardown of the EVPN-owner instance
 		 * (not only during daemon termination).  Each L2VNI holds a
-		 * bgp_lock on the owner via bgpevpn_link_to_l3vni(); without
+		 * bgp_lock on the owner via evpn_bd_link_to_l3vni(); without
 		 * releasing those locks here, "no router bgp" of the EVPN
 		 * owner leaks the instance, its peer_self, and any local
 		 * EVPN paths still held in the per-VNI tables.  The per-VNI
 		 * route tables were already drained above; free_vni_entry()
 		 * here re-runs delete_all_vni_routes() which is a no-op (the
-		 * tables are empty) and then frees the bgpevpn structs.
+		 * tables are empty) and then frees the evpn_bd structs.
 		 */
 		bgp_evpn_cleanup(bgp);
 

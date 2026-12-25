@@ -214,7 +214,7 @@ static void evpn_hold_release_vrf(struct bgp_evpn_hold_rec *rec)
 /* 4. one L2VNI, the one the instance holds under the number now */
 static void evpn_hold_release_vni(struct bgp_evpn_hold_rec *rec)
 {
-	struct bgpevpn *vpn = bgp_evpn_lookup_vni(rec->bgp, rec->vni);
+	struct evpn_bd *vpn = evpn_bd_lookup(rec->bgp, rec->vni);
 
 	if (!vpn)
 		return;
