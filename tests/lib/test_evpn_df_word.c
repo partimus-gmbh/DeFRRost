@@ -882,7 +882,8 @@ static bool step_import_over(struct state *s)
 /* It came back, and had the time to hear who is in charge. */
 static bool step_decides(struct state *s)
 {
-	if (!s->back || !s->told_all)
+	/* a single-active segment asks for the first routes alone, see step_neighbors_told() */
+	if (!s->back || !(single_active ? s->first_routes : s->told_all))
 		return false;
 	s->decided = true;
 	b_route_settle(s);
