@@ -90,6 +90,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_nb_rpcs.c \
 	zebra/zebra_nb_state.c \
 	zebra/zebra_nhg.c \
+	zebra/zebra_nhg_fib.c \
 	zebra/zebra_ns.c \
 	zebra/zebra_opaque.c \
 	zebra/zebra_pbr.c \
@@ -188,6 +189,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_mroute.h \
 	zebra/zebra_nb.h \
 	zebra/zebra_nhg.h \
+	zebra/zebra_nhg_fib.h \
 	zebra/zebra_nhg_private.h \
 	zebra/zebra_ns.h \
 	zebra/zebra_opaque.h \

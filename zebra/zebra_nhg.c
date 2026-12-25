@@ -5,6 +5,7 @@
  *                    Stephen Worley
  */
 #include <zebra.h>
+#include <linux/if.h>
 
 #include "lib/nexthop.h"
 #include "lib/nexthop_group_private.h"
@@ -39,6 +40,7 @@
 DEFINE_MTYPE_STATIC(ZEBRA, NHG, "Nexthop Group Entry");
 DEFINE_MTYPE_STATIC(ZEBRA, NHG_CONNECTED, "Nexthop Group Connected");
 DEFINE_MTYPE_STATIC(ZEBRA, NHG_CTX, "Nexthop Group Context");
+DEFINE_MTYPE_STATIC(ZEBRA, NHG_FIB_MEMBERS, "Nexthop Group Members Sent");
 
 /* Map backup nexthop indices between two nhes */
 struct backup_nh_map_s {
@@ -1137,6 +1139,10 @@ static struct nhg_ctx *nhg_ctx_init(uint32_t id, struct nexthop *nh, struct nh_g
 	return ctx;
 }
 
+static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fib_event event);
+static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_hash_entry *member);
+static void nhg_fib_member_lost(struct nhg_hash_entry *nhe);
+
 static void zebra_nhg_set_valid(struct nhg_hash_entry *nhe, bool valid)
 {
 	struct nhg_connected *rb_node_dep;
@@ -1151,7 +1157,7 @@ static void zebra_nhg_set_valid(struct nhg_hash_entry *nhe, bool valid)
 		 * up installed NHGs, so don't clear that flag directly.
 		 */
 		if (!zebra_router_in_shutdown())
-			UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED);
+			nhg_fib_event(nhe, NHG_FIB_LOST);
 	}
 
 	/* Update validity of nexthops depending on it */
@@ -1185,6 +1191,24 @@ static void zebra_nhg_set_valid(struct nhg_hash_entry *nhe, bool valid)
 	}
 }
 
+/*
+ * The groups that lost this member and still have another are sent without
+ * it. The kernel took it out by itself, unless the group was on its way with
+ * it: then it refuses the whole group. Nobody told other dataplanes.
+ */
+static void nhg_member_lost(struct nhg_hash_entry *nhe)
+{
+	struct nhg_connected *rb_node_dep;
+
+	frr_each (nhg_connected_tree, &nhe->nhg_dependents, rb_node_dep) {
+		struct nhg_hash_entry *dependent = rb_node_dep->nhe;
+
+		if (ZEBRA_NHG_CREATED(dependent))
+			nhg_fib_member_lost(dependent);
+		nhg_member_lost(dependent);
+	}
+}
+
 void zebra_nhg_check_valid(struct nhg_hash_entry *nhe)
 {
 	struct nhg_connected *rb_node_dep = NULL;
@@ -1210,6 +1234,8 @@ void zebra_nhg_check_valid(struct nhg_hash_entry *nhe)
 	}
 
 	zebra_nhg_set_valid(nhe, valid);
+	if (!valid && !zebra_router_in_shutdown())
+		nhg_member_lost(nhe);
 }
 
 static void zebra_nhg_release_all_deps(struct nhg_hash_entry *nhe)
@@ -1255,21 +1281,18 @@ static void zebra_nhg_handle_uninstall(struct nhg_hash_entry *nhe)
 	zebra_nhg_free(nhe);
 }
 
-static void nhg_handle_install_one(struct nhg_connected *node)
+static void nhg_handle_install_one(struct nhg_connected *node, const struct nhg_hash_entry *member)
 {
 	struct nhg_connected *rb_node_indirect_dep = NULL;
 
 	frr_each_safe (nhg_connected_tree, &node->nhe->nhg_dependents,
 		       rb_node_indirect_dep) {
-		SET_FLAG(rb_node_indirect_dep->nhe->flags,
-			 NEXTHOP_GROUP_REINSTALL);
+		nhg_fib_member_ready(rb_node_indirect_dep->nhe, member);
 
 		if (IS_ZEBRA_DEBUG_NHG_DETAIL)
-			zlog_debug("%s nh id %u (flags 0x%x) associated dependents NHG %pNG (flags 0x%x) Re-install",
-				   __func__, node->nhe->id,
-				   node->nhe->flags,
-				   rb_node_indirect_dep->nhe,
-				   rb_node_indirect_dep->nhe->flags);
+			zlog_debug("%s nh id %u (flags 0x%x) associated dependents NHG %pNG (flags 0x%x) install",
+				   __func__, node->nhe->id, node->nhe->flags,
+				   rb_node_indirect_dep->nhe, rb_node_indirect_dep->nhe->flags);
 
 		zebra_nhg_install_kernel(rb_node_indirect_dep->nhe,
 					 ZEBRA_ROUTE_MAX);
@@ -1288,7 +1311,7 @@ static void zebra_nhg_handle_install(struct nhg_hash_entry *nhe, bool install)
 		if (install) {
 			if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED) &&
 			    CHECK_FLAG(rb_node_dep->nhe->flags, NEXTHOP_GROUP_RECURSIVE)) {
-				nhg_handle_install_one(rb_node_dep);
+				nhg_handle_install_one(rb_node_dep, nhe);
 			}
 
 			if (IS_ZEBRA_DEBUG_NHG_DETAIL)
@@ -1296,6 +1319,7 @@ static void zebra_nhg_handle_install(struct nhg_hash_entry *nhe, bool install)
 					"%s nh id %u (flags 0x%x) associated dependent NHG %pNG install",
 					__func__, nhe->id, nhe->flags,
 					rb_node_dep->nhe);
+			nhg_fib_member_ready(rb_node_dep->nhe, nhe);
 			zebra_nhg_install_kernel(rb_node_dep->nhe,
 						 ZEBRA_ROUTE_MAX);
 		}
@@ -1315,7 +1339,7 @@ static void zebra_nhg_handle_kernel_state_change(struct nhg_hash_entry *nhe,
 			"Kernel %s a nexthop group with ID (%pNG) that we are still using for a route, sending it back down",
 			(is_delete ? "deleted" : "updated"), nhe);
 
-		UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED);
+		nhg_fib_event(nhe, is_delete ? NHG_FIB_LOST : NHG_FIB_OUTDATED);
 		zebra_nhg_install_kernel(nhe, ZEBRA_ROUTE_MAX);
 	} else
 		zebra_nhg_handle_uninstall(nhe);
@@ -1891,6 +1915,7 @@ void zebra_nhg_free(struct nhg_hash_entry *nhe)
 	}
 
 	event_cancel(&nhe->timer);
+	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
 
 	if (nhe->id)
 		frrtrace(1, frr_zebra, zebra_nhg_free_nhe_refcount, nhe);
@@ -1918,6 +1943,7 @@ void zebra_nhg_hash_free(void *p)
 	}
 
 	event_cancel(&nhe->timer);
+	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
 
 	nexthops_free(nhe->nhg.nexthop);
 
@@ -3744,7 +3770,7 @@ backups_done:
  * I'm pretty sure we only allow ONE level of group within group currently.
  * But making this recursive just in case that ever changes.
  */
-static uint16_t zebra_nhg_nhe2grp_internal(struct nh_grp *grp, uint16_t curr_index,
+static uint16_t zebra_nhg_nhe2grp_internal(struct nhg_fib_member *grp, uint16_t curr_index,
 					   struct nhg_hash_entry *nhe,
 					   struct nhg_hash_entry *original, int max_num)
 {
@@ -3788,6 +3814,19 @@ static uint16_t zebra_nhg_nhe2grp_internal(struct nh_grp *grp, uint16_t curr_ind
 					zlog_debug(
 						"%s: Nexthop ID (%u) not valid, not appending to dataplane install group",
 						__func__, depend->id);
+
+				frrtrace(1, frr_zebra, zebra_nhg_nhe2grp_internal_failure,
+					 depend->id);
+				continue;
+			}
+
+			/* An interface that went down takes all its nexthops
+			 * along, also those whose turn is still to come.
+			 */
+			if (depend->ifp && !if_is_operative(depend->ifp)) {
+				if (IS_ZEBRA_DEBUG_RIB_DETAILED || IS_ZEBRA_DEBUG_NHG)
+					zlog_debug("%s: Nexthop ID (%u) interface %s is down, not appending to dataplane install group",
+						   __func__, depend->id, depend->ifp->name);
 
 				frrtrace(1, frr_zebra, zebra_nhg_nhe2grp_internal_failure,
 					 depend->id);
@@ -3859,6 +3898,7 @@ static uint16_t zebra_nhg_nhe2grp_internal(struct nh_grp *grp, uint16_t curr_ind
 			}
 			grp[i].id = depend->id;
 			grp[i].weight = nexthop->weight;
+			grp[i].request = depend->fib.request;
 			i++;
 		}
 	}
@@ -3880,8 +3920,185 @@ done:
 /* Convert a nhe into a group array */
 uint16_t zebra_nhg_nhe2grp(struct nh_grp *grp, struct nhg_hash_entry *nhe, int max_num)
 {
+	struct nhg_fib_member members[MULTIPATH_NUM];
+	uint16_t count, i;
+
+	assert(max_num <= MULTIPATH_NUM);
+
 	/* Call into the recursive function */
-	return zebra_nhg_nhe2grp_internal(grp, 0, nhe, nhe, max_num);
+	count = zebra_nhg_nhe2grp_internal(members, 0, nhe, nhe, max_num);
+	for (i = 0; i < count; i++) {
+		grp[i].id = members[i].id;
+		grp[i].weight = members[i].weight;
+	}
+	return count;
+}
+
+/* The members to name in a request for the group as it is now. */
+static uint16_t nhg_fib_members_now(struct nhg_hash_entry *nhe, struct nhg_fib_member *members)
+{
+	if (zebra_nhg_depends_is_empty(nhe))
+		return 0;
+	return zebra_nhg_nhe2grp_internal(members, 0, nhe, nhe, MULTIPATH_NUM);
+}
+
+static struct nhg_fib_state nhg_fib_get_state(const struct nhg_hash_entry *nhe)
+{
+	return (struct nhg_fib_state){
+		.installed = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED),
+		.queued = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED),
+		.stale = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_REINSTALL),
+	};
+}
+
+static void nhg_fib_set_state(struct nhg_hash_entry *nhe, const struct nhg_fib_state *state)
+{
+	COND_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED, state->installed);
+	COND_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED, state->queued);
+	COND_FLAG(nhe->flags, NEXTHOP_GROUP_REINSTALL, state->stale);
+}
+
+/* Send the entry as it is now and remember what the request named. */
+static void nhg_fib_send(struct nhg_hash_entry *nhe)
+{
+	static uint64_t last_request;
+	struct nhg_fib_member members[MULTIPATH_NUM];
+	uint16_t count = nhg_fib_members_now(nhe, members);
+	enum zebra_dplane_result ret;
+
+	if (!count && !zebra_nhg_depends_is_empty(nhe)) {
+		if (IS_ZEBRA_DEBUG_NHG_DETAIL)
+			zlog_debug("%s: nhe %pNG has no member the dataplane has, not sent",
+				   __func__, nhe);
+		nhg_fib_event(nhe, NHG_FIB_NOT_SENT);
+		return;
+	}
+
+	/* Change its type to us since we are installing it */
+	if (!ZEBRA_NHG_CREATED(nhe)) {
+		nhe->type = ZEBRA_ROUTE_NHG;
+		frrtrace(2, frr_zebra, zebra_nhg_install_kernel, nhe, 1);
+	} else
+		frrtrace(2, frr_zebra, zebra_nhg_install_kernel, nhe, 2);
+
+	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
+	if (count) {
+		nhe->fib.members = XMALLOC(MTYPE_NHG_FIB_MEMBERS, count * sizeof(members[0]));
+		memcpy(nhe->fib.members, members, count * sizeof(members[0]));
+	}
+	nhe->fib.count = count;
+	nhe->fib.request = ++last_request;
+
+	ret = dplane_nexthop_add(nhe);
+	nhg_fib_event(nhe, ret == ZEBRA_DPLANE_REQUEST_QUEUED ? NHG_FIB_SENT : NHG_FIB_NOT_SENT);
+
+	switch (ret) {
+	case ZEBRA_DPLANE_REQUEST_QUEUED:
+		break;
+	case ZEBRA_DPLANE_REQUEST_FAILURE:
+		flog_err(EC_ZEBRA_DP_INSTALL_FAIL,
+			 "Failed to install Nexthop ID (%pNG) into the kernel", nhe);
+		break;
+	case ZEBRA_DPLANE_REQUEST_SUCCESS:
+		flog_err(EC_ZEBRA_DP_INVALID_RC,
+			 "DPlane returned an invalid result code for attempt of installation of %pNG into the kernel",
+			 nhe);
+		break;
+	}
+}
+
+/*
+ * Something happened to what the dataplane has of the entry: take its state
+ * over it and send the entry when it is to be sent. What is left to do is
+ * the caller's, who asks for it at an answer only.
+ */
+static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fib_event event)
+{
+	struct nhg_fib_state state = nhg_fib_get_state(nhe);
+	bool usable = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_VALID);
+	bool named = false;
+	enum nhg_fib_action action;
+
+	if (event == NHG_FIB_ACCEPTED || event == NHG_FIB_REFUSED) {
+		struct nhg_fib_member members[MULTIPATH_NUM];
+		uint16_t count = nhg_fib_members_now(nhe, members);
+
+		named = nhg_fib_named(&nhe->fib, members, count);
+		usable = usable && (count || zebra_nhg_depends_is_empty(nhe));
+	}
+
+	action = nhg_fib_step(&state, event, usable, named);
+	/* every route asks for its group, which by itself changes nothing */
+	if (event != NHG_FIB_WANTED)
+		nhg_fib_set_state(nhe, &state);
+	if (event == NHG_FIB_FORGOTTEN)
+		nhe->fib.request = 0;
+	if (action == NHG_FIB_SEND)
+		nhg_fib_send(nhe);
+	return action;
+}
+
+/*
+ * A member came, went or was sent again: note it when the last request for
+ * the group did not name the members it has now. A group zebra did not make
+ * is not zebra's to correct.
+ */
+static void nhg_fib_check_members(struct nhg_hash_entry *nhe)
+{
+	struct nhg_fib_member members[MULTIPATH_NUM];
+
+	if (nhe->type == ZEBRA_ROUTE_KERNEL ||
+	    !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED | NEXTHOP_GROUP_QUEUED))
+		return;
+	if (!nhg_fib_named(&nhe->fib, members, nhg_fib_members_now(nhe, members)))
+		nhg_fib_event(nhe, NHG_FIB_OUTDATED);
+}
+
+/*
+ * The dataplane took a member. Most often the group was sent with it, only
+ * otherwise all its members are gone through.
+ */
+static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_hash_entry *member)
+{
+	if (!nhg_fib_names(&nhe->fib, member->id, member->fib.request))
+		nhg_fib_check_members(nhe);
+}
+
+/*
+ * The kernel drops the nexthops of a device that is down or has no carrier,
+ * and keeps those of one that is only not running (nh_netdev_event() in
+ * net/ipv4/nexthop.c).
+ */
+static bool nhg_dropped_by_kernel(uint32_t id)
+{
+	const struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
+
+	if (!nhe || !nhe->ifp)
+		return true;
+	return !CHECK_FLAG(nhe->ifp->flags, IFF_UP) ||
+	       !CHECK_FLAG(nhe->ifp->flags, IFF_RUNNING | IFF_LOWER_UP);
+}
+
+/*
+ * A member was lost: send the group without it. To the kernel only when it
+ * did not come to the same by itself, because it walks its whole FIB for
+ * each group it is made to replace.
+ */
+static void nhg_fib_member_lost(struct nhg_hash_entry *nhe)
+{
+	const uint32_t about = NEXTHOP_GROUP_INSTALLED | NEXTHOP_GROUP_QUEUED |
+			       NEXTHOP_GROUP_REINSTALL;
+	bool current = (nhe->flags & about) == NEXTHOP_GROUP_INSTALLED;
+	struct nhg_fib_member members[MULTIPATH_NUM];
+
+	nhg_fib_check_members(nhe);
+	if (!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_REINSTALL))
+		return;
+	nhe->fib.skip_kernel = current &&
+			       nhg_fib_left(&nhe->fib, members, nhg_fib_members_now(nhe, members),
+					    nhg_dropped_by_kernel);
+	nhg_fib_event(nhe, NHG_FIB_WANTED);
+	nhe->fib.skip_kernel = false;
 }
 
 void zebra_nhg_install_kernel(struct nhg_hash_entry *nhe, uint8_t type)
@@ -3901,8 +4118,7 @@ void zebra_nhg_install_kernel(struct nhg_hash_entry *nhe, uint8_t type)
 	     type != ZEBRA_ROUTE_KERNEL) &&
 	    CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_INITIAL_DELAY_INSTALL)) {
 		UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_INITIAL_DELAY_INSTALL);
-		UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED);
-		UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED);
+		nhg_fib_event(nhe, NHG_FIB_FORGOTTEN);
 	}
 
 	/* Make sure all depends are installed/queued */
@@ -3910,39 +4126,7 @@ void zebra_nhg_install_kernel(struct nhg_hash_entry *nhe, uint8_t type)
 		zebra_nhg_install_kernel(rb_node_dep->nhe, type);
 	}
 
-	if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_VALID) &&
-	    (!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED) ||
-	     CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_REINSTALL)) &&
-	    !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED)) {
-		/* Change its type to us since we are installing it */
-		if (!ZEBRA_NHG_CREATED(nhe)) {
-			nhe->type = ZEBRA_ROUTE_NHG;
-			frrtrace(2, frr_zebra, zebra_nhg_install_kernel, nhe, 1);
-		} else
-			frrtrace(2, frr_zebra, zebra_nhg_install_kernel, nhe, 2);
-
-		enum zebra_dplane_result ret = dplane_nexthop_add(nhe);
-
-		if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_REINSTALL))
-			UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_REINSTALL);
-
-		switch (ret) {
-		case ZEBRA_DPLANE_REQUEST_QUEUED:
-			SET_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED);
-			break;
-		case ZEBRA_DPLANE_REQUEST_FAILURE:
-			flog_err(
-				EC_ZEBRA_DP_INSTALL_FAIL,
-				"Failed to install Nexthop ID (%pNG) into the kernel",
-				nhe);
-			break;
-		case ZEBRA_DPLANE_REQUEST_SUCCESS:
-			flog_err(EC_ZEBRA_DP_INVALID_RC,
-				 "DPlane returned an invalid result code for attempt of installation of %pNG into the kernel",
-				 nhe);
-			break;
-		}
-	}
+	nhg_fib_event(nhe, NHG_FIB_WANTED);
 }
 
 void zebra_nhg_uninstall_kernel(struct nhg_hash_entry *nhe)
@@ -4018,20 +4202,33 @@ void zebra_nhg_dplane_result(struct zebra_dplane_ctx *ctx)
 			return;
 		}
 
-		UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED);
-
-		/* A newer snapshot was requested while this one was queued. */
-		if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_REINSTALL)) {
-			if (IS_ZEBRA_DEBUG_DPLANE_DETAIL || IS_ZEBRA_DEBUG_NHG_DETAIL)
-				zlog_debug("%s: replacing stale NHG snapshot for NHE %pNG",
+		/*
+		 * The answer to a request before the last one, for this entry or
+		 * for one that had the id before it. The last one's is to come.
+		 */
+		if (dplane_ctx_get_nhe_request(ctx) != nhe->fib.request) {
+			if (IS_ZEBRA_DEBUG_NHG_DETAIL)
+				zlog_debug("%s: %pNG was sent again since, the answer does not count",
 					   __func__, nhe);
-			zebra_nhg_install_kernel(nhe, nhe->type);
 			return;
 		}
 
-		switch (status) {
-		case ZEBRA_DPLANE_REQUEST_SUCCESS:
-			SET_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED);
+		if (status == ZEBRA_DPLANE_REQUEST_QUEUED)
+			flog_err(EC_ZEBRA_DP_INVALID_RC,
+				 "Dplane returned an invalid result code for a result from the dplane for %pNG into the kernel",
+				 nhe);
+
+		switch (nhg_fib_event(nhe, status == ZEBRA_DPLANE_REQUEST_SUCCESS
+						   ? NHG_FIB_ACCEPTED
+						   : NHG_FIB_REFUSED)) {
+		case NHG_FIB_NOTHING:
+			break;
+		case NHG_FIB_SEND:
+			if (IS_ZEBRA_DEBUG_DPLANE_DETAIL || IS_ZEBRA_DEBUG_NHG_DETAIL)
+				zlog_debug("%s: NHE %pNG is not what was sent, sent again",
+					   __func__, nhe);
+			break;
+		case NHG_FIB_TELL_INSTALLED:
 			zebra_nhg_handle_install(nhe, true);
 
 			/* If daemon nhg, send it an update */
@@ -4040,13 +4237,10 @@ void zebra_nhg_dplane_result(struct zebra_dplane_ctx *ctx)
 						 nhe->zapi_session, nhe->id,
 						 ZAPI_NHG_INSTALLED);
 			break;
-		case ZEBRA_DPLANE_REQUEST_FAILURE:
+		case NHG_FIB_TELL_FAILED:
 			/*
-			 * With a request failure it is unknown what we now know
-			 * this is because Zebra has lost track of whether or not
-			 * any previous versions of this NHG are in the kernel
-			 * or even what those versions were.  So at this point
-			 * we cannot unset the INSTALLED flag.
+			 * What the dataplane had under the id before the request
+			 * it has still, so INSTALLED stays as it was.
 			 */
 			/* If daemon nhg, send it an update */
 			if (PROTO_OWNED(nhe))
@@ -4060,11 +4254,6 @@ void zebra_nhg_dplane_result(struct zebra_dplane_ctx *ctx)
 					EC_ZEBRA_DP_INSTALL_FAIL,
 					"Failed to install Nexthop (%pNG) into the kernel",
 					nhe);
-			break;
-		case ZEBRA_DPLANE_REQUEST_QUEUED:
-			flog_err(EC_ZEBRA_DP_INVALID_RC,
-				 "Dplane returned an invalid result code for a result from the dplane for %pNG into the kernel",
-				 nhe);
 			break;
 		}
 	}
@@ -4245,7 +4434,6 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 	struct nhg_connected *rb_node_dep = NULL;
 	struct nexthop *newhop;
 	bool replace = false;
-	int ret = 0;
 
 	if (!nhg->nexthop) {
 		if (IS_ZEBRA_DEBUG_NHG)
@@ -4328,6 +4516,7 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 	}
 
 	zebra_nhg_increment_ref(new);
+	SET_FLAG(new->flags, NEXTHOP_GROUP_PROTO_HELD);
 
 	/* Capture zapi client info */
 	new->zapi_instance = instance;
@@ -4335,45 +4524,48 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 
 	zebra_nhg_set_valid_if_active(new);
 
+	/*
+	 * Under this id the dataplane has the old group, or will have it, until
+	 * it takes the new one.
+	 */
+	if (old && CHECK_FLAG(old->flags, NEXTHOP_GROUP_INSTALLED | NEXTHOP_GROUP_QUEUED)) {
+		SET_FLAG(new->flags, NEXTHOP_GROUP_INSTALLED);
+		nhg_fib_event(new, NHG_FIB_OUTDATED);
+	}
+
 	zebra_nhg_install_kernel(new, ZEBRA_ROUTE_MAX);
 
 	if (old) {
 		/*
-		 * Check to handle recving DEL while routes still in use then
-		 * a replace.
-		 *
-		 * In this case we would have decremented the refcnt already
-		 * but set the FLAG here. Go ahead and increment once to fix
-		 * the misordering we have been sent.
+		 * Pin `old` for the duration of the rib walk.  `old` does not
+		 * always hold a daemon ownership reference: one read from the
+		 * kernel at startup (graceful restart / retain) is only
+		 * referenced by its routes, and one the daemon already
+		 * released (DEL received while routes still used it) has lost
+		 * it.  Without the pin, the last route moving to `new` would
+		 * drop `old` to zero and park it in KEEP_AROUND; when that
+		 * timer fired it would delete the shared ID from the kernel
+		 * and release `new` from the ID table.
 		 */
-		if (CHECK_FLAG(old->flags, NEXTHOP_GROUP_PROTO_RELEASED))
-			zebra_nhg_increment_ref(old);
+		old->refcnt++;
+		rib_handle_nhg_replace(old, new);
 
-		ret = rib_handle_nhg_replace(old, new);
-		if (ret)
-			/*
-			 * if ret > 0, some previous re->nhe has freed the
-			 * address to which old_entry is pointing. Hence mark
-			 * the old NHE as NULL
-			 */
-			old = NULL;
-		else {
-			/* We have to decrement its singletons
-			 * because some might not exist in NEW.
-			 */
-			if (!zebra_nhg_depends_is_empty(old)) {
-				frr_each (nhg_connected_tree, &old->nhg_depends,
-					  rb_node_dep)
-					zebra_nhg_decrement_ref(
-						rb_node_dep->nhe);
-			}
-
-			/* Dont call the dec API, we dont want to uninstall the ID */
-			old->refcnt = 0;
-			event_cancel(&old->timer);
-			zebra_nhg_free(old);
-			old = NULL;
+		/*
+		 * Every reference left on `old` besides the pin (daemon
+		 * ownership or KEEP_AROUND) also holds one on each of its
+		 * depends.  Drop those, some might not exist in NEW.
+		 */
+		while (old->refcnt > 1) {
+			frr_each (nhg_connected_tree, &old->nhg_depends, rb_node_dep)
+				zebra_nhg_decrement_ref(rb_node_dep->nhe);
+			old->refcnt--;
 		}
+
+		/* Dont call the dec API, we dont want to uninstall the ID */
+		old->refcnt = 0;
+		event_cancel(&old->timer);
+		zebra_nhg_free(old);
+		old = NULL;
 	}
 
 	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
@@ -4382,6 +4574,16 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type,
 			   new->vrf_id, zebra_route_string(new->type));
 
 	return new;
+}
+
+/* The daemon gives its reference back: true when it had one to drop. */
+static bool nhg_proto_let_go(struct nhg_hash_entry *nhe)
+{
+	if (!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD))
+		return false;
+	UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD);
+	SET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_RELEASED);
+	return true;
 }
 
 /* Delete NHE from upper level proto, caller must decrement ref */
@@ -4407,14 +4609,12 @@ struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type)
 		return NULL;
 	}
 
-	if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_RELEASED)) {
+	if (!nhg_proto_let_go(nhe)) {
 		if (IS_ZEBRA_DEBUG_NHG)
-			zlog_debug("%s: id %u, already released", __func__, id);
+			zlog_debug("%s: id %u, not held by its daemon", __func__, id);
 
 		return NULL;
 	}
-
-	SET_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_RELEASED);
 
 	if (nhe->refcnt > 1) {
 		if (IS_ZEBRA_DEBUG_NHG)
@@ -4478,18 +4678,11 @@ unsigned long zebra_nhg_score_proto(int type)
 		 * This should be the last ref if we remove client routes too,
 		 * and thus should remove and free them.
 		 */
-		if (!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_RELEASED))
+		if (nhg_proto_let_go(nhe))
 			zebra_nhg_decrement_ref(nhe);
-		else {
-
-			/* protocol sends explicit delete of nhg, the
-			 * nhe->refcount is decremented in zread_nhg_del()
-			 */
-			if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-				zlog_debug(
-					"%s: nhe %u (%p) refcount %u already decremented in zread_nhg_del",
-					__func__, nhe->id, nhe, nhe->refcnt);
-		}
+		else if (IS_ZEBRA_DEBUG_RIB_DETAILED)
+			zlog_debug("%s: nhe %u (%p) refcount %u, none of them its daemon's",
+				   __func__, nhe->id, nhe, nhe->refcnt);
 	}
 
 	count = iter.found->count;
@@ -4595,6 +4788,13 @@ void zebra_interface_nhg_reinstall(struct interface *ifp)
 		if (!nexthop_is_blackhole(nh) && ZEBRA_NHG_IS_SINGLETON(rb_node_dep->nhe) &&
 		    zebra_nhg_depends_is_empty(rb_node_dep->nhe)) {
 			struct nhg_connected *rb_node_dependent;
+			bool current =
+				CHECK_FLAG(rb_node_dep->nhe->flags, NEXTHOP_GROUP_INSTALLED) &&
+				!CHECK_FLAG(rb_node_dep->nhe->flags, NEXTHOP_GROUP_REINSTALL);
+
+			/* What is on its way may have met the interface down */
+			if (CHECK_FLAG(rb_node_dep->nhe->flags, NEXTHOP_GROUP_QUEUED))
+				nhg_fib_event(rb_node_dep->nhe, NHG_FIB_OUTDATED);
 
 			if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 				zlog_debug(
@@ -4604,9 +4804,8 @@ void zebra_interface_nhg_reinstall(struct interface *ifp)
 			zebra_nhg_install_kernel(rb_node_dep->nhe,
 						 ZEBRA_ROUTE_MAX);
 
-			/* Don't need to modify dependents if installed */
-			if (CHECK_FLAG(rb_node_dep->nhe->flags,
-				       NEXTHOP_GROUP_INSTALLED))
+			/* Don't need to modify dependents if nothing was lost */
+			if (current)
 				continue;
 
 			/* mark dependent uninstalled; when interface associated
@@ -4630,8 +4829,7 @@ void zebra_interface_nhg_reinstall(struct interface *ifp)
 						   __func__, rb_node_dependent->nhe,
 						   rb_node_dependent->nhe->flags);
 
-				SET_FLAG(rb_node_dependent->nhe->flags,
-					 NEXTHOP_GROUP_REINSTALL);
+				nhg_fib_event(rb_node_dependent->nhe, NHG_FIB_OUTDATED);
 				frrtrace(3, frr_zebra, zebra_interface_nhg_reinstall, ifp,
 					 rb_node_dependent->nhe, 2);
 			}

@@ -87,6 +87,8 @@ const uint32_t DPLANE_DEFAULT_NEW_WORK = 100;
 struct dplane_nexthop_info {
 	uint32_t id;
 	uint32_t old_id;
+	/* the number of the request, an answer counts only for its own */
+	uint64_t request;
 	afi_t afi;
 	vrf_id_t vrf_id;
 	int type;
@@ -2765,6 +2767,12 @@ uint32_t dplane_ctx_get_nhe_id(const struct zebra_dplane_ctx *ctx)
 	return ctx->u.rinfo.nhe.id;
 }
 
+uint64_t dplane_ctx_get_nhe_request(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+	return ctx->u.rinfo.nhe.request;
+}
+
 uint32_t dplane_ctx_get_old_nhe_id(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -4770,6 +4778,9 @@ int dplane_ctx_nexthop_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 
 	/* Copy over nhe info */
 	ctx->u.rinfo.nhe.id = nhe->id;
+	ctx->u.rinfo.nhe.request = nhe->fib.request;
+	if (op == DPLANE_OP_NH_INSTALL && nhe->fib.skip_kernel)
+		dplane_ctx_set_skip_kernel(ctx);
 	ctx->u.rinfo.nhe.afi = nhe->afi;
 	ctx->u.rinfo.nhe.vrf_id = nhe->vrf_id;
 	ctx->u.rinfo.nhe.type = nhe->type;
