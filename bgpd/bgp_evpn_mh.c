@@ -6367,10 +6367,11 @@ void bgp_evpn_mh_config_reset(void)
 	bgp_mh_info->host_routes_use_l3nhg = BGP_EVPN_MH_USE_ES_L3NHG_DEF;
 	list_delete_all_node(bgp_mh_info->ead_es_export_rtl);
 
-	if (settles)
-		bgp_evpn_local_es_settle_all();
+	/* the second one settles too */
 	if (rx_changed)
 		bgp_evpn_switch_ead_evi_rx();
+	else if (settles)
+		bgp_evpn_local_es_settle_all();
 }
 
 /* This function is called when disable-ead-evi-tx knob flaps */
@@ -6391,6 +6392,8 @@ void bgp_evpn_switch_ead_evi_rx(void)
 	struct listnode *vtep_node = NULL;
 	struct listnode *vtep_next = NULL;
 
+	/* whether this node says AC-DF */
+	bgp_evpn_local_es_settle_all();
 	bgp = bgp_get_evpn();
 	if (!bgp)
 		return;

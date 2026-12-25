@@ -519,12 +519,15 @@ static bool has_target(const struct attr *attr, uint32_t value)
 	return false;
 }
 
-static bool has_preference(const struct attr *attr, uint16_t preference)
+/* AC-DF is said by default, and not by a node that sends no A-D routes per EVI */
+static bool has_preference(const struct attr *attr, uint16_t preference, bool ac_df)
 {
 	const struct ecommunity *ecom = bgp_attr_get_ecommunity(attr);
 	struct ecommunity_val due;
 
-	evpn_df_say_encode(&(struct evpn_df_say){ .alg = EVPN_DF_ALG_HIGHEST, .pref = preference },
+	evpn_df_say_encode(&(struct evpn_df_say){ .alg = EVPN_DF_ALG_HIGHEST,
+						  .caps = ac_df ? EVPN_DF_CAP_AC_INFLUENCED : 0,
+						  .pref = preference },
 			   (uint8_t *)due.val);
 	for (uint32_t i = 0; ecom && i < ecom->size; i++)
 		if (!memcmp(ecom->val + i * ecom->unit_size, &due, sizeof(due)))
@@ -594,7 +597,7 @@ static bool routes_right(bool behind_the_pass)
 		build_evpn_type4_prefix(&p, &segment, itself);
 		if (!route_right(es->route_table, &p, rd, reach && rd, &attr))
 			return say("the ES route");
-		if (attr && !has_preference(attr, now.df_pref))
+		if (attr && !has_preference(attr, now.df_pref, !now.no_evi_send))
 			return say("the preference");
 		in_segment += reach && rd;
 		in_global += reach && rd;

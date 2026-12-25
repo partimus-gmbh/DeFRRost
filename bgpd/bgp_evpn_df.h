@@ -36,6 +36,8 @@ struct bgp_evpn_df_conf {
 	esi_t esi;
 	enum evpn_df_alg alg;
 	uint16_t pref;
+	/* the Ethernet A-D routes are to decide who counts for an EVI (AC-DF) */
+	bool ac_influenced;
 	/* darr, in the order of their starts, no two overlap */
 	struct bgp_evpn_df_range *ranges;
 };

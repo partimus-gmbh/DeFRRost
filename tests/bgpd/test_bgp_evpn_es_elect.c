@@ -609,7 +609,7 @@ static void start_over(void)
 
 static bool route_by_default(void)
 {
-	return own_says(&(struct says){ .alg = 2, .pref = 32767 });
+	return own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
 }
 
 static bool route_by_the_entry(void)
@@ -692,7 +692,8 @@ static bool entries_of(const unsigned int prefs[SEGMENTS])
 	for (int i = SEGMENTS - 1; i >= 0; i--)
 		if (prefs[i])
 			len += snprintfrr(beside + len, sizeof(beside) - len,
-					  ",{\"name\":\"s%d\",\"esi\":\"03:00:00:5e:00:53:00:00:00:1%d\",\"df-election\":{\"preference\":%u}}",
+					  ",{\"name\":\"s%d\",\"esi\":\"03:00:00:5e:00:53:00:00:00:1%d\",\"df-election\":{" AC_OFF
+					  ",\"preference\":%u}}",
 					  SEGMENTS - i, i, prefs[i]);
 	return configured("");
 }
@@ -1323,6 +1324,16 @@ static bool counts_with_our_routes(void)
 	return right && zebra_heard("100 forwarder 6, 200 forwarder 7") && elected(0, US, NULL);
 }
 
+/* The words alone: a node whose A-D routes come or go is named to zebra each time. */
+static bool words_heard(const char *want)
+{
+	char *peer;
+
+	while ((peer = strstr(told_zebra, "peer | ")))
+		memmove(peer, peer + 7, strlen(peer + 7) + 1);
+	return zebra_heard(want);
+}
+
 static bool said_of_one_evi(void)
 {
 	node_says(ABOVE, &above_us, 1, false);
@@ -1331,10 +1342,10 @@ static bool said_of_one_evi(void)
 	given("the wait", wait_ends());
 	told_zebra[0] = '\0';
 	node_route(ABOVE, 1, true);
-	if (!zebra_heard("200 not 7"))
+	if (!words_heard("200 not 7"))
 		return false;
 	node_route(ABOVE, 1, false);
-	return zebra_heard("200 forwarder 7");
+	return words_heard("200 forwarder 7");
 }
 
 /* Until the routes that came before are imported this node may be alone in its own eyes only. */
@@ -1357,10 +1368,10 @@ static bool said_behind_the_import(void)
 	told_zebra[0] = '\0';
 	bgp_evpn_import_finish(base);
 	settled();
-	right &= zebra_heard("100 not 8") || elected(0, ABOVE, US);
+	right &= words_heard("100 not 8");
 	/* and one that nobody else has */
 	node_route(ABOVE, 0, false);
-	return right && zebra_heard("100 forwarder 8");
+	return right && words_heard("100 forwarder 8");
 }
 
 static bool said_in_two_messages(void)
@@ -1605,8 +1616,10 @@ int main(int argc, char **argv)
 	static const struct {
 		const char *name;
 		bool (*holds)(void);
+		/* it is about AC-DF, which the others are without */
+		bool ac_df;
 	} cases[] = {
-		{ "the route by default", route_by_default },
+		{ "the route by default", route_by_default, true },
 		{ "the route by the entry and not by zebra", route_by_the_entry },
 		{ "the route by the algorithm", route_by_the_algorithm },
 		{ "no route without an entry", route_without_an_entry },
@@ -1641,12 +1654,12 @@ int main(int argc, char **argv)
 		{ "zebra is told when a word is another one", said_when_it_changes },
 		{ "zebra is told for the life it named", said_for_the_life },
 		{ "each EVI has a wait of its own", said_behind_its_own_wait },
-		{ "the route says that A-D routes count", route_says_ac_df },
-		{ "a node counts with both its A-D routes", counts_with_its_routes },
-		{ "A-D routes count when one node says so", counts_without_the_bit },
-		{ "our own A-D routes count too", counts_with_our_routes },
-		{ "an A-D route is about one EVI", said_of_one_evi },
-		{ "an EVI waits for its import", said_behind_the_import },
+		{ "the route says that A-D routes count", route_says_ac_df, true },
+		{ "a node counts with both its A-D routes", counts_with_its_routes, true },
+		{ "A-D routes count when one node says so", counts_without_the_bit, true },
+		{ "our own A-D routes count too", counts_with_our_routes, true },
+		{ "an A-D route is about one EVI", said_of_one_evi, true },
+		{ "an EVI waits for its import", said_behind_the_import, true },
 		{ "zebra is told in two messages", said_in_two_messages },
 		{ "zebra is told into the socket's buffer", said_into_the_buffer },
 		{ "the connection breaks between two EVIs", said_until_the_connection_breaks },
@@ -1666,6 +1679,8 @@ int main(int argc, char **argv)
 	process_start();
 	for (size_t i = 0; i < array_size(cases); i++) {
 		ac_influenced = "";
+		if (!cases[i].ac_df)
+			ac_influenced = AC_OFF;
 		start_over();
 		check(cases[i].name, cases[i].holds());
 	}

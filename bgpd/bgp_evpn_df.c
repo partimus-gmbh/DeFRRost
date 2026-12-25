@@ -52,7 +52,8 @@ static bool df_conf_same(const struct bgp_evpn_df_conf *one, const struct bgp_ev
 {
 	const size_t ranges = darr_len(one->ranges);
 
-	return one->alg == two->alg && one->pref == two->pref && ranges == darr_len(two->ranges) &&
+	return one->alg == two->alg && one->pref == two->pref &&
+	       one->ac_influenced == two->ac_influenced && ranges == darr_len(two->ranges) &&
 	       (!ranges || !memcmp(one->ranges, two->ranges, ranges * sizeof(*one->ranges)));
 }
 
@@ -140,11 +141,30 @@ static bool df_conf_lowest(const struct bgp_evpn_df_conf *conf, uint32_t v)
 /* what the ES routes say                                             */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Why this node does not say AC-DF, NULL: it does. One that sends no A-D routes per
+ * EVI, or was told that the others send none, does not ask them to go by these.
+ */
+static const char *df_ac_unsaid(const struct bgp_evpn_df_conf *conf)
+{
+	if (!conf->ac_influenced)
+		return "ac-influenced is off";
+	if (!bgp_mh_info->enable_ead_evi_tx)
+		return "ead-evi-send is off";
+	if (!bgp_mh_info->enable_ead_evi_rx)
+		return "ead-evi-receive is off";
+	return NULL;
+}
+
 struct evpn_df_say bgp_evpn_df_conf_say(const struct bgp_evpn_df_conf *conf)
 {
 	const bool by_pref = conf->alg == EVPN_DF_ALG_HIGHEST || conf->alg == EVPN_DF_ALG_LOWEST;
 
-	return (struct evpn_df_say){ .alg = conf->alg, .pref = by_pref ? conf->pref : 0 };
+	return (struct evpn_df_say){
+		.alg = conf->alg,
+		.pref = by_pref ? conf->pref : 0,
+		.caps = df_ac_unsaid(conf) ? 0 : EVPN_DF_CAP_AC_INFLUENCED,
+	};
 }
 
 struct evpn_df_say bgp_evpn_df_attr_say(const struct attr *attr)
