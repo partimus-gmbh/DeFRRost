@@ -60,6 +60,15 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-02 {
+    description
+      "evpn-community-settings: the Default Gateway and the ARP/ND
+       extended communities at the node, the domain and the bridge
+       domain level. evpn/receive/default-gateway-community moves to
+       evpn/default-gateway-community/receive. The O flag of an anycast
+       set, and the warning of a router whose routes carry no ARP/ND
+       community.";
+  }
   revision 2026-12-01 {
     description
       "irb/router-advertisement.";
@@ -187,6 +196,184 @@ module frr-services {
     description
       "What the Default Gateway extended community (RFC 7432 section
        7.8) of a received route means.";
+  }
+
+  typedef arp-nd-send {
+    type enumeration {
+      enum none {
+        description
+          "No MAC/IP route carries the community. A receiver then gives
+           every address its own default flags. One exception: a proxy
+           route of a multihomed Ethernet segment carries it with only
+           the proxy flag (draft-rbickhart-evpn-ip-mac-proxy-adv section
+           4), the only carrier of that flag, which the segment's peers
+           need. Interop: the routes then look like those of an SR OS
+           R-VPLS, which sends the community on no route and cannot be
+           made to (SR OS 25.10.R3 and 26.3.R1, tested).";
+      }
+      enum gateway-only {
+        description
+          "Only the routes of the IRB's unique and anycast sets carry it,
+           both families. A learned host's routes carry none, so a
+           receiver gives each host its own default router flag, also a
+           host that is a router.";
+      }
+      enum always {
+        description
+          "Every route of the IRB's sets, both families, and every IPv6
+           route of a learned host (RFC 9047 section 3.1). A host's IPv4
+           route carries none: section 3.1 makes that a MAY, and an IPv4
+           binding has no router or override flag.";
+      }
+    }
+    description
+      "Which MAC/IP routes carry the ARP/ND extended community (RFC
+       9047).";
+  }
+
+  typedef arp-nd-default-router {
+    type enumeration {
+      enum host {
+        description
+          "Router flag 0.";
+      }
+      enum router {
+        description
+          "Router flag 1.";
+      }
+    }
+    description
+      "The router flag of a received IPv6 MAC/IP route without an ARP/ND
+       extended community, an administrative choice (RFC 9047 section
+       3.2).";
+  }
+
+  typedef override-flag-setting {
+    type enumeration {
+      enum auto {
+        description
+          "O 1 on every anycast set: a set has the same MAC on every node
+           (RFC 9135 section 4.1, option 1), so no host can be told
+           another MAC for its address.";
+      }
+      enum enable {
+        description
+          "O 1. Undoes a disable of a less specific level.";
+      }
+      enum disable {
+        description
+          "O 0, what RFC 9047 section 2 asks for an anycast address: a
+           host keeps the MAC it has for the address. Interop: for a peer
+           that serves a shared address with its own MAC on each node
+           (RFC 9135 section 4.2, option 2), where O 1 would make hosts
+           follow whichever answer came last.";
+      }
+    }
+    description
+      "The override flag (O) of the ARP/ND extended community on the IPv6
+       routes of an anycast set.";
+  }
+
+  typedef setting-origin {
+    type enumeration {
+      enum anycast-set {
+        description
+          "Set on the anycast set.";
+      }
+      enum bridge-domain {
+        description
+          "Set on the bridge domain in this domain
+           (l3vpn/vpls/domain/evpn).";
+      }
+      enum domain {
+        description
+          "Set on the domain (domain/evpn).";
+      }
+      enum global {
+        description
+          "Set for the node (/services/evpn).";
+      }
+      enum default {
+        description
+          "Set nowhere, the value the leaf names for that case.";
+      }
+    }
+    description
+      "The level a setting in use comes from.";
+  }
+
+  grouping evpn-community-settings {
+    description
+      "Settings for the extended communities of MAC/IP routes, at three
+       levels: the node (/services/evpn), a domain (domain/evpn) and a
+       bridge domain in a domain (l3vpn/vpls/domain/evpn). The most
+       specific level that sets a leaf wins. Unset at every level gives
+       the value the leaf names. The peers of a domain decide how routes
+       must be read and written, a bridge domain can differ from the
+       rest of its domain, and the node level sets one value for all.";
+    container default-gateway-community {
+      description
+        "The Default Gateway extended community (RFC 7432 sections 7.8
+         and 10.1). This node does not send it: its IRB routes carry the
+         MAC Mobility static flag instead.";
+      leaf receive {
+        type default-gateway-receive;
+        description
+          "What a received route with the community means. Unset at every
+           level: ignore.";
+      }
+    }
+    container arp-nd-community {
+      description
+        "The ARP/ND extended community (RFC 9047): the router (R),
+         override (O) and immutable (I) flags of the IP binding of a
+         MAC/IP route. A node that answers ARP requests and neighbor
+         solicitations for remote addresses from its EVPN table (FRR
+         neigh_suppress, SR OS proxy-ARP/ND) answers with the R of the
+         route, and a host whose default router answers with R 0 drops
+         it from its default router list (RFC 4861 section 7.2.5). The
+         Linux bridge always answers with O 1. SR OS proxy-ND answers
+         with the O of the route (SR OS 25.10.R3 and 26.3.R1, tested).
+
+         A route of this node carries one community at most: I on the
+         routes of the IRB's sets (configured bindings), R and O 0 on
+         IPv4 routes (RFC 9047 section 3.1), on IPv6 routes R from
+         irb/advertise-router-flag or from the host's neighbor
+         advertisements and O 1, except an anycast set's O. Of a
+         received route only the first community on the wire counts, and
+         only that one is passed on (section 3.2).";
+      leaf send {
+        type arp-nd-send;
+        description
+          "Which MAC/IP routes carry the community. Unset at every level:
+           always.";
+      }
+      leaf default-router-flag {
+        type arp-nd-default-router;
+        description
+          "The router flag of a received IPv6 route without the community.
+           A route with the Default Gateway community and without an
+           ARP/ND community is a router whatever this says (RFC 7432
+           section 7.8). There is no default for O: RFC 9047 section 3.2
+           asks for O 1, and the Linux bridge answers with O 1 always, so
+           a setting would change nothing a host sees. Interop: SR OS
+           proxy-ND reads a route without the community as a router, and
+           an SR OS R-VPLS sends the community on no route, its
+           interface and VRRP routes included (SR OS 25.10.R3 and
+           26.3.R1, tested). With host this node answers for the address
+           of an SR OS gateway with R 0, with router it answers with R 1
+           for every host of that peer as well. Unset at every level:
+           host.";
+      }
+      leaf anycast-override-flag {
+        type override-flag-setting;
+        description
+          "O of the IPv6 routes of the IRB's anycast sets.
+           irb/anycast/advertise/override-flag of a set wins over it. The
+           unique set and learned hosts always send O 1. Unset at every
+           level: auto.";
+      }
+    }
   }
 
   typedef svi-state {
@@ -388,6 +575,13 @@ module frr-services {
     description
       "All services of this node and the domains they use.";
 
+    container evpn {
+      description
+        "EVPN settings of this node, the least specific level: a domain
+         and a bridge domain in a domain may override them.";
+      uses evpn-community-settings;
+    }
+
     list domain {
       key "name";
       description
@@ -427,18 +621,11 @@ module frr-services {
 
       container evpn {
         description
-          "EVPN defaults of the bridge domains in this domain. How received
-           routes are read depends on the peers in the domain, so the
-           defaults live here and a bridge domain may override them.";
-        container receive {
-          description
-            "What received routes mean.";
-          leaf default-gateway-community {
-            type default-gateway-receive;
-            description
-              "Unset: ignore.";
-          }
-        }
+          "EVPN defaults of the bridge domains in this domain. How routes
+           are read and written depends on the peers in the domain, so
+           the defaults live here, over the node's, and a bridge domain
+           may override them.";
+        uses evpn-community-settings;
       }
     }
 
@@ -530,13 +717,85 @@ module frr-services {
                    routes on both. Unset: enable.";
               }
             }
-            container receive {
-              description
-                "What received routes mean for this bridge domain.";
-              leaf default-gateway-community {
-                type default-gateway-receive;
+            uses evpn-community-settings {
+              augment "default-gateway-community" {
                 description
-                  "Unset: the domain's evpn/receive value.";
+                  "The value in use in this bridge domain.";
+                leaf oper-receive {
+                  config false;
+                  type default-gateway-receive;
+                  description
+                    "receive in use.";
+                }
+                leaf receive-origin {
+                  config false;
+                  type setting-origin;
+                  description
+                    "Where oper-receive comes from.";
+                }
+              }
+              augment "arp-nd-community" {
+                description
+                  "The values in use in this bridge domain.";
+                leaf oper-send {
+                  config false;
+                  type arp-nd-send;
+                  description
+                    "send in use.";
+                }
+                leaf send-origin {
+                  config false;
+                  type setting-origin;
+                  description
+                    "Where oper-send comes from.";
+                }
+                leaf oper-default-router-flag {
+                  config false;
+                  type arp-nd-default-router;
+                  description
+                    "default-router-flag in use.";
+                }
+                leaf default-router-flag-origin {
+                  config false;
+                  type setting-origin;
+                  description
+                    "Where oper-default-router-flag comes from.";
+                }
+                leaf oper-anycast-override-flag {
+                  config false;
+                  type override-flag-setting;
+                  description
+                    "anycast-override-flag in use, for a set without its
+                     own override-flag.";
+                }
+                leaf anycast-override-flag-origin {
+                  config false;
+                  type setting-origin;
+                  description
+                    "Where oper-anycast-override-flag comes from.";
+                }
+                list anycast {
+                  config false;
+                  key "name";
+                  description
+                    "The O flag each anycast set of the IRB sends in this
+                     domain.";
+                  leaf name {
+                    type name-type;
+                    description
+                      "The anycast set.";
+                  }
+                  leaf oper-override-flag {
+                    type boolean;
+                    description
+                      "true: O 1 on the set's IPv6 routes.";
+                  }
+                  leaf override-flag-origin {
+                    type setting-origin;
+                    description
+                      "Where oper-override-flag comes from.";
+                  }
+                }
               }
             }
             container receive-state {
@@ -747,15 +1006,17 @@ module frr-services {
           leaf advertise-router-flag {
             type enable-disable;
             description
-              "Set the router flag of the ARP/ND extended community (RFC
-               9047) on the IPv6 unique and anycast routes of this IRB.
-               Interop: a node that answers neighbor solicitations for the
-               address from its EVPN table (FRR neigh_suppress, SR OS
-               proxy-ND) sets the router flag in its answer only if the
-               route has it, and a host that gets an answer without it
-               drops the address from its default router list (RFC 4861
-               section 7.2.5). Off by default because SR OS sends no
-               router flag on its interface routes. Unset: disable.";
+              "Set the router flag (R) of the ARP/ND extended community
+               (RFC 9047) on the IPv6 unique and anycast routes of this
+               IRB. Whether a route carries the community at all is
+               evpn/arp-nd-community/send of the bridge domain. Interop: a
+               node that answers neighbor solicitations for the address
+               from its EVPN table (FRR neigh_suppress, SR OS proxy-ND)
+               answers with the router flag of the route, and a host that
+               gets an answer without it drops the address from its
+               default router list (RFC 4861 section 7.2.5). Off by default
+               because SR OS sends no router flag on its interface routes.
+               Unset: disable.";
           }
           leaf oper-svi {
             config false;
@@ -1190,6 +1451,28 @@ module frr-services {
               description
                 "The device or address that send-state refers to.";
             }
+            leaf-list warning {
+              config false;
+              type enumeration {
+                enum no-arp-nd-community {
+                  description
+                    "evpn/arp-nd-community/send is none in a domain of the
+                     bridge domain, and router-lifetime is not 0. The
+                     IRB's routes carry no ARP/ND community, so a node
+                     that answers neighbor solicitations for this router
+                     from its EVPN table (FRR neigh_suppress, SR OS
+                     proxy-ND) answers with its own default router flag,
+                     and with R 0 hosts drop the router from their default
+                     router list (RFC 4861 section 7.2.5). Without ND
+                     suppression on the other nodes nothing breaks: the
+                     node that owns the address answers itself. Accepted,
+                     and logged once when it begins.";
+                }
+              }
+              description
+                "A configuration that is accepted but may not work as
+                 meant.";
+            }
             leaf oper-device {
               config false;
               type linux-ifname;
@@ -1533,6 +1816,15 @@ module frr-services {
                 }
                 description
                   "Route type. Unset: mac-ip.";
+              }
+              leaf override-flag {
+                type override-flag-setting;
+                description
+                  "The override flag (O) of the ARP/ND extended community
+                   on this set's IPv6 routes, over the bridge domain's
+                   evpn/arp-nd-community/anycast-override-flag. Unset:
+                   that one. The value in use per domain is in the bridge
+                   domain's evpn/arp-nd-community/anycast list.";
               }
             }
             leaf-list ipv4 {

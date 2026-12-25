@@ -876,8 +876,7 @@ static inline const char *zapi_srv6_sid_notify2str(enum zapi_srv6_sid_notify not
 /* Zebra MAC types */
 #define ZEBRA_MACIP_TYPE_STICKY                0x01 /* Sticky MAC*/
 #define ZEBRA_MACIP_TYPE_GW                    0x02 /* gateway (SVI) mac*/
-#define ZEBRA_MACIP_TYPE_ROUTER_FLAG           0x04 /* Router Flag - proxy NA */
-#define ZEBRA_MACIP_TYPE_OVERRIDE_FLAG         0x08 /* Override Flag */
+/* 0x04 and 0x08 are free: R and O travel in the ARP/ND byte below */
 #define ZEBRA_MACIP_TYPE_SVI_IP                0x10 /* SVI MAC-IP */
 #define ZEBRA_MACIP_TYPE_PROXY_ADVERT          0x20 /* Not locally active */
 #define ZEBRA_MACIP_TYPE_SYNC_PATH             0x40 /* sync path */
@@ -885,6 +884,18 @@ static inline const char *zapi_srv6_sid_notify2str(enum zapi_srv6_sid_notify not
 /* XXX - flags is an u8; that needs to be changed to u32 if you need
  * to allocate past 0x80.  Additionally touch zclient_evpn_dump_macip_flags
  */
+
+/*
+ * The ARP/ND extended community (RFC 9047) of a MAC/IP route, one byte
+ * after the ESI. ZEBRA_MACIP_ADD: zebra decides whether bgpd's route
+ * carries one and its flags. ZEBRA_REMOTE_MACIP_ADD: whether the peer's
+ * route carried one (for a sync path: the ES peer's route) and its flags,
+ * zebra decides what the neighbor is.
+ */
+#define ZEBRA_MACIP_ARP_ND_SEND	     0x01 /* the route carries the community */
+#define ZEBRA_MACIP_ARP_ND_ROUTER    0x02 /* R */
+#define ZEBRA_MACIP_ARP_ND_OVERRIDE  0x04 /* O */
+#define ZEBRA_MACIP_ARP_ND_IMMUTABLE 0x08 /* I */
 #define MACIP_BUF_SIZE 128
 extern char *zclient_evpn_dump_macip_flags(uint8_t flags, char *buf,
 					   size_t len);
