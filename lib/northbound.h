@@ -871,6 +871,16 @@ struct nb_config_cb {
 	 * processed with the destroys, before the entry's own destroy.
 	 */
 	const struct lyd_node *deleted;
+	/*
+	 * The value is the same before and after: only the default flag
+	 * changed (an implicit default became explicitly configured or the
+	 * other way round), or a leaf explicitly at its default goes with its
+	 * entry (deleted set). The change reaches the datastores and mgmtd's
+	 * backends, so running records the node as explicit or implicit, but
+	 * no callback runs for it: no configuration callback in any phase, no
+	 * apply_finish because of it, no policy hook.
+	 */
+	bool same_value;
 };
 RB_HEAD(nb_config_cbs, nb_config_cb);
 RB_PROTOTYPE(nb_config_cbs, nb_config_cb, entry, nb_config_cb_compare);
@@ -1293,6 +1303,14 @@ extern void nb_config_diff_add_change(struct nb_config_cbs *changes,
 				      enum nb_cb_operation operation,
 				      uint32_t *seq,
 				      const struct lyd_node *dnode);
+
+/*
+ * Add to changes a copy of the change cb of another list, with all it says
+ * about the change (same_value and deleted included), for a transaction of
+ * its own. The copy borrows cb's nodes: a tree that cb owns stays cb's.
+ */
+extern void nb_config_diff_copy_change(struct nb_config_cbs *changes,
+				       const struct nb_config_cb *cb);
 /*
  * Delete candidate configuration changes.
  *

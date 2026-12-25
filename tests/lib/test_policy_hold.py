@@ -14,6 +14,8 @@ CASES = [
     "hold: the map naming the list and edited in the same transaction gets one event",
     "hold: the applied hook runs once, after the finishes, before any policy hook",
     "hold: a goto value edit alone is one event of its map",
+    "hold: a map leaf set explicitly to its default value calls no hook",
+    "hold: that leaf made implicit again calls no hook",
     "hold: an aborted transaction calls no hook and no applied hook",
     "hold: a deleted list reaches its delete hook with its name, not found by lookup",
     "hold: a deleted map reaches its delete hook once, not found by lookup",

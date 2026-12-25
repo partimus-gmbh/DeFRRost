@@ -80,6 +80,7 @@ frr_northbound*
 /lib/northbound/test_finish_object
 /lib/northbound/test_validate_on
 /lib/northbound/test_edit_undo
+/lib/northbound/test_default_flag
 /lib/northbound/test_oper_exists
 /lib/northbound/test_yang_xpathf
 /lib/cxxcompat

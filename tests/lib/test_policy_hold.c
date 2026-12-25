@@ -334,6 +334,9 @@ static const struct route_map_rule_cmd metric_type_set_cmd = {
 #define M_ENTRY(seq)  "/frr-route-map:lib/route-map[name='M']/entry[sequence='" seq "']"
 #define M_PLIST_MATCH "/match-condition[condition='frr-route-map:ipv4-prefix-list']"
 
+/* a leaf of M with a schema default */
+#define M_OPTIMIZATION "/frr-route-map:lib/route-map[name='M']/optimization-disabled"
+
 static void edit(struct nb_config *candidate, enum nb_operation op, const char *xpath,
 		 const char *value)
 {
@@ -404,6 +407,20 @@ static void once_per_name_cases(void)
 	ok = commit(candidate) == NB_OK;
 	check("hold: a goto value edit alone is one event of its map",
 	      ok && rmap_event_calls == 1 && hook_calls() == 1);
+
+	/* the value stays, only its default flag changes */
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, M_OPTIMIZATION, "false");
+	reset_counts();
+	ok = commit(candidate) == NB_OK;
+	check("hold: a map leaf set explicitly to its default value calls no hook",
+	      ok && hook_calls() == 0);
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, M_OPTIMIZATION, NULL);
+	reset_counts();
+	ok = commit(candidate) == NB_OK;
+	check("hold: that leaf made implicit again calls no hook", ok && hook_calls() == 0);
 }
 
 /* An aborted transaction calls nothing. */
