@@ -476,6 +476,9 @@ struct evpn_nh_holder;
 extern unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 					    const struct evpn_nh_holder *holder,
 					    struct ethaddr *rmac);
+/* The entry re of rn, one of the VRF old_vrf_id before, is one of another VRF now. */
+extern void rib_evpn_next_hops_moved(const struct route_node *rn, const struct route_entry *re,
+				     vrf_id_t old_vrf_id);
 /*
  * The remote EVPN state a client session sent (ESs, MAC/IP routes, VTEPs),
  * queued for processing. It belongs to that session: its close drops the

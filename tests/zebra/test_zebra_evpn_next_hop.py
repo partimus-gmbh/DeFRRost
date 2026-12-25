@@ -17,7 +17,11 @@ for device in ["own device", "svd", "svd, another VNI"]:
         "each is replaced",
         "two are gone",
         "another router MAC",
+        "another router MAC, the entry has it",
+        "another router MAC, a later look",
         "the last one is gone",
+        "one path was down, it has another router MAC",
+        "one path was down, it is gone",
         "the SVI was down",
         "the SVI was down, the route is replaced",
         "the SVI was down, the route is gone",
@@ -41,6 +45,11 @@ for device in ["own device", "svd", "svd, another VNI"]:
         "a segment is left",
         "the segment is gone",
         "a sweep, only a segment had named it",
+        "a sweep, a route is told again and a segment is not",
+        "a sweep, then the route is gone too",
+        "a sweep, the route was told again and went before",
+        "a sweep, a segment is told again",
+        "a sweep, then the segment is gone",
         "a static route resolves through a route of bgpd",
         "the static route is as it was",
         "beside a static route, another router MAC",
@@ -51,9 +60,64 @@ for device in ["own device", "svd", "svd, another VNI"]:
         "a static route lost its way and is gone",
         "every sequence of four events",
         "a next hop read from the kernel",
+        "read from the kernel, both devices were down",
+        "both devices were down, a route names it",
+        "both devices were down, the route is gone",
         "a sweep, no route has named it",
         "the cases ran to their end",
     ]:
         # a device of its own has no next hops of a single device
         if device != "own device" or case != "the show has the device's paths":
             TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
+for device in ["own device", "svd"]:
+    for family in ["IPv4", "IPv6"]:
+        for case in [
+            "a sweep ends one that is not chosen",
+            "then the chosen one leaves",
+            "then the last one leaves",
+            "a sweep ends the chosen one",
+            "a sweep ends the last one",
+            "a sweep ends a segment's, a route's is left",
+            "then the device was down",
+            "then the route's leaves",
+            "one of two read from the kernel leaves",
+            "the other one read from the kernel leaves",
+        ]:
+            TestZebraEvpnNextHop.okfail(
+                "%s: router MAC, %s: %s" % (device, family, case)
+            )
+    TestZebraEvpnNextHop.okfail("%s: the cases of a sweep ran to their end" % device)
+
+for case in [
+    "a route of the first",
+    "a route of the second too",
+    "the first one's is gone",
+    "the second one's is gone too",
+    "both were down",
+    "both were down, the first one's is gone",
+    "both were down, the second one's is gone too",
+    "each has a router MAC of its own",
+    "a router MAC of its own, the first was down",
+    "the show has both",
+    "the second one's router MAC changes",
+    "a router MAC of its own, the second one's is gone",
+    "the first tenant has no device",
+    "the first tenant is on the second device",
+    "the first tenant has left the second device",
+    "the first tenant is back",
+    "the first tenant is back, its route is gone",
+    "the cases ran to their end",
+]:
+    TestZebraEvpnNextHop.okfail("two devices: %s" % case)
+
+for case in [
+    "a route of a table",
+    "a VRF with its table comes",
+    "a VRF with its table came, the route is gone",
+    "the VRF with its table goes",
+    "the VRF with its table went, the route is replaced",
+    "the VRF with its table went, the route is gone",
+    "the cases of a table ran to their end",
+]:
+    TestZebraEvpnNextHop.okfail("own device: %s" % case)

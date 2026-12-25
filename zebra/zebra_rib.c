@@ -2457,6 +2457,7 @@ unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 	struct route_table *table;
 	const struct route_entry *re;
 	const struct nexthop *nh;
+	struct zebra_vrf *zvrf;
 	struct route_node *rn;
 	struct ipaddr vtep_ip;
 	unsigned int paths = 0;
@@ -2467,12 +2468,18 @@ unsigned int rib_evpn_next_hop_paths(vrf_id_t vrf_id, const struct ipaddr *vtep,
 
 	table = zebra_vrf_lookup_table_with_table_id(family2afi(holder->p.family), SAFI_UNICAST,
 						     holder->vrf_id, holder->table_id);
+	/* a VRF that went left its table to the default one, which does not list it */
+	zvrf = zebra_vrf_lookup_by_id(holder->vrf_id);
+	if (!table && zvrf)
+		table = zebra_router_find_table(zvrf, holder->table_id,
+						family2afi(holder->p.family), SAFI_UNICAST);
 	rn = table ? srcdest_rnode_lookup(table, &holder->p, NULL) : NULL;
 	if (!rn)
 		return 0;
 
 	RNODE_FOREACH_RE (rn, re) {
-		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) || !re->nhe)
+		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED) || !re->nhe ||
+		    re->vrf_id != holder->vrf_id)
 			continue;
 		for (ALL_NEXTHOPS(re->nhe->nhg, nh)) {
 			if (!nexthop_evpn_named(nh, &tenant, &vtep_ip) || tenant != vrf_id ||
@@ -3694,10 +3701,11 @@ int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id,
 }
 
 /*
- * The entry re joined rn, left it, or is there again: each EVPN next hop it
- * has is looked at once the queue gets to it (rib_evpn_next_hop_settle()).
+ * Each EVPN next hop of the entry re of rn is looked at once the queue gets
+ * to it (rib_evpn_next_hop_settle()), as one that a route of vrf_id holds.
  */
-static void rib_evpn_next_hops_changed(const struct route_node *rn, const struct route_entry *re)
+static void rib_evpn_next_hops_look(const struct route_node *rn, const struct route_entry *re,
+				    vrf_id_t vrf_id)
 {
 	const struct prefix *p, *src_p;
 	struct wq_evpn_wrapper *w;
@@ -3719,15 +3727,29 @@ static void rib_evpn_next_hops_changed(const struct route_node *rn, const struct
 		w->vrf_id = tenant;
 		w->ip = vtep_ip;
 		w->prefix = *p;
-		w->rib_vrf_id = re->vrf_id;
+		w->rib_vrf_id = vrf_id;
 		w->rib_table_id = re->table;
 
 		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 			zlog_debug("%s: %pIA in VRF %u, %pFX of VRF %u table %u enqueued",
-				   __func__, &vtep_ip, tenant, p, re->vrf_id, re->table);
+				   __func__, &vtep_ip, tenant, p, vrf_id, re->table);
 
 		mq_add_handler(w, rib_meta_queue_evpn_add);
 	}
+}
+
+/* The entry re joined rn, left it, or is there again */
+static void rib_evpn_next_hops_changed(const struct route_node *rn, const struct route_entry *re)
+{
+	rib_evpn_next_hops_look(rn, re, re->vrf_id);
+}
+
+void rib_evpn_next_hops_moved(const struct route_node *rn, const struct route_entry *re,
+			      vrf_id_t old_vrf_id)
+{
+	/* first the hold it has now, so that a next hop does not leave between the two */
+	rib_evpn_next_hops_look(rn, re, re->vrf_id);
+	rib_evpn_next_hops_look(rn, re, old_vrf_id);
 }
 
 /* Enqueue EVPN remote ES for processing */

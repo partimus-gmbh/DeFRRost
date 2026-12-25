@@ -1675,7 +1675,7 @@ def svd_refs(router):
     devices (show evpn next-hops svd ip ... json), 0 where it has none. A failed
     show is no answer."""
     out = json.loads(router.vtysh_cmd("show evpn next-hops svd ip %s json" % LO["r2"]))
-    return out.get("refCount", 0)
+    return sum(nexthop["refCount"] for nexthop in out.values())
 
 
 def svd_neigh(router):

@@ -41,6 +41,9 @@ struct host_rb_entry {
 	RB_ENTRY(host_rb_entry) hl_entry;
 
 	struct evpn_nh_holder holder;
+
+	/* when it was told last, for the holds that bgpd has itself */
+	uint64_t gr_refresh_time;
 };
 
 /*
