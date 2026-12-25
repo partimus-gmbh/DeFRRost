@@ -2218,9 +2218,9 @@ static enum turn turn;
  */
 static void gateway_turn_rows(void)
 {
+	bool told = false, vni = false, in_front = false;
 	unsigned int first, i;
 	struct interface *svi;
-	bool told = false;
 	char name[160];
 
 	vpls_finishes = true;
@@ -2263,9 +2263,18 @@ static void gateway_turn_rows(void)
 		break;
 	}
 	zebra_settle();
-	for (i = first; i < sent_count(); i++)
+	for (i = first; i < sent_count(); i++) {
 		told |= sent_at(i)->command == ZEBRA_MACIP_ADD &&
 			strmatch(sent_at(i)->host, "02:00:00:00:01:01 10.1.0.1");
+		vni |= sent_at(i)->command == ZEBRA_VNI_ADD;
+		in_front |= sent_at(i)->command == ZEBRA_MACIP_ADD && !vni;
+	}
+	if (turn == TURN_ALL || turn == TURN_ONE) {
+		snprintfrr(name, sizeof(name),
+			   "gateway just declared, %s: the VNI goes in front of the hosts",
+			   turn_names[turn]);
+		check(name, in_front ? "behind" : "in front", "in front");
+	}
 	snprintfrr(name, sizeof(name),
 		   "gateway just declared, %s: no host is told with its address", turn_names[turn]);
 	check(name, told ? "told" : "not told", "not told");

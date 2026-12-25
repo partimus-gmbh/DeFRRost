@@ -414,6 +414,10 @@ for turn in [
     "a new bgpd asks for the VNI",
     "the SVI is told before the first bgpd asks",
 ]:
+    if turn.startswith("a new bgpd"):
+        TestZebraEvpnL2.okfail(
+            "gateway just declared, %s: the VNI goes in front of the hosts" % turn
+        )
     for case in ["no host is told with its address", "bgpd has the gateway"]:
         TestZebraEvpnL2.okfail("gateway just declared, %s: %s" % (turn, case))
     TestZebraEvpnL2.okfail("gateway just declared: ran to the end")

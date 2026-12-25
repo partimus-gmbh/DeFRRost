@@ -97,6 +97,12 @@ static void check(const char *name, const char *got, const char *want)
 #define ABOVE	  107
 #define STRANGER  108
 /* from here on, and below 256: devices of others */
+#define L2VNI	  101
+#define OTHER_L2  102
+#define HOST_PORT 80
+#define BR_TWO	  81
+#define SVI_TWO	  82
+#define VX_L3	  83
 #define CROWD	  110
 #define VLAN	  99
 #define OTHER_VID 98
@@ -120,9 +126,28 @@ static PRINTFRR(1, 2) void did(const char *fmt, ...)
 /* How many next hops the instance had when bgpd was told of its end */
 static unsigned int hops_at_end;
 
+/* "add 101 on svi", with the tenant bgpd is told if that is not RED */
+static void told_l2(const struct sent *m)
+{
+	const char *svi = strstr(m->text, "svi "), *tenant = strstr(m->text, "tenant ");
+	const struct interface *ifp;
+	vrf_id_t vrf_id;
+
+	assert(svi && tenant);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), strtoul(svi + 4, NULL, 10));
+	vrf_id = strtoul(tenant + 7, NULL, 10);
+	did("add %u on %s%s%s", m->vni, ifp ? ifp->name : "none", vrf_id == RED_ID ? "" : " in ",
+	    vrf_id == RED_ID ? "" : vrf_id_to_name(vrf_id));
+}
+
 static void told(const struct sent *m)
 {
 	const struct zebra_l3vni *zl3vni = zl3vni_lookup(m->vni);
+
+	if (m->command == ZEBRA_VNI_ADD)
+		told_l2(m);
+	else if (m->command == ZEBRA_VNI_DEL)
+		did("del %u", m->vni);
 
 	if (m->command == ZEBRA_L3VNI_DEL)
 		hops_at_end = zebra_neigh_db_count(zl3vni->nh_table);
@@ -144,6 +169,32 @@ static bool br_filters;
 static ifindex_t hops[8];
 
 static struct dplane_ctx_list_head asked;
+
+/* The rows zebra has written: of a host's MAC in a bridge's VLAN, of its address on an SVI */
+static struct row {
+	ifindex_t index;
+	vlanid_t vlan;
+	/* the last byte of the MAC, or of the address */
+	uint8_t host;
+} mac_rows[16], neigh_rows[16];
+
+static void row_set(struct row *rows, const struct row *row, bool there)
+{
+	size_t at = 0;
+
+	while (at < 16 && memcmp(&rows[at], row, sizeof(*row)))
+		at++;
+	if (at < 16) {
+		if (!there)
+			memset(&rows[at], 0, sizeof(rows[at]));
+		return;
+	}
+	if (!there)
+		return;
+	for (at = 0; rows[at].index; at++)
+		assert(at < 15);
+	rows[at] = *row;
+}
 
 __typeof__(dplane_tagged_enqueue) __real_dplane_tagged_enqueue;
 __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
@@ -171,7 +222,9 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
 	const struct dplane_neigh_set *neigh;
 	const struct dplane_fdb_br *row;
+	struct row it;
 
+	memset(&it, 0, sizeof(it));
 	if (!fdb_asked(*ctx)) {
 		__real_dplane_tagged_enqueue(ctx);
 		return;
@@ -179,12 +232,19 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 	if (dplane_ctx_get_op(*ctx) == DPLANE_OP_FDB_BR_SET) {
 		row = dplane_ctx_get_fdb_br(*ctx);
 		mac_in[row->key.vlan] = row->op.wish.want == ZFDB_BR_NET;
+		it.index = row->key.ifindex;
+		it.vlan = row->key.vlan;
+		it.host = row->key.mac.octet[5];
+		row_set(mac_rows, &it, fdb_br_has_row(&row->op.wish));
 	} else if (dplane_ctx_get_op(*ctx) == DPLANE_OP_NEIGH_SET) {
 		neigh = dplane_ctx_get_neigh_set(*ctx);
 		if (neigh_has_row(&neigh->wish))
 			hop_on(neigh->key.ifindex);
 		else
 			hop_off(neigh->key.ifindex);
+		it.index = neigh->key.ifindex;
+		it.host = ntohl(neigh->key.ip.ipaddr_v4.s_addr) & 0xff;
+		row_set(neigh_rows, &it, neigh_has_row(&neigh->wish));
 	}
 	dplane_ctx_enqueue_tail(&asked, *ctx);
 	*ctx = NULL;
@@ -455,6 +515,7 @@ static void vlans_say(const struct says *port, const struct port_vlan *vlans, in
 static struct says br = { "br", BR, ZEBRA_IF_BRIDGE, .vrf = RED_ID, .filtering = true };
 static struct says svi = { "svi", SVI, ZEBRA_IF_VLAN, .vrf = RED_ID, .link = BR, .vlan = VLAN };
 static struct says vx = { "vx", VX, ZEBRA_IF_VXLAN, .in = BR, .vni = L3VNI };
+static struct says vx2 = { "vx2", VX2, ZEBRA_IF_VXLAN, .in = BR, .vni = OTHER_L3 };
 /* a second SVI: of the same VLAN with another VLAN protocol, or of another one */
 static struct says svi2 = { "svi2", SVI2, ZEBRA_IF_VLAN, .vrf = RED_ID, .link = BR, .vlan = VLAN };
 
@@ -851,7 +912,6 @@ static void one_of_many(void)
 /* Two VNIs on one VLAN of a bridge, each with a device of its own */
 static void two_on_a_vlan(bool other_first)
 {
-	static struct says vx2 = { "vx2", VX2, ZEBRA_IF_VXLAN, .in = BR, .vni = OTHER_L3 };
 	const char *name = other_first
 				   ? "two VNIs of a VLAN, the other one first: both have the SVI"
 				   : "two VNIs of a VLAN: both have the SVI";
@@ -1028,6 +1088,21 @@ static void segment_without_tenant(void)
 #define DEFAULT_JSON "{\"name\":\"default\",\"type\":\"shared\"}"
 #define DOMAIN_JSON  "{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}"
 
+static void declared(const char *json)
+{
+	const struct nb_node *node = nb_node_find("/frr-services:services/evpn");
+	struct nb_cb_apply_finish_args args = { .deleted = true };
+	struct lyd_node *tree = NULL;
+
+	assert(!lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON,
+				   LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0, &tree));
+	assert(!lyd_new_implicit_all(&tree, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL));
+	args.tree = tree;
+	node->cbs.apply_finish(&args);
+	lyd_free_all(tree);
+	kernel_reads_end();
+}
+
 static void tenants_declared(bool red)
 {
 	static const char blue_alone[] =
@@ -1041,18 +1116,777 @@ static void tenants_declared(bool red)
 				"4001") "," TENANT_JSON("BLUE",
 							"4002") "],\"frr-services:services\":{\"domain\":[" DOMAIN_JSON
 								"]}}";
-	const struct nb_node *node = nb_node_find("/frr-services:services/evpn");
-	struct nb_cb_apply_finish_args args = { .deleted = true };
-	const char *json = red ? both : blue_alone;
-	struct lyd_node *tree = NULL;
 
-	assert(!lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON,
-				   LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0, &tree));
-	assert(!lyd_new_implicit_all(&tree, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL));
-	args.tree = tree;
-	node->cbs.apply_finish(&args);
-	lyd_free_all(tree);
-	kernel_reads_end();
+	declared(red ? both : blue_alone);
+}
+
+/* ---- the L2 instances ---- */
+
+#define BD_JSON(vni)                                                                              \
+	"{\"name\":\"bd" vni                                                                      \
+	"\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":" vni "}}]}"
+
+static struct says host = { "host", HOST_PORT, ZEBRA_IF_OTHER, .in = BR };
+static struct says br_two = { "br2", BR_TWO, ZEBRA_IF_BRIDGE, .vrf = RED_ID, .filtering = true };
+static struct says svi_two = { "svi-two",     SVI_TWO,	      ZEBRA_IF_VLAN,
+			       .vrf = RED_ID, .link = BR_TWO, .vlan = VLAN };
+static struct says vx_l3 = { "vx-l3", VX_L3, ZEBRA_IF_VXLAN, .in = BR, .vni = L3VNI };
+
+static struct interface *if_now(ifindex_t index)
+{
+	return if_lookup_by_index_per_ns(zebra_ns_get(), index);
+}
+
+static struct ethaddr host_mac(uint8_t last)
+{
+	return (struct ethaddr){ .octet = { 0x02, 0, 0, 0, 0x03, last } };
+}
+
+static struct ipaddr host_ip(uint8_t last)
+{
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
+
+	ip.ipaddr_v4.s_addr = htonl(0x0a010000 | last);
+	return ip;
+}
+
+/* bgpd has a host behind VTEP, its MAC and its address */
+static void remote_host(vni_t vni, uint8_t last)
+{
+	const struct ethaddr mac = host_mac(last);
+	const struct ipaddr ip = host_ip(last);
+	struct ipaddr vtep;
+	esi_t esi = {};
+
+	assert(str2ipaddr(VTEP, &vtep) == 0);
+	zebra_evpn_rem_macip_add(vni, &mac, 0, NULL, 0, 0, 0, &vtep, &esi, &vtep, bgpd->number);
+	zebra_evpn_rem_macip_add(vni, &mac, IPV4_MAX_BYTELEN, &ip, 0, 0, 0, &vtep, &esi, &vtep,
+				 bgpd->number);
+}
+
+/* The kernel tells of a host behind the port, and of its neighbor on an SVI */
+static void local_mac(vlanid_t vlan, uint8_t last)
+{
+	struct ethaddr mac = host_mac(last);
+
+	zebra_vxlan_local_mac_add_update(if_now(HOST_PORT), if_now(BR), &mac, vlan, false, false,
+					 false);
+}
+
+static void local_neigh(ifindex_t svi_index, uint8_t last)
+{
+	const struct ethaddr mac = host_mac(last);
+	const struct ipaddr ip = host_ip(last);
+
+	neigh_row_told(if_now(svi_index), &ip, ZNEIGH_HOSTS, &mac);
+}
+
+static const char *mac_kind(vni_t vni, uint8_t last)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+	const struct ethaddr addr = host_mac(last);
+	const struct zebra_mac *mac = zevpn ? zebra_evpn_mac_lookup(zevpn, &addr) : NULL;
+
+	if (!mac)
+		return "none";
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+		return "local";
+	return CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ? "remote" : "neither";
+}
+
+static const char *neigh_kind(vni_t vni, uint8_t last)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+	const struct ipaddr ip = host_ip(last);
+	const struct zebra_neigh *n = zevpn ? zebra_evpn_neigh_lookup(zevpn, &ip) : NULL;
+
+	if (!n)
+		return "none";
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL))
+		return "local";
+	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))
+		return "neither";
+	return IS_ZEBRA_NEIGH_ACTIVE(n) ? "remote" : "remote, inactive";
+}
+
+/* "br 99, svi": the bridges and VLANs with the host's MAC, then the SVIs with its address */
+static const char *rows_of(uint8_t last)
+{
+	static char text[128];
+	const struct interface *ifp;
+
+	settle();
+	text[0] = '\0';
+	for (size_t i = 0; i < 2 * array_size(mac_rows); i++) {
+		bool neigh = i >= array_size(mac_rows);
+		const struct row *row = neigh ? &neigh_rows[i - array_size(mac_rows)]
+					      : &mac_rows[i];
+
+		/* a row without a VLAN stays while the bridge filters, no frame finds it */
+		if (!row->index || row->host != last || (!neigh && !row->vlan && br_filters))
+			continue;
+		ifp = if_now(row->index);
+		if (text[0])
+			strlcat(text, ", ", sizeof(text));
+		strlcat(text, ifp ? ifp->name : "gone", sizeof(text));
+		if (!neigh)
+			snprintfrr(text + strlen(text), sizeof(text) - strlen(text), " %u",
+				   row->vlan);
+	}
+	return text[0] ? text : "none";
+}
+
+/* "101 of 2": the L2 instance whose hosts those of the bridge's VLAN are, and how many VNIs it has */
+static const char *vlan_named(const char *bridge, vlanid_t vlan)
+{
+	static char said[64];
+	json_object *json, *vni = NULL, *count = NULL;
+	struct vty *vty = vty_new();
+	char cmd[64], *out;
+
+	settle();
+	vty->type = VTY_TERM;
+	vty->node = VIEW_NODE;
+	snprintfrr(cmd, sizeof(cmd), "show evpn access-vlan %s %u json", bridge, vlan);
+	assert(cmd_execute(vty, cmd, NULL, 0) == CMD_SUCCESS);
+	out = buffer_getstr(vty->obuf);
+	json = json_tokener_parse(out);
+	XFREE(MTYPE_TMP, out);
+	json_object_object_get_ex(json, "vni", &vni);
+	json_object_object_get_ex(json, "vniCount", &count);
+	snprintfrr(said, sizeof(said), "%d of %d", vni ? json_object_get_int(vni) : 0,
+		   count ? json_object_get_int(count) : 0);
+	json_object_put(json);
+	vty_close(vty);
+	return said;
+}
+
+/* The reads of hosts that zebra has asked for since the last question */
+static void check_reads(const char *name, unsigned int bridges, unsigned int svis)
+{
+	unsigned int of_bridges, all;
+	char got[64], want[64];
+
+	settle();
+	of_bridges = bridge_reads_out();
+	all = host_reads_end(0);
+	snprintfrr(got, sizeof(got), "%u of a bridge, %u of an SVI", of_bridges, all - of_bridges);
+	snprintfrr(want, sizeof(want), "%u of a bridge, %u of an SVI", bridges, svis);
+	check(name, got, want);
+}
+
+static void l2_start_over(void)
+{
+	settle();
+	host_reads_end(0);
+	start_over();
+}
+
+static void bds_declared(void)
+{
+	static const char json[] =
+		"{\"frr-vrf:vrf\":[" DEFAULT_JSON "," TENANT_JSON("RED", "4001") "," TENANT_JSON(
+			"BLUE", "4002") "],\"frr-services:services\":{\"domain\":[" DOMAIN_JSON
+					"],\"vpls\":[" BD_JSON("101") "," BD_JSON("102") "]}}";
+
+	declared(json);
+}
+
+/* bgpd has the instance with its SVI, or the case is over */
+static void l2_serves(vni_t vni)
+{
+	const struct zebra_evpn *zevpn;
+
+	settle();
+	zevpn = zebra_evpn_lookup(vni);
+	if (zevpn && CHECK_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP) && zevpn->binding->svi_if)
+		return;
+	printf("VNI %u does not serve\n", vni);
+	fflush(NULL);
+	_exit(1);
+}
+
+/* It is so when the case starts, or the case is over */
+static void at_start(const char *got, const char *want)
+{
+	if (strmatch(got, want))
+		return;
+	printf("at the start: %s, not %s\n", got, want);
+	fflush(NULL);
+	_exit(1);
+}
+
+/* the hosts: behind VTEP, and behind a port of the VLAN */
+#define FAR  0x51
+#define NEAR 0x61
+
+/* The instance of L2VNI is up on a device for one VNI, or on a single one, with a host at each end */
+static void l2_is_up(bool single)
+{
+	bds_declared();
+	vx.vni = single ? 0 : L2VNI;
+	says(&br);
+	says(&svi);
+	says(&host);
+	one_vlan(&host, VLAN, 0);
+	says(&vx);
+	one_vlan(&vx, VLAN, single ? L2VNI : 0);
+	l2_serves(L2VNI);
+	host_reads_end(0);
+	remote_host(L2VNI, FAR);
+	local_mac(VLAN, NEAR);
+	local_neigh(SVI, NEAR);
+	at_start(rows_of(FAR), "br 99, svi");
+	at_start(mac_kind(L2VNI, NEAR), "local");
+	at_start(neigh_kind(L2VNI, NEAR), "local");
+	l2_start_over();
+}
+
+static void l2_message_without_change(void)
+{
+	l2_is_up(false);
+	says(&vx);
+	check_told("L2 again: the VXLAN device's message tells nothing", "nothing");
+	check_reads("L2 again: nor is the kernel read", 0, 0);
+	l2_start_over();
+	says(&svi);
+	check_told("L2 again: the SVI's tells nothing", "nothing");
+	check_reads("L2 again: nor is the kernel read for it", 0, 0);
+	l2_start_over();
+	says(&br);
+	check_told("L2 again: nor does the bridge's", "nothing");
+	check("L2 again: the rows stay", rows_of(FAR), "br 99, svi");
+}
+
+static void l2_filtering_switched(void)
+{
+	l2_is_up(false);
+	br.filtering = false;
+	says(&br);
+	check_told("L2 filtering off: told once with the bridge as SVI, no end", "add 101 on br");
+	check("L2 filtering off: the rows are on the bridge", rows_of(FAR), "br 0, br");
+	check("L2 filtering off: a neighbor of the VLAN device is none of it",
+	      neigh_kind(L2VNI, NEAR), "none");
+	check_reads("L2 filtering off: the hosts and the bridge's neighbors are read", 1, 1);
+	l2_start_over();
+	br.filtering = true;
+	says(&br);
+	check_told("L2 filtering on: told once with the VLAN device, no end", "add 101 on svi");
+	check("L2 filtering on: the rows are at the VLAN again", rows_of(FAR), "br 99, svi");
+	check_reads("L2 filtering on: the hosts and the VLAN device's neighbors are read", 1, 1);
+}
+
+static void l2_single_without_filtering(void)
+{
+	l2_is_up(true);
+	br.filtering = false;
+	says(&br);
+	check_told("L2 filtering off below a single device: the end is told", "del 101");
+	check("L2 filtering off below a single device: no VLAN names the VNI", reason(L2VNI),
+	      "no-vlan");
+	start_over();
+	br.filtering = true;
+	says(&br);
+	check_told("L2 filtering on below a single device: it is back", "add 101 on svi");
+}
+
+static void l2_moved(bool single)
+{
+	const char *of = single ? "L2 other VLAN of a single device" : "L2 other VLAN";
+	char name[96];
+
+	l2_is_up(single);
+	svi2.vlan = OTHER_VID;
+	says(&svi2);
+	l2_start_over();
+	one_vlan(&vx, OTHER_VID, single ? L2VNI : 0);
+	snprintfrr(name, sizeof(name), "%s: told once, no end", of);
+	check_told(name, "add 101 on svi2");
+	snprintfrr(name, sizeof(name), "%s: the host behind the VTEP stays", of);
+	check(name, rows_of(FAR), "br 98, svi2");
+	snprintfrr(name, sizeof(name), "%s: the old VLAN's host is gone", of);
+	check(name, mac_kind(L2VNI, NEAR), "none");
+	snprintfrr(name, sizeof(name), "%s: its hosts are read", of);
+	check_reads(name, 1, 1);
+}
+
+static void l2_other_vlan(void)
+{
+	l2_moved(false);
+}
+
+static void l2_other_vlan_single(void)
+{
+	l2_moved(true);
+}
+
+static void l2_other_vlan_without_bgpd(void)
+{
+	l2_is_up(false);
+	svi2.vlan = OTHER_VID;
+	says(&svi2);
+	l2_start_over();
+	bgpd_close(bgpd, true);
+	one_vlan(&vx, OTHER_VID, 0);
+	check("L2 other VLAN without bgpd: the rows follow", rows_of(FAR), "br 98, svi2");
+	check("L2 other VLAN without bgpd: the old VLAN's host is gone", mac_kind(L2VNI, NEAR),
+	      "none");
+}
+
+/* The kernel tells the port without a bridge, then in the other one, then its VLANs there */
+static void l2_other_bridge(void)
+{
+	l2_is_up(false);
+	says(&br_two);
+	says(&svi_two);
+	check("L2 other bridge: the VLAN of the first one is the instance's",
+	      vlan_named("br", VLAN), "101 of 1");
+	l2_start_over();
+	vx.in = 0;
+	says(&vx);
+	check_told("L2 other bridge: without one the end is told", "del 101");
+	check("L2 other bridge: that is the reason", reason(L2VNI), "no-bridge");
+	vx.in = BR_TWO;
+	says(&vx);
+	one_vlan(&vx, VLAN, 0);
+	l2_serves(L2VNI);
+	check("L2 other bridge: its VLAN is the instance's", vlan_named("br2", VLAN), "101 of 1");
+	check("L2 other bridge: the one of before is nobody's", vlan_named("br", VLAN), "0 of 0");
+	remote_host(L2VNI, FAR);
+	check("L2 other bridge: the rows are there", rows_of(FAR), "br2 99, svi-two");
+	local_mac(VLAN, NEAR);
+	check("L2 other bridge: a host in the first one is none of it", mac_kind(L2VNI, NEAR),
+	      "none");
+}
+
+/* The port's message has another bridge, as the first one behind messages that were lost */
+static void l2_other_bridge_at_once(void)
+{
+	l2_is_up(false);
+	says(&br_two);
+	says(&svi_two);
+	l2_start_over();
+	vx.in = BR_TWO;
+	says(&vx);
+	one_vlan(&vx, VLAN, 0);
+	l2_serves(L2VNI);
+	check("L2 other bridge at once: the VLAN of before is nobody's", vlan_named("br", VLAN),
+	      "0 of 0");
+	check("L2 other bridge at once: the new one is the instance's", vlan_named("br2", VLAN),
+	      "101 of 1");
+	check("L2 other bridge at once: the old VLAN's host is gone", mac_kind(L2VNI, NEAR),
+	      "none");
+}
+
+/* The single device's map with both VNIs, VLAN 0 leaves one out */
+static void l2_map(vlanid_t of_l2, vlanid_t of_other)
+{
+	struct port_vlan vlans[2];
+	int count = 0;
+
+	if (of_l2)
+		vlans[count++] = (struct port_vlan){ .vlan = of_l2, .vni = L2VNI };
+	if (of_other)
+		vlans[count++] = (struct port_vlan){ .vlan = of_other, .vni = OTHER_L2 };
+	vlans_say(&vx, vlans, count);
+	settle();
+}
+
+/* What bgpd was told of the VNI last, and whether an end was told in front of it */
+static const char *last_word(vni_t vni)
+{
+	static char text[128];
+	char all[sizeof(done)], add[24], del[24], *part, *rest = all;
+	bool ended = false;
+
+	snprintfrr(add, sizeof(add), "add %u ", vni);
+	snprintfrr(del, sizeof(del), "del %u", vni);
+	strlcpy(all, done, sizeof(all));
+	strlcpy(text, "nothing", sizeof(text));
+	while ((part = strsep(&rest, ";"))) {
+		part += strspn(part, " ");
+		if (strmatch(part, del))
+			ended = true;
+		else if (strncmp(part, add, strlen(add)))
+			continue;
+		strlcpy(text, part, sizeof(text));
+	}
+	if (ended && !strmatch(text, del))
+		strlcat(text, ", an end before", sizeof(text));
+	return text;
+}
+
+struct two_vnis {
+	const char *what;
+	/* the VLANs they go to, 0: the VNI leaves the map */
+	vlanid_t to, other_to;
+	/* the last word to bgpd and the rows of the host behind the VTEP, of each */
+	const char *told, *rows;
+	const char *other_told, *other_rows;
+};
+
+/* Both VNIs of a single device change their VLANs in one map */
+static void l2_two_vnis(const struct two_vnis *t)
+{
+	char name[128];
+
+	bds_declared();
+	vx.vni = 0;
+	svi2.vlan = OTHER_VID;
+	says(&br);
+	says(&svi);
+	says(&svi2);
+	says(&vx);
+	l2_map(VLAN, OTHER_VID);
+	l2_serves(L2VNI);
+	l2_serves(OTHER_L2);
+	remote_host(L2VNI, FAR);
+	remote_host(OTHER_L2, FAR + 1);
+	l2_start_over();
+	l2_map(t->to, t->other_to);
+	snprintfrr(name, sizeof(name), "L2 %s: what bgpd is told of the one", t->what);
+	check(name, last_word(L2VNI), t->told);
+	snprintfrr(name, sizeof(name), "L2 %s: and of the other one", t->what);
+	check(name, last_word(OTHER_L2), t->other_told);
+	snprintfrr(name, sizeof(name), "L2 %s: the rows of the one", t->what);
+	check(name, rows_of(FAR), t->rows);
+	snprintfrr(name, sizeof(name), "L2 %s: the rows of the other one", t->what);
+	check(name, rows_of(FAR + 1), t->other_rows);
+}
+
+static void l2_exchange(void)
+{
+	l2_two_vnis(&(struct two_vnis){ .what = "exchange",
+					.to = OTHER_VID,
+					.other_to = VLAN,
+					.told = "add 101 on svi2",
+					.other_told = "add 102 on svi",
+					.rows = "br 98, svi2",
+					.other_rows = "br 99, svi" });
+	check("L2 exchange: the VLAN is the other one's", vlan_named("br", VLAN), "102 of 1");
+}
+
+static void l2_takes_the_vlan_left(void)
+{
+	l2_two_vnis(&(struct two_vnis){ .what = "takes the VLAN another one leaves",
+					.to = OTHER_VID,
+					.other_to = 97,
+					.told = "add 101 on svi2",
+					.other_told = "add 102 on none in default",
+					.rows = "br 98, svi2",
+					.other_rows = "br 97" });
+}
+
+static void l2_takes_the_vlan_of_an_end(void)
+{
+	l2_two_vnis(&(struct two_vnis){ .what = "takes the VLAN of a VNI that goes",
+					.to = OTHER_VID,
+					.told = "add 101 on svi2",
+					.other_told = "del 102",
+					.rows = "br 98, svi2",
+					.other_rows = "none" });
+}
+
+static void l2_svi_down(void)
+{
+	l2_is_up(false);
+	svi.down = true;
+	says(&svi);
+	check_told("L2 SVI down: told once, no end", "add 101 on none in default");
+	check("L2 SVI down: the neighbor on it is none of the instance", neigh_kind(L2VNI, NEAR),
+	      "none");
+	check("L2 SVI down: the one behind the VTEP is not active", neigh_kind(L2VNI, FAR),
+	      "remote, inactive");
+	local_neigh(SVI, NEAR + 1);
+	settle();
+	check("L2 SVI down: nor is one the kernel tells of then", neigh_kind(L2VNI, NEAR + 1),
+	      "none");
+	l2_start_over();
+	svi.down = false;
+	says(&svi);
+	check_told("L2 SVI up again: told once", "add 101 on svi");
+	check_reads("L2 SVI up again: its neighbors are read, and no more", 0, 1);
+	check("L2 SVI up again: the one behind the VTEP is active", neigh_kind(L2VNI, FAR),
+	      "remote");
+	check("L2 SVI up again: with its rows", rows_of(FAR), "br 99, svi");
+}
+
+static void l2_second_svi(void)
+{
+	const struct ipaddr ip = host_ip(NEAR);
+
+	l2_is_up(false);
+	says(&svi2);
+	check_told("L2 second SVI: bgpd is told nothing when it comes", "nothing");
+	l2_start_over();
+	local_neigh(SVI2, NEAR + 1);
+	settle();
+	check("L2 second SVI: a neighbor on it is none of the instance",
+	      neigh_kind(L2VNI, NEAR + 1), "none");
+	svi2.down = true;
+	says(&svi2);
+	check_told("L2 second SVI: nothing is told when it goes down", "nothing");
+	check("L2 second SVI: the neighbors stay", neigh_kind(L2VNI, NEAR), "local");
+	svi2.down = false;
+	says(&svi2);
+	l2_start_over();
+	svi.down = true;
+	says(&svi);
+	check_told("L2 second SVI: it takes over from the first one, no end", "add 101 on svi2");
+	check("L2 second SVI: the rows are on it", rows_of(FAR), "br 99, svi2");
+	check_reads("L2 second SVI: its neighbors are read", 0, 1);
+	local_neigh(SVI2, NEAR);
+	settle();
+	check("L2 second SVI: they are the instance's", neigh_kind(L2VNI, NEAR), "local");
+	neigh_row_gone(if_now(SVI), &ip);
+	settle();
+	check("L2 second SVI: a late word of the first one ends none", neigh_kind(L2VNI, NEAR),
+	      "local");
+}
+
+static void l2_svi_of_another_tenant(void)
+{
+	l2_is_up(false);
+	svi.vrf = BLUE_ID;
+	says(&svi);
+	check_told("L2 SVI of another tenant: the end is told", "del 101");
+	check("L2 SVI of another tenant: that is the reason", reason(L2VNI), "vrf-mismatch");
+	check("L2 SVI of another tenant: no row is left", rows_of(FAR), "none");
+	l2_start_over();
+	svi.vrf = RED_ID;
+	says(&svi);
+	check_told("L2 SVI of its tenant again: it is back", "add 101 on svi");
+	check("L2 SVI of its tenant again: it serves", reason(L2VNI), "Up");
+	l2_start_over();
+	svi.vrf = VRF_DEFAULT;
+	says(&svi);
+	check_told("L2 SVI of no tenant: told once, no end", "add 101 on svi in default");
+}
+
+static void l2_device_ends(bool single)
+{
+	const char *of = single ? "L2 single device deleted" : "L2 device deleted";
+	char name[96];
+
+	l2_is_up(single);
+	gone(&vx);
+	snprintfrr(name, sizeof(name), "%s: the end is told", of);
+	check_told(name, "del 101");
+	snprintfrr(name, sizeof(name), "%s: no row is left", of);
+	check(name, rows_of(FAR), "none");
+	snprintfrr(name, sizeof(name), "%s: its VLAN is nobody's", of);
+	check(name, vlan_named("br", VLAN), "0 of 0");
+	l2_start_over();
+	/* the kernel gives an index once */
+	vx.index = VX_AGAIN;
+	says(&vx);
+	one_vlan(&vx, VLAN, single ? L2VNI : 0);
+	settle();
+	snprintfrr(name, sizeof(name), "%s: a new one brings the instance back", of);
+	check(name, last_word(L2VNI), "add 101 on svi");
+	snprintfrr(name, sizeof(name), "%s: and it has the VLAN", of);
+	check(name, vlan_named("br", VLAN), "101 of 1");
+}
+
+static void l2_device_deleted(void)
+{
+	l2_device_ends(false);
+}
+
+static void l2_single_device_deleted(void)
+{
+	l2_device_ends(true);
+}
+
+/* A device is one of another kind from now on, under the name and the index it has */
+static void l2_device_of_another_kind(void)
+{
+	l2_is_up(false);
+	vx.kind = ZEBRA_IF_OTHER;
+	says(&vx);
+	check_told("L2 VXLAN device of another kind: the end is told", "del 101");
+	check("L2 VXLAN device of another kind: no row is left", rows_of(FAR), "none");
+	check("L2 VXLAN device of another kind: its VLAN is nobody's", vlan_named("br", VLAN),
+	      "0 of 0");
+}
+
+static void l2_bridge_of_another_kind(void)
+{
+	l2_is_up(false);
+	br.kind = ZEBRA_IF_OTHER;
+	says(&br);
+	check_told("L2 bridge of another kind: the end is told", "del 101");
+	check("L2 bridge of another kind: that is the reason", reason(L2VNI), "no-bridge");
+	check("L2 bridge of another kind: no row is left", rows_of(FAR), "none");
+}
+
+static void l2_svi_of_another_kind(void)
+{
+	l2_is_up(false);
+	svi.kind = ZEBRA_IF_OTHER;
+	says(&svi);
+	check_told("L2 SVI of another kind: told once, no end", "add 101 on none in default");
+	check("L2 SVI of another kind: the neighbor on it is none of the instance",
+	      neigh_kind(L2VNI, NEAR), "none");
+}
+
+static void bridge_of_another_kind(void)
+{
+	red_is_up(false);
+	br.kind = ZEBRA_IF_OTHER;
+	says(&br);
+	check_told("bridge of another kind: the end is told", "del 4001");
+	check("bridge of another kind: that is the reason", reason(L3VNI), "no-bridge");
+}
+
+/* The devices of an L3 and of an L2 instance are in one VLAN, both have the SVI */
+static void l3_on_the_vlan(bool l3_first)
+{
+	const char *of = l3_first ? "L2 behind L3 on a VLAN" : "L3 behind L2 on a VLAN";
+	char name[96];
+
+	bds_declared();
+	vx.vni = L2VNI;
+	says(&br);
+	says(&svi);
+	says(&host);
+	one_vlan(&host, VLAN, 0);
+	for (int i = 0; i < 2; i++) {
+		const struct says *dev = (i == 0) == l3_first ? &vx_l3 : &vx;
+
+		says(dev);
+		one_vlan(dev, VLAN, 0);
+		settle();
+	}
+	serves(L3VNI);
+	l2_serves(L2VNI);
+	snprintfrr(name, sizeof(name), "%s: it names the L2 one", of);
+	check(name, vlan_named("br", VLAN), "101 of 2");
+	local_mac(VLAN, NEAR);
+	local_neigh(SVI, NEAR);
+	settle();
+	snprintfrr(name, sizeof(name), "%s: whose hosts are heard", of);
+	check(name, mac_kind(L2VNI, NEAR), "local");
+	snprintfrr(name, sizeof(name), "%s: and their neighbors", of);
+	check(name, neigh_kind(L2VNI, NEAR), "local");
+	l2_start_over();
+	gone(&vx_l3);
+	snprintfrr(name, sizeof(name), "%s: the L3 one goes alone", of);
+	check_told(name, "del 4001");
+	snprintfrr(name, sizeof(name), "%s: the VLAN is the L2 one's", of);
+	check(name, vlan_named("br", VLAN), "101 of 1");
+	gone(&vx);
+	snprintfrr(name, sizeof(name), "%s: and nobody's behind it", of);
+	check(name, vlan_named("br", VLAN), "0 of 0");
+}
+
+static void l2_behind_l3(void)
+{
+	l3_on_the_vlan(true);
+}
+
+static void l3_behind_l2(void)
+{
+	l3_on_the_vlan(false);
+}
+
+/* Two L2 instances on one VLAN: it goes on naming the one it names until that leaves */
+static void l2_vlan_names_the_next(void)
+{
+	l2_is_up(false);
+	vx2.vni = OTHER_L2;
+	says(&vx2);
+	one_vlan(&vx2, VLAN, 0);
+	check("L2 two on a VLAN: it names the first one", vlan_named("br", VLAN), "101 of 2");
+	vx.down = true;
+	says(&vx);
+	check("L2 two on a VLAN: the first one goes down, it names the other one",
+	      vlan_named("br", VLAN), "102 of 1");
+	local_mac(VLAN, NEAR);
+	settle();
+	check("L2 two on a VLAN: whose hosts are heard", mac_kind(OTHER_L2, NEAR), "local");
+	vx.down = false;
+	says(&vx);
+	check("L2 two on a VLAN: the first one is back, it goes on naming the other one",
+	      vlan_named("br", VLAN), "102 of 2");
+}
+
+/*
+ * Two L3 instances are on one VLAN. The one that came first has the SVI in its VRF
+ * and a route: its router MAC keeps its row when the other one comes, also beside an
+ * L2 instance, whose name the VLAN has then.
+ */
+static void two_l3_on_a_vlan(bool lower_first, const char *l2)
+{
+	const vni_t first = lower_first ? L3VNI : OTHER_L3;
+	const vrf_id_t tenant = lower_first ? RED_ID : BLUE_ID;
+	struct evpn_nh_holder holder = { .vrf_id = tenant, .table_id = lower_first ? 1010 : 1020 };
+	static struct says vx_l2 = { "vx-l2", VX_L3, ZEBRA_IF_VXLAN, .in = BR, .vni = L2VNI };
+	const uint8_t router_mac = vtep_mac.octet[5];
+	struct ipaddr vtep;
+	char name[128];
+
+	bds_declared();
+	svi.vrf = tenant;
+	vx.vni = first;
+	vx2.vni = lower_first ? OTHER_L3 : L3VNI;
+	says(&br);
+	says(&svi);
+	if (strmatch(l2, "in front")) {
+		says(&vx_l2);
+		one_vlan(&vx_l2, VLAN, 0);
+	}
+	says(&vx);
+	one_vlan(&vx, VLAN, 0);
+	serves(first);
+	assert(str2ipaddr(VTEP, &vtep) == 0);
+	assert(str2prefix("203.0.113.0/24", &holder.p));
+	zebra_vxlan_evpn_vrf_route_add(tenant, &vtep_mac, &vtep, &holder, bgpd->number);
+	at_start(rows_of(router_mac), "br 99");
+	if (strmatch(l2, "between")) {
+		says(&vx_l2);
+		one_vlan(&vx_l2, VLAN, 0);
+	}
+	says(&vx2);
+	one_vlan(&vx2, VLAN, 0);
+	settle();
+	zfdb_br_kick_vlan_rows(if_now(BR), VLAN);
+	snprintfrr(name, sizeof(name), "two L3VNIs, the %s one first, an L2VNI %s: %s",
+		   lower_first ? "lower" : "higher", l2, "the router MAC keeps its row");
+	check(name, rows_of(router_mac), "br 99");
+	snprintfrr(name, sizeof(name), "two L3VNIs, the %s one first, an L2VNI %s: %s",
+		   lower_first ? "lower" : "higher", l2, "the first one serves");
+	check(name, reason(first), "Up");
+}
+
+static void two_l3_lower_first(void)
+{
+	two_l3_on_a_vlan(true, "nowhere");
+}
+
+static void two_l3_lower_first_behind_l2(void)
+{
+	two_l3_on_a_vlan(true, "in front");
+}
+
+static void two_l3_lower_first_l2_between(void)
+{
+	two_l3_on_a_vlan(true, "between");
+}
+
+static void two_l3_higher_first(void)
+{
+	two_l3_on_a_vlan(false, "nowhere");
+}
+
+static void two_l3_higher_first_behind_l2(void)
+{
+	two_l3_on_a_vlan(false, "in front");
+}
+
+static void two_l3_higher_first_l2_between(void)
+{
+	two_l3_on_a_vlan(false, "between");
 }
 
 /* Each case changes the devices as it likes: it runs in a child of its own. */
@@ -1168,6 +2002,45 @@ int main(int argc, char **argv)
 	in_child("link below: the case ran to its end", link_below);
 	in_child("instance ends behind a mark: the case ran to its end", mark_without_instance);
 	in_child("next hop without a tenant: the case ran to its end", segment_without_tenant);
+	in_child("bridge of another kind: the case ran to its end", bridge_of_another_kind);
+
+	in_child("two L3VNIs, the lower one first: the case ran to its end", two_l3_lower_first);
+	in_child("two L3VNIs, the lower one first, behind an L2VNI: the case ran to its end",
+		 two_l3_lower_first_behind_l2);
+	in_child("two L3VNIs, the lower one first, an L2VNI between: the case ran to its end",
+		 two_l3_lower_first_l2_between);
+	in_child("two L3VNIs, the higher one first: the case ran to its end", two_l3_higher_first);
+	in_child("two L3VNIs, the higher one first, behind an L2VNI: the case ran to its end",
+		 two_l3_higher_first_behind_l2);
+	in_child("two L3VNIs, the higher one first, an L2VNI between: the case ran to its end",
+		 two_l3_higher_first_l2_between);
+
+	in_child("L2 again: the case ran to its end", l2_message_without_change);
+	in_child("L2 filtering switched: the case ran to its end", l2_filtering_switched);
+	in_child("L2 filtering off below a single device: the case ran to its end",
+		 l2_single_without_filtering);
+	in_child("L2 other VLAN: the case ran to its end", l2_other_vlan);
+	in_child("L2 other VLAN of a single device: the case ran to its end", l2_other_vlan_single);
+	in_child("L2 other VLAN without bgpd: the case ran to its end", l2_other_vlan_without_bgpd);
+	in_child("L2 other bridge: the case ran to its end", l2_other_bridge);
+	in_child("L2 other bridge at once: the case ran to its end", l2_other_bridge_at_once);
+	in_child("L2 exchange: the case ran to its end", l2_exchange);
+	in_child("L2 takes the VLAN another one leaves: the case ran to its end",
+		 l2_takes_the_vlan_left);
+	in_child("L2 takes the VLAN of a VNI that goes: the case ran to its end",
+		 l2_takes_the_vlan_of_an_end);
+	in_child("L2 SVI down: the case ran to its end", l2_svi_down);
+	in_child("L2 second SVI: the case ran to its end", l2_second_svi);
+	in_child("L2 SVI of another tenant: the case ran to its end", l2_svi_of_another_tenant);
+	in_child("L2 device deleted: the case ran to its end", l2_device_deleted);
+	in_child("L2 single device deleted: the case ran to its end", l2_single_device_deleted);
+	in_child("L2 VXLAN device of another kind: the case ran to its end",
+		 l2_device_of_another_kind);
+	in_child("L2 bridge of another kind: the case ran to its end", l2_bridge_of_another_kind);
+	in_child("L2 SVI of another kind: the case ran to its end", l2_svi_of_another_kind);
+	in_child("L2 behind L3 on a VLAN: the case ran to its end", l2_behind_l3);
+	in_child("L3 behind L2 on a VLAN: the case ran to its end", l3_behind_l2);
+	in_child("L2 two on a VLAN: the case ran to its end", l2_vlan_names_the_next);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
