@@ -123,6 +123,14 @@ struct zserv {
 	 */
 	uint32_t generation;
 
+	/*
+	 * A later session of the same protocol, instance and session id said
+	 * HELLO: the daemon went on without this one. Nothing it says is
+	 * heard from then on, also when the later one is gone
+	 * (zserv_client_is_newest()). Main pthread only.
+	 */
+	bool followed;
+
 	/* For managing this node in the client list */
 	struct zserv_client_list_item client_list_entry;
 
@@ -457,9 +465,9 @@ static inline uint32_t zserv_client_number(const struct zserv *client)
 extern bool zserv_session_is_open(uint32_t number);
 
 /*
- * Whether client is the session that a lookup of its protocol, instance and
- * session id finds, and none that connected behind it ended before and is kept
- * for its restart: none of its daemon connected behind it and said HELLO.
+ * Whether none of its daemon connected behind the session client and said
+ * HELLO: neither one that is or was listed beside it (followed), nor one that
+ * ended before its own HELLO and is kept for its restart.
  */
 extern bool zserv_client_is_newest(const struct zserv *client);
 

@@ -64,7 +64,7 @@ static int zsock;
 static bool started_p;
 
 /* The lock that protects access to zapi client objects */
-static pthread_mutex_t client_mutex;
+static pthread_mutex_t client_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static struct zserv *find_client_internal(uint8_t proto,
 					  unsigned short instance,
@@ -867,6 +867,13 @@ void zserv_client_identified(struct zserv *client)
 			if (!other->generation || other->proto != client->proto ||
 			    other->instance != client->instance)
 				continue;
+			/* whichever of the two HELLOs is handled last */
+			if (other->session_id == client->session_id) {
+				if (other->number < client->number)
+					other->followed = true;
+				else
+					client->followed = true;
+			}
 			if (other->number < client->number)
 				before = other->generation;
 			else if (!behind)
@@ -1113,9 +1120,6 @@ void zserv_close(void)
 	 */
 	close(zsock);
 	zsock = -1;
-
-	/* Free client list's mutex */
-	pthread_mutex_destroy(&client_mutex);
 
 	started_p = false;
 }
@@ -1814,9 +1818,7 @@ bool zserv_session_is_open(uint32_t number)
 
 bool zserv_client_is_newest(const struct zserv *client)
 {
-	return client == zserv_find_client_session(client->proto, client->instance,
-						   client->session_id) &&
-	       !zebra_gr_is_older_than_stale(client);
+	return !client->followed && !zebra_gr_is_older_than_stale(client);
 }
 
 /* This command is for debugging purpose. */
@@ -1909,7 +1911,6 @@ void zserv_init(void)
 
 	/* Misc init. */
 	zsock = -1;
-	pthread_mutex_init(&client_mutex, NULL);
 
 	install_element(ENABLE_NODE, &show_zebra_client_cmd);
 	install_element(ENABLE_NODE, &show_zebra_client_summary_cmd);

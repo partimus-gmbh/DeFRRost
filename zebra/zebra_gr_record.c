@@ -70,16 +70,6 @@ struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record, enum z
 	case ZEBRA_GR_SESSION_BACK:
 		record->away = false;
 		break;
-	case ZEBRA_GR_OLDER_SESSION_ENDS:
-		/* the end of the later session made all of it stale already */
-		if (record->away)
-			break;
-		for (family = 0; family < ZEBRA_GR_NFAMILIES; family++)
-			if (record->complete[family])
-				todo.sweep |= 1 << family;
-		if (!all_complete(record, evpn))
-			timer_runs(record, &todo);
-		break;
 	case ZEBRA_GR_TIME_OVER:
 		record->timer = false;
 		record->over = true;
@@ -94,6 +84,37 @@ struct zebra_gr_todo zebra_gr_record_step(struct zebra_gr_record *record, enum z
 		break;
 	}
 
+	return todo;
+}
+
+struct zebra_gr_todo zebra_gr_record_older_ends(struct zebra_gr_record *record,
+						const struct zebra_gr_record *older,
+						bool older_first, bool evpn)
+{
+	struct zebra_gr_todo todo = {};
+
+	if (!older)
+		return todo;
+
+	if (record->away) {
+		/* the end of the stale time swept what any ended session said */
+		if (!record->timer)
+			return todo;
+	} else {
+		for (enum zebra_gr_family family = 0; family < ZEBRA_GR_NFAMILIES; family++)
+			if (record->complete[family])
+				todo.sweep |= 1 << family;
+		if (all_complete(record, evpn))
+			return todo;
+	}
+
+	if (older->timer && (!record->timer || older_first)) {
+		record->timer = true;
+		record->over = false;
+		todo.timer_taken = true;
+	} else {
+		timer_runs(record, &todo);
+	}
 	return todo;
 }
 

@@ -1616,5 +1616,5 @@ void zebra_evpn_cfg_cleanup(struct zebra_evpn *zevpn, void *ctxt)
 	}
 
 	zebra_evpn_remote_end(zevpn, cut, wctx->left);
-	zebra_evpn_rcv_peers_end(zevpn, cut);
+	zebra_evpn_rcv_peers_end(zevpn, cut, wctx->left);
 }

@@ -1567,8 +1567,8 @@ static bool one_order_of_sessions(const enum session_event *order, bool restarts
 				break;
 			deletes = order[i] == OLD_DELETES || order[i] == NEW_DELETES;
 			session_says(clients[who], GROUP_ID, deletes ? 0 : READ_MASK);
-			/* the old one again when nothing is left of the new one */
-			if (who == OLD && said && (clients[NEW] || restarts))
+			/* nobody hears the old one behind the new one, gone or not */
+			if (who == OLD && said)
 				break;
 			waits = who;
 			ends = deletes;

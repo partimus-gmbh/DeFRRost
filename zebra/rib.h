@@ -554,9 +554,11 @@ extern void rib_evpn_next_hops_moved(const struct route_node *rn, const struct r
 				     vrf_id_t old_vrf_id);
 /*
  * The remote EVPN state a client session sent (ESs, MAC/IP routes, VTEPs, the
- * next hops of ESs), queued for processing. It belongs to that session: its close drops the
- * adds still queued and keeps the deletes (zebra_rib_queue_evpn_client_gone()),
- * and of an add of an ES VTEP what the session took back with it.
+ * next hops of ESs), queued for processing. It belongs to that session: its close asks of
+ * the adds still queued what it asks of the state they make (zebra_gr_keeps_evpn_state()).
+ * Kept, they are applied in their turn. Not kept, they are dropped, the deletes are done,
+ * and of an add of an ES VTEP what the session took back with it
+ * (zebra_rib_queue_evpn_client_gone()).
  */
 /* No such message waits in zebra's queue. */
 bool zebra_rib_queue_evpn_empty(void);
@@ -580,7 +582,10 @@ int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 				      const struct zserv *client);
 /* bgpd's end of what it told of a VNI, behind what waits (zebra_evpn_remote_end_vni()) */
 extern int zebra_rib_queue_evpn_remote_end(vni_t vni, const struct zserv *client);
-/* The session client ended: the remote EVPN adds it queued are not applied. */
+/*
+ * The session client ended and no graceful restart keeps its EVPN state: the
+ * remote EVPN adds it queued are not applied.
+ */
 extern void zebra_rib_queue_evpn_client_gone(const struct zserv *client);
 
 extern void meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf);

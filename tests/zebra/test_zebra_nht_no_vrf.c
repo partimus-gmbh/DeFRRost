@@ -112,6 +112,8 @@ static void register_for_a_vrf_gone(void)
 
 int main(int argc, char **argv)
 {
+	zserv_stale_client_list_init(&zrouter.stale_client_list);
+
 	unregister_for_a_vrf_gone();
 	register_for_a_vrf_gone();
 

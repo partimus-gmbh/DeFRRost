@@ -4174,9 +4174,9 @@ void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 	for (ALL_LIST_ELEMENTS(l, node, nnode, w)) {
 		/*
 		 * An add applied after the close would outlive the session.
-		 * A delete is a withdrawal the session made: graceful restart
-		 * keeps the state it removes, and nobody sends it again. So is
-		 * what an add does not have any more.
+		 * A delete is a withdrawal the session made: it is done, in
+		 * front of what the next session says. So is what an add does
+		 * not have any more.
 		 */
 		if (w->session != zserv_client_number(client) || !w->add_p)
 			continue;
