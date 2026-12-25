@@ -1319,6 +1319,8 @@ static void pair(const struct shape *asked, const struct shape *other, size_t fi
 	second = entry_of(other, B);
 	re_list_add_head(&dest->routes, first);
 	re_list_add_tail(&dest->routes, second);
+	rib_table_entry_comes(rn);
+	rib_table_entry_comes(rn);
 	while (kernel.first != kernel.end) {
 		kernel_takes();
 		zebra_hears();
