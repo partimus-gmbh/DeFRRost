@@ -70,6 +70,7 @@
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_nhg_private.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
@@ -2080,32 +2081,51 @@ static void ending_groups(const char *device)
 		     "0 (2) kept");
 }
 
-/* The host route on group n, in a table of vrf_id now: is it on the group, is it decided again */
-static void check_host_route(const char *name, unsigned int n, vrf_id_t vrf_id, uint32_t table,
-			     const char *want)
+/* The host route on group n, in a table of vrf_id, NULL without one */
+static const struct route_entry *host_route_of(unsigned int n, vrf_id_t vrf_id, uint32_t table)
 {
 	struct route_table *rt = zebra_vrf_lookup_table_with_table_id(AFI_IP, SAFI_UNICAST, vrf_id,
 								      table);
-	uint32_t id = zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + n;
+	const struct route_entry *found = NULL;
 	struct prefix p = host_of_group(n);
-	char title[160], got[64] = "none";
 	struct route_node *rn;
 	struct route_entry *re;
 
 	rn = rt ? route_node_lookup(rt, &p) : NULL;
-	if (rn) {
-		RNODE_FOREACH_RE (rn, re)
-			snprintfrr(got, sizeof(got), "%s, %s",
-				   re->nhe == zebra_nhg_lookup_id(id) ? "on the group"
-								      : "on another group",
-				   CHECK_FLAG(re->status, ROUTE_ENTRY_CHANGED) && zrouter.mq->size
-					   ? "decided again"
-					   : "left alone");
-		route_unlock_node(rn);
-	}
+	if (!rn)
+		return NULL;
+	RNODE_FOREACH_RE (rn, re)
+		found = re;
+	route_unlock_node(rn);
+	return found;
+}
+
+/*
+ * The host route on group n, in a table of vrf_id now, with the queue worked off:
+ * is it on the group, was it decided and written again since it was written as
+ * before says.
+ */
+static void check_host_route(const char *name, unsigned int n, vrf_id_t vrf_id, uint32_t table,
+			     uint32_t before, const char *want)
+{
+	uint32_t id = zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + n;
+	const struct route_entry *re;
+	char title[160], got[64] = "none";
+
+	queue_settle();
+	re = host_route_of(n, vrf_id, table);
+	if (re)
+		snprintfrr(got, sizeof(got), "%s, %s",
+			   re->nhe == zebra_nhg_lookup_id(id) ? "on the group" : "on another group",
+			   re->dplane_sequence != before ? "decided again" : "left alone");
 	snprintfrr(title, sizeof(title), "told: %s", name);
 	check(title, got, want);
-	queue_settle();
+}
+
+/* When the host route on group n was last written */
+static uint32_t host_route_written(unsigned int n, vrf_id_t vrf_id, uint32_t table)
+{
+	return host_route_of(n, vrf_id, table)->dplane_sequence;
 }
 
 /*
@@ -2116,6 +2136,7 @@ static void check_host_route(const char *name, unsigned int n, vrf_id_t vrf_id, 
 static void told_groups(const char *device)
 {
 	const char *const *nh = leaf_forms[0].nh;
+	uint32_t written;
 
 	declare_red();
 	(void)vxlan_new("vx-leaves", is_svd(device), RED_L3VNI, RED_VLAN);
@@ -2127,32 +2148,37 @@ static void told_groups(const char *device)
 
 	leaves_group_add(1, red_svi, nh, 0x3);
 	host_route_add(1);
+	written = host_route_written(1, RED_ID, RED_TABLE);
 	leaves_group_add(1, red_svi, nh, 0x1);
-	check_host_route("a leaf less, the kernel has the group", 1, RED_ID, RED_TABLE,
+	check_host_route("a leaf less, the kernel has the group", 1, RED_ID, RED_TABLE, written,
 			 "on the group, left alone");
 	zebra_nhg_enable_kernel_nexthops(false);
 	leaves_group_add(1, red_svi, nh, 0x3);
-	check_host_route("a leaf more, the route has them itself", 1, RED_ID, RED_TABLE,
+	check_host_route("a leaf more, the route has them itself", 1, RED_ID, RED_TABLE, written,
 			 "on the group, decided again");
+	written = host_route_written(1, RED_ID, RED_TABLE);
 	leaves_group_add(1, red_svi, nh, 0x6);
-	check_host_route("another leaf, the route has them itself", 1, RED_ID, RED_TABLE,
+	check_host_route("another leaf, the route has them itself", 1, RED_ID, RED_TABLE, written,
 			 "on the group, decided again");
+	written = host_route_written(1, RED_ID, RED_TABLE);
 	leaves_group_add(1, red_svi, nh, 0x6);
 	check_host_route("the same leaves, the route has them itself", 1, RED_ID, RED_TABLE,
-			 "on the group, left alone");
+			 written, "on the group, left alone");
 	zebra_nhg_enable_kernel_nexthops(true);
 
 	leaves_group_add(2, red_svi, nh, 0x3);
 	table_host_route_waits(2, VRF_DEFAULT, LATE_TABLE, ZEBRA_FLAG_TABLEID);
 	queue_settle();
+	written = host_route_written(2, VRF_DEFAULT, LATE_TABLE);
 	vrf_device("LATE", LATE_ID, LATE_TABLE);
-	check_host_route("a VRF takes the table", 2, LATE_ID, LATE_TABLE,
+	check_host_route("a VRF takes the table", 2, LATE_ID, LATE_TABLE, written,
 			 "on the group, decided again");
 	leaves_group_add(3, red_svi, nh, 0x3);
 	table_host_route_waits(3, BLUE_ID, BLUE_TABLE, ZEBRA_FLAG_TABLEID);
 	queue_settle();
+	written = host_route_written(3, BLUE_ID, BLUE_TABLE);
 	vrf_disable(vrf_lookup_by_id(BLUE_ID));
-	check_host_route("the VRF of the table goes", 3, VRF_DEFAULT, BLUE_TABLE,
+	check_host_route("the VRF of the table goes", 3, VRF_DEFAULT, BLUE_TABLE, written,
 			 "on the group, decided again");
 	leaves_group_waits(3, red_svi, nh, 0);
 	queue_settle();
@@ -2260,6 +2286,261 @@ static void used_groups(const char *device)
 	queue_settle();
 	check_leaves(device, family, "bgpd says a leaf to the tenant that is back", 1, nh,
 		     "0 (1) held");
+}
+
+/*
+ * The walks over the routes of RED, the groups of bgpd given to the dataplane,
+ * and the devices looked for by their number: that goes through all VRFs.
+ */
+static const struct route_table *walked;
+static unsigned int walks, installs, searches;
+
+__typeof__(if_lookup_by_index) __real_if_lookup_by_index;
+__typeof__(if_lookup_by_index) __wrap_if_lookup_by_index;
+
+struct interface *__wrap_if_lookup_by_index(ifindex_t ifindex, vrf_id_t vrf_id)
+{
+	searches++;
+	return __real_if_lookup_by_index(ifindex, vrf_id);
+}
+
+__typeof__(route_top) __real_route_top;
+__typeof__(route_top) __wrap_route_top;
+
+struct route_node *__wrap_route_top(struct route_table *table)
+{
+	walks += table == walked;
+	return __real_route_top(table);
+}
+
+__typeof__(dplane_nexthop_add) __real_dplane_nexthop_add;
+__typeof__(dplane_nexthop_add) __wrap_dplane_nexthop_add;
+
+enum zebra_dplane_result __wrap_dplane_nexthop_add(struct nhg_hash_entry *nhe)
+{
+	installs += PROTO_OWNED(nhe);
+	return __real_dplane_nexthop_add(nhe);
+}
+
+/* The queue is worked off, and what that cost */
+static void check_work(const char *device, const char *name, const char *want)
+{
+	char title[160], got[64];
+
+	walks = installs = 0;
+	queue_settle();
+	snprintfrr(got, sizeof(got), "%u walks, %u installs", walks, installs);
+	snprintfrr(title, sizeof(title), "%s: exchange, %s", device, name);
+	check(title, got, want);
+}
+
+static void segment_groups_wait(const char *const *nh, unsigned int mask)
+{
+	for (unsigned int n = 1; n <= 3; n++)
+		leaves_group_waits(n, red_svi, nh, mask);
+}
+
+/*
+ * Three groups of one segment, each with a route. A leaf comes and goes, by the
+ * members bgpd says and by its hold, in both orders: each group is given to the
+ * dataplane once, and no route is looked at. Groups that can be used no more, or
+ * can again, tell all their routes in one walk.
+ */
+static void exchange_costs(const char *device)
+{
+	const char *const *nh = leaf_forms[0].nh;
+	char title[160], got[16];
+
+	zrouter.nhg_keep = ZEBRA_DEFAULT_NHG_KEEP_TIMER;
+	zebra_router_set_supports_nhgs(true);
+	declare_red();
+	(void)vxlan_new("vx-leaves", is_svd(device), RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	segment_leaf_waits(nh[0], true);
+	segment_leaf_waits(nh[1], true);
+	segment_groups_wait(nh, 0x3);
+	for (unsigned int n = 1; n <= 3; n++)
+		host_route_waits(n);
+	queue_settle();
+	walked = red_table();
+
+	segment_groups_wait(nh, 0x2);
+	check_work(device, "a leaf goes from the members", "0 walks, 3 installs");
+	segment_leaf_waits(nh[0], false);
+	check_work(device, "then its hold ends", "0 walks, 0 installs");
+	segment_groups_wait(nh, 0x3);
+	check_work(device, "it is back among the members", "0 walks, 0 installs");
+	segment_leaf_waits(nh[0], true);
+	check_work(device, "then it is held", "0 walks, 3 installs");
+	segment_leaf_waits(nh[0], false);
+	check_work(device, "a leaf's hold ends", "0 walks, 3 installs");
+	segment_groups_wait(nh, 0x2);
+	check_work(device, "then it goes from the members", "0 walks, 0 installs");
+	segment_leaf_waits(nh[0], true);
+	check_work(device, "a leaf is held", "0 walks, 0 installs");
+	segment_groups_wait(nh, 0x3);
+	check_work(device, "then it is among the members", "0 walks, 3 installs");
+	segment_groups_wait(nh, 0x3);
+	check_work(device, "the same members", "0 walks, 0 installs");
+
+	segment_groups_wait(nh, 0x4);
+	check_work(device, "members that cannot be used", "1 walks, 0 installs");
+	check_host_fib(device, "members that cannot be used", 1, "out");
+	check_host_fib(device, "members that cannot be used, the last group", 3, "out");
+	segment_groups_wait(nh, 0x3);
+	check_work(device, "members that can be used again", "1 walks, 3 installs");
+	check_host_fib(device, "members that can be used again", 1, "in");
+	check_host_fib(device, "members that can be used again, the last group", 3, "in");
+	segment_leaf_waits(nh[0], false);
+	segment_leaf_waits(nh[1], false);
+	check_work(device, "both leaves go", "1 walks, 0 installs");
+	/* what a word has to tell is told with what a look finds */
+	leaves_group_waits(1, red_svi, nh, 0x4);
+	segment_leaf_waits(nh[0], true);
+	segment_leaf_waits(nh[2], true);
+	check_work(device, "each has another leaf again", "1 walks, 3 installs");
+	check_host_fib(device, "another leaf by the members", 1, "in");
+	check_host_fib(device, "another leaf by its hold", 2, "in");
+
+	/* the next hops of both leaves are there, each knows its device */
+	segment_groups_wait(nh, 0x1);
+	segment_leaf_waits(nh[1], true);
+	queue_settle();
+	searches = 0;
+	segment_groups_wait(nh, 0x3);
+	queue_settle();
+	segment_groups_wait(nh, 0x2);
+	queue_settle();
+	snprintfrr(title, sizeof(title), "%s: exchange, devices looked for", device);
+	snprintfrr(got, sizeof(got), "%u", searches);
+	check(title, got, "0");
+	walked = NULL;
+}
+
+/* What can happen to a group */
+static const struct {
+	const char *name;
+	/* bgpd says it with these members, 0: it does not */
+	unsigned int mask;
+	char what;
+} group_events[] = {
+	{ "a leaf less", 0x1 },
+	{ "the same leaves", 0x3 },
+	{ "a leaf more", 0x7 },
+	{ "a leaf's hold ends", 0, '-' },
+	{ "another leaf is held", 0, '+' },
+	{ "a delete", 0, 'd' },
+	{ "the session's end", 0, 's' },
+	{ "the SVI goes down", 0, 'v' },
+	{ "the SVI comes up", 0, '^' },
+};
+
+static void group_event_run(unsigned int event, const char *const *nh)
+{
+	/* the second group has no route, and a leaf of the first */
+	for (unsigned int n = 1; group_events[event].mask && n <= 2; n++)
+		leaves_group_waits(n, red_svi, nh, group_events[event].mask);
+	switch (group_events[event].what) {
+	case '-':
+		segment_leaf_waits(nh[0], false);
+		break;
+	case '+':
+		segment_leaf_waits(nh[2], true);
+		break;
+	case 'd':
+		leaves_group_waits(1, red_svi, nh, 0);
+		leaves_group_waits(2, red_svi, nh, 0);
+		break;
+	case 's':
+		zebra_nhg_session_ended(ZEBRA_ROUTE_BGP, 0, 0, bgp_session.number);
+		break;
+	case 'v':
+		svi_up(red_svi, false);
+		break;
+	case '^':
+		svi_up(red_svi, true);
+		break;
+	default:
+		break;
+	}
+}
+
+/* Each reference on a group and on a next hop that groups use has its holder */
+static void refs_look(struct hash_bucket *bucket, void *arg)
+{
+	struct nhg_hash_entry *nhe = bucket->data;
+	struct nhg_connected *dep;
+	struct route_entry *re;
+	struct route_node *rn;
+	char *wrong = arg;
+	uint32_t want = 0;
+
+	if (PROTO_OWNED(nhe)) {
+		want += !!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD);
+		for (rn = route_top(red_table()); rn; rn = route_next(rn))
+			RNODE_FOREACH_RE (rn, re)
+				want += (re->nhe == nhe) + (re->nhe_received == nhe);
+	} else if (nexthop_leaf(nhe->nhg.nexthop, &(struct ipaddr){}) &&
+		   zebra_nhg_depends_is_empty(nhe)) {
+		frr_each (nhg_connected_tree, &nhe->nhg_dependents, dep)
+			want += dep->nhe->refcnt + 1;
+	} else {
+		return;
+	}
+	want += !!CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEP_AROUND);
+	if (nhe->refcnt != want && !*wrong)
+		snprintfrr(wrong, 96, "%pNG has %u, not %u", nhe, nhe->refcnt, want);
+}
+
+/*
+ * Any two of these events, with the queue worked off in between or not: the
+ * route's group is the entry that it was, and all references have a holder.
+ */
+static void exchange_pairs(const char *device)
+{
+	uint32_t id = zclient_get_nhg_start(ZEBRA_ROUTE_BGP) + 1;
+	const char *const *nh = leaf_forms[0].nh;
+	char title[160], moved[160] = "", refs[256] = "";
+
+	zrouter.nhg_keep = ZEBRA_DEFAULT_NHG_KEEP_TIMER;
+	zebra_router_set_supports_nhgs(true);
+	declare_red();
+	(void)vxlan_new("vx-leaves", is_svd(device), RED_L3VNI, RED_VLAN);
+
+	for (unsigned int i = 0; i < 2 * array_size(group_events) * array_size(group_events); i++) {
+		unsigned int first = i / 2 / array_size(group_events);
+		unsigned int second = i / 2 % array_size(group_events);
+		const struct nhg_hash_entry *nhe;
+		char wrong[96] = "";
+
+		svi_up(red_svi, true);
+		segment_leaf_waits(nh[0], true);
+		segment_leaf_waits(nh[1], true);
+		segment_leaf_waits(nh[2], false);
+		leaves_group_waits(1, red_svi, nh, 0x3);
+		leaves_group_waits(2, red_svi, nh, 0x3);
+		host_route_waits(1);
+		queue_settle();
+		nhe = zebra_nhg_lookup_id(id);
+
+		group_event_run(first, nh);
+		if (i % 2)
+			queue_settle();
+		group_event_run(second, nh);
+		queue_settle();
+		hash_iterate(zrouter.nhgs_id, refs_look, wrong);
+		if (*wrong && !*refs)
+			snprintfrr(refs, sizeof(refs), "%s, %s: %s", group_events[first].name,
+				   group_events[second].name, wrong);
+		if (zebra_nhg_lookup_id(id) != nhe && !*moved)
+			snprintfrr(moved, sizeof(moved), "another behind: %s, %s",
+				   group_events[first].name, group_events[second].name);
+	}
+	snprintfrr(title, sizeof(title), "%s: exchange, the entry behind any two events", device);
+	check(title, *moved ? moved : "the same", "the same");
+	snprintfrr(title, sizeof(title), "%s: exchange, the references behind any two events",
+		   device);
+	check(title, *refs ? refs : "add up", "add up");
 }
 
 static void rmac_sweep_forms(const char *device)
@@ -3627,6 +3908,10 @@ int main(int argc, char **argv)
 	in_child("told", told_groups, " of a group that is told");
 	in_child(OWN_DEVICE, used_groups, " of a group in use");
 	in_child(SVD, used_groups, " of a group in use");
+	in_child(OWN_DEVICE, exchange_costs, " of what an exchange costs");
+	in_child(SVD, exchange_costs, " of what an exchange costs");
+	in_child(OWN_DEVICE, exchange_pairs, " of two events");
+	in_child(SVD, exchange_pairs, " of two events");
 	in_child(OWN_DEVICE, rmac_sweep_forms, " of two forms");
 	in_child(SVD, rmac_sweep_forms, " of two forms");
 	in_child(OWN_DEVICE, rmac_no_vlan, " of no VLAN");

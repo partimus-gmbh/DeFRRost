@@ -602,11 +602,7 @@ done:
 			re->nhe_received = new_nhghe;
 		}
 
-		/*
-		 * Return true if we are deleting the previous NHE
-		 * Note: we dont check the return value of the function anywhere
-		 * except at rib_handle_nhg_replace().
-		 */
+		/* Return true if we are deleting the previous NHE */
 		if (old_nhg->refcnt == 1)
 			ret = 1;
 
@@ -614,50 +610,6 @@ done:
 	}
 
 	return ret;
-}
-
-void rib_handle_nhgs_replaced(void)
-{
-	struct zebra_router_table *zrt;
-	struct nhg_hash_entry *old, *new;
-	struct route_node *rn;
-	struct route_entry *re, *next;
-	bool told;
-
-	/* We have to do them ALL */
-	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables) {
-		for (rn = route_top(zrt->table); rn; rn = srcdest_route_next(rn)) {
-			told = false;
-			RNODE_FOREACH_RE_SAFE (rn, re, next) {
-				old = re->nhe;
-				new = old ? old->replacement : NULL;
-				if (!new)
-					continue;
-				if (old->replacement_tells) {
-					SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
-					told = true;
-				}
-				/*
-				 * If nhe_received points to the old entry,
-				 * migrate it to the new one before
-				 * route_entry_update_nhe() releases the ref of
-				 * re->nhe: the old one is freed behind the walk.
-				 * nhe_received that already points to a different
-				 * NHG (the true original received NHG) is left
-				 * untouched.
-				 */
-				if (re->nhe_received == old) {
-					zebra_nhg_decrement_ref(old);
-					zebra_nhg_increment_ref(new);
-					re->nhe_received = new;
-				}
-				(void)route_entry_update_nhe(re, new);
-			}
-			/* also a prefix that waits: an entry is resolved only if it is marked */
-			if (told)
-				rib_queue_add(rn);
-		}
-	}
 }
 
 struct route_entry *rib_match(afi_t afi, safi_t safi, vrf_id_t vrf_id,
@@ -4903,9 +4855,10 @@ static void evpn_look_settle(const struct evpn_looks_head *looks, const struct r
 }
 
 /*
- * The groups that looks are about are decided again, then the routes. A prefix
- * that waits already is queued all the same: its processing resolves only an
- * entry that is marked.
+ * The groups that looks are about are decided again, then the routes, and with
+ * them those on every group that has something to tell. A prefix that waits
+ * already is queued all the same: its processing resolves only an entry that is
+ * marked.
  */
 static void evpn_looks_run(const struct evpn_looks_head *looks)
 {
@@ -4913,17 +4866,16 @@ static void evpn_looks_run(const struct evpn_looks_head *looks)
 	struct rib_table_info *info;
 	struct route_entry *re;
 	struct route_node *rn;
-	bool all = false, settle = false, routes = false, changed;
-	struct nhg_hash_entry **replaced = NULL;
+	bool all = false, settle = false, routes = false, told = false, changed;
 
 	frr_each (evpn_looks_const, looks, look) {
 		all = all || CHECK_FLAG(look->work, EVPN_LOOK_ALL);
 		settle = settle || CHECK_FLAG(look->work, EVPN_LOOK_SETTLE);
 		routes = routes || CHECK_FLAG(look->work, ~EVPN_LOOK_GROUPS);
-		zebra_nhg_evpn_look(look->tenant, &replaced);
+		told = zebra_nhg_evpn_look(look->tenant) || told ||
+		       CHECK_FLAG(look->work, EVPN_LOOK_TOLD);
 	}
-	zebra_nhg_replaced_done(&replaced);
-	if (!routes)
+	if (!routes && !told)
 		return;
 
 	frr_each_safe (rib_routed_tables, &routed_tables, info) {
@@ -4933,7 +4885,8 @@ static void evpn_looks_run(const struct evpn_looks_head *looks)
 			RNODE_FOREACH_RE (rn, re) {
 				if (settle)
 					evpn_look_settle(looks, rn, re);
-				if (!evpn_look_means(looks, table, all, re))
+				if (!(re->nhe && CHECK_FLAG(re->nhe->flags, NEXTHOP_GROUP_TELLS)) &&
+				    !evpn_look_means(looks, table, all, re))
 					continue;
 				SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 				changed = true;
@@ -4942,6 +4895,8 @@ static void evpn_looks_run(const struct evpn_looks_head *looks)
 				rib_queue_add(rn);
 		}
 	}
+	if (told)
+		zebra_nhg_told();
 }
 
 void rib_table_entry_comes(const struct route_node *rn)

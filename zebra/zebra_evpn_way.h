@@ -105,6 +105,8 @@ struct evpn_way_offer {
 #define EVPN_LOOK_SETTLE                                                                          \
 	0x4 /* first, from the RIB, what the tenant's routes hold in its instance */
 #define EVPN_LOOK_GROUPS 0x8 /* the groups alone, no route by itself */
+/* the routes on groups with NEXTHOP_GROUP_TELLS, whomever they name: the tenant is VRF_UNKNOWN */
+#define EVPN_LOOK_TOLD 0x10
 
 /* The work that follows from what an instance offered and offers now, 0 for none */
 extern unsigned int evpn_way_offer_asks(const struct evpn_way_offer *held,

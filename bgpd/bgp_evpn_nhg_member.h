@@ -79,7 +79,7 @@ enum evpn_nhg_step {
 	EVPN_NHG_DELETE_THEN_ROUTES,
 };
 
-/* active: zebra has the group. changed: its members can be others now. */
+/* active: zebra has the group. changed: its members are others than zebra was told. */
 extern enum evpn_nhg_step evpn_nhg_step(bool active, bool any_member, bool changed);
 
 #ifdef __cplusplus

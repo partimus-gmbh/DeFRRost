@@ -105,12 +105,6 @@ struct nhg_hash_entry {
 
 	/* the groups of daemons whose members name a tenant, by that and by number */
 	struct nhg_named_item named_item;
-	/*
-	 * The entry that has the number now, and whether the routes that are still
-	 * on this one are told when they go over (rib_handle_nhgs_replaced()).
-	 */
-	struct nhg_hash_entry *replacement;
-	bool replacement_tells;
 
 /*
  * Is this nexthop group valid, ie all nexthops are fully resolved.
@@ -210,6 +204,13 @@ struct nhg_hash_entry {
  * the queue that name the group by its number (zebra_nhg_settle()).
  */
 #define NEXTHOP_GROUP_PROTO_ENDING (1 << 13)
+
+/*
+ * The routes on the group have something to decide again since its members were
+ * exchanged. It stays set over later exchanges, until the walk over the routes
+ * that tells them (zebra_nhg_told()).
+ */
+#define NEXTHOP_GROUP_TELLS (1 << 14)
 };
 
 /* Upper 4 bits of the NHG are reserved for indicating the NHG type */
@@ -391,7 +392,8 @@ zebra_nhg_rib_find_nhe(struct nhg_hash_entry *rt_nhe, afi_t rt_afi);
  */
 
 /*
- * Add NHE. If already exists, Replace.
+ * Add NHE. If already exists, it gets these members, and stays the entry that
+ * its routes are on.
  *
  * The daemon holds it from here on. session is the number of the one that said
  * it: with the end of that the hold ends (zebra_nhg_session_ended()).
@@ -420,14 +422,13 @@ bool nexthop_leaf(const struct nexthop *nh, struct ipaddr *vtep_ip);
 /*
  * Something changed that decides which members of the groups of tenant are
  * used: its L3 instance, or a VTEP there. Each group whose members are decided
- * otherwise now gets a new entry, with the life of the old one. The old entries
- * are added to replaced (darr), their routes go over with
- * zebra_nhg_replaced_done().
+ * otherwise now has those from here on. True if routes on one of them have
+ * something to decide again (NEXTHOP_GROUP_TELLS).
  */
-void zebra_nhg_evpn_look(vrf_id_t tenant, struct nhg_hash_entry ***replaced);
+bool zebra_nhg_evpn_look(vrf_id_t tenant);
 
-/* One walk over the routes for all entries of replaced, which end with it */
-void zebra_nhg_replaced_done(struct nhg_hash_entry ***replaced);
+/* The walk over the routes told those on each group with NEXTHOP_GROUP_TELLS */
+void zebra_nhg_told(void);
 
 /*
  * The longest stretch of the numbers of a protocol that zebra has no group of,

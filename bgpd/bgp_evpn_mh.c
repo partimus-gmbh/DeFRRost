@@ -118,7 +118,7 @@ static struct bgp_evpn_es_vtep *bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp
 static void bgp_evpn_es_cons_checks_pend_add(struct bgp_evpn_es *es);
 static void bgp_evpn_es_cons_checks_pend_del(struct bgp_evpn_es *es);
 static struct bgp_evpn_es_evi *bgp_evpn_local_es_evi_do_del(struct bgp_evpn_es_evi *es_evi);
-static void bgp_evpn_l3nhg_update_on_vtep_chg(struct bgp_evpn_es *es);
+static void bgp_evpn_l3nhg_update_on_vtep_chg(const struct bgp_evpn_es_vtep *es_vtep);
 static void bgp_evpn_es_mode_ask(struct bgp_evpn_es *es);
 static void bgp_evpn_path_fwd_set(struct bgp_path_evpn_nh_info *nh_info,
 				  struct bgp_evpn_es_fwd *fwd);
@@ -1525,7 +1525,7 @@ static enum zclient_send_status bgp_evpn_es_vtep_re_eval_active(struct bgp *bgp,
 		 * elegantly by holding the NHG till all routes using it are
 		 * removed.
 		 */
-		bgp_evpn_l3nhg_update_on_vtep_chg(es_vtep->es);
+		bgp_evpn_l3nhg_update_on_vtep_chg(es_vtep);
 		/* queue up the es for background consistency checks */
 		bgp_evpn_es_cons_checks_pend_add(es_vtep->es);
 	}
@@ -3117,17 +3117,24 @@ void bgp_evpn_es_show_esi(struct vty *vty, esi_t *esi, bool uj)
 /******************************** L3 NHG management *************************/
 /*
  * Whether es_vtep is a member of the group of es_vrf for IPv4 or for IPv6
- * hosts, and with which address (bgp_evpn_nhg_member.h).
+ * hosts if it is active or not, and with which address (bgp_evpn_nhg_member.h).
  */
-static bool bgp_evpn_l3nhg_member(struct bgp_evpn_es_vrf *es_vrf, struct bgp_evpn_es_vtep *es_vtep,
-				  bool v6, struct ipaddr *gateway)
+static bool bgp_evpn_l3nhg_member_if(const struct bgp_evpn_es_vrf *es_vrf,
+				     const struct bgp_evpn_es_vtep *es_vtep, bool v6, bool active,
+				     struct ipaddr *gateway)
 {
 	struct bgp_evpn_nh *nh;
 
 	if (!es_vrf->bgp_vrf->evpn_nh_table || !evpn_nhg_gateway(&es_vtep->vtep_ip, v6, gateway))
 		return false;
 	nh = bgp_evpn_nh_find(es_vrf->bgp_vrf, gateway);
-	return evpn_nhg_is_member(es_vtep->active, nh && !is_zero_mac(&nh->rmac));
+	return evpn_nhg_is_member(active, nh && !is_zero_mac(&nh->rmac));
+}
+
+static bool bgp_evpn_l3nhg_member(struct bgp_evpn_es_vrf *es_vrf, struct bgp_evpn_es_vtep *es_vtep,
+				  bool v6, struct ipaddr *gateway)
+{
+	return bgp_evpn_l3nhg_member_if(es_vrf, es_vtep, v6, es_vtep->active, gateway);
 }
 
 /*
@@ -3440,7 +3447,7 @@ static void bgp_evpn_es_fwd_update(struct bgp_evpn_es_fwd *fwd, bool v6)
 	}
 }
 
-/* changed: the members can be others than those zebra has */
+/* changed: the members are others than those zebra has */
 static void bgp_evpn_l3nhg_update(struct bgp_evpn_es_vrf *es_vrf, bool v6, bool changed)
 {
 	struct bgp_evpn_es_fwd *fwd;
@@ -3453,20 +3460,25 @@ static void bgp_evpn_l3nhg_update(struct bgp_evpn_es_vrf *es_vrf, bool v6, bool 
 			bgp_evpn_es_fwd_update(fwd, v6);
 }
 
-/* when a VTEP is activated or de-activated against an ES associated
- * VRFs' NHG needs to be updated
+/*
+ * A VTEP is active now, or no longer: the groups of its ES follow. One without a
+ * router MAC in a VRF is no member there, before and behind the change.
  */
-static void bgp_evpn_l3nhg_update_on_vtep_chg(struct bgp_evpn_es *es)
+static void bgp_evpn_l3nhg_update_on_vtep_chg(const struct bgp_evpn_es_vtep *es_vtep)
 {
+	const struct bgp_evpn_es *es = es_vtep->es;
 	struct bgp_evpn_es_vrf *es_vrf;
 	struct listnode *es_vrf_node;
+	struct ipaddr gateway;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("es %s nhg update on vtep chg", es->esi_str);
 
 	for (ALL_LIST_ELEMENTS_RO(es->es_vrf_list, es_vrf_node, es_vrf))
 		for (int v6 = 0; v6 < 2; v6++)
-			bgp_evpn_l3nhg_update(es_vrf, v6, true);
+			bgp_evpn_l3nhg_update(es_vrf, v6,
+					      bgp_evpn_l3nhg_member_if(es_vrf, es_vtep, v6, true,
+								       &gateway));
 }
 
 /* compare ES-IDs for the ES-VRF RB tree maintained per-VRF */
