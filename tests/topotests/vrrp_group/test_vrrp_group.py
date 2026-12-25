@@ -569,6 +569,32 @@ def test_role_change_holds_after_flap(flapped):
         assert check_one_answers(tgen, fam) is None
 
 
+def test_base_interface_back_under_a_held_device(pair):
+    """r1's group is on v5, and the interface is v5b for a while. The device on it
+    is held protodown and is down, so the kernel tells nothing of it when the
+    interface has its old name again: the group takes the device all the same."""
+    tgen, r1, r2 = pair
+    start_group(tgen)
+    for cmd in ("down", "name v5b", "up"):
+        r1.cmd_raises("ip link set %s %s" % ("v5b" if cmd == "up" else "v5", cmd))
+    expect(check_status, r1, "v4", "Initialize")
+    expect(check_status, r2, "v4", "Master")
+    expect(check_down, r1, "vm4")
+    r1.cmd_raises("ip link set vm4 down")
+    for cmd in ("down", "name v5", "up"):
+        r1.cmd_raises("ip link set %s %s" % ("v5" if cmd == "up" else "v5b", cmd))
+
+    def takes():
+        got = router(r1).get("v4", {}).get("interface")
+        return None if got == "vm4" else "r1: the group is on %r, not vm4" % got
+
+    expect(takes, count=15)
+    r1.cmd_raises("ip link set vm4 up")
+    expect(check_roles, tgen, "v4")
+    expect(check_down, r1, "vm4", False)
+    assert check_one_answers(tgen, "v4") is None
+
+
 @pytest.mark.parametrize("state", ["down"])
 def test_base_interface_renamed(pair, state):
     """r1's group is configured on v5, and the interface is v5b for a while:
