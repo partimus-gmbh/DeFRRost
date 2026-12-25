@@ -4232,6 +4232,9 @@ static const char fdb_row_v6_permanent_sticky[] =
 /* not recorded: the first one with another MAC */
 static const char fdb_row_other_mac[] =
 	"0700000007000000020012010a00020000005e0002030000080001000a00000208000b0064000000";
+/* not recorded: the first one without its address, as a row to 0.0.0.0 is told */
+static const char fdb_row_nowhere[] =
+	"0700000007000000020012010a00020000005e000202000008000b0064000000";
 /* not recorded: its address is 5 bytes long */
 static const char fdb_row_unreadable[] =
 	"0700000007000000020012010a00020000005e0002020000090001000a0000020000000008000b0064000000";
@@ -5531,6 +5534,12 @@ static void fdb_dev_rows_heard(void)
 		}
 	row = dev_row_heard(fdb_row_own_path, RTM_NEWNEIGH);
 	assert(row.dev.own_path && zfdb_dev_row_marked(&row.dev));
+	/* a change of zebra's row by somebody else, and the end of such a row */
+	for (int del = 0; del <= 1; del++) {
+		row = dev_row_heard(fdb_row_nowhere, del ? RTM_DELNEIGH : RTM_NEWNEIGH);
+		assert(row.of == DPLANE_FDB_ROW_OF_DEVICE && row.dev.to == ZFDB_DEV_TO_NONE);
+		assert(!zfdb_dev_row_as_wished(&row.dev, &a));
+	}
 	assert(dev_row_heard(fdb_row_unreadable, RTM_NEWNEIGH).of == DPLANE_FDB_ROW_OF_NONE);
 }
 
