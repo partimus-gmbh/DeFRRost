@@ -9,6 +9,10 @@
  *   other numbers.
  * - A segment ends, the kernel says that its things are gone, and another one
  *   comes, many times: the numbers are used again.
+ * - A peer comes and another one leaves, and the kernel refuses the group's
+ *   change: the next hop of the one that left stays while the group has it.
+ * - The sweep of what an old zebra left waits for a read of the whole FDB, as
+ *   the end of any group does: the rows that go with it would hide others.
  * - zebra has started again and the kernel has the group of a segment of the
  *   zebra before. A local segment is configured before zebra has read it or
  *   after that, and the sweep of what the old zebra left runs before the
@@ -82,7 +86,8 @@ static void check(const char *name, const char *got, const char *want)
 /*
  * The kernel: a next hop has an address, a group has members. zebra's requests
  * wait in their order until kernel_runs(), which gives zebra an answer to
- * each. With keeps_all the kernel refuses to delete anything.
+ * each. With keeps_all the kernel refuses to delete anything, with
+ * refuses_changes it takes no other members for a group that is there.
  */
 #define MEMBERS_MAX 4
 
@@ -104,7 +109,11 @@ struct request {
 static struct thing kernel[64];
 static struct request requests[64];
 static unsigned int n_requests;
-static bool keeps_all;
+static bool keeps_all, refuses_changes;
+/* a group of the kernel has lost a member by the end of a next hop */
+static bool member_cut;
+/* a group was to end by a request that passes a read of the FDB */
+static bool passes_read;
 
 static struct thing *kernel_find(uint32_t id)
 {
@@ -129,6 +138,8 @@ static void kernel_delete(uint32_t id)
 		if (!t->id || !t->n_members)
 			continue;
 		for (unsigned int m = 0; m < t->n_members; m++)
+			member_cut |= t->members[m] == id;
+		for (unsigned int m = 0; m < t->n_members; m++)
 			if (t->members[m] != id)
 				t->members[left++] = t->members[m];
 		t->n_members = left;
@@ -145,6 +156,8 @@ static bool kernel_put(const struct thing *wish)
 		if (!kernel_find(wish->members[m]))
 			return false;
 	t = kernel_find(wish->id);
+	if (t && t->n_members && refuses_changes)
+		return false;
 	if (!t)
 		t = kernel_find(0);
 	assert(t);
@@ -210,6 +223,8 @@ enum zebra_dplane_result __wrap_dplane_nexthop_delete(struct nhg_hash_entry *nhe
 {
 	struct request *r = request_new(nhe->id);
 
+	/* the dataplane holds back the end of an FDB next hop or group, not that of a route's */
+	passes_read |= zebra_evpn_mh_is_fdb_nh(nhe->id);
 	r->delete = true;
 	r->sweep = true;
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
@@ -350,6 +365,21 @@ static void deletes_are_refused(void)
 	next_segment("a segment comes, the deletes of the one before are refused", true);
 }
 
+static void change_is_refused(void)
+{
+	peer_comes(1, 2);
+	kernel_runs();
+	assert(kernel_find(group_of(1)));
+	refuses_changes = true;
+	member_cut = false;
+	peer_comes(1, 3);
+	peer_goes(1, 2);
+	kernel_runs();
+	check("a group's change is refused, one of its members has left",
+	      member_cut ? "its next hop ends in the group" : "its next hop stays",
+	      "its next hop stays");
+}
+
 static void numbers_come_back(void)
 {
 	uint32_t highest = 0;
@@ -468,6 +498,15 @@ static void configured_first_sweep_late(void)
 	restart("configured, read, a peer, swept", true, false);
 }
 
+static void sweep_waits(void)
+{
+	start_reads();
+	sweep();
+	check("what an old zebra left is swept",
+	      passes_read ? "it passes a read of the FDB" : "it waits for a read of the FDB",
+	      "it waits for a read of the FDB");
+}
+
 /* bgpd tells the segments in its own order: the one that is not local comes first */
 static void other_segment_first(void)
 {
@@ -543,12 +582,14 @@ int main(int argc, char **argv)
 
 	in_child("waiting deletes", deletes_wait);
 	in_child("refused deletes", deletes_are_refused);
+	in_child("a refused change", change_is_refused);
 	in_child("numbers", numbers_come_back);
 	in_child("read, configured, swept, a peer", read_first_sweep_first);
 	in_child("read, configured, a peer, swept", read_first_sweep_late);
 	in_child("configured, read, swept, a peer", configured_first_sweep_first);
 	in_child("configured, read, a peer, swept", configured_first_sweep_late);
 	in_child("the other segment first", other_segment_first);
+	in_child("the sweep", sweep_waits);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

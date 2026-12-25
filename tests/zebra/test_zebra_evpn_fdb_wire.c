@@ -208,8 +208,36 @@ static struct zfdb_br_operation last_op;
 static uint8_t last_class;
 static char words[512];
 
+/*
+ * A remote FIB that does what it is told: where the MAC goes in the device, in
+ * the bridge without a VLAN and at a VLAN. That is a group's number, 1 for a
+ * VTEP or 0. cut: a group has ended that it still names.
+ */
+static struct listener {
+	uint32_t device;
+	uint32_t no_vlan;
+	uint32_t vlan;
+	bool cut;
+} listener;
+
+static void listener_hears(const struct zfdb_key *key, const struct zfdb_br_say *say)
+{
+	uint32_t *bridge = key->vlan ? &listener.vlan : &listener.no_vlan;
+	uint32_t to = 0;
+
+	if (say->row.what == ZFDB_BR_NET && say->install)
+		to = say->row.to.to == ZFDB_DEV_TO_GROUP ? say->row.to.group : 1;
+	if (say->device)
+		listener.device = to;
+	if (say->bridge)
+		*bridge = to;
+}
+
 static void words_of(const struct dplane_fdb_br *br)
 {
+	for (unsigned int i = 0; i < br->n_say; i++)
+		listener_hears(&br->key, &br->say[i]);
+
 	for (unsigned int i = 0; i < br->n_say; i++) {
 		const struct zfdb_br_say *say = &br->say[i];
 		size_t used = strlen(words);
@@ -305,6 +333,8 @@ static void fdb_nh_ends(uint32_t nh_id)
 
 	if (names_groups && row_group == nh_id)
 		op("a row loses its group");
+	if (listener.device == nh_id || listener.no_vlan == nh_id || listener.vlan == nh_id)
+		listener.cut = true;
 	for (unsigned int i = 0; i < array_size(fdb_nhs); i++)
 		if (names_groups && fdb_nhs[i].n == 1 && fdb_nhs[i].members[0] == nh_id)
 			op("a group loses its nexthop");
@@ -2771,6 +2801,96 @@ static void br_filters(bool on)
 	br_vlan = on ? 10 : 0;
 }
 
+static uint32_t group_of(const esi_t *esi)
+{
+	const struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
+
+	return es ? es->nhg_id : 0;
+}
+
+/* The bridge's row is asked for once more, and the kernel does not answer yet */
+static void row_is_out(void)
+{
+	settle();
+	zfdb_br_kick_mac(evpn->binding, &addr, 0, true);
+	work();
+	assert(n_asked == 1);
+}
+
+/* The remote FIB has the MAC there, once all is answered, and has named no group that ended */
+static void check_listener(const char *name, uint32_t to, bool vlan)
+{
+	const struct listener want = {
+		.device = to,
+		.no_vlan = vlan ? 0 : to,
+		.vlan = vlan ? to : 0,
+	};
+	bool ok;
+
+	settle();
+	ok = listener.device == want.device && listener.no_vlan == want.no_vlan &&
+	     listener.vlan == want.vlan && !listener.cut;
+	printf("a listener, %s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  got:  device %u, no VLAN %u, VLAN %u%s\n", listener.device,
+		       listener.no_vlan, listener.vlan,
+		       listener.cut ? ", it named an ended group" : "");
+		printf("  want: device %u, no VLAN %u, VLAN %u\n", want.device, want.no_vlan,
+		       want.vlan);
+		failed = 1;
+	}
+	listener = want;
+	ops[0] = '\0';
+	words[0] = '\0';
+}
+
+/* What a remote FIB names while groups end and the bridge begins or stops to filter */
+static void br_listener(void)
+{
+	static const esi_t second = { { 0x00, 8, 8, 8, 8, 8, 8, 8, 8, 8 } };
+	uint32_t group;
+
+	settle();
+	listener = (struct listener){};
+	member(&far, 7, false);
+	route(7, 0, &far);
+	check_listener("a MAC behind a segment", group_of(&far), true);
+
+	row_is_out();
+	member(&second, 8, false);
+	route(8, 0, &second);
+	segment_vtep(&far, 7, false);
+	group = group_of(&second);
+	check_listener("the MAC moves while its row is written, and the old segment ends", group,
+		       true);
+
+	br_filters(false);
+	check_listener("the bridge stops to filter", group, false);
+	br_filters(true);
+	check_listener("it begins to filter", group, true);
+	br_filters(false);
+	row_is_out();
+	br_filters(true);
+	check_listener("it begins to filter while the row is written", group, true);
+
+	member(&far, 7, false);
+	row_is_out();
+	br_filters(false);
+	route(7, 0, &far);
+	work();
+	br_filters(true);
+	route(8, 0, &second);
+	check_listener("two switches and two moves while the row is written", group, true);
+
+	br_filters(false);
+	settle();
+	br_filters(true);
+	route_goes();
+	segment_vtep(&far, 7, false);
+	segment_vtep(&second, 8, false);
+	check_listener("it begins to filter, the route goes and the segments end", 0, true);
+}
+
 /* A row on an access port is told while an operation is out, or late */
 static void br_says(void)
 {
@@ -3912,6 +4032,7 @@ static void bridge_rows(void)
 	br_router_mac();
 	br_named_by_l3();
 	br_second_vni();
+	br_listener();
 	br_filters(false);
 	br_filtering(true);
 	br_filtering(false);
