@@ -1,0 +1,11 @@
+if PBRD
+check_PROGRAMS += tests/pbrd/test_pbr_rule_state
+endif
+tests_pbrd_test_pbr_rule_state_CFLAGS = $(TESTS_CFLAGS)
+tests_pbrd_test_pbr_rule_state_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_pbrd_test_pbr_rule_state_LDADD = $(ALL_TESTS_LDADD)
+tests_pbrd_test_pbr_rule_state_SOURCES = \
+	tests/pbrd/test_pbr_rule_state.c \
+	pbrd/pbr_rule_state.c \
+	# end
+EXTRA_DIST += tests/pbrd/test_pbr_rule_state.py

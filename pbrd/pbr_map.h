@@ -175,10 +175,9 @@ struct pbr_map_sequence {
 	 */
 	bool nhs_installed;
 
-	/*
-	 * Are we installed
-	 */
-	uint64_t installed;
+	/* the rule on each interface of the map, by its install_bit: pbrms_rule() */
+	struct pbr_rule_state *rules;
+	uint32_t rule_count;
 
 	/*
 	 * A reason of 0 means we think the pbr_map_sequence is good to go
@@ -206,6 +205,12 @@ extern struct pbr_map_sequence *
 pbrms_lookup_unique(uint32_t unique, char *ifname,
 		    struct pbr_map_interface **ppmi);
 
+/* The rule of pbrms on the interface of pmi, until the next call for pbrms */
+extern struct pbr_rule_state *pbrms_rule(struct pbr_map_sequence *pbrms,
+					 const struct pbr_map_interface *pmi);
+/* A bit for each interface where the rule of pbrms is installed */
+extern uint64_t pbrms_installed(const struct pbr_map_sequence *pbrms);
+
 extern struct pbr_map *pbrm_find(const char *name);
 extern void pbr_map_delete(struct pbr_map_sequence *pbrms);
 extern void pbr_map_delete_nexthops(struct pbr_map_sequence *pbrms);
@@ -219,6 +224,9 @@ extern uint8_t pbr_map_decode_dscp_enum(const char *name);
 /* Update maps installed on interface */
 extern void pbr_map_policy_interface_update(const struct interface *ifp,
 					    bool state_up);
+
+/* zebra is there, or there again: it is asked for each rule that has to stand */
+extern void pbr_map_session_begins(void);
 
 extern void pbr_map_final_interface_deletion(struct pbr_map *pbrm,
 					     struct pbr_map_interface *pmi);
@@ -245,10 +253,8 @@ extern void pbr_map_reason_string(unsigned int reason, char *buf, int size);
 extern void pbr_map_schedule_policy_from_nhg(const char *nh_group,
 					     bool installed);
 
-extern void pbr_map_install(struct pbr_map *pbrm);
 extern void pbr_map_terminate(void);
 
-extern void pbr_map_policy_install(const char *name);
 extern void pbr_map_policy_delete(struct pbr_map *pbrm,
 				  struct pbr_map_interface *pmi);
 

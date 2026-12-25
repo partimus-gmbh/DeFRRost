@@ -217,6 +217,8 @@ mgmtd/mgmt_stage_lines.h
 mgmtd/mgmt_startup.c
 mgmtd/mgmt_startup.h
 mgmtd/mgmt_yang_section.c
+pbrd/pbr_rule_state.c
+pbrd/pbr_rule_state.h
 staticd/static_model.c
 staticd/static_model.h
 staticd/static_model_plan.c
@@ -564,6 +566,7 @@ tests/ospfd/test_ospf_routemap_metric.c
 tests/ospfd/test_ospf_summary_lsid.c
 tests/ospfd/test_ospf_te.c
 tests/pathd/test_srte_policy_name.c
+tests/pbrd/test_pbr_rule_state.c
 tests/staticd/test_static_backend.c
 tests/staticd/test_static_model_bfd_session.c
 tests/staticd/test_static_model_plan.c
