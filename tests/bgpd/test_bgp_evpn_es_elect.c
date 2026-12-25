@@ -1503,6 +1503,41 @@ static bool route_says_ac_df(void)
 	return right && own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
 }
 
+/* ead-evi-send and ead-evi-receive. A commit writes them anew, so this is behind it. */
+static void evi_routes(bool send, bool receive)
+{
+	bgp_mh_info->enable_ead_evi_tx = send;
+	bgp_mh_info->enable_ead_evi_rx = receive;
+	bgp_evpn_switch_ead_evi_tx();
+	bgp_evpn_switch_ead_evi_rx();
+	settled();
+}
+
+/* These two do not hold for a single-active segment, ac-influenced does. */
+static bool single_active_says_ac_df(void)
+{
+	const struct says says = { .alg = 2, .caps = AC_DF, .pref = 32767 };
+	const struct says says_not = { .alg = 2, .pref = 32767 };
+	bool right = true;
+
+	for (int with = 0; with < 4; with++) {
+		leaves = "";
+		right &= configured("");
+		evi_routes(with & 1, with & 2);
+		right &= own_says(with == 3 ? &says : &says_not);
+		leaves = SINGLE_ACTIVE;
+		right &= configured("");
+		evi_routes(with & 1, with & 2);
+		right &= own_says(&says);
+		ac_influenced = AC_OFF;
+		right &= configured("");
+		evi_routes(with & 1, with & 2);
+		right &= own_says(&says_not);
+		ac_influenced = "";
+	}
+	return right;
+}
+
 /* Both of its A-D routes, whichever comes first, for one EVI alone. */
 static bool counts_with_its_routes(void)
 {
@@ -2899,6 +2934,8 @@ int main(int argc, char **argv)
 		{ "each EVI has a wait of its own", said_behind_its_own_wait },
 		{ "the beginning ends without an EVI that waits", beginning_ends_by_itself },
 		{ "the route says that A-D routes count", route_says_ac_df, true },
+		{ "a single-active route says that A-D routes count", single_active_says_ac_df,
+		  true },
 		{ "a node counts with both its A-D routes", counts_with_its_routes, true },
 		{ "A-D routes count when one node says so", counts_without_the_bit, true },
 		{ "our own A-D routes count too", counts_with_our_routes, true },

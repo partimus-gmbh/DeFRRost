@@ -53,6 +53,7 @@ for case in [
     "each EVI has a wait of its own",
     "the beginning ends without an EVI that waits",
     "the route says that A-D routes count",
+    "a single-active route says that A-D routes count",
     "a node counts with both its A-D routes",
     "A-D routes count when one node says so",
     "our own A-D routes count too",

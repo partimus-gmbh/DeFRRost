@@ -125,6 +125,8 @@ def test_bypass_goes_after_disable(tgen, driver):
         {"algorithm": "preference"},
         {"algorithm": "lowest-preference"},
         {"preference": 100, "non-revertive": True},
+        pytest.param({"ac-influenced": True}, id="ac-influenced"),
+        pytest.param({"ac-influenced": False}, id="no-ac-influenced"),
     ),
     ids=lambda election: "-".join(str(v) for v in election.values()),
 )
