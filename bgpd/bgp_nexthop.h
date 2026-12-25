@@ -87,6 +87,12 @@ struct bgp_nexthop_cache {
 	 */
 	bool is_evpn_gwip_nexthop;
 
+	/*
+	 * The path that an answer is handed to now (evaluate_paths()). It keeps
+	 * its entry until then, so the walk can go on from it.
+	 */
+	const struct bgp_path_info *in_hand;
+
 	uint8_t change_flags;
 #define BGP_NEXTHOP_CHANGED	      (1 << 0)
 #define BGP_NEXTHOP_METRIC_CHANGED    (1 << 1)

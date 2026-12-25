@@ -5897,20 +5897,12 @@ static void peer_vpn_change_bestpath(struct peer *peer, afi_t afi)
 	for (table = bgp_rd_first(&rd_it, peer->bgp->rib[afi][SAFI_MPLS_VPN]); table;
 	     table = bgp_rd_next(&rd_it)) {
 		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-			p = bgp_dest_get_prefix(dest);
-			if (CHECK_FLAG(peer->af_flags[afi][SAFI_MPLS_VPN],
-				       PEER_FLAG_REFLECTOR_CLIENT))
-				bgp_nht_param_prefix = NULL;
-			else
-				bgp_nht_param_prefix = p;
 			match_peer = false;
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 				if (pi->peer == NULL || pi->peer != peer)
 					continue;
 				match_peer = true;
-				bgp_update_check_valid_flags(peer->bgp, peer, dest, p, afi,
-							     SAFI_MPLS_VPN, pi, pi->attr,
-							     bgp_nht_param_prefix,
+				bgp_update_check_valid_flags(peer, dest, afi, SAFI_MPLS_VPN, pi,
 							     peergroup_af_flag_check(peer, afi,
 										     SAFI_MPLS_VPN,
 										     PEER_FLAG_ACCEPT_OWN));

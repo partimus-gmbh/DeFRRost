@@ -57,6 +57,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -119,12 +120,14 @@ void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
 }
 
 /* every next hop is reachable, none is tracked */
-int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t afi,
-				   safi_t safi, struct bgp_path_info *pi, struct peer *peer,
-				   int connected_nh, const struct prefix *orig_prefix,
-				   struct bgp_path_info *source_pi)
+bool __wrap_bgp_nht_peer_ask(struct peer *asking)
 {
-	return 1;
+	return true;
+}
+
+struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
+{
+	return (struct bgp_path_nht_result){ .says = true, .valid = true };
 }
 
 struct bgp *__wrap_bgp_lookup_vrf_instance(const char *name, bool filter_auto)

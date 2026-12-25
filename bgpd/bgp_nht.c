@@ -32,6 +32,7 @@
 #include "bgpd/bgp_flowspec_util.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_import_pass.h"
+#include "bgpd/bgp_path_nht.h"
 #include "bgpd/bgp_ra_pass.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_mplsvpn.h"
@@ -44,6 +45,7 @@ static void bgp_nht_entry_ask(struct bgp_nexthop_cache *bnc);
 static bool make_prefix(int afi, struct bgp_path_info *pi, struct prefix *p,
 			struct bgp *bgp_nexthop, struct bgp_path_info *pi_source);
 static void bgp_nht_ifp_initial(struct event *event);
+static bool bgp_nht_srv6_sid_is_local(struct bgp *bgp, int afi, const struct in6_addr *sid);
 
 DEFINE_HOOK(bgp_nht_path_update, (struct bgp *bgp, struct bgp_path_info *pi, bool valid),
 	    (bgp, pi, valid));
@@ -582,239 +584,388 @@ static bool bgp_nht_entry_needs_connected(const struct bgp_nexthop_cache *bnc,
 	return false;
 }
 
-/*
- * A route and its nexthop might belong to different VRFs. Therefore,
- * we need both the bgp_route and bgp_nexthop pointers.
- */
-int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t afi, safi_t safi,
-			    struct bgp_path_info *pi, struct peer *peer, int connected,
-			    const struct prefix *orig_prefix, struct bgp_path_info *source_pi)
+/* The entry of a question in the instance bgp, made if it is not there */
+struct bgp_nht_key {
+	struct bgp *bgp;
+	afi_t afi;
+	struct prefix p;
+	uint32_t color;
+	ifindex_t ifindex;
+	bool gateway;
+	/* a network, whose prefix has to be in the RIB itself */
+	bool import;
+};
+
+static struct bgp_nexthop_cache_head *bgp_nht_key_tree(const struct bgp_nht_key *key)
 {
-	struct bgp_nexthop_cache_head *tree = NULL;
-	struct bgp_nexthop_cache *bnc;
-	struct prefix p = {};
-	uint32_t srte_color = 0;
-	int is_bgp_static_route = 0;
-	ifindex_t ifindex = 0;
-	bool evpn_gwip = false;
+	return key->import ? &key->bgp->import_check_table[key->afi]
+			   : &key->bgp->nexthop_cache_table[key->afi];
+}
 
-	if (pi) {
-		is_bgp_static_route = ((pi->type == ZEBRA_ROUTE_BGP)
-				       && (pi->sub_type == BGP_ROUTE_STATIC))
-					      ? 1
-					      : 0;
+static struct bgp_nexthop_cache *bgp_nht_entry_find(struct bgp_nht_key *key)
+{
+	return bnc_find(bgp_nht_key_tree(key), &key->p, key->color, key->ifindex, key->gateway);
+}
 
-		/* Since Extended Next-hop Encoding (RFC5549) support, we want
-		   to derive
-		   address-family from the next-hop. */
-		if (!is_bgp_static_route)
-			afi = BGP_ATTR_MP_NEXTHOP_LEN_IP6(pi->attr) ? AFI_IP6
-								    : AFI_IP;
+static struct bgp_nexthop_cache *bgp_nht_entry_make(struct bgp_nht_key *key)
+{
+	struct bgp_nexthop_cache *bnc = bnc_new(bgp_nht_key_tree(key), &key->p, key->color,
+						key->ifindex, key->gateway);
 
-		/* Validation for the ipv4 mapped ipv6 nexthop. */
-		if (IS_MAPPED_IPV6(&pi->attr->mp_nexthop_global)) {
-			afi = AFI_IP;
-		}
+	bnc->afi = key->afi;
+	bnc->bgp = key->bgp;
+	if (key->import)
+		SET_FLAG(bnc->flags, BGP_STATIC_ROUTE | BGP_STATIC_ROUTE_EXACT_MATCH);
+	if (BGP_DEBUG(nht, NHT))
+		zlog_debug("Allocated bnc %pFX(%d)(%u)(%s)", &bnc->prefix, bnc->ifindex_ipv6_ll,
+			   bnc->srte_color, bnc->bgp->name_pretty);
+	return bnc;
+}
 
-		/* This will return true if the global IPv6 NH is a link local
-		 * addr */
-		if (!make_prefix(afi, pi, &p, bgp_nexthop, source_pi)) {
-			/*
-			 * Valid with a next hop that is not tracked: no answer
-			 * about the one it had before is about this path. An
-			 * entry of the same address is left alone, it can be the
-			 * one whose answer is being handed out.
-			 */
-			if (pi->nexthop && !prefix_same(&pi->nexthop->prefix, &p))
-				bgp_unlink_nexthop(pi);
-			return 1;
-		}
+/* A holder of the entry needs a connected route: the entry has the strictest need */
+static void bgp_nht_entry_connected(struct bgp_nexthop_cache *bnc, bool connected)
+{
+	if (!connected || CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED))
+		return;
+	SET_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED);
+	bgp_nht_entry_question_changed(bnc);
+}
 
-		/*
-		 * If it's a V6 nexthop, path is learnt from a v6 LL peer,
-		 * and if the NH prefix matches peer's LL address then
-		 * set the ifindex to peer's interface index so that
-		 * correct nexthop can be found in nexthop tree.
-		 *
-		 * NH could be set to different v6 LL address (compared to
-		 * peer's LL) using route-map. In such a scenario, do not set
-		 * the ifindex.
-		 *
-		 * Only do this for dynamic LL peers (conf_if set) where
-		 * scope_id is populated early from ifp->ifindex.  For
-		 * explicit LL peers (conf_if NULL, e.g. "neighbor fe80::X
-		 * interface swpN") the scope_id arrives only after the TCP
-		 * handshake; using it here would create a BNC keyed with the
-		 * real ifindex while peer-tracking already created one with
-		 * ifindex 0, causing a stale NHT entry after session flaps.
-		 */
-		if (afi == AFI_IP6 && pi->peer->conf_if &&
-		    IN6_IS_ADDR_LINKLOCAL(
-			    &pi->peer->connection->su.sin6.sin6_addr) &&
-		    IPV6_ADDR_SAME(&pi->peer->connection->su.sin6.sin6_addr,
-				   &p.u.prefix6))
-			ifindex = pi->peer->connection->su.sin6.sin6_scope_id;
-
-		/*
-		 * A route may carry a link-local nexthop that differs from
-		 * the peer address (e.g. set by route-map, or from a
-		 * global-address peer advertising an LL nexthop).  Without
-		 * an ifindex the BNC is registered with zebra NHT, which
-		 * resolves the ambiguous fe80::/64 against an arbitrary
-		 * interface.  If that interface goes down, zebra marks the
-		 * nexthop unreachable and BGP withdraws routes even though
-		 * the real peer interface is still up.
-		 *
-		 * Derive ifindex from the peer's connected interface so
-		 * the BNC is tracked locally via interface events instead.
-		 * Skip when the nexthop equals the peer address to avoid
-		 * conflicting with the peer-tracking BNC (ifindex 0) that
-		 * is created before the TCP handshake for explicit LL
-		 * peers.
-		 */
-		if (afi == AFI_IP6 && !ifindex && IN6_IS_ADDR_LINKLOCAL(&p.u.prefix6) &&
-		    pi->peer->connection->su.sa.sa_family == AF_INET6 &&
-		    !IPV6_ADDR_SAME(&pi->peer->connection->su.sin6.sin6_addr, &p.u.prefix6) &&
-		    pi->peer->nexthop.ifindex)
-			ifindex = pi->peer->nexthop.ifindex;
-
-		if (!is_bgp_static_route && orig_prefix && prefix_same(&p, orig_prefix) &&
-		    CHECK_FLAG(bgp_route->flags, BGP_FLAG_IMPORT_CHECK)) {
-			if (BGP_DEBUG(nht, NHT)) {
-				zlog_debug("%s(%pFX): prefix loops through itself (import-check enabled)",
-					   __func__, &p);
-			}
-			/*
-			 * Refused until its next update: an answer about the next
-			 * hop it had before must not make it valid.
-			 */
-			bgp_unlink_nexthop(pi);
-			return 0;
-		}
-
-		srte_color = bgp_path_info_get_srte_color(pi);
-		evpn_gwip = is_route_nexthop_evpn_gateway_ip(pi);
-
-	} else if (peer) {
-		/* the peer of an incoming connection is never tracked itself */
-		if (!peer_is_config_node(peer))
-			return 0;
-		/*
-		 * Gather the ifindex for if up/down events to be
-		 * tagged into this fun
-		 */
-		if (afi == AFI_IP6 && peer->conf_if &&
-		    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr)) {
-			ifindex = peer->connection->su.sin6.sin6_scope_id;
-			if (ifindex == 0) {
-				if (BGP_DEBUG(nht, NHT)) {
-					zlog_debug(
-						"%s: Unable to locate ifindex, waiting till we have one",
-						peer->conf_if);
-				}
-				bgp_nht_peer_release(peer);
-				return 0;
-			}
-		}
-
-		if (!sockunion2hostprefix(&peer->connection->su, &p)) {
-			if (BGP_DEBUG(nht, NHT)) {
-				zlog_debug(
-					"%s: Attempting to register with unknown AFI %d (not %d or %d)",
-					__func__, afi, AFI_IP, AFI_IP6);
-			}
-			bgp_nht_peer_release(peer);
-			return 0;
-		}
-	} else
-		return 0;
-
-	if (is_bgp_static_route)
-		tree = &bgp_nexthop->import_check_table[afi];
+/* The entry asks, or in a view, which cannot detect next hops, has its answer */
+static void bgp_nht_entry_start(struct bgp_nexthop_cache *bnc)
+{
+	if (bnc->bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+		SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED | BGP_NEXTHOP_VALID);
 	else
-		tree = &bgp_nexthop->nexthop_cache_table[afi];
+		bgp_nht_entry_ask(bnc);
+}
 
-	bnc = bnc_find(tree, &p, srte_color, ifindex, evpn_gwip);
-	if (!bnc) {
-		bnc = bnc_new(tree, &p, srte_color, ifindex, evpn_gwip);
-		bnc->afi = afi;
-		bnc->bgp = bgp_nexthop;
-		/* made for networks alone, whose prefix has to be there itself */
-		if (is_bgp_static_route)
-			SET_FLAG(bnc->flags, BGP_STATIC_ROUTE | BGP_STATIC_ROUTE_EXACT_MATCH);
+bool bgp_nht_peer_ask(struct peer *peer)
+{
+	const union sockunion *su = &peer->connection->su;
+	bool connected = bgp_peer_needs_connected(peer);
+	struct bgp_nht_key key = { .bgp = peer->bgp, .afi = family2afi(su->sa.sa_family) };
+	struct bgp_nexthop_cache *bnc;
+
+	/* the peer of an incoming connection is never tracked itself */
+	if (!peer_is_config_node(peer))
+		return false;
+	/* the interface events are those of its link */
+	if (key.afi == AFI_IP6 && peer->conf_if && IN6_IS_ADDR_LINKLOCAL(&su->sin6.sin6_addr)) {
+		key.ifindex = su->sin6.sin6_scope_id;
+		if (!key.ifindex) {
+			if (BGP_DEBUG(nht, NHT))
+				zlog_debug("%s: Unable to locate ifindex, waiting till we have one",
+					   peer->conf_if);
+			bgp_nht_peer_release(peer);
+			return false;
+		}
+	}
+	if (!sockunion2hostprefix(su, &key.p)) {
 		if (BGP_DEBUG(nht, NHT))
-			zlog_debug("Allocated bnc %pFX(%d)(%u)(%s) peer %p", &bnc->prefix,
-				   bnc->ifindex_ipv6_ll, bnc->srte_color, bnc->bgp->name_pretty,
-				   peer);
-	} else {
-		if (BGP_DEBUG(nht, NHT))
-			zlog_debug("Found existing bnc %pFX(%d)(%s) flags 0x%x ifindex %d #paths %d first peer %p, resolved prefix %pFX",
-				   &bnc->prefix, bnc->ifindex_ipv6_ll, bnc->bgp->name_pretty,
-				   bnc->flags, bnc->ifindex_ipv6_ll, bnc->path_count,
-				   LIST_FIRST(&bnc->peers), &bnc->resolved_prefix);
+			zlog_debug("%s: %s has no address to track", __func__, peer->host);
+		bgp_nht_peer_release(peer);
+		return false;
 	}
 
-	/* When nexthop is already known, but now requires 'connected'
-	 * resolution,
-	 * re-register it. The reverse scenario where the nexthop currently
-	 * requires
-	 * 'connected' resolution does not need a re-register (i.e., we treat
-	 * 'connected-required' as an override) except in the scenario where
-	 * this
-	 * is actually a case of tracking a peer for connectivity (e.g., after
-	 * disable connected-check) and no other holder of the entry needs a
-	 * connected route. The need is that of the holders, the entry carries
-	 * the strictest one.
-	 */
-	if (connected && !CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED)) {
-		SET_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED);
-		bgp_nht_entry_question_changed(bnc);
-	} else if (peer && !connected && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED) &&
-		   !bgp_nht_entry_needs_connected(bnc, peer)) {
+	bnc = bgp_nht_entry_find(&key);
+	if (!bnc)
+		bnc = bgp_nht_entry_make(&key);
+	bgp_nht_entry_connected(bnc, connected);
+	/* the need of a neighbor can go, if no other holder has it */
+	if (!connected && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED) &&
+	    !bgp_nht_entry_needs_connected(bnc, peer)) {
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED);
 		bgp_nht_entry_question_changed(bnc);
 	}
-	if (bgp_route->inst_type == BGP_INSTANCE_TYPE_VIEW) {
-		SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
-		SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-	} else
-		bgp_nht_entry_ask(bnc);
+	bgp_nht_entry_start(bnc);
+	/* the entry asks already, so its request is held before the old one goes */
+	bgp_nht_peer_hold(peer, bnc);
+	return peer->bgp->inst_type == BGP_INSTANCE_TYPE_VIEW || bgp_isvalid_nexthop(bnc);
+}
 
-	if (pi && pi->nexthop != bnc) {
-		/* Unlink from existing nexthop cache, if any. This will also
-		 * free
-		 * the nexthop cache entry, if appropriate.
-		 */
-		bgp_unlink_nexthop(pi);
+/* The family of the next hop of attr. An IPv4 route can have an IPv6 one (RFC 8950). */
+static afi_t bgp_nht_attr_afi(const struct attr *attr)
+{
+	if (IS_MAPPED_IPV6(&attr->mp_nexthop_global))
+		return AFI_IP;
+	return BGP_ATTR_MP_NEXTHOP_LEN_IP6(attr) ? AFI_IP6 : AFI_IP;
+}
 
-		/* updates NHT pi list reference */
-		path_nh_map(pi, bnc, true);
+/*
+ * The link of a link-local next hop of a route that peer sent, 0 for none.
+ *
+ * It is the scope of the peer's address where that is the next hop. Only of an
+ * unnumbered peer, whose scope is known before its session: with the scope of
+ * another link-local peer, known only then, its routes would be on another
+ * entry than the peer.
+ *
+ * Another link-local next hop (set by a route-map, or sent beside a global
+ * address) is on the link of the session. Without it zebra would resolve
+ * fe80::/64 over any interface.
+ *
+ * Read by number: the peer of a source can be deleted, and its interface gone.
+ */
+static ifindex_t bgp_nht_peer_link(const struct peer *peer, const struct in6_addr *hop)
+{
+	const union sockunion *su = &peer->connection->su;
 
-		bgp_path_igpmetric_take(pi, bnc);
-	} else if (pi && bgp_get_imported_bpi_ultimate(pi) == pi) {
-		/*
-		 * The answers of the entry go past a path that is withdrawn or
-		 * kept by dampening as history: back on the same entry, it takes
-		 * the metric it missed. Not for an import or a copy: the metric
-		 * it writes is that of another path, with an entry of its own.
-		 */
-		if (bgp_path_igpmetric_take(pi, bnc))
-			bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
-	} else if (peer) {
-		/* the entry asks already, so its request is held before the old one goes */
-		bgp_nht_peer_hold(peer, bnc);
+	if (su->sa.sa_family != AF_INET6 || !IN6_IS_ADDR_LINKLOCAL(hop))
+		return 0;
+	if (IPV6_ADDR_SAME(&su->sin6.sin6_addr, hop))
+		return peer->conf_if ? su->sin6.sin6_scope_id : 0;
+	return peer->nexthop.ifindex;
+}
+
+/*
+ * The neighbor is a reflector client in the family it uses for afi and safi.
+ * A route whose prefix is its own next hop would loop here, but one of a client
+ * is reflected all the same: it has to be selected for that.
+ */
+static bool bgp_nht_peer_is_client(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_REFLECTOR_CLIENT))
+		return true;
+	return safi == SAFI_UNICAST && !peer->afc[afi][safi] &&
+	       peer->afc[afi][SAFI_LABELED_UNICAST] &&
+	       CHECK_FLAG(peer->af_flags[afi][SAFI_LABELED_UNICAST], PEER_FLAG_REFLECTOR_CLIENT);
+}
+
+static enum bgp_path_nht_table bgp_path_nht_table_of(struct bgp_dest *dest)
+{
+	const struct bgp_table *table = bgp_dest_table(dest);
+
+	if (table->safi == SAFI_EVPN)
+		return bgp_evpn_is_prefix_nht_supported(bgp_dest_get_prefix(dest))
+			       ? BGP_PNHT_TABLE_EVPN
+			       : BGP_PNHT_TABLE_EVPN_OTHER;
+	if (table->afi != AFI_IP && table->afi != AFI_IP6)
+		return BGP_PNHT_TABLE_OTHER;
+	if (table->safi == SAFI_UNICAST)
+		return BGP_PNHT_TABLE_UNICAST;
+	if (table->safi == SAFI_LABELED_UNICAST)
+		return BGP_PNHT_TABLE_LABELED;
+	if (table->safi == SAFI_MPLS_VPN)
+		return BGP_PNHT_TABLE_VPN;
+	return BGP_PNHT_TABLE_OTHER;
+}
+
+static enum bgp_path_nht_kind bgp_path_nht_kind_of(const struct bgp_path_info *pi)
+{
+	const struct bgp_path_info *parent = pi->extra && pi->extra->vrfleak
+						     ? pi->extra->vrfleak->parent
+						     : NULL;
+
+	if (pi->sub_type == BGP_ROUTE_REDISTRIBUTE)
+		return BGP_PNHT_REDISTRIBUTED;
+	if (vpn_path_is_evpn_projection(pi))
+		return BGP_PNHT_PROJECTION;
+	if (pi->type != ZEBRA_ROUTE_BGP)
+		return BGP_PNHT_OWN;
+	switch (pi->sub_type) {
+	case BGP_ROUTE_IMPORTED:
+		if (!parent)
+			return BGP_PNHT_ACCEPTED_OWN;
+		return is_pi_family_evpn(parent) ? BGP_PNHT_EVPN_IMPORT : BGP_PNHT_COPY;
+	case BGP_ROUTE_STATIC:
+		return BGP_PNHT_NETWORK;
+	case BGP_ROUTE_AGGREGATE:
+		return BGP_PNHT_AGGREGATE;
+	default:
+		return pi->peer == pi->peer->bgp->peer_self ? BGP_PNHT_OWN : BGP_PNHT_RECEIVED;
+	}
+}
+
+/* The first source of a copy */
+static enum bgp_path_nht_source bgp_path_nht_source_of(const struct bgp_path_info *source)
+{
+	enum bgp_path_nht_kind kind = bgp_path_nht_kind_of(source);
+	enum bgp_path_nht_table table = bgp_path_nht_table_of(source->net);
+
+	if (kind == BGP_PNHT_REDISTRIBUTED)
+		return BGP_PNHT_SOURCE_REDISTRIBUTED;
+	if (kind == BGP_PNHT_AGGREGATE)
+		return BGP_PNHT_SOURCE_AGGREGATE;
+	if (kind == BGP_PNHT_PROJECTION)
+		return BGP_PNHT_SOURCE_PROJECTION;
+	if (kind == BGP_PNHT_ACCEPTED_OWN && CHECK_FLAG(source->flags, BGP_PATH_ACCEPT_OWN))
+		return BGP_PNHT_SOURCE_ACCEPTED_OWN;
+	if (kind == BGP_PNHT_NETWORK)
+		return table == BGP_PNHT_TABLE_UNICAST || table == BGP_PNHT_TABLE_LABELED
+			       ? BGP_PNHT_SOURCE_NETWORK
+			       : BGP_PNHT_SOURCE_VPN_NETWORK;
+	return is_pi_family_evpn(source) ? BGP_PNHT_SOURCE_EVPN : BGP_PNHT_SOURCE_RECEIVED;
+}
+
+/* A copy with a SID of another node is tracked by the SID, whatever its source's next hop is */
+static bool bgp_nht_copy_has_sid(const struct bgp_path_info *pi, struct bgp *bgp, afi_t afi)
+{
+	const struct bgp_attr_srv6_service *service = bgp_attr_get_srv6_l3service(pi->attr);
+
+	return afi == AFI_IP6 && service && !bgp_nht_srv6_sid_is_local(bgp, afi, &service->sid);
+}
+
+/*
+ * What is known of pi, and the entry of its next hop, or of its source's. The
+ * address, the instance and the link of a copy are those of the first source of
+ * its chain: the policy of an export can have given the copy another next hop.
+ */
+static void bgp_path_nht_look(struct bgp_path_info *pi, struct bgp_path_nht_facts *facts,
+			      struct bgp_nht_key *key)
+{
+	const struct prefix *p = bgp_dest_get_prefix(pi->net);
+	struct bgp_table *table = bgp_dest_table(pi->net);
+	struct bgp_path_info *source = NULL;
+	const struct peer *sender = pi->peer;
+
+	*facts = (struct bgp_path_nht_facts){
+		.kind = bgp_path_nht_kind_of(pi),
+		.table = bgp_path_nht_table_of(pi->net),
+		.removed = CHECK_FLAG(pi->flags, BGP_PATH_REMOVED),
+		.import_check = CHECK_FLAG(table->bgp->flags, BGP_FLAG_IMPORT_CHECK),
+		.gateway = is_route_nexthop_evpn_gateway_ip(pi) &&
+			   !ipaddr_is_zero(&bgp_attr_get_evpn_overlay(pi->attr)->gw_ip),
+	};
+	*key = (struct bgp_nht_key){ .bgp = table->bgp };
+
+	switch (facts->kind) {
+	case BGP_PNHT_NETWORK:
+		key->afi = table->afi;
+		key->import = true;
+		prefix_copy(&key->p, p);
+		return;
+	case BGP_PNHT_COPY:
+		source = bgp_get_imported_bpi_ultimate(pi);
+		sender = source->peer;
+		key->bgp = pi->extra->vrfleak->bgp_orig;
+		facts->refused = !vpn_leak_copy_forwards(pi) ||
+				 CHECK_FLAG(key->bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+		facts->source = bgp_path_nht_source_of(source);
+		facts->source_valid = CHECK_FLAG(source->flags, BGP_PATH_VALID);
+		facts->labeled = table->safi == SAFI_UNICAST && bgp_path_has_l3vpn_labels(pi);
+		facts->single_hop = bgp_peer_needs_connected(sender);
+		break;
+	case BGP_PNHT_EVPN_IMPORT:
+		key->gateway = facts->gateway;
+		break;
+	case BGP_PNHT_RECEIVED:
+		if (facts->table == BGP_PNHT_TABLE_EVPN_OTHER ||
+		    facts->table == BGP_PNHT_TABLE_OTHER)
+			return;
+		facts->client = bgp_nht_peer_is_client(sender, table->afi, table->safi);
+		facts->single_hop = bgp_path_needs_connected(sender, table->safi);
+		break;
+	case BGP_PNHT_ACCEPTED_OWN:
+	case BGP_PNHT_PROJECTION:
+	case BGP_PNHT_REDISTRIBUTED:
+	case BGP_PNHT_AGGREGATE:
+	case BGP_PNHT_OWN:
+	case BGP_PNHT_KINDS:
+		return;
 	}
 
-	/*
-	 * We are cheating here.  Views have no associated underlying
-	 * ability to detect nexthops.  So when we have a view
-	 * just tell everyone the nexthop is valid
-	 */
-	if (bgp_route->inst_type == BGP_INSTANCE_TYPE_VIEW)
-		return 1;
-	if (pi)
-		return bgp_path_nexthop_valid(bnc, pi, safi);
-	return bgp_isvalid_nexthop(bnc);
+	key->afi = bgp_nht_attr_afi(pi->attr);
+	key->color = bgp_path_info_get_srte_color(pi);
+	facts->other_family = source && key->afi != bgp_nht_attr_afi(source->attr) &&
+			      !bgp_nht_copy_has_sid(pi, key->bgp, key->afi);
+	facts->untracked = !make_prefix(key->afi, pi, &key->p, key->bgp, source);
+	facts->own_next_hop = prefix_same(&key->p, p);
+	if (source && source->nexthop && source->nexthop->bgp == key->bgp) {
+		const struct bgp_nexthop_cache *held = source->nexthop;
+
+		facts->holds = prefix_same(&held->prefix, &key->p) ? BGP_PNHT_HOLDS_ADDRESS
+								   : BGP_PNHT_HOLDS_OTHER;
+		if (facts->holds == BGP_PNHT_HOLDS_ADDRESS) {
+			facts->entry_single_hop = CHECK_FLAG(held->flags, BGP_NEXTHOP_CONNECTED);
+			key->ifindex = held->ifindex_ipv6_ll;
+			return;
+		}
+	}
+	if (key->afi == AFI_IP6)
+		key->ifindex = bgp_nht_peer_link(sender, &key->p.u.prefix6);
+}
+
+struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi)
+{
+	struct bgp_nexthop_cache *held = pi->nexthop, *bnc = NULL;
+	struct bgp_path_nht_result result;
+	struct bgp_path_nht_facts facts;
+	struct bgp_path_nht_want want;
+	struct bgp_path_nht_step step;
+	struct bgp_nht_key key;
+	unsigned int wants = 0;
+	safi_t safi;
+
+	/* the walk over the entry goes on from the path in hand */
+	assert(!held || held->in_hand != pi);
+
+	bgp_path_nht_look(pi, &facts, &key);
+	want = bgp_path_nht_want(&facts);
+	if (want.ask == BGP_PNHT_ASK_NO_WORD)
+		return (struct bgp_path_nht_result){};
+
+	if (want.ask != BGP_PNHT_ASK_NONE) {
+		bnc = bgp_nht_entry_find(&key);
+		wants = held && bnc == held ? 1 : 2;
+		if (bnc)
+			bgp_nht_entry_connected(bnc, want.single_hop);
+	}
+	step = bgp_path_nht_step(held ? 1 : 0, wants,
+				 held && CHECK_FLAG(held->flags, BGP_NEXTHOP_REGISTERED));
+	for (unsigned int a = 0; a < step.n; a++) {
+		switch (step.actions[a]) {
+		case BGP_PNHT_DO_FIND:
+			if (bnc)
+				break;
+			bnc = bgp_nht_entry_make(&key);
+			bgp_nht_entry_connected(bnc, want.single_hop);
+			break;
+		case BGP_PNHT_DO_ASK:
+			bgp_nht_entry_start(bnc);
+			break;
+		case BGP_PNHT_DO_MOVE:
+			bgp_mplsvpn_path_nh_label_unlink(pi);
+			bgp_mplsvpn_path_nh_label_bind_unlink(pi);
+			path_nh_map(pi, bnc, bnc != NULL);
+			break;
+		case BGP_PNHT_DO_RELEASE:
+			bgp_unlink_nexthop_check(held);
+			break;
+		case BGP_PNHT_DO_METRIC:
+			/*
+			 * The answers of the entry go past a path that is
+			 * withdrawn or kept by dampening as history: back on the
+			 * same entry, it takes the metric it missed. Not a copy:
+			 * the metric it writes is that of another path.
+			 */
+			if (step.moved)
+				bgp_path_igpmetric_take(pi, bnc);
+			else if (bgp_get_imported_bpi_ultimate(pi) == pi &&
+				 bgp_path_igpmetric_take(pi, bnc))
+				bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
+			break;
+		case BGP_PNHT_DO_NOTHING:
+			break;
+		}
+	}
+
+	result = (struct bgp_path_nht_result){ .says = want.says,
+					       .valid = want.valid,
+					       .moved = step.moved };
+	if (bnc) {
+		safi = bgp_dest_table(pi->net)->safi;
+		result.says = true;
+		result.valid = bgp_path_nht_verdict(bnc->bgp->inst_type == BGP_INSTANCE_TYPE_VIEW,
+						    bgp_path_nexthop_valid(bnc, pi, safi));
+	}
+	return result;
+}
+
+bool bgp_path_nht_reachable(struct bgp_path_info *pi)
+{
+	return pi->nexthop &&
+	       bgp_path_nht_verdict(pi->nexthop->bgp->inst_type == BGP_INSTANCE_TYPE_VIEW,
+				    bgp_path_nexthop_valid(pi->nexthop, pi, SAFI_UNICAST));
 }
 
 static void bgp_bnc_mark_nht_important(struct bgp_nexthop_cache *bnc, struct zapi_route *nhr)
@@ -1750,6 +1901,8 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 	safi_t safi;
 	struct bgp *bgp_path;
 	const struct prefix *p;
+	/* a walk can run inside another one over the same entry */
+	const struct bgp_path_info *in_hand = bnc->in_hand;
 
 	if (BGP_DEBUG(nht, NHT)) {
 		char bnc_buf[BNC_FLAG_DUMP_SIZE];
@@ -1766,6 +1919,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 	}
 
 	LIST_FOREACH (path, &(bnc->paths), nh_thread) {
+		bnc->in_hand = path;
 		dest = path->net;
 		assert(dest && bgp_dest_table(dest));
 		p = bgp_dest_get_prefix(dest);
@@ -1951,6 +2105,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED))
 			bgp_process(bgp_path, dest, path, afi, safi);
 	}
+	bnc->in_hand = in_hand;
 
 	LIST_FOREACH (peer, &bnc->peers, nht_thread)
 		bgp_peer_nht_event(peer, BGP_PEER_NHT_CHANGED);

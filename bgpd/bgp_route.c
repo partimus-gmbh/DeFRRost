@@ -6644,98 +6644,45 @@ static struct bgp_path_info *bgp_received_path_find(struct bgp_dest *dest, struc
 	return pi;
 }
 
-/* update path flags: accept own, and valid flag.
- * - accept_own flag is marked if valid flag is marked
- * - valid flag is marked:
- *   - if reachability check is ok, and
- *   - if safi is SAFI_MPLS_VPN, and encapsulation-[mpls-srv6] matches incoming path
- * - valid flag is unmarked:
- *   - if reachability check is nok or
- *   - if safi is SAFI_MPLS_VPN, check encapsulation-[mpls-srv6] does not match incoming path
- */
-void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, struct bgp_dest *dest,
-				  const struct prefix *p, afi_t afi, safi_t safi,
-				  struct bgp_path_info *pi, struct attr *attr_new,
-				  const struct prefix *bgp_nht_param_prefix, bool accept_own)
+/* An L3VPN route of peer comes in the encapsulation that is configured for it */
+static bool bgp_vpn_encapsulation_accepted(struct peer *peer, afi_t afi,
+					   const struct bgp_path_info *pi)
 {
-	afi_t nh_afi;
-	struct bgp_path_info *bpi_ultimate = NULL;
+	bool srv6 = peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
+					    PEER_FLAG_CONFIG_ENCAPSULATION_SRV6);
+	bool mpls = peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
+					    PEER_FLAG_CONFIG_ENCAPSULATION_MPLS);
 
-	if (((afi == AFI_IP || afi == AFI_IP6) &&
-	     (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST ||
-	      (safi == SAFI_MPLS_VPN && pi->sub_type != BGP_ROUTE_IMPORTED))) ||
-	    (safi == SAFI_EVPN && bgp_evpn_is_prefix_nht_supported(p))) {
-		struct bgp *bgp_nexthop = bgp;
+	if (bgp_attr_get_srv6_l3service(pi->attr) || bgp_attr_get_srv6_vpn(pi->attr))
+		return srv6 || !mpls;
+	return mpls || !srv6;
+}
 
-		if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->bgp_orig) {
-			bgp_nexthop = pi->extra->vrfleak->bgp_orig;
-			if (pi->sub_type == BGP_ROUTE_IMPORTED)
-				bpi_ultimate = bgp_get_imported_bpi_ultimate(pi);
-		}
+/*
+ * The path pi of peer is valid by its next hop and, a received VPN route, by its
+ * encapsulation. accept_own is noted with it.
+ */
+void bgp_update_check_valid_flags(struct peer *peer, struct bgp_dest *dest, afi_t afi, safi_t safi,
+				  struct bgp_path_info *pi, bool accept_own)
+{
+	const struct bgp_path_nht_result nht = bgp_path_nht_sync(pi);
 
-		nh_afi = BGP_ATTR_NH_AFI(afi, pi->attr);
-
-		if (bgp_find_or_add_nexthop(bgp, bgp_nexthop, nh_afi, safi, pi, NULL,
-					    bgp_path_needs_connected(peer, safi),
-					    bgp_nht_param_prefix, bpi_ultimate)) {
-			if (accept_own)
-				bgp_path_info_note_set(pi, BGP_PATH_ACCEPT_OWN);
-			if (safi == SAFI_MPLS_VPN && pi->peer &&
-			    pi->peer->bgp->peer_self != pi->peer) {
-				if (bgp_attr_get_srv6_l3service(pi->attr) ||
-				    bgp_attr_get_srv6_vpn(pi->attr)) {
-					if (peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
-								    PEER_FLAG_CONFIG_ENCAPSULATION_SRV6) ||
-					    !peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
-								     PEER_FLAG_CONFIG_ENCAPSULATION_MPLS))
-						/* incoming BGP L3VPN SRv6 path is marked active only if SRv6 is accepted in config
-						 * or if MPLS constraint is not configured
-						 */
-						bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
-					else if (!peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
-									  PEER_FLAG_CONFIG_ENCAPSULATION_SRV6) &&
-						 peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
-									 PEER_FLAG_CONFIG_ENCAPSULATION_MPLS))
-						/* incoming BGP L3VPN SRv6 path is marked inactive only if SRv6 is not configured
-						 * and if MPLS constraint is configured
-						 */
-						bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
-				} else if (peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
-								   PEER_FLAG_CONFIG_ENCAPSULATION_MPLS) ||
-					   !peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
-								    PEER_FLAG_CONFIG_ENCAPSULATION_SRV6)) {
-					/* incoming BGP L3VPN MPLS path is marked active only if MPLS constraint is configured
-					 * or if SRv6 constraint is not configured
-					 */
-					bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
-				} else if (!peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
-								    PEER_FLAG_CONFIG_ENCAPSULATION_MPLS) &&
-					   peergroup_af_flag_check(peer, afi, SAFI_MPLS_VPN,
-								   PEER_FLAG_CONFIG_ENCAPSULATION_SRV6))
-					/* incoming BGP L3VPN MPLS path is marked inactive only if MPLS is not configured
-					 * and if SRv6 constraint is configured
-					 */
-					bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
-			} else
-				/* other case - no MPLS or SRv6 configured per peer - enable status */
-				bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
-		} else {
-			if (BGP_DEBUG(nht, NHT)) {
-				zlog_debug("%s(%pI4): NH unresolved for existing %pFX pi %p flags 0x%x",
-					   __func__, (in_addr_t *)&attr_new->nexthop, p, pi,
-					   pi->flags);
-			}
-			bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
-		}
-	} else {
-		/* case mpls-vpn routes with accept-own community
-		 * (which have the BGP_ROUTE_IMPORTED subtype)
-		 * case other afi/safi not supporting nexthop tracking
-		 */
-		if (accept_own)
-			bgp_path_info_note_set(pi, BGP_PATH_ACCEPT_OWN);
-		bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
+	if (!nht.says)
+		return;
+	if (!nht.valid) {
+		if (BGP_DEBUG(nht, NHT))
+			zlog_debug("%s: NH unresolved for %pBD pi %p flags 0x%x", __func__, dest,
+				   pi, pi->flags);
+		bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
+		return;
 	}
+	if (accept_own)
+		bgp_path_info_note_set(pi, BGP_PATH_ACCEPT_OWN);
+	if (safi == SAFI_MPLS_VPN && pi->sub_type != BGP_ROUTE_IMPORTED &&
+	    pi->peer->bgp->peer_self != pi->peer && !bgp_vpn_encapsulation_accepted(peer, afi, pi))
+		bgp_path_info_unset_flag(dest, pi, BGP_PATH_VALID);
+	else
+		bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
 }
 
 /*
@@ -6792,7 +6739,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 	int same_attr = 0;
 	bool labels_changed;
-	const struct prefix *bgp_nht_param_prefix;
 
 	bgp_update_rx_note_prefix(peer, p);
 
@@ -6944,26 +6890,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			goto filtered;
 		}
 	}
-
-	/* When using bgp ipv4 labeled session, the local prefix is
-	 * received by a peer, and finds out that the proposed prefix
-	 * and its next-hop are the same. To avoid a route loop locally,
-	 * no nexthop entry is referenced for that prefix, and the route
-	 * will not be selected.
-	 *
-	 * As it has been done for ipv4-unicast, apply the following fix
-	 * for labeled address families: when the received peer is
-	 * a route reflector, the prefix has to be selected, even if the
-	 * route can not be installed locally.
-	 */
-	if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_REFLECTOR_CLIENT) ||
-	    (safi == SAFI_UNICAST && !peer->afc[afi][safi] &&
-	     peer->afc[afi][SAFI_LABELED_UNICAST] &&
-	     CHECK_FLAG(peer->af_flags[afi][SAFI_LABELED_UNICAST],
-			PEER_FLAG_REFLECTOR_CLIENT)))
-		bgp_nht_param_prefix = NULL;
-	else
-		bgp_nht_param_prefix = p;
 
 	/*
 	 * If the peer is configured for "allowas-in origin" and the last ASN in
@@ -7302,9 +7228,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				 * where dampening suppresses a changed path.
 				 */
 				if (safi != SAFI_EVPN)
-					bgp_update_check_valid_flags(bgp, peer, dest, p, afi, safi,
-								     pi, pi->attr,
-								     bgp_nht_param_prefix,
+					bgp_update_check_valid_flags(peer, dest, afi, safi, pi,
 								     accept_own);
 				if (ret != BGP_DAMP_SUPPRESSED)
 					bgp_process(bgp, dest, pi, afi, safi);
@@ -7480,9 +7404,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			 * this return, and the model has no dampening of EVPN.
 			 */
 			if (safi != SAFI_EVPN)
-				bgp_update_check_valid_flags(bgp, peer, dest, p, afi, safi, pi,
-							     attr_new, bgp_nht_param_prefix,
-							     accept_own);
+				bgp_update_check_valid_flags(peer, dest, afi, safi, pi, accept_own);
 
 			/* a suppressed source wants no copy, whatever attribute it carries now */
 			if (safi == SAFI_UNICAST && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
@@ -7495,8 +7417,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			return;
 		}
 
-		bgp_update_check_valid_flags(bgp, peer, dest, p, afi, safi, pi, attr_new,
-					     bgp_nht_param_prefix, accept_own);
+		bgp_update_check_valid_flags(peer, dest, afi, safi, pi, accept_own);
 
 
 		/*
@@ -7590,8 +7511,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		extra->unreach->has_reporter_as = unreach->has_reporter_as;
 	}
 
-	bgp_update_check_valid_flags(bgp, peer, dest, p, afi, safi, new, attr_new,
-				     bgp_nht_param_prefix, accept_own);
+	bgp_update_check_valid_flags(peer, dest, afi, safi, new, accept_own);
 	/* If maximum prefix count is configured and current prefix
 	 * count exceed it. The limit is configured under the peer's own
 	 * safi (labeled-unicast included), not the table's.
@@ -9163,42 +9083,20 @@ int bgp_nlri_parse_ip(struct peer *peer, struct attr *attr,
 	return BGP_NLRI_PARSE_OK;
 }
 
-static void bgp_nexthop_reachability_check(afi_t afi, safi_t safi,
-					   struct bgp_path_info *bpi,
-					   const struct prefix *p,
-					   struct bgp_dest *dest,
-					   struct bgp *bgp,
-					   struct bgp *bgp_nexthop)
+/* The network bpi is valid by its next hop: with the import check by its own prefix in the RIB */
+static void bgp_nexthop_reachability_check(struct bgp_dest *dest, struct bgp_path_info *bpi)
 {
-	/* Nexthop reachability check. */
-	if (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST) {
-		if (CHECK_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK)) {
-			if (bgp_find_or_add_nexthop(bgp, bgp_nexthop, afi, safi, bpi, NULL, 0, p,
-						    NULL))
-				bgp_path_info_set_flag(dest, bpi,
-						       BGP_PATH_VALID);
-			else {
-				if (BGP_DEBUG(nht, NHT)) {
-					char buf1[INET6_ADDRSTRLEN];
+	const struct bgp_path_nht_result nht = bgp_path_nht_sync(bpi);
 
-					inet_ntop(p->family, &p->u.prefix, buf1,
-						  sizeof(buf1));
-					zlog_debug("%s(%s): Route not in table, not advertising",
-						   __func__, buf1);
-				}
-				bgp_path_info_unset_flag(dest, bpi,
-							 BGP_PATH_VALID);
-			}
-		} else {
-			/* Delete the NHT structure if any, if we're toggling between
-			* enabling/disabling import check. We deregister the route
-			* from NHT to avoid overloading NHT and the process interaction
-			*/
-			bgp_unlink_nexthop(bpi);
-
-			bgp_path_info_set_flag(dest, bpi, BGP_PATH_VALID);
-		}
+	if (!nht.says)
+		return;
+	if (nht.valid) {
+		bgp_path_info_set_flag(dest, bpi, BGP_PATH_VALID);
+		return;
 	}
+	if (BGP_DEBUG(nht, NHT))
+		zlog_debug("%s(%pBD): Route not in table, not advertising", __func__, dest);
+	bgp_path_info_unset_flag(dest, bpi, BGP_PATH_VALID);
 }
 
 struct bgp_static *bgp_static_new(void)
@@ -9248,7 +9146,6 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 	struct attr *attr_new;
 	route_map_result_t ret;
 	uint8_t num_labels = 0;
-	struct bgp *bgp_nexthop = bgp;
 	struct bgp_labels labels = {};
 	uint8_t nh_length = IPV6_MAX_BYTELEN;
 	bool labels_same;
@@ -9402,11 +9299,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 			if (!labels_same)
 				bgp_path_labels_set(dest, pi, &labels);
 			bgp_path_info_extra_propagate(pi, &rmap_path);
-			if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->bgp_orig)
-				bgp_nexthop = pi->extra->vrfleak->bgp_orig;
-
-			bgp_nexthop_reachability_check(afi, safi, pi, p, dest,
-						       bgp, bgp_nexthop);
+			bgp_nexthop_reachability_check(dest, pi);
 
 			/* Process change. */
 			bgp_process(bgp, dest, pi, afi, safi);
@@ -9444,7 +9337,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 
 	bgp_path_info_extra_propagate(new, &rmap_path);
 
-	bgp_nexthop_reachability_check(afi, safi, new, p, dest, bgp, bgp);
+	bgp_nexthop_reachability_check(dest, new);
 
 	/* Register new BGP information. */
 	bgp_path_info_add(dest, new);

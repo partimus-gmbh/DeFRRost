@@ -14,12 +14,11 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_route.h"
 
-extern int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
-					  safi_t safi, struct bgp_path_info *p, struct peer *peer,
-					  int connected, const struct prefix *orig_prefix,
-					  struct bgp_path_info *source_bpi);
+extern bool __wrap_bgp_nht_peer_ask(struct peer *asking);
+extern struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi);
 extern struct attr *__real_bgp_attr_intern(struct attr *attr);
 extern struct attr *__wrap_bgp_attr_intern(struct attr *attr);
 

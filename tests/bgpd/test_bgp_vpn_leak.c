@@ -4677,8 +4677,7 @@ static void next_hop_metric_case(void)
 static struct bgp_nexthop_cache *import_checked(struct bgp *bgp, struct bgp_path_info *pi)
 {
 	SET_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK);
-	bgp_find_or_add_nexthop(bgp, bgp, AFI_IP, SAFI_UNICAST, pi, NULL, 0,
-				bgp_dest_get_prefix(pi->net), NULL);
+	bgp_path_nht_sync(pi);
 	assert(pi->nexthop && CHECK_FLAG(pi->nexthop->flags, BGP_STATIC_ROUTE));
 	return pi->nexthop;
 }

@@ -44,6 +44,7 @@
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path.h"
 #include "bgpd/bgp_rd.h"
@@ -119,12 +120,14 @@ static const struct zapi_evpn_name *l3_name(const char *entry, vni_t vni)
 	return &name;
 }
 
-int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
-				   safi_t safi, struct bgp_path_info *p, struct peer *peer,
-				   int connected, const struct prefix *orig_prefix,
-				   struct bgp_path_info *source_bpi)
+bool __wrap_bgp_nht_peer_ask(struct peer *asking)
 {
-	return 1;
+	return true;
+}
+
+struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
+{
+	return (struct bgp_path_nht_result){ .says = true, .valid = true };
 }
 
 static void hears(const char *word, const char *row, const char *leaf)

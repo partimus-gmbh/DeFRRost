@@ -142,6 +142,7 @@ struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest, struct bgp_path_info 
 		bgp_path_dest_selection_taken(dest);
 	bgp_damp_path_reaped(pi);
 	/* a copy that still keeps pi holds the entry itself */
+	assert(!pi->nexthop || pi->nexthop->in_hand != pi);
 	bgp_unlink_nexthop(pi);
 	bgp_path_info_unlock(pi);
 	return bgp_dest_unlock_node(dest);
@@ -167,6 +168,7 @@ struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest, struct bgp_p
 	hook_call(bgp_snmp_update_stats, dest, pi, false);
 	bgp_damp_path_reaped(pi);
 	/* a copy that still keeps pi holds the entry itself */
+	assert(!pi->nexthop || pi->nexthop->in_hand != pi);
 	bgp_unlink_nexthop(pi);
 	bgp_path_info_unlock(pi);
 

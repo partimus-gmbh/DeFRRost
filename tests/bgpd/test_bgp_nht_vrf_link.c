@@ -149,7 +149,7 @@ static void id_replaced_case(struct bgp *red)
 	}
 
 	nsent = 0;
-	bgp_find_or_add_nexthop(red, red, AFI_IP, SAFI_UNICAST, NULL, peer, 0, NULL, NULL);
+	bgp_nht_peer_ask(peer);
 	bnc = bnc_find(&red->nexthop_cache_table[AFI_IP], &match, 0, 0, false);
 	check("the neighbor's entry", bnc != NULL);
 	check("one register of the neighbor's address in 42", sent_one(ZEBRA_NEXTHOP_REGISTER, 42));

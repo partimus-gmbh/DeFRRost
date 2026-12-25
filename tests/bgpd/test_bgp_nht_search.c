@@ -418,6 +418,21 @@ static void registers(void)
 	bgp_nht_register_nexthops(red);
 }
 
+/* The path asks for its next hop, as one of a neighbor that needs it connected or not */
+static void path_asks(bool connected)
+{
+	enum bgp_peer_sort sort = path->peer->sort;
+	int ttl = path->peer->ttl;
+
+	if (connected) {
+		path->peer->sort = BGP_PEER_EBGP;
+		path->peer->ttl = BGP_DEFAULT_TTL;
+	}
+	bgp_path_nht_sync(path);
+	path->peer->sort = sort;
+	path->peer->ttl = ttl;
+}
+
 /* false: nothing to do, the act does not fit the state */
 static bool perform(enum act act)
 {
@@ -527,8 +542,7 @@ static bool perform(enum act act)
 		return true;
 	case PATH_COMES:
 	case PATH_COMES_BY_ANY:
-		bgp_find_or_add_nexthop(red, red, AFI_IP, SAFI_UNICAST, path, NULL,
-					act == PATH_COMES, NULL, NULL);
+		path_asks(act == PATH_COMES);
 		return true;
 	case PATH_GOES:
 		if (!path->nexthop)

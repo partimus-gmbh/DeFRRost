@@ -86,12 +86,14 @@ static bool events_scheduled;
  * The state machine does not act on the result of a message.
  */
 
-int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
-				   safi_t safi, struct bgp_path_info *p, struct peer *peer,
-				   int connected, const struct prefix *orig_prefix,
-				   struct bgp_path_info *source_bpi)
+bool __wrap_bgp_nht_peer_ask(struct peer *asking)
 {
-	return 1;
+	return true;
+}
+
+struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
+{
+	return (struct bgp_path_nht_result){ .says = true, .valid = true };
 }
 
 int __wrap_bgp_getsockname(struct peer_connection *connection)
