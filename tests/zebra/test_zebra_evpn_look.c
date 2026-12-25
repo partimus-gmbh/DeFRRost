@@ -140,14 +140,19 @@ static void told_l2(const struct sent *m)
 	    vrf_id == RED_ID ? "" : vrf_id_to_name(vrf_id));
 }
 
+/* An end of L2VNI was told: what bgpd had given is gone until it gives it again */
+static bool l2_ended;
+
 static void told(const struct sent *m)
 {
 	const struct zebra_l3vni *zl3vni = zl3vni_lookup(m->vni);
 
-	if (m->command == ZEBRA_VNI_ADD)
+	if (m->command == ZEBRA_VNI_ADD) {
 		told_l2(m);
-	else if (m->command == ZEBRA_VNI_DEL)
+	} else if (m->command == ZEBRA_VNI_DEL) {
 		did("del %u", m->vni);
+		l2_ended |= m->vni == L2VNI;
+	}
 
 	if (m->command == ZEBRA_L3VNI_DEL)
 		hops_at_end = zebra_neigh_db_count(zl3vni->nh_table);
@@ -478,6 +483,9 @@ static void gone(const struct says *s)
 	zebra_if_dplane_result(ctx);
 	dplane_ctx_fini(&ctx);
 	hop_off(s->index);
+	for (size_t i = 0; i < array_size(neigh_rows); i++)
+		if (neigh_rows[i].index == s->index)
+			memset(&neigh_rows[i], 0, sizeof(neigh_rows[i]));
 	mac_of[s->index] = 0;
 }
 
@@ -1749,6 +1757,10 @@ static void l2_svi_down(void)
 	      "none");
 	check("L2 SVI down: the one behind the VTEP is not active", neigh_kind(L2VNI, FAR),
 	      "remote, inactive");
+	remote_host(L2VNI, FAR + 1);
+	settle();
+	check("L2 SVI down: nor is one that bgpd gives then", neigh_kind(L2VNI, FAR + 1),
+	      "remote, inactive");
 	local_neigh(SVI, NEAR + 1);
 	settle();
 	check("L2 SVI down: nor is one the kernel tells of then", neigh_kind(L2VNI, NEAR + 1),
@@ -2042,6 +2054,321 @@ static void two_l3_higher_first_l2_between(void)
 }
 
 /* Each case changes the devices as it likes: it runs in a child of its own. */
+/* ---- any order of the events ---- */
+
+/*
+ * The kernel of a walk: the devices are the says of the cases, their hosts are
+ * known by where they are. A host's MAC is behind the port of "br" in each of its
+ * two VLANs, or in none while the bridges do not filter, and a neighbor is on each
+ * device that can be the SVI.
+ */
+static struct {
+	uint64_t random;
+	/* of the VXLAN device, 0: none */
+	vlanid_t vlan;
+	bool svi2;
+	ifindex_t next_index;
+	/* the last word of bgpd was an add, and with what */
+	char told[64];
+} walk;
+
+static unsigned int draw(unsigned int below)
+{
+	walk.random = walk.random * 6364136223846793005ULL + 1442695040888963407ULL;
+	return (walk.random >> 33) % below;
+}
+
+static const struct {
+	const struct says *on;
+	uint8_t host;
+} walk_neighbors[] = {
+	{ &svi, NEAR },		{ &svi2, NEAR + 1 },   { &br, NEAR + 2 },
+	{ &svi_two, NEAR + 3 }, { &br_two, NEAR + 4 },
+};
+
+static bool walk_there(const struct says *s)
+{
+	return s != &svi2 || walk.svi2;
+}
+
+/* The kernel answers a read of the hosts, with more than was asked for */
+static void walk_answers(void)
+{
+	if (br.filtering) {
+		local_mac(VLAN, NEAR);
+		local_mac(OTHER_VID, NEAR + 1);
+	} else {
+		local_mac(0, NEAR + 2);
+	}
+	for (size_t i = 0; i < array_size(walk_neighbors); i++)
+		if (walk_there(walk_neighbors[i].on) && !walk_neighbors[i].on->down)
+			local_neigh(walk_neighbors[i].on->index, walk_neighbors[i].host);
+}
+
+static void walk_neighbor(const struct says *on, bool there)
+{
+	struct ipaddr ip;
+
+	for (size_t i = 0; i < array_size(walk_neighbors); i++) {
+		if (walk_neighbors[i].on != on)
+			continue;
+		ip = host_ip(walk_neighbors[i].host);
+		if (there)
+			local_neigh(on->index, walk_neighbors[i].host);
+		else
+			neigh_row_gone(if_now(on->index), &ip);
+	}
+}
+
+/* Down and up. The kernel keeps a neighbor that is permanent over a lost carrier without a word */
+static void walk_link(struct says *s)
+{
+	s->down = !s->down;
+	if (s->down && draw(2))
+		walk_neighbor(s, false);
+	says(s);
+}
+
+static void walk_vlan(void)
+{
+	static const vlanid_t vlans[] = { VLAN, VLAN, OTHER_VID, 0 };
+
+	walk.vlan = vlans[draw(array_size(vlans))];
+	if (walk.vlan)
+		one_vlan(&vx, walk.vlan, 0);
+	else
+		vlans_say(&vx, NULL, 0);
+}
+
+static const vrf_id_t walk_vrfs[] = { RED_ID, RED_ID, BLUE_ID, VRF_DEFAULT };
+
+static const char *walk_event(void)
+{
+	switch (draw(12)) {
+	case 0:
+		vx.down = !vx.down;
+		says(&vx);
+		return "the VXLAN device's link";
+	case 1:
+		if (vx.in && draw(2)) {
+			vx.in = 0;
+			says(&vx);
+			if (draw(2))
+				return "the VXLAN device leaves its bridge";
+		}
+		vx.in = draw(3) ? BR : BR_TWO;
+		says(&vx);
+		walk_vlan();
+		return "the VXLAN device comes to a bridge";
+	case 2:
+	case 3:
+		if (vx.in)
+			walk_vlan();
+		return "the VXLAN device's VLAN";
+	case 4:
+		walk_link(&svi);
+		return "the SVI's link";
+	case 5:
+		if (walk.svi2)
+			walk_link(&svi2);
+		return "the second SVI's link";
+	case 6:
+		walk_link(&svi_two);
+		return "the link of the other bridge's SVI";
+	case 7:
+		walk_neighbor(&svi, false);
+		svi.vrf = walk_vrfs[draw(array_size(walk_vrfs))];
+		says(&svi);
+		if (!svi.down)
+			walk_neighbor(&svi, true);
+		return "the SVI's VRF";
+	case 8:
+		walk.svi2 = !walk.svi2;
+		if (!walk.svi2) {
+			gone(&svi2);
+			return "the second SVI goes";
+		}
+		svi2.index = walk.next_index++;
+		svi2.vlan = draw(2) ? VLAN : OTHER_VID;
+		svi2.vrf = walk_vrfs[draw(array_size(walk_vrfs))];
+		svi2.down = false;
+		says(&svi2);
+		return "a second SVI comes";
+	case 9:
+		br.filtering = br_two.filtering = !br.filtering;
+		says(&br);
+		says(&br_two);
+		return "the bridges' filtering";
+	case 10:
+		walk_link(&br);
+		return "the bridge's link";
+	default:
+		gone(&vx);
+		vx.index = walk.next_index++;
+		vx.down = false;
+		says(&vx);
+		if (vx.in)
+			walk_vlan();
+		return "the VXLAN device is made again";
+	}
+}
+
+/* The SVI of the place: up and in the tenant's VRF, else up, else any, of each the lowest */
+static const struct says *walk_svi(const struct says *bridge)
+{
+	static const struct says *const svis[] = { &svi_two, &svi, &svi2 };
+	const struct says *best = NULL;
+	int rank, best_rank = 3;
+
+	if (!bridge || !bridge->filtering)
+		return bridge;
+	for (size_t i = 0; i < array_size(svis); i++) {
+		if (!walk_there(svis[i]) || svis[i]->link != bridge->index || !walk.vlan ||
+		    svis[i]->vlan != walk.vlan)
+			continue;
+		rank = svis[i]->down ? 2 : svis[i]->vrf == RED_ID ? 0 : 1;
+		if (rank < best_rank) {
+			best = svis[i];
+			best_rank = rank;
+		}
+	}
+	return best;
+}
+
+static bool walk_is(unsigned int seed, unsigned int step, const char *event, const char *what,
+		    const char *got, const char *want)
+{
+	if (strmatch(got, want))
+		return true;
+	printf("  walk %u, event %u, %s: %s is %s, not %s\n", seed, step, event, what, got, want);
+	return false;
+}
+
+/* zebra has the instance as it follows from the devices alone, whatever was before */
+static bool walk_right(unsigned int seed, unsigned int step, const char *event)
+{
+	const struct says *bridge = vx.in == BR ? &br : vx.in == BR_TWO ? &br_two : NULL;
+	const struct says *on = walk_svi(bridge);
+	const char *word = vx.down				   ? "vxlan-device-down"
+			   : !bridge				   ? "no-bridge"
+			   : bridge->filtering && !walk.vlan	   ? "no-vlan"
+			   : on && !on->down && on->vrf == BLUE_ID ? "vrf-mismatch"
+								   : "Up";
+	bool serves = strmatch(word, "Up"), here = serves && bridge == &br;
+	uint8_t mac = !bridge || !bridge->filtering ? NEAR + 2
+		      : walk.vlan == VLAN	    ? NEAR
+						    : NEAR + 1;
+	char want[64] = "none", what[32];
+
+	if (on && on->down)
+		on = NULL;
+	if (!walk_is(seed, step, event, "the state", reason(L2VNI), word))
+		return false;
+	if (serves)
+		snprintfrr(want, sizeof(want), "add %u on %s%s", L2VNI, on ? on->name : "none",
+			   on && on->vrf == RED_ID ? "" : " in default");
+	if (!walk_is(seed, step, event, "what bgpd has", walk.told, want))
+		return false;
+	if (serves)
+		snprintfrr(want, sizeof(want), "%s %u%s%s", bridge->name,
+			   bridge->filtering ? walk.vlan : 0, on ? ", " : "", on ? on->name : "");
+	if (!walk_is(seed, step, event, "the far host's rows", rows_of(FAR), want) ||
+	    !walk_is(seed, step, event, "the far neighbor", neigh_kind(L2VNI, FAR),
+		     !serves ? "none"
+		     : on    ? "remote"
+			     : "remote, inactive"))
+		return false;
+	for (uint8_t last = NEAR; last < NEAR + array_size(walk_neighbors); last++) {
+		snprintfrr(what, sizeof(what), "the MAC of host %#x", last);
+		if (!walk_is(seed, step, event, what,
+			     strmatch(mac_kind(L2VNI, last), "local") ? "local" : "none",
+			     here && last == mac ? "local" : "none"))
+			return false;
+	}
+	for (size_t i = 0; i < array_size(walk_neighbors); i++) {
+		snprintfrr(what, sizeof(what), "the neighbor on %s", walk_neighbors[i].on->name);
+		if (!walk_is(seed, step, event, what, neigh_kind(L2VNI, walk_neighbors[i].host),
+			     serves && on == walk_neighbors[i].on ? "local" : "none"))
+			return false;
+	}
+	return true;
+}
+
+/* zebra runs until it asks the kernel for nothing more */
+static void walk_settle(void)
+{
+	const char *last;
+
+	settle();
+	while (host_reads_end(0)) {
+		walk_answers();
+		settle();
+	}
+	last = last_word(L2VNI);
+	if (!strmatch(last, "nothing"))
+		snprintfrr(walk.told, sizeof(walk.told), "%.*s", (int)strcspn(last, ","),
+			   strncmp(last, "del", 3) ? last : "none");
+	start_over();
+	if (l2_ended && zebra_evpn_lookup(L2VNI)->held.word == ZEVPN_PLACE_UP) {
+		/* bgpd sends its routes again */
+		l2_ended = false;
+		remote_host(L2VNI, FAR);
+		settle();
+	}
+}
+
+static unsigned int walk_seed;
+
+static void one_walk(void)
+{
+	const char *event;
+
+	walk.random = walk_seed;
+	walk.vlan = VLAN;
+	walk.next_index = 120;
+	l2_is_up(false);
+	says(&br_two);
+	says(&svi_two);
+	walk_answers();
+	walk_settle();
+	snprintfrr(walk.told, sizeof(walk.told), "add %u on svi", L2VNI);
+	for (unsigned int step = 1; step <= 60; step++) {
+		event = walk_event();
+		/* some come before zebra has written or read anything for the one before */
+		if (!draw(4))
+			continue;
+		walk_settle();
+		if (!walk_right(walk_seed, step, event)) {
+			fflush(NULL);
+			_exit(3);
+		}
+	}
+}
+
+static void l2_walks(void)
+{
+	unsigned int wrong = 0;
+	int status;
+	pid_t pid;
+
+	for (walk_seed = 1; walk_seed <= 40; walk_seed++) {
+		fflush(NULL);
+		pid = fork();
+		assert(pid >= 0);
+		if (!pid) {
+			one_walk();
+			fflush(NULL);
+			_exit(0);
+		}
+		waitpid(pid, &status, 0);
+		if (!WIFEXITED(status) || WEXITSTATUS(status))
+			wrong++;
+	}
+	printf("  %u of 40 walks went wrong\n", wrong);
+	check("L2 walks: after each event it stands as the devices of then say",
+	      wrong ? "no" : "yes", "yes");
+}
+
 static void in_child(const char *name, void (*rows)(void))
 {
 	int status = 0;
@@ -2198,6 +2525,7 @@ int main(int argc, char **argv)
 	in_child("L2 behind L3 on a VLAN: the case ran to its end", l2_behind_l3);
 	in_child("L3 behind L2 on a VLAN: the case ran to its end", l3_behind_l2);
 	in_child("L2 two on a VLAN: the case ran to its end", l2_vlan_names_the_next);
+	in_child("L2 walks: the case ran to its end", l2_walks);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

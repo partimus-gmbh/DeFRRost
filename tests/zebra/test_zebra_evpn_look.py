@@ -212,6 +212,7 @@ CASES = [
     "L2 SVI down: told once, no end",
     "L2 SVI down: the neighbor on it is none of the instance",
     "L2 SVI down: the one behind the VTEP is not active",
+    "L2 SVI down: nor is one that bgpd gives then",
     "L2 SVI down: nor is one the kernel tells of then",
     "L2 SVI up again: told once",
     "L2 SVI up again: its neighbors are read, and no more",
@@ -277,6 +278,8 @@ CASES = [
     "L2 two on a VLAN: whose hosts are heard",
     "L2 two on a VLAN: the first one is back, it goes on naming the other one",
     "L2 two on a VLAN: the case ran to its end",
+    "L2 walks: after each event it stands as the devices of then say",
+    "L2 walks: the case ran to its end",
 ]
 
 for case in CASES:
