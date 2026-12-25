@@ -1270,6 +1270,36 @@ static void irb_presence_cases(void)
 	lyd_free_all(tree);
 }
 
+/*
+ * A backup that routes for the set's MACs, beside what keeps them out of the
+ * routes of EVPN
+ */
+#define STANDBY(domain, standby)                                                                  \
+	TREE(VRF_DFLT_ENTRY "," TENANT_BARE("t1"),                                                \
+	     DOM_ONLY ",\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\"," domain                     \
+		      "\"irb\":{\"dataplane\":{\"linux\":{\"unique-on-interface\":\"svi\"}},"     \
+		      "\"unique\":{\"ipv4\":{\"address\":[\"10.0.0.2/24\"]}},"                    \
+		      "\"anycast\":[{\"name\":\"gw\"," VRRP_MODE VRRP(standby) ADDR4 "}]}}]")
+#define IN_DC(evpn)  "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100" evpn "}}],"
+#define SWITCH(word) ",\"mac-ip\":{\"advertise\":\"" word "\"}"
+#define FORWARDS     ",\"standby-forwarding\":true"
+
+static void standby_cases(void)
+{
+	accepted("standby-forwarding: the bridge domain's MACs are advertised by default",
+		 STANDBY(IN_DC(""), FORWARDS));
+	accepted("standby-forwarding: mac-ip advertise enable",
+		 STANDBY(IN_DC(SWITCH("enable")), FORWARDS));
+	accepted("standby-forwarding: a bridge domain in no domain", STANDBY("", FORWARDS));
+	accepted("standby-forwarding unset: mac-ip advertise disable",
+		 STANDBY(IN_DC(SWITCH("disable")), ""));
+	accepted("standby-forwarding false: mac-ip advertise disable",
+		 STANDBY(IN_DC(SWITCH("disable")), ",\"standby-forwarding\":false"));
+	refused("standby-forwarding: mac-ip advertise disable",
+		STANDBY(IN_DC(SWITCH("disable")), FORWARDS),
+		"Anycast set gw of vpls bd100: standby-forwarding needs the set's MACs advertised: domain evpn mac-ip advertise must not be disable.");
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -1291,6 +1321,7 @@ int main(int argc, char **argv)
 	underlay_cases();
 	inventory_cases();
 	irb_presence_cases();
+	standby_cases();
 
 	printf("end.\n");
 

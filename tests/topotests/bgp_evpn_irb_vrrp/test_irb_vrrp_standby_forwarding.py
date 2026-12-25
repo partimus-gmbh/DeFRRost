@@ -48,6 +48,7 @@ from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
+from lib.mgmt_edit import edits_refused
 from vrrp_common import (
     DELIVERY_PREF,
     FAMILIES,
@@ -419,6 +420,43 @@ def test_without_vrrpd_it_drops(both_on):
     expect(check_forwarding, tgen, gw2, "gw1", count=60)
 
 
+@pytest.mark.parametrize("what", ["domain", "bgpd"])
+def test_without_evpn_it_drops(both_on, what):
+    """Nothing announces the MACs where the domain is down or bgpd is away: the
+    set has no instance then, the node drops and says why"""
+    tgen = both_on
+    gw2 = tgen.gears["gw2"]
+    path = "/frr-services:services/domain[name='dc']/transport/vxlan/admin-state"
+    down = {"name": "dc", "transport": {"vxlan": {"admin-state": "disable"}}}
+    says = {
+        "domain": ("domain dc is down",),
+        "bgpd": ("EVPN is not ready", "bgpd is not connected"),
+    }[what]
+
+    def closed_and_told():
+        oper = vrrp_oper(gw2)
+        if any(oper.get("%s-state" % fam) != "initialize" for fam in FAMILIES):
+            return oper
+        if oper.get("state-detail") not in says:
+            return oper
+        return check_closed(gw2)
+
+    expect(check_forwarding, tgen, gw2, "gw1", count=60)
+    if what == "domain":
+        edit_ok(gw2, "merge", ROOT, {"frr-services:services": {"domain": [down]}})
+    else:
+        kill_router_daemons(tgen, "gw2", ["bgpd"], save_config=False)
+    try:
+        expect(closed_and_told, count=60)
+    finally:
+        if what == "domain":
+            edit_ok(gw2, "remove", path)
+        else:
+            start_router_daemons(tgen, "gw2", ["bgpd"])
+    expect(check_vteps, tgen, count=60)
+    expect(check_forwarding, tgen, gw2, "gw1", count=90)
+
+
 def test_zebra_restarts_on_the_backup(both_on):
     "The kernel goes on while zebra is away, and the backup forwards again"
     tgen = both_on
@@ -601,12 +639,12 @@ def test_refused_with_another_mode(mode):
     )
 
 
-@pytest.mark.parametrize("first", ["setting", "switch"])
+@pytest.mark.parametrize("first", ["setting", "switch", "one-commit"])
 @pytest.mark.parametrize("switch", ["routes", "mac-ip"])
 def test_refused_without_advertised_routes(switch, first):
     """A set whose MACs are in no route: every other node floods what is sent
     to them, and master and backup would both route it. Either switch withholds
-    them, and the commit that brings the second of the two is refused"""
+    them, and the commit that brings the second of the two or both is refused"""
     gw2 = _tgen().gears["gw2"]
     none = {
         "routes": {
@@ -621,17 +659,17 @@ def test_refused_without_advertised_routes(switch, first):
         "mac-ip": VPLS.format(bd(VNI)) + "/domain[name='dc']/evpn/mac-ip/advertise",
     }[switch]
     on = {"irb": {"anycast": [{"name": "gw", "vrrp": {"standby-forwarding": True}}]}}
-    edits = [on, none] if first == "setting" else [none, on]
+    edits = [none, on] if first == "switch" else [on, none]
+    merges = [("merge", ROOT, vpls_merge(VNI, e)) for e in edits]
     try:
-        edit_ok(gw2, "merge", ROOT, vpls_merge(VNI, edits[0]))
-        edit_refused(
+        if first != "one-commit":
+            edits_ok(gw2, [merges.pop(0)])
+        edits_refused(
             gw2,
-            "merge",
-            ROOT,
-            vpls_merge(VNI, edits[1]),
+            merges,
             "standby-forwarding needs the set's MACs advertised: "
             + {"routes": "advertise routes", "mac-ip": "domain evpn mac-ip"}[switch],
-            ROOT,
+            [ROOT],
         )
     finally:
         unset(gw2)
