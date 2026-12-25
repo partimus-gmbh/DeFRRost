@@ -82,7 +82,7 @@ for case in [
 
 for device in ["a device per VNI", "single VXLAN device"]:
     for case in [
-        "its VLAN names the VNI",
+        "nobody declared the VNI",
         "the L3VNI made",
         "the VRF gone, 1",
         "the VRF back, 1",
@@ -96,6 +96,7 @@ for device in ["a device per VNI", "single VXLAN device"]:
         "its port down",
         "an L3VNI while the port is down",
         "the port's up announces the L3VNI",
+        "and gives it the VLAN",
         "a bridge domain again",
         "its SVI finds the instance",
     ]:
@@ -110,7 +111,7 @@ for case in [
 
 for device in ["a device per VNI", "single VXLAN device"]:
     for case in [
-        "shared VLAN: both devices count",
+        "shared VLAN: nobody declared a VNI",
         "shared VLAN: the L3VNI made",
         "shared VLAN: the VRF gone, 1",
         "shared VLAN: the VRF back, 1",
@@ -130,15 +131,14 @@ for device in ["a device per VNI", "single VXLAN device"]:
 
 for device in ["a device per VNI", "single VXLAN device"]:
     for case in [
-        "it names the first",
-        "the second's domain waits",
+        "the declared one has it",
+        "with its segments",
         "the first gone",
-        "the second's domain has it",
         "the SVI finds the second",
         "the second down",
         "the second down, no domain",
         "the second up",
-        "the second up, its domain waits",
+        "the second up, the domain",
         "the third gone",
         "the third gone, the domain",
         "none is left",
@@ -161,7 +161,7 @@ for case in [
 
 for case in [
     "one map takes a VNI out",
-    "another device goes",
+    "a device that nobody declared goes",
     "the same map again",
 ]:
     TestZebraEvpnMember.okfail("handed over: %s" % case)

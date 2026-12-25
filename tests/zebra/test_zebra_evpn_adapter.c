@@ -1189,8 +1189,11 @@ static bool part_is_of(struct zebra_if *zif, enum zebra_iftype type)
 	memset(&want, 0, sizeof(want));
 	switch (type) {
 	case ZEBRA_IF_BRIDGE:
-		if (!zif->l2info.br.bridge.vlan_table)
+		if (!zif->l2info.br.bridge.vlan_table ||
+		    zif->l2info.br.bridge.place.br_if != zif->ifp ||
+		    !zevpn_vlan_idle(&zif->l2info.br.bridge.place))
 			return false;
+		want.br.bridge.place = zif->l2info.br.bridge.place;
 		want.br.bridge.vlan_aware = 1;
 		want.br.bridge.br_zif = zif;
 		want.br.bridge.vlan_table = zif->l2info.br.bridge.vlan_table;
@@ -3437,12 +3440,14 @@ static void base_has_an_address(void)
 {
 	struct ep_says first = { .vni = 7621, .slave = ZEBRA_IF_SLAVE_BRIDGE, .master = 7600 };
 	struct ep_says second = {
-		.vni = 7622, .source = "192.0.2.22", .slave = ZEBRA_IF_SLAVE_BRIDGE, .master = 7600
+		.vni = 7622, .source = "192.0.2.22", .slave = ZEBRA_IF_SLAVE_BRIDGE, .master = 7625
 	};
 	static const char *const show = "show evpn json";
 
 	bgp_session();
 	evpn_goes(true);
+	/* a bridge that does not filter has one L2 instance */
+	ep_bridge(7625, "epbr2");
 	ep_vxlan(7623, "epb1", &first);
 	ep_vxlan(7624, "epb2", &second);
 	ep_instance(7621, 7623);

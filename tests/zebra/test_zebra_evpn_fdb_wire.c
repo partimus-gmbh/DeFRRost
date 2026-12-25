@@ -99,8 +99,8 @@ static int br_refuses;
 static enum zfdb_br_outcome br_word;
 /* no row can be on the port, or a local one is in the way */
 static bool no_place, local_row;
-/* the VNI has no VLAN: nothing is written to the bridge, no "br" is wanted */
-static bool no_vlan;
+/* the bridge filters */
+static bool filters;
 /* the VLAN of the VNI's rows in the bridge */
 static vlanid_t br_vlan;
 /* what the domain says of a default gateway's MAC */
@@ -453,27 +453,6 @@ static void answer(void)
 
 static const struct ethaddr addr = { { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x01 } };
 
-/*
- * want as the VNI has a VLAN or none: without one the bridge is asked for nothing.
- */
-static const char *wanted(const char *want)
-{
-	static char buf[256];
-	char all[256], *part, *rest = all;
-
-	buf[0] = '\0';
-	strlcpy(all, want, sizeof(all));
-	while ((part = strsep(&rest, ","))) {
-		part += strspn(part, " ");
-		if (!*part || (no_vlan && strncmp(part, "br ", 3) == 0))
-			continue;
-		if (buf[0])
-			strlcat(buf, ", ", sizeof(buf));
-		strlcat(buf, part, sizeof(buf));
-	}
-	return buf;
-}
-
 static void check(const char *name, const char *want_ops, const char *want_row,
 		  const char *want_object)
 {
@@ -482,8 +461,6 @@ static void check(const char *name, const char *want_ops, const char *want_row,
 	const char *state;
 	unsigned int i;
 	bool ok;
-
-	want_ops = wanted(want_ops);
 
 	/* a refusal of the device's row sends the bridge's once more */
 	work();
@@ -495,7 +472,7 @@ static void check(const char *name, const char *want_ops, const char *want_row,
 	state = states[obj ? obj->state : ZFDB_NONE];
 	ok = strmatch(ops, want_ops) && strmatch(row, want_row) && strmatch(state, want_object) &&
 	     !n_asked;
-	printf("%s%s: %s\n", no_vlan ? "without a VLAN, " : "", name, ok ? "OK" : "failed");
+	printf("%s%s: %s\n", filters ? "a bridge that filters, " : "", name, ok ? "OK" : "failed");
 	if (!ok) {
 		printf("  got:  %s | %s | %s\n  want: %s | %s | %s\n", ops, row, state, want_ops,
 		       want_row, want_object);
@@ -899,6 +876,41 @@ static void default_gateway(void)
 	check("the gateway goes with its route", "br none, dev none", "none", "none");
 }
 
+static void bridge_filters(bool yes)
+{
+	struct zebra_if *zif = br->info;
+
+	zif->l2info.br.bridge.vlan_aware = yes;
+	filters = yes;
+	device_moved(vx);
+}
+
+static void vlan_is(vlanid_t vlan)
+{
+	struct zebra_vxlan_vni *vni = &((struct zebra_if *)vx->info)->l2info.vxl.vni_info.vni;
+
+	vni->access_vlan = vlan;
+	zebra_vxlan_if_vni_written(vx->info, vni);
+	device_moved(vx);
+}
+
+/* Another VNI of its kind is on the VLAN of the instance too, or on its bridge without filtering */
+static void vlan_shared(const struct zevpn_binding *b, bool shared)
+{
+	const struct zevpn_devices to = {
+		.vxlan = b->vxlan_if,
+		.bridge = b->bridge_if,
+		.filters = b->filters,
+		.vlan = b->vid,
+		.has = !shared,
+		.svi = b->svi_if,
+		.macvlan = b->mac_vlan_if,
+	};
+
+	zevpn_bind(b, &to, false);
+	zfdb_dev_kick_instance(b, vx);
+}
+
 static void device_changes(void)
 {
 	struct zebra_if *zif = vx->info;
@@ -924,6 +936,19 @@ static void device_changes(void)
 	zebra_l2_port_bridge_set(zif, br);
 	device_moved(vx);
 	check("it has a bridge again", "dev .7, br net", ".7", "settled");
+
+	bridge_filters(true);
+	check("the rows are at the VLAN", "dev .7, br net", ".7", "settled");
+	vlan_is(0);
+	check("its VNI has no VLAN any more", "br release, dev none", "none", "none");
+	vlan_is(10);
+	check("the VNI has its VLAN again", "dev .7, br net", ".7", "settled");
+	vlan_shared(evpn->binding, true);
+	check("no VNI has the VLAN, there are two", "br release, dev none", "none", "none");
+	vlan_shared(evpn->binding, false);
+	check("one alone is left on the VLAN", "dev .7, br net", ".7", "settled");
+	bridge_filters(false);
+	check("the rows are at the bridge again", "br release, dev .7, br net", ".7", "settled");
 
 	l2_on_vxlan(evpn, NULL);
 	check("the instance has no device", "br release, dev none", "none", "none");
@@ -987,6 +1012,10 @@ static void router_mac(void)
 	check("the route takes it back", "br none, dev none", "none", "none");
 	router_mac_told(zl3vni, &addr, 7, true);
 	check("a route gives one again", "dev .7, br net", ".7", "none");
+	vlan_shared(zl3vni->binding, true);
+	check("no L3VNI has the VLAN, there are two", "br release, dev none", "none", "none");
+	vlan_shared(zl3vni->binding, false);
+	check("one L3VNI alone is left on it", "dev .7, br net", ".7", "none");
 	zl3vni_remote_flush(zl3vni);
 	check("the L3 instance forgets its router MACs", "br none, dev none", "none", "none");
 	router_mac_told(zl3vni, &addr, 7, true);
@@ -3430,18 +3459,6 @@ static void bridge_rows(void)
 	zebra_evpn_vl_mbr_deref(10, zif);
 }
 
-static void vlan_there(bool there)
-{
-	struct zebra_if *zif = br->info;
-
-	zif->l2info.br.bridge.vlan_aware = !there;
-	zif = vx->info;
-	zif->l2info.vxl.vni_info.vni.access_vlan = there ? 10 : 0;
-	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
-	no_vlan = !there;
-	device_moved(vx);
-}
-
 static void tables(void)
 {
 	places();
@@ -3506,10 +3523,9 @@ int main(int argc, char **argv)
 	every_order("every order of four events, none answered before the last", 4, NONE_ANSWERED);
 
 	tables();
-	/* the bridge's row is not written then, the device's follows the tables alone */
-	vlan_there(false);
+	bridge_filters(true);
 	tables();
-	vlan_there(true);
+	bridge_filters(false);
 	device_changes();
 	router_mac();
 	turns();

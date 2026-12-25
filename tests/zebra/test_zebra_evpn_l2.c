@@ -4855,7 +4855,8 @@ static void ep_session_rows(void)
 	check_pim("session: PIM has nothing left", 0, "");
 }
 
-#define EP_MANY 4000
+/* each with a VLAN of its own: a bridge has 4094 */
+#define EP_MANY 3900
 
 /* One address of a single device with many VNIs changes and goes. */
 static void ep_many_rows(void)
@@ -4873,7 +4874,7 @@ static void ep_many_rows(void)
 	declare(BD("bd1", "101") "," BD("bd2", "102"));
 	kernel_reads_end();
 	for (i = 0; i < EP_MANY; i++) {
-		struct zebra_vxlan_vni tmp = { .vni = 10000 + i, .access_vlan = 100 + i % 3000 };
+		struct zebra_vxlan_vni tmp = { .vni = 10000 + i, .access_vlan = 150 + i };
 
 		(void)hash_get(zif->l2info.vxl.vni_info.vni_table, &tmp, zebra_vxlan_vni_alloc);
 		zebra_vxlan_if_vni_written(zif, &tmp);

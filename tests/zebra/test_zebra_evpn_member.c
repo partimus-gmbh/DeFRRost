@@ -889,19 +889,26 @@ static struct zebra_evpn *svi_listener(const struct interface *svi)
 	return zfdb_br_listener(bridge, ((const struct zebra_if *)svi->info)->l2info.vl.vid);
 }
 
+/* Who has a VLAN, "none", or of how many claims nobody has it */
 static void check_vlan(const char *name, vlanid_t vid, const char *want)
 {
 	const struct zevpn_binding *has;
-	const struct zebra_evpn_access_bd *acc_bd = zebra_evpn_acc_vl_find(vid, bridge);
+	const struct zebra_evpn_access_bd *acc_bd;
+	unsigned int claims;
 	char got[64] = "none";
 
+	zevpn_look_due();
+	acc_bd = zebra_evpn_acc_vl_find(vid, bridge);
+	claims = acc_bd ? zevpn_vlan_count(&acc_bd->place) : 0;
 	has = acc_bd ? zevpn_vlan_holder(&acc_bd->place, ZEVPN_INST_L2)
 			       ?: zevpn_vlan_holder(&acc_bd->place, ZEVPN_INST_L3)
 		     : NULL;
 	if (has)
 		snprintfrr(got, sizeof(got), "vni %u count %u",
 			   has->kind == ZEVPN_INST_L2 ? has->inst.l2->vni : has->inst.l3->vni,
-			   zevpn_vlan_count(&acc_bd->place));
+			   claims);
+	else if (claims)
+		snprintfrr(got, sizeof(got), "none of %u", claims);
 	check(name, got, want);
 }
 
@@ -935,41 +942,37 @@ static const char *kind(bool svd)
 	return svd ? "single VXLAN device" : "a device per VNI";
 }
 
-/*
- * An L3VNI takes a reference of its device's VLAN when it is bound and
- * gives it back when it is not any more; a device of one VNI holds its own
- * all along.
- */
+/* An L3VNI has its device's VLAN while it has a tenant. The device alone claims none. */
 static void vlan_reference(bool svd)
 {
 	struct interface *vx = vxlan_new("vx-ref", svd, 4010, 50);
 	char name[128];
 	int i;
 
-	snprintfrr(name, sizeof(name), "%s: its VLAN names the VNI", kind(svd));
-	check_vlan(name, 50, "vni 4010 count 1");
+	snprintfrr(name, sizeof(name), "%s: nobody declared the VNI", kind(svd));
+	check_vlan(name, 50, "none");
 	declare_red(RED_L3_JSON("4010"), "");
 	snprintfrr(name, sizeof(name), "%s: the L3VNI made", kind(svd));
 	check_vlan(name, 50, "vni 4010 count 1");
 	for (i = 1; i <= 3; i++) {
 		vrf_device_gone("RED");
 		snprintfrr(name, sizeof(name), "%s: the VRF gone, %d", kind(svd), i);
-		check_vlan(name, 50, svd ? "none" : "vni 4010 count 1");
+		check_vlan(name, 50, "none");
 		vrf_device("RED", RED_ID, RED_TABLE);
 		snprintfrr(name, sizeof(name), "%s: the VRF back, %d", kind(svd), i);
 		check_vlan(name, 50, "vni 4010 count 1");
 	}
 	declare_red(RED_JSON, "");
 	snprintfrr(name, sizeof(name), "%s: the L3VNI retired", kind(svd));
-	check_vlan(name, 50, svd ? "none" : "vni 4010 count 1");
+	check_vlan(name, 50, "none");
 	vxlan_free(vx);
 	snprintfrr(name, sizeof(name), "%s: the device gone", kind(svd));
 	check_vlan(name, 50, "none");
 }
 
 /*
- * A bridge domain's VNI becomes RED's L3VNI while its port is down, which
- * gave the VLAN back, and a bridge domain's again.
+ * A bridge domain's VNI becomes RED's L3VNI while its port is down, which has
+ * no VLAN then, and a bridge domain's again.
  */
 static void vlan_l2_to_l3(bool svd)
 {
@@ -988,7 +991,7 @@ static void vlan_l2_to_l3(bool svd)
 	check_vlan(name, 60, "none");
 	declare_red(RED_L3_JSON("4020"), "");
 	snprintfrr(name, sizeof(name), "%s: an L3VNI while the port is down", kind(svd));
-	check_vlan(name, 60, "vni 4020 count 1");
+	check_vlan(name, 60, "none");
 	first = sent_count();
 	vxlan_up(vx, true);
 	snprintfrr(name, sizeof(name), "%s: the port's up announces the L3VNI", kind(svd));
@@ -996,6 +999,8 @@ static void vlan_l2_to_l3(bool svd)
 		   "L3VNI_ADD vrf 10 vni 4020 rmac 02:00:00:00:00:3c ip 192.0.2.1 svi %u vrr 02:00:00:00:00:3c",
 		   svi->ifindex);
 	check_sent(name, first, want);
+	snprintfrr(name, sizeof(name), "%s: and gives it the VLAN", kind(svd));
+	check_vlan(name, 60, "vni 4020 count 1");
 
 	declare_red(RED_JSON, RED_BD_JSON("bd-move", "4020"));
 	snprintfrr(name, sizeof(name), "%s: a bridge domain again", kind(svd));
@@ -1042,8 +1047,8 @@ static void vlan_next_vni(void)
 }
 
 /*
- * Several VNIs have a VLAN and the one it names goes: it names one that is
- * left, the lowest, and its SVI finds that one's bridge domain.
+ * A bridge domain's VNI shares its VLAN with VNIs that nobody declared: it has
+ * the VLAN, whichever of the devices come and go.
  */
 static void vlan_left(bool svd)
 {
@@ -1056,30 +1061,27 @@ static void vlan_left(bool svd)
 
 	declare_red(RED_JSON, RED_BD_JSON("bd-left", "4051"));
 	svi_up(svi, true);
-	snprintfrr(name, sizeof(name), "%s, VLAN of three: it names the first", kind(svd));
-	check_vlan(name, 90, "vni 4050 count 3");
-	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second's domain waits", kind(svd));
-	check_vlan_domain(name, 90, "none");
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the declared one has it", kind(svd));
+	check_vlan(name, 90, "vni 4051 count 1");
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: with its segments", kind(svd));
+	check_vlan_domain(name, 90, "VNI 4051");
 	vxlan_free(first);
 	snprintfrr(name, sizeof(name), "%s, VLAN of three: the first gone", kind(svd));
-	check_vlan(name, 90, "vni 4051 count 2");
-	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second's domain has it", kind(svd));
-	check_vlan_domain(name, 90, "VNI 4051");
+	check_vlan(name, 90, "vni 4051 count 1");
 	zevpn = svi_listener(svi);
 	snprintfrr(got, sizeof(got), "VNI %u", zevpn ? zevpn->vni : 0);
 	snprintfrr(name, sizeof(name), "%s, VLAN of three: the SVI finds the second", kind(svd));
 	check(name, got, "VNI 4051");
 	vxlan_up(second, false);
 	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second down", kind(svd));
-	check_vlan(name, 90, "vni 4052 count 1");
+	check_vlan(name, 90, "none");
 	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second down, no domain", kind(svd));
 	check_vlan_domain(name, 90, "none");
 	vxlan_up(second, true);
 	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second up", kind(svd));
-	check_vlan(name, 90, "vni 4052 count 2");
-	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second up, its domain waits",
-		   kind(svd));
-	check_vlan_domain(name, 90, "none");
+	check_vlan(name, 90, "vni 4051 count 1");
+	snprintfrr(name, sizeof(name), "%s, VLAN of three: the second up, the domain", kind(svd));
+	check_vlan_domain(name, 90, "VNI 4051");
 	vxlan_free(third);
 	snprintfrr(name, sizeof(name), "%s, VLAN of three: the third gone", kind(svd));
 	check_vlan(name, 90, "vni 4051 count 1");
@@ -1108,21 +1110,28 @@ static void vlan_left_in_a_map(void)
 	const struct zebra_vxlan_vni last[] = { { .vni = 4058, .access_vlan = 93 } };
 	struct interface *vx = vxlan_new("vx-map", true, 4053, 91);
 
+	declare_red(RED_JSON,
+		    RED_BD_JSON("bd53", "4053") "," RED_BD_JSON("bd54", "4054") "," RED_BD_JSON(
+			    "bd55", "4055") "," RED_BD_JSON("bd56",
+							    "4056") "," RED_BD_JSON("bd57",
+										    "4057"));
 	vni_maps_told(vx, before, array_size(before));
-	check_vlan("a map: a VLAN of two", 93, "vni 4055 count 2");
+	check_vlan("a map: a VLAN of two", 93, "none of 2");
 	vni_maps_told(vx, behind, array_size(behind));
 	check_vlan("a map: two exchange their VLANs, the first", 91, "vni 4054 count 1");
 	check_vlan("a map: two exchange their VLANs, the second", 92, "vni 4053 count 1");
-	check_vlan("a map: one leaves the VLAN of two, one comes", 93, "vni 4056 count 2");
+	check_vlan("a map: one leaves the VLAN of two, one comes", 93, "none of 2");
 	check_vlan("a map: and to the VLAN that one left", 94, "vni 4055 count 1");
 	vni_maps_told(vx, before, array_size(before));
 	check_vlan("a map: the first map again, the first", 91, "vni 4053 count 1");
 	check_vlan("a map: the first map again, the second", 92, "vni 4054 count 1");
+	declare_red(RED_JSON, RED_BD_JSON("bd58", "4058"));
 	vni_maps_told(vx, last, array_size(last));
 	check_vlan("a map: all go and one comes", 93, "vni 4058 count 1");
 	check_vlan("a map: nobody has the VLAN", 94, "none");
 	vxlan_free(vx);
 	check_vlan("a map: the device gone", 93, "none");
+	declare_red(RED_JSON, "");
 }
 
 /* How often the hosts of a VLAN were asked for */
@@ -1139,7 +1148,7 @@ static unsigned int hosts_asked(void)
 	return n;
 }
 
-/* A VNI leaves a VLAN that an L2 instance has too: that one hears the VLAN's hosts */
+/* Of two L2 instances on a VLAN one leaves: the other one has it and hears its hosts */
 static void vlan_handed_over(void)
 {
 	const struct zebra_vxlan_vni both[] = { { .vni = 4060, .access_vlan = 95 },
@@ -1148,19 +1157,23 @@ static void vlan_handed_over(void)
 	struct interface *other;
 	unsigned int before;
 
-	declare_red(RED_JSON, RED_BD_JSON("bd-hand", "4061"));
+	declare_red(RED_JSON, RED_BD_JSON("bd-hand0", "4060") "," RED_BD_JSON("bd-hand", "4061"));
 	vni_maps_told(vx, both, array_size(both));
+	zevpn_look_due();
 	before = hosts_asked();
 	vni_maps_told(vx, &both[1], 1);
+	zevpn_look_due();
 	check("handed over: one map takes a VNI out",
 	      hosts_asked() > before ? "asked" : "not asked", "asked");
 	other = vxlan_new("vx-hand2", false, 4062, 95);
 	before = hosts_asked();
 	vxlan_free(other);
-	check("handed over: another device goes", hosts_asked() > before ? "asked" : "not asked",
-	      "asked");
+	zevpn_look_due();
+	check("handed over: a device that nobody declared goes",
+	      hosts_asked() > before ? "asked" : "not asked", "not asked");
 	before = hosts_asked();
 	vni_maps_told(vx, &both[1], 1);
+	zevpn_look_due();
 	check("handed over: the same map again", hosts_asked() > before ? "asked" : "not asked",
 	      "not asked");
 	declare_red(RED_JSON, "");
@@ -1186,59 +1199,58 @@ static void declare_domain(const char *domain, const char *vni)
 }
 
 /*
- * The second VNI of a VLAN: its device counts once, however often the VNI's
- * instance is bound, made anew or changes its kind.
+ * A VNI on a VLAN beside one that nobody declared: it claims the VLAN once,
+ * however often its instance is made anew or changes its kind.
  */
 static void vlan_shared(bool svd)
 {
 	struct interface *first = vxlan_new("vx-first", false, 4040, 80);
 	struct interface *second = vxlan_new("vx-second", svd, 4041, 80);
-	const char *held = svd ? "vni 4040 count 1" : "vni 4040 count 2";
 	char name[128];
 	int i;
 
-	snprintfrr(name, sizeof(name), "%s, shared VLAN: both devices count", kind(svd));
-	check_vlan(name, 80, "vni 4040 count 2");
+	snprintfrr(name, sizeof(name), "%s, shared VLAN: nobody declared a VNI", kind(svd));
+	check_vlan(name, 80, "none");
 	declare_red(RED_L3_JSON("4041"), "");
 	snprintfrr(name, sizeof(name), "%s, shared VLAN: the L3VNI made", kind(svd));
-	check_vlan(name, 80, "vni 4040 count 2");
+	check_vlan(name, 80, "vni 4041 count 1");
 	for (i = 1; i <= 2; i++) {
 		vrf_device_gone("RED");
 		snprintfrr(name, sizeof(name), "%s, shared VLAN: the VRF gone, %d", kind(svd), i);
-		check_vlan(name, 80, held);
+		check_vlan(name, 80, "none");
 		vrf_device("RED", RED_ID, RED_TABLE);
 		snprintfrr(name, sizeof(name), "%s, shared VLAN: the VRF back, %d", kind(svd), i);
-		check_vlan(name, 80, "vni 4040 count 2");
+		check_vlan(name, 80, "vni 4041 count 1");
 	}
 	for (i = 1; i <= 2; i++) {
 		declare_domain(i % 2 ? "dc2" : "dc", "4041");
 		snprintfrr(name, sizeof(name), "%s, shared VLAN: the domain renamed, %d",
 			   kind(svd), i);
-		check_vlan(name, 80, "vni 4040 count 2");
+		check_vlan(name, 80, "vni 4041 count 1");
 	}
 
 	declare_red(RED_JSON, RED_BD_JSON("bd-second", "4041"));
 	vxlan_up(second, true);
 	snprintfrr(name, sizeof(name), "%s, shared VLAN: a bridge domain, its port up", kind(svd));
-	check_vlan(name, 80, "vni 4040 count 2");
+	check_vlan(name, 80, "vni 4041 count 1");
 	vxlan_up(second, true);
 	snprintfrr(name, sizeof(name), "%s, shared VLAN: up is told twice", kind(svd));
-	check_vlan(name, 80, "vni 4040 count 2");
+	check_vlan(name, 80, "vni 4041 count 1");
 	vxlan_up(second, false);
 	snprintfrr(name, sizeof(name), "%s, shared VLAN: its port down", kind(svd));
-	check_vlan(name, 80, "vni 4040 count 1");
+	check_vlan(name, 80, "none");
 	declare_red(RED_L3_JSON("4041"), "");
 	snprintfrr(name, sizeof(name), "%s, shared VLAN: an L3VNI while the port is down",
 		   kind(svd));
-	check_vlan(name, 80, "vni 4040 count 2");
+	check_vlan(name, 80, "none");
 	declare_domain("dc2", "4041");
 	snprintfrr(name, sizeof(name), "%s, shared VLAN: and made anew", kind(svd));
-	check_vlan(name, 80, "vni 4040 count 2");
+	check_vlan(name, 80, "none");
 	declare_red(RED_L3_JSON("4041"), "");
 
 	vxlan_free(second);
 	snprintfrr(name, sizeof(name), "%s, shared VLAN: the second device gone", kind(svd));
-	check_vlan(name, 80, "vni 4040 count 1");
+	check_vlan(name, 80, "none");
 	vxlan_free(first);
 	snprintfrr(name, sizeof(name), "%s, shared VLAN: the first device gone", kind(svd));
 	check_vlan(name, 80, "none");
