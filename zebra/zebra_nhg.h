@@ -421,14 +421,14 @@ struct nhg_window zebra_nhg_free_window(uint8_t proto);
 struct nhg_hash_entry *zebra_nhg_proto_del(uint32_t id, int type);
 
 /*
- * The session of a daemon with that number ended, with graceful restart or
- * without: the holds end that it and those before it took. A route that is kept
+ * A session of a daemon ended, with graceful restart or without: the holds end
+ * that the sessions first to last took. A route that is kept
  * for the restart keeps the group it is on, and what no route is on goes after
  * the time zebra keeps an unused group. Nobody has to sweep groups.
  *
  * Returns the number of holds.
  */
-unsigned long zebra_nhg_session_ended(int type, uint16_t instance, uint32_t session);
+unsigned long zebra_nhg_session_ended(int type, uint16_t instance, uint32_t first, uint32_t last);
 
 /* Reference counter functions */
 extern void zebra_nhg_decrement_ref(struct nhg_hash_entry *nhe);

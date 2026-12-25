@@ -640,13 +640,14 @@ static bool zebra_gr_is_not_kept(const struct rib_sweep *sweep, vrf_id_t vrf_id)
 	return !zebra_gr_is_kept(end->client, end->kind->keeper, vrf_id);
 }
 
-unsigned long zebra_gr_client_routes_end(struct zserv *client)
+unsigned long zebra_gr_client_routes_end(struct zserv *client, const struct zebra_gr_sessions *said)
 {
 	struct zebra_gr_end end = { .client = client };
 	struct rib_sweep sweep = {
 		.proto = client->proto,
 		.instance = client->instance,
-		.cut = zserv_client_number(client),
+		.cut = said->last,
+		.first = said->first,
 		.of_vrf = zebra_gr_is_not_kept,
 		.arg = &end,
 	};

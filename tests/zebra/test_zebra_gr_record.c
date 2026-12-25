@@ -233,6 +233,81 @@ static void nothing_complete_in_a_new_restart(void)
 	      todo.sweep == 1 << ZEBRA_GR_IPV4 && !todo.timer_stops && r.timer);
 }
 
+/* the sessions of two lives of a daemon, of each: the main one, the synchronous one, another one */
+#define NSIDES	  3
+#define NSESSIONS (2 * NSIDES)
+
+/* place n of the order that number choice stands for, of the size places */
+static void nth_order(unsigned int choice, unsigned int *order, unsigned int size)
+{
+	unsigned int left[NSESSIONS], n = size;
+
+	for (unsigned int i = 0; i < size; i++)
+		left[i] = i;
+	for (unsigned int i = 0; i < size; i++, n--) {
+		unsigned int at = choice % n;
+
+		choice /= n;
+		order[i] = left[at];
+		memmove(&left[at], &left[at + 1], (n - at - 1) * sizeof(left[0]));
+	}
+}
+
+/*
+ * The sessions end in that order. Session s is side s % NSIDES of life s / NSIDES,
+ * and said one thing. A record keeps what the main sessions said. NULL: all is right.
+ */
+static const char *wrong_ends(const uint32_t *number, const unsigned int *ends, bool record)
+{
+	bool there[NSESSIONS], open[NSESSIONS];
+
+	for (unsigned int s = 0; s < NSESSIONS; s++)
+		there[s] = open[s] = true;
+	for (unsigned int i = 0; i < NSESSIONS; i++) {
+		unsigned int s = ends[i], side = s % NSIDES;
+		struct zebra_gr_sessions said = zebra_gr_session_ends(side == 1, side, number[s]);
+
+		open[s] = false;
+		for (unsigned int u = 0; u < NSESSIONS; u++) {
+			if (!there[u] || number[u] < said.first || number[u] > said.last ||
+			    (record && side == 0))
+				continue;
+			there[u] = false;
+			if (open[u] && u / NSIDES > s / NSIDES)
+				return "an open session of the later life loses what it said";
+			if (record && u % NSIDES == 0)
+				return "what the main session said is not kept";
+		}
+		if (there[s] && !(record && side == 0))
+			return "what the session said is left behind its end";
+	}
+	return NULL;
+}
+
+/* each order of the connections within a life, and each order of the six ends */
+static void every_end_of_a_session(void)
+{
+	unsigned int first[NSIDES], second[NSIDES], ends[NSESSIONS], done = 0;
+	const char *fault = NULL;
+
+	for (unsigned int c = 0; !fault && c < 2 * 6 * 6 * 720; c++, done++) {
+		uint32_t number[NSESSIONS];
+
+		nth_order(c / 2 % 6, first, NSIDES);
+		nth_order(c / 12 % 6, second, NSIDES);
+		nth_order(c / 72, ends, NSESSIONS);
+		for (unsigned int i = 0; i < NSIDES; i++) {
+			number[first[i]] = 1 + i;
+			number[NSIDES + second[i]] = 1 + NSIDES + i;
+		}
+		fault = wrong_ends(number, ends, c % 2);
+		if (fault)
+			printf("  %s: order %u\n", fault, c);
+	}
+	printf("  %u orders of ends\n", done);
+	check("each session ends what it said, in every order of two lives", !fault);
+}
+
 int main(int argc, char **argv)
 {
 	unsigned int one = 0, two = 0, three = 0;
@@ -244,6 +319,7 @@ int main(int argc, char **argv)
 	check("the walks reached more than a few states", one > 20 && two > 20 && three > 20);
 	one_stale_time();
 	nothing_complete_in_a_new_restart();
+	every_end_of_a_session();
 
 	printf("end.\n");
 	return failed;

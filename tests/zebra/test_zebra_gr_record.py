@@ -16,6 +16,7 @@ CASES = [
     "the walks reached more than a few states",
     "a second end in the stale time does not start it anew",
     "a family of the last restart is not complete in the next one",
+    "each session ends what it said, in every order of two lives",
 ]
 
 for case in CASES:

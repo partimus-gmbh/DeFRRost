@@ -63,6 +63,30 @@ enum bgp_gr_retention {
  */
 extern enum bgp_gr_retention bgp_gr_retention(const struct bgp_gr_retention_facts *facts);
 
+/*
+ * What decides whether zebra is told that nothing is kept in a VRF. It can have
+ * a record of the bgpd before, which only a word of this one ends before the
+ * stale time does.
+ */
+struct bgp_gr_vrf_facts {
+	/* the configuration is read: before that no VRF has its instance */
+	bool loaded;
+	/* there is a connection to zebra, which has told the VRF */
+	bool connected;
+	bool known;
+	/* the VRF has an instance, and its routes are kept (bgp_gr_retention()) */
+	bool retained;
+	/* bgpd ends: the records are for the next one */
+	bool terminating;
+};
+
+/*
+ * Whether zebra is told now that it has nothing to keep in the VRF. To be asked
+ * when one of the first three facts becomes true. For the end of what is
+ * retained its instance speaks.
+ */
+extern bool bgp_gr_vrf_keeps_nothing(const struct bgp_gr_vrf_facts *facts);
+
 /* Who asks whether the wait of a table opens. */
 enum bgp_gr_opener {
 	/* the end of a load of the configuration, with or without neighbors */

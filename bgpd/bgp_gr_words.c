@@ -9,6 +9,8 @@
 
 #include "json.h"
 #include "memory.h"
+#include "mgmt_be_client.h"
+#include "vrf.h"
 #include "vty.h"
 
 #include "bgpd/bgpd.h"
@@ -549,6 +551,36 @@ void bgp_gr_relation_ends(struct bgp *bgp)
 	bgp->present_zebra_gr_state = ZEBRA_GR_DISABLE;
 	relation_ends(bgp);
 	bgp_gr_words_ask();
+}
+
+/* mgmtd's first configuration is applied, and the load of the files has ended */
+static bool config_loaded(void)
+{
+	return CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED) && !bgp_config_inprocess() &&
+	       !mgmt_be_client_config_awaited(NULL);
+}
+
+void bgp_gr_vrf_look(struct vrf *vrf)
+{
+	const struct bgp *bgp = vrf->info;
+	const struct bgp_gr_vrf_facts facts = {
+		.loaded = config_loaded(),
+		.connected = bgp_zebra_gr_connected(),
+		.known = vrf_is_enabled(vrf) && vrf->vrf_id != VRF_UNKNOWN,
+		.retained = bgp && bgp_gr_restarter(bgp),
+		.terminating = bm->terminating,
+	};
+
+	if (bgp_gr_vrf_keeps_nothing(&facts))
+		bgp_zebra_gr_keeps_nothing(vrf);
+}
+
+void bgp_gr_vrfs_look(void)
+{
+	struct vrf *vrf;
+
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
+		bgp_gr_vrf_look(vrf);
 }
 
 static void word_look(struct bgp *bgp, afi_t afi, safi_t safi, enum bgp_gr_hearer hearer,

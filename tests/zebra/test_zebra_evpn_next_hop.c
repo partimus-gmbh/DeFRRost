@@ -1799,7 +1799,7 @@ static void kept_groups(const char *device)
 				host_route_add(n + j);
 		route_hold(nh[0], true);
 		restart = bgpd_restarts();
-		zebra_nhg_session_ended(ZEBRA_ROUTE_BGP, 0, restart);
+		zebra_nhg_session_ended(ZEBRA_ROUTE_BGP, 0, 0, restart);
 		check_leaves(device, family, "bgpd is gone", n, nh, "0 1 kept");
 
 		/* the next one says the leaves and a group, then a leaf goes */
@@ -1843,7 +1843,7 @@ static void kept_groups(const char *device)
 		leaves_group_add(n, red_svi, nh, 0x3);
 		segment_hold(nh[0], true);
 		restart = bgpd_restarts();
-		zebra_nhg_session_ended(ZEBRA_ROUTE_BGP, 0, restart);
+		zebra_nhg_session_ended(ZEBRA_ROUTE_BGP, 0, 0, restart);
 		zebra_evpn_stale_entries_cleanup(restart);
 		queue_settle();
 		check_leaves(device, family, "all are swept", n, nh, "0 1 kept");

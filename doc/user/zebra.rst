@@ -652,8 +652,11 @@ Without graceful restart the routes of the daemon are gone when it ends. With
 graceful restart in bgpd, ospfd or ospf6d *Zebra* keeps them, as after any crash,
 and here some of them can be wrong: the routes of the old RED stand in the table
 of GREEN, which has RED's number now, and traffic of GREEN follows them. A new
-daemon takes over the routes of the VRFs it still has. It does not
-remove the ones in GREEN's table, those go when the stale time ends:
+daemon takes over the routes of the VRFs it still has. A new bgpd also
+removes the ones in GREEN's table: when it has read its configuration, or with
+graceful restart in GREEN when it has sent its routes there. A new ospfd or ospf6d
+without an instance in GREEN does not. They go at the latest when the stale time
+ends:
 
 - For bgpd the stale time is 500 seconds unless ``rib-stale-time`` is set, the
   leaf of ``graceful-restart`` in the ``bgp`` of the VRF, or of
@@ -694,6 +697,10 @@ state. A family the daemon says nothing about ends with the stale time. When the
 daemon switches graceful restart off in the VRF, what did not come again goes at
 once. A daemon that ends again before that gets the rest of
 the stale time and no new one.
+
+A new bgpd can have another configuration than the one before: no BGP in a VRF any
+more, or no graceful restart there. The old routes of that VRF go when the new bgpd
+has read its configuration, and not with the stale time.
 
 .. _zebra-table-allocation:
 

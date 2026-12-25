@@ -493,6 +493,8 @@ struct rib_sweep {
 	uint8_t proto;
 	uint16_t instance;
 	int64_t cut;
+	/* the lowest session it is for, 0: it is for all up to the cut */
+	uint32_t first;
 	/* IPv4 or IPv6, AFI_UNSPEC for both */
 	afi_t afi;
 	enum rib_sweep_safis safis;
