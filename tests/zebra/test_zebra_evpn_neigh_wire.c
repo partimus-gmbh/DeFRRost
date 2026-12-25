@@ -264,6 +264,22 @@ static void row_told(const struct interface *ifp, const struct ipaddr *addr,
 	netlink_neigh_change(&msg.n);
 }
 
+/* The rows of a device are read again: how often, and whether the kernel answers */
+static unsigned int reads;
+static bool reads_are_answered;
+
+__typeof__(dplane_neigh_read_for_vlan) __wrap_dplane_neigh_read_for_vlan;
+
+enum zebra_dplane_result __wrap_dplane_neigh_read_for_vlan(struct zebra_ns *zns,
+							   const struct interface *ifp)
+{
+	reads++;
+	for (unsigned int i = 0; reads_are_answered && i < array_size(kernel); i++)
+		if (kernel[i].there && kernel[i].ifp == ifp)
+			row_told(ifp, &kernel[i].ip, &kernel[i].row, true);
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
 /* A row goes, whoever takes it: zebra hears it */
 static void kernel_drop(struct kernel_row *at)
 {
@@ -1845,6 +1861,37 @@ static void other_rows_of_a_single_device(void)
 	     "svi30 3 remote c, vxs 3 remote c, vxs 5 host b");
 }
 
+static void host_is(const char *name, uint8_t last, const char *want)
+{
+	ip = host(last);
+	check(name, want);
+}
+
+/*
+ * With the first segment a node tells of a host only while it answers. The
+ * kernel says nothing by itself of one that has not for a while.
+ */
+static void first_segment(void)
+{
+	zmh_info->flags &= ~ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY;
+	zevpn_port_segment(vx->ifindex);
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_STALE);
+	kernel_has(svi10, 2, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
+	settle();
+	host_is("without a segment a host counts that has not answered for a while", 1, "local a");
+	reads_are_answered = true;
+	zmh_info->flags |= ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY;
+	zevpn_port_segment(vx->ifindex);
+	settle();
+	host_is("the first segment comes, it does not", 1, "local a not active");
+	host_is("one that answers does", 2, "local b");
+	reads = 0;
+	zevpn_port_segment(vx->ifindex);
+	printf("%s, the next segment asks for no row: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       reads ? "failed" : "OK");
+	failed |= !!reads;
+}
+
 static void two_in_a_vlan_single(void)
 {
 	struct interface *single = single_new("vxs", 100, 200);
@@ -2140,6 +2187,7 @@ int main(int argc, char **argv)
 		alone(next_hop_of_a_single_device_is_kept);
 		alone(next_hop_of_a_single_device_is_refused);
 		alone(other_rows_of_a_single_device);
+		alone(first_segment);
 		alone(more_than_are_out);
 		orders("HCTO", 0);
 	}

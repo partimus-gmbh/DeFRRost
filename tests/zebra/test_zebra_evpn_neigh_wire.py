@@ -202,6 +202,10 @@ for family in ("IPv4", "IPv6"):
         "it is up again",
         "a next hop on a single VXLAN device",
         "rows of a single VXLAN device for no next hop",
+        "without a segment a host counts that has not answered for a while",
+        "the first segment comes, it does not",
+        "one that answers does",
+        "the next segment asks for no row",
         "more rows than are out at a time",
     ]:
         TestZebraEvpnNeighWire.okfail("%s, %s" % (family, case))
