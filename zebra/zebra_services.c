@@ -5021,15 +5021,38 @@ void zebra_services_if_gone(struct interface *ifp)
 	zsvc_irb_devices_schedule();
 }
 
+/*
+ * What becomes of the frames for the MAC of a filter whose operation was
+ * refused or lost: that goes by what the kernel is known to have at the key.
+ */
+static const char *zsvc_f_leaves(const struct zsvc_kobj *o)
+{
+	static const char *const routes = ": this node routes for the MAC";
+
+	switch (o->seen) {
+	case ZSVC_K_OUT:
+		return routes;
+	case ZSVC_K_IN:
+		return memcmp(&o->seen_mac, &o->mac, ETH_ALEN)
+			       ? routes
+			       : ": this node drops the frames for the MAC";
+	case ZSVC_K_UNKNOWN:
+		/* the filters were read and had none there, and the kernel took none */
+		if (o->error_want && o->error != ECANCELED && zebra_tc_filters_known_on(o->ifindex))
+			return routes;
+		break;
+	case ZSVC_K_OTHER:
+		break;
+	}
+	return ": this node may drop the frames for the MAC";
+}
+
 /* What a refused or lost operation of o leaves, described into buf. */
 static void zsvc_kobj_refusal(const struct zsvc_kobj *o, char *buf, size_t len)
 {
+	const char *leaves = o->kind == ZSVC_KF ? zsvc_f_leaves(o) : "";
 	char what[160];
-	const char *leaves = "";
 
-	if (o->kind == ZSVC_KF)
-		leaves = o->error_want ? ": this node routes for the MAC"
-				       : ": this node drops the frames for the MAC";
 	snprintfrr(buf, len, "the kernel refused %s (%s), retrying%s",
 		   zsvc_kobj_str(o, o->error_want, what, sizeof(what)), safe_strerror(o->error),
 		   leaves);
