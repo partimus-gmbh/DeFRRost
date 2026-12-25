@@ -26,6 +26,41 @@ PREDECL_RBTREE_UNIQ(bgp_nexthop_cache);
 
 struct bgp_nht_request;
 
+/*
+ * What bgpd knows of a next hop, for a neighbor at its address, and what a
+ * neighbor was told about it last (UNKNOWN: nothing).
+ */
+enum bgp_nht_known {
+	/* no answer yet to what the entry asks now */
+	BGP_NHT_UNKNOWN,
+	BGP_NHT_UP,
+	/* no route to it, one that drops all packets, or its device is down */
+	BGP_NHT_DOWN,
+	BGP_NHT_KNOWN_MAX,
+};
+
+/* What happens to a neighbor and its next hop */
+enum bgp_peer_nht_event {
+	/* its connection begins an attempt */
+	BGP_PEER_NHT_START,
+	/* it asks at another moment: a dynamic neighbor's accept, a new address */
+	BGP_PEER_NHT_ATTACHED,
+	/* an answer or an interface event was applied to its entry */
+	BGP_PEER_NHT_CHANGED,
+	/* its incoming connection has become its own */
+	BGP_PEER_NHT_TAKEOVER,
+	/* the same, and it had no entry before */
+	BGP_PEER_NHT_TAKEOVER_ATTACHED,
+	/* its attempt ended as "open failed", and the connection was stopped */
+	BGP_PEER_NHT_FAILED,
+	/*
+	 * What it was told is about nothing any more: it left its entry or got
+	 * another one, the entry asks something else, or its VRF is gone.
+	 */
+	BGP_PEER_NHT_LOST,
+	BGP_PEER_NHT_EVENT_MAX,
+};
+
 /* BGP nexthop cache value structure. */
 struct bgp_nexthop_cache {
 	afi_t afi;
@@ -66,7 +101,11 @@ struct bgp_nexthop_cache {
 #define BGP_NEXTHOP_VALID             (1 << 0)
 #define BGP_NEXTHOP_REGISTERED        (1 << 1)
 #define BGP_NEXTHOP_CONNECTED         (1 << 2)
-#define BGP_NEXTHOP_PEER_NOTIFIED     (1 << 3)
+/*
+ * What the entry asks now is answered: by zebra, or by the state of the
+ * interface it is tracked by. An answer can say that there is no route.
+ */
+#define BGP_NEXTHOP_ANSWERED	      (1 << 3)
 #define BGP_STATIC_ROUTE              (1 << 4)
 #define BGP_STATIC_ROUTE_EXACT_MATCH  (1 << 5)
 #define BGP_NEXTHOP_LABELED_VALID     (1 << 6)
@@ -103,7 +142,8 @@ struct bgp_nexthop_cache {
 
 	struct prefix prefix;
 	struct prefix resolved_prefix;
-	void *nht_info; /* In BGP, peer session */
+	/* the neighbors at this address, each holds the entry (peer->nht_entry) */
+	LIST_HEAD(nht_peer_list, peer) peers;
 	LIST_HEAD(path_list, bgp_path_info) paths;
 	unsigned int path_count;
 	struct bgp *bgp;

@@ -91,6 +91,77 @@ struct bgp_nht_reach_step bgp_nht_reach_step(enum bgp_nht_reach reach, enum bgp_
 	return step;
 }
 
+struct bgp_peer_nht_step bgp_peer_nht_step(const struct bgp_peer_nht_facts *facts,
+					   enum bgp_peer_nht_event ev)
+{
+	struct bgp_peer_nht_step step = { .told = facts->told, .ask_again = facts->ask_again };
+	bool lost = facts->known == BGP_NHT_DOWN && facts->told != BGP_NHT_DOWN;
+
+	switch (ev) {
+	case BGP_PEER_NHT_START:
+		step.told = facts->known;
+		step.go = facts->known == BGP_NHT_UP || !facts->zebra_seen;
+		step.ask_again = facts->known != BGP_NHT_UP;
+		/* the start can be the first to see the loss */
+		step.tell_incoming = lost;
+		break;
+	case BGP_PEER_NHT_ATTACHED:
+		step.told = facts->known;
+		step.tell_incoming = lost;
+		break;
+	case BGP_PEER_NHT_CHANGED:
+	case BGP_PEER_NHT_TAKEOVER:
+		if (facts->known == BGP_NHT_UNKNOWN || facts->known == facts->told)
+			break;
+		step.told = facts->known;
+		step.tell = true;
+		/* at a takeover the other connection is the one that goes */
+		step.tell_incoming = lost && ev == BGP_PEER_NHT_CHANGED;
+		break;
+	case BGP_PEER_NHT_TAKEOVER_ATTACHED:
+		step.told = facts->known;
+		break;
+	case BGP_PEER_NHT_FAILED:
+		step.retry = facts->ask_again && facts->known == BGP_NHT_UP;
+		step.ask_again = false;
+		break;
+	case BGP_PEER_NHT_LOST:
+		step.told = BGP_NHT_UNKNOWN;
+		break;
+	case BGP_PEER_NHT_EVENT_MAX:
+		break;
+	}
+	return step;
+}
+
+enum bgp_nht_reaction bgp_nht_reaction(const struct bgp_nht_listener *listener, bool up)
+{
+	switch (listener->status) {
+	case Idle:
+		return up && listener->may_start ? BGP_NHT_REACT_START : BGP_NHT_REACT_NOTHING;
+	case Connect:
+		return up ? BGP_NHT_REACT_NOTHING : BGP_NHT_REACT_END;
+	case Active:
+		/*
+		 * A passive neighbor makes no attempt: Active is where it waits,
+		 * without a connect timer (bgp_timer_set()).
+		 */
+		return up && !listener->has_socket && !listener->retry_queued &&
+				       !listener->passive && !listener->bfd_held
+			       ? BGP_NHT_REACT_RETRY
+			       : BGP_NHT_REACT_NOTHING;
+	case OpenSent:
+	case OpenConfirm:
+	case Established:
+		return !up && listener->ends_at_loss ? BGP_NHT_REACT_END : BGP_NHT_REACT_NOTHING;
+	case Clearing:
+	case Deleted:
+	case BGP_STATUS_MAX:
+		break;
+	}
+	return BGP_NHT_REACT_NOTHING;
+}
+
 static enum bgp_nht_reach bgp_nht_entry_reach(const struct bgp_nexthop_cache *bnc)
 {
 	if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_DEVICE_DOWN))
@@ -112,10 +183,15 @@ static void bgp_nht_entry_drop(struct bgp_nexthop_cache *bnc)
 /* zebra's answer does not count for the entry any more */
 static void bgp_nht_entry_answer_ended(struct bgp_nexthop_cache *bnc)
 {
+	struct peer *peer;
+
 	if (bgp_nht_reach_step(bgp_nht_entry_reach(bnc), BGP_NHT_EV_ANSWER_ENDED).drop)
 		bgp_nht_entry_drop(bnc);
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
+	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED);
+	LIST_FOREACH (peer, &bnc->peers, nht_thread)
+		bgp_peer_nht_event(peer, BGP_PEER_NHT_LOST);
 }
 
 /* What the entry asks has changed: zebra is asked again, its answer ends */
@@ -294,7 +370,7 @@ static bool bgp_path_nexthop_valid(struct bgp_nexthop_cache *bnc, struct bgp_pat
 
 static void bgp_unlink_nexthop_check(struct bgp_nexthop_cache *bnc)
 {
-	if (LIST_EMPTY(&(bnc->paths)) && !bnc->nht_info) {
+	if (LIST_EMPTY(&(bnc->paths)) && LIST_EMPTY(&bnc->peers)) {
 		if (BGP_DEBUG(nht, NHT))
 			zlog_debug("%s: freeing bnc %pFX(%d)(%u)(%s)", __func__, &bnc->prefix,
 				   bnc->ifindex_ipv6_ll, bnc->srte_color, bnc->bgp->name_pretty);
@@ -317,116 +393,76 @@ void bgp_unlink_nexthop(struct bgp_path_info *path)
 	bgp_unlink_nexthop_check(bnc);
 }
 
-void bgp_replace_nexthop_by_peer(struct peer_connection *from, struct peer_connection *to)
+/* What is known of the next hop of an entry, for a neighbor that holds it */
+static enum bgp_nht_known bgp_nht_entry_known(const struct bgp_nexthop_cache *bnc)
 {
-	struct peer *from_peer = from->peer;
-	struct peer *to_peer = to->peer;
-	struct prefix pp;
-	struct prefix pt;
-	struct bgp_nexthop_cache *bncp, *bnct;
-	afi_t afi;
-	ifindex_t ifindex = 0;
-
-	if (!sockunion2hostprefix(&from->su, &pp))
-		return;
-
-	/*
-	 * Gather the ifindex for if up/down events to be
-	 * tagged into this fun
-	 */
-	if (from_peer->conf_if && IN6_IS_ADDR_LINKLOCAL(&from->su.sin6.sin6_addr))
-		ifindex = from->su.sin6.sin6_scope_id;
-
-	afi = family2afi(pp.family);
-	bncp = bnc_find(&from_peer->bgp->nexthop_cache_table[afi], &pp, 0, ifindex, false);
-
-	if (!sockunion2hostprefix(&to->su, &pt))
-		return;
-
-	/*
-	 * Gather the ifindex for if up/down events to be
-	 * tagged into this fun
-	 */
-	ifindex = 0;
-	if (to_peer->conf_if && IN6_IS_ADDR_LINKLOCAL(&to->su.sin6.sin6_addr))
-		ifindex = to->su.sin6.sin6_scope_id;
-	bnct = bnc_find(&to_peer->bgp->nexthop_cache_table[afi], &pt, 0, ifindex, false);
-
-	if (bnct != bncp)
-		return;
-
-	if (bnct)
-		bnct->nht_info = to_peer;
+	/* a view has no way to detect next hops */
+	if (bnc->bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+		return BGP_NHT_UP;
+	if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED))
+		return BGP_NHT_UNKNOWN;
+	if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID) || !bnc->nexthop_num)
+		return BGP_NHT_DOWN;
+	/* no session across a blackhole */
+	if (bnc->nexthop_num == 1 && bnc->nexthop && bnc->nexthop->type == NEXTHOP_TYPE_BLACKHOLE)
+		return BGP_NHT_DOWN;
+	return BGP_NHT_UP;
 }
 
-/*
- * Returns the bnc whose bnc->nht_info matches the LL peer by
- * looping through the IPv6 nexthop table
- */
-static struct bgp_nexthop_cache *
-bgp_find_ipv6_nexthop_matching_peer(struct peer *peer)
+struct bgp_peer_nht_step bgp_peer_nht_event(struct peer *peer, enum bgp_peer_nht_event ev)
 {
-	struct bgp_nexthop_cache *bnc;
+	struct peer_connection *connection = peer->connection;
+	struct peer *incoming = peer_incoming(peer);
+	struct bgp_peer_nht_facts facts = {
+		.told = peer->nht_told,
+		.known = peer->nht_entry ? bgp_nht_entry_known(peer->nht_entry) : BGP_NHT_UNKNOWN,
+		.zebra_seen = bgp_zebra_num_connects() != 0,
+		.ask_again = connection->nht_ask_again,
+	};
+	struct bgp_peer_nht_step step = bgp_peer_nht_step(&facts, ev);
+	bool up = facts.known == BGP_NHT_UP;
 
-	frr_each (bgp_nexthop_cache, &peer->bgp->nexthop_cache_table[AFI_IP6],
-		  bnc) {
-		if (bnc->nht_info == peer) {
-			if (BGP_DEBUG(nht, NHT)) {
-				zlog_debug(
-					"Found bnc: %pFX(%u)(%u)(%p) for peer: %s(%s) %p",
-					&bnc->prefix, bnc->ifindex_ipv6_ll,
-					bnc->srte_color, bnc, peer->host,
-					peer->bgp->name_pretty, peer);
-			}
-			return bnc;
-		}
-	}
-
-	if (BGP_DEBUG(nht, NHT))
-		zlog_debug(
-			"Could not find bnc for peer %s(%s) %p in v6 nexthop table",
-			peer->host, peer->bgp->name_pretty, peer);
-
-	return NULL;
+	peer->nht_told = step.told;
+	connection->nht_ask_again = step.ask_again;
+	if (BGP_DEBUG(nht, NHT) && (step.tell || step.tell_incoming))
+		zlog_debug("%s: next hop of peer %s(%s) is %s", __func__, peer->host,
+			   peer->bgp->name_pretty, up ? "up" : "lost");
+	if (step.tell)
+		bgp_fsm_nht_update(connection, peer, up);
+	if (step.tell_incoming && incoming)
+		bgp_fsm_nht_update(incoming->connection, peer, up);
+	return step;
 }
 
-void bgp_unlink_nexthop_by_peer(struct peer *peer)
+void peer_nh_map(struct peer *peer, struct bgp_nexthop_cache *bnc)
 {
-	struct prefix p;
-	struct bgp_nexthop_cache *bnc;
-	afi_t afi = family2afi(peer->connection->su.sa.sa_family);
-	ifindex_t ifindex = 0;
+	if (peer->nht_entry)
+		LIST_REMOVE(peer, nht_thread);
+	peer->nht_entry = bnc;
+	if (bnc)
+		LIST_INSERT_HEAD(&bnc->peers, peer, nht_thread);
+	/* what it was told was about the other entry */
+	bgp_peer_nht_event(peer, BGP_PEER_NHT_LOST);
+	/* and so is the attempt under way */
+	if (peer->connection->status == Connect)
+		peer->connection->nht_ask_again = true;
+}
 
-	if (!sockunion2hostprefix(&peer->connection->su, &p)) {
-		/*
-		 * In scenarios where unnumbered BGP session is brought
-		 * down by shutting down the interface before unconfiguring
-		 * the BGP neighbor, neighbor information in peer->su.sa
-		 * will be cleared when the interface is shutdown. So
-		 * during the deletion of unnumbered bgp peer, above check
-		 * will return true. Therefore, in this case,BGP needs to
-		 * find the bnc whose bnc->nht_info matches the
-		 * peer being deleted and free it.
-		 */
-		bnc = bgp_find_ipv6_nexthop_matching_peer(peer);
-	} else {
-		/*
-		 * Gather the ifindex for if up/down events to be
-		 * tagged into this fun
-		 */
-		if (afi == AFI_IP6 && peer->conf_if &&
-		    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
-			ifindex = peer->connection->su.sin6.sin6_scope_id;
-		bnc = bnc_find(&peer->bgp->nexthop_cache_table[afi], &p, 0, ifindex, false);
-	}
+/* The peer holds bnc, which asks already, and leaves the entry it held */
+static void bgp_nht_peer_hold(struct peer *peer, struct bgp_nexthop_cache *bnc)
+{
+	struct bgp_nexthop_cache *held = peer->nht_entry;
 
-	if (!bnc)
+	if (held == bnc)
 		return;
+	peer_nh_map(peer, bnc);
+	if (held)
+		bgp_unlink_nexthop_check(held);
+}
 
-	/* cleanup the peer reference */
-	bnc->nht_info = NULL;
-
-	bgp_unlink_nexthop_check(bnc);
+void bgp_nht_peer_release(struct peer *peer)
+{
+	bgp_nht_peer_hold(peer, NULL);
 }
 
 /*
@@ -434,13 +470,13 @@ void bgp_unlink_nexthop_by_peer(struct peer *peer)
  * interfaces its address resolves over, so that IPv4 routes over its
  * IPv6 next hops work. The entry's nexthops are zebra's last answer.
  */
-static void bgp_nht_peer_radv(struct bgp_nexthop_cache *bnc)
+static void bgp_nht_peer_radv(const struct peer *peer)
 {
-	struct peer *peer = bnc->nht_info;
+	const struct bgp_nexthop_cache *bnc = peer->nht_entry;
 	struct nexthop *nhop;
 	struct interface *ifp;
 
-	if (!peer || peer->ifp || !CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE) ||
+	if (!bnc || peer->ifp || !CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE) ||
 	    CHECK_FLAG(bnc->bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA) || bnc->prefix.family != AF_INET6)
 		return;
 
@@ -452,6 +488,14 @@ static void bgp_nht_peer_radv(struct bgp_nexthop_cache *bnc)
 			zclient_send_interface_radv_req(bgp_zclient, nhop->vrf_id, ifp, true,
 							BGP_UNNUM_DEFAULT_RA_INTERVAL);
 	}
+}
+
+static void bgp_nht_entry_radv(const struct bgp_nexthop_cache *bnc)
+{
+	const struct peer *peer;
+
+	LIST_FOREACH (peer, &bnc->peers, nht_thread)
+		bgp_nht_peer_radv(peer);
 }
 
 /*
@@ -585,6 +629,9 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		evpn_gwip = is_route_nexthop_evpn_gateway_ip(pi);
 
 	} else if (peer) {
+		/* the peer of an incoming connection is never tracked itself */
+		if (!peer_is_config_node(peer))
+			return 0;
 		/*
 		 * Gather the ifindex for if up/down events to be
 		 * tagged into this fun
@@ -598,6 +645,7 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 						"%s: Unable to locate ifindex, waiting till we have one",
 						peer->conf_if);
 				}
+				bgp_nht_peer_release(peer);
 				return 0;
 			}
 		}
@@ -608,6 +656,7 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 					"%s: Attempting to register with unknown AFI %d (not %d or %d)",
 					__func__, afi, AFI_IP, AFI_IP6);
 			}
+			bgp_nht_peer_release(peer);
 			return 0;
 		}
 	} else
@@ -630,11 +679,10 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 				   peer);
 	} else {
 		if (BGP_DEBUG(nht, NHT))
-			zlog_debug("Found existing bnc %pFX(%d)(%s) flags 0x%x ifindex %d #paths %d peer %p, resolved prefix %pFX",
-				   &bnc->prefix, bnc->ifindex_ipv6_ll,
-				   bnc->bgp->name_pretty, bnc->flags,
-				   bnc->ifindex_ipv6_ll, bnc->path_count,
-				   bnc->nht_info, &bnc->resolved_prefix);
+			zlog_debug("Found existing bnc %pFX(%d)(%s) flags 0x%x ifindex %d #paths %d first peer %p, resolved prefix %pFX",
+				   &bnc->prefix, bnc->ifindex_ipv6_ll, bnc->bgp->name_pretty,
+				   bnc->flags, bnc->ifindex_ipv6_ll, bnc->path_count,
+				   LIST_FIRST(&bnc->peers), &bnc->resolved_prefix);
 	}
 
 	if (is_bgp_static_route && !CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE)) {
@@ -701,21 +749,14 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		if (bgp_path_igpmetric_take(pi, bnc))
 			bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
 	} else if (peer) {
+		/* the entry asks already, so its request is held before the old one goes */
+		bgp_nht_peer_hold(peer, bnc);
 		/*
-		 * Let's not accidentally save the peer data for a peer
-		 * we are going to throw away in a second or so.
-		 * When we come back around we'll fix up this
-		 * data properly in replace_nexthop_by_peer
+		 * Zebra sends no new answer for an entry it has answered
+		 * already: start the RAs its answer starts.
 		 */
-		if (peer_is_config_node(peer)) {
-			bnc->nht_info = (void *)peer; /* NHT peer reference */
-			/*
-			 * Zebra sends no new answer for an entry it has
-			 * answered already: start the RAs its answer starts.
-			 */
-			if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID))
-				bgp_nht_peer_radv(bnc);
-		}
+		if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID))
+			bgp_nht_peer_radv(peer);
 	}
 
 	/*
@@ -728,60 +769,6 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 	if (pi)
 		return bgp_path_nexthop_valid(bnc, pi, safi);
 	return bgp_isvalid_nexthop(bnc);
-}
-
-void bgp_delete_connected_nexthop(afi_t afi, struct peer *peer)
-{
-	struct bgp_nexthop_cache *bnc;
-	struct prefix p;
-	ifindex_t ifindex = 0;
-
-	if (!peer)
-		return;
-
-	if (!sockunion2hostprefix(&peer->connection->su, &p)) {
-		/*
-		 * If peer->connection->su is cleared before peer deletion,
-		 * find the bnc whose nht_info matches the peer and free it.
-		 */
-		bnc = bgp_find_ipv6_nexthop_matching_peer(peer);
-	} else {
-		/*
-		 * Gather the ifindex for if up/down events to be
-		 * tagged into this fun
-		 */
-		if (afi == AFI_IP6 && peer->conf_if &&
-		    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
-			ifindex = peer->connection->su.sin6.sin6_scope_id;
-		bnc = bnc_find(&peer->bgp->nexthop_cache_table[family2afi(p.family)], &p, 0,
-			       ifindex, false);
-	}
-
-	if (!bnc) {
-		if (BGP_DEBUG(nht, NHT))
-			zlog_debug(
-				"Cannot find connected NHT node for peer %s(%s)",
-				peer->host, peer->bgp->name_pretty);
-		return;
-	}
-
-	if (bnc->nht_info != peer) {
-		if (BGP_DEBUG(nht, NHT))
-			zlog_debug(
-				"Connected NHT %p node for peer %s(%s) points to %p",
-				bnc, peer->host, bnc->bgp->name_pretty,
-				bnc->nht_info);
-		return;
-	}
-
-	bnc->nht_info = NULL;
-
-	if (LIST_EMPTY(&(bnc->paths))) {
-		if (BGP_DEBUG(nht, NHT))
-			zlog_debug("Freeing connected NHT node %p for peer %s(%s)", bnc,
-				   peer->host, bnc->bgp->name_pretty);
-		bnc_free(bnc);
-	}
 }
 
 static void bgp_bnc_mark_nht_important(struct bgp_nexthop_cache *bnc, struct zapi_route *nhr)
@@ -836,6 +823,7 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 
 	bnc->last_update = monotime(NULL);
 	bnc->change_flags = 0;
+	SET_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED);
 
 	/* debug print the input */
 	if (BGP_DEBUG(nht, NHT)) {
@@ -876,10 +864,6 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 				__func__, &bnc->prefix, &nhr->prefix);
 	} else if (nhr->nexthop_num) {
 		prefix_copy(&bnc->resolved_prefix, &nhr->prefix);
-
-		/* notify bgp fsm if nbr ip goes from invalid->valid */
-		if (!bnc->nexthop_num)
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
 
 		if (!bnc->is_evpn_gwip_nexthop)
 			SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
@@ -933,7 +917,7 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 		}
 		bnc_nexthop_free(bnc);
 		bnc->nexthop = nhlist_head;
-		bgp_nht_peer_radv(bnc);
+		bgp_nht_entry_radv(bnc);
 
 		/*
 		 * Gateway IP nexthop is L3 reachable. Mark it as
@@ -972,9 +956,6 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_LABELED_VALID);
 		bnc->nexthop_num = nhr->nexthop_num;
 
-		/* notify bgp fsm if nbr ip goes from valid->invalid */
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
-
 		bnc_nexthop_free(bnc);
 		bnc->nexthop = NULL;
 	}
@@ -1001,7 +982,6 @@ static void bgp_nht_entry_device(struct bgp_nexthop_cache *bnc, bool up)
 	bnc->change_flags = 0;
 	if (step.changed) {
 		bnc->last_update = monotime(NULL);
-		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
 		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
 		if (step.drop)
 			bgp_nht_entry_drop(bnc);
@@ -1010,7 +990,7 @@ static void bgp_nht_entry_device(struct bgp_nexthop_cache *bnc, bool up)
 		if (step.next == BGP_NHT_REACH_ANSWERED) {
 			bgp_nht_entry_reachable(bnc);
 			/* for a neighbor that came while the device was down */
-			bgp_nht_peer_radv(bnc);
+			bgp_nht_entry_radv(bnc);
 		} else {
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
@@ -1054,6 +1034,7 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 		 */
 		bnc->last_update = monotime(NULL);
 		bnc->change_flags = 0;
+		SET_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED);
 
 		/*
 		 * For interface based routes ( ala the v6 LL routes
@@ -1064,10 +1045,6 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 		if (up) {
 			struct nexthop *nh;
 
-			/* Clear PEER_NOTIFIED so evaluate_paths() always
-			 * re-notifies the FSM on an UP transition.
-			 */
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
 			SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
 
 			bnc_nexthop_free(bnc);
@@ -1080,7 +1057,6 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 
 			bgp_nht_entry_reachable(bnc);
 		} else {
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
 			SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
@@ -1144,46 +1120,6 @@ static void bgp_nht_ifp_initial(struct event *event)
 		bgp_nht_ifp_up(ifp);
 	else
 		bgp_nht_ifp_down(ifp);
-}
-
-/*
- * So the bnc code has the ability to handle interface up/down
- * events to properly handle v6 LL peering.
- * What is happening here:
- * The event system for peering expects the nht code to
- * report on the tracking events after we move to active
- * So let's give the system a chance to report on that event
- * in a manner that is expected.
- */
-void bgp_nht_interface_events(struct peer *peer)
-{
-	struct bgp *bgp = peer->bgp;
-	struct bgp_nexthop_cache_head *table;
-	struct bgp_nexthop_cache *bnc;
-	struct prefix p;
-	ifindex_t ifindex = 0;
-
-	if (!IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
-		return;
-
-	if (!sockunion2hostprefix(&peer->connection->su, &p))
-		return;
-	/*
-	 * Gather the ifindex for if up/down events to be
-	 * tagged into this fun
-	 */
-	if (peer->conf_if &&
-	    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
-		ifindex = peer->connection->su.sin6.sin6_scope_id;
-
-	table = &bgp->nexthop_cache_table[AFI_IP6];
-	bnc = bnc_find(table, &p, 0, ifindex, false);
-	if (!bnc)
-		return;
-
-	if (bnc->ifindex_ipv6_ll)
-		event_add_event(bm->master, bgp_nht_ifp_initial, bnc->bgp,
-				bnc->ifindex_ipv6_ll, NULL);
 }
 
 /* The question of the entry, false when it has none. Not for an entry of a view. */
@@ -1351,12 +1287,8 @@ void bgp_cleanup_nexthops(struct bgp *bgp)
 	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++) {
 		struct bgp_nexthop_cache *bnc;
 
-		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi],
-			  bnc) {
-			/* Clear relevant flags. */
+		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
 			bgp_nht_entry_answer_ended(bnc);
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
-		}
 	}
 }
 
@@ -1680,12 +1612,7 @@ static void bgp_nht_entry_ask(struct bgp_nexthop_cache *bnc)
 		result = bgp_nht_zebra_send(bnc->bgp, bnc->request, BGP_ZA_REGISTER);
 	if (ask.release)
 		bgp_nht_zebra_send(bnc->bgp, held, BGP_ZA_RELEASE);
-	/*
-	 * Explicit LL peers (conf_if set) already get validated via
-	 * bgp_nht_interface_events(), so this is a no-op for them.
-	 * Global-address peers with LL nexthops do not go through that path, so
-	 * they need this.
-	 */
+	/* the interface events come after this, its state now is the first answer */
 	if (ask.track_here)
 		event_add_event(bm->master, bgp_nht_ifp_initial, bnc->bgp, bnc->ifindex_ipv6_ll,
 				NULL);
@@ -1777,7 +1704,7 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 	struct bgp_path_info *path;
 	struct bgp_path_info *bpi_ultimate;
 	int afi;
-	struct peer *peer = (struct peer *)bnc->nht_info;
+	struct peer *peer;
 	struct bgp_table *table;
 	safi_t safi;
 	struct bgp *bgp_path;
@@ -1820,7 +1747,8 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		 * here so that an NH-unreachable event can drop them per RFC
 		 * 4724 §4.2 via bgp_nht_handle_gr_stale_nh_unreach().
 		 */
-		if (peer && path->peer == peer && !peer_established(peer->connection) &&
+		peer = path->peer;
+		if (peer->nht_entry == bnc && !peer_established(peer->connection) &&
 		    !(CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) && peer->nsf[afi][safi]))
 			continue;
 
@@ -1985,30 +1913,8 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 			bgp_process(bgp_path, dest, path, afi, safi);
 	}
 
-	if (peer) {
-		int valid_nexthops = bgp_isvalid_nexthop(bnc);
-
-		if (valid_nexthops) {
-			/*
-			 * Peering cannot occur across a blackhole nexthop
-			 */
-			if (bnc->nexthop_num == 1 && bnc->nexthop &&
-			    bnc->nexthop->type == NEXTHOP_TYPE_BLACKHOLE)
-				valid_nexthops = 0;
-		}
-
-		if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED)) {
-			if (BGP_DEBUG(nht, NHT))
-				zlog_debug(
-					"%s: Updating peer (%s(%s)) status with NHT nexthops %d",
-					__func__, peer->host,
-					peer->bgp->name_pretty,
-					!!valid_nexthops);
-			bgp_fsm_nht_update(peer->connection, peer,
-					   !!valid_nexthops);
-			SET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
-		}
-	}
+	LIST_FOREACH (peer, &bnc->peers, nht_thread)
+		bgp_peer_nht_event(peer, BGP_PEER_NHT_CHANGED);
 
 	RESET_FLAG(bnc->change_flags);
 }
@@ -2055,86 +1961,21 @@ void bgp_nht_register_nexthops(struct bgp *bgp)
 
 void bgp_nht_reg_enhe_cap_intfs(struct peer *peer)
 {
-	struct bgp *bgp;
-	struct bgp_nexthop_cache *bnc;
-	struct prefix p;
-	ifindex_t ifindex = 0;
-
-	if (peer->ifp)
-		return;
-
-	bgp = peer->bgp;
-
-	if (!sockunion2hostprefix(&peer->connection->su, &p)) {
-		zlog_warn("%s: Unable to convert sockunion to prefix for %s",
-			  __func__, peer->host);
-		return;
-	}
-
-	if (p.family != AF_INET6)
-		return;
-	/*
-	 * Gather the ifindex for if up/down events to be
-	 * tagged into this fun
-	 */
-	if (peer->conf_if &&
-	    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
-		ifindex = peer->connection->su.sin6.sin6_scope_id;
-
-	bnc = bnc_find(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, ifindex, false);
-	if (!bnc)
-		return;
-
-	if (peer != bnc->nht_info)
-		return;
-
-	bgp_nht_peer_radv(bnc);
+	bgp_nht_peer_radv(peer);
 }
 
 void bgp_nht_dereg_enhe_cap_intfs(struct peer *peer)
 {
-	struct bgp *bgp;
-	struct bgp_nexthop_cache *bnc;
+	const struct bgp_nexthop_cache *bnc = peer->nht_entry;
 	struct nexthop *nhop;
 	struct interface *ifp;
-	struct prefix p;
-	ifindex_t ifindex = 0;
 
-	if (peer->ifp)
-		return;
-
-	bgp = peer->bgp;
-
-	if (!sockunion2hostprefix(&peer->connection->su, &p)) {
-		zlog_warn("%s: Unable to convert sockunion to prefix for %s",
-			  __func__, peer->host);
-		return;
-	}
-
-	if (p.family != AF_INET6)
-		return;
-	/*
-	 * Gather the ifindex for if up/down events to be
-	 * tagged into this fun
-	 */
-	if (peer->conf_if &&
-	    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
-		ifindex = peer->connection->su.sin6.sin6_scope_id;
-
-	bnc = bnc_find(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, ifindex, false);
-	if (!bnc)
-		return;
-
-	if (peer != bnc->nht_info)
+	if (!bnc || peer->ifp || bnc->prefix.family != AF_INET6)
 		return;
 
 	for (nhop = bnc->nexthop; nhop; nhop = nhop->next) {
 		ifp = if_lookup_by_index(nhop->ifindex, nhop->vrf_id);
-
-		if (!ifp)
-			continue;
-
-		zclient_send_interface_radv_req(bgp_zclient, nhop->vrf_id, ifp, 0,
-						0);
+		if (ifp)
+			zclient_send_interface_radv_req(bgp_zclient, nhop->vrf_id, ifp, 0, 0);
 	}
 }

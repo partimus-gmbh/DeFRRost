@@ -4643,7 +4643,7 @@ static void next_hop_metric_case(void)
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
 	pi = red_receive("10.23.1.0/24", NULL, NULL);
 	run_queues();
-	assert(pi && pi->nexthop && !pi->nexthop->nht_info);
+	assert(pi && pi->nexthop && LIST_EMPTY(&pi->nexthop->peers));
 	bnc = pi->nexthop;
 	next_hop_answer(bnc, 10, 0);
 	vpn_leak_from_vrf_update(def, red, pi);
@@ -4756,7 +4756,7 @@ static void next_hop_answered_away_case(void)
 	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
 	pi = red_receive("10.25.1.0/24", NULL, NULL);
 	run_queues();
-	assert(pi && pi->nexthop && !pi->nexthop->nht_info);
+	assert(pi && pi->nexthop && LIST_EMPTY(&pi->nexthop->peers));
 	bnc = pi->nexthop;
 
 	probe_call(

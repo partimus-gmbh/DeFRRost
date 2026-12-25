@@ -1751,6 +1751,15 @@ struct peer_connection {
 
 	struct event *t_stop_with_notify;
 
+	/* the attempt queued because the next hop is up: one at a time */
+	struct event *t_nht_retry;
+	/*
+	 * The attempt began without a good next hop, or its neighbor got another
+	 * entry under way: when it fails, a next hop that is up by then starts
+	 * the next one at once (bgp_peer_nht_step()).
+	 */
+	bool nht_ask_again;
+
 	/* Linkage for list connections with errors, from IO pthread */
 	struct bgp_peer_conn_errlist_item conn_err_link;
 
@@ -1921,6 +1930,17 @@ struct peer {
 	union sockunion *update_source;
 
 	struct bgp_nexthop nexthop; /* Nexthop */
+
+	/*
+	 * The entry that tracks the neighbor's address, and what the neighbor
+	 * was told about it last (bgp_peer_nht_event()). Only a configured or
+	 * dynamic neighbor holds one, and only peer_nh_map() writes it.
+	 */
+	struct bgp_nexthop_cache *nht_entry;
+	enum bgp_nht_known nht_told;
+
+	/* in the list of that entry (bgp_nexthop_cache.peers) */
+	LIST_ENTRY(peer) nht_thread;
 
 	/* Roles in bgp session */
 	uint8_t local_role;

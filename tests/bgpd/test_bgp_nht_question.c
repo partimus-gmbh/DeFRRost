@@ -46,6 +46,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_rd.h"
@@ -292,11 +293,19 @@ static struct peer *neighbor(const char *address)
 	return peer;
 }
 
-/* what bgp_start() asks for a neighbor */
+/* a neighbor asks as its start does, a single-hop external one for a connected route */
 static void neighbor_starts(struct peer *peer, bool connected)
 {
-	bgp_find_or_add_nexthop(peer->bgp, peer->bgp, AFI_IP, SAFI_UNICAST, NULL, peer, connected,
-				NULL, NULL);
+	enum bgp_peer_sort sort = peer->sort;
+	int ttl = peer->ttl;
+
+	if (connected) {
+		peer->sort = BGP_PEER_EBGP;
+		peer->ttl = BGP_DEFAULT_TTL;
+	}
+	bgp_peer_nht_sync(peer, BGP_PEER_NHT_START);
+	peer->sort = sort;
+	peer->ttl = ttl;
 }
 
 /* ------------------------------------------------------------------ */
