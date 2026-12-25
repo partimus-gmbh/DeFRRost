@@ -97,6 +97,12 @@ extern mpls_label_t bgp_vpn_label_zebra_wanted(struct bgp *bgp, afi_t afi);
 /* zebra is told the wanted label where it differs from the installed one. */
 extern void bgp_vpn_label_zebra_reconcile(struct bgp *bgp, afi_t afi);
 /*
+ * The same for an export that is announced: a wanted label is installed
+ * where it is not, and none is taken away. The other exports of the family,
+ * which nobody looks at then, keep the label they are announced with.
+ */
+extern void bgp_vpn_label_zebra_ensure(struct bgp *bgp, afi_t afi);
+/*
  * zebra takes back the label this instance installed
  * for the family (tovpn_zebra_vrf_label_last_sent), nothing where it
  * installed none. zebra keys a VRF label by VRF and family only: a view

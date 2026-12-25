@@ -813,6 +813,7 @@ void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 	struct attr attr;
 	bool vpn_export = safi == SAFI_UNICAST && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
 						   bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT);
+	bool vpn_import = safi == SAFI_MPLS_VPN && bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT;
 
 	for (dest = bgp_rib_first(&it, bgp->rib[afi][safi]); dest; dest = bgp_rib_next(&it)) {
 		bgp_path_walk_start_peer(&walk, dest, peer);
@@ -837,6 +838,9 @@ void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi)
 			/* the VPN copies carry the mark: no update follows it */
 			if (vpn_export)
 				vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
+			/* nor for its imports, and an import map can ask for the mark */
+			if (vpn_import)
+				vpn_leak_to_vrf_update(bgp, pi, NULL, pi->peer);
 		}
 	}
 }

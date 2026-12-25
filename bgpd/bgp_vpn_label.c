@@ -323,6 +323,12 @@ void bgp_vpn_label_zebra_reconcile(struct bgp *bgp, afi_t afi)
 		vpn_leak_zebra_vrf_label_update(bgp, afi);
 }
 
+void bgp_vpn_label_zebra_ensure(struct bgp *bgp, afi_t afi)
+{
+	if (bgp_vpn_label_zebra_wanted(bgp, afi) != MPLS_LABEL_NONE)
+		bgp_vpn_label_zebra_reconcile(bgp, afi);
+}
+
 /* what this instance installed, nothing else */
 void bgp_vpn_label_zebra_withdraw(struct bgp *bgp, afi_t afi)
 {

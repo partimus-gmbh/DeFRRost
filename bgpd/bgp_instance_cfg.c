@@ -25,6 +25,7 @@
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_io.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
@@ -658,6 +659,7 @@ enum bgp_cfg_result bgp_instance_default_local_preference_set(struct bgp *bgp, u
 		return BGP_CFG_OK;
 
 	bgp_default_local_preference_set(bgp, local_pref);
+	vpn_leak_map_input_changed(BGP_VPN_MAP_LOCAL_PREF);
 	bgp_clear_named_soft_in(bgp, out);
 
 	return BGP_CFG_OK;
@@ -670,6 +672,7 @@ enum bgp_cfg_result bgp_instance_default_local_preference_unset(struct bgp *bgp,
 		return BGP_CFG_OK;
 
 	bgp_default_local_preference_unset(bgp);
+	vpn_leak_map_input_changed(BGP_VPN_MAP_LOCAL_PREF);
 	bgp_clear_named_soft_in(bgp, out);
 
 	return BGP_CFG_OK;
