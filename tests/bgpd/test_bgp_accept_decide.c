@@ -9,6 +9,9 @@
  * of the inputs against the rules written out here, then every two accepts one
  * after the other, with and without the end of Clearing in between.
  *
+ * bgp_dial_waits(): whether this router opens a connection beside an accepted
+ * one, for each state of that one.
+ *
  * sockopt_tcp_peer_closed() on TCP connections over the loopback interface,
  * accepted after the other end did something to them.
  */
@@ -171,6 +174,36 @@ static void test_waits(void)
 	result("a new connection waits for the end of Clearing alone", ok);
 }
 
+static void test_dial(void)
+{
+	static const bool waits[BGP_STATUS_MAX] = {
+		[Active] = true,
+		[OpenSent] = true,
+		[OpenConfirm] = true,
+		[Established] = true,
+	};
+	bool ok = true, over = true, time = true;
+
+	for (int accepted = Idle; accepted < BGP_STATUS_MAX; accepted++) {
+		if (bgp_dial_waits(accepted, false) != waits[accepted]) {
+			ok = false;
+			printf("accepted %d: %d\n", accepted, !waits[accepted]);
+		}
+		over = over && !bgp_dial_waits(accepted, true);
+	}
+	result("a dial waits for an accepted connection that can be the session", ok);
+	result("a dial waits once", over);
+
+	/* less than a connect-retry time, wherever a second is less */
+	for (uint32_t retry = 0; retry <= UINT16_MAX; retry++) {
+		uint32_t wait = bgp_dial_wait_time(retry);
+
+		time = time && wait >= 1 && wait <= 60 && (wait < retry || retry < 2);
+	}
+	result("the wait of a dial is shorter than its retry",
+	       time && bgp_dial_wait_time(10) == 5 && bgp_dial_wait_time(120) == 60);
+}
+
 enum far_end { STAYS, SPOKE, CLOSED, SPOKE_AND_CLOSED, RESET, HALF_CLOSED };
 
 /* The other end does one thing before the accept, or after it. */
@@ -245,6 +278,7 @@ int main(void)
 	test_all();
 	test_two();
 	test_waits();
+	test_dial();
 	test_socket();
 	return failed ? 1 : 0;
 }

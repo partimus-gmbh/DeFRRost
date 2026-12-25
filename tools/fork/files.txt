@@ -289,6 +289,7 @@ tests/bgpd/test_bgp_copy_core.c
 tests/bgpd/test_bgp_copy_link.c
 tests/bgpd/test_bgp_copy_link.h
 tests/bgpd/test_bgp_damp_end.c
+tests/bgpd/test_bgp_dial_both_ends.c
 tests/bgpd/test_bgp_eor_refresh.c
 tests/bgpd/test_bgp_eor_refresh.h
 tests/bgpd/test_bgp_evpn_base_fate.c

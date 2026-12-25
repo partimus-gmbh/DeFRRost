@@ -21,6 +21,11 @@ TestBgpAcceptDecide.okfail("two accepts end no session without a restart")
 TestBgpAcceptDecide.okfail("the connection of a restart survives the next accept")
 TestBgpAcceptDecide.okfail("a closed connection replaces none that was taken")
 TestBgpAcceptDecide.okfail("a new connection waits for the end of Clearing alone")
+TestBgpAcceptDecide.okfail(
+    "a dial waits for an accepted connection that can be the session"
+)
+TestBgpAcceptDecide.okfail("a dial waits once")
+TestBgpAcceptDecide.okfail("the wait of a dial is shorter than its retry")
 TestBgpAcceptDecide.okfail("a connection that stays open is not closed")
 TestBgpAcceptDecide.okfail("data that waits is no close")
 TestBgpAcceptDecide.okfail("a close is seen")
