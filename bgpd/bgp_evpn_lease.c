@@ -29,9 +29,6 @@
 
 #include "bgpd/bgp_evpn_lease_clippy.c"
 
-/* The renewal, and with it how late an acknowledgment is seen. */
-#define LEASE_RENEW_MS 500
-
 static struct {
 	/* also read without the mutex, by a write that has nothing to note */
 	_Atomic bool wanted;
@@ -148,7 +145,8 @@ static void lease_renew(struct event *event)
 		lease_step(
 			"a hold time is over since a neighbor had the last message of this node");
 	}
-	event_add_timer_msec(bgp_pth_io->master, lease_renew, NULL, LEASE_RENEW_MS, &lm.t_renew);
+	event_add_timer_msec(bgp_pth_io->master, lease_renew, NULL, EVPN_LEASE_LOOK_MS,
+			     &lm.t_renew);
 }
 
 void bgp_evpn_lease_written(struct peer_connection *connection,

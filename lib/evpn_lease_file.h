@@ -39,6 +39,9 @@ extern "C" {
 /* In the run directory. */
 #define EVPN_LEASE_FILE "bgpd.lease"
 
+/* The longest time between two questions of a reader, and between two steps of bgpd. */
+#define EVPN_LEASE_LOOK_MS 500
+
 /* The clock of the lease, in ms. 0: this system has none. */
 extern uint64_t evpn_lease_now(void);
 
@@ -76,6 +79,13 @@ struct evpn_lease_reader {
 /*
  * What the sign says at now. EVPN_LEASE_BROKEN comes once for each break and
  * for each new writer, the caller forgets its words then.
+ *
+ * Nothing wakes the caller when the answer changes. It asks each
+ * EVPN_LEASE_LOOK_MS, at the deadline if that is earlier, and before it takes a
+ * word "open". On any answer but EVPN_LEASE_HOLDS it closes at once.
+ *
+ * The lock is seen at the time of the question. A writer that dies behind it is
+ * seen by the next one, so EVPN_LEASE_LOOK_MS is part of the time to close.
  */
 extern enum evpn_lease_answer evpn_lease_reader_ask(struct evpn_lease_reader *reader,
 						    const char *path, uint64_t now);

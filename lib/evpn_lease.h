@@ -32,6 +32,11 @@
  * and the connections in it are bgpd's, under one mutex: its main thread and
  * its I/O thread both change them. evpn_lease_ask() is for zebra. Times are ms
  * of a clock that goes on while the machine sleeps, and never 0.
+ *
+ * What zebra has is the sign as it was stored last. So bgpd stores
+ * evpn_lease_sign() behind each evpn_lease_step() and each evpn_lease_break(),
+ * before it lets the mutex go: a break that waits is one that zebra does not
+ * know, and the old deadline goes on.
  */
 
 #ifndef _FRR_EVPN_LEASE_H
@@ -132,12 +137,16 @@ extern void evpn_lease_acked(struct evpn_lease_conn *conn, uint64_t acked);
 /* A session that begins to count proves itself anew. */
 extern void evpn_lease_set_counts(struct evpn_lease_conn *conn, bool counts);
 
-/* Behind every change of a connection, and again and again for the renewal. */
+/*
+ * Behind every change of a connection, and each EVPN_LEASE_LOOK_MS for the
+ * renewal. The sign is stored under the same mutex.
+ */
 extern void evpn_lease_step(struct evpn_lease *lease, uint64_t now);
 
 /*
  * A break by itself: before EVPN moves to another instance or changes its
- * identity, and, final, before bgpd takes leave of its neighbors.
+ * identity, and, final, before bgpd takes leave of its neighbors. The sign is
+ * stored under the same mutex.
  */
 extern void evpn_lease_break(struct evpn_lease *lease, bool final);
 
@@ -164,7 +173,7 @@ enum evpn_lease_answer {
 
 /*
  * alive: the writer of the sign lives. same: it is the writer that was seen
- * last, with this count of breaks.
+ * last, with this count of breaks. When to ask: evpn_lease_reader_ask().
  */
 extern enum evpn_lease_answer evpn_lease_ask(bool alive, bool same, uint32_t breaks, uint64_t sign,
 					     uint64_t now);

@@ -17,8 +17,9 @@
  * socket has ended. Whoever changes a fact makes the step under the mutex, so a
  * break is published before the next fact can hide it.
  *
- * Nothing of this runs, and there is no file, while no local segment is
- * single-active.
+ * Nothing of this runs while no local segment is single-active. The file is made
+ * for the first one. Behind the last one it stays, locked and with nobody holding
+ * this node, for the end of bgpd or the next segment.
  */
 
 #ifndef _FRR_BGP_EVPN_LEASE_H
