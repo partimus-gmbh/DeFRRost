@@ -9,6 +9,7 @@
 #include <grp.h>
 
 #include <sys/un.h>
+#include <poll.h>
 #include <setjmp.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
@@ -712,30 +713,73 @@ int vtysh_execute_legacy(const char *line, int pager)
 
 /*
  * The MD-CLI has a vty of its own in mgmtd: its session is apart from the
- * legacy CLI's, whose node follows the legacy context.
+ * legacy CLI's, whose node follows the legacy context. The session lives
+ * as long as the connection: the connection is held, so a lost one is
+ * never replaced on the way of a line (the line would run in a new
+ * session), and mdcli_close() ends it and what vtysh keeps of its session.
  */
 static struct vtysh_client mdcli_client = {
 	.fd = -1,
 	.name = "mgmtd",
 	.flag = VTYSH_MGMTD,
+	.held = true,
 };
 
 static int vtysh_connect(struct vtysh_client *vclient);
 
+static void mdcli_close(void)
+{
+	if (mdcli_client.fd >= 0)
+		close(mdcli_client.fd);
+	mdcli_client.fd = -1;
+	vtysh_mdcli_session_ended();
+}
+
+/* mgmtd has closed the connection, seen without a request: no output waits on it between lines. */
+static bool mdcli_hung_up(void)
+{
+	struct pollfd pfd = { .fd = mdcli_client.fd, .events = POLLIN };
+	char c;
+
+	if (poll(&pfd, 1, 0) <= 0)
+		return false;
+	if (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))
+		return true;
+	return recv(mdcli_client.fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0;
+}
+
+void vtysh_mdcli_probe(void)
+{
+	if (mdcli_client.fd >= 0 && mdcli_hung_up())
+		mdcli_close();
+}
+
+/*
+ * A line that did not reach mgmtd, or whose answer did not come, fails:
+ * the connection and the session end with it.
+ */
 int vtysh_mdcli_run(const char *line, void (*callback)(void *, const char *), void *arg)
 {
 	FILE *saved = gvty->of;
 	int ret;
 
+	vtysh_mdcli_probe();
 	if (mdcli_client.fd < 0 && vtysh_connect(&mdcli_client) < 0) {
+		mdcli_client.fd = -1;
 		vty_out(gvty, "%% mgmtd is not running\n");
-		return CMD_WARNING;
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 	/* with a callback the lines go to it only */
 	if (callback)
 		gvty->of = NULL;
 	ret = vtysh_client_run(&mdcli_client, line, callback, arg, NULL);
 	gvty->of = saved;
+	if (mdcli_client.fd < 0) {
+		mdcli_close();
+		vty_out(gvty,
+			"%% The connection to mgmtd ended, the line did not run or its answer is lost\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 	return ret;
 }
 

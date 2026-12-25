@@ -1350,13 +1350,17 @@ extern enum nb_change_result nb_candidate_edit_config_change(struct nb_config *c
  *
  * error
  *    TRUE on error, FALSE on success
+ *
+ * Returns:
+ *    The number of changes that edited the candidate. On error they are
+ *    undone again: a caller that knows the candidate's state before the
+ *    call need not trust the undo when the number is not 0.
  */
-extern void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
-					     struct nb_cfg_change cfg_changes[],
-					     size_t num_cfg_changes,
-					     const char *xpath_base,
-					     bool in_backend, char *err_buf,
-					     int err_bufsize, bool *error);
+extern size_t nb_candidate_edit_config_changes(struct nb_config *candidate_config,
+					       struct nb_cfg_change cfg_changes[],
+					       size_t num_cfg_changes, const char *xpath_base,
+					       bool in_backend, char *err_buf, int err_bufsize,
+					       bool *error);
 
 
 extern void nb_config_diff_add_change(struct nb_config_cbs *changes,

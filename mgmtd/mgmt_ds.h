@@ -202,6 +202,21 @@ extern void mgmt_ds_owner_apply(const struct mgmt_owner_effects *effects, struct
 				bool record, const struct nb_config *backup);
 extern const struct mgmt_owner *mgmt_ds_owner(void);
 
+/*
+ * Whether the model-driven part of the candidate may differ from running's:
+ * the owner's mark, no comparison. For what is shown, not for a decision.
+ */
+extern bool mgmt_ds_md_candidate_may_differ(void);
+
+/*
+ * Whether the model-driven part of the candidate differs from running's,
+ * for a decision that needs the real difference. The trees are compared
+ * (implicit defaults left out) only while the owner's mark says they may
+ * differ; found equal, the mark is cleared. Not between an edit and its
+ * end.
+ */
+extern bool mgmt_ds_md_candidate_differs(void);
+
 /* mgmt_owner's name of a configuration datastore. */
 extern enum mgmt_owner_ds mgmt_ds_owner_id(enum mgmt_ds_id ds_id);
 

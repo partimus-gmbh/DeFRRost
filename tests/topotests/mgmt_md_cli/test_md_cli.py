@@ -639,6 +639,42 @@ def test_terminal(tgen):
     assert services(r1, "candidate") == EXPECTED
 
 
+def test_prompt_after_each_line(tgen):
+    """On a terminal the prompt after every kind of line: a change marks the
+    candidate, a change undone by hand keeps the mark until a commit finds
+    nothing to commit, a refused line and a show line keep the place, and
+    the line after them runs at the place the prompt showed."""
+    r1 = tgen.gears["r1"]
+    res = terminal(
+        r1,
+        [
+            {"send": "/!md-cli"},
+            {"send": "edit-config exclusive"},
+            {"send": L3VPN + " vrf t41"},
+            {"send": L3VPN + " vrf t10"},
+            {"send": "commit"},
+            {"send": "/configure bogus-word"},
+            {"send": "/configure services"},
+            {"send": "/show ip"},
+            {"send": "route 192.0.2.0/24"},
+            {"send": "exit all"},
+            {"send": "quit-config"},
+        ],
+    )
+    assert "\n(ex)[/]\nadmin@r1# " in res[1], res[1]
+    assert "*(ex)[/]\nadmin@r1# " in res[2], res[2]
+    assert "*(ex)[/]\nadmin@r1# " in res[3], res[3]
+    assert "\n(ex)[/]\nadmin@r1# " in res[4], res[4]
+    assert "%" in res[5] and "\n(ex)[/]\nadmin@r1# " in res[5], res[5]
+    assert "\n(ex)[/configure services]\nadmin@r1# " in res[6], res[6]
+    assert "\n(ex)[/show ip]\nadmin@r1# " in res[7], res[7]
+    assert "192.0.2.0/24" in res[8], res[8]
+    assert "\n(ex)[/show ip]\nadmin@r1# " in res[8], res[8]
+    assert "\n(ex)[/]\nadmin@r1# " in res[9], res[9]
+    assert "\n[/]\nadmin@r1# " in res[10], res[10]
+    assert services(r1, "candidate") == EXPECTED
+
+
 def test_info_sources(tgen):
     """In a configuration mode info shows the candidate, info running and
     info intended show running, info candidate the candidate, compare

@@ -302,20 +302,6 @@ LY_ERR mdcli_candidate_diff(struct lyd_node **diff)
 	return err;
 }
 
-/* A candidate that cannot be compared counts as changed: commit sends it to
- * mgmtd, which says what is wrong with it.
- */
-bool mdcli_candidate_dirty(void)
-{
-	struct lyd_node *diff;
-	bool dirty;
-
-	dirty = mdcli_candidate_diff(&diff) != LY_SUCCESS || diff;
-	ly_err_clean(ly_native_ctx, NULL);
-	lyd_free_all(diff);
-	return dirty;
-}
-
 static const char *diff_op(const struct lyd_node *n)
 {
 	const struct lyd_meta *m;

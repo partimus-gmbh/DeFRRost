@@ -1471,9 +1471,8 @@ static void fe_session_handle_edit(struct mgmt_fe_session_ctx *session, void *_m
 	event.destructive = whole &&
 			    (msg->operation == NB_OP_REPLACE || msg->operation == NB_OP_DELETE ||
 			     msg->operation == NB_OP_DESTROY);
-	if (event.destructive)
-		event.dirty = yang_dnode_engines_differ(mgmt_ds_get_nb_config(can_ds)->dnode,
-							mgmt_ds_get_nb_config(run_ds)->dnode);
+	if (event.destructive && mgmt_ds_md_candidate_differs())
+		event.dirty = CLI_ENGINE_BIT(CLI_ENGINE_MD);
 
 	/*
 	 * An edit with its commit is admitted as one operation: no commit and
