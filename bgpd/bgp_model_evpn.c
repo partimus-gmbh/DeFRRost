@@ -37,6 +37,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -2324,7 +2325,40 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 	}
 }
 
-void bgp_model_evpn_apply(const struct lyd_node *new)
+/*
+ * The Ethernet segments of new. The election asks for them whether EVPN runs
+ * or not, a segment zebra reports finds its entry.
+ */
+static void mevpn_segments_apply(const struct lyd_node *new)
+{
+	const struct lyd_node *services = new ? yang_dnode_get(new, BGP_MODEL_SERVICES) : NULL;
+	const struct lyd_node *child, *election, *leaf;
+	struct bgp_evpn_df_conf *confs = NULL, *conf;
+	struct bgp_evpn_df_range *range;
+
+	if (services)
+		LY_LIST_FOR (lyd_child(services), child) {
+			if (!mevpn_named(child, "ethernet-segment"))
+				continue;
+			conf = darr_append(confs);
+			*conf = (struct bgp_evpn_df_conf){
+				.alg = yang_dnode_get_enum(child, "df-election/algorithm"),
+				.pref = yang_dnode_get_uint16(child, "df-election/preference"),
+			};
+			str_to_esi(yang_dnode_get_string(child, "esi"), &conf->esi);
+			election = yang_dnode_get(child, "df-election");
+			LY_LIST_FOR (lyd_child(election), leaf) {
+				if (!mevpn_named(leaf, "evi-range"))
+					continue;
+				range = darr_append(conf->ranges);
+				range->start = yang_dnode_get_uint32(leaf, "start");
+				range->end = yang_dnode_get_uint32(leaf, "end");
+			}
+		}
+	bgp_evpn_df_confs_set(confs);
+}
+
+static void mevpn_domain_objects_apply(const struct lyd_node *new)
 {
 	struct bgp *base;
 	const struct lyd_node *domain = mevpn_domain(new);
@@ -2464,6 +2498,13 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	}
 	darr_free(ipdecls);
 	mevpn.applying = false;
+}
+
+void bgp_model_evpn_apply(const struct lyd_node *new)
+{
+	mevpn_domain_objects_apply(new);
+	/* last: what their routes say goes out under the RDs of this commit */
+	mevpn_segments_apply(new);
 }
 
 void bgp_model_evpn_requests(void)

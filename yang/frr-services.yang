@@ -83,7 +83,9 @@ module frr-services {
     description
       "endpoint: the VXLAN endpoints of a domain by name, each an
        address and a UDP port, and the one that a bridge domain or a
-       tenant uses.";
+       tenant uses.
+       ethernet-segment/df-election: the algorithm of the election and
+       the EVIs for which the lowest preference forwards.";
   }
   revision 2026-12-24 {
     description
@@ -244,6 +246,15 @@ module frr-services {
     }
     description
       "VXLAN network identifier.";
+  }
+
+  typedef evi-number {
+    type uint32 {
+      range "1..16777215";
+    }
+    description
+      "The number of an EVPN instance (EVI) in the election of the
+       forwarder of an Ethernet segment.";
   }
 
   typedef route-map-ref {
@@ -1358,11 +1369,77 @@ module frr-services {
         description
           "The election of the node that forwards broadcast, unknown and
            multicast frames to the segment.";
+        leaf algorithm {
+          type enumeration {
+            enum modulo {
+              value 0;
+              description
+                "The number of the EVI modulo the number of nodes (RFC
+                 7432 section 8.5): the EVIs are divided among the
+                 nodes.";
+            }
+            enum hrw {
+              value 1;
+              description
+                "The highest random weight (RFC 8584 section 3): the EVIs
+                 are divided, and a node that leaves moves its own ones
+                 alone.";
+            }
+            enum preference {
+              value 2;
+              description
+                "The highest preference (RFC 9785 section 4.1).";
+            }
+            enum lowest-preference {
+              value 3;
+              description
+                "The lowest preference (RFC 9785 section 4.1).";
+            }
+          }
+          default "preference";
+          description
+            "How the forwarder of each EVI is elected. All nodes of the
+             segment have to say the same one, else all of them use
+             modulo (RFC 8584, RFC 9785).";
+        }
         leaf preference {
           type uint16;
           default "32767";
           description
-            "The node with the highest preference forwards (RFC 9785).";
+            "The preference of this node for the algorithms preference and
+             lowest-preference (RFC 9785). It has no effect with the
+             others.";
+        }
+        list evi-range {
+          key "start";
+          must "../algorithm = 'preference'" {
+            error-message
+              "ranges belong to algorithm preference";
+          }
+          must "not(../evi-range[start > current()/start]"
+             + "[start <= current()/end])" {
+            error-message
+              "two ranges overlap";
+          }
+          description
+            "EVIs for which the lowest preference forwards in place of the
+             highest (RFC 9785 section 4.2). A range is not announced:
+             all nodes of the segment need the same ones.";
+          leaf start {
+            type evi-number;
+            description
+              "The first EVI of the range.";
+          }
+          leaf end {
+            type evi-number;
+            must ". >= ../start" {
+              error-message
+                "a range ends before it starts";
+            }
+            mandatory true;
+            description
+              "The last EVI of the range.";
+          }
         }
       }
     }

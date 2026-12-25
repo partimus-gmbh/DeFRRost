@@ -719,6 +719,7 @@ static struct prefix_rd *bgp_evpn_es_frag_rd(struct bgp_evpn_es_frag *es_frag)
 /* Build extended community for EVPN ES (type-4) route */
 static void bgp_evpn_type4_route_extcomm_build(struct bgp_evpn_es *es, struct attr *attr)
 {
+	const struct evpn_df_say say = bgp_evpn_df_conf_say(bgp_evpn_df_conf_find(&es->esi));
 	struct ecommunity_val eval_tmp;
 	bgp_encap_types tnl_type;
 	struct ethaddr mac;
@@ -738,7 +739,7 @@ static void bgp_evpn_type4_route_extcomm_build(struct bgp_evpn_es *es, struct at
 	ecommunity_append_val_unchecked(ecom, &eval_tmp);
 
 	/* DF election extended community */
-	encode_df_elect_extcomm(&eval_tmp, es->df_pref);
+	evpn_df_say_encode(&say, (uint8_t *)eval_tmp.val);
 	ecommunity_append_val_unchecked(ecom, &eval_tmp);
 
 	/* Attach the extended community last: bgp_attr_set_ecommunity()
@@ -1067,9 +1068,14 @@ static const struct bgp_evpn_es_want bgp_evpn_es_want_nothing;
 
 static struct bgp_evpn_es_want bgp_evpn_es_wants(const struct bgp_evpn_es *es)
 {
+	/*
+	 * Without an entry the ES route has nothing to say. The commit that
+	 * takes the entry away is here before or after zebra's word that the
+	 * segment ends.
+	 */
 	const struct bgp_evpn_es_facts facts = {
 		.local = CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL) &&
-			 !CHECK_FLAG(es->flags, BGP_EVPNES_ENDS),
+			 !CHECK_FLAG(es->flags, BGP_EVPNES_ENDS) && bgp_evpn_df_conf_find(&es->esi),
 		.up = CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP),
 		.bypass = CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS),
 		.evi_tx = bgp_mh_info->enable_ead_evi_tx,
@@ -1173,7 +1179,7 @@ static void bgp_evpn_es_settle_to(struct bgp_evpn_es *es, const struct bgp_evpn_
 		bgp_evpn_es_evi_settle(es_evi, true);
 }
 
-static void bgp_evpn_es_settle(struct bgp_evpn_es *es)
+void bgp_evpn_es_settle(struct bgp_evpn_es *es)
 {
 	const struct bgp_evpn_es_want want = bgp_evpn_es_wants(es);
 
@@ -2624,7 +2630,6 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 			   &originator_ip, df_pref, bypass ? "bypass" : "");
 
 	bgp_evpn_local_es_address_set(es, &originator_ip);
-	es->df_pref = df_pref;
 	bgp_evpn_es_local_info_set(bgp, es, bypass);
 
 	/* import all remote Type-4 routes in the ES table */
@@ -2880,6 +2885,9 @@ static void bgp_evpn_es_show_entry(struct vty *vty,
 static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 		struct bgp_evpn_es *es, json_object *json)
 {
+	const struct bgp_evpn_df_conf *conf = bgp_evpn_is_es_local(es)
+						      ? bgp_evpn_df_conf_find(&es->esi)
+						      : NULL;
 	char rd[RD_ADDRSTRLEN + 64];
 
 	if (json) {
@@ -2922,9 +2930,8 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 				    listcount(es->macip_global_path_list));
 		json_object_int_add(json, "inconsistentVniVtepCount",
 				es->incons_evi_vtep_cnt);
-		if (CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL))
-			json_object_int_add(json, "localEsDfPreference",
-					    es->df_pref);
+		if (conf)
+			json_object_int_add(json, "localEsDfPreference", conf->pref);
 		if (listcount(es->es_vtep_list)) {
 			json_vteps = json_object_new_array();
 			for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node,
@@ -2966,9 +2973,8 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 			strlcpy(rd, "-", sizeof(rd));
 		vty_out(vty, " RD: %s\n", rd);
 		vty_out(vty, " Originator-IP: %pIA\n", &es->originator_ip);
-		if (CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL))
-			vty_out(vty, " Local ES DF preference: %u\n",
-				es->df_pref);
+		if (conf)
+			vty_out(vty, " Local ES DF preference: %u\n", conf->pref);
 		if (CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS))
 			vty_out(vty, " LACP bypass: on\n");
 		vty_out(vty, " Redundancy mode of the peers: %s%s\n",
@@ -6302,6 +6308,7 @@ void bgp_evpn_mh_finish(void)
 		/* Clear local info (attempts normal cleanup and may free es) */
 		bgp_evpn_es_local_info_clear(es, true);
 	}
+	bgp_evpn_df_finish();
 	event_cancel(&bgp_mh_info->t_cons_check);
 	list_delete(&bgp_mh_info->local_es_list);
 	list_delete(&bgp_mh_info->pend_es_list);

@@ -334,6 +334,14 @@ static bool commit_tree(const char *json)
 	return true;
 }
 
+#define SEGMENT1 "03:00:00:5e:00:53:00:00:00:01"
+#define SEGMENT2 "03:00:00:5e:00:53:00:00:00:02"
+
+/* The entries of the segments: without one a segment has no route. */
+#define ENTRIES                                                                                   \
+	"\"ethernet-segment\":[{\"name\":\"s1\",\"esi\":\"" SEGMENT1                              \
+	"\"},{\"name\":\"s2\",\"esi\":\"" SEGMENT2 "\"}],"
+
 /* One commit of the tree with bd100 and bd200, each with more settings of its EVPN. */
 static bool commit_with(const char *more)
 {
@@ -341,8 +349,7 @@ static bool commit_with(const char *more)
 
 	/* every line but the last ends with an opening brace */
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-services:services\":{"
-		   "\"domain\":[{"
+		   "{\"frr-services:services\":{" ENTRIES "\"domain\":[{"
 		   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
 		   "\"vxlan\":{}}}],\"vpls\":[{"
 		   "\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
@@ -375,8 +382,7 @@ static bool commit(void)
 static bool commit_without_bd100(void)
 {
 	/* every line but the last ends with an opening brace */
-	return commit_tree("{\"frr-services:services\":{"
-			   "\"domain\":[{"
+	return commit_tree("{\"frr-services:services\":{" ENTRIES "\"domain\":[{"
 			   "\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{"
 			   "\"vxlan\":{}}}],\"vpls\":[{"
 			   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
@@ -403,8 +409,7 @@ static bool commit_named(const char *domain, const char *bd100_vrf)
 		snprintfrr(vrf, sizeof(vrf), ",\"vrf\":\"%s\"", bd100_vrf);
 	/* every line but the last ends with an opening brace */
 	snprintfrr(text, sizeof(text),
-		   "{\"frr-services:services\":{"
-		   "\"domain\":[{"
+		   "{\"frr-services:services\":{" ENTRIES "\"domain\":[{"
 		   "\"name\":\"%s\",\"underlay-vrf\":\"default\",\"transport\":{"
 		   "\"vxlan\":{}}}],\"vpls\":[{"
 		   "\"name\":\"bd100\"%s,\"domain\":[{"
@@ -638,7 +643,6 @@ static void red_delete(void)
 		vrf_delete(vrf);
 }
 
-#define SEGMENT1 "03:00:00:5e:00:53:00:00:00:01"
 
 /* The message of type cmd in the zclient's buffer goes to bgpd's reader. */
 static void rx(int cmd)
@@ -661,7 +665,6 @@ static void rx_es_evi(int cmd, const char *segment, vni_t vni)
 	rx(cmd);
 }
 
-#define SEGMENT2  "03:00:00:5e:00:53:00:00:00:02"
 #define PEER_VTEP "10.0.0.9"
 
 static const char *const segments[] = { SEGMENT1, SEGMENT2 };

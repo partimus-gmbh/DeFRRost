@@ -53,6 +53,7 @@
 #include "tests/bgpd/test_bgp_model_process.h"
 
 #define NEIGHBOR "192.0.2.2"
+#define ESI	 "03:00:00:5e:00:53:00:00:00:01"
 
 static struct bgp *base;
 static struct peer *from;
@@ -76,9 +77,13 @@ static struct {
 	uint16_t limit, targets_for_all;
 	bool no_evi_send;
 	uint8_t router;
+	/* the entry of the segment, which has its preference */
+	bool entry;
 	/* the neighbor's routes with this node's addresses */
 	bool foreign[ADDRESSES];
 } now = {
+	.df_pref = 100,
+	.entry = true,
 	.live = { true, true },
 	.targets = { 1, 1 },
 	.limit = 128,
@@ -148,7 +153,7 @@ static const char *underlay = "default";
 /* The configuration of the settings of now. */
 static void configured(void)
 {
-	char bd[EVIS][512], mh[256] = "", all[160] = "", json[2560];
+	char bd[EVIS][512], mh[256] = "", all[160] = "", entry[192] = "", json[2816];
 	const bool moved = strcmp(underlay, "default");
 
 	for (int i = 0; i < EVIS; i++)
@@ -162,9 +167,14 @@ static void configured(void)
 	snprintfrr(mh, sizeof(mh),
 		   ",\"evpn\":{\"multihoming\":{\"ead-es-route-evi-limit\":%u,\"ead-evi-send\":\"%s\"%s}}",
 		   now.limit, now.no_evi_send ? "disable" : "enable", all);
+	if (now.entry)
+		snprintfrr(entry, sizeof(entry),
+			   ",\"ethernet-segment\":[{\"name\":\"one\",\"esi\":\"" ESI
+			   "\",\"df-election\":{\"preference\":%u}}]",
+			   now.df_pref);
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{\"vxlan\":{}}%s}],\"vpls\":[%s,%s]},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"%s\",\"neighbor\":[{\"address\":\"%s\",\"remote-as\":65001%s}]}},{\"name\":\"RED\",\"type\":\"tenant\"}%s]}",
-		   underlay, mh, bd[0], bd[1], addresses[now.router], NEIGHBOR,
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{\"vxlan\":{}}%s}],\"vpls\":[%s,%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"%s\",\"neighbor\":[{\"address\":\"%s\",\"remote-as\":65001%s}]}},{\"name\":\"RED\",\"type\":\"tenant\"}%s]}",
+		   underlay, mh, bd[0], bd[1], entry, addresses[now.router], NEIGHBOR,
 		   moved ? "" : EVPN_OF_NEIGHBOR, moved ? OTHER_VRF : "");
 	committed(json);
 }
@@ -285,6 +295,7 @@ enum kind {
 	EVI_SEND,
 	TARGETS_FOR_ALL,
 	ROUTER,
+	ENTRY,
 	FOREIGN_COMES,
 	FOREIGN_GOES
 };
@@ -320,6 +331,8 @@ static const struct event_of {
 	{ TARGETS_FOR_ALL, 77 },
 	{ ROUTER, 0 },
 	{ ROUTER, 1 },
+	{ ENTRY, 0 },
+	{ ENTRY, 1 },
 	{ FOREIGN_COMES, 0 },
 	{ FOREIGN_COMES, 1 },
 	{ FOREIGN_GOES, 0 },
@@ -347,6 +360,11 @@ static void happens(const struct event_of *event)
 
 	switch (event->kind) {
 	case SEGMENT:
+		/* the preference is the entry's, and its commit comes first */
+		if (now.df_pref != event->value) {
+			now.df_pref = event->value;
+			configured();
+		}
 		str2ipaddr(addresses[event->address], &itself);
 		bgp_evpn_local_es_add(base, &segment, itself, event->up, event->value,
 				      event->bypass);
@@ -354,7 +372,6 @@ static void happens(const struct event_of *event)
 		now.up = event->up;
 		now.bypass = event->bypass;
 		now.address = event->address;
-		now.df_pref = event->value;
 		break;
 	case SEGMENT_ENDS:
 		if (now.local)
@@ -413,6 +430,12 @@ static void happens(const struct event_of *event)
 		from->connection->status = Idle;
 		configured();
 		from->connection->status = Established;
+		break;
+	case ENTRY:
+		if (now.entry == event->value)
+			break;
+		now.entry = event->value;
+		configured();
 		break;
 	case FOREIGN_COMES:
 		foreign_comes(event->value);
@@ -534,7 +557,7 @@ static bool route_right(struct bgp_table *table, const struct prefix_evpn *p,
 static bool routes_right(bool behind_the_pass)
 {
 	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
-	bool reach = now.local && now.up && !now.bypass, there;
+	bool reach = now.local && now.entry && now.up && !now.bypass, there;
 	unsigned int in_segment = 0, in_global = 0, evis = 0;
 	struct prefix_rd *rd;
 	const struct attr *attr;
@@ -593,7 +616,7 @@ static bool routes_right(bool behind_the_pass)
 		bd = evpn_bd_lookup(base, vnis[i]);
 		if (!bd)
 			return say("no bridge domain");
-		there = now.evi[i] && !now.no_evi_send;
+		there = now.evi[i] && now.entry && !now.no_evi_send;
 		build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &segment, itself);
 		if (!route_right(bd->ip_table, &p, evpn_bd_held_rd(bd), there, &attr))
 			return say("an EAD per EVI route");
@@ -698,7 +721,7 @@ static void check(const char *name, bool ok)
 /* No segment, both VNIs, the settings unset. */
 static void start_over(void)
 {
-	static const size_t order[] = { 8, 14, 18, 20, 21, 23, 27, 28 };
+	static const size_t order[] = { 8, 14, 18, 20, 21, 23, 26, 29, 30 };
 
 	for (size_t i = 0; i < array_size(order); i++)
 		happens(&events[order[i]]);
@@ -814,7 +837,7 @@ static void process_start(void)
 {
 	union sockunion su;
 
-	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &segment);
+	str_to_esi(ESI, &segment);
 	configured();
 	base = bgp_get_default();
 	given("the instance has the EVPN role", base && base == bgp_get_evpn());
@@ -872,12 +895,15 @@ int main(int argc, char **argv)
 		{ "route targets for all EAD per ES routes", { 0, 9, 10, 22, 21 }, 5 },
 		{ "another router ID", { 0, 9, 10, 24 }, 4 },
 		{ "the segment ends with its port down", { 17, 0, 9, 10, 2, 8 }, 6 },
+		{ "the entry goes and comes", { 0, 9, 10, 25, 26 }, 5 },
+		{ "the entry comes after the segment", { 25, 0, 9, 10, 26 }, 5 },
+		{ "the entry comes while the port is down", { 25, 2, 9, 26, 0 }, 5 },
 	}, foreign[] = {
-		{ "a route with our address is there first", { 25, 0, 9 }, 3 },
-		{ "it comes behind ours", { 0, 9, 25 }, 3 },
-		{ "it goes", { 25, 0, 9, 27 }, 4 },
-		{ "ours goes and comes beside it", { 25, 0, 9, 2, 0 }, 5 },
-		{ "our address becomes that of another route", { 26, 0, 9, 5, 0 }, 5 },
+		{ "a route with our address is there first", { 27, 0, 9 }, 3 },
+		{ "it comes behind ours", { 0, 9, 27 }, 3 },
+		{ "it goes", { 27, 0, 9, 29 }, 4 },
+		{ "ours goes and comes beside it", { 27, 0, 9, 2, 0 }, 5 },
+		{ "our address becomes that of another route", { 28, 0, 9, 5, 0 }, 5 },
 	};
 
 	model_process_startup();

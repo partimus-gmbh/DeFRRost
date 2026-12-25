@@ -189,9 +189,6 @@ struct bgp_evpn_es {
 	 */
 	uint32_t incons_evi_vtep_cnt;
 
-	/* preference config for BUM-DF election. advertised via the ESR. */
-	uint16_t df_pref;
-
 	QOBJ_FIELDS;
 };
 DECLARE_QOBJ_TYPE(bgp_evpn_es);
@@ -564,6 +561,8 @@ struct bgp_evpn_es *bgp_evpn_es_find(const esi_t *esi);
 extern struct bgp_evpn_es_evi *bgp_evpn_es_evi_find(struct bgp_evpn_es *es, struct evpn_bd *vpn);
 extern struct bgp_evpn_es_evi_vtep *bgp_evpn_es_evi_vtep_find(struct bgp_evpn_es_evi *es_evi,
 							      struct ipaddr vtep_ip);
+/* The routes of a local ES are made those that its state of now wants. */
+extern void bgp_evpn_es_settle(struct bgp_evpn_es *es);
 extern void bgp_evpn_vrf_es_init(struct bgp *bgp_vrf);
 /*
  * Whether esi is a segment that is local to this node and not in LACP bypass.

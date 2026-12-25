@@ -84,6 +84,8 @@ static bool commit(void)
 {
 	const char *json =
 		"{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],"
+		"\"ethernet-segment\":[{\"name\":\"s1\",\"esi\":\"03:00:00:5e:00:53:00:00:00:01\"},"
+		"{\"name\":\"s2\",\"esi\":\"03:00:00:5e:00:53:00:00:00:02\"}],"
 		"\"vpls\":["
 		"{\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
 		"\"rd\":{\"auto-index\":10}}}]}]},"

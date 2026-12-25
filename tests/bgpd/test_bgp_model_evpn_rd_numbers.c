@@ -31,6 +31,7 @@
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "frrevent.h"
 #include "jhash.h"
 #include "monotime.h"
@@ -115,9 +116,24 @@ struct tree {
 	bool without_fabric;
 };
 
+/* darr, the segments that have an entry: without one a segment has no route */
+static esi_t *entries;
+
+static void entry_of(const esi_t *of)
+{
+	const esi_t *there;
+
+	darr_foreach_p (entries, there)
+		if (!memcmp(there, of, sizeof(*of)))
+			return;
+	*darr_append(entries) = *of;
+}
+
 static void commit(const struct tree *tree)
 {
-	char text[4096], router_id[64] = "", limit[128] = "", fabric[512] = "";
+	char router_id[64] = "", limit[128] = "", fabric[512] = "", buf[ESI_STR_LEN];
+	char *segments = NULL, *text = NULL;
+	bool taken;
 
 	if (tree->router_id)
 		snprintfrr(router_id, sizeof(router_id), ",\"router-id\":\"%s\"", tree->router_id);
@@ -130,23 +146,31 @@ static void commit(const struct tree *tree)
 			   ",{\"name\":\"fabric\",\"linux-vrf\":\"ul\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 			   "\"autonomous-system\":65001%s}}",
 			   router_id);
+	darr_in_sprintf(segments, "%s", "");
+	for (unsigned int i = 0; i < darr_len(entries); i++)
+		darr_in_strcatf(segments, "%s{\"name\":\"s%u\",\"esi\":\"%s\"}", i ? "," : "", i,
+				esi_to_str(&entries[i], buf, sizeof(buf)));
 	/* every line but the last ends with an opening brace */
-	snprintfrr(text, sizeof(text),
-		   "{\"frr-services:services\":{"
-		   "\"domain\":[{"
-		   "\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{"
-		   "\"vxlan\":{}}%s}],\"vpls\":[{"
-		   "\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
-		   "\"name\":\"dc\",\"evpn\":{"
-		   "\"vni\":100}}]},{"
-		   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
-		   "\"name\":\"dc\",\"evpn\":{"
-		   "\"vni\":200%s}}]}]},\"frr-vrf:vrf\":[{"
-		   "\"name\":\"RED\",\"type\":\"tenant\"}%s,{"
-		   "\"name\":\"other\",\"linux-vrf\":\"ul2\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
-		   "\"autonomous-system\":65002,\"router-id\":\"10.0.0.9\"}}]}",
-		   tree->underlay, limit, tree->rd, fabric);
-	if (model_committed(text))
+	darr_in_sprintf(text,
+			"{\"frr-services:services\":{"
+			"\"ethernet-segment\":[%s],"
+			"\"domain\":[{"
+			"\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{"
+			"\"vxlan\":{}}%s}],\"vpls\":[{"
+			"\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
+			"\"name\":\"dc\",\"evpn\":{"
+			"\"vni\":100}}]},{"
+			"\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
+			"\"name\":\"dc\",\"evpn\":{"
+			"\"vni\":200%s}}]}]},\"frr-vrf:vrf\":[{"
+			"\"name\":\"RED\",\"type\":\"tenant\"}%s,{"
+			"\"name\":\"other\",\"linux-vrf\":\"ul2\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
+			"\"autonomous-system\":65002,\"router-id\":\"10.0.0.9\"}}]}",
+			segments, tree->underlay, limit, tree->rd, fabric);
+	taken = model_committed(text);
+	darr_free(segments);
+	darr_free(text);
+	if (taken)
 		return;
 	printf("setup failed: refused: %s\n", model_refusal());
 	exit(2);
@@ -405,6 +429,7 @@ static void start_cases(void)
 	}
 	given("two segments begin side by side",
 	      start_of(&next) == start + 1 && start > 200 && start < 65534);
+	entry_of(&next);
 
 	bgp = fresh(&tree, VTEP);
 	segment_add(bgp);
@@ -654,6 +679,11 @@ static void many_segments_case(void)
 	int64_t passed_ms;
 	int fds[2];
 
+	for (unsigned int i = 0; i < MANY; i++) {
+		const esi_t one = esi_of(i);
+
+		entry_of(&one);
+	}
 	telling.bgp = fresh(&tree, VTEP);
 	given("a pipe with a byte to read", pipe(fds) == 0 && write(fds[1], "", 1) == 1);
 	telling.fd = fds[0];
@@ -692,6 +722,7 @@ int main(int argc, char **argv)
 	vrf_get(UL_ID, "ul");
 	vrf_get(UL2_ID, "ul2");
 	str_to_esi("03:44:38:39:ff:ff:01:00:00:01", &esi);
+	entry_of(&esi);
 
 	number_cases();
 	start_cases();
@@ -702,6 +733,7 @@ int main(int argc, char **argv)
 	many_segments_case();
 
 	given("the empty configuration", model_committed(NULL));
+	darr_free(entries);
 	printf("end.\n");
 	model_process_shutdown();
 	return failed;

@@ -231,8 +231,9 @@ static void not_built(const char *name, const char *json, const char *xpath)
 		 "\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\",\"domain\":[{"                                                      \
 		 "\"name\":\"dc\",\"endpoint\":\"a\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
 		 "}}]}],"                                                                                                          \
-		 "\"ethernet-segment\":[" SEG("s1", "01",                                                                          \
-					      SEG_AT("bond1") ",\"df-election\":{\"preference\":5}") "]")
+		 "\"ethernet-segment\":[" SEG(                                                                                     \
+			 "s1", "01",                                                                                               \
+			 SEG_AT("bond1") ",\"df-election\":{\"preference\":5,\"algorithm\":\"preference\",\"evi-range\":[{\"start\":1,\"end\":2}]}") "]")
 /* Every row that is built, written with a value. */
 #define BUILT_TREE                                                                                \
 	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                       \
