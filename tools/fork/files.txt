@@ -138,6 +138,8 @@ bgpd/bgp_path_walk.c
 bgpd/bgp_path_walk.h
 bgpd/bgp_profile.c
 bgpd/bgp_profile.h
+bgpd/bgp_ra.c
+bgpd/bgp_ra.h
 bgpd/bgp_rd_entry.c
 bgpd/bgp_rd_entry.h
 bgpd/bgp_rd_index.c
