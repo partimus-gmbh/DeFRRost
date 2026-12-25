@@ -17,6 +17,7 @@ vrrpd_vrrpd_SOURCES = \
 	vrrpd/vrrp_northbound.c \
 	vrrpd/vrrp_packet.c \
 	vrrpd/vrrp_services.c \
+	vrrpd/vrrp_vrid.c \
 	vrrpd/vrrp_vty.c \
 	vrrpd/vrrp_zebra.c \
 	# end
@@ -28,11 +29,13 @@ noinst_HEADERS += \
 	vrrpd/vrrp_ndisc.h \
 	vrrpd/vrrp_packet.h \
 	vrrpd/vrrp_services.h \
+	vrrpd/vrrp_vrid.h \
 	vrrpd/vrrp_vty.h \
 	vrrpd/vrrp_zebra.h \
 	# end
 
 clippy_scan += \
+	vrrpd/vrrp_cli.c \
 	vrrpd/vrrp_vty.c \
 	# end
 

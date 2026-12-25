@@ -20,43 +20,23 @@
 /*
  * XPath: /frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group
  */
+/*
+ * A classic group is taken whatever runs on its VRID: while a vrrp set
+ * holds the VRID on the interface its router waits (vrrp_vrid.h). The
+ * group's router is always its own.
+ */
 static int lib_interface_vrrp_vrrp_group_create(struct nb_cb_create_args *args)
 {
 	struct interface *ifp;
 	uint8_t vrid;
-	uint8_t version = 3;
+	uint8_t version;
 	struct vrrp_vrouter *vr;
+
+	if (args->event != NB_EV_APPLY)
+		return NB_OK;
 
 	vrid = yang_dnode_get_uint8(args->dnode, "virtual-router-id");
 	version = yang_dnode_get_enum(args->dnode, "version");
-
-	switch (args->event) {
-	case NB_EV_VALIDATE:
-		ifp = nb_running_get_entry(args->dnode, NULL, false);
-		if (ifp) {
-			vr = vrrp_lookup(ifp, vrid);
-			if (vr && vr->autoconf) {
-				snprintf(
-					args->errmsg, args->errmsg_len,
-					"Virtual Router with ID %d already exists on interface '%s'; created by VRRP autoconfiguration",
-					vrid, ifp->name);
-				return NB_ERR_VALIDATION;
-			}
-			if (vr && vr->services) {
-				snprintfrr(args->errmsg, args->errmsg_len,
-					   "Virtual Router with ID %d already exists on interface '%s'; it runs for an anycast set of frr-services",
-					   vrid, ifp->name);
-				return NB_ERR_VALIDATION;
-			}
-		}
-		return NB_OK;
-	case NB_EV_PREPARE:
-	case NB_EV_ABORT:
-		return NB_OK;
-	case NB_EV_APPLY:
-		break;
-	}
-
 	ifp = nb_running_get_entry(args->dnode, NULL, true);
 	vr = vrrp_vrouter_create(ifp, vrid, version);
 	nb_running_set_entry(args->dnode, vr);
@@ -78,10 +58,22 @@ lib_interface_vrrp_vrrp_group_destroy(struct nb_cb_destroy_args *args)
 	return NB_OK;
 }
 
+/*
+ * A commit changed the group (created it, or changed or removed a node of
+ * it): a classic router that is inactive since the set that held its VRID
+ * went runs again.
+ */
+static void lib_interface_vrrp_vrrp_group_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	struct vrrp_vrouter *vr = nb_running_get_entry(args->dnode, NULL, true);
+
+	vrrp_vrouter_apply(vr);
+}
+
 static const void *
 lib_interface_vrrp_vrrp_group_get_next(struct nb_cb_get_next_args *args)
 {
-	struct list *l = hash_to_list(vrrp_vrouters_hash);
+	struct list *l = vrrp_vrouters_list();
 	struct listnode *ln;
 	const struct vrrp_vrouter *curr;
 	const struct interface *ifp = args->parent_list_entry;
@@ -98,7 +90,8 @@ lib_interface_vrrp_vrrp_group_get_next(struct nb_cb_get_next_args *args)
 			continue;
 		}
 
-		if (nextone && curr->ifp == ifp)
+		/* the classic groups: a set's router is no entry of the list */
+		if (nextone && curr->ifp == ifp && !curr->services)
 			goto done;
 	}
 
@@ -127,7 +120,7 @@ lib_interface_vrrp_vrrp_group_lookup_entry(struct nb_cb_lookup_entry_args *args)
 	uint32_t vrid = strtoul(args->keys->key[0], NULL, 10);
 	const struct interface *ifp = args->parent_list_entry;
 
-	return vrrp_lookup(ifp, vrid);
+	return vrrp_lookup_classic(ifp, vrid);
 }
 
 /*
@@ -624,10 +617,10 @@ const struct frr_yang_module_info frr_vrrpd_info = {
 			.cbs = {
 				.create = lib_interface_vrrp_vrrp_group_create,
 				.destroy = lib_interface_vrrp_vrrp_group_destroy,
+				.apply_finish = lib_interface_vrrp_vrrp_group_apply_finish,
 				.get_next = lib_interface_vrrp_vrrp_group_get_next,
 				.get_keys = lib_interface_vrrp_vrrp_group_get_keys,
 				.lookup_entry = lib_interface_vrrp_vrrp_group_lookup_entry,
-				.cli_show = cli_show_vrrp,
 			}
 		},
 		{
@@ -640,14 +633,12 @@ const struct frr_yang_module_info frr_vrrpd_info = {
 			.xpath = "/frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group/priority",
 			.cbs = {
 				.modify = lib_interface_vrrp_vrrp_group_priority_modify,
-				.cli_show = cli_show_priority,
 			}
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group/preempt",
 			.cbs = {
 				.modify = lib_interface_vrrp_vrrp_group_preempt_modify,
-				.cli_show = cli_show_preempt,
 			}
 		},
 		{
@@ -660,21 +651,18 @@ const struct frr_yang_module_info frr_vrrpd_info = {
 			.xpath = "/frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group/checksum-with-ipv4-pseudoheader",
 			.cbs = {
 				.modify = lib_interface_vrrp_vrrp_group_checksum_with_ipv4_pseudoheader_modify,
-				.cli_show = cli_show_checksum_with_ipv4_pseudoheader,
 			}
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group/advertisement-interval",
 			.cbs = {
 				.modify = lib_interface_vrrp_vrrp_group_advertisement_interval_modify,
-				.cli_show = cli_show_advertisement_interval,
 			}
 		},
 		{
 			.xpath = "/frr-interface:lib/interface/frr-vrrpd:vrrp/vrrp-group/shutdown",
 			.cbs = {
 				.modify = lib_interface_vrrp_vrrp_group_shutdown_modify,
-				.cli_show = cli_show_shutdown,
 			}
 		},
 		{
@@ -682,7 +670,6 @@ const struct frr_yang_module_info frr_vrrpd_info = {
 			.cbs = {
 				.create = lib_interface_vrrp_vrrp_group_v4_virtual_address_create,
 				.destroy = lib_interface_vrrp_vrrp_group_v4_virtual_address_destroy,
-				.cli_show = cli_show_ip,
 			}
 		},
 		{
@@ -750,7 +737,6 @@ const struct frr_yang_module_info frr_vrrpd_info = {
 			.cbs = {
 				.create = lib_interface_vrrp_vrrp_group_v6_virtual_address_create,
 				.destroy = lib_interface_vrrp_vrrp_group_v6_virtual_address_destroy,
-				.cli_show = cli_show_ipv6,
 			}
 		},
 		{

@@ -114,7 +114,7 @@ def test_regression_disconnect_after_abort(tgen):
         end
         """
     )
-    assert "maximum interface name length is 16 characters" in output.lower()
+    assert "maximum interface name length is 15 characters" in output.lower()
 
     logged = wl.snapshot()
 

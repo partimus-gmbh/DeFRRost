@@ -11,24 +11,8 @@
 
 void vrrp_vty_init(void);
 
-/* Northbound callbacks */
-void cli_show_vrrp(struct vty *vty, const struct lyd_node *dnode,
-		   bool show_defaults);
-void cli_show_shutdown(struct vty *vty, const struct lyd_node *dnode,
-		       bool show_defaults);
-void cli_show_priority(struct vty *vty, const struct lyd_node *dnode,
-		       bool show_defaults);
-void cli_show_advertisement_interval(struct vty *vty,
-				     const struct lyd_node *dnode,
-				     bool show_defaults);
-void cli_show_ip(struct vty *vty, const struct lyd_node *dnode,
-		 bool show_defaults);
-void cli_show_ipv6(struct vty *vty, const struct lyd_node *dnode,
-		   bool show_defaults);
-void cli_show_preempt(struct vty *vty, const struct lyd_node *dnode,
-		      bool show_defaults);
-void cli_show_checksum_with_ipv4_pseudoheader(struct vty *vty,
-					      const struct lyd_node *dnode,
-					      bool show_defaults);
+/* vrrp_cli.c, in mgmtd: the configuration commands and their text */
+extern const struct frr_yang_module_info frr_vrrpd_cli_info;
+void vrrp_cli_init(void);
 
 #endif /* __VRRP_VTY_H__ */

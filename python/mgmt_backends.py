@@ -60,7 +60,7 @@ DAEMONS = {
     "pbrd": {"client": True},
     "pim6d": {"client": True},
     "pimd": {"client": True},
-    "vrrpd": {"client": True},
+    "vrrpd": {"owned": True, "client": True},
 }
 
 KEYS = {"always", "owned", "client"}
