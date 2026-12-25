@@ -2527,6 +2527,13 @@ forward BUM traffic received via the overlay network. The settings are in
    ``lowest-preference``, and all PEs of the segment need it: beside one without it the
    role goes back as before. SR OS calls it ``non-revertive`` too.
 
+   ``show bgp l2vpn evpn es ESI`` names each PE that does not say Don't Preempt while this
+   one has the setting (``no Don't Preempt from 192.0.2.1``, in JSON
+   ``dontPreemptNotFrom``). A PE that took a preference over is one of them, so that is no
+   warning. An SR OS that stays there while it is the DF lacks its ``non-revertive``. A PE
+   that lacks the setting itself names those that say it (``dontPreemptFrom``), and has
+   it in its log as a mismatch.
+
    A PE that comes back takes over the preference of the one in charge and says it
    without Don't Preempt. ``show bgp l2vpn evpn es ESI`` has both, the configured
    preference and the one in use. It says its own again when it is the best with the one

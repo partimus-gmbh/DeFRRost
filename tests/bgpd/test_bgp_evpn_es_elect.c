@@ -822,8 +822,13 @@ static bool do_not_preempt_differs(void)
 
 	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
 	right &= told(0, NULL, NULL);
+	/* the show has it in words all the same */
+	right &= shown("election",
+		       (const char *const[]){ "\"dontPreemptNotFrom\":[\"" ABOVE "\"]", NULL });
 	right &= configured("") && told(0, NULL, NULL);
 	node_says(ABOVE, &(struct says){ .alg = 2, .caps = DP, .pref = 7 }, 1, false);
+	right &= shown("election",
+		       (const char *const[]){ "\"dontPreemptFrom\":[\"" ABOVE "\"]", NULL });
 	return right && SHOWN("mismatch", ABOVE, "DP") && told(1, ABOVE, "DP");
 }
 

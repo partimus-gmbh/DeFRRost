@@ -1375,6 +1375,56 @@ static void df_wait_show(struct vty *vty, const struct bgp_evpn_es *es)
 	vty_out(vty, "\n");
 }
 
+/*
+ * The other nodes that say Don't Preempt or do not, whichever is not as the setting of
+ * this node: a state that is there in normal operation too, a node that took a preference
+ * over does not say it. darr of the places in m.
+ */
+static unsigned int *df_dont_preempt_others(const struct bgp_evpn_df_conf *conf,
+					    const struct df_members *m)
+{
+	unsigned int *others = NULL;
+
+	if (!conf || !df_has_preference(conf))
+		return NULL;
+	for (unsigned int i = 0; i < darr_len(m->members); i++)
+		if (i != m->own && conf->non_revertive != !!CHECK_FLAG(m->members[i].say.caps,
+								       EVPN_DF_CAP_DONT_PREEMPT))
+			*darr_append(others) = i;
+	return others;
+}
+
+static void df_dont_preempt_json(const struct bgp_evpn_df_conf *conf, const struct df_members *m,
+				 json_object *json)
+{
+	unsigned int *others = df_dont_preempt_others(conf, m), *i;
+	json_object *json_list;
+
+	if (!others)
+		return;
+	json_list = json_object_new_array();
+	darr_foreach_p (others, i)
+		json_array_string_addf(json_list, "%pIA", &m->members[*i].originator);
+	json_object_object_add(json, conf->non_revertive ? "dontPreemptNotFrom" : "dontPreemptFrom",
+			       json_list);
+	darr_free(others);
+}
+
+static void df_dont_preempt_show(struct vty *vty, const struct bgp_evpn_df_conf *conf,
+				 const struct df_members *m)
+{
+	unsigned int *others = df_dont_preempt_others(conf, m), *i;
+
+	if (!others)
+		return;
+	vty_out(vty, conf->non_revertive ? "  no Don't Preempt from"
+					 : "  Don't Preempt without non-revertive here, from");
+	darr_foreach_p (others, i)
+		vty_out(vty, "%s %pIA", i == others ? "" : ",", &m->members[*i].originator);
+	vty_out(vty, "\n");
+	darr_free(others);
+}
+
 void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
@@ -1409,6 +1459,7 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 	json_object_boolean_add(json_df, "preferenceTaken", es->df_own.state == EVPN_DF_OWN_TAKEN);
 	if (es->df_own.state == EVPN_DF_OWN_TAKEN)
 		json_object_int_add(json_df, "preferenceInUse", es->df_own.pref);
+	df_dont_preempt_json(conf, &m, json_df);
 	df_wait_json(es, json_df);
 	if (answer.reason != EVPN_DF_NO_MEMBER)
 		json_object_string_add(json_df, "inUse", bgp_evpn_df_alg_name(answer.alg, name));
@@ -1486,6 +1537,7 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 		if (es->df_own.state == EVPN_DF_OWN_TAKEN)
 			vty_out(vty, "  preference in use: %u, that of the node in charge\n",
 				es->df_own.pref);
+		df_dont_preempt_show(vty, conf, &m);
 		darr_foreach_p (conf->ranges, range)
 			vty_out(vty, "  lowest preference for EVIs %u to %u\n", range->start,
 				range->end);
