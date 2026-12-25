@@ -3888,6 +3888,10 @@ int peer_delete(struct peer *peer)
 		 */
 		list_delete_node(bgp->peer, pn);
 		bgp_evpn_df_neighbors_ask();
+		/* bgp_ifp_destroy() does not find it any more, the number stays */
+		peer->ifp = NULL;
+		peer->nexthop.ifp = NULL;
+		peer->nexthop.link_ifp = NULL;
 		if (peer_in_conf_if_hash(peer) && hash_lookup(bgp->conf_if_hash, peer) == peer)
 			hash_release(bgp->conf_if_hash, peer);
 		bgp_connection_hash_del(peer->connection);

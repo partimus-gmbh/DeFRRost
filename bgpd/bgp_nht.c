@@ -675,8 +675,8 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		if (afi == AFI_IP6 && !ifindex && IN6_IS_ADDR_LINKLOCAL(&p.u.prefix6) &&
 		    pi->peer->connection->su.sa.sa_family == AF_INET6 &&
 		    !IPV6_ADDR_SAME(&pi->peer->connection->su.sin6.sin6_addr, &p.u.prefix6) &&
-		    pi->peer->nexthop.ifp)
-			ifindex = pi->peer->nexthop.ifp->ifindex;
+		    pi->peer->nexthop.ifindex)
+			ifindex = pi->peer->nexthop.ifindex;
 
 		if (!is_bgp_static_route && orig_prefix && prefix_same(&p, orig_prefix) &&
 		    CHECK_FLAG(bgp_route->flags, BGP_FLAG_IMPORT_CHECK)) {

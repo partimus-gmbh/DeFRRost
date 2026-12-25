@@ -1429,6 +1429,12 @@ struct bgp_notify {
  */
 struct bgp_nexthop {
 	struct interface *ifp;
+	/*
+	 * The number of ifp, 0 without one. A peer that is deleted keeps it
+	 * and gives ifp up: its routes are read until they are cleared, and
+	 * bgp_ifp_destroy() finds only the peers of the instances' lists.
+	 */
+	ifindex_t ifindex;
 	struct in_addr v4;
 	struct in6_addr v6_global;
 	struct in6_addr v6_local;

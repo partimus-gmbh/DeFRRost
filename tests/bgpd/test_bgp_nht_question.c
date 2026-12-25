@@ -617,6 +617,7 @@ static void scoped_stays_case(void)
 	fixture(RIB_ROUTE);
 	peer = neighbor(NEIGHBOR_6);
 	peer->nexthop.ifp = &link_ifp;
+	peer->nexthop.ifindex = link_ifp.ifindex;
 	route(peer, "2001:db8:1::/48", HOP_LOCAL, 0);
 	check("the scoped entry asks nothing",
 	      nsent == 0 && marked(entry(red, LOCAL_HOST, 0, link_ifp.ifindex)));
@@ -632,6 +633,7 @@ static void scoped_stays_case(void)
 		      unregisters(1, LOCAL_HOST, PLAIN));
 	check_requests("the last one gone");
 	peer->nexthop.ifp = NULL;
+	peer->nexthop.ifindex = 0;
 	end();
 }
 
@@ -856,6 +858,7 @@ static void colored_local_case(void)
 	fixture(RIB_ROUTE);
 	peer = neighbor(NEIGHBOR_6);
 	peer->nexthop.ifp = &link_ifp;
+	peer->nexthop.ifindex = link_ifp.ifindex;
 	route(peer, "2001:db8:1::/48", HOP_LOCAL, COLOR);
 	route(neighbor(NEIGHBOR), "2001:db8:2::/48", HOP_LOCAL, 0);
 	scoped = entry(red, LOCAL_HOST, COLOR, link_ifp.ifindex);
@@ -867,6 +870,7 @@ static void colored_local_case(void)
 	check("this one takes none of zebra", unresolved(scoped));
 	check_requests("both there");
 	peer->nexthop.ifp = NULL;
+	peer->nexthop.ifindex = 0;
 	end();
 }
 
