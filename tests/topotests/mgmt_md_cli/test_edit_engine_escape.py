@@ -11,9 +11,10 @@ a union, is undone and refused. The legacy interface stays in the
 candidate, the mark of a candidate that may differ stays as it was.
 
 Sent by the MD-CLI's edit line and by the native frontend's edit of the
-candidate.
+candidate. Data of the MD-CLI's edit is held to the same.
 """
 
+import json
 import os
 import re
 import shlex
@@ -101,3 +102,32 @@ def test_remove_cannot_leave_its_engine(tgen):
         assert show1 == before, (before, show1)
         assert show2 == before, (before, show2)
         assert mark(pwd) == "*", pwd
+
+
+def test_data_cannot_leave_its_engine(tgen):
+    """Data that holds a legacy module beside the key chains is refused
+    before any of it is merged, and leaves the candidate unmarked. Data the
+    candidate holds already marks it, until a commit finds no difference."""
+    chain = {"frr-key-chain:key-chains": {"key-chain": [{"name": "KD"}]}}
+    legacy = {"frr-interface:lib": {"interface": [{"name": "dummy9"}]}}
+    merge = "edit merge %s " % KEY_CHAINS
+    res = terminal(
+        tgen.gears["r1"],
+        [
+            {"send": "/!md-cli"},
+            {"send": "edit-config global"},
+            {"shell": SHOW},
+            {"send": merge + json.dumps(dict(chain, **legacy))},
+            {"shell": SHOW},
+            {"send": merge + json.dumps(chain)},
+            {"send": "commit"},
+            {"send": merge + json.dumps(chain)},
+            {"send": "commit"},
+            {"send": "edit remove " + KEY_CHAINS},
+            {"send": "commit"},
+            {"send": "quit-config"},
+        ],
+    )
+    assert NOT_MD in res[3] and mark(res[3]) == "", res[3]
+    assert res[4] == res[2], (res[2], res[4])
+    assert [mark(out) for out in res[5:11]] == ["*", "", "*", "", "*", ""], res[5:11]

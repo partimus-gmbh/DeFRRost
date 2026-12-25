@@ -282,8 +282,8 @@ def test_static_timing(tgen):
 FILTER = "/configure frr-filter:lib"
 
 # A model-driven list as the line gate uses it: the data of entries
-# first..first+count-1 for a load, the path line that adds entry n, the line
-# that removes them all. Another list (static routes, BGP neighbors) is
+# first..first+count-1 for a load, the path line and the edit line that add
+# entry n, the line that removes them all. Another list (static routes, BGP neighbors) is
 # another such table.
 PREFIX_LIST = {
     "name": "prefix-list entries",
@@ -306,6 +306,15 @@ PREFIX_LIST = {
         }
     },
     "line": lambda n: FILTER + ' prefix-list ipv4 "SCALE" entry %d action permit' % n,
+    "edit_merge": lambda n: "edit merge /frr-filter:lib/prefix-list[type='ipv4']"
+    "[name='SCALE']/entry[sequence='%d'] " % n
+    + json.dumps(
+        {
+            "frr-filter:entry": [
+                {"sequence": n, "action": "permit", "ipv4-prefix": "11.0.0.0/8"}
+            ]
+        }
+    ),
     "edit_remove": lambda n: "edit remove /frr-filter:lib/prefix-list[type='ipv4']"
     "[name='SCALE']/entry[sequence='%d']" % n,
     "remove": "delete " + FILTER + ' prefix-list ipv4 "SCALE"',
@@ -338,8 +347,9 @@ def session_seconds(router, lines):
 
 def line_seconds(router, model_list, entries):
     """With entries of model_list committed, the time of one path line, of
-    one line that changes nothing (pwd) and of one edit line that removes an
-    entry by its XPath, each the slope over LINES lines."""
+    one line that changes nothing (pwd), of one edit line that removes an
+    entry by its XPath and of one that merges an entry, each the slope over
+    LINES lines."""
     write_daemon_file(router, LOAD_FILE, json.dumps(model_list["data"](1, entries)))
     md_ok(
         router,
@@ -362,17 +372,24 @@ def line_seconds(router, model_list, entries):
         + [model_list["edit_remove"](1 + i) for i in range(LINES)]
         + ["quit-config"],
     )
+    merge = session_seconds(
+        router,
+        ["edit-config exclusive"]
+        + [model_list["edit_merge"](first + i) for i in range(LINES)]
+        + ["quit-config"],
+    )
     md_ok(
         router,
         ["edit-config exclusive", model_list["remove"], "commit", "quit-config"],
     )
-    return (path - empty) / LINES, (pwd - empty) / LINES, (remove - empty) / LINES
+    return tuple((s - empty) / LINES for s in (path, pwd, remove, merge))
 
 
 def line_gate(router, model_list):
     small = line_seconds(router, model_list, SMALL)
     large = line_seconds(router, model_list, LARGE)
-    for kind, i in (("path line", 0), ("pwd line", 1), ("edit remove line", 2)):
+    kinds = ("path line", "pwd line", "edit remove line", "edit merge line")
+    for i, kind in enumerate(kinds):
         logger.info(
             "MD-CLI %s with %d %s: %.1f ms, with %d: %.1f ms (ratio %.2f)",
             kind,
@@ -384,7 +401,7 @@ def line_gate(router, model_list):
             large[i] / small[i] if small[i] > 0 else float("inf"),
         )
     # below two milliseconds a line is in the noise of a runner: no ratio
-    for i in (0, 1, 2):
+    for i in range(len(kinds)):
         assert large[i] <= FACTOR * max(small[i], 0.002), (small, large)
 
 
