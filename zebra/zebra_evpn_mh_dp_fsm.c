@@ -1807,17 +1807,19 @@ void zevpn_dp_plan_fini(struct zevpn_dp_plan *plan)
 	darr_free(plan->needing);
 }
 
-/* What the VXLAN devices need, or what all others do */
 /* What is written there closes a port: it is that, its bridge or a VXLAN device there. */
 static bool dev_closes(const struct dp_ctx *ctx, const struct dp_dev *dev)
 {
-	const struct dp_dev *bridge = dev ? ctx_bridge(ctx, dev->dev) : NULL;
-	ifindex_t at = bridge ? bridge->dev->ifindex : IFINDEX_INTERNAL;
+	ifindex_t at = IFINDEX_INTERNAL;
 
+	/* a bridge is in none, and has the clears that the markers wait for */
+	if (dev && dev->dev->kind == ZEVPN_DP_KIND_BRIDGE)
+		at = dev->dev->ifindex;
+	else if (dev && dev_vxlan(dev->dev))
+		at = dev_bridge(dev->dev);
 	for (unsigned int i = 0; dev && i < darr_len(ctx->ports); i++) {
 		const struct dp_port *port = &ctx->ports[i];
-		bool there = at != IFINDEX_INTERNAL && port->bridge == at &&
-			     (at == dev->dev->ifindex || dev_vxlan(dev->dev));
+		bool there = at != IFINDEX_INTERNAL && port->bridge == at;
 
 		/* a closed one needs its own two hooks alone */
 		if (port->leaks && (port->ifindex == dev->dev->ifindex ||
@@ -1856,6 +1858,7 @@ static bool plan_vlans_split(struct zevpn_dp_plan *plan, struct zevpn_dp_write *
 	return zebra_tc_vlans_count(write->vlans);
 }
 
+/* What the VXLAN devices need, or what all others do */
 static void plan_devs(struct zevpn_dp_plan *plan, const struct dp_ctx *ctx, bool vxlan, int64_t now)
 {
 	const struct zevpn_dp_view *view = ctx->view;
