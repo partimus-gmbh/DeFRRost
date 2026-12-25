@@ -1820,6 +1820,16 @@ tests_bgpd_test_bgp_evpn_bd_bind_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_bd_bind_SOURCES = tests/bgpd/test_bgp_evpn_bd_bind.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_bd_bind.py
 
+# the IP-VRF a bridge domain is linked to, every state against every event
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_bd_link
+endif
+tests_bgpd_test_bgp_evpn_bd_link_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_bd_link_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_bd_link_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_bd_link_SOURCES = tests/bgpd/test_bgp_evpn_bd_link.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_bd_link.py
+
 # the binding of an IP-VRF to zebra, every state against every input
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_link_bind
@@ -1852,6 +1862,38 @@ nodist_tests_bgpd_test_bgp_model_evpn_zebra_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_zebra.py
+
+# the IP-VRF a model bridge domain is linked to
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_bd_tenant
+endif
+tests_bgpd_test_bgp_model_evpn_bd_tenant_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_bd_tenant_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_bd_tenant_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_bd_tenant_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_evpn_es_evi_vrf_ref \
+	-Wl,--wrap=bgp_evpn_es_evi_vrf_deref \
+	-Wl,--wrap=hash_iterate \
+	-Wl,--wrap=bgp_lookup_vrf_instance \
+	-Wl,--wrap=evpn_bd_lookup \
+	# end
+tests_bgpd_test_bgp_model_evpn_bd_tenant_SOURCES = \
+	tests/bgpd/test_bgp_model_evpn_bd_tenant.c \
+	tests/bgpd/test_bgp_model_evpn_bd_tenant.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_model_evpn_bd_tenant_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_bd_tenant.py
 
 # a model IP-VRF's binding through zebra's L3VNI messages
 if BGPD

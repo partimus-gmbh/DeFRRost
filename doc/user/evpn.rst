@@ -629,10 +629,20 @@ instance is the EVPN instance as well. The automatic RD of the default VRF's
 IP-VRF is ``<router-id>:<l3vni>`` (or ``rd auto-index``), taken from the same
 index space as every other automatic RD.
 
-A bridge domain is linked to the L3VNI of its own VRF only, and only through
-its SVI. A bridge domain without an SVI is L2 only: zebra reports its VNI in the
-default VRF whichever VRF its ``vrf`` names, and it is linked to no L3VNI, also
-not to the default VRF's.
+A bridge domain is linked to the L3VNI of the VRF its ``vrf`` names and to no
+other, and only while it has an SVI. A bridge domain without an SVI is L2 only:
+zebra reports its VNI in the default VRF whichever VRF its ``vrf`` names, and it
+is linked to no L3VNI, also not to the default VRF's.
+
+``show bgp l2vpn evpn vni VNI`` says which IP-VRF a bridge domain is linked to.
+With ``json``, ``ipVrf`` is the name of its ``vrf``, empty while it is linked to
+none, and ``ipVrfReason`` says why: ``none`` (it is linked), ``not published``
+(zebra has not reported the VNI, or its SVI is in a wrong VRF), ``no vrf``, ``the
+vrf has no L3VNI``, ``the L3VNI is not up``, ``no routed interface``, or ``waits
+for zebra`` (zebra restarted and has not reported the VNI yet: a bridge domain
+keeps the link it had and gets a new one only then). ``Tenant-Vrf`` is another
+thing, the VRF of the SVI when bgpd last published the VNI. After the SVI moved
+into a wrong VRF it still shows the one before.
 
 A bridge domain without ``vrf`` is a pure layer 2 bridge domain, also where
 its SVI is in the default VRF: zebra makes it a member of no L3VNI and
@@ -641,9 +651,9 @@ VRF names it, with ``vrf default``. Without ``vrf`` a commit with an ``irb`` or
 with ``advertise-subnet-prefix-route enable`` is refused. The SVI of a bridge
 domain without ``vrf`` belongs in the default VRF. After a commit that changes
 or removes ``vrf``, bgpd withdraws the VNI with its MAC/IP routes for as long
-as the SVI is still in the old VRF. One thing still follows the SVI alone:
-where the default VRF has an L3VNI, bgpd puts it into the MAC/IP routes of a
-bridge domain without ``vrf`` whose SVI is in the default VRF.
+as the SVI is still in the old VRF. The MAC/IP routes of a bridge domain
+without ``vrf`` have the L2VNI as their only label, no Router's MAC and no route
+target of an IP-VRF. A route map on export that sets one of these still does.
 
 .. note::
 
@@ -658,6 +668,22 @@ bridge domain without ``vrf`` whose SVI is in the default VRF.
    (:ref:`md-cli-persistence`). It covers neither JSON files of the MD-CLI nor
    its rollback records: the commit of a rollback to a record with the setting
    and without ``vrf`` is refused until ``vrf`` is added by hand.
+
+   An earlier version also put the L3VNI of the default VRF into the MAC/IP
+   routes of a bridge domain without ``vrf`` whose SVI is in the default VRF.
+   That is gone. The usual effect: other nodes bridge to its hosts and have no
+   host routes to them any more. An IP prefix route for its subnet still brings
+   routed traffic here. A node whose IP-VRF imports a route target of the
+   bridge domain itself, by its value or by a wildcard, can still have a host
+   route. A received prefix route whose gateway is a host of such a bridge
+   domain and is reached over its SVI is no longer used in the default VRF. One
+   reached over the SVI of the L3VNI stays while another bridge domain of
+   ``vrf default`` knows the gateway. On an Ethernet segment that only such
+   bridge domains have in the default VRF, host routes use the plain list of
+   next hops in place of the segment's next-hop group, also where that group
+   was inactive and kept them out. Where the bridge domain is meant to be
+   routed, write ``vrf default``. The migration tool cannot see such a bridge
+   domain and leaves it as it is.
 
 Two things are left to the operator when the default VRF has an IP-VRF. FRR
 has no guard for either. In model mode an EVPN neighbor has no inbound

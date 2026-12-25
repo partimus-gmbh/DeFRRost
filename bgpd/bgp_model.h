@@ -779,9 +779,9 @@ extern const struct lyd_node *bgp_model_tenant_bgp(const struct lyd_node *vrf);
 extern const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root,
 						    const struct lyd_node *at);
 /*
- * The vrf entry a bridge domain (vpls) is routed in: the one its vrf names,
- * vrf default where it names none (a pure layer 2 bridge domain, whose SVI
- * if any is in the default VRF). NULL where the tree has no such entry.
+ * The vrf entry a bridge domain (vpls) is routed in: the one its vrf names.
+ * NULL where it names none (layer 2 only) and where the tree has no such
+ * entry.
  */
 extern const struct lyd_node *bgp_model_bd_tenant(const struct lyd_node *vpls);
 /* The vrf entry named name in the tree of node (any node of it), NULL where none. */

@@ -39,6 +39,7 @@
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_bd_bind.h"
+#include "bgpd/bgp_evpn_bd_link.h"
 #include "bgpd/bgp_evpn_link_bind.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model.h"
@@ -66,10 +67,13 @@ enum mevpn_reason {
 };
 
 PREDECL_HASH(mevpn_bds);
+PREDECL_SKIPLIST_UNIQ(mevpn_bds_tenant);
 
 /* The object of one bridge domain in the domain: an L2VNI (MAC-VRF). */
 struct mevpn_bd {
 	struct mevpn_bds_item item;
+	/* by tenant and VNI, only with a tenant: both are fixed for the object's life */
+	struct mevpn_bds_tenant_item tenant_item;
 	vni_t vni;
 
 	/*
@@ -135,6 +139,15 @@ static uint32_t mevpn_bd_hash(const struct mevpn_bd *bd)
 }
 
 DECLARE_HASH(mevpn_bds, struct mevpn_bd, item, mevpn_bd_cmp, mevpn_bd_hash);
+
+static int mevpn_bd_tenant_cmp(const struct mevpn_bd *a, const struct mevpn_bd *b)
+{
+	int ret = strcmp(a->tenant, b->tenant);
+
+	return ret ? ret : numcmp(a->vni, b->vni);
+}
+
+DECLARE_SKIPLIST_UNIQ(mevpn_bds_tenant, struct mevpn_bd, tenant_item, mevpn_bd_tenant_cmp);
 
 /* One bridge domain the tree declares in the domain. */
 struct mevpn_decl {
@@ -256,6 +269,8 @@ struct mevpn_tree_rd {
 static struct {
 	bool inited;
 	struct mevpn_bds_head bds;
+	/* the ones with a tenant: an IP-VRF finds its bridge domains without a walk of all */
+	struct mevpn_bds_tenant_head bds_by_tenant;
 	/*
 	 * An apply runs, from bgp_model_evpn_reserve() to the end of
 	 * bgp_model_evpn_apply(): the reservations are set from the RDs of
@@ -526,19 +541,25 @@ static bool mevpn_observed(const struct mevpn_bd *bd)
 	return bd->bind.bind == BGP_EVPN_BD_PRESENT || bd->bind.bind == BGP_EVPN_BD_INCOMPATIBLE;
 }
 
+/* vrf_id is the number of bd's VRF now. */
+static bool mevpn_vrf_is_own(const struct mevpn_bd *bd, vrf_id_t vrf_id)
+{
+	const struct vrf *vrf = vrf_lookup_by_id(vrf_id);
+
+	return vrf && !strcmp(vrf->name, bd->vrf);
+}
+
 /*
  * zebra's observation fits bd: no SVI (L2 only, any VRF), or an SVI in a
  * VRF of the tenant's name. Else the detail says why.
  */
 static bool mevpn_compatible(struct mevpn_bd *bd)
 {
-	struct vrf *vrf;
+	const struct vrf *vrf;
 
-	if (!bd->svi_ifindex)
+	if (!bd->svi_ifindex || mevpn_vrf_is_own(bd, bd->tenant_vrf_id))
 		return true;
 	vrf = vrf_lookup_by_id(bd->tenant_vrf_id);
-	if (vrf && !strcmp(vrf->name, bd->vrf))
-		return true;
 	snprintfrr(bd->detail, sizeof(bd->detail), "its SVI is in VRF %s, the tenant's VRF is %s",
 		   vrf ? vrf->name : "unknown", bd->vrf);
 	return false;
@@ -1426,6 +1447,7 @@ static void mevpn_init(void)
 	if (mevpn.inited)
 		return;
 	mevpn_bds_init(&mevpn.bds);
+	mevpn_bds_tenant_init(&mevpn.bds_by_tenant);
 	mevpn_ipvrfs_init(&mevpn_ipvrfs_list);
 	mevpn_ipvrfs_l3vni_init(&mevpn_ipvrfs_by_l3vni);
 	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE, mevpn_bd_index_granted);
@@ -1486,8 +1508,8 @@ void bgp_model_evpn_decl_walks(size_t *bds, size_t *ipvrfs)
 /*
  * The bridge domains new declares (darr), in the order of the tree. The
  * tenant is the vpls's vrf leaf, the VRF the one of the entry it is routed
- * in (bgp_model_bd_tenant(): vrf default for a pure layer 2 bridge
- * domain). A change of the tenant or of its VRF is a new declaration for
+ * in (bgp_model_bd_tenant()), the default one for a layer 2 only bridge
+ * domain, whose SVI if any belongs there. A change of the tenant or of its VRF is a new declaration for
  * the VNI: its object is retired and made again (bgp_model_evpn_release()).
  */
 static struct mevpn_decl *mevpn_decls(const struct lyd_node *new)
@@ -2270,6 +2292,8 @@ static void mevpn_free(struct mevpn_bd *bd, const struct mevpn_at *at)
 		bgp_evpn_vni_unset(at->bgp, at->vpn);
 	mevpn_claim_release(bd);
 	mevpn_bds_del(&mevpn.bds, bd);
+	if (bd->tenant[0])
+		mevpn_bds_tenant_del(&mevpn.bds_by_tenant, bd);
 	XFREE(MTYPE_BGP_MODEL_EVPN_BD, bd);
 }
 
@@ -2409,6 +2433,8 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 			strlcpy(bd->vpls, d->vpls, sizeof(bd->vpls));
 			strlcpy(bd->vrf, d->vrf, sizeof(bd->vrf));
 			mevpn_bds_add(&mevpn.bds, bd);
+			if (bd->tenant[0])
+				mevpn_bds_tenant_add(&mevpn.bds_by_tenant, bd);
 			/* zebra's add came before it, dropped: asked again */
 			at = mevpn_at_of(base, bd);
 			mevpn_bind_do(bd, BGP_EVPN_BD_IN_MADE, bd->bind.bind, &at);
@@ -2567,9 +2593,12 @@ void bgp_model_evpn_terminate(void)
 	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE_IPVRF, NULL);
 	while ((bd = mevpn_bds_pop(&mevpn.bds))) {
 		mevpn_claim_release(bd);
+		if (bd->tenant[0])
+			mevpn_bds_tenant_del(&mevpn.bds_by_tenant, bd);
 		XFREE(MTYPE_BGP_MODEL_EVPN_BD, bd);
 	}
 	mevpn_bds_fini(&mevpn.bds);
+	mevpn_bds_tenant_fini(&mevpn.bds_by_tenant);
 	while ((ip = mevpn_ipvrfs_pop(&mevpn_ipvrfs_list))) {
 		mevpn_ipvrfs_l3vni_del(&mevpn_ipvrfs_by_l3vni, ip);
 		mevpn_ipvrf_claim_release(ip);
@@ -2837,6 +2866,15 @@ void bgp_model_evpn_vrf_json(const struct bgp *bgp_vrf, json_object *json)
 	json_object_boolean_add(json, "replayPending", ip->replay_pending != 0);
 }
 
+const char *bgp_model_evpn_vni_ipvrf(const struct evpn_bd *vpn, const char **reason)
+{
+	const struct mevpn_ipvrf *ip = vpn->bgp_vrf ? mevpn_ipvrf_of(vpn->bgp_vrf) : NULL;
+	struct bgp *bgp_vrf;
+
+	*reason = bgp_evpn_bd_link_reason_text(bgp_model_evpn_bd_link(vpn, NULL, &bgp_vrf));
+	return ip ? ip->tenant : "";
+}
+
 void bgp_model_evpn_vni_json(vni_t vni, json_object *json)
 {
 	struct mevpn_bd *bd = mevpn_find(vni);
@@ -3056,13 +3094,62 @@ uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf)
 	return ip ? ip->rd_index : 0;
 }
 
-bool bgp_model_evpn_vni_links_to(vni_t vni, const struct bgp *bgp_vrf)
+enum bgp_evpn_bd_link_reason bgp_model_evpn_bd_link(const struct evpn_bd *vpn, struct bgp *at_hand,
+						    struct bgp **bgp_vrf)
 {
-	const struct mevpn_bd *bd = mevpn_find(vni);
-	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
+	const struct mevpn_bd *bd = mevpn_find(vpn->vni);
+	/* an IP-VRF is found by its VRF, its vrf entry says whose it is */
+	const struct mevpn_ipvrf *ip = bd && bd->tenant[0] ? mevpn_ipvrf_find(bd->vrf) : NULL;
+	/*
+	 * Routed is the SVI of bgpd's own VNI: zebra's last add outlives the
+	 * VNI it was about. The SVI was seen in a VRF by its number: it counts
+	 * while that is the number of the tenant's VRF, which can go and be
+	 * back under another one before zebra adds the VNI again. The L3VNI is the one the instance holds: the
+	 * IP-VRF's binding takes the outcome of an add only after it.
+	 */
+	struct bgp_evpn_bd_link_in in = {
+		.bind = bd ? bd->bind.bind : BGP_EVPN_BD_ABSENT,
+		.tenant = bd ? bd->tenant : "",
+		.routed = bd && vpn->svi_ifindex && mevpn_vrf_is_own(bd, vpn->tenant_vrf_id),
+		.linked = vpn->bgp_vrf,
+	};
 
-	/* zebra links an L2VNI to an L3VNI only through its SVI (zebra_evpn_svi_bind()) */
-	return bd && mevpn_observed(bd) && bd->svi_ifindex && ip && !strcmp(bd->vrf, ip->vrf);
+	if (ip) {
+		/* a guess that saves the search of the instances, checked */
+		if (!at_hand)
+			at_hand = vpn->bgp_vrf ? vpn->bgp_vrf
+					       : bgp_lookup_by_vrf_id(vpn->tenant_vrf_id);
+		in.instance = at_hand && mevpn_ipvrf_instance_runs(at_hand) &&
+					      mevpn_ipvrf_of(at_hand) == ip
+				      ? at_hand
+				      : mevpn_ipvrf_instance(ip);
+		in.ipvrf_tenant = ip->tenant;
+		in.l3vni = ip->l3vni;
+		in.instance_l3vni = in.instance ? in.instance->l3vni : 0;
+	}
+	*bgp_vrf = in.instance;
+	return bgp_evpn_bd_link_decide(&in);
+}
+
+void bgp_model_evpn_ipvrf_bds(struct bgp *bgp_vrf,
+			      void (*func)(struct evpn_bd *vpn, struct bgp *bgp_vrf))
+{
+	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
+	struct bgp *base = mevpn_base();
+	struct mevpn_bd key = {}, *bd;
+	struct evpn_bd *vpn;
+
+	if (!ip || !base)
+		return;
+	strlcpy(key.tenant, ip->tenant, sizeof(key.tenant));
+	for (bd = mevpn_bds_tenant_find_gteq(&mevpn.bds_by_tenant, &key);
+	     bd && !strcmp(bd->tenant, ip->tenant);
+	     bd = mevpn_bds_tenant_next(&mevpn.bds_by_tenant, bd)) {
+		/* one the commit has not made yet gets its link with its SVI */
+		vpn = evpn_bd_lookup(base, bd->vni);
+		if (vpn)
+			func(vpn, bgp_vrf);
+	}
 }
 
 void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_t id)
