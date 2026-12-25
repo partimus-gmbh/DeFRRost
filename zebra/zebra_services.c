@@ -4892,11 +4892,16 @@ static bool zsvc_delivery_detail(const struct zsvc_vpls *vpls, const struct zsvc
 			}
 			if (e && e->err) {
 				struct interface *br = zsvc_if_lookup(r->br);
+				const char *name = br ? br->name : "a device that is gone";
 
-				snprintfrr(buf, len,
-					   "the kernel refused the bridge's own entry for %pEA onto %s vlan %u (%s), retrying: the bridge does not deliver the MAC to this node",
-					   &d->mac, br ? br->name : "a device that is gone",
-					   r->vid, safe_strerror(e->err));
+				if (e->word == ZFDB_GW_OFF)
+					snprintfrr(buf, len,
+						   "the kernel refused to take the bridge's own entry for %pEA off %s vlan %u (%s), retrying: the bridge goes on delivering the MAC to this node",
+						   &d->mac, name, r->vid, safe_strerror(e->err));
+				else
+					snprintfrr(buf, len,
+						   "the kernel refused the bridge's own entry for %pEA onto %s vlan %u (%s), retrying: the bridge does not deliver the MAC to this node",
+						   &d->mac, name, r->vid, safe_strerror(e->err));
 				return true;
 			}
 			if (held && held->info && zebra_if_pd_trouble(held, buf, len))

@@ -456,7 +456,7 @@ static void row_answers(int error, bool lost)
 		break;
 	case ZFDB_GW_ASK_OFF:
 		if (*entry && error)
-			lost = true;
+			result.own_err = error;
 		else if (*entry)
 			kernel_entry(row->key.vlan, false);
 		break;

@@ -42,7 +42,7 @@ struct record {
 	enum word word;
 	bool wait;
 	enum known known;
-	/* the last put was refused */
+	/* what the last word asks of the kernel was refused */
 	bool refused;
 	/* the last pass ended and no set had asked */
 	bool unasked;
@@ -74,6 +74,8 @@ enum event {
 	SAYS_IN,
 	SAYS_OUT,
 	SAYS_REFUSED,
+	/* it still stands, its delete was refused */
+	SAYS_KEPT,
 	SAYS_NOTHING,
 	/* the kernel's messages about the own entry */
 	MSG_THERE,
@@ -95,6 +97,7 @@ static const char *const event_names[] = {
 	"in",
 	"out",
 	"refused",
+	"kept",
 	"no answer",
 	"there",
 	"gone",
@@ -161,18 +164,18 @@ static const struct rule rules[] = {
 	{ FILTER_LEFT, ANY, ANY, ANY, ANY, ANY, NO, SAME, SAME, SAME, SAME, SAME, NOTHING, STAYS },
 
 	{ PASS_ENDS, ANY, ANY, ANY, ANY, ANY, YES, OFF, 0, OUT, 0, 1, NOTHING, ENDS },
+	{ PASS_ENDS, W(ON), NO, ANY, YES, YES, NO, SAME, SAME, SAME, SAME, 1, NOTHING, ENDS },
 	{ PASS_ENDS, W(ON), NO, ANY, ANY, YES, NO, SAME, SAME, SAME, SAME, 1, NOTHING, ENDS_IF_SO },
 	{ PASS_ENDS, ANY, ANY, ANY, ANY, YES, NO, ON, 0, SAME, 0, 1, SEND_IF_NOT_SO, ENDS_IF_SO },
 	{ PASS_ENDS, W(OFF), NO, ANY, ANY, NO, NO, SAME, SAME, SAME, SAME, 1, NOTHING, ENDS_IF_SO },
-	{ PASS_ENDS, W(ON), NO, ANY, YES, YES, NO, SAME, SAME, SAME, SAME, 1, NOTHING, ENDS },
 	{ PASS_ENDS, ANY, ANY, ANY, ANY, NO, NO, OFF, 0, SAME, 0, 1, SEND_IF_NOT_SO, ENDS_IF_SO },
 
 	/*
-	 * An operation that cannot change the entry leaves what is known. The put that was
-	 * refused is not in one that goes in its pause, which is for the row beneath alone
+	 * An operation that cannot change the entry leaves what is known. The put or delete
+	 * that was refused is not in one that goes in its pause, which is for the row beneath
 	 */
-	{ SENT_IN_PAUSE, W(ON), NO, ANY, YES, ANY, ANY, SAME, SAME, SAME, SAME, SAME, NOTHING,
-	  STAYS },
+	{ SENT_IN_PAUSE, W(ON) | W(OFF), NO, ANY, YES, ANY, ANY, SAME, SAME, SAME, SAME, SAME,
+	  NOTHING, STAYS },
 	{ SENT, ANY, YES, ANY, ANY, ANY, ANY, SAME, SAME, SAME, SAME, SAME, NOTHING, STAYS },
 	{ SENT, W(ON), NO, K(IN), ANY, ANY, ANY, SAME, SAME, SAME, SAME, SAME, NOTHING, STAYS },
 	{ SENT, W(OFF), NO, K(OUT), ANY, ANY, ANY, SAME, SAME, SAME, SAME, SAME, NOTHING, STAYS },
@@ -181,6 +184,8 @@ static const struct rule rules[] = {
 	/* an operation from before the key slept says nothing of a row no frame finds */
 	{ SAYS_IN, ANY, ANY, ANY, ANY, ANY, YES, SAME, SAME, SAME, SAME, SAME, NOTHING, STAYS },
 	{ SAYS_IN, ANY, YES, ANY, ANY, ANY, NO, SAME, SAME, IN, 0, SAME, NOTHING, STAYS },
+	/* the operation without the refused delete: that one goes on waiting */
+	{ SAYS_IN, W(OFF), NO, ANY, YES, ANY, NO, SAME, SAME, IN, SAME, SAME, PAUSE, STAYS },
 	{ SAYS_IN, ANY, NO, ANY, ANY, ANY, NO, SAME, SAME, IN, 0, SAME, SEND_IF_NOT_SO,
 	  ENDS_IF_SO },
 
@@ -193,10 +198,18 @@ static const struct rule rules[] = {
 
 	{ SAYS_REFUSED, ANY, ANY, ANY, ANY, ANY, YES, SAME, SAME, SAME, SAME, SAME, NOTHING,
 	  STAYS },
+	{ SAYS_REFUSED, W(OFF), YES, ANY, ANY, ANY, NO, SAME, SAME, OUT, 0, SAME, NOTHING, STAYS },
 	{ SAYS_REFUSED, ANY, YES, ANY, ANY, ANY, NO, SAME, SAME, OUT, 1, SAME, NOTHING, STAYS },
 	{ SAYS_REFUSED, W(ON), NO, ANY, ANY, ANY, NO, SAME, SAME, OUT, 1, SAME, PAUSE,
 	  ENDS_IF_UNASKED },
-	{ SAYS_REFUSED, ANY, NO, ANY, ANY, ANY, NO, SAME, SAME, OUT, 1, SAME, NOTHING, ENDS_IF_SO },
+	/* for another word than the last, which has what it wants */
+	{ SAYS_REFUSED, ANY, NO, ANY, ANY, ANY, NO, SAME, SAME, OUT, 0, SAME, NOTHING, ENDS_IF_SO },
+
+	{ SAYS_KEPT, ANY, ANY, ANY, ANY, ANY, YES, SAME, SAME, SAME, SAME, SAME, NOTHING, STAYS },
+	{ SAYS_KEPT, W(ON), YES, ANY, ANY, ANY, NO, SAME, SAME, IN, 0, SAME, NOTHING, STAYS },
+	{ SAYS_KEPT, ANY, YES, ANY, ANY, ANY, NO, SAME, SAME, IN, 1, SAME, NOTHING, STAYS },
+	{ SAYS_KEPT, W(OFF), NO, ANY, ANY, ANY, NO, SAME, SAME, IN, 1, SAME, PAUSE, STAYS },
+	{ SAYS_KEPT, ANY, NO, ANY, ANY, ANY, NO, SAME, SAME, IN, 0, SAME, NOTHING, ENDS_IF_SO },
 
 	{ SAYS_NOTHING, ANY, ANY, ANY, ANY, ANY, YES, SAME, SAME, SAME, SAME, SAME, NOTHING,
 	  STAYS },
@@ -347,6 +360,7 @@ static enum then gw_step(struct record *r, const struct facts *f, enum event ev)
 		[SAYS_IN] = ZFDB_GW_EV_IN,
 		[SAYS_OUT] = ZFDB_GW_EV_OUT,
 		[SAYS_REFUSED] = ZFDB_GW_EV_REFUSED,
+		[SAYS_KEPT] = ZFDB_GW_EV_KEPT,
 		[SAYS_NOTHING] = ZFDB_GW_EV_NOT_KNOWN,
 		[MSG_THERE] = ZFDB_GW_EV_SEEN,
 		[MSG_GONE] = ZFDB_GW_EV_GONE,
@@ -397,6 +411,9 @@ enum fault {
 	/* the row beneath a refused put */
 	PAUSE_FORGETS_WHAT_IS_KNOWN,
 	ANSWER_ENDS_THE_REFUSAL,
+	/* a refused delete is taken for one that went through, or tried at once */
+	KEPT_IS_OUT,
+	KEPT_IS_SENT_AGAIN,
 	PUT_GOES_IN_THE_PAUSE,
 	ROW_WAITS_FOR_THE_PAUSE,
 	PAUSE_BEGINS_AGAIN,
@@ -429,6 +446,8 @@ static const char *const fault_names[] = {
 	"a message is held against the last word and not against what is known",
 	"an operation in the pause makes unknown what is known",
 	"the answer to an operation in the pause ends the refusal",
+	"an entry that the kernel keeps is known to be out",
+	"a refused delete is tried again at once",
 	"a row beneath that changes tries the refused put at once",
 	"a row beneath that changes waits for the pause of the refused put",
 	"an operation in the pause begins the pause again",
@@ -450,7 +469,7 @@ static bool step_confirmed(const struct record *r)
 static void fault_apply(const struct record *was, const struct facts *f, enum event ev,
 			struct record *r, enum then *then)
 {
-	bool answer = ev == SAYS_IN || ev == SAYS_OUT || ev == SAYS_REFUSED;
+	bool answer = ev >= SAYS_IN && ev <= SAYS_KEPT;
 
 	switch (fault) {
 	case NO_FAULT:
@@ -493,7 +512,7 @@ static void fault_apply(const struct record *was, const struct facts *f, enum ev
 		break;
 	case SLEEPER_TAKES_AN_ANSWER:
 		if (answer && f->asleep)
-			r->known = ev == SAYS_IN ? IN : OUT;
+			r->known = ev == SAYS_IN || ev == SAYS_KEPT ? IN : OUT;
 		break;
 	case SLEEPER_WITH_OWN_ADDRESS_STAYS:
 		if ((ev == PASS_ENDS || ev == SLEEPS) && f->own_address && f->asleep &&
@@ -539,6 +558,19 @@ static void fault_apply(const struct record *was, const struct facts *f, enum ev
 		break;
 	case ANSWER_ENDS_THE_REFUSAL:
 		if (ev == SAYS_OUT && *then == PAUSE) {
+			r->refused = false;
+			*then = SEND;
+		}
+		break;
+	case KEPT_IS_OUT:
+		if (ev == SAYS_KEPT && *then == PAUSE) {
+			r->known = OUT;
+			r->refused = false;
+			*then = NOTHING;
+		}
+		break;
+	case KEPT_IS_SENT_AGAIN:
+		if (ev == SAYS_KEPT && *then == PAUSE) {
 			r->refused = false;
 			*then = SEND;
 		}
@@ -702,7 +734,7 @@ struct world {
 	struct record r;
 	struct facts f;
 
-	/* the kernel: the own entry stands, and it takes no put of one */
+	/* the kernel: the own entry stands, and it takes no put and no delete of one */
 	bool stands;
 	bool refuses;
 
@@ -721,7 +753,7 @@ struct world {
 	uint8_t sent;
 	/* the last one went in the pause, without the refused put */
 	bool in_pause;
-	/* the put for the last word was refused, and its pause is over since */
+	/* what the last word asks was refused, and its pause is over since */
 	bool put_refused;
 	bool over;
 
@@ -848,9 +880,9 @@ static void hears(struct world *w, enum event ev)
 	/* one that did not fail ends it */
 	if (ev >= SAYS_IN && ev <= SAYS_NOTHING && then != PAUSE)
 		w->hold = false;
-	if (ev == SAYS_REFUSED && then == PAUSE)
+	if ((ev == SAYS_REFUSED || ev == SAYS_KEPT) && then == PAUSE)
 		w->put_refused = true;
-	if (ev == SAYS_IN || ev == SLEEPS || op_now(w) != OP_ON)
+	if (is_so(&w->r) || ev == SLEEPS || waits(&w->r) || was.word != w->r.word)
 		w->put_refused = w->over = false;
 }
 
@@ -866,8 +898,8 @@ static void send_due(struct world *w)
 	    (w->sent == w->beneath || (op == OP_ON && fault == ROW_WAITS_FOR_THE_PAUSE)))
 		return;
 	w->in_pause = op_asked(w, w->hold) != op && fault != PUT_GOES_IN_THE_PAUSE;
-	if (w->put_refused && !w->over && op == OP_ON && !w->in_pause)
-		wrong(w, "a refused put is tried in its pause");
+	if (w->put_refused && !w->over && !w->in_pause)
+		wrong(w, "what was refused is tried in its pause");
 	if (!w->in_pause)
 		w->hold = w->over = w->put_refused = false;
 	w->due = false;
@@ -902,11 +934,13 @@ static void kernel_does(struct world *w, bool heard)
 	w->done = true;
 	if (w->out == OP_ON && !w->refuses)
 		entry_set(w, true);
-	if (w->out == OP_OFF)
+	if (w->out == OP_OFF && !w->refuses)
 		entry_set(w, false);
 	/* the row beneath has the place that the own entry leaves */
 	w->row = w->stands ? 0 : w->sent;
-	says = w->stands ? SAYS_IN : w->out == OP_ON ? SAYS_REFUSED : SAYS_OUT;
+	says = w->stands	 ? (w->out == OP_OFF ? SAYS_KEPT : SAYS_IN)
+	       : w->out == OP_ON ? SAYS_REFUSED
+				 : SAYS_OUT;
 	tell(w, heard ? says : SAYS_NOTHING);
 }
 
@@ -1056,7 +1090,7 @@ static void settle(struct world *w)
 			act(w, A_READ);
 		else if (w->out)
 			act(w, A_DO);
-		else if (w->hold && (r->unasked || !w->refuses || !w->put_refused || !row_is_so(w)))
+		else if (w->hold && (!w->refuses || !w->put_refused || !row_is_so(w)))
 			act(w, A_PAUSE_OVER);
 		else
 			break;
@@ -1066,9 +1100,9 @@ static void settle(struct world *w)
 		wrong(w, "it does not become quiet");
 	if (w->f.asleep)
 		return;
-	if (r->there && r->unasked)
+	if (r->there && r->unasked && !(w->refuses && r->word == OFF))
 		wrong(w, "a record that nobody asks for stays");
-	if (r->there && !r->wait && !(w->refuses && r->word == ON) &&
+	if (r->there && !r->wait && !w->refuses &&
 	    (!step_confirmed(r) || w->stands != (r->word == ON)))
 		wrong(w, "the own entry is not as the last word wants it");
 	if (r->there && !waits(r) && !row_is_so(w))
@@ -1258,7 +1292,7 @@ int main(int argc, char **argv)
 	if (why)
 		printf("%s\n", why);
 	check("record: every state and event has a rule, and every rule counts",
-	      !why && starts == 9216);
+	      !why && starts == 9792);
 	check("record: since when a word is asked, and the errno of a refusal", check_shown());
 	why = walk(true);
 	if (!why)
