@@ -8168,10 +8168,13 @@ int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac, st
 	return 0;
 }
 
-/* A bridge domain of the tenant of bgp_vrf, whose L3VNI is published. */
+/*
+ * A bridge domain of the tenant of bgp_vrf, whose L3VNI is published, for the first
+ * time or once more. That can be with another SVI, over which gateway IPs are reached.
+ */
 static void evpn_bd_l3vni_published(struct evpn_bd *vpn, struct bgp *bgp_vrf)
 {
-	evpn_bd_relink_l3vni(vpn, bgp_vrf, false);
+	evpn_bd_relink_l3vni(vpn, bgp_vrf, true);
 }
 
 /*
