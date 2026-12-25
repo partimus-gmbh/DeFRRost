@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * zebra's declared EVPN instances, their step and a commit's plan, see
+ * zebra_evpn_inst.h.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "darr.h"
+
+#include "zebra/zebra_bd_tenant.h"
+#include "zebra/zebra_evpn_inst.h"
+
+int zevpn_inst_key_cmp(const struct zevpn_inst_key *a, const struct zevpn_inst_key *b)
+{
+	int r;
+
+	if (a->kind != b->kind)
+		return a->kind < b->kind ? -1 : 1;
+	r = strcmp(a->domain, b->domain);
+	return r ? r : strcmp(a->entry, b->entry);
+}
+
+bool zevpn_inst_live(const struct zevpn_inst_state *state)
+{
+	return state->declared && state->domain_on && state->binding == ZEVPN_BIND_OK;
+}
+
+/* The bridge domain's tenant state of a key: "" is no tenant. */
+static struct zsvc_bd_state inst_bd_state(const struct zevpn_inst_state *state)
+{
+	if (!state->declared)
+		return (struct zsvc_bd_state){ .kind = ZSVC_BD_ABSENT };
+	if (!state->tenant[0])
+		return (struct zsvc_bd_state){ .kind = ZSVC_BD_L2 };
+	return (struct zsvc_bd_state){ .kind = ZSVC_BD_TENANT, .tenant = state->tenant };
+}
+
+/* The retire and the make of the tenant step, nothing else of it. */
+static unsigned int inst_bd_actions(const struct zevpn_inst_state *state,
+				    enum zsvc_bd_event_kind kind, const char *tenant)
+{
+	struct zsvc_bd_step bd = zsvc_bd_tenant_step(inst_bd_state(state),
+						     (struct zsvc_bd_event){ kind, tenant });
+	unsigned int actions = 0;
+
+	if (bd.actions & ZSVC_BD_RETIRE)
+		actions |= ZEVPN_ACT_RETIRE;
+	if (bd.actions & ZSVC_BD_MAKE)
+		actions |= ZEVPN_ACT_MAKE;
+	return actions;
+}
+
+static void inst_declare(struct zevpn_inst_step *r, const struct zevpn_inst_state *state,
+			 const struct zevpn_inst_event *event)
+{
+	r->actions = inst_bd_actions(state, ZSVC_BD_EV_APPLY,
+				     event->tenant[0] ? event->tenant : NULL);
+	/* the tenant step does not know the VNI: a new VNI is a new instance */
+	if (state->declared && state->vni != event->vni)
+		r->actions |= ZEVPN_ACT_RETIRE | ZEVPN_ACT_MAKE;
+	if (!(r->actions & ZEVPN_ACT_MAKE))
+		return;
+	r->state.declared = true;
+	r->state.vni = event->vni;
+	memcpy(r->state.tenant, event->tenant, sizeof(r->state.tenant));
+	r->state.binding = ZEVPN_BIND_LOST_R1;
+}
+
+static void inst_undeclare(struct zevpn_inst_step *r, const struct zevpn_inst_state *state)
+{
+	if (!state->declared)
+		return;
+	r->actions = inst_bd_actions(state, ZSVC_BD_EV_DELETE, NULL);
+	r->state = (struct zevpn_inst_state){ .domain_on = state->domain_on };
+}
+
+struct zevpn_inst_step zevpn_inst_step(const struct zevpn_inst_state *state,
+				       const struct zevpn_inst_event *event)
+{
+	struct zevpn_inst_step r = { .state = *state };
+	bool was_live = zevpn_inst_live(state), live;
+
+	switch (event->kind) {
+	case ZEVPN_EV_DECLARE:
+		inst_declare(&r, state, event);
+		break;
+	case ZEVPN_EV_UNDECLARE:
+		inst_undeclare(&r, state);
+		break;
+	case ZEVPN_EV_DOMAIN:
+		r.state.domain_on = event->on;
+		break;
+	case ZEVPN_EV_BIND:
+		if (state->declared)
+			r.state.binding = event->binding;
+		break;
+	case ZEVPN_EV_REALIZE:
+		if (state->declared)
+			r.actions |= ZEVPN_ACT_REBIND;
+		break;
+	case ZEVPN_EV_REPLAY:
+		if (was_live)
+			r.actions |= ZEVPN_ACT_ANNOUNCE;
+		return r;
+	}
+	live = zevpn_inst_live(&r.state);
+	if (was_live && !live)
+		r.actions |= ZEVPN_ACT_WITHDRAW;
+	else if (!was_live && live)
+		r.actions |= ZEVPN_ACT_ANNOUNCE;
+	return r;
+}
+
+/* The entries of an inventory in the order of their keys (darr). */
+static int plan_entry_cmp(const void *a, const void *b)
+{
+	const struct zevpn_inst_entry *const *x = a, *const *y = b;
+
+	return zevpn_inst_key_cmp(&(*x)->key, &(*y)->key);
+}
+
+static const struct zevpn_inst_entry **inv_sorted(const struct zevpn_inst_entry *inv,
+						  unsigned int n)
+{
+	const struct zevpn_inst_entry **sorted = NULL;
+	unsigned int i;
+
+	for (i = 0; i < n; i++)
+		*darr_append(sorted) = &inv[i];
+	if (n > 1)
+		qsort(sorted, n, sizeof(*sorted), plan_entry_cmp);
+	return sorted;
+}
+
+/* The entry of key in sorted (n entries), NULL if none. */
+static const struct zevpn_inst_entry *inv_find(const struct zevpn_inst_entry *const *sorted,
+					       unsigned int n, const struct zevpn_inst_key *key)
+{
+	unsigned int lo = 0, hi = n, mid;
+	int cmp;
+
+	while (lo < hi) {
+		mid = lo + (hi - lo) / 2;
+		cmp = zevpn_inst_key_cmp(&sorted[mid]->key, key);
+		if (!cmp)
+			return sorted[mid];
+		if (cmp < 0)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return NULL;
+}
+
+static void plan_action(struct zevpn_inst_action **phase, unsigned int kind,
+			const struct zevpn_inst_key *key, const struct zevpn_inst_entry *values)
+{
+	struct zevpn_inst_action *a = darr_append(*phase);
+
+	memset(a, 0, sizeof(*a));
+	a->kind = kind;
+	a->key = *key;
+	a->vni = values->vni;
+	memcpy(a->tenant, values->tenant, sizeof(a->tenant));
+	memcpy(a->linux_vrf, values->linux_vrf, sizeof(a->linux_vrf));
+}
+
+/*
+ * The step of one key from its entry before (NULL: absent) to its entry
+ * after (NULL: gone), its actions into the two phases.
+ */
+static void plan_key(const struct zevpn_inst_entry *before,
+		     const struct zevpn_inst_realized *realized,
+		     const struct zevpn_inst_entry *after, struct zevpn_inst_action **retires,
+		     struct zevpn_inst_action **makes)
+{
+	struct zevpn_inst_state state = {};
+	struct zevpn_inst_event event = {};
+	struct zevpn_inst_step r;
+	const struct zevpn_inst_key *key = before ? &before->key : &after->key;
+
+	if (before) {
+		state.declared = true;
+		state.vni = before->vni;
+		memcpy(state.tenant, before->tenant, sizeof(state.tenant));
+		if (realized) {
+			state.domain_on = realized->domain_on;
+			state.binding = realized->binding;
+		}
+	}
+	if (after &&
+	    (!before || before->vni != after->vni || strcmp(before->tenant, after->tenant))) {
+		event.kind = ZEVPN_EV_DECLARE;
+		event.vni = after->vni;
+		memcpy(event.tenant, after->tenant, sizeof(event.tenant));
+	} else if (!after) {
+		event.kind = ZEVPN_EV_UNDECLARE;
+	} else if (strcmp(before->linux_vrf, after->linux_vrf)) {
+		event.kind = ZEVPN_EV_REALIZE;
+	} else {
+		return;
+	}
+	r = zevpn_inst_step(&state, &event);
+	if (r.actions & ZEVPN_ACT_WITHDRAW)
+		plan_action(retires, ZEVPN_ACT_WITHDRAW, key, before);
+	if (r.actions & ZEVPN_ACT_RETIRE)
+		plan_action(retires, ZEVPN_ACT_RETIRE, key, before);
+	if (r.actions & ZEVPN_ACT_MAKE)
+		plan_action(makes, ZEVPN_ACT_MAKE, key, after);
+	if (r.actions & ZEVPN_ACT_REBIND)
+		plan_action(makes, ZEVPN_ACT_REBIND, key, after);
+}
+
+void zevpn_commit_plan(const struct zevpn_inst_entry *before, unsigned int n_before,
+		       const struct zevpn_inst_realized *realized,
+		       const struct zevpn_inst_entry *after, unsigned int n_after,
+		       struct zevpn_inst_action **actions)
+{
+	const struct zevpn_inst_entry **sb = inv_sorted(before, n_before);
+	const struct zevpn_inst_entry **sa = inv_sorted(after, n_after);
+	struct zevpn_inst_action *retires = NULL, *makes = NULL, *a;
+	const struct zevpn_inst_entry *b, *n;
+	unsigned int i = 0, j = 0;
+	int cmp;
+
+	while (i < n_before || j < n_after) {
+		b = i < n_before ? sb[i] : NULL;
+		n = j < n_after ? sa[j] : NULL;
+		cmp = !b ? 1 : !n ? -1 : zevpn_inst_key_cmp(&b->key, &n->key);
+		plan_key(cmp <= 0 ? b : NULL, cmp <= 0 && realized ? &realized[b - before] : NULL,
+			 cmp >= 0 ? n : NULL, &retires, &makes);
+		if (cmp <= 0)
+			i++;
+		if (cmp >= 0)
+			j++;
+	}
+	darr_foreach_p (retires, a)
+		*darr_append(*actions) = *a;
+	darr_foreach_p (makes, a)
+		*darr_append(*actions) = *a;
+	darr_free(retires);
+	darr_free(makes);
+	darr_free(sb);
+	darr_free(sa);
+}
+
+void zevpn_inventory_number(const struct zevpn_inst_entry *before, unsigned int n_before,
+			    struct zevpn_inst_entry *after, unsigned int n_after,
+			    const struct zevpn_inst_action *actions, unsigned int n_actions,
+			    uint64_t *counter)
+{
+	const struct zevpn_inst_entry **sb = inv_sorted(before, n_before);
+	const struct zevpn_inst_entry **sa = inv_sorted(after, n_after);
+	const struct zevpn_inst_entry *e;
+	unsigned int i;
+
+	for (i = 0; i < n_after; i++)
+		after[i].incarnation = 0;
+	for (i = 0; i < n_actions; i++) {
+		if (actions[i].kind != ZEVPN_ACT_MAKE)
+			continue;
+		e = inv_find(sa, n_after, &actions[i].key);
+		if (e && !e->incarnation)
+			after[e - after].incarnation = (*counter)++;
+	}
+	/* a key without a make keeps its value, a new one is always made */
+	for (i = 0; i < n_after; i++) {
+		if (after[i].incarnation)
+			continue;
+		e = inv_find(sb, n_before, &after[i].key);
+		after[i].incarnation = e && e->incarnation ? e->incarnation : (*counter)++;
+	}
+	darr_free(sb);
+	darr_free(sa);
+}

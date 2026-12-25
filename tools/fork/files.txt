@@ -340,6 +340,7 @@ tests/lib/test_routemap_deps.c
 tests/lib/test_routemap_runtime.c
 tests/lib/test_system_model.c
 tests/lib/test_system_rules.c
+tests/lib/test_vrf_info.c
 tests/lib/test_vrf_lib_nodes.c
 tests/lib/test_vrf_model_names.c
 tests/lib/test_vrf_model_yang.c
@@ -383,6 +384,7 @@ tests/zebra/test_zebra_bd_tenant.c
 tests/zebra/test_zebra_client_session.c
 tests/zebra/test_zebra_errors.c
 tests/zebra/test_zebra_evpn_full.c
+tests/zebra/test_zebra_evpn_inst.c
 tests/zebra/test_zebra_otable.c
 tests/zebra/test_zebra_pw_name.c
 tests/zebra/test_zebra_router_rules.c
@@ -411,8 +413,12 @@ zebra/zebra_dvni_src.c
 zebra/zebra_dvni_src.h
 zebra/zebra_evpn_adv.c
 zebra/zebra_evpn_adv.h
+zebra/zebra_evpn_domain.c
+zebra/zebra_evpn_domain.h
 zebra/zebra_evpn_full.c
 zebra/zebra_evpn_full.h
+zebra/zebra_evpn_inst.c
+zebra/zebra_evpn_inst.h
 zebra/zebra_evpn_rcv.c
 zebra/zebra_evpn_rcv.h
 zebra/zebra_fec_label.c

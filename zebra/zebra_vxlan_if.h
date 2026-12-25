@@ -36,6 +36,12 @@ extern int zebra_vxlan_if_vni_table_create(struct zebra_if *zif);
 extern int zebra_vxlan_if_vni_table_destroy(struct zebra_if *zif);
 extern struct zebra_vxlan_vni *
 zebra_vxlan_if_vni_find(const struct zebra_if *zif, vni_t vni);
+/*
+ * Whether vni of the VXLAN device zif, a port of a VLAN-aware bridge, has
+ * no access VLAN (zebra_evpn_vlan_unmapped() for the device itself). False
+ * for a NULL zif, a device on no bridge or on one without VLAN filtering.
+ */
+extern bool zebra_vxlan_if_vlan_unmapped(const struct zebra_if *zif, vni_t vni);
 extern vlanid_t zebra_vxlan_if_fdb_vid(const struct zebra_if *zif,
 				       const struct zebra_vxlan_vni *vni);
 extern struct zebra_vxlan_vni *

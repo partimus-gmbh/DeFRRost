@@ -6447,6 +6447,38 @@ bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf)
 	return zebra_evpn_on() && zvrf == zrouter.evpn_vrf;
 }
 
+void zebra_evpn_off_reason(struct zebra_evpn_why *why)
+{
+	/* the value, once: a listed VRF that holds it now holds no ended data */
+	const struct zebra_vrf *selected = zrouter.evpn_vrf;
+
+	*why = (struct zebra_evpn_why){
+		.model = zevpn_mode == ZAPI_EVPN_MODE_MODEL,
+		.mode = zevpn_mode2str(zevpn_mode),
+	};
+	if (selected) {
+		why->vrf = vrf_lookup_by_info(selected);
+		why->selection = why->vrf ? ZEBRA_EVPN_SEL_LIVE : ZEBRA_EVPN_SEL_UNLISTED;
+	}
+	if (why->selection == ZEBRA_EVPN_SEL_UNLISTED) {
+		why->reason = "EVPN VRF not listed";
+		return;
+	}
+	why->on = zebra_evpn_on();
+	if (why->on)
+		return;
+	if (!zevpn_declared_domain)
+		why->reason = "no domain";
+	else if (zevpn_mode == ZAPI_EVPN_MODE_UNSET)
+		why->reason = "mode unset";
+	else if (zevpn_mode == ZAPI_EVPN_MODE_CLASSIC)
+		why->reason = "mode classic";
+	else if (!zevpn_underlay_zvrf())
+		why->reason = "underlay VRF not active";
+	else
+		why->reason = "unknown";
+}
+
 /*
  * The client of zebra's EVPN messages: bgpd's asynchronous session of
  * instance 0 (zserv_find_client(ZEBRA_ROUTE_BGP, 0)), which gets the

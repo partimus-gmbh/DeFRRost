@@ -15,6 +15,9 @@
 /* VRF_NAMSIZ */
 #include "vrf.h"
 
+/* the inventory's entries */
+#include "zebra/zebra_evpn_inst.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -321,6 +324,18 @@ struct zsvc_l3op {
  * ZSVC_L3_SERVICE. A darr the caller frees.
  */
 extern struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *tree);
+
+/*
+ * The inventory of the EVPN instances declared in the tree of any node of
+ * it (NULL: a tree without a domain), a darr the caller frees, in the
+ * tree's order: an L2 entry per vpls/domain entry with evpn/vni, its
+ * tenant the vrf entry the vpls names ("" for none) and that entry's Linux
+ * VRF (the default VRF without a tenant), then an L3 entry per vrf entry's
+ * l3vpn/domain entry with evpn/l3vni and the vrf entry's Linux VRF. A vpls
+ * whose tenant has no vrf entry is skipped, as an entry without its VNI.
+ * The incarnations are 0.
+ */
+extern struct zevpn_inst_entry *zsvc_inventory_build(const struct lyd_node *tree);
 
 /*
  * The check against the legacy L3VNIs legacy (darr, owner ZSVC_L3_LEGACY):
