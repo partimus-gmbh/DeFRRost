@@ -44,7 +44,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -176,27 +176,25 @@ def test_sockets_created_on_peer_add():
     logger.info("Adding BFD peer on r1 and r2")
 
     # Configure BFD peer on r1 (no echo mode yet)
-    tgen.gears["r1"].vtysh_cmd(
-        """
-configure terminal
-bfd
- peer 192.168.0.2
-  no shutdown
- !
-!
-"""
+    bfd_config.commit(
+        tgen.gears["r1"],
+        [
+            bfd_config.single_hop("192.168.0.2", "r1-eth0"),
+            bfd_config.remove(
+                bfd_config.single_hop("192.168.0.2", "r1-eth0"), "admin-state"
+            ),
+        ],
     )
 
     # Configure BFD peer on r2 (no echo mode yet)
-    tgen.gears["r2"].vtysh_cmd(
-        """
-configure terminal
-bfd
- peer 192.168.0.1
-  no shutdown
- !
-!
-"""
+    bfd_config.commit(
+        tgen.gears["r2"],
+        [
+            bfd_config.single_hop("192.168.0.1", "r2-eth0"),
+            bfd_config.remove(
+                bfd_config.single_hop("192.168.0.1", "r2-eth0"), "admin-state"
+            ),
+        ],
     )
 
     logger.info("Verifying single-hop and multi-hop sockets are open on r1")
@@ -249,26 +247,18 @@ def test_echo_sockets_created():
 
     logger.info("Enabling echo-mode on r1 and r2")
 
-    tgen.gears["r1"].vtysh_cmd(
-        """
-configure terminal
-bfd
- peer 192.168.0.2
-  echo-mode
- !
-!
-"""
+    bfd_config.commit(
+        tgen.gears["r1"],
+        [
+            bfd_config.single_hop("192.168.0.2", "r1-eth0") + " echo enabled true",
+        ],
     )
 
-    tgen.gears["r2"].vtysh_cmd(
-        """
-configure terminal
-bfd
- peer 192.168.0.1
-  echo-mode
- !
-!
-"""
+    bfd_config.commit(
+        tgen.gears["r2"],
+        [
+            bfd_config.single_hop("192.168.0.1", "r2-eth0") + " echo enabled true",
+        ],
     )
 
     logger.info("Verifying echo sockets are now open on r1")
@@ -310,15 +300,14 @@ def test_sockets_unchanged_on_second_session():
     # respond -- the session will stay down, but the session_count will
     # increase and sockets must remain unchanged).
     logger.info("Adding second BFD peer (192.168.0.3) on r1")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- peer 192.168.0.3
-  no shutdown
- !
-!
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.single_hop("192.168.0.3", "r1-eth0"),
+            bfd_config.remove(
+                bfd_config.single_hop("192.168.0.3", "r1-eth0"), "admin-state"
+            ),
+        ],
     )
 
     # Give the daemon a moment to process.
@@ -357,13 +346,11 @@ bfd
     # Now remove the second peer -- first peer is still active so sockets
     # must stay open.
     logger.info("Removing second BFD peer (192.168.0.3) on r1")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- no peer 192.168.0.3
-!
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(bfd_config.single_hop("192.168.0.3", "r1-eth0")),
+        ],
     )
 
     time.sleep(1)
@@ -402,22 +389,18 @@ def test_all_sockets_closed_on_peer_remove():
 
     logger.info("Removing BFD peer on r1 and r2")
 
-    tgen.gears["r1"].vtysh_cmd(
-        """
-configure terminal
-bfd
- no peer 192.168.0.2
-!
-"""
+    bfd_config.commit(
+        tgen.gears["r1"],
+        [
+            bfd_config.remove(bfd_config.single_hop("192.168.0.2", "r1-eth0")),
+        ],
     )
 
-    tgen.gears["r2"].vtysh_cmd(
-        """
-configure terminal
-bfd
- no peer 192.168.0.1
-!
-"""
+    bfd_config.commit(
+        tgen.gears["r2"],
+        [
+            bfd_config.remove(bfd_config.single_hop("192.168.0.1", "r2-eth0")),
+        ],
     )
 
     logger.info("Verifying all BFD sockets are closed on r1")
@@ -442,28 +425,24 @@ def test_all_sockets_reopen_on_new_peer():
 
     logger.info("Re-adding BFD peer with echo-mode on r1 and r2")
 
-    tgen.gears["r1"].vtysh_cmd(
-        """
-configure terminal
-bfd
- peer 192.168.0.2
-  echo-mode
-  no shutdown
- !
-!
-"""
+    bfd_config.commit(
+        tgen.gears["r1"],
+        [
+            bfd_config.single_hop("192.168.0.2", "r1-eth0") + " echo enabled true",
+            bfd_config.remove(
+                bfd_config.single_hop("192.168.0.2", "r1-eth0"), "admin-state"
+            ),
+        ],
     )
 
-    tgen.gears["r2"].vtysh_cmd(
-        """
-configure terminal
-bfd
- peer 192.168.0.1
-  echo-mode
-  no shutdown
- !
-!
-"""
+    bfd_config.commit(
+        tgen.gears["r2"],
+        [
+            bfd_config.single_hop("192.168.0.1", "r2-eth0") + " echo enabled true",
+            bfd_config.remove(
+                bfd_config.single_hop("192.168.0.1", "r2-eth0"), "admin-state"
+            ),
+        ],
     )
 
     logger.info("Verifying all socket types re-open on r1")

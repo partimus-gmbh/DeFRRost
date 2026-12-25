@@ -24,11 +24,7 @@
 
 const char *zsvc_l3vpn_vrf(const struct lyd_node *l3vpn, bool *configured)
 {
-	bool has_vrf = yang_dnode_exists(l3vpn, "vrf");
-
-	if (configured)
-		*configured = has_vrf;
-	return yang_dnode_get_string(l3vpn, has_vrf ? "vrf" : "name");
+	return vrf_of_l3vpn(l3vpn, configured);
 }
 
 void zsvc_underlay_vrf(const struct lyd_node *domain, char *vrf, size_t size)

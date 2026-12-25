@@ -184,7 +184,7 @@ As an example here is the addition made to ``mgmtd/subdir.am`` for adding
     if STATICD
     nodist_mgmtd_mgmtd_SOURCES += \
         yang/frr-staticd.yang.c \
-        yang/frr-bfdd.yang.c \
+        yang/frr-bfd.yang.c \
         # end
     nodist_mgmtd_libmgmt_be_nb_la_SOURCES += staticd/static_vty.c
     endif

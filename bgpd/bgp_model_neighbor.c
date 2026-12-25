@@ -602,20 +602,25 @@ static bool admin_disabled(const struct peer *peer)
 	return CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN);
 }
 
-/* The byte rules of the shared rules count what bgpd holds. */
+/* The byte rule of the shared rules counts what bgpd holds. */
 _Static_assert(BGP_MODEL_PASSWORD_MAX == PEER_PASSWORD_MAXLEN,
 	       "the rules count the bytes of a password as bgpd does");
-_Static_assert(BGP_MODEL_BFD_PROFILE_MAX == BFD_PROFILE_NAME_LEN - 1,
-	       "the rules count the bytes of a BFD profile as bgpd holds them");
 
 /* shutdown-on-high-rtt/count where no layer writes it (the YANG's "Unset: 5") */
 #define RTT_COUNT_DFLT 5
+
+/* BFD_REG_SET_* of path where a layer sets it. */
+static uint8_t bfd_set_bit(const struct bgp_model_layers *layers, const char *path, uint8_t bit)
+{
+	return bgp_model_written(bgp_model_inherited(layers, path), path) ? bit : 0;
+}
 
 /*
  * BFD: the BFD configuration of a neighbor whose bfd/enabled resolves
  * true. Each option resolves alone; unset, it takes bgpd's default
  * (BFD_DEF_*, bgp_peer_bfd_reset()). The hold time counts only with
- * wait-for-bfd-up.
+ * wait-for-bfd-up. Of the timers, set says which a layer sets: bfdd
+ * gives the others the profile's value, else its default.
  */
 static void bfd_resolve(const struct bgp_model_layers *layers, struct bgp_neighbor_bfd *bfd)
 {
@@ -623,13 +628,16 @@ static void bfd_resolve(const struct bgp_model_layers *layers, struct bgp_neighb
 							    BFD_DEF_DETECT_MULT);
 	bfd->min_rx = bgp_model_inherited_number(layers, "bfd/receive-interval", BFD_DEF_MIN_RX);
 	bfd->min_tx = bgp_model_inherited_number(layers, "bfd/transmit-interval", BFD_DEF_MIN_TX);
+	bfd->set = bfd_set_bit(layers, "bfd/detect-multiplier", BFD_REG_SET_DETECT_MULT) |
+		   bfd_set_bit(layers, "bfd/receive-interval", BFD_REG_SET_MIN_RX) |
+		   bfd_set_bit(layers, "bfd/transmit-interval", BFD_REG_SET_MIN_TX);
 	bfd->cbit = bgp_model_inherited_bool(layers, "bfd/check-control-plane-failure", false);
 	bfd->strict = bgp_model_inherited_bool(layers, "bfd/wait-for-bfd-up", false);
 	bfd->hold_time = bfd->strict
 				 ? bgp_model_inherited_number(layers, "bfd/wait-for-bfd-up-time",
 							      BFD_DEF_STRICT_HOLD_TIME)
 				 : BFD_DEF_STRICT_HOLD_TIME;
-	/* the rules refuse a longer name: nothing is cut here */
+	/* the type admits at most 63 ASCII characters: nothing is cut here */
 	strlcpy(bfd->profile, bgp_model_inherited_string(layers, "bfd/profile", ""),
 		sizeof(bfd->profile));
 }
@@ -1386,7 +1394,7 @@ static bool bfd_differs(const struct peer *peer, const struct neighbor_want *wan
 	if (!peer->bfd_config)
 		return true;
 	return peer->bfd_config->detection_multiplier != bfd->detect_multiplier ||
-	       peer->bfd_config->min_rx != bfd->min_rx ||
+	       peer->bfd_config->set != bfd->set || peer->bfd_config->min_rx != bfd->min_rx ||
 	       peer->bfd_config->min_tx != bfd->min_tx || peer->bfd_config->cbit != bfd->cbit ||
 	       strict != bfd->strict || peer->bfd_config->hold_time != bfd->hold_time ||
 	       strcmp(peer->bfd_config->profile, bfd->profile) != 0;

@@ -89,8 +89,9 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
+    # bfdd for the isis bfd lines of test_bfd: no line of frr.conf names it
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=["bfdd"])
 
     tgen.start_router()
 

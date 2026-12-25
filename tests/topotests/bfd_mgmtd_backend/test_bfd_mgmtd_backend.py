@@ -4,9 +4,9 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-bfdd as a backend of mgmtd: mgmtd holds bfdd's configuration (the sessions,
-the profiles, the sbfd reflectors and the key chains they use) and gives it
-to bfdd whenever bfdd connects.
+bfdd as a backend of mgmtd: mgmtd holds bfdd's configuration (frr-bfd's
+sessions, profiles and sbfd reflector entries, and the key chains they
+use) and gives it to bfdd whenever bfdd connects.
 
 r1 and r2 share one link. Each has a session to the other with the profile
 fast, which authenticates with the key chain kc1. r1 also has a multihop
@@ -19,26 +19,16 @@ session that never comes up.
 - A change of a key chain made in mgmtd alone reaches the profile that
   uses it.
 - A session deleted while bfdd was down is gone when bfdd comes back.
-- sbfd reflectors: a range of discriminators is one entry. A range over
-  entries of its source merges with them, one over entries of another
-  source leaves them as they are. An entry that overlaps another is
-  refused. A delete cuts and splits entries. The entries are the same in
-  mgmtd and in bfdd, read back from the running configuration, kept over a
-  restart of either, and dropped when mgmtd starts with a configuration
-  without them.
+- sbfd reflector entries: an entry that overlaps another is refused. The
+  entries are the same in mgmtd and in bfdd, kept over a restart of
+  either, and dropped when mgmtd starts with a configuration without them.
 - The operational state of the sessions reads through mgmtd.
-- A peer or an sbfd session that bfdd would refuse from the configuration
-  alone is refused by mgmtd, also while bfdd is down: running never holds
-  what bfdd refuses.
-- A reflector command asks for the candidate before it reads it, also
-  when it changes nothing, and refuses to compute from an entry another
-  session left incomplete in the candidate.
-- A configured peer takes a session at the apply of its commit: a
+- An entry that bfdd could not run is refused by mgmtd, also while bfdd is
+  down: running never holds what bfdd refuses.
+- A configured entry takes a session at the apply of its commit: a
   validation of the first configuration that is aborted leaves no mark on
-  a session a client holds, a client that registers the peer between the
-  prepare and the apply shares the one session, and a first configuration
-  that replaces a peer on any interface by the same peer on one makes the
-  session of the new peer.
+  a session a client holds, and a client that registers the session
+  between the prepare and the apply shares the one session.
 - SIGHUP changes nothing in bfdd.
 """
 
@@ -46,24 +36,21 @@ import contextlib
 import json
 import os
 import re
-import shlex
 import signal
 import subprocess
 
 import pytest
-from lib import topotest, vty_recorder
+from lib import bfd_config, vty_recorder
 from lib.mgmt_apply_order import HOLD, RELEASE, held, hook, wait
 from lib.mgmt_edit import (
     config,
     config_loads_ok,
     datastore,
     native_edit_refused,
-    refused,
-    vtysh_lines,
     vtysh_ok,
 )
 from lib.topogen import Topogen
-from lib.vty_recorder import CMD_SUCCESS, CMD_WARNING_CONFIG_FAILED
+from lib.vty_recorder import CMD_SUCCESS
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.mgmtd]
@@ -73,11 +60,15 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 PEER = "10.0.1.2"
 MHOP_PEER = "10.0.9.9"
 SRC = "2001:db8:1::1"
-# r2's address that no peer entry names, for sessions of clients
+# r2's address that no entry names, for sessions of clients
 V6PEER = "2001:db8:1::2"
 # a multihop peer that r1 reaches once the test gives it a route
 MHOP_CLIENT_PEER = "10.0.8.8"
 SRC2 = "2001:db8:1::2"
+
+TOP = "/frr-bfd:bfd"
+L3VPNS = "/frr-services:services/l3vpn"
+SESSION = TOP + "/session"
 
 
 @pytest.fixture(scope="module")
@@ -171,173 +162,6 @@ def restart_mgmtd(router):
     assert wait_initial_config(router) is None
 
 
-# mgmtd shows a container, not the instances of a list alone
-BFDD = "/frr-bfdd:bfdd"
-
-
-def reflectors(router):
-    """bfdd's sbfd reflectors as 'show sbfd reflector' lists them:
-    {(first, last): source address}, a single discriminator as (N, N)."""
-    found = {}
-    for line in router.vtysh_cmd("show sbfd reflector").splitlines():
-        fields = line.split()
-        if len(fields) < 2 or not re.match(r"^\d+(-\d+)?$", fields[0]):
-            continue
-        first, _, last = fields[0].partition("-")
-        found[(int(first), int(last or first))] = fields[1]
-    return found
-
-
-def stored_reflectors(router, name="running"):
-    """The sbfd reflector entries of mgmtd's datastore name:
-    {(first, last): source address}."""
-    tree = datastore(router, name, BFDD)
-    entries = tree.get("frr-bfdd:bfdd", {}).get("bfd", {}).get("sbfd-reflector", [])
-    return {
-        (e.get("first-discriminator"), e.get("last-discriminator")): e.get(
-            "source-address"
-        )
-        for e in entries
-    }
-
-
-def running_reflectors(router):
-    "The sbfd reflector lines of the running configuration of the router."
-    return sorted(
-        line.strip()
-        for line in router.vtysh_cmd("show running-config").splitlines()
-        if line.strip().startswith("sbfd reflector")
-    )
-
-
-def reflector_line(first, last, source):
-    "The running configuration's line of the entry first..last."
-    discr = str(first) if first == last else "%d-%d" % (first, last)
-    return "sbfd reflector source-address %s discriminator %s" % (source, discr)
-
-
-@retry(retry_timeout=30, retry_sleep=0.5)
-def wait_reflectors(router, want):
-    """mgmtd's running configuration and bfdd hold the entries of want,
-    {(first, last): source address}, and the running configuration has a
-    line for each."""
-    wrong = []
-    stored = stored_reflectors(router)
-    if stored != want:
-        wrong.append("mgmtd's running has %s" % stored)
-    have = reflectors(router)
-    if have != want:
-        wrong.append("bfdd has %s" % have)
-    lines = running_reflectors(router)
-    want_lines = sorted(reflector_line(f, l, s) for (f, l), s in want.items())
-    if lines != want_lines:
-        wrong.append("the running configuration has %s" % lines)
-    if wrong:
-        return "%s: want %s, but %s" % (router.name, want, ", ".join(wrong))
-    return None
-
-
-def reflector_config(router, *lines):
-    "lines in the bfd node, each committed: none may be rejected."
-    config(router, "\n".join(["configure terminal", "bfd"] + list(lines)) + "\n")
-
-
-def fresh_reflectors(router, *lines):
-    """No reflector, then lines in the bfd node: each test of the reflectors
-    starts from what it sets."""
-    reflector_config(router, "no sbfd reflector all", *lines)
-
-
-@contextlib.contextmanager
-def bfdd_down(router):
-    """bfdd is stopped meanwhile, then started alone: it takes what mgmtd
-    holds as its first configuration. A failure inside leaves bfdd down, so
-    that the failure is the test's."""
-    router.net.killRouterDaemons(["bfdd"])
-    yield
-    error = router.net.startRouterDaemons(["bfdd"], replay_config=False)
-    assert error == "", error
-    assert wait_initial_config(router) is None
-
-
-def refused_without_bfdd(router, sessions, message):
-    """mgmtd refuses sessions (the data of /frr-bfdd:bfdd/bfd/sessions),
-    merged at the root, with message while bfdd is down: running never
-    holds what bfdd would refuse. bfdd then gets its configuration and its
-    session to PEER comes up again."""
-    with bfdd_down(router):
-        native_edit_refused(
-            router,
-            "merge",
-            "/",
-            {"frr-bfdd:bfdd": {"bfd": {"sessions": sessions}}},
-            message,
-            [BFDD],
-        )
-    assert wait_session(router) is None
-
-
-# One process: a vty session of mgmtd enters the bfd node, a native session
-# stages an edit of the candidate (no lock, no commit), the vty session runs
-# a command, and the native session merges what running holds back into the
-# candidate. Prints the command's reply [output, code] as JSON, null when
-# mgmtd answered nothing.
-BESIDE_STAGED = r"""
-import json, socket, sys
-
-sys.path.insert(0, sys.argv[1])
-from lib import fe_client as fe
-from lib import vty_recorder as vr
-
-op, xpath, command, restore = sys.argv[2:6]
-vty = vr.Session.connect("mgmtd")
-for line in ("enable", "configure terminal", "bfd"):
-    assert vty.run(line).code == vr.CMD_SUCCESS, line
-sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-sock.connect("/var/run/frr/mgmtd_fe.sock")
-sess = fe.Session(sock)
-sess.edit(op, xpath, None, candidate=True)
-try:
-    reply = vty.run(command)
-    out = [vr.text(reply.output), reply.code]
-except Exception:
-    out = None
-try:
-    with open(restore, encoding="utf-8") as f:
-        sess.edit("merge", "/", f.read(), candidate=True)
-    sess.close()
-    vty.close()
-except Exception:
-    pass
-print(json.dumps(out))
-"""
-
-
-def command_beside_staged(router, op, xpath, command):
-    """command in mgmtd's bfd node while a native session has op at xpath
-    staged in the candidate: its reply [output, code], None when mgmtd
-    answered nothing. The candidate holds what running holds afterwards."""
-    restore = os.path.join(router.gearlogdir, "bfdd-running.json")
-    with open(restore, "w", encoding="utf-8") as out:
-        json.dump(datastore(router, "running", BFDD), out)
-    script = topotest.get_file(BESIDE_STAGED)
-    out = router.cmd_raises(
-        " ".join(
-            shlex.quote(arg)
-            for arg in (
-                "python3",
-                script,
-                os.path.dirname(CWD),
-                op,
-                xpath,
-                command,
-                restore,
-            )
-        )
-    )
-    return json.loads(out.strip().splitlines()[-1])
-
-
 def sessions_to(router, peer):
     "bfdd's sessions to peer: their JSON, one per session."
     out = json.loads(router.vtysh_cmd("show bfd peers json"))
@@ -387,18 +211,119 @@ def wait_waiting_for_first_config(router, daemon="bfdd"):
     return None
 
 
+def default_bfd(tree):
+    "The frr-bfd container of l3vpn default in a YANG section's tree."
+    for l3vpn in tree["frr-services:services"]["l3vpn"]:
+        if l3vpn["name"] == "default":
+            return l3vpn.setdefault("frr-bfd:bfd", {})
+    raise AssertionError("no l3vpn default in %s" % tree)
+
+
+def l3vpn_default(bfd):
+    "A tree to merge at the root: bfd as the frr-bfd container of l3vpn default."
+    return {
+        "frr-services:services": {"l3vpn": [{"name": "default", "frr-bfd:bfd": bfd}]}
+    }
+
+
 @contextlib.contextmanager
-def frr_conf_with(router, *lines):
-    "/etc/frr/frr.conf with lines appended meanwhile."
+def frr_conf_with(router, lines=(), change=None):
+    """/etc/frr/frr.conf meanwhile with lines before its YANG section, and
+    the section's tree as change(tree) leaves it."""
+    text = router.cmd_raises("cat /etc/frr/frr.conf")
+    head, divider, section = text.partition("yang-config json\n")
+    assert divider, "the frr.conf of %s has no YANG section" % router.name
+    tree = json.loads(section)
+    if change:
+        change(tree)
+    new = os.path.join(router.gearlogdir, "frr.conf.new")
+    with open(new, "w", encoding="utf-8") as out:
+        out.write(head + "".join(line + "\n" for line in lines))
+        out.write(divider + json.dumps(tree, indent=2) + "\n")
     router.cmd_raises("cp /etc/frr/frr.conf /etc/frr/frr.conf.saved")
-    router.cmd_raises(
-        "printf '%%s\\n' %s >> /etc/frr/frr.conf"
-        % " ".join(shlex.quote(line) for line in lines)
-    )
+    router.cmd_raises("cp %s /etc/frr/frr.conf" % new)
     try:
         yield
     finally:
         router.cmd_raises("mv /etc/frr/frr.conf.saved /etc/frr/frr.conf")
+
+
+def configured_entries(router, kind):
+    "The entries of kind (single-hop, multi-hop) of l3vpn default in running."
+    for l3vpn in datastore(router, "running", L3VPNS).get("frr-services:l3vpn", []):
+        if l3vpn["name"] == "default":
+            return l3vpn.get("frr-bfd:bfd", {}).get(kind, [])
+    return []
+
+
+@contextlib.contextmanager
+def bfdd_down(router):
+    """bfdd is stopped meanwhile, then started alone: it takes what mgmtd
+    holds as its first configuration. A failure inside leaves bfdd down, so
+    that the failure is the test's."""
+    router.net.killRouterDaemons(["bfdd"])
+    yield
+    error = router.net.startRouterDaemons(["bfdd"], replay_config=False)
+    assert error == "", error
+    assert wait_initial_config(router) is None
+
+
+def reflectors(router):
+    """bfdd's sbfd reflector entries as 'show sbfd reflector' lists them: a
+    set of (first, last), a single discriminator as (N, N)."""
+    found = set()
+    for line in router.vtysh_cmd("show sbfd reflector").splitlines():
+        fields = line.split()
+        if fields and re.match(r"^\d+(-\d+)?$", fields[0]):
+            first, _, last = fields[0].partition("-")
+            found.add((int(first), int(last or first)))
+    return found
+
+
+def stored_reflectors(router, name="running"):
+    "The sbfd reflector entries of mgmtd's datastore name: a set of (first, last)."
+    entries = (
+        datastore(router, name, TOP).get("frr-bfd:bfd", {}).get("sbfd-reflector", [])
+    )
+    return {(e["first-discriminator"], e["last-discriminator"]) for e in entries}
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def wait_reflectors(router, want):
+    "mgmtd's running configuration and bfdd hold the entries of want."
+    wrong = []
+    stored = stored_reflectors(router)
+    if stored != want:
+        wrong.append("mgmtd's running has %s" % sorted(stored))
+    have = reflectors(router)
+    if have != want:
+        wrong.append("bfdd has %s" % sorted(have))
+    if wrong:
+        return "%s: want %s, but %s" % (router.name, sorted(want), ", ".join(wrong))
+    return None
+
+
+def reflector_lines(*ranges):
+    "The MD-CLI lines of reflector entries (first, last)."
+    return [
+        bfd_config.reflector(first) + " last-discriminator %d" % last
+        for first, last in ranges
+    ]
+
+
+def fresh_reflectors(router, *ranges):
+    "No reflector entry but those of ranges, (first, last) each, in one commit."
+    lines = [
+        "delete " + bfd_config.reflector(first)
+        for first, _ in sorted(stored_reflectors(router))
+    ]
+    bfd_config.commit(router, lines + reflector_lines(*ranges))
+
+
+def reflector_tree(first, last):
+    "A tree to merge at the root: the reflector entry first..last."
+    entry = {"first-discriminator": first, "last-discriminator": last}
+    return {"frr-bfd:bfd": {"sbfd-reflector": [entry]}}
 
 
 def test_started(tgen):
@@ -431,151 +356,110 @@ def test_bfdd_vty_refuses_bfd_lines(tgen):
 
 def test_sessions_read_through_mgmtd(tgen):
     """The operational state of bfdd's sessions, read through mgmtd, lists
-    the single-hop and the multi-hop session with their keys."""
+    the single-hop and the multi-hop session of l3vpn default."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    out = json.loads(
-        r1.vtysh_cmd("show mgmt get-data %s/bfd/sessions json" % BFDD) or "{}"
-    )
-    sessions = out.get("frr-bfdd:bfdd", {}).get("bfd", {}).get("sessions", {})
-    single = {
-        (s.get("dest-addr"), s.get("interface"), s.get("vrf"))
-        for s in sessions.get("single-hop", [])
+    out = json.loads(r1.vtysh_cmd("show mgmt get-data %s json" % SESSION) or "{}")
+    found = {
+        (
+            s.get("kind"),
+            s.get("l3vpn"),
+            s.get("address"),
+            s.get("interface") or s.get("source-address"),
+            s.get("configured"),
+        )
+        for s in out.get("frr-bfd:bfd", {}).get("session", [])
     }
-    multi = {
-        (s.get("source-addr"), s.get("dest-addr"), s.get("vrf"))
-        for s in sessions.get("multi-hop", [])
-    }
-    want_single = (PEER, "r1-eth0", "default")
-    want_multi = ("10.0.1.1", MHOP_PEER, "default")
-    assert (
-        want_single in single and want_multi in multi
-    ), "sessions read through mgmtd: single-hop %s, multi-hop %s, want %s and %s" % (
-        single,
-        multi,
-        want_single,
-        want_multi,
-    )
+    for want in (
+        ("single-hop", "default", PEER, "r1-eth0", True),
+        ("multi-hop", "default", MHOP_PEER, "10.0.1.1", True),
+    ):
+        assert want in found, "sessions read through mgmtd: %s, want %s" % (
+            sorted(found, key=str),
+            want,
+        )
     assert MHOP_PEER in peers(r1)
 
 
-def test_link_local_peer_without_interface_refused_by_mgmtd(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    refused_without_bfdd(
-        tgen.gears["r1"],
-        {"single-hop": [{"dest-addr": "fe80::1", "interface": "*", "vrf": "default"}]},
-        "When using link-local you must specify an interface",
-    )
-
-
-def test_link_local_multihop_peer_refused_by_mgmtd(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    refused_without_bfdd(
-        tgen.gears["r1"],
+# What bfdd could not run, refused by mgmtd's own rules: (id, the frr-bfd
+# container of l3vpn default, the text of the refusal).
+REFUSED = [
+    (
+        "multi-hop-link-local",
+        {"multi-hop": [{"address": "fe80::1", "source-address": "fe80::2"}]},
+        "l3vpn default: bfd multi-hop fe80::1 fe80::2: "
+        "a multi-hop session takes no link-local address (fe80::1)",
+    ),
+    (
+        "sbfd-echo-without-srv6",
+        {"sbfd": [{"name": "echo1", "source-address": SRC, "echo": {}}]},
+        "An S-BFD echo session needs srv6.",
+    ),
+    (
+        "sbfd-initiator-srv6-without-source",
         {
-            "multi-hop": [
-                {"source-addr": "fe80::2", "dest-addr": "fe80::1", "vrf": "default"}
-            ]
-        },
-        "Cannot use link-local address for multihop sessions",
-    )
-
-
-def test_wildcard_peer_beside_a_specific_one_refused_by_mgmtd(tgen):
-    "r1 has the peer PEER on r1-eth0: the same peer on any interface is refused."
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    refused_without_bfdd(
-        tgen.gears["r1"],
-        {"single-hop": [{"dest-addr": PEER, "interface": "*", "vrf": "default"}]},
-        "It is not allowed to configure the same peer with and without ifname",
-    )
-
-
-def test_sbfd_echo_without_destination_refused_by_mgmtd(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    refused_without_bfdd(
-        tgen.gears["r1"],
-        {
-            "sbfd-echo": [
+            "sbfd": [
                 {
-                    "source-addr": SRC,
-                    "bfd-name": "echo1",
-                    "vrf": "default",
-                    "srv6-source-ipv6": SRC,
-                    "srv6-encap-data": ["2001:db8:9::1"],
+                    "name": "init1",
+                    "source-address": SRC,
+                    "initiator": {"address": SRC2, "remote-discriminator": 100},
+                    "srv6": {"segment": ["2001:db8:9::1"]},
                 }
             ]
         },
-        "sbfd-echo session echo1 has no dest-addr",
-    )
+        'Mandatory node "source-address"',
+    ),
+]
 
 
-def test_sbfd_initiator_without_encapsulation_source_refused_by_mgmtd(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    refused_without_bfdd(
-        tgen.gears["r1"],
-        {
-            "sbfd-init": [
-                {
-                    "source-addr": SRC,
-                    "dest-addr": SRC2,
-                    "bfd-name": "init1",
-                    "vrf": "default",
-                    "remote-discr": 100,
-                    "srv6-encap-data": ["2001:db8:9::1"],
-                }
-            ]
-        },
-        "sbfd-init session init1 has srv6-encap-data without srv6-source-ipv6",
-    )
-
-
-def test_first_configuration_replaces_a_wildcard_peer_by_an_interface_peer(tgen):
-    """bfdd holds the peer V6PEER on any interface. mgmtd restarts with a
-    frr.conf that has the same peer on r1-eth0 instead: bfdd's one session
-    to it is the configured peer on r1-eth0."""
+@pytest.mark.parametrize(
+    "bfd,message", [case[1:] for case in REFUSED], ids=[case[0] for case in REFUSED]
+)
+def test_refused_by_mgmtd_while_bfdd_is_down(tgen, bfd, message):
+    """mgmtd refuses the entry while bfdd is down: running never holds what
+    bfdd would refuse. bfdd then gets its configuration and its session to
+    PEER comes up again."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    config(r1, "configure terminal\nbfd\npeer %s\n" % V6PEER)
-    assert wait_one_session(r1, V6PEER, "configured") is None
-    with frr_conf_with(r1, "bfd", " peer %s interface r1-eth0" % V6PEER, "exit"):
-        restart_mgmtd(r1)
-    assert wait_one_session(r1, V6PEER, "configured", "r1-eth0") is None
-    config(r1, "configure terminal\nbfd\nno peer %s interface r1-eth0\n" % V6PEER)
-    assert wait_no_session(r1, V6PEER) is None
+    with bfdd_down(r1):
+        native_edit_refused(
+            r1, "merge", "/", l3vpn_default(bfd), message, [TOP, L3VPNS]
+        )
+    assert wait_session(r1) is None
 
 
 def test_validated_first_configuration_leaves_no_mark(tgen):
-    """A static route's BFD holds a session to V6PEER that no peer entry
-    names. mgmtd restarts, and while bfdd waits for its first configuration
-    a commit adds the peer V6PEER: bfdd validates the configuration the
-    commit would give it (a prepare that is aborted), then gets the peer
-    with its first configuration. Once the peer and the route are gone, so
-    is the session."""
+    """A static route's BFD holds a session to V6PEER that no entry names.
+    mgmtd restarts, and while bfdd waits for its first configuration a
+    commit adds the entry of V6PEER: bfdd validates the configuration the
+    commit would give it (a prepare that is aborted), then gets the entry
+    with its first configuration. Once the entry and the route are gone,
+    so is the session."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     route = "ipv6 route 2001:db8:9::/64 %s bfd" % V6PEER
+    entry = {"address": V6PEER, "interface": "r1-eth0"}
+    line = bfd_config.single_hop(V6PEER, "r1-eth0")
     config(r1, "configure terminal\n%s\n" % route)
     assert wait_one_session(r1, V6PEER, "dynamic") is None
-    with frr_conf_with(r1, route):
+
+    def with_entry(tree):
+        default_bfd(tree)["single-hop"].append(entry)
+
+    with frr_conf_with(r1, [route], with_entry):
         r1.net.killRouterDaemons(["mgmtd"])
         error = r1.net.startRouterDaemons(["mgmtd"], replay_config=False)
         assert error == "", error
         assert wait_waiting_for_first_config(r1) is None
-        config(r1, "configure terminal\nbfd\npeer %s\n" % V6PEER)
+        bfd_config.commit(r1, [line])
         status, out, _ = r1.net.cmd_status("vtysh -b", warn=False)
         assert status == 0, "the load of frr.conf failed, exit %s\n%s" % (status, out)
         assert wait_initial_config(r1) is None
     assert wait_one_session(r1, V6PEER, "configured") is None
-    config(r1, "configure terminal\nbfd\nno peer %s\n" % V6PEER)
+    bfd_config.commit(r1, ["delete " + line])
     assert wait_one_session(r1, V6PEER, "dynamic") is None
     config(r1, "configure terminal\nno %s\n" % route)
     assert wait_no_session(r1, V6PEER) is None
@@ -583,23 +467,33 @@ def test_validated_first_configuration_leaves_no_mark(tgen):
 
 
 def test_registration_between_prepare_and_apply_shares_the_session(tgen):
-    """A commit adds the multihop peer MHOP_CLIENT_PEER and bfdd keeps its
-    apply. Meanwhile a static route's BFD registers the same multihop
+    """A commit adds the multihop entry of MHOP_CLIENT_PEER and bfdd keeps
+    its apply. Meanwhile a static route's BFD registers the same multihop
     session: its source is known once a route to the peer exists. After the
-    apply bfdd has one session to the peer, configured, and once the peer
+    apply bfdd has one session to the peer, configured, and once the entry
     and the route are gone none."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     route = "ip route 192.0.2.0/24 %s bfd multi-hop" % MHOP_CLIENT_PEER
-    peer = "peer %s multihop local-address 10.0.1.1" % MHOP_CLIENT_PEER
+    line = bfd_config.multi_hop(MHOP_CLIENT_PEER, "10.0.1.1")
     config(r1, "configure terminal\n%s\n" % route)
     assert wait_no_session(r1, MHOP_CLIENT_PEER) is None
     hook(r1, "bfdd", HOLD)
     commit = None
     try:
+        args = ["vtysh"]
+        for arg in [
+            "/!md-cli",
+            "edit-config exclusive",
+            line,
+            "commit",
+            "exit all",
+            "quit-config",
+        ]:
+            args += ["-c", arg]
         commit = r1.net.popen(
-            ["vtysh", "-c", "configure terminal", "-c", "bfd", "-c", peer],
+            args,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -612,9 +506,9 @@ def test_registration_between_prepare_and_apply_shares_the_session(tgen):
         r1.net.cmd_status("vtysh -d bfdd -c '%s'" % RELEASE, warn=False)
         if commit:
             out, _ = commit.communicate(timeout=60)
-            vtysh_ok(r1, "the commit of the peer", commit.returncode, out)
+            vtysh_ok(r1, "the commit of the entry", commit.returncode, out)
     assert wait_one_session(r1, MHOP_CLIENT_PEER, "configured") is None
-    config(r1, "configure terminal\nbfd\nno %s\n" % peer)
+    bfd_config.commit(r1, ["delete " + line])
     config(r1, "configure terminal\nno %s\n" % route)
     r1.cmd_raises("ip route del 10.0.8.0/24 via %s" % PEER)
     assert wait_no_session(r1, MHOP_CLIENT_PEER) is None
@@ -667,70 +561,12 @@ def test_peer_deleted_while_bfdd_down(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     assert MHOP_PEER in peers(r1)
-    r1.net.killRouterDaemons(["bfdd"])
-    status, out, err = r1.net.cmd_status(
-        "vtysh -c 'configure terminal' -c 'bfd' "
-        "-c 'no peer %s multihop local-address 10.0.1.1'" % MHOP_PEER,
-        warn=False,
-    )
-    vtysh_ok(r1, "the delete of the multihop peer", status, out + err)
-    running = r1.vtysh_cmd("show running-config")
-    assert "peer %s multihop" % MHOP_PEER not in running, running
-    error = r1.net.startRouterDaemons(["bfdd"], replay_config=False)
-    assert error == "", error
-    assert wait_initial_config(r1) is None
+    with bfdd_down(r1):
+        bfd_config.commit(r1, ["delete " + bfd_config.multi_hop(MHOP_PEER, "10.0.1.1")])
+        entries = configured_entries(r1, "multi-hop")
+        assert not [e for e in entries if e["address"] == MHOP_PEER], entries
     assert wait_session(r1) is None
     assert MHOP_PEER not in peers(r1)
-
-
-def test_sbfd_reflector_set(tgen):
-    """A value and two ranges of one command: one entry each, a range from
-    its first to its last discriminator."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    fresh_reflectors(
-        r1, "sbfd reflector source-address %s discriminator 100 200-202 300-399" % SRC
-    )
-    want = {(100, 100): SRC, (200, 202): SRC, (300, 399): SRC}
-    assert wait_reflectors(r1, want) is None
-
-
-def test_sbfd_reflector_overlap_with_the_same_source_merges(tgen):
-    """A range over entries of its own source adds what they lack: the
-    entries and the range become one entry."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    fresh_reflectors(
-        r1, "sbfd reflector source-address %s discriminator 100-199 300-310" % SRC
-    )
-    reflector_config(r1, "sbfd reflector source-address %s discriminator 150-250" % SRC)
-    assert wait_reflectors(r1, {(100, 250): SRC, (300, 310): SRC}) is None
-    reflector_config(r1, "sbfd reflector source-address %s discriminator 240-305" % SRC)
-    assert wait_reflectors(r1, {(100, 310): SRC}) is None
-    reflector_config(
-        r1, "sbfd reflector source-address %s discriminator 120 130-140" % SRC
-    )
-    assert wait_reflectors(r1, {(100, 310): SRC}) is None
-
-
-def test_sbfd_reflector_overlap_with_another_source_keeps_it(tgen):
-    """A range over entries of another source leaves their discriminators
-    with their source and adds the rest with its own."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    fresh_reflectors(r1, "sbfd reflector source-address %s discriminator 100-199" % SRC)
-    reflector_config(
-        r1, "sbfd reflector source-address %s discriminator 150-250" % SRC2
-    )
-    assert wait_reflectors(r1, {(100, 199): SRC, (200, 250): SRC2}) is None
-    reflector_config(r1, "sbfd reflector source-address %s discriminator 120" % SRC2)
-    assert wait_reflectors(r1, {(100, 199): SRC, (200, 250): SRC2}) is None
-    reflector_config(r1, "sbfd reflector source-address %s discriminator 50-300" % SRC2)
-    want = {(50, 99): SRC2, (100, 199): SRC, (200, 300): SRC2}
-    assert wait_reflectors(r1, want) is None
 
 
 def test_sbfd_reflector_overlap_refused(tgen):
@@ -740,237 +576,67 @@ def test_sbfd_reflector_overlap_refused(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    fresh_reflectors(r1, "sbfd reflector source-address %s discriminator 100-199" % SRC)
-    want = {(100, 199): SRC}
+    fresh_reflectors(r1, (100, 199))
+    want = {(100, 199)}
     assert wait_reflectors(r1, want) is None
-
-    def entry(first, last, source):
-        return {
-            "frr-bfdd:bfdd": {
-                "bfd": {
-                    "sbfd-reflector": [
-                        {
-                            "first-discriminator": first,
-                            "last-discriminator": last,
-                            "source-address": source,
-                        }
-                    ]
-                }
-            }
-        }
 
     def unchanged():
         assert wait_reflectors(r1, want) is None
 
-    for first, last, source, message in [
-        (150, 160, SRC2, "100-199 and 150-160 overlap"),
-        (50, 100, SRC, "50-100 and 100-199 overlap"),
-        (199, 199, SRC, "100-199 and 199 overlap"),
-        (300, 299, SRC, "last discriminator"),
+    for first, last, message in [
+        (150, 160, "100-199 and 150-160 overlap"),
+        (50, 100, "50-100 and 100-199 overlap"),
+        (199, 199, "100-199 and 199 overlap"),
+        (300, 299, "last-discriminator is lower than first-discriminator."),
     ]:
         native_edit_refused(
             r1,
             "merge",
             "/",
-            entry(first, last, source),
+            reflector_tree(first, last),
             message,
-            [BFDD],
+            [TOP],
             unchanged,
         )
 
 
-def test_sbfd_reflector_delete_exact(tgen):
-    "A delete of exactly an entry's range, or of its single value, deletes it."
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    fresh_reflectors(
-        r1, "sbfd reflector source-address %s discriminator 100-199 300" % SRC
-    )
-    reflector_config(r1, "no sbfd reflector 100 199")
-    assert wait_reflectors(r1, {(300, 300): SRC}) is None
-    reflector_config(r1, "no sbfd reflector 300")
-    assert wait_reflectors(r1, {}) is None
-
-
-def test_sbfd_reflector_delete_cuts_and_splits(tgen):
-    """A delete of a part of an entry cuts it at either end, or splits it in
-    two where the part lies inside, a single value included."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    fresh_reflectors(r1, "sbfd reflector source-address %s discriminator 100-199" % SRC)
-    reflector_config(r1, "no sbfd reflector 100 120")
-    assert wait_reflectors(r1, {(121, 199): SRC}) is None
-    reflector_config(r1, "no sbfd reflector 190 199")
-    assert wait_reflectors(r1, {(121, 189): SRC}) is None
-    reflector_config(r1, "no sbfd reflector 150")
-    assert wait_reflectors(r1, {(121, 149): SRC, (151, 189): SRC}) is None
-    reflector_config(r1, "no sbfd reflector 130 140")
-    want = {(121, 129): SRC, (141, 149): SRC, (151, 189): SRC}
-    assert wait_reflectors(r1, want) is None
-
-
-def test_sbfd_reflector_delete_across_entries(tgen):
-    """A delete over several entries deletes those inside and cuts those
-    across its ends. A range with nothing in it is no error, a single value
-    that is not there is, as before."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    fresh_reflectors(
-        r1,
-        "sbfd reflector source-address %s discriminator 100-199 300-399 500" % SRC,
-        "sbfd reflector source-address %s discriminator 200-299" % SRC2,
-    )
-    reflector_config(r1, "no sbfd reflector 150 350")
-    want = {(100, 149): SRC, (351, 399): SRC, (500, 500): SRC}
-    assert wait_reflectors(r1, want) is None
-    reflector_config(r1, "no sbfd reflector 600 700")
-    assert wait_reflectors(r1, want) is None
-    status, out = vtysh_lines(
-        r1, ["configure terminal", "bfd", "no sbfd reflector 600"]
-    )
-    refused(r1, "no sbfd reflector 600", status, out, "does not exist")
-    assert wait_reflectors(r1, want) is None
-
-
-def test_sbfd_reflector_delete_all(tgen):
-    "no sbfd reflector, with or without all, deletes every entry."
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    for command in ("no sbfd reflector all", "no sbfd reflector"):
-        fresh_reflectors(
-            r1,
-            "sbfd reflector source-address %s discriminator 7 100-199" % SRC,
-            "sbfd reflector source-address %s discriminator 4294967000-4294967295"
-            % SRC2,
-        )
-        want = {(7, 7): SRC, (100, 199): SRC, (4294967000, 4294967295): SRC2}
-        assert wait_reflectors(r1, want) is None
-        reflector_config(r1, command)
-        assert wait_reflectors(r1, {}) is None
-
-
-def test_sbfd_reflector_command_beside_an_incomplete_candidate_entry(tgen):
-    """Another session removed the last discriminator of an entry from the
-    candidate and did not commit: a reflector command refuses to compute
-    from that entry, mgmtd answers and nothing changes."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    fresh_reflectors(r1, "sbfd reflector source-address %s discriminator 100-199" % SRC)
-    assert wait_reflectors(r1, {(100, 199): SRC}) is None
-    reply = command_beside_staged(
-        r1,
-        "delete",
-        BFDD + "/bfd/sbfd-reflector[first-discriminator='100']/last-discriminator",
-        "sbfd reflector source-address %s discriminator 300" % SRC,
-    )
-    want = "The sbfd reflector entry 100 of the candidate has no last-discriminator"
-    assert (
-        reply is not None and reply[1] == CMD_WARNING_CONFIG_FAILED and want in reply[0]
-    ), "the command beside the incomplete entry answered %r, want %r" % (reply, want)
-    assert wait_reflectors(r1, {(100, 199): SRC}) is None
-
-
-def test_sbfd_reflector_command_asks_for_the_candidate_also_without_a_change(tgen):
-    """While a load (configure terminal file-lock) of another session holds
-    the candidate, a reflector command is refused, also one that would
-    change nothing."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    line = "sbfd reflector source-address %s discriminator 100-199" % SRC
-    fresh_reflectors(r1, line)
-    assert wait_reflectors(r1, {(100, 199): SRC}) is None
-    steps = [
-        ["a", "mgmtd", "enable", CMD_SUCCESS],
-        ["a", "mgmtd", "configure terminal", CMD_SUCCESS],
-        ["a", "mgmtd", "bfd", CMD_SUCCESS],
-        ["b", "mgmtd", "enable", CMD_SUCCESS],
-        ["b", "mgmtd", "configure terminal file-lock", CMD_SUCCESS],
-        ["a", "mgmtd", line],
-    ]
-    replies = vty_recorder.run_steps(r1, steps)
-    assert len(replies) == len(steps), "a setup step failed: %s" % replies
-    reply = replies[-1]
-    assert (
-        reply.code != CMD_SUCCESS and b"could not lock candidate DS" in reply.output
-    ), (
-        "the command that changes nothing answered %r while the load held the candidate"
-        % (reply,)
-    )
-    assert wait_reflectors(r1, {(100, 199): SRC}) is None
-
-
-def test_sbfd_reflector_running_config_read_back(tgen):
-    """The reflector lines of the running configuration, entered again
-    after a delete of all, give the same entries."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    fresh_reflectors(
-        r1,
-        "sbfd reflector source-address %s discriminator 7 100-199 300-399" % SRC,
-        "sbfd reflector source-address %s discriminator 200-299 4294967295" % SRC2,
-    )
-    want = {
-        (7, 7): SRC,
-        (100, 199): SRC,
-        (200, 299): SRC2,
-        (300, 399): SRC,
-        (4294967295, 4294967295): SRC2,
-    }
-    assert wait_reflectors(r1, want) is None
-    lines = running_reflectors(r1)
-    fresh_reflectors(r1, *lines)
-    assert wait_reflectors(r1, want) is None
-
-
 def test_sbfd_reflector_kept_over_restarts(tgen):
     """bfdd restarted alone gets the entries back from mgmtd. mgmtd
-    restarted with a frr.conf that holds the reflector lines of the running
-    configuration has the same entries, and so has bfdd."""
+    restarted with a frr.conf that holds the same entries has them, and so
+    has bfdd."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    fresh_reflectors(
-        r1,
-        "sbfd reflector source-address %s discriminator 7 100-199" % SRC,
-        "sbfd reflector source-address %s discriminator 200-299" % SRC2,
-    )
-    want = {(7, 7): SRC, (100, 199): SRC, (200, 299): SRC2}
+    ranges = [(7, 7), (100, 199), (200, 299)]
+    fresh_reflectors(r1, *ranges)
+    want = set(ranges)
     assert wait_reflectors(r1, want) is None
 
     restart_bfdd(r1)
     assert wait_reflectors(r1, want) is None
 
-    lines = ["bfd"] + running_reflectors(r1) + ["exit"]
-    r1.cmd_raises("cp /etc/frr/frr.conf /etc/frr/frr.conf.saved")
-    r1.cmd_raises(
-        "printf '%%s\\n' %s >> /etc/frr/frr.conf"
-        % " ".join(shlex.quote(line) for line in lines)
-    )
-    try:
+    def with_entries(tree):
+        tree["frr-bfd:bfd"]["sbfd-reflector"] = [
+            {"first-discriminator": first, "last-discriminator": last}
+            for first, last in ranges
+        ]
+
+    with frr_conf_with(r1, change=with_entries):
         restart_mgmtd(r1)
         assert wait_reflectors(r1, want) is None
         assert wait_session(r1) is None
-    finally:
-        r1.cmd_raises("mv /etc/frr/frr.conf.saved /etc/frr/frr.conf")
 
 
 def test_sbfd_reflector_gone_with_a_new_mgmtd(tgen):
-    """mgmtd restarted with frr.conf, which has no reflector: bfdd drops
-    the reflector it holds, and keeps its sessions."""
+    """mgmtd restarted with frr.conf, which has no reflector entry: bfdd
+    drops the entry it holds, and keeps its sessions."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    fresh_reflectors(r1, "sbfd reflector source-address %s discriminator 7" % SRC)
-    assert wait_reflectors(r1, {(7, 7): SRC}) is None
+    fresh_reflectors(r1, (7, 7))
+    assert wait_reflectors(r1, {(7, 7)}) is None
     restart_mgmtd(r1)
-    assert wait_reflectors(r1, {}) is None
+    assert wait_reflectors(r1, set()) is None
     assert wait_session(r1) is None
 
 

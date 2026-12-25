@@ -32,7 +32,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -73,7 +73,9 @@ def set_key(keystring, algorithm):
             cryptographic-algorithm {}
             exit
             exit
-            """.format(keystring, algorithm)
+            """.format(
+                keystring, algorithm
+            )
         )
 
 
@@ -81,18 +83,13 @@ def use_keychain(name):
     "Point both peers at a keychain."
     logger.info("pointing both peers at keychain %s", name)
     peer = {"rt1": "10.0.1.2", "rt2": "10.0.1.1"}
-    local = {"rt1": "10.0.1.1", "rt2": "10.0.1.2"}
     iface = {"rt1": "eth-rt2", "rt2": "eth-rt1"}
     for rname in ROUTERS:
-        get_topogen().gears[rname].vtysh_cmd(
-            """
-            configure terminal
-            bfd
-            peer {} local-address {} interface {}
-            authentication key-chain {}
-            exit
-            exit
-            """.format(peer[rname], local[rname], iface[rname], name)
+        bfd_config.setting(
+            get_topogen().gears[rname],
+            bfd_config.single_hop(peer[rname], iface[rname]),
+            "authentication key-chain",
+            '"%s"' % name,
         )
 
 

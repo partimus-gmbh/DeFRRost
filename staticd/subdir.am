@@ -43,6 +43,7 @@ staticd_staticd_SOURCES = staticd/static_main.c
 staticd_staticd_LDADD = staticd/libstatic.a lib/libfrr.la $(LIBCAP) $(LIBYANG_LIBS) $(UST_LIBS)
 
 nodist_staticd_staticd_SOURCES = \
-	yang/frr-bfdd.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
 	yang/frr-staticd.yang.c \
 	# end

@@ -31,19 +31,12 @@ extern void bgp_bfd_peer_config_write(struct vty *vty, struct peer *peer, const 
  */
 extern void bgp_bfd_show_info(struct vty *vty, struct peer *peer, json_object *json_neigh);
 
-/**
- * When called on a group it applies configuration to all peers in that group,
- * otherwise just applies the configuration to a single peer.
- *
- * This function should be called when configuration changes either on group
- * or peer.
- *
- * \param p the BGP peer pointer.
- * \param pg the BGP group to copy configuration from (it is usually
- *           `p->group` exception when copying new group configuration
- *           see `peer_group2peer_config_copy` function case).
+/*
+ * Hand the BFD configuration of peer (not a group: bgpd resolves the
+ * inheritance of its configuration before) to its BFD session, and
+ * install the session.
  */
-extern void bgp_peer_config_apply(struct peer *p, struct peer_group *pg);
+extern void bgp_peer_config_apply(struct peer *p);
 
 /**
  * Allocates and configure BFD session for peer. If it is already configured,
@@ -55,7 +48,7 @@ extern void bgp_peer_config_apply(struct peer *p, struct peer_group *pg);
 extern void bgp_peer_configure_bfd(struct peer *p, bool manual);
 
 /**
- * Removes BFD configuration from either peer or peer group.
+ * Removes the BFD configuration of a peer.
  */
 extern void bgp_peer_remove_bfd_config(struct peer *p);
 

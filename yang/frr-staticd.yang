@@ -20,8 +20,8 @@ module frr-staticd {
     prefix inet;
   }
 
-  import frr-bfdd {
-    prefix frr-bfdd;
+  import frr-bfd {
+    prefix frr-bfd;
   }
 
   import frr-vrf {
@@ -62,6 +62,12 @@ module frr-staticd {
      THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-16 {
+    description
+      "The BFD monitoring leaves are the module's own. The profile names a
+       profile of frr-bfd.";
+  }
 
   revision 2026-04-19 {
     description
@@ -154,7 +160,35 @@ module frr-staticd {
         presence
           "Present if BFD configuration is available.";
         description "BFD monitoring options.";
-        uses frr-bfdd:bfd-monitoring;
+        leaf source {
+          type inet:ip-address;
+          description
+            "Source address to use for liveness check.
+
+             When source is not set and multi-hop is `false` the source
+             address will be `0.0.0.0` (any).
+
+             When source is not set and multi-hop is `true` the source
+             address will be automatic selected through Next Hop Tracking (NHT).";
+        }
+
+        leaf multi-hop {
+          type boolean;
+          default false;
+          description
+            "Use multi hop session instead of single hop.";
+        }
+
+        leaf profile {
+          type leafref {
+            path "/frr-bfd:bfd/frr-bfd:profile/frr-bfd:name";
+            require-instance false;
+          }
+          description
+            "A BFD profile of frr-bfd. A name that no profile has yet is
+             taken: the session runs on the defaults until the profile
+             exists.";
+        }
       }
     }
   }

@@ -13,7 +13,7 @@ link-local address on r1-eth0.
 
 The steps of test_bgp_model_neighbor_bfd on the interface neighbor:
 
-- G enables BFD with the profile "slow" of r1's bfdd, the neighbor's own
+- G enables BFD with the frr-bfd profile "slow" of r1, the neighbor's own
   enabled false: no BFD session;
 - the neighbor's false removed: r2 sees the session up with the profile's
   multiplier (7), and the BGP session stays (its uptime grows);
@@ -44,10 +44,10 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from interface_lib import link_local, setters_refused, start_two_links, talks
+from lib import bfd_config
 from neighbor_lib import (
     INSTANCE,
     backend,
-    classic,
     commit,
     established,
     interface_peer,
@@ -66,11 +66,12 @@ R2_IF = "r2-eth0"
 IFACE = "/interface-neighbor[interface='%s']" % R1_IF
 GROUP = "/group[name='G']"
 SLOW = 7
-SLOW_PROFILE = (
-    "bfd\n profile slow\n  detect-multiplier %d\n"
-    "  receive-interval 1000\n  transmit-interval 1000\n" % SLOW
-)
-CALM_PROFILE = "bfd\n profile calm\n  detect-multiplier 5\n"
+SLOW_PROFILE = [
+    bfd_config.profile("slow") + " detect-multiplier %d" % SLOW,
+    bfd_config.profile("slow") + " receive-interval 1000",
+    bfd_config.profile("slow") + " transmit-interval 1000",
+]
+CALM_PROFILE = [bfd_config.profile("calm") + " detect-multiplier 5"]
 MULTIPLIER, RX, TX = 4, 1200, 1500
 
 
@@ -182,8 +183,8 @@ def test_enabled_false_under_the_group_profile(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic(r1, SLOW_PROFILE)
-    classic(r2, CALM_PROFILE)
+    bfd_config.commit(r1, SLOW_PROFILE)
+    bfd_config.commit(r2, CALM_PROFILE)
     interface_peer(r2, 65002, R2_IF, {"bfd": {"enabled": True, "profile": "calm"}})
     tree = dict(INSTANCE)
     tree["neighbor-defaults"] = {"timers": {"connect-retry": 1}}

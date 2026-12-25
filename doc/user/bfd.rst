@@ -37,9 +37,9 @@ Starting BFD
 .. include:: config-include.rst
 
 *bfdd* is a backend of *mgmtd*. *mgmtd* holds the configuration of
-*bfdd*: the ``bfd`` node with its peers, profiles and sbfd reflectors, the
-key chains the peers and profiles use, and the host and logging settings.
-*mgmtd* reads it from :file:`frr.conf` (or :file:`bfdd.conf`) and gives it
+*bfdd*: the sessions, profiles and sbfd reflector entries of ``frr-bfd``
+(:ref:`bfd-md-configuration`), the key chains they use, and the host and
+logging settings. *mgmtd* reads it from :file:`frr.conf` and gives it
 to *bfdd* every time *bfdd* connects, so *bfdd* restarted alone gets its
 sessions back. *bfdd* reads no configuration file itself, ignores SIGHUP,
 and keeps its own ``show``, ``clear`` and ``debug`` commands. Its own vty
@@ -111,38 +111,173 @@ may also be specified (:ref:`common-invocation-options`).
 
 .. _bfd-commands:
 
-BFDd Commands
-=============
+.. _bfd-md-configuration:
 
-.. clicmd:: bfd
+BFD Configuration
+=================
 
-   Opens the BFD daemon configuration node.
+BFD is configured in the MD-CLI (:ref:`md-cli`) through the model
+``frr-bfd``. Profiles and sbfd reflector entries are under
+``/configure bfd``, the sessions of a VRF under the l3vpn of that VRF,
+``/configure services l3vpn NAME bfd``. The l3vpn ``default`` holds the
+sessions of the default VRF. An l3vpn's VRF is its ``vrf`` leaf, else its
+name.
 
-.. clicmd:: peer <A.B.C.D|X:X::X:X> [{multihop|local-address <A.B.C.D|X:X::X:X>|interface IFNAME|vrf NAME}]
+::
 
-   Creates and configures a new BFD peer to listen and talk to.
+   edit-config exclusive
+   /configure bfd profile "fast" detect-multiplier 4
+   /configure bfd profile "fast" receive-interval 150
+   /configure bfd profile "fast" transmit-interval 150
+   /configure services l3vpn "default" bfd single-hop 192.168.0.1 "eth0" profile "fast"
+   /configure services l3vpn "default" bfd multi-hop 192.168.0.2 192.168.0.3
+   commit
+   quit-config
 
-   `multihop` tells the BFD daemon that we should expect packets with
-   TTL less than 254 (because it will take more than one hop) and to
-   listen on the multihop port (4784). When using multi-hop mode
-   `echo-mode` will not work (see :rfc:`5883` section 3).
+A session entry is one BFD session, keyed as the session itself is:
 
-   `local-address` provides a local address that we should bind our
-   peer listener to and the address we should use to send the packets.
-   This option is mandatory for IPv6.
+``single-hop ADDRESS INTERFACE``
+   A single hop session (:rfc:`5881`) to ADDRESS on INTERFACE. Every single
+   hop session names its interface. ``source-address`` sets the local
+   address, else the interface's first address of the family is used.
 
-   `interface` selects which interface we should use.
+``multi-hop ADDRESS SOURCE-ADDRESS``
+   A multi hop session (:rfc:`5883`) to ADDRESS from SOURCE-ADDRESS. A
+   multi hop session takes no link-local address, neither as its peer nor
+   as its source.
 
-   `vrf` selects which domain we want to use.
+``sbfd NAME``
+   A seamless BFD session (:ref:`sbfd`), named on the router: a name is
+   unique over all l3vpns. ``source-address`` is the local address,
+   ``initiator`` (``address`` and ``remote-discriminator``) or ``echo``
+   chooses the mode, ``srv6`` (``source-address`` and up to six
+   ``segment`` addresses, in their order) the SRv6 encapsulation. An echo
+   session and an IPv4 initiator need ``srv6``. ``multi-hop true`` makes a
+   multi hop session.
 
+An address is never the unspecified address nor an IPv4-mapped IPv6
+address: give the IPv4 address.
 
-.. clicmd:: profile WORD
+A session entry and a client (BGP, a static route, IS-IS, OSPF, PIM) that
+ask for the same session share it. A client that names no interface (a
+static route's gateway, for one) or no source address asks for a session
+that matches every entry to that peer in the VRF. One peer address on two
+interfaces of one VRF is then a limit: of two single hop entries to it,
+one on each interface, the first takes the client's session and the
+second holds no session. The second entry's state says so in
+``no-session-reason`` (``another-entry-holds-it``) and has no
+``local-discriminator``, and ``show bfd peers`` names the entry. It takes
+a session of its own in the commit that removes the first entry.
 
-   Creates a peer profile that can be configured in multiple peers.
+``profile NAME`` names a profile of ``/configure bfd``. A session entry or
+a BGP neighbor can name only a profile that exists, and a profile they
+name cannot be deleted. The BFD of a static route, IS-IS, OSPF and PIM
+name a profile by its name alone: a name that no profile has yet is
+taken, and the session runs on the defaults until the profile exists.
 
-   Deleting the profile will cause all peers using it to reset to the default
-   values.
+Settings
+--------
 
+A profile and a session entry take the same settings. None of them has a
+default in the model: a session runs with the value its entry sets, else
+with the value of its profile, else with the default named below.
+
+``admin-state enable|disable``
+   ``disable`` sends 'administrative down' to the peer and keeps the
+   session down. Default ``enable``.
+
+``detect-multiplier (1-255)``
+   Packets lost before the session is down. The larger of the local
+   system's ``transmit-interval`` and the remote system's
+   ``receive-interval``, times this value, is the detection time of the
+   remote system. Default 3.
+
+``receive-interval (10-4294967)``
+   The minimum interval, in milliseconds, at which this system can receive
+   control packets. Default 300.
+
+``transmit-interval (10-4294967)``
+   The minimum interval, in milliseconds, less jitter, at which this
+   system wants to send control packets. Default 300.
+
+``echo enabled true|false``
+   Echo mode, single hop sessions only (:rfc:`5883` section 3 rules it out
+   for multi hop sessions). Without distributed BFD, echo mode works only
+   with FRR on the other end. Raise ``transmit-interval`` with it to save
+   bandwidth. Default false.
+
+``echo transmit-interval (10-4294967)``
+   The minimum interval, in milliseconds, at which this system wants to
+   send echo packets. Default 50.
+
+``echo receive-interval <0|(10-4294967)>``
+   The minimum interval, in milliseconds, at which this system can receive
+   echo packets, 0 for none. Default 50.
+
+``demand-mode true|false``
+   Asks the peer to stop sending control packets periodically: the path is
+   then checked only by a Poll Sequence, which starts when the contents of
+   a control packet would change. Nothing starts one on its own, so demand
+   mode on both ends without echo mode can leave a failed path unnoticed.
+   Pair it with echo mode, or make sure something else checks the path.
+   Default false.
+
+``passive true|false``
+   The session does not start the connection: it waits for a control
+   packet of the peer before it replies. Useful on the central node of a
+   star network. Default false.
+
+``minimum-ttl (1-254)``
+   Multi hop sessions only: the minimum TTL of a control packet that is
+   received. Default 254: one hop between the two systems.
+
+``log-session-changes true|false``
+   Logs the session's transitions into and out of Up. Default false.
+
+``authentication key-chain NAME``
+   The key chain (``key chain NAME`` of the classic CLI) whose keys
+   authenticate the session's packets. The key chain must exist and cannot
+   be deleted while a profile or a session entry names it. The following
+   ``cryptographic-algorithm`` values are supported:
+
+   - ``cleartext``: Simple Password authentication.
+   - ``sha-1``: Keyed SHA1 as RFC 5880 Section 6.7.4 describes. Use this
+     to interoperate with other BFD implementations.
+   - ``hmac-sha-1``: Keyed SHA1 computed as an HMAC-SHA1 over the packet.
+     It only interoperates with FRR using ``hmac-sha-1``.
+
+   A key is used only if its ``cryptographic-algorithm`` is one of those,
+   and if its ``key-string`` is within the length RFC 5880 allows: 1 to 16
+   bytes for clear text, up to 20 bytes for keyed SHA1. A key defaults to
+   no algorithm, so configuring ``key-string`` on its own leaves nothing
+   the session can use.
+
+   A session whose key chain holds no usable key stays down. It is not
+   brought up unauthenticated, since that would leave the link
+   unprotected while the configuration says otherwise. ``show bfd peer``
+   distinguishes the two: authentication is reported as enabled once a
+   key is in effect, and as configured when only the key chain is.
+
+   The key chain and ``meticulous`` come from one layer: the session
+   entry's where it sets the key chain, else the profile's. S-BFD sessions
+   take no authentication.
+
+``authentication meticulous true|false``
+   Meticulous keyed SHA1 when the key chain's algorithm is ``sha-1`` or
+   ``hmac-sha-1``. Needs ``key-chain`` in the same layer.
+
+A change of a profile reaches every session that uses it without taking
+the session down.
+
+sbfd reflector entries
+----------------------
+
+``/configure bfd sbfd-reflector FIRST last-discriminator LAST`` answers
+S-BFD initiators for the discriminators FIRST to LAST, a single
+discriminator where both are equal. Two entries do not overlap.
+
+Show Commands
+-------------
 
 .. clicmd:: show bfd [vrf NAME] peers [json]
 
@@ -160,166 +295,27 @@ BFDd Commands
 
    Show the BFD data plane (distributed BFD) statistics.
 
-
-.. _bfd-peer-config:
-
-Peer / Profile Configuration
-----------------------------
-
-BFD peers and profiles share the same BFD session configuration commands.
-
-.. clicmd:: detect-multiplier (1-255)
-
-   Configures the detection multiplier to determine packet loss. The
-   larger value of a comparison between the local system's `transmit-interval`
-   and the remote system's `receive-interval` will be multiplied by this value
-   to determine the connection loss detection timer on the remote system. The
-   default value is 3.
-
-   Example: when the local system has `detect-multiplier 3` with
-   `transmit-interval 300`, and the remote system has `receive-interval 200`
-   the remote system will detect failures only after 900 milliseconds without
-   receiving packets.
-
-.. clicmd:: receive-interval (10-4294967)
-
-   Configures the minimum interval that this system is capable of
-   receiving control packets. The default value is 300 milliseconds.
-
-.. clicmd:: transmit-interval (10-4294967)
-
-   The minimum transmission interval (less jitter) that this system
-   wants to use to send BFD control packets. Defaults to 300ms.
-
-.. clicmd:: echo receive-interval <disabled|(10-4294967)>
-
-   Configures the minimum interval that this system is capable of
-   receiving echo packets. Disabled means that this system doesn't want
-   to receive echo packets. The default value is 50 milliseconds.
-
-.. clicmd:: echo transmit-interval (10-4294967)
-
-   The minimum transmission interval (less jitter) that this system
-   wants to use to send BFD echo packets. Defaults to 50ms.
-
-.. clicmd:: echo-mode
-
-   Enables or disables the echo transmission mode. This mode is disabled
-   by default. If you are not using distributed BFD then echo mode works
-   only when the peer is also FRR.
-
-   It is recommended that the transmission interval of control packets
-   to be increased after enabling echo-mode to reduce bandwidth usage.
-   For example: `transmit-interval 2000`.
-
-   Echo mode is not supported on multi-hop setups (see :rfc:`5883`
-   section 3).
-
-.. clicmd:: demand-mode
-
-   Enables or disables demand mode. This mode is disabled by default.
-
-   In demand mode this system asks the peer to cease periodic control
-   packet transmission, on the understanding that connectivity is
-   verified by some other means. The path is then verified only when a
-   Poll Sequence is initiated, which happens when the contents of a
-   control packet would otherwise change.
-
-   Because nothing initiates a Poll Sequence on its own, enabling
-   demand mode on both ends of a connection without `echo-mode` can
-   leave a failed path undetected: neither system transmits and
-   neither runs a detection timer. Pair demand mode with `echo-mode`,
-   or ensure some other mechanism verifies the path.
-
-   Unlike echo mode, demand mode is supported on multi-hop setups.
-
-.. clicmd:: shutdown
-
-   Enables or disables the peer. When the peer is disabled an
-   'administrative down' message is sent to the remote peer.
+The state of every session, of those other daemons ask for as well, is
+the list ``session`` of ``frr-bfd``:
+``show mgmt get-data /frr-bfd:bfd/session``.
 
 
-.. clicmd:: passive-mode
+.. _bfd-client-values:
 
-   Mark session as passive: a passive session will not attempt to start
-   the connection and will wait for control packets from peer before it
-   begins replying.
+Values of the Sessions Other Daemons Ask For
+--------------------------------------------
 
-   This feature is useful when you have a router that acts as the
-   central node of a star network and you want to avoid sending BFD
-   control packets you don't need to.
+A daemon that asks ``bfdd`` for a session (BGP, IS-IS, OSPF, PIM, static
+routes) sends its detect multiplier, receive interval and transmit
+interval with it. A value the daemon sets runs the session. A value it
+leaves unset takes the value of the profile the daemon names, else the
+default.
 
-   The default is active-mode (or ``no passive-mode``).
-
-.. clicmd:: minimum-ttl (1-254)
-
-   For multi hop sessions only: configure the minimum expected TTL for
-   an incoming BFD control packet.
-
-   This feature serves the purpose of thightening the packet validation
-   requirements to avoid receiving BFD control packets from other
-   sessions.
-
-   The default value is 254 (which means we only expect one hop between
-   this system and the peer).
-
-.. clicmd:: log-session-changes
-
-   Enables or disables logging of session state transitions into Up
-   state or when the session transitions from Up state to Down state.
-
-.. clicmd:: authentication key-chain NAME
-
-   Configure peer or profile to use a key-chain. That key-chain refers
-   to a list of available key tuple made up of a crypto algorithm and
-   a key-string. Those values are used in BFD packets. The following
-   ``cryptographic-algorithm`` values are supported:
-
-   - ``cleartext``: Simple Password authentication.
-   - ``sha-1``: Keyed SHA1 as RFC 5880 Section 6.7.4 describes. Use this
-     to interoperate with other BFD implementations.
-   - ``hmac-sha-1``: Keyed SHA1 computed as an HMAC-SHA1 over the packet.
-     Earlier releases used this for keyed SHA1. It only interoperates
-     with FRR using ``hmac-sha-1``, so both ends of a session have to be
-     changed to ``sha-1`` together.
-
-   A key is used only if its ``cryptographic-algorithm`` is one of those,
-   and if its ``key-string`` is within the length RFC 5880 allows: 1 to 16
-   bytes for clear text, up to 20 bytes for keyed SHA1. A key defaults to
-   no algorithm, so configuring ``key-string`` on its own leaves nothing
-   the session can use.
-
-   A session whose key-chain holds no usable key stays down. It is not
-   brought up unauthenticated, since that would leave the link
-   unprotected while the configuration says otherwise. ``show bfd peer``
-   distinguishes the two: authentication is reported as enabled once a
-   key is in effect, and as configured when only the key-chain is.
-
-   A peer may refer to a key-chain that is not configured yet. Until it
-   is, the peer uses the key-chain of its profile if any, and is not
-   authenticated otherwise.
-
-.. clicmd:: authentication algorithm meticulous
-
-   Configure peer or profile to use meticulous mode when the key-chain
-   is configured with a ``sha-1`` or ``hmac-sha-1`` crypto algorithm.
-
-BFD Peer Specific Commands
---------------------------
-
-.. clicmd:: profile BFDPROF
-
-   Configure peer to use the profile configurations.
-
-   Notes:
-
-   - Profile configurations can be overridden on a peer basis by specifying
-     non-default parameters in peer configuration node.
-   - Non existing profiles can be configured and they will only be applied
-     once they start to exist.
-   - If the profile gets updated the new configuration will be applied to all
-     peers with the profile without interruptions.
-
+``bgpd --model`` says of each value whether a neighbor, its group
+or another layer sets it: ``detect-multiplier 3`` under a profile of 5
+runs 3. The other daemons do not say it, and a value equal to the
+default counts as unset for them: their sessions take the profile's
+value there.
 
 .. _bfd-isis-peer-config:
 
@@ -440,6 +436,12 @@ The following commands are available inside the configuration node:
    ``X:X::X:X`` and use the gateway address as BFD peer destination
    address.
 
+``profile BFDPROF`` names a profile of ``frr-bfd``
+(:ref:`bfd-md-configuration`): a name no profile has yet is taken, and the
+session runs on the defaults until the profile exists. A name no profile
+can have (longer than 63 characters, or not of letters, digits, ``.``,
+``_`` and ``-`` starting with a letter or digit) is refused.
+
 The static routes when uninstalled will no longer show up in the output of
 the command ``show ip route`` or ``show ipv6 route``, instead we must use the
 BFD static route show command to see these monitored route status.
@@ -471,76 +473,39 @@ BFD static route show command to see these monitored route status.
 Configuration
 =============
 
-Before applying ``bfdd`` rules to integrated daemons (like BGPd), we must
-create the corresponding peers inside the ``bfd`` configuration node.
-
-Here is an example of BFD configuration:
-
-::
-
-    bfd
-     peer 192.168.0.1
-       no shutdown
-     !
-    !
-
-Peers can be identified by its address (use ``multihop`` when you need
-to specify a multi hop peer).
-
-Here are the available peer configurations:
+Before a daemon such as BGP asks ``bfdd`` for a session, nothing needs to
+be configured in BFD: a session entry is for a session ``bfdd`` runs on
+its own, a profile for settings the entries and the daemons share. Here
+is an example, in one commit of the MD-CLI: a profile ``fast``, a session
+with it, a session with it and its own receive interval, a multi hop
+session that is administratively down, a session in the VRF ``foo`` (its
+l3vpn is named after it), and a session with its own timers.
 
 ::
 
-   bfd
-    ! Configure a fast profile
-    profile fast
-     receive-interval 150
-     transmit-interval 150
-    !
+   edit-config exclusive
+   /configure bfd profile "fast" receive-interval 150
+   /configure bfd profile "fast" transmit-interval 150
+   /configure services l3vpn "default" bfd single-hop 192.168.0.6 "eth0" profile "fast"
+   /configure services l3vpn "default" bfd single-hop 192.168.0.7 "eth0" profile "fast"
+   /configure services l3vpn "default" bfd single-hop 192.168.0.7 "eth0" receive-interval 500
+   /configure services l3vpn "default" bfd multi-hop 192.168.0.2 192.168.0.3 admin-state disable
+   /configure services l3vpn "foo" bfd single-hop 192.168.0.3 "eth1"
+   /configure services l3vpn "default" bfd single-hop 192.168.0.4 "eth0" detect-multiplier 50
+   /configure services l3vpn "default" bfd single-hop 192.168.0.4 "eth0" receive-interval 60000
+   /configure services l3vpn "default" bfd single-hop 192.168.0.4 "eth0" transmit-interval 3000
+   commit
+   quit-config
 
-    ! Configure peer with fast profile
-    peer 192.168.0.6
-     profile fast
-     no shutdown
-    !
+``info /configure bfd`` and ``info /configure services`` show it. A
+session goes with its entry:
 
-   ! Configure peer with fast profile and override receive speed.
-    peer 192.168.0.7
-     profile fast
-     receive-interval 500
-     no shutdown
-    !
+::
 
-    ! configure a peer on an specific interface
-    peer 192.168.0.1 interface eth0
-     no shutdown
-    !
-
-    ! configure a multihop peer
-    peer 192.168.0.2 multihop local-address 192.168.0.3
-      shutdown
-    !
-
-    ! configure a peer in a different vrf
-    peer 192.168.0.3 vrf foo
-     shutdown
-    !
-
-    ! configure a peer with every option possible
-    peer 192.168.0.4
-     detect-multiplier 50
-     receive-interval 60000
-     transmit-interval 3000
-     shutdown
-    !
-
-    ! configure a peer on an interface from a separate vrf
-    peer 192.168.0.5 interface eth1 vrf vrf2
-     no shutdown
-    !
-
-    ! remove a peer
-    no peer 192.168.0.3 vrf foo
+   edit-config exclusive
+   delete /configure services l3vpn "foo" bfd single-hop 192.168.0.3 "eth1"
+   commit
+   quit-config
 
 
 .. _bfd-status:
@@ -864,11 +829,10 @@ with a key string (password), and specifying an authentication algorithm.
 There are two primary methods to apply
 this authentication:
 
-    Direct Peer Application: The keychain is directly associated
-    with a specific BFD peer.
+    Session Application: The keychain is named by a session entry.
 
-    Profile-based Application: The keychain is linked to a BFD profile,
-    which is then applied to one or more peers. This allows for more
+    Profile-based Application: The keychain is named by a BFD profile,
+    which one or more session entries name. This allows for more
     scalable and manageable configurations.
 
 Possible example is a simple cryptographic algorithm, which means
@@ -884,62 +848,44 @@ keychain.
 Example 1: Applying Authentication via a Profile
 
 This method uses a BFD profile, which is useful for applying the same
-authentication settings to multiple peers.
+authentication settings to multiple sessions.
 
 Define the Keychain and Key:
 
 .. code-block:: frr
 
-   key chain 0
+   key chain K0
     key 0
      key-string secret123456
      cryptographic-algorithm cleartext
 
-Create a BFD Profile and Link the Keychain:
+Create a BFD profile that names the key chain, and a session with the
+profile, in the MD-CLI:
 
-.. code-block:: frr
+::
 
-   bfd
-    profile 0
-     authentication key-chain 0
-
-Apply the Profile to the BFD Peer:
-
-.. code-block:: frr
-
-   bfd
-    peer 10.0.1.2 interface eth-rt2
-     profile 0
+   edit-config exclusive
+   /configure bfd profile "P0" authentication key-chain "K0"
+   /configure services l3vpn "default" bfd single-hop 10.0.1.2 "eth-rt2" profile "P0"
+   commit
+   quit-config
 
 Example 2: Applying Keyed SHA1 Authentication via a Profile
 
 This method uses a BFD profile, which is useful for applying the same
-keyed SHA1 authentication settings to multiple peers.
+keyed SHA1 authentication settings to multiple sessions.
 
 Define the Keychain and Key:
 
 .. code-block:: frr
 
-   key chain 0
+   key chain K0
     key 0
      key-string secret123456
      cryptographic-algorithm sha-1
 
-Create a BFD Profile and Link the Keychain:
-
-.. code-block:: frr
-
-   bfd
-    profile 0
-     authentication key-chain 0
-
-Apply the Profile to the BFD Peer:
-
-.. code-block:: frr
-
-   bfd
-    peer 10.0.1.2 interface eth-rt2
-     profile 0
+Create the profile and the session as in example 1. ``authentication
+meticulous true`` in the profile makes it meticulous keyed SHA1.
 
 Debugging
 =========

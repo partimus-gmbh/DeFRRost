@@ -1,0 +1,1208 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-bfd {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/bfd";
+  prefix frr-bfd;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+  import ietf-yang-types {
+    prefix yang;
+  }
+  import ietf-key-chain {
+    prefix kc;
+  }
+  import frr-cli {
+    prefix frr-cli;
+  }
+  import frr-services {
+    prefix frr-svc;
+  }
+
+  frr-cli:model-driven;
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "BFD configuration and state of FRR (RFC 5880, RFC 5881, RFC 5883,
+     RFC 7880).
+
+     Places: the profiles and the S-BFD reflector are router wide,
+     under /bfd. The sessions of an l3vpn are in its VRF, under
+     services/l3vpn[name]/bfd: the l3vpn named 'default' holds the
+     sessions of the default VRF.
+
+     Inheritance: a session and a profile carry the same settings at
+     the same relative paths. The layers of a session are, nearest
+     first: the session and the profile it names. A leaf inherits by
+     itself: it takes the value of the nearest layer that sets it, else
+     the value its description states after 'Unset:'. The leaves of
+     authentication inherit together: both come from the nearest layer
+     that sets key-chain. No leaf of a session or a profile has a YANG
+     default: unset and set to the inherited value are different, and
+     deleting a leaf returns it to the inherited value.
+
+     A session that another daemon asks for (BGP, OSPF, IS-IS, PIM,
+     static routes) is not configuration. It shows in the state list
+     session, beside the configured ones. When a configured session and
+     such a request name the same peer, they are one session, and the
+     configured settings apply.
+
+     References: a profile, a key chain and an l3vpn must exist, so an
+     object in use cannot be deleted.
+
+     Intervals are in milliseconds.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-15 {
+    description
+      "Initial revision of the fork's BFD model.";
+    reference
+      "RFC 5880, RFC 5881, RFC 5883, RFC 7880.";
+  }
+
+  /*
+   * Types.
+   */
+
+  typedef profile-name {
+    type string {
+      length "1..63";
+      pattern '[A-Za-z0-9][A-Za-z0-9._-]*';
+    }
+    description
+      "Name of a profile. ASCII, so its length in characters is its
+       length in bytes.";
+  }
+
+  typedef profile-ref {
+    type leafref {
+      path "/frr-bfd:bfd/frr-bfd:profile/frr-bfd:name";
+    }
+    description
+      "An existing profile.";
+  }
+
+  typedef detect-multiplier {
+    type uint8 {
+      range "1..255";
+    }
+    description
+      "Detection time multiplier (RFC 5880 section 6.8.4): control
+       packets lost before the session is down.";
+  }
+
+  typedef interval {
+    type uint32 {
+      range "10..4294967";
+    }
+    units "milliseconds";
+    description
+      "An interval of control or echo packets. The upper bound is the
+       largest value of the 32 bit microsecond field of RFC 5880.";
+  }
+
+  typedef echo-receive-interval {
+    type uint32 {
+      range "0 | 10..4294967";
+    }
+    units "milliseconds";
+    description
+      "Required minimum echo receive interval. 0: this system does not
+       receive echo packets (RFC 5880 section 4.1, Required Min Echo RX
+       Interval).";
+  }
+
+  typedef state-interval {
+    type decimal64 {
+      fraction-digits 3;
+    }
+    units "milliseconds";
+    description
+      "An interval in use, to the microsecond.";
+  }
+
+  typedef session-state {
+    type enumeration {
+      enum admin-down {
+        description
+          "AdminDown.";
+      }
+      enum down {
+        description
+          "Down.";
+      }
+      enum init {
+        description
+          "Init.";
+      }
+      enum up {
+        description
+          "Up.";
+      }
+    }
+    description
+      "Session state (RFC 5880 section 4.1).";
+  }
+
+  typedef diagnostic {
+    type enumeration {
+      enum none {
+        description
+          "No diagnostic.";
+      }
+      enum control-detection-time-expired {
+        description
+          "Control detection time expired.";
+      }
+      enum echo-function-failed {
+        description
+          "Echo function failed.";
+      }
+      enum neighbor-signaled-session-down {
+        description
+          "Neighbor signaled session down.";
+      }
+      enum forwarding-plane-reset {
+        description
+          "Forwarding plane reset.";
+      }
+      enum path-down {
+        description
+          "Path down.";
+      }
+      enum concatenated-path-down {
+        description
+          "Concatenated path down.";
+      }
+      enum administratively-down {
+        description
+          "Administratively down.";
+      }
+      enum reverse-concatenated-path-down {
+        description
+          "Reverse concatenated path down.";
+      }
+    }
+    description
+      "Diagnostic code (RFC 5880 section 4.1).";
+  }
+
+  typedef session-kind {
+    type enumeration {
+      enum single-hop {
+        description
+          "RFC 5881.";
+      }
+      enum multi-hop {
+        description
+          "RFC 5883.";
+      }
+      enum sbfd-initiator {
+        description
+          "S-BFD initiator (RFC 7880).";
+      }
+      enum sbfd-echo {
+        description
+          "S-BFD echo session.";
+      }
+    }
+    description
+      "Kind of a session.";
+  }
+
+  typedef interface-name-ref {
+    type frr-svc:linux-ifname;
+    description
+      "An interface name as the kernel holds it. Not checked against the
+       interface configuration: kernel interfaces without configuration
+       are valid.";
+  }
+
+  /*
+   * Settings that inherit. No leaf has a YANG default.
+   */
+
+  grouping timer-settings {
+    description
+      "Detection settings.";
+    leaf detect-multiplier {
+      type detect-multiplier;
+      description
+        "Unset: the profile's value, else 3.";
+    }
+    leaf transmit-interval {
+      type interval;
+      description
+        "Desired minimum transmit interval. Unset: the profile's value,
+         else 300.";
+    }
+    leaf receive-interval {
+      type interval;
+      description
+        "Required minimum receive interval. Unset: the profile's value,
+         else 300.";
+    }
+  }
+
+  grouping state-settings {
+    description
+      "Administrative settings.";
+    leaf admin-state {
+      type frr-svc:admin-state;
+      description
+        "disable: the session is AdminDown and tells its peer so, the
+         configuration is kept. Unset: the profile's value, else
+         enable.";
+    }
+    leaf log-session-changes {
+      type boolean;
+      description
+        "Log every change into and out of Up. Unset: the profile's
+         value, else false.";
+    }
+  }
+
+  grouping mode-settings {
+    description
+      "Operating modes of a BFD session.";
+    leaf passive {
+      type boolean;
+      description
+        "The session sends no control packet before it receives one
+         (RFC 5880 section 6.1). Unset: the profile's value, else
+         false.";
+    }
+    leaf demand-mode {
+      type boolean;
+      description
+        "Ask the peer to stop periodic control packets once the session
+         is up (RFC 5880 section 6.6). Unset: the profile's value, else
+         false.";
+    }
+  }
+
+  grouping authentication-settings {
+    description
+      "Authentication (RFC 5880 section 6.7).";
+    container authentication {
+      description
+        "The two leaves inherit as one unit: both come from the nearest
+         layer that sets key-chain. Unset everywhere: no
+         authentication.";
+      leaf key-chain {
+        type kc:key-chain-ref;
+        description
+          "Key chain of the keys (RFC 8177).";
+      }
+      leaf meticulous {
+        type boolean;
+        must "../key-chain" {
+          error-message
+            "meticulous needs key-chain at the same place.";
+        }
+        description
+          "Meticulous keyed algorithms: the sequence number grows with
+           every packet. Unset: false.";
+      }
+    }
+  }
+
+  grouping echo-intervals {
+    description
+      "Intervals of echo packets.";
+    leaf transmit-interval {
+      type interval;
+      description
+        "Desired minimum echo transmit interval. Unset: the profile's
+         value, else 50.";
+    }
+    leaf receive-interval {
+      type echo-receive-interval;
+      description
+        "Required minimum echo receive interval. Unset: the profile's
+         value, else 50.";
+    }
+  }
+
+  grouping echo-settings {
+    description
+      "Echo function (RFC 5880 section 6.4), single hop only.";
+    container echo {
+      description
+        "Echo function of a single hop session.";
+      leaf enabled {
+        type boolean;
+        description
+          "Send echo packets. Unset: the profile's value, else false.";
+      }
+      uses echo-intervals;
+    }
+  }
+
+  grouping multi-hop-settings {
+    description
+      "Settings of multi hop sessions.";
+    leaf minimum-ttl {
+      type uint8 {
+        range "1..254";
+      }
+      description
+        "Packets that arrive with a lower TTL are dropped. Unset: the
+         profile's value, else 254.";
+    }
+  }
+
+  /*
+   * State.
+   */
+
+  grouping no-session-reason {
+    leaf no-session-reason {
+      config false;
+      type enumeration {
+        enum another-entry-holds-it {
+          description
+            "Another entry holds the session this entry would use. A
+             session a client (a routing daemon) asked for without an
+             interface or a source address is the session of every
+             entry to its peer in the VRF that it does not tell apart:
+             the first of them takes it, the others hold none. Such
+             an entry takes a session of its own in the commit that
+             removes the other one.";
+        }
+      }
+      description
+        "Why the entry holds no session. Absent while it holds one,
+         and where the session could not be enabled (logged as an
+         error).";
+    }
+  }
+
+  grouping session-state {
+    description
+      "State and counters of a session.";
+    leaf local-discriminator {
+      type uint32;
+      description
+        "Local discriminator.";
+    }
+    leaf remote-discriminator {
+      type uint32;
+      description
+        "Remote discriminator, 0 while unknown.";
+    }
+    leaf local-state {
+      type session-state;
+      description
+        "Local state.";
+    }
+    leaf remote-state {
+      type session-state;
+      description
+        "State the peer reports.";
+    }
+    leaf local-diagnostic {
+      type diagnostic;
+      description
+        "Local diagnostic.";
+    }
+    leaf remote-diagnostic {
+      type diagnostic;
+      description
+        "Diagnostic the peer reports.";
+    }
+    leaf detect-multiplier {
+      type detect-multiplier;
+      description
+        "Local multiplier in use.";
+    }
+    leaf remote-detect-multiplier {
+      type uint8;
+      description
+        "Multiplier the peer reports.";
+    }
+    leaf passive {
+      type boolean;
+      description
+        "This system waits for a packet of the peer before it sends
+         (passive mode).";
+    }
+    leaf demand-mode {
+      type boolean;
+      description
+        "This system asks for Demand mode (RFC 5880 section 6.6).";
+    }
+    leaf remote-demand-mode {
+      type boolean;
+      description
+        "The peer asks for Demand mode.";
+    }
+    leaf control-plane-independent {
+      type boolean;
+      description
+        "This system sends the Control Plane Independent bit (RFC 5880
+         section 4.1): set while any client of the session asks for
+         it. A configured entry does not set or clear it.";
+    }
+    leaf remote-control-plane-independent {
+      type boolean;
+      description
+        "The peer sends the Control Plane Independent bit.";
+    }
+    leaf log-session-changes {
+      type boolean;
+      description
+        "Changes of the local state are logged.";
+    }
+    leaf minimum-ttl {
+      type uint8;
+      description
+        "Lowest TTL or hop limit of a packet the session accepts. Multi
+         hop sessions only.";
+    }
+    leaf desired-transmit-interval {
+      type state-interval;
+      description
+        "Desired Min TX Interval this system sends.";
+    }
+    leaf required-receive-interval {
+      type state-interval;
+      description
+        "Required Min RX Interval this system sends.";
+    }
+    leaf required-echo-receive-interval {
+      type state-interval;
+      description
+        "Required Min Echo RX Interval this system sends. 0: it does not
+         receive echo packets.";
+    }
+    leaf desired-echo-transmit-interval {
+      type state-interval;
+      description
+        "Interval at which this system wants to send echo packets.
+         Absent where echo is not enabled.";
+    }
+    leaf remote-desired-transmit-interval {
+      type state-interval;
+      description
+        "Desired Min TX Interval the peer sends.";
+    }
+    leaf remote-required-receive-interval {
+      type state-interval;
+      description
+        "Required Min RX Interval the peer sends.";
+    }
+    leaf remote-required-echo-receive-interval {
+      type state-interval;
+      description
+        "Required Min Echo RX Interval the peer sends.";
+    }
+    leaf transmit-interval {
+      type state-interval;
+      description
+        "Interval at which control packets are sent, before jitter
+         (RFC 5880 section 6.8.7).";
+    }
+    leaf jittered-transmit-interval {
+      type state-interval;
+      description
+        "The last interval at which a control packet was sent, with
+         jitter. Absent before the first.";
+    }
+    leaf receive-interval {
+      type state-interval;
+      description
+        "Negotiated receive interval: the slower of this system's
+         Required Min RX Interval in force and the peer's Desired Min TX
+         Interval (RFC 5880 section 6.8.4).";
+    }
+    leaf detection-time {
+      type state-interval;
+      description
+        "Time without a control packet of the peer after which the
+         session goes Down. Absent while not timed.";
+    }
+    leaf echo-transmit-interval {
+      type state-interval;
+      description
+        "Interval at which echo packets are sent, absent without echo.";
+    }
+    leaf echo-detection-time {
+      type state-interval;
+      description
+        "Time without an echo packet back after which the session goes
+         Down, absent without echo.";
+    }
+    leaf detection-mode {
+      type enumeration {
+        enum async-with-echo {
+          description
+            "Asynchronous with echo.";
+        }
+        enum async-without-echo {
+          description
+            "Asynchronous without echo.";
+        }
+        enum demand-with-echo {
+          description
+            "Demand with echo.";
+        }
+        enum demand-without-echo {
+          description
+            "Demand without echo.";
+        }
+      }
+      description
+        "Detection mode in use: Demand while this system asked for it,
+         both systems are Up and no Poll Sequence runs.";
+    }
+    container round-trip-time {
+      description
+        "Round trip time of the last echo packets that came back. Absent
+         without such packets.";
+      leaf minimum {
+        type state-interval;
+        description
+          "Shortest.";
+      }
+      leaf average {
+        type state-interval;
+        description
+          "Average.";
+      }
+      leaf maximum {
+        type state-interval;
+        description
+          "Longest.";
+      }
+    }
+    leaf last-up-time {
+      type yang:date-and-time;
+      description
+        "While Up: when the session came Up.";
+    }
+    leaf last-down-time {
+      type yang:date-and-time;
+      description
+        "While Down: when the session went Down, or was made if it was
+         never Up.";
+    }
+    container authentication {
+      description
+        "Authentication the session runs with. Absent without a key
+         chain.";
+      leaf key-chain {
+        type string;
+        description
+          "The key chain, also one that does not exist.";
+      }
+      leaf meticulous {
+        type boolean;
+        description
+          "Meticulous keyed authentication.";
+      }
+      leaf active {
+        type boolean;
+        description
+          "A key of the key chain is usable now: the session sends and
+           checks its packets with it.";
+      }
+      leaf type {
+        type enumeration {
+          enum simple-password {
+            description
+              "Simple password.";
+          }
+          enum keyed-md5 {
+            description
+              "Keyed MD5.";
+          }
+          enum meticulous-keyed-md5 {
+            description
+              "Meticulous keyed MD5.";
+          }
+          enum keyed-sha1 {
+            description
+              "Keyed SHA1.";
+          }
+          enum meticulous-keyed-sha1 {
+            description
+              "Meticulous keyed SHA1.";
+          }
+        }
+        description
+          "Authentication type of the key in use (RFC 5880 section 4.1).
+           Absent while not active.";
+      }
+    }
+    container counters {
+      description
+        "Counters since the session was made or its counters were
+         cleared.";
+      leaf up-count {
+        type yang:counter64;
+        description
+          "Changes into Up.";
+      }
+      leaf down-count {
+        type yang:counter64;
+        description
+          "Changes out of Up.";
+      }
+      leaf control-packets-received {
+        type yang:counter64;
+        description
+          "Control packets received.";
+      }
+      leaf control-packets-received-invalid {
+        type yang:counter64;
+        description
+          "Control packets received and dropped as invalid.";
+      }
+      leaf control-packets-sent {
+        type yang:counter64;
+        description
+          "Control packets sent.";
+      }
+      leaf send-failures {
+        type yang:counter64;
+        description
+          "Control and echo packets that could not be sent.";
+      }
+      leaf echo-packets-received {
+        type yang:counter64;
+        description
+          "Echo packets received.";
+      }
+      leaf echo-packets-sent {
+        type yang:counter64;
+        description
+          "Echo packets sent.";
+      }
+      leaf client-notifications {
+        type yang:counter64;
+        description
+          "State changes sent to the daemons that asked for the
+           session.";
+      }
+      leaf authentication-failures {
+        type yang:counter64;
+        description
+          "Packets dropped by authentication, every reason.";
+      }
+      leaf authentication-type-mismatches {
+        type yang:counter64;
+        description
+          "Packets dropped by authentication because their
+           authentication type is not the session's.";
+      }
+      leaf simple-password-mismatches {
+        type yang:counter64;
+        description
+          "Packets dropped by authentication because their simple
+           password is not the session's.";
+      }
+    }
+  }
+
+  /*
+   * Configuration and state.
+   */
+
+  container bfd {
+    description
+      "BFD of the router: the profiles, the S-BFD reflector and the
+       state of every session.";
+
+    list profile {
+      key "name";
+      description
+        "Settings that sessions take by naming the profile. A profile
+         also serves the sessions other daemons ask for with its name.
+         The echo settings apply to single hop sessions only, and
+         minimum-ttl to multi hop ones only.";
+      leaf name {
+        type profile-name;
+        description
+          "Name of the profile.";
+      }
+      uses state-settings;
+      uses timer-settings;
+      uses mode-settings;
+      uses authentication-settings;
+      uses echo-settings;
+      uses multi-hop-settings;
+    }
+
+    list sbfd-reflector {
+      key "first-discriminator";
+      description
+        "The S-BFD reflector (RFC 7880 section 7.2): it answers the
+         initiators that name one of the discriminators of an entry as
+         their remote discriminator. The entries do not overlap. An
+         entry sets no source address of the answers.";
+      leaf first-discriminator {
+        type uint32 {
+          range "1..max";
+        }
+        description
+          "First discriminator of the entry.";
+      }
+      leaf last-discriminator {
+        type uint32 {
+          range "1..max";
+        }
+        mandatory true;
+        must ". >= ../first-discriminator" {
+          error-message
+            "last-discriminator is lower than first-discriminator.";
+        }
+        description
+          "Last discriminator of the entry, equal to the first for one
+           discriminator.";
+      }
+    }
+
+    list session {
+      config false;
+      key "local-discriminator";
+      description
+        "Every session of the router: the configured ones and the ones
+         other daemons ask for.";
+      leaf kind {
+        type session-kind;
+        description
+          "Kind of the session.";
+      }
+      leaf l3vpn {
+        type string;
+        description
+          "The l3vpn of the session's VRF, absent when no l3vpn has that
+           VRF.";
+      }
+      leaf vrf {
+        type string;
+        description
+          "VRF of the session.";
+      }
+      leaf address {
+        type inet:ip-address-no-zone;
+        description
+          "Address of the peer.";
+      }
+      leaf source-address {
+        type inet:ip-address-no-zone;
+        description
+          "Local address.";
+      }
+      leaf interface {
+        type interface-name-ref;
+        description
+          "Interface of a single hop session, absent where a requesting
+           daemon named none.";
+      }
+      leaf name {
+        type string;
+        description
+          "Name of an S-BFD session.";
+      }
+      leaf multi-hop {
+        type boolean;
+        description
+          "The session crosses routers: a multi hop session or a multi
+           hop S-BFD session.";
+      }
+      leaf configured {
+        type boolean;
+        description
+          "A configured session holds it.";
+      }
+      leaf client-count {
+        type uint32;
+        description
+          "Requests of other daemons that hold it.";
+      }
+      leaf profile {
+        type string;
+        description
+          "Profile in use, from the configuration or from the first
+           request that names one. A name without a profile is shown.";
+      }
+      uses session-state;
+    }
+  }
+
+  augment "/frr-svc:services/frr-svc:l3vpn" {
+    description
+      "BFD sessions of an l3vpn.";
+    container bfd {
+      description
+        "The configured BFD sessions in the VRF of the l3vpn.";
+
+      list single-hop {
+        key "address interface";
+        description
+          "Single hop sessions (RFC 5881).";
+        must "not(source-address) or "
+           + "contains(address, ':') = contains(source-address, ':')" {
+          error-message
+            "address and source-address are of different families.";
+        }
+        leaf address {
+          type inet:ip-address-no-zone;
+          must ". != '0.0.0.0' and . != '::'" {
+            error-message
+              "The unspecified address names no system.";
+          }
+          must "not(starts-with(., '::ffff:') and contains(., '.'))" {
+            error-message
+              "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
+          }
+          description
+            "Address of the peer. A link-local IPv6 address is valid:
+             the interface scopes it.";
+        }
+        leaf interface {
+          type interface-name-ref;
+          description
+            "Interface toward the peer.";
+        }
+        leaf source-address {
+          type inet:ip-address-no-zone;
+          must ". != '0.0.0.0' and . != '::'" {
+            error-message
+              "The unspecified address names no system.";
+          }
+          must "not(starts-with(., '::ffff:') and contains(., '.'))" {
+            error-message
+              "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
+          }
+          description
+            "Local address. Unset: an address of the interface.";
+        }
+        leaf profile {
+          type profile-ref;
+          description
+            "Profile of the session. Unset: none.";
+        }
+        uses state-settings;
+        uses timer-settings;
+        uses mode-settings;
+        uses authentication-settings;
+        uses echo-settings;
+        leaf local-discriminator {
+          config false;
+          type uint32;
+          description
+            "Local discriminator: the session's entry in the list
+             session. Absent while the entry holds no session: the
+             session could not be enabled, or another entry holds it
+             (both logged as errors). The entry is tried again at
+             every commit of frr-bfd.";
+        }
+        uses no-session-reason;
+      }
+
+      list multi-hop {
+        key "address source-address";
+        description
+          "Multi hop sessions (RFC 5883).";
+        must "contains(address, ':') = contains(source-address, ':')" {
+          error-message
+            "address and source-address are of different families.";
+        }
+        leaf address {
+          type inet:ip-address-no-zone;
+          must ". != '0.0.0.0' and . != '::'" {
+            error-message
+              "The unspecified address names no system.";
+          }
+          must "not(starts-with(., '::ffff:') and contains(., '.'))" {
+            error-message
+              "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
+          }
+          description
+            "Address of the peer. Not link-local, IPv4 or IPv6
+             (refused).";
+        }
+        leaf source-address {
+          type inet:ip-address-no-zone;
+          must ". != '0.0.0.0' and . != '::'" {
+            error-message
+              "The unspecified address names no system.";
+          }
+          must "not(starts-with(., '::ffff:') and contains(., '.'))" {
+            error-message
+              "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
+          }
+          description
+            "Local address. Not link-local, IPv4 or IPv6 (refused).";
+        }
+        leaf profile {
+          type profile-ref;
+          description
+            "Profile of the session. Unset: none.";
+        }
+        uses state-settings;
+        uses timer-settings;
+        uses mode-settings;
+        uses authentication-settings;
+        uses multi-hop-settings;
+        leaf local-discriminator {
+          config false;
+          type uint32;
+          description
+            "Local discriminator: the session's entry in the list
+             session. Absent while the entry holds no session: the
+             session could not be enabled, or another entry holds it
+             (both logged as errors). The entry is tried again at
+             every commit of frr-bfd.";
+        }
+        uses no-session-reason;
+      }
+
+      list sbfd {
+        key "name";
+        description
+          "S-BFD sessions (RFC 7880). The name is unique on the router,
+           over all l3vpns. A change of any leaf that is not a setting
+           (source-address, multi-hop, the mode, srv6) makes a new
+           session. An S-BFD session does not authenticate: a profile's
+           authentication does not reach it.";
+        must "not(authentication/key-chain)" {
+          error-message
+            "authentication does not apply to S-BFD sessions.";
+        }
+        must "not(initiator) or not(receive-interval)" {
+          error-message
+            "receive-interval does not apply to an S-BFD initiator.";
+        }
+        leaf name {
+          type string {
+            length "1..127";
+            pattern '[A-Za-z0-9][A-Za-z0-9._-]*';
+          }
+          description
+            "Name of the session.";
+        }
+        leaf source-address {
+          type inet:ip-address-no-zone;
+          must ". != '0.0.0.0' and . != '::'" {
+            error-message
+              "The unspecified address names no system.";
+          }
+          must "not(starts-with(., '::ffff:') and contains(., '.'))" {
+            error-message
+              "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
+          }
+          mandatory true;
+          description
+            "Local address.";
+        }
+        leaf multi-hop {
+          type boolean;
+          description
+            "The session crosses routers. Unset: false. Not inherited.
+             A multi-hop session takes no link-local address, IPv4 or
+             IPv6.";
+        }
+        choice mode {
+          mandatory true;
+          description
+            "Initiator or echo.";
+          container initiator {
+            presence
+              "An S-BFD initiator.";
+            must "contains(address, ':') = contains(../source-address, ':')" {
+              error-message
+                "initiator address and source-address are of different families.";
+            }
+            must "contains(address, ':') or ../srv6" {
+              error-message
+                "An IPv4 S-BFD initiator needs srv6.";
+            }
+            description
+              "Sends to a reflector (RFC 7880 section 7.3). It asks for
+               no control packets of the reflector (Required Min RX
+               Interval 0, RFC 7880 section 7.3.2): a profile's
+               receive-interval does not reach it. An IPv4 initiator
+               sends over SRv6.";
+            leaf address {
+              type inet:ip-address-no-zone;
+              must ". != '0.0.0.0' and . != '::'" {
+                error-message
+                  "The unspecified address names no system.";
+              }
+              must "not(starts-with(., '::ffff:') and contains(., '.'))" {
+                error-message
+                  "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
+              }
+              mandatory true;
+              description
+                "Address of the reflector.";
+            }
+            leaf remote-discriminator {
+              type uint32 {
+                range "1..max";
+              }
+              mandatory true;
+              description
+                "Discriminator of the reflector.";
+            }
+          }
+          container echo {
+            presence
+              "An S-BFD echo session: its packets come back to this
+               router through the SRv6 segments.";
+            must "../srv6" {
+              error-message
+                "An S-BFD echo session needs srv6.";
+            }
+            description
+              "Echo packets looped back to this router. The TTL of
+               what comes back is not checked: a profile's minimum-ttl
+               does not reach it.";
+            uses echo-intervals;
+          }
+        }
+        container srv6 {
+          presence
+            "The packets are sent with an SRv6 header.";
+          description
+            "SRv6 encapsulation.";
+          leaf source-address {
+            type inet:ipv6-address-no-zone;
+            must ". != '::'" {
+              error-message
+                "The unspecified address names no system.";
+            }
+            must "not(starts-with(., '::ffff:') and contains(., '.'))" {
+              error-message
+                "An IPv4-mapped IPv6 address is refused: give the IPv4 address.";
+            }
+            mandatory true;
+            description
+              "Source address of the outer IPv6 header.";
+          }
+          leaf-list segment {
+            type inet:ipv6-address-no-zone;
+            ordered-by user;
+            min-elements 1;
+            max-elements 6;
+            description
+              "Segment list, first segment first.";
+          }
+        }
+        leaf profile {
+          type profile-ref;
+          description
+            "Profile of the session. Unset: none.";
+        }
+        uses state-settings;
+        uses timer-settings;
+        uses authentication-settings;
+        uses multi-hop-settings {
+          refine "minimum-ttl" {
+            must "../multi-hop = 'true'" {
+              error-message
+                "minimum-ttl applies to multi hop S-BFD sessions only.";
+            }
+            must "not(../echo)" {
+              error-message
+                "minimum-ttl does not apply to S-BFD echo sessions.";
+            }
+          }
+        }
+        leaf local-discriminator {
+          config false;
+          type uint32;
+          description
+            "Local discriminator: the session's entry in the list
+             session. Absent while the entry holds no session: the
+             session could not be enabled, or another entry holds it
+             (both logged as errors). The entry is tried again at
+             every commit of frr-bfd.";
+        }
+      }
+    }
+  }
+
+  notification session-state-change {
+    description
+      "A session changed its local state.";
+    leaf local-discriminator {
+      type uint32;
+      description
+        "The session's entry in the list session.";
+    }
+    leaf kind {
+      type session-kind;
+      description
+        "Kind of the session.";
+    }
+    leaf vrf {
+      type string;
+      description
+        "VRF of the session.";
+    }
+    leaf address {
+      type inet:ip-address-no-zone;
+      description
+        "Address of the peer.";
+    }
+    leaf interface {
+      type string;
+      description
+        "Interface of a single hop session.";
+    }
+    leaf name {
+      type string;
+      description
+        "Name of an S-BFD session.";
+    }
+    leaf old-state {
+      type session-state;
+      description
+        "State before the change.";
+    }
+    leaf new-state {
+      type session-state;
+      description
+        "State after the change.";
+    }
+    leaf local-diagnostic {
+      type diagnostic;
+      description
+        "Local diagnostic after the change.";
+    }
+  }
+}

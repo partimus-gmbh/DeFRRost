@@ -1540,16 +1540,6 @@ bool bgp_model_password_refused(size_t len, char *text, size_t size)
 	return true;
 }
 
-bool bgp_model_bfd_profile_refused(size_t len, char *text, size_t size)
-{
-	if (len <= BGP_MODEL_BFD_PROFILE_MAX)
-		return false;
-	snprintfrr(text, size,
-		   "bfd/profile has %zu bytes: bgpd holds a BFD profile name of at most %d bytes of UTF-8",
-		   len, BGP_MODEL_BFD_PROFILE_MAX);
-	return true;
-}
-
 bool bgp_model_ip_transparent_refused(bool ip_transparent, bool source, char *text, size_t size)
 {
 	if (!ip_transparent || source)
@@ -1561,19 +1551,18 @@ bool bgp_model_ip_transparent_refused(bool ip_transparent, bool source, char *te
 }
 
 /*
- * The shared rules on the transport, BFD and password leaves of a
- * neighbor, on its resolved values: the bytes of the password and of the
- * BFD profile, IP_TRANSPARENT only with a source.
+ * The shared rules on the transport and password leaves of a neighbor, on
+ * its resolved values: the bytes of the password, IP_TRANSPARENT only
+ * with a source. A BFD profile name needs none: its type admits at most
+ * 63 ASCII characters, which bgpd holds.
  */
 static bool transport_refused(const struct bgp_model_layers *layers, char *text, size_t size)
 {
 	const char *password = bgp_model_inherited_string(layers, "tcp-md5-password", "");
-	const char *profile = bgp_model_inherited_string(layers, "bfd/profile", "");
 	/* the unit resolves to the layer that writes either of its keys */
 	bool source = bgp_model_inherited(layers, "transport/source-address") != NULL;
 
 	return bgp_model_password_refused(strlen(password), text, size) ||
-	       bgp_model_bfd_profile_refused(strlen(profile), text, size) ||
 	       bgp_model_ip_transparent_refused(bgp_model_inherited_bool(layers,
 									 "transport/ip-transparent",
 									 false),
@@ -3095,7 +3084,7 @@ static int shared_addresses_validate(const struct lyd_node *base, const struct l
 
 const char *bgp_model_tenant_vrf(const struct lyd_node *l3vpn)
 {
-	return yang_dnode_get_string(l3vpn, yang_dnode_exists(l3vpn, "vrf") ? "vrf" : "name");
+	return vrf_of_l3vpn(l3vpn, NULL);
 }
 
 /* Whether l3vpn is the one of the default VRF. */

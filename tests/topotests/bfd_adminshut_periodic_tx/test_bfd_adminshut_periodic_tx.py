@@ -58,7 +58,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
@@ -116,14 +116,8 @@ def teardown_module(_mod):
 
 def _bfd_shutdown(router, peer, iface, shutdown):
     """Administratively shut / no-shut the BFD peer on `router`."""
-    router.vtysh_cmd(
-        "configure terminal\n"
-        "bfd\n"
-        " peer {} interface {}\n"
-        "  {}shutdown\n"
-        " exit\n"
-        "exit\n".format(peer, iface, "" if shutdown else "no ")
-    )
+    entry = bfd_config.single_hop(peer, iface)
+    bfd_config.setting(router, entry, "admin-state", "disable" if shutdown else None)
 
 
 def _bfd_control_tx_packets(router, peer):
@@ -187,15 +181,14 @@ def _wait_bfd_up(router, peer, msg_label=None):
 
 def _configure_bfd_timers(router, peer, iface, rx_ms, tx_ms, mult):
     """Reconfigure receive/transmit interval and detect-multiplier for peer."""
-    router.vtysh_cmd(
-        "configure terminal\n"
-        "bfd\n"
-        " peer {} interface {}\n"
-        "  receive-interval {}\n"
-        "  transmit-interval {}\n"
-        "  detect-multiplier {}\n"
-        " exit\n"
-        "exit\n".format(peer, iface, rx_ms, tx_ms, mult)
+    entry = bfd_config.single_hop(peer, iface)
+    bfd_config.commit(
+        router,
+        [
+            "%s receive-interval %d" % (entry, rx_ms),
+            "%s transmit-interval %d" % (entry, tx_ms),
+            "%s detect-multiplier %d" % (entry, mult),
+        ],
     )
 
 

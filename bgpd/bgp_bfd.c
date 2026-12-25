@@ -289,85 +289,16 @@ static void bgp_peer_bfd_install(struct peer *p)
 
 static bool bgp_peer_bfd_sync(struct peer *p);
 
-void bgp_peer_config_apply(struct peer *p, struct peer_group *pg)
+void bgp_peer_config_apply(struct peer *p)
 {
-	struct listnode *n;
-	struct peer *pn;
-	struct peer *gconfig;
+	assert(!CHECK_FLAG(p->sflags, PEER_STATUS_GROUP));
 
-	/* When called on a group, apply to all peers. */
-	if (CHECK_FLAG(p->sflags, PEER_STATUS_GROUP)) {
-		for (ALL_LIST_ELEMENTS_RO(p->group->peer, n, pn)) {
-			if (peergroup_flag_check(pn, PEER_FLAG_BFD_STRICT))
-				peer_flag_set(pn, PEER_FLAG_BFD_STRICT);
-			else
-				peer_flag_unset(pn, PEER_FLAG_BFD_STRICT);
-			bgp_peer_config_apply(pn, pg);
-		}
-		return;
-	}
-
-	/* No group, just use current configuration. */
-	if (pg == NULL || pg->conf->bfd_config == NULL) {
-		bfd_sess_set_timers(p->bfd_config->session,
-				    p->bfd_config->detection_multiplier,
-				    p->bfd_config->min_rx,
-				    p->bfd_config->min_tx);
-		bfd_sess_set_cbit(p->bfd_config->session, p->bfd_config->cbit);
-		bfd_sess_set_profile(p->bfd_config->session,
-				     p->bfd_config->profile);
-		if (!bgp_peer_bfd_multihop(p))
-			bgp_peer_bfd_sync(p);
-		bgp_peer_bfd_install(p);
-		return;
-	}
-
-	/*
-	 * Check if the group configuration was overwritten or apply group
-	 * configuration.
-	 */
-	gconfig = pg->conf;
-
-	if (!bgp_peer_bfd_multihop(p) || CHECK_FLAG(gconfig->flags, PEER_FLAG_UPDATE_SOURCE) ||
-	    CHECK_FLAG(p->flags_override, PEER_FLAG_UPDATE_SOURCE))
+	bfd_sess_set_timers_set(p->bfd_config->session, p->bfd_config->detection_multiplier,
+				p->bfd_config->min_rx, p->bfd_config->min_tx, p->bfd_config->set);
+	bfd_sess_set_cbit(p->bfd_config->session, p->bfd_config->cbit);
+	bfd_sess_set_profile(p->bfd_config->session, p->bfd_config->profile);
+	if (!bgp_peer_bfd_multihop(p))
 		bgp_peer_bfd_sync(p);
-
-	/*
-	 * If using default control plane independent configuration,
-	 * then prefer group's (e.g. it means it wasn't manually configured).
-	 */
-	if (!p->bfd_config->cbit)
-		bfd_sess_set_cbit(p->bfd_config->session,
-				  gconfig->bfd_config->cbit);
-	else
-		bfd_sess_set_cbit(p->bfd_config->session, p->bfd_config->cbit);
-
-	/* If no hold time was specified in peer, then use the group one. */
-	if (p->bfd_config->hold_time == BFD_DEF_STRICT_HOLD_TIME)
-		p->bfd_config->hold_time = gconfig->bfd_config->hold_time;
-
-	/* If no profile was specified in peer, then use the group profile. */
-	if (p->bfd_config->profile[0] == 0)
-		bfd_sess_set_profile(p->bfd_config->session,
-				     gconfig->bfd_config->profile);
-	else
-		bfd_sess_set_profile(p->bfd_config->session,
-				     p->bfd_config->profile);
-
-	/* If no specific timers were configured, then use the group timers. */
-	if (p->bfd_config->detection_multiplier == BFD_DEF_DETECT_MULT
-	    || p->bfd_config->min_rx == BFD_DEF_MIN_RX
-	    || p->bfd_config->min_tx == BFD_DEF_MIN_TX)
-		bfd_sess_set_timers(p->bfd_config->session,
-				    gconfig->bfd_config->detection_multiplier,
-				    gconfig->bfd_config->min_rx,
-				    gconfig->bfd_config->min_tx);
-	else
-		bfd_sess_set_timers(p->bfd_config->session,
-				    p->bfd_config->detection_multiplier,
-				    p->bfd_config->min_rx,
-				    p->bfd_config->min_tx);
-
 	bgp_peer_bfd_install(p);
 }
 
@@ -553,6 +484,7 @@ static void bgp_peer_bfd_reset(struct peer *p)
 	p->bfd_config->detection_multiplier = BFD_DEF_DETECT_MULT;
 	p->bfd_config->min_rx = BFD_DEF_MIN_RX;
 	p->bfd_config->min_tx = BFD_DEF_MIN_TX;
+	p->bfd_config->set = 0;
 	p->bfd_config->hold_time = BFD_DEF_STRICT_HOLD_TIME;
 	p->bfd_config->cbit = false;
 	p->bfd_config->profile[0] = 0;
@@ -613,58 +545,19 @@ static void bgp_peer_remove_bfd(struct peer *p)
 	event_cancel(&p->bfd_config->t_hold_timer);
 
 	/*
-	 * Peer configuration was removed, however we must check if there
-	 * is still a group configuration to keep this running.
-	 *
 	 * A peer being deleted must release its session now: bfdd keeps a
 	 * single registration per client and session, so a deregistration
 	 * deferred to peer_free() would take away the session already
 	 * registered by a new peer object for the same neighbor.
 	 */
-	if (p->group && p->group->conf->bfd_config &&
-	    !CHECK_FLAG(p->flags, PEER_FLAG_DELETE)) {
-		p->bfd_config->manual = false;
-		bgp_peer_bfd_reset(p);
-		bgp_peer_config_apply(p, p->group);
-		return;
-	}
-
-	if (p->bfd_config)
-		bfd_sess_free(&p->bfd_config->session);
+	bfd_sess_free(&p->bfd_config->session);
 
 	XFREE(MTYPE_BFD_CONFIG, p->bfd_config);
-}
-
-static void bgp_group_remove_bfd(struct peer *p)
-{
-	struct listnode *n;
-	struct peer *pn;
-
-	/* Peers should not call this. */
-	assert(CHECK_FLAG(p->sflags, PEER_STATUS_GROUP));
-
-	/* Already freed: do nothing. */
-	if (p->bfd_config == NULL)
-		return;
-
-	/* Free configuration and point to `NULL`. */
-	XFREE(MTYPE_BFD_CONFIG, p->bfd_config);
-
-	/* Now that it is `NULL` recalculate configuration for all peers. */
-	for (ALL_LIST_ELEMENTS_RO(p->group->peer, n, pn)) {
-		if (pn->bfd_config->manual)
-			bgp_peer_config_apply(pn, NULL);
-		else
-			bgp_peer_remove_bfd(pn);
-	}
 }
 
 void bgp_peer_remove_bfd_config(struct peer *p)
 {
-	if (CHECK_FLAG(p->sflags, PEER_STATUS_GROUP))
-		bgp_group_remove_bfd(p);
-	else
-		bgp_peer_remove_bfd(p);
+	bgp_peer_remove_bfd(p);
 }
 
 /*

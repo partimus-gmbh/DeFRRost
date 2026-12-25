@@ -52,7 +52,7 @@ dist_yangmodels_DATA += yang/ietf/ietf-syslog-types.yang
 
 # Models that the models of another daemon import: installed whichever
 # daemons are built, so that no installed model misses an import.
-dist_yangmodels_DATA += yang/frr-bfdd.yang
+dist_yangmodels_DATA += yang/frr-bfd.yang
 dist_yangmodels_DATA += yang/frr-bgp-types.yang
 dist_yangmodels_DATA += yang/frr-defaults.yang
 dist_yangmodels_DATA += yang/frr-services.yang

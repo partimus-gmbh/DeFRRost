@@ -22,6 +22,9 @@
 #include "lib/queue.h"
 
 #include "bfdd/bfd_hold.h"
+#include "bfdd/bfd_key.h"
+#include "bfdd/bfd_settings.h"
+#include "bfdd/bfd_state.h"
 #include "lib/vrf.h"
 #include "lib/keychain.h"
 #include "lib/bfd.h"
@@ -44,8 +47,6 @@
 #define BPC_DEF_TRANSMITINTERVAL     300 /* milliseconds */
 #define BPC_DEF_ECHORECEIVEINTERVAL  50	 /* milliseconds */
 #define BPC_DEF_ECHOTRANSMITINTERVAL 50	 /* milliseconds */
-
-#define MAXKEYCHAINNAMELEN 32
 
 #define BFD_AUTH_SIMPLE_PASSWD_MIN_LEN 1
 #define BFD_AUTH_SIMPLE_PASSWD_MAX_LEN 16
@@ -70,7 +71,8 @@ struct bfd_peer_cfg {
 	struct sockaddr_any bpc_local;
 
 	bool bpc_has_localif;
-	char bpc_localif[MAXNAMELEN + 1];
+	/* as the kernel holds an interface name */
+	char bpc_localif[IFNAMSIZ];
 
 	bool bpc_has_vrfname;
 	char bpc_vrfname[MAXNAMELEN + 1];
@@ -107,12 +109,6 @@ struct bfd_peer_cfg {
 	vrf_id_t vrf_id;
 	char bfd_name[BFD_NAME_SIZE + 1];
 	uint8_t bfd_name_len;
-
-	struct {
-		/* Keychain name for authentication */
-		char key_chain_name[MAXKEYCHAINNAMELEN + 1];
-		bool meticulous;
-	} auth_config;
 };
 
 /* BFD Authentication Types from RFC 5880 */
@@ -278,7 +274,6 @@ enum bfd_session_flags {
 	BFD_SESS_FLAG_PASSIVE = 1 << 10,	     /* Passive mode */
 	BFD_SESS_FLAG_MAC_SET = 1 << 11,	     /* MAC of peer known */
 	BFD_SESS_FLAG_LOG_SESSION_CHANGES = 1 << 12, /* Log session changes */
-	BFD_SESS_FLAG_CONFIG_PROFILE = 1 << 13,	     /* Profile set with bfd NB API */
 };
 
 enum bfd_mode_type {
@@ -286,28 +281,6 @@ enum bfd_mode_type {
 	BFD_MODE_TYPE_SBFD_ECHO = 1,
 	BFD_MODE_TYPE_SBFD_INIT = 2,
 };
-
-/*
- * BFD session hash key.
- *
- * This structure must not have any padding bytes because their value is
- * unspecified after the struct assignment. Even when all fields of two keys
- * are the same, if the padding bytes are different, then the calculated hash
- * value is different, and the hash lookup will fail.
- *
- * Currently, the structure fields are correctly aligned, and the "packed"
- * attribute is added as a precaution. "family" and "mhop" fields are two-bytes
- * to eliminate unaligned memory access to "peer" and "local".
- */
-struct bfd_key {
-	uint16_t family;
-	uint16_t mhop;
-	struct in6_addr peer;
-	struct in6_addr local;
-	char ifname[IFNAMSIZ];
-	char vrfname[VRF_NAMSIZ];
-	char bfdname[BFD_NAME_SIZE + 1];
-} __attribute__((packed));
 
 struct bfd_session_stats {
 	uint64_t rx_bad_ctrl_pkt;
@@ -318,7 +291,10 @@ struct bfd_session_stats {
 	uint64_t session_up;
 	uint64_t session_down;
 	uint64_t znotification;
-	uint64_t tx_fail_pkt;
+	/* S-BFD packets that failed to go out since the last one that went */
+	uint64_t tx_fail_run;
+	/* every control and echo packet that failed to go out */
+	uint64_t send_failures;
 	uint64_t rx_pkt_authentication_failure;
 	uint64_t rx_pkt_authentication_type_mismatch;
 	uint64_t rx_pkt_authentication_simple_password_mismatch;
@@ -359,10 +335,16 @@ struct bfd_profile {
 
 	struct keychain *kc; /* Currently active keychain for this session */
 	struct {
-		/* Keychain name for authentication */
-		char key_chain_name[MAXKEYCHAINNAMELEN + 1];
+		/* the key chain's name, whole (bfd_key_chain_name()), "" for none */
+		const char *key_chain_name;
 		bool meticulous;
 	} auth_config;
+
+	/*
+	 * layer holds what the profile sets, the fields above are those
+	 * settings with the defaults where it sets none.
+	 */
+	struct bfd_layer layer;
 
 	/** Profile list entry. */
 	TAILQ_ENTRY(bfd_profile) entry;
@@ -386,9 +368,13 @@ extern struct bfdproflist bplist;
 /*
  * Session state information
  */
+PREDECL_RBTREE_UNIQ(bfd_discrs);
+PREDECL_DLIST(bfd_marks);
+
 struct bfd_session {
 
 	/* protocol state per RFC 5880*/
+	/* changed by bfd_session_state_set() alone, once the session is made */
 	uint8_t ses_state;
 	struct bfd_discrs discrs;
 	uint8_t local_diag;
@@ -399,19 +385,19 @@ struct bfd_session {
 	uint8_t remote_ses_state;
 	uint8_t remote_demand_mode;
 
-	/** BFD profile name. */
+	/** The profile in use (bfd_session_apply()), also one that does not exist. */
 	char *profile_name;
-	/** BFD pre configured profile. */
+	/** The profile in use, NULL where none or where it does not exist. */
 	struct bfd_profile *profile;
-	/** BFD peer configuration (without profile). */
+	/** The configured entry's settings, the defaults without an entry. */
 	struct bfd_profile peer_profile;
-	/**
-	 * Peer configuration the first client of the session asked for, or
-	 * its sole client's last registration where one client holds it
-	 * (ptm_adapter.c), restored when a `peer` node stops configuring the
-	 * session.
+	/** The profile the configured entry names, NULL for none. */
+	char *config_profile;
+	/*
+	 * The settings of the frr-bfd entry that configures the session, NULL
+	 * where none does. peer_profile then holds them with the defaults.
 	 */
-	struct bfd_profile client_peer_profile;
+	const struct bfd_layer *model_layer;
 
 	/* Timers */
 	struct bfd_config_timers timers;
@@ -483,7 +469,27 @@ struct bfd_session {
 	bool auth_seq_known;
 	struct timeval auth_last_rx_time;
 	bool auth_meticulous;
+	/* in the sessions by local discriminator */
+	struct bfd_discrs_item discr_item;
+
+	/*
+	 * the key chain it took, by its held name (bfd_key_chain_name()), ""
+	 * for none: kept also while no key chain of that name exists
+	 */
+	const char *key_chain;
+	/* a data plane runs it and did not take its last message */
+	bool dplane_behind;
+	/* its first resolve started it: socket, timers, the data plane */
+	bool started;
+	/* BFD_MARK_* while it waits in a batch for its resolve */
+	uint8_t marks;
+	struct bfd_marks_item mark_item;
 };
+
+/* The session waits for its resolve. */
+#define BFD_MARK_RESOLVE 0x01
+/* The keys of its key chain changed, or the key chain was made or removed. */
+#define BFD_MARK_KEYS 0x02
 
 struct bfd_diag_str_list {
 	const char *str;
@@ -506,14 +512,10 @@ TAILQ_HEAD(obslist, bfd_session_observer);
 
 PREDECL_RBTREE_UNIQ(sbfd_reflectors);
 
-/*
- * An sbfd reflector entry: it answers for the discriminators first to last
- * from the source address local.
- */
+/* An sbfd reflector entry: it answers for the discriminators first to last. */
 struct sbfd_reflector {
 	uint32_t first;
 	uint32_t last;
-	struct in6_addr local;
 	struct sbfd_reflectors_item item;
 };
 
@@ -752,10 +754,6 @@ void gen_bfd_key(struct bfd_key *key, struct sockaddr_any *peer, struct sockaddr
 struct bfd_session *bfd_session_new(enum bfd_mode_type mode);
 struct bfd_session *bs_registrate(struct bfd_session *bs);
 void bfd_session_free(struct bfd_session *bs);
-const struct bfd_session *bfd_session_next(const struct bfd_session *bs, bool mhop,
-					   uint32_t bfd_mode);
-void bfd_sessions_remove_manual(void);
-void bfd_profiles_remove(void);
 /*
  * Key chain algorithms that give keyed SHA1. "sha-1" is the construction of
  * RFC 5880 Section 6.7.4; "hmac-sha-1" is an HMAC-SHA1 over the packet,
@@ -785,39 +783,37 @@ extern void bfd_vrf_toggle_echo(struct bfd_vrf_global *bfd_vrf);
 void bfd_set_echo(struct bfd_session *bs, bool echo);
 
 /**
- * Set the BFD session functional state.
- *
- * \param bs the BFD session.
- * \param shutdown the operational value.
- */
-void bfd_set_shutdown(struct bfd_session *bs, bool shutdown);
-
-/**
- * Set the BFD session passive mode.
- *
- * \param bs the BFD session.
- * \param passive the passive mode.
- */
-void bfd_set_passive_mode(struct bfd_session *bs, bool passive);
-void bfd_set_demand(struct bfd_session *bs, bool demand);
-
-/**
- * Set the BFD session to log or not log session changes.
- *
- * \param bs the BFD session.
- * \param log_session indicates whether or not to log session changes.
- */
-void bfd_set_log_session_changes(struct bfd_session *bs, bool log_session);
-
-/**
- * Picks the BFD session configuration from the appropriated source:
- * if using the default peer configuration prefer profile (if it exists),
- * otherwise use session.
+ * Run the session with the settings its facts give: the configured entry's
+ * settings, the registrations of its clients (ptm_bfd_client_regs()) and
+ * the profile in use (bfd_owner_resolve(), then bfd_settings_resolve()).
+ * Called after every change of one of them. Inside a batch the session is
+ * marked and resolved once when the batch ends, else at once.
  *
  * \param bs the BFD session.
  */
 void bfd_session_apply(struct bfd_session *bs);
-bool bfd_session_auth_config_takes_precedence_over_profile(struct bfd_session *bs);
+
+/* As bfd_session_apply(): the keys of the session's key chain changed. */
+void bfd_session_keys_changed(struct bfd_session *bs);
+
+/*
+ * A batch of changes to sessions: the apply of a configuration transaction
+ * (nb_transaction_apply_begin to nb_transaction_apply_end), a client's
+ * registration or its end. Batches nest: the end of the outermost resolves
+ * each marked session once from its final facts. A session freed meanwhile
+ * leaves the batch, and a profile or key chain freed meanwhile is detached
+ * from the sessions that point to it before it goes.
+ */
+void bfd_batch_open(void);
+void bfd_batch_close(void);
+
+/**
+ * The configured entry names profname (NULL: none) as its profile.
+ *
+ * \param bs the BFD session.
+ * \param profname the profile name.
+ */
+void bfd_session_config_profile(struct bfd_session *bs, const char *profname);
 
 /* BFD hash data structures interface */
 void bfd_initialize(void);
@@ -827,6 +823,9 @@ void bfd_vrf_terminate(void);
 int bfd_vrf_start_sockets(struct bfd_vrf_global *bvrf);
 void bfd_vrf_stop_sockets(struct bfd_vrf_global *bvrf);
 struct bfd_vrf_global *bfd_vrf_look_by_session(struct bfd_session *bfd);
+/* The index of the sessions by their local discriminator (bfd_discr.c). */
+void bfd_id_init(void);
+void bfd_id_fini(void);
 struct bfd_session *bfd_id_lookup(uint32_t id);
 struct bfd_session *bfd_key_lookup(struct bfd_key *key);
 /* The sbfd reflector entry that answers for discr. */
@@ -839,8 +838,12 @@ struct bfd_session *bfd_key_delete(struct bfd_key *key);
 bool bfd_id_insert(struct bfd_session *bs);
 bool bfd_key_insert(struct bfd_session *bs);
 
+/* The session with the lowest local discriminator above id, NULL for none. */
+struct bfd_session *bfd_id_next(uint32_t id);
+
 typedef void (*hash_iter_func)(struct hash_bucket *hb, void *arg);
-void bfd_id_iterate(hash_iter_func hif, void *arg);
+/* Each session in the order of its local discriminator. func may free it. */
+void bfd_id_iterate(void (*func)(struct bfd_session *bs, void *arg), void *arg);
 void bfd_key_iterate(hash_iter_func hif, void *arg);
 void sbfd_reflector_iterate(void (*func)(const struct sbfd_reflector *sr, void *arg), void *arg);
 
@@ -880,44 +883,16 @@ struct bfd_profile *bfd_profile_new(const char *name);
 struct bfd_profile *bfd_profile_lookup(const char *name);
 
 /**
- * Removes profile from list and free memory.
+ * Removes profile from list and free memory. The sessions that use it keep
+ * its name and run without it until a profile of that name exists again.
  *
  * \param bp the BFD profile.
  */
-void bfd_profile_free(struct bfd_profile *bp, bool suppress_profile);
-
-/**
- * Apply a profile configuration to an existing BFD session. The non default
- * values will not be overridden.
- *
- * NOTE: if the profile doesn't exist yet, then the profile will be applied
- * once it begins to exist.
- *
- * \param profile_name the BFD profile name.
- * \param bs the BFD session.
- */
-void bfd_profile_apply(const char *profname, struct bfd_session *bs);
-
-/**
- * Remove any applied profile from session and revert the session
- * configuration.
- *
- * \param bs the BFD session.
- */
-void bfd_profile_remove(struct bfd_session *bs);
-
-/**
- * Give the session back the profile one of its clients registered it with,
- * or no profile if they gave none.
- *
- * \param bs the BFD session.
- */
-void bfd_profile_apply_client(struct bfd_session *bs);
+void bfd_profile_free(struct bfd_profile *bp);
 
 /**
  * Remove the configuration a `peer` node set on a session that clients still
- * use: give it back the peer settings of its first client (of its sole client
- * where one holds it), and the profile of its clients.
+ * use: the session runs with what its clients give.
  *
  * \param bs the BFD session.
  */
@@ -927,6 +902,34 @@ void bfd_session_unconfigure(struct bfd_session *bs);
  * flag and its references: none for no session.
  */
 struct bfd_hold bfd_session_hold(const struct bfd_session *bs);
+
+/*
+ * A session's state entry and the texts it points to: what frr-bfd's list
+ * session and the classic show commands give of the session, read at one
+ * instant (bfd_session_snapshot()). Not to be copied: the entry points into
+ * the texts.
+ */
+struct bfd_session_snapshot {
+	char vrf[VRF_NAMSIZ];
+	char l3vpn[65];
+	char peer[INET6_ADDRSTRLEN];
+	char local[INET6_ADDRSTRLEN];
+	char ifname[IFNAMSIZ];
+	char name[BFD_NAME_SIZE + 1];
+	char profile[64];
+	/* held by bfd_key_chain_name(), NULL for none */
+	const char *key_chain;
+	struct bfd_state_entry entry;
+};
+
+/*
+ * The local state of bs becomes state. The one place it changes once the
+ * session is made: a change sends session-state-change.
+ */
+void bfd_session_state_set(struct bfd_session *bs, uint8_t state);
+
+/* The state of bs now into st. */
+void bfd_session_snapshot(const struct bfd_session *bs, struct bfd_session_snapshot *st);
 /*
  * The configuration gives bs up (bfd_hold_step(), BFD_HOLD_DESTROY_APPLY):
  * with clients left the session is theirs again (unconfigured), without
@@ -934,30 +937,54 @@ struct bfd_hold bfd_session_hold(const struct bfd_session *bs);
  */
 enum bfd_hold_action bfd_session_config_release(struct bfd_session *bs);
 
-/**
- * Save the peer settings a client registered the session with, which the
- * session gets back when a `peer` node stops configuring it.
- *
- * \param bs the BFD session.
- * \param bpc the peer configuration of the client.
+/* key's local address: the first address of its interface that is not link-local, if any. */
+void bfd_key_local_of_interface(struct bfd_key *key);
+
+/* What a configured entry makes a session of. */
+struct bfd_session_spec {
+	enum bfd_mode_type mode;
+	struct bfd_key key;
+	/* S-BFD: the name, the initiator's remote discriminator, SRv6 */
+	char bfd_name[BFD_NAME_SIZE + 1];
+	uint32_t remote_discr;
+	uint8_t segnum;
+	struct in6_addr out_sip6;
+	struct in6_addr seg_list[SRV6_MAX_SEGS];
+};
+
+/*
+ * The session of a configured entry, at the apply of its creation: the one
+ * the clients hold with its key taken, else one made from spec
+ * (bfd_hold_step(), BFD_HOLD_CREATE_APPLY). NULL where it takes none: the
+ * entry then holds none and takes nothing, *why says why. The caller
+ * applies the entry's settings.
  */
-void bfd_session_save_client_config(struct bfd_session *bs, const struct bfd_peer_cfg *bpc);
+struct bfd_session *bfd_session_config_take(const struct bfd_session_spec *spec,
+					    enum bfd_no_session *why);
+
+/*
+ * The configuration gives bs back at the apply of its entry's deletion:
+ * the clients keep it, or it goes.
+ */
+void bfd_session_config_give_back(struct bfd_session *bs);
+
+/*
+ * The one copy bfdd holds of the key chain called name, whole: the same
+ * pointer for the same name, "" for NULL or "". The copies stay until
+ * bfd_key_chain_names_fini().
+ */
+const char *bfd_key_chain_name(const char *name);
+void bfd_key_chain_names_fini(void);
+
+/*
+ * The layer l as the fields of a profile, the defaults where l sets
+ * nothing: what the shows and the key chain hooks read.
+ */
+void bfd_layer_to_profile(const struct bfd_layer *l, struct bfd_profile *bp);
 
 /**
- * Apply the peer settings of a client's new registration to the running
- * session it alone holds (no `peer` node, no other client): detection
- * multiplier, intervals, minimum TTL and the control plane independent
- * bit. The profile is the caller's (bfd_profile_apply_client()), which
- * also applies the settings to the session. Timers change by a poll
- * sequence, the session does not go down.
- *
- * \param bs the BFD session.
- * \param bpc the peer configuration of the client.
- */
-void bfd_session_update_client_config(struct bfd_session *bs, const struct bfd_peer_cfg *bpc);
-
-/**
- * Apply new profile values to sessions using it.
+ * Apply new profile values to the sessions that run with it and to the
+ * sessions a client names it for.
  *
  * \param[in] bp the BFD profile that got updated.
  */
@@ -985,14 +1012,22 @@ void bfdd_sessions_disable_vrf(struct vrf *vrf);
 int ptm_bfd_notify(struct bfd_session *bs, uint8_t notify_state);
 
 /**
- * Look up the profile a client registered the session with.
+ * The registrations of the clients that hold bs, as facts of
+ * bfd_owner_resolve(): a darr the caller frees with darr_free(). Its
+ * profile names point into the registrations.
  *
  * \param bs the BFD session.
- *
- * \returns the profile name of the most recent registration that gave one,
- * among those of the clients still using the session, or NULL.
  */
-const char *ptm_bfd_client_profile(const struct bfd_session *bs);
+struct bfd_client_reg *ptm_bfd_client_regs(const struct bfd_session *bs);
+
+/**
+ * Apply again each session a client names profile name for, other than
+ * the sessions that run with that profile: what such a client asks for
+ * comes from the profile (bfd_owner_resolve()).
+ *
+ * \param name the profile's name.
+ */
+void ptm_bfd_client_profile_update(const char *name);
 
 /*
  * dplane.c
@@ -1027,6 +1062,11 @@ void bfd_vrfs_listen_update(void);
  * \param bs the BFD session to update.
  */
 int bfd_dplane_update_session(struct bfd_session *bs);
+/*
+ * An offloaded session's echo interval, negotiated by bfdd for the data
+ * plane: set without I/O, whether it changed. The negotiate sends it.
+ */
+bool bfd_dplane_echo_interval(struct bfd_session *bs);
 void bfd_dplane_echo_negotiate(struct bfd_session *bs);
 
 /**
@@ -1051,7 +1091,7 @@ int bfd_dplane_update_session_counters(struct bfd_session *bs);
 void bfd_dplane_show_counters(struct vty *vty);
 
 /* sbfd reflector entries: a new one, or new values of the one at first */
-void sbfd_reflector_new(uint32_t first, uint32_t last, const struct in6_addr *sip);
+void sbfd_reflector_new(uint32_t first, uint32_t last);
 void sbfd_reflector_free(uint32_t first);
 void sbfd_reflector_flush(void);
 
@@ -1061,8 +1101,6 @@ void ptm_sbfd_init_sess_dn(struct bfd_session *bfd, uint8_t diag);
 void ptm_sbfd_sess_up(struct bfd_session *bfd);
 void sbfd_echo_state_handler(struct bfd_session *bs, int nstate);
 void sbfd_initiator_state_handler(struct bfd_session *bs, int nstate);
-
-struct bfd_session *bfd_session_get_by_name(const char *name);
 
 /*
  * Permitted VRF Configuration for BFD Sessions.

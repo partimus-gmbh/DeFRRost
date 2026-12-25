@@ -12,6 +12,8 @@ cannot map refuses the whole file, with the line and the reason, and a
 suite with a refused file is left as it is.
 
   convert.py file FILE                print FILE converted
+  convert.py bfd [--write] [--report FILE] [--validate YANGDIR[:YANGDIR...]]
+                 TOPOTESTS [SUITE...]
   convert.py suites [-o DIR] [--write] [--report FILE] [--list FILE]
                     [--validate YANGDIR[:YANGDIR...]] TOPOTESTS [SUITE...]
 
@@ -36,6 +38,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import bfd  # noqa: E402
 import conffile  # noqa: E402
 import model  # noqa: E402
 import suite  # noqa: E402
@@ -331,11 +334,19 @@ def main():
     p.add_argument("--json")
     p.add_argument("--validate")
     p.add_argument("--black", help="black to format the test programs written")
+    p = sub.add_parser("bfd")
+    p.add_argument("topotests")
+    p.add_argument("suite", nargs="*")
+    p.add_argument("--write", action="store_true")
+    p.add_argument("--report")
+    p.add_argument("--validate")
     args = parser.parse_args()
     if args.cmd == "file":
         return cmd_file(args)
     if args.cmd == "suites":
         return cmd_suites(args)
+    if args.cmd == "bfd":
+        return bfd.cmd(args)
     parser.print_help()
     return 2
 

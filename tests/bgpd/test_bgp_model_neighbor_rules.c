@@ -43,8 +43,6 @@ struct zebra_privs_t bgpd_privs = {};
 #define REMOTE_AS_NONE "remote-as: a neighbor needs it, from itself or from its group"
 
 #define PASSWORD_82 "tcp-md5-password has 82 bytes: a TCP MD5 key holds at most 80 bytes of UTF-8"
-#define PROFILE_64                                                                                \
-	"bfd/profile has 64 bytes: bgpd holds a BFD profile name of at most 63 bytes of UTF-8"
 #define TRANSPARENT                                                                               \
 	"transport/ip-transparent needs transport/source-address or transport/source-interface"
 
@@ -140,10 +138,12 @@ static void not_built(const char *name, const char *json, const char *leaf)
 	check(name, ok);
 }
 
+/* The frr-bfd profile the BFD leaves of the trees name. */
+#define BFD_PROFILE "\"frr-bfd:bfd\":{\"profile\":[{\"name\":\"fast\"}]},"
 /* The BGP of l3vpn default with its AS and body. */
 #define BGP(body)                                                                                 \
-	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"          \
-	"\"autonomous-system\":65001," body "}}]}}"
+	"{" BFD_PROFILE "\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\","            \
+	"\"frr-bgp:bgp\":{\"autonomous-system\":65001," body "}}]}}"
 /* /frr-bgp:bgp with body: the views and all-instances. */
 #define TOP(body) "{\"frr-bgp:bgp\":{" body "}}"
 /* BGP(base) beside TOP(top). */
@@ -365,9 +365,6 @@ static void value_rule_cases(void)
 	check("rule password: 80 bytes", !bgp_model_password_refused(80, text, sizeof(text)));
 	check("rule password: 82 bytes",
 	      bgp_model_password_refused(82, text, sizeof(text)) && !strcmp(text, PASSWORD_82));
-	check("rule bfd profile: 63 bytes", !bgp_model_bfd_profile_refused(63, text, sizeof(text)));
-	check("rule bfd profile: 64 bytes",
-	      bgp_model_bfd_profile_refused(64, text, sizeof(text)) && !strcmp(text, PROFILE_64));
 	check("rule ip-transparent: with a source",
 	      !bgp_model_ip_transparent_refused(true, true, text, sizeof(text)));
 	check("rule ip-transparent: off without a source",
@@ -410,8 +407,7 @@ static void value_rule_cases(void)
 #define E32	 E8 E8 E8 E8
 #define TOO_LONG E32 E32 E32 E32
 
-/* 31, 40 and 41 characters of 2 bytes each */
-#define E31 E8 E8 E8 E2 E2 E2 "\xc3\xa9"
+/* 40 and 41 characters of 2 bytes each */
 #define E40 E32 E8
 #define E41 E32 E8 "\xc3\xa9"
 
@@ -540,14 +536,6 @@ static void walk_cases(void)
 	refused_default("walk: a password of 82 bytes of the neighbor",
 			BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"tcp-md5-password\":\"" E41 "\"}]"),
 			"neighbor 192.0.2.2: " PASSWORD_82);
-	accepted("walk: a BFD profile of 63 bytes",
-		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"bfd\":{\"enabled\":true,"
-		     "\"profile\":\"" E31 "x\"}}]"));
-	refused_default("walk: a BFD profile of 64 bytes from the group, BFD off",
-			BGP("\"group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
-			    "\"bfd\":{\"profile\":\"" E32 "\"}}],"
-			    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"group\":\"G\"}]"),
-			"neighbor 192.0.2.2: " PROFILE_64);
 	refused_default("walk: ip-transparent without a source",
 			BGP("\"neighbor\":[" NEIGHBOR_REMOTE
 			    ",\"transport\":{\"ip-transparent\":true}}]"),

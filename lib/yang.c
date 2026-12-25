@@ -1576,9 +1576,9 @@ bool yang_dnode_quoted_key(const struct lyd_node *tree, char *errmsg, size_t err
 	return false;
 }
 
-int yang_get_node_keys(struct lyd_node *node, struct yang_list_keys *keys)
+int yang_get_node_keys(const struct lyd_node *node, struct yang_list_keys *keys)
 {
-	struct lyd_node *child = lyd_child(node);
+	const struct lyd_node *child = lyd_child(node);
 
 	keys->num = 0;
 	for (; child && lysc_is_key(child->schema); child = child->next) {

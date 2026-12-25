@@ -2514,6 +2514,23 @@ static const char *const bgp_config_xpaths[] = {
 	L3VPN "/evpn",
 	L3VPN "/domain",
 	L3VPN "/vpls/domain",
+	/*
+	 * The BFD profiles a neighbor names (a leafref) and the key chains
+	 * the profiles name: bgpd validates them as mgmtd does and applies
+	 * nothing of them (frr_bfd_bgpd_info).
+	 */
+	"/frr-bfd:bfd/profile",
+	"/ietf-key-chain:key-chains",
+};
+
+/*
+ * frr-bfd in bgpd: the profiles are held for the validation of the
+ * leafref of a neighbor's BFD profile, bfdd applies them.
+ */
+const struct frr_yang_module_info frr_bfd_bgpd_info = {
+	.name = "frr-bfd",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
 };
 
 /*

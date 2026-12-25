@@ -39,6 +39,7 @@
 
 #include "lib/keychain.h"
 #include "bfd.h"
+#include "bfd_state.h"
 #include "bfd_trace.h"
 #define BUF_SIZ		   1024
 #define SOCK_OPT_PRIO_HIGH 6
@@ -280,8 +281,10 @@ void ptm_bfd_echo_fp_snd(struct bfd_session *bfd)
 	iph->tot_len = htons(total_len - sizeof(struct ethhdr));
 	iph->check = in_cksum((const void *)iph, sizeof(struct iphdr));
 
-	if (bp_udp_send_fp(sd, (uint8_t *)&sendbuff, total_len, bfd) == -1)
+	if (bp_udp_send_fp(sd, (uint8_t *)&sendbuff, total_len, bfd) == -1) {
+		bfd->stats.send_failures++;
 		return;
+	}
 
 	bfd->stats.tx_echo_pkt++;
 }
@@ -343,8 +346,10 @@ void ptm_bfd_echo_snd(struct bfd_session *bfd)
 		sa = (struct sockaddr *)&sin;
 		salen = sizeof(sin);
 	}
-	if (bp_udp_send(sd, BFD_TTL_VAL, (uint8_t *)&bep, sizeof(bep), sa, salen, pktinfop) == -1)
+	if (bp_udp_send(sd, BFD_TTL_VAL, (uint8_t *)&bep, sizeof(bep), sa, salen, pktinfop) == -1) {
+		bfd->stats.send_failures++;
 		return;
+	}
 
 	bfd->stats.tx_echo_pkt++;
 }
@@ -564,8 +569,10 @@ void ptm_bfd_snd(struct bfd_session *bfd, int fbit)
 		memcpy(send_buffer, &cp, BFD_PKT_LEN);
 	}
 
-	if (_ptm_bfd_send(bfd, NULL, send_buffer, cp.len) != 0)
+	if (_ptm_bfd_send(bfd, NULL, send_buffer, cp.len) != 0) {
+		bfd->stats.send_failures++;
 		return;
+	}
 
 	bfd->stats.tx_ctrl_pkt++;
 }
@@ -1480,8 +1487,8 @@ void bfd_recv_cb(struct event *t)
 	 *
 	 * RFC 5880, Section 6.6.
 	 */
-	if (!(CHECK_FLAG(bfd->flags, BFD_SESS_FLAG_DEMAND) && bfd->ses_state == PTM_BFD_UP &&
-	      bfd->remote_ses_state == PTM_BFD_UP && !bfd->polling))
+	if (!bfd_state_demand_active(CHECK_FLAG(bfd->flags, BFD_SESS_FLAG_DEMAND), bfd->ses_state,
+				     bfd->remote_ses_state, bfd->polling))
 		bfd_recvtimer_update(bfd);
 	else
 		bfd_recvtimer_delete(bfd);
@@ -2290,7 +2297,7 @@ int _ptm_sbfd_init_send(struct bfd_session *bfd, const void *data, size_t datale
 				 CHECK_FLAG(bfd->flags, BFD_SESS_FLAG_MH) ? BFD_DEF_MHOP_DEST_PORT
 									  : BFD_DEFDESTPORT,
 				 BFD_DEF_SBFD_DEST_PORT, seg_num, segment_list) < 0) {
-		if (bfd->stats.tx_fail_pkt <= 1) {
+		if (bfd->stats.tx_fail_run <= 1) {
 			char dst[INET6_ADDRSTRLEN] = { 0 };
 
 			inet_ntop(AF_INET6, seg_num > 0 ? segment_list : (&bfd->key.peer), dst,
@@ -2299,18 +2306,19 @@ int _ptm_sbfd_init_send(struct bfd_session *bfd, const void *data, size_t datale
 				 safe_strerror(errno));
 		}
 
-		bfd->stats.tx_fail_pkt++;
+		bfd->stats.tx_fail_run++;
+		bfd->stats.send_failures++;
 		return -1;
 	}
 
-	if (bfd->stats.tx_fail_pkt > 0) {
+	if (bfd->stats.tx_fail_run > 0) {
 		char dst[INET6_ADDRSTRLEN] = { 0 };
 
 		inet_ntop(AF_INET6, seg_num > 0 ? segment_list : (&bfd->key.peer), dst, sizeof(dst));
-		zlog_warn("sbfd initiator send success, dst:%s, previous tx_fail_pkt:%d", dst,
-			  (int)bfd->stats.tx_fail_pkt);
+		zlog_warn("sbfd initiator send success, dst:%s, previous failures:%d", dst,
+			  (int)bfd->stats.tx_fail_run);
 	}
-	bfd->stats.tx_fail_pkt = 0;
+	bfd->stats.tx_fail_run = 0;
 
 	bfd->stats.tx_ctrl_pkt++;
 	return 0;
@@ -2342,7 +2350,7 @@ static int _ptm_sbfd_echo_send(struct bfd_session *bfd, const void *data, size_t
 	if (bp_raw_sbfd_red_send(sd, (uint8_t *)data, datalen, bfd->key.family, &bfd->out_sip6,
 				 &local, &peer, BFD_DEF_ECHO_PORT, BFD_DEF_ECHO_PORT, seg_num,
 				 segment_list) < 0) {
-		if (bfd->stats.tx_fail_pkt <= 1) {
+		if (bfd->stats.tx_fail_run <= 1) {
 			char dst[INET6_ADDRSTRLEN] = { 0 };
 
 			inet_ntop(AF_INET6, seg_num > 0 ? segment_list : (&bfd->key.peer), dst,
@@ -2351,18 +2359,19 @@ static int _ptm_sbfd_echo_send(struct bfd_session *bfd, const void *data, size_t
 				 bfd->bfd_name, dst, safe_strerror(errno));
 		}
 
-		bfd->stats.tx_fail_pkt++;
+		bfd->stats.tx_fail_run++;
+		bfd->stats.send_failures++;
 		return -1;
 	}
 
-	if (bfd->stats.tx_fail_pkt > 0) {
+	if (bfd->stats.tx_fail_run > 0) {
 		char dst[INET6_ADDRSTRLEN] = { 0 };
 
 		inet_ntop(AF_INET6, seg_num > 0 ? segment_list : (&bfd->key.peer), dst, sizeof(dst));
-		zlog_warn("sbfd echo send success, bfd_name:%s, dst:%s, previous tx_fail_pkt:%d",
-			  bfd->bfd_name, dst, (int)bfd->stats.tx_fail_pkt);
+		zlog_warn("sbfd echo send success, bfd_name:%s, dst:%s, previous failures:%d",
+			  bfd->bfd_name, dst, (int)bfd->stats.tx_fail_run);
 	}
-	bfd->stats.tx_fail_pkt = 0;
+	bfd->stats.tx_fail_run = 0;
 
 	bfd->stats.tx_echo_pkt++;
 	return 0;

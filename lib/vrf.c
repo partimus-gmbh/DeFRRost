@@ -1019,3 +1019,12 @@ const struct frr_yang_module_info frr_vrf_cli_info = {
 		},
 	}
 };
+
+const char *vrf_of_l3vpn(const struct lyd_node *l3vpn, bool *configured)
+{
+	bool has_vrf = yang_dnode_exists(l3vpn, "vrf");
+
+	if (configured)
+		*configured = has_vrf;
+	return yang_dnode_get_string(l3vpn, has_vrf ? "vrf" : "name");
+}

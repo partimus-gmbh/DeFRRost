@@ -466,8 +466,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 				 strlen("segment-routing"))
 			 == 0)
 			config = config_get(SEGMENT_ROUTING_NODE, line);
-		else if (strncmp(line, "bfd", strlen("bfd")) == 0)
-			config = config_get(BFD_NODE, line);
 		else if (strncmp(line, "router pim", strlen("router pim")) == 0)
 			config = config_get(PIM_NODE, line);
 		else if (strncmp(line, "router pim6", strlen("router pim6")) ==

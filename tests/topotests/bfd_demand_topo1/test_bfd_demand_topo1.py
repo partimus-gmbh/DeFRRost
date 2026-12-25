@@ -29,7 +29,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
 
@@ -94,12 +94,14 @@ def _counter(router, peer, name):
     return entry.get(name, 0)
 
 
+def _entry(router, peer):
+    "The router's single hop entry of peer."
+    return bfd_config.single_hop(peer, "%s-eth0" % router.name)
+
+
 def _shutdown(router, peer, enable):
-    router.vtysh_cmd(
-        "configure terminal\nbfd\npeer {}\n{}shutdown\nend".format(
-            peer, "" if enable else "no "
-        )
-    )
+    value = "disable" if enable else None
+    bfd_config.setting(router, _entry(router, peer), "admin-state", value)
 
 
 def _wait_quiet(router, peer):
@@ -125,11 +127,8 @@ def _wait_quiet(router, peer):
 
 
 def _set_demand(router, peer, enable):
-    router.vtysh_cmd(
-        "configure terminal\nbfd\npeer {}\n{}demand-mode\nend".format(
-            peer, "" if enable else "no "
-        )
-    )
+    value = "true" if enable else None
+    bfd_config.setting(router, _entry(router, peer), "demand-mode", value)
 
 
 def test_bfd_demand_session_up():
@@ -234,9 +233,7 @@ def test_bfd_demand_poll_detects_failure():
 
     # Changing a negotiated interval forces a Poll Sequence, which is the only
     # in band verification available in demand mode.
-    r1.vtysh_cmd(
-        "configure terminal\nbfd\npeer {}\ntransmit-interval 300\nend".format(R2_ADDR)
-    )
+    bfd_config.setting(r1, _entry(r1, R2_ADDR), "transmit-interval", "300")
 
     test_func = partial(
         _check_peer,
@@ -381,9 +378,7 @@ def test_bfd_demand_peer_restart_recovers():
 
     _set_demand(r1, R2_ADDR, True)
 
-    test_func = partial(
-        _check_peer, r1, R2_ADDR, {"status": "up", "demand-mode": True}
-    )
+    test_func = partial(_check_peer, r1, R2_ADDR, {"status": "up", "demand-mode": True})
     _, result = topotest.run_and_expect(test_func, None, count=16, wait=1)
     assert result is None, "r1 is not up in demand mode before the restart"
 

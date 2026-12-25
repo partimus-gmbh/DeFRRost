@@ -294,7 +294,7 @@ tests_lib_test_yang_enum_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_yang_enum_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_yang_enum_SOURCES = tests/lib/test_yang_enum.c
 nodist_tests_lib_test_yang_enum_SOURCES = \
-	yang/frr-bfdd.yang.c \
+	yang/frr-bfd.yang.c \
 	yang/frr-bgp.yang.c \
 	yang/frr-bgp-bmp.yang.c \
 	yang/frr-bgp-policy.yang.c \

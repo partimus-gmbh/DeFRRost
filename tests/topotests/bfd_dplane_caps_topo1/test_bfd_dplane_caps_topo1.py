@@ -35,7 +35,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
@@ -192,17 +192,17 @@ def test_rfc_sha1_key_takes_the_session_back():
         key 1
         key-string sha1key000000001
         cryptographic-algorithm hmac-sha-1
-        exit
-        exit
-        bfd
-        peer {}
-        transmit-interval 1000
-        receive-interval 1000
-        authentication key-chain sha1
         end
-        """.format(
-            SHA1_PEER
-        )
+        """
+    )
+    entry = bfd_config.single_hop(SHA1_PEER, "r1-eth0")
+    bfd_config.commit(
+        router,
+        [
+            entry + " transmit-interval 1000",
+            entry + " receive-interval 1000",
+            entry + ' authentication key-chain "sha1"',
+        ],
     )
     _expect_offloaded(
         [AUTH_PEER, PLAIN_PEER, SHA1_PEER],
@@ -248,16 +248,11 @@ def test_a_key_chain_takes_the_session_back():
     "Configuring a key chain on an offloaded session brings it back."
     _skip_on_failure()
 
-    get_topogen().gears["r1"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        peer {}
-        authentication key-chain plain
-        end
-        """.format(
-            PLAIN_PEER
-        )
+    bfd_config.setting(
+        get_topogen().gears["r1"],
+        bfd_config.single_hop(PLAIN_PEER, "r1-eth0"),
+        "authentication key-chain",
+        '"plain"',
     )
 
     _expect_offloaded([], "a session that now authenticates was left offloaded")

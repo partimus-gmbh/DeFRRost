@@ -12,9 +12,24 @@
 # After "# warnings wait": fork files listed above that the development
 # build compiles without -Werror until their warnings are fixed. The
 # source checks hold them to the rules all the same.
+bfdd/bfd_discr.c
 bfdd/bfd_hold.c
 bfdd/bfd_hold.h
-bfdd/bfdd_nb_check.c
+bfdd/bfd_key.c
+bfdd/bfd_key.h
+bfdd/bfd_model.c
+bfdd/bfd_model.h
+bfdd/bfd_model_rules.c
+bfdd/bfd_model_state.c
+bfdd/bfd_owner.c
+bfdd/bfd_plan.c
+bfdd/bfd_plan.h
+bfdd/bfd_settings.c
+bfdd/bfd_settings.h
+bfdd/bfd_state.c
+bfdd/bfd_state.h
+bfdd/ptm_msg.c
+bfdd/ptm_msg.h
 bfdd/sbfd_reflector_range.c
 bfdd/sbfd_reflector_range.h
 bgpd/bgp_af_cfg.c
@@ -109,7 +124,14 @@ mgmtd/mgmt_owner.h
 mgmtd/mgmt_startup.c
 mgmtd/mgmt_startup.h
 mgmtd/mgmt_yang_section.c
+tests/bfdd/test_bfd_discr.c
 tests/bfdd/test_bfd_hold.c
+tests/bfdd/test_bfd_model_rules.c
+tests/bfdd/test_bfd_owner.c
+tests/bfdd/test_bfd_plan.c
+tests/bfdd/test_bfd_settings.c
+tests/bfdd/test_bfd_state.c
+tests/bfdd/test_ptm_msg.c
 tests/bfdd/test_sbfd_reflector_range.c
 tests/bgpd/test_bgp_af_cfg_rules.c
 tests/bgpd/test_bgp_af_cfg_rules.h

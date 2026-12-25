@@ -47,10 +47,19 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
+
+R1_PEER = bfd_config.single_hop("10.0.1.2", "r1-eth0")
+R2_PEER = bfd_config.single_hop("10.0.1.1", "r2-eth0")
+PROFILE = bfd_config.profile("test-profile")
+PROFILE_LINES = [
+    PROFILE + " detect-multiplier 3",
+    PROFILE + " receive-interval 300",
+    PROFILE + " transmit-interval 300",
+]
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd, pytest.mark.ospfd, pytest.mark.pimd]
 
@@ -195,16 +204,7 @@ def test_bfd_admin_down_no_protocol_impact():
     r2 = tgen.gears["r2"]
 
     # Shutdown BFD peer on r1
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- peer 10.0.1.2 interface r1-eth0
-  shutdown
- exit
-exit
-"""
-    )
+    bfd_config.setting(r1, R1_PEER, "admin-state", "disable")
 
     step("Verify r1 BFD session is in admin down state")
 
@@ -305,16 +305,7 @@ def test_bfd_reenable():
     r2 = tgen.gears["r2"]
 
     # Re-enable BFD peer on r1
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- peer 10.0.1.2 interface r1-eth0
-  no shutdown
- exit
-exit
-"""
-    )
+    bfd_config.setting(r1, R1_PEER, "admin-state")
 
     step("Verify BFD comes back up")
 
@@ -354,38 +345,10 @@ def test_bfd_profile_shutdown_no_protocol_impact():
     r2 = tgen.gears["r2"]
 
     # Configure BFD profile on r1
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile test-profile
-  detect-multiplier 3
-  receive-interval 300
-  transmit-interval 300
- exit
- peer 10.0.1.2 interface r1-eth0
-  profile test-profile
- exit
-exit
-"""
-    )
+    bfd_config.commit(r1, PROFILE_LINES + [R1_PEER + ' profile "test-profile"'])
 
     # Configure BFD profile on r2
-    r2.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile test-profile
-  detect-multiplier 3
-  receive-interval 300
-  transmit-interval 300
- exit
- peer 10.0.1.1 interface r2-eth0
-  profile test-profile
- exit
-exit
-"""
-    )
+    bfd_config.commit(r2, PROFILE_LINES + [R2_PEER + ' profile "test-profile"'])
 
     step("Wait for BFD sessions to stabilize with profiles")
 
@@ -404,16 +367,7 @@ exit
     step("Shutdown BFD profile on r1 to trigger Admin Down")
 
     # Shutdown the profile
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile test-profile
-  shutdown
- exit
-exit
-"""
-    )
+    bfd_config.setting(r1, PROFILE, "admin-state", "disable")
 
     step("Verify r1 BFD session shows admin down state (profile shutdown)")
 
@@ -504,16 +458,7 @@ exit
     step("Re-enable BFD profile on r1")
 
     # Re-enable the profile
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile test-profile
-  no shutdown
- exit
-exit
-"""
-    )
+    bfd_config.setting(r1, PROFILE, "admin-state")
 
     step("Verify BFD comes back up after profile re-enable")
 

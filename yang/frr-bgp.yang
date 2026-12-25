@@ -31,8 +31,8 @@ module frr-bgp {
   import frr-filter {
     prefix frr-filter;
   }
-  import frr-bfdd {
-    prefix frr-bfdd;
+  import frr-bfd {
+    prefix frr-bfd;
   }
   import frr-interface {
     prefix frr-interface;
@@ -110,8 +110,8 @@ module frr-bgp {
 
   revision 2026-12-15 {
     description
-      "The BFD profile of a neighbor refers to the profiles of
-       frr-bfdd.";
+      "The BFD leaves of a neighbor take the types of frr-bfd, its BFD
+       profile refers to the profiles of frr-bfd.";
   }
   revision 2026-12-10 {
     description
@@ -219,10 +219,9 @@ module frr-bgp {
   }
 
   typedef bfd-profile-name {
-    type frr-bfdd:profile-ref;
+    type frr-bfd:profile-ref;
     description
-      "Name of a BFD profile of bfdd. A name without a profile is
-       valid: the session takes the profile when it is configured.";
+      "An existing BFD profile of frr-bfd.";
   }
 
   typedef srv6-sid-allocation {
@@ -492,36 +491,28 @@ module frr-bgp {
       leaf profile {
         type bfd-profile-name;
         description
-          "bfdd profile with the session parameters. Unset: none. The
-           length counts characters, bgpd holds at most 63 bytes of
-           UTF-8: a neighbor whose inherited name is longer is
-           refused.";
+          "BFD profile with the session parameters. Unset: none.";
       }
       leaf detect-multiplier {
-        type uint8 {
-          range "2..255";
-        }
+        type frr-bfd:detect-multiplier;
         description
           "Packets lost before the BFD session is down. Unset: the
-           profile's value, else 3.";
+           profile's value, else 3. Set, also to 3, the session runs
+           this value.";
       }
       leaf receive-interval {
-        type uint32 {
-          range "50..60000";
-        }
-        units "milliseconds";
+        type frr-bfd:interval;
         description
           "Required minimum receive interval. Unset: the profile's
-           value, else 300.";
+           value, else 300. Set, also to 300, the session runs this
+           value.";
       }
       leaf transmit-interval {
-        type uint32 {
-          range "50..60000";
-        }
-        units "milliseconds";
+        type frr-bfd:interval;
         description
           "Desired minimum transmit interval. Unset: the profile's
-           value, else 300.";
+           value, else 300. Set, also to 300, the session runs this
+           value.";
       }
       leaf check-control-plane-failure {
         type boolean;

@@ -116,40 +116,39 @@ def test_bfd_yang_operational_data():
     logger.info("querying BFD operational data via YANG on r1")
 
     r1 = tgen.gears["r1"]
-    output = json.loads(
-        r1.vtysh_cmd(
-            "show yang operational-data /frr-bfdd:bfdd/bfd/sessions bfdd",
-        )
-    )
+    output = json.loads(r1.vtysh_cmd("show mgmt get-data /frr-bfd:bfd/session json"))
 
     logger.info(output)
-    sessions = output["frr-bfdd:bfdd"]["bfd"]["sessions"]["single-hop"]
+    sessions = [
+        session
+        for session in output["frr-bfd:bfd"]["session"]
+        if session["kind"] == "single-hop"
+    ]
     assert len(sessions) > 0, "Expected at least one single-hop BFD session"
 
-    session = sessions[0]
-    stats = session["stats"]
+    stats = sessions[0]["counters"]
 
     expected_keys = [
-        "control-packet-input-count",
-        "control-packet-input-count-bad",
-        "control-packet-output-count",
-        "echo-packet-input-count",
-        "echo-packet-output-count",
-        "session-down-count",
-        "session-up-count",
+        "control-packets-received",
+        "control-packets-received-invalid",
+        "control-packets-sent",
+        "echo-packets-received",
+        "echo-packets-sent",
+        "down-count",
+        "up-count",
     ]
     for key in expected_keys:
-        assert key in stats, "Missing expected stats key '{}'".format(key)
+        assert key in stats, "Missing expected counter '{}'".format(key)
 
     assert (
-        int(stats["control-packet-input-count"]) > 0
-    ), "Expected control-packet-input-count > 0 for an established session"
+        int(stats["control-packets-received"]) > 0
+    ), "Expected control-packets-received > 0 for an established session"
     assert (
-        int(stats["control-packet-output-count"]) > 0
-    ), "Expected control-packet-output-count > 0 for an established session"
+        int(stats["control-packets-sent"]) > 0
+    ), "Expected control-packets-sent > 0 for an established session"
     assert (
-        int(stats["control-packet-input-count-bad"]) >= 0
-    ), "control-packet-input-count-bad should be a non-negative integer"
+        int(stats["control-packets-received-invalid"]) >= 0
+    ), "control-packets-received-invalid should be a non-negative integer"
 
 
 def test_bgp_convergence():
