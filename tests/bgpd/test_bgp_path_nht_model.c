@@ -30,7 +30,7 @@
 
 #include "printfrr.h"
 
-#include "tests/bgpd/test_bgp_path_nht.h"
+#include "bgpd/bgp_path_nht.h"
 
 enum rule {
 	HOLDS_WHAT_IT_ASKS = 0,
@@ -233,8 +233,8 @@ static void facts_of(const struct world *w, unsigned int i, struct bgp_path_nht_
 	uint8_t source = w->path[SOURCE].holds;
 
 	*facts = (struct bgp_path_nht_facts){
-		.kind = i == SOURCE ? PATH_RECEIVED : PATH_COPY,
-		.table = i == COPY ? TABLE_VPN : TABLE_UNICAST,
+		.kind = i == SOURCE ? BGP_PNHT_RECEIVED : BGP_PNHT_COPY,
+		.table = i == COPY ? BGP_PNHT_TABLE_VPN : BGP_PNHT_TABLE_UNICAST,
 		.removed = w->path[i].phase == MARKED,
 		.import_check = w->import_check,
 		.untracked = w->hop == HOP_UNTRACKED,
@@ -244,19 +244,20 @@ static void facts_of(const struct world *w, unsigned int i, struct bgp_path_nht_
 	if (i == SOURCE)
 		return;
 	facts->refused = refused(w);
-	facts->source = SOURCE_RECEIVED;
+	facts->source = BGP_PNHT_SOURCE_RECEIVED;
 	facts->source_valid = w->path[SOURCE].valid;
 	facts->other_family = w->hop == HOP_OTHER_FAMILY;
 	if (source) {
-		facts->holds = KEY_ADDRESS(source) == address_of(w) ? HOLDS_ADDRESS : HOLDS_OTHER;
+		facts->holds = KEY_ADDRESS(source) == address_of(w) ? BGP_PNHT_HOLDS_ADDRESS
+								    : BGP_PNHT_HOLDS_OTHER;
 		facts->entry_single_hop = KEY_SINGLE(source);
 	}
 	if (fault == PEER_OF_THE_COPY) {
-		facts->holds = HOLDS_NONE;
+		facts->holds = BGP_PNHT_HOLDS_NONE;
 		facts->single_hop = false;
 	}
 	if (fault == SOURCE_ENTRY_NOT_ASKED)
-		facts->holds = HOLDS_NONE;
+		facts->holds = BGP_PNHT_HOLDS_NONE;
 }
 
 /* Compare path i with what it asks for. Returns whether it moved. */
@@ -273,38 +274,39 @@ static bool compare(struct world *w, unsigned int i)
 	want = bgp_path_nht_want(&facts);
 	if (fault == REFUSAL_LAST && facts.refused) {
 		facts.refused = false;
-		if (bgp_path_nht_want(&facts).ask == ASK_SOURCE)
+		if (bgp_path_nht_want(&facts).ask == BGP_PNHT_ASK_SOURCE)
 			want = bgp_path_nht_want(&facts);
 	}
-	if (want.ask == ASK_NO_WORD)
+	if (want.ask == BGP_PNHT_ASK_NO_WORD)
 		return false;
-	if (want.ask != ASK_NONE)
+	if (want.ask != BGP_PNHT_ASK_NONE)
 		wants = KEY(address_of(w), want.single_hop);
 
 	step = bgp_path_nht_step(held, wants, held && w->entry[held].answer != UNASKED);
 	if (fault == OLD_LEFT_FIRST && held && wants && step.moved) {
-		static const enum bgp_path_nht_do early[] = { DO_RELEASE, DO_FIND, DO_ASK, DO_MOVE,
-							      DO_METRIC };
+		static const enum bgp_path_nht_do early[] = { BGP_PNHT_DO_RELEASE, BGP_PNHT_DO_FIND,
+							      BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE,
+							      BGP_PNHT_DO_METRIC };
 
 		w->path[i].holds = 0;
 		memcpy(step.actions, early, sizeof(early));
 	}
 	for (unsigned int a = 0; a < step.n; a++) {
 		switch (step.actions[a]) {
-		case DO_FIND:
+		case BGP_PNHT_DO_FIND:
 			w->entry[wants].there = true;
 			break;
-		case DO_MOVE:
+		case BGP_PNHT_DO_MOVE:
 			w->path[i].holds = wants;
 			break;
-		case DO_RELEASE:
+		case BGP_PNHT_DO_RELEASE:
 			release(w, held);
 			break;
-		case DO_ASK:
+		case BGP_PNHT_DO_ASK:
 			ask(w, wants);
 			break;
-		case DO_METRIC:
-		case DO_NOTHING:
+		case BGP_PNHT_DO_METRIC:
+		case BGP_PNHT_DO_NOTHING:
 			break;
 		}
 		for (unsigned int x = 0; x < 2; x++)
@@ -314,7 +316,7 @@ static bool compare(struct world *w, unsigned int i)
 	for (unsigned int x = 0; x < 2; x++)
 		rule(OUT_HOLDS_NOTHING, !ended[x] || !registered(w, x));
 
-	if (want.ask == ASK_NONE)
+	if (want.ask == BGP_PNHT_ASK_NONE)
 		w->path[i].valid = want.valid;
 	else
 		w->path[i].valid = bgp_path_nht_verdict(view && fault != VIEW_FORGOTTEN,
@@ -615,14 +617,14 @@ struct small {
 static void small_write_network_import(struct small *s)
 {
 	struct bgp_path_nht_facts facts = {
-		.kind = PATH_COPY,
-		.source = SOURCE_NETWORK,
+		.kind = BGP_PNHT_COPY,
+		.source = BGP_PNHT_SOURCE_NETWORK,
 		.source_valid = s->network_valid,
 		.import_check = s->importer_check,
 	};
 	struct bgp_path_nht_want want = bgp_path_nht_want(&facts);
 
-	rule(HOLDS_WHAT_IT_ASKS, want.ask == ASK_NONE);
+	rule(HOLDS_WHAT_IT_ASKS, want.ask == BGP_PNHT_ASK_NONE);
 	s->import_valid = want.valid;
 	if (fault == IMPORTER_SETS_CHECK && s->network_entry)
 		s->exact = s->importer_check;
@@ -630,13 +632,13 @@ static void small_write_network_import(struct small *s)
 
 static void small_set_network(struct small *s)
 {
-	struct bgp_path_nht_facts facts = { .kind = PATH_NETWORK, .import_check = s->check };
+	struct bgp_path_nht_facts facts = { .kind = BGP_PNHT_NETWORK, .import_check = s->check };
 	struct bgp_path_nht_want want = bgp_path_nht_want(&facts);
 
 	s->network = true;
-	if (want.ask == ASK_PREFIX && !s->network_entry)
+	if (want.ask == BGP_PNHT_ASK_PREFIX && !s->network_entry)
 		s->exact = true;
-	s->network_entry = want.ask == ASK_PREFIX;
+	s->network_entry = want.ask == BGP_PNHT_ASK_PREFIX;
 	s->network_valid = s->network_entry ? s->network_good : want.valid;
 	small_write_network_import(s);
 }
@@ -644,8 +646,9 @@ static void small_set_network(struct small *s)
 static bool small_event(struct small *s, unsigned int e)
 {
 	struct bgp_path_nht_facts facts = {
-		.kind = PATH_COPY,
-		.source = fault == PROJECTION_SINGLE_HOP ? SOURCE_RECEIVED : SOURCE_PROJECTION,
+		.kind = BGP_PNHT_COPY,
+		.source = fault == PROJECTION_SINGLE_HOP ? BGP_PNHT_SOURCE_RECEIVED
+							 : BGP_PNHT_SOURCE_PROJECTION,
 		.single_hop = s->single,
 	};
 	struct bgp_path_nht_want want;
@@ -656,7 +659,7 @@ static bool small_event(struct small *s, unsigned int e)
 		return true;
 	case 1:
 		want = bgp_path_nht_want(&facts);
-		rule(HOLDS_WHAT_IT_ASKS, want.ask == ASK_SOURCE && !want.single_hop);
+		rule(HOLDS_WHAT_IT_ASKS, want.ask == BGP_PNHT_ASK_SOURCE && !want.single_hop);
 		s->form = true;
 		s->form_connected = want.single_hop;
 		return true;

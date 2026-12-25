@@ -134,6 +134,8 @@ bgpd/bgp_nhg_wait.c
 bgpd/bgp_nhg_wait.h
 bgpd/bgp_path.c
 bgpd/bgp_path.h
+bgpd/bgp_path_nht.c
+bgpd/bgp_path_nht.h
 bgpd/bgp_path_walk.c
 bgpd/bgp_path_walk.h
 bgpd/bgp_profile.c
@@ -453,7 +455,6 @@ tests/bgpd/test_bgp_nht_told.c
 tests/bgpd/test_bgp_nht_vrf_link.c
 tests/bgpd/test_bgp_nht_vrf_link.h
 tests/bgpd/test_bgp_path_nht.c
-tests/bgpd/test_bgp_path_nht.h
 tests/bgpd/test_bgp_path_nht_model.c
 tests/bgpd/test_bgp_path_set.c
 tests/bgpd/test_bgp_peer_family_clear.c

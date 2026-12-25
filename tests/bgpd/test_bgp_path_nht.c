@@ -13,7 +13,7 @@
 
 #include <zebra.h>
 
-#include "tests/bgpd/test_bgp_path_nht.h"
+#include "bgpd/bgp_path_nht.h"
 
 /* the facts of yes or no, a bit each */
 enum {
@@ -48,54 +48,68 @@ static const struct {
 	bool says, valid;
 	enum single single;
 } lines[] = {
-#define COPY	BIT(PATH_COPY)
-#define TRACKS	(BIT(TABLE_UNICAST) | BIT(TABLE_LABELED) | BIT(TABLE_VPN) | BIT(TABLE_EVPN))
-#define PLAIN	(BIT(TABLE_UNICAST) | BIT(TABLE_LABELED))
-#define NOWHERE (BIT(TABLE_VPN) | BIT(TABLE_EVPN) | BIT(TABLE_EVPN_OTHER) | BIT(TABLE_OTHER))
+#define COPY BIT(BGP_PNHT_COPY)
+#define TRACKS                                                                                    \
+	(BIT(BGP_PNHT_TABLE_UNICAST) | BIT(BGP_PNHT_TABLE_LABELED) | BIT(BGP_PNHT_TABLE_VPN) |    \
+	 BIT(BGP_PNHT_TABLE_EVPN))
+#define PLAIN (BIT(BGP_PNHT_TABLE_UNICAST) | BIT(BGP_PNHT_TABLE_LABELED))
+#define NOWHERE                                                                                   \
+	(BIT(BGP_PNHT_TABLE_VPN) | BIT(BGP_PNHT_TABLE_EVPN) | BIT(BGP_PNHT_TABLE_EVPN_OTHER) |    \
+	 BIT(BGP_PNHT_TABLE_OTHER))
 	/* removed */
-	{ ANY, ANY, ANY, ANY, REMOVED, REMOVED, ASK_NO_WORD, false, false, NEVER },
+	{ ANY, ANY, ANY, ANY, REMOVED, REMOVED, BGP_PNHT_ASK_NO_WORD, false, false, NEVER },
 	/* a copy that forwards nowhere */
-	{ COPY, ANY, ANY, ANY, REFUSED, REFUSED, ASK_NONE, true, false, NEVER },
+	{ COPY, ANY, ANY, ANY, REFUSED, REFUSED, BGP_PNHT_ASK_NONE, true, false, NEVER },
 	/* an import of an EVPN route, with a gateway and without */
-	{ BIT(PATH_EVPN_IMPORT), ANY, ANY, ANY, GATEWAY, GATEWAY, ASK_NEXT_HOP, false, false,
-	  NEVER },
-	{ BIT(PATH_EVPN_IMPORT), ANY, ANY, ANY, 0, 0, ASK_NONE, true, true, NEVER },
+	{ BIT(BGP_PNHT_EVPN_IMPORT), ANY, ANY, ANY, GATEWAY, GATEWAY, BGP_PNHT_ASK_NEXT_HOP, false,
+	  false, NEVER },
+	{ BIT(BGP_PNHT_EVPN_IMPORT), ANY, ANY, ANY, 0, 0, BGP_PNHT_ASK_NONE, true, true, NEVER },
 	/* a copy of what has no next hop to reach */
-	{ COPY, ANY, BIT(SOURCE_REDISTRIBUTED) | BIT(SOURCE_ACCEPTED_OWN), ANY, 0, 0, ASK_NONE,
-	  true, true, NEVER },
-	{ COPY, ANY, BIT(SOURCE_EVPN), ANY, LABELED, 0, ASK_NONE, true, true, NEVER },
+	{ COPY, ANY, BIT(BGP_PNHT_SOURCE_REDISTRIBUTED) | BIT(BGP_PNHT_SOURCE_ACCEPTED_OWN), ANY,
+	  0, 0, BGP_PNHT_ASK_NONE, true, true, NEVER },
+	{ COPY, ANY, BIT(BGP_PNHT_SOURCE_EVPN), ANY, LABELED, 0, BGP_PNHT_ASK_NONE, true, true,
+	  NEVER },
 	/* a copy of a network has the verdict of the network, one of an aggregate is valid */
-	{ COPY, ANY, BIT(SOURCE_NETWORK), ANY, SOURCE_VALID, SOURCE_VALID, ASK_NONE, true, true,
+	{ COPY, ANY, BIT(BGP_PNHT_SOURCE_NETWORK), ANY, SOURCE_VALID, SOURCE_VALID,
+	  BGP_PNHT_ASK_NONE, true, true, NEVER },
+	{ COPY, ANY, BIT(BGP_PNHT_SOURCE_NETWORK), ANY, 0, 0, BGP_PNHT_ASK_NONE, true, false,
 	  NEVER },
-	{ COPY, ANY, BIT(SOURCE_NETWORK), ANY, 0, 0, ASK_NONE, true, false, NEVER },
-	{ COPY, ANY, BIT(SOURCE_AGGREGATE), ANY, 0, 0, ASK_NONE, true, true, NEVER },
+	{ COPY, ANY, BIT(BGP_PNHT_SOURCE_AGGREGATE), ANY, 0, 0, BGP_PNHT_ASK_NONE, true, true,
+	  NEVER },
 	/* any other copy: another family, not tracked, its own next hop */
-	{ COPY, ANY, ANY, ANY, FOREIGN, FOREIGN, ASK_NONE, true, false, NEVER },
-	{ COPY, ANY, ANY, BIT(HOLDS_NONE) | BIT(HOLDS_OTHER), UNTRACKED, UNTRACKED, ASK_NONE, true,
-	  true, NEVER },
-	{ COPY, ANY, ANY, ANY, ITSELF | CHECK, ITSELF | CHECK, ASK_NONE, true, false, NEVER },
-	/* it asks what its source asked, or would ask */
-	{ COPY, ANY, ANY, BIT(HOLDS_ADDRESS), 0, 0, ASK_SOURCE, false, false, OF_ENTRY },
-	{ COPY, ANY, BIT(SOURCE_RECEIVED), ANY, 0, 0, ASK_SOURCE, false, false, OF_NEIGHBOR },
-	{ COPY, ANY, ANY, ANY, 0, 0, ASK_SOURCE, false, false, NEVER },
-	/* what is not tracked */
-	{ BIT(PATH_ACCEPTED_OWN) | BIT(PATH_PROJECTION), ANY, ANY, ANY, 0, 0, ASK_NONE, true, true,
+	{ COPY, ANY, ANY, ANY, FOREIGN, FOREIGN, BGP_PNHT_ASK_NONE, true, false, NEVER },
+	{ COPY, ANY, ANY, BIT(BGP_PNHT_HOLDS_NONE) | BIT(BGP_PNHT_HOLDS_OTHER), UNTRACKED,
+	  UNTRACKED, BGP_PNHT_ASK_NONE, true, true, NEVER },
+	{ COPY, ANY, ANY, ANY, ITSELF | CHECK, ITSELF | CHECK, BGP_PNHT_ASK_NONE, true, false,
 	  NEVER },
-	{ BIT(PATH_RECEIVED), BIT(TABLE_EVPN_OTHER) | BIT(TABLE_OTHER), ANY, ANY, 0, 0, ASK_NONE,
-	  true, true, NEVER },
-	{ BIT(PATH_NETWORK) | BIT(PATH_REDISTRIBUTED) | BIT(PATH_AGGREGATE) | BIT(PATH_OWN),
-	  NOWHERE, ANY, ANY, 0, 0, ASK_NONE, true, true, NEVER },
+	/* it asks what its source asked, or would ask */
+	{ COPY, ANY, ANY, BIT(BGP_PNHT_HOLDS_ADDRESS), 0, 0, BGP_PNHT_ASK_SOURCE, false, false,
+	  OF_ENTRY },
+	{ COPY, ANY, BIT(BGP_PNHT_SOURCE_RECEIVED), ANY, 0, 0, BGP_PNHT_ASK_SOURCE, false, false,
+	  OF_NEIGHBOR },
+	{ COPY, ANY, ANY, ANY, 0, 0, BGP_PNHT_ASK_SOURCE, false, false, NEVER },
+	/* what is not tracked */
+	{ BIT(BGP_PNHT_ACCEPTED_OWN) | BIT(BGP_PNHT_PROJECTION), ANY, ANY, ANY, 0, 0,
+	  BGP_PNHT_ASK_NONE, true, true, NEVER },
+	{ BIT(BGP_PNHT_RECEIVED), BIT(BGP_PNHT_TABLE_EVPN_OTHER) | BIT(BGP_PNHT_TABLE_OTHER), ANY,
+	  ANY, 0, 0, BGP_PNHT_ASK_NONE, true, true, NEVER },
+	{ BIT(BGP_PNHT_NETWORK) | BIT(BGP_PNHT_REDISTRIBUTED) | BIT(BGP_PNHT_AGGREGATE) |
+		  BIT(BGP_PNHT_OWN),
+	  NOWHERE, ANY, ANY, 0, 0, BGP_PNHT_ASK_NONE, true, true, NEVER },
 	/* a network, with the import check and without */
-	{ BIT(PATH_NETWORK), PLAIN, ANY, ANY, CHECK, CHECK, ASK_PREFIX, false, false, NEVER },
-	{ BIT(PATH_NETWORK), PLAIN, ANY, ANY, 0, 0, ASK_NONE, true, true, NEVER },
+	{ BIT(BGP_PNHT_NETWORK), PLAIN, ANY, ANY, CHECK, CHECK, BGP_PNHT_ASK_PREFIX, false, false,
+	  NEVER },
+	{ BIT(BGP_PNHT_NETWORK), PLAIN, ANY, ANY, 0, 0, BGP_PNHT_ASK_NONE, true, true, NEVER },
 	/* other paths of this router */
-	{ BIT(PATH_REDISTRIBUTED) | BIT(PATH_AGGREGATE) | BIT(PATH_OWN), PLAIN, ANY, ANY, 0, 0,
-	  ASK_NONE, false, false, NEVER },
+	{ BIT(BGP_PNHT_REDISTRIBUTED) | BIT(BGP_PNHT_AGGREGATE) | BIT(BGP_PNHT_OWN), PLAIN, ANY,
+	  ANY, 0, 0, BGP_PNHT_ASK_NONE, false, false, NEVER },
 	/* received: not tracked, its own next hop, any other */
-	{ BIT(PATH_RECEIVED), TRACKS, ANY, ANY, UNTRACKED, UNTRACKED, ASK_NONE, true, true, NEVER },
-	{ BIT(PATH_RECEIVED), TRACKS, ANY, ANY, ITSELF | CHECK | CLIENT, ITSELF | CHECK, ASK_NONE,
-	  true, false, NEVER },
-	{ BIT(PATH_RECEIVED), TRACKS, ANY, ANY, 0, 0, ASK_NEXT_HOP, false, false, OF_NEIGHBOR },
+	{ BIT(BGP_PNHT_RECEIVED), TRACKS, ANY, ANY, UNTRACKED, UNTRACKED, BGP_PNHT_ASK_NONE, true,
+	  true, NEVER },
+	{ BIT(BGP_PNHT_RECEIVED), TRACKS, ANY, ANY, ITSELF | CHECK | CLIENT, ITSELF | CHECK,
+	  BGP_PNHT_ASK_NONE, true, false, NEVER },
+	{ BIT(BGP_PNHT_RECEIVED), TRACKS, ANY, ANY, 0, 0, BGP_PNHT_ASK_NEXT_HOP, false, false,
+	  OF_NEIGHBOR },
 };
 
 static bool among(unsigned int set, unsigned int value)
@@ -156,10 +170,10 @@ static bool every_answer(void)
 	struct bgp_path_nht_facts facts = {};
 	bool ok = true;
 
-	for (facts.kind = 0; facts.kind < PATH_KINDS; facts.kind++)
-		for (facts.table = 0; facts.table < TABLES; facts.table++)
-			for (facts.source = 0; facts.source < SOURCES; facts.source++)
-				for (facts.holds = 0; facts.holds < HOLDS; facts.holds++)
+	for (facts.kind = 0; facts.kind < BGP_PNHT_KINDS; facts.kind++)
+		for (facts.table = 0; facts.table < BGP_PNHT_TABLES; facts.table++)
+			for (facts.source = 0; facts.source < BGP_PNHT_SOURCES; facts.source++)
+				for (facts.holds = 0; facts.holds < BGP_PNHT_HOLDS; facts.holds++)
 					ok = ok && answers_are_the_table(facts);
 	return ok;
 }
@@ -178,20 +192,42 @@ static bool every_line_is_used(void)
 static const struct {
 	unsigned int holds, wants;
 	bool asked;
-	enum bgp_path_nht_do actions[BGP_PATH_NHT_ACTIONS];
+	enum bgp_path_nht_do actions[BGP_PNHT_ACTIONS];
 	unsigned int n;
 	bool moved;
 } steps[] = {
 	{ 0, 0, false, {}, 0, false },
 	{ 0, 0, true, {}, 0, false },
-	{ 0, K, false, { DO_FIND, DO_ASK, DO_MOVE, DO_METRIC }, 4, true },
-	{ 0, K, true, { DO_FIND, DO_ASK, DO_MOVE, DO_METRIC }, 4, true },
-	{ K, K, false, { DO_ASK, DO_METRIC }, 2, false },
-	{ K, K, true, { DO_METRIC }, 1, false },
-	{ K, L, false, { DO_FIND, DO_ASK, DO_MOVE, DO_RELEASE, DO_METRIC }, 5, true },
-	{ K, L, true, { DO_FIND, DO_ASK, DO_MOVE, DO_RELEASE, DO_METRIC }, 5, true },
-	{ K, 0, false, { DO_MOVE, DO_RELEASE }, 2, true },
-	{ K, 0, true, { DO_MOVE, DO_RELEASE }, 2, true },
+	{ 0,
+	  K,
+	  false,
+	  { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE, BGP_PNHT_DO_METRIC },
+	  4,
+	  true },
+	{ 0,
+	  K,
+	  true,
+	  { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE, BGP_PNHT_DO_METRIC },
+	  4,
+	  true },
+	{ K, K, false, { BGP_PNHT_DO_ASK, BGP_PNHT_DO_METRIC }, 2, false },
+	{ K, K, true, { BGP_PNHT_DO_METRIC }, 1, false },
+	{ K,
+	  L,
+	  false,
+	  { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE, BGP_PNHT_DO_RELEASE,
+	    BGP_PNHT_DO_METRIC },
+	  5,
+	  true },
+	{ K,
+	  L,
+	  true,
+	  { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE, BGP_PNHT_DO_RELEASE,
+	    BGP_PNHT_DO_METRIC },
+	  5,
+	  true },
+	{ K, 0, false, { BGP_PNHT_DO_MOVE, BGP_PNHT_DO_RELEASE }, 2, true },
+	{ K, 0, true, { BGP_PNHT_DO_MOVE, BGP_PNHT_DO_RELEASE }, 2, true },
 };
 
 static bool every_step(void)
@@ -224,22 +260,22 @@ static int unregisters_of_a_move(const enum bgp_path_nht_do *actions, unsigned i
 
 	for (unsigned int a = 0; a < n; a++) {
 		switch (actions[a]) {
-		case DO_FIND:
+		case BGP_PNHT_DO_FIND:
 			there = true;
 			break;
-		case DO_ASK:
+		case BGP_PNHT_DO_ASK:
 			(*of_l)++;
 			break;
-		case DO_MOVE:
+		case BGP_PNHT_DO_MOVE:
 			on_l = true;
 			break;
-		case DO_RELEASE:
+		case BGP_PNHT_DO_RELEASE:
 			released = true;
 			if (--holders[0] == 0)
 				sent++;
 			break;
-		case DO_METRIC:
-		case DO_NOTHING:
+		case BGP_PNHT_DO_METRIC:
+		case BGP_PNHT_DO_NOTHING:
 			break;
 		}
 		if (on_l ? !there || !*of_l : released)
@@ -250,7 +286,8 @@ static int unregisters_of_a_move(const enum bgp_path_nht_do *actions, unsigned i
 
 static bool a_shared_request_stays(void)
 {
-	static const enum bgp_path_nht_do early[] = { DO_FIND, DO_RELEASE, DO_MOVE, DO_ASK };
+	static const enum bgp_path_nht_do early[] = { BGP_PNHT_DO_FIND, BGP_PNHT_DO_RELEASE,
+						      BGP_PNHT_DO_MOVE, BGP_PNHT_DO_ASK };
 	const struct bgp_path_nht_step step = bgp_path_nht_step(K, L, true);
 
 	return unregisters_of_a_move(step.actions, step.n, true) == 0 &&
