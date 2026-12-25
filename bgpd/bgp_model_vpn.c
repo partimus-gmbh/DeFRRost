@@ -282,19 +282,16 @@ static const struct lyd_node *vpn_of(const struct lyd_node *inst, afi_t afi)
 		    : NULL;
 }
 
-/* inst (the node of an instance, NULL: none) is a source of afi in its tree. */
-static bool vpn_source(const struct lyd_node *inst, afi_t afi)
+void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst,
+			 const struct bgp_model_vpn_sources *sources)
 {
-	return inst && bgp_model_vpn_imported(inst, vpn_family(afi), bgp_model_instance_key(inst));
-}
-
-void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst)
-{
+	const char *key = inst ? bgp_model_instance_key(inst) : NULL;
 	struct ecommunity *rts[BGP_VPN_POLICY_DIR_MAX];
 	struct bgp_vpn_policy_want want, cur;
 	char rd_pretty[RD_ADDRSTRLEN];
 	const struct lyd_node *vpn;
 	char text[256];
+	bool source;
 	afi_t afi;
 	int dir;
 
@@ -302,10 +299,11 @@ void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst)
 		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
 		vpn = vpn_of(inst, afi);
+		source = inst && bgp_model_vpn_sources_has(sources, vpn_family(afi), key);
 		/* what the setters of `import vrf` own stays theirs */
 		bgp_vpn_policy_get(bgp, afi, &cur);
 		vpn_want_of(vpn, &want, rts, rd_pretty, sizeof(rd_pretty), &cur,
-			    vrf_import_named(bgp, afi), vpn_source(inst, afi));
+			    vrf_import_named(bgp, afi), source);
 		bgp_vpn_policy_apply(bgp, afi, &want, false, &out);
 		for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
 			if (rts[dir])
