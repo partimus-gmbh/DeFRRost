@@ -1279,6 +1279,11 @@ static void one_svi(void)
 			why = settle(&s);
 			if (!why && serving == 3 && (!announces(0) || !announces(1)))
 				why = "a node that serves announces nothing";
+			/* the bridge has one entry of the MAC, and the first set decides */
+			for (unsigned int i = 0; !why && i < N_BDS; i++)
+				if (kernel.serves[i] && delivery_of(i)->filter_due &&
+				    !kernel.entries[0])
+					why = "a set goes on by the answer to the other one";
 			if (why)
 				printfrr("%s: %pEA, serving 0x%x\n", why, s.mac, serving);
 			ok = ok && !why;

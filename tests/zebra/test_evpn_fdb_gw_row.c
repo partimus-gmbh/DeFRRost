@@ -737,7 +737,9 @@ static void ask(enum zfdb_gw_event_kind say)
 	confirmed = zfdb_br_table_ask(&w.table, &w.key, say);
 	if (!gw_now())
 		wrong("a set asks and there is no record");
-	else if (confirmed != zfdb_gw_confirmed(gw_now()))
+	else if (confirmed !=
+		 (zfdb_gw_confirmed(gw_now()) &&
+		  say == (gw_now()->word == ZFDB_GW_ON ? ZFDB_GW_EV_ON : ZFDB_GW_EV_OFF)))
 		wrong("a step is confirmed, or not, and the record says otherwise");
 }
 
