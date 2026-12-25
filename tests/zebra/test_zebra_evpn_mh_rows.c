@@ -473,6 +473,25 @@ struct pass {
 	uint32_t want;
 };
 
+/* What stays as it is on the way to the drop of a peer, whatever is written. */
+static const struct lasting {
+	const char *what;
+	/* the kernel refuses these rows */
+	uint32_t refused;
+	/* the function is told so of the VXLAN device, or of the chain of the drops */
+	bool dev_unknown;
+	bool attribute;
+	bool foreign;
+} lastings[] = {
+	{ "the marker of every VTEP is refused", .refused = BIT(MARKER) },
+	{ "the marker of the peer is refused", .refused = BIT(PEER_MARKER) },
+	{ "the drop of the peer is refused", .refused = BIT(INDEX_DROP) },
+	{ "a filter of an operator marks, or can", .dev_unknown = true },
+	{ "an attribute is new", .attribute = true },
+	{ "a filter of an operator among the drops", .foreign = true },
+};
+static const struct lasting *lasts;
+
 static void facts_make(struct zevpn_rows_facts *f, struct zevpn_rows_dev *dev,
 		       struct zevpn_rows_vtep vteps[2], const struct world *w)
 {
@@ -513,6 +532,12 @@ static void facts_make(struct zevpn_rows_facts *f, struct zevpn_rows_dev *dev,
 		dev->marks_wanted[0] = 1u << 1;
 	if (fault == FAULT_PEER_MARKER_ALONE && !dev->marker)
 		dev->marks[0] = 0;
+
+	if (lasts) {
+		dev->known = !lasts->dev_unknown;
+		f->seen[ZEBRA_TC_VLANS_CHAIN].unknown = lasts->attribute;
+		f->seen[ZEBRA_TC_VLANS_CHAIN].foreign = lasts->foreign;
+	}
 
 	/* the peer, if it has not the index, and who has it */
 	vteps[0].peer = w->peer == PEER_WAITS || w->peer == PEER_WITHOUT;
@@ -645,6 +670,15 @@ static bool as_one(const struct world *w)
 	return w->form == ALL_ACTIVE && !w->evis;
 }
 
+/*
+ * It has its rows as if there were none for single VLANs. Those of chain 0 are
+ * of the time when its VLANs were closed.
+ */
+static bool as_ever(const struct world *w)
+{
+	return as_one(w) && !((w->k.rows | w->k.changed) & CHAIN0);
+}
+
 static bool in_doubt(const struct world *w)
 {
 	return !w->port_seen || w->doubt != ZEVPN_ROWS_DOUBT_NONE;
@@ -677,7 +711,12 @@ static bool messages_right(const struct world *w, const struct pass *pass, uint8
 	/* the worst: all that opens, and no more */
 	arrive(&after.k, pass->put & ACCEPTS, dels);
 	opened = passing(&after.k, untagged);
-	if (shut & ~before & opened)
+	if (as_ever(w)) {
+		/* the filters for its peers can be missing for good */
+		if (!held(w) &&
+		    w->k.rows & ~pass->want & ~pass->del & (w->unread & 2 ? ~HOOK_OUT : ~0u))
+			return broken(w, pass, "a row nobody wants waits for something");
+	} else if (shut & ~before & opened)
 		return broken(w, pass, "lets pass what has to stay stopped");
 
 	/* and what stops the most: all that closes */
@@ -969,6 +1008,45 @@ static bool unread_hook(void)
 	return true;
 }
 
+/*
+ * The node becomes the forwarder, and nobody else is one any more: its drop
+ * goes, or the site gets no broadcast for good. The echo of a peer is the
+ * smaller harm. A port whose VLANs were closed waits, it can be the loop.
+ */
+static bool forwarder_with_lasting(void)
+{
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(lastings); i++) {
+		for (enum peer peer = 0; peer < PEERS; peer++) {
+			struct world w = {
+				.form = ALL_ACTIVE,
+				.forwards = true,
+				.peer = peer,
+				.pvid = VLANS,
+				.start_over = true,
+				.k = { .foreign = -1 },
+			};
+			struct pass pass;
+
+			lasts = &lastings[i];
+			w.k.rows = (PATH | BIT(CHAIN_ALL)) & ~lasts->refused;
+			pass_make(&pass, &w);
+			if (!(pass.del & BIT(CHAIN_ALL)))
+				ok = broken(&w, &pass, lasts->what);
+
+			w.k.rows |= BIT(OUT_ALL);
+			pass_make(&pass, &w);
+			/* the peer's marker does without the one of every VTEP */
+			if (peer == PEER_INDEXED && lasts->refused != BIT(MARKER) &&
+			    pass.del & BIT(OUT_ALL))
+				ok = broken(&w, &pass, "a closed port opens");
+		}
+	}
+	lasts = NULL;
+	return ok;
+}
+
 /* A wish of a port that was looked at. The number, below WISHES, tells it. */
 #define WISHES 64
 static bool wish_make(struct world *w, unsigned int i)
@@ -1066,6 +1144,8 @@ int main(int argc, char **argv)
 	check("rows: a row somebody has changed", changed_row());
 	check("rows: a filter of somebody else", foreign_filter());
 	check("rows: a hook that cannot be read", unread_hook());
+	check("rows: the forwarder's drop goes, whatever stays in the way of a peer's",
+	      forwarder_with_lasting());
 	check("rows: every two changes, any part of the messages", every_two_changes());
 
 	check_fault("fault: an accept does not ask", FAULT_ACCEPT_AT_ONCE, all_active_every_state);
