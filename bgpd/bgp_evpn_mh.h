@@ -198,6 +198,8 @@ struct bgp_evpn_es {
 	 * has to look at the ES, and what the log knows.
 	 */
 	bool df_marked;
+	/* or at some of its EVIs alone */
+	bool df_evis_marked;
 	struct bgp_evpn_df_told df_told;
 	/* of zebra's last add (evpn_df_life()) */
 	uint64_t df_number;
@@ -342,6 +344,8 @@ struct bgp_evpn_es_evi {
 
 	/* [EVI_LOCAL] what zebra said of the EVI, and was told of the election */
 	struct evpn_df_teller df;
+	/* the pass has to look at it */
+	bool df_marked;
 	/* its wait for the routes of the other nodes */
 	struct evpn_df_timer df_wait;
 	/* and its VLAN ID, the number of the EVI unless one is set. 0: none */

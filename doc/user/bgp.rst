@@ -2505,6 +2505,21 @@ forward BUM traffic received via the overlay network. The settings are in
    ``end``, for which the lowest preference is the DF. Two PEs with one range
    for half of the EVIs share the traffic.
 
+``ac-influenced``
+   ``true`` by default: this PE says that a PE counts for an EVI only while both its
+   Ethernet A-D routes for it are there, per ES and per EVI (AC-DF, RFC 8584
+   section 4). A VLAN that one PE alone has at its port is forwarded there, whatever
+   the preferences are. All PEs of this version go by it as soon as one PE of the
+   segment says so. A PE with ``ead-evi-send`` or ``ead-evi-receive`` at ``disable``
+   does not say it.
+
+   SR OS goes by its own setting ``ac-df``, which is on by default. Set
+   ``ac-influenced`` to ``false`` beside an SR OS with ``ac-df exclude``, and beside a
+   PE that knows RFC 7432 only: else the lists of the PEs differ for an EVI that one
+   of them lacks, and with ``modulo`` and three PEs two of them can forward it. Beside
+   an SR OS with ``ac-df include`` leave ``ead-evi-send`` on: a PE that sends no A-D
+   routes per EVI forwards nothing there.
+
 The number of an EVI in the election is the leaf ``evi`` in
 ``services/vpls/domain/evpn``, by default the VLAN ID of the bridge domain. With
 SR OS on the segment it is the EVI of SR OS.
@@ -2518,10 +2533,12 @@ say another one, all use ``modulo``.
 why, and what each PE says. If they do not say the same algorithm or the same
 capabilities (``AC-DF`` for AC-influenced election, ``DP`` for "do not preempt",
 others by their bit), a line ``Mismatch`` names who says what and whether the
-algorithm is kept or not, in JSON ``mismatch``. The list of all segments marks
+algorithm is kept or not, whether AC-DF is in use, and whether two PEs can forward an
+EVI for it, in JSON ``mismatch``. The list of all segments marks
 such a one with ``M``. bgpd logs a warning when a mismatch comes or changes and a
 line when it is over. ``show bgp l2vpn evpn es-evi detail`` has the primary (the
-DF) and the backup of each EVI.
+DF) and the backup of each EVI, and for each PE whether it counts for the EVI
+(``stands``), or which of its Ethernet A-D routes is missing.
 
 A PE that comes to a segment waits before it forwards, for each EVI 3 seconds from
 the moment its own routes for it are out: so the others have them, and it has theirs.

@@ -182,9 +182,19 @@ struct evpn_df_say bgp_evpn_df_attr_say(const struct attr *attr)
 struct df_members {
 	/* darr, in the order of the table */
 	struct evpn_df_member *members;
+	/* darr, for each the next hop of its routes. An A-D route does not name its node */
+	struct ipaddr *next_hops;
 	/* this node, EVPN_DF_NONE while its route is not in the table */
 	unsigned int own;
+	/* one of them says AC-DF */
+	bool ac_df;
 };
+
+static void df_members_free(struct df_members *m)
+{
+	darr_free(m->members);
+	darr_free(m->next_hops);
+}
 
 /*
  * The members are the selected ES routes in the table of es, each by its
@@ -198,6 +208,7 @@ static struct df_members df_members_get(struct bgp_evpn_es *es)
 	const struct bgp_path_info *pi;
 	const struct prefix_evpn *p;
 	struct evpn_df_member *member;
+	struct prefix_evpn key;
 	struct bgp_dest *dest;
 
 	for (dest = bgp_table_top(es->route_table); dest; dest = bgp_route_next(dest)) {
@@ -211,10 +222,68 @@ static struct df_members df_members_get(struct bgp_evpn_es *es)
 		member = darr_append(m.members);
 		member->originator = p->prefix.es_addr.ip;
 		member->say = bgp_evpn_df_attr_say(pi->attr);
-		/* each member stands for every EVI */
+		/* what does not depend on the EVI is asked of all */
 		member->routes = true;
+		m.ac_df |= !!CHECK_FLAG(member->say.caps, EVPN_DF_CAP_AC_INFLUENCED);
+		evpn_type1_prefix_vni_ip_copy(&key, p, pi->attr);
+		*darr_append(m.next_hops) = key.prefix.ead_addr.ip;
 	}
 	return m;
+}
+
+/* The two Ethernet A-D routes by which a member stands for an EVI. */
+struct df_routes {
+	bool per_es;
+	bool per_evi;
+};
+
+/* A route of another node is selected in the table of the bridge domain of es_evi. */
+static bool df_route_here(const struct bgp_evpn_es_evi *es_evi, uint32_t tag,
+			  const struct ipaddr *next_hop)
+{
+	const struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct prefix_evpn p;
+
+	build_evpn_type1_prefix(&p, tag, &es_evi->es->esi, *next_hop);
+	dest = bgp_node_lookup(es_evi->vpn->ip_table, (const struct prefix *)&p);
+	if (!dest)
+		return false;
+	pi = bgp_dest_selected(dest);
+	bgp_dest_unlock_node(dest);
+	return pi && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
+}
+
+/*
+ * What member i has for the EVI. This node's own are out, whether its own bridge
+ * domain imports them or not: a route is out when what it is of holds its RD.
+ */
+static struct df_routes df_routes_of(const struct bgp_evpn_es_evi *es_evi,
+				     const struct df_members *m, unsigned int i)
+{
+	if (i == m->own)
+		return (struct df_routes){
+			.per_es = es_evi->es_frag && es_evi->es_frag->rd_held,
+			.per_evi = CHECK_FLAG(es_evi->es->flags, BGP_EVPNES_ADV_EVI) &&
+				   evpn_bd_is_live(es_evi->vpn) && evpn_bd_held_rd(es_evi->vpn),
+		};
+	return (struct df_routes){
+		.per_es = df_route_here(es_evi, BGP_EVPN_AD_ES_ETH_TAG, &m->next_hops[i]),
+		.per_evi = df_route_here(es_evi, BGP_EVPN_AD_EVI_ETH_TAG, &m->next_hops[i]),
+	};
+}
+
+/* The members as they are for one EVI. Without AC-DF their routes do not count. */
+static void df_members_look(struct df_members *m, const struct bgp_evpn_es_evi *es_evi)
+{
+	struct df_routes routes;
+
+	if (!m->ac_df)
+		return;
+	for (unsigned int i = 0; i < darr_len(m->members); i++) {
+		routes = df_routes_of(es_evi, m, i);
+		m->members[i].routes = routes.per_es && routes.per_evi;
+	}
 }
 
 /* The answer for one EVI, or with v 0 what does not depend on the EVI. */
@@ -283,6 +352,16 @@ static const char *df_reason_text(enum evpn_df_reason reason)
 }
 
 /*
+ * A node that does not follow AC-DF counts all members, one that does counts those
+ * that stand. With modulo and three members each list can have another forwarder.
+ */
+static bool df_two_possible(const struct df_members *m, const struct evpn_df_answer *answer)
+{
+	return CHECK_FLAG(answer->caps_differ, EVPN_DF_CAP_AC_INFLUENCED) &&
+	       answer->alg == EVPN_DF_ALG_MODULO && darr_len(m->members) > 2;
+}
+
+/*
  * How the others differ from this node, NULL (no darr) if none does. Any
  * difference between two members is one between this node and one of them.
  */
@@ -311,9 +390,11 @@ static char *df_mismatch_text(const struct df_members *m, const struct evpn_df_a
 		}
 	}
 	if (text)
-		darr_in_strcatf(text, " (%s: %s)",
+		darr_in_strcatf(text, " (%s: %s%s%s)",
 				answer->reason == EVPN_DF_AGREED ? "kept" : "fallback",
-				bgp_evpn_df_alg_name(answer->alg, one));
+				bgp_evpn_df_alg_name(answer->alg, one),
+				answer->ac_df ? ", AC-DF is in use" : "",
+				df_two_possible(m, answer) ? ", two nodes can forward" : "");
 	return text;
 }
 
@@ -401,7 +482,7 @@ void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi, const struct zapi_evpn_
 
 void bgp_evpn_df_es_end(struct bgp_evpn_es *es)
 {
-	es->df_marked = false;
+	es->df_marked = es->df_evis_marked = false;
 	es->df_number = 0;
 	es->df_peers_due = false;
 	es->df_first = (struct evpn_df_timer){};
@@ -498,14 +579,15 @@ static bool df_say(struct bgp_evpn_es *es, struct df_word *words)
 }
 
 /* What this node does for the EVI by the members m, and whether it stands for it. */
-static enum evpn_df_word df_word_of(const struct bgp_evpn_es_evi *es_evi,
-				    const struct df_members *m, bool *stands)
+static enum evpn_df_word df_word_of(const struct bgp_evpn_es_evi *es_evi, struct df_members *m,
+				    bool *stands)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es_evi->es->esi);
 	const uint32_t v = df_evi_number(es_evi);
-	const struct evpn_df_answer answer = df_elect(es_evi->es, m, v,
-						      conf && df_conf_lowest(conf, v));
+	struct evpn_df_answer answer;
 
+	df_members_look(m, es_evi);
+	answer = df_elect(es_evi->es, m, v, conf && df_conf_lowest(conf, v));
 	*stands = m->own != EVPN_DF_NONE && (m->members[m->own].routes || !answer.ac_df);
 	return m->own != EVPN_DF_NONE && answer.forwarder == m->own ? EVPN_DF_WORD_FORWARDER
 								    : EVPN_DF_WORD_NOT;
@@ -523,22 +605,29 @@ static struct evpn_df_tell_facts df_tell_facts(const struct bgp_evpn_es *es)
 }
 
 static struct evpn_df_tell_facts df_evi_tell_facts(const struct evpn_df_tell_facts *segment,
-						   const struct bgp_evpn_es_evi *es_evi)
+						   const struct bgp_evpn_es_evi *es_evi,
+						   const struct df_members *m)
 {
 	struct evpn_df_tell_facts facts = *segment;
 
 	facts.stale |= !!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
+	facts.import_waits = m->ac_df && bgp_evpn_import_waits(es_evi->vpn);
 	facts.wait = es_evi->df_wait.wait;
 	return facts;
 }
 
+static void df_evi_mark(struct bgp_evpn_es_evi *es_evi)
+{
+	es_evi->df_marked = es_evi->es->df_evis_marked = true;
+}
+
 /*
- * Compute what zebra is to know of each EVI of es, and say what is another word
+ * Compute what zebra is to know of the EVIs of es, all or the marked ones, and say what is another word
  * than before. The mark stays while one of them cannot be said yet: what ends the
  * reason asks for the pass. Without a zebra nothing is said, but the waits go on.
  * Returns whether zebra held a word that is said now.
  */
-static bool df_tell_zebra(struct bgp_evpn_es *es, const struct df_members *m)
+static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all)
 {
 	const bool connected = bgp_zebra_evpn_connected();
 	const uint64_t now = df_now();
@@ -547,7 +636,7 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, const struct df_members *m)
 	struct bgp_evpn_es_evi *es_evi;
 	struct evpn_df_tell_facts facts;
 	struct listnode *node;
-	bool held = false, stands;
+	bool held = false, stands, looks;
 	unsigned int rest = 0, left, evis = 0, served = 0;
 
 	evpn_df_first_look(&es->df_first, m->own != EVPN_DF_NONE,
@@ -555,19 +644,24 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, const struct df_members *m)
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
 		if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
 			continue;
-		one = (struct df_word){ .es_evi = es_evi, .word = df_word_of(es_evi, m, &stands) };
-		evpn_df_wait_look(&es_evi->df_wait, &es->df_first, stands, now);
+		looks = all || es_evi->df_marked;
+		if (looks) {
+			es_evi->df_marked = false;
+			one = (struct df_word){ .es_evi = es_evi,
+						.word = df_word_of(es_evi, m, &stands) };
+			evpn_df_wait_look(&es_evi->df_wait, &es->df_first, stands, now);
+		}
 		left = evpn_df_wait_rest(&es_evi->df_wait, now);
 		if (left && (!rest || left < rest))
 			rest = left;
 		evis++;
 		served += es_evi->df_wait.wait == EVPN_DF_WAIT_OVER &&
 			  !bgp_evpn_import_waits(es_evi->vpn);
-		if (one.word == es_evi->df.told)
+		if (!looks || one.word == es_evi->df.told)
 			continue;
-		facts = df_evi_tell_facts(&segment, es_evi);
+		facts = df_evi_tell_facts(&segment, es_evi, m);
 		if (!connected || !evpn_df_may_tell(&es_evi->df, &facts, one.word)) {
-			es->df_marked = true;
+			df_evi_mark(es_evi);
 			df_table_awaited |= facts.table_waits;
 			continue;
 		}
@@ -577,7 +671,7 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, const struct df_members *m)
 	evpn_df_first_end(&es->df_first, evis, served,
 			  !segment.table_waits && !bgp_model_evpn_replay_open());
 	/* whatever asks for the next pass can be what the end of the beginning waits for */
-	es->df_marked |= es->df_first.wait == EVPN_DF_WAIT_RUNS;
+	es->df_evis_marked |= es->df_first.wait == EVPN_DF_WAIT_RUNS;
 	df_wait_arm(es, rest);
 	/*
 	 * A zebra that has just named the segment may have refused the peers, or
@@ -593,22 +687,31 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, const struct df_members *m)
 	return held;
 }
 
-/* One look at each marked segment, however many of its routes changed in this turn. */
+/*
+ * One look at each marked segment, however many of its routes changed in this turn.
+ * Between two of them the loop gets its turn.
+ */
 static void df_pass(struct event *event)
 {
 	struct bgp_evpn_es *es;
 	struct listnode *node;
 	struct df_members m;
-	bool held = false;
+	bool held = false, all;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
-		if (!es->df_marked)
+		if (!es->df_marked && !es->df_evis_marked)
 			continue;
-		es->df_marked = false;
+		if (event_should_yield(event)) {
+			bgp_evpn_df_ask();
+			break;
+		}
+		all = es->df_marked;
+		es->df_marked = es->df_evis_marked = false;
 		m = df_members_get(es);
-		df_log(es, &m);
-		held |= df_tell_zebra(es, &m);
-		darr_free(m.members);
+		if (all)
+			df_log(es, &m);
+		held |= df_tell_zebra(es, &m, all);
+		df_members_free(&m);
 	}
 	/* the end of the restart waits for these words */
 	if (held)
@@ -639,6 +742,33 @@ void bgp_evpn_df_mark_all(void)
 		return;
 	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es))
 		bgp_evpn_df_mark(es);
+}
+
+void bgp_evpn_df_route_look(struct evpn_bd *vpn, const struct prefix_evpn *evp)
+{
+	struct bgp_evpn_es_evi *es_evi;
+	struct bgp_evpn_es *es;
+
+	if (evp->prefix.route_type != BGP_EVPN_AD_ROUTE)
+		return;
+	es = bgp_evpn_es_find(&evp->prefix.ead_addr.esi);
+	if (!es || !bgp_evpn_is_es_local(es))
+		return;
+	es_evi = bgp_evpn_es_evi_find(es, vpn);
+	if (!es_evi || !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
+		return;
+	df_evi_mark(es_evi);
+	bgp_evpn_df_ask();
+}
+
+void bgp_evpn_df_bd_mark(struct evpn_bd *vpn)
+{
+	struct bgp_evpn_es_evi *es_evi;
+
+	RB_FOREACH (es_evi, bgp_es_evi_rb_head, &vpn->es_evi_rb_tree)
+		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
+			df_evi_mark(es_evi);
+	bgp_evpn_df_ask();
 }
 
 void bgp_evpn_df_table_look(bool waits)
@@ -681,6 +811,7 @@ void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi)
 	}
 	es_evi->df = (struct evpn_df_teller){};
 	es_evi->df_wait = (struct evpn_df_timer){};
+	es_evi->df_marked = false;
 	es_evi->df_vid = 0;
 }
 
@@ -709,7 +840,7 @@ bool bgp_evpn_df_mismatched(struct bgp_evpn_es *es)
 		return false;
 	m = df_members_get(es);
 	answer = df_elect(es, &m, 0, false);
-	darr_free(m.members);
+	df_members_free(&m);
 	return df_differs(&answer);
 }
 
@@ -773,6 +904,8 @@ static void df_mismatch_json(const struct df_members *m, const struct evpn_df_an
 	}
 	json_object_string_add(json_mismatch, "inUse", bgp_evpn_df_alg_name(answer->alg, name));
 	json_object_boolean_add(json_mismatch, "fallback", answer->reason != EVPN_DF_AGREED);
+	json_object_boolean_add(json_mismatch, "acDfInUse", answer->ac_df);
+	json_object_boolean_add(json_mismatch, "twoForwardersPossible", df_two_possible(m, answer));
 	json_object_object_add(json, "mismatch", json_mismatch);
 }
 
@@ -786,7 +919,7 @@ void bgp_evpn_df_mismatch_json(struct bgp_evpn_es *es, json_object *json)
 	m = df_members_get(es);
 	answer = df_elect(es, &m, 0, false);
 	df_mismatch_json(&m, &answer, json);
-	darr_free(m.members);
+	df_members_free(&m);
 }
 
 /* Whether this node's ES route is in the table, and what keeps it out. */
@@ -929,7 +1062,10 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 			json_object_array_add(json_list, json_one);
 		}
 		json_object_object_add(json_df, "lowestPreferenceRanges", json_list);
+		if (df_ac_unsaid(conf))
+			json_object_string_add(json_df, "acDfNotSaid", df_ac_unsaid(conf));
 	}
+	json_object_boolean_add(json_df, "acDfInUse", m.ac_df);
 	json_object_string_add(json_df, "ownRoute", df_own_route(es, &m));
 	df_wait_json(es, json_df);
 	if (answer.reason != EVPN_DF_NO_MEMBER)
@@ -949,7 +1085,7 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 	}
 	json_object_object_add(json_df, "members", json_list);
 	json_object_object_add(json, "election", json_df);
-	darr_free(m.members);
+	df_members_free(&m);
 }
 
 /* The mismatch as text, by member: who says it and who does not. */
@@ -979,8 +1115,9 @@ static void df_mismatch_show(struct vty *vty, const struct df_members *m,
 			sep = ", ";
 		}
 	}
-	vty_out(vty, " (%s: %s)\n", answer->reason == EVPN_DF_AGREED ? "kept" : "fallback",
-		bgp_evpn_df_alg_name(answer->alg, name));
+	vty_out(vty, " (%s: %s%s%s)\n", answer->reason == EVPN_DF_AGREED ? "kept" : "fallback",
+		bgp_evpn_df_alg_name(answer->alg, name), answer->ac_df ? ", AC-DF is in use" : "",
+		df_two_possible(m, answer) ? ", two nodes can forward" : "");
 }
 
 void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
@@ -1008,6 +1145,9 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 	vty_out(vty, " Election in use: %s (%s)\n",
 		answer.reason == EVPN_DF_NO_MEMBER ? "-" : bgp_evpn_df_alg_name(answer.alg, name),
 		df_reason_text(answer.reason));
+	vty_out(vty, " AC-DF: %s%s%s\n", m.ac_df ? "in use" : "not in use",
+		conf && df_ac_unsaid(conf) ? ", not said by this node: " : "",
+		conf && df_ac_unsaid(conf) ? df_ac_unsaid(conf) : "");
 	vty_out(vty, " Own ES route: %s\n", df_own_route(es, &m));
 	df_wait_show(vty, es);
 	df_mismatch_show(vty, &m, &answer);
@@ -1022,7 +1162,7 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 				vty_out(vty, " %s", df_bit_name(bit, name));
 		vty_out(vty, "\n");
 	}
-	darr_free(m.members);
+	df_members_free(&m);
 }
 
 static const char *df_told_text(const struct evpn_df_teller *teller)
@@ -1041,10 +1181,10 @@ static const char *df_told_text(const struct evpn_df_teller *teller)
 
 /* What zebra was told last, for which life, and what another word waits for. */
 static void df_told_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
-			 const struct df_members *m, json_object *json)
+			 struct df_members *m, json_object *json)
 {
 	const struct evpn_df_tell_facts segment = df_tell_facts(es_evi->es);
-	const struct evpn_df_tell_facts facts = df_evi_tell_facts(&segment, es_evi);
+	const struct evpn_df_tell_facts facts = df_evi_tell_facts(&segment, es_evi, m);
 	const uint64_t number = evpn_df_life(es_evi->es->df_number, es_evi->df.number);
 	const char *awaits = NULL;
 	enum evpn_df_word word;
@@ -1066,6 +1206,42 @@ static void df_told_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
 	vty_out(vty, "\n");
 }
 
+/* Who stands for the EVI, and which route of one that does not is missing. */
+static void df_stand_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
+			  const struct df_members *m, json_object *json)
+{
+	json_object *json_list = json ? json_object_new_array() : NULL, *json_one;
+	struct df_routes routes;
+	bool stands;
+
+	for (unsigned int i = 0; i < darr_len(m->members); i++) {
+		routes = df_routes_of(es_evi, m, i);
+		stands = !m->ac_df || (routes.per_es && routes.per_evi);
+		if (json) {
+			json_one = json_object_new_object();
+			json_object_string_addf(json_one, "originator", "%pIA",
+						&m->members[i].originator);
+			json_object_string_addf(json_one, "nextHop", "%pIA", &m->next_hops[i]);
+			json_object_boolean_add(json_one, "adPerEs", routes.per_es);
+			json_object_boolean_add(json_one, "adPerEvi", routes.per_evi);
+			json_object_boolean_add(json_one, "stands", stands);
+			json_object_array_add(json_list, json_one);
+			continue;
+		}
+		vty_out(vty, "  %pIA%s", &m->members[i].originator,
+			stands ? " stands" : " does not stand");
+		if (!routes.per_es || !routes.per_evi)
+			vty_out(vty, ", no A-D route %s with next hop %pIA",
+				routes.per_es	 ? "per EVI"
+				: routes.per_evi ? "per ES"
+						 : "per ES and none per EVI",
+				&m->next_hops[i]);
+		vty_out(vty, "\n");
+	}
+	if (json)
+		json_object_object_add(json, "members", json_list);
+}
+
 void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_object *json)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es_evi->es->esi);
@@ -1079,6 +1255,7 @@ void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_
 	if (!bgp_evpn_is_es_local(es_evi->es) || !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
 		return;
 	m = df_members_get(es_evi->es);
+	df_members_look(&m, es_evi);
 	answer = df_elect(es_evi->es, &m, v, lowest);
 	if (json) {
 		json_df = json_object_new_object();
@@ -1095,6 +1272,7 @@ void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_
 		if (answer.backup != EVPN_DF_NONE)
 			json_object_string_addf(json_df, "backup", "%pIA",
 						&m.members[answer.backup].originator);
+		df_stand_show(vty, es_evi, &m, json_df);
 		df_told_show(vty, es_evi, &m, json_df);
 		json_object_object_add(json, "election", json_df);
 	} else {
@@ -1113,7 +1291,8 @@ void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_
 		if (answer.backup != EVPN_DF_NONE)
 			vty_out(vty, ", backup %pIA", &m.members[answer.backup].originator);
 		vty_out(vty, "\n");
+		df_stand_show(vty, es_evi, &m, NULL);
 		df_told_show(vty, es_evi, &m, NULL);
 	}
-	darr_free(m.members);
+	df_members_free(&m);
 }

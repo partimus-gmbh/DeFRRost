@@ -1815,6 +1815,7 @@ static void bgp_evpn_es_frag_rd_leave(struct bgp_evpn_es_frag *es_frag)
 		return;
 	bgp_evpn_es_frag_settle(es_frag, &bgp_evpn_es_want_nothing);
 	es_frag->rd_held = false;
+	bgp_evpn_df_mark(es_frag->es);
 }
 
 static void bgp_evpn_es_frag_free(struct bgp_evpn_es_frag *es_frag)
@@ -1883,6 +1884,7 @@ static void bgp_evpn_es_frag_rd_enter(struct bgp_evpn_es_frag *es_frag)
 		zlog_debug("es %s frag %u has the RD %pRDP", es_frag->es->esi_str, es_frag->place,
 			   &es_frag->prd);
 	bgp_evpn_es_frag_settle(es_frag, &want);
+	bgp_evpn_df_mark(es_frag->es);
 }
 
 struct bgp_evpn_es_frag **bgp_evpn_es_frags_rd_want(bool evpn_on, const struct bgp *evpn,
