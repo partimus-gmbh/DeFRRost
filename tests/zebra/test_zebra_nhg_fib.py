@@ -31,6 +31,7 @@ CASES = [
     "a refused replacement is sent again",
     "a refused replacement is deleted in the end",
     "members refused behind a request on its way leave the group before to delete",
+    "members that are not queued are sent later",
     "a group said again is the same entry and is sent again",
     "a nexthop that another program replaces is the same entry",
     "every order of events ends with the group as it is",

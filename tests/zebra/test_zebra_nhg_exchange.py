@@ -22,6 +22,7 @@ for case in [
     "the walk of a look forgets what words marked",
     "the answer to a request before the last one counts",
     "nobody hears that a request before the last one was taken",
+    "a request that is not queued takes the place of the last one",
     "other members wait for the answer that is on its way",
 ]:
     TestZebraNhgExchange.okfail(case)

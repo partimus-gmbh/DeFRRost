@@ -134,6 +134,7 @@ static struct {
 
 	unsigned int total; /* requests since the start of the run */
 	bool refuse_next;
+	unsigned int not_queued;      /* so many requests are not even queued */
 	unsigned int refuse_gateways; /* nexthops it refuses for good */
 	bool refuse_groups;
 } kernel;
@@ -310,8 +311,13 @@ static bool settle(void)
 
 static enum zebra_dplane_result request(struct nhg_hash_entry *nhe, enum dplane_op_e op)
 {
-	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	struct zebra_dplane_ctx *ctx;
 
+	if (kernel.not_queued) {
+		kernel.not_queued--;
+		return ZEBRA_DPLANE_REQUEST_FAILURE;
+	}
+	ctx = dplane_ctx_alloc();
 	assert(dplane_ctx_nexthop_init(ctx, op, nhe) == 0);
 	if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_INITIAL_DELAY_INSTALL))
 		dplane_ctx_set_skip_kernel(ctx);
@@ -914,6 +920,34 @@ static bool refused_behind_one_on_its_way(void)
 	kernel.refuse_next = true;
 	ok = settle() && kernel_has(GROUP_ID, ALL);
 	return release_all() && ok;
+}
+
+/*
+ * Other members that cannot even be queued, once or twice, behind a request on
+ * its way: they are sent with its answer. Behind none the next who asks sends them.
+ */
+static bool not_queued_is_sent_later(void)
+{
+	bool ok = true;
+
+	for (unsigned int times = 1; times <= 2; times++)
+		for (int under_way = 0; under_way < 2; under_way++) {
+			start(true, true);
+			group_add(GROUP_ID, ALL);
+			if (!under_way)
+				ok = settle() && ok;
+			kernel.not_queued = times;
+			for (unsigned int i = 0; i < times; i++)
+				group_add(GROUP_ID, 1U << (i % 2 ? GW_B1 : GW_A));
+			ok = expect(!kernel.not_queued, "each word asks") && ok;
+			ok = settle() && ok;
+			if (!under_way)
+				route_wants(GROUP_ID);
+			ok = settle() && kernel_has(GROUP_ID, 1U << (times == 2 ? GW_B1 : GW_A)) &&
+			     zebra_says_installed(GROUP_ID) && ok;
+			ok = release_all() && ok;
+		}
+	return ok;
 }
 
 /* a refused replacement nobody asks for again is still deleted in the end */
@@ -2041,6 +2075,7 @@ static const struct {
 	{ "a refused replacement is deleted in the end", refused_replacement_is_deleted },
 	{ "members refused behind a request on its way leave the group before to delete",
 	  refused_behind_one_on_its_way },
+	{ "members that are not queued are sent later", not_queued_is_sent_later },
 	{ "a group said again is the same entry and is sent again", said_again },
 	{ "a nexthop that another program replaces is the same entry", kernel_replaces_its_own },
 	{ "every order of events ends with the group as it is", every_order },

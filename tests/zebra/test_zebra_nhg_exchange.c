@@ -7,7 +7,7 @@
  * to tell. Every order of a number of events is run: the daemon's word, a leaf
  * that is held or not, a delete, the end of the session, the way out that goes
  * and comes, a route, an object that somebody else replaced in the kernel, a
- * refused request and an answer that is lost. In between the kernel, the answers
+ * refused request, one that is not queued and an answer that is lost. In between the kernel, the answers
  * and zebra's queue go on whenever they like.
  *
  * In every state the references add up, on the groups and on the single next
@@ -47,6 +47,7 @@ enum fault {
 	WALK_FORGETS_EARLIER_MARKS,
 	EARLIER_ANSWER_COUNTS,
 	EARLIER_ANSWER_NOT_HEARD,
+	NOT_QUEUED_IS_THE_LAST,
 	WAITS_FOR_THE_ANSWER,
 	FAULTS,
 };
@@ -60,6 +61,7 @@ static const char *const fault_names[] = {
 	[WALK_FORGETS_EARLIER_MARKS] = "the walk of a look forgets what words marked",
 	[EARLIER_ANSWER_COUNTS] = "the answer to a request before the last one counts",
 	[EARLIER_ANSWER_NOT_HEARD] = "nobody hears that a request before the last one was taken",
+	[NOT_QUEUED_IS_THE_LAST] = "a request that is not queued takes the place of the last one",
 	[WAITS_FOR_THE_ANSWER] = "other members wait for the answer that is on its way",
 };
 
@@ -112,7 +114,8 @@ struct world {
 	uint8_t left;
 	/* the tenant has a way out, the leaves that bgpd holds */
 	uint8_t way, leaves;
-	uint8_t refuses;
+	/* the kernel refuses the next request, the dataplane takes so many not at all */
+	uint8_t refuses, not_queued;
 	uint8_t look_waits, walk_waits, settle_waits;
 	uint8_t wrong;
 	/* the groups that have an object by a request whose answer was lost */
@@ -157,6 +160,14 @@ static void hops_add(struct world *w, uint8_t hops, int refs)
 	}
 }
 
+/* Another request of the group is its last one from here on */
+static void earlier_requests(struct world *w, int number)
+{
+	for (int i = 0; i < w->length; i++)
+		if (w->pipe[i].number == number && fault != EARLIER_ANSWER_COUNTS)
+			w->pipe[i].last = 0;
+}
+
 static void push(struct world *w, struct request request)
 {
 	/* no more room: the state is not looked at */
@@ -164,9 +175,7 @@ static void push(struct world *w, struct request request)
 		w->wrong = 2;
 		return;
 	}
-	for (int i = 0; i < w->length; i++)
-		if (w->pipe[i].number == request.number && fault != EARLIER_ANSWER_COUNTS)
-			w->pipe[i].last = 0;
+	earlier_requests(w, request.number);
 	request.last = 1;
 	w->pipe[w->length++] = request;
 }
@@ -258,6 +267,20 @@ static void fib_event(struct world *w, int number, enum nhg_fib_event event)
 		g->excused = 1;
 	if (action != NHG_FIB_SEND)
 		return;
+	if (w->not_queued) {
+		w->not_queued--;
+		/* behind no answer that is to come nobody asks again by himself */
+		g->excused = 1;
+		for (int i = 0; i < w->length; i++)
+			if (w->pipe[i].number == number && w->pipe[i].last && w->pipe[i].members)
+				g->excused = 0;
+		if (fault == NOT_QUEUED_IS_THE_LAST) {
+			earlier_requests(w, number);
+			g->named = now;
+		}
+		fib_event(w, number, NHG_FIB_NOT_SENT);
+		return;
+	}
 	push(w, (struct request){ .number = number, .members = now });
 	g->named = now;
 	g->excused = 0;
@@ -421,6 +444,7 @@ enum event {
 	KERNEL_WRITES_0,
 	KERNEL_WRITES_1,
 	REFUSES,
+	QUEUES_NOT,
 	LOSES_ANSWER,
 	EVENTS,
 	/* not counted: what goes on by itself */
@@ -450,6 +474,7 @@ static const char *const step_names[] = {
 	[KERNEL_WRITES_0] = "somebody writes group 0",
 	[KERNEL_WRITES_1] = "somebody writes group 1",
 	[REFUSES] = "the kernel will refuse",
+	[QUEUES_NOT] = "a request will not be queued",
 	[LOSES_ANSWER] = "an answer is lost",
 	[KERNEL] = "kernel",
 	[ANSWERS] = "answer",
@@ -568,6 +593,9 @@ static bool step(struct world *w, int s)
 		if (w->refuses)
 			return false;
 		w->refuses = 1;
+		return true;
+	case QUEUES_NOT:
+		w->not_queued++;
 		return true;
 	case LOSES_ANSWER:
 	case ANSWERS:
