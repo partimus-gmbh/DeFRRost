@@ -29,4 +29,10 @@ extern enum zclient_send_status __wrap_evpn_zebra_uninstall(struct bgp *of, stru
 							    const struct prefix_evpn *p,
 							    struct bgp_path_info *pi, bool is_sync);
 
+/* wrapped in test_bgp_evpn_local_kept.c alone */
+extern void __real_bgp_process(struct bgp *of, struct bgp_dest *dest, struct bgp_path_info *pi,
+			       afi_t afi, safi_t safi);
+extern void __wrap_bgp_process(struct bgp *of, struct bgp_dest *dest, struct bgp_path_info *pi,
+			       afi_t afi, safi_t safi);
+
 #endif /* _FRR_TEST_BGP_EVPN_LOCAL_DEFERRED_H */

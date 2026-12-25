@@ -1542,6 +1542,15 @@ tests_bgpd_test_bgp_evpn_nlri_label_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_nlri_label_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_nlri_label_SOURCES = tests/bgpd/test_bgp_evpn_nlri_label.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_nlri_label.py
+# the route of a host of this node beside a peer's: every state and sequence
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_own
+endif
+tests_bgpd_test_bgp_evpn_own_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_own_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_own_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_own_SOURCES = tests/bgpd/test_bgp_evpn_own.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_own.py
 # a queued update keeps the labels it was queued with
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_adv_labels
@@ -1717,6 +1726,37 @@ nodist_tests_bgpd_test_bgp_evpn_local_deferred_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_local_deferred.py
+
+# a host that this node and a peer have both, in every order of events
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_local_kept
+endif
+tests_bgpd_test_bgp_evpn_local_kept_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_local_kept_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_local_kept_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_local_kept_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_process \
+	-Wl,--wrap=bgp_zebra_evpn_connected \
+	-Wl,--wrap=bgp_zebra_evpn_replay_request \
+	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=evpn_zebra_install \
+	-Wl,--wrap=evpn_zebra_uninstall \
+	# end
+tests_bgpd_test_bgp_evpn_local_kept_SOURCES = \
+	tests/bgpd/test_bgp_evpn_local_kept.c \
+	tests/bgpd/test_bgp_evpn_local_deferred.h \
+	tests/bgpd/test_bgp_model_evpn_zebra.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_evpn_local_kept_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_local_kept.py
 
 # a leaf withdraws a host while a graceful restart defers its selection
 if BGPD

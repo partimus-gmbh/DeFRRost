@@ -2340,7 +2340,7 @@ static bool bgp_evpn_is_bd_local_path(const struct bgp_path_info *pi)
 /*
  * The routes of this node's hosts on the segment esi, those of a MAC address
  * alone too, are built again, each with the selection of its destination. That
- * can evict the path, and the segment goes with the last one. So a turn leaves
+ * can free a withdrawn path, and the segment goes with the last one. So a turn leaves
  * nothing to the next: the first host goes to the end of the list and has its
  * turn, as often as there were hosts. The instance of a host is that of its
  * bridge domain's table. The segment does not say it: one can be told while no
