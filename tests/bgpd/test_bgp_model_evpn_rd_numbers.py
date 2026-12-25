@@ -17,9 +17,11 @@ for case in [
     "the segment then has its routes under another RD than bd200's",
     "the segment comes after bd200: bd200 has the number, the segment another",
     "a segment alone has the number its ESI gives",
+    "EVI limit 1: the second part of a segment has the number its place gives",
     "the owner of the next number comes first: it has it, the other the one behind",
     "the owner of the next number comes last: the other gives way to it",
     "no router ID is known: no bridge domain has a route under 0.0.0.0",
+    "no router ID is known: no RD is derived from a number",
     "no router ID is known: the segment has no route",
     "the first router ID: every route is there under it and none under 0.0.0.0",
     "another router ID: every route is there under it and none under the old one",
@@ -39,5 +41,8 @@ for case in [
     "the segment ends in a message that names the old instance: no route is left",
     "the old instance ended: the segment has its ES route in the new one",
     "the segment ends after the old instance: no route of it is left",
+    "many segments in the loop of bgpd: each has its ES route",
+    "many segments in the loop of bgpd: their numbers do not come one by one",
+    "zebra's replay is at its end: each segment has its ES route",
 ]:
     TestBgpModelEvpnRdNumbers.okfail(case)

@@ -14,15 +14,16 @@
  * zebra's messages go through the handlers of the connection. One segment runs
  * through every pair of events from every state it can start in, with the
  * commit before, between and behind them. The segment is then the one zebra
- * told, and with EVPN back and zebra's replay the instance of ul has the ES
- * route of an active segment and none of another one. An instance that ends in
- * a commit behind that one ends the segment.
+ * told. Without EVPN it has no RD and no route in any instance. With EVPN back
+ * and zebra's replay the instance of ul has the ES route of an active segment
+ * and none of another one. An instance that ends in a commit behind that one
+ * ends the segment.
  *
  * And the underlay moves to the entry other (Linux VRF ul2) while zebra is
  * away: no message ends the segment in the instance of ul. Each instance that
- * ends takes its own segments along and no other, and the router ID of an
- * instance is in the RDs of its own segments and no other, whoever has the
- * EVPN role when it changes.
+ * ends takes its own segments along and no other. A segment has a route while
+ * its own instance has the EVPN role, under the router ID this instance has
+ * then, whoever had the role when the router ID changed.
  */
 
 #include <zebra.h>
@@ -36,6 +37,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
@@ -199,6 +201,7 @@ static void zebra_says_in(vrf_id_t vrf_id, const struct segment *seg)
 		stream_putc(s, seg->bypass);
 	}
 	bgp_zclient->handlers[cmd](cmd, bgp_zclient, stream_get_endp(s), vrf_id);
+	bgp_model_evpn_rd_pass_due();
 }
 
 static void zebra_says(const struct segment *seg)
@@ -278,6 +281,17 @@ static bool segment_routes_are(struct bgp *bgp, unsigned int n)
 	return ok && n == 0;
 }
 
+/* No instance there is has a route of a segment. */
+static bool nobody_has_routes(void)
+{
+	struct bgp *const all[] = { bgp_get_default(), instance(UL_ID), instance(UL2_ID) };
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(all); i++)
+		ok &= !all[i] || segment_routes_are(all[i], 0);
+	return ok;
+}
+
 /* first, second, and the commit at place among them (0 to 2); EVPN is on before and behind */
 static bool run(const struct segment *start, enum segment_event first, enum segment_event second,
 		enum off off, bool default_bgp, unsigned int place)
@@ -299,7 +313,7 @@ static bool run(const struct segment *start, enum segment_event first, enum segm
 	if (place == 2)
 		evpn_off(off, default_bgp);
 	/* the end of the instance ends its segments, and messages for it are dropped */
-	ok = segment_is(off == INSTANCE_GONE ? &gone : &then);
+	ok = segment_is(off == INSTANCE_GONE ? &gone : &then) && nobody_has_routes();
 
 	evpn_on(default_bgp);
 	if (then.there)
@@ -421,14 +435,20 @@ static void moved_cases(void)
 	      segment_is(&gone) && segment_routes_are(instance(UL2_ID), 0));
 }
 
-/* The routes of the segment are in ul's instance, under its router ID, which is the other one. */
-static bool in_ul_by_other_id(void)
+/* ul's instance has the other router ID, and the segment is up. */
+static bool up_behind_other_id(void)
 {
 	const struct segment up = { .there = true, .up = true };
-	struct bgp *ul = instance(UL_ID);
 
-	given("the router ID of ul has changed", ul->router_id.s_addr == inet_addr("10.0.0.9"));
-	return segment_is(&up) && segment_routes_are(ul, 1);
+	given("the router ID of ul has changed",
+	      instance(UL_ID)->router_id.s_addr == inet_addr("10.0.0.9"));
+	return segment_is(&up);
+}
+
+/* Its routes are in ul's instance, under this router ID. */
+static bool in_ul_by_other_id(void)
+{
+	return up_behind_other_id() && segment_routes_are(instance(UL_ID), 1);
 }
 
 /* The router ID of ul's instance changes while EVPN is off. */
@@ -453,17 +473,21 @@ static void router_id_without_evpn(bool default_bgp)
 	zebra_says(&up);
 	evpn_off(TRANSPORT_DISABLED, default_bgp);
 	commit(to);
-	ok = in_ul_by_other_id();
+	ok = up_behind_other_id() && nobody_has_routes();
 	to.default_id = default_bgp;
 	commit(to);
-	ok &= in_ul_by_other_id() && (!default_bgp || segment_routes_are(bgp_get_default(), 0));
+	ok &= up_behind_other_id() && nobody_has_routes();
+	snprintfrr(name, sizeof(name), "a router ID without EVPN, %s: no route of the segment",
+		   beside);
+	check(name, ok);
 	to.disabled = false;
 	commit(to);
 	given("the EVPN role is back with ul", bgp_get_evpn() == instance(UL_ID));
-	snprintfrr(name, sizeof(name), "a router ID without EVPN, %s: the segment has it", beside);
-	check(name, ok && in_ul_by_other_id());
+	snprintfrr(name, sizeof(name), "a router ID without EVPN, %s: the segment has it behind",
+		   beside);
+	check(name, in_ul_by_other_id());
 
-	/* a segment whose port is down has no route, and its RD all the same */
+	/* a segment whose port is down has no route, and its RD with EVPN back */
 	evpn_on(default_bgp);
 	zebra_says(&down);
 	evpn_off(TRANSPORT_DISABLED, default_bgp);
@@ -487,12 +511,12 @@ static void router_id_behind_a_move(void)
 
 	underlay_moves();
 	commit(to);
-	check("the router ID of the segment's instance changes, the role elsewhere: its RD is right",
-	      in_ul_by_other_id() && segment_routes_are(instance(UL2_ID), 0));
+	check("the router ID of the segment's instance changes, the role elsewhere: no route of it",
+	      up_behind_other_id() && nobody_has_routes());
 	to.other_id = true;
 	commit(to);
-	check("the router ID of the instance with the role changes: no segment of another follows",
-	      in_ul_by_other_id() && segment_routes_are(instance(UL2_ID), 0));
+	check("the router ID of the instance with the role changes: no route of another's segment",
+	      up_behind_other_id() && nobody_has_routes());
 	to.underlay = "fabric";
 	commit(to);
 	given("the EVPN role is back with ul", bgp_get_evpn() == instance(UL_ID));
@@ -514,7 +538,12 @@ static void router_id_behind_a_move(void)
 	to.underlay = "other";
 	commit(to);
 	given("the instance of ul2 has the EVPN role", bgp_get_evpn() == instance(UL2_ID));
-	check("the role leaves together with the old router ID: the RD is right",
+	check("the role leaves together with the old router ID: no route of the segment is left",
+	      up_behind_other_id() && nobody_has_routes());
+	to.underlay = "fabric";
+	commit(to);
+	given("the EVPN role is back with ul", bgp_get_evpn() == instance(UL_ID));
+	check("and it comes back: the RD is right",
 	      in_ul_by_other_id() && segment_routes_are(instance(UL2_ID), 0));
 }
 

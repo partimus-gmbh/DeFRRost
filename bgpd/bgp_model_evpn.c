@@ -19,6 +19,7 @@
 #include "json.h"
 #include "log.h"
 #include "memory.h"
+#include "monotime.h"
 #include "northbound.h"
 #include "prefix.h"
 #include "typesafe.h"
@@ -65,11 +66,33 @@ enum mevpn_reason {
 	/* the tenant's VRF is missing: the object is live and routes nothing */
 	MEVPN_NO_TENANT_VRF,
 	/*
-	 * another holder has the index of the object's RD: the object is
-	 * live and imports, and originates nothing (evpn_bd_held_rd(),
-	 * bgp_evpn_vrf_held_rd()) until it claims the index
+	 * the object has no RD, because no router ID is known, because another
+	 * one has the number of its RD, or because its automatic RD has none:
+	 * it is live and imports, and originates nothing (evpn_bd_held_rd(),
+	 * bgp_evpn_vrf_held_rd())
 	 */
+	MEVPN_NO_ROUTER_ID,
 	MEVPN_RD_CONFLICT,
+	MEVPN_NO_RD_NUMBER,
+};
+
+/* The RD of a bridge domain or an IP-VRF. */
+struct mevpn_rd {
+	/* declared: automatic (router-id:want_index) or configured (prd, pretty) */
+	bool automatic;
+	uint16_t want_index;
+	struct prefix_rd prd;
+	char pretty[RD_ADDRSTRLEN];
+
+	/*
+	 * What the last pass of the numbers said (mevpn_rd_pass()): whether
+	 * the object can have the RD, its number (0: it needs or has none),
+	 * and for BGP_RD_TAKEN the RD and who has it.
+	 */
+	enum bgp_rd_status status;
+	uint16_t number;
+	char conflict_rd[RD_ADDRSTRLEN];
+	char conflict_holder[80];
 };
 
 PREDECL_HASH(mevpn_bds);
@@ -98,19 +121,9 @@ struct mevpn_bd {
 	char tenant[MEVPN_NAMSIZ];
 	char vpls[MEVPN_NAMSIZ];
 	char vrf[VRF_NAMSIZ];
-	/* the RD: auto (router-id:want_index) or configured (prd, rd_pretty) */
-	bool rd_auto;
-	struct prefix_rd prd;
-	char rd_pretty[RD_ADDRSTRLEN];
+	struct mevpn_rd rd;
 	/*
-	 * The index the RD uses: the auto RD's, or the number of a configured
-	 * type-1 RD whose administrator is the router-id; 0: none.
-	 */
-	uint16_t want_index;
-	/* the index the object holds (bgp_rd_index, kind TREE), 0: none */
-	uint16_t claim;
-	/*
-	 * The VNI originated under its RD at the last settle of the claim
+	 * The VNI originated under its RD at the last settle
 	 * (mevpn_rd_leave(), mevpn_rd_enter()): its routes are in the global
 	 * table under it while the VNI is live.
 	 */
@@ -126,7 +139,10 @@ struct mevpn_bd {
 	 */
 	struct bgp_evpn_bd_bind_state bind;
 	uint64_t incarnation;
+	/* zero: the VXLAN device has no local address */
 	struct ipaddr vtep;
+	/* it was zero at the publish: the endpoint is the router-id (mevpn_endpoint()) */
+	bool endpoint_follows;
 	vrf_id_t tenant_vrf_id;
 	struct in_addr mcast_grp;
 	ifindex_t svi_ifindex;
@@ -139,9 +155,6 @@ struct mevpn_bd {
 	enum mevpn_reason reason;
 	enum mevpn_reason logged;
 	char detail[160];
-	/* the RD whose index another holder has, and who */
-	char conflict_rd[RD_ADDRSTRLEN];
-	char conflict_holder[80];
 
 	/*
 	 * The subnets it announces into its tenant (darr), published or not:
@@ -209,17 +222,12 @@ struct mevpn_ipvrf {
 	char domain[MEVPN_NAMSIZ];
 	char tenant[MEVPN_NAMSIZ];
 	vni_t l3vni;
-	bool rd_auto;
-	struct prefix_rd prd;
-	char rd_pretty[RD_ADDRSTRLEN];
-	uint16_t want_index;
-	uint16_t claim;
+	struct mevpn_rd rd;
 	/*
-	 * The index the tenant instance's auto RD is derived from
-	 * (bgp_model_evpn_vrf_rd_index()): the claim, taken where the
-	 * instance follows it (mevpn_ipvrf_rd_follow()), as a bridge
-	 * domain's VNI takes it as its rd_id. A grant sets the claim at once
-	 * and this at the retry, so no RD is held before it is derived.
+	 * The number the tenant instance's auto RD is derived from
+	 * (bgp_model_evpn_vrf_rd_index()): rd.number, taken where the instance
+	 * follows it (mevpn_ipvrf_rd_follow()), as a bridge domain's VNI takes
+	 * it as its rd_id. So no RD is held between the pass and that.
 	 */
 	uint16_t rd_index;
 	/* as a bridge domain's rd_held: the IP prefix routes under the RD */
@@ -240,15 +248,15 @@ struct mevpn_ipvrf {
 	vrf_id_t vrf_id;
 	struct ethaddr svi_rmac;
 	struct ethaddr vrr_rmac;
+	/* as a bridge domain's vtep and endpoint_follows */
 	struct ipaddr originator;
+	bool endpoint_follows;
 	ifindex_t svi_ifindex;
 	bool is_anycast_mac;
 
 	/* why it is not published */
 	enum mevpn_reason reason;
 	char detail[160];
-	char conflict_rd[RD_ADDRSTRLEN];
-	char conflict_holder[80];
 
 	bool replay_wanted;
 	/* the id of the request of the IP-VRF's replay asked and not done, 0: none */
@@ -291,27 +299,17 @@ struct mevpn_ipdecl {
 static struct mevpn_ipvrfs_head mevpn_ipvrfs_list;
 static struct mevpn_ipvrfs_l3vni_head mevpn_ipvrfs_by_l3vni;
 
-/* An RD of the tree as the reservations read it: auto with its index, or configured. */
-struct mevpn_tree_rd {
-	bool rd_auto;
-	uint16_t want_index;
-	struct prefix_rd prd;
-};
-
 static struct {
 	bool inited;
 	struct mevpn_bds_head bds;
 	/* the ones with a tenant: an IP-VRF finds its bridge domains without a walk of all */
 	struct mevpn_bds_tenant_head bds_by_tenant;
 	/*
-	 * An apply runs, from bgp_model_evpn_reserve() to the end of
-	 * bgp_model_evpn_apply(): the reservations are set from the RDs of
-	 * its final tree (tree_rds), whoever sets them, also a router-id
-	 * change inside it, before the objects are made and read. Else from
-	 * the objects, which are the tree's then.
+	 * An apply runs, from bgp_model_evpn_apply_begin() to the end of
+	 * bgp_model_evpn_apply(). Until the objects are those of its tree a
+	 * new router ID starts no pass of the RDs' numbers: the apply has one.
 	 */
 	bool applying;
-	struct mevpn_tree_rd *tree_rds;
 	/*
 	 * The VRF of the tree's underlay vrf entry at the last apply (empty: the
 	 * default VRF, as before the first): its instance is the EVPN instance.
@@ -335,8 +333,9 @@ static struct {
 	 * answers it.
 	 */
 	bool replay_all_moved;
-	/* the retry of blocked objects after one got the index it waited for */
-	struct event *t_retry;
+	/* the pass of the RDs' numbers that a fragment asked for, and when the last one ran */
+	struct event *t_rd_pass;
+	struct timeval rd_passed;
 	/*
 	 * The full replay asked again after one whose kernel reads failed,
 	 * and the interval before it. From the DONE of the incomplete one to
@@ -558,8 +557,12 @@ static const char *mevpn_reason_text(enum mevpn_reason reason)
 		return "SVI outside its VRF";
 	case MEVPN_NO_TENANT_VRF:
 		return "no tenant VRF";
+	case MEVPN_NO_ROUTER_ID:
+		return "no router ID";
 	case MEVPN_RD_CONFLICT:
 		return "RD conflict";
+	case MEVPN_NO_RD_NUMBER:
+		return "no RD number";
 	}
 	return "none";
 }
@@ -567,12 +570,13 @@ static const char *mevpn_reason_text(enum mevpn_reason reason)
 /*
  * bd is kept apart for reason (MEVPN_OK: no longer): one warning per change.
  * An SVI outside of the VRF passes on the way of the VRF and its SVIs, the log
- * says what comes of it.
+ * says what comes of it. Without a router ID no session is up: at a start it
+ * comes behind the configuration.
  */
 static void mevpn_reason_set(struct mevpn_bd *bd, enum mevpn_reason reason)
 {
 	bd->reason = reason;
-	if (reason == MEVPN_SVI_OUTSIDE || bd->logged == reason)
+	if (reason == MEVPN_SVI_OUTSIDE || reason == MEVPN_NO_ROUTER_ID || bd->logged == reason)
 		return;
 	if (reason == MEVPN_OK && bd->logged == MEVPN_NO_TENANT_VRF)
 		zlog_info("EVPN: vpls %s VNI %u is not published without its tenant any more",
@@ -589,10 +593,26 @@ static void mevpn_reason_set(struct mevpn_bd *bd, enum mevpn_reason reason)
 	bd->logged = reason;
 }
 
-/* bd holds the index its RD uses, or its RD uses none. */
-static bool mevpn_rd_holds(const struct mevpn_bd *bd)
+/* The object has its RD: the RD needs no number, or has it. */
+static bool mevpn_rd_holds(const struct mevpn_rd *rd)
 {
-	return !bd->want_index || bd->claim == bd->want_index;
+	return rd->status == BGP_RD_GIVEN || rd->status == BGP_RD_NOT_NEEDED;
+}
+
+/* The reason without the RD, MEVPN_OK with it, and the text shown. */
+static enum mevpn_reason mevpn_rd_reason(const struct mevpn_rd *rd, char *buf, size_t size)
+{
+	if (rd->status == BGP_RD_TAKEN) {
+		snprintfrr(buf, size, "its RD %s is held by %s", rd->conflict_rd,
+			   rd->conflict_holder);
+		return MEVPN_RD_CONFLICT;
+	}
+	if (mevpn_rd_holds(rd)) {
+		buf[0] = '\0';
+		return MEVPN_OK;
+	}
+	strlcpy(buf, bgp_rd_none_text(rd->status), size);
+	return rd->status == BGP_RD_NO_ROUTER_ID ? MEVPN_NO_ROUTER_ID : MEVPN_NO_RD_NUMBER;
 }
 
 /* zebra's last add of bd's VNI holds: the binding is present, held or incompatible. */
@@ -648,6 +668,7 @@ static enum bgp_evpn_bd_svi mevpn_svi(const struct mevpn_bd *bd)
  */
 static enum mevpn_reason mevpn_reason_of(struct mevpn_bd *bd)
 {
+	enum mevpn_reason reason;
 	const struct vrf *vrf;
 
 	if (bd->bind.bind == BGP_EVPN_BD_INCOMPATIBLE || bd->bind.bind == BGP_EVPN_BD_HELD) {
@@ -657,17 +678,14 @@ static enum mevpn_reason mevpn_reason_of(struct mevpn_bd *bd)
 			   vrf ? vrf->name : "unknown", bd->vrf);
 		return bd->bind.bind == BGP_EVPN_BD_HELD ? MEVPN_SVI_OUTSIDE : MEVPN_WRONG_VRF;
 	}
-	if (!mevpn_rd_holds(bd)) {
-		snprintfrr(bd->detail, sizeof(bd->detail), "its RD %s is held by %s",
-			   bd->conflict_rd, bd->conflict_holder);
-		return MEVPN_RD_CONFLICT;
-	}
+	reason = mevpn_rd_reason(&bd->rd, bd->detail, sizeof(bd->detail));
+	if (reason != MEVPN_OK)
+		return reason;
 	if (bgp_evpn_bd_bind_published(bd->bind.bind) && mevpn_svi(bd) == BGP_EVPN_BD_SVI_AWAY) {
 		snprintfrr(bd->detail, sizeof(bd->detail), "the tenant's VRF %s is missing",
 			   bd->vrf);
 		return MEVPN_NO_TENANT_VRF;
 	}
-	bd->detail[0] = '\0';
 	return MEVPN_OK;
 }
 
@@ -679,6 +697,22 @@ static uint64_t mevpn_incarnation(const struct mevpn_at *at)
 
 /* The time of bd's held binding is over, see mevpn_bind_do(). */
 static void mevpn_held_over(struct event *event);
+
+/*
+ * The endpoint of what is published from zebra's address told: zero, of a
+ * VXLAN device without a local address, is the router-id of the EVPN
+ * instance. follows says which, for bgp_model_evpn_endpoints_follow().
+ */
+static struct ipaddr mevpn_endpoint(const struct ipaddr *told, bool *follows)
+{
+	const struct bgp *base = mevpn_base();
+	struct ipaddr endpoint = *told;
+
+	*follows = ipaddr_is_zero(told);
+	if (*follows && base)
+		ipaddr_set_v4(&endpoint, base->router_id);
+	return endpoint;
+}
 
 /*
  * The one place that stores the value of bd's binding, so that the time of
@@ -784,6 +818,7 @@ static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
 			 enum bgp_evpn_bd_bind was, struct mevpn_at *at)
 {
 	struct bgp_evpn_bd_bind_out out = bgp_evpn_bd_bind_step(bd->bind, input);
+	struct ipaddr endpoint;
 	int ret = 0;
 
 	assert(!out.refused);
@@ -793,7 +828,8 @@ static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
 	for (int k = 0; k < out.n; k++) {
 		switch (out.actions[k]) {
 		case BGP_EVPN_BD_DO_PUBLISH:
-			ret = bgp_evpn_local_vni_add(at->bgp, bd->vni, &bd->vtep, bd->tenant_vrf_id,
+			endpoint = mevpn_endpoint(&bd->vtep, &bd->endpoint_follows);
+			ret = bgp_evpn_local_vni_add(at->bgp, bd->vni, &endpoint, bd->tenant_vrf_id,
 						     bd->mcast_grp, bd->svi_ifindex);
 			/* a publish without a VNI makes it */
 			if (!at->vpn && at->bgp)
@@ -858,10 +894,10 @@ static void mevpn_held_over(struct event *event)
 
 /*
  * bd's observation checked again where what it names may have changed (a
- * commit, a VRF there or gone, the retry, the router-id): a binding
- * present, held or incompatible follows it. An incompatible one that fits
- * now wants its replay, so that zebra's add comes again. An RD conflict
- * keeps the object live (mevpn_rd_leave()). It acts where at says.
+ * commit, a VRF there or gone, the router-id): a binding present, held or
+ * incompatible follows it. An incompatible one that fits now wants its
+ * replay, so that zebra's add comes again. An object without its RD stays
+ * live (mevpn_rd_leave()). It acts where at says.
  */
 static void mevpn_evaluate(struct mevpn_bd *bd, struct mevpn_at *at)
 {
@@ -875,276 +911,141 @@ static void mevpn_evaluate(struct mevpn_bd *bd, struct mevpn_at *at)
 }
 
 /* ------------------------------------------------------------------ */
-/* the RD indexes                                                     */
+/* the numbers of the RDs                                             */
 /* ------------------------------------------------------------------ */
 
-static const char *mevpn_holder_text(const struct bgp_rd_index_holder *h, char *buf, size_t size)
+/* The nth object of the pass, in the order of its wants, as shown. */
+static void mevpn_holder_text(unsigned int nth, char *buf, size_t size)
 {
-	const struct mevpn_ipvrf *ip;
-	const struct mevpn_bd *other;
+	struct mevpn_ipvrf *ip;
+	struct mevpn_bd *bd;
 
-	switch (h->kind) {
-	case BGP_RD_INDEX_INSTANCE:
-		snprintfrr(buf, size, "the instance %s",
-			   ((const struct bgp *)h->object)->name_pretty);
-		break;
-	case BGP_RD_INDEX_VNI:
-		snprintfrr(buf, size, "VNI %u", ((const struct evpn_bd *)h->object)->vni);
-		break;
-	case BGP_RD_INDEX_ES_FRAG:
-		snprintfrr(buf, size, "an ES fragment");
-		break;
-	case BGP_RD_INDEX_TREE:
-		other = h->object;
-		snprintfrr(buf, size, "vpls %s", other->vpls);
-		break;
-	case BGP_RD_INDEX_TREE_IPVRF:
-		ip = h->object;
-		snprintfrr(buf, size, "the IP-VRF of vrf %s", ip->tenant);
-		break;
-	case BGP_RD_INDEX_TEST:
-		snprintfrr(buf, size, "a test holder");
-		break;
-	case BGP_RD_INDEX_KIND_MAX:
-		snprintfrr(buf, size, "an unknown holder");
-		break;
-	}
-	return buf;
+	frr_each (mevpn_bds, &mevpn.bds, bd)
+		if (!nth--) {
+			snprintfrr(buf, size, "vpls %s", bd->vpls);
+			return;
+		}
+	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
+		if (!nth--) {
+			snprintfrr(buf, size, "the IP-VRF of vrf %s", ip->tenant);
+			return;
+		}
 }
 
-/*
- * The index an RD uses with the router-id router_id, 0: none: an auto
- * RD's want_index, or the number of a configured type-1 RD that is
- * router-id:index. A bridge domain and an IP-VRF alike.
- */
-static uint16_t mevpn_rd_index_of(bool rd_auto, uint16_t want_index, const struct prefix_rd *prd,
-				  struct in_addr router_id)
+static void mevpn_rd_answer(struct mevpn_rd *rd, const struct bgp_rd_want *want,
+			    const struct bgp_rd_answer *answer, struct in_addr router_id)
 {
-	if (rd_auto)
-		return want_index;
-	/* a configured type-1 RD that is router-id:index reserves the index */
-	if (prd->val[0] == 0 && prd->val[1] == RD_TYPE_IP && router_id.s_addr &&
-	    !memcmp(&prd->val[2], &router_id, sizeof(router_id)))
-		return (prd->val[6] << 8) | prd->val[7];
-	return 0;
-}
-
-/* The index bd's RD uses with the router-id router_id, 0: none. */
-static uint16_t mevpn_index_of(const struct mevpn_bd *bd, struct in_addr router_id)
-{
-	return mevpn_rd_index_of(bd->rd_auto, bd->want_index, &bd->prd, router_id);
-}
-
-/* bd gives its index back, and waits for none. */
-static void mevpn_claim_release(struct mevpn_bd *bd)
-{
-	uint16_t index = bd->claim;
-
-	bd->claim = 0;
-	bgp_rd_index_release(index, bd);
-}
-
-/* ip gives its index back, and waits for none. */
-static void mevpn_ipvrf_claim_release(struct mevpn_ipvrf *ip)
-{
-	uint16_t index = ip->claim;
-
-	ip->claim = 0;
-	bgp_rd_index_release(index, ip);
-}
-
-/*
- * object claims want for its claim; false: another holder has it, its RD
- * and the holder written into crd and holder_text, and object waits for
- * it in the index owner (its grant: mevpn_bd_index_granted(),
- * mevpn_ipvrf_index_granted()). A bridge domain and an IP-VRF alike.
- */
-static bool mevpn_claim_take_of(void *object, enum bgp_rd_index_kind kind, uint16_t want,
-				uint16_t *claim, struct in_addr router_id, char *crd,
-				size_t crd_size, char *holder_text, size_t holder_size)
-{
-	const struct bgp_rd_index_holder *holder;
 	struct prefix_rd prd;
 
-	if (!want || *claim == want)
-		return true;
-	holder = bgp_rd_index_claim(want, kind, object);
-	if (!holder) {
-		*claim = want;
-		crd[0] = '\0';
-		holder_text[0] = '\0';
-		return true;
-	}
-	form_auto_rd(router_id, want, &prd);
-	prefix_rd2str(&prd, crd, crd_size, ASNOTATION_PLAIN);
-	mevpn_holder_text(holder, holder_text, holder_size);
-	return false;
-}
-
-/* bd claims want_index; false: another holder has it (shown). */
-static bool mevpn_claim_take(struct mevpn_bd *bd, struct in_addr router_id)
-{
-	return mevpn_claim_take_of(bd, BGP_RD_INDEX_TREE, bd->want_index, &bd->claim, router_id,
-				   bd->conflict_rd, sizeof(bd->conflict_rd), bd->conflict_holder,
-				   sizeof(bd->conflict_holder));
-}
-
-/* ip claims its want_index; false: another holder has it (shown). */
-static bool mevpn_ipvrf_claim_take(struct mevpn_ipvrf *ip, struct in_addr router_id)
-{
-	return mevpn_claim_take_of(ip, BGP_RD_INDEX_TREE_IPVRF, ip->want_index, &ip->claim,
-				   router_id, ip->conflict_rd, sizeof(ip->conflict_rd),
-				   ip->conflict_holder, sizeof(ip->conflict_holder));
+	rd->status = answer->status;
+	rd->number = answer->number;
+	if (answer->status != BGP_RD_TAKEN)
+		return;
+	form_auto_rd(router_id, want->number, &prd);
+	prefix_rd2str(&prd, rd->conflict_rd, sizeof(rd->conflict_rd), ASNOTATION_PLAIN);
+	mevpn_holder_text(answer->holder, rd->conflict_holder, sizeof(rd->conflict_holder));
 }
 
 /*
- * The object of the tree with a configured RD that holds index gives it
- * back: an automatic RD of the tree wants it. Any other holder keeps it.
+ * The pass of the numbers (bgp_rd_index.h): the only place that gives an RD of
+ * the EVPN instance its number, from the objects, the router ID in use and the
+ * local segments there are now. The fragments of the segments follow their
+ * answers here. A bridge domain and an IP-VRF only get them: their answers
+ * change with the tree or the router ID alone, and those who change these let
+ * them follow (mevpn_rd_leave(), mevpn_ipvrf_rd_leave()).
  */
-static void mevpn_configured_rd_yields(uint16_t index)
+static void mevpn_rd_pass(void)
 {
-	const struct bgp_rd_index_holder *holder = bgp_rd_index_holder(index);
+	struct bgp *base = mevpn.on ? mevpn_base() : NULL;
+	struct in_addr router_id = base ? base->router_id : (struct in_addr){};
+	struct bgp_evpn_es_frag **frags;
+	struct bgp_rd_answer *answers = NULL;
+	struct bgp_rd_want *wants = NULL;
 	struct mevpn_ipvrf *ip;
 	struct mevpn_bd *bd;
+	unsigned int i = 0;
 
-	if (!holder)
-		return;
-	if (holder->kind == BGP_RD_INDEX_TREE) {
+	if (mevpn.t_rd_pass)
+		event_cancel(&mevpn.t_rd_pass);
+	monotime(&mevpn.rd_passed);
+	if (base) {
 		frr_each (mevpn_bds, &mevpn.bds, bd)
-			if (bd == holder->object) {
-				if (!bd->rd_auto)
-					mevpn_claim_release(bd);
-				return;
-			}
-	} else if (holder->kind == BGP_RD_INDEX_TREE_IPVRF) {
+			*darr_append(wants) = bgp_rd_want_of(bd->rd.automatic, bd->rd.want_index,
+							     &bd->rd.prd, router_id);
 		frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
-			if (ip == holder->object) {
-				if (!ip->rd_auto)
-					mevpn_ipvrf_claim_release(ip);
-				return;
-			}
+			*darr_append(wants) = bgp_rd_want_of(ip->rd.automatic, ip->rd.want_index,
+							     &ip->rd.prd, router_id);
 	}
-}
-
-/*
- * The reservations set whole, the waiters not served yet
- * (bgp_rd_index_reserve_end()): the indexes the RDs of the final tree use
- * with the router-id router_id. While an apply runs, the RDs of its tree;
- * else the objects', whose configured RDs' want_index follows router_id.
- */
-static void mevpn_reserve_begin(struct in_addr router_id)
-{
-	const struct mevpn_tree_rd *t;
-	struct mevpn_ipvrf *ip;
-	struct mevpn_bd *bd;
-
-	bgp_rd_index_reserve_begin();
-	if (mevpn.applying) {
-		darr_foreach_p (mevpn.tree_rds, t)
-			bgp_rd_index_reserve(
-				mevpn_rd_index_of(t->rd_auto, t->want_index, &t->prd, router_id));
+	frags = bgp_evpn_es_frags_rd_want(mevpn.on, base, &wants);
+	if (!wants)
 		return;
-	}
-	frr_each (mevpn_bds, &mevpn.bds, bd)
-		bgp_rd_index_reserve(mevpn_index_of(bd, router_id));
-	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
-		bgp_rd_index_reserve(
-			mevpn_rd_index_of(ip->rd_auto, ip->want_index, &ip->prd, router_id));
-}
 
-/* The apply ends: its objects are made and read, the reservations' source again. */
-static void mevpn_apply_end(void)
-{
-	mevpn.applying = false;
-	darr_free(mevpn.tree_rds);
-}
-
-/*
- * The claims of every object to the indexes their RDs use now: first
- * every claim that changes is given back (a swap of indexes between two
- * objects never meets itself), then each object claims (an object whose
- * index another holder has is blocked, and waits for it). An auto RD's
- * VNI takes the claim as its rd_id, from which bgp_evpn_derive_auto_rd()
- * derives it. The IP-VRFs in the same two rounds: an index that moves
- * between a bridge domain and an IP-VRF is released first. An IP-VRF's
- * auto RD reads its claim (bgp_model_evpn_vrf_rd_index()). A blocked
- * object's wait is given up and taken again, for the index it wants now.
- *
- * Two objects of the tree want one index only where a configured RD is
- * router-id:index of an automatic RD with the router ID of zebra (the
- * commit rules refuse every other case). The automatic RD has the index
- * and the configured one is in RD conflict, whichever came first: the
- * automatic RDs claim before the configured ones and take the index from
- * a configured RD that holds it. So which object is in conflict follows
- * from the tree and the router ID alone, the same after a restart of
- * bgpd, whether it heard the router ID before the tree or after.
- *
- * The reservations are set again here, from the final tree
- * (mevpn_reserve_begin()): a configured RD that stops being
- * router-id:index (a router-id change) reserves its index no longer, so a
- * waiter for any index may get it.
- */
-static void mevpn_claims(struct bgp *base)
-{
-	struct in_addr router_id = base->router_id;
-	struct mevpn_ipvrf *ip;
-	struct mevpn_bd *bd;
-
-	/* a configured RD wants its index while it is router-id:index */
-	frr_each (mevpn_bds, &mevpn.bds, bd)
-		if (!bd->rd_auto)
-			bd->want_index = mevpn_index_of(bd, router_id);
-	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
-		if (!ip->rd_auto)
-			ip->want_index = mevpn_rd_index_of(false, 0, &ip->prd, router_id);
-	/* the reservations whole before any index is given back */
-	mevpn_reserve_begin(router_id);
-	/* one that wants no index holds none and waits for none */
-	frr_each (mevpn_bds, &mevpn.bds, bd)
-		if (bd->claim != bd->want_index || !bd->want_index)
-			mevpn_claim_release(bd);
-	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
-		if (ip->claim != ip->want_index || !ip->want_index)
-			mevpn_ipvrf_claim_release(ip);
+	darr_append_n(answers, darr_len(wants));
+	bgp_rd_assign(wants, answers, darr_len(wants), router_id.s_addr != INADDR_ANY,
+		      BGP_RD_INDEX_MAX);
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
-		if (!bd->rd_auto)
-			continue;
-		if (bd->want_index && bd->claim != bd->want_index)
-			mevpn_configured_rd_yields(bd->want_index);
-		mevpn_claim_take(bd, router_id);
+		mevpn_rd_answer(&bd->rd, &wants[i], &answers[i], router_id);
+		i++;
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
-		if (!ip->rd_auto)
-			continue;
-		if (ip->want_index && ip->claim != ip->want_index)
-			mevpn_configured_rd_yields(ip->want_index);
-		mevpn_ipvrf_claim_take(ip, router_id);
+		mevpn_rd_answer(&ip->rd, &wants[i], &answers[i], router_id);
+		i++;
 	}
-	frr_each (mevpn_bds, &mevpn.bds, bd)
-		if (!bd->rd_auto)
-			mevpn_claim_take(bd, router_id);
-	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
-		if (!ip->rd_auto)
-			mevpn_ipvrf_claim_take(ip, router_id);
-	bgp_rd_index_reserve_end();
+	bgp_evpn_es_frags_rd_follow(frags, &answers[i]);
+	darr_free(frags);
+	darr_free(wants);
+	darr_free(answers);
 }
 
 /*
- * Before bd's VNI takes the RD its claim gives: a live VNI that loses its
+ * The time between two passes that fragments ask for. A pass looks at every
+ * object and zebra's messages are read one a turn of the loop: with a pass for
+ * each, the time for N segments grows with the square of N. A segment that
+ * comes alone does not wait, nor does the end of zebra's replay
+ * (bgp_evpn_zebra_replay_synced()).
+ */
+#define MEVPN_RD_PASS_GAP_MS 50
+
+static void mevpn_rd_pass_event(struct event *event)
+{
+	mevpn_rd_pass();
+}
+
+void bgp_model_evpn_rd_pass_ask(void)
+{
+	int64_t gap;
+
+	/* without the objects no fragment has an RD: their first apply has its pass */
+	if (!mevpn.inited || mevpn.t_rd_pass)
+		return;
+	gap = monotime_since(&mevpn.rd_passed, NULL) / 1000;
+	event_add_timer_msec(bm->master, mevpn_rd_pass_event, NULL,
+			     gap < MEVPN_RD_PASS_GAP_MS ? MEVPN_RD_PASS_GAP_MS - gap : 0,
+			     &mevpn.t_rd_pass);
+}
+
+void bgp_model_evpn_rd_pass_due(void)
+{
+	if (mevpn.t_rd_pass)
+		mevpn_rd_pass();
+}
+
+/*
+ * Before bd's VNI takes the RD the pass gave it: a live VNI that loses its
  * RD stops originating, every route it originates (MAC/IP, IMET, EAD per
  * EVI) withdrawn under the RD it had. It stays live: it keeps what it
  * imported and goes on importing, and keeps its local routes in its own
- * tables. Then an auto RD's VNI takes the claim as its index. prd_was is
+ * tables. Then an auto RD's VNI takes the number. prd_was is
  * the VNI's RD before, for mevpn_rd_enter().
  */
 static void mevpn_rd_leave(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd *vpn,
 			   struct prefix_rd *prd_was)
 {
 	*prd_was = vpn->evi->prd;
-	if (bd->rd_held && !mevpn_rd_holds(bd) && evpn_bd_is_live(vpn))
+	if (bd->rd_held && !mevpn_rd_holds(&bd->rd) && evpn_bd_is_live(vpn))
 		bgp_evpn_handle_rd_change(base, vpn, 1);
-	if (bd->rd_auto)
-		vpn->evi->rd_id = bd->claim;
+	if (bd->rd.automatic)
+		vpn->evi->rd_id = bd->rd.number;
 }
 
 /*
@@ -1155,34 +1056,12 @@ static void mevpn_rd_leave(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd
 static void mevpn_rd_enter(struct bgp *base, struct mevpn_bd *bd, struct evpn_bd *vpn,
 			   const struct prefix_rd *prd_was)
 {
-	bool holds = mevpn_rd_holds(bd);
+	bool holds = mevpn_rd_holds(&bd->rd);
 
 	if (!bd->rd_held && holds && evpn_bd_is_live(vpn) &&
 	    !memcmp(prd_was->val, vpn->evi->prd.val, sizeof(prd_was->val)))
 		bgp_evpn_handle_rd_change(base, vpn, 0);
 	bd->rd_held = holds;
-}
-
-/*
- * bd's VNI follows its claim outside of a commit (a grant of its index, a
- * router-id change): the RD it originates under left, derived and moved
- * with the VNI's own settings, entered.
- */
-static void mevpn_rd_bind(struct bgp *base, struct mevpn_bd *bd)
-{
-	struct evpn_bd *vpn = evpn_bd_lookup(base, bd->vni);
-	struct bgp_evpn_vni_want want;
-	struct prefix_rd prd_was;
-
-	if (!vpn) {
-		bd->rd_held = mevpn_rd_holds(bd);
-		return;
-	}
-	mevpn_rd_leave(base, bd, vpn, &prd_was);
-	bgp_evpn_vni_want_get(vpn, &want);
-	bgp_evpn_vni_policy_apply(base, vpn, &want);
-	bgp_evpn_vni_want_fini(&want);
-	mevpn_rd_enter(base, bd, vpn, &prd_was);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1267,38 +1146,32 @@ struct mevpn_ipvrf_at {
 	struct bgp *bgp_vrf;
 };
 
-/* ip holds the index its RD uses, or its RD uses none. */
-static bool mevpn_ipvrf_rd_holds(const struct mevpn_ipvrf *ip)
-{
-	return !ip->want_index || ip->claim == ip->want_index;
-}
-
-/* ip's tenant instance takes the claim as the index its auto RD is derived from. */
+/* ip's tenant instance takes the number its auto RD is derived from. */
 static void mevpn_ipvrf_rd_follow(struct mevpn_ipvrf *ip)
 {
-	ip->rd_index = ip->claim;
+	ip->rd_index = ip->rd.number;
 }
 
-/* ip holds the index its RD uses and its auto RD is derived from it. */
+/* ip has its RD, and its auto RD is derived from its number. */
 static bool mevpn_ipvrf_rd_derived(const struct mevpn_ipvrf *ip)
 {
-	return mevpn_ipvrf_rd_holds(ip) && (!ip->rd_auto || ip->rd_index == ip->claim);
+	return mevpn_rd_holds(&ip->rd) && (!ip->rd.automatic || ip->rd_index == ip->rd.number);
 }
 
 /*
- * Before the tenant instance of ip takes the RD the claim gives: a live
+ * Before the tenant instance of ip takes the RD the pass gave it: a live
  * L3VNI whose IP-VRF loses its RD stops originating, its IP prefix routes
  * withdrawn under the RD it had. It stays published: it keeps what it
- * imported and goes on importing. Then the instance follows the claim.
+ * imported and goes on importing. Then the instance takes the number.
  * A VRF without an L3VNI has no route under its RD: its auto RD is derived
- * from the claim here, the policy apply moves only the routes of a VRF
+ * here, the policy apply moves only the routes of a VRF
  * with one. prd_was is the VRF's RD before, for mevpn_ipvrf_rd_enter().
  */
 static void mevpn_ipvrf_rd_leave(struct mevpn_ipvrf *ip, struct bgp *bgp_vrf,
 				 struct prefix_rd *prd_was)
 {
 	*prd_was = bgp_vrf->vrf_prd;
-	if (ip->rd_held && !mevpn_ipvrf_rd_holds(ip) && is_l3vni_live(bgp_vrf))
+	if (ip->rd_held && !mevpn_rd_holds(&ip->rd) && is_l3vni_live(bgp_vrf))
 		bgp_evpn_handle_vrf_rd_change(bgp_vrf, 1);
 	mevpn_ipvrf_rd_follow(ip);
 	if (!bgp_vrf->l3vni)
@@ -1314,7 +1187,7 @@ static void mevpn_ipvrf_rd_leave(struct mevpn_ipvrf *ip, struct bgp *bgp_vrf,
 static void mevpn_ipvrf_rd_enter(struct mevpn_ipvrf *ip, struct bgp *bgp_vrf,
 				 const struct prefix_rd *prd_was)
 {
-	bool holds = mevpn_ipvrf_rd_holds(ip);
+	bool holds = mevpn_rd_holds(&ip->rd);
 
 	if (!ip->rd_held && holds && is_l3vni_live(bgp_vrf) &&
 	    !memcmp(prd_was->val, bgp_vrf->vrf_prd.val, sizeof(prd_was->val)))
@@ -1322,23 +1195,19 @@ static void mevpn_ipvrf_rd_enter(struct mevpn_ipvrf *ip, struct bgp *bgp_vrf,
 	ip->rd_held = holds;
 }
 
-/* What ip shows as the reason it originates nothing, of what bgpd holds: its RD's index. */
-static enum mevpn_reason mevpn_ipvrf_check(struct mevpn_ipvrf *ip)
-{
-	if (!mevpn_ipvrf_rd_holds(ip)) {
-		snprintfrr(ip->detail, sizeof(ip->detail), "its RD %s is held by %s",
-			   ip->conflict_rd, ip->conflict_holder);
-		return MEVPN_RD_CONFLICT;
-	}
-	ip->detail[0] = '\0';
-	return MEVPN_OK;
-}
-
-/* ip is kept apart for reason (MEVPN_OK: no longer): one log line per change. */
+/*
+ * ip originates nothing for reason (MEVPN_OK: no longer): one log line per
+ * change, none for the router ID, as for a bridge domain.
+ */
 static void mevpn_ipvrf_reason_set(struct mevpn_ipvrf *ip, enum mevpn_reason reason)
 {
 	if (ip->reason == reason)
 		return;
+	if (reason == MEVPN_NO_ROUTER_ID ||
+	    (reason == MEVPN_OK && ip->reason == MEVPN_NO_ROUTER_ID)) {
+		ip->reason = reason;
+		return;
+	}
 	if (reason == MEVPN_OK)
 		zlog_info("EVPN: the IP-VRF of vrf %s (L3VNI %u): %s is gone, it may be published",
 			  ip->tenant, ip->l3vni, mevpn_reason_text(ip->reason));
@@ -1367,10 +1236,13 @@ static bool mevpn_ipvrf_fits(const struct mevpn_ipvrf *ip, const struct mevpn_ip
  */
 static bool mevpn_ipvrf_publish(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at)
 {
+	struct ipaddr endpoint;
+
 	if (bgp_lookup_by_vrf_id(ip->vrf_id) != at->bgp_vrf)
 		return false;
+	endpoint = mevpn_endpoint(&ip->originator, &ip->endpoint_follows);
 	return bgp_evpn_local_l3vni_add(ip->l3vni, ip->vrf_id, &ip->svi_rmac, &ip->vrr_rmac,
-					&ip->originator, ip->asymmetric, ip->svi_ifindex,
+					&endpoint, ip->asymmetric, ip->svi_ifindex,
 					ip->is_anycast_mac) == 0;
 }
 
@@ -1479,7 +1351,7 @@ static int mevpn_ipvrf_bind(struct mevpn_ipvrf *ip, enum bgp_evpn_link_bind_inpu
 static void mevpn_ipvrf_evaluate(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at)
 {
 	mevpn_ipvrf_bind_current(ip, at);
-	mevpn_ipvrf_reason_set(ip, mevpn_ipvrf_check(ip));
+	mevpn_ipvrf_reason_set(ip, mevpn_rd_reason(&ip->rd, ip->detail, sizeof(ip->detail)));
 	mevpn_ipvrf_bind_do(ip,
 			    bgp_evpn_link_bind_observed(ip->bind.bind) && mevpn_ipvrf_fits(ip, at)
 				    ? BGP_EVPN_LINK_IN_REVALIDATE_FIT
@@ -1526,85 +1398,6 @@ static void mevpn_ipvrf_request(struct mevpn_ipvrf *ip)
 	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_INSTANCE, &name, ip->replay_pending);
 }
 
-/*
- * The IP-VRF's tenant instance follows its claim outside of a commit (a
- * grant of its index): the RD left, the auto RD derived and moved with
- * the instance's own settings, entered.
- */
-static void mevpn_ipvrf_rd_bind(struct mevpn_ipvrf *ip, struct bgp *bgp_vrf)
-{
-	struct bgp_evpn_vrf_want want;
-	struct prefix_rd prd_was;
-
-	if (!bgp_vrf) {
-		mevpn_ipvrf_rd_follow(ip);
-		ip->rd_held = mevpn_ipvrf_rd_holds(ip);
-		return;
-	}
-	mevpn_ipvrf_rd_leave(ip, bgp_vrf, &prd_was);
-	bgp_evpn_vrf_want_get(bgp_vrf, &want);
-	bgp_evpn_vrf_policy_apply(bgp_vrf, &want);
-	mevpn_ipvrf_rd_enter(ip, bgp_vrf, &prd_was);
-}
-
-/*
- * The blocked objects try their claims again, follow them with their RDs
- * and ask the replays they need: an object that got its index originates
- * again without a commit.
- */
-static void mevpn_retry(struct event *event)
-{
-	struct bgp *base = mevpn_base();
-	struct mevpn_ipvrf_at ip_at;
-	struct mevpn_ipvrf *ip;
-	struct mevpn_at at;
-	struct mevpn_bd *bd;
-
-	if (!base || !mevpn.on)
-		return;
-	mevpn_claims(base);
-	frr_each (mevpn_bds, &mevpn.bds, bd) {
-		mevpn_rd_bind(base, bd);
-		at = mevpn_at_of(base, bd);
-		mevpn_evaluate(bd, &at);
-	}
-	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
-		ip_at.bgp_vrf = mevpn_ipvrf_instance(ip);
-		mevpn_ipvrf_rd_bind(ip, ip_at.bgp_vrf);
-		mevpn_ipvrf_evaluate(ip, &ip_at);
-	}
-	frr_each (mevpn_bds, &mevpn.bds, bd)
-		if (bd->replay_wanted)
-			mevpn_request_object(bd);
-	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
-		if (ip->replay_wanted)
-			mevpn_ipvrf_request(ip);
-}
-
-/*
- * A bridge domain or an IP-VRF that waited got the index it claimed
- * (bgp_rd_index.h): it holds it from now, so an end of the object before
- * the retry gives it back; the retry, an event, publishes it. A grant of
- * an index the object no longer wants is given back at the retry's claims.
- */
-static void mevpn_bd_index_granted(void *object, uint16_t index)
-{
-	struct mevpn_bd *bd = object;
-
-	bd->claim = index;
-	if (bm && bm->master)
-		event_add_event(bm->master, mevpn_retry, NULL, 0, &mevpn.t_retry);
-}
-
-static void mevpn_ipvrf_index_granted(void *object, uint16_t index)
-{
-	struct mevpn_ipvrf *ip = object;
-
-	ip->claim = index;
-	if (bm && bm->master)
-		event_add_event(bm->master, mevpn_retry, NULL, 0, &mevpn.t_retry);
-}
-
 static void mevpn_init(void)
 {
 	if (mevpn.inited)
@@ -1613,8 +1406,6 @@ static void mevpn_init(void)
 	mevpn_bds_tenant_init(&mevpn.bds_by_tenant);
 	mevpn_ipvrfs_init(&mevpn_ipvrfs_list);
 	mevpn_ipvrfs_l3vni_init(&mevpn_ipvrfs_by_l3vni);
-	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE, mevpn_bd_index_granted);
-	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE_IPVRF, mevpn_ipvrf_index_granted);
 	mevpn.inited = true;
 }
 
@@ -1747,27 +1538,26 @@ static void mevpn_put_u32(uint8_t *pnt, uint32_t value)
  * above 65535 is refused by the rules) or configured, encoded as
  * str2prefix_rd() encodes its type and printed as bgpd prints it.
  */
-static void mevpn_rd_parse(const struct lyd_node *entry, vni_t vni,
-			   enum asnotation_mode asnotation, bool *rd_auto, struct prefix_rd *prdp,
-			   char *pretty, size_t pretty_size, uint16_t *want_index)
+static void mevpn_rd_read(struct mevpn_rd *rd, const struct lyd_node *entry, vni_t vni,
+			  enum asnotation_mode asnotation)
 {
-	const struct lyd_node *rd = yang_dnode_get(entry, "evpn/rd");
+	const struct lyd_node *node = yang_dnode_get(entry, "evpn/rd");
 	const struct lyd_node *kind;
-	uint8_t *pnt = prdp->val;
+	uint8_t *pnt = rd->prd.val;
 	struct in_addr ip;
 
-	memset(prdp, 0, sizeof(*prdp));
-	prdp->family = AF_UNSPEC;
-	prdp->prefixlen = 64;
-	pretty[0] = '\0';
-	*rd_auto = true;
-	*want_index = vni <= UINT16_MAX ? vni : 0;
-	if (!rd)
+	memset(&rd->prd, 0, sizeof(rd->prd));
+	rd->prd.family = AF_UNSPEC;
+	rd->prd.prefixlen = 64;
+	rd->pretty[0] = '\0';
+	rd->automatic = true;
+	rd->want_index = vni <= UINT16_MAX ? vni : 0;
+	if (!node)
 		return;
 	/* the cases of the choice are the children of the container */
-	LY_LIST_FOR (lyd_child(rd), kind) {
+	LY_LIST_FOR (lyd_child(node), kind) {
 		if (mevpn_named(kind, "auto-index")) {
-			*want_index = yang_dnode_get_uint16(kind, NULL);
+			rd->want_index = yang_dnode_get_uint16(kind, NULL);
 			return;
 		}
 		if (mevpn_named(kind, "as2")) {
@@ -1786,19 +1576,11 @@ static void mevpn_rd_parse(const struct lyd_node *entry, vni_t vni,
 		} else {
 			continue;
 		}
-		*rd_auto = false;
-		*want_index = 0;
-		prefix_rd2str(prdp, pretty, pretty_size, asnotation);
+		rd->automatic = false;
+		rd->want_index = 0;
+		prefix_rd2str(&rd->prd, rd->pretty, sizeof(rd->pretty), asnotation);
 		return;
 	}
-}
-
-/* The RD of a BD entry into bd. */
-static void mevpn_rd_read(struct mevpn_bd *bd, const struct lyd_node *entry,
-			  enum asnotation_mode asnotation)
-{
-	mevpn_rd_parse(entry, bd->vni, asnotation, &bd->rd_auto, &bd->prd, bd->rd_pretty,
-		       sizeof(bd->rd_pretty), &bd->want_index);
 }
 
 /* The route target entry of one list entry value (as2, ipv4, as4, any-global-admin). */
@@ -1871,10 +1653,10 @@ static void mevpn_want(struct bgp *base, struct mevpn_bd *bd, const struct lyd_n
 {
 	bgp_evpn_vni_want_empty(base, want);
 	want->configured = true;
-	want->rd_cfgd = !bd->rd_auto;
+	want->rd_cfgd = !bd->rd.automatic;
 	if (want->rd_cfgd) {
-		want->prd = bd->prd;
-		want->rd_pretty = bd->rd_pretty;
+		want->prd = bd->rd.prd;
+		want->rd_pretty = bd->rd.pretty;
 	}
 	want->rt.autort_cfgd_import = mevpn_autort(entry, ZSVC_RT_IMPORT);
 	want->rt.autort_cfgd_export = mevpn_autort(entry, ZSVC_RT_EXPORT);
@@ -1945,10 +1727,10 @@ static void mevpn_vrf_rd_pip_apply(struct bgp *bgp_vrf, const struct mevpn_ipvrf
 	struct bgp_evpn_vrf_want want;
 
 	bgp_evpn_vrf_want_get(bgp_vrf, &want);
-	want.rd_cfgd = ip && !ip->rd_auto;
+	want.rd_cfgd = ip && !ip->rd.automatic;
 	if (want.rd_cfgd) {
-		want.prd = ip->prd;
-		want.rd_pretty = ip->rd_pretty;
+		want.prd = ip->rd.prd;
+		want.rd_pretty = ip->rd.pretty;
 	}
 	/* advertise unset: enable; address unset: derived; mac unset: the SVI's */
 	want.advertise_pip = !(pip && bgp_model_value_is(pip, "advertise", "disable"));
@@ -2059,7 +1841,7 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
  * differs, each in one transition: a withdrawal at once under what the
  * routes went out with, the announcement under the final settings at the
  * release of the commit's hold. Called once per commit, in its pass I,
- * after the RD indexes are claimed and the tenants' rows are written.
+ * after the pass of the RDs' numbers and the tenants' rows.
  */
 static void mevpn_ipvrf_settings_apply(struct bgp *bgp_vrf, struct mevpn_ipvrf *ip,
 				       const struct lyd_node *tenant, const struct lyd_node *entry)
@@ -2343,7 +2125,7 @@ struct evpn_domain_status bgp_model_evpn_domain_status(const struct bgp_evpn_dom
 }
 
 /*
- * ip ends: unpublished, its index given back, freed; its tenant instance,
+ * ip ends: unpublished, freed; its tenant instance,
  * where it stays, gets every IP-VRF setting back to none.
  */
 static void mevpn_ipvrf_retire(struct mevpn_ipvrf *ip)
@@ -2355,7 +2137,6 @@ static void mevpn_ipvrf_retire(struct mevpn_ipvrf *ip)
 
 static void mevpn_ipvrf_free(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at)
 {
-	mevpn_ipvrf_claim_release(ip);
 	mevpn_ipvrfs_del(&mevpn_ipvrfs_list, ip);
 	mevpn_ipvrfs_l3vni_del(&mevpn_ipvrfs_by_l3vni, ip);
 	if (at->bgp_vrf)
@@ -2393,63 +2174,10 @@ static void mevpn_ipvrfs_release(const struct lyd_node *new, bool keep)
 /* the passes of one apply                                            */
 /* ------------------------------------------------------------------ */
 
-/* The RD of entry, a domain entry of vni, appended to the RDs of the tree. */
-static void mevpn_tree_rd_add(const struct lyd_node *entry, vni_t vni,
-			      enum asnotation_mode asnotation)
+void bgp_model_evpn_apply_begin(void)
 {
-	struct mevpn_tree_rd *t = darr_append(mevpn.tree_rds);
-	char pretty[RD_ADDRSTRLEN];
-
-	mevpn_rd_parse(entry, vni, asnotation, &t->rd_auto, &t->prd, pretty, sizeof(pretty),
-		       &t->want_index);
-}
-
-/*
- * The router-id the apply of new ends with of the EVPN instance: the one
- * the tree writes; else zebra's where the tree drops a written one (the
- * instance's rows set it so), the base's own where it keeps none, zebra's
- * for a base the apply makes.
- */
-static struct in_addr mevpn_final_router_id(const struct lyd_node *new, const struct bgp *base)
-{
-	const struct lyd_node *base_node = bgp_model_underlay_bgp(new);
-	struct in_addr router_id = {};
-
-	if (base_node && bgp_model_written_itself(base_node, "router-id"))
-		yang_dnode_get_ipv4(&router_id, base_node, "router-id");
-	else if (!base)
-		router_id = bm->router_id_zebra;
-	else if (base->router_id_static.s_addr != INADDR_ANY)
-		router_id = base->router_id_zebra;
-	else
-		router_id = base->router_id;
-	return router_id;
-}
-
-void bgp_model_evpn_reserve(const struct lyd_node *new)
-{
-	/* the instance of the final tree's underlay, the RDs' router-id */
-	struct bgp *base = mevpn_instance_of_vrf(mevpn_tree_underlay_vrf(new));
-	enum asnotation_mode asnotation = base ? base->asnotation : ASNOTATION_PLAIN;
-	struct mevpn_ipdecl *ipdecls, *ipd;
-	struct mevpn_decl *decls, *d;
-
 	mevpn_init();
-	/* the RDs of the final tree, the reservations' source until the apply ends */
-	darr_reset(mevpn.tree_rds);
 	mevpn.applying = true;
-	if (mevpn_tree_on(new)) {
-		decls = mevpn_decls(new);
-		darr_foreach_p (decls, d)
-			mevpn_tree_rd_add(d->entry, d->vni, asnotation);
-		darr_free(decls);
-		ipdecls = mevpn_ipdecls(new);
-		darr_foreach_p (ipdecls, ipd)
-			mevpn_tree_rd_add(ipd->entry, ipd->l3vni, asnotation);
-		darr_free(ipdecls);
-	}
-	mevpn_reserve_begin(mevpn_final_router_id(new, base));
-	bgp_rd_index_reserve_end();
 }
 
 /* The running instance of the IP-VRF bd announces its subnets into, NULL for none. */
@@ -2499,14 +2227,13 @@ static void mevpn_free(struct mevpn_bd *bd, const struct mevpn_at *at)
 	/* not live now: freed */
 	if (at->vpn)
 		bgp_evpn_vni_unset(at->bgp, at->vpn);
-	mevpn_claim_release(bd);
 	mevpn_bds_del(&mevpn.bds, bd);
 	if (bd->tenant[0])
 		mevpn_bds_tenant_del(&mevpn.bds_by_tenant, bd);
 	XFREE(MTYPE_BGP_MODEL_EVPN_BD, bd);
 }
 
-/* bd ends: unpublished, its VNI in the EVPN instance base freed, its index given back. */
+/* bd ends: unpublished, its VNI in the EVPN instance base freed. */
 static void mevpn_retire(struct mevpn_bd *bd, struct bgp *base)
 {
 	struct mevpn_at at = mevpn_at_of(base, bd);
@@ -2586,9 +2313,15 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 	if (!base || !base->evpn_model_domain)
 		return;
 	base->evpn_model_domain = false;
-	/* it runs on: the domain's settings back to their defaults */
-	if (fate == BGP_EVPN_BASE_LEAVE_STAYING)
+	/*
+	 * It runs on: its segments have no RD any more, then the domain's
+	 * settings go back to their defaults. One that ends takes the routes of
+	 * its segments with it (bgp_evpn_es_cleanup_routes()).
+	 */
+	if (fate == BGP_EVPN_BASE_LEAVE_STAYING) {
+		mevpn_rd_pass();
 		mevpn_domain_apply(base, NULL);
+	}
 }
 
 void bgp_model_evpn_apply(const struct lyd_node *new)
@@ -2629,7 +2362,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 		 * the instance that held it.
 		 */
 		bgp_set_evpn(bgp_get_default());
-		mevpn_apply_end();
+		mevpn.applying = false;
 		return;
 	}
 	/* the instance of the underlay takes the role, its MH settings start from the defaults */
@@ -2660,7 +2393,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 			/* nothing originated yet: nothing to withdraw at its first settle */
 			bd->rd_held = true;
 		}
-		mevpn_rd_read(bd, d->entry, base->asnotation);
+		mevpn_rd_read(&bd->rd, d->entry, bd->vni, base->asnotation);
 	}
 	/*
 	 * The IP-VRFs the commit declares are made here, after their tenant
@@ -2685,11 +2418,10 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 			ip_at.bgp_vrf = NULL;
 			mevpn_ipvrf_bind_do(ip, BGP_EVPN_LINK_IN_MADE, &ip_at);
 		}
-		mevpn_rd_parse(ipd->entry, ipd->l3vni, base->asnotation, &ip->rd_auto, &ip->prd,
-			       ip->rd_pretty, sizeof(ip->rd_pretty), &ip->want_index);
+		mevpn_rd_read(&ip->rd, ipd->entry, ipd->l3vni, base->asnotation);
 	}
-	/* every changed claim given back before any is taken (swaps of indexes) */
-	mevpn_claims(base);
+	/* from the final tree: an exchange of two numbers never meets itself */
+	mevpn_rd_pass();
 
 	darr_foreach_p (decls, d) {
 		bd = mevpn_find(d->vni);
@@ -2699,7 +2431,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 			zlog_err("EVPN: vpls %s VNI %u: no VNI made", bd->vpls, bd->vni);
 			continue;
 		}
-		/* an object that lost its index withdraws under its RD first, and stays live */
+		/* an object that lost its number withdraws under its RD first, and stays live */
 		mevpn_rd_leave(base, bd, vpn, &prd_was);
 		mevpn_want(base, bd, d->entry, &want);
 		bgp_evpn_vni_policy_apply(base, vpn, &want);
@@ -2712,8 +2444,8 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	darr_free(decls);
 
 	/*
-	 * The IP-VRFs' settings, after the tenants' rows and the claims. One
-	 * that lost its RD index withdraws its IP prefix routes before
+	 * The IP-VRFs' settings, after the tenants' rows and the pass. One
+	 * that lost its RD's number withdraws its IP prefix routes before
 	 * anything else and stays published; one that is not published is
 	 * published from zebra's binding, or its replay asked.
 	 */
@@ -2731,7 +2463,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 		mevpn_ipvrf_evaluate(ip, &ip_at);
 	}
 	darr_free(ipdecls);
-	mevpn_apply_end();
+	mevpn.applying = false;
 }
 
 void bgp_model_evpn_requests(void)
@@ -2762,21 +2494,22 @@ void bgp_model_evpn_router_id_changed(struct bgp *bgp)
 	struct prefix_rd prd_was;
 	struct mevpn_bd *bd;
 
-	if (!mevpn.inited || !mevpn.on || bgp != mevpn_base())
+	/* in an apply the objects are not those of its tree yet: it has a pass, and follows it */
+	if (!mevpn.inited || !mevpn.on || mevpn.applying || bgp != mevpn_base())
 		return;
-	mevpn_claims(bgp);
+	mevpn_rd_pass();
 	/*
-	 * An object that lost its index withdraws under the RD it had (the
+	 * An object that lost its number withdraws under the RD it had (the
 	 * caller withdrew the auto RDs already, a configured one is withdrawn
-	 * here) and stays live; the caller derives the RDs from rd_id and the
-	 * claims and originates what holds one.
+	 * here) and stays live; the caller derives the RDs from the numbers and
+	 * originates what holds one.
 	 */
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
 		struct mevpn_at at = mevpn_at_of(bgp, bd);
 
 		if (at.vpn)
 			mevpn_rd_leave(bgp, bd, at.vpn, &prd_was);
-		bd->rd_held = mevpn_rd_holds(bd);
+		bd->rd_held = mevpn_rd_holds(&bd->rd);
 		mevpn_evaluate(bd, &at);
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
@@ -2786,7 +2519,7 @@ void bgp_model_evpn_router_id_changed(struct bgp *bgp)
 			mevpn_ipvrf_rd_leave(ip, at.bgp_vrf, &prd_was);
 		else
 			mevpn_ipvrf_rd_follow(ip);
-		ip->rd_held = mevpn_ipvrf_rd_holds(ip);
+		ip->rd_held = mevpn_rd_holds(&ip->rd);
 		mevpn_ipvrf_evaluate(ip, &at);
 	}
 	/*
@@ -2798,6 +2531,29 @@ void bgp_model_evpn_router_id_changed(struct bgp *bgp)
 		bgp_model_evpn_requests();
 }
 
+void bgp_model_evpn_endpoints_follow(struct bgp *bgp)
+{
+	struct ipaddr endpoint;
+	struct mevpn_ipvrf *ip;
+	struct bgp *bgp_vrf;
+	struct evpn_bd *vpn;
+	struct mevpn_bd *bd;
+
+	if (!mevpn.inited || !mevpn.on || bgp != mevpn_base())
+		return;
+	ipaddr_set_v4(&endpoint, bgp->router_id);
+	frr_each (mevpn_bds, &mevpn.bds, bd) {
+		vpn = bd->endpoint_follows ? evpn_bd_lookup(bgp, bd->vni) : NULL;
+		if (vpn)
+			bgp_evpn_handle_tunnel_ip_change(NULL, bgp, vpn, &endpoint);
+	}
+	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
+		bgp_vrf = ip->endpoint_follows ? mevpn_ipvrf_instance(ip) : NULL;
+		if (bgp_vrf && bgp_vrf->l3vni)
+			bgp_evpn_handle_tunnel_ip_change(bgp_vrf, bgp, NULL, &endpoint);
+	}
+}
+
 void bgp_model_evpn_terminate(void)
 {
 	struct mevpn_ipvrf *ip;
@@ -2806,14 +2562,11 @@ void bgp_model_evpn_terminate(void)
 	bgp_evpn_domain_terminate();
 	if (!mevpn.inited)
 		return;
-	event_cancel(&mevpn.t_retry);
+	event_cancel(&mevpn.t_rd_pass);
 	event_cancel(&mevpn.t_replay_again);
-	mevpn_apply_end();
-	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE, NULL);
-	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE_IPVRF, NULL);
+	mevpn.applying = false;
 	while ((bd = mevpn_bds_pop(&mevpn.bds))) {
 		event_cancel(&bd->t_held);
-		mevpn_claim_release(bd);
 		darr_free(bd->subnets);
 		if (bd->tenant[0])
 			mevpn_bds_tenant_del(&mevpn.bds_by_tenant, bd);
@@ -2823,7 +2576,6 @@ void bgp_model_evpn_terminate(void)
 	mevpn_bds_tenant_fini(&mevpn.bds_by_tenant);
 	while ((ip = mevpn_ipvrfs_pop(&mevpn_ipvrfs_list))) {
 		mevpn_ipvrfs_l3vni_del(&mevpn_ipvrfs_by_l3vni, ip);
-		mevpn_ipvrf_claim_release(ip);
 		XFREE(MTYPE_BGP_MODEL_EVPN_IPVRF, ip);
 	}
 	mevpn_ipvrfs_fini(&mevpn_ipvrfs_list);
@@ -3210,8 +2962,8 @@ void bgp_model_evpn_vrf_json(const struct bgp *bgp_vrf, json_object *json)
 		json_object_string_add(json, "modelReasonDetail", ip->detail);
 	if (ip->reason == MEVPN_RD_CONFLICT) {
 		conflict = json_object_new_object();
-		json_object_string_add(conflict, "rd", ip->conflict_rd);
-		json_object_string_add(conflict, "heldBy", ip->conflict_holder);
+		json_object_string_add(conflict, "rd", ip->rd.conflict_rd);
+		json_object_string_add(conflict, "heldBy", ip->rd.conflict_holder);
 		json_object_object_add(json, "rdConflict", conflict);
 	}
 	json_object_boolean_add(json, "replayPending", ip->replay_pending != 0);
@@ -3240,8 +2992,8 @@ void bgp_model_evpn_vni_json(vni_t vni, json_object *json)
 		json_object_string_add(json, "modelReasonDetail", bd->detail);
 	if (bd->reason == MEVPN_RD_CONFLICT) {
 		conflict = json_object_new_object();
-		json_object_string_add(conflict, "rd", bd->conflict_rd);
-		json_object_string_add(conflict, "heldBy", bd->conflict_holder);
+		json_object_string_add(conflict, "rd", bd->rd.conflict_rd);
+		json_object_string_add(conflict, "heldBy", bd->rd.conflict_holder);
 		json_object_object_add(json, "rdConflict", conflict);
 	}
 	json_object_boolean_add(json, "replayPending", bd->replay_pending != 0);
@@ -3280,7 +3032,7 @@ int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
 	ip->originator = *originator;
 	ip->svi_ifindex = svi_ifindex;
 	ip->is_anycast_mac = is_anycast_mac;
-	mevpn_ipvrf_reason_set(ip, mevpn_ipvrf_check(ip));
+	mevpn_ipvrf_reason_set(ip, mevpn_rd_reason(&ip->rd, ip->detail, sizeof(ip->detail)));
 	/*
 	 * Published, or published again with what changed (the Router's MAC,
 	 * the SVI); without its RD it imports and originates nothing. Without
@@ -3397,14 +3149,14 @@ bool bgp_model_evpn_vni_rd_held(vni_t vni)
 	struct evpn_bd *vpn;
 	struct bgp *bgp;
 
-	/* a VNI no bridge domain declares has nothing claimed to lose */
+	/* a VNI no bridge domain declares has no number to lose */
 	if (!bd)
 		return true;
-	if (!mevpn_rd_holds(bd))
+	if (!mevpn_rd_holds(&bd->rd))
 		return false;
 	/* an auto RD is derived from the VNI's rd_id (mevpn_rd_leave()) */
-	vpn = bd->rd_auto ? mevpn_vpn(bd, &bgp) : NULL;
-	return !vpn || vpn->evi->rd_id == bd->claim;
+	vpn = bd->rd.automatic ? mevpn_vpn(bd, &bgp) : NULL;
+	return !vpn || vpn->evi->rd_id == bd->rd.number;
 }
 
 bool bgp_model_evpn_vni_rd_none(vni_t vni, char *buf, size_t size)
@@ -3413,29 +3165,19 @@ bool bgp_model_evpn_vni_rd_none(vni_t vni, char *buf, size_t size)
 
 	if (!bd)
 		return false;
-	if (!mevpn_rd_holds(bd))
-		snprintfrr(buf, size, "its RD %s is held by %s", bd->conflict_rd,
-			   bd->conflict_holder);
-	else
-		strlcpy(buf, "its RD index is granted, the RD is not derived yet", size);
+	if (mevpn_rd_reason(&bd->rd, buf, size) == MEVPN_OK)
+		strlcpy(buf, bgp_rd_none_text(bd->rd.status), size);
 	return true;
 }
 
-bool bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t size)
+void bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t size)
 {
 	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
 
-	/* a model instance holds no index of its own: no IP-VRF, no RD */
-	if (!ip) {
+	if (!ip)
 		strlcpy(buf, "no IP-VRF is declared for it", size);
-		return true;
-	}
-	if (!mevpn_ipvrf_rd_holds(ip))
-		snprintfrr(buf, size, "its RD %s is held by %s", ip->conflict_rd,
-			   ip->conflict_holder);
-	else
-		strlcpy(buf, "its RD index is granted, the RD is not derived yet", size);
-	return true;
+	else if (mevpn_rd_reason(&ip->rd, buf, size) == MEVPN_OK)
+		strlcpy(buf, bgp_rd_none_text(ip->rd.status), size);
 }
 
 bool bgp_model_evpn_vrf_rd_held(const struct bgp *bgp_vrf)
@@ -3449,7 +3191,6 @@ uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf)
 {
 	const struct mevpn_ipvrf *ip;
 
-	/* the default instance's IP-VRF too: its claim, from the tree's index space */
 	ip = mevpn_ipvrf_of(bgp_vrf);
 	return ip ? ip->rd_index : 0;
 }
@@ -3595,8 +3336,6 @@ void bgp_model_evpn_vty_init(void)
 #ifdef DEV_BUILD
 	install_element(ENABLE_NODE, &test_bgp_evpn_zebra_replay_cmd);
 #endif
-	/* the RD index space filled and given back, both modes */
-	bgp_rd_index_vty_init();
 }
 
 bool bgp_model_evpn_replay_open(void)

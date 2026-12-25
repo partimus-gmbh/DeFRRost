@@ -59,7 +59,6 @@
 #include "bgpd/bgp_routemap_nb.h"
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_vpn_label.h"
-#include "bgpd/bgp_rd_index.h"
 
 DEFINE_HOOK(bgp_hook_vrf_update, (struct vrf *vrf, bool enabled),
 	    (vrf, enabled));
@@ -281,7 +280,6 @@ static FRR_NORETURN void bgp_exit(int status)
 
 	bgp_debug_destroy();
 
-	bgp_rd_index_finish();
 	list_delete(&bm->bgp);
 	list_delete(&bm->addresses);
 

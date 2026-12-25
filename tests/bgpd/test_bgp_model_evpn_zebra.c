@@ -326,7 +326,7 @@ static bool commit_tree(const char *json)
 		lyd_free_all(dnode);
 		return false;
 	}
-	bgp_model_evpn_reserve(dnode);
+	bgp_model_evpn_apply_begin();
 	bgp_model_evpn_release(dnode, NULL);
 	bgp_model_evpn_apply(dnode);
 	bgp_model_evpn_requests();
@@ -680,6 +680,7 @@ static void segment_add(const char *text)
 
 	str_to_esi(text, &esi);
 	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	bgp_model_evpn_rd_pass_due();
 }
 
 static void segment_del(const char *text)

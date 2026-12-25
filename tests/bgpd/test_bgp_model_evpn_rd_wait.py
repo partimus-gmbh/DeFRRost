@@ -11,22 +11,16 @@ class TestBgpModelEvpnRdWait(frrtest.TestMultiOut):
 
 # the cases of test_bgp_model_evpn_rd_wait.c, in the order it runs them
 CASES = [
-    "an ES fragment holds an index",
-    "a configured RD of another router-id claims nothing",
-    "the router-id moves the RD onto the fragment's index: blocked",
-    "the fragment's release gives the index to the bridge domain, no commit in between",
-    "a second ES fragment holds another index",
-    "the RD edited onto the second fragment's index: blocked",
-    "the router-id moves the RD off every index: no conflict",
-    "a bridge domain whose RD uses no index waits for none: the release wakes nobody",
-    "a configured RD that is router-id:index reserves and claims it",
-    "with every other index held, a holder waits for any index",
-    "the router-id moves the RD off its index: it is reserved no longer, the waiter gets it",
-    "a test holder holds index 40",
-    "the IP-VRF whose index another holder has holds no RD",
-    "granted, before the retry: the IP-VRF holds the index, not yet an RD",
-    "after the retry the IP-VRF holds its RD, derived from the index",
+    "a segment has a number",
+    "a configured RD of another router-id needs no number: the segment keeps it",
+    "the router-id moves the RD onto the segment's number: the segment gives way",
+    "the router-id moves the RD off it: the segment stays where it is",
+    "the RD leaves the number in the commit whose router-id it would meet: no move",
+    "the IP-VRF wants the segment's number: it has its RD, the segment another number",
+    "no router-id is known: neither has an RD, the IP-VRF shows why",
+    "a router-id comes: the IP-VRF has its RD, the segment another number again",
     "the default instance without an IP-VRF shows that none is declared",
+    "a segment goes behind the end of the objects: no pass",
 ]
 
 for case in CASES:

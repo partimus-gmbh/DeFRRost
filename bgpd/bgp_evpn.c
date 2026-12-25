@@ -48,7 +48,6 @@
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_path_walk.h"
-#include "bgpd/bgp_rd_index.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -3928,8 +3927,8 @@ static int bgp_evpn_mcast_grp_change(struct bgp *bgp, struct evpn_bd *vpn, struc
  * Note: Route re-advertisement happens elsewhere after other processing
  * other changes.
  */
-static void handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn, struct evpn_bd *vpn,
-				    struct ipaddr *originator_ip)
+void bgp_evpn_handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn,
+				      struct evpn_bd *vpn, struct ipaddr *originator_ip)
 {
 	struct prefix_evpn p;
 	struct ipaddr old_vtep_ip;
@@ -7250,17 +7249,19 @@ void bgp_evpn_vrf_rt2_strip_symmetric_set(struct bgp *bgp_vrf, bool strip)
  * handler, first before the router id has been changed and then after
  * the router id has been changed.
  *
- * The auto RDs of the ES fragments come from the router id of the instance
- * their ES is in, with the EVPN role or without it. Every other EVPN auto RD
- * (MAC-VRF, IP-VRF) and the IPv4 system IP of advertise-pip come from the EVPN
- * instance's router id, a VRF's own router id is in none of them. So for the
- * EVPN instance the locally originated routes are rebuilt from their sources:
+ * Every EVPN auto RD (MAC-VRF, IP-VRF, ES fragment) and the IPv4 system IP
+ * of advertise-pip come from the EVPN instance's router id, a VRF's own
+ * router id is in none of them, and a segment of another instance has no RD.
+ * So for the EVPN instance the locally originated routes are rebuilt from
+ * their sources:
  * - before the change, every route under an auto RD is withdrawn under its
  *   old key: the MAC-VRF routes, the IP-VRF routes (from the VRF's BGP
  *   tables, its default routes and zebra's prefixes) and the ES routes;
- * - after it, the auto RDs of the IP-VRFs and MAC-VRFs and every system
- *   IP are derived again before anything is originated, and the ES
- *   fragments' RDs right before the ES routes, the only routes under them;
+ * - after it, the pass of the numbers gives the ES fragments their RDs and
+ *   originates the ES routes, the only routes under them. The auto RDs of
+ *   the IP-VRFs and MAC-VRFs, the endpoints that are the router id
+ *   (VXLAN devices without a local address) and every system IP are
+ *   derived again before anything of these is originated;
  * - then every route is originated from its source with its attributes
  *   computed again, those under a configured RD too: the system IP is the
  *   next hop of some of them.
@@ -7270,26 +7271,22 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	struct listnode *node;
 	struct bgp *bgp_vrf;
 
-	/* not held: nothing else is derived from it */
-	if (bgp != bgp_get_evpn()) {
-		bgp_evpn_es_handle_router_id_update(bgp, withdraw);
+	if (bgp != bgp_get_evpn())
 		return;
-	}
 
 	if (withdraw) {
 		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
 			withdraw_router_id_vrf(bgp_vrf);
-		bgp_evpn_es_handle_router_id_update(bgp, true);
+		bgp_evpn_es_router_id_withdraw(bgp);
 		hash_iterate(bgp->evpn_bd_hash,
 			     (void (*)(struct hash_bucket *, void *))withdraw_router_id_vni, bgp);
 		return;
 	}
 
 	/*
-	 * The model's objects first: a configured RD that is the new
-	 * router-id:index claims that index, one that is not gives it back,
-	 * and a VNI without an index stops publishing before anything is
-	 * originated.
+	 * The numbers first: a configured RD that is the new router-id:number
+	 * needs that number, and a VNI that lost its number stops publishing
+	 * before anything is originated.
 	 */
 	bgp_model_evpn_router_id_changed(bgp);
 
@@ -7301,20 +7298,22 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	if (bgp_evpn_hold_note(bgp, NULL, BGP_EVPN_HOLD_ROUTER_ID))
 		return;
 
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
 		if (!is_vrf_rd_configured(bgp_vrf))
 			bgp_evpn_derive_auto_rd_for_vrf(bgp_vrf);
-		bgp_evpn_derive_pip(bgp_vrf);
-	}
 	hash_iterate(bgp->evpn_bd_hash,
 		     (void (*)(struct hash_bucket *, void *))derive_router_id_rd_vni, bgp);
 
+	/*
+	 * Behind the RDs, a route withdrawn here has the RD it is under. The
+	 * system IPs follow the endpoints.
+	 */
+	bgp_model_evpn_endpoints_follow(bgp);
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
+		bgp_evpn_derive_pip(bgp_vrf);
+
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
 		bgp_evpn_type5_vrf_pass(bgp_vrf);
-	/* the ES fragments' RDs are derived again in there, before the
-	 * routes of an active ES are originated
-	 */
-	bgp_evpn_es_handle_router_id_update(bgp, false);
 	hash_iterate(bgp->evpn_bd_hash,
 		     (void (*)(struct hash_bucket *, void *))update_router_id_vni, bgp);
 }
@@ -8296,7 +8295,6 @@ void bgp_evpn_derive_auto_rd_for_vrf(struct bgp *bgp)
 
 	if (bgp_evpn)
 		router_id = bgp_evpn->router_id;
-	/* a model IP-VRF's index is the one its object claims, else none */
 	form_auto_rd(router_id, bgp_model_evpn_vrf_rd_index(bgp), &bgp->vrf_prd);
 }
 
@@ -8307,10 +8305,9 @@ void bgp_evpn_derive_auto_rd_for_vrf(struct bgp *bgp)
 void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	/*
-	 * One derivation of an auto RD (form_auto_rd()):
-	 * a VNI without an index (none left, or a model object whose index
-	 * another holder has) derives no RD, not router-id:0, and originates
-	 * nothing (evpn_bd_held_rd()).
+	 * One derivation of an auto RD (form_auto_rd()): a VNI without a number
+	 * derives no RD, not router-id:0, and originates nothing
+	 * (evpn_bd_held_rd()).
 	 */
 	form_auto_rd(bgp->router_id, vpn->evi->rd_id, &vpn->evi->prd);
 	if (vpn->evi->prd_pretty)
@@ -8319,9 +8316,9 @@ void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct evpn_bd *vpn)
 }
 
 /*
- * Whether vpn holds its RD: a configured one, or an auto one with an
- * index. The object of the VNI is asked first: its RD's index may be
- * another holder's (an RD conflict), configured or not.
+ * Whether vpn holds its RD: a configured one, or an auto one with a
+ * number. The object of the VNI is asked first: another one may have its
+ * RD's number (an RD conflict), configured or not.
  */
 struct prefix_rd *evpn_bd_held_rd(struct evpn_bd *vpn)
 {
@@ -8334,9 +8331,8 @@ struct prefix_rd *evpn_bd_held_rd(struct evpn_bd *vpn)
 
 /*
  * Whether bgp_vrf holds the RD of its IP-VRF: a configured one, or an
- * auto one with the index the IP-VRF object claims
- * (bgp_model_evpn_vrf_rd_index()). An IP-VRF whose RD's index another
- * holder has holds none, configured or not.
+ * auto one with a number (bgp_model_evpn_vrf_rd_index()). An IP-VRF
+ * whose RD's number another one has holds none, configured or not.
  */
 struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf)
 {
@@ -8347,16 +8343,12 @@ struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf)
 	return &bgp_vrf->vrf_prd;
 }
 
-/* why an object that gives no reason of its own has no RD */
-#define EVPN_RD_NONE_NO_INDEX "no free RD index"
-
 const char *evpn_bd_rd_none(struct evpn_bd *vpn, char *buf, size_t size)
 {
 	if (evpn_bd_held_rd(vpn))
 		return NULL;
-	if (bgp_model_evpn_vni_rd_none(vpn->vni, buf, size))
-		return buf;
-	strlcpy(buf, EVPN_RD_NONE_NO_INDEX, size);
+	if (!bgp_model_evpn_vni_rd_none(vpn->vni, buf, size))
+		strlcpy(buf, "no bridge domain is declared for it", size);
 	return buf;
 }
 
@@ -8364,9 +8356,7 @@ const char *bgp_evpn_vrf_rd_none(struct bgp *bgp_vrf, char *buf, size_t size)
 {
 	if (bgp_evpn_vrf_held_rd(bgp_vrf))
 		return NULL;
-	if (bgp_model_evpn_vrf_rd_none(bgp_vrf, buf, size))
-		return buf;
-	strlcpy(buf, EVPN_RD_NONE_NO_INDEX, size);
+	bgp_model_evpn_vrf_rd_none(bgp_vrf, buf, size);
 	return buf;
 }
 
@@ -8387,47 +8377,6 @@ const char *bgp_evpn_rd_text(char *buf, size_t size, const struct prefix_rd *rd,
 	else
 		snprintfrr(buf, size, "none, %s", none);
 	return buf;
-}
-
-/*
- * A classic VNI that waited got its RD index (bgp_rd_index.h): its auto RD
- * is derived, and a live VNI advertises its local routes under it, those
- * it kept in its own tables while it had none. The VNI is the EVPN
- * instance's; one that is not (none is, at the end of bgpd) only takes
- * the index.
- */
-static void bgp_evpn_vni_rd_index_granted(void *object, uint16_t index)
-{
-	struct evpn_bd *vpn = object;
-	struct bgp *bgp = bgp_get_evpn();
-
-	vpn->evi->rd_id = index;
-	if (!bgp || evpn_bd_lookup(bgp, vpn->vni) != vpn || evpn_bd_is_rd_configured(vpn))
-		return;
-	bgp_evpn_derive_auto_rd(bgp, vpn);
-	zlog_info("VNI %u got its RD %pRDP", vpn->vni, &vpn->evi->prd);
-	if (evpn_bd_is_live(vpn))
-		bgp_evpn_handle_rd_change(bgp, vpn, 0);
-}
-
-/*
- * An instance that waited got its RD index (the IP-VRF has an index of
- * its own): the export to VPN derives its RD and route targets from it
- * and exports.
- */
-static void bgp_evpn_instance_rd_index_granted(void *object, uint16_t index)
-{
-	struct bgp *bgp = object;
-
-	bgp->vrf_rd_id = index;
-	vpn_handle_router_id_update(bgp, true, false);
-	vpn_handle_router_id_update(bgp, false, false);
-}
-
-void bgp_evpn_rd_index_init(void)
-{
-	bgp_rd_index_on_grant(BGP_RD_INDEX_VNI, bgp_evpn_vni_rd_index_granted);
-	bgp_rd_index_on_grant(BGP_RD_INDEX_INSTANCE, bgp_evpn_instance_rd_index_granted);
 }
 
 /*
@@ -8569,7 +8518,7 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
 	bgp_evpn_effective_wildcard_rt_slu_init(&vpn->evi->effective_wildcard_import_rts);
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->evi->effective_fq_import_rts);
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->evi->effective_fq_export_rts);
-	/* the object of the VNI claims the index of its auto RD (bgp_model_evpn.c) */
+	/* the number of its auto RD comes from its object (mevpn_rd_leave()) */
 	/* a new VNI takes the format of its instance */
 	vpn->evi->autort_rfc8365_import = bgp->autort_rfc8365_import;
 	vpn->evi->autort_rfc8365_export = bgp->autort_rfc8365_export;
@@ -8624,8 +8573,6 @@ void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 	bgp_evpn_effective_fq_rt_slu_fini(&vpn->evi->effective_fq_import_rts);
 	bgp_evpn_effective_fq_rt_list_flush(&vpn->evi->effective_fq_export_rts);
 	bgp_evpn_effective_fq_rt_slu_fini(&vpn->evi->effective_fq_export_rts);
-	/* the holder of the RD index is the bridge domain */
-	bgp_rd_index_release(vpn->evi->rd_id, vpn);
 	evpn_bd_unlink_from_svi_hash(bgp, vpn);
 	hash_release(bgp->evpn_bd_hash, vpn);
 	if (vpn->evi->prd_pretty)
@@ -9296,7 +9243,7 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	 * (bgp_evpn): taken where the L3VNI goes live (the VRF has none yet),
 	 * moved where it changed
 	 */
-	handle_tunnel_ip_change(bgp_vrf, bgp_evpn, vpn, originator_ip);
+	bgp_evpn_handle_tunnel_ip_change(bgp_vrf, bgp_evpn, vpn, originator_ip);
 
 	/* the groups, next hops and routes in zebra name the SVI of the add before */
 	if (bgp_vrf->l3vni == l3vni && bgp_vrf->l3vni_svi_ifindex != svi_ifindex)
@@ -9419,7 +9366,7 @@ int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni)
 	/* Tunnel is no longer active: the reference of the VTEP-IP in the
 	 * EVPN underlay's tip_hash goes, and the address with it, so the
 	 * L3VNI's next add takes a reference of its own
-	 * (handle_tunnel_ip_change()).
+	 * (bgp_evpn_handle_tunnel_ip_change()).
 	 */
 	bgp_tip_del(bgp_evpn, &bgp_vrf->originator_ip);
 	memset(&bgp_vrf->originator_ip, 0, sizeof(bgp_vrf->originator_ip));
@@ -9741,6 +9688,8 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 	}
 
 	bgp_evpn_mh_zebra_sweep_stale(bgp);
+	/* what the replay brought is announced from here on, the segments too */
+	bgp_model_evpn_rd_pass_due();
 }
 
 void bgp_evpn_vni_zebra_sweep(struct bgp *bgp, struct evpn_bd *vpn, bool complete)
@@ -9803,7 +9752,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 		/* If tunnel endpoint IP has changed, update (and delete prior
 		 * type-3 route, if needed.)
 		 */
-		handle_tunnel_ip_change(NULL, bgp, vpn, originator_ip);
+		bgp_evpn_handle_tunnel_ip_change(NULL, bgp, vpn, originator_ip);
 
 		/* Update all routes with new endpoint IP and/or export RT
 		 * for VRFs
@@ -9829,8 +9778,8 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	/*
 	 * A VNI without an RD (evpn_bd_held_rd()) goes live as any: it
 	 * imports, and its local routes stay in its own tables, none in the
-	 * global one. They go out when it gets its RD (the grant of its
-	 * index, bgp_evpn_vni_rd_index_granted(), or the model's claim).
+	 * global one. They go out when it gets its RD, at a commit or a
+	 * router ID.
 	 */
 	if (!evpn_bd_held_rd(vpn))
 		zlog_warn("VNI %u has no RD: it originates no route until it gets one", vni);
