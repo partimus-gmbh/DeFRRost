@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What a host route asks the Ethernet segment of its host.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "bgpd/bgp_evpn_es_answer.h"
+
+bool bgp_evpn_es_answer_local(bool known, bool local, bool bypass)
+{
+	return known && local && !bypass;
+}
+
+enum bgp_evpn_es_group bgp_evpn_es_answer_group(bool setting, bool macip,
+						enum bgp_evpn_es_tenant tenant, bool numbered)
+{
+	if (!setting || !macip || !numbered)
+		return BGP_EVPN_ES_GROUP_NONE;
+
+	switch (tenant) {
+	case BGP_EVPN_ES_TENANT_NONE:
+		return BGP_EVPN_ES_GROUP_NONE;
+	case BGP_EVPN_ES_TENANT_WAITING:
+		return BGP_EVPN_ES_GROUP_WAIT;
+	case BGP_EVPN_ES_TENANT_ACTIVE:
+		return BGP_EVPN_ES_GROUP_USED;
+	}
+	return BGP_EVPN_ES_GROUP_NONE;
+}
+
+bool bgp_evpn_es_ask_local(bool before, bool after)
+{
+	return before != after;
+}
+
+bool bgp_evpn_es_ask_group(enum bgp_evpn_es_group before, enum bgp_evpn_es_group after)
+{
+	return before != after;
+}

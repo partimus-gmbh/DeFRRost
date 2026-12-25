@@ -34,6 +34,21 @@ POLICY = [
     "the import route target back",
 ]
 
+HOSTS = [
+    "a host of this node",
+    "a host of a peer",
+    "a host of this node and a peer",
+    "a host of two peers, one by proxy",
+]
+STATES = [
+    "not local",
+    "its port up",
+    "its port down",
+    "in LACP bypass",
+    "in LACP bypass with its port down",
+]
+CHANGES = [(at, to) for at in STATES for to in STATES if at != to]
+
 # The checks in the order the program prints them.
 CHECKS = ["%s: %s, then every event" % (v, e) for v in VALUES for e in EVENTS]
 CHECKS += [
@@ -109,6 +124,57 @@ CHECKS += [
     "paths the site of origin left out from the start: each is imported once",
     "paths the site of origin left out from the start: the selection",
     "a host that moved away, its site is let in again: the path is imported once",
+]
+CHECKS += [
+    "%s: the segment %s, then %s%s" % (host, at, to, more)
+    for host in HOSTS
+    for at, to in CHANGES
+    for more in ("", ", then every state")
+]
+CHECKS += ["%s: two changes before zebra is told" % host for host in HOSTS]
+CHECKS += ["no host of a changing segment is told as one behind this node"]
+CHECKS += [
+    "the attribute of a received path: the segment %s, then %s" % (at, to)
+    for at, to in CHANGES
+]
+CHECKS += [
+    "%s, the segment %s: %s" % (setting, state, what)
+    for setting in ("with groups", "without groups")
+    for state in ("not local", "in LACP bypass")
+    for what in (
+        "the age of a host route as the group comes",
+        "the entry of the Router's MAC",
+        "the age of a host route as the group goes",
+    )
+]
+CHECKS += ["an IP prefix route with a segment asks for no group"]
+for state, left in (("not local", "by next hop"), ("in LACP bypass", "no route")):
+    for kind in ("A-D per segment", "A-D per EVI"):
+        CHECKS += [
+            "the segment %s, the last %s goes: no route" % (state, kind),
+            "the segment %s, both kinds of A-D routes go, %s first: %s"
+            % (state, kind, left),
+        ]
+    CHECKS += ["the segment %s: the setting changes under a host route" % state]
+CHECKS += [
+    "a group without a number: the host by next hop",
+    "the group gets its number: the host by the group",
+    "three paths of a host in a circle, by proxy, its own and elsewhere",
+    "three paths of a host in a circle, of this node, of a peer and elsewhere",
+    "a MAC address of this node: the segment not local, then every state",
+    "a MAC address of this node: the segment its port up, then every state",
+    "a MAC address of this node: the segment its port down, then every state",
+    "a MAC address of this node: the segment in LACP bypass, then every state",
+    "a MAC address of this node: the segment in LACP bypass with its port down, then every state",
+    "a host that a better path evicts: the segment not local, then its port up",
+    "the host behind one that is evicted: the segment not local, then its port up",
+    "a host that a better path evicts: the segment in LACP bypass, then its port up",
+    "the host behind one that is evicted: the segment in LACP bypass, then its port up",
+    "a host that a better path evicts: the segment in LACP bypass with its port down, then its port up",
+    "the host behind one that is evicted: the segment in LACP bypass with its port down, then its port up",
+    "a host that a better path evicts: the segment in LACP bypass, then its port down",
+    "the host behind one that is evicted: the segment in LACP bypass, then its port down",
+    "a segment that ends when the one before it is swept",
     "committed: another import route target and strip-symmetric",
     "committed: the import route target back and accept-symmetric",
     "committed: another import route target and accept-symmetric",
@@ -167,5 +233,6 @@ for what, sources in (
         ]
         if source != "a host on a segment":
             CHECKS.append("%s: %s, the received route keeps its own" % (what, source))
+CHECKS += ["the EVPN instance ends with a segment, its group and its hosts"]
 for check in CHECKS:
     TestBgpEvpnRt2Receive.okfail(check)
