@@ -153,8 +153,7 @@ static void commit(const struct tree *tree)
 	/* every line but the last ends with an opening brace */
 	darr_in_sprintf(text,
 			"{\"frr-services:services\":{"
-			"\"ethernet-segment\":[%s],"
-			"\"domain\":[{"
+			"\"ethernet-segment\":[%s],\"domain\":[{"
 			"\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{"
 			"\"vxlan\":{}}%s}],\"vpls\":[{"
 			"\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{"
