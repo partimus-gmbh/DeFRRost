@@ -185,6 +185,7 @@ extern int zebra_vxlan_if_del(struct interface *ifp);
 extern void zebra_vxlan_if_ref_cleanup(struct interface *ifp);
 extern void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni,
 					    int filter, int add);
+extern void zebra_vxlan_vrf_vni_filter_set(struct zebra_vrf *zvrf, bool prefix_only);
 extern void zebra_vxlan_init_tables(struct zebra_vrf *zvrf);
 extern void zebra_vxlan_close_tables(struct zebra_vrf *zvrf);
 extern void zebra_vxlan_cleanup_tables(struct zebra_vrf *zvrf);

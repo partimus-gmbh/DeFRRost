@@ -4147,6 +4147,97 @@ def verify_gr_address_family(
         return errormsg
 
 
+def _evpn_instance_vrf(topo, router):
+    """
+    Name of the VRF whose BGP instance has advertise-all-vni on the router
+    (the EVPN instance), "default" for the default VRF, None without one.
+    """
+    bgp_list = topo["routers"][router].get("bgp", [])
+    if not isinstance(bgp_list, list):
+        bgp_list = [bgp_list]
+    for bgp_data in bgp_list:
+        evpn = bgp_data.get("address_family", {}).get("l2vpn", {}).get("evpn", {})
+        if evpn.get("advertise-all-vni"):
+            return bgp_data.get("vrf", "default")
+    return None
+
+
+def _evpn_auto_rd_problem(
+    tgen, topo, rd_router, vrf, route, route_len, evpn_rd_value_json
+):
+    """
+    None if the DUT's EVPN table (evpn_rd_value_json, "show bgp l2vpn evpn
+    <route> json") has route, with the prefix length route_len unless it
+    is None, under the auto RD of vrf's IP-VRF on rd_router, else what is
+    wrong. That RD is the one bgpd holds for the VRF's L3VNI: type 1 with
+    the router ID of the EVPN instance and a number above 0 (RFC 7432
+    7.9), and no other IP-VRF of rd_router has it, so VRFs that send the
+    same prefix are told apart.
+    """
+    rnode = tgen.routers()[rd_router]
+    show_bgp_json = run_frr_cmd(rnode, "show bgp vrf all summary json", isjson=True)
+    if not show_bgp_json:
+        return "BGP is not running on %s" % rd_router
+    evpn_vrf = _evpn_instance_vrf(topo, rd_router)
+    if evpn_vrf not in show_bgp_json:
+        return "no BGP instance with advertise-all-vni on %s" % rd_router
+    router_id = None
+    for afi_data in show_bgp_json[evpn_vrf].values():
+        if isinstance(afi_data, dict) and "routerId" in afi_data:
+            router_id = afi_data["routerId"]
+
+    show_vrf_vni_json = run_frr_cmd(rnode, "show vrf vni json", isjson=True)
+    vrf_vnis = {v["vrf"]: str(v["vni"]) for v in show_vrf_vni_json.get("vrfs", [])}
+    if vrf not in vrf_vnis:
+        return "%s has no L3VNI for VRF %s: %s" % (rd_router, vrf, show_vrf_vni_json)
+    show_vni_json = run_frr_cmd(rnode, "show bgp l2vpn evpn vni json", isjson=True)
+    l3_rds = {
+        vni: data.get("rd")
+        for vni, data in show_vni_json.items()
+        if isinstance(data, dict) and data.get("type") == "L3"
+    }
+    rd = l3_rds.get(vrf_vnis[vrf])
+    if rd is None:
+        return "%s has no RD for the L3VNI %s of VRF %s" % (
+            rd_router,
+            vrf_vnis[vrf],
+            vrf,
+        )
+    admin, _, num = rd.rpartition(":")
+    if admin != router_id or not num.isdigit() or int(num) == 0:
+        return "RD %s of VRF %s on %s is not the router ID %s and a number" % (
+            rd,
+            vrf,
+            rd_router,
+            router_id,
+        )
+    shared = sorted(vni for vni, other in l3_rds.items() if other == rd)
+    if len(shared) > 1:
+        return "the L3VNIs %s of %s share the RD %s" % (shared, rd_router, rd)
+    entry = evpn_rd_value_json.get(rd)
+    if (
+        not isinstance(entry, dict)
+        or entry.get("rd") != rd
+        or not _evpn_entry_is(entry, route, route_len)
+    ):
+        return "route of VRF %s of %s is not under its RD %s, RDs: %s" % (
+            vrf,
+            rd_router,
+            rd,
+            sorted(evpn_rd_value_json),
+        )
+    return None
+
+
+def _evpn_entry_is(entry, route, route_len):
+    """An entry of "show bgp l2vpn evpn <route> json" is the route: its
+    address, and its prefix length when route_len is not None (a /25 is
+    not the /24 asked for)."""
+    if entry.get("ip") != route:
+        return False
+    return route_len is None or entry.get("ipLen") == route_len
+
+
 @retry(retry_timeout=12)
 def verify_attributes_for_evpn_routes(
     tgen,
@@ -4175,7 +4266,8 @@ def verify_attributes_for_evpn_routes(
     * `rt` : route target
     * `ethTag` : Ethernet Tag
     * `ipLen` : IP prefix length
-    * `rd_peer` : Peer name from which RD will be auto-generated
+    * `rd_peer` : Peer name from which RD will be auto-generated, from the
+                  router ID of its EVPN instance (the dut when not given)
     * `rt_peer` : Peer name from which RT will be auto-generated
     * `expected` : expected results from API, by-default True
 
@@ -4200,9 +4292,13 @@ def verify_attributes_for_evpn_routes(
     """
 
     logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
+    # the auto RD and auto RT checks look at every route of input_dict and
+    # fall through, the others return at their first result
+    checked = False
+    # every route is looked up on the DUT, rd_peer and rt_peer are only
+    # asked for their RDs and RTs
+    dut_node = tgen.routers()[dut]
     for router in input_dict.keys():
-        rnode = tgen.routers()[dut]
-
         if "static_routes" in input_dict[router]:
             for static_route in input_dict[router]["static_routes"]:
                 network = static_route["network"]
@@ -4214,7 +4310,9 @@ def verify_attributes_for_evpn_routes(
                     network = [network]
 
                 for route in network:
-                    route = route.split("/")[0]
+                    # the length stays part of what is asked for
+                    route, _, plen = route.partition("/")
+                    route_len = int(plen) if plen else None
                     _addr_type = validate_ip_address(route)
                     if "v4" in _addr_type:
                         input_afi = "v4"
@@ -4222,7 +4320,7 @@ def verify_attributes_for_evpn_routes(
                         input_afi = "v6"
 
                     cmd = "show bgp l2vpn evpn {} json".format(route)
-                    evpn_rd_value_json = run_frr_cmd(rnode, cmd, isjson=True)
+                    evpn_rd_value_json = run_frr_cmd(dut_node, cmd, isjson=True)
                     if not bool(evpn_rd_value_json):
                         errormsg = "No output for '{}' cli".format(cmd)
                         return errormsg
@@ -4271,60 +4369,34 @@ def verify_attributes_for_evpn_routes(
                             route,
                         )
 
-                        if rd_peer:
-                            index = 1
-                            vni_dict = {}
-
-                            rnode = tgen.routers()[rd_peer]
-                            vrfs = topo["routers"][rd_peer]["vrfs"]
-                            for vrf_dict in vrfs:
-                                vni_dict[vrf_dict["name"]] = index
-                                index += 1
-
-                        show_bgp_json = run_frr_cmd(
-                            rnode, "show bgp vrf all summary json", isjson=True
+                        # The route's originator derives the RD, the DUT
+                        # when no rd_peer is given. Every route of
+                        # input_dict is checked, each under its own VRF's
+                        # RD.
+                        rd_router = rd_peer if rd_peer else dut
+                        errormsg = _evpn_auto_rd_problem(
+                            tgen,
+                            topo,
+                            rd_router,
+                            vrf,
+                            route,
+                            route_len,
+                            evpn_rd_value_json,
                         )
-
-                        # Verifying output dictionary show_bgp_json is empty
-                        if not bool(show_bgp_json):
-                            errormsg = "BGP is not running"
-                            return errormsg
-
-                        show_bgp_json_vrf = show_bgp_json[vrf]
-                        for afi, afi_data in show_bgp_json_vrf.items():
-                            if input_afi not in afi:
-                                continue
-                            router_id = afi_data["routerId"]
-
-                        found = False
-                        rd = "{}:{}".format(router_id, vni_dict[vrf])
-                        for _rd, rd_value_json in evpn_rd_value_json.items():
-                            if (
-                                str(rd_value_json["rd"].split(":")[0])
-                                != rd.split(":")[0]
-                            ):
-                                continue
-
-                            if int(rd_value_json["rd"].split(":")[1]) > 0:
-                                found = True
-
-                        if found:
-                            logger.info(
-                                "[DUT %s]: Verifying RD value for"
-                                " EVPN route: %s "
-                                "Found Expected: %s",
+                        if errormsg:
+                            return "[DUT: %s] Failed: auto RD of EVPN route %s: %s" % (
                                 dut,
                                 route,
-                                rd_value_json["rd"],
+                                errormsg,
                             )
-                            return True
-                        else:
-                            errormsg = (
-                                "[DUT: %s] Failed: Verifying"
-                                " RD value for EVPN route: %s"
-                                " FOUND : %s" % (dut, route, rd_value_json["rd"])
-                            )
-                            return errormsg
+                        logger.info(
+                            "[DUT %s]: Verifying RD value for EVPN route: %s "
+                            "of VRF %s [PASSED]",
+                            dut,
+                            route,
+                            vrf,
+                        )
+                        checked = True
 
                     if rt == "auto":
                         vni_dict = {}
@@ -4335,9 +4407,9 @@ def verify_attributes_for_evpn_routes(
                         )
 
                         if rt_peer:
-                            rnode = tgen.routers()[rt_peer]
+                            peer_node = tgen.routers()[rt_peer]
                             show_bgp_json = run_frr_cmd(
-                                rnode, "show bgp vrf all summary json", isjson=True
+                                peer_node, "show bgp vrf all summary json", isjson=True
                             )
 
                             # Verifying output dictionary show_bgp_json is empty
@@ -4352,13 +4424,31 @@ def verify_attributes_for_evpn_routes(
                                 as_num = afi_data["as"]
 
                             show_vrf_vni_json = run_frr_cmd(
-                                rnode, "show vrf vni json", isjson=True
+                                peer_node, "show vrf vni json", isjson=True
                             )
 
                             vrfs = show_vrf_vni_json["vrfs"]
                             for vrf_dict in vrfs:
                                 if vrf_dict["vrf"] == vrf:
                                     vni_dict[vrf_dict["vrf"]] = str(vrf_dict["vni"])
+
+                            # Only the rt_peer's own route of the VRF counts:
+                            # other routers can send the prefix as well, under
+                            # their RDs and with their RTs.
+                            show_vni_json = run_frr_cmd(
+                                peer_node, "show bgp l2vpn evpn vni json", isjson=True
+                            )
+                            peer_rd = show_vni_json.get(vni_dict[vrf], {}).get("rd")
+                            if peer_rd not in evpn_rd_value_json:
+                                errormsg = (
+                                    "[DUT: %s] Route : %s of %s (RD %s) is not"
+                                    " present in cli json output"
+                                    % (dut, route, rt_peer, peer_rd)
+                                )
+                                return errormsg
+                            rt_routes = {peer_rd: evpn_rd_value_json[peer_rd]}
+                        else:
+                            rt_routes = evpn_rd_value_json
 
                         # If AS is 4 byte, FRR uses only the lower 2 bytes of ASN+VNI
                         # for auto derived RT value.
@@ -4367,46 +4457,41 @@ def verify_attributes_for_evpn_routes(
                             as_bin = as_bin[-16:]
                             as_num = int(as_bin, 2)
 
-                        rt = "{}:{}".format(str(as_num), vni_dict[vrf])
-                        for _rd, route_data in evpn_rd_value_json.items():
-                            if route_data["ip"] == route:
-                                for rt_data in route_data["paths"]:
-                                    if vni_dict[vrf] == rt_data["vni"]:
-                                        rt_string = rt_data["extendedCommunity"][
-                                            "string"
-                                        ]
-                                        rt_input = "RT:{}".format(rt)
-                                        if rt_input not in rt_string:
-                                            errormsg = (
-                                                "[DUT: %s] Failed:"
-                                                " Verifying RT "
-                                                "value for EVPN "
-                                                " route: %s"
-                                                "[FAILED]!!,"
-                                                " EXPECTED  : %s "
-                                                " FOUND : %s"
-                                                % (dut, route, rt_input, rt_string)
-                                            )
-                                            return errormsg
-
-                                        else:
-                                            logger.info(
-                                                "[DUT %s]: Verifying "
-                                                "RT value for EVPN "
-                                                "route: %s [PASSED]||"
-                                                "Found Expected: %s",
-                                                dut,
-                                                route,
-                                                rt_input,
-                                            )
-                                            return True
-
-                            else:
-                                errormsg = (
-                                    "[DUT: %s] Route : %s is not"
-                                    " present in cli json output" % (dut, route)
-                                )
-                                return errormsg
+                        # a whole RT of the route's communities, never a
+                        # part of one: RT:65000:75100 is not in
+                        # RT:65000:751001
+                        rt_input = "RT:{}:{}".format(as_num, vni_dict[vrf])
+                        rt_string = None
+                        for _rd, route_data in rt_routes.items():
+                            if not _evpn_entry_is(route_data, route, route_len):
+                                continue
+                            for rt_data in route_data["paths"]:
+                                if vni_dict[vrf] == rt_data["vni"]:
+                                    rt_string = rt_data["extendedCommunity"]["string"]
+                                    break
+                            if rt_string is not None:
+                                break
+                        if rt_string is None:
+                            errormsg = (
+                                "[DUT: %s] Route : %s is not"
+                                " present in cli json output" % (dut, route)
+                            )
+                            return errormsg
+                        if rt_input not in rt_string.split():
+                            errormsg = (
+                                "[DUT: %s] Failed: Verifying RT value for EVPN"
+                                " route: %s [FAILED]!!, EXPECTED  : %s "
+                                " FOUND : %s" % (dut, route, rt_input, rt_string)
+                            )
+                            return errormsg
+                        logger.info(
+                            "[DUT %s]: Verifying RT value for EVPN route: %s"
+                            " [PASSED]|| Found Expected: %s",
+                            dut,
+                            route,
+                            rt_input,
+                        )
+                        checked = True
 
                     if rt is not None and rt != "auto":
                         logger.info(
@@ -4426,7 +4511,7 @@ def verify_attributes_for_evpn_routes(
                                             "string"
                                         ]
                                         rt_input = "RT:{}".format(_rt)
-                                        if rt_input not in rt_string:
+                                        if rt_input not in rt_string.split():
                                             errormsg = (
                                                 "[DUT: %s] Failed: "
                                                 "Verifying RT value "
@@ -4544,7 +4629,7 @@ def verify_attributes_for_evpn_routes(
                                 return errormsg
 
     logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
-    return False
+    return checked
 
 
 @retry(retry_timeout=30)

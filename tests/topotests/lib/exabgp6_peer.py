@@ -160,18 +160,53 @@ class Peer:
                 out.append(m)
         return out
 
-    def updates(self, peer):
-        """The UPDATE messages peer sent, each as (decoded, exabgp): the
-        octets decoded by lib/evpn_wire.py and ExaBGP's message as it gave
-        it. A message the RFC layout does not allow raises WireError."""
+    def mark(self, peer):
+        """The position of peer's recording now: updates(peer, since=mark)
+        are the UPDATE messages peer sent after it."""
+        return len(self.messages(peer))
+
+    def updates(self, peer, since=0):
+        """The UPDATE messages peer sent (after the mark since, see mark()),
+        each as (decoded, exabgp): the octets decoded by lib/evpn_wire.py
+        and ExaBGP's message as it gave it. A message the RFC layout does
+        not allow raises WireError."""
         out = []
-        for m in self.messages(peer, "update"):
+        for m in self.messages(peer)[since:]:
             n = m["neighbor"]
-            if n.get("direction") != "receive":
+            if m.get("type") != "update" or n.get("direction") != "receive":
                 continue
             raw = bytes.fromhex(m["header"][2:] + m["body"][2:])
             out.append((evpn_wire.update(evpn_wire.message(raw)), m))
         return out
+
+    def check_session_kept(self, peer, since):
+        """None when peer's session lasted from the mark since (see mark())
+        on, else what ended it. A session end removes every route without
+        a withdrawal, so a check of the UPDATEs alone misses it."""
+        for m in self.messages(peer)[since:]:
+            if session_ended(m):
+                return "%s: the session ended after the mark: %s" % (
+                    peer,
+                    m.get("type"),
+                )
+            n = m.get("neighbor", {})
+            if m.get("type") == "open" and n.get("direction") == "receive":
+                return "%s: a new session started after the mark" % peer
+        return None
+
+    def check_no_announcement(self, peer, since, rtype):
+        """None when peer announced no route of type rtype after the mark
+        since (see mark()), else the routes it announced. The RIB cannot
+        show this: a route announced and withdrawn again is not in it."""
+        found = [
+            evpn_wire.route_key(r)
+            for u, _ in self.updates(peer, since)
+            for r in u["announce"]
+            if r["type"] == rtype
+        ]
+        if found:
+            return "%s announced %s" % (peer, found)
+        return None
 
     def rib(self, peer):
         """{route key: route} of what peer advertises now: its UPDATE
