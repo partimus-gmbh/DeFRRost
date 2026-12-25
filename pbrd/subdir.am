@@ -14,6 +14,7 @@ pbrd_libpbr_a_SOURCES = \
 	pbrd/pbr_vty.c \
 	pbrd/pbr_map.c \
 	pbrd/pbr_memory.c \
+	pbrd/pbr_rule_state.c \
 	pbrd/pbr_nht.c \
 	pbrd/pbr_debug.c \
 	pbrd/pbr_vrf.c \
@@ -22,6 +23,7 @@ pbrd_libpbr_a_SOURCES = \
 noinst_HEADERS += \
 	pbrd/pbr_map.h \
 	pbrd/pbr_memory.h \
+	pbrd/pbr_rule_state.h \
 	pbrd/pbr_nht.h \
 	pbrd/pbr_vty.h \
 	pbrd/pbr_zebra.h \
