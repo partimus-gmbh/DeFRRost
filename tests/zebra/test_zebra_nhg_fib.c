@@ -463,6 +463,20 @@ static void collect(struct hash_bucket *bucket, void *arg)
 		*parked = nhe;
 }
 
+/* zebra comes to all that waits in its queue */
+static void queue_runs(void)
+{
+	while (zebra_rib_meta_queue_size())
+		zrouter.ribq->spec.workfunc(zrouter.ribq, zrouter.mq);
+}
+
+/* a session of the daemon ended, its groups with it once nothing waits */
+static void session_is_over(void)
+{
+	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 0, 1);
+	queue_runs();
+}
+
 /* the daemon takes its groups back, the timers of all entries run out */
 static void give_back(void)
 {
@@ -470,12 +484,9 @@ static void give_back(void)
 	const uint32_t ids[] = { GROUP_ID, OTHER_GROUP_ID };
 	size_t i;
 
-	for (i = 0; i < array_size(ids); i++) {
-		struct nhg_hash_entry *nhe = zebra_nhg_proto_del(ids[i], ZEBRA_ROUTE_SHARP);
-
-		if (nhe)
-			zebra_nhg_decrement_ref(nhe);
-	}
+	for (i = 0; i < array_size(ids); i++)
+		zebra_nhg_proto_del(ids[i], ZEBRA_ROUTE_SHARP);
+	queue_runs();
 	do {
 		parked = NULL;
 		hash_iterate(zrouter.nhgs_id, collect, &parked);
@@ -967,11 +978,10 @@ static void group_route_del(void)
 /* the daemon sends the group's delete, as process_subq_nhg() takes it */
 static bool daemon_deletes(uint32_t id)
 {
-	struct nhg_hash_entry *nhe = zebra_nhg_proto_del(id, ZEBRA_ROUTE_SHARP);
+	bool deleted = zebra_nhg_proto_del(id, ZEBRA_ROUTE_SHARP);
 
-	if (nhe)
-		zebra_nhg_decrement_ref(nhe);
-	return nhe != NULL;
+	queue_runs();
+	return deleted;
 }
 
 /* zebra starts and finds a group of a daemon in the kernel, with its members */
@@ -1098,7 +1108,7 @@ static bool taken_back_after_a_session(void)
 	group_add(GROUP_ID, READ_MASK);
 	group_route_add(GROUP_ID);
 	ok = settle();
-	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 0, 1);
+	session_is_over();
 	ok = ok && group_stays(GROUP_ID, READ_MASK);
 	group_add(GROUP_ID, READ_MASK);
 	ok = ok && group_stays(GROUP_ID, READ_MASK);
@@ -1135,9 +1145,9 @@ static bool second_session_ends(void)
 	group_add(GROUP_ID, READ_MASK);
 	group_route_add(GROUP_ID);
 	ok = settle();
-	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 0, 1);
-	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 0, 1);
-	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 0, 1);
+	session_is_over();
+	session_is_over();
+	session_is_over();
 	ok = ok &&
 	     expect(route.re->nhe == zebra_nhg_lookup_id(GROUP_ID),
 		    "the route's group is the one zebra has") &&
@@ -1156,8 +1166,8 @@ static bool session_ends_without_the_group(void)
 	start_held();
 	read_from_kernel(GROUP_ID);
 	group_route_add(GROUP_ID);
-	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 0, 1);
-	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 0, 1);
+	session_is_over();
+	session_is_over();
 	ok = expect(route.re->nhe == zebra_nhg_lookup_id(GROUP_ID),
 		    "the route's group is the one zebra has") &&
 	     group_stays(GROUP_ID, READ_MASK);
@@ -1229,7 +1239,7 @@ static bool one_order_of_holders(const enum holder_event *order, size_t depth, b
 			held = false;
 			break;
 		case SESSION_ENDS:
-			zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 0, 1);
+			session_is_over();
 			held = false;
 			break;
 		case ROUTE_COMES:
@@ -1268,7 +1278,7 @@ static bool one_order_of_holders(const enum holder_event *order, size_t depth, b
 	}
 	if (used)
 		group_route_del();
-	zebra_nhg_session_ended(ZEBRA_ROUTE_SHARP, 0, 0, 1);
+	session_is_over();
 	return all_goes();
 }
 
@@ -1291,6 +1301,13 @@ static bool every_order_of_holders(void)
 	}
 	fprintf(stderr, "  %u orders of holders\n", ran);
 	return ran > 1000;
+}
+
+/* a session ends, and zebra comes to what follows */
+static void session_closes(struct zserv *client)
+{
+	zserv_close_client(client);
+	queue_runs();
 }
 
 /*
@@ -1373,14 +1390,6 @@ static void session_says(struct zserv *client, uint32_t id, unsigned int mask)
 	stream_fifo_free(fifo);
 	nexthop_group_delete(&nhg);
 }
-
-/* zebra comes to all that waits in its queue */
-static void queue_runs(void)
-{
-	while (zebra_rib_meta_queue_size())
-		zrouter.ribq->spec.workfunc(zrouter.ribq, zrouter.mq);
-}
-
 /* the restart of the daemon is over, it never came back */
 static void restart_is_over(void)
 {
@@ -1403,7 +1412,8 @@ static bool is_held(uint32_t id)
 {
 	const struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
 
-	return nhe && CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD);
+	return nhe && CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_HELD) &&
+	       !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_PROTO_ENDING);
 }
 
 /* a daemon with graceful restart is gone: its group ends with the route that is kept on it */
@@ -1418,7 +1428,7 @@ static bool kept_route_keeps_the_group(void)
 	queue_runs();
 	others_route_add(GROUP_ID);
 	ok = settle();
-	zserv_close_client(client);
+	session_closes(client);
 	ok = ok && group_stays(GROUP_ID, READ_MASK) &&
 	     expect(!is_held(GROUP_ID), "a session that ended holds no group");
 	group_route_del();
@@ -1438,11 +1448,11 @@ static bool old_session_ends_last(void)
 	new = session_starts(false);
 	session_says(new, OTHER_GROUP_ID, READ_MASK);
 	queue_runs();
-	zserv_close_client(old);
+	session_closes(old);
 	ok = settle() && expect(!is_held(GROUP_ID), "the old session holds its group no more") &&
 	     group_stays(OTHER_GROUP_ID, READ_MASK) &&
 	     expect(is_held(OTHER_GROUP_ID), "the new session holds its group");
-	zserv_close_client(new);
+	session_closes(new);
 	return all_goes() && ok;
 }
 
@@ -1459,7 +1469,7 @@ static bool session_beside_the_main_one_says(bool synchronous)
 	session_says(beside, GROUP_ID, READ_MASK);
 	queue_runs();
 	ok = settle() && expect(is_held(GROUP_ID), "zebra has the group");
-	zserv_close_client(client);
+	session_closes(client);
 	ok = ok && settle() && expect(!is_held(GROUP_ID), "no session is left, and no hold") &&
 	     expect(!is_held(OTHER_GROUP_ID), "the main session holds its group no more");
 	return all_goes() && ok;
@@ -1485,7 +1495,7 @@ static bool add_behind_the_end(bool restarts)
 	/* one that nobody uses stays until the timers run */
 	client = session_starts(restarts);
 	session_says(client, GROUP_ID, READ_MASK);
-	zserv_close_client(client);
+	session_closes(client);
 	queue_runs();
 	ok = settle() && expect(zebra_nhg_lookup_id(GROUP_ID) != NULL, "zebra has the group") &&
 	     expect(!is_held(GROUP_ID), "a session that ended holds no group");
@@ -1614,7 +1624,7 @@ static bool one_order_of_sessions(const enum session_event *order, bool restarts
 	queue_runs();
 	for (i = OLD; i <= NEW; i++)
 		if (clients[i])
-			zserv_close_client(clients[i]);
+			session_closes(clients[i]);
 	if (used)
 		group_route_del();
 	restart_is_over();

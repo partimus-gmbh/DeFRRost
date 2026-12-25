@@ -301,7 +301,7 @@ static void test_hop(void)
 	stream_free(s);
 }
 
-/* only an EVPN next hop has a name, one without a name is read as it is */
+/* a next hop is read as it is: the member of a group has a name and brings no router MAC */
 static void test_hop_flags(void)
 {
 	static const uint8_t of_flags[] = { 0, ZAPI_NEXTHOP_FLAG_EVPN, ZAPI_NEXTHOP_FLAG_EVPN_NAMED,
@@ -309,7 +309,7 @@ static void test_hop_flags(void)
 	static const char *const names[] = {
 		"next hop: neither of EVPN nor with a name, it is read",
 		"next hop: of EVPN and without a name, it is read",
-		"next hop: with a name and not of EVPN, it is refused",
+		"next hop: with a name and not of EVPN, it is read",
 		"next hop: of EVPN and with a name, it is read",
 	};
 
@@ -317,16 +317,17 @@ static void test_hop_flags(void)
 		struct zapi_nexthop nh = {
 			.type = NEXTHOP_TYPE_IPV4_IFINDEX,
 			.flags = of_flags[i],
-			.ifindex = 7,
+			.ifindex = CHECK_FLAG(of_flags[i], ZAPI_NEXTHOP_FLAG_EVPN_NAMED) ? 0 : 7,
 			.evpn = { .own = evpn_wire_id_vni(5000), .target = evpn_wire_id_vni(5000) },
 		};
 		struct zapi_nexthop back = {};
 		struct stream *s = stream_new(256);
-		bool good = of_flags[i] != ZAPI_NEXTHOP_FLAG_EVPN_NAMED;
 
 		zapi_nexthop_encode(s, &nh, 0, 0);
-		result(names[i], !zapi_nexthop_decode(s, &back, 0, 0) == good &&
-					 (!good || !STREAM_READABLE(s)));
+		result(names[i],
+		       !zapi_nexthop_decode(s, &back, 0, 0) && !STREAM_READABLE(s) &&
+			       CHECK_FLAG(back.flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED) ==
+				       CHECK_FLAG(of_flags[i], ZAPI_NEXTHOP_FLAG_EVPN_NAMED));
 		stream_free(s);
 	}
 }

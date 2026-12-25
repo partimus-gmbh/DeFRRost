@@ -403,9 +403,11 @@ void rib_update_finish(void);
 int route_entry_update_nhe(struct route_entry *re,
 			   struct nhg_hash_entry *new_nhghe);
 
-/* NHG replace has happened, we have to update route_entry pointers to new one */
-int rib_handle_nhg_replace(struct nhg_hash_entry *old_entry,
-			   struct nhg_hash_entry *new_entry);
+/*
+ * Each route on an entry with a replacement is on that from here on, and is
+ * decided and written again if the replacement tells its routes.
+ */
+void rib_handle_nhgs_replaced(void);
 
 #define route_entry_dump(prefix, src, re) _route_entry_dump(__func__, prefix, src, re)
 extern void _route_entry_dump(const char *func, union prefixconstptr pp,
@@ -529,6 +531,8 @@ extern int rib_queue_nhg_ctx_add(struct nhg_ctx *ctx);
 /* Enqueue incoming nhg from proto daemon for processing */
 extern int rib_queue_nhe_add(struct nhg_hash_entry *nhe);
 extern int rib_queue_nhe_del(struct nhg_hash_entry *nhe);
+/* Groups are ending: zebra_nhg_settle() behind all routes that wait */
+extern int rib_queue_nhg_settle(void);
 /* The number of each group of a daemon whose add waits. */
 extern void rib_queued_nhgs(void (*cb)(uint32_t id, void *arg), void *arg);
 
@@ -553,17 +557,11 @@ extern void zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work);
 /*
  * The table of rn is the default VRF's again, and that VRF lends the device of
  * a downstream VNI from here on: an entry whose next hops name their tenants is
- * decided again. False for any other entry, nothing is done with it. One on a
- * group of a daemon is what the daemon says. The other way round a VRF that
+ * decided again, and one on a group of a daemon, which it stays on. False for
+ * any other entry, nothing is done with it. The other way round a VRF that
  * starts asks for a look at all that is in its tables.
  */
 extern bool rib_evpn_way_moved(struct route_node *rn, struct route_entry *re);
-
-/*
- * bgpd's own hold on the next hop vtep_ip of a tenant ended. Behind the words
- * that wait already zebra looks at it once (zebra_vxlan_evpn_leaf_look()).
- */
-void zebra_rib_queue_evpn_leaf_look(vrf_id_t tenant, const struct ipaddr *vtep_ip);
 
 /*
  * How many paths of holder's route go through vtep in the VRF vrf_id: read
