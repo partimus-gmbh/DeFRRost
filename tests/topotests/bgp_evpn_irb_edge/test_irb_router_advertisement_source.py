@@ -861,7 +861,7 @@ def test_a_down_vlan_interface_with_the_same_id_changes_nothing():
     wait_sent(leaf1, 3)
     assert check_ra_oper(leaf1, 100, "sending", oper_device="vlan100") is None
     assert peer_has_routes() is None
-    assert check_routers(h1, H1DEV, both) is None
+    assert check_default_routes(h1, H1DEV, both) is None
     # and once more: the sibling is added to zebra's list a second time
     leaf1.cmd_raises("ip link del vlan100ad")
     leaf1.cmd_raises(
