@@ -94,6 +94,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_evpn_private.h"
@@ -118,8 +119,6 @@
 #define BLUE_L3VNI 4001
 /* the host whose segment changes */
 #define CHANGING_HOST "10.1.1.8/32"
-/* the route targets of a MAC/IP route of the neighbor */
-#define IMPORT_RTS 2
 
 static struct bgp *base, *red, *blue;
 static struct evpn_bd *bd100;
@@ -278,8 +277,9 @@ void __wrap_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
 }
 
 /*
- * The imports of the paths a neighbor sent with an identifier, one for each
- * route target of a path.
+ * The imports of the paths a neighbor sent with an identifier. An import links
+ * a path to its segment once, however many route targets the path has: the
+ * segment is a fact of the path, not of a target.
  */
 static unsigned int imported;
 
@@ -960,14 +960,11 @@ static void routes_withdraw(void)
 /* The next hop of a received path, as evaluate_paths() acts on a change. */
 static void path_nexthop_set(struct bgp_path_info *pi, bool up)
 {
-	if (up) {
+	if (up)
 		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_VALID);
-		bgp_evpn_import_route(base, AFI_L2VPN, SAFI_EVPN, bgp_dest_get_prefix(pi->net), pi);
-	} else {
+	else
 		bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_VALID);
-		bgp_evpn_unimport_route(base, AFI_L2VPN, SAFI_EVPN, bgp_dest_get_prefix(pi->net),
-					pi);
-	}
+	bgp_evpn_import_pass(pi, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
 }
 
 /* The next hop of the routes held. */
@@ -1824,7 +1821,7 @@ static void segment_selection_cases(void)
 	imported = 0;
 	site_none();
 	check("paths the site of origin left out from the start: each is imported once",
-	      imported == IMPORT_RTS * array_size(paths));
+	      imported == array_size(paths));
 	check("paths the site of origin left out from the start: the selection",
 	      selected_path(&paths[0]) == ITSELF);
 
@@ -2781,7 +2778,7 @@ static void moved_mac_case(void)
 	imported = 0;
 	site_none();
 	check("a host that moved away, its site is let in again: the path is imported once",
-	      imported == IMPORT_RTS);
+	      imported == 1);
 
 	withdraw(&path);
 	UNSET_FLAG(from->af_cap[AFI_L2VPN][SAFI_EVPN], add_path);

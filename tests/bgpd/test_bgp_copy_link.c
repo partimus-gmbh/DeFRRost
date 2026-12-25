@@ -493,12 +493,13 @@ static void case_audit_finds(void)
 	const char *when = "the audit finds what is wrong";
 	struct bgp_copy_audit audit;
 	struct bgp_copy_source empty = {};
-	struct bgp_path_info *s, *c1, *c2;
+	struct bgp_path_info *s, *c1, *c2, *c3;
 	struct bgp_copy_link *l1, *l2;
 
 	s = path_make(unicast(&inst_a), NULL, NULL, 0, 0);
 	c1 = path_make(vpn(), &prd, s, BGP_COPY_VPN_EXPORT, BGP_VPN_EXPORT_MPLS);
 	c2 = path_make(unicast(&inst_b), NULL, c1, BGP_COPY_VRF_IMPORT, 0);
+	bgp_path_info_set_flag(c1->net, c1, BGP_PATH_VALID);
 	l1 = &c1->extra->vrfleak->link;
 	l2 = &c2->extra->vrfleak->link;
 	bgp_copy_audit(&audit, NULL, NULL);
@@ -517,6 +518,18 @@ static void case_audit_finds(void)
 	bgp_copy_audit(&audit, NULL, NULL);
 	due(when, "the errors of an EVPN import in a unicast table", bgp_copy_audit_errors(&audit),
 	    0);
+
+	bgp_path_info_unset_flag(c1->net, c1, BGP_PATH_VALID);
+	bgp_copy_audit(&audit, NULL, NULL);
+	due(when, "the EVPN imports of a path that is not valid", audit.import_invalid, 1);
+	due(when, "the errors with it", bgp_copy_audit_errors(&audit), 1);
+	bgp_path_info_set_flag(c1->net, c1, BGP_PATH_VALID);
+
+	c3 = path_make(unicast(&inst_b), NULL, c1, BGP_COPY_EVPN_IMPORT, 0);
+	bgp_copy_audit(&audit, NULL, NULL);
+	due(when, "the second EVPN imports of a path in a destination", audit.import_twice, 1);
+	due(when, "the errors with it", bgp_copy_audit_errors(&audit), 1);
+	path_reap(c3);
 	l2->kind = BGP_COPY_VRF_IMPORT;
 
 	c2->copies = s->copies;
