@@ -50,6 +50,7 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -1057,6 +1058,48 @@ static void vlan_left_in_a_map(void)
 	check_vlan("a map: nobody has the VLAN", 94, "none");
 	vxlan_free(vx);
 	check_vlan("a map: the device gone", 93, "none");
+}
+
+/* How often the hosts of a VLAN were asked for */
+static unsigned int hosts_asked(void)
+{
+	struct json_object *json = json_object_new_object(), *reads, *asked;
+	unsigned int n;
+
+	zfdb_read_show(NULL, json);
+	assert(json_object_object_get_ex(json, "hostReads", &reads) &&
+	       json_object_object_get_ex(reads, "asked", &asked));
+	n = json_object_get_int(asked);
+	json_object_free(json);
+	return n;
+}
+
+/* A VNI leaves a VLAN that an L2 instance has too: that one hears the VLAN's hosts */
+static void vlan_handed_over(void)
+{
+	const struct zebra_vxlan_vni both[] = { { .vni = 4060, .access_vlan = 95 },
+						{ .vni = 4061, .access_vlan = 95 } };
+	struct interface *vx = vxlan_new("vx-hand", true, 4060, 95);
+	struct interface *other;
+	unsigned int before;
+
+	declare_red(RED_JSON, RED_BD_JSON("bd-hand", "4061"));
+	vni_maps_told(vx, both, array_size(both));
+	before = hosts_asked();
+	vni_maps_told(vx, &both[1], 1);
+	check("handed over: one map takes a VNI out",
+	      hosts_asked() > before ? "asked" : "not asked", "asked");
+	other = vxlan_new("vx-hand2", false, 4062, 95);
+	before = hosts_asked();
+	vxlan_free(other);
+	check("handed over: another device goes", hosts_asked() > before ? "asked" : "not asked",
+	      "asked");
+	before = hosts_asked();
+	vni_maps_told(vx, &both[1], 1);
+	check("handed over: the same map again", hosts_asked() > before ? "asked" : "not asked",
+	      "not asked");
+	declare_red(RED_JSON, "");
+	vxlan_free(vx);
 }
 
 /* The place of each of three VNIs in the walk through the map that has them, first is 0 */
@@ -5497,6 +5540,7 @@ int main(int argc, char **argv)
 	vlan_left(true);
 	vlan_left_in_a_map();
 	vlan_left_in_each_order();
+	vlan_handed_over();
 
 	in_child("members: the cases ran to their end", members_rows);
 	in_child("held: the cases ran to their end", held_rows);
