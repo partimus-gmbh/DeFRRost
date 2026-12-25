@@ -69,7 +69,10 @@ extern void zreq_track_leave(struct zreq_track **track);
  * request without the kernel, unless the kernel has it
  */
 extern void zreq_track_withdraw(struct zreq_track **track);
-/* Whether it did: read by the dplane pthread before it writes a message */
+/*
+ * Whether it did: read by the dplane pthread before it writes a message, and
+ * once more in front of the system call
+ */
 extern bool zreq_track_withdrawn(const struct zreq_track *track);
 extern struct zreq_look zreq_track_look(const struct zreq_track *track);
 
