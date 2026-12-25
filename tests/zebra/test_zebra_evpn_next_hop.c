@@ -765,8 +765,8 @@ static void two_paths_add(const char *prefix, struct interface *other, const cha
 	queue_settle();
 }
 
-/* bgpd's word that a segment of RED has the next hop VTEP, or no longer */
-static void segment_next_hop(bool add)
+/* bgpd's word that a segment of RED has the next hop VTEP, or no longer. It waits in the queue. */
+static void segment_next_hop_waits(bool add)
 {
 	struct prefix_evpn p = { .family = AF_EVPN, .prefixlen = sizeof(struct evpn_addr) * 8 };
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
@@ -784,6 +784,11 @@ static void segment_next_hop(bool add)
 	else
 		zebra_rib_queue_evpn_route_del(RED_L3VNI, life, &vtep, (struct prefix *)&p,
 					       &bgp_session);
+}
+
+static void segment_next_hop(bool add)
+{
+	segment_next_hop_waits(add);
 	queue_settle();
 }
 
@@ -2955,6 +2960,54 @@ static void way_tenant_back(const char *device)
 	check_holds(device, "a route of the VNI before", NEW_VNI, "0 next hops");
 }
 
+/* The VRF of RED goes, and it comes back with its table. RED stays declared. The queue waits. */
+static void red_goes_and_comes(void)
+{
+	work_queue_plug(zrouter.ribq);
+	vrf_disable(vrf_lookup_by_id(RED_ID));
+	zebra_settle();
+	assert(!zl3vni_from_vrf(RED_ID));
+	zebra_vrf_device_table(vrf_lookup_by_id(RED_ID), RED_TABLE);
+	zebra_settle();
+	assert(zl3vni_from_vrf(RED_ID));
+	work_queue_unplug(zrouter.ribq);
+}
+
+/*
+ * What bgpd says of a segment's next hop goes with the tenant, whether zebra
+ * took it already or it waits: bgpd says all again to a tenant that is back.
+ */
+static void segment_tenant_back(const char *device)
+{
+	(void)vxlan_new("vx-l3", is_svd(device), RED_L3VNI, RED_VLAN);
+	svi_up(red_svi, true);
+	declare_red();
+	zebra_settle();
+	queue_settle();
+
+	segment_next_hop(true);
+	check_holds(device, "a segment's next hop", RED_L3VNI, "1 next hops");
+	red_goes_and_comes();
+	queue_settle();
+	check_holds(device, "a segment's next hop, the tenant goes and is back", RED_L3VNI,
+		    "0 next hops");
+
+	segment_next_hop_waits(true);
+	red_goes_and_comes();
+	queue_settle();
+	check_holds(device, "a segment's next hop that waited over it", RED_L3VNI, "0 next hops");
+
+	segment_next_hop(true);
+	check_holds(device, "a segment's next hop, said behind it", RED_L3VNI, "1 next hops");
+
+	/* a withdrawal of the tenant before is none of what bgpd said since */
+	segment_next_hop_waits(false);
+	red_goes_and_comes();
+	segment_next_hop(true);
+	check_holds(device, "a segment's next hop, withdrawn in front of it", RED_L3VNI,
+		    "1 next hops");
+}
+
 /* who said a host's route: bgpd's session, one that ended, or none, the kernel had it */
 enum sayer { SAYS_NOW, SAID_BEFORE, SAID_BY_NONE, SAYERS };
 
@@ -3355,6 +3408,8 @@ int main(int argc, char **argv)
 	in_child("way out", unnamed_hosts, " of a next hop without a name");
 	in_child(OWN_DEVICE, way_tenant_back, " of a tenant that is back");
 	in_child(SVD, way_tenant_back, " of a tenant that is back");
+	in_child(OWN_DEVICE, segment_tenant_back, " of a segment's tenant");
+	in_child(SVD, segment_tenant_back, " of a segment's tenant");
 	in_child(OWN_DEVICE, withdrawn_hosts, " of a withdrawn host");
 	in_child(SVD, withdrawn_hosts, " of a withdrawn host");
 

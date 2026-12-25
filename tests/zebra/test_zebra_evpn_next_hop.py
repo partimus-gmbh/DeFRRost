@@ -351,6 +351,17 @@ for device in ["own device", "svd"]:
         TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
 
 for device in ["own device", "svd"]:
+    for case in [
+        "a segment's next hop",
+        "a segment's next hop, the tenant goes and is back",
+        "a segment's next hop that waited over it",
+        "a segment's next hop, said behind it",
+        "a segment's next hop, withdrawn in front of it",
+        "the cases of a segment's tenant ran to their end",
+    ]:
+        TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
+for device in ["own device", "svd"]:
     for family in ["IPv4", "IPv6"]:
         for sayer in ["of the session", "of one that ended", "of none"]:
             for case in [
