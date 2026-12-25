@@ -42,6 +42,7 @@
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
@@ -159,7 +160,7 @@ static void configured(void)
 
 /* The neighbor's ES route of the segment whose originator is an address of this node. */
 
-static void put_nlri(struct stream *s, uint8_t address)
+static void put_nlri_of(struct stream *s, uint8_t address, uint16_t rd_number)
 {
 	struct in_addr originator;
 
@@ -169,10 +170,17 @@ static void put_nlri(struct stream *s, uint8_t address)
 	/* an RD of an address */
 	stream_putw(s, 1);
 	stream_putl(s, 0xc0000202);
-	stream_putw(s, 1);
+	stream_putw(s, rd_number);
 	stream_put(s, &segment, ESI_BYTES);
 	stream_putc(s, IPV4_MAX_BITLEN);
 	stream_put_in_addr(s, &originator);
+}
+
+/* The route is there under two RDs: two paths that nothing tells apart. */
+static void put_nlri(struct stream *s, uint8_t address)
+{
+	put_nlri_of(s, address, 1);
+	put_nlri_of(s, address, 2);
 }
 
 static void put_attributes(struct stream *s)
@@ -612,12 +620,43 @@ static bool own_selected(void)
 	       say("the ES route of another is selected before this node's");
 }
 
+/*
+ * A row of the segment's table names one node, by the path that is selected.
+ * Nothing there is one of several, or waits for somebody to take such a change.
+ */
+static uint32_t multipath_left;
+static unsigned int multipath_most = 1;
+
+static void multipath_look(void)
+{
+	const uint32_t flags = BGP_PATH_MULTIPATH | BGP_PATH_MULTIPATH_CHG | BGP_PATH_LINK_BW_CHG;
+	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	uint32_t new;
+
+	if (!es)
+		return;
+	for (dest = bgp_table_top(es->route_table); dest; dest = bgp_route_next(dest)) {
+		multipath_most = MAX(multipath_most, bgp_path_info_mpath_count(dest));
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			new = pi->flags & flags & ~multipath_left;
+			if (!new)
+				continue;
+			multipath_left |= new;
+			printfrr("%pBD: a path of %s, selected %d, has the flags %#x\n", dest,
+				 pi->peer->host, bgp_path_is_selected(pi), new);
+		}
+	}
+}
+
 static bool right_after(size_t event)
 {
 	bool ok;
 
 	happens(&events[event]);
 	drain();
+	multipath_look();
 	ok = routes_right(false) && own_selected();
 	bgp_model_evpn_rd_pass_due();
 	drain();
@@ -801,6 +840,8 @@ int main(int argc, char **argv)
 		check(foreign[i].name, runs(foreign[i].order, foreign[i].n));
 	}
 	check("the same with the routes of the neighbor", events_go_on(EVENTS, 2000));
+	printf("paths in one row at most: %u\n", multipath_most);
+	check("no multipath in the table of the segment", !multipath_left && multipath_most == 1);
 	process_stop();
 	printf("end.\n");
 	model_process_shutdown();
