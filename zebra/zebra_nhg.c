@@ -1342,13 +1342,6 @@ static void zebra_nhg_handle_uninstall(struct nhg_hash_entry *nhe)
 {
 	zebra_nhg_release(nhe);
 
-	/* Release bitmap bit only for stale FDB entries read from kernel
-	 * at startup. Normal FDB entries have their bitmap managed by
-	 * the EVPN-MH layer (zebra_evpn_nhid_free).
-	 */
-	if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_STALE_FDB))
-		zebra_evpn_mh_release_stale_nhid(nhe->id);
-
 	zebra_nhg_free(nhe);
 }
 
@@ -1570,16 +1563,8 @@ static int nhg_ctx_process_new(struct nhg_ctx *ctx)
 	 * Use zero to mark an entry imported before that boundary.  A later
 	 * protocol update replaces it with the current monotonic time.
 	 */
-	if (startup) {
+	if (startup)
 		nhe->uptime = 0;
-		/* tag stale FDB NH/NHG and reserve its bitmap bit; sweep
-		 * releases the bit via zebra_evpn_mh_release_stale_nhid()
-		 */
-		if (zebra_evpn_mh_is_fdb_nh(id)) {
-			SET_FLAG(nhe->flags, NEXTHOP_GROUP_STALE_FDB);
-			zebra_evpn_mh_reserve_stale_nhid(id);
-		}
-	}
 
 	ret = 0;
 
@@ -2098,9 +2083,6 @@ static void zebra_nhg_timer(struct event *event)
 
 void zebra_nhg_decrement_ref(struct nhg_hash_entry *nhe)
 {
-	bool unrefreshed_stale_fdb = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_STALE_FDB) &&
-				     nhe->uptime == 0;
-
 	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 		zlog_debug("%s: nhe %p (%pNG) %d => %d", __func__, nhe, nhe,
 			   nhe->refcnt, nhe->refcnt - 1);
@@ -2110,8 +2092,7 @@ void zebra_nhg_decrement_ref(struct nhg_hash_entry *nhe)
 	if (!zebra_router_in_shutdown() && ZEBRA_NHG_CREATED(nhe) && nhe->refcnt <= 0 &&
 	    (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED) ||
 	     CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED)) &&
-	    !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEP_AROUND) &&
-	    !unrefreshed_stale_fdb) {
+	    !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEP_AROUND)) {
 		nhe->refcnt = 1;
 		SET_FLAG(nhe->flags, NEXTHOP_GROUP_KEEP_AROUND);
 		event_add_timer(zrouter.master, zebra_nhg_timer, nhe,

@@ -2529,8 +2529,12 @@ static void check_way(const char *name, const struct ethaddr *mac, const char *w
 {
 	const struct zebra_evpn_es *es = zebra_evpn_es_find(&remote_esi);
 	struct zebra_mac *zmac = zebra_evpn_mac_lookup(zebra_evpn_lookup(101), mac);
-	uint32_t group = zmac ? zebra_evpn_mac_place(zmac).group : 0;
 	const char *got = "a group of its own";
+	uint32_t group;
+
+	/* it is named once it was asked for */
+	zfdb_rows_take();
+	group = zmac ? zebra_evpn_mac_place(zmac).group : 0;
 
 	queue_settle();
 	if (!group)
@@ -5564,18 +5568,21 @@ static void words_begin_rows(void)
 static void check_word(const char *name, unsigned int i, const char *want)
 {
 	const struct zebra_evpn *zevpn;
+	const struct ipaddr *to = NULL;
 	const struct zebra_mac *mac;
+	enum evpn_es_answer answer;
 	char got[128] = "no host";
 
 	queue_settle();
 	zevpn = zebra_evpn_lookup(101);
 	mac = zevpn ? zebra_evpn_mac_lookup(zebra_evpn_lookup(101), &word_macs[i]) : NULL;
+	if (mac && mac->es_fwd)
+		to = zebra_evpn_es_fwd_to(mac->es_fwd, &answer);
 	if (mac && !mac->es_fwd)
 		snprintfrr(got, sizeof(got), "no way");
 	else if (mac)
 		snprintfrr(got, sizeof(got), "%pIA then %pIA: %pIA", &mac->es_fwd->way.to,
-			   &mac->es_fwd->way.then,
-			   mac->es_fwd->nh ? &mac->es_fwd->nh->vtep_ip : &(struct ipaddr){});
+			   &mac->es_fwd->way.then, to ? to : &(struct ipaddr){});
 	check(name, got, want);
 }
 

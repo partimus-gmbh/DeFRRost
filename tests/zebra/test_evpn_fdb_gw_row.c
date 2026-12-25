@@ -487,10 +487,10 @@ static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_b
 		send->wish = obj->sent;
 }
 
-static void words_take(const struct zfdb_br_do *todo)
+static void words_take(const struct zfdb_br_say *words, unsigned int n)
 {
-	for (unsigned int i = 0; i < todo->n_say; i++) {
-		const struct zfdb_br_say *say = &todo->say[i];
+	for (unsigned int i = 0; i < n; i++) {
+		const struct zfdb_br_say *say = &words[i];
 
 		if (fault == ENTRY_IS_NOT_TOLD && say->row.what == ZFDB_BR_OWN)
 			continue;
@@ -521,7 +521,7 @@ static uint32_t call_send(void *arg, const struct zfdb_key *key, struct zfdb_br_
 		w.next_try = 0;
 	if (key->vlan == 0 && w.filters && !w.table.stopped)
 		wrong("an operation for a key that sleeps");
-	words_take(todo);
+	words_take(todo->say, todo->n_say);
 	return work->request;
 }
 
@@ -543,8 +543,14 @@ static void call_refused(void *arg, const struct zfdb_key *key, const struct zfd
 {
 }
 
-static void call_ended(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told)
+static void call_last_words(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
+			    bool shared)
 {
+	struct zfdb_br_say words[ZFDB_BR_SAY_MAX];
+
+	if (shared)
+		wrong("a lone key shares a row of the device");
+	words_take(words, zfdb_br_last_words(told, shared, words));
 }
 
 static const struct zfdb_br_calls calls = {
@@ -562,7 +568,7 @@ static const struct zfdb_br_calls calls = {
 	.read = call_read,
 	.host_ends = call_host_ends,
 	.refused = call_refused,
-	.ended = call_ended,
+	.last_words = call_last_words,
 };
 
 /* The kind of the table, with the planted faults of the object around it */
@@ -810,6 +816,8 @@ static bool act(enum act a)
 	case A_FILTERING:
 		if (w.key.vlan)
 			return false;
+		if (!w.filters)
+			zfdb_br_table_filters(&w.table, BRIDGE, 1);
 		w.filters = !w.filters;
 		w.other = true;
 		zfdb_table_write(&w.table, &w.key);
@@ -839,9 +847,9 @@ static void world_check(void)
 		wrong("a record that has ended is kept");
 	if (!w.n_works && !w.n_items && !w.filters && (!obj || obj->state == ZFDB_SETTLED))
 		w.other = false;
-	/* of a key that sleeps nothing is told, the one with the VLAN tells of the MAC */
-	if (obj && w.filters && !w.key.vlan && obj->told.what == ZFDB_BR_NONE)
-		w.fib = (struct zfdb_br_told){};
+	/* the one with the VLAN tells of the MAC */
+	if (w.filters && !w.key.vlan && w.fib.what != ZFDB_BR_NONE)
+		wrong("a remote FIB has something of a key that sleeps");
 	if (!gw)
 		return;
 	if (zfdb_gw_confirmed(gw) && !w.other && entry_stands(&w.k) != (gw->word == ZFDB_GW_ON))

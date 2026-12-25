@@ -53,6 +53,7 @@ from single_active import (
     ead_evi,
     expect,
     forwarded,
+    hop,
     member,
     report,
     rmac,
@@ -101,6 +102,44 @@ def test_reporter_leaves_and_returns(tgen, l2, l3):
     expect(forwarded(leaf, H1, [W], l2, l3), "the backup")
     announce(tgen, member(V, True), member(W, True), report(V, H1), report(W, H2))
     expect(forwarded(leaf, H1, [V], l2, l3), "the reporter is back")
+
+
+def way(leaf, host):
+    "The number of the group that the kernel's row of the host points to."
+    for row in json.loads(leaf.run("bridge -j fdb show dev vxlan%d" % host[2])):
+        if row.get("mac") == host[0] and "nhid" in row:
+            return row["nhid"]
+    raise AssertionError("no row of %s points to a group" % host[0])
+
+
+def test_somebody_deletes_the_group_of_a_host(tgen):
+    """Another program deletes the group for the hosts of V. It comes back, and
+    with it the hosts' row. The hosts of W are not concerned."""
+    leaf = announce_from_nothing(
+        tgen, member(V, True), member(W, True), report(V, H1), report(W, H2)
+    )
+    for host, node in ((H1, V), (H2, W)):
+        expect(forwarded(leaf, host, [node], l3=False), "before")
+    leaf.cmd_raises("ip nexthop del id %d" % way(leaf, H1))
+    assert forwarded(leaf, H2, [W], l3=False)() is None
+    expect(forwarded(leaf, H1, [V], l3=False), "the group is there again", 15)
+
+
+def test_somebody_deletes_the_next_hop_of_the_backup(tgen):
+    """Another program deletes the next hop to W, that no host's frames go to. The
+    reporter leaves the segment, and W is the one that forwards: they go there."""
+    leaf = announce_from_nothing(tgen, member(V, True), member(W, True), report(V, H1))
+    expect(forwarded(leaf, H1, [V], l3=False), "the reporter")
+
+    def next_hops_to_w():
+        things = json.loads(leaf.run("ip -j nexthop show"))
+        return [n["id"] for n in things if hop(n) == W and "fdb" in n]
+
+    expect(lambda: None if next_hops_to_w() else "none", "the next hop to W")
+    for number in next_hops_to_w():
+        leaf.cmd_raises("ip nexthop del id %d" % number)
+    announce(tgen, ead_evi(V), member(W, True), report(V, H1))
+    expect(forwarded(leaf, H1, [W], l3=False), "the backup forwards", 15)
 
 
 @LAYERS

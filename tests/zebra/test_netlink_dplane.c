@@ -4412,6 +4412,18 @@ static struct zfdb_dev_wish fdb_wish_address(const char *text)
 	return wish;
 }
 
+/* zebra asks for the next hop to tag_vtep at a number, or for its end */
+static void next_hop_send(bool wished)
+{
+	struct znh_operation op = { .kind = ZNH_HOP };
+	struct zebra_dplane_ctx *ctx;
+
+	if (wished)
+		op.wish = (struct znh_wish){ .what = ZNH_HOP, .gateway = tag_vtep };
+	ctx = dplane_tagged_nh_fdb_set_ctx(EVPN_NH_ID_TYPE_BIT | 41, &op, 1, 4100);
+	dplane_tagged_enqueue(&ctx);
+}
+
 static void fdb_send(const struct zfdb_dev_wish *wish, bool ours, uint32_t id)
 {
 	struct zebra_dplane_ctx *ctx = dplane_tagged_fdb_dev_ctx(&fdb_key, wish, ours, 1, id);
@@ -4659,9 +4671,9 @@ static void fdb_dev_order(void)
 
 	fdb_reset(words, array_size(words));
 	gate_hold();
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	fdb_send(&a, false, 1);
-	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(false);
 	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_send(&none, true, 2);
 	gate_open();
@@ -4698,11 +4710,11 @@ static void fdb_dev_group_ends(void)
 
 	fdb_reset(words, array_size(words));
 	gate_hold();
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	fdb_send(&group, false, 1);
 	fdb_send(&none, true, 2);
-	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(false);
+	next_hop_send(true);
 	fdb_send(&group, false, 3);
 	gate_open();
 	take_results(r, 7);
@@ -5039,18 +5051,18 @@ static void fdb_dev_together_order(void)
 	assert(fdb_nmany == 3 && m[0].send == m[1].send && !m[1].other && m[2].other);
 	free_results(r, 4);
 
-	/* a group passes no operation and is passed by none */
+	/* what may take rows along ends behind all rows that are sent with it */
 	fdb_many_reset();
 	fdb_macs[1].vtep = 2;
 	gate_hold();
 	fdb_many_send(1, 0, true);
-	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(false);
 	fdb_many_send(2, 3, false);
 	gate_open();
 	take_results(r, 4);
 	assert(fk[FK_OUT].nlog == 4);
-	assert(log[1].type == RTM_DELNEIGH && log[2].type == RTM_DELNEXTHOP);
-	assert(log[3].type == RTM_NEWNEIGH);
+	assert(log[1].type == RTM_NEWNEIGH && log[2].type == RTM_DELNEIGH);
+	assert(log[3].type == RTM_DELNEXTHOP);
 	assert(fdb_macs[2].vtep == 3);
 	free_results(r, 4);
 }
@@ -6531,7 +6543,9 @@ static void fib_br_words(void)
 		const struct zfdb_br_told *told;
 		const struct zfdb_br_wish *wish;
 		bool no_vlan;
+		/* another key has told of the row since then, or this of the one that is wished */
 		bool shared;
+		const struct zfdb_br_told *last;
 		/* the words */
 		int n;
 		size_t say[2];
@@ -6548,6 +6562,10 @@ static void fib_br_words(void)
 		{ &net_group, &none, .n = 1, .say = { FIB_NET_GONE_GROUP } },
 		{ &net_group, &to, .n = 2, .say = { FIB_NET_GONE_GROUP, FIB_NET } },
 		{ &net, &none, .shared = true, .n = 1, .say = { FIB_BRIDGE_GONE } },
+		{ &net, &to, .n = 0 },
+		{ &net, &to, .shared = true, .last = &net, .n = 1, .say = { FIB_NET } },
+		{ &nothing, &to, .last = &net_sticky, .n = 2, .say = { FIB_DEVICE_GONE, FIB_NET } },
+		{ &nothing, &to_sticky, .last = &net, .n = 1, .say = { FIB_NET_STICKY } },
 		{ &net, &on, .n = 2, .say = { FIB_DEVICE_GONE, FIB_PORT } },
 		{ &nothing, &on_inactive, .n = 1, .say = { FIB_PORT_INACTIVE } },
 		{ &nothing, &on, .no_vlan = true, .n = 1, .say = { FIB_PORT_NO_VLAN } },
@@ -6573,9 +6591,12 @@ static void fib_br_words(void)
 		struct dplane_fdb_br br = {
 			.key = { .ifindex = 22, .vlan = vlan, .mac = tag_mac },
 		};
+		struct zfdb_br_others others = { .shared = cases[i].shared };
 		struct zfdb_br_told told = *cases[i].told;
 
-		br.n_say = zfdb_br_words(&told, cases[i].wish, 0, cases[i].shared, true, br.say);
+		if (cases[i].last)
+			others.last = *cases[i].last;
+		br.n_say = zfdb_br_words(&told, cases[i].wish, 0, &others, true, br.say);
 		assert((int)br.n_say == cases[i].n);
 		for (unsigned int j = 0; j < br.n_say; j++) {
 			uint8_t buf[256] = {};
@@ -6965,6 +6986,452 @@ static void neigh_rows_heard(void)
 	zrouter.mh_info = NULL;
 }
 
+/* ---- the FDB next hops and groups of segments ---- */
+
+#define NH_HOP(id)   (EVPN_NH_ID_TYPE_BIT | (id))
+#define NH_GROUP(id) (EVPN_NHG_ID_TYPE_BIT | (id))
+
+/* The kernel's word to a message: an errno, 0 for yes, or the thing at the number */
+struct nh_word {
+	int err;
+	enum znh_what what;
+	/* of a next hop: 10.0.0.x, or 2001:db8::x */
+	uint8_t gateway;
+	bool ipv6;
+	/* it has no FDB mark. The answer is about another number. The first member weighs more */
+	bool no_fdb;
+	bool other;
+	bool weights;
+	/* a next hop's address has a wrong length, a group's members too */
+	bool broken;
+	/* a group that hashes in another way */
+	bool resilient;
+	uint8_t members[4];
+};
+
+static const struct nh_word *nh_words;
+static int nh_nwords, nh_nasked;
+static char nh_asked[512];
+
+static union row_msg nh_msg(const struct nh_word *word, uint32_t number)
+{
+	union row_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct nhmsg)) };
+	struct nhmsg *nhm = NLMSG_DATA(&msg.n);
+	struct nexthop_grp members[4] = {};
+	uint16_t type = NEXTHOP_GRP_TYPE_RES;
+	struct ipaddr gateway;
+	size_t n;
+
+	nhm->nh_protocol = RTPROT_ZEBRA;
+	nl_attr_put32(&msg.n, sizeof(msg), NHA_ID, number ^ word->other);
+	if (!word->no_fdb && word->what != ZNH_OTHER)
+		nl_attr_put(&msg.n, sizeof(msg), NHA_FDB, NULL, 0);
+	if (word->what == ZNH_HOP) {
+		assert(!str2ipaddr(word->ipv6 ? "2001:db8::" : "10.0.0.0", &gateway));
+		((uint8_t *)&gateway.ip.addr)[IPADDRSZ(&gateway) - 1] = word->gateway;
+		nhm->nh_family = ipaddr_family(&gateway);
+		nl_attr_put(&msg.n, sizeof(msg), NHA_GATEWAY, &gateway.ip.addr,
+			    IPADDRSZ(&gateway) - word->broken);
+	} else if (word->what == ZNH_GROUP) {
+		for (n = 0; n < array_size(members) && word->members[n]; n++)
+			members[n].id = NH_HOP(word->members[n]);
+		members[0].weight = word->weights;
+		nl_attr_put(&msg.n, sizeof(msg), NHA_GROUP, members,
+			    n * sizeof(members[0]) - word->broken);
+		if (word->resilient)
+			nl_attr_put(&msg.n, sizeof(msg), NHA_GROUP_TYPE, &type, sizeof(type));
+	} else {
+		nl_attr_put(&msg.n, sizeof(msg), NHA_BLACKHOLE, NULL, 0);
+	}
+	return msg;
+}
+
+static const char *nh_name(uint32_t number)
+{
+	static char name[2][16];
+	static int at;
+
+	at = !at;
+	snprintfrr(name[at], sizeof(name[at]), "%c%u", number & EVPN_NHG_ID_TYPE_BIT ? 'g' : 'h',
+		   number & (EVPN_NH_ID_MAX - 1));
+	return name[at];
+}
+
+/* The message in words. What has no words here is none that zebra may send */
+static uint32_t nh_note(const struct nlmsghdr *h)
+{
+	const struct nhmsg *nhm = NLMSG_DATA(h);
+	bool write = h->nlmsg_type == RTM_NEWNEXTHOP;
+	uint16_t how = h->nlmsg_flags & ~(NLM_F_REQUEST | NLM_F_ACK);
+	size_t used = strlen(nh_asked);
+	const struct nexthop_grp *grp;
+	struct rtattr *tb[NHA_MAX + 1];
+	struct ipaddr ip = {};
+	uint32_t number;
+
+	netlink_parse_rtattr(tb, NHA_MAX, RTM_NHA(nhm), h->nlmsg_len - NLMSG_LENGTH(sizeof(*nhm)));
+	assert(tb[NHA_ID] && RTA_PAYLOAD(tb[NHA_ID]) == sizeof(number));
+	number = *(uint32_t *)RTA_DATA(tb[NHA_ID]);
+	for (int i = 0; i <= NHA_MAX; i++)
+		assert(!tb[i] || i == NHA_ID ||
+		       (write && (i == NHA_FDB || i == NHA_GROUP || i == NHA_GATEWAY)));
+	assert(!nhm->nh_scope && !nhm->resvd && !nhm->nh_flags);
+
+	used += snprintfrr(nh_asked + used, sizeof(nh_asked) - used, "%s%s %s", used ? ", " : "",
+			   !write ? (h->nlmsg_type == RTM_GETNEXTHOP ? "look" : "delete")
+			   : how == (NLM_F_CREATE | NLM_F_EXCL) ? "create"
+			   : how == NLM_F_REPLACE		? "put"
+								: "?",
+			   nh_name(number));
+	if (!write) {
+		assert(!how && !nhm->nh_family && !nhm->nh_protocol);
+		return number;
+	}
+	assert(nhm->nh_protocol == RTPROT_ZEBRA && tb[NHA_FDB] && !RTA_PAYLOAD(tb[NHA_FDB]));
+	assert(!tb[NHA_GROUP] == !!tb[NHA_GATEWAY]);
+	if (tb[NHA_GATEWAY]) {
+		ip.ipa_type = nhm->nh_family == AF_INET ? IPADDR_V4 : IPADDR_V6;
+		assert(RTA_PAYLOAD(tb[NHA_GATEWAY]) == (size_t)IPADDRSZ(&ip));
+		memcpy(&ip.ip.addr, RTA_DATA(tb[NHA_GATEWAY]), IPADDRSZ(&ip));
+		snprintfrr(nh_asked + used, sizeof(nh_asked) - used, " to %pIA", &ip);
+		return number;
+	}
+	assert(!nhm->nh_family);
+	grp = RTA_DATA(tb[NHA_GROUP]);
+	used += snprintfrr(nh_asked + used, sizeof(nh_asked) - used, " of");
+	for (size_t i = 0; i < RTA_PAYLOAD(tb[NHA_GROUP]) / sizeof(*grp); i++) {
+		assert(!grp[i].weight && !grp[i].resvd2);
+		used += snprintfrr(nh_asked + used, sizeof(nh_asked) - used, " %s",
+				   nh_name(grp[i].id));
+	}
+	return number;
+}
+
+static void nh_kernel(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	const struct nh_word *word;
+	union row_msg msg;
+	uint32_t number;
+
+	if (h->nlmsg_type != RTM_GETNEXTHOP && h->nlmsg_type != RTM_NEWNEXTHOP &&
+	    h->nlmsg_type != RTM_DELNEXTHOP) {
+		fk_default(f, h);
+		return;
+	}
+	assert(nh_nasked < nh_nwords);
+	word = &nh_words[nh_nasked++];
+	number = nh_note(h);
+	if (word->what != ZNH_NONE) {
+		msg = nh_msg(word, number);
+		fk_reply(f, RTM_NEWNEXTHOP, 0, h->nlmsg_seq, NLMSG_DATA(&msg.n),
+			 msg.n.nlmsg_len - NLMSG_HDRLEN);
+	} else if (word->err != FDB_SILENT) {
+		fk_error(f, h, h->nlmsg_seq, -word->err);
+	}
+}
+
+static void nh_reset(const struct nh_word *words, int n)
+{
+	fk_clear(nh_kernel);
+	nh_words = words;
+	nh_nwords = n;
+	nh_nasked = 0;
+	nh_asked[0] = '\0';
+}
+
+static struct znh_wish nh_to(const char *address)
+{
+	struct znh_wish wish = { .what = ZNH_HOP };
+
+	assert(!str2ipaddr(address, &wish.gateway));
+	return wish;
+}
+
+/* hints: "o" zebra's was there, "l" it may delete */
+static void nh_send(uint32_t number, const struct znh_wish *wish, const char *hints, uint32_t id)
+{
+	const struct znh_operation op = {
+		.kind = number & EVPN_NHG_ID_TYPE_BIT ? ZNH_GROUP : ZNH_HOP,
+		.wish = *wish,
+		.ours = strchr(hints, 'o'),
+		.leave = strchr(hints, 'l'),
+	};
+	struct zebra_dplane_ctx *ctx = dplane_tagged_nh_fdb_set_ctx(number, &op, 1, id);
+
+	assert(ctx);
+	dplane_tagged_enqueue(&ctx);
+}
+
+static struct znh_result nh_answer(struct zebra_dplane_ctx *ctx, uint32_t number, uint32_t id)
+{
+	const struct dplane_nh_fdb_set *set;
+
+	assert(dplane_ctx_get_op(ctx) == DPLANE_OP_NH_FDB_SET);
+	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == id);
+	set = dplane_ctx_get_nh_fdb_set(ctx);
+	assert(set->number == number);
+	return set->op.result;
+}
+
+/* What each message carries, and that the thing of an answer is read right */
+static void nh_fdb_messages(void)
+{
+	const struct znh_wish none = {}, v4 = nh_to("10.0.0.9"), v6 = nh_to("2001:db8::9");
+	const struct znh_wish two = { .what = ZNH_GROUP,
+				      .n = 2,
+				      .members = { NH_HOP(1), NH_HOP(2) } };
+	const struct {
+		uint32_t number;
+		const struct znh_wish *wish;
+		const char *hints;
+		struct nh_word words[ZNH_MSG_MAX];
+		const char *asked;
+		enum znh_outcome outcome;
+		int err;
+		/* of the kernel's group, as a look found it or a write made it */
+		unsigned int members;
+	} lines[] = {
+		{ NH_HOP(5), &v4, "", { { 0 } }, "create h5 to 10.0.0.9", ZNH_MADE },
+		{ NH_HOP(5), &v6, "", { { 0 } }, "create h5 to 2001:db8::9", ZNH_MADE },
+		{ NH_GROUP(5), &two, "", { { 0 } }, "create g5 of h1 h2", ZNH_MADE, 0, 2 },
+		{ NH_HOP(5), &v4, "o", { { .what = ZNH_HOP, .gateway = 9 } }, "look h5", ZNH_STANDS },
+		{ NH_HOP(5),
+		  &v6,
+		  "o",
+		  { { .what = ZNH_HOP, .gateway = 9, .ipv6 = true } },
+		  "look h5",
+		  ZNH_STANDS },
+		{ NH_HOP(5),
+		  &v4,
+		  "o",
+		  { { .what = ZNH_HOP, .gateway = 8 }, { 0 } },
+		  "look h5, put h5 to 10.0.0.9",
+		  ZNH_CHANGED },
+		{ NH_GROUP(5),
+		  &two,
+		  "o",
+		  { { .what = ZNH_GROUP, .members = { 2, 1 } } },
+		  "look g5",
+		  ZNH_STANDS,
+		  0,
+		  2 },
+		{ NH_GROUP(5),
+		  &two,
+		  "o",
+		  { { .what = ZNH_GROUP, .members = { 1, 2 }, .weights = true }, { 0 } },
+		  "look g5, put g5 of h1 h2",
+		  ZNH_CHANGED,
+		  0,
+		  2 },
+		{ NH_GROUP(5),
+		  &two,
+		  "o",
+		  { { .what = ZNH_GROUP, .members = { 1, 3 } }, { EINVAL }, { 0 } },
+		  "look g5, put g5 of h1 h2, put g5 of h1",
+		  ZNH_KEPT,
+		  EINVAL,
+		  1 },
+		{ NH_GROUP(5),
+		  &two,
+		  "o",
+		  { { .what = ZNH_GROUP, .members = { 1, 3 } }, { EINVAL }, { ENOENT } },
+		  "look g5, put g5 of h1 h2, put g5 of h1",
+		  ZNH_REFUSED,
+		  EINVAL },
+		{ NH_GROUP(5),
+		  &two,
+		  "o",
+		  { { .what = ZNH_GROUP, .members = { 3 } }, { EINVAL } },
+		  "look g5, put g5 of h1 h2",
+		  ZNH_REFUSED,
+		  EINVAL,
+		  1 },
+		{ NH_GROUP(5),
+		  &two,
+		  "o",
+		  { { ENOENT }, { 0 } },
+		  "look g5, create g5 of h1 h2",
+		  ZNH_MADE,
+		  0,
+		  2 },
+		/* what was found in front of the refusal is looked at again */
+		{ NH_GROUP(5),
+		  &two,
+		  "o",
+		  { { .what = ZNH_GROUP, .members = { 1 } },
+		    { EINVAL },
+		    { .what = ZNH_GROUP, .members = { 1 } } },
+		  "look g5, put g5 of h1 h2, look g5",
+		  ZNH_KEPT,
+		  EINVAL,
+		  1 },
+		{ NH_GROUP(5),
+		  &two,
+		  "",
+		  { { EEXIST },
+		    { .what = ZNH_GROUP, .members = { 1 } },
+		    { EINVAL },
+		    { .what = ZNH_GROUP, .members = { 1, 3 } },
+		    { 0 } },
+		  "create g5 of h1 h2, look g5, put g5 of h1 h2, look g5, put g5 of h1",
+		  ZNH_KEPT,
+		  EINVAL,
+		  1 },
+		/* another kind of thing, one without the mark, a group that hashes otherwise */
+		{ NH_GROUP(5),
+		  &two,
+		  "",
+		  { { EEXIST }, { .what = ZNH_HOP, .gateway = 9 } },
+		  "create g5 of h1 h2, look g5",
+		  ZNH_IN_THE_WAY },
+		{ NH_GROUP(5),
+		  &two,
+		  "l",
+		  { { EEXIST }, { .what = ZNH_OTHER }, { 0 }, { 0 } },
+		  "create g5 of h1 h2, look g5, delete g5, create g5 of h1 h2",
+		  ZNH_MADE,
+		  0,
+		  2 },
+		{ NH_GROUP(5),
+		  &two,
+		  "o",
+		  { { .what = ZNH_GROUP, .members = { 1, 2 }, .no_fdb = true } },
+		  "look g5",
+		  ZNH_IN_THE_WAY },
+		{ NH_GROUP(5),
+		  &two,
+		  "o",
+		  { { .what = ZNH_GROUP, .members = { 1, 2 }, .resilient = true } },
+		  "look g5",
+		  ZNH_IN_THE_WAY },
+		{ NH_HOP(5), &none, "", { { 0 } }, "delete h5", ZNH_ENDED },
+		{ NH_GROUP(5), &none, "o", { { ENOENT } }, "delete g5", ZNH_ENDED },
+		/* no answer, and ones that say nothing of the number */
+		{ NH_HOP(5), &v4, "", { { FDB_SILENT } }, "create h5 to 10.0.0.9", ZNH_NOT_KNOWN, EIO },
+		{ NH_HOP(5),
+		  &v4,
+		  "o",
+		  { { .what = ZNH_HOP, .gateway = 9, .other = true } },
+		  "look h5",
+		  ZNH_NOT_KNOWN,
+		  EBADMSG },
+		{ NH_HOP(5),
+		  &v4,
+		  "o",
+		  { { .what = ZNH_HOP, .gateway = 9, .broken = true } },
+		  "look h5",
+		  ZNH_NOT_KNOWN,
+		  EBADMSG },
+		{ NH_GROUP(5),
+		  &two,
+		  "o",
+		  { { .what = ZNH_GROUP, .members = { 1, 2 }, .broken = true } },
+		  "look g5",
+		  ZNH_NOT_KNOWN,
+		  EBADMSG },
+	};
+	struct zebra_dplane_ctx *r[1];
+	struct znh_result result;
+	bool ok = true;
+	int n;
+
+	for (size_t i = 0; i < array_size(lines); i++) {
+		n = 1;
+		for (const char *at = lines[i].asked; (at = strstr(at, ", ")); at++)
+			n++;
+		nh_reset(lines[i].words, n);
+		nh_send(lines[i].number, lines[i].wish, lines[i].hints, 9);
+		take_results(r, 1);
+		result = nh_answer(r[0], lines[i].number, 9);
+		free_results(r, 1);
+		if (strcmp(nh_asked, lines[i].asked) || result.outcome != lines[i].outcome ||
+		    result.err != lines[i].err || result.members.n != lines[i].members) {
+			printf("line %zu: %s: outcome %d error %d members %u\n", i, nh_asked,
+			       result.outcome, result.err, result.members.n);
+			ok = false;
+		}
+	}
+	fflush(stdout);
+	assert(ok);
+}
+
+/*
+ * Next hops go in front of groups, those in front of the rows, and the ends behind
+ * all of them. A second operation at a number begins behind the first.
+ */
+static void nh_fdb_order(void)
+{
+	static const struct nh_word words[8] = {};
+	const struct znh_wish none = {}, to = nh_to("10.0.0.9");
+	const struct znh_wish one = { .what = ZNH_GROUP, .n = 1, .members = { NH_HOP(6) } };
+	const struct zfdb_dev_wish row = { .to = ZFDB_DEV_TO_GROUP, .group = NH_GROUP(6) };
+	const char *order =
+		"create h6 to 10.0.0.9, create g6 of h6, delete g5, delete h5, delete g6";
+	/* the first one is the gate's */
+	struct zebra_dplane_ctx *r[7];
+	unsigned int at_row = 0, at = 0;
+
+	nh_reset(words, array_size(words));
+	gate_hold();
+	nh_send(NH_GROUP(5), &none, "", 1);
+	nh_send(NH_HOP(5), &none, "", 2);
+	fdb_send(&row, false, 3);
+	nh_send(NH_GROUP(6), &one, "", 4);
+	nh_send(NH_HOP(6), &to, "", 5);
+	nh_send(NH_GROUP(6), &none, "", 6);
+	gate_open();
+	take_results(r, 7);
+	free_results(r, 7);
+	if (strcmp(nh_asked, order)) {
+		printf("%s\n", nh_asked);
+		assert(!"the order is another one");
+	}
+	for (int i = 0; i < fk[FK_OUT].nlog; i++) {
+		if (fk[FK_OUT].log[i].type == RTM_NEWNEIGH)
+			at_row = at;
+		at += fk[FK_OUT].log[i].type == RTM_NEWNEXTHOP ||
+		      fk[FK_OUT].log[i].type == RTM_DELNEXTHOP;
+	}
+	assert(at == 5 && at_row == 2);
+}
+
+/* What the kernel tells of zebra's numbers, by itself and in the read at the start */
+static void nh_fdb_told(void)
+{
+	static const struct nh_word words[] = {
+		{ .what = ZNH_HOP, .gateway = 9 },
+		{ .what = ZNH_HOP, .gateway = 9, .ipv6 = true },
+		{ .what = ZNH_GROUP, .members = { 1, 2 } },
+		{ .what = ZNH_GROUP, .members = { 1, 2 }, .no_fdb = true },
+		{ .what = ZNH_GROUP, .members = { 1, 2 }, .broken = true },
+		{ .what = ZNH_OTHER },
+	};
+	static const enum znh_what found[] = {
+		ZNH_HOP, ZNH_HOP, ZNH_GROUP, ZNH_OTHER, ZNH_OTHER, ZNH_OTHER,
+	};
+	const struct dplane_nh_fdb_told *told;
+	struct zebra_dplane_ctx *r[1];
+	union row_msg msg;
+
+	fk_clear(fk_default);
+	for (size_t i = 0; i < array_size(words); i++)
+		for (int how = 0; how < 3; how++) {
+			msg = nh_msg(&words[i], NH_GROUP(5));
+			msg.n.nlmsg_type = how == 2 ? RTM_DELNEXTHOP : RTM_NEWNEXTHOP;
+			assert(!netlink_nexthop_change(&msg.n, how == 1, NULL));
+			take_results(r, 1);
+			assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_NH_FDB_NOTIFY);
+			told = dplane_ctx_get_nh_fdb_told(r[0]);
+			assert(told->number == NH_GROUP(5) && told->of_zebra);
+			assert(told->read == (how == 1) && told->deleted == (how == 2));
+			assert(told->found.what == (how == 2 ? ZNH_NONE : found[i]));
+			assert(told->found.what != ZNH_GROUP ||
+			       (told->found.members.n == 2 &&
+				told->found.members.ids[1] == NH_HOP(2)));
+			free_results(r, 1);
+		}
+}
+
 static enum {
 	FRONT_PASS,
 	FRONT_SKIP,
@@ -6982,7 +7449,8 @@ static bool front_skips_end(struct zebra_dplane_ctx *ctx)
 		return dplane_ctx_get_fdb_dev(ctx)->wish.to == ZFDB_DEV_TO_NONE;
 	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET)
 		return dplane_ctx_get_fdb_br(ctx)->op.wish.want == ZFDB_BR_NONE;
-	return dplane_ctx_get_op(ctx) == DPLANE_OP_NH_FDB_DELETE;
+	return dplane_ctx_get_op(ctx) == DPLANE_OP_NH_FDB_SET &&
+	       znh_may_delete(&dplane_ctx_get_nh_fdb_set(ctx)->op);
 }
 
 static int front_process(struct zebra_dplane_provider *prov)
@@ -7213,14 +7681,15 @@ static void fdb_dev_skipped_order(void)
 	fdb_many_reset();
 	gate_hold();
 	fdb_many_send(1, 3, false);
-	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(false);
 	fdb_many_send(2, 3, false);
 	gate_open();
 	take_results(r, 4);
 	assert(fdb_answer(r[1], 1).outcome == ZFDB_DEV_STANDS);
-	assert(dplane_ctx_get_op(r[2]) == DPLANE_OP_NH_FDB_DELETE);
-	assert(fdb_answer(r[3], 2).outcome == ZFDB_DEV_STANDS);
-	assert(fdb_nmany == 2 && fdb_many[0].send < fdb_many[1].send);
+	assert(fdb_answer(r[2], 2).outcome == ZFDB_DEV_STANDS);
+	/* what ends goes behind the rows */
+	assert(dplane_ctx_get_op(r[3]) == DPLANE_OP_NH_FDB_SET);
+	assert(fdb_nmany == 2 && fdb_many[0].send == fdb_many[1].send);
 	free_results(r, 4);
 
 	/* the removal of MAC 2 is skipped, then it has a VTEP and none again */
@@ -7737,7 +8206,7 @@ static enum turns_kind turns_kind_of(const struct zebra_dplane_ctx *ctx)
 		return TURNS_MAC;
 	if (op == DPLANE_OP_NEIGH_SET)
 		return TURNS_WRITTEN;
-	if (op == DPLANE_OP_NH_FDB_INSTALL || op == DPLANE_OP_NH_FDB_DELETE)
+	if (op == DPLANE_OP_NH_FDB_SET)
 		return TURNS_GROUP;
 	if (op == DPLANE_OP_INTF_INSTALL)
 		return TURNS_LINK;
@@ -7766,6 +8235,9 @@ uint32_t __wrap_zebra_rib_dplane_results_count(void)
 	return atomic_load(&results_waiting);
 }
 
+/* the operation on a next hop or group that was answered last */
+static uint32_t turns_group_id;
+
 /* Everything that zebra gets until it has n of the kind */
 static void turns_until(enum turns_kind kind, int n)
 {
@@ -7783,6 +8255,8 @@ static void turns_until(enum turns_kind kind, int n)
 		ctx = dplane_ctx_dequeue(&results);
 		nresults--;
 		got = turns_kind_of(ctx);
+		if (got == TURNS_GROUP)
+			turns_group_id = dplane_ctx_get_tag_id(ctx);
 		turns_got[got]++;
 		turns_place[got] = ++turns_places;
 		dplane_ctx_fini(&ctx);
@@ -7857,12 +8331,11 @@ static void others_during_table_read(void)
 	turns.goes_on = true;
 	turns_read();
 	fdb_send(&wish, false, 1);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	turns_until(TURNS_GROUP, 1);
 	assert(!turns_got[TURNS_READ]);
 	turns_look(1, 0, true);
-	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(false);
 	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 31, "port31", true);
 	pthread_mutex_lock(&fk_mtx);
 	fk_reply(&fk[FK_IN], RTM_NEWLINK, 0, 0, &m.ifi, m.h.nlmsg_len - NLMSG_HDRLEN);
@@ -7877,13 +8350,40 @@ static void others_during_table_read(void)
 	assert(!turns_got[TURNS_READ]);
 	turns_look(1, 0, false);
 	turns_until(TURNS_MAC, 1);
-	turns_until(TURNS_GROUP, 3);
+	turns_until(TURNS_GROUP, 2);
 	turns_until(TURNS_WRITTEN, 1);
 	turns_until(TURNS_READ, 1);
-	turns_look(3, 1, false);
-	/* the group's end, then the new one of its number */
-	assert(fk[FK_OUT].log[fk[FK_OUT].nlog - 1].type == RTM_NEWNEXTHOP);
-	assert(fk[FK_OUT].log[fk[FK_OUT].nlog - 2].type == RTM_DELNEXTHOP);
+	turns_look(2, 1, false);
+	/* what ends goes behind the rows */
+	assert(fk[FK_OUT].log[fk[FK_OUT].nlog - 1].type == RTM_DELNEXTHOP);
+	turns_over();
+}
+
+/*
+ * A next hop that is somebody's group: with that its rows go. So the operation that
+ * may delete it waits for the dump, and the one before it, that may not, does not.
+ */
+static void group_in_the_way_during_table_read(void)
+{
+	const struct znh_wish to = nh_to("10.0.0.9");
+
+	turns_begin();
+	turns.goes_on = true;
+	turns_read();
+	nh_send(NH_HOP(5), &to, "", 1);
+	turns_until(TURNS_GROUP, 1);
+	assert(!turns_got[TURNS_READ]);
+	turns_look(1, 0, true);
+	nh_send(NH_HOP(5), &to, "l", 2);
+	/* it is taken, and one that may not delete passes it */
+	nh_send(NH_HOP(6), &to, "", 3);
+	turns_until(TURNS_GROUP, 2);
+	assert(!turns_got[TURNS_READ] && turns_group_id == 3);
+	turns_look(2, 0, false);
+	turns_until(TURNS_GROUP, 3);
+	assert(turns_group_id == 2);
+	turns_until(TURNS_READ, 1);
+	turns_look(3, 0, false);
 	turns_over();
 }
 
@@ -8093,7 +8593,7 @@ static void rows_need_room(void)
 		pthread_cond_wait(&fk_cond, &fk_mtx);
 	pthread_mutex_unlock(&fk_mtx);
 	for (int i = 1; i <= 5; i++) {
-		assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		next_hop_send(true);
 		turns_until(TURNS_GROUP, i);
 	}
 	assert(!turns_got[TURNS_ROW] && !turns_got[TURNS_READ]);
@@ -8115,7 +8615,7 @@ static void start_during_table_read(void)
 	assert(dplane_neigh_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	turns_read_runs();
 	assert(dplane_tc_qdisc_read(zebra_ns_get(), true) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	turns_until(TURNS_GROUP, 1);
 	assert(!turns_got[TURNS_READ] && !turns_got[TURNS_START]);
 	turns_look(1, 0, false);
@@ -8140,7 +8640,7 @@ static void writes_stay_in_order_at_start(void)
 	turns_read_runs();
 	assert(dplane_tc_qdisc_read(zebra_ns_get(), true) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_many_neigh(1);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	turns_until(TURNS_GROUP, 1);
 	turns_look(1, 0, false);
 	pthread_mutex_lock(&fk_mtx);
@@ -8148,12 +8648,12 @@ static void writes_stay_in_order_at_start(void)
 		pthread_cond_wait(&fk_cond, &fk_mtx);
 	pthread_mutex_unlock(&fk_mtx);
 	for (int i = 2; i <= 5; i++) {
-		assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		next_hop_send(true);
 		turns_until(TURNS_GROUP, i);
 	}
 	assert(!turns_got[TURNS_READ]);
 	assert(dplane_rem_neigh_delete(&tag_br, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	turns_until(TURNS_GROUP, 6);
 	atomic_store(&results_waiting, 0);
 	dplane_results_taken();
@@ -8233,7 +8733,7 @@ static void writes_around_waiting_table_read(void)
 	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_send(&wish, false, 2);
 	/* another table, and nothing waits for it */
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	turns_until(TURNS_GROUP, 1);
 	turns_look(1, 0, false);
 	turns_until(TURNS_MAC, 2);
@@ -8339,6 +8839,10 @@ static const struct {
 	{ "fib_br_words", fib_br_words },
 	{ "neigh_messages", neigh_messages },
 	{ "neigh_together", neigh_together },
+	{ "nh_fdb_messages", nh_fdb_messages },
+	{ "nh_fdb_order", nh_fdb_order },
+	{ "nh_fdb_told", nh_fdb_told },
+	{ "group_in_the_way_during_table_read", group_in_the_way_during_table_read },
 	{ "neigh_rows_heard", neigh_rows_heard },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },

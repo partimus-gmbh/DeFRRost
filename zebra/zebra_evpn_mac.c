@@ -834,10 +834,10 @@ static const char *const reason_texts[] = {
 	[EVPN_ES_ONLY_OTHER_NODE] = "only other node",
 };
 
-/* Why the frames for a MAC of a single-active segment go to the node its way has now */
-static enum evpn_es_reason mac_reason(const struct zebra_mac *mac)
+/* Why the frames for a MAC of a single-active segment go to forwarder, the node of its way */
+static enum evpn_es_reason mac_reason(const struct zebra_mac *mac, const struct ipaddr *forwarder)
 {
-	return evpn_es_reason(&mac->es_fwd->nh->vtep_ip, &mac->reporter,
+	return evpn_es_reason(forwarder, &mac->reporter,
 			      zebra_evpn_es_word_find(mac->zevpn, &mac->es->esi));
 }
 
@@ -856,6 +856,9 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 	char thread_buf[EVENT_TIMER_STRLEN];
 	time_t uptime;
 	char up_str[MONOTIME_STRLEN];
+	enum evpn_es_answer answer;
+	const struct ipaddr *forwarder = mac->es_fwd ? zebra_evpn_es_fwd_to(mac->es_fwd, &answer)
+						     : NULL;
 
 	zvrf = zebra_vrf_get_evpn();
 	prefix_mac2str(&mac->macaddr, buf1, sizeof(buf1));
@@ -890,11 +893,11 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 			else
 				json_object_string_addf(json_mac, "remoteVtep", "%pIA",
 							&mac->fwd_info.r_vtep_ip);
-			if (mac->es_fwd && mac->es_fwd->nh) {
+			if (forwarder) {
 				json_object_string_addf(json_mac, "forwardingVtep", "%pIA",
-							&mac->es_fwd->nh->vtep_ip);
+							forwarder);
 				json_object_string_add(json_mac, "forwardingReason",
-						       reason_names[mac_reason(mac)]);
+						       reason_names[mac_reason(mac, forwarder)]);
 			}
 		} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO))
 			json_object_string_add(json_mac, "type", "auto");
@@ -1002,9 +1005,9 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 			else
 				vty_out(vty, " Remote VTEP: %pIA",
 					&mac->fwd_info.r_vtep_ip);
-			if (mac->es_fwd && mac->es_fwd->nh)
-				vty_out(vty, " Forwarding VTEP: %pIA (%s)",
-					&mac->es_fwd->nh->vtep_ip, reason_texts[mac_reason(mac)]);
+			if (forwarder)
+				vty_out(vty, " Forwarding VTEP: %pIA (%s)", forwarder,
+					reason_texts[mac_reason(mac, forwarder)]);
 		} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO)) {
 			vty_out(vty, " Auto Mac ");
 		}
