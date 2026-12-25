@@ -2420,10 +2420,14 @@ done:
  * The next hop of an EVPN route as bgpd named it: the tenant and the VTEP;
  * false for any other next hop. The tenant is not nh->vrf_id: the resolution
  * moves the next hop of a downstream VNI to the VRF of the VXLAN device.
+ *
+ * What a next hop resolved to is none either: it is a copy of the next hop of
+ * another route with the router MAC of that moment, and changes with every
+ * resolution. The other route holds the VTEP itself.
  */
 static bool nexthop_evpn_named(const struct nexthop *nh, vrf_id_t *tenant, struct ipaddr *vtep_ip)
 {
-	if (!CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN))
+	if (nh->rparent || !CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN))
 		return false;
 
 	*tenant = nh->named_vrf_id;
