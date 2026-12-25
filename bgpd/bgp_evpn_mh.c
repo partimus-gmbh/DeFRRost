@@ -3849,7 +3849,8 @@ enum bgp_evpn_es_group bgp_evpn_path_answers_group(struct bgp_path_info *pi, uin
  * domain of the tenant that has a copy too is the EVI of the host. Of several it
  * is the one with the lowest VNI, whether it has a word or not. One of another
  * tenant does not count, however low its VNI is: what the nodes say there is
- * about another VLAN. NULL: no word.
+ * about another VLAN. Neither does a withdrawn copy, which can stay in its table
+ * while a graceful restart defers the selection. NULL: no word.
  */
 static const struct evpn_es_word *bgp_evpn_host_word(const struct bgp_path_info *source,
 						     const struct bgp *bgp_vrf)
@@ -3860,7 +3861,10 @@ static const struct evpn_es_word *bgp_evpn_host_word(const struct bgp_path_info 
 	if (!source->copies)
 		return NULL;
 	frr_each (bgp_copy_links_const, &source->copies->links, link) {
-		vpn = link->kind == BGP_COPY_EVPN_IMPORT ? bgp_evpn_path_bd(link->copy) : NULL;
+		if (link->kind != BGP_COPY_EVPN_IMPORT ||
+		    CHECK_FLAG(link->copy->flags, BGP_PATH_REMOVED))
+			continue;
+		vpn = bgp_evpn_path_bd(link->copy);
 		if (vpn && vpn->bgp_vrf == bgp_vrf && (!evi || vpn->vni < evi->vni))
 			evi = vpn;
 	}

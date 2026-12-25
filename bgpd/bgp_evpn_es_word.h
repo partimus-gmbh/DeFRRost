@@ -104,7 +104,7 @@ extern void bgp_evpn_es_word_evi_ends(struct bgp_evpn_es_evi *es_evi);
 extern void bgp_evpn_es_word_segment_ends(struct bgp_evpn_es *es);
 /* Each host of it is to be asked: the bridge domain has another tenant, or none, or no words. */
 extern void bgp_evpn_es_words_ask_all(struct evpn_bd *vpn);
-/* A copy of the received route came or goes, or its record ends. */
+/* A copy of the received route came, is withdrawn or goes, or its record ends. */
 extern void bgp_evpn_es_word_copies_changed(struct bgp_copy_source *record);
 extern void bgp_evpn_es_word_copies_end(struct bgp_copy_source *record);
 

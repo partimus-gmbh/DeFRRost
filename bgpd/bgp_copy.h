@@ -114,6 +114,12 @@ extern void bgp_copy_link(struct bgp_copy_link *link, struct bgp_path_info *copy
  */
 extern void bgp_copy_unlink(struct bgp_copy_link *link);
 /*
+ * BGP_PATH_REMOVED of pi is set or unset. A copy with it is withdrawn, and is on
+ * its record until it is reaped, which can be much later: who chooses among the
+ * copies leaves it out, and is asked again here.
+ */
+extern void bgp_copy_removed_changed(struct bgp_path_info *pi);
+/*
  * The reap of pi from dest, first, while dest is held: a source of VPN
  * export leaves it (vpn_leak_from_vrf_reap()), the imports of a VPN path go
  * (vpn_leak_to_vrf_reap()), then a copy's link leaves its record

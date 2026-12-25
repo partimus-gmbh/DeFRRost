@@ -113,6 +113,17 @@ void bgp_copy_unlink(struct bgp_copy_link *link)
 		bgp_evpn_es_word_copies_changed(record);
 }
 
+void bgp_copy_removed_changed(struct bgp_path_info *pi)
+{
+	const struct bgp_copy_link *link;
+
+	if (!pi->extra || !pi->extra->vrfleak)
+		return;
+	link = &pi->extra->vrfleak->link;
+	if (link->record && link->kind == BGP_COPY_EVPN_IMPORT)
+		bgp_evpn_es_word_copies_changed(link->record);
+}
+
 void bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	const struct bgp_table *table = bgp_dest_table(dest);
