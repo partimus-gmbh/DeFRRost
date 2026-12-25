@@ -42,6 +42,12 @@ module frr-test-config {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-25 {
+    description
+      "Add lists and a leaf-list the user orders.";
+    reference "placeholder for lint";
+  }
+
   revision 2026-12-02 {
     description
       "Model-driven: configured in the MD-CLI only.";
@@ -107,6 +113,38 @@ module frr-test-config {
         leaf value {
           type string;
           description "Child value";
+        }
+      }
+    }
+
+    list test-entry {
+      key "name";
+      ordered-by user;
+      description "A test list the user orders";
+      leaf name {
+        type string;
+        description "Entry name";
+      }
+      leaf value {
+        type string;
+        description "Entry value";
+      }
+      leaf-list member {
+        type string;
+        ordered-by user;
+        description "A test leaf-list the user orders";
+      }
+      list pair {
+        key "name id";
+        ordered-by user;
+        description "A test list with two keys the user orders";
+        leaf name {
+          type string;
+          description "First key";
+        }
+        leaf id {
+          type uint32;
+          description "Second key";
         }
       }
     }
