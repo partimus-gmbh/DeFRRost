@@ -6,29 +6,13 @@
 # Copyright (c) 2023, LabN Consulting, L.L.C.
 #
 """
-Test static route functionality using old or new configuration files.
-
-User compat:
-
- - mgmtd split config will first look to `/etc/frr/zebra.conf`
-   then `/etc/frr/staticd.conf` and finally `/etc/frr/mgmtd.conf`
-
- - When new components are converted to mgmtd their split config should be
-   added here too.
-
-Topotest compat:
-
-  - `mgmtd.conf` is copied to `/etc/frr/` for use by mgmtd when implicit load,
-    or explicit load no config specified.
-
-  - `staticd.conf` is copied to `/etc/frr/` for use by mgmtd when staticd
-    is explicit load implict config, and explicit config.
+Test static route functionality: each router starts from its frr.conf.
 
 """
 
 import pytest
 from lib.common_config import step
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 from util import check_kernel
 
 pytestmark = [pytest.mark.staticd, pytest.mark.mgmtd]
@@ -45,21 +29,8 @@ def tgen(request):
     tgen = Topogen(topodef, request.module.__name__)
     tgen.start_topology()
 
-    # configure mgmtd using current mgmtd config file
-    tgen.gears["r1"].load_config(TopoRouter.RD_ZEBRA, "zebra.conf")
-    tgen.gears["r1"].load_config(TopoRouter.RD_MGMTD, "mgmtd.conf")
-
-    # user/topotest compat:
-    # configure mgmtd using old staticd config file, with explicity staticd
-    # load.
-    tgen.gears["r2"].load_config(TopoRouter.RD_ZEBRA, "zebra.conf")
-    tgen.gears["r2"].load_config(TopoRouter.RD_STATIC, "staticd.conf")
-
-    # user compat:
-    # configure mgmtd using backup config file `zebra.conf`
-    tgen.gears["r3"].load_config(TopoRouter.RD_ZEBRA, "zebra.conf")
-
-    # configure mgmtd using current mgmtd config file
+    for rname in ("r1", "r2", "r3"):
+        tgen.gears[rname].load_frr_config(daemons=["zebra"])
     tgen.gears["r4"].load_frr_config()
 
     tgen.start_router()

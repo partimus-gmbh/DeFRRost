@@ -21,9 +21,8 @@ and find both parts again: the text part in the daemons, the YANG part in
 mgmtd's running datastore and in zebra's operational state. A section that
 does not parse, does not validate, holds a list key with a quote or holds a
 module that is not model-driven is refused whole: the text part still loads
-and the section is kept in frr.conf.yang-rejected. The same holds for mgmtd's own file of
-the per-daemon configuration. vtysh -C, vtysh -m and frr-reload.py know the
-section too.
+and the section is kept in frr.conf.yang-rejected. vtysh -C, vtysh -m and
+frr-reload.py know the section too.
 """
 
 import contextlib
@@ -60,7 +59,6 @@ ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 CONF = "/etc/frr/frr.conf"
 REJECTED = CONF + ".yang-rejected"
-MGMTD_CONF = "/etc/frr/mgmtd.conf"
 MAC = "02:00:00:00:64:01"
 GW = "10.0.100.1"
 
@@ -1405,89 +1403,14 @@ def test_section_read_error(tgen):
             configure(r1, EXPECTED)
 
 
-def test_mgmtd_own_file_read_error(tgen):
-    """mgmtd's own file with a read error in its section after a complete
-    JSON object (T20): mgmtd starts without the section and says why."""
-    r1 = tgen.gears["r1"]
-    text = text_part(r1)
-    script = topotest.get_file(INJECT)
-    log = os.path.join(r1.gearlogdir, "mgmtd.log")
-    inject = None
-    try:
-        write_daemon_file(r1, CONF, text + "\n")
-        a, b = read_error_parts("!", "object")
-        put_parts(r1, a, b)
-        inject = start_held(
-            r1,
-            script,
-            "%s wait /tmp/part-a /tmp/part-b" % MGMTD_CONF,
-            "/tmp/inject.log",
-        )
-        r1.cmd(
-            "for i in $(seq 50); do [ -p %s ] && break; sleep 0.1; done" % MGMTD_CONF
-        )
-        before = r1.cmd("grep -c 'Could not read the YANG section' %s" % log)
-        restart(tgen)
-        assert services(r1) == {}, "mgmtd took the section"
-        after = r1.cmd("grep -c 'Could not read the YANG section' %s" % log)
-        assert int(after or 0) > int(before or 0), r1.cmd("cat /tmp/inject.log")
-    finally:
-        stop_held(r1, inject)
-        os.unlink(script)
-        r1.cmd(
-            "rm -f %s %s.yang-rejected /tmp/part-a /tmp/part-b"
-            % (MGMTD_CONF, MGMTD_CONF)
-        )
-        write_daemon_file(r1, CONF, with_section(text, EXPECTED))
-    restart(tgen)
-    assert {MODULE: services(r1)} == EXPECTED
-
-
-def test_mgmtd_own_file_text_read_error(tgen):
-    """A read error in the text of mgmtd's own file at its start, after the
-    file's first line: mgmtd says so in its log. The reader is the one all
-    daemons read their own files with (lib/command.c), and no caller of it
-    looks at its result. frr.conf loads as before."""
-    r1 = tgen.gears["r1"]
-    script = topotest.get_file(INJECT)
-    message = "Could not read the configuration file"
-    log = os.path.join(r1.gearlogdir, "mgmtd.log")
-    inject = None
-    try:
-        put_parts(r1, "!", "\n")
-        inject = start_held(
-            r1,
-            script,
-            "%s wait /tmp/part-a /tmp/part-b" % MGMTD_CONF,
-            "/tmp/inject.log",
-        )
-        r1.cmd(
-            "for i in $(seq 50); do [ -p %s ] && break; sleep 0.1; done" % MGMTD_CONF
-        )
-        before = r1.cmd("grep -c '%s' %s" % (message, log))
-        restart(tgen)
-        after = r1.cmd("grep -c '%s' %s" % (message, log))
-        assert int(after or 0) == int(before or 0) + 1, r1.cmd("cat /tmp/inject.log")
-        assert {MODULE: services(r1)} == EXPECTED
-    finally:
-        stop_held(r1, inject)
-        os.unlink(script)
-        r1.cmd(
-            "rm -f %s %s.yang-rejected /tmp/part-a /tmp/part-b"
-            % (MGMTD_CONF, MGMTD_CONF)
-        )
-    restart(tgen)
-    assert {MODULE: services(r1)} == EXPECTED
-
-
 CONTROL_BYTES = ["\f\n", "\v\n"]
 
 
 def test_section_control_bytes(tgen):
     """A section of a form feed or a vertical tab is no empty section (JSON
     white space is space, tab, LF and CR): behind the replace divider over
-    running T10 the dry run, vtysh -f, a reload, the MD-CLI's load replace
-    and mgmtd's own file refuse it, and T10 stays."""
+    running T10 the dry run, vtysh -f, a reload and the MD-CLI's load replace
+    refuse it, and T10 stays."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     path = "/tmp/control.conf"
@@ -1514,23 +1437,8 @@ def test_section_control_bytes(tgen):
             )
             assert "%" in out, (repr(byte), out)
             assert {MODULE: services(r1)} == EXPECTED, repr(byte)
-
-        # mgmtd's own file: refused and kept aside at the start
-        write_daemon_file(
-            r1, MGMTD_CONF, "!\n" + REPLACE_DIVIDER + "\n" + CONTROL_BYTES[0]
-        )
-        r1.cmd("rm -f %s.yang-rejected" % MGMTD_CONF)
-        restart(tgen)
-        kept = r1.cmd("cat %s.yang-rejected" % MGMTD_CONF)
-        assert kept == REPLACE_DIVIDER + "\n" + CONTROL_BYTES[0], repr(kept)
-        assert {MODULE: services(r1)} == EXPECTED
     finally:
-        r1.cmd(
-            "rm -f %s %s.yang-rejected %s %s %s.yang-rejected"
-            % (path, path, load, MGMTD_CONF, MGMTD_CONF)
-        )
-    restart(tgen)
-    assert {MODULE: services(r1)} == EXPECTED
+        r1.cmd("rm -f %s %s.yang-rejected %s" % (path, path, load))
 
 
 def test_frr_reload_c_locale(tgen):
@@ -2885,10 +2793,10 @@ DATACENTER = {"frr-defaults:defaults": {"profile": "frr-defaults:datacenter"}}
 PROFILE_FILES = [
     ("frr", with_section("!\n", DATACENTER), True),
     ("frr", "!\n" + DIVIDER + "\n" + json.dumps(DATACENTER) + "\n", True),
-    ("mgmtd", with_section("!\n", DATACENTER), True),
-    ("zebra", with_section("!\n", DATACENTER), True),
-    ("staticd", with_section("!\n", DATACENTER), True),
-    ("bgpd", with_section("!\n", DATACENTER), True),
+    ("mgmtd", with_section("!\n", DATACENTER), False),
+    ("zebra", with_section("!\n", DATACENTER), False),
+    ("staticd", with_section("!\n", DATACENTER), False),
+    ("bgpd", with_section("!\n", DATACENTER), False),
     ("frr", '! no "frr-defaults:defaults" here\n', False),
     ("frr", with_section("!\n", {"frr-defaults:defaults": {}}), False),
     ("frr", "!\n" + DIVIDER + "\n" + '{"frr-defaults:defaults": { }}\n', False),
@@ -2903,9 +2811,9 @@ PROFILE_FILES = [
 
 def test_service_script_profile_choice(tgen):
     """The service script (frrcommon.sh) takes a configuration as having
-    chosen its profile only where a section of a file mgmtd reads holds
-    the leaf: not for a comment, not for an empty container, not for a
-    file mgmtd does not read."""
+    chosen its profile only where the section of frr.conf holds the leaf:
+    not for a comment, not for an empty container, not for a per-daemon
+    file."""
     r1 = tgen.gears["r1"]
     space = "profile-choice"
     confdir = "/etc/frr/" + space
@@ -3129,44 +3037,6 @@ def test_service_script_reload_file(tgen):
             assert status == 0, (words, out + err)
             args = r1.cmd_raises("cat %s/reload.args" % workdir).split()
             assert args[-1] == "/etc/frr/frr.conf", (words, args)
-
-
-def test_mgmtd_own_file(tgen):
-    """The per-daemon configuration: mgmtd's own file may hold a section
-    too. mgmtd loads it at startup with the text part of its files, and
-    keeps a section that does not validate next to the file, behind the
-    divider the file had, loading the rest."""
-    r1 = tgen.gears["r1"]
-    text = text_part(r1)
-    try:
-        write_daemon_file(r1, CONF, text + "\n")
-        write_daemon_file(r1, MGMTD_CONF, with_section("!", EXPECTED))
-        restart(tgen)
-        assert {MODULE: services(r1)} == EXPECTED
-        expect(check_irb_resolved, r1)
-
-        bad = copy(EXPECTED)
-        del bad[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"]
-        bad = json.dumps(bad, indent=2) + "\n"
-        r1.cmd("rm -f %s.yang-rejected" % MGMTD_CONF)
-        write_daemon_file(r1, MGMTD_CONF, with_section("!", bad))
-        restart(tgen)
-        assert services(r1) == {}
-        kept = r1.cmd_raises("cat %s.yang-rejected" % MGMTD_CONF)
-        assert kept == DIVIDER + "\n" + bad, kept
-
-        # a refused replacement keeps its divider in the sidecar
-        r1.cmd("rm -f %s.yang-rejected" % MGMTD_CONF)
-        write_daemon_file(r1, MGMTD_CONF, "!\n" + REPLACE_DIVIDER + "\n" + bad)
-        restart(tgen)
-        assert services(r1) == {}
-        kept = r1.cmd_raises("cat %s.yang-rejected" % MGMTD_CONF)
-        assert kept == REPLACE_DIVIDER + "\n" + bad, kept
-    finally:
-        r1.cmd("rm -f %s %s.yang-rejected" % (MGMTD_CONF, MGMTD_CONF))
-        write_daemon_file(r1, CONF, with_section(text, EXPECTED))
-    restart(tgen)
-    assert {MODULE: services(r1)} == EXPECTED
 
 
 #

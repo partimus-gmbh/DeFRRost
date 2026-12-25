@@ -1582,7 +1582,7 @@ of networks between the areas:
 
 A Traffic Engineering configuration, with Inter-ASv2 support.
 
-First, the :file:`zebra.conf` part:
+First, the part of :file:`frr.conf` for *zebra*:
 
 .. code-block:: frr
 
@@ -1655,7 +1655,7 @@ First, the :file:`zebra.conf` part:
         unrsv-bw 7 1.25e+06
         neighbor 192.168.2.2 as 65000
 
-Then the :file:`ospfd.conf` itself:
+Then the part for *ospfd*:
 
 .. code-block:: frr
 

@@ -6,12 +6,11 @@
 """
 ospf6d gets its route-maps, access-lists and prefix-lists from mgmtd.
 
-r1 (integrated configuration) redistributes static routes through the
-route-map RS, which matches the prefix-list PL and sets external type 1,
-and is the ABR of area 1, whose prefixes it announces into area 0 through
-the export-list EX. r3 keeps its policy in zebra.conf and its OSPFv3
-configuration in ospf6d.conf, and advertises the addresses of lo that the
-prefix-list AP permits. r2 observes.
+r1 redistributes static routes through the route-map RS, which matches
+the prefix-list PL and sets external type 1, and is the ABR of area 1,
+whose prefixes it announces into area 0 through the export-list EX. r3
+advertises the addresses of lo that the prefix-list AP permits. r2
+observes.
 
     r2 --- s1 --- r1 --- s2 --- r3
          area 0        area 1
@@ -21,7 +20,7 @@ import os
 
 import pytest
 from lib.mgmt_edit import config_loads_ok, native_edit_ok
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.ospf6d, pytest.mark.mgmtd]
@@ -77,11 +76,9 @@ def tgen(request):
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(os.path.join(CWD, "r1/frr.conf"))
     tgen.gears["r2"].load_frr_config(os.path.join(CWD, "r2/frr.conf"))
-    r3 = tgen.gears["r3"]
-    r3.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r3/zebra.conf"))
-    r3.load_config(TopoRouter.RD_MGMTD, None)
-    r3.load_config(TopoRouter.RD_STATIC, None)
-    r3.load_config(TopoRouter.RD_OSPF6, os.path.join(CWD, "r3/ospf6d.conf"))
+    tgen.gears["r3"].load_frr_config(
+        os.path.join(CWD, "r3/frr.conf"), daemons=["zebra", "ospf6d"]
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -203,15 +200,16 @@ def test_advertise_list_edit(tgen):
 
 
 def test_ospf6d_restarted_alone(tgen):
-    """ospf6d restarted alone on r1 (integrated) and on r3 (own file): each
-    gets the same objects from mgmtd, r1 and r2 the same routes."""
+    """ospf6d restarted alone on r1 and on r3, each with its part of frr.conf
+    loaded again: each gets the same objects from mgmtd, r1 and r2 the same
+    routes."""
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     r1.net.killRouterDaemons(["ospf6d"])
     start(r1, ["ospf6d"])
     assert wait_ospf6d_map(r1, "RS", True) is None
     assert wait_routes(r2, {A: "E1", C: "E1", L30: "IE"}, [B, L31]) is None
     r3.net.killRouterDaemons(["ospf6d"])
-    start(r3, ["ospf6d"], replay_config=False)
+    start(r3, ["ospf6d"])
     assert wait_routes(r1, {L30: "IA", L31: "IA"}, []) is None
     assert wait_routes(r2, {A: "E1", C: "E1", L30: "IE"}, [B, L31]) is None
 

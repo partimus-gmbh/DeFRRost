@@ -37,13 +37,9 @@ def setup_module(mod):
     tgen = Topogen({None: "r1"}, mod.__name__)
     tgen.start_topology()
     for rname, router in tgen.routers().items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, f"{rname}/zebra.conf")
-        )
-        router.load_config(
-            TopoRouter.RD_PATH,
-            os.path.join(CWD, f"{rname}/pathd.conf"),
-            " -M pathd_pcep",
+        router.load_frr_config(
+            os.path.join(CWD, f"{rname}/frr.conf"),
+            daemons=["zebra", ("pathd", " -M pathd_pcep")],
         )
     tgen.start_router()
 

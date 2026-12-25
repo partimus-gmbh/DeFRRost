@@ -58,13 +58,12 @@ def setup_module(module):
 
     router_list = tgen.routers()
     for rname, router in router_list.items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA,
-            os.path.join(CWD, "{}/zebra.conf".format(rname)),
-            "-M dplane_fpm_nl --asic-offload=notify_on_offload",
-        )
-        router.load_config(
-            TopoRouter.RD_SHARP, os.path.join(CWD, "{}/sharpd.conf".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            daemons=[
+                ("zebra", "-M dplane_fpm_nl --asic-offload=notify_on_offload"),
+                "sharpd",
+            ],
         )
         # Use the router's log directory path for fpm test data
         fpm_data_path = os.path.join(router.gearlogdir, "fpm_test.data")

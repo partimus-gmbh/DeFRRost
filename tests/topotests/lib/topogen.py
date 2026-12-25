@@ -1061,12 +1061,16 @@ class TopoRouter(TopoGear):
         TopoRouter.RD_SNMP, TopoRouter.RD_MGMTD, TopoRouter.RD_TRAP,
         TopoRouter.RD_FPM_LISTENER, TopoRouter.RD_BFD_DPLANE_LISTENER.
 
-        Possible `source` values are `None` for an empty config file, a path name which is
-        used directly, or a file name with no path components which is first looked for
-        directly and then looked for under a sub-directory named after router.
+        A daemon of FRR has no file of its own: load the router's frr.conf
+        with load_frr_config() and start the daemon with source `None` or
+        "". A source that names a file of such a daemon fails
+        (topotest.per_daemon_file()).
 
-        This API unfortunately allows for source to not exist for any and
-        all routers.
+        For RD_FRR and programs that are not daemons of FRR (snmpd), possible
+        `source` values are `None` for the file named after the program, a
+        path name which is used directly, or a file name with no path
+        components which is first looked for directly and then looked for
+        under a sub-directory named after router.
         """
         daemonstr = self.RD.get(daemon)
         if daemonstr is None:

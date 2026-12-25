@@ -58,13 +58,12 @@ There are several options that control the behavior of ``frr-reload``:
   needed by the script to do its job. The script should have write access to it
 * ``--daemon DAEMON``: by default ``frr-reload.py`` assumes that we are using
   integrated config and attempting to update the configuration for all daemons.
-  If this is not the case, e.g. each daemon has its individual config file,
-  then the delta can only be computed on a per-daemon basis. This option allows
-  the user to specify the daemon for which the config is intended. DAEMON
+  This option allows the user to compute the delta for one daemon alone, the
+  daemon for which the config is intended. DAEMON
   should be one of the keywords allowed in vtysh as an option for ``show
   running-config``.
 * ``--vty_socket VTY_SOCKET``: the socket to be used by vtysh to connect to the
   running daemons.
 * ``--overwrite``: overwrite the existing daemon config file with the new
   config after the delta has been applied. The file name will be ``frr.conf``
-  for integrate config, or ``DAEMON.conf`` when using per-daemon config files.
+  (the configuration of a router is one file, see :ref:`config-file`).

@@ -459,15 +459,9 @@ def setup_module(module):
                 extra_daemons=[("bgpd", "--model")],
             )
             continue
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_PIM, os.path.join(CWD, "{}/pim.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/evpn.conf".format(rname))
-        )
+        # the hosts' daemons run without configuration
+        for daemon in (TopoRouter.RD_ZEBRA, TopoRouter.RD_PIM, TopoRouter.RD_BGP):
+            router.load_config(daemon, "")
     tgen.start_router()
 
     hosts = []

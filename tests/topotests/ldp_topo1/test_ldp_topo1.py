@@ -130,9 +130,10 @@ def setup_module(module):
 
     # Starting Routers
     for i in range(1, 5):
-        net["r%s" % i].loadConf("zebra", "%s/r%s/zebra.conf" % (thisDir, i))
-        net["r%s" % i].loadConf("ospfd", "%s/r%s/ospfd.conf" % (thisDir, i))
-        net["r%s" % i].loadConf("ldpd", "%s/r%s/ldpd.conf" % (thisDir, i))
+        net["r%s" % i].loadConf("frr", "%s/r%s/frr.conf" % (thisDir, i))
+        net["r%s" % i].loadConf("zebra", "")
+        net["r%s" % i].loadConf("ospfd", "")
+        net["r%s" % i].loadConf("ldpd", "")
         tgen.gears["r%s" % i].start()
 
     #

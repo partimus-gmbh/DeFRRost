@@ -335,7 +335,7 @@ FRR_DAEMON_INFO(zebra, ZEBRA,
 	.proghelp =
 		"Daemon which manages kernel routing table management and\nredistribution between different routing protocols.",
 
-	.flags = FRR_NO_ZCLIENT,
+	.flags = FRR_NO_ZCLIENT | FRR_NO_SPLIT_CONFIG,
 
 	.signals = zebra_signals,
 	.n_signals = array_size(zebra_signals),

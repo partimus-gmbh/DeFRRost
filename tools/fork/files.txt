@@ -130,6 +130,8 @@ lib/yang_enum.c
 lib/yang_enum.h
 mgmtd/mgmt_be_reply.c
 mgmtd/mgmt_be_reply.h
+mgmtd/mgmt_conf_files.c
+mgmtd/mgmt_conf_files.h
 mgmtd/mgmt_edit_way.c
 mgmtd/mgmt_edit_way.h
 mgmtd/mgmt_mdcli.c
@@ -316,6 +318,7 @@ tests/lib/test_zclient_redist_vrf.c
 tests/lib/test_zclient_refused_encode.c
 tests/lib/test_zclient_vrf_default.c
 tests/mgmtd/test_mgmt_be_reply.c
+tests/mgmtd/test_mgmt_conf_files.c
 tests/mgmtd/test_mgmt_edit_way.c
 tests/mgmtd/test_mgmt_owner.c
 tests/pathd/test_srte_policy_name.c

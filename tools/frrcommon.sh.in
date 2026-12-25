@@ -30,10 +30,8 @@ FRR_USER="@enable_user@" # frr
 FRR_GROUP="@enable_group@" # frr
 FRR_VTY_GROUP="@enable_vty_group@" # frrvty
 FRR_CONFIG_MODE="@enable_configfile_mask@" # 0600
-# started with every configuration, and the daemons whose files mgmtd reads
-# (python/mgmt_backends.py)
+# started with every configuration (python/mgmt_backends.py)
 MGMT_ALWAYS_STARTED="@MGMT_ALWAYS_STARTED@" # mgmtd zebra staticd
-MGMT_OWNED_FILES="@MGMT_OWNED_FILES@" # the daemons marked "owned" there
 
 # ORDER MATTERS FOR $DAEMONS!
 # - keep zebra first
@@ -140,22 +138,15 @@ daemon_list() {
 #
 
 # A configuration that sets the leaf /frr-defaults:defaults/profile has
-# chosen its profile: a section mgmtd reads holds it, of frr.conf (through
-# vtysh -b), of mgmtd.conf or of the per-daemon files of the daemons mgmtd
-# reads the files of. Only the section counts, the text before its divider
-# may name the container in a comment, and only the leaf: an empty
-# container chooses nothing. The leaf is the container's only member.
+# chosen its profile: the section of frr.conf holds it. Only the section
+# counts, the text before its divider may name the container in a
+# comment, and only the leaf: an empty container chooses nothing. The leaf
+# is the container's only member.
 profile_chosen() {
-	local f
-
-	for f in frr mgmtd $MGMT_OWNED_FILES; do
-		[ -r "$C_PATH/$f.conf" ] || continue
-		sed -n '/^[[:space:]]*yang-config[[:space:]][[:space:]]*json\([[:space:]][[:space:]]*replace\)\{0,1\}[[:space:]]*$/,$p' \
-			"$C_PATH/$f.conf" | tr -d ' \t\r\n' |
-			grep -q '"frr-defaults:defaults":{"\(frr-defaults:\)\{0,1\}profile":' &&
-			return 0
-	done
-	return 1
+	[ -r "$C_PATH/frr.conf" ] || return 1
+	sed -n '/^[[:space:]]*yang-config[[:space:]][[:space:]]*json\([[:space:]][[:space:]]*replace\)\{0,1\}[[:space:]]*$/,$p' \
+		"$C_PATH/frr.conf" | tr -d ' \t\r\n' |
+		grep -q '"frr-defaults:defaults":{"\(frr-defaults:\)\{0,1\}profile":'
 }
 
 # The profile of defaults is the leaf /frr-defaults:defaults/profile of the
@@ -181,7 +172,7 @@ profile_check() {
 }
 
 daemon_prep() {
-	local daemon inst cfg
+	local daemon inst
 	daemon="$1"
 	inst="$2"
 	[ "$daemon" = "watchfrr" ] && return 0
@@ -189,12 +180,6 @@ daemon_prep() {
 		log_failure_msg "cannot start $daemon${inst:+ (instance $inst)}: daemon binary not installed"
 		return 1
 	}
-	[ -r "$C_PATH/frr.conf" ] && return 0
-
-	cfg="$C_PATH/$daemon${inst:+-$inst}.conf"
-	if [ ! -r "$cfg" ]; then
-		install -g "$FRR_GROUP" -o "$FRR_USER" -m "$FRR_CONFIG_MODE" /dev/null "$cfg"
-	fi
 	return 0
 }
 

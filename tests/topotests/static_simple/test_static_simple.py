@@ -48,9 +48,7 @@ def tgen(request):
         #
         # router.load_frr_config()
         # and select daemons to run
-        router.load_config(TopoRouter.RD_ZEBRA, "zebra.conf")
-        router.load_config(TopoRouter.RD_MGMTD)
-        router.load_config(TopoRouter.RD_STATIC)
+        router.load_frr_config("frr.conf", daemons=["zebra", "mgmtd", "staticd"])
 
     tgen.start_router()
     yield tgen

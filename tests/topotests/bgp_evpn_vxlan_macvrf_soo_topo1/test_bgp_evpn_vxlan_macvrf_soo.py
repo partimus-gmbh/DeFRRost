@@ -51,7 +51,7 @@ from lib.common_config import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd, pytest.mark.ospfd]
 
 # PE1 and PE2 run bgpd --model: BGP and EVPN are the YANG section of their
-# frr.conf. P1 and the hosts run no BGP and keep their per daemon files.
+# frr.conf. P1 and the hosts run no BGP in the model.
 MODEL_ROUTERS = ("PE1", "PE2")
 ROOT = "/frr-services:services"
 DOMAIN = ROOT + "/domain[name='dc']"
@@ -190,14 +190,9 @@ def setup_module(mod):
                 extra_daemons=[("bgpd", "--model")],
             )
             continue
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_OSPF, os.path.join(CWD, "{}/ospfd.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            daemons=["zebra", "ospfd", "bgpd"],
         )
     tgen.start_router()
 

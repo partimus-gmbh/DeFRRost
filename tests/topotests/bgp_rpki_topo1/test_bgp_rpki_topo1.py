@@ -95,16 +95,9 @@ def setup_module(mod):
                 daemons=["zebra", "staticd", ("bgpd", "--model -M bgpd_rpki")]
             )
             continue
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_STATIC, os.path.join(CWD, "{}/staticd.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_BGP,
-            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-            "--model",
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            daemons=["zebra", "staticd", ("bgpd", "--model")],
         )
 
     tgen.gears["r2"].run("ip link add vrf10 type vrf table 10")

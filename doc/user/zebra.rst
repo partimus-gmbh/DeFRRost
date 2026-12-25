@@ -115,12 +115,13 @@ Configuration Addresses behaviour
 
 At startup, *Zebra* will first discover the underlying networking objects
 from the operating system. This includes interfaces, addresses of
-interfaces, static routes, etc. Then, it will read the configuration
-file, including its own interface addresses, static routes, etc. All this
+interfaces, static routes, etc. Then it gets its configuration, including
+its own interface addresses, static routes, etc., from :file:`frr.conf`
+through *mgmtd*: *zebra* reads no configuration file of its own. All this
 information comprises the operational context from *Zebra*. But
 configuration context from *Zebra* will remain the same as the one from
-:file:`zebra.conf` config file. As an example, executing the following
-:clicmd:`show running-config` will reflect what was in :file:`zebra.conf`.
+:file:`frr.conf`. As an example, executing the following
+:clicmd:`show running-config` will reflect what was in :file:`frr.conf`.
 In a similar way, networking objects that are configured outside of the
 *Zebra* like *iproute2* will not impact the configuration context from
 *Zebra*. This behaviour permits you to continue saving your own config

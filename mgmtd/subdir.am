@@ -47,6 +47,7 @@ mgmtd_libmgmtd_a_SOURCES = \
 	mgmtd/mgmt_edit_way.c \
 	mgmtd/mgmt_be_adapter.c \
 	mgmtd/mgmt_be_reply.c \
+	mgmtd/mgmt_conf_files.c \
 	mgmtd/mgmt_startup.c \
 	mgmtd/mgmt_fe_adapter.c \
 	mgmtd/mgmt_history.c \
@@ -67,6 +68,7 @@ noinst_HEADERS += \
 	mgmtd/mgmt.h \
 	mgmtd/mgmt_be_adapter.h \
 	mgmtd/mgmt_be_reply.h \
+	mgmtd/mgmt_conf_files.h \
 	mgmtd/mgmt_startup.h \
 	mgmtd/mgmt_ds.h \
 	mgmtd/mgmt_edit_way.h \

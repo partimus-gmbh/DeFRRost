@@ -15,19 +15,16 @@ frr-test-config is model-driven, mgmtd still has its legacy command
 
 - the command on a terminal session (vtysh -c), set and "no";
 - the command in a file loaded with vtysh -f, next to an affinity map;
-- the MD-CLI sets the same value, the legacy "no" form is refused too;
-- the command in mgmtd's own file of the per-daemon configuration (r2),
-  read by mgmtd at startup next to an affinity map.
+- the MD-CLI sets the same value, the legacy "no" form is refused too.
 """
 
-import glob
 import os
 
 import pytest
 from lib import topotest
 from lib.md_cli import md_ok
 from lib.mgmt_edit import config, datastore, rejections
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
@@ -39,15 +36,11 @@ MESSAGE = "frr-test-config is model-driven, the MD-CLI configures it"
 
 @pytest.fixture(scope="module")
 def tgen(request):
-    tgen = Topogen({"s1": ("r1",), "s2": ("r2",)}, request.module.__name__)
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(
         os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd"]
     )
-    r2 = tgen.gears["r2"]
-    r2.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r2/zebra.conf"))
-    r2.load_config(TopoRouter.RD_MGMTD, os.path.join(CWD, "r2/mgmtd.conf"))
-    r2.load_config(TopoRouter.RD_STATIC)
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -149,21 +142,6 @@ def test_no_form(tgen):
     assert not rejections(legacy(r1, ["affinity-map legacy bit-position 7"]))
     expect_map(r1, "legacy")
     legacy(r1, ["no affinity-map legacy"])
-
-
-def test_per_daemon_file(tgen):
-    """mgmtd reads its own file of the per-daemon configuration at startup:
-    the legacy command is refused there too, the affinity map of the same
-    file applies."""
-    r2 = tgen.gears["r2"]
-    expect_map(r2, "legacy")
-    assert value_of(r2) is None
-    assert value_of(r2, "candidate") is None
-    logs = ""
-    for fname in glob.glob(os.path.join(r2.gearlogdir, "mgmtd*")):
-        with open(fname, errors="replace") as f:
-            logs += f.read()
-    assert MESSAGE in logs, "no refusal in the mgmtd logs of r2"
 
 
 if __name__ == "__main__":

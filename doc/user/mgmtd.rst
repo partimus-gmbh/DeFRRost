@@ -284,13 +284,14 @@ chains by it. MGMTd sends it only once its startup configuration is
 complete, so that a backend never runs on part of it, and one that outlived
 a restart of MGMTd alone keeps its lists, route-maps, profile, host and
 logging settings and key chains instead of losing them until the
-configuration is loaded again:
-
-- MGMTd has read its own configuration files, and
-- when the integrated configuration file (:file:`frr.conf`) exists at
-  MGMTd's start, a load of a configuration file has ended: the first
-  ``vtysh -b`` or ``vtysh -f`` (also through :ref:`frr-reload`) after the
-  start. A load that fails, or whose vtysh goes away, ends it as well.
+configuration is loaded again: when the integrated configuration file
+(:file:`frr.conf`) exists at MGMTd's start, a load of a configuration file
+has ended, the first ``vtysh -b`` or ``vtysh -f`` (also through
+:ref:`frr-reload`) after the start. A load that fails, or whose vtysh goes
+away, ends it as well. MGMTd reads no configuration file itself, neither
+:file:`mgmtd.conf` nor the file of a daemon it holds: beside
+:file:`frr.conf` it names such files in a warning, without :file:`frr.conf`
+its start fails and names them (:ref:`config-file`).
 
 When neither happens, MGMTd sends the backends the configuration it holds
 60 seconds after its start and logs a warning. A backend waits as long for
@@ -330,13 +331,7 @@ goes. A backend that outlives MGMTd and holds configuration therefore gets
 its first configuration only once running is whole, and running is whole
 only once a complete configuration was applied:
 
-- no :file:`frr.conf` exists and MGMTd opened, read to its end and
-  committed every one of its own files that exists, their YANG sections
-  included, without an error. A file that is absent is fine, a file that
-  exists and cannot be read is not, nor is a line MGMTd does not know, a
-  YANG section it refuses, a group of lines whose commit it refused on the
-  way, or an ``exit`` or ``quit`` at the top level with more lines behind
-  it; or
+- no :file:`frr.conf` exists: MGMTd starts without configuration; or
 - ``vtysh -b`` read the whole of :file:`frr.conf` without an error of its
   own and every command and commit of it succeeded: it says so to MGMTd at
   the end of its load. An ``exit`` or ``quit`` at the top level with more
@@ -354,8 +349,7 @@ Until then the backend keeps what it holds and forwards on it, checks each
 commit as above without applying it, and is shown ``not in sync``. To bring
 it into sync, fix what failed (``show mgmt backend-adapter all`` and the log
 of MGMTd tell what it waits for) and load the complete configuration again
-with ``vtysh -b``. Without :file:`frr.conf`, restart MGMTd once its own
-files read. The backend then gets running as its first configuration and
+with ``vtysh -b``. The backend then gets running as its first configuration and
 drops everything it held that running does not have. A backend that holds
 nothing gets running when the startup configuration is complete, at the
 latest after the 60 seconds.

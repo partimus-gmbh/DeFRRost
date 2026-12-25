@@ -56,13 +56,15 @@ def setup_module(mod):
     tgen.start_topology()
 
     r1 = tgen.gears["r1"]
-    r1.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
-    r1.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r1/bgpd.conf"), "--model")
+    r1.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", ("bgpd", "--model")]
+    )
     r1.start()
 
     r2 = tgen.gears["r2"]
-    r2.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r2/zebra.conf"))
-    r2.load_config(TopoRouter.RD_BGP, os.path.join(CWD, "r2/bgpd.conf"), "--model")
+    r2.load_frr_config(
+        os.path.join(CWD, "r2/frr.conf"), daemons=["zebra", ("bgpd", "--model")]
+    )
     r2.start()
 
 

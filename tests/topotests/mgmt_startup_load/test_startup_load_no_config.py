@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-No configuration at all, neither frr.conf nor a file mgmtd reads itself:
+No configuration at all, neither frr.conf nor a per-daemon file:
 mgmtd's startup configuration is complete once it looked for its files,
 zebra and staticd get their (empty) first configuration right away.
 """
@@ -23,7 +23,7 @@ from startup_lib import OWN_FILES, startup_config, wait_first_config
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
-# the files whose configuration mgmtd takes
+# the files of a start: frr.conf, and those a start names when they exist
 MGMTD_READS = [
     "frr.conf",
     "mgmtd.conf",

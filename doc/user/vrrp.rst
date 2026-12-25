@@ -87,8 +87,8 @@ VRRP is configured on a per-interface basis. The configuration is mgmtd's:
 the commands below go to mgmtd, which holds them in its running
 configuration and gives them to vrrpd as its backend. A restart of vrrpd
 alone keeps them, and vrrpd's own vty takes none of them. mgmtd also holds
-vrrpd's host and logging settings and reads ``vrrpd.conf`` when it starts,
-vrrpd reads no file of its own.
+vrrpd's host and logging settings, which it takes from :file:`frr.conf`.
+Neither mgmtd nor vrrpd reads ``vrrpd.conf``.
 
 There is no ``vrrp default`` command: a group created after it took the
 values it set, which were state of vrrpd outside the model, while a new

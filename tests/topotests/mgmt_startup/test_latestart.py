@@ -11,7 +11,7 @@ is present during launch.
 """
 
 import pytest
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 from util import _test_staticd_late_start
 
 pytestmark = [pytest.mark.staticd, pytest.mark.mgmtd]
@@ -28,9 +28,7 @@ def tgen(request):
     tgen = Topogen(topodef, request.module.__name__)
     tgen.start_topology()
 
-    # configure mgmtd using current mgmtd config file
-    tgen.gears["r1"].load_config(TopoRouter.RD_ZEBRA, "zebra.conf")
-    tgen.gears["r1"].load_config(TopoRouter.RD_MGMTD)
+    tgen.gears["r1"].load_frr_config(daemons=["zebra"])
 
     # Explicit disable staticd now..
     tgen.gears["r1"].disableDaemons(["staticd"])
