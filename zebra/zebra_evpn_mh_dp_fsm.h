@@ -553,8 +553,8 @@ struct zevpn_dp_loop {
 struct zevpn_dp_start {
 	/* mgmtd's configuration is complete */
 	bool configured;
-	/* the node has an address its segments' routes are sent from */
-	bool originator;
+	/* an instance serves: bgpd is told of the segments, and can say who forwards */
+	bool overlay;
 	/* bgpd's EVPN_REPLAY_SYNC was echoed since the loop started */
 	bool echoed;
 	/* zebra's queue of EVPN messages is empty at this moment */
@@ -573,7 +573,7 @@ extern bool zevpn_dp_start_peers(const struct zevpn_dp_facts *facts,
 enum zevpn_dp_loop_event_kind {
 	/* the time wake has come, or something of struct zevpn_dp_start changed */
 	ZEVPN_DP_LOOP_TIMER,
-	/* a role, the peers, the originator address or bypass changed */
+	/* a role, the peers or bypass changed */
 	ZEVPN_DP_LOOP_CHANGE,
 	/* a device record changed, or a tc event came */
 	ZEVPN_DP_LOOP_BELL,

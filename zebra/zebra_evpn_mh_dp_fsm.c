@@ -2073,7 +2073,7 @@ static void loop_start_step(struct zevpn_dp_loop *loop, const struct zevpn_dp_st
 		loop->configured_since = now;
 	loop->echoed = loop->echoed || start->echoed;
 	loop->queue_drained = loop->queue_drained || (loop->echoed && start->queue_empty);
-	if (!start->configured || !start->originator || !loop->queue_drained || !start->peers_here)
+	if (!start->configured || !start->overlay || !loop->queue_drained || !start->peers_here)
 		loop->ready_since = 0;
 	else if (!loop->ready_since)
 		loop->ready_since = now;

@@ -3400,7 +3400,7 @@ static bool loop_index_waits(void)
 /* ---- the start ---- */
 
 /* When the start is over, in ms after the loop began, -1: not within 200 s. */
-static int64_t start_takes(int64_t configured, int64_t originator, int64_t echoed, int64_t drained,
+static int64_t start_takes(int64_t configured, int64_t overlay, int64_t echoed, int64_t drained,
 			   int64_t peers, int64_t peers_gone)
 {
 	struct zevpn_dp_start none = {};
@@ -3414,7 +3414,7 @@ static int64_t start_takes(int64_t configured, int64_t originator, int64_t echoe
 	for (int64_t ms = 0; ms <= 200000 && over < 0 && !p.broken; ms += 100) {
 		p.start = none;
 		p.start.configured = configured >= 0 && ms >= configured;
-		p.start.originator = originator >= 0 && ms >= originator;
+		p.start.overlay = overlay >= 0 && ms >= overlay;
 		p.start.echoed = echoed >= 0 && ms >= echoed;
 		p.start.queue_empty = drained >= 0 && ms >= drained;
 		p.start.peers_here = peers >= 0 && ms >= peers &&

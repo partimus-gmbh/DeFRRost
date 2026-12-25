@@ -54,7 +54,7 @@ extern void zebra_evpn_mh_dp_es_changed(struct zebra_evpn_es *es);
 
 /*
  * One of the things that end the start is another one: the configuration is
- * complete, the originator address, the peers with an ES route of a segment.
+ * complete, an instance serves, the peers with an ES route of a segment.
  */
 extern void zebra_evpn_mh_dp_start_bell(void);
 

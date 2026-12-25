@@ -348,7 +348,7 @@ static bool kernel_look_in_steps(void)
 /* the segment has the peers .2 and .3 under the indexes 1 and 2 */
 static struct mdl_node node_make(bool not_df)
 {
-	struct mdl_node node = { .originator = true };
+	struct mdl_node node = { .overlay = true };
 
 	node.es[0].port = PORT;
 	node.es[0].not_df = not_df;
@@ -813,7 +813,7 @@ enum becomes {
 /* what a verdict of a segment stands on */
 struct digest {
 	struct mdl_es es;
-	bool originator;
+	bool overlay;
 	struct mdl_link port;
 	bool unplaced;
 	uint32_t bridge;
@@ -2458,7 +2458,7 @@ static void digest(struct sys *s)
 
 		memset(&now, 0, sizeof(now));
 		now.es = *es;
-		now.originator = s->node.originator;
+		now.overlay = s->node.overlay;
 		now.port = s->heard.links[es->port];
 		now.unplaced = s->unplaced[es->port];
 		if (bridge)
@@ -2761,7 +2761,7 @@ static void judge_start(struct sys *s, const struct zevpn_dp_start *start)
 			s->configured_since = s->now;
 		if (s->start.echoed && s->start.queue_empty)
 			s->drained = true;
-		ready = s->start.configured && s->start.originator && s->drained && peers;
+		ready = s->start.configured && s->start.overlay && s->drained && peers;
 		if (!ready)
 			s->ready_since = 0;
 		else if (!s->ready_since)
@@ -2887,7 +2887,7 @@ static void sys_init(struct sys *s, const struct mdl_node *node)
 		s->routed[e] = node->es[e].peer_count;
 	s->start = (struct zevpn_dp_start){
 		.configured = true,
-		.originator = node->originator,
+		.overlay = node->overlay,
 		.echoed = true,
 		.queue_empty = true,
 	};
@@ -3210,7 +3210,7 @@ static void peers_set(struct mdl_es *es, uint8_t a, uint8_t b, uint8_t c)
 /* one segment, with the peers named */
 static struct mdl_node node_of(bool not_df, uint8_t a, uint8_t b, uint8_t c)
 {
-	struct mdl_node node = { .originator = true };
+	struct mdl_node node = { .overlay = true };
 
 	node.es[0].port = PORT;
 	node.es[0].not_df = not_df;
@@ -4413,7 +4413,7 @@ static struct mdl_node node_kind(unsigned int kind)
 		node.es[0].bypass = true;
 		break;
 	case 3:
-		node.originator = false;
+		node.overlay = false;
 		peers_set(&node.es[0], 0, 0, 0);
 		break;
 	case 4:

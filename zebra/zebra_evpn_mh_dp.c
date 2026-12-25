@@ -211,7 +211,7 @@ static struct zevpn_dp_start dp_start_facts(void)
 {
 	return (struct zevpn_dp_start){
 		.configured = zrouter.mgmt_config_ready,
-		.originator = !ipaddr_is_zero(&zmh_info->es_originator_ip),
+		.overlay = zmh_info->es_overlay,
 		.echoed = dp.echoed,
 		.queue_empty = zebra_rib_queue_evpn_empty(),
 		/* only the start asks for it */

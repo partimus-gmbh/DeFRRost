@@ -2349,7 +2349,7 @@ static void zebra_evpn_es_re_eval_send_to_client(struct zebra_evpn_es *es,
 
 	old_ready = !!(es->flags & ZEBRA_EVPNES_READY_FOR_BGP);
 
-	if ((es->flags & ZEBRA_EVPNES_LOCAL) && !ipaddr_is_zero(&zmh_info->es_originator_ip))
+	if ((es->flags & ZEBRA_EVPNES_LOCAL) && zmh_info->es_overlay)
 		es->flags |= ZEBRA_EVPNES_READY_FOR_BGP;
 	else
 		es->flags &= ~ZEBRA_EVPNES_READY_FOR_BGP;
@@ -3756,14 +3756,36 @@ static enum zevpn_ep_base_answer zebra_evpn_es_base_answer(struct zebra_evpn *ze
 }
 
 /*
+ * The address of the segments' routes, all zeros without one: bgpd takes its
+ * router ID then, as for a VNI. overlay: an instance serves, so that there is
+ * somebody to forward for. bgpd is told of the segments as long as that is so.
+ */
+static void zebra_evpn_es_originator_set(const struct ipaddr *originator_ip, bool overlay)
+{
+	struct listnode *node;
+	struct zebra_evpn_es *es;
+
+	zmh_info->es_originator_ip = *originator_ip;
+	zmh_info->es_overlay = overlay;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("es originator ip set to %pIA%s", &zmh_info->es_originator_ip,
+			   overlay ? "" : ", no instance serves");
+	zebra_evpn_mh_dp_start_bell();
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
+		if (overlay && CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
+			zebra_evpn_es_send_add_to_client(es);
+		else
+			zebra_evpn_es_re_eval_send_to_client(es, true /* es_evi_re_reval */);
+	}
+}
+
+/*
  * called when an EVPN stands somewhere else, or its local vtep-ip is another
  * one. The base has one, a base that loses it gives way to another EVPN.
  */
 void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 {
-	struct listnode *node;
-	struct zebra_evpn_es *es;
-
 	switch (zebra_evpn_es_base_answer(zevpn)) {
 	case ZEVPN_EP_BASE_NONE:
 		return;
@@ -3784,35 +3806,19 @@ void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 	}
 
 	/* update local VTEP-IP */
-	if (ipaddr_is_same(&zmh_info->es_originator_ip, &zevpn->pair.source))
-		return;
-
-	zmh_info->es_originator_ip = zevpn->pair.source;
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("es originator ip set to %pIA", &zmh_info->es_originator_ip);
-	zebra_evpn_mh_dp_start_bell();
-
-	/* if originator ip changes we need to update bgp */
-	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
-		zebra_evpn_es_role_eval(es, __func__);
-
-		if (es->flags & ZEBRA_EVPNES_READY_FOR_BGP)
-			zebra_evpn_es_send_add_to_client(es);
-		else
-			zebra_evpn_es_re_eval_send_to_client(es,
-					true /* es_evi_re_reval */);
-	}
+	if (!ipaddr_is_same(&zmh_info->es_originator_ip, &zevpn->pair.source))
+		zebra_evpn_es_originator_set(&zevpn->pair.source, true);
 }
 
 /*
  * called when a vni is removed or its tunnel's end serves no more, or lost its
  * local vtep-ip. The segments keep the address until the instances have looked
  * where they stand: one that is made again, or another one, can have it then.
+ * Without a base any of them can be the last one that serves.
  */
 void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn)
 {
-	if (zmh_info->es_base_evpn != zevpn)
+	if (zmh_info->es_base_evpn && zmh_info->es_base_evpn != zevpn)
 		return;
 
 	zmh_info->es_base_evpn = NULL;
@@ -3830,31 +3836,32 @@ void zebra_evpn_es_base_settle(void)
 		zebra_evpn_es_base_seek();
 }
 
-/* Another base for the one that was lost, now. Every end of the originator is here. */
+static bool zebra_evpn_es_serves(struct zebra_evpn *zevpn, void *arg)
+{
+	return zevpn->held.has;
+}
+
+/*
+ * Another base for the one that was lost, now. Without one the address goes, and
+ * the segments stay with bgpd while an instance serves. Every end of the
+ * originator and of the overlay is here.
+ */
 void zebra_evpn_es_base_seek(void)
 {
-	struct listnode *node;
-	struct zebra_evpn_es *es;
+	const struct ipaddr none = { .ipa_type = IPADDR_V4 };
+	const bool lost = !ipaddr_is_zero(&zmh_info->es_originator_ip);
+	bool overlay;
 
-	if (zmh_info->es_base_evpn || ipaddr_is_zero(&zmh_info->es_originator_ip))
+	if (zmh_info->es_base_evpn)
 		return;
-
-	zebra_evpn_es_get_one_base_evpn();
+	if (lost)
+		zebra_evpn_es_get_one_base_evpn();
 	if (zmh_info->es_base_evpn)
 		return;
 
-	/* couldn't locate an eligible base evpn */
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("es originator ip cleared");
-
-	memset(&zmh_info->es_originator_ip, 0, sizeof(struct ipaddr));
-	SET_IPADDR_V4(&zmh_info->es_originator_ip);
-	zebra_evpn_mh_dp_start_bell();
-	/* lost originator ip */
-	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
-		zebra_evpn_es_re_eval_send_to_client(es, true /* es_evi_re_reval */);
-	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
-		zebra_evpn_es_role_eval(es, __func__);
+	overlay = !!zevpn_l2_find(zebra_evpn_es_serves, NULL);
+	if (lost || overlay != zmh_info->es_overlay)
+		zebra_evpn_es_originator_set(&none, overlay);
 }
 
 /* Whether an L2-VNI is "eligible" to be followed */

@@ -301,6 +301,8 @@ struct zebra_evpn_mh_info {
 	 */
 	struct zebra_evpn *es_base_evpn;
 	struct ipaddr es_originator_ip;
+	/* an instance serves: bgpd is told of the segments, also without an address */
+	bool es_overlay;
 	/* the last number of a segment or of an EVI at one (evpn_df_life()) */
 	uint64_t df_numbers;
 	/*
