@@ -966,7 +966,22 @@ enum zebra_rnh_entry_word zebra_rnh_entry_word(const struct zebra_rnh_entry *ent
 		return ZEBRA_RNH_ENTRY_NOTHING;
 	if (entry->installed)
 		return ZEBRA_RNH_ENTRY_ANSWERS;
-	return entry->queued ? ZEBRA_RNH_ENTRY_SILENT : ZEBRA_RNH_ENTRY_NOTHING;
+	if (entry->queued)
+		return ZEBRA_RNH_ENTRY_SILENT;
+	return entry->refused ? ZEBRA_RNH_ENTRY_KEPT : ZEBRA_RNH_ENTRY_NOTHING;
+}
+
+void zebra_rnh_node_result(struct zebra_rnh_node *node, bool entry, bool taken)
+{
+	if (!taken) {
+		/* what is there is there still */
+		node->refused = node->refused || (entry && node->has);
+		return;
+	}
+	node->has = true;
+	node->passed = !entry;
+	if (entry)
+		node->refused = false;
 }
 
 /* What the entry of the node says about the prefixes the node covers */
@@ -1160,6 +1175,9 @@ enum zebra_rnh_look_step zebra_rnh_look_step(const struct zebra_rnh_look *look)
 {
 	if (look->silent)
 		return ZEBRA_RNH_LOOK_WAIT;
+	/* it can last, so a question that is asked again is not left waiting */
+	if (look->kept && look->same)
+		return look->force || look->owed ? ZEBRA_RNH_LOOK_REPEAT : ZEBRA_RNH_LOOK_NOTHING;
 	if (look->force || look->owed)
 		return ZEBRA_RNH_LOOK_TELL;
 	if (!look->resolved && !look->answered)

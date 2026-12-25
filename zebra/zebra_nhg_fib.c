@@ -78,6 +78,30 @@ enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fib_event
 	assert(!"Reached end of function we should never hit");
 }
 
+bool nhg_fib_keeps(const struct nhg_fib_state *state, bool keeps)
+{
+	return !keeps && state->installed && !state->queued && !state->stale;
+}
+
+bool nhg_fib_kept_end(enum nhg_fib_event event)
+{
+	switch (event) {
+	case NHG_FIB_TAKEN_BEFORE:
+	case NHG_FIB_ACCEPTED:
+	case NHG_FIB_LOST:
+	case NHG_FIB_FORGOTTEN:
+		return true;
+	case NHG_FIB_WANTED:
+	case NHG_FIB_OUTDATED:
+	case NHG_FIB_EXCHANGED:
+	case NHG_FIB_SENT:
+	case NHG_FIB_NOT_SENT:
+	case NHG_FIB_REFUSED:
+		break;
+	}
+	return false;
+}
+
 static bool same_member(const struct nhg_fib_member *a, const struct nhg_fib_member *b)
 {
 	return a->id == b->id && a->weight == b->weight && a->request == b->request;
