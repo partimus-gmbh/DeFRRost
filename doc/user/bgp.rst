@@ -2066,6 +2066,35 @@ and used as the source VNI for sending traffic to the destination IP-VRF.
 Note that in FRR, Downstream VNI requires the use of single VXLAN devices (SVD)
 for the dataplane and will not work with traditional VXLAN devices.
 
+A downstream VNI route leaves through a single VXLAN device: the device of the
+L3VNI of the route's VRF; else the device of the L3VNI of the route's VNI, if
+that VNI is an L3VNI of this router; else the device of the L3VNI of the
+instance the route was leaked from (in JSON ``namedVrf``). Each L3VNI lends its
+device only while it is up. A route none of these serves stays inactive, also
+in a VRF without an L3VNI and also when the router has a single VXLAN device
+only: no device is guessed, and its nexthop names no interface until an L3VNI
+lends one. zebra chooses again whenever such an L3VNI comes up or goes down or
+the device's local address changes, without bgpd sending the route again.
+
+zebra keeps one remote neighbour entry per remote VTEP address, on the device of
+the first L3VNI that imported a route from that VTEP. A second single VXLAN
+device that sends to the same remote VTEP has no neighbour entry for it, and its
+routes to that VTEP do not forward: one remote VTEP is reached through one
+single VXLAN device.
+
+The route's encapsulation carries the local address of that device (``local``
+of ``ip link add ... type vxlan``) as its tunnel source, so its packets leave
+from the VTEP address and not from the address of the underlay interface the
+kernel's route to the remote VTEP uses. A device without a local address, or
+with one of the other address family than the remote VTEP, sends without a
+tunnel source, and the kernel uses that interface's address. A change of the
+device's local address applies to its routes at once. ``show ip route`` and
+``show ipv6 route`` show each such nexthop's tunnel source or why it has none
+(in JSON ``tunnelSource`` and ``tunnelSourceStatus``: ``set``,
+``no-local-address``, ``family-mismatch`` or ``no-device``), and zebra logs one line when it changes. A route whose
+gateway is reached through a downstream VNI route resolves to that route's
+nexthop and leaves the same way, with the same tunnel source.
+
 A downstream VNI route that is leaked further to another instance of the same
 router goes through the VRF device of the instance it was imported into, or
 keeps its VNI, as ``evpn-route-next-hop`` of the import says, as every leaked

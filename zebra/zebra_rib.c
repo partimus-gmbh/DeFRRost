@@ -40,6 +40,7 @@
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_ns.h"
+#include "zebra/zebra_rib_update.h"
 #include "zebra/zebra_rnh.h"
 #include "zebra/zebra_routemap.h"
 #include "zebra/zebra_vrf.h"
@@ -56,8 +57,7 @@
 DEFINE_MGROUP(ZEBRA, "zebra");
 
 DEFINE_MTYPE(ZEBRA, RE,       "Route Entry");
-DEFINE_MTYPE_STATIC(ZEBRA, RIB_DEST,       "RIB destination");
-DEFINE_MTYPE_STATIC(ZEBRA, RIB_UPDATE_CTX, "Rib update context object");
+DEFINE_MTYPE_STATIC(ZEBRA, RIB_DEST, "RIB destination");
 DEFINE_MTYPE_STATIC(ZEBRA, WQ_WRAPPER, "WQ wrapper");
 
 /*
@@ -4820,8 +4820,8 @@ rib_update_handle_kernel_route_down_possibility(struct route_node *rn,
 }
 
 
-/* Schedule route nodes to be processed if they match the type */
-static void rib_update_route_node(struct route_node *rn, int type,
+/* Schedule route nodes to be processed if they match the types */
+static void rib_update_route_node(struct route_node *rn, rib_update_types_t types,
 				  enum rib_update_event event)
 {
 	struct route_entry *re, *next;
@@ -4830,9 +4830,10 @@ static void rib_update_route_node(struct route_node *rn, int type,
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
 		if ((event == RIB_UPDATE_INTERFACE_DOWN ||
 		     event == RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED) &&
-		    type == re->type && type == ZEBRA_ROUTE_KERNEL)
+		    re->type == ZEBRA_ROUTE_KERNEL &&
+		    types == rib_update_types_of(ZEBRA_ROUTE_KERNEL))
 			rib_update_handle_kernel_route_down_possibility(rn, re);
-		else if (type == ZEBRA_ROUTE_ALL || type == re->type) {
+		else if (rib_update_types_has(types, re->type)) {
 			SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 			re_changed = true;
 		}
@@ -4843,8 +4844,8 @@ static void rib_update_route_node(struct route_node *rn, int type,
 }
 
 /* Schedule routes of a particular table (address-family) based on event. */
-void rib_update_table(struct route_table *table, enum rib_update_event event,
-		      int rtype)
+static void rib_update_table_types(struct route_table *table, enum rib_update_event event,
+				   rib_update_types_t types)
 {
 	struct route_node *rn;
 
@@ -4857,12 +4858,11 @@ void rib_update_table(struct route_table *table, enum rib_update_event event,
 			       : NULL;
 		vrf = zvrf ? zvrf->vrf : NULL;
 
-		zlog_debug("%s: %s VRF %s Table %u event %s Route type: %s", __func__,
-			   table->info ? afi2str(
-				   ((struct rib_table_info *)table->info)->afi)
+		zlog_debug("%s: %s VRF %s Table %u event %s Route types: 0x%" PRIx64, __func__,
+			   table->info ? afi2str(((struct rib_table_info *)table->info)->afi)
 				       : "Unknown",
 			   VRF_LOGNAME(vrf), zvrf ? zvrf->table_id : 0,
-			   rib_update_event2str(event), zebra_route_string(rtype));
+			   rib_update_event2str(event), types);
 	}
 
 	/* Walk all routes and queue for processing, if appropriate for
@@ -4886,11 +4886,11 @@ void rib_update_table(struct route_table *table, enum rib_update_event event,
 		case RIB_UPDATE_INTERFACE_DOWN:
 		case RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED:
 		case RIB_UPDATE_KERNEL:
-			rib_update_route_node(rn, ZEBRA_ROUTE_KERNEL, event);
+			rib_update_route_node(rn, rib_update_types_of(ZEBRA_ROUTE_KERNEL), event);
 			break;
 		case RIB_UPDATE_RMAP_CHANGE:
 		case RIB_UPDATE_OTHER:
-			rib_update_route_node(rn, rtype, event);
+			rib_update_route_node(rn, types, event);
 			break;
 		case RIB_UPDATE_MAX:
 			break;
@@ -4898,7 +4898,12 @@ void rib_update_table(struct route_table *table, enum rib_update_event event,
 	}
 }
 
-void rib_update_handle_vrf_all(enum rib_update_event event, int rtype)
+void rib_update_table(struct route_table *table, enum rib_update_event event, int rtype)
+{
+	rib_update_table_types(table, event, rib_update_types_of(rtype));
+}
+
+static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_update_types_t types)
 {
 	struct zebra_router_table *zrt;
 
@@ -4908,81 +4913,48 @@ void rib_update_handle_vrf_all(enum rib_update_event event, int rtype)
 
 	/* Just iterate over all the route tables, rather than vrf lookups */
 	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables)
-		rib_update_table(zrt->table, event, rtype);
+		rib_update_table_types(zrt->table, event, types);
 }
 
-struct rib_update_ctx {
-	enum rib_update_event event;
-	vrf_id_t vrf_id;
-	int type;
-};
-
-static struct rib_update_ctx *rib_update_ctx_init(vrf_id_t vrf_id, enum rib_update_event event,
-						  int type)
+void rib_update_handle_vrf_all(enum rib_update_event event, int rtype)
 {
-	struct rib_update_ctx *ctx;
-
-	ctx = XCALLOC(MTYPE_RIB_UPDATE_CTX, sizeof(struct rib_update_ctx));
-
-	ctx->event = event;
-	ctx->vrf_id = vrf_id;
-	ctx->type = type;
-
-	return ctx;
-}
-
-static void rib_update_ctx_fini(struct rib_update_ctx **ctx)
-{
-	XFREE(MTYPE_RIB_UPDATE_CTX, *ctx);
-}
-
-static void rib_update_handler(struct event *event)
-{
-	struct rib_update_ctx *ctx;
-
-	ctx = EVENT_ARG(event);
-
-	rib_update_handle_vrf_all(ctx->event, ctx->type);
-
-	rib_update_ctx_fini(&ctx);
+	rib_update_handle_vrf_all_types(event, rib_update_types_of(rtype));
 }
 
 /*
- * Thread list to ensure we don't schedule a ton of events
- * if interfaces are flapping for instance.
+ * One walk per kind of event waits at a time, so that flapping interfaces
+ * do not schedule a ton of them. Its book says which route types it walks.
  */
 static struct event *t_rib_update_threads[RIB_UPDATE_MAX];
+static struct rib_update_pending rib_update_pending[RIB_UPDATE_MAX];
+
+static void rib_update_handler(struct event *thread)
+{
+	enum rib_update_event event = EVENT_VAL(thread);
+
+	rib_update_handle_vrf_all_types(event, rib_update_run(&rib_update_pending[event]));
+}
 
 void rib_update_finish(void)
 {
 	int i;
 
-	for (i = RIB_UPDATE_KERNEL; i < RIB_UPDATE_MAX; i++) {
-		if (event_is_scheduled(t_rib_update_threads[i])) {
-			struct rib_update_ctx *ctx;
-
-			ctx = EVENT_ARG(t_rib_update_threads[i]);
-
-			rib_update_ctx_fini(&ctx);
-			event_cancel(&t_rib_update_threads[i]);
-		}
+	for (i = 0; i < RIB_UPDATE_MAX; i++) {
+		event_cancel(&t_rib_update_threads[i]);
+		rib_update_cancel(&rib_update_pending[i]);
 	}
 }
 
 /* Schedule a RIB update event for all vrfs */
 void rib_update(enum rib_update_event event, int type)
 {
-	struct rib_update_ctx *ctx;
-
-	if (event_is_scheduled(t_rib_update_threads[event]))
-		return;
-
 	if (zebra_router_in_shutdown())
 		return;
 
-	ctx = rib_update_ctx_init(0, event, type);
+	if (!rib_update_request(&rib_update_pending[event], type))
+		return;
 
-	event_add_event(zrouter.master, rib_update_handler, ctx, 0,
+	event_add_event(zrouter.master, rib_update_handler, NULL, event,
 			&t_rib_update_threads[event]);
 
 	if (IS_ZEBRA_DEBUG_EVENT)

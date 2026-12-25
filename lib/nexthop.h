@@ -52,6 +52,28 @@ enum nh_encap_type {
 /* Backup index value is limited */
 #define NEXTHOP_BACKUP_IDX_MAX 255
 
+/*
+ * Whether a nexthop with an EVPN (VXLAN) encapsulation has a tunnel source,
+ * and why not. zebra sets it when it resolves the nexthop.
+ */
+enum nexthop_tunnel_src_status {
+	/* not resolved as a VXLAN nexthop: nothing to tell */
+	NEXTHOP_TUNNEL_SRC_NONE = 0,
+	/* the local address of the VXLAN device */
+	NEXTHOP_TUNNEL_SRC_SET,
+	/* the VXLAN device has no local address */
+	NEXTHOP_TUNNEL_SRC_NO_LOCAL_ADDRESS,
+	/* the device's local address is not of the remote VTEP's family */
+	NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH,
+	/* no VXLAN device can send it: the nexthop is inactive */
+	NEXTHOP_TUNNEL_SRC_NO_DEVICE,
+};
+
+/* The status as a word of JSON output ("set", "no-local-address", ...) */
+extern const char *nexthop_tunnel_src_status2str(enum nexthop_tunnel_src_status status);
+/* The status in words for text output and logs */
+extern const char *nexthop_tunnel_src_status2text(enum nexthop_tunnel_src_status status);
+
 struct nh_res_info {
 	/* If resolved (by zebra typically), the resolving NHG ID and prefix */
 	uint32_t id;
@@ -147,6 +169,29 @@ struct nexthop {
 
 	/* Label(s) associated with this nexthop. */
 	struct mpls_label_stack *nh_label;
+
+	/*
+	 * The source address of the VXLAN tunnel of an EVPN nexthop, IPADDR_NONE
+	 * unless tunnel_src_status is NEXTHOP_TUNNEL_SRC_SET. Part of the
+	 * encapsulation like the label: compared, hashed and copied with it
+	 * (nexthop_copy_evpn_resolution()).
+	 * zebra resolves both from the VXLAN device the nexthop leaves through;
+	 * no daemon sets them and they do not cross ZAPI.
+	 */
+	struct ipaddr tunnel_src;
+	enum nexthop_tunnel_src_status tunnel_src_status;
+
+	/*
+	 * The VRF the route's owner named for an EVPN nexthop, as it sent it.
+	 * zebra may resolve the nexthop onto a VXLAN device of another VRF and
+	 * then rewrites vrf_id and ifindex; this keeps what it was asked, so
+	 * every resolution starts from the request and not from an earlier
+	 * answer. Identity like vrf_id: compared, hashed and copied
+	 * (nexthop_copy_evpn_resolution()). zebra
+	 * fills it when it reads the nexthop from ZAPI; VRF_DEFAULT on every
+	 * nexthop that is not EVPN.
+	 */
+	vrf_id_t named_vrf_id;
 
 	/* Count and index of corresponding backup nexthop(s) in a backup list;
 	 * only meaningful if the HAS_BACKUP flag is set.
@@ -280,6 +325,14 @@ extern unsigned int nexthop_level(const struct nexthop *nexthop);
 /* Copies to an already allocated nexthop struct */
 extern void nexthop_copy(struct nexthop *copy, const struct nexthop *nexthop,
 			 struct nexthop *rparent);
+/*
+ * Copy what zebra's resolution of an EVPN nexthop wrote onto it and the
+ * request it resolved: the tunnel source and its status, the named VRF.
+ * Every function that builds a nexthop from another one calls it, so none
+ * lists these fields itself: the copies here, and zebra's nexthop resolved
+ * through another one, which leaves as that one does.
+ */
+extern void nexthop_copy_evpn_resolution(struct nexthop *copy, const struct nexthop *nexthop);
 /* Copies to an already allocated nexthop struct, not including recurse info */
 extern void nexthop_copy_no_recurse(struct nexthop *copy,
 				    const struct nexthop *nexthop,
@@ -309,6 +362,8 @@ void nexthop_free_res_info(struct nexthop *nexthop);
 
 void nexthop_json_helper(struct json_object *json_nexthop, const struct nexthop *nexthop,
 			 bool display_vrfid, uint8_t rn_family, bool brief);
+/* ", tunnel source A" or ", no tunnel source (why)", nothing for no status */
+void nexthop_tunnel_src_vty(struct vty *vty, const struct nexthop *nexthop);
 void nexthop_vty_helper(struct vty *vty, const struct nexthop *nexthop,
 			bool display_vrfid, uint8_t rn_family);
 
