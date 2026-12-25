@@ -38,6 +38,11 @@ KINDS = {
         "ip link set member%(n)d master %(dev)s",
         "ip link set member%(n)d up",
     ],
+    # a port of its own, its other end is up
+    "veth": [
+        "ip link add %(dev)s type veth peer name member%(n)d",
+        "ip link set member%(n)d up",
+    ],
     "vlan": ["ip link add link trunk name %(dev)s type vlan id 10%(n)d"],
     "vxlan": [
         "ip link add %(dev)s type vxlan id 10%(n)d dstport 4789 local 10.0.0.1 nolearning"
@@ -352,24 +357,65 @@ def test_settings_stay_with_the_name(tgen, r1):
         )
 
 
-def test_vrf_device_renamed(tgen, r1):
+@pytest.fixture(scope="module")
+def without_staticd(tgen):
     """
-    A VRF device with a port in it, and a new one of its name with its own port.
-    staticd is not there: it ends by its own rule when a VRF comes whose name it
-    has with another number.
+    staticd ends by its own rule when a VRF comes whose name it has with another
+    number: it is not there from here on.
     """
     kill_router_daemons(tgen, "r1", ["staticd"], save_config=False)
-    for vrf, table, n in (("port1", 41, 1), ("port1", 42, 2)):
-        r1.cmd_raises("ip link add %s type vrf table %d" % (vrf, table))
-        r1.cmd_raises("ip link set dev %s up" % vrf)
-        r1.cmd_raises("ip link add member%d type dummy" % n)
-        r1.cmd_raises("ip link set dev member%d master %s" % (n, vrf))
-        r1.cmd_raises("ip link set dev member%d up" % n)
-        r1.cmd_raises("ip addr add 192.0.2.%d/24 dev member%d" % (n, n))
-        expect_as_kernel(tgen, r1, "made")
-        if n == 1:
-            rename(r1, "port1", "port1old")
-            expect_as_kernel(tgen, r1, "renamed")
+
+
+def make_vrf(router, n, name):
+    "The nth VRF device has the name and a port with an address."
+    for line in (
+        "ip link add %(dev)s type vrf table 4%(n)d",
+        "ip link set dev %(dev)s up",
+        "ip link add member%(n)d type dummy",
+        "ip link set dev member%(n)d master %(dev)s",
+        "ip link set dev member%(n)d up",
+        "ip addr add 192.0.2.%(n)d/24 dev member%(n)d",
+    ):
+        router.cmd_raises(line % {"dev": name, "n": n})
+
+
+def test_vrf_device_renamed(tgen, without_staticd, r1):
+    "A VRF device with a port in it, and back again."
+    make_vrf(r1, 1, "port1")
+    expect_as_kernel(tgen, r1, "made")
+    rename(r1, "port1", "port1old")
+    expect_as_kernel(tgen, r1, "renamed")
+    rename(r1, "port1old", "port1")
+    expect_as_kernel(tgen, r1, "renamed back")
+
+
+def test_vrf_device_renamed_and_a_new_one(tgen, without_staticd, r1):
+    "A new VRF device has the old name, with its own port."
+    make_vrf(r1, 1, "port1")
+    expect_as_kernel(tgen, r1, "made")
+    rename(r1, "port1", "port1old")
+    make_vrf(r1, 2, "port1")
+    expect_as_kernel(tgen, r1, "a new one")
+
+
+def test_vrf_device_renamed_and_deleted(tgen, without_staticd, r1):
+    "The VRF goes under its new name: its port is in no VRF."
+    make_vrf(r1, 1, "port1")
+    expect_as_kernel(tgen, r1, "made")
+    rename(r1, "port1", "port1old")
+    r1.cmd_raises("ip link del dev port1old")
+    expect_as_kernel(tgen, r1, "deleted")
+
+
+def test_two_vrf_devices_swap_their_names(tgen, without_staticd, r1):
+    "Each keeps its port over the names."
+    make_vrf(r1, 1, "port1")
+    make_vrf(r1, 2, "port1old")
+    expect_as_kernel(tgen, r1, "made")
+    rename(r1, "port1", "port1new")
+    rename(r1, "port1old", "port1")
+    rename(r1, "port1new", "port1old")
+    expect_as_kernel(tgen, r1, "swapped")
 
 
 def test_memory_leaks(tgen):
