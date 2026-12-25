@@ -1542,6 +1542,15 @@ tests_bgpd_test_bgp_evpn_nlri_label_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_nlri_label_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_nlri_label_SOURCES = tests/bgpd/test_bgp_evpn_nlri_label.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_nlri_label.py
+# the route of a host of this node beside a peer's: every state and sequence
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_own
+endif
+tests_bgpd_test_bgp_evpn_own_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_own_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_own_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_own_SOURCES = tests/bgpd/test_bgp_evpn_own.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_own.py
 # a queued update keeps the labels it was queued with
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_adv_labels
