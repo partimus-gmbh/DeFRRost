@@ -349,6 +349,7 @@ tests/bgpd/test_bgp_evpn_es_want.c
 tests/bgpd/test_bgp_evpn_es_word.c
 tests/bgpd/test_bgp_evpn_first_routes.c
 tests/bgpd/test_bgp_evpn_gateway.c
+tests/bgpd/test_bgp_evpn_gateway_judge.c
 tests/bgpd/test_bgp_evpn_imet_receive.c
 tests/bgpd/test_bgp_evpn_immutable.c
 tests/bgpd/test_bgp_evpn_immutable.h
@@ -716,6 +717,7 @@ tests/zebra/test_zebra_evpn_undeclared_wire.c
 tests/zebra/test_zebra_evpn_way.c
 tests/zebra/test_zebra_evpn_way.h
 tests/zebra/test_zebra_fpm_router_mac.c
+tests/zebra/test_zebra_gateway_answer.c
 tests/zebra/test_zebra_gr_record.c
 tests/zebra/test_zebra_gr_sweep.c
 tests/zebra/test_zebra_if_told.c
