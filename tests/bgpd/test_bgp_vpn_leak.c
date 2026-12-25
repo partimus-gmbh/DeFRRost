@@ -6749,6 +6749,8 @@ static void drained_siblings_case(void)
 struct red_path_extra {
 	struct community *com;
 	const char *originator_id;
+	/* the next hop, NULL: the neighbor's address */
+	const char *nexthop;
 };
 
 /* from, a neighbor of RED, sends a path of prefix, with the path id given. */
@@ -6766,6 +6768,8 @@ static void red_receive_path(struct peer *from, const char *prefix, uint32_t id,
 	aspath_unintern(&attr.aspath);
 	attr.aspath = aspath_intern(aspath_str2aspath(aspath, ASNOTATION_PLAIN));
 	attr.nexthop = from->connection->su.sin.sin_addr;
+	if (extra && extra->nexthop)
+		assert(inet_pton(AF_INET, extra->nexthop, &attr.nexthop) == 1);
 	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
 	attr.mp_nexthop_len = 0;
 	bgp_attr_set_med(&attr, med);
@@ -7361,6 +7365,66 @@ static void tied_changes_case(void)
 	}
 	probe_end_case("the order of the paths of a prefix", "equal paths, changed in turn");
 	tied_end();
+}
+
+/* The path id of the source whose copy is the best one of its destination, 0: none. */
+static uint32_t best_copied_id(const struct bgp_path_info *source)
+{
+	struct bgp_path_info *copy = the_copy(source);
+	const struct bgp_path_info *best = copy ? bgp_dest_selected(copy->net) : NULL;
+
+	return best ? ((struct bgp_path_info *)best->extra->vrfleak->parent)->addpath_rx_id : 0;
+}
+
+/*
+ * Two paths of one neighbor, exported with one next hop: their copies differ
+ * in nothing but their sources, so the next hops of those order them.
+ */
+static void copies_order_case(void)
+{
+	const struct red_path_extra low = { .nexthop = "192.0.2.10" };
+	const struct red_path_extra middle = { .nexthop = "192.0.2.20" };
+	const struct red_path_extra high = { .nexthop = "192.0.2.30" };
+	struct bgp_path_info *one, *two, *copy;
+	const struct attr *exported;
+	struct bgp_dest *dest;
+
+	leak[I_RED] = RED_LEAKS ",\"export-next-hop\":\"192.0.2.1\"";
+	more[I_RED] = RED_NEIGHBOR;
+	tree_setup();
+	red->vrf_id = FAKE_VRF_ID;
+	red_peer = lookup(red, "192.0.2.9");
+	session_up(red_peer, true);
+	probe_call("two paths of one neighbor, exported with one next hop");
+	red_receive_path(red_peer, TIED_PREFIX, 1, 100, 100, BGP_ORIGIN_IGP, "", &low);
+	red_receive_path(red_peer, TIED_PREFIX, 2, 100, 100, BGP_ORIGIN_IGP, "", &middle);
+	run_queues();
+	dest = tied_dest();
+	one = tied_path(dest, 1);
+	two = tied_path(dest, 2);
+	copy = the_copy(one);
+	assert(copy && the_copy(two));
+	exported = copy->attr;
+	probe_due("before it", "the path selected in RED", best_id(dest), 1);
+	probe_due("before it", "the path whose copy is selected", best_copied_id(one), 1);
+
+	probe_call("the next hop of the better one behind that of the other");
+	red_receive_path(red_peer, TIED_PREFIX, 1, 100, 100, BGP_ORIGIN_IGP, "", &high);
+	run_queues();
+	probe_due("after it", "the attribute of its copy is the same",
+		  the_copy(one) == copy && copy->attr == exported, true);
+	probe_due("after it", "the path selected in RED", best_id(dest), 2);
+	probe_due("after it", "the path whose copy is selected", best_copied_id(one), 2);
+
+	probe_call("the same path again");
+	red_receive_path(red_peer, TIED_PREFIX, 1, 100, 100, BGP_ORIGIN_IGP, "", &high);
+	probe_due("after it", "the queues run", run_queues_at_most(10), 0);
+	probe_end_case("the order of the paths of a prefix", "copies with one next hop");
+
+	red_withdraw_ids(TIED_PREFIX, 1, 2);
+	run_queues();
+	session_up(red_peer, false);
+	red_end();
 }
 
 /* The steps of a walk over the paths of a destination, each marks or reaps another path. */
@@ -8047,6 +8111,7 @@ int main(void)
 	freed_best_per_as_case();
 	freed_stale_case();
 	tied_changes_case();
+	copies_order_case();
 	taken_order_case();
 	cleared_prefix_case();
 	neighbors_there(true);

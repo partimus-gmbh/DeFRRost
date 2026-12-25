@@ -278,6 +278,14 @@ static unsigned int dials(const struct peer *peer)
 	return n;
 }
 
+/* the kernel refuses the hop limit of a socket */
+static bool ttl_refused;
+
+int __wrap_bgp_set_socket_ttl(struct peer_connection *connection)
+{
+	return ttl_refused ? -1 : __real_bgp_set_socket_ttl(connection);
+}
+
 /* no address of a socket is known, and no next hop to derive from it */
 int __wrap_bgp_getsockname(struct peer_connection *connection)
 {
@@ -1282,6 +1290,41 @@ static void equal_identifier_case(void)
 	end();
 }
 
+static void refused_hop_limit_case(void)
+{
+	struct peer *peer, *incoming;
+
+	begin("the kernel refuses the hop limit of the neighbor's AS");
+	fixture("");
+	peer = neighbor(LEARNED);
+	starts(peer);
+	event_cancel(&peer->connection->t_connect);
+	incoming = accepted(peer, OpenSent);
+	socket_made(incoming);
+	ttl_refused = true;
+	opens(incoming, 65001, 9, 180);
+	ttl_refused = false;
+	check("its connection ends at the OPEN", !peer->doppelganger);
+	events_run();
+
+	fixture_as("", "\"remote-as\":65010" DUAL_AS);
+	peer = neighbor(NEIGHBOR);
+	starts(peer);
+	event_cancel(&peer->connection->t_connect);
+	incoming = accepted(peer, OpenConfirm);
+	socket_made(incoming);
+	peer->change_local_as = 65010;
+	peer->change_local_as_cfg = 65010;
+	ttl_refused = true;
+	bgp_event_update(incoming->connection, Receive_KEEPALIVE_message);
+	ttl_refused = false;
+	/* at once: a socket that is not connected ends each session at its first read */
+	check("no session is taken over with it", peer->connection->status != Established);
+	events_run();
+	socket_gone(peer);
+	end();
+}
+
 /* ------------------------------------------------------------------ */
 /* a start in progress                                                */
 /* ------------------------------------------------------------------ */
@@ -1322,6 +1365,31 @@ static void lost_answer_case(void)
 	check("the neighbor dials", dials(peer) == 1);
 	close(fds[0]);
 	close(fds[1]);
+	end();
+}
+
+static void retry_time_case(void)
+{
+	struct peer_connection *connection;
+	struct peer *peer;
+
+	begin("the next hop comes back in an attempt: the next one has its whole time");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	connection = peer->connection;
+	reached_by(NEIGHBOR, NO_ROUTE);
+	starts(peer);
+	event_cancel(&connection->t_connect);
+	start_begins(peer);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	zebra_answers();
+	bgp_event_update(connection, TCP_connection_open_failed);
+	check("the next attempt is queued",
+	      connection->status == Active && event_is_scheduled(connection->t_nht_retry));
+	check("no connect timer runs in front of it", !event_is_scheduled(connection->t_connect));
+	events_run();
+	check("the neighbor dials", dials(peer) == 1);
+	check("the connect timer runs behind it", event_is_scheduled(connection->t_connect));
 	end();
 }
 
@@ -1427,7 +1495,9 @@ int main(void)
 	kept_connection_case();
 	changed_beside_accept_case();
 	equal_identifier_case();
+	refused_hop_limit_case();
 	lost_answer_case();
+	retry_time_case();
 	link_local_case();
 	view_case();
 

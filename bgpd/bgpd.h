@@ -522,8 +522,9 @@ struct graceful_restart_info {
 	bool own_served;
 	/*
 	 * End-of-RIB waits for the installation of routes that were selected
-	 * behind the own wait of the table, once and for so long. zebra did not
-	 * answer in that time, or not in that of t_fib_install.
+	 * behind the own wait of the table, for so long: while nothing else
+	 * holds it. zebra did not answer in that time, or not in that of
+	 * t_fib_install; that says nothing of the routes an open feed brings.
 	 */
 	struct event *t_late_install;
 	bool late_install_over;
@@ -3225,14 +3226,17 @@ extern as_t bgp_local_as_for_peer(struct peer *peer);
 /* The AS a neighbor is presented, and what an OPEN teaches of it (bgpd.c). */
 extern as_t peer_local_as_derive(struct bgp *bgp, as_t as, enum peer_asn_type as_type);
 extern void peer_local_as_update(struct peer *peer);
-/* peer's neighbor opened with as, on the connection peer has */
-extern void peer_remote_as_learn(struct peer *peer, as_t as);
+/*
+ * peer's neighbor opened with as, on the connection peer has. False when the
+ * socket does not take the hop limit that follows: the session can not go on.
+ */
+extern bool peer_remote_as_learn(struct peer *peer, as_t as);
 /*
  * peer has taken the connection of from_peer, the peer of an incoming
  * connection, and with it what that session taught. It asks for its next hop
- * after it (bgp_peer_nht_sync()).
+ * after it (bgp_peer_nht_sync()). False as for peer_remote_as_learn().
  */
-extern void peer_session_take(struct peer *peer, const struct peer *from_peer);
+extern bool peer_session_take(struct peer *peer, const struct peer *from_peer);
 /*
  * The neighbor refused the AS of peer's OPEN ("Bad Peer AS"): with dual-as the
  * next one carries the other AS, the configured local AS or the instance's.

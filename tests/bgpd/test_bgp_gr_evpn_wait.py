@@ -17,6 +17,7 @@ for case in [
     "an EVPN instance in helper mode holds no table",
     "the restart of bgpd waits for the load and for the open tables",
     "a load whose time is up is a load that is over",
+    "the restart of bgpd waits for a second load too",
     "the restart of bgpd looks again by itself",
     "no wait opens because the rest of bgpd restarts",
     "a table without a wait has no second tier",
