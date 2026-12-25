@@ -538,6 +538,8 @@ static enum bgp_session_action plan_act(struct peer *peer, const struct bgp_sess
 	struct peer *other;
 	uint8_t reason;
 	bool down_kept = false;
+	/* a NOTIFICATION sent before: the session ends for its reason, not for the plan's */
+	bool ended = bgp_connection_notified(peer->connection);
 
 	/*
 	 * Down before and after: no session to act on. Its last reset stays
@@ -571,7 +573,8 @@ static enum bgp_session_action plan_act(struct peer *peer, const struct bgp_sess
 		break;
 	}
 
-	plan_diagnostic_write(peer, plan, reason, down_kept);
+	if (!ended)
+		plan_diagnostic_write(peer, plan, reason, down_kept);
 	return action;
 }
 

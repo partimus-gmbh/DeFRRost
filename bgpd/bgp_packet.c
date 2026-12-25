@@ -998,6 +998,16 @@ static uint8_t bgp_cease_to_reset_cause[] = {
 
 #define CEASE_CAUSES (sizeof(bgp_cease_to_reset_cause) / sizeof(bgp_cease_to_reset_cause[0]))
 
+bool bgp_connection_notified(struct peer_connection *connection)
+{
+	bool sent;
+
+	frr_with_mutex (&connection->io_mtx) {
+		sent = connection->notify_sent;
+	}
+	return sent;
+}
+
 /*
  * Creates a BGP Notify and appends it to the peer's output queue.
  *
@@ -1011,6 +1021,10 @@ static uint8_t bgp_cease_to_reset_cause[] = {
  * Delivery of the NOTIFICATION is attempted once and is best-effort. After
  * return, the peer structure *must* be reset; no assumptions about session
  * state are valid.
+ *
+ * The first NOTIFICATION of a connection ends its session and queues the
+ * stop. A later one before that stop is not sent: the neighbor has the
+ * reason, and with it whether its routes are kept (notify_sent).
  *
  * @param peer
  * @param code      BGP error code
@@ -1030,6 +1044,10 @@ static void bgp_notify_send_internal(struct peer_connection *connection,
 	/* Lock I/O mutex to prevent other threads from pushing packets */
 	frr_mutex_lock_autounlock(&connection->io_mtx);
 	/* ============================================== */
+
+	if (connection->notify_sent)
+		return;
+	connection->notify_sent = true;
 
 	/* Allocate new stream. */
 	s = stream_new(peer->max_packet_size);
@@ -2911,9 +2929,7 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 		if (nlri_ret < BGP_NLRI_PARSE_OK) {
 			flog_err(EC_BGP_UPDATE_RCV,
 				 "%s [Error] Error parsing NLRI", peer->host);
-			/* one NOTIFICATION: the maximum-prefix limit has sent its own */
-			if (peer_established(connection) &&
-			    !CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW))
+			if (peer_established(connection))
 				bgp_notify_send(connection, BGP_NOTIFY_UPDATE_ERR,
 						(i == NLRI_WITHDRAW || i == NLRI_UPDATE)
 							? BGP_NOTIFY_UPDATE_INVAL_NETWORK
@@ -2980,6 +2996,7 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 	struct bgp_notify outer = {};
 	struct bgp_notify inner = {};
 	bool hard_reset = false;
+	bool ended;
 
 	/* Validate message size */
 	if (size < 2) {
@@ -2989,7 +3006,10 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 		return BGP_Stop;
 	}
 
-	if (peer->notify.data) {
+	/* the session has ended by our own NOTIFICATION: that one stays recorded */
+	ended = bgp_connection_notified(connection);
+
+	if (!ended && peer->notify.data) {
 		XFREE(MTYPE_BGP_NOTIFICATION, peer->notify.data);
 		peer->notify.length = 0;
 		peer->notify.hard_reset = false;
@@ -3010,17 +3030,20 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 	inner = outer;
 	if (hard_reset) {
 		/* Hard reset treatment: we expect but don't require inner error codes */
-		peer->notify.hard_reset = true;
+		if (!ended)
+			peer->notify.hard_reset = true;
 		/* If we have at least an inner code and subcode, capture them */
 		if (outer.length > 1)
 			inner = bgp_notify_decapsulate_hard_reset(&outer);
 	}
 
 	/* Preserve notify code and sub code. */
-	peer->notify.code = inner.code;
-	peer->notify.subcode = inner.subcode;
+	if (!ended) {
+		peer->notify.code = inner.code;
+		peer->notify.subcode = inner.subcode;
+	}
 	/* For further diagnostic record returned Data. */
-	if (inner.length > 0) {
+	if (!ended && inner.length > 0) {
 		peer->notify.length = inner.length;
 		peer->notify.data =
 			XMALLOC(MTYPE_BGP_NOTIFICATION, inner.length);
@@ -3075,7 +3098,8 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 
 	/* notify_in is counted once, with the other types, by the caller
 	 * bgp_process_packet() */
-	peer_set_last_reset(peer, PEER_DOWN_NOTIFY_RECEIVED);
+	if (!ended)
+		peer_set_last_reset(peer, PEER_DOWN_NOTIFY_RECEIVED);
 
 	/* We have to check for Notify with Unsupported Optional Parameter.
 	   in that case we fallback to open without the capability option.
@@ -3102,7 +3126,7 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 	/* If Graceful-Restart N-bit (Notification) is exchanged,
 	 * and it's not a Hard Reset, let's retain the routes.
 	 */
-	if (bgp_has_graceful_restart_notification(peer) && !hard_reset &&
+	if (!ended && bgp_has_graceful_restart_notification(peer) && !hard_reset &&
 	    CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_MODE))
 		SET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
 

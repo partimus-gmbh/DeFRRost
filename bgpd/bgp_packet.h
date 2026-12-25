@@ -82,6 +82,9 @@ extern void bgp_updates_unplug(struct bgp *bgp, struct peer *peer);
 #endif
 extern void bgp_process_packet(struct event *event);
 
+/* A NOTIFICATION was sent that ends the session of the connection (notify_sent). */
+extern bool bgp_connection_notified(struct peer_connection *connection);
+
 extern void bgp_send_delayed_eor(struct bgp *bgp);
 
 extern struct bgp_notify

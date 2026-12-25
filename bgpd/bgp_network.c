@@ -30,6 +30,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_network.h"
+#include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_listen_range.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_nht.h"
@@ -1014,8 +1015,8 @@ static void bgp_accept(struct event *event)
 		peer_set_last_reset(peer, PEER_DOWN_NSF_CLOSE_SESSION);
 
 		if ((CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART) ||
-		     CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART_HELPER))
-		    && !peer->notify.hard_reset)
+		     CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART_HELPER)) &&
+		    !peer->notify.hard_reset && !bgp_connection_notified(connection))
 			SET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
 
 		bgp_event_update(connection, TCP_connection_closed);

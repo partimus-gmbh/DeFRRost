@@ -1718,6 +1718,15 @@ struct peer_connection {
 	struct stream_fifo *ibuf; // packets waiting to be processed
 	struct stream_fifo *obuf; // packets waiting to be written
 
+	/*
+	 * A NOTIFICATION was sent and ends the session of this connection. No
+	 * second one goes, and what still comes until bgp_stop() changes
+	 * neither what becomes of the neighbor's routes
+	 * (PEER_STATUS_NSF_WAIT) nor the recorded reason. Written under
+	 * io_mtx, read with bgp_connection_notified().
+	 */
+	bool notify_sent;
+
 	struct ringbuf *ibuf_work; // WiP buffer used by bgp_read() only
 
 	struct event *t_read;
