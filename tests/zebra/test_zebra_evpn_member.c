@@ -2110,6 +2110,9 @@ static void queue_settle(void)
 		zebra_settle();
 }
 
+/* what a peer says of its segment's mode */
+static bool peer_single_active;
+
 /*
  * bgpd's instance in the underlay U tells the VTEP ip of the segment esi,
  * which prefers itself as the DF, or its end.
@@ -2127,7 +2130,8 @@ static void segment_peer(const esi_t *esi, const char *address, bool add)
 	stream_put(s, esi, sizeof(*esi));
 	stream_put_ipaddr(s, &ip);
 	if (add) {
-		stream_putl(s, ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP);
+		stream_putl(s, ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP |
+				       (peer_single_active ? ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE : 0));
 		stream_putc(s, EVPN_MH_DF_ALG_PREF);
 		stream_putw(s, 60000);
 	}
@@ -2235,6 +2239,52 @@ static void segment_rows(void)
 	segment_peer(&local_esi, "192.0.2.10", true);
 	queue_settle();
 	check_segment("segment: what the next one is told counts", port, "non-DF, 1 peers");
+}
+
+/* By which group the frames to mac go */
+static void check_way(const char *name, const struct ethaddr *mac, const char *want)
+{
+	const struct zebra_evpn_es *es = zebra_evpn_es_find(&remote_esi);
+	struct zebra_mac *zmac = zebra_evpn_mac_lookup(zebra_evpn_lookup(101), mac);
+	uint32_t group = zmac ? zebra_evpn_mac_place(zmac).group : 0;
+	const char *got = "a group of its own";
+
+	queue_settle();
+	if (!group)
+		got = "no group";
+	else if (es && group == es->nhg_id)
+		got = "the segment's";
+	check(name, got, want);
+}
+
+/* What the nodes of a remote segment say of its mode, from the message on. */
+static void segment_mode_rows(void)
+{
+	static const struct ethaddr mac = { .octet = { 2, 0, 0, 0, 9, 3 } };
+	struct ipaddr vtep, none = { .ipa_type = IPADDR_V4 };
+
+	assert(!str2ipaddr("192.0.2.9", &vtep));
+	vrf_device("U", U_ID, 1060);
+	vxlan_new("vx-bd2", false, 101, 11);
+	declare_over_u(RED_JSON, RED_BD_JSON("bd101", "101"));
+	kernel_reads_end();
+	segment_peer(&remote_esi, "192.0.2.9", true);
+	segment_peer(&remote_esi, "192.0.2.10", true);
+	queue_settle();
+	zebra_evpn_rem_macip_add(101, &mac, 0, NULL, 0, 0, 0, &none, &remote_esi, &vtep, 1);
+	check_way("segment, its mode: all-active", &mac, "the segment's");
+	peer_single_active = true;
+	segment_peer(&remote_esi, "192.0.2.10", true);
+	queue_settle();
+	check_way("segment, its mode: one node says single-active", &mac, "a group of its own");
+	segment_peer(&remote_esi, "192.0.2.9", true);
+	peer_single_active = false;
+	segment_peer(&remote_esi, "192.0.2.10", true);
+	queue_settle();
+	check_way("segment, its mode: the other one says it alone", &mac, "a group of its own");
+	segment_peer(&remote_esi, "192.0.2.9", true);
+	queue_settle();
+	check_way("segment, its mode: none says it any more", &mac, "the segment's");
 }
 
 /* The underlay is replaced in one commit: what waits for the old one is dropped. */
@@ -3031,6 +3081,102 @@ static void address_withdrawn_unsaid_rows(void)
 	check_restored("the MAC said, its address never: the MAC is there", "flood MAC");
 	withdraw_unsaid_address();
 	check_restored("the MAC said, its address withdrawn unsaid: the MAC stays", "flood MAC");
+}
+
+/* a route of the restored host with its address ip, NULL: with none */
+static void say_host(const struct ipaddr *ip, struct ipaddr vtep, const esi_t *esi)
+{
+	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, ip ? IPV4_MAX_BYTELEN : 0, ip, 0, 0, 0,
+				 &vtep, esi, &vtep, 1);
+	queue_settle();
+}
+
+static void withdraw_host(const struct ipaddr *ip, struct ipaddr vtep)
+{
+	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, ip ? IPV4_MAX_BYTELEN : 0, ip, &vtep, 1);
+	queue_settle();
+}
+
+/*
+ * bgpd says a MAC in messages without an address, also for a peer whose routes
+ * all have one (RFC 7432 section 9.2.1 leaves it the choice), and each address
+ * in its own. So an address is no word on the MAC: a MAC that is there for its
+ * addresses alone ends with the last of them, one that was said stays.
+ */
+static void address_alone_rows(void)
+{
+	struct ipaddr second_host;
+
+	assert(!str2ipaddr("10.1.0.30", &second_host));
+	graceful_start();
+	zrouter.graceful_restart = false;
+
+	say_host(&restored_host, restored_vtep, zero_esi);
+	check_restored("an address said, its MAC never: it is held for the address",
+		       "flood held-MAC neighbor");
+	say_host(&second_host, restored_vtep, zero_esi);
+	withdraw_host(&restored_host, restored_vtep);
+	check_restored("one of two addresses withdrawn: the MAC is held for the other",
+		       "flood held-MAC");
+	withdraw_host(&second_host, restored_vtep);
+	check_restored("the last address withdrawn: the MAC goes", "flood");
+
+	say_host(NULL, restored_vtep, zero_esi);
+	say_host(&restored_host, restored_vtep, zero_esi);
+	withdraw_host(&restored_host, restored_vtep);
+	check_restored("the last address withdrawn, the MAC said too: it stays", "flood MAC");
+	withdraw_host(NULL, restored_vtep);
+	check_restored("then the MAC withdrawn: it goes", "flood");
+
+	say_host(&restored_host, restored_vtep, &remote_esi);
+	say_host(NULL, restored_vtep, &remote_esi);
+	withdraw_host(NULL, restored_vtep);
+	check_restored("the MAC withdrawn before its last address",
+		       "flood neighbor's-MAC neighbor");
+	withdraw_host(&restored_host, restored_vtep);
+	check_restored("the MAC withdrawn, then its last address: it goes", "flood");
+
+	say_host(&restored_host, restored_vtep, &remote_esi);
+	withdraw_host(&restored_host, restored_vtep);
+	check_restored("on a segment, the last address withdrawn: the MAC goes", "flood");
+}
+
+/* where the frames to the host go */
+static void check_host_at(const char *name, const char *want)
+{
+	const struct zebra_mac *mac = zebra_evpn_mac_lookup(zebra_evpn_lookup(BD_VNI),
+							    &restored_mac);
+	char got[INET6_ADDRSTRLEN + 1] = "none";
+
+	if (mac)
+		snprintfrr(got, sizeof(got), "%pIA", &mac->fwd_info.r_vtep_ip);
+	check(name, got, want);
+}
+
+/*
+ * A host that moved to another node of its segment, whose old node says an
+ * address of it once more and then withdraws it: the frames go where the MAC's
+ * own message says, whatever comes with an address.
+ */
+static void address_behind_move_rows(void)
+{
+	struct ipaddr other;
+
+	assert(!str2ipaddr("192.0.2.12", &other));
+	graceful_start();
+	zrouter.graceful_restart = false;
+
+	say_host(NULL, restored_vtep, &remote_esi);
+	say_host(NULL, other, &remote_esi);
+	check_host_at("a host that moved is at its new node", "192.0.2.12");
+	say_host(&restored_host, restored_vtep, &remote_esi);
+	check_host_at("its old node says an address of it: the MAC stays", "192.0.2.12");
+	withdraw_host(&restored_host, restored_vtep);
+	check_host_at("the old node withdraws the address: the MAC stays", "192.0.2.12");
+	say_host(&restored_host, other, &remote_esi);
+	check_host_at("the new node says the address: the MAC stays", "192.0.2.12");
+	say_host(NULL, restored_vtep, &remote_esi);
+	check_host_at("the MAC said of the old node again: it is there", "192.0.2.9");
 }
 
 /* What came after the grace is swept a second later, whatever read brought it */
@@ -5219,6 +5365,7 @@ int main(int argc, char **argv)
 	in_child("shutdown, selection: the cases ran to their end", shutdown_selection_rows);
 	in_child("shutdown, selected: the cases ran to their end", shutdown_selected_rows);
 	in_child("segment: the cases ran to their end", segment_rows);
+	in_child("segment, its mode: the cases ran to their end", segment_mode_rows);
 	in_child("segment, moved: the cases ran to their end", segment_moved_rows);
 	in_child("restored: the cases ran to their end", restored_unsaid_rows);
 	in_child("restored, flood said: the cases ran to their end", restored_flood_said_rows);
@@ -5240,6 +5387,8 @@ int main(int argc, char **argv)
 		 address_withdrawn_swept_rows);
 	in_child("address withdrawn, unsaid: the cases ran to their end",
 		 address_withdrawn_unsaid_rows);
+	in_child("an address without its MAC: the cases ran to their end", address_alone_rows);
+	in_child("an address behind a move: the cases ran to their end", address_behind_move_rows);
 	in_child("restored late: the cases ran to their end", restored_late_rows);
 	in_child("restored late, the timer: the cases ran to their end", restored_late_timer_rows);
 	in_child("restored late, said: the cases ran to their end", restored_late_said_rows);

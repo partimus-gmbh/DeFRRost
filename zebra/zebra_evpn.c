@@ -1206,7 +1206,7 @@ bool zebra_evpn_rem_macip_is_sync(uint8_t flags, const esi_t *esi)
 void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
 				  uint16_t ipa_len, const struct ipaddr *ipaddr, uint8_t flags,
 				  uint8_t arp_nd, uint32_t seq, const struct ipaddr *vtep,
-				  const esi_t *esi, uint32_t session)
+				  const struct ipaddr *peer, const esi_t *esi, uint32_t session)
 {
 	struct ipaddr vtep_copy = *vtep, *vtep_ip = &vtep_copy;
 	vni_t vni = zevpn->vni;
@@ -1268,7 +1268,7 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 
 	if (!ipa_len) {
 		/* MAC update */
-		zebra_evpn_mac_remote_macip_add(zevpn, macaddr, vtep_ip, flags, seq, esi);
+		zebra_evpn_mac_remote_macip_add(zevpn, macaddr, vtep_ip, peer, flags, seq, esi);
 	} else {
 		/* MAC-IP update
 		 * Add auto MAC if it doesn't exist.

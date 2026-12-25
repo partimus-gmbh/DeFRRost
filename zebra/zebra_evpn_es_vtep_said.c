@@ -23,14 +23,17 @@ static void next_hop_ends(struct zevpn_es_vtep_facts *facts)
 {
 	facts->next_hop = false;
 	facts->next_hop_session = 0;
+	facts->single_active = facts->single_active_said;
 }
 
 void zevpn_es_vtep_hear(struct zevpn_es_vtep_facts *facts, const struct zevpn_es_vtep_word *word)
 {
 	const bool gives = word->session >= facts->session;
 
-	if (gives)
+	if (gives) {
 		facts->session = word->session;
+		facts->single_active_said = word->single_active;
+	}
 
 	if (word->es_route && gives) {
 		facts->es_route = true;
@@ -47,6 +50,8 @@ void zevpn_es_vtep_hear(struct zevpn_es_vtep_facts *facts, const struct zevpn_es
 	} else if (!word->next_hop && facts->next_hop_session == word->session) {
 		next_hop_ends(facts);
 	}
+	if (!facts->next_hop || facts->next_hop_session == facts->session)
+		facts->single_active = facts->single_active_said;
 }
 
 bool zevpn_es_vtep_sweep(struct zevpn_es_vtep_facts *facts, int64_t cut)

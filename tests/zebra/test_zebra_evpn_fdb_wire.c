@@ -106,6 +106,42 @@ static bool gateway_static;
 
 /* more than one MAC is there: each operation has the last octet of its own in front */
 static bool names_macs;
+/* the operations have the members a group is given */
+static bool names_groups;
+/* the group that the device's row was last asked for, 0: none */
+static uint32_t row_group;
+
+/* The nexthops and groups that the kernel has for the FDB */
+static struct {
+	uint32_t id;
+	/* a nexthop's address */
+	uint8_t last;
+	/* a group's nexthops */
+	unsigned int n;
+	uint32_t members[4];
+} fdb_nhs[16];
+
+static unsigned int fdb_nh_of(uint32_t id)
+{
+	unsigned int i;
+
+	for (i = 0; i < array_size(fdb_nhs) - 1 && fdb_nhs[i].id != id; i++)
+		;
+	return i;
+}
+
+/* The addresses the group leads to */
+static const char *group_text(uint32_t id)
+{
+	static char buf[64];
+	unsigned int at = fdb_nh_of(id);
+
+	buf[0] = '\0';
+	for (unsigned int i = 0; i < fdb_nhs[at].n; i++)
+		snprintfrr(buf + strlen(buf), sizeof(buf) - strlen(buf), "%s.%u", i ? " " : "",
+			   fdb_nhs[fdb_nh_of(fdb_nhs[at].members[i])].last);
+	return buf;
+}
 
 static void op(const char *fmt, ...) PRINTFRR(1, 2);
 
@@ -203,6 +239,8 @@ static const char *mac_text(const struct zfdb_key *key)
 
 __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 __typeof__(dplane_nh_fdb_del) __wrap_dplane_nh_fdb_del;
+__typeof__(dplane_nh_fdb_add) __wrap_dplane_nh_fdb_add;
+__typeof__(dplane_nhg_fdb_add) __wrap_dplane_nhg_fdb_add;
 
 void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
@@ -214,6 +252,7 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 		op("%sbr %s", mac_text(&dplane_ctx_get_fdb_br(*ctx)->key), br_text(&last_op));
 	} else {
 		assert(dplane_ctx_get_op(*ctx) == DPLANE_OP_FDB_DEV_SET);
+		row_group = dplane_ctx_get_fdb_dev(*ctx)->wish.group;
 		op("%sdev %s", mac_text(&dplane_ctx_get_fdb_dev(*ctx)->key),
 		   wish_text(&dplane_ctx_get_fdb_dev(*ctx)->wish));
 	}
@@ -221,8 +260,48 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 	*ctx = NULL;
 }
 
+enum zebra_dplane_result __wrap_dplane_nh_fdb_add(uint32_t nh_id, const struct ipaddr *vtep_ip)
+{
+	unsigned int at = fdb_nh_of(0);
+
+	fdb_nhs[at].id = nh_id;
+	fdb_nhs[at].last = ntohl(vtep_ip->ipaddr_v4.s_addr) & 0xff;
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result __wrap_dplane_nhg_fdb_add(uint32_t nhg_id, uint32_t nh_cnt,
+						   const struct nh_grp *nh_ids)
+{
+	unsigned int at = fdb_nh_of(nhg_id);
+
+	if (fdb_nhs[at].id != nhg_id)
+		at = fdb_nh_of(0);
+	fdb_nhs[at].id = nhg_id;
+	fdb_nhs[at].n = nh_cnt;
+	for (uint32_t i = 0; i < nh_cnt; i++)
+		fdb_nhs[at].members[i] = nh_ids[i].id;
+	if (names_groups)
+		op("group to %s", group_text(nhg_id));
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+/* The kernel ends a group with its last nexthop, and the rows that name it */
+static void fdb_nh_ends(uint32_t nh_id)
+{
+	unsigned int at = fdb_nh_of(nh_id);
+
+	if (names_groups && row_group == nh_id)
+		op("a row loses its group");
+	for (unsigned int i = 0; i < array_size(fdb_nhs); i++)
+		if (names_groups && fdb_nhs[i].n == 1 && fdb_nhs[i].members[0] == nh_id)
+			op("a group loses its nexthop");
+	if (fdb_nhs[at].id == nh_id)
+		memset(&fdb_nhs[at], 0, sizeof(fdb_nhs[at]));
+}
+
 enum zebra_dplane_result __wrap_dplane_nh_fdb_del(uint32_t nh_id)
 {
+	fdb_nh_ends(nh_id);
 	if (zebra_evpn_mh_is_fdb_nh(nh_id) && CHECK_FLAG(nh_id, EVPN_NHG_ID_TYPE_BIT))
 		op("group ends");
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
@@ -471,7 +550,7 @@ static void route(uint8_t last, uint8_t flags, const esi_t *esi)
 {
 	struct ipaddr ip = vtep(last);
 
-	zebra_evpn_mac_remote_macip_add(evpn, &addr, &ip, flags, ++sequence, esi);
+	zebra_evpn_mac_remote_macip_add(evpn, &addr, &ip, &ip, flags, ++sequence, esi);
 }
 
 static struct zebra_mac *mac(void)
@@ -965,7 +1044,7 @@ static void turns(void)
 	struct ipaddr ip = vtep(8);
 	struct event next;
 
-	zebra_evpn_mac_remote_macip_add(evpn, &other, &ip, 0, ++sequence, zero_esi);
+	zebra_evpn_mac_remote_macip_add(evpn, &other, &ip, &ip, 0, ++sequence, zero_esi);
 	refuses = ENOSPC;
 	route(7, 0, zero_esi);
 	work();
@@ -1018,7 +1097,7 @@ static void many_hosts(uint8_t last, bool there)
 		host_mac.octet[4] = 0x60 + (i >> 8);
 		host_mac.octet[5] = i;
 		if (there) {
-			zebra_evpn_mac_remote_macip_add(evpn, &host_mac, &ip, 0, ++sequence,
+			zebra_evpn_mac_remote_macip_add(evpn, &host_mac, &ip, &ip, 0, ++sequence,
 							zero_esi);
 			continue;
 		}
@@ -1571,7 +1650,7 @@ static void peer_route(const struct ipaddr *ip, uint8_t flags)
 
 	zebra_evpn_rem_macip_install(evpn, &addr, ip ? IPADDRSZ(ip) : 0, ip,
 				     ZEBRA_MACIP_TYPE_SYNC_PATH | flags, 0, ++sequence, &from,
-				     &own, 1);
+				     &from, &own, 1);
 }
 
 /* The segment's port here gets the VLAN's frames or not, as each of three things says */
@@ -1789,6 +1868,306 @@ static void order_of_rows(void)
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check_order("both hosts go", "2 br none, 1 br none");
 	names_macs = false;
+}
+
+/* ---- the hosts of a remote segment with one active node ---- */
+
+/* The node 192.0.2.last is a next hop of the segment, and says that it is single-active or not */
+static void member(const esi_t *esi, uint8_t last, bool single)
+{
+	struct ipaddr ip = vtep(last);
+	uint32_t flags = ZAPI_ES_VTEP_FLAG_NEXT_HOP;
+
+	if (single)
+		SET_FLAG(flags, ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE);
+	zebra_evpn_remote_es_add(esi, &ip, flags, 0, 0, 1);
+}
+
+/* Where the device's row sends the host's frames */
+static const char *row_goes(void)
+{
+	return strmatch(row, "group") ? group_text(row_group) : row;
+}
+
+static unsigned int fdb_nh_count(bool groups)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < array_size(fdb_nhs); i++)
+		if (fdb_nhs[i].id && !!CHECK_FLAG(fdb_nhs[i].id, EVPN_NHG_ID_TYPE_BIT) == groups)
+			n++;
+	return n;
+}
+
+static void settle(void)
+{
+	work();
+	for (unsigned int i = 0; i < 4 && n_asked; i++) {
+		answer();
+		work();
+	}
+}
+
+static void check_goes(const char *name, const char *want_ops, const char *want_goes)
+{
+	bool ok;
+
+	settle();
+	ok = strmatch(ops, want_ops) && strmatch(row_goes(), want_goes) && !n_asked;
+	printf("one node forwards, %s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  got:  %s | %s\n", ops, row_goes());
+		printf("  want: %s | %s\n", want_ops, want_goes);
+		failed = 1;
+	}
+	ops[0] = '\0';
+}
+
+/*
+ * What bgpd says of the host for a route of the node 192.0.2.last. The next hop
+ * of a host on a segment is the segment, so the message has none and names the
+ * node beside it. A host has the same sequence number at all nodes of a segment.
+ */
+static void said(uint8_t last, const esi_t *esi)
+{
+	struct ipaddr node = vtep(last), none = { .ipa_type = IPADDR_V4 };
+	bool on_segment = memcmp(esi, zero_esi, sizeof(*esi));
+
+	zebra_evpn_rem_macip_add(100, &addr, 0, NULL, 0, 0, sequence, on_segment ? &none : &node,
+				 esi, &node, 1);
+}
+
+static void withdrawn(uint8_t last)
+{
+	struct ipaddr node = vtep(last);
+
+	zebra_evpn_rem_macip_del(100, &addr, 0, NULL, &node, 1);
+}
+
+static void one_node_forwards(void)
+{
+	names_groups = true;
+	member(&far, 7, true);
+	member(&far, 8, true);
+	said(7, &far);
+	check_goes("a node reports a host",
+		   "group to .7, group to .7 .8, group to .7, dev group, br net", ".7");
+	said(8, &far);
+	check_goes("the other node reports it", "group to .8, dev group, br net, group ends", ".8");
+	segment_vtep(&far, 8, false);
+	check_goes("the reporter leaves the segment", "group to .7, group to .7", ".7");
+	member(&far, 8, true);
+	check_goes("it is back", "group to .7 .8, group to .8", ".8");
+	member(&far, 9, true);
+	check_goes("a third node comes", "group to .7 .8 .9", ".8");
+	segment_vtep(&far, 8, false);
+	check_goes("the reporter leaves two others",
+		   "group to .7 .9, br none, dev none, group ends", "none");
+	segment_vtep(&far, 9, false);
+	check_goes("one of them leaves too", "group to .7, group to .7, dev group, br net", ".7");
+	member(&far, 8, true);
+	check_goes("the reporter is back again", "group to .7 .8, group to .8", ".8");
+	member(&far, 7, false);
+	check_goes("the other one says it no more", "", ".8");
+	member(&far, 8, false);
+	check_goes("nobody says it", "dev group, br net, group ends", ".7 .8");
+	member(&far, 7, true);
+	check_goes("the other one says it", "group to .8, dev group, br net", ".8");
+	learned(access_port);
+	withdrawn(8);
+	sequence += 2;
+	check_goes("the host is here", "br host p1, dev none, group ends", "none");
+	said(8, &far);
+	check_goes("it is there again", "group to .8, dev group, br net", ".8");
+	said(8, zero_esi);
+	check_goes("it is on no segment", "dev .8, br net, group ends", ".8");
+	said(8, &far);
+	check_goes("it is on the segment again", "group to .8, dev group, br net", ".8");
+	withdrawn(8);
+	check_goes("its route goes", "br none, dev none, group ends", "none");
+	segment_vtep(&far, 7, false);
+	segment_vtep(&far, 8, false);
+	check_goes("the segment goes", "group to .8, group ends", "none");
+
+	said(7, &far);
+	check_goes("a host before the nodes", "dev none, br none", "none");
+	member(&far, 8, true);
+	check_goes("the other node comes first", "group to .8, group to .8, dev group, br net",
+		   ".8");
+	member(&far, 7, true);
+	check_goes("the reporter comes", "group to .7 .8, group to .7", ".7");
+	segment_vtep(&far, 7, false);
+	segment_vtep(&far, 8, false);
+	check_goes("both nodes leave",
+		   "group to .8, group to .8, group ends, br none, dev none, group ends", "none");
+	withdrawn(7);
+	settle();
+	ops[0] = '\0';
+
+	printf("one node forwards, no group and no nexthop is left: %s\n",
+	       fdb_nh_count(true) || fdb_nh_count(false) ? "failed" : "OK");
+	if (fdb_nh_count(true) || fdb_nh_count(false))
+		failed = 1;
+	names_groups = false;
+}
+
+/* This node takes part in its own segments as in an all-active one */
+static void own_segment_all_active(void)
+{
+	struct ipaddr peer = vtep(7);
+
+	names_groups = true;
+	segment_vtep(&own, 7, false);
+	settle();
+	ops[0] = '\0';
+	zebra_evpn_remote_es_add(&own, &peer, ZAPI_ES_VTEP_FLAG_ESR_RXED, EVPN_MH_DF_ALG_PREF, 100,
+				 1);
+	peer_has_mac(0);
+	zebra_evpn_es_if_oper_state_change(bond->info, false);
+	check_goes("a host of the own segment, its port is down and no peer is a next hop",
+		   "br none, dev none", "none");
+	member(&own, 7, true);
+	member(&own, 8, true);
+	check_goes("the peers are next hops", "group to .7, group to .7 .8, dev group, br net",
+		   ".7 .8");
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	zebra_evpn_es_if_oper_state_change(bond->info, true);
+	segment_vtep(&own, 7, false);
+	segment_vtep(&own, 8, false);
+	settle();
+	ops[0] = '\0';
+	names_groups = false;
+	segment_vtep(&own, 7, true);
+	settle();
+	ops[0] = '\0';
+}
+
+/*
+ * What happens to three nodes of a segment and a host, in every order. The
+ * answer is written down here once more: with a node that says single-active the
+ * host is reached through the node that reports it, through the one other if that
+ * is no next hop, and else not at all.
+ */
+enum happens {
+	SINGLE,
+	NOT_SINGLE = SINGLE + 3,
+	LEAVES = NOT_SINGLE + 3,
+	REPORTS = LEAVES + 3,
+	/* by a node that has it on no segment */
+	MOVES_AWAY = REPORTS + 2,
+	ROUTE_GOES,
+	HOST_HERE,
+	EVENTS,
+};
+
+static struct {
+	/* 0: no next hop, 1: one, 2: one that says single-active */
+	uint8_t node[3];
+	/* the one that reports the host, 0: none */
+	uint8_t reporter;
+	bool on_segment;
+} world;
+
+static void happens(unsigned int event)
+{
+	if (event < LEAVES) {
+		world.node[event % 3] = event < NOT_SINGLE ? 2 : 1;
+		member(&far, 7 + event % 3, event < NOT_SINGLE);
+	} else if (event < REPORTS) {
+		world.node[event - LEAVES] = 0;
+		segment_vtep(&far, 7 + event - LEAVES, false);
+	} else if (event < ROUTE_GOES) {
+		world.on_segment = event < MOVES_AWAY;
+		world.reporter = 7 + event - REPORTS;
+		said(world.reporter, world.on_segment ? &far : zero_esi);
+	} else if (event == ROUTE_GOES) {
+		if (world.reporter)
+			withdrawn(world.reporter);
+		world.reporter = 0;
+	} else {
+		/* it is a host of no segment then, and its entry stays without a row of zebra's */
+		learned(access_port);
+		if (world.reporter)
+			withdrawn(world.reporter);
+		sequence += 2;
+		zebra_evpn_del_local_mac(evpn, mac(), true);
+		world.reporter = 0;
+	}
+}
+
+static bool world_holds(void)
+{
+	unsigned int nodes = 0, groups;
+	bool single = false;
+	char want[32] = "";
+
+	for (unsigned int i = 0; i < 3; i++) {
+		nodes += !!world.node[i];
+		single = single || world.node[i] == 2;
+	}
+	groups = !!nodes;
+	if (world.reporter && !world.on_segment) {
+		snprintfrr(want, sizeof(want), ".%u", world.reporter);
+	} else if (world.reporter && single) {
+		bool there = world.node[world.reporter - 7];
+
+		if (there)
+			snprintfrr(want, sizeof(want), ".%u", world.reporter);
+		for (unsigned int i = 0; i < 3 && nodes == 1; i++)
+			if (world.node[i])
+				snprintfrr(want, sizeof(want), ".%u", 7 + i);
+		groups += !!want[0];
+	} else if (world.reporter) {
+		for (unsigned int i = 0; i < 3; i++)
+			if (world.node[i])
+				snprintfrr(want + strlen(want), sizeof(want) - strlen(want),
+					   "%s.%u", want[0] ? " " : "", 7 + i);
+	}
+	if (strmatch(row_goes(), want[0] ? want : "none") && fdb_nh_count(true) == groups &&
+	    fdb_nh_count(false) == nodes && !n_asked && !strstr(ops, " loses its "))
+		return true;
+	printf("  got: %s, %u groups, %u nexthops (%s)\n  want: %s, %u groups, %u nexthops\n",
+	       row_goes(), fdb_nh_count(true), fdb_nh_count(false), ops, want[0] ? want : "none",
+	       groups, nodes);
+	return false;
+}
+
+/* Every order of n events, each looked at alone or, with the others, when all are done */
+static void every_order(const char *name, unsigned int n, bool each)
+{
+	unsigned int total = 1, wrong = 0;
+
+	for (unsigned int i = 0; i < n; i++)
+		total *= EVENTS;
+	names_groups = true;
+	for (unsigned int order = 0; order < total && wrong < 3; order++) {
+		for (unsigned int i = 0, rest = order; i < n; i++, rest /= EVENTS) {
+			happens(rest % EVENTS);
+			if (!each && i + 1 < n)
+				continue;
+			settle();
+			if (!world_holds()) {
+				printf("  at event %u of order %u\n", i, order);
+				wrong++;
+				break;
+			}
+			ops[0] = '\0';
+		}
+		happens(ROUTE_GOES);
+		for (unsigned int i = 0; i < 3; i++)
+			if (world.node[i])
+				happens(LEAVES + i);
+		settle();
+		if (!world_holds()) {
+			printf("  behind order %u\n", order);
+			wrong++;
+		}
+		ops[0] = '\0';
+	}
+	names_groups = false;
+	printf("one node forwards, %s: %s\n", name, wrong ? "failed" : "OK");
+	if (wrong)
+		failed = 1;
 }
 
 static void vni_has_vlan(vlanid_t vlan)
@@ -2383,6 +2762,11 @@ int main(int argc, char **argv)
 
 	zfdb_rows_group_ends(1);
 	result("nothing is sent before there is a row", !n_asked);
+
+	one_node_forwards();
+	every_order("every order of four events", 4, true);
+	every_order("every order of four events at once", 4, false);
+
 	tables();
 	/* the bridge's row is not written then, the device's follows the tables alone */
 	vlan_there(false);
@@ -2391,6 +2775,7 @@ int main(int argc, char **argv)
 	device_changes();
 	router_mac();
 	turns();
+	own_segment_all_active();
 	bridge_rows();
 	both_in_turns();
 	zebra_stops();

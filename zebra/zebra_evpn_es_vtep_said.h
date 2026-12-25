@@ -27,6 +27,13 @@ struct zevpn_es_vtep_facts {
 
 	bool next_hop;
 	uint32_t next_hop_session;
+
+	/*
+	 * Whether the segment is single-active, as the session says it that gave the next
+	 * hop. Without a next hop as the last word has it, which is kept beside it.
+	 */
+	bool single_active;
+	bool single_active_said;
 };
 
 /* One word of bgpd, all that its session has of the VTEP. Neither fact: it is none any more */
@@ -38,6 +45,7 @@ struct zevpn_es_vtep_word {
 	uint16_t df_pref;
 
 	bool next_hop;
+	bool single_active;
 };
 
 /* Without either fact zebra has no such VTEP. */

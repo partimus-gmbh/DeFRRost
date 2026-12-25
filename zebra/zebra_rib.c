@@ -191,7 +191,7 @@ struct wq_evpn_wrapper {
 	struct ethaddr macaddr;
 	struct prefix prefix;
 	struct ipaddr vtep_ip;
-	struct ipaddr peer_vtep; /* of a remote MAC/IP route, for reports */
+	struct ipaddr peer_vtep; /* of a remote MAC/IP route, also on an ES */
 	/* the RIB table of the route to prefix (NEXT_HOP) */
 	vrf_id_t rib_vrf_id;
 	uint32_t rib_table_id;

@@ -106,6 +106,29 @@ static bool other_election(void)
 	return ok;
 }
 
+/* The mode of the segment is said of each VTEP that zebra has, and of no other. */
+static bool other_mode(void)
+{
+	bool ok = true;
+
+	for (size_t pair = 0; pair < array_size(pairs); pair++) {
+		struct evpn_es_vtep_known single = pairs[pair];
+		struct evpn_es_vtep_told before = evpn_es_vtep_to_tell(&pairs[pair]), now;
+		struct evpn_es_vtep_told want = messages[pair];
+
+		single.single_active = true;
+		if (want.there)
+			SET_FLAG(want.flags, ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE);
+		now = evpn_es_vtep_to_tell(&single);
+		ok = ok && same(&now, &want) &&
+		     evpn_es_vtep_news(&before, &now) ==
+			     (want.there ? EVPN_ES_VTEP_ADD : EVPN_ES_VTEP_NO_NEWS) &&
+		     evpn_es_vtep_news(&now, &before) ==
+			     (want.there ? EVPN_ES_VTEP_ADD : EVPN_ES_VTEP_NO_NEWS);
+	}
+	return ok;
+}
+
 /* ---- every order of what happens to a VTEP ---- */
 
 enum fault {
@@ -291,6 +314,7 @@ int main(void)
 	check("both", message_of(3));
 	check("every change between the four", every_change());
 	check("the ES route says something else", other_election());
+	check("the segment is single-active or not", other_mode());
 	check("every order of five events", every_order());
 	printfrr("  %lu orders\n", orders);
 	check_fault("found: only next hops are told", FAULT_ONLY_NEXT_HOPS);

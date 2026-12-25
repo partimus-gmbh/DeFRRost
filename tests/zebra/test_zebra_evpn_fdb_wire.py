@@ -10,6 +10,36 @@ class TestZebraEvpnFdbWire(frrtest.TestMultiOut):
     program = "./test_zebra_evpn_fdb_wire"
 
 
+TestZebraEvpnFdbWire.okfail("nothing is sent before there is a row")
+
+for case in [
+    "one node forwards, a node reports a host",
+    "one node forwards, the other node reports it",
+    "one node forwards, the reporter leaves the segment",
+    "one node forwards, it is back",
+    "one node forwards, a third node comes",
+    "one node forwards, the reporter leaves two others",
+    "one node forwards, one of them leaves too",
+    "one node forwards, the reporter is back again",
+    "one node forwards, the other one says it no more",
+    "one node forwards, nobody says it",
+    "one node forwards, the other one says it",
+    "one node forwards, the host is here",
+    "one node forwards, it is there again",
+    "one node forwards, it is on no segment",
+    "one node forwards, it is on the segment again",
+    "one node forwards, its route goes",
+    "one node forwards, the segment goes",
+    "one node forwards, a host before the nodes",
+    "one node forwards, the other node comes first",
+    "one node forwards, the reporter comes",
+    "one node forwards, both nodes leave",
+    "one node forwards, no group and no nexthop is left",
+    "one node forwards, every order of four events",
+    "one node forwards, every order of four events at once",
+]:
+    TestZebraEvpnFdbWire.okfail(case)
+
 # once with a VLAN and once without, where only the device's row is written
 TABLES = [
     "a route comes",
@@ -99,8 +129,6 @@ TABLES = [
     "zebra reads its own write late",
 ]
 
-TestZebraEvpnFdbWire.okfail("nothing is sent before there is a row")
-
 for case in TABLES + ["without a VLAN, " + case for case in TABLES]:
     TestZebraEvpnFdbWire.okfail(case)
 
@@ -130,6 +158,8 @@ for case in [
     "an earlier turn does not wait for a later one",
     "the two MACs go",
     "a warning is due while VNIs are advertised again",
+    "one node forwards, a host of the own segment, its port is down and no peer is a next hop",
+    "one node forwards, the peers are next hops",
     "bridge, a host is learned",
     "bridge, it ages",
     "bridge, the start finds a static row that no peer explains",
