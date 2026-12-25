@@ -779,6 +779,18 @@ extern const struct lyd_node *bgp_model_tenant_bgp(const struct lyd_node *vrf);
 extern const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root,
 						    const struct lyd_node *at);
 /*
+ * The vrf entries bgp_model_tenant_next() has returned since the start, every
+ * walk of the model below it included. For the unit test that a check of a
+ * candidate and a commit cost a number of walks, not one for each entry.
+ */
+extern size_t bgp_model_tenant_steps(void);
+/*
+ * The searches of a vrf entry by its name since the start
+ * (bgp_model_vrf_named()): libyang has no table of the top level of a tree,
+ * so each is a walk over it as well. For the same unit test.
+ */
+extern size_t bgp_model_tenant_looks(void);
+/*
  * The vrf entry a bridge domain (vpls) is routed in: the one its vrf names.
  * NULL where it names none (layer 2 only) and where the tree has no such
  * entry.
@@ -1032,6 +1044,19 @@ extern enum bgp_model_evpn_nh bgp_model_vpn_family_evpn_nh(const struct lyd_node
 extern const char *bgp_model_instance_key(const struct lyd_node *inst);
 extern bool bgp_model_vpn_imported(const struct lyd_node *root, const char *family,
 				   const char *key);
+/*
+ * The sources of a tree (root: any node of it), of both families, gathered
+ * in one walk over its vrf entries: bgp_model_vpn_sources_has() answers as
+ * bgp_model_vpn_imported() of that tree, in log time. For a pass that asks
+ * for many instances. The keys are the tree's own strings, so the pass that
+ * gathers them frees them before the tree changes or ends, and keeps them
+ * for no other tree.
+ */
+struct bgp_model_vpn_sources;
+extern struct bgp_model_vpn_sources *bgp_model_vpn_sources_new(const struct lyd_node *root);
+extern bool bgp_model_vpn_sources_has(const struct bgp_model_vpn_sources *sources,
+				      const char *family, const char *key);
+extern void bgp_model_vpn_sources_free(struct bgp_model_vpn_sources **sources);
 
 /*
  * The refusals of the import between instances, behind the path of the

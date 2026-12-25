@@ -3409,6 +3409,19 @@ static const struct lyd_node *tree_first(const struct lyd_node *node)
 	return lyd_first_sibling(node);
 }
 
+/* For bgp_model_tenant_steps() and bgp_model_tenant_looks(). */
+static size_t tenant_steps, tenant_looks;
+
+size_t bgp_model_tenant_steps(void)
+{
+	return tenant_steps;
+}
+
+size_t bgp_model_tenant_looks(void)
+{
+	return tenant_looks;
+}
+
 const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root, const struct lyd_node *at)
 {
 	const struct lyd_node *entry;
@@ -3418,8 +3431,10 @@ const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root, const 
 	else
 		entry = root ? tree_first(root) : NULL;
 	for (; entry; entry = entry->next)
-		if (is_vrf_entry(entry))
+		if (is_vrf_entry(entry)) {
+			tenant_steps++;
 			return entry;
+		}
 	return NULL;
 }
 
@@ -3432,6 +3447,7 @@ const struct lyd_node *bgp_model_vrf_named(const struct lyd_node *node, const ch
 
 	if (!first || !quote)
 		return NULL;
+	tenant_looks++;
 	snprintfrr(keys, sizeof(keys), "[name=%c%s%c]", quote, name, quote);
 	if (lyd_find_sibling_val(first, first->schema, keys, 0, &match) != LY_SUCCESS)
 		return NULL;
@@ -4055,6 +4071,70 @@ bool bgp_model_vpn_imported(const struct lyd_node *root, const char *family, con
 			return true;
 	}
 	return false;
+}
+
+struct bgp_model_vpn_sources {
+	/* for each family of vpn_families the keys its entries name, sorted (a darr) */
+	const char **keys[array_size(vpn_families)];
+};
+
+static int vpn_key_cmp(const void *a, const void *b)
+{
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+struct bgp_model_vpn_sources *bgp_model_vpn_sources_new(const struct lyd_node *root)
+{
+	struct bgp_model_vpn_sources *sources = XCALLOC(MTYPE_TMP, sizeof(*sources));
+	const struct lyd_node *vrf, *bgp, *vpn, *entry;
+	const char *key;
+	size_t f;
+
+	for (vrf = bgp_model_tenant_next(root, NULL); vrf; vrf = bgp_model_tenant_next(root, vrf)) {
+		bgp = bgp_model_tenant_bgp(vrf);
+		for (f = 0; bgp && f < array_size(vpn_families); f++) {
+			vpn = vpn_leaking_of(bgp, vpn_families[f]);
+			if (!vpn)
+				continue;
+			LY_LIST_FOR (lyd_child(vpn), entry) {
+				if (!is_named(entry, "import-from-instance"))
+					continue;
+				key = yang_dnode_get_string(entry, "instance");
+				/* one that names itself is refused, it is no importer of itself */
+				if (strcmp(key, bgp_model_instance_key(bgp)))
+					*darr_append(sources->keys[f]) = key;
+			}
+		}
+	}
+	for (f = 0; f < array_size(vpn_families); f++)
+		if (sources->keys[f])
+			qsort(sources->keys[f], darr_len(sources->keys[f]),
+			      sizeof(*sources->keys[f]), vpn_key_cmp);
+	return sources;
+}
+
+bool bgp_model_vpn_sources_has(const struct bgp_model_vpn_sources *sources, const char *family,
+			       const char *key)
+{
+	size_t f;
+
+	for (f = 0; f < array_size(vpn_families); f++)
+		if (!strcmp(vpn_families[f], family))
+			return sources->keys[f] &&
+			       bsearch(&key, sources->keys[f], darr_len(sources->keys[f]),
+				       sizeof(*sources->keys[f]), vpn_key_cmp);
+	return false;
+}
+
+void bgp_model_vpn_sources_free(struct bgp_model_vpn_sources **sources)
+{
+	size_t f;
+
+	if (!*sources)
+		return;
+	for (f = 0; f < array_size(vpn_families); f++)
+		darr_free((*sources)->keys[f]);
+	XFREE(MTYPE_TMP, *sources);
 }
 
 /*
