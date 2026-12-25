@@ -2520,6 +2520,30 @@ forward BUM traffic received via the overlay network. The settings are in
    an SR OS with ``ac-df include`` leave ``ead-evi-send`` on: a PE that sends no A-D
    routes per EVI forwards nothing there.
 
+``non-revertive``
+   ``false`` by default: the PE with the best preference forwards, also when it has just
+   come back. With ``true`` a PE that comes back leaves the role to the PE that is in
+   charge meanwhile (Don't Preempt, RFC 9785). It needs ``preference`` or
+   ``lowest-preference``, and all PEs of the segment need it: beside one without it the
+   role goes back as before. SR OS calls it ``non-revertive`` too.
+
+   A PE that comes back takes over the preference of the one in charge and says it
+   without Don't Preempt. ``show bgp l2vpn evpn es ESI`` has both, the configured
+   preference and the one in use. It says its own again when it is the best with the one
+   it took, so the forwarder can have a lower configured preference than a PE that
+   stands by. A new ``preference`` or ``algorithm``, or ``non-revertive`` itself, set by a
+   commit counts at once: that is how the role is moved back by hand.
+
+   Everything that withdraws the ES route is such a return: the port that goes down, a
+   new RD or router ID, and each restart of bgpd, graceful or not. Before the ES route
+   goes out again the PE has to know who is in charge. It waits 3 seconds, and until all
+   EVPN neighbors have sent their End-of-RIB. A neighbor that is down, or that has no
+   graceful restart, is waited for 10 seconds at most, one that owes its End-of-RIB 120
+   seconds. A PE that is alone at the segment forwards nothing for that time.
+
+   With an equal preference a PE with ``non-revertive`` wins against one without it.
+   Where some PEs have it already, the first of them gets the role.
+
 The number of an EVI in the election is the leaf ``evi`` in
 ``services/vpls/domain/evpn``, by default the VLAN ID of the bridge domain. With
 SR OS on the segment it is the EVI of SR OS.

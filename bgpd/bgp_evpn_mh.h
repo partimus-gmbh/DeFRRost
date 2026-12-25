@@ -217,6 +217,13 @@ struct bgp_evpn_es {
 	/* its beginning (evpn_df_first_end()), and the next look at an EVI that waits */
 	struct evpn_df_timer df_first;
 	struct event *t_df_wait;
+	/*
+	 * What the ES route says, away while it is not out. While it waits: since when it
+	 * could be out, in ms, and the end of the time for the routes of the others.
+	 */
+	struct evpn_df_own df_own;
+	uint64_t df_back;
+	struct event *t_df_back;
 
 	QOBJ_FIELDS;
 };

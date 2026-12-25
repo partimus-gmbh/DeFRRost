@@ -806,6 +806,21 @@ static bool a_bit_differs(void)
 	return SHOWN("mismatch", ABOVE, "AC-DF") && told(1, ABOVE, "AC-DF");
 }
 
+/*
+ * D differs between nodes that all have the setting: one that took over a preference
+ * does not say it. Only the node without the setting knows that it lacks it.
+ */
+static bool do_not_preempt_differs(void)
+{
+	bool right = configured("\"non-revertive\":true");
+
+	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
+	right &= told(0, NULL, NULL);
+	right &= configured("") && told(0, NULL, NULL);
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = DP, .pref = 7 }, 1, false);
+	return right && SHOWN("mismatch", ABOVE, "DP") && told(1, ABOVE, "DP");
+}
+
 static bool an_unknown_bit_differs(void)
 {
 	node_says(ABOVE, &(struct says){ .alg = 2, .caps = 0x0101, .pref = 7 }, 1, false);
@@ -1081,6 +1096,25 @@ static void segment_comes(bool held)
 	zebra_names_evi(0, 6, older);
 	zebra_names_evi(1, 7, older);
 	settled();
+}
+
+/* A node that is back had the time to hear from the others, without the timer: not. */
+static bool time_since_back(void)
+{
+	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct event over = { .arg = es };
+	void (*func)(struct event *event);
+
+	if (!es->t_df_back) {
+		printf("its ES route waits for no time\n");
+		return false;
+	}
+	es->df_back -= EVPN_DF_WAIT_MS;
+	func = es->t_df_back->func;
+	event_cancel(&es->t_df_back);
+	func(&over);
+	settled();
+	return true;
 }
 
 /* The EVI i had the time to wait for the routes of the others, i below 0: all of the segment. */
@@ -1577,8 +1611,117 @@ static void neighbor_told(bool all)
 		SET_FLAG(from->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
 	else
 		UNSET_FLAG(from->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED);
+	/* it has just come up */
+	from->uptime = monotime(NULL);
 	bgp_evpn_df_neighbors_look();
 	settled();
+}
+
+#define STAYS(...) "\"non-revertive\":true" __VA_ARGS__
+
+/* D is said for as long as it is configured, and no commit takes the route back. */
+static bool stays_when_told_to(void)
+{
+	bool right = own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
+
+	right &= configured(STAYS()) &&
+		 own_says(&(struct says){ .alg = 2, .caps = AC_DF | DP, .pref = 32767 });
+	right &= configured(STAYS(",\"preference\":7,\"algorithm\":\"lowest-preference\"")) &&
+		 own_says(&(struct says){ .alg = 3, .caps = AC_DF | DP, .pref = 7 });
+	right &= configured("\"non-revertive\":false") &&
+		 own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 32767 });
+	return right && !configured(STAYS(",\"algorithm\":\"modulo\"")) &&
+	       !configured(STAYS(",\"algorithm\":\"hrw\"")) && configured("");
+}
+
+/* ABOVE is there with all its routes, and in charge with the preference 200. */
+static void above_in_charge(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = DP, .pref = 200 }, 1, false);
+	node_route(ABOVE, PER_ES, true);
+	node_route(ABOVE, 0, true);
+	node_route(ABOVE, 1, true);
+}
+
+/* The port of this node was down, and meanwhile ABOVE took the role. */
+static bool is_back(void)
+{
+	neighbor_told(true);
+	if (!configured(STAYS(",\"preference\":300")))
+		return false;
+	port(false);
+	above_in_charge();
+	port(true);
+	return true;
+}
+
+static const struct says says_own = { .alg = 2, .caps = AC_DF | DP, .pref = 300 };
+static const struct says says_taken = { .alg = 2, .caps = AC_DF, .pref = 200 };
+
+/* It says nothing for the time that the routes of the others need, and then their preference. */
+static bool takes_over_when_back(void)
+{
+	return is_back() && own_says(NULL) &&
+	       shown("election", (const char *const[]){ "waits for the ES routes", NULL }) &&
+	       time_since_back() && own_says(&says_taken) && elected(0, ABOVE, US);
+}
+
+static bool waits_for_the_first_routes(void)
+{
+	bool right;
+
+	if (!is_back())
+		return false;
+	neighbor_told(false);
+	right = time_since_back() && own_says(NULL) &&
+		shown("election", (const char *const[]){ "waits for the first routes", NULL });
+	neighbor_told(true);
+	return right && own_says(&says_taken);
+}
+
+/* One that nobody is in charge of is its own, whatever its preference was. */
+static bool says_its_own_when_alone(void)
+{
+	bool right = is_back() && time_since_back() && own_says(&says_taken);
+
+	node_goes(ABOVE);
+	right &= own_says(&says_own);
+	/* and with nobody there at its return */
+	port(false);
+	port(true);
+	return right && own_says(NULL) && time_since_back() && own_says(&says_own);
+}
+
+/* The operator moves the role back. What decides nothing leaves it where it is. */
+static bool moved_by_a_commit(void)
+{
+	bool right = is_back() && time_since_back();
+
+	right &= configured(STAYS(",\"preference\":300,\"evi-range\":[{\"start\":7,\"end\":9}]")) &&
+		 own_says(&says_taken);
+	right &= configured(STAYS(",\"preference\":301")) &&
+		 own_says(&(struct says){ .alg = 2, .caps = AC_DF | DP, .pref = 301 });
+	return right && elected(0, US, ABOVE);
+}
+
+/* The setting goes while the route waits: it is out at once. */
+static bool waits_no_more_without_it(void)
+{
+	return is_back() && own_says(NULL) && configured("\"preference\":300") &&
+	       own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 300 });
+}
+
+/* Unset, a node that is back says what is configured, at once. */
+static bool returns_by_default(void)
+{
+	neighbor_told(false);
+	if (!configured("\"preference\":300"))
+		return false;
+	port(false);
+	above_in_charge();
+	port(true);
+	return own_says(&(struct says){ .alg = 2, .caps = AC_DF, .pref = 300 }) &&
+	       elected(0, US, ABOVE);
 }
 
 /* That no other node is there is said while it is so, and only when it is sure. */
@@ -1813,6 +1956,7 @@ int main(int argc, char **argv)
 		{ "what keeps our route in", own_route_missing },
 		{ "nothing differs", nothing_differs },
 		{ "a bit differs", a_bit_differs },
+		{ "a node without the setting to stay is told", do_not_preempt_differs },
 		{ "a bit without a name differs", an_unknown_bit_differs },
 		{ "the algorithm differs", the_algorithm_differs },
 		{ "an algorithm nobody knows", an_unknown_algorithm },
@@ -1852,6 +1996,14 @@ int main(int argc, char **argv)
 		{ "the end of bgpd takes nothing back", said_nothing_at_the_end },
 		{ "a new bgpd says the words of the one before", said_behind_a_restart },
 		{ "a node that is alone says so", said_that_it_is_alone },
+		{ "a node that is to stay says so", stays_when_told_to, true },
+		{ "a node that is back takes over the preference", takes_over_when_back, true },
+		{ "a node that is back waits for the first routes", waits_for_the_first_routes,
+		  true },
+		{ "a node without one in charge says its own", says_its_own_when_alone, true },
+		{ "a commit moves the role back", moved_by_a_commit, true },
+		{ "a node waits no more without the setting", waits_no_more_without_it, true },
+		{ "without the setting a node is back at once", returns_by_default, true },
 		{ "a kept word stands until another node is known", said_over_a_kept_word },
 		{ "the wait begins when updates may leave", said_when_updates_leave },
 		{ "an EVI without its bridge domain is not told", said_when_the_domain_is_there },

@@ -721,7 +721,7 @@ static struct prefix_rd *bgp_evpn_es_frag_rd(struct bgp_evpn_es_frag *es_frag)
 /* Build extended community for EVPN ES (type-4) route */
 static void bgp_evpn_type4_route_extcomm_build(struct bgp_evpn_es *es, struct attr *attr)
 {
-	const struct evpn_df_say say = bgp_evpn_df_conf_say(bgp_evpn_df_conf_find(&es->esi));
+	const struct evpn_df_say say = bgp_evpn_df_own_say(es);
 	struct ecommunity_val eval_tmp;
 	bgp_encap_types tnl_type;
 	struct ethaddr mac;
@@ -1082,6 +1082,7 @@ static struct bgp_evpn_es_want bgp_evpn_es_wants(const struct bgp_evpn_es *es)
 		.bypass = CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS),
 		.evi_tx = bgp_mh_info->enable_ead_evi_tx,
 		.evi_down_links = bgp_mh_info->ead_evi_adv_for_down_links,
+		.say_waits = bgp_evpn_df_own_waits(es),
 	};
 
 	return bgp_evpn_es_want(&facts);
@@ -1117,6 +1118,12 @@ static void bgp_evpn_es_frag_settle(struct bgp_evpn_es_frag *es_frag,
 		build_evpn_type4_prefix(&p, &es->esi, es->originator_ip);
 		act = bgp_evpn_es_route_act(bgp, es->route_table, &p, publisher,
 					    bgp_evpn_es_want_es(want, es_frag->rd_held));
+		if (!bgp_evpn_es_may_have_es(want, es_frag->rd_held))
+			bgp_evpn_df_own_away(es);
+		else if (want->say_waits)
+			bgp_evpn_df_own_ask(es);
+		else
+			bgp_evpn_df_own_out(es);
 		if (act == BGP_EVPN_ES_ACT_ORIGINATE)
 			bgp_evpn_type4_route_update(bgp, es, &p);
 		else if (act == BGP_EVPN_ES_ACT_WITHDRAW)

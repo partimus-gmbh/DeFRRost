@@ -51,12 +51,19 @@ static int df_range_cmp(const void *a, const void *b)
 	return numcmp(one->start, two->start);
 }
 
+/* A commit that changes one of these means a move, and ends what this node took over. */
+static bool df_conf_same_say(const struct bgp_evpn_df_conf *one, const struct bgp_evpn_df_conf *two)
+{
+	return one->alg == two->alg && one->pref == two->pref &&
+	       one->non_revertive == two->non_revertive;
+}
+
 static bool df_conf_same(const struct bgp_evpn_df_conf *one, const struct bgp_evpn_df_conf *two)
 {
 	const size_t ranges = darr_len(one->ranges);
 
-	return one->alg == two->alg && one->pref == two->pref &&
-	       one->ac_influenced == two->ac_influenced && ranges == darr_len(two->ranges) &&
+	return df_conf_same_say(one, two) && one->ac_influenced == two->ac_influenced &&
+	       ranges == darr_len(two->ranges) &&
 	       (!ranges || !memcmp(one->ranges, two->ranges, ranges * sizeof(*one->ranges)));
 }
 
@@ -78,12 +85,15 @@ const struct bgp_evpn_df_conf *bgp_evpn_df_conf_find(const esi_t *esi)
 	return bsearch(&key, df_confs, darr_len(df_confs), sizeof(key), df_conf_cmp);
 }
 
-static void df_conf_changed(const esi_t *esi)
+static void df_own_look(struct bgp_evpn_es *es, bool conf_changed);
+
+static void df_conf_changed(const esi_t *esi, bool say)
 {
 	struct bgp_evpn_es *es = bgp_mh_info ? bgp_evpn_es_find(esi) : NULL;
 
 	if (!es || !bgp_evpn_is_es_local(es))
 		return;
+	df_own_look(es, say);
 	bgp_evpn_es_settle(es);
 	/* a range changes no route */
 	bgp_evpn_df_mark(es);
@@ -111,7 +121,8 @@ void bgp_evpn_df_confs_set(struct bgp_evpn_df_conf *confs)
 		else
 			order = df_conf_cmp(&was[w], &confs[n]);
 		if (order || !df_conf_same(&was[w], &confs[n]))
-			df_conf_changed(order < 0 ? &was[w].esi : &confs[n].esi);
+			df_conf_changed(order < 0 ? &was[w].esi : &confs[n].esi,
+					order || !df_conf_same_say(&was[w], &confs[n]));
 		w += order <= 0;
 		n += order >= 0;
 	}
@@ -159,15 +170,30 @@ static const char *df_ac_unsaid(const struct bgp_evpn_df_conf *conf)
 	return NULL;
 }
 
-struct evpn_df_say bgp_evpn_df_conf_say(const struct bgp_evpn_df_conf *conf)
+static bool df_has_preference(const struct bgp_evpn_df_conf *conf)
 {
-	const bool by_pref = conf->alg == EVPN_DF_ALG_HIGHEST || conf->alg == EVPN_DF_ALG_LOWEST;
+	return conf->alg == EVPN_DF_ALG_HIGHEST || conf->alg == EVPN_DF_ALG_LOWEST;
+}
 
-	return (struct evpn_df_say){
+static struct evpn_df_own_conf df_own_conf(const struct bgp_evpn_df_conf *conf)
+{
+	return (struct evpn_df_own_conf){
 		.alg = conf->alg,
-		.pref = by_pref ? conf->pref : 0,
-		.caps = df_ac_unsaid(conf) ? 0 : EVPN_DF_CAP_AC_INFLUENCED,
+		.pref = conf->pref,
+		.non_revertive = conf->non_revertive,
+		.both_ends = darr_len(conf->ranges),
 	};
+}
+
+struct evpn_df_say bgp_evpn_df_own_say(const struct bgp_evpn_es *es)
+{
+	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
+	const struct evpn_df_own_conf own_conf = df_own_conf(conf);
+	struct evpn_df_say say = evpn_df_own_say(&es->df_own, &own_conf);
+
+	if (!df_ac_unsaid(conf))
+		SET_FLAG(say.caps, EVPN_DF_CAP_AC_INFLUENCED);
+	return say;
 }
 
 struct evpn_df_say bgp_evpn_df_attr_say(const struct attr *attr)
@@ -302,9 +328,16 @@ static void df_members_look(struct df_members *m, const struct bgp_evpn_es_evi *
 static struct evpn_df_answer df_elect(const struct bgp_evpn_es *es, const struct df_members *m,
 				      uint32_t v, bool lowest)
 {
+	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
 	struct evpn_df_answer answer;
 
 	evpn_df_elect(m->members, darr_len(m->members), &es->esi, v, lowest, &answer);
+	/*
+	 * A node that has the setting and took over a preference does not say it, for as
+	 * long as another one is better. One that lacks it knows that by itself.
+	 */
+	if (conf && conf->non_revertive)
+		UNSET_FLAG(answer.caps_differ, EVPN_DF_CAP_DONT_PREEMPT);
 	return answer;
 }
 
@@ -390,7 +423,8 @@ static char *df_mismatch_text(const struct df_members *m, const struct evpn_df_a
 					bgp_evpn_df_alg_name(member->say.alg, one),
 					bgp_evpn_df_alg_name(own->say.alg, two));
 		for (unsigned int bit = 0; bit < DF_BITS; bit++) {
-			if (!CHECK_FLAG(member->say.caps ^ own->say.caps, df_bit(bit)))
+			if (!CHECK_FLAG((member->say.caps ^ own->say.caps) & answer->caps_differ,
+					df_bit(bit)))
 				continue;
 			darr_in_strcatf(text, "%s%pIA %s %s, this node %s", text ? "; " : "",
 					&member->originator,
@@ -499,6 +533,7 @@ void bgp_evpn_df_es_end(struct bgp_evpn_es *es)
 	es->df_peers_due = false;
 	es->df_first = (struct evpn_df_timer){};
 	event_cancel(&es->t_df_wait);
+	bgp_evpn_df_own_away(es);
 	bgp_evpn_df_told_fini(&es->df_told);
 }
 
@@ -683,6 +718,90 @@ void bgp_evpn_df_evi_free(struct bgp_evpn_es_evi *es_evi)
 	df_evi_unmark(es_evi);
 }
 
+/* ------------------------------------------------------------------ */
+/* what this node says of itself                                      */
+/* ------------------------------------------------------------------ */
+
+bool bgp_evpn_df_own_waits(const struct bgp_evpn_es *es)
+{
+	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
+
+	return conf && conf->non_revertive && es->df_own.state == EVPN_DF_OWN_AWAY;
+}
+
+static void df_back_ends(struct bgp_evpn_es *es)
+{
+	es->df_back = 0;
+	event_cancel(&es->t_df_back);
+}
+
+void bgp_evpn_df_own_out(struct bgp_evpn_es *es)
+{
+	df_back_ends(es);
+	if (es->df_own.state == EVPN_DF_OWN_AWAY)
+		es->df_own.state = EVPN_DF_OWN_CONFIGURED;
+}
+
+void bgp_evpn_df_own_away(struct bgp_evpn_es *es)
+{
+	df_back_ends(es);
+	es->df_own = (struct evpn_df_own){};
+}
+
+static void df_back_over(struct event *event)
+{
+	bgp_evpn_df_mark(EVENT_ARG(event));
+}
+
+/* It could be out from now on: a node that took the role before has said so by then. */
+void bgp_evpn_df_own_ask(struct bgp_evpn_es *es)
+{
+	if (es->df_back)
+		return;
+	es->df_back = df_now();
+	event_add_timer_msec(bm->master, df_back_over, es, EVPN_DF_WAIT_MS, &es->t_df_back);
+	bgp_evpn_df_mark(es);
+}
+
+/*
+ * The step of this node by what the others say. The settle asks for it where the ES route
+ * waits, and sends what it says.
+ */
+static void df_own_look(struct bgp_evpn_es *es, bool conf_changed)
+{
+	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
+	struct evpn_df_own_facts facts = {
+		.may_be_out = true,
+		.knows_others = bgp_evpn_first_routes_in() && es->df_back &&
+				df_now() - es->df_back >= EVPN_DF_WAIT_MS,
+		.conf_changed = conf_changed,
+		.originator = es->originator_ip,
+	};
+	struct evpn_df_member *others = NULL;
+	struct evpn_df_own_conf own_conf;
+	struct evpn_df_own own;
+	struct df_members m;
+
+	/* one that is away and does not wait is not out, or goes out with what is configured */
+	if (!conf || (es->df_own.state == EVPN_DF_OWN_AWAY && !es->df_back) ||
+	    (es->df_own.state == EVPN_DF_OWN_CONFIGURED && !conf_changed))
+		return;
+	m = df_members_get(es);
+	for (unsigned int i = 0; i < darr_len(m.members); i++)
+		if (i != m.own)
+			*darr_append(others) = m.members[i];
+	facts.others = others;
+	facts.count = darr_len(others);
+	own_conf = df_own_conf(conf);
+	own = evpn_df_own_step(&es->df_own, &own_conf, &facts);
+	darr_free(others);
+	df_members_free(&m);
+	if (own.state == es->df_own.state && own.pref == es->df_own.pref)
+		return;
+	es->df_own = own;
+	bgp_evpn_es_settle(es);
+}
+
 /* One look at a segment, or at some of its EVIs. */
 struct df_look {
 	struct bgp_evpn_es *es;
@@ -837,6 +956,8 @@ static void df_pass(struct event *event)
 		all = es->df_marked;
 		retry = es->df_retry;
 		es->df_marked = es->df_retry = false;
+		/* in front of the election, which is by what this node says from here on */
+		df_own_look(es, false);
 		m = df_members_get(es);
 		/* it is in the word of each EVI, whichever of them asked */
 		all |= m.other != es->df_other || df_neighbors_told != es->df_sure;
@@ -1113,6 +1234,10 @@ static const char *df_own_route(const struct bgp_evpn_es *es, const struct df_me
 		return "LACP bypass";
 	if (!es->es_base_frag || !es->es_base_frag->rd_held)
 		return "no RD";
+	if (bgp_evpn_df_own_waits(es))
+		return bgp_evpn_first_routes_in()
+			       ? "back, and waits for the ES routes of the others"
+			       : "back, and waits for the first routes of the neighbors";
 	return "not yet";
 }
 
@@ -1257,6 +1382,10 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 	}
 	json_object_boolean_add(json_df, "acDfInUse", m.ac_df);
 	json_object_string_add(json_df, "ownRoute", df_own_route(es, &m));
+	json_object_boolean_add(json_df, "nonRevertive", conf && conf->non_revertive);
+	json_object_boolean_add(json_df, "preferenceTaken", es->df_own.state == EVPN_DF_OWN_TAKEN);
+	if (es->df_own.state == EVPN_DF_OWN_TAKEN)
+		json_object_int_add(json_df, "preferenceInUse", es->df_own.pref);
 	df_wait_json(es, json_df);
 	if (answer.reason != EVPN_DF_NO_MEMBER)
 		json_object_string_add(json_df, "inUse", bgp_evpn_df_alg_name(answer.alg, name));
@@ -1325,7 +1454,15 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 	if (conf) {
 		vty_out(vty, " Election configured: %s, preference %u%s\n",
 			bgp_evpn_df_alg_name(conf->alg, name), conf->pref,
-			bgp_evpn_df_conf_say(conf).pref == conf->pref ? "" : " (without effect)");
+			df_has_preference(conf) ? "" : " (without effect)");
+		if (conf->non_revertive)
+			vty_out(vty, "  non-revertive%s\n",
+				es->df_own.state == EVPN_DF_OWN_TAKEN
+					? ": another node was in charge when this one came"
+					: "");
+		if (es->df_own.state == EVPN_DF_OWN_TAKEN)
+			vty_out(vty, "  preference in use: %u, that of the node in charge\n",
+				es->df_own.pref);
 		darr_foreach_p (conf->ranges, range)
 			vty_out(vty, "  lowest preference for EVIs %u to %u\n", range->start,
 				range->end);
