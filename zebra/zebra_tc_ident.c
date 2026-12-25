@@ -353,3 +353,70 @@ void zebra_tc_look_fini(struct zebra_tc_look *look)
 	darr_free(look->own);
 	darr_free(look->vlans);
 }
+
+bool zebra_tc_vlans_next(const struct zebra_tc_vlans_write write[], unsigned int *next,
+			 struct zebra_tc_vlans_row *row)
+{
+	/* the deletes of each place, then the puts of each */
+	const unsigned int ids = ZEBRA_TC_VLAN_WORDS * 64, places = ZEBRA_TC_VLANS_PLACES;
+
+	for (; *next < 2 * places * ids; (*next)++) {
+		const struct zebra_tc_vlans_write *at = &write[*next / ids % places];
+		const struct zebra_tc_vlans *set = *next < places * ids ? &at->del : &at->put;
+		vlanid_t vid = *next % ids;
+
+		if (!zebra_tc_vlans_has(set, vid))
+			continue;
+		*row = (struct zebra_tc_vlans_row){
+			.put = set == &at->put,
+			.place = *next / ids % places,
+			.vid = vid,
+		};
+		(*next)++;
+		return true;
+	}
+	return false;
+}
+
+unsigned int zebra_tc_vlans_count(const struct zebra_tc_vlans_write write[])
+{
+	struct zebra_tc_vlans_row row;
+	unsigned int next = 0, count = 0;
+
+	while (zebra_tc_vlans_next(write, &next, &row))
+		count++;
+	return count;
+}
+
+void zebra_tc_vlans_take(struct zebra_tc_vlans_write part[], struct zebra_tc_vlans_write rest[],
+			 unsigned int max)
+{
+	struct zebra_tc_vlans_row row;
+	unsigned int next = 0;
+
+	memset(part, 0, ZEBRA_TC_VLANS_PLACES * sizeof(part[0]));
+	while (max-- && zebra_tc_vlans_next(rest, &next, &row)) {
+		zebra_tc_vlans_set(row.put ? &part[row.place].put : &part[row.place].del, row.vid);
+		zebra_tc_vlans_unset(row.put ? &rest[row.place].put : &rest[row.place].del,
+				     row.vid);
+	}
+}
+
+bool zebra_tc_own_make_accept(struct zebra_tc_own *own, const struct zebra_tc_vlans_row *row)
+{
+	return zebra_tc_own_make_vlan(own,
+				      row->place == ZEBRA_TC_VLANS_CHAIN
+					      ? ZEBRA_TC_ROW_OVERLAY_ACCEPT
+					      : ZEBRA_TC_ROW_ACCEPT,
+				      row->place == ZEBRA_TC_VLANS_IN
+					      ? TC_FILTER_PARENT_CLSACT_INGRESS
+					      : TC_FILTER_PARENT_CLSACT_EGRESS,
+				      row->vid);
+}
+
+int zebra_tc_vlans_error(const struct zebra_tc_vlans_result *result)
+{
+	if (result->lost || result->unsent)
+		return result->lost_error;
+	return result->refused_error;
+}

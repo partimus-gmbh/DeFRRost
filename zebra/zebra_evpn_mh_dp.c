@@ -517,6 +517,9 @@ static void dp_answered(uint32_t id, struct zebra_dplane_ctx *ctx, void *arg)
 	case DPLANE_TC_OWN_CLSACT:
 		write.op = ZEVPN_DP_CLSACT;
 		break;
+	case DPLANE_TC_OWN_VLANS:
+		/* not asked for */
+		return;
 	}
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES && own->error)
 		zlog_debug("segment filters: a write on device %d, preference %u: %s",

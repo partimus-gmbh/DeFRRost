@@ -68,6 +68,11 @@ static inline void zebra_tc_vlans_set(struct zebra_tc_vlans *vlans, vlanid_t vid
 	vlans->w[vid / 64] |= UINT64_C(1) << (vid % 64);
 }
 
+static inline void zebra_tc_vlans_unset(struct zebra_tc_vlans *vlans, vlanid_t vid)
+{
+	vlans->w[vid / 64] &= ~(UINT64_C(1) << (vid % 64));
+}
+
 static inline bool zebra_tc_vlans_none(const struct zebra_tc_vlans *vlans)
 {
 	uint64_t any = 0;
@@ -310,6 +315,48 @@ struct zebra_tc_vlan_rows {
 	/* one of right has an attribute this zebra does not know */
 	bool unknown;
 };
+
+/* The accepts that are to come and to go at one place. */
+struct zebra_tc_vlans_write {
+	struct zebra_tc_vlans put;
+	struct zebra_tc_vlans del;
+};
+
+/* One of them. */
+struct zebra_tc_vlans_row {
+	bool put;
+	enum zebra_tc_vlan_place place;
+	vlanid_t vid;
+};
+
+/* What became of them. An accept that is in none of the counts has not been sent yet. */
+struct zebra_tc_vlans_result {
+	unsigned int taken;
+	/* the kernel said no: to the first one with this errno */
+	unsigned int refused;
+	int refused_error;
+	struct zebra_tc_vlans_row refused_row;
+	/* nobody knows which of these arrived, and why */
+	unsigned int lost;
+	int lost_error;
+	/* behind those: the kernel was not asked */
+	unsigned int unsent;
+};
+
+/*
+ * The rows of write[], a set for each place, in the order they are sent: *next
+ * is where to look from and moves behind the one that is told. It begins as 0.
+ * What closes a VLAN is in front of what opens one. False: there is none.
+ */
+bool zebra_tc_vlans_next(const struct zebra_tc_vlans_write write[], unsigned int *next,
+			 struct zebra_tc_vlans_row *row);
+unsigned int zebra_tc_vlans_count(const struct zebra_tc_vlans_write write[]);
+/* Moves the first max rows of rest[] into part[]. */
+void zebra_tc_vlans_take(struct zebra_tc_vlans_write part[], struct zebra_tc_vlans_write rest[],
+			 unsigned int max);
+bool zebra_tc_own_make_accept(struct zebra_tc_own *own, const struct zebra_tc_vlans_row *row);
+/* The errno for all of them, 0: each was taken. */
+int zebra_tc_vlans_error(const struct zebra_tc_vlans_result *result);
 
 /* The most filters of others that a look tells one by one. */
 #define ZEBRA_TC_LOOK_OTHERS 16

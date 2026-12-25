@@ -385,6 +385,9 @@ extern void zevpn_req_on_room(uint8_t cls, void (*room)(void *arg));
  */
 extern uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex,
 			     const struct zebra_tc_own *filter);
+/* The same for accepts of a port, by enum zebra_tc_vlan_place, at most DPLANE_TC_OWN_ACCEPTS. */
+extern uint32_t zevpn_req_tc_vlans(uint8_t cls, ifindex_t ifindex,
+				   const struct zebra_tc_vlans_write vlans[]);
 
 /*
  * The same for the VXLAN device's row of a MAC. The answer is in

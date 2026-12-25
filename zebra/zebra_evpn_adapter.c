@@ -1011,6 +1011,20 @@ uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex
 	return ans.id;
 }
 
+uint32_t zevpn_req_tc_vlans(uint8_t cls, ifindex_t ifindex,
+			    const struct zebra_tc_vlans_write vlans[])
+{
+	struct zevpn_req_answer ans = req_step(ZEVPN_REQ_RESERVE, cls, 0);
+	struct zebra_dplane_ctx *ctx;
+
+	if (ans.verdict != ZEVPN_REQ_DONE)
+		return 0;
+	/* only class 0 is refused, and that has no id */
+	ctx = dplane_tagged_tc_vlans_ctx(ifindex, vlans, cls, ans.id);
+	dplane_tagged_enqueue(&ctx);
+	return ans.id;
+}
+
 static void req_row_send(uint8_t cls, uint32_t id, const struct zfdb_key *key,
 			 struct zebra_dplane_ctx *ctx)
 {
