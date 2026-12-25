@@ -80,6 +80,20 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
+/* the looks at the replays that wait, and whether zebra could answer them at the last one */
+static unsigned int flushes;
+static bool flush_can_answer;
+
+extern void __real_zebra_vxlan_evpn_replay_sync_flush(void);
+void __wrap_zebra_vxlan_evpn_replay_sync_flush(void);
+
+void __wrap_zebra_vxlan_evpn_replay_sync_flush(void)
+{
+	flushes++;
+	flush_can_answer = !zebra_evpn_df_words_ahead();
+	__real_zebra_vxlan_evpn_replay_sync_flush();
+}
+
 /* a segment of peers, not one of this node */
 static const esi_t segment = { .val = { 0x03, 0x00, 0x00, 0x5e, 0x00, 0x53, 0xaa, 0, 0, 1 } };
 
@@ -572,6 +586,36 @@ static void run_events_to(const char *func)
 		done = !strcmp(ev.xref->funcname, func);
 		event_call(&ev);
 	}
+}
+
+static void turn_is_over(struct event *event)
+{
+}
+
+/*
+ * The replay a session of bgpd asks for waits for the words about EVIs that an
+ * earlier session left in the queue. They go with the close of that session, and
+ * nothing else may come that looks at the replay again.
+ */
+static void replay_goes_on_behind_a_closed_session(void)
+{
+	static const enum evpn_df_word words[] = { EVPN_DF_WORD_FORWARDER, EVPN_DF_WORD_NOT };
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	struct zserv *new;
+	bool waits;
+
+	for (size_t i = 0; i < array_size(words); i++)
+		zebra_rib_queue_evpn_es_role(100 + i, 1, &segment, 7, words[i], old);
+	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	waits = zebra_evpn_df_words_ahead();
+	flushes = 0;
+	close_without_gr(old);
+	event_add_event(zrouter.master, turn_is_over, NULL, 0, NULL);
+	run_events_to("turn_is_over");
+	check("a replay waits for the words of the session before", waits);
+	check("it goes on when that session closes and takes them",
+	      !zebra_evpn_df_words_ahead() && flushes == 1 && flush_can_answer);
+	close_without_gr(new);
 }
 
 /*
@@ -1774,6 +1818,7 @@ int main(int argc, char **argv)
 	three_lives();
 	gr_to_the_next_asynchronous_session();
 	queued_remote_work_of_a_closed_session();
+	replay_goes_on_behind_a_closed_session();
 	/* zebra has no next-hop group */
 	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test");
 	queued_labels_of_a_closed_session(true);

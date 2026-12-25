@@ -214,6 +214,8 @@ static const char *df = "";
 static uint32_t evi[EVIS];
 /* the entries of other segments, behind the one of the segment */
 static char beside[512];
+/* the second bridge domain is not in the configuration */
+static bool one_domain;
 
 static bool configured(const char *is)
 {
@@ -234,10 +236,10 @@ static bool configured(const char *is)
 			   "\",\"df-election\":{%s}}%s]",
 			   df, beside);
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[%s,%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
 		   "\",\"neighbor\":[{\"address\":\"" NEIGHBOR
 		   "\",\"remote-as\":65001,\"admin-state\":\"disable\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
-		   bd[0], bd[1], entry);
+		   bd[0], one_domain ? "" : ",", one_domain ? "" : bd[1], entry);
 	if (!model_committed(json)) {
 		printf("refused: %s\n", model_refusal());
 		return false;
@@ -503,6 +505,7 @@ static void check(const char *name, bool ok)
 static void start_over(void)
 {
 	evi[0] = evi[1] = 0;
+	one_domain = false;
 	node_goes(ABOVE);
 	node_goes(OTHER);
 	given("the entry with the defaults", configured(""));
@@ -1239,6 +1242,28 @@ static bool said_when_updates_leave(void)
 	return right && wait_ends() && zebra_heard("100 forwarder 6, 200 forwarder 7");
 }
 
+/*
+ * The bridge domain of an EVI is not in the configuration that bgpd has, and zebra
+ * names the EVI. A word needs the domain's name: none is said, and none counts as
+ * said. The next commit brings the domain, and the word goes out.
+ */
+static bool said_when_the_domain_is_there(void)
+{
+	bool right;
+
+	segment_comes(false);
+	one_domain = true;
+	given("one bridge domain", configured(""));
+	zebra_names_evi(1, 8, false);
+	told_zebra[0] = '\0';
+	right = wait_ends() && zebra_heard("100 forwarder 6") &&
+		evi_shows(1, true, true, "\"told\":\"nothing yet\"") &&
+		evi_shows(1, true, true, "\"waitsFor\":\"its bridge domain in the configuration\"");
+	one_domain = false;
+	given("both bridge domains", configured(""));
+	return right && zebra_heard("200 forwarder 8") && !waits();
+}
+
 static void no_time_is_up(struct event *event)
 {
 }
@@ -1264,8 +1289,15 @@ static bool said_is_shown(void)
 	    !evi_shows(1, true, false, "waitsFor") ||
 	    !evi_shows(1, false, true, " Told zebra: forwarder, number 7\r\n"))
 		return false;
+	/* zebra is away, and another word is due */
+	zebra_there = false;
 	node_says(ABOVE, &above_us, 1, false);
-	if (!evi_shows(1, true, true, "\"told\":\"not forwarder\""))
+	right = evi_shows(1, true, true, "\"told\":\"forwarder\"") &&
+		evi_shows(1, true, true, "\"waitsFor\":\"the connection to zebra\"");
+	zebra_there = true;
+	bgp_evpn_df_ask();
+	settled();
+	if (!right || !evi_shows(1, true, true, "\"told\":\"not forwarder\""))
 		return false;
 
 	/* behind a restart, while the routes of the neighbors are not all here */
@@ -1370,6 +1402,7 @@ int main(int argc, char **argv)
 		{ "the end of bgpd takes nothing back", said_nothing_at_the_end },
 		{ "a new bgpd says the words of the one before", said_behind_a_restart },
 		{ "the wait begins when updates may leave", said_when_updates_leave },
+		{ "an EVI without its bridge domain is not told", said_when_the_domain_is_there },
 		{ "what zebra was told and what is waited for are shown", said_is_shown },
 	};
 

@@ -53,6 +53,7 @@ for case in [
     "the end of bgpd takes nothing back",
     "a new bgpd says the words of the one before",
     "the wait begins when updates may leave",
+    "an EVI without its bridge domain is not told",
     "what zebra was told and what is waited for are shown",
 ]:
     TestBgpEvpnEsElect.okfail(case)
