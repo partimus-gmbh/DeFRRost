@@ -4233,17 +4233,24 @@ static void fdb_note(const struct nlmsghdr *h)
 		a->proto = *(uint8_t *)RTA_DATA(tb[NDA_PROTOCOL]);
 }
 
-static void fdb_reply_row(struct fake_sock *f, uint32_t seq, const char *hex)
+static size_t fdb_row_bytes(const char *hex, uint8_t body[256])
 {
-	uint8_t body[256];
 	size_t len = strlen(hex) / 2;
 	unsigned int byte;
 
-	assert(len <= sizeof(body));
+	assert(len <= 256);
 	for (size_t i = 0; i < len; i++) {
 		assert(sscanf(hex + 2 * i, "%2x", &byte) == 1);
 		body[i] = byte;
 	}
+	return len;
+}
+
+static void fdb_reply_row(struct fake_sock *f, uint32_t seq, const char *hex)
+{
+	uint8_t body[256];
+	size_t len = fdb_row_bytes(hex, body);
+
 	fk_reply(f, RTM_NEWNEIGH, 0, seq, body, len);
 }
 
@@ -5209,15 +5216,16 @@ static struct zfdb_key br_key(uint8_t mac, uint16_t vlan)
 	return key;
 }
 
+union row_msg {
+	struct nlmsghdr n;
+	char data[512];
+};
+
 /* A row of the bridge as the kernel tells it, in an answer or in a message of its own */
-static void br_tell_row(struct fake_sock *f, uint16_t type, uint32_t seq,
-			const struct zfdb_br_row *row, uint16_t vlan, bool short_vlan,
-			bool short_notify)
+static union row_msg br_row_msg(const struct zfdb_br_row *row, uint16_t vlan, bool short_vlan,
+				bool short_notify)
 {
-	union {
-		struct nlmsghdr n;
-		char data[256];
-	} msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ndmsg)) };
+	union row_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ndmsg)) };
 	struct ndmsg *ndm = NLMSG_DATA(&msg.n);
 	uint8_t notify = (row->watched ? FDB_NOTIFY_BIT : 0) |
 			 (row->inactive ? FDB_NOTIFY_INACTIVE_BIT : 0);
@@ -5238,7 +5246,16 @@ static void br_tell_row(struct fake_sock *f, uint16_t type, uint32_t seq,
 		nl_attr_put(&msg.n, sizeof(msg), NFEA_ACTIVITY_NOTIFY, &notify, !short_notify);
 		nl_attr_nest_end(&msg.n, nest);
 	}
-	fk_reply(f, type, 0, seq, ndm, msg.n.nlmsg_len - NLMSG_HDRLEN);
+	return msg;
+}
+
+static void br_tell_row(struct fake_sock *f, uint16_t type, uint32_t seq,
+			const struct zfdb_br_row *row, uint16_t vlan, bool short_vlan,
+			bool short_notify)
+{
+	const union row_msg msg = br_row_msg(row, vlan, short_vlan, short_notify);
+
+	fk_reply(f, type, 0, seq, NLMSG_DATA(&msg.n), msg.n.nlmsg_len - NLMSG_HDRLEN);
 }
 
 /* The message in words, and that nothing else is in it */
@@ -5351,6 +5368,62 @@ static void br_kernel(struct fake_sock *f, const struct nlmsghdr *h)
 			    word->vlan ? word->vlan : vlan, word->short_vlan, word->short_notify);
 	else if (word->err != FDB_SILENT)
 		fk_error(f, h, h->nlmsg_seq, -word->err);
+}
+
+/* The row of a message of the kernel's own */
+static struct dplane_fdb_row row_heard(union row_msg *msg, uint16_t type)
+{
+	struct zebra_dplane_ctx *r[1];
+	struct dplane_fdb_row row;
+
+	msg->n.nlmsg_type = type;
+	assert(!netlink_neigh_change(&msg->n));
+	take_results(r, 1);
+	row = *dplane_ctx_mac_get_row(r[0]);
+	free_results(r, 1);
+	return row;
+}
+
+static struct dplane_fdb_row dev_row_heard(const char *hex, uint16_t type)
+{
+	union row_msg msg = {};
+
+	msg.n.nlmsg_len = NLMSG_LENGTH(fdb_row_bytes(hex, NLMSG_DATA(&msg.n)));
+	return row_heard(&msg, type);
+}
+
+/* The bytes that answer the looks of fdb_dev_rows(), as messages: they say the same */
+static void fdb_dev_rows_heard(void)
+{
+	const struct zfdb_dev_wish a = fdb_wish_address("10.0.0.2"),
+				   six = fdb_wish_address("2001:db8::2"),
+				   ten = { .to = ZFDB_DEV_TO_GROUP, .group = 10, .is_static = true };
+	struct zfdb_dev_wish six_static = six;
+	const struct {
+		const char *hex;
+		const struct zfdb_dev_wish *wish;
+		bool as_wished;
+	} rows[] = {
+		{ fdb_row_address, &a, true },
+		{ fdb_row_own_path, &a, false },
+		{ fdb_row_sticky_group, &ten, true },
+		{ fdb_row_v6_permanent, &six, false },
+		{ fdb_row_v6_permanent_sticky, &six_static, false },
+	};
+	struct dplane_fdb_row row;
+
+	six_static.is_static = true;
+	fk_clear(fk_default);
+	for (size_t i = 0; i < array_size(rows); i++)
+		for (int del = 0; del <= 1; del++) {
+			row = dev_row_heard(rows[i].hex, del ? RTM_DELNEIGH : RTM_NEWNEIGH);
+			assert(row.of == DPLANE_FDB_ROW_OF_DEVICE);
+			assert(row.dev.to == rows[i].wish->to);
+			assert(zfdb_dev_row_as_wished(&row.dev, rows[i].wish) == rows[i].as_wished);
+		}
+	row = dev_row_heard(fdb_row_own_path, RTM_NEWNEIGH);
+	assert(row.dev.own_path && zfdb_dev_row_marked(&row.dev));
+	assert(dev_row_heard(fdb_row_unreadable, RTM_NEWNEIGH).of == DPLANE_FDB_ROW_OF_NONE);
 }
 
 static void br_send(const struct zfdb_key *key, const struct zfdb_br_operation *op, uint32_t id)
@@ -5789,6 +5862,56 @@ static void br_events_kernel(struct fake_sock *f, const struct nlmsghdr *h)
  * row says whether the kernel tells of its activity, also one that ages, and
  * whether a read brought it.
  */
+static bool br_row_same(const struct zfdb_br_row *a, const struct zfdb_br_row *b)
+{
+	return a->port == b->port && a->state == b->state && a->sticky == b->sticky &&
+	       a->extern_learn == b->extern_learn && a->watched == b->watched &&
+	       a->inactive == b->inactive && a->on_bridge == b->on_bridge;
+}
+
+/* Each row of the bridge, as the answer to a look and as a message */
+static void fdb_br_rows_heard(void)
+{
+	/* what it finds it takes away, and it does not ask for the port */
+	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_NONE }, .access = 7 };
+	const struct zfdb_key key = br_key(2, 10);
+	struct zebra_dplane_ctx *r[1];
+	const struct zfdb_br_row *found;
+	struct dplane_fdb_row heard;
+
+	for (int i = 0; i < 6 * 16; i++) {
+		const struct br_word words[] = { { .row = {
+			.port = i % 2 ? 22 : 7,
+			.on_bridge = i % 2,
+			.state = i / 2 % 3,
+			.sticky = i / 6 & 1,
+			.extern_learn = i / 6 & 2,
+			.watched = i / 6 & 4,
+			.inactive = i / 6 & 8,
+		} }, { 0 } };
+		union row_msg msg = br_row_msg(&words[0].row, 10, false, false);
+
+		fk_clear(br_kernel);
+		br_words = words;
+		br_nwords = array_size(words);
+		br_asked[0] = '\0';
+		br_send(&key, &op, 9);
+		take_results(r, 1);
+		found = &dplane_ctx_get_fdb_br(r[0])->op.row;
+		heard = row_heard(&msg, i % 4 ? RTM_NEWNEIGH : RTM_DELNEIGH);
+		assert(heard.of == DPLANE_FDB_ROW_OF_BRIDGE);
+		assert(br_row_same(&heard.br, &words[0].row) && br_row_same(&heard.br, found));
+		free_results(r, 1);
+	}
+	for (int bad = 0; bad <= 1; bad++) {
+		const struct zfdb_br_row row = { .port = 7, .watched = true };
+		union row_msg msg = br_row_msg(&row, 10, false, bad);
+
+		heard = row_heard(&msg, RTM_NEWNEIGH);
+		assert(heard.of == (bad ? DPLANE_FDB_ROW_OF_NONE : DPLANE_FDB_ROW_OF_BRIDGE));
+	}
+}
+
 static void fdb_br_events(void)
 {
 	const struct zfdb_br_operation op = { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } };
@@ -6510,6 +6633,8 @@ static const struct {
 	{ "fdb_br_messages", fdb_br_messages },
 	{ "fdb_br_together", fdb_br_together },
 	{ "fdb_br_events", fdb_br_events },
+	{ "fdb_dev_rows_heard", fdb_dev_rows_heard },
+	{ "fdb_br_rows_heard", fdb_br_rows_heard },
 	{ "fib_br_words", fib_br_words },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },

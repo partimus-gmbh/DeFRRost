@@ -642,6 +642,17 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	if (!ifp || !ifp->info)
 		return;
 
+	/*
+	 * A station's row of a VXLAN device, in a bridge or not: whoever wrote
+	 * it, no entry follows from it. Flood entries and groups go on below.
+	 */
+	mac = *dplane_ctx_mac_get_addr(ctx);
+	if (IS_ZEBRA_IF_VXLAN(ifp) && !is_zero_mac(&mac) && !is_mcast_mac(&mac)) {
+		zfdb_row_heard(ifp, dplane_ctx_mac_get_vni(ctx), dplane_ctx_mac_get_vlan(ctx),
+			       &mac, dplane_ctx_mac_get_row(ctx), op == DPLANE_OP_NEIGH_INSTALL);
+		return;
+	}
+
 	/* The interface should be something we're interested in. */
 	if (!IS_ZEBRA_IF_BRIDGE_SLAVE(ifp))
 		return;
@@ -665,7 +676,6 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 		vni = vnip->vni;
 	}
 
-	mac = *dplane_ctx_mac_get_addr(ctx);
 	vtep_ip = dplane_ctx_mac_get_vtep_ip(ctx);
 
 	/* Check if this is a mcast group update (svd case) */
@@ -686,26 +696,6 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 	 * so perform an implicit delete of any local entry (if it exists).
 	 */
 	if (op == DPLANE_OP_NEIGH_INSTALL) {
-		/*
-		 * To a segment's group, the bridge's entry has no group. Whoever
-		 * wrote it and however: it can stand where zebra's own is wished.
-		 */
-		if (IS_ZEBRA_IF_VXLAN(ifp) && nhg_id && !dst_present) {
-			const struct zfdb_dev_row row = {
-				.extern_learn = CHECK_FLAG(ndm_flags, ZEBRA_NTF_EXT_LEARNED),
-				.sticky = sticky,
-				.state = CHECK_FLAG(ndm_state, ZEBRA_NUD_PERMANENT)
-						 ? ZFDB_DEV_ROW_OTHER
-					 : CHECK_FLAG(ndm_state, ZEBRA_NUD_NOARP)
-						 ? ZFDB_DEV_ROW_STATIC
-						 : ZFDB_DEV_ROW_DYNAMIC,
-				.to = ZFDB_DEV_TO_GROUP,
-				.group = nhg_id,
-			};
-
-			zebra_vxlan_leftover_of_local_mac(ifp, vni, &mac, &row);
-		}
-
 		/* Drop "permanent" entries. */
 		if (!vni_mcast_grp && (ndm_state & ZEBRA_NUD_PERMANENT)) {
 			/*
@@ -720,22 +710,8 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 			return;
 		}
 
-		/*
-		 * If zebra started gracefully and if this is a remote MAC/RMAC
-		 * entry, then restore it: one zebra wrote on a VXLAN device,
-		 * to a VTEP or to an ES's nexthop group, extern_learn when
-		 * dynamic, sticky when static (netlink_macfdb_update_ctx()).
-		 */
-		if (zrouter.graceful_restart && IS_ZEBRA_IF_VXLAN(ifp) && (dst_present || nhg_id) &&
-		    !vni_mcast_grp && (CHECK_FLAG(ndm_flags, ZEBRA_NTF_EXT_LEARNED) || sticky))
-			zebra_vxlan_stale_remote_mac_add(ifp, &mac, *vtep_ip, sticky, vni);
-
-
 		if (IS_ZEBRA_IF_VXLAN(ifp)) {
-			if (!dst_present)
-				return;
-
-			if (vni_mcast_grp) {
+			if (dst_present && vni_mcast_grp) {
 				if (IS_IPADDR_V4(vtep_ip)) {
 					zebra_vxlan_if_vni_mcast_group_add_update(ifp, vni,
 						  (struct in_addr *)&vtep_ip->ipaddr_v4.s_addr);
@@ -745,12 +721,7 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 						zlog_debug("%s ifp %s vni %u IPv6 address %pIA is not supported",
 							   __func__, ifp->name, vni, vtep_ip);
 				}
-				return;
 			}
-
-			zebra_vxlan_dp_network_mac_add(ifp, br_if, &mac, vid, vni, sticky,
-						       !!(ndm_flags & ZEBRA_NTF_EXT_LEARNED),
-						       vtep_ip);
 			return;
 		}
 
@@ -768,15 +739,10 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 		return;
 	}
 
-	/* This is a delete notification.
-	 * Ignore the notification with IP dest as it may just signify that the
-	 * MAC has moved from remote to local. The exception is the special
-	 * all-zeros MAC that represents the BUM flooding entry; we may have
-	 * to readd it. Otherwise,
-	 *  1. For a MAC over VxLan, check if it needs to be refreshed(readded)
-	 *  2. For a MAC over "local" interface, delete the mac
-	 * Note: We will get notifications from both bridge driver and VxLAN
-	 * driver.
+	/*
+	 * This is a delete notification. With a destination it is a flood
+	 * entry of the VXLAN device, which may have to be added again, or a
+	 * group's. On an access port the MAC is deleted.
 	 */
 	if (nhg_id)
 		return;
@@ -802,16 +768,8 @@ static void zebra_neigh_macfdb_update(struct zebra_dplane_ctx *ctx)
 		return;
 	}
 
-	/*
-	 * Bridge-row delete on a vxlan port. Put the router-MAC back
-	 * if zebra still has it. Remote host and local MH MACs stay
-	 * ignored: this notification has no VTEP, and it must not be
-	 * treated as a local MAC delete.
-	 */
-	if (IS_ZEBRA_IF_VXLAN(ifp)) {
-		zebra_vxlan_check_readd_rmac(ifp, &mac, vid, vni);
+	if (IS_ZEBRA_IF_VXLAN(ifp))
 		return;
-	}
 
 	if (zfdb_br_row_gone(br_if, vid, &mac, ifp))
 		zebra_vxlan_local_mac_del(ifp, br_if, &mac, vid);

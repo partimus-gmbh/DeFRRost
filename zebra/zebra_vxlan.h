@@ -31,7 +31,6 @@ typedef struct json_object json_object;
 struct zebra_dplane_ctx;
 struct evpn_nh_holder;
 struct zebra_vxlan_if_update_ctx;
-struct zfdb_dev_row;
 
 /*
  * EVPN is on while a VRF is selected for it. The selection follows the domain
@@ -332,42 +331,16 @@ extern void zebra_evpn_init(void);
 extern void zebra_vxlan_macvlan_up(struct interface *ifp);
 extern void zebra_vxlan_macvlan_down(struct interface *ifp);
 extern int vni_list_cmp(void *p1, void *p2);
-/*
- * The kernel shows an entry for vni on the VXLAN device ifp: row, or NULL for one
- * to a VTEP, which is never wished for a MAC that is here. True if zebra has the
- * MAC here: the entry is just the one that is wished for a segment without its
- * port, or the device's row is looked at and follows zebra's tables.
- */
-extern bool zebra_vxlan_leftover_of_local_mac(const struct interface *ifp, vni_t vni,
-					      const struct ethaddr *macaddr,
-					      const struct zfdb_dev_row *row);
-extern int zebra_vxlan_dp_network_mac_add(struct interface *ifp, struct interface *br_if,
-					  struct ethaddr *macaddr, vlanid_t vid, vni_t vni,
-					  bool sticky, bool dp_static,
-					  const struct ipaddr *vtep_ip);
-
-/*
- * A bridge-row FDB delete carries a VLAN and no VNI. Reinstall the
- * router-MAC for the L3VNI that owns that VLAN, if zebra still has it.
- */
-extern void zebra_vxlan_check_readd_rmac(struct interface *ifp, struct ethaddr *mac, vlanid_t vid,
-					 vni_t vni);
-
 extern void zebra_vlan_dplane_result(struct zebra_dplane_ctx *ctx);
 extern void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx);
 /*
- * Graceful restart: restore an entry zebra finds on the VXLAN device ifp
- * for vni into the object of vni that ifp is bound to, none if ifp is not
- * the VNI's device. An entry of an admitted VNI that several devices
- * carry is removed from the kernel (zebra_vxlan_stale_row_ambiguous()).
+ * Graceful restart: restore a flood entry zebra finds on the VXLAN device ifp
+ * for vni into the object of vni that ifp is bound to, none if ifp is not the
+ * VNI's device. One of an admitted VNI that several devices carry is removed
+ * from the kernel.
  */
-extern bool zebra_vxlan_stale_row_ambiguous(const struct interface *ifp, vni_t vni,
-					    const struct ethaddr *mac,
-					    const struct ipaddr *vtep_ip);
 extern void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipaddr vtep_ip,
 				       vni_t vni);
-extern void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethaddr *macaddr,
-					     struct ipaddr vtep_ip, bool sticky, vni_t vni);
 /* An entry was taken in from the kernel: nobody has said it yet, a sweep has to come. */
 extern void zebra_evpn_row_restored(void);
 /* What no session behind the cut stale_up_to said goes (rib_session_is_stale()). */

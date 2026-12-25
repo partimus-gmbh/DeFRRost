@@ -301,25 +301,18 @@ static void has_vlan(bool has)
 	zif->l2info.vxl.vni_info.vni.access_vlan = has ? 10 : 0;
 }
 
-/*
- * The routes of a peer give its router MAC, behind the VTEP. The first ones
- * find the row an earlier zebra wrote, which it told to the listener.
- */
+/* The routes of a peer give its router MAC, behind the VTEP */
 static void routes(const char *vtep)
 {
-	struct ethaddr mac = rmac;
-	struct zebra_mac *zrmac = zl3vni_rmac_lookup(zl3vni, &rmac);
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct evpn_nh_holder holder = { .vrf_id = VRF_DEFAULT };
 	struct ipaddr ip;
 
 	assert(str2ipaddr(vtep, &ip) == 0);
-	if (!zrmac) {
-		zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, &mac, ip);
-		zrmac = zl3vni_rmac_lookup(zl3vni, &rmac);
-		SET_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE | ZEBRA_MAC_REMOTE_RMAC);
-	}
-	zrmac->fwd_info.r_vtep_ip = ip;
-	zfdb_dev_kick(vx, zl3vni->vni, &rmac);
-	zfdb_br_kick_mac(zl3vni->binding, &rmac, 0, true);
+	str2prefix("10.9.0.0/24", &holder.p);
+	zvrf->l3vni = zl3vni->vni;
+	zebra_vxlan_evpn_vrf_route_add(VRF_DEFAULT, &rmac, &ip, &holder, 1);
+	zvrf->l3vni = 0;
 }
 
 #define ROW(vtep, vlan)                                                                           \
@@ -332,7 +325,8 @@ static void router_mac(void)
 {
 	check("an L3 VNI without a router MAC", "", "");
 	routes("192.0.2.9");
-	check("the row of an earlier zebra", "", "add " ROW("192.0.2.9", "10"));
+	check("a route gives a router MAC", "add " ROW("192.0.2.9", "10"),
+	      "add " ROW("192.0.2.9", "10"));
 	check("nothing happens", "", "add " ROW("192.0.2.9", "10"));
 	routes("192.0.2.8");
 	check("it is behind another VTEP", "add " ROW("192.0.2.8", "10"),
@@ -361,7 +355,8 @@ static void router_mac(void)
 
 	has_vlan(false);
 	routes("192.0.2.9");
-	check("an earlier one without a VLAN", "", "add " ROW("192.0.2.9", "0"));
+	check("a router MAC without a VLAN", "add " ROW("192.0.2.9", "0"),
+	      "add " ROW("192.0.2.9", "0"));
 	routes("192.0.2.8");
 	check("without a VLAN behind another VTEP", "add " ROW("192.0.2.8", "0"),
 	      "add " ROW("192.0.2.8", "0"));

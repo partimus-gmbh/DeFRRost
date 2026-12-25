@@ -767,6 +767,24 @@ def test_an_operators_row_on_the_vxlan_port(leaves, device):
     behind(leaf1, mac, 100, device, leaf2)
 
 
+def test_a_path_of_another_program(leaves, device):
+    """Another program changes the UDP port of the device's row and nothing
+    else, so frames for the host go to nobody. zebra puts its row back."""
+    leaf1, leaf2, _ = leaves
+    mac = "00:00:5e:00:53:15"
+    speak(leaf2, mac)
+    behind(leaf1, mac, 100, device, leaf2)
+    run(
+        leaf1,
+        "bridge fdb replace %s dev %s dst %s port 4790 self%s dynamic extern_learn"
+        % (mac, device, LO["leaf2"], " src_vni 100" if device == "vxlan0" else ""),
+    )
+    wanted = remote_rows(device, LO["leaf2"])
+    topotest.expect_within(
+        rows_are(leaf1, mac, 100, device, wanted), None, 15, "zebra's row is back"
+    )
+
+
 def test_a_vni_changes_its_device(leaves, device):
     """The VNI 100 leaves the single device for one of its own on the same
     bridge and VLAN, and comes back."""

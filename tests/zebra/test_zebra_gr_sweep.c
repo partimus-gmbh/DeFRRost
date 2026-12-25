@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Which routes and restored MACs zebra's sweeps take after a restart, of a
+ * Which routes and remote MACs zebra's sweeps take after a restart, of a
  * client or of zebra itself, through the production code: the sessions end,
  * come back and complete in every order within one second, which no daemon
  * can be made to do on purpose.
@@ -729,38 +729,24 @@ static void sweep_beside_a_replay(void)
 	      sweep_beside(ZEBRA_ROUTE_STATIC, 0, ROUTE_ENTRY_INSTALLED, true, 1));
 }
 
-/* a remote MAC zebra read back from the kernel, and one bgpd sent */
-static void restored_mac(void)
+/* the end of a graceful start takes no MAC that bgpd sent */
+static void remote_mac(void)
 {
-	struct ethaddr restored = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x10 } };
 	struct ethaddr sent = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x11 } };
 	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
-	struct interface vxlan = { .name = "vxlan1" };
 	struct zebra_evpn *zevpn;
-	const struct zevpn_binding *unbound;
-	struct zevpn_binding bound;
 	struct zebra_mac *mac;
 
 	/* EVPN on in the default VRF */
 	zevpn_domain_declared_set(true, VRF_DEFAULT_NAME);
 	zevpn_domain_select(&zvrf_default);
 	zevpn = zebra_evpn_add(4444);
-	unbound = zevpn->binding;
-	bound = *unbound;
 	vtep.ipaddr_v4.s_addr = htonl(0xc0000204);
-	bound.vxlan_if = &vxlan;
-	zevpn->binding = &bound;
-	zebra_vxlan_stale_remote_mac_add(&vxlan, &restored, vtep, false, 4444);
-	zevpn->binding = unbound;
 	mac = zebra_evpn_mac_add(zevpn, &sent);
 	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
 	zebra_evpn_rcv_remote_add(zevpn, &sent, NULL, 0, 0, 0, &vtep, zero_esi, &vtep, 1);
 
-	check("a remote MAC read back from the kernel is there",
-	      zebra_evpn_mac_lookup(zevpn, &restored) != NULL);
 	zebra_evpn_stale_entries_cleanup(RIB_CUT_ZEBRA_START);
-	check("a remote MAC read back from the kernel and not sent goes",
-	      !zebra_evpn_mac_lookup(zevpn, &restored));
 	check("a remote MAC sent after the start stays",
 	      zebra_evpn_mac_lookup(zevpn, &sent) == mac);
 }
@@ -2472,7 +2458,7 @@ int main(int argc, char **argv)
 	sweep_beside_a_replay();
 	in_a_process(every_order_of_two_sessions);
 	in_a_process(session_beside_the_main_one);
-	restored_mac();
+	remote_mac();
 	vrf_ends_with_the_stale_time();
 	restart_taken_up_again();
 	restart_nobody_asks_for();

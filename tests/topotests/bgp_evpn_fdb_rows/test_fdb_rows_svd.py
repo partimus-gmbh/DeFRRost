@@ -47,6 +47,7 @@ from fdb_rows_cases import (  # noqa: E402, F401
     test_a_group_leftover_of_a_local_mac,
     test_a_mark_too_many_goes_with_the_next_change,
     test_an_operators_row_on_the_vxlan_port,
+    test_a_path_of_another_program,
     test_a_vni_changes_its_device,
     test_two_vnis_exchange_their_vlans,
     test_a_hosts_port_goes_to_another_bridge,

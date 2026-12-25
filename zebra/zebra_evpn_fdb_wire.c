@@ -21,6 +21,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_fdb_look.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -537,6 +538,259 @@ void zfdb_dev_device_ended(ifindex_t ifindex, int64_t incarnation)
 	zfdb_br_device_ended(ifindex, incarnation);
 }
 
+/* ---- what the kernel says of both ---- */
+
+static struct {
+	struct zfdb_look look;
+	/* the end of the start, or of a pause */
+	struct event *timer;
+	/* the MACs it has found since zebra started */
+	unsigned int found;
+} looking;
+
+static void look_does(enum zfdb_look_event event);
+
+static void look_pause_ends(struct event *event)
+{
+	look_does(ZFDB_LOOK_EV_PAUSE_ENDS);
+}
+
+static void look_start_ends(struct event *event)
+{
+	look_does(ZFDB_LOOK_EV_STARTED);
+}
+
+static void look_does(enum zfdb_look_event event)
+{
+	enum zfdb_look_do todo = zfdb_look_step(&looking.look, event);
+
+	if (todo == ZFDB_LOOK_DO_READ) {
+		/* without EVPN no key is its, and who becomes it asks */
+		if (!is_evpn_enabled())
+			todo = zfdb_look_step(&looking.look, ZFDB_LOOK_EV_READ);
+		else if (dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_FAILURE)
+			todo = zfdb_look_step(&looking.look, ZFDB_LOOK_EV_READ_FAILED);
+	}
+	if (todo == ZFDB_LOOK_DO_PAUSE)
+		event_add_timer(zrouter.master, look_pause_ends, NULL, looking.look.pause,
+				&looking.timer);
+}
+
+void zfdb_look_start(unsigned int seconds)
+{
+	event_add_timer(zrouter.master, look_start_ends, NULL, seconds, &looking.timer);
+}
+
+void zfdb_look_ask(void)
+{
+	/* the look is over then, and no pause may begin again */
+	if (!zebra_router_in_shutdown())
+		look_does(ZFDB_LOOK_EV_ASKED);
+}
+
+void zfdb_look_read_done(bool whole)
+{
+	look_does(whole ? ZFDB_LOOK_EV_READ : ZFDB_LOOK_EV_READ_FAILED);
+}
+
+/* Of both kinds of instance. One that is held, for want of its tenant, is none yet */
+static bool vni_of_evpn(vni_t vni)
+{
+	return zebra_evpn_vni_admitted(vni) || zebra_evpn_l3vni_admitted(vni);
+}
+
+/* An instance of the VNI has the MAC, more than for the sake of a neighbor */
+static bool vni_has_mac(vni_t vni, const struct ethaddr *mac)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+	struct zebra_l3vni *zl3vni = zl3vni_lookup(vni);
+	const struct zebra_mac *zmac;
+
+	zmac = zevpn && zevpn->mac_table ? zebra_evpn_mac_lookup(zevpn, mac) : NULL;
+	if (zmac && CHECK_FLAG(zmac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_REMOTE))
+		return true;
+	return zl3vni && zl3vni->rmac_table && zl3vni_rmac_lookup(zl3vni, mac);
+}
+
+struct vlan_vni {
+	vlanid_t vlan;
+	vni_t vni;
+};
+
+static int vlan_vni_find(struct zebra_if *zif, struct zebra_vxlan_vni *vnip, void *arg)
+{
+	struct vlan_vni *find = arg;
+
+	if (vnip->access_vlan != find->vlan)
+		return HASHWALK_CONTINUE;
+	find->vni = vnip->vni;
+	return HASHWALK_ABORT;
+}
+
+/* The VNI that the device has in the VLAN of its bridge, 0 for none */
+static vni_t vni_in_vlan(const struct interface *vxlan_if, const struct interface *br_if,
+			 vlanid_t vlan)
+{
+	const struct zebra_if *br_zif = br_if->info;
+	struct zebra_if *zif = vxlan_if->info;
+	struct vlan_vni find = { .vlan = vlan };
+	const struct zebra_vxlan_vni *vnip;
+
+	if (!IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif)) {
+		vnip = IS_ZEBRA_VXLAN_IF_VNI(zif) ? zebra_vxlan_if_vni_find(zif, 0) : NULL;
+		return vnip ? vnip->vni : 0;
+	}
+	if (!vlan)
+		return 0;
+	/* the bridge's table names one of its ports, that need not be this one */
+	find.vni = zebra_l2_bridge_if_vni_find(br_zif, vlan);
+	vnip = find.vni ? zebra_vxlan_if_vni_find(zif, find.vni) : NULL;
+	if (vnip && vnip->access_vlan == vlan)
+		return vnip->vni;
+	find.vni = 0;
+	zebra_vxlan_if_vni_iterate(zif, vlan_vni_find, &find);
+	return find.vni;
+}
+
+static void dev_ring(const struct interface *vxlan_if, vni_t vni, const struct ethaddr *mac)
+{
+	struct zfdb_table *table = table_get();
+	const struct zfdb_key key = key_of(vxlan_if, vni, mac);
+
+	if (table && key.incarnation)
+		zfdb_table_heard(table, &key);
+}
+
+/* What counts for a key without an object. Only a marked row has to know it */
+static enum zfdb_heard_ring heard(struct zfdb_heard *say, vni_t vni, const struct ethaddr *mac)
+{
+	if (say->sent == ZFDB_HEARD_SENT_BY_NOBODY && say->row == ZFDB_HEARD_MARKED) {
+		say->of_evpn = vni && vni_of_evpn(vni);
+		say->known = say->of_evpn && vni_has_mac(vni, mac);
+		say->started = zfdb_look_started(&looking.look);
+	}
+	return zfdb_heard(say);
+}
+
+static void leftover_found(const struct interface *vxlan_if, vni_t vni, const struct ethaddr *mac)
+{
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("MAC %pEA VNI %u has a row on %s that nobody has asked for", mac, vni,
+			   vxlan_if->name);
+	looking.found++;
+	look_does(ZFDB_LOOK_EV_FOUND);
+}
+
+static void dev_row_heard(struct interface *vxlan_if, vni_t vni, const struct ethaddr *mac,
+			  const struct zfdb_dev_row *row)
+{
+	const struct zfdb_dev_obj *obj = zfdb_dev_find(vxlan_if, vni, mac);
+	const struct zfdb_dev_wish *sent = obj ? &obj->sent : NULL;
+	struct zfdb_heard say = {
+		.sent = zfdb_heard_dev_sent(sent),
+		.row = zfdb_heard_dev_row(row, sent),
+	};
+	enum zfdb_heard_ring ring = heard(&say, vni, mac);
+	struct zevpn_facts facts;
+
+	if (ring == ZFDB_HEARD_NOTHING)
+		return;
+	dev_ring(vxlan_if, vni, mac);
+	if (ring != ZFDB_HEARD_BOTH_KEYS)
+		return;
+	facts = zevpn_dev_facts(vxlan_if, vni);
+	if (facts.gap == ZEVPN_GAP_NONE)
+		zfdb_br_ring(facts.br_ifp, facts.fdb_vid, mac);
+	leftover_found(vxlan_if, vni, mac);
+}
+
+static void br_row_heard(const struct interface *vxlan_if, vlanid_t vlan,
+			 const struct ethaddr *mac, const struct zfdb_br_row *row)
+{
+	const struct interface *br_if =
+		((const struct zebra_if *)vxlan_if->info)->brslave_info.br_if;
+	const struct zfdb_br_obj *obj;
+	enum zfdb_heard_ring ring;
+	struct zfdb_heard say;
+	vni_t vni = 0;
+
+	if (!br_if || !br_if->info)
+		return;
+	/* without filtering a row with a VLAN is a copy, and the one without is the key's */
+	if (vlan && !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)br_if->info))
+		return;
+	obj = zfdb_br_find_in(br_if, vlan, mac);
+	say = (struct zfdb_heard){
+		.sent = zfdb_heard_br_sent(obj),
+		.row = zfdb_heard_br_row(row, obj),
+	};
+	if (!obj && say.row == ZFDB_HEARD_MARKED)
+		vni = vni_in_vlan(vxlan_if, br_if, vlan);
+	ring = heard(&say, vni, mac);
+	if (ring == ZFDB_HEARD_NOTHING)
+		return;
+	zfdb_br_ring(br_if, vlan, mac);
+	if (ring != ZFDB_HEARD_BOTH_KEYS)
+		return;
+	dev_ring(vxlan_if, vni, mac);
+	leftover_found(vxlan_if, vni, mac);
+}
+
+void zfdb_row_heard(struct interface *vxlan_if, vni_t vni, vlanid_t vlan,
+		    const struct ethaddr *mac, const struct dplane_fdb_row *row, bool there)
+{
+	struct zebra_if *zif = vxlan_if->info;
+	const struct zebra_vxlan_vni *vnip;
+
+	switch (row->of) {
+	case DPLANE_FDB_ROW_OF_NONE:
+		return;
+	case DPLANE_FDB_ROW_OF_DEVICE:
+		/* the kernel names no VNI that is the device's own */
+		if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
+			vnip = zebra_vxlan_if_vni_find(zif, 0);
+			vni = vnip ? vnip->vni : 0;
+		}
+		if (vni)
+			dev_row_heard(vxlan_if, vni, mac, there ? &row->dev : NULL);
+		return;
+	case DPLANE_FDB_ROW_OF_BRIDGE:
+		br_row_heard(vxlan_if, vlan, mac, there ? &row->br : NULL);
+		return;
+	}
+}
+
+void zfdb_look_show(struct vty *vty, struct json_object *json)
+{
+	const char *state = zfdb_look_state_name(looking.look.state);
+	bool over = zfdb_look_started(&looking.look);
+	unsigned long left = over ? 0 : event_timer_remain_second(looking.timer);
+	struct json_object *json_look;
+
+	if (json) {
+		json_look = json_object_new_object();
+		json_object_boolean_add(json_look, "startOver", over);
+		if (!over)
+			json_object_int_add(json_look, "startEndsInSeconds", left);
+		json_object_string_add(json_look, "look", state);
+		json_object_int_add(json_look, "wholeReads", looking.look.reads);
+		json_object_int_add(json_look, "found", looking.found);
+		json_object_object_add(json, "leftoverRows", json_look);
+		return;
+	}
+	if (over)
+		vty_out(vty, "Leftover forwarding rows: found for %u MACs, the look %s\n",
+			looking.found, looking.look.state == ZFDB_LOOK_OVER ? "is over" : state);
+	else
+		vty_out(vty, "Leftover forwarding rows: looked for in %lu seconds\n", left);
+}
+
+static void looking_ends(void)
+{
+	event_cancel(&looking.timer);
+	look_does(ZFDB_LOOK_EV_STOP);
+}
+
 void zfdb_dev_stop(void)
 {
 	struct zfdb_table *table = table_get();
@@ -545,6 +799,7 @@ void zfdb_dev_stop(void)
 	 * The last words, all of them: no turn comes any more. A bridge's row
 	 * that leads to a device goes in front of the device's.
 	 */
+	looking_ends();
 	zfdb_br_stop();
 	if (table)
 		zfdb_table_stop(table);
@@ -554,6 +809,7 @@ void zfdb_dev_stop(void)
 
 void zfdb_dev_terminate(void)
 {
+	event_cancel(&looking.timer);
 	sending_ends();
 	event_cancel(&dev_rows.turn);
 	if (dev_rows.made)

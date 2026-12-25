@@ -644,7 +644,8 @@ def test_zebra_comes_back_behind_the_wait(tgen, relay):
         complete = zebra_complete(r1, "default", ("ipv4", "l2vpn"))
         expect(complete, "the end of the wait", count=60)
         expect(selected(r1, RED_KEPT, "RED"), "RED's import", count=60)
-        expect(r1_holds(r1, SIZE), "at the end of the restart", count=60)
+        # what an earlier zebra wrote and no route names goes with the end of zebra's start
+        expect(r1_holds(r1, SIZE), "at the end of zebra's start", count=STALE_TIME + 60)
     SEEN["zebra"] = {"watch": watch}
 
 

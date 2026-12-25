@@ -727,22 +727,22 @@ bool zfdb_br_row_gone(const struct interface *br_if, vlanid_t vlan, const struct
 	return ends;
 }
 
-void zfdb_br_take_in(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac,
-		     const struct interface *vxlan_if, vni_t vni, const struct ipaddr *vtep,
-		     bool sticky)
+const struct zfdb_br_obj *zfdb_br_find_in(const struct interface *br_if, vlanid_t vlan,
+					  const struct ethaddr *mac)
 {
 	struct zfdb_table *table = table_get();
-	struct zfdb_key key = key_of(br_if, vlan, mac);
-	const struct zfdb_br_told told = {
-		.what = ZFDB_BR_NET,
-		.at = place_in(vxlan_if, br_if),
-		.sticky = sticky,
-		.vni = vni,
-		.to = { .to = ZFDB_DEV_TO_ADDRESS, .vtep = *vtep, .is_static = sticky },
-	};
+	const struct zfdb_key key = key_of(br_if, vlan, mac);
+
+	return table ? zfdb_br_table_find(table, &key) : NULL;
+}
+
+void zfdb_br_ring(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac)
+{
+	struct zfdb_table *table = table_get();
+	const struct zfdb_key key = key_of(br_if, vlan, mac);
 
 	if (table && key.incarnation)
-		zfdb_br_table_take_in(table, &key, &told);
+		zfdb_table_heard(table, &key);
 }
 
 static void kick_known(struct hash_bucket *bucket, void *arg)
@@ -781,6 +781,8 @@ void zfdb_br_filtering_switched(struct interface *br_if)
 	 * no message is for an instance any more.
 	 */
 	zevpn_bindings_each(kick_all_of, br_if);
+	/* and those of nobody, which another VLAN than before leads to now */
+	zfdb_look_ask();
 }
 
 struct zfdb_table *zfdb_br_table(void)
