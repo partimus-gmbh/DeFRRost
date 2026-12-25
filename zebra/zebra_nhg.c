@@ -4049,6 +4049,8 @@ static void nhg_fib_send(struct nhg_hash_entry *nhe)
 	static uint64_t last_request;
 	struct nhg_fib_member members[MULTIPATH_NUM];
 	uint16_t count = nhg_fib_members_now(nhe, members);
+	const struct nhg_fib last = nhe->fib;
+	struct nhg_fib_member *not_needed = last.members;
 	enum zebra_dplane_result ret;
 
 	if (!count && !zebra_nhg_depends_is_empty(nhe)) {
@@ -4067,7 +4069,7 @@ static void nhg_fib_send(struct nhg_hash_entry *nhe)
 		frrtrace(2, frr_zebra, zebra_nhg_install_kernel, nhe, 2);
 
 	nhg_fib_hold(&nhe->fib, members, count);
-	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
+	nhe->fib.members = NULL;
 	if (count) {
 		nhe->fib.members = XMALLOC(MTYPE_NHG_FIB_MEMBERS, count * sizeof(members[0]));
 		memcpy(nhe->fib.members, members, count * sizeof(members[0]));
@@ -4076,6 +4078,12 @@ static void nhg_fib_send(struct nhg_hash_entry *nhe)
 	nhe->fib.request = ++last_request;
 
 	ret = dplane_nexthop_add(nhe);
+	if (ret != ZEBRA_DPLANE_REQUEST_QUEUED) {
+		/* the answer to come is still the one to the request before */
+		not_needed = nhe->fib.members;
+		nhe->fib = last;
+	}
+	XFREE(MTYPE_NHG_FIB_MEMBERS, not_needed);
 	nhg_fib_event(nhe, ret == ZEBRA_DPLANE_REQUEST_QUEUED ? NHG_FIB_SENT : NHG_FIB_NOT_SENT);
 
 	switch (ret) {
