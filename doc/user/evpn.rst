@@ -994,6 +994,38 @@ hosts in the tenant. ``show bgp l2vpn evpn es-vrf
 json`` has the members as ``ipv4Vteps`` and ``ipv6Vteps``, for the hosts of
 each address family.
 
+.. _evpn-single-active-remote:
+
+Hosts on a single-active segment of other nodes
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In a single-active Ethernet segment one node forwards for each VNI. The nodes say
+which one it is in the Layer 2 Attributes community of their Ethernet A-D per EVI
+routes (RFC 7432bis section 7.11): one is the primary, one can be the backup.
+Bridged frames and the packets of a tenant for the hosts of the VNI on the segment
+go
+
+- to the node that says it is the primary, also when another node reports the
+  host. Of several it is the one with the lowest address;
+- without a primary, and with one backup alone, to the backup, unless the node
+  that reports the host is active in the VNI and sends no such community: that one
+  keeps its hosts;
+- else to the node that reports the host.
+
+When that node withdraws its Ethernet A-D per ES route, the frames of all its
+VNIs go to the backup at once, or to the only other node of the segment. No host
+has to be reported again for it. The bits are not read while the active nodes of the
+segment have both IPv4 and IPv6 addresses.
+
+``show bgp l2vpn evpn es-evi vni <VNI> detail`` has what each node says and the
+nodes this leads to. In JSON ``forwarding`` has the ``first`` and the ``second``
+one and the ``reason``: ``primary``, ``lowest-primary``, ``backup``,
+``reporter`` when no node is named, or ``mixed-families``. Each of the ``vteps``
+has ``primary``, ``backup`` and ``layer2Attributes``: ``none``, ``one``, or
+``several`` that differ, which count as none.
+``show evpn mac vni <VNI> mac <MAC>`` says for one host which node its frames go
+to and why.
+
 .. _evpn-static-rt5:
 
 Static EVPN IP prefix routes
@@ -3801,11 +3833,13 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``redundancyMode`` is what the other nodes say of the segment:
    ``single-active`` when at least one of them says that one node alone forwards,
    else ``all-active``. The MACs behind the network then go to one node.
-   ``forwarders`` has an entry for each node that reports MACs: the ``reporter``,
-   the ``vtep`` that the frames go to, the ``nexthopGroup`` of these MACs and
-   ``macCount``. ``answer`` is ``reporter``, ``backup`` when the reporter has
-   left the segment and one other node is there, or ``none``: frames are flooded
-   then, because nothing says which of the others forwards.
+   ``forwarders`` has an entry for each way they go: ``to`` is the node the frames
+   are for, ``then`` the one that is next when that node leaves the segment,
+   ``vtep`` the node they go to now, ``nexthopGroup`` the group of these MACs and
+   ``macCount`` their number. ``answer`` is ``to``, ``then``, ``only-other`` when
+   neither of the two is in the segment and one other node is, or ``none``: frames
+   are flooded then, because nothing says which of the others forwards. Which
+   node a MAC is for is told with ``show bgp l2vpn evpn es-evi``.
 
    A segment that is configured and not attached is shown too, with its ``name``
    and ``attachmentState``, whether other nodes have it or not. In the list its
@@ -3845,7 +3879,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 .. clicmd:: show evpn mac vni (1-16777215) mac X:X:X:X:X:X [json]
 
    Display one MAC address of a VNI. ``forwardingVtep`` is the node that the
-   frames for a MAC of a single-active Ethernet segment go to.
+   frames for a MAC of a single-active Ethernet segment go to, and
+   ``forwardingReason`` why: that node says that it is the ``primary`` or the
+   ``backup`` of the VNI, it is the ``reporter`` of the MAC, or it is the
+   ``only-other`` one while the reporter has left the segment.
 
    ``bgpRoute`` is the route that BGP selected for the MAC, whatever IP address it
    has: the ``vtep`` that sent it, its Ethernet segment ``esi`` if it has one, and
