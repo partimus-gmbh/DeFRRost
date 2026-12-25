@@ -547,6 +547,8 @@ void zevpn_free_walk(const struct interface *ifp)
 
 /* for who marks and has no zevpn_look_due() behind it */
 static struct event *look_event;
+/* somebody has marked an instance behind the last look at the marked ones */
+static bool any_due;
 
 static void look_event_run(struct event *event)
 {
@@ -556,6 +558,7 @@ static void look_event_run(struct event *event)
 void zevpn_due(const struct zevpn_binding *binding)
 {
 	writable(binding)->due = true;
+	any_due = true;
 	/* at its end zebra takes every tenant away, there is nothing behind that */
 	if (!zebra_router_in_shutdown())
 		event_add_event(zrouter.master, look_event_run, NULL, 0, &look_event);
@@ -582,25 +585,56 @@ void zevpn_due_all(bool asked)
 	}
 }
 
-/* zif: of the device, NULL if zebra does not have it */
-static bool stands_on(const struct zevpn_binding *b, ifindex_t ifindex, const struct zebra_if *zif)
+struct zevpn_if_facts zevpn_if_facts_of(ifindex_t ifindex)
+{
+	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
+	const struct zebra_if *zif = ifp ? ifp->info : NULL;
+	struct zevpn_if_facts f = { .ifindex = ifindex, .ifp = ifp };
+
+	if (!zif)
+		return f;
+	f.kind = zif->zif_type;
+	f.up = if_is_operative(ifp);
+	f.vrf = ifp->vrf;
+	memcpy(&f.mac, ifp->hw_addr, ETH_ALEN);
+	f.link_ifindex = zif->link_ifindex;
+	f.link = zif->link;
+	if (f.kind == ZEBRA_IF_VLAN)
+		f.vlan = zif->l2info.vl.vid;
+	f.filters = f.kind == ZEBRA_IF_BRIDGE && IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(zif);
+	f.bridge_ifindex = zif->brslave_info.bridge_ifindex;
+	f.bridge = zif->brslave_info.br_if;
+	f.stay = zif->brslave_info.entered;
+	return f;
+}
+
+static bool if_facts_same(const struct zevpn_if_facts *a, const struct zevpn_if_facts *b)
+{
+	return a->ifp == b->ifp && a->kind == b->kind && a->up == b->up && a->vrf == b->vrf &&
+	       !memcmp(&a->mac, &b->mac, ETH_ALEN) && a->link_ifindex == b->link_ifindex &&
+	       a->link == b->link && a->vlan == b->vlan && a->filters == b->filters &&
+	       a->bridge_ifindex == b->bridge_ifindex && a->bridge == b->bridge &&
+	       a->stay == b->stay;
+}
+
+static bool stands_on(const struct zevpn_binding *b, const struct zevpn_if_facts *f)
 {
 	const struct zebra_if *vxlan_zif = b->vxlan_if ? b->vxlan_if->info : NULL;
 	/* what the last message of the VXLAN device named, seen or not */
 	ifindex_t bridge = vxlan_zif ? vxlan_zif->brslave_info.bridge_ifindex : 0;
+	const ifindex_t ifindex = f->ifindex;
 
 	if ((b->vxlan_if && b->vxlan_if->ifindex == ifindex) || bridge == ifindex ||
 	    b->bridge_ifindex == ifindex || (b->svi_if && b->svi_if->ifindex == ifindex) ||
 	    (b->mac_vlan_if && b->mac_vlan_if->ifindex == ifindex) ||
 	    zevpn_ep_chain_has(&b->chain, ifindex))
 		return true;
-	if (!zif || !zif->link_ifindex)
+	if (!f->link_ifindex)
 		return false;
-	if (zif->zif_type == ZEBRA_IF_VLAN)
-		return zif->l2info.vl.vid == b->vid &&
-		       (zif->link_ifindex == bridge || zif->link_ifindex == b->bridge_ifindex);
-	return zif->zif_type == ZEBRA_IF_MACVLAN && b->svi_if &&
-	       zif->link_ifindex == b->svi_if->ifindex;
+	if (f->kind == ZEBRA_IF_VLAN)
+		return f->vlan == b->vid &&
+		       (f->link_ifindex == bridge || f->link_ifindex == b->bridge_ifindex);
+	return f->kind == ZEBRA_IF_MACVLAN && b->svi_if && f->link_ifindex == b->svi_if->ifindex;
 }
 
 static int due_vni_of(struct zebra_if *zif, struct zebra_vxlan_vni *vnip, void *arg)
@@ -610,10 +644,10 @@ static int due_vni_of(struct zebra_if *zif, struct zebra_vxlan_vni *vnip, void *
 	return 0;
 }
 
-void zevpn_touched(ifindex_t ifindex)
+/* Each that stands on a device which was so and is so now */
+static void touched(const struct zevpn_if_facts *before, const struct zevpn_if_facts *now)
 {
-	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
-	struct zebra_if *zif = ifp ? ifp->info : NULL;
+	struct zebra_if *zif = now->ifp ? now->ifp->info : NULL;
 	struct zevpn_binding *b;
 
 	/* an instance without a device hears of one that has its VNI */
@@ -621,8 +655,24 @@ void zevpn_touched(ifindex_t ifindex)
 	    (!IS_ZEBRA_VXLAN_IF_SVD(zif) || VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table))
 		zebra_vxlan_if_vni_iterate(zif, due_vni_of, NULL);
 	frr_each (zevpn_bindings, &bindings, b)
-		if (!b->due && stands_on(b, ifindex, zif))
+		if (!b->due && (stands_on(b, now) || stands_on(b, before)))
 			zevpn_due(b);
+}
+
+void zevpn_touched(ifindex_t ifindex)
+{
+	const struct zevpn_if_facts now = zevpn_if_facts_of(ifindex);
+
+	touched(&now, &now);
+}
+
+void zevpn_message_applied(const struct zevpn_if_facts *before, const struct zevpn_dev_intake *dev)
+{
+	const struct zevpn_if_facts now = zevpn_if_facts_of(before->ifindex);
+
+	if (dev->changes || dev->had_record != dev->has_record ||
+	    dev->before.incarnation != dev->after.incarnation || !if_facts_same(before, &now))
+		touched(before, &now);
 }
 
 static void look_due_of(enum zevpn_inst_kind kind)
@@ -645,6 +695,9 @@ static void look_due_of(enum zevpn_inst_kind kind)
 
 void zevpn_look_due(void)
 {
+	if (!any_due)
+		return;
+	any_due = false;
 	event_cancel(&look_event);
 	/* a tenant's bridge domains find its L3VNI as it stands now */
 	look_due_of(ZEVPN_INST_L3);

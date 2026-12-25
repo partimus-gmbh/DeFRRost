@@ -1007,8 +1007,11 @@ void zebra_if_usable_from_now(struct interface *ifp)
 	rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
 }
 
-/* Interface is up. */
-void if_up(struct interface *ifp, bool install_connected)
+/*
+ * The interface is up for everyone who uses it. Each message of a device that is
+ * up comes here, whether it says something new or not.
+ */
+static void if_up_users(struct interface *ifp, bool install_connected)
 {
 	struct zebra_if *zif;
 	struct interface *link_if;
@@ -1058,7 +1061,6 @@ void if_up(struct interface *ifp, bool install_connected)
 		if (link_if)
 			zebra_vxlan_svi_up(ifp, link_if);
 	}
-	zevpn_touched(ifp->ifindex);
 	zebra_evpn_adv_schedule_if(ifp);
 
 	if (zif->es_info.es)
@@ -1073,6 +1075,13 @@ void if_up(struct interface *ifp, bool install_connected)
 	if_addr_wakeup(ifp);
 
 	if_handle_bond_speed_change(ifp);
+}
+
+/* Interface comes up. */
+void if_up(struct interface *ifp, bool install_connected)
+{
+	if_up_users(ifp, install_connected);
+	zevpn_touched(ifp->ifindex);
 }
 
 /*
@@ -2224,6 +2233,8 @@ void zebra_if_bridge_vlans_del(struct zebra_dplane_ctx *ctx)
  */
 static void zebra_if_device_gone(struct interface *ifp)
 {
+	/* it can end by the message of another device, which took its name */
+	zevpn_touched(ifp->ifindex);
 	/* the EVPN instances on it, while everything of it is still there */
 	zevpn_interface_ends(ifp, false);
 
@@ -2578,7 +2589,7 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 							   kernel_pd_cleared);
 					frrtrace(3, frr_zebra, if_dplane_ifp_handling, name,
 						 ifp->ifindex, 2);
-					if_up(ifp, kernel_pd_cleared || !is_up);
+					if_up_users(ifp, kernel_pd_cleared || !is_up);
 
 					/*
 					 * Update EVPN VNI when SVI MAC change
@@ -2891,6 +2902,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
 	const char *name = dplane_ctx_get_ifname(ctx);
 	ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
+	struct zevpn_if_facts before;
 	struct zevpn_dev_intake dev;
 
 	if (IS_ZEBRA_DEBUG_DPLANE)
@@ -2908,10 +2920,10 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 	if (zebra_if_carries_vnis(&dev))
 		zevpn_undeclared_bell();
 
-	/* what stands on the device now, and behind the message what stands on it then */
-	zevpn_touched(ifindex);
+	before = zevpn_if_facts_of(ifindex);
 	zebra_if_dplane_ifp_named(ctx);
-	zevpn_touched(ifindex);
+	/* the kernel tells of a bridge for each of its ports, most messages change nothing */
+	zevpn_message_applied(&before, &dev);
 
 	/* whatever it says of the device, it can be about its protodown too */
 	if (op != DPLANE_OP_INTF_DELETE && dplane_ctx_get_ifp_family(ctx) != AF_BRIDGE) {

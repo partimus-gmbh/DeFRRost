@@ -85,10 +85,42 @@ extern void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_d
  * zevpn_due_all(): each. asked: bgpd wants to be told again.
  * zevpn_touched(): each that may stand on the device: it is one of its devices
  * or is below its tunnels, it is the bridge that its VXLAN device names, it can
- * be its SVI or the MAC-VLAN on that, it is a VXLAN device with its VNI. To be
- * asked in front of a change and behind it.
+ * be its SVI or the MAC-VLAN on that, it is a VXLAN device with its VNI.
+ * zevpn_message_applied(): the same behind a link message, by what the device was
+ * in front of it and by what it is now, if a look can find something else there.
  * zevpn_look_due(): the looks at the marked ones, now.
  */
+struct zevpn_dev_intake;
+
+/*
+ * What a look reads of an interface itself. What a link message changes besides
+ * is in the record of the device. The VLAN of a VNI, its state and its group are
+ * the VNI's: who writes them marks it (zevpn_due_vni()).
+ */
+struct zevpn_if_facts {
+	ifindex_t ifindex;
+	/* compared, never read. NULL: zebra has no interface of the index */
+	const struct interface *ifp;
+	enum zebra_iftype kind;
+	bool up;
+	const struct vrf *vrf;
+	struct ethaddr mac;
+	/* below a VLAN device or a MAC-VLAN */
+	ifindex_t link_ifindex;
+	const struct interface *link;
+	/* of a VLAN device */
+	vlanid_t vlan;
+	/* of a bridge */
+	bool filters;
+	/* of a port: its bridge as the kernel named it and as zebra has it, and its stay there */
+	ifindex_t bridge_ifindex;
+	const struct interface *bridge;
+	uint32_t stay;
+};
+extern struct zevpn_if_facts zevpn_if_facts_of(ifindex_t ifindex);
+extern void zevpn_message_applied(const struct zevpn_if_facts *before,
+				  const struct zevpn_dev_intake *dev);
+
 extern void zevpn_due(const struct zevpn_binding *binding);
 extern void zevpn_due_vni(vni_t vni);
 extern void zevpn_due_all(bool asked);
