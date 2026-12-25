@@ -54,6 +54,7 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_network.h"
@@ -453,6 +454,8 @@ static int bgp_router_id_set(struct bgp *bgp, const struct in_addr *id,
 		bgp_evpn_handle_router_id_update(bgp, false);
 
 	vpn_handle_router_id_update(bgp, false, is_config);
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+		vpn_leak_to_vpn_router_id_follow(bgp, is_config);
 
 	if (bgp->ls_info && bgp->ls_info->enable_distribution)
 		bgp_ls_export_bgp_topology(bgp);
@@ -5134,8 +5137,7 @@ int bgp_delete(struct bgp *bgp)
 		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
 	}
 
-	FOREACH_AFI_SAFI (afi, safi)
-		event_cancel(&bgp->t_revalidate[afi][safi]);
+	bgp_revalidate_end(bgp);
 
 	event_cancel(&bgp->t_condition_check);
 	event_cancel(&bgp->t_startup);

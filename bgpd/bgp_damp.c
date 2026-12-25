@@ -16,6 +16,8 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_damp.h"
+#include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_path.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_route.h"
@@ -152,6 +154,28 @@ int bgp_damp_decay(time_t tdiff, int penalty, struct bgp_damp_config *bdc)
 	return (int)(penalty * bdc->decay_array[i]);
 }
 
+/*
+ * Dampening lets pi go: it no longer suppresses pi or keeps it as history.
+ * The selection of dest, and for a source of VRF or default unicast its
+ * pass to the VPN export, which reads those flags. A path whose peer or
+ * instance is being deleted gets no copy.
+ */
+void bgp_damp_path_released(struct bgp *bgp, struct bgp_dest *dest, struct bgp_path_info *pi,
+			    afi_t afi, safi_t safi)
+{
+	struct bgp *owner = bgp_dest_bgp(dest);
+
+	bgp_process(bgp, dest, pi, afi, safi);
+	if (safi != SAFI_UNICAST || (owner->inst_type != BGP_INSTANCE_TYPE_VRF &&
+				     owner->inst_type != BGP_INSTANCE_TYPE_DEFAULT))
+		return;
+	if (CHECK_FLAG(pi->peer->flags, PEER_FLAG_DELETE) ||
+	    pi->peer->connection->status == Deleted ||
+	    CHECK_FLAG(owner->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return;
+	vpn_leak_from_vrf_update(bgp_get_default(), owner, pi);
+}
+
 /* Handler of reuse timer event.  Each route in the current reuse-list
    is evaluated.  RFC2439 Section 4.8.7.  */
 static void bgp_reuse_timer(struct event *t)
@@ -201,8 +225,8 @@ static void bgp_reuse_timer(struct event *t)
 
 			if (bdi->lastrecord == BGP_RECORD_UPDATE) {
 				bgp_path_info_unset_flag(bdi->dest, bdi->path, BGP_PATH_HISTORY);
-				bgp_process(bgp, bdi->dest, bdi->path, bdi->afi,
-					    bdi->safi);
+				bgp_damp_path_released(bgp, bdi->dest, bdi->path, bdi->afi,
+						       bdi->safi);
 			}
 
 			if (bdi->penalty <= bdc->reuse_limit / 2.0) {
@@ -490,8 +514,8 @@ void bgp_damp_info_clear(struct bgp *bgp, struct bgp_damp_config *bdc, afi_t afi
 			if (bdi->lastrecord == BGP_RECORD_UPDATE) {
 				bgp_path_info_unset_flag(bdi->dest, bdi->path,
 							 BGP_PATH_HISTORY | BGP_PATH_DAMPED);
-				bgp_process(bgp, bdi->dest, bdi->path, bdi->afi,
-					    bdi->safi);
+				bgp_damp_path_released(bgp, bdi->dest, bdi->path, bdi->afi,
+						       bdi->safi);
 			}
 			bgp_damp_info_free(bdi, list, 1);
 		}

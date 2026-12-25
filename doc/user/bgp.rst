@@ -1139,6 +1139,11 @@ UPA-tagged routes (others receive normal route withdrawals, maintaining
 backward compatibility), and only for such neighbors is the D-bit of a received
 UPA route honored (a drop/blackhole entry installed).
 
+UPA routes are not exported to the VPN: no VPN address family has a UPA
+neighbor, and a VPN copy would be announced as a reachable route. An instance
+that exports to the VPN exports neither the UPA routes it originates nor the
+UPA routes it receives.
+
 Global UPA Origination
 ^^^^^^^^^^^^^^^^^^^^^^^
 

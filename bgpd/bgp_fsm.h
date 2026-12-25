@@ -127,6 +127,11 @@ extern enum bgp_fsm_state_progress
 bgp_stop_with_notify(struct peer_connection *connection, uint8_t code,
 		     uint8_t sub_code);
 extern void bgp_start_tier2_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi);
+/*
+ * The long-lived stale period of peer began in afi/safi: its retained paths
+ * get LLGR_STALE, all but those with NO_LLGR.
+ */
+extern void bgp_set_llgr_stale(struct peer *peer, afi_t afi, safi_t safi);
 
 /**
  * Start the route advertisement timer (that honors MRAI) for all the

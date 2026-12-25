@@ -103,6 +103,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_neighbor_cfg.c \
 	bgpd/bgp_session_hold.c \
 	bgpd/bgp_leak_hold.c \
+	bgpd/bgp_revalidate.c \
 	bgpd/bgp_evpn_hold.c \
 	bgpd/bgp_evpn_bd_bind.c \
 	bgpd/bgp_commit_hold.c \
@@ -220,6 +221,7 @@ noinst_HEADERS += \
 	bgpd/bgp_neighbor_cfg.h \
 	bgpd/bgp_session_hold.h \
 	bgpd/bgp_leak_hold.h \
+	bgpd/bgp_revalidate.h \
 	bgpd/bgp_evpn_hold.h \
 	bgpd/bgp_evpn_bd_bind.h \
 	bgpd/bgp_commit_hold.h \

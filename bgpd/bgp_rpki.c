@@ -35,6 +35,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_revalidate.h"
 #include "bgpd/bgp_rpki.h"
 #include "bgpd/bgp_rpki_cfg.h"
 #include "bgpd/bgp_debug.h"
@@ -57,7 +58,6 @@ DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_TEMP, "BGP RPKI Intermediate Buffer");
 DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_CACHE, "BGP RPKI Cache server");
 DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_CACHE_GROUP, "BGP RPKI Cache server group");
 DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_RTRLIB, "BGP RPKI RTRLib");
-DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_REVALIDATE, "BGP RPKI Revalidation");
 #ifdef FOUND_ASPA
 DEFINE_MTYPE_STATIC(BGPD, BGP_RPKI_ASPA, "BGP RPKI ASPA record");
 #endif
@@ -284,8 +284,8 @@ static void free_tr_socket(struct cache *cache)
 #endif
 }
 
-static int rpki_validate_prefix(struct peer *peer, struct attr *attr,
-				const struct prefix *prefix);
+static int rpki_validate(struct bgp *bgp, struct attr *attr, const struct prefix *prefix);
+static int rpki_validate_prefix(struct peer *peer, struct attr *attr, const struct prefix *prefix);
 
 static void ipv6_addr_to_network_byte_order(const uint32_t *src, uint32_t *dest)
 {
@@ -312,8 +312,7 @@ static enum route_map_cmd_result_t route_match(void *rule,
 
 	path = object;
 
-	if (rpki_validate_prefix(path->peer, path->attr, prefix)
-	    == *rpki_status) {
+	if (rpki_validate(bgp_path_rpki_bgp(path), path->attr, prefix) == *rpki_status) {
 		return RMAP_MATCH;
 	}
 
@@ -644,24 +643,21 @@ static bool rpki_safi_revalidated(safi_t safi)
 	return safi == SAFI_UNICAST || safi == SAFI_MULTICAST || safi == SAFI_LABELED_UNICAST;
 }
 
-struct rpki_revalidate_prefix {
-	struct bgp *bgp;
-	struct prefix prefix;
-	afi_t afi;
-	safi_t safi;
-};
-
-static void rpki_revalidate_prefix(struct event *event)
+/*
+ * The subtree of prefix in bgp's table of afi and safi revalidated, then the
+ * VPN exports whose route-map reads the answer.
+ */
+static void rpki_revalidate_prefix(struct bgp *bgp, afi_t afi, safi_t safi,
+				   const struct prefix *prefix)
 {
-	struct rpki_revalidate_prefix *rrp = EVENT_ARG(event);
 	struct bgp_dest *node;
 
-	for (node = bgp_table_subtree_first(rrp->bgp->rib[rrp->afi][rrp->safi], &rrp->prefix);
-	     node; node = bgp_table_subtree_next(node, &rrp->prefix))
+	for (node = bgp_table_subtree_first(bgp->rib[afi][safi], prefix); node;
+	     node = bgp_table_subtree_next(node, prefix))
 		if (bgp_dest_has_bgp_path_info_data(node))
-			revalidate_bgp_node(rrp->bgp, node, rrp->afi, rrp->safi);
-
-	XFREE(MTYPE_BGP_RPKI_REVALIDATE, rrp);
+			revalidate_bgp_node(bgp, node, afi, safi);
+	if (safi == SAFI_UNICAST)
+		bgp_revalidate_vpn_exports(bgp, afi, prefix);
 }
 
 static void revalidate_single_prefix(struct vrf *vrf, struct prefix prefix, afi_t afi)
@@ -678,19 +674,9 @@ static void revalidate_single_prefix(struct vrf *vrf, struct prefix prefix, afi_
 			continue;
 
 		for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++) {
-			struct bgp_table *table = bgp->rib[afi][safi];
-			struct rpki_revalidate_prefix *rrp;
-
-			if (!table || !rpki_safi_revalidated(safi))
+			if (!bgp->rib[afi][safi] || !rpki_safi_revalidated(safi))
 				continue;
-
-			rrp = XCALLOC(MTYPE_BGP_RPKI_REVALIDATE, sizeof(*rrp));
-			rrp->bgp = bgp;
-			rrp->prefix = prefix;
-			rrp->afi = afi;
-			rrp->safi = safi;
-			event_add_event(bm->master, rpki_revalidate_prefix, rrp,
-					0, &bgp->t_revalidate[afi][safi]);
+			bgp_revalidate_prefix(bgp, afi, safi, &prefix, rpki_revalidate_prefix);
 		}
 	}
 }
@@ -765,6 +751,12 @@ static void rpki_revalidate_vrf(struct rpki_vrf *rpki_vrf)
 			for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
 				revalidate_local_routes(bgp, dest, afi, safi);
 		}
+		/*
+		 * an export route-map reads the answers: the inbound re-run
+		 * above is queued, this pass reads them with each path as it is
+		 */
+		bgp_revalidate_vpn_exports(bgp, AFI_IP, NULL);
+		bgp_revalidate_vpn_exports(bgp, AFI_IP6, NULL);
 	}
 
 	RPKI_DEBUG("Revalidated all routes (%s)",
@@ -1508,14 +1500,13 @@ static void print_prefix_table(struct vty *vty, struct rpki_vrf *rpki_vrf,
 		vty_json(vty, json);
 }
 
-static int rpki_validate_prefix(struct peer *peer, struct attr *attr,
-				const struct prefix *prefix)
+/* What the validator of bgp says of prefix with attr. */
+static int rpki_validate(struct bgp *bgp, struct attr *attr, const struct prefix *prefix)
 {
 	struct assegment *as_segment;
 	as_t as_number = 0;
 	struct rtr_ip_addr ip_addr_prefix;
 	enum rtr_pfxv_state result;
-	struct bgp *bgp = peer->bgp;
 	struct vrf *vrf;
 	struct rpki_vrf *rpki_vrf;
 
@@ -1539,7 +1530,7 @@ static int rpki_validate_prefix(struct peer *peer, struct attr *attr,
 	// No aspath means route comes from iBGP
 	if (!attr->aspath || !attr->aspath->segments) {
 		// Set own as number
-		as_number = peer->bgp->as;
+		as_number = bgp->as;
 	} else {
 		as_segment = attr->aspath->segments;
 		// Find last AsSegment
@@ -1552,7 +1543,7 @@ static int rpki_validate_prefix(struct peer *peer, struct attr *attr,
 		} else if (as_segment->type == AS_CONFED_SEQUENCE
 			   || as_segment->type == AS_CONFED_SET) {
 			// Set own as number
-			as_number = peer->bgp->as;
+			as_number = bgp->as;
 		} else {
 			// RFC says: "Take distinguished value NONE as asn"
 			// which means state is unknown
@@ -1607,6 +1598,11 @@ static int rpki_validate_prefix(struct peer *peer, struct attr *attr,
 	return RPKI_NOT_BEING_USED;
 }
 
+static int rpki_validate_prefix(struct peer *peer, struct attr *attr, const struct prefix *prefix)
+{
+	return rpki_validate(peer->bgp, attr, prefix);
+}
+
 #ifdef FOUND_ASPA
 /*
  * Flatten an AS_PATH into the array rtrlib wants: index 0 is the leftmost
@@ -1647,22 +1643,18 @@ static int rpki_aspa_flatten_aspath(struct aspath *aspath, uint32_t *buf, size_t
 	return (int)n;
 }
 
-static enum aspa_states rpki_aspa_validate_path(struct peer *peer, struct attr *attr,
+/* What the validator of bgp says of the AS path of attr in direction dir. */
+static enum aspa_states rpki_aspa_validate_path(struct bgp *bgp, struct attr *attr,
 						enum rtr_aspa_direction dir)
 {
 	enum rtr_aspa_verification_result result;
 	struct rpki_vrf *rpki_vrf;
 	enum aspa_states state;
 	uint32_t *as_path;
-	struct bgp *bgp;
 	struct vrf *vrf;
 	int len;
 
-	if (!peer || !attr)
-		return ASPA_NOT_BEING_USED;
-
-	bgp = peer->bgp;
-	if (!bgp)
+	if (!bgp || !attr)
 		return ASPA_NOT_BEING_USED;
 
 	vrf = vrf_lookup_by_id(bgp->vrf_id);
@@ -1721,7 +1713,7 @@ static enum aspa_states rpki_aspa_validate_path(struct peer *peer, struct attr *
 
 static int rpki_aspa_path_status(struct peer *peer, struct attr *attr, int direction)
 {
-	return rpki_aspa_validate_path(peer, attr,
+	return rpki_aspa_validate_path(peer ? peer->bgp : NULL, attr,
 				       direction == BGP_ASPA_DOWNSTREAM ? RTR_ASPA_DOWNSTREAM
 									: RTR_ASPA_UPSTREAM);
 }
@@ -1732,7 +1724,8 @@ static enum route_map_cmd_result_t route_match_aspa(void *rule, const struct pre
 	struct rmap_aspa *aspa = rule;
 	struct bgp_path_info *path = object;
 
-	if (rpki_aspa_validate_path(path->peer, path->attr, aspa->direction) == aspa->state)
+	if (rpki_aspa_validate_path(bgp_path_rpki_bgp(path), path->attr, aspa->direction) ==
+	    aspa->state)
 		return RMAP_MATCH;
 
 	return RMAP_NOMATCH;

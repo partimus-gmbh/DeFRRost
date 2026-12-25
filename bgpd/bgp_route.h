@@ -1285,8 +1285,17 @@ extern void bgp_upa_originate_global(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_upa_withdraw_global(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_upa_check_prefix_global(struct bgp *bgp, const struct prefix *p, afi_t afi,
 					safi_t safi);
-extern bool bgp_upa_has_extcomm(struct bgp_path_info *pi);
+/* pi, NULL for none, announces its prefix as unreachable: BGP_PATH_UPA, whoever originated it. */
+extern bool bgp_path_is_upa(const struct bgp_path_info *pi);
 extern bool bgp_upa_get_dbit(struct bgp_path_info *pi);
+/*
+ * What attr makes of a path received from peer, 0 for a route:
+ * BGP_PATH_UPA where attr carries the UPA extended community of a router,
+ * with BGP_PATH_UPA_DROP where that one has the D-bit and UPA is enabled for
+ * peer in afi and safi. p is the prefix, for the log.
+ */
+extern uint32_t bgp_upa_received_flags(const struct peer *peer, afi_t afi, safi_t safi,
+				       const struct prefix *p, const struct attr *attr);
 
 extern int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 			     struct bgp_path_info *exist, int *paths_eq,

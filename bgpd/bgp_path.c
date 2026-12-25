@@ -190,6 +190,11 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
 }
 
 /*
+ * The only writer of the flags a path's events decide. A derived copy of
+ * the path, as the VPN export copy that vpn_leak_from_vrf_update() makes,
+ * is owned by the pass that makes it: a caller that changes an input of
+ * that pass runs the pass in the same event.
+ *
  * The one write of the flags of pi that its events decide (set, unset):
  * the prefix count follows, the aggregates of the instance that owns the
  * table take the path in or out where it starts or stops being usable, and
@@ -197,6 +202,21 @@ static void bgp_pcount_adjust(struct bgp_dest *dest, struct bgp_path_info *pi)
  * between its make and its add takes its flags here as well: its prefix
  * count goes with it into the table, the aggregates and the selection see
  * it from its add on.
+ *
+ * The VPN export of a source of VRF or default unicast reads REMOVED,
+ * HISTORY, DAMPED and VALID, and nothing here passes the source to it. The
+ * callers that change them and pass the source: bgp_reuse_timer(),
+ * bgp_damp_info_clear() and bgp_clear_damp_route() through
+ * bgp_damp_path_released(); bgp_damp_withdraw() and bgp_damp_update()
+ * through bgp_update() and bgp_withdraw(); bgp_path_info_mark_for_delete()
+ * through the selection that reaps the path and withdraws its copies. Of
+ * VALID: bgp_update_check_valid_flags() through bgp_update(), also where
+ * dampening suppresses the path or keeps it as history no longer;
+ * bgp_nexthop_reachability_check() through bgp_static_update();
+ * evaluate_paths() and install_evpn_route_entry_in_vrf(). Whether a source
+ * is a UPA path follows its attribute (bgp_path_upa_follow()): the callers
+ * of bgp_path_attr_set() pass it. No other flag decides whether a source has
+ * a copy.
  */
 static void bgp_path_flags_write(struct bgp_dest *dest, struct bgp_path_info *pi, uint32_t set,
 				 uint32_t unset)
@@ -388,6 +408,39 @@ static void bgp_path_route_changed(struct bgp_dest *dest, struct bgp_path_info *
 	bgp_path_dest_mark(dest, pi);
 }
 
+/*
+ * A path received from a peer is a UPA path or a route as the attribute it
+ * carries says. A UPA path this node originates is flagged at its make and
+ * keeps its attribute until it is replaced, and an import is never flagged.
+ */
+static void bgp_path_upa_follow(struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	const struct bgp_table *table = bgp_dest_table(dest);
+	uint32_t flags;
+
+	if (pi->type != ZEBRA_ROUTE_BGP || pi->sub_type != BGP_ROUTE_NORMAL ||
+	    pi->peer == pi->peer->bgp->peer_self)
+		return;
+	flags = bgp_upa_received_flags(pi->peer, table->afi, table->safi,
+				       bgp_dest_get_prefix(dest), pi->attr);
+	bgp_path_flags_write(dest, pi, flags, (BGP_PATH_UPA | BGP_PATH_UPA_DROP) & ~flags);
+}
+
+/*
+ * The only writer of a path's attribute. A derived copy of the path, as the
+ * VPN export copy that vpn_leak_from_vrf_update() makes, is owned by the
+ * pass that makes it: a caller that changes an input of that pass runs the
+ * pass in the same event.
+ *
+ * The VPN export of a source of VRF or default unicast reads its attribute,
+ * and nothing here passes the source to it. The callers that write such a
+ * source and pass it: bgp_update(), bgp_static_update(),
+ * bgp_redistribute_add(), install_evpn_route_entry_in_vrf(),
+ * bgp_set_llgr_stale() and bgp_redistribute_metric_set_core() without a
+ * registration in zebra (one ends in the same commit and its routes go).
+ * The other callers write tables that are no source: EVPN, VPN, link-state
+ * and the imports of a VRF.
+ */
 void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr,
 		       unsigned int how)
 {
@@ -395,6 +448,7 @@ void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct a
 	bgp_path_aggregates_take(dest, pi, false);
 	bgp_attr_unintern(&pi->attr_w);
 	pi->attr_w = attr;
+	bgp_path_upa_follow(dest, pi);
 	bgp_path_aggregates_take(dest, pi, true);
 
 	if (!CHECK_FLAG(how, BGP_PATH_ATTR_SET_LOCAL))
