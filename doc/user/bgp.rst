@@ -2534,9 +2534,14 @@ time that is left, in JSON ``wait`` (``not begun``, ``runs`` or ``over``),
 (``waitsFor``).
 
 Without bgpd nobody elects. When bgpd ends without graceful restart, the PE lets
-no BUM traffic of the overlay out to its segments until bgpd is back, and another
-PE of the segment forwards it. With graceful restart nothing changes until the new
-bgpd has the routes or the restart time is over.
+no BUM traffic of the overlay out to its segments until bgpd is back and has
+waited its 3 seconds. Another PE of the segment forwards it meanwhile. If there is
+none, because the PE is alone on the segment or the port of the other one is down,
+the hosts of the segment get no broadcast of the overlay for that time. With
+ingress replication the other PEs would not send it to a PE without bgpd anyway.
+Where the underlay replicates by a multicast group the traffic does arrive, and is
+dropped. Graceful restart avoids this: nothing changes until the new bgpd has the
+routes or the restart time is over.
 
 When the PEs of a segment are updated one after the other, leave ``algorithm``
 unset until all of them have a version with ``modulo`` and ``hrw``: update both,
