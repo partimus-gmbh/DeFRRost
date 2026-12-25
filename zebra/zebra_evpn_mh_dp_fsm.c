@@ -3159,7 +3159,8 @@ bool zevpn_dp_lasting_step(struct zevpn_dp_lasting *lasting,
 	unsigned int at;
 
 	/* what is in progress says neither that it is over nor that it lasts */
-	if (!start_over || !wrong || !verdict->reason_count) {
+	if (!start_over || !wrong || !verdict->reason_count ||
+	    reason->kind == ZEVPN_DP_REASON_PER_VNI || reason->kind == ZEVPN_DP_REASON_ON_TOP) {
 		lasting->passes = 0;
 		if (verdict->state == ZEVPN_DP_ENFORCED || verdict->state == ZEVPN_DP_NONE)
 			zevpn_dp_lasting_over(lasting);
@@ -3177,4 +3178,13 @@ bool zevpn_dp_lasting_step(struct zevpn_dp_lasting *lasting,
 	lasting->said[at].kind = reason->kind;
 	lasting->said[at].device = reason->device;
 	return true;
+}
+
+enum zevpn_dp_warning zevpn_dp_warned_step(enum zevpn_dp_reason_kind *warned,
+					   const struct zevpn_dp_uncovered *now)
+{
+	if (now->kind == *warned || now->not_known)
+		return ZEVPN_DP_WARNING_NONE;
+	*warned = now->kind;
+	return now->kind == ZEVPN_DP_REASON_START ? ZEVPN_DP_WARNING_OVER : ZEVPN_DP_WARNING_BEGINS;
 }

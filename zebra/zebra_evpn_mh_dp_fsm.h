@@ -801,10 +801,26 @@ extern void zevpn_dp_lasting_over(struct zevpn_dp_lasting *lasting);
 
 /*
  * The verdict of a pass that has ended. true: the filters are not in force, or
- * nobody knows, it lasts, and no line has said so yet for this reason.
+ * nobody knows, it lasts, and no line has said so yet for this reason. What the
+ * filters do not cover has the lines of zevpn_dp_warned_step().
  */
 extern bool zevpn_dp_lasting_step(struct zevpn_dp_lasting *lasting,
 				  const struct zevpn_dp_verdict *verdict, bool start_over);
+
+/* The operator is told once when it begins, and once when it is over. */
+enum zevpn_dp_warning {
+	ZEVPN_DP_WARNING_NONE,
+	ZEVPN_DP_WARNING_BEGINS,
+	ZEVPN_DP_WARNING_OVER,
+};
+
+/*
+ * *warned is the kind the operator knows of, START: none. A pass has ended, and
+ * *now is what its verdict says. Another kind begins anew, another device of the
+ * same kind does not, and what is not known yet changes nothing.
+ */
+extern enum zevpn_dp_warning zevpn_dp_warned_step(enum zevpn_dp_reason_kind *warned,
+						  const struct zevpn_dp_uncovered *now);
 
 /*
  * Whether the filters of the segment es, one of the view's facts, are in force.
