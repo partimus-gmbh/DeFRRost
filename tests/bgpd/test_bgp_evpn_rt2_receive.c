@@ -1707,6 +1707,8 @@ static void segment_selection_cases(void)
 	site_own();
 	for (size_t i = 0; i < array_size(paths); i++)
 		receive(&paths[i]);
+	given("the preferred path selected before the segment is local",
+	      selected_path(&paths[0]) == BY_PROXY);
 	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
 	imported = 0;
 	site_none();
@@ -1738,13 +1740,14 @@ static const char *const segment_state_names[] = {
 	[BYPASS_DOWN] = "in LACP bypass with its port down",
 };
 
-enum host_kind { OF_THIS_NODE, OF_A_PEER, OF_BOTH, OF_TWO_PEERS, HOST_KINDS };
+enum host_kind { OF_THIS_NODE, OF_A_PEER, OF_BOTH, OF_TWO_PEERS, OF_THREE_PEERS, HOST_KINDS };
 
 static const char *const host_kind_names[] = {
 	[OF_THIS_NODE] = "a host of this node",
 	[OF_A_PEER] = "a host of a peer",
 	[OF_BOTH] = "a host of this node and a peer",
 	[OF_TWO_PEERS] = "a host of two peers, one by proxy",
+	[OF_THREE_PEERS] = "a host of three peers, two by proxy",
 };
 
 static esi_t changing_esi;
@@ -1763,6 +1766,15 @@ static struct route changing_host[] = {
 	  .rmac = &peer_rmac,
 	  .esi = &changing_esi,
 	  .local_pref = 200,
+	  .proxy = true },
+	{ .name = "MAC/IP by proxy, the most preferred, of a host of a changing segment",
+	  .address = CHANGING_HOST,
+	  .mac = 8,
+	  .l3label = L3VNI,
+	  .rmac = &peer_rmac,
+	  .esi = &changing_esi,
+	  .path_id = 3,
+	  .local_pref = 300,
 	  .proxy = true },
 };
 
@@ -1818,9 +1830,14 @@ static void changing_host_learn(enum host_kind kind)
 	struct prefix_rd prd;
 
 	memset(told, 0, sizeof(told));
-	add_path_set(kind == OF_TWO_PEERS);
-	changing_host[0].path_id = kind == OF_TWO_PEERS ? 1 : 0;
+	add_path_set(kind == OF_TWO_PEERS || kind == OF_THREE_PEERS);
+	changing_host[0].path_id = kind == OF_TWO_PEERS || kind == OF_THREE_PEERS ? 1 : 0;
 	changing_host[1].path_id = 2;
+	/* on a local segment the last of them wins, and two change places */
+	if (kind == OF_THREE_PEERS) {
+		receive(&changing_host[2]);
+		receive(&changing_host[1]);
+	}
 	if (kind != OF_THIS_NODE)
 		beside_receive(&changing_host[0]);
 	if (kind == OF_TWO_PEERS)
@@ -1846,8 +1863,10 @@ static void changing_host_forget(enum host_kind kind)
 	}
 	if (kind != OF_THIS_NODE)
 		beside_withdraw(&changing_host[0]);
-	if (kind == OF_TWO_PEERS)
+	if (kind == OF_TWO_PEERS || kind == OF_THREE_PEERS)
 		withdraw(&changing_host[1]);
+	if (kind == OF_THREE_PEERS)
+		withdraw(&changing_host[2]);
 	drain_to_zebra();
 	add_path_set(false);
 }
@@ -2212,6 +2231,99 @@ static void segment_route_cases(void)
 	withdraw(&ad_routes[AD_PER_EVI]);
 	changing_host_forget(OF_A_PEER);
 	bgp_mh_info->host_routes_use_l3nhg = BGP_EVPN_MH_USE_ES_L3NHG_DEF;
+}
+
+/*
+ * Two hosts of a peer on a segment that becomes local, the first of them
+ * unreachable: the other one is a host of the segment for zebra all the same.
+ */
+static void segment_unreachable_host_case(void)
+{
+	const struct route *host = &moving_hosts[1];
+	struct ipaddr vtep;
+	esi_t esi;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	str_to_esi("03:00:00:5e:00:53:00:00:00:06", &esi);
+	restart(false);
+	hosts_receive(&esi);
+	given("the hosts on a remote segment", hosts_segment_local(false));
+	path_nexthop_set(moving_hosts[0].pi, false);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	drain_to_zebra();
+	check("a segment becomes local behind an unreachable host: the next host is told",
+	      told_of(host)->command == ZEBRA_REMOTE_MACIP_ADD &&
+		      CHECK_FLAG(told_of(host)->flags, ZEBRA_MACIP_TYPE_SYNC_PATH));
+
+	bgp_evpn_local_es_del(base, &esi);
+	for (size_t i = 0; i < array_size(moving_hosts); i++)
+		beside_withdraw(&moving_hosts[i]);
+	drain_to_zebra();
+}
+
+/* The peer withdraws a host that this node has too: zebra hears no more of the peer's. */
+static void segment_peer_withdraws_case(void)
+{
+	const struct told *t = told_of(&changing_host[0]);
+
+	segment_go(PORT_UP);
+	changing_host_learn(OF_BOTH);
+	given("the peer's route of a host of this node",
+	      t->command == ZEBRA_REMOTE_MACIP_ADD &&
+		      CHECK_FLAG(t->flags, ZEBRA_MACIP_TYPE_SYNC_PATH));
+	beside_withdraw(&changing_host[0]);
+	drain_to_zebra();
+	check("a host of this node and a peer: the peer withdraws it",
+	      t->sent && t->command == ZEBRA_REMOTE_MACIP_DEL);
+	beside_receive(&changing_host[0]);
+	drain_to_zebra();
+	check("a host of this node and a peer: the peer has it again",
+	      t->command == ZEBRA_REMOTE_MACIP_ADD &&
+		      CHECK_FLAG(t->flags, ZEBRA_MACIP_TYPE_SYNC_PATH));
+	changing_host_forget(OF_BOTH);
+	segment_go(REMOTE);
+}
+
+/*
+ * A local segment, its port down, whose only reference is a host of this node.
+ * It ends, and the selection that brings takes the host away for the route of a
+ * peer elsewhere: the segment goes within its own end. No order of events is
+ * known that leaves the better route waiting till then, so the selection is
+ * held back here by hand.
+ */
+static void segment_last_host_case(void)
+{
+	static struct route elsewhere = { .name = "MAC/IP of the changing host elsewhere",
+					  .address = CHANGING_HOST,
+					  .mac = 8,
+					  .l3label = L3VNI,
+					  .rmac = &peer_rmac,
+					  .seq = 3 };
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+	struct bgp_dest *dest;
+	struct ipaddr vtep;
+	const struct told *t;
+
+	str2ipaddr("192.0.2.1", &vtep);
+	bgp_evpn_local_es_add(base, &changing_esi, vtep, false, 32767, false);
+	changing_host_learn(OF_THIS_NODE);
+	key_of(&changing_host[0], &evp, &prd);
+	dest = bgp_evpn_vni_ip_node_lookup(bd100->ip_table, &evp, NULL);
+	given("the host in the bridge domain", !!dest);
+
+	SET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
+	beside_receive(&elsewhere);
+	UNSET_FLAG(dest->flags, BGP_NODE_SELECT_DEFER);
+	bgp_dest_unlock_node(dest);
+	bgp_evpn_local_es_del(base, &changing_esi);
+	drain_to_zebra();
+	t = told_of(&changing_host[0]);
+	check("a segment that ends with its last host",
+	      !bgp_evpn_es_find(&changing_esi) && t->command == ZEBRA_REMOTE_MACIP_ADD &&
+		      !CHECK_FLAG(t->flags, ZEBRA_MACIP_TYPE_SYNC_PATH) && t->seq == elsewhere.seq);
+	beside_withdraw(&elsewhere);
+	drain_to_zebra();
 }
 
 /* The paths of the changing host in bd100's table that are selected; the last of them. */
@@ -3140,6 +3252,9 @@ int main(int argc, char **argv)
 	segment_state_cases();
 	segment_group_cases();
 	segment_route_cases();
+	segment_unreachable_host_case();
+	segment_peer_withdraws_case();
+	segment_last_host_case();
 	circle_cases();
 	mac_alone_cases();
 	evicted_host_cases();
