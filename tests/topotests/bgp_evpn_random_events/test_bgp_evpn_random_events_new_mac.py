@@ -76,12 +76,12 @@ class Guests:
         )
         self.claim(dev, mac, ips)
 
-    def claim(self, dev, mac, ips):
+    def claim(self, dev, mac, ips, how=""):
         "Something at dev says once that it has these addresses. It has not."
         gw4, gw6 = gateways(BD)
         rows = json.dumps([[dev, mac, ips[0], gw4, ips[1], gw6]])
         self.node.cmd_raises(
-            "python3 %s '%s'" % (os.path.join(CWD, "announce.py"), rows)
+            "python3 %s '%s' %s" % (os.path.join(CWD, "announce.py"), rows, how)
         )
 
     def go(self, dev):
@@ -213,7 +213,9 @@ def test_gateway_address_stays(fabric, guests):  # noqa: F811
 
 def test_claim_that_nobody_answers_for(fabric, guests):  # noqa: F811
     """A device behind another leaf says that it has the address and does not
-    answer. The host itself says nothing more and keeps its address."""
+    answer. The host itself says nothing more and keeps its address. While leaf3
+    asks, the device says that it is no router, which leaf3 took it for: the
+    kernel tells of that, and it is no answer."""
     ips, first, second = guests.next()
     other, _, _ = guests.next()
     guests.come("gA", "a1", first, ips)
@@ -233,7 +235,9 @@ def test_claim_that_nobody_answers_for(fabric, guests):  # noqa: F811
     # three questions of a second each
     for _ in range(4):
         step()
-        topotest.sleep(1, "leaf3 asks for the address")
+        topotest.sleep(0.5, "leaf3 asks for the address")
+        guests.claim("gB", second, ips, "advertise")
+        topotest.sleep(0.5, "the device says that it is no router")
     topotest.expect_within(
         step, want, SOON, "leaf3 has the MAC of the host that answers"
     )

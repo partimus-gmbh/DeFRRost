@@ -328,6 +328,21 @@ def test_host_that_gets_the_row_is_asked(logdir, family):
     assert "FAILED" in [row["state"] for _, row in after], after
 
 
+def test_step_without_an_answer_is_told(logdir):
+    """The kernel asks a host, which says without being asked that it is a router.
+    The row stays in PROBE and is told so: a message is no sign of an answer."""
+    ip = NET["ipv6"] % 21
+    mine = {"state": "PROBE", "mac": M2, "valid": False, "proto": ZEBRA}
+    steps = run(
+        logdir,
+        "router-while-asked",
+        [["put", ip, mine], ["advertises", ip, M2], ["told"], ["get", ip]],
+    )
+    assert got(steps[3]) == full(mine, router=True), steps[3]
+    told = [(row["state"], row["router"], who) for _, row, who in steps[2]["told"]]
+    assert told == [("PROBE", False, "own"), ("PROBE", True, None)], steps[2]
+
+
 def test_which_extended_flags_the_kernel_knows(logdir):
     "4 is the mark that a row is validated, nothing has the bit 128."
     steps = run(logdir, "flags", [["asks", 4], ["asks", 128], ["told"]])
