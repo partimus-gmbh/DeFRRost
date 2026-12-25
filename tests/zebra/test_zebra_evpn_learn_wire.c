@@ -87,7 +87,7 @@ static void check(const char *name, const char *got, const char *want)
 	}
 }
 
-enum { BR1 = 11, BR2 = 12, VX1 = 21, VX2 = 22, P1 = 31, P2 = 32 };
+enum { BR1 = 11, BR2 = 12, VX1 = 21, VX2 = 22, P1 = 31, P2 = 32, SVD = 41 };
 
 static const struct ethaddr h = { { 0x02, 0, 0, 0, 0, 0xa } };
 static struct zebra_evpn *bd100, *bd200;
@@ -463,6 +463,81 @@ static void asked_once(void)
 	check("work: one that goes too", buf, "1 domain, 1 MAC");
 }
 
+/* ---- the group of a VNI, a row of the device's own table ---- */
+
+static void group_told(const char *group, bool there)
+{
+	struct {
+		struct nlmsghdr h;
+		struct ndmsg ndm;
+		char attributes[128];
+	} msg = {
+		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(struct ndmsg)),
+		       .nlmsg_type = there ? RTM_NEWNEIGH : RTM_DELNEIGH },
+		.ndm = { .ndm_family = AF_BRIDGE,
+			 .ndm_ifindex = SVD,
+			 .ndm_flags = NTF_SELF,
+			 .ndm_state = NUD_PERMANENT },
+	};
+	static const struct ethaddr zero;
+	struct in_addr to;
+
+	assert(inet_pton(AF_INET, group, &to) == 1);
+	nl_attr_put(&msg.h, sizeof(msg), NDA_LLADDR, &zero, ETH_ALEN);
+	nl_attr_put(&msg.h, sizeof(msg), NDA_DST, &to, sizeof(to));
+	nl_attr_put32(&msg.h, sizeof(msg), NDA_SRC_VNI, 300);
+	netlink_neigh_change(&msg.h);
+	zebra_settle();
+}
+
+static const char *group_known(void)
+{
+	static char buf[INET_ADDRSTRLEN];
+	struct interface *svd = if_lookup_by_index_per_ns(zebra_ns_get(), SVD);
+
+	snprintfrr(buf, sizeof(buf), "%pI4", &zebra_vxlan_if_vni_find(svd->info, 300)->mcast_grp);
+	return buf;
+}
+
+static void svd_says(ifindex_t in)
+{
+	link_message(&(struct link_says){ .name = "svd",
+					  .ifindex = SVD,
+					  .vni = 300,
+					  .single = true,
+					  .source = "192.0.2.1",
+					  .in = in });
+}
+
+/* The record of the device follows the rows, in a bridge or not */
+static void group_of_a_vni(void)
+{
+	struct zebra_vxlan_vni vni = { .vni = 300, .access_vlan = 30 };
+	struct hash *vnis = zebra_vxlan_vni_table_create();
+
+	svd_says(BR1);
+	(void)hash_get(vnis, &vni, zebra_vxlan_vni_alloc);
+	zebra_vxlan_if_vni_table_add_update(if_lookup_by_index_per_ns(zebra_ns_get(), SVD), vnis);
+	settle();
+	group_told("239.1.1.5", true);
+	check("group: the device has it", group_known(), "239.1.1.5");
+	group_told("239.1.1.6", false);
+	check("group: another one that goes is not its", group_known(), "239.1.1.5");
+	group_told("239.1.1.5", false);
+	check("group: it goes with its row", group_known(), "0.0.0.0");
+	group_told("239.1.1.5", true);
+	svd_says(0);
+	settle();
+	check("group: it stays when the device leaves its bridge", group_known(), "239.1.1.5");
+	group_told("239.1.1.5", false);
+	check("group: it goes with its row outside of a bridge", group_known(), "0.0.0.0");
+	group_told("239.1.1.6", true);
+	check("group: one that comes outside of a bridge is there", group_known(), "239.1.1.6");
+	svd_says(BR1);
+	settle();
+	check("group: and in the bridge again", group_known(), "239.1.1.6");
+}
+
 /* ---- the program ---- */
 
 static struct zebra_evpn *domain_new(vni_t vni, const char *name, ifindex_t vxlan)
@@ -564,6 +639,7 @@ int main(int argc, char **argv)
 	in_child("left row", left_by_a_write);
 	in_child("VXLAN port", row_of_a_vxlan_port);
 	in_child("work", asked_once);
+	in_child("group", group_of_a_vni);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */

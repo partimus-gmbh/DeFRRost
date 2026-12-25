@@ -49,6 +49,14 @@ CASES = [
     "work: a row asks for one domain and one MAC",
     "work: one that goes too",
     "work: the case ran to its end",
+    "group: the device has it",
+    "group: another one that goes is not its",
+    "group: it goes with its row",
+    "group: it stays when the device leaves its bridge",
+    "group: it goes with its row outside of a bridge",
+    "group: one that comes outside of a bridge is there",
+    "group: and in the bridge again",
+    "group: the case ran to its end",
 ]
 
 for case in CASES:
