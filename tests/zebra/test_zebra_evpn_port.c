@@ -29,6 +29,7 @@
 #include <linux/rtnetlink.h>
 
 #include "lib/memory.h"
+#include "zebra/zebra_evpn_mh_dp_fsm.h"
 #include "zebra/zebra_evpn_port.h"
 
 #include "test_zebra_evpn_port.h"
@@ -1303,6 +1304,64 @@ static void reader_table(void)
 	check("reader: a VNI outside 1 to 16777215 has no answer", refused);
 }
 
+/* What a segment's filters may stand on: all from the last answer, whatever came since. */
+static void told_to_a_segment(void)
+{
+	static const enum zevpn_rows_doubt doubts[ZEVPN_PORT_WHYS] = {
+		[ZEVPN_PORT_WHY_NONE] = ZEVPN_ROWS_DOUBT_NONE,
+		[ZEVPN_PORT_WHY_BELL] = ZEVPN_ROWS_DOUBT_ASKED,
+		[ZEVPN_PORT_WHY_DIFFER] = ZEVPN_ROWS_DOUBT_ASKED,
+		[ZEVPN_PORT_WHY_UNREADABLE] = ZEVPN_ROWS_DOUBT_FAILED,
+		[ZEVPN_PORT_WHY_ERROR] = ZEVPN_ROWS_DOUBT_FAILED,
+		[ZEVPN_PORT_WHY_NO_END] = ZEVPN_ROWS_DOUBT_FAILED,
+		[ZEVPN_PORT_WHY_NOT_READ] = ZEVPN_ROWS_DOUBT_ASKED,
+	};
+	/* 1 and 63 to 4094 leave untagged, 2 is the PVID, 3 to 62 have a tag */
+	static const struct raw_entry entries[] = {
+		{ 1, 0, UNTAGGED, FWD, -1 },
+		{ 2, 0, PVID, FWD, -1 },
+		{ 3, 62, 0, FWD, -1 },
+		{ 63, 4094, UNTAGGED, FWD, -1 },
+	};
+	struct zevpn_port_part part = {};
+	struct zevpn_dp_vlans vlans;
+	bool doubt = true, rest = true, sets = true;
+	struct bytes b = {};
+
+	message(&b);
+	for (unsigned int i = 0; i < array_size(entries); i++)
+		put_entry(&b, &entries[i]);
+	message_end(&b);
+	sets = !zevpn_port_read(PORT, b.at, b.len, &part.facts);
+
+	for (int seen = 0; seen < 2; seen++)
+		for (int why = 0; why < ZEVPN_PORT_WHYS; why++) {
+			memset(&vlans, 0xff, sizeof(vlans));
+			part.seen = seen;
+			part.why = why;
+			zevpn_port_vlans(&part, &vlans);
+			doubt = doubt && vlans.port_seen == seen &&
+				vlans.doubt ==
+					(!seen && !why ? ZEVPN_ROWS_DOUBT_ASKED : doubts[why]);
+			rest = rest && zebra_tc_vlans_has(&vlans.evis, 7) &&
+			       zebra_tc_vlans_has(&vlans.answers, 7);
+			sets = sets && vlans.pvid == (seen ? 2 : 0);
+			for (int vid = 0; vid < 4096; vid++)
+				sets = sets &&
+				       zebra_tc_vlans_has(&vlans.untagged, vid) ==
+					       (seen && (vid == 1 || (vid >= 63 && vid <= 4094)));
+		}
+	zevpn_port_vlans(NULL, &vlans);
+	doubt = doubt && !vlans.port_seen && vlans.doubt == ZEVPN_ROWS_DOUBT_ASKED;
+	sets = sets && !vlans.pvid && zebra_tc_vlans_none(&vlans.untagged);
+	zevpn_port_facts_free(&part.facts);
+	check("segment: its port is seen from the first answer on, in doubt for each reason, or it failed",
+	      doubt);
+	check("segment: the PVID and each VLAN that leaves untagged are those of that answer",
+	      sets);
+	check("segment: what is not from the port stays", rest);
+}
+
 static void all_names(void)
 {
 	bool ok = true;
@@ -1328,6 +1387,7 @@ int main(void)
 	model_kernel();
 	three_portions();
 	reader_table();
+	told_to_a_segment();
 	all_names();
 	loop_checks();
 	return failed;
