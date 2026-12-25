@@ -216,7 +216,6 @@ static void row_set(struct row *rows, const struct row *row, bool there)
 
 __typeof__(dplane_tagged_enqueue) __real_dplane_tagged_enqueue;
 __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
-__typeof__(dplane_rem_neigh_add) __wrap_dplane_rem_neigh_add;
 __typeof__(dplane_rem_neigh_delete) __wrap_dplane_rem_neigh_delete;
 
 static void hop_off(ifindex_t index)
@@ -266,15 +265,6 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 	}
 	dplane_ctx_enqueue_tail(&asked, *ctx);
 	*ctx = NULL;
-}
-
-enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
-						     const struct ipaddr *ip,
-						     const struct ethaddr *mac, uint32_t flags,
-						     bool was_static)
-{
-	hop_on(ifp->ifindex);
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
 enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *ifp,

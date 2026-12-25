@@ -12,7 +12,40 @@ class TestZebraEvpnNeighWire(frrtest.TestMultiOut):
     program = "./test_zebra_evpn_neigh_wire"
 
 
+STATES = [
+    "reachable",
+    "noarp",
+    "permanent",
+    "stale",
+    "before a probe",
+    "in its probe",
+]
+
+
+def states_of_a_host(family, node, synchronized):
+    "Each state behind each other one. A synchronized row is never permanent."
+    left_out = ("noarp", "permanent") if synchronized else ()
+    for before in STATES + ["without a row"]:
+        for now in STATES:
+            if before in left_out or now in left_out:
+                continue
+            TestZebraEvpnNeighWire.okfail(
+                "%s, %s%s, %s behind %s"
+                % (
+                    family,
+                    node,
+                    ", a synchronized row" if synchronized else "",
+                    now,
+                    before,
+                )
+            )
+
+
 for family in ("IPv4", "IPv6"):
+    states_of_a_host(family, "a node without one", False)
+    states_of_a_host(family, "a node with a segment", False)
+    TestZebraEvpnNeighWire.okfail("%s, the probe is for another MAC" % family)
+    states_of_a_host(family, "a node with a segment", True)
     for case in [
         "a host of the segment",
         "its row is told as zebra wrote it",
@@ -109,6 +142,21 @@ for family in ("IPv4", "IPv6"):
         "an SVI of both is made again",
         "a late answer for a device that ended asks for nothing",
         "the new device has the number of the old one",
+        "the writes are queued",
+        "that of the SVI that ended is taken back",
+        "no row of a VXLAN device is",
+        "no row of the bridge is",
+        "a new SVI has the index, in another VLAN",
+        "the row of the VXLAN device that ended is taken back",
+        "the row of an SVI is not",
+        "the rows of the bridge that ended are taken back",
+        "a write goes on when another one follows it",
+        "both writes for a row of the VXLAN device are taken back",
+        "no row of the bridge is, with its port",
+        "a write goes on when another one follows it",
+        "all writes for rows of the bridge are taken back",
+        "a write that another one follows goes on",
+        "the last route has the row",
         "the old row is told before the write is sent",
         "the old row is told while it is out",
         "the old row is told behind it",
@@ -137,6 +185,16 @@ for family in ("IPv4", "IPv6"):
         "a host is heard there, a single one",
         "no look through all instances, there, a single one",
         "a route ends there, a single one",
+        "a next hop on a single VXLAN device",
+        "the kernel refuses to delete the row",
+        "the next try is taken",
+        "a next hop on a single VXLAN device",
+        "the route is gone",
+        "the kernel refuses the row",
+        "the next try to write it is taken",
+        "its router has another MAC",
+        "the device goes down, and the kernel drops its rows",
+        "it is up again",
         "more rows than are out at a time",
     ]:
         TestZebraEvpnNeighWire.okfail("%s, %s" % (family, case))

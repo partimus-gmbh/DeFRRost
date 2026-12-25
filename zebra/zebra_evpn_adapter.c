@@ -874,8 +874,11 @@ struct req_id {
 	uint8_t cls;
 	uint32_t id;
 	enum zevpn_req_slot slot;
-	/* NULL but for one that somebody asks for where it is */
+	/* of a request for a row: where it is, and that it is taken back */
 	struct zreq_track *track;
+	/* and the device of the row */
+	ifindex_t ifindex;
+	int64_t incarnation;
 };
 
 static int req_id_cmp(const struct req_id *a, const struct req_id *b)
@@ -1008,6 +1011,18 @@ uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex
 	return ans.id;
 }
 
+static void req_row_send(uint8_t cls, uint32_t id, const struct zfdb_key *key,
+			 struct zebra_dplane_ctx *ctx)
+{
+	struct req_id *held = req_id_find(cls, id);
+
+	held->ifindex = key->ifindex;
+	held->incarnation = key->incarnation;
+	held->track = zreq_track_new();
+	dplane_ctx_set_track(ctx, held->track);
+	dplane_tagged_enqueue(&ctx);
+}
+
 uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
 			   const struct zfdb_dev_wish *wish, bool ours)
 {
@@ -1018,7 +1033,7 @@ uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_fdb_dev_ctx(key, wish, ours, cls, ans.id);
-	dplane_tagged_enqueue(&ctx);
+	req_row_send(cls, ans.id, key, ctx);
 	return ans.id;
 }
 
@@ -1033,14 +1048,7 @@ uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_fdb_br_ctx(key, op, say, n_say, cls, ans.id);
-	/* a gateway waits for these */
-	if (op->gateway == ZFDB_GW_ASK_ON || op->gateway == ZFDB_GW_ASK_OFF) {
-		struct req_id *held = req_id_find(cls, ans.id);
-
-		held->track = zreq_track_new();
-		dplane_ctx_set_track(ctx, held->track);
-	}
-	dplane_tagged_enqueue(&ctx);
+	req_row_send(cls, ans.id, key, ctx);
 	return ans.id;
 }
 
@@ -1060,13 +1068,28 @@ uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key, const struct z
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_neigh_set_ctx(key, wish, cls, ans.id);
-	dplane_tagged_enqueue(&ctx);
+	req_row_send(cls, ans.id, key, ctx);
 	return ans.id;
 }
 
 void zevpn_req_forget(uint8_t cls, uint32_t id)
 {
 	req_step(ZEVPN_REQ_FORGET, cls, id);
+}
+
+/*
+ * A request for a row names the device by its index, which the next device can
+ * have. So the dataplane ends each one that is still in its queue, and the
+ * kernel never has it: also one that its requester forgot, since the wish of
+ * the row changed. Few are held at a time, see ZFDB_OUT_MAX.
+ */
+static void req_device_ended(ifindex_t ifindex, int64_t incarnation)
+{
+	struct req_id *held;
+
+	frr_each (req_ids, &req_held, held)
+		if (held->track && held->ifindex == ifindex && held->incarnation == incarnation)
+			zreq_track_withdraw(&held->track);
 }
 
 bool zevpn_req_route(struct zebra_dplane_ctx *ctx)
@@ -1666,9 +1689,14 @@ struct zevpn_dev_intake zevpn_dev_intake(const struct zebra_dplane_ctx *ctx)
 	}
 	if (out.action == ZEVPN_DEV_ACT_RESOLVE || out.action == ZEVPN_DEV_ACT_INVALIDATE)
 		waiters_settle(out.action, out.action_ifindex, out.action_incarnation);
-	/* its rows went with it. The instances on it end behind this */
-	if (in.had_record && (!out.has_record || out.record.incarnation != in.before.incarnation))
+	/*
+	 * Its rows went with it. The last words about them are requests of their
+	 * own, made behind the withdrawal. The instances on it end behind this.
+	 */
+	if (in.had_record && (!out.has_record || out.record.incarnation != in.before.incarnation)) {
+		req_device_ended(ev.ifindex, in.before.incarnation);
 		zfdb_dev_device_ended(ev.ifindex, in.before.incarnation);
+	}
 	if (out.has_record && (out.record.flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING))
 		dev->seen_down = true;
 	/* the bridge's messages about its port, which the step passes over */

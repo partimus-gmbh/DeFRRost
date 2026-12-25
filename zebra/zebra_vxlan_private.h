@@ -108,6 +108,9 @@ extern void zl3vni_remote_flush(struct zebra_l3vni *zl3vni);
  */
 extern void zl3vni_svd_release(struct zebra_l3vni *zl3vni);
 extern void zl3vni_svd_hold(struct zebra_l3vni *zl3vni, bool write);
+/* The router MAC of the next hop ip there, NULL if no L3VNI has it on the device */
+extern const struct ethaddr *zebra_vxlan_svd_nh_mac(const struct interface *svd_if,
+						    const struct ipaddr *ip);
 
 /* An instance made, held, and one freed, held: the L3 set's alone (zebra_evpn_l3.c). */
 extern struct zebra_l3vni *zl3vni_add(const struct zevpn_inst_key *key, vni_t vni);
