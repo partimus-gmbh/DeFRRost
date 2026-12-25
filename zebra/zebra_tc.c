@@ -12,8 +12,11 @@
 #include <memory.h>
 #include <hook.h>
 
+#include "darr.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_dplane.h"
+#include "zebra/zebra_ns.h"
+#include "zebra/interface.h"
 #include "zebra/zebra_tc.h"
 #include "zebra/debug.h"
 #include "zebra/zapi_msg.h"
@@ -27,14 +30,31 @@ DEFINE_HOOK(zebra_tc_ingress_deleted, (ifindex_t ifindex), (ifindex));
 DEFINE_HOOK(zebra_tc_result, (const struct zebra_tc_result *result), (result));
 DEFINE_HOOK(zebra_tc_filter_read_done, (ifindex_t ifindex, bool done), (ifindex, done));
 DEFINE_HOOK(zebra_tc_reads_done, (), ());
+DEFINE_HOOK(zebra_tc_read_ended, (), ());
 
 /*
- * The reads of qdiscs and filters zebra asked for that have not ended,
- * from the start on: the read of the qdiscs at startup is counted before
- * it is asked for.
+ * The filters zebra knows are all there are only once every read of them
+ * succeeded: the read of the qdiscs at startup, which reads the filters of
+ * each device with ingress filters, and every read of a device's filters.
+ * The reads that have not ended are kept from the start on: the read of
+ * the qdiscs at startup is counted before it is asked for, a device's read
+ * by its device. A read that failed, or that could not be asked for, is
+ * asked for again after a backoff, as zebra's refused requests are: 0.2 s,
+ * doubling up to 10 s. The filters of one device are known once the qdiscs
+ * are and no read of that device is outstanding or failed.
  */
-static unsigned int zebra_tc_reads = 1;
+static unsigned int zebra_tc_qdisc_reads = 1;
+static ifindex_t *zebra_tc_filter_reads; /* darr, one per outstanding read */
 static bool zebra_tc_startup_read = true;
+static bool zebra_tc_qdisc_failed;
+static ifindex_t *zebra_tc_filter_failed; /* darr */
+static struct event *zebra_tc_reread_ev;
+static uint32_t zebra_tc_reread_ms;
+/* the qdiscs an earlier zebra left are removed by the read at startup only */
+static bool zebra_tc_sweep_qdiscs = true;
+
+#define ZEBRA_TC_REREAD_MIN_MS 200
+#define ZEBRA_TC_REREAD_MAX_MS 10000
 
 const struct message tc_qdisc_kinds[] = {
 	{ TC_QDISC_HTB, "htb" },
@@ -530,7 +550,8 @@ void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx)
 	 * else (other major handles, deletes, post-startup
 	 * notifications) is informational only.
 	 */
-	if (notify_type != DPLANE_TC_QDISC_NOTIFY_NEW || !startup || major != TC_QDISC_MAJOR_ZEBRA)
+	if (notify_type != DPLANE_TC_QDISC_NOTIFY_NEW || !startup ||
+	    major != TC_QDISC_MAJOR_ZEBRA || !zebra_tc_sweep_qdiscs)
 		return;
 
 	qdisc.qdisc.ifindex = ifindex;
@@ -671,10 +692,76 @@ void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx)
 	hook_call(zebra_tc_result, &result);
 }
 
-static void zebra_tc_read_ended(void)
+bool zebra_tc_filters_known(void)
 {
-	if (zebra_tc_reads && !--zebra_tc_reads)
-		hook_call(zebra_tc_reads_done);
+	return !zebra_tc_qdisc_reads && !zebra_tc_qdisc_failed &&
+	       !darr_len(zebra_tc_filter_reads) && !darr_len(zebra_tc_filter_failed);
+}
+
+static int zebra_tc_ifindex_at(const ifindex_t *a, ifindex_t ifindex)
+{
+	for (uint i = 0; i < darr_len(a); i++)
+		if (a[i] == ifindex)
+			return i;
+	return -1;
+}
+
+bool zebra_tc_filters_known_on(ifindex_t ifindex)
+{
+	return !zebra_tc_qdisc_reads && !zebra_tc_qdisc_failed &&
+	       zebra_tc_ifindex_at(zebra_tc_filter_reads, ifindex) < 0 &&
+	       zebra_tc_ifindex_at(zebra_tc_filter_failed, ifindex) < 0;
+}
+
+/* A read ended or was dropped: once none is left, the filters are known. */
+static void zebra_tc_reads_check(void)
+{
+	hook_call(zebra_tc_read_ended);
+	if (!zebra_tc_filters_known())
+		return;
+	zebra_tc_reread_ms = 0;
+	hook_call(zebra_tc_reads_done);
+}
+
+static void zebra_tc_qdisc_read_ended(void)
+{
+	if (zebra_tc_qdisc_reads)
+		zebra_tc_qdisc_reads--;
+	zebra_tc_reads_check();
+}
+
+static void zebra_tc_reread(struct event *ev);
+
+static void zebra_tc_reread_arm(void)
+{
+	if (zebra_tc_reread_ev)
+		return;
+	zebra_tc_reread_ms = zebra_tc_reread_ms
+				     ? MIN(zebra_tc_reread_ms * 2, ZEBRA_TC_REREAD_MAX_MS)
+				     : ZEBRA_TC_REREAD_MIN_MS;
+	event_add_timer_msec(zrouter.master, zebra_tc_reread, NULL, zebra_tc_reread_ms,
+			     &zebra_tc_reread_ev);
+}
+
+static void zebra_tc_filter_failed_add(ifindex_t ifindex)
+{
+	if (zebra_tc_ifindex_at(zebra_tc_filter_failed, ifindex) >= 0)
+		return;
+	*darr_append(zebra_tc_filter_failed) = ifindex;
+	zebra_tc_reread_arm();
+}
+
+static void zebra_tc_qdisc_ask(bool startup)
+{
+	if (dplane_tc_qdisc_read(zebra_ns_get(), startup) == ZEBRA_DPLANE_REQUEST_QUEUED) {
+		if (!startup)
+			zebra_tc_qdisc_reads++;
+		return;
+	}
+	if (startup)
+		zebra_tc_qdisc_reads--;
+	zebra_tc_qdisc_failed = true;
+	zebra_tc_reread_arm();
 }
 
 void zebra_tc_qdisc_read(struct zebra_ns *zns)
@@ -682,39 +769,74 @@ void zebra_tc_qdisc_read(struct zebra_ns *zns)
 	bool startup = zebra_tc_startup_read;
 
 	zebra_tc_startup_read = false;
-	if (dplane_tc_qdisc_read(zns) == ZEBRA_DPLANE_REQUEST_QUEUED) {
-		if (!startup)
-			zebra_tc_reads++;
-	} else if (startup) {
-		zebra_tc_read_ended();
-	}
+	zebra_tc_qdisc_ask(startup);
 }
 
 void zebra_tc_filter_read(ifindex_t ifindex)
 {
 	if (dplane_tc_filter_read(ifindex) == ZEBRA_DPLANE_REQUEST_QUEUED)
-		zebra_tc_reads++;
+		*darr_append(zebra_tc_filter_reads) = ifindex;
+	else
+		zebra_tc_filter_failed_add(ifindex);
 }
 
-bool zebra_tc_filters_known(void)
+/*
+ * The reads that failed, asked for again. A device that is gone has no
+ * filters left to know.
+ */
+static void zebra_tc_reread(struct event *ev)
 {
-	return !zebra_tc_reads;
+	ifindex_t *failed = zebra_tc_filter_failed;
+	bool qdisc = zebra_tc_qdisc_failed;
+	ifindex_t *i;
+
+	zebra_tc_filter_failed = NULL;
+	zebra_tc_qdisc_failed = false;
+	if (qdisc)
+		zebra_tc_qdisc_ask(false);
+	darr_foreach_p (failed, i)
+		if (if_lookup_by_index_per_ns(zebra_ns_get(), *i))
+			zebra_tc_filter_read(*i);
+	darr_free(failed);
+	zebra_tc_reads_check();
+}
+
+void zebra_tc_reads_terminate(void)
+{
+	event_cancel(&zebra_tc_reread_ev);
+	darr_free(zebra_tc_filter_failed);
+	darr_free(zebra_tc_filter_reads);
 }
 
 void zebra_tc_qdisc_read_result(struct zebra_dplane_ctx *ctx)
 {
-	zebra_tc_read_ended();
+	bool done = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS;
+
+	if (IS_ZEBRA_DEBUG_TC)
+		zlog_debug("%s: tc qdisc read: %s", __func__,
+			   done ? "done" : safe_strerror(dplane_ctx_get_errno(ctx)));
+	zebra_tc_sweep_qdiscs = false;
+	if (!done) {
+		zebra_tc_qdisc_failed = true;
+		zebra_tc_reread_arm();
+	}
+	zebra_tc_qdisc_read_ended();
 }
 
 void zebra_tc_filter_read_result(struct zebra_dplane_ctx *ctx)
 {
 	ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
 	bool done = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS;
+	int at = zebra_tc_ifindex_at(zebra_tc_filter_reads, ifindex);
 
 	if (IS_ZEBRA_DEBUG_TC)
 		zlog_debug("%s: tc filter read: ifindex %d: %s", __func__, ifindex,
 			   done ? "done" : safe_strerror(dplane_ctx_get_errno(ctx)));
 
+	if (!done)
+		zebra_tc_filter_failed_add(ifindex);
+	if (at >= 0)
+		darr_remove(zebra_tc_filter_reads, at);
 	hook_call(zebra_tc_filter_read_done, ifindex, done);
-	zebra_tc_read_ended();
+	zebra_tc_reads_check();
 }

@@ -22,7 +22,10 @@ The SVI's link-locals deleted on the backup and on the master: that
 node's IPv6 instance stops and names it, the other node is IPv6 master,
 the link-locals back, gw1 is master again. The master's SVI IPv4 address
 changed: one IPv4 master at every sample, gw1 master again from the new
-address. The causes covered by the election module (vrrpd killed and started, zebra
+address. A device of the set set administratively down by hand, on the
+backup (also while it is protodown, and up again so) and on the master:
+that node's instance is not bound and names the device, it is never
+master of that family, the other node is. The causes covered by the election module (vrrpd killed and started, zebra
 restarted on the master, a device gone) are not repeated here.
 """
 
@@ -42,6 +45,7 @@ from lib.topogen import get_topogen
 
 from vrrp_common import (
     FAMILIES,
+    FAMILY_DEV,
     GATEWAYS,
     NODE_LO,
     ROOT,
@@ -51,6 +55,7 @@ from vrrp_common import (
     VNI,
     VRRP_MAC4,
     VRRP_MAC6,
+    check_admin_down,
     check_held,
     check_master,
     check_role,
@@ -429,6 +434,72 @@ def test_two_masters_forced_and_released():
     finally:
         for gw in GATEWAYS:
             tgen.gears[gw].cmd_raises("tc qdisc del dev vxlan0 clsact")
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def admin_state(node, dev, up):
+    node.cmd_raises("ip link set %s %s" % (dev, "up" if up else "down"))
+
+
+def test_backup_device_admin_down():
+    """The backup gw2's IPv4 device set administratively down, while it is
+    protodown: gw2's IPv4 instance is not bound and names the device, the
+    set reads admin-down. vrrpd stopped on the master gw1: gw2 becomes
+    master of IPv6 only, never of IPv4. vrrpd back, gw1 is master. The
+    device up again, also while protodown: gw2 is bound again and backup
+    of both families."""
+    tgen = _tgen()
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    dev = FAMILY_DEV["ipv4"]
+    expect(check_master, tgen, "gw1", count=60)
+    admin_state(gw2, dev, False)
+    try:
+        expect(check_admin_down, gw2, dev, ("ipv4",))
+        stop_daemon(gw1, "vrrpd")
+        try:
+            expect(check_role, gw2, "master", ("ipv6",), count=20)
+            # longer than the master down interval of about 3.6 s
+            holds(check_admin_down, gw2, dev, ("ipv4",), seconds=5)
+            assert vrrpd_status(gw2)["ipv4"] != "Master", vrrpd_status(gw2)
+        finally:
+            error = gw1.net.startRouterDaemons(["vrrpd"], replay_config=False)
+            assert error == "", error
+        expect(check_role, gw1, "master", count=60)
+        expect(check_admin_down, gw2, dev, ("ipv4",))
+    finally:
+        admin_state(gw2, dev, True)
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def test_master_device_admin_down():
+    """The master gw1's IPv4 device set administratively down: gw2 takes
+    IPv4 over, one IPv4 master at every sample, gw1's IPv4 instance is not
+    bound and names the device, gw1 stays IPv6 master. The device up
+    again: gw1 is master of both families again, one IPv4 master at every
+    sample."""
+    tgen = _tgen()
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    dev = FAMILY_DEV["ipv4"]
+    expect(check_master, tgen, "gw1", count=60)
+    admin_state(gw1, dev, False)
+    try:
+        samples = sample_roles(
+            tgen,
+            lambda s: s["gw2"]["ipv4"] == "Master" and s["gw1"]["ipv4"] != "Master",
+            families=("ipv4",),
+        )
+        assert not two_masters(samples, ("ipv4",)), two_masters(samples, ("ipv4",))
+        expect(check_admin_down, gw1, dev, ("ipv4",))
+        expect(check_role, gw2, "master", ("ipv4",))
+        expect(check_role, gw1, "master", ("ipv6",))
+    finally:
+        admin_state(gw1, dev, True)
+    samples = sample_roles(
+        tgen,
+        lambda s: s["gw1"]["ipv4"] == "Master" and s["gw2"]["ipv4"] == "Backup",
+        families=("ipv4",),
+    )
+    assert not two_masters(samples, ("ipv4",)), two_masters(samples, ("ipv4",))
     expect(check_master, tgen, "gw1", count=60)
 
 

@@ -754,6 +754,42 @@ def test_carrier_against_auto_mac_id():
     )
 
 
+def many_addresses(fam, n):
+    "n addresses of bd300 of the family fam (4 or 6) besides V4 and V6."
+    if fam == "4":
+        return ["10.30.%d.%d" % (100 + i // 250, i % 250 + 1) for i in range(n)]
+    return ["2001:db8:30:1::%x" % (i + 1) for i in range(n)]
+
+
+@pytest.mark.parametrize("fam", ["4", "6"])
+def test_refuse_more_than_255_addresses(fam):
+    """An advertisement counts a family's addresses in 8 bits: a vrrp set
+    with 256 addresses of a family is refused, IPv6 counting the virtual
+    link-local, and 255 are taken. An all-active set takes 256."""
+    msg = {
+        "4": "A vrrp set has at most 255 IPv4 addresses: an advertisement counts them in 8 bits.",
+        "6": "A vrrp set has at most 255 IPv6 addresses, the link-local included: "
+        "an advertisement counts them in 8 bits.",
+    }[fam]
+
+    def vrrp_set_of(n):
+        s = model_set({}, fam)
+        if fam == "4":
+            s["ipv4"] = many_addresses(fam, n)
+        else:
+            s["ipv6"]["address"] = many_addresses(fam, n - 1)
+        return s
+
+    model_refused(model_irb([vrrp_set_of(256)]), msg)
+    model_accepted(model_irb([vrrp_set_of(255)]))
+    s = {"name": "g"}
+    if fam == "4":
+        s["ipv4"] = many_addresses(fam, 256)
+    else:
+        s["ipv6"] = {"address": many_addresses(fam, 256)}
+    model_accepted(model_irb([s]))
+
+
 def test_refused_leaves_state():
     "After all refusals the gateways still hold the set and serve nothing of it."
     tgen = _tgen()

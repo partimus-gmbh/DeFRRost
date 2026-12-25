@@ -28,7 +28,8 @@ advertisement and no IPv6 type-2 route is advertised for it.
 The matrix of ipv4/advertisement-family: unset, ipv4 and ipv6 on an IPv4
 only set, ipv6 on a dual stack set, the two gateways at different values,
 a change on a running set (also while each gateway is master of one
-family, preempt false), and ipv6 against advertise/routes (mac-ip, mac,
+family, preempt false), either device set administratively down on the
+master, and ipv6 against advertise/routes (mac-ip, mac,
 none), against a router-advertisement container (none, another set as the
 source, the set as the source), against preempt (true, false) and next to
 an all-active and an external-vrrp set.
@@ -78,6 +79,7 @@ from vrrp_common import (
     capture_adverts,
     check_delivery,
     check_addresses,
+    check_admin_down,
     check_protodown,
     device_addrs,
     check_remote_mac,
@@ -838,6 +840,33 @@ def test_missing_device(dev):
         add_macvlan(gw1, dev, SVI, mac, mode=VRRP_MODE)
         for p in prefixes:
             addr(gw1, dev, p)
+    expect(check_over6, tgen, "gw1", count=60)
+
+
+@pytest.mark.parametrize("dev", [VRRP_DEV4, VRRP_DEV6])
+def test_device_admin_down(dev):
+    """dev set administratively down on the master gw1: its IPv6 instance,
+    which elects for both families, is not bound and names dev, the set
+    reads admin-down, both devices are held, and gw2 is master of both
+    families, one IPv6 master at every sample. dev up again: gw1 is master
+    of both again."""
+    tgen = _tgen()
+    layout(tgen, v6=True, svi4=True)
+    configure_all(tgen, af="ipv6")
+    expect(check_over6, tgen, "gw1", count=60)
+    gw1 = tgen.gears["gw1"]
+    gw1.cmd_raises("ip link set %s down" % dev)
+    try:
+        samples = sample_roles(
+            tgen,
+            lambda s: s["gw2"]["ipv6"] == "Master" and s["gw1"]["ipv6"] != "Master",
+            families=("ipv6",),
+        )
+        assert not two_masters(samples, ("ipv6",)), two_masters(samples, ("ipv6",))
+        expect(check_admin_down, gw1, dev, count=30)
+        expect(check_over6, tgen, "gw2", other="initialize", count=60)
+    finally:
+        gw1.cmd_raises("ip link set %s up" % dev)
     expect(check_over6, tgen, "gw1", count=60)
 
 

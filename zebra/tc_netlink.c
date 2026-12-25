@@ -1069,7 +1069,8 @@ void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)
 	nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
 	if (!nl) {
 		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
-		zebra_dplane_startup_stage(ZEBRA_DPLANE_FINISHED_READING);
+		if (dplane_ctx_get_startup(ctx))
+			zebra_dplane_startup_stage(ZEBRA_DPLANE_FINISHED_READING);
 		return;
 	}
 
@@ -1086,12 +1087,14 @@ void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)
 
 	/*
 	 * Signal that startup reads are finished, also after a failed read:
-	 * zebra keeps no state from the qdiscs. Any platform-specific
-	 * implementation of this function must do the same once it has
-	 * finished reading all TC data, so that zebra can advance from
-	 * ZEBRA_DPLANE_ADDRESSES_READ to ZEBRA_DPLANE_FINISHED_READING.
+	 * zebra keeps no state from the qdiscs, a failed read is read again
+	 * later (zebra_tc.c). Any platform-specific implementation of this
+	 * function must do the same once it has finished reading all TC
+	 * data, so that zebra can advance from ZEBRA_DPLANE_ADDRESSES_READ to
+	 * ZEBRA_DPLANE_FINISHED_READING. A read again does not signal it.
 	 */
-	zebra_dplane_startup_stage(ZEBRA_DPLANE_FINISHED_READING);
+	if (dplane_ctx_get_startup(ctx))
+		zebra_dplane_startup_stage(ZEBRA_DPLANE_FINISHED_READING);
 }
 
 #endif /* HAVE_NETLINK */

@@ -17,14 +17,24 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
 - The kernel refuses the bridge's own entry on the node becoming master
   (the bridge itself has no VLAN of the bridge domain): the node keeps its
   drop filter and stays held, its set names the refusal, and once the VLAN
-  is back the node serves without any other event.
+  is back the node serves without any other event. Its drop filter or
+  its protodown taken off by hand meanwhile, zebra puts it back.
 - The kernel refuses the drop filter on the node leaving master (a filter
   of another at zebra's preference with another protocol): the node keeps
   the bridge's own entry until the filter is in, and its set names the
   refusal. The foreign filter removed, the node is held.
+- The master loses the bridge's own entry of a MAC and the kernel refuses
+  it back: the master no longer advertises the MAC.
+- The kernel refuses the bridge's own entry on the node becoming master,
+  then takes the set's IPv6 addresses off and refuses them back: the
+  IPv6 entry waits for them, zebra sends no request for it meanwhile.
 - gw2 takes over an external-vrrp set that gw1 serves while the kernel
   refuses gw2's bridge entry: gw2 keeps gw1's route of the MAC and does
-  not advertise it until the entry is in.
+  not advertise it until the entry is in. Also when gw2 takes the set
+  while it holds the address already, with no drop filter before.
+- gw2 takes the set exc while it holds the address already and the kernel
+  takes its bridge entry: gw1's route of the MAC, received while the
+  entry is asked of the kernel, is not installed over it.
 - The master's VNI leaves its VXLAN device, its SVI, bridge and devices
   stay: the old realization is withdrawn, the node holds its devices and
   its drop filters instead of serving on. The VNI back, it is master again.
@@ -45,12 +55,22 @@ priority 150 is master, gw2 at 100 backup, vrrpd on both.
   device out of protodown in between.
 - Another program's protodown reason on the backup's device while the set
   holds it: the node becoming master takes zebra's reason off, the device
-  stays down for the other reason with no refusal named, and serves once
-  that program lets go.
+  stays down for the other reason with no refusal named, the node does
+  not advertise its MAC, and serves once that program lets go.
+- A device no set names, protodown by zebra's reason when zebra starts
+  (alone or with another program's reason): zebra takes its reason off
+  and the flag follows the reasons left.
+- zebra stopped while sharpd holds such a device: the kernel keeps the
+  flag with zebra's reason, zebra started releases both.
+- The IPv6 addresses zebra adds for a takeover carry no duplicate address
+  detection.
+- An ordinary configured IPv6 address of leaf3, which the kernel held with
+  nodad, comes back without nodad when zebra installs it again.
 """
 
 import json
 import os
+import re
 import signal
 import sys
 
@@ -73,8 +93,10 @@ from vrrp_common import (
     ROUTED_HOST,
     ROUTED_VNI,
     SVI,
+    VLL,
     VNI,
     VRRP_DEV4,
+    VRRP_DEV6,
     VRRP_MAC4,
     VRRP_MAC6,
     VRRP_MODE,
@@ -103,9 +125,12 @@ from vrrp_common import (
     start,
     unique_mac,
     vip,
+    vip6,
     vrrp_set,
+    zebra_mac,
 )
 from irb_edge_common import (
+    DELIVERY_PREF,
     MODULE,
     VPLS,
     addr,
@@ -113,8 +138,10 @@ from irb_edge_common import (
     NetlinkWatch,
     add_macvlan,
     bridge_local,
+    check_set_state,
     holds,
     keep_bgp,
+    type2,
     vni_map,
     vpls,
 )
@@ -176,6 +203,18 @@ def check_detail(node, text):
     detail = anycast_oper(node, VNI).get("advertise-detail", "")
     if text not in detail:
         return "%s: advertise-detail %r, expected %r in it" % (node.name, detail, text)
+    return None
+
+
+def check_not_advertised(tgen, node, mac):
+    "The spine has no route of node for mac in the vrrp set's bridge domain."
+    got = sorted(k for k in type2(tgen.gears["spine"], node, VNI) or {} if k[0] == mac)
+    if got:
+        return "%s: the spine has the routes %s of %s, expected none" % (
+            node.name,
+            got,
+            mac,
+        )
     return None
 
 
@@ -321,6 +360,130 @@ def test_entry_refused_keeps_node_held():
     expect(check_master, tgen, "gw1", count=60)
 
 
+@pytest.mark.parametrize("protection", ["filter", "protodown"])
+def test_blocked_promotion_restores_protection(protection):
+    """gw2 becomes master while the kernel refuses its bridge entry, and
+    stays held. Then its drop filter of the IPv4 MAC, or the protodown of
+    its IPv6 device, is taken off by hand: zebra puts it back while the
+    promotion waits for the entry."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises("bridge vlan del vid %d dev bridge self" % VNI)
+    try:
+        set_priority(tgen, "gw1", 50)
+        expect(check_entry_refused, gw2, count=60)
+        if protection == "filter":
+            gw2.cmd_raises(
+                "tc filter del dev %s ingress pref %d handle 0x%x protocol all flower"
+                % (SVI, DELIVERY_PREF, delivery_handle(VRRP_MAC4))
+            )
+        else:
+            gw2.cmd_raises(
+                "ip link set %s protodown_reason %s off protodown off"
+                % (VRRP_DEV6, FRR_REASON)
+            )
+        expect(check_entry_refused, gw2, count=30)
+        holds(check_entry_refused, gw2, seconds=3)
+    finally:
+        gw2.cmd_raises("bridge vlan add vid %d dev bridge self" % VNI)
+        local_fdb(gw2, unique_mac("gw2", VNI), VNI)
+    try:
+        for mac in MACS:
+            expect(check_delivery, gw2, mac, True, count=30)
+    finally:
+        set_priority(tgen, "gw1", PRIORITY["gw1"])
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def check_entry_lost(tgen, node, mac):
+    """node lost the bridge's own entry of mac and the kernel refuses it
+    back: the set names the refusal, node does not advertise mac."""
+    r = check_detail(node, "refused the bridge's own entry for %s" % mac)
+    if r:
+        return r
+    return check_not_advertised(tgen, node, mac)
+
+
+def test_entry_lost_ends_advertisement():
+    """The bridge of the master gw1 loses its own entry of the IPv4 MAC
+    and, right after, the bridge domain's VLAN: the kernel refuses the
+    entry back, and gw1 no longer advertises the MAC. The VLAN back, gw1
+    is master again."""
+    tgen = _tgen()
+    gw1 = tgen.gears["gw1"]
+    # one batch: zebra puts the entry back before a second command could run
+    gw1.cmd_raises(
+        "printf 'fdb del %s dev bridge vlan %d self\\nvlan del vid %d dev bridge self\\n'"
+        " | bridge -batch -" % (VRRP_MAC4, VNI, VNI)
+    )
+    try:
+        expect(check_entry_lost, tgen, gw1, VRRP_MAC4, count=30)
+        holds(check_entry_lost, tgen, gw1, VRRP_MAC4, seconds=3)
+    finally:
+        gw1.cmd_raises("bridge vlan add vid %d dev bridge self" % VNI)
+        local_fdb(gw1, unique_mac("gw1", VNI), VNI)
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def entry_requests(node, mac, log):
+    "How often zebra's log asks the kernel for the bridge's own entry of mac."
+    return len(
+        re.findall(r"request \d+: the bridge's own entry for %s onto" % mac, log)
+    )
+
+
+def zebra_log(node):
+    return node.cmd_raises("cat %s/zebra.log" % node.gearlogdir)
+
+
+def test_waiting_entry_sends_nothing():
+    """gw2 becomes master while its bridge lacks the bridge domain's VLAN:
+    the kernel refuses the bridge's own entries and zebra asks again after
+    each backoff. Then the kernel takes the set's IPv6 addresses off gw2's
+    IPv6 device and refuses them back (IPv6 disabled on it): the IPv6
+    entry waits for them, and zebra asks the kernel for it no more, also
+    once its backoff ran out. IPv6 and the VLAN back, gw2 serves."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises("bridge vlan del vid %d dev bridge self" % VNI)
+    try:
+        set_priority(tgen, "gw1", 50)
+        expect(check_entry_refused, gw2, count=60)
+        gw2.cmd_raises("sysctl -qw net.ipv6.conf.%s.disable_ipv6=1" % VRRP_DEV6)
+        try:
+
+            def refused():
+                if "the kernel refused %s/" % vip6(VNI) in zebra_log(gw2):
+                    return None
+                return "%s: no refusal of %s in zebra's log" % (gw2.name, vip6(VNI))
+
+            expect(refused, count=30)
+            offset = len(zebra_log(gw2))
+
+            def no_request():
+                n = entry_requests(gw2, VRRP_MAC6, zebra_log(gw2)[offset:])
+                if n:
+                    return "%s: %d requests for the entry of %s while it waits" % (
+                        gw2.name,
+                        n,
+                        VRRP_MAC6,
+                    )
+                return None
+
+            # the backoff of a refused request is at most 10 s
+            holds(no_request, seconds=12)
+        finally:
+            gw2.cmd_raises("sysctl -qw net.ipv6.conf.%s.disable_ipv6=0" % VRRP_DEV6)
+    finally:
+        gw2.cmd_raises("bridge vlan add vid %d dev bridge self" % VNI)
+        local_fdb(gw2, unique_mac("gw2", VNI), VNI)
+    try:
+        expect(check_master, tgen, "gw2", count=60)
+    finally:
+        set_priority(tgen, "gw1", PRIORITY["gw1"])
+    expect(check_master, tgen, "gw1", count=60)
+
+
 def check_filter_refused(node):
     """node is backup and its devices are protodown, the kernel refuses its
     drop filters: the bridge's own entries stay, the set names it."""
@@ -420,6 +583,79 @@ def test_takeover_waits_for_entry():
         for gw in GATEWAYS:
             edit_ok(tgen.gears[gw], "remove", anycast)
             tgen.gears[gw].cmd("ip link del %s" % EXC_DEV)
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def test_first_takeover_keeps_peer_route():
+    """gw1 serves the external-vrrp set exc. gw2's bridge loses the bridge
+    domain's VLAN, the outside program puts the address on gw2's device,
+    and only then gw2 takes the set: its first delivery of the MAC serves
+    at once, without a drop filter before it, and the kernel refuses its
+    bridge entry. gw2 keeps gw1's route of the MAC installed and does not
+    advertise the MAC. The VLAN back, gw2 serves exc too."""
+    tgen = _tgen()
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    for node in (gw1, gw2):
+        add_macvlan(node, EXC_DEV, SVI, EXC_MAC, mode=VRRP_MODE)
+    addr(gw1, EXC_DEV, EXC_IP + "/32")
+    sets = {gw: [vrrp_set({"priority": PRIORITY[gw]}), EXC_SET] for gw in GATEWAYS}
+    anycast = VPLS.format(bd(VNI)) + "/irb/anycast[name='exc']"
+    try:
+        edit_ok(gw1, "merge", ROOT, gateway_services("gw1", sets=sets["gw1"]))
+        expect(check_delivery, gw1, EXC_MAC, True, count=30)
+        gw2.cmd_raises("bridge vlan del vid %d dev bridge self" % VNI)
+        try:
+            addr(gw2, EXC_DEV, EXC_IP + "/32")
+            edit_ok(gw2, "merge", ROOT, gateway_services("gw2", sets=sets["gw2"]))
+            expect(check_takeover_unconfirmed, tgen, gw2, count=30)
+            holds(check_takeover_unconfirmed, tgen, gw2, seconds=5)
+        finally:
+            gw2.cmd_raises("bridge vlan add vid %d dev bridge self" % VNI)
+            local_fdb(gw2, unique_mac("gw2", VNI), VNI)
+        expect(check_delivery, gw2, EXC_MAC, True, count=30)
+    finally:
+        for node in (gw1, gw2):
+            edit_ok(node, "remove", anycast)
+            node.cmd("ip link del %s" % EXC_DEV)
+    expect(check_master, tgen, "gw1", count=60)
+
+
+def check_takeover_entry(tgen, node):
+    """node serves exc: its bridge holds its own entry of the MAC, no
+    drop filter, and it keeps no route of gw1 for the MAC."""
+    r = check_delivery(node, EXC_MAC, True)
+    if r:
+        return r
+    m = zebra_mac(node, VNI, EXC_MAC)
+    if m and m.get("type") == "remote":
+        return "%s: %s is %s, expected no remote MAC" % (node.name, EXC_MAC, m)
+    return None
+
+
+def test_first_takeover_keeps_own_entry():
+    """gw1 serves the external-vrrp set exc, which gw2 does not have yet.
+    The outside program puts the address on gw2's device, and only
+    then gw2 takes the set: its first delivery of the MAC serves at once,
+    while its bridge entry is asked of the kernel. gw1's route is not
+    installed over it: gw2's bridge keeps its own entry."""
+    tgen = _tgen()
+    gw1, gw2 = tgen.gears["gw1"], tgen.gears["gw2"]
+    for node in (gw1, gw2):
+        add_macvlan(node, EXC_DEV, SVI, EXC_MAC, mode=VRRP_MODE)
+    addr(gw1, EXC_DEV, EXC_IP + "/32")
+    sets = {gw: [vrrp_set({"priority": PRIORITY[gw]}), EXC_SET] for gw in GATEWAYS}
+    anycast = VPLS.format(bd(VNI)) + "/irb/anycast[name='exc']"
+    try:
+        edit_ok(gw1, "merge", ROOT, gateway_services("gw1", sets=sets["gw1"]))
+        expect(check_delivery, gw1, EXC_MAC, True, count=30)
+        addr(gw2, EXC_DEV, EXC_IP + "/32")
+        edit_ok(gw2, "merge", ROOT, gateway_services("gw2", sets=sets["gw2"]))
+        expect(check_takeover_entry, tgen, gw2, count=30)
+        holds(check_takeover_entry, tgen, gw2, seconds=5)
+    finally:
+        for node in (gw1, gw2):
+            edit_ok(node, "remove", anycast)
+            node.cmd("ip link del %s" % EXC_DEV)
     expect(check_master, tgen, "gw1", count=60)
 
 
@@ -716,12 +952,25 @@ def check_reason_released(node, dev):
     return None
 
 
+def check_down_not_advertised(tgen, node):
+    """node, master of both families, does not advertise the IPv4 MAC,
+    whose device is protodown for another program: the set reads
+    device-down. It advertises the IPv6 MAC."""
+    r = check_not_advertised(tgen, node, VRRP_MAC4)
+    if r:
+        return r
+    if not any(k[0] == VRRP_MAC6 for k in type2(tgen.gears["spine"], node, VNI) or {}):
+        return "%s: the spine has no route of %s" % (node.name, VRRP_MAC6)
+    return check_set_state(node, VNI, "device-down", "anycast", "gw")
+
+
 def test_reason_released_under_another_reason():
     """Another program holds the backup gw2's IPv4 device protodown by its
     own reason while the set holds it. gw2 at priority 200 becomes master:
     the kernel keeps the device down for the other reason, zebra's reason
-    is off and the set names no refusal. The other reason and the flag
-    cleared by that program: gw2 serves."""
+    is off and the set names no refusal. gw2 does not advertise the IPv4
+    MAC while the device is down. The other reason and the flag cleared
+    by that program: gw2 serves."""
     tgen = _tgen()
     gw2 = tgen.gears["gw2"]
     gw2.cmd_raises("ip link set %s protodown_reason %s on" % (VRRP_DEV4, OTHER_REASON))
@@ -735,6 +984,8 @@ def test_reason_released_under_another_reason():
         set_priority(tgen, "gw2", 200)
         expect(check_reason_released, gw2, VRRP_DEV4, count=60)
         holds(check_reason_released, gw2, VRRP_DEV4, seconds=3)
+        expect(check_down_not_advertised, tgen, gw2, count=30)
+        holds(check_down_not_advertised, tgen, gw2, seconds=3)
     finally:
         gw2.cmd(
             "ip link set %s protodown_reason %s off protodown off"
@@ -745,6 +996,235 @@ def test_reason_released_under_another_reason():
     finally:
         set_priority(tgen, "gw2", PRIORITY["gw2"])
     expect(check_master, tgen, "gw1", count=60)
+
+
+# a device of gw2 that no set names (a macvlan: protodown needs a
+# device that supports it), and the device it is stacked on
+PLAIN = "pd0"
+LOWER = "pd1"
+
+
+def daemon_gone(node, daemon):
+    out = node.cmd("vtysh -d %s -c 'show version' 2>&1" % daemon)
+    return None if "is not running" in out or "Exiting" in out else out
+
+
+def stop_daemon(node, daemon):
+    "End daemon on node with SIGTERM, as an operator stops it."
+    assert node.signal_locked_pidfile("/var/run/frr/%s.pid" % daemon, signal.SIGTERM)
+    expect(daemon_gone, node, daemon)
+
+
+def kernel_protodown(node, dev):
+    "(flag, reasons) of dev as the kernel reports them."
+    k = json.loads(node.cmd_raises("ip -d -j link show dev %s" % dev))[0]
+    return k.get("proto_down", False), {str(r) for r in k.get("proto_down_reason", [])}
+
+
+def check_kernel_protodown(node, dev, flag, reasons):
+    got = kernel_protodown(node, dev)
+    if got != (flag, set(reasons)):
+        return (
+            "%s %s: the kernel reports protodown %s for the reasons %s, expected %s %s"
+            % (
+                node.name,
+                dev,
+                got[0],
+                sorted(got[1]),
+                flag,
+                sorted(reasons),
+            )
+        )
+    return None
+
+
+def check_plain(node, flag, reasons, zebra_reason):
+    """PLAIN as the kernel has it (flag, reasons) and as zebra has it: on
+    with zebra_reason in its reasons, or off if zebra_reason is None."""
+    r = check_kernel_protodown(node, PLAIN, flag, reasons)
+    if r:
+        return r
+    _, zebra, reason = protodown(node, PLAIN)
+    if zebra_reason is None and zebra != "off":
+        return "%s %s: zebra protodown %s %s, expected off" % (
+            node.name,
+            PLAIN,
+            zebra,
+            reason,
+        )
+    if zebra_reason and (zebra != "on" or zebra_reason not in (reason or "")):
+        return "%s %s: zebra protodown %s %s, expected on for %s" % (
+            node.name,
+            PLAIN,
+            zebra,
+            reason,
+            zebra_reason,
+        )
+    return None
+
+
+@pytest.mark.parametrize(
+    "other, after",
+    [(False, (False, (), None)), (True, (True, (OTHER_REASON,), "external"))],
+)
+def test_startup_sweep_leaves_flag_with_reasons(other, after):
+    """A device of gw2 that no set names is protodown by zebra's reason, as
+    an earlier zebra left it, and (other) by another program's reason
+    too. zebra started takes its reason off: the flag goes with it, or
+    stays for the other program's reason alone."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises("ip link add %s type dummy" % LOWER)
+    gw2.cmd_raises(
+        "ip link add link %s name %s type macvlan mode bridge" % (LOWER, PLAIN)
+    )
+    gw2.cmd_raises("ip link set %s up" % LOWER)
+    gw2.cmd_raises("ip link set %s up" % PLAIN)
+    try:
+        kill_router_daemons(tgen, "gw2", ["zebra"], save_config=False)
+        reasons = [FRR_REASON] + ([OTHER_REASON] if other else [])
+        for r in reasons:
+            gw2.cmd_raises("ip link set %s protodown_reason %s on" % (PLAIN, r))
+        gw2.cmd_raises("ip link set %s protodown on" % PLAIN)
+        start_router_daemons(tgen, "gw2", ["zebra"])
+        expect(check_plain, gw2, *after, count=30)
+        holds(check_plain, gw2, *after, seconds=3)
+    finally:
+        gw2.cmd(
+            "ip link set %s protodown_reason %s off protodown off"
+            % (PLAIN, OTHER_REASON)
+        )
+        gw2.cmd("ip link del %s" % LOWER)
+    expect(check_master, tgen, "gw1", count=60)
+    expect(check_held, gw2)
+
+
+def test_exit_leaves_flag_with_reasons():
+    """sharpd holds a device of gw2 that no set names protodown. zebra
+    stopped: the kernel keeps the device down with zebra's reason, flag
+    and reason together. zebra started again, sharpd's hold is not in
+    the new run: the device is protodown for no one."""
+    tgen = _tgen()
+    gw2 = tgen.gears["gw2"]
+    gw2.cmd_raises("ip link add %s type dummy" % LOWER)
+    gw2.cmd_raises(
+        "ip link add link %s name %s type macvlan mode bridge" % (LOWER, PLAIN)
+    )
+    gw2.cmd_raises("ip link set %s up" % LOWER)
+    gw2.cmd_raises("ip link set %s up" % PLAIN)
+    try:
+        gw2.vtysh_cmd("sharp interface %s protodown" % PLAIN)
+        expect(check_plain, gw2, True, (FRR_REASON,), "sharp", count=30)
+        stop_daemon(gw2, "zebra")
+        try:
+            down = check_kernel_protodown(gw2, PLAIN, True, (FRR_REASON,))
+        finally:
+            start_router_daemons(tgen, "gw2", ["zebra"])
+        assert down is None, down
+        expect(check_plain, gw2, False, (), None, count=30)
+        holds(check_plain, gw2, False, (), None, seconds=3)
+    finally:
+        gw2.vtysh_cmd("no sharp interface %s protodown" % PLAIN)
+        gw2.cmd("ip link del %s" % LOWER)
+    expect(check_master, tgen, "gw1", count=60)
+    expect(check_held, gw2)
+
+
+def addr6_flags(node, dev, ip):
+    """The flags the kernel reports for the address ip on dev (nodad,
+    tentative, dadfailed), None if dev does not have it."""
+    out = json.loads(node.cmd_raises("ip -6 -j addr show dev %s" % dev))
+    for a in out[0].get("addr_info", []) if out else []:
+        if a.get("local") == ip:
+            return {f for f in ("nodad", "tentative", "dadfailed") if a.get(f)}
+    return None
+
+
+def check_addr_nodad(node, dev, ip):
+    "ip is on dev, added without duplicate address detection and usable."
+    flags = addr6_flags(node, dev, ip)
+    if flags != {"nodad"}:
+        return "%s %s: %s has the flags %s, expected nodad alone" % (
+            node.name,
+            dev,
+            ip,
+            flags,
+        )
+    return None
+
+
+def test_takeover_addresses_without_dad():
+    """gw2 at priority 200 takes over, then gw1 again: each time the new
+    master's IPv6 addresses of the set, the virtual link-local too, are
+    added without duplicate address detection, none is tentative."""
+    tgen = _tgen()
+    try:
+        set_priority(tgen, "gw2", 200)
+        expect(check_master, tgen, "gw2", count=60)
+        for ip in (vip6(VNI), VLL):
+            expect(check_addr_nodad, tgen.gears["gw2"], VRRP_DEV6, ip, count=5)
+    finally:
+        set_priority(tgen, "gw2", PRIORITY["gw2"])
+    expect(check_master, tgen, "gw1", count=60)
+    for ip in (vip6(VNI), VLL):
+        expect(check_addr_nodad, tgen.gears["gw1"], VRRP_DEV6, ip, count=5)
+
+
+PLAIN_ADDR = "2001:db8:77::1"
+
+
+def check_plain_addr(node, dev, nodad):
+    """dev of node has PLAIN_ADDR in the kernel, with nodad or without, and
+    zebra has it on dev too."""
+    flags = addr6_flags(node, dev, PLAIN_ADDR)
+    if flags is None or ("nodad" in flags) != nodad:
+        return "%s %s: %s has the flags %s, expected nodad %s" % (
+            node.name,
+            dev,
+            PLAIN_ADDR,
+            flags,
+            nodad,
+        )
+    z = node.vtysh_cmd("show interface %s json" % dev, isjson=True).get(dev, {})
+    have = [a.get("address") for a in z.get("ipAddresses", [])]
+    if "%s/64" % PLAIN_ADDR not in have:
+        return "%s %s: zebra has the addresses %s" % (node.name, dev, have)
+    return None
+
+
+def test_plain_address_takes_no_nodad():
+    """leaf3, which has no gateway set, holds an IPv6 address with nodad
+    that zebra's configuration names too. The device goes down, the
+    address is deleted, and the device up again: zebra installs the address
+    from its configuration without nodad. What the kernel reported of an
+    address is no setting of zebra's."""
+    tgen = _tgen()
+    leaf3 = tgen.gears["leaf3"]
+    dev = "plain6"
+    leaf3.cmd_raises("ip link add %s type dummy" % dev)
+    leaf3.cmd_raises("ip link set %s up" % dev)
+    leaf3.cmd_raises("ip -6 addr add %s/64 dev %s nodad" % (PLAIN_ADDR, dev))
+    try:
+        leaf3.vtysh_cmd(
+            "configure terminal\ninterface %s\nipv6 address %s/64" % (dev, PLAIN_ADDR)
+        )
+        expect(check_plain_addr, leaf3, dev, True, count=30)
+        leaf3.cmd_raises("ip link set %s down" % dev)
+        leaf3.cmd("ip -6 addr del %s/64 dev %s" % (PLAIN_ADDR, dev))
+        expect(
+            lambda: None
+            if addr6_flags(leaf3, dev, PLAIN_ADDR) is None
+            else "%s still has %s" % (dev, PLAIN_ADDR),
+            count=30,
+        )
+        leaf3.cmd_raises("ip link set %s up" % dev)
+        expect(check_plain_addr, leaf3, dev, False, count=30)
+    finally:
+        leaf3.vtysh_cmd(
+            "configure terminal\ninterface %s\nno ipv6 address %s/64"
+            % (dev, PLAIN_ADDR)
+        )
+        leaf3.cmd("ip link del %s" % dev)
 
 
 if __name__ == "__main__":
