@@ -115,9 +115,15 @@ static PRINTFRR(1, 2) void did(const char *fmt, ...)
 	va_end(ap);
 }
 
+/* How many next hops the instance had when bgpd was told of its end */
+static unsigned int hops_at_end;
+
 static void told(const struct sent *m)
 {
 	const struct zebra_l3vni *zl3vni = zl3vni_lookup(m->vni);
+
+	if (m->command == ZEBRA_L3VNI_DEL)
+		hops_at_end = zebra_neigh_db_count(zl3vni->nh_table);
 
 	if (m->command == ZEBRA_L3VNI_ADD)
 		did("add %u on %s", m->vni, zl3vni->binding->svi_if->name);
@@ -901,6 +907,8 @@ static void segment_without_tenant(void)
 	zebra_evpn_vrf_state_changed();
 	check_told("next hop without a tenant: the end is told", "del 4001");
 	check("next hop without a tenant: that is the reason", reason(L3VNI), "no-vrf");
+	check("next hop without a tenant: the end is told in front of what the routes hold",
+	      hops_at_end ? "there" : "gone", "there");
 	assert(str2ipaddr(VTEP, &vtep) == 0);
 	assert(str2prefix("203.0.113.0/24", &holder.p));
 	zebra_vxlan_evpn_l3vni_nh_add(L3VNI, zl3vni->incarnation, &vtep_mac, &vtep, &holder,
