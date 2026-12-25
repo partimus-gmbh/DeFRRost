@@ -10,6 +10,7 @@ noinst_HEADERS += \
 if OSPFD
 check_PROGRAMS += tests/ospfd/test_ospf_spf
 check_PROGRAMS += tests/ospfd/test_ospf_asbr_summary
+check_PROGRAMS += tests/ospfd/test_ospf_summary_lsid
 check_PROGRAMS += tests/ospfd/test_ospf_adj_pacing
 endif
 tests_ospfd_test_ospf_spf_CFLAGS = $(TESTS_CFLAGS)
@@ -22,6 +23,10 @@ tests_ospfd_test_ospf_asbr_summary_LDADD = $(OSPFD_TEST_LDADD)
 tests_ospfd_test_ospf_asbr_summary_SOURCES = \
 	tests/ospfd/test_ospf_asbr_summary.c \
 	# end
+tests_ospfd_test_ospf_summary_lsid_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_summary_lsid_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_summary_lsid_LDADD = $(OSPFD_TEST_LDADD)
+tests_ospfd_test_ospf_summary_lsid_SOURCES = tests/ospfd/test_ospf_summary_lsid.c
 tests_ospfd_test_ospf_adj_pacing_CFLAGS = $(TESTS_CFLAGS)
 tests_ospfd_test_ospf_adj_pacing_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_ospfd_test_ospf_adj_pacing_LDADD = $(OSPFD_TEST_LDADD)
@@ -51,16 +56,26 @@ tests_ospfd_test_ospf_sr_ext_lsa_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_ospfd_test_ospf_sr_ext_lsa_LDADD = $(OSPFD_TEST_LDADD)
 tests_ospfd_test_ospf_sr_ext_lsa_SOURCES = tests/ospfd/test_ospf_sr_ext_lsa.c
 
+if OSPFD
+check_PROGRAMS += tests/ospfd/test_ospf_te
+endif
+tests_ospfd_test_ospf_te_CFLAGS = $(TESTS_CFLAGS)
+tests_ospfd_test_ospf_te_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospfd_test_ospf_te_LDADD = $(OSPFD_TEST_LDADD)
+tests_ospfd_test_ospf_te_SOURCES = tests/ospfd/test_ospf_te.c
+
 EXTRA_DIST += \
 	tests/ospfd/test_ospf_adj_pacing.py \
 	tests/ospfd/test_ospf_opaque_show.py \
 	tests/ospfd/test_ospf_grace_lsa.py \
 	tests/ospfd/test_ospf_sr_ext_lsa.py \
 	tests/ospfd/test_ospf_spf.py \
+	tests/ospfd/test_ospf_summary_lsid.py \
 	tests/ospfd/test_ospf_spf.in \
 	tests/ospfd/test_ospf_spf.refout \
 	tests/ospfd/test_ospf_asbr_summary.py \
 	tests/ospfd/test_ospf_asbr_summary.refout \
+	tests/ospfd/test_ospf_te.py \
 	# end
 
 

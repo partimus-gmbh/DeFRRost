@@ -2,7 +2,8 @@
 /*
  * Segment Routing reads received Extended Link and Extended Prefix TLVs
  * within the LSA: the SIDs of well-formed TLVs are kept, and a TLV whose
- * length claims more than the LSA holds is not read.
+ * length claims more than the LSA holds is not read, nor is a prefix length
+ * above that of an IPv4 address.
  *
  * Each LSA is placed at the end of a page that is followed by an
  * inaccessible page, so any read past the LSA faults.
@@ -188,6 +189,24 @@ static void test_ext_prefix_sid_past_end(void)
 	check_prefix("Extended Prefix TLV with its Prefix-SID past the LSA");
 }
 
+/* A Prefix-SID of a prefix (another one) that is longer than an IPv4 address */
+static void test_ext_prefix_length(uint8_t length, const char *what)
+{
+	uint8_t body[2 * TLV_HDR_SIZE + EXT_TLV_PREFIX_SIZE + EXT_SUBTLV_PREFIX_SID_SIZE] = {};
+	struct ext_tlv_prefix *pref = (struct ext_tlv_prefix *)body;
+	struct ext_subtlv_prefix_sid *psid;
+
+	put_tlv_hdr(body, EXT_TLV_PREFIX, sizeof(body) - TLV_HDR_SIZE);
+	pref->pref_length = length;
+	pref->address.s_addr = htonl(PREFIX + 1);
+	psid = (struct ext_subtlv_prefix_sid *)(body + TLV_HDR_SIZE + EXT_TLV_PREFIX_SIZE);
+	put_tlv_hdr((uint8_t *)psid, EXT_SUBTLV_PREFIX_SID, EXT_SUBTLV_PREFIX_SID_SIZE);
+	psid->algorithm = SR_ALGORITHM_SPF;
+	psid->value = htonl(PREFIX_SID + 1);
+	sr_update(OPAQUE_TYPE_EXTENDED_PREFIX_LSA, body, sizeof(body));
+	check_prefix(what);
+}
+
 int main(int argc, char **argv)
 {
 	long page_size = sysconf(_SC_PAGESIZE);
@@ -215,6 +234,8 @@ int main(int argc, char **argv)
 	test_ext_link_adj_sid_past_end();
 	test_ext_prefix_valid();
 	test_ext_prefix_sid_past_end();
+	test_ext_prefix_length(33, "Extended Prefix TLV of a prefix length 33");
+	test_ext_prefix_length(255, "Extended Prefix TLV of a prefix length 255");
 
 	printf("%s\nOK\n", TEST_NAME);
 	return 0;

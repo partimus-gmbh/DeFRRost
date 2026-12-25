@@ -192,7 +192,12 @@ struct ospf6_lsa_handler *ospf6_get_lsa_handler(uint16_t type)
 	if (index < array_size(lsa_handlers))
 		handler = lsa_handlers[index];
 
-	if (handler == NULL)
+	/*
+	 * The type is all 16 bits: with other U or scope bits the function
+	 * code alone does not say what the body is, and ospf6_lsa_examin()
+	 * did not check it as the body of the known type.
+	 */
+	if (handler == NULL || handler->lh_type != ntohs(type))
 		handler = &unknown_handler;
 
 	return handler;
@@ -552,7 +557,6 @@ void ospf6_lsa_show_summary(struct vty *vty, struct ospf6_lsa *lsa,
 		break;
 	case OSPF6_LSTYPE_ROUTER:
 	case OSPF6_LSTYPE_NETWORK:
-	case OSPF6_LSTYPE_GROUP_MEMBERSHIP:
 	case OSPF6_LSTYPE_LINK:
 	case OSPF6_LSTYPE_INTRA_PREFIX:
 		while (handler->lh_get_prefix_str(lsa, buf, sizeof(buf), cnt)

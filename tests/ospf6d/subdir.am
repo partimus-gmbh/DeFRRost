@@ -29,8 +29,17 @@ tests_ospf6d_test_neighbor_lifecycle_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_ospf6d_test_neighbor_lifecycle_LDADD = $(OSPF6_TEST_LDADD)
 tests_ospf6d_test_neighbor_lifecycle_SOURCES = tests/ospf6d/test_neighbor_lifecycle.c
 
+if OSPF6D
+check_PROGRAMS += tests/ospf6d/test_lsa_type
+endif
+tests_ospf6d_test_lsa_type_CFLAGS = $(TESTS_CFLAGS)
+tests_ospf6d_test_lsa_type_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospf6d_test_lsa_type_LDADD = $(OSPF6_TEST_LDADD)
+tests_ospf6d_test_lsa_type_SOURCES = tests/ospf6d/test_lsa_type.c
+
 EXTRA_DIST += \
 	tests/ospf6d/test_grace_lsa.py \
+	tests/ospf6d/test_lsa_type.py \
 	tests/ospf6d/test_lsdb.py \
 	tests/ospf6d/test_lsdb.in \
 	tests/ospf6d/test_lsdb.refout \

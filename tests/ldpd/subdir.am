@@ -1,0 +1,20 @@
+if !LDPD
+PYTEST_IGNORE += --ignore=ldpd/
+endif
+
+# the label messages of a neighbor, without the engines they go to
+if LDPD
+check_PROGRAMS += tests/ldpd/test_ldp_label_message
+endif
+tests_ldpd_test_ldp_label_message_CFLAGS = $(TESTS_CFLAGS)
+tests_ldpd_test_ldp_label_message_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ldpd_test_ldp_label_message_LDADD = $(ALL_TESTS_LDADD)
+tests_ldpd_test_ldp_label_message_SOURCES = \
+	ldpd/labelmapping.c \
+	ldpd/logmsg.c \
+	ldpd/util.c \
+	tests/ldpd/test_ldp_label_message.c \
+	# end
+EXTRA_DIST += \
+	tests/ldpd/test_ldp_label_message.py \
+	# end
