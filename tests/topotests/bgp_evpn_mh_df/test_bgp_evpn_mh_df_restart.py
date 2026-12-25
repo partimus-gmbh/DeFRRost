@@ -316,6 +316,9 @@ def test_no_frame_through_this_leaf(bgpd):
 
 # how long the DF is closed after its start, in seconds
 DF_DELAY = 3
+# from the start of zebra to the first update of bgpd that can leave, in seconds:
+# about 1 on an idle runner
+BGPD_START = 3
 INSTANCES = "/frr-bgp:bgp/all-instances"
 DEFAULT_BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 
@@ -387,8 +390,10 @@ def _evpn_waits(leaf):
 def test_the_wait_of_bgpd(spine_started, name, seconds, own):
     """zebra and bgpd of a leaf start again, bgpd gracefully, and the spine's
     End-of-RIB is late. The leaf has the filters of its former life all the time,
-    also for longer than the minute that zebra gives a drop nobody asks for. The DF
-    is closed for its own delay after its start, no longer."""
+    also for longer than the minute that zebra gives a drop nobody asks for. The new
+    zebra has no word of bgpd: the DF is closed until bgpd has waited for the
+    routes of others, and not for the End-of-RIB. The wait begins when its own ES
+    route can leave, behind the start of bgpd and its first session."""
     tgen = _whole()
     leaf, spine = tgen.gears[name], tgen.gears["spine"]
     other = next(one for one in ES_LEAVES if one != name)
@@ -425,7 +430,7 @@ def test_the_wait_of_bgpd(spine_started, name, seconds, own):
         _end_of_rib(spine, True)
         _no_restarter(tgen, leaf)
     lost, doubled = stream.lost_and_doubled()
-    most = DF_DELAY + 1 if own == OF_DF else 0
+    most = DF_DELAY + BGPD_START if own == OF_DF else 0
     assert lost <= most and not doubled, "%.2f s lost, %.2f s doubled" % (lost, doubled)
 
 
