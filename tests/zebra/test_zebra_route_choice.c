@@ -1043,6 +1043,46 @@ static bool group_replaced_and_a_member_lost(void)
 	return good;
 }
 
+static bool needed_at_b(const struct nexthop *nexthop, void *arg)
+{
+	return nexthop->ifindex == IFINDEX(B);
+}
+
+/*
+ * The session that gave the group is over, and its route is kept. The leaf at A
+ * is let go while the member at B waits for its link: the group goes on with
+ * that member, as if the daemon had said so.
+ */
+static bool leaf_let_go_while_a_member_waits(void)
+{
+	struct nexthop *leaf = gateway_on(A), *nexthop;
+	struct ipaddr vtep_ip;
+	bool good = true;
+
+	assert(nexthop_leaf(leaf, &vtep_ip));
+	daemon_has_group(BOTH);
+	daemon_sends(0, GROUP_ID);
+	assert(rest() && goes_by(BOTH));
+	assert(zebra_nhg_session_ended(ZEBRA_ROUTE_BGP, 0, 0, 0) == 1);
+	link_changes(B, false);
+	assert(rest() && goes_by(DEVICE_BIT(A)));
+
+	zebra_nhg_leaf_gone(devices[A], &vtep_ip, needed_at_b, NULL);
+	for (ALL_NEXTHOPS(entry()->nhe->nhg, nexthop)) {
+		if (nexthop->ifindex == IFINDEX(B) &&
+		    !CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_LOST))
+			continue;
+		printf("  at device %d, flags 0x%x\n", nexthop->ifindex, nexthop->flags);
+		good = false;
+	}
+	good = rest() && good;
+	link_changes(B, true);
+	good = rest() && goes_by(DEVICE_BIT(B)) && good;
+	route_goes(ZEBRA_ROUTE_BGP);
+	nexthops_free(leaf);
+	return good;
+}
+
 /* so many things happen that the number of the next one is this */
 static void numbers_go_on(uint64_t number)
 {
@@ -1318,6 +1358,7 @@ static void every_case(const char *mode)
 	says(mode, "a group replaced before the answer", group_replaced_before_the_answer());
 	says(mode, "a group replaced after a refusal", group_replaced_after_a_refusal());
 	says(mode, "a group replaced, its new member lost", group_replaced_and_a_member_lost());
+	says(mode, "a leaf let go while a member waits", leaf_let_go_while_a_member_waits());
 }
 
 static void start_devices(void)
