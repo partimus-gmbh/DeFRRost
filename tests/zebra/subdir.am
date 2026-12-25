@@ -910,6 +910,23 @@ tests_zebra_test_evpn_own_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_own.py \
 	# end
+# who is asked again when a device's MAC changes, all of zebra but its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_own_ask
+endif
+tests_zebra_test_evpn_own_ask_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_own_ask_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_own_ask_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
+	-Wl,--wrap=zebra_evpn_vni_admitted
+tests_zebra_test_evpn_own_ask_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_evpn_own_ask_SOURCES = \
+	tests/zebra/test_evpn_own_ask.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_own_ask.py \
+	# end
 # where an L3 instance stands and what bgpd is told of it, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_l3_bind
