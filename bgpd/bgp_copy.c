@@ -108,6 +108,7 @@ void bgp_copy_unlink(struct bgp_copy_link *link)
 void bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
 {
 	vpn_leak_from_vrf_reap(dest, pi);
+	vpn_leak_to_vrf_reap(pi);
 	if (pi->extra && pi->extra->vrfleak)
 		bgp_copy_unlink(&pi->extra->vrfleak->link);
 }
@@ -247,15 +248,20 @@ void bgp_copy_audit_records(struct bgp_copy_audit *audit)
 		audit->numbers++;
 }
 
-/* path has a link on a record: one before it in its destination has its record and kind. */
-static bool copy_second_in_dest(const struct bgp_path_info *first,
-				const struct bgp_path_info *path, const struct bgp_copy_link *link)
+/*
+ * path has a link on a record: one before it in its destination, not
+ * removed where live, has its record and kind.
+ */
+static bool copy_second_in_dest(const struct bgp_path_info *first, const struct bgp_path_info *path,
+				const struct bgp_copy_link *link, bool live)
 {
 	const struct bgp_path_info *pi;
 	const struct bgp_copy_link *other;
 
 	for (pi = first; pi && pi != path; pi = pi->next) {
 		if (!pi->extra || !pi->extra->vrfleak || !pi->extra->vrfleak->parent)
+			continue;
+		if (live && CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			continue;
 		other = &pi->extra->vrfleak->link;
 		if (other->record == link->record && other->kind == link->kind)
@@ -321,8 +327,11 @@ void bgp_copy_audit_paths(struct bgp_copy_audit *audit, struct bgp_path_info *fi
 			audit->copy_source++;
 		if (table && copy_kind_valid(link->kind) && !copy_kind_fits(link->kind, table))
 			audit->kind_table++;
-		if (copy_second_in_dest(first, pi, link))
+		if (copy_second_in_dest(first, pi, link, false))
 			audit->second_copies++;
+		if (link->kind == BGP_COPY_VRF_IMPORT && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+		    copy_second_in_dest(first, pi, link, true))
+			audit->import_twice++;
 		if (found)
 			found(pi, dest, link, arg);
 	}
@@ -343,7 +352,8 @@ uint32_t bgp_copy_audit_errors(const struct bgp_copy_audit *audit)
 	return audit->source_not_naming + audit->link_record + audit->link_not_its_copy +
 	       audit->link_parent + audit->link_kind + audit->record_count + audit->record_empty +
 	       audit->export_key + audit->numbers + audit->copy_link_copy + audit->copy_unwalked +
-	       audit->copy_source + audit->orphans + audit->kind_table + audit->path_record;
+	       audit->copy_source + audit->orphans + audit->kind_table + audit->path_record +
+	       audit->import_twice;
 }
 
 struct copy_audit_walk {
@@ -557,6 +567,7 @@ static void copy_show_result(struct vty *vty, struct json_object *json,
 		{ "orphans", audit->orphans },
 		{ "copyKindNotOfItsTable", audit->kind_table },
 		{ "pathNamingRecordOfAnother", audit->path_record },
+		{ "secondImportsOfOnePath", audit->import_twice },
 		{},
 	};
 	const struct copy_number events[] = {

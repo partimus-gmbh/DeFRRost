@@ -98,6 +98,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_cfg.c \
 	bgpd/bgp_vpn_cfg.c \
 	bgpd/bgp_vpn_export.c \
+	bgpd/bgp_vrf_import.c \
 	bgpd/bgp_instance_cfg.c \
 	bgpd/bgp_global_cfg.c \
 	bgpd/bgp_neighbor_cfg.c \
@@ -217,6 +218,7 @@ noinst_HEADERS += \
 	bgpd/bgp_clear.h \
 	bgpd/bgp_vpn_cfg.h \
 	bgpd/bgp_vpn_export.h \
+	bgpd/bgp_vrf_import.h \
 	bgpd/bgp_instance_cfg.h \
 	bgpd/bgp_global_cfg.h \
 	bgpd/bgp_neighbor_cfg.h \

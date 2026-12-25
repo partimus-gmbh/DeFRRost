@@ -402,7 +402,7 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 {
 	struct bgp_nexthop_cache_head *tree = NULL;
 	struct bgp_nexthop_cache *bnc;
-	struct prefix p;
+	struct prefix p = {};
 	uint32_t srte_color = 0;
 	int is_bgp_static_route = 0;
 	ifindex_t ifindex = 0;
@@ -428,8 +428,17 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 
 		/* This will return true if the global IPv6 NH is a link local
 		 * addr */
-		if (!make_prefix(afi, pi, &p, bgp_nexthop, source_pi))
+		if (!make_prefix(afi, pi, &p, bgp_nexthop, source_pi)) {
+			/*
+			 * Valid with a next hop that is not tracked: no answer
+			 * about the one it had before is about this path. An
+			 * entry of the same address is left alone, it can be the
+			 * one whose answer is being handed out.
+			 */
+			if (pi->nexthop && !prefix_same(&pi->nexthop->prefix, &p))
+				bgp_unlink_nexthop(pi);
 			return 1;
+		}
 
 		/*
 		 * If it's a V6 nexthop, path is learnt from a v6 LL peer,
@@ -485,6 +494,11 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 				zlog_debug("%s(%pFX): prefix loops through itself (import-check enabled)",
 					   __func__, &p);
 			}
+			/*
+			 * Refused until its next update: an answer about the next
+			 * hop it had before must not make it valid.
+			 */
+			bgp_unlink_nexthop(pi);
 			return 0;
 		}
 

@@ -111,6 +111,8 @@ bgpd/bgp_vpn_export.c
 bgpd/bgp_vpn_export.h
 bgpd/bgp_vpn_label.c
 bgpd/bgp_vpn_label.h
+bgpd/bgp_vrf_import.c
+bgpd/bgp_vrf_import.h
 bgpd/bgp_zebra_assoc.c
 bgpd/bgp_zebra_assoc.h
 isisd/isis_cfg_hold.c
@@ -338,6 +340,7 @@ tests/bgpd/test_bgp_vpn_leak.c
 tests/bgpd/test_bgp_vpn_leak.h
 tests/bgpd/test_bgp_vpn_policy.c
 tests/bgpd/test_bgp_vpn_policy.h
+tests/bgpd/test_bgp_vrf_import_plan.c
 tests/bgpd/test_bgp_vty_return.c
 tests/bgpd/test_bgp_zebra_assoc.c
 tests/bgpd/test_bgp_zebra_assoc_model.c

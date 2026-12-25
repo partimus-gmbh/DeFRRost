@@ -5079,6 +5079,13 @@ int bgp_delete(struct bgp *bgp)
 	 */
 	hook_call(bgp_inst_delete, bgp);
 
+	/*
+	 * The imports end while the policy that made them stands: the RD and
+	 * the names that go below decide VPN routes again, and nothing may
+	 * come back into this instance.
+	 */
+	vpn_leak_import_end(bgp);
+
 	/* make sure we withdraw any exported routes */
 	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, bgp_default, bgp);
 	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP6, bgp_default, bgp);
