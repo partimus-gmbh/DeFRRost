@@ -24,13 +24,19 @@
  * of a case with that VRF's device, up, unless the case took the devices
  * away; for any other id it runs as it is. bgp_lp_get() keeps the callback
  * of the last request for RED's IPv4 export label, then runs as it is: a
- * case grants that label by calling it.
+ * case grants that label by calling it. While a case watches the
+ * extended communities, ecommunity_free() keeps what it is given until the
+ * watch ends, and bgp_attr_flush() counts an attribute whose extended
+ * community it kept, drops that pointer and runs; outside a watch both
+ * run as they are.
  */
 
 #ifndef _FRR_TEST_BGP_VPN_LEAK_H
 #define _FRR_TEST_BGP_VPN_LEAK_H
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_ecommunity.h"
 
 extern void __wrap_vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi);
 extern void __wrap_vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp, afi_t afi);
@@ -70,5 +76,9 @@ extern void __real_bgp_lp_get(int type, void *labelid,
 			      int (*cbfunc)(mpls_label_t label, void *labelid, bool allocated));
 extern void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn);
 extern void __real_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn);
+extern void __wrap_ecommunity_free(struct ecommunity **ecom);
+extern void __real_ecommunity_free(struct ecommunity **ecom);
+extern void __wrap_bgp_attr_flush(struct attr *attr);
+extern void __real_bgp_attr_flush(struct attr *attr);
 
 #endif /* _FRR_TEST_BGP_VPN_LEAK_H */
