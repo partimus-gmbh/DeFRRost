@@ -3800,6 +3800,13 @@ static bool bgp_evpn_path_es_vrf(struct bgp_path_info *pi, struct bgp_evpn_es_vr
 	return true;
 }
 
+static struct bgp_path_evpn_nh_info *bgp_evpn_path_nh_info(const struct bgp_path_info *pi)
+{
+	return pi->extra && pi->extra->evpn && pi->extra->evpn->mh_info
+		       ? pi->extra->evpn->mh_info->nh_info
+		       : NULL;
+}
+
 /*
  * What the route pi of a tenant does about the nexthop group of its segment:
  * - BGP_EVPN_ES_GROUP_NONE: it is installed with the flat multi-path list. The
@@ -3812,11 +3819,11 @@ static bool bgp_evpn_path_es_vrf(struct bgp_path_info *pi, struct bgp_evpn_es_vr
  */
 enum bgp_evpn_es_group bgp_evpn_path_answers_group(struct bgp_path_info *pi, uint32_t *nhg_id)
 {
+	const struct bgp_path_evpn_nh_info *nh_info;
 	const struct bgp_evpn_es_fwd *fwd;
 	struct bgp_evpn_es_vrf *es_vrf;
 	enum bgp_evpn_es_group group;
 	struct ipaddr reporter = {};
-	struct evpn_es_way way;
 	bool macip, member;
 	bool v6;
 
@@ -3833,9 +3840,9 @@ enum bgp_evpn_es_group bgp_evpn_path_answers_group(struct bgp_path_info *pi, uin
 		return group;
 	}
 
-	/* the group of the hosts that go this way */
-	way = evpn_es_way(&reporter, NULL);
-	fwd = bgp_evpn_es_fwd_find(es_vrf, &way);
+	/* the group of the forwarder it goes by, which can be another than it is about to get */
+	nh_info = bgp_evpn_path_nh_info(pi);
+	fwd = nh_info && nh_info->fwd && nh_info->fwd->es_vrf == es_vrf ? nh_info->fwd : NULL;
 	member = fwd && !IS_IPADDR_NONE(v6 ? &fwd->v6_member : &fwd->member);
 	group = bgp_evpn_es_answer_group(bgp_mh_info->host_routes_use_l3nhg, macip,
 					 member ? BGP_EVPN_ES_TENANT_ACTIVE
@@ -5735,9 +5742,7 @@ static void bgp_evpn_path_nh_link(struct bgp *bgp_vrf, struct bgp_path_info *pi)
 		return;
 	}
 
-	nh_info = (pi->extra && pi->extra->evpn && pi->extra->evpn->mh_info)
-			  ? pi->extra->evpn->mh_info->nh_info
-			  : NULL;
+	nh_info = bgp_evpn_path_nh_info(pi);
 
 	/* first the forwarder of a single-active ES: the group is asked for behind it */
 	fwd = bgp_evpn_path_fwd_get(pi);
@@ -5799,11 +5804,7 @@ static void bgp_evpn_path_nh_link(struct bgp *bgp_vrf, struct bgp_path_info *pi)
 
 void bgp_evpn_path_nh_del(struct bgp *bgp_vrf, struct bgp_path_info *pi)
 {
-	struct bgp_path_evpn_nh_info *nh_info;
-
-	nh_info = (pi->extra && pi->extra->evpn && pi->extra->evpn->mh_info)
-			  ? pi->extra->evpn->mh_info->nh_info
-			  : NULL;
+	struct bgp_path_evpn_nh_info *nh_info = bgp_evpn_path_nh_info(pi);
 
 	if (!nh_info)
 		return;
