@@ -103,6 +103,7 @@ static void check(const char *name, const char *got, const char *want)
 #define BR_TWO	  81
 #define SVI_TWO	  82
 #define VX_L3	  83
+#define BOND	  84
 #define CROWD	  110
 #define VLAN	  99
 #define OTHER_VID 98
@@ -163,6 +164,14 @@ static void told(const struct sent *m)
 		did("del %u", m->vni);
 	else if (m->command == ZEBRA_EVPN_REPLAY_DONE)
 		did("done");
+	else if (m->command == ZEBRA_LOCAL_ES_ADD)
+		did("segment");
+	else if (m->command == ZEBRA_LOCAL_ES_DEL)
+		did("no segment");
+	else if (m->command == ZEBRA_LOCAL_ES_EVI_ADD)
+		did("segment in %u", m->vni);
+	else if (m->command == ZEBRA_LOCAL_ES_EVI_DEL)
+		did("no segment in %u", m->vni);
 }
 
 /*
@@ -1269,9 +1278,10 @@ static void tenants_declared(bool red)
 
 /* ---- the L2 instances ---- */
 
-#define BD_JSON(vni)                                                                              \
-	"{\"name\":\"bd" vni                                                                      \
-	"\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":" vni "}}]}"
+#define BD_OF_JSON(vni, tenant)                                                                   \
+	"{\"name\":\"bd" vni "\",\"vrf\":\"" tenant                                               \
+	"\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":" vni "}}]}"
+#define BD_JSON(vni) BD_OF_JSON(vni, "RED")
 
 static struct says host = { "host", HOST_PORT, ZEBRA_IF_OTHER, .in = BR };
 static struct says br_two = { "br2", BR_TWO, ZEBRA_IF_BRIDGE, .vrf = RED_ID, .filtering = true };
@@ -1953,6 +1963,92 @@ static void l2_svi_of_another_tenant(void)
 	svi.vrf = VRF_DEFAULT;
 	says(&svi);
 	check_told("L2 SVI of no tenant: told once, no end", "add 101 on svi in default");
+}
+
+/* The bridge domain of L2VNI belongs to the tenant, no other one is there */
+static void bd_declared(const char *tenant)
+{
+	char json[1024];
+
+	snprintfrr(json, sizeof(json),
+		   "{\"frr-vrf:vrf\":[" DEFAULT_JSON "," TENANT_JSON("RED", "4001") "," TENANT_JSON(
+			   "BLUE", "4002") "],\"frr-services:services\":{\"domain\":[" DOMAIN_JSON
+					   "],\"vpls\":[" BD_OF_JSON("101", "%s") "]}}",
+		   tenant);
+	declared(json);
+}
+
+/* What the segment of the bond is to the instance of L2VNI */
+static const char *segment_in(void)
+{
+	struct zebra_evpn_es *es = ((struct zebra_if *)if_now(BOND)->info)->es_info.es;
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(L2VNI);
+
+	return es && zevpn && zebra_evpn_es_evi_find(es, zevpn) ? "in" : "out";
+}
+
+/* A segment is the node's: what bgpd has of it does not come and go with one bridge domain */
+static void l2_segment(void)
+{
+	static const struct says bond = { "bond", BOND, ZEBRA_IF_BOND, .in = BR };
+	esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
+	struct zebra_if *zif;
+
+	l2_is_up(false);
+	bd_declared("RED");
+	says(&bond);
+	one_vlan(&bond, VLAN, 0);
+	l2_start_over();
+	zif = if_now(BOND)->info;
+	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	event_cancel(&zif->es_info.es->df_delay_timer);
+	check_told("L2 segment: told with its instance", "segment; segment in 101");
+	l2_start_over();
+
+	svi.vrf = BLUE_ID;
+	says(&svi);
+	check_told("L2 segment: the SVI goes to another tenant, the segment stays",
+		   "no segment in 101; del 101");
+	l2_start_over();
+	one_vlan(&bond, OTHER_VID, 0);
+	settle();
+	check("L2 segment: its port leaves the VLAN meanwhile", segment_in(), "out");
+	one_vlan(&bond, VLAN, 0);
+	settle();
+	check("L2 segment: and joins it again", segment_in(), "in");
+	check_told("L2 segment: of which nobody is told", "nothing");
+	svi.vrf = RED_ID;
+	says(&svi);
+	check_told("L2 segment: the SVI is back, and the segment in the instance",
+		   "add 101 on svi; segment in 101");
+	l2_start_over();
+
+	svi.vrf = BLUE_ID;
+	says(&svi);
+	l2_start_over();
+	bd_declared("BLUE");
+	check_told("L2 segment: the bridge domain follows its SVI to the tenant",
+		   "add 101 on svi in BLUE; segment in 101");
+	l2_start_over();
+	bd_declared("RED");
+	check_told("L2 segment: the bridge domain goes first, the segment stays",
+		   "no segment in 101; del 101");
+	l2_start_over();
+	svi.vrf = RED_ID;
+	says(&svi);
+	check_told("L2 segment: its SVI follows", "add 101 on svi; segment in 101");
+	l2_start_over();
+
+	/* without a tunnel's end that works there is no address to tell a segment with */
+	vx.down = true;
+	says(&vx);
+	check_told("L2 segment: the last VXLAN device goes down, the segment with it",
+		   "no segment in 101; del 101; no segment");
+	l2_start_over();
+	vx.down = false;
+	says(&vx);
+	check_told("L2 segment: the device is up again, the segment too",
+		   "segment; add 101 on svi; segment in 101");
 }
 
 static void l2_device_ends(bool single)
@@ -2646,6 +2742,7 @@ int main(int argc, char **argv)
 	in_child("L2 SVI down: the case ran to its end", l2_svi_down);
 	in_child("L2 second SVI: the case ran to its end", l2_second_svi);
 	in_child("L2 SVI of another tenant: the case ran to its end", l2_svi_of_another_tenant);
+	in_child("L2 segment: the case ran to its end", l2_segment);
 	in_child("L2 device deleted: the case ran to its end", l2_device_deleted);
 	in_child("L2 single device deleted: the case ran to its end", l2_single_device_deleted);
 	in_child("L2 VXLAN device of another kind: the case ran to its end",
