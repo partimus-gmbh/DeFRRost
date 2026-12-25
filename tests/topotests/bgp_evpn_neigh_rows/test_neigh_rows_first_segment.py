@@ -98,5 +98,18 @@ def test_first_segment(tgen):
     assert wrong is None, wrong
 
 
+def test_kernel_drops_a_permanent_row(tgen):
+    "with another MAC of the SVI the rows are gone, the permanent ones too"
+    leaf = tgen.gears["leaf1"]
+    wo.run(leaf, f"ip link set {SVI} address 02:00:00:00:79:79")
+    left = [ip for ip in HOSTS if ip in rows(leaf, SVI)]
+    assert not left, f"the kernel has still {left}"
+    topotest.expect_within(
+        functools.partial(check_told, tgen, set()), None, 10, wait=0.2
+    )
+    wrong = holds(check_told, tgen, set())
+    assert wrong is None, wrong
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main(["-s"] + sys.argv[1:]))

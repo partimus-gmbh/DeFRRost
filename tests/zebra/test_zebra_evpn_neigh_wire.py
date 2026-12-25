@@ -206,6 +206,10 @@ for family in ("IPv4", "IPv6"):
         "the first segment comes, it does not",
         "one that answers does",
         "the next segment asks for no row",
+        "a host with a permanent row",
+        "its row goes",
+        "the row of RFC 5549 is not written for that",
+        "the row of RFC 5549 goes and is written again",
         "more rows than are out at a time",
     ]:
         TestZebraEvpnNeighWire.okfail("%s, %s" % (family, case))

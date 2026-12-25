@@ -1892,6 +1892,42 @@ static void first_segment(void)
 	failed |= !!reads;
 }
 
+/*
+ * The kernel drops the rows of a device that goes down or gets another MAC,
+ * the permanent ones too. Of those the one that zebra has for the next hops of
+ * RFC 5549 is written again, and it is the only one that nobody hears of.
+ */
+static void permanent_row_goes(void)
+{
+	const struct ipaddr addr = host(1);
+	const uint64_t *writes = &((struct zebra_vrf *)svi10->vrf->info)->neigh_updates;
+	struct ipaddr next_hop = { .ipa_type = IPADDR_V4 };
+	const struct zneigh_row row = {
+		.whose = ZNEIGH_HOSTS,
+		.state = NUD_PERMANENT,
+		.mac = mac_c,
+	};
+	struct zebra_if *zif = svi10->info;
+	uint64_t before;
+
+	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_a, NUD_PERMANENT);
+	settle();
+	host_is("a host with a permanent row", 1, "local a");
+	inet_pton(AF_INET, "169.254.0.1", &next_hop.ipaddr_v4);
+	zif->v6_2_v4_ll_neigh_entry = true;
+	before = *writes;
+	kernel_drop(kernel_find(svi10->ifindex, &addr));
+	settle();
+	host_is("its row goes", 1, "none");
+	printf("%s, the row of RFC 5549 is not written for that: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       *writes == before ? "OK" : "failed");
+	failed |= *writes != before;
+	row_told(svi10, &next_hop, &row, false);
+	printf("%s, the row of RFC 5549 goes and is written again: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       *writes == before + 1 ? "OK" : "failed");
+	failed |= *writes != before + 1;
+}
+
 static void two_in_a_vlan_single(void)
 {
 	struct interface *single = single_new("vxs", 100, 200);
@@ -2188,6 +2224,7 @@ int main(int argc, char **argv)
 		alone(next_hop_of_a_single_device_is_refused);
 		alone(other_rows_of_a_single_device);
 		alone(first_segment);
+		alone(permanent_row_goes);
 		alone(more_than_are_out);
 		orders("HCTO", 0);
 	}
