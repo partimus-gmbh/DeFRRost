@@ -1311,8 +1311,8 @@ static const char *place(void)
 	return buf;
 }
 
-/* The kernel has a row of the MAC on the VXLAN device, to a group and with zebra's mark */
-static void device_row_told(uint32_t group)
+/* The kernel has a row of the MAC on the VXLAN device, to a group */
+static void device_row_told(uint32_t group, uint8_t marks, uint16_t state)
 {
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 
@@ -1322,7 +1322,9 @@ static void device_row_told(uint32_t group)
 	dplane_ctx_mac_set_addr(ctx, &addr);
 	dplane_ctx_mac_set_vni(ctx, evpn->vni);
 	dplane_ctx_mac_set_nhg_id(ctx, group);
-	dplane_ctx_mac_set_ndm_flags(ctx, NTF_EXT_LEARNED);
+	dplane_ctx_mac_set_is_sticky(ctx, marks & NTF_STICKY);
+	dplane_ctx_mac_set_ndm_flags(ctx, marks);
+	dplane_ctx_mac_set_ndm_state(ctx, state);
 	zebra_neigh_dplane_update(ctx);
 	dplane_ctx_fini(&ctx);
 }
@@ -1502,10 +1504,22 @@ static void br_segment(void)
 		 "settled");
 	row_told(bond, "gone");
 	check_br("the port's row is told to be gone", "br net", "bond1 static inactive", "settled");
-	device_row_told(mac()->es->nhg_id);
+	device_row_told(mac()->es->nhg_id, NTF_EXT_LEARNED, NUD_REACHABLE);
 	check_br("the row to the group is told", "", "bond1 static inactive", "settled");
-	device_row_told(mac()->es->nhg_id + 1);
+	device_row_told(mac()->es->nhg_id + 1, NTF_EXT_LEARNED, NUD_REACHABLE);
 	check_br("a row to another group is told", "dev group", "bond1 static inactive", "settled");
+	device_row_told(mac()->es->nhg_id, NTF_STICKY, NUD_NOARP);
+	check_br("a static row to the group is told", "dev group", "bond1 static inactive",
+		 "settled");
+	device_row_told(mac()->es->nhg_id, NTF_EXT_LEARNED, NUD_NOARP);
+	check_br("a row to the group that does not age is told", "dev group",
+		 "bond1 static inactive", "settled");
+	device_row_told(mac()->es->nhg_id, 0, NUD_REACHABLE);
+	check_br("a row to the group without a mark is told", "dev group", "bond1 static inactive",
+		 "settled");
+	device_row_told(mac()->es->nhg_id, 0, NUD_PERMANENT);
+	check_br("a permanent row to the group is told", "dev group", "bond1 static inactive",
+		 "settled");
 	SET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
 	zebra_evpn_mac_fwd_changed(mac());
 	check_br("a gateway here has the MAC meanwhile", "br release, dev none",
