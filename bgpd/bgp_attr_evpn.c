@@ -114,35 +114,43 @@ void bgp_attr_evpn_encaps(const struct attr *attr, bool *named, bool *vxlan)
 	}
 }
 
+/* The ESI Label extended community (RFC 7432 section 7.5) behind after, for NULL the first, NULL for none. */
+static const uint8_t *attr_esi_label_next(const struct attr *attr, const uint8_t *after)
+{
+	struct ecommunity *ecom = bgp_attr_get_ecommunity(attr);
+	const uint8_t *val, *end;
+
+	if (!ecom)
+		return NULL;
+
+	end = ecom->val + ecom->size * ECOMMUNITY_SIZE;
+	for (val = after ? after + ECOMMUNITY_SIZE : ecom->val; val < end; val += ECOMMUNITY_SIZE)
+		if (val[0] == ECOMMUNITY_ENCODE_EVPN && val[1] == ECOMMUNITY_EVPN_SUBTYPE_ESI_LABEL)
+			return val;
+	return NULL;
+}
+
 /* Fetch the label field of the ESI label extended community */
 bool bgp_attr_esi_label(struct attr *attr, mpls_label_t *label)
 {
-	uint32_t i = 0;
-	struct ecommunity *ecom;
+	const uint8_t *val = attr_esi_label_next(attr, NULL);
 
-	ecom = bgp_attr_get_ecommunity(attr);
-	if (!ecom || !ecom->size)
+	if (!val)
 		return false;
 
-	for (i = 0; i < ecom->size; i++) {
-		uint8_t *pnt = NULL;
-		uint8_t type = 0;
-		uint8_t sub_type = 0;
+	/* behind the type, the flags and two reserved octets */
+	*label = 0;
+	memcpy(label, val + 5, BGP_LABEL_BYTES);
+	return true;
+}
 
-		pnt = (ecom->val + (i * ECOMMUNITY_SIZE));
-		type = *pnt++;
-		sub_type = *pnt++;
+bool bgp_attr_esi_single_active(const struct attr *attr)
+{
+	const uint8_t *val = NULL;
 
-		if (!(type == ECOMMUNITY_ENCODE_EVPN &&
-		      sub_type == ECOMMUNITY_EVPN_SUBTYPE_ESI_LABEL))
-			continue;
-
-		/* Skip the flags and the two reserved octets */
-		pnt += 3;
-		*label = 0;
-		memcpy(label, pnt, BGP_LABEL_BYTES);
-		return true;
-	}
+	while ((val = attr_esi_label_next(attr, val)))
+		if (CHECK_FLAG(val[2], ESI_LABEL_FLAG_SINGLE_ACTIVE))
+			return true;
 	return false;
 }
 

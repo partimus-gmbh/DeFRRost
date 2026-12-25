@@ -17,6 +17,7 @@ CASES = [
     "both",
     "every change between the four",
     "the ES route says something else",
+    "the segment is single-active or not",
     "every order of five events",
     "found: only next hops are told",
     "found: the VTEP ends with its next hop",

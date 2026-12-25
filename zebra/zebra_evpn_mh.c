@@ -22,6 +22,8 @@
 #include "vxlan.h"
 #include "zapi_evpn.h"
 
+#include "lib/evpn_es_forward.h"
+
 #include "zebra/zebra_router.h"
 #include "zebra/debug.h"
 #include "zebra/interface.h"
@@ -51,6 +53,7 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZES, "Ethernet Segment");
 DEFINE_MTYPE_STATIC(ZEBRA, ZES_EVI, "ES info per-EVI");
 DEFINE_MTYPE_STATIC(ZEBRA, ZMH_INFO, "MH global info");
 DEFINE_MTYPE_STATIC(ZEBRA, ZES_VTEP, "VTEP attached to the ES");
+DEFINE_MTYPE_STATIC(ZEBRA, ZES_FWD, "Way to the MACs of a node on an ES");
 DEFINE_MTYPE_STATIC(ZEBRA, L2_NH, "L2 nexthop");
 DEFINE_MTYPE_STATIC(ZEBRA, MH_VTEP, "EVPN MH peer VTEP");
 
@@ -1366,41 +1369,20 @@ void zebra_evpn_if_renamed(struct zebra_if *zif)
  *   A L2 NH entry is programmed in the kernel for every ES-VTEP entry. This
  * NH is then added to the L2-ECMP-NHG associated with the ES.
  */
-static uint32_t zebra_evpn_nhid_alloc(struct zebra_evpn_es *es)
+static uint32_t zebra_evpn_nhid_alloc(uint32_t type_bit)
 {
 	uint32_t id;
-	uint32_t nh_id;
 
 	bf_assign_index(zmh_info->nh_id_bitmap, id);
-
-	if (!id)
-		return 0;
-
-	if (es) {
-		nh_id = id | EVPN_NHG_ID_TYPE_BIT;
-		/* Add to NHG hash */
-		es->nhg_id = nh_id;
-		(void)hash_get(zmh_info->nhg_table, es, hash_alloc_intern);
-	} else {
-		nh_id = id | EVPN_NH_ID_TYPE_BIT;
-	}
-
-	return nh_id;
+	return id ? id | type_bit : 0;
 }
 
-static void zebra_evpn_nhid_free(uint32_t nh_id, struct zebra_evpn_es *es)
+static void zebra_evpn_nhid_free(uint32_t nh_id)
 {
 	uint32_t id = (nh_id & EVPN_NH_ID_VAL_MASK);
 
-	if (!id)
-		return;
-
-	if (es) {
-		hash_release(zmh_info->nhg_table, es);
-		es->nhg_id = 0;
-	}
-
-	bf_release_index(zmh_info->nh_id_bitmap, id);
+	if (id)
+		bf_release_index(zmh_info->nh_id_bitmap, id);
 }
 
 /* Reserve bitmap index for a stale FDB NH/NHG read from kernel at startup,
@@ -1458,37 +1440,21 @@ static bool zebra_evpn_nh_ip_cmp(const void *p1, const void *p2)
 	return ipaddr_is_same(&nh1->vtep_ip, &nh2->vtep_ip);
 }
 
-static unsigned int zebra_evpn_nhg_hash_keymake(const void *p)
-{
-	const struct zebra_evpn_es *es = p;
-
-	return jhash_1word(es->nhg_id, 0);
-}
-
-static bool zebra_evpn_nhg_cmp(const void *p1, const void *p2)
-{
-	const struct zebra_evpn_es *es1 = p1;
-	const struct zebra_evpn_es *es2 = p2;
-
-	if (es1 == NULL && es2 == NULL)
-		return true;
-
-	if (es1 == NULL || es2 == NULL)
-		return false;
-
-	return (es1->nhg_id == es2->nhg_id);
-}
-
-/* Lookup ES using the NHG id associated with it */
+/* The ES that the group is of. Only a refused group is looked for. */
 static struct zebra_evpn_es *zebra_evpn_nhg_find(uint32_t nhg_id)
 {
+	const struct zebra_evpn_es_fwd *fwd;
+	const struct listnode *node;
 	struct zebra_evpn_es *es;
-	struct zebra_evpn_es tmp;
 
-	tmp.nhg_id = nhg_id;
-	es = hash_lookup(zmh_info->nhg_table, &tmp);
-
-	return es;
+	RB_FOREACH (es, zebra_es_rb_head, &zmh_info->es_rb_tree) {
+		if (es->nhg_id == nhg_id)
+			return es;
+		for (ALL_LIST_ELEMENTS_RO(es->fwd_list, node, fwd))
+			if (fwd->nhg_id == nhg_id)
+				return es;
+	}
+	return NULL;
 }
 
 /* update remote macs associated with the ES */
@@ -1622,7 +1588,7 @@ static struct zebra_evpn_l2_nh *zebra_evpn_l2_nh_find(const struct ipaddr *vtep_
 	return nh;
 }
 
-static struct zebra_evpn_l2_nh *zebra_evpn_l2_nh_alloc(struct ipaddr *vtep_ip)
+static struct zebra_evpn_l2_nh *zebra_evpn_l2_nh_alloc(const struct ipaddr *vtep_ip)
 {
 	struct zebra_evpn_l2_nh *nh;
 
@@ -1630,7 +1596,7 @@ static struct zebra_evpn_l2_nh *zebra_evpn_l2_nh_alloc(struct ipaddr *vtep_ip)
 	nh->vtep_ip = *vtep_ip;
 	(void)hash_get(zmh_info->nh_ip_table, nh, hash_alloc_intern);
 
-	nh->nh_id = zebra_evpn_nhid_alloc(NULL);
+	nh->nh_id = zebra_evpn_nhid_alloc(EVPN_NH_ID_TYPE_BIT);
 	if (!nh->nh_id) {
 		hash_release(zmh_info->nh_ip_table, nh);
 		XFREE(MTYPE_L2_NH, nh);
@@ -1648,9 +1614,27 @@ static void zebra_evpn_l2_nh_free(struct zebra_evpn_l2_nh *nh)
 	/* delete the NH from the dataplane */
 	dplane_nh_fdb_del(nh->nh_id);
 
-	zebra_evpn_nhid_free(nh->nh_id, NULL);
+	zebra_evpn_nhid_free(nh->nh_id);
 	hash_release(zmh_info->nh_ip_table, nh);
 	XFREE(MTYPE_L2_NH, nh);
+}
+
+static struct zebra_evpn_l2_nh *zebra_evpn_l2_nh_ref(const struct ipaddr *vtep_ip)
+{
+	struct zebra_evpn_l2_nh *nh = zebra_evpn_l2_nh_find(vtep_ip);
+
+	if (!nh)
+		nh = zebra_evpn_l2_nh_alloc(vtep_ip);
+	if (nh)
+		++nh->ref_cnt;
+	return nh;
+}
+
+/* The kernel ends a group with its last nexthop: each has to have left this one */
+static void zebra_evpn_l2_nh_deref(struct zebra_evpn_l2_nh *nh)
+{
+	if (!--nh->ref_cnt)
+		zebra_evpn_l2_nh_free(nh);
 }
 
 /* Record the async result of a per-VTEP L2 NH install. */
@@ -1733,28 +1717,165 @@ void zebra_evpn_l2_nh_dplane_result(struct zebra_dplane_ctx *ctx)
 		zebra_evpn_l2_nh_install_result(ctx, id, status);
 }
 
+/* ---- the ways to the MACs of a single-active ES ---- */
+
+static bool zebra_evpn_es_is_single_active(const struct zebra_evpn_es *es)
+{
+	return evpn_es_mode(es->single_active_cnt) == EVPN_ES_SINGLE_ACTIVE;
+}
+
+/* The nexthop that the group is to have, NULL: none */
+static const struct ipaddr *zebra_evpn_es_fwd_to(const struct zebra_evpn_es_fwd *fwd,
+						 enum evpn_es_answer *answer)
+{
+	const struct zebra_evpn_es_vtep *es_vtep;
+	const struct listnode *node;
+	struct evpn_es_seen seen = {};
+
+	for (ALL_LIST_ELEMENTS_RO(fwd->es->es_vtep_list, node, es_vtep))
+		if (es_vtep->nh)
+			evpn_es_see(&seen, &fwd->reporter, &es_vtep->vtep_ip);
+	*answer = evpn_es_forward(EVPN_ES_SINGLE_ACTIVE, &seen);
+	return evpn_es_forward_to(*answer, &fwd->reporter, &seen);
+}
+
+static void zebra_evpn_es_fwd_update(struct zebra_evpn_es_fwd *fwd)
+{
+	struct zebra_evpn_l2_nh *had = fwd->nh;
+	enum evpn_es_answer answer;
+	const struct ipaddr *to = zebra_evpn_es_fwd_to(fwd, &answer);
+	uint8_t steps = evpn_es_forward_step(EVPN_ES_SINGLE_ACTIVE, had ? &had->vtep_ip : NULL, to);
+	struct nh_grp member = {};
+	struct listnode *node;
+	struct zebra_mac *mac;
+
+	if (!steps || !fwd->nhg_id)
+		return;
+	fwd->nh = to ? zebra_evpn_l2_nh_ref(to) : NULL;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_NH)
+		zlog_debug("es %s nhg %u of the MACs of %pIA: %pIA", fwd->es->esi_str, fwd->nhg_id,
+			   &fwd->reporter, to);
+	if (CHECK_FLAG(steps, EVPN_ES_STEP_SEND)) {
+		member.id = fwd->nh->nh_id;
+		dplane_nhg_fdb_add(fwd->nhg_id, 1, &member);
+	}
+	if (CHECK_FLAG(steps, EVPN_ES_STEP_HOSTS))
+		for (ALL_LIST_ELEMENTS_RO(fwd->es->mac_list, node, mac))
+			if (mac->es_fwd == fwd)
+				zebra_evpn_mac_fwd_changed(mac);
+	if (CHECK_FLAG(steps, EVPN_ES_STEP_DELETE)) {
+		zfdb_rows_group_ends(fwd->nhg_id);
+		dplane_nh_fdb_del(fwd->nhg_id);
+	}
+	if (had)
+		zebra_evpn_l2_nh_deref(had);
+}
+
+/* The ES's nexthops are other ones: its group follows, and that of each way */
+static void zebra_evpn_es_nexthops_changed(struct zebra_evpn_es *es)
+{
+	struct zebra_evpn_es_fwd *fwd;
+	struct listnode *node;
+
+	zebra_evpn_nhg_update(es);
+	/* one without a MAC is about to end, or looks for itself when it gets one */
+	for (ALL_LIST_ELEMENTS_RO(es->fwd_list, node, fwd))
+		if (fwd->mac_cnt)
+			zebra_evpn_es_fwd_update(fwd);
+}
+
+static void zebra_evpn_es_fwd_free(struct zebra_evpn_es_fwd *fwd)
+{
+	event_cancel(&fwd->t_end);
+	list_delete_node(fwd->es->fwd_list, &fwd->es_listnode);
+	if (fwd->nh) {
+		zfdb_rows_group_ends(fwd->nhg_id);
+		dplane_nh_fdb_del(fwd->nhg_id);
+		zebra_evpn_l2_nh_deref(fwd->nh);
+	}
+	zebra_evpn_nhid_free(fwd->nhg_id);
+	XFREE(MTYPE_ZES_FWD, fwd);
+}
+
+static void zebra_evpn_es_fwd_end(struct event *event)
+{
+	struct zebra_evpn_es_fwd *fwd = EVENT_ARG(event);
+
+#ifdef DEV_BUILD
+	const struct listnode *node;
+	const struct zebra_mac *mac;
+
+	for (ALL_LIST_ELEMENTS_RO(fwd->es->mac_list, node, mac))
+		assert(mac->es_fwd != fwd);
+#endif
+	zebra_evpn_es_fwd_free(fwd);
+}
+
+/* The way to the MACs of reporter, made if there is none, with the nexthop of now */
+static struct zebra_evpn_es_fwd *zebra_evpn_es_fwd_get(struct zebra_evpn_es *es,
+						       const struct ipaddr *reporter)
+{
+	struct zebra_evpn_es_fwd *fwd;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->fwd_list, node, fwd))
+		if (ipaddr_is_same(&fwd->reporter, reporter))
+			break;
+	if (!fwd) {
+		fwd = XCALLOC(MTYPE_ZES_FWD, sizeof(*fwd));
+		fwd->es = es;
+		fwd->reporter = *reporter;
+		fwd->nhg_id = zebra_evpn_nhid_alloc(EVPN_NHG_ID_TYPE_BIT);
+		listnode_init(&fwd->es_listnode, fwd);
+		listnode_add(es->fwd_list, &fwd->es_listnode);
+	}
+	if (!fwd->mac_cnt)
+		zebra_evpn_es_fwd_update(fwd);
+	return fwd;
+}
+
+void zebra_evpn_mac_es_fwd_set(struct zebra_mac *mac)
+{
+	struct zebra_evpn_es_fwd *was = mac->es_fwd, *fwd = NULL;
+
+	if (mac->es && zebra_evpn_es_is_single_active(mac->es) &&
+	    CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) && !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+		fwd = zebra_evpn_es_fwd_get(mac->es, &mac->reporter);
+	if (fwd == was)
+		return;
+
+	mac->es_fwd = fwd;
+	if (fwd && !fwd->mac_cnt++)
+		event_cancel(&fwd->t_end);
+	/* not at once: the caller can be in the middle of a change of the MAC */
+	if (was && !--was->mac_cnt)
+		event_add_event(zrouter.master, zebra_evpn_es_fwd_end, was, 0, &was->t_end);
+}
+
+uint32_t zebra_evpn_mac_es_group(const struct zebra_mac *mac)
+{
+	/* a local one goes to all peers of the ES, as in an all-active one */
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) || !zebra_evpn_es_is_single_active(mac->es))
+		return CHECK_FLAG(mac->es->flags, ZEBRA_EVPNES_NHG_ACTIVE) ? mac->es->nhg_id : 0;
+	return mac->es_fwd && mac->es_fwd->nh ? mac->es_fwd->nhg_id : 0;
+}
+
 static void zebra_evpn_l2_nh_es_vtep_ref(struct zebra_evpn_es_vtep *es_vtep)
 {
 	if (es_vtep->nh)
 		return;
 
-	es_vtep->nh = zebra_evpn_l2_nh_find(&es_vtep->vtep_ip);
-	if (!es_vtep->nh)
-		es_vtep->nh = zebra_evpn_l2_nh_alloc(&es_vtep->vtep_ip);
-
+	es_vtep->nh = zebra_evpn_l2_nh_ref(&es_vtep->vtep_ip);
 	if (!es_vtep->nh) {
 		zlog_warn("es %s vtep %pIA nh ref failed", es_vtep->es->esi_str, &es_vtep->vtep_ip);
 		return;
 	}
 
-	++es_vtep->nh->ref_cnt;
-
 	if (IS_ZEBRA_DEBUG_EVPN_MH_NH)
 		zlog_debug("es %s vtep %pIA nh %u ref %u", es_vtep->es->esi_str, &es_vtep->vtep_ip,
 			   es_vtep->nh->nh_id, es_vtep->nh->ref_cnt);
 
-	/* add the NH to the parent NHG */
-	zebra_evpn_nhg_update(es_vtep->es);
+	zebra_evpn_es_nexthops_changed(es_vtep->es);
 }
 
 static void zebra_evpn_l2_nh_es_vtep_deref(struct zebra_evpn_es_vtep *es_vtep)
@@ -1765,19 +1886,13 @@ static void zebra_evpn_l2_nh_es_vtep_deref(struct zebra_evpn_es_vtep *es_vtep)
 		return;
 
 	es_vtep->nh = NULL;
-	if (nh->ref_cnt)
-		--nh->ref_cnt;
-
 	if (IS_ZEBRA_DEBUG_EVPN_MH_NH)
-		zlog_debug("es %s vtep %pIA nh %u deref %u", es_vtep->es->esi_str,
+		zlog_debug("es %s vtep %pIA nh %u deref, ref %u", es_vtep->es->esi_str,
 			   &es_vtep->vtep_ip, nh->nh_id, nh->ref_cnt);
 
-	/* remove the NH from the parent NHG */
-	zebra_evpn_nhg_update(es_vtep->es);
-
-	/* uninstall the NH */
-	if (!nh->ref_cnt)
-		zebra_evpn_l2_nh_free(nh);
+	/* the groups let it go first */
+	zebra_evpn_es_nexthops_changed(es_vtep->es);
+	zebra_evpn_l2_nh_deref(nh);
 }
 
 /*****************************************************************************/
@@ -1826,6 +1941,8 @@ static void zebra_evpn_es_vtep_free(struct zebra_evpn_es_vtep *es_vtep)
 
 	zebra_evpn_es_vtep_local_clear(es_vtep);
 	list_delete_node(es->es_vtep_list, &es_vtep->es_listnode);
+	if (evpn_es_say(&es->single_active_cnt, &es_vtep->single_active, false))
+		zfdb_dev_kick_es(es);
 	/* update the L2-NHG associated with the ES */
 	zebra_evpn_l2_nh_es_vtep_deref(es_vtep);
 	XFREE(MTYPE_ZES_VTEP, es_vtep);
@@ -2098,12 +2215,16 @@ static void zebra_evpn_es_vtep_facts_set(struct zebra_evpn_es *es,
 					 struct zebra_evpn_es_vtep *es_vtep,
 					 const struct zevpn_es_vtep_facts *facts)
 {
+	bool other_mode;
+
 	if (!zevpn_es_vtep_there(facts)) {
 		zebra_evpn_es_vtep_del(es, &es_vtep->vtep_ip);
 		return;
 	}
 
 	es_vtep->facts = *facts;
+	other_mode = evpn_es_say(&es->single_active_cnt, &es_vtep->single_active,
+				 facts->single_active);
 	zebra_evpn_es_vtep_local_sync(es_vtep);
 	/* the role goes first: the group tells the port when it is the first next hop */
 	zebra_evpn_es_role_update(es, __func__);
@@ -2112,6 +2233,8 @@ static void zebra_evpn_es_vtep_facts_set(struct zebra_evpn_es *es,
 		zebra_evpn_l2_nh_es_vtep_ref(es_vtep);
 	else
 		zebra_evpn_l2_nh_es_vtep_deref(es_vtep);
+	if (other_mode)
+		zfdb_dev_kick_es(es);
 	zebra_evpn_es_port_sync(es, __func__);
 }
 
@@ -2164,8 +2287,11 @@ static struct zebra_evpn_es *zebra_evpn_es_new(const esi_t *esi)
 	es->mac_list = list_new();
 	listset_app_node_mem(es->mac_list);
 
+	es->fwd_list = list_new();
+	listset_app_node_mem(es->fwd_list);
+
 	/* reserve a NHG  */
-	es->nhg_id = zebra_evpn_nhid_alloc(es);
+	es->nhg_id = zebra_evpn_nhid_alloc(EVPN_NHG_ID_TYPE_BIT);
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es %s nhg %u new", es->esi_str, es->nhg_id);
@@ -2180,6 +2306,8 @@ static struct zebra_evpn_es *zebra_evpn_es_new(const esi_t *esi)
 static void zebra_evpn_es_free(struct zebra_evpn_es **esp)
 {
 	struct zebra_evpn_es *es = *esp;
+	struct listnode *node, *nnode;
+	struct zebra_evpn_es_fwd *fwd;
 
 	/* If the ES has a local or remote reference it cannot be freed.
 	 * Free is also prevented if there are MAC entries referencing
@@ -2198,12 +2326,15 @@ static void zebra_evpn_es_free(struct zebra_evpn_es **esp)
 		zfdb_rows_group_ends(es->nhg_id);
 		dplane_nh_fdb_del(es->nhg_id);
 	}
-	zebra_evpn_nhid_free(es->nhg_id, es);
+	zebra_evpn_nhid_free(es->nhg_id);
+	for (ALL_LIST_ELEMENTS(es->fwd_list, node, nnode, fwd))
+		zebra_evpn_es_fwd_free(fwd);
 
 	/* cleanup resources maintained against the ES */
 	list_delete(&es->es_evi_list);
 	list_delete(&es->es_vtep_list);
 	list_delete(&es->mac_list);
+	list_delete(&es->fwd_list);
 
 	/* remove from the VNI-ESI rb tree */
 	RB_REMOVE(zebra_es_rb_head, &zmh_info->es_rb_tree, es);
@@ -2861,6 +2992,7 @@ int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t 
 		.df_alg = df_alg,
 		.df_pref = df_pref,
 		.next_hop = CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_NEXT_HOP),
+		.single_active = CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE),
 	};
 	char buf[ESI_STR_LEN];
 
@@ -3366,6 +3498,49 @@ static void zebra_evpn_es_json_vtep_fill(struct zebra_evpn_es *es,
 	}
 }
 
+/* Of a single-active ES: for each node that reports MACs the one that frames for them go to */
+static void zebra_evpn_es_show_forwarders(struct vty *vty, const struct zebra_evpn_es *es,
+					  json_object *json)
+{
+	static const char *const answers[] = {
+		[EVPN_ES_TO_NONE] = "none",
+		[EVPN_ES_TO_ALL] = "all",
+		[EVPN_ES_TO_REPORTER] = "reporter",
+		[EVPN_ES_TO_BACKUP] = "backup",
+	};
+	json_object *json_fwds = json ? json_object_new_array() : NULL;
+	const struct zebra_evpn_es_fwd *fwd;
+	const struct listnode *node;
+	enum evpn_es_answer answer;
+	json_object *json_fwd;
+
+	for (ALL_LIST_ELEMENTS_RO(es->fwd_list, node, fwd)) {
+		/* one about to end */
+		if (!fwd->mac_cnt)
+			continue;
+		zebra_evpn_es_fwd_to(fwd, &answer);
+		if (!json) {
+			vty_out(vty, " MACs of %pIA: %u, to ", &fwd->reporter, fwd->mac_cnt);
+			if (fwd->nh)
+				vty_out(vty, "%pIA (%s)", &fwd->nh->vtep_ip, answers[answer]);
+			else
+				vty_out(vty, "none");
+			vty_out(vty, ", nexthop group %u\n", fwd->nhg_id);
+			continue;
+		}
+		json_fwd = json_object_new_object();
+		json_object_string_addf(json_fwd, "reporter", "%pIA", &fwd->reporter);
+		json_object_string_add(json_fwd, "answer", answers[answer]);
+		if (fwd->nh)
+			json_object_string_addf(json_fwd, "vtep", "%pIA", &fwd->nh->vtep_ip);
+		json_object_int_add(json_fwd, "nexthopGroup", fwd->nhg_id);
+		json_object_int_add(json_fwd, "macCount", fwd->mac_cnt);
+		json_object_array_add(json_fwds, json_fwd);
+	}
+	if (json)
+		json_object_object_add(json, "forwarders", json_fwds);
+}
+
 static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 				     json_object *json_array)
 {
@@ -3492,6 +3667,10 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 						      sizeof(thread_buf),
 						      es->df_delay_timer));
 		json_object_int_add(json, "nexthopGroup", es->nhg_id);
+		json_object_string_add(json, "redundancyMode",
+				       zebra_evpn_es_is_single_active(es) ? "single-active"
+									  : "all-active");
+		zebra_evpn_es_show_forwarders(vty, es, json);
 		if (listcount(es->es_vtep_list)) {
 			json_vteps = json_object_new_array();
 			zebra_evpn_es_json_vtep_fill(es, json_vteps);
@@ -3539,6 +3718,9 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 						      es->df_delay_timer));
 		vty_out(vty, " DF preference: %u\n", es->df_pref);
 		vty_out(vty, " Nexthop group: %u\n", es->nhg_id);
+		vty_out(vty, " Redundancy mode of the peers: %s\n",
+			zebra_evpn_es_is_single_active(es) ? "single-active" : "all-active");
+		zebra_evpn_es_show_forwarders(vty, es, NULL);
 		vty_out(vty, " VTEPs:\n");
 		for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
 			vty_out(vty, "     %pIA", &es_vtep->vtep_ip);
@@ -4226,8 +4408,6 @@ void zebra_evpn_mh_init(void)
 
 	bf_init(zmh_info->nh_id_bitmap, EVPN_NH_ID_MAX);
 	bf_assign_zero_index(zmh_info->nh_id_bitmap);
-	zmh_info->nhg_table = hash_create(zebra_evpn_nhg_hash_keymake,
-					  zebra_evpn_nhg_cmp, "l2 NHG table");
 	zmh_info->nh_ip_table =
 		hash_create(zebra_evpn_nh_ip_hash_keymake, zebra_evpn_nh_ip_cmp,
 			    "l2 NH IP table");
@@ -4255,7 +4435,6 @@ void zebra_evpn_mh_terminate(void)
 	hash_iterate(zmh_info->evpn_vlan_table,
 			zebra_evpn_acc_vl_cleanup_all, NULL);
 	hash_clean_and_free(&zmh_info->evpn_vlan_table, NULL);
-	hash_clean_and_free(&zmh_info->nhg_table, NULL);
 	hash_clean_and_free(&zmh_info->nh_ip_table, NULL);
 	bf_free(zmh_info->nh_id_bitmap);
 

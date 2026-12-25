@@ -1164,8 +1164,9 @@ static uint8_t bgp_evpn_arp_nd_zapi(uint8_t evpn_flags)
  */
 /*
  * peer_vtep (add only): the VTEP of the peer whose route this is, for
- * zebra's reports. remote_vtep_ip is the forwarding next hop, written as
- * zero when the ESI is valid: then the ES is the next hop.
+ * zebra's reports and for the way to a host of a single-active ES.
+ * remote_vtep_ip is the forwarding next hop, written as zero when the ESI is
+ * valid: then the ES is the next hop.
  */
 static enum zclient_send_status
 bgp_zebra_send_remote_macip(struct bgp *bgp, struct evpn_bd *vpn, const struct prefix_evpn *p,

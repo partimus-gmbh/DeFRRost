@@ -615,6 +615,14 @@ tests_lib_test_nexthop_iter_SOURCES = tests/lib/test_nexthop_iter.c tests/helper
 EXTRA_DIST += tests/lib/test_nexthop_iter.py
 
 
+check_PROGRAMS += tests/lib/test_evpn_es_forward
+tests_lib_test_evpn_es_forward_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_es_forward_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_evpn_es_forward_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_es_forward_SOURCES = tests/lib/test_evpn_es_forward.c
+EXTRA_DIST += tests/lib/test_evpn_es_forward.py
+
+
 check_PROGRAMS += tests/lib/test_nhg_numbers
 tests_lib_test_nhg_numbers_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_nhg_numbers_CPPFLAGS = $(TESTS_CPPFLAGS)

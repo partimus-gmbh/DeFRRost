@@ -63,6 +63,15 @@ extern bool bgp_attr_rmac(struct attr *attr, struct ethaddr *rmac);
  */
 extern void bgp_attr_evpn_encaps(const struct attr *attr, bool *named, bool *vxlan);
 extern bool bgp_attr_esi_label(struct attr *attr, mpls_label_t *label);
+
+/* the flags octet of the ESI Label extended community */
+#define ESI_LABEL_FLAG_SINGLE_ACTIVE (1 << 0)
+/*
+ * An Ethernet A-D per ES route says that its segment is single-active. Without
+ * the community it does not. A route has one of them. Of several one that says
+ * so is enough: they are kept sorted, so which came first is not known.
+ */
+extern bool bgp_attr_esi_single_active(const struct attr *attr);
 extern uint32_t bgp_attr_mac_mobility_seqnum(struct attr *attr);
 extern void bgp_attr_default_gw(struct attr *attr);
 
