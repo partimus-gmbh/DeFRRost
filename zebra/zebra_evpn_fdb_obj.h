@@ -6,8 +6,9 @@
  * A MAC behind the network has two rows in the kernel, one in the VXLAN
  * device and one in the bridge. zebra_evpn_fdb.h and zebra_evpn_fdb_br.h say
  * what is wanted in each and which messages bring it there, and
- * zebra_evpn_neigh_row.h does for the row of an address on an SVI. Common to
- * all three is when an operation is sent: the main thread keeps an object for each key
+ * zebra_evpn_neigh_row.h does for the row of an address on an SVI. A row of
+ * the VXLAN device can point to a group of next hops, see zebra_evpn_nhg.h.
+ * Common to all is when an operation is sent: the main thread keeps an object for each key
  * with a row of zebra or with work left. It has no copy of what is wanted,
  * that is read when an operation is sent.
  *
@@ -47,6 +48,8 @@ struct zfdb_key {
 		vni_t vni;
 		/* of a bridge's row, 0 without VLAN filtering */
 		uint32_t vlan;
+		/* of a next hop or group, the only part its key has */
+		uint32_t number;
 	};
 	/* zero in the key of a neighbor */
 	struct ethaddr mac;
@@ -144,6 +147,8 @@ struct zfdb_event {
 	bool stands;
 	bool failed;
 	bool ends;
+	/* answer: the next operation is due at once, without a pause */
+	bool again;
 };
 
 struct zfdb_do {
@@ -218,6 +223,7 @@ struct zfdb_kind {
 /* What the table asks of the caller, whatever its kind */
 struct zfdb_calls {
 	int64_t (*now)(void *arg);
+	/* NULL: the keys have no device */
 	bool (*device_lives)(void *arg, ifindex_t ifindex, int64_t incarnation);
 	void (*forget)(void *arg, uint32_t request);
 	/* something is due: call zfdb_turns_look(), nothing is sent in here */
@@ -232,6 +238,8 @@ struct zfdb_calls {
 /* The errnos that are told apart, any other is counted with the last one */
 #define ZFDB_KINDS 16
 
+struct zfdb_turns;
+
 struct zfdb_table {
 	const struct zfdb_kind *kind;
 	const struct zfdb_calls *calls;
@@ -245,6 +253,8 @@ struct zfdb_table {
 	/* the records of gateway sets, of the bridge's kind alone */
 	struct zfdb_gws_head gws;
 	uint64_t orders;
+	/* whose next hops and groups go in front of each operation, or NULL */
+	const struct zfdb_turns *turns;
 	/* the timer takes nothing before */
 	int64_t turn_from;
 	struct {
@@ -317,10 +327,21 @@ struct zfdb_turns {
 	struct zfdb_table *device;
 	/* or NULL */
 	struct zfdb_table *neigh;
+	/* set by zfdb_turns_things(), or NULL */
+	struct zfdb_table *hops;
+	struct zfdb_table *groups;
 	/* the call is on its way */
 	bool planned;
 };
 
+/*
+ * The tables of what the rows name. A row that is sent in any way finds what
+ * is due there in front of it, next hops first, so none names what was not
+ * asked for. Neither waits for room: the rows can wait for a read of the whole
+ * FDB, and a new peer does not.
+ */
+extern void zfdb_turns_things(struct zfdb_turns *turns, struct zfdb_table *hops,
+			      struct zfdb_table *groups);
 /*
  * Something is due, or an answer has come and there is room: plan a turn if
  * one is needed. While none is planned and something is due, there is no room
@@ -343,6 +364,9 @@ extern void zfdb_turns_take(struct zfdb_turns *turns);
 extern void zfdb_turns_group(struct zfdb_turns *turns, uint32_t group);
 
 extern size_t zfdb_table_count(const struct zfdb_table *table);
+/* An operation is to be sent, or waits for the end of a pause */
+extern bool zfdb_table_has_due(const struct zfdb_table *table);
+extern bool zfdb_table_on_hold(const struct zfdb_table *table);
 /* How many objects of the device's VNI are not known to have their row, or none */
 extern unsigned int zfdb_table_open(struct zfdb_table *table, ifindex_t ifindex,
 				    int64_t incarnation, uint32_t vni);
@@ -364,6 +388,10 @@ static inline bool zfdb_row_known(uint32_t wished, uint32_t service)
 extern void zfdb_table_setup(struct zfdb_table *table, const struct zfdb_kind *kind,
 			     const struct zfdb_calls *calls, void *arg);
 extern struct zfdb_entry *zfdb_table_entry(struct zfdb_table *table, const struct zfdb_key *key);
+/* The one behind entry, or the first one behind NULL */
+extern struct zfdb_entry *zfdb_table_next(struct zfdb_table *table, struct zfdb_entry *entry);
+/* Send what goes in front of an operation of the table, see zfdb_turns_things() */
+extern void zfdb_table_front(struct zfdb_table *table);
 /* The entry behind the kick, NULL if there is none */
 extern struct zfdb_entry *zfdb_table_kicked(struct zfdb_table *table, const struct zfdb_key *key);
 /* zfdb_table_kick() right behind zfdb_table_entry(): entry is what that has found, or NULL */

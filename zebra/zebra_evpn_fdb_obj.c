@@ -50,7 +50,7 @@ static void obj_answer(struct zfdb_obj *obj, const struct zfdb_event *ev)
 		obj->state = ev->ends ? ZFDB_NONE : ZFDB_SETTLED;
 	}
 	/* a pause holds if the wish turns out to be the same one */
-	if (changed)
+	if (changed || ev->again)
 		obj->state = ZFDB_DUE;
 }
 
@@ -280,6 +280,32 @@ struct zfdb_entry *zfdb_table_entry(struct zfdb_table *table, const struct zfdb_
 	return zfdb_rows_find(&table->rows, &ref);
 }
 
+struct zfdb_entry *zfdb_table_next(struct zfdb_table *table, struct zfdb_entry *entry)
+{
+	return entry ? zfdb_rows_next(&table->rows, entry) : zfdb_rows_first(&table->rows);
+}
+
+void zfdb_table_front(struct zfdb_table *table)
+{
+	if (!table->turns)
+		return;
+	/* a next hop that is sent can make its groups due, and nothing goes the other way */
+	zfdb_table_send_due(table->turns->hops);
+	zfdb_table_send_due(table->turns->groups);
+}
+
+/* The operation of the entry if one is due, with its wish read now */
+static void table_send(struct zfdb_table *table, struct zfdb_entry *entry)
+{
+	table->kind->send(table, entry, ZFDB_EV_SEND);
+}
+
+static bool device_lives(const struct zfdb_table *table, const struct zfdb_key *key)
+{
+	return !table->calls->device_lives ||
+	       table->calls->device_lives(table->arg, key->ifindex, key->incarnation);
+}
+
 /* The first entry of the device from the VNI on */
 static struct zfdb_entry *entry_find_from(struct zfdb_table *table, ifindex_t ifindex,
 					  int64_t incarnation, uint32_t vni)
@@ -306,7 +332,7 @@ static struct zfdb_entry *table_kicked(struct zfdb_table *table, const struct zf
 	if (table->stopped || !table->kind->is_key(key))
 		return NULL;
 	if (!entry) {
-		if (!table->calls->device_lives(table->arg, key->ifindex, key->incarnation))
+		if (!device_lives(table, key))
 			return NULL;
 		ev.device_lives = true;
 		entry = table->kind->make();
@@ -326,7 +352,7 @@ struct zfdb_entry *zfdb_table_take_in(struct zfdb_table *table, const struct zfd
 	struct zfdb_entry *entry;
 
 	if (table->stopped || !table->kind->is_key(key) || zfdb_table_entry(table, key) ||
-	    !table->calls->device_lives(table->arg, key->ifindex, key->incarnation))
+	    !device_lives(table, key))
 		return NULL;
 	entry = table->kind->make();
 	entry->key = *key;
@@ -365,7 +391,8 @@ void zfdb_table_write(struct zfdb_table *table, const struct zfdb_key *key)
 
 	if (!entry)
 		return;
-	table->kind->send(table, entry, ZFDB_EV_SEND);
+	zfdb_table_front(table);
+	table_send(table, entry);
 	table_wake_at(table);
 }
 
@@ -429,7 +456,8 @@ void zfdb_table_send_key(struct zfdb_table *table, const struct zfdb_key *key)
 
 	if (!entry || entry->obj->state != ZFDB_DUE)
 		return;
-	table->kind->send(table, entry, ZFDB_EV_SEND);
+	zfdb_table_front(table);
+	table_send(table, entry);
 	table_wake_at(table);
 }
 
@@ -437,9 +465,10 @@ void zfdb_table_send_due(struct zfdb_table *table)
 {
 	struct zfdb_entry *entry;
 
+	zfdb_table_front(table);
 	/* one that was sent is out or on hold */
 	while ((entry = zfdb_due_first(&table->due)))
-		table->kind->send(table, entry, ZFDB_EV_SEND);
+		table_send(table, entry);
 	table_wake_at(table);
 }
 
@@ -460,7 +489,8 @@ void zfdb_table_turn(struct zfdb_table *table)
 		if (!entry || entry->obj->next_try > now)
 			break;
 		zfdb_table_step(table, entry, &ev, &todo);
-		table->kind->send(table, entry, ZFDB_EV_SEND);
+		zfdb_table_front(table);
+		table_send(table, entry);
 		sent++;
 	}
 	if (sent)
@@ -480,6 +510,20 @@ static struct zfdb_table *turns_next(const struct zfdb_turns *turns)
 	return NULL;
 }
 
+static bool turns_things_due(const struct zfdb_turns *turns)
+{
+	return turns->hops &&
+	       (zfdb_table_has_due(turns->hops) || zfdb_table_has_due(turns->groups));
+}
+
+void zfdb_turns_things(struct zfdb_turns *turns, struct zfdb_table *hops, struct zfdb_table *groups)
+{
+	turns->hops = hops;
+	turns->groups = groups;
+	turns->bridge->turns = turns;
+	turns->device->turns = turns;
+}
+
 static bool turns_room(const struct zfdb_turns *turns)
 {
 	return turns->calls->out(turns->arg) + ZFDB_OUT_EACH <= turns->out_max;
@@ -487,7 +531,9 @@ static bool turns_room(const struct zfdb_turns *turns)
 
 void zfdb_turns_look(struct zfdb_turns *turns)
 {
-	if (turns->planned || !turns_next(turns) || !turns_room(turns))
+	if (turns->planned)
+		return;
+	if (!turns_things_due(turns) && (!turns_next(turns) || !turns_room(turns)))
 		return;
 	turns->planned = true;
 	turns->calls->plan(turns->arg);
@@ -499,17 +545,24 @@ void zfdb_turns_take(struct zfdb_turns *turns)
 	unsigned int n;
 
 	turns->planned = false;
+	zfdb_table_front(turns->bridge);
 	/* a key that is asleep or on hold has its place in the turn too, and nothing is out for it */
 	for (n = 0; n < turns->out_max && turns_room(turns); n++) {
 		table = turns_next(turns);
 		if (!table)
 			break;
-		table->kind->send(table, zfdb_due_first(&table->due), ZFDB_EV_SEND);
+		table_send(table, zfdb_due_first(&table->due));
+		/* a row that let go of a group can have made its end due */
+		zfdb_table_front(table);
 	}
 	table_wake_at(turns->bridge);
 	table_wake_at(turns->device);
 	if (turns->neigh)
 		table_wake_at(turns->neigh);
+	if (turns->hops) {
+		table_wake_at(turns->hops);
+		table_wake_at(turns->groups);
+	}
 	zfdb_turns_look(turns);
 }
 
@@ -519,7 +572,7 @@ static void table_send_group(struct zfdb_table *table, uint32_t group)
 
 	frr_each_safe (zfdb_due, &table->due, entry)
 		if (table->kind->to_group(entry, group))
-			table->kind->send(table, entry, ZFDB_EV_SEND);
+			table_send(table, entry);
 	table_wake_at(table);
 }
 
@@ -569,6 +622,16 @@ bool zfdb_table_refused(struct zfdb_table *table, int err)
 size_t zfdb_table_count(const struct zfdb_table *table)
 {
 	return zfdb_rows_count(&table->rows);
+}
+
+bool zfdb_table_has_due(const struct zfdb_table *table)
+{
+	return zfdb_due_count(&table->due);
+}
+
+bool zfdb_table_on_hold(const struct zfdb_table *table)
+{
+	return zfdb_held_count(&table->held);
 }
 
 void zfdb_table_fini(struct zfdb_table *table)
