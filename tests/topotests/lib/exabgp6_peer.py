@@ -220,6 +220,9 @@ class Peer:
             n = m["neighbor"]
             if m.get("type") != "update" or n.get("direction") != "receive":
                 continue
+            if "header" not in m:
+                # ExaBGP's own, see rib()
+                continue
             raw = bytes.fromhex(m["header"][2:] + m["body"][2:])
             out.append((evpn_wire.update(evpn_wire.message(raw)), m))
         return out
@@ -271,7 +274,9 @@ class Peer:
                 # a new session: the routes of an earlier one are gone
                 rib = {}
                 continue
-            if m.get("type") != "update":
+            if m.get("type") != "update" or "header" not in m:
+                # without octets it is no message of the peer: ExaBGP drops the
+                # routes of the session before at End-of-RIB, and tells of it
                 continue
             raw = bytes.fromhex(m["header"][2:] + m["body"][2:])
             u = evpn_wire.update(evpn_wire.message(raw))

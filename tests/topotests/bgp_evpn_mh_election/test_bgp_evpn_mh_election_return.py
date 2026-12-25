@@ -15,7 +15,7 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.common_config import kill_router_daemons
 from lib.evpn_df_election import DONT_PREEMPT, HIGHEST, LOWEST, say
 from lib.mgmt_edit import edit_ok
 
@@ -188,8 +188,10 @@ def test_a_commit_moves_the_role_back(tgen):
 
 
 def bgpd_restarts(tgen, name):
+    "The new one has its configuration from mgmtd as it is now, and not from the start."
     kill_router_daemons(tgen, name, ["bgpd"], save_config=False)
-    start_router_daemons(tgen, name, ["bgpd"])
+    error = tgen.gears[name].net.startRouterDaemons(["bgpd"], replay_config=False)
+    assert not error, error
     topotest.expect_within(lambda: lab.sessions(tgen), None, 60, "the sessions")
 
 
@@ -230,9 +232,9 @@ def graceful(leaf, on):
 @pytest.mark.parametrize("stays", (True, None), ids=("stays", "unset"))
 @pytest.mark.parametrize("restarts", (True, False), ids=("graceful", "plain"))
 def test_bgpd_restart(tgen, restarts, stays):
-    """bgpd of the forwarder restarts. With the setting that is one move at most: the
-    other leaf takes the role, or not, and keeps it. Without it a graceful restart moves
-    nothing, and another one moves it there and back."""
+    """bgpd of the forwarder restarts. With the setting the role moves once to the other
+    leaf, which keeps it, and never both forward. Without it a graceful restart moves
+    nothing and loses nothing, and another one moves the role there and back."""
     leaf = tgen.gears["leaf1"]
     graceful(leaf, restarts)
     try:
@@ -261,9 +263,11 @@ def test_bgpd_restart(tgen, restarts, stays):
         topotest.logger.info("%s: %s", had, times)
         there, other = LINK["leaf1"], LINK["leaf2"]
         if stays:
-            want = [there, other]
+            assert had == [there, other], times
+            assert not restarts or all(len(got) < 2 for got in seen), times
+        elif restarts:
+            assert all(got == [there] for got in seen), "%s: %s" % (had, times)
         else:
-            want = [there] if restarts else [there, other, there]
-        assert had == want, times
+            assert had == [there, other, there], times
     finally:
         graceful(leaf, False)
