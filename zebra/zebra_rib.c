@@ -1537,9 +1537,15 @@ static void rib_process(struct route_node *rn)
 			 * quick interface flap and zebra was unable to
 			 * finish up processing the down event before
 			 * new up events have come in.
+			 *
+			 * An entry the kernel lost and that has no result yet
+			 * leaves the word about it to the one that takes its
+			 * place.
 			 */
-			if (new_selected && CHECK_FLAG(old_selected->status, ROUTE_ENTRY_REMOVED) &&
-			    RSYSTEM_ROUTE(old_selected->type))
+			if (new_selected &&
+			    ((CHECK_FLAG(old_selected->status, ROUTE_ENTRY_REMOVED) &&
+			      RSYSTEM_ROUTE(old_selected->type)) ||
+			     CHECK_FLAG(old_selected->status, ROUTE_ENTRY_SEND_NHT_REMOVAL)))
 				SET_FLAG(new_selected->status, ROUTE_ENTRY_SEND_NHT_REMOVAL);
 
 			/*

@@ -62,6 +62,49 @@ struct zebra_rnh_ask_step {
 extern struct zebra_rnh_ask_step zebra_rnh_ask_step(struct zebra_rnh_asked asked,
 						    enum zebra_rnh_ask_event ev, uint8_t question);
 
+/* An entry of the RIB, as far as it says something about the prefixes it covers */
+struct zebra_rnh_entry {
+	bool selected;	/* the RIB chose it */
+	bool removed;	/* its owner took it back or sent another one, the RIB did not look yet */
+	bool uninstall; /* the RIB has to take it from the dataplane then */
+	bool queued;	/* the dataplane has a request for it and did not answer yet */
+	bool installed; /* it is in the kernel */
+};
+
+enum zebra_rnh_entry_word {
+	ZEBRA_RNH_ENTRY_NOTHING, /* it is none: another entry can answer, or a covering route */
+	ZEBRA_RNH_ENTRY_ANSWERS, /* its next hops are the answer */
+	ZEBRA_RNH_ENTRY_SILENT,	 /* nothing can be said about what it covers */
+};
+
+/*
+ * A route that is with the dataplane is no prefix without a route: the kernel
+ * can have the entry it takes the place of all the time. The word comes with
+ * the result, and every request has one: behind it the prefix is evaluated,
+ * also when the entry is replaced or gone by then. An entry that goes is in the
+ * kernel until the RIB looks at the prefix, and what the RIB sends then has a
+ * result too.
+ */
+extern enum zebra_rnh_entry_word zebra_rnh_entry_word(const struct zebra_rnh_entry *entry);
+
+/* What an evaluation of a registration found, and what the client knows */
+struct zebra_rnh_look {
+	bool resolved; /* a route answers */
+	bool silent;   /* nothing can be said */
+	bool answered; /* the client's last answer is a route */
+	bool owed;     /* an evaluation by force could say nothing */
+	bool force;    /* this one is by force */
+};
+
+enum zebra_rnh_look_step {
+	ZEBRA_RNH_LOOK_WAIT,	/* the client keeps its answer, by force it is owed one */
+	ZEBRA_RNH_LOOK_NOTHING, /* no route, and it knows */
+	ZEBRA_RNH_LOOK_COMPARE, /* it is told if something changed */
+	ZEBRA_RNH_LOOK_TELL,	/* it is told */
+};
+
+extern enum zebra_rnh_look_step zebra_rnh_look_step(const struct zebra_rnh_look *look);
+
 /*
  * The registration of a prefix by a client session, NULL for the
  * pseudowires: one per question. zebra_add_rnh() finds or makes it.
