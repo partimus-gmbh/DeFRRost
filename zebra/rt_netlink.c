@@ -518,7 +518,8 @@ static int parse_encap_seg6(struct rtattr *tb, struct in6_addr *segs,
  * The gateway of a route, or of one next hop of it, from its attributes tb:
  * RTA_GATEWAY is an address of the route's family, RTA_VIA carries a family
  * of its own (an IPv4 route through an IPv6 gateway, as RFC 8950 has them).
- * False, with gate cleared, where there is no gateway of a known family.
+ * False, with gate cleared, where there is no gateway of a known family and of
+ * its length.
  */
 static bool netlink_route_gateway(struct rtattr **tb, int family, struct ipaddr *gate)
 {
@@ -538,17 +539,22 @@ static bool netlink_route_gateway(struct rtattr **tb, int family, struct ipaddr 
 	} else
 		return false;
 
-	if (family == AF_INET && len >= IPV4_MAX_BYTELEN) {
+	if (family == AF_INET && len == IPV4_MAX_BYTELEN) {
 		SET_IPADDR_V4(gate);
 		memcpy(&gate->ipaddr_v4, addr, IPV4_MAX_BYTELEN);
 		return true;
 	}
-	if (family == AF_INET6 && len >= IPV6_MAX_BYTELEN) {
+	if (family == AF_INET6 && len == IPV6_MAX_BYTELEN) {
 		SET_IPADDR_V6(gate);
 		memcpy(&gate->ipaddr_v6, addr, IPV6_MAX_BYTELEN);
 		return true;
 	}
 	return false;
+}
+
+static bool netlink_route_has_gateway(struct rtattr **tb)
+{
+	return tb[RTA_GATEWAY] || tb[RTA_VIA];
 }
 
 /* gate: the next hop's gateway, of any family, NULL for none */
@@ -701,9 +707,11 @@ static uint16_t parse_multipath_nexthops_unicast(struct nexthop_group *ng, struc
 				nh = nexthop_from_ipv6_ifindex(&gate.ipaddr_v6, index, nh_vrf_id);
 			else
 				nh = nexthop_from_ipv6(&gate.ipaddr_v6, nh_vrf_id);
-		} else
+		} else if (!netlink_route_has_gateway(rtnh_tb)) {
 			nh = nexthop_from_ifindex(index, nh_vrf_id);
+		}
 
+		/* a gateway that is no address does not mean the link itself: that hop is none */
 		if (nh) {
 			nh->weight = rtnh->rtnh_hops + 1;
 
@@ -783,13 +791,10 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, struct rtattr **tb
 	route_tag_t tag = 0;
 	uint32_t nhg_id = 0;
 	void *dest = NULL;
-	struct ipaddr of_prefix, gate;
-	void *prefsrc = NULL; /* IPv4 preferred source host address */
-	int prefsrc_len;
+	struct ipaddr of_prefix, prefsrc, gate;
 	void *src = NULL;     /* IPv6 srcdest   source prefix */
 	enum blackhole_type bh_type = BLACKHOLE_UNSPEC;
 	afi_t afi = AFI_IP;
-	struct ipaddr addr = {};
 
 	len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct rtmsg));
 	if (len < 0) {
@@ -874,10 +879,12 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, struct rtattr **tb
 		index = *(int *)RTA_DATA(tb[RTA_OIF]);
 
 	if ((tb[RTA_DST] && !netlink_attr_ipaddr(tb[RTA_DST], rtm->rtm_family, &of_prefix)) ||
-	    (tb[RTA_SRC] && !netlink_attr_ipaddr(tb[RTA_SRC], rtm->rtm_family, &of_prefix))) {
+	    (tb[RTA_SRC] && !netlink_attr_ipaddr(tb[RTA_SRC], rtm->rtm_family, &of_prefix)) ||
+	    (!netlink_attr_ipaddr(tb[RTA_PREFSRC], rtm->rtm_family, &prefsrc) && tb[RTA_PREFSRC]) ||
+	    (!netlink_route_gateway(tb, rtm->rtm_family, &gate) && netlink_route_has_gateway(tb))) {
 		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("%s: a prefix of a route is no address of its family", __func__);
-		return 0;
+			zlog_debug("%s: an address of a route is none of its family", __func__);
+		return -1;
 	}
 
 	if (tb[RTA_DST])
@@ -889,13 +896,6 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, struct rtattr **tb
 		src = RTA_DATA(tb[RTA_SRC]);
 	else
 		src = anyaddr;
-
-	if (tb[RTA_PREFSRC]) {
-		prefsrc = RTA_DATA(tb[RTA_PREFSRC]);
-		prefsrc_len = RTA_PAYLOAD(tb[RTA_PREFSRC]);
-	}
-
-	netlink_route_gateway(tb, rtm->rtm_family, &gate);
 
 	if (tb[RTA_NH_ID])
 		nhg_id = *(uint32_t *)RTA_DATA(tb[RTA_NH_ID]);
@@ -1024,22 +1024,7 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, struct rtattr **tb
 
 	dplane_ctx_set_ifindex(ctx, index);
 	dplane_ctx_set_route_bhtype(ctx, bh_type);
-	if (prefsrc) {
-		/* Convert to ipaddr */
-		memset(&addr, 0, sizeof(addr));
-
-		if (afi == AFI_IP) {
-			SET_IPADDR_V4(&addr);
-			memcpy(&addr.ipaddr_v4, prefsrc, prefsrc_len);
-		} else {
-			SET_IPADDR_V6(&addr);
-			memcpy(&addr.ipaddr_v6, prefsrc, prefsrc_len);
-		}
-
-		dplane_ctx_set_route_prefsrc(ctx, &addr);
-	} else {
-		dplane_ctx_set_route_prefsrc(ctx, NULL);
-	}
+	dplane_ctx_set_route_prefsrc(ctx, IS_IPADDR_NONE(&prefsrc) ? NULL : &prefsrc);
 
 	if (!IS_IPADDR_NONE(&gate))
 		dplane_ctx_set_route_gw(ctx, &gate);
