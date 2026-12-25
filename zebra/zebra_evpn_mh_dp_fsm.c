@@ -2227,6 +2227,8 @@ static void loop_written(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_
 
 	if (sent) {
 		sent->write = *event->write;
+		/* the sets go with the plan */
+		sent->write.vlans = NULL;
 		sent->answered = true;
 		sent->error = event->error;
 	}
