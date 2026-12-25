@@ -170,6 +170,8 @@ lib/defaults_yang.c
 lib/defaults_yang.h
 lib/evpn_df_election.c
 lib/evpn_df_election.h
+lib/evpn_df_word.c
+lib/evpn_df_word.h
 lib/evpn_es_forward.c
 lib/evpn_es_forward.h
 lib/evpn_handover.c
@@ -522,6 +524,7 @@ tests/lib/northbound/test_yang_xpathf.c
 tests/lib/test_config_load.c
 tests/lib/test_event_execute_threads.c
 tests/lib/test_evpn_df_election.c
+tests/lib/test_evpn_df_word.c
 tests/lib/test_evpn_es_forward.c
 tests/lib/test_evpn_es_word.c
 tests/lib/test_evpn_handover.c

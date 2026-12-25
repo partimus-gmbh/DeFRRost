@@ -344,6 +344,13 @@ typedef enum {
 	 */
 	ZEBRA_EVPN_ES_FORWARDERS_ADD,
 	ZEBRA_EVPN_ES_FORWARDERS_DEL,
+	/*
+	 * bgpd's words for the EVIs of a local Ethernet segment: whether this
+	 * node forwards broadcast to it (lib/evpn_df_word.h, body:
+	 * zapi_evpn_es_role_encode() in lib/zapi_evpn.h, header VRF: the EVPN
+	 * underlay's).
+	 */
+	ZEBRA_EVPN_ES_ROLE,
 } zebra_message_types_t;
 
 /*
