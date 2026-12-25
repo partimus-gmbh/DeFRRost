@@ -20,6 +20,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from irb_edge_common import (
+    BGP,
     HOSTS,
     LEAF_LO,
     ROOT,
@@ -34,6 +35,7 @@ from irb_edge_common import (
     edits_ok,
     effective,
     expect,
+    holds,
     host_mac,
     irb_mode1,
     ping,
@@ -54,6 +56,7 @@ from irb_receive_common import (
     setup_module_l3vni as setup_module,
     teardown_module,
     DG_STATES,
+    EXABGP6_CONF,
     INJ_IP,
     _tgen,
     check_fdb_not_on_vxlan,
@@ -68,6 +71,7 @@ from irb_receive_common import (
     check_remote_mac,
     check_vrf_route,
     inject,
+    injector_peer,
     link_mac,
     receive_state,
     reload_injector,
@@ -400,7 +404,9 @@ def test_peer_list_goes_with_bgpd():
 
 def test_released_mac_keeps_the_newer_binding():
     """A peer binds an address to the MAC of a device on leaf2, refused,
-    then to another MAC, installed. When the device goes away, its MAC
+    then to another MAC, installed: each new binding has a higher sequence
+    number than the one it replaces, as an address that moves to another
+    MAC has (RFC 9721 section 6.1). When the device goes away, its MAC
     installs from BGP's MAC route, and zebra and the kernel keep the newer
     binding of the address: the refused route was replaced, not parked for
     later, and no BGP update follows. The other way round, the refused
@@ -412,7 +418,7 @@ def test_released_mac_keeps_the_newer_binding():
     leaf2.cmd_raises("ip link add devz type dummy")
     leaf2.cmd_raises("ip link set devz address %s up" % dev_mac)
     refused = route(dev_mac, ip, static=False, seq=1)
-    newer = route(other, ip, static=False, seq=1)
+    newer = route(other, ip, static=False, seq=2)
     inject(tgen, [refused])
     expect(check_neigh, leaf2, 100, ip, None)
     reload_injector(tgen, [refused, newer])
@@ -430,7 +436,7 @@ def test_released_mac_keeps_the_newer_binding():
     stop_injector()
     inject(tgen, [newer])
     expect(check_neigh, leaf2, 100, ip, "remote", other)
-    reload_injector(tgen, [newer, route(dev_mac, ip, static=False, seq=1)])
+    reload_injector(tgen, [newer, route(dev_mac, ip, static=False, seq=3)])
     expect(check_injected, leaf2, 2)
     expect(check_neigh, leaf2, 100, ip, None)
     # the replaced MAC changes hands: its old binding stays out
@@ -443,6 +449,49 @@ def test_released_mac_keeps_the_newer_binding():
     leaf2.cmd_raises("ip link del devz")
     expect(check_neigh, leaf2, 100, ip, "remote", dev_mac)
     stop_injector()
+
+
+def test_equal_sequence_numbers_bind_to_the_lower_mac():
+    """A peer binds an address to two MACs with equal sequence numbers and
+    keeps both. Every leaf binds it to the lower MAC, IPv4 and IPv6,
+    whichever route came first, also when bgpd of one leaf starts again
+    and gets the routes in an order of its own."""
+    tgen = _tgen()
+    leaves = [tgen.gears["leaf1"], tgen.gears["leaf2"]]
+    ips = ("10.0.100.82", "2001:db8:100::82")
+    low, high = "02:aa:00:00:00:5a", "02:aa:00:00:00:5b"
+    routes = {
+        mac: [route(mac, ip, static=False, seq=1) for ip in ips] for mac in (low, high)
+    }
+    to_leaf1 = EXABGP6_CONF.replace("neighbor 10.20.1.2", "neighbor 10.20.1.1")
+    both = EXABGP6_CONF + to_leaf1
+
+    def bound(mac):
+        for leaf in leaves:
+            for ip in ips:
+                result = check_neigh(leaf, 100, ip, "remote", mac)
+                if result:
+                    return result
+        return None
+
+    injector_peer(leaves[0])
+    try:
+        for first in (high, low):
+            inject(tgen, routes[first], conf=both)
+            expect(bound, first)
+            reload_injector(tgen, routes[low] + routes[high])
+            for leaf in leaves:
+                expect(check_injected, leaf, 4)
+            expect(bound, low)
+            holds(bound, low, seconds=3)
+        kill_router_daemons(tgen, "leaf2", ["bgpd"], save_config=False)
+        start_router_daemons(tgen, "leaf2", ["bgpd"])
+        expect(check_injected, leaves[1], 4, count=90)
+        expect(bound, low)
+        holds(bound, low, seconds=3)
+    finally:
+        stop_injector()
+        edit_ok(leaves[0], "remove", "%s/neighbor[address='%s']" % (BGP, INJ_IP))
 
 
 def test_configured_device_mac_follows_the_kernel():
