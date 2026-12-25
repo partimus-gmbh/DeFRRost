@@ -1187,6 +1187,11 @@ class TopoRouter(TopoGear):
         self.logger.debug("Killing daemons using SIGKILL..")
         return self.net.killRouterDaemons(daemons, wait, assertOnError)
 
+    def stopDaemons(self, daemons, limit=60):
+        "End specific daemons with SIGTERM and wait until they have ended."
+        self.logger.debug("Ending daemons using SIGTERM..")
+        self.net.stopRouterDaemons(daemons, limit)
+
     def vtysh_cmd(self, command, isjson=False, daemon=None, raises=False):
         """
         Runs the provided command string in the vty shell and returns a string
