@@ -56,6 +56,10 @@ for host in ["an IPv4 host", "an IPv6 host"]:
                 "in the wait, %s: %s, the wait ends" % (host, case)
             )
     TestBgpEvpnWithdrawAhead.okfail("behind the wait, %s: its leaf withdraws it" % host)
+    TestBgpEvpnWithdrawAhead.okfail(
+        "behind the wait, %s: a route that cannot be sent takes the old one along"
+        % host
+    )
 
 for host in ["an IPv4 host", "an IPv6 host"]:
     for case, unnoticed in BACK_CASES:

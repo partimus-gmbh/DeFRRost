@@ -505,6 +505,11 @@ static void policy_answers(void)
 	check("204 IPv6 next hops, 203 with ten labels and one with eight, fit with the header",
 	      ok && decoded && len_full > ZEBRA_MAX_PACKET_SIZ - ZAPI_NHT_ANSWER_HEADER_SIZE &&
 		      len_full <= ZEBRA_NHT_POLICY_PACKET_SIZE);
+
+	/* as many as an LSP can have, each with all labels */
+	ok = policy_answer(MULTIPATH_NUM, MPLS_MAX_LABELS, MPLS_MAX_LABELS, &len, &decoded,
+			   &refused);
+	check("the policy's answer with all next hops and labels: each one is there", ok);
 }
 
 int main(int argc, char **argv)

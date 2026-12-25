@@ -702,9 +702,8 @@ static int zsend_nexthop_lookup(struct zserv *client, struct ipaddr *addr, struc
 	uint16_t num;
 	struct nexthop *nexthop;
 
-	/* Get output stream. */
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_MESSAGE_OPAQUE_LENGTH);
-	stream_reset(s);
+	/* It grows: a client can be told of hundreds of next hops. */
+	s = stream_new_expandable(ZEBRA_SMALL_PACKET_SIZE + ZAPI_MESSAGE_OPAQUE_LENGTH);
 
 	/* Fill in result. */
 	zclient_create_header(s, ZEBRA_NEXTHOP_LOOKUP, zvrf_id(zvrf));
@@ -730,8 +729,12 @@ static int zsend_nexthop_lookup(struct zserv *client, struct ipaddr *addr, struc
 		stream_putw(s, 0);
 		nhg = rib_get_fib_nhg(re);
 		for (ALL_NEXTHOPS_PTR(nhg, nexthop)) {
-			if (rnh_nexthop_valid(re, nexthop))
-				num += zserv_encode_nexthop(s, nexthop);
+			if (!rnh_nexthop_valid(re, nexthop))
+				continue;
+			/* it knows how many there can be, and drops an answer with more */
+			if (num >= zrouter.zav.multipath_num)
+				break;
+			num += zserv_encode_nexthop(s, nexthop);
 		}
 
 		/* store nexthop_num */

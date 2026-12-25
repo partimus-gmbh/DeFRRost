@@ -89,12 +89,13 @@ struct stream *zebra_sr_policy_answer_encode(const struct zebra_sr_policy *polic
 	struct stream *s;
 	uint32_t message = 0;
 	unsigned long nump = 0;
-	uint8_t num;
+	uint16_t num;
 	struct zapi_nexthop znh;
 	int ret;
+	bool shortened = false;
 
-	/* Get output stream: today's room for next hops after the answer's header */
-	s = stream_new(ZEBRA_NHT_POLICY_PACKET_SIZE);
+	/* It grows, an LSP can have hundreds of next hops with many labels each. */
+	s = stream_new_expandable(ZEBRA_NHT_POLICY_PACKET_SIZE);
 
 	zclient_create_header(s, ZEBRA_NEXTHOP_UPDATE, zvrf_id(policy->zvrf));
 
@@ -150,15 +151,24 @@ struct stream *zebra_sr_policy_answer_encode(const struct zebra_sr_policy *polic
 			stream_putw(s, 0);
 		}
 
+		/* as in the answer of the RIB, one that has no room is left out */
+		stream_bound_begin(s, ZAPI_MESSAGE_MAX);
 		zapi_nexthop_from_nexthop(&znh, nhlfe->nexthop);
 		ret = zapi_nexthop_encode(s, &znh, 0, message);
 		if (ret < 0)
 			goto failure;
+		if (!stream_bound_end(s)) {
+			shortened = true;
+			break;
+		}
 
 		num++;
 	}
 	stream_putw_at(s, nump, num);
 	stream_putw_at(s, 0, stream_get_endp(s));
+	if (shortened)
+		zlog_warn("%s: the answer for policy %s ends at %u next hops, the length of a message",
+			  __func__, policy->name, num);
 
 	return s;
 

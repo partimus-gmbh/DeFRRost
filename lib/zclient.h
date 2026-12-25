@@ -62,7 +62,7 @@ typedef uint16_t zebra_size_t;
  * registration's flags (1 byte), its id (8 bytes) and the producer (1 byte).
  */
 #define ZAPI_NHT_ANSWER_HEADER_SIZE 10U
-/* the policy answer's fixed stream: today's room for next hops, and the header */
+/* what the stream of a policy's answer, which grows, begins with */
 #define ZEBRA_NHT_POLICY_PACKET_SIZE (ZEBRA_MAX_PACKET_SIZ + ZAPI_NHT_ANSWER_HEADER_SIZE)
 
 /* a registration's flags in the answer header, zebra's values */
