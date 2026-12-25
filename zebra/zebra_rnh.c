@@ -1466,6 +1466,7 @@ static void copy_state(struct rnh *rnh, const struct route_entry *re,
 	state->nhe = zebra_nhe_copy(re->nhe, 0);
 	if (re->nhe->kept) {
 		nexthops_free(state->nhe->nhg.nexthop);
+		state->nhe->nhg.nexthop = NULL;
 		nexthop_group_copy(&state->nhe->nhg, re->nhe->kept);
 	}
 
