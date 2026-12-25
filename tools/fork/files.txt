@@ -212,6 +212,8 @@ lib/evpn_port_step.c
 lib/evpn_port_step.h
 lib/evpn_lease.c
 lib/evpn_lease.h
+lib/evpn_lease_file.c
+lib/evpn_lease_file.h
 lib/filter_rules.c
 lib/filter_rules.h
 lib/keychain_model.c
@@ -608,6 +610,7 @@ tests/lib/test_evpn_es_forward.c
 tests/lib/test_evpn_es_word.c
 tests/lib/test_evpn_handover.c
 tests/lib/test_evpn_lease.c
+tests/lib/test_evpn_lease_file.c
 tests/lib/test_filter_rules.c
 tests/lib/test_frr_getopt.c
 tests/lib/test_frrstr_xpath.c
