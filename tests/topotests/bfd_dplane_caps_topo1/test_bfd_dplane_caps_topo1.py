@@ -35,7 +35,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import bfd_config, topotest
+from lib import bfd_config, key_chain_config, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
@@ -185,15 +185,8 @@ def test_rfc_sha1_key_takes_the_session_back():
     if not router.has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    router.vtysh_cmd(
-        """
-        configure terminal
-        key chain sha1
-        key 1
-        key-string sha1key000000001
-        cryptographic-algorithm hmac-sha-1
-        end
-        """
+    key_chain_config.commit(
+        router, key_chain_config.key("sha1", 1, "hmac-sha-1", "sha1key000000001")
     )
     entry = bfd_config.single_hop(SHA1_PEER, "r1-eth0")
     bfd_config.commit(
@@ -209,15 +202,7 @@ def test_rfc_sha1_key_takes_the_session_back():
         "the session with an HMAC-SHA1 key was not offloaded",
     )
 
-    router.vtysh_cmd(
-        """
-        configure terminal
-        key chain sha1
-        key 1
-        cryptographic-algorithm sha-1
-        end
-        """
-    )
+    key_chain_config.commit(router, key_chain_config.key("sha1", 1, "sha-1"))
     _expect_offloaded(
         [AUTH_PEER, PLAIN_PEER],
         "the session with an RFC 5880 SHA1 key was left with the data plane",

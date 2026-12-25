@@ -136,7 +136,6 @@ static int no_password_check = 0;
 static char integrate_default[] = SYSCONFDIR INTEGRATE_DEFAULT_CONFIG;
 
 bool vty_log_commands;
-static bool vty_log_commands_perm;
 
 /* Vty incremental flush threshold size */
 static const int VTY_MAX_INCREMENTAL_FLUSH = 1024 * 128;
@@ -3538,27 +3537,6 @@ DEFUN_NOSH (show_history,
 }
 
 /* vty login. */
-DEFPY (log_commands,
-       log_commands_cmd,
-       "[no] log commands",
-       NO_STR
-       LOG_STR
-       "Log all commands\n")
-{
-	if (no) {
-		if (vty_log_commands_perm) {
-			vty_out(vty,
-				"Daemon started with permanent logging turned on for commands, ignoring\n");
-			return CMD_WARNING;
-		}
-
-		vty_log_commands = false;
-	} else
-		vty_log_commands = true;
-
-	return CMD_SUCCESS;
-}
-
 /* Display current configuration. */
 static int vty_config_write(struct vty *vty)
 {
@@ -3581,9 +3559,6 @@ static int vty_config_write(struct vty *vty)
 		vty_out(vty, " no login\n");
 
 	vty_endframe(vty, "exit\n");
-
-	if (vty_log_commands)
-		vty_out(vty, "log commands\n");
 
 	vty_out(vty, "!\n");
 
@@ -3774,12 +3749,9 @@ void vty_init(struct event_loop *master_thread, bool do_command_logging)
 	install_element(CONFIG_NODE, &service_advanced_vty_cmd);
 	install_element(CONFIG_NODE, &no_service_advanced_vty_cmd);
 	install_element(CONFIG_NODE, &show_history_cmd);
-	install_element(CONFIG_NODE, &log_commands_cmd);
 
-	if (do_command_logging) {
+	if (do_command_logging)
 		vty_log_commands = true;
-		vty_log_commands_perm = true;
-	}
 
 #ifdef VTYSH
 	hook_register(nb_transaction_end, vtysh_nb_wait_cause_end);

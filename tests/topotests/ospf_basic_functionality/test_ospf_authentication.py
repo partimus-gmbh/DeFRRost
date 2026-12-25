@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../lib/"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import key_chain_config
 from lib.topogen import Topogen, get_topogen
 
 # Import topoJson from lib, to create topology and initial configuration
@@ -564,13 +565,7 @@ def test_ospf_authentication_md5_keychain_tc30_p1(request):
     router1 = tgen.gears["r1"]
     router2 = tgen.gears["r2"]
 
-    router1.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf
-               cryptographic-algorithm md5"""
-    )
+    key_chain_config.commit(router1, key_chain_config.key("auth", 10, "md5", "ospf"))
 
     r1_ospf_auth = {
         "r1": {
@@ -603,13 +598,7 @@ def test_ospf_authentication_md5_keychain_tc30_p1(request):
         "  using  ip ospf authentication  message-digest password cmd."
     )
 
-    router2.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf
-               cryptographic-algorithm md5"""
-    )
+    key_chain_config.commit(router2, key_chain_config.key("auth", 10, "md5", "ospf"))
 
     r2_ospf_auth = {
         "r2": {
@@ -745,13 +734,7 @@ def test_ospf_authentication_md5_keychain_tc30_p1(request):
     # Configure authentication BEFORE bringing the interface up so R1 sends
     # authenticated Hellos from the start. Otherwise R1 briefly sends
     # unauthenticated packets which R2 rejects, causing flaky convergence.
-    router1.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf
-               cryptographic-algorithm md5"""
-    )
+    key_chain_config.commit(router1, key_chain_config.key("auth", 10, "md5", "ospf"))
     r1_ospf_auth = {
         "r1": {
             "links": {
@@ -804,12 +787,8 @@ def test_ospf_authentication_sha256_keychain_tc32_p1(request):
     router1 = tgen.gears["r1"]
     router2 = tgen.gears["r2"]
 
-    router1.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf
-               cryptographic-algorithm hmac-sha-256"""
+    key_chain_config.commit(
+        router1, key_chain_config.key("auth", 10, "hmac-sha-256", "ospf")
     )
 
     r1_ospf_auth = {
@@ -843,12 +822,8 @@ def test_ospf_authentication_sha256_keychain_tc32_p1(request):
         "  using  ip ospf authentication  message-digest password cmd."
     )
 
-    router2.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf
-               cryptographic-algorithm hmac-sha-256"""
+    key_chain_config.commit(
+        router2, key_chain_config.key("auth", 10, "hmac-sha-256", "ospf")
     )
 
     r2_ospf_auth = {
@@ -985,12 +960,8 @@ def test_ospf_authentication_sha256_keychain_tc32_p1(request):
     # Configure authentication BEFORE bringing the interface up so R1 sends
     # authenticated Hellos from the start. Otherwise R1 briefly sends
     # unauthenticated packets which R2 rejects, causing flaky convergence.
-    router1.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf
-               cryptographic-algorithm hmac-sha-256"""
+    key_chain_config.commit(
+        router1, key_chain_config.key("auth", 10, "hmac-sha-256", "ospf")
     )
     r1_ospf_auth = {
         "r1": {
@@ -1263,12 +1234,8 @@ def test_ospf_authentication_different_auths_tc35_p1(request):
 
     step("Enable SHA-256 authentication on the interface")
 
-    router1.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf
-               cryptographic-algorithm hmac-sha-256"""
+    key_chain_config.commit(
+        router1, key_chain_config.key("auth", 10, "hmac-sha-256", "ospf")
     )
 
     r1_ospf_auth = {
@@ -1286,12 +1253,8 @@ def test_ospf_authentication_different_auths_tc35_p1(request):
     result = config_ospf_interface(tgen, topo, r1_ospf_auth)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
-    router2.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string ospf
-               cryptographic-algorithm hmac-sha-256"""
+    key_chain_config.commit(
+        router2, key_chain_config.key("auth", 10, "hmac-sha-256", "ospf")
     )
 
     r2_ospf_auth = {
@@ -1322,21 +1285,15 @@ def test_ospf_authentication_different_auths_tc35_p1(request):
 
     step("Change the SHA-256 authentication password")
 
-    router1.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string OSPFv4
-               cryptographic-algorithm hmac-sha-512"""
-    )
-
-    router2.vtysh_cmd(
-        """configure terminal
-           key chain auth
-             key 10
-               key-string OSPFv4
-               cryptographic-algorithm hmac-sha-512"""
-    )
+    sha512 = key_chain_config.key("auth", 10, "hmac-sha-512", "OSPFv4")
+    if router1.has_crypto_openssl():
+        key_chain_config.commit(router1, sha512)
+        key_chain_config.commit(router2, sha512)
+    else:
+        # a build without crypto-openssl has no hmac-sha-512: the key stays
+        key_chain_config.commit_refused(
+            router1, sha512, 'Invalid enumeration value "hmac-sha-512"'
+        )
     ospf_covergence = verify_ospf_neighbor(tgen, topo, dut=dut)
     assert ospf_covergence is True, "Testcase Failed \n Error  {}".format(
         ospf_covergence

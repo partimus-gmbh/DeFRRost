@@ -48,9 +48,25 @@ struct keychain_algo_info {
 	const char *desc;
 };
 
-extern const struct frr_yang_module_info ietf_key_chain_info;
-extern const struct frr_yang_module_info ietf_key_chain_cli_info;
-extern const struct frr_yang_module_info ietf_key_chain_deviation_info;
+/* frr-key-chain, the key chains of the MD-CLI (keychain_model.c) */
+extern const struct frr_yang_module_info frr_key_chain_nb_info;
+/* frr-key-chain validated and not applied (keychain_model.c) */
+extern const struct frr_yang_module_info frr_key_chain_validate_info;
+
+/*
+ * The operational walk of frr-key-chain's chains, those of keychain_list,
+ * and the state of their keys (keychain_nb.c).
+ */
+extern const void *key_chains_key_chain_get_next(struct nb_cb_get_next_args *args);
+extern int key_chains_key_chain_get_keys(struct nb_cb_get_keys_args *args);
+extern const void *key_chains_key_chain_lookup_entry(struct nb_cb_lookup_entry_args *args);
+extern const void *key_chains_key_chain_key_get_next(struct nb_cb_get_next_args *args);
+extern int key_chains_key_chain_key_get_keys(struct nb_cb_get_keys_args *args);
+extern const void *key_chains_key_chain_key_lookup_entry(struct nb_cb_lookup_entry_args *args);
+extern struct yang_data *
+key_chains_key_chain_key_send_lifetime_active_get_elem(struct nb_cb_get_elem_args *args);
+extern struct yang_data *
+key_chains_key_chain_key_accept_lifetime_active_get_elem(struct nb_cb_get_elem_args *args);
 
 extern const struct keychain_algo_info algo_info[];
 uint16_t keychain_get_block_size(enum keychain_hash_algo key);
@@ -104,21 +120,8 @@ struct key *key_lookup(const struct keychain *keychain, uint32_t index);
 struct key *key_get(const struct keychain *keychain, uint32_t index);
 void key_delete(struct keychain *keychain, struct key *key);
 
-void keychain_cli_init(void);
-extern void key_chains_key_chain_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_cli_write_end(struct vty *vty, const struct lyd_node *dnode);
-extern void key_chains_key_chain_description_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-void key_chains_key_chain_key_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_key_cli_write_end(struct vty *vty, const struct lyd_node *dnode);
-extern void key_chains_key_chain_key_lifetime_send_accept_lifetime_start_date_time_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_key_lifetime_send_lifetime_start_date_time_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_key_lifetime_accept_lifetime_start_date_time_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_key_crypto_algorithm_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-extern void key_chains_key_chain_key_key_string_keystring_cli_write(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
-
 /*
  * keychain users: the chains of the process, which takes them from mgmtd.
- * mgmtd alone has the key chain commands (keychain_cli_init()).
  */
 extern void keychain_init(void);
 extern void keychain_terminate(void);
@@ -134,6 +137,8 @@ const char *keychain_algo_str(enum keychain_hash_algo hash_algo);
 
 
 DECLARE_HOOK(keychain_updated, (const char *keychain_name), (keychain_name));
+/* Tell the users of the chain that it changed (keychain_updated). */
+extern void keychain_updated_notify(const char *keychain_name);
 DECLARE_HOOK(keychain_removed, (const char *keychain_name), (keychain_name));
 
 #ifdef __cplusplus

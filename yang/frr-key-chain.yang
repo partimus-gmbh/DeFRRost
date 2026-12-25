@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-key-chain {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/key-chain";
+  prefix frr-kc;
+
+  import ietf-yang-types {
+    prefix yang;
+  }
+  import frr-cli {
+    prefix frr-cli;
+  }
+
+  frr-cli:model-driven;
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "Key chains: named sets of keys with lifetimes, which BFD, IS-IS and
+     OSPF name for their authentication (the shape of RFC 8177, typed
+     for FRR).
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-16 {
+    description
+      "Initial revision.";
+    reference
+      "RFC 8177: YANG Data Model for Key Chains";
+  }
+
+  feature openssl-algorithms {
+    description
+      "The build has the SHA-1 and SHA-2 family beyond HMAC-SHA-256,
+       which needs OpenSSL.";
+  }
+
+  typedef key-chain-ref {
+    type leafref {
+      path "/frr-kc:key-chains/frr-kc:key-chain/frr-kc:name";
+    }
+    description
+      "A key chain, by its name.";
+  }
+
+  grouping lifetime {
+    description
+      "A time span, its start and its end second included. Unset start
+       and end: always.";
+    leaf start {
+      type yang:date-and-time;
+      description
+        "The time the span starts. Unset: it has always started.";
+    }
+    choice end {
+      description
+        "The end of the span. Unset: it never ends.";
+      leaf end-time {
+        type yang:date-and-time;
+        description
+          "The last second of the span. A time before the start is
+           refused.";
+      }
+      leaf duration {
+        type uint32 {
+          range "1..2147483646";
+        }
+        units "seconds";
+        must "../start" {
+          error-message
+            "A lifetime with a duration needs a start.";
+        }
+        description
+          "The length of the span from its start.";
+      }
+    }
+  }
+
+  container key-chains {
+    description
+      "The key chains of this router.";
+
+    list key-chain {
+      key "name";
+      description
+        "A key chain.";
+
+      leaf name {
+        type string {
+          length "1..63";
+          pattern '[A-Za-z0-9][A-Za-z0-9._-]*';
+        }
+        description
+          "The name protocols use to name the chain. ASCII, so its
+           length in characters is its length in bytes.";
+      }
+
+      leaf description {
+        type string {
+          length "1..255";
+        }
+        description
+          "Free text. Unset: none.";
+      }
+
+      list key {
+        key "id";
+        description
+          "A key of the chain. A protocol signs with the first key, by
+           id, whose send lifetime holds now, and checks a received
+           packet with the key of the packet's id whose accept lifetime
+           holds now.";
+
+        leaf id {
+          type uint8;
+          description
+            "The key id carried in the packet. BFD (RFC 5880 section
+             4.2) and OSPFv2 (RFC 2328 appendix D.3) carry one octet.";
+        }
+
+        leaf algorithm {
+          type enumeration {
+            enum cleartext {
+              description
+                "The key string itself, as a simple password.";
+            }
+            enum md5 {
+              description
+                "Keyed MD5.";
+            }
+            enum sha-1 {
+              if-feature "openssl-algorithms";
+              description
+                "Keyed SHA-1.";
+            }
+            enum hmac-sha-1 {
+              if-feature "openssl-algorithms";
+              description
+                "HMAC-SHA-1.";
+            }
+            enum hmac-sha-256 {
+              description
+                "HMAC-SHA-256.";
+            }
+            enum hmac-sha-384 {
+              if-feature "openssl-algorithms";
+              description
+                "HMAC-SHA-384.";
+            }
+            enum hmac-sha-512 {
+              if-feature "openssl-algorithms";
+              description
+                "HMAC-SHA-512.";
+            }
+          }
+          mandatory true;
+          description
+            "The algorithm the key is used with. A protocol that cannot
+             run this algorithm does not use the key.";
+        }
+
+        leaf key-string {
+          type string {
+            length "1..255";
+          }
+          mandatory true;
+          description
+            "The secret, in ASCII. It is stored and shown as it is
+             typed.";
+        }
+
+        container send-lifetime {
+          description
+            "When the key signs packets.";
+          uses lifetime;
+        }
+
+        container accept-lifetime {
+          description
+            "When the key verifies received packets.";
+          uses lifetime;
+        }
+
+        leaf send-active {
+          type boolean;
+          config false;
+          description
+            "The send lifetime holds now.";
+        }
+
+        leaf accept-active {
+          type boolean;
+          config false;
+          description
+            "The accept lifetime holds now.";
+        }
+      }
+    }
+  }
+}

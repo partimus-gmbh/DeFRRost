@@ -8,6 +8,7 @@
 
 #include <zebra.h>
 #include "debug.h"
+#include "keychain.h"
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_be_adapter.h"
 #include "mgmtd/mgmt_ds.h"
@@ -113,4 +114,5 @@ void mgmt_terminate(void)
 	mgmt_be_adapter_destroy();
 	mgmt_history_destroy();
 	mgmt_ds_destroy();
+	keychain_terminate();
 }

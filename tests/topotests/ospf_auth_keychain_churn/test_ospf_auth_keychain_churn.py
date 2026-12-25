@@ -19,8 +19,8 @@ changes come in.
 import os
 
 import pytest
-from lib.mgmt_edit import _client, vtysh_ok
-from lib import topotest
+from lib import key_chain_config
+from lib.md_cli import md_ok
 from lib.topogen import Topogen, get_topogen
 from munet.testing.util import retry
 
@@ -28,13 +28,7 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.ospfd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-KEY = """key chain KC
- key 1
-  key-string churn-secret
-  cryptographic-algorithm hmac-sha-256
- exit
-exit
-"""
+KEY = key_chain_config.key("KC", 1, "hmac-sha-256", "churn-secret")
 ROUNDS = 8
 CHANGES_PER_ROUND = 60
 
@@ -49,14 +43,13 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def mgmtd_config(router, text):
-    "Configure mgmtd of router alone with text, from configure terminal on."
-    fname = topotest.get_file("configure terminal\n" + text)
-    try:
-        status, out = _client(router, "vtysh -d mgmtd < %s" % fname)
-    finally:
-        os.unlink(fname)
-    vtysh_ok(router, "configuration of mgmtd", status, out)
+def churn(router, changes):
+    """Delete KC and make it again, changes times, each a commit of one
+    MD-CLI session."""
+    lines = ["edit-config exclusive"]
+    for _ in range(changes):
+        lines += [key_chain_config.delete("KC"), "commit"] + KEY + ["commit"]
+    md_ok(router, lines + ["exit all", "quit-config"])
 
 
 def hellos_sent(router):
@@ -97,7 +90,7 @@ def test_key_chain_churn(tgen):
     assert pid is not None
     for _ in range(ROUNDS):
         before = hellos_sent(r1)
-        mgmtd_config(r1, ("no key chain KC\n" + KEY) * CHANGES_PER_ROUND)
+        churn(r1, CHANGES_PER_ROUND)
         assert ospfd_pid(r1) == pid, "ospfd is gone"
         assert hellos_sent(r1) > before, "no hello sent during the changes"
     assert not tgen.routers_have_failure(), tgen.errors

@@ -10,15 +10,12 @@ A target that keeps its file after a change of the format or the level
 shares the open file of the target before (lib/zlog_targets.c,
 zlog_file_fd()). The descriptor it writes to is close-on-exec, as the one
 the open by name made: a child the daemon executes must not inherit it.
-
-A new name of a per-daemon log file (log daemon NAME file FILE) moves the
-daemon's file target to it (lib/log_nb.c).
 """
 import os
 
 import pytest
+from lib import system_config
 from lib.topogen import Topogen
-from munet.testing.util import retry
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
@@ -87,7 +84,11 @@ def check_cloexec(router, rundir, when):
 
 @pytest.mark.parametrize(
     "command",
-    ["log timestamp precision 3", "log record-priority", "no log record-priority"],
+    [
+        system_config.logging("timestamp-precision", 3),
+        system_config.logging("record-priority", "true"),
+        system_config.delete("logging", "record-priority"),
+    ],
 )
 def test_kept_log_file_is_close_on_exec(tgen, command):
     """After a change of the format of the file logs every descriptor of a
@@ -96,40 +97,5 @@ def test_kept_log_file_is_close_on_exec(tgen, command):
         pytest.skip(tgen.errors)
     r1 = tgen.net.hosts["r1"]
     check_cloexec(tgen.gears["r1"], r1.rundir, "after the start")
-    r1.cmd_raises("vtysh -c 'configure terminal' -c '%s'" % command)
+    system_config.commit(tgen.gears["r1"], [command])
     check_cloexec(tgen.gears["r1"], r1.rundir, "after %r" % command)
-
-
-@retry(retry_timeout=30, retry_sleep=0.1, expected=False)
-def logged_by(path, proto, text):
-    "The file at path has the record text of the daemon proto (lib/zlog.c)."
-    with open(path, "rb") as fh:
-        lines = fh.read().decode("utf-8", "replace").splitlines()
-    for line in lines:
-        if line.endswith(" %s: %s" % (proto, text)):
-            return line
-    assert False, "%s has no record %r of %s" % (path, text, proto)
-
-
-def test_daemon_file_new_name(tgen):
-    """log daemon staticd file A, then the same with B: staticd's records
-    go to B."""
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1 = tgen.net.hosts["r1"]
-    first = r1.rundir / "staticd-first.log"
-    second = r1.rundir / "staticd-second.log"
-    tag = os.getpid()
-
-    r1.cmd_raises(
-        "vtysh -c 'configure terminal' -c 'log daemon staticd file %s'" % first
-    )
-    r1.cmd_raises("vtysh -c 'send log DAEMON-FILE-FIRST-%d'" % tag)
-    assert logged_by(first, "STATIC", "DAEMON-FILE-FIRST-%d" % tag)
-
-    out = r1.cmd_raises(
-        "vtysh -c 'configure terminal' -c 'log daemon staticd file %s'" % second
-    )
-    assert "Can't open log file" not in out, out
-    r1.cmd_raises("vtysh -c 'send log DAEMON-FILE-SECOND-%d'" % tag)
-    assert logged_by(second, "STATIC", "DAEMON-FILE-SECOND-%d" % tag)

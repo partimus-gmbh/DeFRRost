@@ -15,6 +15,7 @@
 #include <zebra.h>
 
 #include "lib/jhash.h"
+#include "lib/keychain_time.h"
 #include "lib/network.h"
 
 #include "lib/darr.h"
@@ -1292,9 +1293,7 @@ struct key *bfd_keychain_key_find_active(const struct keychain *keychain, bool m
 		keylen = strlen(key->string);
 		if (keylen < BFD_AUTH_SIMPLE_PASSWD_MIN_LEN || keylen > maxlen)
 			continue;
-		if (key->send.start == 0 || /* Always valid if start is 0 */
-		    (key->send.start <= now_sec &&
-		     (key->send.end >= now_sec || key->send.end == (time_t)-1))) /* -1 for infinite */
+		if (key_range_holds(&key->send, now_sec))
 			return key;
 	}
 	return NULL;

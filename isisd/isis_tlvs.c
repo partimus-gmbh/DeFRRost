@@ -26,6 +26,7 @@
 #include "stream.h"
 #include "sbuf.h"
 #include "network.h"
+#include "lib/keychain_time.h"
 #include "lib/json.h"
 
 #include "isisd/isisd.h"
@@ -5931,32 +5932,11 @@ static bool crypto_auth_key_usable(const struct key *key)
 	       crypto_auth_algo_supported(key->hash_algo);
 }
 
-/* The lifetime test of key_lookup_for_send() */
-static bool key_send_active(const struct key *key, time_t now)
-{
-	if (key->send.start == 0)
-		return true;
-
-	return key->send.start <= now && (key->send.end == -1 || key->send.end >= now);
-}
-
 /* The first key of the chain that is valid for sending and usable for IS-IS */
 const struct key *isis_keychain_send_key(const char *keychain_name)
 {
-	const struct keychain *keychain = keychain_lookup(keychain_name);
-	struct listnode *node;
-	const struct key *key;
-	time_t now = time(NULL);
-
-	if (!keychain)
-		return NULL;
-
-	for (ALL_LIST_ELEMENTS_RO(keychain->key, node, key)) {
-		if (key_send_active(key, now) && crypto_auth_key_usable(key))
-			return key;
-	}
-
-	return NULL;
+	return keychain_send_key_at(keychain_lookup(keychain_name), time(NULL),
+				    crypto_auth_key_usable);
 }
 
 /*
@@ -5965,31 +5945,7 @@ const struct key *isis_keychain_send_key(const char *keychain_name)
  */
 time_t isis_keychain_next_send_change(const char *keychain_name, time_t now)
 {
-	const struct keychain *keychain = keychain_lookup(keychain_name);
-	struct listnode *node;
-	const struct key *key;
-	time_t next = 0;
-
-	if (!keychain)
-		return 0;
-
-	for (ALL_LIST_ELEMENTS_RO(keychain->key, node, key)) {
-		time_t change;
-
-		if (key->send.start == 0)
-			continue;
-		if (key->send.start > now)
-			change = key->send.start;
-		else if (key->send.end != -1 && key->send.end >= now)
-			change = key->send.end + 1;
-		else
-			continue;
-
-		if (!next || change < next)
-			next = change;
-	}
-
-	return next;
+	return keychain_next_change(keychain_lookup(keychain_name), true, now);
 }
 
 static struct isis_item *copy_item_auth(struct isis_item *i)

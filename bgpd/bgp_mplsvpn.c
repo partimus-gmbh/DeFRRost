@@ -1968,7 +1968,8 @@ static mpls_label_t vpn_leak_from_vrf_get_per_nexthop_label(afi_t afi, struct bg
 
 	if (is_bgp_static_route == false && afi == AFI_IP &&
 	    bgp_attr_exists(pi->attr, BGP_ATTR_NEXT_HOP) &&
-	    (pi->attr->nexthop.s_addr == INADDR_ANY || !ipv4_unicast_valid(&pi->attr->nexthop))) {
+	    (pi->attr->nexthop.s_addr == INADDR_ANY ||
+	     !ipv4_unicast_valid(&pi->attr->nexthop, cmd_allow_reserved_ranges_get()))) {
 		/* IPv4 nexthop in standard BGP encoding format.
 		 * Format of address is not valid (not any, not unicast).
 		 * Fallback to the per VRF label.
@@ -1980,7 +1981,8 @@ static mpls_label_t vpn_leak_from_vrf_get_per_nexthop_label(afi_t afi, struct bg
 	if (is_bgp_static_route == false && afi == AFI_IP &&
 	    pi->attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV4 &&
 	    (pi->attr->mp_nexthop_global_in.s_addr == INADDR_ANY ||
-	     !ipv4_unicast_valid(&pi->attr->mp_nexthop_global_in))) {
+	     !ipv4_unicast_valid(&pi->attr->mp_nexthop_global_in,
+				 cmd_allow_reserved_ranges_get()))) {
 		/* IPv4 nexthop is in MP-BGP encoding format.
 		 * Format of address is not valid (not any, not unicast).
 		 * Fallback to the per VRF label.

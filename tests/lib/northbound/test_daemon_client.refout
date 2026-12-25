@@ -1,9 +1,9 @@
 == paths of its own, no policy module loaded
    before the client, first configuration awaited: no
-   config: /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-test-daemon:own/item/v
+   config: /frr-defaults:defaults /frr-host:host /frr-system:system /frr-test-daemon:own/item/v
    oper: /frr-test-daemon:own
    notify: /frr-test-daemon:own/item
-   rpc: /frr-logging /frr-test-daemon:reset
+   rpc: /frr-system /frr-test-daemon:reset
    config first: no, notifications: forwarded
    connect notify: the daemon's, config init done: the daemon's
    first configuration awaited: no
@@ -11,9 +11,9 @@
    not owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/hostname
-   owned /frr-logging:logging/file/filename
-   not owned /ietf-key-chain:key-chains/key-chain[name='k']
+   owned /frr-host:host/allow-reserved-ranges
+   owned /frr-system:system/logging/file/path
+   not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
    a second client: refused
    destroyed, first configuration awaited: no
@@ -21,10 +21,10 @@
 
 == no paths of its own, the lists and the route-maps loaded
    before the client, first configuration awaited: no
-   config: /frr-filter:lib /frr-route-map:lib /frr-defaults:defaults /frr-host:host /frr-logging:logging
+   config: /frr-filter:lib /frr-route-map:lib /frr-defaults:defaults /frr-host:host /frr-system:system
    oper: none
    notify: none
-   rpc: /frr-logging
+   rpc: /frr-system
    config first: yes, notifications: not forwarded
    connect notify: none, config init done: none
    first configuration awaited: yes
@@ -32,9 +32,9 @@
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/hostname
-   owned /frr-logging:logging/file/filename
-   not owned /ietf-key-chain:key-chains/key-chain[name='k']
+   owned /frr-host:host/allow-reserved-ranges
+   owned /frr-system:system/logging/file/path
+   not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
    a second client: refused
    destroyed, first configuration awaited: no
@@ -42,10 +42,10 @@
 
 == both, the lists loaded and named by the daemon too
    before the client, first configuration awaited: no
-   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-test-daemon:own/item/v
+   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-system:system /frr-test-daemon:own/item/v
    oper: none
    notify: none
-   rpc: /frr-logging
+   rpc: /frr-system
    config first: yes, notifications: not forwarded
    connect notify: none, config init done: none
    first configuration awaited: yes
@@ -53,9 +53,9 @@
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/hostname
-   owned /frr-logging:logging/file/filename
-   not owned /ietf-key-chain:key-chains/key-chain[name='k']
+   owned /frr-host:host/allow-reserved-ranges
+   owned /frr-system:system/logging/file/path
+   not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
    a second client: refused
    destroyed, first configuration awaited: no
@@ -63,10 +63,10 @@
 
 == its file read by mgmtd, paths of its own
    before the client, first configuration awaited: no
-   config: /frr-defaults:defaults /frr-host:host /frr-logging:logging /frr-test-daemon:own/item/v
+   config: /frr-defaults:defaults /frr-host:host /frr-system:system /frr-test-daemon:own/item/v
    oper: /frr-test-daemon:own
    notify: /frr-test-daemon:own/item
-   rpc: /frr-logging /frr-test-daemon:reset
+   rpc: /frr-system /frr-test-daemon:reset
    config first: no, notifications: forwarded
    connect notify: the daemon's, config init done: the daemon's
    first configuration awaited: no
@@ -74,9 +74,9 @@
    not owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/hostname
-   owned /frr-logging:logging/file/filename
-   not owned /ietf-key-chain:key-chains/key-chain[name='k']
+   owned /frr-host:host/allow-reserved-ranges
+   owned /frr-system:system/logging/file/path
+   not owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
    a second client: refused
    destroyed, first configuration awaited: no
@@ -84,10 +84,10 @@
 
 == no paths of its own, the lists and the key chains loaded
    before the client, first configuration awaited: no
-   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-logging:logging /ietf-key-chain:key-chains
+   config: /frr-filter:lib /frr-defaults:defaults /frr-host:host /frr-system:system /frr-key-chain:key-chains
    oper: none
    notify: none
-   rpc: /frr-logging
+   rpc: /frr-system
    config first: yes, notifications: not forwarded
    connect notify: none, config init done: none
    first configuration awaited: yes
@@ -95,9 +95,9 @@
    owned /frr-filter:lib/access-list[type='ipv4'][name='x']
    not owned /frr-route-map:lib/route-map[name='m']
    owned /frr-defaults:defaults/profile
-   owned /frr-host:host/hostname
-   owned /frr-logging:logging/file/filename
-   owned /ietf-key-chain:key-chains/key-chain[name='k']
+   owned /frr-host:host/allow-reserved-ranges
+   owned /frr-system:system/logging/file/path
+   owned /frr-key-chain:key-chains/key-chain[name='k']
    the client's debug command: installed
    a second client: refused
    destroyed, first configuration awaited: no

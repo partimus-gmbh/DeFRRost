@@ -55,8 +55,8 @@ DEFAULTS = "/frr-defaults:defaults"
 FILTER = "/frr-filter:lib"
 ROUTE_MAP = "/frr-route-map:lib"
 HOST = "/frr-host:host"
-LOGGING = "/frr-logging:logging"
-KEY_CHAINS = "/ietf-key-chain:key-chains"
+SYSTEM = "/frr-system:system"
+FRR_KEY_CHAINS = "/frr-key-chain:key-chains"
 SERVICES = "/frr-services:services"
 L3VPN = SERVICES + "/l3vpn"
 STATICD = (
@@ -71,7 +71,7 @@ EXPECTED = {
             "/frr-affinity-map:lib",
             FILTER,
             "/frr-host:host",
-            "/frr-logging:logging",
+            SYSTEM,
             ROUTE_MAP,
             "/frr-router:router",
             "/frr-interface:lib",
@@ -86,12 +86,12 @@ EXPECTED = {
             "/frr-router:router",
             SERVICES,
         },
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "staticd": {
         "config": {
             "/frr-host:host",
-            "/frr-logging:logging",
+            SYSTEM,
             FILTER,
             "/frr-vrf:lib",
             "/frr-interface:lib",
@@ -99,12 +99,12 @@ EXPECTED = {
             DEFAULTS,
         },
         "oper": {"/frr-backend:clients"},
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "bgpd": {
         "config": {
             "/frr-host:host",
-            "/frr-logging:logging",
+            SYSTEM,
             "/frr-bgp:bgp",
             "/frr-bgp-policy:bgp-policy",
             FILTER,
@@ -117,31 +117,45 @@ EXPECTED = {
             L3VPN + "/domain",
             L3VPN + "/vpls/domain",
             "/frr-bfd:bfd/profile",
-            "/ietf-key-chain:key-chains",
+            FRR_KEY_CHAINS,
             DEFAULTS,
         },
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "vrrpd": {
         "config": {
             FILTER,
             DEFAULTS,
             "/frr-host:host",
-            "/frr-logging:logging",
+            SYSTEM,
             "/frr-interface:lib",
             L3VPN + "/vrf",
             L3VPN + "/vpls/irb",
         },
         "oper": {"/frr-interface:lib/interface/frr-vrrpd:vrrp"},
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "ospfd": {
-        "config": {FILTER, ROUTE_MAP, DEFAULTS, HOST, LOGGING, KEY_CHAINS},
-        "rpc": {"/frr-logging"},
+        "config": {
+            FILTER,
+            ROUTE_MAP,
+            DEFAULTS,
+            HOST,
+            SYSTEM,
+            FRR_KEY_CHAINS,
+        },
+        "rpc": {"/frr-system"},
     },
     "ospf6d": {
-        "config": {FILTER, ROUTE_MAP, DEFAULTS, HOST, LOGGING, KEY_CHAINS},
-        "rpc": {"/frr-logging"},
+        "config": {
+            FILTER,
+            ROUTE_MAP,
+            DEFAULTS,
+            HOST,
+            SYSTEM,
+            FRR_KEY_CHAINS,
+        },
+        "rpc": {"/frr-system"},
     },
     "isisd": {
         "config": {
@@ -149,34 +163,40 @@ EXPECTED = {
             ROUTE_MAP,
             DEFAULTS,
             "/frr-host:host",
-            "/frr-logging:logging",
+            SYSTEM,
             "/frr-isisd:isis",
             "/frr-interface:lib",
-            "/ietf-key-chain:key-chains",
+            FRR_KEY_CHAINS,
             "/frr-affinity-map:lib",
         },
         "oper": {
             "/frr-isisd:isis",
             "/frr-interface:lib/interface/state/frr-isisd:isis",
         },
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
     "bfdd": {
         "config": {
             FILTER,
             DEFAULTS,
             "/frr-host:host",
-            "/frr-logging:logging",
+            SYSTEM,
             "/frr-bfd:bfd",
             L3VPN + "/vrf",
             L3VPN + "/frr-bfd:bfd",
-            "/ietf-key-chain:key-chains",
+            FRR_KEY_CHAINS,
         },
         "oper": {"/frr-bfd:bfd", L3VPN + "/frr-bfd:bfd"},
-        "rpc": {"/frr-logging"},
+        "rpc": {"/frr-system"},
     },
-    "pbrd": {"config": {FILTER, DEFAULTS, HOST, LOGGING}, "rpc": {"/frr-logging"}},
-    "sharpd": {"config": {FILTER, DEFAULTS, HOST, LOGGING}, "rpc": {"/frr-logging"}},
+    "pbrd": {
+        "config": {FILTER, DEFAULTS, HOST, SYSTEM},
+        "rpc": {"/frr-system"},
+    },
+    "sharpd": {
+        "config": {FILTER, DEFAULTS, HOST, SYSTEM},
+        "rpc": {"/frr-system"},
+    },
 }
 
 

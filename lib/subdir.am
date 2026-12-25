@@ -55,8 +55,9 @@ lib_libfrr_la_SOURCES = \
 	lib/jhash.c \
 	lib/json.c \
 	lib/keychain.c \
-	lib/keychain_cli.c \
 	lib/keychain_nb.c \
+	lib/keychain_model.c \
+	lib/keychain_time.c \
 	lib/ldp_sync.c \
 	lib/lib_errors.c \
 	lib/lib_vty.c \
@@ -69,6 +70,7 @@ lib_libfrr_la_SOURCES = \
 	lib/log_cli.c \
 	lib/log_filter.c \
 	lib/log_nb.c \
+	lib/log_plan.c \
 	lib/log_vty.c \
 	lib/md5.c \
 	lib/memory.c \
@@ -117,6 +119,7 @@ lib_libfrr_la_SOURCES = \
 	lib/strformat.c \
 	lib/strlcat.c \
 	lib/strlcpy.c \
+	lib/system_model.c \
 	lib/systemd.c \
 	lib/table.c \
 	lib/termtable.c \
@@ -155,19 +158,18 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-defaults.yang.c \
 	yang/frr-filter.yang.c \
 	yang/frr-host.yang.c \
+	yang/frr-key-chain.yang.c \
 	yang/frr-interface.yang.c \
-	yang/frr-logging.yang.c \
 	yang/frr-route-map.yang.c \
 	yang/frr-route-types.yang.c \
+	yang/frr-system.yang.c \
 	yang/frr-vrf.yang.c \
 	yang/frr-vpn-types.yang.c \
 	yang/frr-routing.yang.c \
 	yang/frr-nexthop.yang.c \
-	yang/ietf/frr-deviations-ietf-key-chain.yang.c \
 	yang/ietf/ietf-routing-types.yang.c \
 	yang/ietf/ietf-syslog-types.yang.c \
 	yang/ietf/ietf-netconf-acm.yang.c \
-	yang/ietf/ietf-key-chain.yang.c \
 	yang/ietf/ietf-interfaces.yang.c \
 	yang/ietf/ietf-bgp-types.yang.c \
 	yang/frr-module-translator.yang.c \
@@ -186,7 +188,6 @@ clippy_scan += \
 	lib/affinitymap_cli.c \
 	lib/host_cli.c \
 	lib/if.c \
-	lib/keychain_cli.c \
 	lib/log_cli.c \
 	lib/log_vty.c \
 	lib/mgmt_be_client.c \
@@ -251,6 +252,7 @@ nobase_pkginclude_HEADERS += \
 	lib/jhash.h \
 	lib/json.h \
 	lib/keychain.h \
+	lib/keychain_time.h \
 	lib/ldp_sync.h \
 	lib/lib_errors.h \
 	lib/lib_vty.h \
@@ -261,6 +263,7 @@ nobase_pkginclude_HEADERS += \
 	lib/linklist.h \
 	lib/link_state.h \
 	lib/log.h \
+	lib/log_plan.h \
 	lib/log_vty.h \
 	lib/md5.h \
 	lib/memory.h \
@@ -310,6 +313,7 @@ nobase_pkginclude_HEADERS += \
 	lib/srcdest_table.h \
 	lib/srte.h \
 	lib/stream.h \
+	lib/system_model.h \
 	lib/systemd.h \
 	lib/table.h \
 	lib/termtable.h \

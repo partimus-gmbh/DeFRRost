@@ -23,7 +23,7 @@ import json
 import os
 
 import pytest
-from lib import topotest
+from lib import system_config, topotest
 from lib.mgmt_edit import config, edit_ok as _edit_ok, edit_refused
 from lib.topogen import Topogen
 
@@ -471,7 +471,8 @@ def test_vlan_aware_bridge_domains(tgen):
     device snapshot, binding each bridge domain from it."""
     r1 = tgen.gears["r1"]
     log = os.path.join(tgen.logdir, "r1", "services-debug.log")
-    config(r1, f"configure terminal\nlog file {log} debug\ndebug zebra vxlan\n")
+    system_config.commit(r1, system_config.destination("file", "debug", log))
+    config(r1, "configure terminal\ndebug zebra vxlan\n")
     _start(
         r1,
         {"name": "T30", "vrf": "t30", "vpls": [_vpls("a", 300)]},
@@ -508,4 +509,5 @@ def test_vlan_aware_bridge_domains(tgen):
     assert _snapshots(log) == before + 1, "a bulk read took %d snapshots" % (
         _snapshots(log) - before
     )
-    config(r1, "configure terminal\nno debug zebra vxlan\nno log file\n")
+    config(r1, "configure terminal\nno debug zebra vxlan\n")
+    system_config.commit(r1, [system_config.delete("logging", "file")])

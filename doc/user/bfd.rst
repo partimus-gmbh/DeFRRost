@@ -235,10 +235,11 @@ with the value of its profile, else with the default named below.
    Logs the session's transitions into and out of Up. Default false.
 
 ``authentication key-chain NAME``
-   The key chain (``key chain NAME`` of the classic CLI) whose keys
-   authenticate the session's packets. The key chain must exist and cannot
-   be deleted while a profile or a session entry names it. The following
-   ``cryptographic-algorithm`` values are supported:
+   The key chain (``/configure key-chains key-chain NAME`` of the MD-CLI,
+   :ref:`md-cli`) whose keys authenticate the session's packets. The key
+   chain must exist and cannot be deleted while a profile or a session
+   entry names it. A chain of the classic ``key chain`` commands cannot be
+   named. The following ``algorithm`` values are supported:
 
    - ``cleartext``: Simple Password authentication.
    - ``sha-1``: Keyed SHA1 as RFC 5880 Section 6.7.4 describes. Use this
@@ -246,11 +247,9 @@ with the value of its profile, else with the default named below.
    - ``hmac-sha-1``: Keyed SHA1 computed as an HMAC-SHA1 over the packet.
      It only interoperates with FRR using ``hmac-sha-1``.
 
-   A key is used only if its ``cryptographic-algorithm`` is one of those,
-   and if its ``key-string`` is within the length RFC 5880 allows: 1 to 16
-   bytes for clear text, up to 20 bytes for keyed SHA1. A key defaults to
-   no algorithm, so configuring ``key-string`` on its own leaves nothing
-   the session can use.
+   A key is used only if its ``algorithm`` is one of those, and if its
+   ``key-string`` is within the length RFC 5880 allows: 1 to 16 bytes for
+   clear text, up to 20 bytes for keyed SHA1.
 
    A session whose key chain holds no usable key stays down. It is not
    brought up unauthenticated, since that would leave the link
@@ -850,21 +849,14 @@ Example 1: Applying Authentication via a Profile
 This method uses a BFD profile, which is useful for applying the same
 authentication settings to multiple sessions.
 
-Define the Keychain and Key:
-
-.. code-block:: frr
-
-   key chain K0
-    key 0
-     key-string secret123456
-     cryptographic-algorithm cleartext
-
-Create a BFD profile that names the key chain, and a session with the
-profile, in the MD-CLI:
+Define the key chain and its key, a BFD profile that names the key chain,
+and a session with the profile, in the MD-CLI:
 
 ::
 
    edit-config exclusive
+   /configure key-chains key-chain K0 key 0 algorithm cleartext
+   /configure key-chains key-chain K0 key 0 key-string secret123456
    /configure bfd profile "P0" authentication key-chain "K0"
    /configure services l3vpn "default" bfd single-hop 10.0.1.2 "eth-rt2" profile "P0"
    commit
@@ -875,17 +867,16 @@ Example 2: Applying Keyed SHA1 Authentication via a Profile
 This method uses a BFD profile, which is useful for applying the same
 keyed SHA1 authentication settings to multiple sessions.
 
-Define the Keychain and Key:
+Define the key chain with a ``sha-1`` key, the profile and the session as
+in example 1:
 
-.. code-block:: frr
+::
 
-   key chain K0
-    key 0
-     key-string secret123456
-     cryptographic-algorithm sha-1
+   /configure key-chains key-chain K0 key 0 algorithm sha-1
+   /configure key-chains key-chain K0 key 0 key-string secret123456
 
-Create the profile and the session as in example 1. ``authentication
-meticulous true`` in the profile makes it meticulous keyed SHA1.
+``authentication meticulous true`` in the profile makes it meticulous keyed
+SHA1.
 
 Debugging
 =========
@@ -896,9 +887,11 @@ sure you have `debugging` level enabled:
 
 ::
 
-   config
-   log file /var/log/frr/frr.log debugging
-   log syslog debugging
+   edit-config exclusive
+   /configure system logging file path /var/log/frr/frr.log
+   /configure system logging file severity debug
+   /configure system logging syslog severity debug
+   commit
 
 You may also fine tune the debug messages by selecting one or more of the
 debug levels:

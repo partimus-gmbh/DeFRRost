@@ -746,31 +746,14 @@ Example keychain config:
 
 .. code-block:: frr
 
-   frr#show running-config
-   Building configuration...
-
-   Current configuration:
-   !
-    key chain abcd
-     key 100
-      key-string password
-      cryptographic-algorithm sha1
-     exit
-     key 200
-      key-string password
-      cryptographic-algorithm sha256
-     exit
-    !
-    key chain pqr
-     key 300
-      key-string password
-      cryptographic-algorithm sha384
-     exit
-     key 400
-      key-string password
-      cryptographic-algorithm sha384
-     exit
-    !
+   /configure key-chains key-chain abcd key 100 algorithm hmac-sha-1
+   /configure key-chains key-chain abcd key 100 key-string password
+   /configure key-chains key-chain abcd key 200 algorithm hmac-sha-256
+   /configure key-chains key-chain abcd key 200 key-string password
+   /configure key-chains key-chain pqr key 30 algorithm hmac-sha-384
+   /configure key-chains key-chain pqr key 30 key-string password
+   /configure key-chains key-chain pqr key 40 algorithm hmac-sha-384
+   /configure key-chains key-chain pqr key 40 key-string password
 
 Show commands:
 --------------

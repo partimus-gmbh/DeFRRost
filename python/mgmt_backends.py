@@ -76,10 +76,10 @@ CLIENT_CONFIG = [
     ("frr-route-map", "/frr-route-map:lib"),
     ("frr-defaults", "/frr-defaults:defaults"),
     ("frr-host", "/frr-host:host"),
-    ("frr-logging", "/frr-logging:logging"),
-    ("ietf-key-chain", "/ietf-key-chain:key-chains"),
+    ("frr-system", "/frr-system:system"),
+    ("frr-key-chain", "/frr-key-chain:key-chains"),
 ]
-CLIENT_RPC = [("frr-logging", "/frr-logging")]
+CLIENT_RPC = [("frr-system", "/frr-system")]
 
 
 def always():

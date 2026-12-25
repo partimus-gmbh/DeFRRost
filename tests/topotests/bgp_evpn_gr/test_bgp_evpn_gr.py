@@ -32,7 +32,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import system_config, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import (
@@ -814,10 +814,13 @@ def test_bgp_evpn_gr_select_deferral_cleanup_on_pe2():
     result, _ = topotest.run_and_expect(test_func, True, count=60, wait=2)
     assert result, "Missing extern_learn MAC on PE2 prior to GR/select-deferral"
 
+    system_config.commit(
+        pe2,
+        system_config.destination("syslog", "debug")
+        + [system_config.logging("timestamp-precision", 6)],
+    )
     pe2.vtysh_cmd(
             "configure terminal\n"
-            "log syslog debugging\n"
-            "log timestamp precision 6\n"
             "debug zebra events\n"
             "debug bgp graceful-restart\n"
             "debug bgp neighbor-events\n"

@@ -354,21 +354,21 @@ Below are the XPATH prefixes for ``ripd`` as well the initialization of it's
     static const char *const ripd_config_xpaths[] = {
 	"/frr-filter:lib",
 	"/frr-host:host",
-	"/frr-logging:logging",
+	"/frr-system:system",
 	"/frr-interface:lib/interface",
 	"/frr-ripd:ripd",
 	"/frr-route-map:lib",
 	"/frr-vrf:lib",
-	"/ietf-key-chain:key-chains",
+	"/frr-key-chain:key-chains",
     };
     static const char *const ripd_oper_xpaths[] = {
 	"/frr-backend:clients",
 	"/frr-ripd:ripd",
-	"/ietf-key-chain:key-chains",
+	"/frr-key-chain:key-chains",
     };
     static const char *const ripd_rpc_xpaths[] = {
 	"/frr-ripd",
-	"/frr-logging",
+	"/frr-system",
     };
 
     struct mgmt_be_client_cbs ripd_be_client_data = {

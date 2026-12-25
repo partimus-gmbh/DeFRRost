@@ -657,7 +657,7 @@ extern int cmd_find_cmds(struct vty *vty, struct cmd_token **argv, int argc);
 
 /*
  * The hostname and the domainname of this process. The configuration sets
- * them (/frr-host:host, lib/host_nb.c), a reset gives them the system's
+ * them (/frr-system:system, lib/host_nb.c), a reset gives them the system's
  * names, as at the start (cmd_init()). Each change runs
  * cmd_host_identity_changed: a daemon that keeps a copy or sent them
  * refreshes it there.

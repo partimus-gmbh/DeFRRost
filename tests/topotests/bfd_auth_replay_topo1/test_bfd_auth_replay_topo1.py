@@ -34,7 +34,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import bfd_config, topotest
+from lib import bfd_config, key_chain_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -187,9 +187,8 @@ def skip_unless_ready():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled, skipping keyed SHA1 test")
     # frr.conf starts with clear text, which every build loads
-    tgen.gears["rt1"].vtysh_cmd(
-        "configure terminal\nkey chain kc1\nkey 1\n"
-        "cryptographic-algorithm hmac-sha-1\nend"
+    key_chain_config.commit(
+        tgen.gears["rt1"], key_chain_config.key("kc1", 1, "hmac-sha-1")
     )
 
 
@@ -320,15 +319,8 @@ def test_bfd_auth_meticulous_refuses_a_repeat():
     skip_unless_ready()
 
     expect_state("down", count=60)
-    get_topogen().gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        key chain kc1
-        key 1
-        cryptographic-algorithm hmac-sha-1
-        exit
-        exit
-        """
+    key_chain_config.commit(
+        get_topogen().gears["rt1"], key_chain_config.key("kc1", 1, "hmac-sha-1")
     )
     bfd_config.setting(
         get_topogen().gears["rt1"],

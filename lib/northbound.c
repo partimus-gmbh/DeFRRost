@@ -8,6 +8,7 @@
 
 #include "darr.h"
 #include "host_nb.h"
+#include "system_model.h"
 #include "libfrr.h"
 #include "log.h"
 #include "lib_errors.h"
@@ -59,10 +60,14 @@ static int nb_callback_configuration(struct nb_context *context,
 				     struct nb_config_change *change,
 				     char *errmsg, size_t errmsg_len);
 static struct nb_transaction *nb_transaction_new(struct nb_context context,
-						 struct nb_config *config,
+						 struct nb_config *config, bool replaces_running,
 						 struct nb_config_cbs *changes, char *errmsg,
 						 size_t errmsg_len);
 static void nb_transaction_free(struct nb_transaction *transaction);
+static int nb_transaction_prepare(struct nb_context context, struct nb_config_cbs changes,
+				  struct nb_config *target, bool replaces_running,
+				  struct nb_transaction **transaction, char *errmsg,
+				  size_t errmsg_len);
 static int nb_transaction_process(enum nb_event event,
 				  struct nb_transaction *transaction,
 				  char *errmsg, size_t errmsg_len);
@@ -1934,6 +1939,22 @@ int nb_candidate_validate_modules(const struct nb_context *context,
 	return ret;
 }
 
+int nb_one_model_check(const struct lyd_node *one, const char *one_model,
+		       const struct lyd_node *two, const char *two_model, const char *area,
+		       char *errmsg, size_t errmsg_len)
+{
+	char one_path[XPATH_MAXLEN], two_path[XPATH_MAXLEN];
+
+	if (!one || !two)
+		return NB_OK;
+	yang_dnode_get_path(one, one_path, sizeof(one_path));
+	yang_dnode_get_path(two, two_path, sizeof(two_path));
+	snprintfrr(errmsg, errmsg_len,
+		   "%s and %s both hold %s (%s and %s): configure them in one model", one_model,
+		   two_model, area, one_path, two_path);
+	return NB_ERR_VALIDATION;
+}
+
 int nb_candidate_validate_code(struct nb_context *context,
 			       struct nb_config *candidate,
 			       struct nb_config_cbs *changes, char *errmsg,
@@ -2045,19 +2066,30 @@ int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *can
 		return NB_ERR_VALIDATION;
 	}
 
-	return nb_changes_commit_prepare(context, changes, candidate, transaction, errmsg,
-					 errmsg_len);
+	return nb_transaction_prepare(context, changes, candidate, true, transaction, errmsg,
+				      errmsg_len);
 }
 
 int nb_changes_commit_prepare(struct nb_context context, struct nb_config_cbs changes,
-			      struct nb_config *candidate, struct nb_transaction **transaction,
+			      struct nb_config *target, struct nb_transaction **transaction,
 			      char *errmsg, size_t errmsg_len)
+{
+	assert(target);
+	return nb_transaction_prepare(context, changes, target, false, transaction, errmsg,
+				      errmsg_len);
+}
+
+static int nb_transaction_prepare(struct nb_context context, struct nb_config_cbs changes,
+				  struct nb_config *target, bool replaces_running,
+				  struct nb_transaction **transaction, char *errmsg,
+				  size_t errmsg_len)
 {
 	/*
 	 * Re-use an existing transaction if provided. Else allocate a new one.
 	 */
 	if (!*transaction)
-		*transaction = nb_transaction_new(context, candidate, &changes, errmsg, errmsg_len);
+		*transaction = nb_transaction_new(context, target, replaces_running, &changes,
+						  errmsg, errmsg_len);
 	if (*transaction == NULL) {
 		flog_warn(EC_LIB_NB_TRANSACTION_CREATION_FAILED,
 			  "%s: failed to create transaction: %s", __func__,
@@ -2099,16 +2131,13 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 
 	args.context = &transaction->context;
 	args.old_tree = running_config->dnode;
-	if (transaction->config)
-		args.new_tree = transaction->config->dnode;
-	else if (vty_mgmt_candidate_config)
-		args.new_tree = vty_mgmt_candidate_config->dnode;
+	args.new_tree = transaction->config->dnode;
 	args.changes = &transaction->changes;
 	hook_call(nb_transaction_applied, &args);
 	hook_call(nb_transaction_apply_end);
 	policy_hold_end(&transaction->changes, running_config->dnode);
 
-	if (transaction->config) {
+	if (transaction->replaces_running) {
 		/* Replace running by candidate. */
 		transaction->config->version++;
 		nb_config_replace(running_config, transaction->config, true);
@@ -2692,7 +2721,7 @@ static int nb_callback_configuration(struct nb_context *context,
 }
 
 static struct nb_transaction *nb_transaction_new(struct nb_context context,
-						 struct nb_config *config,
+						 struct nb_config *config, bool replaces_running,
 						 struct nb_config_cbs *changes, char *errmsg,
 						 size_t errmsg_len)
 {
@@ -2710,6 +2739,7 @@ static struct nb_transaction *nb_transaction_new(struct nb_context context,
 	transaction = XCALLOC(MTYPE_NB_TRANS, sizeof(*transaction));
 	transaction->context = context;
 	transaction->config = config;
+	transaction->replaces_running = replaces_running;
 	transaction->changes = *changes;
 
 	return transaction;
@@ -2845,18 +2875,6 @@ static void nb_transaction_apply_finish(struct nb_transaction *transaction,
 	struct nb_config *candidate_config = transaction->config;
 	struct nb_config_cbs cbs;
 	struct nb_config_cb *cb;
-
-	/*
-	 * When mgmtd is processing its local config changes transaction->config
-	 * will be NULL (so that running DS is not replaced using it early when
-	 * local apply is done -- running is updated after backends client
-	 * processing is done). We do need its candidate config though for the
-	 * destroy case below.
-	 */
-	if (!candidate_config) {
-		assert(vty_mgmt_candidate_config);
-		candidate_config = vty_mgmt_candidate_config;
-	}
 
 	/* Initialize tree of 'apply_finish' callbacks. */
 	RB_INIT(nb_config_cbs, &cbs);
@@ -3642,7 +3660,7 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 
 	yang_init(true, explicit_compile, load_library);
 
-	/* needed for frr-logging */
+	/* needed for frr-system */
 	assert(yang_module_load("ietf-syslog-types", NULL));
 
 	/* Load YANG modules into libyang */
@@ -3672,10 +3690,10 @@ void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const mod
 	}
 	frr_defaults_nb_init();
 
-	/* Load the logging module if it is not already. */
-	if (!yang_module_find("frr-logging")) {
-		loaded[nmodules] = yang_module_load("frr-logging", NULL);
-		loaded[nmodules]->frr_info = &frr_logging_nb_info;
+	/* Load the module of this router as a whole if it is not already. */
+	if (!yang_module_find("frr-system")) {
+		loaded[nmodules] = yang_module_load("frr-system", NULL);
+		loaded[nmodules]->frr_info = &frr_system_nb_info;
 		nmodules++;
 	}
 

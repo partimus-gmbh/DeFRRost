@@ -671,8 +671,8 @@ static int if_get_ipv4_address(struct interface *ifp, struct in_addr *addr)
 
 	frr_each (if_connected, ifp->connected, connected) {
 		cp = connected->address;
-		if ((cp->family == AF_INET)
-		    && !ipv4_martian(&(cp->u.prefix4))) {
+		if ((cp->family == AF_INET) &&
+		    !ipv4_martian(&(cp->u.prefix4), cmd_allow_reserved_ranges_get())) {
 			*addr = cp->u.prefix4;
 			return 1;
 		}

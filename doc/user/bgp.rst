@@ -2618,7 +2618,7 @@ The following are available in the top level *enable* mode:
 
    .. code-block:: frr
 
-      hostname bgp-new.example.com
+      /configure system name bgp-new.example.com
       clear bgp 10.10.10.1 capabilities
 
 .. note::

@@ -200,6 +200,26 @@ EXTRA_DIST += \
 	tests/lib/northbound/test_runtime_check.refout \
 	# end
 
+check_PROGRAMS += tests/lib/northbound/test_local_apply
+tests_lib_northbound_test_local_apply_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_local_apply_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_local_apply_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_local_apply_SOURCES = tests/lib/northbound/test_local_apply.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_local_apply.py \
+	tests/lib/northbound/test_local_apply.refout \
+	# end
+
+check_PROGRAMS += tests/lib/northbound/test_roots_closed
+tests_lib_northbound_test_roots_closed_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_roots_closed_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_roots_closed_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_northbound_test_roots_closed_SOURCES = tests/lib/northbound/test_roots_closed.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_roots_closed.py \
+	tests/lib/northbound/test_roots_closed.refout \
+	# end
+
 check_PROGRAMS += tests/lib/northbound/test_validate_on
 tests_lib_northbound_test_validate_on_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_validate_on_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -443,6 +463,59 @@ tests_lib_test_routemap_deps_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_routemap_deps_SOURCES = tests/lib/test_routemap_deps.c
 EXTRA_DIST += tests/lib/test_routemap_deps.py
 
+
+# the log destinations as a function of the settings and the start options
+check_PROGRAMS += tests/lib/test_log_plan
+tests_lib_test_log_plan_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_log_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_log_plan_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_log_plan_SOURCES = tests/lib/test_log_plan.c
+EXTRA_DIST += tests/lib/test_log_plan.py
+
+# when the keys of a key chain sign and verify
+check_PROGRAMS += tests/lib/test_keychain_time
+tests_lib_test_keychain_time_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_keychain_time_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_keychain_time_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_keychain_time_SOURCES = tests/lib/test_keychain_time.c
+EXTRA_DIST += tests/lib/test_keychain_time.py
+
+# frr-key-chain applied by lib, commit by commit
+check_PROGRAMS += tests/lib/test_keychain_model
+tests_lib_test_keychain_model_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_keychain_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_keychain_model_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_keychain_model_SOURCES = tests/lib/test_keychain_model.c
+EXTRA_DIST += tests/lib/test_keychain_model.py
+
+# frr-system applied by lib, commit by commit
+check_PROGRAMS += tests/lib/test_system_model
+tests_lib_test_system_model_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_system_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_system_model_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_system_model_SOURCES = tests/lib/test_system_model.c
+EXTRA_DIST += tests/lib/test_system_model.py
+
+# frr-system's and frr-key-chain's schemas and their rules of one model at a time
+check_PROGRAMS += tests/lib/test_system_rules
+tests_lib_test_system_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_system_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_system_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_system_rules_SOURCES = tests/lib/test_system_rules.c
+EXTRA_DIST += tests/lib/test_system_rules.py
+
+# the key chains that frr-bfd and frr-isisd name
+check_PROGRAMS += tests/lib/test_key_chain_refs
+tests_lib_test_key_chain_refs_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_key_chain_refs_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_key_chain_refs_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_key_chain_refs_SOURCES = tests/lib/test_key_chain_refs.c
+nodist_tests_lib_test_key_chain_refs_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-isisd.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/lib/test_key_chain_refs.py
 
 check_PROGRAMS += tests/lib/test_routemap_clauses
 tests_lib_test_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)

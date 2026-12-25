@@ -33,28 +33,16 @@ single file using ``vtysh`` as well.
 Basic Config Commands
 ---------------------
 
-mgmtd holds the host name, the domain name, ``allow-reserved-ranges``, the
-logging settings (the ``log`` commands of this section but ``log commands``)
-and the key chains. Every other daemon takes them from mgmtd: ``vtysh`` sends
-these commands to mgmtd alone, a daemon's own vty and its own configuration
-file do not know them. A daemon that starts logs to the targets of its start
+mgmtd holds the router's name, its domain name, its logging (``frr-system``)
+and its key chains (``frr-key-chain``), set in the MD-CLI (see
+:ref:`md-cli-system`), and ``allow-reserved-ranges``. Every other daemon takes
+them from mgmtd: ``vtysh`` sends ``allow-reserved-ranges`` to mgmtd alone, a
+daemon's own vty and its own configuration file do not know it. A daemon that
+starts logs to the targets of its start
 options (:option:`--log`) until it has its first configuration from mgmtd,
 which brings the logging settings, and keeps those targets besides them. A
 daemon that outlives mgmtd keeps what it took until mgmtd's configuration is
 whole again (see :ref:`mgmtd`).
-
-.. clicmd:: hostname HOSTNAME
-
-   Set hostname of the router (``/frr-host:host/hostname``), held by mgmtd
-   for every daemon. Without it a daemon uses the system's name. A BGP
-   speaker advertises it in its FQDN capability, a session's peer learns a
-   change from the next OPEN. The prompt of ``vtysh`` shows the name mgmtd
-   holds.
-
-.. clicmd:: domainname DOMAINNAME
-
-   Set domainname of the router (``/frr-host:host/domainname``), held like
-   the hostname. Without it a daemon uses the system's domain name, if any.
 
 .. clicmd:: password PASSWORD
 
@@ -93,83 +81,6 @@ whole again (see :ref:`mgmtd`).
    provide an immediate sign that FRR is not operating correctly due to
    externally caused starvation.)
 
-.. clicmd:: log trap LEVEL
-
-   These commands are deprecated and are present only for historical
-   compatibility. The log trap command sets the current logging level for all
-   enabled logging destinations, and it sets the default for all future logging
-   commands that do not specify a level. The normal default logging level is
-   debugging. The ``no`` form of the command resets the default level for
-   future logging commands to debugging, but it does not change the logging
-   level of existing logging destinations.
-
-
-.. clicmd:: log stdout LEVEL
-
-   Enable logging output to stdout. If the optional second argument specifying
-   the logging level is not present, the default logging level (typically
-   debugging) will be used. The ``no`` form of the command disables logging to
-   stdout. The ``LEVEL`` argument must have one of these values: emergencies,
-   alerts, critical, errors, warnings, notifications, informational, or
-   debugging. Note that the existing code logs its most important messages with
-   severity ``errors``.
-
-   .. note::
-
-      If ``systemd`` is in use and stdout is connected to systemd, FRR will
-      automatically switch to ``journald`` extended logging for this target.
-
-   .. warning::
-
-      FRRouting uses the ``writev()`` system call to write log messages.  This
-      call is supposed to be atomic, but in reality this does not hold for
-      pipes or terminals, only regular files.  This means that in rare cases,
-      concurrent log messages from distinct threads may get jumbled in
-      terminal output.  Use a log file and ``tail -f`` if this rare chance is
-      inacceptable to your setup.
-
-.. clicmd:: log file [FILENAME [LEVEL]]
-
-   If you want to log into a file, please specify ``filename`` as
-   in this example:
-
-   ::
-
-      log file /var/log/frr/bgpd.log informational
-
-   If the optional second argument specifying the logging level is not present,
-   the default logging level (typically debugging, but can be changed using the
-   deprecated ``log trap`` command) will be used. The ``no`` form of the command
-   disables logging to a file.
-
-.. clicmd:: log daemon DAEMON file [FILENAME [LEVEL]]
-
-   Configure file logging for a single FRR daemon. If you want to log
-   into a file, please specify ``filename`` as in this example:
-
-   ::
-
-      log daemon bgpd file /var/log/frr/bgpd.log informational
-
-   If the optional second argument specifying the logging level is not present,
-   the default logging level (typically debugging, but can be changed using the
-   deprecated ``log trap`` command) will be used. The ``no`` form of the command
-   disables logging to a file for a single FRR daemon.
-
-.. clicmd:: log syslog [LEVEL]
-
-   Enable logging output to syslog. If the optional second argument specifying
-   the logging level is not present, the default logging level (typically
-   debugging, but can be changed using the deprecated ``log trap`` command) will
-   be used. The ``no`` form of the command disables logging to syslog.
-
-   .. note::
-
-      This uses the system's ``syslog()`` API, which does not support message
-      batching or structured key/value data pairs.  If possible, use
-      :clicmd:`log extended EXTLOGNAME` with
-      :clicmd:`destination syslog [supports-rfc5424]` instead of this.
-
 .. clicmd:: log extended EXTLOGNAME
 
    Create an extended logging target with the specified name.  The name has
@@ -182,109 +93,17 @@ whole again (see :ref:`mgmtd`).
 
    This command is deprecated and does nothing.
 
-.. clicmd:: log facility [FACILITY]
-
-   This command changes the facility used in syslog messages. The default
-   facility is ``daemon``. The ``no`` form of the command resets the facility
-   to the default ``daemon`` facility.
-
-.. clicmd:: log record-priority
-
-   To include the severity in all messages logged to a file, to stdout, or to
-   a terminal monitor (i.e. anything except syslog),
-   use the ``log record-priority`` global configuration command.
-   To disable this option, use the ``no`` form of the command. By default,
-   the severity level is not included in logged messages. Note: some
-   versions of syslogd can be configured to include the facility and
-   level in the messages emitted.
-
-.. clicmd:: log timestamp precision [(0-6)]
-
-   This command sets the precision of log message timestamps to the given
-   number of digits after the decimal point. Currently, the value must be in
-   the range 0 to 6 (i.e. the maximum precision is microseconds). To restore
-   the default behavior (1-second accuracy), use the ``no`` form of the
-   command, or set the precision explicitly to 0.
-
-   ::
-
-      log timestamp precision 3
-
-   In this example, the precision is set to provide timestamps with
-   millisecond accuracy.
-
-.. clicmd:: log commands
-
-   This command enables the logging of all commands typed by a user to all
-   enabled log destinations. The note that logging includes full command lines,
-   including passwords. If the daemon startup option `--command-log-always`
-   is used to start the daemon then this command is turned on by default
-   and cannot be turned off and the [no] form of the command is disallowed.
-
-.. clicmd:: log filtered-file [FILENAME [LEVEL]]
-
-   Configure a destination file for filtered logs with the
-   :clicmd:`log filter-text WORD` command.
-
-.. clicmd:: log filter-text WORD
-
-   This command forces logs to be filtered on a specific string. A log message
-   will only be printed if it matches on one of the filters in the log-filter
-   table.  The filter only applies to file logging targets configured with
-   :clicmd:`log filtered-file [FILENAME [LEVEL]]`.
-
-   .. note::
-
-      Log filters help when you need to turn on debugs that cause significant
-      load on the system (enabling certain debugs can bring FRR to a halt).
-      Log filters prevent this but you should still expect a small performance
-      hit due to filtering each of all those logs.
-
-   .. note::
-
-      This setting is not saved to ``frr.conf`` and not shown in
-      :clicmd:`show running-config`.  It is intended for ephemeral debugging
-      purposes only.
-
-.. clicmd:: clear log filter-text
-
-   This command clears all current filters in the log-filter table.
-
-
-.. clicmd:: log immediate-mode
-
-   Use unbuffered output for log and debug messages; normally there is
-   some internal buffering.
-
-.. clicmd:: log unique-id
-
-   Include ``[XXXXX-XXXXX]`` log message unique identifier in the textual part
-   of log messages.  This is enabled by default, but can be disabled with
-   ``no log unique-id``.  Please make sure the IDs are enabled when including
-   logs for FRR bug reports.
-
-   The unique identifiers are automatically generated based on source code
-   file name, format string (before filling out) and severity.  They do not
-   change "randomly", but some cleanup work may cause large chunks of ID
-   changes between releases.  The IDs always start with a letter, consist of
-   letters and numbers (and a dash for readability), are case insensitive, and
-   ``I``, ``L``, ``O`` & ``U`` are excluded.
-
-   This option will not affect future logging targets which allow putting the
-   unique identifier in auxiliary metadata outside the log message text
-   content.  (No such logging target exists currently, but RFC5424 syslog and
-   systemd's journald both support it.)
-
 .. clicmd:: debug unique-id XXXXX-XXXXX backtrace
 
    Print backtraces (call stack) for specific log messages, identified by
-   their unique ID (see above.)  Includes source code location and current
-   event handler being executed.  On some systems you may need to install a
+   their unique ID (``[XXXXX-XXXXX]`` in a log message).  Includes source
+   code location and current event handler being executed.  On some systems you may need to install a
    `debug symbols` package to get proper function names rather than raw code
    pointers.
 
-   This command can be issued inside and outside configuration mode, and is
-   saved to configuration only if it was given in configuration mode.
+   This command is given outside configuration mode. In the configuration,
+   ``/configure system logging backtrace`` holds the messages that log with a
+   backtrace.
 
    .. warning::
 
@@ -386,11 +205,8 @@ Below is a sample configuration file for the zebra daemon.
    !
    ! Zebra configuration file
    !
-   hostname Router
    password zebra
    enable password zebra
-   !
-   log stdout
    !
    !
 

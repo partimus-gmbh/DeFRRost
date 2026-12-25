@@ -2601,7 +2601,7 @@ enum bgp_attr_parse_ret bgp_attr_nexthop_valid(struct peer *peer,
 {
 	struct bgp *bgp = peer->bgp;
 
-	if (ipv4_martian(&attr->nexthop) && !bgp->allow_martian) {
+	if (ipv4_martian(&attr->nexthop, cmd_allow_reserved_ranges_get()) && !bgp->allow_martian) {
 		flog_err(EC_BGP_ATTR_MARTIAN_NH, "Martian nexthop %pI4",
 			 &attr->nexthop);
 
@@ -3158,7 +3158,8 @@ int bgp_mp_reach_parse(struct bgp_attr_parser_args *args,
 		 * so let's do it here as well for consistency and to avoid potential
 		 * security issues with martian addresses in MP_REACH_NLRI.
 		 */
-		if (ipv4_martian(&attr->mp_nexthop_global_in) && !peer->bgp->allow_martian) {
+		if (ipv4_martian(&attr->mp_nexthop_global_in, cmd_allow_reserved_ranges_get()) &&
+		    !peer->bgp->allow_martian) {
 			zlog_warn("%s sent martian nexthop %pI4 in MP_REACH_NLRI", peer->host,
 				  &attr->mp_nexthop_global_in);
 			nexthop_refused = true;

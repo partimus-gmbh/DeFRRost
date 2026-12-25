@@ -301,7 +301,8 @@ static void check(const struct want *w)
 
 /*
  * A commit made of copies of the diff's entries, as mgmtd makes the
- * transaction of its own modules: only prepare and apply, no validate.
+ * transaction of its own modules: only prepare and apply, no validate,
+ * and running replaced by the caller once the apply is done.
  */
 static int commit_copied(struct nb_config *candidate, char *errmsg, size_t errmsg_len)
 {
@@ -320,9 +321,10 @@ static int commit_copied(struct nb_config *candidate, char *errmsg, size_t errms
 
 	ret = nb_changes_commit_prepare(context, copies, candidate, &transaction, errmsg,
 					errmsg_len);
-	if (ret == NB_OK)
+	if (ret == NB_OK) {
 		nb_candidate_commit_apply(transaction, errmsg, errmsg_len);
-	else if (transaction)
+		nb_config_replace(running_config, candidate, true);
+	} else if (transaction)
 		nb_candidate_commit_abort(transaction, errmsg, errmsg_len);
 	return ret;
 }

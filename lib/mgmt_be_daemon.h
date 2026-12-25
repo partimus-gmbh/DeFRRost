@@ -12,9 +12,11 @@
  * python/mgmt_backends.py, each where the process loaded its module: the
  * route-maps and the access- and prefix-lists (/frr-route-map:lib,
  * /frr-filter:lib), the profile of defaults, the host (/frr-host:host),
- * the logging (/frr-logging:logging) and the key chains
- * (/ietf-key-chain:key-chains). Then to the daemon's own configuration
- * paths that are not among them. It takes the logging RPCs and installs
+ * frr-system and the key chains (/frr-key-chain:key-chains). Then to the
+ * daemon's own configuration paths that are not among them. The paths
+ * must be closed under their required references (a leafref that must
+ * find its target): the process does not start otherwise, see
+ * mgmt_be_roots_unreached(). It takes the logging RPCs and installs
  * the client's debug command. mgmtd owns these subtrees: the daemon
  * installs no commands for them (frr_init() for host and logging,
  * keychain_init(), route_map_init_new() and access_list_init_new() in a
@@ -62,6 +64,21 @@ extern struct mgmt_be_client *mgmt_be_daemon_client_create(struct event_loop *lo
 							   const char *daemon,
 							   unsigned short instance,
 							   const struct mgmt_be_client_cbs *own);
+
+/*
+ * Every required reference (a leafref with require-instance true, also as
+ * a member of a union) in the configuration below xpaths, of the schema
+ * the process loaded, whose target mgmtd does not send with xpaths (it is
+ * below none of them and no key of a list above one): missing is
+ * called with the paths of the reference and of its target. Returns their
+ * number. An xpath of a module the process did not load holds nothing.
+ * mgmt_be_daemon_client_create() refuses to go on with any: a client
+ * validates what mgmtd sends it, and a reference whose target mgmtd does
+ * not send would refuse every configuration that uses it.
+ */
+typedef void (*mgmt_be_unreached_cb)(const char *from, const char *target, void *arg);
+extern unsigned int mgmt_be_roots_unreached(const char *const *xpaths, unsigned int nxpaths,
+					    mgmt_be_unreached_cb missing, void *arg);
 
 /*
  * Destroy it, if there is one. A daemon that must close it before its

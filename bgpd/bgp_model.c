@@ -2517,7 +2517,8 @@ static const char *const bgp_config_xpaths[] = {
 	/*
 	 * The BFD profiles a neighbor names (a leafref): bgpd validates them
 	 * as mgmtd does and applies nothing of them (frr_bfd_bgpd_info). The
-	 * key chains the profiles name come with every client's roots.
+	 * key chains the profiles name come with every client's roots, bgpd
+	 * loads frr-key-chain to validate them (frr_key_chain_validate_info).
 	 */
 	"/frr-bfd:bfd/profile",
 };
