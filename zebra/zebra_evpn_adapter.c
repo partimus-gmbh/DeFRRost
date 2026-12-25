@@ -971,9 +971,13 @@ void zevpn_adapter_terminate(void)
 
 /*
  * The records of kernel devices. The table and its reverse index of
- * unseen attachments by master index are private: outside this file a
- * record is read through zevpn_dev_walk() and zevpn_port_view_of() alone.
+ * unseen attachments by master index are private: outside this file a record is
+ * read through zevpn_dev_walk(), zevpn_dev_record_of() and zevpn_port_view_of()
+ * alone.
  */
+DEFINE_HOOK(zevpn_dev_changed, (ifindex_t ifindex, const struct zevpn_dev_intake *in),
+	    (ifindex, in));
+
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_DEV, "EVPN kernel device record");
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_DEV_WAITERS, "EVPN device records waiting on a master");
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_PORT, "EVPN VXLAN port");
@@ -1490,6 +1494,11 @@ struct zevpn_dev_intake zevpn_dev_intake(const struct zebra_dplane_ctx *ctx)
 	in.has_record = out.has_record;
 	if (out.has_record)
 		in.after = dev_find(ev.ifindex)->rec;
+	if (in.had_record != in.has_record || in.before.incarnation != in.after.incarnation ||
+	    CHECK_FLAG(in.changes, ZEVPN_DEV_CHG_ATTACHMENT | ZEVPN_DEV_CHG_KIND |
+					   ZEVPN_DEV_CHG_NAME | ZEVPN_DEV_CHG_SLAVE_TYPE |
+					   ZEVPN_DEV_CHG_VXLAN_MODE))
+		hook_call(zevpn_dev_changed, ev.ifindex, &in);
 	return in;
 }
 
@@ -1518,6 +1527,11 @@ void zevpn_dev_walk(void (*fn)(const struct zevpn_dev_record *record, void *arg)
 	darr_foreach_i (sorted, i)
 		fn(&sorted[i]->rec, arg);
 	darr_free(sorted);
+}
+
+const struct zevpn_dev_record *zevpn_dev_record_of(ifindex_t ifindex)
+{
+	return dev_record(ifindex, NULL);
 }
 
 int64_t zevpn_dev_live_incarnation(ifindex_t ifindex)

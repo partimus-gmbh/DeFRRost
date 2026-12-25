@@ -555,6 +555,8 @@ extern void rib_evpn_next_hops_moved(const struct route_node *rn, const struct r
  * next hops of ESs), queued for processing. It belongs to that session: its close drops the
  * adds still queued and keeps the deletes (zebra_rib_queue_evpn_client_gone()).
  */
+/* No such message waits in zebra's queue. */
+bool zebra_rib_queue_evpn_empty(void);
 /* Enqueue EVPN remote ES for processing */
 int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_ip, bool esr_rxed,
 				    uint8_t df_alg, uint16_t df_pref, const struct zserv *client);

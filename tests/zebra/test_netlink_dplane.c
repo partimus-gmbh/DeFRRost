@@ -2149,9 +2149,22 @@ static void run_main_until(bool (*done)(void))
  * read again: here the device is gone, so nothing is left to read.
  * Another device's filters are known meanwhile, those of all are not.
  */
+static unsigned int qdiscs_failed, qdiscs_done;
+
+static int qdiscs_listed_cb(bool done)
+{
+	if (done)
+		qdiscs_done++;
+	else
+		qdiscs_failed++;
+	return 0;
+}
+
 static void tc_reads_known(void)
 {
 	struct zebra_dplane_ctx *r[2];
+
+	hook_register(zebra_tc_qdiscs_listed, qdiscs_listed_cb);
 
 	qdisc_interrupts = INT_MAX;
 	fk_clear(qdisc_interrupted);
@@ -2165,6 +2178,7 @@ static void tc_reads_known(void)
 	free_results(r, 2);
 	assert(!zebra_tc_filters_known());
 	assert(!zebra_tc_filters_known_on(4343));
+	assert(qdiscs_failed == 1 && !qdiscs_done);
 
 	/* read again, whole: no second end of the startup reads */
 	qdisc_interrupts = 0;
@@ -2176,6 +2190,8 @@ static void tc_reads_known(void)
 	zebra_tc_qdisc_read_result(r[0]);
 	free_results(r, 1);
 	assert(zebra_tc_filters_known());
+	assert(qdiscs_failed == 1 && qdiscs_done == 1);
+	hook_unregister(zebra_tc_qdiscs_listed, qdiscs_listed_cb);
 
 	assert(zebra_tc_filters_known_on(4242) && zebra_tc_filters_known_on(4343));
 
@@ -4021,9 +4037,16 @@ static void tc_request_routed(void)
 /*
  * The kernel tells of a new qdisc: who looks at the hooks of the device hears
  * of one that takes filters otherwise than a plain clsact, and of no other. The
- * qdiscs of the read at the start are told by that read.
+ * read at the start tells of each qdisc that can have filters there.
  */
-static ifindex_t tcq_added, tcq_deleted;
+static ifindex_t tcq_added, tcq_deleted, tcq_listed;
+
+static int tcq_listed_cb(ifindex_t ifindex)
+{
+	assert(!tcq_listed);
+	tcq_listed = ifindex;
+	return 0;
+}
 
 static int tcq_added_cb(ifindex_t ifindex)
 {
@@ -4045,6 +4068,7 @@ static void tc_qdisc_events(void)
 
 	hook_register(zebra_tc_ingress_added, tcq_added_cb);
 	hook_register(zebra_tc_ingress_deleted, tcq_deleted_cb);
+	hook_register(zebra_tc_qdisc_listed, tcq_listed_cb);
 	fk_clear(fk_default);
 	/* bits: 1 deleted, 2 a block at the ingress, 4 one at the egress, 8 at the start */
 	for (size_t k = 0; k < array_size(kinds); k++)
@@ -4069,7 +4093,7 @@ static void tc_qdisc_events(void)
 				nl_attr_put32(&m.n, sizeof(m), TCA_INGRESS_BLOCK, 7);
 			if (how & 4)
 				nl_attr_put32(&m.n, sizeof(m), TCA_EGRESS_BLOCK, 8);
-			tcq_added = tcq_deleted = 0;
+			tcq_added = tcq_deleted = tcq_listed = 0;
 			assert(!netlink_qdisc_change(&m.n, start, NULL));
 			take_results(r, 1);
 			zebra_tc_qdisc_handle_notify(r[0]);
@@ -4077,6 +4101,7 @@ static void tc_qdisc_events(void)
 			assert(tcq_added ==
 			       (hooks && !del && !start && (k == 1 || blocks) ? 5 : 0));
 			assert(tcq_deleted == (hooks && del ? 5 : 0));
+			assert(tcq_listed == (hooks && start ? 5 : 0));
 			/* the start reads the filters of a device that can have some */
 			if (start && hooks) {
 				take_results(r, 1);
@@ -4085,6 +4110,7 @@ static void tc_qdisc_events(void)
 		}
 	hook_unregister(zebra_tc_ingress_added, tcq_added_cb);
 	hook_unregister(zebra_tc_ingress_deleted, tcq_deleted_cb);
+	hook_unregister(zebra_tc_qdisc_listed, tcq_listed_cb);
 }
 
 /* ---- the VXLAN device's row of a MAC ---- */

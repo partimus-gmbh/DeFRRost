@@ -60,6 +60,8 @@ IGNORED = {
     "used": "seconds since the kernel last used the row",
     "answeredSecondsAgo": "seconds since the kernel answered a write of the row",
     "peerActiveHold": "a running timer",
+    "seenFrom": "when zebra last began to look at a segment's tc filters",
+    "seenTo": "when zebra last had looked at a segment's tc filters",
     "detectionCount": "moves seen inside the detection window, a counter",
     "version": "the BGP table's change counter at the path's last change",
     ("kernel", "MAC/IP", "state"): "the kernel's reachability state ages with time",

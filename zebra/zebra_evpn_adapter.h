@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "lib/hook.h"
 #include "lib/ipaddr.h"
 #include "lib/prefix.h"
 #include "lib/vlan.h"
@@ -191,8 +192,7 @@ extern void zevpn_adapter_terminate(void);
 
 /*
  * The records of kernel devices, one per index of zebra's namespace, as the
- * queued link contexts show them. Nothing decides from a record: they are
- * read by the show only.
+ * queued link contexts show them.
  */
 
 /* A queued link context's step: its class and changes, the record before and after */
@@ -229,6 +229,19 @@ struct zevpn_dev_stats {
 };
 
 extern const struct zevpn_dev_stats *zevpn_dev_stats(void);
+
+/*
+ * What a record says that decides on a device's place in a bridge is another
+ * thing than before: it was made, it ended or is that of another device now, its
+ * name, its kind, its attachment, its slave type, or the mode of a VXLAN device.
+ * zebra's interface is still the one before: whoever is told looks behind the
+ * message. A master that comes or goes is told alone, not the devices it had.
+ */
+DECLARE_HOOK(zevpn_dev_changed, (ifindex_t ifindex, const struct zevpn_dev_intake *in),
+	     (ifindex, in));
+
+/* The record of ifindex, NULL for none. It is good until the next message */
+extern const struct zevpn_dev_record *zevpn_dev_record_of(ifindex_t ifindex);
 
 /* Every record, by ascending index */
 extern void zevpn_dev_walk(void (*fn)(const struct zevpn_dev_record *record, void *arg), void *arg);

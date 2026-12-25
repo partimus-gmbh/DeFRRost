@@ -4121,6 +4121,11 @@ int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
+bool zebra_rib_queue_evpn_empty(void)
+{
+	return !zrouter.mq || !listcount(zrouter.mq->subq[META_QUEUE_EVPN]);
+}
+
 void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 {
 	struct list *l = zrouter.mq ? zrouter.mq->subq[META_QUEUE_EVPN] : NULL;

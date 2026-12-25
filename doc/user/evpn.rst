@@ -2882,6 +2882,100 @@ with :file:`/etc/frr/services.json`:
                           "ipv6":{"link-local":"fe80::1",
                                   "address":["2001:db8:100::1"]}}]}}]}}
 
+.. _evpn-es-filters:
+
+Broadcast on an all-active Ethernet segment
+-------------------------------------------
+
+Of the nodes of an all-active Ethernet segment (:ref:`bgp`, *EVPN
+Multihoming*) one, the designated forwarder (DF), sends the overlay's broadcast
+and multicast to the segment. And no node sends there what another node of the
+segment has put into the overlay: the host had it, or sent it itself. zebra has
+the kernel do both with tc filters.
+
+It does so for a bond in a bridge with a VXLAN device in ``external`` mode
+(:ref:`evpn-vlan-filtering-bridge-single-vxlan-device`). With a VXLAN device for
+one VNI the state says that it is unsupported, and the overlay's broadcast comes
+to the segment once per node.
+
+- The filters are about broadcast and multicast by the group bit of the
+  destination MAC. Unknown unicast from the overlay passes on every node.
+- A segment can have up to 10 other nodes. With more, only the DF role is
+  enforced.
+
+zebra reads the filters of the devices back: at each change it hears of, after
+its own writes, and 30 seconds after the last time. What it finds missing or
+changed it repairs. After more than four tries in a row a device is written at
+most every 10 seconds. ``show evpn es`` has the state of a segment and ``show evpn
+es-filter`` what was seen.
+
+What zebra keeps for itself
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- The top byte of the packet mark, ``0xff000000``. A filter at the VXLAN device
+  writes it to a frame from the overlay, the filters at the segment's port read
+  it, and filters at the bridge device clear it before the routing sees the
+  frame. The other 24 bits stay as they are. Nobody else may write this byte on
+  a node with a segment.
+- The preferences 17 to 31 and the handles ``0x60000000`` to ``0x60ffffff``, all
+  with protocol ``all``, on the ``clsact`` of these devices.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Filter
+     - Device and hook
+     - Chain, preference
+     - Handle
+   * - ``marker``: the frame is from the overlay
+     - VXLAN device, ingress
+     - 0, 17
+     - ``0x60000001``
+   * - ``peer-marker``: it is from this node of the segment
+     - VXLAN device, ingress
+     - 0, 18 (IPv4) or 19 (IPv6)
+     - ``0x60010000`` and the index of the node
+   * - ``jump``: broadcast and multicast go to chain 17
+     - port of the segment, egress
+     - 0, 20
+     - ``0x60030001``
+   * - ``bias-drop``: what this node of the segment sent
+     - port of the segment, egress
+     - 17, 20
+     - 128 and the index of the node, in the top byte
+   * - ``non-df-drop``: all that is from the overlay, on a node that is not DF
+     - port of the segment, egress
+     - 17, 21
+     - ``0x80000000``
+   * - ``clear``: no mark into the routing
+     - bridge device, ingress and egress
+     - 0, 22
+     - ``0x60040001``
+
+- A filter that somebody puts at one of these places with another content is
+  taken out. A filter anywhere else at these hooks is never touched. But zebra
+  cannot say what it does to the segment's broadcast, so the state is then
+  ``unknown``.
+- zebra shares a ``clsact`` that is there and makes one where none is. It never
+  deletes one. It writes nothing beside a plain ``ingress`` qdisc or into a
+  shared block, and says so.
+- When zebra ends, the filters stay. When it starts, those that nobody needs any
+  more go as soon as the configuration, bgpd and the other nodes of the segment
+  are back, or after a minute.
+- A tc client of zebra's ZAPI is refused a filter with a preference or a handle
+  of these ranges. It is also refused to delete one if what it names can reach a
+  filter of zebra's: the preference is in the range or not given, the handle is
+  in the range or not given, and the protocol is ``all`` or not given.
+
+zebra does not see XDP and tcx programs, nftables on the bridge or the filters of
+a network card. Frames that a program sends directly out of the bond pass no
+filter that knows where they came from. A marked frame that leaves the bridge
+through another port and gets from there into a routing decision still has its
+mark.
+
+The filters need the kernel's ``sch_ingress`` (for ``clsact``), ``cls_flower``,
+``cls_fw``, ``act_gact`` and ``act_skbedit`` modules.
+
 .. _evpn-linux-interface-configuration:
 
 Linux Interface Configuration
@@ -3437,6 +3531,52 @@ Displaying EVPN information
 BGP EVPN NLRI (including per-neighbor ``show bgp l2vpn evpn neighbors … routes``
 with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 :ref:`bgp`.
+
+.. clicmd:: show evpn es [NAME|detail] [json]
+
+   Display the Ethernet segments. With an ESI or ``detail`` a segment of this
+   node has ``bumFilter``, what is known of its broadcast filters
+   (:ref:`evpn-es-filters`):
+
+   - ``state``: ``enforced`` when the last look at each device of the segment
+     showed exactly the filters it needs, ``none`` when it needs none,
+     ``in progress`` when something has changed or was not looked at yet,
+     ``not enforced``, and ``unknown``, when a device cannot be read or a filter
+     of somebody else is at one of the hooks.
+   - ``reason``: null for ``enforced``, else why, the one that gives the state
+     first.
+   - ``seenFrom`` and ``seenTo``: when the last look at the devices began and
+     ended, null before the first.
+   - ``backend``: ``tc``.
+   - ``dfReason``: why this node has its role.
+   - ``splitHorizonVteps``: the other nodes of the segment, and the ``index``
+     each has in the mark, null for none.
+   - ``devices``: the devices the state is about, with ``ifindex`` and the
+     ``incarnation`` of ``show evpn device``.
+
+   ``redirect`` is ``not enforced``: a unicast frame to a segment whose port is
+   down is not sent to its other nodes.
+
+.. clicmd:: show evpn es-filter [json]
+
+   Display what zebra has seen of the filters of the Ethernet segments at its
+   last look, from ``seenFrom`` to ``seenTo``.
+
+   - ``start``: ``over``, or what zebra still waits for before it takes out the
+     filters of an earlier run.
+   - ``devices``: each device it looks at. ``look`` is ``good``, ``no such
+     device`` or an error, then with ``failedSince``. ``qdisc`` is ``clsact``,
+     ``ingress`` or ``none``. ``filters`` are those at the places of zebra's, each
+     with its ``purpose`` and whether it is ``asWritten``. ``others`` are the first
+     16 filters of others, and ``othersCount`` is the number of all.
+     ``sharedBlocks`` names the hooks with a shared block. ``heldUntil``: no write
+     is tried before.
+   - ``markersWithoutClear``: the devices whose frames get a mark that is not
+     cleared at the bridge device. The routing can see it.
+   - ``indexes``: the nodes with an index, and since when it is no longer used
+     (``freeSince``, null while it is).
+   - ``noSegment``: the interfaces with the configuration of a segment that have
+     none, because they are no bond.
 
 .. clicmd:: show evpn mac vni (1-16777215) detail [json]
 

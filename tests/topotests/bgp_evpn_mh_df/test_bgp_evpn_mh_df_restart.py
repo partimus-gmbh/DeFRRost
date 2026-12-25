@@ -1,0 +1,347 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+zebra and bgpd of the leaf that is not the DF of an all-active Ethernet segment
+start again, with the segment's tc filters in the kernel (mh_df_common.py has the
+topology):
+
+- What changed while zebra was away is followed: the port, the role, the other
+  node, a clear that went.
+- Without its configuration zebra takes no filter out, however long it waits.
+- With bgpd stopped behind its word that all is told, and with bgpd new too, no
+  frame of the overlay comes through this leaf.
+- bgpd alone, with and without graceful restart: the filters are right at the
+  end, and how long the host had frames twice is written down.
+"""
+
+import os
+import signal
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from lib import topotest
+from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.mgmt_edit import edit_ok
+from lib.topogen import get_topogen
+from lib.topolog import logger
+
+from mh_df_common import (
+    ES_IF,
+    Stream,
+    access_port,
+    case_bum_from_remote_once,
+    evpn_zebra_es,
+    restore_prefs,
+    running,
+    set_pref,
+    start,
+    stop,
+)
+from irb_edge_common import holds
+from mh_df_filters import (
+    CLEARS,
+    ENFORCED,
+    ES_LEAVES,
+    ESI,
+    MARKER,
+    NON_DF_DROP,
+    OF_DF,
+    OF_LONE_DF,
+    OF_NON_DF,
+    START,
+    es_filter,
+    filters,
+    filters_are,
+    settled,
+    state_is,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+
+def setup_module(mod):
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    start(mod, ES_LEAVES)
+
+
+def teardown_module(_mod):
+    stop(get_topogen())
+
+
+def _whole():
+    "The topology, with each leaf's filters in force."
+    tgen = running(ES_LEAVES)
+    settled(tgen)
+    for name in ES_LEAVES:
+        state_is(tgen.gears[name], ENFORCED)
+    return tgen
+
+
+def _zebra_away(tgen):
+    kill_router_daemons(tgen, "leaf2", ["zebra"], save_config=False)
+
+
+def _zebra_back(tgen):
+    start_router_daemons(tgen, "leaf2", ["zebra"])
+
+
+def test_the_port_left_the_bridge_meanwhile():
+    tgen = _whole()
+    leaf = tgen.gears["leaf2"]
+    _zebra_away(tgen)
+    assert filters(leaf) == OF_NON_DF, "a filter went with zebra"
+    leaf.cmd_raises("ip link set %s nomaster" % ES_IF)
+    _zebra_back(tgen)
+    try:
+        filters_are(leaf, [], START + 30)
+        state_is(leaf, ("none", "not bridged"))
+        assert es_filter(leaf)["start"] == "over"
+    finally:
+        access_port(leaf, ES_IF, 100)
+    settled(tgen)
+    state_is(leaf, ENFORCED)
+
+
+def test_the_role_changed_meanwhile():
+    tgen = _whole()
+    leaf1, leaf2 = (tgen.gears[name] for name in ES_LEAVES)
+    _zebra_away(tgen)
+    try:
+        # leaf1 has the lowest preference now
+        set_pref(tgen, "leaf1", 100)
+        filters_are(leaf1, OF_NON_DF)
+        _zebra_back(tgen)
+        filters_are(leaf2, OF_DF, START + 30)
+        state_is(leaf2, ENFORCED)
+        case_bum_from_remote_once(tgen, ES_LEAVES, "broadcast", df="leaf2")
+    finally:
+        restore_prefs(tgen, ES_LEAVES)
+    settled(tgen)
+    state_is(leaf2, ENFORCED)
+
+
+def test_the_other_node_went_meanwhile():
+    """The drop of the run before waits for a node of the segment that does not
+    come. It goes a minute after the configuration."""
+    tgen = _whole()
+    leaf1, leaf2 = (tgen.gears[name] for name in ES_LEAVES)
+    _zebra_away(tgen)
+    leaf1.cmd_raises("ip link set %s down" % ES_IF)
+    _zebra_back(tgen)
+    try:
+        filters_are(leaf2, OF_LONE_DF, START + 60)
+        state_is(leaf2, ENFORCED)
+    finally:
+        leaf1.cmd_raises("ip link set %s up" % ES_IF)
+    settled(tgen)
+    state_is(leaf2, ENFORCED)
+
+
+def test_a_clear_went_meanwhile():
+    "The markers go first, and come back behind the clear. The drop stays."
+    tgen = _whole()
+    leaf = tgen.gears["leaf2"]
+    _zebra_away(tgen)
+    leaf.cmd_raises("tc filter del dev %s %s chain %d pref %d" % CLEARS[0])
+    _zebra_back(tgen)
+    seen = []
+
+    def _back():
+        seen.append(filters(leaf))
+        return seen[-1]
+
+    topotest.expect_within(_back, OF_NON_DF, START, "leaf2: the clear", wait=0.1)
+    assert not [s for s in seen if NON_DF_DROP not in s], seen
+    began = [s for s in seen if CLEARS[0] in s and MARKER not in s]
+    logger.info("leaf2: looks with the clear and without the markers: %d", len(began))
+    settled(tgen)
+    state_is(leaf, ENFORCED)
+
+
+class Stopped:
+    "A daemon of leaf that is stopped, until go()."
+
+    def __init__(self, leaf, daemon):
+        self.what = "%s on %s" % (daemon, leaf.name)
+        self.proc = leaf.claim_locked_pidfile("/var/run/frr/%s.pid" % daemon)
+        assert self.proc is not None, "%s does not run" % self.what
+        assert self.proc.signal(signal.SIGSTOP), "%s exited" % self.what
+
+    def go(self):
+        went = self.proc.signal(signal.SIGCONT)
+        self.proc.close()
+        assert went, "%s exited while it was stopped" % self.what
+
+
+def _start_zebra(leaf):
+    "leaf's zebra as the harness starts it, without waiting for mgmtd."
+    leaf.cmd_raises(
+        "cd %s && /usr/lib/frr/zebra --command-log-always --log file:zebra.log"
+        " --log-level debug -d </dev/null >/dev/null 2>&1" % leaf.gearlogdir
+    )
+
+
+def test_a_start_without_the_configuration():
+    "mgmtd does not answer for more than a minute. Then zebra goes on as ever."
+    tgen = _whole()
+    leaf = tgen.gears["leaf2"]
+    _zebra_away(tgen)
+    mgmtd = Stopped(leaf, "mgmtd")
+    try:
+        _start_zebra(leaf)
+
+        def _all_there():
+            now = filters(leaf)
+            return None if now == OF_NON_DF else "leaf2: the filters are %s" % now
+
+        holds(_all_there, seconds=70)
+    finally:
+        mgmtd.go()
+    leaf.cmd_raises("vtysh -b -d zebra")
+    settled(tgen)
+    state_is(leaf, ENFORCED, START)
+    case_bum_from_remote_once(tgen, ES_LEAVES, "broadcast")
+
+
+def _logged(leaf, daemon, text):
+    return leaf.cmd(
+        "grep -c -- '%s' %s/%s.log" % (text, leaf.gearlogdir, daemon)
+    ).strip()
+
+
+def _hold_time(leaf):
+    "The hold times of leaf's sessions, in milliseconds."
+    out = leaf.vtysh_cmd("show bgp neighbors json", isjson=True)
+    return {
+        peer.get("bgpTimerHoldTimeMsecs")
+        for peer in out.values()
+        if isinstance(peer, dict) and peer.get("bgpState") == "Established"
+    }
+
+
+@pytest.mark.parametrize("bgpd", ("runs", "held", "new"))
+def test_no_frame_through_this_leaf(bgpd):
+    """zebra starts again while broadcast comes from the overlay: bgpd is stopped
+    for 10 s when it has said that all is told, or starts again too."""
+    tgen = _whole()
+    leaf = tgen.gears["leaf2"]
+    if bgpd == "held":
+        # the session to the spine has to outlive the 10 s
+        for name in ("spine", "leaf2"):
+            edit_ok(
+                tgen.gears[name],
+                "merge",
+                "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor-defaults/timers",
+                {"frr-bgp:timers": {"holdtime": 60}},
+            )
+        leaf.vtysh_cmd("clear bgp *")
+        topotest.expect_within(
+            lambda: _hold_time(leaf), {60000}, START, "leaf2: the new hold time"
+        )
+        tgen = _whole()
+    stream = Stream(tgen, ES_LEAVES)
+    try:
+        told = _logged(leaf, "bgpd", "Tx EVPN_REPLAY_SYNC")
+        _zebra_away(tgen)
+        if bgpd == "new":
+            kill_router_daemons(tgen, "leaf2", ["bgpd"], save_config=False)
+        _zebra_back(tgen)
+        if bgpd == "held":
+            topotest.expect_within(
+                lambda: _logged(leaf, "bgpd", "Tx EVPN_REPLAY_SYNC") != told,
+                True,
+                START,
+                "leaf2: bgpd has said all",
+                wait=0.05,
+            )
+            held = Stopped(leaf, "bgpd")
+            try:
+                holds(
+                    lambda: None if NON_DF_DROP in filters(leaf) else "no drop",
+                    seconds=10,
+                )
+            finally:
+                held.go()
+        elif bgpd == "new":
+            start_router_daemons(tgen, "leaf2", ["bgpd"])
+        topotest.expect_within(
+            lambda: es_filter(leaf)["start"], "over", START + 30, "leaf2: the start"
+        )
+        settled(tgen)
+        state_is(leaf, ENFORCED)
+    finally:
+        stream.stop()
+    lost, doubled = stream.lost_and_doubled()
+    assert not stream.through("leaf2"), "%s: %d frames through leaf2" % (
+        bgpd,
+        len(stream.through("leaf2")),
+    )
+    assert (lost, doubled) == (0, 0), "%s: %.2f s lost, %.2f s doubled" % (
+        bgpd,
+        lost,
+        doubled,
+    )
+
+
+@pytest.mark.parametrize("graceful", (False, True), ids=("plain", "graceful"))
+def test_bgpd_alone(graceful):
+    """Without graceful restart zebra loses the other node with bgpd: leaf2 is the
+    DF until it is back. With it leaf2 keeps the other node."""
+    tgen = _whole()
+    leaf = tgen.gears["leaf2"]
+    every = "/frr-bgp:bgp/all-instances"
+    if graceful:
+        restart = {"mode": "restarter", "preserve-forwarding-state": True}
+        edit_ok(
+            leaf,
+            "merge",
+            "/frr-bgp:bgp",
+            {"frr-bgp:bgp": {"all-instances": {"graceful-restart": restart}}},
+        )
+        # the mode resets the session
+        settled(tgen)
+        state_is(leaf, ENFORCED)
+    stream = Stream(tgen, ES_LEAVES)
+    try:
+        kill_router_daemons(tgen, "leaf2", ["bgpd"], save_config=False)
+        if not graceful:
+            filters_are(leaf, OF_LONE_DF)
+            peers = evpn_zebra_es(leaf, ESI)["bumFilter"]["splitHorizonVteps"]
+            assert peers == []
+        start_router_daemons(tgen, "leaf2", ["bgpd"])
+        settled(tgen)
+        state_is(leaf, ENFORCED)
+    finally:
+        stream.stop()
+        if graceful:
+            edit_ok(leaf, "remove", every + "/graceful-restart/mode")
+            edit_ok(
+                leaf, "remove", every + "/graceful-restart/preserve-forwarding-state"
+            )
+            settled(tgen)
+    lost, doubled = stream.lost_and_doubled()
+    logger.info(
+        "bgpd of leaf2 starts again, %s: %.2f s lost, %.2f s doubled",
+        "graceful" if graceful else "plain",
+        lost,
+        doubled,
+    )
+    # leaf1 is the DF all the time
+    assert lost == 0
+    if graceful:
+        assert doubled == 0
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main(["-s"] + sys.argv[1:]))

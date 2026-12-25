@@ -32,6 +32,8 @@ DEFINE_HOOK(zebra_tc_result, (const struct zebra_tc_result *result), (result));
 DEFINE_HOOK(zebra_tc_filter_read_done, (ifindex_t ifindex, bool done), (ifindex, done));
 DEFINE_HOOK(zebra_tc_reads_done, (), ());
 DEFINE_HOOK(zebra_tc_read_ended, (), ());
+DEFINE_HOOK(zebra_tc_qdisc_listed, (ifindex_t ifindex), (ifindex));
+DEFINE_HOOK(zebra_tc_qdiscs_listed, (bool done), (done));
 
 /*
  * The filters zebra knows are all there are only once every read of them
@@ -546,6 +548,7 @@ void zebra_tc_qdisc_handle_notify(struct zebra_dplane_ctx *ctx)
 	/* the filters of a device that holds ingress filters, for their users */
 	if (notify_type == DPLANE_TC_QDISC_NOTIFY_NEW && startup &&
 	    (kind == TC_QDISC_CLSACT || kind == TC_QDISC_INGRESS)) {
+		hook_call(zebra_tc_qdisc_listed, ifindex);
 		zebra_tc_filter_read(ifindex);
 		return;
 	}
@@ -772,6 +775,7 @@ static void zebra_tc_qdisc_ask(bool startup)
 		zebra_tc_qdisc_reads--;
 	zebra_tc_qdisc_failed = true;
 	zebra_tc_reread_arm();
+	hook_call(zebra_tc_qdiscs_listed, false);
 }
 
 void zebra_tc_qdisc_read(struct zebra_ns *zns)
@@ -830,6 +834,7 @@ void zebra_tc_qdisc_read_result(struct zebra_dplane_ctx *ctx)
 		zebra_tc_qdisc_failed = true;
 		zebra_tc_reread_arm();
 	}
+	hook_call(zebra_tc_qdiscs_listed, done);
 	zebra_tc_qdisc_read_ended();
 }
 

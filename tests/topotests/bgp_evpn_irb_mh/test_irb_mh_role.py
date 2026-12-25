@@ -20,8 +20,11 @@ forwarder by its preference, leaf2 is not.
 """
 
 import os
+import re
 import signal
+import subprocess
 import sys
+from datetime import datetime
 
 import pytest
 
@@ -115,17 +118,18 @@ def restart_zebra(leaf, late):
     load_classic(leaf)
 
 
-def filters_shown(leaf, reason, vteps):
-    """The state of the segment's broadcast filters: no backend installs them
-    yet, and it says so beside the role's reason and the nodes to filter."""
+def filters_shown(leaf, reason, vteps, state=("enforced", None)):
+    """The state of the segment's broadcast filters beside the role's reason and
+    the nodes to filter."""
     es = evpn_zebra_es(leaf, ESI)
     want = {
-        "state": "not enforced",
-        "reason": "no backend",
+        "state": state[0],
+        "reason": state[1],
         "dfReason": reason,
-        "splitHorizonVteps": vteps,
+        "splitHorizonVteps": [{"vtep": vtep, "index": 1} for vtep in vteps],
     }
-    got = es.get("bumFilter")
+    found = es.get("bumFilter", {})
+    got = {key: found.get(key) for key in want}
     if got != want:
         return "%s: bumFilter %s, expected %s" % (leaf.name, got, want)
     if es.get("redirect") != "not enforced":
@@ -133,9 +137,15 @@ def filters_shown(leaf, reason, vteps):
     return None
 
 
+def start_over(leaf):
+    "zebra takes out the filters nobody wants, also those of an earlier run."
+    found = leaf.vtysh_cmd("show evpn es-filter json", isjson=True).get("start")
+    return None if found == "over" else "%s: the start %s" % (leaf.name, found)
+
+
 def test_filters_shown():
-    """The show says why a leaf has its role, and that nothing keeps the
-    overlay's broadcast off the port."""
+    """The show says why a leaf has its role, and that the filters for it are in
+    the kernel."""
     tgen = get_topogen()
     leaf1, leaf2 = (tgen.gears[n] for n in ("leaf1", "leaf2"))
     lo1, lo2 = [LEAF_LO["leaf1"]], [LEAF_LO["leaf2"]]
@@ -215,6 +225,8 @@ def test_no_vtep_address():
     segment with the address, and that is what runs the election."""
     leaf = get_topogen().gears["leaf2"]
     expect(check_es, leaf, True, True, False)
+    # a start keeps the filters nobody wants yet, and the address is one it waits for
+    expect(start_over, leaf, count=90)
     leaf.cmd_raises("ip link set vxlan0 down")
     try:
 
@@ -232,7 +244,8 @@ def test_no_vtep_address():
             return "leaf2 is held back: %s" % flags if "nonDF" in flags else None
 
         expect(not_held, count=20)
-        expect(filters_shown, leaf, "not ready", [], count=20)
+        why = ("not enforced", "no originator address")
+        expect(filters_shown, leaf, "not ready", [], why, count=20)
     finally:
         leaf.cmd_raises("ip link set vxlan0 up")
         expect(check_es, leaf, True, True, False, count=60)
@@ -269,6 +282,30 @@ def underlay(leaf, vrf):
     )
 
 
+def add_moved(leaf):
+    "The underlay VRF moved, with a BGP instance. It stays."
+    edit_ok(
+        leaf,
+        "merge",
+        "/frr-vrf:vrf[name='moved']",
+        {
+            "frr-vrf:vrf": [
+                {
+                    "name": "moved",
+                    "type": "underlay",
+                    "frr-bgp:bgp": {
+                        "autonomous-system": 65000,
+                        "router-id": LEAF_LO[leaf.name],
+                    },
+                }
+            ]
+        },
+    )
+    if "moved" not in leaf.cmd_raises("ip -br link show type vrf"):
+        leaf.cmd_raises("ip link add moved type vrf table 1077")
+        leaf.cmd_raises("ip link set moved up")
+
+
 def bgpd_has_peer(leaf, there):
     "bgpd counts leaf1 as a node of the segment that is active, or not."
     out = leaf.vtysh_cmd("show bgp l2vpn evpn es %s json" % ESI, isjson=True) or {}
@@ -288,25 +325,7 @@ def test_peer_on_its_way_while_evpn_moves():
     tgen = get_topogen()
     leaf1, leaf2 = (tgen.gears[n] for n in ("leaf1", "leaf2"))
     expect(check_es, leaf2, True, True, False, count=60)
-    edit_ok(
-        leaf2,
-        "merge",
-        "/frr-vrf:vrf[name='moved']",
-        {
-            "frr-vrf:vrf": [
-                {
-                    "name": "moved",
-                    "type": "underlay",
-                    "frr-bgp:bgp": {
-                        "autonomous-system": 65000,
-                        "router-id": LEAF_LO["leaf2"],
-                    },
-                }
-            ]
-        },
-    )
-    leaf2.cmd_raises("ip link add moved type vrf table 1077")
-    leaf2.cmd_raises("ip link set moved up")
+    add_moved(leaf2)
     try:
         leaf1.cmd_raises("ip link set hostbond1 down")
         expect(bgpd_has_peer, leaf2, False, count=60)
@@ -329,6 +348,60 @@ def test_peer_on_its_way_while_evpn_moves():
         underlay(leaf2, "default")
     expect(check_es, leaf2, True, True, False, count=90)
     expect(check_es, leaf1, True, True, True, count=60)
+
+
+def _first_opened(told):
+    """Seconds between the first drop of a node that is not the forwarder at
+    hostbond1 and its first delete, from what tc monitor told. None: no delete."""
+    put = None
+    for line in told.splitlines():
+        if "dev hostbond1 egress" not in line or " pref 21 " not in line:
+            continue
+        at = datetime.fromisoformat(re.search(r"\[([^]]+)\]", line).group(1))
+        if "deleted" not in line:
+            put = put or at
+        elif put:
+            return (at - put).total_seconds()
+    return None
+
+
+def test_evpn_moves_in_the_first_election():
+    """The segment has just come to leaf2 and waits for the routes of the others
+    when EVPN moves to another VRF, and with it the address its routes are sent
+    from goes and comes. The port stays closed to the overlay's broadcast until
+    the wait is over: leaf2 does not take itself for the only node."""
+    tgen = get_topogen()
+    leaf2 = tgen.gears["leaf2"]
+    expect(check_es, leaf2, True, True, False, count=60)
+    add_moved(leaf2)
+    text = "configure terminal\ninterface hostbond1\n%s evpn mh es-id%s\n"
+    config(leaf2, text % (" no", ""))
+    expect(
+        lambda: "still there" if evpn_zebra_es(leaf2, ESI).get("bumFilter") else None
+    )
+    monitor = leaf2.popen(
+        ["stdbuf", "-oL", "tc", "-ts", "monitor"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        config(leaf2, text % ("", " 1"))
+        underlay(leaf2, "moved")
+        # with no other node in the new VRF it is the forwarder at the end
+        expect(check_es, leaf2, True, False, True, count=30)
+        expect(filters_shown, leaf2, "elected", [], count=30)
+    finally:
+        monitor.terminate()
+        told, _ = monitor.communicate(timeout=30)
+        underlay(leaf2, "default")
+    expect(check_es, leaf2, True, True, False, count=90)
+    expect(filters_shown, leaf2, "elected", [LEAF_LO["leaf1"]], count=60)
+    opened = _first_opened(told)
+    assert opened is not None and opened > 2, "the port opened after %s s: %s" % (
+        opened,
+        told,
+    )
 
 
 def test_bypass_configured_first():

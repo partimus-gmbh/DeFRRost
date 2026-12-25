@@ -19,6 +19,7 @@
 #include "zebra_vxlan_private.h"
 #include "zebra_nhg.h"
 #include "zebra_nb.h"
+#include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
 
 /* Ethernet Segment entry -
@@ -88,6 +89,8 @@ struct zebra_evpn_es {
 
 	/* read with zebra_evpn_es_role() */
 	struct zevpn_role_answer role;
+	/* written by the loop of the segments' filters alone */
+	struct zebra_evpn_es_changes dp_changes;
 	/* [EVPNES_LOCAL] what the dataplane was told of the bridge port */
 	struct zevpn_es_port port_told;
 };
@@ -168,9 +171,6 @@ struct zebra_evpn_mh_vtep {
 
 	/* Link in zmh_info->mh_vtep_list */
 	struct mh_vtep_list_item listnode;
-
-	/* SPH offset (index) for display / future dataplane use */
-	uint32_t sph_offset;
 };
 
 /* PE attached to an ES */
@@ -282,10 +282,6 @@ struct zebra_evpn_mh_info {
 	/* L2-NH table - key: vtep_up, data: zebra_evpn_nh */
 	struct hash *nh_ip_table;
 
-	/* SPH offset bitmap for ES peer VTEPs (show evpn es-peer) */
-	bitfield_t sph_id_bitmap;
-#define EVPN_SPH_ID_MAX (16)
-
 	/* List of ES peer VTEPs (zebra_evpn_mh_vtep) - peers on local ESs */
 	struct mh_vtep_list_head mh_vtep_list;
 
@@ -354,6 +350,8 @@ extern void zebra_evpn_mh_reserve_stale_nhid(uint32_t nh_id);
 extern void zebra_evpn_mh_release_stale_nhid(uint32_t nh_id);
 extern void zebra_evpn_l2_nh_dplane_result(struct zebra_dplane_ctx *ctx);
 extern bool zebra_evpn_is_if_es_capable(struct zebra_if *zif);
+/* The interface has an ESI, or an ID and a system MAC to make one of */
+extern bool zebra_evpn_if_has_es_config(const struct zebra_if *zif);
 extern void zebra_evpn_if_init(struct zebra_if *zif);
 extern void zebra_evpn_if_cleanup(struct zebra_if *zif);
 extern void zebra_evpn_if_renamed(struct zebra_if *zif);
