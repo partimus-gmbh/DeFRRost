@@ -6,7 +6,6 @@
 #include <zebra.h>
 #include <fcntl.h>
 
-#ifdef HAVE_NETLINK
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <linux/filter.h>
@@ -2115,5 +2114,3 @@ void kernel_router_terminate(void)
 
 	hash_clean_and_free(&nlsock_hash, NULL);
 }
-
-#endif /* HAVE_NETLINK */

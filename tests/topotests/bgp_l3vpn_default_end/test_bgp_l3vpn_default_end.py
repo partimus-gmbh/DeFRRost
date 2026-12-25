@@ -1,0 +1,309 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+
+
+"""
+The default instance of pe1 ends with the instance of its VRF and comes
+back with it: pe1 has no VPN table while they are gone, and the routes
+are as at the start once they are back.
+"""
+
+import os
+import sys
+import json
+import pytest
+import functools
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+
+# pylint: disable=C0413
+from lib import topotest
+from lib.topolog import logger
+from lib.topogen import Topogen, get_topogen
+from lib.common_config import step, shutdown_bringup_interface_in_kernel
+from lib.frr_conf_yang import yang_section
+from lib.mgmt_edit import edit_ok
+
+
+pytestmark = [
+    pytest.mark.bfdd,
+    pytest.mark.bgpd,
+    pytest.mark.isisd,
+    pytest.mark.ldpd,
+    pytest.mark.mgmtd,
+]
+
+
+def build_topo(tgen):
+    """
+    +---+   +---+   +---+
+    |ce1|---|pe1|---|rr1|
+    +---+   +---+   +---+"""
+
+    def connect_routers(tgen, left, right):
+        for rname in [left, right]:
+            if rname not in tgen.routers().keys():
+                tgen.add_router(rname)
+
+        switch = tgen.add_switch("s-{}-{}".format(left, right))
+        switch.add_link(tgen.gears[left], nodeif="eth-{}".format(right))
+        switch.add_link(tgen.gears[right], nodeif="eth-{}".format(left))
+        if "ce" not in right and "ce" not in left:
+            tgen.gears[left].cmd(f"sysctl net.mpls.conf.eth-{right}.input=1")
+            tgen.gears[right].cmd(f"sysctl net.mpls.conf.eth-{left}.input=1")
+
+    def connect_switchs(tgen, rname, switch):
+        if rname not in tgen.routers().keys():
+            tgen.add_router(rname)
+
+        switch.add_link(tgen.gears[rname], nodeif="eth-{}".format(switch.name))
+
+    def connect_lan(tgen, rname):
+        if rname not in tgen.routers().keys():
+            tgen.add_router(rname)
+
+        # Extra LAN interfaces. Not used for communication with hosts, just to
+        # hold an address we use to inject routes
+        switch = tgen.add_switch("s-{}".format(rname))
+        switch.add_link(tgen.gears[rname], nodeif="eth-lan")
+
+    # directly connected without switch routers
+    connect_routers(tgen, "rr1", "pe1")
+    connect_routers(tgen, "pe1", "ce1")
+    connect_lan(tgen, "ce1")
+
+
+def setup_module(mod):
+    if not topotest.platform_has_vrf():
+        pytest.skip("platform does not support VRF")
+
+    tgen = Topogen(build_topo, mod.__name__)
+    tgen.start_topology()
+
+    pe1 = tgen.gears["pe1"]
+    pe1.cmd(
+        """
+
+ip link add RED type vrf table 100
+    """
+    )
+    shutdown_bringup_interface_in_kernel(pe1.tgen, pe1.name, "RED", True)
+    pe1.cmd(
+        """
+ip link set eth-ce1 master RED
+    """
+    )
+
+    router_list = tgen.routers()
+
+    for router in router_list.values():
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
+
+    tgen.start_router()
+
+
+def teardown_module(mod):
+    tgen = get_topogen()
+    tgen.stop_topology()
+
+
+def empty_vpn_table(router, cmd):
+    """A check: router answers cmd with the VPN table of its default instance
+    and the table is empty. That reply is {} alone, which is also what
+    vtysh_cmd(isjson=True) makes of output that is no JSON: the raw reply
+    must be JSON, and the default instance must be one bgpd shows."""
+
+    def json_reply(command):
+        reply = router.vtysh_cmd(command)
+        try:
+            return json.loads(reply), None
+        except ValueError:
+            return None, "no JSON from %s: %r" % (command, reply)
+
+    def check():
+        out, error = json_reply(cmd)
+        if error:
+            return error
+        if out != {}:
+            return "not an empty table: %s" % out
+        instances, error = json_reply("show bgp vrfs json")
+        if error:
+            return error
+        vrfs = instances.get("vrfs") if isinstance(instances, dict) else None
+        if not isinstance(vrfs, dict) or "default" not in vrfs:
+            return "no default instance among %s" % instances
+        return None
+
+    return check
+
+
+def check_bgp_convergence(step=None):
+    """
+        out was generated using
+
+    FRRGIT=/path/git/frr
+
+    vtysh -c 'show bgp vrf all summary json' | jq . | egrep -v 'ersion|idType|connections|peerState|pfx|outq|inq|msg|As|rib|Count|Memory|Uptime|vrf|\"as|failedPeers|displayedPeers|dynamicPeers' | awk '/      "bestPath": {/ {c=3; next} c-- > 0 {next} 1' | sed -E 's|"totalPeers": (.+),|"totalPeers": \1|g;s|"Established",|"Established"|g' | jq . >$FRRGIT/tests/topotests/bgp_l3vpn_default_end/$HOSTNAME/show_bgp_summary.json
+
+    vtysh -c 'show bgp ipv4 vpn json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_default_end/$HOSTNAME/show_bgp_ipv4_vpn_step1.json
+    vtysh -c 'show bgp ipv6 vpn json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|fe80|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_default_end/$HOSTNAME/show_bgp_ipv6_vpn_step1.json
+
+    vtysh -c 'show bgp ipv4 unicast json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_default_end/$HOSTNAME/show_bgp_ipv4_unicast.json
+    vtysh -c 'show bgp ipv6 unicast json' | jq . | egrep -v 'selectionReason|pathFrom|prefix|locPrf|ersion|weight|origin|vrfId|afi|defaultLocPrf|network|fe80|nhVrfId|announceNexthopSelf|metric|multipath|linkLocalOnly|length' | jq .   >$FRRGIT/tests/topotests/bgp_l3vpn_default_end/$HOSTNAME/show_bgp_ipv6_unicast.json
+    """
+    tgen = get_topogen()
+
+    logger.info("waiting for bgp convergence")
+
+    step_suffix = f"_step{step}" if step else ""
+
+    if not step:
+        logger.info("Check BGP summary")
+        for rname, router in tgen.routers().items():
+            reffile = os.path.join(CWD, f"{rname}/show_bgp_summary.json")
+            expected = json.loads(open(reffile).read())
+            cmd = "show bgp vrf all summary json"
+            test_func = functools.partial(
+                topotest.router_json_cmp, router, cmd, expected
+            )
+            _, res = topotest.run_and_expect(test_func, None, count=60, wait=1)
+            assertmsg = f"BGP did not converge. Error on {rname} {cmd}"
+            assert res is None, assertmsg
+
+    logger.info("Check BGP IPv4/6 unicast/VPN table")
+    for rname, router in tgen.routers().items():
+        for ipv in [4, 6]:
+            logger.info(f"Check BGP IPv4/6 unicast/VPN table: {rname} IPv{ipv}")
+            safi = "unicast" if "ce" in rname else "vpn"
+            reffile = os.path.join(
+                CWD, f"{rname}/show_bgp_ipv{ipv}_{safi}{step_suffix}.json"
+            )
+            expected = json.loads(open(reffile).read())
+            cmd = f"show bgp ipv{ipv} {safi} json"
+            if expected:
+                test_func = functools.partial(
+                    topotest.router_json_cmp, router, cmd, expected
+                )
+            else:
+                test_func = empty_vpn_table(router, cmd)
+            _, res = topotest.run_and_expect(test_func, None, count=120, wait=1)
+            assertmsg = f"BGP did not converge. Error on {rname} {cmd}"
+            assert res is None, assertmsg
+
+
+def configure_bgp(vrf=None, router_name="all", activate=False):
+    """Add the BGP instance of vrf (the default one when None) as the
+    router's frr.conf has it, or delete it."""
+    tgen = get_topogen()
+    name = vrf if vrf else "default"
+
+    for rname, router in tgen.routers().items():
+        if router_name != "all" and router_name != rname:
+            continue
+
+        if "ce" in rname:
+            continue
+
+        if not activate:
+            edit_ok(
+                router,
+                "delete",
+                f"/frr-services:services/l3vpn[name='{name}']/frr-bgp:bgp",
+            )
+            continue
+
+        tree = yang_section(os.path.join(CWD, f"{rname}/frr.conf"))
+        services = tree["frr-services:services"]
+        entries = [e for e in services["l3vpn"] if e["name"] == name]
+        assert entries, f"{rname}/frr.conf has no BGP instance {name}"
+        edit_ok(
+            router,
+            "merge",
+            "/frr-services:services",
+            {"frr-services:services": {"l3vpn": entries}},
+        )
+
+
+def test_bgp_convergence():
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    check_bgp_convergence()
+
+
+def test_bgp_l3vpn_default_end_step1():
+    """
+    Remove pe1 router bgp blocks
+    The default BGP instance ends with the VRF's: pe1 has no VPN table
+    """
+
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for vrf in ["RED", None]:
+        configure_bgp(router_name="pe1", vrf=vrf, activate=False)
+
+    check_bgp_convergence(step=1)
+
+
+def test_bgp_l3vpn_default_end_step2():
+    """
+    Restore pe1 router bgp blocks
+    """
+
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for vrf in [None, "RED"]:
+        configure_bgp(router_name="pe1", vrf=vrf, activate=True)
+
+    # identical to the intitial step
+    check_bgp_convergence(step=None)
+
+
+def test_bgp_l3vpn_default_end_step3():
+    """
+    Remove pe1 router bgp blocks
+    The default BGP instance ends with the VRF's: pe1 has no VPN table
+    """
+
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for vrf in ["RED", None]:
+        configure_bgp(router_name="pe1", vrf=vrf, activate=False)
+
+    # identical to the intitial step 1
+    check_bgp_convergence(step=1)
+
+
+def test_bgp_l3vpn_default_end_step4():
+    """
+    Restore pe1 router bgp blocks
+    Reconfigure VRF block first
+    """
+
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for vrf in [None, "RED"]:
+        configure_bgp(router_name="pe1", vrf=vrf, activate=True)
+
+    # identical to the intitial step
+    check_bgp_convergence(step=None)
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))

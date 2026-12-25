@@ -19,9 +19,9 @@ r1 has a text configuration for zebra and staticd, and runs a model bgpd
 l3vpn with a vpls and an IRB into frr-services, save, restart the daemons
 and find both parts again: the text part in the daemons, the YANG part in
 mgmtd's running datastore and in zebra's operational state. A section that
-does not parse, does not validate or holds a module that is not
-model-driven is refused whole: the text part still loads and the section
-is kept in frr.conf.yang-rejected. The same holds for mgmtd's own file of
+does not parse, does not validate, holds a list key with a quote or holds a
+module that is not model-driven is refused whole: the text part still loads
+and the section is kept in frr.conf.yang-rejected. The same holds for mgmtd's own file of
 the per-daemon configuration. vtysh -C, vtysh -m and frr-reload.py know the
 section too.
 """
@@ -37,7 +37,13 @@ import pytest
 from lib import topotest
 from lib.md_cli import md_ok, terminal
 from lib.mgmt_apply_order import HOLD, RELEASE, apply_state, hook
-from lib.mgmt_edit import backend_init_held, datastore, edit_ok, vtysh_ok
+from lib.mgmt_edit import (
+    backend_init_held,
+    datastore,
+    edit_ok,
+    native_edit_refused,
+    vtysh_ok,
+)
 from lib.topogen import Topogen
 from lib.topolog import logger
 from lib.topotest import write_daemon_file
@@ -538,6 +544,44 @@ def test_section_of_legacy_module(tgen):
         json.dumps(section, indent=2) + "\n",
         "holds configuration of frr-routing, which is not model-driven",
     )
+
+
+# A list key with a quote breaks a path a daemon builds by a format string:
+# mgmtd refuses it at the commit, whichever source the commit comes from.
+QUOTED_VIEWS = {"o'neil": 65011, 'say"hi"': 65012}
+
+
+def quoted_key_refusal(name):
+    "The refusal of a view whose name holds a quote."
+    return "/frr-bgp:bgp/view: key name is %s, a list key cannot hold a quote" % name
+
+
+def test_section_with_a_quote_in_a_key(tgen):
+    """A YANG section with a view whose name holds a quote is refused whole,
+    for a single and for a double quote."""
+    for name, number in QUOTED_VIEWS.items():
+        section = copy(EXPECTED)
+        section["frr-bgp:bgp"] = {"view": [{"name": name, "autonomous-system": number}]}
+        refused_section(
+            tgen, json.dumps(section, indent=2) + "\n", quoted_key_refusal(name)
+        )
+        views = datastore(tgen.gears["r1"], "running", "/frr-bgp:bgp")
+        assert "view" not in views.get("frr-bgp:bgp", {}), views
+
+
+def test_native_edit_with_a_quote_in_a_key(tgen):
+    """A native edit that adds a view whose name holds a quote is refused
+    and changes nothing."""
+    r1 = tgen.gears["r1"]
+    for name, number in QUOTED_VIEWS.items():
+        native_edit_refused(
+            r1,
+            "merge",
+            "/frr-bgp:bgp",
+            {"frr-bgp:bgp": {"view": [{"name": name, "autonomous-system": number}]}},
+            quoted_key_refusal(name),
+            ["/frr-bgp:bgp", ROOT],
+        )
 
 
 PROFILE = "/frr-defaults:defaults/profile"

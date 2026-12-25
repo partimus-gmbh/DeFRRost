@@ -109,7 +109,6 @@ CONFIGURE_ARGS=(
 	--enable-fpm
 	--enable-rpki
 	--enable-snmp
-	--enable-grpc
 	--enable-scripting
 	--enable-sharpd
 	--enable-mgmtd-test-be-client

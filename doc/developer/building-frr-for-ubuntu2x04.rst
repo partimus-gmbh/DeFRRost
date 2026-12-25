@@ -20,16 +20,6 @@ Installing Dependencies
 
 .. include:: building-libyang.rst
 
-GRPC
-^^^^
-If GRPC is enabled using ``--enable-grpc`` the following packages should be
-installed.
-
-.. code-block:: console
-
-   sudo apt-get install libgrpc++-dev protobuf-compiler-grpc
-
-
 PCEPLIB
 ^^^^^^^
 

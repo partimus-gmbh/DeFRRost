@@ -27,9 +27,9 @@
  * The import between instances (import-from-instance, classic
  * `import vrf NAME`) goes through the setters of `import vrf`
  * (bgp_vrf_import_set(), bgp_vrf_import_unset()), which own what the pair of
- * importer and source shares: the import list and the export list, the two
- * VRF-to-VRF flags, and the importer's import route targets, the union of its
- * sources' export route targets. The tree owns the rest of a family that takes
+ * importer and source shares: the import list and the export list, and the
+ * importer's import route targets, the union of its sources' export route
+ * targets. The tree owns the rest of a family that takes
  * part (the rules refuse the leaking with the VPN table there): of a source
  * its RD (none is generated from the router-id and an index given in creation
  * order), its export route targets, else the one of its RD, as `import vrf`
@@ -58,6 +58,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_vpn_cfg.h"
 
@@ -172,10 +173,11 @@ static void vpn_nexthop_of(const struct lyd_node *vpn, struct prefix *p)
  * Where unset: no export, no import, no RD, no route targets, no label,
  * per-vrf, no next hop (the YANG defaults and texts).
  *
- * cur: what bgp holds of the family now. The import
- * from VRFs and the importer's route targets stay as the setters of
- * `import vrf` left them (they own them, bgp_model_vpn_unimports_apply()
- * and bgp_model_vpn_imports_apply() call them). source: another instance
+ * cur: what bgp holds of the family now, named: bgp imports the family by
+ * name now (vrf_import_named()). The import route targets of an import by
+ * name stay as the setters of `import vrf` left them (they own them with
+ * the lists, bgp_model_vpn_unimports_apply() and
+ * bgp_model_vpn_imports_apply() call them). source: another instance
  * of the final tree imports the family: the label is the one that keeps
  * the routes in this router, and the export route targets where the tree
  * writes none are the one of the RD, of its type and from its bytes
@@ -183,7 +185,8 @@ static void vpn_nexthop_of(const struct lyd_node *vpn, struct prefix *p)
  */
 static void vpn_want_of(const struct lyd_node *vpn, struct bgp_vpn_policy_want *want,
 			struct ecommunity *rts[BGP_VPN_POLICY_DIR_MAX], char *rd_pretty,
-			size_t rd_size, const struct bgp_vpn_policy_want *cur, bool source)
+			size_t rd_size, const struct bgp_vpn_policy_want *cur, bool named,
+			bool source)
 {
 	struct bgp_model_rd rd;
 	uint32_t label;
@@ -195,9 +198,7 @@ static void vpn_want_of(const struct lyd_node *vpn, struct bgp_vpn_policy_want *
 	rts[BGP_VPN_POLICY_DIR_FROMVPN] = vpn_rt_set(vpn, "import-route-target");
 	want->rt[BGP_VPN_POLICY_DIR_TOVPN] = rts[BGP_VPN_POLICY_DIR_TOVPN];
 	want->rt[BGP_VPN_POLICY_DIR_FROMVPN] = rts[BGP_VPN_POLICY_DIR_FROMVPN];
-	/* the setters of `import vrf` own these two */
-	want->vrf_import = cur->vrf_import;
-	if (cur->vrf_import)
+	if (named)
 		want->rt[BGP_VPN_POLICY_DIR_FROMVPN] = cur->rt[BGP_VPN_POLICY_DIR_FROMVPN];
 	if (!vpn)
 		return;
@@ -304,7 +305,7 @@ void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst)
 		/* what the setters of `import vrf` own stays theirs */
 		bgp_vpn_policy_get(bgp, afi, &cur);
 		vpn_want_of(vpn, &want, rts, rd_pretty, sizeof(rd_pretty), &cur,
-			    vpn_source(inst, afi));
+			    vrf_import_named(bgp, afi), vpn_source(inst, afi));
 		bgp_vpn_policy_apply(bgp, afi, &want, false, &out);
 		for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
 			if (rts[dir])

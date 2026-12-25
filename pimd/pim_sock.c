@@ -15,9 +15,6 @@
 #include <unistd.h>
 #include <netdb.h>
 #include <errno.h>
-#ifndef __linux__
-#include <net/if_dl.h>
-#endif
 
 #include "log.h"
 #include "privs.h"
@@ -95,27 +92,9 @@ static inline int pim_setsockopt(int protocol, int fd, struct interface *ifp)
 	int one = 1;
 	int ttl = 1;
 
-#if defined(HAVE_IP_PKTINFO)
 	/* Linux and Solaris IP_PKTINFO */
 	if (setsockopt(fd, IPPROTO_IP, IP_PKTINFO, &one, sizeof(one)))
 		zlog_warn("Could not set PKTINFO on socket fd=%d: %m", fd);
-#elif defined(HAVE_IP_RECVDSTADDR)
-	/* BSD IP_RECVDSTADDR */
-	if (setsockopt(fd, IPPROTO_IP, IP_RECVDSTADDR, &one, sizeof(one)))
-		zlog_warn("Could not set IP_RECVDSTADDR on socket fd=%d: %m",
-			  fd);
-#if defined(HAVE_IP_RECVIF)
-	/* BSD IP_RECVIF */
-	if (setsockopt(fd, IPPROTO_IP, IP_RECVIF, &one, sizeof(one)))
-		zlog_warn("Could not set IP_RECVIF on socket fd=%d: %m", fd);
-#endif
-#else
-	flog_err(
-		EC_LIB_DEVELOPMENT,
-		"Missing IP_PKTINFO and IP_RECVDSTADDR: unable to get dst addr from recvmsg()");
-	close(fd);
-	return PIM_SOCK_ERR_DSTADDR;
-#endif
 
 	/* Set router alert (RFC 2113) for all IGMP messages (RFC
 	 * 3376 4. Message Formats)*/
@@ -334,9 +313,7 @@ static void cmsg_getdstaddr(struct msghdr *mh, struct sockaddr_storage *dst,
 	struct cmsghdr *cmsg;
 	struct sockaddr_in *dst4 = (struct sockaddr_in *)dst;
 
-	for (cmsg = CMSG_FIRSTHDR(mh); cmsg != NULL;
-	     cmsg = CMSG_NXTHDR(mh, cmsg)) {
-#ifdef HAVE_IP_PKTINFO
+	for (cmsg = CMSG_FIRSTHDR(mh); cmsg != NULL; cmsg = CMSG_NXTHDR(mh, cmsg)) {
 		if ((cmsg->cmsg_level == IPPROTO_IP) &&
 		    (cmsg->cmsg_type == IP_PKTINFO)) {
 			struct in_pktinfo *i;
@@ -347,26 +324,6 @@ static void cmsg_getdstaddr(struct msghdr *mh, struct sockaddr_storage *dst,
 			if (ifindex)
 				*ifindex = i->ipi_ifindex;
 		}
-#endif
-
-#ifdef HAVE_IP_RECVDSTADDR
-		if ((cmsg->cmsg_level == IPPROTO_IP) &&
-		    (cmsg->cmsg_type == IP_RECVDSTADDR)) {
-			struct in_addr *i = (struct in_addr *)CMSG_DATA(cmsg);
-
-			if (dst4)
-				dst4->sin_addr = *i;
-		}
-#endif
-
-#if defined(HAVE_IP_RECVIF)
-		if (cmsg->cmsg_type == IP_RECVIF && ifindex) {
-			struct sockaddr_dl *sdl;
-
-			sdl = (struct sockaddr_dl *)CMSG_DATA(cmsg);
-			*ifindex = sdl->sdl_index;
-		}
-#endif
 	}
 }
 #else  /* PIM_IPV != 4 */

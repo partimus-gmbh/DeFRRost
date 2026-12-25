@@ -189,12 +189,7 @@ static void ospf_zebra_add_nexthop(struct ospf *ospf, struct ospf_path *path,
 	/* And here comes the primary nexthop */
 	api_nh = &api->nexthops[api->nexthop_num];
 	zapi_nexthop_init(api_nh);
-#ifdef HAVE_NETLINK
-	if (path->unnumbered
-	    || (path->nexthop.s_addr != INADDR_ANY && path->ifindex != 0)) {
-#else  /* HAVE_NETLINK */
-	if (path->nexthop.s_addr != INADDR_ANY && path->ifindex != 0) {
-#endif /* HAVE_NETLINK */
+	if (path->unnumbered || (path->nexthop.s_addr != INADDR_ANY && path->ifindex != 0)) {
 		api_nh->gate.ipv4 = path->nexthop;
 		api_nh->ifindex = path->ifindex;
 		api_nh->type = NEXTHOP_TYPE_IPV4_IFINDEX;

@@ -30,13 +30,19 @@ EVPN_FACTS = [
     "advertises IPv6 unicast in EVPN with a gateway",
 ]
 
+# Importing from another VRF by name, which leaks through the VPN tables too.
+IMPORT_FACTS = [
+    "imports IPv4 from a VRF",
+    "imports IPv6 from a VRF",
+]
+
 REMOVAL = (
     [
         "a default instance alone",
         "a view with every fact, none with a gateway, and a VRF without one",
         "a view with every fact, with a gateway, and a VRF without one",
     ]
-    + ["a VRF that %s" % fact for fact in FACTS + EVPN_FACTS]
+    + ["a VRF that %s" % fact for fact in FACTS + EVPN_FACTS + IMPORT_FACTS]
     + ["a VRF that %s, the process has no EVPN instance" % fact for fact in EVPN_FACTS]
     + ["a VRF that %s, another VRF is the EVPN instance" % fact for fact in EVPN_FACTS]
     + [

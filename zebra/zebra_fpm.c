@@ -8,9 +8,7 @@
 
 #include <zebra.h>
 
-#ifdef GNU_LINUX
 #include <linux/rtnetlink.h>
-#endif
 
 #include "log.h"
 #include "libfrr.h"
@@ -867,9 +865,8 @@ static inline int zfpm_encode_route(rib_dest_t *dest, struct route_entry *re,
 				    fpm_msg_type_e *msg_type)
 {
 	size_t len;
-#ifdef HAVE_NETLINK
 	int cmd;
-#endif
+
 	len = 0;
 
 	*msg_type = FPM_MSG_TYPE_NONE;
@@ -885,13 +882,11 @@ static inline int zfpm_encode_route(rib_dest_t *dest, struct route_entry *re,
 		break;
 
 	case ZFPM_MSG_FORMAT_NETLINK:
-#ifdef HAVE_NETLINK
 		*msg_type = FPM_MSG_TYPE_NETLINK;
 		cmd = re ? RTM_NEWROUTE : RTM_DELROUTE;
 		len = zfpm_netlink_encode_route(cmd, dest, re, in_buf,
 						in_buf_len);
 		assert(fpm_msg_align(len) == len);
-#endif /* HAVE_NETLINK */
 		break;
 
 	case ZFPM_MSG_FORMAT_NONE:
@@ -1061,11 +1056,9 @@ static inline int zfpm_encode_mac(struct fpm_mac_info_t *mac, char *in_buf,
 	case ZFPM_MSG_FORMAT_NONE:
 		break;
 	case ZFPM_MSG_FORMAT_NETLINK:
-#ifdef HAVE_NETLINK
 		len = zfpm_netlink_encode_mac(mac, in_buf, in_buf_len);
 		assert(fpm_msg_align(len) == len);
 		*msg_type = FPM_MSG_TYPE_NETLINK;
-#endif /* HAVE_NETLINK */
 		break;
 	case ZFPM_MSG_FORMAT_PROTOBUF:
 		break;
@@ -1266,9 +1259,6 @@ static void zfpm_connect_cb(struct event *t)
 	memset(&serv, 0, sizeof(serv));
 	serv.sin_family = AF_INET;
 	serv.sin_port = htons(zfpm_g->fpm_port);
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-	serv.sin_len = sizeof(struct sockaddr_in);
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 	if (!zfpm_g->fpm_server)
 		serv.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	else
@@ -1892,13 +1882,7 @@ DEFUN (no_fpm_remote_ip,
  */
 static inline void zfpm_init_message_format(const char *format)
 {
-	int have_netlink, have_protobuf;
-
-#ifdef HAVE_NETLINK
-	have_netlink = 1;
-#else
-	have_netlink = 0;
-#endif
+	int have_protobuf;
 
 #ifdef HAVE_PROTOBUF
 	have_protobuf = 1;
@@ -1909,20 +1893,11 @@ static inline void zfpm_init_message_format(const char *format)
 	zfpm_g->message_format = ZFPM_MSG_FORMAT_NONE;
 
 	if (!format) {
-		if (have_netlink) {
-			zfpm_g->message_format = ZFPM_MSG_FORMAT_NETLINK;
-		} else if (have_protobuf) {
-			zfpm_g->message_format = ZFPM_MSG_FORMAT_PROTOBUF;
-		}
+		zfpm_g->message_format = ZFPM_MSG_FORMAT_NETLINK;
 		return;
 	}
 
 	if (!strcmp("netlink", format)) {
-		if (!have_netlink) {
-			flog_err(EC_ZEBRA_NETLINK_NOT_AVAILABLE,
-				 "FPM netlink message format is not available");
-			return;
-		}
 		zfpm_g->message_format = ZFPM_MSG_FORMAT_NETLINK;
 		return;
 	}

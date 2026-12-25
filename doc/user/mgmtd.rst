@@ -374,8 +374,8 @@ What a complete load does not promise:
 - Another writer that commits between the load and its end, and a loader
   that says the load is complete when it is not, are not detected.
 
-A backend's own vty, its configuration file and its gRPC, sysrepo or PCEP
-northbound refuse a change under what the backend takes from MGMTd.
+A backend's own vty and its configuration file refuse a change under what
+the backend takes from MGMTd.
 
 MGMTd logs when it starts waiting for the load and when the backends get
 their configuration, ``show mgmt backend-adapter all`` shows the state

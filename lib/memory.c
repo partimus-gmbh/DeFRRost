@@ -9,21 +9,10 @@
 #ifdef HAVE_MALLOC_H
 #include <malloc.h>
 #endif
-#ifdef HAVE_MALLOC_NP_H
-#include <malloc_np.h>
-#endif
-#ifdef HAVE_MALLOC_MALLOC_H
-#include <malloc/malloc.h>
-#endif
 
 #include "memory.h"
 #include "log.h"
 #include "libfrr_trace.h"
-
-#if defined(HAVE_MALLOC_SIZE) && !defined(HAVE_MALLOC_USABLE_SIZE)
-#define malloc_usable_size(x) malloc_size(x)
-#define HAVE_MALLOC_USABLE_SIZE
-#endif
 
 static struct memgroup *mg_first = NULL;
 struct memgroup **mg_insert = &mg_first;

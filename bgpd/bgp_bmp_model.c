@@ -143,7 +143,7 @@ static void monitors_apply(struct bmp_targets *bt, const struct lyd_node *group)
 	size_t i, k;
 
 	for (i = 0; i < array_size(families); i++) {
-		entry = yang_dnode_getf(group, "monitor[address-family='%s']", families[i].name);
+		entry = yang_dnode_getf(group, "monitor[address-family=%pSX]", families[i].name);
 		for (k = 0; k < array_size(monitorings); k++) {
 			want = entry && yang_dnode_get_bool(entry, "%s", monitorings[k].leaf)
 				       ? monitorings[k].flag

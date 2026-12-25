@@ -3921,7 +3921,6 @@ int lib_vrf_zebra_ipv6_resolve_via_default_destroy(struct nb_cb_destroy_args *ar
 static int table_range_validate(uint32_t start, uint32_t end, char *errmsg,
 				size_t errmsg_len)
 {
-#if defined(GNU_LINUX)
 	if ((start >= RT_TABLE_ID_COMPAT && start <= RT_TABLE_ID_LOCAL) ||
 	    (end >= RT_TABLE_ID_COMPAT && end <= RT_TABLE_ID_LOCAL)) {
 		snprintfrr(errmsg, errmsg_len,
@@ -3935,7 +3934,6 @@ static int table_range_validate(uint32_t start, uint32_t end, char *errmsg,
 			   RT_TABLE_ID_COMPAT, RT_TABLE_ID_LOCAL);
 		return NB_ERR_VALIDATION;
 	}
-#endif
 	return NB_OK;
 }
 

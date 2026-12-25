@@ -42,9 +42,8 @@
  * that ended.
  *
  * State that the cases do not make is set by hand and named "by hand"
- * where it is: the mark of an instance that EVPN made (BGP_VRF_AUTO), the
- * flags of a hidden instance and a node in the VPN table of the default
- * instance. The process listens on no socket (BGP_OPT_NO_LISTEN), so
+ * where it is: the mark of an instance that EVPN made (BGP_VRF_AUTO) and a
+ * node in the VPN table of the default instance. The process listens on no socket (BGP_OPT_NO_LISTEN), so
  * bgp_handle_socket() itself does nothing here: the attempt and the flag
  * in front of it are seen, a socket is not.
  *
@@ -444,9 +443,7 @@ static struct bgp *instance(const char *name)
 }
 
 /*
- * End every instance that is left, the default one last. A default
- * instance that a deletion leaves hidden goes as it does when the process
- * ends.
+ * End every instance that is left, the default one last.
  */
 static void wipe(void)
 {
@@ -459,11 +456,6 @@ static void wipe(void)
 	bgp = bgp_get_default();
 	if (bgp)
 		__real_bgp_delete(bgp);
-	if (bgp_get_default()) {
-		bm->terminating = true;
-		__real_bgp_delete(bgp_get_default());
-		bm->terminating = false;
-	}
 	if (listcount(bm->bgp)) {
 		due("the number of instances left behind the cases of a function",
 		    listcount(bm->bgp), 0);
@@ -658,8 +650,6 @@ static const struct life_call *socket_due(int i, const struct bgp *bgp, const st
 	return call;
 }
 
-#define HIDDEN_FLAGS (BGP_FLAG_INSTANCE_HIDDEN | BGP_FLAG_DELETE_IN_PROGRESS)
-
 /* By hand: a node in the IPv4 VPN table of bgp, which holds no route. */
 static void vpn_node(struct bgp *bgp)
 {
@@ -820,7 +810,8 @@ static void made_due(const struct bgp *bgp, as_t as, const char *as_text, const 
 	due("the mark of a configured notation", !!CHECK_FLAG(bgp->config, BGP_CONFIG_ASNOTATION),
 	    configured);
 	due("the mark of an instance that EVPN made", CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO), 0);
-	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), 0);
+	due("the flag of a deletion in progress",
+	    CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS), 0);
 	due("the default of suppressed duplicates",
 	    CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES), BGP_FLAG_SUPPRESS_DUPLICATES);
 }
@@ -889,8 +880,8 @@ static void model_made_cases(void)
 	call = socket_due(1, bgp, vrf);
 	if (call) {
 		due("the number of instances at the socket", call->instances, 1);
-		due("the flags of a hidden instance at the socket",
-		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
+		due("the flag of a deletion in progress at the socket",
+		    CHECK_FLAG(call->flags, BGP_FLAG_DELETE_IN_PROGRESS), 0);
 		/* the making is done at the attempt: the default of the release and the owner */
 		due("the default of suppressed duplicates at the socket",
 		    CHECK_FLAG(call->flags, BGP_FLAG_SUPPRESS_DUPLICATES),

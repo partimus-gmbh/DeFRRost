@@ -8,7 +8,6 @@
  */
 
 #include <zebra.h>
-#if ISIS_METHOD == ISIS_METHOD_PFPACKET
 #include <net/ethernet.h> /* the L2 protocols */
 #include "linux/if_packet.h"
 
@@ -470,5 +469,3 @@ int isis_send_pdu_p2p(struct isis_circuit *circuit, int level)
 	}
 	return ISIS_OK;
 }
-
-#endif /* ISIS_METHOD == ISIS_METHOD_PFPACKET */

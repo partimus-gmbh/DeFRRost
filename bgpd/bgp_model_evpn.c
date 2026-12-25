@@ -300,10 +300,8 @@ static struct bgp *mevpn_instance_of_vrf(const char *vrf)
 {
 	struct bgp *bgp;
 
-	if (!strcmp(vrf, VRF_DEFAULT_NAME)) {
-		bgp = bgp_get_default();
-		return bgp && !IS_BGP_INSTANCE_HIDDEN(bgp) ? bgp : NULL;
-	}
+	if (!strcmp(vrf, VRF_DEFAULT_NAME))
+		return bgp_get_default();
 	bgp = bgp_lookup_vrf_instance(vrf, true);
 	return bgp && !CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO) ? bgp : NULL;
 }

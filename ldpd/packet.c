@@ -9,10 +9,6 @@
 
 #include <zebra.h>
 
-#ifndef __linux__
-#include <net/if_dl.h>
-#endif
-
 #include "ldpd.h"
 #include "ldpe.h"
 #include "log.h"
@@ -105,19 +101,13 @@ void disc_recv_packet(struct event *event)
 
 	union {
 		struct	cmsghdr hdr;
-#ifdef HAVE_STRUCT_SOCKADDR_DL
-		char	buf[CMSG_SPACE(sizeof(struct sockaddr_dl))];
-#else
 		char	buf[CMSG_SPACE(sizeof(struct in6_pktinfo))];
-#endif
 	} cmsgbuf;
 	struct msghdr		 m;
 	struct sockaddr_storage	 from;
 	struct iovec		 iov;
 	char			*buf;
-#ifndef MSG_MCAST
 	struct cmsghdr		*cmsg;
-#endif
 	ssize_t			 r;
 	int			 multicast;
 	int			 af;
@@ -152,12 +142,8 @@ void disc_recv_packet(struct event *event)
 	}
 
 	sa2addr((struct sockaddr *)&from, &af, &src, NULL);
-#ifdef MSG_MCAST
-	multicast = (m.msg_flags & MSG_MCAST) ? 1 : 0;
-#else
 	multicast = 0;
 	for (cmsg = CMSG_FIRSTHDR(&m); cmsg != NULL; cmsg = CMSG_NXTHDR(&m, cmsg)) {
-#if defined(HAVE_IP_PKTINFO)
 		if (af == AF_INET &&
 		    cmsg->cmsg_level == IPPROTO_IP &&
 		    cmsg->cmsg_type == IP_PKTINFO) {
@@ -168,20 +154,6 @@ void disc_recv_packet(struct event *event)
 				multicast = 1;
 			break;
 		}
-#elif defined(HAVE_IP_RECVDSTADDR)
-		if (af == AF_INET &&
-		    cmsg->cmsg_level == IPPROTO_IP &&
-		    cmsg->cmsg_type == IP_RECVDSTADDR) {
-			struct in_addr		*addr;
-
-			addr = (struct in_addr *)CMSG_DATA(cmsg);
-			if (IN_MULTICAST(ntohl(addr->s_addr)))
-				multicast = 1;
-			break;
-		}
-#else
-#error "Unsupported socket API"
-#endif
 		if (af == AF_INET6 &&
 		    cmsg->cmsg_level == IPPROTO_IPV6 &&
 		    cmsg->cmsg_type == IPV6_PKTINFO) {
@@ -193,7 +165,6 @@ void disc_recv_packet(struct event *event)
 			break;
 		}
 	}
-#endif /* MSG_MCAST */
 	if (bad_addr(af, &src)) {
 		log_debug("%s: invalid source address: %s", __func__, log_addr(af, &src));
 		return;
@@ -361,35 +332,6 @@ void session_accept(struct event *event)
 void
 session_accept_nbr(struct nbr *nbr, int fd)
 {
-#ifdef __OpenBSD__
-	struct nbr_params	*nbrp;
-	int			 opt;
-	socklen_t		 len;
-
-	nbrp = nbr_params_find(leconf, nbr->id);
-	if (nbr_gtsm_check(fd, nbr, nbrp)) {
-		close(fd);
-		return;
-	}
-
-	if (nbrp && nbrp->auth.method == AUTH_MD5SIG) {
-		if (sysdep.no_pfkey || sysdep.no_md5sig) {
-			log_warnx("md5sig configured but not available");
-			close(fd);
-			return;
-		}
-
-		len = sizeof(opt);
-		if (getsockopt(fd, IPPROTO_TCP, TCP_MD5SIG, &opt, &len) == -1)
-			fatal("getsockopt TCP_MD5SIG");
-		if (!opt) {	/* non-md5'd connection! */
-			log_warnx("connection attempt without md5 signature");
-			close(fd);
-			return;
-		}
-	}
-#endif
-
 	nbr->tcp = tcp_new(fd, nbr);
 	nbr_fsm(nbr, NBR_EVT_MATCH_ADJ);
 }

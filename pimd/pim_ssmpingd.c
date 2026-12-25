@@ -73,7 +73,6 @@ static void ssmpingd_free(struct ssmpingd_sock *ss)
 static inline int ssmpingd_setsockopt(int fd, pim_addr addr, int mttl)
 {
 	/* Needed to obtain destination address from recvmsg() */
-#if defined(HAVE_IP_PKTINFO)
 	/* Linux and Solaris IP_PKTINFO */
 	int opt = 1;
 	if (setsockopt(fd, IPPROTO_IP, IP_PKTINFO, &opt, sizeof(opt))) {
@@ -81,22 +80,6 @@ static inline int ssmpingd_setsockopt(int fd, pim_addr addr, int mttl)
 			"%s: could not set IP_PKTINFO on socket fd=%d: errno=%d: %s",
 			__func__, fd, errno, safe_strerror(errno));
 	}
-#elif defined(HAVE_IP_RECVDSTADDR)
-	/* BSD IP_RECVDSTADDR */
-	int opt = 1;
-	if (setsockopt(fd, IPPROTO_IP, IP_RECVDSTADDR, &opt, sizeof(opt))) {
-		zlog_warn(
-			"%s: could not set IP_RECVDSTADDR on socket fd=%d: errno=%d: %s",
-			__func__, fd, errno, safe_strerror(errno));
-	}
-#else
-	flog_err(
-		EC_LIB_DEVELOPMENT,
-		"%s %s: missing IP_PKTINFO and IP_RECVDSTADDR: unable to get dst addr from recvmsg()",
-		__FILE__, __func__);
-	close(fd);
-	return -1;
-#endif
 
 	if (setsockopt_ipv4_multicast_loop(fd, 0)) {
 		zlog_warn(

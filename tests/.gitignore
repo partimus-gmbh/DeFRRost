@@ -76,7 +76,6 @@ frr_northbound*
 /lib/northbound/test_config_diff
 /lib/northbound/test_cli_apply
 /lib/northbound/test_owned_paths
-/lib/northbound/test_config_writers
 /lib/northbound/test_finish_object
 /lib/northbound/test_validate_on
 /lib/northbound/test_edit_undo
@@ -96,7 +95,6 @@ frr_northbound*
 /lib/test_frrlua
 /lib/test_frrstr_xpath
 /lib/test_graph
-/lib/test_grpc
 /lib/test_heavy
 /lib/test_heavy_thread
 /lib/test_heavy_wq
@@ -104,6 +102,7 @@ frr_northbound*
 /lib/test_link_state
 /lib/test_memory
 /lib/test_mgmt_msg
+/lib/test_nb_key_quotes
 /lib/test_network_address
 /lib/test_nexthop
 /lib/test_nexthop_iter
@@ -132,6 +131,7 @@ frr_northbound*
 /lib/test_typelist
 /lib/test_vty_backup
 /lib/test_xref
+/lib/test_yang_enum
 /lib/test_zclient_opaque_notify
 /lib/test_zclient_refused_encode
 /lib/test_zlog

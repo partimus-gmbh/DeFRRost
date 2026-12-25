@@ -612,7 +612,6 @@ struct ldpd_global {
 	struct ldpd_af_global	 ipv4;
 	struct ldpd_af_global	 ipv6;
 	uint32_t		 conf_seqnum;
-	int			 pfkeysock;
 	struct if_addr_head	 addr_list;
 	struct global_adj_head	 adj_tree;
 	struct in_addr		 mcast_addr_v4;
@@ -854,7 +853,6 @@ int sock_set_bindany(int fd, int enable);
 int sock_set_md5sig(int fd, int af, union ldpd_addr *addr, const char *password);
 int sock_set_ipv4_tos(int fd, int tos);
 int sock_set_ipv4_pktinfo(int fd, int enable);
-int		 sock_set_ipv4_recvdstaddr(int fd, ifindex_t ifindex);
 int sock_set_ipv4_recvif(int fd, int enable);
 int sock_set_ipv4_minttl(int fd, int ttl);
 int sock_set_ipv4_ucast_ttl(int fd, int ttl);
@@ -911,13 +909,11 @@ int		 ldp_zebra_send_rlfa_labels(struct zapi_rlfa_response *
 void ldp_zebra_regdereg_zebra_info(bool want_register);
 
 /* compatibility */
-#ifndef __OpenBSD__
 #define __IPV6_ADDR_MC_SCOPE(a)		((a)->s6_addr[1] & 0x0f)
 #define __IPV6_ADDR_SCOPE_INTFACELOCAL	0x01
 #define	IN6_IS_ADDR_MC_INTFACELOCAL(a)	\
 	(IN6_IS_ADDR_MULTICAST(a) &&	\
 	(__IPV6_ADDR_MC_SCOPE(a) == __IPV6_ADDR_SCOPE_INTFACELOCAL))
-#endif
 
 DECLARE_HOOK(ldp_register_mib, (struct event_loop * tm), (tm));
 

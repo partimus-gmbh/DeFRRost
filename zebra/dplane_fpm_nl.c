@@ -217,11 +217,7 @@ DEFUN(fpm_set_address, fpm_set_address_cmd,
 
 		memset(sin, 0, sizeof(*sin));
 		sin->sin_family = AF_INET;
-		sin->sin_port =
-			port ? htons(port) : htons(FPM_DEFAULT_PORT);
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-		sin->sin_len = sizeof(*sin);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
+		sin->sin_port = port ? htons(port) : htons(FPM_DEFAULT_PORT);
 		memcpy(&sin->sin_addr, naddr, sizeof(sin->sin_addr));
 
 		goto ask_reconnect;
@@ -237,9 +233,6 @@ DEFUN(fpm_set_address, fpm_set_address_cmd,
 	memset(sin6, 0, sizeof(*sin6));
 	sin6->sin6_family = AF_INET6;
 	sin6->sin6_port = port ? htons(port) : htons(FPM_DEFAULT_PORT);
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-	sin6->sin6_len = sizeof(*sin6);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
 	memcpy(&sin6->sin6_addr, naddr, sizeof(sin6->sin6_addr));
 
 ask_reconnect:

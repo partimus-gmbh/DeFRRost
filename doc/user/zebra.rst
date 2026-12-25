@@ -29,9 +29,6 @@ Besides the common invocation options (:ref:`common-invocation-options`), the
    Zebra, when started, will read in routes.  Those routes that Zebra
    identifies that it was the originator of will be swept in TIME seconds.
    If no time is specified then we will sweep those routes immediately.
-   Under the \*BSD's, there is no way to properly store the originating
-   route and the route types in this case will show up as a static route
-   with an admin distance of 255.
 
 .. option:: -a, --allow_delete
 
@@ -87,7 +84,7 @@ Besides the common invocation options (:ref:`common-invocation-options`), the
 .. option:: -s <SIZE>, --nl-bufsize <SIZE>
 
    Allow zebra to modify the default receive buffer size to SIZE
-   in bytes.  Under \*BSD only the -s option is available.
+   in bytes.
 
 .. option:: --v6-with-v4-nexthops
 
@@ -1354,9 +1351,7 @@ zebra computes the best route across protocols for each prefix. This
 latter information makes up the Forwarding Information Base
 (FIB). Zebra feeds the FIB to the kernel, which allows the IP stack in
 the kernel to forward packets according to the routes computed by
-FRR. The kernel FIB is updated in an OS-specific way. For example,
-the ``Netlink`` interface is used on Linux, and route sockets are
-used on FreeBSD.
+FRR. The kernel FIB is updated through the ``Netlink`` interface.
 
 The FIB push interface aims to provide a cross-platform mechanism to
 support scenarios where the router has a forwarding path that is

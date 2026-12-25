@@ -172,9 +172,8 @@ add the following entries to :file:`/etc/services`.
    vrrpd         2619/tcp                 # vrrpd vty
 
 
-If you use a FreeBSD newer than 2.2.8, the above entries are already added to
-:file:`/etc/services` so there is no need to add it. If you specify a port
-number when starting the daemon, these entries may not be needed.
+If you specify a port number when starting the daemon, these entries may not
+be needed.
 
 You may need to make changes to the config files in |INSTALL_PREFIX_ETC|.
 

@@ -439,8 +439,7 @@ extern enum bgp_cfg_result bgp_af_upa_drop_unset(struct bgp *bgp, afi_t afi, saf
  * for the SRv6 locators and exports the topology
  * (bgp_ls_export_bgp_topology()). The removal, where the distribution
  * runs, ends the subscription, clears both values and withdraws every
- * route it made. BGP_CFG_OK; BGP_CFG_REFUSED where bgp has no BGP-LS
- * (a hidden instance).
+ * route it made. BGP_CFG_OK; BGP_CFG_REFUSED where bgp has no BGP-LS.
  */
 extern enum bgp_cfg_result bgp_af_ls_distribute_set(struct bgp *bgp, uint64_t instance_id,
 						    struct bgp_cfg_out *out);

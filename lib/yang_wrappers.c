@@ -13,6 +13,7 @@
 #include "printfrr.h"
 #include "nexthop.h"
 #include "printfrr.h"
+#include "yang_enum.h"
 
 
 #define YANG_DNODE_GET_ASSERT(dnode, xpath)                                    \
@@ -61,12 +62,10 @@ yang_dnode_xpath_get_canon(const struct lyd_node *dnode, const char *xpath_fmt,
 }
 
 PRINTFRR(2, 0)
-static inline const struct lyd_value *
-yang_dnode_xpath_get_value(const struct lyd_node *dnode, const char *xpath_fmt,
-			   va_list ap)
+static inline const struct lyd_node_term *
+yang_dnode_xpath_get_leaf(const struct lyd_node *dnode, const char *xpath_fmt, va_list ap)
 {
 	const struct lyd_node_term *dleaf = (const struct lyd_node_term *)dnode;
-	const struct lyd_value *dvalue;
 
 	assert(dleaf);
 	if (xpath_fmt) {
@@ -76,11 +75,24 @@ yang_dnode_xpath_get_value(const struct lyd_node *dnode, const char *xpath_fmt,
 		dleaf = (const struct lyd_node_term *)yang_dnode_get(dnode, _xpath);
 		YANG_DNODE_GET_ASSERT(dleaf, _xpath);
 	}
-	dvalue = &dleaf->value;
+	return dleaf;
+}
+
+/* the value of a leaf, of a union the member's */
+static inline const struct lyd_value *yang_dnode_leaf_value(const struct lyd_node_term *dleaf)
+{
+	const struct lyd_value *dvalue = &dleaf->value;
 
 	if (dvalue->realtype->basetype == LY_TYPE_UNION)
 		dvalue = &dvalue->subvalue->value;
 	return dvalue;
+}
+
+PRINTFRR(2, 0)
+static inline const struct lyd_value *yang_dnode_xpath_get_value(const struct lyd_node *dnode,
+								 const char *xpath_fmt, va_list ap)
+{
+	return yang_dnode_leaf_value(yang_dnode_xpath_get_leaf(dnode, xpath_fmt, ap));
 }
 
 static const char *yang_get_default_value(const char *xpath)
@@ -220,13 +232,12 @@ int yang_str2enum(const char *xpath, const char *value)
 	sleaf = (const struct lysc_node_leaf *)snode;
 	type = (const struct lysc_type_enum *)sleaf->type;
 	assert(type->basetype == LY_TYPE_ENUM);
+	yang_enum_require_values(snode, sleaf->type, __func__);
 	enums = type->enums;
 	unsigned int count = LYA_COUNT(enums);
 	for (unsigned int i = 0; i < count; i++) {
-		if (strmatch(value, enums[i].name)) {
-			assert(CHECK_FLAG(enums[i].flags, LYS_SET_VALUE));
+		if (strmatch(value, enums[i].name))
 			return enums[i].value;
-		}
 	}
 
 	flog_err(EC_LIB_YANG_DATA_CONVERT,
@@ -255,11 +266,11 @@ struct yang_data *yang_data_new_enum(const char *xpath, int value)
 	sleaf = (const struct lysc_node_leaf *)snode;
 	type = (const struct lysc_type_enum *)sleaf->type;
 	assert(type->basetype == LY_TYPE_ENUM);
+	yang_enum_require_values(snode, sleaf->type, __func__);
 	enums = type->enums;
 	unsigned int count = LYA_COUNT(enums);
 	for (unsigned int i = 0; i < count; i++) {
-		if (CHECK_FLAG(enums[i].flags, LYS_SET_VALUE)
-		    && value == enums[i].value)
+		if (value == enums[i].value)
 			return yang_data_new(xpath, enums[i].name);
 	}
 
@@ -273,12 +284,17 @@ struct yang_data *yang_data_new_enum(const char *xpath, int value)
 int yang_dnode_get_enum(const struct lyd_node *dnode, const char *xpath_fmt,
 			...)
 {
+	const struct lyd_node_term *dleaf;
 	const struct lyd_value *dvalue;
+	va_list ap;
 
-	YANG_DNODE_GET_VALUE;
+	va_start(ap, xpath_fmt);
+	dleaf = yang_dnode_xpath_get_leaf(dnode, xpath_fmt, ap);
+	va_end(ap);
+	dvalue = yang_dnode_leaf_value(dleaf);
 
 	assert(dvalue->realtype->basetype == LY_TYPE_ENUM);
-	assert(dvalue->enum_item->flags & LYS_SET_VALUE);
+	yang_enum_require_values(dleaf->schema, dvalue->realtype, __func__);
 	return dvalue->enum_item->value;
 }
 

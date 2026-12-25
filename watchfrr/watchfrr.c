@@ -169,28 +169,27 @@ struct daemon {
 #define OPTION_MAXOPERATIONAL 2004
 
 static const struct option longopts[] = {
-	{"daemon", no_argument, NULL, 'd'},
-	{"statedir", required_argument, NULL, 'S'},
-	{"loglevel", required_argument, NULL, 'l'},
-	{"interval", required_argument, NULL, 'i'},
-	{"timeout", required_argument, NULL, 't'},
-	{"restart-timeout", required_argument, NULL, 'T'},
-	{"restart", required_argument, NULL, 'r'},
-	{"start-command", required_argument, NULL, 's'},
-	{"kill-command", required_argument, NULL, 'k'},
-	{"dry", no_argument, NULL, OPTION_DRY},
-	{"min-restart-interval", required_argument, NULL, OPTION_MINRESTART},
-	{"max-restart-interval", required_argument, NULL, OPTION_MAXRESTART},
-	{"operational-timeout", required_argument, NULL, OPTION_MAXOPERATIONAL},
-	{"pid-file", required_argument, NULL, 'p'},
-	{"blank-string", required_argument, NULL, 'b'},
-#ifdef GNU_LINUX
-	{"netns", optional_argument, NULL, OPTION_NETNS},
-#endif
-	{"collect-core", no_argument, NULL, 'c'},
-	{"help", no_argument, NULL, 'h'},
-	{"version", no_argument, NULL, 'v'},
-	{NULL, 0, NULL, 0}};
+	{ "daemon", no_argument, NULL, 'd' },
+	{ "statedir", required_argument, NULL, 'S' },
+	{ "loglevel", required_argument, NULL, 'l' },
+	{ "interval", required_argument, NULL, 'i' },
+	{ "timeout", required_argument, NULL, 't' },
+	{ "restart-timeout", required_argument, NULL, 'T' },
+	{ "restart", required_argument, NULL, 'r' },
+	{ "start-command", required_argument, NULL, 's' },
+	{ "kill-command", required_argument, NULL, 'k' },
+	{ "dry", no_argument, NULL, OPTION_DRY },
+	{ "min-restart-interval", required_argument, NULL, OPTION_MINRESTART },
+	{ "max-restart-interval", required_argument, NULL, OPTION_MAXRESTART },
+	{ "operational-timeout", required_argument, NULL, OPTION_MAXOPERATIONAL },
+	{ "pid-file", required_argument, NULL, 'p' },
+	{ "blank-string", required_argument, NULL, 'b' },
+	{ "netns", optional_argument, NULL, OPTION_NETNS },
+	{ "collect-core", no_argument, NULL, 'c' },
+	{ "help", no_argument, NULL, 'h' },
+	{ "version", no_argument, NULL, 'v' },
+	{ NULL, 0, NULL, 0 }
+};
 
 static int try_connect(struct daemon *dmn);
 static void wakeup_send_echo(struct event *t_wakeup);
@@ -243,11 +242,9 @@ Otherwise, the interval is doubled (but capped at the -M value).\n\n",
 		to syslog instead of stdout.\n\
 -S, --statedir	Set the vty socket directory (default is %s)\n\
 -N, --pathspace	Insert prefix into config & socket paths\n"
-#ifdef GNU_LINUX
-"    --netns	Create and/or use Linux network namespace.  If no name is\n"
-"		given, uses the value from `-N`.\n"
-#endif
-"-l, --loglevel	Set the logging level (default is %d).\n\
+		"    --netns	Create and/or use Linux network namespace.  If no name is\n"
+		"		given, uses the value from `-N`.\n"
+		"-l, --loglevel	Set the logging level (default is %d).\n\
 		The value should range from %d (LOG_EMERG) to %d (LOG_DEBUG),\n\
 		but it can be set higher than %d if extra-verbose debugging\n\
 		messages are desired.\n\
@@ -293,11 +290,10 @@ Otherwise, the interval is doubled (but capped at the -M value).\n\n",
 		passing command-line arguments with embedded spaces.\n\
 -v, --version	Print program version\n\
 -h, --help	Display this help and exit\n",
-		frr_runstatedir, DEFAULT_LOGLEVEL, LOG_EMERG, LOG_DEBUG,
-		LOG_DEBUG, DEFAULT_MIN_RESTART, DEFAULT_MAX_RESTART,
-		DEFAULT_OPERATIONAL_TIMEOUT, DEFAULT_PERIOD, DEFAULT_TIMEOUT,
-		DEFAULT_RESTART_TIMEOUT, DEFAULT_RESTART_CMD, DEFAULT_START_CMD,
-		DEFAULT_STOP_CMD, frr_runstatedir);
+		frr_runstatedir, DEFAULT_LOGLEVEL, LOG_EMERG, LOG_DEBUG, LOG_DEBUG,
+		DEFAULT_MIN_RESTART, DEFAULT_MAX_RESTART, DEFAULT_OPERATIONAL_TIMEOUT,
+		DEFAULT_PERIOD, DEFAULT_TIMEOUT, DEFAULT_RESTART_TIMEOUT, DEFAULT_RESTART_CMD,
+		DEFAULT_START_CMD, DEFAULT_STOP_CMD, frr_runstatedir);
 }
 
 static pid_t run_background(char *shell_cmd)
@@ -832,13 +828,8 @@ static int try_connect(struct daemon *dmn)
 
 	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
-	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s.vty", gs.vtydir,
-		 dmn->name);
-#ifdef HAVE_STRUCT_SOCKADDR_UN_SUN_LEN
-	len = addr.sun_len = SUN_LEN(&addr);
-#else
+	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s.vty", gs.vtydir, dmn->name);
 	len = sizeof(addr.sun_family) + strlen(addr.sun_path);
-#endif /* HAVE_STRUCT_SOCKADDR_UN_SUN_LEN */
 
 	/* Quick check to see if we might succeed before we go to the trouble
 	   of creating a socket. */
@@ -1099,8 +1090,6 @@ static void startup_timeout(struct event *t_wakeup)
 	daemon_send_ready(1);
 }
 
-#ifdef GNU_LINUX
-
 #include <sys/mount.h>
 #include <sched.h>
 
@@ -1231,15 +1220,6 @@ static void netns_setup(const char *nsname)
 	}
 	close(sockfd);
 }
-
-#else /* !GNU_LINUX */
-
-static FRR_NORETURN void netns_setup(const char *nsname)
-{
-	fprintf(stderr, "network namespaces are only available on Linux\n");
-	exit(1);
-}
-#endif
 
 static void watchfrr_start_config(struct vty *vty)
 {

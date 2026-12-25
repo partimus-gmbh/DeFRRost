@@ -162,9 +162,9 @@ static bool list_exists(const struct lyd_node *tree, const struct routemap_claus
 	const char *kind = list_kind_name(row->list);
 
 	if (row->list == ROUTEMAP_LIST_ACCESS || row->list == ROUTEMAP_LIST_PREFIX)
-		return yang_dnode_existsf(tree, "/frr-filter:lib/%s[type='%s'][name='%s']", kind,
+		return yang_dnode_existsf(tree, "/frr-filter:lib/%s[type=%pSX][name=%pSX]", kind,
 					  list_type_name(row->list_type), name);
-	return yang_dnode_existsf(tree, "/frr-bgp-policy:bgp-policy/%s[name='%s']", kind, name);
+	return yang_dnode_existsf(tree, "/frr-bgp-policy:bgp-policy/%s[name=%pSX]", kind, name);
 }
 
 /*
@@ -253,7 +253,7 @@ static int call_validate(struct refs_walk *walk, const char *map, uint16_t seque
 			   called);
 		return NB_ERR_VALIDATION;
 	}
-	node = yang_dnode_getf(walk->tree, "/frr-route-map:lib/route-map[name='%s']", called);
+	node = yang_dnode_getf(walk->tree, "/frr-route-map:lib/route-map[name=%pSX]", called);
 	if (!node) {
 		snprintfrr(walk->errmsg, walk->errmsg_len,
 			   "route-map %s entry %u calls route-map %s, which does not exist", map,
@@ -329,7 +329,7 @@ static int bindings_validate(struct refs_walk *walk, const struct lyd_node *root
 		if (bgp_model_policy_binding_is(node->schema)) {
 			if (!bgp_model_policy_binding_context(node->schema, &context))
 				context = ROUTEMAP_CTX_END;
-			map = yang_dnode_getf(walk->tree, "/frr-route-map:lib/route-map[name='%s']",
+			map = yang_dnode_getf(walk->tree, "/frr-route-map:lib/route-map[name=%pSX]",
 					      lyd_get_value(node));
 			if (map) {
 				walk->context = context;

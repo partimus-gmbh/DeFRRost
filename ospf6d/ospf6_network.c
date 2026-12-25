@@ -182,9 +182,6 @@ int ospf6_sendmsg(struct in6_addr *src, struct in6_addr *dst,
 
 	/* destination address */
 	dst_sin6.sin6_family = AF_INET6;
-#ifdef SIN6_LEN
-	dst_sin6.sin6_len = sizeof(struct sockaddr_in6);
-#endif /*SIN6_LEN*/
 	memcpy(&dst_sin6.sin6_addr, dst, sizeof(struct in6_addr));
 	dst_sin6.sin6_scope_id = ifindex;
 

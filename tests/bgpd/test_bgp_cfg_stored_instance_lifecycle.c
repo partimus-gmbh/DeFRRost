@@ -105,7 +105,12 @@ int __wrap_bgp_delete(struct bgp *bgp)
 	return 0;
 }
 
-/* Every fact of an instance of a VRF that the walk asks about. */
+/*
+ * Every fact of an instance of a VRF that the walk asks about: a flag, an
+ * L3VNI, a name on its export list of afi (another instance imports it by
+ * name) or on its import list of afi (it imports another instance by
+ * name).
+ */
 struct fact {
 	const char *what;
 	afi_t afi;
@@ -114,6 +119,8 @@ struct fact {
 	bool l3vni;
 	/* holds only while the default instance is the EVPN instance */
 	bool evpn;
+	bool exported_by_name;
+	bool imports_by_name;
 };
 
 static const struct fact facts[] = {
@@ -124,8 +131,8 @@ static const struct fact facts[] = {
 	{ "exports IPv4 to the VPN table", AFI_IP, SAFI_UNICAST, BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT },
 	{ "exports IPv6 to the VPN table", AFI_IP6, SAFI_UNICAST,
 	  BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT },
-	{ "exports IPv4 to a VRF", AFI_IP, SAFI_UNICAST, BGP_CONFIG_VRF_TO_VRF_EXPORT },
-	{ "exports IPv6 to a VRF", AFI_IP6, SAFI_UNICAST, BGP_CONFIG_VRF_TO_VRF_EXPORT },
+	{ "exports IPv4 to a VRF", AFI_IP, SAFI_UNICAST, 0, false, false, true },
+	{ "exports IPv6 to a VRF", AFI_IP6, SAFI_UNICAST, 0, false, false, true },
 	{ "has an L3VNI", AFI_IP, SAFI_UNICAST, 0, true },
 	{ "advertises IPv4 unicast in EVPN", AFI_L2VPN, SAFI_EVPN, BGP_L2VPN_EVPN_ADV_IPV4_UNICAST,
 	  false, true },
@@ -135,6 +142,8 @@ static const struct fact facts[] = {
 	  false, true },
 	{ "advertises IPv6 unicast in EVPN with a gateway", AFI_L2VPN, SAFI_EVPN,
 	  BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP, false, true },
+	{ "imports IPv4 from a VRF", AFI_IP, SAFI_UNICAST, 0, false, false, false, true },
+	{ "imports IPv6 from a VRF", AFI_IP6, SAFI_UNICAST, 0, false, false, false, true },
 };
 
 static void fact_set(struct bgp *bgp, const struct fact *fact)
@@ -142,6 +151,10 @@ static void fact_set(struct bgp *bgp, const struct fact *fact)
 	SET_FLAG(bgp->af_flags[fact->afi][fact->safi], fact->flag);
 	if (fact->l3vni)
 		bgp->l3vni = 4711;
+	if (fact->exported_by_name)
+		listnode_add(bgp->vpn_policy[fact->afi].export_vrf, (void *)"IMPORTER");
+	if (fact->imports_by_name)
+		listnode_add(bgp->vpn_policy[fact->afi].import_vrf, (void *)"SOURCE");
 }
 
 /*
@@ -240,6 +253,7 @@ static struct bgp_master *process_begin(const char *name, const struct member *m
 {
 	struct bgp_master *kept = bm;
 	size_t f;
+	afi_t afi;
 	int i;
 
 	stored_begin(name);
@@ -247,6 +261,11 @@ static struct bgp_master *process_begin(const char *name, const struct member *m
 	memset(instances, 0, sizeof(instances));
 	process.bgp = list_new();
 	for (i = 0; i < n; i++) {
+		/* the two lists of VRF-to-VRF leaking, which every instance has */
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			instances[i].vpn_policy[afi].import_vrf = list_new();
+			instances[i].vpn_policy[afi].export_vrf = list_new();
+		}
 		instances[i].inst_type = members[i].inst_type;
 		if (members[i].marked)
 			SET_FLAG(instances[i].vrf_flags, BGP_VRF_AUTO);
@@ -263,9 +282,19 @@ static struct bgp_master *process_begin(const char *name, const struct member *m
 
 static void process_end(struct bgp_master *kept)
 {
+	afi_t afi;
+	int i;
+
 	stored_due("the process pointer being another", bm != &process, false);
 	bm = kept;
 	list_delete(&process.bgp);
+	for (i = 0; i < INSTANCES; i++)
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			if (instances[i].vpn_policy[afi].import_vrf)
+				list_delete(&instances[i].vpn_policy[afi].import_vrf);
+			if (instances[i].vpn_policy[afi].export_vrf)
+				list_delete(&instances[i].vpn_policy[afi].export_vrf);
+		}
 	stored_end();
 }
 

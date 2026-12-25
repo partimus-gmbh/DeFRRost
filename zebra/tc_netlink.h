@@ -8,8 +8,6 @@
 #ifndef _ZEBRA_TC_NETLINK_H
 #define _ZEBRA_TC_NETLINK_H
 
-#ifdef HAVE_NETLINK
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -57,7 +55,5 @@ extern int netlink_qdisc_change(struct nlmsghdr *h, int startup, void *arg);
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* HAVE_NETLINK */
 
 #endif /* _ZEBRA_TC_NETLINK_H */

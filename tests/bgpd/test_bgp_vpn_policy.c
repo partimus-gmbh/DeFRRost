@@ -42,6 +42,7 @@
 /* the generation of an instance in the hold */
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_model.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vpn_cfg.h"
@@ -253,7 +254,8 @@ static bool rts_are(const struct ecommunity *list, const char *const *values, si
 /*
  * The tree. The leak policy of IPv4 unicast of RED, BLUE and GREEN: the
  * members of their vpn-leaking container ("" none), set by a case before
- * it commits. GREEN is in the tree while green_made, retain is
+ * it commits. RED is in the tree while red_made, GREEN while green_made,
+ * l3vpn default has its BGP while default_made, retain is
  * retain-all-vpn-routes of IPv4 VPN of l3vpn default.
  */
 #define RD(n)                                                                                      \
@@ -269,11 +271,14 @@ static bool rts_are(const struct ecommunity *list, const char *const *values, si
 #define LABEL		  "\"export-label\":100"
 #define NEXTHOP		  "\"export-next-hop\":\"192.0.2.9\""
 #define RMAP_EXPORT	  "\"export-route-map\":\"RM1\""
+#define RMAP_IMPORT	  "\"import-route-map\":\"RM1\""
 
 enum { L_RED, L_BLUE, L_GREEN };
 static const char *const names[] = { "RED", "BLUE", "GREEN" };
 static const char *leak[3] = { "", "", "" };
+static bool red_made = true;
 static bool green_made = true;
+static bool default_made = true;
 static bool retain = true;
 
 static void l3vpn_text(char *to, size_t size, int inst)
@@ -286,28 +291,34 @@ static void l3vpn_text(char *to, size_t size, int inst)
 		   leak[inst], leak[inst][0] ? "}}}" : "");
 }
 
-/* Commit the tree; due to be taken. */
-static bool tree_commit(void)
+/* The text of the tree. */
+static const char *tree_text(void)
 {
 	static char text[4096];
-	char inst[3][1024];
+	char inst[3][1024], base[1024];
 	int i;
 
 	for (i = L_RED; i <= L_GREEN; i++)
 		l3vpn_text(inst[i], sizeof(inst[i]), i);
-	snprintfrr(text, sizeof(text),
-		   "{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM1\",\"entry\":"
-		   "[{\"sequence\":10,\"action\":\"permit\"}]}]},"
-		   "\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\","
-		   "\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"neighbor\":["
+	snprintfrr(base, sizeof(base),
+		   ",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"neighbor\":["
 		   "{\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":"
 		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\",\"accept-own\":true}}},"
 		   "{\"address\":\"192.0.2.3\",\"remote-as\":65001,\"address-family\":"
-		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]%s}}%s%s%s]}}",
+		   "{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}]%s}",
 		   retain ? ""
-			  : ",\"address-family\":{\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}}",
-		   inst[L_RED], inst[L_BLUE], green_made ? inst[L_GREEN] : "");
-	if (model_committed(text))
+			  : ",\"address-family\":{\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}}");
+	snprintfrr(text, sizeof(text),
+		   "{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM1\",\"entry\":[{\"sequence\":10,\"action\":\"permit\"}]}]},\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\"%s}%s%s%s]}}",
+		   default_made ? base : "", red_made ? inst[L_RED] : "", inst[L_BLUE],
+		   green_made ? inst[L_GREEN] : "");
+	return text;
+}
+
+/* Commit the tree; due to be taken. */
+static bool tree_commit(void)
+{
+	if (model_committed(tree_text()))
 		return true;
 	printf("the commit refused: %s\n", model_refusal());
 	return false;
@@ -675,6 +686,218 @@ static void prune_case(void)
 	tree_setup();
 }
 
+static struct peer *lookup(struct bgp *bgp, const char *address)
+{
+	union sockunion su;
+
+	assert(str2sockunion(address, &su) == 0);
+	return peer_lookup(bgp, &su);
+}
+
+/* The instances and the peers of the fixture, found again after a case that made them anew. */
+static void fixture_find(void)
+{
+	def = bgp_get_default();
+	red = bgp_lookup_by_name("RED");
+	blue = bgp_lookup_by_name("BLUE");
+	green = bgp_lookup_by_name("GREEN");
+	assert(def && red && blue && green);
+	peer2 = lookup(def, "192.0.2.2");
+	assert(peer2 && CHECK_FLAG(peer2->af_flags[AFI_IP][SAFI_MPLS_VPN], PEER_FLAG_ACCEPT_OWN));
+	peer3 = lookup(def, "192.0.2.3");
+	assert(peer3 && peer3->afc[AFI_IP][SAFI_MPLS_VPN]);
+}
+
+/*
+ * The import of RED in IPv4, walked: every history, every start and every
+ * event. A new RED takes a state (the history: what it leaves behind is
+ * what a later state may outlive), then another (the start), then an
+ * event: a commit of each state, a commit the rules refuse (RED imports
+ * from BLUE and from the VPN at once), or the end of l3vpn default's BGP
+ * in a commit that ends every tenant's leaking with it. BLUE, the source,
+ * has its RD and the export route target 65001:2 throughout.
+ *
+ * After every commit bgpd holds what the last tree taken says: RED's
+ * import list and BLUE's export list name each other exactly while RED
+ * imports from BLUE, RED imports from the VPN exactly while
+ * import-from-vpn is on, its import route targets are BLUE's while it
+ * imports from BLUE and the tree's while it imports from the VPN, none
+ * else, its import route-map is the tree's, and a default instance that
+ * ends is gone from the process.
+ */
+enum walk_state { W_NONE, W_FROM, W_FROM_MAP, W_VPN, W_VPN_MAP, W_MAP, W_STATES };
+enum { E_REFUSED = W_STATES, E_DEFAULT_ENDS, E_EVENTS };
+
+static const struct {
+	const char *name;
+	const char *leak;
+} walk_states[] = {
+	[W_NONE] = { "no import", "" },
+	[W_FROM] = { "the import from BLUE", IMPORT_FROM(FROM("BLUE")) },
+	[W_FROM_MAP] = { "the import from BLUE with a route-map",
+			 IMPORT_FROM(FROM("BLUE")) "," RMAP_IMPORT },
+	[W_VPN] = { "the import from the VPN", IMPORT_RT(RT(9)) "," IMPORT_ON },
+	[W_VPN_MAP] = { "the import from the VPN with a route-map",
+			IMPORT_RT(RT(9)) "," IMPORT_ON "," RMAP_IMPORT },
+	[W_MAP] = { "an import route-map alone", RMAP_IMPORT },
+};
+
+#define WALK_SOURCE  RD(8) "," EXPORT_RT(RT(2))
+#define WALK_REFUSED IMPORT_FROM(FROM("BLUE")) "," IMPORT_RT(RT(9)) "," IMPORT_ON
+
+static const char *walk_event_name(int event)
+{
+	if (event == E_REFUSED)
+		return "a refused commit";
+	if (event == E_DEFAULT_ENDS)
+		return "the end of the default instance";
+	return walk_states[event].name;
+}
+
+static bool walk_by_name(int state)
+{
+	return state == W_FROM || state == W_FROM_MAP;
+}
+
+static bool walk_by_vpn(int state)
+{
+	return state == W_VPN || state == W_VPN_MAP;
+}
+
+static bool walk_route_map(int state)
+{
+	return state == W_FROM_MAP || state == W_VPN_MAP || state == W_MAP;
+}
+
+/* list holds name alone, or nothing where name is NULL. */
+static bool names_are(const struct list *list, const char *name)
+{
+	if (!name)
+		return listcount(list) == 0;
+	return listcount(list) == 1 && strcmp(listgetdata(listhead(list)), name) == 0;
+}
+
+/* What bgpd holds of RED and BLUE is what the tree says, state RED's part of it. */
+static void walk_due(const char *when, int state)
+{
+	static const char *const blue_rt[] = { "65001:2" };
+	static const char *const vpn_rt[] = { "65001:9" };
+	const struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
+	const struct ecommunity *rt = policy->rtlist[BGP_VPN_POLICY_DIR_FROMVPN];
+	const char *map = policy->rmap_name[BGP_VPN_POLICY_DIR_FROMVPN];
+
+	probe_due(when, "RED's import list being another",
+		  !names_are(policy->import_vrf, walk_by_name(state) ? "BLUE" : NULL), false);
+	probe_due(when, "BLUE's export list being another",
+		  !names_are(blue->vpn_policy[AFI_IP].export_vrf,
+			     walk_by_name(state) ? "RED" : NULL),
+		  false);
+	probe_due(when, "RED importing by name", vrf_import_named(red, AFI_IP),
+		  walk_by_name(state));
+	probe_due(when, "BLUE exported by name", vrf_export_named(blue, AFI_IP),
+		  walk_by_name(state));
+	probe_due(when, "RED holding the default instance", vpn_leak_uses_default(red),
+		  state != W_NONE && state != W_MAP);
+	probe_due(when, "BLUE holding the default instance", vpn_leak_uses_default(blue),
+		  walk_by_name(state));
+	probe_due(when, "RED importing from the VPN",
+		  CHECK_FLAG(red->af_flags[AFI_IP][SAFI_UNICAST],
+			     BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) != 0,
+		  walk_by_vpn(state));
+	if (walk_by_name(state))
+		probe_due(when, "RED's import route targets being other than BLUE's",
+			  !rts_are(rt, blue_rt, array_size(blue_rt)), false);
+	else if (walk_by_vpn(state))
+		probe_due(when, "RED's import route targets being other than the tree's",
+			  !rts_are(rt, vpn_rt, array_size(vpn_rt)), false);
+	else
+		probe_due(when, "RED having import route targets", rt != NULL, false);
+	probe_due(when, "RED having an import route-map", map != NULL, walk_route_map(state));
+	if (map)
+		probe_due(when, "RED's import route-map being another", strcmp(map, "RM1") != 0,
+			  false);
+}
+
+/* RED ends and is made again, with no leaking. */
+static void walk_new_red(void)
+{
+	leak[L_RED] = "";
+	red_made = false;
+	tree_setup();
+	red_made = true;
+	tree_setup();
+	red = bgp_lookup_by_name("RED");
+	assert(red);
+}
+
+/* A commit of RED in state, due to be taken. */
+static void walk_commit(const char *when, const char *step, int state)
+{
+	char at[256];
+
+	snprintfrr(at, sizeof(at), "%s, %s", when, step);
+	leak[L_RED] = walk_states[state].leak;
+	probe_due(at, "the commit being refused", tree_commit(), true);
+	walk_due(at, state);
+}
+
+static void walk_event(const char *when, int start, int event)
+{
+	char at[256];
+
+	if (event < W_STATES) {
+		walk_commit(when, "after the event", event);
+		return;
+	}
+	snprintfrr(at, sizeof(at), "%s, after the event", when);
+	if (event == E_REFUSED) {
+		leak[L_RED] = WALK_REFUSED;
+		probe_due(at, "the commit being taken", model_committed(tree_text()), false);
+		probe_due(at, "the refusal being another",
+			  strstr(model_refusal(), BGP_MODEL_VPN_IMPORTER_LEAKS) == NULL, false);
+		leak[L_RED] = walk_states[start].leak;
+		walk_due(at, start);
+		return;
+	}
+	leak[L_RED] = leak[L_BLUE] = "";
+	default_made = false;
+	probe_due(at, "the commit being refused", tree_commit(), true);
+	probe_due(at, "a default instance", bgp_get_default() != NULL, false);
+	probe_due(at, "the instances of the process", listcount(bm->bgp), 3);
+	walk_due(at, W_NONE);
+	default_made = true;
+	leak[L_BLUE] = WALK_SOURCE;
+	tree_setup();
+}
+
+static void import_walk_case(void)
+{
+	char when[256], start[128];
+	int history, state, event;
+
+	leak[L_BLUE] = WALK_SOURCE;
+	tree_setup();
+	for (event = 0; event < E_EVENTS; event++) {
+		probe_call(walk_event_name(event));
+		for (history = 0; history < W_STATES; history++)
+			for (state = 0; state < W_STATES; state++) {
+				walk_new_red();
+				snprintfrr(when, sizeof(when), "%s, %s, then %s",
+					   walk_states[history].name, walk_states[state].name,
+					   walk_event_name(event));
+				walk_commit(when, "after the history", history);
+				walk_commit(when, "after the start", state);
+				walk_event(when, state, event);
+			}
+		snprintfrr(start, sizeof(start), "every history and start, then %s",
+			   walk_event_name(event));
+		probe_end_case("the import walk", start);
+	}
+	leak[L_RED] = leak[L_BLUE] = "";
+	tree_setup();
+	fixture_find();
+}
+
 /*
  * The hold names an instance by its generation, not by its address: GREEN
  * has an install recorded, ends and a new GREEN is made at its address
@@ -715,14 +938,6 @@ static void hold_generation_case(void)
 	probe_end_case("the leak hold", "an instance made at the address of one that ended");
 }
 
-static struct peer *lookup(struct bgp *bgp, const char *address)
-{
-	union sockunion su;
-
-	assert(str2sockunion(address, &su) == 0);
-	return peer_lookup(bgp, &su);
-}
-
 int main(void)
 {
 	model_process_startup();
@@ -732,15 +947,7 @@ int main(void)
 	       route_map_lookup_by_name("RM1")->head->pref == 10 &&
 	       route_map_lookup_by_name("RM1")->head->type == RMAP_PERMIT);
 
-	def = bgp_get_default();
-	red = bgp_lookup_by_name("RED");
-	blue = bgp_lookup_by_name("BLUE");
-	green = bgp_lookup_by_name("GREEN");
-	assert(def && red && blue && green);
-	peer2 = lookup(def, "192.0.2.2");
-	assert(peer2 && CHECK_FLAG(peer2->af_flags[AFI_IP][SAFI_MPLS_VPN], PEER_FLAG_ACCEPT_OWN));
-	peer3 = lookup(def, "192.0.2.3");
-	assert(peer3 && peer3->afc[AFI_IP][SAFI_MPLS_VPN]);
+	fixture_find();
 	assert(CHECK_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL));
 
 	same_again_case();
@@ -750,6 +957,7 @@ int main(void)
 	hold_case();
 	accept_own_case();
 	prune_case();
+	import_walk_case();
 	/* last, it replaces GREEN */
 	hold_generation_case();
 

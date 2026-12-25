@@ -83,7 +83,6 @@ Tested on CentOS 6, CentOS 7, Rocky 8 and Fedora 24.
       %{!?with_rtadv:         %global  with_rtadv         1 }
       %{!?with_watchfrr:      %global  with_watchfrr      1 }
       %{!?with_pathd:         %global  with_pathd         1 }
-      %{!?with_grpc:          %global  with_grpc          0 }
       %{!?with_rpki:          %global  with_rpki          1 }
       %{!?with_docs:          %global  with_docs          1 }
 

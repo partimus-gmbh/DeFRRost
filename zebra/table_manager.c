@@ -111,20 +111,12 @@ struct table_manager_chunk *assign_table_chunk(uint8_t proto, uint16_t instance,
 			+ 1;
 
 	if (!manual_conf) {
-
-#if !defined(GNU_LINUX)
-/* BSD systems
- */
-#else
-/* Linux Systems
- */
 		/* if not enough room space between MIN and COMPAT,
 		 * then begin after LOCAL
 		 */
 		if (start < RT_TABLE_ID_COMPAT
 		    && (size > RT_TABLE_ID_COMPAT - RT_TABLE_ID_UNRESERVED_MIN))
 			start = RT_TABLE_ID_LOCAL + 1;
-#endif /* !def(GNU_LINUX) */
 		tmc->start = start;
 		if (RT_TABLE_ID_UNRESERVED_MAX - size + 1 < start) {
 			flog_err(EC_ZEBRA_TM_EXHAUSTED_IDS,

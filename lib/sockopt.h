@@ -34,29 +34,14 @@ extern int setsockopt_so_bindtodevice(int sock, const char *ifname);
  * that is unaware of which method is in use.
  * These values are without any alignment needed (see CMSG_SPACE in RFC3542).
  */
-#if defined(IP_PKTINFO)
 /* Linux in_pktinfo. */
-#define SOPT_SIZE_CMSG_PKTINFO_IPV4()  (CMSG_SPACE(sizeof(struct in_pktinfo)))
-/* XXX This should perhaps be defined even if IP_PKTINFO is not. */
-#define SOPT_SIZE_CMSG_PKTINFO(af)                                             \
+#define SOPT_SIZE_CMSG_PKTINFO_IPV4() (CMSG_SPACE(sizeof(struct in_pktinfo)))
+#define SOPT_SIZE_CMSG_PKTINFO(af)                                                                \
   ((af == AF_INET) ? SOPT_SIZE_CMSG_PKTINFO_IPV4() \
                    : SOPT_SIZE_CMSG_PKTINFO_IPV6()
-#endif /* IP_PKTINFO */
-
-#if defined(IP_RECVIF)
-/* BSD/Solaris */
-
-#define SOPT_SIZE_CMSG_RECVIF_IPV4()	(sizeof(struct sockaddr_dl))
-#endif /* IP_RECVIF */
 
 /* SOPT_SIZE_CMSG_IFINDEX_IPV4 - portable type */
-#if defined(SOPT_SIZE_CMSG_PKTINFO)
 #define SOPT_SIZE_CMSG_IFINDEX_IPV4() SOPT_SIZE_CMSG_PKTINFO_IPV4()
-#elif defined(SOPT_SIZE_CMSG_RECVIF_IPV4)
-#define SOPT_SIZE_CMSG_IFINDEX_IPV4() SOPT_SIZE_CMSG_RECVIF_IPV4()
-#else  /* Nothing available */
-#define SOPT_SIZE_CMSG_IFINDEX_IPV4() (sizeof(char *))
-#endif /* SOPT_SIZE_CMSG_IFINDEX_IPV4 */
 
 #define SOPT_SIZE_CMSG_IFINDEX(af)                                             \
   (((af) == AF_INET) : SOPT_SIZE_CMSG_IFINDEX_IPV4() \

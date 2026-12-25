@@ -6,8 +6,6 @@
 
 #include <zebra.h>
 
-#ifdef HAVE_NETLINK
-
 /* The following definition is to workaround an issue in the Linux kernel
  * header files with redefinition of 'struct in6_addr' in both
  * netinet/in.h and linux/in6.h.
@@ -535,5 +533,3 @@ void ge_netlink_init(struct zebra_ns *zns)
 	 */
 	netlink_sr_tunsrc_read(zns);
 }
-
-#endif /* HAVE_NETLINK */

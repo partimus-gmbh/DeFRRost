@@ -7,8 +7,6 @@
 #ifndef _ZEBRA_GE_NETLINK_H
 #define _ZEBRA_GE_NETLINK_H
 
-#ifdef HAVE_NETLINK
-
 #include <stddef.h>
 #include <sys/types.h>
 #include <linux/netlink.h>
@@ -56,7 +54,5 @@ extern void ge_netlink_init(struct zebra_ns *zns);
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* HAVE_NETLINK */
 
 #endif /* _ZEBRA_GE_NETLINK_H */

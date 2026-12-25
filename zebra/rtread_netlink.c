@@ -6,8 +6,6 @@
 
 #include <zebra.h>
 
-#ifdef GNU_LINUX
-
 #include "vty.h"
 #include "zebra/rt.h"
 #include "zebra/zebra_pbr.h"
@@ -36,5 +34,3 @@ void vlan_read(struct zebra_ns *zns)
 {
 	netlink_vlan_read(zns);
 }
-
-#endif /* GNU_LINUX */

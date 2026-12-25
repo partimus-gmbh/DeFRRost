@@ -5,23 +5,10 @@
 
 #include <zebra.h>
 
-#ifndef __linux__
-#include <net/if_dl.h>
-#endif
-
 #include "log.h"
 #include "sockopt.h"
 #include "sockunion.h"
 #include "lib_errors.h"
-
-#if (defined(__FreeBSD__) &&                                                   \
-     ((__FreeBSD_version >= 500022 && __FreeBSD_version < 700000) ||           \
-      (__FreeBSD_version < 500000 && __FreeBSD_version >= 440000))) ||         \
-	(defined(__NetBSD__) && defined(__NetBSD_Version__) &&                 \
-	 __NetBSD_Version__ >= 106010000) ||                                   \
-	defined(__OpenBSD__) || defined(__DragonFly__) || defined(__sun)
-#define HAVE_BSD_STRUCT_IP_MREQ_HACK
-#endif
 
 int setsockopt_so_recvbuf(int sock, int size)
 {
@@ -245,9 +232,6 @@ int setsockopt_ipv4_multicast(int sock, int optname, struct in_addr if_addr,
 	si = (struct sockaddr_in *)&gr.gr_group;
 	gr.gr_interface = ifindex;
 	si->sin_family = AF_INET;
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-	si->sin_len = sizeof(struct sockaddr_in);
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 	si->sin_addr.s_addr = mcast_addr;
 	ret = setsockopt(sock, IPPROTO_IP,
 			 (optname == IP_ADD_MEMBERSHIP) ? MCAST_JOIN_GROUP
@@ -262,7 +246,7 @@ int setsockopt_ipv4_multicast(int sock, int optname, struct in_addr if_addr,
 	}
 	return ret;
 
-#elif defined(HAVE_STRUCT_IP_MREQN_IMR_IFINDEX) && !defined(__FreeBSD__)
+#else
 	struct ip_mreqn mreqn;
 	int ret;
 
@@ -287,48 +271,7 @@ int setsockopt_ipv4_multicast(int sock, int optname, struct in_addr if_addr,
 				 (void *)&mreqn, sizeof(mreqn));
 	}
 	return ret;
-
-/* Example defines for another OS, boilerplate off other code in this
-   function, AND handle optname as per other sections for consistency !! */
-/* #elif  defined(BOGON_NIX) && EXAMPLE_VERSION_CODE > -100000 */
-/* Add your favourite OS here! */
-
-#elif defined(HAVE_BSD_STRUCT_IP_MREQ_HACK) /* #if OS_TYPE */
-	/* standard BSD API */
-
-	struct ip_mreq mreq;
-	int ret;
-
-	assert(optname == IP_ADD_MEMBERSHIP || optname == IP_DROP_MEMBERSHIP);
-
-
-	memset(&mreq, 0, sizeof(mreq));
-	mreq.imr_multiaddr.s_addr = mcast_addr;
-#if !defined __OpenBSD__
-	mreq.imr_interface.s_addr = htonl(ifindex);
-#else
-	mreq.imr_interface.s_addr = if_addr.s_addr;
 #endif
-
-	ret = setsockopt(sock, IPPROTO_IP, optname, (void *)&mreq,
-			 sizeof(mreq));
-	if ((ret < 0) && (optname == IP_ADD_MEMBERSHIP)
-	    && (errno == EADDRINUSE)) {
-		/* see above: handle possible problem when interface comes back
-		 * up */
-		zlog_info(
-			"setsockopt_ipv4_multicast attempting to drop and re-add (fd %d, mcast %pI4, ifindex %u)",
-			sock, &mreq.imr_multiaddr, ifindex);
-		setsockopt(sock, IPPROTO_IP, IP_DROP_MEMBERSHIP, (void *)&mreq,
-			   sizeof(mreq));
-		ret = setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP,
-				 (void *)&mreq, sizeof(mreq));
-	}
-	return ret;
-
-#else
-#error "Unsupported multicast API"
-#endif /* #if OS_TYPE */
 }
 
 /*
@@ -337,33 +280,11 @@ int setsockopt_ipv4_multicast(int sock, int optname, struct in_addr if_addr,
 int setsockopt_ipv4_multicast_if(int sock, struct in_addr if_addr,
 				 ifindex_t ifindex)
 {
-
-#ifdef HAVE_STRUCT_IP_MREQN_IMR_IFINDEX
 	struct ip_mreqn mreqn;
 	memset(&mreqn, 0, sizeof(mreqn));
 
 	mreqn.imr_ifindex = ifindex;
-	return setsockopt(sock, IPPROTO_IP, IP_MULTICAST_IF, (void *)&mreqn,
-			  sizeof(mreqn));
-
-/* Example defines for another OS, boilerplate off other code in this
-   function */
-/* #elif  defined(BOGON_NIX) && EXAMPLE_VERSION_CODE > -100000 */
-/* Add your favourite OS here! */
-#elif defined(HAVE_BSD_STRUCT_IP_MREQ_HACK)
-	struct in_addr m;
-
-#if !defined __OpenBSD__
-	m.s_addr = htonl(ifindex);
-#else
-	m.s_addr = if_addr.s_addr;
-#endif
-
-	return setsockopt(sock, IPPROTO_IP, IP_MULTICAST_IF, (void *)&m,
-			  sizeof(m));
-#else
-#error "Unsupported multicast API"
-#endif
+	return setsockopt(sock, IPPROTO_IP, IP_MULTICAST_IF, (void *)&mreqn, sizeof(mreqn));
 }
 
 int setsockopt_ipv4_multicast_loop(int sock, uint8_t val)
@@ -382,26 +303,10 @@ static int setsockopt_ipv4_ifindex(int sock, ifindex_t val)
 {
 	int ret;
 
-#if defined(IP_PKTINFO)
 	ret = setsockopt(sock, IPPROTO_IP, IP_PKTINFO, &val, sizeof(val));
 	if (ret < 0)
-		flog_err(EC_LIB_SOCKET,
-			 "Can't set IP_PKTINFO option for fd %d to %d: %s",
-			 sock, val, safe_strerror(errno));
-#elif defined(IP_RECVIF)
-	ret = setsockopt(sock, IPPROTO_IP, IP_RECVIF, &val, sizeof(val));
-	if (ret < 0)
-		flog_err(EC_LIB_SOCKET,
-			 "Can't set IP_RECVIF option for fd %d to %d: %s", sock,
+		flog_err(EC_LIB_SOCKET, "Can't set IP_PKTINFO option for fd %d to %d: %s", sock,
 			 val, safe_strerror(errno));
-#else
-#warning "Neither IP_PKTINFO nor IP_RECVIF is available."
-#warning "Will not be able to receive link info."
-#warning "Things might be seriously broken.."
-	/* XXX Does this ever happen?  Should there be a zlog_warn message here?
-	 */
-	ret = -1;
-#endif
 	return ret;
 }
 
@@ -447,7 +352,6 @@ static ifindex_t getsockopt_ipv4_ifindex(struct msghdr *msgh)
 {
 	ifindex_t ifindex;
 
-#if defined(IP_PKTINFO)
 	/* Linux pktinfo based ifindex retrieval */
 	struct in_pktinfo *pktinfo;
 
@@ -459,34 +363,6 @@ static ifindex_t getsockopt_ipv4_ifindex(struct msghdr *msgh)
 		return 0;
 
 	ifindex = pktinfo->ipi_ifindex;
-
-#elif defined(IP_RECVIF)
-
-/* retrieval based on IP_RECVIF */
-
-	/* BSD systems use a sockaddr_dl as the control message payload. */
-	struct sockaddr_dl *sdl;
-
-	/* BSD */
-	sdl = (struct sockaddr_dl *)getsockopt_cmsg_data(msgh, IPPROTO_IP,
-							 IP_RECVIF);
-	if (sdl != NULL)
-		ifindex = sdl->sdl_index;
-	else
-		ifindex = 0;
-
-#else
-/*
- * Neither IP_PKTINFO nor IP_RECVIF defined - warn at compile time.
- * XXX Decide if this is a core service, or if daemons have to cope.
- * Since Solaris 8 and OpenBSD seem not to provide it, it seems that
- * daemons have to cope.
- */
-#warning "getsockopt_ipv4_ifindex: Neither IP_PKTINFO nor IP_RECVIF defined."
-#warning "Some daemons may fail to operate correctly!"
-	ifindex = 0;
-
-#endif /* IP_PKTINFO */
 
 	return ifindex;
 }
@@ -509,23 +385,16 @@ ifindex_t getsockopt_ifindex(int af, struct msghdr *msgh)
 /* swab iph between order system uses for IP_HDRINCL and host order */
 void sockopt_iphdrincl_swab_htosys(struct ip *iph)
 {
-/* BSD and derived take iph in network order, except for
- * ip_len and ip_off
- */
-#ifndef HAVE_IP_HDRINCL_BSD_ORDER
 	iph->ip_len = htons(iph->ip_len);
 	iph->ip_off = htons(iph->ip_off);
-#endif /* HAVE_IP_HDRINCL_BSD_ORDER */
 
 	iph->ip_id = htons(iph->ip_id);
 }
 
 void sockopt_iphdrincl_swab_systoh(struct ip *iph)
 {
-#ifndef HAVE_IP_HDRINCL_BSD_ORDER
 	iph->ip_len = ntohs(iph->ip_len);
 	iph->ip_off = ntohs(iph->ip_off);
-#endif /* HAVE_IP_HDRINCL_BSD_ORDER */
 
 	iph->ip_id = ntohs(iph->ip_id);
 }
@@ -574,13 +443,6 @@ static int sockopt_tcp_signature_key(int sock, union sockunion *su, bool prefix,
 	int ret;
 
 	int optname = TCP_MD5SIG;
-#ifndef GNU_LINUX
-	/*
-	 * XXX Need to do PF_KEY operation here to add/remove an SA entry,
-	 * and add/remove an SP entry for this peer's packet flows also.
-	 */
-	int md5sig = password && *password ? 1 : 0;
-#else
 	int keylen = password ? strlen(password) : 0;
 	struct tcp_md5sig md5sig;
 	union sockunion *su2, *susock;
@@ -646,8 +508,6 @@ static int sockopt_tcp_signature_key(int sock, union sockunion *su, bool prefix,
 		optname = TCP_MD5SIG_EXT;
 	}
 #endif /* TCP_MD5SIG_EXT */
-
-#endif /* GNU_LINUX */
 
 	ret = setsockopt(sock, IPPROTO_TCP, optname, &md5sig, sizeof(md5sig));
 	if (ret < 0) {
@@ -732,9 +592,6 @@ int setsockopt_tcp_keepalive(int sock, uint16_t keepalive_idle,
 		return -1;
 	}
 
-#if defined __OpenBSD__
-	return 0;
-#else
 	/* Send first probe after keepalive_idle seconds */
 	val = keepalive_idle;
 	if (setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, &val, sizeof(val)) <
@@ -765,7 +622,6 @@ int setsockopt_tcp_keepalive(int sock, uint16_t keepalive_idle,
 	}
 
 	return 0;
-#endif
 }
 
 /* set IP_TRANSPARENT to socket */

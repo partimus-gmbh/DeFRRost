@@ -655,8 +655,7 @@ struct bgp {
 	/*
 	 * Which instance this is among all that the process made, from 1 on
 	 * (bgp_create()): no two instances share it, whereas the address of
-	 * one that ended can be the address of a later one. A hidden instance
-	 * that comes back keeps it: it never ended. Whoever keeps a pointer to
+	 * one that ended can be the address of a later one. Whoever keeps a pointer to
 	 * an instance across a point where instances end and are made (the
 	 * leak hold) keeps this beside it.
 	 */
@@ -866,8 +865,7 @@ struct bgp {
 #define BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD (1ULL << 35)
 #define BGP_FLAG_ENFORCE_FIRST_AS (1ULL << 36)
 #define BGP_FLAG_DYNAMIC_CAPABILITY (1ULL << 37)
-#define BGP_FLAG_VNI_DOWN		 (1ULL << 38)
-#define BGP_FLAG_INSTANCE_HIDDEN	 (1ULL << 39)
+#define BGP_FLAG_VNI_DOWN		     (1ULL << 38)
 /* Prohibit BGP from enabling IPv6 RA on interfaces */
 #define BGP_FLAG_IPV6_NO_AUTO_RA	    (1ULL << 40)
 #define BGP_FLAG_LINK_LOCAL_CAPABILITY	    (1ULL << 43)
@@ -923,9 +921,6 @@ struct bgp {
 /* import/export between address families */
 #define BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT (1 << 7)
 #define BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT (1 << 8)
-/* vrf-route leaking flags */
-#define BGP_CONFIG_VRF_TO_VRF_IMPORT (1 << 9)
-#define BGP_CONFIG_VRF_TO_VRF_EXPORT (1 << 10)
 /* vpnvx retain flag */
 #define BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL (1 << 11)
 #define BGP_L2VPN_EVPN_SUPPRESS_IPV4_IMPORT_FROM_EVPN (1 << 12)
@@ -1032,8 +1027,7 @@ struct bgp {
 	/*
 	 * The distances of an IP source prefix (struct bgp_distance), one
 	 * table per family of this instance. Made with the instance, emptied
-	 * by bgp_delete() (a hidden instance comes back with none), freed by
-	 * bgp_free().
+	 * by bgp_delete(), freed by bgp_free().
 	 */
 	struct bgp_table *distance_table[AFI_MAX][SAFI_MAX];
 
@@ -4151,19 +4145,6 @@ struct srv6_locator *bgp_srv6_locator_lookup(struct bgp *bgp_vrf, struct bgp *bg
 #pragma FRR printfrr_ext "%pBP" (struct peer *)
 /* clang-format on */
 #endif
-
-/* Macro to check if default bgp instance is hidden */
-#define IS_BGP_INSTANCE_HIDDEN(_bgp)                                           \
-	(CHECK_FLAG(_bgp->flags, BGP_FLAG_INSTANCE_HIDDEN) &&                  \
-	 (_bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ||                      \
-	  _bgp->inst_type == BGP_INSTANCE_TYPE_VRF))
-
-/* Macro to check if bgp instance delete in-progress and !hidden */
-#define BGP_INSTANCE_HIDDEN_DELETE_IN_PROGRESS(_bgp, _afi, _safi)              \
-	(CHECK_FLAG(_bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&               \
-	 !IS_BGP_INSTANCE_HIDDEN(_bgp) &&                                      \
-	 !(_afi == AFI_IP && _safi == SAFI_MPLS_VPN) &&                        \
-	 !(_afi == AFI_IP6 && _safi == SAFI_MPLS_VPN))
 
 #define PEER_HAS_LINK_LOCAL_CAPABILITY(_peer)                                                     \
 	(CHECK_FLAG(_peer->flags, PEER_FLAG_CAPABILITY_LINK_LOCAL) &&                             \

@@ -59,12 +59,7 @@ static void mroute_read_on(struct pim_instance *pim);
  * On non-Linux, WRVIFWHOLE is unavailable so initialize true to keep the
  * original WRONGVIF behavior (no compensation).
  */
-static bool mroute_wrvifwhole_supported =
-#if defined linux
-	false;
-#else
-	true;
-#endif
+static bool mroute_wrvifwhole_supported;
 
 int pim_mroute_set(struct pim_instance *pim, int enable)
 {
@@ -114,7 +109,6 @@ int pim_mroute_set(struct pim_instance *pim, int enable)
 		}
 	}
 
-#if defined(HAVE_IP_PKTINFO)
 	if (enable) {
 		/* Linux and Solaris IP_PKTINFO */
 		data = 1;
@@ -126,7 +120,6 @@ int pim_mroute_set(struct pim_instance *pim, int enable)
 				safe_strerror(errno));
 		}
 	}
-#endif
 
 #if PIM_IPV == 6
 	if (enable) {
@@ -151,7 +144,6 @@ int pim_mroute_set(struct pim_instance *pim, int enable)
 	}
 
 	if (enable) {
-#if defined linux
 		/*
 		 * MRT_PIM value selects the highest PIM upcall type delivered.
 		 * GMMSG_WRVIFWHOLE (4) enables WRONGVIF and WRVIFWHOLE; kernels
@@ -170,10 +162,6 @@ int pim_mroute_set(struct pim_instance *pim, int enable)
 				errno, safe_strerror(errno));
 			return -1;
 		}
-#else
-		zlog_warn(
-			"PIM-SM will not work properly on this platform, until the ability to receive the WRVIFWHOLE upcall");
-#endif
 	}
 
 	return 0;
@@ -1589,7 +1577,7 @@ static void mroute_read_off(struct pim_instance *pim)
 	event_cancel(&pim->event);
 }
 
-#if PIM_IPV == 4 && defined(__linux__) && defined(DEV_BUILD)
+#if PIM_IPV == 4 && defined(DEV_BUILD)
 /*
  * Development builds only.  Linux rejects MRT_ADD_MFC / MRT_DEL_MFC with
  * EINVAL unless optlen is exactly the kernel's own sizeof(struct mfcctl),
@@ -1688,7 +1676,7 @@ static void pim_mroute_check_mfc_size(struct pim_instance *pim)
 		 "MAXVIFS mismatch: pimd was built with MAXVIFS=%d (struct mfcctl %zu bytes) but the running kernel accepts a struct mfcctl of %zu bytes (MAXVIFS %d-%d); every MRT_ADD_MFC will fail with EINVAL and no multicast routes will be installed. Rebuild pimd against <linux/mroute.h> matching the running kernel",
 		 MAXVIFS, sizeof(struct mfcctl), kernel_len, lo, hi);
 }
-#endif /* PIM_IPV == 4 && __linux__ && DEV_BUILD */
+#endif /* PIM_IPV == 4 && DEV_BUILD */
 
 void pim_mroute_socket_enable(struct pim_instance *pim)
 {
@@ -1749,7 +1737,7 @@ void pim_mroute_socket_enable(struct pim_instance *pim)
 
 	pim->mroute_socket_creation = pim_time_monotonic_sec();
 
-#if PIM_IPV == 4 && defined(__linux__) && defined(DEV_BUILD)
+#if PIM_IPV == 4 && defined(DEV_BUILD)
 	pim_mroute_check_mfc_size(pim);
 #endif
 

@@ -203,7 +203,7 @@ static void match_event_cases(void)
 	struct nb_config *candidate = nb_config_dup(running_config);
 	struct nb_context context = { .client = NB_CLIENT_NONE };
 	const struct routemap_clause *row;
-	char errmsg[BUFSIZ] = "", name[32], entry[256];
+	char errmsg[BUFSIZ] = "", name[32], entry[256], condition[128];
 	const struct lyd_node *clause;
 	bool edited = true, depends = true, operands = true;
 	unsigned int seq, rows = 0;
@@ -240,9 +240,9 @@ static void match_event_cases(void)
 		}
 		/* the operands as the tree holds them */
 		entry_xpath(entry, sizeof(entry), seq);
+		snprintfrr(condition, sizeof(condition), "%s:%s", row->module, row->identity);
 		clause = yang_dnode_getf(running_config->dnode,
-					 "%s/match-condition[condition='%s:%s']", entry,
-					 row->module, row->identity);
+					 "%s/match-condition[condition=%pSX]", entry, condition);
 		if (!clause || !routemap_clause_operands_present(row, routemap_clause_dnode_has,
 								 (void *)clause, NULL, 0)) {
 			printf("   %s:%s: the tree lacks its operands\n", row->module,

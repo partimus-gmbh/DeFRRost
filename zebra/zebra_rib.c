@@ -5,9 +5,7 @@
 
 #include <zebra.h>
 
-#ifdef GNU_LINUX
 #include <linux/rtnetlink.h>
-#endif
 
 #include "command.h"
 #include "if.h"
@@ -410,11 +408,9 @@ uint8_t route_distance(int type)
 
 int is_zebra_valid_kernel_table(uint32_t table_id)
 {
-#ifdef linux
 	if ((table_id == RT_TABLE_UNSPEC) || (table_id == RT_TABLE_LOCAL)
 	    || (table_id == RT_TABLE_COMPAT))
 		return 0;
-#endif
 
 	return 1;
 }

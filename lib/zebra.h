@@ -22,9 +22,6 @@
 #include <sys/time.h>
 #include <time.h>
 #include <inttypes.h>
-#ifdef HAVE_SYS_ENDIAN_H
-#include <sys/endian.h>
-#endif
 #include <endian.h>
 
 /* misc include group */
@@ -42,17 +39,8 @@
 
 #include <net/if.h>
 
-#ifndef HAVE_NETLINK
-#define RT_TABLE_MAIN		0
-#define RT_TABLE_LOCAL		RT_TABLE_MAIN
-#endif /* HAVE_NETLINK */
-
 #include <netdb.h>
 #include <arpa/inet.h>
-
-#ifdef HAVE_NETINET_IN_VAR_H
-#include <netinet/in_var.h>
-#endif /* HAVE_NETINET_IN_VAR_H */
 
 #ifdef HAVE_NETINET6_IN_H
 #include <netinet6/in.h>
@@ -61,10 +49,6 @@
 #ifdef HAVE_NETINET6_IP6_H
 #include <netinet6/ip6.h>
 #endif /* HAVE_NETINET6_IP6_H */
-
-#ifdef HAVE_NETINET6_ND6_H
-#include <netinet6/nd6.h>
-#endif /* HAVE_NETINET6_ND6_H */
 
 /* Local includes: */
 #if !defined(__GNUC__)
@@ -118,21 +102,6 @@ extern "C" {
 #define CMSG_LEN(l)         (_CMSG_DATA_ALIGN(sizeof(struct cmsghdr)) + (l))
 #warning "assuming 4-byte alignment for CMSG_LEN"
 #endif /* CMSG_LEN */
-
-/*
- * IP_HDRINCL / struct ip byte order
- *
- * Linux: network byte order
- * *BSD: network, except for length and offset. (cf Stevens)
- * SunOS: nominally as per BSD. but bug: network order on LE.
- * OpenBSD: network byte order, apart from older versions which are as per
- *          *BSD
- */
-#if defined(__NetBSD__) ||                                                     \
-	(defined(__FreeBSD__) && (__FreeBSD_version < 1100030)) ||             \
-	(defined(__OpenBSD__) && (OpenBSD < 200311))
-#define HAVE_IP_HDRINCL_BSD_ORDER
-#endif
 
 /* autoconf macros for this are deprecated, just find endian.h */
 #ifndef BYTE_ORDER

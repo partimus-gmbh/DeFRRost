@@ -391,11 +391,6 @@ def test_no_router_bgp_with_vpn_neighbor():
         "the deletion of the default instance",
         count=10,
     )
-    # the decision to hide is logged before that line, in the same call
-    assert (
-        "Marking the deleting default bgp instance as hidden"
-        not in bgpd_log("r1")[start:]
-    ), "the default instance was kept hidden"
     expect(
         functools.partial(vpn_route_gone, r2, "65001:99", "10.99.0.0/24"),
         "r1's VPN network gone at r2",

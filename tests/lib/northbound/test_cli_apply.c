@@ -129,7 +129,7 @@ DEFUN_YANG_NOSH (test_item,
 	char xpath[XPATH_MAXLEN];
 	int ret;
 
-	snprintfrr(xpath, sizeof(xpath), ROOT "/item[name='%s']", argv[1]->arg);
+	snprintfrr(xpath, sizeof(xpath), ROOT "/item[name=%pSX]", argv[1]->arg);
 	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
 	ret = nb_cli_apply_changes(vty, NULL);
 	if (ret == CMD_SUCCESS)

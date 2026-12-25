@@ -137,7 +137,7 @@ extern struct zclient *bgp_zclient;
 
 /*
  * Whether bgp, an instance of the default VRF, needs the listener of that
- * VRF: the base instance while it is there (not hidden), a view while its
+ * VRF: the base instance while it is there, a view while its
  * configuration asks for one (BGP_FLAG_VRF_MAY_LISTEN, which
  * bgp_need_listening() sets and the stop of the listening clears: a
  * neighbor whose AS is known, or a listen range). A view alone needs none.
@@ -145,7 +145,7 @@ extern struct zclient *bgp_zclient;
 static bool bgp_needs_main_socket(const struct bgp *bgp)
 {
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-		return !IS_BGP_INSTANCE_HIDDEN(bgp);
+		return true;
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
 		return CHECK_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
 	return false;
@@ -2368,9 +2368,6 @@ static bool bgp_ifp_derive_v4(struct interface *ifp, union sockunion *su)
 					su->sin.sin_addr.s_addr = htonl(addr + 1);
 				else if (addr % 4 == 2)
 					su->sin.sin_addr.s_addr = htonl(addr - 1);
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-				su->sin.sin_len = sizeof(struct sockaddr_in);
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 				return true;
 			} else if (p.prefixlen == 31) {
 				su->sa.sa_family = AF_INET;
@@ -2379,9 +2376,6 @@ static bool bgp_ifp_derive_v4(struct interface *ifp, union sockunion *su)
 					su->sin.sin_addr.s_addr = htonl(addr + 1);
 				else
 					su->sin.sin_addr.s_addr = htonl(addr - 1);
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-				su->sin.sin_len = sizeof(struct sockaddr_in);
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 				return true;
 			} else if (bgp_debug_neighbor_events(NULL))
 				zlog_debug("%s: IPv4 interface address is not /30 or /31, v4 session not started",
@@ -2401,9 +2395,6 @@ static bool bgp_ifp_derive_v6(struct interface *ifp, union sockunion *su)
 	    && (ifc_nbr = listnode_head(ifp->nbr_connected))) {
 		su->sa.sa_family = AF_INET6;
 		memcpy(&su->sin6.sin6_addr, &ifc_nbr->address->u.prefix, sizeof(struct in6_addr));
-#ifdef SIN6_LEN
-		su->sin6.sin6_len = sizeof(struct sockaddr_in6);
-#endif
 		su->sin6.sin6_scope_id = ifp->ifindex;
 		return true;
 	}
@@ -4420,22 +4411,15 @@ static void bgp_vrf_string_name_delete(void *data)
 }
 
 /* BGP instance creation by `router bgp' commands. */
-static struct bgp *bgp_create(as_t *as, const char *name,
-			      enum bgp_instance_type inst_type,
-			      const char *as_pretty,
-			      enum asnotation_mode asnotation,
-			      struct bgp *bgp_old, bool hidden)
+static struct bgp *bgp_create(as_t *as, const char *name, enum bgp_instance_type inst_type,
+			      const char *as_pretty, enum asnotation_mode asnotation)
 {
 	struct bgp *bgp;
 	afi_t afi;
 	safi_t safi;
 
-	if (hidden) {
-		bgp = bgp_old;
-	} else {
-		bgp = XCALLOC(MTYPE_BGP, sizeof(struct bgp));
-		bgp->generation = ++bgp_generation_last;
-	}
+	bgp = XCALLOC(MTYPE_BGP, sizeof(struct bgp));
+	bgp->generation = ++bgp_generation_last;
 
 	bgp->as = *as;
 
@@ -4452,14 +4436,7 @@ static struct bgp *bgp_create(as_t *as, const char *name,
 	} else
 		asn_str2asn_notation(bgp->as_pretty, NULL, &bgp->asnotation);
 
-	if (hidden)
-		goto peer_init;
-
-	/*
-	 * The lists and trees of the instance start empty here, where it is
-	 * allocated, and never again: a hidden instance that is revived keeps
-	 * what is on them, together with the references the entries hold.
-	 */
+	/* The lists and trees of the instance start empty here, where it is allocated. */
 	bgp_peer_conn_errlist_init(&bgp->peer_conn_errlist);
 	bgp_clearing_info_init(&bgp->clearing_list);
 	bgp_emptied_rd_tables_init(&bgp->emptied_rd_tables);
@@ -4514,32 +4491,23 @@ static struct bgp *bgp_create(as_t *as, const char *name,
 
 	bgp->peer = list_new();
 
-peer_init:
 	bgp->peer->cmp = (int (*)(void *, void *))peer_cmp;
-	if (!bgp->connectionhash) {
-		bgp->connectionhash = hash_create(connection_hash_key_make, connection_hash_same,
-						  "BGP Peer Hash");
-		bgp->connectionhash->max_size = BGP_PEER_MAX_HASH_SIZE;
-	}
-	if (!bgp->conf_if_hash)
-		bgp->conf_if_hash = hash_create(conf_if_hash_key_make, conf_if_hash_same,
-						"BGP interface neighbors");
+	bgp->connectionhash = hash_create(connection_hash_key_make, connection_hash_same,
+					  "BGP Peer Hash");
+	bgp->connectionhash->max_size = BGP_PEER_MAX_HASH_SIZE;
+	bgp->conf_if_hash = hash_create(conf_if_hash_key_make, conf_if_hash_same,
+					"BGP interface neighbors");
 
-	if (!bgp->group)
-		bgp->group = list_new();
+	bgp->group = list_new();
 	bgp->group->cmp = (int (*)(void *, void *))peer_group_cmp;
 	bgp_listen_range_init(bgp);
-	if (!bgp->memberships)
-		bgp->memberships = list_new();
+	bgp->memberships = list_new();
 
 	FOREACH_AFI_SAFI (afi, safi) {
-		if (!hidden) {
-			bgp->static_routes[afi][safi] = bgp_table_init(bgp, afi, safi);
-			bgp->aggregate[afi][safi] = bgp_table_init(bgp, afi,
-								   safi);
-			bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
-			bgp->distance_table[afi][safi] = bgp_table_init(bgp, afi, safi);
-		}
+		bgp->static_routes[afi][safi] = bgp_table_init(bgp, afi, safi);
+		bgp->aggregate[afi][safi] = bgp_table_init(bgp, afi, safi);
+		bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
+		bgp->distance_table[afi][safi] = bgp_table_init(bgp, afi, safi);
 
 		/* Enable maximum-paths */
 		/* For SAFI_UNREACH, hardcode max-paths to 1 (only one best path) */
@@ -4561,8 +4529,7 @@ peer_init:
 	bgp->default_subgroup_pkt_queue_max =
 		BGP_DEFAULT_SUBGROUP_PKT_QUEUE_MAX;
 	bgp_tcp_keepalive_unset(bgp);
-	if (!hidden)
-		bgp_timers_unset(bgp);
+	bgp_timers_unset(bgp);
 	bgp->default_min_holdtime = 0;
 	bgp->restart_time = BGP_DEFAULT_RESTART_TIME;
 	bgp->stalepath_time = BGP_DEFAULT_STALEPATH_TIME;
@@ -4587,15 +4554,10 @@ peer_init:
 		bgp->vpn_policy[afi].tovpn_zebra_vrf_label_last_sent =
 			MPLS_LABEL_NONE;
 
-		if (!bgp->vpn_policy[afi].import_vrf)
-			bgp->vpn_policy[afi].import_vrf = list_new();
-		bgp->vpn_policy[afi].import_vrf->del =
-			bgp_vrf_string_name_delete;
-		if (!hidden) {
-			bgp->vpn_policy[afi].export_vrf = list_new();
-			bgp->vpn_policy[afi].export_vrf->del =
-				bgp_vrf_string_name_delete;
-		}
+		bgp->vpn_policy[afi].import_vrf = list_new();
+		bgp->vpn_policy[afi].import_vrf->del = bgp_vrf_string_name_delete;
+		bgp->vpn_policy[afi].export_vrf = list_new();
+		bgp->vpn_policy[afi].export_vrf->del = bgp_vrf_string_name_delete;
 		SET_FLAG(bgp->af_flags[afi][SAFI_MPLS_VPN],
 			 BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
 	}
@@ -4607,9 +4569,9 @@ peer_init:
 			bgp->restart_time, &bgp->t_startup);
 
 	/* printable name we can use in debug messages */
-	if (inst_type == BGP_INSTANCE_TYPE_DEFAULT && !hidden) {
+	if (inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
 		bgp->name_pretty = XSTRDUP(MTYPE_BGP_NAME, "VRF default");
-	} else if (!hidden) {
+	} else {
 		const char *n;
 		int len;
 
@@ -4629,8 +4591,7 @@ peer_init:
 	}
 
 	/* The process queue is named after name_pretty */
-	if (!hidden)
-		bgp_process_queue_init(bgp);
+	bgp_process_queue_init(bgp);
 
 	atomic_store_explicit(&bgp->wpkt_quanta, BGP_WRITE_PACKET_MAX,
 			      memory_order_relaxed);
@@ -4639,18 +4600,15 @@ peer_init:
 	bgp->coalesce_time = BGP_DEFAULT_SUBGROUP_COALESCE_TIME;
 	bgp->default_af[AFI_IP][SAFI_UNICAST] = true;
 
-	if (!hidden)
-		QOBJ_REG(bgp, bgp);
+	QOBJ_REG(bgp, bgp);
 
 	update_bgp_group_init(bgp);
 
-	if (!hidden) {
-		bgp_evpn_init(bgp);
-		bgp_evpn_vrf_es_init(bgp);
-		bgp_pbr_init(bgp);
-		bgp_srv6_init(bgp);
-		bgp_ls_init(bgp);
-	}
+	bgp_evpn_init(bgp);
+	bgp_evpn_vrf_es_init(bgp);
+	bgp_pbr_init(bgp);
+	bgp_srv6_init(bgp);
+	bgp_ls_init(bgp);
 
 	/*initialize global GR FSM */
 	bgp_global_gr_init(bgp);
@@ -4658,28 +4616,8 @@ peer_init:
 	memset(&bgp->ebgprequirespolicywarning, 0,
 	       sizeof(bgp->ebgprequirespolicywarning));
 
-	/*
-	 * Init peer connection error info.  On the hidden revival path the
-	 * tombstoned instance was never freed: bgp_free(), the only place
-	 * peer_errs_mtx is destroyed, is not reached because bgp_delete()
-	 * keeps the initial reference (skips bgp_unlock()) for a hidden
-	 * instance.  The mutex is therefore still initialized, and
-	 * re-initializing it would be a double pthread_mutex_init() on a live
-	 * mutex - undefined behavior per POSIX, and a leak where
-	 * pthread_mutex_t is heap-allocated (e.g. FreeBSD libthr).
-	 */
-	if (!hidden)
-		pthread_mutex_init(&bgp->peer_errs_mtx, NULL);
-
-	/*
-	 * The non-hidden path above records the first default instance as the
-	 * EVPN instance (bm->bgp_evpn). That block is skipped on the hidden
-	 * revival path ("goto peer_init"), and bgp_delete() cleared
-	 * bm->bgp_evpn when the instance was tombstoned. Re-record the revived
-	 * default so bgp_get_evpn() keeps returning it.
-	 */
-	if (hidden && inst_type == BGP_INSTANCE_TYPE_DEFAULT && !bgp_get_evpn())
-		bgp_set_evpn(bgp);
+	/* Init peer connection error info */
+	pthread_mutex_init(&bgp->peer_errs_mtx, NULL);
 
 	if (bgp->ls_info && bgp->ls_info->enable_distribution)
 		bgp_ls_originate_bgp_node(bgp);
@@ -4855,7 +4793,6 @@ int bgp_lookup_by_as_name_type(struct bgp **bgp_val, as_t *as, const char *as_pr
 	struct bgp *bgp;
 	struct peer *peer = NULL;
 	struct listnode *node, *nnode;
-	bool hidden = false;
 
 	/* Multiple instance check. */
 	if (name)
@@ -4864,23 +4801,12 @@ int bgp_lookup_by_as_name_type(struct bgp **bgp_val, as_t *as, const char *as_pr
 		bgp = bgp_get_default();
 
 	if (bgp) {
-		if (IS_BGP_INSTANCE_HIDDEN(bgp) && *as != BGP_AS_ZERO)
-			hidden = true;
 		/* Handle AS number change */
 		if (bgp->as != *as) {
-			if (hidden || CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO)) {
-				if (hidden) {
-					bgp_create(as, name, inst_type,
-						   as_pretty, asnotation, bgp,
-						   hidden);
-					UNSET_FLAG(bgp->flags,
-						   BGP_FLAG_INSTANCE_HIDDEN);
-					UNSET_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
-				} else {
-					bgp->as = *as;
-					if (force_config == false)
-						UNSET_FLAG(bgp->vrf_flags, BGP_VRF_AUTO);
-				}
+			if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO)) {
+				bgp->as = *as;
+				if (force_config == false)
+					UNSET_FLAG(bgp->vrf_flags, BGP_VRF_AUTO);
 
 				/* Set all peer's local AS with this ASN */
 				for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode,
@@ -4896,9 +4822,6 @@ int bgp_lookup_by_as_name_type(struct bgp **bgp_val, as_t *as, const char *as_pr
 		}
 		if (bgp->inst_type != inst_type)
 			return BGP_ERR_INSTANCE_MISMATCH;
-		if (hidden)
-			bgp_create(as, name, inst_type, as_pretty, asnotation,
-				   bgp, hidden);
 		*bgp_val = bgp;
 		return BGP_INSTANCE_EXISTS;
 	}
@@ -4920,8 +4843,7 @@ int bgp_get(struct bgp **bgp_val, as_t *as, const char *name,
 	if (ret || *bgp_val)
 		return ret;
 
-	bgp = bgp_create(as, name, inst_type, as_pretty, asnotation, NULL,
-			 false);
+	bgp = bgp_create(as, name, inst_type, as_pretty, asnotation);
 
 	/*
 	 * view instances will never work inside of a vrf
@@ -5062,37 +4984,6 @@ static void bgp_delete_zebra_announce_queue(struct zebra_announce_head *head, st
 			XFREE(MTYPE_BGP_BP_INSTALL_NODE, inode);
 		}
 	}
-}
-
-/*
- * Whether an instance of a VRF imports through the VPN tables of the
- * default instance: from the VPN (`import vpn`) or from an instance
- * (`import vrf`, which leaks through those tables, from the default
- * instance too: bgp_vpn_leak_unimport() keeps that configuration). Its
- * imported routes point to routes of those tables, so the default
- * instance stays, hidden, while one does. Configuration, not content:
- * the routes of its own VPN peers and VPN networks go with the instance
- * (counted, they would hide it whenever it has a VPN peer). Classic refuses the end of a
- * default instance with a VRF that imports from the VPN or exports
- * (bgp_global_instance_unset()), so what hides it there is an instance
- * that imports from another one, or the end of the process.
- */
-static bool bgp_vpn_tables_imported(const struct bgp *bgp_default)
-{
-	struct listnode *node;
-	struct bgp *bgp;
-	afi_t afi;
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		if (bgp == bgp_default || bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
-			continue;
-		for (afi = AFI_IP; afi <= AFI_IP6; afi++)
-			if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-				       BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT |
-					       BGP_CONFIG_VRF_TO_VRF_IMPORT))
-				return true;
-	}
-	return false;
 }
 
 /* Delete BGP instance. */
@@ -5267,17 +5158,9 @@ int bgp_delete(struct bgp *bgp)
 		bgp_damp_disable(bgp, afi, safi);
 	}
 
-	/* hidden by its importers, not by its routes */
-	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT && bgp_vpn_tables_imported(bgp)) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Marking the deleting default bgp instance as hidden");
-		SET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
-	}
-
 	/*
 	 * An instance that ends releases no emptied RD table from here on:
-	 * the cleanup below releases them all. One kept hidden goes on
-	 * releasing them.
+	 * the cleanup below releases them all.
 	 */
 	bgp_rd_tables_release_stop(bgp);
 
@@ -5293,8 +5176,7 @@ int bgp_delete(struct bgp *bgp)
 	}
 
 	/* unmap from RT list */
-	if (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating)
-		bgp_evpn_vrf_delete(bgp);
+	bgp_evpn_vrf_delete(bgp);
 
 	/*
 	 * unmap the VRF label this instance
@@ -5377,7 +5259,7 @@ int bgp_delete(struct bgp *bgp)
 	if (!bm->terminating)
 		bgp_listeners_tcp_mss_update(bgp);
 
-	if (bgp->peer_self && (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating)) {
+	if (bgp->peer_self) {
 		peer_delete(bgp->peer_self);
 		bgp->peer_self = NULL;
 	}
@@ -5414,8 +5296,7 @@ int bgp_delete(struct bgp *bgp)
 
 	/*
 	 * The distances of IP source prefixes are this instance's: freed
-	 * here, before the final unlock, also when it stays hidden (it comes
-	 * back with none). Other instances keep theirs.
+	 * here, before the final unlock. Other instances keep theirs.
 	 */
 	bgp_address_family_distance_delete(bgp);
 
@@ -5436,7 +5317,7 @@ int bgp_delete(struct bgp *bgp)
 	}
 
 	/* drop pending BGP-LU label requests before bgp_free() frees the dests */
-	if (!bm->terminating && !IS_BGP_INSTANCE_HIDDEN(bgp))
+	if (!bm->terminating)
 		bgp_lp_release_instance_lu(bgp);
 
 	bgp_cleanup_routes(bgp);
@@ -5458,22 +5339,6 @@ int bgp_delete(struct bgp *bgp)
 		 * tables are empty) and then frees the bgpevpn structs.
 		 */
 		bgp_evpn_cleanup(bgp);
-
-		/*
-		 * An instance that only hides stays readable: it stays on
-		 * bm->bgp, bgp_get_default() and bgp_lookup_by_vrf_id() return
-		 * it, and "no advertise-all-vni" in a VRF that had the flag
-		 * makes it the EVPN instance again (in a VRF without the flag
-		 * the command changes nothing). Its EVPN state
-		 * is made anew and empty here,
-		 * so no reader meets what the cleanup freed and the revival
-		 * has nothing to make. bgp_evpn_init() sends nothing to zebra
-		 * for a hidden instance. It was deleted: an instance created
-		 * again starts with the default EVPN settings (flooding mode
-		 * and duplicate address detection included).
-		 */
-		if (IS_BGP_INSTANCE_HIDDEN(bgp) && !bm->terminating)
-			bgp_evpn_init(bgp);
 
 		/* Shutdown releases ESs from bgp_evpn_mh_finish() instead */
 		if (!bm->terminating)
@@ -5501,8 +5366,8 @@ int bgp_delete(struct bgp *bgp)
 	}
 
 	/*
-	 * The instance no longer wants route notifications, also one that
-	 * stays hidden or whose change waits for zebra: the subscription
+	 * The instance no longer wants route notifications, also one whose
+	 * change waits for zebra: the subscription
 	 * ends with its last user.
 	 */
 	UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
@@ -5510,7 +5375,7 @@ int bgp_delete(struct bgp *bgp)
 	bgp_zebra_route_notify_sync();
 
 	/* Deregister from Zebra, if needed */
-	if (IS_BGP_INST_KNOWN_TO_ZEBRA(bgp) && !IS_BGP_INSTANCE_HIDDEN(bgp)) {
+	if (IS_BGP_INST_KNOWN_TO_ZEBRA(bgp)) {
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug(
 				"%s: deregistering this bgp %s instance from zebra",
@@ -5518,21 +5383,19 @@ int bgp_delete(struct bgp *bgp)
 		bgp_zebra_instance_deregister(bgp);
 	}
 
-	if (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating) {
-		/* Remove visibility via the master list -
-		 * there may however still be routes to be processed
-		 * still referencing the struct bgp.
-		 */
-		listnode_delete(bm->bgp, bgp);
-		/* the keys its ranges and neighbors owned on a shared listener */
-		(void)bgp_md5_sync(bgp);
-		/* Free interfaces in this instance. */
-		bgp_if_finish(bgp);
-	}
+	/* Remove visibility via the master list -
+	 * there may however still be routes to be processed
+	 * still referencing the struct bgp.
+	 */
+	listnode_delete(bm->bgp, bgp);
+	/* the keys its ranges and neighbors owned on a shared listener */
+	(void)bgp_md5_sync(bgp);
+	/* Free interfaces in this instance. */
+	bgp_if_finish(bgp);
 
 	vrf = bgp_vrf_lookup_by_instance_type(bgp);
 	bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, false);
-	if (vrf && (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating))
+	if (vrf)
 		bgp_vrf_unlink(bgp, vrf);
 
 	/*
@@ -5547,28 +5410,9 @@ int bgp_delete(struct bgp *bgp)
 			bgp_set_evpn(bgp_get_default());
 	}
 
-	if (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating) {
-		if (bgp->process_queue)
-			work_queue_free_and_null(&bgp->process_queue);
-		bgp_unlock(bgp); /* initial reference */
-	} else {
-		/*
-		 * The lists of the VPN policy live as long as the instance
-		 * (bgp_create() to bgp_free()): the hidden instance keeps its
-		 * import_vrf list, which bgp_vpn_leak_unimport() above
-		 * emptied. Deleting it would leave a NULL that every later
-		 * reader has to know of; the second bgp_delete() at the end of
-		 * the process reads it.
-		 */
-		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-			enum vpn_policy_direction dir;
-
-			dir = BGP_VPN_POLICY_DIR_FROMVPN;
-			if (bgp->vpn_policy[afi].rtlist[dir])
-				ecommunity_free(
-					&bgp->vpn_policy[afi].rtlist[dir]);
-		}
-	}
+	if (bgp->process_queue)
+		work_queue_free_and_null(&bgp->process_queue);
+	bgp_unlock(bgp); /* initial reference */
 
 	return 0;
 }

@@ -263,6 +263,46 @@ static ssize_t printfrr_quote(struct fbuf *buf, struct printfrr_eargs *ea,
 	return ret;
 }
 
+/*
+ * A string as an XPath literal, for a key predicate: "[name=%pSX]". The
+ * literal has no escapes, so it is in single quotes, in double quotes when
+ * the string holds a single quote, and concat() of runs in the quote each
+ * run lacks when it holds both.
+ */
+printfrr_ext_autoreg_p("SX", printfrr_xpath_literal);
+static ssize_t printfrr_xpath_literal(struct fbuf *buf, struct printfrr_eargs *ea, const void *vptr)
+{
+	const char *pos = vptr;
+	const char *start = vptr;
+	ssize_t ret = 0;
+	size_t run;
+	char quote;
+
+	if (!pos)
+		return bputs(buf, "(null)");
+	if (!strchr(pos, '\'') || !strchr(pos, '"')) {
+		quote = strchr(pos, '\'') ? '"' : '\'';
+		ret += bputch(buf, quote);
+		ret += bputs(buf, pos);
+		ret += bputch(buf, quote);
+		return ret;
+	}
+	ret += bputs(buf, "concat(");
+	for (; *pos; pos += run) {
+		if (*pos == '\'') {
+			run = strspn(pos, "'");
+			quote = '"';
+		} else {
+			run = strcspn(pos, "'");
+			quote = '\'';
+		}
+		ret += bprintfrr(buf, "%s%c%.*s%c", pos == start ? "" : ", ", quote, (int)run, pos,
+				 quote);
+	}
+	ret += bputch(buf, ')');
+	return ret;
+}
+
 printfrr_ext_autoreg_p("SJ", printfrr_json_str);
 static ssize_t printfrr_json_str(struct fbuf *buf, struct printfrr_eargs *ea, const void *vptr)
 {

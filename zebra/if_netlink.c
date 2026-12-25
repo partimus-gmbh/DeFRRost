@@ -6,8 +6,6 @@
 
 #include <zebra.h>
 
-#ifdef GNU_LINUX
-
 /* The following definition is to workaround an issue in the Linux kernel
  * header files with redefinition of 'struct in6_addr' in both
  * netinet/in.h and linux/in6.h.
@@ -1780,5 +1778,3 @@ void netlink_vlan_read(struct zebra_ns *zns)
 
 	netlink_startup_table(zns, &t, no_vlans);
 }
-
-#endif /* GNU_LINUX */

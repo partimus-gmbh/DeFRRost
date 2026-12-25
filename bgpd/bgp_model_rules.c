@@ -1726,7 +1726,8 @@ static void entry_label(const struct lyd_node *entry, char *buf, size_t size)
 		key = "name";
 	else if (bgp_model_is_interface_neighbor(entry))
 		key = "interface";
-	snprintfrr(buf, size, "%s %s", entry->schema->name, yang_dnode_get_string(entry, key));
+	snprintfrr(buf, size, "%s %s", entry->schema->name,
+		   yang_dnode_get_string(entry, "%s", key));
 }
 
 bool bgp_model_extended_next_hop_unset(bool interface)
@@ -2606,7 +2607,7 @@ static int neighbors_validate(const struct lyd_node *inst, char *errmsg, size_t 
 /* "dynamic-neighbors/range[prefix='P']", in front of a refusal of range. */
 static void range_label(const struct lyd_node *range, char *buf, size_t size)
 {
-	snprintfrr(buf, size, "dynamic-neighbors/range[prefix='%s']",
+	snprintfrr(buf, size, "dynamic-neighbors/range[prefix=%pSX]",
 		   yang_dnode_get_string(range, "prefix"));
 }
 
@@ -3125,7 +3126,7 @@ const struct lyd_node *bgp_model_underlay(const struct lyd_node *node)
 	if (domain && yang_dnode_exists(domain, "underlay-l3vpn"))
 		name = yang_dnode_get_string(domain, "underlay-l3vpn");
 	/* a name-type has no quote */
-	return yang_dnode_getf(node, BGP_MODEL_SERVICES "/l3vpn[name='%s']", name);
+	return yang_dnode_getf(node, BGP_MODEL_SERVICES "/l3vpn[name=%pSX]", name);
 }
 
 const struct lyd_node *bgp_model_underlay_bgp(const struct lyd_node *node)
@@ -3243,7 +3244,7 @@ const struct lyd_node *bgp_model_base(const struct lyd_node *root)
 {
 	const struct lyd_node *l3vpn;
 
-	l3vpn = root ? yang_dnode_getf(root, BGP_MODEL_SERVICES "/l3vpn[name='%s']",
+	l3vpn = root ? yang_dnode_getf(root, BGP_MODEL_SERVICES "/l3vpn[name=%pSX]",
 				       BGP_MODEL_L3VPN_DEFAULT)
 		     : NULL;
 	return l3vpn ? bgp_model_tenant_bgp(l3vpn) : NULL;
@@ -4700,7 +4701,7 @@ static const char *const policy_modules[] = {
  */
 static bool policy_changes_only(const struct nb_config_cbs *changes)
 {
-	const struct nb_config_cb *cb;
+	struct nb_config_cb *cb;
 	const char *module;
 	size_t at;
 

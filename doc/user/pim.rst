@@ -30,8 +30,6 @@ network for optimizing forwarding of overlay BUM traffic.
    first such upcall.
 
    To use PIM for EVPN BUM forwarding, kernels 5.0 or greater are required.
-   OpenBSD has no multicast support and FreeBSD, and NetBSD only
-   have support for SSM.
 
 .. _starting-and-stopping-pimd:
 

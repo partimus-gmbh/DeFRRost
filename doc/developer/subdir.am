@@ -15,12 +15,6 @@ dev_RSTFILES = \
 	doc/developer/building-frr-for-debian12.rst \
 	doc/developer/building-frr-for-debian13.rst \
 	doc/developer/building-frr-for-fedora.rst \
-	doc/developer/building-frr-for-freebsd10.rst \
-	doc/developer/building-frr-for-freebsd11.rst \
-	doc/developer/building-frr-for-freebsd13.rst \
-	doc/developer/building-frr-for-freebsd9.rst \
-	doc/developer/building-frr-for-netbsd10.rst \
-	doc/developer/building-frr-for-openbsd6.rst \
 	doc/developer/building-frr-for-opensuse.rst \
 	doc/developer/building-frr-for-openwrt.rst \
 	doc/developer/building-frr-for-ubuntu1404.rst \
@@ -37,7 +31,6 @@ dev_RSTFILES = \
 	doc/developer/conf.py \
 	doc/developer/cross-compiling.rst \
 	doc/developer/frr-release-procedure.rst \
-	doc/developer/grpc.rst \
 	doc/developer/hooks.rst \
 	doc/developer/include-compile.rst \
 	doc/developer/index.rst \
@@ -76,7 +69,6 @@ dev_RSTFILES = \
 	doc/developer/northbound/links.rst \
 	doc/developer/northbound/northbound.rst \
 	doc/developer/northbound/operational-data-rpcs-and-notifications.rst \
-	doc/developer/northbound/plugins-sysrepo.rst \
 	doc/developer/northbound/ppr-basic-test-topology.rst \
 	doc/developer/northbound/ppr-mpls-basic-test-topology.rst \
 	doc/developer/northbound/retrofitting-configuration-commands.rst \

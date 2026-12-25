@@ -20,11 +20,6 @@ extern "C" {
 /* routing table identifiers
  *
  */
-#ifndef __linux__
-/* BSD systems
- */
-#define RT_TABLE_ID_MAIN 0
-#else
 /* Linux Systems
  */
 #define RT_TABLE_ID_LOCAL   255
@@ -32,7 +27,6 @@ extern "C" {
 #define RT_TABLE_ID_DEFAULT 253
 #define RT_TABLE_ID_COMPAT  252
 #define RT_TABLE_ID_UNSPEC  0
-#endif /* !__linux__ */
 
 /*
  * Table chunk struct

@@ -34,7 +34,6 @@ ldpd_libldp_a_SOURCES = \
 	ldpd/neighbor.c \
 	ldpd/notification.c \
 	ldpd/packet.c \
-	ldpd/pfkey.c \
 	ldpd/rlfa.c \
 	ldpd/socket.c \
 	ldpd/util.c \

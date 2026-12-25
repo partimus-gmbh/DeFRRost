@@ -5,9 +5,7 @@
 
 #include <zebra.h>
 
-#ifdef GNU_LINUX
 #include <linux/rtnetlink.h>
-#endif
 
 #include <lib/version.h>
 #include "getopt.h"
@@ -69,11 +67,7 @@ int retain_mode = 0;
 
 /* Receive buffer size for kernel control sockets */
 #define RCVBUFSIZE_MIN 4194304
-#ifdef HAVE_NETLINK
 uint32_t rcvbufsize = RCVBUFSIZE_MIN;
-#else
-uint32_t rcvbufsize = 128 * 1024;
-#endif
 
 uint32_t rt_table_main_id = RT_TABLE_MAIN;
 
@@ -92,10 +86,8 @@ const struct option longopts[] = {
 	{ "asic-offload", optional_argument, NULL, OPTION_ASIC_OFFLOAD },
 	{ "v6-with-v4-nexthops", no_argument, NULL, OPTION_V6_WITH_V4_NEXTHOP },
 	{ "nexthop-weight-16-bit", no_argument, NULL, OPTION_NEXTHOP_WEIGHT_16_BIT },
-#ifdef HAVE_NETLINK
 	{ "nl-bufsize", required_argument, NULL, 's' },
 	{ "v6-rr-semantics", no_argument, NULL, OPTION_V6_RR_SEMANTICS },
-#endif /* HAVE_NETLINK */
 	{ "routing-table", optional_argument, NULL, 'R' },
 	{ 0 }
 };
@@ -417,12 +409,8 @@ int main(int argc, char **argv)
 		    "  -A, --asic-offload          FRR is interacting with an asic underneath the linux kernel\n"
 		    "      --v6-with-v4-nexthops   Underlying dataplane supports v6 routes with v4 nexthops\n"
 		    "      --nexthop-weight-16-bit Use 16 bit nexthop weights instead of 8\n"
-#ifdef HAVE_NETLINK
 		    "  -s, --nl-bufsize            Set netlink receive buffer size\n"
 		    "      --v6-rr-semantics       Use v6 RR semantics\n"
-#else
-		    "  -s,                         Set kernel socket receive buffer size\n"
-#endif /* HAVE_NETLINK */
 		    "  -R, --routing-table         Set kernel routing table\n");
 
 	while (1) {
@@ -477,7 +465,6 @@ int main(int argc, char **argv)
 		case 'R':
 			rt_table_main_id = atoi(optarg);
 			break;
-#ifdef HAVE_NETLINK
 		case OPTION_V6_RR_SEMANTICS:
 			zrouter.zav.v6_rr_semantics = true;
 			break;
@@ -491,7 +478,6 @@ int main(int argc, char **argv)
 		case OPTION_V6_WITH_V4_NEXTHOP:
 			v6_with_v4_nexthop = true;
 			break;
-#endif /* HAVE_NETLINK */
 		case OPTION_NEXTHOP_WEIGHT_16_BIT:
 			nexthop_weight_16_bit = true;
 			break;
@@ -557,7 +543,7 @@ int main(int argc, char **argv)
 	 * changes to the FIB.
 	 */
 
-	/* Needed for BSD routing socket. */
+	/* Needed for the FPM netlink messages. */
 	zebra_pid = getpid();
 
 	/* Start dataplane system */

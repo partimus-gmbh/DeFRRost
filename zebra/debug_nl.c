@@ -5,7 +5,7 @@
 
 #include <zebra.h>
 
-#if defined(HAVE_NETLINK) && defined(NETLINK_DEBUG)
+#if defined(NETLINK_DEBUG)
 
 #include <sys/socket.h>
 

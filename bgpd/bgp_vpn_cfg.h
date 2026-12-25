@@ -40,10 +40,12 @@ struct ecommunity;
  * (NULL: no configured RD; a VRF-to-VRF source's automatic RD has none
  * and is left as it is), rt[TOVPN], label_auto or label (MPLS_LABEL_NONE:
  * none), label_per_nexthop, nexthop_set and nexthop, rmap_name[TOVPN].
- * FROMVPN: import_vpn (`import vpn`), vrf_import (the import from VRFs,
- * BGP_CONFIG_VRF_TO_VRF_IMPORT), rt[FROMVPN], rmap_name[FROMVPN]. The
+ * FROMVPN: import_vpn (`import vpn`), rt[FROMVPN], rmap_name[FROMVPN]. The
  * lists of VRF-to-VRF leaking (import_vrf, export_vrf) are not part of
- * it: vrf_import_from_vrf() and vrf_unimport_from_vrf() keep them.
+ * it: vrf_import_from_vrf() and vrf_unimport_from_vrf() keep them, and
+ * with them the import route targets of an instance that imports by name
+ * (vrf_import_named(), bgp_mplsvpn.h). The import of a family is on
+ * where import_vpn is or the instance imports by name.
  */
 struct bgp_vpn_policy_want {
 	bool export_vpn;
@@ -57,7 +59,6 @@ struct bgp_vpn_policy_want {
 	struct prefix nexthop;
 	const char *rmap_name[BGP_VPN_POLICY_DIR_MAX];
 	bool import_vpn;
-	bool vrf_import;
 };
 
 extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_policy_want *want);

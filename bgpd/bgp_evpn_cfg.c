@@ -420,7 +420,8 @@ void bgp_evpn_domain_apply(struct bgp *bgp, const struct bgp_evpn_domain_want *w
 		}
 		if (want->dad != info->dup_addr_detect ||
 		    want->dad_max_moves != info->dad_max_moves ||
-		    want->dad_time != info->dad_time || want->dad_freeze != info->dad_freeze ||
+		    want->dad_time != (uint32_t)info->dad_time ||
+		    want->dad_freeze != info->dad_freeze ||
 		    want->dad_freeze_time != info->dad_freeze_time) {
 			info->dup_addr_detect = want->dad;
 			info->dad_max_moves = want->dad_max_moves;

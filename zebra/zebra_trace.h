@@ -27,11 +27,9 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_mac.h"
 
-#ifdef HAVE_NETLINK
 #include "zebra/rt_netlink.h"
 #include <linux/netlink.h>
 #include <linux/neighbour.h>
-#endif /* HAVE_NETLINK */
 
 #define INTF_INVALID_INDEX 4294967295
 #define INTF_INVALID_NAME  "not-found"
@@ -661,8 +659,6 @@ TRACEPOINT_EVENT(
 
 TRACEPOINT_LOGLEVEL(frr_zebra, srv6_manager_release_sid_internal, TRACE_INFO)
 
-#ifdef HAVE_NETLINK
-
 TRACEPOINT_EVENT(
 	frr_zebra,
 	netlink_macfdb_change,
@@ -687,8 +683,6 @@ TRACEPOINT_EVENT(
 )
 
 TRACEPOINT_LOGLEVEL(frr_zebra, netlink_macfdb_change, TRACE_INFO)
-
-#endif /* HAVE_NETLINK */
 
 TRACEPOINT_EVENT(
 	frr_zebra,

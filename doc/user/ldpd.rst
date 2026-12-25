@@ -8,7 +8,7 @@ The *ldpd* daemon is a standardised protocol that permits exchanging MPLS label
 information between MPLS devices. The LDP protocol creates peering between
 devices, so as to exchange that label information. This information is stored in
 MPLS table of *zebra*, and it injects that MPLS information in the underlying
-system (Linux kernel or OpenBSD system for instance).
+system (the Linux kernel).
 *ldpd* provides necessary options to create a Layer 2 VPN across MPLS network.
 For instance, it is possible to interconnect several sites that share the same
 broadcast domain.

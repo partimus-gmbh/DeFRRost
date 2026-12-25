@@ -14,17 +14,13 @@
 #include <zebra.h>
 #include <sys/ioctl.h>
 
-#ifdef GNU_LINUX
 #include <linux/filter.h>
 #include <linux/seg6.h>
 #include <linux/ipv6.h>
-#endif
 
-#ifdef BFD_LINUX
 #include <linux/if_packet.h>
 #include <linux/seg6.h>
 #include <linux/ipv6.h>
-#endif /* BFD_LINUX */
 
 #ifdef CRYPTO_OPENSSL
 #include <openssl/hmac.h>
@@ -68,7 +64,6 @@ int bp_bfd_echo_in(struct bfd_vrf_global *bvrf, int sd, uint8_t *ttl,
 static int ptm_bfd_reflector_process_init_packet(struct bfd_vrf_global *bvrf, int s);
 int _ptm_sbfd_init_send(struct bfd_session *bs, const void *data, size_t datalen);
 
-#ifdef BFD_LINUX
 static int bp_raw_sbfd_red_send(int sd, uint8_t *data, size_t datalen, uint16_t family,
 				struct in6_addr *out_sip, struct in6_addr *sip,
 				struct in6_addr *dip, uint16_t src_port, uint16_t dst_port,
@@ -80,10 +75,8 @@ static void bfd_peer_mac_set(int sd, struct bfd_session *bfd, struct sockaddr_an
 			     struct interface *ifp);
 int bp_udp_send_fp(int sd, uint8_t *data, size_t datalen,
 		   struct bfd_session *bfd);
-ssize_t bfd_recv_fp_echo(int sd, uint8_t *msgbuf, size_t msgbuflen,
-			 uint8_t *ttl, ifindex_t *ifindex,
-			 struct sockaddr_any *local, struct sockaddr_any *peer);
-#endif
+ssize_t bfd_recv_fp_echo(int sd, uint8_t *msgbuf, size_t msgbuflen, uint8_t *ttl,
+			 ifindex_t *ifindex, struct sockaddr_any *local, struct sockaddr_any *peer);
 
 /* socket related prototypes */
 static void bp_set_ipopts(int sd);
@@ -135,9 +128,6 @@ int _ptm_bfd_send(struct bfd_session *bs, uint16_t *port, const void *data,
 		slen = sizeof(sin);
 	}
 
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-	sa->sa_len = slen;
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
 	rv = sendto(sd, data, datalen, 0, sa, slen);
 	if (rv <= 0) {
 		if (bglobal.debug_network)
@@ -156,7 +146,6 @@ int _ptm_bfd_send(struct bfd_session *bs, uint16_t *port, const void *data,
 	return 0;
 }
 
-#ifdef BFD_LINUX
 /*
  * Compute the UDP checksum.
  *
@@ -296,7 +285,6 @@ void ptm_bfd_echo_fp_snd(struct bfd_session *bfd)
 
 	bfd->stats.tx_echo_pkt++;
 }
-#endif
 
 void ptm_bfd_echo_snd(struct bfd_session *bfd)
 {
@@ -331,9 +319,6 @@ void ptm_bfd_echo_snd(struct bfd_session *bfd)
 			sin6.sin6_scope_id = bfd->ifp->ifindex;
 
 		sin6.sin6_port = htons(BFD_DEF_ECHO_PORT);
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-		sin6.sin6_len = sizeof(sin6);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
 
 		/*
 		 * The echo socket is shared and unbound, so the kernel would
@@ -354,9 +339,6 @@ void ptm_bfd_echo_snd(struct bfd_session *bfd)
 		sin.sin_family = AF_INET;
 		memcpy(&sin.sin_addr, &bfd->key.peer, sizeof(sin.sin_addr));
 		sin.sin_port = htons(BFD_DEF_ECHO_PORT);
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-		sin.sin_len = sizeof(sin);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
 
 		sa = (struct sockaddr *)&sin;
 		salen = sizeof(sin);
@@ -588,7 +570,6 @@ void ptm_bfd_snd(struct bfd_session *bfd, int fbit)
 	bfd->stats.tx_ctrl_pkt++;
 }
 
-#ifdef BFD_LINUX
 /*
  * receive the ipv4 echo packet that was loopback in the peers forwarding plane
  */
@@ -686,7 +667,6 @@ static ssize_t bfd_recv_ipv4_fp(int sd, uint8_t *msgbuf, size_t msgbuflen, uint8
 	}
 	return mlen;
 }
-#endif
 
 ssize_t bfd_recv_ipv4(int sd, uint8_t *msgbuf, size_t msgbuflen, uint8_t *ttl,
 		      ifindex_t *ifindex, struct sockaddr_any *local,
@@ -731,7 +711,6 @@ ssize_t bfd_recv_ipv4(int sd, uint8_t *msgbuf, size_t msgbuflen, uint8_t *ttl,
 			continue;
 
 		switch (cm->cmsg_type) {
-#ifdef BFD_LINUX
 		case IP_TTL: {
 			uint32_t ttlval;
 
@@ -755,39 +734,12 @@ ssize_t bfd_recv_ipv4(int sd, uint8_t *msgbuf, size_t msgbuflen, uint8_t *ttl,
 
 			local->sa_sin.sin_family = AF_INET;
 			local->sa_sin.sin_addr = pi->ipi_addr;
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-			local->sa_sin.sin_len = sizeof(local->sa_sin);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
 
 			*ifindex = pi->ipi_ifindex;
 			break;
 		}
-#endif /* BFD_LINUX */
-#ifdef BFD_BSD
-		case IP_RECVTTL: {
-			memcpy(ttl, CMSG_DATA(cm), sizeof(*ttl));
-			break;
-		}
-
-		case IP_RECVDSTADDR: {
-			struct in_addr ia;
-
-			memcpy(&ia, CMSG_DATA(cm), sizeof(ia));
-			local->sa_sin.sin_family = AF_INET;
-			local->sa_sin.sin_addr = ia;
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-			local->sa_sin.sin_len = sizeof(local->sa_sin);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
-			break;
-		}
-#endif /* BFD_BSD */
 
 		default:
-			/*
-			 * On *BSDs we expect to land here when skipping
-			 * the IP_RECVIF header. It will be handled by
-			 * getsockopt_ifindex() below.
-			 */
 			/* NOTHING */
 			break;
 		}
@@ -859,9 +811,6 @@ ssize_t bfd_recv_ipv6(int sd, uint8_t *msgbuf, size_t msgbuflen, uint8_t *ttl,
 			if (pi6) {
 				local->sa_sin6.sin6_family = AF_INET6;
 				local->sa_sin6.sin6_addr = pi6->ipi6_addr;
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-				local->sa_sin6.sin6_len = sizeof(local->sa_sin6);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
 
 				*ifindex = pi6->ipi6_ifindex;
 
@@ -975,25 +924,13 @@ static bool bfd_check_auth(struct bfd_session *bfd, const struct bfd_pkt *cp)
 	if (bfd->key.family == AF_INET) {
 		peer_sa.sa_sin.sin_family = AF_INET;
 		memcpy(&peer_sa.sa_sin.sin_addr, &bfd->key.peer, sizeof(struct in_addr));
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-		peer_sa.sa_sin.sin_len = sizeof(struct sockaddr_in);
-#endif
 		local_sa.sa_sin.sin_family = AF_INET;
 		memcpy(&local_sa.sa_sin.sin_addr, &bfd->key.local, sizeof(struct in_addr));
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-		local_sa.sa_sin.sin_len = sizeof(struct sockaddr_in);
-#endif
 	} else if (bfd->key.family == AF_INET6) {
 		peer_sa.sa_sin6.sin6_family = AF_INET6;
 		memcpy(&peer_sa.sa_sin6.sin6_addr, &bfd->key.peer, sizeof(struct in6_addr));
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-		peer_sa.sa_sin6.sin6_len = sizeof(struct sockaddr_in6);
-#endif
 		local_sa.sa_sin6.sin6_family = AF_INET6;
 		memcpy(&local_sa.sa_sin6.sin6_addr, &bfd->key.local, sizeof(struct in6_addr));
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-		local_sa.sa_sin6.sin6_len = sizeof(struct sockaddr_in6);
-#endif
 	}
 
 	/* Check current expected auth type to prevent stale cache drops */
@@ -1424,10 +1361,8 @@ void bfd_recv_cb(struct event *t)
 
 		if (bfd->local_address.sa_sin.sin_family == AF_UNSPEC)
 			bfd->local_address = local;
-#ifdef BFD_LINUX
 		if (ifp)
 			bfd_peer_mac_set(sd, bfd, &peer, ifp);
-#endif
 	}
 
 	bfd->stats.rx_ctrl_pkt++;
@@ -1599,7 +1534,6 @@ int bp_bfd_echo_in(struct bfd_vrf_global *bvrf, int sd, uint8_t *ttl,
 	size_t bfd_offset = 0;
 
 	if (sd == bvrf->bg_echo) {
-#ifdef BFD_LINUX
 		rlen = bfd_recv_ipv4_fp(sd, msgbuf, sizeof(msgbuf), ttl,
 					&ifindex, &local, &peer);
 
@@ -1608,13 +1542,7 @@ int bp_bfd_echo_in(struct bfd_vrf_global *bvrf, int sd, uint8_t *ttl,
 		 */
 		if (rlen == -1)
 			return -1;
-		bfd_offset = sizeof(struct udphdr) + sizeof(struct iphdr) +
-			     sizeof(struct ethhdr);
-#else
-		rlen = bfd_recv_ipv4(sd, msgbuf, sizeof(msgbuf), ttl, &ifindex,
-				     &local, &peer);
-		bfd_offset = 0;
-#endif
+		bfd_offset = sizeof(struct udphdr) + sizeof(struct iphdr) + sizeof(struct ethhdr);
 	} else {
 		rlen = bfd_recv_ipv6(sd, msgbuf, sizeof(msgbuf), ttl, &ifindex,
 				     &local, &peer);
@@ -1691,7 +1619,6 @@ int bp_bfd_echo_in(struct bfd_vrf_global *bvrf, int sd, uint8_t *ttl,
 		return -1;
 	}
 
-#ifdef BFD_LINUX
 	/* RTT Calculation: determine RTT time of IPv4 echo pkt */
 	if (sd == bvrf->bg_echo) {
 		struct timeval time_sent = {0, 0};
@@ -1700,12 +1627,10 @@ int bp_bfd_echo_in(struct bfd_vrf_global *bvrf, int sd, uint8_t *ttl,
 		time_sent.tv_usec = be64toh(bep->time_sent_usec);
 		*my_rtt = monotime_since(&time_sent, NULL);
 	}
-#endif
 
 	return 0;
 }
 
-#ifdef BFD_LINUX
 /*
  * send a bfd packet with src/dst same IP so that the peer will receive
  * the packet and forward it back to sender in the forwarding plane
@@ -1751,7 +1676,6 @@ int bp_udp_send_fp(int sd, uint8_t *data, size_t datalen,
 
 	return 0;
 }
-#endif
 
 int bp_udp_send(int sd, uint8_t ttl, uint8_t *data, size_t datalen, struct sockaddr *to,
 		socklen_t tolen, const struct in6_pktinfo *pktinfo)
@@ -1788,16 +1712,8 @@ int bp_udp_send(int sd, uint8_t ttl, uint8_t *data, size_t datalen, struct socka
 			cmsg->cmsg_level = IPPROTO_IPV6;
 			cmsg->cmsg_type = IPV6_HOPLIMIT;
 		} else {
-#ifdef BFD_LINUX
 			cmsg->cmsg_level = IPPROTO_IP;
 			cmsg->cmsg_type = IP_TTL;
-#else
-			/* FreeBSD does not support TTL in ancillary data. */
-			msg.msg_control = NULL;
-			msg.msg_controllen = 0;
-
-			bp_set_ttl(sd, ttl);
-#endif /* BFD_BSD */
 		}
 		memcpy(CMSG_DATA(cmsg), &ttlval, sizeof(ttlval));
 	}
@@ -1914,25 +1830,12 @@ static void bp_set_ipopts(int sd)
 	    == -1)
 		zlog_err("set-ipopts: setsockopt(IP_RECVTTL, %d): %s", rcvttl, strerror(errno));
 
-#ifdef BFD_LINUX
 	int pktinfo = BFD_PKT_INFO_VAL;
 
 	/* Figure out address and interface to do the peer matching. */
 	if (setsockopt(sd, IPPROTO_IP, IP_PKTINFO, &pktinfo, sizeof(pktinfo))
 	    == -1)
 		zlog_err("set-ipopts: setsockopt(IP_PKTINFO, %d): %s", pktinfo, strerror(errno));
-#endif /* BFD_LINUX */
-#ifdef BFD_BSD
-	int yes = 1;
-
-	/* Find out our address for peer matching. */
-	if (setsockopt(sd, IPPROTO_IP, IP_RECVDSTADDR, &yes, sizeof(yes)) == -1)
-		zlog_err("set-ipopts: setsockopt(IP_RECVDSTADDR, %d): %s", yes, strerror(errno));
-
-	/* Find out interface where the packet came in. */
-	if (setsockopt_ifindex(AF_INET, sd, yes) == -1)
-		zlog_err("set-ipopts: setsockopt_ipv4_ifindex(%d): %s", yes, strerror(errno));
-#endif /* BFD_BSD */
 }
 
 static void bp_bind_ip(int sd, uint16_t port)
@@ -1949,12 +1852,10 @@ static void bp_bind_ip(int sd, uint16_t port)
 
 void bp_set_prio(int sd, int value)
 {
-#if defined(GNU_LINUX)
 	int priority = value;
 
 	if (setsockopt(sd, SOL_SOCKET, SO_PRIORITY, &priority, sizeof(priority)) < 0)
 		zlog_warn("set_prio: setsockopt(SO_PRIORITY, %d): %s", value, strerror(errno));
-#endif
 }
 
 int bp_udp_shop(const struct vrf *vrf)
@@ -2035,9 +1936,6 @@ int bp_peer_socket(const struct bfd_session *bs)
 	/* Find an available source port in the proper range */
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-	sin.sin_len = sizeof(sin);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
 	memcpy(&sin.sin_addr, &bs->key.local, sizeof(sin.sin_addr));
 
 	pcount = 0;
@@ -2104,9 +2002,6 @@ int bp_peer_socketv6(const struct bfd_session *bs)
 	/* Find an available source port in the proper range */
 	memset(&sin6, 0, sizeof(sin6));
 	sin6.sin6_family = AF_INET6;
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-	sin6.sin6_len = sizeof(sin6);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
 	memcpy(&sin6.sin6_addr, &bs->key.local, sizeof(sin6.sin6_addr));
 	if (bs->ifp && IN6_IS_ADDR_LINKLOCAL(&sin6.sin6_addr))
 		sin6.sin6_scope_id = bs->ifp->ifindex;
@@ -2195,9 +2090,6 @@ static void bp_bind_ipv6(int sd, uint16_t port)
 	sin6.sin6_family = AF_INET6;
 	sin6.sin6_addr = in6addr_any;
 	sin6.sin6_port = htons(port);
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-	sin6.sin6_len = sizeof(sin6);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
 	if (bind(sd, (struct sockaddr *)&sin6, sizeof(sin6)) == -1)
 		zlog_err("bind-ipv6: bind: %s", strerror(errno));
 }
@@ -2248,7 +2140,6 @@ int bp_udp6_mhop(const struct vrf *vrf)
 	return sd;
 }
 
-#ifdef BFD_LINUX
 /* tcpdump -dd udp dst port 3785 */
 struct sock_filter my_filterudp[] = {
 	{0x28, 0, 0, 0x0000000c}, {0x15, 0, 8, 0x00000800},
@@ -2302,25 +2193,6 @@ int bp_echo_socket(const struct vrf *vrf)
 
 	return s;
 }
-#else
-int bp_echo_socket(const struct vrf *vrf)
-{
-	int s;
-
-	frr_with_privs(&bglobal.bfdd_privs) {
-		s = vrf_socket(AF_INET, SOCK_DGRAM, 0, vrf->vrf_id, vrf->name);
-	}
-	if (s == -1) {
-		zlog_err("echo-socket: socket: %s", strerror(errno));
-		return -1;
-	}
-
-	bp_set_ipopts(s);
-	bp_bind_ip(s, BFD_DEF_ECHO_PORT);
-
-	return s;
-}
-#endif
 
 int bp_echov6_socket(const struct vrf *vrf)
 {
@@ -2350,7 +2222,6 @@ int bp_echov6_socket(const struct vrf *vrf)
 	return s;
 }
 
-#ifdef BFD_LINUX
 /* get peer's mac address to be used with Echo packets when they are looped in
  * peers forwarding plane
  */
@@ -2390,11 +2261,9 @@ static void bfd_peer_mac_set(int sd, struct bfd_session *bfd, struct sockaddr_an
 		}
 	}
 }
-#endif
 
 int _ptm_sbfd_init_send(struct bfd_session *bfd, const void *data, size_t datalen)
 {
-#ifdef BFD_LINUX
 	int sd = -1;
 	struct bfd_vrf_global *bvrf = bfd_vrf_look_by_session(bfd);
 
@@ -2444,13 +2313,11 @@ int _ptm_sbfd_init_send(struct bfd_session *bfd, const void *data, size_t datale
 	bfd->stats.tx_fail_pkt = 0;
 
 	bfd->stats.tx_ctrl_pkt++;
-#endif
 	return 0;
 }
 
 static int _ptm_sbfd_echo_send(struct bfd_session *bfd, const void *data, size_t datalen)
 {
-#ifdef BFD_LINUX
 	int sd = -1;
 	struct bfd_vrf_global *bvrf = bfd_vrf_look_by_session(bfd);
 
@@ -2498,7 +2365,6 @@ static int _ptm_sbfd_echo_send(struct bfd_session *bfd, const void *data, size_t
 	bfd->stats.tx_fail_pkt = 0;
 
 	bfd->stats.tx_echo_pkt++;
-#endif
 	return 0;
 }
 
@@ -2703,7 +2569,6 @@ int bp_initv6_socket(const struct vrf *vrf)
 	return sd;
 }
 
-#ifdef BFD_LINUX
 static uint16_t checksum(uint16_t *addr, int len)
 {
 	int count = len;
@@ -2883,7 +2748,6 @@ static uint16_t udp4_checksum(struct ip iphdr, struct udphdr udp_hdr, uint8_t *p
 
 	return checksum((uint16_t *)buf, chksumlen);
 }
-#endif
 
 int bp_sbfd_socket(const struct vrf *vrf)
 {
@@ -2906,7 +2770,6 @@ int bp_sbfd_socket(const struct vrf *vrf)
 	return s;
 }
 
-#ifdef BFD_LINUX
 static void bp_sbfd_encap_srh_ip6h_red(struct ip6_hdr *srh_ip6h, struct in6_addr *sip,
 				       struct in6_addr *dip, uint8_t seg_num, size_t datalen,
 				       uint16_t family)
@@ -3125,5 +2988,3 @@ static int bp_raw_sbfd_red_send(int sd, uint8_t *data, size_t datalen, uint16_t 
 
 	return 0;
 }
-
-#endif

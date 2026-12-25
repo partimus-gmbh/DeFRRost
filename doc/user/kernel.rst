@@ -19,18 +19,11 @@ in some parts of the code.
      supports, but it is a little bit ugly thus far, so if a better method is
      supported by the kernel, zebra will use that.
 
-- sysctl
-     This is a program that can lookup kernel information using MIB (Management
-     Information Base) syntax. Normally, it only provides a way of getting
-     information from the kernel. So one would usually want to change kernel
-     information using another method such as `ioctl`.
-
 - proc filesystem
      This is a special filesystem mount that provides an easy way of getting
      kernel information.
 
-- routing socket / Netlink
+- Netlink
      Netlink first appeared in Linux kernel 2.0. It makes asynchronous
-     communication between the kernel and FRR possible, similar to a routing
-     socket on BSD systems. Netlink communication is done by reading/writing
-     over Netlink socket.
+     communication between the kernel and FRR possible. Netlink communication
+     is done by reading/writing over Netlink socket.

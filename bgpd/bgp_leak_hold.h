@@ -67,8 +67,8 @@
  * The caller of the model takes the hold before it writes the first
  * policy and releases it after the last instance was made, its rows and
  * neighbors applied. It writes the final policy of EVERY instance (the
- * dependency flags of VRF-to-VRF leaking and the export and import flags
- * of a surviving instance cleared) BEFORE it ends an instance, so the end
+ * import and export lists of VRF-to-VRF leaking and the export and import
+ * flags of a surviving instance cleared) BEFORE it ends an instance, so the end
  * of an instance never meets an old dependency. An instance that ends
  * while held needs nothing: the release skips records of instances that
  * are gone. A record names its instance by address and generation (struct

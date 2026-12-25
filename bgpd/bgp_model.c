@@ -1898,10 +1898,9 @@ static void leak_instances_each(const struct bgp_model_tenant_index *old_idx,
  * The leak policy of every instance of a VRF, written before any instance
  * ends (bgp_leak_hold.h): the end of an instance, the default
  * instance's above all (bgp_global_instance_unset() refuses while an
- * instance of a VRF has a leak flag, bgp_delete() hides the default
- * instance while one imports), never meets an old dependency, so a final
- * tree the rules took is never refused here, and the model never makes a
- * hidden default instance.
+ * instance of a VRF leaks through its VPN tables, vpn_leak_uses_default()),
+ * never meets an old dependency, so a final tree the rules took is never
+ * refused here.
  *
  * The policy is the one of the tree
  * (bgp_model_vpn_apply(), bgpd/bgp_model_vpn.c). Pass R (old_idx: the
@@ -2597,9 +2596,6 @@ void bgp_model_init(struct event_loop *master, void (*end)(void))
 		no_fib_start = "-n/--no_kernel";
 	bgp_model_master = master;
 	bgp_model_end = end;
-	/* mgmtd is the writer of the model: no second one (the gRPC module) */
-	nb_config_writers_restrict(
-		"bgpd in model mode (--model) takes its configuration from mgmtd only");
 	bgp_be_client = mgmt_be_client_create("bgpd", &bgp_be_client_data, 0, master);
 }
 

@@ -11,9 +11,6 @@
 #ifdef HAVE_MALLOC_H
 #include <malloc.h>
 #endif
-#ifdef HAVE_MALLOC_MALLOC_H
-#include <malloc/malloc.h>
-#endif
 #include <dlfcn.h>
 #ifdef HAVE_LINK_H
 #include <link.h>

@@ -107,22 +107,9 @@ routing stack.
 Platform Support
 ================
 
-Currently FRR supports GNU/Linux and BSD. Porting FRR to other platforms is not
-too difficult as platform dependent code should be mostly limited to the
-*Zebra* daemon. Protocol daemons are largely platform independent. Please let
-us know if you can get FRR to run on a platform which is not listed below:
-
-- GNU/Linux
-- FreeBSD
-- NetBSD
-- OpenBSD
-
-Versions of these platforms that are older than around 2 years from the point
-of their original release (in case of GNU/Linux, this is since the kernel's
-release on https://kernel.org/) may need some work. Similarly, the following
-platforms may work with some effort:
-
-- MacOS
+FRR runs on GNU/Linux only, with glibc or musl. Versions of GNU/Linux that
+are older than around 2 years from the original release of their kernel on
+https://kernel.org/ may need some work.
 
 Recent versions of the following compilers are well tested:
 
@@ -135,19 +122,17 @@ Recent versions of the following compilers are well tested:
 Unsupported Platforms
 ---------------------
 
-In General if the platform you are attempting to use is not listed above then
-FRR does not support being run on that platform.  The only caveat here is that
-version 7.5 and before Solaris was supported in a limited fashion.
+FRR does not build or run on any system but GNU/Linux.
 
 .. _feature-matrix:
 
 Feature Matrix
 ^^^^^^^^^^^^^^
 
-The following table lists all protocols cross-referenced to all operating
-systems that have at least CI build tests. Note that for features, only
-features with system dependencies are included here; if you don't see the
-feature you're interested in, it should be supported on your platform.
+The following table lists the protocols and the Linux kernel versions they
+need. Note that for features, only features with kernel dependencies are
+included here; if you don't see the feature you're interested in, it does not
+depend on the kernel version.
 
 .. role:: mark
 
@@ -158,63 +143,63 @@ feature you're interested in, it should be supported on your platform.
    will look somewhat shoddy on other sphinx targets like PDF or info (but
    should still be readable.)
 
-+-----------------------------------+----------------+--------------+------------+------------+
-| Daemon / Feature                  | Linux          | OpenBSD      | FreeBSD    | NetBSD     |
-+===================================+================+==============+============+============+
-| **FRR Core**                      |                |              |            |            |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `zebra`                           | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    VRF                            | :mark:`>=4.8`  | :mark:`N`    | :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    MPLS                           | :mark:`>=4.5`  | :mark:`Y`    | :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    Backup Nexthops                | :mark:`N`      | :mark:`N`    | :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    Nexthop Group Weight 16-bit    | :mark:`>=6.12` | :mark:`N`    | :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `pbrd` (Policy Routing)           | :mark:`Y`      | :mark:`N`    | :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-| **WAN / Carrier protocols**       |                |              |            |            |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `bgpd` (BGP)                      | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    VRF / L3VPN                    | :mark:`>=4.8`  | :mark:`CP`   | :mark:`CP` | :mark:`CP` |
-|                                   | :mark:`†4.3`   |              |            |            |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    EVPN                           | :mark:`>=4.18` | :mark:`CP`   | :mark:`CP` | :mark:`CP` |
-|                                   | :mark:`†4.9`   |              |            |            |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    Flowspec                       | :mark:`CP`     | :mark:`CP`   | :mark:`CP` | :mark:`CP` |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `ldpd` (LDP)                      | :mark:`>=4.5`  | :mark:`Y`    | :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    VPWS / PW                      | :mark:`N`      | :mark:`>=5.8`| :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    VPLS                           | :mark:`N`      | :mark:`>=5.8`| :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-| **Link-State Routing**            |                |              |            |            |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `ospfd` (OSPFv2)                  | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    Segment Routing                | :mark:`>=4.12` | :mark:`N`    | :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `ospf6d` (OSPFv3)                 | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `isisd` (IS-IS)                   | :mark:`Y`      | :mark:`Y`    | :mark:`Y`  | :mark:`Y`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-| **Multicast Routing**             |                |              |            |            |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `pimd` (PIM)                      | :mark:`>=4.19` | :mark:`N`    | :mark:`Y`  | :mark:`Y`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    SSM (Source Specific)          | :mark:`Y`      | :mark:`N`    | :mark:`Y`  | :mark:`Y`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    ASM (Any Source)               | :mark:`Y`      | :mark:`N`    | :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-|    EVPN BUM Forwarding            | :mark:`>=5.0`  | :mark:`N`    | :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
-| `vrrpd` (VRRP)                    | :mark:`>=5.1`  | :mark:`N`    | :mark:`N`  | :mark:`N`  |
-+-----------------------------------+----------------+--------------+------------+------------+
++-----------------------------------+----------------+
+| Daemon / Feature                  | Linux          |
++===================================+================+
+| **FRR Core**                      |                |
++-----------------------------------+----------------+
+| `zebra`                           | :mark:`Y`      |
++-----------------------------------+----------------+
+|    VRF                            | :mark:`>=4.8`  |
++-----------------------------------+----------------+
+|    MPLS                           | :mark:`>=4.5`  |
++-----------------------------------+----------------+
+|    Backup Nexthops                | :mark:`N`      |
++-----------------------------------+----------------+
+|    Nexthop Group Weight 16-bit    | :mark:`>=6.12` |
++-----------------------------------+----------------+
+| `pbrd` (Policy Routing)           | :mark:`Y`      |
++-----------------------------------+----------------+
+| **WAN / Carrier protocols**       |                |
++-----------------------------------+----------------+
+| `bgpd` (BGP)                      | :mark:`Y`      |
++-----------------------------------+----------------+
+|    VRF / L3VPN                    | :mark:`>=4.8`  |
+|                                   | :mark:`†4.3`   |
++-----------------------------------+----------------+
+|    EVPN                           | :mark:`>=4.18` |
+|                                   | :mark:`†4.9`   |
++-----------------------------------+----------------+
+|    Flowspec                       | :mark:`CP`     |
++-----------------------------------+----------------+
+| `ldpd` (LDP)                      | :mark:`>=4.5`  |
++-----------------------------------+----------------+
+|    VPWS / PW                      | :mark:`N`      |
++-----------------------------------+----------------+
+|    VPLS                           | :mark:`N`      |
++-----------------------------------+----------------+
+| **Link-State Routing**            |                |
++-----------------------------------+----------------+
+| `ospfd` (OSPFv2)                  | :mark:`Y`      |
++-----------------------------------+----------------+
+|    Segment Routing                | :mark:`>=4.12` |
++-----------------------------------+----------------+
+| `ospf6d` (OSPFv3)                 | :mark:`Y`      |
++-----------------------------------+----------------+
+| `isisd` (IS-IS)                   | :mark:`Y`      |
++-----------------------------------+----------------+
+| **Multicast Routing**             |                |
++-----------------------------------+----------------+
+| `pimd` (PIM)                      | :mark:`>=4.19` |
++-----------------------------------+----------------+
+|    SSM (Source Specific)          | :mark:`Y`      |
++-----------------------------------+----------------+
+|    ASM (Any Source)               | :mark:`Y`      |
++-----------------------------------+----------------+
+|    EVPN BUM Forwarding            | :mark:`>=5.0`  |
++-----------------------------------+----------------+
+| `vrrpd` (VRRP)                    | :mark:`>=5.1`  |
++-----------------------------------+----------------+
 
 The indicators have the following semantics:
 
@@ -222,7 +207,7 @@ The indicators have the following semantics:
 * :mark:`>=X.X` - fully functional with kernel version X.X or newer
 * :mark:`†X.X` - restricted functionality or impaired performance with kernel version X.X or newer
 * :mark:`CP` - control plane only (i.e. BGP route server / route reflector)
-* :mark:`N` - daemon/feature not supported by operating system
+* :mark:`N` - daemon/feature not supported by the kernel
 
 
 Known Kernel Issues

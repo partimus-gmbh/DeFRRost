@@ -13,6 +13,7 @@
 #include "lib_errors.h"
 #include "defaults_yang.h"
 #include "yang.h"
+#include "yang_enum.h"
 #include "yang_translator.h"
 #include <libyang/version.h>
 #include "northbound.h"
@@ -1359,6 +1360,7 @@ void yang_terminate(void)
 	struct yang_module *module;
 
 	yang_translator_terminate();
+	yang_enum_terminate();
 	/* it holds nodes of the context */
 	frr_profile_unload();
 
@@ -1544,6 +1546,34 @@ int yang_get_key_preds(char *s, const struct lysc_node *snode, const struct yang
 
 	assert(i == keys->num);
 	return i;
+}
+
+bool yang_dnode_quoted_key(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *root, *node, *key;
+	char path[XPATH_MAXLEN];
+
+	if (!tree)
+		return false;
+	LY_LIST_FOR (lyd_first_sibling(tree), root) {
+		LYD_TREE_DFS_BEGIN (root, node) {
+			if (node->schema && node->schema->nodetype == LYS_LIST)
+				for (key = lyd_child(node); key && lysc_is_key(key->schema);
+				     key = key->next) {
+					const char *value = lyd_get_value(key);
+
+					if (!value || !strpbrk(value, "'\""))
+						continue;
+					lysc_path(node->schema, LYSC_PATH_DATA, path, sizeof(path));
+					snprintfrr(errmsg, errmsg_len,
+						   "%s: key %s is %s, a list key cannot hold a quote (' or \")",
+						   path, key->schema->name, value);
+					return true;
+				}
+			LYD_TREE_DFS_END(root, node);
+		}
+	}
+	return false;
 }
 
 int yang_get_node_keys(struct lyd_node *node, struct yang_list_keys *keys)

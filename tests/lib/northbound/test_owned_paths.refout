@@ -16,16 +16,10 @@
    CMD_SUCCESS
    running {"frr-test-owned:owned":{"s":"beside"},"frr-test-owned:free":{"s":"free"}}
 
-== the daemon's northbound clients: gRPC is refused, the daemon is not
-> gRPC commits: /frr-test-owned:owned/item[name='b']/v = 2
-   NB_ERR_VALIDATION: /frr-test-owned:owned/item[name='b'] is configured through mgmtd, not in this daemon
-   running {"frr-test-owned:owned":{"s":"beside"},"frr-test-owned:free":{"s":"free"}}
-> gRPC commits: /frr-test-owned:free/s = grpc
-   NB_OK
-   running {"frr-test-owned:owned":{"s":"beside"},"frr-test-owned:free":{"s":"grpc"}}
+== a commit of the daemon itself is not refused
 > the daemon commits: /frr-test-owned:owned/item[name='c']/v = 3
    NB_OK
-   running {"frr-test-owned:owned":{"s":"beside","item":[{"name":"c","v":3}]},"frr-test-owned:free":{"s":"grpc"}}
+   running {"frr-test-owned:owned":{"s":"beside","item":[{"name":"c","v":3}]},"frr-test-owned:free":{"s":"free"}}
 
 == the paths the client owns
    owned /frr-test-owned:owned/item

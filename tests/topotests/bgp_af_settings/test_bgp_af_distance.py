@@ -191,8 +191,8 @@ def test_view_removed_keeps_the_entries_of_others(tgen):
     wait_for(zebra_distance_is(tgen, "10.70.1.0/24", 60), "the route before it")
 
 
-def test_revived_default_instance_has_none(tgen):
-    """The default instance holds a vpn route, so its deletion hides it.
+def test_default_instance_made_again_has_none(tgen):
+    """The default instance holds a vpn route and ends.
     Made again without its entry, r2's routes are at the external
     distance; RED keeps its own entry."""
     if tgen.routers_have_failure():

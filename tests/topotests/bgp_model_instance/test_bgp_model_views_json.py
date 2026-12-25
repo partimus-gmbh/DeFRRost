@@ -6,9 +6,10 @@
 """
 The name of a BGP view in the JSON of the classic shows.
 
-r1 runs bgpd --model. The YANG takes a view name with a double quote. The
-shows of all instances write each name as a key, the show of a table
-writes it as vrfName: the output is JSON, with the name as it is. The
+r1 runs bgpd --model. The YANG takes a view name with a backslash, which
+JSON escapes. The shows of all instances write each name as a key, the
+show of a table writes it as vrfName: the output is JSON, with the name as
+it is. A list key cannot hold a quote. The
 other characters JSON escapes are in the unit test of %pSJ
 (tests/lib/test_printfrr.c).
 """
@@ -27,7 +28,7 @@ BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 # the top of the model: the views and all-instances, never an instance
 TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
-NAME = 'q"u'
+NAME = "q\\u"
 
 
 @pytest.fixture(scope="module")
@@ -68,7 +69,7 @@ def test_bgpd_is_a_backend(tgen):
     assert wait_backend(tgen.gears["r1"]) is None
 
 
-def test_a_view_with_a_double_quote(tgen):
+def test_a_view_with_a_backslash(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]

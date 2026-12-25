@@ -245,18 +245,12 @@ bool frr_zclient_addr(struct sockaddr_storage *sa, socklen_t *sa_len,
 			sin->sin_port = htons(port);
 			sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 			*sa_len = sizeof(struct sockaddr_in);
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-			sin->sin_len = *sa_len;
-#endif
 			break;
 		case AF_INET6:
 			sin6 = (struct sockaddr_in6 *)sa;
 			sin6->sin6_port = htons(port);
 			inet_pton(AF_INET6, "::1", &sin6->sin6_addr);
 			*sa_len = sizeof(struct sockaddr_in6);
-#ifdef SIN6_LEN
-			sin6->sin6_len = *sa_len;
-#endif
 			break;
 		}
 
@@ -280,15 +274,11 @@ bool frr_zclient_addr(struct sockaddr_storage *sa, socklen_t *sa_len,
 
 		suna->sun_family = AF_UNIX;
 		strlcpy(suna->sun_path, path, sizeof(suna->sun_path));
-#ifdef HAVE_STRUCT_SOCKADDR_UN_SUN_LEN
-		*sa_len = suna->sun_len = SUN_LEN(suna);
-#else
 		*sa_len = sizeof(suna->sun_family) + strlen(suna->sun_path);
-#endif /* HAVE_STRUCT_SOCKADDR_UN_SUN_LEN */
 #if 0
 		/* this is left here for future reference;  Linux abstract
 		 * socket namespace support can be enabled by replacing
-		 * above #if 0 with #ifdef GNU_LINUX.
+		 * above #if 0 with #if 1.
 		 *
 		 * THIS IS A SECURITY ISSUE, the abstract socket namespace
 		 * does not have user/group permission control on sockets.
@@ -825,8 +815,6 @@ static FRR_NORETURN void frr_daemon_wait(int fd)
 
 #if defined(HAVE_PPOLL)
 		ret = ppoll(pfd, 1, NULL, &prevsigs);
-#elif defined(HAVE_POLLTS)
-		ret = pollts(pfd, 1, NULL, &prevsigs);
 #else
 		/* racy -- only used on FreeBSD 9 */
 		sigset_t tmpsigs;

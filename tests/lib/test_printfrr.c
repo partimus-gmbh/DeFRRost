@@ -298,6 +298,14 @@ int main(int argc, char **argv)
 	printchk("\"\"", "%pSJ", "");
 	printchk("null", "%pSJ", (char *)NULL);
 
+	printchk("[name='west\\']", "[name=%pSX]", "west\\");
+	printchk("[name=\"o'neil\"]", "[name=%pSX]", "o'neil");
+	printchk("[name='say \"hi\"']", "[name=%pSX]", "say \"hi\"");
+	printchk("[name=concat('it', \"'\", 's \"hi\"')]", "[name=%pSX]", "it's \"hi\"");
+	printchk("[name=concat(\"''\", 'a\"')]", "[name=%pSX]", "''a\"");
+	printchk("[name='']", "[name=%pSX]", "");
+	printchk("(null)", "%pSX", (char *)NULL);
+
 
 	printchk("first,second,third", "%pSA", sarr);
 	printchk("first,second,third", "%pSA", sptr);

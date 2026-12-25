@@ -29,11 +29,7 @@ DEFINE_MTYPE_STATIC(LIB, PRIVS, "Privilege information");
  * are process-wide, and some are per-thread.
  */
 #ifdef HAVE_CAPABILITIES
-#ifdef HAVE_LCAPS
-static const bool privs_per_process;  /* = false */
-#else
-static const bool privs_per_process = true;
-#endif /* HAVE_LCAPS */
+static const bool privs_per_process; /* = false */
 #else /* HAVE_CAPABILITIES */
 static const bool privs_per_process = true;
 #endif
@@ -51,7 +47,6 @@ static const bool privs_per_process = true;
  * storage binds together a set of sets we're interested in.
  * (in reality: cap_value_t and priv_t are ints)
  */
-#ifdef HAVE_LCAPS
 /* Linux doesn't have a 'set' type: a set of related privileges */
 struct _pset {
 	int num;
@@ -61,9 +56,6 @@ typedef cap_value_t pvalue_t;
 typedef struct _pset pset_t;
 typedef cap_t pstorage_t;
 
-#else /* no LCAPS */
-#error "HAVE_CAPABILITIES defined, but neither LCAPS nor Solaris Capabilties!"
-#endif /* HAVE_LCAPS */
 #endif /* HAVE_CAPABILITIES */
 
 /* the default NULL state we report is RAISED, but could be LOWERED if
@@ -105,7 +97,6 @@ static struct {
 	int num;
 	pvalue_t *system_caps;
 } cap_map[ZCAP_MAX] = {
-#ifdef HAVE_LCAPS /* Quagga -> Linux capabilities mappings */
 		[ZCAP_SETID] =
 			{
 				2, (pvalue_t[]){CAP_SETGID, CAP_SETUID},
@@ -161,10 +152,8 @@ static struct {
 			{
 				1, (pvalue_t[]){CAP_SYS_RAWIO},
 			},
-#endif /* HAVE_LCAPS */
 };
 
-#ifdef HAVE_LCAPS
 /* Linux forms of capabilities methods */
 /* convert zebras privileges to system capabilities */
 static pset_t *zcaps2sys(zebra_capabilities_t *zcaps, int num)
@@ -383,9 +372,6 @@ static void zprivs_caps_terminate(void)
 
 	zprivs_state_free_caps();
 }
-#else /* !HAVE_LCAPS */
-#error "no Linux capabilities, dazed and confused..."
-#endif /* HAVE_LCAPS */
 #endif /* HAVE_CAPABILITIES */
 
 int zprivs_change_uid(zebra_privs_ops_t op)

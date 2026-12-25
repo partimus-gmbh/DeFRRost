@@ -9,8 +9,7 @@
 #   install time. The three MIB fixes the Dockerfile fetches from
 #   frr-mibs are a pinned download in inputs.lock.
 # - librtr-dev comes from Debian instead of deb.frrouting.org.
-# - grpcio, grpcio-tools and protobuf come from Debian, the pip packages
-#   of the Dockerfile are in requirements-topotests.txt.
+# - The pip packages of the Dockerfile are in requirements-topotests.txt.
 # - The VM extras at the end replace what docker provides.
 # - The test tools at the end are used by suites but missing from the
 #   Dockerfile.
@@ -51,11 +50,6 @@ protobuf-c-compiler
 cmake
 libpcre2-dev
 
-# GRPC extra build requirements
-libgrpc-dev
-libgrpc++-dev
-protobuf-compiler-grpc
-
 # Runtime/triage/testing requirements
 rsync
 curl
@@ -84,9 +78,6 @@ librtr-dev
 openvswitch-switch
 
 # Python modules the Dockerfile installs with pip
-python3-grpcio
-python3-grpc-tools
-python3-protobuf
 python3-setuptools
 
 # VM extras: PID 1 like docker --init, and basic tools a container

@@ -64,7 +64,7 @@ CASES = [
     "when-case: a leaf of a case whose when is false is refused",
     "when-case: the leaf of the case whose when holds is taken",
     "table: the checks of a daemon find its rows missing where no daemon ran its init",
-    "mgmtd: an access-list and a prefix-list whose name needs quoting are taken",
+    "mgmtd: an access-list and a prefix-list whose name holds a quote are refused",
     "mgmtd: two entries that differ in a value one of them has are taken, "
     "a duplicate refused",
     "mgmtd: a commit is checked on the lists it changes, a list it leaves alone is not",

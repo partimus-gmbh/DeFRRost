@@ -186,16 +186,6 @@ AC_CONFIG_HEADERS([config.h])
 AC_PATH_PROG([PERL], [perl])
 PKG_PROG_PKG_CONFIG
 
-dnl default is to match previous behavior
-pkgsrcrcdir=""
-AC_ARG_ENABLE([pkgsrcrcdir],
-	  AS_HELP_STRING([--enable-pkgsrcrcdir],
-			 [specify directory for rc.d scripts]),
-			 pkgsrcrcdir="$enableval",)
-dnl XXX add --pkgsrcrcdir to autoconf standard directory list somehow
-AC_SUBST([pkgsrcrcdir])
-AM_CONDITIONAL([PKGSRC], [test "$pkgsrcrcdir" != ""])
-
 AC_ARG_WITH([moduledir], [AS_HELP_STRING([--with-moduledir=DIR], [module directory (${libdir}/frr/modules)])], [
 	moduledir="$withval"
 ], [
@@ -445,17 +435,6 @@ LDFLAGS="$LDFLAGS -g"
 
 AM_CONDITIONAL([DEV_BUILD], [test "$enable_dev_build" = "yes"])
 
-dnl -fms-extensions causes clang to have a built-in __wchar_t on OpenBSD,
-dnl which just straight up breaks compiling any code.
-dnl (2022-04-04 / OpenBSD 7 / clang 11.1.0)
-AH_VERBATIM([OpenBSD], [
-#ifdef __OpenBSD__
-#define __wchar_t __wchar_t_ignore
-#include <stdint.h>
-#undef __wchar_t
-#endif
-])
-
 dnl always want these CFLAGS
 AC_C_FLAG([-fms-extensions], [
   AC_MSG_ERROR([$CC does not support unnamed struct fields (-fms-extensions)])
@@ -560,8 +539,8 @@ dnl (1) the test above broke.  This is the best case; just comment it out and
 dnl     try building anyway.  If it works, you're lucky, but please open an
 dnl     issue on the FRR bugtracker.
 dnl
-dnl (2) you're trying to build for Linux or *BSD.  All non-necromantic versions
-dnl     of those support this feature, so start looking at what might be wrong
+dnl (2) you're trying to build for Linux.  All non-necromantic versions
+dnl     of it support this feature, so start looking at what might be wrong
 dnl     with your compiler toolchain.  Is "ld" not installed correctly or
 dnl     something like that?  Some weird LTO thing going on?  Weird mix of GNU
 dnl     and LLVM toolchains?  Maybe try a fresh install in a container/VM?
@@ -598,10 +577,7 @@ AX_PTHREAD([
 orig_cflags="$CFLAGS"
 CFLAGS="$CFLAGS $PTHREAD_CFLAGS"
 
-AC_CHECK_HEADERS([pthread_np.h],,, [
-#include <pthread.h>
-])
-AC_CHECK_FUNCS([pthread_setname_np pthread_set_name_np pthread_getthreadid_np])
+AC_CHECK_FUNCS([pthread_setname_np])
 
 CFLAGS="$orig_cflags"
 
@@ -764,10 +740,6 @@ AC_ARG_ENABLE([snmp],
   AS_HELP_STRING([--enable-snmp], [enable SNMP support for agentx]))
 AC_ARG_ENABLE([config_rollbacks],
   AS_HELP_STRING([--enable-config-rollbacks], [no effect, configuration rollbacks were removed]))
-AC_ARG_ENABLE([sysrepo],
-  AS_HELP_STRING([--enable-sysrepo], [enable sysrepo integration]))
-AC_ARG_ENABLE([grpc],
-  AS_HELP_STRING([--enable-grpc], [enable the gRPC northbound plugin]))
 AC_ARG_ENABLE([zeromq],
   AS_HELP_STRING([--enable-zeromq], [enable ZeroMQ handler (libfrrzmq)]))
 AC_ARG_ENABLE([lttng],
@@ -1115,7 +1087,7 @@ dnl -------------------------
 dnl Check other header files.
 dnl -------------------------
 AC_CHECK_HEADERS([ \
-	asm/types.h sys/endian.h])
+	asm/types.h])
 
 AC_CHECK_HEADER([endian.h], [], [
   AC_MSG_ERROR([missing endian.h])
@@ -1141,12 +1113,8 @@ int main(int argc, char **argv) {
   ])
 ])
 
-needsync=true
-
-AS_IF([$needsync], [
-  dnl Linux
-  AC_MSG_CHECKING([for Linux futex() support])
-  AC_LINK_IFELSE([AC_LANG_PROGRAM([
+AC_MSG_CHECKING([for Linux futex() support])
+AC_LINK_IFELSE([AC_LANG_PROGRAM([
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -1163,67 +1131,15 @@ int main(void);
   return syscall(SYS_futex, NULL, FUTEX_WAIT, 0, NULL, NULL, 0);
 }
 ])], [
-    AC_MSG_RESULT([yes])
-    AC_DEFINE(HAVE_SYNC_LINUX_FUTEX,,Have Linux futex support)
-    needsync=false
-  ], [
-    AC_MSG_RESULT([no])
-  ])
-])
-
-AS_IF([$needsync], [
-  dnl FreeBSD
-  AC_MSG_CHECKING([for FreeBSD _umtx_op() support])
-  AC_LINK_IFELSE([AC_LANG_PROGRAM([
-#include <errno.h>
-#include <stdlib.h>
-#include <sys/types.h>
-#include <sys/umtx.h>
-int main(void);
-],
-[
-{
-  return _umtx_op(NULL, UMTX_OP_WAIT_UINT, 0, NULL, NULL);
-}
-])], [
-    AC_MSG_RESULT([yes])
-    AC_DEFINE(HAVE_SYNC_UMTX_OP,,Have FreeBSD _umtx_op() support)
-    needsync=false
-  ], [
-    AC_MSG_RESULT([no])
-  ])
-])
-
-AS_IF([$needsync], [
-  dnl OpenBSD patch (not upstream at the time of writing this)
-  dnl https://marc.info/?l=openbsd-tech&m=147299508409549&w=2
-  AC_MSG_CHECKING([for OpenBSD futex() support])
-  AC_LINK_IFELSE([AC_LANG_PROGRAM([
-#include <stddef.h>
-#include <stdint.h>
-#include <sys/futex.h>
-int main(void);
-],
-[
-{
-  return futex(NULL, FUTEX_WAIT, 0, NULL, NULL);
-}
-])], [
-    AC_MSG_RESULT([yes])
-    AC_DEFINE(HAVE_SYNC_OPENBSD_FUTEX,,Have OpenBSD futex support)
-    needsync=false
-  ], [
-    AC_MSG_RESULT([no])
-  ])
+  AC_MSG_RESULT([yes])
+  AC_DEFINE(HAVE_SYNC_LINUX_FUTEX,,Have Linux futex support)
+], [
+  AC_MSG_RESULT([no])
 ])
 
 dnl Utility macro to avoid retyping includes all the time
 m4_define([FRR_INCLUDES],
-[#ifdef SUNOS_5
-#define _POSIX_C_SOURCE 200809L
-#define __EXTENSIONS__
-#endif
-#include <stdio.h>
+[#include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
 #include <sys/types.h>
@@ -1237,8 +1153,7 @@ m4_define([FRR_INCLUDES],
 #include <net/if.h>
 ])dnl
 
-AC_CHECK_HEADERS([netinet/in_var.h \
-	netinet/ip_icmp.h],
+AC_CHECK_HEADERS([netinet/ip_icmp.h],
 	[], [], [FRR_INCLUDES])
 
 AC_CHECK_HEADERS([ucontext.h], [], [],
@@ -1265,12 +1180,6 @@ FRR_INCLUDES
 [
 #include <sys/un.h>
 #include <netinet/in_systm.h>
-#ifdef HAVE_NETINET_IN_VAR_H
-# include <netinet/in_var.h>
-#endif
-#ifndef __linux__
-# include <net/if_dl.h>
-#endif
 #include <net/route.h>
 #include <arpa/inet.h>
 /* Required for IDRP */
@@ -1281,19 +1190,10 @@ FRR_INCLUDES
 
 dnl V6 headers are checked below, after we check for v6
 
-is_linux=false
-
 AC_MSG_CHECKING([which operating system interface to use])
 case "$host_os" in
-  sunos* | solaris2*)
-    AC_MSG_FAILURE([Solaris support has been removed please see versions prior or equal to 7.5])
-    ;;
   linux*)
     AC_MSG_RESULT([Linux])
-
-    AC_DEFINE([GNU_LINUX], [1], [GNU Linux])
-    AC_DEFINE([HAVE_NETLINK], [1], [netlink])
-    AC_DEFINE([LINUX_IPV6], [1], [Linux IPv6 stack])
 
     dnl Linux has a compilation problem with mixing
     dnl netinet/in.h and linux/in6.h they are not
@@ -1301,23 +1201,11 @@ case "$host_os" in
     dnl how to fix it but no real progress on implementation
     dnl when they fix it, remove this
     AC_DEFINE([IPV6_MINHOPCOUNT], [73], [Linux ipv6 Min Hop Count])
-
-    is_linux=true
-    ;;
-  openbsd*)
-    AC_MSG_RESULT([OpenBSD])
-
-    AC_DEFINE([OPEN_BSD], [1], [OpenBSD])
-    AC_DEFINE([BSD_V6_SYSCTL], [1], [BSD v6 sysctl to turn on and off forwarding])
     ;;
   *)
-    AC_MSG_RESULT([BSD])
-
-    AC_DEFINE([HAVE_NET_RT_IFLIST], [1], [NET_RT_IFLIST])
-    AC_DEFINE([BSD_V6_SYSCTL], [1], [BSD v6 sysctl to turn on and off forwarding])
+    AC_MSG_FAILURE([FRR builds only on Linux, not on $host_os])
     ;;
 esac
-AM_CONDITIONAL([LINUX], [${is_linux}])
 
 AC_SYS_LARGEFILE
 
@@ -1325,15 +1213,7 @@ dnl ------------------------
 dnl Integrated REALMS option
 dnl ------------------------
 if test "$enable_realms" = "yes"; then
-    case "$host_os" in
-      linux*)
-       AC_DEFINE([SUPPORT_REALMS], [1], [Realms support])
-       ;;
-      *)
-       echo "Sorry, only Linux has REALMS support"
-       exit 1
-       ;;
-    esac
+    AC_DEFINE([SUPPORT_REALMS], [1], [Realms support])
 fi
 
 dnl ---------------
@@ -1400,7 +1280,6 @@ dnl ##########################################################################
 #
 PROTO3=false
 if test "$enable_protobuf" != "no"; then
-  AC_CHECK_PROGS([PROTOC], [protoc], [/bin/false])
   AC_CHECK_PROGS([PROTOC_C], [protoc-c], [/bin/false])
   PKG_CHECK_MODULES([PROTOBUF_C], [libprotobuf-c >= 1.3.0], [PROTO3=true], [PROTO3=false])
 
@@ -1559,9 +1438,6 @@ AC_SUBST([LIBM])
 AC_CHECK_FUNCS([ppoll], [
   AC_DEFINE([HAVE_PPOLL], [1], [have Linux/BSD ppoll()])
 ])
-AC_CHECK_FUNCS([pollts], [
-  AC_DEFINE([HAVE_POLLTS], [1], [have NetBSD pollts()])
-])
 
 AC_CHECK_FUNC([epoll_pwait], [AC_DEFINE([HAVE_EPOLL_PWAIT], [1],
 			     [Define if you have epoll_pwait])])
@@ -1573,48 +1449,6 @@ if test "x$ac_cv_func_epoll_pwait" = "xyes" ; then
 else
     AC_MSG_RESULT([no])
 fi
-
-dnl --------------------------
-dnl Determine IS-IS I/O method
-dnl --------------------------
-AC_DEFINE([ISIS_METHOD_PFPACKET], [1], [constant value for isis method pfpacket])
-AC_DEFINE([ISIS_METHOD_DLPI], [2], [constant value for isis method dlpi])
-AC_DEFINE([ISIS_METHOD_BPF], [3], [constant value for isis method bpf])
-AC_CHECK_HEADER([net/bpf.h])
-AC_CHECK_HEADER([sys/dlpi.h])
-AC_MSG_CHECKING([zebra IS-IS I/O method])
-
-case "$host_os" in
-  linux*)
-    AC_MSG_RESULT([pfpacket])
-    ISIS_METHOD_MACRO="ISIS_METHOD_PFPACKET"
-    ;;
-  *)
-    if test "$ac_cv_header_net_bpf_h" = "no"; then
-      if test "$ac_cv_header_sys_dlpi_h" = "no"; then
-        AC_MSG_RESULT([none])
-        if test "$enable_isisd" = "yes" -o "$enable_fabricd" = "yes"; then
-          AC_MSG_FAILURE([IS-IS support requested but no packet backend found])
-        fi
-        AC_MSG_WARN([*** IS-IS support will not be built ***])
-        enable_isisd="no"
-        enable_fabricd="no"
-      else
-        AC_MSG_RESULT([DLPI])
-      fi
-      ISIS_METHOD_MACRO="ISIS_METHOD_DLPI"
-    else
-      AC_MSG_RESULT([BPF])
-      ISIS_METHOD_MACRO="ISIS_METHOD_BPF"
-    fi
-    ;;
-esac
-AC_DEFINE_UNQUOTED([ISIS_METHOD], [$ISIS_METHOD_MACRO], [selected method for isis, == one of the constants])
-
-dnl ---------------------------------------------------------------
-dnl figure out how to specify an interface in multicast sockets API
-dnl ---------------------------------------------------------------
-AC_CHECK_MEMBERS([struct ip_mreqn.imr_ifindex], [], [], FRR_INCLUDES)
 
 AC_CHECK_HEADERS([linux/mroute.h], [], [],[
 	#include <sys/socket.h>
@@ -1637,35 +1471,6 @@ FRR_INCLUDES
 #endif
 ])dnl
 
-AC_CHECK_HEADERS([netinet/ip_mroute.h], [], [],[
-	#include <sys/socket.h>
-	#include <sys/types.h>
-	#include <netinet/in.h>
-	#include <net/route.h>
-])
-
-m4_define([FRR_INCLUDES],
-FRR_INCLUDES
-[#ifdef HAVE_NETINET_IP_MROUTE_H
-# include <netinet/ip_mroute.h>
-#endif
-])dnl
-
-AC_CHECK_HEADERS([netinet6/ip6_mroute.h], [], [],[
-	#include <sys/socket.h>
-	#include <sys/param.h>
-	#include <sys/types.h>
-	#include <netinet/in.h>
-	#include <net/route.h>
-])
-
-m4_define([FRR_INCLUDES],
-FRR_INCLUDES
-[#ifdef HAVE_NETINET_IP6_MROUTE_H
-# include <netinet6/ip6_mroute.h>
-#endif
-])dnl
-
 AC_MSG_CHECKING([for RFC3678 protocol-independed API])
 AC_COMPILE_IFELSE(
 [ AC_LANG_PROGRAM([[
@@ -1682,28 +1487,6 @@ AC_COMPILE_IFELSE(
 ],[
   AC_MSG_RESULT(no)
 ])
-
-dnl ---------------------------------------------------------------
-dnl figure out how to check link-state
-dnl ---------------------------------------------------------------
-AC_CHECK_HEADER([net/if_media.h],
-  [m4_define([LINK_DETECT_INCLUDES],
-    FRR_INCLUDES
-    [#include <net/if_media.h>
-  ])
-  AC_CHECK_MEMBERS([struct ifmediareq.ifm_status],
-    AC_DEFINE([HAVE_BSD_LINK_DETECT], [1], [BSD link-detect]),
-    [], LINK_DETECT_INCLUDES)],
-  [],
-  FRR_INCLUDES)
-
-dnl ---------------------------------------------------------------
-dnl Additional, newer way to check link-state using ifi_link_state.
-dnl Not available in all BSD's when ifmediareq available
-dnl ---------------------------------------------------------------
-AC_CHECK_MEMBERS([struct if_data.ifi_link_state],
-  AC_DEFINE([HAVE_BSD_IFI_LINK_STATE], [1], [BSD ifi_link_state available]),
-  [], FRR_INCLUDES)
 
 dnl ------------------------
 dnl TCP_MD5SIG socket option
@@ -1781,19 +1564,9 @@ dnl figure out if domainname is available in the utsname struct (GNU extension).
 dnl ----------------------------------------------------------------------------
 AC_CHECK_MEMBERS([struct utsname.domainname], [], [], [#include <sys/utsname.h>])
 
-dnl ------------------
-dnl IPv6 header checks
-dnl ------------------
-AC_CHECK_HEADERS([ \
-	netinet6/nd6.h], [], [],
-	FRR_INCLUDES)
-
 m4_define([FRR_INCLUDES],dnl
 FRR_INCLUDES
 [#include <netinet/icmp6.h>
-#ifdef HAVE_NETINET6_ND6_H
-# include <netinet6/nd6.h>
-#endif
 ])dnl
 
 dnl --------------------
@@ -1866,16 +1639,6 @@ if test "$enable_bfdd" = "no"; then
 else
   AC_DEFINE([HAVE_BFDD], [1], [bfdd])
   BFDD="bfdd"
-
-  case $host_os in
-    linux*)
-      AC_DEFINE([BFD_LINUX], [1], [bfdd])
-      ;;
-
-    *)
-      AC_DEFINE([BFD_BSD], [1], [bfdd])
-      ;;
-  esac
 fi
 
 AS_IF([test "$enable_pathd" != "no"], [
@@ -2012,38 +1775,6 @@ if test "$enable_config_rollbacks" = "yes"; then
   AC_MSG_NOTICE([--enable-config-rollbacks has no effect, configuration rollbacks were removed])
 fi
 
-dnl ---------------
-dnl sysrepo
-dnl ---------------
-if test "$enable_sysrepo" = "yes"; then
-  PKG_CHECK_MODULES([SYSREPO], [sysrepo >= 2.1.42],
-      [AC_DEFINE([HAVE_SYSREPO], [1], [Enable sysrepo integration])
-      SYSREPO=true],
-      [SYSREPO=false
-      AC_MSG_ERROR([sysrepo was not found on your system.])]
-  )
-fi
-
-dnl ---------------
-dnl gRPC
-dnl ---------------
-if test "$enable_grpc" = "yes"; then
-  AC_LANG_PUSH([C++])
-  PKG_CHECK_MODULES([GRPC], [grpc >= 6.0.0 grpc++ >= 1.16.1 protobuf >= 3.6.1 ], [
-    AC_CHECK_PROGS([PROTOC], [protoc], [/bin/false])
-    if test "$PROTOC" = "/bin/false"; then
-      AC_MSG_FAILURE([grpc requested but protoc not found.])
-    fi
-
-    AC_DEFINE([HAVE_GRPC], [1], [Enable the gRPC northbound plugin])
-    GRPC=true
-  ], [
-    GRPC=false
-    AC_MSG_ERROR([grpc/grpc++ were not found on your system.])
-  ])
-  AC_LANG_POP([C++])
-fi
-
 dnl ---------
 dnl DPDK
 dnl ---------
@@ -2103,55 +1834,6 @@ if test "$enable_rpki" = "yes"; then
       [RPKI=false
       AC_MSG_ERROR([rtrlib was not found on your system or is too old.])]
   )
-fi
-
-dnl ------------------------------------
-dnl pimd and pim6d not supported on OpenBSD and MacOS
-dnl ------------------------------------
-if test "$enable_pimd" != "no"; then
-AC_MSG_CHECKING([for pimd OS support])
-case "$host_os" in
-  darwin*)
-    AC_MSG_RESULT([no])
-    enable_pimd="no"
-    ;;
-  openbsd*)
-    AC_MSG_RESULT([no])
-    enable_pimd="no"
-    ;;
-  *)
-    AC_MSG_RESULT([yes])
-    ;;
-esac
-fi
-
-if test "$enable_pim6d" != "no"; then
-AC_MSG_CHECKING([for pim6d OS support])
-case "$host_os" in
-  linux*)
-    AC_MSG_RESULT([yes])
-    ;;
-  *)
-    AC_MSG_RESULT([no])
-    enable_pim6d="no"
-    ;;
-esac
-fi
-
-dnl -------------------------------------
-dnl VRRP is only supported on linux
-dnl -------------------------------------
-if test "$enable_vrrpd" != "no"; then
-AC_MSG_CHECKING([for VRRP OS support])
-case "$host_os" in
-  linux*)
-    AC_MSG_RESULT([yes])
-    ;;
-  *)
-    AC_MSG_RESULT([no])
-    enable_vrrpd="no"
-    ;;
-esac
 fi
 
 dnl ------------------------------------------
@@ -2267,114 +1949,21 @@ dnl ---------------------------
 dnl sockaddr and netinet checks
 dnl ---------------------------
 AC_CHECK_TYPES([
-	struct sockaddr_dl,
 	struct vifctl, struct mfcctl, struct sioc_sg_req,
 	vifi_t, struct sioc_vif_req, struct igmpmsg,
-	struct ifaliasreq,
 	struct nd_opt_adv_interval,
 	struct nd_opt_homeagent_info, struct nd_opt_adv_interval,
 	struct nd_opt_rdnss, struct nd_opt_dnssl],
 	[], [], FRR_INCLUDES)
 
-AC_CHECK_MEMBERS([struct sockaddr.sa_len,
-	struct sockaddr_in.sin_len, struct sockaddr_un.sun_len,
-	struct sockaddr_dl.sdl_len,
-	struct nd_opt_adv_interval.nd_opt_ai_type],
+AC_CHECK_MEMBERS([struct nd_opt_adv_interval.nd_opt_ai_type],
 	[], [], FRR_INCLUDES)
 
-
-dnl -----------------------
-dnl checking for IP_PKTINFO
-dnl -----------------------
-AC_MSG_CHECKING([for IP_PKTINFO])
-AC_COMPILE_IFELSE(
-[ AC_LANG_PROGRAM([[
-        #include <netdb.h>
-   ]], [[
-        int opt = IP_PKTINFO;
-   ]])
-],[
-  AC_MSG_RESULT([yes])
-  AC_DEFINE([HAVE_IP_PKTINFO], [1], [Have IP_PKTINFO])
-],[
-  AC_MSG_RESULT([no])
-])
-
-dnl ---------------------------
-dnl checking for IP_RECVDSTADDR
-dnl ---------------------------
-AC_MSG_CHECKING([for IP_RECVDSTADDR])
-AC_COMPILE_IFELSE(
-[ AC_LANG_PROGRAM([[
-        #include <netinet/in.h>
-  ]], [[
-        int opt = IP_RECVDSTADDR;
-  ]])
-],[
-  AC_MSG_RESULT([yes])
-  AC_DEFINE([HAVE_IP_RECVDSTADDR], [1], [Have IP_RECVDSTADDR])
-],[
-  AC_MSG_RESULT([no])
-])
-
-dnl ----------------------
-dnl checking for IP_RECVIF
-dnl ----------------------
-AC_MSG_CHECKING([for IP_RECVIF])
-AC_COMPILE_IFELSE(
-[ AC_LANG_PROGRAM([[
-        #include <netinet/in.h>
-  ]], [[
-        int opt = IP_RECVIF;
-  ]])
-],[
-  AC_MSG_RESULT([yes])
-  AC_DEFINE([HAVE_IP_RECVIF], [1], [Have IP_RECVIF])
-],[
-  AC_MSG_RESULT([no])
-])
-
-dnl ----------------------
-dnl checking for SO_BINDANY
-dnl ----------------------
-AC_MSG_CHECKING([for SO_BINDANY])
-AC_COMPILE_IFELSE(
-[ AC_LANG_PROGRAM([[
-        #include <sys/socket.h>
-  ]], [[
-        int opt = SO_BINDANY;
-  ]])
-],[
-  AC_MSG_RESULT([yes])
-  AC_DEFINE([HAVE_SO_BINDANY], [1], [Have SO_BINDANY])
-],[
-  AC_MSG_RESULT([no])
-])
-
-dnl ----------------------
-dnl checking for IP_FREEBIND
-dnl ----------------------
-AC_MSG_CHECKING([for IP_FREEBIND])
-AC_COMPILE_IFELSE(
-[ AC_LANG_PROGRAM([[
-        #include <netinet/in.h>
-  ]], [[
-        int opt = IP_FREEBIND;
-  ]])
-],[
-  AC_MSG_RESULT([yes])
-  AC_DEFINE([HAVE_IP_FREEBIND], [1], [Have IP_FREEBIND])
-],[
-  AC_MSG_RESULT([no])
-])
 
 dnl --------------------------------------
 dnl checking for be32dec existence or not
 dnl --------------------------------------
 AC_CHECK_DECLS([be32enc, be32dec], [], [], [
-        #ifdef HAVE_SYS_ENDIAN_H
-        #include <sys/endian.h>
-        #endif
         #include <endian.h>
 ])
 
@@ -2491,26 +2080,17 @@ if test "$enable_capabilities" != "no"; then
        frr_ac_lcaps="yes"]
     )
   fi
-  if test "$frr_ac_scaps" = "yes" \
-       -o "$frr_ac_lcaps" = "yes"; then
+  if test "$frr_ac_lcaps" = "yes"; then
     AC_DEFINE([HAVE_CAPABILITIES], [1], [capabilities])
   fi
 
-  case "$host_os" in
-  linux*)
-    if test "$enable_clippy_only" != "yes"; then
-    if test "$frr_ac_lcaps" != "yes"; then
-      AC_MSG_ERROR([libcap and/or its headers were not found.  Running FRR without libcap support built in causes a huge performance penalty.])
-    fi
-    fi
-    ;;
-  esac
+  if test "$enable_clippy_only" != "yes"; then
+  if test "$frr_ac_lcaps" != "yes"; then
+    AC_MSG_ERROR([libcap and/or its headers were not found.  Running FRR without libcap support built in causes a huge performance penalty.])
+  fi
+  fi
 else
-  case "$host_os" in
-  linux*)
-    AC_MSG_WARN([Running FRR without libcap support built in causes a huge performance penalty.])
-    ;;
-  esac
+  AC_MSG_WARN([Running FRR without libcap support built in causes a huge performance penalty.])
 fi
 AC_SUBST([LIBCAP])
 
@@ -2536,30 +2116,6 @@ if test "$enable_backtrace" != "no" ; then
           AC_DEFINE([HAVE_LIBUNWIND], [1], [libunwind])
           backtrace_ok=true
         ])
-      ], [
-        # OpenBSD. no idea why the header file is under C++, but it is
-        ac_cflags_save="$CFLAGS"
-        CFLAGS="$CFLAGS -I/usr/include/c++/v1"
-        $as_unset ac_cv_header_libunwind_h
-        AC_CHECK_HEADER([libunwind.h], [
-          # and the actual functions are in libexecinfo, but not public...
-	  # except in execinfo_p, but that's a static library...
-	  # but another copy is in libc++abi...
-          # but that one needs -pthread...
-	  ac_libs_save="$LIBS"
-	  ac_ldflags_save="$LDFLAGS"
-	  LDFLAGS="-pthread $LDFLAGS"
-          $as_unset ac_cv_search_unw_getcontext
-          AC_SEARCH_LIBS([unw_getcontext], [execinfo c++abi execinfo_p], [
-            AC_DEFINE([HAVE_LIBUNWIND], [1], [libunwind])
-            UNWIND_CFLAGS="-I/usr/include/c++/v1"
-            UNWIND_LIBS="-pthread ${ac_cv_search_unw_getcontext}"
-            backtrace_ok=true
-          ])
-	  LDFLAGS="$ac_ldflags_save"
-	  LIBS="$ac_libs_save"
-        ])
-        CFLAGS="$ac_cflags_save"
       ])
     ])
     if test "$enable_backtrace" = "libunwind" -a "$backtrace_ok" = "false"; then
@@ -2592,18 +2148,12 @@ dnl order to check no alternative allocator
 dnl has been specified, which might not provide
 dnl mallinfo
 dnl -----------------------------------------
-AC_CHECK_HEADERS([malloc.h malloc_np.h malloc/malloc.h],,, [FRR_INCLUDES])
+AC_CHECK_HEADERS([malloc.h],,, [FRR_INCLUDES])
 
 AC_CACHE_CHECK([whether mallinfo is available], [frr_cv_mallinfo], [
   AC_LINK_IFELSE([AC_LANG_PROGRAM([FRR_INCLUDES [
 #ifdef HAVE_MALLOC_H
 #include <malloc.h>
-#endif
-#ifdef HAVE_MALLOC_NP_H
-#include <malloc_np.h>
-#endif
-#ifdef HAVE_MALLOC_MALLOC_H
-#include <malloc/malloc.h>
 #endif
 ]], [[
 struct mallinfo ac_x; ac_x = mallinfo ();
@@ -2622,12 +2172,6 @@ AC_CACHE_CHECK([whether mallinfo2 is available], [frr_cv_mallinfo2], [
 #ifdef HAVE_MALLOC_H
 #include <malloc.h>
 #endif
-#ifdef HAVE_MALLOC_NP_H
-#include <malloc_np.h>
-#endif
-#ifdef HAVE_MALLOC_MALLOC_H
-#include <malloc/malloc.h>
-#endif
 ]], [[
 struct mallinfo2 ac_x; ac_x = mallinfo2 ();
 ]])], [
@@ -2645,9 +2189,6 @@ AC_LINK_IFELSE([AC_LANG_PROGRAM([FRR_INCLUDES [
 #ifdef HAVE_MALLOC_H
 #include <malloc.h>
 #endif
-#ifdef HAVE_MALLOC_MALLOC_H
-#include <malloc/malloc.h>
-#endif
 ]], [[
 size_t ac_x; ac_x = malloc_usable_size(NULL);
 ]])], [
@@ -2655,23 +2196,6 @@ size_t ac_x; ac_x = malloc_usable_size(NULL);
   AC_DEFINE([HAVE_MALLOC_USABLE_SIZE], [1], [malloc_usable_size])
 ], [
   AC_MSG_RESULT([no])
-
-  AC_MSG_CHECKING([whether malloc_size is available])
-  AC_LINK_IFELSE([AC_LANG_PROGRAM([[
-#ifdef HAVE_MALLOC_H
-#include <malloc.h>
-#endif
-#ifdef HAVE_MALLOC_MALLOC_H
-#include <malloc/malloc.h>
-#endif
-]], [[
-size_t ac_x; ac_x = malloc_size(NULL);
-]])], [
-    AC_MSG_RESULT([yes])
-    AC_DEFINE([HAVE_MALLOC_SIZE], [1], [malloc_size])
-  ], [
-    AC_MSG_RESULT([no])
-  ])
 ])
 
 dnl ----------
@@ -2713,8 +2237,6 @@ dnl various features
 AM_CONDITIONAL([SUPPORT_REALMS], [test "$enable_realms" = "yes"])
 AM_CONDITIONAL([BGP_BMP], [$bgpd_bmp])
 dnl northbound
-AM_CONDITIONAL([SYSREPO], [test "$enable_sysrepo" = "yes"])
-AM_CONDITIONAL([GRPC], [test "$enable_grpc" = "yes"])
 AM_CONDITIONAL([ZEROMQ], [test "$ZEROMQ" = "true"])
 dnl plugins
 AM_CONDITIONAL([RPKI], [test "$RPKI" = "true"])
@@ -2776,9 +2298,7 @@ AC_CONFIG_FILES([
 	  snapcraft/snapcraft.yaml
 	  lib/version.h
 	  lib/config_paths.h
-	  tests/lib/cli/test_cli.refout pkgsrc/mgmtd.sh
-	  pkgsrc/bgpd.sh pkgsrc/ospf6d.sh pkgsrc/ospfd.sh
-	  pkgsrc/zebra.sh])
+	  tests/lib/cli/test_cli.refout])
 
 AC_CONFIG_FILES([tools/frr], [chmod +x tools/frr])
 AC_CONFIG_FILES([tools/watchfrr.sh], [chmod +x tools/watchfrr.sh])

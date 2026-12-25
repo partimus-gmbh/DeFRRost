@@ -116,15 +116,11 @@ expressions.
 
 The new northbound architectures, on the other hand, features a
 multitude of different management APIs, all of them connected to the
-northbound layer of the FRR daemons. By default, only the CLI interface
-is compiled built-in in the FRR daemons. The other management interfaces
-are provided as optional plugins and need to be loaded during the daemon
-initialization (e.g. *zebra -M grpc*). This design makes it possible to
-integrate FRR with different NETCONF solutions without introducing
-vendor lock-in. The [[Plugins - Writing Your Own]] page explains how to
-write custom northbound plugins that can be tailored to all needs
-(e.g. support custom transport protocols, different data encoding
-formats, fine-grained access control, etc).
+northbound layer of the FRR daemons. The CLI interface is built into
+the FRR daemons. The other management interfaces are frontends of mgmtd,
+which reaches the northbound layer of each daemon through the daemon's
+backend connection. This design makes it possible to integrate FRR with
+different NETCONF solutions without introducing vendor lock-in.
 
 .. figure:: images/arch-after.png
    :alt: diagram of northbound architecture after nbapi conversion

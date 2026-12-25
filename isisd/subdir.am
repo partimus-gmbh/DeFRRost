@@ -92,8 +92,6 @@ LIBISIS_SOURCES = \
 	# end
 
 ISIS_SOURCES = \
-	isisd/isis_bpf.c \
-	isisd/isis_dlpi.c \
 	isisd/isis_main.c \
 	isisd/isis_pfpacket.c \
 	# end

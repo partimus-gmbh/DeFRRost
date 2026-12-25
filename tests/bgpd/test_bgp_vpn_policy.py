@@ -32,6 +32,14 @@ for case in [
     "accept-own, RED's export route-targets set",
     "accept-own, the same again",
     "the prune, import route-targets changed, the VPN table not retaining",
+    "the import walk, every history and start, then no import",
+    "the import walk, every history and start, then the import from BLUE",
+    "the import walk, every history and start, then the import from BLUE with a route-map",
+    "the import walk, every history and start, then the import from the VPN",
+    "the import walk, every history and start, then the import from the VPN with a route-map",
+    "the import walk, every history and start, then an import route-map alone",
+    "the import walk, every history and start, then a refused commit",
+    "the import walk, every history and start, then the end of the default instance",
     "the leak hold, an instance made at the address of one that ended",
 ]:
     TestBgpVpnPolicy.okfail(case)

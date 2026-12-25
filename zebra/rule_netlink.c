@@ -7,8 +7,6 @@
 
 #include <zebra.h>
 
-#ifdef HAVE_NETLINK
-
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 
@@ -409,5 +407,3 @@ void netlink_rules_read(struct zebra_ns *zns)
 	t.family = AF_INET6;
 	netlink_startup_table(zns, &t, no_rules);
 }
-
-#endif /* HAVE_NETLINK */

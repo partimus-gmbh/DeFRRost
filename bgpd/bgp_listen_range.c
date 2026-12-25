@@ -16,10 +16,13 @@ static int bgp_listen_range_cmp(void *a, void *b)
 {
 	const struct bgp_listen_range *ra = a, *rb = b;
 	int ret = strcmp(ra->group, rb->group);
+	afi_t afa, afb;
 
 	if (ret)
 		return ret;
-	return (int)family2afi(ra->prefix.family) - (int)family2afi(rb->prefix.family);
+	afa = family2afi(ra->prefix.family);
+	afb = family2afi(rb->prefix.family);
+	return (int)afa - (int)afb;
 }
 
 /*

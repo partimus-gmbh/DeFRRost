@@ -6,9 +6,7 @@
 
 #include <zebra.h>
 
-#ifdef GNU_LINUX
 #include <linux/neighbour.h>
-#endif
 
 #include "hash.h"
 #include "interface.h"
@@ -1772,11 +1770,8 @@ int zebra_evpn_remote_neigh_update(struct zebra_evpn *zevpn, struct interface *i
 
 	/* If a remote entry, see if it needs to be refreshed */
 	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) {
-#ifdef GNU_LINUX
 		if (state & NUD_STALE)
-			zebra_evpn_rem_neigh_install(zevpn, n,
-						     false /*was_static*/);
-#endif
+			zebra_evpn_rem_neigh_install(zevpn, n, false /*was_static*/);
 	} else {
 		/* We got a "remote" neighbor notification for an entry
 		 * we think is local. This can happen in a multihoming

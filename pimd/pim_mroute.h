@@ -27,19 +27,6 @@
 #include <linux/mroute.h>
 #endif
 
-#if defined(HAVE_NETINET_IP_MROUTE_H)
-#include <netinet/ip_mroute.h>
-/*
- * MRT_TABLE of 155 is needed because it is not defined
- * on FreeBSD.  MRT_TABLE is for vrf's.  There is no
- * equivalent on BSD at this point in time.  Let's
- * just get it compiling
- */
-#ifndef MRT_TABLE
-#define MRT_TABLE 155
-#endif
-#endif
-
 typedef struct vifctl pim_vifctl;
 typedef struct igmpmsg kernmsg;
 typedef struct sioc_sg_req pim_sioc_sg_req;

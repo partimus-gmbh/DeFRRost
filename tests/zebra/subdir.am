@@ -7,13 +7,7 @@ ZEBRA_TEST_LDADD = zebra/label_manager.o $(ALL_TESTS_LDADD)
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_lm_plugin
 check_PROGRAMS += tests/zebra/test_netlink_dump
-if LINUX
-# links zebra's netlink dataplane, Linux only
 check_PROGRAMS += tests/zebra/test_netlink_dplane
-endif
-endif
-if !LINUX
-PYTEST_IGNORE += --ignore=zebra/test_netlink_dplane.py
 endif
 tests_zebra_test_netlink_dump_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_netlink_dump_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -64,12 +58,7 @@ EXTRA_DIST += \
 	# end
 # zebra's client sessions of one protocol and instance, all of zebra but its main()
 if ZEBRA
-if LINUX
 check_PROGRAMS += tests/zebra/test_zebra_client_session
-endif
-endif
-if !LINUX
-PYTEST_IGNORE += --ignore=zebra/test_zebra_client_session.py
 endif
 tests_zebra_test_zebra_client_session_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_client_session_CPPFLAGS = $(TESTS_CPPFLAGS)

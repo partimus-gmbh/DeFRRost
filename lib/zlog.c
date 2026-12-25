@@ -23,21 +23,7 @@
 #include <pthread.h>
 
 /* gettid() & co. */
-#ifdef HAVE_PTHREAD_NP_H
-#include <pthread_np.h>
-#endif
-#ifdef linux
 #include <sys/syscall.h>
-#endif
-#ifdef __FreeBSD__
-#include <sys/thr.h>
-#endif
-#ifdef __NetBSD__
-#include <lwp.h>
-#endif
-#ifdef __DragonFly__
-#include <sys/lwp.h>
-#endif
 
 #ifdef HAVE_LIBUNWIND
 #define UNW_LOCAL_ONLY
@@ -181,31 +167,6 @@ static inline void zlog_tls_free(void *arg);
  * available we'll use it here
  */
 
-#ifdef __OpenBSD__
-static pthread_key_t zlog_tls_key;
-
-static void zlog_tls_key_init(void) __attribute__((_CONSTRUCTOR(500)));
-static void zlog_tls_key_init(void)
-{
-	pthread_key_create(&zlog_tls_key, zlog_tls_free);
-}
-
-static void zlog_tls_key_fini(void) __attribute__((_DESTRUCTOR(500)));
-static void zlog_tls_key_fini(void)
-{
-	pthread_key_delete(zlog_tls_key);
-}
-
-static inline struct zlog_tls *zlog_tls_get(void)
-{
-	return pthread_getspecific(zlog_tls_key);
-}
-
-static inline void zlog_tls_set(struct zlog_tls *val)
-{
-	pthread_setspecific(zlog_tls_key, val);
-}
-#else
 # ifndef thread_local
 #  define thread_local __thread
 # endif
@@ -222,41 +183,18 @@ static inline void zlog_tls_set(struct zlog_tls *val)
 {
 	zlog_tls_var = val;
 }
-#endif
 
 #ifdef CAN_DO_TLS
 static intmax_t zlog_gettid(void)
 {
-#ifndef __OpenBSD__
 	/* accessing a TLS variable is much faster than a syscall */
 	static thread_local intmax_t cached_tid = -1;
 	if (cached_tid != -1)
 		return cached_tid;
-#endif
 
-	long rv = -1;
-#ifdef HAVE_PTHREAD_GETTHREADID_NP
-	rv = pthread_getthreadid_np();
-#elif defined(linux)
-	rv = syscall(__NR_gettid);
-#elif defined(__NetBSD__)
-	rv = _lwp_self();
-#elif defined(__FreeBSD__)
-	thr_self(&rv);
-#elif defined(__DragonFly__)
-	rv = lwp_gettid();
-#elif defined(__OpenBSD__)
-	rv = getthrid();
-#elif defined(__sun)
-	rv = pthread_self();
-#elif defined(__APPLE__)
-	rv = mach_thread_self();
-	mach_port_deallocate(mach_task_self(), rv);
-#endif
+	long rv = syscall(__NR_gettid);
 
-#ifndef __OpenBSD__
 	cached_tid = rv;
-#endif
 	return rv;
 }
 
@@ -364,9 +302,7 @@ void zlog_tls_buffer_fini(void)
 
 void zlog_msg_pid(struct zlog_msg *msg, intmax_t *pid, intmax_t *tid)
 {
-#ifndef __OpenBSD__
 	static thread_local intmax_t cached_pid = -1;
-#endif
 
 	/* recirculated messages */
 	if (msg->pid) {
@@ -375,14 +311,10 @@ void zlog_msg_pid(struct zlog_msg *msg, intmax_t *pid, intmax_t *tid)
 		return;
 	}
 
-#ifndef __OpenBSD__
 	if (cached_pid != -1)
 		*pid = cached_pid;
 	else
 		cached_pid = *pid = (intmax_t)getpid();
-#else
-	*pid = (intmax_t)getpid();
-#endif
 #ifdef CAN_DO_TLS
 	*tid = zlog_gettid();
 #else

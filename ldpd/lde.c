@@ -131,9 +131,6 @@ lde(void)
 {
 	static struct zlog_live_cfg child_log;
 
-#ifdef HAVE_SETPROCTITLE
-	setproctitle("label decision engine");
-#endif
 	ldpd_process = PROC_LDE_ENGINE;
 	log_procname = log_procnames[PROC_LDE_ENGINE];
 

@@ -10,6 +10,7 @@
 
 #include "northbound.h"
 
+struct bgp;
 struct event_loop;
 
 /*

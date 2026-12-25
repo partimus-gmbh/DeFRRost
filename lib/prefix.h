@@ -7,11 +7,7 @@
 #ifndef _ZEBRA_PREFIX_H
 #define _ZEBRA_PREFIX_H
 
-#ifdef __linux__
 #include <net/ethernet.h>
-#else
-#include <netinet/if_ether.h>
-#endif
 #include "sockunion.h"
 #include "ipaddr.h"
 #include "compiler.h"
@@ -142,10 +138,6 @@ struct evpn_addr {
 /* different OSes use different names */
 #if defined(AF_PACKET)
 #define AF_ETHERNET AF_PACKET
-#else
-#if defined(AF_LINK)
-#define AF_ETHERNET AF_LINK
-#endif
 #endif
 
 /* The 'family' in the prefix structure is internal to FRR and need not

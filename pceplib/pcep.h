@@ -15,18 +15,7 @@
 #include "config.h"
 #endif
 
-#ifdef __linux__
-
 #define ipv6_u __in6_u
-#else
-/* bsd family */
-#define ipv6_u __u6_addr
-#ifdef __FreeBSD__
-#include <sys/endian.h>
-#else
-#include <endian.h>
-#endif /* __FreeBSD__ */
-#endif
 
 #include <sys/socket.h>
 #include <netinet/in.h>

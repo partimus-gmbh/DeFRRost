@@ -16,7 +16,6 @@ FRRouting Developer's Guide
    mgmtd-dev
    bgpd
    fpm
-   grpc
    ospf
    zebra
    vtysh

@@ -11,7 +11,6 @@
 
 #include <zebra.h>
 
-#ifdef HAVE_NETLINK
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/eventfd.h>
@@ -1857,9 +1856,3 @@ int main(int argc, char **argv)
 	/* a name that is no scenario's ran nothing: that is no pass */
 	_exit(ran ? 0 : 2);
 }
-#else
-int main(void)
-{
-	return 0;
-}
-#endif

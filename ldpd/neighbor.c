@@ -264,14 +264,9 @@ nbr_new(struct in_addr id, int af, int ds_tlv, union ldpd_addr *addr,
 	nbrp = nbr_params_find(leconf, nbr->id);
 	if (nbrp) {
 		nbr->auth.method = nbrp->auth.method;
-#ifdef __OpenBSD__
-		if (pfkey_establish(nbr, nbrp) == -1)
-			fatalx("pfkey setup failed");
-#else
 		sock_set_md5sig(
 		    (ldp_af_global_get(&global, nbr->af))->ldp_session_socket,
 		    nbr->af, &nbr->raddr, nbrp->auth.md5key);
-#endif
 	}
 
 	pconn = pending_conn_find(nbr->af, &nbr->raddr);
@@ -291,13 +286,9 @@ nbr_del(struct nbr *nbr)
 	log_debug("%s: lsr-id %pI4", __func__, &nbr->id);
 
 	nbr_fsm(nbr, NBR_EVT_CLOSE_SESSION);
-#ifdef __OpenBSD__
-	pfkey_remove(nbr);
-#else
 	sock_set_md5sig(
 	    (ldp_af_global_get(&global, nbr->af))->ldp_session_socket,
 	    nbr->af, &nbr->raddr, NULL);
-#endif
 	nbr->auth.method = AUTH_NONE;
 
 	if (nbr_pending_connect(nbr))
@@ -565,9 +556,6 @@ nbr_establish_connection(struct nbr *nbr)
 	union sockunion		 remote_su;
 	struct adj		*adj;
 	struct nbr_params	*nbrp;
-#ifdef __OpenBSD__
-	int			 opt = 1;
-#endif
 
 	nbr->fd = socket(nbr->af, SOCK_STREAM, 0);
 	if (nbr->fd == -1) {
@@ -578,21 +566,7 @@ nbr_establish_connection(struct nbr *nbr)
 
 	nbrp = nbr_params_find(leconf, nbr->id);
 	if (nbrp && nbrp->auth.method == AUTH_MD5SIG) {
-#ifdef __OpenBSD__
-		if (sysdep.no_pfkey || sysdep.no_md5sig) {
-			log_warnx("md5sig configured but not available");
-			close(nbr->fd);
-			return (-1);
-		}
-		if (setsockopt(nbr->fd, IPPROTO_TCP, TCP_MD5SIG,
-		    &opt, sizeof(opt)) == -1) {
-			log_warn("setsockopt md5sig");
-			close(nbr->fd);
-			return (-1);
-		}
-#else
 		sock_set_md5sig(nbr->fd, nbr->af, &nbr->raddr, nbrp->auth.md5key);
-#endif
 	}
 
 	if (nbr->af == AF_INET) {

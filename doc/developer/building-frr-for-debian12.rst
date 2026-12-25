@@ -12,7 +12,7 @@ Add packages:
       libprotobuf-c-dev protobuf-c-compiler build-essential \
       python3-dev python3-pytest python3-sphinx libjson-c-dev \
       libelf-dev libreadline-dev cmake libcap-dev bison flex \
-      pkg-config texinfo gdb libgrpc-dev python3-grpc-tools
+      pkg-config texinfo gdb
 
 .. include:: building-libunwind-note.rst
 

@@ -33,10 +33,8 @@ The output location is configured with the following subcommands:
    (``/dev/log``).  This does not use the C library's ``syslog()`` function,
    instead writing directly to ``/dev/log``.
 
-   On NetBSD and FreeBSD, the RFC5424 format is automatically used when
-   the OS version is recent enough (5.0 for NetBSD, 12.0 for FreeBSD).
-   Unfortunately, support for this format cannot be autodetected otherwise,
-   and particularly on Linux systems must be enabled manually.
+   Support for the RFC5424 format cannot be autodetected on Linux and must
+   be enabled manually.
 
 .. clicmd:: destination journald
 

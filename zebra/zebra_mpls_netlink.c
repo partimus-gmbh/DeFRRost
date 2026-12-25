@@ -6,8 +6,6 @@
 #include <zebra.h>
 #include <sys/stat.h>
 
-#ifdef HAVE_NETLINK
-
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 
@@ -73,5 +71,3 @@ int mpls_kernel_init(void)
 
 	return 0;
 };
-
-#endif /* HAVE_NETLINK */

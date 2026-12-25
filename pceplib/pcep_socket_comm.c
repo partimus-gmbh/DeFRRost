@@ -462,7 +462,6 @@ bool socket_comm_session_connect_tcp(
 #if HAVE_DECL_TCP_MD5SIG
 	/* TCP authentication, currently only TCP MD5 RFC2385 is supported */
 	if (socket_comm_session->tcp_authentication_str[0] != '\0') {
-#if defined(linux) || defined(GNU_LINUX)
 		struct tcp_md5sig sig;
 		memset(&sig, 0, sizeof(sig));
 		if (socket_comm_session->is_ipv6) {
@@ -478,12 +477,7 @@ bool socket_comm_session_connect_tcp(
 		}
 		sig.tcpm_keylen =
 			strlen(socket_comm_session->tcp_authentication_str);
-		memcpy(sig.tcpm_key,
-		       socket_comm_session->tcp_authentication_str,
-		       sig.tcpm_keylen);
-#else
-		int sig = 1;
-#endif
+		memcpy(sig.tcpm_key, socket_comm_session->tcp_authentication_str, sig.tcpm_keylen);
 		if (setsockopt(socket_comm_session->socket_fd, IPPROTO_TCP,
 			       TCP_MD5SIG, &sig, sizeof(sig))
 		    == -1) {

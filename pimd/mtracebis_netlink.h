@@ -6,8 +6,6 @@
  *
  */
 
-#ifdef __linux__
-
 #ifndef __LIBNETLINK_H__
 #define __LIBNETLINK_H__ 1
 
@@ -121,5 +119,3 @@ extern int rtnl_from_file(FILE *rtnl, rtnl_filter_t handler, void *jarg);
 #endif
 
 #endif /* __LIBNETLINK_H__ */
-
-#endif /* __linux__ */

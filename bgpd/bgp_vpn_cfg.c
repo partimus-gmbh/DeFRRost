@@ -42,8 +42,6 @@ void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_policy_
 					BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT);
 	want->import_vpn = !!CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
 					BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
-	want->vrf_import = !!CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-					BGP_CONFIG_VRF_TO_VRF_IMPORT);
 	want->rd_pretty = policy->tovpn_rd_pretty;
 	if (want->rd_pretty)
 		want->rd = policy->tovpn_rd;
@@ -113,12 +111,17 @@ static bool bgp_vpn_nexthop_same(const struct bgp_vpn_policy_want *a,
 	return prefix_same(&a->nexthop, &b->nexthop);
 }
 
-/* The leak of a direction is switched on: the flag of the direction. */
-static bool bgp_vpn_policy_on(const struct bgp_vpn_policy_want *want, enum vpn_policy_direction dir)
+/*
+ * The leak of a direction of bgp in afi is switched on under want: the
+ * flag of the direction, the import by name too (its lists are the
+ * setters' of `import vrf`, which the transition does not change).
+ */
+static bool bgp_vpn_policy_on(const struct bgp *bgp, afi_t afi,
+			      const struct bgp_vpn_policy_want *want, enum vpn_policy_direction dir)
 {
 	if (dir == BGP_VPN_POLICY_DIR_TOVPN)
 		return want->export_vpn;
-	return want->import_vpn || want->vrf_import;
+	return want->import_vpn || vrf_import_named(bgp, afi);
 }
 
 /* The fields of want that differ from cur, written. */
@@ -146,12 +149,6 @@ static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vp
 		else
 			UNSET_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
 				   BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
-	}
-	if (cur->vrf_import != want->vrf_import) {
-		if (want->vrf_import)
-			SET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
-		else
-			UNSET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
 	}
 
 	/* the RD by its bytes, the spelling alone changes no RD */
@@ -302,8 +299,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 		dirs |= 1 << BGP_VPN_POLICY_DIR_TOVPN;
 	rt_import_changed = !bgp_vpn_rt_same(cur.rt[BGP_VPN_POLICY_DIR_FROMVPN],
 					     want->rt[BGP_VPN_POLICY_DIR_FROMVPN]);
-	if (cur.import_vpn != want->import_vpn || cur.vrf_import != want->vrf_import ||
-	    rt_import_changed ||
+	if (cur.import_vpn != want->import_vpn || rt_import_changed ||
 	    !bgp_vpn_str_same(cur.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN],
 			      want->rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]))
 		dirs |= 1 << BGP_VPN_POLICY_DIR_FROMVPN;
@@ -323,8 +319,8 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	 * vrf` elsewhere) is on without `export vpn`.
 	 */
 	acts = dirs;
-	if (!bgp_vpn_policy_on(&cur, BGP_VPN_POLICY_DIR_FROMVPN) &&
-	    !bgp_vpn_policy_on(want, BGP_VPN_POLICY_DIR_FROMVPN))
+	if (!bgp_vpn_policy_on(bgp, afi, &cur, BGP_VPN_POLICY_DIR_FROMVPN) &&
+	    !bgp_vpn_policy_on(bgp, afi, want, BGP_VPN_POLICY_DIR_FROMVPN))
 		UNSET_FLAG(acts, 1 << BGP_VPN_POLICY_DIR_FROMVPN);
 	if (!acts) {
 		/* another spelling of the same RD is no transition */
@@ -361,8 +357,8 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 
 	/* a direction switched off has nothing to install */
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
-		if (CHECK_FLAG(acts, 1 << dir) &&
-		    !(bgp_vpn_policy_on(&cur, dir) && !bgp_vpn_policy_on(want, dir)))
+		if (CHECK_FLAG(acts, 1 << dir) && !(bgp_vpn_policy_on(bgp, afi, &cur, dir) &&
+						    !bgp_vpn_policy_on(bgp, afi, want, dir)))
 			vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
 
 	/*
@@ -395,7 +391,7 @@ enum bgp_cfg_result bgp_vrf_import_set(struct bgp *bgp, afi_t afi, const char *n
 			return BGP_CFG_WARNED;
 	}
 
-	vrf_import_from_vrf(bgp, vrf_bgp, name, afi, SAFI_UNICAST);
+	vrf_import_from_vrf(bgp, vrf_bgp, name, afi);
 
 	return BGP_CFG_OK;
 }
@@ -404,7 +400,7 @@ enum bgp_cfg_result bgp_vrf_import_unset(struct bgp *bgp, afi_t afi, const char 
 {
 	struct bgp *vrf_bgp = bgp_vrf_import_source(name);
 
-	vrf_unimport_from_vrf(bgp, vrf_bgp, name, afi, SAFI_UNICAST);
+	vrf_unimport_from_vrf(bgp, vrf_bgp, name, afi);
 
 	return BGP_CFG_OK;
 }

@@ -254,7 +254,7 @@ static struct yang_data *lib_interface_vrrp_vrrp_group_v4_state_get_elem(
 {
 	const struct vrrp_vrouter *vr = args->list_entry;
 
-	return yang_data_new_enum(args->xpath, vr->v4->fsm.state);
+	return yang_data_new(args->xpath, vrrp_state_names[vr->v4->fsm.state]);
 }
 
 /*
@@ -414,7 +414,7 @@ static struct yang_data *lib_interface_vrrp_vrrp_group_v6_state_get_elem(
 {
 	const struct vrrp_vrouter *vr = args->list_entry;
 
-	return yang_data_new_enum(args->xpath, vr->v6->fsm.state);
+	return yang_data_new(args->xpath, vrrp_state_names[vr->v6->fsm.state]);
 }
 
 /*

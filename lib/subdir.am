@@ -130,6 +130,7 @@ lib_libfrr_la_SOURCES = \
 	lib/workqueue.c \
 	lib/xref.c \
 	lib/yang.c \
+	lib/yang_enum.c \
 	lib/yang_translator.c \
 	lib/yang_wrappers.c \
 	lib/zclient.c \
@@ -326,6 +327,7 @@ nobase_pkginclude_HEADERS += \
 	lib/workqueue.h \
 	lib/xref.h \
 	lib/yang.h \
+	lib/yang_enum.h \
 	lib/yang_translator.h \
 	lib/yang_wrappers.h \
 	lib/zclient.h \
@@ -413,30 +415,6 @@ lib_libfrrzmq_la_LIBADD = $(ZEROMQ_LIBS)
 lib_libfrrzmq_la_SOURCES = \
 	lib/frr_zmq.c \
 	#end
-
-#
-# Sysrepo support
-#
-if SYSREPO
-module_LTLIBRARIES += lib/sysrepo.la
-endif
-
-lib_sysrepo_la_CFLAGS = $(AM_CFLAGS) $(SYSREPO_CFLAGS)
-lib_sysrepo_la_LDFLAGS = $(MODULE_LDFLAGS)
-lib_sysrepo_la_LIBADD = lib/libfrr.la $(SYSREPO_LIBS)
-lib_sysrepo_la_SOURCES = lib/northbound_sysrepo.c
-
-#
-# gRPC northbound plugin
-#
-if GRPC
-module_LTLIBRARIES += lib/grpc.la
-endif
-
-lib_grpc_la_CXXFLAGS = $(WERROR) $(GRPC_CFLAGS)
-lib_grpc_la_LDFLAGS = $(MODULE_LDFLAGS)
-lib_grpc_la_LIBADD = lib/libfrr.la grpc/libfrrgrpc_pb.la $(GRPC_LIBS)
-lib_grpc_la_SOURCES = lib/northbound_grpc.cpp
 
 #
 # CLI utilities

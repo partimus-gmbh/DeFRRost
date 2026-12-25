@@ -49,20 +49,6 @@ Installing Topotest Requirements
    python3 -m pip install git+https://github.com/Exa-Networks/exabgp@0659057837cd6c6351579e9f0fa47e9fb7de7311
    useradd -d /var/run/exabgp/ -s /bin/false exabgp
 
-The version of protobuf package that is installed on your system will determine
-which versions of the python protobuf packages you need to install.
-
-.. code:: shell
-
-   # - Either - For protobuf version <= 3.12
-   python3 -m pip install 'protobuf<4'
-
-   # - OR- for protobuf version >= 3.21
-   python3 -m pip install 'protobuf>=4'
-
-   # To enable the gRPC topotest also install:
-   python3 -m pip install grpcio grpcio-tools
-
 
 Kernel Modules
 """"""""""""""

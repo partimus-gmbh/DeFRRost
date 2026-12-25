@@ -9,9 +9,6 @@
 
 #include "lib/zebra.h"
 
-/* Only used with netlink, for now */
-#ifdef HAVE_NETLINK
-
 #include "linux/netlink.h"
 #include "linux/rtnetlink.h"
 
@@ -131,7 +128,5 @@ extern struct rtattr *nl_rta_nest(struct rtattr *rta, unsigned int maxlen, int t
  * attributes. Returns a total length of the Netlink message.
  */
 extern int nl_rta_nest_end(struct rtattr *rta, struct rtattr *nest);
-
-#endif /* HAVE_NETLINK */
 
 #endif /* LIB_NETLINK_PARSER_H */
