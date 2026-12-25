@@ -1058,6 +1058,10 @@ extern char *zclient_evpn_dump_macip_flags(uint8_t flags, char *buf,
  * Type-4 route can participate in DF election.
  */
 #define ZAPI_ES_VTEP_FLAG_ESR_RXED (1 << 0)
+/* The VTEP is a next hop for the MACs of the segment: its Type-1 routes say so.
+ * One without the flag is in no nexthop group.
+ */
+#define ZAPI_ES_VTEP_FLAG_NEXT_HOP (1 << 2)
 
 enum zebra_neigh_state { ZEBRA_NEIGH_INACTIVE = 0, ZEBRA_NEIGH_ACTIVE = 1 };
 

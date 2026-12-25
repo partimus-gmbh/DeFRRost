@@ -2021,7 +2021,7 @@ static void segment_peer(const esi_t *esi, const char *address, bool add)
 	stream_put(s, esi, sizeof(*esi));
 	stream_put_ipaddr(s, &ip);
 	if (add) {
-		stream_putl(s, ZAPI_ES_VTEP_FLAG_ESR_RXED);
+		stream_putl(s, ZAPI_ES_VTEP_FLAG_ESR_RXED | ZAPI_ES_VTEP_FLAG_NEXT_HOP);
 		stream_putc(s, EVPN_MH_DF_ALG_PREF);
 		stream_putw(s, 60000);
 	}

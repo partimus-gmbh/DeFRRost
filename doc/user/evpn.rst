@@ -3047,7 +3047,9 @@ What zebra keeps for itself
   shared block, and says so.
 - When zebra ends, the filters stay. When it starts, those that nobody needs any
   more go as soon as the configuration, bgpd and the other nodes of the segment
-  are back, or after a minute.
+  are back, or after a minute. A ``bias-drop`` or a ``non-df-drop`` that zebra
+  finds then says that the segment had another node. Another node is back with
+  its Ethernet segment route (Type 4), its Ethernet A-D routes can come later.
 - A tc client of zebra's ZAPI is refused a filter with a preference or a handle
   of these ranges. It is also refused to delete one if what it names can reach a
   filter of zebra's: the preference is in the range or not given, the handle is
@@ -3639,6 +3641,12 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
      each has in the mark, null for none.
    - ``devices``: the devices the state is about, with ``ifindex`` and the
      ``incarnation`` of ``show evpn device``.
+
+   ``vteps`` has the other nodes that bgpd knows from their Ethernet segment
+   route (Type 4) or their Ethernet A-D routes (Type 1). One with ``dfPreference``
+   has sent the first and takes part in the election of the DF. One without
+   ``nexthopId``, ``nh: 0`` in the text, has sent no Ethernet A-D route that is in
+   use here yet: no MAC of the segment is sent to it.
 
    ``redirect`` is ``not enforced``: a unicast frame to a segment whose port is
    down is not sent to its other nodes.
