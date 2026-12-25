@@ -340,7 +340,7 @@ static void enslave(struct interface *ifp, struct interface *br)
 	struct zebra_if *zif = ifp->info;
 
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
-	zif->brslave_info.bridge_ifindex = br->ifindex;
+	zebra_l2_port_names_bridge(zif, br->ifindex);
 	zebra_l2_port_bridge_set(zif, br);
 }
 

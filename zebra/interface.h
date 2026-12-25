@@ -166,6 +166,7 @@ struct zebra_if {
 	/* the entry in its bridge's ports, and the ports of a bridge */
 	struct zebra_brports_item brport_item;
 	struct zebra_brports_head brports[1];
+	struct zif_port port;
 
 	struct zebra_l2info_bondslave bondslave_info;
 	struct zebra_l2info_bond bond_info;

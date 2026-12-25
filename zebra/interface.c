@@ -335,6 +335,7 @@ static int if_zebra_delete_hook(struct interface *ifp)
 
 		zebra_l2_unmap_slave_from_bond(zebra_if);
 		zebra_l2_port_bridge_set(zebra_if, NULL);
+		zebra_l2_port_names_bridge(zebra_if, IFINDEX_INTERNAL);
 		zebra_l2_bridge_ports_release(zebra_if);
 
 		if_nhg_dependents_release(ifp);
@@ -811,7 +812,7 @@ void if_delete_update(struct interface **pifp)
 		zif->zif_type = ZEBRA_IF_OTHER;
 		zif->zif_slave_type = ZEBRA_IF_SLAVE_NONE;
 		zebra_l2_port_bridge_set(zif, NULL);
-		zif->brslave_info.bridge_ifindex = IFINDEX_INTERNAL;
+		zebra_l2_port_names_bridge(zif, IFINDEX_INTERNAL);
 		zebra_evpn_mac_ifp_del(ifp);
 	}
 
