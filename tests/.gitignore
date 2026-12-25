@@ -133,6 +133,7 @@ frr_northbound*
 /bgpd/test_bgp_nht_question
 /bgpd/test_bgp_nht_device
 /bgpd/test_bgp_path_nht
+/bgpd/test_bgp_path_nht_inputs
 /bgpd/test_bgp_path_nht_model
 /bgpd/test_bgp_ra
 /fuzz/test_fuzz_*
