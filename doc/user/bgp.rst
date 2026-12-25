@@ -2523,8 +2523,12 @@ such a one with ``M``. bgpd logs a warning when a mismatch comes or changes and 
 line when it is over. ``show bgp l2vpn evpn es-evi detail`` has the primary (the
 DF) and the backup of each EVI.
 
-A PE that comes to a segment waits 3 seconds for the routes of the others before
-it forwards. After a graceful restart of bgpd every port stays as it is until the
+A PE that comes to a segment waits before it forwards, for each EVI 3 seconds from
+the moment its own routes for it are out: so the others have them, and it has theirs.
+That is so at the beginning of a segment, until each EVI it has got had this wait, and
+for a minute at most. An EVI that is configured later, or whose port or VLAN comes back,
+is opened at once, and it can have two DFs for as long as the routes take to the others.
+After a graceful restart of bgpd every port stays as it is until the
 routes of the neighbors are back. ``show bgp l2vpn evpn es ESI`` has both with the
 time that is left, in JSON ``wait`` (``not begun``, ``runs`` or ``over``),
 ``waitRemainingSec``, ``tableWaits`` and ``tableRemainingSec``.

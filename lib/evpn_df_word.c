@@ -86,9 +86,42 @@ enum evpn_df_extent evpn_df_extent(bool bypass, unsigned int evis, unsigned int 
 	return forwarding < evis ? EVPN_DF_FOR_SOME : EVPN_DF_FOR_ALL;
 }
 
-bool evpn_df_wait_begins(enum evpn_df_wait wait, bool out, bool may_leave)
+static unsigned int rest(const struct evpn_df_timer *timer, unsigned int whole, uint64_t now)
 {
-	return wait == EVPN_DF_WAIT_BEFORE && out && may_leave;
+	if (timer->wait != EVPN_DF_WAIT_RUNS || now - timer->since >= whole)
+		return 0;
+	return whole - (now - timer->since);
+}
+
+void evpn_df_first_look(struct evpn_df_timer *first, bool out, bool may_leave, uint64_t now)
+{
+	if (first->wait == EVPN_DF_WAIT_BEFORE && out && may_leave)
+		*first = (struct evpn_df_timer){ EVPN_DF_WAIT_RUNS, now };
+	else if (first->wait == EVPN_DF_WAIT_RUNS && !rest(first, EVPN_DF_FIRST_MS, now))
+		first->wait = EVPN_DF_WAIT_OVER;
+}
+
+void evpn_df_first_end(struct evpn_df_timer *first, unsigned int evis, unsigned int served,
+		       bool started)
+{
+	if (first->wait == EVPN_DF_WAIT_RUNS && started && evis && served == evis)
+		first->wait = EVPN_DF_WAIT_OVER;
+}
+
+void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first, bool stands,
+		       uint64_t now)
+{
+	if (!stands)
+		*wait = (struct evpn_df_timer){};
+	else if (wait->wait == EVPN_DF_WAIT_BEFORE)
+		*wait = (struct evpn_df_timer){ first->wait, now };
+	else if (wait->wait == EVPN_DF_WAIT_RUNS && !evpn_df_wait_rest(wait, now))
+		wait->wait = EVPN_DF_WAIT_OVER;
+}
+
+unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now)
+{
+	return rest(wait, EVPN_DF_WAIT_MS, now);
 }
 
 void evpn_df_teller_segment(struct evpn_df_teller *teller, bool same)
@@ -118,6 +151,8 @@ enum evpn_df_hold evpn_df_hold(const struct evpn_df_teller *teller,
 		return EVPN_DF_HOLD_STALE;
 	if (facts->rd_awaited)
 		return EVPN_DF_HOLD_RD;
+	if (facts->import_waits && (word == EVPN_DF_WORD_FORWARDER || evpn_df_unsaid(teller)))
+		return EVPN_DF_HOLD_IMPORT;
 	if (teller->released)
 		return EVPN_DF_HOLD_NONE;
 	if (teller->held)

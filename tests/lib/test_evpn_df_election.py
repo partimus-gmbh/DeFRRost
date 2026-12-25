@@ -26,6 +26,8 @@ for line in (
     "one to three members, with and without their routes",
     "four members",
     "two lists give two forwarders with modulo and three members only",
+    "no two are open while each route arrives within the wait",
+    "each EVI that comes at the beginning of a segment has its wait",
     "planted: ordinals by arrival",
     "planted: the backup of modulo by V + 1",
     "planted: the backup may be the forwarder",
@@ -47,5 +49,12 @@ for line in (
     "planted: one that does not stand has no part in the algorithm",
     "planted: the one that computes takes its own routes for granted",
     "planted: where nobody stands all of them do",
+    "planted: the wait of an EVI begins with the ES route",
+    "planted: an EVI opens as soon as it stands",
+    "planted: the beginning ends 3 s behind the ES route",
+    "planted: the beginning ends before there is an EVI",
+    "planted: the beginning ends without the EVI that has just come",
+    "planted: the beginning ends while zebra still tells what it has",
+    "planted: an EVI without routes keeps the beginning open for good",
 ):
     TestEvpnDfElection.okfail(line)

@@ -203,7 +203,8 @@ struct bgp_evpn_es {
 	uint64_t df_number;
 	/* zebra gets the other nodes in front of its first word */
 	bool df_peers_due;
-	enum evpn_df_wait df_wait;
+	/* its beginning (evpn_df_first_end()), and the next look at an EVI that waits */
+	struct evpn_df_timer df_first;
 	struct event *t_df_wait;
 
 	QOBJ_FIELDS;
@@ -341,6 +342,8 @@ struct bgp_evpn_es_evi {
 
 	/* [EVI_LOCAL] what zebra said of the EVI, and was told of the election */
 	struct evpn_df_teller df;
+	/* its wait for the routes of the other nodes */
+	struct evpn_df_timer df_wait;
 	/* and its VLAN ID, the number of the EVI unless one is set. 0: none */
 	vlanid_t df_vid;
 };

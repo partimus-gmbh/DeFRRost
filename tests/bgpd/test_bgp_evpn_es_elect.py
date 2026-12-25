@@ -45,6 +45,7 @@ for case in [
     "zebra is told at once that another node forwards",
     "zebra is told when a word is another one",
     "zebra is told for the life it named",
+    "each EVI has a wait of its own",
     "zebra is told in two messages",
     "zebra is told into the socket's buffer",
     "the connection breaks between two EVIs",

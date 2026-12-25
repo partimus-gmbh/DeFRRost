@@ -90,9 +90,14 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return zebra_there;
 }
 
+/* the last request for all that zebra has, which it answers when a case says so */
+static uint32_t asked_for_all;
+
 void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
 					  const struct zapi_evpn_name *name, uint32_t id)
 {
+	if (scope == ZAPI_EVPN_REPLAY_ALL)
+		asked_for_all = id;
 }
 
 int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
@@ -966,6 +971,11 @@ static void zebra_names_evi(int i, uint64_t number, bool held)
 /* The segment comes with both EVIs, as on a port that was given one. */
 static void segment_comes(bool held)
 {
+	/* the start of this process is over: zebra told all, and its bridge domains have the routes */
+	bgp_evpn_import_finish(base);
+	bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, asked_for_all);
+	if (base->evpn_info->zebra_sync_id)
+		bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
 	bgp_evpn_local_es_del(base, &segment);
 	settled();
 	told_zebra[0] = '\0';
@@ -975,13 +985,18 @@ static void segment_comes(bool held)
 	settled();
 }
 
-/* The segment waits for the routes of the others: they had their time. */
-static bool wait_ends(void)
+/* The EVI i had the time to wait for the routes of the others, i below 0: all of the segment. */
+static bool time_passes(int i)
 {
 	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
 	struct event over = { .arg = es };
 	void (*func)(struct event *event);
+	struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
 
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (i < 0 || es_evi->vpn->vni == vnis[i])
+			es_evi->df_wait.since -= EVPN_DF_WAIT_MS;
 	if (!es->t_df_wait) {
 		printf("the segment does not wait\n");
 		return false;
@@ -991,6 +1006,11 @@ static bool wait_ends(void)
 	func(&over);
 	settled();
 	return true;
+}
+
+static bool wait_ends(void)
+{
+	return time_passes(-1);
 }
 
 static bool waits(void)
@@ -1111,6 +1131,27 @@ static bool said_for_the_life(void)
 	zebra_names_evi(1, 7, false);
 	settled();
 	return zebra_heard("100 none 8 | 200 forwarder 8, 100 forwarder 9") && !waits();
+}
+
+/* At the beginning of a segment each EVI waits from the moment this node stands for it. */
+static bool said_behind_its_own_wait(void)
+{
+	segment_comes(false);
+	if (!time_passes(1) || !zebra_heard("200 forwarder 7") || !waits())
+		return false;
+	/* one that comes while another one waits: the beginning goes on with it */
+	bgp_evpn_local_es_evi_del(base, &segment, vnis[1]);
+	zebra_names_evi(1, 8, false);
+	settled();
+	if (!zebra_heard("200 none 7") || !time_passes(0) || !zebra_heard("100 forwarder 6") ||
+	    !waits() || !time_passes(1) || !zebra_heard("200 forwarder 8"))
+		return false;
+	/* all had their wait: the port flaps, and nobody waits again */
+	zebra_names_segment(9, false);
+	settled();
+	zebra_names_segment(9, true);
+	settled();
+	return zebra_heard("100 not 9, 200 not 9 | 100 forwarder 9, 200 forwarder 9") && !waits();
 }
 
 static bool said_in_two_messages(void)
@@ -1394,6 +1435,7 @@ int main(int argc, char **argv)
 		{ "zebra is told at once that another node forwards", said_not_at_once },
 		{ "zebra is told when a word is another one", said_when_it_changes },
 		{ "zebra is told for the life it named", said_for_the_life },
+		{ "each EVI has a wait of its own", said_behind_its_own_wait },
 		{ "zebra is told in two messages", said_in_two_messages },
 		{ "zebra is told into the socket's buffer", said_into_the_buffer },
 		{ "the connection breaks between two EVIs", said_until_the_connection_breaks },

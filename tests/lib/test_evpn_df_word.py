@@ -29,6 +29,8 @@ for line in (
     "planted: zebra tells what it holds before it has read what waits",
     "planted: a new zebra gets the word without the peer in front",
     "planted: the 3 s begin before the own route may leave",
+    "planted: this node opens before the routes of the peers are imported",
+    "planted: a life that waited for the hold waits for no import",
     "planted: the pass forgets an EVI it could not tell",
 ):
     TestEvpnDfWord.okfail(line)

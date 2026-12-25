@@ -113,17 +113,54 @@ extern enum evpn_df_extent evpn_df_extent(bool bypass, unsigned int evis, unsign
 /* ------------------------------------------------------------------ */
 
 /*
- * A segment waits 3 s for the ES routes of the others (RFC 7432 section 8.5),
- * once, from the moment this node's own route is out and may leave.
+ * An EVI waits 3 s for the routes of the others (RFC 7432 section 8.5), and until
+ * the others have the routes by which this node stands for it. So no two nodes open
+ * while each route arrives within that time.
+ *
+ * It does so only at the beginning of a segment, when the routes of all its EVIs
+ * are under way. The beginning is over when each EVI that is known has had its wait,
+ * so EVIs that come one behind the other are all part of it, and 60 s behind the
+ * first ES route at the latest: one that never gets its routes holds nobody up. An
+ * EVI that comes to stand later, since it is new or its port came back, opens at
+ * once: two nodes let its broadcast out for as long as its routes are under way.
  */
+#define EVPN_DF_WAIT_MS	 3000
+#define EVPN_DF_FIRST_MS 60000
+
 enum evpn_df_wait {
 	EVPN_DF_WAIT_BEFORE = 0,
 	EVPN_DF_WAIT_RUNS,
 	EVPN_DF_WAIT_OVER,
 };
 
-/* out: the route is in the table. may_leave: the instance sends its updates. */
-extern bool evpn_df_wait_begins(enum evpn_df_wait wait, bool out, bool may_leave);
+/* Zeroed: EVPN_DF_WAIT_BEFORE. The times are in ms, of any clock that never goes back. */
+struct evpn_df_timer {
+	enum evpn_df_wait wait;
+	/* EVPN_DF_WAIT_RUNS: when it began */
+	uint64_t since;
+};
+
+/*
+ * One look at the beginning of a segment. out: this node's ES route is in the table.
+ * may_leave: the instance sends its updates. It begins once, and ends here by its time.
+ */
+extern void evpn_df_first_look(struct evpn_df_timer *first, bool out, bool may_leave, uint64_t now);
+/*
+ * Behind the looks at the EVIs. evis: those that are known, none is no reason to end.
+ * served: those of them that had their wait, and whose bridge domains have the routes
+ * that came before them. started: more of them are not on their way from a zebra that
+ * still tells what it has, nor does this process still start.
+ */
+extern void evpn_df_first_end(struct evpn_df_timer *first, unsigned int evis, unsigned int served,
+			      bool started);
+/*
+ * One look at the wait of an EVI, behind the one at its segment. stands: this node
+ * stands for the EVI, by its own routes. One that does no more has no wait.
+ */
+extern void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
+			      bool stands, uint64_t now);
+/* The ms until a wait that runs is over, else 0. */
+extern unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
 
 /* What bgpd keeps at a local EVI of a segment. */
 struct evpn_df_teller {
@@ -153,6 +190,9 @@ struct evpn_df_tell_facts {
 	bool rd_awaited;
 	/* bgpd's own table still waits for the routes of the peers after a restart */
 	bool table_waits;
+	/* the routes that came before the bridge domain are not all in its table yet */
+	bool import_waits;
+	/* of the EVI */
 	enum evpn_df_wait wait;
 };
 
@@ -161,6 +201,7 @@ enum evpn_df_hold {
 	EVPN_DF_HOLD_NONE = 0,
 	EVPN_DF_HOLD_STALE,
 	EVPN_DF_HOLD_RD,
+	EVPN_DF_HOLD_IMPORT,
 	EVPN_DF_HOLD_TABLE,
 	EVPN_DF_HOLD_WAIT,
 };
@@ -169,6 +210,9 @@ enum evpn_df_hold {
  * What word waits for. EVPN_DF_WORD_NOT opens nothing and waits for no time. But
  * where zebra holds a word, that one is right until bgpd knows as much as its
  * predecessor did.
+ *
+ * The import holds a life that was released too: new route targets bring a new walk,
+ * and until its end this node may see nobody else.
  */
 extern enum evpn_df_hold evpn_df_hold(const struct evpn_df_teller *teller,
 				      const struct evpn_df_tell_facts *facts,

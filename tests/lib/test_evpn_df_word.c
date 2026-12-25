@@ -48,6 +48,8 @@ enum fault {
 	REPLAY_BEFORE_QUEUE,
 	PEER_NOT_IN_FRONT,
 	WAIT_BEFORE_LEAVE,
+	NO_IMPORT_HOLD,
+	RELEASED_FROM_IMPORT,
 	MARK_LOST,
 	FAULTS,
 };
@@ -68,6 +70,8 @@ static const char *const fault_text[] = {
 	[REPLAY_BEFORE_QUEUE] = "zebra tells what it holds before it has read what waits",
 	[PEER_NOT_IN_FRONT] = "a new zebra gets the word without the peer in front",
 	[WAIT_BEFORE_LEAVE] = "the 3 s begin before the own route may leave",
+	[NO_IMPORT_HOLD] = "this node opens before the routes of the peers are imported",
+	[RELEASED_FROM_IMPORT] = "a life that waited for the hold waits for no import",
 	[MARK_LOST] = "the pass forgets an EVI it could not tell",
 };
 
@@ -116,8 +120,9 @@ struct state {
 	/* bgpd. hold: its table waits. held_back: its updates may not leave yet */
 	uint8_t alive, sessions, hold, held_back, replay_open, complete_owed, rd_pass, rd, marked;
 	uint8_t peer_known, peers_to_all, peers_to_es;
-	uint8_t es, es_up, es_stale, b_es_number, wait, out;
-	uint8_t evi, evi_stale, b_ours, t_number, t_held, t_told, t_released;
+	uint8_t es, es_up, es_stale, b_es_number, first, wait, out;
+	/* importing: the bridge domain has no routes of the peers yet */
+	uint8_t importing, evi, evi_stale, b_ours, t_number, t_held, t_told, t_released;
 
 	/*
 	 * For the checks: the life now, the one the word was made for, the role that
@@ -346,6 +351,19 @@ static void teller_put(struct state *s, const struct evpn_df_teller *teller)
 	s->t_released = teller->released;
 }
 
+/* The looks at the two times. Each began at 0, now is the time that went by since. */
+static void b_look(struct state *s, uint64_t now)
+{
+	struct evpn_df_timer first = { .wait = s->first }, wait = { .wait = s->wait };
+
+	evpn_df_first_look(&first, s->out, !s->held_back || fault == WAIT_BEFORE_LEAVE, now);
+	evpn_df_wait_look(&wait, &first, s->evi && s->out, now);
+	evpn_df_first_end(&first, s->evi, wait.wait == EVPN_DF_WAIT_OVER && !s->importing,
+			  !s->hold && !s->replay_open);
+	s->first = first.wait;
+	s->wait = wait.wait;
+}
+
 static void b_route_settle(struct state *s)
 {
 	const bool out = s->es && s->es_up && s->entry && s->rd;
@@ -353,13 +371,13 @@ static void b_route_settle(struct state *s)
 	if (out != s->out)
 		s->marked = true;
 	s->out = out;
-	if (evpn_df_wait_begins(s->wait, s->out, !s->held_back || fault == WAIT_BEFORE_LEAVE))
-		s->wait = EVPN_DF_WAIT_RUNS;
+	b_look(s, 0);
 }
 
 static uint8_t b_elect(const struct state *s)
 {
-	return s->out && (!s->peer_known || s->b_ours) ? EVPN_DF_WORD_FORWARDER : EVPN_DF_WORD_NOT;
+	return s->out && (!s->peer_known || s->importing || s->b_ours) ? EVPN_DF_WORD_FORWARDER
+								       : EVPN_DF_WORD_NOT;
 }
 
 static bool b_may_tell(const struct state *s, const struct evpn_df_teller *teller, uint8_t word)
@@ -368,6 +386,8 @@ static bool b_may_tell(const struct state *s, const struct evpn_df_teller *telle
 		.stale = (s->es_stale || s->evi_stale) && fault != TOLD_WHILE_STALE,
 		.rd_awaited = s->rd_pass && !s->rd && fault != HOLD_WITHOUT_RD,
 		.table_waits = s->hold && fault != NO_HOLD,
+		.import_waits = s->importing && fault != NO_IMPORT_HOLD &&
+				(!teller->released || fault != RELEASED_FROM_IMPORT),
 		.wait = s->wait,
 	};
 
@@ -386,7 +406,7 @@ static void b_evi_ends(struct state *s)
 				       .value = EVPN_DF_WORD_NONE,
 				       .number = evpn_df_life(s->b_es_number, s->t_number) });
 	teller_put(s, &none);
-	s->evi = s->evi_stale = s->b_ours = s->served = 0;
+	s->evi = s->evi_stale = s->b_ours = s->served = s->wait = s->importing = 0;
 }
 
 static void b_es_ends(struct state *s)
@@ -394,7 +414,7 @@ static void b_es_ends(struct state *s)
 	s->es = s->es_up = s->es_stale = s->rd = 0;
 	b_route_settle(s);
 	b_evi_ends(s);
-	s->wait = EVPN_DF_WAIT_BEFORE;
+	s->first = EVPN_DF_WAIT_BEFORE;
 	s->b_es_number = s->peers_to_es = 0;
 }
 
@@ -409,7 +429,7 @@ static void b_es_add(struct state *s, const struct msg *msg)
 		s->served = false;
 	if (!s->es) {
 		s->es = s->rd_pass = true;
-		s->wait = EVPN_DF_WAIT_BEFORE;
+		s->first = EVPN_DF_WAIT_BEFORE;
 	}
 	evpn_df_teller_segment(&teller, same || fault == TOLD_KEPT);
 	teller_put(s, &teller);
@@ -433,9 +453,11 @@ static void b_evi_add(struct state *s, const struct msg *msg)
 	teller_put(s, &teller);
 	if (fault == TOLD_KEPT)
 		s->t_told = told;
+	s->importing |= !s->evi;
 	s->evi = s->marked = true;
 	s->evi_stale = false;
 	s->b_ours = msg->ours;
+	b_look(s, 0);
 }
 
 static bool step_bgpd_reads(struct state *s)
@@ -494,6 +516,8 @@ static bool step_pass(struct state *s)
 	}
 	if (word == EVPN_DF_WORD_FORWARDER && !teller.held && !teller.released && s->held_back)
 		bad("this node forwards before its own route can leave");
+	if (word == EVPN_DF_WORD_FORWARDER && s->importing)
+		bad("this node forwards before it can see the others");
 	if (s->peers_to_es && s->peer_known)
 		b_say(s, (struct msg){ .kind = PEER, .value = true });
 	s->peers_to_es = false;
@@ -560,7 +584,16 @@ static bool step_wait_over(struct state *s)
 {
 	if (s->wait != EVPN_DF_WAIT_RUNS || s->peer_known != s->peer)
 		return false;
-	s->wait = EVPN_DF_WAIT_OVER;
+	b_look(s, EVPN_DF_WAIT_MS);
+	return true;
+}
+
+/* By its time, which is longer than the wait of an EVI that began with it. */
+static bool step_first_over(struct state *s)
+{
+	if (s->first != EVPN_DF_WAIT_RUNS || s->wait == EVPN_DF_WAIT_RUNS)
+		return false;
+	b_look(s, EVPN_DF_FIRST_MS);
 	return true;
 }
 
@@ -569,6 +602,15 @@ static bool step_hold_over(struct state *s)
 	if (!s->hold || s->peer_known != s->peer)
 		return false;
 	s->hold = false;
+	return true;
+}
+
+static bool step_import_over(struct state *s)
+{
+	if (!s->importing)
+		return false;
+	s->importing = false;
+	s->marked = true;
 	return true;
 }
 
@@ -587,9 +629,9 @@ static bool step_complete(struct state *s)
 typedef bool (*step_fn)(struct state *s);
 
 static const step_fn steps[] = {
-	step_bgpd_reads,    step_zebra_reads, step_peer_route, step_rd_pass,
-	step_pass,	    step_bgpd_starts, step_evpn_runs,  step_replay,
-	step_updates_leave, step_complete,    step_wait_over,  step_hold_over,
+	step_bgpd_reads,  step_zebra_reads, step_peer_route, step_rd_pass,	 step_pass,
+	step_bgpd_starts, step_evpn_runs,   step_replay,     step_updates_leave, step_complete,
+	step_wait_over,	  step_first_over,  step_hold_over,  step_import_over,
 };
 
 /* ------------------------------------------------------------------ */
@@ -614,7 +656,8 @@ static void bgpd_ends(struct state *s, bool graceful)
 
 	s->alive = s->hold = s->held_back = s->replay_open = s->complete_owed = 0;
 	s->rd_pass = s->rd = s->marked = s->peer_known = s->peers_to_all = s->peers_to_es = 0;
-	s->es = s->es_up = s->es_stale = s->b_es_number = s->wait = s->out = 0;
+	s->es = s->es_up = s->es_stale = s->b_es_number = s->first = s->wait = s->out =
+		s->importing = 0;
 	s->evi = s->evi_stale = s->b_ours = s->served = s->let_go = 0;
 	s->t_number = s->t_held = s->t_told = s->t_released = 0;
 	s->session = s->replay_due = 0;
@@ -660,6 +703,8 @@ enum event {
 	EV_ENTRY,
 	EV_RD,
 	EV_BINDING,
+	/* the route targets are others: the table of the bridge domain is filled anew */
+	EV_IMPORT,
 	EV_REPLAY,
 	EV_PEER,
 	EV_BGPD_ENDS_GRACEFULLY,
@@ -746,6 +791,11 @@ static bool event_do(struct state *s, enum event event)
 		return true;
 	case EV_BINDING:
 		binding_changes(s);
+		return true;
+	case EV_IMPORT:
+		if (!s->evi || s->importing)
+			return false;
+		s->importing = s->marked = true;
 		return true;
 	case EV_REPLAY:
 		if (!s->told)
