@@ -428,6 +428,7 @@ static uint64_t asked_with(const struct world *w, unsigned int i, unsigned int e
 static struct evpn_ho_member member(const struct world *w, unsigned int i, unsigned int m,
 				    unsigned int e)
 {
+	const struct evpn_ho_left nothing = {};
 	const struct node *node = &w->node[i];
 	const struct evi *evi = &node->evi[e];
 	struct evpn_ho_path paths[PATHS * EVIS];
@@ -462,7 +463,8 @@ static struct evpn_ho_member member(const struct world *w, unsigned int i, unsig
 		}
 	if (form == UNRESOLVED_IS_GONE && node->unresolved >> m & 1)
 		count = 0;
-	evpn_ho_hear(&member, paths, count, evpn_ho_names(number(e, 0, 0)), asked_with(w, i, e));
+	evpn_ho_hear(&member, paths, count, &nothing, evpn_ho_names(number(e, 0, 0)),
+		     asked_with(w, i, e));
 	return member;
 }
 
@@ -1997,6 +1999,7 @@ static bool hidden(const struct evpn_ho_path *path, const struct evpn_ho_path *p
 /* Every two and three paths out of the words a member can say, for the EVI 7. */
 static bool paths_right(void)
 {
+	const struct evpn_ho_left nothing = {};
 	const uint64_t none = evpn_ho_number(7, 0), old = evpn_ho_number(7, 100),
 		       new = evpn_ho_next(old, 0), ours = evpn_ho_number(7, 500);
 	const struct evpn_ho_path says[] = {
@@ -2043,13 +2046,13 @@ static bool paths_right(void)
 			if (path[i].question == new || !asks)
 				asks = path[i].question;
 		}
-		evpn_ho_hear(&member, path, paths, 7, ours);
+		evpn_ho_hear(&member, path, paths, &nothing, 7, ours);
 		if (!member.here || !member.heard || member.mark != mark || member.p != open ||
 		    member.question != asks ||
 		    member.answer != (answered && !open && !asks ? ours : 0))
 			return false;
 		/* a node that asks nothing has no answer */
-		evpn_ho_hear(&member, path, paths, 7, 0);
+		evpn_ho_hear(&member, path, paths, &nothing, 7, 0);
 		if (member.answer || member.p != any_open)
 			return false;
 	}

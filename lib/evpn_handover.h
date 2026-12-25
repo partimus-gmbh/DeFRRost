@@ -102,6 +102,11 @@ struct evpn_ho_path {
 	 */
 	uint64_t question;
 	uint64_t answer;
+	/*
+	 * the goodbye, with the mark: that node is closed and gives the EVI up. question is its
+	 * last one here too, and asks nothing
+	 */
+	bool bye;
 };
 
 /*
@@ -111,6 +116,29 @@ struct evpn_ho_path {
  */
 extern bool evpn_ho_wanted(const struct evpn_ho_path *path, uint32_t v, bool other_here);
 
+/*
+ * What the paths of a member that ended leave behind, for as long as its record. The end of a
+ * path tells nothing about that node: what the path said last stands until a word that is
+ * certainly younger. No order of numbers is used, a node that started anew has others.
+ * Zeroed: nothing.
+ */
+struct evpn_ho_left {
+	/* one said goodbye, with this last question */
+	bool bye;
+	uint64_t last;
+	/* one said that it asks or is open, with this question. 0: it had none, or there were two */
+	bool open;
+	uint64_t question;
+};
+
+/*
+ * Before the path number i is written, or ends (now is NULL). paths are all of the member,
+ * with that one as it was.
+ */
+extern void evpn_ho_leaves_behind(struct evpn_ho_left *left, const struct evpn_ho_path *paths,
+				  unsigned int count, unsigned int i,
+				  const struct evpn_ho_path *now, uint32_t v);
+
 struct evpn_ho_member {
 	/* a path of it is here */
 	bool here;
@@ -118,6 +146,8 @@ struct evpn_ho_member {
 	bool heard;
 	bool mark;
 	bool p;
+	/* it gave the EVI up, and nothing says that it may be back: it does not stand for it */
+	bool bye;
 	/* its address is lower than this node's */
 	bool lower;
 	/* that it asks with, 0: nothing */
@@ -133,9 +163,14 @@ struct evpn_ho_member {
  * One path can be behind another. So what holds a node back counts on any of them, but for
  * what an answer with the number this node asks with, ours, shows to be over. The answer
  * counts only if nothing holds back.
+ *
+ * A goodbye counts if each word of being open or asking, on a path or in left, has the number
+ * that a goodbye names: that question is over. Any other number can be older or younger, and
+ * the goodbye counts for nothing then: the waits by time run.
  */
 extern void evpn_ho_hear(struct evpn_ho_member *member, const struct evpn_ho_path *paths,
-			 unsigned int count, uint32_t v, uint64_t ours);
+			 unsigned int count, const struct evpn_ho_left *left, uint32_t v,
+			 uint64_t ours);
 
 /* ------------------------------------------------------------------ */
 /* the machine of a node for one EVI of a segment                     */
@@ -222,6 +257,8 @@ enum evpn_ho_clear {
 	/* it was not here, or its record is over */
 	EVPN_HO_UNHEARD,
 	EVPN_HO_ANSWERED,
+	/* it said goodbye, here or gone */
+	EVPN_HO_LEFT,
 	/* these by time */
 	EVPN_HO_GONE,
 	EVPN_HO_NO_MARK,
@@ -311,6 +348,12 @@ enum evpn_ho_es_does {
 	EVPN_HO_ES_CHANGES,
 };
 
+/* The port is given up, whatever its EVIs do. */
+static inline bool evpn_ho_es_leaves(const struct evpn_ho_es_facts *facts)
+{
+	return facts->port == EVPN_HO_PORT_DOWN || facts->disabled;
+}
+
 struct evpn_ho_es_out {
 	enum evpn_ho_es_does does;
 	/* the EVIs may be open */
@@ -326,6 +369,48 @@ struct evpn_ho_es_out {
  */
 extern void evpn_ho_es_step(struct evpn_ho_es *es, const struct evpn_ho_es_facts *facts,
 			    struct evpn_ho_es_out *out);
+
+/* ------------------------------------------------------------------ */
+/* the farewell of one EVI                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The goodbye takes the place of the EVI's route, and the withdrawal comes behind it, or BGP
+ * would send the withdrawal first. One for each EVI, whatever the others of the segment do
+ * and whether the ES route is still out. Whoever holds the farewell owns the route.
+ */
+#define EVPN_HO_FAREWELL_MS 1000
+
+struct evpn_ho_farewell {
+	/* the goodbye is out since, 0: it is not */
+	int64_t since;
+};
+
+struct evpn_ho_farewell_facts {
+	int64_t now;
+	/* the EVI is at the port, and evpn_ho_es_leaves() is false */
+	bool wanted;
+	/* evpn_ho_is_closed() */
+	bool closed;
+	/* its route is out, a goodbye or not */
+	bool out;
+	/* a route that is no goodbye may go out: the segment's are, and this EVI's own wait is over */
+	bool ready;
+};
+
+enum evpn_ho_farewell_does {
+	EVPN_HO_FAREWELL_KEEPS = 0,
+	/* the route says goodbye, with evpn_ho_state.last */
+	EVPN_HO_FAREWELL_SAYS,
+	EVPN_HO_FAREWELL_WITHDRAWS,
+	/* the EVI's own word takes the place of the goodbye, and its waits begin */
+	EVPN_HO_FAREWELL_ENDS,
+};
+
+/* wake: when to step again if nothing happens, 0: never */
+extern enum evpn_ho_farewell_does evpn_ho_farewell_step(struct evpn_ho_farewell *farewell,
+							const struct evpn_ho_farewell_facts *facts,
+							int64_t *wake);
 
 #ifdef __cplusplus
 }

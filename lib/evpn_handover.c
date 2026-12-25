@@ -82,8 +82,82 @@ static bool evpn_ho_is_over(const struct evpn_ho_path *path, const struct evpn_h
 	return false;
 }
 
+static bool evpn_ho_is_named(const struct evpn_ho_path *path, uint32_t v)
+{
+	return path->mark && evpn_ho_names(path->question) == v;
+}
+
+/* It says that it is open, or asks. */
+static bool evpn_ho_holds_back(const struct evpn_ho_path *path)
+{
+	return path->p || (path->mark && !path->bye && evpn_ho_asks(path->question) &&
+			   !evpn_ho_asks(path->answer));
+}
+
+void evpn_ho_leaves_behind(struct evpn_ho_left *left, const struct evpn_ho_path *paths,
+			   unsigned int count, unsigned int i, const struct evpn_ho_path *now,
+			   uint32_t v)
+{
+	const struct evpn_ho_path *path = &paths[i];
+	uint64_t question;
+
+	if (now) {
+		/* it is back, or this path has come so far that what follows on it is younger */
+		left->bye &= now->bye;
+		if (evpn_ho_is_named(now, v) && evpn_ho_asks(left->question) &&
+		    now->question == left->question)
+			left->open = false;
+		return;
+	}
+	if (evpn_ho_is_named(path, v) && path->bye) {
+		if (!left->bye || evpn_ho_later(path->question, left->last))
+			left->last = path->question;
+		left->bye = true;
+		return;
+	}
+	if (!evpn_ho_holds_back(path))
+		return;
+	question = evpn_ho_is_named(path, v) && evpn_ho_asks(path->question) ? path->question : 0;
+	for (unsigned int j = 0; question && j < count; j++)
+		if (j != i && evpn_ho_is_named(&paths[j], v) && paths[j].question == question)
+			return;
+	left->question = left->open && left->question != question ? 0 : question;
+	left->open = true;
+}
+
+/* Whether a goodbye names question. */
+static bool evpn_ho_is_ended(uint64_t question, const struct evpn_ho_path *paths,
+			     unsigned int count, const struct evpn_ho_left *left, uint32_t v)
+{
+	if (!evpn_ho_asks(question))
+		return false;
+	for (unsigned int i = 0; i < count; i++)
+		if (evpn_ho_is_named(&paths[i], v) && paths[i].bye && paths[i].question == question)
+			return true;
+	return left->bye && left->last == question;
+}
+
+static bool evpn_ho_has_left(const struct evpn_ho_path *paths, unsigned int count,
+			     const struct evpn_ho_left *left, uint32_t v)
+{
+	bool bye = left->bye;
+
+	if (left->open && !evpn_ho_is_ended(left->question, paths, count, left, v))
+		return false;
+	for (unsigned int i = 0; i < count; i++) {
+		bye |= evpn_ho_is_named(&paths[i], v) && paths[i].bye;
+		if (!paths[i].mark)
+			return false;
+		if (evpn_ho_holds_back(&paths[i]) &&
+		    (!evpn_ho_is_named(&paths[i], v) ||
+		     !evpn_ho_is_ended(paths[i].question, paths, count, left, v)))
+			return false;
+	}
+	return bye;
+}
+
 void evpn_ho_hear(struct evpn_ho_member *member, const struct evpn_ho_path *paths,
-		  unsigned int count, uint32_t v, uint64_t ours)
+		  unsigned int count, const struct evpn_ho_left *left, uint32_t v, uint64_t ours)
 {
 	bool answered = false;
 
@@ -91,17 +165,18 @@ void evpn_ho_hear(struct evpn_ho_member *member, const struct evpn_ho_path *path
 	member->heard |= member->here;
 	member->mark = member->p = false;
 	member->question = member->answer = 0;
+	member->bye = evpn_ho_has_left(paths, count, left, v);
 
 	for (unsigned int i = 0; i < count; i++) {
 		const struct evpn_ho_path *path = &paths[i];
-		const bool named = path->mark && evpn_ho_names(path->question) == v;
 
 		member->mark |= path->mark;
-		answered |= named && evpn_ho_asks(ours) && path->answer == ours;
-		if (evpn_ho_is_over(path, paths, count, v, ours))
+		answered |= evpn_ho_is_named(path, v) && evpn_ho_asks(ours) && path->answer == ours;
+		if (member->bye || !evpn_ho_holds_back(path) ||
+		    evpn_ho_is_over(path, paths, count, v, ours))
 			continue;
 		member->p |= path->p;
-		if (named && evpn_ho_asks(path->question) && !evpn_ho_asks(path->answer) &&
+		if (evpn_ho_is_named(path, v) && evpn_ho_asks(path->question) &&
 		    (!member->question || evpn_ho_later(path->question, member->question)))
 			member->question = path->question;
 	}
@@ -119,6 +194,8 @@ enum evpn_ho_clear evpn_ho_clear(const struct evpn_ho_state *state,
 	*due = 0;
 	if (!member->heard)
 		return EVPN_HO_UNHEARD;
+	if (member->bye)
+		return EVPN_HO_LEFT;
 	if (!member->here) {
 		by_time = EVPN_HO_GONE;
 		ends = member->changed_at + EVPN_HO_WAIT_MS;
@@ -315,7 +392,7 @@ void evpn_ho_step(struct evpn_ho_state *state, const struct evpn_ho_facts *facts
 void evpn_ho_es_step(struct evpn_ho_es *es, const struct evpn_ho_es_facts *facts,
 		     struct evpn_ho_es_out *out)
 {
-	const bool down = facts->port == EVPN_HO_PORT_DOWN, leaves = down || facts->disabled;
+	const bool down = facts->port == EVPN_HO_PORT_DOWN, leaves = evpn_ho_es_leaves(facts);
 
 	*out = (struct evpn_ho_es_out){};
 	if (!down)
@@ -356,4 +433,27 @@ void evpn_ho_es_step(struct evpn_ho_es *es, const struct evpn_ho_es_facts *facts
 		es->single_active = facts->single_active;
 	}
 	out->may = true;
+}
+
+/* A reason to publish that ends again leaves the goodbye and its time as they are. */
+enum evpn_ho_farewell_does evpn_ho_farewell_step(struct evpn_ho_farewell *farewell,
+						 const struct evpn_ho_farewell_facts *facts,
+						 int64_t *wake)
+{
+	const int64_t ends = farewell->since + EVPN_HO_FAREWELL_MS;
+
+	*wake = 0;
+	if (!farewell->since) {
+		if (facts->wanted || !facts->out || !facts->closed)
+			return EVPN_HO_FAREWELL_KEEPS;
+		farewell->since = facts->now;
+		*wake = facts->now + EVPN_HO_FAREWELL_MS;
+		return EVPN_HO_FAREWELL_SAYS;
+	}
+	if (facts->wanted ? !facts->ready : facts->now < ends) {
+		*wake = facts->wanted ? 0 : ends;
+		return EVPN_HO_FAREWELL_KEEPS;
+	}
+	farewell->since = 0;
+	return facts->wanted ? EVPN_HO_FAREWELL_ENDS : EVPN_HO_FAREWELL_WITHDRAWS;
 }
