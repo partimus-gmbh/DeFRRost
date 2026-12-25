@@ -16,6 +16,7 @@ other none, each frame comes to the other side once and no frame of the site
 comes back to it. The Ruler counts all frames, at the site and at h3.
 """
 
+import os
 import time
 
 from lib import topotest
@@ -260,3 +261,33 @@ def sub_interfaces_stay_closed(tgen):
             assert result is None, result
     once(ruler)
     assert came(ruler, FAR, "h1") == {} and came(ruler, "sw", FAR) == {}, str(ruler)
+
+
+def sub_interfaces_are_told(tgen):
+    "zebra of each leaf says in the show and in one line of its log why it is dark."
+    for name in BOTH:
+        leaf = tgen.gears[name]
+
+        def check():
+            shown = zebra_segment(leaf).get("bumFilter", {})
+            have = (shown.get("state"), shown.get("reason"))
+            want = (
+                "enforced",
+                "the VLAN of sub-interface %s.%d stays closed, the segment has no EVI"
+                " of br%d" % (ES_PORT, VLANS[0], VLANS[0]),
+            )
+            return None if have == want else have
+
+        within(10, check, "the show of " + name)
+        with open(os.path.join(leaf.gearlogdir, "zebra.log"), encoding="utf-8") as log:
+            told = [line for line in log if "stays CLOSED" in line]
+        assert len(told) == 1, told
+        assert (
+            "%s.%d of the port is in bridge br%d"
+            % (
+                ES_PORT,
+                VLANS[0],
+                VLANS[0],
+            )
+            in told[0]
+        )

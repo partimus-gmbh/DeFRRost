@@ -34,3 +34,7 @@ def tgen(request):
 def test_sub_interfaces_stay_closed(tgen):
     end_the_loops(tgen)
     cases.sub_interfaces_stay_closed(tgen)
+
+
+def test_zebra_tells_it(tgen):
+    cases.sub_interfaces_are_told(tgen)
