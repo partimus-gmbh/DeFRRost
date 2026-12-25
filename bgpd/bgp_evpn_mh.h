@@ -447,7 +447,7 @@ extern void bgp_evpn_es_cleanup_routes(struct bgp *bgp);
 extern void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp);
 void bgp_evpn_vni_es_init(struct evpn_bd *vpn);
 void bgp_evpn_vni_es_cleanup(struct evpn_bd *vpn);
-extern void bgp_evpn_vni_remote_es_evi_flush(struct evpn_bd *vpn);
+extern void bgp_evpn_vni_es_evi_end(struct evpn_bd *vpn);
 void bgp_evpn_es_show_esi(struct vty *vty, esi_t *esi, bool uj);
 void bgp_evpn_es_show(struct vty *vty, bool uj, bool detail);
 void bgp_evpn_es_evi_show_vni(struct vty *vty, vni_t vni,
