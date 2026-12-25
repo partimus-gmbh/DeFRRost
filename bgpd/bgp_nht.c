@@ -234,8 +234,11 @@ static void bgp_nht_entry_answer_ended(struct bgp_nexthop_cache *bnc)
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED);
 	bnc->answered_conn = 0;
-	LIST_FOREACH (peer, &bnc->peers, nht_thread)
+	LIST_FOREACH (peer, &bnc->peers, nht_thread) {
 		bgp_peer_nht_event(peer, BGP_PEER_NHT_LOST);
+		/* not known is not down */
+		bgp_evpn_lease_session(peer);
+	}
 }
 
 /* zebra, or the interface the entry is tracked by, has said what it asks */
