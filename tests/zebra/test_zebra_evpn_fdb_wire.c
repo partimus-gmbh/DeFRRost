@@ -876,7 +876,7 @@ static void kernel_says(void)
 	struct ethaddr read = addr;
 
 	learned(access_port);
-	zebra_vxlan_leftover_of_local_mac(vx, evpn->vni, &addr, 0);
+	zebra_vxlan_leftover_of_local_mac(vx, evpn->vni, &addr, NULL);
 	check("an own row of a MAC that is here", "dev none", "none", "none");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check("the MAC here goes", "", "none", "none");
