@@ -138,6 +138,13 @@ extern void bgp_unlink_nexthop(struct bgp_path_info *p);
  * bgp_find_or_add_nexthop() for the neighbor, let go here.
  */
 extern void bgp_nht_peer_release(struct peer *peer);
+/*
+ * Whether only a connected route makes the next hop of the neighbor good, and
+ * that of a route it sent in the family safi: a single-hop external neighbor
+ * whose connected check is on.
+ */
+extern bool bgp_peer_needs_connected(const struct peer *peer);
+extern bool bgp_path_needs_connected(const struct peer *peer, safi_t safi);
 /* As path_nh_map() for a path: both sides of the reference, NULL for none. Frees no entry. */
 extern void peer_nh_map(struct peer *peer, struct bgp_nexthop_cache *bnc);
 

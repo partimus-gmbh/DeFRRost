@@ -318,7 +318,9 @@ static struct {
 	struct event *t_retry;
 	/*
 	 * The full replay asked again after one whose kernel reads failed,
-	 * and the interval before it (0: the last full replay was complete).
+	 * and the interval before it. From the DONE of the incomplete one to
+	 * that of a complete one it is not 0: what zebra owes is open while
+	 * the retry waits, and while it is asked.
 	 */
 	struct event *t_replay_again;
 	uint32_t replay_again_ms;
@@ -3132,7 +3134,9 @@ void bgp_model_evpn_vrf_changed(const struct vrf *vrf)
 		return;
 	base = mevpn_base();
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
-		if (!mevpn_observed(bd) || strcmp(bd->vrf, vrf->name))
+		/* the verdict on its SVI asks the tenant's VRF and the one with the SVI's number */
+		if (!mevpn_observed(bd) ||
+		    (strcmp(bd->vrf, vrf->name) && bd->tenant_vrf_id != vrf->vrf_id))
 			continue;
 		at = mevpn_at_of(base, bd);
 		mevpn_evaluate(bd, &at);
@@ -3340,5 +3344,6 @@ bool bgp_model_evpn_replay_open(void)
 {
 	const struct bgp *base = mevpn.on ? mevpn_base() : NULL;
 
-	return base && (mevpn.replay_all || (base->evpn_info && base->evpn_info->zebra_sync_id));
+	return base && (mevpn.replay_all || mevpn.replay_again_ms ||
+			(base->evpn_info && base->evpn_info->zebra_sync_id));
 }

@@ -98,6 +98,31 @@ static const char *bgp_path_info_nexthop_vrf(const struct bgp_path_info *path)
 	return bgp_orig->name;
 }
 
+int bgp_attr_nexthop_cmp(const struct attr *attr1, const struct attr *attr2)
+{
+	bool ll1 = bgp_attr_nexthop_uses_ll(attr1), ll2 = bgp_attr_nexthop_uses_ll(attr2);
+	bool v6 = bgp_attr_nexthop_is_ipv6(attr1);
+	int compare;
+
+	compare = IPV4_ADDR_CMP(&attr1->nexthop, &attr2->nexthop);
+	if (!compare)
+		compare = numcmp(v6, bgp_attr_nexthop_is_ipv6(attr2));
+	if (compare)
+		return compare;
+	if (!v6)
+		return IPV4_ADDR_CMP(bgp_attr_nexthop_ipv4(attr1), bgp_attr_nexthop_ipv4(attr2));
+
+	compare = IPV6_ADDR_CMP(ll1 ? &attr1->mp_nexthop_local : &attr1->mp_nexthop_global,
+				ll2 ? &attr2->mp_nexthop_local : &attr2->mp_nexthop_global);
+	/* one neighbor sends a link-local next hop too, the other one does not */
+	if (!compare)
+		compare = numcmp(attr1->mp_nexthop_len, attr2->mp_nexthop_len);
+	/* one link-local address on two links is two next hops */
+	if (!compare)
+		compare = numcmp(ll1, ll2);
+	return compare;
+}
+
 /*
  * bgp_path_info_nexthop_cmp
  *
@@ -108,30 +133,12 @@ static const char *bgp_path_info_nexthop_vrf(const struct bgp_path_info *path)
 int bgp_path_info_nexthop_cmp(struct bgp_path_info *bpi1, struct bgp_path_info *bpi2)
 {
 	const struct attr *attr1 = bpi1->attr, *attr2 = bpi2->attr;
-	bool ll1 = bgp_attr_nexthop_uses_ll(attr1), ll2 = bgp_attr_nexthop_uses_ll(attr2);
-	bool v6 = bgp_attr_nexthop_is_ipv6(attr1);
-	int compare;
+	int compare = bgp_attr_nexthop_cmp(attr1, attr2);
 
-	compare = IPV4_ADDR_CMP(&attr1->nexthop, &attr2->nexthop);
-	if (!compare)
-		compare = numcmp(v6, bgp_attr_nexthop_is_ipv6(attr2));
-	if (compare)
-		return compare;
-
-	if (v6) {
-		compare = IPV6_ADDR_CMP(ll1 ? &attr1->mp_nexthop_local : &attr1->mp_nexthop_global,
-					ll2 ? &attr2->mp_nexthop_local : &attr2->mp_nexthop_global);
-		/* one neighbor sends a link-local next hop too, the other one does not */
-		if (!compare)
-			compare = numcmp(attr1->mp_nexthop_len, attr2->mp_nexthop_len);
-		/* one link-local address on two links is two next hops */
-		if (!compare)
-			compare = numcmp(ll1, ll2);
-		if (!compare && ll1)
-			compare = strcmp(bpi1->peer->ifp ? bpi1->peer->ifp->name : "",
-					 bpi2->peer->ifp ? bpi2->peer->ifp->name : "");
-	} else
-		compare = IPV4_ADDR_CMP(bgp_attr_nexthop_ipv4(attr1), bgp_attr_nexthop_ipv4(attr2));
+	/* the address is link-local for both, or for none */
+	if (!compare && bgp_attr_nexthop_is_ipv6(attr1) && bgp_attr_nexthop_uses_ll(attr1))
+		compare = strcmp(bpi1->peer->ifp ? bpi1->peer->ifp->name : "",
+				 bpi2->peer->ifp ? bpi2->peer->ifp->name : "");
 	if (compare)
 		return compare;
 

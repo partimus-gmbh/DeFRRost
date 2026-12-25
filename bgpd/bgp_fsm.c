@@ -105,7 +105,6 @@ static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool
 
 bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
 {
-	int connected = 0;
 	struct bgp *bgp = peer->bgp;
 
 	/*
@@ -120,13 +119,9 @@ bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
 	if (ev == BGP_PEER_NHT_TAKEOVER && !peer->nht_entry)
 		ev = BGP_PEER_NHT_TAKEOVER_ATTACHED;
 
-	if (peer->sort == BGP_PEER_EBGP && peer->ttl == BGP_DEFAULT_TTL &&
-	    !CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK) &&
-	    !CHECK_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK))
-		connected = 1;
-
 	bgp_find_or_add_nexthop(bgp, bgp, family2afi(peer->connection->su.sa.sa_family),
-				SAFI_UNICAST, NULL, peer, connected, NULL, NULL);
+				SAFI_UNICAST, NULL, peer, bgp_peer_needs_connected(peer), NULL,
+				NULL);
 	return bgp_peer_nht_event(peer, ev).go;
 }
 
@@ -175,6 +170,7 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	safi_t safi;
 	enum bgp_fsm_events last_evt, last_maj_evt;
 	struct peer_connection *keeper, *going_away;
+	bool hop_limit_set;
 
 	assert(from_peer != NULL);
 
@@ -311,7 +307,7 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	 * The last events are swapped, the statistics moved
 	 * (peer_xfer_stats()).
 	 */
-	peer_session_take(peer, from_peer);
+	hop_limit_set = peer_session_take(peer, from_peer);
 	peer->v_holdtime = from_peer->v_holdtime;
 	peer->v_keepalive = from_peer->v_keepalive;
 	peer->v_gr_restart = from_peer->v_gr_restart;
@@ -373,6 +369,11 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 			from_peer->addpath_paths_limit[afi][safi].receive;
 	}
 
+	if (!hop_limit_set) {
+		BGP_EVENT_ADD(going_away, BGP_Stop);
+		BGP_EVENT_ADD(keeper, BGP_Stop);
+		return NULL;
+	}
 	if (bgp_getsockname(keeper) < 0) {
 		flog_err(EC_LIB_SOCKET,
 			 "%%bgp_getsockname() failed for %s peer %s fd %d (from_peer fd %d)",
@@ -504,9 +505,11 @@ void bgp_timer_set(struct peer_connection *connection)
 		   connect timer is expired, change status to Connect. */
 		event_cancel(&connection->t_start);
 		/* If peer is passive mode or held by BFD strict mode, do not set
-		 * connect timer.
+		 * connect timer. Nor when the next attempt is queued already: it
+		 * sets the timer itself, for its whole time.
 		 */
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE) ||
+		if (event_is_scheduled(connection->t_nht_retry) ||
+		    CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE) ||
 		    CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) ||
 		    CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD)) {
 			event_cancel(&connection->t_connect);

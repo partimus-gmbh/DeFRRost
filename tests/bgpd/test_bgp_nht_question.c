@@ -664,6 +664,64 @@ static void connected_case(void)
 	end();
 }
 
+/* a neighbor asks for less, and a route of another one holds the same entry */
+static void connected_route_case(void)
+{
+	enum bgp_peer_sort sort;
+	struct peer *peer, *other;
+	int ttl;
+
+	begin("a connected route that a route requires, and a neighbor no longer");
+	fixture(RIB_ROUTE);
+	UNSET_FLAG(red->flags, BGP_FLAG_EBGP_REQUIRES_POLICY);
+	peer = neighbor(NEIGHBOR);
+	other = neighbor(NEIGHBOR_6);
+	sort = other->sort;
+	ttl = other->ttl;
+	other->sort = BGP_PEER_EBGP;
+	other->ttl = BGP_DEFAULT_TTL;
+
+	neighbor_starts(peer, true);
+	route(other, "203.0.113.0/24", NEIGHBOR, 0);
+	check("the route is on the neighbor's entry",
+	      path("203.0.113.0/24") &&
+		      path("203.0.113.0/24")->nexthop == entry(red, NEIGHBOR_HOST, 0, 0));
+	nsent = 0;
+	neighbor_starts(peer, false);
+	check("the neighbor no longer requires it: the route does", nsent == 0);
+	check("one question for a connected route", holders(red, NEIGHBOR_HOST, CONNECTED) == 1);
+	check_requests("the route requires it");
+
+	SET_FLAG(other->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK);
+	neighbor_starts(peer, false);
+	check("the route's neighbor is not checked: nobody requires it",
+	      nsent == 2 && registers(0, NEIGHBOR_HOST, PLAIN) &&
+		      unregisters(1, NEIGHBOR_HOST, CONNECTED));
+	UNSET_FLAG(other->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK);
+
+	neighbor_starts(peer, true);
+	route(other, "203.0.113.0/24", "203.0.113.9", 0);
+	nsent = 0;
+	neighbor_starts(peer, false);
+	check("the route has left the entry: nobody requires it",
+	      nsent == 2 && registers(0, NEIGHBOR_HOST, PLAIN) &&
+		      unregisters(1, NEIGHBOR_HOST, CONNECTED));
+
+	/* routes that require nothing leave the neighbor its answer */
+	neighbor_starts(peer, true);
+	other->sort = BGP_PEER_IBGP;
+	route(other, "203.0.113.0/24", NEIGHBOR, 0);
+	nsent = 0;
+	neighbor_starts(peer, false);
+	check("a route of an internal neighbor requires nothing",
+	      nsent == 2 && registers(0, NEIGHBOR_HOST, PLAIN) &&
+		      unregisters(1, NEIGHBOR_HOST, CONNECTED));
+	check_requests("nobody requires it");
+	other->sort = sort;
+	other->ttl = ttl;
+	end();
+}
+
 #define UNSPECIFIED   "0.0.0.0/32"
 #define UNSPECIFIED_6 "::/128"
 
@@ -966,6 +1024,7 @@ int main(void)
 	network_goes_case();
 	scoped_stays_case();
 	connected_case();
+	connected_route_case();
 	unspecified_before_case();
 	unspecified_after_case();
 	martian_refused_case();

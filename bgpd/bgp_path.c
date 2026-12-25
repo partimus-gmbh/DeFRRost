@@ -15,6 +15,7 @@
 #include "bgpd/bgp_copy.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_label.h"
+#include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_path.h"
@@ -436,6 +437,28 @@ static void bgp_path_upa_follow(struct bgp_dest *dest, struct bgp_path_info *pi)
 }
 
 /*
+ * The last step of the selection orders the copies of two sources by the
+ * sources, so a copy moves with the next hop of its source, also one whose own
+ * attribute stays. An import into a table of a VNI or of a segment is none of
+ * those: it carries the next hop of its source.
+ */
+static void bgp_path_copies_moved(const struct bgp_path_info *source)
+{
+	const struct bgp_table *table;
+	struct bgp_copy_link *link;
+
+	if (!source->copies)
+		return;
+	frr_each (bgp_copy_links, &source->copies->links, link) {
+		table = bgp_dest_table(link->copy->net);
+		if (table->safi != SAFI_UNICAST && table->safi != SAFI_MPLS_VPN)
+			continue;
+		bgp_process(table->bgp, link->copy->net, link->copy, table->afi, table->safi);
+		bgp_path_copies_moved(link->copy);
+	}
+}
+
+/*
  * The only writer of a path's attribute. A derived copy of the path, as the
  * VPN export copy that vpn_leak_from_vrf_update() makes, is owned by the
  * pass that makes it: a caller that changes an input of that pass runs the
@@ -453,6 +476,8 @@ static void bgp_path_upa_follow(struct bgp_dest *dest, struct bgp_path_info *pi)
 void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr,
 		       unsigned int how)
 {
+	const bool moves = pi->copies && bgp_attr_nexthop_cmp(pi->attr, attr);
+
 	/* the aggregates count what a path carries: out under the old attribute, in under the new */
 	bgp_path_aggregates_take(dest, pi, false);
 	bgp_attr_unintern(&pi->attr_w);
@@ -461,6 +486,8 @@ void bgp_path_attr_set(struct bgp_dest *dest, struct bgp_path_info *pi, struct a
 	bgp_path_aggregates_take(dest, pi, true);
 
 	bgp_path_route_changed(dest, pi);
+	if (moves)
+		bgp_path_copies_moved(pi);
 }
 
 bool bgp_path_labels_set(struct bgp_dest *dest, struct bgp_path_info *pi,

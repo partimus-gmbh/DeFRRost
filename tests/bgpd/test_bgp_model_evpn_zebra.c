@@ -84,6 +84,7 @@ static const struct frr_yang_module_info *const modules[] = {
 #define RED_ID	 10
 #define BLUE_ID	 11
 #define OTHER_ID 12
+#define GREEN_ID 13
 
 static struct bgp *base;
 static struct ipaddr vtep;
@@ -105,6 +106,9 @@ static unsigned int nsent;
 
 /* how many peers of segments the last 'P' told zebra of */
 static unsigned int peers_told;
+
+/* how many peers of segments ended since the messages were forgotten */
+static unsigned int peers_ended;
 
 /* the messages logged that hold the text watched (log_watch()) */
 static struct zlog_target capture;
@@ -140,8 +144,10 @@ void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named)
 enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 {
 	/* the command is the end of the header */
-	if (stream_getw_from(zclient->obuf, ZEBRA_HEADER_SIZE - 2) == ZEBRA_REMOTE_ES_VTEP_ADD)
-		peers_told++;
+	const uint16_t cmd = stream_getw_from(zclient->obuf, ZEBRA_HEADER_SIZE - 2);
+
+	peers_told += cmd == ZEBRA_REMOTE_ES_VTEP_ADD;
+	peers_ended += cmd == ZEBRA_REMOTE_ES_VTEP_DEL;
 	return ZCLIENT_SEND_SUCCESS;
 }
 
@@ -195,6 +201,16 @@ void __wrap__event_add_timer(const struct xref_eventsched *xref, struct event_lo
 	__real__event_add_timer(xref, loop, func, arg, timer, t_ptr);
 }
 
+/* The full replay asked again after an incomplete one does not wait its time. */
+void __wrap__event_add_timer_msec(const struct xref_eventsched *xref, struct event_loop *loop,
+				  void (*func)(struct event *), void *arg, long timer,
+				  struct event **t_ptr)
+{
+	if (!strcmp(xref->funcname, "mevpn_replay_again"))
+		timer = 0;
+	__real__event_add_timer_msec(xref, loop, func, arg, timer, t_ptr);
+}
+
 static bool time_runs(void)
 {
 	return held_time && *held_time;
@@ -220,6 +236,7 @@ static void sent_forget(void)
 {
 	memset(sent, 0, sizeof(sent));
 	nsent = 0;
+	peers_ended = 0;
 }
 
 static void capture_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
@@ -470,6 +487,17 @@ static void echo(void)
 	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
 }
 
+/* The DONE of the last full request, and the echo of its SYNC: is the replay open behind them? */
+static bool open_behind(bool complete)
+{
+	if (!bgp_model_evpn_replay_all_done(base->vrf_id, 1, complete,
+					    last_id(ZAPI_EVPN_REPLAY_ALL, 0)))
+		return true;
+	bgp_evpn_zebra_replay_done(base, complete);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	return bgp_model_evpn_replay_open();
+}
+
 /* bd100 and bd200 live in RED, nothing asked of them since. */
 static void fresh(void)
 {
@@ -640,12 +668,12 @@ static bool ead_es_names(const char *text, vni_t vni)
 	return false;
 }
 
-/* A route of the peer for SEGMENT1 comes into bd100, or goes: EAD per EVI or,
- * by its tag, EAD per ES.
+/* A route of the peer for SEGMENT1 comes into the bridge domain of vni, or goes:
+ * EAD per EVI or, by its tag, EAD per ES.
  */
-static void peer_ead(uint32_t eth_tag, bool present)
+static void peer_ead_in(vni_t vni, uint32_t eth_tag, bool present)
 {
-	struct evpn_bd *vpn = evpn_bd_lookup(base, 100);
+	struct evpn_bd *vpn = evpn_bd_lookup(base, vni);
 	struct attr attr = {};
 	struct bgp_path_info pi = { .attr = &attr };
 	struct prefix_evpn p;
@@ -661,6 +689,11 @@ static void peer_ead(uint32_t eth_tag, bool present)
 		bgp_evpn_remote_es_evi_add(base, vpn, &p, &pi);
 	else
 		bgp_evpn_remote_es_evi_del(base, vpn, &p, &pi);
+}
+
+static void peer_ead(uint32_t eth_tag, bool present)
+{
+	peer_ead_in(100, eth_tag, present);
 }
 
 static void peer_ead_evi(bool present)
@@ -1012,6 +1045,55 @@ static void sequences_from(enum change *sequence, unsigned int length)
 		sequences_from(sequence, length + 1);
 }
 
+/* A foreign VRF gets the number that bd100's SVI was reported under. */
+static void foreign_vrf_cases(void)
+{
+	bool ok;
+
+	fresh();
+	add(100, GREEN_ID);
+	ok = held(100);
+	vrf_enable(vrf_get(GREEN_ID, "GREEN"));
+	check("a VRF that comes with the number of bd100's SVI takes bd100 down with wrong VRF",
+	      ok && !live(100) && !strcmp(reason(100), "wrong VRF"));
+	check("the VRF that came ends what zebra was told of bd100", told_ends(1));
+	check("the VRF that came leaves bd200 alone", live(200));
+	vrf_delete(vrf_lookup_by_name("GREEN"));
+
+	fresh();
+	red_delete();
+	add(100, GREEN_ID);
+	ok = no_tenant(100);
+	vrf_enable(vrf_get(GREEN_ID, "GREEN"));
+	check("RED away, a VRF that comes with the number of bd100's SVI takes bd100 down",
+	      ok && !live(100) && !strcmp(reason(100), "wrong VRF"));
+	vrf_delete(vrf_lookup_by_name("GREEN"));
+	red(RED_ID);
+}
+
+/* bgpd's restart waits for the replay until a complete one has ended. */
+static void replay_open_cases(void)
+{
+	fresh();
+	check("behind a complete replay and its echo none is open", !bgp_model_evpn_replay_open());
+	reconnect();
+	check("the full replay asked of a new zebra is open", bgp_model_evpn_replay_open());
+	add(100, RED_ID);
+	add(200, RED_ID);
+	check("an incomplete replay stays open until it is asked again", open_behind(false));
+	nrequests = 0;
+	held_over();
+	check("an incomplete replay is asked again", asked_full() == 1);
+	check("the replay asked again is open", bgp_model_evpn_replay_open());
+	check("a second incomplete replay stays open", open_behind(false));
+	reconnect();
+	check("a complete replay of a zebra behind that one ends it", !open_behind(true));
+	reconnect();
+	open_behind(false);
+	held_over();
+	check("a complete replay behind an incomplete one ends it", !open_behind(true));
+}
+
 /* bd100 out of service beside an active peer, LACP bypass and a shared route target. */
 static void segment_kind_cases(void)
 {
@@ -1043,7 +1125,47 @@ static void segment_kind_cases(void)
 		check(named ? "zebra has bd100 again: its peer goes in front of the SYNC"
 			    : "bd100 went while zebra was away: its peer does not go in front of the SYNC",
 		      ok && !strcmp(sent, "PPS") && peers_told == named);
+		check(named ? "zebra has bd100 again: its peer does not end"
+			    : "bd100 went while zebra was away: its peer, told at the connect, ends",
+		      ok && peers_ended == !named);
 	}
+
+	/* the VNI comes behind the DONE, in front of the echo */
+	all_in_service();
+	peer_ead(BGP_EVPN_AD_ES_ETH_TAG, true);
+	peer_ead_evi(true);
+	ok = active_peer(SEGMENT1);
+	reconnect();
+	add(200, RED_ID);
+	ok = ok && bgp_model_evpn_replay_all_done(base->vrf_id, 1, true,
+						  last_id(ZAPI_EVPN_REPLAY_ALL, 0));
+	bgp_evpn_zebra_replay_done(base, true);
+	peers_told = 0;
+	bgp_zclient->sock = 0;
+	add(100, RED_ID);
+	bgp_zclient->sock = -1;
+	check("zebra has bd100 again behind its DONE: zebra is told of its peer", ok && peers_told);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+
+	/* bd100 went, the peer comes into bd200 behind the DONE, in front of the echo */
+	all_in_service();
+	peer_ead(BGP_EVPN_AD_ES_ETH_TAG, true);
+	peer_ead_evi(true);
+	ok = active_peer(SEGMENT1);
+	reconnect();
+	add(200, RED_ID);
+	ok = ok && bgp_model_evpn_replay_all_done(base->vrf_id, 1, true,
+						  last_id(ZAPI_EVPN_REPLAY_ALL, 0));
+	bgp_evpn_zebra_replay_done(base, true);
+	peers_told = 0;
+	bgp_zclient->sock = 0;
+	peer_ead_in(200, BGP_EVPN_AD_ES_ETH_TAG, true);
+	peer_ead_in(200, BGP_EVPN_AD_EVI_ETH_TAG, true);
+	bgp_zclient->sock = -1;
+	check("a peer that ended comes into bd200 behind the DONE: zebra is told of it",
+	      ok && peers_told);
+	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
+	check("the peer stays active by bd200 behind the echo", ok && active_peer(SEGMENT1));
 
 	all_in_service();
 	str_to_esi(SEGMENT1, &esi);
@@ -1440,6 +1562,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	cases();
+	foreign_vrf_cases();
+	replay_open_cases();
 	membership_cases();
 	zlog_target_replace(&capture, NULL);
 

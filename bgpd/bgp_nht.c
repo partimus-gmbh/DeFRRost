@@ -287,9 +287,7 @@ static int bgp_isvalid_nexthop_for_ebgp(struct bgp_nexthop_cache *bnc,
 	peer = path->extra->vrfleak->peer_orig;
 
 	/* only connected ebgp peers are valid */
-	if (peer->sort != BGP_PEER_EBGP || peer->ttl != BGP_DEFAULT_TTL ||
-	    CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK) ||
-	    CHECK_FLAG(peer->bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK))
+	if (!bgp_peer_needs_connected(peer))
 		return false;
 
 	for (nexthop = bnc->nexthop; nexthop; nexthop = nexthop->next) {
@@ -573,6 +571,39 @@ static bool bgp_path_igpmetric_take(struct bgp_path_info *path, struct bgp_nexth
 	return true;
 }
 
+bool bgp_peer_needs_connected(const struct peer *peer)
+{
+	return peer->sort == BGP_PEER_EBGP && peer->ttl == BGP_DEFAULT_TTL &&
+	       !CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK) &&
+	       !CHECK_FLAG(peer->bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK);
+}
+
+bool bgp_path_needs_connected(const struct peer *peer, safi_t safi)
+{
+	return safi != SAFI_EVPN && bgp_peer_needs_connected(peer);
+}
+
+/*
+ * Whether a holder of the entry other than peer needs a connected route: a
+ * neighbor, or a route that a neighbor sent. Each is asked for its need of now.
+ */
+static bool bgp_nht_entry_needs_connected(const struct bgp_nexthop_cache *bnc,
+					  const struct peer *peer)
+{
+	const struct bgp_path_info *path;
+	const struct peer *other;
+
+	LIST_FOREACH (other, &bnc->peers, nht_thread)
+		if (other != peer && bgp_peer_needs_connected(other))
+			return true;
+	LIST_FOREACH (path, &bnc->paths, nh_thread)
+		if (path->type == ZEBRA_ROUTE_BGP && path->sub_type == BGP_ROUTE_NORMAL &&
+		    !CHECK_FLAG(path->flags, BGP_PATH_REMOVED) &&
+		    bgp_path_needs_connected(path->peer, bgp_dest_table(path->net)->safi))
+			return true;
+	return false;
+}
+
 /*
  * A route and its nexthop might belong to different VRFs. Therefore,
  * we need both the bgp_route and bgp_nexthop pointers.
@@ -767,16 +798,15 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 	 * 'connected-required' as an override) except in the scenario where
 	 * this
 	 * is actually a case of tracking a peer for connectivity (e.g., after
-	 * disable connected-check).
-	 * NOTE: We don't track the number of paths separately for 'connected-
-	 * required' vs 'connected-not-required' as this change is not a common
-	 * scenario.
+	 * disable connected-check) and no other holder of the entry needs a
+	 * connected route. The need is that of the holders, the entry carries
+	 * the strictest one.
 	 */
 	else if (connected && !CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED)) {
 		SET_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED);
 		bgp_nht_entry_question_changed(bnc);
-	} else if (peer && !connected
-		   && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED)) {
+	} else if (peer && !connected && CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED) &&
+		   !bgp_nht_entry_needs_connected(bnc, peer)) {
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED);
 		bgp_nht_entry_question_changed(bnc);
 	}

@@ -327,9 +327,11 @@ extern void bgp_model_evpn_terminate(void);
 
 /*
  * EVPN is on, zebra was asked for a full replay, and its end or the echo behind
- * it is not here. zebra keeps an echo to itself while its EVPN is off, so what
- * is out when EVPN goes counts no more. The request of a connection that ended
- * counts until the next one begins.
+ * it is not here. One whose kernel reads failed has not ended: it is asked again
+ * after a while, and the replay is open until a complete one is done. zebra
+ * keeps an echo to itself while its EVPN is off, so what is out when EVPN goes
+ * counts no more. The request of a connection that ended counts until the next
+ * one begins.
  */
 extern bool bgp_model_evpn_replay_open(void);
 

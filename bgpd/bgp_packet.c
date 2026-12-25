@@ -2227,7 +2227,8 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 		return BGP_Stop;
 	}
 	/* its AS and, for auto, whether it is internal, together (a number teaches nothing) */
-	peer_remote_as_learn(peer, remote_as);
+	if (!peer_remote_as_learn(peer, remote_as))
+		return BGP_Stop;
 
 	/* rfc6286:
 	 * If the BGP Identifier field of the OPEN message

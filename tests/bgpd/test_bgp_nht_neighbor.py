@@ -37,7 +37,9 @@ CASES = [
     "the AS in use is that of the connection that is kept",
     "a local AS set since the accept stays",
     "our identifier in the OPEN of a neighbor with automatic AS",
+    "the kernel refuses the hop limit of the neighbor's AS",
     "the next hop comes back in the round of the loop that starts",
+    "the next hop comes back in an attempt: the next one has its whole time",
     "a link-local neighbor asks before its interface is there",
     "a neighbor of a view",
 ]

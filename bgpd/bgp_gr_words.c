@@ -371,9 +371,9 @@ static unsigned int feeds_owing(const struct bgp *bgp, afi_t afi, safi_t safi,
 	return count;
 }
 
-/* Whether work is open for the table or for one that feeds it, for zebra's word. */
-static bool work_open_for(const struct bgp *bgp, afi_t afi, safi_t safi,
-			  const struct open_tables *open)
+/* The table itself or one that feeds it with open work, for zebra's word. NULL: none. */
+static const struct open_table *work_open_for(const struct bgp *bgp, afi_t afi, safi_t safi,
+					      const struct open_tables *open)
 {
 	for (size_t i = 0; i < open->count; i++) {
 		const struct open_table *table = &open->table[i];
@@ -381,9 +381,9 @@ static bool work_open_for(const struct bgp *bgp, afi_t afi, safi_t safi,
 		if (table->work &&
 		    ((table->bgp == bgp && table->afi == afi && table->safi == safi) ||
 		     feeds(table, bgp, afi, safi, BGP_GR_ZEBRA)))
-			return true;
+			return table;
 	}
-	return false;
+	return NULL;
 }
 
 /* work: ask also for the open work, which only a word for zebra waits for */
@@ -469,9 +469,15 @@ static struct bgp_gr_due word_facts(struct bgp *bgp, afi_t afi, safi_t safi,
 	if (hearer == BGP_GR_NEIGHBORS) {
 		due.feeds_owing = feeds_owing(bgp, afi, safi, open);
 		due.installing = install_awaited(bgp, afi, safi);
-		/* it runs on when the last answer comes, for routes behind that */
-		if (bgp_gr_word_waits_for_install(&due) &&
-		    !event_is_scheduled(gr_info->t_late_install))
+		/*
+		 * The time is that of the installation alone. What a feed that
+		 * is still open brings has a time of its own behind it.
+		 */
+		if (due.feeds_open || due.feeds_owing)
+			gr_info->late_install_over = false;
+		if (!bgp_gr_word_waits_for_install(&due))
+			bgp_gr_timer_cancel(&gr_info->t_late_install);
+		else if (!event_is_scheduled(gr_info->t_late_install))
 			(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_late_install);
 	} else {
 		due.work_open = work_open_for(bgp, afi, safi, open);
@@ -712,7 +718,8 @@ static bool config_loaded(void)
 
 bool bgp_gr_load_over(void)
 {
-	return CHECK_FLAG(bm->flags, BM_FLAG_LOAD_OVER) && !mgmt_be_client_config_awaited(NULL);
+	return CHECK_FLAG(bm->flags, BM_FLAG_LOAD_OVER) && !bgp_config_inprocess() &&
+	       !mgmt_be_client_config_awaited(NULL);
 }
 
 void bgp_gr_vrf_look(struct vrf *vrf)
@@ -1039,16 +1046,22 @@ static void retention_show(struct vty *vty, const struct bgp *bgp, json_object *
 		json_object_string_add(json, "gracefulRestartRetention", says);
 }
 
-/* What of zebra's work is open for the table while it, or zebra's word, waits. */
-static void open_work_show(struct vty *vty, struct bgp *bgp, afi_t afi, json_object *json_table)
+/*
+ * What of zebra's work is open while a table of bgp, or zebra's word of it,
+ * waits: table is that table, or one of another instance that feeds it.
+ */
+static void open_work_show(struct vty *vty, const struct bgp *bgp, const struct open_table *table,
+			   json_object *json_table)
 {
-	const struct bgp_nexthop_cache *bnc = bgp_nht_question_open(bgp);
-	const bool evpn = evpn_work_open(bgp, afi);
+	const struct bgp_nexthop_cache *bnc = bgp_nht_question_open(table->bgp);
+	const bool evpn = evpn_work_open(table->bgp, table->afi);
 	const bool replay = evpn && evpn_replay_open();
 	const size_t vnis = evpn ? evpn_walk_left() : 0;
 	json_object *json_work;
 
 	if (!json_table) {
+		if (table->bgp != bgp && (bnc || evpn))
+			vty_out(vty, ", its source is VRF %s", instance_name(table->bgp));
 		if (bnc)
 			vty_out(vty, ", waits for zebra's answer about %pFXh", &bnc->prefix);
 		if (replay)
@@ -1061,6 +1074,8 @@ static void open_work_show(struct vty *vty, struct bgp *bgp, afi_t afi, json_obj
 	if (!bnc && !evpn)
 		return;
 	json_work = json_object_new_object();
+	if (table->bgp != bgp)
+		json_object_string_add(json_work, "vrf", instance_name(table->bgp));
 	if (bnc)
 		json_object_string_addf(json_work, "nextHop", "%pFXh", &bnc->prefix);
 	if (replay)
@@ -1079,7 +1094,7 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 	safi_t safi;
 
 	retention_show(vty, bgp, json);
-	open_tables_find(&open, false);
+	open_tables_find(&open, true);
 	if (json)
 		json_tables = json_object_new_array();
 	FOREACH_AFI_SAFI (afi, safi) {
@@ -1088,6 +1103,9 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 
 		const struct graceful_restart_info *gr_info = info_of(bgp, afi, safi);
 		const struct open_table wait = first_open(bgp, afi, safi, &open);
+		const struct open_table *work = gr_info->zebra_word.state != BGP_GR_WORD_NONE
+							? work_open_for(bgp, afi, safi, &open)
+							: NULL;
 		const char *neighbors = word_state_str(gr_info->neighbor_word.state);
 		/* of an EVPN table that is not the EVPN instance's nobody is owed a word */
 		const char *zebra = zebra_has_table(bgp, afi, safi) &&
@@ -1115,8 +1133,8 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 						       get_afi_safi_str(wait.afi, wait.safi, true));
 				json_object_object_add(json_table, "waitsFor", json_wait);
 			}
-			if (gr_info->zebra_word.state != BGP_GR_WORD_NONE)
-				open_work_show(vty, bgp, afi, json_table);
+			if (work)
+				open_work_show(vty, bgp, work, json_table);
 			json_object_array_add(json_tables, json_table);
 			continue;
 		}
@@ -1128,8 +1146,8 @@ void bgp_gr_words_show(struct vty *vty, struct bgp *bgp, json_object *json)
 			vty_out(vty, ", waits for %s of VRF %s",
 				get_afi_safi_str(wait.afi, wait.safi, false),
 				instance_name(wait.bgp));
-		if (gr_info->zebra_word.state != BGP_GR_WORD_NONE)
-			open_work_show(vty, bgp, afi, NULL);
+		if (work)
+			open_work_show(vty, bgp, work, NULL);
 		vty_out(vty, "\n");
 	}
 	if (json)

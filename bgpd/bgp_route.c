@@ -6625,7 +6625,6 @@ void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, struct bgp
 				  struct bgp_path_info *pi, struct attr *attr_new,
 				  const struct prefix *bgp_nht_param_prefix, bool accept_own)
 {
-	bool connected;
 	afi_t nh_afi;
 	struct bgp_path_info *bpi_ultimate = NULL;
 
@@ -6633,14 +6632,6 @@ void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, struct bgp
 	     (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST ||
 	      (safi == SAFI_MPLS_VPN && pi->sub_type != BGP_ROUTE_IMPORTED))) ||
 	    (safi == SAFI_EVPN && bgp_evpn_is_prefix_nht_supported(p))) {
-		if (safi != SAFI_EVPN && peer->sort == BGP_PEER_EBGP &&
-		    peer->ttl == BGP_DEFAULT_TTL &&
-		    !CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK) &&
-		    !CHECK_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK))
-			connected = true;
-		else
-			connected = false;
-
 		struct bgp *bgp_nexthop = bgp;
 
 		if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->bgp_orig) {
@@ -6651,7 +6642,8 @@ void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, struct bgp
 
 		nh_afi = BGP_ATTR_NH_AFI(afi, pi->attr);
 
-		if (bgp_find_or_add_nexthop(bgp, bgp_nexthop, nh_afi, safi, pi, NULL, connected,
+		if (bgp_find_or_add_nexthop(bgp, bgp_nexthop, nh_afi, safi, pi, NULL,
+					    bgp_path_needs_connected(peer, safi),
 					    bgp_nht_param_prefix, bpi_ultimate)) {
 			if (accept_own)
 				bgp_path_info_note_set(pi, BGP_PATH_ACCEPT_OWN);

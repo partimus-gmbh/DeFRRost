@@ -15,6 +15,7 @@ CASES = [
     "a network goes beside a colored next hop",
     "the last entry that asks goes beside a scoped one",
     "a connected route required and no longer",
+    "a connected route that a route requires, and a neighbor no longer",
     "the unspecified address before the first connection",
     "the unspecified address while connected",
     "a route through the unspecified address without the leaf that accepts it",
