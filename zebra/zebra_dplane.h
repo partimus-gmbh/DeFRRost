@@ -965,7 +965,6 @@ uint32_t dplane_ctx_neigh_get_update_flags(const struct zebra_dplane_ctx *ctx);
 /* The row a message has told of, with whose it is */
 const struct zneigh_row *dplane_ctx_neigh_get_row(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_neigh_get_is_router(const struct zebra_dplane_ctx *ctx);
-bool dplane_ctx_neigh_get_local_inactive(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_neigh_set_ipaddr(struct zebra_dplane_ctx *ctx, struct ipaddr *ip);
 void dplane_ctx_neigh_set_mac(struct zebra_dplane_ctx *ctx, const struct ethaddr *mac);
 int dplane_ctx_neigh_get_l2_len(const struct zebra_dplane_ctx *ctx);
@@ -975,7 +974,6 @@ union sockunion dplane_ctx_neigh_get_link_layer_ipv4(const struct zebra_dplane_c
 
 void dplane_ctx_neigh_set_row(struct zebra_dplane_ctx *ctx, const struct zneigh_row *row);
 void dplane_ctx_neigh_set_is_router(struct zebra_dplane_ctx *ctx, bool is_router);
-void dplane_ctx_neigh_set_local_inactive(struct zebra_dplane_ctx *ctx, bool local_inactive);
 void dplane_ctx_neigh_set_l2_len(struct zebra_dplane_ctx *ctx, int l2_len);
 void dplane_ctx_neigh_set_ndm_state(struct zebra_dplane_ctx *ctx, uint16_t ndm_state);	 //__u16
 void dplane_ctx_neigh_set_ndm_family(struct zebra_dplane_ctx *ctx, uint32_t ndm_family); //__u8

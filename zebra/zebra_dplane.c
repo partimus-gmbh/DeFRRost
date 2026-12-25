@@ -351,7 +351,6 @@ struct dplane_neigh_info {
 	uint32_t ndm_family;
 	struct zneigh_row row;
 	bool is_router;
-	bool local_inactive;
 	int l2_len;
 	union sockunion link_layer_ipv4;
 };
@@ -3755,20 +3754,6 @@ bool dplane_ctx_neigh_get_is_router(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.neigh.is_router;
-}
-
-void dplane_ctx_neigh_set_local_inactive(struct zebra_dplane_ctx *ctx, bool local_inactive)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	ctx->u.neigh.local_inactive = local_inactive;
-}
-
-bool dplane_ctx_neigh_get_local_inactive(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	return ctx->u.neigh.local_inactive;
 }
 
 void dplane_ctx_neigh_set_l2_len(struct zebra_dplane_ctx *ctx, int l2_len)

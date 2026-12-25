@@ -4494,12 +4494,6 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data, size
 	return total;
 }
 
-#define NUD_VALID                                                              \
-	(NUD_PERMANENT | NUD_NOARP | NUD_REACHABLE | NUD_PROBE | NUD_STALE     \
-	 | NUD_DELAY)
-#define NUD_LOCAL_ACTIVE                                                 \
-	(NUD_PERMANENT | NUD_NOARP | NUD_REACHABLE)
-
 /* The neighbor row that a message of the kernel shows */
 static struct zneigh_row netlink_neigh_row(const struct ndmsg *ndm, struct rtattr *const *tb)
 {
@@ -4526,7 +4520,6 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
 	int mac_present = 0;
 	struct zneigh_row row;
 	bool is_router;
-	bool local_inactive;
 	uint32_t ext_flags = 0;
 	int l2_len = 0;
 	enum dplane_op_e op;
@@ -4629,20 +4622,6 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
 				   nl_family_to_str(ndm->ndm_family), ndm->ndm_ifindex, &ip,
 				   mac_present ? prefix_mac2str(&mac, buf, sizeof(buf)) : "",
 				   ndm->ndm_state, ndm->ndm_flags, ext_flags, rtprot);
-
-		if (ndm->ndm_state & NUD_VALID) {
-			if (zebra_evpn_mh_do_adv_reachable_neigh_only())
-				local_inactive =
-					!(ndm->ndm_state & NUD_LOCAL_ACTIVE);
-			else
-				/* If EVPN-MH is not enabled we treat STALE
-				 * neighbors as locally-active and advertise
-				 * them
-				 */
-				local_inactive = false;
-
-			dplane_ctx_neigh_set_local_inactive(ctx, local_inactive);
-		}
 	}
 
 	dplane_provider_enqueue_to_zebra(ctx);

@@ -79,12 +79,11 @@ extern void zneigh_show(struct vty *vty, struct json_object *json,
 
 /*
  * The kernel has told of the row of an address on the device, row is all zero
- * if there is none any more. local_inactive: a host that has not answered for
- * a while, with segments. The tables hear what is news to them, and the row
+ * if there is none any more. The tables hear what is news to them, and the row
  * is brought back to the wish if it differs.
  */
 extern void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip,
-			     const struct zneigh_row *row, bool local_inactive);
+			     const struct zneigh_row *row);
 
 /*
  * The kernel has deleted the device, that still has all it had: the hosts here

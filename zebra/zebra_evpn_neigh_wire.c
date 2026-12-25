@@ -19,6 +19,7 @@
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_evpn_rcv.h"
@@ -434,14 +435,10 @@ void zneigh_show(struct vty *vty, struct json_object *json, const struct zevpn_b
 
 /* What the L2 instance makes of the row */
 static void news(struct zebra_evpn *zevpn, struct interface *ifp, const struct ipaddr *ip,
-		 const struct zneigh_row *row, bool local_inactive, enum zneigh_news what)
+		 const struct zneigh_row *row, enum zneigh_news what)
 {
 	switch (what) {
 	case ZNEIGH_NEWS_NONE:
-		break;
-	case ZNEIGH_NEWS_HOST:
-		zebra_evpn_local_neigh_update(zevpn, ifp, ip, &row->mac, row->router,
-					      local_inactive);
 		break;
 	case ZNEIGH_NEWS_ANSWERED:
 		zebra_evpn_local_neigh_update(zevpn, ifp, ip, &row->mac, row->router, false);
@@ -455,8 +452,7 @@ static void news(struct zebra_evpn *zevpn, struct interface *ifp, const struct i
 	}
 }
 
-void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const struct zneigh_row *row,
-		      bool local_inactive)
+void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const struct zneigh_row *row)
 {
 	static const struct ethaddr none;
 	enum zneigh_news what = ZNEIGH_NEWS_NONE;
@@ -481,10 +477,11 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		if (row->whose != ZNEIGH_NOBODYS)
 			zebra_evpn_adv_settle(zevpn);
 		facts_l2(&facts, zevpn, ip, &none);
+		facts.segments = zebra_evpn_mh_do_adv_reachable_neigh_only();
 		/* what is known of the row matters for a synchronized one alone */
 		obj = row->whose == ZNEIGH_SYNC ? zneigh_table_find(table, &key) : NULL;
 		what = zneigh_news(&facts, row, obj);
-		news(zevpn, ifp, ip, row, local_inactive, what);
+		news(zevpn, ifp, ip, row, what);
 	}
 	/*
 	 * The news change what the tables have, and what they change is kicked by
