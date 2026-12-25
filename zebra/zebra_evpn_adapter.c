@@ -304,7 +304,8 @@ static bool ep_look(struct zevpn_binding *b, const struct interface *device)
 	struct zevpn_ep ep = zevpn_ep_now(b);
 	struct zevpn_ep_state state = {
 		.kind = b->kind,
-		.bound = b->vxlan_if,
+		/* the address of a tunnel in another namespace is none here */
+		.bound = b->vxlan_if && !zevpn_dev_link_is_away(b->vxlan_if),
 		.settled = zevpn_ep_bridge_settled(b),
 		.told = b->kind == ZEVPN_INST_L3 && zl3vni_told(b->inst.l3),
 		.single = device_is_single(device),

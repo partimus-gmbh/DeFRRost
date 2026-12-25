@@ -28,6 +28,7 @@
 #include "zebra/zebra_errors.h"
 #include "zebra/interface.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_pbr.h"
 #include "zebra/zebra_vxlan_if.h"
@@ -629,6 +630,7 @@ static void zebra_neigh_flood_row(const struct zebra_dplane_ctx *ctx, struct int
 	const struct zebra_if *zif = vxlan_if->info;
 	const struct zebra_vxlan_vni *vnip;
 	vni_t vni = dplane_ctx_mac_get_vni(ctx);
+	const struct zebra_evpn *zevpn;
 	struct ipaddr vtep;
 
 	if (!dplane_ctx_mac_get_dst_present(ctx) || !is_zero_mac(dplane_ctx_mac_get_addr(ctx)))
@@ -660,8 +662,15 @@ static void zebra_neigh_flood_row(const struct zebra_dplane_ctx *ctx, struct int
 		zebra_vxlan_check_readd_vtep(vxlan_if, vni, &vtep);
 	} else if (zrouter.graceful_restart &&
 		   (dplane_ctx_mac_get_ndm_state(ctx) & ZEBRA_NUD_PERMANENT)) {
-		/* one of the zebra before this one, that has started gracefully */
-		zebra_vxlan_stale_hrep_add(vxlan_if, vtep, vni);
+		/*
+		 * One of the zebra before this one, that has started gracefully. No zebra
+		 * writes one on a device that it may not use: there a read alone finds it,
+		 * and what the kernel tells of is somebody else's.
+		 */
+		zevpn = zebra_evpn_lookup(vni);
+		if (dplane_ctx_mac_get_of_read(ctx) || !zevpn ||
+		    !zevpn_place_refuses(zevpn->held.word))
+			zebra_vxlan_stale_hrep_add(vxlan_if, vtep, vni);
 	}
 }
 

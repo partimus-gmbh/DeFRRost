@@ -471,7 +471,7 @@ const struct zevpn_l2_carrier *zevpn_l2_carrier_find(const struct zevpn_l2_carri
 	return NULL;
 }
 
-/* The one device of vni that zebra may use, NULL if it has none. */
+/* The one device of vni, NULL if it has none or several. */
 static const void *l2_device(const struct zevpn_l2_world *world, vni_t vni)
 {
 	const struct zevpn_l2_carrier *c;

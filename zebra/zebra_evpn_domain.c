@@ -451,10 +451,6 @@ static void zevpn_l2_state(const struct zebra_evpn_why *why, const struct zevpn_
 		st->carriers = c.count;
 		return;
 	}
-	if (zevpn_dev_link_is_away(c.ifp[0])) {
-		st->reason = "sole carrier linked in another namespace";
-		return;
-	}
 	st->reason = why->selection == ZEBRA_EVPN_SEL_NONE ? "no EVPN VRF" : "no instance";
 }
 

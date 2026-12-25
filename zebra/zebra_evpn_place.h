@@ -72,6 +72,12 @@ extern const char *zevpn_word_name(enum zevpn_word word);
 extern bool zevpn_place_claims(enum zevpn_word word);
 
 /*
+ * The device is the instance's, and zebra may not use it: it writes nothing there, and
+ * takes away what an earlier zebra wrote.
+ */
+extern bool zevpn_place_refuses(enum zevpn_word word);
+
+/*
  * An interface of the kernel in one of its lives, ifindex 0: none. A rename is the
  * same life. zebra makes a new interface of it and lets the old one go, and the
  * instance with it (zevpn_interface_ends()): what was held there is none then.
@@ -171,7 +177,7 @@ struct zevpn_place {
 
 /*
  * Each field is decided whatever the word is: down and up is no move. So a device that
- * is not that of the endpoint stays the instance's, which has nothing there.
+ * zebra may not use is the instance's (zevpn_place_refuses()), which has nothing there.
  */
 extern struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f);
 

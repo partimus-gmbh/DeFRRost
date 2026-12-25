@@ -337,10 +337,8 @@ extern void zevpn_l3_plan_free(struct zevpn_l3_plan *plan);
 /* What carries a VNI, all VXLAN devices with it counted. */
 enum zevpn_l2_carrier_kind {
 	ZEVPN_L2_CARRIER_NONE = 0,
-	/* one device, which zebra may use */
+	/* one device, which is the instance's whether zebra may use it or not */
 	ZEVPN_L2_CARRIER_ONE,
-	/* one device, which zebra may not use */
-	ZEVPN_L2_CARRIER_FOREIGN,
 	ZEVPN_L2_CARRIER_SEVERAL,
 };
 

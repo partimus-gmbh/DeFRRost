@@ -36,6 +36,12 @@ const char *zevpn_word_name(enum zevpn_word word)
 	return names[word];
 }
 
+bool zevpn_place_refuses(enum zevpn_word word)
+{
+	return word == ZEVPN_PLACE_LINK_OTHER_NAMESPACE || word == ZEVPN_PLACE_ENDPOINT_ADDRESS ||
+	       word == ZEVPN_PLACE_ENDPOINT_PORT || word == ZEVPN_PLACE_ENDPOINT_UNREAD;
+}
+
 bool zevpn_place_claims(enum zevpn_word word)
 {
 	switch (word) {
@@ -190,8 +196,8 @@ struct zevpn_place zevpn_place_decide(const struct zevpn_place_facts *f)
 	struct zevpn_place place = {};
 	struct svi svi = {};
 
-	/* only one device that EVPN may use gives the rest */
-	if ((f->tenant || f->kind == ZEVPN_INST_L2) && f->carriers == 1 && !f->vxlan.link_other_ns) {
+	/* only one device gives the rest */
+	if ((f->tenant || f->kind == ZEVPN_INST_L2) && f->carriers == 1) {
 		place.vxlan = f->vxlan.id;
 		place.vlan = f->vxlan.vlan;
 		place.bridge = f->bridge.id;
