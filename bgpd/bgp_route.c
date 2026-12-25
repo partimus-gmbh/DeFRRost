@@ -4768,16 +4768,16 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 }
 
 /*
- * Whether the EVPN wait of bgp, the EVPN instance, can still open: bgp
- * restarts as a graceful restarter (graceful restart configured for the
- * instance or a neighbor) and a peer that comes up still enters its selection
- * deferral, which opens the wait (bgp_gr_select_deferral_applicable(): its
- * startup or a graceful restart of bgpd runs and a family has not ended its
- * deferral). A wait that did not open by the time every family ended its
+ * Whether a wait of bgp, that of the EVPN instance for EVPN above all, can
+ * still open: bgp restarts as a graceful restarter (graceful restart configured
+ * for the instance or a neighbor) and a peer that comes up still enters its
+ * selection deferral, which opens the wait
+ * (bgp_gr_select_deferral_applicable(): its startup or a graceful restart of
+ * bgpd runs and a family has not ended its deferral). A wait that did not open by the time every family ended its
  * deferral never opens: also not for an instance that became a restarter
  * after that, in the same startup window.
  */
-static bool bgp_gr_evpn_wait_can_open(struct bgp *bgp)
+static bool bgp_gr_wait_can_open(struct bgp *bgp)
 {
 	struct listnode *node;
 	struct peer *peer;
@@ -4812,7 +4812,7 @@ bool bgp_gr_evpn_wait_ended(void)
 	if (gr_info->af_enabled)
 		return gr_info->route_sync_tier2;
 
-	return !bgp_gr_evpn_wait_can_open(bgp_evpn);
+	return !bgp_gr_wait_can_open(bgp_evpn);
 }
 
 /*
@@ -4834,8 +4834,36 @@ bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi)
 }
 
 /*
+ * Whether the wait of a table for the neighbors of bgp is still to come: the
+ * end of the load that runs opens it, or a neighbor that comes up before. When
+ * the startup window ends first none opens any more.
+ */
+static bool bgp_gr_own_wait_to_come(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	const struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
+	const struct listnode *node;
+	const struct peer *peer;
+
+	if (gr_info->af_enabled || gr_info->select_defer_over)
+		return false;
+	if (CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED) && !bgp_config_inprocess())
+		return false;
+	if (!bgp_gr_wait_can_open(bgp))
+		return false;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		if (CHECK_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE) &&
+		    !CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) &&
+		    CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART) && peer->afc[afi][safi])
+			return true;
+
+	return false;
+}
+
+/*
  * Whether zebra is told now that the routes of a table are complete: its
- * wait ended and it waits for no EVPN wait. The L2VPN EVPN table of a
+ * wait ended, every path it deferred is selected and it waits for no EVPN
+ * wait. zebra sweeps what was not sent again then. The L2VPN EVPN table of a
  * restarter is the EVPN wait itself: it ends only after it opened, or when
  * it can no longer open.
  */
@@ -4843,11 +4871,12 @@ static bool bgp_gr_table_completes(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	struct graceful_restart_info *gr_info = &bgp->gr_info[afi][safi];
 
-	if (gr_info->route_sync_tier2 || !BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi))
+	if (gr_info->route_sync_tier2 || !BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi) ||
+	    gr_info->gr_deferred)
 		return false;
 
 	if (afi == AFI_L2VPN && safi == SAFI_EVPN)
-		return gr_info->af_enabled || !bgp_gr_evpn_wait_can_open(bgp);
+		return gr_info->af_enabled || !bgp_gr_wait_can_open(bgp);
 
 	return !bgp_gr_waits_for_evpn(bgp, afi, safi);
 }
@@ -4856,8 +4885,8 @@ static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void);
 
 /*
  * A graceful restarter without a peer to wait for: the wait of every table
- * opens and ends at once. A table that holds imports of EVPN routes stays
- * pending until the EVPN wait has ended.
+ * opens and ends at once, and what the table deferred is selected. A table that
+ * holds imports of EVPN routes stays pending until the EVPN wait has ended.
  */
 void bgp_gr_peerless_start(struct bgp *bgp)
 {
@@ -4875,7 +4904,7 @@ void bgp_gr_peerless_start(struct bgp *bgp)
 	}
 
 	FOREACH_AFI_SAFI_GR (afi, safi)
-		bgp_process_gr_deferral_complete(bgp, afi, safi);
+		bgp_do_deferred_path_selection(bgp, afi, safi);
 }
 
 void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
@@ -4933,8 +4962,8 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
  * The EVPN wait ends when its L2VPN EVPN table completes after it opened, or
  * when it can no longer open: no peer that comes up opens it any more. What
  * it can open by depends on the deferral of the EVPN instance's families, on
- * its startup window and on the configuration (bgp_gr_evpn_wait_can_open()),
- * so each of them checks here when it changed. An ended wait releases the
+ * its startup window and on the configuration (bgp_gr_wait_can_open()), so
+ * each of them checks here when it changed. An ended wait releases the
  * tables that hold imports, and an L2VPN EVPN table that ended its own
  * deferral without a wait completes toward zebra, as at the end of an opened
  * wait. Both act only where something still waits for the wait, so a check
@@ -5137,6 +5166,10 @@ static void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 					bgp_process_gr_deferral_complete(bgp_vrf, afi, safi);
 				continue;
 			}
+
+			/* the end of a wait still to come selects them */
+			if (bgp_gr_own_wait_to_come(bgp_vrf, afi, safi))
+				continue;
 
 			if (!gr_info->af_enabled) {
 				bgp_vrf->gr_route_sync_pending = true;
