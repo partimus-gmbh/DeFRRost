@@ -1790,7 +1790,8 @@ static void zebra_evpn_l2_nh_es_vtep_deref(struct zebra_evpn_es_vtep *es_vtep)
  * 3. Zebra manages the local ESI configuration.
  * 4. It also maintains the aliasing that maps an ESI (local or remote)
  *    to one or more PEs/VTEPs.
- * 5. remote ESs are added by BGP (on rxing EAD Type-1 routes)
+ * 5. remote ESs are added by BGP (on rxing EAD Type-1 routes, for an ES that is
+ *    local too on rxing the ESR)
  */
 /* A list of remote VTEPs is maintained for each ES. This list includes -
  * 1. VTEPs for which we have imported the ESR i.e. ES-peers
@@ -2055,36 +2056,37 @@ void zebra_evpn_es_ports_release(void)
 		zebra_evpn_es_port_sync(es, __func__);
 }
 
-static void zebra_evpn_es_vtep_add(struct zebra_evpn_es *es, struct ipaddr *vtep_ip, bool esr_rxed,
+/* flags: ZAPI_ES_VTEP_FLAG_* */
+static void zebra_evpn_es_vtep_add(struct zebra_evpn_es *es, struct ipaddr *vtep_ip, uint32_t flags,
 				   uint8_t df_alg, uint16_t df_pref, uint32_t session)
 {
 	struct zebra_evpn_es_vtep *es_vtep;
-	bool added;
 
 	es_vtep = zebra_evpn_es_vtep_find(es, vtep_ip);
-	added = !es_vtep;
 	if (es_vtep && session < es_vtep->session)
 		return;
 
-	if (added) {
+	if (!es_vtep) {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 			zlog_debug("es %s vtep %pIA add", es->esi_str, vtep_ip);
 		es_vtep = zebra_evpn_es_vtep_new(es, vtep_ip);
 	}
 
 	es_vtep->session = session;
-	if (esr_rxed)
+	if (CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_ESR_RXED))
 		es_vtep->flags |= ZEBRA_EVPNES_VTEP_RXED_ESR;
 	else
 		es_vtep->flags &= ~ZEBRA_EVPNES_VTEP_RXED_ESR;
 	es_vtep->df_alg = df_alg;
 	es_vtep->df_pref = df_pref;
 
-	/* the role goes first: the group tells the port when it is the first peer */
+	/* the role goes first: the group tells the port when it is the first next hop */
 	zebra_evpn_es_role_update(es, __func__);
 	/* update the L2-NHG associated with the ES */
-	if (added)
+	if (CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_NEXT_HOP))
 		zebra_evpn_l2_nh_es_vtep_ref(es_vtep);
+	else
+		zebra_evpn_l2_nh_es_vtep_deref(es_vtep);
 	zebra_evpn_es_port_sync(es, __func__);
 }
 
@@ -2846,16 +2848,15 @@ static void zebra_evpn_remote_es_flush(struct zebra_evpn_es **esp)
 	zebra_evpn_es_remote_info_re_eval(esp);
 }
 
-int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, bool esr_rxed,
+int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t flags,
 			     uint8_t df_alg, uint16_t df_pref, uint32_t session)
 {
 	char buf[ESI_STR_LEN];
 	struct zebra_evpn_es *es;
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("remote es %s vtep %pIA add %s df_alg %d df_pref %d",
-			   esi_to_str(esi, buf, sizeof(buf)), vtep_ip, esr_rxed ? "esr" : "",
-			   df_alg, df_pref);
+		zlog_debug("remote es %s vtep %pIA add flags 0x%x df_alg %d df_pref %d",
+			   esi_to_str(esi, buf, sizeof(buf)), vtep_ip, flags, df_alg, df_pref);
 
 	es = zebra_evpn_es_find(esi);
 	if (!es) {
@@ -2867,7 +2868,7 @@ int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, bool esr_
 		}
 	}
 
-	zebra_evpn_es_vtep_add(es, vtep_ip, esr_rxed, df_alg, df_pref, session);
+	zebra_evpn_es_vtep_add(es, vtep_ip, flags, df_alg, df_pref, session);
 	zebra_evpn_es_remote_info_re_eval(&es);
 
 	return 0;
@@ -2897,14 +2898,12 @@ void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS)
 		uint32_t zapi_flags;
 		uint8_t df_alg;
 		uint16_t df_pref;
-		bool esr_rxed;
 
 		STREAM_GETL(s, zapi_flags);
-		esr_rxed = (zapi_flags & ZAPI_ES_VTEP_FLAG_ESR_RXED) ? true
-								     : false;
 		STREAM_GETC(s, df_alg);
 		STREAM_GETW(s, df_pref);
-		zebra_rib_queue_evpn_rem_es_add(&esi, &vtep_ip, esr_rxed, df_alg, df_pref, client);
+		zebra_rib_queue_evpn_rem_es_add(&esi, &vtep_ip, zapi_flags, df_alg, df_pref,
+						client);
 	} else {
 		zebra_rib_queue_evpn_rem_es_del(&esi, &vtep_ip, client);
 	}

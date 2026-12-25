@@ -215,6 +215,8 @@ struct zevpn_dp_evidence_dev {
 	 * earlier run of zebra put it there.
 	 */
 	bool old_drop;
+	/* the same of a drop of what a peer sent: the node had a peer then */
+	bool old_bias_drop;
 
 	/* write the mark's byte */
 	bool mark;

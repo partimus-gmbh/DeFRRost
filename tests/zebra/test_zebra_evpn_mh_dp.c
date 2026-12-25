@@ -61,6 +61,7 @@ enum fault {
 	FAULT_CLEAR_ANYWHERE,
 	FAULT_OLD_DROP_NEVER,
 	FAULT_OLD_DROP_LATER,
+	FAULT_BIAS_NEVER_OLD,
 	/* the list */
 	FAULT_PORT_LEFT_OUT,
 	FAULT_BRIDGE_LEFT_OUT,
@@ -867,7 +868,7 @@ static void evidence_step(struct zevpn_dp_evidence *e, const struct zevpn_dp_evi
 	struct zevpn_dp_evidence_event wrong = *event;
 	struct zebra_tc_look look = {};
 
-	if (fault < FAULT_PUT_NOT_ENTERED || fault > FAULT_OLD_DROP_LATER) {
+	if (fault < FAULT_PUT_NOT_ENTERED || fault > FAULT_BIAS_NEVER_OLD) {
 		zevpn_dp_evidence_step(e, event);
 		return;
 	}
@@ -893,6 +894,8 @@ static void evidence_step(struct zevpn_dp_evidence *e, const struct zevpn_dp_evi
 			if (fault == FAULT_PART_IS_NOTHING &&
 			    own.marks == ZEBRA_TC_MARKS_UNREADABLE)
 				continue;
+			if (fault == FAULT_BIAS_NEVER_OLD && own.id.row == ZEBRA_TC_ROW_BIAS_DROP)
+				own = shown(SHOWN_JUMP);
 			if (fault == FAULT_HANDLE_ALONE && own.id.row == ZEBRA_TC_ROW_PEER_MARKER &&
 			    own.marks == ZEBRA_TC_MARKS_BYTE)
 				own.content.mark = 0x80000000 | (uint32_t)own.id.index << 24;
@@ -2861,6 +2864,41 @@ static bool start_ports(void)
 	       start_peers_of(true, true, false, ZEVPN_ROLE_BYPASS);
 }
 
+/* Whether a port waits for a peer once these happened to it, the last one a look. */
+static bool port_waits(const struct happening *h, size_t count, bool routed)
+{
+	const struct zevpn_dp_es es = { .port = 7, .peer_routed = routed };
+	const struct zevpn_dp_facts facts = { .ess = &es, .es_count = 1 };
+	struct zevpn_dp_evidence e = {};
+	bool here;
+
+	for (size_t i = 0; i < count; i++)
+		happen(&e, &h[i]);
+	here = zevpn_dp_start_peers(&facts, &e);
+	darr_free(e.devs);
+	return !here;
+}
+
+/* A drop of what a peer sent says that there was one, if an earlier run put it. */
+static bool start_split_horizon(void)
+{
+	const struct happening bias[] = { LISTED(1), LOOK(1, SHOWS(SHOWN_BIAS_3)),
+					  LOOK(1, SHOWS(SHOWN_BIAS_3)) };
+	const struct happening non_df[] = { LISTED(1), LOOK(1, SHOWS(SHOWN_NON_DF)) };
+	const struct happening jump[] = { LISTED(1), LOOK(1, SHOWS(SHOWN_JUMP)) };
+	const struct happening gone[] = { LISTED(1), LOOK(1, SHOWS(SHOWN_BIAS_3)),
+					  LOOK(1, ANSWER_NO_QDISC) };
+	const struct happening own[] = { LISTED(1), LOOK(1, ANSWER_NO_QDISC), PUT(SHOWN_BIAS_3),
+					 LOOK(1, SHOWS(SHOWN_BIAS_3)) };
+
+	return port_waits(bias, array_size(bias), false) &&
+	       !port_waits(bias, array_size(bias), true) &&
+	       port_waits(non_df, array_size(non_df), false) &&
+	       !port_waits(jump, array_size(jump), false) &&
+	       !port_waits(gone, array_size(gone), false) &&
+	       !port_waits(own, array_size(own), false);
+}
+
 /* ---- every order of what can happen to the loop ---- */
 
 /*
@@ -3635,6 +3673,7 @@ int main(void)
 	check("start: a drop without a peer", start_peers());
 	check("start: the queue behind the echo", start_queue());
 	check("start: the ports that wait for a peer", start_ports());
+	check("start: a drop of what a peer sent", start_split_horizon());
 	check("verdict: enforced", told_right());
 	check("verdict: no pass and no read of the qdiscs", told_time());
 	check("verdict: a device that cannot be read", told_unreadable());
@@ -3719,6 +3758,8 @@ int main(void)
 		    start_configuration);
 	check_fault("fault: a drop without a peer does not hold the start", FAULT_START_NO_PEERS,
 		    start_peers);
+	check_fault("fault: a drop of what a peer sent does not hold it", FAULT_BIAS_NEVER_OLD,
+		    start_split_horizon);
 	check_fault("fault: a drop without a peer holds it for good", FAULT_START_FOR_GOOD,
 		    start_peers);
 	check_fault("fault: the error is forgotten when the hold begins",

@@ -2202,6 +2202,16 @@ tests_bgpd_test_bgp_evpn_es_answer_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_es_answer_SOURCES = tests/bgpd/test_bgp_evpn_es_answer.c
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_es_answer.py
 
+# what zebra is told of a VTEP of an Ethernet segment, through every order of events
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_es_told
+endif
+tests_bgpd_test_bgp_evpn_es_told_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_es_told_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_es_told_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_es_told_SOURCES = tests/bgpd/test_bgp_evpn_es_told.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_es_told.py
+
 # commits that end the instance of the EVPN underlay, or the default one beside it
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_underlay_end

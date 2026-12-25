@@ -185,7 +185,7 @@ struct zebra_evpn_es_vtep {
 	/* ES VTEP is associated with a local ES (on mh_vtep_list) */
 #define ZEBRA_EVPNES_VTEP_LOCAL (1 << 2)
 
-	/* MAC nexthop info */
+	/* MAC nexthop info, while bgpd says that the VTEP is a next hop */
 	struct zebra_evpn_l2_nh *nh;
 
 	/* memory used for adding the entry to es->es_vtep_list */
@@ -381,7 +381,7 @@ extern void zebra_evpn_mh_vtep_show(struct vty *vty, bool uj);
 extern void zebra_evpn_update_all_es(struct zebra_evpn *zevpn);
 extern void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn);
 extern void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS);
-int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, bool esr_rxed,
+int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t flags,
 			     uint8_t df_alg, uint16_t df_pref, uint32_t session);
 int zebra_evpn_remote_es_del(const esi_t *esi, struct ipaddr *vtep_ip);
 extern void zebra_evpn_es_evi_show(struct vty *vty, bool uj, int detail);

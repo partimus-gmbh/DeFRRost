@@ -369,15 +369,20 @@ const struct zevpn_dp_evidence_dev *zevpn_dp_evidence_find(const struct zevpn_dp
 static void evidence_look(struct zevpn_dp_evidence_dev *dev, const struct zebra_tc_look *look,
 			  bool bridge)
 {
-	bool old_drop = false;
+	bool drop = false, bias_drop = false;
 
 	can_nothing(dev);
 	for (unsigned int i = 0; i < darr_len(look->own); i++) {
-		can_seen(dev, &look->own[i], bridge);
-		if (look->own[i].id.row == ZEBRA_TC_ROW_NON_DF_DROP && seen_of_row(&look->own[i]))
-			old_drop = true;
+		const struct zebra_tc_seen *own = &look->own[i];
+
+		can_seen(dev, own, bridge);
+		if (own->id.row == ZEBRA_TC_ROW_NON_DF_DROP && seen_of_row(own))
+			drop = true;
+		else if (own->id.row == ZEBRA_TC_ROW_BIAS_DROP && seen_of_row(own))
+			bias_drop = true;
 	}
-	dev->old_drop = old_drop && (dev->old_drop || !dev->looked);
+	dev->old_drop = drop && (dev->old_drop || !dev->looked);
+	dev->old_bias_drop = bias_drop && (dev->old_bias_drop || !dev->looked);
 	dev->seen = true;
 	dev->looked = true;
 }
@@ -1321,7 +1326,8 @@ bool zevpn_dp_start_peers(const struct zevpn_dp_facts *facts,
 			continue;
 		port = zevpn_dp_evidence_find(evidence, es->port);
 		dev = facts_dev(facts, es->port);
-		if (!port || !port->seen || port->old_drop || (dev && dev->record != port->record))
+		if (!port || !port->seen || port->old_drop || port->old_bias_drop ||
+		    (dev && dev->record != port->record))
 			return false;
 	}
 	return true;

@@ -786,6 +786,7 @@ enum fault {
 	FAULT_BRIDGE_FAILED_MISSING,
 	FAULT_OWN_DROP_HELD,
 	FAULT_START_KEEPS_STRAY,
+	FAULT_BIAS_NOT_OLD,
 	FAULT_OLD_BY_LATER,
 	FAULT_OLD_NEVER,
 	FAULT_BELL_SETS_BACK,
@@ -900,6 +901,8 @@ struct sys {
 	int64_t configured_since;
 	/* each good look since the start showed the drop of all, and there was one */
 	bool old[MDL_DEVS];
+	/* the same of a drop of what a peer sent */
+	bool old_bias[MDL_DEVS];
 	bool good[MDL_DEVS];
 	/* a good look since the start did not */
 	bool gone[MDL_DEVS];
@@ -1368,6 +1371,8 @@ static enum zevpn_dp_todo z_loop(struct sys *s, const struct zevpn_dp_loop_event
 	if (fault == FAULT_START_WITHOUT_CONFIG)
 		told.configured = true;
 	if (fault == FAULT_OLD_DROP_NOT_ASKED)
+		told.peers_here = true;
+	if (fault == FAULT_BIAS_NOT_OLD && s->good[PORT] && !s->old[PORT])
 		told.peers_here = true;
 	if (fault == FAULT_INDEX_DUE_AGAIN && event->kind == ZEVPN_DP_LOOP_DECIDED)
 		wrong.index_due = s->now + SEC;
@@ -2746,7 +2751,8 @@ static void judge_start(struct sys *s, const struct zevpn_dp_start *start)
 	for (e = 0; e < MDL_ES; e++) {
 		const struct mdl_es *es = &s->node.es[e];
 
-		if (es->port && !es->bypass && (s->old[es->port] || !s->good[es->port]) &&
+		if (es->port && !es->bypass &&
+		    (s->old[es->port] || s->old_bias[es->port] || !s->good[es->port]) &&
 		    !s->routed[e])
 			peers = false;
 	}
@@ -2858,6 +2864,7 @@ static void zebra_start(struct sys *s)
 	s->over = s->drained = false;
 	s->ready_since = s->configured_since = 0;
 	memset(s->old, 0, sizeof(s->old));
+	memset(s->old_bias, 0, sizeof(s->old_bias));
 	memset(s->good, 0, sizeof(s->good));
 	memset(s->gone, 0, sizeof(s->gone));
 	s->run_since = s->now;
@@ -2921,8 +2928,14 @@ static void look_answer(struct sys *s, struct mdl_look *look)
 		mdl_book_look(&s->book, &s->heard, look, s->now, s->passes);
 		if (!look->error) {
 			const struct mdl_filter *f = mdl_row_find(&look->shown, MDL_NON_DF_DROP, 0);
-			bool has = f && content_right(f, MDL_NON_DF_DROP, 0);
+			bool has = f && content_right(f, MDL_NON_DF_DROP, 0), bias = false;
+			unsigned int index;
 
+			for (index = 1; index <= ZEBRA_TC_INDEX_MAX; index++) {
+				f = mdl_row_find(&look->shown, MDL_BIAS_DROP, index);
+				bias |= f && content_right(f, MDL_BIAS_DROP, index);
+			}
+			s->old_bias[d] = bias && (s->old_bias[d] || !s->good[d]);
 			s->old[d] = has && (s->old[d] || !s->good[d]);
 			s->good[d] = true;
 			s->gone[d] |= !has;
@@ -3791,6 +3804,42 @@ static void path_old_drop_without_peer(struct sys *s)
 	}
 }
 
+static bool keeps_bias(const struct sys *s)
+{
+	return mdl_row_find(&s->k.hooks[PORT], MDL_BIAS_DROP, 1) &&
+	       mdl_row_find(&s->k.hooks[PORT], MDL_BIAS_DROP, 2);
+}
+
+/*
+ * The forwarder's drops of what its peers sent say the same: bgpd started too,
+ * and hears of them long after its echo, or never.
+ */
+static void path_forwarder_without_peer(struct sys *s)
+{
+	struct mdl_node node = node_of(false, 0, 0, 0);
+	unsigned int comes;
+
+	for (comes = 0; comes <= 1; comes++) {
+		run_again(s, false, &node);
+		s->routed[0] = false;
+		zebra_start(s);
+		run_for(s, 30 * SEC);
+		JUDGE(9, !s->over && keeps_bias(s));
+		if (comes) {
+			s->routed[0] = true;
+			peers_set(&s->node.es[0], 2, 3, 0);
+			change(s);
+			JUDGE(9, keeps_bias(s));
+			run_for(s, 5 * SEC);
+			JUDGE(9, s->over && keeps_bias(s));
+		} else {
+			run_for(s, 32 * (int64_t)SEC);
+			JUDGE(9, s->over);
+		}
+		settle(s);
+	}
+}
+
 static void path_start_bridge_unread(struct sys *s)
 {
 	struct mdl_node node = node_of(true, 2, 3, 0);
@@ -3964,6 +4013,7 @@ static const struct {
 	{ "no answer", path_no_answer },
 	{ "no configuration", path_no_configuration },
 	{ "old drop without peer", path_old_drop_without_peer },
+	{ "forwarder without peer", path_forwarder_without_peer },
 	{ "start bridge unread", path_start_bridge_unread },
 	{ "own drop", path_own_drop },
 	{ "two histories", path_two_histories },
@@ -4070,6 +4120,8 @@ static const struct {
 	  "an old drop holds the start for good" },
 	{ FAULT_OLD_DROP_NOT_ASKED, 9, path_old_drop_without_peer,
 	  "an old drop does not hold the start" },
+	{ FAULT_BIAS_NOT_OLD, 9, path_forwarder_without_peer,
+	  "a forwarder's old drops do not hold the start" },
 	{ FAULT_BRIDGE_FAILED_MISSING, 9, path_start_bridge_unread,
 	  "a failed look at the bridge is a missing clear" },
 	{ FAULT_OWN_DROP_HELD, 9, path_own_drop, "the start keeps the drop of this run" },
