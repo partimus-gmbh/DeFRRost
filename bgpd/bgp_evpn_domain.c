@@ -28,9 +28,20 @@ static uint32_t domain_hash(const struct bgp_evpn_domain *dom)
 
 DECLARE_HASH(bgp_evpn_domains, struct bgp_evpn_domain, item, domain_cmp, domain_hash);
 
+/* The Linux VRF of a link, in the order of their names. */
+struct linked_vrf {
+	char name[VRF_NAMSIZ];
+};
+
 static struct {
 	bool inited;
 	struct bgp_evpn_domains_head domains;
+	/*
+	 * darr, sorted: the VRFs of the links of all domains. Whoever changes a
+	 * link goes through an update, and its end makes them anew: until then the
+	 * answers are those of the last update.
+	 */
+	struct linked_vrf *vrfs;
 } edom;
 
 static void domain_init(void)
@@ -134,6 +145,27 @@ void bgp_evpn_domain_add_link(struct bgp_evpn_domain *dom, vni_t l3vni, const ch
 	strlcpy(link->vrf, vrf, sizeof(link->vrf));
 }
 
+static size_t links_compared;
+
+static int linked_vrf_cmp(const void *a, const void *b)
+{
+	links_compared++;
+	return strcmp(a, b);
+}
+
+static void linked_vrfs_make(void)
+{
+	const struct bgp_evpn_domain_link *link;
+	const struct bgp_evpn_domain *dom;
+
+	darr_reset(edom.vrfs);
+	frr_each (bgp_evpn_domains_const, &edom.domains, dom)
+		darr_foreach_p (dom->links, link)
+			strlcpy(darr_append(edom.vrfs)->name, link->vrf, VRF_NAMSIZ);
+	if (edom.vrfs)
+		qsort(edom.vrfs, darr_len(edom.vrfs), sizeof(*edom.vrfs), linked_vrf_cmp);
+}
+
 void bgp_evpn_domain_update_end(void)
 {
 	struct bgp_evpn_domain *dom;
@@ -144,22 +176,14 @@ void bgp_evpn_domain_update_end(void)
 		bgp_evpn_domains_del(&edom.domains, dom);
 		domain_free(dom);
 	}
+	linked_vrfs_make();
 }
-
-static size_t links_compared;
 
 bool bgp_evpn_domain_vrf_linked(const char *vrf)
 {
-	const struct bgp_evpn_domain_link *link;
-	const struct bgp_evpn_domain *dom;
-
-	for (dom = bgp_evpn_domain_first(); dom; dom = bgp_evpn_domain_next(dom))
-		darr_foreach_p (dom->links, link) {
-			links_compared++;
-			if (strmatch(link->vrf, vrf))
-				return true;
-		}
-	return false;
+	/* an element starts with its name */
+	return edom.vrfs &&
+	       bsearch(vrf, edom.vrfs, darr_len(edom.vrfs), sizeof(*edom.vrfs), linked_vrf_cmp);
 }
 
 size_t bgp_evpn_domain_links_compared(void)
@@ -176,5 +200,6 @@ void bgp_evpn_domain_terminate(void)
 	while ((dom = bgp_evpn_domains_pop(&edom.domains)))
 		domain_free(dom);
 	bgp_evpn_domains_fini(&edom.domains);
+	darr_free(edom.vrfs);
 	edom.inited = false;
 }
