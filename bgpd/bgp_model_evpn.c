@@ -3290,6 +3290,8 @@ void bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t siz
 
 	if (!ip)
 		strlcpy(buf, "no IP-VRF is declared for it", size);
+	else if (!ip->l3vni)
+		strlcpy(buf, "not needed: originates nothing", size);
 	else if (mevpn_rd_reason(&ip->rd, buf, size) == MEVPN_OK)
 		strlcpy(buf, bgp_rd_none_text(ip->rd.status), size);
 }
