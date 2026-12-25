@@ -34,6 +34,8 @@ struct bgp_evpn_session {
 	bool graceful;
 	/* in ms, of a clock that never goes back */
 	uint64_t since;
+	/* of each one, by the same clock: when it was configured */
+	uint64_t counted;
 };
 
 struct bgp_evpn_first_routes {
@@ -42,21 +44,23 @@ struct bgp_evpn_first_routes {
 	unsigned int awaited;
 	/* the ms until one of their limits is over, 0: none runs */
 	unsigned int rest;
+	/*
+	 * When it was in last, 0 behind the end: who was configured before is waited for no
+	 * more, and a neighbor that is new has its time
+	 */
+	uint64_t heard;
 };
 
-/* was_in: the answer of the look before. The caller looks behind each change, and in rest. */
+/* heard: the answer of the look before. The caller looks behind each change, and in rest. */
 extern struct bgp_evpn_first_routes
 bgp_evpn_first_routes_look(const struct bgp_evpn_session *sessions, unsigned int count,
-			   bool was_in, uint64_t now);
+			   uint64_t heard, uint64_t now);
 
 /* The answer of the last look. It stays as it is within a pass of the election. */
 extern bool bgp_evpn_first_routes_in(void);
 /* What is waited for, "" where nothing is. */
 extern void bgp_evpn_first_routes_why(char *buf, size_t len);
-/*
- * A session came up or went down, or gave its End-of-RIB. A neighbor that is not up can
- * be removed without: it is waited for until its limit is over.
- */
+/* A session came up or went down, or gave its End-of-RIB, or a neighbor came or went. */
 extern void bgp_evpn_first_routes_heed(void);
 extern void bgp_evpn_first_routes_finish(void);
 

@@ -1766,6 +1766,22 @@ static bool neighbor_without_the_family(void)
 	return neighbor_awaited(DOWN("enable", "disable"));
 }
 
+/* All is in, and a neighbor comes that can know another node: it has its time, by itself. */
+static bool neighbor_is_new(void)
+{
+	char why[128];
+	bool right;
+
+	neighbor_told(true);
+	right = bgp_evpn_first_routes_in();
+	neighbors = DOWN("enable", "enable");
+	right &= configured("") && !bgp_evpn_first_routes_in();
+	bgp_evpn_first_routes_why(why, sizeof(why));
+	right &= !strncmp(why, "1 of 2 ", 7);
+	neighbors = "";
+	return configured("") && right && bgp_evpn_first_routes_in();
+}
+
 /* What was heard in one instance is nothing for another one. */
 static bool the_instance_moves(void)
 {
@@ -2082,6 +2098,7 @@ int main(int argc, char **argv)
 		{ "a commit moves the role back", moved_by_a_commit, true },
 		{ "a node waits no more without the setting", waits_no_more_without_it, true },
 		{ "without the setting a node is back at once", returns_by_default, true },
+		{ "a neighbor that is new is waited for", neighbor_is_new },
 		{ "a neighbor that is removed is waited for no more", neighbor_removed },
 		{ "a neighbor that is shut down is waited for no more", neighbor_shut_down },
 		{ "a neighbor without the family is waited for no more",

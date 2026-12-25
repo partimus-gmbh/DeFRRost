@@ -9,9 +9,7 @@
  * EVENTS events, each a session that comes up or goes down, an End-of-RIB, a neighbor
  * that is configured or removed, or time: a second, up to one step before the next
  * limit, and up to it. Behind each the promises of the header are checked by the
- * history that the program keeps itself. Nobody looks when a neighbor is configured or
- * removed that is not up: the answer can be late then, for the rest of a limit that
- * runs, and never early.
+ * history that the program keeps itself.
  *
  * The program runs once more for each planted fault and has to find it.
  */
@@ -37,6 +35,8 @@ enum fault {
 	OWED_LIKE_PLAIN,
 	NOBODY_LOOKS,
 	STARTS_OVER,
+	NEW_IS_KNOWN,
+	ALL_BEGIN_AGAIN,
 	FAULTS,
 };
 
@@ -47,6 +47,8 @@ static const char *const fault_text[] = {
 	[OWED_LIKE_PLAIN] = "an End-of-RIB that is owed has the short limit",
 	[NOBODY_LOOKS] = "nobody looks when a limit is over",
 	[STARTS_OVER] = "a second session that comes back is waited for again",
+	[NEW_IS_KNOWN] = "a new neighbor is taken for one that gave its routes",
+	[ALL_BEGIN_AGAIN] = "all neighbors begin again with a new one",
 };
 
 static enum fault fault;
@@ -58,6 +60,9 @@ struct neighbor {
 	uint64_t since;
 	/* it gave its first routes in this session, or had the time to */
 	bool gave;
+	/* it was there when all was in, and one that gave its own was up all the time since */
+	bool heard;
+	uint64_t configured;
 };
 
 struct world {
@@ -66,8 +71,6 @@ struct world {
 	struct bgp_evpn_first_routes answer;
 	/* when the daemon looks again by itself, 0: not */
 	uint64_t due;
-	/* the configuration is another one than at the last look */
-	bool unseen;
 };
 
 static void bad(const char *what)
@@ -81,10 +84,11 @@ static uint64_t own_limit(const struct neighbor *n)
 	return n->graceful ? 120000 : 10000;
 }
 
-static struct bgp_evpn_first_routes ask(const struct world *w, bool was_in, uint64_t now)
+static struct bgp_evpn_first_routes ask(const struct world *w, uint64_t now)
 {
 	struct bgp_evpn_session sessions[NEIGHBORS];
 	struct bgp_evpn_first_routes answer;
+	uint64_t heard = w->answer.heard;
 	unsigned int count = 0;
 
 	looks++;
@@ -96,28 +100,31 @@ static struct bgp_evpn_first_routes ask(const struct world *w, bool was_in, uint
 			.end_of_rib = n->end_of_rib,
 			.graceful = n->graceful && fault != OWED_LIKE_PLAIN,
 			.since = n->since,
+			.counted = n->configured,
 		};
 	}
-	answer = bgp_evpn_first_routes_look(sessions, count, was_in && fault != STARTS_OVER, now);
+	if (fault == STARTS_OVER || (fault == ALL_BEGIN_AGAIN && !w->answer.in))
+		heard = 0;
+	if (fault == NEW_IS_KNOWN && w->answer.in)
+		heard = now + 1;
+	answer = bgp_evpn_first_routes_look(sessions, count, heard, now);
 	if (fault == STAYS_IN)
-		answer.in |= was_in;
+		answer.in |= w->answer.in;
 	return answer;
 }
 
 /* What the last look said is still right at now, or it is late. */
 static void check_kept(const struct world *w, uint64_t now, const char *what)
 {
-	const bool in = ask(w, w->answer.in, now).in;
-
-	if (in != w->answer.in && !(w->unseen && in))
+	if (ask(w, now).in != w->answer.in)
 		bad(what);
 }
 
 /* Behind an event: the daemon looks, and the history says what may be answered. */
 static void look(struct world *w)
 {
-	const bool was_in = w->answer.in;
-	unsigned int up = 0, gave = 0, open = 0;
+	unsigned int up = 0, gave = 0, open = 0, late = 0;
+	bool has_time;
 	uint64_t first = UINT64_MAX;
 	struct neighbor *n;
 
@@ -127,27 +134,30 @@ static void look(struct world *w)
 		n->gave |= n->end_of_rib || w->now >= n->since + own_limit(n);
 		up++;
 		gave += n->gave;
-		open += !n->gave;
 		first = MIN(first, n->since);
 	}
-	for (n = w->neighbors; n < w->neighbors + NEIGHBORS; n++)
-		open += n->there && !n->up && up && w->now < first + 10000;
+	for (n = w->neighbors; n < w->neighbors + NEIGHBORS; n++) {
+		n->heard &= gave && n->there;
+		has_time = n->there &&
+			   (n->up ? !n->gave : up && w->now < MAX(first, n->configured) + 10000);
+		late += has_time;
+		open += has_time && !n->heard;
+	}
 
-	w->answer = ask(w, was_in, w->now);
+	w->answer = ask(w, w->now);
 	w->due = w->answer.rest ? w->now + w->answer.rest : 0;
-	w->unseen = false;
 	if (w->answer.in && !gave)
 		bad("in, and no session is up that gave its first routes");
-	if (!was_in && w->answer.in && open)
+	if (w->answer.in && open)
 		bad("in, and a neighbor still has time");
-	if (was_in && gave && !w->answer.in)
-		bad("a session is up that gave its routes, and it ended");
 	if (gave && !open && !w->answer.in)
 		bad("nobody is waited for, and it is not in");
 	if (up && !w->answer.awaited != !w->answer.rest)
 		bad("one is waited for without an end");
-	if (up && w->answer.awaited != open)
+	if (up && w->answer.awaited != late)
 		bad("another number of neighbors is waited for");
+	for (n = w->neighbors; n < w->neighbors + NEIGHBORS; n++)
+		n->heard |= n->there && gave && !open;
 }
 
 /* Time goes by until to. The daemon looks when it was told to. */
@@ -195,6 +205,8 @@ static bool happens(struct world *w, unsigned int event)
 		return true;
 	}
 
+	/* no two of them in one step */
+	time_goes(w, w->now + 1);
 	n = &w->neighbors[event / OF_A_NEIGHBOR];
 	switch (event % OF_A_NEIGHBOR) {
 	case COMES_UP:
@@ -219,15 +231,14 @@ static bool happens(struct world *w, unsigned int event)
 		if (n->there)
 			return false;
 		n->there = true;
-		w->unseen = true;
-		return true;
+		n->configured = w->now;
+		break;
 	case IS_REMOVED:
 		/* one that is up goes down first */
 		if (!n->there || n->up)
 			return false;
 		n->there = false;
-		w->unseen = true;
-		return true;
+		break;
 	}
 	look(w);
 	return true;
@@ -270,6 +281,7 @@ static void walk_all(void)
 		for (unsigned int i = 0; i < NEIGHBORS; i++) {
 			w.neighbors[i].there = i < 2;
 			w.neighbors[i].graceful = graceful >> i & 1;
+			w.neighbors[i].configured = w.now;
 		}
 		look(&w);
 		walk(&w, EVENTS);

@@ -18,6 +18,8 @@ for line in (
     "planted: an End-of-RIB that is owed has the short limit",
     "planted: nobody looks when a limit is over",
     "planted: a second session that comes back is waited for again",
+    "planted: a new neighbor is taken for one that gave its routes",
+    "planted: all neighbors begin again with a new one",
 ):
     TestBgpEvpnFirstRoutes.okfail(line)
 TestBgpEvpnFirstRoutes.exit_cleanly()
