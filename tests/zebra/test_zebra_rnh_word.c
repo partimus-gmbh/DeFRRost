@@ -483,7 +483,7 @@ int main(int argc, char **argv)
 	check("with no work left the answer is given and true", !(broken & INV_AT_REST));
 
 	for (i = 0; i < array_size(faults); i++) {
-		snprintf(name, sizeof(name), "fault seen: %s", faults[i].name);
+		snprintfrr(name, sizeof(name), "fault seen: %s", faults[i].name);
 		check(name, walk(&faults[i].rules, &states) & faults[i].breaks);
 	}
 

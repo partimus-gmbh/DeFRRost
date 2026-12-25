@@ -244,7 +244,12 @@ def test_owner_comes_back_behind_a_start(r1, family):
 
         results(r1, False)
         start_staticd(r1)
-        expect(with_the_dataplane(r1, ROUTES[family]), "staticd's route", wait=0.1, count=300)
+        expect(
+            with_the_dataplane(r1, ROUTES[family]),
+            "staticd's route",
+            wait=0.1,
+            count=300,
+        )
         staticd_sends_again(r1, family, recorder)
         recorder.ask(second)
         results(r1, True)
@@ -358,7 +363,9 @@ def test_asked_while_the_dataplane_has_it(r1, goes):
         edit_ok(r1, "remove", path)
 
 
-@pytest.mark.parametrize("options", ["", "-K %d" % STALE_TIME], ids=["plain", "graceful"])
+@pytest.mark.parametrize(
+    "options", ["", "-K %d" % STALE_TIME], ids=["plain", "graceful"]
+)
 def test_no_route_is_said_soon(r1, options):
     "zebra starts and no protocol comes"
     restart_zebra(r1, options)
