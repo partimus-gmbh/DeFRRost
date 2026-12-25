@@ -1348,6 +1348,116 @@ static void filter_found_other(const struct interface *ifp, uint32_t handle,
 	(void)zsvc_tc_filter_event(&ev);
 }
 
+/*
+ * Somebody puts another filter at the key while the kernel has the delete: what
+ * that brought is not known then, as with one of zebra's own shape
+ */
+static void other_filter_beside_delete(void)
+{
+	const struct zsvc_kobj *o = delete_out();
+
+	zreq_track_sent(carried);
+	filter_found_other(bridge, o->handle, &kernel.mac, TC_FLOWER_ACTION_DROP);
+	kernel_answers(0);
+	zreq_track_dropped(&carried);
+	say("another filter beside a delete: nothing is known", o->seen == ZSVC_K_UNKNOWN);
+	pass();
+	say("another filter beside a delete: it is asked again", o->req.op && !advertised(0));
+	services_reset();
+}
+
+/* The kernel tells of an address of the first device, that is there or has gone */
+static void address_heard(struct connected *c, bool there)
+{
+	if (there)
+		SET_FLAG(c->conf, ZEBRA_IFC_REAL);
+	else
+		UNSET_FLAG(c->conf, ZEBRA_IFC_REAL);
+	zebra_services_addr_seen(c->ifp, c->address, there,
+				 c->address->family == AF_INET6 ? ZEBRA_IFA_NODAD : 0);
+}
+
+/*
+ * Somebody takes the address of a vrrp set that serves off its device. The node
+ * goes on taking the frames for the MAC, there is nobody else who does. That
+ * the address is not advertised meanwhile goes by the address itself.
+ */
+static void address_is_repaired(void)
+{
+	const struct start s = { &addr, 1, 1, .vrrp = true };
+
+	begin(&s);
+	(void)settle(&s);
+	work();
+	state_is("an address is taken off: the node was ready", ZSVC_MAC_READY);
+	say("an address is taken off: it was advertised", advertised(0));
+	address_heard(bds[0].addrs[0], false);
+	pass();
+	state_is("an address is taken off: the node still serves", ZSVC_MAC_READY);
+	say("an address is taken off: it is not advertised", !advertised(0));
+	kernel_answers(EBUSY);
+	pass();
+	state_is("an address is taken off: the kernel refuses it", ZSVC_MAC_READY);
+	work();
+	say("an address is taken off: it is back", advertised(0));
+	services_reset();
+}
+
+/* What is said of the frames behind a refusal is what is known of the key */
+static void refusal_text(void)
+{
+	static const char routes[] = "retrying: this node routes for the MAC",
+			  drops[] = "retrying: this node drops the frames for the MAC",
+			  may[] = "retrying: this node may drop the frames for the MAC";
+	static const struct {
+		int want;
+		int error;
+		enum zsvc_kstate seen;
+		bool other_mac;
+		bool read;
+		const char *text;
+	} cases[] = {
+		{ 1, EBUSY, ZSVC_K_OUT, false, true, routes },
+		{ 1, EBUSY, ZSVC_K_UNKNOWN, false, true, routes },
+		{ 1, EBUSY, ZSVC_K_UNKNOWN, false, false, may },
+		{ 1, ECANCELED, ZSVC_K_UNKNOWN, false, true, may },
+		{ 1, EBUSY, ZSVC_K_OTHER, false, true, may },
+		{ 1, EBUSY, ZSVC_K_IN, true, true, routes },
+		{ 0, EBUSY, ZSVC_K_IN, false, true, drops },
+		{ 0, EBUSY, ZSVC_K_IN, true, true, routes },
+		{ 0, EBUSY, ZSVC_K_OUT, false, true, routes },
+		{ 0, EBUSY, ZSVC_K_UNKNOWN, false, true, may },
+		{ 0, ECANCELED, ZSVC_K_UNKNOWN, false, true, may },
+		{ 0, EBUSY, ZSVC_K_OTHER, false, true, may },
+	};
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(cases); i++) {
+		struct zsvc_kobj o = {
+			.kind = ZSVC_KF,
+			.ifindex = bridge->ifindex,
+			.handle = HANDLE,
+			.mac = addr,
+			.seen = cases[i].seen,
+			.seen_mac = addr,
+			.error = cases[i].error,
+			.error_want = cases[i].want,
+		};
+		char buf[256];
+
+		if (cases[i].other_mac)
+			o.seen_mac = plain_mac;
+		filters_known = cases[i].read;
+		zsvc_kobj_refusal(&o, buf, sizeof(buf));
+		if (!strstr(buf, cases[i].text)) {
+			printf("  case %u: %s\n", i, buf);
+			ok = false;
+		}
+	}
+	filters_known = false;
+	say("a refusal: what becomes of the frames", ok);
+}
+
 /* A node that serves, and a filter in front of its gateway that zebra cannot judge */
 static void filter_of_unknown_match(bool filters)
 {
@@ -1879,17 +1989,6 @@ static void bds_new(void)
 	}
 }
 
-/* The kernel tells of an address of the first device, that is there or has gone */
-static void address_heard(struct connected *c, bool there)
-{
-	if (there)
-		SET_FLAG(c->conf, ZEBRA_IFC_REAL);
-	else
-		UNSET_FLAG(c->conf, ZEBRA_IFC_REAL);
-	zebra_services_addr_seen(c->ifp, c->address, there,
-				 c->address->family == AF_INET6 ? ZEBRA_IFA_NODAD : 0);
-}
-
 enum leaves {
 	/* the address is out of the set, which goes on */
 	ADDRESS_LEAVES,
@@ -2004,6 +2103,9 @@ int main(int argc, char **argv)
 	request_is_lost();
 	message_beside_request();
 	device_ends_behind_request();
+	other_filter_beside_delete();
+	address_is_repaired();
+	refusal_text();
 	entry_unclear();
 	entry_other_way();
 	addresses_leave();
