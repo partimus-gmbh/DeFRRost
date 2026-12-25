@@ -793,6 +793,40 @@ tests_zebra_test_evpn_fdb_turns_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_fdb_turns.py \
 	# end
+# the neighbor row of an address on an SVI, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_neigh_row
+endif
+tests_zebra_test_evpn_neigh_row_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_neigh_row_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_neigh_row_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_neigh_row_SOURCES = \
+	tests/zebra/test_evpn_neigh_row.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_neigh_row.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_neigh_row.py \
+	# end
+# the table of those rows, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_neigh_table
+endif
+tests_zebra_test_evpn_neigh_table_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_neigh_table_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_neigh_table_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_neigh_table_SOURCES = \
+	tests/zebra/test_evpn_neigh_table.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_neigh_row.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_neigh_table.py \
+	# end
 # a kernel device's record by its index, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_device
@@ -922,6 +956,23 @@ EXTRA_DIST += \
 	tests/zebra/test_evpn_fdb_answer.h \
 	# end
 
+# what zebra's neighbor table makes of the kernel's messages, all of zebra but
+# its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_neigh_wire
+endif
+tests_zebra_test_zebra_evpn_neigh_wire_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_neigh_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_neigh_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
+	-Wl,--wrap=dplane_provider_enqueue_to_zebra -Wl,--wrap=dplane_rem_neigh_add \
+	-Wl,--wrap=dplane_local_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
+	-Wl,--wrap=zevpn_bindings_each -Wl,--wrap=hash_iterate
+tests_zebra_test_zebra_evpn_neigh_wire_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_neigh_wire_SOURCES = tests/zebra/test_zebra_evpn_neigh_wire.c
+EXTRA_DIST += tests/zebra/test_zebra_evpn_neigh_wire.py
+
 # what an FPM listener is told of a router MAC, all of zebra but its main() and
 # with the module in the program's own file
 if ZEBRA
@@ -1048,7 +1099,6 @@ tests_zebra_test_zebra_evpn_l2_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
 	-Wl,--wrap=zebra_evpn_add -Wl,--wrap=zebra_evpn_del \
 	-Wl,--wrap=dplane_tagged_enqueue -Wl,--wrap=dplane_rem_mac_net_del \
-	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=dplane_ctx_get_macfdb_read_ifindex \
@@ -1078,7 +1128,6 @@ tests_zebra_test_zebra_evpn_member_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send
 	-Wl,--wrap=dplane_rem_mac_net_del -Wl,--wrap=_event_add_timer \
 	-Wl,--wrap=_event_add_event -Wl,--wrap=zebra_evpn_sweep_rows \
 	-Wl,--wrap=dplane_tagged_enqueue \
-	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=dplane_ctx_get_macfdb_read_ifindex \

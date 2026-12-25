@@ -349,10 +349,9 @@ struct dplane_neigh_info {
 	uint16_t state;
 	uint32_t update_flags;
 	uint32_t ndm_family;
-	bool is_own;
+	struct zneigh_row row;
 	bool is_router;
 	bool local_inactive;
-	bool dp_static;
 	int l2_len;
 	union sockunion link_layer_ipv4;
 };
@@ -625,6 +624,7 @@ struct zebra_dplane_ctx {
 		struct dplane_tc_own *tc_own;
 		struct dplane_fdb_dev fdb_dev;
 		struct dplane_fdb_br fdb_br;
+		struct dplane_neigh_set neigh_set;
 		struct dplane_tc_qdisc_notify_info tc_qdisc_notify;
 		struct dplane_tc_filter_notify_info tc_filter_notify;
 		struct dplane_tunnel_notify_info tunnel_notify;
@@ -1112,6 +1112,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 		break;
 	case DPLANE_OP_FDB_DEV_SET:
 	case DPLANE_OP_FDB_BR_SET:
+	case DPLANE_OP_NEIGH_SET:
 		break;
 	}
 }
@@ -1477,6 +1478,9 @@ const char *dplane_op2str(enum dplane_op_e op)
 		return "INTF_PROTODOWN_READ";
 	case DPLANE_OP_FDB_BR_SET:
 		return "FDB_BR_SET";
+
+	case DPLANE_OP_NEIGH_SET:
+		return "NEIGH_SET";
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		return "TC_QDISC_NOTIFY";
 	case DPLANE_OP_TC_FILTER_NOTIFY:
@@ -3679,18 +3683,18 @@ void dplane_ctx_neigh_set_mac(struct zebra_dplane_ctx *ctx, const struct ethaddr
 	ctx->u.neigh.link.mac = *mac;
 }
 
-void dplane_ctx_neigh_set_is_own(struct zebra_dplane_ctx *ctx, bool is_own)
+void dplane_ctx_neigh_set_row(struct zebra_dplane_ctx *ctx, const struct zneigh_row *row)
 {
 	DPLANE_CTX_VALID(ctx);
 
-	ctx->u.neigh.is_own = is_own;
+	ctx->u.neigh.row = *row;
 }
 
-bool dplane_ctx_neigh_get_is_own(const struct zebra_dplane_ctx *ctx)
+const struct zneigh_row *dplane_ctx_neigh_get_row(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
 
-	return ctx->u.neigh.is_own;
+	return &ctx->u.neigh.row;
 }
 
 void dplane_ctx_neigh_set_is_router(struct zebra_dplane_ctx *ctx, bool is_router)
@@ -3719,20 +3723,6 @@ bool dplane_ctx_neigh_get_local_inactive(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.neigh.local_inactive;
-}
-
-void dplane_ctx_neigh_set_dp_static(struct zebra_dplane_ctx *ctx, bool dp_static)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	ctx->u.neigh.dp_static = dp_static;
-}
-
-bool dplane_ctx_neigh_get_dp_static(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	return ctx->u.neigh.dp_static;
 }
 
 void dplane_ctx_neigh_set_l2_len(struct zebra_dplane_ctx *ctx, int l2_len)
@@ -4412,6 +4402,13 @@ struct dplane_fdb_br *dplane_ctx_get_fdb_br(struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return &ctx->u.fdb_br;
+}
+
+struct dplane_neigh_set *dplane_ctx_get_neigh_set(struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.neigh_set;
 }
 
 ifindex_t dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx)
@@ -6566,6 +6563,31 @@ struct zebra_dplane_ctx *dplane_tagged_fdb_dev_ctx(const struct zfdb_key *key,
 	return ctx;
 }
 
+struct zebra_dplane_ctx *dplane_tagged_neigh_set_ctx(const struct zfdb_key *key,
+						     const struct zneigh_wish *wish,
+						     uint8_t tag_class, uint32_t tag_id)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	if (tag_class == 0)
+		return NULL;
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = DPLANE_OP_NEIGH_SET;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->zd_tag_class = tag_class;
+	ctx->zd_tag_id = tag_id;
+	/* each message has an answer of its own */
+	dplane_ctx_ns_init_requests(ctx, zebra_ns_get(), ZNEIGH_MSG_MAX);
+
+	ctx->u.neigh_set = (struct dplane_neigh_set){
+		.key = *key,
+		.wish = *wish,
+		.result.outcome = ZFDB_DEV_NOT_KNOWN,
+	};
+	return ctx;
+}
+
 struct zebra_dplane_ctx *dplane_tagged_fdb_br_ctx(const struct zfdb_key *key,
 						  const struct zfdb_br_operation *op,
 						  const struct zfdb_br_say *say, unsigned int n_say,
@@ -8285,6 +8307,12 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 			   ctx->u.fdb_br.key.vlan, &ctx->u.fdb_br.key.mac,
 			   ctx->u.fdb_br.op.wish.want, ctx->u.fdb_br.op.wish.port);
 		break;
+	case DPLANE_OP_NEIGH_SET:
+		zlog_debug("Dplane %s, ifindex %d, IP %pIA, wish %u, MAC %pEA",
+			   dplane_op2str(dplane_ctx_get_op(ctx)), ctx->u.neigh_set.key.ifindex,
+			   &ctx->u.neigh_set.key.ip, ctx->u.neigh_set.wish.want,
+			   &ctx->u.neigh_set.wish.mac);
+		break;
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 		zlog_debug("Dplane %s, ifindex %u, %s, major 0x%x, startup %d",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
@@ -8412,6 +8440,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 						  memory_order_relaxed);
 		break;
 
+	case DPLANE_OP_NEIGH_SET:
 	case DPLANE_OP_NEIGH_INSTALL:
 	case DPLANE_OP_NEIGH_UPDATE:
 	case DPLANE_OP_NEIGH_DELETE:
@@ -8628,25 +8657,31 @@ static void kernel_dplane_flush(struct zebra_dplane_provider *prov,
 	}
 }
 
-/* The operations on rows of MACs that are collected: they go in front of all of work_list */
+/* The operations on rows that are collected: they go in front of all of work_list */
 struct kernel_dplane_fdb {
 	/* on the VXLAN devices' rows that get a destination, and on those that go */
 	struct dplane_ctx_list_head dev;
 	struct dplane_ctx_list_head dev_ends;
 	/* on the bridges' */
 	struct dplane_ctx_list_head br;
+	/* on the neighbors of SVIs */
+	struct dplane_ctx_list_head neigh;
 };
 
+/* The rows of VXLAN devices, or the neighbors: a refused operation is a failed context */
 static void kernel_dplane_flush_fdb_dev(struct zebra_dplane_provider *prov,
 					struct dplane_ctx_list_head *list)
 {
 	struct zebra_dplane_ctx *ctx;
+	enum zfdb_dev_outcome outcome;
 
 	kernel_fdb_set(list);
 	while ((ctx = dplane_ctx_list_pop(list)) != NULL) {
-		dplane_ctx_set_status(ctx, zfdb_dev_failed(ctx->u.fdb_dev.result.outcome)
-						   ? ZEBRA_DPLANE_REQUEST_FAILURE
-						   : ZEBRA_DPLANE_REQUEST_SUCCESS);
+		outcome = dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET
+				  ? ctx->u.neigh_set.result.outcome
+				  : ctx->u.fdb_dev.result.outcome;
+		dplane_ctx_set_status(ctx, zfdb_dev_failed(outcome) ? ZEBRA_DPLANE_REQUEST_FAILURE
+								    : ZEBRA_DPLANE_REQUEST_SUCCESS);
 		kernel_dplane_handle_result(ctx);
 		dplane_provider_enqueue_out_ctx(prov, ctx);
 	}
@@ -8671,14 +8706,17 @@ static void kernel_dplane_flush_fdb(struct zebra_dplane_provider *prov,
 	}
 
 	kernel_dplane_flush_fdb_dev(prov, &fdb->dev_ends);
+	kernel_dplane_flush_fdb_dev(prov, &fdb->neigh);
 }
 
-/* The list for the operation, NULL for one that is on no row of a MAC */
+/* The list for the operation, NULL for one that is on no such row */
 static struct dplane_ctx_list_head *kernel_dplane_fdb_list(struct kernel_dplane_fdb *fdb,
 							   const struct zebra_dplane_ctx *ctx)
 {
 	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_DEV_SET)
 		return ctx->u.fdb_dev.wish.to == ZFDB_DEV_TO_NONE ? &fdb->dev_ends : &fdb->dev;
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET)
+		return &fdb->neigh;
 	return dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET ? &fdb->br : NULL;
 }
 
@@ -8693,6 +8731,12 @@ static bool kernel_dplane_fdb_meets(struct kernel_dplane_fdb *fdb, struct zebra_
 				return true;
 		frr_each (dplane_ctx_list, &fdb->dev_ends, other)
 			if (zfdb_key_same(&other->u.fdb_dev.key, &ctx->u.fdb_dev.key))
+				return true;
+		return false;
+	}
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET) {
+		frr_each (dplane_ctx_list, &fdb->neigh, other)
+			if (zfdb_key_same(&other->u.neigh_set.key, &ctx->u.neigh_set.key))
 				return true;
 		return false;
 	}
@@ -8729,7 +8773,7 @@ static void kernel_dplane_collect_fdb(struct zebra_dplane_provider *prov,
 	if (kernel_dplane_fdb_meets(fdb, ctx))
 		kernel_dplane_flush_fdb(prov, fdb);
 	if (!dplane_ctx_list_count(&fdb->dev) && !dplane_ctx_list_count(&fdb->dev_ends) &&
-	    !dplane_ctx_list_count(&fdb->br))
+	    !dplane_ctx_list_count(&fdb->br) && !dplane_ctx_list_count(&fdb->neigh))
 		kernel_dplane_flush(prov, work_list);
 	dplane_ctx_list_add_tail(kernel_dplane_fdb_list(fdb, ctx), ctx);
 }
@@ -8748,6 +8792,7 @@ static bool kernel_dplane_fdb_passes(const struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_NEIGH_DELETE:
 	case DPLANE_OP_FDB_DEV_SET:
 	case DPLANE_OP_FDB_BR_SET:
+	case DPLANE_OP_NEIGH_SET:
 		return true;
 	default:
 		return false;
@@ -8764,6 +8809,7 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 	dplane_ctx_list_init(&fdb.dev);
 	dplane_ctx_list_init(&fdb.dev_ends);
 	dplane_ctx_list_init(&fdb.br);
+	dplane_ctx_list_init(&fdb.neigh);
 	dplane_ctx_list_init(&work_list);
 
 	limit = dplane_provider_get_work_limit(prov);

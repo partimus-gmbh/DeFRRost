@@ -404,6 +404,7 @@ static struct interface *svi_new(const char *name, vlanid_t vid, vrf_id_t vrf_id
 	str2prefix(address, &p);
 	c = connected_add_by_prefix(svi, &p, NULL);
 	SET_FLAG(c->conf, ZEBRA_IFC_REAL);
+	link_told(svi);
 	svi_up(svi, true);
 	return svi;
 }
@@ -1065,8 +1066,7 @@ static void neigh_told(struct interface *svi, uint8_t host)
 	struct ethaddr mac = host_mac(host);
 
 	ip.ipaddr_v4.s_addr = htonl(0x0a010000 | host);
-	zebra_vxlan_handle_kernel_neigh_update(svi, bridge, &ip, &mac, NUD_REACHABLE, false, false,
-					       false, false);
+	neigh_row_told(svi, &ip, ZNEIGH_HOSTS, &mac);
 }
 
 #define HOST_1	   "+1, +1 10.1.0.1"
@@ -3450,7 +3450,7 @@ static void row_new(enum row_kind kind, const struct interface *ifp, uint32_t ke
 __typeof__(dplane_tagged_enqueue) __real_dplane_tagged_enqueue;
 __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
 
-/* The operations on the rows of MACs that have no answer yet */
+/* The operations on the rows of MACs and neighbors that have no answer yet */
 static struct dplane_ctx_list_head asked;
 
 /* The bridge has one row of the MAC in a VLAN: on a VXLAN port, or none here */
@@ -3481,6 +3481,16 @@ static void device_row_set(const struct dplane_fdb_dev *dev)
 		row_new(ROW_DEVICE, ifp, dev->key.vni);
 }
 
+static void neigh_row_set(const struct dplane_neigh_set *neigh)
+{
+	const struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), neigh->key.ifindex);
+
+	if (neigh_has_row(&neigh->wish))
+		row_new(ROW_NEIGH, ifp, 0);
+	else
+		row_end(ROW_NEIGH, ifp, 0, false);
+}
+
 void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
 	if (!fdb_asked(*ctx)) {
@@ -3491,7 +3501,7 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 	*ctx = NULL;
 }
 
-/* zebra sends what is due for the rows of MACs and the kernel takes it all */
+/* zebra sends what is due for these rows and the kernel takes it all */
 static void mac_rows_settle(void)
 {
 	struct zebra_dplane_ctx *ctx;
@@ -3500,6 +3510,8 @@ static void mac_rows_settle(void)
 	while ((ctx = dplane_ctx_dequeue(&asked))) {
 		if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET)
 			bridge_row_set(dplane_ctx_get_fdb_br(ctx));
+		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET)
+			neigh_row_set(dplane_ctx_get_neigh_set(ctx));
 		else
 			device_row_set(dplane_ctx_get_fdb_dev(ctx));
 		fdb_answer(&ctx);
@@ -3514,22 +3526,6 @@ enum zebra_dplane_result __wrap_dplane_rem_mac_net_del(const struct interface *i
 {
 	row_end(ROW_DEVICE, ifp, vni, false);
 	return __real_dplane_rem_mac_net_del(ifp, bridge_ifp, mac, vni, vtep_ip);
-}
-
-enum zebra_dplane_result __wrap_dplane_rem_neigh_add(const struct interface *ifp,
-						     const struct ipaddr *ip,
-						     const struct ethaddr *mac, uint32_t flags,
-						     bool was_static)
-{
-	row_new(ROW_NEIGH, ifp, 0);
-	return __real_dplane_rem_neigh_add(ifp, ip, mac, flags, was_static);
-}
-
-enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *ifp,
-							const struct ipaddr *ip)
-{
-	row_end(ROW_NEIGH, ifp, 0, false);
-	return __real_dplane_rem_neigh_delete(ifp, ip);
 }
 
 /* "VNI 101 on ep101, VLAN 0 on ep101, neighbor on epbr701", in the order they came */
@@ -3630,7 +3626,7 @@ static void ep_filter_host_rows(void)
 	nr_rows = 0;
 	remote_host(101, true);
 	check_rows("filter, hosts: the kernel has the remote host",
-		   "neighbor on epbr701, VNI 101 on ep101, VLAN 0 on ep101");
+		   "VNI 101 on ep101, VLAN 0 on ep101, neighbor on epbr701");
 	ep_filters(701, RED_ID, true);
 
 	rows_end_happens();
@@ -3680,8 +3676,7 @@ static void own_neighbor_late_rows(void)
 	zebra_settle();
 	first = sent_count();
 	row_new(ROW_NEIGH, svi, 0);
-	zebra_vxlan_handle_kernel_neigh_update(svi, bridge, &ip, &mac, NUD_NOARP, true, false,
-					       false, false);
+	neigh_row_told(svi, &ip, ZNEIGH_REMOTE, &mac);
 	snprintfrr(name, sizeof(name),
 		   "a peer's neighbor told late, %s: the address is this node's",
 		   of_gateway ? "the gateway" : "a host");
@@ -3692,6 +3687,13 @@ static void own_neighbor_late_rows(void)
 		      ? "yes"
 		      : "no",
 	      "yes");
+	/* an address of a gateway has no row at all, any other leftover waits for its route */
+	mac_rows_settle();
+	snprintfrr(name, sizeof(name), "a peer's neighbor told late, %s: in zebra's start",
+		   of_gateway ? "the gateway" : "a host");
+	check(name, neighbor_on(svi) ? "there" : "gone", of_gateway ? "gone" : "there");
+	zneigh_start_ends();
+	mac_rows_settle();
 	snprintfrr(name, sizeof(name), "a peer's neighbor told late, %s: the peer's row goes",
 		   of_gateway ? "the gateway" : "a host");
 	check(name, neighbor_on(svi) ? "there" : "gone", "gone");
@@ -3751,11 +3753,15 @@ static void ep_neighbor_from_before(void)
 	nr_rows = 0;
 	row_new(ROW_NEIGH, br, 0);
 	zrouter.graceful_restart = true;
-	zebra_vxlan_handle_kernel_neigh_update(br, br, &ip, &mac, NUD_NOARP, true, false, false,
-					       false);
+	neigh_row_told(br, &ip, ZNEIGH_REMOTE, &mac);
 	zrouter.graceful_restart = false;
 	remote_host(101, false);
-	check("restart, a neighbor from before: it goes with the host",
+	mac_rows_settle();
+	check("restart, a neighbor from before: it waits for a route",
+	      neighbor_on(br) ? "there" : "deleted", "there");
+	zneigh_start_ends();
+	mac_rows_settle();
+	check("restart, a neighbor from before: it goes behind the start",
 	      neighbor_on(br) ? "there" : "deleted", "deleted");
 }
 
@@ -3996,8 +4002,10 @@ static void ep_filter_single_host_rows(void)
 	struct zebra_if *br_zif = bridge->info;
 	struct hash *vnis = zebra_vxlan_vni_table_create();
 	struct zebra_vxlan_vni carried = { .vni = 101 };
+	struct zebra_l2info_bridge filters = br_zif->l2info.br;
 	struct interface *vx;
 
+	filters.bridge.vlan_aware = true;
 	br_zif->l2info.br.bridge.vlan_aware = false;
 	set_up(bridge, true);
 	link_told(bridge);
@@ -4011,10 +4019,11 @@ static void ep_filter_single_host_rows(void)
 	ep_declare(false, BD("bd1", "101") "," BD("bd2", "102"));
 	nr_rows = 0;
 	remote_host(101, true);
-	br_zif->l2info.br.bridge.vlan_aware = true;
+	mac_rows_settle();
+	zebra_l2_bridge_add_update(bridge, &filters);
 	remote_host(102, true);
 	check_rows("filter, hosts, a single device: the kernel has both",
-		   "neighbor on br, VNI 101 on vxs, VLAN 0 on vxs, VNI 102 on vxs, VLAN 12 on vxs");
+		   "VNI 101 on vxs, VLAN 0 on vxs, VNI 102 on vxs, VLAN 12 on vxs");
 	ep_source(vx, 101, true, EP_B);
 	check_rows("filter, hosts, a single device: the other VNI keeps its rows",
 		   "VLAN 0 on vxs, VNI 102 on vxs, VLAN 12 on vxs");

@@ -14,7 +14,8 @@ rows a VTEP 10.0.0.9 would have left, in the form zebra writes them: a flood
 entry, a MAC, a neighbor, a router MAC and an L3 next hop. No VTEP has that
 address, so nobody says these rows again.
 
-- bgpd is back before the grace ends: the rows of 10.0.0.9 go with its end;
+- bgpd is back before the grace ends: the rows of 10.0.0.9 stay until its end,
+  then they go;
 - bgpd is back after the grace: they go once zebra has read them;
 - a bridge domain is declared, or its device comes, after the grace: the same
   for the rows its device has;
@@ -203,8 +204,15 @@ def write_dead_flood(router, vni):
     )
 
 
-def write_dead_rows(router, vni):
-    "The rows zebra would have written for the VTEP DEAD, its host of vni included."
+def check_neighbor_gone(router, vni):
+    row = rows_of(router, DEAD, vni).get("neighbor")
+    return "a neighbor row of %s, VNI %d: %s" % (DEAD, vni, row) if row else None
+
+
+def write_dead_rows(router, vni, zebra_runs=False):
+    """The rows zebra would have written for the VTEP DEAD, its host of vni
+    included. While zebra runs a neighbor row with its marks goes at once if
+    nobody has the address."""
     mac, address = host(vni, DEAD)
     write_dead_flood(router, vni)
     write_dead_mac(router, "vxlan%d" % vni, mac)
@@ -212,7 +220,11 @@ def write_dead_rows(router, vni):
     if vni == 100:
         write_dead_mac(router, "vxlan%d" % L3VNI, DEAD_RMAC)
         write_dead_neigh(router, "br%d" % L3VNI, DEAD, DEAD_RMAC)
-    assert check_all_rows(router, DEAD, vni) is None
+    if zebra_runs:
+        expect(check_neighbor_gone, router, vni)
+        assert set(rows_of(router, DEAD, vni)) == kinds(vni) - {"neighbor"}
+    else:
+        assert check_all_rows(router, DEAD, vni) is None
 
 
 def delete_rows(router, vni, vtep=DEAD):
@@ -259,13 +271,10 @@ def zebra_view(router, vni):
     )
 
 
-def check_taken_in(router, vtep, vni):
-    "zebra has the restored flood entry, MAC and neighbor of vtep."
-    mac, address = host(vni, vtep)
-    vteps, macs, neighs = zebra_view(router, vni)
-    if vtep in vteps and mac in macs and address in neighs:
-        return None
-    return "zebra has %s %s %s" % (vteps, macs, neighs)
+def check_start_waits(router):
+    "zebra has read the kernel's rows and leaves those that nobody wants yet."
+    rows = router.vtysh_cmd("show evpn json", isjson=True).get("leftoverRows", {})
+    return None if rows.get("startOver") is False else "leftover rows: %s" % rows
 
 
 def check_live_known(router, vni):
@@ -370,14 +379,15 @@ def test_converged(tgen):
 
 
 def test_bgpd_back_within_the_grace(tgen):
-    """bgpd is back long before the grace ends. zebra has taken the rows of
-    10.0.0.9 in, nobody says them again, and the end of the grace removes
-    them. What r2 announces stays."""
+    """bgpd is back long before the grace ends. Nobody says the rows of
+    10.0.0.9 again: they stay until the end of the grace, which removes them.
+    What r2 announces stays."""
     r1 = tgen.gears["r1"]
     restart(r1, 30, vni=100)
-    expect(check_taken_in, r1, DEAD, 100)
     expect(check_live_known, r1, 100)
+    result = check_all_rows(r1, DEAD, 100)
     assert check_grace_over(r1), "the grace ended before bgpd was back"
+    assert result is None, result
     expect(check_grace_over, r1)
     expect(check_rows_gone, r1, 100, count=20)
     assert check_all_rows(r1, LIVE, 100) is None
@@ -438,8 +448,8 @@ def test_without_bgpd(tgen, kernel_routes):
 
 
 def test_rows_deleted_before_bgpd_is_back(tgen):
-    """zebra has taken the rows of 10.0.0.2 in, then somebody deletes them. bgpd
-    comes and says what zebra has already: each row is written again."""
+    """zebra has read the rows of 10.0.0.2, then somebody deletes them. bgpd
+    comes and says what the kernel had: each row is written again."""
     r1 = tgen.gears["r1"]
     r1.net.killRouterDaemons(["zebra"])
     r1.net.killRouterDaemons(["bgpd"])
@@ -448,10 +458,13 @@ def test_rows_deleted_before_bgpd_is_back(tgen):
     r1.net.daemons_options["zebra"] = "-K60"
     start(r1, "zebra", replay_config=False)
     try:
-        expect(check_taken_in, r1, LIVE, 100, count=30)
+        expect(check_start_waits, r1, count=30)
+        result = check_all_rows(r1, LIVE, 100)
+        assert result is None, result
         delete_rows(r1, 100, LIVE)
-        left = set(rows_of(r1, LIVE, 100))
-        assert not {"MAC", "bridge MAC"} & left, "deleted by hand, left: %s" % left
+        # a flood entry is an entry of zebra's from the read on: it is written again
+        left = set(rows_of(r1, LIVE, 100)) - {"flood"}
+        assert not left, "deleted by hand, left: %s" % left
     finally:
         start(r1, "bgpd")
     expect(check_live_known, r1, 100)
@@ -473,7 +486,7 @@ def test_bridge_domain_declared_after_the_grace(tgen):
     r1 = tgen.gears["r1"]
     restart(r1, 3)
     settled_after_grace(r1)
-    write_dead_rows(r1, 200)
+    write_dead_rows(r1, 200, zebra_runs=True)
     vpls = SERVICES + "/vpls[name='bd200']"
     edit_ok(
         r1,

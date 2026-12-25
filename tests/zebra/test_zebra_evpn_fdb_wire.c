@@ -245,8 +245,16 @@ __typeof__(dplane_nh_fdb_del) __wrap_dplane_nh_fdb_del;
 __typeof__(dplane_nh_fdb_add) __wrap_dplane_nh_fdb_add;
 __typeof__(dplane_nhg_fdb_add) __wrap_dplane_nhg_fdb_add;
 
+/* What is asked for the rows of neighbors is no matter of the cases here */
+static struct dplane_ctx_list_head neighbors_asked;
+
 void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
+	if (dplane_ctx_get_op(*ctx) == DPLANE_OP_NEIGH_SET) {
+		dplane_ctx_enqueue_tail(&neighbors_asked, *ctx);
+		*ctx = NULL;
+		return;
+	}
 	assert(n_asked < array_size(asked));
 	if (dplane_ctx_get_op(*ctx) == DPLANE_OP_FDB_BR_SET) {
 		last_op = dplane_ctx_get_fdb_br(*ctx)->op;
@@ -407,9 +415,11 @@ static void answer_br(struct zfdb_br_operation *asks)
 /* The kernel answers all it was asked, as the operation's result says */
 static void answer(void)
 {
-	struct zebra_dplane_ctx *now[array_size(asked)];
+	struct zebra_dplane_ctx *now[array_size(asked)], *neighbor;
 	unsigned int i, n = n_asked;
 
+	while ((neighbor = dplane_ctx_dequeue(&neighbors_asked)))
+		fdb_answer(&neighbor);
 	/* an answer can bring the next operation at once */
 	memcpy(now, asked, n * sizeof(now[0]));
 	n_asked = 0;
@@ -784,7 +794,7 @@ static void kept_by_a_neighbor(void)
 	struct ipaddr near_ip = host(1), far_ip = host(2), ip = vtep(7);
 
 	route(7, 0, zero_esi);
-	zebra_evpn_local_neigh_update(evpn, br, &near_ip, &addr, false, false, false);
+	zebra_evpn_local_neigh_update(evpn, br, &near_ip, &addr, false, false);
 	check("a neighbor here has the MAC of a VTEP", "dev .7, br net", ".7", "settled");
 	route_goes();
 	check("its route goes, the MAC stays", "br none, dev none", "none", "none");
@@ -3410,6 +3420,7 @@ int main(int argc, char **argv)
 	debug_init();
 	nb_init(zrouter.master, modules, array_size(modules), false);
 	zebra_if_init();
+	dplane_ctx_q_init(&neighbors_asked);
 	zebra_dplane_init(no_results);
 	zebra_rib_init();
 	dplane_set_in_queue_limit(UINT32_MAX, true);

@@ -3814,6 +3814,34 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``numVxlanRowsOpen`` of ``show evpn mac vni (1-16777215) json`` is the
    number of entries that do not stand.
 
+.. clicmd:: show evpn arp-cache vni (1-16777215) ip <A.B.C.D|X:X::X:X> [json]
+
+   Display one IP address of a VNI. The kernel has one neighbor entry for it on
+   the SVI of the VNI: the bridge's VLAN device, or the bridge itself if it does
+   not filter by VLAN. zebra writes the entry of a host behind the network and
+   the one of a host that a peer of an Ethernet segment has too. The entry of
+   any other host is the kernel's own. For the address of a gateway set of this
+   node the kernel has none. ``kernelRow`` says what became of the entry:
+
+   - ``stands``: the kernel has the entry that zebra wants.
+   - ``waiting``: the kernel has not answered yet.
+   - ``refused``: the kernel does not take the entry, ``errno`` and ``error``
+     say why. It refuses every IPv6 address while IPv6 is disabled on the SVI or
+     its MTU is below 1280. The kernel resolves the address itself then, over
+     the bridge.
+   - ``notKnown``: the kernel gave no clear answer.
+   - ``noKernel``: another dataplane has the entry in the kernel's place.
+   - ``left``: the entry in the kernel is not zebra's, and zebra wants none.
+   - ``asleep``: an earlier zebra has left an entry that no route names yet. It
+     stays until a route names the address, at most for the time of zebra's
+     option ``--graceful_restart``, or for 120 seconds without it.
+   - ``none``: zebra has nothing to write. The host is on this node alone, the
+     address is a duplicate that is frozen, or the VNI has no SVI.
+
+   An entry that was refused or has no clear answer is tried again, at first
+   after 200 ms and later every 10 seconds, and ``nextTryMsecs`` says when. The
+   first refusal of a kind is a warning in the log.
+
 .. clicmd:: show evpn vni (1-16777215) [json]
 
    Display one L2VNI or L3VNI: its VXLAN device, bridge, SVI and tenant, and

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The object and the table behind zebra's rows of a MAC, without I/O.
+ * The object and the table behind zebra's rows of a MAC and of a neighbor,
+ * without I/O.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -170,12 +171,19 @@ static int key_cmp(const struct zfdb_key *a, const struct zfdb_key *b)
 		ret = numcmp(a->vni, b->vni);
 	if (!ret)
 		ret = memcmp(&a->mac, &b->mac, sizeof(a->mac));
+	if (!ret)
+		ret = ipaddr_cmp(&a->ip, &b->ip);
 	return ret;
 }
 
 bool zfdb_key_same(const struct zfdb_key *a, const struct zfdb_key *b)
 {
 	return !key_cmp(a, b);
+}
+
+bool zfdb_key_of_station(const struct zfdb_key *key)
+{
+	return !is_zero_mac(&key->mac) && !is_mcast_mac(&key->mac);
 }
 
 static int entry_cmp(const struct zfdb_entry *a, const struct zfdb_entry *b)
@@ -288,17 +296,15 @@ static bool entry_of(const struct zfdb_entry *entry, ifindex_t ifindex, int64_t 
 	return entry && entry->key.ifindex == ifindex && entry->key.incarnation == incarnation;
 }
 
+/* entry is what the table has for the key, NULL for nothing */
 static struct zfdb_entry *table_kicked(struct zfdb_table *table, const struct zfdb_key *key,
-				       bool waits)
+				       struct zfdb_entry *entry, bool waits)
 {
 	struct zfdb_event ev = { .kind = ZFDB_EV_KICK, .waits = waits };
-	struct zfdb_entry *entry;
 	struct zfdb_do todo;
 
-	/* a flood entry or a group's is no row of a station */
-	if (table->stopped || is_zero_mac(&key->mac) || is_mcast_mac(&key->mac))
+	if (table->stopped || !table->kind->is_key(key))
 		return NULL;
-	entry = zfdb_table_entry(table, key);
 	if (!entry) {
 		if (!table->calls->device_lives(table->arg, key->ifindex, key->incarnation))
 			return NULL;
@@ -312,15 +318,14 @@ static struct zfdb_entry *table_kicked(struct zfdb_table *table, const struct zf
 
 struct zfdb_entry *zfdb_table_kicked(struct zfdb_table *table, const struct zfdb_key *key)
 {
-	return table_kicked(table, key, table->kind->waits);
+	return table_kicked(table, key, zfdb_table_entry(table, key), table->kind->waits);
 }
 
 struct zfdb_entry *zfdb_table_take_in(struct zfdb_table *table, const struct zfdb_key *key)
 {
 	struct zfdb_entry *entry;
 
-	if (table->stopped || is_zero_mac(&key->mac) || is_mcast_mac(&key->mac) ||
-	    zfdb_table_entry(table, key) ||
+	if (table->stopped || !table->kind->is_key(key) || zfdb_table_entry(table, key) ||
 	    !table->calls->device_lives(table->arg, key->ifindex, key->incarnation))
 		return NULL;
 	entry = table->kind->make();
@@ -331,15 +336,21 @@ struct zfdb_entry *zfdb_table_take_in(struct zfdb_table *table, const struct zfd
 	return entry;
 }
 
+void zfdb_table_kick_found(struct zfdb_table *table, const struct zfdb_key *key,
+			   struct zfdb_entry *entry)
+{
+	if (table_kicked(table, key, entry, table->kind->waits))
+		table->calls->wake(table->arg);
+}
+
 void zfdb_table_kick(struct zfdb_table *table, const struct zfdb_key *key)
 {
-	if (zfdb_table_kicked(table, key))
-		table->calls->wake(table->arg);
+	zfdb_table_kick_found(table, key, zfdb_table_entry(table, key));
 }
 
 void zfdb_table_heard(struct zfdb_table *table, const struct zfdb_key *key)
 {
-	struct zfdb_entry *entry = table_kicked(table, key, true);
+	struct zfdb_entry *entry = table_kicked(table, key, zfdb_table_entry(table, key), true);
 
 	if (!entry)
 		return;
@@ -394,6 +405,16 @@ void zfdb_table_kick_vni(struct zfdb_table *table, ifindex_t ifindex, int64_t in
 	}
 }
 
+void zfdb_table_kick_asleep(struct zfdb_table *table)
+{
+	struct zfdb_entry *entry;
+
+	/* a kick frees and makes no entry here */
+	frr_each (zfdb_rows, &table->rows, entry)
+		if (entry->obj->asleep)
+			zfdb_table_kick(table, &entry->key);
+}
+
 void zfdb_table_send_key(struct zfdb_table *table, const struct zfdb_key *key)
 {
 	struct zfdb_entry *entry = zfdb_table_entry(table, key);
@@ -439,9 +460,16 @@ void zfdb_table_turn(struct zfdb_table *table)
 	table_wake_at(table);
 }
 
-static bool turns_due(const struct zfdb_turns *turns)
+/* The table whose row goes next, NULL if nothing is due */
+static struct zfdb_table *turns_next(const struct zfdb_turns *turns)
 {
-	return zfdb_due_count(&turns->bridge->due) || zfdb_due_count(&turns->device->due);
+	if (zfdb_due_count(&turns->bridge->due))
+		return turns->bridge;
+	if (zfdb_due_count(&turns->device->due))
+		return turns->device;
+	if (turns->neigh && zfdb_due_count(&turns->neigh->due))
+		return turns->neigh;
+	return NULL;
 }
 
 static bool turns_room(const struct zfdb_turns *turns)
@@ -451,7 +479,7 @@ static bool turns_room(const struct zfdb_turns *turns)
 
 void zfdb_turns_look(struct zfdb_turns *turns)
 {
-	if (turns->planned || !turns_due(turns) || !turns_room(turns))
+	if (turns->planned || !turns_next(turns) || !turns_room(turns))
 		return;
 	turns->planned = true;
 	turns->calls->plan(turns->arg);
@@ -464,12 +492,16 @@ void zfdb_turns_take(struct zfdb_turns *turns)
 
 	turns->planned = false;
 	/* a key that is asleep or on hold has its place in the turn too, and nothing is out for it */
-	for (n = 0; n < turns->out_max && turns_due(turns) && turns_room(turns); n++) {
-		table = zfdb_due_count(&turns->bridge->due) ? turns->bridge : turns->device;
+	for (n = 0; n < turns->out_max && turns_room(turns); n++) {
+		table = turns_next(turns);
+		if (!table)
+			break;
 		table->kind->send(table, zfdb_due_first(&table->due), ZFDB_EV_SEND);
 	}
 	table_wake_at(turns->bridge);
 	table_wake_at(turns->device);
+	if (turns->neigh)
+		table_wake_at(turns->neigh);
 	zfdb_turns_look(turns);
 }
 

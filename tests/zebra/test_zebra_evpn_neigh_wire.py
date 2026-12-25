@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+import itertools
+
+import frrtest
+
+
+class TestZebraEvpnNeighWire(frrtest.TestMultiOut):
+    program = "./test_zebra_evpn_neigh_wire"
+
+
+for family in ("IPv4", "IPv6"):
+    for case in [
+        "a host of the segment",
+        "its row is told as zebra wrote it",
+        "the host answers here too",
+        "and has not for a while",
+    ]:
+        TestZebraEvpnNeighWire.okfail("%s, %s" % (family, case))
+    for state in ("stale", "before its probe", "in its probe"):
+        for case in [
+            "the address is a remote host's, the old row is told",
+            "the host is remote now, its old row is told",
+            "another host of the segment has it, the old row is told",
+        ]:
+            TestZebraEvpnNeighWire.okfail("%s, %s %s" % (family, case, state))
+    TestZebraEvpnNeighWire.okfail(
+        "%s, the address is a remote host's, a host here answers for it" % family
+    )
+
+for family in ("IPv4", "IPv6"):
+    for case in [
+        "a host of the kernel's own",
+        "a peer of the segment has it",
+        "it moves to another node",
+        "somebody deletes the row",
+        "it is frozen",
+        "it is let go",
+        "a host here has the address",
+        "the host's row is the kernel's",
+        "a peer has it by proxy, another host is a router",
+        "it is no router any more",
+        "a peer has the host too, which is a router by now",
+        "a peer has a host of this node by proxy",
+        "the peer lets go",
+        "three hosts of this node",
+        "a peer has one for a moment",
+        "it speaks here again",
+        "the next one speaks at once",
+        "a peer has the last one's address for a moment",
+        "a host's address is held",
+        "a peer has the address that is held",
+        "the peer's address is let go",
+        "a peer has it for a moment while it is held",
+        "two hosts of another node",
+        "the route of one ends",
+        "a gateway set takes the address of the other one",
+        "the show, the kernel has not answered",
+        "the show, a host of another node",
+        "the show, it is frozen",
+        "the show, the kernel refuses it",
+        "the show, a host here",
+        "the show, a row from before the start",
+        "the show, the VNI has no VLAN",
+        "no look through all instances, a host",
+        "no look through all instances, a next hop",
+        "no look through all instances, an SVI of no instance",
+        "rows from before the start",
+        "a stop before the start is over",
+        "three VLANs",
+        "the bridge ends to filter",
+        "the bridge begins to filter",
+        "the VNI gets another VLAN",
+        "another VNI gets the VLAN it had",
+        "a host's address becomes a next hop",
+        "the next hop goes, the host stays",
+        "a next hop's address becomes a host's",
+        "the host goes, the next hop stays",
+        "a host is heard on a shared SVI",
+        "a next hop's address on an SVI of another VLAN",
+        "a bridge domain behind its tenant in a VLAN",
+        "a host says a gateway's MAC",
+        "it says its own",
+        "a host of another node",
+        "it moves here",
+        "the show, a host that has moved here",
+        "it moves back",
+        "two hosts have a MAC",
+        "a gateway set takes it",
+        "the set lets go",
+        "two hosts have a MAC again",
+        "a gateway set lets go of it at once",
+        "an SVI of both",
+        "another VRF, heard behind the deletes",
+        "back, heard behind the deletes",
+        "another VRF, heard before the deletes",
+        "back again, heard before the deletes",
+        "nothing is kept of a device that has ended",
+        "an SVI of both is made again",
+        "a late answer for a device that ended asks for nothing",
+        "the new device has the number of the old one",
+        "the old row is told before the write is sent",
+        "the old row is told while it is out",
+        "the old row is told behind it",
+        "the kernel has the remote host",
+        "more rows than are out at a time",
+    ]:
+        TestZebraEvpnNeighWire.okfail("%s, %s" % (family, case))
+    # hosts' routes, "complete", the tenant's route, the time is over
+    for order in ("".join(letters) for letters in itertools.permutations("HCTO")):
+        TestZebraEvpnNeighWire.okfail(
+            "%s, both start again, %s, the next hop" % (family, order)
+        )
+        TestZebraEvpnNeighWire.okfail("%s, both start again, %s" % (family, order))
