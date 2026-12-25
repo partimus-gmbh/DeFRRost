@@ -52,6 +52,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_leak_hold.h"
@@ -5010,6 +5011,88 @@ static void nhe_begin(void)
 	assert(bgp_nexthop_cache_count(&red->nexthop_cache_table[AFI_IP]) == 0);
 }
 
+static void next_hop_inputs_case(void);
+static void asked_run(struct bgp *bgp);
+
+#define WRITER_NEIGHBORS(internal, external, more)                                                \
+	"\"router-id\":\"192.0.2.7\",\"group\":[{\"name\":\"g\"" more "}],\"neighbor\":["         \
+	"{\"address\":\"192.0.2.9\",\"remote-as\":65001" internal "},"                            \
+	"{\"address\":\"192.0.2.10\",\"remote-as\":65009,\"group\":\"g\"" external "}]"
+#define WRITER_CLIENT ",\"address-family\":{\"ipv4-unicast\":{\"route-reflector-client\":true}}"
+
+/*
+ * Every setting that a next-hop question reads, committed and taken back: who
+ * writes it says so, for the neighbor or the instance.
+ */
+static void next_hop_writers_case(void)
+{
+#define CHECKED	  (1U << BGP_NHT_INPUT_IMPORT_CHECK)
+#define CONNECTED (1U << BGP_NHT_INPUT_CONNECTED)
+#define CAPABLE	  (1U << BGP_NHT_INPUT_CAPABILITY)
+#define CLIENT	  (1U << BGP_NHT_INPUT_CLIENT)
+	static const struct {
+		const char *what, *tree;
+		/* of the internal neighbor and of the external one */
+		unsigned int internal, external;
+	} writers[] = {
+		{ "the connected check of the instance",
+		  "\"ebgp-next-hop-connected-check\":false," WRITER_NEIGHBORS("", "", ""),
+		  CONNECTED, CONNECTED },
+		{ "the connected check of a neighbor",
+		  WRITER_NEIGHBORS("", ",\"connected-check\":false", ""), 0, CONNECTED },
+		{ "the connected check of its group",
+		  WRITER_NEIGHBORS("", "", ",\"connected-check\":false"), 0, CONNECTED },
+		{ "the hop limit of a neighbor", WRITER_NEIGHBORS("", ",\"ebgp-multihop\":2", ""),
+		  0, CONNECTED },
+		{ "the capability of a neighbor",
+		  WRITER_NEIGHBORS("", ",\"capability\":{\"link-local-next-hop\":true}", ""), 0,
+		  CAPABLE },
+		{ "the capability of its group",
+		  WRITER_NEIGHBORS("", "", ",\"capability\":{\"link-local-next-hop\":true}"), 0,
+		  CAPABLE },
+		{ "a reflector client", WRITER_NEIGHBORS(WRITER_CLIENT, "", ""), CLIENT, 0 },
+	};
+	const char *const plain = WRITER_NEIGHBORS("", "", "");
+
+	leak[I_RED] = RED_LEAKS;
+	more[I_RED] = plain;
+	tree_setup();
+	for (unsigned int i = 0; i < 2 * array_size(writers); i++) {
+		const struct peer *internal, *external;
+		bool back = i % 2;
+		char what[64];
+
+		asked_run(red);
+		more[I_RED] = back ? plain : writers[i / 2].tree;
+		snprintfrr(what, sizeof(what), "%s%s", writers[i / 2].what,
+			   back ? ", taken back" : "");
+		probe_call(what);
+		tree_setup();
+		internal = lookup(red, "192.0.2.9");
+		external = lookup(red, "192.0.2.10");
+		probe_due("after it", "the inputs of the internal neighbor", internal->nht_inputs,
+			  writers[i / 2].internal);
+		probe_due("after it", "the inputs of the external neighbor", external->nht_inputs,
+			  writers[i / 2].external);
+		probe_due("after it", "the readers are asked soon", !!red->t_nht_inputs, true);
+	}
+	asked_run(red);
+	probe_call("the import check of the instance");
+	bgp_instance_network_import_check_set(red);
+	probe_due("after it", "the inputs of the instance", red->nht_inputs, CHECKED);
+	asked_run(red);
+	bgp_instance_network_import_check_unset(red);
+	probe_due("taken back", "the inputs of the instance", red->nht_inputs, CHECKED);
+	asked_run(red);
+	probe_due("after all", "inputs that wait", red->nht_inputs || red->t_nht_inputs, false);
+	probe_end_case("the next-hop entry of a copy", "who writes a setting says so");
+#undef CHECKED
+#undef CONNECTED
+#undef CAPABLE
+#undef CLIENT
+	red_end();
+}
+
 static void next_hop_entries_case(void)
 {
 	unsigned int sequences = 1, wrong = 0, copies = 0, imports = 0;
@@ -5072,10 +5155,261 @@ static void next_hop_entries_case(void)
 	probe_due("after all", "copies and imports seen on an entry", copies && imports, true);
 	probe_end_case("the next-hop entry of a copy", "every sequence of 4 events");
 
+	next_hop_inputs_case();
+
 	zebra_seen = false;
 	UNSET_FLAG(red->flags, BGP_FLAG_IMPORT_CHECK);
 	blue->vrf_id = VRF_UNKNOWN;
 	red_end();
+}
+
+/*
+ * The same route and copies while the settings change that its question reads,
+ * with the event that asks the readers again. An entry that has no answer yet
+ * takes no route away. A route is by the first next hop or by itself, the need
+ * of the neighbor and the import check of RED turn.
+ */
+enum asked_event {
+	ASKED_BY_ANOTHER = 0,
+	ASKED_BY_ITSELF,
+	ASKED_WITHDRAWN,
+	ASKED_SETTLED,
+	ASKED_NEED,  /* the connected check of the neighbor turns */
+	ASKED_CHECK, /* the import check of RED turns */
+	ASKED_AGAIN, /* the event of both runs */
+	ASKED_REACHED,
+	ASKED_UNREACHED,
+	ASKED_EVENTS,
+};
+
+#define ASKED_LENGTH 5
+
+/* an entry by its next hop, itself or not, and by the need. NOWHERE for none */
+enum { ASKED_ENTRIES = 4, NOWHERE = 4 };
+
+static struct {
+	/* the route is there, was withdrawn and is still in its table, or is not */
+	bool there, leaving;
+	bool itself, need, check;
+	/* a setting turned and nobody was asked yet */
+	bool due;
+	bool valid;
+	unsigned int at;
+	/* the copies, as the route above */
+	bool copied, copies_leaving;
+	unsigned int copies_at;
+	/* by entry, 0 without an answer */
+	enum { ANSWER_NONE = 0, ANSWER_GOOD, ANSWER_BAD } answer[ASKED_ENTRIES + 1];
+} asked;
+
+static unsigned int asked_place(void)
+{
+	return asked.itself && asked.check ? NOWHERE : asked.itself * 2 + asked.need;
+}
+
+/* the export follows the route, an entry without a path ends */
+static void asked_follow(void)
+{
+	if (asked.there && asked.valid) {
+		asked.copied = true;
+		asked.copies_leaving = false;
+		asked.copies_at = asked.at;
+	} else if (asked.copied) {
+		asked.copied = false;
+		asked.copies_leaving = true;
+	}
+	for (unsigned int e = 0; e < ASKED_ENTRIES; e++)
+		if (!((asked.there || asked.leaving) && asked.at == e) &&
+		    !((asked.copied || asked.copies_leaving) && asked.copies_at == e))
+			asked.answer[e] = ANSWER_NONE;
+}
+
+/* the event that waits for changed settings of bgp runs */
+static void asked_run(struct bgp *bgp)
+{
+	struct event at = { .arg = bgp, .master = bm->master, .yield = ULONG_MAX };
+	void (*look)(struct event *e);
+
+	if (!bgp->t_nht_inputs)
+		return;
+	look = bgp->t_nht_inputs->func;
+	event_cancel(&bgp->t_nht_inputs);
+	look(&at);
+}
+
+static void asked_answer(bool good)
+{
+	struct bgp_path_info *pi = nhe_route();
+
+	if (!pi || !pi->nexthop)
+		return;
+	SET_FLAG(pi->nexthop->flags, BGP_NEXTHOP_ANSWERED);
+	nhe_answer(good);
+	asked.answer[asked.at] = good ? ANSWER_GOOD : ANSWER_BAD;
+	asked.valid = good;
+}
+
+static void asked_receive(bool itself)
+{
+	struct in_addr hop;
+
+	assert(inet_pton(AF_INET, itself ? nhe_hops[NHE_ITSELF] : nhe_hops[NHE_FIRST], &hop) == 1);
+	red_receive_by(red_peer, NHE_PREFIX, hop, NULL, NULL);
+	/* the same route again asks nothing */
+	if (asked.there && asked.itself == itself)
+		return;
+	asked.there = true;
+	asked.leaving = false;
+	asked.itself = itself;
+	asked.at = asked_place();
+	asked.valid = asked.answer[asked.at] == ANSWER_GOOD;
+}
+
+static void asked_happens(enum asked_event event)
+{
+	switch (event) {
+	case ASKED_BY_ANOTHER:
+	case ASKED_BY_ITSELF:
+		asked_receive(event == ASKED_BY_ITSELF);
+		break;
+	case ASKED_WITHDRAWN:
+		if (asked.there) {
+			red_withdraw(NHE_PREFIX);
+			asked.leaving = true;
+		}
+		asked.there = false;
+		break;
+	case ASKED_SETTLED:
+		run_queues();
+		asked.leaving = asked.copies_leaving = false;
+		break;
+	case ASKED_NEED:
+		asked.need = !asked.need;
+		COND_FLAG(red_peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK, !asked.need);
+		bgp_nht_input_changed(red, red_peer, BGP_NHT_INPUT_CONNECTED);
+		asked.due = true;
+		break;
+	case ASKED_CHECK:
+		asked.check = !asked.check;
+		COND_FLAG(red->flags, BGP_FLAG_IMPORT_CHECK, asked.check);
+		bgp_nht_input_changed(red, NULL, BGP_NHT_INPUT_IMPORT_CHECK);
+		asked.due = true;
+		break;
+	case ASKED_AGAIN:
+		asked_run(red);
+		if (!asked.due)
+			break;
+		asked.due = false;
+		if (!asked.there)
+			break;
+		asked.at = asked_place();
+		if (asked.at == NOWHERE)
+			asked.valid = false;
+		else if (asked.answer[asked.at])
+			asked.valid = asked.answer[asked.at] == ANSWER_GOOD;
+		break;
+	case ASKED_REACHED:
+	case ASKED_UNREACHED:
+		asked_answer(event == ASKED_REACHED);
+		break;
+	case ASKED_EVENTS:
+		break;
+	}
+	asked_follow();
+}
+
+static const char *asked_wrong(void)
+{
+	const struct bgp_path_info *pi = nhe_route(), *copy, *import;
+	struct prefix p;
+
+	if (!nhe_entries_used())
+		return "an entry has a user";
+	if (!!pi != asked.there)
+		return "the route is there";
+	if (!pi)
+		return NULL;
+	if (!!CHECK_FLAG(pi->flags, BGP_PATH_VALID) != asked.valid)
+		return "the route is valid as the last answer says";
+	if (!pi->nexthop != (asked.at == NOWHERE))
+		return "the route is on an entry";
+	assert(str2prefix(nhe_hops[asked.itself ? NHE_ITSELF : NHE_FIRST], &p));
+	if (pi->nexthop && (!prefix_same(&pi->nexthop->prefix, &p) ||
+			    pi->nexthop->must_be_connected != asked.at % 2))
+		return "the entry is that of its question";
+	copy = the_copy(pi);
+	if (copy && CHECK_FLAG(copy->flags, BGP_PATH_REMOVED))
+		copy = NULL;
+	import = path_in(blue, NHE_PREFIX, BGP_ROUTE_IMPORTED);
+	if (!!copy != asked.valid || !!import != asked.valid)
+		return "a valid route has its copies";
+	if (!copy)
+		return NULL;
+	if (copy->nexthop != pi->nexthop || import->nexthop != pi->nexthop)
+		return "the copies are on the entry of the route";
+	return !CHECK_FLAG(copy->flags, BGP_PATH_VALID) ||
+			       !CHECK_FLAG(import->flags, BGP_PATH_VALID)
+		       ? "the copies are valid"
+		       : NULL;
+}
+
+static void asked_begin(void)
+{
+	if (nhe_route())
+		red_withdraw(NHE_PREFIX);
+	run_queues();
+	UNSET_FLAG(red_peer->flags, PEER_FLAG_DISABLE_CONNECTED_CHECK);
+	UNSET_FLAG(red->flags, BGP_FLAG_IMPORT_CHECK);
+	asked_run(red);
+	memset(&asked, 0, sizeof(asked));
+	asked.need = true;
+	asked.at = asked.copies_at = NOWHERE;
+	assert(bgp_nexthop_cache_count(&red->nexthop_cache_table[AFI_IP]) == 0);
+}
+
+static void next_hop_inputs_case(void)
+{
+	enum bgp_fsm_status status = red_peer->connection->status;
+	unsigned int sequences = 1, wrong = 0, copies = 0;
+
+	/* the copies are not refused by checks of their own */
+	UNSET_FLAG(def->flags, BGP_FLAG_IMPORT_CHECK);
+	UNSET_FLAG(blue->flags, BGP_FLAG_IMPORT_CHECK);
+	red_peer->connection->status = Established;
+
+	probe_call("every sequence of settings, routes and answers");
+	for (unsigned int i = 0; i < ASKED_LENGTH; i++)
+		sequences *= ASKED_EVENTS;
+	/* from no route, and from a valid one of each kind */
+	for (unsigned int sequence = 0; sequence < 3 * sequences; sequence++) {
+		unsigned int rest = sequence / 3;
+
+		asked_begin();
+		if (sequence % 3) {
+			asked_happens(sequence % 3 == 1 ? ASKED_BY_ANOTHER : ASKED_BY_ITSELF);
+			asked_happens(ASKED_REACHED);
+			asked_happens(ASKED_SETTLED);
+		}
+		for (unsigned int i = 0; i < ASKED_LENGTH; i++, rest /= ASKED_EVENTS) {
+			const char *what;
+
+			asked_happens(rest % ASKED_EVENTS);
+			what = asked_wrong();
+			copies += asked.copied;
+			if (!what)
+				continue;
+			if (wrong++ < 5)
+				printf("  not as due: %s, sequence %u after event %u\n", what,
+				       sequence, i);
+			break;
+		}
+	}
+	asked_begin();
+	probe_due("after all", "sequences with something not as due", wrong, 0);
+	probe_due("after all", "copies seen", !!copies, true);
+	probe_end_case("the next-hop entry of a copy", "every sequence with changed settings");
+
+	red_peer->connection->status = status;
 }
 
 /*
@@ -8326,6 +8660,7 @@ int main(void)
 	next_hop_answered_away_case();
 	copy_audit("a path back from its withdrawal");
 	next_hop_entries_case();
+	next_hop_writers_case();
 	copy_audit("the next-hop entry of a copy");
 	rpki_answer_case();
 	copy_audit("an RPKI answer");
