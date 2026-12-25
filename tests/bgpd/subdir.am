@@ -2571,6 +2571,7 @@ tests_bgpd_test_bgp_evpn_rt2_receive_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=zclient_send_message \
 	-Wl,--wrap=zclient_nhg_send \
 	-Wl,--wrap=zclient_route_send \
+	-Wl,--wrap=bgp_route_refresh_send \
 	# end
 tests_bgpd_test_bgp_evpn_rt2_receive_SOURCES = \
 	tests/bgpd/test_bgp_evpn_rt2_receive.c \

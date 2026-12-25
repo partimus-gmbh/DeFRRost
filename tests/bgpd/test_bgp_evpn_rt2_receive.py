@@ -227,6 +227,17 @@ CHECKS += [
     "single-active: no group outlives the segment in the tenant",
 ]
 CHECKS += [
+    "an own endpoint goes with %s, a route %s: %s" % (last, when, how)
+    for when in ("that came meanwhile", "from before it")
+    for last in ("the L3VNI", "the bridge domain")
+    for how in ("asked for", "read again")
+]
+CHECKS += [
+    "an own endpoint goes that no route was dropped for: nothing is asked",
+    "an own endpoint ends with the bridge domain: its routes are asked for",
+    "an own endpoint ends with the L3VNI: its routes are asked for",
+]
+CHECKS += [
     "in one UPDATE behind %s%s" % (first, between)
     for first in (
         "a host on a local segment",

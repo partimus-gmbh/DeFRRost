@@ -3839,6 +3839,115 @@ static void red_device_make(void)
 	given("RED's VRF device", if_get_vrf_loopback(RED_ID) == ifp && if_is_operative(ifp));
 }
 
+/* The requests for its routes that the neighbor got. */
+static unsigned int refreshes;
+
+void __wrap_bgp_route_refresh_send(struct peer_connection *connection, afi_t afi, safi_t safi,
+				   uint8_t orf_type, uint8_t when_to_refresh, int remove,
+				   uint8_t subtype);
+void __wrap_bgp_route_refresh_send(struct peer_connection *connection, afi_t afi, safi_t safi,
+				   uint8_t orf_type, uint8_t when_to_refresh, int remove,
+				   uint8_t subtype)
+{
+	refreshes += connection == from->connection && afi == AFI_L2VPN && safi == SAFI_EVPN;
+}
+
+/* zebra says another tunnel endpoint of the bridge domain, or of RED's L3VNI. */
+static void endpoint_move(bool l3, const char *address)
+{
+	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
+	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
+	struct in_addr mcast = {};
+	struct ipaddr vtep;
+
+	str2ipaddr(address, &vtep);
+	if (l3)
+		bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &svi, &vrr, &vtep, 1000,
+					 false);
+	else
+		bgp_model_evpn_vni_add(base, bd_name(), &vtep, RED_ID, mcast, 1100);
+}
+
+/*
+ * A route whose next hop is an own tunnel endpoint is dropped. When nothing has
+ * that endpoint any more the neighbor's routes are read again: from what is
+ * kept of them, or on request.
+ */
+static void own_endpoint_cases(void)
+{
+	static const char *const own = "192.0.2.77", *const usual = "192.0.2.1";
+	struct route r = { .address = "10.1.1.77/32", .mac = 0x77, .nexthop = own, .own_rd = true };
+	bool kept, l3, first, ok;
+	char name[160];
+
+	for (unsigned int i = 0; i < 8; i++) {
+		kept = i & 1;
+		l3 = i & 2;
+		first = i & 4;
+		if (kept)
+			SET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+		med++;
+		if (first) {
+			receive(&r);
+			given("a route of another node", received(&r));
+		}
+		endpoint_move(l3, own);
+		if (!first)
+			receive(&r);
+		events_run();
+		refreshes = 0;
+		ok = !received(&r);
+		/* the other one comes to the same endpoint, and the first leaves it */
+		endpoint_move(!l3, own);
+		endpoint_move(l3, usual);
+		events_run();
+		ok &= !received(&r) && !refreshes;
+		endpoint_move(!l3, usual);
+		ok &= !refreshes;
+		events_run();
+		ok &= kept ? received(&r) && !refreshes : refreshes == 1;
+		snprintfrr(name, sizeof(name), "an own endpoint goes with %s, a route %s: %s",
+			   l3 ? "the bridge domain" : "the L3VNI",
+			   first ? "from before it" : "that came meanwhile",
+			   kept ? "read again" : "asked for");
+		check(name, ok);
+
+		withdraw(&r);
+		events_run();
+		UNSET_FLAG(from->af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_SOFT_RECONFIG);
+	}
+
+	refreshes = 0;
+	endpoint_move(false, own);
+	events_run();
+	endpoint_move(false, usual);
+	events_run();
+	check("an own endpoint goes that no route was dropped for: nothing is asked", !refreshes);
+
+	/* the VNIs end with it */
+	for (int vni = 0; vni < 2; vni++) {
+		endpoint_move(vni, own);
+		med++;
+		receive(&r);
+		events_run();
+		refreshes = 0;
+		if (vni)
+			l3vni_del();
+		else
+			l2vni_set(false);
+		events_run();
+		check(vni ? "an own endpoint ends with the L3VNI: its routes are asked for"
+			  : "an own endpoint ends with the bridge domain: its routes are asked for",
+		      refreshes == 1);
+		if (vni)
+			l3vni_add();
+		else
+			l2vni_set(true);
+		l2vni_routes_import();
+		events_run();
+	}
+}
+
 static void own_index_cases(void)
 {
 	static esi_t esi;
@@ -4035,6 +4144,7 @@ int main(int argc, char **argv)
 	commit_both_cases();
 	commit_cases();
 	segment_mode_cases();
+	own_endpoint_cases();
 	one_update_cases();
 	own_index_cases();
 
