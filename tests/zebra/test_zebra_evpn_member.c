@@ -2376,7 +2376,7 @@ static bool peer_single_active;
 
 /*
  * bgpd's instance in the underlay U tells the VTEP ip of the segment esi,
- * which prefers itself as the DF, or its end.
+ * or its end.
  */
 static void segment_peer(const esi_t *esi, const char *address, bool add)
 {
@@ -2401,7 +2401,7 @@ static void segment_peer(const esi_t *esi, const char *address, bool add)
 	stream_free(s);
 }
 
-/* "DF, 0 peers": the election of the local segment */
+/* "DF, 0 peers": what bgpd said of the local segment, and of its peers */
 static void check_segment(const char *name, const struct interface *port, const char *want)
 {
 	const struct zebra_evpn_es *es = ((struct zebra_if *)port->info)->es_info.es;
@@ -2418,7 +2418,7 @@ static void check_segment(const char *name, const struct interface *port, const 
 static const esi_t local_esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
 static const esi_t remote_esi = { { 0x00, 9, 9, 9, 9, 9, 9, 9, 9, 9 } };
 
-/* A port on the segment, its delay before the first election over */
+/* A port with the segment on the VLAN of VNI 101 */
 static struct interface *segment_port_new(const esi_t *segment)
 {
 	struct interface *port = dev_new("bond1", ZEBRA_IF_BOND, VRF_DEFAULT);
@@ -2429,12 +2429,27 @@ static struct interface *segment_port_new(const esi_t *segment)
 	zebra_evpn_if_init(zif);
 	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
 	assert(zif->es_info.es);
+	zif->brslave_info.br_if = bridge;
+	zebra_evpn_vl_mbr_ref(11, zif);
 	return port;
 }
 
 static struct interface *segment_new(void)
 {
 	return segment_port_new(&local_esi);
+}
+
+/* bgpd says that this node forwards for the one EVI of the segment, in the life it has now */
+static void segment_word(const struct interface *port)
+{
+	const struct zebra_evpn_es *es = ((struct zebra_if *)port->info)->es_info.es;
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	const struct zebra_evpn_es_evi *es_evi = listnode_head(es->es_evi_list);
+
+	assert(es_evi);
+	zebra_evpn_es_role_said(es_evi->zevpn->vni, &es->esi,
+				evpn_df_life(es->df_number, es_evi->df_said.number),
+				EVPN_DF_WORD_FORWARDER, client->generation);
 }
 
 /* The underlay's VRF loses its name and gets it back, each seen with another VRF's event. */
@@ -2465,16 +2480,19 @@ static void segment_rows(void)
 	segment_peer(&local_esi, "192.0.2.7", true);
 	segment_peer(&local_esi, "192.0.2.7", false);
 	queue_settle();
-	check_segment("segment: alone it is the DF", port, "DF, 0 peers");
+	check_segment("segment: bgpd has said nothing yet", port, "non-DF, 0 peers");
+	segment_word(port);
+	check_segment("segment: bgpd says that it is the DF", port, "DF, 0 peers");
 	segment_peer(&local_esi, "192.0.2.9", true);
 	segment_peer(&remote_esi, "192.0.2.9", true);
 	queue_settle();
-	check_segment("segment: a peer that prefers itself wins", port, "non-DF, 1 peers");
+	check_segment("segment: a peer alone changes nothing of it", port, "DF, 1 peers");
 	check("segment: another one is remote alone",
 	      zebra_evpn_es_find(&remote_esi) ? "there" : "gone", "there");
 
 	underlay_away();
-	check_segment("segment: the underlay away, its peers go", port, "DF, 0 peers");
+	check_segment("segment: the underlay away, its peers and the word go", port,
+		      "non-DF, 0 peers");
 	check("segment: a remote one goes with them",
 	      zebra_evpn_es_find(&remote_esi) ? "there" : "gone", "gone");
 	/* the peer leaves meanwhile */
@@ -2482,28 +2500,31 @@ static void segment_rows(void)
 	queue_settle();
 	underlay_back();
 	queue_settle();
-	check_segment("segment: a peer that left meanwhile is not elected", port, "DF, 0 peers");
+	check_segment("segment: a peer that left meanwhile is not there", port, "non-DF, 0 peers");
+	segment_word(port);
 	segment_peer(&local_esi, "192.0.2.9", true);
 	queue_settle();
-	check_segment("segment: a peer told again is", port, "non-DF, 1 peers");
+	check_segment("segment: a peer told again is, and the word for the new life", port,
+		      "DF, 1 peers");
 
 	segment_peer(&local_esi, "192.0.2.10", true);
 	underlay_away();
 	queue_settle();
 	check_segment("segment: a peer that waited is not taken while EVPN is off", port,
-		      "DF, 0 peers");
+		      "non-DF, 0 peers");
 	underlay_back();
 	segment_peer(&local_esi, "192.0.2.10", true);
 	underlay_away();
 	underlay_back();
 	queue_settle();
-	check_segment("segment: nor by the next selection", port, "DF, 0 peers");
+	check_segment("segment: nor by the next selection", port, "non-DF, 0 peers");
 	segment_peer(&local_esi, "192.0.2.10", false);
 	underlay_away();
 	underlay_back();
 	segment_peer(&local_esi, "192.0.2.10", true);
 	queue_settle();
-	check_segment("segment: what the next one is told counts", port, "non-DF, 1 peers");
+	segment_word(port);
+	check_segment("segment: what the next one is told counts", port, "DF, 1 peers");
 }
 
 /* By which group the frames to mac go */
@@ -2568,7 +2589,8 @@ static void segment_moved_rows(void)
 	port = segment_new();
 	segment_peer(&local_esi, "192.0.2.9", true);
 	queue_settle();
-	check_segment("segment, moved: a peer before", port, "non-DF, 1 peers");
+	segment_word(port);
+	check_segment("segment, moved: a peer and a word before", port, "DF, 1 peers");
 	segment_peer(&local_esi, "192.0.2.10", true);
 	str2ipaddr("192.0.2.10", &vtep);
 	zebra_rib_queue_evpn_rem_macip_add(101, bgpd_life(101), &mac, &none, 0, 0, 0, &vtep,
@@ -2577,7 +2599,8 @@ static void segment_moved_rows(void)
 	kernel_reads_end();
 	check_selected("segment, moved: another VRF is selected", "on, default");
 	queue_settle();
-	check_segment("segment, moved: no peer is left or taken", port, "DF, 0 peers");
+	check_segment("segment, moved: no peer is left or taken, nor the word", port,
+		      "non-DF, 0 peers");
 	zevpn = zebra_evpn_lookup(101);
 	check("segment, moved: nor a MAC that waited",
 	      !zevpn				   ? "no instance"

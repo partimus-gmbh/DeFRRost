@@ -2030,12 +2030,27 @@ static const char *segment_df(const struct zebra_if *zif)
 										    : "forwards";
 }
 
+/* bgpd says that this node forwards for the segment's EVI of vni, as zebra announced it last */
+static void segment_word(const struct zebra_evpn_es *es, vni_t vni)
+{
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	const struct zebra_evpn_es_evi *es_evi;
+	const struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (es_evi->zevpn->vni == vni)
+			zebra_evpn_es_role_said(vni, &es->esi,
+						evpn_df_life(es->df_number, es_evi->df_said.number),
+						EVPN_DF_WORD_FORWARDER, client->generation);
+	zebra_settle();
+}
+
 /* The device of the VNI without an address is the first one of the kernel */
 static bool no_address_first;
 
 /*
  * The lowest VNI has a device without a local address, the segment is on
- * the VLAN of another one, and a peer of it is preferred.
+ * the VLAN of another one, and a peer has it too.
  */
 static void base_address_rows(void)
 {
@@ -2066,7 +2081,9 @@ static void base_address_rows(void)
 	kernel_reads_end();
 	check_base("no address: the base has one", "102 192.0.2.5");
 	check_segment("no address: bgpd has the segment", first, "+1 -0 segment, +1 -0 VNI");
-	check("no address: the peer forwards", segment_df(zif), "blocks");
+	check("no address: bgpd has said nothing yet", segment_df(zif), "blocks");
+	segment_word(zif->es_info.es, 102);
+	check("no address: bgpd says that this node forwards", segment_df(zif), "forwards");
 
 	first = sent_count();
 	bgpd_ask_all();
@@ -2074,6 +2091,7 @@ static void base_address_rows(void)
 	check_base("no address: asked for all, the same base", "102 192.0.2.5");
 	check_segment("no address: asked for all, the segment again", first,
 		      "+1 -0 segment, +1 -0 VNI");
+	check("no address: asked for all, its word stands", segment_df(zif), "forwards");
 
 	first = sent_count();
 	declare_as("dc2", "default", true, "",
@@ -2082,13 +2100,15 @@ static void base_address_rows(void)
 	check_base("no address: the domain renamed, the same base", "102 192.0.2.5");
 	check_segment("no address: the domain renamed, the segment stays", first,
 		      "+0 -0 segment, +1 -1 VNI");
-	check("no address: the domain renamed, the peer forwards", segment_df(zif), "blocks");
+	check("no address: the domain renamed, its EVI is new and waits", segment_df(zif),
+	      "blocks");
 
 	declare(both);
+	segment_word(zif->es_info.es, 102);
 	declare(BD("bd1", "101"));
 	check_base("no address: the base ends, the one left has none", "none");
-	check("no address: the base ends, the segment does not stay blocked", segment_df(zif),
-	      "forwards");
+	check("no address: the base ends, the segment has no EVI to forward for", segment_df(zif),
+	      "blocks");
 	first = sent_count();
 	declare(both);
 	check_base("no address: it starts again and is the base", "102 192.0.2.5");
@@ -2101,10 +2121,12 @@ static void base_address_rows(void)
 	check_base("no address: the base ends, the next one that has one", "103 192.0.2.6");
 	declare(both);
 	check_base("no address: that one ends, the first is back", "102 192.0.2.5");
+	segment_word(zif->es_info.es, 102);
+	check("no address: a word again", segment_df(zif), "forwards");
 	vxlan_no_address(vx, 102);
 	check_base("no address: the base loses its own", "none");
-	check("no address: the base loses its own, the segment does not stay blocked",
-	      segment_df(zif), "forwards");
+	check("no address: the base loses its own, its EVI is announced no more", segment_df(zif),
+	      "blocks");
 }
 
 /* the answers to requests for all from first on, "DONE vrf 0 all vni 0 ..." without their start */
@@ -4295,7 +4317,7 @@ static void ep_same_name_rows(void)
 
 static struct zebra_evpn_es *ep_es;
 
-/* A local segment on the bond port, its peer 192.0.2.99 forwards for it, on the VLAN of VNI 101 */
+/* A local segment on the bond port on the VLAN of VNI 101, 192.0.2.99 has it too */
 static void ep_segment(void)
 {
 	const esi_t told = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
@@ -4365,12 +4387,14 @@ static void renamed_segment_rows(void)
 	ep_segment();
 	check_segment_sent("renamed, a segment: before, it is told", first, "segment, evi 101");
 	check_base("renamed, a segment: before, the base", "101 192.0.2.1");
+	segment_word(ep_es, 101);
+	check("renamed, a segment: before, this node forwards", ep_df(), "forwards");
 	first = sent_count();
 	declare_as("dc2", "default", true, "", DC2_BDS);
 	check_segment_sent("renamed, a segment: it stays, its instances go and come", first,
 			   "no evi 101, end 101, end 102, start 101, evi 101, start 102");
 	check_base("renamed, a segment: the base again", "101 192.0.2.1");
-	check("renamed, a segment: its peer still forwards", ep_df(), "blocks");
+	check("renamed, a segment: its EVI is new and waits for bgpd's word", ep_df(), "blocks");
 	check_held("renamed, a segment: both VNIs are new", BOTH_NEW);
 	first = sent_count();
 	declare_as("dc2", "default", true, "", DC2_BDS);
@@ -4425,7 +4449,7 @@ static void ep_filter_single_host_rows(void)
 /* Another case of the segment, with a bgpd or without one */
 static bool ep_no_bgpd;
 
-/* The segment's originator is empty: its VNIs go before it, and it does not stay blocked. */
+/* The segment's originator is empty: its VNIs go before it, and nothing is let out for them. */
 static void ep_segment_rows(void)
 {
 	struct interface *vx101 = vxlan_new("vx101", 101, 11, false);
@@ -4437,7 +4461,8 @@ static void ep_segment_rows(void)
 	ep_segment();
 	ep_source(vx102, 102, false, NULL);
 	check_base("segment: the base is the one with an address", "101 192.0.2.1");
-	check("segment: its peer forwards", ep_df(), "blocks");
+	segment_word(ep_es, 101);
+	check("segment: this node forwards", ep_df(), "forwards");
 	if (ep_no_bgpd)
 		bgpd_close(bgpd_session(), true);
 
@@ -4446,16 +4471,20 @@ static void ep_segment_rows(void)
 	check_ep("segment: the last address goes, its VNI's delete is before its own", first,
 		 ep_no_bgpd ? "" : "-evi, -es, +101 0.0.0.0 0.0.0.0 svi 0 vrf 0");
 	check_base("segment: no base without an address", "none");
-	check("segment: it does not stay blocked", ep_df(), "forwards");
+	check("segment: nothing is let out without one", ep_df(), "blocks");
 
 	ep_source(vx102, 102, false, "192.0.2.5");
 	check_base("segment: an address comes, its instance is the base", "102 192.0.2.5");
-	check("segment: blocked again", ep_df(), "blocks");
+	check("segment: bgpd has said nothing of its new life", ep_df(), "blocks");
+	if (!ep_no_bgpd) {
+		segment_word(ep_es, 101);
+		check("segment: it has", ep_df(), "forwards");
+	}
 
 	/* the one with the address goes down, the one without stays */
 	vxlan_up(vx102, false);
 	check_base("segment: the base goes down, another one has no address", "none");
-	check("segment: it does not stay blocked either", ep_df(), "forwards");
+	check("segment: nothing is let out then either", ep_df(), "blocks");
 
 	vxlan_up(vx102, true);
 	if (ep_no_bgpd) {
@@ -4464,11 +4493,13 @@ static void ep_segment_rows(void)
 		return;
 	}
 	check_base("segment: it comes up and is the base", "102 192.0.2.5");
+	segment_word(ep_es, 101);
+	check("segment: this node forwards again", ep_df(), "forwards");
 	vxlan_up(vx101, false);
-	check("segment: blocked before the last one goes down", ep_df(), "blocks");
+	check("segment: its EVI goes down before the last one", ep_df(), "blocks");
 	vxlan_up(vx102, false);
 	check_base("segment: the last one went down", "none");
-	check("segment: it does not stay blocked then", ep_df(), "forwards");
+	check("segment: nothing is let out behind it", ep_df(), "blocks");
 }
 
 /* How an instance ends what it has of the hosts and serves again before a turn of the rows */
@@ -4658,11 +4689,12 @@ static void ep_segment_move_rows(void)
 	declare(BD("bd1", "101"));
 	kernel_reads_end();
 	ep_segment();
-	check("segment moves: blocked", ep_df(), "blocks");
+	segment_word(ep_es, 101);
+	check("segment moves: this node forwards", ep_df(), "forwards");
 	ep_bridge(701, RED_ID);
 	link_message(&says);
 	check_base("segment moves: no base without an address", "none");
-	check("segment moves: it does not stay blocked", ep_df(), "forwards");
+	check("segment moves: nothing is let out", ep_df(), "blocks");
 }
 
 /* what the dataplane was told of a segment's port since the last check */
@@ -4705,12 +4737,19 @@ static void segment_port_rows(void)
 	ep_segment();
 	check_base("segment's port: the base", "101 192.0.2.1");
 	port_told[0] = '\0';
+	segment_word(ep_es, 101);
+	check_port("segment's port: bgpd's word opens it", "open, 1 peers, group");
 
+	declare(BD("bd1", "101") "," BD("bd2", "102"));
+	check_port("segment's port: an EVI it is not in changes nothing", "");
 	declare(BD("bd2", "102"));
 	check_base("segment's port: another base with the same address", "102 192.0.2.1");
-	check_port("segment's port: nothing changed for it", "");
+	check_port("segment's port: its EVI went", "closed, 1 peers, group");
 	declare(BD("bd1", "101"));
 	check_base("segment's port: the first one again", "101 192.0.2.1");
+	check_port("segment's port: its EVI is back and waits", "");
+	segment_word(ep_es, 101);
+	check_port("segment's port: until bgpd's word for it", "open, 1 peers, group");
 	says = (struct link_says){ .name = "vx102",
 				   .ifindex = vx102->ifindex,
 				   .vni = 102,
@@ -4719,15 +4758,18 @@ static void segment_port_rows(void)
 	link_message(&says);
 	declare(BD("bd2", "102"));
 	check_base("segment's port: another base with another address", "102 192.0.2.5");
-	check_port("segment's port: nothing changed for it either", "");
+	check_port("segment's port: its EVI went, told once", "closed, 1 peers, group");
 
 	declare("");
 	check_base("segment's port: no base", "none");
-	check_port("segment's port: it is open, told once", "open, 0 peers, group");
+	check_port("segment's port: nothing was let out before", "");
 	declare(BD("bd1", "101"));
-	check_port("segment's port: a base again", "closed, 1 peers, group");
+	check_port("segment's port: a base again", "");
+	segment_word(ep_es, 101);
+	check_port("segment's port: and a word", "open, 1 peers, group");
 	declare_as("dc", "U", true, "", BD("bd1", "101"));
-	check_port("segment's port: EVPN moves, the base and the peer go", "open, 0 peers");
+	check_port("segment's port: EVPN moves, the word and the peer go, told once",
+		   "closed, 0 peers");
 }
 
 /* bgpd's instance in the VRF vrf_id tells that 192.0.2.99 is a node of the segment, or is none */
@@ -4831,7 +4873,7 @@ static void segment_rename_rows(void)
 	zebra_ns_unlink_ifp(bond);
 	if_set_index(bond, index);
 	zebra_ns_link_ifp(zebra_ns_get(), bond);
-	zebra_evpn_es_df_pref_update(ep_es, EVPN_MH_DF_PREF_DEFAULT - 1);
+	segment_peer_told(VRF_DEFAULT, true);
 	port_told[0] = '\0';
 	set_up(bond, false);
 	check_port("renamed bond: before", "");
@@ -4997,9 +5039,10 @@ static void intake_moved_rows(void)
 	queue_settle();
 	check_segment_peers("other VRF: EVPN moved, the peer ended with it", "0");
 
+	segment_word(ep_es, 101);
+	check("other VRF: bgpd's word for the new life", ep_df(), "forwards");
 	segment_peer_told(VRF_DEFAULT, true);
 	check_segment_peers("other VRF: a peer told from the old one is not taken", "0");
-	check("other VRF: it does not close the port", ep_df(), "forwards");
 	segment_peer_told(U_ID, true);
 	check_segment_peers("other VRF: one told from the new one is", "1");
 	segment_peer_told(VRF_DEFAULT, false);

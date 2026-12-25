@@ -32,7 +32,9 @@
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
@@ -135,6 +137,15 @@ static struct interface *dev_new(const char *name, enum zebra_iftype type)
 	return ifp;
 }
 
+static struct interface *bridge_new(const char *name)
+{
+	struct interface *ifp = dev_new(name, ZEBRA_IF_BRIDGE);
+
+	((struct zebra_if *)ifp->info)->l2info.br.bridge.vlan_aware = true;
+	zebra_l2_bridge_if_add(ifp);
+	return ifp;
+}
+
 static const esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
 
 #define ES_ROUTE ZAPI_ES_VTEP_FLAG_ESR_RXED
@@ -144,21 +155,21 @@ static const esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
 static uint32_t session = 1;
 
 /* What bgpd says of 192.0.2.last, no flags: it is no VTEP of the segment any more */
-static void peer_said(uint8_t last, uint32_t flags, uint16_t pref)
+static void peer_said(uint8_t last, uint32_t flags)
 {
 	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
 
 	ip.ipaddr_v4.s_addr = htonl(0xc0000200 | last);
 	if (flags)
-		zebra_evpn_remote_es_add(&esi, &ip, flags, EVPN_MH_DF_ALG_PREF, pref, session);
+		zebra_evpn_remote_es_add(&esi, &ip, flags, EVPN_MH_DF_ALG_PREF, 0, session);
 	else
 		zebra_evpn_remote_es_del(&esi, &ip, session);
 }
 
-/* 192.0.2.last is a peer of the segment with the preference pref, or is none any more for 0 */
-static void peer(uint8_t last, uint16_t pref)
+/* 192.0.2.last is a peer of the segment, or is none any more */
+static void peer(uint8_t last, bool there)
 {
-	peer_said(last, pref ? ES_ROUTE | NEXT_HOP : 0, pref);
+	peer_said(last, there ? ES_ROUTE | NEXT_HOP : 0);
 }
 
 static struct zebra_if *port;
@@ -178,15 +189,22 @@ static void originator_set(void)
 {
 	base_binding.kind = ZEVPN_INST_L2;
 	base_binding.inst.l2 = &base;
+	base.held.has = true;
+	SET_IPADDR_V4(&base.pair.source);
+	base.pair.source.ipaddr_v4.s_addr = htonl(0xc0000205);
 	zmh_info->es_base_evpn = &base;
-	SET_IPADDR_V4(&zmh_info->es_originator_ip);
-	zmh_info->es_originator_ip.ipaddr_v4.s_addr = htonl(0xc0000205);
+	zebra_evpn_es_set_base_evpn(&base);
 }
 
-#define WEAK   100
-#define STRONG 60000
+/* The port has the VLANs of the two instances, in each bridge it comes to */
+static void port_vlans(void)
+{
+	bf_init(port->vlan_bitmap, IF_VLAN_BITMAP_MAX);
+	bf_set_bit(port->vlan_bitmap, 10);
+	bf_set_bit(port->vlan_bitmap, 20);
+}
 
-/* The segment is configured: its first election waits, then it runs */
+/* The segment is configured: bgpd has said nothing of its EVIs */
 static void segment_new(void)
 {
 	esi_t mine = esi;
@@ -195,158 +213,259 @@ static void segment_new(void)
 	assert(port->es_info.es);
 }
 
-static void delay_over(void)
+/* the instances of VLAN 10 and VLAN 20, each announced to bgpd */
+#define VNI_10 1010
+#define VNI_20 1020
+
+static struct zebra_evpn *instance_new(vni_t vni, struct interface *bridge, vlanid_t vid)
 {
-	/* what asks for an election without another effect */
-	zebra_evpn_es_df_pref_update(port->es_info.es, EVPN_MH_DF_PREF_DEFAULT + 1);
-	zebra_evpn_es_df_pref_update(port->es_info.es, EVPN_MH_DF_PREF_DEFAULT);
+	struct zebra_evpn *zevpn = zebra_evpn_add(vni);
+	/* where it stands is the plan's to write, and none runs here */
+	struct zevpn_binding *at = (struct zevpn_binding *)zevpn->binding;
+
+	at->filters = true;
+	at->vid = vid;
+	SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+	zebra_evpn_acc_bd_follow(zevpn, bridge, vid);
+	return zevpn;
+}
+
+static void instance_ready(struct zebra_evpn *zevpn, bool ready)
+{
+	if (ready)
+		SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+	else
+		UNSET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+	zebra_evpn_update_all_es(zevpn);
+}
+
+/* What bgpd has to name so that its word for the EVI of vni counts, 0 without such an EVI */
+static uint64_t life(vni_t vni)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+	const struct zebra_evpn_es_evi *es_evi;
+	const struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+		if (es_evi->zevpn->vni == vni)
+			return evpn_df_life(es->df_number, es_evi->df_said.number);
+	return 0;
+}
+
+static void word(vni_t vni, enum evpn_df_word word)
+{
+	zebra_evpn_es_role_said(vni, &esi, life(vni), word, session);
+}
+
+/* The VLANs for which the segment's filters let the overlay's broadcast out, of those they ask for */
+static void check_vlans(const char *name, const char *want)
+{
+	struct zebra_tc_vlans answers, evis;
+	unsigned int vid;
+
+	zebra_evpn_es_dp_answers(port->es_info.es, &answers, &evis);
+	told[0] = '\0';
+	for (vid = 1; vid < VLANID_MAX; vid++)
+		if (zebra_tc_vlans_has(&evis, vid))
+			snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%u %s",
+				   told[0] ? ", " : "", vid,
+				   zebra_tc_vlans_has(&answers, vid) ? "open" : "closed");
+	check(name, want);
 }
 
 static void rows(void)
 {
-	struct interface *bridge = dev_new("br", ZEBRA_IF_BRIDGE);
-	struct interface *other = dev_new("br2", ZEBRA_IF_BRIDGE);
+	struct interface *bridge = bridge_new("br");
+	struct interface *other = bridge_new("br2");
+	struct zebra_evpn *second;
+	uint64_t before;
 	unsigned int i;
 
 	port = dev_new("bond1", ZEBRA_IF_BOND)->info;
 	zebra_evpn_if_init(port);
+	port_vlans();
 
 	/* the segment before its bridge */
 	originator_set();
 	segment_new();
 	check("a segment in no bridge", "");
 	bridge_set(bridge);
-	check("its port comes into a bridge while the first election waits", "closed, 0 peers");
-	delay_over();
-	check("the wait is over", "open, 0 peers");
+	check("its port comes into a bridge, there is nobody to forward for", "closed, 0 peers");
+	instance_new(VNI_10, bridge, 10);
+	check("an EVI comes, bgpd has said nothing of it", "");
+	check_vlans("its VLAN is closed from the start", "10 closed");
+	word(VNI_10, EVPN_DF_WORD_NOT);
+	check("bgpd says that another node forwards", "");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("bgpd says that this node forwards", "open, 0 peers");
+	check_vlans("its VLAN is open", "10 open");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("bgpd says it again", "");
 
-	peer(7, WEAK);
+	peer(7, true);
 	check("the first peer, with the group behind it", "open, 1 peers, group");
-	peer(7, WEAK);
+	peer(7, true);
 	check("the peer again", "");
-	peer(8, STRONG);
-	check("a peer that is preferred", "closed, 2 peers, group");
-	peer(8, STRONG + 1);
-	check("another preference that changes nothing", "");
-	peer(8, 0);
-	check("the preferred peer goes", "open, 1 peers, group");
-	peer(7, 0);
-	check("the last peer goes, and the group", "open, 0 peers");
+	word(VNI_10, EVPN_DF_WORD_NOT);
+	check("the peer forwards", "closed, 1 peers, group");
+	peer(8, true);
+	check("a second peer", "closed, 2 peers, group");
+	peer(8, false);
+	check("the second peer goes", "closed, 1 peers, group");
+	peer(7, false);
+	check("the last peer goes, and the group: it opens nothing", "closed, 0 peers");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("this node is told to take over", "open, 0 peers");
+	word(VNI_10, EVPN_DF_WORD_NONE);
+	check("the word is taken back", "closed, 0 peers");
 
-	peer(7, STRONG);
-	check("a first peer that is preferred", "closed, 1 peers, group");
+	peer(7, true);
+	check("a first peer while there is no word", "closed, 1 peers, group");
 	zebra_evpn_es_bypass_update(port->es_info.es, port->ifp, true);
 	check("the bond goes into bypass", "open, 0 peers, group");
+	check_vlans("bypass needs no word", "10 open");
 	zebra_evpn_es_bypass_update(port->es_info.es, port->ifp, false);
 	check("and out of it", "closed, 1 peers, group");
-	peer(7, WEAK);
-	check("the peer is preferred no more", "open, 1 peers, group");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("a word again", "open, 1 peers, group");
 	zebra_evpn_es_bypass_update(port->es_info.es, port->ifp, true);
 	check("bypass of a node that forwards", "open, 0 peers, group");
 	zebra_evpn_es_bypass_update(port->es_info.es, port->ifp, false);
 	check("and its end", "open, 1 peers, group");
+
+	before = life(VNI_10);
 	zebra_evpn_es_if_oper_state_change(port, false);
 	check("the port goes down", "closed, 1 peers, group");
+	zebra_evpn_es_role_said(VNI_10, &esi, before, EVPN_DF_WORD_FORWARDER, session);
 	zebra_evpn_es_if_oper_state_change(port, true);
-	check("the port comes up", "open, 1 peers, group");
+	check("the port comes up, bgpd's last word was for the time before", "");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("the word for the port that came up", "open, 1 peers, group");
 
 	for (i = 0; i < 9; i++)
-		peer(20 + i, WEAK);
+		peer(20 + i, true);
 	told[0] = '\0';
-	peer(29, WEAK);
+	peer(29, true);
 	check("the eleventh peer, more than can be filtered", "open, 0 peers, group");
-	peer(30, WEAK);
+	peer(30, true);
 	check("the twelfth", "");
-	peer(29, 0);
+	peer(29, false);
 	check("the twelfth's place is free", "");
-	peer(30, 0);
+	peer(30, false);
 	check("ten peers again", "open, 10 peers, group");
 	for (i = 0; i < 9; i++)
-		peer(20 + i, 0);
+		peer(20 + i, false);
 	told[0] = '\0';
 
-	peer(7, STRONG);
-	check("the peer is preferred again", "closed, 1 peers, group");
+	second = instance_new(VNI_20, bridge, 20);
+	check("a second EVI: the port stays open for the first one", "");
+	check_vlans("the second one waits for its word", "10 open, 20 closed");
+	word(VNI_20, EVPN_DF_WORD_FORWARDER);
+	check("its word", "");
+	check_vlans("both VLANs are open", "10 open, 20 open");
+	word(VNI_10, EVPN_DF_WORD_NOT);
+	check("the first one goes to the peer", "");
+	check_vlans("the VLAN of the second one alone is open", "10 closed, 20 open");
+	before = life(VNI_20);
+	instance_ready(second, false);
+	check("the second one is announced no more", "closed, 1 peers, group");
+	check_vlans("nobody sends to it, it is no VLAN to ask for", "10 closed");
+	zebra_evpn_es_role_said(VNI_20, &esi, before, EVPN_DF_WORD_FORWARDER, session);
+	instance_ready(second, true);
+	check("it is announced again, the last word was for the time before", "");
+	check_vlans("it waits for its word again", "10 closed, 20 closed");
+	word(VNI_20, EVPN_DF_WORD_FORWARDER);
+	check("the word for it", "open, 1 peers, group");
+	zebra_evpn_acc_bd_follow(second, NULL, 0);
+	check("its instance leaves the VLAN", "closed, 1 peers, group");
+	check_vlans("the first VLAN is left", "10 closed");
+	zebra_evpn_del(second);
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("the first one comes back", "open, 1 peers, group");
+
 	zebra_evpn_es_clear_base_evpn(&base);
 	zebra_evpn_es_base_settle();
-	check("the last address of the node goes", "open, 0 peers, group");
-	peer(8, STRONG);
-	check("a peer while there is none", "");
-	peer(8, 0);
-	check("that peer goes", "");
+	check("the last address of the node goes", "closed, 1 peers, group");
+	peer(8, true);
+	check("a peer while there is none", "closed, 2 peers, group");
+	peer(8, false);
+	check("that peer goes", "closed, 1 peers, group");
 	originator_set();
-	zebra_evpn_es_df_pref_update(port->es_info.es, EVPN_MH_DF_PREF_DEFAULT - 1);
-	check("an address again", "closed, 1 peers, group");
+	check("an address again", "");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("and the word", "open, 1 peers, group");
 
 	bridge_set(other);
 	check("the port moves to another bridge at once", "closed, 1 peers, group");
 	bridge_set(NULL);
 	check("the port leaves its bridge", "");
-	peer(7, WEAK);
-	check("a change meanwhile", "");
+	peer(7, true);
+	check("a peer said again meanwhile", "");
 	bridge_set(bridge);
-	check("the port comes back", "open, 1 peers, group");
+	check("the port comes back", "closed, 1 peers, group");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("its EVI has a word again", "open, 1 peers, group");
 	zebra_evpn_es_detach(port->es_info.es);
-	check("the segment is not on this node any more", "open, 0 peers");
+	check("the segment is not on this node any more: its EVIs go before it",
+	      "closed, 1 peers, group | open, 0 peers");
 	assert(!port->es_info.es);
-	peer(7, STRONG);
+	peer(7, true);
 	check("a peer of a remote segment", "");
 	segment_new();
 	check("a segment whose peers were there first", "closed, 1 peers, group");
+	check_vlans("its EVI was there first too", "10 closed");
 }
 
 /* The port refers to the group and drops what a peer sends: which of the two is told first */
 static void order_rows(void)
 {
-	delay_over();
-	check("order: the first election ran", "");
 	groups_too = true;
-	peer(8, WEAK);
+	peer(8, true);
 	check("order: a second peer joins the group", "group of 2 | closed, 2 peers, group");
-	peer(8, 0);
+	peer(8, false);
 	check("order: it goes, the port is told before the group",
 	      "closed, 1 peers, group | group of 1 | nexthop ends");
-	peer(7, 0);
+	peer(7, false);
 	check("order: the last peer goes, the port once and before the group ends",
-	      "open, 0 peers | group ends | nexthop ends");
-	peer(7, STRONG);
+	      "closed, 0 peers | group ends | nexthop ends");
+	peer(7, true);
 	check("order: a first peer, the group is there before the port refers to it",
 	      "group of 1 | closed, 1 peers, group");
 	groups_too = false;
 }
 
 /*
- * A peer takes part in the election by its ES route, and the group has it as long
- * as it is a next hop. Each of the two comes and goes without the other.
+ * What a peer sends is dropped at the port by its ES route, and the group has it as
+ * long as it is a next hop. Each of the two comes and goes without the other.
  */
 static void next_hop_rows(void)
 {
 	groups_too = true;
-	peer_said(8, ES_ROUTE, STRONG);
+	peer_said(8, ES_ROUTE);
 	check("next hop: a peer with its ES route alone", "closed, 2 peers, group");
-	peer_said(8, ES_ROUTE | NEXT_HOP, STRONG);
+	peer_said(8, ES_ROUTE | NEXT_HOP);
 	check("next hop: it becomes one", "group of 2");
-	peer_said(8, ES_ROUTE | NEXT_HOP, STRONG);
+	peer_said(8, ES_ROUTE | NEXT_HOP);
 	check("next hop: said again", "");
-	peer_said(8, ES_ROUTE, STRONG);
+	peer_said(8, ES_ROUTE);
 	check("next hop: it is none any more", "group of 1 | nexthop ends");
-	peer_said(8, 0, 0);
+	peer_said(8, 0);
 	check("next hop: its ES route goes too", "closed, 1 peers, group");
 
-	peer_said(7, ES_ROUTE, STRONG);
+	peer_said(7, ES_ROUTE);
 	check("next hop: the only one ends, the peer stays",
 	      "closed, 1 peers | group ends | nexthop ends");
-	peer_said(7, ES_ROUTE, WEAK);
-	check("next hop: this node is elected without any", "open, 1 peers");
-	peer_said(7, ES_ROUTE, STRONG);
-	check("next hop: and is not", "closed, 1 peers");
-	peer_said(7, 0, 0);
-	check("next hop: a peer that was none goes", "open, 0 peers");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("next hop: this node forwards without any", "open, 1 peers");
+	word(VNI_10, EVPN_DF_WORD_NOT);
+	check("next hop: and does not", "closed, 1 peers");
+	peer_said(7, 0);
+	check("next hop: a peer that was none goes", "closed, 0 peers");
 
-	peer_said(7, NEXT_HOP, 0);
-	check("next hop: one without an ES route is not elected",
-	      "group of 1 | open, 0 peers, group");
-	peer_said(7, ES_ROUTE | NEXT_HOP, STRONG);
+	peer_said(7, NEXT_HOP);
+	check("next hop: one without an ES route sends nothing to drop",
+	      "group of 1 | closed, 0 peers, group");
+	peer_said(7, ES_ROUTE | NEXT_HOP);
 	check("next hop: its ES route comes behind", "closed, 1 peers, group");
 	groups_too = false;
 }
@@ -357,18 +476,18 @@ static void ten_peers_rows(void)
 	unsigned int i;
 
 	for (i = 0; i < 8; i++)
-		peer(20 + i, WEAK);
+		peer(20 + i, true);
 	told[0] = '\0';
-	peer_said(28, NEXT_HOP, 0);
+	peer_said(28, NEXT_HOP);
 	check("ten peers: a tenth next hop without an ES route", "");
-	peer_said(29, ES_ROUTE, WEAK);
+	peer_said(29, ES_ROUTE);
 	check("ten peers: a tenth ES route that is no next hop", "closed, 10 peers, group");
-	peer_said(28, ES_ROUTE | NEXT_HOP, WEAK);
+	peer_said(28, ES_ROUTE | NEXT_HOP);
 	check("ten peers: the eleventh ES route", "closed, 0 peers, group");
-	peer_said(28, NEXT_HOP, 0);
+	peer_said(28, NEXT_HOP);
 	check("ten peers: it goes, the next hop stays", "closed, 10 peers, group");
 	for (i = 0; i < 10; i++)
-		peer(20 + i, 0);
+		peer(20 + i, false);
 	told[0] = '\0';
 }
 
@@ -378,28 +497,43 @@ static void ten_peers_rows(void)
  */
 static void restart_rows(void)
 {
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("restart: this node forwards", "open, 1 peers, group");
 	groups_too = true;
 	session = 2;
-	peer_said(7, ES_ROUTE, STRONG);
+	peer_said(7, ES_ROUTE);
 	check("restart: the ES route comes first, the next hop stays", "");
-	peer_said(7, ES_ROUTE, STRONG + 1);
-	check("restart: another preference says nothing of the next hop", "");
+	peer_said(7, ES_ROUTE);
+	check("restart: said again, it says nothing of the next hop", "");
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("restart: the new session says the word of the one before", "");
 	zebra_evpn_remote_es_cleanup(1, NULL);
-	check("restart: it ends and nobody said the next hop again",
-	      "closed, 1 peers | group ends | nexthop ends");
-	peer_said(7, ES_ROUTE | NEXT_HOP, STRONG);
-	check("restart: the next hop comes late", "group of 1 | closed, 1 peers, group");
+	check("restart: it ends and nobody said the next hop again, the word stands",
+	      "open, 1 peers | group ends | nexthop ends");
+	peer_said(7, ES_ROUTE | NEXT_HOP);
+	check("restart: the next hop comes late", "group of 1 | open, 1 peers, group");
 
 	session = 3;
-	peer_said(7, NEXT_HOP, 0);
+	peer_said(7, NEXT_HOP);
 	check("restart: the next hop comes first, the ES route stays", "");
-	peer_said(7, ES_ROUTE | NEXT_HOP, STRONG);
+	peer_said(7, ES_ROUTE | NEXT_HOP);
 	zebra_evpn_remote_es_cleanup(2, NULL);
-	check("restart: it ends and both were said again", "");
-	peer_said(7, ES_ROUTE, STRONG);
+	check("restart: it ends, both were said again and the word was not",
+	      "closed, 1 peers, group");
+	session = 2;
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("restart: a word of that session comes late", "open, 1 peers, group");
+	session = 3;
+	word(VNI_10, EVPN_DF_WORD_NOT);
+	check("restart: a word of the new one", "closed, 1 peers, group");
+	session = 2;
+	word(VNI_10, EVPN_DF_WORD_FORWARDER);
+	check("restart: one of the session before is not heard behind it", "");
+	session = 3;
+	peer_said(7, ES_ROUTE);
 	check("restart: the session that said the next hop takes it back",
 	      "closed, 1 peers | group ends | nexthop ends");
-	peer_said(7, ES_ROUTE | NEXT_HOP, STRONG);
+	peer_said(7, ES_ROUTE | NEXT_HOP);
 	told[0] = '\0';
 	groups_too = false;
 }
@@ -408,10 +542,10 @@ static void restart_rows(void)
 static void replaced_rows(void)
 {
 	if_set_index(port->ifp, 300);
-	peer(7, STRONG);
+	peer(7, true);
 	check("another device of the same name: a peer said again tells its port",
 	      "closed, 1 peers, group");
-	peer(7, STRONG);
+	peer(7, true);
 	check("another device of the same name: once", "");
 }
 
@@ -439,7 +573,8 @@ static void configured_first_rows(void)
 	zebra_evpn_es_bypass_cfg_update(port, true);
 	dev_new("bond2", ZEBRA_IF_BOND);
 	zebra_evpn_if_init(port);
-	zebra_evpn_es_attach(port, &mine, WEAK + 1);
+	port_vlans();
+	zebra_evpn_es_attach(port, &mine, 101);
 	es = port->es_info.es;
 	assert(es);
 	told[0] = '\0';
@@ -491,6 +626,8 @@ int main(int argc, char **argv)
 	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
 	table_manager_enable(zebra_vrf_alloc(vrf));
 	vrf_enable(vrf);
+	zevpn_domain_declared_set(true, VRF_DEFAULT_NAME);
+	zevpn_domain_select(vrf->info);
 
 	rows();
 	order_rows();
