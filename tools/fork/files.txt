@@ -627,6 +627,7 @@ tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_evpn_inst.c
 tests/zebra/test_zebra_evpn_l2.c
 tests/zebra/test_zebra_evpn_l2.h
+tests/zebra/test_zebra_evpn_learn_wire.c
 tests/zebra/test_zebra_evpn_look.c
 tests/zebra/test_zebra_evpn_member.c
 tests/zebra/test_zebra_evpn_member.h
