@@ -33,19 +33,31 @@ struct evpn_nh_holder;
 struct zebra_vxlan_if_update_ctx;
 
 /*
- * EVPN is on while a VRF is selected for it. The selection follows the mode
- * the connected bgpd stated (ZEBRA_EVPN_MODE: off while unset) and the
- * domain that frr-services declares, at each commit and each VRF that is
- * enabled or disabled: a rename of a VRF changes it at the next of these.
+ * EVPN is on while a VRF is selected for it. The selection follows the domain
+ * that frr-services declares, with a bgpd or without: at the end of zebra's
+ * start, at each commit, at each VRF that is enabled or disabled and at each
+ * request for everything. A rename of a VRF changes it at the next of these.
  * Every reader goes through zebra_evpn_on(), or zebra_evpn_on_vrf() where a
  * message names its VRF: on, and that VRF is the EVPN VRF.
  */
 extern bool zebra_evpn_on(void);
-/* bgpd stated the model mode: what frr-services declares is applied */
-extern bool zebra_evpn_model_mode(void);
-/* the VRF name of the underlay that is applied: in model mode with a domain declared, else NULL */
+/* zebra has read the kernel at its start: what frr-services declares is applied from here on */
+extern bool zebra_evpn_started(void);
+/*
+ * zebra has read the kernel, and it is known whether the start is a graceful
+ * one: what was declared so far is applied. Before the clients can connect.
+ */
+extern void zebra_evpn_start(void);
+/* the VRF name of the underlay that is applied: once zebra has started and a domain is declared, else NULL */
 extern const char *zebra_evpn_underlay_name(void);
 extern bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf);
+/*
+ * A full read is still to begin that announces and reads every L2 instance, so
+ * none that starts or changes in a pass is announced and none is read alone:
+ * none began for the EVPN VRF that is selected, or the pass is that of a
+ * request for everything and none runs.
+ */
+extern bool zebra_evpn_full_read_ahead(void);
 
 /*
  * Why EVPN is off, for a show, read only. The EVPN VRF is checked first:
@@ -55,11 +67,9 @@ extern bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf);
  * only: live does not say that vrf is the VRF the selection was set to, a
  * VRF made after that one ended can hold the same address. Unless
  * unlisted, on is zebra_evpn_on() and reason, while off, the first of: no
- * domain, mode unset, underlay VRF not active, not found by its id, not
+ * domain, zebra is starting, underlay VRF not active, not found by its id, not
  * taken up yet.
- * With unlisted the reason says so and on is not known. model is whether
- * the mode is model mode, as the admission of the VNIs tests it, mode the
- * mode's name.
+ * With unlisted the reason says so and on is not known.
  */
 enum zebra_evpn_selection {
 	ZEBRA_EVPN_SEL_NONE,
@@ -72,8 +82,6 @@ struct zebra_evpn_why {
 	struct vrf *vrf;
 	bool on;
 	const char *reason;
-	bool model;
-	const char *mode;
 };
 extern void zebra_evpn_off_reason(struct zebra_evpn_why *why);
 
@@ -96,25 +104,22 @@ extern bool zebra_evpn_vni_admitted(vni_t vni);
 /*
  * What frr-services declares beside the domain and its instances
  * (zebra_evpn_domain.h), from the whole tree of a commit (zebra_services.c,
- * once per transaction), stored in every mode, applied in model mode:
- * - dad: the domain's duplicate address detection, as one set;
- * - mode_owned: the first path only a model bgpd's mode applies (logged
- *   as ignored while the mode is unset), "" if none.
+ * once per transaction), stored at any time, applied once zebra has started:
+ * the domain's duplicate address detection, as one set.
  */
 struct zebra_evpn_decl {
 	struct zsvc_dad dad;
 	/* the path of the domain's DAD set, with the domain's key */
 	char dad_path[XPATH_MAXLEN];
-	char mode_owned[XPATH_MAXLEN];
 };
 extern void zebra_evpn_services_declare(struct zebra_evpn_decl *decl);
 
 /*
- * The tree's duplicate address detection is not applied (model mode, a
+ * The tree's duplicate address detection is not applied (a
  * declared domain whose resolved DAD detects): EVPN multihoming turns DAD
  * off while a local Ethernet segment exists (zebra_evpn_mh.c). Shown in
  * `show evpn [json]` (servicesEvpnNotApplied) with the reason. The check
- * runs where either side changes: a commit, a mode change, the first local
+ * runs where either side changes: a commit, zebra's start, the first local
  * segment and the last one gone; the log says it once per change to not
  * applied.
  */
@@ -131,8 +136,7 @@ extern bool zebra_evpn_l3vni_admitted(vni_t vni);
 extern void zebra_evpn_vrf_state_changed(void);
 
 /*
- * The model-mode settings of a new zevpn (flooding, subnet advertisement);
- * nothing while the mode is unset.
+ * The declared settings of a new zevpn: flooding, subnet advertisement.
  */
 struct zebra_evpn;
 extern void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn);
@@ -193,13 +197,11 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 extern void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip);
 /* ZEBRA_EVPN_REPLAY: a client asks for the EVPN state of a scope. */
 extern void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS);
-/* ZEBRA_EVPN_MODE: the EVPN mode of the connected bgpd. */
-extern void zebra_vxlan_evpn_mode(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx);
 /* A test hook: every kernel read of a full EVPN replay is taken as failed while fail is set. */
 extern void zebra_vxlan_evpn_replay_reads_fail(bool fail);
 /*
- * A test hook: the model mode and a declaration of the domain (or none)
+ * A test hook: zebra has started, and a declaration of the domain (or none)
  * with the underlay VRF underlay, stored as a commit stores them, the
  * reconcile not run.
  */
@@ -349,6 +351,9 @@ extern void zebra_vxlan_stale_hrep_add(const struct interface *ifp, struct ipadd
 				       vni_t vni);
 extern void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethaddr *macaddr,
 					     struct ipaddr vtep_ip, bool sticky, vni_t vni);
+/* The gr_refresh_time of an entry taken in from the kernel: nobody has said it yet. */
+extern void zebra_evpn_restored(uint64_t *refreshed);
+extern bool zebra_evpn_is_restored(uint64_t refreshed);
 extern void zebra_evpn_stale_entries_cleanup(uint64_t gr_cleanup_time);
 #ifdef __cplusplus
 }

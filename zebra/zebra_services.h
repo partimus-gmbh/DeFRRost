@@ -300,16 +300,6 @@ extern void zsvc_vrrp_state_report(struct zserv *client, const struct zapi_svc_v
 extern struct zevpn_inst_entry *zsvc_inventory_build(const struct lyd_node *tree);
 
 /*
- * The first node the tree of tree (any node of it, may be NULL) writes below
- * services or a vrf entry's l3vpn block that only a model bgpd's EVPN mode
- * applies (zebra logs it as ignored while the mode is unset): a leaf of a row bgpd alone applies, the l3vni of an IP-VRF, and
- * the settings zebra takes from the tree in model mode only (flooding,
- * duplicate-address-detection, advertise-subnet-prefix-route). Its data
- * path into path, false if there is none.
- */
-extern bool zsvc_evpn_mode_owned(const struct lyd_node *tree, char *path, size_t size);
-
-/*
  * The duplicate the rules name of n uses given in this order (keys[i] the
  * value, whats[i] its user): the two users of the first value used twice,
  * in the rules' order (by value, then by user). False if none. For the unit

@@ -169,7 +169,7 @@ def test_es_base_follows_retirement(tgen):
     expect(check_l2_vnis, r1, [])
     expect(check_es_base, r1, None)
     restart_bgpd(r1)
-    expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
+    expect(check_evpn_on, r1, declaredDomain=True)
     assert check_es_base(r1, None) is None, check_es_base(r1, None)
 
 

@@ -85,14 +85,6 @@ CASES += [
 ]
 
 CASES += [
-    "mode owned: a bridge domain's rd",
-    "mode owned: a vrf entry's l3vni",
-    "mode owned: the domain's DAD",
-    "mode owned: a bridge domain's advertise-subnet-prefix-route",
-    "mode owned: the domain's underlay-vrf",
-    "mode owned: what zebra applies in every mode is none of it",
-    "mode: every built row, the node's rt2-irb-model first",
-    "mode owned: the default of the node's rt2-irb-model is not written",
     "underlay: no domain, the default VRF",
     "underlay: unset is refused, the leaf is mandatory",
     "underlay: the entry default named, the default VRF",

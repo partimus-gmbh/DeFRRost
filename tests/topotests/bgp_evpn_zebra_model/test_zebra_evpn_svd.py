@@ -147,7 +147,7 @@ def test_l3vni_back_to_l2(tgen):
     expect(check_backend, r1)
     merge_default_bgp(r1, MODEL_BGP)
     edits_ok(r1, vrf_edits("merge", services((100, 300))))
-    expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
+    expect(check_evpn_on, r1, declaredDomain=True)
     expect(check_l2_vnis, r1, [100, 300])
     # a bridge domain's VNI is no L3VNI: the bridge domain goes first
     edit_ok(r1, "remove", ROOT + "/vpls[name='bd300']")

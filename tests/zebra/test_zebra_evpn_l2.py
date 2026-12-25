@@ -50,36 +50,48 @@ def off_shows(when):
         TestZebraEvpnL2.okfail("off, %s: %s" % (when, show))
 
 
-for bgpd in ["a new bgpd", "bgpd outlived the last zebra"]:
-    for case in [
-        "first mode: no instance",
-        "first mode: nothing is told of one",
-        "first mode: no host is told",
-        "first mode: bgpd has what it had",
-        "first mode: a device comes, its VNI alone starts",
-        "first mode: a host behind its VNI",
-        "first mode: all asked for, a VNI that starts",
-        "first mode: all asked for, the one that is there",
-        "first mode: all asked for, the end behind them",
-        "first mode: in step",
-        "first mode, %s: ran to the end" % bgpd,
-    ]:
+for start in ["a new bgpd", "bgpd outlived the last zebra", "the configuration late"]:
+    late = (
+        ["start: the configuration is not whole yet"]
+        if start == "the configuration late"
+        else []
+    )
+    for case in (
+        [
+            "start: in front of it no instance",
+            "start: in front of it no EVPN VRF",
+            "start: the show says why",
+            "start: in front of it nothing is read",
+            "start: the EVPN VRF is selected",
+        ]
+        + late
+        + [
+            "start: one read of all",
+            "start: no VNI is read alone",
+            "start: the instances and their hosts, without a bgpd",
+            "start: bgpd has what it had",
+            "start: bgpd asks for all, one more read",
+            "start: all asked for, the first VNI",
+            "start: all asked for, the other one",
+            "start: all asked for, the end behind them",
+            "start: in step",
+            "start, %s: ran to the end" % start,
+        ]
+    ):
         TestZebraEvpnL2.okfail(case)
 
-for bgpd in ["a bgpd", "no bgpd yet"]:
-    TestZebraEvpnL2.okfail("mode unset, the domain gone: no domain")
-    off_shows("the domain gone, the mode unset")
-    for case in [
-        "mode unset, the domain gone: no instance",
-        "mode unset, the domain gone: nothing is sent",
-        "mode unset, the domain gone: the mode comes, no instance",
-        "mode unset, the domain gone: the mode comes, nothing is told",
-        "mode unset, the domain gone: the mode comes, EVPN is off",
-        "mode unset, the domain gone: declared again, it starts",
-        "mode unset, the domain gone: declared again, one instance",
-        "mode unset, the domain gone, %s: ran to the end" % bgpd,
-    ]:
-        TestZebraEvpnL2.okfail(case)
+TestZebraEvpnL2.okfail("start, the domain gone: no domain")
+off_shows("the domain gone, zebra starts")
+for case in [
+    "start, the domain gone: no instance",
+    "start, the domain gone: zebra has started, no instance",
+    "start, the domain gone: zebra has started, EVPN is off",
+    "start, the domain gone: nothing is read",
+    "start, the domain gone: declared again, it starts",
+    "start, the domain gone: declared again, one instance",
+    "start, the domain gone: ran to the end",
+]:
+    TestZebraEvpnL2.okfail(case)
 
 for change in [
     "another tenant",
@@ -329,11 +341,40 @@ for first in ["the device with one", "the device without one"]:
         TestZebraEvpnL2.okfail(case)
 
 for case in [
-    "underlay renamed, all asked for: both are announced, none ends",
-    "underlay renamed, all asked for: with its host",
-    "underlay renamed, all asked for: it is the same instance",
-    "underlay renamed, all asked for: the selection stays",
+    "underlay renamed, all asked for: no VRF has the name, both end",
+    "underlay renamed, all asked for: EVPN is off",
+    "underlay renamed, all asked for: the answer",
+    "underlay named back, all asked for: one read",
+    "underlay named back, all asked for: no second one",
+    "underlay named back, all asked for: no bridge domain is read alone",
+    "underlay named back, all asked for: both start",
+    "underlay named back, all asked for: both requests are answered",
     "underlay renamed, all asked for: ran to the end",
+    "nobody asks: a commit in front of the whole configuration",
+    "nobody asks: a device comes, its VNI has an instance",
+    "nobody asks: it goes down and up, its VNI is not read alone",
+    "nobody asks: the configuration is read",
+    "nobody asks: one read is enough",
+    "nobody asks: mgmtd says so again",
+    "nobody asks: a device comes up later, its VNI is read alone",
+    "nobody asks: another underlay",
+    "nobody asks: another underlay, one read",
+    "nobody asks: another underlay, both are there",
+    "nobody asks: ran to the end",
+    "asked early: the commit",
+    "asked early: the request is kept",
+    "asked early: the configuration is read, one read",
+    "asked early: no second one",
+    "asked early: no bridge domain is read alone",
+    "asked early: every one has its instance",
+    "asked early: ran to the end",
+    "bgpd is silent: the commit",
+    "bgpd is silent: the configuration is read",
+    "bgpd is silent: it is told of the read",
+    "bgpd is silent: then it asks for all, one more read",
+    "bgpd is silent: that answers it",
+    "bgpd is silent: no third one",
+    "bgpd is silent: ran to the end",
 ]:
     TestZebraEvpnL2.okfail(case)
 
@@ -363,6 +404,11 @@ for case in [
     "host read fails: nobody asked",
     "host read fails: no more reads",
     "host read fails: ran to the end",
+    "before: both have what bgpd told",
+    "host read fails, no bgpd: the new instances are read",
+    "host read fails, no bgpd: all MACs and all neighbors, once",
+    "host read fails, no bgpd: no more reads",
+    "host read fails, no bgpd: ran to the end",
     "before: both have what bgpd told",
     "host read ends: well",
     "host read ends: well, no more",

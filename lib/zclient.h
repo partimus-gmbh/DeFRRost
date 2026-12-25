@@ -292,12 +292,9 @@ typedef enum {
 	 */
 	ZEBRA_EVPN_REPLAY,
 	/*
-	 * The EVPN mode of bgpd: uint8 enum zapi_evpn_mode. bgpd sends it
-	 * first at every connect; a model bgpd then sends ZEBRA_EVPN_REPLAY of
-	 * scope all, which alone replays zebra's state at a connect.
-	 */
-	ZEBRA_EVPN_MODE,
-	/*
+	 * 150 was the EVPN mode of bgpd, which was removed: retired, never
+	 * reuse it.
+	 *
 	 * zebra has sent the routes of a registration's snapshot
 	 * (ZEBRA_REDISTRIBUTE_ADD): every route it has for that VRF, family,
 	 * type and instance came before this message. While zebra's startup
@@ -305,7 +302,7 @@ typedef enum {
 	 * routes their owners added back in it. Body as in
 	 * zapi_redistribute_snapshot_done_encode().
 	 */
-	ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE,
+	ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE = 151,
 	/*
 	 * The VRRP instances of the redundancy-mode vrrp sets of frr-services
 	 * (struct zapi_svc_vrrp_key). vrrpd asks for the bindings with
@@ -333,13 +330,6 @@ typedef enum {
 	 */
 	ZEBRA_VRF_INVENTORY_DONE,
 } zebra_message_types_t;
-
-/* ZEBRA_EVPN_MODE: where zebra takes EVPN on and the VNIs from. */
-enum zapi_evpn_mode {
-	ZAPI_EVPN_MODE_UNSET = 0, /* zebra only: no bgpd stated one yet */
-	/* 1 was the classic mode, which was removed: retired, never reuse it */
-	ZAPI_EVPN_MODE_MODEL = 2, /* frr-services */
-};
 
 /*
  * ZEBRA_EVPN_REPLAY and ZEBRA_EVPN_REPLAY_DONE (body: uint8 complete,

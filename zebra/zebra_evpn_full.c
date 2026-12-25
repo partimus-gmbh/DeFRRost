@@ -48,33 +48,33 @@ static void book_unpark(struct zevpn_full_book *book)
 	darr_reset(book->parked);
 }
 
-/* A request of client waits that a read numbered above after answers. */
-static bool book_waits_for(const struct zevpn_full_book *book, const void *client, uint32_t after)
+static bool book_waits_for(const struct zevpn_full_book *book, const void *client)
 {
 	const struct zevpn_full_waiter *w;
 
 	darr_foreach_p (book->waiters, w)
-		if (w->client == client && w->after >= after)
+		if (w->client == client)
 			return true;
 	return false;
 }
 
-bool zevpn_book_start(struct zevpn_full_book *book, const void *client, uint32_t stamp)
+bool zevpn_book_next(const struct zevpn_full_book *book, uint64_t selection, bool ready)
 {
-	uint32_t after = book_after(book, client, stamp);
-
-	book_unpark(book);
-	if (!book_waits_for(book, client, after))
-		book_wait(book, 0, after, client);
-	return !book->running;
+	if (!selection || !ready || book->running)
+		return false;
+	return book->read_for != selection || book->refused || darr_len(book->waiters) ||
+	       darr_len(book->parked);
 }
 
-bool zevpn_book_request(struct zevpn_full_book *book, uint32_t id, const void *client,
+void zevpn_book_request(struct zevpn_full_book *book, uint32_t id, const void *client,
 			uint32_t stamp)
 {
 	book_wait(book, id, book_after(book, client, stamp), client);
-	book_unpark(book);
-	return !book->running;
+}
+
+void zevpn_book_refused(struct zevpn_full_book *book)
+{
+	book->refused = true;
 }
 
 void zevpn_book_done(struct zevpn_full_book *book, const struct zevpn_full_done *done)
@@ -154,8 +154,17 @@ bool zevpn_book_take_sync(struct zevpn_full_book *book, const void *live, uint32
 	return found;
 }
 
-void zevpn_book_begin(struct zevpn_full_book *book, const void *client, vrf_id_t vrf_id)
+void zevpn_book_begin(struct zevpn_full_book *book, const void *client, vrf_id_t vrf_id,
+		      uint64_t selection)
 {
+	bool unasked = book->read_for != selection || book->refused;
+
+	book_unpark(book);
+	/* every request that waits is answered by this read */
+	if (client && unasked && !book_waits_for(book, client))
+		book_wait(book, 0, book->sent, client);
+	book->read_for = selection;
+	book->refused = false;
 	book->running = true;
 	book->client = client;
 	book->vrf_id = vrf_id;
@@ -198,7 +207,7 @@ bool zevpn_book_reads_done(const struct zevpn_full_book *book)
 	return book->running && !book->inflight;
 }
 
-bool zevpn_book_end(struct zevpn_full_book *book)
+void zevpn_book_end(struct zevpn_full_book *book)
 {
 	struct zevpn_full_waiter *w, *kept = NULL;
 
@@ -218,7 +227,6 @@ bool zevpn_book_end(struct zevpn_full_book *book)
 	}
 	darr_free(book->waiters);
 	book->waiters = kept;
-	return darr_len(book->waiters) > 0;
 }
 
 void zevpn_book_abort(struct zevpn_full_book *book)

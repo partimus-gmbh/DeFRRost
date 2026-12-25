@@ -111,7 +111,27 @@ static inline struct interface *zevpn_map_to_svi(struct zebra_evpn *zevpn, bool 
 struct l2vni_walk_ctx {
 	bool gr_stale_cleanup;
 	uint64_t gr_cleanup_time;
+	/* the rows a turn of the stale sweep may still end, NULL: no limit */
+	unsigned int *left;
 };
+
+/* The rows a stale sweep ends in one turn of the main thread */
+extern unsigned int zebra_evpn_sweep_rows(void);
+
+/*
+ * Asked before anything is done to a row: what a turn does to one it has to
+ * do at once, for the next turn asks each row anew.
+ */
+static inline bool zebra_evpn_sweep_turn_over(const unsigned int *left)
+{
+	return left && !*left;
+}
+
+static inline void zebra_evpn_sweep_row_ends(unsigned int *left)
+{
+	if (left)
+		(*left)--;
+}
 
 void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt);
 /* zevpn_l2_walk() of the shows of all VNIs: arg the vty and the json, struct zebra_evpn_show in detail */

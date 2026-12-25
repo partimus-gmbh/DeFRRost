@@ -283,7 +283,7 @@ void zevpn_domain_l2_del(struct zebra_evpn *zevpn)
 
 const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport)
 {
-	bool applied = zevpn_domain && zebra_evpn_model_mode();
+	bool applied = zevpn_domain && zebra_evpn_started();
 
 	*transport = applied && zevpn_domain->enabled;
 	return applied ? zevpn_domain->inventory : NULL;
@@ -291,7 +291,7 @@ const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport)
 
 const struct zevpn_inst_entry *zevpn_l2_entry_applied(vni_t vni)
 {
-	return zevpn_domain && zebra_evpn_model_mode() ? l2_entry_of(zevpn_domain, vni) : NULL;
+	return zevpn_domain && zebra_evpn_started() ? l2_entry_of(zevpn_domain, vni) : NULL;
 }
 
 void zevpn_domain_terminate(void)
@@ -356,7 +356,7 @@ static const char *zevpn_domain_reason(const struct zebra_evpn_why *why)
 	return why->on ? NULL : why->reason;
 }
 
-/* The facts beside an L2 entry's state, in every mode. */
+/* The facts beside an L2 entry's state. */
 static void zevpn_l2_facts(const struct zevpn_inst_entry *e, const struct zebra_evpn *zevpn,
 			   struct zevpn_entry_state *st)
 {
@@ -387,10 +387,6 @@ static void zevpn_l2_state(const struct zebra_evpn_why *why, const struct zevpn_
 	st->reason = zevpn_domain_reason(why);
 	if (st->reason)
 		return;
-	if (!why->model) {
-		st->reason = "declaration not applied";
-		return;
-	}
 	if (!zevpn_domain->enabled) {
 		st->reason = "transport disabled";
 		return;
@@ -448,10 +444,6 @@ static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_
 	st->reason = zevpn_domain_reason(why);
 	if (st->reason)
 		return;
-	if (!why->model) {
-		st->reason = "declaration not applied";
-		return;
-	}
 	if (!zevpn_domain->enabled) {
 		st->reason = "transport disabled";
 		return;
@@ -553,7 +545,7 @@ static vni_t *zevpn_vnis_beside_underlay(const struct zebra_evpn_why *why)
 	return vnis;
 }
 
-/* The domain's lines: state, mode, the selected VRF, the client, what runs beside its underlay. */
+/* The domain's lines: state, the selected VRF, the client, what runs beside its underlay. */
 static void zevpn_show_domain(struct vty *vty, json_object *json, const struct zebra_evpn_why *why)
 {
 	const char *state = why->selection == ZEBRA_EVPN_SEL_UNLISTED ? "unknown"
@@ -572,7 +564,7 @@ static void zevpn_show_domain(struct vty *vty, json_object *json, const struct z
 	if (!json) {
 		vty_out(vty, "EVPN domain %s: %s%s%s\n", zevpn_domain ? zevpn_domain->name : "none",
 			state, reason ? ", " : "", reason ? reason : "");
-		vty_out(vty, "  mode %s, transport %s, underlay VRF %s\n", why->mode,
+		vty_out(vty, "  transport %s, underlay VRF %s\n",
 			!zevpn_domain		? "-"
 			: zevpn_domain->enabled ? "enabled"
 						: "disabled",
@@ -599,7 +591,6 @@ static void zevpn_show_domain(struct vty *vty, json_object *json, const struct z
 	json_object_string_add(json, "state", state);
 	if (reason)
 		json_object_string_add(json, "reason", reason);
-	json_object_string_add(json, "mode", why->mode);
 	j = json_object_new_object();
 	json_object_string_add(j, "selection",
 			       why->selection == ZEBRA_EVPN_SEL_NONE	   ? "none"

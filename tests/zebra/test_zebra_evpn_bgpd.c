@@ -588,7 +588,7 @@ uint32_t __wrap_dplane_ctx_get_evpn_replay_read(const struct zebra_dplane_ctx *c
 	return read_now.read;
 }
 
-void kernel_reads_end(void)
+static void reads_end(enum dplane_op_e failing)
 {
 	struct zebra_dplane_ctx *ctx;
 
@@ -597,10 +597,21 @@ void kernel_reads_end(void)
 		darr_remove(reads, 0);
 		ctx = dplane_ctx_alloc();
 		dplane_ctx_set_op(ctx, read_now.op);
-		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
+		dplane_ctx_set_status(ctx, read_now.op == failing ? ZEBRA_DPLANE_REQUEST_FAILURE
+								  : ZEBRA_DPLANE_REQUEST_SUCCESS);
 		zebra_vxlan_evpn_replay_read_done(ctx);
 		dplane_ctx_fini(&ctx);
 	}
+}
+
+void kernel_reads_end(void)
+{
+	reads_end(DPLANE_OP_NONE);
+}
+
+void kernel_reads_end_failing(enum dplane_op_e op)
+{
+	reads_end(op);
 }
 
 unsigned int kernel_reads_out(void)

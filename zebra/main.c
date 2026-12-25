@@ -364,6 +364,9 @@ void zebra_main_router_started(void)
 				&zrouter.t_rib_sweep);
 	}
 
+	/* before a client can connect, behind the flag that says what a row of the kernel is */
+	zebra_evpn_start();
+
 	zserv_start(zserv_path);
 }
 

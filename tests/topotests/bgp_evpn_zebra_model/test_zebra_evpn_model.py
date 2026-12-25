@@ -219,7 +219,7 @@ def test_model_bgpd_evpn_off_without_domain(tgen):
 
 
 def test_domain_declared_only_declared_vnis(tgen):
-    """The domain declared: EVPN on in model mode, the declared VNIs with
+    """The domain declared: EVPN on, the declared VNIs with
     a device (100, 300) and nothing else (200 has a device and no bridge
     domain, 500 a bridge domain and no device). zebra replays once on
     bgpd's request, as EVPN went on (and once on its own
@@ -230,7 +230,6 @@ def test_domain_declared_only_declared_vnis(tgen):
     expect(
         check_evpn_on,
         r1,
-        evpnMode="model",
         declaredDomain=True,
         declaredVxlanEnabled=True,
     )
@@ -267,10 +266,10 @@ def test_admin_state_disable_retires_enable_admits(tgen):
     admits the declared ones again."""
     r1 = tgen.gears["r1"]
     edits_ok(r1, vrf_edits("merge", services(DECLARED, admin_state="disable")))
-    expect(check_evpn_on, r1, evpnMode="model", declaredVxlanEnabled=False)
+    expect(check_evpn_on, r1, declaredVxlanEnabled=False)
     expect(check_l2_vnis, r1, [])
     edits_ok(r1, vrf_edits("merge", services(DECLARED, admin_state="enable")))
-    expect(check_evpn_on, r1, evpnMode="model", declaredVxlanEnabled=True)
+    expect(check_evpn_on, r1, declaredVxlanEnabled=True)
     expect(check_l2_vnis, r1, [100, 300])
 
 
@@ -328,7 +327,7 @@ def test_replay_undeclared_vni_done_alone(tgen):
 
 
 def test_model_bgpd_restart_one_full_replay(tgen):
-    """bgpd restarts in model mode (model to model): zebra keeps its
+    """bgpd restarts: zebra keeps its
     state and replays it once, on bgpd's request (asked
     once its base with the declared domain is applied, not at connect). A
     replay of VNI 100 asked after that is the barrier: by its DONE the full
@@ -339,12 +338,11 @@ def test_model_bgpd_restart_one_full_replay(tgen):
     error = r1.net.startRouterDaemons(["bgpd"], replay_config=False)
     assert error == "", error
     expect(check_backend, r1)
-    expect(check_log, r1, "Recv EVPN_MODE model", 1, at)
     expect(check_log, r1, DONE_ALL, 1, at)
     evpn_zebra_replay_ask(r1, "vni 100")
     expect(check_log, r1, DONE_VNI % 100, 1, at)
     assert check_log(r1, DONE_ALL, 1, at) is None, check_log(r1, DONE_ALL, 1, at)
-    expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
+    expect(check_evpn_on, r1, declaredDomain=True)
     expect(check_l2_vnis, r1, [100, 300])
     expect(check_session, tgen)
     expect(check_r1_at_r2_published, tgen)
