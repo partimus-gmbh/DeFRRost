@@ -475,11 +475,9 @@ static bool call_own_address(void *arg, const struct zfdb_key *key)
 	return w.own_address;
 }
 
-static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
+static void call_wish(void *arg, const struct zfdb_key *key, const struct zfdb_br_obj *obj,
 		      struct zfdb_br_event *send)
 {
-	const struct zfdb_br_obj *obj = zfdb_br_table_find(&w.table, key);
-
 	send->wish = beneath_wish(w.beneath);
 	if (w.table.stopped)
 		send->wish = (struct zfdb_br_wish){ .want = ZFDB_BR_RELEASE };

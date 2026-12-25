@@ -1167,7 +1167,7 @@ static const struct walk_of {
 	{ "all: writes that are refused and answers that are lost",
 	  ROUTES | EVENT(E_DEV_MARKED) | EVENT(E_DEV_DELETE) | EVENT(E_BR_DELETE) |
 		  EVENT(E_REFUSED) | EVENT(E_LOST),
-	  5, true, 554875 },
+	  5, true, 561250 },
 };
 
 static struct world world_runs(enum left left)
