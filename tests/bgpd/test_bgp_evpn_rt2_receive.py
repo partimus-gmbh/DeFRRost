@@ -298,6 +298,8 @@ CHECKS += [
     "bd100 has the hosts again: all to its primary",
     "bd100 is BLUE's now: all to the primary of bd200",
     "bd100 is RED's again: all to its primary",
+    "the SVI of bd100 leaves RED: all to the primary of bd200",
+    "the SVI of bd100 is in RED again: all to its primary",
     "the last A-D route of bd100 goes: each host to its reporter",
     "the A-D routes of bd100 are back with a primary: all hosts to it",
     "a segment ends, zebra is slow: no message behind one that waits",
@@ -310,6 +312,12 @@ CHECKS += [
     "ead-evi-receive off: V says nothing and keeps its hosts",
     "ead-evi-receive is on again: V is out in bd100, its hosts to the backup",
     "ead-evi-receive is off again: V says nothing and keeps its hosts",
+    "a word that is not told yet: zebra's word of the table waits",
+    "it is told: nothing waits any more",
+    "zebra asks for bd100: its word once, in front of the hosts",
+    "bd200 ends: zebra hears the end of its word",
+    "bd200 is back: zebra has its word again",
+    "the segment is gone: zebra has no word of it",
 ]
 CHECKS += ["the EVPN instance ends with a segment, its group and its hosts"]
 for check in CHECKS:

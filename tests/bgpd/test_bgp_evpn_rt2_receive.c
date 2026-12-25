@@ -101,6 +101,7 @@
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_mac.h"
 #include "bgpd/bgp_model_evpn.h"
@@ -4217,6 +4218,68 @@ static struct {
 	struct route per_es, per_evi[EVIS];
 } sayers[NODES];
 
+/* zebra's words of the segment, one for each EVI */
+static struct {
+	bool there;
+	struct evpn_es_word word;
+	/* told since somebody looked, and hosts that came while there was none */
+	unsigned int words, hosts_before;
+} heard[EVIS];
+
+static void word_read(struct stream *s)
+{
+	struct zapi_evpn_name name;
+	struct zmsghdr hdr = {};
+	size_t evi = EVIS;
+	uint16_t records;
+	esi_t esi;
+
+	stream_set_getp(s, 0);
+	given("the header of a message", zapi_parse_header(s, &hdr));
+	if (hdr.command != ZEBRA_EVPN_ES_FORWARDERS_ADD &&
+	    hdr.command != ZEBRA_EVPN_ES_FORWARDERS_DEL && hdr.command != ZEBRA_REMOTE_MACIP_ADD)
+		return;
+	given("the bridge domain of a message", zapi_evpn_name_decode(s, &name));
+	for (size_t i = 0; i < EVIS; i++)
+		if (evi_of[i][0] == name.wire.vni)
+			evi = i;
+	given("one of the three bridge domains", evi < EVIS);
+	if (hdr.command == ZEBRA_REMOTE_MACIP_ADD) {
+		heard[evi].hosts_before += !heard[evi].there;
+		return;
+	}
+	for (records = stream_getw(s); records; records--) {
+		evpn_es_word_clear(&heard[evi].word);
+		heard[evi].there = hdr.command == ZEBRA_EVPN_ES_FORWARDERS_ADD;
+		if (heard[evi].there)
+			given("the word of a message",
+			      zapi_evpn_es_word_decode(s, &esi, &heard[evi].word));
+		else
+			stream_get(&esi, s, sizeof(esi));
+		given("a word of the segment", !memcmp(&esi, &peer_esi, sizeof(esi)));
+		heard[evi].words++;
+	}
+	given("nothing behind the records", !STREAM_READABLE(s));
+}
+
+/* zebra has the words that bgpd keeps, and no others. */
+static bool words_agree(void)
+{
+	const struct evpn_es_word *kept;
+	const struct evpn_bd *vpn;
+	bool ok = true;
+
+	for (size_t evi = 0; evi < EVIS; evi++) {
+		vpn = evpn_bd_lookup(base, evi_of[evi][0]);
+		kept = vpn ? bgp_evpn_es_word_kept(vpn, &peer_esi) : NULL;
+		if (kept && !evpn_es_word_is_none(kept))
+			ok &= heard[evi].there && evpn_es_word_is_same(kept, &heard[evi].word);
+		else
+			ok &= !heard[evi].there;
+	}
+	return ok;
+}
+
 static void word_name(struct zapi_evpn_name *name, vni_t vni, const char *tenant)
 {
 	char bd[16];
@@ -4225,8 +4288,8 @@ static void word_name(struct zapi_evpn_name *name, vni_t vni, const char *tenant
 	zapi_evpn_name_l2(name, "dc", bd, tenant, vni);
 }
 
-/* The bridge domain of the VNI is the tenant's, by the configuration and by zebra. */
-static void bridge_domain_of(vni_t vni, const char *tenant, vrf_id_t vrf_id)
+/* zebra says that the SVI of the tenant's bridge domain is in the VRF. */
+static void bridge_domain_in(vni_t vni, const char *tenant, vrf_id_t vrf_id)
 {
 	struct zapi_evpn_name name;
 	struct in_addr mcast = {};
@@ -4236,6 +4299,12 @@ static void bridge_domain_of(vni_t vni, const char *tenant, vrf_id_t vrf_id)
 	word_name(&name, vni, tenant);
 	bgp_model_evpn_vni_add(base, &name, &vtep, vrf_id, mcast, 1000 + vni);
 	bgp_evpn_import_finish(base);
+}
+
+/* The bridge domain of the VNI is the tenant's, by the configuration and by zebra. */
+static void bridge_domain_of(vni_t vni, const char *tenant, vrf_id_t vrf_id)
+{
+	bridge_domain_in(vni, tenant, vrf_id);
 	given("a bridge domain of its tenant",
 	      evpn_bd_lookup(base, vni)->bgp_vrf == bgp_lookup_by_vrf_id(vrf_id));
 }
@@ -4275,12 +4344,16 @@ static void hosts_in(const vni_t *vnis)
 	}
 }
 
-/* RED's hosts go to node by a group, with NOBODY each to its reporter. */
+/*
+ * RED's hosts go to node by a group, with NOBODY each to its reporter. For the
+ * bridges zebra has heard the same words.
+ */
 static void all_go(const char *what, unsigned int node)
 {
-	bool ok = true;
+	bool ok;
 
 	drain_to_zebra();
+	ok = words_agree();
 	for (size_t i = 0; i < TENANT_HOSTS; i++)
 		ok &= host_goes(i, 1U << (node == NOBODY ? tenant_hosts[i].reporter : node), true);
 	for (size_t i = 0; !ok && i < TENANT_HOSTS; i++) {
@@ -4388,6 +4461,60 @@ static void word_setting_cases(void)
 	drain_to_zebra();
 }
 
+/* Work for zebra is open for the EVPN table, zebra's replay left out: nobody answers it here. */
+static bool table_work_open(void)
+{
+	int sock = bgp_zclient->sock;
+	bool open;
+
+	bgp_zclient->sock = -1;
+	open = bgp_gr_work_open(base, AFI_L2VPN, SAFI_EVPN);
+	bgp_zclient->sock = sock;
+	return open;
+}
+
+/* A word waits for a slow zebra, zebra asks for a bridge domain again, a bridge domain ends. */
+static void word_told_cases(void)
+{
+	struct zapi_evpn_name name;
+	bool waited = false, open;
+
+	given("nothing is open", !table_work_open());
+	/* a message for each bridge domain: the second one has to wait */
+	evi_primary(0, NODE_W);
+	evi_primary(2, NODE_X);
+	drain(base);
+	sent = ZCLIENT_SEND_BUFFERED;
+	for (unsigned int turn = 0; turn < 100 && !waited; turn++) {
+		event_cancel(&bm->t_bgp_zebra_route);
+		bgp_zclient->zebra_buffer_write_ready();
+		waited = bgp_evpn_es_words_wait();
+	}
+	open = table_work_open();
+	sent = ZCLIENT_SEND_SUCCESS;
+	check("a word that is not told yet: zebra's word of the table waits", waited && open);
+	drain_to_zebra();
+	check("it is told: nothing waits any more",
+	      words_agree() && !bgp_evpn_es_words_wait() && !table_work_open());
+
+	evpn_es_word_clear(&heard[1].word);
+	heard[1].there = false;
+	heard[1].words = 0;
+	heard[1].hosts_before = 0;
+	bgp_evpn_vni_zebra_replay(base, evpn_bd_lookup(base, 100));
+	drain_to_zebra();
+	check("zebra asks for bd100: its word once, in front of the hosts",
+	      words_agree() && heard[1].words == 1 && !heard[1].hosts_before);
+
+	word_name(&name, 200, "RED");
+	bgp_model_evpn_vni_del(base, &name);
+	drain_to_zebra();
+	check("bd200 ends: zebra hears the end of its word", !heard[2].there && words_agree());
+	bridge_domain_of(200, "RED", RED_ID);
+	drain_to_zebra();
+	check("bd200 is back: zebra has its word again", heard[2].there && words_agree());
+}
+
 static void segment_word_cases(void)
 {
 	static const char red_tree[] =
@@ -4404,6 +4531,7 @@ static void segment_word_cases(void)
 	given("a session to zebra", bgp_zclient->sock >= 0);
 	route_reader = route_read;
 	group_reader = group_read;
+	message_reader = word_read;
 	only_bd100 = false;
 	bgp_evpn_mh_use_l3nhg_change(true);
 	bridge_domains = THREE_BRIDGE_DOMAINS("RED");
@@ -4442,9 +4570,15 @@ static void segment_word_cases(void)
 	given("bd100 committed as RED's", tree_committed("", "", IPVRF(""), red_tree));
 	bridge_domain_of(100, "RED", RED_ID);
 	all_go("bd100 is RED's again: all to its primary", NODE_W);
+	bridge_domain_in(100, "RED", VRF_DEFAULT);
+	given("bd100 without its tenant's VRF", !evpn_bd_lookup(base, 100)->bgp_vrf);
+	all_go("the SVI of bd100 leaves RED: all to the primary of bd200", NODE_X);
+	bridge_domain_of(100, "RED", RED_ID);
+	all_go("the SVI of bd100 is in RED again: all to its primary", NODE_W);
 
 	word_end_cases();
 	word_setting_cases();
+	word_told_cases();
 
 	hosts_in(NULL);
 	for (size_t i = 0; i < NODES; i++) {
@@ -4454,6 +4588,8 @@ static void segment_word_cases(void)
 	}
 	drain_to_zebra();
 	given("no segment is left", !bgp_evpn_es_find(&peer_esi));
+	check("the segment is gone: zebra has no word of it",
+	      !heard[0].there && !heard[1].there && !heard[2].there);
 	word_name(&name, 50, "BLUE");
 	bgp_model_evpn_vni_del(base, &name);
 	word_name(&name, 200, "RED");
@@ -4465,6 +4601,7 @@ static void segment_word_cases(void)
 	only_bd100 = true;
 	route_reader = NULL;
 	group_reader = NULL;
+	message_reader = NULL;
 	close(bgp_zclient->sock);
 	bgp_zclient->sock = sock;
 }

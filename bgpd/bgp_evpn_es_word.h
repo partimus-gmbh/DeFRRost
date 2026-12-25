@@ -73,6 +73,9 @@ extern void bgp_evpn_es_words_bd_init(struct evpn_bd *vpn);
 /* All words of the bridge domain end, zebra is told, and no mark of it is left. */
 extern void bgp_evpn_es_words_bd_end(struct evpn_bd *vpn);
 
+/* zebra has a new instance, or one that asks: the kept words are said, those that are due too. */
+extern void bgp_evpn_es_words_replay(struct evpn_bd *vpn);
+
 /* The kept word, NULL for none. */
 extern const struct evpn_es_word *bgp_evpn_es_word_kept(const struct evpn_bd *vpn,
 							const esi_t *esi);

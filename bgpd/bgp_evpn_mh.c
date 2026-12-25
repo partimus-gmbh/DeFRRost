@@ -3948,11 +3948,72 @@ static size_t bgp_evpn_bd_hosts_ask(struct evpn_bd *vpn, bool all)
 	return asked;
 }
 
-/* zebra asks nothing of the words yet. */
+static_assert(ZEBRA_HEADER_SIZE + ZAPI_EVPN_NAME_MAX + sizeof(uint16_t) +
+			      ZAPI_EVPN_ES_WORDS_MAX(BGP_EVPN_ES_WORDS_MESSAGE,
+						     BGP_EVPN_ES_WORDS_MESSAGE_CLOSED) <=
+		      ZEBRA_MAX_PACKET_SIZ,
+	      "a message of words has room in the buffer to zebra");
+
+/* add: those of words that name a node, else those that name none any more */
+static enum zclient_send_status bgp_evpn_es_words_send(const struct bgp *bgp,
+						       const struct zapi_evpn_name *name,
+						       struct bgp_evpn_es_word *const *words,
+						       size_t count, bool add)
+{
+	struct stream *s = bgp_zclient->obuf;
+	char esi_buf[ESI_STR_LEN];
+	uint16_t records = 0;
+	size_t at;
+
+	stream_reset(s);
+	zclient_create_header(s, add ? ZEBRA_EVPN_ES_FORWARDERS_ADD : ZEBRA_EVPN_ES_FORWARDERS_DEL,
+			      bgp->vrf_id);
+	zapi_evpn_name_encode(s, name);
+	at = stream_get_endp(s);
+	stream_putw(s, 0);
+	for (size_t i = 0; i < count; i++) {
+		const struct bgp_evpn_es_word *word = words[i];
+
+		if (evpn_es_word_is_none(&word->next) == add)
+			continue;
+		records++;
+		if (add)
+			zapi_evpn_es_word_encode(s, &word->esi, &word->next);
+		else
+			stream_put(s, &word->esi, sizeof(word->esi));
+		if (bgp_debug_zebra(NULL))
+			zlog_debug("Tx ES forwarders %s, VNI %u esi %s first %pIA second %pIA closed %u",
+				   add ? "ADD" : "DEL", name->wire.vni,
+				   esi_to_str(&word->esi, esi_buf, sizeof(esi_buf)),
+				   &word->next.first, &word->next.second, word->next.closed_count);
+	}
+	if (!records)
+		return ZCLIENT_SEND_SUCCESS;
+	stream_putw_at(s, at, records);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	return zclient_send_message(bgp_zclient);
+}
+
+/*
+ * Without a zebra that knows the instance there is nobody to tell: the words are
+ * kept, and zebra hears them with the instance (bgp_evpn_es_words_replay()).
+ */
 static enum zclient_send_status
 bgp_evpn_es_words_tell(struct evpn_bd *vpn, struct bgp_evpn_es_word *const *words, size_t count)
 {
-	return ZCLIENT_SEND_SUCCESS;
+	const struct bgp *bgp = bgp_get_evpn();
+	enum zclient_send_status ended, said;
+	struct zapi_evpn_name name;
+
+	if (!bgp_zebra_evpn_connected() || !bgp || !IS_BGP_INST_KNOWN_TO_ZEBRA(bgp) ||
+	    !bgp_model_evpn_vni_name(vpn->vni, &name))
+		return ZCLIENT_SEND_SUCCESS;
+	ended = bgp_evpn_es_words_send(bgp, &name, words, count, false);
+	if (ended == ZCLIENT_SEND_FAILURE)
+		return ended;
+	/* behind one that waits in the buffer the other one waits too */
+	said = bgp_evpn_es_words_send(bgp, &name, words, count, true);
+	return said == ZCLIENT_SEND_SUCCESS ? ended : said;
 }
 
 static const struct bgp_evpn_es_words_ops bgp_evpn_es_words_ops = {

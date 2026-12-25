@@ -418,12 +418,36 @@ enum zclient_send_status bgp_evpn_es_words_turn(void)
 	return status;
 }
 
-/* The words of a domain that ends. Nobody waits for the answer: the domain's end says it too. */
-static void bd_end_send(struct evpn_bd *vpn, struct words_message *message)
+/*
+ * A message out of the turn, each word as its next one says. Nobody waits for the
+ * answer: where it fails the connection ends, and all is said again in the next one.
+ */
+static void message_say(struct evpn_bd *vpn, struct words_message *message)
 {
 	if (message->count)
 		(void)turn.ops->tell(vpn, message->words, message->count);
+	for (size_t i = 0; i < message->count; i++)
+		message->words[i]->next = (struct evpn_es_word){};
 	message->count = 0;
+	message->closed = 0;
+}
+
+void bgp_evpn_es_words_replay(struct evpn_bd *vpn)
+{
+	struct words_message message = {};
+	struct bgp_evpn_es_word *word;
+
+	frr_each (bgp_evpn_es_words, &vpn->es_words.words, word) {
+		if (evpn_es_word_is_none(&word->kept))
+			continue;
+		/* lent, the kept one stays the owner */
+		word->next = word->kept;
+		if (!message_has_room(&message, word))
+			message_say(vpn, &message);
+		message.words[message.count++] = word;
+		message.closed += word->next.closed_count;
+	}
+	message_say(vpn, &message);
 }
 
 void bgp_evpn_es_words_bd_end(struct evpn_bd *vpn)
@@ -439,10 +463,10 @@ void bgp_evpn_es_words_bd_end(struct evpn_bd *vpn)
 		if (evpn_es_word_is_none(&word->kept))
 			continue;
 		if (!message_has_room(&message, word))
-			bd_end_send(vpn, &message);
+			message_say(vpn, &message);
 		message.words[message.count++] = word;
 	}
-	bd_end_send(vpn, &message);
+	message_say(vpn, &message);
 	while ((word = bgp_evpn_es_words_first(&of->words)))
 		word_free(vpn, word);
 }

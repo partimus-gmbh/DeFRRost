@@ -8814,6 +8814,8 @@ void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct evpn_bd *vpn)
 {
 	struct bgp_dest *dest;
 
+	/* in front of its hosts, so that these go by them at once */
+	bgp_evpn_es_words_replay(vpn);
 	for (dest = bgp_table_top(vpn->mac_table); dest; dest = bgp_route_next(dest))
 		evpn_zebra_reinstall_best_route(bgp, vpn, dest);
 	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest))
