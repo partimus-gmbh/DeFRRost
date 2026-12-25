@@ -495,12 +495,14 @@ const char *mdcli_value_out(const struct lysc_node *snode, const char *value)
 	return count == 1 ? colon + 1 : value;
 }
 
-static size_t key_count(const struct lysc_node *list)
+size_t mdcli_instance_words(const struct lysc_node *snode)
 {
 	const struct lysc_node *c;
 	size_t n = 0;
 
-	LY_LIST_FOR (lysc_node_child(list), c)
+	if (snode->nodetype == LYS_LEAFLIST)
+		return 1;
+	LY_LIST_FOR (lysc_node_child(snode), c)
 		if (lysc_is_key(c))
 			n++;
 	return n;
@@ -563,12 +565,44 @@ static enum mdcli_walk walk_region(struct mdcli_session *s, struct mdcli_pos *po
 	return MDCLI_WALK_END;
 }
 
+bool mdcli_add_instance(struct vty *vty, const struct lysc_node *snode, const struct mdcli_word *w,
+			char *xpath, size_t xpath_size, char *disp, size_t disp_size)
+{
+	const struct lysc_node *k;
+	char buf[XPATH_MAXLEN];
+	const char *value;
+
+	if (snode->nodetype == LYS_LEAFLIST) {
+		if (!mdcli_value_in(vty, snode, w[0].s, buf, sizeof(buf), &value))
+			return false;
+		mdcli_add_predicate(xpath, xpath_size, ".", value);
+		if (disp) {
+			strlcat(disp, " ", disp_size);
+			mdcli_add_value(disp, disp_size, mdcli_value_out(snode, value), false);
+		}
+		return true;
+	}
+	LY_LIST_FOR (lysc_node_child(snode), k) {
+		if (!lysc_is_key(k))
+			continue;
+		if (!mdcli_value_in(vty, k, w->s, buf, sizeof(buf), &value))
+			return false;
+		mdcli_add_predicate(xpath, xpath_size, k->name, value);
+		if (disp) {
+			strlcat(disp, " ", disp_size);
+			mdcli_add_value(disp, disp_size, mdcli_value_out(k, value),
+					!mdcli_is_numeric(k));
+		}
+		w++;
+	}
+	return true;
+}
+
 static enum mdcli_walk walk_list(struct mdcli_session *s, struct mdcli_pos *pos,
 				 const struct lysc_node *snode, struct mdcli_word *w, int n,
 				 int *i, enum mdcli_walk_select select)
 {
-	const struct lysc_node *k;
-	size_t nkeys = key_count(snode);
+	size_t nkeys = mdcli_instance_words(snode);
 	bool every = select == MDCLI_SELECT_LIST && *i == n;
 	char name[256];
 
@@ -584,20 +618,10 @@ static enum mdcli_walk walk_list(struct mdcli_session *s, struct mdcli_pos *pos,
 		pos->select = true;
 		return MDCLI_WALK_SELECT;
 	}
-	LY_LIST_FOR (lysc_node_child(snode), k) {
-		char buf[XPATH_MAXLEN];
-		const char *value;
-
-		if (!lysc_is_key(k))
-			continue;
-		if (!mdcli_value_in(s->vty, k, w[*i].s, buf, sizeof(buf), &value))
-			return MDCLI_WALK_ERR;
-		mdcli_add_predicate(pos->xpath, sizeof(pos->xpath), k->name, value);
-		strlcat(pos->disp, " ", sizeof(pos->disp));
-		mdcli_add_value(pos->disp, sizeof(pos->disp), mdcli_value_out(k, value),
-				!mdcli_is_numeric(k));
-		(*i)++;
-	}
+	if (!mdcli_add_instance(s->vty, snode, &w[*i], pos->xpath, sizeof(pos->xpath), pos->disp,
+				sizeof(pos->disp)))
+		return MDCLI_WALK_ERR;
+	*i += nkeys;
 	return MDCLI_WALK_END;
 }
 
@@ -855,27 +879,27 @@ static void complete_value(struct vty *vty, const struct lysc_node *snode, const
 		}
 }
 
-/* The key values of the entries of the list at pos the candidate has. */
-static void complete_keys(struct vty *vty, const struct mdcli_pos *pos,
-			  const struct lysc_node *list, const char *prefix)
+/*
+ * The first key values of the entries the candidate has at xpath, a list,
+ * or its values when it is a leaf-list.
+ */
+static void complete_instances(struct vty *vty, const char *xpath, const struct lysc_node *list,
+			       const char *prefix)
 {
 	struct nb_config *candidate = mdcli_candidate();
-	char xpath[XPATH_MAXLEN];
 	struct ly_set *set = NULL;
 	const struct lyd_node *key;
 	const char *value;
 
-	if (!candidate->dnode)
-		return;
-	strlcpy(xpath, pos->xpath, sizeof(xpath));
-	add_xpath_node(xpath, sizeof(xpath), list);
-	if (lyd_find_xpath(candidate->dnode, xpath, &set))
+	if (!candidate->dnode || lyd_find_xpath(candidate->dnode, xpath, &set))
 		return;
 	for (uint32_t k = 0; k < set->count; k++) {
 		char word[XPATH_MAXLEN] = "";
 
-		key = lyd_child(set->dnodes[k]);
-		if (!key || !lysc_is_key(key->schema))
+		key = set->dnodes[k];
+		if (key->schema->nodetype == LYS_LIST)
+			key = lyd_child(key);
+		if (!key || (key->schema->nodetype == LYS_LEAF && !lysc_is_key(key->schema)))
 			continue;
 		value = mdcli_value_out(key->schema, lyd_get_value(key));
 		if (strncmp(value, prefix, strlen(prefix)))
@@ -886,12 +910,60 @@ static void complete_keys(struct vty *vty, const struct mdcli_pos *pos,
 	ly_set_free(set, NULL);
 }
 
+/* The key values of the entries of the list below pos the candidate has. */
+static void complete_keys(struct vty *vty, const struct mdcli_pos *pos,
+			  const struct lysc_node *list, const char *prefix)
+{
+	char xpath[XPATH_MAXLEN];
+
+	strlcpy(xpath, pos->xpath, sizeof(xpath));
+	add_xpath_node(xpath, sizeof(xpath), list);
+	complete_instances(vty, xpath, list, prefix);
+}
+
+const struct lysc_node *mdcli_ordered_target(enum mdcli_walk walk, const struct mdcli_pos *pos,
+					     const struct mdcli_leaf *leaf, char *list, size_t size)
+{
+	const struct lysc_node *snode;
+
+	list[0] = '\0';
+	if (pos->region != MDCLI_CONFIGURE)
+		return NULL;
+	if (walk == MDCLI_WALK_LEAF) {
+		if (leaf->snode->nodetype != LYS_LEAFLIST || !lysc_is_userordered(leaf->snode))
+			return NULL;
+		strlcpy(list, leaf->xpath, size);
+		return leaf->snode;
+	}
+	if (walk != MDCLI_WALK_END && walk != MDCLI_WALK_STOP)
+		return NULL;
+	snode = mdcli_pos_snode(pos);
+	if (!snode || snode->nodetype != LYS_LIST || !lysc_is_userordered(snode))
+		return NULL;
+	/* the level above ends where the path of its node does */
+	strlcpy(list, pos->xpath, MIN(size, pos->lv[pos->depth - 1].xpath_len + 1));
+	add_xpath_node(list, size, snode);
+	return snode;
+}
+
+static const char *const insert_places[] = { "first", "last", "before", "after", NULL };
+
+/* The words behind the entry of an insert: a place, then the entry it is counted from. */
+static void complete_insert(struct vty *vty, const struct lysc_node *snode, const char *list,
+			    const struct mdcli_word *w, int n, const char *prefix)
+{
+	if (!n)
+		out_words(vty, insert_places, "place", prefix);
+	else if (n == 1 && (mdcli_word_is(&w[0], "before") || mdcli_word_is(&w[0], "after")))
+		complete_instances(vty, list, snode, prefix);
+}
+
 static const char *const commands_root[] = {
 	"edit-config", "configure", "info", "exit", "pwd", NULL,
 };
 static const char *const commands_edit[] = {
-	"info",	    "compare", "validate", "commit", "discard", "delete",      "edit", "load",
-	"rollback", "exit",    "back",	   "top",    "pwd",	"quit-config", NULL,
+	"info", "compare",  "validate", "commit", "discard", "delete", "insert",      "edit",
+	"load", "rollback", "exit",	"back",	  "top",     "pwd",    "quit-config", NULL,
 };
 static const char *const modes[] = { "exclusive", "global", "read-only", "private", NULL };
 static const char *const info_words[] = { "flat",    "full-context", "json",	 "xml", "detail",
@@ -917,7 +989,9 @@ void mdcli_complete(struct mdcli_session *s, char *line)
 	struct mdcli_leaf leaf;
 	struct mdcli_pos pos;
 	struct vty *quiet;
-	bool first_word;
+	const struct lysc_node *target = NULL;
+	char list_xpath[XPATH_MAXLEN];
+	bool first_word, insert = false;
 	enum mdcli_walk r;
 	int n, i = 0;
 
@@ -943,9 +1017,10 @@ void mdcli_complete(struct mdcli_session *s, char *line)
 		return;
 	}
 	if (n && (mdcli_word_is(&w[0], "info") || mdcli_word_is(&w[0], "delete") ||
-		  mdcli_word_is(&w[0], "discard"))) {
+		  mdcli_word_is(&w[0], "discard") || mdcli_word_is(&w[0], "insert"))) {
 		bool info = mdcli_word_is(&w[0], "info");
 
+		insert = mdcli_word_is(&w[0], "insert");
 		w++;
 		n--;
 		while (info && n && is_info_word(&w[0])) {
@@ -978,7 +1053,15 @@ void mdcli_complete(struct mdcli_session *s, char *line)
 	r = mdcli_walk(s, &pos, w, n, &i, &leaf, NULL, MDCLI_SELECT_NONE);
 	s->vty = vty;
 	mdcli_vty_discard_close(quiet);
-	if (r == MDCLI_WALK_LEAF && i == n) {
+	if (insert)
+		target = mdcli_ordered_target(r, &pos, &leaf, list_xpath, sizeof(list_xpath));
+	if (target && (r != MDCLI_WALK_LEAF || leaf.nvals))
+		complete_insert(vty, target, list_xpath, w + i, n - i, prefix);
+	if (r == MDCLI_WALK_LEAF && insert && i == n) {
+		/* a value the leaf-list has, not any its type allows */
+		if (target && !leaf.nvals)
+			complete_instances(vty, list_xpath, target, prefix);
+	} else if (r == MDCLI_WALK_LEAF && i == n) {
 		if (leaf.snode->nodetype & (LYS_LEAF | LYS_LEAFLIST))
 			complete_value(vty, leaf.snode, prefix);
 	} else if (r == MDCLI_WALK_END && i == n) {

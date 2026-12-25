@@ -176,6 +176,15 @@ single value adds one.
    Delete a leaf, a container, a list entry, one value of a leaf-list, or
    with no value all of a leaf-list.
 
+.. clicmd:: insert PATH <first|last|before ENTRY|after ENTRY>
+
+   Move an entry of a list whose order counts, or a value of such a
+   leaf-list, to another place in it. PATH names the entry, ENTRY the one it
+   goes before or after, by all of its key values or by the value. Both must
+   be there: a new entry is made by its path, which puts it at the end, and
+   then moved. Inside an entry ``insert first`` moves that entry. A list
+   that is not ordered by the user is refused.
+
 .. clicmd:: edit <create|delete|merge|replace|remove> XPATH [json|xml] [DATA]
 
    Apply a YANG data tree at an xpath, as a NETCONF or RESTCONF edit does.
@@ -204,13 +213,15 @@ Compare, validate, commit
 .. clicmd:: compare [flat|full-context|summary]
 
    Show the difference between running and the candidate below the context,
-   ``+`` for what the candidate adds, ``-`` for what it removes, ``~`` for a
-   member of an ordered list that moved, with the member now before it.
+   ``+`` for what the candidate adds, ``-`` for what it removes, ``~`` for an
+   entry of an ordered list that moved, with the entry now before it. The
+   entries a moved one passed do not show. A new entry of an ordered list
+   that is not at the end has a line with the entry before it.
    ``flat``
    gives each line its path from the context, ``full-context`` its absolute
    path, ``summary`` the counts only. The counts take each list entry, each
    presence container and each leaf and leaf-list value that the
-   difference adds, removes or changes once: a new list entry with three
+   difference adds, removes, changes or moves once: a new list entry with three
    leaves is four additions, a new domain with ``transport vxlan`` two (the
    entry and ``vxlan``). A container without presence does not count.
 
