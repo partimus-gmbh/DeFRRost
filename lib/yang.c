@@ -794,6 +794,70 @@ struct lyd_node *yang_state_newf(struct lyd_node *tree, const char *path, const 
 	return dnode;
 }
 
+void yang_dnode_drop_dflt_instance(struct lyd_node **root, const char *xpath)
+{
+	struct lyd_node *dnode;
+
+	dnode = yang_dnode_get(*root, xpath);
+	if (!dnode || dnode->schema->nodetype != LYS_LEAFLIST ||
+	    !CHECK_FLAG(dnode->flags, LYD_DEFAULT))
+		return;
+
+	if (*root == dnode)
+		*root = dnode->next;
+	lyd_free_tree(dnode);
+}
+
+/*
+ * The instance a path-and-value write targets. For a leaf-list the value
+ * names the instance whether or not the path carries a predicate, so let
+ * libyang build the node in a scratch tree and take its instance path.
+ */
+static bool yang_config_target(const char *xpath, const char *value, char *target, size_t len)
+{
+	struct lyd_node *scratch = NULL, *node = NULL;
+	bool ok = false;
+
+	if (!value)
+		return false;
+	if (!yang_new_path2(NULL, ly_native_ctx, xpath, value, 0, 0, &scratch, &node) && node &&
+	    node->schema->nodetype == LYS_LEAFLIST)
+		ok = lyd_path(node, LYD_PATH_STD, target, len) != NULL;
+	lyd_free_all(scratch);
+	return ok;
+}
+
+LY_ERR yang_config_new_path(struct lyd_node **root, const char *xpath, const char *value,
+			    uint32_t options, struct lyd_node **new_node)
+{
+	char target[XPATH_MAXLEN];
+	const char *drop = xpath;
+
+	if (yang_config_target(xpath, value, target, sizeof(target)))
+		drop = target;
+	yang_dnode_drop_dflt_instance(root, drop);
+	return yang_new_path2(*root, ly_native_ctx, xpath, value, 0, options, NULL, new_node);
+}
+
+LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t options)
+{
+	const struct lyd_node *top, *dnode;
+	char xpath[XPATH_MAXLEN];
+
+	LY_LIST_FOR (src, top) {
+		LYD_TREE_DFS_BEGIN (top, dnode) {
+			if (dnode->schema && dnode->schema->nodetype == LYS_LEAFLIST &&
+			    !CHECK_FLAG(dnode->flags, LYD_DEFAULT)) {
+				lyd_path(dnode, LYD_PATH_STD, xpath, sizeof(xpath));
+				yang_dnode_drop_dflt_instance(dst, xpath);
+			}
+			LYD_TREE_DFS_END(top, dnode);
+		}
+	}
+
+	return lyd_merge_siblings(dst, src, options);
+}
+
 struct yang_data *yang_data_new(const char *xpath, const char *value)
 {
 	struct yang_data *data;
