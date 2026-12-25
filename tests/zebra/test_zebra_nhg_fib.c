@@ -950,6 +950,38 @@ static bool not_queued_is_sent_later(void)
 	return ok;
 }
 
+/*
+ * A device goes down, into another VRF and up there: its gateways are not sent
+ * again, whoever asks, before it is back.
+ */
+static bool device_in_another_vrf(void)
+{
+	uint32_t id;
+	bool ok;
+
+	start(true, true);
+	id = route_add(1U << GW_A);
+	ok = settle() && kernel_has(id, 1U << GW_A);
+	kernel_link(LINK_A, false);
+	ok = settle() && ok;
+	if_update_to_new_vrf(links[LINK_A], vrf_get(10, "red")->vrf_id);
+	kernel_link(LINK_A, true);
+	ok = settle() && ok;
+	route_wants(id);
+	ok = settle() && expect(!kernel_find(id), "nothing is sent for a device in another VRF") &&
+	     ok;
+
+	kernel_link(LINK_A, false);
+	ok = settle() && ok;
+	if_update_to_new_vrf(links[LINK_A], VRF_DEFAULT);
+	kernel_link(LINK_A, true);
+	ok = settle() && ok;
+	route_wants(id);
+	ok = settle() && kernel_has(id, 1U << GW_A) && zebra_says_installed(id) && ok;
+	route_del(id);
+	return release_all() && ok;
+}
+
 /* a refused replacement nobody asks for again is still deleted in the end */
 static bool refused_replacement_is_deleted(void)
 {
@@ -2076,6 +2108,7 @@ static const struct {
 	{ "members refused behind a request on its way leave the group before to delete",
 	  refused_behind_one_on_its_way },
 	{ "members that are not queued are sent later", not_queued_is_sent_later },
+	{ "a device in another VRF gets no next hop", device_in_another_vrf },
 	{ "a group said again is the same entry and is sent again", said_again },
 	{ "a nexthop that another program replaces is the same entry", kernel_replaces_its_own },
 	{ "every order of events ends with the group as it is", every_order },
