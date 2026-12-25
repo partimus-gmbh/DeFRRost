@@ -17,6 +17,8 @@ OBJECTS_ONLY = (
     "a group replaced before the answer",
     "a group replaced after a refusal",
     "a group replaced, its new member lost",
+    "a group's members for who tracks its route",
+    "a refused group for who tracks its route",
 )
 for mode in (
     "IPv4, objects",

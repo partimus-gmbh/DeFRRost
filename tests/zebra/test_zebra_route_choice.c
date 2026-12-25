@@ -54,6 +54,7 @@
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_rnh.h"
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_zebra_route_choice.h"
@@ -124,6 +125,7 @@ struct request {
 static struct {
 	bool objects;	    /* routes go by objects */
 	bool refuses_route; /* that of the subject */
+	bool refuses_group; /* the daemon's */
 	devices_t object[OBJECTS + 1];
 	struct {
 		bool there;
@@ -241,6 +243,8 @@ static bool takes_object(const struct zebra_dplane_ctx *ctx)
 
 	if (!kernel.objects || dplane_ctx_is_skip_kernel(ctx))
 		return true;
+	if (kernel.refuses_group && dplane_ctx_get_nhe_id(ctx) == GROUP_ID)
+		return false;
 	if (!count)
 		by = up_of(DEVICE_BIT(dplane_ctx_get_nhe_ng(ctx)->nexthop->ifindex - IFINDEX(0)));
 	for (i = 0; i < count; i++)
@@ -1341,6 +1345,97 @@ static bool group_replaced_and_a_member_lost(void)
 	return good;
 }
 
+/* A client that tracks the subject, and how often zebra answered it */
+static struct zserv tracker = { .proto = ZEBRA_ROUTE_BGP };
+static unsigned int answers;
+
+int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
+{
+	answers += client == &tracker;
+	stream_free(msg);
+	return 0;
+}
+
+static struct rnh *tracked(void)
+{
+	return zebra_lookup_rnh(&subject, subject_vrf, SAFI_UNICAST, &tracker, false, false);
+}
+
+static void tracking_starts(void)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(subject_vrf);
+
+	/* the VRF was enabled before zebra had its callbacks */
+	if (!zvrf->rnh_table[afi])
+		zvrf->rnh_table[afi] = route_table_init();
+	assert(zebra_add_rnh(&subject, subject_vrf, SAFI_UNICAST, &tracker, false, false));
+	zebra_evaluate_rnh(zvrf, afi, 1, &subject, SAFI_UNICAST);
+	answers = 0;
+}
+
+/* the subject is answered by these devices */
+static bool answered_by(devices_t by, const char *when)
+{
+	const struct route_entry *state = tracked()->state;
+	devices_t active = state ? active_devices(&state->nhe->nhg) : 0;
+
+	if (active == by)
+		return true;
+	printf("  %s: to be answered by 0x%x, is by 0x%x\n", when, by, active);
+	return false;
+}
+
+/*
+ * The route stays on the daemon's group while its members change. Who tracks
+ * the subject hears of them when the kernel has them, not before.
+ */
+static bool tracked_over_a_group(void)
+{
+	bool good;
+
+	daemon_has_group(DEVICE_BIT(A));
+	daemon_sends(0, GROUP_ID);
+	assert(rest() && goes_by(DEVICE_BIT(A)));
+	tracking_starts();
+	good = answered_by(DEVICE_BIT(A), "at the start");
+	daemon_has_group(DEVICE_BIT(B));
+	settle();
+	good = answered_by(DEVICE_BIT(A), "before the kernel has them") && !answers && good;
+	good = rest() && good && goes_by(DEVICE_BIT(B)) &&
+	       answered_by(DEVICE_BIT(B), "with the kernel's word") && answers == 1;
+	/* the same once more is no news */
+	daemon_has_group(DEVICE_BIT(B));
+	good = rest() && good && answers == 1;
+	zebra_remove_rnh_client(tracked(), &tracker);
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* The kernel refuses the members: it goes by the ones it has, and they are the answer. */
+static bool tracked_over_a_refused_group(void)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(subject_vrf);
+	bool good;
+
+	daemon_has_group(DEVICE_BIT(A));
+	daemon_sends(0, GROUP_ID);
+	assert(rest() && goes_by(DEVICE_BIT(A)));
+	tracking_starts();
+	kernel.refuses_group = true;
+	daemon_has_group(DEVICE_BIT(B));
+	good = rest() && kernel_goes_by() == DEVICE_BIT(A) &&
+	       answered_by(DEVICE_BIT(A), "refused") && !answers;
+	/* also for somebody who asks only now */
+	zebra_evaluate_rnh(zvrf, afi, 1, &subject, SAFI_UNICAST);
+	good = answered_by(DEVICE_BIT(A), "asked again") && answers == 1 && good;
+	kernel.refuses_group = false;
+	daemon_has_group(BOTH);
+	good = rest() && good && goes_by(BOTH) && answered_by(BOTH, "taken") && answers == 2;
+	zebra_remove_rnh_client(tracked(), &tracker);
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
 /* another entry of the prefix, beside the daemon's */
 static void entry_comes(int type, uint32_t flags, uint8_t distance)
 {
@@ -1814,6 +1909,8 @@ static void every_case(const char *mode)
 	says(mode, "a group replaced before the answer", group_replaced_before_the_answer());
 	says(mode, "a group replaced after a refusal", group_replaced_after_a_refusal());
 	says(mode, "a group replaced, its new member lost", group_replaced_and_a_member_lost());
+	says(mode, "a group's members for who tracks its route", tracked_over_a_group());
+	says(mode, "a refused group for who tracks its route", tracked_over_a_refused_group());
 }
 
 static void start_devices(void)
