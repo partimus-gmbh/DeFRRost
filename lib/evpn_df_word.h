@@ -156,11 +156,24 @@ struct evpn_df_tell_facts {
 	enum evpn_df_wait wait;
 };
 
+/* What keeps a word from being said */
+enum evpn_df_hold {
+	EVPN_DF_HOLD_NONE = 0,
+	EVPN_DF_HOLD_STALE,
+	EVPN_DF_HOLD_RD,
+	EVPN_DF_HOLD_TABLE,
+	EVPN_DF_HOLD_WAIT,
+};
+
 /*
- * Whether word can be said now. EVPN_DF_WORD_NOT opens nothing and waits for no
- * time. But where zebra holds a word, that one is right until bgpd knows as much
- * as its predecessor did.
+ * What word waits for. EVPN_DF_WORD_NOT opens nothing and waits for no time. But
+ * where zebra holds a word, that one is right until bgpd knows as much as its
+ * predecessor did.
  */
+extern enum evpn_df_hold evpn_df_hold(const struct evpn_df_teller *teller,
+				      const struct evpn_df_tell_facts *facts,
+				      enum evpn_df_word word);
+/* Whether word can be said now. */
 extern bool evpn_df_may_tell(const struct evpn_df_teller *teller,
 			     const struct evpn_df_tell_facts *facts, enum evpn_df_word word);
 /* The message with word was sent. */

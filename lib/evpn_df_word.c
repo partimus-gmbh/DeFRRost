@@ -111,16 +111,26 @@ void evpn_df_teller_add(struct evpn_df_teller *teller, uint64_t number, bool hel
 	};
 }
 
+enum evpn_df_hold evpn_df_hold(const struct evpn_df_teller *teller,
+			       const struct evpn_df_tell_facts *facts, enum evpn_df_word word)
+{
+	if (facts->stale)
+		return EVPN_DF_HOLD_STALE;
+	if (facts->rd_awaited)
+		return EVPN_DF_HOLD_RD;
+	if (teller->released)
+		return EVPN_DF_HOLD_NONE;
+	if (teller->held)
+		return facts->table_waits ? EVPN_DF_HOLD_TABLE : EVPN_DF_HOLD_NONE;
+	return word != EVPN_DF_WORD_FORWARDER || facts->wait == EVPN_DF_WAIT_OVER
+		       ? EVPN_DF_HOLD_NONE
+		       : EVPN_DF_HOLD_WAIT;
+}
+
 bool evpn_df_may_tell(const struct evpn_df_teller *teller, const struct evpn_df_tell_facts *facts,
 		      enum evpn_df_word word)
 {
-	if (facts->stale || facts->rd_awaited)
-		return false;
-	if (teller->released)
-		return true;
-	if (teller->held)
-		return !facts->table_waits;
-	return word != EVPN_DF_WORD_FORWARDER || facts->wait == EVPN_DF_WAIT_OVER;
+	return evpn_df_hold(teller, facts, word) == EVPN_DF_HOLD_NONE;
 }
 
 void evpn_df_teller_told(struct evpn_df_teller *teller, enum evpn_df_word word)

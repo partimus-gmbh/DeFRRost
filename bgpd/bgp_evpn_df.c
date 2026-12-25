@@ -479,6 +479,27 @@ static enum evpn_df_word df_word_of(const struct bgp_evpn_es_evi *es_evi,
 								    : EVPN_DF_WORD_NOT;
 }
 
+/* What the words of a segment stand on, but for what is each EVI's own. */
+static struct evpn_df_tell_facts df_tell_facts(const struct bgp_evpn_es *es)
+{
+	return (struct evpn_df_tell_facts){
+		.stale = CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE),
+		.rd_awaited = !(es->es_base_frag && es->es_base_frag->rd_held) &&
+			      bgp_model_evpn_rd_pass_waits(),
+		.table_waits = bgp_gr_table_waits(bgp_evpn_local_es_bgp(es), AFI_L2VPN, SAFI_EVPN),
+		.wait = es->df_wait,
+	};
+}
+
+static struct evpn_df_tell_facts df_evi_tell_facts(const struct evpn_df_tell_facts *segment,
+						   const struct bgp_evpn_es_evi *es_evi)
+{
+	struct evpn_df_tell_facts facts = *segment;
+
+	facts.stale |= !!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
+	return facts;
+}
+
 /*
  * Compute what zebra is to know of each EVI of es, and say what is another word
  * than before. The mark stays while one of them cannot be said yet: what ends the
@@ -486,13 +507,7 @@ static enum evpn_df_word df_word_of(const struct bgp_evpn_es_evi *es_evi,
  */
 static bool df_tell_zebra(struct bgp_evpn_es *es, const struct df_members *m)
 {
-	const struct evpn_df_tell_facts segment = {
-		.stale = CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE),
-		.rd_awaited = !(es->es_base_frag && es->es_base_frag->rd_held) &&
-			      bgp_model_evpn_rd_pass_waits(),
-		.table_waits = bgp_gr_table_waits(bgp_evpn_local_es_bgp(es), AFI_L2VPN, SAFI_EVPN),
-		.wait = es->df_wait,
-	};
+	const struct evpn_df_tell_facts segment = df_tell_facts(es);
 	struct df_word *words = NULL, one;
 	struct bgp_evpn_es_evi *es_evi;
 	struct evpn_df_tell_facts facts;
@@ -505,8 +520,7 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, const struct df_members *m)
 		one = (struct df_word){ .es_evi = es_evi, .word = df_word_of(es_evi, m) };
 		if (one.word == es_evi->df.told)
 			continue;
-		facts = segment;
-		facts.stale |= !!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
+		facts = df_evi_tell_facts(&segment, es_evi);
 		if (!evpn_df_may_tell(&es_evi->df, &facts, one.word)) {
 			es->df_marked = true;
 			df_table_awaited |= facts.table_waits;
@@ -744,6 +758,71 @@ static const char *df_own_route(const struct bgp_evpn_es *es, const struct df_me
 	return "not yet";
 }
 
+static const char *df_wait_text(enum evpn_df_wait wait)
+{
+	switch (wait) {
+	case EVPN_DF_WAIT_BEFORE:
+		return "not begun";
+	case EVPN_DF_WAIT_RUNS:
+		return "runs";
+	case EVPN_DF_WAIT_OVER:
+		return "over";
+	}
+	return "?";
+}
+
+static const char *df_hold_text(enum evpn_df_hold hold)
+{
+	switch (hold) {
+	case EVPN_DF_HOLD_NONE:
+		return "the next pass";
+	case EVPN_DF_HOLD_STALE:
+		return "zebra, which is new and has not named it again";
+	case EVPN_DF_HOLD_RD:
+		return "the RD of the segment";
+	case EVPN_DF_HOLD_TABLE:
+		return "the routes of the neighbors after a restart";
+	case EVPN_DF_HOLD_WAIT:
+		return "the routes of the other nodes of the segment";
+	}
+	return "?";
+}
+
+/* The seconds until the table of the segments gives up what it waits for, 0: no timer runs. */
+static unsigned long df_table_rest(const struct bgp_evpn_es *es)
+{
+	const struct graceful_restart_info *gr_info =
+		&bgp_evpn_local_es_bgp(es)->gr_info[AFI_L2VPN][SAFI_EVPN];
+
+	return MAX(event_timer_remain_second(gr_info->t_select_deferral),
+		   event_timer_remain_second(gr_info->t_select_deferral_tier2));
+}
+
+static void df_wait_json(const struct bgp_evpn_es *es, json_object *json)
+{
+	json_object_string_add(json, "wait", df_wait_text(es->df_wait));
+	if (es->df_wait == EVPN_DF_WAIT_RUNS)
+		json_object_int_add(json, "waitRemainingSec",
+				    event_timer_remain_second(es->t_df_wait));
+	json_object_boolean_add(json, "tableWaits", df_tell_facts(es).table_waits);
+	if (df_table_rest(es))
+		json_object_int_add(json, "tableRemainingSec", df_table_rest(es));
+}
+
+static void df_wait_show(struct vty *vty, const struct bgp_evpn_es *es)
+{
+	vty_out(vty, " Wait for the other nodes: %s", df_wait_text(es->df_wait));
+	if (es->df_wait == EVPN_DF_WAIT_RUNS)
+		vty_out(vty, ", %lu s left", event_timer_remain_second(es->t_df_wait));
+	vty_out(vty, "\n");
+	if (!df_tell_facts(es).table_waits)
+		return;
+	vty_out(vty, " Restart: the routes of the neighbors are awaited");
+	if (df_table_rest(es))
+		vty_out(vty, ", %lu s at most", df_table_rest(es));
+	vty_out(vty, "\n");
+}
+
 void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 {
 	const struct bgp_evpn_df_conf *conf = bgp_evpn_df_conf_find(&es->esi);
@@ -771,6 +850,7 @@ void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json)
 		json_object_object_add(json_df, "lowestPreferenceRanges", json_list);
 	}
 	json_object_string_add(json_df, "ownRoute", df_own_route(es, &m));
+	df_wait_json(es, json_df);
 	if (answer.reason != EVPN_DF_NO_MEMBER)
 		json_object_string_add(json_df, "inUse", bgp_evpn_df_alg_name(answer.alg, name));
 	json_object_string_add(json_df, "reason", df_reason_text(answer.reason));
@@ -848,6 +928,7 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 		answer.reason == EVPN_DF_NO_MEMBER ? "-" : bgp_evpn_df_alg_name(answer.alg, name),
 		df_reason_text(answer.reason));
 	vty_out(vty, " Own ES route: %s\n", df_own_route(es, &m));
+	df_wait_show(vty, es);
 	df_mismatch_show(vty, &m, &answer);
 	for (unsigned int i = 0; i < darr_len(m.members); i++) {
 		vty_out(vty, "  %pIA%s: %s, preference %u, capabilities", &m.members[i].originator,
@@ -861,6 +942,45 @@ void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es)
 		vty_out(vty, "\n");
 	}
 	darr_free(m.members);
+}
+
+static const char *df_told_text(const struct evpn_df_teller *teller)
+{
+	switch (teller->told) {
+	case EVPN_DF_WORD_FORWARDER:
+		return "forwarder";
+	case EVPN_DF_WORD_NOT:
+		return "not forwarder";
+	case EVPN_DF_WORD_NONE:
+		break;
+	}
+	return teller->held ? "nothing yet, it keeps what it was told before the restart"
+			    : "nothing yet";
+}
+
+/* What zebra was told last, for which life, and what another word waits for. */
+static void df_told_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
+			 const struct df_members *m, json_object *json)
+{
+	const struct evpn_df_tell_facts segment = df_tell_facts(es_evi->es);
+	const struct evpn_df_tell_facts facts = df_evi_tell_facts(&segment, es_evi);
+	const uint64_t number = evpn_df_life(es_evi->es->df_number, es_evi->df.number);
+	const enum evpn_df_word word = df_word_of(es_evi, m);
+	const char *awaits = NULL;
+
+	if (word != es_evi->df.told)
+		awaits = df_hold_text(evpn_df_hold(&es_evi->df, &facts, word));
+	if (json) {
+		json_object_string_add(json, "told", df_told_text(&es_evi->df));
+		json_object_int_add(json, "toldNumber", number);
+		if (awaits)
+			json_object_string_add(json, "waitsFor", awaits);
+		return;
+	}
+	vty_out(vty, " Told zebra: %s, number %" PRIu64, df_told_text(&es_evi->df), number);
+	if (awaits)
+		vty_out(vty, ", waits for %s", awaits);
+	vty_out(vty, "\n");
 }
 
 void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_object *json)
@@ -892,6 +1012,7 @@ void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_
 		if (answer.backup != EVPN_DF_NONE)
 			json_object_string_addf(json_df, "backup", "%pIA",
 						&m.members[answer.backup].originator);
+		df_told_show(vty, es_evi, &m, json_df);
 		json_object_object_add(json, "election", json_df);
 	} else {
 		vty_out(vty, " Election:");
@@ -909,6 +1030,7 @@ void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi, json_
 		if (answer.backup != EVPN_DF_NONE)
 			vty_out(vty, ", backup %pIA", &m.members[answer.backup].originator);
 		vty_out(vty, "\n");
+		df_told_show(vty, es_evi, &m, NULL);
 	}
 	darr_free(m.members);
 }
