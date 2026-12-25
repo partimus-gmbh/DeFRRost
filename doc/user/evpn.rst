@@ -3947,8 +3947,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
      ended, null before the first.
    - ``backend``: ``tc``.
    - ``dfReason``: why this node has its role: ``elected`` when bgpd has said for
-     each EVI who forwards, ``no word of bgpd`` before, ``no EVI``, ``down`` or
-     ``bypass``.
+     each EVI who forwards, ``no word of bgpd`` before, ``no EVI`` when none is
+     announced, ``down`` or ``bypass``. An EVI of the port that is not announced,
+     as when its SVI is in the VRF of another tenant, is closed for the BUM
+     traffic of the overlay.
    - ``splitHorizonVteps``: the other nodes of the segment, and the ``index``
      each has in the mark, null for none.
    - ``devices``: the devices the state is about, with ``ifindex`` and the

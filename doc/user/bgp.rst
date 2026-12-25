@@ -2523,6 +2523,29 @@ such a one with ``M``. bgpd logs a warning when a mismatch comes or changes and 
 line when it is over. ``show bgp l2vpn evpn es-evi detail`` has the primary (the
 DF) and the backup of each EVI.
 
+A PE that comes to a segment waits 3 seconds for the routes of the others before
+it forwards. After a graceful restart of bgpd every port stays as it is until the
+routes of the neighbors are back. ``show bgp l2vpn evpn es ESI`` has both with the
+time that is left, in JSON ``wait`` (``not begun``, ``runs`` or ``over``),
+``waitRemainingSec``, ``tableWaits`` and ``tableRemainingSec``.
+``show bgp l2vpn evpn es-evi detail`` has what zebra was told last for each EVI
+(``told``), the number of the EVI's life at the port that this was for
+(``toldNumber``), and when bgpd would say something else by now, what it waits for
+(``waitsFor``).
+
+Without bgpd nobody elects. When bgpd ends without graceful restart, the PE lets
+no BUM traffic of the overlay out to its segments until bgpd is back, and another
+PE of the segment forwards it. With graceful restart nothing changes until the new
+bgpd has the routes or the restart time is over.
+
+When the PEs of a segment are updated one after the other, leave ``algorithm``
+unset until all of them have a version with ``modulo`` and ``hrw``: update both,
+then set the algorithm. A PE with an older version lets no BUM traffic out while
+another one says such an algorithm.
+
+If the VXLAN device has no local address, the address of the PE in the election is
+the router ID, as it is the endpoint of its VNIs.
+
 BUM traffic is rxed via the overlay by all PEs attached to a server but
 only the DF can forward the de-capsulated traffic to the access port. To
 accommodate that non-DF filters are installed in the dataplane to drop
