@@ -15,6 +15,7 @@ single VXLAN device, and each leaf imports the other one's routes. The VLAN
 of leaf1's L3VNI changes while it runs.
 """
 
+import json
 import os
 import sys
 
@@ -74,6 +75,27 @@ def forwards(leaf):
     wo.soon(lambda: wo.ways_out(leaf, "red", PREFIXES), want, f"red leaves by {DEVICE}")
     for prefix in PREFIXES:
         wo.soon(lambda p=prefix: wo.reached(leaf, p), True, f"{prefix} answers")
+
+
+@pytest.mark.parametrize("next_hop", ["10.0.0.2", "::ffff:10.0.0.2"])
+def test_neighbor_of_the_device_is_deleted(tgen, next_hop):
+    """somebody else deletes the neighbor that the next hops of all tenants are
+    on the device: zebra writes it again, no route has to change for it"""
+    leaf = tgen.gears["leaf1"]
+    forwards(leaf)
+
+    def neighbor():
+        rows = json.loads(leaf.cmd_raises(f"ip -j neigh show dev {DEVICE} nud all"))
+        for row in rows:
+            if row["dst"] == next_hop:
+                return row.get("lladdr"), row["state"]
+        return None
+
+    before = neighbor()
+    assert before and before[1] == ["NOARP"], before
+    wo.run(leaf, f"ip neigh del {next_hop} dev {DEVICE}")
+    topotest.expect_within(neighbor, before, 10, wait=0.2)
+    forwards(leaf)
 
 
 def test_vlan_of_the_l3vni_changes(tgen):

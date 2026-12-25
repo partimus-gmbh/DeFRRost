@@ -211,10 +211,8 @@ static struct zfdb_br_claim claim_router_mac(struct zebra_l3vni *zl3vni, const s
 					     const struct interface *br_if)
 {
 	struct zfdb_br_claim claim = claim_of(zl3vni->binding, zl3vni->vni, br_if);
-	const struct zebra_mac *zrmac;
 
-	zrmac = zl3vni->rmac_table ? zl3vni_rmac_lookup(zl3vni, &key->mac) : NULL;
-	if (zrmac && CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE)) {
+	if (zl3vni->rmac_table && zl3vni_rmac_lookup(zl3vni, &key->mac)) {
 		claim.place = ZFDB_DEV_PLACE_REMOTE;
 		claim_device(&claim, zl3vni->binding, &key->mac);
 	}

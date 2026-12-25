@@ -2380,10 +2380,6 @@ static void zebra_evpn_mh_advertise_reach_neigh_only(void)
 	zmh_info->flags |= ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY;
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("evpn-mh: only REACHABLE neigh advertised");
-
-	/* XXX - if STALE/DELAY/PROBE neighs were previously advertised we
-	 * need to withdraw them
-	 */
 }
 
 static void zebra_evpn_es_df_delay_exp_cb(struct event *t)

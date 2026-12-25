@@ -4466,26 +4466,35 @@ static struct meta_queue *meta_queue_new(void)
 }
 
 /*
+ * Whether an item of the VRF vrf_id goes now: with its own VRF, and with zvrf
+ * NULL. When zebra ends every VRF does, so the first one takes the items of all:
+ * the queue is walked once and not once for each VRF.
+ */
+static bool meta_queue_vrf_ends(const struct zebra_vrf *zvrf, vrf_id_t vrf_id)
+{
+	return !zvrf || zebra_router_in_shutdown() || zvrf->vrf->vrf_id == vrf_id;
+}
+
+/*
  * Clean up the EVPN meta-queue list. With a VRF the RIB's own looks at its
  * next hops go, but for the one at the routes that name it: they are in other
  * tables too. A word of bgpd names an instance or a segment and no VRF: it
  * waits for its turn, where the instance decides, or a delete would be lost.
+ * When zebra ends no instance is left to decide, they have ended in front of
+ * the VRFs (zebra_evpn_stop()).
  */
 static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 				 struct zebra_vrf *zvrf)
 {
+	const bool all = !zvrf || zebra_router_in_shutdown();
 	struct listnode *node, *nnode;
 	struct wq_evpn_wrapper *w;
 
 	/* Free the node wrapper object, and the struct it wraps */
 	for (ALL_LIST_ELEMENTS(l, node, nnode, w)) {
-		if (zvrf) {
-			vrf_id_t vrf_id = zvrf->vrf->vrf_id;
-
-			if (wq_evpn_is_bgpds(w) || w->type == WQ_EVPN_WRAPPER_TYPE_LOOK ||
-			    w->vrf_id != vrf_id)
-				continue;
-		}
+		if (!all && (wq_evpn_is_bgpds(w) || w->type == WQ_EVPN_WRAPPER_TYPE_LOOK ||
+			     w->vrf_id != zvrf->vrf->vrf_id))
+			continue;
 
 		node->data = NULL;
 
@@ -4494,7 +4503,7 @@ static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 		list_delete_node(l, node);
 		meta_queue_item_gone(mq);
 	}
-	if (!zvrf)
+	if (all)
 		evpn_looks_free(&evpn_looks_wait);
 }
 
@@ -4507,16 +4516,12 @@ static void nhg_meta_queue_free(struct meta_queue *mq, struct list *l,
 
 	/* Free the node wrapper object, and the struct it wraps */
 	for (ALL_LIST_ELEMENTS(l, node, nnode, w)) {
-		if (zvrf) {
-			vrf_id_t vrf_id = zvrf->vrf->vrf_id;
-
-			if (w->type == WQ_NHG_WRAPPER_TYPE_CTX &&
-			    w->u.ctx->vrf_id != vrf_id)
-				continue;
-			else if (w->type == WQ_NHG_WRAPPER_TYPE_NHG &&
-				 w->u.nhe->vrf_id != vrf_id)
-				continue;
-		}
+		if (w->type == WQ_NHG_WRAPPER_TYPE_CTX &&
+		    !meta_queue_vrf_ends(zvrf, w->u.ctx->vrf_id))
+			continue;
+		if (w->type == WQ_NHG_WRAPPER_TYPE_NHG &&
+		    !meta_queue_vrf_ends(zvrf, w->u.nhe->vrf_id))
+			continue;
 		if (w->type == WQ_NHG_WRAPPER_TYPE_CTX)
 			nhg_ctx_free(&w->u.ctx);
 		else if (w->type == WQ_NHG_WRAPPER_TYPE_NHG)
@@ -4537,7 +4542,7 @@ static void early_label_meta_queue_free(struct meta_queue *mq, struct list *l,
 	struct listnode *node, *nnode;
 
 	for (ALL_LIST_ELEMENTS(l, node, nnode, w)) {
-		if (zvrf && zvrf->vrf->vrf_id != w->vrf_id)
+		if (!meta_queue_vrf_ends(zvrf, w->vrf_id))
 			continue;
 
 		switch (w->type) {
@@ -4562,7 +4567,7 @@ static void rib_meta_queue_free(struct meta_queue *mq, struct list *l,
 	for (ALL_LIST_ELEMENTS(l, node, nnode, rnode)) {
 		rib_dest_t *dest = rib_dest_from_rnode(rnode);
 
-		if (dest && rib_dest_vrf(dest) != zvrf)
+		if (dest && rib_dest_vrf(dest) != zvrf && !zebra_router_in_shutdown())
 			continue;
 
 		/*
@@ -4593,7 +4598,7 @@ static void early_route_meta_queue_free(struct meta_queue *mq, struct list *l,
 	struct listnode *node, *nnode;
 
 	for (ALL_LIST_ELEMENTS(l, node, nnode, ere)) {
-		if (zvrf && ere->re->vrf_id != zvrf->vrf->vrf_id)
+		if (!meta_queue_vrf_ends(zvrf, ere->re->vrf_id))
 			continue;
 
 		early_route_memory_free(ere);
@@ -4611,8 +4616,9 @@ static void rib_meta_queue_gr_run_free(struct meta_queue *mq, struct list *l,
 
 	for (ALL_LIST_ELEMENTS(l, node, nnode, gr_run)) {
 		/* what is left of a client goes also when the VRF is gone by then */
-		if (zvrf &&
-		    (gr_run->stale_over || gr_run->groups || zvrf->vrf->vrf_id != gr_run->vrf_id))
+		if (zvrf && (gr_run->stale_over || gr_run->groups))
+			continue;
+		if (!meta_queue_vrf_ends(zvrf, gr_run->vrf_id))
 			continue;
 		if (gr_run->groups)
 			zebra_nhg_settle_forget();
@@ -4640,7 +4646,8 @@ static void rib_meta_queue_finished_startup_free(struct meta_queue *mq, struct l
 
 /*
  * The items of a VRF that ends go, with NULL the whole queue. An item that is
- * no VRF's stays: zebra or a client waits for it whichever VRF ends.
+ * no VRF's stays: zebra or a client waits for it whichever VRF ends. When
+ * zebra ends the first VRF takes the items of all, see meta_queue_vrf_ends().
  */
 void meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf)
 {

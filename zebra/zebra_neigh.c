@@ -377,31 +377,32 @@ void zebra_neigh_terminate(void)
 
 /*
  * In the event the kernel deletes ipv4 link-local neighbor entries created for
- * 5549 support, re-install them.
+ * 5549 support, re-install them. False: the entry is another one.
  */
-static void zebra_neigh_handle_5549(uint32_t ndm_family, uint32_t ndm_state, struct zebra_if *zif,
+static bool zebra_neigh_handle_5549(uint32_t ndm_family, uint32_t ndm_state, struct zebra_if *zif,
 				    struct interface *ifp, struct ipaddr *ip, bool handle_failed)
 {
 	if (ndm_family != AF_INET)
-		return;
+		return false;
 
 	if (!zif->v6_2_v4_ll_neigh_entry)
-		return;
+		return false;
 
 	struct in_addr ipv4_ll;
 
 	inet_pton(AF_INET, ipv4_ll_buf, &ipv4_ll);
 
 	if (ipv4_ll.s_addr != ip->ip._v4_addr.s_addr)
-		return;
+		return false;
 
 	if (handle_failed && ndm_state & ZEBRA_NUD_FAILED) {
 		zlog_info("Neighbor Entry for %s has entered a failed state, not reinstalling",
 			  ifp->name);
-		return;
+		return true;
 	}
 
 	if_nbr_ipv6ll_to_ipv4ll_neigh_update(ifp, &zif->v6_2_v4_ll_addr6, true);
+	return true;
 }
 
 static int zebra_nbr_entry_state_to_zclient(int nbr_state)
@@ -465,8 +466,8 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 	ndm_family = dplane_ctx_neigh_get_ndm_family(ctx);
 
 	/* if kernel deletes our rfc5549 neighbor entry, re-install it */
-	if (op == DPLANE_OP_NEIGH_IP_DELETE && (ndm_state & ZEBRA_NUD_PERMANENT)) {
-		zebra_neigh_handle_5549(ndm_family, ndm_state, zif, ifp, &ip, false);
+	if (op == DPLANE_OP_NEIGH_IP_DELETE && (ndm_state & ZEBRA_NUD_PERMANENT) &&
+	    zebra_neigh_handle_5549(ndm_family, ndm_state, zif, ifp, &ip, false)) {
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug("    Neighbor Entry received is a 5549 entry, finished");
 		return;
@@ -514,18 +515,19 @@ static void zebra_neigh_ipaddr_update(struct zebra_dplane_ctx *ctx)
 	 * (b) In the case of a VLAN-unaware bridge, the SVI is the bridge
 	 * interface
 	 * itself
+	 * The next hops on a single VXLAN device are neighbors of that device.
 	 */
 	if (IS_ZEBRA_IF_VLAN(ifp)) {
 		link_if = if_lookup_by_index_per_ns(zebra_ns_get(), zif->link_ifindex);
 		if (!link_if)
 			return;
-	} else if (IS_ZEBRA_IF_BRIDGE(ifp))
+	} else if (IS_ZEBRA_IF_BRIDGE(ifp) || IS_ZEBRA_IF_VXLAN(ifp))
 		link_if = ifp;
 	else {
 		link_if = NULL;
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug(
-				"    Neighbor Entry received is not on a VLAN or a BRIDGE, ignoring");
+				"    Neighbor Entry received is not on a VLAN, a BRIDGE or a VXLAN device, ignoring");
 	}
 
 	if (op == DPLANE_OP_NEIGH_IP_INSTALL) {

@@ -29,6 +29,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_own_wire.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_evpn_req.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_nhg.h"
@@ -876,9 +877,9 @@ struct req_id {
 	uint8_t cls;
 	uint32_t id;
 	enum zevpn_req_slot slot;
-	/* of a request for a row: where it is, and that it is taken back */
+	/* where the request is, and that it is taken back */
 	struct zreq_track *track;
-	/* and the device of the row */
+	/* the device that it is for */
 	ifindex_t ifindex;
 	int64_t incarnation;
 };
@@ -999,6 +1000,25 @@ void zevpn_req_on_room(uint8_t cls, void (*room)(void *arg))
 		req_classes[cls].room = room;
 }
 
+/* The request goes out, it is for this device and no other */
+static void req_send(uint8_t cls, uint32_t id, ifindex_t ifindex, int64_t incarnation,
+		     struct zebra_dplane_ctx *ctx)
+{
+	struct req_id *held = req_id_find(cls, id);
+
+	held->ifindex = ifindex;
+	held->incarnation = incarnation;
+	held->track = zreq_track_new();
+	dplane_ctx_set_track(ctx, held->track);
+	dplane_tagged_enqueue(&ctx);
+}
+
+/* The requester decided about the device that has the index now */
+static void req_tc_send(uint8_t cls, uint32_t id, ifindex_t ifindex, struct zebra_dplane_ctx *ctx)
+{
+	req_send(cls, id, ifindex, zevpn_dev_live_incarnation(ifindex), ctx);
+}
+
 uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex,
 		      const struct zebra_tc_own *filter)
 {
@@ -1009,7 +1029,7 @@ uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_tc_ctx(ask, ifindex, filter, cls, ans.id);
-	dplane_tagged_enqueue(&ctx);
+	req_tc_send(cls, ans.id, ifindex, ctx);
 	return ans.id;
 }
 
@@ -1023,20 +1043,8 @@ uint32_t zevpn_req_tc_vlans(uint8_t cls, ifindex_t ifindex,
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_tc_vlans_ctx(ifindex, vlans, cls, ans.id);
-	dplane_tagged_enqueue(&ctx);
+	req_tc_send(cls, ans.id, ifindex, ctx);
 	return ans.id;
-}
-
-static void req_row_send(uint8_t cls, uint32_t id, const struct zfdb_key *key,
-			 struct zebra_dplane_ctx *ctx)
-{
-	struct req_id *held = req_id_find(cls, id);
-
-	held->ifindex = key->ifindex;
-	held->incarnation = key->incarnation;
-	held->track = zreq_track_new();
-	dplane_ctx_set_track(ctx, held->track);
-	dplane_tagged_enqueue(&ctx);
 }
 
 uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
@@ -1049,7 +1057,7 @@ uint32_t zevpn_req_fdb_dev(uint8_t cls, const struct zfdb_key *key,
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_fdb_dev_ctx(key, wish, ours, cls, ans.id);
-	req_row_send(cls, ans.id, key, ctx);
+	req_send(cls, ans.id, key->ifindex, key->incarnation, ctx);
 	return ans.id;
 }
 
@@ -1064,7 +1072,7 @@ uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_fdb_br_ctx(key, op, say, n_say, cls, ans.id);
-	req_row_send(cls, ans.id, key, ctx);
+	req_send(cls, ans.id, key->ifindex, key->incarnation, ctx);
 	return ans.id;
 }
 
@@ -1084,7 +1092,7 @@ uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key, const struct z
 		return 0;
 	/* only class 0 is refused, and that has no id */
 	ctx = dplane_tagged_neigh_set_ctx(key, wish, cls, ans.id);
-	req_row_send(cls, ans.id, key, ctx);
+	req_send(cls, ans.id, key->ifindex, key->incarnation, ctx);
 	return ans.id;
 }
 
@@ -1094,10 +1102,10 @@ void zevpn_req_forget(uint8_t cls, uint32_t id)
 }
 
 /*
- * A request for a row names the device by its index, which the next device can
- * have. So the dataplane ends each one that is still in its queue, and the
- * kernel never has it: also one that its requester forgot, since the wish of
- * the row changed. Few are held at a time, see ZFDB_OUT_MAX.
+ * A request for a row or a tc filter names the device by its index, which the
+ * next device can have. So the dataplane ends each one that is still in its
+ * queue, and the kernel never has it: also one that its requester forgot, since
+ * the wish of the row changed. Of rows few are held at a time, see ZFDB_OUT_MAX.
  */
 static void req_device_ended(ifindex_t ifindex, int64_t incarnation)
 {
@@ -1441,6 +1449,7 @@ void zevpn_port_segment(ifindex_t ifindex)
 
 	if (dev)
 		port_settle(dev);
+	zneigh_segment_here();
 }
 
 void zebra_evpn_es_dp_port(const struct zebra_evpn_es *es, struct zevpn_dp_vlans *vlans)

@@ -28,6 +28,17 @@ extern "C" {
 
 #define ERR_STR_SZ 256
 
+/* A remote router MAC of an L3VNI, in its rmac_table */
+struct zebra_rmac {
+	struct ethaddr macaddr;
+	/* the next hop that its row points to */
+	struct zevpn_rmac behind;
+	/* every next hop with it, as struct ipaddr in the order of ipaddr_cmp() */
+	struct list *nh_list;
+	/* the session that said it last (rib_session_is_stale()) */
+	uint32_t session;
+};
+
 /* L3 VNI hash table */
 struct zebra_l3vni {
 
@@ -300,7 +311,8 @@ extern struct zebra_l3vni *zl3vni_lookup(vni_t vni);
 extern bool zl3vni_leaf_held(const struct zebra_l3vni *zl3vni, const struct ipaddr *vtep_ip,
 			     bool *rmac);
 /* The remote router MAC of the L3VNI, NULL if it has none with this address */
-extern struct zebra_mac *zl3vni_rmac_lookup(struct zebra_l3vni *zl3vni, const struct ethaddr *rmac);
+extern struct zebra_rmac *zl3vni_rmac_lookup(struct zebra_l3vni *zl3vni,
+					     const struct ethaddr *rmac);
 
 #ifdef __cplusplus
 }
@@ -340,7 +352,7 @@ extern void zebra_vxlan_sg_ref(const struct ipaddr *local_vtep_ip, struct in_add
 extern void zebra_vxlan_sg_deref(const struct ipaddr *local_vtep_ip, struct in_addr mcast_grp);
 /* The destination that the kernel's row of a remote router MAC has or gets */
 extern struct ipaddr zl3vni_rmac_row(const struct zebra_l3vni *zl3vni,
-				     const struct zebra_mac *zrmac);
+				     const struct zebra_rmac *zrmac);
 /*
  * The L3VNI holds another source than before: every remote router MAC whose
  * destination is another one for it is written.
