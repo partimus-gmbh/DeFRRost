@@ -66,7 +66,9 @@ def setup_module(mod):
     tgen.start_topology()
 
     router = tgen.gears["r1"]
-    router.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
+    router.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     router.start()
 
 

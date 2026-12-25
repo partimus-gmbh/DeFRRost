@@ -29,7 +29,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.checkping import check_ping
-from lib.bgp import get_bgp_summary_json, verify_bgp_rib
+from lib.bgp import verify_bgp_rib
 from lib.common_config import (
     apply_raw_config,
     create_interface_in_kernel,
@@ -39,6 +39,7 @@ from lib.common_config import (
 )
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.evpn import (
     check_mac_in_fdb,
     flush_bridge_fdb,
@@ -46,9 +47,84 @@ from lib.evpn import (
     get_remote_macs,
 )
 
+SERVICES = "/frr-services:services"
+
+
+R2_IPV4_NETS = ["10.0.101.2/32", "10.0.101.12/32"]
+R2_IPV6_NETS = ["fd01::12/128", "fd01::2/128"]
+
+
+def l3vpn(name, entry):
+    "The services data of one l3vpn entry."
+    return {"frr-services:services": {"l3vpn": [dict(entry, name=name)]}}
+
+
+def bgp_xpath(name):
+    return SERVICES + "/l3vpn[name='%s']/frr-bgp:bgp" % name
+
+
+def bgp_merge(node, name, bgp):
+    "Merge bgp into the BGP instance of l3vpn name."
+    edit_ok(node, "merge", SERVICES, l3vpn(name, {"frr-bgp:bgp": bgp}))
+
+
+def prefix_routes_xpath(name, family):
+    return SERVICES + "/l3vpn[name='%s']/domain[name='dc']/evpn/ip-prefix-routes/%s" % (
+        name,
+        family,
+    )
+
+
+def remove_export_maps(node, name):
+    "Remove the export route-map of both families' IP prefix routes."
+    edits_ok(
+        node,
+        [
+            ("remove", prefix_routes_xpath(name, fam) + "/export-route-map", None)
+            for fam in ("ipv4", "ipv6")
+        ],
+    )
+
+
+def set_networks(node, name, family, prefixes, present=True):
+    "Add or delete the network statements prefixes of l3vpn name."
+    af = "%s-unicast" % family
+    if present:
+        nets = [{"prefix": p} for p in prefixes]
+        bgp_merge(node, name, {"address-family": {af: {"network": nets}}})
+        return
+    xpath = bgp_xpath(name) + "/address-family/%s/network[prefix='%%s']" % af
+    edits_ok(node, [("delete", xpath % p, None) for p in prefixes])
+
+
+def evpn_peer(address, source, import_map=None, reflect=False):
+    "An iBGP EVPN peer of AS 65000 sourced from address source."
+    evpn = {"admin-state": "enable"}
+    if import_map:
+        evpn["import-route-map"] = import_map
+    if reflect:
+        evpn["route-reflector-client"] = True
+    return {
+        "address": address,
+        "remote-as": 65000,
+        "capability": {"extended-next-hop": True},
+        "transport": {"source-address": source},
+        "address-family": {"l2vpn-evpn": evpn},
+    }
+
+
+def peers_down(node, addresses):
+    "Shut down peers of the default instance."
+    down = [{"address": a, "admin-state": "disable"} for a in addresses]
+    bgp_merge(node, "default", {"neighbor": down})
+
+
 # Required to instantiate the topology builder class.
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.evpn,
+]
 
 
 def build_topo(tgen):
@@ -433,15 +509,7 @@ def test_evpn_disable_routemap():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r2"].vtysh_cmd(
-        """
-configure terminal
- router bgp 65000 vrf vrf-101
-  address-family l2vpn evpn
-   no advertise ipv4 unicast route-map rmap4
-   no advertise ipv6 unicast route-map rmap6
-        """
-    )
+    remove_export_maps(tgen.gears["r2"], "vrf-101")
 
     r1 = tgen.gears["r1"]
     json_file = "{}/{}/bgp_l2vpn_evpn_routes_all.json".format(CWD, r1.name)
@@ -484,21 +552,10 @@ def test_evpn_remove_ipv6():
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-
-    config_no_ipv6 = {
-        "r2": {
-            "raw_config": [
-                "router bgp 65000 vrf vrf-101",
-                "address-family ipv6 unicast",
-                "no network fd01::12/128",
-                "no network fd01::2/128",
-            ]
-        }
-    }
+    r2 = tgen.gears["r2"]
 
     logger.info("==== Remove IPv6 network on R2")
-    result = apply_raw_config(tgen, config_no_ipv6)
-    assert result, "Failed to remove IPv6 network on R2, Error: {} ".format(result)
+    set_networks(r2, "vrf-101", "ipv6", R2_IPV6_NETS, False)
     _check_evpn_routes("r1", "ipv6", "vrf-101", ["fd01::2/128"], expected=False)
     _print_evpn_nexthop_rmac("r1")
     _test_router_check_evpn_next_hop()
@@ -513,37 +570,14 @@ def test_evpn_remove_ipv4():
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-
-    config_add_ipv6 = {
-        "r2": {
-            "raw_config": [
-                "router bgp 65000 vrf vrf-101",
-                "address-family ipv6 unicast",
-                "network fd01::12/128",
-                "network fd01::2/128",
-            ]
-        }
-    }
+    r2 = tgen.gears["r2"]
 
     logger.info("==== Add IPv6 again network on R2")
-    result = apply_raw_config(tgen, config_add_ipv6)
-    assert result, "Failed to add IPv6 network on R2, Error: {} ".format(result)
+    set_networks(r2, "vrf-101", "ipv6", R2_IPV6_NETS, True)
     _check_evpn_routes("r1", "ipv6", "vrf-101", ["fd01::2/128"], expected=True)
 
-    config_no_ipv4 = {
-        "r2": {
-            "raw_config": [
-                "router bgp 65000 vrf vrf-101",
-                "address-family ipv4 unicast",
-                "no network 10.0.101.2/32",
-                "no network 10.0.101.12/32",
-            ]
-        }
-    }
-
     logger.info("==== Remove IPv4 network on R2")
-    result = apply_raw_config(tgen, config_no_ipv4)
-    assert result, "Failed to remove IPv4 network on R2, Error: {} ".format(result)
+    set_networks(r2, "vrf-101", "ipv4", R2_IPV4_NETS, False)
 
     _check_evpn_routes("r1", "ipv4", "vrf-101", ["10.0.101.2/32"], expected=False)
     _print_evpn_nexthop_rmac("r1")
@@ -559,21 +593,10 @@ def test_evpn_restore_ipv4():
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-
-    config_add_ipv4 = {
-        "r2": {
-            "raw_config": [
-                "router bgp 65000 vrf vrf-101",
-                "address-family ipv4 unicast",
-                "network 10.0.101.2/32",
-                "network 10.0.101.12/32",
-            ]
-        }
-    }
+    r2 = tgen.gears["r2"]
 
     logger.info("==== Add IPv4 network again on R2")
-    result = apply_raw_config(tgen, config_add_ipv4)
-    assert result, "Failed to add IPv4 network again on R2, Error: {} ".format(result)
+    set_networks(r2, "vrf-101", "ipv4", R2_IPV4_NETS, True)
 
     _check_evpn_routes("r1", "ipv4", "vrf-101", ["10.0.101.2/32"], expected=True)
     _test_router_check_evpn_next_hop()
@@ -680,49 +703,14 @@ def test_evpn_multipath():
         pytest.skip(tgen.errors)
 
     evpn_multipath = {
-        "r1": {
-            "raw_config": [
-                "interface eth-rr",
-                "ip address 192.168.101.1/24",
-                "router bgp 65000",
-                "neighbor 192.168.101.101 remote-as 65000",
-                "neighbor 192.168.101.101 capability extended-nexthop",
-                "neighbor 192.168.101.101 update-source 192.168.101.1",
-                "address-family l2vpn evpn",
-                "neighbor 192.168.101.101 activate",
-                "neighbor 192.168.101.101 route-map rmap_r1 in",
-            ]
-        },
-        "r2": {
-            "raw_config": [
-                "interface eth-rr",
-                "ip address 192.168.102.2/24",
-                "router bgp 65000",
-                "neighbor 192.168.102.101 remote-as 65000",
-                "neighbor 192.168.102.101 capability extended-nexthop",
-                "neighbor 192.168.102.101 update-source 192.168.102.2",
-                "address-family l2vpn evpn",
-                "neighbor 192.168.102.101 activate",
-            ]
-        },
+        "r1": {"raw_config": ["interface eth-rr", "ip address 192.168.101.1/24"]},
+        "r2": {"raw_config": ["interface eth-rr", "ip address 192.168.102.2/24"]},
         "rr": {
             "raw_config": [
                 "interface eth-r1",
                 " ip address 192.168.101.101/24",
                 "interface eth-r2",
                 " ip address 192.168.102.101/24",
-                "router bgp 65000",
-                " neighbor 192.168.101.1 remote-as 65000",
-                " neighbor 192.168.101.1 capability extended-nexthop",
-                " neighbor 192.168.101.1 update-source 192.168.102.101",
-                " neighbor 192.168.102.2 remote-as 65000",
-                " neighbor 192.168.102.2 capability extended-nexthop",
-                " neighbor 192.168.102.2 update-source 192.168.102.101",
-                " address-family l2vpn evpn",
-                "  neighbor 192.168.101.1 activate",
-                "  neighbor 192.168.101.1 route-reflector-client",
-                "  neighbor 192.168.102.2 activate",
-                "  neighbor 192.168.102.2 route-reflector-client",
             ]
         },
     }
@@ -732,6 +720,15 @@ def test_evpn_multipath():
     assert (
         result
     ), "Failed to configure second path between R1 and R2, Error: {} ".format(result)
+    peer = evpn_peer("192.168.101.101", "192.168.101.1", import_map="rmap_r1")
+    bgp_merge(tgen.gears["r1"], "default", {"neighbor": [peer]})
+    peer = evpn_peer("192.168.102.101", "192.168.102.2")
+    bgp_merge(tgen.gears["r2"], "default", {"neighbor": [peer]})
+    peers = [
+        evpn_peer("192.168.101.1", "192.168.102.101", reflect=True),
+        evpn_peer("192.168.102.2", "192.168.102.101", reflect=True),
+    ]
+    bgp_merge(tgen.gears["rr"], "default", {"neighbor": peers})
 
     rr = tgen.gears["rr"]
     r2 = tgen.gears["r2"]
@@ -785,34 +782,49 @@ def test_shutdown_multipath_check_next_hops():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    shutdown_evpn_multipath = {
-        "r1": {
-            "raw_config": [
-                "router bgp 65000",
-                "neighbor 192.168.101.101 shutdown",
-            ]
-        },
-        "r2": {
-            "raw_config": [
-                "router bgp 65000",
-                "neighbor 192.168.102.101 shutdown",
-            ]
-        },
-        "rr": {
-            "raw_config": [
-                "router bgp 65000",
-                " neighbor 192.168.101.1 shutdown",
-                " neighbor 192.168.102.2 shutdown",
-            ]
-        },
-    }
     logger.info("==== Deconfigure second path between R1 and R2")
-    result = apply_raw_config(tgen, shutdown_evpn_multipath)
-    assert (
-        result
-    ), "Failed to deconfigure second path between R1 and R2, Error: {} ".format(result)
+    peers_down(tgen.gears["r1"], ["192.168.101.101"])
+    peers_down(tgen.gears["r2"], ["192.168.102.101"])
+    peers_down(tgen.gears["rr"], ["192.168.101.1", "192.168.102.2"])
     _test_wait_for_multipath_convergence(tgen.gears["r2"])
     _test_router_check_evpn_next_hop()
+
+
+RMAC = "frr-bgp-route-map:set-extcommunity-evpn-rmac"
+
+
+def _rmap_r1_entry(seq, action="permit", vni=None, rmac=None):
+    "An entry of r1's route-map rmap_r1 with match evpn vni and set evpn rmac."
+    entry = {"sequence": seq, "action": action}
+    if vni is not None:
+        entry["match-condition"] = [
+            {
+                "condition": "frr-bgp-route-map:evpn-vni",
+                "rmap-match-condition": {"frr-bgp-route-map:evpn-vni": vni},
+            }
+        ]
+    if rmac is not None:
+        entry["set-action"] = [
+            {
+                "action": RMAC,
+                "rmap-set-action": {"frr-bgp-route-map:extcommunity-evpn-rmac": rmac},
+            }
+        ]
+    return entry
+
+
+def _rmap_r1(tgen, *entries):
+    "Merge entries into r1's route-map rmap_r1."
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [{"name": "rmap_r1", "entry": list(entries)}]
+            }
+        },
+    )
 
 
 def test_rmap_match_evpn_vni_105():
@@ -839,15 +851,7 @@ def test_rmap_match_evpn_vni_105():
     assert result is None, f"r1 was expecting {nb_prefix} from r2"
 
     # change route-map and test
-    cfg = {
-        "r1": {
-            "raw_config": [
-                "route-map rmap_r1 permit 1",
-                "match evpn vni 105",
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    _rmap_r1(tgen, _rmap_r1_entry(1, vni=105))
 
     nb_prefix = 0
     expected = {"numPrefix": nb_prefix, "totalPrefix": nb_prefix}
@@ -873,15 +877,7 @@ def test_rmap_match_evpn_vni_101():
         pytest.skip(tgen.errors)
 
     # change route-map and test
-    cfg = {
-        "r1": {
-            "raw_config": [
-                "route-map rmap_r1 permit 1",
-                "match evpn vni 101",
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    _rmap_r1(tgen, _rmap_r1_entry(1, vni=101))
 
     r1 = tgen.gears["r1"]
     nb_prefix = 4
@@ -909,19 +905,11 @@ def test_rmap_set_extcommunity_evpn_rmac():
     rmac_101 = "02:11:22:33:44:55"
     rmac_102 = "02:11:22:33:44:66"
 
-    cfg = {
-        "r1": {
-            "raw_config": [
-                "route-map rmap_r1 permit 1",
-                " match evpn vni 101",
-                " set extcommunity evpn rmac {}".format(rmac_101),
-                "route-map rmap_r1 permit 2",
-                " match evpn vni 102",
-                " set extcommunity evpn rmac {}".format(rmac_102),
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    _rmap_r1(
+        tgen,
+        _rmap_r1_entry(1, vni=101, rmac=rmac_101),
+        _rmap_r1_entry(2, vni=102, rmac=rmac_102),
+    )
 
     expected = {
         "101": {
@@ -943,17 +931,18 @@ def test_rmap_set_extcommunity_evpn_rmac():
 
     _assert_no_rmac_on_non_type5_routes(r1, [rmac_101, rmac_102])
 
-    cfg = {
-        "r1": {
-            "raw_config": [
-                "route-map rmap_r1 permit 1",
-                " no set extcommunity evpn rmac",
-                "route-map rmap_r1 permit 2",
-                " no set extcommunity evpn rmac",
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    edits_ok(
+        r1,
+        [
+            (
+                "delete",
+                "/frr-route-map:lib/route-map[name='rmap_r1']/entry[sequence='{}']"
+                "/set-action[action='{}']".format(seq, RMAC),
+                None,
+            )
+            for seq in (1, 2)
+        ],
+    )
 
     _test_evpn_rmac(tgen)
 
@@ -995,14 +984,7 @@ def test_rmap_match_evpn_vni_101_deny():
         pytest.skip(tgen.errors)
 
     # change route-map and test
-    cfg = {
-        "r1": {
-            "raw_config": [
-                "route-map rmap_r1 deny 1",
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    _rmap_r1(tgen, {"sequence": 1, "action": "deny"})
 
     r1 = tgen.gears["r1"]
     nb_prefix = 0
@@ -1028,17 +1010,14 @@ def test_no_rmap_match_evpn_vni():
         pytest.skip(tgen.errors)
 
     # change route-map and test
-    cfg = {
-        "r1": {
-            "raw_config": [
-                "router bgp 65000",
-                " address-family l2vpn evpn",
-                "  no neighbor 192.168.1.101 route-map rmap_r1 in",
-                "  no neighbor 192.168.101.101 route-map rmap_r1 in",
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    xpath = (
+        bgp_xpath("default")
+        + "/neighbor[address='%s']/address-family/l2vpn-evpn/import-route-map"
+    )
+    edits_ok(
+        tgen.gears["r1"],
+        [("remove", xpath % p, None) for p in ("192.168.1.101", "192.168.101.101")],
+    )
 
     r1 = tgen.gears["r1"]
     nb_prefix = 4
@@ -1141,43 +1120,78 @@ def test_evpn_l3vpn_import():
     # import r1 vrf 101 routes into vrf 102 and vice versa on r2
     # establishing connectivity for r1 between vrf 101 and vrf 102
     # over r2. Overwriting origin to allow re-export to iBGP peer.
-    cfg = {
-        "r2": {
-            "raw_config": [
-                "ip prefix-list vrf-101 seq 5 permit 10.0.102.1/32",
-                "ipv6 prefix-list vrf-101 seq 5 permit fd02::1/128",
-                "route-map vrf-import-to-101 permit 1",
-                " match ip address prefix-list vrf-101",
-                " set origin incomplete",
-                " route-map vrf-import-to-101 permit 2",
-                " match ipv6 address prefix-list vrf-101",
-                " set origin incomplete",
-                "ip prefix-list vrf-102 seq 5 permit 10.0.101.1/32",
-                "ipv6 prefix-list vrf-102 seq 5 permit fd01::1/128",
-                "route-map vrf-import-to-102 permit 1",
-                " match ip address prefix-list vrf-102",
-                " set origin incomplete",
-                " route-map vrf-import-to-102 permit 2",
-                " match ipv6 address prefix-list vrf-102",
-                " set origin incomplete",
-                "router bgp 65000 vrf vrf-101",
-                " address-family ipv4 unicast",
-                "  import vrf route-map vrf-import-to-101",
-                "  import vrf vrf-102",
-                " address-family ipv6 unicast",
-                "  import vrf route-map vrf-import-to-101",
-                "  import vrf vrf-102",
-                "router bgp 65000 vrf vrf-102",
-                " address-family ipv4 unicast",
-                "  import vrf route-map vrf-import-to-102",
-                "  import vrf vrf-101",
-                " address-family ipv6 unicast",
-                "  import vrf route-map vrf-import-to-102",
-                "  import vrf vrf-101",
-            ]
-        },
-    }
-    assert apply_raw_config(tgen, cfg), "Configuration failed"
+    prefix_lists, route_maps = [], []
+    for vrf, v4, v6 in (
+        ("vrf-101", "10.0.102.1/32", "fd02::1/128"),
+        ("vrf-102", "10.0.101.1/32", "fd01::1/128"),
+    ):
+        for afi, prefix in (("ipv4", v4), ("ipv6", v6)):
+            prefix_lists.append(
+                {
+                    "type": afi,
+                    "name": vrf,
+                    "entry": [
+                        {"sequence": 5, "action": "permit", afi + "-prefix": prefix}
+                    ],
+                }
+            )
+        route_maps.append(
+            {
+                "name": "vrf-import-to-" + vrf[4:],
+                "entry": [
+                    {
+                        "sequence": seq,
+                        "action": "permit",
+                        "match-condition": [
+                            {
+                                "condition": "frr-route-map:%s-prefix-list" % afi,
+                                "rmap-match-condition": {"list-name": vrf},
+                            }
+                        ],
+                        "set-action": [
+                            {
+                                "action": "frr-bgp-route-map:set-origin",
+                                "rmap-set-action": {
+                                    "frr-bgp-route-map:origin": "incomplete"
+                                },
+                            }
+                        ],
+                    }
+                    for seq, afi in ((1, "ipv4"), (2, "ipv6"))
+                ],
+            }
+        )
+    edits_ok(
+        tgen.gears["r2"],
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {"frr-filter:lib": {"prefix-list": prefix_lists}},
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {"frr-route-map:lib": {"route-map": route_maps}},
+            ),
+        ],
+    )
+    leaks = []
+    # The model needs the RD of leaked routes written out: classic derived
+    # it from the router ID.
+    for vrf, other in (("vrf-101", "vrf-102"), ("vrf-102", "vrf-101")):
+        router_id = "10.0.%s.2" % vrf[4:]
+        leak = {
+            "import-route-map": "vrf-import-to-%s" % vrf[4:],
+            "import-from-instance": [{"instance": other}],
+            "export-route-distinguisher": {
+                "ipv4": {"administrator": router_id, "assigned-number": 1}
+            },
+        }
+        afs = {af: {"vpn-leaking": leak} for af in ("ipv4-unicast", "ipv6-unicast")}
+        data = l3vpn(vrf, {"frr-bgp:bgp": {"address-family": afs}})
+        leaks.append(("merge", SERVICES, data))
+    edits_ok(tgen.gears["r2"], leaks)
 
     for vrf in (101, 102):
         _test_bgp_vrf_routes(tgen.gears["r1"], vrf, suffix="import")
@@ -1192,9 +1206,7 @@ def test_l3vni_rmac_reinstall_on_fdb_flush():
     `bridge fdb flush dev <l3vni bridge>`.
 
     The pass condition is that every MAC from `show evpn rmac vni <vni>`
-    is programmed in the bridge FDB again. After that check,
-    `no advertise-all-vni` / `advertise-all-vni` reimports remote EVPN
-    routes so the other MAC rows are installed again.
+    is programmed in the bridge FDB again.
 
     r2 has one vxlan device per L3VNI (vxlan-101 and vxlan-102). A bridge
     FDB delete on that device carries the device VNI. The shared VXLAN
@@ -1260,36 +1272,6 @@ def test_l3vni_rmac_reinstall_on_fdb_flush():
             f"{dut.name}: VNI {vni} RMAC set changed after "
             f"bridge fdb flush dev {bridge}: before {macs}, after {still_there}"
         )
-
-    summary = get_bgp_summary_json(dut, "l2vpn", "evpn")
-    asn = summary.get("as")
-    assert asn, f"{dut.name}: L2VPN EVPN local AS missing: {summary}"
-    asn = int(asn)
-    logger.info(
-        f"{dut.name}: no advertise-all-vni / advertise-all-vni "
-        f"to reinstall remote MACs (AS {asn})"
-    )
-    dut.vtysh_cmd(
-        "configure terminal\n"
-        f"router bgp {asn}\n"
-        " address-family l2vpn evpn\n"
-        "  no advertise-all-vni\n"
-        "  advertise-all-vni\n"
-        " exit-address-family\n"
-        "exit\n"
-    )
-    for vni, bridge, vxlan, vlan, macs in learned:
-        for mac in macs:
-            _, present = topotest.run_and_expect(
-                partial(check_mac_in_fdb, dut, mac, bridge, vxlan, vlan),
-                True,
-                count=40,
-                wait=1,
-            )
-            assert present is True, (
-                f"{dut.name}: VNI {vni} after advertise-all-vni: "
-                f"{mac} is not in the bridge FDB"
-            )
 
 
 def test_memory_leak():

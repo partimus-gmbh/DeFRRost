@@ -39,8 +39,23 @@ struct bgp_table {
 	struct list *soft_reconfig_peers;
 
 	struct route_table *route_table;
+	/* read and advanced through bgp_table_version() and bgp_table_next_version() only */
 	uint64_t version;
+
+	/*
+	 * Of the table of one RD in a two-level RIB (VPN, ENCAP, EVPN): the
+	 * RD's node in the top table, which holds the table with one lock of
+	 * its own (bgp_afi_node_get()). Table and node go once the table has
+	 * no node left. NULL for every other table and from the moment the
+	 * table is detached from its node (bgp_dest_table_detach()).
+	 */
+	struct bgp_dest *rd_dest;
+
+	/* on the instance's list of emptied RD tables (bgp->emptied_rd_tables) */
+	struct bgp_emptied_rd_tables_item emptied_item;
 };
+
+DECLARE_LIST(bgp_emptied_rd_tables, struct bgp_table, emptied_item);
 
 enum bgp_path_selection_reason {
 	bgp_path_selection_none,
@@ -137,6 +152,31 @@ typedef struct bgp_table_iter_t_ {
 } bgp_table_iter_t;
 
 extern struct bgp_table *bgp_table_init(struct bgp *bgp, afi_t afi, safi_t safi);
+extern struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest);
+/* the most emptied RD tables that one event of their release takes */
+#define BGP_RD_TABLES_RELEASE_MAX 100
+extern void bgp_rd_tables_release_stop(struct bgp *bgp);
+extern void bgp_rd_tables_release_fini(struct bgp *bgp);
+extern struct bgp_dest *bgp_rd_dest_unlock_node(struct bgp_dest *pdest);
+
+/* A RIB of safi has a table per RD under its top table. */
+static inline bool bgp_safi_two_level(safi_t safi)
+{
+	return safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN;
+}
+
+/*
+ * The tables of the routes a receiver of the wire family afi/safi of bgp
+ * is sent, each with the SAFI of the RIB it is part of: the RIB of the
+ * family (bgp_rib_safi()), of a two-level RIB the table of each RD (none
+ * while it holds no RD); of labeled unicast, the RIB of labeled unicast
+ * after the unicast one (a receiver gets a prefix of the two from the RIB
+ * bgp_lu_out_owner() names). fn runs on each until it returns true, and
+ * the walk returns true then.
+ */
+typedef bool (*bgp_family_table_fn)(struct bgp_table *table, safi_t rib_safi, void *arg);
+extern bool bgp_family_tables_walk(struct bgp *bgp, afi_t afi, safi_t safi, bgp_family_table_fn fn,
+				   void *arg);
 extern void bgp_table_lock(struct bgp_table *rt);
 extern void bgp_table_unlock(struct bgp_table *rt);
 extern void bgp_table_finish(struct bgp_table **table);
@@ -234,7 +274,7 @@ static inline struct bgp_dest *
 bgp_table_top_nolock(const struct bgp_table *const table)
 {
 	struct route_node *top;
-	struct route_node *rn = top = table->route_table->top;
+	struct route_node *rn = top = route_top_nolock(table->route_table);
 
 	while (rn && !rn->info) {
 		if (rn == top)
@@ -347,27 +387,50 @@ static inline struct bgp_dest *bgp_table_get_next(const struct bgp_table *table,
 	return bgp_dest_from_rnode(rn);
 }
 
+/*
+ * The table whose counter numbers the changes of table's destinations. A
+ * two-level RIB has one counter, in its top table, for the destinations of
+ * all its RDs: a subgroup's version is the highest number it has handled
+ * in the whole RIB, and the table of an RD goes and is made again with its
+ * routes, while the numbers of the RIB must only grow. Every other table,
+ * and the table of an RD once it is detached from its node, numbers its
+ * own destinations.
+ */
+static inline struct bgp_table *bgp_table_version_owner(struct bgp_table *table)
+{
+	if (table->rd_dest)
+		return bgp_dest_table(table->rd_dest);
+	return table;
+}
+
 /* This would benefit from a real atomic operation...
  * until then. */
 static inline uint64_t bgp_table_next_version(struct bgp_table *table)
 {
-	return ++table->version;
+	return ++bgp_table_version_owner(table)->version;
 }
 
+/* The highest number given to a change of the table's destinations. */
 static inline uint64_t bgp_table_version(struct bgp_table *table)
 {
-	return table->version;
+	return bgp_table_version_owner(table)->version;
 }
 
-/* Find the subtree of the prefix p
+/*
+ * Walk the destinations at or below the prefix p, in the order of
+ * bgp_route_next():
  *
- * This will return the first node that belongs the the subtree of p. Including
- * p itself, if it is in the tree.
+ *	for (dest = bgp_table_subtree_first(table, p); dest;
+ *	     dest = bgp_table_subtree_next(dest, p))
  *
- * If the subtree is not present in the table, NULL is returned.
+ * The root of the subtree, and any node between it and a destination, can
+ * be a trie node that holds no destination: the walk goes through them.
+ * Each call returns its destination locked and releases the one it was
+ * given. A unique-mode table has no subtree: the walk is p itself, if it
+ * is in the table.
  */
-struct bgp_dest *bgp_table_subtree_lookup(const struct bgp_table *table,
-					  const struct prefix *p);
+struct bgp_dest *bgp_table_subtree_first(const struct bgp_table *table, const struct prefix *p);
+struct bgp_dest *bgp_table_subtree_next(struct bgp_dest *dest, const struct prefix *p);
 
 static inline struct bgp_aggregate *
 bgp_dest_get_bgp_aggregate_info(struct bgp_dest *dest)

@@ -42,7 +42,6 @@ from lib.common_config import (
     step,
     create_static_routes,
     check_router_status,
-    apply_raw_config,
 )
 
 from lib.topolog import logger
@@ -110,7 +109,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Run these tests for kernel version 4.19 or above
     if version_cmp(platform.release(), "4.19") < 0:
@@ -278,10 +277,10 @@ def test_dynamic_import_ecmp_imported_routed_diffrent_vrfs_p0(request):
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Configure bgp bestpath on router r3")
-    r3_raw_config = {
-        "r3": {"raw_config": ["router bgp 3", "bgp bestpath as-path multipath-relax"]}
+    bestpath_dict = {
+        "r3": {"bgp": {"local_as": 3, "bestpath": {"aspath": "multipath-relax"}}}
     }
-    result = apply_raw_config(tgen, r3_raw_config)
+    result = create_router_bgp(tgen, topo, bestpath_dict)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step(

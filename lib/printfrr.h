@@ -279,6 +279,7 @@ struct va_format {
 
 #pragma FRR printfrr_ext "%pSE" (char *)
 #pragma FRR printfrr_ext "%pSQ" (char *)
+#pragma FRR printfrr_ext "%pSJ" (char *)
 #pragma FRR printfrr_ext "%pSA" (const char **)
 
 #pragma FRR printfrr_ext "%pTS" (struct timespec *)

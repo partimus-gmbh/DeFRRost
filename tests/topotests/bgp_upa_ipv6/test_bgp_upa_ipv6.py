@@ -44,6 +44,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import datastore, edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -62,7 +63,9 @@ def setup_module(mod):
     tgen.start_topology()
 
     router = tgen.gears["r1"]
-    router.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
+    router.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     router.start()
 
     peer = tgen.gears["peer1"]
@@ -92,6 +95,73 @@ def _bgp_ipv6_prefix_json(tgen, prefix):
 # ---------------------------------------------------------------------------
 # Test 1: BGP convergence
 # ---------------------------------------------------------------------------
+
+
+AGGREGATE = "2001:db8:10::/48"
+FAMILY = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv6-unicast"
+
+
+def _family_edit(router, family):
+    "Merge family into the ipv6 unicast family of router's default instance."
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"address-family": {"ipv6-unicast": family}},
+                    }
+                ]
+            }
+        },
+    )
+
+
+def _aggregate_upa(router, drop=False, maximum_routes=None):
+    "The aggregate with unreachable prefix announcements."
+    upa = {"enabled": True}
+    if drop:
+        upa["drop"] = True
+    if maximum_routes is not None:
+        upa["maximum-routes"] = maximum_routes
+    aggregate = {"prefix": AGGREGATE, "unreachable-prefix-announcement": upa}
+    _family_edit(router, {"aggregate": [aggregate]})
+
+
+def _no_aggregate(router):
+    edit_ok(router, "delete", "%s/aggregate[prefix='%s']" % (FAMILY, AGGREGATE))
+
+
+def _originate_all(router, on):
+    "Unreachable prefix announcements for every prefix (on), or not."
+    leaf = "unreachable-prefix-announcement/originate-for-all-prefixes"
+    if on:
+        _family_edit(
+            router,
+            {"unreachable-prefix-announcement": {"originate-for-all-prefixes": True}},
+        )
+    else:
+        edit_ok(router, "delete", "%s/%s" % (FAMILY, leaf))
+
+
+def _running_aggregate(router):
+    "The aggregate in mgmtd's running configuration, None without it."
+    cfg = datastore(router, "running", "/frr-services:services")
+    for l3vpn in cfg.get("frr-services:services", {}).get("l3vpn", []):
+        if l3vpn.get("name") != "default":
+            continue
+        family = (
+            l3vpn.get("frr-bgp:bgp", {})
+            .get("address-family", {})
+            .get("ipv6-unicast", {})
+        )
+        for aggregate in family.get("aggregate", []):
+            if aggregate.get("prefix") == AGGREGATE:
+                return aggregate
+    return None
 
 
 def test_bgp_convergence():
@@ -178,19 +248,11 @@ def test_aggregate_upa_origination():
     r1 = tgen.gears["r1"]
 
     # Configure aggregate with UPA
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv6 unicast
-        aggregate-address 2001:db8:10::/48 upa
-    """
-    )
+    _aggregate_upa(r1)
 
     # Verify aggregate is configured
-    config = r1.vtysh_cmd("show running-config")
-    print(f"\n=== DEBUG: Running config snippet ===\n{config}\n")
-    assert "aggregate-address 2001:db8:10::/48" in config, "Aggregate not in config"
+    config = _running_aggregate(r1)
+    assert config is not None, "Aggregate not in config"
 
     # Wait for static routes to be in BGP
     def _routes_present():
@@ -276,14 +338,7 @@ def test_aggregate_upa_origination():
     ), f"UPA extended community not found in: {extcom_str}"
 
     # Cleanup
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv6 unicast
-        no aggregate-address 2001:db8:10::/48
-    """
-    )
+    _no_aggregate(r1)
 
 
 # ---------------------------------------------------------------------------
@@ -306,14 +361,7 @@ def test_aggregate_upa_withdrawal():
     r1 = tgen.gears["r1"]
 
     # Configure aggregate
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv6 unicast
-        aggregate-address 2001:db8:10::/48 upa
-    """
-    )
+    _aggregate_upa(r1)
 
     # Add route, wait for it to enter BGP, then remove it to trigger UPA
     r1.vtysh_cmd("configure terminal\nipv6 route 2001:db8:10:3::/64 Null0")
@@ -356,11 +404,9 @@ def test_aggregate_upa_withdrawal():
         """
         configure terminal
         no ipv6 route 2001:db8:10:3::/64 Null0
-        router bgp 65001
-        address-family ipv6 unicast
-        no aggregate-address 2001:db8:10::/48
     """
     )
+    _no_aggregate(r1)
 
 
 # ---------------------------------------------------------------------------
@@ -383,14 +429,7 @@ def test_aggregate_upa_max_routes():
     r1 = tgen.gears["r1"]
 
     # Configure aggregate with max-routes
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv6 unicast
-        aggregate-address 2001:db8:10::/48 upa max-routes 2
-    """
-    )
+    _aggregate_upa(r1, maximum_routes=2)
 
     # Add 3 routes then remove them
     r1.vtysh_cmd(
@@ -446,14 +485,7 @@ def test_aggregate_upa_max_routes():
     assert upa_count == 2, f"Expected 2 UPA routes (max-routes limit), got {upa_count}"
 
     # Cleanup
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv6 unicast
-        no aggregate-address 2001:db8:10::/48
-    """
-    )
+    _no_aggregate(r1)
 
 
 # ---------------------------------------------------------------------------
@@ -476,14 +508,7 @@ def test_global_upa_originate_all():
     r1 = tgen.gears["r1"]
 
     # Configure global UPA
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv6 unicast
-        upa originate-all
-    """
-    )
+    _originate_all(r1, True)
 
     # Add a route, wait for it to enter BGP, then remove it
     r1.vtysh_cmd("configure terminal\nipv6 route 2001:db8:20:1::/64 Null0")
@@ -509,14 +534,7 @@ def test_global_upa_originate_all():
     assert success, "Global IPv6 UPA not originated"
 
     # Cleanup
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv6 unicast
-        no upa originate-all
-    """
-    )
+    _originate_all(r1, False)
 
 
 # ---------------------------------------------------------------------------
@@ -541,14 +559,7 @@ def test_upa_vs_reachable_precedence():
     r1 = tgen.gears["r1"]
 
     # Configure aggregate
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv6 unicast
-        aggregate-address 2001:db8:10::/48 upa
-    """
-    )
+    _aggregate_upa(r1)
 
     # Add route, wait for it to enter BGP, then remove it
     r1.vtysh_cmd("configure terminal\nipv6 route 2001:db8:10:d::/64 Null0")
@@ -599,11 +610,9 @@ def test_upa_vs_reachable_precedence():
         """
         configure terminal
         no ipv6 route 2001:db8:10:d::/64 Null0
-        router bgp 65001
-        address-family ipv6 unicast
-        no aggregate-address 2001:db8:10::/48
     """
     )
+    _no_aggregate(r1)
 
 
 # ---------------------------------------------------------------------------
@@ -712,10 +721,11 @@ def test_show_bgp_ipv6_upa_statistics():
 
 def test_config_write_ipv6_upa():
     """
-    Test 11: Verify IPv6 UPA configuration persists in running-config.
+    Test 11: Verify IPv6 UPA configuration persists in mgmtd's running
+    configuration.
 
     - Configure aggregate with UPA
-    - Verify 'show running-config' contains IPv6 UPA commands
+    - Verify the running configuration holds the aggregate's UPA settings
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -724,32 +734,17 @@ def test_config_write_ipv6_upa():
     r1 = tgen.gears["r1"]
 
     # Configure aggregate with UPA options
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv6 unicast
-        aggregate-address 2001:db8:10::/48 upa drop max-routes 100
-    """
-    )
+    _aggregate_upa(r1, drop=True, maximum_routes=100)
 
     # Check running config
-    output = r1.vtysh_cmd("show running-config")
+    aggregate = _running_aggregate(r1)
 
+    assert aggregate is not None, "IPv6 aggregate not in running-config"
+    upa = aggregate.get("unreachable-prefix-announcement", {})
+    assert upa.get("enabled") is True, "UPA not in running-config: {}".format(aggregate)
     assert (
-        "aggregate-address 2001:db8:10::/48" in output
-    ), "IPv6 aggregate not in running-config"
-    assert "upa" in output.lower(), "UPA keyword not in running-config"
-    assert (
-        "drop" in output or "max-routes" in output
-    ), "UPA options not in running-config"
+        upa.get("drop") is True and upa.get("maximum-routes") == 100
+    ), "UPA options not in running-config: {}".format(aggregate)
 
     # Cleanup
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-        address-family ipv6 unicast
-        no aggregate-address 2001:db8:10::/48
-    """
-    )
+    _no_aggregate(r1)

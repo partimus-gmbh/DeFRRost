@@ -7,6 +7,7 @@
 
 import functools
 import ipaddress
+import json
 import os
 import platform
 import socket
@@ -32,6 +33,9 @@ from lib import topotest
 
 FRRCFG_FILE = "frr_json.conf"
 FRRCFG_BKUP_FILE = "frr_json_initial.conf"
+
+# The line of a configuration after which its model data follows as JSON
+YANG_SECTION_DIVIDER = "yang-config json"
 
 ERROR_LIST = ["Malformed", "Failure", "Unknown", "Incomplete"]
 
@@ -427,41 +431,57 @@ def start_router_daemons(tgen, router, daemons):
 
 def check_router_status(tgen):
     """
-    Check if all daemons are running for all routers in topology
+    Put all routers in topology back in shape for the next test: start
+    every daemon a router should run and that does not run, the ones a
+    test killed on purpose included (startDaemons() clears their killed
+    mark). This asks daemons_not_running() what to start.
+
+    A daemon that is down and that no test killed crashed: before anything
+    is started, check_router_running() collects its report (a core, the
+    end of its log), as it would without the restart. The crash fails the
+    caller after the restart, as routers_have_failure() fails a test: the
+    error goes to tgen and an AssertionError names it.
     * `tgen`  : topogen object
     """
 
     logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
 
+    crashes = []
     try:
         router_list = tgen.routers()
-        for _, rnode in router_list.items():
-            result = rnode.check_router_running()
-            if result != "":
-                daemons = []
-                if "mgmtd" in result:
-                    daemons.append("mgmtd")
-                if "bgpd" in result:
-                    daemons.append("bgpd")
-                if "zebra" in result:
-                    daemons.append("zebra")
-                if "pimd" in result:
-                    daemons.append("pimd")
-                if "pim6d" in result:
-                    daemons.append("pim6d")
-                if "ospfd" in result:
-                    daemons.append("ospfd")
-                if "ospf6d" in result:
-                    daemons.append("ospf6d")
-                rnode.startDaemons(daemons)
+        for rname, rnode in router_list.items():
+            daemons = rnode.daemons_not_running()
+            if not daemons:
+                continue
+            crash = rnode.check_router_running()
+            if crash:
+                crashes.append(crash)
+            logger.info("%s: starting daemons not running: %s", rname, daemons)
+            rnode.startDaemons(daemons)
 
     except Exception as e:
         errormsg = traceback.format_exc()
         logger.error(errormsg)
         return errormsg
 
+    if crashes:
+        errors = "\n".join(crashes)
+        tgen.set_error(errors, "router_error")
+        assert False, errors
+
     logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
     return True
+
+
+def yang_section(text):
+    """The model data of configuration text: the JSON document after its
+    YANG section divider, {} for a text without one."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if line.split()[:2] == YANG_SECTION_DIVIDER.split():
+            rest = "\n".join(lines[i + 1 :])
+            return json.loads(rest) if rest.strip() else {}
+    return {}
 
 
 def save_initial_config_on_routers(tgen):
@@ -554,6 +574,22 @@ def reset_config_on_routers(tgen, routerName=None):
             raise InvalidCLIError(
                 "vtysh show running error on {}: {}".format(rname, error)
             )
+
+    # The model data of a router goes back to the start with the delta
+    # below, which replaces it with the start's in one commit: mgmtd sends
+    # the daemons only what differs. A BGP instance that runs with another
+    # AS than the start's cannot take it in that commit: it goes first.
+    from lib import bgp_model_config
+
+    for rname in router_list:
+        start_file = target_cfg_fmt.format(rname)
+        if not os.path.exists(start_file):
+            continue
+        with open(start_file, encoding="utf-8") as f:
+            start = yang_section(f.read())
+        with open(run_cfg_fmt.format(rname, gen), encoding="utf-8") as f:
+            running = yang_section(f.read())
+        bgp_model_config.remove_changed_as(tgen, rname, start, running)
 
     #
     # Get all delta's in parallel
@@ -698,6 +734,12 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
     """
     Loads configuration on routers from the file FRRCFG_FILE.
 
+    The model data a build of the policy helpers gathered for a router
+    goes to mgmtd first, the BGP a build of create_router_bgp() gathered
+    after the text. The snapshot of a router that holds model data is its
+    running configuration after the whole load, which holds that data:
+    reset_config_on_routers() takes the model data back to it.
+
     Parameters
     ----------
     * `tgen` : Topogen object
@@ -709,6 +751,13 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
     """
 
     logger.debug("Entering API: load_config_to_routers")
+
+    from lib import policy_model
+
+    flushed, _ = policy_model.flush(tgen, routers)
+    if flushed is not True:
+        logger.error("Model policy load failed: %s", flushed)
+        return False
 
     tgen.cfg_gen += 1
     gen = tgen.cfg_gen
@@ -790,6 +839,17 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
         # Empty the config file or we append to it next time through.
         with open(frr_cfg_file, "r+") as cfg:
             cfg.truncate(0)
+
+    from lib import bgp_model_config
+
+    bgp_model_config.load_builds(tgen, router_list)
+
+    if save_bkup:
+        for rname, router in router_list.items():
+            running = router.vtysh_cmd("show running-config no-header")
+            if yang_section(running):
+                with open(frr_cfg_bkup_fmt.format(rname), "w") as bkup:
+                    bkup.write(running)
 
     # Router current configuration to log file or console if
     # "show_router_config" is defined in "pytest.ini"
@@ -980,11 +1040,19 @@ def generate_support_bundle():
     return True
 
 
-def start_topology(tgen):
+def _with_model(tgen, rname):
+    "bgpd's options of router rname that a suite set, with --model added."
+    options = tgen.net[rname].daemons_options.get("bgpd") or ""
+    return (options + " --model").strip()
+
+
+def start_topology(tgen, bgp_model=False):
     """
     Starting topology, create tmp files which are loaded to routers
     to start daemons and then start routers
     * `tgen`  : topogen object
+    * `bgp_model` : start bgpd with --model: its configuration is the
+      model data of mgmtd (build_config_from_json() with bgp_model=True)
     """
 
     # Starting topology
@@ -1072,7 +1140,9 @@ def start_topology(tgen):
         # Loading empty bgpd.conf file to router, to start the bgp deamon
         if "bgp" in feature:
             router.load_config(
-                TopoRouter.RD_BGP, "{}/{}/bgpd.conf".format(tgen.logdir, rname)
+                TopoRouter.RD_BGP,
+                "{}/{}/bgpd.conf".format(tgen.logdir, rname),
+                _with_model(tgen, rname) if bgp_model else None,
             )
 
         # Loading empty pimd.conf file to router, to start the pim deamon
@@ -1491,6 +1561,7 @@ def create_vrf_cfg(tgen, topo, input_dict=None, build=False):
                             )
                             rnode.run(cmd)
 
+                vni_in_model = _vni_in_model(tgen, c_router)
                 for vrf in c_data["vrfs"]:
                     vni = vrf.setdefault("vni", None)
                     del_vni = vrf.setdefault("no_vni", None)
@@ -1521,12 +1592,12 @@ def create_vrf_cfg(tgen, topo, input_dict=None, build=False):
                                     )
                                     rnode.run(cmd)
 
-                    if vni:
+                    if vni and not vni_in_model:
                         config_data.append("vrf {}".format(vrf["name"]))
                         cmd = "vni {}".format(vni)
                         config_data.append(cmd)
 
-                    if del_vni:
+                    if del_vni and not vni_in_model:
                         config_data.append("vrf {}".format(vrf["name"]))
                         cmd = "no vni {}".format(del_vni)
                         config_data.append(cmd)
@@ -1537,6 +1608,8 @@ def create_vrf_cfg(tgen, topo, input_dict=None, build=False):
         result = create_common_configurations(
             tgen, config_data_dict, "vrf", build=build
         )
+        if result is True:
+            result = _vni_to_model(tgen, input_dict, build)
 
     except InvalidCLIError:
         # Traceback
@@ -1545,6 +1618,35 @@ def create_vrf_cfg(tgen, topo, input_dict=None, build=False):
         return errormsg
 
     return result
+
+
+def _vni_in_model(tgen, rname):
+    """True when the VNIs of rname's JSON VRFs are model data only: with
+    bgpd the VNI is the tenant's L3VNI, and zebra refuses a VNI that is
+    also a VRF's l3vni-id (a VNI has one owner)."""
+    return tgen.net[rname].daemons.get("bgpd") == 1
+
+
+def _vni_to_model(tgen, input_dict, build):
+    """The VNIs of create_vrf_cfg()'s input as model data: the L3VNI of
+    the tenant in the EVPN domain (lib/bgp_model_config.py), kept for a
+    build or committed."""
+    from lib import bgp_model_config
+
+    for rname, data in input_dict.items():
+        vrfs = [v for v in data.get("vrfs", []) if v.get("vni") or v.get("no_vni")]
+        if not vrfs or not _vni_in_model(tgen, rname):
+            continue
+        state = bgp_model_config.router_state(tgen, rname, build)
+        doc, removes = bgp_model_config.vni_edits(vrfs, state)
+        if build:
+            bgp_model_config.keep_start(tgen, rname, doc, removes)
+            continue
+        result = bgp_model_config.commit(tgen, rname, doc, removes)
+        if result is not True:
+            logger.error("create_vrf_cfg: %s", result)
+            return result
+    return True
 
 
 def create_interface_in_kernel(
@@ -1672,9 +1774,7 @@ def create_interface_in_kernel_linux(
         rnode.run(cmd)
 
 
-def create_address_on_interface_linux(
-    tgen, dut, name, ip_addr, vrf=None, netmask=None
-):
+def create_address_on_interface_linux(tgen, dut, name, ip_addr, vrf=None, netmask=None):
     """Add an IP address to an existing Linux interface."""
 
     rnode = tgen.gears[dut]
@@ -1689,9 +1789,7 @@ def create_address_on_interface_linux(
         rnode.run(cmd)
 
 
-def delete_address_on_interface_linux(
-    tgen, dut, name, ip_addr, vrf=None, netmask=None
-):
+def delete_address_on_interface_linux(tgen, dut, name, ip_addr, vrf=None, netmask=None):
     """Remove an IP address from an existing Linux interface."""
 
     rnode = tgen.gears[dut]
@@ -2471,7 +2569,7 @@ def create_static_routes(tgen, input_dict, build=False):
 def create_prefix_lists(tgen, input_dict, build=False):
     """
     Create ip prefix lists as per the config provided in input
-    JSON or input_dict
+    JSON or input_dict, as model data of mgmtd (lib/policy_model.py)
     Parameters
     ----------
     * `tgen` : Topogen object
@@ -2511,76 +2609,15 @@ def create_prefix_lists(tgen, input_dict, build=False):
     """
 
     logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
-    result = False
-    try:
-        config_data_dict = {}
+    from lib import policy_model
 
-        for router in input_dict.keys():
-            if "prefix_lists" not in input_dict[router]:
-                errormsg = "prefix_lists not present in input_dict"
-                logger.debug(errormsg)
-                continue
-
-            config_data = []
-            prefix_lists = input_dict[router]["prefix_lists"]
-            for addr_type, prefix_data in prefix_lists.items():
-                if not check_address_types(addr_type):
-                    continue
-
-                for prefix_name, prefix_list in prefix_data.items():
-                    for prefix_dict in prefix_list:
-                        if "action" not in prefix_dict or "network" not in prefix_dict:
-                            errormsg = "'action' or network' missing in" " input_dict"
-                            return errormsg
-
-                        network_addr = prefix_dict["network"]
-                        action = prefix_dict["action"]
-                        le = prefix_dict.setdefault("le", None)
-                        ge = prefix_dict.setdefault("ge", None)
-                        seqid = prefix_dict.setdefault("seqid", None)
-                        del_action = prefix_dict.setdefault("delete", False)
-                        if seqid is None:
-                            seqid = get_seq_id("prefix_lists", router, prefix_name)
-                        else:
-                            set_seq_id("prefix_lists", router, seqid, prefix_name)
-
-                        if addr_type == "ipv4":
-                            protocol = "ip"
-                        else:
-                            protocol = "ipv6"
-
-                        cmd = "{} prefix-list {} seq {} {} {}".format(
-                            protocol, prefix_name, seqid, action, network_addr
-                        )
-                        if le:
-                            cmd = "{} le {}".format(cmd, le)
-                        if ge:
-                            cmd = "{} ge {}".format(cmd, ge)
-
-                        if del_action:
-                            cmd = "no {}".format(cmd)
-
-                        config_data.append(cmd)
-            if config_data:
-                config_data_dict[router] = config_data
-
-        result = create_common_configurations(
-            tgen, config_data_dict, "prefix_list", build=build
-        )
-
-    except InvalidCLIError:
-        # Traceback
-        errormsg = traceback.format_exc()
-        logger.error(errormsg)
-        return errormsg
-
-    logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
-    return result
+    return policy_model.configure(tgen, "prefix_lists", input_dict, build)
 
 
 def create_route_maps(tgen, input_dict, build=False):
     """
-    Create route-map on the devices as per the arguments passed
+    Create route-map on the devices as per the arguments passed, as model
+    data of mgmtd (lib/policy_model.py)
     Parameters
     ----------
     * `tgen` : Topogen object
@@ -2658,310 +2695,10 @@ def create_route_maps(tgen, input_dict, build=False):
     errormsg(str) or True
     """
 
-    result = False
     logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
-    input_dict = deepcopy(input_dict)
-    try:
-        rmap_data_dict = {}
+    from lib import policy_model
 
-        for router in input_dict.keys():
-            if "route_maps" not in input_dict[router]:
-                logger.debug("route_maps not present in input_dict")
-                continue
-            rmap_data = []
-            for rmap_name, rmap_value in input_dict[router]["route_maps"].items():
-                for rmap_dict in rmap_value:
-                    del_action = rmap_dict.setdefault("delete", False)
-
-                    if del_action:
-                        rmap_data.append("no route-map {}".format(rmap_name))
-                        continue
-
-                    if "action" not in rmap_dict:
-                        errormsg = "action not present in input_dict"
-                        logger.error(errormsg)
-                        return False
-
-                    rmap_action = rmap_dict.setdefault("action", "deny")
-
-                    seq_id = rmap_dict.setdefault("seq_id", None)
-                    if seq_id is None:
-                        seq_id = get_seq_id("route_maps", router, rmap_name)
-                    else:
-                        set_seq_id("route_maps", router, seq_id, rmap_name)
-
-                    rmap_data.append(
-                        "route-map {} {} {}".format(rmap_name, rmap_action, seq_id)
-                    )
-
-                    if "continue" in rmap_dict:
-                        continue_to = rmap_dict["continue"]
-                        if continue_to:
-                            rmap_data.append("on-match goto {}".format(continue_to))
-                        else:
-                            logger.error(
-                                "In continue, 'route-map entry "
-                                "sequence number' is not provided"
-                            )
-                            return False
-
-                    if "goto" in rmap_dict:
-                        go_to = rmap_dict["goto"]
-                        if go_to:
-                            rmap_data.append("on-match goto {}".format(go_to))
-                        else:
-                            logger.error(
-                                "In goto, 'Goto Clause number' is not" " provided"
-                            )
-                            return False
-
-                    if "call" in rmap_dict:
-                        call_rmap = rmap_dict["call"]
-                        if call_rmap:
-                            rmap_data.append("call {}".format(call_rmap))
-                        else:
-                            logger.error(
-                                "In call, 'destination Route-Map' is" " not provided"
-                            )
-                            return False
-
-                    # Verifying if SET criteria is defined
-                    if "set" in rmap_dict:
-                        set_data = rmap_dict["set"]
-                        ipv4_data = set_data.setdefault("ipv4", {})
-                        ipv6_data = set_data.setdefault("ipv6", {})
-                        local_preference = set_data.setdefault("locPrf", None)
-                        metric = set_data.setdefault("metric", None)
-                        metric_type = set_data.setdefault("metric-type", None)
-                        as_path = set_data.setdefault("path", {})
-                        weight = set_data.setdefault("weight", None)
-                        community = set_data.setdefault("community", {})
-                        large_community = set_data.setdefault("large_community", {})
-                        large_comm_list = set_data.setdefault("large_comm_list", {})
-                        set_action = set_data.setdefault("set_action", None)
-                        nexthop = set_data.setdefault("nexthop", None)
-                        origin = set_data.setdefault("origin", None)
-                        ext_comm_list = set_data.setdefault("extcommunity", {})
-                        metrictype = set_data.setdefault("metric-type", None)
-
-                        # Local Preference
-                        if local_preference:
-                            rmap_data.append(
-                                "set local-preference {}".format(local_preference)
-                            )
-
-                        # Metric-Type
-                        if metrictype:
-                            rmap_data.append("set metric-type {}\n".format(metrictype))
-
-                        # Metric
-                        if metric:
-                            del_comm = set_data.setdefault("delete", None)
-                            if del_comm:
-                                rmap_data.append("no set metric {}".format(metric))
-                            else:
-                                rmap_data.append("set metric {}".format(metric))
-
-                        # Origin
-                        if origin:
-                            rmap_data.append("set origin {} \n".format(origin))
-
-                        # AS Path Prepend
-                        if as_path:
-                            as_num = as_path.setdefault("as_num", None)
-                            as_action = as_path.setdefault("as_action", None)
-                            if as_action and as_num:
-                                rmap_data.append(
-                                    "set as-path {} {}".format(as_action, as_num)
-                                )
-
-                        # Community
-                        if community:
-                            num = community.setdefault("num", None)
-                            comm_action = community.setdefault("action", None)
-                            if num:
-                                cmd = "set community {}".format(num)
-                                if comm_action:
-                                    cmd = "{} {}".format(cmd, comm_action)
-                                rmap_data.append(cmd)
-                            else:
-                                logger.error("In community, AS Num not" " provided")
-                                return False
-
-                        if large_community:
-                            num = large_community.setdefault("num", None)
-                            comm_action = large_community.setdefault("action", None)
-                            if num:
-                                cmd = "set large-community {}".format(num)
-                                if comm_action:
-                                    cmd = "{} {}".format(cmd, comm_action)
-
-                                rmap_data.append(cmd)
-                            else:
-                                logger.error(
-                                    "In large_community, AS Num not" " provided"
-                                )
-                                return False
-                        if large_comm_list:
-                            comm_id = large_comm_list.setdefault("id", None)
-                            del_comm = large_comm_list.setdefault("delete", None)
-                            if comm_id and del_comm:
-                                cmd = "set large-comm-list delete {}".format(comm_id)
-                                rmap_data.append(cmd)
-                            else:
-                                logger.error("In large_comm_list 'id' not" " provided")
-                                return False
-
-                        if ext_comm_list:
-                            rt = ext_comm_list.setdefault("rt", None)
-                            del_comm = ext_comm_list.setdefault("delete", None)
-                            if rt:
-                                cmd = "set extcommunity rt {}".format(rt)
-                                if del_comm:
-                                    cmd = "{} delete".format(cmd)
-
-                                rmap_data.append(cmd)
-                            else:
-                                logger.debug("In ext_comm_list 'rt' not" " provided")
-                                return False
-
-                        # Weight
-                        if weight:
-                            rmap_data.append("set weight {}".format(weight))
-                        if ipv6_data:
-                            nexthop = ipv6_data.setdefault("nexthop", None)
-                            if nexthop:
-                                rmap_data.append("set ipv6 next-hop {}".format(nexthop))
-
-                    # Adding MATCH and SET sequence to RMAP if defined
-                    if "match" in rmap_dict:
-                        match_data = rmap_dict["match"]
-                        ipv4_data = match_data.setdefault("ipv4", {})
-                        ipv6_data = match_data.setdefault("ipv6", {})
-                        community = match_data.setdefault("community_list", {})
-                        large_community = match_data.setdefault("large_community", {})
-                        large_community_list = match_data.setdefault(
-                            "large_community_list", {}
-                        )
-
-                        metric = match_data.setdefault("metric", None)
-                        source_vrf = match_data.setdefault("source-vrf", None)
-
-                        if ipv4_data:
-                            # fetch prefix list data from rmap
-                            prefix_name = ipv4_data.setdefault("prefix_lists", None)
-                            if prefix_name:
-                                rmap_data.append(
-                                    "match ip address"
-                                    " prefix-list {}".format(prefix_name)
-                                )
-
-                            # fetch tag data from rmap
-                            tag = ipv4_data.setdefault("tag", None)
-                            if tag:
-                                rmap_data.append("match tag {}".format(tag))
-
-                            # fetch large community data from rmap
-                            large_community_list = ipv4_data.setdefault(
-                                "large_community_list", {}
-                            )
-                            large_community = match_data.setdefault(
-                                "large_community", {}
-                            )
-
-                        if ipv6_data:
-                            prefix_name = ipv6_data.setdefault("prefix_lists", None)
-                            if prefix_name:
-                                rmap_data.append(
-                                    "match ipv6 address"
-                                    " prefix-list {}".format(prefix_name)
-                                )
-
-                            # fetch tag data from rmap
-                            tag = ipv6_data.setdefault("tag", None)
-                            if tag:
-                                rmap_data.append("match tag {}".format(tag))
-
-                            # fetch large community data from rmap
-                            large_community_list = ipv6_data.setdefault(
-                                "large_community_list", {}
-                            )
-                            large_community = match_data.setdefault(
-                                "large_community", {}
-                            )
-
-                        if community:
-                            if "id" not in community:
-                                logger.error(
-                                    "'id' is mandatory for "
-                                    "community-list in match"
-                                    " criteria"
-                                )
-                                return False
-                            cmd = "match community {}".format(community["id"])
-                            exact_match = community.setdefault("exact_match", False)
-                            if exact_match:
-                                cmd = "{} exact-match".format(cmd)
-
-                            rmap_data.append(cmd)
-                        if large_community:
-                            if "id" not in large_community:
-                                logger.error(
-                                    "'id' is mandatory for "
-                                    "large-community-list in match "
-                                    "criteria"
-                                )
-                                return False
-                            cmd = "match large-community {}".format(
-                                large_community["id"]
-                            )
-                            exact_match = large_community.setdefault(
-                                "exact_match", False
-                            )
-                            if exact_match:
-                                cmd = "{} exact-match".format(cmd)
-                            rmap_data.append(cmd)
-                        if large_community_list:
-                            if "id" not in large_community_list:
-                                logger.error(
-                                    "'id' is mandatory for "
-                                    "large-community-list in match "
-                                    "criteria"
-                                )
-                                return False
-                            cmd = "match large-community {}".format(
-                                large_community_list["id"]
-                            )
-                            exact_match = large_community_list.setdefault(
-                                "exact_match", False
-                            )
-                            if exact_match:
-                                cmd = "{} exact-match".format(cmd)
-                            rmap_data.append(cmd)
-
-                        if source_vrf:
-                            cmd = "match source-vrf {}".format(source_vrf)
-                            rmap_data.append(cmd)
-
-                        if metric:
-                            cmd = "match metric {}".format(metric)
-                            rmap_data.append(cmd)
-
-            if rmap_data:
-                rmap_data_dict[router] = rmap_data
-
-        result = create_common_configurations(
-            tgen, rmap_data_dict, "route_maps", build=build
-        )
-
-    except InvalidCLIError:
-        # Traceback
-        errormsg = traceback.format_exc()
-        logger.error(errormsg)
-        return errormsg
-
-    logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
-    return result
+    return policy_model.configure(tgen, "route_maps", input_dict, build)
 
 
 def delete_route_maps(tgen, input_dict):
@@ -3004,6 +2741,7 @@ def create_bgp_community_lists(tgen, input_dict, build=False):
     * `tgen` : Topogen object
     * `input_dict` : Input dict data, required when configuring from testcase
     * `build` : Only for initial setup phase this is set as True.
+    The lists become model data of mgmtd (lib/policy_model.py).
     Usage
     -----
     input_dict_1 = {
@@ -3023,63 +2761,9 @@ def create_bgp_community_lists(tgen, input_dict, build=False):
     result = create_bgp_community_lists(tgen, input_dict_1)
     """
 
-    result = False
-    logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
-    input_dict = deepcopy(input_dict)
-    try:
-        config_data_dict = {}
+    from lib import policy_model
 
-        for router in input_dict.keys():
-            if "bgp_community_lists" not in input_dict[router]:
-                errormsg = "bgp_community_lists not present in input_dict"
-                logger.debug(errormsg)
-                continue
-
-            config_data = []
-
-            community_list = input_dict[router]["bgp_community_lists"]
-            for community_dict in community_list:
-                del_action = community_dict.setdefault("delete", False)
-                community_type = community_dict.setdefault("community_type", None)
-                action = community_dict.setdefault("action", None)
-                value = community_dict.setdefault("value", "")
-                large = community_dict.setdefault("large", None)
-                name = community_dict.setdefault("name", None)
-                if large:
-                    cmd = "bgp large-community-list"
-                else:
-                    cmd = "bgp community-list"
-
-                if not large and not (community_type and action and value):
-                    errormsg = (
-                        "community_type, action and value are "
-                        "required in bgp_community_list"
-                    )
-                    logger.error(errormsg)
-                    return False
-
-                cmd = "{} {} {} {} {}".format(cmd, community_type, name, action, value)
-
-                if del_action:
-                    cmd = "no {}".format(cmd)
-
-                config_data.append(cmd)
-
-            if config_data:
-                config_data_dict[router] = config_data
-
-        result = create_common_configurations(
-            tgen, config_data_dict, "bgp_community_list", build=build
-        )
-
-    except InvalidCLIError:
-        # Traceback
-        errormsg = traceback.format_exc()
-        logger.error(errormsg)
-        return errormsg
-
-    logger.debug("Exiting lib API: {}".format(sys._getframe().f_code.co_name))
-    return result
+    return policy_model.configure(tgen, "bgp_community_lists", input_dict, build)
 
 
 def shutdown_bringup_interface(tgen, dut, intf_name, ifaceaction=False):

@@ -263,6 +263,50 @@ static ssize_t printfrr_quote(struct fbuf *buf, struct printfrr_eargs *ea,
 	return ret;
 }
 
+printfrr_ext_autoreg_p("SJ", printfrr_json_str);
+static ssize_t printfrr_json_str(struct fbuf *buf, struct printfrr_eargs *ea, const void *vptr)
+{
+	ssize_t len = printfrr_ext_len(ea);
+	const uint8_t *pos = vptr;
+	const uint8_t *end;
+	ssize_t ret = 0;
+
+	if (!pos)
+		return bputs(buf, "null");
+	if (len < 0)
+		len = strlen((const char *)pos);
+	end = pos + len;
+
+	ret += bputch(buf, '"');
+	for (; pos < end; pos++) {
+		switch (*pos) {
+		case '"':
+		case '\\':
+			ret += bputch(buf, '\\');
+			ret += bputch(buf, *pos);
+			continue;
+		case '\n':
+			ret += bputs(buf, "\\n");
+			continue;
+		case '\r':
+			ret += bputs(buf, "\\r");
+			continue;
+		case '\t':
+			ret += bputs(buf, "\\t");
+			continue;
+		}
+		/* the other control characters, RFC 8259 7.; the rest as it is */
+		if (*pos < 0x20) {
+			ret += bputs(buf, "\\u00");
+			ret += bputhex(buf, *pos);
+			continue;
+		}
+		ret += bputch(buf, *pos);
+	}
+	ret += bputch(buf, '"');
+	return ret;
+}
+
 printfrr_ext_autoreg_p("SA", printfrr_str_array);
 static ssize_t printfrr_str_array(struct fbuf *buf, struct printfrr_eargs *ea, const void *vptr)
 {

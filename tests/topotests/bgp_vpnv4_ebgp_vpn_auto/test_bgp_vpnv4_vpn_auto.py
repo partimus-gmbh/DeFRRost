@@ -31,6 +31,7 @@ from lib.bgpcheck import (
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edits_ok
 
 # Required to instantiate the topology builder class.
 
@@ -46,13 +47,12 @@ def build_topo(tgen):
     tgen.add_router("r2")
     tgen.add_router("r3")
 
-
     for i in range(6):
         switch = tgen.add_switch("s{0}".format(i))
         switch.add_link(tgen.gears["r1"])
         switch.add_link(tgen.gears["r2"])
 
-    #create a singiluar link between R2 -- R3
+    # create a singiluar link between R2 -- R3
     switch = tgen.add_switch("s6")
     switch.add_link(tgen.gears["r1"])
     switch.add_link(tgen.gears["r3"])
@@ -60,7 +60,6 @@ def build_topo(tgen):
     for i in range(7, 9):
         switch = tgen.add_switch("s{0}".format(i))
         switch.add_link(tgen.gears["r3"])
-
 
 
 def _populate_iface():
@@ -91,6 +90,7 @@ def _populate_iface():
                 output = tgen.net[rname].cmd(formatted)
                 logger.info("output: " + output)
 
+
 def setup_module(mod):
     "Sets up the pytest environment"
     if not topotest.platform_has_vrf():
@@ -103,7 +103,7 @@ def setup_module(mod):
     _populate_iface()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Initialize all routers.
     tgen.start_router()
@@ -126,24 +126,30 @@ def test_labelpool_release():
         pytest.skip(tgen.errors)
 
     # Just waiting for BGP VPN session to converge
-    logger.info("Waiting for BGP VPN sessions to converge and label pools to get initialised")
+    logger.info(
+        "Waiting for BGP VPN sessions to converge and label pools to get initialised"
+    )
     router = tgen.gears["r1"]
 
     def _bgp_converge():
-        output = json.loads(
-            router.vtysh_cmd("show bgp labelpool summary json")
-        )
-        expected = {"ledger":5,"inUse":5,"requests":0,"labelChunks":1,"pending":0,"reconnects":1}
+        output = json.loads(router.vtysh_cmd("show bgp labelpool summary json"))
+        expected = {
+            "ledger": 5,
+            "inUse": 5,
+            "requests": 0,
+            "labelChunks": 1,
+            "pending": 0,
+            "reconnects": 1,
+        }
         return topotest.json_cmp(output, expected)
 
     test_func = functools.partial(_bgp_converge)
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "Failed to see BGP Labelpool initialised"
 
-
     # checking the initial label pool chunk's free labels
     logger.info("checking the initial label pool chunk's free labels")
-    expected = [{"first":80,"last":207,"size":128,"numberFree":123}]
+    expected = [{"first": 80, "last": 207, "size": 128, "numberFree": 123}]
     test_func = functools.partial(
         topotest.router_json_cmp,
         router,
@@ -154,20 +160,19 @@ def test_labelpool_release():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assertmsg = '"{}" JSON output mismatches'.format(router.name)
     assert result is None, assertmsg
-
 
     # Test case : check whether label got released or not
     logger.info(
         "Remove multiple vpn session and check whether label got released or no"
     )
-    router.vtysh_cmd(
-        """
-        configure terminal
-        no router bgp 65500 vrf vrf1
-        no router bgp 65500 vrf vrf2
-        """
+    edits_ok(
+        router,
+        [
+            ("delete", "/frr-services:services/l3vpn[name='vrf2']/frr-bgp:bgp", None),
+            ("delete", "/frr-services:services/l3vpn[name='vrf1']/frr-bgp:bgp", None),
+        ],
     )
-    expected = [{"first":80,"last":207,"size":128,"numberFree":125}]
+    expected = [{"first": 80, "last": 207, "size": 128, "numberFree": 125}]
     test_func = functools.partial(
         topotest.router_json_cmp,
         router,
@@ -178,7 +183,6 @@ def test_labelpool_release():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assertmsg = '"{}" JSON output mismatches'.format(router.name)
     assert result is None, assertmsg
-
 
 
 def test_memory_leak():

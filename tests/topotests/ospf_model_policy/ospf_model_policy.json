@@ -1,0 +1,49 @@
+{
+    "ipv4base": "10.0.0.0",
+    "ipv4mask": 24,
+    "link_ip_start": {"ipv4": "10.0.0.0", "v4mask": 24},
+    "lo_prefix": {"ipv4": "1.0.", "v4mask": 32},
+    "routers": {
+        "r1": {
+            "links": {
+                "r2": {
+                    "ipv4": "auto",
+                    "ospf": {"area": "0.0.0.0", "hello_interval": 1, "dead_interval": 4}
+                }
+            },
+            "ospf": {
+                "router_id": "100.1.1.1",
+                "neighbors": {"r2": {}},
+                "redistribute": [{"redist_type": "static", "route_map": "RM"}]
+            },
+            "static_routes": [
+                {"network": "10.0.20.1/32", "next_hop": "Null0"},
+                {"network": "10.0.20.2/32", "next_hop": "Null0"}
+            ],
+            "prefix_lists": {
+                "ipv4": {
+                    "PL": [{"seqid": 10, "network": "10.0.20.1/32", "action": "permit"}]
+                }
+            },
+            "route_maps": {
+                "RM": [
+                    {
+                        "action": "permit",
+                        "seq_id": 10,
+                        "match": {"ipv4": {"prefix_lists": "PL"}},
+                        "set": {"metric": 50}
+                    }
+                ]
+            }
+        },
+        "r2": {
+            "links": {
+                "r1": {
+                    "ipv4": "auto",
+                    "ospf": {"area": "0.0.0.0", "hello_interval": 1, "dead_interval": 4}
+                }
+            },
+            "ospf": {"router_id": "100.1.1.2", "neighbors": {"r1": {}}}
+        }
+    }
+}

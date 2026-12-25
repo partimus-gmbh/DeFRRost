@@ -39,5 +39,15 @@ extern void cfg_stored_cases_instance_graceful(void);
 extern void cfg_stored_cases_instance_timers(void);
 extern void cfg_stored_cases_instance_process(void);
 extern void cfg_stored_cases_instance_lifecycle(void);
+/* the groups of the neighbor area */
+extern void cfg_stored_cases_neighbor_flags(void);
+extern void cfg_stored_cases_neighbor_transport(void);
+extern void cfg_stored_cases_neighbor_lifecycle(void);
+extern void cfg_stored_cases_neighbor_graceful(void);
+/* the groups of the address-family commands */
+extern void cfg_stored_cases_af_flags(void);
+extern void cfg_stored_cases_af_filters(void);
+extern void cfg_stored_cases_af_networks(void);
+extern void cfg_stored_cases_af_redistribute(void);
 
 #endif /* _FRR_TEST_BGP_CFG_STORED_H */

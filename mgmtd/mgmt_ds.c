@@ -22,9 +22,14 @@
 struct mgmt_ds_ctx {
 	enum mgmt_ds_id ds_id;
 
-	bool locked;
-	uint64_t txn_locked;	 /* lock held by txn */
-	uint64_t vty_session_id; /* Owner of the lock or 0 */
+	/*
+	 * The write locks, one per CLI engine: each covers the modules its
+	 * engine owns (lib/model_driven.h), so the sessions of the two engines
+	 * do not exclude each other. Session 0 is mgmtd itself.
+	 */
+	bool locked[CLI_ENGINE_COUNT];
+	uint64_t lock_session[CLI_ENGINE_COUNT];
+	uint64_t txn_locked; /* lock held by txn, for every engine */
 
 	bool config_ds;
 
@@ -85,80 +90,6 @@ static int mgmt_ds_dump_in_memory(struct mgmt_ds_ctx *ds_ctx,
 
 	return 0;
 }
-
-static int ds_copy(struct mgmt_ds_ctx *dst, struct mgmt_ds_ctx *src)
-{
-	if (!src || !dst)
-		return -1;
-
-	_dbg("Replacing %s with %s", mgmt_ds_id2name(dst->ds_id), mgmt_ds_id2name(src->ds_id));
-
-	if (src->config_ds && dst->config_ds)
-		nb_config_replace(dst->root.cfg_root, src->root.cfg_root, true);
-	else {
-		assert(!src->config_ds && !dst->config_ds);
-		if (dst->root.dnode_root)
-			yang_dnode_free(dst->root.dnode_root);
-		dst->root.dnode_root = yang_dnode_dup(src->root.dnode_root);
-	}
-
-	return 0;
-}
-
-static int ds_merge(struct mgmt_ds_ctx *dst, struct mgmt_ds_ctx *src)
-{
-	int ret;
-
-	if (!src || !dst)
-		return -1;
-
-	_dbg("Merging DS %d with %d", dst->ds_id, src->ds_id);
-	if (src->config_ds && dst->config_ds)
-		ret = nb_config_merge(dst->root.cfg_root, src->root.cfg_root,
-				      true);
-	else {
-		assert(!src->config_ds && !dst->config_ds);
-		ret = lyd_merge_siblings(&dst->root.dnode_root,
-					 src->root.dnode_root, 0);
-	}
-	if (ret != 0) {
-		_log_err("merge failed with err: %d", ret);
-		return ret;
-	}
-
-	return 0;
-}
-
-static int mgmt_ds_load_cfg_from_file(const char *filepath,
-				      struct lyd_node **dnode)
-{
-	LY_ERR ret;
-
-	*dnode = NULL;
-	ret = lyd_parse_data_path(ly_native_ctx, filepath, LYD_JSON,
-				  LYD_PARSE_NO_STATE | LYD_PARSE_STRICT,
-				  LYD_VALIDATE_NO_STATE, dnode);
-
-	if (ret != LY_SUCCESS) {
-		if (*dnode)
-			yang_dnode_free(*dnode);
-		return -1;
-	}
-
-	return 0;
-}
-
-void mgmt_ds_reset_candidate(void)
-{
-	struct lyd_node *dnode = mm->candidate_ds->root.cfg_root->dnode;
-
-	if (dnode)
-		yang_dnode_free(dnode);
-
-	dnode = yang_dnode_new(ly_native_ctx, true);
-	mm->candidate_ds->root.cfg_root->dnode = dnode;
-}
-
 
 int mgmt_ds_init(struct mgmt_master *m)
 {
@@ -228,27 +159,34 @@ bool mgmt_ds_is_config(struct mgmt_ds_ctx *ds_ctx)
 	return ds_ctx->config_ds;
 }
 
-bool mgmt_ds_is_locked(struct mgmt_ds_ctx *ds_ctx, uint64_t *session_id, uint64_t *txn_id)
+bool mgmt_ds_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint64_t *session_id,
+		       uint64_t *txn_id)
 {
 	if (!ds_ctx)
 		return false;
 
-	if (ds_ctx->locked && session_id)
-		*session_id = ds_ctx->vty_session_id;
+	if (ds_ctx->locked[engine] && session_id)
+		*session_id = ds_ctx->lock_session[engine];
 	if (ds_ctx->txn_locked && txn_id)
 		*txn_id = ds_ctx->txn_locked;
 
-	return ds_ctx->locked || ds_ctx->txn_locked;
+	return ds_ctx->locked[engine] || ds_ctx->txn_locked;
 }
 
-int mgmt_ds_lock(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id)
+bool mgmt_ds_engine_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine)
+{
+	return ds_ctx && ds_ctx->locked[engine];
+}
+
+int mgmt_ds_lock(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint64_t session_id)
 {
 	assert(ds_ctx);
 
-	if (ds_ctx->locked) {
-		_log_err("LOCK already taken on DS:%s by session-id %" PRIu64
+	if (ds_ctx->locked[engine]) {
+		_log_err("LOCK already taken on DS:%s engine %s by session-id %" PRIu64
 			 " (requesting session-id %" PRIu64 ")",
-			 mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->vty_session_id, session_id);
+			 mgmt_ds_id2name(ds_ctx->ds_id), cli_engine_name(engine),
+			 ds_ctx->lock_session[engine], session_id);
 		return -EBUSY;
 	}
 	if (ds_ctx->txn_locked) {
@@ -257,31 +195,56 @@ int mgmt_ds_lock(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id)
 			 mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->txn_locked, session_id);
 		return -EBUSY;
 	}
-	_dbg("LOCK on DS:%s for session-id %" PRIu64, mgmt_ds_id2name(ds_ctx->ds_id), session_id);
+	_dbg("LOCK on DS:%s engine %s for session-id %" PRIu64, mgmt_ds_id2name(ds_ctx->ds_id),
+	     cli_engine_name(engine), session_id);
 
-	ds_ctx->locked = true;
-	ds_ctx->vty_session_id = session_id;
+	ds_ctx->locked[engine] = true;
+	ds_ctx->lock_session[engine] = session_id;
 	return 0;
 }
 
-void mgmt_ds_unlock(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id)
+void mgmt_ds_unlock(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint64_t session_id)
 {
 	assert(ds_ctx);
-	if (!ds_ctx->locked)
-		_log_err("unlock on unlocked in DS:%s last session-id %" PRIu64,
-			 mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->vty_session_id);
+	if (!ds_ctx->locked[engine])
+		_log_err("unlock on unlocked in DS:%s engine %s last session-id %" PRIu64,
+			 mgmt_ds_id2name(ds_ctx->ds_id), cli_engine_name(engine),
+			 ds_ctx->lock_session[engine]);
 	else {
-		assert(ds_ctx->vty_session_id == session_id);
-		_dbg("releasing lock on DS:%s for session-id %" PRIu64,
-		     mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->vty_session_id);
+		assert(ds_ctx->lock_session[engine] == session_id);
+		_dbg("releasing lock on DS:%s engine %s for session-id %" PRIu64,
+		     mgmt_ds_id2name(ds_ctx->ds_id), cli_engine_name(engine),
+		     ds_ctx->lock_session[engine]);
 	}
 
-	ds_ctx->locked = 0;
-	ds_ctx->vty_session_id = MGMTD_SESSION_ID_NONE;
+	ds_ctx->locked[engine] = false;
+	ds_ctx->lock_session[engine] = MGMTD_SESSION_ID_NONE;
 
 	if (ds_ctx->txn_locked)
 		_dbg("TXN-LOCK remains on DS:%s for txn-id %" PRIu64,
 		     mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->txn_locked);
+}
+
+int mgmt_ds_lock_all(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id)
+{
+	enum cli_engine engine, taken;
+
+	FOREACH_CLI_ENGINE (engine) {
+		if (mgmt_ds_lock(ds_ctx, engine, session_id) == 0)
+			continue;
+		for (taken = CLI_ENGINE_LEGACY; taken < engine; taken++)
+			mgmt_ds_unlock(ds_ctx, taken, session_id);
+		return -EBUSY;
+	}
+	return 0;
+}
+
+void mgmt_ds_unlock_all(struct mgmt_ds_ctx *ds_ctx, uint64_t session_id)
+{
+	enum cli_engine engine;
+
+	FOREACH_CLI_ENGINE (engine)
+		mgmt_ds_unlock(ds_ctx, engine, session_id);
 }
 
 bool mgmt_ds_is_txn_locked(struct mgmt_ds_ctx *ds_ctx, uint64_t *txn_id)
@@ -308,8 +271,7 @@ uint64_t mgmt_ds_txn_lock(struct mgmt_ds_ctx *ds_ctx, uint64_t txn_id)
 			  mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->txn_locked);
 		return 0;
 	}
-	_dbg("TXN-LOCK on DS:%s session-id: %" PRIu64 " txn-id: %" PRIu64,
-	     mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->vty_session_id, txn_id);
+	_dbg("TXN-LOCK on DS:%s txn-id: %" PRIu64, mgmt_ds_id2name(ds_ctx->ds_id), txn_id);
 	ds_ctx->txn_locked = txn_id;
 	return 0;
 }
@@ -318,37 +280,33 @@ void mgmt_ds_txn_unlock(struct mgmt_ds_ctx *ds_ctx, uint64_t txn_id)
 {
 	assert(ds_ctx);
 	if (ds_ctx->txn_locked && ds_ctx->txn_locked != txn_id) {
-		_log_err("TXN-UNLOCK: txn lock held on DS:%s by session-id: %" PRIu64
-			 " txn-id: %" PRIu64 " not txn-id: %" PRIu64,
-			 mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->vty_session_id,
-			 ds_ctx->txn_locked, txn_id);
+		_log_err("TXN-UNLOCK: txn lock held on DS:%s by txn-id: %" PRIu64
+			 " not txn-id: %" PRIu64,
+			 mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->txn_locked, txn_id);
 		return;
 	}
 	if (!ds_ctx->txn_locked)
-		_log_warn("TXN-UNLOCK of unlocked on DS:%s session-id: %" PRIu64
-			  " txn-id: %" PRIu64,
-			  mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->vty_session_id, txn_id);
+		_log_warn("TXN-UNLOCK of unlocked on DS:%s txn-id: %" PRIu64,
+			  mgmt_ds_id2name(ds_ctx->ds_id), txn_id);
 	else
-		_dbg("TXN-UNLOCK on DS:%s session-id: %" PRIu64 " txn-id: %" PRIu64,
-		     mgmt_ds_id2name(ds_ctx->ds_id), ds_ctx->vty_session_id, txn_id);
+		_dbg("TXN-UNLOCK on DS:%s txn-id: %" PRIu64, mgmt_ds_id2name(ds_ctx->ds_id),
+		     txn_id);
 	ds_ctx->txn_locked = 0;
 }
 
-void mgmt_ds_restore_nb_config(struct mgmt_ds_ctx *ds_ctx, struct nb_config *backup)
+void mgmt_ds_set_config(struct mgmt_ds_ctx *ds_ctx, struct nb_config *config, bool updt_cmt_rec)
 {
 	assert(ds_ctx->config_ds);
-	nb_config_replace(ds_ctx->root.cfg_root, backup, false);
+	nb_config_replace(ds_ctx->root.cfg_root, config, true);
+	if (updt_cmt_rec && ds_ctx->ds_id == MGMTD_DS_RUNNING)
+		mgmt_history_new_record(ds_ctx);
 }
 
-int mgmt_ds_copy_dss(struct mgmt_ds_ctx *dst, struct mgmt_ds_ctx *src, bool updt_cmt_rec)
+void mgmt_ds_copy_engines(struct mgmt_ds_ctx *dst, const struct nb_config *src,
+			  unsigned int engines)
 {
-	if (ds_copy(dst, src) != 0)
-		return -1;
-
-	if (updt_cmt_rec && dst->ds_id == MGMTD_DS_RUNNING)
-		mgmt_history_new_record(dst);
-
-	return 0;
+	assert(dst->config_ds);
+	nb_config_copy_engines(dst->root.cfg_root, src, engines);
 }
 
 int mgmt_ds_dump_ds_to_file(char *file_name, struct mgmt_ds_ctx *ds_ctx)
@@ -486,34 +444,6 @@ int mgmt_ds_delete_data_nodes(struct mgmt_ds_ctx *ds_ctx, const char *xpath)
 	return 0;
 }
 
-int mgmt_ds_load_config_from_file(struct mgmt_ds_ctx *dst,
-				  const char *file_path, bool merge)
-{
-	struct lyd_node *iter;
-	struct mgmt_ds_ctx parsed;
-
-	if (!dst)
-		return -1;
-
-	if (mgmt_ds_load_cfg_from_file(file_path, &iter) != 0) {
-		_log_err("Failed to load config from the file %s", file_path);
-		return -1;
-	}
-
-	parsed.root.cfg_root = nb_config_new(iter);
-	parsed.config_ds = true;
-	parsed.ds_id = dst->ds_id;
-
-	if (merge)
-		ds_merge(dst, &parsed);
-	else
-		ds_copy(dst, &parsed);
-
-	nb_config_free(parsed.root.cfg_root);
-
-	return 0;
-}
-
 int mgmt_ds_iter_data(enum mgmt_ds_id ds_id, struct nb_config *root, const char *base_xpath,
 		      void (*mgmt_ds_node_iter_fn)(const char *xpath, struct lyd_node *node,
 						   struct nb_node *nb_node, void *ctx),
@@ -595,8 +525,9 @@ void mgmt_ds_dump_tree(struct vty *vty, struct mgmt_ds_ctx *ds_ctx,
 
 void mgmt_ds_status_write_one(struct vty *vty, struct mgmt_ds_ctx *ds_ctx)
 {
-	uint64_t session_id = 0;
-	uint64_t txn_id = 0;
+	enum cli_engine engine;
+	uint64_t session_id;
+	uint64_t txn_id;
 	bool locked;
 
 	if (!ds_ctx) {
@@ -604,13 +535,18 @@ void mgmt_ds_status_write_one(struct vty *vty, struct mgmt_ds_ctx *ds_ctx)
 		return;
 	}
 
-	locked = mgmt_ds_is_locked(ds_ctx, &session_id, &txn_id);
 	vty_out(vty, "  DS: %s\n", mgmt_ds_id2name(ds_ctx->ds_id));
 	vty_out(vty, "    DS-Hndl: \t\t\t%p\n", ds_ctx);
 	vty_out(vty, "    Config: \t\t\t%s\n",
 		ds_ctx->config_ds ? "True" : "False");
-	vty_out(vty, "    Locked: \t\t\t%s Session-ID: %" PRIu64 " Txn-ID: %" PRIu64 "\n",
-		locked ? "True" : "False", session_id, txn_id);
+	FOREACH_CLI_ENGINE (engine) {
+		session_id = txn_id = 0;
+		locked = mgmt_ds_is_locked(ds_ctx, engine, &session_id, &txn_id);
+		vty_out(vty,
+			"    Locked: \t\t\t%s Session-ID: %" PRIu64 " Txn-ID: %" PRIu64
+			" Engine: %s\n",
+			locked ? "True" : "False", session_id, txn_id, cli_engine_name(engine));
+	}
 }
 
 void mgmt_ds_status_write(struct vty *vty)

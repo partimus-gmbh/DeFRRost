@@ -39,6 +39,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.ospf6d]
 
@@ -189,13 +190,39 @@ def test_modify_routemap_no_forwarding():
     logger.info("Modifying route-map to remove forwarding-address")
 
     # Modify route-map on R1 - remove forwarding-address, only set metric
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        no route-map REDIS_MAP permit 10
-        route-map REDIS_MAP permit 10
-         set metric 200
-        """
+    edits_ok(
+        r1,
+        [
+            (
+                "delete",
+                "/frr-route-map:lib/route-map[name='REDIS_MAP']/entry[sequence='10']/set-action[action='frr-ospf6-route-map:forwarding-address']",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "REDIS_MAP",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "set-action": [
+                                            {
+                                                "action": "frr-route-map:set-metric",
+                                                "rmap-set-action": {"value": 200},
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
 
     # Wait for LSA to be updated (sequence number should increment)
@@ -246,12 +273,32 @@ def test_explicitly_clear_forwarding():
     logger.info("Explicitly setting forwarding-address to :: in route-map")
 
     # Set forwarding address explicitly to :: (unspecified)
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        route-map REDIS_MAP permit 10
-         set forwarding-address ::
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "REDIS_MAP",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-ospf6-route-map:forwarding-address",
+                                        "rmap-set-action": {
+                                            "frr-ospf6-route-map:ipv6-address": "::"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # Wait for LSA to be updated after route-map change
@@ -305,13 +352,36 @@ def test_change_forwarding_address():
     logger.info("Changing forwarding-address to a new value (2001:db8:eeee::1)")
 
     # Change forwarding address to a new value
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        route-map REDIS_MAP permit 10
-         set forwarding-address 2001:db8:eeee::1
-         set metric 300
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "REDIS_MAP",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-ospf6-route-map:forwarding-address",
+                                        "rmap-set-action": {
+                                            "frr-ospf6-route-map:ipv6-address": "2001:db8:eeee::1"
+                                        },
+                                    },
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 300},
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # Wait for LSA to be updated (sequence number should increment)
@@ -370,13 +440,36 @@ def test_change_forwarding_to_unspecified():
     logger.info("Changing forwarding-address from 2001:db8:eeee::1 to ::")
 
     # Change forwarding address to :: (unspecified)
-    r1.vtysh_cmd(
-        """
-        configure terminal
-        route-map REDIS_MAP permit 10
-         set forwarding-address ::
-         set metric 400
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "REDIS_MAP",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-ospf6-route-map:forwarding-address",
+                                        "rmap-set-action": {
+                                            "frr-ospf6-route-map:ipv6-address": "::"
+                                        },
+                                    },
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 400},
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     # Wait for LSA to be updated (sequence number should increment)

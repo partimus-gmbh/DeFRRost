@@ -5277,6 +5277,24 @@ void bgp_attr_extcom_tunnel_type(struct attr *attr,
 	return;
 }
 
+/*
+ * Address family of the next hop sent to peer in afi/safi: the session's
+ * for IPv4 with extended next hop and for the link-state family, the
+ * family itself where there is no next hop, else the attribute's.
+ */
+static afi_t bgp_packet_nexthop_afi(struct peer *peer, afi_t afi, safi_t safi,
+				    const struct attr *attr)
+{
+	if (afi == AFI_IP && (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST ||
+			      safi == SAFI_MPLS_VPN || safi == SAFI_MULTICAST))
+		return peer_cap_enhe(peer, afi, safi) ? AFI_IP6 : AFI_IP;
+	if (safi == SAFI_FLOWSPEC || safi == SAFI_UNREACH)
+		return afi;
+	if (safi == SAFI_BGP_LS)
+		return bgp_ls_nexthop_afi(peer);
+	return BGP_NEXTHOP_AFI_FROM_NHLEN(attr->mp_nexthop_len);
+}
+
 size_t bgp_packet_mpattr_start(struct stream *s, struct peer *peer, afi_t afi,
 			       safi_t safi, struct bpacket_attr_vec_arr *vecarr,
 			       struct attr *attr)
@@ -5299,19 +5317,7 @@ size_t bgp_packet_mpattr_start(struct stream *s, struct peer *peer, afi_t afi,
 	stream_putw(s, pkt_afi);  /* AFI */
 	stream_putc(s, pkt_safi); /* SAFI */
 
-	/* Nexthop AFI */
-	if (afi == AFI_IP
-	    && (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST
-		|| safi == SAFI_MPLS_VPN || safi == SAFI_MULTICAST))
-		nh_afi = peer_cap_enhe(peer, afi, safi) ? AFI_IP6 : AFI_IP;
-	else if (safi == SAFI_FLOWSPEC || safi == SAFI_UNREACH)
-		nh_afi = afi;
-	else if (safi == SAFI_BGP_LS)
-		nh_afi = CHECK_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV6)
-				 ? AFI_IP6
-				 : AFI_IP;
-	else
-		nh_afi = BGP_NEXTHOP_AFI_FROM_NHLEN(attr->mp_nexthop_len);
+	nh_afi = bgp_packet_nexthop_afi(peer, afi, safi, attr);
 
 	/* Nexthop */
 	bpacket_attr_vec_arr_set_vec(vecarr, BGP_ATTR_VEC_NH, s, attr);
@@ -5415,10 +5421,18 @@ size_t bgp_packet_mpattr_start(struct stream *s, struct peer *peer, afi_t afi,
 			stream_putc(s, 0); /* no nexthop for flowspec */
 			break;
 		case SAFI_BGP_LS:
-			stream_putc(s, attr->mp_nexthop_len);
-			stream_put(s, &attr->mp_nexthop_global, IPV6_MAX_BYTELEN);
-			if (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL)
+			/*
+			 * The family comes from the session, so the attribute
+			 * may have arrived with an IPv4 next hop or none.
+			 */
+			if (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL) {
+				stream_putc(s, BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL);
+				stream_put(s, &attr->mp_nexthop_global, IPV6_MAX_BYTELEN);
 				stream_put(s, &attr->mp_nexthop_local, IPV6_MAX_BYTELEN);
+			} else {
+				stream_putc(s, BGP_ATTR_NHLEN_IPV6_GLOBAL);
+				stream_put(s, &attr->mp_nexthop_global, IPV6_MAX_BYTELEN);
+			}
 			break;
 		case SAFI_UNREACH:
 			stream_putc(s, 0); /* no nexthop for unreachability */
@@ -5448,8 +5462,8 @@ size_t bgp_packet_mpattr_start(struct stream *s, struct peer *peer, afi_t afi,
 	return sizep;
 }
 
-static void bgp_packet_nhc(struct stream *s, struct peer *peer, afi_t afi, safi_t safi,
-			   struct attr *attr, struct bgp_path_info *bpi)
+static void bgp_packet_nhc(struct stream *s, struct bpacket_attr_vec_arr *vecarr, struct peer *peer,
+			   afi_t afi, safi_t safi, struct attr *attr, struct bgp_path_info *bpi)
 {
 	size_t sizep;
 	iana_afi_t pkt_afi = IANA_AFI_IPV4;
@@ -5459,6 +5473,7 @@ static void bgp_packet_nhc(struct stream *s, struct peer *peer, afi_t afi, safi_
 	uint16_t total;
 	struct bgp_nhc *nhc = bgp_attr_get_nhc(attr);
 	const struct prefix *prefix = NULL;
+	bool forwarded;
 
 	if (!bpi)
 		return;
@@ -5466,13 +5481,25 @@ static void bgp_packet_nhc(struct stream *s, struct peer *peer, afi_t afi, safi_
 	if (bgp_path_info_mpath_count(bpi->net) < 2 && !nhc)
 		return;
 
+	/*
+	 * An NHC is forwarded or made here. Forwarded: the TLVs received from
+	 * the previous hop, with the next hop they were received for, which
+	 * the receiver no longer matches once this router puts itself as next
+	 * hop: this router does not vouch for them. Made here: only the TLVs
+	 * this router generates (the next-next-hop nodes of its multipath
+	 * list, the BGPID of a route it originates), with the next hop each
+	 * peer is sent.
+	 */
+	forwarded = nhc && bpi->peer != peer->bgp->peer_self &&
+		    bgp_path_info_mpath_count(bpi->net) < 2;
+
 	prefix = bgp_dest_get_prefix(bpi->net);
 
 	total = bgp_path_info_mpath_count(bpi->net) * IPV4_MAX_BYTELEN;
 	total += IPV4_MAX_BYTELEN; /* Next-hop BGP ID */
 
 	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS | BGP_ATTR_FLAG_EXTLEN |
-			       bgp_attr_partial(attr, BGP_ATTR_NHC));
+			       (forwarded ? bgp_attr_partial(attr, BGP_ATTR_NHC) : 0));
 	stream_putc(s, BGP_ATTR_NHC);
 	sizep = stream_get_endp(s);
 	stream_putw(s, 0);
@@ -5483,18 +5510,21 @@ static void bgp_packet_nhc(struct stream *s, struct peer *peer, afi_t afi, safi_
 	stream_putw(s, pkt_afi);
 	stream_putc(s, pkt_safi);
 
-	if (afi == AFI_IP && (safi == SAFI_UNICAST || safi == SAFI_LABELED_UNICAST ||
-			      safi == SAFI_MPLS_VPN || safi == SAFI_MULTICAST))
-		nh_afi = peer_cap_enhe(peer, afi, safi) ? AFI_IP6 : AFI_IP;
-	else if (safi == SAFI_FLOWSPEC)
-		nh_afi = afi;
-	else
-		nh_afi = BGP_NEXTHOP_AFI_FROM_NHLEN(attr->mp_nexthop_len);
+	nh_afi = bgp_packet_nexthop_afi(peer, afi, safi, attr);
 
-	if (nh_afi == AFI_IP) {
+	if (forwarded) {
+		stream_putc(s, nhc->nh_length);
+		if (nhc->nh_length == IPV4_MAX_BYTELEN)
+			stream_put_in_addr(s, &nhc->nh_ipv4);
+		else
+			stream_put(s, &nhc->nh_ipv6, IPV6_MAX_BYTELEN);
+	} else if (nh_afi == AFI_IP) {
+		/* the per-peer formatting writes the next hop it sends here */
+		bpacket_attr_vec_arr_set_vec(vecarr, BGP_ATTR_VEC_NHC, s, NULL);
 		stream_putc(s, IPV4_MAX_BYTELEN);
 		stream_put_ipv4(s, attr->nexthop.s_addr);
 	} else {
+		bpacket_attr_vec_arr_set_vec(vecarr, BGP_ATTR_VEC_NHC, s, NULL);
 		stream_putc(s, IPV6_MAX_BYTELEN);
 		stream_put(s, &attr->mp_nexthop_global, IPV6_MAX_BYTELEN);
 	}
@@ -5526,8 +5556,8 @@ static void bgp_packet_nhc(struct stream *s, struct peer *peer, afi_t afi, safi_
 	}
 	/* End NNHN TLV */
 
-	/* Other TLVs */
-	if (nhc) {
+	/* Other TLVs: received ones only forwarded, never beside the NNHN */
+	if (nhc && (forwarded || bpi->peer == peer->bgp->peer_self)) {
 		struct bgp_nhc_tlv *tlv = NULL;
 
 		for (tlv = nhc->tlvs; tlv; tlv = tlv->next) {
@@ -5540,6 +5570,19 @@ static void bgp_packet_nhc(struct stream *s, struct peer *peer, afi_t afi, safi_
 		}
 	}
 	/* Other TLVs */
+
+	/*
+	 * Towards peers that take a link-local next hop only (an update group
+	 * holds no other), an NHC made here carries this router's link-local
+	 * address, which a receiver accepts only beside a BGPID TLV.
+	 */
+	if (!forwarded && nh_afi == AFI_IP6 && PEER_HAS_LINK_LOCAL_CAPABILITY(peer) &&
+	    !(nhc && bpi->peer == peer->bgp->peer_self &&
+	      bgp_nhc_tlv_find(nhc, BGP_ATTR_NHC_TLV_BGPID))) {
+		stream_putw(s, BGP_ATTR_NHC_TLV_BGPID);
+		stream_putw(s, IPV4_MAX_BYTELEN);
+		stream_put_in_addr(s, &peer->bgp->router_id);
+	}
 
 	stream_putw_at(s, sizep, (stream_get_endp(s) - sizep) - 2);
 }
@@ -6447,7 +6490,7 @@ bgp_size_t bgp_packet_attribute(struct bgp *bgp, struct peer *peer, struct strea
 
 	/* draft-ietf-idr-entropy-label */
 	if (peergroup_flag_check(peer, PEER_FLAG_SEND_NHC_ATTRIBUTE))
-		bgp_packet_nhc(s, peer, afi, safi, attr, bpi);
+		bgp_packet_nhc(s, vecarr, peer, afi, safi, attr, bpi);
 
 	/* Unknown transit attribute. */
 	struct transit *transit = bgp_attr_get_transit(attr);
@@ -6720,151 +6763,14 @@ void bgp_dump_routes_attr(struct stream *s, struct bgp_path_info *bpi,
 	stream_putw_at(s, cp, len);
 }
 
-void bgp_path_attribute_discard_vty(struct vty *vty, struct peer *peer,
-				    const char *discard_attrs, bool set)
+/*
+ * The name of a path attribute type as the table of this file has it, for
+ * the texts of the path-attribute commands of a neighbor
+ * (bgp_neighbor_cfg.c).
+ */
+const char *bgp_path_attribute_type_name(uint8_t type)
 {
-	int i, num_attributes;
-	char **attributes;
-	afi_t afi;
-	safi_t safi;
-
-
-	/* If `no` command specified without arbitrary attributes,
-	 * then flush all.
-	 */
-	if (!discard_attrs) {
-		for (i = 1; i <= BGP_ATTR_MAX; i++)
-			peer->discard_attrs[i] = false;
-		goto discard_soft_clear;
-	}
-
-	if (discard_attrs) {
-		frrstr_split(discard_attrs, " ", &attributes, &num_attributes);
-
-		if (set)
-			for (i = 1; i <= BGP_ATTR_MAX; i++)
-				peer->discard_attrs[i] = false;
-
-		for (i = 0; i < num_attributes; i++) {
-			uint8_t attr_num = strtoul(attributes[i], NULL, 10);
-
-			XFREE(MTYPE_TMP, attributes[i]);
-
-			/* Some of the attributes, just can't be ignored.
-			 *
-			 * OTC is in this list because RFC 9234 forbids the
-			 * operator from altering the route leak prevention
-			 * procedures. Discarding it on ingress would let a
-			 * Provider or an RS accept a leaked route.
-			 */
-			if (attr_num == BGP_ATTR_ORIGIN || attr_num == BGP_ATTR_AS_PATH ||
-			    attr_num == BGP_ATTR_NEXT_HOP || attr_num == BGP_ATTR_MULTI_EXIT_DISC ||
-			    attr_num == BGP_ATTR_MP_REACH_NLRI ||
-			    attr_num == BGP_ATTR_MP_UNREACH_NLRI ||
-			    attr_num == BGP_ATTR_EXT_COMMUNITIES || attr_num == BGP_ATTR_OTC) {
-				vty_out(vty,
-					"%% Can't discard path-attribute %s, ignoring.\n",
-					lookup_msg(attr_str, attr_num, NULL));
-				continue;
-			}
-
-			/* Ignore local-pref, originator-id, cluster-list only
-			 * for eBGP.
-			 */
-			if (peer->sort != BGP_PEER_EBGP &&
-			    (attr_num == BGP_ATTR_LOCAL_PREF ||
-			     attr_num == BGP_ATTR_ORIGINATOR_ID ||
-			     attr_num == BGP_ATTR_CLUSTER_LIST)) {
-				vty_out(vty,
-					"%% Can discard path-attribute %s only for eBGP, ignoring.\n",
-					lookup_msg(attr_str, attr_num, NULL));
-				continue;
-			}
-
-			peer->discard_attrs[attr_num] = set;
-		}
-		XFREE(MTYPE_TMP, attributes);
-	discard_soft_clear:
-		/* Configuring path attributes to be discarded will trigger
-		 * an inbound Route Refresh to ensure that the routing table
-		 * is up to date.
-		 */
-		FOREACH_AFI_SAFI (afi, safi)
-			peer_clear_soft(peer, afi, safi, BGP_CLEAR_SOFT_IN);
-	}
-}
-
-void bgp_path_attribute_withdraw_vty(struct vty *vty, struct peer *peer,
-				     const char *withdraw_attrs, bool set)
-{
-	int i, num_attributes;
-	char **attributes;
-	afi_t afi;
-	safi_t safi;
-
-	/* If `no` command specified without arbitrary attributes,
-	 * then flush all.
-	 */
-	if (!withdraw_attrs) {
-		for (i = 1; i <= BGP_ATTR_MAX; i++)
-			peer->withdraw_attrs[i] = false;
-		goto withdraw_soft_clear;
-	}
-
-	if (withdraw_attrs) {
-		frrstr_split(withdraw_attrs, " ", &attributes, &num_attributes);
-
-		if (set)
-			for (i = 1; i <= BGP_ATTR_MAX; i++)
-				peer->withdraw_attrs[i] = false;
-
-		for (i = 0; i < num_attributes; i++) {
-			uint8_t attr_num = strtoul(attributes[i], NULL, 10);
-
-			XFREE(MTYPE_TMP, attributes[i]);
-
-			/* Some of the attributes, just can't be ignored.
-			 *
-			 * OTC is in this list because RFC 9234 forbids the
-			 * operator from altering the route leak prevention
-			 * procedures.
-			 */
-			if (attr_num == BGP_ATTR_ORIGIN || attr_num == BGP_ATTR_AS_PATH ||
-			    attr_num == BGP_ATTR_NEXT_HOP || attr_num == BGP_ATTR_MULTI_EXIT_DISC ||
-			    attr_num == BGP_ATTR_MP_REACH_NLRI ||
-			    attr_num == BGP_ATTR_MP_UNREACH_NLRI ||
-			    attr_num == BGP_ATTR_EXT_COMMUNITIES || attr_num == BGP_ATTR_OTC) {
-				vty_out(vty,
-					"%% Can't treat-as-withdraw path-attribute %s, ignoring.\n",
-					lookup_msg(attr_str, attr_num, NULL));
-				continue;
-			}
-
-			/* Ignore local-pref, originator-id, cluster-list only
-			 * for eBGP.
-			 */
-			if (peer->sort != BGP_PEER_EBGP &&
-			    (attr_num == BGP_ATTR_LOCAL_PREF ||
-			     attr_num == BGP_ATTR_ORIGINATOR_ID ||
-			     attr_num == BGP_ATTR_CLUSTER_LIST)) {
-				vty_out(vty,
-					"%% Can treat-as-withdraw path-attribute %s only for eBGP, ignoring.\n",
-					lookup_msg(attr_str, attr_num, NULL));
-				continue;
-			}
-
-			peer->withdraw_attrs[attr_num] = set;
-		}
-		XFREE(MTYPE_TMP, attributes);
-	withdraw_soft_clear:
-		/* Configuring path attributes to be treated as withdraw will
-		 * trigger
-		 * an inbound Route Refresh to ensure that the routing table
-		 * is up to date.
-		 */
-		FOREACH_AFI_SAFI (afi, safi)
-			peer_clear_soft(peer, afi, safi, BGP_CLEAR_SOFT_IN);
-	}
+	return lookup_msg(attr_str, type, NULL);
 }
 
 enum bgp_attr_parse_ret bgp_attr_ignore(struct peer *peer, uint8_t type)

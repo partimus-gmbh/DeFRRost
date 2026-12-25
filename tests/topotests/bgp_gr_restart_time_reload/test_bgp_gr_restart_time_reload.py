@@ -6,14 +6,14 @@
 #
 
 """
-Check that re-applying `bgp graceful-restart restart-time` with the value it
+Check that re-applying the graceful-restart restart-time with the value it
 already has does not reset the BGP sessions.
 
-`show running-config` hides the restart-time when it matches the default, so
-frr-reload.py sees the line in the config file but not in the running config
-and replays it on every single reload. The CLI handler used to unconditionally
-re-advertise the Graceful Restart capability, which for peers without dynamic
-capability support means tearing the session down.
+The running configuration hides the restart-time when it matches the
+default, so a config file that spells it out makes frr-reload.py hand the
+value to mgmtd, and a model bgpd gets the leaf set to the value it already
+runs. Re-advertising the Graceful Restart capability for it would, for peers
+without dynamic capability support, mean tearing the session down.
 """
 
 import os
@@ -49,7 +49,10 @@ def setup_module(mod):
     tgen.start_topology()
 
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -109,14 +112,20 @@ def test_bgp_gr_restart_time_reload():
     # `write terminal` never emits the restart-time when it's the default one,
     # so add it by hand - this is exactly what a hand-written config looks like.
     config = r1.cmd_raises("vtysh -c 'write terminal no-header'")
+    head, sep, section = config.partition("\nyang-config json\n")
+    assert sep, "No YANG section in the running configuration:\n" + config
+    data = json.loads(section)
+    bgp = [
+        l3vpn["frr-bgp:bgp"]
+        for l3vpn in data["frr-services:services"]["l3vpn"]
+        if l3vpn["name"] == "default"
+    ][0]
     assert (
-        "bgp graceful-restart restart-time" not in config
+        "restart-time" not in bgp["graceful-restart"]
     ), "Default restart-time is unexpectedly shown in the running configuration"
 
-    config = config.replace(
-        "router bgp 65001\n",
-        "router bgp 65001\n bgp graceful-restart restart-time 120\n",
-    )
+    bgp["graceful-restart"]["restart-time"] = 120
+    config = head + sep + json.dumps(data, indent=2) + "\n"
 
     reload_conf = os.path.join(str(r1.net.rundir), "reload.conf")
     with open(reload_conf, "w") as fd:

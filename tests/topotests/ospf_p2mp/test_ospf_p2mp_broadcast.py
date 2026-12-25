@@ -21,6 +21,7 @@ from lib.topolog import logger
 from lib.common_config import (
     step,
 )
+from lib.mgmt_edit import edit_ok
 
 
 """
@@ -372,11 +373,28 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     )
     assert neighbor_filter_cfg == " ip ospf neighbor-filter nbr-filter", assertmsg
 
-    step("Verify non-existent neighbor-filter is not applied to r1 interfaces")
-    verify_p2mp_interface(tgen, "r1", 3, 3, delay_reflood, "N/A")
+    step("Verify a neighbor-filter naming an absent prefix-list admits no neighbor")
+    verify_p2mp_neighbor_missing(tgen, "r1", "2.2.2.2")
+    verify_p2mp_neighbor_missing(tgen, "r1", "3.3.3.3")
+    verify_p2mp_neighbor_missing(tgen, "r1", "4.4.4.4")
 
     step("Add nbr-filter prefix-list configuration to r1")
-    r1.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 200 permit any")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [{"sequence": 200, "action": "permit", "any": [None]}],
+                    }
+                ]
+            }
+        },
+    )
 
     step(
         "Verify neighbor-filter is now applied to r1 interface and neighbors still adjacent"
@@ -384,7 +402,28 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     verify_p2mp_interface(tgen, "r1", 3, 3, delay_reflood, "nbr-filter")
 
     step("Add nbr-filter prefix-list configuration to block r4")
-    r1.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 10 deny 10.1.0.4/32")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "deny",
+                                "ipv4-prefix": "10.1.0.4/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
 
     step(
         "Verify neighbor-filter is now applied to r1 interface and r4 is no longer adjacent"
@@ -396,7 +435,28 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     verify_p2mp_route(tgen, "r1", "10.1.4.0/24", 24, "10.1.0.2", "r1-eth0")
 
     step("Add nbr-filter prefix-list configuration to block r2")
-    r1.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 20 deny 10.1.0.2/32")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "action": "deny",
+                                "ipv4-prefix": "10.1.0.2/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
 
     step(
         "Verify neighbor-filter is now applied to r1 interface and r2 is no longer adjacent"
@@ -431,14 +491,24 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     verify_p2mp_neighbor_missing(tgen, "r1", "4.4.4.4")
 
     step("Remove nbr-filter prefix-list configuration to block r2 and verify neighbor")
-    r1.vtysh_cmd("conf t\nno ip prefix-list nbr-filter seq 20")
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-filter:lib/prefix-list[type='ipv4'][name='nbr-filter']/entry[sequence='20']",
+    )
     verify_p2mp_interface(tgen, "r1", 2, 2, delay_reflood, "nbr-filter")
     verify_p2mp_neighbor(
         tgen, "r1", "2.2.2.2", "Full/DROther", "10.1.0.2", "r1-eth0:10.1.0.1"
     )
 
-    step("Delete nbr-filter prefix-list and verify neighbors are present")
-    r1.vtysh_cmd("conf t\nno ip prefix-list nbr-filter")
+    step("Delete nbr-filter prefix-list and verify no neighbor is admitted")
+    edit_ok(r1, "delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='nbr-filter']")
+    verify_p2mp_neighbor_missing(tgen, "r1", "2.2.2.2")
+    verify_p2mp_neighbor_missing(tgen, "r1", "3.3.3.3")
+    verify_p2mp_neighbor_missing(tgen, "r1", "4.4.4.4")
+
+    step("Remove the neighbor filter and verify neighbors are present")
+    r1.vtysh_cmd("conf t\ninterface r1-eth0\nno ip ospf neighbor-filter")
     verify_p2mp_interface(tgen, "r1", 3, 3, delay_reflood, "N/A")
 
 
@@ -481,22 +551,208 @@ def test_p2mp_broadcast_neighbor_filter_delay_reflood():
 
     step("Recreate a partial P2MP mesh with neighbor filters")
     step("Add nbr-filter prefix-list configuration to block r4")
-    r1.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 30 permit any")
-    r1.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 10 deny 10.1.0.3/32")
-    r1.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 20 deny 10.1.0.4/32")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [{"sequence": 30, "action": "permit", "any": [None]}],
+                    }
+                ]
+            }
+        },
+    )
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "deny",
+                                "ipv4-prefix": "10.1.0.3/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "action": "deny",
+                                "ipv4-prefix": "10.1.0.4/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd("conf t\ninterface r1-eth0\nip ospf neighbor-filter nbr-filter")
 
-    r2.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 30 permit any")
-    r2.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 10 deny 10.1.0.4/32")
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [{"sequence": 30, "action": "permit", "any": [None]}],
+                    }
+                ]
+            }
+        },
+    )
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "deny",
+                                "ipv4-prefix": "10.1.0.4/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r2.vtysh_cmd("conf t\ninterface r2-eth0\nip ospf neighbor-filter nbr-filter")
 
-    r3.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 30 permit any")
-    r3.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 10 deny 10.1.0.1/32")
+    edit_ok(
+        r3,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [{"sequence": 30, "action": "permit", "any": [None]}],
+                    }
+                ]
+            }
+        },
+    )
+    edit_ok(
+        r3,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "deny",
+                                "ipv4-prefix": "10.1.0.1/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r3.vtysh_cmd("conf t\ninterface r3-eth0\nip ospf neighbor-filter nbr-filter")
 
-    r4.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 30 permit any")
-    r4.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 10 deny 10.1.0.1/32")
-    r4.vtysh_cmd("conf t\nip prefix-list nbr-filter seq 20 deny 10.1.0.2/32")
+    edit_ok(
+        r4,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [{"sequence": 30, "action": "permit", "any": [None]}],
+                    }
+                ]
+            }
+        },
+    )
+    edit_ok(
+        r4,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "deny",
+                                "ipv4-prefix": "10.1.0.1/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
+    edit_ok(
+        r4,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "nbr-filter",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "action": "deny",
+                                "ipv4-prefix": "10.1.0.2/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r4.vtysh_cmd("conf t\ninterface r4-eth0\nip ospf neighbor-filter nbr-filter")
 
     step(

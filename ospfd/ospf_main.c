@@ -159,6 +159,9 @@ FRR_DAEMON_INFO(ospfd, OSPF,
 	.vty_port = OSPF_VTY_PORT,
 	.proghelp = "Implementation of the OSPFv2 routing protocol.",
 
+	/* the route-maps and the access- and prefix-lists come from mgmtd */
+	.flags = FRR_POLICY_BACKEND,
+
 	.signals = ospf_signals,
 	.n_signals = array_size(ospf_signals),
 
@@ -273,7 +276,8 @@ int main(int argc, char **argv)
 	ospf_debug_init();
 	ospf_vrf_init();
 
-	access_list_init();
+	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	access_list_init_new(true);
 	prefix_list_init();
 	keychain_init();
 

@@ -49,6 +49,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd]
 
@@ -74,7 +75,7 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
     tgen.start_router()
 
 
@@ -165,13 +166,27 @@ def test_ospf_nssa_type7_recovery_bgp():
     #    forwarding address exists; the Type-7 origination attempt fails to
     #    build a forwarding address.
     logger.info("advertising a BGP prefix while the NSSA interface is down")
-    r4.vtysh_cmd(
-        "configure terminal\n"
-        "ip route 172.16.20.0/24 Null0\n"
-        "router bgp 65004\n"
-        "address-family ipv4 unicast\n"
-        "network 172.16.20.0/24\n"
-        "end"
+    r4.vtysh_cmd("configure terminal\nip route 172.16.20.0/24 Null0")
+    edit_ok(
+        r4,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "network": [{"prefix": "172.16.20.0/24"}]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
     _, result = topotest.run_and_expect(_r1_has_bgp_route, None, count=30, wait=1)
     assert result is None, "r1 did not learn the BGP route"

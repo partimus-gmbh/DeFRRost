@@ -295,13 +295,47 @@ static bool zebra_evpn_prefix_in(const struct prefix *ps, const struct prefix *p
 	return false;
 }
 
+struct zebra_evpn_subnet_find {
+	const struct zebra_evpn *self;
+	vrf_id_t vrf_id;
+	const struct prefix *p;
+	bool found;
+};
+
+static void zebra_evpn_subnet_find_one(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_evpn_subnet_find *find = arg;
+	const struct zebra_evpn *zevpn = bucket->data;
+
+	if (zevpn != find->self && zevpn->subnets_vrf_id == find->vrf_id &&
+	    zebra_evpn_prefix_in(zevpn->subnets, find->p))
+		find->found = true;
+}
+
+/*
+ * Whether another VNI than self advertises p into the VRF vrf_id: BGP
+ * holds one route per VRF and prefix, so a prefix two bridge domains
+ * advertise is deleted when the last one stops.
+ */
+static bool zebra_evpn_subnet_held_elsewhere(const struct zebra_evpn *self, vrf_id_t vrf_id,
+					     const struct prefix *p)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	struct zebra_evpn_subnet_find find = { .self = self, .vrf_id = vrf_id, .p = p };
+
+	if (zvrf && zvrf->evpn_table)
+		hash_iterate(zvrf->evpn_table, zebra_evpn_subnet_find_one, &find);
+	return find.found;
+}
+
 void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 {
 	struct prefix *want = NULL, *p;
 	struct connected *c;
 	bool moved = zevpn->subnets_vrf_id != zevpn->vrf_id;
 
-	if (zevpn->advertise_subnet && zevpn->svi_if) {
+	/* an SVI in another tenant's VRF announces nothing there */
+	if (zevpn->advertise_subnet && zevpn->svi_if && zebra_evpn_in_owner_vrf(zevpn)) {
 		frr_each (if_connected, zevpn->svi_if->connected, c) {
 			struct prefix q;
 
@@ -318,7 +352,9 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 		}
 	}
 	darr_foreach_p (zevpn->subnets, p)
-		if (moved || !zebra_evpn_prefix_in(want, p))
+		if ((moved || !zebra_evpn_prefix_in(want, p)) &&
+		    /* the last producer deletes it */
+		    !zebra_evpn_subnet_held_elsewhere(zevpn, zevpn->subnets_vrf_id, p))
 			ip_prefix_send_to_client(zevpn->subnets_vrf_id, p,
 						 ZEBRA_IP_PREFIX_ROUTE_DEL);
 	darr_foreach_p (want, p)
@@ -327,6 +363,52 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 	darr_free(zevpn->subnets);
 	zevpn->subnets = want;
 	zevpn->subnets_vrf_id = zevpn->vrf_id;
+}
+
+/*
+ * zevpn ends (zebra_evpn_del()): each prefix it holds is sent as deleted
+ * unless another EVPN still produces it. zevpn is out of the table
+ * already, the walk does not count it.
+ */
+static void zebra_evpn_subnets_withdraw(struct zebra_evpn *zevpn)
+{
+	struct prefix *p;
+
+	darr_foreach_p (zevpn->subnets, p)
+		if (!zebra_evpn_subnet_held_elsewhere(zevpn, zevpn->subnets_vrf_id, p))
+			ip_prefix_send_to_client(zevpn->subnets_vrf_id, p,
+						 ZEBRA_IP_PREFIX_ROUTE_DEL);
+}
+
+void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn)
+{
+	struct prefix *p;
+
+	darr_foreach_p (zevpn->subnets, p)
+		ip_prefix_send_to_client(zevpn->subnets_vrf_id, p, ZEBRA_IP_PREFIX_ROUTE_ADD);
+}
+
+void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
+{
+	struct interface *ifp = zevpn->vxlan_if;
+	struct zebra_if *zif = ifp ? ifp->info : NULL;
+	bool ready = zebra_evpn_send_to_client_ok(zevpn);
+
+	/* as zevpn_build_vni_hash_table() announces it */
+	if (!zif || !if_is_operative(ifp) || !zif->brslave_info.br_if)
+		return;
+	zebra_evpn_send_add_to_client(zevpn);
+	/*
+	 * The ES-EVIs: a first add evaluates and sends them
+	 * (zebra_evpn_update_all_es()); after it, a READY ES-EVI is sent
+	 * again, which no evaluation does (the flag does not change).
+	 */
+	if (ready)
+		zebra_evpn_es_evi_resend_ready(zevpn);
+	zebra_evpn_send_mac_list_to_client(zevpn);
+	zebra_evpn_send_neigh_to_client(zevpn);
+	zebra_evpn_adv_schedule(zevpn, true /* replay */);
+	zebra_evpn_subnets_resend(zevpn);
 }
 
 bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi)
@@ -342,11 +424,26 @@ bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi)
 		listnode_delete(zl3vni->l2vnis, zevpn);
 	zevpn->svi_if = svi;
 	zevpn->vrf_id = vrf_id;
-	zl3vni = svi ? zl3vni_from_vrf(vrf_id) : NULL;
-	if (zl3vni)
-		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
+	zebra_evpn_l3vni_membership_sync(zevpn);
 	zebra_evpn_subnets_sync(zevpn);
 	return true;
+}
+
+bool zebra_evpn_l3vni_member(const struct zebra_evpn *zevpn)
+{
+	return zevpn->svi_if && zebra_evpn_in_owner_vrf(zevpn);
+}
+
+void zebra_evpn_l3vni_membership_sync(struct zebra_evpn *zevpn)
+{
+	struct zebra_l3vni *zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
+
+	if (!zl3vni)
+		return;
+	if (zebra_evpn_l3vni_member(zevpn))
+		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
+	else
+		listnode_delete(zl3vni->l2vnis, zevpn);
 }
 
 /* Callback for per-NS ifp walk */
@@ -389,8 +486,28 @@ done:
 		return ZNS_WALK_CONTINUE;
 
 	zevpn = zebra_evpn_lookup(vni_id);
+	/*
+	 * the EVPN of its bound device only: a device whose VNI has none
+	 * bound to it reaches nothing, another port may
+	 */
+	if (!zevpn || zevpn->vxlan_if != tmp_if)
+		return ZNS_WALK_CONTINUE;
 	in_param->zevpn = zevpn;
 	return ZNS_WALK_STOP;
+}
+
+/*
+ * The EVPN of vni reached from the bridge br_if and its VLAN vid, through
+ * its bound device only (zebra_vxlan_bound_via()).
+ */
+static struct zebra_evpn *zebra_evpn_bridge_vlan_lookup(vni_t vni, struct interface *br_if,
+							vlanid_t vid)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+
+	if (zevpn && zebra_vxlan_bound_via(zevpn->vxlan_if, vni, br_if, vid))
+		return zevpn;
+	return NULL;
 }
 
 /*
@@ -412,7 +529,7 @@ struct zebra_evpn *zebra_evpn_map_vlan(struct interface *ifp,
 	if (IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(zif)) {
 		vni_id = zebra_l2_bridge_if_vni_find(zif, vid);
 		if (vni_id)
-			return zebra_evpn_lookup(vni_id);
+			return zebra_evpn_bridge_vlan_lookup(vni_id, br_if, vid);
 
 		/* Don't need to search in this case. The walk below resolves
 		 * the VNI with zebra_vxlan_if_access_vlan_vni_find(), which
@@ -470,6 +587,12 @@ done:
 		return ZNS_WALK_CONTINUE;
 
 	zevpn = zebra_evpn_lookup(vni_id);
+	/*
+	 * the EVPN of its bound device only: a device whose VNI has none
+	 * bound to it reaches nothing, another port may
+	 */
+	if (!zevpn || zevpn->vxlan_if != tmp_if)
+		return ZNS_WALK_CONTINUE;
 	in_param->zevpn = zevpn;
 	return ZNS_WALK_STOP;
 }
@@ -519,11 +642,15 @@ struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp,
 		bvlan = zebra_l2_bridge_if_vlan_find(br_if->info, vl->vid);
 		if (bvlan && bvlan->access_bd && bvlan->access_bd->vni) {
 			vni_id = bvlan->access_bd->vni;
-			zevpn = zebra_evpn_lookup(vni_id);
+			zevpn = zebra_evpn_bridge_vlan_lookup(vni_id, br_if, vl->vid);
 		}
 
 		return zevpn;
 	}
+
+	/* a bridge that is not VLAN-aware is its own SVI (zvni_map_to_svi()) */
+	if (ifp != br_if)
+		return NULL;
 
 	/* See if this interface (or interface plus VLAN Id) maps to a VxLAN:
 	 * search all NSes
@@ -552,7 +679,8 @@ static int zvni_map_to_macvlan_ns(struct interface *tmp_if, void *_in_param)
 	if (!zif || zif->zif_type != ZEBRA_IF_MACVLAN)
 		goto done;
 
-	if (zif->link == in_param->svi_if) {
+	/* one in another VRF than the SVI is another tenant's */
+	if (zif->link == in_param->svi_if && tmp_if->vrf == in_param->svi_if->vrf) {
 		in_param->ret_ifp = tmp_if;
 		return ZNS_WALK_STOP;
 	}
@@ -561,7 +689,8 @@ done:
 	return ZNS_WALK_CONTINUE;
 }
 
-/* Map to MAC-VLAN interface corresponding to specified SVI interface.
+/* Map to MAC-VLAN interface corresponding to specified SVI interface: one
+ * that is up and in the SVI's VRF.
  */
 struct interface *zebra_evpn_map_to_macvlan(struct interface *br_if,
 					    struct interface *svi_if)
@@ -768,6 +897,8 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 	tmp_zevpn.vni = vni;
 	zevpn = hash_get(zvrf->evpn_table, &tmp_zevpn, zebra_evpn_alloc);
 	zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
+	/* in model mode flooding and subnets from frr-services */
+	zebra_evpn_model_vni_settings(zevpn);
 
 	zebra_evpn_adv_init(zevpn);
 	zebra_evpn_rcv_init(zevpn);
@@ -795,10 +926,23 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 
 	zvrf = zebra_vrf_get_evpn();
 
+	/*
+	 * A dying EVPN is no candidate for anything its destruction
+	 * re-evaluates: it leaves the table and stops being ready first, so
+	 * the ES base search below never picks it.
+	 */
+	tmp_zevpn = hash_release(zvrf->evpn_table, zevpn);
+	UNSET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+
 	zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
 	if (zl3vni)
 		listnode_delete(zl3vni->l2vnis, zevpn);
 	zevpn->svi_if = NULL;
+	/*
+	 * Its subnet prefixes go as deleted where it was their last producer,
+	 * on every path that destroys an EVPN.
+	 */
+	zebra_evpn_subnets_withdraw(zevpn);
 	darr_free(zevpn->subnets);
 
 	/* Drop the advertisement cache and any pending reconcile. */
@@ -816,8 +960,7 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 		zebra_evpn_vxl_evpn_set(zevpn->vxlan_if->info, zevpn, false);
 	zebra_evpn_es_evi_cleanup(zevpn);
 
-	/* Free the EVPN hash entry and allocated memory. */
-	tmp_zevpn = hash_release(zvrf->evpn_table, zevpn);
+	/* Free the EVPN hash entry (released above) and allocated memory. */
 	XFREE(MTYPE_ZEVPN, tmp_zevpn);
 
 	return 0;
@@ -839,6 +982,19 @@ bool zebra_evpn_vlan_unmapped(const struct zebra_evpn *zevpn)
 	return vni && !vni->access_vlan;
 }
 
+vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn)
+{
+	const struct zebra_if *zif = zevpn->vxlan_if ? zevpn->vxlan_if->info : NULL;
+	const struct interface *br_ifp = zif ? zif->brslave_info.br_if : NULL;
+	const struct zebra_if *br_zif = br_ifp ? br_ifp->info : NULL;
+	const struct zebra_vxlan_vni *vni;
+
+	if (!br_zif || !IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif))
+		return 0;
+	vni = zebra_vxlan_if_vni_find(zif, zevpn->vni);
+	return vni ? vni->access_vlan : 0;
+}
+
 int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 {
 	struct zserv *client;
@@ -851,6 +1007,17 @@ int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 	/* BGP may not be running. */
 	if (!client)
 		return 0;
+
+	/*
+	 * While EVPN is off for the connected bgpd a zevpn is local only (made
+	 * by an L3VNI to L2VNI transition, kept over a disconnect): EVPN going
+	 * on announces it with the replay.
+	 */
+	if (!zebra_evpn_on()) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: EVPN is off, not announced", zevpn->vni);
+		return 0;
+	}
 
 	if (zebra_evpn_vlan_unmapped(zevpn)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -907,16 +1074,21 @@ int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn)
 	/* BGP drops the EVPN's routes, it sends them again with the EVPN */
 	zebra_evpn_rcv_flush(zevpn);
 
-	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	/* BGP may not be running. */
-	if (!client)
-		return 0;
-
+	/*
+	 * The ready bit is the EVPN's published state, not the client's:
+	 * it goes with the EVPN whether or not a client hears of it, so a
+	 * retired EVPN is no ES base.
+	 */
 	if (CHECK_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP)) {
 		UNSET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
 		/* the ES-EVIs must be removed from BGP before the EVPN is */
 		zebra_evpn_update_all_es(zevpn);
 	}
+
+	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	/* BGP may not be running. */
+	if (!client)
+		return 0;
 
 	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
 	stream_reset(s);
@@ -1020,7 +1192,7 @@ int zebra_evpn_vtep_del_all(struct zebra_evpn *zevpn, int uninstall, struct l2vn
 		 * stale.
 		 */
 		if (l2_wctx && l2_wctx->gr_stale_cleanup &&
-		    (zvtep->gr_refresh_time > l2_wctx->gr_cleanup_time))
+		    (zvtep->gr_refresh_time >= l2_wctx->gr_cleanup_time))
 			continue;
 
 		if (uninstall)
@@ -1112,26 +1284,6 @@ void zebra_evpn_handle_flooding_remote_vteps(struct hash_bucket *bucket, void *a
 		else
 			zebra_evpn_vtep_uninstall(zevpn, &zvtep->vtep_ip);
 	}
-}
-
-/*
- * Cleanup EVPN/VTEP and update kernel
- */
-void zebra_evpn_cleanup_all(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_evpn *zevpn = NULL;
-
-	zevpn = (struct zebra_evpn *)bucket->data;
-
-	/* Free up all neighbors and MACs, if any. */
-	zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_ALL_NEIGH, NULL);
-	zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_ALL_MAC, NULL);
-
-	/* Free up all remote VTEPs, if any. */
-	zebra_evpn_vtep_del_all(zevpn, 1, NULL);
-
-	/* Delete the hash entry. */
-	zebra_evpn_del(zevpn);
 }
 
 static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,

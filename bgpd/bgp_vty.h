@@ -143,8 +143,6 @@ FRR_CFG_DEFAULT_ULONG(BGP_CONNECT_RETRY,
 				"endOfRibSentAfterUpdate");                    \
 	} while (0)
 
-extern void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi);
-
 /* Peer show flags */
 /* Value of 0 means show all information */
 #define VTY_BGP_PEER_SHOW_GR_INFO (1 << 0)
@@ -158,7 +156,27 @@ extern void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi);
 #define BGP_ALLOWAS_IN_DEFAULT 3
 
 extern void bgp_vty_init(void);
-extern void community_alias_vty(void);
+
+/*
+ * The default of an on/off setting of an instance that depends on the
+ * profile and the version of the configuration (frr-defaults).
+ */
+enum bgp_profile_bool {
+	BGP_PROFILE_BOOL_NONE = 0,
+	BGP_PROFILE_BOOL_IMPORT_CHECK,
+	BGP_PROFILE_BOOL_SHOW_HOSTNAME,
+	BGP_PROFILE_BOOL_SHOW_NEXTHOP_HOSTNAME,
+	BGP_PROFILE_BOOL_LOG_NEIGHBOR_CHANGES,
+	BGP_PROFILE_BOOL_EBGP_REQUIRES_POLICY,
+	BGP_PROFILE_BOOL_SUPPRESS_DUPLICATES,
+	BGP_PROFILE_BOOL_GRACEFUL_NOTIFICATION,
+	BGP_PROFILE_BOOL_HARD_ADMIN_RESET,
+	BGP_PROFILE_BOOL_ENFORCE_FIRST_AS,
+	BGP_PROFILE_BOOL_DYNAMIC_CAPABILITY,
+	BGP_PROFILE_BOOL_SOFT_VERSION,
+	BGP_PROFILE_BOOL_DETERMINISTIC_MED,
+};
+extern bool bgp_profile_bool(enum bgp_profile_bool which);
 extern const char *get_afi_safi_str(afi_t afi, safi_t safi, bool for_json);
 extern void bgp_snmp_update_last_changed_call(struct bgp *bgp);
 extern void bgp_route_distinguisher_update_call(struct bgp *bgp, afi_t afi, bool preconfig);
@@ -176,7 +194,6 @@ extern void bgp_config_write_wpkt_quanta(struct vty *vty, struct bgp *bgp);
 extern void bgp_config_write_rpkt_quanta(struct vty *vty, struct bgp *bgp);
 extern void bgp_config_write_listen(struct vty *vty, struct bgp *bgp);
 extern void bgp_config_write_coalesce_time(struct vty *vty, struct bgp *bgp);
-extern int bgp_vty_return(struct vty *vty, enum bgp_create_error_code ret);
 extern bool bgp_config_inprocess(void);
 extern struct peer *peer_and_group_lookup_vty(struct vty *vty,
 					      const char *peer_str);
@@ -198,15 +215,8 @@ extern int bgp_vty_find_and_parse_afi_safi_bgp(struct vty *vty,
 					       bool use_json);
 int bgp_vty_find_and_parse_bgp(struct vty *vty, struct cmd_token **argv,
 			       int argc, struct bgp **bgp, bool use_json);
-extern int bgp_show_summary_vty(struct vty *vty, const char *name, afi_t afi,
-				safi_t safi, const char *neighbor,
-				enum peer_asn_type as_type, as_t as,
+extern int bgp_show_summary_vty(struct vty *vty, const char *name, afi_t afi, safi_t safi,
+				const char *neighbor, enum peer_asn_type as_type, as_t as,
 				uint16_t show_flags);
-extern bool peergroup_flag_check(struct peer *peer, uint64_t flag);
-extern bool peergroup_af_flag_check(struct peer *peer, afi_t afi, safi_t safi,
-				    uint64_t flag);
 extern void bgp_init_ipv6_nexthop_prefer_global(struct bgp *bgp);
-
-extern int set_ecom_list(struct vty *vty, int argc, struct cmd_token **argv,
-			 struct ecommunity **list, bool is_rt6);
 #endif /* _QUAGGA_BGP_VTY_H */

@@ -112,13 +112,11 @@ static FRR_NORETURN void terminate(int i)
 	isis_zebra_stop();
 
 	/*
-	 * Must call vrf_terminate and prefix_list_reset before
-	 * isis_master_terminate, because their callbacks (isis_vrf_disable,
-	 * isis_prefix_list_update) iterate over im->isis which is finalized
+	 * Must call vrf_terminate before isis_master_terminate, because its
+	 * callback isis_vrf_disable iterates over im->isis which is finalized
 	 * by isis_master_terminate.
 	 */
 	route_map_finish();
-	prefix_list_reset();
 	vrf_terminate();
 
 #ifndef FABRICD
@@ -271,6 +269,9 @@ FRR_DAEMON_INFO(
 #endif
 	.copyright = "Copyright (c) 2001-2002 Sampo Saaristo, Ofer Wald and Hannes Gredler",
 
+	/* the route-maps and the access- and prefix-lists come from mgmtd */
+	.flags = FRR_POLICY_BACKEND,
+
 	.signals = isisd_signals,
 	.n_signals = array_size(isisd_signals),
 
@@ -345,7 +346,8 @@ int main(int argc, char **argv, char **envp)
 	libagentx_init();
 	cmd_init_config_callbacks(isis_config_start, isis_config_end);
 	isis_error_init();
-	access_list_init();
+	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	access_list_init_new(true);
 	access_list_add_hook(isis_filter_update);
 	access_list_delete_hook(isis_filter_update);
 	isis_vrf_init();

@@ -142,6 +142,60 @@ EXTRA_DIST += \
 	# end
 
 
+check_PROGRAMS += tests/lib/northbound/test_cli_apply
+tests_lib_northbound_test_cli_apply_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_cli_apply_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_cli_apply_LDADD = $(ALL_TESTS_LDADD) $(LIBDL)
+tests_lib_northbound_test_cli_apply_SOURCES = tests/lib/northbound/test_cli_apply.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_cli_apply.py \
+	tests/lib/northbound/test_cli_apply.refout \
+	# end
+
+
+check_PROGRAMS += tests/lib/northbound/test_edit_undo
+tests_lib_northbound_test_edit_undo_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_edit_undo_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_edit_undo_LDADD = $(ALL_TESTS_LDADD) $(LIBDL)
+tests_lib_northbound_test_edit_undo_SOURCES = tests/lib/northbound/test_edit_undo.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_edit_undo.py \
+	tests/lib/northbound/test_edit_undo.refout \
+	# end
+
+
+check_PROGRAMS += tests/lib/northbound/test_config_writers
+tests_lib_northbound_test_config_writers_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_config_writers_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_config_writers_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_config_writers_SOURCES = tests/lib/northbound/test_config_writers.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_config_writers.py \
+	tests/lib/northbound/test_config_writers.refout \
+	# end
+
+
+check_PROGRAMS += tests/lib/northbound/test_finish_object
+tests_lib_northbound_test_finish_object_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_finish_object_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_finish_object_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_finish_object_SOURCES = tests/lib/northbound/test_finish_object.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_finish_object.py \
+	tests/lib/northbound/test_finish_object.refout \
+	# end
+
+check_PROGRAMS += tests/lib/northbound/test_validate_on
+tests_lib_northbound_test_validate_on_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_validate_on_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_validate_on_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_validate_on_SOURCES = tests/lib/northbound/test_validate_on.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_validate_on.py \
+	tests/lib/northbound/test_validate_on.refout \
+	# end
+
+
 check_PROGRAMS += tests/lib/northbound/test_oper_exists
 tests_lib_northbound_test_oper_exists_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_oper_exists_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -152,6 +206,17 @@ EXTRA_DIST += \
 	tests/lib/northbound/test_oper_exists.in \
 	tests/lib/northbound/test_oper_exists.py \
 	tests/lib/northbound/test_oper_exists.refout \
+	# end
+
+
+check_PROGRAMS += tests/lib/northbound/test_yang_xpathf
+tests_lib_northbound_test_yang_xpathf_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_yang_xpathf_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_yang_xpathf_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_yang_xpathf_SOURCES = tests/lib/northbound/test_yang_xpathf.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_yang_xpathf.py \
+	tests/lib/northbound/test_yang_xpathf.refout \
 	# end
 
 
@@ -208,6 +273,14 @@ tests_lib_test_darr_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_darr_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_darr_SOURCES = tests/lib/test_darr.c
 EXTRA_DIST += tests/lib/test_darr.py
+
+
+check_PROGRAMS += tests/lib/test_frrstr_xpath
+tests_lib_test_frrstr_xpath_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_frrstr_xpath_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_frrstr_xpath_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_frrstr_xpath_SOURCES = tests/lib/test_frrstr_xpath.c
+EXTRA_DIST += tests/lib/test_frrstr_xpath.py
 
 
 check_PROGRAMS += tests/lib/test_graph
@@ -319,6 +392,64 @@ tests_lib_test_prefix2str_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_prefix2str_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_prefix2str_SOURCES = tests/lib/test_prefix2str.c tests/helpers/c/prng.c
 EXTRA_DIST += tests/lib/test_prefix2str.py
+
+
+check_PROGRAMS += tests/lib/test_routemap_deps
+tests_lib_test_routemap_deps_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_routemap_deps_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_routemap_deps_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_routemap_deps_SOURCES = tests/lib/test_routemap_deps.c
+EXTRA_DIST += tests/lib/test_routemap_deps.py
+
+
+check_PROGRAMS += tests/lib/test_routemap_clauses
+tests_lib_test_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_routemap_clauses_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_routemap_clauses_SOURCES = tests/lib/test_routemap_clauses.c
+EXTRA_DIST += tests/lib/test_routemap_clauses.py
+
+check_PROGRAMS += tests/lib/test_routemap_runtime
+tests_lib_test_routemap_runtime_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_routemap_runtime_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_routemap_runtime_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_routemap_runtime_SOURCES = tests/lib/test_routemap_runtime.c
+EXTRA_DIST += tests/lib/test_routemap_runtime.py
+
+check_PROGRAMS += tests/lib/test_policy_hold
+tests_lib_test_policy_hold_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_hold_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_hold_SOURCES = tests/lib/test_policy_hold.c
+EXTRA_DIST += tests/lib/test_policy_hold.py
+
+check_PROGRAMS += tests/lib/test_policy_hold_no_engine
+tests_lib_test_policy_hold_no_engine_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_hold_no_engine_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_hold_no_engine_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_hold_no_engine_SOURCES = tests/lib/test_policy_hold_no_engine.c
+EXTRA_DIST += tests/lib/test_policy_hold_no_engine.py
+
+check_PROGRAMS += tests/lib/test_policy_hold_lists_only
+tests_lib_test_policy_hold_lists_only_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_hold_lists_only_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_hold_lists_only_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_policy_hold_lists_only_SOURCES = tests/lib/test_policy_hold_lists_only.c
+EXTRA_DIST += tests/lib/test_policy_hold_lists_only.py
+
+check_PROGRAMS += tests/lib/test_nb_first_node
+tests_lib_test_nb_first_node_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_nb_first_node_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_nb_first_node_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_nb_first_node_SOURCES = tests/lib/test_nb_first_node.c
+EXTRA_DIST += tests/lib/test_nb_first_node.py
+
+check_PROGRAMS += tests/lib/test_filter_rules
+tests_lib_test_filter_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_filter_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_filter_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_filter_rules_SOURCES = tests/lib/test_filter_rules.c
+EXTRA_DIST += tests/lib/test_filter_rules.py
 
 
 check_PROGRAMS += tests/lib/test_printfrr
@@ -473,6 +604,17 @@ tests_lib_test_versioncmp_SOURCES = tests/lib/test_versioncmp.c
 EXTRA_DIST += tests/lib/test_versioncmp.py
 
 
+check_PROGRAMS += tests/lib/test_vty_backup
+tests_lib_test_vty_backup_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_vty_backup_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_vty_backup_LDADD = $(ALL_TESTS_LDADD) $(LIBDL)
+tests_lib_test_vty_backup_SOURCES = tests/lib/test_vty_backup.c
+EXTRA_DIST += \
+	tests/lib/test_vty_backup.py \
+	tests/lib/test_vty_backup.refout \
+	# end
+
+
 check_PROGRAMS += tests/lib/test_xref
 tests_lib_test_xref_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_xref_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -501,6 +643,20 @@ tests_lib_test_zclient_refused_encode_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_zclient_refused_encode_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_zclient_refused_encode_SOURCES = tests/lib/test_zclient_refused_encode.c
 EXTRA_DIST += tests/lib/test_zclient_refused_encode.py
+
+check_PROGRAMS += tests/lib/test_zclient_redist_vrf
+tests_lib_test_zclient_redist_vrf_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_zclient_redist_vrf_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_zclient_redist_vrf_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_zclient_redist_vrf_SOURCES = tests/lib/test_zclient_redist_vrf.c
+EXTRA_DIST += tests/lib/test_zclient_redist_vrf.py
+
+check_PROGRAMS += tests/lib/test_zclient_vrf_default
+tests_lib_test_zclient_vrf_default_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_zclient_vrf_default_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_zclient_vrf_default_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_zclient_vrf_default_SOURCES = tests/lib/test_zclient_vrf_default.c
+EXTRA_DIST += tests/lib/test_zclient_vrf_default.py
 
 check_PROGRAMS += tests/lib/test_bfd_timer
 tests_lib_test_bfd_timer_CFLAGS = $(TESTS_CFLAGS)

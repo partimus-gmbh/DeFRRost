@@ -34,8 +34,16 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.topogen import get_topogen
-from irb_edge_common import ROOT, check_vteps, config, edit_ok, expect, std_services
+from irb_edge_common import (
+    ROOT,
+    check_vteps,
+    edit_ok,
+    expect,
+    neighbor_set,
+    std_services,
+)
 from irb_receive_common import (
+    INJ_HOLD,
     INJ_IP,
     INJ_RD,
     _tgen,
@@ -72,6 +80,7 @@ GR_CONF = """neighbor 10.20.1.2 {
 	local-as 65000;
 	peer-as 65000;
 	manual-eor true;
+	hold-time %d;
 	capability {
 		graceful-restart 120;
 	}
@@ -82,6 +91,7 @@ GR_CONF = """neighbor 10.20.1.2 {
 """ % (
     INJ_IP,
     INJ_IP,
+    INJ_HOLD,
 )
 
 # RFC 4271 5.1.6: ATOMIC_AGGREGATE, well-known discretionary, no value
@@ -113,10 +123,11 @@ def test_evpn_convergence():
 
 def attribute_policy(leaf2, policy, on):
     "leaf2 applies policy to an ATOMIC_AGGREGATE of the injector, or not."
-    line = "neighbor %s path-attribute %s 6" % (INJ_IP, policy)
-    config(
-        leaf2, "configure terminal\nrouter bgp 65000\n" + (line if on else "no " + line)
-    )
+    path = "%s-attributes" % policy
+    if on:
+        neighbor_set(leaf2, INJ_IP, path, [6])
+    else:
+        neighbor_set(leaf2, INJ_IP, path + "[.='6']", None)
 
 
 def stale_paths(leaf2):

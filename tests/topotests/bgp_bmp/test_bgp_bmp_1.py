@@ -37,18 +37,22 @@ sys.path.append(os.path.join("../lib/"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.bgp import verify_bgp_convergence_from_running_config
-from lib.bgp import bgp_configure_prefixes
 from .bgpbmp import (
+    BGPD_MODEL,
     BMPSequenceContext,
+    bgp_xpath,
     bmp_check_for_prefixes,
     bmp_check_for_peer_message,
     bmp_update_seq,
+    neighbors_admin_state,
+    networks_update,
 )
+from lib.mgmt_edit import config_loads_ok, edits_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 PRE_POLICY = "pre-policy"
 POST_POLICY = "post-policy"
@@ -86,19 +90,19 @@ def setup_module(mod):
             "tcpdump -nni r1-eth0 -s 0 -w {} &".format(pcap_file), stdout=None
         )
 
-    tgen.net['r2'].cmd(
+    tgen.net["r2"].cmd(
         """
 
 ip link add vrf1 type vrf table 10
-    """)
-    shutdown_bringup_interface_in_kernel(tgen, 'r2', "vrf1", True)
+    """
+    )
+    shutdown_bringup_interface_in_kernel(tgen, "r2", "vrf1", True)
 
-    for router in tgen.routers().values():
-        router.load_frr_config(
-            daemons=["zebra", ("bgpd", "-M bmp")],
-        )
+    tgen.gears["r1"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2"].load_frr_config(daemons=["zebra", BGPD_MODEL])
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1"])
 
     logger.info("starting BMP servers")
     for bmp_name, server in tgen.get_bmp_servers().items():
@@ -119,10 +123,43 @@ def test_bgp_convergence():
     assert result is True, "BGP is not converging"
 
 
+def _empty_table(router, cmd):
+    """
+    A check: router answers cmd with an empty table of its default instance.
+    That reply is {} alone, which is also what vtysh_cmd(isjson=True) makes
+    of output that is no JSON and what a hidden default instance answers:
+    the raw reply must be JSON, and the default instance must be one bgpd
+    shows (show bgp vrfs leaves out a hidden one).
+    """
+
+    def json_reply(command):
+        reply = router.vtysh_cmd(command)
+        try:
+            return json.loads(reply), None
+        except ValueError:
+            return None, "no JSON from %s: %r" % (command, reply)
+
+    def check():
+        out, error = json_reply(cmd)
+        if error:
+            return error
+        if out != {}:
+            return "not an empty table: %s" % out
+        instances, error = json_reply("show bgp vrfs json")
+        if error:
+            return error
+        vrfs = instances.get("vrfs") if isinstance(instances, dict) else None
+        if not isinstance(vrfs, dict) or "default" not in vrfs:
+            return "no default instance among %s" % instances
+        return None
+
+    return check
+
+
 def _wait_r1_prefixes(type, safi, step):
     """
     Wait until the routes of R1 match the expected state after a prefix
-    update or withdraw.
+    update or withdraw. An expected {} is an empty table (_empty_table()).
     """
     tgen = get_topogen()
 
@@ -131,13 +168,14 @@ def _wait_r1_prefixes(type, safi, step):
             continue
         ref_file = "{}/r1/show-bgp-ipv{}-{}-step{}.json".format(CWD, ipver, type, step)
         expected = json.loads(open(ref_file).read())
+        cmd = f"show bgp ipv{ipver} {safi} json"
 
-        test_func = partial(
-            topotest.router_json_cmp,
-            tgen.gears["r1"],
-            f"show bgp ipv{ipver} {safi} json",
-            expected,
-        )
+        if expected:
+            test_func = partial(
+                topotest.router_json_cmp, tgen.gears["r1"], cmd, expected
+            )
+        else:
+            test_func = _empty_table(tgen.gears["r1"], cmd)
         _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
         assertmsg = f"r1: BGP IPv{ipver} convergence failed"
         assert res is None, assertmsg
@@ -162,13 +200,11 @@ def _test_prefixes(policy, vrf=None, step=0):
             bmp_seq_context,
         )
 
-        bgp_configure_prefixes(
+        networks_update(
             tgen.gears["r2"],
-            65502,
-            "unicast",
             prefixes,
-            vrf=vrf,
             update=(type == "update"),
+            l3vpn=vrf or "default",
         )
 
         logger.info(f"checking for prefixes {type}")
@@ -256,9 +292,9 @@ def test_bmp_bgp_vpn():
     _test_prefixes(LOC_RIB, vrf="vrf1", step=2)
 
 
-def _test_locrib_withdraw(neighbor_cmd):
+def _test_locrib_withdraw(neighbor_change):
     """
-    Add prefixes on R2, apply neighbor_cmd to the R1 sessions that carry
+    Add prefixes on R2, apply neighbor_change to the R1 sessions that carry
     them, and check that the BMP server logs their loc-rib withdrawals.
     """
     tgen = get_topogen()
@@ -266,7 +302,7 @@ def _test_locrib_withdraw(neighbor_cmd):
     prefixes = ["172.31.0.15/32", "2001::1111/128"]
     neighbors = ["192.168.0.2", "192:168::2"]
 
-    bgp_configure_prefixes(tgen.gears["r2"], 65502, "unicast", prefixes, update=True)
+    networks_update(tgen.gears["r2"], prefixes)
     _wait_r1_prefixes("update", "unicast", 1)
 
     bmp_update_seq(
@@ -275,12 +311,9 @@ def _test_locrib_withdraw(neighbor_cmd):
         bmp_seq_context,
     )
 
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65501\n"
-        + "\n".join(neighbor_cmd.format(n) for n in neighbors)
-    )
+    neighbor_change(tgen.gears["r1"], neighbors)
 
-    logger.info(f"checking for loc-rib withdrawals after '{neighbor_cmd}'")
+    logger.info(f"checking for loc-rib withdrawals after {neighbor_change.__name__}")
     test_func = partial(
         bmp_check_for_prefixes,
         prefixes,
@@ -307,16 +340,16 @@ def test_bmp_bgp_unicast_locrib_peer_shutdown():
     """
     tgen = get_topogen()
 
-    prefixes, neighbors = _test_locrib_withdraw("neighbor {} shutdown")
+    def shutdown(router, neighbors):
+        neighbors_admin_state(router, neighbors, "disable")
 
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nrouter bgp 65501\n"
-        + "\n".join(f"no neighbor {n} shutdown" for n in neighbors)
-    )
+    prefixes, neighbors = _test_locrib_withdraw(shutdown)
+
+    neighbors_admin_state(tgen.gears["r1"], neighbors, "enable")
     result = verify_bgp_convergence_from_running_config(tgen, dut="r1")
     assert result is True, "BGP is not converging"
 
-    bgp_configure_prefixes(tgen.gears["r2"], 65502, "unicast", prefixes, update=False)
+    networks_update(tgen.gears["r2"], prefixes, update=False)
     _wait_r1_prefixes("withdraw", "unicast", 1)
 
 
@@ -354,7 +387,16 @@ def test_bmp_bgp_unicast_locrib_neighbor_delete():
     result = verify_bgp_convergence_from_running_config(tgen, dut="r1")
     assert result is True, "BGP is not converging"
 
-    _test_locrib_withdraw("no neighbor {}")
+    def delete(router, neighbors):
+        edits_ok(
+            router,
+            [
+                ("remove", bgp_xpath() + "/neighbor[address='%s']" % n, None)
+                for n in neighbors
+            ],
+        )
+
+    _test_locrib_withdraw(delete)
 
 
 if __name__ == "__main__":

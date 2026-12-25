@@ -44,7 +44,14 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib.topogen import get_topogen
-from irb_edge_common import ROOT, check_vteps, config, edit_ok, expect, std_services
+from irb_edge_common import (
+    ROOT,
+    check_vteps,
+    edit_ok,
+    expect,
+    neighbor_set,
+    std_services,
+)
 from irb_receive_common import (
     INJ_IP,
     _tgen,
@@ -115,10 +122,10 @@ def test_evpn_convergence():
 def attribute_policy(leaf2, on):
     """leaf2 treats an UPDATE of the injector with ATOMIC_AGGREGATE as
     withdrawn (`neighbor path-attribute treat-as-withdraw`), or not."""
-    line = "neighbor %s path-attribute treat-as-withdraw 6" % INJ_IP
-    config(
-        leaf2, "configure terminal\nrouter bgp 65000\n" + (line if on else "no " + line)
-    )
+    if on:
+        neighbor_set(leaf2, INJ_IP, "treat-as-withdraw-attributes", [6])
+    else:
+        neighbor_set(leaf2, INJ_IP, "treat-as-withdraw-attributes[.='6']", None)
 
 
 def send(tgen, messages):

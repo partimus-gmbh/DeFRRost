@@ -86,7 +86,11 @@ def setup_module(module):
     ]
     for rname, router in tgen.routers().items():
         for daemon, fname in daemons:
-            router.load_config(daemon, os.path.join(CWD, "{}/{}".format(rname, fname)))
+            router.load_config(
+                daemon,
+                os.path.join(CWD, "{}/{}".format(rname, fname)),
+                "--model" if daemon == TopoRouter.RD_BGP else None,
+            )
 
     tgen.start_router()
 
@@ -130,7 +134,9 @@ def test_converge():
     _, result = topotest.run_and_expect(
         partial(_all_routes_installed, r2), None, count=120, wait=1
     )
-    assert result is None, "r2 did not install all prefixes initially: {}".format(result)
+    assert result is None, "r2 did not install all prefixes initially: {}".format(
+        result
+    )
     logger.info("r2 initial routes:\n{}".format(r2.vtysh_cmd("show ip route")))
 
 
@@ -157,10 +163,12 @@ def test_zebra_reconnect_replays_routes():
     _, result = topotest.run_and_expect(
         partial(_all_routes_installed, r2), None, count=60, wait=1
     )
-    assert result is None, "r2 did not get routes replayed after zebra restart: {}".format(
-        result
+    assert (
+        result is None
+    ), "r2 did not get routes replayed after zebra restart: {}".format(result)
+    logger.info(
+        "r2 routes after zebra restart:\n{}".format(r2.vtysh_cmd("show ip route"))
     )
-    logger.info("r2 routes after zebra restart:\n{}".format(r2.vtysh_cmd("show ip route")))
 
 
 def test_shutdown_check_stderr():

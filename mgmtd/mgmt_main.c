@@ -13,6 +13,7 @@
 #include "keychain.h"
 #include "lib/version.h"
 #include "libfrr.h"
+#include "model_driven.h"
 #include "log_vty.h"
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_ds.h"
@@ -21,6 +22,9 @@
 #include "routemap.h"
 #include "routing_nb.h"
 #include "srv6.h"
+#include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_bmp.h"
+#include "bgpd/bgp_model_rpki.h"
 #include "zebra/zebra_cli.h"
 #include "zebra/zebra_services.h"
 
@@ -136,17 +140,6 @@ const struct frr_yang_module_info ietf_netconf_with_defaults_info = {
 	.nodes = { { .xpath = NULL } },
 };
 
-/*
- * These are stub info structs that are used to load the modules used by backend
- * clients into mgmtd. The modules are used by libyang in order to support
- * parsing binary data returns from the backend.
- */
-const struct frr_yang_module_info zebra_route_map_info = {
-	.name = "frr-zebra-route-map",
-	.ignore_cfg_cbs = true,
-	.nodes = { { .xpath = NULL } },
-};
-
 #ifdef HAVE_MGMTD_TESTC
 /*
  * Test check for the candidate validation hook: test-object values must
@@ -195,8 +188,15 @@ static const struct frr_yang_module_info frr_test_config_info = {
  * List of YANG modules to be loaded in the process context of
  * MGMTd.
  */
+/*
+ * The BGP model. Its backend is a bgpd in model mode (bgpd --model), mgmtd
+ * holds the configuration and has no callback of it. The rules of
+ * frr-bgp and frr-bgp-policy that read only the candidate run here too
+ * (frr_bgp_cli_info and frr_bgp_policy_cli_info, bgpd/bgp_model_rules.c).
+ */
 static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_backend_info,
+	&frr_cli_info,
 	&frr_filter_cli_info,
 	&frr_host_cli_info,
 	&frr_interface_cli_info,
@@ -215,7 +215,17 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 
 	&frr_zebra_cli_info,
 	&frr_services_cli_info,
-	&zebra_route_map_info,
+	&frr_bgp_cli_info,
+	&frr_bgp_policy_cli_info,
+	/* the BMP of the instances, which bgpd takes with its bmp module */
+	&frr_bgp_bmp_cli_info,
+	/* the RPKI of the l3vpns, which bgpd takes with its rpki module */
+	&frr_bgp_rpki_cli_info,
+	/*
+	 * The other augments of the route-maps and the lists, BGP's clauses
+	 * and community-lists among them, are loaded without callbacks by
+	 * nb_init().
+	 */
 	&ietf_key_chain_cli_info,
 	&ietf_key_chain_deviation_info,
 	&ietf_srv6_types_info,

@@ -260,6 +260,15 @@ struct nb_cb_apply_finish_args {
 	 */
 	bool deleted;
 
+	/*
+	 * The configuration being committed, by its first top-level node
+	 * (NULL when it is empty): the new configuration also when 'deleted'
+	 * is set, so that the callback of a deleted object sees what stays.
+	 * The previous configuration is running_config->dnode, which is
+	 * replaced only after the 'apply_finish' callbacks.
+	 */
+	const struct lyd_node *tree;
+
 	/* Buffer to store human-readable error message in case of error. */
 	char *errmsg;
 
@@ -741,6 +750,13 @@ struct frr_yang_module_info {
 	 * Ignore configuration callbacks for this module. Set this to true to
 	 * load module with only CLI-related callbacks. This is useful for
 	 * modules loaded in mgmtd.
+	 *
+	 * An F_NB_CB_FINISH_OBJECT node that the list below gives is the
+	 * exception: its 'apply_finish' callback runs. So a daemon implements
+	 * objects of a module that another daemon owns (bgpd the l3vpn entries
+	 * of frr-services) without callbacks for the rest of the module. Other
+	 * callbacks of the module, those of the object's own nodes included,
+	 * are not called and not required.
 	 */
 	bool ignore_cfg_cbs;
 
@@ -773,13 +789,29 @@ struct frr_yang_module_info {
 	 * YANG cannot express or only at a high cost, such as uniqueness
 	 * across separate lists. Called once per commit, after YANG
 	 * validation, when the commit changes at least one node of this
-	 * module. Runs even with ignore_cfg_cbs set, so mgmtd checks the
+	 * module. A node of this module that goes with a deleted ancestor of
+	 * another module (an augment below a list entry that is removed) is
+	 * changed too. A change of a node of another module beside this
+	 * module's nodes is not (a leaf of the list entry that this module
+	 * augments). Runs even with ignore_cfg_cbs set, so mgmtd checks the
 	 * modules its backends implement before any backend sees the change.
 	 * Return NB_OK, or NB_ERR_VALIDATION with errmsg set.
 	 */
 	int (*validate_candidate)(const struct nb_config *candidate,
 				  const struct nb_config_cbs *changes, char *errmsg,
 				  size_t errmsg_len);
+
+	/*
+	 * The schema paths of nodes of other modules (NULL-terminated, NULL:
+	 * none) whose change also runs validate_candidate: the nodes this
+	 * module's rules read beside its own, such as the vrf leaf of the
+	 * l3vpn entry that frr-bgp augments, which names the VRF of the
+	 * tenant's BGP. A change of such a node, or one that goes with a
+	 * deleted ancestor, counts as a change of this module. A path names
+	 * the node with everything below it: a change of a descendant counts
+	 * too.
+	 */
+	const char *const *validate_on;
 
 	/* Northbound callbacks. */
 	struct {
@@ -801,9 +833,6 @@ struct frr_yang_module_info {
 /* Default priority. */
 #define NB_DFLT_PRIORITY (UINT32_MAX / 2)
 
-/* Default maximum of configuration rollbacks to store. */
-#define NB_DLFT_MAX_CONFIG_ROLLBACKS 20
-
 /* Northbound clients. */
 enum nb_client {
 	NB_CLIENT_NONE = 0,
@@ -822,6 +851,16 @@ struct nb_context {
 
 	/* Northbound user (can be NULL). */
 	const void *user;
+
+	/*
+	 * The transaction is mgmtd's snapshot of the subtrees a backend
+	 * subscribed to, on a new connection (lib/mgmt_be_client.c). A check
+	 * that needs the process's runtime does not refuse it: mgmtd took
+	 * the configuration while the process was away, what the process
+	 * cannot apply is left inactive, and a later commit that changes it
+	 * is refused as usual.
+	 */
+	bool snapshot;
 };
 
 /* Northbound configuration callback. */
@@ -845,13 +884,13 @@ struct nb_config_change {
 /* Northbound configuration transaction. */
 struct nb_transaction {
 	struct nb_context context;
-	char comment[80];
 	struct nb_config *config;
 	struct nb_config_cbs changes;
 };
 
 /* Northbound configuration. */
 struct nb_config {
+	/* The first top-level node: libyang walks siblings forward from it. */
 	struct lyd_node *dnode;
 	uint32_t version;
 };
@@ -915,6 +954,29 @@ DECLARE_HOOK(nb_notification_send, (const char *xpath, struct list *arguments),
 	     (xpath, arguments));
 DECLARE_HOOK(nb_notification_tree_send,
 	     (const char *xpath, const struct lyd_node *tree), (xpath, tree));
+/* A transaction ended (nb_transaction_open()). */
+DECLARE_HOOK(nb_transaction_end, (), ());
+
+/* What nb_transaction_applied hands its functions. */
+struct nb_transaction_applied_args {
+	const struct nb_context *context;
+	/* running before the transaction, NULL when it was empty */
+	const struct lyd_node *old_tree;
+	/* the configuration the transaction made, NULL when it is empty */
+	const struct lyd_node *new_tree;
+	/* the changes between the two */
+	const struct nb_config_cbs *changes;
+};
+
+/*
+ * A transaction is applied: every APPLY callback and every finish ran,
+ * running is not replaced yet. Called once per applied transaction, in
+ * the commit of a vty, of a backend of mgmtd and in mgmtd's own part of a
+ * commit; never for an aborted transaction or one whose APPLY failed.
+ * After its functions the policy hold ends (lib/policy_hold.h): the
+ * daemon's hooks of route-maps and lists have not run yet.
+ */
+DECLARE_HOOK(nb_transaction_applied, (const struct nb_transaction_applied_args *args), (args));
 
 /* Northbound debugging records */
 extern struct debug nb_dbg_cbs_config;
@@ -1210,7 +1272,8 @@ extern enum nb_change_result nb_candidate_edit_config_change(struct nb_config *c
 							     bool in_backend);
 
 /*
- * Edit candidate configuration changes.
+ * Edit candidate configuration changes, all or none: when one fails, the
+ * candidate is as it was before the call.
  *
  * candidate_config
  *    Candidate configuration to edit.
@@ -1408,9 +1471,6 @@ extern int nb_candidate_validate(struct nb_context *context,
  * candidate
  *    Candidate configuration to commit.
  *
- * comment
- *    Optional comment describing the commit.
- *
  * transaction
  *    Output parameter providing the created transaction when one is created
  *    successfully. In this case, it must be either aborted using
@@ -1439,13 +1499,9 @@ extern int nb_candidate_validate(struct nb_context *context,
  *      the candidate configuration.
  *    - NB_ERR for other errors.
  */
-extern int nb_candidate_commit_prepare(struct nb_context context,
-				       struct nb_config *candidate,
-				       const char *comment,
-				       struct nb_transaction **transaction,
-				       bool skip_validate,
-				       bool ignore_zero_change, char *errmsg,
-				       size_t errmsg_len);
+extern int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *candidate,
+				       struct nb_transaction **transaction, bool skip_validate,
+				       bool ignore_zero_change, char *errmsg, size_t errmsg_len);
 
 
 /*
@@ -1454,7 +1510,7 @@ extern int nb_candidate_commit_prepare(struct nb_context context,
  * it's own candidate config which has all the backend client changes in it.
  */
 extern int nb_changes_commit_prepare(struct nb_context context, struct nb_config_cbs changes,
-				     const char *comment, struct nb_config *candidate_config,
+				     struct nb_config *candidate_config,
 				     struct nb_transaction **transaction, char *errmsg,
 				     size_t errmsg_len);
 
@@ -1480,22 +1536,13 @@ extern void nb_candidate_commit_abort(struct nb_transaction *transaction,
  * transaction
  *    Configuration transaction to commit. It's consumed by this function.
  *
- * save_transaction
- *    Specify whether the transaction should be recorded in the transactions log
- *    or not.
- *
- * transaction_id
- *    Optional output parameter providing the ID of the committed transaction.
- *
  * errmsg
  *    Buffer to store human-readable error message in case of error.
  *
  * errmsg_len
  *    Size of errmsg.
  */
-extern void nb_candidate_commit_apply(struct nb_transaction *transaction,
-				      bool save_transaction,
-				      uint32_t *transaction_id, char *errmsg,
+extern void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 				      size_t errmsg_len);
 
 /*
@@ -1513,16 +1560,6 @@ extern void nb_candidate_commit_apply(struct nb_transaction *transaction,
  *    Candidate configuration to commit. It's preserved regardless if the commit
  *    operation fails or not.
  *
- * save_transaction
- *    Specify whether the transaction should be recorded in the transactions log
- *    or not.
- *
- * comment
- *    Optional comment describing the commit.
- *
- * transaction_id
- *    Optional output parameter providing the ID of the committed transaction.
- *
  * errmsg
  *    Buffer to store human-readable error message in case of error.
  *
@@ -1539,11 +1576,8 @@ extern void nb_candidate_commit_apply(struct nb_transaction *transaction,
  *      the candidate configuration.
  *    - NB_ERR for other errors.
  */
-extern int nb_candidate_commit(struct nb_context context,
-			       struct nb_config *candidate,
-			       bool save_transaction, const char *comment,
-			       uint32_t *transaction_id, char *errmsg,
-			       size_t errmsg_len);
+extern int nb_candidate_commit(struct nb_context context, struct nb_config *candidate,
+			       char *errmsg, size_t errmsg_len);
 
 /*
  * Lock the running configuration.
@@ -1589,6 +1623,37 @@ extern int nb_running_unlock(enum nb_client client, const void *user);
  *    lock, -1 otherwise.
  */
 extern int nb_running_lock_check(enum nb_client client, const void *user);
+
+/*
+ * The writers of configuration of a daemon whose configuration comes from
+ * mgmtd alone (a model-mode bgpd): from then on only the daemon's own vty
+ * (NB_CLIENT_CLI), mgmtd (NB_CLIENT_MGMTD_BE) and the daemon itself
+ * (NB_CLIENT_NONE) commit or lock the running configuration. Another client
+ * (gRPC, sysrepo, PCEP) is refused with why, a text the daemon gives; it can
+ * still read. A second writer next to mgmtd would change the daemon's
+ * running configuration behind mgmtd's back, and its commits would race the
+ * vty's pending batches on the shared candidate.
+ */
+extern void nb_config_writers_restrict(const char *why);
+
+/*
+ * The text a commit or lock of the running configuration by client is
+ * refused with (nb_config_writers_restrict()), NULL when it is not refused.
+ */
+extern const char *nb_config_writer_refused(enum nb_client client);
+
+/*
+ * The transaction that is open, by its number, 0 when none is. One
+ * transaction is open at a time, and another commit is refused meanwhile
+ * ("there's already another transaction in progress"). A commit of
+ * nb_candidate_commit() opens and ends its own within the call. A
+ * transaction stays open across events only in phased commits: a backend's
+ * commit of mgmtd from its CFG_REQ to its CFG_APPLY (lib/mgmt_be_client.c),
+ * mgmtd's own part of a commit, the phased commits of gRPC and sysrepo. The
+ * hook nb_transaction_end runs at the end of every transaction, applied or
+ * aborted.
+ */
+extern uint64_t nb_transaction_open(void);
 
 /*
  * Iterate over operational data -- deprecated.
@@ -1902,14 +1967,11 @@ void nb_validate_callbacks(void);
  * nmodules
  *    Size of the modules array.
  *
- * db_enabled
- *    Set this to record the transactions in the transaction log.
- *
  * load_library
  *    Set this to have libyang to load/implement the ietf-yang-library.
  */
 extern void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
-		    size_t nmodules, bool db_enabled, bool load_library);
+		    size_t nmodules, bool load_library);
 
 /*
  * Assure the module is loaded, if it has to be loaded, all features are

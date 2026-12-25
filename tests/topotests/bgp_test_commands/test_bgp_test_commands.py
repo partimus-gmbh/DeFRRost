@@ -42,6 +42,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -72,7 +73,10 @@ def setup_module(mod):
     tgen.start_topology()
 
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -143,15 +147,34 @@ def _stays_absent(router, prefix, seconds=3):
 
 
 def _network(prefix, enable):
-    get_topogen().gears["r2"].vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65000
-          address-family {} unicast
-           {}network {}
-        """.format(
-            _afi(prefix), "" if enable else "no ", prefix
+    r2 = get_topogen().gears["r2"]
+    family = "{}-unicast".format(_afi(prefix))
+    if not enable:
+        edit_ok(
+            r2,
+            "remove",
+            "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+            "/address-family/{}/network[prefix='{}']".format(family, prefix),
         )
+        return
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                family: {"network": [{"prefix": prefix}]}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
 

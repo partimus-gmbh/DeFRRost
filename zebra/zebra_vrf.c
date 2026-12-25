@@ -32,6 +32,10 @@
 #include "zebra/zebra_routemap.h"
 #include "zebra/zebra_vrf_clippy.c"
 #include "zebra/table_manager.h"
+#include "zebra/redistribute.h"
+#include "zebra/connected.h"
+#include "zebra/zebra_errors.h"
+#include "lib_errors.h"
 
 static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
 				   safi_t safi);
@@ -83,6 +87,8 @@ void zebra_vrf_update_all(struct zserv *client)
 			zsend_vrf_add(client, vrf_info_lookup(vrf->vrf_id));
 	}
 }
+
+static void zebra_vrf_table_released(uint32_t table_id);
 
 /* Callback upon creating a new VRF. */
 static int zebra_vrf_new(struct vrf *vrf)
@@ -140,6 +146,8 @@ static int zebra_vrf_enable(struct vrf *vrf)
 
 	/* Kick off any VxLAN-EVPN processing. */
 	zebra_vxlan_vrf_enable(zvrf);
+	/* an L3VNI frr-services declares for the VRF's name */
+	zebra_evpn_vrf_state_changed(zvrf);
 
 	return 0;
 }
@@ -147,26 +155,31 @@ static int zebra_vrf_enable(struct vrf *vrf)
 /* update the VRF ID of a routing table and their routing entries */
 static void zebra_vrf_disable_update_vrfid(struct zebra_vrf *zvrf, afi_t afi, safi_t safi)
 {
+	struct route_table *table = zvrf->table[afi][safi];
 	struct rib_table_info *info;
 	struct route_entry *re, *nre;
 	struct route_node *rn, *nrn;
 	bool empty_table = true;
 	bool rn_delete;
 
+	/* the table stops being the VRF's own below */
+	zebra_redistribute_table_withdraw(table);
+
 	/* Assign the table to the default VRF.
 	 * Although the table is not technically owned by the default VRF,
 	 * the code assumes that unassigned routing tables are
 	 * associated with the default VRF.
 	 */
-	info = route_table_get_info(zvrf->table[afi][safi]);
+	info = route_table_get_info(table);
 	info->zvrf = vrf_info_lookup(VRF_DEFAULT);
 
-	rn = route_top(zvrf->table[afi][safi]);
+	/* every route, the source-specific ones under their destination too */
+	rn = route_top(table);
 	if (rn)
 		empty_table = false;
 	while (rn) {
 		if (!rn->info) {
-			rn = route_next(rn);
+			rn = srcdest_route_next(rn);
 			continue;
 		}
 
@@ -192,20 +205,23 @@ static void zebra_vrf_disable_update_vrfid(struct zebra_vrf *zvrf, afi_t afi, sa
 				rib_unlink(rn, re);
 		}
 		if (rn_delete) {
-			nrn = route_next(rn);
+			nrn = srcdest_route_next(rn);
 			zebra_node_info_cleanup(rn);
 			rn->info = NULL;
 			route_unlock_node(rn);
 			rn = nrn;
 		} else {
 			empty_table = false;
-			rn = route_next(rn);
+			rn = srcdest_route_next(rn);
 		}
 	}
 
+	zvrf->table[afi][safi] = NULL;
 	if (empty_table)
 		zebra_router_release_table(zvrf, zvrf->table_id, afi, safi);
-	zvrf->table[afi][safi] = NULL;
+	else
+		/* the routes it keeps are those of a table of none now */
+		zebra_redistribute_table_announce(table);
 }
 
 /* Callback upon disabling a VRF. */
@@ -221,6 +237,9 @@ static int zebra_vrf_disable(struct vrf *vrf)
 		zlog_debug("VRF %s id %u is now inactive", zvrf_name(zvrf),
 			   zvrf_id(zvrf));
 
+	/* frr-services' L3VNI of the VRF is taken back first */
+	zebra_evpn_vrf_state_changed(zvrf);
+
 	/* Stop any VxLAN-EVPN processing. */
 	zebra_vxlan_vrf_disable(zvrf);
 
@@ -230,6 +249,9 @@ static int zebra_vrf_disable(struct vrf *vrf)
 	 * delete for the clients.
 	 */
 	zebra_vrf_delete_update(zvrf);
+
+	/* the clients' registrations of the VRF end with it */
+	zebra_redistribute_vrf_forget(zvrf_id(zvrf));
 
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		route_table_finish(zvrf->rnh_table[afi]);
@@ -279,6 +301,9 @@ static int zebra_vrf_disable(struct vrf *vrf)
 			zebra_vrf_disable_update_vrfid(zvrf, afi, safi);
 		}
 	}
+
+	if (vrf->vrf_id != VRF_DEFAULT && !zebra_router_in_shutdown())
+		zebra_vrf_table_released(zvrf->table_id);
 
 	return 0;
 }
@@ -376,6 +401,10 @@ struct route_table *zebra_vrf_get_table_with_table_id(afi_t afi, safi_t safi,
 	if (table)
 		goto done;
 
+	/* a VRF has its own table only while it is up */
+	if (table_id == zvrf->table_id)
+		return NULL;
+
 	/* Create it as an `other` table */
 	table = zebra_router_get_table(zvrf, table_id, afi, safi);
 
@@ -404,6 +433,7 @@ static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
 				   safi_t safi)
 {
 	vrf_id_t vrf_id = zvrf->vrf->vrf_id;
+	struct route_table *table;
 	struct rib_table_info *info;
 	struct route_entry *re;
 	struct route_node *rn;
@@ -415,8 +445,11 @@ static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
 	 * If the table was created before the VRF, it will already exist.
 	 * Otherwise, create a new table.
 	 */
-	zvrf->table[afi][safi] =
-		zebra_router_get_table(zvrf, zvrf->table_id, afi, safi);
+	table = zebra_router_get_table(zvrf, zvrf->table_id, afi, safi);
+
+	/* the routes of a table of none, if it had any, become the VRF's */
+	zebra_redistribute_table_withdraw(table);
+	zvrf->table[afi][safi] = table;
 
 	/* If the table existed before the VRF was created, info->zvrf was
 	 * referring to the default VRF.
@@ -424,14 +457,14 @@ static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
 	 * Note: FRR does not allow multiple VRF interfaces to be created with the
 	 * same table ID.
 	 */
-	info = route_table_get_info(zvrf->table[afi][safi]);
+	info = route_table_get_info(table);
 	info->zvrf = zvrf;
 
 	/* If the table existed before the VRF was created, their routing entries
 	 * was owned by the default VRF.
 	 * Re-assign all the routing entries to the new VRF.
 	 */
-	for (rn = route_top(zvrf->table[afi][safi]); rn; rn = route_next(rn)) {
+	for (rn = route_top(zvrf->table[afi][safi]); rn; rn = srcdest_route_next(rn)) {
 		if (!rn->info)
 			continue;
 
@@ -447,6 +480,8 @@ static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
 	if (!rn->info)
 		/* do not override the existing default route */
 		zebra_rib_create_dest(rn);
+
+	zebra_redistribute_table_announce(table);
 }
 
 /* Allocate new zebra VRF. */
@@ -491,6 +526,130 @@ vrf_id_t zebra_vrf_lookup_by_table(uint32_t table_id)
 	}
 
 	return VRF_DEFAULT;
+}
+
+/*
+ * The VRF other than except whose own table is table_id: the default VRF
+ * for its main table, a VRF that came up on the table for any other. NULL
+ * where the table is no VRF's own (a table of none).
+ */
+static struct zebra_vrf *zebra_vrf_table_owner(uint32_t table_id, const struct zebra_vrf *except)
+{
+	struct vrf *vrf;
+	struct zebra_vrf *zvrf;
+
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
+		zvrf = vrf->info;
+		if (zvrf == NULL || zvrf == except || zvrf->table_id != table_id)
+			continue;
+		if (zvrf->table[AFI_IP][SAFI_UNICAST])
+			return zvrf;
+	}
+
+	return NULL;
+}
+
+/*
+ * Why zvrf stays down, in buf: the table its device names and that table's
+ * owner. NULL where zebra took the device's table.
+ */
+const char *zebra_vrf_table_refusal(struct zebra_vrf *zvrf, char *buf, size_t size)
+{
+	struct zebra_vrf *owner;
+
+	if (!zvrf->refused_table_id)
+		return NULL;
+
+	owner = zebra_vrf_table_owner(zvrf->refused_table_id, zvrf);
+	if (owner && zvrf_id(owner) == VRF_DEFAULT)
+		snprintfrr(buf, size, "table %u is the main table of the default VRF",
+			   zvrf->refused_table_id);
+	else if (owner)
+		snprintfrr(buf, size, "table %u is the table of VRF %s", zvrf->refused_table_id,
+			   zvrf_name(owner));
+	else
+		snprintfrr(buf, size, "table %u is taken", zvrf->refused_table_id);
+	return buf;
+}
+
+/*
+ * The kernel's VRF device of vrf names table_id. zebra takes the table and
+ * brings the VRF up, unless the table is the own table of another VRF (the
+ * default VRF's main table included): adopting it would hand that VRF's
+ * routes and their redistribution to this one. Then the VRF stays down, so
+ * that its clients never see it, until the table is free.
+ */
+void zebra_vrf_device_table(struct vrf *vrf, uint32_t table_id)
+{
+	struct zebra_vrf *zvrf = vrf->info;
+	struct interface *ifp;
+	struct connected *ifc;
+	bool was_refused;
+	char reason[64 + VRF_NAMSIZ];
+
+	/* a VRF that is up keeps the table it took */
+	if (vrf_is_enabled(vrf))
+		return;
+
+	if (zebra_vrf_table_owner(table_id, zvrf)) {
+		bool known = zvrf->refused_table_id == table_id;
+
+		zvrf->refused_table_id = table_id;
+		/* the table a VRF names before zebra saw its device */
+		zvrf->table_id = rt_table_main_id;
+		if (!known)
+			flog_warn(EC_ZEBRA_VRF_MISCONFIGURED, "VRF %s(%u) stays down: %s",
+				  vrf->name, vrf->vrf_id,
+				  zebra_vrf_table_refusal(zvrf, reason, sizeof(reason)));
+		return;
+	}
+
+	was_refused = zvrf->refused_table_id != 0;
+	zvrf->refused_table_id = 0;
+	/*
+	 * The table id is set before the VRF is enabled because (at the very
+	 * least) static routes wait for the enable callbacks to install.
+	 */
+	zvrf->table_id = table_id;
+	if (!vrf_enable(vrf)) {
+		flog_err(EC_LIB_INTERFACE, "Failed to enable VRF %s id %u", vrf->name, vrf->vrf_id);
+		return;
+	}
+
+	if (!was_refused)
+		return;
+
+	/* the connected routes of the interfaces it got while it was down */
+	FOR_ALL_INTERFACES (vrf, ifp) {
+		if (!if_is_operative(ifp))
+			continue;
+		frr_each (if_connected, ifp->connected, ifc)
+			connected_up(ifp, ifc);
+	}
+}
+
+/* The kernel's VRF device of vrf is gone: it names no table any more. */
+void zebra_vrf_device_gone(struct vrf *vrf)
+{
+	struct zebra_vrf *zvrf = vrf->info;
+
+	if (zvrf)
+		zvrf->refused_table_id = 0;
+}
+
+/* table_id is no VRF's own any more: the first VRF that waits for it takes it. */
+static void zebra_vrf_table_released(uint32_t table_id)
+{
+	struct vrf *vrf;
+	struct zebra_vrf *zvrf;
+
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
+		zvrf = vrf->info;
+		if (zvrf && zvrf->refused_table_id == table_id) {
+			zebra_vrf_device_table(vrf, table_id);
+			return;
+		}
+	}
 }
 
 /*

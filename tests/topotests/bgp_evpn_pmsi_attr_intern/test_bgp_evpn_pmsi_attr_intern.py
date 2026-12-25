@@ -70,6 +70,12 @@ programmed and all BUM traffic in the VNI blackholes.
 
 This bug is verifiable by inspecting zebra's per-VNI per-remote-VTEP
 flood mode, which is directly derived from the PMSI value bgpd retained.
+
+r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf, VNIs 101 to 110 the bridge domains bd101 to bd110 of l3vpn
+default. soft-reconfiguration inbound is the session's
+keep-pre-policy-routes in l2vpn-evpn, path-attribute discard its
+discard-attributes.
 """
 
 import json
@@ -86,10 +92,15 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import config_loads_ok, edit_ok
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 VNIS = list(range(101, 111))
+
+SERVICES = "/frr-services:services"
+# r1's session to r2, in the BGP of l3vpn default
+R1_TO_R2 = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='10.0.0.2']"
 
 ROUTERS = {
     "r1": {"vtep": "10.0.0.1", "peer": "10.0.0.2"},
@@ -140,7 +151,7 @@ def setup_module(mod):
                 router.cmd_raises(formatted)
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -148,6 +159,16 @@ def setup_module(mod):
 def teardown_module(_mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_bgp_convergence():
@@ -295,13 +316,28 @@ def test_same_imet_update_disables_her():
         )
 
     try:
-        r1.vtysh_cmd(
-            """
-            configure terminal
-             router bgp 65000
-              neighbor 10.0.0.2 path-attribute discard 22
-            end
-            """
+        # classic: neighbor 10.0.0.2 path-attribute discard 22
+        edit_ok(
+            r1,
+            "merge",
+            SERVICES,
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [
+                                    {
+                                        "address": "10.0.0.2",
+                                        "discard-attributes": [22],
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
         )
         # Resend on the wire so discard applies even with soft-reconfig inbound.
         r2.vtysh_cmd("clear bgp l2vpn evpn 10.0.0.1 soft out")
@@ -319,14 +355,8 @@ def test_same_imet_update_disables_her():
         _, result = topotest.run_and_expect(check, None, count=20, wait=1)
         assert result is None, f"HREP entry survived PMSI removal: {result}"
     finally:
-        r1.vtysh_cmd(
-            """
-            configure terminal
-             router bgp 65000
-              no neighbor 10.0.0.2 path-attribute discard 22
-            end
-            """
-        )
+        # classic: no neighbor 10.0.0.2 path-attribute discard 22
+        edit_ok(r1, "remove", R1_TO_R2 + "/discard-attributes[.='22']")
         r2.vtysh_cmd("clear bgp l2vpn evpn 10.0.0.1 soft out")
 
     _check_flood_her("r1")

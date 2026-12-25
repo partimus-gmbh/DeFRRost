@@ -25,6 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edits_ok
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 pytestmark = [pytest.mark.bgpd]
@@ -50,10 +51,46 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
+
+
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+PEER = "192.168.255.1"
+NEIGHBOR = BGP + "/neighbor[address='%s']" % PEER
+LIMIT = "address-family/ipv4-unicast/advertised-prefix-limit"
+
+
+def merge(bgp):
+    "The edit merging bgp into the default instance."
+    return (
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": "default", "frr-bgp:bgp": bgp}]}},
+    )
+
+
+def limit(count):
+    "The edit setting the neighbor's limit of routes sent to count."
+    family = {"ipv4-unicast": {"advertised-prefix-limit": count}}
+    return merge({"neighbor": [{"address": PEER, "address-family": family}]})
+
+
+def no_limit():
+    "The edit removing the neighbor's limit of routes sent."
+    return ("delete", NEIGHBOR + "/" + LIMIT, None)
+
+
+def in_group():
+    "The edit making the neighbor a member of group test."
+    return merge({"neighbor": [{"address": PEER, "group": "test"}]})
+
+
+TIMERS = {"keepalive": 3, "holdtime": 10}
 
 
 def teardown_module(mod):
@@ -70,86 +107,70 @@ def test_bgp_maximum_prefix_out():
     router1 = tgen.gears["r1"]
     router2 = tgen.gears["r2"]
 
-    # format (router to configure, command, expected received prefixes on r2)
+    # format (edits of r1 in one commit or interface text, expected received
+    # prefixes on r2)
     tests = [
         # test of the initial config
         (None, 2),
         # modifying the max-prefix-out value
-        (
-            "router bgp\n address-family ipv4\n neighbor 192.168.255.1 maximum-prefix-out 4",
-            4,
-        ),
+        ([limit(4)], 4),
         # removing the max-prefix-out value
-        (
-            "router bgp\n address-family ipv4\n no neighbor 192.168.255.1 maximum-prefix-out",
-            6,
-        ),
+        ([no_limit()], 6),
         # setting a max-prefix-out value
-        (
-            "router bgp\n address-family ipv4\n neighbor 192.168.255.1 maximum-prefix-out 3",
-            3,
-        ),
+        ([limit(3)], 3),
         # setting a max-prefix-out value - higher than the total number of prefix
-        (
-            "router bgp\n address-family ipv4\n neighbor 192.168.255.1 maximum-prefix-out 8",
-            6,
-        ),
+        ([limit(8)], 6),
         # adding a new prefix
-        ("router bgp\n int lo\n ip address 172.16.255.249/32", 7),
+        ("int lo\n ip address 172.16.255.249/32", 7),
         # setting a max-prefix-out value - lower than the total number of prefix
-        (
-            "router bgp\n address-family ipv4\n neighbor 192.168.255.1 maximum-prefix-out 1",
-            1,
-        ),
+        ([limit(1)], 1),
         # adding a new prefix
-        ("router bgp\n int lo\n ip address 172.16.255.248/32", 1),
+        ("int lo\n ip address 172.16.255.248/32", 1),
         # removing the max-prefix-out value
-        (
-            "router bgp\n address-family ipv4\n no neighbor 192.168.255.1 maximum-prefix-out 1",
-            8,
-        ),
+        ([no_limit()], 8),
         # test setting the existing neighbor into a peer-group with a max-prefix-out value
         (
-            """
-                router bgp
-                 neighbor test peer-group
-                 neighbor test remote-as 65002
-                 neighbor test timers 3 10
-                 address-family ipv4
-                  neighbor test maximum-prefix-out 3
-                 !
-                 neighbor 192.168.255.1 peer-group test
-            """,
+            [
+                merge(
+                    {
+                        "group": [
+                            {
+                                "name": "test",
+                                "remote-as": 65002,
+                                "timers": TIMERS,
+                                "address-family": {
+                                    "ipv4-unicast": {"advertised-prefix-limit": 3}
+                                },
+                            }
+                        ]
+                    }
+                ),
+                in_group(),
+            ],
             3,
         ),
         # max-prefix-out value of the neighbor must take the precedence
+        ([limit(4)], 4),
+        ([no_limit()], 3),
+        # the neighbor out of the group: classic deletes the peer, the
+        # neighbor is made anew
         (
-            "router bgp\n address-family ipv4\n neighbor 192.168.255.1 maximum-prefix-out 4",
-            4,
-        ),
-        (
-            "router bgp\n address-family ipv4\n no neighbor 192.168.255.1 maximum-prefix-out",
-            3,
-        ),
-        (
-            """
-                router bgp
-                 no neighbor 192.168.255.1 peer-group test
-                 neighbor 192.168.255.1 remote-as 65002
-                 neighbor 192.168.255.1 timers 3 10
-            """,
+            [
+                ("delete", NEIGHBOR, None),
+                merge(
+                    {
+                        "neighbor": [
+                            {"address": PEER, "remote-as": 65002, "timers": TIMERS}
+                        ]
+                    }
+                ),
+            ],
             8,
         ),
-        (
-            "router bgp\n address-family ipv4\n neighbor 192.168.255.1 maximum-prefix-out 5",
-            5,
-        ),
+        ([limit(5)], 5),
         # test setting the existing neighbor with a max-pref-out value into a peer-group with a max-pref-out value
-        ("router bgp\n neighbor 192.168.255.1 peer-group test", 5),
-        (
-            "router bgp\n address-family ipv4\n no neighbor 192.168.255.1 maximum-prefix-out 5",
-            3,
-        ),
+        ([in_group()], 5),
+        ([no_limit()], 3),
     ]
 
     def _bgp_converge(router, nb_prefixes):
@@ -166,15 +187,10 @@ def test_bgp_maximum_prefix_out():
 
     for test in tests:
         cfg, exp_prfxs = test
-        if cfg:
-            cmd = (
-                """
-              configure terminal
-               %s
-            """
-                % cfg
-            )
-            router1.vtysh_cmd(cmd)
+        if isinstance(cfg, list):
+            edits_ok(router1, cfg)
+        elif cfg:
+            router1.vtysh_cmd("configure terminal\n%s" % cfg)
 
         test_func = functools.partial(_bgp_converge, router2, exp_prfxs)
         _, result = topotest.run_and_expect(test_func, None, count=30, wait=0.5)

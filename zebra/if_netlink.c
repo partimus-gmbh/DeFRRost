@@ -1341,6 +1341,19 @@ int netlink_link_change(struct nlmsghdr *h, int startup, void *arg)
 		netlink_determine_zebra_iftype(kind, &zif_type);
 	}
 
+	/*
+	 * The name of the default VRF is not a kernel VRF device's: taken as
+	 * one, the device would replace the default VRF. Such a device and
+	 * its removal are ignored.
+	 */
+	if (zif_type == ZEBRA_IF_VRF && strmatch(name, VRF_DEFAULT_NAME)) {
+		if (h->nlmsg_type == RTM_NEWLINK)
+			flog_err(EC_ZEBRA_VRF_MISCONFIGURED,
+				 "Kernel VRF device %s(%u) has the default VRF's name: ignored",
+				 name, ifi->ifi_index);
+		return 0;
+	}
+
 	/* If linking to another interface, note it. */
 	if (tb[IFLA_LINK])
 		link_ifindex = *(ifindex_t *)RTA_DATA(tb[IFLA_LINK]);

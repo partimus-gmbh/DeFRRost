@@ -10,6 +10,22 @@ to apply. The script will attempt to retrieve the running configuration from
 daemons, calculate the delta between that config and the intended one, and
 execute the required sequence of vtysh commands to enforce the changes.
 
+The script needs Python 3.7 or later.
+
+The model-driven configuration after the line ``yang-config json`` is
+compared and loaded as a whole: ``--reload`` replaces the model-driven
+configuration with the file's section, and removes it when the file has
+none. See :ref:`md-cli-persistence`.
+
+The script computes a delta only from configurations that loaded. When
+*vtysh* does not accept the file or the ``--input`` file, it ends with
+status 1 and neither prints nor applies a delta.
+
+The script reads and writes configuration text as UTF-8, whatever the
+locale of its process is. A byte that is no UTF-8 (legacy text typed in
+another encoding) is kept as it is, in the file and in the running
+configuration.
+
 Options
 -------
 

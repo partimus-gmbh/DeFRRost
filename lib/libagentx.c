@@ -40,17 +40,20 @@ static struct cmd_node agentx_node = {
 	.config_write = config_write_agentx,
 };
 
+bool libagentx_enable(void)
+{
+	if (!hook_have_hooks(agentx_cli_enabled))
+		return false;
+	hook_call(agentx_cli_enabled);
+	return true;
+}
+
 DEFUN(agentx_enable, agentx_enable_cmd, "agentx",
       "SNMP AgentX protocol settings\n")
 {
-	if (!hook_have_hooks(agentx_cli_enabled)) {
+	if (!libagentx_enable())
 		zlog_info(
 			"agentx specified but the agentx Module is not loaded, is this intentional?");
-
-		return CMD_SUCCESS;
-	}
-
-	hook_call(agentx_cli_enabled);
 
 	return CMD_SUCCESS;
 }

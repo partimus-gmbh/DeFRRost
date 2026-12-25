@@ -42,6 +42,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edit_ok
 from time import sleep
 
 pytestmark = [pytest.mark.bgpd]
@@ -102,7 +103,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -140,14 +143,16 @@ def test_bgp_community_update_path_change():
         output = json.loads(
             tgen.gears["c1"].vtysh_cmd("show bgp neighbors 10.0.1.2 json")
         )
-        return output["10.0.1.2"]["addressFamilyInfo"]["ipv4Unicast"]["receivedPrefixDup"]
+        return output["10.0.1.2"]["addressFamilyInfo"]["ipv4Unicast"][
+            "receivedPrefixDup"
+        ]
 
     dup_before = _bgp_get_dup_count()
 
     step("Disable link between y1 and y2")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['y1'].tgen,
-        tgen.gears['y1'].name,
+        tgen.gears["y1"].tgen,
+        tgen.gears["y1"].name,
         "y1-eth1",
         False,
     )
@@ -170,16 +175,28 @@ def test_bgp_community_update_path_change():
     ), "Seen duplicate BGP UPDATE message in c1 from x1"
 
     step("Disable bgp suppress-duplicates at x1")
-    tgen.gears["x1"].run(
-        "vtysh -c 'conf' -c 'router bgp' -c 'no bgp suppress-duplicates'"
+    edit_ok(
+        tgen.gears["x1"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"suppress-duplicate-updates": False},
+                    }
+                ]
+            }
+        },
     )
 
     dup_before = _bgp_get_dup_count()
 
     step("Enable link between y1 and y2")
     shutdown_bringup_interface_in_kernel(
-        tgen.gears['y1'].tgen,
-        tgen.gears['y1'].name,
+        tgen.gears["y1"].tgen,
+        tgen.gears["y1"].name,
         "y1-eth1",
         True,
     )

@@ -40,9 +40,22 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 from functools import partial
 
 pytestmark = [pytest.mark.bgpd]
+
+
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+
+
+def services(neighbor):
+    "The edit data of neighbor, a tree of a neighbor of the default instance."
+    return {
+        "frr-services:services": {
+            "l3vpn": [{"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}]
+        }
+    }
 
 
 def build_topo(tgen):
@@ -112,7 +125,9 @@ def setup_module(mod):
         router.load_config(
             TopoRouter.RD_ZEBRA, os.path.join(CWD, f"{rname}/zebra.conf")
         )
-        router.load_config(TopoRouter.RD_BGP, os.path.join(CWD, f"{rname}/bgpd.conf"))
+        router.load_config(
+            TopoRouter.RD_BGP, os.path.join(CWD, f"{rname}/bgpd.conf"), "--model"
+        )
 
     tgen.start_router()
 
@@ -361,17 +376,30 @@ def test_bgp_remove_private_as():
 
     def _change_remove_type(new_type, op):
         """Update config with next remove-private-AS config variant."""
-        no = "no" if op == "del" else ""
+        value = {
+            "remove-private-AS": "if-only-private",
+            "remove-private-AS all": "all",
+            "remove-private-AS replace-AS": "replace-if-only-private",
+            "remove-private-AS all replace-AS": "replace-all",
+        }[new_type]
         for tr in tx_routers:
             for rr in rx_routers:
                 p_ip = peer_to_ip[tr][rr]
-                tgen.gears[tr].vtysh_multicmd(
-                    f"""
-                    configure terminal
-                    router bgp
-                    address-family ipv4 unicast
-                    {no} neighbor {p_ip} {new_type}
-                    """
+                if op == "del":
+                    edit_ok(
+                        tgen.gears[tr],
+                        "delete",
+                        f"{BGP}/neighbor[address='{p_ip}']"
+                        "/address-family/ipv4-unicast/remove-private-as",
+                    )
+                    continue
+                family = {"ipv4-unicast": {"remove-private-as": value}}
+                neighbor = {"address": p_ip, "address-family": family}
+                edit_ok(
+                    tgen.gears[tr],
+                    "merge",
+                    "/frr-services:services",
+                    services(neighbor),
                 )
 
     def _validate_paths(remove_type):
@@ -421,36 +449,47 @@ def test_bgp_remove_private_as():
 
         router = tgen.gears["r3"]
 
-        router.vtysh_cmd(
-            """
-            configure terminal
-            route-map r1 permit 20
-            match as-path-count 2
-            """
+        edit_ok(
+            router,
+            "merge",
+            "/frr-route-map:lib",
+            {
+                "frr-route-map:lib": {
+                    "route-map": [
+                        {
+                            "name": "r1",
+                            "entry": [
+                                {
+                                    "sequence": 20,
+                                    "action": "permit",
+                                    "match-condition": [
+                                        {
+                                            "condition": "frr-bgp-route-map:match-as-path-count",
+                                            "rmap-match-condition": {
+                                                "frr-bgp-route-map:as-path-count": 2
+                                            },
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                }
+            },
         )
 
-        router.vtysh_cmd(
-            """
-            configure terminal
-            router bgp 65003
-	    address-family ipv4 unicast
-	    neighbor 203.0.113.7 route-map r1 in
-            """
-        )
+        family = {"ipv4-unicast": {"import-route-map": "r1"}}
+        neighbor = {"address": "203.0.113.7", "address-family": family}
+        edit_ok(router, "merge", "/frr-services:services", services(neighbor))
 
         """Check that 6 path have been received on R3"""
         test_func = partial(_bgp_count_1)
         _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
         assert result is None, "Failed to check that 6 paths have been keeped on R3"
 
-        router.vtysh_cmd(
-            """
-            configure terminal
-            router bgp 65003
-	    address-family ipv4 unicast
-	    neighbor 203.0.113.5 route-map r1 in
-            """
-        )
+        family = {"ipv4-unicast": {"import-route-map": "r1"}}
+        neighbor = {"address": "203.0.113.5", "address-family": family}
+        edit_ok(router, "merge", "/frr-services:services", services(neighbor))
 
         """Check that 6 path have been received on R3"""
         test_func = partial(_bgp_count_2)
@@ -476,12 +515,10 @@ def test_bgp_remove_private_as():
             pytest.skip(tgen.errors)
 
         router = tgen.gears["r3"]
-        router.vtysh_cmd(
-            """
-            configure terminal
-            route-map r1 permit 20
-            no match as-path-count
-            """
+        edit_ok(
+            router,
+            "delete",
+            "/frr-route-map:lib/route-map[name='r1']/entry[sequence='20']/match-condition[condition='frr-bgp-route-map:match-as-path-count']",
         )
 
         test_func = partial(_bgp_count_two)

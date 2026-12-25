@@ -94,11 +94,12 @@ def setup_module(mod):
 
     # This function initiates the topology build with Topogen...
     tgen = Topogen(build_topo, mod.__name__)
+    tgen.json_topo = topo
     # ... and here it calls Mininet initialization functions.
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # This function only purpose is to create configuration
     # as defined in input json file.

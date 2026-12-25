@@ -46,7 +46,7 @@ def setup_module(mod):
         ]
 
         if rname != "r1":
-            daemons.append((TopoRouter.RD_BGP, None))
+            daemons.append((TopoRouter.RD_BGP, "--model"))
 
         router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)), daemons)
 

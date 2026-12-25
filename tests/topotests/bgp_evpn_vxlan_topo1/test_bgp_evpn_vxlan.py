@@ -10,6 +10,10 @@
 
 """
 test_bgp_evpn_vxlan.py: Test VXLAN EVPN MAC a route signalling over BGP.
+
+PE1 and PE2 run bgpd --model: their configuration is frr.conf, BGP and
+EVPN its YANG section. VNI 101 is the bridge domain bd101 of l3vpn
+default, 999 the L3VNI of the tenant vrf-blue.
 """
 
 import os
@@ -37,11 +41,12 @@ from lib.common_config import (
     create_address_on_interface,
     shutdown_bringup_interface_in_kernel,
 )
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topolog import logger
 
 # Required to instantiate the topology builder class.
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.ospfd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.ospfd, pytest.mark.mgmtd]
 
 
 def build_topo(tgen):
@@ -162,6 +167,12 @@ def setup_module(mod):
 
     # For all registered routers, load the zebra configuration file
     for rname, router in router_list.items():
+        if rname in ("PE1", "PE2"):
+            router.load_frr_config(
+                os.path.join(CWD, "{}/frr.conf".format(rname)),
+                extra_daemons=[("bgpd", "--model")],
+            )
+            continue
         router.load_config(
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
@@ -182,6 +193,16 @@ def teardown_module(mod):
 
     # This function tears down the whole topology.
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf of PE1 and PE2, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for rname in ("PE1", "PE2"):
+        config_loads_ok(tgen.gears[rname])
 
 
 def test_pe1_converge_evpn():
@@ -801,6 +822,17 @@ def test_tvd_vxlan_interface_vty():
         )
 
 
+def evpn_vni_rd(pe, vni):
+    """
+    Return the RD that PE originates for VNI, as reported by
+    'show bgp l2vpn evpn vni VNI json'. Asserts when none is reported.
+    """
+    output = json.loads(pe.vtysh_cmd(f"show bgp l2vpn evpn vni {vni} json"))
+    rd = output.get("rd")
+    assert rd, f"{pe.name} reports no RD for VNI {vni}: {output}"
+    return rd
+
+
 def test_imet():
     """
     Verify PMSI tunnel attribute info
@@ -811,7 +843,7 @@ def test_imet():
 
     dut_name = "PE1"
     dut = tgen.gears[dut_name]
-    rd = "10.30.30.30:2"
+    rd = evpn_vni_rd(tgen.gears["PE2"], 101)
     prefix = "[3]:[0]:[32]:[10.30.30.30]"
     pmsi_label = 101
     pmsi_id = "10.30.30.30"
@@ -824,7 +856,7 @@ def test_imet():
     # Check Imet from PE1 to PE2
     dut_name = "PE2"
     dut = tgen.gears[dut_name]
-    rd = "10.10.10.10:2"
+    rd = evpn_vni_rd(tgen.gears["PE1"], 101)
     prefix = "[3]:[0]:[32]:[10.10.10.10]"
     pmsi_label = 101
     pmsi_id = "10.10.10.10"
@@ -916,6 +948,16 @@ def test_evpn_unmapped_vlan_mac_not_in_other_vni():
     unmapped_mac = "02:00:00:00:03:ea"
     mapped_mac = "02:00:00:00:03:e9"
 
+    # zebra admits a VNI under a model bgpd only where the tree declares
+    # it: VNI 1001 is the bridge domain bd1001 of l3vpn default.
+    bd1001 = {"name": "bd1001", "domain": [{"name": "dc", "evpn": {"vni": 1001}}]}
+    edit_ok(
+        pe1,
+        "merge",
+        "/frr-services:services",
+        {"frr-services:services": {"l3vpn": [{"name": "default", "vpls": [bd1001]}]}},
+    )
+
     pe1.run("ip link add name brmap type bridge stp_state 0 vlan_filtering 1")
     pe1.run("ip link set dev brmap up")
     pe1.run(
@@ -968,6 +1010,11 @@ def test_evpn_unmapped_vlan_mac_not_in_other_vni():
         pe1.run("ip link del accmap")
         pe1.run("ip link del vxlan1001")
         pe1.run("ip link del brmap")
+        edit_ok(
+            pe1,
+            "remove",
+            "/frr-services:services/l3vpn[name='default']/vpls[name='bd1001']",
+        )
 
 
 def test_remote_neigh_uninstall_on_vxlan_down():

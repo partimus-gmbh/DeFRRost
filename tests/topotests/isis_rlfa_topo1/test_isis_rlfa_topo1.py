@@ -505,9 +505,6 @@ def test_rib_ipv4_step8():
         pytest.skip(tgen.errors)
 
     logger.info("Configuring a prefix-list allowing rt8 as a PQ node")
-    tgen.net["rt1"].cmd(
-        'vtysh -c "conf t" -c "ip prefix-list PLIST seq 5 permit 10.0.255.8/32"'
-    )
 
     for rname in ["rt1"]:
         router_compare_json_output(

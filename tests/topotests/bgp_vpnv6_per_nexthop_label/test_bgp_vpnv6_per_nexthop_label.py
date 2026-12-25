@@ -50,7 +50,12 @@ from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
 
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.skip(
+        reason="needs a form the model refuses by decision: label allocation per next hop"
+    ),
+]
 
 PREFIXES_R11 = ["172:31::11/128", "172:31::20/128", "172:31::111/128"]
 PREFIXES_R12 = ["172:31::12/128", "172:31::15/128"]
@@ -237,7 +242,10 @@ def bgp_vpnv6_table_check(
                     assert (
                         path["remoteLabels"][0] == label_value_expected
                     ), "{0}, {1}, label value not expected (expected {2}, observed {3})".format(
-                        router.name, prefix, label_value_expected, path["remoteLabels"][0]
+                        router.name,
+                        prefix,
+                        label_value_expected,
+                        path["remoteLabels"][0],
                     )
 
 

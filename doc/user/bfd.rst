@@ -316,54 +316,6 @@ BFD Peer Specific Commands
      peers with the profile without interruptions.
 
 
-.. _bfd-bgp-peer-config:
-
-BGP BFD Configuration
----------------------
-
-The following commands are available inside the BGP configuration node.
-
-.. clicmd:: neighbor <A.B.C.D|X:X::X:X|WORD> bfd
-
-   Listen for BFD events registered on the same target as this BGP
-   neighbor. When BFD peer goes down it immediately asks BGP to shutdown
-   the connection with its neighbor and, when it goes back up, notify
-   BGP to try to connect to it.
-
-.. clicmd:: neighbor <A.B.C.D|X:X::X:X|WORD> bfd strict [hold-time <seconds>]
-
-   Strict mode is similar to the default mode, but it will not allow BGP to
-   establish a connection with the peer until the BFD session is up. This
-   mode is useful when you want to avoid having BGP sessions up when the
-   underlying link is down. And if the BFD session goes down, the BGP session will
-   be closed immediately. The same is if BFD is administratively down.
-
-   When the BGP hold-time is turned off (zero/0), BGP will not send a notifications
-   immediately when the BFD session goes down, but it will wait for the hold-time
-   to expire before sending the notification. This is useful when you want to
-   avoid BGP session flapping when the BFD session goes down, but you still want
-   to have the BGP session down when the BFD session is down for a longer period
-   of time.
-
-.. clicmd:: neighbor <A.B.C.D|X:X::X:X|WORD> bfd check-control-plane-failure
-
-   Allow to write CBIT independence in BFD outgoing packets. Also allow to
-   read both C-BIT value of BFD and lookup BGP peer status. This command is
-   useful when a BFD down event is caught, while the BGP peer requested that
-   local BGP keeps the remote BGP entries as staled if such issue is detected.
-   This is the case when graceful restart is enabled, and it is wished to
-   ignore the BD event while waiting for the remote router to restart.
-
-   Disabling this disables presence of CBIT independence in BFD outgoing
-   packets and pays attention to BFD down notifications. This is the default.
-
-
-.. clicmd:: neighbor <A.B.C.D|X:X::X:X|WORD> bfd profile BFDPROF
-
-   Same as command ``neighbor <A.B.C.D|X:X::X:X|WORD> bfd``, but applies the
-   BFD profile to the sessions it creates or that already exist.
-
-
 .. _bfd-isis-peer-config:
 
 IS-IS BFD Configuration
@@ -552,14 +504,6 @@ Here is an example of BFD configuration:
      peer 192.168.0.1
        no shutdown
      !
-    !
-    router bgp 65530
-     neighbor 192.168.0.1 remote-as 65531
-     neighbor 192.168.0.1 bfd
-     neighbor 192.168.0.2 remote-as 65530
-     neighbor 192.168.0.2 bfd
-     neighbor 192.168.0.3 remote-as 65532
-     neighbor 192.168.0.3 bfd
     !
 
 Peers can be identified by its address (use ``multihop`` when you need

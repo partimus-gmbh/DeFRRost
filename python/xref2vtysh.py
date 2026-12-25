@@ -35,7 +35,6 @@ frr_top_src = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 daemon_flags = {
     "lib/libagentx.c": "VTYSH_ISISD|VTYSH_RIPD|VTYSH_OSPFD|VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA",
     "lib/filter.c": "VTYSH_ACL_SHOW",
-    "lib/filter_cli.c": "VTYSH_ACL_CONFIG",
     "lib/host_cli.c": "VTYSH_NON_MGMTD",
     "lib/if.c": "VTYSH_INTERFACE",
     "lib/keychain_cli.c": "VTYSH_KEYS",
@@ -47,7 +46,6 @@ daemon_flags = {
     "lib/nexthop_group.c": "VTYSH_NH_GROUP",
     "lib/resolver.c": "VTYSH_NHRPD|VTYSH_BGPD",
     "lib/routemap.c": "VTYSH_RMAP_SHOW",
-    "lib/routemap_cli.c": "VTYSH_RMAP_CONFIG",
     "lib/spf_backoff.c": "VTYSH_ISISD",
     "lib/event.c": "VTYSH_ALL",
     "lib/vrf.c": "VTYSH_VRF",
@@ -209,6 +207,13 @@ class CommandEntry:
 
             # loadable modules - use directory name to determine daemon
             return {"VTYSH_" + path.parts[-2].upper()}
+
+        # The test hook of lib/mgmt_be_client.c is in every backend, also in
+        # a bgpd --model, which does not take the file's other commands.
+        if defun_file == "lib/mgmt_be_client.c" and self.name.startswith(
+            "mgmt_be_client_test_"
+        ):
+            return {"VTYSH_MGMT_BACKEND|VTYSH_BGPD"}
 
         if defun_file in daemon_flags:
             return {daemon_flags[defun_file]}

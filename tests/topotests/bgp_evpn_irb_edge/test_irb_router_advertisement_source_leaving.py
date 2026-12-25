@@ -29,6 +29,7 @@ from irb_edge_common import (
     check_vteps,
     config,
     edit_ok,
+    keep_bgp,
     eui64_ll,
     expect,
     services,
@@ -270,7 +271,7 @@ def test_a_router_that_is_no_default_router_leaves_a_link():
     bd100, bd200 = vpls(100, irb100("leaf1", quiet)), vpls(200)
     bd100["domain"][0]["evpn"]["vni"] = 200
     bd200["domain"][0]["evpn"]["vni"] = 100
-    edit_ok(leaf1, "replace", ROOT, services(bd100, bd200))
+    edit_ok(leaf1, "replace", ROOT, keep_bgp(leaf1, services(bd100, bd200)))
     expect(
         check_ra_oper,
         leaf1,

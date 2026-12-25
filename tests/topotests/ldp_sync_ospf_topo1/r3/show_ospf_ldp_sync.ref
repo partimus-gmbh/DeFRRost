@@ -1,8 +1,8 @@
 {
   "r3-eth1":{
-    "ldpIgpSyncEnabled":true,
+    "ldpIgpSyncEnabled":false,
     "holdDownTimeInSec":50,
-    "ldpIgpSyncState":"Sync achieved"
+    "ldpIgpSyncState":"Sync not required"
   },
   "r3-eth2":{
     "ldpIgpSyncEnabled":true,

@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+A configuration file before and after: the lines of the other daemons
+stay as they are, the BGP lines leave the text and come back as the YANG
+section at the end of the file (lib/model_driven.h, "yang-config json").
+A file whose section holds route-maps and lists already gets one section
+with those and its BGP, as if both had been converted together.
+"""
+
+import json
+
+import classic
+import model
+import policy
+
+DIVIDER = classic.DIVIDER
+SECTION_NOT_POLICY = "the YANG section of the file holds more than route-maps and lists"
+SECTION_NOTE = "!\n! BGP is the tree below (bgpd --model).\n!\n"
+POLICY_NOTE = "!\n! Route-maps and lists are the tree below.\n!\n"
+
+
+class FileResult:
+    """One file read: the classic Result, the model document, and the text
+    the other daemons keep. Policy objects leave the text of a file with
+    BGP. An integrated file is its router: its policy goes into its own
+    document. With per_daemon, the file is bgpd's own, its router's policy
+    is read from all its daemon files (suite.py)."""
+
+    def __init__(self, path, text, per_daemon=False):
+        self.path = path
+        self.refusals = []
+        self.doc = {}
+        # what the file's model data has that its text does not say
+        self.notes = []
+        self.kept_text = text
+        self.result = classic.read(text)
+        self.refusals = list(self.result.refusals)
+        self.policy = policy.read(text, path)
+        if self.result.bgp_lines:
+            head, section = split_section(text)
+            if set(section or {}) - policy.MODULES:
+                self.refusals.append(
+                    (len(head.splitlines()) + 1, DIVIDER, SECTION_NOT_POLICY, False)
+                )
+            self.doc, _, self.notes = model.document_rds(self.result)
+            # the note before a section goes with it
+            last = len(head.splitlines())
+            kept = [
+                k
+                for k in self.result.kept
+                if k[0] <= last and k[0] not in self.policy.lines
+            ]
+            self.refusals += [r + (False,) for r in self.policy.refusals]
+            if not per_daemon:
+                self.refusals += [
+                    r + (False,)
+                    for r in policy.undefined(self.policy.objects, self.result.refs)
+                ]
+                self.doc.update(policy.modules(self.policy.objects))
+            self.kept_text = _kept_text(kept)
+
+    @property
+    def has_bgp(self):
+        return bool(self.result and self.result.bgp_lines)
+
+    @property
+    def ok(self):
+        return not self.refusals
+
+
+def _kept_text(kept):
+    """The kept lines, runs of comment-only "!" lines folded into one."""
+    out = []
+    for _, raw in kept:
+        if raw.strip() == "!" and out and out[-1].strip() == "!":
+            continue
+        out.append(raw)
+    while out and not out[-1].strip():
+        out.pop()
+    return "\n".join(out) + "\n" if out else ""
+
+
+def with_section(text, doc):
+    """A file's text with the section of doc appended."""
+    if not doc:
+        return text
+    body = text
+    if body and not body.endswith("\n"):
+        body += "\n"
+    note = POLICY_NOTE if set(doc) <= policy.MODULES else SECTION_NOTE
+    if body.endswith("!\n"):
+        note = note[2:]
+    return body + note + DIVIDER + "\n" + model.dumps(doc) + "\n"
+
+
+def split_section(text):
+    """(the text before the section and its note, the section's document),
+    or (text, None) for a file without a section. with_section() of the
+    two gives the file again."""
+    lines = text.splitlines(True)
+    for i, line in enumerate(lines):
+        if classic.is_divider(line):
+            head = "".join(lines[:i])
+            for note in (SECTION_NOTE, POLICY_NOTE):
+                if head.endswith(note[2:]):
+                    head = head[: -len(note[2:])]
+                    break
+            return head, json.loads("".join(lines[i + 1 :]))
+    return text, None
+
+
+def convert_text(text, path="<text>"):
+    """Convert one integrated file: (new text or None, FileResult). None
+    when the file was refused or has no BGP."""
+    fres = FileResult(path, text)
+    if not fres.ok or not fres.has_bgp:
+        return None, fres
+    return with_section(fres.kept_text, fres.doc), fres

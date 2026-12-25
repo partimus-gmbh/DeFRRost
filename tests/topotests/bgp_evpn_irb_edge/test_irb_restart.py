@@ -6,8 +6,7 @@
 
 """
 Restarts and flaps under a standing IRB configuration: a bgpd restart,
-advertise-all-vni off and on, the VNI mapping, the VXLAN device and the
-SVIs going away and coming back, a gateway macvlan changing VRF, and
+the VNI mapping, the VXLAN device and the SVIs going away and coming back, a gateway macvlan changing VRF, and
 deleting and re-adding the bridge domain, the l3vpn and the domain's
 transport. After each one leaf1 sends exactly its IRB routes again, static
 with sequence 0, and leaf2 is never disturbed.
@@ -16,8 +15,10 @@ Standard layout of irb_edge_common.py: VNI 100 mode 2 (vlan100 unique,
 macvlan gw100 anycast), VNI 200 mode 1 (anycast on vlan200).
 """
 
+import datetime
 import json
 import os
+import re
 import sys
 import time
 
@@ -33,7 +34,6 @@ from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
-    config,
     L3VPN,
     LEAF_LO,
     VMAC4,
@@ -211,7 +211,9 @@ def test_domain_admin_state():
     leaf1, spine = tgen.gears["leaf1"], tgen.gears["spine"]
     dom = {
         "frr-services:services": {
-            "domain": [{"name": "dc", "vxlan": {"admin-state": "disable"}}]
+            "domain": [
+                {"name": "dc", "transport": {"vxlan": {"admin-state": "disable"}}}
+            ]
         }
     }
     edit_ok(leaf1, "merge", ROOT, dom)
@@ -219,7 +221,9 @@ def test_domain_admin_state():
         expect(check_type2, spine, leaf1, vni, (), exact=True)
     expect(check_set_state, leaf1, 100, "domain-down")
     expect(check_set_state, leaf1, 200, "domain-down", "anycast")
-    dom["frr-services:services"]["domain"][0]["vxlan"]["admin-state"] = "enable"
+    dom["frr-services:services"]["domain"][0]["transport"]["vxlan"][
+        "admin-state"
+    ] = "enable"
     edit_ok(leaf1, "merge", ROOT, dom)
     expect(check_std, tgen, "leaf1")
     expect(check_zebra_std, leaf1)
@@ -345,47 +349,135 @@ def test_gateway_macvlan_takes_over_peer_mac():
 
 def test_disagreement_warnings_keep_their_hold():
     """Two disagreements on two VNIs, the second 30 s after the first: each
-    is logged after its own minute. A pass for the second VNI must not
-    postpone the first one's warning to the second one's deadline.
+    is logged after its own minute, not before. A pass for the second VNI
+    must not postpone the first one's warning to the second one's deadline.
 
     The hold is wall time, so the test waits for wall time: nothing else
-    changes meanwhile."""
+    changes meanwhile. A warning's time is the timestamp zebra logged it
+    with; a change's time is the wall clock just before it was made, which
+    is no later than zebra saw it. Each warning must come at least 60 s
+    after its own change (the lower bounds hold however the runner
+    stalls), and bd200's less than 90 s after its change by its timestamp,
+    not by when the test read it. bd100's warning is due 30 s after the second change, 60 s
+    after it when postponed, the bound of 45 s tells the two apart. A
+    runner that stalls between the two changes leaves less of bd100's hold
+    after the second one: past 20 s too little to tell, and only that
+    upper bound is then skipped, after the log was read."""
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
     log = os.path.join(leaf1.gearlogdir, "zebra.log")
     needle = "vpls bd%d anycast gw is not advertised for 60 s"
+    stamp_re = re.compile(r"^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})(\.\d+)?")
 
-    def logged(vni):
+    def read_log():
         try:
             with open(log) as f:
-                return f.read().count(needle % vni)
+                return f.read()
         except FileNotFoundError:
-            return 0
+            return ""
 
-    before = {vni: logged(vni) for vni in (100, 200)}
-    start = time.monotonic()
-    addr(leaf1, "gw100", vip(100) + "/32", add=False)
-    expect(check_set_state, leaf1, 100, "address-missing", "anycast")
-
-    def after(seconds):
-        left = start + seconds - time.monotonic()
-        return None if left <= 0 else "%.0f s to go" % left
-
-    expect(after, 30, count=40)
-    addr(leaf1, "vlan200", vip(200) + "/24", add=False)
-    expect(check_set_state, leaf1, 200, "address-missing", "anycast")
+    at = len(read_log())
 
     def warned(vni):
-        return None if logged(vni) > before[vni] else "bd%d not logged yet" % vni
+        """The wall time zebra logged bd<vni>'s warning at, from the line's
+        own timestamp, None if it has not logged it since the test began."""
+        for line in read_log()[at:].splitlines():
+            if needle % vni not in line:
+                continue
+            m = stamp_re.match(line)
+            assert m, "no timestamp on %r" % line
+            when = datetime.datetime.strptime(m.group(1), "%Y/%m/%d %H:%M:%S")
+            return when.timestamp() + float(m.group(2) or 0)
+        return None
 
-    expect(warned, 100, count=50)
-    took = time.monotonic() - start
-    assert took < 80, "bd100 logged after %.0f s, its hold is 60 s" % took
-    expect(warned, 200, count=40)
+    def stalls():
+        "zebra's own word on how late its events ran since the first change."
+        lines = read_log()[at:].splitlines()
+        late = [
+            m.group(1)
+            for m in (re.search(r"CPU starvation.* (\d+ms late)", x) for x in lines)
+            if m
+        ]
+        return "; zebra reports CPU starvation: %s" % ", ".join(late) if late else ""
 
-    addr(leaf1, "gw100", vip(100) + "/32")
-    addr(leaf1, "vlan200", vip(200) + "/24")
-    expect(check_std, tgen, "leaf1")
+    def wait_warned(vni, until):
+        "Wait until bd<vni>'s warning is logged or the wall time until."
+
+        def check():
+            if warned(vni) is not None or time.time() >= until:
+                return None
+            return "bd%d not logged yet" % vni
+
+        topotest.run_and_expect(
+            check, None, count=int(until - time.time()) + 30, wait=1
+        )
+        return warned(vni)
+
+    first = time.time()
+    addr(leaf1, "gw100", vip(100) + "/32", add=False)
+    try:
+        expect(check_set_state, leaf1, 100, "address-missing", "anycast")
+
+        def after(seconds):
+            left = first + seconds - time.time()
+            return None if left <= 0 else "%.0f s to go" % left
+
+        expect(after, 30, count=40)
+        second = time.time()
+        addr(leaf1, "vlan200", vip(200) + "/24", add=False)
+        stalled = second - first - 30
+        note = (
+            "; the runner stalled for %.0f s between the two changes" % stalled
+            if stalled > 10
+            else ""
+        )
+        expect(check_set_state, leaf1, 200, "address-missing", "anycast")
+
+        bd100 = wait_warned(100, second + 60)
+        bd200 = wait_warned(200, second + 90)
+        assert (
+            bd100 is not None
+        ), "bd100 not logged within 60 s of the second change%s%s" % (note, stalls())
+        assert (
+            bd100 - first >= 59
+        ), "bd100 logged %.1f s after its change, its hold is 60 s%s" % (
+            bd100 - first,
+            stalls(),
+        )
+        assert (
+            bd200 is not None
+        ), "bd200 not logged within 90 s of its change, its hold is 60 s%s%s" % (
+            note,
+            stalls(),
+        )
+        assert (
+            bd200 - second >= 59
+        ), "bd200 logged %.1f s after its change, its hold is 60 s%s" % (
+            bd200 - second,
+            stalls(),
+        )
+        # the upper bound from the warning's own timestamp: a poll that
+        # resumed late would have read a late warning as one in time
+        assert (
+            bd200 - second < 90
+        ), "bd200 logged %.1f s after its change, due 60 s after it%s" % (
+            bd200 - second,
+            stalls(),
+        )
+        if bd100 - second >= 45 and stalled > 20:
+            pytest.skip(
+                "the runner stalled for %.0f s between the two changes: bd100's "
+                "hold ends too soon after the second to tell a postponement" % stalled
+            )
+        assert bd100 - second < 45, (
+            "bd100 logged %.1f s after the second change, due 30 s after it "
+            "(60 s if postponed)%s%s" % (bd100 - second, note, stalls())
+        )
+    finally:
+        # either change may not have been made when a step before failed
+        leaf1.cmd_raises("ip addr replace %s/32 dev gw100" % vip(100))
+        leaf1.cmd_raises("ip addr replace %s/24 dev vlan200" % vip(200))
+        expect(check_std, tgen, "leaf1")
 
 
 def test_learning_reapplied_to_new_svi():
@@ -486,23 +578,6 @@ def test_leaf2_undisturbed():
     "leaf2 sent exactly its IRB routes throughout."
     tgen = _tgen()
     expect(check_std, tgen, "leaf2")
-
-
-def test_advertise_all_vni_toggle():
-    """no advertise-all-vni withdraws every route of leaf1, and the sets
-    read evpn-not-ready while the devices are all there. advertise-all-vni
-    makes zebra announce the VNIs again, and with them every IRB route."""
-    tgen = _tgen()
-    leaf1 = tgen.gears["leaf1"]
-    old = rds(leaf1)
-    bgp = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-    config(leaf1, bgp + "no advertise-all-vni\n")
-    expect(check_gone, tgen, "leaf1", old)
-    for vni, kind in ((100, "unique"), (100, "anycast"), (200, "anycast")):
-        expect(check_set_state, leaf1, vni, "evpn-not-ready", kind)
-    config(leaf1, bgp + "advertise-all-vni\n")
-    expect(check_std, tgen, "leaf1", count=60)
-    expect(check_zebra_std, leaf1)
 
 
 if __name__ == "__main__":

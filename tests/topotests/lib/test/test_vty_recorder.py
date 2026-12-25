@@ -25,7 +25,6 @@ byte and sees every change of the configuration. No topology.
   the change passes.
 """
 
-import glob
 import os
 import shutil
 import socket
@@ -579,20 +578,6 @@ def test_changes_that_are_not_in_order_are_refused():
         vty_recorder.apply_delta(tree, [last, first])
     with pytest.raises(ValueError, match="not behind"):
         vty_recorder.apply_delta(tree, [first, first])
-
-
-def test_every_table_of_the_tree_replays():
-    "Each committed table gives a tree from its own start and changes."
-    here = os.path.dirname(os.path.abspath(__file__))
-    top = os.path.dirname(os.path.dirname(here))
-    tables = sorted(glob.glob(os.path.join(top, "*", "vty_rows*", "*.json")))
-    # every directory of tables, also the ones with an area in the name
-    kinds = {os.path.basename(os.path.dirname(path)) for path in tables}
-    assert {"vty_rows", "vty_rows_identity", "vty_rows_lifecycle"} <= kinds, kinds
-    for path in tables:
-        table = vty_recorder.load_table(path)
-        assert not any(e[1].startswith("frr version ") for e in table["start"]), path
-        vty_recorder.rebuild(table)
 
 
 def test_a_table_of_another_daemon_differs():

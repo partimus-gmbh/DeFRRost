@@ -33,13 +33,6 @@
    fun:frr_init
 }
 {
-   <sqlite3 leak in a function we do not control>
-   Memcheck:Leak
-   fun:malloc
-   ...
-   fun:sqlite3_step
-}
-{
    <libyang2 prefix_data stuff>
    Memcheck:Leak
    fun:calloc

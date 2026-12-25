@@ -39,7 +39,7 @@ def tgen(request):
     router_list = tgen.routers()
     for router in router_list.values():
         router.load_config(TopoRouter.RD_ZEBRA, "zebra.conf")
-        router.load_config(TopoRouter.RD_BGP, "bgpd.conf")
+        router.load_config(TopoRouter.RD_BGP, "bgpd.conf", "--model")
     tgen.start_router()
     yield tgen
     tgen.stop_topology()

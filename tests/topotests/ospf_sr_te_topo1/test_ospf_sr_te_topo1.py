@@ -145,7 +145,9 @@ def setup_module(mod):
     tgen.start_topology()
     for router in tgen.routers().values():
         if router.name in ["rt1", "rt6"]:
-            router.load_frr_config(daemons=["bgpd", "ospfd", "pathd", "zebra"])
+            router.load_frr_config(
+                daemons=[("bgpd", "--model"), "ospfd", "pathd", "zebra"]
+            )
         else:
             router.load_frr_config()
 

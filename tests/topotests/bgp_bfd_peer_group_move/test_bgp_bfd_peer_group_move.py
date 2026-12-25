@@ -33,10 +33,12 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen, TopoRouter
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.bfdd]
 
 ROUTES = 20000
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 
 # r1 neighbor -> r2 neighbor, multihop
 SESSIONS = {
@@ -66,7 +68,7 @@ def setup_module(mod):
                 (TopoRouter.RD_MGMTD, None),
                 (TopoRouter.RD_STATIC, None),
                 (TopoRouter.RD_BFD, None),
-                (TopoRouter.RD_BGP, None),
+                (TopoRouter.RD_BGP, "--model"),
                 (TopoRouter.RD_SHARP, None),
             ],
         )
@@ -156,12 +158,33 @@ def _expect_stable(msg, groups, peers):
     assert result is None, "{} (after old peer freed): {}".format(msg, result)
 
 
-def _r1_config(lines):
-    """Apply lines under router bgp on r1 and return the prior peer count."""
+def _r1_move(moves):
+    """
+    Delete each BGP neighbor of moves on r1 and add it again into its new
+    group, each in a commit of its own, and return the prior peer count.
+    """
     peers = _bgp_peer_count()
     assert peers, "r1: cannot read the BGP peer count from show memory"
     r1 = get_topogen().gears["r1"]
-    r1.vtysh_cmd("\n".join(["configure terminal", "router bgp 65001"] + lines))
+    for address, group in moves:
+        edit_ok(r1, "delete", "{}/neighbor[address='{}']".format(BGP, address))
+        edit_ok(
+            r1,
+            "merge",
+            "/frr-services:services",
+            {
+                "frr-services:services": {
+                    "l3vpn": [
+                        {
+                            "name": "default",
+                            "frr-bgp:bgp": {
+                                "neighbor": [{"address": address, "group": group}]
+                            },
+                        }
+                    ]
+                }
+            },
+        )
     return peers
 
 
@@ -185,27 +208,13 @@ def test_bgp_bfd_peer_group_move():
         pytest.skip(tgen.errors)
 
     step("Move neighbors EDGE1 -> EDGE2 and SH1 -> SH2")
-    peers = _r1_config(
-        [
-            "no neighbor 10.254.0.2 peer-group EDGE1",
-            "neighbor 10.254.0.2 peer-group EDGE2",
-            "no neighbor 10.0.12.2 peer-group SH1",
-            "neighbor 10.0.12.2 peer-group SH2",
-        ]
-    )
+    peers = _r1_move([("10.254.0.2", "EDGE2"), ("10.0.12.2", "SH2")])
     _expect_stable(
         "after moving to EDGE2/SH2", {"10.254.0.2": "EDGE2", "10.0.12.2": "SH2"}, peers
     )
 
     step("Move neighbors back EDGE2 -> EDGE1 and SH2 -> SH1")
-    peers = _r1_config(
-        [
-            "no neighbor 10.254.0.2 peer-group EDGE2",
-            "neighbor 10.254.0.2 peer-group EDGE1",
-            "no neighbor 10.0.12.2 peer-group SH2",
-            "neighbor 10.0.12.2 peer-group SH1",
-        ]
-    )
+    peers = _r1_move([("10.254.0.2", "EDGE1"), ("10.0.12.2", "SH1")])
     _expect_stable(
         "after moving back to EDGE1/SH1",
         {"10.254.0.2": "EDGE1", "10.0.12.2": "SH1"},
@@ -219,14 +228,7 @@ def test_bgp_bfd_neighbor_delete_readd():
         pytest.skip(tgen.errors)
 
     step("Delete neighbors and re-add them into EDGE2/SH2")
-    peers = _r1_config(
-        [
-            "no neighbor 10.254.0.2",
-            "neighbor 10.254.0.2 peer-group EDGE2",
-            "no neighbor 10.0.12.2",
-            "neighbor 10.0.12.2 peer-group SH2",
-        ]
-    )
+    peers = _r1_move([("10.254.0.2", "EDGE2"), ("10.0.12.2", "SH2")])
     _expect_stable(
         "after delete and re-add", {"10.254.0.2": "EDGE2", "10.0.12.2": "SH2"}, peers
     )

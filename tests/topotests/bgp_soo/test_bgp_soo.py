@@ -41,6 +41,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ldpd, pytest.mark.ospfd]
 
@@ -97,7 +98,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
         router.load_config(
             TopoRouter.RD_OSPF, os.path.join(CWD, "{}/ospfd.conf".format(rname))
@@ -139,13 +142,36 @@ def test_bgp_soo():
     assert result is None, "Failed to see BGP convergence in pe2"
 
     step("Configure SoO (65000:1) for PE2 -- CPE2 session")
-    pe2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp 65001 vrf RED
-     address-family ipv4 unicast
-      neighbor 192.168.2.1 soo 65000:1
-    """
+    edit_ok(
+        pe2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "RED",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.2.1",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "site-of-origin": {
+                                                "as2": {
+                                                    "global-admin": 65000,
+                                                    "local-admin": 1,
+                                                }
+                                            }
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_soo_configured():
@@ -162,13 +188,33 @@ def test_bgp_soo():
     assert result is None, "SoO filtering does not work from pe2"
 
     step("Configure SoO (65000:2) for PE2 -- CPE2 session")
-    pe2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp 65001 vrf RED
-     address-family ipv4 unicast
-      neighbor 192.168.2.1 soo 65000:2
-    """
+    edit_ok(
+        pe2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "RED",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.2.1",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "site-of-origin": {
+                                                "as2": {"local-admin": 2}
+                                            }
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(_bgp_soo_unconfigured)
@@ -176,13 +222,10 @@ def test_bgp_soo():
     assert result is None, "SoO filtering does not work from pe2"
 
     step("Unconfigure SoO for PE2 -- CPE2 session")
-    pe2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp 65001 vrf RED
-     address-family ipv4 unicast
-      no neighbor 192.168.2.1 soo
-    """
+    edit_ok(
+        pe2,
+        "delete",
+        "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp/neighbor[address='192.168.2.1']/address-family/ipv4-unicast/site-of-origin",
     )
 
     test_func = functools.partial(_bgp_soo_unconfigured)
@@ -536,16 +579,43 @@ def test_bgp_soo_peer_group():
     _expect(True, "PE2 does not advertise 172.16.255.1/32 to CPE2")
 
     step("Bind CPE2 to peer-group PG (activate ipv4 unicast on the group first)")
-    pe2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp 65001 vrf RED
-     neighbor PG peer-group
-     address-family ipv4 unicast
-      neighbor PG activate
-     exit-address-family
-     neighbor 192.168.2.1 peer-group PG
-    """
+    edits_ok(
+        pe2,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp/neighbor[address='192.168.2.1']/address-family/ipv4-unicast/admin-state",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "RED",
+                                "frr-bgp:bgp": {
+                                    "group": [
+                                        {
+                                            "name": "PG",
+                                            "address-family": {
+                                                "ipv4-unicast": {
+                                                    "admin-state": "enable"
+                                                }
+                                            },
+                                        }
+                                    ],
+                                    "neighbor": [
+                                        {"address": "192.168.2.1", "group": "PG"}
+                                    ],
+                                },
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
     _expect(
         True,
@@ -553,13 +623,36 @@ def test_bgp_soo_peer_group():
     )
 
     step("Set SoO 65000:1 on peer-group PG, the member is already bound")
-    pe2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp 65001 vrf RED
-     address-family ipv4 unicast
-      neighbor PG soo 65000:1
-    """
+    edit_ok(
+        pe2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "RED",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {
+                                    "name": "PG",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "site-of-origin": {
+                                                "as2": {
+                                                    "global-admin": 65000,
+                                                    "local-admin": 1,
+                                                }
+                                            }
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
     _expect(
         False,
@@ -567,13 +660,33 @@ def test_bgp_soo_peer_group():
     )
 
     step("Change SoO on peer-group PG to 65000:2")
-    pe2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp 65001 vrf RED
-     address-family ipv4 unicast
-      neighbor PG soo 65000:2
-    """
+    edit_ok(
+        pe2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "RED",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {
+                                    "name": "PG",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "site-of-origin": {
+                                                "as2": {"local-admin": 2}
+                                            }
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
     _expect(
         True,
@@ -581,13 +694,33 @@ def test_bgp_soo_peer_group():
     )
 
     step("Restore SoO 65000:1 on peer-group PG")
-    pe2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp 65001 vrf RED
-     address-family ipv4 unicast
-      neighbor PG soo 65000:1
-    """
+    edit_ok(
+        pe2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "RED",
+                        "frr-bgp:bgp": {
+                            "group": [
+                                {
+                                    "name": "PG",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "site-of-origin": {
+                                                "as2": {"local-admin": 1}
+                                            }
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
     _expect(
         False,
@@ -595,24 +728,44 @@ def test_bgp_soo_peer_group():
     )
 
     step("Override SoO with 65000:2 on the member 192.168.2.1")
-    pe2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp 65001 vrf RED
-     address-family ipv4 unicast
-      neighbor 192.168.2.1 soo 65000:2
-    """
+    edit_ok(
+        pe2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "RED",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.2.1",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "site-of-origin": {
+                                                "as2": {
+                                                    "global-admin": 65000,
+                                                    "local-admin": 2,
+                                                }
+                                            }
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
     _expect(True, "SoO of the member does not override the SoO of the group")
 
     step("Remove SoO from the member, it inherits 65000:1 from PG again")
-    pe2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp 65001 vrf RED
-     address-family ipv4 unicast
-      no neighbor 192.168.2.1 soo
-    """
+    edit_ok(
+        pe2,
+        "delete",
+        "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp/neighbor[address='192.168.2.1']/address-family/ipv4-unicast/site-of-origin",
     )
     _expect(
         False,
@@ -620,13 +773,10 @@ def test_bgp_soo_peer_group():
     )
 
     step("Remove SoO from peer-group PG")
-    pe2.vtysh_cmd(
-        """
-    configure terminal
-    router bgp 65001 vrf RED
-     address-family ipv4 unicast
-      no neighbor PG soo
-    """
+    edit_ok(
+        pe2,
+        "delete",
+        "/frr-services:services/l3vpn[name='RED']/frr-bgp:bgp/group[name='PG']/address-family/ipv4-unicast/site-of-origin",
     )
     _expect(True, "SoO is not removed from the member by no on the peer-group")
 

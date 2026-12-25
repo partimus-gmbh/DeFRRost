@@ -25,6 +25,10 @@ checking after every step that EVPN holds exactly one local type-5 path for
 the prefix, exported from the current best path, and none once the VRF has
 no path left.
 
+r1 runs bgpd --model: BGP and EVPN are the YANG section of its frr.conf,
+the tenant vrf-a with the L3VNI 100 and its BGP. The network path is a
+commit of the tree, the static route a vtysh command.
+
 Topology:
 
     +----+  s1
@@ -47,8 +51,11 @@ from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import config_loads_ok, edit_ok
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+SERVICES = "/frr-services:services"
 
 VRF = "vrf-a"
 PREFIX = "192.0.2.10/32"
@@ -89,7 +96,9 @@ def setup_module(mod):
         logger.info("r1: %s", command)
         r1.cmd_raises(command)
 
-    r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
+    r1.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
     tgen.start_router()
 
 
@@ -154,10 +163,21 @@ def _config(commands):
 
 
 def _set_network(present):
-    _config(
-        "router bgp 65001 vrf {}\n"
-        "address-family ipv4 unicast\n"
-        "{}network {}".format(VRF, "" if present else "no ", PREFIX)
+    "network PREFIX of vrf-a's IPv4 unicast, or no network PREFIX, as a commit."
+    r1 = get_topogen().gears["r1"]
+    ipv4 = (
+        SERVICES
+        + "/l3vpn[name='{}']/frr-bgp:bgp/address-family/ipv4-unicast".format(VRF)
+    )
+    if not present:
+        edit_ok(r1, "remove", ipv4 + "/network[prefix='{}']".format(PREFIX))
+        return
+    network = {"address-family": {"ipv4-unicast": {"network": [{"prefix": PREFIX}]}}}
+    edit_ok(
+        r1,
+        "merge",
+        SERVICES,
+        {"frr-services:services": {"l3vpn": [{"name": VRF, "frr-bgp:bgp": network}]}},
     )
 
 
@@ -166,6 +186,15 @@ def _set_static(present):
         "vrf {}\n"
         "{}ip route {} blackhole".format(VRF, "" if present else "no ", PREFIX)
     )
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    config_loads_ok(tgen.gears["r1"])
 
 
 def test_bgp_evpn_type5_initial():

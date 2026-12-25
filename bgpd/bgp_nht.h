@@ -55,6 +55,15 @@ extern void bgp_delete_connected_nexthop(afi_t afi, struct peer *peer);
 extern void bgp_cleanup_nexthops(struct bgp *bgp);
 
 /*
+ * zebra holds no registration of a next hop of bgp any more: the zebra that
+ * held them went, or the VRF did. Each next hop, of the next hop cache and
+ * of the import check, is registered anew with the instance
+ * (bgp_nht_register_nexthops()), and zebra's answer to that brings its
+ * resolution up to date.
+ */
+extern void bgp_nht_registrations_lost(struct bgp *bgp);
+
+/*
  * Add or remove the tracking of the bgp_path_info that
  * uses this nexthop
  */
@@ -63,7 +72,8 @@ extern void path_nh_map(struct bgp_path_info *path,
 /*
  * When we actually have the connection to
  * the zebra daemon, we need to reregister
- * any nexthops we may have sitting around
+ * any nexthops we may have sitting around,
+ * those of the import check included
  */
 extern void bgp_nht_register_nexthops(struct bgp *bgp);
 

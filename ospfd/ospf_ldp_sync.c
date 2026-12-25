@@ -310,7 +310,9 @@ void ospf_ldp_sync_if_remove(struct interface *ifp, bool remove)
 	ospf_if_recalculate_output_cost(ifp);
 	if (!CHECK_FLAG(ldp_sync_info->flags, LDP_SYNC_FLAG_IF_CONFIG))
 		ldp_sync_info->enabled = LDP_IGP_SYNC_DEFAULT;
-	if (remove) {
+	/* the interface's own configuration lives as long as the interface */
+	if (remove &&
+	    !CHECK_FLAG(ldp_sync_info->flags, LDP_SYNC_FLAG_IF_CONFIG | LDP_SYNC_FLAG_HOLDDOWN)) {
 		ldp_sync_info_free(&ldp_sync_info);
 		params->ldp_sync_info = NULL;
 	}
@@ -896,11 +898,12 @@ DEFPY (no_mpls_ldp_sync,
 
 	ldp_sync_info = params->ldp_sync_info;
 
-	/* disable LDP-SYNC on an interface
+	/* disable LDP-SYNC on an interface, an override of the router level
+	 * that holds whenever the OSPF interface is made again:
 	 *  stop holddown timer if running
 	 *  restore ospf cost
 	 */
-	UNSET_FLAG(ldp_sync_info->flags, LDP_SYNC_FLAG_IF_CONFIG);
+	SET_FLAG(ldp_sync_info->flags, LDP_SYNC_FLAG_IF_CONFIG);
 	ldp_sync_info->enabled = LDP_IGP_SYNC_DEFAULT;
 	ldp_sync_info->state = LDP_IGP_SYNC_STATE_NOT_REQUIRED;
 	event_cancel(&ldp_sync_info->t_holddown);

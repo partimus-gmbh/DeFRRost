@@ -13,6 +13,7 @@
 #define _QUAGGA_BGP_UPDGRP_H
 
 #include "bgp_advertise.h"
+#include "bgp_route.h"
 
 /*
  * The following three heuristic constants determine how long advertisement to
@@ -66,7 +67,12 @@
 	(PEER_CAP_ADDPATH_AF_TX_ADV | PEER_CAP_ADDPATH_AF_RX_RCV               \
 	 | PEER_CAP_ENHE_AF_NEGO)
 
-enum bpacket_attr_vec_type { BGP_ATTR_VEC_NH = 0, BGP_ATTR_VEC_MAX };
+/*
+ * The places of an UPDATE that bpacket_reformat_for_peer() fills in per
+ * peer: the next hop (NEXT_HOP or MP_REACH_NLRI) and the copy of it in the
+ * Next Hop Dependent Characteristics attribute, which must agree with it.
+ */
+enum bpacket_attr_vec_type { BGP_ATTR_VEC_NH = 0, BGP_ATTR_VEC_NHC, BGP_ATTR_VEC_MAX };
 
 typedef struct {
 	uint32_t flags;
@@ -369,7 +375,6 @@ extern void update_group_adjust_peer(struct peer_af *paf);
 extern int update_group_adjust_soloness(struct peer *peer, int set);
 
 extern void update_subgroup_remove_peer(struct update_subgroup *subgrp, struct peer_af *paf);
-extern struct bgp_table *update_subgroup_rib(struct update_subgroup *);
 extern void update_subgroup_split_peer(struct peer_af *paf, struct update_group *updgrp);
 extern bool update_subgroup_check_merge(struct update_subgroup *subgrp, const char *reason);
 extern bool update_subgroup_trigger_merge_check(struct update_subgroup *subgrp, int force);
@@ -445,6 +450,9 @@ extern void subgroup_default_originate_unconfig(struct update_subgroup *subgrp);
 extern void group_announce_route(struct bgp *bgp, afi_t afi, safi_t safi,
 				 struct bgp_dest *dest,
 				 struct bgp_path_info *pi);
+extern void group_announce_dest(struct bgp *bgp, afi_t afi, safi_t rib_safi, struct bgp_dest *dest,
+				struct bgp_path_info *pi);
+extern safi_t bgp_lu_out_owner(struct bgp *bgp, afi_t afi, const struct prefix *p);
 extern void subgroup_clear_table(struct update_subgroup *subgrp);
 extern void update_group_announce(struct bgp *bgp);
 extern void update_group_announce_rrclients(struct bgp *bgp);
@@ -462,8 +470,7 @@ extern bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 extern void bgp_adj_out_unset_subgroup(struct bgp_dest *dest,
 				       struct update_subgroup *subgrp,
 				       uint32_t addpath_tx_id);
-void subgroup_announce_table(struct update_subgroup *subgrp,
-			     struct bgp_table *table);
+void subgroup_announce_table(struct update_subgroup *subgrp);
 extern void subgroup_trigger_write(struct update_subgroup *subgrp);
 
 extern int update_group_clear_update_dbg(struct update_group *updgrp,

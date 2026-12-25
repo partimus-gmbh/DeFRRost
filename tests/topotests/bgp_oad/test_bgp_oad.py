@@ -39,6 +39,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edits_ok
 
 
 def setup_module(mod):
@@ -49,7 +50,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -208,13 +209,33 @@ def test_bgp_oad():
     # to r1. Both sessions are members of the same peer-group: AIGP is removed
     # from the peer-group, and configured on the r3 member, so that the two
     # members have a different aigp flag.
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65002
-         neighbor 192.168.2.3 aigp
-         no neighbor PG aigp
-        """
+    edits_ok(
+        r2,
+        [
+            (
+                "delete",
+                "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/group[name='PG']/aigp",
+                None,
+            ),
+            (
+                "merge",
+                "/frr-services:services",
+                {
+                    "frr-services:services": {
+                        "l3vpn": [
+                            {
+                                "name": "default",
+                                "frr-bgp:bgp": {
+                                    "neighbor": [
+                                        {"address": "192.168.2.3", "aigp": True}
+                                    ]
+                                },
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
 
     # r2 still has the AIGP metric (received from r3).

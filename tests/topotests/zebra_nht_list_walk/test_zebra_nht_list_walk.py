@@ -40,6 +40,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.sharpd, pytest.mark.staticd]
 
@@ -56,7 +57,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     for router in tgen.routers().values():
-        router.load_frr_config(extra_daemons=["sharpd", "staticd"])
+        router.load_frr_config(extra_daemons=["sharpd", "staticd", ("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -108,11 +109,25 @@ def test_register_nexthops():
     _expect_nht(r1, "10.9.1.1", {"sharp": None}, "sharpd registration")
 
     logger.info("bgpd tracks 10.9.1.1 (iBGP neighbor)")
-    r1.vtysh_cmd("""
-        configure terminal
-         router bgp 65000
-          neighbor 10.9.1.1 remote-as internal
-        """)
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {"address": "10.9.1.1", "remote-as": "internal"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
     _expect_nht(r1, "10.9.1.1", {"sharp": None, "bgp": None}, "bgpd registration")
 
     logger.info("sharpd tracks 10.9.2.1")
@@ -129,10 +144,12 @@ def test_covering_route_resolves_all_nexthops():
     r1 = tgen.gears["r1"]
 
     logger.info("Adding 10.9.0.0/16")
-    r1.vtysh_cmd("""
+    r1.vtysh_cmd(
+        """
         configure terminal
          ip route 10.9.0.0/16 192.168.1.2
-        """)
+        """
+    )
 
     expected_route = {
         "10.9.0.0/16": [

@@ -111,7 +111,9 @@ def setup_module(mod):
         )
         if rname in ("r1", "r3", "r5", "r7"):
             router.load_config(
-                TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+                TopoRouter.RD_BGP,
+                os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+                "--model",
             )
         if rname in ("r3", "r4", "r5"):
             router.load_config(

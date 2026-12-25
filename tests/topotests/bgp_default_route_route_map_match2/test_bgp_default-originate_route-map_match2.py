@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -48,7 +49,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -88,8 +91,10 @@ def test_bgp_default_originate_route_map():
     assert result is None, "Failed to see bgp convergence at r2"
 
     step("Withdraw 10.0.0.0/22 from R2")
-    router.vtysh_cmd(
-        "conf t\nrouter bgp\naddress-family ipv4\nno redistribute connected"
+    edit_ok(
+        router,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
     )
 
     step("Check if we don't have 0.0.0.0/0 at R2")
@@ -98,7 +103,27 @@ def test_bgp_default_originate_route_map():
     assert result is not None, "0.0.0.0/0 exists at r2"
 
     step("Announce 10.0.0.0/22 from R2")
-    router.vtysh_cmd("conf t\nrouter bgp\naddress-family ipv4\nredistribute connected")
+    edit_ok(
+        router,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "redistribute": [{"protocol": "connected"}]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
+    )
 
     step("Check if we have 0.0.0.0/0 at R2")
     test_func = functools.partial(_bgp_default_route_is_valid, router)
@@ -106,8 +131,10 @@ def test_bgp_default_originate_route_map():
     assert result is None, "0.0.0.0/0 does not exist at r2"
 
     step("Withdraw 10.0.0.0/22 from R2 again")
-    router.vtysh_cmd(
-        "conf t\nrouter bgp\naddress-family ipv4\nno redistribute connected"
+    edit_ok(
+        router,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family",
     )
 
     step("Check if we don't have 0.0.0.0/0 at R2 again")

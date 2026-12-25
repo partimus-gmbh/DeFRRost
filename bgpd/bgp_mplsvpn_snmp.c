@@ -1220,6 +1220,11 @@ static uint8_t *mplsL3vpnPerfTable(struct variable *v, oid name[],
 	return NULL;
 }
 
+/*
+ * The route lookups below set *dest to the dest they stop at, with a lock
+ * the caller gives back, also where no path of it matches: NULL or a
+ * locked dest, never one whose lock went.
+ */
 static struct bgp_path_info *
 bgp_lookup_route(struct bgp *l3vpn_bgp, struct bgp_dest **dest,
 		 struct prefix *prefix, uint16_t policy, struct ipaddr *nexthop)
@@ -1550,7 +1555,11 @@ static uint8_t *mplsL3vpnRteTable(struct variable *v, oid name[],
 {
 	char vrf_name[VRF_NAMSIZ];
 	struct bgp *l3vpn_bgp;
-	struct bgp_dest *dest;
+	/*
+	 * the lookup's lock, given back at return: a column points into the
+	 * dest's prefix or a path, and the path holds the dest
+	 */
+	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
 	struct bgp_path_info *pi, *bpi_ultimate;
 	const struct prefix *p;
 	uint16_t policy = 0;

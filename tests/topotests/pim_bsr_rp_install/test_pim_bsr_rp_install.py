@@ -51,6 +51,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.pimd, pytest.mark.pim6d, pytest.mark.staticd]
 
@@ -77,6 +78,38 @@ bsm_sender = None
 bsm_sender_starts = 0
 receiver = None
 source = None
+
+
+def rp_plist_create(r1, prefix):
+    "Prefix-list RP-PLIST of r1: entry 5 permits prefix, le 32."
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "RP-PLIST",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "ipv4-prefix": prefix,
+                                "ipv4-prefix-length-lesser-or-equal": 32,
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
+
+
+def rp_plist_delete(r1):
+    "Delete prefix-list RP-PLIST of r1."
+    edit_ok(r1, "delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='RP-PLIST']")
 
 
 def build_topo(tgen):
@@ -469,10 +502,8 @@ def test_pim_prefix_list_rp_removal():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    for plist in ["238.0.0.0/8 le 32", f"{GROUP_RANGE} le 32"]:
-        r1.vtysh_cmd(
-            f"configure terminal\nip prefix-list RP-PLIST seq 5 permit {plist}"
-        )
+    for plist in ["238.0.0.0/8", GROUP_RANGE]:
+        rp_plist_create(r1, plist)
         pim_config(f"rp {CRP_HIGH} prefix-list RP-PLIST")
         expect_json(
             "r1",
@@ -487,7 +518,7 @@ def test_pim_prefix_list_rp_removal():
         pim_config(f"no rp {CRP_HIGH} prefix-list RP-PLIST")
         expect_rp_address_ranges(CRP_HIGH, [])
         expect_rp_info_bsr()
-        r1.vtysh_cmd("configure terminal\nno ip prefix-list RP-PLIST")
+        rp_plist_delete(r1)
         start_bsm_sender()
 
     assert r1.check_router_running() == "", "r1 daemons stopped running"
@@ -511,9 +542,7 @@ def test_pim_static_rp_over_bsr_rp_with_prefix_list_rp():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
-        f"configure terminal\nip prefix-list RP-PLIST seq 5 permit {GROUP_RANGE} le 32"
-    )
+    rp_plist_create(r1, GROUP_RANGE)
     pim_config(f"rp {CRP_HIGH} prefix-list RP-PLIST")
     expect_rp_address_ranges(CRP_HIGH, [("RP-PLIST", "Static")])
     expect_rp_info_bsr()
@@ -524,7 +553,7 @@ def test_pim_static_rp_over_bsr_rp_with_prefix_list_rp():
 
     stop_bsm_sender()
     pim_config(f"no rp {CRP_HIGH} prefix-list RP-PLIST")
-    r1.vtysh_cmd("configure terminal\nno ip prefix-list RP-PLIST")
+    rp_plist_delete(r1)
     expect_rp_address_ranges(CRP_HIGH, [])
     expect_rp_address_ranges(OTHER_RP, [(GROUP_RANGE, "Static")])
     expect_rp_address_ranges(CRP_LOW, [])
@@ -599,9 +628,7 @@ def test_pim_bsr_rp_expiry_with_prefix_list_rp_address():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
-        "configure terminal\nip prefix-list RP-PLIST seq 5 permit 238.0.0.0/8 le 32"
-    )
+    rp_plist_create(r1, "238.0.0.0/8")
     pim_config(f"rp {CRP_LOW} prefix-list RP-PLIST")
     expect_rp_address_ranges(CRP_LOW, [("RP-PLIST", "Static")])
 
@@ -616,7 +643,7 @@ def test_pim_bsr_rp_expiry_with_prefix_list_rp_address():
     expect_rp_address_ranges(CRP_LOW, [("RP-PLIST", "Static")])
 
     pim_config(f"no rp {CRP_LOW} prefix-list RP-PLIST")
-    r1.vtysh_cmd("configure terminal\nno ip prefix-list RP-PLIST")
+    rp_plist_delete(r1)
     r1.vtysh_cmd("clear ip pim bsr-data")
     expect_rp_address_ranges(CRP_LOW, [])
 
@@ -638,9 +665,7 @@ def test_pim_static_pseudo_rp_with_prefix_list_rp():
         pytest.skip(tgen.errors)
 
     r1 = tgen.gears["r1"]
-    r1.vtysh_cmd(
-        f"configure terminal\nip prefix-list RP-PLIST seq 5 permit {GROUP_RANGE} le 32"
-    )
+    rp_plist_create(r1, GROUP_RANGE)
 
     # Static RP configured before the prefix-list RP.
     pim_config(f"rp {CRP_LOW} {GROUP_RANGE}")
@@ -666,7 +691,7 @@ def test_pim_static_pseudo_rp_with_prefix_list_rp():
     pim_config(
         f"no rp {CRP_LOW} {GROUP_RANGE}", f"no rp {CRP_HIGH} prefix-list RP-PLIST"
     )
-    r1.vtysh_cmd("configure terminal\nno ip prefix-list RP-PLIST")
+    rp_plist_delete(r1)
     expect_rp_address_ranges(CRP_LOW, [])
     expect_rp_address_ranges(CRP_HIGH, [])
 
@@ -691,9 +716,7 @@ def test_pim_bsr_rp_with_prefix_list_rp_after_static_pseudo_rp():
     pim_config(f"no rp {OTHER_RP} {GROUP_RANGE}")
     expect_range_without_rp()
 
-    r1.vtysh_cmd(
-        f"configure terminal\nip prefix-list RP-PLIST seq 5 permit {GROUP_RANGE} le 32"
-    )
+    rp_plist_create(r1, GROUP_RANGE)
     pim_config(f"rp {CRP_HIGH} prefix-list RP-PLIST")
     expect_rp_address_ranges(CRP_HIGH, [("RP-PLIST", "Static")])
 
@@ -703,7 +726,7 @@ def test_pim_bsr_rp_with_prefix_list_rp_after_static_pseudo_rp():
     stop_bsm_sender()
     r1.vtysh_cmd("clear ip pim bsr-data")
     pim_config(f"no rp {CRP_HIGH} prefix-list RP-PLIST")
-    r1.vtysh_cmd("configure terminal\nno ip prefix-list RP-PLIST")
+    rp_plist_delete(r1)
     expect_range_without_rp()
     expect_rp_address_ranges(CRP_HIGH, [])
 

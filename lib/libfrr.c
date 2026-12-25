@@ -27,9 +27,7 @@
 #include "module.h"
 #include "network.h"
 #include "lib_errors.h"
-#include "db.h"
 #include "northbound_cli.h"
-#include "northbound_db.h"
 #include "debug.h"
 #include "frrcu.h"
 #include "frr_pthread.h"
@@ -37,6 +35,11 @@
 #include "frrscript.h"
 #include "systemd.h"
 #include "json.h"
+#include "mgmt_be_client.h"
+#include "mgmt_be_policy.h"
+#include "filter.h"
+#include "plist.h"
+#include "routemap.h"
 
 #include "lib/config_paths.h"
 
@@ -59,9 +62,6 @@ char frr_protonameinst[256] = "NONE";
 char config_default[512];
 char frr_zclientpath[512];
 static char pidfile_default[1024];
-#ifdef HAVE_SQLITE3
-static char dbfile_default[1024];
-#endif
 static char vtypath_default[512];
 
 /* cleared in frr_preinit(), then re-set after daemonizing */
@@ -98,9 +98,7 @@ static void opt_extend(const struct optspec *os)
 #define OPTION_VTYSOCK   1000
 #define OPTION_MODULEDIR 1002
 #define OPTION_LOG       1003
-#define OPTION_LOGLEVEL  1004
-#define OPTION_TCLI      1005
-#define OPTION_DB_FILE   1006
+#define OPTION_LOGLEVEL	 1004
 #define OPTION_LOGGING   1007
 #define OPTION_LIMIT_FDS 1008
 #define OPTION_SCRIPTDIR 1009
@@ -112,7 +110,6 @@ static const struct option lo_always[] = {
 	{ "module", no_argument, NULL, 'M' },
 	{ "profile", required_argument, NULL, 'F' },
 	{ "pathspace", required_argument, NULL, 'N' },
-	{ "vrfdefaultname", required_argument, NULL, 'o' },
 	{ "graceful_restart", optional_argument, NULL, 'K' },
 	{ "vty_socket", required_argument, NULL, OPTION_VTYSOCK },
 	{ "moduledir", required_argument, NULL, OPTION_MODULEDIR },
@@ -124,14 +121,13 @@ static const struct option lo_always[] = {
 	{ NULL }
 };
 static const struct optspec os_always = {
-	"hvdM:F:N:o:K::",
+	"hvdM:F:N:K::",
 	"  -h, --help         Display this help and exit\n"
 	"  -v, --version      Print program version\n"
 	"  -d, --daemon       Runs in daemon mode\n"
 	"  -M, --module       Load specified module\n"
 	"  -F, --profile      Use specified configuration profile\n"
 	"  -N, --pathspace    Insert prefix into config & socket paths\n"
-	"  -o, --vrfdefaultname     Set default VRF name.\n"
 	"  -K, --graceful_restart   FRR starting in Graceful Restart mode, with optional route-cleanup timer\n"
 	"      --vty_socket   Override vty socket path\n"
 	"      --moduledir    Override modules directory\n"
@@ -156,19 +152,13 @@ static const struct optspec os_cfg = {
 	lo_cfg};
 
 
-static const struct option lo_fullcli[] = {
-	{"terminal", no_argument, NULL, 't'},
-	{"tcli", no_argument, NULL, OPTION_TCLI},
-#ifdef HAVE_SQLITE3
-	{"db_file", required_argument, NULL, OPTION_DB_FILE},
-#endif
-	{NULL}};
+static const struct option lo_fullcli[] = { { "terminal", no_argument, NULL, 't' }, { NULL } };
 static const struct optspec os_fullcli = {
 	"t",
-	"      --tcli         Use transaction-based CLI\n"
 	"  -t, --terminal     Open terminal session on stdio\n"
 	"  -d -t              Daemonize after terminal session ends\n",
-	lo_fullcli};
+	lo_fullcli
+};
 
 
 static const struct option lo_pid[] = {
@@ -358,15 +348,10 @@ void frr_preinit(struct frr_daemon_info *daemon, int argc, char **argv)
 	snprintf(pidfile_default, sizeof(pidfile_default), "%s/%s.pid",
 		 frr_runstatedir, di->name);
 	snprintf(frr_zclientpath, sizeof(frr_zclientpath), ZAPI_SOCK_NAME);
-#ifdef HAVE_SQLITE3
-	snprintf(dbfile_default, sizeof(dbfile_default), "%s/%s.db",
-		 frr_libstatedir, di->name);
-#endif
 
 	strlcpy(frr_protoname, di->logname, sizeof(frr_protoname));
 	strlcpy(frr_protonameinst, di->logname, sizeof(frr_protonameinst));
 
-	di->cli_mode = FRR_CLI_CLASSIC;
 	di->graceful_restart = false;
 	di->gr_cleanup_time = 0;
 
@@ -521,16 +506,6 @@ static int frr_opt(int opt)
 			snprintf(frr_zclientpath, sizeof(frr_zclientpath),
 				 ZAPI_SOCK_NAME);
 		break;
-	case 'o':
-		vrf_set_default_name(optarg);
-		break;
-#ifdef HAVE_SQLITE3
-	case OPTION_DB_FILE:
-		if (di->flags & FRR_NO_PID)
-			return 1;
-		di->db_file = optarg;
-		break;
-#endif
 	case 'K':
 		di->graceful_restart = true;
 		if (optarg)
@@ -611,9 +586,6 @@ static int frr_opt(int opt)
 			break;
 		}
 		di->script_path = optarg;
-		break;
-	case OPTION_TCLI:
-		di->cli_mode = FRR_CLI_TRANSACTIONAL;
 		break;
 	case 'u':
 		if (di->flags & FRR_NO_PRIVSEP)
@@ -744,12 +716,8 @@ struct event_loop *frr_init(void)
 
 	snprintf(config_default, sizeof(config_default), "%s%s%s%s.conf",
 		 frr_sysconfdir, p_pathspace, di->name, p_instance);
-	snprintf(pidfile_default, sizeof(pidfile_default), "%s/%s%s.pid",
-		 frr_runstatedir, di->name, p_instance);
-#ifdef HAVE_SQLITE3
-	snprintf(dbfile_default, sizeof(dbfile_default), "%s/%s%s.db", frr_libstatedir, di->name,
-		 p_instance);
-#endif
+	snprintf(pidfile_default, sizeof(pidfile_default), "%s/%s%s.pid", frr_runstatedir,
+		 di->name, p_instance);
 
 	zprivs_preinit(di->privs);
 	zprivs_get_ids(&ids);
@@ -801,12 +769,6 @@ struct event_loop *frr_init(void)
 	signal_init(master, di->n_signals, di->signals);
 	hook_call(frr_early_init, master);
 
-#ifdef HAVE_SQLITE3
-	if (!di->db_file)
-		di->db_file = dbfile_default;
-	db_init("%s", di->db_file);
-#endif
-
 	if (di->flags & FRR_LIMITED_CLI)
 		cmd_init(-1);
 	else {
@@ -830,12 +792,11 @@ struct event_loop *frr_init(void)
 	log_ref_vty_init();
 	lib_error_init();
 
-	nb_init(master, di->yang_modules, di->n_yang_modules, true,
+	nb_init(master, di->yang_modules, di->n_yang_modules,
 		(di->flags & FRR_LOAD_YANG_LIBRARY) != 0);
-	if (nb_db_init() != NB_OK)
-		flog_warn(EC_LIB_NB_DATABASE,
-			  "%s: failed to initialize northbound database",
-			  __func__);
+
+	if (di->flags & FRR_POLICY_BACKEND)
+		mgmt_be_policy_client_create(master, di->name, di->instance);
 
 	frr_memory_init(master);
 
@@ -845,11 +806,6 @@ struct event_loop *frr_init(void)
 const char *frr_get_progname(void)
 {
 	return di ? di->progname : NULL;
-}
-
-enum frr_cli_mode frr_get_cli_mode(void)
-{
-	return di ? di->cli_mode : FRR_CLI_CLASSIC;
 }
 
 uint32_t frr_get_fd_limit(void)
@@ -1015,26 +971,34 @@ static void frr_config_read_in(struct event *t)
 		XFREE(MTYPE_TMP, orig);
 	}
 
-	/*
-	 * Automatically commit the candidate configuration after
-	 * reading the configuration file.
-	 */
-	if (frr_get_cli_mode() == FRR_CLI_TRANSACTIONAL) {
-		struct nb_context context = {};
-		char errmsg[BUFSIZ] = {0};
-		int ret;
-
-		context.client = NB_CLIENT_CLI;
-		ret = nb_candidate_commit(context, vty_shared_candidate_config,
-					  true, "Read configuration file", NULL,
-					  errmsg, sizeof(errmsg));
-		if (ret != NB_OK && ret != NB_ERR_NO_CHANGES)
-			zlog_err(
-				"%s: failed to read configuration file: %s (%s)",
-				__func__, nb_err_name(ret), errmsg);
-	}
-
 	hook_call(frr_config_post, master);
+}
+
+/*
+ * A daemon that gets its policy objects from mgmtd (FRR_POLICY_BACKEND)
+ * reads its own file once mgmtd's first configuration of them is
+ * applied, so that a name the file binds (a route-map of
+ * a redistribution, an access-class) names an object that is there. At
+ * most VTY_NB_WAIT_SEC: without mgmtd the file is read after it, logged.
+ */
+static bool config_read_scheduled;
+
+static int frr_config_read_on_arrival(void)
+{
+	if (config_read_scheduled)
+		return 0;
+	config_read_scheduled = true;
+	event_cancel(&di->read_in);
+	event_add_event(master, frr_config_read_in, NULL, 0, &di->read_in);
+	return 0;
+}
+
+static void frr_config_read_late(struct event *t)
+{
+	config_read_scheduled = true;
+	zlog_warn("the configuration from mgmtd was not applied within %u seconds, the configuration file is read without it",
+		  VTY_NB_WAIT_SEC);
+	frr_config_read_in(t);
 }
 
 void frr_config_fork(void)
@@ -1048,8 +1012,12 @@ void frr_config_fork(void)
 			exit(0);
 		}
 
-		event_add_event(master, frr_config_read_in, NULL, 0,
-				&di->read_in);
+		if ((di->flags & FRR_POLICY_BACKEND) && mgmt_be_client_config_awaited(NULL)) {
+			hook_register(mgmt_be_client_config_arrived, frr_config_read_on_arrival);
+			event_add_timer(master, frr_config_read_late, NULL, VTY_NB_WAIT_SEC,
+					&di->read_in);
+		} else
+			event_add_event(master, frr_config_read_in, NULL, 0, &di->read_in);
 	}
 
 	if (di->daemon_mode || di->terminal)
@@ -1248,11 +1216,33 @@ void frr_early_fini(void)
 {
 	frr_vty_serv_stop();
 	hook_call(frr_early_fini);
+
+	/*
+	 * The daemon tears its state down next, and a list it deletes on the
+	 * way (AutoRP's group lists in pimd, BGP's ORF lists) must not call
+	 * back into that state: the lists' hooks end here, the lists themselves
+	 * in frr_fini().
+	 */
+	access_list_add_hook(NULL);
+	access_list_delete_hook(NULL);
+	prefix_list_add_hook(NULL);
+	prefix_list_delete_hook(NULL);
 }
 
 void frr_fini(void)
 {
 	hook_call(frr_fini);
+
+	mgmt_be_policy_client_destroy();
+
+	/*
+	 * The library owns the route-maps and lists a process holds, whoever
+	 * configured them (mgmtd sends them to every backend): it frees them
+	 * here, the maps first, so a list freed after them tells no map.
+	 */
+	route_map_finish();
+	access_list_terminate();
+	prefix_list_terminate();
 
 	frr_memory_fini();
 
@@ -1260,9 +1250,6 @@ void frr_fini(void)
 	cmd_terminate();
 	nb_terminate();
 	yang_terminate();
-#ifdef HAVE_SQLITE3
-	db_close();
-#endif
 	log_ref_fini();
 
 #ifdef HAVE_SCRIPTING

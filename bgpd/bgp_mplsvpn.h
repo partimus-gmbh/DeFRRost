@@ -13,7 +13,10 @@
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_vty.h"
+#include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_label.h"
+#include "bgpd/bgp_leak_hold.h"
+#include "bgpd/bgp_vpn_label.h"
 
 #define MPLS_LABEL_IS_SPECIAL(label) ((label) <= MPLS_LABEL_EXTENSION)
 #define MPLS_LABEL_IS_NULL(label)                                              \
@@ -58,6 +61,18 @@ extern void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi);
 
 extern void vpn_leak_no_retain(struct bgp *to_bgp, struct bgp *vpn_from,
 			       afi_t afi);
+/* see bgp_mplsvpn.c */
+extern void bgp_mplsvpn_path_nh_resolution_changed(struct bgp_path_info *path);
+/* the sessions to zebra went: see bgp_mplsvpn.c */
+extern void bgp_mplsvpn_nh_labels_zebra_lost(void);
+extern bool vpn_leak_retain_unwanted(struct bgp *bgp, struct attr *attr, afi_t afi, safi_t safi);
+/*
+ * What a path of the VPN table is, by its own evidence: the subtype tells
+ * neither from the other, both are stored as BGP_ROUTE_IMPORTED.
+ */
+extern bool vpn_path_is_evpn_projection(const struct bgp_path_info *pi);
+extern bool vpn_path_is_accept_own_admission(const struct bgp_path_info *pi);
+extern void vpn_leak_accept_own_recheck(struct bgp *bgp_vpn, afi_t afi);
 
 extern void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp,
 				       afi_t afi);
@@ -95,7 +110,52 @@ extern void vrf_import_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const 
 				afi_t afi, safi_t safi);
 void vrf_unimport_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char *import_name,
 			   afi_t afi, safi_t safi);
+/*
+ * Both modes. What an importer took from
+ * another instance follows that instance, it is no copy kept:
+ * - vrf_import_source_changed(): the export route targets of from_bgp, a
+ *   source of `import vrf` in afi, changed: every instance that imports it
+ *   has its import route targets computed whole again and its imports
+ *   decided again.
+ * - vpn_leak_rd_changed(): the RD of an instance in afi (vpn_policy_rd())
+ *   was old_rd and is new_rd (NULL: none). An RD decides the import of an
+ *   accept-own route only: its source is the instance of the RD the route
+ *   carries (bgp_lookup_by_rd()), kept in the imported path, and it is not
+ *   imported into the instance of that RD. So the accept-own paths of the
+ *   VPN table under old_rd and under new_rd are decided again, in every
+ *   importer, the instance of the RD included; no other path is read
+ *   again and no import is replayed whole. Equal RDs, or none before and
+ *   after: nothing.
+ * Each inside a leak hold of its own (nested in the caller's): withdrawn
+ * at once, imported again at the release.
+ */
+extern void vrf_import_source_changed(struct bgp *from_bgp, afi_t afi);
+extern void vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
+				const struct prefix_rd *new_rd);
+/* The instance of a name of an import_vrf or export_vrf list */
+extern struct bgp *vrf_import_instance(const char *name);
 bool srv6_sid_compose(struct in6_addr *sid_value, struct srv6_locator *locator, uint32_t sid_func);
+
+/*
+ * The RD bgp exports with in afi, configured
+ * or derived (BGP_VPN_POLICY_TOVPN_RD_SET): NULL where it has none. The
+ * bytes of tovpn_rd mean nothing without the flag. Every decision that
+ * asks "the RD of this VRF" reads it here.
+ */
+static inline const struct prefix_rd *vpn_policy_rd(const struct bgp *bgp, afi_t afi)
+{
+	if (!CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET))
+		return NULL;
+	return &bgp->vpn_policy[afi].tovpn_rd;
+}
+
+/* bgp exports with the RD rd in afi: the eight bytes are equal. */
+static inline bool vpn_policy_rd_is(const struct bgp *bgp, afi_t afi, const struct prefix_rd *rd)
+{
+	const struct prefix_rd *own = vpn_policy_rd(bgp, afi);
+
+	return own && rd && memcmp(own->val, rd->val, sizeof(own->val)) == 0;
+}
 
 static inline bool is_bgp_vrf_mplsvpn(struct bgp *bgp)
 {
@@ -170,7 +230,11 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 		return 0;
 	}
 
-	/* Is there a "manual" export label that isn't allocated yet? */
+	/*
+	 * Is there a "manual" export label that
+	 * is not registered with zebra's label manager? The predicate only
+	 * reads: the registration is the label's owner's (bgp_vpn_label.c).
+	 */
 	if (!CHECK_FLAG(bgp_vrf->vpn_policy[afi].flags,
 			BGP_VPN_POLICY_TOVPN_LABEL_AUTO) &&
 	    bgp_vrf->vpn_policy[afi].tovpn_label != BGP_PREVENT_VRF_2_VRF_LEAK &&
@@ -178,15 +242,9 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 	    (bgp_vrf->vpn_policy[afi].tovpn_label >= MPLS_LABEL_UNRESERVED_MIN &&
 	     !CHECK_FLAG(bgp_vrf->vpn_policy[afi].flags,
 			 BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG))) {
-		if (!bgp_zebra_request_label_range(bgp_vrf->vpn_policy[afi]
-							   .tovpn_label,
-						   1, false)) {
-			if (pmsg)
-				*pmsg = "manual label could not be allocated";
-			return 0;
-		}
-		SET_FLAG(bgp_vrf->vpn_policy[afi].flags,
-			 BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
+		if (pmsg)
+			*pmsg = "manual label not registered";
+		return 0;
 	}
 
 	/* Is there an export SID that isn't allocated yet? */
@@ -249,6 +307,10 @@ static inline void vpn_leak_prechange(enum vpn_policy_direction direction,
 				      afi_t afi, struct bgp *bgp_vpn,
 				      struct bgp *bgp_vrf)
 {
+	/* withdrawn at once, recorded for the release */
+	if (vpn_leak_held())
+		vpn_leak_hold_note(bgp_vrf, afi, direction, false, false);
+
 	/* Detect when default bgp instance is not (yet) defined by config */
 	if (!bgp_vpn)
 		return;
@@ -257,17 +319,34 @@ static inline void vpn_leak_prechange(enum vpn_policy_direction direction,
 		vpn_leak_from_vpn_active(bgp_vrf, afi, NULL)) {
 
 		vpn_leak_to_vrf_withdraw_all(bgp_vrf, afi);
+		/*
+		 * an import that was active goes: the
+		 * interest in VPN routes may shrink, the prune follows the change
+		 */
+		vpn_leak_interest_shrinks(afi);
 	}
-	if ((direction == BGP_VPN_POLICY_DIR_TOVPN) &&
-	    vpn_leak_to_vpn_active(bgp_vrf, afi, NULL, true)) {
+	/*
+	 * also by what was published, not only by
+	 * whether it could be published now: a manual label that lost its
+	 * reservation, a VRF that lost its ID left the exports made before in
+	 * place
+	 */
+	if (direction == BGP_VPN_POLICY_DIR_TOVPN &&
+	    (CHECK_FLAG(bgp_vrf->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LEAKED) ||
+	     vpn_leak_to_vpn_active(bgp_vrf, afi, NULL, true)))
 		vpn_leak_from_vrf_withdraw_all(bgp_vpn, bgp_vrf, afi);
-	}
 }
 
 static inline void vpn_leak_postchange(enum vpn_policy_direction direction,
 				       afi_t afi, struct bgp *bgp_vpn,
 				       struct bgp *bgp_vrf)
 {
+	/* held, installed at the release */
+	if (vpn_leak_held()) {
+		vpn_leak_hold_note(bgp_vrf, afi, direction, true, false);
+		return;
+	}
+
 	/* Detect when default bgp instance is not (yet) defined by config */
 	if (!bgp_vpn)
 		return;
@@ -280,12 +359,12 @@ static inline void vpn_leak_postchange(enum vpn_policy_direction direction,
 		vpn_leak_to_vrf_update_all(bgp_vrf, bgp_vpn, afi);
 	}
 	if (direction == BGP_VPN_POLICY_DIR_TOVPN) {
-
-		if (bgp_vrf->vpn_policy[afi].tovpn_label !=
-			bgp_vrf->vpn_policy[afi]
-			       .tovpn_zebra_vrf_label_last_sent) {
-			vpn_leak_zebra_vrf_label_update(bgp_vrf, afi);
-		}
+		/*
+		 * What zebra holds against what it should
+		 * hold, eligibility included: a label kept while the export
+		 * stops is taken out of zebra.
+		 */
+		bgp_vpn_label_zebra_reconcile(bgp_vrf, afi);
 
 		if (bgp_vrf->vpn_policy[afi].tovpn_sid_index == 0 &&
 		    !CHECK_FLAG(bgp_vrf->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_SID_AUTO) &&
@@ -426,8 +505,6 @@ extern void vpn_leak_postchange_all(void);
 extern void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 					bool is_config);
 extern void bgp_vpn_leak_unimport(struct bgp *from_bgp);
-extern void bgp_vpn_leak_export(struct bgp *from_bgp);
-extern void bgp_vpn_release_label(struct bgp *bgp, afi_t afi, bool reset);
 
 extern bool bgp_mplsvpn_path_uses_valid_mpls_label(struct bgp_path_info *pi);
 extern int
@@ -472,6 +549,12 @@ struct bgp_mplsvpn_nh_label_bind_cache {
 	 * - An MPLS entry is set to swap <new_label> with <orig_label>.
 	 */
 	mpls_label_t new_label;
+
+	/*
+	 * The in-label of the swap zebra holds, MPLS_INVALID_LABEL while none:
+	 * set when the message went out, forgotten with the session to zebra.
+	 */
+	mpls_label_t zebra_label;
 
 	/* list of path_vrfs using it */
 	LIST_HEAD(mplsvpn_nh_label_bind_path_lists, bgp_path_info) paths;

@@ -1,0 +1,31 @@
+the copy works
+   configuration: opened
+   primary: the backup
+   backup: intact
+   other files: 0
+a write takes a part of a chunk, the next one the rest
+   configuration: opened
+   primary: the backup
+   backup: intact
+   other files: 0
+a write takes a part of a chunk, the next one fails
+   configuration: none
+   primary: absent
+   backup: intact
+   other files: 0
+a write is interrupted
+   configuration: opened
+   primary: the backup
+   backup: intact
+   other files: 0
+a write fails
+   configuration: none
+   primary: absent
+   backup: intact
+   other files: 0
+close fails
+   configuration: none
+   primary: absent
+   backup: intact
+   other files: 0
+end.

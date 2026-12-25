@@ -24,9 +24,6 @@
 /* Set by the owner (zebra). */
 bool vrf_notify_oper_changes;
 
-/* default VRF name value */
-#define VRF_DEFAULT_NAME_INTERNAL "default"
-
 DEFINE_MTYPE_STATIC(LIB, VRF, "VRF");
 DEFINE_MTYPE_STATIC(LIB, VRF_BITMAP, "VRF bit-map");
 
@@ -40,8 +37,6 @@ RB_GENERATE(vrf_name_head, vrf, name_entry, vrf_name_compare);
 
 struct vrf_id_head vrfs_by_id = RB_INITIALIZER(&vrfs_by_id);
 struct vrf_name_head vrfs_by_name = RB_INITIALIZER(&vrfs_by_name);
-
-static char vrf_default_name[VRF_NAMSIZ] = VRF_DEFAULT_NAME_INTERNAL;
 
 /*
  * Turn on/off debug code
@@ -91,12 +86,53 @@ static void vrf_update_state(struct vrf *vrf)
 	nb_notif_addf("/frr-vrf:lib/vrf[name=\"%s\"]/state", vrf->name);
 }
 
+/*
+ * The default VRF is the id VRF_DEFAULT with the name VRF_DEFAULT_NAME, both
+ * fixed for the life of the process. Every (id, name) that arrives for a VRF,
+ * from zebra in a client or from the kernel in zebra, passes here before an
+ * object is looked up by it:
+ * - for VRF_DEFAULT a name is replaced by VRF_DEFAULT_NAME. Another name (from
+ *   a zebra of another version started with another default name) never
+ *   renames the default VRF and never gives VRF_DEFAULT to the object that
+ *   carries that name, so no tenant VRF can take the default VRF's place by
+ *   its name. The first such name is logged.
+ * - VRF_DEFAULT_NAME with another known id is refused, so the default VRF's
+ *   object never moves to another id.
+ * Returns false when the arrival is refused.
+ */
+static bool vrf_default_identity(vrf_id_t vrf_id, const char **name)
+{
+	static bool name_mismatch_logged;
+
+	if (!*name)
+		return true;
+
+	if (vrf_id == VRF_DEFAULT) {
+		if (!strmatch(*name, VRF_DEFAULT_NAME) && !name_mismatch_logged) {
+			zlog_warn("VRF id %u arrived with the name %s, the default VRF keeps the name %s",
+				  vrf_id, *name, VRF_DEFAULT_NAME);
+			name_mismatch_logged = true;
+		}
+		*name = VRF_DEFAULT_NAME;
+		return true;
+	}
+
+	if (vrf_id != VRF_UNKNOWN && strmatch(*name, VRF_DEFAULT_NAME)) {
+		zlog_warn("VRF %s with id %u refused: %s is the name of the default VRF, id %u",
+			  *name, vrf_id, VRF_DEFAULT_NAME, VRF_DEFAULT);
+		return false;
+	}
+
+	return true;
+}
+
 /* Get a VRF. If not found, create one.
  * Arg:
  *   name   - The name of the vrf.  May be NULL if unknown.
  *   vrf_id - The vrf_id of the vrf.  May be VRF_UNKNOWN if unknown
- * Description: Please note that this routine can be called with just the name
- * and 0 vrf-id
+ * Description: for VRF_DEFAULT the name is always VRF_DEFAULT_NAME, and
+ * VRF_DEFAULT_NAME with another known id returns NULL, see
+ * vrf_default_identity().
  */
 struct vrf *vrf_get(vrf_id_t vrf_id, const char *name)
 {
@@ -105,6 +141,9 @@ struct vrf *vrf_get(vrf_id_t vrf_id, const char *name)
 
 	/* Nothing to see, move along here */
 	if (!name && vrf_id == VRF_UNKNOWN)
+		return NULL;
+
+	if (!vrf_default_identity(vrf_id, &name))
 		return NULL;
 
 	/* attempt to find already available VRF
@@ -178,6 +217,9 @@ struct vrf *vrf_get(vrf_id_t vrf_id, const char *name)
 struct vrf *vrf_update(vrf_id_t new_vrf_id, const char *name)
 {
 	struct vrf *vrf = NULL;
+
+	if (!vrf_default_identity(new_vrf_id, &name))
+		return NULL;
 
 	/*Treat VRF add for existing vrf as update
 	 * Update VRF ID and also update in VRF ID table
@@ -721,16 +763,6 @@ void vrf_cmd_init(int (*writefunc)(struct vty *vty))
 	install_element(VRF_NODE, &vrf_exit_cmd);
 }
 
-void vrf_set_default_name(const char *default_name)
-{
-	snprintf(vrf_default_name, VRF_NAMSIZ, "%s", default_name);
-}
-
-const char *vrf_get_default_name(void)
-{
-	return vrf_default_name;
-}
-
 int vrf_bind(vrf_id_t vrf_id, int fd, const char *ifname)
 {
 	int ret = 0;
@@ -952,6 +984,12 @@ const struct frr_yang_module_info frr_vrf_info = {
 		{
 			.xpath = "/frr-vrf:lib/vrf",
 			.cbs = {
+				/*
+				 * A VRF's leaves go with it, also where the
+				 * VRF object stays (its kernel device is up):
+				 * the daemons' state of each is removed.
+				 */
+				.flags = F_NB_CB_DESTROY_RECURSE,
 				.create = lib_vrf_create,
 				.destroy = lib_vrf_destroy,
 				.cli_show = lib_vrf_cli_write,

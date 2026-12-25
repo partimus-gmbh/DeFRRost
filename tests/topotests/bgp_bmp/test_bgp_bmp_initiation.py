@@ -32,11 +32,12 @@ sys.path.append(os.path.join("../lib/"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
-from .bgpbmp import get_bmp_messages
+from .bgpbmp import BGPD_MODEL, bmp_xpath, get_bmp_messages, station_group_xpath
 from lib.common_config import retry
+from lib.mgmt_edit import config_loads_ok, datastore, edit_refused, edits_ok
 from lib.topogen import Topogen, get_topogen
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 
 def build_topo(tgen):
@@ -57,11 +58,10 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
-    tgen.gears["r1init"].load_frr_config(
-        daemons=["zebra", ("bgpd", "-M bmp")],
-    )
+    tgen.gears["r1init"].load_frr_config(daemons=["zebra", BGPD_MODEL])
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1init"])
 
     for bmp_name, server in tgen.get_bmp_servers().items():
         server.start(log_file=os.path.join(tgen.logdir, bmp_name, "bmp.log"))
@@ -109,64 +109,75 @@ def test_bmp_initiation():
     assert result is True, result
 
 
+def _station_group(router, name):
+    "The running configuration of the station-group name, which must exist."
+
+    def find(tree):
+        if isinstance(tree, dict):
+            if "station-group" in tree:
+                for group in tree["station-group"]:
+                    if group.get("name") == name:
+                        return group
+            for value in tree.values():
+                found = find(value)
+                if found is not None:
+                    return found
+        elif isinstance(tree, list):
+            for value in tree:
+                found = find(value)
+                if found is not None:
+                    return found
+        return None
+
+    group = find(datastore(router, "running", "/frr-services:services"))
+    assert group is not None, "station-group %s is not in the running config" % name
+    return group
+
+
 def test_bmp_initiation_running_config():
     """
-    Check the bmp initiation commands in the running-config, and that a
-    value longer than 255 characters is rejected.
+    Check the initiation leaves in the running configuration, and that a
+    value longer than 255 characters is refused.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     router = tgen.gears["r1init"]
+    group = station_group_xpath("bmp1")
 
-    def check_running_config(expected, unexpected):
-        output = router.vtysh_cmd("show running-config bgpd")
-        for line in expected:
-            if line not in output:
-                return "missing '{}' in running-config".format(line)
-        for line in unexpected:
-            if line in output:
-                return "unexpected '{}' in running-config".format(line)
-        return True
+    initiation = _station_group(router, "bmp1").get("initiation")
+    assert initiation == {
+        "system-description": "BMP test router",
+        "system-name": "router1",
+    }, initiation
 
-    result = check_running_config(
+    edit_refused(
+        router,
+        "merge",
+        bmp_xpath(),
+        {
+            "frr-bgp-bmp:bmp": {
+                "station-group": [
+                    {"name": "bmp1", "initiation": {"system-name": "a" * 256}}
+                ]
+            }
+        },
+        "Unsatisfied length",
+        "/frr-services:services",
+    )
+    initiation = _station_group(router, "bmp1").get("initiation")
+    assert initiation["system-name"] == "router1", initiation
+
+    edits_ok(
+        router,
         [
-            "bmp initiation sysDescr BMP test router",
-            "bmp initiation sysName router1",
+            ("delete", group + "/initiation/system-description", None),
+            ("delete", group + "/initiation/system-name", None),
         ],
-        [],
     )
-    assert result is True, result
-
-    router.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65501
-          bmp targets bmp1
-           bmp initiation sysName {}
-        """.format(
-            "a" * 256
-        )
-    )
-    result = check_running_config(
-        ["bmp initiation sysName router1"], ["bmp initiation sysName aaa"]
-    )
-    assert result is True, result
-
-    router.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65501
-          bmp targets bmp1
-           no bmp initiation sysDescr
-           no bmp initiation sysName router1
-        """
-    )
-    result = check_running_config(
-        [], ["bmp initiation sysDescr", "bmp initiation sysName"]
-    )
-    assert result is True, result
+    initiation = _station_group(router, "bmp1").get("initiation", {})
+    assert initiation == {}, initiation
 
 
 def test_memory_leak():

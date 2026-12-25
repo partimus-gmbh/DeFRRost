@@ -49,7 +49,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -73,7 +73,7 @@ def test_bgp_redistribute_ebgp():
             router.vtysh_cmd("show bgp neighbor {} json".format(neighbor))
         )
         expected = {
-            neighbor:{
+            neighbor: {
                 "bgpState": "Established",
             }
         }
@@ -91,25 +91,23 @@ def test_bgp_redistribute_ebgp():
             router.vtysh_cmd("show bgp ipv4 unicast {} json".format(prefix))
         )
         expected = {
-            "paths":[
+            "paths": [
                 {
-                    "bestpath":{
-                        "overall":True,
+                    "bestpath": {
+                        "overall": True,
                     },
-                    "peer":{
-                        "peerId":neighbor,
-                    }
+                    "peer": {
+                        "peerId": neighbor,
+                    },
                 }
             ]
         }
         return topotest.json_cmp(output, expected)
 
     def _check_ip_route_selected(router, prefix):
-        output = json.loads(
-            router.vtysh_cmd("show ip route {} json".format(prefix))
-        )
+        output = json.loads(router.vtysh_cmd("show ip route {} json".format(prefix)))
         expected = {
-            prefix:[
+            prefix: [
                 {
                     "prefix": prefix,
                     "protocol": "bgp",
@@ -120,11 +118,10 @@ def test_bgp_redistribute_ebgp():
                     "prefix": prefix,
                     "protocol": "static",
                     "distance": 30,
-                }
+                },
             ]
         }
         return topotest.json_cmp(output, expected)
-
 
     step("r1: configure the backup static route")
     r1.vtysh_cmd(
@@ -153,14 +150,20 @@ def test_bgp_redistribute_ebgp():
     )
 
     step("r1: verify the ebgp route is favored in BGP")
-    test_func = functools.partial(_bgp_check_route_bestpath, r1, "10.0.50.0/24", "192.168.12.2")
+    test_func = functools.partial(
+        _bgp_check_route_bestpath, r1, "10.0.50.0/24", "192.168.12.2"
+    )
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "Static route first and then EBGP, but EBGP route not favored in BGP"
+    assert (
+        result is None
+    ), "Static route first and then EBGP, but EBGP route not favored in BGP"
 
     step("r1: verify the ebgp route is favored in RIB")
     test_func = functools.partial(_check_ip_route_selected, r1, "10.0.50.0/24")
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "static route first and then EBGP, but EBGP route not favored in RIB"
+    assert (
+        result is None
+    ), "static route first and then EBGP, but EBGP route not favored in RIB"
 
     step("r1: delete, and then add the backup static route")
     r1.vtysh_cmd(
@@ -180,7 +183,9 @@ def test_bgp_redistribute_ebgp():
     step("r1: verify the ebgp route is still favored")
     test_func = functools.partial(_check_ip_route_selected, r1, "10.0.50.0/24")
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "EBGP first and then static route, but EBGP route not favored"
+    assert (
+        result is None
+    ), "EBGP first and then static route, but EBGP route not favored"
 
 
 if __name__ == "__main__":

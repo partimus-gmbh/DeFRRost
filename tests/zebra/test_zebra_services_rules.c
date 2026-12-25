@@ -1,0 +1,922 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The rules of frr-services as mgmtd and zebra check them
+ * (zebra/zebra_services_model.c), on trees of the real schema:
+ * - the table of the EVPN service leaves against the schema: every node of
+ *   configuration below the parts the table covers is in exactly one row,
+ *   every row names such a node, auto-discovery is gone;
+ * - a tree that writes every built row is accepted, an implicit default is
+ *   not a written leaf;
+ * - every row that is not built: a tree that writes it is refused by the
+ *   path of the leaf (or of the entry, for an entry that writes only its
+ *   keys);
+ * - one domain;
+ * - a VNI once per domain over bridge domains and L3VNIs, checked
+ *   before the refusal of what is not built;
+ * - whether the renamed rows are built; the
+ *   auto-index of an RD refused by its path until the RD's row is built;
+ *   a refusal of three users of one value names the first two by name,
+ *   whatever the order of the tree.
+ * - a VNI against legacy L3VNIs, the L3VNIs frr-services
+ *   declares, the order of their realization (removals before adds) and
+ *   the first path that only a model bgpd's mode applies.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+/* darrs of L3VNIs */
+#include "darr.h"
+#include "debug.h"
+#include "frrevent.h"
+#include "lib_vty.h"
+#include "northbound.h"
+#include "printfrr.h"
+#include "vrf.h"
+#include "vty.h"
+#include "yang.h"
+
+#include "zebra/zebra_services.h"
+
+static struct event_loop *master;
+
+static const struct frr_yang_module_info *const modules[] = {
+	&frr_services_cli_info,
+};
+
+static int failed;
+
+/* One case: its name and whether it held. */
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* A validated tree of json with implicit defaults, NULL where libyang refuses it. */
+static struct lyd_node *parsed(const char *json)
+{
+	struct lyd_node *dnode = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &dnode)) {
+		lyd_free_all(dnode);
+		return NULL;
+	}
+	return dnode;
+}
+
+/* The rules on the tree of json: the result, the text in errmsg. */
+static int rules_on(const char *json, char *errmsg, size_t size)
+{
+	struct lyd_node *dnode = parsed(json);
+	struct nb_config *config;
+	int ret;
+
+	/*
+	 * A tree libyang refuses fails its own case, not the cases behind it.
+	 * libyang's text comes first: the tree may not fit into errmsg.
+	 */
+	if (!dnode) {
+		const char *why = ly_errmsg(ly_native_ctx);
+
+		snprintfrr(errmsg, size, "cannot parse, libyang: %s, tree: %s",
+			   why && *why ? why : ly_last_errmsg(), json);
+		return NB_ERR;
+	}
+	config = nb_config_new(dnode);
+	errmsg[0] = '\0';
+	ret = zebra_services_validate_candidate(config, NULL, errmsg, size);
+	nb_config_free(config);
+	return ret;
+}
+
+/* The rules accept the tree of json. */
+static void accepted(const char *name, const char *json)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK;
+
+	if (!ok)
+		printf("refused: %s\n", errmsg);
+	check(name, ok);
+}
+
+/* The rules refuse the tree of json with exactly want. */
+static void refused(const char *name, const char *json, const char *want)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  !strcmp(errmsg, want);
+
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", errmsg, want);
+	check(name, ok);
+}
+
+/* The rules refuse the tree of json with a text that holds each of parts. */
+static void refused_with(const char *name, const char *json, const char *const *parts)
+{
+	char errmsg[1024];
+	int ret = rules_on(json, errmsg, sizeof(errmsg));
+	bool ok = ret == NB_ERR_VALIDATION;
+
+	if (!ok)
+		printf("got %d '%s' where a refusal was due\n", ret, errmsg);
+	for (; ok && *parts; parts++)
+		if (!strstr(errmsg, *parts)) {
+			printf("got '%s' without '%s'\n", errmsg, *parts);
+			ok = false;
+		}
+	check(name, ok);
+}
+
+/* The rules refuse the tree of json as not built, by the path xpath. */
+static void not_built(const char *name, const char *json, const char *xpath)
+{
+	char want[1024];
+
+	snprintfrr(want, sizeof(want), "%s: " ZSVC_NOT_BUILT, xpath);
+	refused(name, json, want);
+}
+
+/*
+ * Trees.
+ */
+
+#define SVC(body) "{\"frr-services:services\":{" body "}}"
+/* the same with the route-map rm1, which export-route-map names */
+#define SVC_RM1(body)                                                                             \
+	"{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"rm1\"}]},"                            \
+	"\"frr-services:services\":{" body "}}"
+#define DOMAIN_DC "{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}"
+#define DOM_ONLY  "\"domain\":[" DOMAIN_DC "]"
+#define DOM_EVPN(body)                                                                            \
+	"\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}},\"evpn\":{" body "}}]"
+/* the tenant t1 in the domain dc, its IP-VRF with body */
+#define IPVRF(body)                                                                               \
+	DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"domain\":[{\"name\":\"dc\",\"evpn\":{" body      \
+		 "}}]}]"
+/* the bridge domain bd100 of t1 with VNI 100 in the domain dc, with body */
+#define BD(body)                                                                                  \
+	DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"       \
+		 "\"name\":\"dc\",\"evpn\":{\"vni\":100," body "}}]}]}]"
+#define PREFIX_ROUTES(af, body) IPVRF("\"ip-prefix-routes\":{\"" af "\":{" body "}}")
+
+#define X_SVC	"/frr-services:services"
+#define X_DOM	X_SVC "/domain[name='dc']"
+#define X_IPVRF X_SVC "/l3vpn[name='t1']/domain[name='dc']"
+#define X_BD	X_SVC "/l3vpn[name='t1']/vpls[name='bd100']/domain[name='dc']"
+
+/* The settings of the extended communities at one level, each with a value. */
+#define COMMUNITIES                                                                               \
+	"\"default-gateway-community\":{\"receive\":\"as-static\"},"                              \
+	"\"arp-nd-community\":{\"send\":\"gateway-only\",\"default-router-flag\":\"router\","     \
+	"\"receive-immutable-flag\":\"ignore\",\"anycast-override-flag\":\"disable\"}"
+
+/* The built rows of the domain and of a bridge domain, each with a value. */
+#define BUILT_DOMAIN                                                                              \
+	"\"flooding\":\"disable\",\"auto-route-target-format\":\"rfc8365\","                      \
+	"\"mac-vrf-site-of-origin\":{\"as2\":{\"global-admin\":65000,\"local-admin\":1}},"        \
+	"\"duplicate-address-detection\":{\"max-moves\":10},"                                     \
+	"\"multihoming\":{\"ead-evi-send\":\"disable\"}"
+#define BUILT_BD                                                                                  \
+	"\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":100}},"                     \
+	"\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":100}]}}," \
+	"\"flooding\":\"disable\""
+
+/* The IP-VRF of t1 with every leaf it has. */
+#define BUILT_IPVRF                                                                                   \
+	"\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}},"                                \
+	"\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001,"                                      \
+	"\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":4001}},"                        \
+	"\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":4001}]}},"    \
+	"\"ip-prefix-routes\":{"                                                                      \
+	"\"ipv4\":{\"advertise\":\"enable\",\"export-route-map\":\"rm1\",\"gateway-ip\":\"enable\","  \
+	"\"readvertise-evpn-routes\":\"disable\",\"originate-default-route\":\"enable\"},"            \
+	"\"ipv6\":{\"advertise\":\"enable\",\"export-route-map\":\"rm1\",\"gateway-ip\":\"disable\"," \
+	"\"readvertise-evpn-routes\":\"enable\",\"originate-default-route\":\"disable\"}},"           \
+	"\"advertise-primary-ip\":{\"advertise\":\"enable\",\"address\":\"192.0.2.1\","               \
+	"\"mac\":\"02:00:00:00:00:01\"},"                                                             \
+	"\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"}}}],"
+
+/*
+ * The built rows, each with a value: the node's evpn with node, the
+ * domain's underlay-l3vpn with under (it names the l3vpn underlay), the
+ * domain's evpn with dom, the tenant t1 with tenant in front of its bridge
+ * domain, the bridge domain's evpn with bd, each after the communities.
+ * The rows a model bgpd's mode applies are apart from the others.
+ */
+#define BUILT_TREE_WITH(node, under, dom, tenant, bd)                                                          \
+	SVC_RM1("\"evpn\":{" COMMUNITIES node "},"                                                             \
+		"\"domain\":[{\"name\":\"dc\"," under                                                          \
+		"\"transport\":{\"vxlan\":{\"admin-state\":\"enable\"}},\"evpn\":{" COMMUNITIES dom            \
+		"}}],"                                                                                         \
+		"\"l3vpn\":[{\"name\":\"underlay\"},{\"name\":\"t1\"," tenant                                  \
+		"\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"                                                  \
+		"\"name\":\"dc\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
+		"}}]}]}]")
+/* Every row that is built, written with a value. */
+#define BUILT_TREE                                                                                \
+	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}",                      \
+			"\"underlay-l3vpn\":\"underlay\",",                                       \
+			"," BUILT_DOMAIN ",\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"},"    \
+			"\"resolve-gateway-ip\":\"enable\"",                                      \
+			BUILT_IPVRF, "," BUILT_BD ",\"advertise-subnet-prefix-route\":\"enable\"")
+/* Every built row that zebra applies in every mode (none that a model bgpd's mode applies). */
+#define EVERY_MODE_TREE BUILT_TREE_WITH("", "", "", "", "")
+
+/*
+ * Of each row that is not built: a tree that writes it, the path of the
+ * refusal. Every row is built now: a row that is not built gets its case
+ * here.
+ */
+static const struct {
+	const char *row;
+	const char *json;
+	const char *xpath;
+} not_built_cases[] = {
+	{ NULL },
+};
+
+/*
+ * The table against the schema.
+ */
+
+static const struct lysc_node *schema_at(const char *path)
+{
+	uint32_t quiet = 0;
+	const struct lysc_node *found;
+
+	/* a path the schema lacks is an answer here, not an error to log */
+	ly_temp_log_options(&quiet);
+	found = lys_find_path(ly_native_ctx, NULL, path, 0);
+	ly_temp_log_options(NULL);
+	return found;
+}
+
+/* The schema node of path below /frr-services:services, NULL if none. */
+static const struct lysc_node *schema_below(const char *path)
+{
+	char full[XPATH_MAXLEN];
+
+	snprintfrr(full, sizeof(full), X_SVC "/%s", path);
+	return schema_at(full);
+}
+
+/* The data path of node below services, without choice and case: "domain/evpn/flooding". */
+static void schema_path(const struct lysc_node *services, const struct lysc_node *node, char *path,
+			size_t size)
+{
+	char below[XPATH_MAXLEN];
+
+	path[0] = '\0';
+	for (; node && node != services; node = node->parent) {
+		if (CHECK_FLAG(node->nodetype, LYS_CHOICE | LYS_CASE))
+			continue;
+		strlcpy(below, path, sizeof(below));
+		snprintfrr(path, size, "%s%s%s", node->name, below[0] ? "/" : "", below);
+	}
+}
+
+/* A node of configuration that has a row: a list, or a leaf or leaf-list that is no key. */
+static bool has_row(const struct lysc_node *node)
+{
+	if (!node || CHECK_FLAG(node->flags, LYS_CONFIG_R))
+		return false;
+	if (node->nodetype == LYS_LIST)
+		return true;
+	return CHECK_FLAG(node->nodetype, LYS_LEAF | LYS_LEAFLIST) && !lysc_is_key(node);
+}
+
+static unsigned int rows_of(const char *path)
+{
+	const struct zsvc_evpn_row *row;
+	unsigned int count = 0;
+
+	for (row = zsvc_evpn_rows; row->path; row++)
+		if (zsvc_evpn_row_has(row, path))
+			count++;
+	return count;
+}
+
+static void table_cases(void)
+{
+	const struct lysc_node *services = schema_at(X_SVC), *top, *node;
+	const struct zsvc_evpn_row *row;
+	const char *const *root;
+	bool each_once = true, rows_named = true, cases_had = true;
+	char path[XPATH_MAXLEN];
+	unsigned int count;
+	size_t nodes = 0, c;
+
+	assert(services);
+
+	/* every node of configuration below a part the table covers is in exactly one row */
+	for (root = zsvc_evpn_roots; *root; root++) {
+		top = schema_below(*root);
+		if (!top) {
+			printf("no schema node %s\n", *root);
+			each_once = false;
+			continue;
+		}
+		LYSC_TREE_DFS_BEGIN(top, node)
+		{
+			if (has_row(node)) {
+				nodes++;
+				schema_path(services, node, path, sizeof(path));
+				count = rows_of(path);
+				if (count != 1 || !zsvc_evpn_in_scope(path)) {
+					printf("%s: %u rows\n", path, count);
+					each_once = false;
+				}
+			}
+			LYSC_TREE_DFS_END(top, node);
+		}
+	}
+	printf("%zu nodes below the EVPN parts\n", nodes);
+	check("table: every node of configuration below the EVPN parts is in exactly one row",
+	      each_once && nodes > 0);
+
+	/* every row names such a node: a container for a row of what is below it */
+	for (row = zsvc_evpn_rows; row->path; row++) {
+		node = schema_below(row->path);
+		if (!zsvc_evpn_in_scope(row->path) || !node ||
+		    (row->below ? node->nodetype != LYS_CONTAINER : !has_row(node))) {
+			printf("row %s: no such node of the schema\n", row->path);
+			rows_named = false;
+		}
+	}
+	check("table: every row names a node of the schema in the EVPN parts", rows_named);
+
+	check("yang: auto-discovery is gone from the domain",
+	      schema_below("domain/evpn/flooding") && !schema_below("domain/evpn/auto-discovery"));
+
+	/* every row that is not built has its refusal below */
+	for (row = zsvc_evpn_rows; row->path; row++) {
+		if (!row->not_built)
+			continue;
+		for (c = 0; not_built_cases[c].row; c++)
+			if (!strcmp(not_built_cases[c].row, row->path))
+				break;
+		if (!not_built_cases[c].row) {
+			printf("row %s: no case\n", row->path);
+			cases_had = false;
+		}
+	}
+	check("table: every row that is not built has its case", cases_had);
+}
+
+/*
+ * The built rows.
+ */
+
+/* The data path of node below services, without keys. */
+static void data_path(const struct lyd_node *services, const struct lyd_node *node, char *path,
+		      size_t size)
+{
+	char below[XPATH_MAXLEN];
+
+	path[0] = '\0';
+	for (; node && node != services; node = lyd_parent(node)) {
+		strlcpy(below, path, sizeof(below));
+		snprintfrr(path, size, "%s%s%s", node->schema->name, below[0] ? "/" : "", below);
+	}
+}
+
+static void built_cases(void)
+{
+	struct lyd_node *tree = parsed(BUILT_TREE), *at;
+	const struct lyd_node *services;
+	const struct zsvc_evpn_row *row;
+	char path[XPATH_MAXLEN];
+	bool all = true, found;
+
+	accepted("built: a tree that writes every built row", BUILT_TREE);
+
+	/* the tree above writes each built row, so each is shown taken */
+	services = tree ? yang_dnode_get(tree, X_SVC) : NULL;
+	for (row = zsvc_evpn_rows; services && row->path; row++) {
+		if (row->not_built)
+			continue;
+		found = false;
+		LYD_TREE_DFS_BEGIN (services, at) {
+			if (!CHECK_FLAG(at->flags, LYD_DEFAULT) &&
+			    (at->schema->nodetype == LYS_LIST ||
+			     CHECK_FLAG(at->schema->nodetype, LYS_LEAF | LYS_LEAFLIST))) {
+				data_path(services, at, path, sizeof(path));
+				if (zsvc_evpn_row_has(row, path))
+					found = true;
+			}
+			LYD_TREE_DFS_END(services, at);
+		}
+		if (!found) {
+			printf("row %s: not in the tree\n", row->path);
+			all = false;
+		}
+	}
+	check("built: the tree writes every built row", services && all);
+	lyd_free_all(tree);
+
+	accepted("built: the node's EVPN settings unset, with the default of rt2-irb-model",
+		 SVC("\"evpn\":{}," DOM_ONLY));
+	accepted("built: a domain alone", SVC(DOM_ONLY));
+	accepted("built: a bridge domain with only its VNI", SVC(BD("\"mac-ip\":{}")));
+}
+
+/*
+ * The rows that are not built.
+ */
+
+static void not_built_rows(void)
+{
+	char name[256];
+	size_t c;
+
+	for (c = 0; not_built_cases[c].row; c++) {
+		snprintfrr(name, sizeof(name), "not built: %s", not_built_cases[c].row);
+		not_built(name, not_built_cases[c].json, not_built_cases[c].xpath);
+	}
+
+	accepted("built: the default of the node's rt2-irb-model written itself",
+		 SVC("\"evpn\":{\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"}}"));
+	accepted("built: the export route-map of each family beside the other leaves",
+		 SVC_RM1(IPVRF(
+			 "\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
+			 "\"advertise\":\"enable\",\"export-route-map\":\"rm1\"},"
+			 "\"ipv6\":{\"advertise\":\"enable\",\"export-route-map\":\"rm1\"}}")));
+	check("yang: an export route-map that names no route-map is refused",
+	      !parsed(SVC(IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
+				"\"advertise\":\"enable\",\"export-route-map\":\"rm1\"}}"))));
+}
+
+/*
+ * The transport of a domain: one container with exactly one kind.
+ */
+
+/* The tree of json does not parse: libyang refuses it before any rule. */
+static void unparsed(const char *name, const char *json)
+{
+	struct lyd_node *tree = parsed(json);
+
+	check(name, tree == NULL);
+	lyd_free_all(tree);
+}
+
+static void transport_cases(void)
+{
+	struct lyd_node *tree;
+	const char *state;
+
+	unparsed("transport: a domain without a transport", SVC("\"domain\":[{\"name\":\"dc\"}]"));
+	unparsed("transport: a transport without a kind",
+		 SVC("\"domain\":[{\"name\":\"dc\",\"transport\":{}}]"));
+	unparsed("transport: the transport as a list of names",
+		 SVC("\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}]"));
+	unparsed("transport: the VXLAN settings beside the transport",
+		 SVC("\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{}},"
+		     "\"vxlan\":{\"admin-state\":\"disable\"}}]"));
+
+	tree = parsed(SVC(DOM_ONLY));
+	state = tree && yang_dnode_exists(tree, X_DOM "/transport/vxlan/admin-state")
+			? yang_dnode_get_string(tree, X_DOM "/transport/vxlan/admin-state")
+			: NULL;
+	check("transport: an empty vxlan is the transport, its admin-state enable",
+	      state && strmatch(state, "enable"));
+	lyd_free_all(tree);
+
+	tree = parsed(SVC("\"domain\":[{\"name\":\"dc\",\"transport\":{\"vxlan\":{"
+			  "\"admin-state\":\"disable\"}}}]"));
+	state = tree && yang_dnode_exists(tree, X_DOM "/transport/vxlan/admin-state")
+			? yang_dnode_get_string(tree, X_DOM "/transport/vxlan/admin-state")
+			: NULL;
+	check("transport: the admin-state below the vxlan transport",
+	      state && strmatch(state, "disable"));
+	lyd_free_all(tree);
+
+	/* the VNIs exist where the domain's transport is VXLAN */
+	accepted("transport: a tenant's L3VNI and a bridge domain's VNI in a VXLAN domain",
+		 SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\","
+			      "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}],"
+			      "\"vpls\":[{\"name\":\"bd100\","
+			      "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"));
+}
+
+/*
+ * One domain; a VNI once per domain.
+ */
+
+static void rule_cases(void)
+{
+	static const char *const two_domains[] = { ZSVC_ONE_DOMAIN ": domain ", "east", "west",
+						   NULL };
+
+	refused_with("one domain: two domains",
+		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":{\"vxlan\":{}}},"
+			 "{\"name\":\"west\",\"transport\":{\"vxlan\":{}}}]"),
+		     two_domains);
+	refused_with("one domain: two domains, each with a bridge domain of its own VNI",
+		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":{\"vxlan\":{}}},"
+			 "{\"name\":\"west\",\"transport\":{\"vxlan\":{}}}],"
+			 "\"l3vpn\":[{\"name\":\"t1\",\"vpls\":["
+			 "{\"name\":\"a\",\"domain\":[{\"name\":\"east\",\"evpn\":{\"vni\":100}}]},"
+			 "{\"name\":\"b\",\"domain\":[{\"name\":\"west\",\"evpn\":{\"vni\":200}}]}]}]"),
+		     two_domains);
+
+	refused("one VNI: VNI 100 as a bridge domain and as an L3VNI",
+		SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":100}}],"
+			     "\"vpls\":[{\"name\":\"bd100\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
+		"VNI 100 is used twice in domain dc: l3vpn t1 vpls bd100 and the L3VNI of l3vpn t1");
+	refused("one VNI: VNI 100 as a bridge domain of t2 and as the L3VNI of t1",
+		SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":100}}]},"
+			     "{\"name\":\"t2\",\"vpls\":[{\"name\":\"bd100\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
+		"VNI 100 is used twice in domain dc: l3vpn t2 vpls bd100 and the L3VNI of l3vpn t1");
+	refused("one VNI: VNI 4001 as the L3VNI of two tenants",
+		SVC(DOM_ONLY
+		    ",\"l3vpn\":["
+		    "{\"name\":\"t1\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]},"
+		    "{\"name\":\"t2\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]}]"),
+		"VNI 4001 is used twice in domain dc: the L3VNI of l3vpn t1 and the L3VNI of l3vpn t2");
+	refused("one VNI: VNI 100 as two bridge domains",
+		SVC(DOM_ONLY
+		    ",\"l3vpn\":[{\"name\":\"t1\",\"vpls\":["
+		    "{\"name\":\"a\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]},"
+		    "{\"name\":\"b\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
+		"VNI 100 is used twice in domain dc: l3vpn t1 vpls a and l3vpn t1 vpls b");
+	accepted("VNIs: an L3VNI other than the VNIs of the bridge domains passes",
+		 SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\","
+			      "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}],"
+			      "\"vpls\":[{\"name\":\"bd100\","
+			      "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"));
+}
+
+/* The state of the row of path: "built", "not built", or "none" without a row. */
+static const char *row_state(const char *path)
+{
+	const struct zsvc_evpn_row *row = zsvc_evpn_row_of(path);
+
+	return !row ? "none" : row->not_built ? "not built" : "built";
+}
+
+static void row_state_is(const char *path, const char *want)
+{
+	char name[256];
+
+	snprintfrr(name, sizeof(name), "row: %s is %s", path, want);
+	if (strcmp(row_state(path), want))
+		printf("%s is %s\n", path, row_state(path));
+	check(name, !strcmp(row_state(path), want));
+}
+
+/* An IRB of bd100 on the SVI with the anycast sets body. */
+#define IRB(sets)                                                                                 \
+	SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"vpls\":[{\"name\":\"bd100\",\"irb\":{"       \
+		     "\"dataplane\":{\"linux\":{\"unique-on-interface\":\"svi\"}},"               \
+		     "\"unique\":{\"ipv4\":{\"address\":[\"10.0.0.2/24\"]}},"                     \
+		     "\"anycast\":[" sets "]}}]}]")
+/* anycast/ipv4 holds addresses without prefix length (inet:ipv4-address-no-zone) */
+#define SET(name, mac, addr) "{\"name\":\"" name "\",\"mac\":\"" mac "\",\"ipv4\":[\"" addr "\"]}"
+
+/* three anycast sets, against the order of their names */
+static const char *const one_mac[] = {
+	SET("gw-c", "02:00:00:00:00:01", "10.0.0.13"),
+	SET("gw-b", "02:00:00:00:00:01", "10.0.0.12"),
+	SET("gw-a", "02:00:00:00:00:01", "10.0.0.11"),
+};
+static const char *const one_address[] = {
+	SET("gw-c", "02:00:00:00:00:03", "10.0.0.9"),
+	SET("gw-b", "02:00:00:00:00:02", "10.0.0.9"),
+	SET("gw-a", "02:00:00:00:00:01", "10.0.0.9"),
+};
+
+/* The rules refuse the IRB with the three anycast sets with exactly want. */
+static void irb_refused(const char *name, const char *const sets[3], const char *want)
+{
+	char json[2048];
+
+	snprintfrr(json, sizeof(json), IRB("%s,%s,%s"), sets[0], sets[1], sets[2]);
+	refused(name, json, want);
+}
+
+static void row_and_order_cases(void)
+{
+	/* built */
+	row_state_is("domain/evpn/duplicate-address-detection/detect", "built");
+	row_state_is("domain/evpn/resolve-gateway-ip", "built");
+	row_state_is("l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route", "built");
+	row_state_is("l3vpn/vpls/domain/evpn/rd/auto-index", "built");
+	row_state_is("l3vpn/domain/evpn/rd/auto-index", "built");
+
+	accepted("auto-index: of a bridge domain's RD, built",
+		 SVC(BD("\"rd\":{\"auto-index\":7}")));
+	accepted("auto-index: of an IP-VRF's RD",
+		 SVC(IPVRF("\"l3vni\":4001,\"rd\":{\"auto-index\":7}")));
+
+	/* three users of one value, written against the order of their names */
+	irb_refused("order: three anycast sets with one MAC name the first two", one_mac,
+		    "Anycast sets gw-a and gw-b of l3vpn t1 vpls bd100 both use MAC 02:00:00:00:00:01");
+	irb_refused("order: three anycast sets with one address name the first two", one_address,
+		    "Address 10.0.0.9 is in anycast set gw-a and anycast set gw-b of l3vpn t1 vpls bd100");
+	refused("order: three tenants on one VRF name the first two",
+		SVC("\"l3vpn\":[{\"name\":\"t3\",\"vrf\":\"red\"},{\"name\":\"t2\",\"vrf\":\"red\"},"
+		    "{\"name\":\"t1\",\"vrf\":\"red\"}]"),
+		"VRF red is used by l3vpn t1 and l3vpn t2");
+	refused("order: three bridge domains with one VNI name the first two",
+		SVC(DOM_ONLY
+		    ",\"l3vpn\":[{\"name\":\"t1\",\"vpls\":["
+		    "{\"name\":\"c\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]},"
+		    "{\"name\":\"b\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]},"
+		    "{\"name\":\"a\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
+		"VNI 100 is used twice in domain dc: l3vpn t1 vpls a and l3vpn t1 vpls b");
+
+	/*
+	 * The trees above reach the comparator sorted by name (libyang keeps
+	 * a list ordered by system sorted), so a comparator by value alone
+	 * passes them too. Here it gets the users against their order.
+	 */
+	{
+		const char *const keys[] = { "v", "v", "v" };
+		const char *const whats[] = { "gw-c", "gw-b", "gw-a" };
+		char first[32] = "", second[32] = "";
+		bool ok = zsvc_duplicate_pair(keys, whats, 3, first, second, sizeof(first));
+
+		ok = ok && strmatch(first, "gw-a") && strmatch(second, "gw-b");
+		if (!ok)
+			printf("got '%s' and '%s' where gw-a and gw-b were due\n", first, second);
+		check("order: three users of one value against their order name the first two", ok);
+	}
+}
+
+/* An L3VNI of owner owner for the VRF vrf. */
+static struct zsvc_l3vni l3(const char *vrf, vni_t vni, uint8_t owner, bool prefix_only)
+{
+	struct zsvc_l3vni l = { .vni = vni, .owner = owner, .prefix_only = prefix_only };
+
+	strlcpy(l.vrf, vrf, sizeof(l.vrf));
+	return l;
+}
+
+/* The rule on the tree of json against the legacy L3VNI of vrf with vni. */
+static void legacy_l3vni_case(const char *name, const char *json, const char *vrf, vni_t vni,
+			      const char *want)
+{
+	struct lyd_node *tree = parsed(json);
+	struct zsvc_l3vni *legacy = NULL;
+	char errmsg[1024] = "";
+	int ret = NB_ERR;
+	bool ok;
+
+	*darr_append(legacy) = l3(vrf, vni, ZSVC_L3_LEGACY, false);
+	if (tree)
+		ret = zsvc_check_legacy_l3vnis(yang_dnode_get(tree, X_SVC), legacy, errmsg,
+					       sizeof(errmsg));
+	ok = want ? ret == NB_ERR_VALIDATION && !strcmp(errmsg, want) : ret == NB_OK;
+	if (!ok)
+		printf("got %d '%s' where %s was due\n", ret, errmsg, want ? want : "NB_OK");
+	check(name, ok);
+	darr_free(legacy);
+	lyd_free_all(tree);
+}
+
+/* whether l3s holds a service L3VNI vni of the VRF vrf */
+static bool l3vni_in(const struct zsvc_l3vni *l3s, const char *vrf, vni_t vni)
+{
+	const struct zsvc_l3vni *l3;
+
+	darr_foreach_p (l3s, l3)
+		if (l3->vni == vni && l3->owner == ZSVC_L3_SERVICE && strmatch(l3->vrf, vrf))
+			return true;
+	return false;
+}
+
+/* The operations as text: "-RED/4001 +BLUE/4002 ~BLUE/4001". */
+static void ops_text(const struct zsvc_l3op *ops, char *buf, size_t size)
+{
+	const struct zsvc_l3op *op;
+	size_t len;
+
+	buf[0] = '\0';
+	darr_foreach_p (ops, op) {
+		len = strlen(buf);
+		snprintfrr(buf + len, size - len, "%s%c%s/%u%s", len ? " " : "",
+			   op->kind == ZSVC_L3OP_REMOVE ? '-'
+			   : op->kind == ZSVC_L3OP_ADD	? '+'
+							: '~',
+			   op->l3.vrf, op->l3.vni, op->l3.owner == ZSVC_L3_LEGACY ? "L" : "");
+	}
+}
+
+static void plan_case(const char *name, const struct zsvc_l3vni *realized,
+		      const struct zsvc_l3vni *wanted, const char *want)
+{
+	struct zsvc_l3op *ops = NULL;
+	char got[512];
+
+	zsvc_l3vni_plan(realized, wanted, &ops);
+	ops_text(ops, got, sizeof(got));
+	if (strcmp(got, want))
+		printf("got '%s' where '%s' was due\n", got, want);
+	check(name, !strcmp(got, want));
+	darr_free(ops);
+}
+
+/* The first path only a model bgpd's mode applies on the tree of json: "" for none. */
+static void mode_owned_case(const char *name, const char *json, const char *want)
+{
+	struct lyd_node *tree = parsed(json);
+	char path[XPATH_MAXLEN] = "";
+	bool ok = tree != NULL;
+
+	if (tree && !zsvc_evpn_mode_owned(yang_dnode_get(tree, X_SVC), path, sizeof(path)))
+		path[0] = '\0';
+	ok = ok && !strcmp(path, want);
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", path, want);
+	check(name, ok);
+	lyd_free_all(tree);
+}
+
+static void l3vni_cases(void)
+{
+	struct zsvc_l3vni *realized = NULL, *wanted = NULL, *declared;
+	struct lyd_node *tree;
+	bool ok;
+
+	/* a VNI against legacy L3VNIs */
+	legacy_l3vni_case("legacy l3vni-id: a bridge domain's VNI that is a legacy l3vni-id",
+			  SVC(DOM_ONLY
+			      ",\"l3vpn\":[{\"name\":\"RED\",\"vpls\":[{\"name\":\"bd4001\","
+			      "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":4001}}]}]}]"),
+			  "BLUE", 4001,
+			  "VNI 4001 of l3vpn RED vpls bd4001 is the l3vni-id of VRF BLUE: remove one first, a VNI has one owner");
+	legacy_l3vni_case(
+		"legacy l3vni-id: an l3vpn's L3VNI that is a legacy l3vni-id of another VRF",
+		SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"RED\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]}]"),
+		"BLUE", 4001,
+		"VNI 4001 is the L3VNI of l3vpn RED and the l3vni-id of VRF BLUE: remove one first, a VNI has one owner");
+	legacy_l3vni_case(
+		"legacy l3vni-id: an l3vpn's L3VNI in a VRF with a legacy l3vni-id, by its effective VRF name",
+		SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"RED\",\"vrf\":\"BLUE\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4005}}]}]"),
+		"BLUE", 4001,
+		"VRF BLUE has the l3vni-id 4001 and the L3VNI 4005 of l3vpn RED: remove one first, a VRF has one L3VNI");
+	legacy_l3vni_case("legacy l3vni-id: disjoint VNIs and VRFs pass",
+			  SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"RED\","
+				       "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4002}}],"
+				       "\"vpls\":[{\"name\":\"bd100\","
+				       "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
+			  "BLUE", 4001, NULL);
+
+	/* the L3VNIs frr-services declares, by effective VRF name */
+	tree = parsed(
+		SVC(DOM_ONLY
+		    ",\"l3vpn\":[{\"name\":\"RED\",\"vrf\":\"vrf-red\","
+		    "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]},"
+		    "{\"name\":\"BLUE\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4002}}]},"
+		    "{\"name\":\"GREEN\"}]"));
+	declared = tree ? zsvc_l3vni_declared(yang_dnode_get(tree, X_SVC)) : NULL;
+	/*
+	 * In the tree's order, which is libyang's: l3vpn is ordered-by system,
+	 * libyang keeps it sorted by name (BLUE, GREEN, RED), not as written.
+	 */
+	ok = darr_len(declared) == 2 && l3vni_in(declared, "vrf-red", 4001) &&
+	     l3vni_in(declared, "BLUE", 4002);
+	check("declared: the L3VNIs by effective VRF name, an l3vpn without one has none", ok);
+	darr_free(declared);
+	lyd_free_all(tree);
+
+	/* the realization: every removal before any add */
+	*darr_append(realized) = l3("RED", 4001, ZSVC_L3_SERVICE, false);
+	*darr_append(realized) = l3("BLUE", 4002, ZSVC_L3_SERVICE, false);
+	/* RED and BLUE swap, BLUE's VRF device is absent: BLUE is not wanted */
+	*darr_append(wanted) = l3("RED", 4002, ZSVC_L3_SERVICE, false);
+	plan_case("plan: a RED/BLUE swap with BLUE's VRF absent takes both back before RED's add",
+		  realized, wanted, "-RED/4001 -BLUE/4002 +RED/4002");
+	darr_reset(realized);
+	*darr_append(realized) = l3("RED", 4002, ZSVC_L3_SERVICE, false);
+	*darr_append(wanted) = l3("BLUE", 4001, ZSVC_L3_SERVICE, false);
+	plan_case("plan: BLUE's VRF appears, its L3VNI is realized", realized, wanted,
+		  "+BLUE/4001");
+	plan_case("plan: nothing changed, nothing done", wanted, wanted, "");
+	darr_reset(realized);
+	darr_reset(wanted);
+
+	/* a mode change: the legacy owner's realization goes before the service's comes */
+	*darr_append(realized) = l3("BLUE", 4001, ZSVC_L3_LEGACY, true);
+	*darr_append(wanted) = l3("RED", 4002, ZSVC_L3_SERVICE, false);
+	plan_case("plan: classic to model, the legacy L3VNI taken back before the service's add",
+		  realized, wanted, "-BLUE/4001L +RED/4002");
+	plan_case("plan: model to classic, the legacy L3VNI back with its prefix-only", wanted,
+		  realized, "-RED/4002 +BLUE/4001L");
+	darr_reset(wanted);
+	*darr_append(wanted) = l3("BLUE", 4001, ZSVC_L3_LEGACY, false);
+	plan_case("plan: prefix-only changed alone is a filter change", realized, wanted,
+		  "~BLUE/4001L");
+	darr_reset(wanted);
+	*darr_append(wanted) = l3("BLUE", 4001, ZSVC_L3_SERVICE, false);
+	plan_case("plan: the same VRF and VNI of another owner is taken back and realized again",
+		  realized, wanted, "-BLUE/4001L +BLUE/4001");
+	darr_free(realized);
+	darr_free(wanted);
+
+	/* the first path only a model bgpd's mode applies */
+	mode_owned_case("mode owned: a bridge domain's rd",
+			SVC(BD("\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":100}}")),
+			X_BD "/evpn/rd/as2/administrator");
+	mode_owned_case("mode owned: an l3vpn's l3vni", SVC(IPVRF("\"l3vni\":4001")),
+			X_IPVRF "/evpn/l3vni");
+	mode_owned_case("mode owned: the domain's DAD",
+			SVC(DOM_EVPN("\"duplicate-address-detection\":{\"max-moves\":10}")),
+			X_DOM "/evpn/duplicate-address-detection/max-moves");
+	mode_owned_case("mode owned: a bridge domain's advertise-subnet-prefix-route",
+			SVC(BD("\"advertise-subnet-prefix-route\":\"enable\"")),
+			X_BD "/evpn/advertise-subnet-prefix-route");
+	mode_owned_case("mode owned: the domain's underlay-l3vpn",
+			SVC("\"domain\":[{\"name\":\"dc\",\"underlay-l3vpn\":\"u\","
+			    "\"transport\":{\"vxlan\":{}}}],\"l3vpn\":[{\"name\":\"u\"}]"),
+			X_DOM "/underlay-l3vpn");
+	mode_owned_case("mode owned: what zebra applies in every mode is none of it",
+			EVERY_MODE_TREE, "");
+	/* of every built row, the first one a model bgpd's mode applies is named */
+	mode_owned_case("mode: every built row, the node's rt2-irb-model first", BUILT_TREE,
+			X_SVC "/evpn/rt2-irb-model/send");
+	mode_owned_case("mode owned: the default of the node's rt2-irb-model is not written",
+			SVC("\"evpn\":{}," DOM_ONLY), "");
+}
+
+/*
+ * The underlay's VRF.
+ */
+
+/* The domain dc's underlay VRF in the tree of json (no domain: NULL), "unparsed" without a tree. */
+static void underlay_case(const char *name, const char *json, const char *want)
+{
+	struct lyd_node *tree = parsed(json);
+	char vrf[VRF_NAMSIZ] = "unparsed";
+
+	if (tree)
+		zsvc_underlay_vrf(yang_dnode_get(tree, X_DOM), vrf, sizeof(vrf));
+	if (strcmp(vrf, want))
+		printf("got '%s' where '%s' was due\n", vrf, want);
+	check(name, !strcmp(vrf, want));
+	lyd_free_all(tree);
+}
+
+#define UNDERLAY_DOM(under) "\"domain\":[{\"name\":\"dc\"," under "\"transport\":{\"vxlan\":{}}}]"
+
+static void underlay_cases(void)
+{
+	underlay_case("underlay: no domain, the default VRF", SVC("\"l3vpn\":[{\"name\":\"u\"}]"),
+		      VRF_DEFAULT_NAME);
+	underlay_case("underlay: unset, the default VRF", SVC(UNDERLAY_DOM("")), VRF_DEFAULT_NAME);
+	underlay_case("underlay: l3vpn default named, the default VRF",
+		      SVC(UNDERLAY_DOM(
+			      "\"underlay-l3vpn\":\"default\",") ",\"l3vpn\":[{\"name\":\"default\"}]"),
+		      VRF_DEFAULT_NAME);
+	underlay_case("underlay: an l3vpn without vrf, the VRF of its name",
+		      SVC(UNDERLAY_DOM("\"underlay-l3vpn\":\"u\",") ",\"l3vpn\":[{\"name\":\"u\"}]"),
+		      "u");
+	underlay_case("underlay: an l3vpn with vrf, that VRF",
+		      SVC(UNDERLAY_DOM(
+			      "\"underlay-l3vpn\":\"u\",") ",\"l3vpn\":[{\"name\":\"u\",\"vrf\":\"red\"}]"),
+		      "red");
+	underlay_case("underlay: a missing l3vpn is refused",
+		      SVC(UNDERLAY_DOM("\"underlay-l3vpn\":\"u\",")), "unparsed");
+}
+
+int main(int argc, char **argv)
+{
+	master = event_master_create(NULL);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(master, modules, array_size(modules), false);
+
+	table_cases();
+	built_cases();
+	transport_cases();
+	not_built_rows();
+	rule_cases();
+	row_and_order_cases();
+	l3vni_cases();
+	underlay_cases();
+
+	printf("end.\n");
+
+	cmd_terminate();
+	vty_terminate();
+	nb_terminate();
+	yang_terminate();
+	event_master_free(master);
+	return failed;
+}

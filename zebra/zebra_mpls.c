@@ -149,7 +149,9 @@ static void clear_nhlfe_installed(struct zebra_lsp *lsp)
 }
 
 /*
- * Install label forwarding entry based on labeled-route entry.
+ * Install label forwarding entry based on labeled-route entry. Returns 0
+ * when the entry has the route's qualifying nexthops, whether they were
+ * added, changed or there already; -1 when none qualifies or on failure.
  */
 static int lsp_install(struct zebra_vrf *zvrf, mpls_label_t label,
 		       struct route_node *rn, struct route_entry *re)
@@ -161,7 +163,7 @@ static int lsp_install(struct zebra_vrf *zvrf, mpls_label_t label,
 	struct nexthop *nexthop;
 	enum lsp_types_t lsp_type;
 	char buf[BUFSIZ];
-	int added, changed;
+	int added, changed, kept;
 	bool zvrf_nexthop_resolution;
 
 	/* Lookup table. */
@@ -171,7 +173,7 @@ static int lsp_install(struct zebra_vrf *zvrf, mpls_label_t label,
 
 	zvrf_nexthop_resolution = zvrf->zebra_mpls_fec_nexthop_resolution;
 	lsp_type = lsp_type_from_re_type(re->type);
-	added = changed = 0;
+	added = changed = kept = 0;
 
 	/* Locate or allocate LSP entry. */
 	tmp_ile.in_label = label;
@@ -206,6 +208,7 @@ static int lsp_install(struct zebra_vrf *zvrf, mpls_label_t label,
 			UNSET_FLAG(nhlfe->flags, NHLFE_FLAG_DELETED);
 			if (nexthop_labels_match(nhlfe->nexthop, nexthop)) {
 				/* No change */
+				kept++;
 				nexthop =
 					nexthop_next_resolution(nexthop,
 								zvrf_nexthop_resolution);
@@ -259,14 +262,15 @@ static int lsp_install(struct zebra_vrf *zvrf, mpls_label_t label,
 						  zvrf_nexthop_resolution);
 	}
 
-	/* Queue LSP for processing if necessary. If no NHLFE got added (special
-	 * case), delete the LSP entry; this case results in somewhat ugly
-	 * logging.
+	/* Queue LSP for processing if necessary. An entry that has the
+	 * route's nexthops already is installed, unchanged. If no nexthop
+	 * qualifies (special case), delete the LSP entry; this case results
+	 * in somewhat ugly logging.
 	 */
 	if (added || changed) {
 		if (lsp_processq_add(lsp))
 			return -1;
-	} else {
+	} else if (!kept) {
 		lsp_check_free(lsp_table, &lsp);
 		/* failed to install a new LSP */
 		return -1;
@@ -312,12 +316,15 @@ static int lsp_uninstall(struct zebra_vrf *zvrf, mpls_label_t label)
 				label, nhlfe->type, buf, nhlfe->flags);
 		}
 
-		if (CHECK_FLAG(nhlfe->flags, NHLFE_FLAG_SELECTED)) {
-			UNSET_FLAG(nhlfe->flags, NHLFE_FLAG_CHANGED);
+		/*
+		 * A change not processed yet keeps its mark: an install that
+		 * takes the entry back before the worker runs must not see it
+		 * as installed already.
+		 */
+		if (CHECK_FLAG(nhlfe->flags, NHLFE_FLAG_SELECTED))
 			SET_FLAG(nhlfe->flags, NHLFE_FLAG_DELETED);
-		} else {
+		else
 			nhlfe_del(nhlfe);
-		}
 	}
 
 	/* Queue LSP for processing, if needed, else delete. */
@@ -416,6 +423,7 @@ static int fec_change_update_lsp(struct zebra_vrf *zvrf, struct zebra_fec *fec,
 	struct route_node *rn;
 	struct route_entry *re;
 	afi_t afi;
+	int ret = 0;
 
 	/* Uninstall label forwarding entry, if previously installed. */
 	if (old_label != MPLS_INVALID_LABEL
@@ -442,19 +450,20 @@ static int fec_change_update_lsp(struct zebra_vrf *zvrf, struct zebra_fec *fec,
 			break;
 	}
 
-	if (!re || !zebra_rib_labeled_unicast(re)) {
-		if (uninstall)
-			lsp_uninstall(zvrf, fec->label);
-		return 0;
-	}
+	/*
+	 * A reevaluation (uninstall) makes the entry what qualifies now: the
+	 * nexthops that no longer qualify go, those that do are installed
+	 * again unchanged (lsp_install() clears their delete mark), as a
+	 * route update does (rib_process_update_fib()).
+	 */
+	if (uninstall)
+		lsp_uninstall(zvrf, fec->label);
+	if (re && zebra_rib_labeled_unicast(re) && lsp_install(zvrf, fec->label, rn, re))
+		ret = -1;
 
-	if (lsp_install(zvrf, fec->label, rn, re)) {
-		if (uninstall)
-			lsp_uninstall(zvrf, fec->label);
-		return -1;
-	}
-
-	return 0;
+	/* the lookup's reference */
+	route_unlock_node(rn);
+	return ret;
 }
 
 /*
@@ -488,6 +497,10 @@ void zebra_mpls_fec_nexthop_resolution_update(struct zebra_vrf *zvrf)
 	int af;
 	struct route_node *rn;
 	struct zebra_fec *fec;
+
+	if (IS_ZEBRA_DEBUG_MPLS)
+		zlog_debug("VRF %s: FEC nexthop resolution %s, reevaluate FECs", zvrf_name(zvrf),
+			   zvrf->zebra_mpls_fec_nexthop_resolution ? "on" : "off");
 
 	for (af = AFI_IP; af < AFI_MAX; af++) {
 		if (zvrf->fec_table[af] == NULL)
@@ -1480,7 +1493,6 @@ static int mpls_lsp_uninstall_all(struct hash *lsp_table, struct zebra_lsp *lsp,
 		}
 
 		if (CHECK_FLAG(nhlfe->flags, NHLFE_FLAG_INSTALLED)) {
-			UNSET_FLAG(nhlfe->flags, NHLFE_FLAG_CHANGED);
 			SET_FLAG(nhlfe->flags, NHLFE_FLAG_DELETED);
 			schedule_lsp = 1;
 		} else {
@@ -1501,7 +1513,6 @@ static int mpls_lsp_uninstall_all(struct hash *lsp_table, struct zebra_lsp *lsp,
 		}
 
 		if (CHECK_FLAG(nhlfe->flags, NHLFE_FLAG_INSTALLED)) {
-			UNSET_FLAG(nhlfe->flags, NHLFE_FLAG_CHANGED);
 			SET_FLAG(nhlfe->flags, NHLFE_FLAG_DELETED);
 			schedule_lsp = 1;
 		} else {
@@ -2488,11 +2499,20 @@ struct lsp_uninstall_args {
 
 /*
  * Cleanup MPLS labels registered by this client.
+ *
+ * The entries are kept by protocol, and a protocol installs them through
+ * its asynchronous session: they go with it. Its synchronous session (the
+ * label manager) installs none, and never closes alone: the close of
+ * either closes both, the asynchronous one first (zserv_close_client()),
+ * so the entries are gone before the label chunks go back.
  */
 static int zebra_mpls_cleanup_zclient_labels(struct zserv *client)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
+
+	if (client->synchronous)
+		return 0;
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		struct lsp_uninstall_args args;
@@ -3405,7 +3425,6 @@ int mpls_lsp_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type,
 	/* Mark NHLFE for delete or directly delete, as appropriate. */
 	if (schedule_lsp) {
 		SET_FLAG(nhlfe->flags, NHLFE_FLAG_DELETED);
-		UNSET_FLAG(nhlfe->flags, NHLFE_FLAG_CHANGED);
 
 		if (IS_ZEBRA_DEBUG_MPLS)
 			zlog_debug("Schedule LSP in-label %u flags 0x%x",
@@ -4054,9 +4073,9 @@ void zebra_mpls_cleanup_tables(struct zebra_vrf *zvrf)
 }
 
 /*
- * When a vrf label is assigned and the client goes away
- * we should cleanup the vrf labels associated with
- * that zclient.
+ * The VRF labels of proto, whose client went: the entries and the cached
+ * labels go, those of another protocol stay. A cached label that stayed
+ * would make zebra take the same label sent again for installed.
  */
 void zebra_mpls_client_cleanup_vrf_label(uint8_t proto)
 {
@@ -4074,13 +4093,11 @@ void zebra_mpls_client_cleanup_vrf_label(uint8_t proto)
 			continue;
 
 		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-			if (zvrf->label_proto[afi] == proto
-			    && zvrf->label[afi] != MPLS_LABEL_NONE)
+			if (zvrf->label_proto[afi] != proto)
+				continue;
+			if (zvrf->label[afi] != MPLS_LABEL_NONE)
 				lsp_uninstall(def_zvrf, zvrf->label[afi]);
 
-			/*
-			 * Cleanup data structures by fiat
-			 */
 			zvrf->label_proto[afi] = 0;
 			zvrf->label[afi] = MPLS_LABEL_NONE;
 		}

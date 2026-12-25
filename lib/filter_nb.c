@@ -13,66 +13,18 @@
 #include "lib/printfrr.h"
 
 #include "lib/filter.h"
+#include "lib/filter_rules.h"
 #include "lib/plist.h"
 #include "lib/plist_int.h"
 #include "lib/routemap.h"
 
+/* the tree-only rules live in lib/filter_rules.c */
 static enum nb_error prefix_list_length_validate(struct nb_cb_modify_args *args)
 {
-	int type = yang_dnode_get_enum(args->dnode, "../../type");
-	const char *xpath_le = NULL, *xpath_ge = NULL;
-	struct prefix p;
-	uint8_t le, ge;
+	const struct lyd_node *entry = yang_dnode_get_parent(args->dnode, "entry");
 
-	if (type == YPLT_IPV4) {
-		yang_dnode_get_prefix(&p, args->dnode, "../ipv4-prefix");
-		xpath_le = "../ipv4-prefix-length-lesser-or-equal";
-		xpath_ge = "../ipv4-prefix-length-greater-or-equal";
-	} else {
-		yang_dnode_get_prefix(&p, args->dnode, "../ipv6-prefix");
-		xpath_le = "../ipv6-prefix-length-lesser-or-equal";
-		xpath_ge = "../ipv6-prefix-length-greater-or-equal";
-	}
-
-	/*
-	 * Check rule:
-	 * prefix length <= le.
-	 */
-	if (yang_dnode_exists(args->dnode, xpath_le)) {
-		le = yang_dnode_get_uint8(args->dnode, "%s", xpath_le);
-		if (p.prefixlen > le)
-			goto log_and_fail;
-	}
-
-	/*
-	 * Check rule:
-	 * prefix length <= ge.
-	 */
-	if (yang_dnode_exists(args->dnode, xpath_ge)) {
-		ge = yang_dnode_get_uint8(args->dnode, "%s", xpath_ge);
-		if (p.prefixlen > ge)
-			goto log_and_fail;
-	}
-
-	/*
-	 * Check rule:
-	 * ge <= le.
-	 */
-	if (yang_dnode_exists(args->dnode, xpath_le)
-	    && yang_dnode_exists(args->dnode, xpath_ge)) {
-		le = yang_dnode_get_uint8(args->dnode, "%s", xpath_le);
-		ge = yang_dnode_get_uint8(args->dnode, "%s", xpath_ge);
-		if (ge > le)
-			goto log_and_fail;
-	}
-
-	return NB_OK;
-
-log_and_fail:
-	snprintfrr(
-		args->errmsg, args->errmsg_len,
-		"Invalid prefix range for %pFX: Make sure that mask length <= ge <= le",
-		&p);
+	if (filter_rules_plist_lengths_ok(entry, args->errmsg, args->errmsg_len))
+		return NB_OK;
 	return NB_ERR_VALIDATION;
 }
 
@@ -206,225 +158,10 @@ static void cisco_unset_addr_mask(struct in_addr *addr, struct in_addr *mask)
 	mask->s_addr = CISCO_BIN_HOST_WILDCARD_MASK;
 }
 
-static int _acl_is_dup(const struct lyd_node *dnode, void *arg)
+/* The entry of the value dnode repeats another entry of its list. */
+static bool acl_entry_is_dup(const struct lyd_node *dnode)
 {
-	struct acl_dup_args *ada = arg;
-	int idx;
-
-	/* This entry is the caller, so skip it. */
-	if (ada->ada_entry_dnode
-	    && ada->ada_entry_dnode == dnode)
-		return YANG_ITER_CONTINUE;
-
-	if (strcmp(yang_dnode_get_string(dnode, "action"), ada->ada_action))
-		return YANG_ITER_CONTINUE;
-
-	/* Check if all values match. */
-	for (idx = 0; idx < ADA_MAX_VALUES; idx++) {
-		/* No more values. */
-		if (ada->ada_xpath[idx] == NULL)
-			break;
-
-		/* Not same type, just skip it. */
-		if (!yang_dnode_exists(dnode, ada->ada_xpath[idx]))
-			return YANG_ITER_CONTINUE;
-
-		/* Check if different value. */
-		if (strcmp(yang_dnode_get_string(dnode, "%s",
-						 ada->ada_xpath[idx]),
-			   ada->ada_value[idx]))
-			return YANG_ITER_CONTINUE;
-	}
-
-	ada->ada_found = true;
-	ada->ada_seq = yang_dnode_get_uint32(dnode, "sequence");
-
-	return YANG_ITER_STOP;
-}
-
-bool acl_is_dup(const struct lyd_node *dnode, struct acl_dup_args *ada)
-{
-	ada->ada_found = false;
-
-	yang_dnode_iterate(
-		_acl_is_dup, ada, dnode,
-		"/frr-filter:lib/access-list[type='%s'][name='%s']/entry",
-		ada->ada_type, ada->ada_name);
-
-	return ada->ada_found;
-}
-
-static bool acl_cisco_is_dup(const struct lyd_node *dnode)
-{
-	const struct lyd_node *entry_dnode =
-		yang_dnode_get_parent(dnode, "entry");
-	struct acl_dup_args ada = {};
-	int idx = 0, arg_idx = 0;
-	static const char *cisco_entries[] = {
-		"./host",
-		"./network/address",
-		"./network/mask",
-		"./source-any",
-		"./destination-host",
-		"./destination-network/address",
-		"./destination-network/mask",
-		"./destination-any",
-		NULL
-	};
-
-	/* Initialize. */
-	ada.ada_type = "ipv4";
-	ada.ada_name = yang_dnode_get_string(entry_dnode, "../name");
-	ada.ada_action = yang_dnode_get_string(entry_dnode, "action");
-	ada.ada_entry_dnode = entry_dnode;
-
-	/* Load all values/XPaths. */
-	while (cisco_entries[idx] != NULL) {
-		if (!yang_dnode_exists(entry_dnode, cisco_entries[idx])) {
-			idx++;
-			continue;
-		}
-
-		ada.ada_xpath[arg_idx] = cisco_entries[idx];
-		ada.ada_value[arg_idx] = yang_dnode_get_string(
-			entry_dnode, "%s", cisco_entries[idx]);
-		arg_idx++;
-		idx++;
-	}
-
-	return acl_is_dup(entry_dnode, &ada);
-}
-
-static bool acl_zebra_is_dup(const struct lyd_node *dnode,
-			     enum yang_access_list_type type)
-{
-	const struct lyd_node *entry_dnode =
-		yang_dnode_get_parent(dnode, "entry");
-	struct acl_dup_args ada = {};
-	int idx = 0, arg_idx = 0;
-	static const char *zebra_entries[] = {
-		"./ipv4-prefix",
-		"./ipv4-exact-match",
-		"./ipv6-prefix",
-		"./ipv6-exact-match",
-		"./mac",
-		"./any",
-		NULL
-	};
-
-	/* Initialize. */
-	switch (type) {
-	case YALT_IPV4:
-		ada.ada_type = "ipv4";
-		break;
-	case YALT_IPV6:
-		ada.ada_type = "ipv6";
-		break;
-	case YALT_MAC:
-		ada.ada_type = "mac";
-		break;
-	}
-	ada.ada_name = yang_dnode_get_string(entry_dnode, "../name");
-	ada.ada_action = yang_dnode_get_string(entry_dnode, "action");
-	ada.ada_entry_dnode = entry_dnode;
-
-	/* Load all values/XPaths. */
-	while (zebra_entries[idx] != NULL) {
-		if (!yang_dnode_exists(entry_dnode, zebra_entries[idx])) {
-			idx++;
-			continue;
-		}
-
-		ada.ada_xpath[arg_idx] = zebra_entries[idx];
-		ada.ada_value[arg_idx] = yang_dnode_get_string(
-			entry_dnode, "%s", zebra_entries[idx]);
-		arg_idx++;
-		idx++;
-	}
-
-	return acl_is_dup(entry_dnode, &ada);
-}
-
-static void plist_dnode_to_prefix(const struct lyd_node *dnode, bool *any,
-				  struct prefix *p, int *ge, int *le)
-{
-	*any = false;
-	*ge = 0;
-	*le = 0;
-
-	if (yang_dnode_exists(dnode, "any")) {
-		*any = true;
-		return;
-	}
-
-	switch (yang_dnode_get_enum(dnode, "../type")) {
-	case YPLT_IPV4:
-		yang_dnode_get_prefix(p, dnode, "ipv4-prefix");
-		if (yang_dnode_exists(dnode,
-				      "./ipv4-prefix-length-greater-or-equal"))
-			*ge = yang_dnode_get_uint8(
-				dnode, "./ipv4-prefix-length-greater-or-equal");
-		if (yang_dnode_exists(dnode,
-				      "./ipv4-prefix-length-lesser-or-equal"))
-			*le = yang_dnode_get_uint8(
-				dnode, "./ipv4-prefix-length-lesser-or-equal");
-		break;
-	case YPLT_IPV6:
-		yang_dnode_get_prefix(p, dnode, "ipv6-prefix");
-		if (yang_dnode_exists(dnode,
-				      "./ipv6-prefix-length-greater-or-equal"))
-			*ge = yang_dnode_get_uint8(
-				dnode, "./ipv6-prefix-length-greater-or-equal");
-		if (yang_dnode_exists(dnode,
-				      "./ipv6-prefix-length-lesser-or-equal"))
-			*le = yang_dnode_get_uint8(
-				dnode, "./ipv6-prefix-length-lesser-or-equal");
-		break;
-	}
-}
-
-static int _plist_is_dup(const struct lyd_node *dnode, void *arg)
-{
-	struct plist_dup_args *pda = arg;
-	struct prefix p = {};
-	int ge, le;
-	bool any;
-
-	/* This entry is the caller, so skip it. */
-	if (pda->pda_entry_dnode
-	    && pda->pda_entry_dnode == dnode)
-		return YANG_ITER_CONTINUE;
-
-	if (strcmp(yang_dnode_get_string(dnode, "action"), pda->pda_action))
-		return YANG_ITER_CONTINUE;
-
-	plist_dnode_to_prefix(dnode, &any, &p, &ge, &le);
-
-	if (pda->any) {
-		if (!any)
-			return YANG_ITER_CONTINUE;
-	} else {
-		if (!prefix_same(&pda->prefix, &p) || pda->ge != ge
-		    || pda->le != le)
-			return YANG_ITER_CONTINUE;
-	}
-
-	pda->pda_found = true;
-	pda->pda_seq = yang_dnode_get_uint32(dnode, "sequence");
-
-	return YANG_ITER_STOP;
-}
-
-bool plist_is_dup(const struct lyd_node *dnode, struct plist_dup_args *pda)
-{
-	pda->pda_found = false;
-
-	yang_dnode_iterate(
-		_plist_is_dup, pda, dnode,
-		"/frr-filter:lib/prefix-list[type='%s'][name='%s']/entry",
-		pda->pda_type, pda->pda_name);
-
-	return pda->pda_found;
+	return filter_rules_acl_dup(yang_dnode_get_parent(dnode, "entry"), NULL);
 }
 
 /*
@@ -588,9 +325,7 @@ lib_access_list_entry_ipv4_prefix_modify(struct nb_cb_modify_args *args)
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_zebra_is_dup(
-			    args->dnode,
-			    yang_dnode_get_enum(args->dnode, "../../type"))) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -637,9 +372,7 @@ lib_access_list_entry_ipv4_exact_match_modify(struct nb_cb_modify_args *args)
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_zebra_is_dup(
-			    args->dnode,
-			    yang_dnode_get_enum(args->dnode, "../../type"))) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -685,7 +418,7 @@ lib_access_list_entry_host_modify(struct nb_cb_modify_args *args)
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -759,7 +492,7 @@ lib_access_list_entry_network_address_modify(struct nb_cb_modify_args *args)
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -791,7 +524,7 @@ lib_access_list_entry_network_mask_modify(struct nb_cb_modify_args *args)
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -823,7 +556,7 @@ lib_access_list_entry_source_any_create(struct nb_cb_create_args *args)
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -873,7 +606,7 @@ static int lib_access_list_entry_destination_host_modify(
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -951,7 +684,7 @@ static int lib_access_list_entry_destination_network_address_modify(
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -983,7 +716,7 @@ static int lib_access_list_entry_destination_network_mask_modify(
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -1015,7 +748,7 @@ static int lib_access_list_entry_destination_any_create(
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -1065,7 +798,7 @@ static int lib_access_list_entry_ipv6_host_modify(struct nb_cb_modify_args *args
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -1141,7 +874,7 @@ static int lib_access_list_entry_ipv6_network_address_modify(struct nb_cb_modify
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -1172,7 +905,7 @@ static int lib_access_list_entry_ipv6_network_mask_modify(struct nb_cb_modify_ar
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -1203,7 +936,7 @@ static int lib_access_list_entry_ipv6_source_any_create(struct nb_cb_create_args
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -1252,7 +985,7 @@ static int lib_access_list_entry_ipv6_destination_host_modify(struct nb_cb_modif
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -1330,7 +1063,7 @@ lib_access_list_entry_ipv6_destination_network_address_modify(struct nb_cb_modif
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -1361,7 +1094,7 @@ static int lib_access_list_entry_ipv6_destination_network_mask_modify(struct nb_
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -1392,7 +1125,7 @@ static int lib_access_list_entry_ipv6_destination_any_create(struct nb_cb_create
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_cisco_is_dup(args->dnode)) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -1443,9 +1176,7 @@ static int lib_access_list_entry_any_create(struct nb_cb_create_args *args)
 
 	/* Don't allow duplicated values. */
 	if (args->event == NB_EV_VALIDATE) {
-		if (acl_zebra_is_dup(
-			    args->dnode,
-			    yang_dnode_get_enum(args->dnode, "../../type"))) {
+		if (acl_entry_is_dup(args->dnode)) {
 			snprintfrr(args->errmsg, args->errmsg_len,
 				   "duplicated access list value: %s",
 				   yang_dnode_get_string(args->dnode, NULL));
@@ -1971,7 +1702,6 @@ const struct frr_yang_module_info frr_filter_info = {
 			.cbs = {
 				.modify = lib_access_list_remark_modify,
 				.destroy = lib_access_list_remark_destroy,
-				.cli_show = access_list_remark_show,
 			}
 		},
 		{
@@ -1980,8 +1710,6 @@ const struct frr_yang_module_info frr_filter_info = {
 				.create = lib_access_list_entry_create,
 				.destroy = lib_access_list_entry_destroy,
 				.apply_finish = lib_access_list_entry_apply_finish,
-				.cli_cmp = access_list_cmp,
-				.cli_show = access_list_show,
 			}
 		},
 		{
@@ -2176,7 +1904,6 @@ const struct frr_yang_module_info frr_filter_info = {
 			.cbs = {
 				.modify = lib_prefix_list_remark_modify,
 				.destroy = lib_prefix_list_remark_destroy,
-				.cli_show = prefix_list_remark_show,
 			}
 		},
 		{
@@ -2185,8 +1912,6 @@ const struct frr_yang_module_info frr_filter_info = {
 				.create = lib_prefix_list_entry_create,
 				.destroy = lib_prefix_list_entry_destroy,
 				.apply_finish = lib_prefix_list_entry_apply_finish,
-				.cli_cmp = prefix_list_cmp,
-				.cli_show = prefix_list_show,
 			}
 		},
 		{
@@ -2250,32 +1975,94 @@ const struct frr_yang_module_info frr_filter_info = {
 	}
 };
 
+/* The first finding of filter_rules_check_list(), with its entry. */
+struct filter_first_finding {
+	char *errmsg;
+	size_t errmsg_len;
+	bool found;
+};
+
+static void filter_first_finding(const struct lyd_node *entry, const char *finding, void *arg)
+{
+	struct filter_first_finding *first = arg;
+	char path[XPATH_MAXLEN];
+
+	if (first->found)
+		return;
+	first->found = true;
+	snprintfrr(first->errmsg, first->errmsg_len, "%s: %s",
+		   yang_dnode_get_path(entry, path, sizeof(path)), finding);
+}
+
+/*
+ * The access-list or prefix-list of the candidate that the change cb is
+ * in, NULL for a change above the lists or of a list that goes. A change
+ * that deletes a node gives the node of the running tree: its list is
+ * found in the candidate by its keys.
+ */
+static const struct lyd_node *filter_changed_list(const struct nb_config *candidate,
+						  const struct nb_config_cb *cb)
+{
+	const struct lyd_node *list = cb->dnode, *top;
+	struct lyd_node *match = NULL;
+
+	if (!list || !lyd_parent(list))
+		return NULL;
+	while (lyd_parent(lyd_parent(list)))
+		list = lyd_parent(list);
+	if (strcmp(list->schema->module->name, "frr-filter") ||
+	    (strcmp(list->schema->name, "access-list") && strcmp(list->schema->name, "prefix-list")))
+		return NULL;
+	if (cb->operation != NB_CB_DESTROY)
+		return list;
+	if (list == cb->dnode || !candidate->dnode)
+		return NULL;
+	LY_LIST_FOR (lyd_first_sibling(candidate->dnode), top)
+		if (top->schema == lyd_parent(list)->schema)
+			break;
+	if (!top || lyd_find_sibling_first(lyd_child(top), list, &match))
+		return NULL;
+	return match;
+}
+
+/*
+ * mgmtd holds the lists without callbacks and hands them to every process
+ * that applies them: it refuses what each of them would refuse, also when
+ * no process is connected yet (a start from per-daemon files). A list the
+ * commit does not change is not checked again.
+ */
+static int filter_validate_candidate(const struct nb_config *candidate,
+				     const struct nb_config_cbs *changes, char *errmsg,
+				     size_t errmsg_len)
+{
+	struct filter_first_finding first = {
+		.errmsg = errmsg,
+		.errmsg_len = errmsg_len,
+	};
+	const struct lyd_node *list;
+	struct nb_config_cb *cb;
+	struct ly_set *lists;
+	uint32_t i;
+
+	if (ly_set_new(&lists))
+		return NB_ERR_RESOURCE;
+	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes) {
+		list = filter_changed_list(candidate, cb);
+		/* the set takes a list once */
+		if (list)
+			ly_set_add(lists, (void *)list, false, NULL);
+	}
+	for (i = 0; i < lists->count && !first.found; i++)
+		filter_rules_check_list(lists->dnodes[i], filter_first_finding, &first);
+	ly_set_free(lists, NULL);
+	return first.found ? NB_ERR_VALIDATION : NB_OK;
+}
+
 const struct frr_yang_module_info frr_filter_cli_info = {
 	.name = "frr-filter",
 	.ignore_cfg_cbs = true,
+	.validate_candidate = filter_validate_candidate,
 	.nodes = {
-		{
-			.xpath = "/frr-filter:lib/access-list/remark",
-			.cbs.cli_show = access_list_remark_show,
-		},
-		{
-			.xpath = "/frr-filter:lib/access-list/entry",
-			.cbs = {
-				.cli_cmp = access_list_cmp,
-				.cli_show = access_list_show,
-			}
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/remark",
-			.cbs.cli_show = prefix_list_remark_show,
-		},
-		{
-			.xpath = "/frr-filter:lib/prefix-list/entry",
-			.cbs = {
-				.cli_cmp = prefix_list_cmp,
-				.cli_show = prefix_list_show,
-			}
-		},
 		{
 			.xpath = NULL,
 		},

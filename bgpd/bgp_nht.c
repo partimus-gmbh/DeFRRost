@@ -127,6 +127,17 @@ static int bgp_isvalid_nexthop_for_mpls(struct bgp_nexthop_cache *bnc,
 			 bgp_isvalid_nexthop_for_mplsovergre(bnc, path))));
 }
 
+/*
+ * Whether the labels of the path are those of an L3VPN, which its next hop
+ * must carry: a unicast path imported from a VPN table. The label of a path
+ * imported from EVPN is a VNI, its next hop is a VTEP or a gateway IP.
+ */
+static bool bgp_path_has_l3vpn_labels(struct bgp_path_info *path)
+{
+	return path->sub_type == BGP_ROUTE_IMPORTED && BGP_PATH_INFO_NUM_LABELS(path) &&
+	       !is_route_parent_evpn(path);
+}
+
 static bool bgp_isvalid_nexthop_for_l3vpn(struct bgp_nexthop_cache *bnc,
 					  struct bgp_path_info *path)
 {
@@ -163,6 +174,38 @@ static bool bgp_isvalid_nexthop_for_l3vpn(struct bgp_nexthop_cache *bnc,
 		nh_valid = false;
 
 	return nh_valid;
+}
+
+/*
+ * Whether path asks of its next hop no more than reachability: neither the
+ * labelled path of an L3VPN nor the exemption of a VPN path of a peer, which
+ * is resolved where it is imported. A path imported from another instance
+ * carries no label (vpn_leak_to_vrf_update_onevrf() takes none for it).
+ */
+static bool bgp_path_nexthop_plain(struct bgp_path_info *path, safi_t safi)
+{
+	if (safi == SAFI_UNICAST && bgp_path_has_l3vpn_labels(path))
+		return false;
+	if (safi == SAFI_MPLS_VPN && path->sub_type != BGP_ROUTE_IMPORTED)
+		return false;
+	return true;
+}
+
+/*
+ * Whether path is valid through its next hop entry bnc, decided from the
+ * path and the entry alone: the one rule of the lookup that links a path to
+ * its entry and of every update of the entry. The entry is shared by every
+ * path through that next hop, so nothing one path left on it decides for
+ * another.
+ */
+static bool bgp_path_nexthop_valid(struct bgp_nexthop_cache *bnc, struct bgp_path_info *path,
+				   safi_t safi)
+{
+	if (safi == SAFI_UNICAST && bgp_path_has_l3vpn_labels(path))
+		return bgp_isvalid_nexthop_for_l3vpn(bnc, path);
+	if (!bgp_path_nexthop_plain(path, safi))
+		return true;
+	return bgp_isvalid_nexthop(bnc);
 }
 
 static void bgp_unlink_nexthop_check(struct bgp_nexthop_cache *bnc)
@@ -215,7 +258,7 @@ void bgp_replace_nexthop_by_peer(struct peer_connection *from, struct peer_conne
 		ifindex = from->su.sin6.sin6_scope_id;
 
 	afi = family2afi(pp.family);
-	bncp = bnc_find(&from_peer->bgp->nexthop_cache_table[afi], &pp, 0, ifindex);
+	bncp = bnc_find(&from_peer->bgp->nexthop_cache_table[afi], &pp, 0, ifindex, false);
 
 	if (!sockunion2hostprefix(&to->su, &pt))
 		return;
@@ -227,7 +270,7 @@ void bgp_replace_nexthop_by_peer(struct peer_connection *from, struct peer_conne
 	ifindex = 0;
 	if (to_peer->conf_if && IN6_IS_ADDR_LINKLOCAL(&to->su.sin6.sin6_addr))
 		ifindex = to->su.sin6.sin6_scope_id;
-	bnct = bnc_find(&to_peer->bgp->nexthop_cache_table[afi], &pt, 0, ifindex);
+	bnct = bnc_find(&to_peer->bgp->nexthop_cache_table[afi], &pt, 0, ifindex, false);
 
 	if (bnct != bncp)
 		return;
@@ -294,8 +337,7 @@ void bgp_unlink_nexthop_by_peer(struct peer *peer)
 		if (afi == AFI_IP6 && peer->conf_if &&
 		    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
 			ifindex = peer->connection->su.sin6.sin6_scope_id;
-		bnc = bnc_find(&peer->bgp->nexthop_cache_table[afi], &p, 0,
-			       ifindex);
+		bnc = bnc_find(&peer->bgp->nexthop_cache_table[afi], &p, 0, ifindex, false);
 	}
 
 	if (!bnc)
@@ -305,6 +347,31 @@ void bgp_unlink_nexthop_by_peer(struct peer *peer)
 	bnc->nht_info = NULL;
 
 	bgp_unlink_nexthop_check(bnc);
+}
+
+/*
+ * A numbered peer with extended next hop turns on IPv6 RAs on the
+ * interfaces its address resolves over, so that IPv4 routes over its
+ * IPv6 next hops work. The entry's nexthops are zebra's last answer.
+ */
+static void bgp_nht_peer_radv(struct bgp_nexthop_cache *bnc)
+{
+	struct peer *peer = bnc->nht_info;
+	struct nexthop *nhop;
+	struct interface *ifp;
+
+	if (!peer || peer->ifp || !CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE) ||
+	    CHECK_FLAG(bnc->bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA) || bnc->prefix.family != AF_INET6)
+		return;
+
+	for (nhop = bnc->nexthop; nhop; nhop = nhop->next) {
+		if (nhop->type == NEXTHOP_TYPE_BLACKHOLE)
+			continue;
+		ifp = if_lookup_by_index(nhop->ifindex, nhop->vrf_id);
+		if (ifp)
+			zclient_send_interface_radv_req(bgp_zclient, nhop->vrf_id, ifp, true,
+							BGP_UNNUM_DEFAULT_RA_INTERVAL);
+	}
 }
 
 /*
@@ -322,6 +389,7 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 	uint32_t srte_color = 0;
 	int is_bgp_static_route = 0;
 	ifindex_t ifindex = 0;
+	bool evpn_gwip = false;
 
 	if (pi) {
 		is_bgp_static_route = ((pi->type == ZEBRA_ROUTE_BGP)
@@ -404,6 +472,7 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		}
 
 		srte_color = bgp_path_info_get_srte_color(pi);
+		evpn_gwip = is_route_nexthop_evpn_gateway_ip(pi);
 
 	} else if (peer) {
 		/*
@@ -439,9 +508,9 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 	else
 		tree = &bgp_nexthop->nexthop_cache_table[afi];
 
-	bnc = bnc_find(tree, &p, srte_color, ifindex);
+	bnc = bnc_find(tree, &p, srte_color, ifindex, evpn_gwip);
 	if (!bnc) {
-		bnc = bnc_new(tree, &p, srte_color, ifindex);
+		bnc = bnc_new(tree, &p, srte_color, ifindex, evpn_gwip);
 		bnc->afi = afi;
 		bnc->bgp = bgp_nexthop;
 		if (BGP_DEBUG(nht, NHT))
@@ -457,9 +526,6 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 				   bnc->ifindex_ipv6_ll, bnc->path_count,
 				   bnc->nht_info, &bnc->resolved_prefix);
 	}
-
-	if (pi && is_route_parent_evpn(pi))
-		bnc->is_evpn_gwip_nexthop = true;
 
 	if (is_bgp_static_route && !CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE)) {
 		SET_FLAG(bnc->flags, BGP_STATIC_ROUTE);
@@ -525,14 +591,6 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		path_nh_map(pi, bnc, true);
 
 		bpi_ultimate = bgp_get_imported_bpi_ultimate(pi);
-		if (bpi_ultimate != pi && safi == SAFI_UNICAST &&
-		    (CHECK_FLAG(bgp_route->af_flags[afi][SAFI_UNICAST],
-				BGP_CONFIG_VRF_TO_VRF_IMPORT) ||
-		     CHECK_FLAG(bgp_route->af_flags[afi][SAFI_UNICAST],
-				BGP_CONFIG_VRF_TO_VRF_EXPORT)))
-			/* import does not require any valid MPLS label */
-			SET_FLAG(bnc->flags, BGP_NEXTHOP_ULTIMATE);
-
 		if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID) && bnc->metric)
 			(bgp_path_info_extra_get(bpi_ultimate))->igpmetric =
 				bnc->metric;
@@ -545,8 +603,15 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		 * When we come back around we'll fix up this
 		 * data properly in replace_nexthop_by_peer
 		 */
-		if (peer_is_config_node(peer))
+		if (peer_is_config_node(peer)) {
 			bnc->nht_info = (void *)peer; /* NHT peer reference */
+			/*
+			 * Zebra sends no new answer for an entry it has
+			 * answered already: start the RAs its answer starts.
+			 */
+			if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID))
+				bgp_nht_peer_radv(bnc);
+		}
 	}
 
 	/*
@@ -556,21 +621,9 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 	 */
 	if (bgp_route->inst_type == BGP_INSTANCE_TYPE_VIEW)
 		return 1;
-	else if (safi == SAFI_UNICAST && pi &&
-		 pi->sub_type == BGP_ROUTE_IMPORTED &&
-		 CHECK_FLAG(bnc->flags, BGP_NEXTHOP_ULTIMATE))
-		return bgp_isvalid_nexthop(bnc);
-	else if (safi == SAFI_UNICAST && pi &&
-		 pi->sub_type == BGP_ROUTE_IMPORTED &&
-		 BGP_PATH_INFO_NUM_LABELS(pi) && !bnc->is_evpn_gwip_nexthop)
-		return bgp_isvalid_nexthop_for_l3vpn(bnc, pi);
-	else if (safi == SAFI_MPLS_VPN && pi &&
-		 pi->sub_type != BGP_ROUTE_IMPORTED)
-		/* avoid not redistributing mpls vpn routes */
-		return 1;
-	else
-		/* mpls-vpn routes with BGP_ROUTE_IMPORTED subtype */
-		return (bgp_isvalid_nexthop(bnc));
+	if (pi)
+		return bgp_path_nexthop_valid(bnc, pi, safi);
+	return bgp_isvalid_nexthop(bnc);
 }
 
 void bgp_delete_connected_nexthop(afi_t afi, struct peer *peer)
@@ -597,7 +650,7 @@ void bgp_delete_connected_nexthop(afi_t afi, struct peer *peer)
 		    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
 			ifindex = peer->connection->su.sin6.sin6_scope_id;
 		bnc = bnc_find(&peer->bgp->nexthop_cache_table[family2afi(p.family)], &p, 0,
-			       ifindex);
+			       ifindex, false);
 	}
 
 	if (!bnc) {
@@ -712,8 +765,6 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 				"%s: Import Check does not resolve to the same prefix for %pFX received %pFX or matching route is BGP",
 				__func__, &bnc->prefix, &nhr->prefix);
 	} else if (nhr->nexthop_num) {
-		struct peer *peer = bnc->nht_info;
-
 		prefix_copy(&bnc->resolved_prefix, &nhr->prefix);
 
 		/* notify bgp fsm if nbr ip goes from invalid->valid */
@@ -733,27 +784,6 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 
 			nexthop = nexthop_from_zapi_nexthop(&nhr->nexthops[i]);
 
-			/*
-			 * Turn on RA for the v6 nexthops
-			 * we receive from bgp.  This is to allow us
-			 * to work with v4 routing over v6 nexthops
-			 */
-			if (peer && !peer->ifp &&
-			    CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE) &&
-			    !CHECK_FLAG(bnc->bgp->flags,
-					BGP_FLAG_IPV6_NO_AUTO_RA) &&
-			    nhr->prefix.family == AF_INET6 &&
-			    nexthop->type != NEXTHOP_TYPE_BLACKHOLE) {
-				struct interface *ifp;
-
-				ifp = if_lookup_by_index(nexthop->ifindex,
-							 nexthop->vrf_id);
-				if (ifp)
-					zclient_send_interface_radv_req(
-						bgp_zclient, nexthop->vrf_id, ifp,
-						true,
-						BGP_UNNUM_DEFAULT_RA_INTERVAL);
-			}
 			/* There is at least one label-switched path */
 			if (nexthop->nh_label &&
 				nexthop->nh_label->num_labels) {
@@ -793,6 +823,7 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 		}
 		bnc_nexthop_free(bnc);
 		bnc->nexthop = nhlist_head;
+		bgp_nht_peer_radv(bnc);
 
 		/*
 		 * Gateway IP nexthop is L3 reachable. Mark it as
@@ -853,11 +884,33 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 	}
 
 	frr_each (bgp_nexthop_cache, table, bnc) {
-		if (!(bnc->nexthop_num == 1 && bnc->nexthop &&
-		      bnc->nexthop->ifindex == ifp->ifindex) &&
-		    (bnc->ifindex_ipv6_ll != ifp->ifindex))
+		/* tracked by the events of ifp, never by zebra */
+		bool tracked_here = bnc->ifindex_ipv6_ll == ifp->ifindex;
+		bool through_ifp = bnc->nexthop_num == 1 && bnc->nexthop &&
+				   bnc->nexthop->ifindex == ifp->ifindex;
+
+		if (!tracked_here && !through_ifp)
 			continue;
 
+		if (!tracked_here && up) {
+			/*
+			 * zebra resolves this next hop, through ifp: its
+			 * resolution, a gateway on ifp or ifp alone, stays the
+			 * one zebra gave, and zebra tells a change of it. Only
+			 * the paths are evaluated again: their validity can
+			 * follow the state and the flags of ifp
+			 * (bgp_isvalid_nexthop_for_ebgp()).
+			 */
+			bnc->change_flags = 0;
+			evaluate_paths(bnc);
+			continue;
+		}
+
+		/*
+		 * A next hop tracked here has ifp as its resolution while ifp
+		 * is up. One that zebra resolves through ifp alone is
+		 * unreachable once ifp is down, until zebra resolves it anew.
+		 */
 		bnc->last_update = monotime(NULL);
 		bnc->change_flags = 0;
 
@@ -874,7 +927,6 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 			 * re-notifies the FSM on an UP transition.
 			 */
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
-			SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 			SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
 
 			bnc_nexthop_free(bnc);
@@ -884,9 +936,19 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 			nh->vrf_id = ifp->vrf->vrf_id;
 			bnc->nexthop = nh;
 			bnc->nexthop_num = 1;
+
+			/* a gateway IP also needs its MAC/IP route */
+			if (!bnc->is_evpn_gwip_nexthop || bgp_evpn_is_gateway_ip_resolved(bnc)) {
+				SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
+				UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
+			} else {
+				UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
+				SET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
+			}
 		} else {
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
+			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
 			SET_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED);
 			bnc_nexthop_free(bnc);
 			bnc->nexthop = NULL;
@@ -940,11 +1002,11 @@ static void bgp_nht_ifp_initial(struct event *event)
 		return;
 
 	if (BGP_DEBUG(nht, NHT))
-		zlog_debug(
-			"Handle NHT initial update for Intf %s(%d) status %s",
-			ifp->name, ifp->ifindex, if_is_up(ifp) ? "up" : "down");
+		zlog_debug("Handle NHT initial update for Intf %s(%d) status %s", ifp->name,
+			   ifp->ifindex, if_is_operative(ifp) ? "up" : "down");
 
-	if (if_is_up(ifp))
+	/* up as the interface events have it: operative, not IFF_UP alone */
+	if (if_is_operative(ifp))
 		bgp_nht_ifp_up(ifp);
 	else
 		bgp_nht_ifp_down(ifp);
@@ -981,7 +1043,7 @@ void bgp_nht_interface_events(struct peer *peer)
 		ifindex = peer->connection->su.sin6.sin6_scope_id;
 
 	table = &bgp->nexthop_cache_table[AFI_IP6];
-	bnc = bnc_find(table, &p, 0, ifindex);
+	bnc = bnc_find(table, &p, 0, ifindex, false);
 	if (!bnc)
 		return;
 
@@ -994,7 +1056,7 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
 			struct zapi_route *nhr)
 {
 	struct bgp_nexthop_cache_head *tree = NULL;
-	struct bgp_nexthop_cache *bnc_nhc, *bnc_import;
+	struct bgp_nexthop_cache *bnc_nhc, *bnc_gwip, *bnc_import;
 	struct bgp *bgp, *bgp_default;
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
@@ -1012,17 +1074,21 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
 	afi = family2afi(match->family);
 	tree = &bgp->nexthop_cache_table[afi];
 
-	bnc_nhc = bnc_find(tree, match, nhr->srte_color, 0);
+	/* the address may be tracked as a next hop and as a gateway IP */
+	bnc_nhc = bnc_find(tree, match, nhr->srte_color, 0, false);
 	if (bnc_nhc)
 		bgp_process_nexthop_update(bnc_nhc, nhr, false);
-	else if (BGP_DEBUG(nht, NHT))
+	bnc_gwip = bnc_find(tree, match, nhr->srte_color, 0, true);
+	if (bnc_gwip)
+		bgp_process_nexthop_update(bnc_gwip, nhr, false);
+	if (!bnc_nhc && !bnc_gwip && BGP_DEBUG(nht, NHT))
 		zlog_debug("parse nexthop update %pFX(%u)(%s): bnc info not found for nexthop cache",
 			   &nhr->prefix, nhr->srte_color,
 			   bgp->name_pretty);
 
 	tree = &bgp->import_check_table[afi];
 
-	bnc_import = bnc_find(tree, match, nhr->srte_color, 0);
+	bnc_import = bnc_find(tree, match, nhr->srte_color, 0, false);
 	if (bnc_import) {
 		bgp_process_nexthop_update(bnc_import, nhr, true);
 
@@ -1058,7 +1124,7 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
 	 * a more efficient and elegant way.
 	 *
 	 * The walk below is only useful when colored entries exist. The
-	 * cache tree is keyed by (srte_color, ifindex, prefix), so colored
+	 * cache tree is keyed by (srte_color, kind, ifindex, prefix), so colored
 	 * entries always sort at the end of the tree: if the last entry is
 	 * colorless, there is no colored entry at all and the walk can be
 	 * skipped. Without this check, every colorless NH update walks the
@@ -1089,6 +1155,8 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
  */
 void bgp_cleanup_nexthops(struct bgp *bgp)
 {
+	bgp_nht_registrations_lost(bgp);
+
 	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++) {
 		struct bgp_nexthop_cache *bnc;
 
@@ -1096,10 +1164,25 @@ void bgp_cleanup_nexthops(struct bgp *bgp)
 			  bnc) {
 			/* Clear relevant flags. */
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
 		}
+	}
+}
+
+void bgp_nht_registrations_lost(struct bgp *bgp)
+{
+	/* the next hops of a view are marked registered, never sent */
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+		return;
+
+	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++) {
+		struct bgp_nexthop_cache *bnc;
+
+		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
+			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
+		frr_each (bgp_nexthop_cache, &bgp->import_check_table[afi], bnc)
+			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
 	}
 }
 
@@ -1356,6 +1439,7 @@ static void unregister_zebra_rnh(struct bgp_nexthop_cache *bnc)
 {
 	struct bgp_nexthop_cache *import;
 	struct bgp_nexthop_cache *nexthop;
+	struct bgp_nexthop_cache *gwip;
 
 	struct bgp *bgp = bnc->bgp;
 
@@ -1368,17 +1452,15 @@ static void unregister_zebra_rnh(struct bgp_nexthop_cache *bnc)
 		return;
 	}
 
-	import = bnc_find(&bgp->import_check_table[bnc->afi], &bnc->prefix, 0,
-			  0);
-	nexthop = bnc_find(&bgp->nexthop_cache_table[bnc->afi], &bnc->prefix, 0,
-			   0);
+	import = bnc_find(&bgp->import_check_table[bnc->afi], &bnc->prefix, 0, 0, false);
+	nexthop = bnc_find(&bgp->nexthop_cache_table[bnc->afi], &bnc->prefix, 0, 0, false);
+	gwip = bnc_find(&bgp->nexthop_cache_table[bnc->afi], &bnc->prefix, 0, 0, true);
 
 	/*
-	 * If this entry has both a import and a nexthop entry
-	 * then let's not send the unregister quite as of yet
-	 * wait until we only have 1 left
+	 * zebra tracks the address once for all of these entries: let's not
+	 * send the unregister quite as of yet while another one is left
 	 */
-	if (import && nexthop)
+	if ((import && import != bnc) || (nexthop && nexthop != bnc) || (gwip && gwip != bnc))
 		return;
 
 	sendmsg_zebra_rnh(bnc, ZEBRA_NEXTHOP_UNREGISTER);
@@ -1531,45 +1613,24 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		 * In case of unicast routes that were imported from vpn
 		 * and that have labels, they are valid only if there are
 		 * nexthops with labels
-		 *
-		 * If the nexthop is EVPN gateway-IP,
-		 * do not check for a valid label.
 		 */
 
 		bool bnc_is_valid_nexthop = false;
 		bool old_path_valid = false;
-		struct bgp_route_evpn *bre =
-			bgp_attr_get_evpn_overlay(path->attr);
+		bool exported_again;
 
-		if (safi == SAFI_UNICAST &&
-		    path->sub_type == BGP_ROUTE_IMPORTED &&
-		    BGP_PATH_INFO_NUM_LABELS(path) &&
-		    !(bre && bre->type == OVERLAY_INDEX_GATEWAY_IP)) {
-			bnc_is_valid_nexthop =
-				bgp_isvalid_nexthop_for_l3vpn(bnc, path)
-					? true
-					: false;
-		} else if (safi == SAFI_MPLS_VPN &&
-			   path->sub_type != BGP_ROUTE_IMPORTED) {
-			/* avoid not redistributing mpls vpn routes */
-			bnc_is_valid_nexthop = true;
-		} else {
-			/* mpls-vpn routes with BGP_ROUTE_IMPORTED subtype */
-			if (bgp_update_martian_nexthop(
-				    bnc->bgp, afi, safi, path->type,
-				    path->sub_type, path->attr, dest)) {
-				if (BGP_DEBUG(nht, NHT)) {
-					struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
+		if (bgp_path_nexthop_plain(path, safi) &&
+		    bgp_update_martian_nexthop(bnc->bgp, afi, safi, path->type, path->sub_type,
+					       path->attr, dest)) {
+			if (BGP_DEBUG(nht, NHT)) {
+				struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
 
-					zlog_debug(
-						"%s: prefix (%s:%u:%u)%pBD (vrf %s), ignoring path due to martian or self-next-hop",
-						__func__, dv.name, dv.id, dv.table_id, dest,
-						bgp_path->name);
-				}
-			} else
-				bnc_is_valid_nexthop =
-					bgp_isvalid_nexthop(bnc) ? true : false;
-		}
+				zlog_debug("%s: prefix (%s:%u:%u)%pBD (vrf %s), ignoring path due to martian or self-next-hop",
+					   __func__, dv.name, dv.id, dv.table_id, dest,
+					   bgp_path->name);
+			}
+		} else
+			bnc_is_valid_nexthop = bgp_path_nexthop_valid(bnc, path, safi);
 
 		if (BGP_DEBUG(nht, NHT)) {
 			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
@@ -1613,26 +1674,27 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 			SET_FLAG(path->flags, BGP_PATH_IGP_CHANGED);
 
 		old_path_valid = CHECK_FLAG(path->flags, BGP_PATH_VALID);
-		if (path->type == ZEBRA_ROUTE_BGP &&
-		    path->sub_type == BGP_ROUTE_STATIC &&
-		    !CHECK_FLAG(bgp_path->flags, BGP_FLAG_IMPORT_CHECK))
+		exported_again = false;
+		if (path->type == ZEBRA_ROUTE_BGP && path->sub_type == BGP_ROUTE_STATIC &&
+		    !CHECK_FLAG(bgp_path->flags, BGP_FLAG_IMPORT_CHECK)) {
 			/* static routes with 'no bgp network import-check' are
 			 * always valid. if nht is called with static routes,
 			 * the vpn exportation needs to be triggered
 			 */
 			vpn_leak_from_vrf_update(bgp_get_default(), bgp_path,
 						 path);
-		else if (path->sub_type == BGP_ROUTE_REDISTRIBUTE &&
-			 safi == SAFI_UNICAST &&
-			 (bgp_path->inst_type == BGP_INSTANCE_TYPE_VRF ||
-			  bgp_path->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+			exported_again = true;
+		} else if (path->sub_type == BGP_ROUTE_REDISTRIBUTE && safi == SAFI_UNICAST &&
+			   (bgp_path->inst_type == BGP_INSTANCE_TYPE_VRF ||
+			    bgp_path->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
 			/* redistribute routes are always valid
 			 * if nht is called with redistribute routes, the vpn
 			 * exportation needs to be triggered
 			 */
 			vpn_leak_from_vrf_update(bgp_get_default(), bgp_path,
 						 path);
-		else if (old_path_valid != bnc_is_valid_nexthop) {
+			exported_again = true;
+		} else if (old_path_valid != bnc_is_valid_nexthop) {
 			if (old_path_valid) {
 				if (bgp_nht_handle_gr_stale_nh_unreach(path, bnc, dest, p,
 								       bgp_path, afi, safi))
@@ -1675,6 +1737,16 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 						path);
 			}
 		}
+
+		/*
+		 * valid before and after, resolved anew: the per-next-hop label
+		 * of the path is the one of its new resolution (another gateway,
+		 * several, or another interface to the same gateway). The static
+		 * and redistributed routes above exported again already.
+		 */
+		if (old_path_valid && bnc_is_valid_nexthop &&
+		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED) && !exported_again)
+			bgp_mplsvpn_path_nh_resolution_changed(path);
 
 		if (old_path_valid != bnc_is_valid_nexthop)
 			hook_call(bgp_nht_path_update, bgp_path, path, bnc_is_valid_nexthop);
@@ -1746,10 +1818,10 @@ void bgp_nht_register_nexthops(struct bgp *bgp)
 	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++) {
 		struct bgp_nexthop_cache *bnc;
 
-		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi],
-			  bnc) {
+		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
 			register_zebra_rnh(bnc);
-		}
+		frr_each (bgp_nexthop_cache, &bgp->import_check_table[afi], bnc)
+			register_zebra_rnh(bnc);
 	}
 }
 
@@ -1757,8 +1829,6 @@ void bgp_nht_reg_enhe_cap_intfs(struct peer *peer)
 {
 	struct bgp *bgp;
 	struct bgp_nexthop_cache *bnc;
-	struct nexthop *nhop;
-	struct interface *ifp;
 	struct prefix p;
 	ifindex_t ifindex = 0;
 
@@ -1766,9 +1836,6 @@ void bgp_nht_reg_enhe_cap_intfs(struct peer *peer)
 		return;
 
 	bgp = peer->bgp;
-
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA))
-		return;
 
 	if (!sockunion2hostprefix(&peer->connection->su, &p)) {
 		zlog_warn("%s: Unable to convert sockunion to prefix for %s",
@@ -1786,24 +1853,14 @@ void bgp_nht_reg_enhe_cap_intfs(struct peer *peer)
 	    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
 		ifindex = peer->connection->su.sin6.sin6_scope_id;
 
-	bnc = bnc_find(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, ifindex);
+	bnc = bnc_find(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, ifindex, false);
 	if (!bnc)
 		return;
 
 	if (peer != bnc->nht_info)
 		return;
 
-	for (nhop = bnc->nexthop; nhop; nhop = nhop->next) {
-		ifp = if_lookup_by_index(nhop->ifindex, nhop->vrf_id);
-
-		if (!ifp)
-			continue;
-
-		zclient_send_interface_radv_req(bgp_zclient,
-						nhop->vrf_id,
-						ifp, true,
-						BGP_UNNUM_DEFAULT_RA_INTERVAL);
-	}
+	bgp_nht_peer_radv(bnc);
 }
 
 void bgp_nht_dereg_enhe_cap_intfs(struct peer *peer)
@@ -1836,7 +1893,7 @@ void bgp_nht_dereg_enhe_cap_intfs(struct peer *peer)
 	    IN6_IS_ADDR_LINKLOCAL(&peer->connection->su.sin6.sin6_addr))
 		ifindex = peer->connection->su.sin6.sin6_scope_id;
 
-	bnc = bnc_find(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, ifindex);
+	bnc = bnc_find(&bgp->nexthop_cache_table[AFI_IP6], &p, 0, ifindex, false);
 	if (!bnc)
 		return;
 

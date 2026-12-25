@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import kill_router_daemons, step
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -46,7 +47,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -101,21 +102,59 @@ def test_bfd_strict_hold_timer_peer_delete_no_stale_crash():
     r2 = tgen.gears["r2"]
 
     step("Configure zero BGP holdtime and strict BFD hold timers")
-    r1.vtysh_cmd(
-        f"""
-    configure terminal
-     router bgp 65001
-      neighbor {R1_NEIGHBOR} timers 0 0
-      neighbor {R1_NEIGHBOR} bfd strict hold-time {BFD_STRICT_HOLD_TIME}
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": R1_NEIGHBOR,
+                                    "timers": {"keepalive": 0, "holdtime": 0},
+                                    "bfd": {
+                                        "enabled": True,
+                                        "wait-for-bfd-up": True,
+                                        "wait-for-bfd-up-time": BFD_STRICT_HOLD_TIME,
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
-    r2.vtysh_cmd(
-        f"""
-    configure terminal
-     router bgp 65002
-      neighbor {R2_NEIGHBOR} timers 0 0
-      neighbor {R2_NEIGHBOR} bfd strict hold-time {BFD_STRICT_HOLD_TIME}
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": R2_NEIGHBOR,
+                                    "timers": {"keepalive": 0, "holdtime": 0},
+                                    "bfd": {
+                                        "enabled": True,
+                                        "wait-for-bfd-up": True,
+                                        "wait-for-bfd-up-time": BFD_STRICT_HOLD_TIME,
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _r2_bgp_bfd_up():
@@ -153,12 +192,11 @@ def test_bfd_strict_hold_timer_peer_delete_no_stale_crash():
     assert result is None, result
 
     step("Delete the R2 peer before the strict hold timer expires")
-    r2.vtysh_cmd(
-        f"""
-    configure terminal
-     router bgp 65002
-      no neighbor {R2_NEIGHBOR}
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/neighbor[address='{}']".format(R2_NEIGHBOR),
     )
 
     deadline = time.monotonic() + BFD_STRICT_HOLD_TIME + 2

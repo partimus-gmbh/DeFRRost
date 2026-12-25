@@ -574,7 +574,7 @@ int main(int argc, char **argv)
 	vty_init(master, false);
 	lib_cmd_init();
 	debug_init();
-	nb_init(master, modules, array_size(modules), false, false);
+	nb_init(master, modules, array_size(modules), false);
 
 	install_element(ENABLE_NODE, &test_action_cmd);
 	install_element(ENABLE_NODE, &test_rpc_no_args_cmd);

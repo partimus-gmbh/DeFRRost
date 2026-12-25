@@ -6,7 +6,7 @@
 
 """
 zebra as the frr-services backend: configuration enters as YANG JSON
-through "mgmt edit", operational state is read through "show mgmt
+through the MD-CLI's edit command, operational state is read through "show mgmt
 get-data".
 
 r1 has VRF t10 with bridge br100 (VNI 100) and bridge br200 (VNI 200),
@@ -14,6 +14,9 @@ each a traditional bridge whose SVI is the bridge itself. It also has the
 VLAN-aware bridge brv carrying VNI 300 on VLAN 30 and VNI 400 on VLAN 40,
 with the SVIs brv.30 in VRF t30 and brv.40 in VRF t40. bgpd does not run:
 the bridge domain binding comes from the kernel devices, not from EVPN.
+
+Every case replaces the services configuration with its own, in the one
+domain dc a node supports (R1 of the EVPN design).
 """
 
 import json
@@ -121,31 +124,35 @@ GW1 = {"name": "gw1", "ipv4": ["192.0.2.1"], "ipv6": {"link-local": "fe80::1"}}
 WEB = ROOT + "/l3vpn[name='TENANT-10']/vpls[name='web']"
 
 
+def _tenant10(gateways=(GW1,)):
+    "Tenant TENANT-10 in VRF t10 with bridge domain web, VNI 100 on br100."
+    return {
+        "name": "TENANT-10",
+        "vrf": "t10",
+        "vpls": [_vpls("web", 100, list(gateways))],
+    }
+
+
+def _start(r1, *l3vpns):
+    """Replace the frr-services configuration with the one domain dc and
+    l3vpns, so that a case starts from its own configuration and not from
+    what the cases before it left."""
+    services = {"domain": [{"name": "dc", "transport": {"vxlan": {}}}]}
+    if l3vpns:
+        services["l3vpn"] = list(l3vpns)
+    _edit_ok(r1, "replace", ROOT, {MODULE: services})
+
+
+def _svi_state(r1, l3vpn, vpls, state):
+    _expect_state(r1, {l3vpn: {"vpls": {vpls: {"irb": {"svi-state": state}}}}})
+
+
 def test_bridge_domain_state(tgen):
     """A tenant with a bridge domain and an anycast set: addresses read
     back exactly as configured, the bridge domain is bound to br100 without
     EVPN, the unique MAC is the SVI's MAC, the set uses the auto MACs."""
     r1 = tgen.gears["r1"]
-    _edit_ok(
-        r1,
-        "merge",
-        ROOT,
-        {
-            MODULE: {
-                "domain": [
-                    {"name": "dc", "transport": ["vxlan"]},
-                    {"name": "dc2", "transport": ["vxlan"]},
-                ],
-                "l3vpn": [
-                    {
-                        "name": "TENANT-10",
-                        "vrf": "t10",
-                        "vpls": [_vpls("web", 100, [GW1])],
-                    }
-                ],
-            }
-        },
-    )
+    _start(r1, _tenant10())
     _expect_state(
         r1,
         {
@@ -186,7 +193,7 @@ def test_bridge_domain_state(tgen):
 def test_vrf_name_fallback(tgen):
     "Without vrf, the l3vpn name is the VRF name."
     r1 = tgen.gears["r1"]
-    _edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [{"name": "t20"}]}})
+    _start(r1, {"name": "t20"})
     _expect_state(r1, {"t20": {"oper-vrf": "t20", "vrf-origin": "fallback"}})
 
 
@@ -194,56 +201,144 @@ def test_svi_in_other_vrf(tgen):
     """br200 carries VNI 200 but is in VRF t10. A bridge domain of tenant
     t20 with VNI 200 is not bound to it: no SVI and no MAC."""
     r1 = tgen.gears["r1"]
-    _edit_ok(
-        r1,
-        "merge",
-        ROOT,
-        {MODULE: {"l3vpn": [{"name": "t20", "vpls": [_vpls("app", 200)]}]}},
-    )
-    _expect_state(
-        r1,
-        {"t20": {"vpls": {"app": {"irb": {"svi-state": "vrf-mismatch"}}}}},
-    )
+    _start(r1, {"name": "t20", "vpls": [_vpls("app", 200)]})
+    _svi_state(r1, "t20", "app", "vrf-mismatch")
     irb = _state(r1)["t20"]["vpls"]["app"]["irb"]
     assert "oper-mac" not in irb["unique"] and "oper-svi" not in irb, irb
-    _edit_ok(r1, "remove", ROOT + "/l3vpn[name='t20']/vpls[name='app']")
+
+
+def test_second_domain_refused(tgen):
+    """VNI 100 in a second domain was the configuration that left both
+    bridge domains of VNI 100 unbound. One domain only (R1 of the EVPN
+    design): the second domain is refused, and web stays bound."""
+    r1 = tgen.gears["r1"]
+    _start(r1, _tenant10())
+    _svi_state(r1, "TENANT-10", "web", "resolved")
+    _refused(
+        r1,
+        {
+            "domain": [{"name": "dc2", "transport": {"vxlan": {}}}],
+            "l3vpn": [{"name": "t20", "vpls": [_vpls("dup", 100, domain="dc2")]}],
+        },
+        "Only one domain is supported: domain dc and domain dc2",
+    )
+    _svi_state(r1, "TENANT-10", "web", "resolved")
+    assert "t20" not in _state(r1)
+
+
+def _present(r1, name):
+    "Whether the kernel has the device name."
+    status, _, _ = r1.net.cmd_status(f"ip link show {name}", warn=False)
+    return status == 0
+
+
+def _add_vxlan100(r1, name, port, bridge=None):
+    "A VXLAN device name of VNI 100 on the UDP port port, in bridge, up."
+    r1.cmd_raises(
+        f"ip link add {name} type vxlan id 100 dstport {port}"
+        " local 10.0.0.1 nolearning"
+    )
+    if bridge:
+        r1.cmd_raises(f"ip link set {name} master {bridge} addrgenmode none")
+    r1.cmd_raises(f"ip link set {name} up")
+
+
+def _del_link(r1, name):
+    "The kernel device name deleted where it exists, a failed delete raises."
+    if _present(r1, name):
+        r1.cmd_raises(f"ip link del {name}")
+
+
+def _log_length(r1):
+    return len(r1.run(f"cat {r1.gearlogdir}/zebra.log"))
+
+
+def _ambiguity_said(r1, at, devices):
+    """zebra said, after the log position at, that devices carry VNI 100:
+    the warning names the devices, here zebra's only view of them."""
+    log = r1.run(f"cat {r1.gearlogdir}/zebra.log")[at:]
+    for line in log.splitlines():
+        if "VNI 100 is carried by" in line and all(d in line for d in devices):
+            return None
+    return "zebra did not say that %s carry VNI 100" % " and ".join(devices)
+
+
+def _zebra_vni100_absent(r1):
+    """zebra's EVPN has no VNI 100, ambiguous or not: without bgpd no EVPN
+    mode is stated, EVPN is off and no VNI is admitted, so show evpn vni
+    shows none (the bridge domain's svi-state tells the ambiguity). A
+    failed show is no answer."""
+    try:
+        out = json.loads(r1.vtysh_cmd("show evpn vni 100 json"))
+    except ValueError:
+        return "show evpn vni 100 json gave no JSON answer"
+    return None if out == {} else "show evpn vni 100 json: %s" % out
+
+
+def _expect(check):
+    _, result = topotest.run_and_expect(check, None, count=10, wait=1)
+    assert result is None, result
 
 
 def test_ambiguous_vni(tgen):
-    """VNI 100 in a second domain is valid configuration, but on this node
-    it no longer names one bridge domain: both stay unbound until it goes."""
+    """A second VXLAN device carrying VNI 100 (another UDP port): the VNI
+    no longer names one device on this node, so web stays unbound and its
+    svi-state is ambiguous, zebra names both devices, until the device
+    goes. zebra's EVPN, off without bgpd, shows no VNI 100 throughout."""
     r1 = tgen.gears["r1"]
-    _edit_ok(
-        r1,
-        "merge",
-        ROOT,
-        {
-            MODULE: {
-                "l3vpn": [{"name": "t20", "vpls": [_vpls("dup", 100, domain="dc2")]}]
-            }
-        },
-    )
-    _expect_state(
-        r1, {"TENANT-10": {"vpls": {"web": {"irb": {"svi-state": "ambiguous"}}}}}
-    )
-    assert "oper-mac" not in _state(r1)["TENANT-10"]["vpls"]["web"]["irb"]["unique"]
+    _start(r1, _tenant10())
+    _svi_state(r1, "TENANT-10", "web", "resolved")
+    at = _log_length(r1)
+    try:
+        _add_vxlan100(r1, "vxlan100b", 4790)
+        _svi_state(r1, "TENANT-10", "web", "ambiguous")
+        irb = _state(r1)["TENANT-10"]["vpls"]["web"]["irb"]
+        assert "oper-mac" not in irb["unique"] and "oper-svi" not in irb, irb
+        _expect(lambda: _ambiguity_said(r1, at, ["vxlan100", "vxlan100b"]))
+        _expect(lambda: _zebra_vni100_absent(r1))
+    finally:
+        _del_link(r1, "vxlan100b")
+    _svi_state(r1, "TENANT-10", "web", "resolved")
+    _expect(lambda: _zebra_vni100_absent(r1))
 
-    _edit_ok(r1, "remove", ROOT + "/l3vpn[name='t20']/vpls[name='dup']")
-    _expect_state(
-        r1, {"TENANT-10": {"vpls": {"web": {"irb": {"svi-state": "resolved"}}}}}
-    )
+
+def test_ambiguous_vni_first_device_deleted(tgen):
+    """vxlan100b (another UDP port) in br100 next to vxlan100: web is
+    ambiguous. vxlan100 deleted: web is bound through vxlan100b's bridge
+    br100. Restored: vxlan100b deleted, vxlan100 made again in br100."""
+    r1 = tgen.gears["r1"]
+    _start(r1, _tenant10())
+    _svi_state(r1, "TENANT-10", "web", "resolved")
+    at = _log_length(r1)
+    try:
+        _add_vxlan100(r1, "vxlan100b", 4790, "br100")
+        _svi_state(r1, "TENANT-10", "web", "ambiguous")
+        _expect(lambda: _ambiguity_said(r1, at, ["vxlan100", "vxlan100b"]))
+        _expect(lambda: _zebra_vni100_absent(r1))
+        r1.cmd_raises("ip link del vxlan100")
+        _expect_state(
+            r1,
+            {
+                "TENANT-10": {
+                    "vpls": {
+                        "web": {"irb": {"svi-state": "resolved", "oper-svi": "br100"}}
+                    }
+                }
+            },
+        )
+        _expect(lambda: _zebra_vni100_absent(r1))
+    finally:
+        _del_link(r1, "vxlan100b")
+        if not _present(r1, "vxlan100"):
+            _add_vxlan100(r1, "vxlan100", 4789, "br100")
+    _svi_state(r1, "TENANT-10", "web", "resolved")
+    _expect(lambda: _zebra_vni100_absent(r1))
 
 
 def test_configured_gateway_mac(tgen):
     "A configured anycast MAC serves both address families."
     r1 = tgen.gears["r1"]
-    gw = dict(GW1, mac="02:aa:00:00:00:01")
-    _edit_ok(
-        r1,
-        "merge",
-        ROOT,
-        {MODULE: {"l3vpn": [{"name": "TENANT-10", "vpls": [_vpls("web", 100, [gw])]}]}},
-    )
+    _start(r1, _tenant10([dict(GW1, mac="02:aa:00:00:00:01")]))
     _expect_state(
         r1,
         {
@@ -268,20 +363,32 @@ def test_configured_gateway_mac(tgen):
 
 
 def test_duplicate_vni_refused(tgen):
-    "A VNI used by two bridge domains of one domain is refused by mgmtd."
+    """A VNI used by two bridge domains of one domain is refused by mgmtd.
+    The refusal names both in the order of their names, whichever of the
+    two the edit adds."""
     r1 = tgen.gears["r1"]
+    _start(r1, _tenant10(), {"name": "t20"})
     _refused(
         r1,
         {"l3vpn": [{"name": "t20", "vpls": [_vpls("app", 100)]}]},
-        "VNI 100 is used twice in domain dc",
+        "VNI 100 is used twice in domain dc:"
+        " l3vpn TENANT-10 vpls web and l3vpn t20 vpls app",
     )
-    assert "app" not in _state(r1)["t20"]["vpls"]
+    _refused(
+        r1,
+        {"l3vpn": [{"name": "A20", "vpls": [_vpls("app", 100)]}]},
+        "VNI 100 is used twice in domain dc:"
+        " l3vpn A20 vpls app and l3vpn TENANT-10 vpls web",
+    )
+    state = _state(r1)
+    assert "app" not in state["t20"]["vpls"] and "A20" not in state, state
 
 
 def test_effective_vrf_collision_refused(tgen):
     """Tenant t20 has no vrf, so its VRF is t20. Another tenant that sets
     vrf t20 collides on the VRF name in use."""
     r1 = tgen.gears["r1"]
+    _start(r1, {"name": "t20"})
     _refused(
         r1,
         {"l3vpn": [{"name": "other", "vrf": "t20"}]},
@@ -294,6 +401,7 @@ def test_effective_gateway_mac_collision_refused(tgen):
     """Set gw1 uses its automatic IPv4 MAC 00:00:5e:00:01:01 after the
     configured MAC is removed. Set gw2 configures the same MAC."""
     r1 = tgen.gears["r1"]
+    _start(r1, _tenant10([dict(GW1, mac="02:aa:00:00:00:01")]))
     _edit_ok(r1, "remove", WEB + "/irb/anycast[name='gw1']/mac")
     gw2 = {"name": "gw2", "mac": "00:00:5e:00:01:01", "ipv4": ["192.0.2.3"]}
     _refused(
@@ -313,6 +421,8 @@ def test_effective_gateway_mac_collision_refused(tgen):
 def test_delete(tgen):
     "Deleting a bridge domain, then the tenant, removes their state."
     r1 = tgen.gears["r1"]
+    _start(r1, _tenant10())
+    _svi_state(r1, "TENANT-10", "web", "resolved")
     _edit_ok(r1, "remove", WEB)
     assert _state(r1)["TENANT-10"]["vpls"] == {}
 
@@ -324,6 +434,7 @@ def test_gateway_mac_across_families_refused(tgen):
     """An IPv4-only and an IPv6-only anycast set with the same configured MAC
     claim one Ethernet address on the bridge."""
     r1 = tgen.gears["r1"]
+    _start(r1)
     gws = [
         {"name": "gw3", "mac": "02:00:00:00:00:01", "ipv4": ["192.0.2.4"]},
         {"name": "gw4", "mac": "02:00:00:00:00:01", "ipv6": {"link-local": "fe80::4"}},
@@ -341,7 +452,7 @@ def test_vrf_name_bytes(tgen):
     r1 = tgen.gears["r1"]
     _refused(
         r1,
-        {"l3vpn": [{"name": "utf8", "vrf": "m\u00fcnchen-kunde-1"}]},
+        {"l3vpn": [{"name": "utf8", "vrf": "münchen-kunde-1"}]},
         "Unsatisfied pattern",
     )
 
@@ -361,18 +472,10 @@ def test_vlan_aware_bridge_domains(tgen):
     r1 = tgen.gears["r1"]
     log = os.path.join(tgen.logdir, "r1", "services-debug.log")
     config(r1, f"configure terminal\nlog file {log} debug\ndebug zebra vxlan\n")
-    _edit_ok(
+    _start(
         r1,
-        "merge",
-        ROOT,
-        {
-            MODULE: {
-                "l3vpn": [
-                    {"name": "T30", "vrf": "t30", "vpls": [_vpls("a", 300)]},
-                    {"name": "T40", "vrf": "t40", "vpls": [_vpls("b", 400)]},
-                ]
-            }
-        },
+        {"name": "T30", "vrf": "t30", "vpls": [_vpls("a", 300)]},
+        {"name": "T40", "vrf": "t40", "vpls": [_vpls("b", 400)]},
     )
     expected = {
         "T30": {

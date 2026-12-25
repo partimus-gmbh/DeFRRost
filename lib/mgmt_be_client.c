@@ -12,6 +12,7 @@
 #include "libfrr.h"
 #include "lib_errors.h"
 #include "mgmt_be_client.h"
+#include "mgmt_be_policy.h"
 #include "mgmt_msg.h"
 #include "mgmt_msg_native.h"
 #include "network.h"
@@ -19,6 +20,10 @@
 #include "stream.h"
 #include "sockopt.h"
 #include "northbound_cli.h"
+/* the test hook's commands */
+#include "command.h"
+#include "json.h"
+#include "vty.h"
 
 #include "lib/mgmt_be_client_clippy.c"
 
@@ -43,7 +48,6 @@ struct mgmt_be_txn_ctx {
 
 	struct nb_config *candidate_config;
 	struct nb_transaction *nb_txn;
-	uint32_t nb_txn_id;
 };
 #define MGMTD_BE_TXN_FLAGS_CFGPREP_FAILED (1U << 1)
 
@@ -63,6 +67,31 @@ struct mgmt_be_client {
 
 	struct mgmt_be_txn_ctx *config_txn;
 
+	/*
+	 * This process started to apply a configuration of mgmtd. Set once,
+	 * never cleared: a fact of the process, not of the connection.
+	 */
+	bool holds_config;
+
+	/*
+	 * mgmtd sent struct mgmt_msg_cfg_init_done: the first configuration
+	 * is applied. Set once, never cleared, as holds_config.
+	 */
+	bool config_arrived;
+
+	/*
+	 * Of this connection, set at its subscribe: it asked for the full
+	 * configuration first and that has not arrived yet
+	 * (mgmt_msg_cfg_init_done), so a transaction meanwhile is mgmtd's
+	 * snapshot (nb_context.snapshot). replaced: a transaction of that
+	 * snapshot replaced the client's replace_xpaths.
+	 */
+	bool snapshot_pending;
+	bool snapshot_replaced;
+
+	/* the policy roots among cbs.config_xpaths (darr) */
+	const char **replace_xpaths;
+
 	struct mgmt_be_client_cbs cbs;
 	uintptr_t user_data;
 };
@@ -74,6 +103,15 @@ struct debug mgmt_dbg_be_client = {
 
 /* NOTE: only one client per proc for now. */
 static struct mgmt_be_client *__be_client;
+
+DEFINE_HOOK(mgmt_be_client_config_arrived, (), ());
+
+bool mgmt_be_client_config_awaited(bool *connected)
+{
+	if (connected)
+		*connected = __be_client && __be_client->client.conn.fd != -1;
+	return __be_client && __be_client->cbs.config_first && !__be_client->config_arrived;
+}
 
 static int be_client_send_native_msg(struct mgmt_be_client *client_ctx,
 				     void *msg, size_t len,
@@ -392,6 +430,38 @@ static bool be_client_change_edit_config(struct nb_config *candidate_config, con
 	return error;
 }
 
+/* Take what *tree holds at xpath out of it. False on a failed lookup. */
+static bool be_client_subtree_drop(struct lyd_node **tree, const char *xpath)
+{
+	struct lyd_node *node;
+	struct ly_set *set;
+
+	if (!*tree)
+		return true;
+	if (lyd_find_xpath(*tree, xpath, &set))
+		return false;
+	for (uint32_t k = 0; k < set->count; k++) {
+		node = set->dnodes[k];
+		/* the first top-level node: the next is first now */
+		if (node == *tree)
+			*tree = node->next;
+		lyd_free_tree(node);
+	}
+	ly_set_free(set, NULL);
+	return true;
+}
+
+/* Take what config holds at the client's replace roots out of it. False on a failure. */
+static bool be_client_subtrees_drop(struct mgmt_be_client *client, struct nb_config *config)
+{
+	const char **xpath;
+
+	darr_foreach_p (client->replace_xpaths, xpath)
+		if (!be_client_subtree_drop(&config->dnode, *xpath))
+			return false;
+	return true;
+}
+
 /**
  * be_txn_config_prepare() - Prepare to apply the given configuration.
  * @client_ctx: The backend client context.
@@ -430,6 +500,7 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 	num_processed = 0;
 	nb_ctx.client = NB_CLIENT_CLI;
 	nb_ctx.user = (void *)client_ctx->user_data;
+	nb_ctx.snapshot = client_ctx->snapshot_pending;
 	err_buf[0] = 0;
 
 	debug_be_client("Creating new txn-id %" PRIu64, txn_id);
@@ -450,6 +521,17 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 	if (!txn) {
 		log_err_be_client("Failed to create txn for txn_id: %" PRIu64, txn_id);
 		return true;
+	}
+
+	/* mgmtd's snapshot replaces what the client holds at its replace roots */
+	if (client_ctx->snapshot_pending && darr_len(client_ctx->replace_xpaths) &&
+	    !be_client_subtrees_drop(client_ctx, txn->candidate_config)) {
+		log_err_be_client("client %s: txn-id %" PRIu64
+				  ": its subtrees could not be taken out of the candidate",
+				  client_ctx->name, txn_id);
+		disconnect = true;
+		error = true;
+		goto done;
 	}
 
 	/* Apply the list of config changes to the candidate config */
@@ -489,8 +571,8 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 	 * Anyway we should time it to see if this is a big deal or not.
 	 */
 	gettimeofday(&prep_nb_cfg_start, NULL);
-	err = nb_candidate_commit_prepare(nb_ctx, txn->candidate_config, "MGMTD Backend Txn",
-					  &txn->nb_txn, false, true, err_buf, sizeof(err_buf) - 1);
+	err = nb_candidate_commit_prepare(nb_ctx, txn->candidate_config, &txn->nb_txn, false, true,
+					  err_buf, sizeof(err_buf) - 1);
 	if (err != NB_OK) {
 		err_buf[sizeof(err_buf) - 1] = 0;
 		if (err == NB_ERR_VALIDATION) {
@@ -596,6 +678,95 @@ static int mgmt_be_send_apply_reply(struct mgmt_be_client *client_ctx, uint64_t 
 	return ret;
 }
 
+/*
+ * running_config has two writers in a daemon that is a backend and keeps
+ * commands of the classic CLI (bgpd --model: route-maps, prefix-lists, the
+ * host and logging commands): this client, and the vty. The vty commits from
+ * vty_shared_candidate_config and makes running what that candidate holds, so
+ * a candidate without what mgmtd sent would take it all away at the next
+ * local command. After every commit of mgmtd the client's subtrees of the
+ * shared candidate are made those of running. The vty does not write them: a
+ * model-driven module is refused there, and a module that mgmtd sends has its
+ * commands in mgmtd. So the commands the vty has not committed yet are in
+ * other subtrees and stay.
+ *
+ * The apply made running a version newer, and a vty takes a candidate older
+ * than running for stale and replaces it with running before its next
+ * command (cmd_execute_command_real()). That would drop the commands of a
+ * file load that wait for their commit in a batch, and a commit of an older
+ * candidate would set running's version back (nb_candidate_commit_apply()
+ * increments the candidate's). So a candidate that was in step with running
+ * before the apply (version before) is in step after it too. One that was
+ * behind stays behind: another writer changed running outside the subtrees
+ * copied here, and the vty must still take running for it.
+ *
+ * The new tree is made on a copy. Where a step fails (a lookup, a copy of a
+ * subtree, a merge) the copy goes, the candidate stays as it was with its
+ * older version, and the failure is logged. The candidate's own subtrees are
+ * then older than running's, so it is never committed as it is: the vty
+ * replaces it by running before its next command, and commands of a batch
+ * that wait in it for their commit are refused, at their next command, at
+ * the end of the batch or when the session closes
+ * (nb_cli_pending_commit_check()). Returns false on a failure.
+ */
+static bool be_client_shared_candidate_rebuild(struct mgmt_be_client *client,
+					       struct lyd_node **tree)
+{
+	const uint32_t dup_flags = LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS | LYD_DUP_WITH_FLAGS;
+	struct lyd_node *dup;
+	struct ly_set *set;
+
+	for (uint i = 0; i < client->cbs.nconfig_xpaths; i++) {
+		const char *xpath = client->cbs.config_xpaths[i];
+
+		if (!be_client_subtree_drop(tree, xpath))
+			return false;
+		if (!running_config->dnode)
+			continue;
+		if (lyd_find_xpath(running_config->dnode, xpath, &set))
+			return false;
+		for (uint32_t k = 0; k < set->count; k++) {
+			if (lyd_dup_single(set->dnodes[k], NULL, dup_flags, &dup)) {
+				ly_set_free(set, NULL);
+				return false;
+			}
+			while (lyd_parent(dup))
+				dup = lyd_parent(dup);
+			/* not destructive: dup is whole after a failed merge */
+			if (yang_config_merge(tree, dup, 0)) {
+				lyd_free_all(dup);
+				ly_set_free(set, NULL);
+				return false;
+			}
+			lyd_free_all(dup);
+		}
+		ly_set_free(set, NULL);
+	}
+	return true;
+}
+
+static void be_client_shared_candidate_sync(struct mgmt_be_client *client, uint64_t before)
+{
+	struct nb_config *candidate = vty_shared_candidate_config;
+	struct lyd_node *tree;
+
+	if (!candidate)
+		return;
+	tree = candidate->dnode ? yang_dnode_dup(candidate->dnode) : NULL;
+	if (!be_client_shared_candidate_rebuild(client, &tree)) {
+		if (tree)
+			yang_dnode_free(tree);
+		log_err_be_client("client %s: shared candidate not synchronised, kept until the vty replaces it by running",
+				  client->name);
+		return;
+	}
+	if (candidate->dnode)
+		yang_dnode_free(candidate->dnode);
+	candidate->dnode = tree;
+	if (candidate->version == before)
+		candidate->version = running_config->version;
+}
+
 static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 {
 	struct mgmt_be_client *client_ctx;
@@ -604,6 +775,7 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	unsigned long apply_nb_cfg_tm;
 	char err_buf[BUFSIZ] = {};
 	bool disconnect;
+	uint64_t before = running_config->version;
 
 	assert(txn && txn->client);
 	client_ctx = txn->client;
@@ -615,7 +787,12 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	 * Now apply all the batches we have applied in one go.
 	 */
 	gettimeofday(&apply_nb_cfg_start, NULL);
-	nb_candidate_commit_apply(txn->nb_txn, true, &txn->nb_txn_id, err_buf, sizeof(err_buf) - 1);
+	/* before the apply: a partial apply also leaves configuration behind */
+	client_ctx->holds_config = true;
+	if (client_ctx->snapshot_pending)
+		client_ctx->snapshot_replaced = true;
+	nb_candidate_commit_apply(txn->nb_txn, err_buf, sizeof(err_buf) - 1);
+	be_client_shared_candidate_sync(client_ctx, before);
 	gettimeofday(&apply_nb_cfg_end, NULL);
 
 	apply_nb_cfg_tm = timeval_elapsed(apply_nb_cfg_end, apply_nb_cfg_start);
@@ -636,11 +813,50 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	return disconnect;
 }
 
+/*
+ * A test hook: a test makes one backend apply a
+ * commit after the others. mgmtd sends CFG_APPLY_REQ to every backend of a
+ * commit at once (mgmtd/mgmt_txn_cfg.c, txn_cfg_send_cfg_apply()), so which
+ * backend applies first is up to the scheduler. While apply_hold is set, a
+ * CFG_APPLY_REQ that arrives is kept and processed at the release, which
+ * also ends the hold. mgmtd answers the commit when every backend replied
+ * to the apply, so the answer comes after the held apply too.
+ *
+ * Off at start; only the hidden commands of ENABLE_NODE below set it, no
+ * configuration reaches it. mgmtd's timer of the commit, armed at its
+ * CFG_REQ (MGMTD_TXN_CFG_COMMIT_MAX_DELAY_SEC, 600 s), runs on while the
+ * apply is held: when it fires, mgmtd ends the commit as applied and drops
+ * this client. A test releases well inside it.
+ */
+static bool apply_hold;
+static bool apply_held;
+static uint64_t apply_held_txn_id;
+/*
+ * The last transaction this client applied (0: none), shown by apply-state:
+ * a test establishes the order of the applies by it, not by the state the
+ * daemon runs with (tests/topotests/lib/mgmt_apply_order.py).
+ */
+static uint64_t apply_last_txn_id;
+/*
+ * mgmtd sent struct mgmt_msg_cfg_init_done on the current connection, shown
+ * by apply-state: a test sees when the initial configuration of this
+ * backend, which holds mgmtd's running datastore, has ended.
+ */
+static bool conn_init_done;
+
 static void be_client_handle_cfg_apply(struct mgmt_be_client *client, uint64_t txn_id)
 {
 	struct mgmt_be_txn_ctx *txn = NULL;
 
 	debug_be_client("Got CFG_APPLY_REQ for client %s txn-id %" PRIu64, client->name, txn_id);
+
+	if (apply_hold && !apply_held) {
+		apply_held = true;
+		apply_held_txn_id = txn_id;
+		zlog_info("client %s: CFG_APPLY_REQ txn-id %" PRIu64 " held for a test",
+			  client->name, txn_id);
+		return;
+	}
 
 	if (client->config_txn && client->config_txn->txn_id == txn_id)
 		txn = client->config_txn;
@@ -650,6 +866,8 @@ static void be_client_handle_cfg_apply(struct mgmt_be_client *client, uint64_t t
 
 	if (!txn || mgmt_be_txn_proc_cfgapply(txn))
 		msg_conn_disconnect(&client->client.conn, true);
+	else
+		apply_last_txn_id = txn_id;
 }
 
 /*
@@ -1014,6 +1232,40 @@ static void be_client_handle_notify_select(struct mgmt_be_client *client, void *
  *
  * We don't create transactions with native messaging.
  */
+/*
+ * mgmtd holds nothing of what the client subscribed to: it sends no
+ * transaction, only CFG_INIT_DONE. What the client still holds at its
+ * replace roots (from before a loss of mgmtd) goes in one transaction of
+ * its own. False when that failed: the next connection does it again.
+ */
+static bool be_client_snapshot_empty(struct mgmt_be_client *client)
+{
+	struct nb_context context = { .client = NB_CLIENT_CLI, .snapshot = true };
+	uint64_t before = running_config->version;
+	struct nb_config *candidate;
+	char errmsg[BUFSIZ] = "";
+	int ret;
+
+	candidate = nb_config_dup(running_config);
+	if (!be_client_subtrees_drop(client, candidate)) {
+		log_err_be_client("client %s: its subtrees could not be taken out of the candidate",
+				  client->name);
+		nb_config_free(candidate);
+		return false;
+	}
+	client->holds_config = true;
+	ret = nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg));
+	nb_config_free(candidate);
+	if (ret == NB_OK)
+		be_client_shared_candidate_sync(client, before);
+	else if (ret != NB_ERR_NO_CHANGES) {
+		log_err_be_client("client %s: removing what mgmtd no longer holds failed: %s",
+				  client->name, errmsg);
+		return false;
+	}
+	return true;
+}
+
 static void be_client_handle_native_msg(struct mgmt_be_client *client,
 					struct mgmt_msg_header *msg,
 					size_t msg_len)
@@ -1033,6 +1285,18 @@ static void be_client_handle_native_msg(struct mgmt_be_client *client,
 		break;
 	case MGMT_MSG_CODE_CFG_INIT_DONE:
 		debug_be_client("initial config of client %s complete", client->name);
+		if (client->snapshot_pending && darr_len(client->replace_xpaths) &&
+		    !client->snapshot_replaced && !be_client_snapshot_empty(client)) {
+			/* not replaced: this connection does not count as having it */
+			msg_conn_disconnect(&client->client.conn, true);
+			break;
+		}
+		client->snapshot_pending = false;
+		conn_init_done = true;
+		if (!client->config_arrived) {
+			client->config_arrived = true;
+			hook_call(mgmt_be_client_config_arrived);
+		}
 		if (client->cbs.config_init_done)
 			client->cbs.config_init_done(client, client->user_data);
 		break;
@@ -1094,6 +1358,8 @@ static int mgmt_be_send_subscribe(struct mgmt_be_client *client)
 {
 	const struct mgmt_be_client_cbs *cbs = &client->cbs;
 	struct mgmt_msg_subscribe *msg;
+	const struct lys_module *module;
+	uint32_t idx;
 	int ret;
 	uint i;
 
@@ -1118,9 +1384,30 @@ static int mgmt_be_send_subscribe(struct mgmt_be_client *client)
 		mgmt_msg_native_add_str(msg, cbs->rpc_xpaths[i]);
 	msg->nrpc = cbs->nrpc_xpaths;
 
-	debug_be_client("Sending SUBSCRIBE name: %s xpaths: config %d oper: %d notify: %d rpc: %d",
+	/* the modules of the paths mgmtd may send this client */
+	idx = 0;
+	while ((module = ly_ctx_get_module_iter(ly_native_ctx, &idx))) {
+		if (!module->implemented)
+			continue;
+		mgmt_msg_native_add_str(msg, module->name);
+		msg->nmodules++;
+	}
+
+	/*
+	 * A client that asked for it while it holds nothing, and a client
+	 * with policy roots on every connection: mgmtd's configuration
+	 * replaces what it holds there, so mgmtd leaves it out of a commit
+	 * until that configuration is applied (mgmtd/mgmt_be_adapter.h,
+	 * cfg_pending).
+	 */
+	msg->fresh = (cbs->config_first && !client->holds_config) ||
+		     darr_len(client->replace_xpaths);
+	client->snapshot_pending = msg->fresh;
+	client->snapshot_replaced = false;
+
+	debug_be_client("Sending SUBSCRIBE name: %s xpaths: config %d oper: %d notify: %d rpc: %d modules: %u fresh: %s",
 			client->name, cbs->nconfig_xpaths, cbs->noper_xpaths, cbs->nnotify_xpaths,
-			cbs->nrpc_xpaths);
+			cbs->nrpc_xpaths, msg->nmodules, msg->fresh ? "yes" : "no");
 
 	ret = be_client_send_native_msg(client, msg, mgmt_msg_native_get_msg_len(msg), false);
 	mgmt_msg_native_free_msg(msg);
@@ -1135,6 +1422,9 @@ static int _notify_conenct_disconnect(struct msg_client *msg_client,
 		container_of(msg_client, struct mgmt_be_client, client);
 	int ret;
 
+	/* a new connection gets its initial configuration again */
+	conn_init_done = false;
+
 	if (connected) {
 		assert(msg_client->conn.fd != -1);
 		ret = mgmt_be_send_subscribe(client);
@@ -1146,18 +1436,23 @@ static int _notify_conenct_disconnect(struct msg_client *msg_client,
 				msg_client->conn.fd);
 	}
 
-	/* Notify BE client through registered callback (if any) */
-	if (client->cbs.client_connect_notify)
-		(void)(*client->cbs.client_connect_notify)(client,
-							   client->user_data,
-							   connected);
-
 	if (!connected) {
 		/* Remove all our notify selectors - they'll be added back on reconnect */
 		nb_notif_set_filters(NULL, true);
 		/* Cleanup any in-progress TXN on disconnect */
 		mgmt_be_cleanup_all_txns(client);
+		/* a held apply and the hold go with the connection */
+		apply_hold = false;
+		apply_held = false;
 	}
+
+	/*
+	 * Notify BE client through registered callback (if any). On a loss
+	 * this comes after the cleanup, so the callback sees no open txn
+	 * (contract in mgmt_be_client.h).
+	 */
+	if (client->cbs.client_connect_notify)
+		(void)(*client->cbs.client_connect_notify)(client, client->user_data, connected);
 
 	return 0;
 }
@@ -1390,6 +1685,80 @@ const struct frr_yang_module_info frr_backend_info = {
 };
 /* clang-format on */
 
+/*
+ * The commands of the test hook (apply_hold above). In ENABLE_NODE of every
+ * backend, installed when the process becomes one (mgmt_be_client_create()),
+ * so also in a bgpd --model, which does not call
+ * mgmt_be_client_lib_vty_init(). vtysh sends them to the backends and to
+ * bgpd (python/xref2vtysh.py, the names mgmt_be_client_test_*): a test
+ * names the daemon (vtysh -d).
+ */
+DEFUN_HIDDEN(mgmt_be_client_test_hold_apply, mgmt_be_client_test_hold_apply_cmd,
+	     "mgmt backend test hold-apply",
+	     MGMTD_STR "Backend client\n"
+		       "Test hooks\n"
+		       "Keep the next configuration apply of mgmtd until release-apply\n")
+{
+	apply_hold = true;
+	return CMD_SUCCESS;
+}
+
+DEFUN_HIDDEN(mgmt_be_client_test_release_apply, mgmt_be_client_test_release_apply_cmd,
+	     "mgmt backend test release-apply",
+	     MGMTD_STR "Backend client\n"
+		       "Test hooks\n"
+		       "End the hold and process the configuration apply it kept\n")
+{
+	uint64_t txn_id = apply_held_txn_id;
+	bool held = apply_held;
+
+	apply_hold = false;
+	apply_held = false;
+	if (!held || !__be_client)
+		return CMD_SUCCESS;
+	zlog_info("client %s: held CFG_APPLY_REQ txn-id %" PRIu64 " released", __be_client->name,
+		  txn_id);
+	/* the transaction went meanwhile: nothing to apply (mgmtd ended it) */
+	if (!__be_client->config_txn || __be_client->config_txn->txn_id != txn_id) {
+		vty_out(vty, "%% the held transaction %" PRIu64 " is gone\n", txn_id);
+		return CMD_WARNING;
+	}
+	be_client_handle_cfg_apply(__be_client, txn_id);
+	return CMD_SUCCESS;
+}
+
+DEFUN_HIDDEN(mgmt_be_client_test_apply_state, mgmt_be_client_test_apply_state_cmd,
+	     "mgmt backend test apply-state",
+	     MGMTD_STR "Backend client\n"
+		       "Test hooks\n"
+		       "The connection, its initial configuration and the hold, as JSON\n")
+{
+	struct json_object *json = json_object_new_object();
+
+	json_object_boolean_add(json, "connected",
+				__be_client && __be_client->client.conn.fd != -1);
+	json_object_boolean_add(json, "initialConfig", conn_init_done);
+	json_object_boolean_add(json, "hold", apply_hold);
+	json_object_boolean_add(json, "held", apply_held);
+	if (apply_held)
+		json_object_int_add(json, "heldTxnId", (int64_t)apply_held_txn_id);
+	if (apply_last_txn_id)
+		json_object_int_add(json, "appliedTxnId", (int64_t)apply_last_txn_id);
+	return vty_json(vty, json);
+}
+
+static void mgmt_be_client_test_vty_init(void)
+{
+	static bool installed;
+
+	if (installed)
+		return;
+	installed = true;
+	install_element(ENABLE_NODE, &mgmt_be_client_test_hold_apply_cmd);
+	install_element(ENABLE_NODE, &mgmt_be_client_test_release_apply_cmd);
+	install_element(ENABLE_NODE, &mgmt_be_client_test_apply_state_cmd);
+}
+
 struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 					     struct mgmt_be_client_cbs *cbs,
 					     uintptr_t user_data,
@@ -1400,6 +1769,9 @@ struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 
 	if (__be_client)
 		return NULL;
+
+	/* the test hook's commands */
+	mgmt_be_client_test_vty_init();
 
 	client = XCALLOC(MTYPE_MGMTD_BE_CLIENT, sizeof(*client));
 	__be_client = client;
@@ -1412,6 +1784,8 @@ struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 	// client->candidate_config = vty_shared_candidate_config;
 	if (cbs)
 		client->cbs = *cbs;
+	client->replace_xpaths = mgmt_be_policy_replace_roots(client->cbs.config_xpaths,
+							      client->cbs.nconfig_xpaths);
 
 	snprintf(server_path, sizeof(server_path), MGMTD_BE_SOCK_NAME);
 
@@ -1423,8 +1797,8 @@ struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 			"BE-client", debug_check_be_client());
 
 	/* Hook to receive notifications */
-	hook_register_arg(nb_notification_tree_send, mgmt_be_send_notification,
-			  client);
+	if (!client->cbs.no_notifications)
+		hook_register_arg(nb_notification_tree_send, mgmt_be_send_notification, client);
 
 	debug_be_client("Initialized client '%s'", client_name);
 
@@ -1446,13 +1820,14 @@ void mgmt_be_client_destroy(struct mgmt_be_client *client)
 
 	debug_be_client("Destroying MGMTD Backend Client '%s'", client->name);
 
-	hook_unregister_arg(nb_notification_tree_send,
-			    mgmt_be_send_notification, client);
+	if (!client->cbs.no_notifications)
+		hook_unregister_arg(nb_notification_tree_send, mgmt_be_send_notification, client);
 
 	nb_oper_cancel_all_walks();
 	msg_client_cleanup(&client->client);
 	mgmt_be_cleanup_all_txns(client);
 
+	darr_free(client->replace_xpaths);
 	XFREE(MTYPE_MGMTD_BE_CLIENT_NAME, client->name);
 	XFREE(MTYPE_MGMTD_BE_CLIENT, client);
 

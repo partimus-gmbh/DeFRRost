@@ -42,12 +42,13 @@ sys.path.append(os.path.join("../lib/"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.bgp import bgp_configure_prefixes
 from lib.bgp import verify_bgp_convergence_from_running_config
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from .bgpbmp import BGPD_MODEL, networks_update
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 
 def build_topo(tgen):
@@ -73,12 +74,11 @@ def setup_module(mod):
     tgen = Topogen(build_topo, mod.__name__)
     tgen.start_topology()
 
-    for router in tgen.routers().values():
-        router.load_frr_config(
-            daemons=["zebra", ("bgpd", "-M bmp")],
-        )
+    tgen.gears["r1mirror"].load_frr_config(daemons=["zebra", BGPD_MODEL])
+    tgen.gears["r2mirror"].load_frr_config(daemons=["zebra", BGPD_MODEL])
 
     tgen.start_router()
+    config_loads_ok(tgen.gears["r1mirror"])
 
     logger.info("starting BMP servers")
     for bmp_name, server in tgen.get_bmp_servers().items():
@@ -245,8 +245,8 @@ def test_bgpd_survives_mirrored_traffic():
 
     logger.info("driving BGP UPDATE traffic to exercise the mirror queue")
     for i in range(5):
-        bgp_configure_prefixes(r2, 65502, "unicast", prefixes_a, update=True)
-        bgp_configure_prefixes(r2, 65502, "unicast", prefixes_b, update=True)
+        networks_update(r2, prefixes_a)
+        networks_update(r2, prefixes_b)
 
         test_func = partial(_bgp_prefixes_state, r1, all_prefixes, True)
         success, res = topotest.run_and_expect(test_func, True, count=30, wait=1)
@@ -255,8 +255,8 @@ def test_bgpd_survives_mirrored_traffic():
             "table: {}".format(i, res)
         )
 
-        bgp_configure_prefixes(r2, 65502, "unicast", prefixes_a, update=False)
-        bgp_configure_prefixes(r2, 65502, "unicast", prefixes_b, update=False)
+        networks_update(r2, prefixes_a, update=False)
+        networks_update(r2, prefixes_b, update=False)
 
         test_func = partial(_bgp_prefixes_state, r1, all_prefixes, False)
         success, res = topotest.run_and_expect(test_func, True, count=30, wait=1)

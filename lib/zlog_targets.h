@@ -40,7 +40,13 @@ struct zlog_cfg_file {
 extern void zlog_file_init(struct zlog_cfg_file *zcf);
 extern void zlog_file_fini(struct zlog_cfg_file *zcf);
 
-extern void zlog_file_set_other(struct zlog_cfg_file *zcf);
+/*
+ * These apply what zcf says. A file that stays is not opened again: the target
+ * keeps writing to the file it has open. If the file cannot be had (a new name,
+ * or a target that had none), they return false with errno set and the active
+ * target stays as it was; set_filename then keeps the old name too.
+ */
+extern bool zlog_file_set_other(struct zlog_cfg_file *zcf);
 extern bool zlog_file_set_filename(struct zlog_cfg_file *zcf, const char *name);
 extern bool zlog_file_set_fd(struct zlog_cfg_file *zcf, int fd);
 extern bool zlog_file_rotate(struct zlog_cfg_file *zcf);

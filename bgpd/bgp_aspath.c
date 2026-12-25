@@ -1773,8 +1773,11 @@ struct aspath *aspath_filter_exclude_acl(struct aspath *source,
 		next_seg = cur_seg->next;
 		cur_as_list = acl_list;
 		nb_as_del = 0;
-		/* aspath filter list from acl_list */
-		while (cur_as_list) {
+		/*
+		 * the filters of acl_list only: its next is the list of the
+		 * next name, which the route-map does not name
+		 */
+		if (cur_as_list) {
 			cur_as_filter = cur_as_list->head;
 			while (cur_as_filter) {
 				for (i = 0; i < cur_seg->length; i++) {
@@ -1794,8 +1797,6 @@ struct aspath *aspath_filter_exclude_acl(struct aspath *source,
 
 				cur_as_filter = cur_as_filter->next;
 			}
-
-			cur_as_list = cur_as_list->next;
 		}
 		/* full segment is excluded remove it */
 		if (nb_as_del == cur_seg->length) {

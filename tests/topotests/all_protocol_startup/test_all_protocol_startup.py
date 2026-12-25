@@ -40,6 +40,7 @@ pytestmark = [
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.common_config import (
     required_linux_kernel_version,
     shutdown_bringup_interface_in_kernel,
@@ -108,7 +109,9 @@ def setup_module(module):
                 "ospf6d", "{}/r{}/ospf6d.conf".format(thisDir, i)
             )
         net["r{}".format(i)].loadConf("isisd", "{}/r{}/isisd.conf".format(thisDir, i))
-        net["r{}".format(i)].loadConf("bgpd", "{}/r{}/bgpd.conf".format(thisDir, i))
+        net["r{}".format(i)].loadConf(
+            "bgpd", "{}/r{}/bgpd.conf".format(thisDir, i), "--model"
+        )
         if net["r{}".format(i)].daemon_available("ldpd"):
             # Only test LDPd if it's installed and Kernel >= 4.5
             net["r{}".format(i)].loadConf("ldpd", "{}/r{}/ldpd.conf".format(thisDir, i))
@@ -1497,7 +1500,9 @@ def test_route_map():
 
 def test_nexthop_groups_with_route_maps():
     global fatal_error
-    net = get_topogen().net
+    tgen = get_topogen()
+    net = tgen.net
+    r1 = tgen.gears["r1"]
 
     # Skip if previous fatal error condition is raised
     if fatal_error != "":
@@ -1518,10 +1523,33 @@ def test_nexthop_groups_with_route_maps():
     route_str = "2.2.2.1"
     src_str = "192.168.0.1"
 
-    net["r1"].cmd(
-        'vtysh -c "c t" -c "route-map NH-SRC permit 111" -c "set src {}"'.format(
-            src_str
-        )
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "NH-SRC",
+                        "entry": [
+                            {
+                                "sequence": 111,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-zebra-route-map:src-address",
+                                        "rmap-set-action": {
+                                            "frr-zebra-route-map:ipv4-src-address": src_str
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
     net["r1"].cmd('vtysh -c "c t" -c "ip protocol sharp route-map NH-SRC"')
 
@@ -1548,27 +1576,67 @@ def test_nexthop_groups_with_route_maps():
     # Remove NHG routes and route-map
     net["r1"].cmd('vtysh -c "sharp remove routes {} 1"'.format(route_str))
     net["r1"].cmd('vtysh -c "c t" -c "no ip protocol sharp route-map NH-SRC"')
-    net["r1"].cmd(
-        'vtysh -c "c t" -c "no route-map NH-SRC permit 111" # -c "set src {}"'.format(
-            src_str
-        )
-    )
-    net["r1"].cmd('vtysh -c "c t" -c "no route-map NH-SRC"')
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='NH-SRC']")
 
     ## Route-Map Deny/Permit with same nexthop group
 
     permit_route_str = "3.3.3.1"
     deny_route_str = "3.3.3.2"
 
-    net["r1"].cmd(
-        'vtysh -c "c t" -c "ip prefix-list NOPE seq 5 permit {}/32"'.format(
-            permit_route_str
-        )
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "NOPE",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "{}/32".format(permit_route_str),
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "NOPE",
+                                "entry": [
+                                    {
+                                        "sequence": 111,
+                                        "action": "permit",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-route-map:ipv4-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "list-name": "NOPE"
+                                                },
+                                            }
+                                        ],
+                                    },
+                                    {"sequence": 222, "action": "deny"},
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
     )
-    net["r1"].cmd(
-        'vtysh -c "c t" -c "route-map NOPE permit 111" -c "match ip address prefix-list NOPE"'
-    )
-    net["r1"].cmd('vtysh -c "c t" -c "route-map NOPE deny 222"')
     net["r1"].cmd('vtysh -c "c t" -c "ip protocol sharp route-map NOPE"')
 
     # This route should be permitted
@@ -1602,13 +1670,12 @@ def test_nexthop_groups_with_route_maps():
     net["r1"].cmd('vtysh -c "sharp remove routes {} 1"'.format(permit_route_str))
     net["r1"].cmd('vtysh -c "sharp remove routes {} 1"'.format(deny_route_str))
     net["r1"].cmd('vtysh -c "c t" -c "no ip protocol sharp route-map NOPE"')
-    net["r1"].cmd('vtysh -c "c t" -c "no route-map NOPE permit 111"')
-    net["r1"].cmd('vtysh -c "c t" -c "no route-map NOPE deny 222"')
-    net["r1"].cmd('vtysh -c "c t" -c "no route-map NOPE"')
-    net["r1"].cmd(
-        'vtysh -c "c t" -c "no ip prefix-list NOPE seq 5 permit {}/32"'.format(
-            permit_route_str
-        )
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='NOPE']", None),
+            ("delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='NOPE']", None),
+        ],
     )
 
 

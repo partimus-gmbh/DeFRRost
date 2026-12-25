@@ -271,4 +271,30 @@ Here is the syntax for using AgentX:
    including bgpd. When given in configuration mode it is saved to the
    configuration; in enable mode it lasts until the daemon restarts.
 
+.. _bgp-snmp-model:
+
+SNMP of bgpd in the model
+-------------------------
+
+``snmp`` of ``/frr-bgp:bgp/all-instances`` holds the SNMP settings of *bgpd*.
+``traps`` says which MIBs send notifications:
+
+- ``rfc4273``: BGP4-MIB (:rfc:`4273`), default true.
+- ``rfc4382``: MPLS-L3VPN-STD-MIB (:rfc:`4382`), default true.
+- ``bgp4-mibv2``: BGP4V2-MIB (draft-ietf-idr-bgp4-mibv2), default false.
+
+A leaf that is deleted goes back to its default. These are the classic
+``[no] bgp snmp traps rfc4273|rfc4382|bgp4-mibv2`` lines.
+
+``agentx`` true starts the AgentX subagent of *bgpd*, as the ``agentx``
+command does. It is refused when *bgpd* runs without the snmp module
+(``-M snmp``). As with the command, the subagent cannot be stopped: false
+after true leaves it running until *bgpd* restarts.
+
+.. code-block:: json
+
+   {"frr-bgp:bgp": {"all-instances": {"snmp": {
+     "agentx": true,
+     "traps": {"rfc4273": false, "bgp4-mibv2": true}}}}}
+
 .. include:: snmptrap.rst

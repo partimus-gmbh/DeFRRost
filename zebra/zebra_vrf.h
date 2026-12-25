@@ -69,6 +69,13 @@ struct zebra_vrf {
 
 	uint32_t table_id;
 
+	/*
+	 * The table the VRF device names while zebra does not take it (the
+	 * main table of the default VRF or the table of another VRF), 0 where
+	 * zebra takes the device's table. The VRF stays down meanwhile.
+	 */
+	uint32_t refused_table_id;
+
 	/* Routing table.  */
 	struct route_table *table[AFI_MAX][SAFI_MAX];
 
@@ -128,15 +135,6 @@ struct zebra_vrf {
 	 * Whether EVPN is enabled or not. Only in the EVPN instance.
 	 */
 	int advertise_all_vni;
-
-	/* Full kernel reads of the EVPN replay to BGP still outstanding, the
-	 * retries of failed ones left, whether all of them succeeded, and
-	 * whether BGP waits for the echo of its replay (EVPN_REPLAY_SYNC)
-	 */
-	uint8_t evpn_replay_reads;
-	uint8_t evpn_replay_retries;
-	bool evpn_replay_complete;
-	bool evpn_replay_sync;
 
 	/* l3-vni info */
 	vni_t l3vni;
@@ -238,6 +236,9 @@ extern void zebra_vrf_update_all(struct zserv *client);
 extern struct zebra_vrf *zebra_vrf_lookup_by_id(vrf_id_t vrf_id);
 extern struct zebra_vrf *zebra_vrf_lookup_by_name(const char *);
 extern vrf_id_t zebra_vrf_lookup_by_table(uint32_t table_id);
+extern void zebra_vrf_device_table(struct vrf *vrf, uint32_t table_id);
+extern void zebra_vrf_device_gone(struct vrf *vrf);
+extern const char *zebra_vrf_table_refusal(struct zebra_vrf *zvrf, char *buf, size_t size);
 extern struct zebra_vrf *zebra_vrf_alloc(struct vrf *vrf);
 extern struct route_table *zebra_vrf_table(afi_t afi, safi_t safi, vrf_id_t vrf_id);
 int zebra_vrf_lookup_tableid(vrf_id_t vrf_id);

@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestZebraClientSession(frrtest.TestMultiOut):
+    program = "./test_zebra_client_session"
+
+
+# the cases of test_zebra_client_session.c, in the order it runs them
+CASES = [
+    "another protocol's graceful restart keeps bgpd's remote MACs",
+    "bgpd's own graceful restart sweeps its remote MACs it did not refresh",
+    "a restart handed over sweeps the remote MACs the old life left",
+    "a restart handed over keeps the remote MACs the new life sent",
+    "a restart handed over sweeps the remote VTEPs the old life left",
+    "a restart handed over keeps a VTEP sent in the second of the close",
+    "a second close under the inherited timer goes when the timer fires",
+    "a lookup of a protocol and instance finds the newest session",
+    "the synchronous session takes no graceful restart state",
+    "the next asynchronous session takes the graceful restart state as its client",
+    "the remote EVPN adds a session queued go with its close",
+    "the remote EVPN deletes a session queued stay after its close",
+    "the next session's queued EVPN work stays at the old one's close",
+    "the label manager session's close closes the ordinary session first",
+    "the ordinary session's close closes the label manager session after it",
+    "an old life's close leaves the sessions of the new life",
+    "the new life's sessions share fate with each other",
+    "a VRF label goes with its protocol's session, another protocol's stays",
+]
+
+for case in CASES:
+    TestZebraClientSession.okfail(case)

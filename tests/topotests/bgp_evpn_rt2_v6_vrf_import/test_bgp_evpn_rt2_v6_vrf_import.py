@@ -4,6 +4,10 @@
 """
 Test that IPv4 EVPN RT-2 routes learned over an IPv6 VTEP keep their IPv6
 nexthop when leaked again with BGP import vrf.
+
+pe1 and pe2 run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf. Each has the tenant vrf10 with the L3VNI 10 and the bridge domain
+bd100 (VNI 100); pe1's base instance imports vrf10's IPv4 unicast routes.
 """
 
 import functools
@@ -20,8 +24,9 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import config_loads_ok
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 
 def build_topo(tgen):
@@ -113,7 +118,7 @@ def setup_module(mod):
         _setup_pe(tgen.gears[f"pe{idx}"], idx)
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -121,6 +126,16 @@ def setup_module(mod):
 def teardown_module(_mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_rt2_import_vrf_preserves_ipv6_nexthop():

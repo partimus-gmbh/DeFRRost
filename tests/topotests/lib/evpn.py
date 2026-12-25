@@ -16,6 +16,8 @@ import json
 import re
 import shlex
 import sys
+
+import pytest
 from lib import topotest
 from lib.topolog import logger
 
@@ -4018,6 +4020,24 @@ def evpn_kernel_nexthop_group(dut, nhid):
     }
 
 
+def evpn_kernel_nexthop_ids(dut):
+    """
+    The ids of the kernel's nexthop objects (`ip -j nexthop show`), as
+    strings, or None where the command printed no JSON list: a failed read
+    is no absence, where evpn_kernel_nexthop_group() answers None for both.
+    """
+    out = str(dut.run("ip -j nexthop show"))
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
+    return {
+        str(entry["id"]) for entry in data if isinstance(entry, dict) and "id" in entry
+    }
+
+
 def evpn_mac_snapshot(dut, mac, vni, esi=None, vxlan="vxlan48"):
     """
     One MAC through BGP, zebra and the kernel on `dut` (for logging and for
@@ -4472,3 +4492,63 @@ def evpn_vxlan_dynamic_nh_fdb_reject(router):
     return "kernel refuses a dynamic VXLAN FDB entry with a nexthop ID: %s" % (
         out.strip().rsplit("rc=", 1)[0].strip() or "rc " + rc
     )
+
+
+# ids of the barrier's requests: the range bgpd keeps for the test hook
+# (MEVPN_REPLAY_ID_TEST, its own requests count up from 1 below it), one per
+# request, so a DONE names its request
+_BARRIER_IDS = iter(range(0xF0000000, 0xFFFFFFFF))
+
+
+def evpn_zebra_replay_ask(router, what):
+    """Ask zebra, through router's bgpd, for the replay what (all, vni N or
+    vrf NAME, with id ID or without): test bgp evpn zebra-replay. The test
+    command exists in a development build only: without it the test is
+    skipped. Returns the command's output."""
+    out = router.vtysh_cmd("test bgp evpn zebra-replay %s" % what)
+    if "Unknown command" in out:
+        pytest.skip("bgpd has no EVPN replay test command (no development build)")
+    return out
+
+
+def evpn_zebra_replay_barrier(router, vrf=None, vni=None, count=30, wait=1):
+    """Ask zebra, through router's bgpd, for the replay of IP-VRF vrf or of
+    the L2VNI vni (test bgp evpn zebra-replay vrf|vni ... id ID), and wait
+    for zebra's DONE of this request in zebra.log (needs debug zebra vxlan
+    and bgpd connected to zebra). The request carries an id of its own, the
+    DONE of an earlier request does not end the wait. The test command
+    exists in a development build only: without it the test is skipped.
+
+    zebra reads bgpd's messages in order and answers the request in the
+    handler that reads it, so at the DONE zebra has handled everything
+    bgpd sent before the request, and has decided itself, from its state
+    at that time, whether the object's add goes to bgpd: for an IP-VRF the
+    L3VNI add when the L3VNI is admitted and up, for an L2VNI the VNI add
+    when the L2VNI is admitted and its device up on a bridge. A check that
+    zebra sent bgpd nothing of an object holds only after such a point,
+    asked for the object the check is about. It does not order what bgpd
+    sends after the request. Returns None, or what is missing."""
+    assert (vrf is None) != (vni is None), "one of vrf and vni"
+    ident = next(_BARRIER_IDS)
+    if vrf is not None:
+        what, scope, want_vni = "vrf %s" % vrf, "ip-vrf", 0
+    else:
+        what, scope, want_vni = "vni %d" % vni, "l2vni", vni
+    log = "%s/zebra.log" % router.gearlogdir
+    at = len(router.run("cat %s" % log))
+    evpn_zebra_replay_ask(router, "%s id %d" % (what, ident))
+    head = "Send EVPN_REPLAY_DONE scope %s VNI %d" % (scope, want_vni)
+    tail = " id %d to " % ident
+
+    def done():
+        for line in router.run("cat %s" % log)[at:].splitlines():
+            if head in line and tail in line:
+                return None
+        return "%s: no DONE of the replay %d of %s from zebra" % (
+            router.name,
+            ident,
+            what,
+        )
+
+    _, result = topotest.run_and_expect(done, None, count=count, wait=wait)
+    return result

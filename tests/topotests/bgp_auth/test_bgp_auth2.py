@@ -40,11 +40,11 @@ import pytest
 from lib import topotest
 from lib.common_config import (
     create_interface_in_kernel,
-    reset_with_new_configs,
     save_initial_config_on_routers,
     shutdown_bringup_interface_in_kernel,
 )
 from bgp_auth_common import (
+    reset_with_new_configs,
     check_all_peers_established,
     check_vrf_peer_remove_passwords,
     check_vrf_peer_change_passwords,
@@ -150,7 +150,7 @@ def setup_module(mod):
     for router in router_list.values():
         router.load_config(TopoRouter.RD_ZEBRA, "zebra.conf")
         router.load_config(TopoRouter.RD_OSPF, "")
-        router.load_config(TopoRouter.RD_BGP, "")
+        router.load_config(TopoRouter.RD_BGP, "", "--model")
 
     # After copying the configurations, this function loads configured daemons.
     tgen.start_router()

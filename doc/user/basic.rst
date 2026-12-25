@@ -483,8 +483,8 @@ Settings affected by the profile
 
 The following settings take a different default depending only on the
 selected profile.  They are applied when the relevant object is created,
-i.e. when the ``router bgp``, ``router ospf`` or ``router ospf6`` instance is
-created, or when zebra learns about a VRF.
+i.e. when the BGP instance, the ``router ospf`` or ``router ospf6`` instance
+is created, or when zebra learns about a VRF.
 
 +--------+---------------------------------------------+-----------------+----------------+
 | Daemon | Setting                                     | ``traditional`` | ``datacenter`` |
@@ -886,14 +886,6 @@ These options apply to all |PACKAGE_NAME| daemons.
    be added to all files that use the statedir.  If you have "/var/run/frr"
    as the default statedir then it will become "/var/run/frr/<namespace>".
 
-.. option:: -o, --vrfdefaultname <name>
-
-   Set the name used for the *Default VRF* in CLI commands and YANG models.
-   This option must be the same for all running daemons. By default, the name
-   is "default".
-
-   .. seealso:: :ref:`zebra-vrf`
-
 .. option:: -v, --version
 
    Print program version.
@@ -916,10 +908,6 @@ These options apply to all |PACKAGE_NAME| daemons.
 
    When initializing the daemon, allow the specification of a default
    log level at startup from one of the specified levels.
-
-.. option:: --tcli
-
-   Enable the transactional CLI mode.
 
 .. option:: --limit-fds <number>
 

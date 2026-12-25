@@ -32,15 +32,21 @@ struct txn_req_commit {
 	enum mgmt_ds_id dst_ds_id;
 	struct mgmt_ds_ctx *dst_ds_ctx;
 
-	uint32_t nb_txn_id;
-
 	uint8_t validate_only : 1;
 	uint8_t abort : 1;
 	uint8_t implicit : 1;
-	uint8_t rollback : 1;
 	uint8_t init : 1;
 	uint8_t unlock_info : 1;
+	uint8_t record : 1;
 	uint8_t txn_lock : 1;
+
+	/*
+	 * The CLI engines (CLI_ENGINE_BIT) whose modules the commit takes from
+	 * the candidate, and what running becomes: running with those modules
+	 * of the candidate. The changes sent to the backends point into it.
+	 */
+	unsigned int engines;
+	struct nb_config *target;
 
 	/* Track commit phases */
 	enum mgmt_commit_phase phase;
@@ -131,6 +137,10 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 	if (ccreq->mgmtd_nb_txn) {
 		nb_candidate_commit_abort(ccreq->mgmtd_nb_txn, NULL, 0);
 		ccreq->mgmtd_nb_txn = NULL;
+	}
+	if (ccreq->target) {
+		nb_config_free(ccreq->target);
+		ccreq->target = NULL;
 	}
 
 	/*
@@ -274,8 +284,19 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 	uint batch_items = 0;
 	uint num_chgs = 0;
 	uint64_t clients, chg_clients;
+	/*
+	 * An ordinary commit, validate-only included, leaves out the backends
+	 * that wait for their full configuration (struct mgmt_msg_subscribe,
+	 * fresh). This commit holds the txn lock on running, so their initial
+	 * configuration reads running after it ended and carries its changes.
+	 */
+	uint64_t pending = init_client_mask ? 0 : mgmt_be_cfg_pending_clients();
 	char op;
 	int ret = -1;
+
+	if (pending)
+		_dbg("txn-id: %" PRIu64 " leaves out clients before their full config: %pMBM",
+		     txn_req->txn->txn_id, &pending);
 
 	RB_FOREACH_SAFE (cb, nb_config_cbs, changes, nxt) {
 		chg = (struct nb_config_change *)cb;
@@ -302,8 +323,8 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 		if (init_client_mask)
 			clients = init_client_mask;
 		else
-			clients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG,
-							     "SEND-CFG");
+			clients = mgmt_be_cfg_clients(xpath, chg->cb.dnode->schema, "SEND-CFG") &
+				  ~pending;
 		if (!clients)
 			_dbg("No backends interested in xpath: %s", xpath);
 
@@ -386,8 +407,8 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 		 * This isn't calling the VALIDATE callback, it's just
 		 * running PREPARE. See #19948
 		 */
-		if (nb_changes_commit_prepare(nb_ctx, mgmtd_changes, "mgmtd-changes", NULL,
-					      &ccreq->mgmtd_nb_txn, errmsg, errmsg_len)) {
+		if (nb_changes_commit_prepare(nb_ctx, mgmtd_changes, NULL, &ccreq->mgmtd_nb_txn,
+					      errmsg, errmsg_len)) {
 			_log_err("Failed to prepare local config for mgmtd: %s", errmsg);
 			if (ccreq->mgmtd_nb_txn) {
 				nb_candidate_commit_abort(ccreq->mgmtd_nb_txn, NULL, 0);
@@ -450,6 +471,26 @@ done:
 /* APPLY_CFG phase */
 /* --------------- */
 
+/* Add what a daemon could not apply to the notes of the commit's answer. */
+static void txn_cfg_add_info(struct txn_req_commit *ccreq, const char *name, const char *errmsg)
+{
+	char buf[BUFSIZ];
+	size_t i;
+
+	if (!errmsg || !errmsg[0])
+		return;
+
+	for (i = 0; i < sizeof(buf) - 1 && name[i]; i++)
+		buf[i] = toupper((unsigned char)name[i]);
+	buf[i] = '\0';
+
+	if (darr_strlen(ccreq->info_msgs))
+		darr_in_strcat(ccreq->info_msgs, "\n");
+	darr_in_strcat(ccreq->info_msgs, buf);
+	darr_in_strcat(ccreq->info_msgs, ": ");
+	darr_in_strcat(ccreq->info_msgs, errmsg);
+}
+
 /*
  * Send CFG_APPLY_REQs to all the backend client.
  */
@@ -474,9 +515,10 @@ static void txn_cfg_send_cfg_apply(struct txn_req_commit *ccreq)
 
 		_dbg("Applying mgmtd local bound changes");
 
-		(void)nb_candidate_commit_apply(ccreq->mgmtd_nb_txn, false, NULL, errmsg,
-						sizeof(errmsg));
+		(void)nb_candidate_commit_apply(ccreq->mgmtd_nb_txn, errmsg, sizeof(errmsg));
 		ccreq->mgmtd_nb_txn = NULL;
+		/* what mgmtd could not apply, as a backend's apply reply says it */
+		txn_cfg_add_info(ccreq, "mgmtd", errmsg);
 	}
 
 	msg = mgmt_msg_native_alloc_msg(struct mgmt_msg_cfg_apply_req, 0,
@@ -532,7 +574,7 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 	 *
 	 * Accept changes into running (candidate->running):
 	 *
-	 *    If this is a commit (apply or rollback) and we've at least started
+	 *    If this is a commit and we've at least started
 	 *    telling backend clients to apply, we need to accept the changes
 	 *    into running. Any clients who have not acked the apply yet will be
 	 *    disconnected in the txn cleanup so they sync to running on
@@ -541,19 +583,26 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 	 * Discard candidate changes (running->candidate):
 	 *
 	 *    If this is a successful abort
+	 *
+	 * Both touch the modules of the commit's engines only.
 	 */
 	apply_op = !ccreq->validate_only && !ccreq->abort && !ccreq->init;
 	accept_changes = ccreq->phase >= MGMTD_COMMIT_PHASE_APPLY_CFG && apply_op;
 	discard_changes = (result == MGMTD_SUCCESS && ccreq->abort);
 	if (accept_changes) {
-		/* unlock_info == true: per-command implicit commit; skip history. */
-		bool create_cmt_info_rec = (result != MGMTD_NO_CFG_CHANGES && !ccreq->rollback &&
-					    !ccreq->unlock_info);
+		bool create_cmt_info_rec = result != MGMTD_NO_CFG_CHANGES && ccreq->record;
 
-		mgmt_ds_copy_dss(ccreq->dst_ds_ctx, ccreq->src_ds_ctx, create_cmt_info_rec);
+		/*
+		 * The candidate's trees of the engines become what was
+		 * validated and committed: validation resolved them (a choice
+		 * keeps the case set last) and nothing in them is new anymore.
+		 */
+		mgmt_ds_copy_engines(ccreq->src_ds_ctx, ccreq->target, ccreq->engines);
+		mgmt_ds_set_config(ccreq->dst_ds_ctx, ccreq->target, create_cmt_info_rec);
 	}
 	if (discard_changes)
-		mgmt_ds_copy_dss(ccreq->src_ds_ctx, ccreq->dst_ds_ctx, false);
+		mgmt_ds_copy_engines(ccreq->src_ds_ctx, mgmt_ds_get_nb_config(ccreq->dst_ds_ctx),
+				     ccreq->engines);
 
 	/*
 	 * Release transaction datastore locks before sending replies to
@@ -576,12 +625,15 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		 * datastore if we are the last reader.
 		 */
 		if (!--txn_init_readers)
-			mgmt_ds_unlock(ccreq->dst_ds_ctx, 0);
+			mgmt_ds_unlock_all(ccreq->dst_ds_ctx, 0);
 		/*
 		 * A backend that applied the configuration has all of it, see
 		 * struct mgmt_msg_cfg_init_done. One that rejected it gets it
 		 * again on a new connection, one that did not answer the apply
-		 * in time is disconnected for that by the cleanup.
+		 * in time is disconnected for that by the cleanup. Running is
+		 * released above (or stays locked by another init) and
+		 * CFG_INIT_DONE ends cfg_pending here, in the same event: no
+		 * commit can fall between the two.
 		 */
 		if (success)
 			FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients & ~ccreq->clients_wait)
@@ -589,25 +641,18 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		else
 			retry = ccreq->clients;
 		TXN_DECREF(txn);
-	} else if (ccreq->rollback) {
-		/*
-		 * Resume processing the rollback command.
-		 *
-		 * TODO: there's no good reason to special case rollback, the
-		 * rollback boolean should be passed back to the FE client and it
-		 * can do the right thing.
-		 */
-		mgmt_history_rollback_complete(success);
-		TXN_DECREF(txn);
 	} else if (!ccreq->edit) {
 		/*
 		 * This means we are in the mgmtd CLI vty code -- session code
 		 * will release it's reference on the TXN
 		 */
 		ret = mgmt_fe_send_commit_cfg_reply(txn->session_id, txn->txn_id, ccreq->src_ds_id,
-						    ccreq->dst_ds_id, txn_req->req_id,
-						    ccreq->validate_only, ccreq->unlock_info,
-						    result, error_if_any);
+						    ccreq->dst_ds_id,
+						    ccreq->engines & CLI_ENGINE_BIT(CLI_ENGINE_MD)
+							    ? CLI_ENGINE_MD
+							    : CLI_ENGINE_LEGACY,
+						    txn_req->req_id, ccreq->validate_only,
+						    ccreq->unlock_info, result, error_if_any);
 	} else {
 		/* Session code will release it's reference on the TXN */
 		ret = mgmt_fe_adapter_send_edit_reply(txn->session_id, txn->txn_id, txn_req->req_id,
@@ -845,22 +890,7 @@ void mgmt_txn_handle_cfg_apply_reply(uint64_t txn_id, struct mgmt_be_client_adap
 		return;
 	}
 
-	if (errmsg && errmsg[0]) {
-		char buf[BUFSIZ];
-		const char *src = adapter->name;
-		size_t i;
-
-		for (i = 0; i < sizeof(buf) - 1 && src[i]; i++)
-			buf[i] = toupper((unsigned char)src[i]);
-		buf[i] = '\0';
-
-		if (darr_strlen(ccreq->info_msgs))
-			darr_in_strcat(ccreq->info_msgs, "\n");
-		darr_in_strcat(ccreq->info_msgs, buf);
-		darr_in_strcat(ccreq->info_msgs, ": ");
-		darr_in_strcat(ccreq->info_msgs, errmsg);
-	}
-
+	txn_cfg_add_info(ccreq, adapter->name, errmsg);
 	txn_cfg_adapter_acked(ccreq, adapter);
 }
 
@@ -920,7 +950,7 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	 * initializing the backends in parallel.
 	 */
 
-	if (!txn_init_readers++ && mgmt_ds_lock(ds_ctx, 0) != 0) {
+	if (!txn_init_readers++ && mgmt_ds_lock_all(ds_ctx, 0) != 0) {
 		_log_warn("Unable to lock DS:%s for init config of BE client '%s' will retry",
 			  mgmt_ds_id2name(MGMTD_DS_RUNNING), adapter->name);
 		--txn_init_readers;
@@ -931,7 +961,7 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	adapter_cfgs = mgmt_be_adapter_get_config(adapter);
 	if (RB_EMPTY(nb_config_cbs, &adapter_cfgs)) {
 		if (!--txn_init_readers)
-			mgmt_ds_unlock(ds_ctx, 0);
+			mgmt_ds_unlock_all(ds_ctx, 0);
 		/* nothing to wait for: the backend has its (empty) config */
 		mgmt_be_adapter_send_cfg_init_done(adapter);
 		return 0;
@@ -946,7 +976,7 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 		_log_warn("Unable to create init config txn for BE client '%s' will retry",
 			  adapter->name);
 		if (!--txn_init_readers)
-			mgmt_ds_unlock(ds_ctx, 0);
+			mgmt_ds_unlock_all(ds_ctx, 0);
 		nb_config_diff_del_changes(&adapter_cfgs);
 		return -1;
 	}
@@ -1039,8 +1069,18 @@ static int txn_get_config_changes(struct txn_req_commit *ccreq, struct nb_config
 	}
 
 	/*
-	 * Validate YANG contents of the source DS and get the diff
-	 * between source and destination DS contents.
+	 * What running becomes: the modules of the commit's engines from the
+	 * candidate, the others as they are in running. A change of another
+	 * engine in the candidate is neither committed nor validated here.
+	 */
+	assert(!ccreq->target);
+	ccreq->target = nb_config_dup_engines(mgmt_ds_get_nb_config(ccreq->dst_ds_ctx), nb_config,
+					      ccreq->engines);
+	nb_config = ccreq->target;
+
+	/*
+	 * Validate YANG contents of the target and get the diff
+	 * between destination DS contents and the target.
 	 */
 	char err_buf[BUFSIZ] = { 0 };
 
@@ -1078,8 +1118,9 @@ static int txn_get_config_changes(struct txn_req_commit *ccreq, struct nb_config
  */
 void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt_ds_id src_ds_id,
 				     struct mgmt_ds_ctx *src_ds_ctx, enum mgmt_ds_id dst_ds_id,
-				     struct mgmt_ds_ctx *dst_ds_ctx, bool validate_only, bool abort,
-				     bool implicit, bool unlock, struct mgmt_edit_req *edit)
+				     struct mgmt_ds_ctx *dst_ds_ctx, unsigned int engines,
+				     bool validate_only, bool abort, bool implicit, bool unlock,
+				     bool record, struct mgmt_edit_req *edit)
 {
 	struct mgmt_txn *txn;
 	struct txn_req_commit *ccreq;
@@ -1107,6 +1148,8 @@ void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt
 	ccreq->abort = abort;
 	ccreq->implicit = implicit;  /* this is only true iff edit */
 	ccreq->unlock_info = unlock; /* this is true for implicit commit in front-end */
+	ccreq->record = record;
+	ccreq->engines = engines;
 	ccreq->edit = edit;
 	ccreq->cmt_stats = mgmt_fe_get_session_commit_stats(txn->session_id);
 
@@ -1115,69 +1158,4 @@ void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt
 		ret = txn_cfg_send_config_changes(ccreq, &changes, 0);
 	if (ret)
 		txn_finish_commit(ccreq, ccreq->req.error, ccreq->req.err_info);
-}
-
-/*
- * TODO: this needs to be fixed to be like a normal commit config request and
- * use a VTY session not the special 0 session ID. We should only use 0 for the
- * adapter init case.
- */
-int mgmt_txn_rollback_trigger_cfg_apply(struct mgmt_ds_ctx *src_ds_ctx,
-					struct mgmt_ds_ctx *dst_ds_ctx)
-{
-	static struct mgmt_commit_stats dummy_stats = { 0 };
-
-	struct nb_config_cbs changes = { 0 };
-	struct mgmt_txn *txn;
-	struct txn_req *txn_req;
-	struct txn_req_commit *ccreq;
-	int ret;
-
-	/*
-	 * This could be the case when the config is directly
-	 * loaded onto the candidate DS from a file. Get the
-	 * diff from a full comparison of the candidate and
-	 * running DSs.
-	 */
-	nb_config_diff(mgmt_ds_get_nb_config(dst_ds_ctx),
-		       mgmt_ds_get_nb_config(src_ds_ctx), &changes);
-
-	if (RB_EMPTY(nb_config_cbs, &changes))
-		return -1;
-
-	/*
-	 * Create a CONFIG transaction to push the config changes
-	 * provided to the backend client.
-	 */
-	txn = txn_create(MGMTD_TXN_TYPE_CONFIG);
-	if (!txn) {
-		_log_err("Failed to create CONFIG Transaction for downloading CONFIGs");
-		nb_config_diff_del_changes(&changes);
-		return -1;
-	}
-
-	_dbg("Created rollback txn-id: %" PRIu64, txn->txn_id);
-
-	/*
-	 * Set the changeset for transaction to commit and trigger the commit
-	 * request.
-	 */
-	ccreq = txn_req_commit_alloc(txn, 0);
-	txn_req = as_txn_req(ccreq);
-	ccreq->src_ds_id = MGMTD_DS_CANDIDATE;
-	ccreq->src_ds_ctx = src_ds_ctx;
-	ccreq->dst_ds_id = MGMTD_DS_RUNNING;
-	ccreq->dst_ds_ctx = dst_ds_ctx;
-	ccreq->validate_only = false;
-	ccreq->abort = false;
-	ccreq->rollback = true;
-	ccreq->cmt_stats = &dummy_stats;
-
-	/*
-	 * Send the changes.
-	 */
-	ret = txn_cfg_send_config_changes(ccreq, &changes, 0);
-	if (ret)
-		txn_finish_commit(ccreq, txn_req->error, txn_req->err_info);
-	return ret;
 }

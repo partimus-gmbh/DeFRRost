@@ -62,7 +62,11 @@ from lib.bgp import (
 from lib.topojson import build_config_from_json
 
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.evpn,
+    pytest.mark.staticd,
+]
 
 # Reading the data from JSON File for topology creation
 # Global variables
@@ -75,18 +79,18 @@ NETWORK2_1 = {"ipv4": "20.1.1.1/32", "ipv6": "20::1/128"}
 NETWORK3_1 = {"ipv4": "30.1.1.1/32", "ipv6": "30::1/128"}
 NETWORK4_1 = {"ipv4": "100.1.1.1/32 ", "ipv6": "100::100/128"}
 NEXT_HOP_IP = {"ipv4": "Null0", "ipv6": "Null0"}
-VNI_1 = 75100
-VNI_2 = 75200
-VNI_3 = 75300
+VNI_1 = 65100
+VNI_2 = 65200
+VNI_3 = 65300
 MAC_1 = "00:80:48:ba:d1:00"
 MAC_2 = "00:80:48:ba:d1:01"
 MAC_3 = "00:80:48:ba:d1:02"
 BRCTL_1 = "br100"
 BRCTL_2 = "br200"
 BRCTL_3 = "br300"
-VXLAN_1 = "vxlan75100"
-VXLAN_2 = "vxlan75200"
-VXLAN_3 = "vxlan75300"
+VXLAN_1 = "vxlan65100"
+VXLAN_2 = "vxlan65200"
+VXLAN_3 = "vxlan65300"
 BRIDGE_INTF1 = "120.0.0.1"
 BRIDGE_INTF2 = "120.0.0.2"
 BRIDGE_INTF3 = "120.0.0.3"
@@ -94,7 +98,7 @@ MULTICAST_MAC1 = "01:00:5e:00:52:02"
 
 VXLAN = {
     "vxlan_name": [VXLAN_1, VXLAN_2, VXLAN_3],
-    "vxlan_id": [75100, 75200, 75300],
+    "vxlan_id": [65100, 65200, 65300],
     "dstport": 4789,
     "local_addr": {"e1": BRIDGE_INTF1, "d1": BRIDGE_INTF2, "d2": BRIDGE_INTF3},
     "learning": "no",
@@ -134,7 +138,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -531,19 +535,6 @@ def test_RT_verification_auto_p0(request):
     topo_local = deepcopy(topo)
 
     step("Delete BGP config for vrf RED.")
-
-    input_dict_vni = {
-        "e1": {
-            "vrfs": [
-                {"name": "RED", "no_vni": VNI_1},
-                {"name": "BLUE", "no_vni": VNI_2},
-                {"name": "GREEN", "no_vni": VNI_3},
-            ]
-        }
-    }
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
     input_dict_2 = {}
     for dut in ["e1"]:
         temp = {dut: {"bgp": []}}
@@ -562,10 +553,39 @@ def test_RT_verification_auto_p0(request):
             else:
                 temp[dut]["bgp"].append({"local_as": as_num, "delete": True})
 
-    result = create_router_bgp(tgen, topo, input_dict_2)
+    # the VRF instances first: the tenants keep their L3VNI until
+    # their IP-VRF is gone, the base instance gives an L3VNI its AS
+    vrf_deletes = {
+        r: {"bgp": [b for b in d["bgp"] if "vrf" in b]} for r, d in input_dict_2.items()
+    }
+    base_deletes = {
+        r: {"bgp": [b for b in d["bgp"] if "vrf" not in b]}
+        for r, d in input_dict_2.items()
+    }
+    result = create_router_bgp(tgen, topo, vrf_deletes)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
-    result = create_router_bgp(tgen, topo_local["routers"])
+    input_dict_vni = {
+        "e1": {
+            "vrfs": [
+                {"name": "RED", "no_vni": VNI_1},
+                {"name": "BLUE", "no_vni": VNI_2},
+                {"name": "GREEN", "no_vni": VNI_3},
+            ]
+        }
+    }
+    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
+    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+
+    result = create_router_bgp(tgen, topo, base_deletes)
+    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+
+    # the base instance gives the L3VNIs their AS again
+    base_local = {
+        r: {"bgp": [b for b in topo_local["routers"][r]["bgp"] if "vrf" not in b]}
+        for r in input_dict_2
+    }
+    result = create_router_bgp(tgen, topo, base_local)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     input_dict_vni = {
@@ -578,6 +598,8 @@ def test_RT_verification_auto_p0(request):
         }
     }
     result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
+    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+    result = create_router_bgp(tgen, topo_local["routers"])
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step(
@@ -692,27 +714,15 @@ def test_RT_verification_auto_p0(request):
 
     step(
         "Change the VNI number for all 3 VRFs on Edge-1 as:"
-        "RED : 75400, GREEN: 75500, BLUE: 75600"
+        "RED : 65400, GREEN: 65500, BLUE: 65530"
     )
 
     input_dict_vni = {
         "e1": {
             "vrfs": [
-                {"name": "RED", "no_vni": VNI_1},
-                {"name": "BLUE", "no_vni": VNI_2},
-                {"name": "GREEN", "no_vni": VNI_3},
-            ]
-        }
-    }
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
-    input_dict_vni = {
-        "e1": {
-            "vrfs": [
-                {"name": "RED", "vni": 75400},
-                {"name": "BLUE", "vni": 75500},
-                {"name": "GREEN", "vni": 75600},
+                {"name": "RED", "vni": 65400},
+                {"name": "BLUE", "vni": 65500},
+                {"name": "GREEN", "vni": 65530},
             ]
         }
     }
@@ -740,7 +750,7 @@ def test_RT_verification_auto_p0(request):
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Configured vxlan")
-    VXLAN["vxlan_id"] = [75400, 75500, 75600]
+    VXLAN["vxlan_id"] = [65400, 65500, 65530]
     vxlan_input = {
         dut: {
             "vxlan": [
@@ -782,9 +792,9 @@ def test_RT_verification_auto_p0(request):
     input_dict = {
         "e1": {
             "vrfs": [
-                {"RED": {"vni": 75400}},
-                {"BLUE": {"vni": 75500}},
-                {"GREEN": {"vni": 75600}},
+                {"RED": {"vni": 65400}},
+                {"BLUE": {"vni": 65500}},
+                {"GREEN": {"vni": 65530}},
             ]
         }
     }
@@ -829,20 +839,8 @@ def test_RT_verification_auto_p0(request):
 
     step(
         "Revert back to original VNI number for all 3 VRFs on Edge-1 "
-        "as: RED : 75100, GREEN: 75200, BLUE: 75300"
+        "as: RED : 65100, GREEN: 65200, BLUE: 65300"
     )
-
-    input_dict_vni = {
-        "e1": {
-            "vrfs": [
-                {"name": "RED", "no_vni": 75400},
-                {"name": "BLUE", "no_vni": 75500},
-                {"name": "GREEN", "no_vni": 75600},
-            ]
-        }
-    }
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     input_dict_vni = {
         "e1": {
@@ -876,7 +874,7 @@ def test_RT_verification_auto_p0(request):
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     step("Configured vxlan")
-    VXLAN["vxlan_id"] = [75100, 75200, 75300]
+    VXLAN["vxlan_id"] = [65100, 65200, 65300]
     vxlan_input = {
         dut: {
             "vxlan": [
@@ -937,10 +935,6 @@ def test_RT_verification_auto_p0(request):
 
     step("Test with smaller VNI numbers (1-75000)")
 
-    input_dict_vni = {"e1": {"vrfs": [{"name": "RED", "no_vni": VNI_1}]}}
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
     input_dict_vni = {"e1": {"vrfs": [{"name": "RED", "vni": 111}]}}
     result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
@@ -966,23 +960,11 @@ def test_RT_verification_auto_p0(request):
 
     step("Configure VNI number more than boundary limit (16777215)")
 
-    input_dict_vni = {"e1": {"vrfs": [{"name": "RED", "no_vni": 111}]}}
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
     input_dict_vni = {"e1": {"vrfs": [{"name": "RED", "vni": 16777215}]}}
     result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
-
-    step("CLI error for malformed VNI.")
-    input_dict = {
-        "e1": {
-            "vrfs": [{"RED": {"vni": 16777215, "routerMac": "None", "state": "Down"}}]
-        }
-    }
-
-    result = verify_vrf_vni(tgen, input_dict)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
+    assert result is not True, "Testcase {} :Failed \n Error: {}".format(
+        tc_name, "VNI 16777215 was taken: its automatic RD has no type 1 index"
+    )
 
     for addr_type in ADDR_TYPES:
         input_routes_1 = {
@@ -997,12 +979,6 @@ def test_RT_verification_auto_p0(request):
             "Expected: Malformed Auto-RT value should not be accepted in {} \n "
             "Found: {}".format(tc_name, "d2", result)
         )
-
-    step("Un-configure VNI number more than boundary limit (16777215)")
-
-    input_dict_vni = {"e1": {"vrfs": [{"name": "RED", "no_vni": 16777215}]}}
-    result = create_vrf_cfg(tgen, topo, input_dict=input_dict_vni)
-    assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
     write_test_footer(tc_name)
 

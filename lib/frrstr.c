@@ -222,14 +222,15 @@ const char *frrstr_skip_over_char(const char *s, int skipc)
 	int c, quote = 0;
 
 	while ((c = *s++)) {
-		if (c == '\\') {
-			if (!*s++)
-				return NULL;
-			continue;
-		}
+		/* a quoted literal of XPath ends at its quote, it has no escapes */
 		if (quote) {
 			if (c == quote)
 				quote = 0;
+			continue;
+		}
+		if (c == '\\') {
+			if (!*s++)
+				return NULL;
 			continue;
 		}
 		if (c == skipc)

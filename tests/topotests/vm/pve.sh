@@ -491,6 +491,19 @@ make_job_iso() {
 	} > "$stage/job"
 	(cd "$tree" && tar --null -T "$stage/git-ls-files" \
 		--transform 's,^,tree/,S' -cf "$stage/in.tar")
+	# TOPOTEST_USR_LOCAL: tarballs (whitespace separated paths) that the
+	# build script unpacks under /usr/local before it configures FRR, for
+	# a library the root image lacks. They travel as files of the tree in
+	# .topotest-usr-local/, listed like tracked files.
+	local t n=0
+	for t in ${TOPOTEST_USR_LOCAL:-}; do
+		[ -r "$t" ] || die "TOPOTEST_USR_LOCAL: cannot read $t"
+		n=$((n + 1))
+		mkdir -p "$stage/tree/.topotest-usr-local"
+		cp "$t" "$stage/tree/.topotest-usr-local/$n-$(basename "$t")"
+		printf '.topotest-usr-local/%s\0' "$n-$(basename "$t")" >> "$stage/git-ls-files"
+	done
+	[ "$n" = 0 ] || tar -C "$stage" -rf "$stage/in.tar" tree/.topotest-usr-local
 	tar -C "$stage" -rf "$stage/in.tar" ./job ./git-ls-files
 	zstd -q -T0 -3 --rm "$stage/in.tar" -o "$stage/in.tar.zst"
 	printf 'TOPOTEST-IO 1 %d %s\n' "$(stat -c %s "$stage/in.tar.zst")" \

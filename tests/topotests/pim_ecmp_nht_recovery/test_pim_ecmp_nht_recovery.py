@@ -40,8 +40,12 @@ def setup_module(mod):
 
     r1 = tgen.routers()["r1"]
     r2 = tgen.routers()["r2"]
-    r1.load_frr_config(os.path.join(CWD, "r1", "frr.conf"))
-    r2.load_frr_config(os.path.join(CWD, "r2", "frr.conf"))
+    r1.load_frr_config(
+        os.path.join(CWD, "r1", "frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
+    r2.load_frr_config(
+        os.path.join(CWD, "r2", "frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
 
     tgen.start_router()
     if tgen.routers_have_failure():

@@ -8,6 +8,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -20,7 +21,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -39,9 +40,7 @@ def test_bgp_table_map():
     r1 = tgen.gears["r1"]
 
     def _bgp_converge():
-        output = json.loads(
-            r1.vtysh_cmd( "show bgp ipv4 unicast summary json")
-        )
+        output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast summary json"))
         expected = {
             "peers": {
                 "10.255.0.2": {
@@ -79,13 +78,10 @@ def test_bgp_table_map():
     #
     # Unset table-map
     #
-    r1.vtysh_cmd(
-        """
-        configure terminal
-          router bgp 65001
-            address-family ipv4 unicast
-              no table-map TableMap
-    """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/rib-route-map",
     )
 
     def _bgp_without_table_map():
@@ -106,13 +102,24 @@ def test_bgp_table_map():
     #
     # Reset table-map
     #
-    r1.vtysh_cmd(
-        """
-        configure terminal
-          router bgp 65001
-            address-family ipv4 unicast
-              table-map TableMap
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {"rib-route-map": "TableMap"}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(
@@ -164,13 +171,31 @@ def test_bgp_table_map_deny_after_attribute_change():
     #
     # Tag 10.0.0.1/32 with a community the table-map denies
     #
-    r2.vtysh_cmd(
-        """
-        configure terminal
-          router bgp 65002
-            address-family ipv4 unicast
-              network 10.0.0.1/32 route-map SetBlock
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "network": [
+                                        {
+                                            "prefix": "10.0.0.1/32",
+                                            "route-map": "SetBlock",
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(_bgp_route_community, "65002:999")
@@ -184,13 +209,10 @@ def test_bgp_table_map_deny_after_attribute_change():
     #
     # Remove the community, 10.0.0.1/32 is permitted again
     #
-    r2.vtysh_cmd(
-        """
-        configure terminal
-          router bgp 65002
-            address-family ipv4 unicast
-              network 10.0.0.1/32
-        """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/address-family/ipv4-unicast/network[prefix='10.0.0.1/32']/route-map",
     )
 
     test_func = functools.partial(_bgp_route_community, None)

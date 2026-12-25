@@ -11,6 +11,7 @@
 
 #include "hook.h"
 #include "frr_pthread.h"
+#include "frratomic.h"
 #include "lib/json.h"
 #include "vrf.h"
 #include "vty.h"
@@ -20,6 +21,7 @@
 
 PREDECL_LIST(zebra_announce);
 PREDECL_LIST(zebra_l2_vni);
+PREDECL_LIST(bgp_emptied_rd_tables);
 PREDECL_HASH(bgp_upa_prefix_hash);
 
 enum bgp_bp_install_type {
@@ -47,6 +49,8 @@ struct bgp_bp_install_node {
 #include "bgp_nexthop.h"
 #include "bgp_io.h"
 #include "bgp_damp.h"
+/* BGP_ADMIN_SHUTDOWN_MSG_LEN, which mgmtd's rules of the model read too */
+#include "bgp_model.h"
 
 #include "lib/bfd.h"
 
@@ -75,6 +79,7 @@ DECLARE_HOOK(bgp_hook_config_write_vrf, (struct vty *vty, struct vrf *vrf),
 struct update_subgroup;
 struct bpacket;
 struct bgp_pbr_config;
+struct bgp_membership;
 
 /*
  * Allow the neighbor XXXX remote-as to take internal or external
@@ -178,8 +183,7 @@ struct bgp_master {
 	uint32_t rmap_update_timer;   /* Route map update timer */
 #define RMAP_DEFAULT_UPDATE_TIMER 5 /* disabled by default */
 
-	/* Id space for automatic RD derivation for an EVI/VRF */
-	bitfield_t rd_idspace;
+	/* The indexes of automatic RDs: bgpd/bgp_rd_index.h */
 
 	/* dynamic mpls label allocation pool */
 	struct labelpool labelpool;
@@ -195,6 +199,23 @@ struct bgp_master {
 
 	/* Advertisement delay (ms) for suppress-fib-pending (global) */
 	uint16_t suppress_fib_adv_delay;
+
+	/*
+	 * Whether bgpd asked zebra, on the present connection, to tell it
+	 * the fate of its routes. bgp_zebra_route_notify_sync() keeps it equal
+	 * to what wait_for_fib and the instances want.
+	 */
+	bool route_notify_requested;
+
+	/*
+	 * The router ID that zebra gave the default VRF last. Every instance
+	 * of the default VRF (the base instance and each view) has it as its
+	 * router_id_zebra, also one made after zebra told it (bgp_get()).
+	 * bgpd asks for it as long as it is connected, whatever instances run.
+	 * It is the one of the present connection: a loss of zebra sets it
+	 * (and each instance's router_id_zebra) to 0 (bgp_zebra_disconnected()).
+	 */
+	struct in_addr router_id_zebra;
 
 	/* EVPN multihoming */
 	struct bgp_evpn_mh_info *mh_info;
@@ -238,7 +259,6 @@ struct bgp_master {
 	uint32_t outq_limit;
 
 	struct event *t_bgp_sync_label_manager;
-	struct event *t_bgp_start_label_manager;
 
 	struct event *t_bgp_zebra_route;
 
@@ -300,6 +320,8 @@ struct srv6_policy {
 	struct srv6_locator *sid_locator;
 	struct in6_addr *zebra_sid_last_sent;
 	char *rmap_name;
+	/* the map of rmap_name, counted (route_map_binding_resolve()) */
+	struct route_map *rmap;
 	uint32_t flags;
 #define SRV6_POLICY_FLAG_BEHAVIOR_DT46 (1 << 0)
 #define SRV6_POLICY_FLAG_SID_AUTO      (1 << 1)
@@ -333,6 +355,15 @@ struct vpn_policy {
 #define BGP_VPN_POLICY_TOVPN_SID_FUNC_WIDE    (1 << 8)
 /* Is this RT value set by the cli? */
 #define BGP_VPN_POLICY_TOVPN_RT_CLI_SET (1 << 9)
+/*
+ * Something of the exports may be published: a route
+ * passed the eligibility of the export once since the last withdrawal of
+ * all exports (a VPN child, a source linked to a per-next-hop label or a
+ * route waiting for one). Set by vpn_leak_from_vrf_update(), cleared by
+ * vpn_leak_from_vrf_withdraw_all(); the withdrawals ask it, not the
+ * eligibility of now.
+ */
+#define BGP_VPN_POLICY_TOVPN_LEAKED (1 << 10)
 
 	/*
 	 * If we are importing another vrf into us keep a list of
@@ -608,6 +639,16 @@ struct bgp {
 	enum bgp_instance_type inst_type;
 	vrf_id_t vrf_id;
 
+	/*
+	 * Which instance this is among all that the process made, from 1 on
+	 * (bgp_create()): no two instances share it, whereas the address of
+	 * one that ended can be the address of a later one. A hidden instance
+	 * that comes back keeps it: it never ended. Whoever keeps a pointer to
+	 * an instance across a point where instances end and are made (the
+	 * leak hold) keeps this beside it.
+	 */
+	uint64_t generation;
+
 	/* Reference count to allow peer_delete to finish after bgp_delete */
 	int lock;
 
@@ -617,14 +658,26 @@ struct bgp {
 	/* BGP peer. */
 	struct list *peer;
 	struct hash *connectionhash;
+	/*
+	 * The configured neighbors on an interface of bgp->peer by their
+	 * interface name (peer_lookup_by_conf_if()): added where peer_create()
+	 * makes one, removed where peer_delete() takes it off bgp->peer.
+	 */
+	struct hash *conf_if_hash;
 
 	/* BGP peer group.  */
 	struct list *group;
 
+	/* The logical peer-groups of the model (struct bgp_membership), by name. */
+	struct list *memberships;
+
+	/* The listen ranges (struct bgp_listen_range, bgp_listen_range.h) */
+	struct list *listen_ranges;
+
 	/* The maximum number of BGP dynamic neighbors that can be created */
 	int dynamic_neighbors_limit;
 
-	/* The current number of BGP dynamic neighbors */
+	/* The current number of BGP dynamic neighbors (bgp_listen_range.h) */
 	int dynamic_neighbors_count;
 
 	struct hash *update_groups[BGP_AF_MAX];
@@ -663,6 +716,12 @@ struct bgp {
 	struct in_addr router_id;
 	struct in_addr router_id_static;
 	struct in_addr router_id_zebra;
+	/*
+	 * Whether router_id_zebra waits for the last established peer to go
+	 * (bgp_router_id_zebra_pending_apply()). Only a router ID that zebra
+	 * told is ever pending: a loss of zebra clears it.
+	 */
+	bool router_id_zebra_pending;
 
 	/* BGP route reflector cluster ID.  */
 	struct in_addr cluster_id;
@@ -677,6 +736,14 @@ struct bgp {
 	struct event *t_startup;
 
 	struct event *clearing_end;
+
+	/*
+	 * The tables of RDs of the two-level RIBs that lost their last node,
+	 * each with a lock of the list, and the event that releases them
+	 * (bgp_table.c).
+	 */
+	struct bgp_emptied_rd_tables_head emptied_rd_tables;
+	struct event *t_emptied_rd_tables;
 
 	uint32_t v_maxmed_onstartup; /* Duration of max-med on start-up */
 #define BGP_MAXMED_ONSTARTUP_UNCONFIGURED  0 /* 0 means off, its the default */
@@ -903,6 +970,8 @@ struct bgp {
 
 	/* BGP redistribute configuration. */
 	struct list *redist[AFI_MAX][ZEBRA_ROUTE_MAX];
+	/* paths of it may be BGP_PATH_REDIST_UNCONFIRMED */
+	bool redist_unconfirmed[AFI_MAX];
 
 	/* Allocate MPLS labels */
 	uint8_t allocate_mpls_labels[AFI_MAX][SAFI_MAX];
@@ -944,6 +1013,14 @@ struct bgp {
 	uint8_t distance_ebgp[AFI_MAX][SAFI_MAX];
 	uint8_t distance_ibgp[AFI_MAX][SAFI_MAX];
 	uint8_t distance_local[AFI_MAX][SAFI_MAX];
+
+	/*
+	 * The distances of an IP source prefix (struct bgp_distance), one
+	 * table per family of this instance. Made with the instance, emptied
+	 * by bgp_delete() (a hidden instance comes back with none), freed by
+	 * bgp_free().
+	 */
+	struct bgp_table *distance_table[AFI_MAX][SAFI_MAX];
 
 	/* BGP default local-preference.  */
 	uint32_t default_local_pref;
@@ -1007,6 +1084,11 @@ struct bgp {
 
 	/* EVPN enable - advertise local VNIs and their MACs etc. */
 	int advertise_all_vni;
+
+	/* EVPN on in a model bgpd: the tree declares a domain and this, the
+	 * base, has an AS. Written only by bgpd/bgp_model_evpn.c.
+	 */
+	bool evpn_model_domain;
 
 	/* draft-ietf-idr-deprecate-as-set-confed-set
 	 * Reject aspaths with AS_SET and/or AS_CONFED_SET.
@@ -1208,6 +1290,8 @@ struct bgp_interface {
 };
 
 DECLARE_HOOK(bgp_inst_delete, (struct bgp *bgp), (bgp));
+/* the instance is freed: no reader may keep its address any longer */
+DECLARE_HOOK(bgp_inst_free, (struct bgp *bgp), (bgp));
 DECLARE_HOOK(bgp_inst_config_write,
 		(struct bgp *bgp, struct vty *vty),
 		(bgp, vty));
@@ -1253,9 +1337,6 @@ struct peer_group {
 	/* Peer-group client list. */
 	struct list *peer;
 
-	/** Dynamic neighbor listening ranges */
-	struct list *listen_range[AFI_MAX];
-
 	/* Peer-group config */
 	struct peer *conf;
 };
@@ -1276,6 +1357,11 @@ struct bgp_nexthop {
 	struct in_addr v4;
 	struct in6_addr v6_global;
 	struct in6_addr v6_local;
+	/*
+	 * The family of the session: IPv6 between global IPv6 addresses,
+	 * else IPv4 (an unnumbered session too).
+	 */
+	afi_t afi;
 };
 
 /* BGP addpath values */
@@ -1298,7 +1384,12 @@ struct bgp_nexthop {
 #define CONDITION_NON_EXIST	false
 #define CONDITION_EXIST		true
 
-enum update_type { UPDATE_TYPE_WITHDRAW, UPDATE_TYPE_ADVERTISE };
+/*
+ * The state of a conditional advertisement for its neighbor: its condition
+ * not yet evaluated (the outbound policy applies as without it), not met
+ * (the routes of the advertise-map withdrawn) or met (advertised).
+ */
+enum update_type { UPDATE_TYPE_NONE, UPDATE_TYPE_WITHDRAW, UPDATE_TYPE_ADVERTISE };
 
 #include "filter.h"
 
@@ -1640,6 +1731,8 @@ extern struct peer_connection *bgp_peer_connection_new(struct peer *peer, const 
 extern void bgp_peer_connection_free(struct peer_connection **connection);
 extern void bgp_peer_connection_buffers_free(struct peer_connection *connection);
 
+struct bgp_session_plan;
+
 /* BGP neighbor structure. */
 struct peer {
 	/* BGP structure.  */
@@ -1654,6 +1747,13 @@ struct peer {
 
 	/* BGP peer group.  */
 	struct peer_group *group;
+
+	/*
+	 * The logical peer-group of a model neighbor, which is in no bgpd
+	 * peer-group (bgp_membership.h). NULL in classic and for a peer in
+	 * no group. Never set together with group.
+	 */
+	struct bgp_membership *membership;
 
 	/* BGP peer_af structures, per configured AF on this peer */
 	struct peer_af *peer_af_array[BGP_AF_MAX];
@@ -1674,6 +1774,12 @@ struct peer {
 	as_t change_local_as;
 	/* for vty as format */
 	char *change_local_as_pretty;
+	/*
+	 * The configured local AS, 0: none. change_local_as is the one in
+	 * use: under dual-as a NOTIFICATION "Bad Peer AS" switches it between
+	 * this one and the instance's AS, which is no change of configuration.
+	 */
+	as_t change_local_as_cfg;
 
 	/* Remote router ID. */
 	struct in_addr remote_id;
@@ -1683,6 +1789,9 @@ struct peer {
 
 	/* the doppelganger peer structure, due to dual TCP conn setup */
 	struct peer *doppelganger;
+
+	/* The session action recorded while held (bgp_session_hold.h), else NULL. */
+	struct bgp_session_plan *session_plan;
 
 	/* FSM events, stored for debug purposes.
 	 * Note: uchar used for reduced memory usage.
@@ -1822,7 +1931,7 @@ struct peer {
 #define PEER_CAP_LLGR_AF_ADV                (1U << 15)
 #define PEER_CAP_LLGR_AF_RCV                (1U << 16)
 #define PEER_CAP_PATHS_LIMIT_AF_ADV         (1U << 17)
-#define PEER_CAP_PATHS_LIMIT_AF_RCV         (1U << 18)
+#define PEER_CAP_PATHS_LIMIT_AF_RCV	    (1U << 18)
 
 	/* Global configuration flags. */
 	/*
@@ -2038,6 +2147,13 @@ struct peer {
 
 	/* MD5 password */
 	char *password;
+	/*
+	 * The key of password is on the listen sockets: set by bgp_md5_set()
+	 * where it succeeded with a password, cleared where it failed and by
+	 * bgp_md5_unset(). The model's owner of the password reads it to try
+	 * a failed install again (bgp_neighbor_password_install()).
+	 */
+	bool md5_installed;
 
 	/* default-originate route-map.  */
 	struct {
@@ -2062,6 +2178,27 @@ struct peer {
 #define PEER_STATUS_BFD_STRICT_HOLD_TIME_EXPIRED (1U << 6) /* BFD strict hold time expired */
 #define PEER_STATUS_COND_ADV_PENDING		 (1U << 7) /* conditional advertisement pending */
 #define PEER_STATUS_BFD_STRICT_HOLD		 (1U << 8) /* BFD strict mode holds the connection */
+/*
+ * The RTT trip (neighbor X shutdown rtt): a latch of the session, no
+ * configuration. Set where the trip sends its Cease (peer_rtt_shutdown_trip()),
+ * it suppresses the start (BGP_PEER_START_SUPPRESSED) until an act on the
+ * peer releases it (peer_rtt_shutdown_release()).
+ */
+#define PEER_STATUS_RTT_SHUTDOWN (1U << 9)
+/*
+ * The status flags that the received OPEN sets: they belong to the
+ * connection that received it, so peer_xfer_conn() carries them from an
+ * incoming (doppelganger) peer to the configured one, as it carries cap.
+ * A new flag read from the OPEN goes here.
+ */
+#define PEER_STATUS_FROM_OPEN PEER_STATUS_EXT_OPT_PARAMS_LENGTH
+/*
+ * A neighbor on an interface whose derived address
+ * (bgp_peer_conf_if_to_su_update()) another configured peer of the instance
+ * holds: it takes no address and has no session until that peer goes
+ * (bgp_connection_hash_add()).
+ */
+#define PEER_STATUS_ADDR_HELD (1U << 10)
 
 	/* Peer status af flags (reset in bgp_stop) */
 	uint16_t af_sflags[AFI_MAX][SAFI_MAX];
@@ -2079,7 +2216,14 @@ struct peer {
 /* LLGR aware peer */
 #define PEER_STATUS_LLGR_WAIT (1U << 11)
 #define PEER_STATUS_REFRESH_PENDING (1U << 12) /* refresh request from peer */
-#define PEER_STATUS_RTT_SHUTDOWN (1U << 13) /* In shutdown state due to RTT */
+/*
+ * The check of the prefix limit waits for the end of an inbound replay
+ * (bgp_maximum_prefix_defer()): while the replay runs, the count holds
+ * routes the final policy may drop. Ended by the end of the walk of the
+ * stored routes, the EoRR of an enhanced route refresh or its stale timer
+ * (bgp_maximum_prefix_defer_end()), which check once.
+ */
+#define PEER_STATUS_PREFIX_DEFERRED (1U << 13)
 #define PEER_STATUS_GR_WAIT_EOR	    (1U << 14) /* wait for EOR */
 /* Paths-Limit tuple received in the current CAPABILITY message */
 #define PEER_STATUS_PATHS_LIMIT_MSG_RCV (1U << 15)
@@ -2217,6 +2361,15 @@ struct peer {
 	uint8_t pmax_threshold[AFI_MAX][SAFI_MAX];
 	uint16_t pmax_restart[AFI_MAX][SAFI_MAX];
 #define MAXIMUM_PREFIX_THRESHOLD_DEFAULT 75
+	/*
+	 * The family whose limit set PEER_STATUS_PREFIX_OVERFLOW, written with
+	 * it (bgp_maximum_prefix_overflow()). The overflow is the peer's, its
+	 * owner is this family: a change of another family's limit leaves it
+	 * (peer_maximum_prefix_set(), _unset()); a clear of the peer and its
+	 * shutdown end it whatever the family.
+	 */
+	afi_t pmax_overflow_afi;
+	safi_t pmax_overflow_safi;
 
 	/* Send prefix count. */
 	uint32_t pmax_out[AFI_MAX][SAFI_MAX];
@@ -2292,6 +2445,8 @@ struct peer {
 #define PEER_DOWN_CEASE_NO_RESOURCE	 44U /* Out of resources */
 #define PEER_DOWN_CEASE_HARD_RESET	 45U /* Hard reset */
 #define PEER_DOWN_CEASE_UNKNOWN		 46U /* Subcode unknown */
+/* an interface neighbor's derived address is another configured peer's */
+#define PEER_DOWN_NBR_ADDR_HELD 47U
 
 	/*
 	 * Remember to update peer_down_str in bgp_fsm.c when you add
@@ -2394,6 +2549,9 @@ struct peer {
 DECLARE_QOBJ_TYPE(peer);
 
 /* Inherit peer attribute from peer-group. */
+/* A route-map binding that counts its map: the member holds the group's, counted. */
+#define PEER_RMAP_ATTR_INHERIT(peer, group, attr)                                                 \
+	route_map_binding_set(&(peer)->attr, (group)->conf->attr)
 #define PEER_ATTR_INHERIT(peer, group, attr)                                   \
 	((peer)->attr = (group)->conf->attr)
 #define PEER_STR_ATTR_INHERIT(peer, group, attr, mt)                           \
@@ -2418,6 +2576,7 @@ DECLARE_QOBJ_TYPE(peer);
 #define BGP_PEER_START_SUPPRESSED(P)                                                              \
 	(CHECK_FLAG((P)->flags, PEER_FLAG_SHUTDOWN) ||                                            \
 	 CHECK_FLAG((P)->sflags, PEER_STATUS_PREFIX_OVERFLOW) ||                                  \
+	 CHECK_FLAG((P)->sflags, PEER_STATUS_RTT_SHUTDOWN) ||                                     \
 	 CHECK_FLAG((P)->bgp->flags, BGP_FLAG_SHUTDOWN) || (P)->shut_during_cfg ||                \
 	 (bgp_in_graceful_restart() && !CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED)))
 
@@ -2448,9 +2607,6 @@ struct bgp_nlri {
 
 /* Default BGP port number.  */
 #define BGP_PORT_DEFAULT                       179
-
-/* Extended BGP Administrative Shutdown Communication */
-#define BGP_ADMIN_SHUTDOWN_MSG_LEN 255
 
 /* BGP minimum message size.  */
 #define BGP_OPEN_BODY_MIN_SIZE                  10 /* Version(1) + AS(2) + Hold(2) + ID(4) + OptLen(1) */
@@ -2686,7 +2842,10 @@ enum bgp_create_error_code {
 
 	/*BGP Open Policy ERRORS */
 	BGP_ERR_INVALID_ROLE_NAME = -35,
-	BGP_ERR_INVALID_INTERNAL_ROLE = -36
+	BGP_ERR_INVALID_INTERNAL_ROLE = -36,
+
+	/* an address of the default VRF is one instance's */
+	BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE = -37
 };
 
 /*
@@ -2748,6 +2907,7 @@ extern struct bgp *bgp_get_default(void);
 extern struct bgp *bgp_lookup(as_t as, const char *name);
 extern struct bgp *bgp_lookup_by_name(const char *name);
 extern struct bgp *bgp_lookup_by_name_filter(const char *name, bool filter_auto);
+extern struct bgp *bgp_lookup_vrf_instance(const char *name, bool filter_auto);
 extern struct bgp *bgp_lookup_by_vrf_id(vrf_id_t vrf_id);
 extern struct bgp *bgp_get_evpn(void);
 extern void bgp_set_evpn(struct bgp *bgp);
@@ -2755,17 +2915,63 @@ extern struct peer *peer_lookup(struct bgp *bgp, union sockunion *su);
 extern struct peer *peer_lookup_by_conf_if(struct bgp *bgp, const char *ifname);
 extern struct peer *peer_lookup_by_hostname(struct bgp *bgp, const char *hostname);
 extern void bgp_peer_conf_if_to_su_update(struct peer_connection *connection);
-extern int peer_group_listen_range_del(struct peer_group *group, struct prefix *range);
+/*
+ * The configured neighbor that the address su names in bgp: an address
+ * neighbor (or a dynamic one), never a neighbor on an interface whose
+ * derived address su is. For the configuration: a command or the model that
+ * names a neighbor by its address. peer_lookup() is for a connection: it
+ * finds whichever configured peer holds the address.
+ */
+extern struct peer *peer_lookup_address(struct bgp *bgp, union sockunion *su);
+/*
+ * The address connection now has (a neighbor on an interface: the one it
+ * derived) is another configured peer's of the instance: an address
+ * neighbor that has it, or a neighbor on another interface that derived it
+ * first. Its TCP MD5 key at that address is the holder's (bgp_md5_set()).
+ */
+extern bool peer_address_held(struct peer_connection *connection);
+/*
+ * The address a neighbor on ifp derives into su: the other end of an IPv4
+ * /30 or /31 (not where v6only), else the IPv6 link-local address its
+ * router advertisement gave. false where it derives none, su untouched.
+ */
+extern bool bgp_interface_neighbor_address(struct interface *ifp, bool v6only, union sockunion *su);
+/*
+ * The connection hash of an instance (bgp->connectionhash) finds a peer by
+ * the address it holds: an address neighbor by its own, a neighbor on an
+ * interface by the address it derived, the peer of an incoming connection
+ * by its source, a peer without an address not at all. One configured peer
+ * per address: a neighbor on an interface yields an address that an address
+ * neighbor of the instance holds (PEER_STATUS_ADDR_HELD). A connection adds
+ * and removes only its own entry, so that the removal of one peer never
+ * takes the entry of another peer with the same address.
+ */
+extern void bgp_connection_hash_add(struct peer_connection *connection);
+extern void bgp_connection_hash_del(struct peer_connection *connection);
+/*
+ * The instances of the default VRF, the base instance and the views, share
+ * its addresses: one listening socket, one TCP MD5 key per address on it.
+ * So an address there belongs to one neighbor of one of them, as within
+ * one instance (peer_address_held()): a second address neighbor of it in
+ * another instance is refused (BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE), a
+ * neighbor on an interface yields it to an address neighbor of any of
+ * them, and a connection of the default VRF is taken by whichever of them
+ * holds its address. An instance of a VRF has its addresses to itself.
+ */
+/* Whether bgp is an instance of the default VRF: the base instance or a view. */
+extern bool bgp_in_default_vrf(const struct bgp *bgp);
+/*
+ * peer_lookup() over the instances that share the addresses of bgp: bgp
+ * first, then, for an instance of the default VRF, the others of it. bgp
+ * NULL: the default VRF without a base instance (an incoming connection).
+ */
+extern struct peer *peer_lookup_shared(struct bgp *bgp, union sockunion *su);
+/*
+ * peer_lookup_dynamic_neighbor() over the same instances: the first one
+ * with a listen range that takes su makes the dynamic neighbor.
+ */
+extern struct peer *peer_lookup_dynamic_shared(struct bgp *bgp, union sockunion *su);
 extern struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name);
-extern struct peer_group *peer_group_get(struct bgp *bgp, const char *name);
-extern struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,
-						      union sockunion *su,
-						      struct peer_group *group);
-extern struct prefix *peer_group_lookup_dynamic_neighbor_range(struct peer_group *group,
-							       struct prefix *prefix);
-extern struct peer_group *peer_group_lookup_dynamic_neighbor(struct bgp *bgp,
-							     struct prefix *prefix,
-							     struct prefix **listen_range);
 extern struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp,
 						 union sockunion *su);
 
@@ -2812,23 +3018,33 @@ extern bool peer_afc_received(struct peer *peer);
 extern bool peer_afc_advertised(struct peer *peer);
 extern void bgp_recalculate_all_bestpaths(struct bgp *bgp);
 extern struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *bgp,
-				as_t local_as, as_t remote_as, enum peer_asn_type as_type,
+				as_t remote_as, enum peer_asn_type as_type,
 				struct peer_group *group, bool config_node, const char *as_str,
 				enum connection_direction dir);
 extern struct peer *peer_create_accept(struct bgp *bgp, union sockunion *su);
+/*
+ * The defaults of the instance a new peer takes, in the classic creators
+ * only (bgpd.c says which and how). A no-op for a configured neighbor in
+ * model mode.
+ */
+extern void peer_defaults_apply(struct peer *peer);
 extern void peer_xfer_config(struct peer *dst, struct peer *src);
 extern char *peer_uptime(time_t uptime2, char *buf, size_t len, bool use_json,
 			 json_object *json);
 
-extern int bgp_config_write(struct vty *vty);
-
 extern void bgp_master_init(struct event_loop *master, const int buffer_size,
 			    struct list *addresses);
 
-extern void bgp_init(unsigned short instance);
+extern void bgp_init(void);
 extern void bgp_pthreads_run(void);
 extern void bgp_pthreads_finish(void);
 extern void bgp_route_map_init(void);
+/*
+ * Whether arg is a rule of `set as-path replace` (the text of the leaf
+ * replace-as-path); false with the reason in errmsg. The compiler of the
+ * rule refuses the same texts.
+ */
+extern bool bgp_route_set_aspath_replace_check(const char *arg, char *errmsg, size_t errmsg_len);
 extern void bgp_session_reset(struct peer *peer);
 
 extern int bgp_option_set(int flag);
@@ -2850,11 +3066,18 @@ extern int bgp_delete(struct bgp *bgp);
 
 extern int bgp_handle_socket(struct bgp *bgp, struct vrf *vrf,
 			     vrf_id_t old_vrf_id, bool create);
+/*
+ * The address p appeared in the VRF vrf_id: where it is a -l address of a
+ * listener that is wanted (the one of the default VRF while an instance
+ * needs it, the one of a VRF instance that listens) and has no socket on
+ * it, the socket is made.
+ */
+extern void bgp_listen_address_add(vrf_id_t vrf_id, const struct prefix *p);
 
 extern void bgp_router_id_zebra_bump(vrf_id_t vrf_id, const struct prefix *prefix);
+extern void bgp_router_id_zebra_pending_apply(struct bgp *bgp);
 extern void bgp_router_id_static_set(struct bgp *bgp, struct in_addr router_id);
 
-extern void bm_wait_for_fib_set(bool set, uint16_t adv_delay);
 extern void bgp_suppress_fib_pending_set(struct bgp *bgp, bool set,
 					  uint16_t adv_delay);
 extern uint16_t bgp_suppress_fib_get_adv_delay(struct bgp *bgp);
@@ -2866,9 +3089,22 @@ extern void bgp_confederation_id_set(struct bgp *bgp, as_t as,
 extern void bgp_confederation_id_unset(struct bgp *bgp);
 extern bool bgp_confederation_peers_check(struct bgp *bgp, as_t as);
 extern as_t bgp_local_as_for_peer(struct peer *peer);
+/* The AS a neighbor is presented, and what an OPEN teaches of it (bgpd.c). */
+extern as_t peer_local_as_derive(struct bgp *bgp, as_t as, enum peer_asn_type as_type);
+extern void peer_local_as_update(struct peer *peer);
+extern void peer_remote_as_learn(struct peer *peer, as_t as);
+/*
+ * Whether as, the AS a neighbor opened with, is outside what peer sends it:
+ * peer, given without a number (internal, external, auto), is sent the AS
+ * peer_local_as_derive() gives such a peer, and a neighbor of as given by
+ * its number would be sent another (the confederation identifier: as is
+ * outside the confederation). Never for a peer given by its number.
+ */
+extern bool peer_remote_as_outside(struct peer *peer, as_t as);
 
 extern void bgp_confederation_peers_add(struct bgp *bgp, as_t as,
 					const char *as_str);
+extern void bgp_confederation_peers_text_set(struct bgp *bgp, as_t as, const char *as_str);
 extern void bgp_confederation_peers_remove(struct bgp *bgp, as_t as);
 
 /* out: the output of bgp_cfg.h that gets the text of this function, NULL for none. */
@@ -2881,12 +3117,7 @@ extern void bgp_default_local_preference_set(struct bgp *bgp,
 					     uint32_t local_pref);
 extern void bgp_default_local_preference_unset(struct bgp *bgp);
 
-extern void bgp_default_subgroup_pkt_queue_max_set(struct bgp *bgp,
-						   uint32_t queue_size);
-extern void bgp_default_subgroup_pkt_queue_max_unset(struct bgp *bgp);
-
-extern void bgp_listen_limit_set(struct bgp *bgp, int listen_limit);
-extern void bgp_listen_limit_unset(struct bgp *bgp);
+extern void bgp_default_subgroup_pkt_queue_max_set(struct bgp *bgp, uint32_t queue_size);
 
 extern bool bgp_update_delay_active(struct bgp *bgp);
 extern bool bgp_update_delay_configured(struct bgp *bgp);
@@ -2896,6 +3127,24 @@ extern bool bgp_advertisement_delay_configured(struct bgp *bgp);
 extern bool bgp_afi_safi_peer_exists(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void peer_as_change(struct peer *peer, as_t as,
 			   enum peer_asn_type as_type, const char *as_str);
+/*
+ * Whether remote-as as, as_type accepts the neighbor's AS remote, as the
+ * check of its OPEN asks (bgp_open_receive()). external and auto do not
+ * accept an AS outside the confederation (peer_remote_as_outside()).
+ */
+extern bool peer_remote_as_accepts(const struct peer *peer, as_t as, enum peer_asn_type as_type,
+				   as_t remote);
+/*
+ * Whether the live session of peer is still accepted under the remote-as
+ * as, as_type: it is Established, the new remote-as accepts the AS of its
+ * OPEN, and the AS we sent in our OPEN and the kind of the session
+ * (peer_sort()) stay. Where it is, peer_as_keep() stores the new mode
+ * without a session action, else the session ends.
+ */
+extern bool peer_remote_as_keeps_session(struct peer *peer, as_t as, enum peer_asn_type as_type);
+/* peer_as_change() for a session peer_remote_as_keeps_session() keeps: no session action. */
+extern void peer_as_keep(struct peer *peer, as_t as, enum peer_asn_type as_type,
+			 const char *as_str);
 extern int peer_remote_as(struct bgp *bgp, union sockunion *su,
 			  const char *conf_if, as_t *as,
 			  enum peer_asn_type as_type, const char *as_str);
@@ -2905,11 +3154,9 @@ extern int peer_delete(struct peer *peer);
 extern void peer_notify_unconfig(struct peer_connection *connection);
 extern bool peer_notify_config_change(struct peer_connection *connection);
 extern int peer_group_delete(struct peer_group *group);
-extern int peer_group_remote_as_delete(struct peer_group *group);
-extern int peer_group_listen_range_add(struct peer_group *group, struct prefix *range);
-extern void peer_group_notify_unconfig(struct peer_group *group);
 
 extern void bgp_zebra_suppress_fib_pending_config_retry(void);
+extern void bgp_zebra_route_notify_sync(void);
 
 extern int peer_activate(struct peer *peer, afi_t afi, safi_t safi);
 extern int peer_deactivate(struct peer *peer, afi_t afi, safi_t safi);
@@ -2931,13 +3178,92 @@ extern bool peer_af_flag_check(struct peer *peer, afi_t afi, safi_t safi,
 			       uint64_t flag);
 extern void peer_af_flag_inherit(struct peer *peer, afi_t afi, safi_t safi,
 				 uint64_t flag);
+/*
+ * Whether the configuration of peer itself has flag: the flag as the peer
+ * holds it, the inversion taken into account, for a peer outside a group,
+ * and whether it overrides its group for a member. The writer of the
+ * configuration prints such a flag.
+ */
+extern bool peergroup_flag_check(struct peer *peer, uint64_t flag);
+extern bool peergroup_af_flag_check(struct peer *peer, afi_t afi, safi_t safi, uint64_t flag);
+
+/*
+ * The flags whose default the instance gives (peer_defaults_apply()):
+ * PEER_FLAG_DYNAMIC_CAPABILITY (bgp default dynamic-capability),
+ * PEER_FLAG_CAPABILITY_LINK_LOCAL (bgp default link-local-capability),
+ * PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD and _NEW (bgp default
+ * software-version-capability [latest-encoding]) and
+ * PEER_FLAG_ENFORCE_FIRST_AS (bgp enforce-first-as).
+ *
+ * Held: peer->flags. A neighbor in no group and a group hold their own
+ * setting, else the instance's default at the time they were made (a later
+ * change of the default touches no peer). A member, static or dynamic,
+ * holds its own setting (flags_override), else what its group holds. The
+ * session reads what is held: the OPEN writer (bgp_open.c) and
+ * bgp_capability_send() for the capabilities, the UPDATE parser
+ * (bgp_attr.c) for enforce-first-as. peergroup_flag_check() answers
+ * whether a peer has a line of its own, not what it holds: no reader of
+ * the session asks it for these flags.
+ *
+ * Printed (peer_default_flag_line()): a neighbor in no group and a group
+ * the value they hold where it differs from the instance's default as it
+ * is now, which a read-back makes them with. A member its own setting as
+ * its value. A dynamic member nothing (it is not written). The running
+ * configuration read back gives every peer the value it held.
+ *
+ * Capabilities. I the instance's default, G the group (unset: as made
+ * under I), M the member's own setting. Sent = held:
+ *
+ *   I    G      M      held  printed for G        printed for M
+ *   off  unset  unset  off   -                    -
+ *   off  unset  on     on    -                    neighbor M cmd
+ *   off  on     unset  on    neighbor G cmd       -
+ *   off  on     on     on    neighbor G cmd       neighbor M cmd
+ *   off  off    unset  off   -                    -
+ *   off  off    on     on    -                    neighbor M cmd
+ *   on   unset  unset  on    -                    -
+ *   on   unset  on     on    -                    neighbor M cmd
+ *   on   on     unset  on    -                    -
+ *   on   on     on     on    -                    neighbor M cmd
+ *   on   off    unset  off   no neighbor G cmd    -
+ *   on   off    on     on    no neighbor G cmd    neighbor M cmd
+ *
+ * M off cannot be made: "no neighbor M cmd" on a member is "as its group"
+ * (peer_flag_modify(), tests/bgpd/test_peer_attr.c), the row of M unset.
+ * A dynamic member has the rows of M unset. A neighbor in no group holds
+ * its setting X, else I, and is printed X where X differs from I.
+ *
+ * enforce-first-as: the same, except for a member made under the default
+ * on, which holds the flag inverted (flags_invert, also its group): there
+ * "no neighbor M enforce-first-as" is its own off and the positive line is
+ * "as its group", so M on cannot be made and M off can:
+ *
+ *   on   unset  off    off   -                    no neighbor M enforce-first-as
+ *   on   on     off    off   -                    no neighbor M enforce-first-as
+ *   on   off    off    off   no neighbor G ...    no neighbor M enforce-first-as
+ *
+ * A member takes its group's inversion when it joins without a setting of
+ * its own (peer_group2peer_config_copy()), so it holds what its group
+ * holds also when the default changed between the two. Out of reach of the
+ * two forms of the command: a member's own setting made under the other
+ * default (bgp enforce-first-as changed after it was made). The writer
+ * prints it as its value, the read-back under the default now reads the
+ * line as "as its group".
+ */
+enum peer_default_line {
+	PEER_DEFAULT_LINE_NONE,
+	PEER_DEFAULT_LINE_SET, /* neighbor X <command> */
+	PEER_DEFAULT_LINE_NO,  /* no neighbor X <command> */
+};
+
+extern enum peer_default_line peer_default_flag_line(struct peer *peer, uint64_t flag,
+						     bool instance_default);
 extern void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 			       enum peer_change_type type);
 
-extern int peer_ebgp_multihop_set(struct peer *peer, int ttl, bool record_cfg);
-extern int peer_ebgp_multihop_unset(struct peer *peer, bool record_cfg);
+extern int peer_ebgp_multihop_set(struct peer *peer, int ttl);
+extern int peer_ebgp_multihop_unset(struct peer *peer);
 extern void peer_cfg_ttl_set(struct peer *peer, int cfg_ttl);
-extern int peer_gtsm_configured(struct peer *peer);
 extern int is_ebgp_multihop_configured(struct peer *peer);
 
 extern int peer_role_set(struct peer *peer, uint8_t role, bool strict_mode);
@@ -2968,10 +3294,8 @@ extern int peer_soo_set(struct peer *peer, afi_t afi, safi_t safi, struct ecommu
 extern int peer_soo_unset(struct peer *peer, afi_t afi, safi_t safi);
 
 extern int peer_timers_set(struct peer *peer, uint32_t keepalive, uint32_t holdtime);
-extern int peer_timers_unset(struct peer *peer);
 
 extern int peer_timers_connect_set(struct peer *peer, uint32_t connect);
-extern int peer_timers_connect_unset(struct peer *peer);
 
 extern int peer_advertise_interval_set(struct peer *peer, uint32_t routeadv);
 extern int peer_advertise_interval_unset(struct peer *peer);
@@ -3039,8 +3363,32 @@ extern int peer_maximum_prefix_out_set(struct peer *peer, afi_t afi,
 extern int peer_maximum_prefix_out_unset(struct peer *peer, afi_t afi,
 					 safi_t safi);
 
+/*
+ * clear bgp of peer: the RTT latch and a prefix overflow end, each starting
+ * the session only where nothing else suppresses its start. Without either,
+ * the session of a peer that is not shut down (itself or its instance) is
+ * reset: a Cease where a NOTIFICATION can be sent, else a stop.
+ */
 extern int peer_clear(struct peer *peer, struct listnode **nnode);
 extern int peer_clear_soft(struct peer *peer, afi_t afi, safi_t safi, enum bgp_clear_type stype);
+
+/*
+ * The RTT trip (neighbor X shutdown rtt) of peer: the latch
+ * PEER_STATUS_RTT_SHUTDOWN is set, the session ends with a Cease
+ * (administrative shutdown) that carries reason, or is reset where no
+ * NOTIFICATION can be sent. The configuration of the peer (its shutdown
+ * flag and shutdown message) is not touched.
+ */
+extern void peer_rtt_shutdown_trip(struct peer *peer, const char *reason);
+/*
+ * The release of the latch, by an act of the operator on peer: clear bgp
+ * (peer_clear()), the end of an administrative shutdown, a change of
+ * neighbor X shutdown rtt (bgp_neighbor_shutdown_rtt_set() and _unset()),
+ * of a group for its members that do not override it. Where the latch
+ * was set and nothing else suppresses the start, the session starts.
+ * Answers whether the latch was set.
+ */
+extern bool peer_rtt_shutdown_release(struct peer *peer);
 
 extern int peer_ttl_security_hops_set(struct peer *peer, int gtsm_hops);
 extern int peer_ttl_security_hops_unset(struct peer *peer);
@@ -3048,7 +3396,6 @@ extern int peer_ttl_security_hops_unset(struct peer *peer);
 extern void peer_tx_shutdown_message_set(struct peer *peer, const char *msg);
 extern void peer_tx_shutdown_message_unset(struct peer *peer);
 
-extern void bgp_route_map_update_timer(struct event *event);
 extern const char *bgp_get_local_role_name(const struct peer *peer);
 extern const char *bgp_get_remote_role_name(const struct peer *peer);
 extern enum asnotation_mode bgp_get_asnotation(struct bgp *bgp);
@@ -3223,6 +3570,94 @@ static inline int peer_group_active(struct peer *peer)
 	return 0;
 }
 
+/*
+ * The configured timers of a peer: its own (neighbor X timers, also the
+ * copy of its group's) while PEER_FLAG_TIMER is set, else the instance's
+ * (timers bgp), read when they are used and never copied into the peer.
+ * The keepalive is held as set (peer_timers_set() and bgp_timers_set()
+ * keep it at a third of the hold time at most). The values a session
+ * runs with are v_holdtime and v_keepalive, agreed at the OPEN.
+ */
+static inline uint32_t peer_cfg_holdtime(const struct peer *peer)
+{
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
+		return atomic_load_explicit(&peer->holdtime, memory_order_relaxed);
+	return peer->bgp->default_holdtime;
+}
+
+static inline uint32_t peer_cfg_keepalive(const struct peer *peer)
+{
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
+		return atomic_load_explicit(&peer->keepalive, memory_order_relaxed);
+	return peer->bgp->default_keepalive;
+}
+
+/*
+ * The configured connect retry time of a peer: its own (neighbor X timers
+ * connect, also the copy of its group's) while PEER_FLAG_TIMER_CONNECT is
+ * set, else the instance's. The time in use, v_connect, starts from it
+ * and grows between failed attempts (bgp_fsm.c).
+ */
+static inline uint32_t peer_cfg_connect_retry(const struct peer *peer)
+{
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER_CONNECT))
+		return atomic_load_explicit(&peer->connect, memory_order_relaxed);
+	return peer->bgp->default_connect_retry;
+}
+
+/*
+ * Labeled unicast (RFC 8277) is a wire family of its own whose received
+ * routes bgpd selects in the unicast RIB. Every consumer of a family asks
+ * this one mapping, in both modes, instead of deciding alone:
+ *
+ * - bgp_rib_safi(): the RIB of what a wire family receives, with its
+ *   Adj-RIB-In, its prefix count and its addpath IDs, and so what a
+ *   soft-in, a clear or a stale walk of the family's routes goes through.
+ * - bgp_peer_rx_safi(): the wire family a neighbor's paths in a RIB came
+ *   in, for the neighbor's settings and state of that family.
+ * - bgp_cfg_safi(): the slot a setting of a wire family is held in.
+ * - bgp_lu_out_owner() (bgp_updgrp_adv.c): the RIB whose selection a
+ *   labeled-unicast receiver gets for a prefix, so that a prefix has one
+ *   outbound record per receiver.
+ */
+static inline safi_t bgp_rib_safi(safi_t safi)
+{
+	return safi == SAFI_LABELED_UNICAST ? SAFI_UNICAST : safi;
+}
+
+/*
+ * A neighbor has unicast or labeled unicast of an AFI, never both
+ * (peer_activate()): its paths in the unicast RIB came in the one it has.
+ */
+static inline safi_t bgp_peer_rx_safi(const struct peer *peer, afi_t afi, safi_t rib_safi)
+{
+	if (rib_safi == SAFI_UNICAST && peer->afc[afi][SAFI_LABELED_UNICAST])
+		return SAFI_LABELED_UNICAST;
+	return rib_safi;
+}
+
+/*
+ * The slots of the settings of a family. Labeled unicast reads the slot
+ * of unicast for the settings that act in the RIB or that one OPEN and
+ * one addpath ID space carry; it has its own slot for the rest (filters,
+ * weight, keep-pre-policy-routes, prefix limit, the outbound flags).
+ */
+enum bgp_cfg_slot {
+	/* the wire family's own slot */
+	BGP_CFG_OWN,
+	/* addpath_type and addpath_best_selected: the OPEN, the update group, the IDs */
+	BGP_CFG_ADDPATH_TX,
+	/* allowas-in, site-of-origin, dampening, the instance's prefer-global next hop */
+	BGP_CFG_RX_PATH,
+	/* the instance's maximum-paths, the backdoor of a network, the distances */
+	BGP_CFG_BEST_PATH,
+};
+
+static inline safi_t bgp_cfg_safi(enum bgp_cfg_slot slot, safi_t safi)
+{
+	return slot == BGP_CFG_OWN ? safi : bgp_rib_safi(safi);
+}
+
 /* If peer is negotiated at least one address family return 1. */
 static inline int peer_afi_active_nego(const struct peer *peer, afi_t afi)
 {
@@ -3238,22 +3673,13 @@ static inline int peer_afi_active_nego(const struct peer *peer, afi_t afi)
 static inline int peer_group_af_configured(struct peer_group *group)
 {
 	struct peer *peer = group->conf;
+	afi_t afi;
+	safi_t safi;
 
-	if (peer->afc[AFI_IP][SAFI_UNICAST] || peer->afc[AFI_IP][SAFI_MULTICAST]
-	    || peer->afc[AFI_IP][SAFI_LABELED_UNICAST]
-	    || peer->afc[AFI_IP][SAFI_FLOWSPEC]
-	    || peer->afc[AFI_IP][SAFI_MPLS_VPN] || peer->afc[AFI_IP][SAFI_ENCAP]
-	    || peer->afc[AFI_IP][SAFI_UNREACH]
-	    || peer->afc[AFI_IP6][SAFI_UNICAST]
-	    || peer->afc[AFI_IP6][SAFI_MULTICAST]
-	    || peer->afc[AFI_IP6][SAFI_LABELED_UNICAST]
-	    || peer->afc[AFI_IP6][SAFI_MPLS_VPN]
-	    || peer->afc[AFI_IP6][SAFI_ENCAP]
-	    || peer->afc[AFI_IP6][SAFI_FLOWSPEC]
-	    || peer->afc[AFI_IP6][SAFI_UNREACH]
-	    || peer->afc[AFI_L2VPN][SAFI_EVPN]
-	    || peer->afc[AFI_BGP_LS][SAFI_BGP_LS])
-		return 1;
+	/* every family, as peer_active(): a list by hand missed one before */
+	FOREACH_AFI_SAFI (afi, safi)
+		if (peer->afc[afi][safi])
+			return 1;
 	return 0;
 }
 
@@ -3313,10 +3739,44 @@ static inline bool peer_is_config_node(const struct peer *peer)
 	return !!CHECK_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE);
 }
 
+/*
+ * The peer of the incoming connection of the configured peer (the
+ * doppelganger bgp_accept() makes, until peer_xfer_conn() hands its
+ * connection over or it is deleted), NULL for none.
+ */
+static inline struct peer *peer_incoming(const struct peer *peer)
+{
+	struct peer *other = peer->doppelganger;
+
+	if (!peer_is_config_node(peer) || !other || peer_is_config_node(other) ||
+	    other->connection->status == Deleted)
+		return NULL;
+	return other;
+}
+
 static inline int peer_cap_enhe(struct peer *peer, afi_t afi, safi_t safi)
 {
 	assert(peer);
 	return (CHECK_FLAG(peer->af_cap[afi][safi], PEER_CAP_ENHE_AF_NEGO));
+}
+
+/* The link-state family sends its next hop in the family of the session. */
+static inline afi_t bgp_ls_nexthop_afi(const struct peer *peer)
+{
+	return CHECK_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV6) ? AFI_IP6
+											  : AFI_IP;
+}
+
+/*
+ * The family of the next hop of a network's EVPN route on peer's session:
+ * the session's (struct bgp_nexthop). Every other EVPN route keeps the
+ * family of its own next hop. An unnumbered session's IPv4 next hop is
+ * its interface's address or the router-id (bgp_zebra_nexthop_set()). The
+ * update group's copy of the peer keeps it.
+ */
+static inline afi_t bgp_evpn_self_nexthop_afi(const struct peer *peer)
+{
+	return peer->nexthop.afi == AFI_IP6 ? AFI_IP6 : AFI_IP;
 }
 
 /*
@@ -3528,6 +3988,93 @@ extern void bgp_recalculate_afi_safi_bestpaths(struct bgp *bgp, afi_t afi,
 					       safi_t safi);
 extern void peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi,
 				  int outbound);
+
+/*
+ * The session primitives of a configuration change of one family (each
+ * recorded while the session hold is taken and carried out once per
+ * family at its release, bgp_session_hold.h; else at once).
+ *
+ * IN, bgp_peer_in_replay(): the routes received in the family go through
+ * the inbound policy again. From the routes the peer's storage keeps
+ * (soft-reconfiguration inbound), else by a ROUTE-REFRESH, else by a reset
+ * of the session: a peer that can replay nothing sends its routes again
+ * only in a new session. refill: the storage itself is filled anew
+ * (soft-reconfiguration just turned on), the peer is asked also where
+ * routes are stored. Nothing where the session is not Established, did
+ * not negotiate the family (bgp_peer_in_negotiated()) or the family's
+ * receive is disabled.
+ */
+enum bgp_in_replay {
+	/* nothing to replay, or the session is not Established */
+	BGP_IN_REPLAY_NONE = 0,
+	/* recorded: the hold is taken */
+	BGP_IN_REPLAY_HELD,
+	/* from the storage: ends with the walk of the stored routes */
+	BGP_IN_REPLAY_STORED,
+	/* a ROUTE-REFRESH to a peer of enhanced route refresh: ends with its EoRR */
+	BGP_IN_REPLAY_ENHANCED,
+	/* a plain ROUTE-REFRESH: no end marker */
+	BGP_IN_REPLAY_REFRESH,
+	/* neither storage nor refresh: the session reset */
+	BGP_IN_REPLAY_RESET,
+};
+
+extern enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
+					     bool refill);
+/* Whether bgp_peer_in_replay() could replay without a reset. */
+extern bool bgp_peer_in_replayable(struct peer *peer, afi_t afi, safi_t safi, bool refill);
+/*
+ * Whether a route the inbound settings of afi and safi decide can come
+ * from the peer: the session negotiated the family, or, for unicast,
+ * labeled unicast, whose routes bgp_update() takes under the settings of
+ * unicast (allowas-in, site-of-origin, route-reflector-client). Without,
+ * bgp_peer_in_replay() does nothing and resets nothing.
+ */
+extern bool bgp_peer_in_negotiated(const struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * OUT: the family's outbound again: the update group of the peer adjusted
+ * to what it holds, then, for an Established session, the table announced
+ * (force: also what the peer was sent already).
+ */
+extern void bgp_peer_out_redo(struct peer *peer, afi_t afi, safi_t safi, bool force);
+/*
+ * OUT of every family the peer has an update group slot for (peer_af), not
+ * forced: what changed reaches every family (the advertisement interval,
+ * the extended next hop capability).
+ */
+extern void bgp_peer_out_redo_all(struct peer *peer);
+/*
+ * PMAX_CHECK: the limit of the family checked against what the peer sent
+ * (bgp_maximum_prefix_overflow(), every time), for an Established session
+ * active in the family.
+ */
+extern void bgp_peer_pmax_check(struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * A setting that the OPEN carries changed for peer (a family's activation,
+ * addpath send type or receive, the paths limit): a connection whose OPEN
+ * is out (OpenSent, OpenConfirm) would come up with the old value, so it
+ * is reset; an incoming connection is told (it copied the old values at
+ * accept). An Established session is the caller's.
+ */
+extern void peer_open_carried_change(struct peer *peer);
+/*
+ * Whether a family that comes or goes on peer resets its session now. The
+ * families of a session are negotiated by its OPEN and by nothing else
+ * (RFC 4760, RFC 5492): a connection whose OPEN went out (OpenSent,
+ * OpenConfirm, Established) is reset with the Cease "configuration change"
+ * so that the next OPEN carries them, with the dynamic capability too,
+ * which changes no family. In Idle, Connect or Active the next OPEN
+ * carries them. Asked by the setters (peer_activate(), peer_deactivate())
+ * and the model's planner of a commit, so that both decide alike.
+ */
+extern bool peer_af_change_resets(const struct peer *peer);
+/*
+ * The family afi, safi is deactivated (peer_af_delete()): its inbound
+ * replays end, the one from storage, the enhanced refresh with its stale
+ * timer, and the wait of the prefix limit check for them, without a
+ * check, before the family's state goes and the session is reset.
+ */
+extern void peer_af_in_replays_end(struct peer *peer, afi_t afi, safi_t safi);
 extern bool bgp_path_attribute_discard(struct peer *peer, char *buf,
 				       size_t size);
 extern bool bgp_path_attribute_treat_as_withdraw(struct peer *peer, char *buf,

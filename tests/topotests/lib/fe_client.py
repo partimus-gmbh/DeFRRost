@@ -64,6 +64,13 @@ TREE_DATA_FIELD_PARTIAL_ERROR = 0
 TREE_DATA_FIELD_RESULT_TYPE = 1
 TREE_DATA_FIELD_MORE = 2
 
+MSG_FMT_EDIT = "=BBBB4x"
+EDIT_FLAG_IMPLICIT_COMMIT = 0x02
+EDIT_OPS = {"create": 0, "merge": 2, "remove": 3, "delete": 4, "replace": 5}
+
+MSG_FMT_EDIT_REPLY = "=BB6x"
+EDIT_REPLY_FIELD_CHANGED = 0
+
 MSG_FMT_GET_DATA = "=BB6x"
 GET_DATA_FIELD_RESULT_TYPE = 0
 GET_DATA_FIELD_FLAGS = 1
@@ -128,6 +135,8 @@ MSG_CODE_ERROR = 0
 MSG_CODE_TREE_DATA = 2
 MSG_CODE_GET_DATA = 3
 MSG_CODE_NOTIFY = 4
+MSG_CODE_EDIT = 5
+MSG_CODE_EDIT_REPLY = 6
 MSG_CODE_NOTIFY_SELECT = 9
 MSG_CODE_SESSION_REQ = 10
 MSG_CODE_SESSION_REPLY = 11
@@ -142,6 +151,8 @@ msg_native_formats = {
     MSG_CODE_TREE_DATA: MSG_FMT_TREE_DATA,
     MSG_CODE_GET_DATA: MSG_FMT_GET_DATA,
     MSG_CODE_NOTIFY: MSG_FMT_NOTIFY,
+    MSG_CODE_EDIT: MSG_FMT_EDIT,
+    MSG_CODE_EDIT_REPLY: MSG_FMT_EDIT_REPLY,
     MSG_CODE_NOTIFY_SELECT: MSG_FMT_NOTIFY_SELECT,
     MSG_CODE_SESSION_REQ: MSG_FMT_SESSION_REQ,
     MSG_CODE_SESSION_REPLY: MSG_FMT_SESSION_REPLY,
@@ -318,7 +329,7 @@ class Session:
         mfixed = struct.unpack(mfmt, fdata)
         mdata = mdata[hlen + flen :]
 
-        if code == MSG_FMT_ERROR:
+        if code == MSG_CODE_ERROR:
             raise NativeMessageError(mhdr, mfixed, mdata)
 
         return mhdr, mfixed, mdata
@@ -401,6 +412,42 @@ class Session:
         logging.debug("Received GET: %s: %s", mfixed, mdata)
         return result
 
+    def edit(self, op, xpath, data=None):
+        """Edit the running datastore with one native EDIT, committed by
+        mgmtd at once: op (a key of EDIT_OPS) at xpath with data, JSON
+        text (None for remove and delete). An edit of the root "/" may
+        change the modules of every engine in one commit.
+
+        Returns:
+            bool: Whether the edit changed the configuration.
+
+        Raises:
+            NativeMessageError: mgmtd refused the edit or its commit.
+        """
+        req_id = self.get_next_req_id()
+        xdata = xpath.encode("utf-8") + b"\x00"
+        # vsplit: the length of the xpath with its NUL, the data follows it
+        mdata = struct.pack(
+            MSG_FMT_HDR, MSG_CODE_EDIT, len(xdata), self.sess_id, req_id
+        )
+        mdata += struct.pack(
+            MSG_FMT_EDIT,
+            MSG_FORMAT_JSON,
+            EDIT_FLAG_IMPLICIT_COMMIT,
+            RUNNING_DS,
+            EDIT_OPS[op],
+        )
+        mdata += xdata
+        if data is not None:
+            mdata += data.encode("utf-8") + b"\x00"
+        self.send_native_msg(mdata)
+        logging.debug("Sent EDIT %s %s", op, xpath)
+
+        mhdr, mfixed, _ = self.recv_native_msg()
+        assert mhdr[HDR_FIELD_REQ_ID] == req_id
+        assert mhdr[HDR_FIELD_CODE] == MSG_CODE_EDIT_REPLY
+        return bool(mfixed[EDIT_REPLY_FIELD_CHANGED])
+
     def add_notify_select(
         self,
         replace,
@@ -464,6 +511,15 @@ def __parse_args():
     """Parse command-line arguments for the mgmtd client."""
     MPATH = "/var/run/frr/mgmtd_fe.sock"
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--edit",
+        nargs=2,
+        metavar=("OP", "XPATH"),
+        help="edit running at XPATH, committed at once: " + "|".join(EDIT_OPS),
+    )
+    parser.add_argument(
+        "--data", metavar="FILE", help="the JSON data of --edit, read from FILE"
+    )
     parser.add_argument(
         "-l", "--listen", nargs="*", metavar="XPATH", help="xpath[s] to listen for"
     )
@@ -552,6 +608,17 @@ def __main():
     args = __parse_args()
     sock = __server_connect(Path(args.server))
     sess = Session(sock)
+
+    if args.edit:
+        op, xpath = args.edit
+        data = Path(args.data).read_text(encoding="utf-8") if args.data else None
+        try:
+            changed = sess.edit(op, xpath, data)
+        except NativeMessageError as error:
+            # the refusal on stdout, for the caller to read
+            print("REFUSED %s: %s" % (error.error, error.errstr.decode("utf-8")))
+            sys.exit(3)
+        print("CHANGED" if changed else "UNCHANGED")
 
     if args.query:
         # Performa an xpath query

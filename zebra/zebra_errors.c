@@ -734,9 +734,9 @@ static struct log_ref ferr_zebra_err[] = {
 	},
 	{
 		.code = EC_ZEBRA_VRF_MISCONFIGURED,
-		.title = "Duplicate VRF table id detected",
-		.description = "Zebra has detected a situation where there are two vrf devices with the exact same tableid.  This is considered a complete misconfiguration of VRF devices and breaks a fundamental assumption in FRR about how VRF's work",
-		.suggestion = "Use different table id's for the VRF's in question"
+		.title = "VRF device on a table that is not free",
+		.description = "A VRF device names the main table of the default VRF or the table of another VRF. Zebra does not take that table: the VRF stays down until its device names a free table or the other VRF goes",
+		.suggestion = "Give the VRF device a table of its own"
 	},
 	{
 		.code = EC_ZEBRA_SRV6M_UNRELEASED_LOCATOR_CHUNK,

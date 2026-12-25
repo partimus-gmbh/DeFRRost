@@ -74,8 +74,10 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_l2.c \
 	zebra/zebra_l2_bridge_if.c \
 	zebra/zebra_evpn.c \
+	zebra/zebra_evpn_full.c \
 	zebra/zebra_services.c \
 	zebra/zebra_services_model.c \
+	zebra/zebra_services_resolve.c \
 	zebra/zebra_evpn_adv.c \
 	zebra/zebra_evpn_rcv.c \
 	zebra/zebra_evpn_mac.c \
@@ -162,7 +164,9 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_dplane.h \
 	zebra/zebra_errors.h \
 	zebra/zebra_evpn.h \
+	zebra/zebra_evpn_full.h \
 	zebra/zebra_services.h \
+	zebra/zebra_services_resolve.h \
 	zebra/zebra_evpn_base.h \
 	zebra/zebra_evpn_adv.h \
 	zebra/zebra_evpn_rcv.h \
@@ -238,7 +242,6 @@ endif
 nodist_zebra_zebra_SOURCES = \
 	yang/frr-services.yang.c \
 	yang/frr-zebra.yang.c \
-	yang/frr-zebra-route-map.yang.c \
 	# end
 
 zebra_zebra_cumulus_mlag_la_SOURCES = zebra/zebra_mlag_private.c

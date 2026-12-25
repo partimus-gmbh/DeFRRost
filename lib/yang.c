@@ -9,6 +9,7 @@
 #include "darr.h"
 #include "debug.h"
 #include "log.h"
+#include "printfrr.h"
 #include "lib_errors.h"
 #include "yang.h"
 #include "yang_translator.h"
@@ -486,7 +487,7 @@ struct lyd_node *yang_dnode_getf(const struct lyd_node *dnode,
 	char xpath[XPATH_MAXLEN];
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	return yang_dnode_get(dnode, xpath);
@@ -513,7 +514,7 @@ bool yang_dnode_existsf(const struct lyd_node *dnode, const char *xpath_fmt,
 	char xpath[XPATH_MAXLEN];
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	return yang_dnode_exists(dnode, xpath);
@@ -528,7 +529,7 @@ void yang_dnode_iterate(yang_dnode_iter_cb cb, void *arg,
 	struct ly_set *set;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	if (lyd_find_xpath(dnode, xpath, &set)) {
@@ -555,7 +556,7 @@ uint32_t yang_dnode_count(const struct lyd_node *dnode, const char *xpath_fmt,
 	uint32_t count;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	if (lyd_find_xpath(dnode, xpath, &set)) {
@@ -608,7 +609,7 @@ bool yang_dnode_is_defaultf(const struct lyd_node *dnode, const char *xpath_fmt,
 		char xpath[XPATH_MAXLEN];
 
 		va_start(ap, xpath_fmt);
-		vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+		vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 		va_end(ap);
 
 		return yang_dnode_is_default(dnode, xpath);
@@ -832,11 +833,18 @@ LY_ERR yang_config_new_path(struct lyd_node **root, const char *xpath, const cha
 {
 	char target[XPATH_MAXLEN];
 	const char *drop = xpath;
+	struct lyd_node *top = NULL;
+	LY_ERR err;
 
 	if (yang_config_target(xpath, value, target, sizeof(target)))
 		drop = target;
 	yang_dnode_drop_dflt_instance(root, drop);
-	return yang_new_path2(*root, ly_native_ctx, xpath, value, 0, options, NULL, new_node);
+	err = yang_new_path2(*root, ly_native_ctx, xpath, value, 0, options, &top, new_node);
+	if (err)
+		return err;
+	/* a node of a module that sorts first goes before *root */
+	*root = lyd_first_sibling(*root ?: top);
+	return LY_SUCCESS;
 }
 
 LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t options)
@@ -895,7 +903,7 @@ struct yang_data *yang_data_list_find(const struct list *list,
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	for (ALL_LIST_ELEMENTS_RO(list, node, data))
@@ -1495,9 +1503,13 @@ int yang_get_key_preds(char *s, const struct lysc_node *snode, const struct yang
 	ssize_t i = 0;
 
 	LY_FOR_KEYS (snode, skey) {
+		char quote;
+
 		assert(i < keys->num);
-		len2 = snprintf(s + len, space - len, "[%s='%s']", skey->name,
-				keys->key[i]);
+		/* an XPath literal has no escapes: the quote the value lacks */
+		quote = strchr(keys->key[i], '\'') ? '"' : '\'';
+		len2 = snprintf(s + len, space - len, "[%s=%c%s%c]", skey->name, quote,
+				keys->key[i], quote);
 		if (len2 > space - len)
 			len = space;
 		else

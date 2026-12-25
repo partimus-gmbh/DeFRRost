@@ -35,6 +35,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_zebra.h"
+#include "bgpd/bgp_rd_index.h"
 
 #include "tests/bgpd/test_bgp_cli_process.h"
 
@@ -50,12 +51,12 @@ void cli_process_startup(void)
 	zprivs_init(&bgpd_privs);
 
 	master = event_master_create(NULL);
-	nb_init(master, NULL, 0, false, false);
+	nb_init(master, NULL, 0, false);
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	bgp_option_set(BGP_OPT_NO_LISTEN);
 	vrf_init(NULL, NULL, NULL, NULL);
 	frr_pthread_init();
-	bgp_init(0);
+	bgp_init();
 	bgp_pthreads_run();
 }
 
@@ -89,7 +90,7 @@ void cli_process_shutdown(void)
 	vrf_terminate();
 	bgp_zebra_destroy();
 
-	bf_free(bm->rd_idspace);
+	bgp_rd_index_finish();
 	list_delete(&bm->bgp);
 	list_delete(&bm->addresses);
 	memset(bm, 0, sizeof(*bm));

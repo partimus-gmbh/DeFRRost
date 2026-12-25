@@ -12,6 +12,9 @@
 #include "sockunion.h"
 #include "buffer.h"
 #include "log.h"
+#include "darr.h"
+#include "policy_hold.h"
+#include "policy_hold_engines.h"
 #include "routemap.h"
 #include "libfrr.h"
 #include "northbound_cli.h"
@@ -59,6 +62,40 @@ static struct access_master *access_master_get(afi_t afi)
 	else if (afi == AFI_L2VPN)
 		return &access_master_mac;
 	return NULL;
+}
+
+static afi_t access_master_afi(const struct access_master *master)
+{
+	if (master == &access_master_ipv4)
+		return AFI_IP;
+	if (master == &access_master_ipv6)
+		return AFI_IP6;
+	return AFI_L2VPN;
+}
+
+/* The lists deleted under the policy hold, until their delete hook ran. */
+static struct access_list **access_kept;
+
+/*
+ * The daemon's hooks of a list. Under the policy hold they record the
+ * list instead: the hold calls them once per list when it ends.
+ */
+static void access_hook_add(struct access_list *access)
+{
+	if (policy_hold_active())
+		policy_hold_record(POLICY_ACCESS_LIST, access_master_afi(access->master),
+				   access->name);
+	else if (access->master->add_hook)
+		access->master->add_hook(access);
+}
+
+static void access_hook_delete(struct access_list *access)
+{
+	if (policy_hold_active())
+		policy_hold_record(POLICY_ACCESS_LIST, access_master_afi(access->master),
+				   access->name);
+	else if (access->master->delete_hook)
+		access->master->delete_hook(access);
 }
 
 /* Allocate new filter structure. */
@@ -303,6 +340,14 @@ void access_list_delete(struct access_list *access)
 
 	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_DELETED);
 
+	if (policy_hold_active()) {
+		access_hook_delete(access);
+		access->head = access->tail = NULL;
+		access->next = access->prev = NULL;
+		*darr_append(access_kept) = access;
+		return;
+	}
+
 	if (master->delete_hook)
 		master->delete_hook(access);
 
@@ -311,6 +356,37 @@ void access_list_delete(struct access_list *access)
 	XFREE(MTYPE_TMP, access->remark);
 
 	access_list_free(access);
+}
+
+void access_list_hold_release(int afi, const char *name)
+{
+	struct access_list *live = access_list_lookup(afi, name);
+	struct access_master *master = access_master_get(afi);
+	struct access_list *kept = NULL;
+	uint i;
+
+	for (i = 0; i < darr_len(access_kept); i++)
+		if (access_kept[i]->master == master && !strcmp(access_kept[i]->name, name)) {
+			kept = access_kept[i];
+			darr_remove(access_kept, i);
+			break;
+		}
+
+	if (live) {
+		if (master->add_hook)
+			master->add_hook(live);
+	} else if (kept) {
+		if (master->delete_hook)
+			master->delete_hook(kept);
+	}
+
+	if (kept) {
+		XFREE(MTYPE_ACCESS_LIST_STR, kept->name);
+		XFREE(MTYPE_TMP, kept->remark);
+		access_list_free(kept);
+	}
+	if (!darr_len(access_kept))
+		darr_free(access_kept);
 }
 
 /* Insert new access list to list of access_list.  Each access_list
@@ -508,10 +584,6 @@ static struct filter *filter_seq_check(struct access_list *access,
 void access_list_filter_delete(struct access_list *access,
 			       struct filter *filter)
 {
-	struct access_master *master;
-
-	master = access->master;
-
 	if (filter->next)
 		filter->next->prev = filter->prev;
 	else
@@ -526,8 +598,7 @@ void access_list_filter_delete(struct access_list *access,
 
 	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_DELETED);
 	/* Run hook function. */
-	if (master->delete_hook)
-		(*master->delete_hook)(access);
+	access_hook_delete(access);
 }
 
 /* Add new filter to the end of specified access_list. */
@@ -580,8 +651,7 @@ void access_list_filter_add(struct access_list *access,
 void access_list_filter_update(struct access_list *access)
 {
 	/* Run hook function. */
-	if (access->master->add_hook)
-		(*access->master->add_hook)(access);
+	access_hook_add(access);
 	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_ADDED);
 }
 
@@ -912,12 +982,6 @@ static void config_write_access_zebra(struct vty *vty, struct filter *mfilter,
 	}
 }
 
-static struct cmd_node access_mac_node = {
-	.name = "MAC access list",
-	.node = ACCESS_MAC_NODE,
-	.prompt = "",
-};
-
 static void access_list_reset_mac(void)
 {
 	struct access_list *access;
@@ -940,33 +1004,8 @@ static void access_list_reset_mac(void)
 /* Install vty related command. */
 static void access_list_init_mac(void)
 {
-	install_node(&access_mac_node);
-
 	install_element(ENABLE_NODE, &show_mac_access_list_cmd);
 	install_element(ENABLE_NODE, &show_mac_access_list_name_cmd);
-}
-
-/* Access-list node. */
-static int config_write_access(struct vty *vty);
-static struct cmd_node access_node = {
-	.name = "ipv4 access list",
-	.node = ACCESS_NODE,
-	.prompt = "",
-	.config_write = config_write_access,
-};
-
-static int config_write_access(struct vty *vty)
-{
-	struct lyd_node *dnode;
-	int written = 0;
-
-	dnode = yang_dnode_get(running_config->dnode, "/frr-filter:lib");
-	if (dnode) {
-		nb_cli_show_dnode_cmds(vty, dnode, false);
-		written = 1;
-	}
-
-	return written;
 }
 
 static void access_list_reset_ipv4(void)
@@ -991,8 +1030,6 @@ static void access_list_reset_ipv4(void)
 /* Install vty related command. */
 static void access_list_init_ipv4(void)
 {
-	install_node(&access_node);
-
 	install_element(ENABLE_NODE, &show_ip_access_list_cmd);
 	install_element(ENABLE_NODE, &show_ip_access_list_name_cmd);
 }
@@ -1013,12 +1050,6 @@ static void access_list_autocomplete_afi(afi_t afi, vector comps,
 		vector_set(comps, XSTRDUP(MTYPE_COMPLETION, access->name));
 	}
 }
-
-static struct cmd_node access_ipv6_node = {
-	.name = "ipv6 access list",
-	.node = ACCESS_IPV6_NODE,
-	.prompt = "",
-};
 
 static void access_list_autocomplete(vector comps, struct cmd_token *token)
 {
@@ -1074,8 +1105,6 @@ static void access_list_reset_ipv6(void)
 
 static void access_list_init_ipv6(void)
 {
-	install_node(&access_ipv6_node);
-
 	install_element(ENABLE_NODE, &show_ipv6_access_list_cmd);
 	install_element(ENABLE_NODE, &show_ipv6_access_list_name_cmd);
 }
@@ -1087,11 +1116,7 @@ void access_list_init_new(bool in_backend)
 	access_list_init_ipv4();
 	access_list_init_ipv6();
 	access_list_init_mac();
-
-	if (!in_backend) {
-		/* we do not want to handle config commands in the backend */
-		filter_cli_init();
-	}
+	policy_hold_engine_set(POLICY_ACCESS_LIST, true);
 }
 
 void access_list_init(void)
@@ -1104,4 +1129,11 @@ void access_list_reset(void)
 	access_list_reset_ipv4();
 	access_list_reset_ipv6();
 	access_list_reset_mac();
+}
+
+void access_list_terminate(void)
+{
+	access_list_add_hook(NULL);
+	access_list_delete_hook(NULL);
+	access_list_reset();
 }

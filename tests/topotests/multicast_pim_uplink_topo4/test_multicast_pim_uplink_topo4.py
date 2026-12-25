@@ -167,7 +167,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Don"t run this test if we have any failure.
     if tgen.routers_have_failure():
@@ -436,8 +436,12 @@ def test_mroute_with_igmp_static_groups_p0(request):
         "r1": {
             "igmp": {
                 "interfaces": {
-                    intf_r1_i1: {"igmp": {"version": "2", "static-group": IGMP_JOIN_RANGE_1}},
-                    intf_r1_i2: {"igmp": {"version": "2", "static-group": IGMP_JOIN_RANGE_1}},
+                    intf_r1_i1: {
+                        "igmp": {"version": "2", "static-group": IGMP_JOIN_RANGE_1}
+                    },
+                    intf_r1_i2: {
+                        "igmp": {"version": "2", "static-group": IGMP_JOIN_RANGE_1}
+                    },
                 }
             }
         }
@@ -625,7 +629,9 @@ def test_igmp_static_group_with_reserved_address_p0(request):
         "r1": {
             "igmp": {
                 "interfaces": {
-                    intf_r1_i1: {"igmp": {"version": "2", "statig-group": IGMP_JOIN_RANGE_2}}
+                    intf_r1_i1: {
+                        "igmp": {"version": "2", "statig-group": IGMP_JOIN_RANGE_2}
+                    }
                 }
             }
         }
@@ -686,7 +692,9 @@ def test_remove_add_igmp_static_groups_p1(request):
         "r1": {
             "igmp": {
                 "interfaces": {
-                    intf_r1_i1: {"igmp": {"version": "2", "static-group": IGMP_JOIN_RANGE_1}}
+                    intf_r1_i1: {
+                        "igmp": {"version": "2", "static-group": IGMP_JOIN_RANGE_1}
+                    }
                 }
             }
         }

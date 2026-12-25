@@ -12,6 +12,8 @@ import platform
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
+from lib.policy_model import running
 from lib.topolog import logger
 from lib.common_config import step, write_test_header
 
@@ -68,6 +70,11 @@ def teardown_module():
     "Teardown the pytest environment"
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def route_maps(r1):
+    "The names of the route-maps in mgmtd's running data."
+    return [m["name"] for m in running(r1, "frr-route-map:lib").get("route-map", [])]
 
 
 def check_show_running(r1, present=None, absent=None):
@@ -188,7 +195,26 @@ def test_zebra_urib_import(request):
         """
         conf term
          no ipv6 import-table 10 distance 123
-         route-map IMPORT6-FILTER permit 10
+        """
+    )
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "IMPORT6-FILTER",
+                        "entry": [{"sequence": 10, "action": "permit"}],
+                    }
+                ]
+            }
+        },
+    )
+    r1.vtysh_cmd(
+        """
+        conf term
          ipv6 import-table 10 distance 123 route-map IMPORT6-FILTER
         """
     )
@@ -201,32 +227,32 @@ def test_zebra_urib_import(request):
     test_func = partial(
         check_show_running,
         r1,
-        present=[
-            "route-map IMPORT6-FILTER permit 10",
-            "ipv6 import-table 10 distance 123 route-map IMPORT6-FILTER",
-        ],
+        present=["ipv6 import-table 10 distance 123 route-map IMPORT6-FILTER"],
     )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
+    assert "IMPORT6-FILTER" in route_maps(
+        r1
+    ), "route-map IMPORT6-FILTER not in mgmtd's running data"
 
     r1.vtysh_cmd(
         """
         conf term
          no ipv6 import-table 10 route-map IMPORT6-FILTER
-         no route-map IMPORT6-FILTER
         """
     )
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='IMPORT6-FILTER']")
 
     test_func = partial(
         check_show_running,
         r1,
-        absent=[
-            "ipv6 import-table 10 distance 123 route-map IMPORT6-FILTER",
-            "route-map IMPORT6-FILTER permit 10",
-        ],
+        absent=["ipv6 import-table 10 distance 123 route-map IMPORT6-FILTER"],
     )
     _, result = topotest.run_and_expect(test_func, None)
     assert result is None, result
+    assert "IMPORT6-FILTER" not in route_maps(
+        r1
+    ), "route-map IMPORT6-FILTER in mgmtd's running data"
 
 
 def test_zebra_mrib_import(request):

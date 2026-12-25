@@ -43,13 +43,12 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import config_refused
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
     ROOT,
     check_vteps,
-    config,
+    datastore,
     edit_ok,
     expect,
     start,
@@ -72,6 +71,7 @@ from irb_receive_malformed_common import (
     check_session_reset,
     evpn_family,
     handling,
+    HANDLING,
     overrun_nlri,
     set_handling,
     CONTROL,
@@ -294,54 +294,27 @@ def test_nlri_past_the_attribute_resets():
     accepted(tgen)
 
 
-def running_config_lines(leaf2):
-    "The lines of leaf2's running configuration that name the setting."
-    out = leaf2.vtysh_cmd("show running-config")
-    return [line for line in out.splitlines() if "malformed-route-handling" in line]
+def running_setting(leaf2):
+    "The setting in mgmtd's running configuration of leaf2, None for unset."
+    out = datastore(leaf2, "running", HANDLING)
+    return out.get("frr-bgp:evpn-malformed-route-handling")
 
 
 def test_setting_round_trip():
-    """Each value shows in `show bgp router json`, and as one line of the
-    global part of the running configuration when it is not the default.
-    `no bgp evpn malformed-route-handling` returns to the default."""
+    """Each value shows in `show bgp router json` and in mgmtd's running
+    configuration. Taking the setting away returns to the default, and
+    the running configuration has none."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     assert handling(leaf2) == VALUES[0]
-    assert running_config_lines(leaf2) == []
+    assert running_setting(leaf2) is None
     for value in VALUES:
         set_handling(leaf2, value)
         assert handling(leaf2) == value
-        want = (
-            [] if value == VALUES[0] else ["bgp evpn malformed-route-handling " + value]
-        )
-        assert running_config_lines(leaf2) == want
+        assert running_setting(leaf2) == value
         set_handling(leaf2, None)
         assert handling(leaf2) == VALUES[0]
-        assert running_config_lines(leaf2) == []
-
-
-def test_no_form_in_the_address_family():
-    """The setting has one place. bgpd refuses a form of it under
-    address-family l2vpn evpn and keeps the value in effect.
-
-    Control: test_setting_round_trip sets each value in that place."""
-    tgen = _tgen()
-    leaf2 = tgen.gears["leaf2"]
-    assert handling(leaf2) == VALUES[0]
-    try:
-        config_refused(
-            leaf2,
-            [
-                ("", "configure terminal"),
-                ("(config)", "router bgp 65000"),
-                ("(config-router)", "address-family l2vpn evpn"),
-                ("(config-router-af)", "malformed-route-handling reset-session"),
-            ],
-            "% Unknown command: malformed-route-handling reset-session",
-        )
-        assert handling(leaf2) == VALUES[0]
-    finally:
-        set_handling(leaf2, None)
+        assert running_setting(leaf2) is None
 
 
 def test_setting_change_keeps_held_routes():

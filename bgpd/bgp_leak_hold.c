@@ -1,0 +1,640 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/* The leak hold, see bgp_leak_hold.h. */
+
+#include <zebra.h>
+
+#include "frrevent.h"
+#include "linklist.h"
+#include "memory.h"
+#include "prefix.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_clear.h"
+#include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_leak_hold.h"
+#include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_session_hold.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vpn_cfg.h"
+#include "bgpd/bgp_vpn_label.h"
+
+/* What the release does for one (instance, family). */
+struct vpn_leak_hold_rec {
+	/*
+	 * The instance: its address, and its generation, which tells it from
+	 * a later instance at the same address (one ended inside the hold and
+	 * another was made). The address is read only after it was found in
+	 * bm->bgp with that generation (vpn_leak_hold_rec_alive()).
+	 */
+	struct bgp *bgp;
+	uint64_t generation;
+	afi_t afi;
+	/* the directions to install, bit (1 << dir) */
+	uint8_t install;
+	/*
+	 * The prefixes of the unicast table whose routes are to be exported
+	 * one by one (struct prefix, copies), where the family is not
+	 * installed whole: a one-route edit records its route, not the family.
+	 */
+	struct list *routes;
+	/* what the SNMP statistics follow (vpn_leak_hold_note_snmp()) */
+	bool snmp_switched;
+	bool snmp_label;
+};
+
+/* A path of the VPN table whose import into the VRFs was held. */
+struct vpn_leak_hold_vpn_route {
+	struct prefix_rd prd;
+	struct prefix p;
+};
+
+static int vpn_leak_hold_depth;
+static struct list *vpn_leak_hold_recs;
+/*
+ * Per family: the VPN paths whose import into
+ * the VRFs was held (struct vpn_leak_hold_vpn_route; NULL: none), and that
+ * the interest in VPN routes may have shrunk (the prune is due).
+ */
+static struct list *vpn_leak_hold_vpn_routes[AFI_MAX];
+static bool vpn_leak_prune_due[AFI_MAX];
+static struct event *vpn_leak_prune_ev;
+
+/*
+ * Per family, the interest in VPN routes when the
+ * outermost hold was taken: the import route-targets of every instance
+ * that imported then (copies, struct ecommunity; NULL: none), and whether
+ * the default instance retained every VPN route then.
+ */
+static struct list *vpn_leak_hold_interest[AFI_MAX];
+static bool vpn_leak_hold_interest_all[AFI_MAX];
+
+/*
+ * The instances whose import from the VPN table counts for what the
+ * default instance keeps: as vpn_leak_to_vrf_no_retain_filter_check()
+ * asks, an instance that ends has none.
+ */
+static bool vpn_leak_interested(struct bgp *bgp, afi_t afi)
+{
+	/* a named import takes no route of a peer (as the filter) */
+	return !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
+	       !CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT) &&
+	       vpn_leak_from_vpn_active(bgp, afi, NULL);
+}
+
+static void vpn_leak_interest_free(afi_t afi)
+{
+	struct ecommunity *ecom;
+	struct listnode *node;
+
+	if (!vpn_leak_hold_interest[afi])
+		return;
+	for (ALL_LIST_ELEMENTS_RO(vpn_leak_hold_interest[afi], node, ecom))
+		ecommunity_free(&ecom);
+	list_delete(&vpn_leak_hold_interest[afi]);
+}
+
+static void vpn_leak_interest_take(void)
+{
+	struct bgp *bgp_vpn = bgp_get_default();
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		vpn_leak_hold_interest_all[afi] = bgp_vpn &&
+						  CHECK_FLAG(bgp_vpn->af_flags[afi][SAFI_MPLS_VPN],
+							     BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+		vpn_leak_interest_free(afi);
+		vpn_leak_hold_interest[afi] = list_new();
+		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+			if (vpn_leak_interested(bgp, afi))
+				listnode_add(vpn_leak_hold_interest[afi],
+					     ecommunity_dup(
+						     bgp->vpn_policy[afi]
+							     .rtlist[BGP_VPN_POLICY_DIR_FROMVPN]));
+	}
+}
+
+/* One route-target value of unit size unit was in the interest of afi at the take. */
+static bool vpn_leak_interest_had(afi_t afi, uint8_t *val, uint8_t unit)
+{
+	struct ecommunity *ecom;
+	struct listnode *node;
+
+	if (!vpn_leak_hold_interest[afi])
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(vpn_leak_hold_interest[afi], node, ecom))
+		if (ecom->unit_size == unit && ecommunity_include_one(ecom, val))
+			return true;
+	return false;
+}
+
+/*
+ * The interest of afi grew over the whole hold: the default instance does
+ * not retain every VPN route, did not at the take either, and an instance
+ * imports now a route-target that no instance imported at the take. Only
+ * then can a route the peers sent have been dropped at its receipt
+ * (vpn_leak_to_vrf_no_retain_filter_check()) that is wanted now: the
+ * inbound replay of the VPN family is due. An edit that changes no
+ * interest (a route-target staged where nothing imports, one moved from
+ * one importer to another, a removal, a route-map, an RD) replays nothing,
+ * and resets no peer that could only be reset (bgp_peer_in_replay()).
+ */
+static bool vpn_leak_interest_grew(struct bgp *bgp_vpn, afi_t afi)
+{
+	struct ecommunity *ecom;
+	struct listnode *node;
+	struct bgp *bgp;
+	uint32_t i;
+
+	if (CHECK_FLAG(bgp_vpn->af_flags[afi][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL) ||
+	    vpn_leak_hold_interest_all[afi])
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (!vpn_leak_interested(bgp, afi))
+			continue;
+		ecom = bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_FROMVPN];
+		for (i = 0; i < ecom->size; i++)
+			if (!vpn_leak_interest_had(afi, ecom->val + i * ecom->unit_size,
+						   ecom->unit_size))
+				return true;
+	}
+	return false;
+}
+
+/*
+ * The export route-targets of every VRF
+ * instance per family when the outermost hold was taken: what accept-own
+ * read before anything of the hold was written.
+ */
+struct vpn_leak_export_snap {
+	struct bgp *bgp;
+	uint64_t generation;
+	afi_t afi;
+	/* a copy, NULL: none */
+	struct ecommunity *rt;
+};
+
+static struct list *vpn_leak_export_snaps;
+
+/* An instance whose export route-targets accept-own reads: a VRF that does not end. */
+static bool vpn_leak_export_counts(const struct bgp *bgp)
+{
+	return bgp->inst_type == BGP_INSTANCE_TYPE_VRF &&
+	       !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+}
+
+/* The instance of snap still runs and counts (the generation as vpn_leak_hold_rec_alive()). */
+static bool vpn_leak_export_alive(const struct vpn_leak_export_snap *snap)
+{
+	return listnode_lookup(bm->bgp, snap->bgp) != NULL &&
+	       snap->bgp->generation == snap->generation && vpn_leak_export_counts(snap->bgp);
+}
+
+static void vpn_leak_export_free(void)
+{
+	struct vpn_leak_export_snap *snap;
+	struct listnode *node;
+
+	if (!vpn_leak_export_snaps)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(vpn_leak_export_snaps, node, snap)) {
+		if (snap->rt)
+			ecommunity_free(&snap->rt);
+		XFREE(MTYPE_TMP, snap);
+	}
+	list_delete(&vpn_leak_export_snaps);
+}
+
+static void vpn_leak_export_take(void)
+{
+	struct vpn_leak_export_snap *snap;
+	struct ecommunity *ecom;
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+
+	vpn_leak_export_free();
+	vpn_leak_export_snaps = list_new();
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (!vpn_leak_export_counts(bgp))
+			continue;
+		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+			snap = XCALLOC(MTYPE_TMP, sizeof(*snap));
+			snap->bgp = bgp;
+			snap->generation = bgp->generation;
+			snap->afi = afi;
+			ecom = bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN];
+			snap->rt = ecom ? ecommunity_dup(ecom) : NULL;
+			listnode_add(vpn_leak_export_snaps, snap);
+		}
+	}
+}
+
+bool vpn_leak_held(void)
+{
+	return vpn_leak_hold_depth > 0;
+}
+
+void vpn_leak_hold_take(void)
+{
+	if (vpn_leak_hold_depth++ == 0 && !vpn_leak_hold_recs)
+		vpn_leak_hold_recs = list_new();
+	/* the interest before anything of the hold is written */
+	if (vpn_leak_hold_depth == 1) {
+		vpn_leak_interest_take();
+		vpn_leak_export_take();
+	}
+}
+
+static struct vpn_leak_hold_rec *vpn_leak_hold_rec_get(struct bgp *bgp, afi_t afi)
+{
+	struct vpn_leak_hold_rec *rec;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(vpn_leak_hold_recs, node, rec))
+		if (rec->bgp == bgp && rec->generation == bgp->generation && rec->afi == afi)
+			return rec;
+
+	rec = XCALLOC(MTYPE_TMP, sizeof(*rec));
+	rec->bgp = bgp;
+	rec->generation = bgp->generation;
+	rec->afi = afi;
+	listnode_add(vpn_leak_hold_recs, rec);
+	return rec;
+}
+
+void vpn_leak_hold_note(struct bgp *bgp, afi_t afi, enum vpn_policy_direction dir, bool install,
+			bool shrinks)
+{
+	struct vpn_leak_hold_rec *rec;
+
+	if (!vpn_leak_held() || afi >= AFI_MAX)
+		return;
+	rec = vpn_leak_hold_rec_get(bgp, afi);
+	if (install)
+		rec->install |= 1 << dir;
+	/* the prune is the family's, see vpn_leak_interest_shrinks() */
+	if (shrinks && dir == BGP_VPN_POLICY_DIR_FROMVPN)
+		vpn_leak_interest_shrinks(afi);
+}
+
+bool vpn_leak_hold_note_snmp(struct bgp *bgp, afi_t afi, bool switched, bool label)
+{
+	struct vpn_leak_hold_rec *rec;
+
+	if (!vpn_leak_held() || afi >= AFI_MAX)
+		return false;
+	rec = vpn_leak_hold_rec_get(bgp, afi);
+	rec->snmp_switched |= switched;
+	rec->snmp_label |= label;
+	return true;
+}
+
+void vpn_leak_hold_note_route(struct bgp *bgp, afi_t afi, const struct prefix *p)
+{
+	struct vpn_leak_hold_rec *rec;
+	struct prefix *copy;
+
+	if (!vpn_leak_held() || afi >= AFI_MAX)
+		return;
+	rec = vpn_leak_hold_rec_get(bgp, afi);
+	/* the family is installed whole at the release: that covers the route */
+	if (CHECK_FLAG(rec->install, 1 << BGP_VPN_POLICY_DIR_TOVPN))
+		return;
+	if (!rec->routes)
+		rec->routes = list_new();
+	copy = XCALLOC(MTYPE_TMP, sizeof(*copy));
+	prefix_copy(copy, p);
+	listnode_add(rec->routes, copy);
+}
+
+void vpn_leak_hold_note_vpn_route(afi_t afi, const struct prefix_rd *prd, const struct prefix *p)
+{
+	struct vpn_leak_hold_vpn_route *route;
+
+	if (!vpn_leak_held() || afi >= AFI_MAX || !prd)
+		return;
+	if (!vpn_leak_hold_vpn_routes[afi])
+		vpn_leak_hold_vpn_routes[afi] = list_new();
+	route = XCALLOC(MTYPE_TMP, sizeof(*route));
+	route->prd = *prd;
+	prefix_copy(&route->p, p);
+	listnode_add(vpn_leak_hold_vpn_routes[afi], route);
+}
+
+/* The prune of the VPN table of afi with the interest every instance has now. */
+static void vpn_leak_prune(afi_t afi)
+{
+	struct bgp *bgp_vpn = bgp_get_default();
+
+	if (!bgp_vpn ||
+	    CHECK_FLAG(bgp_vpn->af_flags[afi][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL))
+		return;
+	vpn_leak_no_retain(bgp_vpn, bgp_vpn, afi);
+}
+
+/* The prunes that are due. */
+static void vpn_leak_prune_due_run(void)
+{
+	afi_t afi;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		if (!vpn_leak_prune_due[afi])
+			continue;
+		vpn_leak_prune_due[afi] = false;
+		vpn_leak_prune(afi);
+	}
+}
+
+static void vpn_leak_prune_event(struct event *event)
+{
+	/* a hold taken since runs them at its release */
+	if (!vpn_leak_held())
+		vpn_leak_prune_due_run();
+}
+
+void vpn_leak_interest_shrinks(afi_t afi)
+{
+	if (afi >= AFI_MAX)
+		return;
+	vpn_leak_prune_due[afi] = true;
+	if (!vpn_leak_held() && bm->master)
+		event_add_event(bm->master, vpn_leak_prune_event, NULL, 0, &vpn_leak_prune_ev);
+}
+
+/* The held exports of single routes of rec: every path of each prefix. */
+static void vpn_leak_hold_install_routes(const struct vpn_leak_hold_rec *rec, struct bgp *bgp_vpn)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct listnode *node;
+	struct prefix *p;
+
+	if (!rec->routes || CHECK_FLAG(rec->install, 1 << BGP_VPN_POLICY_DIR_TOVPN))
+		return;
+	for (ALL_LIST_ELEMENTS_RO(rec->routes, node, p)) {
+		dest = bgp_node_lookup(rec->bgp->rib[rec->afi][SAFI_UNICAST], p);
+		if (!dest)
+			continue;
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			vpn_leak_from_vrf_update(bgp_vpn, rec->bgp, pi);
+		bgp_dest_unlock_node(dest);
+	}
+}
+
+/* The held imports of the VPN paths of one family: every path of each (RD, prefix). */
+static void vpn_leak_hold_import_vpn_routes(struct list *routes, afi_t afi, struct bgp *bgp_vpn)
+{
+	struct vpn_leak_hold_vpn_route *route;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct listnode *node;
+	struct peer *orig_peer;
+
+	for (ALL_LIST_ELEMENTS_RO(routes, node, route)) {
+		dest = bgp_safi_node_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], SAFI_MPLS_VPN,
+					    &route->p, &route->prd);
+		if (!dest)
+			continue;
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			/* as vpn_leak_to_vrf_update_all() hands it */
+			orig_peer = pi->peer;
+			if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->peer_orig)
+				orig_peer = pi->extra->vrfleak->peer_orig;
+			vpn_leak_to_vrf_update(bgp_vpn, pi, &route->prd, orig_peer);
+		}
+		bgp_dest_unlock_node(dest);
+	}
+}
+
+static void vpn_leak_hold_routes_free(struct list **routes)
+{
+	struct listnode *node;
+	void *route;
+
+	if (!*routes)
+		return;
+	for (ALL_LIST_ELEMENTS_RO(*routes, node, route))
+		XFREE(MTYPE_TMP, route);
+	list_delete(routes);
+}
+
+/*
+ * The instance of the record still runs: it is in bm->bgp (one that ended
+ * is not) with the generation of the record (a later instance at its
+ * address has another), and its deletion has not begun.
+ */
+static bool vpn_leak_hold_rec_alive(const struct vpn_leak_hold_rec *rec)
+{
+	return listnode_lookup(bm->bgp, rec->bgp) != NULL &&
+	       rec->bgp->generation == rec->generation &&
+	       !CHECK_FLAG(rec->bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+}
+
+static bool vpn_leak_hold_rt_same(const struct ecommunity *a, const struct ecommunity *b)
+{
+	if (!a || !b)
+		return a == b;
+	return ecommunity_cmp(a, b);
+}
+
+/*
+ * The export route-targets that accept-own reads
+ * (bgp_accept_own_eligible()) changed in afi over the whole hold: a VRF
+ * instance that runs now has others than at the take, one made in the
+ * hold has some, or one that had some ended. Compared with the take
+ * (vpn_leak_export_take()), not with an instance's first record: a writer
+ * that sets the route-targets before it records (the first `import vrf`
+ * of a source) would look unchanged, and a reflected route refused before
+ * would stay refused.
+ */
+static bool vpn_leak_accept_own_changed(afi_t afi)
+{
+	struct vpn_leak_export_snap *snap;
+	struct listnode *node, *snode;
+	struct bgp *bgp;
+	bool found;
+
+	for (ALL_LIST_ELEMENTS_RO(vpn_leak_export_snaps, snode, snap)) {
+		if (snap->afi != afi)
+			continue;
+		bgp = vpn_leak_export_alive(snap) ? snap->bgp : NULL;
+		if (!vpn_leak_hold_rt_same(snap->rt,
+					   bgp ? bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN]
+					       : NULL))
+			return true;
+	}
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (!vpn_leak_export_counts(bgp) ||
+		    !bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN])
+			continue;
+		found = false;
+		for (ALL_LIST_ELEMENTS_RO(vpn_leak_export_snaps, snode, snap))
+			if (snap->afi == afi && snap->bgp == bgp &&
+			    snap->generation == bgp->generation)
+				found = true;
+		if (!found)
+			return true;
+	}
+	return false;
+}
+
+/* The installs of dir: the default instance first, then the others in their order. */
+static void vpn_leak_hold_install(struct list *recs, enum vpn_policy_direction dir,
+				  struct bgp *bgp_vpn)
+{
+	struct vpn_leak_hold_rec *rec;
+	struct listnode *node;
+	int pass;
+
+	for (pass = 0; pass < 2; pass++)
+		for (ALL_LIST_ELEMENTS_RO(recs, node, rec)) {
+			if ((pass == 0) != (rec->bgp == bgp_vpn))
+				continue;
+			if (!vpn_leak_hold_rec_alive(rec))
+				continue;
+			/* the single routes of an export not installed whole */
+			if (dir == BGP_VPN_POLICY_DIR_TOVPN && bgp_vpn)
+				vpn_leak_hold_install_routes(rec, bgp_vpn);
+			if (!CHECK_FLAG(rec->install, 1 << dir))
+				continue;
+			/*
+			 * an import is installed from what the
+			 * VPN table holds; the replay of the peers is the
+			 * family's, decided by the interest over the whole hold
+			 * (vpn_leak_interest_grew()), not one per import
+			 */
+			if (dir == BGP_VPN_POLICY_DIR_FROMVPN) {
+				if (bgp_vpn)
+					vpn_leak_to_vrf_update_all(rec->bgp, bgp_vpn, rec->afi);
+				continue;
+			}
+			vpn_leak_postchange(dir, rec->afi, bgp_vpn, rec->bgp);
+		}
+}
+
+/* The SNMP statistics follow the final policy of each instance, once. */
+static void vpn_leak_hold_snmp_follow(struct list *recs)
+{
+	struct vpn_leak_hold_rec *rec, *other;
+	struct listnode *node, *onode;
+	bool switched, label;
+
+	for (ALL_LIST_ELEMENTS_RO(recs, node, rec)) {
+		switched = rec->snmp_switched;
+		label = rec->snmp_label;
+		if ((!switched && !label) || !vpn_leak_hold_rec_alive(rec))
+			continue;
+		for (ALL_LIST_ELEMENTS_RO(recs, onode, other)) {
+			if (other == rec || other->bgp != rec->bgp ||
+			    other->generation != rec->generation)
+				continue;
+			switched |= other->snmp_switched;
+			label |= other->snmp_label;
+			other->snmp_switched = other->snmp_label = false;
+		}
+		bgp_vpn_snmp_follow(rec->bgp, switched, label);
+	}
+}
+
+void vpn_leak_hold_release(void)
+{
+	struct list *recs = vpn_leak_hold_recs;
+	struct bgp *bgp_vpn = bgp_get_default();
+	struct list *vpn_routes[AFI_MAX];
+	struct vpn_leak_hold_rec *rec;
+	struct listnode *node, *pnode;
+	struct peer *peer;
+	afi_t afi;
+	bool rt_changed[AFI_MAX] = {};
+
+	assert(vpn_leak_hold_depth > 0);
+	if (--vpn_leak_hold_depth > 0)
+		return;
+
+	/* the release publishes: nothing below is held */
+	vpn_leak_hold_recs = NULL;
+	memcpy(vpn_routes, vpn_leak_hold_vpn_routes, sizeof(vpn_routes));
+	memset(vpn_leak_hold_vpn_routes, 0, sizeof(vpn_leak_hold_vpn_routes));
+	/*
+	 * but every inbound replay it asks for is one act per peer and family:
+	 * the soft clears of the import installs and the accept-own replay are
+	 * recorded in the session hold and done once at its release, after the
+	 * prune (a caller that holds the sessions already, the model's apply,
+	 * gets them at its release).
+	 */
+	bgp_session_hold();
+
+	/*
+	 * 0. where the export route-targets that
+	 * accept-own reads changed: the cached accept-own routes they no
+	 * longer admit go before anything is imported (the replay of 3 asks
+	 * the peers for what they admit now, after the import walk)
+	 */
+	for (afi = AFI_IP; afi < AFI_MAX && bgp_vpn; afi++) {
+		rt_changed[afi] = vpn_leak_accept_own_changed(afi);
+		if (rt_changed[afi])
+			vpn_leak_accept_own_recheck(bgp_vpn, afi);
+	}
+	vpn_leak_export_free();
+
+	/* 1. installs: to the VPN table, then from it */
+	vpn_leak_hold_install(recs, BGP_VPN_POLICY_DIR_TOVPN, bgp_vpn);
+	vpn_leak_hold_install(recs, BGP_VPN_POLICY_DIR_FROMVPN, bgp_vpn);
+	/* the peers asked again where the interest grew, once per family */
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		if (bgp_vpn && vpn_leak_interest_grew(bgp_vpn, afi))
+			bgp_clear_soft_in(bgp_vpn, afi, SAFI_MPLS_VPN);
+		vpn_leak_interest_free(afi);
+	}
+	/* the held imports of single VPN paths, not the table */
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		if (vpn_routes[afi] && bgp_vpn)
+			vpn_leak_hold_import_vpn_routes(vpn_routes[afi], afi, bgp_vpn);
+		vpn_leak_hold_routes_free(&vpn_routes[afi]);
+	}
+
+	/*
+	 * the VRF label in zebra follows the
+	 * final policy of every family the hold saw, also one whose export
+	 * was switched off (no install ran for it): what zebra should hold is
+	 * computed and sent where it differs
+	 */
+	for (ALL_LIST_ELEMENTS_RO(recs, node, rec))
+		if (vpn_leak_hold_rec_alive(rec))
+			bgp_vpn_label_zebra_reconcile(rec->bgp, rec->afi);
+
+	/*
+	 * 2. the prune, with the final interest of every instance: per family
+	 * wherever an import lost interest, also of an
+	 * instance that ended inside the hold
+	 */
+	vpn_leak_prune_due_run();
+
+	for (afi = AFI_IP; afi < AFI_MAX && bgp_vpn; afi++) {
+		/* 3. accept-own reads the export route-targets of VRF instances (0.) */
+		if (!rt_changed[afi])
+			continue;
+		for (ALL_LIST_ELEMENTS_RO(bgp_vpn->peer, pnode, peer))
+			if (peer->afc[afi][SAFI_MPLS_VPN] &&
+			    CHECK_FLAG(peer->af_flags[afi][SAFI_MPLS_VPN], PEER_FLAG_ACCEPT_OWN))
+				bgp_peer_in_replay(peer, afi, SAFI_MPLS_VPN, false);
+	}
+
+	/* 4. the SNMP statistics of every instance follow its final policy */
+	vpn_leak_hold_snmp_follow(recs);
+
+	for (ALL_LIST_ELEMENTS_RO(recs, node, rec)) {
+		vpn_leak_hold_routes_free(&rec->routes);
+		XFREE(MTYPE_TMP, rec);
+	}
+	list_delete(&recs);
+	/* the replays, one per peer and family */
+	bgp_session_release();
+}

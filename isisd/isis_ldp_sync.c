@@ -472,13 +472,17 @@ void isis_if_ldp_sync_enable(struct isis_circuit *circuit)
 	if (!CHECK_FLAG(area->ldp_sync_cmd.flags, LDP_SYNC_FLAG_ENABLE))
 		return;
 
+	/*
+	 * The inherited holddown, also where the interface turns sync off: the
+	 * value is the same whether the circuit came up before or after the
+	 * area's holddown was set.
+	 */
+	isis_if_set_ldp_sync_holddown(circuit);
+
 	/* config on interface, overrides global config. */
 	if (CHECK_FLAG(ldp_sync_info->flags, LDP_SYNC_FLAG_IF_CONFIG))
 		if (ldp_sync_info->enabled != LDP_IGP_SYNC_ENABLED)
 			return;
-
-	if (!CHECK_FLAG(ldp_sync_info->flags, LDP_SYNC_FLAG_HOLDDOWN))
-		ldp_sync_info->holddown = area->ldp_sync_cmd.holddown;
 
 	if (circuit->circ_type == CIRCUIT_T_P2P
 	    || if_is_pointopoint(circuit->interface)) {

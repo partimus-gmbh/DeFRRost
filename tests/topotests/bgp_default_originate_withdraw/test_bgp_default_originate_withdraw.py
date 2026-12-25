@@ -26,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -54,7 +55,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -108,13 +111,10 @@ def test_bgp_default_originate_with_default_received():
     assert result is None, "Cannot see default-originate route advertised to r2"
 
     step("Disable default-originate for r2")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp
-            address-family ipv4 unicast
-                no neighbor 192.168.1.2 default-originate
-    """
+    edit_ok(
+        r1,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.2']/address-family",
     )
 
     def _bgp_advertised_default_from_r3_to_r2():
@@ -138,15 +138,33 @@ def test_bgp_default_originate_with_default_received():
     assert result is None, "Cannot see default route advertised to r2"
 
     step("Enable default-originate for r2")
-    r1.vtysh_cmd(
-        """
-    configure
-        router bgp
-            address-family ipv4 unicast
-                neighbor 192.168.1.2 default-originate
-    do clear ip bgp *
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.2",
+                                    "address-family": {
+                                        "ipv4-unicast": {
+                                            "default-originate": {"enabled": True}
+                                        }
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
+    r1.vtysh_cmd("clear ip bgp *")
 
     step("Check if default-originate route advertised to r2")
     test_func = functools.partial(_bgp_advertised_default_originate_to_r2)

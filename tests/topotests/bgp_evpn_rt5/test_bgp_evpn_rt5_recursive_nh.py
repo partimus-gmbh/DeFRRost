@@ -106,13 +106,18 @@ ip link set vxlan-{0} up type bridge_slave learning off flood off mcast_flood of
             # r2's zebra sends its routes to an FPM listener, which logs
             # every message it receives.
             router.load_frr_config(
+                os.path.join(CWD, "recursive_nh", rname, "frr.conf"),
                 extra_daemons=[
+                    ("bgpd", "--model"),
                     ("zebra", "-M dplane_fpm_nl"),
                     ("fpm_listener", "-o {}".format(_fpm_log_path(router))),
-                ]
+                ],
             )
         else:
-            router.load_frr_config()
+            router.load_frr_config(
+                os.path.join(CWD, "recursive_nh", rname, "frr.conf"),
+                extra_daemons=[("bgpd", "--model")],
+            )
 
     # Initialize all routers.
     tgen.start_router()

@@ -61,6 +61,7 @@ from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -90,7 +91,10 @@ def setup_module(mod):
 
     # Load per-router configs.
     for rname, router in router_list.items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -165,9 +169,7 @@ def test_bgp_unnumbered_subif_sessions():
     step("Verify BGP sessions on R1 subinterfaces reach Established")
 
     def _check_r1():
-        return _bgp_summary_check(
-            tgen.gears["r1"], ["r1-eth0.100", "r1-eth0.200"]
-        )
+        return _bgp_summary_check(tgen.gears["r1"], ["r1-eth0.100", "r1-eth0.200"])
 
     test_func = functools.partial(_check_r1)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
@@ -176,9 +178,7 @@ def test_bgp_unnumbered_subif_sessions():
     step("Verify BGP sessions on R2 subinterfaces reach Established")
 
     def _check_r2():
-        return _bgp_summary_check(
-            tgen.gears["r2"], ["r2-eth0.100", "r2-eth0.200"]
-        )
+        return _bgp_summary_check(tgen.gears["r2"], ["r2-eth0.100", "r2-eth0.200"])
 
     test_func = functools.partial(_check_r2)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
@@ -296,9 +296,7 @@ def test_bgp_unnumbered_subif_link_restore():
     step("Verify both BGP sessions on R1 re-establish")
 
     def _check_r1():
-        return _bgp_summary_check(
-            tgen.gears["r1"], ["r1-eth0.100", "r1-eth0.200"]
-        )
+        return _bgp_summary_check(tgen.gears["r1"], ["r1-eth0.100", "r1-eth0.200"])
 
     test_func = functools.partial(_check_r1)
     _, result = topotest.run_and_expect(test_func, None, count=90, wait=1)
@@ -326,12 +324,10 @@ def test_bgp_unnumbered_subif_peer_removal():
         pytest.skip(tgen.errors)
 
     step("Remove unnumbered peer r1-eth0.200 from R1 BGP config")
-    tgen.gears["r1"].vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65001
-         no neighbor r1-eth0.200 interface remote-as external
-        """
+    edit_ok(
+        tgen.gears["r1"],
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/interface-neighbor[interface='r1-eth0.200']",
     )
 
     step("Verify R1 BGP is still running and r1-eth0.100 peer is Established")

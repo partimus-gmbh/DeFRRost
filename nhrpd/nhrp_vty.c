@@ -1314,8 +1314,8 @@ void nhrp_config_init(void)
 	install_node(&zebra_node);
 	install_default(ZEBRA_NODE);
 
-	/* access-list commands */
-	access_list_init();
+	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	access_list_init_new(true);
 
 	/* global commands */
 	install_element(VIEW_NODE, &show_ip_nhrp_cmd);

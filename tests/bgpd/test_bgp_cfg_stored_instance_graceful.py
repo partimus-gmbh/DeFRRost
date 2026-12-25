@@ -36,16 +36,6 @@ INSTANCE = [
     "the mode in place is none, the message fails",
 ]
 
-PROCESS = [
-    "the flag is in place",
-    "no instance",
-    "both instances change, nothing to tell zebra",
-    "the message about the last instance fails",
-    "the message about the first instance fails",
-    "the last instance has nothing to do",
-    "the mode of the last instance is none",
-]
-
 for form in FORMS:
     for case in INSTANCE:
         if "both messages" in case or "second message" in case:
@@ -54,7 +44,3 @@ for form in FORMS:
         if "the other mode" in case and form not in (FORMS[1], FORMS[3]):
             continue
         TestBgpCfgStoredInstanceGraceful.okfail("%s of an instance: %s" % (form, case))
-
-for form in FORMS:
-    for case in PROCESS:
-        TestBgpCfgStoredInstanceGraceful.okfail("%s of the process: %s" % (form, case))

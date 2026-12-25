@@ -51,11 +51,23 @@ extern "C" {
  * normally only be done from mgmtd.
  */
 #define FRR_LOAD_YANG_LIBRARY (1 << 8)
-/* Set FRR_MGMTD_BACKEND to indicate that this daemon is a backend
- * for mgmtd. This will affect various initializations for CLI handling
- * etc.
+/* Set FRR_MGMTD_BACKEND when mgmtd owns this daemon's host and logging
+ * configuration: the daemon installs no host or logging commands of its own
+ * (frr_init()) and gets frr-host and frr-logging from mgmtd, so it lists both
+ * in its config_xpaths. vtysh sends those commands to mgmtd instead of the
+ * daemon by the static mask VTYSH_MGMT_BACKEND (vtysh/vtysh.h): the flag,
+ * the subscriptions and the mask must name the same daemons. A daemon that
+ * is a backend of mgmtd for other modules only (bgpd --model) does not set
+ * it.
  */
 #define FRR_MGMTD_BACKEND (1 << 9)
+/* Set FRR_POLICY_BACKEND when the daemon gets its route-maps and access-
+ * and prefix-lists from mgmtd and has no client of mgmtd of its own:
+ * frr_init() creates one for them (lib/mgmt_be_policy.h). The daemon
+ * initialises the route-map and list engines for a backend. Their
+ * configuration is model-driven (lib/model_driven.h).
+ */
+#define FRR_POLICY_BACKEND (1 << 10)
 
 PREDECL_DLIST(log_args);
 struct log_arg {
@@ -108,11 +120,6 @@ DECLARE_DLIST(log_args, struct log_arg, itm);
 #define MGMTD_VTY_PORT 2623
 /* Registry of daemons' port defaults */
 
-enum frr_cli_mode {
-	FRR_CLI_CLASSIC = 0,
-	FRR_CLI_TRANSACTIONAL,
-};
-
 struct frr_daemon_info {
 	unsigned flags;
 
@@ -130,15 +137,11 @@ struct frr_daemon_info {
 	bool terminal;
 	bool graceful_restart;
 	int gr_cleanup_time;
-	enum frr_cli_mode cli_mode;
 
 	struct event *read_in;
 	const char *config_file;
 	const char *backup_config_file;
 	const char *pid_file;
-#ifdef HAVE_SQLITE3
-	const char *db_file;
-#endif
 	const char *vty_path;
 	const char *module_path;
 	const char *script_path;
@@ -197,7 +200,6 @@ extern FRR_NORETURN void frr_help_exit(int status);
 
 extern struct event_loop *frr_init(void);
 extern const char *frr_get_progname(void);
-extern enum frr_cli_mode frr_get_cli_mode(void);
 extern uint32_t frr_get_fd_limit(void);
 extern bool frr_is_startup_fd(int fd);
 extern bool frr_is_daemon(void);

@@ -9,6 +9,7 @@
 #include "command.h"
 #include "linklist.h"
 #include "memory.h"
+#include "model_driven.h"
 #include "typesafe.h"
 
 #include "vtysh/vtysh.h"
@@ -252,6 +253,49 @@ static void config_add_line_head(struct list *config, const char *line)
 	listnode_add_head(config, XSTRDUP(MTYPE_VTYSH_CONFIG_LINE, line));
 }
 
+/* The YANG section a daemon (mgmtd) wrote after its text configuration. */
+static bool yang_section_capture;
+static char *yang_section;
+static size_t yang_section_len;
+
+static void yang_section_add(const char *line)
+{
+	size_t len = strlen(line);
+
+	yang_section = XREALLOC(MTYPE_VTYSH_CONFIG_LINE, yang_section, yang_section_len + len + 2);
+	memcpy(yang_section + yang_section_len, line, len);
+	yang_section_len += len;
+	yang_section[yang_section_len++] = '\n';
+	yang_section[yang_section_len] = '\0';
+}
+
+void vtysh_config_yang_section_done(void)
+{
+	yang_section_capture = false;
+}
+
+void vtysh_config_dump_yang_section(void)
+{
+	if (!yang_section)
+		return;
+	vty_out(gvty, "%s\n%s", YANG_CONFIG_SECTION_DIVIDER, yang_section);
+	XFREE(MTYPE_VTYSH_CONFIG_LINE, yang_section);
+	yang_section_len = 0;
+}
+
+/* Drop what the daemons gave without writing it anywhere. */
+void vtysh_config_discard(void)
+{
+	FILE *of = gvty->of, *of_saved = gvty->of_saved;
+
+	gvty->of = NULL;
+	gvty->of_saved = NULL;
+	vtysh_config_dump();
+	vtysh_config_dump_yang_section();
+	gvty->of = of;
+	gvty->of_saved = of_saved;
+}
+
 void vtysh_config_parse_line(void *arg, const char *line)
 {
 	char c;
@@ -259,6 +303,17 @@ void vtysh_config_parse_line(void *arg, const char *line)
 
 	if (!line)
 		return;
+
+	if (yang_section_capture) {
+		yang_section_add(line);
+		return;
+	}
+	if (yang_config_section_is_divider(line, NULL)) {
+		XFREE(MTYPE_VTYSH_CONFIG_LINE, yang_section);
+		yang_section_len = 0;
+		yang_section_capture = true;
+		return;
+	}
 
 	c = line[0];
 
@@ -315,20 +370,9 @@ void vtysh_config_parse_line(void *arg, const char *line)
 			} else if (!strncmp(line, " ip mroute",
 					    strlen(" ip mroute"))) {
 				config_add_line_uniq_end(config->line, line);
-			} else if ((strncmp(line, " rpki", strlen(" rpki")) ==
-				    0) &&
-				   config->index == VRF_NODE) {
-				config_add_line(config->line, line);
-				config->index = RPKI_VRF_NODE;
-			} else if (config->index == RMAP_NODE ||
-				   config->index == INTERFACE_NODE ||
-				   config->index == VTY_NODE)
+			} else if (config->index == INTERFACE_NODE || config->index == VTY_NODE)
 				config_add_line_uniq(config->line, line);
-			else if (config->index == RPKI_VRF_NODE &&
-				 strncmp(line, "  exit", strlen("  exit")) == 0) {
-				config_add_line(config->line, line);
-				config->index = VRF_NODE;
-			} else if (config->index == NH_GROUP_NODE) {
+			else if (config->index == NH_GROUP_NODE) {
 				if (strncmp(line, " resilient",
 					    strlen(" resilient")) == 0)
 					config_add_line_head(config->line,
@@ -382,8 +426,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 			config = config_get(LDP_NODE, line);
 		else if (strncmp(line, "l2vpn", strlen("l2vpn")) == 0)
 			config = config_get(LDP_L2VPN_NODE, line);
-		else if (strncmp(line, "router bgp", strlen("router bgp")) == 0)
-			config = config_get(BGP_NODE, line);
 		else if (strncmp(line, "router isis", strlen("router isis"))
 			 == 0)
 			config = config_get(ISIS_NODE, line);
@@ -393,49 +435,8 @@ void vtysh_config_parse_line(void *arg, const char *line)
 		else if (strncmp(line, "affinity-map",
 				 strlen("affinity-map")) == 0)
 			config = config_get(AFFMAP_NODE, line);
-		else if (strncmp(line, "route-map", strlen("route-map")) == 0)
-			config = config_get(RMAP_NODE, line);
-		else if (strncmp(line, "no route-map", strlen("no route-map"))
-			 == 0)
-			config = config_get(RMAP_NODE, line);
 		else if (strncmp(line, "pbr-map", strlen("pbr-map")) == 0)
 			config = config_get(PBRMAP_NODE, line);
-		else if (strncmp(line, "access-list", strlen("access-list"))
-			 == 0)
-			config = config_get(ACCESS_NODE, line);
-		else if (strncmp(line, "ipv6 access-list",
-				 strlen("ipv6 access-list"))
-			 == 0)
-			config = config_get(ACCESS_IPV6_NODE, line);
-		else if (strncmp(line, "mac access-list",
-				 strlen("mac access-list"))
-			 == 0)
-			config = config_get(ACCESS_MAC_NODE, line);
-		else if (strncmp(line, "ip prefix-list",
-				 strlen("ip prefix-list"))
-			 == 0)
-			config = config_get(PREFIX_NODE, line);
-		else if (strncmp(line, "ipv6 prefix-list",
-				 strlen("ipv6 prefix-list"))
-			 == 0)
-			config = config_get(PREFIX_IPV6_NODE, line);
-		else if (strncmp(line, "bgp as-path access-list",
-				 strlen("bgp as-path access-list"))
-			 == 0)
-			config = config_get(AS_LIST_NODE, line);
-		else if (strncmp(line, "bgp community-list",
-				 strlen("bgp community-list"))
-				 == 0
-			 || strncmp(line, "bgp extcommunity-list",
-				    strlen("bgp extcommunity-list"))
-				    == 0
-			 || strncmp(line, "bgp large-community-list",
-				    strlen("bgp large-community-list"))
-				    == 0)
-			config = config_get(COMMUNITY_LIST_NODE, line);
-		else if (strncmp(line, "bgp community alias",
-				 strlen("bgp community alias")) == 0)
-			config = config_get(COMMUNITY_ALIAS_NODE, line);
 		else if (strncmp(line, "ip route", strlen("ip route")) == 0)
 			config = config_get(IP_NODE, line);
 		else if (strncmp(line, "ipv6 route", strlen("ipv6 route")) == 0)
@@ -478,8 +479,6 @@ void vtysh_config_parse_line(void *arg, const char *line)
 			config = config_get(SEGMENT_ROUTING_NODE, line);
 		else if (strncmp(line, "bfd", strlen("bfd")) == 0)
 			config = config_get(BFD_NODE, line);
-		else if (strncmp(line, "rpki", strlen("rpki")) == 0)
-			config = config_get(RPKI_NODE, line);
 		else if (strncmp(line, "router pim", strlen("router pim")) == 0)
 			config = config_get(PIM_NODE, line);
 		else if (strncmp(line, "router pim6", strlen("router pim6")) ==
@@ -488,20 +487,14 @@ void vtysh_config_parse_line(void *arg, const char *line)
 		else {
 			if (strncmp(line, "log", strlen("log")) == 0 ||
 			    strncmp(line, "hostname", strlen("hostname")) == 0 ||
-			    strncmp(line, "domainname", strlen("domainname")) ==
-				    0 ||
+			    strncmp(line, "domainname", strlen("domainname")) == 0 ||
 			    strncmp(line, "allow-reserved-ranges",
 				    strlen("allow-reserved-ranges")) == 0 ||
 			    strncmp(line, "frr", strlen("frr")) == 0 ||
 			    strncmp(line, "agentx", strlen("agentx")) == 0 ||
 			    strncmp(line, "no log", strlen("no log")) == 0 ||
-			    strncmp(line, "no ip prefix-list",
-				    strlen("no ip prefix-list")) == 0 ||
-			    strncmp(line, "no ipv6 prefix-list",
-				    strlen("no ipv6 prefix-list")) == 0 ||
 			    strncmp(line, "service ", strlen("service ")) == 0 ||
-			    strncmp(line, "no service ",
-				    strlen("no service ")) == 0)
+			    strncmp(line, "no service ", strlen("no service ")) == 0)
 				config_add_line_uniq(config_top, line);
 			else
 				config_add_line(config_top, line);
@@ -513,12 +506,10 @@ void vtysh_config_parse_line(void *arg, const char *line)
 
 /* Macro to check delimiter is needed between each configuration line
  * or not. */
-#define NO_DELIMITER(I)                                                                             \
-	((I) == AFFMAP_NODE || (I) == ACCESS_NODE || (I) == PREFIX_NODE || (I) == IP_NODE ||        \
-	 (I) == AS_LIST_NODE || (I) == COMMUNITY_LIST_NODE || (I) == COMMUNITY_ALIAS_NODE ||        \
-	 (I) == ACCESS_IPV6_NODE || (I) == ACCESS_MAC_NODE || (I) == PREFIX_IPV6_NODE ||            \
-	 (I) == DEBUG_NODE || (I) == AAA_NODE || (I) == VRF_DEBUG_NODE || (I) == RMAP_DEBUG_NODE || \
-	 (I) == RESOLVER_DEBUG_NODE || (I) == MPLS_NODE || (I) == KEYCHAIN_KEY_NODE)
+#define NO_DELIMITER(I)                                                                           \
+	((I) == AFFMAP_NODE || (I) == IP_NODE || (I) == DEBUG_NODE || (I) == AAA_NODE ||          \
+	 (I) == VRF_DEBUG_NODE || (I) == RMAP_DEBUG_NODE || (I) == RESOLVER_DEBUG_NODE ||         \
+	 (I) == MPLS_NODE || (I) == KEYCHAIN_KEY_NODE)
 
 static void configvec_dump(vector vec, bool nested)
 {
@@ -588,11 +579,207 @@ void vtysh_config_dump(void)
 	configvec_dump(configvec, false);
 }
 
-/* Read up configuration file from file_name. */
-static int vtysh_read_file(FILE *confp, bool dry_run)
+/*
+ * A strict JSON (RFC 8259) syntax check: no comments, no single quotes, no
+ * trailing commas, which json-c accepts. Each json_*() takes p at the start
+ * of its token and returns the position after it, NULL on a syntax error.
+ */
+#define JSON_MAX_DEPTH 512
+
+static const char *json_value(const char *p, int depth);
+
+static const char *json_ws(const char *p)
+{
+	while (yang_config_json_ws(*p))
+		p++;
+	return p;
+}
+
+/* The length of the UTF-8 sequence at p, 0 when it is none (RFC 3629) */
+static size_t utf8_len(const char *s)
+{
+	const unsigned char *p = (const unsigned char *)s;
+	unsigned int cp;
+	size_t len;
+
+	if (p[0] < 0x80)
+		return 1;
+	if (p[0] >= 0xc2 && p[0] <= 0xdf)
+		len = 2, cp = p[0] & 0x1f;
+	else if (p[0] >= 0xe0 && p[0] <= 0xef)
+		len = 3, cp = p[0] & 0x0f;
+	else if (p[0] >= 0xf0 && p[0] <= 0xf4)
+		len = 4, cp = p[0] & 0x07;
+	else
+		return 0;
+	for (size_t i = 1; i < len; i++) {
+		if ((p[i] & 0xc0) != 0x80)
+			return 0;
+		cp = (cp << 6) | (p[i] & 0x3f);
+	}
+	if ((len == 3 && (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff))) ||
+	    (len == 4 && (cp < 0x10000 || cp > 0x10ffff)))
+		return 0;
+	return len;
+}
+
+static const char *json_string(const char *p)
+{
+	size_t len;
+
+	if (*p++ != '"')
+		return NULL;
+	for (; *p != '"'; p++) {
+		if ((unsigned char)*p < 0x20)
+			return NULL;
+		if ((unsigned char)*p >= 0x80) {
+			len = utf8_len(p);
+			if (!len)
+				return NULL;
+			p += len - 1;
+			continue;
+		}
+		if (*p != '\\')
+			continue;
+		p++;
+		if (*p == 'u') {
+			for (int i = 1; i <= 4; i++)
+				if (!isxdigit((unsigned char)p[i]))
+					return NULL;
+			p += 4;
+		} else if (!*p || !strchr("\"\\/bfnrt", *p)) {
+			return NULL;
+		}
+	}
+	return p + 1;
+}
+
+static const char *json_number(const char *p)
+{
+	if (*p == '-')
+		p++;
+	if (*p == '0')
+		p++;
+	else if (isdigit((unsigned char)*p))
+		while (isdigit((unsigned char)*p))
+			p++;
+	else
+		return NULL;
+	if (*p == '.') {
+		if (!isdigit((unsigned char)*++p))
+			return NULL;
+		while (isdigit((unsigned char)*p))
+			p++;
+	}
+	if (*p == 'e' || *p == 'E') {
+		p++;
+		if (*p == '+' || *p == '-')
+			p++;
+		if (!isdigit((unsigned char)*p))
+			return NULL;
+		while (isdigit((unsigned char)*p))
+			p++;
+	}
+	return p;
+}
+
+/* an object ('{') or an array ('['): members separated by commas */
+static const char *json_container(const char *p, int depth)
+{
+	char close = *p == '{' ? '}' : ']';
+	bool object = *p == '{';
+
+	if (depth > JSON_MAX_DEPTH)
+		return NULL;
+	p = json_ws(p + 1);
+	if (*p == close)
+		return p + 1;
+	for (;;) {
+		if (object) {
+			p = json_string(p);
+			if (!p)
+				return NULL;
+			p = json_ws(p);
+			if (*p++ != ':')
+				return NULL;
+		}
+		p = json_value(p, depth + 1);
+		if (!p)
+			return NULL;
+		if (*p == close)
+			return p + 1;
+		if (*p != ',')
+			return NULL;
+		p = json_ws(p + 1);
+	}
+}
+
+/* a value with the whitespace around it */
+static const char *json_value(const char *p, int depth)
+{
+	p = json_ws(p);
+	if (*p == '{' || *p == '[')
+		p = json_container(p, depth);
+	else if (*p == '"')
+		p = json_string(p);
+	else if (!strncmp(p, "true", 4))
+		p += 4;
+	else if (!strncmp(p, "false", 5))
+		p += 5;
+	else if (!strncmp(p, "null", 4))
+		p += 4;
+	else
+		p = json_number(p);
+	return p ? json_ws(p) : NULL;
+}
+
+/* A dry run checks that the YANG section is one JSON object in strict JSON
+ * syntax and nothing after it, or empty. Whether it fits the schema and
+ * validates against the text part only mgmtd can tell.
+ */
+static int vtysh_yang_section_check(FILE *confp)
+{
+	char *data;
+	const char *p;
+	size_t len;
+	int ret = CMD_SUCCESS;
+
+	data = yang_config_read(confp, &len);
+	if (!data) {
+		fprintf(stderr, "%% Could not read the YANG section: %s\n", safe_strerror(errno));
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+
+	/* every byte counts: a NUL would end the section early for a C string */
+	p = json_ws(data);
+	if (memchr(data, '\0', len) || (*p && (*p != '{' || !(p = json_value(p, 0)) || *p))) {
+		fprintf(stderr, "%% The YANG section is not one JSON object\n");
+		ret = CMD_WARNING_CONFIG_FAILED;
+	}
+	XFREE(MTYPE_TMP, data);
+	return ret;
+}
+
+/*
+ * Whether this vtysh delivers the YANG section of a file it loads: the vtysh
+ * that talks to mgmtd for the load (vtysh_config_scope()).
+ */
+static bool yang_section_owner = true;
+
+void vtysh_config_scope(const char *daemon)
+{
+	yang_section_owner = !daemon || !strcmp(daemon, "mgmtd");
+}
+
+/* Read up configuration file from file_name. replace_section: the YANG
+ * section replaces the model-driven configuration even when its divider
+ * does not ask for that (startup).
+ */
+static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool replace_section)
 {
 	struct vty *lvty;
 	int ret, saved_ret = CMD_SUCCESS;
+	bool section, replace;
 
 	lvty = vty_new();
 	lvty->wfd = STDERR_FILENO;
@@ -600,6 +787,13 @@ static int vtysh_read_file(FILE *confp, bool dry_run)
 	lvty->node = CONFIG_NODE;
 
 	vtysh_execute_no_pager("enable");
+	/*
+	 * A daemon that waits for its first configuration from mgmtd gets it
+	 * before the lock below: under the lock mgmtd could not send it, and the
+	 * lines of the load for that daemon would wait for it (lib/vty.c).
+	 */
+	if (!dry_run)
+		vtysh_execute_no_pager("XFRR_await_configuration");
 	/*
 	 * When reading the config, we need to wait until the lock is acquired.
 	 * If we ignore the failure and continue without the lock, the config
@@ -612,12 +806,31 @@ static int vtysh_read_file(FILE *confp, bool dry_run)
 		vtysh_execute_no_pager("XFRR_start_configuration");
 
 	/* Execute configuration file. */
-	ret = vtysh_config_from_file(lvty, confp);
+	ret = vtysh_config_from_file(lvty, confp, &section, &replace);
 	if (ret != CMD_SUCCESS)
 		saved_ret = ret;
 
 	if (!dry_run) {
 		ret = vtysh_execute_no_pager("XFRR_end_configuration");
+		if (ret != CMD_SUCCESS)
+			saved_ret = ret;
+	}
+
+	/*
+	 * The text part is committed now. The YANG section is a commit of its
+	 * own, so a section mgmtd refuses leaves the text part in place. It
+	 * goes before "end", under the lock the file took: released between
+	 * the two parts, running could be taken by another writer, such as the
+	 * initial configuration of a backend that registered meanwhile, and the
+	 * section would be refused.
+	 */
+	if (section) {
+		ret = CMD_SUCCESS;
+		if (dry_run)
+			ret = vtysh_yang_section_check(confp);
+		else if (yang_section_owner)
+			ret = vtysh_yang_section_load(confp, path, replace,
+						      replace || replace_section);
 		if (ret != CMD_SUCCESS)
 			saved_ret = ret;
 	}
@@ -631,9 +844,39 @@ static int vtysh_read_file(FILE *confp, bool dry_run)
 }
 
 /*
+ * mgmtd does not run: a file with a YANG section fails, the section is
+ * saved next to the file (vtysh_yang_section_load()).
+ */
+static int vtysh_yang_section_undeliverable(const char *path)
+{
+	char buf[VTY_BUFSIZ];
+	int ret = CMD_SUCCESS;
+	bool found = false;
+	bool replace;
+	FILE *fp;
+
+	fp = fopen(path, "r");
+	if (!fp)
+		return CMD_SUCCESS;
+	while (!found && fgets(buf, sizeof(buf), fp))
+		found = yang_config_section_is_divider(buf, &replace);
+	if (found) {
+		ret = vtysh_yang_section_load(fp, path, replace, replace);
+	} else if (ferror(fp)) {
+		/* the part that could not be read may hold the section */
+		fprintf(stderr,
+			"%% Could not read the configuration file %s to find its YANG section: %s\n",
+			path, safe_strerror(errno));
+		ret = CMD_WARNING_CONFIG_FAILED;
+	}
+	fclose(fp);
+	return ret;
+}
+
+/*
  * Read configuration file and send it to all connected daemons
  */
-static int vtysh_read_config(const char *config_file_path, bool dry_run)
+static int vtysh_read_config(const char *config_file_path, bool dry_run, bool replace_section)
 {
 	FILE *confp = NULL;
 	bool save;
@@ -650,7 +893,7 @@ static int vtysh_read_config(const char *config_file_path, bool dry_run)
 	save = vtysh_add_timestamp;
 	vtysh_add_timestamp = false;
 
-	ret = vtysh_read_file(confp, dry_run);
+	ret = vtysh_read_file(confp, dry_run, config_file_path, replace_section);
 	fclose(confp);
 
 	vtysh_add_timestamp = save;
@@ -658,7 +901,8 @@ static int vtysh_read_config(const char *config_file_path, bool dry_run)
 	return ret;
 }
 
-int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork)
+int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
+		       bool replace_section)
 {
 	/*
 	 * We need to apply the whole config file to all daemons. Instead of
@@ -725,17 +969,21 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork)
 				 * If this is the client we are responsible
 				 * for, but we aren't already connected to that
 				 * client, that means the client isn't up in
-				 * the first place and we can exit early
+				 * the first place and we can exit early. A
+				 * YANG section has no one to take it then.
 				 */
+				if (!dry_run && !strcmp(my_client, "mgmtd"))
+					exit(vtysh_yang_section_undeliverable(config_file_path));
 				exit(0);
 			}
 		}
+		vtysh_config_scope(my_client);
 
 		fprintf(stdout, "[%d|%s] sending configuration\n", getpid(),
 			my_client);
 	}
 
-	ret = vtysh_read_config(config_file_path, dry_run);
+	ret = vtysh_read_config(config_file_path, dry_run, replace_section);
 
 	if (ret) {
 		if (do_fork)

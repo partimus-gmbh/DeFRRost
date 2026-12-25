@@ -9,17 +9,17 @@
 
 #include "libfrr.h"
 #include "lib/version.h"
+#include "printfrr.h"
 #include "defaults.h"
 #include "log.h"
 #include "lib_errors.h"
 #include "command.h"
 #include "termtable.h"
-#include "db.h"
 #include "debug.h"
 #include "yang_translator.h"
 #include "northbound.h"
 #include "northbound_cli.h"
-#include "northbound_db.h"
+#include "model_driven.h"
 #include "lib/northbound_cli_clippy.c"
 
 DEFINE_MTYPE(LIB, NB_CMDS, "NB vty commands");
@@ -39,7 +39,6 @@ struct debug nb_dbg_events = { 0, "debug northbound events",
 struct debug nb_dbg_libyang = { 0, "debug northbound libyang", "libyang" };
 
 struct nb_config *vty_shared_candidate_config;
-static struct event_loop *master;
 
 static void vty_show_nb_errors(struct vty *vty, int error, const char *errmsg)
 {
@@ -56,8 +55,7 @@ static int nb_cli_classic_commit(struct vty *vty)
 
 	context.client = NB_CLIENT_CLI;
 	context.user = vty;
-	ret = nb_candidate_commit(context, vty->candidate_config, true, NULL,
-				  NULL, errmsg, sizeof(errmsg));
+	ret = nb_candidate_commit(context, vty->candidate_config, errmsg, sizeof(errmsg));
 	switch (ret) {
 	case NB_OK:
 		/* Successful commit. Print warnings (if any). */
@@ -91,16 +89,46 @@ static void nb_cli_pending_commit_clear(struct vty *vty)
 	vty->pending_cmds_bufpos = 0;
 }
 
+/*
+ * The commit of the commands that wait for it. The candidate they are in
+ * must still be in step with running: one that is older holds, outside these
+ * commands, what running held before another writer committed (a commit of
+ * mgmtd whose synchronisation of the shared candidate failed, a gRPC
+ * commit, a private candidate), and its commit would take that back. Such a
+ * batch is refused and the candidate made running, not committed and not
+ * dropped without a word.
+ */
 int nb_cli_pending_commit_check(struct vty *vty)
 {
 	int ret = CMD_SUCCESS;
 
-	if (vty->pending_commit) {
+	if (!vty->pending_commit)
+		return ret;
+
+	if (nb_candidate_needs_update(vty->candidate_config)) {
+		vty_out(vty,
+			"%% Configuration failed.\n\nError description: the running configuration changed while these commands waited for their commit\nThe following commands were dynamically grouped into the same transaction and rejected:\n%s",
+			vty->pending_cmds_buf ? vty->pending_cmds_buf : "");
+		nb_config_replace(vty->candidate_config, running_config, true);
+		ret = CMD_WARNING_CONFIG_FAILED;
+	} else
 		ret = nb_cli_classic_commit(vty);
-		nb_cli_pending_commit_clear(vty);
-	}
+	nb_cli_pending_commit_clear(vty);
 
 	return ret;
+}
+
+void nb_cli_pending_commit_flush(struct vty *vty)
+{
+	if (nb_cli_pending_commit_check(vty) == CMD_SUCCESS)
+		return;
+
+	/*
+	 * The first failure stays until a command reports it: a later commit
+	 * that works does not take it back.
+	 */
+	vty->pending_commit_failed = true;
+	zlog_err("%s: the commit of a batch of pending configuration commands failed", __func__);
 }
 
 static int nb_cli_schedule_command(struct vty *vty)
@@ -132,8 +160,9 @@ static int nb_cli_schedule_command(struct vty *vty)
 	/* Schedule the commit operation. */
 	vty->pending_commit = 1;
 	vty->buffer_cmd_count++;
+	/* the batch is full: its commit is this command's too */
 	if (vty->buffer_cmd_count == NB_CMD_BATCH_SIZE)
-		nb_cli_pending_commit_check(vty);
+		return nb_cli_pending_commit_check(vty);
 
 	return CMD_SUCCESS;
 }
@@ -148,6 +177,8 @@ void nb_cli_enqueue_change(struct vty *vty, const char *xpath,
 		vty_out(vty,
 			"%% Exceeded the maximum number of changes (%u) for a single command\n\n",
 			VTY_MAXCFGCHANGES);
+		/* a part of a command is no command: it is refused whole */
+		vty->cfg_changes_overflow = true;
 		return;
 	}
 
@@ -171,15 +202,18 @@ static int nb_cli_apply_changes_internal(struct vty *vty,
 					 false, buf, sizeof(buf), &error);
 	if (error) {
 		/*
-		 * Failure to edit the candidate configuration should never
-		 * happen in practice, unless there's a bug in the code. When
-		 * that happens, log the error but otherwise ignore it.
+		 * None of the command's changes is in the candidate (the edit
+		 * is all or none), so the command failed and has no commit of
+		 * its own. Commands that wait for their commit are valid and
+		 * stay: they are committed with the next command or at the
+		 * end of their batch, as without this one.
 		 */
 		vty_out(vty, "%s", buf);
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 
 	/*
-	 * Maybe do an implicit commit when using the classic CLI mode.
+	 * Do an implicit commit.
 	 *
 	 * NOTE: the implicit commit might be scheduled to run later when
 	 * too many commands are being sent at the same time. This is a
@@ -187,17 +221,13 @@ static int nb_cli_apply_changes_internal(struct vty *vty,
 	 * same configuration transaction, allowing them to be processed much
 	 * faster.
 	 */
-	if (frr_get_cli_mode() == FRR_CLI_CLASSIC) {
-		if (clear_pending) {
-			if (vty->pending_commit)
-				return nb_cli_pending_commit_check(vty);
-		} else if (vty->pending_allowed)
-			return nb_cli_schedule_command(vty);
-		assert(!vty->pending_commit);
-		return nb_cli_classic_commit(vty);
-	}
-
-	return CMD_SUCCESS;
+	if (clear_pending) {
+		if (vty->pending_commit)
+			return nb_cli_pending_commit_check(vty);
+	} else if (vty->pending_allowed)
+		return nb_cli_schedule_command(vty);
+	assert(!vty->pending_commit);
+	return nb_cli_classic_commit(vty);
 }
 
 static void create_xpath_base_abs(struct vty *vty, char *xpath_base_abs,
@@ -217,12 +247,51 @@ static void create_xpath_base_abs(struct vty *vty, char *xpath_base_abs,
 	strlcat(xpath_base_abs, xpath_base, xpath_base_abs_size);
 }
 
+/*
+ * The legacy CLI never writes a model-driven module (lib/model_driven.h): a
+ * command with a change that reaches one is refused whole, in every daemon
+ * and on every vty, files included. True when it was refused.
+ */
+static bool nb_cli_refuse_model_driven(struct vty *vty, const char *xpath_base)
+{
+	char xpath[XPATH_MAXLEN];
+	enum cli_engine engine;
+	const char *name, *colon;
+
+	for (uint32_t i = 0; i < vty->num_cfg_changes; i++) {
+		const char *change = vty->cfg_changes[i].xpath;
+
+		if (change[0] == '.') {
+			strlcpy(xpath, xpath_base, sizeof(xpath));
+			strlcat(xpath, change + 1, sizeof(xpath));
+		} else {
+			strlcpy(xpath, change, sizeof(xpath));
+		}
+		if (!yang_xpath_engine(xpath, &engine) || engine != CLI_ENGINE_MD)
+			continue;
+		for (name = xpath; *name == '/'; name++)
+			;
+		colon = strchr(name, ':');
+		vty_out(vty, "%% %.*s is model-driven, the MD-CLI configures it\n",
+			(int)(colon - name), name);
+		return true;
+	}
+	return false;
+}
+
 static int _nb_cli_apply_changes(struct vty *vty, const char *xpath_base, bool clear_pending)
 {
 	char xpath_base_abs[XPATH_MAXLEN] = {};
 
 	create_xpath_base_abs(vty, xpath_base_abs, sizeof(xpath_base_abs),
 			      xpath_base);
+
+	/* the message went out with the change that did not fit */
+	if (vty->cfg_changes_overflow)
+		return CMD_WARNING_CONFIG_FAILED;
+
+	if (nb_cli_refuse_model_driven(vty, xpath_base_abs))
+		return CMD_WARNING_CONFIG_FAILED;
 
 	if (vty->type != VTY_FILE && nb_cli_apply_changes_mgmt_cb)
 		return nb_cli_apply_changes_mgmt_cb(vty, xpath_base_abs);
@@ -239,7 +308,7 @@ int nb_cli_apply_changes(struct vty *vty, const char *xpath_base_fmt, ...)
 		va_list ap;
 
 		va_start(ap, xpath_base_fmt);
-		vsnprintf(xpath_base, sizeof(xpath_base), xpath_base_fmt, ap);
+		vsnprintfrr(xpath_base, sizeof(xpath_base), xpath_base_fmt, ap);
 		va_end(ap);
 	}
 
@@ -255,7 +324,7 @@ int nb_cli_apply_changes_clear_pending(struct vty *vty, const char *xpath_base_f
 		va_list ap;
 
 		va_start(ap, xpath_base_fmt);
-		vsnprintf(xpath_base, sizeof(xpath_base), xpath_base_fmt, ap);
+		vsnprintfrr(xpath_base, sizeof(xpath_base), xpath_base_fmt, ap);
 		va_end(ap);
 	}
 
@@ -345,223 +414,6 @@ int nb_cli_rpc(struct vty *vty, const char *xpath, struct lyd_node **output_p)
 			vty_show_nb_errors(vty, ret, errmsg);
 		return CMD_WARNING;
 	}
-}
-
-void nb_cli_confirmed_commit_clean(struct vty *vty)
-{
-	event_cancel(&vty->t_confirmed_commit_timeout);
-	nb_config_free(vty->confirmed_commit_rollback);
-	vty->confirmed_commit_rollback = NULL;
-}
-
-int nb_cli_confirmed_commit_rollback(struct vty *vty)
-{
-	struct nb_context context = {};
-	uint32_t transaction_id = 0;
-	char errmsg[BUFSIZ] = {0};
-	int ret;
-
-	/* Perform the rollback. */
-	context.client = NB_CLIENT_CLI;
-	context.user = vty;
-	ret = nb_candidate_commit(
-		context, vty->confirmed_commit_rollback, true,
-		"Rollback to previous configuration - confirmed commit has timed out",
-		&transaction_id, errmsg, sizeof(errmsg));
-	if (ret == NB_OK) {
-		vty_out(vty,
-			"Rollback performed successfully (Transaction ID #%u).\n",
-			transaction_id);
-		/* Print warnings (if any). */
-		if (strlen(errmsg) > 0)
-			vty_out(vty, "%s\n", errmsg);
-	} else {
-		vty_out(vty,
-			"Failed to rollback to previous configuration.\n\n");
-		vty_show_nb_errors(vty, ret, errmsg);
-	}
-
-	return ret;
-}
-
-static void nb_cli_confirmed_commit_timeout(struct event *event)
-{
-	struct vty *vty = EVENT_ARG(event);
-
-	/* XXX: broadcast this message to all logged-in users? */
-	vty_out(vty,
-		"\nConfirmed commit has timed out, rolling back to previous configuration.\n\n");
-
-	nb_cli_confirmed_commit_rollback(vty);
-	nb_cli_confirmed_commit_clean(vty);
-}
-
-static int nb_cli_commit(struct vty *vty, bool force,
-			 unsigned int confirmed_timeout, char *comment)
-{
-	struct nb_context context = {};
-	uint32_t transaction_id = 0;
-	char errmsg[BUFSIZ] = {0};
-	int ret;
-
-	/* Check if there's a pending confirmed commit. */
-	if (event_is_scheduled(vty->t_confirmed_commit_timeout)) {
-		if (confirmed_timeout) {
-			/* Reset timeout if "commit confirmed" is used again. */
-			vty_out(vty,
-				"%% Resetting confirmed-commit timeout to %u minute(s)\n\n",
-				confirmed_timeout);
-
-			event_cancel(&vty->t_confirmed_commit_timeout);
-			event_add_timer(master, nb_cli_confirmed_commit_timeout,
-					vty, confirmed_timeout * 60,
-					&vty->t_confirmed_commit_timeout);
-		} else {
-			/* Accept commit confirmation. */
-			vty_out(vty, "%% Commit complete.\n\n");
-			nb_cli_confirmed_commit_clean(vty);
-		}
-		return CMD_SUCCESS;
-	}
-
-	/* "force" parameter. */
-	if (!force && nb_candidate_needs_update(vty->candidate_config)) {
-		vty_out(vty,
-			"%% Candidate configuration needs to be updated before commit.\n\n");
-		vty_out(vty,
-			"Use the \"update\" command or \"commit force\".\n");
-		return CMD_WARNING;
-	}
-
-	/* "confirm" parameter. */
-	if (confirmed_timeout) {
-		vty->confirmed_commit_rollback = nb_config_dup(running_config);
-
-		event_add_timer(master, nb_cli_confirmed_commit_timeout, vty,
-				confirmed_timeout * 60,
-				&vty->t_confirmed_commit_timeout);
-	}
-
-	context.client = NB_CLIENT_CLI;
-	context.user = vty;
-	ret = nb_candidate_commit(context, vty->candidate_config, true, comment,
-				  &transaction_id, errmsg, sizeof(errmsg));
-
-	/* Map northbound return code to CLI return code. */
-	switch (ret) {
-	case NB_OK:
-		nb_config_replace(vty->candidate_config_base, running_config,
-				  true);
-		vty_out(vty,
-			"%% Configuration committed successfully (Transaction ID #%u).\n\n",
-			transaction_id);
-		/* Print warnings (if any). */
-		if (strlen(errmsg) > 0)
-			vty_out(vty, "%s\n", errmsg);
-		return CMD_SUCCESS;
-	case NB_ERR_NO_CHANGES:
-		vty_out(vty, "%% No configuration changes to commit.\n\n");
-		return CMD_SUCCESS;
-	default:
-		vty_out(vty,
-			"%% Failed to commit candidate configuration.\n\n");
-		vty_show_nb_errors(vty, ret, errmsg);
-		return CMD_WARNING;
-	}
-}
-
-static int nb_cli_candidate_load_file(struct vty *vty,
-				      enum nb_cfg_format format,
-				      struct yang_translator *translator,
-				      const char *path, bool replace)
-{
-	struct nb_config *loaded_config = NULL;
-	struct lyd_node *dnode;
-	struct ly_ctx *ly_ctx;
-	int ly_format;
-	char buf[BUFSIZ];
-	LY_ERR err;
-
-	switch (format) {
-	case NB_CFG_FMT_CMDS:
-		loaded_config = nb_config_new(NULL);
-		if (!vty_read_config(loaded_config, path, config_default)) {
-			vty_out(vty, "%% Failed to load configuration.\n\n");
-			vty_out(vty,
-				"Please check the logs for more details.\n");
-			nb_config_free(loaded_config);
-			return CMD_WARNING;
-		}
-		break;
-	case NB_CFG_FMT_JSON:
-	case NB_CFG_FMT_XML:
-		ly_format = (format == NB_CFG_FMT_JSON) ? LYD_JSON : LYD_XML;
-
-		ly_ctx = translator ? translator->ly_ctx : ly_native_ctx;
-		err = lyd_parse_data_path(ly_ctx, path, ly_format,
-					  LYD_PARSE_ONLY | LYD_PARSE_NO_STATE,
-					  0, &dnode);
-		if (err || !dnode) {
-			flog_warn(EC_LIB_LIBYANG, "%s: lyd_parse_path() failed",
-				  __func__);
-			vty_out(vty, "%% Failed to load configuration:\n\n");
-			vty_out(vty, "%s",
-				yang_print_errors(ly_native_ctx, buf,
-						  sizeof(buf)));
-			return CMD_WARNING;
-		}
-		if (translator
-		    && yang_translate_dnode(translator,
-					    YANG_TRANSLATE_TO_NATIVE, &dnode)
-			       != YANG_TRANSLATE_SUCCESS) {
-			vty_out(vty, "%% Failed to translate configuration\n");
-			yang_dnode_free(dnode);
-			return CMD_WARNING;
-		}
-		loaded_config = nb_config_new(dnode);
-		break;
-	}
-
-	if (replace)
-		nb_config_replace(vty->candidate_config, loaded_config, false);
-	else if (nb_config_merge(vty->candidate_config, loaded_config, false)
-		 != NB_OK) {
-		vty_out(vty,
-			"%% Failed to merge the loaded configuration:\n\n");
-		vty_out(vty, "%s",
-			yang_print_errors(ly_native_ctx, buf, sizeof(buf)));
-		return CMD_WARNING;
-	}
-
-	return CMD_SUCCESS;
-}
-
-static int nb_cli_candidate_load_transaction(struct vty *vty,
-					     uint32_t transaction_id,
-					     bool replace)
-{
-	struct nb_config *loaded_config;
-	char buf[BUFSIZ];
-
-	loaded_config = nb_db_transaction_load(transaction_id);
-	if (!loaded_config) {
-		vty_out(vty, "%% Transaction %u does not exist.\n\n",
-			transaction_id);
-		return CMD_WARNING;
-	}
-
-	if (replace)
-		nb_config_replace(vty->candidate_config, loaded_config, false);
-	else if (nb_config_merge(vty->candidate_config, loaded_config, false)
-		 != NB_OK) {
-		vty_out(vty,
-			"%% Failed to merge the loaded configuration:\n\n");
-		vty_out(vty, "%s",
-			yang_print_errors(ly_native_ctx, buf, sizeof(buf)));
-		return CMD_WARNING;
-	}
-
-	return CMD_SUCCESS;
 }
 
 /* Prepare the configuration for display. */
@@ -697,11 +549,11 @@ static int nb_cli_show_config_libyang(struct vty *vty, LYD_FORMAT format,
 	char *strp;
 	int options = 0;
 
-	dnode = yang_dnode_dup(config->dnode);
-	if (translator
-	    && yang_translate_dnode(translator, YANG_TRANSLATE_FROM_NATIVE,
-				    &dnode)
-		       != YANG_TRANSLATE_SUCCESS) {
+	/* no configuration at all is no tree, yang_dnode_dup() takes none */
+	dnode = config->dnode ? yang_dnode_dup(config->dnode) : NULL;
+	if (translator && dnode &&
+	    yang_translate_dnode(translator, YANG_TRANSLATE_FROM_NATIVE, &dnode) !=
+		    YANG_TRANSLATE_SUCCESS) {
 		vty_out(vty, "%% Failed to translate configuration\n");
 		yang_dnode_free(dnode);
 		return CMD_WARNING;
@@ -718,12 +570,23 @@ static int nb_cli_show_config_libyang(struct vty *vty, LYD_FORMAT format,
 		 */
 		SET_FLAG(options, LYD_PRINT_WD_EXPLICIT);
 
-	if (lyd_print_mem(&strp, dnode, format, options) == 0 && strp) {
-		vty_out(vty, "%s", strp);
-		free(strp);
+	strp = NULL;
+	if (dnode && lyd_print_mem(&strp, dnode, format, options)) {
+		vty_out(vty, "%% Failed to print the configuration: %s\n",
+			ly_errmsg(ly_native_ctx));
+		yang_dnode_free(dnode);
+		return CMD_WARNING;
 	}
 
-	yang_dnode_free(dnode);
+	/* an empty configuration is an empty object, not an empty answer */
+	if (strp && *strp)
+		vty_out(vty, "%s", strp);
+	else if (format == LYD_JSON)
+		vty_out(vty, "{}\n");
+	free(strp);
+
+	if (dnode)
+		yang_dnode_free(dnode);
 
 	return CMD_SUCCESS;
 }
@@ -748,252 +611,6 @@ static int nb_cli_show_config(struct vty *vty, struct nb_config *config,
 	}
 
 	return CMD_SUCCESS;
-}
-
-static int nb_write_config(struct nb_config *config, enum nb_cfg_format format,
-			   struct yang_translator *translator, char *path,
-			   size_t pathlen)
-{
-	int fd;
-	struct vty *file_vty;
-	int ret = 0;
-
-	snprintf(path, pathlen, "/tmp/frr.tmp.XXXXXXXX");
-	fd = mkstemp(path);
-	if (fd < 0) {
-		flog_warn(EC_LIB_SYSTEM_CALL, "%s: mkstemp() failed: %s",
-			  __func__, safe_strerror(errno));
-		return -1;
-	}
-	if (fchmod(fd, CONFIGFILE_MASK) != 0) {
-		flog_warn(EC_LIB_SYSTEM_CALL,
-			  "%s: fchmod() failed: %s(%d):", __func__,
-			  safe_strerror(errno), errno);
-		return -1;
-	}
-
-	/* Make vty for configuration file. */
-	file_vty = vty_new();
-	file_vty->wfd = fd;
-	file_vty->type = VTY_FILE;
-	if (config)
-		ret = nb_cli_show_config(file_vty, config, format, translator,
-					 false);
-	vty_close(file_vty);
-
-	return ret;
-}
-
-static int nb_cli_show_config_compare(struct vty *vty,
-				      struct nb_config *config1,
-				      struct nb_config *config2,
-				      enum nb_cfg_format format,
-				      struct yang_translator *translator)
-{
-	char config1_path[256];
-	char config2_path[256];
-	char command[BUFSIZ];
-	FILE *fp;
-	char line[1024];
-	int lineno = 0;
-
-	if (nb_write_config(config1, format, translator, config1_path,
-			    sizeof(config1_path))
-	    != 0) {
-		vty_out(vty, "%% Failed to process configurations.\n\n");
-		return CMD_WARNING;
-	}
-	if (nb_write_config(config2, format, translator, config2_path,
-			    sizeof(config2_path))
-	    != 0) {
-		vty_out(vty, "%% Failed to process configurations.\n\n");
-		unlink(config1_path);
-		return CMD_WARNING;
-	}
-
-	snprintf(command, sizeof(command), "diff -u %s %s", config1_path,
-		 config2_path);
-	fp = popen(command, "r");
-	if (!fp) {
-		vty_out(vty, "%% Failed to generate configuration diff.\n\n");
-		unlink(config1_path);
-		unlink(config2_path);
-		return CMD_WARNING;
-	}
-	/* Print diff line by line. */
-	while (fgets(line, sizeof(line), fp) != NULL) {
-		if (lineno++ < 2)
-			continue;
-		vty_out(vty, "%s", line);
-	}
-	pclose(fp);
-
-	unlink(config1_path);
-	unlink(config2_path);
-
-	return CMD_SUCCESS;
-}
-
-/* Configure exclusively from this terminal. */
-DEFUN (config_exclusive,
-       config_exclusive_cmd,
-       "configure exclusive",
-       "Configuration from vty interface\n"
-       "Configure exclusively from this terminal\n")
-{
-	return vty_config_enter(vty, true, true, false);
-}
-
-/* Configure using a private candidate configuration. */
-DEFUN (config_private,
-       config_private_cmd,
-       "configure private",
-       "Configuration from vty interface\n"
-       "Configure using a private candidate configuration\n")
-{
-	return vty_config_enter(vty, true, false, false);
-}
-
-DEFPY (config_commit,
-       config_commit_cmd,
-       "commit [{force$force|confirmed (1-60)}]",
-       "Commit changes into the running configuration\n"
-       "Force commit even if the candidate is outdated\n"
-       "Rollback this commit unless there is a confirming commit\n"
-       "Timeout in minutes for the commit to be confirmed\n")
-{
-	return nb_cli_commit(vty, !!force, confirmed, NULL);
-}
-
-DEFPY (config_commit_comment,
-       config_commit_comment_cmd,
-       "commit [{force$force|confirmed (1-60)}] comment LINE...",
-       "Commit changes into the running configuration\n"
-       "Force commit even if the candidate is outdated\n"
-       "Rollback this commit unless there is a confirming commit\n"
-       "Timeout in minutes for the commit to be confirmed\n"
-       "Assign a comment to this commit\n"
-       "Comment for this commit (Max 80 characters)\n")
-{
-	char *comment;
-	int idx = 0;
-	int ret;
-
-	argv_find(argv, argc, "LINE", &idx);
-	comment = argv_concat(argv, argc, idx);
-	ret = nb_cli_commit(vty, !!force, confirmed, comment);
-	XFREE(MTYPE_TMP, comment);
-
-	return ret;
-}
-
-DEFPY (config_commit_check,
-       config_commit_check_cmd,
-       "commit check",
-       "Commit changes into the running configuration\n"
-       "Check if the configuration changes are valid\n")
-{
-	struct nb_context context = {};
-	char errmsg[BUFSIZ] = {0};
-	int ret;
-
-	context.client = NB_CLIENT_CLI;
-	context.user = vty;
-	ret = nb_candidate_validate(&context, vty->candidate_config, errmsg,
-				    sizeof(errmsg));
-	if (ret != NB_OK) {
-		vty_out(vty,
-			"%% Failed to validate candidate configuration.\n\n");
-		vty_show_nb_errors(vty, ret, errmsg);
-		return CMD_WARNING;
-	}
-
-	vty_out(vty, "%% Candidate configuration validated successfully.\n\n");
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (config_update,
-       config_update_cmd,
-       "update",
-       "Update candidate configuration\n")
-{
-	if (!nb_candidate_needs_update(vty->candidate_config)) {
-		vty_out(vty, "%% Update is not necessary.\n\n");
-		return CMD_SUCCESS;
-	}
-
-	if (nb_candidate_update(vty->candidate_config) != NB_OK) {
-		vty_out(vty,
-			"%% Failed to update the candidate configuration.\n\n");
-		vty_out(vty, "Please check the logs for more details.\n");
-		return CMD_WARNING;
-	}
-
-	nb_config_replace(vty->candidate_config_base, running_config, true);
-
-	vty_out(vty, "%% Candidate configuration updated successfully.\n\n");
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (config_discard,
-       config_discard_cmd,
-       "discard",
-       "Discard changes in the candidate configuration\n")
-{
-	nb_config_replace(vty->candidate_config, vty->candidate_config_base,
-			  true);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (config_load,
-       config_load_cmd,
-       "configuration load\
-          <\
-	    file [<json$json|xml$xml> [translate WORD$translator_family]] FILENAME$filename\
-	    |transaction (1-4294967295)$tid\
-	  >\
-	  [replace$replace]",
-       "Configuration related settings\n"
-       "Load configuration into candidate\n"
-       "Load configuration file into candidate\n"
-       "Load configuration file in JSON format\n"
-       "Load configuration file in XML format\n"
-       "Translate configuration file\n"
-       "YANG module translator\n"
-       "Configuration file name (full path)\n"
-       "Load configuration from transaction into candidate\n"
-       "Transaction ID\n"
-       "Replace instead of merge\n")
-{
-	if (filename) {
-		enum nb_cfg_format format;
-		struct yang_translator *translator = NULL;
-
-		if (json)
-			format = NB_CFG_FMT_JSON;
-		else if (xml)
-			format = NB_CFG_FMT_XML;
-		else
-			format = NB_CFG_FMT_CMDS;
-
-		if (translator_family) {
-			translator = yang_translator_find(translator_family);
-			if (!translator) {
-				vty_out(vty,
-					"%% Module translator \"%s\" not found\n",
-					translator_family);
-				return CMD_WARNING;
-			}
-		}
-
-		return nb_cli_candidate_load_file(vty, format, translator,
-						  filename, !!replace);
-	}
-
-	return nb_cli_candidate_load_transaction(vty, tid, !!replace);
 }
 
 DEFPY (show_config_running,
@@ -1030,59 +647,7 @@ DEFPY (show_config_running,
 		}
 	}
 
-	nb_cli_show_config(vty, running_config, format, translator,
-			   !!with_defaults);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (show_config_candidate,
-       show_config_candidate_cmd,
-       "show configuration candidate\
-          [<json$json|xml$xml> [translate WORD$translator_family]]\
-          [<\
-	    with-defaults$with_defaults\
-	    |changes$changes\
-	   >]",
-       SHOW_STR
-       "Configuration information\n"
-       "Candidate configuration\n"
-       "Change output format to JSON\n"
-       "Change output format to XML\n"
-       "Translate output\n"
-       "YANG module translator\n"
-       "Show default values\n"
-       "Show changes applied in the candidate configuration\n")
-
-{
-	enum nb_cfg_format format;
-	struct yang_translator *translator = NULL;
-
-	if (json)
-		format = NB_CFG_FMT_JSON;
-	else if (xml)
-		format = NB_CFG_FMT_XML;
-	else
-		format = NB_CFG_FMT_CMDS;
-
-	if (translator_family) {
-		translator = yang_translator_find(translator_family);
-		if (!translator) {
-			vty_out(vty, "%% Module translator \"%s\" not found\n",
-				translator_family);
-			return CMD_WARNING;
-		}
-	}
-
-	if (changes)
-		return nb_cli_show_config_compare(
-			vty, vty->candidate_config_base, vty->candidate_config,
-			format, translator);
-
-	nb_cli_show_config(vty, vty->candidate_config, format, translator,
-			   !!with_defaults);
-
-	return CMD_SUCCESS;
+	return nb_cli_show_config(vty, running_config, format, translator, !!with_defaults);
 }
 
 DEFPY (show_config_candidate_section,
@@ -1105,174 +670,6 @@ DEFPY (show_config_candidate_section,
 
 	nb_cli_show_dnode_cmds(vty, dnode, 0);
 	vty_out(vty, "!\n");
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (show_config_compare,
-       show_config_compare_cmd,
-       "show configuration compare\
-          <\
-	    candidate$c1_candidate\
-	    |running$c1_running\
-	    |transaction (1-4294967295)$c1_tid\
-	  >\
-          <\
-	    candidate$c2_candidate\
-	    |running$c2_running\
-	    |transaction (1-4294967295)$c2_tid\
-	  >\
-	  [<json$json|xml$xml> [translate WORD$translator_family]]",
-       SHOW_STR
-       "Configuration information\n"
-       "Compare two different configurations\n"
-       "Candidate configuration\n"
-       "Running configuration\n"
-       "Configuration transaction\n"
-       "Transaction ID\n"
-       "Candidate configuration\n"
-       "Running configuration\n"
-       "Configuration transaction\n"
-       "Transaction ID\n"
-       "Change output format to JSON\n"
-       "Change output format to XML\n"
-       "Translate output\n"
-       "YANG module translator\n")
-{
-	enum nb_cfg_format format;
-	struct yang_translator *translator = NULL;
-	struct nb_config *config1, *config_transaction1 = NULL;
-	struct nb_config *config2, *config_transaction2 = NULL;
-	int ret = CMD_WARNING;
-
-	if (c1_candidate)
-		config1 = vty->candidate_config;
-	else if (c1_running)
-		config1 = running_config;
-	else {
-		config_transaction1 = nb_db_transaction_load(c1_tid);
-		if (!config_transaction1) {
-			vty_out(vty, "%% Transaction %u does not exist\n\n",
-				(unsigned int)c1_tid);
-			goto exit;
-		}
-		config1 = config_transaction1;
-	}
-
-	if (c2_candidate)
-		config2 = vty->candidate_config;
-	else if (c2_running)
-		config2 = running_config;
-	else {
-		config_transaction2 = nb_db_transaction_load(c2_tid);
-		if (!config_transaction2) {
-			vty_out(vty, "%% Transaction %u does not exist\n\n",
-				(unsigned int)c2_tid);
-			goto exit;
-		}
-		config2 = config_transaction2;
-	}
-
-	if (json)
-		format = NB_CFG_FMT_JSON;
-	else if (xml)
-		format = NB_CFG_FMT_XML;
-	else
-		format = NB_CFG_FMT_CMDS;
-
-	if (translator_family) {
-		translator = yang_translator_find(translator_family);
-		if (!translator) {
-			vty_out(vty, "%% Module translator \"%s\" not found\n",
-				translator_family);
-			goto exit;
-		}
-	}
-
-	ret = nb_cli_show_config_compare(vty, config1, config2, format,
-					 translator);
-exit:
-	if (config_transaction1)
-		nb_config_free(config_transaction1);
-	if (config_transaction2)
-		nb_config_free(config_transaction2);
-
-	return ret;
-}
-
-/*
- * Stripped down version of the "show configuration compare" command.
- * The "candidate" option is not present so the command can be installed in
- * the enable node.
- */
-ALIAS (show_config_compare,
-       show_config_compare_without_candidate_cmd,
-       "show configuration compare\
-          <\
-	    running$c1_running\
-	    |transaction (1-4294967295)$c1_tid\
-	  >\
-          <\
-	    running$c2_running\
-	    |transaction (1-4294967295)$c2_tid\
-	  >\
-	 [<json$json|xml$xml> [translate WORD$translator_family]]",
-       SHOW_STR
-       "Configuration information\n"
-       "Compare two different configurations\n"
-       "Running configuration\n"
-       "Configuration transaction\n"
-       "Transaction ID\n"
-       "Running configuration\n"
-       "Configuration transaction\n"
-       "Transaction ID\n"
-       "Change output format to JSON\n"
-       "Change output format to XML\n"
-       "Translate output\n"
-       "YANG module translator\n")
-
-DEFPY (clear_config_transactions,
-       clear_config_transactions_cmd,
-       "clear configuration transactions oldest (1-100)$n",
-       CLEAR_STR
-       "Configuration activity\n"
-       "Delete transactions from the transactions log\n"
-       "Delete oldest <n> transactions\n"
-       "Number of transactions to delete\n")
-{
-#ifdef HAVE_CONFIG_ROLLBACKS
-	if (nb_db_clear_transactions(n) != NB_OK) {
-		vty_out(vty, "%% Failed to delete transactions.\n\n");
-		return CMD_WARNING;
-	}
-#else
-	vty_out(vty,
-		"%% FRR was compiled without --enable-config-rollbacks.\n\n");
-#endif /* HAVE_CONFIG_ROLLBACKS */
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (config_database_max_transactions,
-       config_database_max_transactions_cmd,
-       "configuration database max-transactions (1-100)$max",
-       "Configuration related settings\n"
-       "Configuration database\n"
-       "Set the maximum number of transactions to store\n"
-       "Number of transactions\n")
-{
-#ifdef HAVE_CONFIG_ROLLBACKS
-	if (nb_db_set_max_transactions(max) != NB_OK) {
-		vty_out(vty,
-			"%% Failed to update the maximum number of transactions.\n\n");
-		return CMD_WARNING;
-	}
-	vty_out(vty,
-		"%% Maximum number of transactions updated successfully.\n\n");
-#else
-	vty_out(vty,
-		"%% FRR was compiled without --enable-config-rollbacks.\n\n");
-#endif /* HAVE_CONFIG_ROLLBACKS */
 
 	return CMD_SUCCESS;
 }
@@ -1320,137 +717,6 @@ DEFPY (yang_module_translator_unload_family,
 	yang_translator_unload(translator);
 
 	return CMD_SUCCESS;
-}
-
-#ifdef HAVE_CONFIG_ROLLBACKS
-static void nb_cli_show_transactions_cb(void *arg, int transaction_id,
-					const char *client_name,
-					const char *date, const char *comment)
-{
-	struct ttable *tt = arg;
-
-	ttable_add_row(tt, "%d|%s|%s|%s", transaction_id, client_name, date,
-		       comment);
-}
-
-static int nb_cli_show_transactions(struct vty *vty)
-{
-	struct ttable *tt;
-
-	/* Prepare table. */
-	tt = ttable_new(&ttable_styles[TTSTYLE_BLANK]);
-	ttable_add_row(tt, "Transaction ID|Client|Date|Comment");
-	tt->style.cell.rpad = 2;
-	tt->style.corner = '+';
-	ttable_restyle(tt);
-	ttable_rowseps(tt, 0, BOTTOM, true, '-');
-
-	/* Fetch transactions from the northbound database. */
-	if (nb_db_transactions_iterate(nb_cli_show_transactions_cb, tt)
-	    != NB_OK) {
-		vty_out(vty,
-			"%% Failed to fetch configuration transactions.\n");
-		return CMD_WARNING;
-	}
-
-	/* Dump the generated table. */
-	if (tt->nrows > 1) {
-		char *table;
-
-		table = ttable_dump(tt, "\n");
-		vty_out(vty, "%s\n", table);
-		XFREE(MTYPE_TMP_TTABLE, table);
-	} else
-		vty_out(vty, "No configuration transactions to display.\n\n");
-
-	ttable_del(tt);
-
-	return CMD_SUCCESS;
-}
-#endif /* HAVE_CONFIG_ROLLBACKS */
-
-DEFPY (show_config_transaction,
-       show_config_transaction_cmd,
-       "show configuration transaction\
-          [\
-	    (1-4294967295)$transaction_id\
-	    [<json$json|xml$xml> [translate WORD$translator_family]]\
-            [<\
-	      with-defaults$with_defaults\
-	      |changes$changes\
-	     >]\
-	  ]",
-       SHOW_STR
-       "Configuration information\n"
-       "Configuration transaction\n"
-       "Transaction ID\n"
-       "Change output format to JSON\n"
-       "Change output format to XML\n"
-       "Translate output\n"
-       "YANG module translator\n"
-       "Show default values\n"
-       "Show changes compared to the previous transaction\n")
-{
-#ifdef HAVE_CONFIG_ROLLBACKS
-	if (transaction_id) {
-		struct nb_config *config;
-		enum nb_cfg_format format;
-		struct yang_translator *translator = NULL;
-
-		if (json)
-			format = NB_CFG_FMT_JSON;
-		else if (xml)
-			format = NB_CFG_FMT_XML;
-		else
-			format = NB_CFG_FMT_CMDS;
-
-		if (translator_family) {
-			translator = yang_translator_find(translator_family);
-			if (!translator) {
-				vty_out(vty,
-					"%% Module translator \"%s\" not found\n",
-					translator_family);
-				return CMD_WARNING;
-			}
-		}
-
-		config = nb_db_transaction_load(transaction_id);
-		if (!config) {
-			vty_out(vty, "%% Transaction %u does not exist.\n\n",
-				(unsigned int)transaction_id);
-			return CMD_WARNING;
-		}
-
-		if (changes) {
-			struct nb_config *prev_config;
-			int ret;
-
-			/* NOTE: this can be NULL. */
-			prev_config =
-				nb_db_transaction_load(transaction_id - 1);
-
-			ret = nb_cli_show_config_compare(
-				vty, prev_config, config, format, translator);
-			if (prev_config)
-				nb_config_free(prev_config);
-			nb_config_free(config);
-
-			return ret;
-		}
-
-		nb_cli_show_config(vty, config, format, translator,
-				   !!with_defaults);
-		nb_config_free(config);
-
-		return CMD_SUCCESS;
-	}
-
-	return nb_cli_show_transactions(vty);
-#else
-	vty_out(vty,
-		"%% FRR was compiled without --enable-config-rollbacks.\n\n");
-	return CMD_WARNING;
-#endif /* HAVE_CONFIG_ROLLBACKS */
 }
 
 static int nb_cli_oper_data_cb(const struct lysc_node *snode,
@@ -1758,68 +1024,6 @@ DEFPY (show_yang_module_translator,
 	return CMD_SUCCESS;
 }
 
-#ifdef HAVE_CONFIG_ROLLBACKS
-static int nb_cli_rollback_configuration(struct vty *vty,
-					 uint32_t transaction_id)
-{
-	struct nb_context context = {};
-	struct nb_config *candidate;
-	char comment[80];
-	char errmsg[BUFSIZ] = {0};
-	int ret;
-
-	candidate = nb_db_transaction_load(transaction_id);
-	if (!candidate) {
-		vty_out(vty, "%% Transaction %u does not exist.\n\n",
-			transaction_id);
-		return CMD_WARNING;
-	}
-
-	snprintf(comment, sizeof(comment), "Rollback to transaction %u",
-		 transaction_id);
-
-	context.client = NB_CLIENT_CLI;
-	context.user = vty;
-	ret = nb_candidate_commit(context, candidate, true, comment, NULL,
-				  errmsg, sizeof(errmsg));
-	nb_config_free(candidate);
-	switch (ret) {
-	case NB_OK:
-		vty_out(vty,
-			"%% Configuration was successfully rolled back.\n\n");
-		/* Print warnings (if any). */
-		if (strlen(errmsg) > 0)
-			vty_out(vty, "%s\n", errmsg);
-		return CMD_SUCCESS;
-	case NB_ERR_NO_CHANGES:
-		vty_out(vty,
-			"%% Aborting - no configuration changes detected.\n\n");
-		return CMD_WARNING;
-	default:
-		vty_out(vty, "%% Rollback failed.\n\n");
-		vty_show_nb_errors(vty, ret, errmsg);
-		return CMD_WARNING;
-	}
-}
-#endif /* HAVE_CONFIG_ROLLBACKS */
-
-DEFPY (rollback_config,
-       rollback_config_cmd,
-       "rollback configuration (1-4294967295)$transaction_id",
-       "Rollback to a previous state\n"
-       "Running configuration\n"
-       "Transaction ID\n")
-{
-#ifdef HAVE_CONFIG_ROLLBACKS
-	return nb_cli_rollback_configuration(vty, transaction_id);
-#else
-	vty_out(vty,
-		"%% FRR was compiled without --enable-config-rollbacks.\n\n");
-	return CMD_SUCCESS;
-#endif /* HAVE_CONFIG_ROLLBACKS */
-}
-
-/* Debug CLI commands. */
 DEFPY (debug_nb,
        debug_nb_cmd,
        "[no] debug northbound\
@@ -1875,19 +1079,6 @@ DEFPY (debug_nb,
 void nb_cli_install_default(int node)
 {
 	_install_element(node, &show_config_candidate_section_cmd);
-
-	if (frr_get_cli_mode() != FRR_CLI_TRANSACTIONAL)
-		return;
-
-	_install_element(node, &config_commit_cmd);
-	_install_element(node, &config_commit_comment_cmd);
-	_install_element(node, &config_commit_check_cmd);
-	_install_element(node, &config_update_cmd);
-	_install_element(node, &config_discard_cmd);
-	_install_element(node, &show_config_running_cmd);
-	_install_element(node, &show_config_candidate_cmd);
-	_install_element(node, &show_config_compare_cmd);
-	_install_element(node, &show_config_transaction_cmd);
 }
 
 /* YANG module autocomplete. */
@@ -1927,8 +1118,6 @@ static const struct cmd_variable_handler yang_var_handlers[] = {
 
 void nb_cli_init(struct event_loop *tm)
 {
-	master = tm;
-
 	/* Initialize the shared candidate configuration. */
 	vty_shared_candidate_config = nb_config_new(NULL);
 
@@ -1943,22 +1132,6 @@ void nb_cli_init(struct event_loop *tm)
 	install_element(ENABLE_NODE, &debug_nb_cmd);
 	install_element(CONFIG_NODE, &debug_nb_cmd);
 
-	/* Install commands specific to the transaction-base mode. */
-	if (frr_get_cli_mode() == FRR_CLI_TRANSACTIONAL) {
-		install_element(ENABLE_NODE, &config_exclusive_cmd);
-		install_element(ENABLE_NODE, &config_private_cmd);
-		install_element(ENABLE_NODE,
-				&show_config_compare_without_candidate_cmd);
-		install_element(ENABLE_NODE, &show_config_transaction_cmd);
-		install_element(ENABLE_NODE, &rollback_config_cmd);
-		install_element(ENABLE_NODE, &clear_config_transactions_cmd);
-
-		install_element(CONFIG_NODE, &config_load_cmd);
-		install_element(CONFIG_NODE,
-				&config_database_max_transactions_cmd);
-	}
-
-	/* Other commands. */
 	install_element(ENABLE_NODE, &show_config_running_cmd);
 	install_element(CONFIG_NODE, &yang_module_translator_load_cmd);
 	install_element(CONFIG_NODE, &yang_module_translator_unload_cmd);

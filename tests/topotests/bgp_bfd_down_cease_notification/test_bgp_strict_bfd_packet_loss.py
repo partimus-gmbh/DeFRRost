@@ -28,6 +28,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bfdd, pytest.mark.bgpd]
 
@@ -52,7 +53,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
         router.load_config(
             TopoRouter.RD_BFD, os.path.join(CWD, "{}/bfdd.conf".format(rname))
@@ -85,22 +88,60 @@ def test_bgp_strict_bfd_packet_loss():
 
     # Configure strict BFD mode with hold-time
     step("Configure BGP strict BFD mode on both routers")
-    r1.vtysh_cmd(
-        """
-    configure
-     router bgp
-      neighbor 192.168.255.2 timers 0 0
-      neighbor 192.168.255.2 bfd strict hold-time 5
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.255.2",
+                                    "timers": {"keepalive": 0, "holdtime": 0},
+                                    "bfd": {
+                                        "enabled": True,
+                                        "wait-for-bfd-up": True,
+                                        "wait-for-bfd-up-time": 5,
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
-    r2.vtysh_cmd(
-        """
-    configure
-     router bgp
-      neighbor 192.168.255.1 timers 0 0
-      neighbor 192.168.255.1 bfd strict hold-time 5
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.255.1",
+                                    "timers": {"keepalive": 0, "holdtime": 0},
+                                    "bfd": {
+                                        "enabled": True,
+                                        "wait-for-bfd-up": True,
+                                        "wait-for-bfd-up-time": 5,
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_converge():

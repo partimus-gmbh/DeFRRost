@@ -45,6 +45,7 @@ from lib.common_config import create_interface_in_kernel
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.pim import verify_local_igmp_proxy_groups
+from lib.mgmt_edit import edit_ok, edits_ok
 
 
 def build_topo(tgen):
@@ -399,18 +400,70 @@ def test_pim_igmp_proxy_route_map():
     r2 = tgen.gears["r2"]
 
     # Step 1+2: configure prefix-list, route-map, and apply to proxy interface
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "PROXY_GROUPS",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": "225.2.2.2/32",
+                                    },
+                                    {
+                                        "sequence": 10,
+                                        "action": "permit",
+                                        "ipv4-prefix": "225.3.3.3/32",
+                                    },
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "PROXY_FILTER",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "permit",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-pim-route-map:ipv4-multicast-group-prefix-list",
+                                                "rmap-match-condition": {
+                                                    "frr-pim-route-map:list-name": "PROXY_GROUPS"
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
-conf
-ip prefix-list PROXY_GROUPS seq 5 permit 225.2.2.2/32
-ip prefix-list PROXY_GROUPS seq 10 permit 225.3.3.3/32
-!
-route-map PROXY_FILTER permit 10
- match ip multicast-group prefix-list PROXY_GROUPS
-!
-int r1-eth1
- ip igmp proxy route-map PROXY_FILTER
-"""
+        conf
+        int r1-eth1
+        ip igmp proxy route-map PROXY_FILTER
+        """
     )
 
     # Verify the proxy route-map is emitted in running-config (regression
@@ -553,12 +606,16 @@ int r1-eth1
     )
 
     # cleanup route-map config
-    r1.vtysh_cmd(
-        """
-conf
-no route-map PROXY_FILTER
-no ip prefix-list PROXY_GROUPS
-"""
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='PROXY_FILTER']", None),
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv4'][name='PROXY_GROUPS']",
+                None,
+            ),
+        ],
     )
 
 
@@ -590,17 +647,42 @@ def test_pim_igmp_proxy_source_interface_filter():
     r1 = tgen.gears["r1"]
 
     # Step 1+2: route-map matching source interface r1-eth2 only
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "PROXY_SRC_IFC",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-pim-route-map:multicast-source-interface",
+                                        "rmap-match-condition": {
+                                            "frr-pim-route-map:multicast-source-interface": "r1-eth2"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
-conf
-route-map PROXY_SRC_IFC permit 10
- match multicast-source-interface r1-eth2
-!
-int r1-eth1
- ip igmp proxy route-map PROXY_SRC_IFC
- no ip igmp proxy
- ip igmp proxy
-"""
+        conf
+        int r1-eth1
+        ip igmp proxy route-map PROXY_SRC_IFC
+        no ip igmp proxy
+        ip igmp proxy
+        """
     )
 
     # Step 3: only groups reported on r1-eth2 should be proxied
@@ -660,12 +742,7 @@ int r1-eth1
     assert result is None, assertmsg
 
     # cleanup
-    r1.vtysh_cmd(
-        """
-conf
-no route-map PROXY_SRC_IFC
-"""
-    )
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='PROXY_SRC_IFC']")
 
 
 def test_pim_igmp_proxy_multi_downstream_leave():
@@ -765,21 +842,36 @@ def test_pim_igmp_proxy_filtered_downstream_leave():
     r1 = tgen.gears["r1"]
     group = "239.0.0.2"
 
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "PROXY_LEAVE_FILTER",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-pim-route-map:multicast-source-interface",
+                                        "rmap-match-condition": {
+                                            "frr-pim-route-map:multicast-source-interface": "r1-eth0"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
-        f"""
-conf
-route-map PROXY_LEAVE_FILTER permit 10
- match multicast-source-interface r1-eth0
-!
-interface r1-eth0
- ip igmp join {group}
-interface r1-eth2
- ip igmp join {group}
-interface r1-eth1
- ip igmp proxy route-map PROXY_LEAVE_FILTER
- no ip igmp proxy
- ip igmp proxy
-"""
+        "conf\ninterface r1-eth0\nip igmp join 239.0.0.2\ninterface r1-eth2\nip igmp join 239.0.0.2\ninterface r1-eth1\nip igmp proxy route-map PROXY_LEAVE_FILTER\nno ip igmp proxy\nip igmp proxy"
     )
 
     result = verify_local_igmp_proxy_groups(tgen, "r1", [group], [])
@@ -801,15 +893,9 @@ conf
     )
 
     # cleanup
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='PROXY_LEAVE_FILTER']")
     r1.vtysh_cmd(
-        f"""
-conf
-interface r1-eth2
- no ip igmp join {group}
-interface r1-eth1
- no ip igmp proxy route-map
-no route-map PROXY_LEAVE_FILTER
-"""
+        "conf\ninterface r1-eth2\nno ip igmp join 239.0.0.2\ninterface r1-eth1\nno ip igmp proxy route-map"
     )
 
 

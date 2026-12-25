@@ -23,7 +23,10 @@ import json
 import pytest
 import functools
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.mgmtd,
+]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -31,6 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -45,7 +49,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -113,11 +119,27 @@ def test_bgp_orf():
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "ORF filtering is not working from R1 to R2"
 
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        ip prefix-list r1 seq 10 permit 10.10.10.2/32
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "r1",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "10.10.10.2/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_orf_changed_r1():
@@ -162,11 +184,10 @@ def test_bgp_orf():
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "New ORF filtering is not working from R1 to R2"
 
-    r2.vtysh_cmd(
-        """
-        configure terminal
-        no ip prefix-list r1 seq 10 permit 10.10.10.2/32
-    """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-filter:lib/prefix-list[type='ipv4'][name='r1']/entry[sequence='10']",
     )
 
     test_func = functools.partial(_bgp_converge_r1)
@@ -208,14 +229,10 @@ def test_bgp_orf_remove_neighbor_plist():
     r2 = tgen.gears["r2"]
 
     # Remove the inbound prefix-list config from r2.
-    r2.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65002
-          address-family ipv4 unicast
-           no neighbor 192.168.1.1 prefix-list r1 in
-          exit-address-family
-        """
+    edit_ok(
+        r2,
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/neighbor[address='192.168.1.1']/address-family/ipv4-unicast/import-prefix-list",
     )
 
     # r1 should now advertise both prefixes to r2 (ORF filter cleared).
@@ -271,14 +288,29 @@ def test_bgp_orf_reattach_neighbor_plist():
     r2 = tgen.gears["r2"]
 
     # Re-attach the inbound prefix-list config on r2.
-    r2.vtysh_cmd(
-        """
-        configure terminal
-         router bgp 65002
-          address-family ipv4 unicast
-           neighbor 192.168.1.1 prefix-list r1 in
-          exit-address-family
-        """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.1",
+                                    "address-family": {
+                                        "ipv4-unicast": {"import-prefix-list": "r1"}
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
 
     # r1 should now advertise only 10.10.10.1/32 to r2 (ORF filter re-installed).

@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok, edits_ok
 
 
 def build_topo(tgen):
@@ -83,7 +84,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -209,16 +212,53 @@ def test_bgp_route_server_client_step2():
         pytest.skip(tgen.errors)
 
     r2 = tgen.gears["r2"]
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65000 view RS
- address-family ipv6 unicast
-  neighbor 2001:db8:1::2 nexthop-local unchanged
-  neighbor 2001:db8:1::3 nexthop-local unchanged
-  neighbor 2001:db8:1::4 nexthop-local unchanged
-  neighbor 2001:db8:3::2 nexthop-local unchanged
-"""
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-bgp:bgp",
+        {
+            "frr-bgp:bgp": {
+                "view": [
+                    {
+                        "name": "RS",
+                        "neighbor": [
+                            {
+                                "address": "2001:db8:1::2",
+                                "address-family": {
+                                    "ipv6-unicast": {
+                                        "link-local-next-hop-unchanged": True
+                                    }
+                                },
+                            },
+                            {
+                                "address": "2001:db8:1::3",
+                                "address-family": {
+                                    "ipv6-unicast": {
+                                        "link-local-next-hop-unchanged": True
+                                    }
+                                },
+                            },
+                            {
+                                "address": "2001:db8:1::4",
+                                "address-family": {
+                                    "ipv6-unicast": {
+                                        "link-local-next-hop-unchanged": True
+                                    }
+                                },
+                            },
+                            {
+                                "address": "2001:db8:3::2",
+                                "address-family": {
+                                    "ipv6-unicast": {
+                                        "link-local-next-hop-unchanged": True
+                                    }
+                                },
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     router_list = tgen.routers().values()
@@ -262,16 +302,30 @@ def test_bgp_route_server_client_step3():
         pytest.skip(tgen.errors)
 
     r2 = tgen.gears["r2"]
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65000 view RS
- address-family ipv6 unicast
-  no neighbor 2001:db8:1::2 nexthop-local unchanged
-  no neighbor 2001:db8:1::3 nexthop-local unchanged
-  no neighbor 2001:db8:1::4 nexthop-local unchanged
-  no neighbor 2001:db8:3::2 nexthop-local unchanged
-"""
+    edits_ok(
+        r2,
+        [
+            (
+                "delete",
+                "/frr-bgp:bgp/view[name='RS']/neighbor[address='2001:db8:3::2']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-bgp:bgp/view[name='RS']/neighbor[address='2001:db8:1::4']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-bgp:bgp/view[name='RS']/neighbor[address='2001:db8:1::3']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-bgp:bgp/view[name='RS']/neighbor[address='2001:db8:1::2']/address-family/ipv6-unicast/link-local-next-hop-unchanged",
+                None,
+            ),
+        ],
     )
 
     global link_local_cache

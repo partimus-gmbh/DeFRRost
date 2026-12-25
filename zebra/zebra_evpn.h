@@ -124,11 +124,29 @@ void zebra_evpn_print_hash_detail(struct hash_bucket *bucket, void *data);
  */
 bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi);
 /*
+ * Whether zevpn is a member of the L3VNI of the VRF it is bound into: while
+ * it is bound to an SVI there, and in model mode only where that VRF is
+ * its l3vpn's (zebra_evpn_in_owner_vrf()), as bgpd links it.
+ */
+bool zebra_evpn_l3vni_member(const struct zebra_evpn *zevpn);
+/* zevpn in the L3VNI of its VRF, or out of it, as zebra_evpn_l3vni_member() says. */
+void zebra_evpn_l3vni_membership_sync(struct zebra_evpn *zevpn);
+/*
  * Bring the subnets BGP has of the VNI in line with advertise-subnet and
  * the addresses of its SVI: send the new ones, withdraw those that went,
  * all of them from the VRF they were sent in once the VNI's VRF changed.
+ * None is sent for a VRF zebra_evpn_in_owner_vrf() refuses.
  */
 void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn);
+/* Send BGP every subnet prefix it has of the VNI again (a replay). */
+void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn);
+/*
+ * Replay one L2VNI to BGP from zebra's tables (ZEBRA_EVPN_REPLAY of scope
+ * l2vni) if zebra announces it (its VXLAN device is
+ * up and in a bridge): the VNI, its READY ES-EVIs, its local MACs and
+ * neighbors, its IRB routes and holds (scheduled), its subnet prefixes.
+ */
+void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn);
 struct zebra_evpn *zebra_evpn_map_vlan(struct interface *ifp,
 				       struct interface *br_if, vlanid_t vid);
 struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp,
@@ -151,6 +169,13 @@ int zebra_evpn_del(struct zebra_evpn *zevpn);
  * An FDB entry without a VLAN would apply to every VLAN left on the port.
  */
 bool zebra_evpn_vlan_unmapped(const struct zebra_evpn *zevpn);
+/*
+ * The VLAN of the kernel's FDB entries of zevpn on the ports of its bridge:
+ * the VNI's access VLAN on a VLAN-aware bridge, 0 on a bridge without VLAN
+ * filtering. There the kernel learns and keeps every entry without a VLAN,
+ * and a delete that names the access VLAN finds nothing.
+ */
+vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn);
 int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn);
 int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn);
 struct zebra_vtep *zebra_evpn_vtep_find(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
@@ -163,7 +188,6 @@ int zebra_evpn_vtep_install(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep);
 int zebra_evpn_vtep_uninstall(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
 void zebra_evpn_handle_flooding_remote_vteps(struct hash_bucket *bucket, void *args[]);
 bool zebra_evpn_flooding_head_end(const struct zebra_evpn *zevpn);
-void zebra_evpn_cleanup_all(struct hash_bucket *bucket, void *arg);
 void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
 			      const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
 			      uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi,

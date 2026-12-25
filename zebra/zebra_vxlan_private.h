@@ -59,7 +59,31 @@ struct zebra_l3vni {
 
 	/* list of remote vtep-ip neigh */
 	struct zebra_neigh_db_head nh_table[1];
+
+	/*
+	 * The SVI last seen in another VRF than vrf_id, and the VRFs it was
+	 * warned for since it was last seen in vrf_id (darr), see
+	 * zl3vni_svi_vrf_check(). IFINDEX_INTERNAL: none.
+	 */
+	ifindex_t misplaced_svi;
+	vrf_id_t *misplaced_warned;
 };
+
+/*
+ * The MAC-VLAN that gives the L3VNI its anycast router MAC: the one it
+ * holds while that is up on the L3VNI's SVI and in the SVI's VRF (a
+ * MAC-VLAN of another VRF is another tenant's), else NULL. Every reader
+ * of the anycast MAC, the announcement and the shows, goes through it.
+ */
+extern struct interface *zl3vni_anycast_if(const struct zebra_l3vni *zl3vni);
+
+/*
+ * The L3VNI's remote router MACs and next hops (and its references to the
+ * shared next hops of a single VXLAN device) out of the kernel and freed,
+ * through the device, bridge and SVI it has. Called before it forgets
+ * them: what was installed through them cannot be removed later.
+ */
+extern void zl3vni_remote_flush(struct zebra_l3vni *zl3vni);
 
 #define IS_ZL3VNI_SVD_BACKED(zl3vni)                                           \
 	(zl3vni->vxlan_if && zl3vni->vxlan_if->info &&                         \
@@ -96,9 +120,8 @@ static inline const char *zl3vni_rmac2str(struct zebra_l3vni *zl3vni, char *buf,
 		ptr = buf;
 	}
 
-	if (zl3vni->mac_vlan_if)
-		snprintf(ptr, (ETHER_ADDR_STRLEN),
-			 "%02x:%02x:%02x:%02x:%02x:%02x",
+	if (zl3vni_anycast_if(zl3vni))
+		snprintf(ptr, (ETHER_ADDR_STRLEN), "%02x:%02x:%02x:%02x:%02x:%02x",
 			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[0],
 			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[1],
 			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[2],
@@ -149,18 +172,59 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
 }
 
 /*
- * l3-vni is oper up when:
- * 0. if EVPN is enabled (advertise-all-vni cfged)
- * 1. it is associated to a vxlan-intf
- * 2. Associated vxlan-intf is oper up
- * 3. it is associated to an SVI
- * 4. associated SVI is oper up
+ * Why an L3VNI is down, ZL3VNI_UP while it is up. The checks go in this
+ * order, the first that fails is the reason: EVPN is on (zebra_evpn_on()),
+ * the L3VNI's VRF exists, it is bound to a VXLAN device (none while several
+ * carry its VNI: ambiguous, see zebra_vxlan_vni_device()) that is oper up, the
+ * device is a port of a bridge, an SVI is associated that the device
+ * reaches on that bridge (zebra_vxlan_bound_via()) and is oper up, and the
+ * SVI is in the L3VNI's VRF: an SVI of another tenant would announce the
+ * L3VNI with that tenant's router MAC and route what arrives on the L3VNI
+ * in that tenant. The checks read the device's bridge membership now, not
+ * what the L3VNI cached of it.
  */
+enum zl3vni_down_reason {
+	ZL3VNI_UP,
+	ZL3VNI_EVPN_DISABLED,
+	ZL3VNI_NO_VRF,
+	ZL3VNI_NO_VXLAN_DEVICE,
+	ZL3VNI_AMBIGUOUS,
+	ZL3VNI_VXLAN_DEVICE_DOWN,
+	ZL3VNI_NO_BRIDGE,
+	ZL3VNI_NO_SVI,
+	ZL3VNI_SVI_DOWN,
+	ZL3VNI_VRF_MISMATCH,
+};
+
+extern enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni);
+/*
+ * Whether the L3VNI is up: zl3vni_down_reason() is ZL3VNI_UP. It does not
+ * tell an ambiguous VNI from one without a device, which costs a walk of
+ * the interfaces: only the shows ask for that.
+ */
+extern bool zl3vni_oper_up(const struct zebra_l3vni *zl3vni);
+
+/* The reason's name in show output, NULL for ZL3VNI_UP. */
+extern const char *zl3vni_down_reason2str(enum zl3vni_down_reason reason);
+
+/*
+ * The shows of a VNI that several devices carry (ZL3VNI_AMBIGUOUS, an
+ * L2VNI that has no object for it): the devices' names in the field
+ * ambiguousVxlanIntfs, as a line in text. Nothing if one or none does.
+ */
+extern void zebra_vxlan_vni_ambiguity_show(vni_t vni, struct vty *vty, json_object *json);
+
+/*
+ * Logs a warning when the L3VNI's SVI is found in another VRF than the
+ * L3VNI's (vrf-mismatch), once per SVI and VRF it is found in, again only
+ * after the SVI was seen in the L3VNI's VRF. Every path that associates the
+ * L3VNI with an SVI, or moves the SVI or the L3VNI to a VRF, calls it.
+ */
+extern void zl3vni_svi_vrf_check(struct zebra_l3vni *zl3vni);
+
 static inline int is_l3vni_oper_up(struct zebra_l3vni *zl3vni)
 {
-	return (is_evpn_enabled() && zl3vni && (zl3vni->vrf_id != VRF_UNKNOWN)
-		&& zl3vni->vxlan_if && if_is_operative(zl3vni->vxlan_if)
-		&& zl3vni->svi_if && if_is_operative(zl3vni->svi_if));
+	return zl3vni && zl3vni_oper_up(zl3vni);
 }
 
 static inline const char *zl3vni_state2str(struct zebra_l3vni *zl3vni)
@@ -216,6 +280,22 @@ extern struct interface *zl3vni_map_to_mac_vlan_if(struct zebra_l3vni *zl3vni);
 extern struct zebra_l3vni *zl3vni_lookup(vni_t vni);
 extern vni_t vni_id_from_svi(struct interface *ifp, struct interface *br_if);
 
+/*
+ * The device binding of an EVPN object, an L2VNI's zevpn and an L3VNI
+ * alike: the one device that carries the VNI binds it (its vxlan_if),
+ * none while several do (zebra_vxlan_vni_device()).
+ *
+ * zebra_vxlan_bound_via(): whether the object of vni bound to the device
+ * bound is reached from the bridge br_if, on a VLAN-aware bridge from its
+ * VLAN vid: bound is a port of br_if that maps vni to vid. Every lookup
+ * from a bridge, an SVI or a port to an EVPN object takes the object only
+ * through its bound device.
+ */
+extern bool zebra_vxlan_bound_via(const struct interface *bound, vni_t vni,
+				  const struct interface *br_if, vlanid_t vid);
+/* Maps the L3VNI to the SVI and the MAC-VLAN its bound device leads to now. */
+extern void zl3vni_device_map(struct zebra_l3vni *zl3vni);
+
 DECLARE_HOOK(zebra_rmac_update,
 	     (struct zebra_mac * rmac, struct zebra_l3vni *zl3vni, bool delete,
 	      const char *reason),
@@ -255,6 +335,15 @@ extern void zebra_vxlan_sync_mac_dp_install(struct zebra_mac *mac,
 extern bool zebra_evpn_do_dup_addr_detect(struct zebra_vrf *zvrf);
 extern void zebra_vxlan_sg_ref(struct ipaddr *local_vtep_ip, struct in_addr mcast_grp);
 extern void zebra_vxlan_sg_deref(struct ipaddr *local_vtep_ip, struct in_addr mcast_grp);
+/*
+ * zevpn takes its device's local address and multicast group (the BUM
+ * (S,G) reference moves with them, the ES base re-reads the address).
+ * Every path that binds or refreshes an EVPN from its device uses it: the
+ * device update (also while EVPN is off, the zevpn retained) and the build
+ * or replay. True if anything changed.
+ */
+extern bool zebra_evpn_device_addr_set(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip,
+				       struct in_addr mcast_grp);
 extern void zebra_vxlan_process_l3vni_oper_up(struct zebra_l3vni *zl3vni);
 extern void zebra_vxlan_process_l3vni_oper_down(struct zebra_l3vni *zl3vni);
 extern int zebra_evpn_vxlan_del(struct zebra_evpn *zevpn);

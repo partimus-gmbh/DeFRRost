@@ -57,7 +57,10 @@ from lib.topogen import Topogen, get_topogen
 from lib.topojson import build_config_from_json
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.staticd,
+]
 
 # Required to instantiate the topology builder class.
 from lib.common_config import (
@@ -128,7 +131,7 @@ def setup_module(mod):
 
     # Starting topology, create tmp files which are loaded to routers
     #  to start daemons and then start routers
-    start_topology(tgen)
+    start_topology(tgen, bgp_model=True)
 
     # Creating configuration from JSON
     build_config_from_json(tgen, topo)
@@ -245,40 +248,25 @@ def test_bgp_unique_rid_ebgp_vrf_p0():
     assert result is True, "Testcase {} : Failed \n Error: {}".format(tc_name, result)
 
     step("Configure neighbours between R3 and R4 in EVPN address family.")
-    input_dict = {
-        "r3": {
+    input_dict = {}
+    for rtr, peer, asn in (("r3", "r4", 100), ("r4", "r3", 200)):
+        links = [
+            link for link in topo["routers"][peer]["links"] if link.startswith(rtr)
+        ]
+        input_dict[rtr] = {
             "bgp": {
-                "local_as": 100,
-                "vrf": "RED",
+                "local_as": asn,
                 "address_family": {
                     "l2vpn": {
                         "evpn": {
-                            "advertise": {
-                                "ipv4": {"unicast": {}},
-                                "ipv6": {"unicast": {}},
+                            "neighbor": {
+                                peer: {"ipv4": {link: "activate" for link in links}}
                             }
                         }
                     }
                 },
             }
-        },
-        "r4": {
-            "bgp": {
-                "local_as": 200,
-                "vrf": "RED",
-                "address_family": {
-                    "l2vpn": {
-                        "evpn": {
-                            "advertise": {
-                                "ipv4": {"unicast": {}},
-                                "ipv6": {"unicast": {}},
-                            }
-                        }
-                    }
-                },
-            }
-        },
-    }
+        }
     result = create_router_bgp(tgen, topo, input_dict)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 

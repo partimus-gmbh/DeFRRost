@@ -140,12 +140,12 @@ Front-End Interface:
  #. Remove initialization (and installation) of library CLI routines. These will
     correspond with the VTYSH removals from the last step i.e.,:
 
-    - change access_list_init() to access_list_init_new(false) and remove from
-      VTYSH_ACL_CONFIG (leave in VTYSH_ACL_SHOW).
+    - change access_list_init() to access_list_init_new(false) (leave in
+      VTYSH_ACL_SHOW).
     - remove if_cmd_init_default() => remove from VTYSH_INTERFACE_SUBSET
     - remove if_cmd_init() => remove from VTYSH_INTERFACE_SUBSET
-    - change route_map_init() to route_map_init_new(false) and remove from
-      VTYSH_ROUTE_MAP_CONFIG (leave in VTYSH_ROUTE_MAP_SHOW).
+    - change route_map_init() to route_map_init_new(false) (leave in
+      VTYSH_RMAP_SHOW).
     - remove vrf_cmd_init(NULL)  => remove from VTYSH_INTERFACE_SUBSET
 
 

@@ -53,7 +53,7 @@ def setup_module(mod):
 
     router_list = tgen.routers()
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -66,6 +66,7 @@ def teardown_module(mod):
 # ---------------------------------------------------------------------------
 # Helper functions
 # ---------------------------------------------------------------------------
+
 
 def _add_static_routes(router, count, base="10.0"):
     """Add 'count' /32 static routes via vtysh on 'router'.
@@ -84,9 +85,7 @@ def _add_static_routes(router, count, base="10.0"):
 
 def _verify_single_peer_established(r6, peer_ip):
     """Verify a single BGP peer is Established."""
-    output = json.loads(
-        r6.vtysh_cmd(f"show bgp ipv4 neighbors {peer_ip} json")
-    )
+    output = json.loads(r6.vtysh_cmd(f"show bgp ipv4 neighbors {peer_ip} json"))
     n = output.get(peer_ip, {})
     if n.get("bgpState") != "Established":
         return f"Peer {peer_ip} state: {n.get('bgpState')}"
@@ -95,9 +94,7 @@ def _verify_single_peer_established(r6, peer_ip):
 
 def _verify_peer_not_established(router, peer_ip):
     """Return None when peer is not Established (peer down); else error string."""
-    output = json.loads(
-        router.vtysh_cmd(f"show bgp ipv4 neighbors {peer_ip} json")
-    )
+    output = json.loads(router.vtysh_cmd(f"show bgp ipv4 neighbors {peer_ip} json"))
     n = output.get(peer_ip, {})
     if n.get("bgpState") == "Established":
         return f"Peer {peer_ip} still Established"
@@ -117,7 +114,9 @@ def _verify_prefix_count(r6, expected_count, base="10.0"):
     return None
 
 
-def _verify_prefix_count_stable(r6, expected_count, num_polls=5, poll_interval=0.4, base="10.0"):
+def _verify_prefix_count_stable(
+    r6, expected_count, num_polls=5, poll_interval=0.4, base="10.0"
+):
     """
     Verify prefix count is expected_count on every poll over a short window.
     Use after peer-down so we only pass once clearing has had time to run
@@ -135,6 +134,7 @@ def _verify_prefix_count_stable(r6, expected_count, num_polls=5, poll_interval=0
 # ---------------------------------------------------------------------------
 # Test cases
 # ---------------------------------------------------------------------------
+
 
 def test_bgp_gr_enhanced_refresh_then_kill():
     """
@@ -168,7 +168,9 @@ def test_bgp_gr_enhanced_refresh_then_kill():
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
     assert result is None, f"Route count mismatch: {result}"
 
-    step("Trigger enhanced-refresh on r6 for peer 10.10.10.1 (marks routes stale via BoRR)")
+    step(
+        "Trigger enhanced-refresh on r6 for peer 10.10.10.1 (marks routes stale via BoRR)"
+    )
     r6.vtysh_cmd("clear bgp 10.10.10.1 soft in")
 
     step("Immediately kill bgpd on r5 (before EoRR completes)")
@@ -180,7 +182,9 @@ def test_bgp_gr_enhanced_refresh_then_kill():
     assert result is None, f"Peer did not go down: {result}"
 
     step("Verify routes remain present (no race with clearing)")
-    result = _verify_prefix_count_stable(r6, route_count, num_polls=5, poll_interval=0.4)
+    result = _verify_prefix_count_stable(
+        r6, route_count, num_polls=5, poll_interval=0.4
+    )
     assert result is None, f"Routes were deleted or not stable: {result}"
 
 

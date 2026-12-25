@@ -20,6 +20,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -30,7 +31,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -73,15 +74,32 @@ def test_bgp_software_version():
     ), "Seen software version and fqdn capabilities, but not expected"
 
     # Now enable software version and fqdn advertisement on r1
-    r1.vtysh_cmd(
-        """
-    configure terminal
-     router bgp
-      neighbor 192.168.1.2 capability software-version
-      neighbor 192.168.1.2 capability fqdn
-    do clear ip bgp 192.168.1.2
-                 """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {
+                            "neighbor": [
+                                {
+                                    "address": "192.168.1.2",
+                                    "capability": {
+                                        "software-version": True,
+                                        "hostname": True,
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
     )
+    r1.vtysh_cmd("clear ip bgp 192.168.1.2")
 
     def _bgp_converge_post():
         output = json.loads(r2.vtysh_cmd("show bgp neighbor json"))

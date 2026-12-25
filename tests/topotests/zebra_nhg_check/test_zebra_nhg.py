@@ -88,7 +88,7 @@ def setup_module(module):
         router.load_frr_config(
             daemons=[
                 ("zebra", "-s 180000000"),
-                "bgpd",
+                ("bgpd", "--model"),
                 "sharpd",
             ],
         )
@@ -393,7 +393,7 @@ def test_bgp_shutdown_some_links():
     # Shutdown interfaces r2-eth30 through r2-eth49
     step("Shutdown interfaces r2-eth30 through r2-eth49")
     for i in range(30, 50):
-        shutdown_bringup_interface_in_kernel(tgen, 'r2', f"r2-eth{i}", False)
+        shutdown_bringup_interface_in_kernel(tgen, "r2", f"r2-eth{i}", False)
 
     step("Test that 20 BGP peers are failed")
 
@@ -491,7 +491,7 @@ def test_bgp_shutdown_some_links():
     step("Bring interfaces r2-eth30 through r2-eth49 back up")
     # Bring interfaces r2-eth30 through r2-eth49 back up
     for i in range(30, 50):
-        shutdown_bringup_interface_in_kernel(tgen, 'r2', f"r2-eth{i}", True)
+        shutdown_bringup_interface_in_kernel(tgen, "r2", f"r2-eth{i}", True)
 
     step("Test that all BGP peers are established")
 

@@ -27,6 +27,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 
 # Required to instantiate the topology builder class.
 
@@ -86,7 +87,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     # After loading the configurations, this function loads configured daemons.
@@ -285,7 +288,7 @@ def test_labelpool_instance_delete():
 
     r1 = tgen.gears["R1"]
 
-    r1.vtysh_cmd("configure terminal\nno router bgp 1\nend")
+    edit_ok(r1, "delete", "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp")
 
     r1.vtysh_cmd("show bgp labelpool requests")
     r1.vtysh_cmd("show bgp labelpool ledger")

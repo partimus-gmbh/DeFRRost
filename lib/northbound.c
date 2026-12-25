@@ -14,11 +14,10 @@
 #include "hash.h"
 #include "command.h"
 #include "debug.h"
-#include "db.h"
 #include "frr_pthread.h"
 #include "northbound.h"
+#include "policy_hold.h"
 #include "northbound_cli.h"
-#include "northbound_db.h"
 #include "frrstr.h"
 
 DEFINE_MTYPE_STATIC(LIB, NB_NODE, "Northbound Node");
@@ -49,12 +48,16 @@ static struct {
 } running_config_mgmt_lock;
 
 /* Knob to record config transaction */
-static bool nb_db_enabled;
 /*
  * Global lock used to prevent multiple configuration transactions from
  * happening concurrently.
  */
 static bool transaction_in_progress;
+/* the number of the last transaction, see nb_transaction_open() */
+static uint64_t transaction_seq;
+
+DEFINE_HOOK(nb_transaction_end, (), ());
+DEFINE_HOOK(nb_transaction_applied, (const struct nb_transaction_applied_args *args), (args));
 
 static int nb_callback_pre_validate(struct nb_context *context,
 				    const struct nb_node *nb_node,
@@ -64,10 +67,10 @@ static int nb_callback_configuration(struct nb_context *context,
 				     const enum nb_event event,
 				     struct nb_config_change *change,
 				     char *errmsg, size_t errmsg_len);
-static struct nb_transaction *
-nb_transaction_new(struct nb_context context, struct nb_config *config,
-		   struct nb_config_cbs *changes, const char *comment,
-		   char *errmsg, size_t errmsg_len);
+static struct nb_transaction *nb_transaction_new(struct nb_context context,
+						 struct nb_config *config,
+						 struct nb_config_cbs *changes, char *errmsg,
+						 size_t errmsg_len);
 static void nb_transaction_free(struct nb_transaction *transaction);
 static int nb_transaction_process(enum nb_event event,
 				  struct nb_transaction *transaction,
@@ -121,9 +124,15 @@ static int nb_node_set_config_only(const struct lysc_node *snode)
 {
 	const struct lysc_node *child;
 	struct nb_node *nb_node = snode->priv;
-	bool have_oper_state = (CHECK_FLAG(snode->flags, LYS_CONFIG_R) || nb_node->cbs.get ||
-				nb_node->cbs.get_elem || nb_node->cbs.get_next ||
-				nb_node->cbs.lookup_entry);
+	bool have_oper_state;
+
+	/* A node another module put here, and that module is not loaded as ours. */
+	if (!nb_node)
+		return false;
+
+	have_oper_state = (CHECK_FLAG(snode->flags, LYS_CONFIG_R) || nb_node->cbs.get ||
+			   nb_node->cbs.get_elem || nb_node->cbs.get_next ||
+			   nb_node->cbs.lookup_entry);
 
 	/* post-order walk of tree (i.e., children first) */
 	if (!CHECK_FLAG(snode->nodetype, LYS_LEAF | LYS_LEAFLIST)) {
@@ -141,21 +150,24 @@ static int nb_node_set_config_only(const struct lysc_node *snode)
 	return have_oper_state;
 }
 
+/*
+ * The tops of a module's own nodes: its root level nodes, and the top nodes
+ * of what it augments into the tree of another module. The nodes of an augment
+ * get their flag here too, also when the daemon does not load the module they
+ * are augmented into.
+ */
+static int nb_node_set_config_only_cb(const struct lysc_node *snode, void *arg)
+{
+	if (!snode->parent || snode->parent->module != snode->module)
+		nb_node_set_config_only(snode);
+	return YANG_ITER_CONTINUE;
+}
+
 static void nb_module_set_config_only(const struct lys_module *module)
 {
-	struct lysc_node *snode;
-
 	if (!module->implemented)
 		return;
-	/* Walk all root level nodes */
-	LY_LIST_FOR (module->compiled->data, snode)
-		nb_node_set_config_only(snode);
-	if (module->compiled->rpcs)
-		LY_LIST_FOR (&module->compiled->rpcs->node, snode)
-			nb_node_set_config_only(snode);
-	if (module->compiled->notifs)
-		LY_LIST_FOR (&module->compiled->notifs->node, snode)
-			nb_node_set_config_only(snode);
+	yang_snodes_iterate(module, nb_node_set_config_only_cb, 0, NULL);
 }
 
 static int nb_node_del_cb(const struct lysc_node *snode, void *arg)
@@ -299,15 +311,18 @@ static unsigned int nb_node_validate_cbs(const struct nb_node *nb_node)
 	bool state_optional = CHECK_FLAG(nb_node->flags, F_NB_NODE_HAS_GET_TREE);
 	bool config_optional;
 
-	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
-		return error;
-
-	/* An object without its reconciler would accept and drop config. */
+	/*
+	 * An object without its reconciler would accept and drop config, also
+	 * in a module with ignore_cfg_cbs, where only objects run.
+	 */
 	if (CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_FINISH_OBJECT) && !nb_node->cbs.apply_finish) {
 		flog_err(EC_LIB_NB_CB_MISSING, "missing 'apply_finish' callback for object '%s'",
 			 nb_node->xpath);
 		error++;
 	}
+
+	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
+		return error;
 
 	config_optional = nb_node_in_object(nb_node);
 	error += nb_node_validate_cb(nb_node, NB_CB_CREATE, !!nb_node->cbs.create, config_optional);
@@ -396,7 +411,7 @@ struct nb_config *nb_config_dup(const struct nb_config *config)
 	struct nb_config *dup;
 
 	dup = XCALLOC(MTYPE_NB_CONFIG, sizeof(*dup));
-	dup->dnode = yang_dnode_dup(config->dnode);
+	dup->dnode = yang_dnode_dup(lyd_first_sibling(config->dnode));
 	dup->version = config->version;
 
 	return dup;
@@ -428,7 +443,7 @@ void nb_config_replace(struct nb_config *config_dst,
 	if (config_dst->dnode)
 		yang_dnode_free(config_dst->dnode);
 	if (preserve_source) {
-		config_dst->dnode = yang_dnode_dup(config_src->dnode);
+		config_dst->dnode = yang_dnode_dup(lyd_first_sibling(config_src->dnode));
 	} else {
 		config_dst->dnode = config_src->dnode;
 		config_src->dnode = NULL;
@@ -831,8 +846,8 @@ void nb_config_diff(const struct nb_config *config1,
 	}
 #endif
 
-	err = lyd_diff_siblings(config1->dnode, config2->dnode,
-				LYD_DIFF_DEFAULTS, &diff);
+	err = lyd_diff_siblings(lyd_first_sibling(config1->dnode),
+				lyd_first_sibling(config2->dnode), LYD_DIFF_DEFAULTS, &diff);
 	assert(!err);
 
 	if (diff && DEBUG_MODE_CHECK(&nb_dbg_cbs_config, DEBUG_MODE_ALL)) {
@@ -1236,6 +1251,7 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 	}
 
 	err = yang_config_merge(&candidate->dnode, tree, LYD_MERGE_DESTRUCT | LYD_MERGE_WITH_FLAGS);
+	tree = NULL; /* LYD_MERGE_DESTRUCT consumed the tree, also on an error */
 	if (err) {
 		/* if replace failed, restore the original node */
 		if (existing && operation == NB_OP_REPLACE) {
@@ -1273,8 +1289,6 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 		 */
 		if (existing && operation == NB_OP_REPLACE)
 			lyd_free_siblings(existing);
-
-		tree = NULL; /* LYD_MERGE_DESTRUCT deleted the tree */
 	}
 
 	ret = NB_OK;
@@ -1382,6 +1396,30 @@ bool nb_is_operation_allowed(struct nb_node *nb_node, enum nb_operation oper)
 	return true;
 }
 
+/*
+ * The policy roots: mgmtd sends a backend the whole subtree of a root it
+ * subscribes to, and a process that loads a root loads every module that
+ * augments it (nb_init()).
+ */
+static const char *const nb_policy_roots[] = {
+	"/frr-filter:lib",
+	"/frr-route-map:lib",
+};
+
+/* Whether xpath is a policy root or below one. */
+static bool nb_xpath_in_policy_root(const char *xpath)
+{
+	size_t len;
+
+	for (size_t i = 0; i < array_size(nb_policy_roots); i++) {
+		len = strlen(nb_policy_roots[i]);
+		if (!strncmp(xpath, nb_policy_roots[i], len) &&
+		    (xpath[len] == '\0' || xpath[len] == '/'))
+			return true;
+	}
+	return false;
+}
+
 enum nb_change_result nb_candidate_edit_config_change(struct nb_config *candidate_config,
 						      enum nb_operation operation, const char *xpath,
 						      const char *value, bool in_backend)
@@ -1392,7 +1430,11 @@ enum nb_change_result nb_candidate_edit_config_change(struct nb_config *candidat
 	/* Find the northbound node associated to the data path. */
 	nb_node = nb_node_find(xpath);
 	if (!nb_node) {
-		if (in_backend) {
+		/*
+		 * A backend gets the nodes of other daemons below the roots it
+		 * subscribes to, but every node of a policy root is loaded.
+		 */
+		if (in_backend && !nb_xpath_in_policy_root(xpath)) {
 			DEBUGD(&nb_dbg_cbs_config, "%s: ignoring non-handled path: %s", __func__,
 			       xpath);
 			return NB_CHANGE_OK;
@@ -1428,33 +1470,238 @@ enum nb_change_result nb_candidate_edit_config_change(struct nb_config *candidat
 	return NB_CHANGE_OK;
 }
 
+static void nb_change_xpath(const struct nb_cfg_change *change, const char *xpath_base,
+			    char *xpath, size_t len)
+{
+	const char *change_xpath = change->xpath;
+
+	xpath[0] = '\0';
+	/* If change xpath is relative, prepend base xpath. */
+	/* XXX shouldn't this be change_xpath[0] != '/'? */
+	if (change_xpath[0] == '.') {
+		strlcpy(xpath, xpath_base, len);
+		change_xpath++; /* skip '.' */
+	}
+	strlcat(xpath, change_xpath, len);
+}
+
+/*
+ * The ends of the node steps of xpath (each '/' outside a predicate and the
+ * end of the string), at most max of them: their number.
+ */
+static unsigned int xpath_steps(const char *xpath, size_t ends[], unsigned int max)
+{
+	unsigned int n = 0, depth = 0;
+	char quote = 0;
+	size_t i;
+
+	for (i = 1; xpath[i] && n < max; i++) {
+		if (quote) {
+			if (xpath[i] == quote)
+				quote = 0;
+		} else if (xpath[i] == '\'' || xpath[i] == '"') {
+			quote = xpath[i];
+		} else if (xpath[i] == '[') {
+			depth++;
+		} else if (xpath[i] == ']') {
+			depth--;
+		} else if (xpath[i] == '/' && !depth) {
+			ends[n++] = i;
+		}
+	}
+	if (!xpath[i] && n < max && i > 1)
+		ends[n++] = i;
+	return n;
+}
+
+/*
+ * What a set of changes needs to be undone: the data at the deepest node
+ * all of them are below (path), as it was before them. When that node did
+ * not exist, undoing frees the first node on its path that did not exist
+ * (created). A path that ends at a leaf-list or a list without a
+ * predicate matches every instance of it, the node that holds them is
+ * kept then. Changes without a common node, or with dependency callbacks
+ * that edit elsewhere, keep the top-level trees of all modules instead.
+ * Either way a failed set of changes leaves no edit behind, at the cost of
+ * what it touches.
+ */
+#define NB_EDIT_UNDO_STEPS 64
+struct nb_edit_undo {
+	char path[XPATH_MAXLEN];
+	char created[XPATH_MAXLEN];
+	bool all;
+	struct lyd_node *saved;
+};
+
+static void nb_edit_undo_add(struct nb_edit_undo *undo, const char *xpath, bool first)
+{
+	size_t ends[NB_EDIT_UNDO_STEPS], len = 0;
+	const struct nb_node *nb_node;
+	unsigned int n;
+
+	nb_node = nb_node_find(xpath);
+	if (nb_node && nb_node->dep_cbs.get_dependency_xpath)
+		undo->all = true;
+	if (first) {
+		strlcpy(undo->path, xpath, sizeof(undo->path));
+		return;
+	}
+	while (undo->path[len] && undo->path[len] == xpath[len])
+		len++;
+	/* the longest common run of whole steps */
+	n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
+	while (n && (ends[n - 1] > len || (xpath[ends[n - 1]] && xpath[ends[n - 1]] != '/')))
+		n--;
+	undo->path[n ? ends[n - 1] : 0] = '\0';
+}
+
+/* A path that names every instance of a leaf-list or list: its parent. */
+static void nb_edit_undo_scope(struct nb_edit_undo *undo)
+{
+	size_t ends[NB_EDIT_UNDO_STEPS], len = strlen(undo->path);
+	const struct nb_node *nb_node;
+	unsigned int n;
+
+	if (!len || undo->path[len - 1] == ']')
+		return;
+	nb_node = nb_node_find(undo->path);
+	if (!nb_node || !(nb_node->snode->nodetype & (LYS_LEAFLIST | LYS_LIST)))
+		return;
+	n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
+	undo->path[n > 1 ? ends[n - 2] : 0] = '\0';
+}
+
+static void dnode_free(struct nb_config *config, struct lyd_node *dnode)
+{
+	if (config->dnode == dnode)
+		config->dnode = dnode->next;
+	lyd_free_tree(dnode);
+}
+
+/*
+ * Keep what the changes need to be undone. -1 when a copy fails: nothing is
+ * kept then, and the changes must not be applied.
+ */
+static int nb_edit_undo_save(struct nb_edit_undo *undo, const struct nb_config *config)
+{
+	size_t ends[NB_EDIT_UNDO_STEPS];
+	const struct lyd_node *node;
+	struct lyd_node *dup;
+	char *prefix;
+	unsigned int n;
+
+	undo->saved = NULL;
+	undo->created[0] = '\0';
+	nb_edit_undo_scope(undo);
+	if (!undo->path[0])
+		undo->all = true;
+	if (undo->all) {
+		if (!config->dnode)
+			return 0;
+		LY_LIST_FOR (lyd_first_sibling(config->dnode), node) {
+			dup = NULL;
+			if (lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS,
+					   &dup) ||
+			    lyd_insert_sibling(undo->saved, dup, &undo->saved)) {
+				lyd_free_tree(dup);
+				lyd_free_all(undo->saved);
+				undo->saved = NULL;
+				return -1;
+			}
+		}
+		return 0;
+	}
+
+	node = config->dnode ? yang_dnode_get(config->dnode, undo->path) : NULL;
+	if (node) {
+		if (lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS, &dup))
+			return -1;
+		undo->saved = dup;
+		return 0;
+	}
+	/* the first step of path that does not exist */
+	n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
+	prefix = XSTRDUP(MTYPE_TMP, undo->path);
+	strlcpy(undo->created, undo->path, sizeof(undo->created));
+	while (n > 1 && config->dnode) {
+		prefix[ends[n - 2]] = '\0';
+		if (yang_dnode_get(config->dnode, prefix))
+			break;
+		strlcpy(undo->created, prefix, sizeof(undo->created));
+		n--;
+	}
+	XFREE(MTYPE_TMP, prefix);
+	return 0;
+}
+
+static void nb_edit_undo_restore(struct nb_edit_undo *undo, struct nb_config *config)
+{
+	struct lyd_node *node, *next, *parent;
+	size_t ends[NB_EDIT_UNDO_STEPS];
+	unsigned int n;
+
+	if (undo->all) {
+		for (node = config->dnode ? lyd_first_sibling(config->dnode) : NULL; node;
+		     node = next) {
+			next = node->next;
+			lyd_free_tree(node);
+		}
+		config->dnode = undo->saved;
+	} else if (undo->saved) {
+		node = config->dnode ? yang_dnode_get(config->dnode, undo->path) : NULL;
+		if (node)
+			dnode_free(config, node);
+		n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
+		parent = NULL;
+		if (n > 1) {
+			undo->path[ends[n - 2]] = '\0';
+			parent = yang_dnode_get(config->dnode, undo->path);
+		}
+		if (parent)
+			lyd_insert_child(parent, undo->saved);
+		else
+			lyd_insert_sibling(config->dnode, undo->saved, &config->dnode);
+	} else {
+		node = config->dnode ? yang_dnode_get(config->dnode, undo->created) : NULL;
+		if (node)
+			dnode_free(config, node);
+	}
+	undo->saved = NULL;
+	if (config->dnode)
+		config->dnode = lyd_first_sibling(config->dnode);
+	lyd_new_implicit_all(&config->dnode, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
+}
+
 void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 				      struct nb_cfg_change cfg_changes[], size_t num_cfg_changes,
 				      const char *xpath_base, bool in_backend, char *err_buf,
 				      int err_bufsize, bool *error)
 {
 	enum nb_change_result result = NB_CHANGE_OK;
+	struct nb_edit_undo undo = {};
+	char xpath[XPATH_MAXLEN];
 
 	*error = false;
 
 	if (xpath_base == NULL)
 		xpath_base = "";
 
+	for (size_t i = 0; i < num_cfg_changes; i++) {
+		nb_change_xpath(&cfg_changes[i], xpath_base, xpath, sizeof(xpath));
+		nb_edit_undo_add(&undo, xpath, i == 0);
+	}
+	if (nb_edit_undo_save(&undo, candidate_config)) {
+		snprintfrr(err_buf, err_bufsize,
+			   "%% Failed to edit configuration.\n\nCould not copy the candidate to undo the changes.\n");
+		*error = true;
+		return;
+	}
+
 	/* Edit candidate configuration. */
 	for (size_t i = 0; i < num_cfg_changes; i++) {
 		struct nb_cfg_change *change = &cfg_changes[i];
-		char *change_xpath = change->xpath;
-		char xpath[XPATH_MAXLEN];
 
-		memset(xpath, 0, sizeof(xpath));
-		/* If change xpath is relative, prepend base xpath. */
-		/* XXX shouldn't this be change_xpath[0] != '/'? */
-		if (change_xpath[0] == '.') {
-			strlcpy(xpath, xpath_base, sizeof(xpath));
-			change_xpath++; /* skip '.' */
-		}
-		strlcat(xpath, change_xpath, sizeof(xpath));
-
+		nb_change_xpath(change, xpath_base, xpath, sizeof(xpath));
 		result = nb_candidate_edit_config_change(candidate_config, change->operation, xpath,
 							 change->value, in_backend);
 		if (result != NB_CHANGE_OK)
@@ -1467,6 +1714,9 @@ void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 
 		snprintf(err_buf, err_bufsize, "%% Failed to edit configuration.\n\n%s",
 			 yang_print_errors(ly_native_ctx, buf, sizeof(buf)));
+		nb_edit_undo_restore(&undo, candidate_config);
+	} else {
+		lyd_free_all(undo.saved);
 	}
 }
 
@@ -1521,15 +1771,54 @@ int nb_candidate_validate_yang(struct nb_config *candidate, bool no_state,
 	return NB_OK;
 }
 
+/*
+ * Whether node is of module, or one of the nodes of paths
+ * (frr_yang_module_info.validate_on) or below one of them: a path names a
+ * node with everything in it, so an edit of only a leaf three levels below a
+ * listed container runs the module's rules as an edit of the container does.
+ * The module test stays on the node itself: a node of another module that
+ * sits below one of this module's nodes is not a change of this module.
+ */
+static bool nb_node_validated_by(const struct lyd_node *node, const struct lys_module *module,
+				 const char *const *paths)
+{
+	if (node->schema->module == module)
+		return true;
+	for (; paths && *paths; paths++) {
+		const struct lysc_node *snode = lys_find_path(ly_native_ctx, NULL, *paths, 0);
+		const struct lyd_node *up;
+
+		if (!snode)
+			continue;
+		for (up = node; up; up = lyd_parent(up))
+			if (up->schema == snode)
+				return true;
+	}
+	return false;
+}
+
 /* Perform code-level validation using the northbound callbacks. */
 static bool nb_changes_touch_module(const struct nb_config_cbs *changes,
-				    const struct lys_module *module)
+				    const struct lys_module *module,
+				    /* nodes of other modules */
+				    const char *const *paths)
 {
 	struct nb_config_cb *cb;
 
-	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes)
-		if (cb->dnode->schema->module == module)
+	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes) {
+		const struct lyd_node *node;
+
+		if (nb_node_validated_by(cb->dnode, module, paths))
 			return true;
+		if (cb->operation != NB_CB_DESTROY)
+			continue;
+		/* a deletion is reported once, at the top of what goes */
+		LYD_TREE_DFS_BEGIN (cb->dnode, node) {
+			if (nb_node_validated_by(node, module, paths))
+				return true;
+			LYD_TREE_DFS_END(cb->dnode, node);
+		}
+	}
 	return false;
 }
 
@@ -1542,7 +1831,7 @@ int nb_candidate_validate_modules(const struct nb_config *candidate,
 	RB_FOREACH (module, yang_modules, &yang_modules) {
 		if (!module->frr_info || !module->frr_info->validate_candidate)
 			continue;
-		if (!nb_changes_touch_module(changes, module->info))
+		if (!nb_changes_touch_module(changes, module->info, module->frr_info->validate_on))
 			continue;
 		if (module->frr_info->validate_candidate(candidate, changes, errmsg, errmsg_len) !=
 		    NB_OK)
@@ -1629,12 +1918,9 @@ int nb_candidate_validate(struct nb_context *context,
 	return ret;
 }
 
-int nb_candidate_commit_prepare(struct nb_context context,
-				struct nb_config *candidate,
-				const char *comment,
-				struct nb_transaction **transaction,
-				bool skip_validate, bool ignore_zero_change,
-				char *errmsg, size_t errmsg_len)
+int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *candidate,
+				struct nb_transaction **transaction, bool skip_validate,
+				bool ignore_zero_change, char *errmsg, size_t errmsg_len)
 {
 	struct nb_config_cbs changes;
 
@@ -1666,20 +1952,19 @@ int nb_candidate_commit_prepare(struct nb_context context,
 		return NB_ERR_VALIDATION;
 	}
 
-	return nb_changes_commit_prepare(context, changes, comment, candidate, transaction, errmsg,
+	return nb_changes_commit_prepare(context, changes, candidate, transaction, errmsg,
 					 errmsg_len);
 }
 
 int nb_changes_commit_prepare(struct nb_context context, struct nb_config_cbs changes,
-			      const char *comment, struct nb_config *candidate,
-			      struct nb_transaction **transaction, char *errmsg, size_t errmsg_len)
+			      struct nb_config *candidate, struct nb_transaction **transaction,
+			      char *errmsg, size_t errmsg_len)
 {
 	/*
 	 * Re-use an existing transaction if provided. Else allocate a new one.
 	 */
 	if (!*transaction)
-		*transaction = nb_transaction_new(context, candidate, &changes,
-						  comment, errmsg, errmsg_len);
+		*transaction = nb_transaction_new(context, candidate, &changes, errmsg, errmsg_len);
 	if (*transaction == NULL) {
 		flog_warn(EC_LIB_NB_TRANSACTION_CREATION_FAILED,
 			  "%s: failed to create transaction: %s", __func__,
@@ -1700,20 +1985,32 @@ void nb_candidate_commit_abort(struct nb_transaction *transaction, char *errmsg,
 	nb_transaction_free(transaction);
 }
 
-void nb_candidate_commit_apply(struct nb_transaction *transaction,
-			       bool save_transaction, uint32_t *transaction_id,
-			       char *errmsg, size_t errmsg_len)
+void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg, size_t errmsg_len)
 {
+	struct nb_transaction_applied_args args = {};
 	int err;
 
+	/* the hooks of route-maps and lists wait for the whole transaction */
+	policy_hold_begin();
 	err = nb_transaction_process(NB_EV_APPLY, transaction, errmsg, errmsg_len);
 	if (err != NB_OK) {
 		flog_warn(EC_LIB_NB_CB_CONFIG_APPLY, "%s: failed to apply transaction: %s",
 			  __func__, errmsg);
+		policy_hold_end(&transaction->changes, running_config->dnode);
 		return;
 	}
 
 	nb_transaction_apply_finish(transaction, errmsg, errmsg_len);
+
+	args.context = &transaction->context;
+	args.old_tree = running_config->dnode;
+	if (transaction->config)
+		args.new_tree = transaction->config->dnode;
+	else if (vty_mgmt_candidate_config)
+		args.new_tree = vty_mgmt_candidate_config->dnode;
+	args.changes = &transaction->changes;
+	hook_call(nb_transaction_applied, &args);
+	policy_hold_end(&transaction->changes, running_config->dnode);
 
 	if (transaction->config) {
 		/* Replace running by candidate. */
@@ -1721,42 +2018,61 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction,
 		nb_config_replace(running_config, transaction->config, true);
 	}
 
-	/* Record transaction. */
-	if (save_transaction && nb_db_enabled && transaction->config &&
-	    nb_db_transaction_save(transaction, transaction_id) != NB_OK)
-		flog_warn(EC_LIB_NB_TRANSACTION_RECORD_FAILED,
-			  "%s: failed to record transaction", __func__);
-
 	nb_transaction_free(transaction);
 }
 
-int nb_candidate_commit(struct nb_context context, struct nb_config *candidate,
-			bool save_transaction, const char *comment,
-			uint32_t *transaction_id, char *errmsg,
+int nb_candidate_commit(struct nb_context context, struct nb_config *candidate, char *errmsg,
 			size_t errmsg_len)
 {
 	struct nb_transaction *transaction = NULL;
 	int ret;
 
-	ret = nb_candidate_commit_prepare(context, candidate, comment,
-					  &transaction, false, false, errmsg,
+	ret = nb_candidate_commit_prepare(context, candidate, &transaction, false, false, errmsg,
 					  errmsg_len);
 	/*
 	 * Apply the changes if the preparation phase succeeded. Otherwise abort
 	 * the transaction.
 	 */
 	if (ret == NB_OK)
-		nb_candidate_commit_apply(transaction, save_transaction,
-					  transaction_id, errmsg, errmsg_len);
+		nb_candidate_commit_apply(transaction, errmsg, errmsg_len);
 	else if (transaction != NULL)
 		nb_candidate_commit_abort(transaction, errmsg, errmsg_len);
 
 	return ret;
 }
 
+/* see nb_config_writers_restrict() */
+static const char *nb_config_writers_why;
+
+void nb_config_writers_restrict(const char *why)
+{
+	nb_config_writers_why = why;
+}
+
+const char *nb_config_writer_refused(enum nb_client client)
+{
+	if (!nb_config_writers_why)
+		return NULL;
+	switch (client) {
+	case NB_CLIENT_NONE:
+	case NB_CLIENT_CLI:
+	case NB_CLIENT_MGMTD_BE:
+		return NULL;
+	case NB_CLIENT_SYSREPO:
+	case NB_CLIENT_GRPC:
+	case NB_CLIENT_PCEP:
+	case NB_CLIENT_MGMTD_SERVER:
+		break;
+	}
+	return nb_config_writers_why;
+}
+
 int nb_running_lock(enum nb_client client, const void *user)
 {
 	int ret = -1;
+
+	if (nb_config_writer_refused(client))
+		return -1;
 
 	frr_with_mutex (&running_config_mgmt_lock.mtx) {
 		if (!running_config_mgmt_lock.locked) {
@@ -2066,13 +2382,15 @@ static int nb_callback_pre_validate(struct nb_context *context,
 }
 
 static void nb_callback_apply_finish(struct nb_context *context, const struct nb_node *nb_node,
-				     const struct lyd_node *dnode, bool deleted, char *errmsg,
-				     size_t errmsg_len)
+				     const struct lyd_node *dnode, bool deleted,
+				     const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
 	struct nb_cb_apply_finish_args args = {};
 	char xpath[XPATH_MAXLEN];
 
-	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
+	/* an object of a module the daemon does not own runs (ignore_cfg_cbs) */
+	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS) &&
+	    !CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_FINISH_OBJECT))
 		return;
 
 	nb_log_config_callback(NB_EV_APPLY, NB_CB_APPLY_FINISH, dnode);
@@ -2080,6 +2398,7 @@ static void nb_callback_apply_finish(struct nb_context *context, const struct nb
 	args.context = context;
 	args.dnode = dnode;
 	args.deleted = deleted;
+	args.tree = tree;
 	if (deleted) {
 		args.old_dnode = dnode;
 	} else if (CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_FINISH_OBJECT)) {
@@ -2355,12 +2674,18 @@ static int nb_callback_configuration(struct nb_context *context,
 	return ret;
 }
 
-static struct nb_transaction *
-nb_transaction_new(struct nb_context context, struct nb_config *config,
-		   struct nb_config_cbs *changes, const char *comment,
-		   char *errmsg, size_t errmsg_len)
+static struct nb_transaction *nb_transaction_new(struct nb_context context,
+						 struct nb_config *config,
+						 struct nb_config_cbs *changes, char *errmsg,
+						 size_t errmsg_len)
 {
 	struct nb_transaction *transaction;
+	const char *refused = nb_config_writer_refused(context.client);
+
+	if (refused) {
+		strlcpy(errmsg, refused, errmsg_len);
+		return NULL;
+	}
 
 	if (nb_running_lock_check(context.client, context.user)) {
 		strlcpy(errmsg,
@@ -2376,12 +2701,10 @@ nb_transaction_new(struct nb_context context, struct nb_config *config,
 		return NULL;
 	}
 	transaction_in_progress = true;
+	transaction_seq++;
 
 	transaction = XCALLOC(MTYPE_NB_TRANS, sizeof(*transaction));
 	transaction->context = context;
-	if (comment)
-		strlcpy(transaction->comment, comment,
-			sizeof(transaction->comment));
 	transaction->config = config;
 	transaction->changes = *changes;
 
@@ -2393,6 +2716,12 @@ static void nb_transaction_free(struct nb_transaction *transaction)
 	nb_config_diff_del_changes(&transaction->changes);
 	XFREE(MTYPE_NB_TRANS, transaction);
 	transaction_in_progress = false;
+	hook_call(nb_transaction_end);
+}
+
+uint64_t nb_transaction_open(void)
+{
+	return transaction_in_progress ? transaction_seq : 0;
 }
 
 /* Process all configuration changes associated to a transaction. */
@@ -2616,7 +2945,8 @@ static void nb_transaction_apply_finish(struct nb_transaction *transaction,
 	 */
 	RB_FOREACH (cb, nb_config_cbs, &cbs)
 		nb_callback_apply_finish(&transaction->context, cb->nb_node, cb->dnode,
-					 cb->operation == NB_CB_DESTROY, errmsg, errmsg_len);
+					 cb->operation == NB_CB_DESTROY, candidate_config->dnode,
+					 errmsg, errmsg_len);
 
 	/* Release memory. */
 	while (!RB_EMPTY(nb_config_cbs, &cbs)) {
@@ -3194,11 +3524,106 @@ int nb_assure_module(const char *module_name)
 	return NB_ERR_NOT_FOUND;
 }
 
-void nb_init(struct event_loop *tm,
-	     const struct frr_yang_module_info *const modules[],
-	     size_t nmodules, bool db_enabled, bool load_library)
+/*
+ * The modules that augment a policy root with what other daemons apply:
+ * the clauses of a route-map, the BGP lists. A process that loads a root
+ * loads every augment of it, the ones it does not implement without
+ * callbacks: the nodes are held, and an entry with a clause the process
+ * does not apply never matches (lib/routemap_northbound.c).
+ */
+#define NB_AUGMENT_HELD(var, module)                                                              \
+	static const struct frr_yang_module_info var = {                                          \
+		.name = module,                                                                   \
+		.ignore_cfg_cbs = true,                                                           \
+		.nodes = { { .xpath = NULL } },                                                   \
+	}
+
+/*
+ * The BGP lists that frr-bgp-filter puts below /frr-filter:lib: no process
+ * builds them, bgpd reads its lists from /frr-bgp-policy:bgp-policy. A
+ * candidate that holds one is refused, in mgmtd before any backend sees
+ * it.
+ */
+static int nb_bgp_filter_refuse(const struct nb_config *candidate,
+				const struct nb_config_cbs *changes, char *errmsg,
+				size_t errmsg_len)
 {
-	struct yang_module *loaded[nmodules + 2];
+	const struct lyd_node *lib, *child;
+
+	lib = candidate->dnode ? yang_dnode_get(candidate->dnode, "/frr-filter:lib") : NULL;
+	if (!lib)
+		return NB_OK;
+	LY_LIST_FOR (lyd_child(lib), child) {
+		if (strcmp(child->schema->module->name, "frr-bgp-filter"))
+			continue;
+		snprintfrr(errmsg, errmsg_len,
+			   "frr-bgp-filter:%s below /frr-filter:lib is built by no daemon: configure BGP lists in /frr-bgp-policy:bgp-policy",
+			   child->schema->name);
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
+static const struct frr_yang_module_info nb_bgp_filter_held = {
+	.name = "frr-bgp-filter",
+	.ignore_cfg_cbs = true,
+	.validate_candidate = nb_bgp_filter_refuse,
+	.nodes = { { .xpath = NULL } },
+};
+
+NB_AUGMENT_HELD(nb_bgp_route_map_held, "frr-bgp-route-map");
+NB_AUGMENT_HELD(nb_ospf_route_map_held, "frr-ospf-route-map");
+NB_AUGMENT_HELD(nb_ospf6_route_map_held, "frr-ospf6-route-map");
+NB_AUGMENT_HELD(nb_pim_route_map_held, "frr-pim-route-map");
+NB_AUGMENT_HELD(nb_zebra_route_map_held, "frr-zebra-route-map");
+
+static const struct nb_policy_augment {
+	const char *root;
+	const struct frr_yang_module_info *held;
+} nb_policy_augments[] = {
+	{ "frr-filter", &nb_bgp_filter_held },
+	{ "frr-route-map", &nb_bgp_route_map_held },
+	{ "frr-route-map", &nb_ospf_route_map_held },
+	{ "frr-route-map", &nb_ospf6_route_map_held },
+	{ "frr-route-map", &nb_pim_route_map_held },
+	{ "frr-route-map", &nb_zebra_route_map_held },
+};
+
+/*
+ * Load the augments of the policy root just loaded that the process does
+ * not load itself (modules[]). Right after the root: without explicit
+ * compilation every load compiles the whole context again, which is small
+ * here and holds every daemon schema once the process's modules are in.
+ */
+static size_t nb_load_policy_augments(const char *root,
+				      const struct frr_yang_module_info *const modules[],
+				      size_t nmodules, struct yang_module *loaded[])
+{
+	const struct nb_policy_augment *aug;
+	size_t n = 0;
+	bool own;
+
+	for (size_t i = 0; i < array_size(nb_policy_augments); i++) {
+		aug = &nb_policy_augments[i];
+		if (strcmp(aug->root, root) || yang_module_find(aug->held->name))
+			continue;
+		own = false;
+		for (size_t k = 0; k < nmodules && !own; k++)
+			own = !strcmp(modules[k]->name, aug->held->name);
+		if (own)
+			continue;
+		loaded[n] = yang_module_load(aug->held->name, NULL);
+		loaded[n]->frr_info = aug->held;
+		n++;
+	}
+	return n;
+}
+
+void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
+	     size_t nmodules, bool load_library)
+{
+	struct yang_module *loaded[nmodules + 2 + array_size(nb_policy_augments)];
+	size_t nloaded = 0;
 
 	/*
 	 * Currently using this explicit compile feature in libyang2 leads to
@@ -3210,8 +3635,6 @@ void nb_init(struct event_loop *tm,
 	 */
 #define explicit_compile false
 
-	nb_db_enabled = db_enabled;
-
 	yang_init(true, explicit_compile, load_library);
 
 	/* needed for frr-logging */
@@ -3221,9 +3644,13 @@ void nb_init(struct event_loop *tm,
 	for (size_t i = 0; i < nmodules; i++) {
 		DEBUGD(&nb_dbg_events, "northbound: loading %s.yang",
 		       modules[i]->name);
-		loaded[i] = yang_module_load(modules[i]->name, modules[i]->features);
-		loaded[i]->frr_info = modules[i];
+		loaded[nloaded] = yang_module_load(modules[i]->name, modules[i]->features);
+		loaded[nloaded]->frr_info = modules[i];
+		nloaded++;
+		nloaded += nb_load_policy_augments(modules[i]->name, modules, nmodules,
+						   &loaded[nloaded]);
 	}
+	nmodules = nloaded;
 
 	/* Load the host module if it is not already. */
 	if (!yang_module_find("frr-host")) {

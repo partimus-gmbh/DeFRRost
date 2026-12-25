@@ -215,8 +215,12 @@ bool pim_is_group_filtered(struct pim_interface *pim_ifp, pim_addr *grp, pim_add
 
 	pim_addr_to_prefix(&grp_pfx, *grp);
 
-	/* Filter if either group or (S,G) are denied */
-	if (pim_ifp->boundary_oil_plist_p) {
+	/*
+	 * Filter if either group or (S,G) are denied. A list named here that
+	 * is absent denies every group: its hook binds it on arrival
+	 * (pim_boundary_prefix_list_update(), pim_boundary_access_list_update()).
+	 */
+	if (pim_ifp->boundary_oil_plist) {
 		is_filtered = prefix_list_apply_ext(pim_ifp->boundary_oil_plist_p, NULL, &grp_pfx,
 						    true) == PREFIX_DENY;
 		if (is_filtered && PIM_DEBUG_EVENTS) {
@@ -224,7 +228,7 @@ bool pim_is_group_filtered(struct pim_interface *pim_ifp, pim_addr *grp, pim_add
 				   pim_ifp->boundary_oil_plist);
 		}
 	}
-	if (!is_filtered && pim_ifp->boundary_acl_p) {
+	if (!is_filtered && pim_ifp->boundary_acl) {
 		/* If src not provided, set to "any" (*)? */
 		if (!src)
 			src = &any_src;

@@ -16,7 +16,9 @@ import json
 import pytest
 import functools
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [
+    pytest.mark.bgpd,
+]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -25,6 +27,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -35,7 +38,7 @@ def setup_module(mod):
     router_list = tgen.routers()
 
     for router in router_list.values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -78,11 +81,27 @@ def test_bgp_conditional_advertisements_static_route():
 
     step("Append prefix-list to advertise 10.10.10.2/32")
 
-    r2.vtysh_cmd(
-        """
-    configure terminal
-        ip prefix-list advertise seq 10 permit 10.10.10.2/32
-    """
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "advertise",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "10.10.10.2/32",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_check_advertised_after_update():

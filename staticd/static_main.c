@@ -18,6 +18,7 @@
 #include "vrf.h"
 #include "nexthop.h"
 #include "filter.h"
+#include "plist.h"
 #include "routing_nb.h"
 
 #include "static_vrf.h"
@@ -114,6 +115,7 @@ struct frr_signal_t static_signals[] = {
 /* clang-format off */
 static const struct frr_yang_module_info *const staticd_yang_modules[] = {
 	&frr_backend_info,
+	&frr_filter_info,
 	&frr_interface_info,
 	&frr_vrf_info,
 	&frr_routing_info,
@@ -144,6 +146,7 @@ FRR_DAEMON_INFO(staticd, STATIC,
 static const char *const staticd_config_xpaths[] = {
 	"/frr-host:host",
 	"/frr-logging:logging",
+	"/frr-filter:lib",
 	"/frr-vrf:lib",
 	"/frr-interface:lib",
 	"/frr-routing:routing/control-plane-protocols/control-plane-protocol/frr-staticd:staticd",
@@ -189,6 +192,10 @@ int main(int argc, char **argv, char **envp)
 	}
 
 	master = frr_init();
+
+	/* mgmtd owns the lists, the access-class of the vty reads them */
+	access_list_init_new(true);
+	prefix_list_init();
 
 	static_debug_init();
 	static_vrf_init();
