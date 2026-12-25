@@ -138,6 +138,21 @@ static void bgp_no_reuse_list_delete(struct bgp_damp_info *bdi)
 	bgp_damp_info_unclaim(bdi, NULL);
 }
 
+/*
+ * bdi goes by bdc from here on: its neighbor got a dampening of its own since
+ * its last flap. The lists of bdc are others, and fewer or more of them, so
+ * the place of bdi in them is chosen anew.
+ */
+static void bgp_damp_info_follow(struct bgp_damp_info *bdi, struct bgp_damp_config *bdc)
+{
+	if (bdi->config == bdc)
+		return;
+	if (CHECK_FLAG(bdi->path->flags, BGP_PATH_DAMPED))
+		bgp_reuse_list_add(bdi, bdc);
+	else
+		bgp_no_reuse_list_add(bdi, bdc);
+}
+
 /* Return decayed penalty value.  */
 int bgp_damp_decay(time_t tdiff, int penalty, struct bgp_damp_config *bdc)
 {
@@ -289,14 +304,7 @@ int bgp_damp_withdraw(struct bgp_path_info *path, struct bgp_dest *dest,
 		(bgp_path_info_extra_get(path))->damp_info = bdi;
 		bgp_no_reuse_list_add(bdi, bdc);
 	} else {
-		if (bdi->config != bdc) {
-			bgp_damp_info_claim(bdi, bdc);
-			if (bdi->index == BGP_DAMP_NO_REUSE_LIST_INDEX)
-				bgp_reuselist_add(&bdc->no_reuse_list, bdi);
-			else
-				bgp_reuselist_add(&bdc->reuse_list[bdi->index],
-						  bdi);
-		}
+		bgp_damp_info_follow(bdi, bdc);
 		last_penalty = bdi->penalty;
 
 		/* 1. Set t-diff = t-now - t-updated.  */
@@ -354,6 +362,7 @@ int bgp_damp_update(struct bgp_path_info *path, struct bgp_dest *dest,
 	if (!path->extra || !((bdi = path->extra->damp_info)))
 		return BGP_DAMP_USED;
 
+	bgp_damp_info_follow(bdi, bdc);
 	t_now = monotime(NULL);
 	bgp_path_info_unset_flag(dest, path, BGP_PATH_HISTORY);
 
@@ -404,6 +413,21 @@ void bgp_damp_info_free(struct bgp_damp_info *bdi, struct reuselist *list,
 	bgp_path_info_unset_flag(dest, bpi, BGP_PATH_HISTORY | BGP_PATH_DAMPED);
 
 	XFREE(MTYPE_BGP_DAMP_INFO, bdi);
+}
+
+/*
+ * path is out of its table: its dampening information ends with that, not
+ * with its memory, which a copy in another table keeps longer than its
+ * destination and its place in the RIB. No list names it from here on, so no
+ * event of dampening selects or exports it. Its flags stay as they are: they
+ * decide nothing anymore, and the prefix count follows a write of them.
+ */
+void bgp_damp_path_reaped(struct bgp_path_info *path)
+{
+	if (!path->extra || !path->extra->damp_info)
+		return;
+	bgp_damp_info_unclaim(path->extra->damp_info, NULL);
+	XFREE(MTYPE_BGP_DAMP_INFO, path->extra->damp_info);
 }
 
 static void bgp_damp_parameter_set(time_t hlife, unsigned int reuse,
