@@ -1,24 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The slot of a destination in bgpd's queue to zebra.
+ * The slot of a destination in bgpd's queue to zebra, and zebra's answers.
  *
  * A destination has one entry in the queue however often its best path
  * changes before the queue is served: zebra is told the last change alone.
  * That is enough where zebra has nothing of its own for the route. For a
  * host's MAC/IP route it is not, zebra has rows of its own for the hosts of
- * its ports:
+ * its ports: bgpd gives up its route of such a host when a peer's route wins,
+ * because that one takes zebra's row. When another change follows before
+ * zebra was told, the row is still there and nothing in bgpd stands for it.
+ * So the slot keeps that install, and zebra is told both, one after the
+ * other.
  *
- * - bgpd gives up its route of such a host when a peer's route wins, because
- *   that one takes zebra's row. When another change follows before zebra was
- *   told, the row is still there and nothing in bgpd stands for it.
- * - A withdraw is about the path it names. zebra may still have the path
- *   before that one, of the same address and another MAC.
+ * zebra answers for a route some time after it was told, and by then bgpd can
+ * have told it, or have in the slot, something else. The answer names the
+ * table of the route: bgp_zebra_answer_counts() says whether it is about the
+ * route bgpd asks for now.
  *
- * So the slot keeps the install that has to come first, and zebra is told
- * both, one after the other.
- *
- * Nothing here reads or sends anything: see bgp_zebra_route_install() and
- * bgp_handle_route_announcements_to_zebra() for that.
+ * Nothing here reads or sends anything: see bgp_zebra_route_install(),
+ * bgp_handle_route_announcements_to_zebra() and
+ * bgp_zebra_route_notify_owner() for that.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -40,9 +41,8 @@ struct bgp_zebra_slot {
 	enum bgp_zebra_word word;
 	/* its path takes a row of zebra from this node */
 	bool takes_row;
-	/* there is an install to tell first, and whether that one takes the row */
+	/* there is an install to tell first: one that takes the row */
 	bool first;
-	bool first_takes_row;
 };
 
 /*
@@ -59,5 +59,21 @@ extern bool bgp_zebra_slot_change(struct bgp_zebra_slot *slot, bool host_route, 
  * what it came from and stays.
  */
 extern bool bgp_zebra_slot_tells_first(const struct bgp_zebra_slot *slot, bool own_now);
+
+/*
+ * Whether two numbers mean one table. 0 is the table of the VRF, whose number
+ * is vrf_table, or 0 where it is not known: then it can be any.
+ */
+extern bool bgp_zebra_same_table(uint32_t one, uint32_t other, uint32_t vrf_table);
+
+/*
+ * Whether an answer of zebra for a route of answer_table counts, installed or
+ * not. word and table are what bgpd asks for now: to install the route in
+ * table, or to take it out of there. An answer for another table is about a
+ * route bgpd took back, whatever it says. So is "installed" when the last word
+ * was a withdraw, while everything else confirms it.
+ */
+extern bool bgp_zebra_answer_counts(enum bgp_zebra_word word, uint32_t table, uint32_t vrf_table,
+				    uint32_t answer_table, bool installed);
 
 #endif /* _FRR_BGP_ZEBRA_SLOT_H */

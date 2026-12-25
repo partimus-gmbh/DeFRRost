@@ -1641,6 +1641,11 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn
 				seq = bgp_attr_get_mm_seqnum(pi->attr);
 		}
 
+		if (mac) {
+			pi->net->za_mac = *mac;
+			pi->net->za_told = true;
+		}
+
 		bgp_evpn_path_vtep(pi, &vtep_ip);
 		/* a local sync path reports the ES peer whose route it carries */
 		peer_vtep = vtep_ip;
@@ -1687,10 +1692,18 @@ enum zclient_send_status evpn_zebra_uninstall(struct bgp *bgp, struct evpn_bd *v
 					      struct bgp_path_info *pi, bool is_sync)
 {
 	enum zclient_send_status ret = ZCLIENT_SEND_SUCCESS;
+	const struct ethaddr *mac = NULL; /* a MAC-only update */
 	struct ipaddr vtep_ip;
 
 	if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
 		uint8_t nhfamily = NEXTHOP_FAMILY(pi->attr->mp_nexthop_len);
+
+		/* zebra keeps the route of an address by its MAC: the one it was told */
+		if (!is_evpn_prefix_ipaddr_none(p)) {
+			mac = pi->net->za_told ? &pi->net->za_mac
+					       : evpn_type2_path_info_get_mac(pi);
+			pi->net->za_told = false;
+		}
 
 		switch (nhfamily) {
 		case AF_INET:
@@ -1703,11 +1716,7 @@ enum zclient_send_status evpn_zebra_uninstall(struct bgp *bgp, struct evpn_bd *v
 	}
 
 	if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
-		ret = bgp_zebra_send_remote_macip(bgp, vpn, p,
-						  (is_evpn_prefix_ipaddr_none(p)
-							   ? NULL /* MAC update */
-							   : evpn_type2_path_info_get_mac(
-								     pi) /* MAC-IP update */),
+		ret = bgp_zebra_send_remote_macip(bgp, vpn, p, mac,
 						  (is_sync ? &zero_vtep_ip : &vtep_ip), 0, 0, 0, 0,
 						  NULL, NULL);
 	else if (p->prefix.route_type == BGP_EVPN_AD_ROUTE)

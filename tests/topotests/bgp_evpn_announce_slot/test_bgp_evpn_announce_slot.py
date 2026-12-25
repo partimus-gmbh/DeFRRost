@@ -18,6 +18,7 @@ hostbond1 is an Ethernet segment, host1 is a port without one.
 """
 
 import os
+import signal
 import sys
 
 import pytest
@@ -28,7 +29,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import bgp_feed, topotest
 from lib import evpn_wire as wire
-from lib.mgmt_edit import config_loads_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen
 
 pytestmark = [
@@ -41,6 +42,9 @@ VNI = 100
 PE1 = "10.0.1.1"
 SPEAKER = "10.0.1.2"
 RDS = [SPEAKER + ":1", SPEAKER + ":2"]
+# so many routes that bgpd has them in its queue to zebra for a while
+MANY = 20000
+ZEBRA_PID = "/var/run/frr/zebra.pid"
 PORTS = {"port": "host1", "segment": "hostbond1"}
 
 
@@ -253,6 +257,66 @@ def test_address_lost_to_a_route_that_goes_at_once(tgen, feed, ip):
     )
     expect(check_host, pe1, macs[0], ip, None)
     expect(check_host, pe1, macs[1], ip, None)
+
+
+def check_best_mac(pe1, ip, mac):
+    "bgpd's best route for the address is the one with mac."
+    command = "show bgp l2vpn evpn route vni 100 mac %s ip %s json" % (mac, ip)
+    out = pe1.vtysh_cmd(command, isjson=True, daemon="bgpd")
+    best = [p for paths in out.get("paths", []) for p in paths if p.get("bestpath")]
+    return None if best else out
+
+
+def router_flag(pe1, ip, want):
+    "Whether zebra's neighbor ip answers as a router is want."
+    out = pe1.vtysh_cmd("show evpn arp-cache vni 100 ip %s json" % ip, isjson=True)
+    return None if out.get("routerFlag") == want else out
+
+
+def test_host_heard_while_its_address_changes_the_mac(tgen, feed):
+    """The speaker has an address with one MAC, then with another one, and pe1
+    hears a host of its own with the address before zebra was told of that: the
+    queue is long. bgpd takes the second route back then, and zebra must not
+    keep the first one. Nothing shows it while the host is there. When the host
+    is gone too, a setting that zebra applies to every route it has of bgpd
+    would bring it back."""
+    pe1 = tgen.gears["pe1"]
+    ip, other_ip = "2001:db8:100::50", "2001:db8:100::51"
+    own, first, second, other, marker = (
+        "00:00:5e:00:53:%02x" % number for number in (0x50, 0x51, 0x52, 0x53, 0xD0)
+    )
+    routes = [route(mac, ip, rd) for mac, rd in zip((first, second), RDS)]
+    many = [route("02:00:00:00:%02x:%02x" % divmod(n, 256), None) for n in range(MANY)]
+    messages = [announce(many[n : n + 100], 0) for n in range(0, MANY, 100)]
+    flag = (
+        "/frr-services:services/vpls[name='bd100']/domain[name='dc']"
+        "/evpn/arp-nd-community/default-router-flag"
+    )
+
+    feed.send(announce([route(other, None), route(other, other_ip)], 0))
+    feed.send(announce(routes[:1], 0))
+    expect(check_host, pe1, other, other_ip, "remote")
+    expect(check_host, pe1, first, ip, "remote")
+    assert pe1.signal_locked_pidfile(ZEBRA_PID, signal.SIGSTOP)
+    try:
+        host_speaks(pe1, "port", own, ip)
+        for n in range(0, len(messages), 10):
+            feed.send(b"".join(messages[n : n + 10]))
+        feed.send(announce(routes[1:], 0) + withdraw(routes[:1]))
+        expect(lambda: check_best_mac(pe1, ip, second))
+    finally:
+        assert pe1.signal_locked_pidfile(ZEBRA_PID, signal.SIGCONT)
+    send_and_wait(pe1, feed, marker, withdraw(routes[1:]))
+    expect(check_host, pe1, own, ip, "local")
+
+    pe1.cmd_raises("ip neigh del %s dev vlan100" % ip)
+    pe1.cmd_raises("bridge fdb del %s dev host1 master vlan 100" % own)
+    expect(check_host, pe1, own, ip, None)
+    expect(router_flag, pe1, other_ip, False)
+    edit_ok(pe1, "merge", flag, {"frr-services:default-router-flag": "router"})
+    expect(router_flag, pe1, other_ip, True)
+    assert zebra_type(pe1, first, ip) is None
+    edit_ok(pe1, "remove", flag)
 
 
 def test_memory_leaks(tgen):
