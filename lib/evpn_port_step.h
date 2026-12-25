@@ -54,7 +54,7 @@ struct evpn_port_facts {
 	bool waits;
 	/* the peers have sent what they had */
 	bool first_routes;
-	/* local EVIs whose bridge domain does not have all routes yet */
+	/* local EVIs whose word waits, or whose bridge domain does not have all routes yet */
 	unsigned int undecided;
 	/* local EVIs that a node of the other mode has too */
 	unsigned int differ;
@@ -93,6 +93,20 @@ extern bool evpn_port_closed(const struct evpn_port_lock *lock, enum evpn_es_ent
  */
 extern bool evpn_port_forwards(const struct evpn_port_lock *lock, enum evpn_es_entry entry,
 			       enum evpn_df_word word);
+
+/* What bgpd's word for an EVI stands on, but for the time it waits. */
+struct evpn_port_evi_facts {
+	enum evpn_es_entry entry;
+	/* this node is the forwarder by the election */
+	bool elected;
+	/* a node of the other mode has the EVI too */
+	bool differs;
+	/* the peers have sent what they had. An all-active segment does not ask for it */
+	bool first_routes;
+};
+
+/* The word for an EVI once nothing holds it back (evpn_df_hold()). */
+extern enum evpn_df_word evpn_port_evi_word(const struct evpn_port_evi_facts *facts);
 
 #ifdef __cplusplus
 }

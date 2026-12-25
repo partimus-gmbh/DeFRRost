@@ -22,6 +22,7 @@ for line in (
     "table hear",
     "table say",
     "no member, one member",
+    "two modes differ, one that was not heard and this node's own do not",
     "one to three members, every say",
     "one to three members, with and without their routes",
     "four members",

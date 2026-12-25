@@ -21,7 +21,12 @@ for line in (
     "planted: each question without an answer keeps an EVI closed",
     "planted: a question that was asked behind the 3 s is a later route's",
     "planted: a route counts when it is parsed",
+    "work: so does one of a single-active segment",
+    "other mode: open waits beside another node",
+    "other mode: open waits where no other node is known",
+    "other mode: what closes is said at once",
     "every event and every second event, in every order of the steps",
+    "single-active: every event and every second event",
     "planted: the number of a word is not asked for",
     "planted: a port that goes down keeps the words",
     "planted: an EVI that is ready again keeps its number",
@@ -58,6 +63,10 @@ for line in (
     "planted: an EVI opens when its 3 s are over, whatever was received",
     "planted: bgpd says alone when the End-of-RIB is read",
     "planted: work that does not end keeps an EVI closed for good",
+    "planted: single-active: a life that waited for the hold opens at once",
+    "planted: single-active: only the beginning of the segment has a wait",
+    "planted: single-active: this node opens before the first routes",
+    "planted: single-active: a held word is replaced before the first routes",
 ):
     TestEvpnDfWord.okfail(line)
 TestEvpnDfWord.exit_cleanly()

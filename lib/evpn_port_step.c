@@ -96,3 +96,18 @@ bool evpn_port_forwards(const struct evpn_port_lock *lock, enum evpn_es_entry en
 	}
 	return false;
 }
+
+enum evpn_df_word evpn_port_evi_word(const struct evpn_port_evi_facts *facts)
+{
+	if (!facts->elected || facts->differs)
+		return EVPN_DF_WORD_NOT;
+	switch (facts->entry) {
+	case EVPN_ES_ENTRY_ALL_ACTIVE:
+		return EVPN_DF_WORD_FORWARDER;
+	case EVPN_ES_ENTRY_SINGLE_ACTIVE:
+		return facts->first_routes ? EVPN_DF_WORD_OPEN : EVPN_DF_WORD_NOT;
+	case EVPN_ES_ENTRY_DISABLED:
+		break;
+	}
+	return EVPN_DF_WORD_NOT;
+}

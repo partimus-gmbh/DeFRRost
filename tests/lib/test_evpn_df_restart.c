@@ -208,7 +208,7 @@ static void look(struct world *world, enum sending sending)
 			continue;
 		facts.stale = !evi->named;
 		facts.import_waits = evi->import_waits;
-		word = evpn_df_due(&teller, &facts, false);
+		word = evpn_df_due(&teller, &facts, EVPN_DF_WORD_NOT);
 		if (word == teller.told || !evpn_df_may_tell(&teller, &facts, word))
 			continue;
 		if (sending == FAILS) {

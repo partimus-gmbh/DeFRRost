@@ -736,6 +736,11 @@ static bool df_elected(const struct bgp_evpn_es_evi *es_evi, struct df_members *
 	return m->own != EVPN_DF_NONE && answer.forwarder == m->own;
 }
 
+static enum evpn_df_word df_word_by(bool elected)
+{
+	return elected ? EVPN_DF_WORD_FORWARDER : EVPN_DF_WORD_NOT;
+}
+
 /* All neighbors have told all they have (bgp_evpn_df_neighbors_look()). */
 static bool df_neighbors_told;
 
@@ -947,9 +952,10 @@ static void df_evi_look(struct df_look *look, struct bgp_evpn_es_evi *es_evi)
 
 	df_evi_unmark(es_evi);
 	elected = df_elected(es_evi, look->m, &stands);
-	evpn_df_wait_look(&es_evi->df_wait, &look->es->df_first, stands, look->received, look->now);
+	evpn_df_wait_look(&es_evi->df_wait, &look->es->df_first, false, stands, look->received,
+			  look->now);
 	facts = df_evi_tell_facts(&look->segment, es_evi, look->m);
-	one.word = evpn_df_due(&es_evi->df, &facts, elected);
+	one.word = evpn_df_due(&es_evi->df, &facts, df_word_by(elected));
 	/*
 	 * Closed for its wait alone, or by an import that could bring another node: the
 	 * end of that asks again.
@@ -1837,7 +1843,7 @@ static void df_told_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
 	enum evpn_df_word word;
 	bool stands;
 
-	word = evpn_df_due(&es_evi->df, &facts, df_elected(es_evi, m, &stands));
+	word = evpn_df_due(&es_evi->df, &facts, df_word_by(df_elected(es_evi, m, &stands)));
 	if (word != es_evi->df.told)
 		awaits = df_awaits(es_evi, &facts, word);
 	if (json) {

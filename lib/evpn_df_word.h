@@ -188,7 +188,11 @@ extern enum evpn_df_extent evpn_df_extent(bool bypass, unsigned int evis, unsign
  * the others have the routes by which this node stands for it. So no two nodes open
  * while each route arrives within that time.
  *
- * It does so only at the beginning of a segment, when the routes of all its EVIs
+ * On a single-active segment it does so each time this node comes to stand for it:
+ * two open ports are a loop there. What zebra has of an earlier session stays open
+ * meanwhile.
+ *
+ * On an all-active one it does so only at the beginning of a segment, when the routes of all its EVIs
  * are under way. The beginning is over when each EVI that is known has had its wait,
  * so EVIs that come one behind the other are all part of it, and 60 s behind the
  * first ES route at the latest: one that never gets its routes holds nobody up. An
@@ -278,13 +282,15 @@ struct evpn_df_received {
  *
  * The end of a time and an End-of-RIB say that a route was received, and not that the
  * election knows it. So behind its 3 s an EVI waits until what was read by then is parsed,
- * then until zebra has answered about the next hops that were asked for by then, and until
- * the beginning of the segment is over by its time at the latest. A route that asks behind
- * that look was not among those of the 3 s. received can be from before now: what was read
- * since is no reason to wait.
+ * then until zebra has answered about the next hops that were asked for by then. An all-active
+ * one waits so until the beginning of the segment is over by its time at the latest, a
+ * single-active one for the same time from its own beginning. A route that asks behind that
+ * look was not among those of the 3 s. received can be from before now: what was read since
+ * is no reason to wait.
  */
 extern void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
-			      bool stands, const struct evpn_df_received *received, uint64_t now);
+			      bool single_active, bool stands,
+			      const struct evpn_df_received *received, uint64_t now);
 /* The ms until the next look at a wait that is not over, else 0. */
 extern unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now);
 /*
@@ -322,12 +328,15 @@ extern void evpn_df_teller_add(struct evpn_df_teller *teller, uint64_t number,
 			       enum evpn_df_older older, bool known);
 
 struct evpn_df_tell_facts {
+	bool single_active;
 	/* the segment or the EVI is one of an earlier zebra, not told again yet */
 	bool stale;
 	/* the segment has no RD, and the pass that gives them is due */
 	bool rd_awaited;
 	/* bgpd's own table still waits for the routes of the peers after a restart */
 	bool table_waits;
+	/* the peers have sent what they had. Only a single-active segment asks for it */
+	bool first_routes;
 	/* the routes that came before the bridge domain are not all in its table yet */
 	bool import_waits;
 	/* of the EVI */
@@ -344,7 +353,8 @@ struct evpn_df_tell_facts {
 };
 
 /*
- * The word that is due. forwarder: this node is elected by what it knows.
+ * The word that is due. word: by the election alone (evpn_port_evi_word()). Only
+ * EVPN_DF_WORD_FORWARDER becomes another one.
  *
  * A kept word opened the EVI for a node that was alone. Once another one is known it is
  * closed until this node has had its wait, as one that starts.
@@ -354,7 +364,8 @@ struct evpn_df_tell_facts {
  * is not EVPN_DF_WORD_ALONE before its route is out, for the others do not see it.
  */
 extern enum evpn_df_word evpn_df_due(const struct evpn_df_teller *teller,
-				     const struct evpn_df_tell_facts *facts, bool forwarder);
+				     const struct evpn_df_tell_facts *facts,
+				     enum evpn_df_word word);
 
 /* What keeps a word from being said */
 enum evpn_df_hold {
@@ -371,6 +382,8 @@ enum evpn_df_hold {
  * What word waits for. EVPN_DF_WORD_NOT opens nothing and waits for no time. But
  * where zebra holds a word, that one is right until bgpd knows as much as its
  * predecessor did.
+ *
+ * That a word was held frees the life from the wait on an all-active segment only.
  *
  * The import holds a life that was released too: new route targets bring a new walk,
  * and until its end this node may see nobody else.

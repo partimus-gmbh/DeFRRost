@@ -592,10 +592,16 @@ static enum evpn_df_word b_word(const struct net *net, const struct bgpd *b, uns
 				unsigned int e)
 {
 	const bool single = b->entry == EVPN_ES_ENTRY_SINGLE_ACTIVE;
+	struct evpn_port_evi_facts facts = {
+		.entry = b->entry,
+		.differs = b->differ & 1 << e,
+		.first_routes = b->first_routes,
+	};
 	unsigned int forwarder = NODES;
 
-	if (b->entry == EVPN_ES_ENTRY_DISABLED || b->differ & 1 << e)
-		return EVPN_DF_WORD_NOT;
+	/* what closes waits for nothing */
+	if (b->entry == EVPN_ES_ENTRY_DISABLED || facts.differs)
+		return evpn_port_evi_word(&facts);
 	if (b->importing & 1 << e && fault != IMPORT_IS_DECIDED)
 		return EVPN_DF_WORD_NONE;
 	if (b->waits || (single && (b->evis_wait_all || b->evis_wait & 1 << e)))
@@ -603,11 +609,8 @@ static enum evpn_df_word b_word(const struct net *net, const struct bgpd *b, uns
 	for (unsigned int j = 0; j < net->nodes; j++)
 		if ((j == i ? b->out : b_stands(b, j, e)) && (forwarder == NODES || e))
 			forwarder = j;
-	if (forwarder != i)
-		return EVPN_DF_WORD_NOT;
-	if (!single)
-		return EVPN_DF_WORD_FORWARDER;
-	return b->first_routes ? EVPN_DF_WORD_OPEN : EVPN_DF_WORD_NOT;
+	facts.elected = forwarder == i;
+	return evpn_port_evi_word(&facts);
 }
 
 static void b_say_port(struct node *n, enum evpn_port_word port, unsigned int waited_by)
@@ -1530,6 +1533,25 @@ static void test_say(void)
 					word == EVPN_DF_WORD_OPEN));
 			}
 	result("word: it counts for the mode it names, and at a locked port nowhere", ok);
+
+	ok = true;
+	for (enum evpn_es_entry entry = 0; entry <= EVPN_ES_ENTRY_DISABLED; entry++)
+		for (unsigned int bits = 0; bits < 8; bits++) {
+			const struct evpn_port_evi_facts facts = {
+				.entry = entry,
+				.elected = bits & 1,
+				.differs = bits & 2,
+				.first_routes = bits & 4,
+			};
+			enum evpn_df_word want = EVPN_DF_WORD_NOT;
+
+			if (!entry && facts.elected && !facts.differs)
+				want = EVPN_DF_WORD_FORWARDER;
+			if (entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && bits == 5)
+				want = EVPN_DF_WORD_OPEN;
+			ok &= evpn_port_evi_word(&facts) == want;
+		}
+	result("word: who is elected opens by the mode, where all say the same", ok);
 }
 
 /* An event at the port: another entry, a word of three with a number, or the rows found. */
