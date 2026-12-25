@@ -244,7 +244,16 @@ static struct {
 	bool shares;
 	/* the second one is at the port */
 	bool second;
-} here;
+	/* the address that zebra tells of the segment, NULL: none, it is the router ID */
+	const char *told;
+	const char *router_id;
+} here = { .told = US, .router_id = US };
+
+/* The address of this node at the segment. */
+static const char *itself_at(void)
+{
+	return here.told ? here.told : here.router_id;
+}
 
 static vni_t vni_of(unsigned int i)
 {
@@ -290,8 +299,8 @@ static void configured(void)
 		end += snprintfrr(end, room - (end - json), "}}]}");
 	}
 	end += snprintfrr(end, room - (end - json),
-			  "]},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
-			  "\",\"neighbor\":[");
+			  "]},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"%s\",\"neighbor\":[",
+			  here.router_id);
 	for (int i = 0; i < 2; i++)
 		end += snprintfrr(end, room - (end - json),
 				  "%s{\"address\":\"%s\",\"remote-as\":65001,\"admin-state\":\"disable\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}",
@@ -311,7 +320,7 @@ static void port(void)
 	static uint64_t number = 100;
 	struct ipaddr itself;
 
-	str2ipaddr(US, &itself);
+	str2ipaddr(here.told ? here.told : "0.0.0.0", &itself);
 	number++;
 	bgp_evpn_local_es_add(base, &segment, itself, here.up, number, false, false, number);
 	bgp_evpn_df_newest(&segment, number);
@@ -554,7 +563,8 @@ static void speaks_for(struct bgp_path_info *pi, void *arg)
 	bool ignored, named_here = false;
 	struct evpn_ho_wire wire;
 
-	if (pi->peer == base->peer_self || !takes(look->i, ecom))
+	if (pi->peer == base->peer_self || !takes(look->i, ecom) ||
+	    pi->attr->nexthop.s_addr == inet_addr(itself_at()))
 		return;
 	wire = evpn_ho_wire_decode(ecom->val, ecom->size * ECOMMUNITY_SIZE, &ignored);
 	for (unsigned int i = 0; wire.mark && i < here.evis; i++)
@@ -690,7 +700,7 @@ static bool own_right(unsigned int i)
 	else {
 		json = shown_of(vni_of(i), false);
 		election = member_of(json_object_array_get_idx(json, 0), "election");
-		backup = strmatch(string_of(election, "backup"), US);
+		backup = strmatch(string_of(election, "backup"), itself_at());
 		json_object_free(json);
 		right = own.routes == 1 && own.communities == 4 && !own.ignored && own.wire.mark &&
 			own.wire.question == evpn_ho_number(number_of(i), 0) && !own.wire.answer &&
@@ -757,6 +767,12 @@ enum other_event {
 	SHARES_NOT,
 	SECOND_LEAVES,
 	SECOND_IS_BACK,
+	/* this node has the address of the first of the others, none, its own */
+	TOLD_NODE,
+	TOLD_NONE,
+	TOLD_US,
+	ROUTER_ID_NODE,
+	ROUTER_ID_US,
 	IS_ALL_ACTIVE,
 	IS_DISABLED,
 	/* behind the others: the walk of all pairs goes on with it */
@@ -811,6 +827,19 @@ static void happens(unsigned int event)
 			attach(1);
 		here.second = true;
 		break;
+	case TOLD_NODE:
+	case TOLD_NONE:
+	case TOLD_US:
+		here.told = event - SLOTS * OF_ROUTE == TOLD_NODE ? nodes[0]
+			    : event - SLOTS * OF_ROUTE == TOLD_US ? US
+								  : NULL;
+		port();
+		break;
+	case ROUTER_ID_NODE:
+	case ROUTER_ID_US:
+		here.router_id = event - SLOTS * OF_ROUTE == ROUTER_ID_NODE ? nodes[0] : US;
+		configured();
+		break;
 	case IS_ALL_ACTIVE:
 		here.mode = ALL_ACTIVE;
 		configured();
@@ -855,6 +884,8 @@ static void start_over(void)
 	happens(SLOTS * OF_ROUTE + EVI_UNSET);
 	happens(SLOTS * OF_ROUTE + SHARES_NOT);
 	happens(SLOTS * OF_ROUTE + SECOND_IS_BACK);
+	happens(SLOTS * OF_ROUTE + TOLD_US);
+	happens(SLOTS * OF_ROUTE + ROUTER_ID_US);
 	happens(SLOTS * OF_ROUTE + WAY_0_FOUND);
 	happens(SLOTS * OF_ROUTE + WAY_1_FOUND);
 	here.up = true;
@@ -934,6 +965,30 @@ static void invalid_path_case(void)
 	settled();
 	right &= copies_of(only_path) == 1 && all_right();
 	check("a new path that is not valid is imported when it is", right);
+}
+
+/* This node gets the address of a node that has said something, and gives it up. */
+static void address_case(const char *name, enum other_event is_node, enum other_event is_us)
+{
+	bool right;
+
+	route(0, 1, 0, &contents[0]);
+	settled();
+	given("the word of another node", all_right());
+	happens(SLOTS * OF_ROUTE + is_node);
+	right = all_right();
+	happens(SLOTS * OF_ROUTE + is_us);
+	right &= all_right();
+	check(name, right);
+}
+
+static void addresses_case(void)
+{
+	start_over();
+	address_case("a path of this node's new address says nothing", TOLD_NODE, TOLD_US);
+	start_over();
+	happens(SLOTS * OF_ROUTE + TOLD_NONE);
+	address_case("a path of the router ID says nothing", ROUTER_ID_NODE, ROUTER_ID_US);
 }
 
 static uint32_t ignored_now(void)
@@ -1173,6 +1228,7 @@ int main(int argc, char **argv)
 	process_start();
 	check("the start", all_right());
 	invalid_path_case();
+	addresses_case();
 	counter_case();
 	warning_case();
 	text_case();

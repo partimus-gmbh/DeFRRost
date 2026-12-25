@@ -12,6 +12,8 @@ class TestBgpEvpnHandoverRecords(frrtest.TestMultiOut):
 for case in [
     "the start",
     "a new path that is not valid is imported when it is",
+    "a path of this node's new address says nothing",
+    "a path of the router ID says nothing",
     "what is ignored is counted once for its octets",
     "one warning for the same route targets each time",
     "the shows as text",
