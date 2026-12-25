@@ -167,8 +167,6 @@ struct attr_extra {
 #define ATTR_ES_PEER_ARP_ND	(1 << 9)
 #define ATTR_ES_PEER_IMMUTABLE	(1 << 10)
 
-	uint8_t df_alg;
-
 	/* EVPN flags */
 	uint8_t evpn_flags;
 #define ATTR_EVPN_FLAG_STICKY	  (1 << 0)
@@ -185,9 +183,6 @@ struct attr_extra {
 #define ATTR_EVPN_FLAG_ARP_ND	 (1 << 3)
 #define ATTR_EVPN_FLAG_OVERRIDE	 (1 << 4)
 #define ATTR_EVPN_FLAG_IMMUTABLE (1 << 5)
-
-	/* EVPN DF preference for DF election on local ESs */
-	uint16_t df_pref;
 
 	/* EVPN MAC Mobility sequence number, if any. */
 	uint32_t mm_seqnum;
@@ -881,25 +876,6 @@ static inline void bgp_attr_set_es_flags(struct attr *attr, uint16_t es_flags)
 	}
 }
 
-static inline uint8_t bgp_attr_get_df_alg(const struct attr *attr)
-{
-	return attr->extra ? attr->extra->df_alg : 0;
-}
-
-static inline void bgp_attr_set_df_alg(struct attr *attr, uint8_t df_alg)
-{
-	uint8_t old = bgp_attr_get_df_alg(attr);
-
-	if (df_alg && !old)
-		bgp_attr_extra_get(attr)->df_alg = df_alg;
-	else if (df_alg && old)
-		attr->extra->df_alg = df_alg; /* replace; refcnt unchanged */
-	else if (!df_alg && old) {
-		attr->extra->df_alg = 0;
-		bgp_attr_extra_put(attr);
-	}
-}
-
 static inline uint8_t bgp_attr_get_evpn_flags(const struct attr *attr)
 {
 	return attr->extra ? attr->extra->evpn_flags : 0;
@@ -915,25 +891,6 @@ static inline void bgp_attr_set_evpn_flags(struct attr *attr, uint8_t evpn_flags
 		attr->extra->evpn_flags = evpn_flags; /* replace; refcnt unchanged */
 	else if (!evpn_flags && old) {
 		attr->extra->evpn_flags = 0;
-		bgp_attr_extra_put(attr);
-	}
-}
-
-static inline uint16_t bgp_attr_get_df_pref(const struct attr *attr)
-{
-	return attr->extra ? attr->extra->df_pref : 0;
-}
-
-static inline void bgp_attr_set_df_pref(struct attr *attr, uint16_t df_pref)
-{
-	uint16_t old = bgp_attr_get_df_pref(attr);
-
-	if (df_pref && !old)
-		bgp_attr_extra_get(attr)->df_pref = df_pref;
-	else if (df_pref && old)
-		attr->extra->df_pref = df_pref; /* replace; refcnt unchanged */
-	else if (!df_pref && old) {
-		attr->extra->df_pref = 0;
 		bgp_attr_extra_put(attr);
 	}
 }

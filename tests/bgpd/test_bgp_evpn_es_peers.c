@@ -16,10 +16,9 @@
  * this node or is not.
  *
  * The promise, checked after every event of every order of three events: zebra
- * has as peers the next hops of the selected paths, each once and with the
- * preference of its path, the one of the lowest originator if two name it. An
- * event is one step for zebra: no VTEP is deleted and added again, and one that
- * is what it was is not told.
+ * has as peers the next hops of the selected paths, each once. An event is one
+ * step for zebra: no VTEP is deleted and added again, and one that is what it
+ * was is not told, whatever its route says of the election.
  */
 
 #include <zebra.h>
@@ -114,7 +113,6 @@ static const struct event_of events[] = {
 static struct told {
 	bool there;
 	uint32_t flags;
-	uint16_t df_pref;
 	unsigned int adds, dels;
 } zebra[VTEPS];
 
@@ -173,8 +171,6 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 		}
 		t->adds++;
 		t->flags = stream_getl(s);
-		stream_getc(s);
-		t->df_pref = stream_getw(s);
 		return ZCLIENT_SEND_SUCCESS;
 	}
 	given("a VTEP the neighbor named", false);
@@ -238,7 +234,8 @@ static void put_attributes(struct stream *s, const struct path *is)
 		encode_es_rt_extcomm(&val, &mac);
 		stream_put(s, &val, sizeof(val));
 	}
-	encode_df_elect_extcomm(&val, is->df_pref);
+	evpn_df_say_encode(&(struct evpn_df_say){ .alg = EVPN_DF_ALG_HIGHEST, .pref = is->df_pref },
+			   (uint8_t *)val.val);
 	stream_put(s, &val, sizeof(val));
 	stream_putc_at(s, at, stream_get_endp(s) - at - 1);
 }
@@ -346,10 +343,10 @@ static bool vtep_right(const struct told *t, const struct told *was, const struc
 {
 	if (t->there != !!due)
 		return false;
-	if (due && (t->flags != ZAPI_ES_VTEP_FLAG_ESR_RXED || t->df_pref != due->df_pref))
+	if (due && t->flags != ZAPI_ES_VTEP_FLAG_ESR_RXED)
 		return false;
 	/* one message for what changed, none for what did not */
-	if (t->there == was->there && (!t->there || t->df_pref == was->df_pref))
+	if (t->there == was->there)
 		return !t->adds && !t->dels;
 	return t->adds + t->dels == 1;
 }
@@ -373,9 +370,9 @@ static bool order_runs(const size_t *order, size_t n)
 			printf("events");
 			for (size_t j = 0; j <= i; j++)
 				printf(" %zu", order[j]);
-			printf(": %s %s, preference %u, %u added, %u deleted\n", vteps[v],
-			       zebra[v].there ? "there" : "not there", zebra[v].df_pref,
-			       zebra[v].adds, zebra[v].dels);
+			printf(": %s %s, %u added, %u deleted\n", vteps[v],
+			       zebra[v].there ? "there" : "not there", zebra[v].adds,
+			       zebra[v].dels);
 		}
 	}
 	for (size_t path = 0; path < PATHS; path++)

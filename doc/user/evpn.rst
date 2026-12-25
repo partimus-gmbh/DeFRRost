@@ -3946,15 +3946,20 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    - ``seenFrom`` and ``seenTo``: when the last look at the devices began and
      ended, null before the first.
    - ``backend``: ``tc``.
-   - ``dfReason``: why this node has its role.
+   - ``dfReason``: why this node has its role: ``elected`` when bgpd has said for
+     each EVI who forwards, ``no word of bgpd`` before, ``no EVI`` when none is
+     announced, ``down`` or ``bypass``. An EVI of the port that is not announced,
+     as when its SVI is in the VRF of another tenant, is closed for the BUM
+     traffic of the overlay.
    - ``splitHorizonVteps``: the other nodes of the segment, and the ``index``
      each has in the mark, null for none.
    - ``devices``: the devices the state is about, with ``ifindex`` and the
      ``incarnation`` of ``show evpn device``.
 
    ``vteps`` has the other nodes that bgpd knows from their Ethernet segment
-   route (Type 4) or their Ethernet A-D routes (Type 1). One with ``dfPreference``
-   has sent the first and takes part in the election of the DF. One without
+   route (Type 4) or their Ethernet A-D routes (Type 1). One with ``esRoute``, or
+   ``es-route`` in the text, has sent the first and takes part in the election of the
+   DF, ``show bgp l2vpn evpn es`` has what it says for that. One without
    ``nexthopId``, ``nh: 0`` in the text, has sent no Ethernet A-D route that is in
    use here yet: no MAC of the segment is sent to it. While bgpd is in the wait of a
    graceful restart the ``nexthopId`` from before stays, until bgpd knows whether the

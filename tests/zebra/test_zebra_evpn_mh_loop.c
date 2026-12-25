@@ -348,7 +348,7 @@ static bool kernel_look_in_steps(void)
 /* the segment has the peers .2 and .3 under the indexes 1 and 2 */
 static struct mdl_node node_make(bool not_df)
 {
-	struct mdl_node node = { .originator = true };
+	struct mdl_node node = { .overlay = true };
 
 	node.es[0].port = PORT;
 	node.es[0].not_df = not_df;
@@ -528,7 +528,7 @@ static bool wish_of_nodes(void)
 	struct mdl_filter wish[MDL_FILTERS];
 	struct mdl_node node = node_make(true);
 	struct mdl_kernel k;
-	unsigned int i, count;
+	unsigned int i;
 
 #define WISH(at) mdl_wish(&k.topo, &node, &indexes, at, wish)
 	world_make(&k);
@@ -548,15 +548,10 @@ static bool wish_of_nodes(void)
 	indexes.of[2] = addr(0);
 	NEED(WISH(PORT) == 3 && WISH(VX) == 2);
 
-	/* no address: closed while the first election waits, then nothing */
-	node.originator = false;
+	/* alone and without a word: closed */
 	node.es[0].peer_count = 0;
 	node.es[0].not_df = true;
 	NEED(WISH(PORT) == 2 && WISH(VX) == 1 && WISH(BR) == 2);
-	node.es[0].not_df = false;
-	for (i = 1, count = 0; i < MDL_DEVS; i++)
-		count += WISH(i);
-	NEED(!count);
 	node = node_make(true);
 	node.es[0].bypass = true;
 	NEED(WISH(PORT) == 0 && WISH(VX) == 0 && WISH(BR) == 0);
@@ -818,7 +813,7 @@ enum becomes {
 /* what a verdict of a segment stands on */
 struct digest {
 	struct mdl_es es;
-	bool originator;
+	bool overlay;
 	struct mdl_link port;
 	bool unplaced;
 	uint32_t bridge;
@@ -1009,12 +1004,6 @@ static struct zevpn_role_answer role_told(const struct mdl_node *node, const str
 
 	if (es->bypass) {
 		role.reason = ZEVPN_ROLE_BYPASS;
-		return role;
-	}
-	/* closed without an address: the first election waits */
-	if (!node->originator) {
-		role.role = es->not_df ? ZEVPN_ROLE_NOT_DF : ZEVPN_ROLE_DF;
-		role.reason = es->not_df ? ZEVPN_ROLE_DELAY : ZEVPN_ROLE_NOT_READY;
 		return role;
 	}
 	role.role = es->not_df ? ZEVPN_ROLE_NOT_DF : ZEVPN_ROLE_DF;
@@ -2147,8 +2136,7 @@ static void judge_evidence(const struct sys *s)
 #define ROWS_WANTED                                                                               \
 	(ROW(NO_CLEAR) | ROW(MISSING) | ROW(FOREIGN) | ROW(MANY_FOREIGN) | ROW(SHARED_BLOCK) |    \
 	 ROW(UNKNOWN_ATTRIBUTE) | ROW(CHANGED))
-#define ROWS_SHORT                                                                                \
-	(ROW(NO_ORIGINATOR) | ROW(NO_BOND) | ROW(PER_VNI) | ROW(TOO_MANY_PEERS) | ROW(NO_INDEX))
+#define ROWS_SHORT (ROW(NO_BOND) | ROW(PER_VNI) | ROW(TOO_MANY_PEERS) | ROW(NO_INDEX))
 
 /* a jump or a drop as zebra writes it */
 static bool only_drops(const struct mdl_filter *f, enum mdl_row which, uint8_t index)
@@ -2339,16 +2327,11 @@ static uint32_t rows_right(const struct sys *s, unsigned int e)
 		rows |= ROW(NO_VXLAN);
 	if (es->bypass)
 		rows |= ROW(BYPASS);
-	/* what the role says, and that says bypass first */
-	else if (!s->node.originator && !es->not_df)
-		rows |= ROW(NO_ORIGINATOR);
 	else if (es->peer_count > MDL_PEERS_FILTERED)
 		rows |= ROW(TOO_MANY_PEERS);
 	if (kind != MDL_NO_DEVICE && kind != MDL_BOND)
 		rows |= ROW(NO_BOND);
-	for (i = 0; i < es->peer_count &&
-		    !(rows & (ROW(BYPASS) | ROW(NO_ORIGINATOR) | ROW(TOO_MANY_PEERS)));
-	     i++) {
+	for (i = 0; i < es->peer_count && !(rows & (ROW(BYPASS) | ROW(TOO_MANY_PEERS))); i++) {
 		unsigned int n;
 
 		for (n = 1; n <= s->indexes.pool; n++)
@@ -2475,7 +2458,7 @@ static void digest(struct sys *s)
 
 		memset(&now, 0, sizeof(now));
 		now.es = *es;
-		now.originator = s->node.originator;
+		now.overlay = s->node.overlay;
 		now.port = s->heard.links[es->port];
 		now.unplaced = s->unplaced[es->port];
 		if (bridge)
@@ -2778,7 +2761,7 @@ static void judge_start(struct sys *s, const struct zevpn_dp_start *start)
 			s->configured_since = s->now;
 		if (s->start.echoed && s->start.queue_empty)
 			s->drained = true;
-		ready = s->start.configured && s->start.originator && s->drained && peers;
+		ready = s->start.configured && s->start.overlay && s->drained && peers;
 		if (!ready)
 			s->ready_since = 0;
 		else if (!s->ready_since)
@@ -2904,7 +2887,7 @@ static void sys_init(struct sys *s, const struct mdl_node *node)
 		s->routed[e] = node->es[e].peer_count;
 	s->start = (struct zevpn_dp_start){
 		.configured = true,
-		.originator = node->originator,
+		.overlay = node->overlay,
 		.echoed = true,
 		.queue_empty = true,
 	};
@@ -3227,7 +3210,7 @@ static void peers_set(struct mdl_es *es, uint8_t a, uint8_t b, uint8_t c)
 /* one segment, with the peers named */
 static struct mdl_node node_of(bool not_df, uint8_t a, uint8_t b, uint8_t c)
 {
-	struct mdl_node node = { .originator = true };
+	struct mdl_node node = { .overlay = true };
 
 	node.es[0].port = PORT;
 	node.es[0].not_df = not_df;
@@ -4430,7 +4413,7 @@ static struct mdl_node node_kind(unsigned int kind)
 		node.es[0].bypass = true;
 		break;
 	case 3:
-		node.originator = false;
+		node.overlay = false;
 		peers_set(&node.es[0], 0, 0, 0);
 		break;
 	case 4:

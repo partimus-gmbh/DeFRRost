@@ -82,7 +82,6 @@ static void es_conf_pass(void)
 		*darr_append(walk.entries) = (struct zebra_es_plan_entry){
 			.esi = es_confs[e].esi,
 			.names_interface = es_confs[e].ifname[0] != '\0',
-			.df_pref = es_confs[e].df_pref,
 		};
 		*darr_append(walk.zifs) = NULL;
 	}
@@ -96,7 +95,6 @@ static void es_conf_pass(void)
 		*darr_append(attached) = (struct zebra_es_plan_attached){
 			.esi = es->esi,
 			.ifindex = es->attached_ifindex,
-			.df_pref = es->df_pref,
 		};
 		*darr_append(segments) = es;
 	}
@@ -112,11 +110,7 @@ static void es_conf_pass(void)
 			zebra_evpn_es_detach(segments[steps[s].at]);
 			break;
 		case ZEBRA_ES_PLAN_ATTACH:
-			zebra_evpn_es_attach(walk.zifs[steps[s].at], &entry->esi, entry->df_pref);
-			break;
-		case ZEBRA_ES_PLAN_PREFERENCE:
-			zebra_evpn_es_df_pref_update(zebra_evpn_es_find(&entry->esi),
-						     entry->df_pref);
+			zebra_evpn_es_attach(walk.zifs[steps[s].at], &entry->esi);
 			break;
 		}
 	}
@@ -139,7 +133,6 @@ static int es_conf_load(const struct lyd_node *dnode, void *arg)
 	if (yang_dnode_exists(dnode, "interface"))
 		strlcpy(entry->ifname, yang_dnode_get_string(dnode, "interface"),
 			sizeof(entry->ifname));
-	entry->df_pref = yang_dnode_get_uint16(dnode, "df-election/preference");
 	return YANG_ITER_CONTINUE;
 }
 

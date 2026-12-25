@@ -3145,7 +3145,7 @@ static void segment_comes(struct zebra_if *zif)
 {
 	esi_t esi = { .val = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
 
-	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(zif, &esi);
 }
 
 /* The bond of a segment has a part as long as it holds the segment and is in the bridge */
@@ -3315,7 +3315,7 @@ static void segment_forgets_its_lines(void)
 	segment_comes(zif);
 	es = zif->es_info.es;
 	esi = es->esi;
-	zebra_evpn_remote_es_add(&esi, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 0, 0, 1);
+	zebra_evpn_remote_es_add(&esi, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 1);
 	for (int i = 0; i < 2 * ZEVPN_DP_LASTING_PASSES; i++)
 		lines += zevpn_dp_lasting_step(&es->dp_lasting, &wrong, true);
 	zebra_evpn_es_detach(es);

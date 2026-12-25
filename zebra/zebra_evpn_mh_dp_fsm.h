@@ -37,42 +37,46 @@ enum zevpn_role_reason {
 	ZEVPN_ROLE_REMOTE,
 	/* the bond forwards without LACP, the segment is not advertised */
 	ZEVPN_ROLE_BYPASS,
-	/* no address the segment's routes could be sent from */
-	ZEVPN_ROLE_NOT_READY,
 	ZEVPN_ROLE_DOWN,
-	/* the first election waits for the routes of the other nodes */
-	ZEVPN_ROLE_DELAY,
-	/* a node elects by another algorithm: both sides stay closed */
-	ZEVPN_ROLE_ALGORITHM,
+	/* bgpd was told of no EVI: there is nobody to forward for */
+	ZEVPN_ROLE_NO_EVI,
+	/* bgpd has not said for one EVI who forwards */
+	ZEVPN_ROLE_NO_WORD,
+	/* by bgpd, for each EVI */
 	ZEVPN_ROLE_ELECTED,
 };
 
 /* another node of the segment */
 struct zevpn_role_peer {
 	struct ipaddr vtep_ip;
-	/* it is on its way out: neither elected nor filtered */
+	/* it is on its way out and is not filtered */
 	bool leaving;
-	/* its ES route is here. Only then it takes part in the election */
+	/* its ES route is here. Only then it sends for the segment */
 	bool es_route;
-	uint8_t df_alg;
-	uint16_t df_pref;
 };
 
 struct zevpn_role_facts {
 	bool local;
 	bool bypass;
 	bool up;
-	bool delay;
-	/* all zeros: none */
-	struct ipaddr originator;
-	uint16_t df_pref;
+	/*
+	 * The EVIs at the port, those bgpd was told of, those it has a word for, and
+	 * those this node forwards for
+	 */
+	unsigned int evis;
+	unsigned int evis_announced;
+	unsigned int evis_said;
+	unsigned int evis_forwarding;
 	unsigned int peer_count;
 	const struct zevpn_role_peer *peers;
 };
 
 struct zevpn_role_answer {
+	/* designated forwarder if this node is that for each EVI */
 	enum zevpn_role role;
 	enum zevpn_role_reason reason;
+	/* it is not, but it is for some of the EVIs (zebra_evpn_es_dp_answers()) */
+	bool some;
 	/*
 	 * The split horizon peers, those with an ES route: broadcast that comes
 	 * from them does not go to the port, whatever the role is. Above ES_VTEP_MAX_CNT there are too
@@ -84,8 +88,7 @@ struct zevpn_role_answer {
 
 /*
  * The first that applies decides, in the order of enum zevpn_role_reason. It
- * needs no bridge. The election is by the highest preference, then the lowest
- * address.
+ * needs no bridge.
  */
 extern void zevpn_role_decide(const struct zevpn_role_facts *facts,
 			      struct zevpn_role_answer *answer);
@@ -554,8 +557,8 @@ struct zevpn_dp_loop {
 struct zevpn_dp_start {
 	/* mgmtd's configuration is complete */
 	bool configured;
-	/* the node has an address its segments' routes are sent from */
-	bool originator;
+	/* an instance serves: bgpd is told of the segments, and can say who forwards */
+	bool overlay;
 	/* bgpd's EVPN_REPLAY_SYNC was echoed since the loop started */
 	bool echoed;
 	/* zebra's queue of EVPN messages is empty at this moment */
@@ -574,7 +577,7 @@ extern bool zevpn_dp_start_peers(const struct zevpn_dp_facts *facts,
 enum zevpn_dp_loop_event_kind {
 	/* the time wake has come, or something of struct zevpn_dp_start changed */
 	ZEVPN_DP_LOOP_TIMER,
-	/* a role, the peers, the originator address or bypass changed */
+	/* a role, the peers or bypass changed */
 	ZEVPN_DP_LOOP_CHANGE,
 	/* a device record changed, or a tc event came */
 	ZEVPN_DP_LOOP_BELL,
@@ -677,7 +680,6 @@ enum zevpn_dp_reason_kind {
 	/* none */
 	ZEVPN_DP_REASON_BYPASS,
 	/* not enforced, up to MISSING */
-	ZEVPN_DP_REASON_NO_ORIGINATOR,
 	/* device is no bond */
 	ZEVPN_DP_REASON_NO_BOND,
 	/* device is a VXLAN device for one VNI */

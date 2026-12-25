@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestEvpnDfWord(frrtest.TestMultiOut):
+    program = "./test_evpn_df_word"
+
+
+# The lines are matched in the order the program prints them.
+for line in (
+    "role: without a word nothing is let out but in LACP bypass",
+    "extent: no EVI, none, some and all are four answers",
+    "every event and every second event, in every order of the steps",
+    "planted: the number of a word is not asked for",
+    "planted: a port that goes down keeps the words",
+    "planted: an EVI that is ready again keeps its number",
+    "planted: an EVI that bgpd was not told of takes a word",
+    "planted: a held word is replaced before bgpd's table is complete",
+    "planted: a word is said while the pass of the RDs is due",
+    "planted: the end of the restart does not wait for the held words",
+    "planted: bgpd's half ends and the word stays",
+    "planted: only a word of this bgpd is taken back",
+    "planted: a word is said of what the new zebra has not told",
+    "planted: a new life counts as told",
+    "planted: each word waits for the hold and the 3 s again",
+    "planted: zebra tells what it holds before it has read what waits",
+    "planted: a new zebra gets the word without the peer in front",
+    "planted: the 3 s begin before the own route may leave",
+    "planted: the pass forgets an EVI it could not tell",
+):
+    TestEvpnDfWord.okfail(line)
+TestEvpnDfWord.exit_cleanly()

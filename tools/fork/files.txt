@@ -56,6 +56,8 @@ bgpd/bgp_evpn_bd_link.c
 bgpd/bgp_evpn_bd_link.h
 bgpd/bgp_evpn_cfg.c
 bgpd/bgp_evpn_cfg.h
+bgpd/bgp_evpn_df.c
+bgpd/bgp_evpn_df.h
 bgpd/bgp_evpn_domain.c
 bgpd/bgp_evpn_domain.h
 bgpd/bgp_evpn_domain_status.c
@@ -166,6 +168,10 @@ lib/defaults_show.c
 lib/defaults_show.h
 lib/defaults_yang.c
 lib/defaults_yang.h
+lib/evpn_df_election.c
+lib/evpn_df_election.h
+lib/evpn_df_word.c
+lib/evpn_df_word.h
 lib/evpn_es_forward.c
 lib/evpn_es_forward.h
 lib/evpn_handover.c
@@ -306,9 +312,11 @@ tests/bgpd/test_bgp_evpn_base_fate.c
 tests/bgpd/test_bgp_evpn_bd_bind.c
 tests/bgpd/test_bgp_evpn_bd_import.c
 tests/bgpd/test_bgp_evpn_bd_link.c
+tests/bgpd/test_bgp_evpn_df_tell.c
 tests/bgpd/test_bgp_evpn_domain.c
 tests/bgpd/test_bgp_evpn_domain_status.c
 tests/bgpd/test_bgp_evpn_es_answer.c
+tests/bgpd/test_bgp_evpn_es_elect.c
 tests/bgpd/test_bgp_evpn_es_no_role.c
 tests/bgpd/test_bgp_evpn_es_peers.c
 tests/bgpd/test_bgp_evpn_es_settle.c
@@ -515,6 +523,8 @@ tests/lib/northbound/test_validate_on.c
 tests/lib/northbound/test_yang_xpathf.c
 tests/lib/test_config_load.c
 tests/lib/test_event_execute_threads.c
+tests/lib/test_evpn_df_election.c
+tests/lib/test_evpn_df_word.c
 tests/lib/test_evpn_es_forward.c
 tests/lib/test_evpn_es_word.c
 tests/lib/test_evpn_handover.c

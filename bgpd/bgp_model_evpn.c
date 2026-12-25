@@ -37,6 +37,7 @@
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_domain.h"
 #include "bgpd/bgp_evpn_cfg.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -128,6 +129,8 @@ struct mevpn_bd {
 	 * table under it while the VNI is live.
 	 */
 	bool rd_held;
+	/* its number in the election of a segment's forwarder, 0: not set */
+	uint32_t evi;
 
 	/*
 	 * What zebra binds of the VNI, changed only through the step of
@@ -141,7 +144,7 @@ struct mevpn_bd {
 	uint64_t incarnation;
 	/* zero: the VXLAN device has no local address */
 	struct ipaddr vtep;
-	/* it was zero at the publish: the endpoint is the router-id (mevpn_endpoint()) */
+	/* it was zero at the publish: the endpoint is the router-id (bgp_model_evpn_endpoint()) */
 	bool endpoint_follows;
 	vrf_id_t tenant_vrf_id;
 	struct in_addr mcast_grp;
@@ -698,12 +701,7 @@ static uint64_t mevpn_incarnation(const struct mevpn_at *at)
 /* The time of bd's held binding is over, see mevpn_bind_do(). */
 static void mevpn_held_over(struct event *event);
 
-/*
- * The endpoint of what is published from zebra's address told: zero, of a
- * VXLAN device without a local address, is the router-id of the EVPN
- * instance. follows says which, for bgp_model_evpn_endpoints_follow().
- */
-static struct ipaddr mevpn_endpoint(const struct ipaddr *told, bool *follows)
+struct ipaddr bgp_model_evpn_endpoint(const struct ipaddr *told, bool *follows)
 {
 	const struct bgp *base = mevpn_base();
 	struct ipaddr endpoint = *told;
@@ -828,7 +826,7 @@ static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
 	for (int k = 0; k < out.n; k++) {
 		switch (out.actions[k]) {
 		case BGP_EVPN_BD_DO_PUBLISH:
-			endpoint = mevpn_endpoint(&bd->vtep, &bd->endpoint_follows);
+			endpoint = bgp_model_evpn_endpoint(&bd->vtep, &bd->endpoint_follows);
 			ret = bgp_evpn_local_vni_add(at->bgp, bd->vni, &endpoint, bd->tenant_vrf_id,
 						     bd->mcast_grp, bd->svi_ifindex);
 			/* a publish without a VNI makes it */
@@ -965,8 +963,11 @@ static void mevpn_rd_pass(void)
 	struct mevpn_bd *bd;
 	unsigned int i = 0;
 
-	if (mevpn.t_rd_pass)
+	if (mevpn.t_rd_pass) {
 		event_cancel(&mevpn.t_rd_pass);
+		/* the election at a segment waits for its RD */
+		bgp_evpn_df_ask();
+	}
 	monotime(&mevpn.rd_passed);
 	if (base) {
 		frr_each (mevpn_bds, &mevpn.bds, bd)
@@ -1022,6 +1023,11 @@ void bgp_model_evpn_rd_pass_ask(void)
 	event_add_timer_msec(bm->master, mevpn_rd_pass_event, NULL,
 			     gap < MEVPN_RD_PASS_GAP_MS ? MEVPN_RD_PASS_GAP_MS - gap : 0,
 			     &mevpn.t_rd_pass);
+}
+
+bool bgp_model_evpn_rd_pass_waits(void)
+{
+	return mevpn.t_rd_pass != NULL;
 }
 
 void bgp_model_evpn_rd_pass_due(void)
@@ -1240,7 +1246,7 @@ static bool mevpn_ipvrf_publish(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf
 
 	if (bgp_lookup_by_vrf_id(ip->vrf_id) != at->bgp_vrf)
 		return false;
-	endpoint = mevpn_endpoint(&ip->originator, &ip->endpoint_follows);
+	endpoint = bgp_model_evpn_endpoint(&ip->originator, &ip->endpoint_follows);
 	return bgp_evpn_local_l3vni_add(ip->l3vni, ip->vrf_id, &ip->svi_rmac, &ip->vrr_rmac,
 					&endpoint, ip->asymmetric, ip->svi_ifindex,
 					ip->is_anycast_mac) == 0;
@@ -2324,7 +2330,40 @@ void bgp_model_evpn_release(const struct lyd_node *new, const struct bgp_model_c
 	}
 }
 
-void bgp_model_evpn_apply(const struct lyd_node *new)
+/*
+ * The Ethernet segments of new. The election asks for them whether EVPN runs
+ * or not, a segment zebra reports finds its entry.
+ */
+static void mevpn_segments_apply(const struct lyd_node *new)
+{
+	const struct lyd_node *services = new ? yang_dnode_get(new, BGP_MODEL_SERVICES) : NULL;
+	const struct lyd_node *child, *election, *leaf;
+	struct bgp_evpn_df_conf *confs = NULL, *conf;
+	struct bgp_evpn_df_range *range;
+
+	if (services)
+		LY_LIST_FOR (lyd_child(services), child) {
+			if (!mevpn_named(child, "ethernet-segment"))
+				continue;
+			conf = darr_append(confs);
+			*conf = (struct bgp_evpn_df_conf){
+				.alg = yang_dnode_get_enum(child, "df-election/algorithm"),
+				.pref = yang_dnode_get_uint16(child, "df-election/preference"),
+			};
+			str_to_esi(yang_dnode_get_string(child, "esi"), &conf->esi);
+			election = yang_dnode_get(child, "df-election");
+			LY_LIST_FOR (lyd_child(election), leaf) {
+				if (!mevpn_named(leaf, "evi-range"))
+					continue;
+				range = darr_append(conf->ranges);
+				range->start = yang_dnode_get_uint32(leaf, "start");
+				range->end = yang_dnode_get_uint32(leaf, "end");
+			}
+		}
+	bgp_evpn_df_confs_set(confs);
+}
+
+static void mevpn_domain_objects_apply(const struct lyd_node *new)
 {
 	struct bgp *base;
 	const struct lyd_node *domain = mevpn_domain(new);
@@ -2339,7 +2378,8 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	struct evpn_bd *vpn;
 	struct mevpn_at at;
 	struct mevpn_bd *bd;
-	bool made;
+	bool made, evis_moved = false;
+	uint32_t evi;
 
 	/* the underlay of the final tree, its instance made by now */
 	strlcpy(mevpn.underlay_vrf, mevpn_tree_underlay_vrf(new), sizeof(mevpn.underlay_vrf));
@@ -2394,7 +2434,15 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 			bd->rd_held = true;
 		}
 		mevpn_rd_read(&bd->rd, d->entry, bd->vni, base->asnotation);
+		evi = yang_dnode_exists(d->entry, "evpn/evi")
+			      ? yang_dnode_get_uint32(d->entry, "evpn/evi")
+			      : 0;
+		/* a word for the EVI of a new one may have waited for its name */
+		evis_moved |= made || evi != bd->evi;
+		bd->evi = evi;
 	}
+	if (evis_moved)
+		bgp_evpn_df_mark_all();
 	/*
 	 * The IP-VRFs the commit declares are made here, after their tenant
 	 * instances (the model makes a tenant with an l3vni, never zebra). A
@@ -2464,6 +2512,13 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	}
 	darr_free(ipdecls);
 	mevpn.applying = false;
+}
+
+void bgp_model_evpn_apply(const struct lyd_node *new)
+{
+	mevpn_domain_objects_apply(new);
+	/* last: what their routes say goes out under the RDs of this commit */
+	mevpn_segments_apply(new);
 }
 
 void bgp_model_evpn_requests(void)
@@ -2552,6 +2607,7 @@ void bgp_model_evpn_endpoints_follow(struct bgp *bgp)
 		if (bgp_vrf && bgp_vrf->l3vni)
 			bgp_evpn_handle_tunnel_ip_change(bgp_vrf, bgp, NULL, &endpoint);
 	}
+	bgp_evpn_es_endpoint_follow(bgp, &endpoint);
 }
 
 void bgp_model_evpn_terminate(void)
@@ -3142,6 +3198,13 @@ void bgp_model_evpn_vrf_changed(const struct vrf *vrf)
 		if (bd->replay_wanted)
 			mevpn_request_object(bd);
 	}
+}
+
+uint32_t bgp_model_evpn_vni_evi(vni_t vni)
+{
+	const struct mevpn_bd *bd = mevpn_find(vni);
+
+	return bd ? bd->evi : 0;
 }
 
 bool bgp_model_evpn_vni_rd_held(vni_t vni)

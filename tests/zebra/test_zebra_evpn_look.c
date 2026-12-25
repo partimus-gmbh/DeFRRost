@@ -2719,8 +2719,7 @@ static void l2_segment(void)
 	one_vlan(&bond, VLAN, 0);
 	l2_start_over();
 	zif = if_now(BOND)->info;
-	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
-	event_cancel(&zif->es_info.es->df_delay_timer);
+	zebra_evpn_es_attach(zif, &esi);
 	check_told("L2 segment: told with its instance", "segment; segment in 101");
 	l2_start_over();
 
@@ -3492,9 +3491,9 @@ static void claim_segments(bool filtering)
 	says(&bond2);
 	one_vlan(&bond2, other, 0);
 	settle();
-	zebra_evpn_es_attach(if_now(BOND)->info, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(if_now(BOND)->info, &esi);
 	esi.val[9]++;
-	zebra_evpn_es_attach(if_now(STRANGER)->info, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(if_now(STRANGER)->info, &esi);
 	clock_stops();
 	snprintfrr(name, sizeof(name), "segments, the bridge %s: of the one that is alone", how);
 	check(name, segments_in(), filtering ? "bond in 101, bond2 in 101" : "bond in 101");
@@ -3529,9 +3528,9 @@ static void claim_segments_exchange(void)
 	says(&bond2);
 	one_vlan(&bond2, OTHER_VID, 0);
 	settle();
-	zebra_evpn_es_attach(if_now(BOND)->info, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(if_now(BOND)->info, &esi);
 	esi.val[9]++;
-	zebra_evpn_es_attach(if_now(STRANGER)->info, &esi, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_es_attach(if_now(STRANGER)->info, &esi);
 	check("segments, two VNIs: each has that of its VLAN", segments_in(),
 	      "bond in 101, bond2 in 102");
 	l2_map(OTHER_VID, VLAN);

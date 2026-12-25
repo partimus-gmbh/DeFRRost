@@ -706,10 +706,13 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "domain/evpn/multihoming", SVC_B, .below = true },
 
 	/* an Ethernet segment */
-	{ "ethernet-segment", SVC_Z },
-	{ "ethernet-segment/esi", SVC_Z },
+	{ "ethernet-segment", SVC_Z | SVC_B },
+	{ "ethernet-segment/esi", SVC_Z | SVC_B },
 	{ "ethernet-segment/interface", SVC_Z },
-	{ "ethernet-segment/df-election/preference", SVC_Z },
+	{ "ethernet-segment/df-election/preference", SVC_B },
+	{ "ethernet-segment/df-election/algorithm", SVC_B },
+	{ "ethernet-segment/df-election/evi-range", SVC_B },
+	{ "ethernet-segment/df-election/evi-range/end", SVC_B },
 
 	/* a tenant, and its IP-VRF in a domain */
 	{ "l3vpn/evpn/rt2-irb-model/send", SVC_B },
@@ -737,6 +740,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "vpls/domain", SVC_Z },
 	{ "vpls/domain/endpoint", SVC_Z },
 	{ "vpls/domain/evpn/vni", SVC_Z | SVC_B },
+	{ "vpls/domain/evpn/evi", SVC_B },
 	{ "vpls/domain/evpn/mac-ip/advertise", SVC_Z },
 	{ "vpls/domain/evpn/default-gateway-community/receive", SVC_Z },
 	{ "vpls/domain/evpn/arp-nd-community/send", SVC_Z },

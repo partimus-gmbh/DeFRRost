@@ -190,20 +190,14 @@ def check_es_peer(leaf, alg, pref, vtep=INJ_IP):
         )
     out = leaf.vtysh_cmd("show evpn es %s json" % ESI[1], isjson=True)
     v = es_vtep(out, "vtep", vtep)
-    have = {k: (v or {}).get(k) for k in want}
-    if have != want:
-        return "%s zebra ES 1 peer %s: %s, expected %s" % (
-            leaf.name,
-            vtep,
-            have,
-            want,
-        )
+    if not (v or {}).get("esRoute"):
+        return "%s zebra ES 1 peer %s: no ES route: %s" % (leaf.name, vtep, v)
     return None
 
 
 def check_es_peer_without_es_route(leaf):
     """leaf's bgpd and zebra have the injector as ES peer of ES 1 from its
-    Ethernet A-D routes alone: no ES route, so no DF algorithm in zebra."""
+    Ethernet A-D routes alone."""
     out = leaf.vtysh_cmd("show bgp l2vpn evpn es %s json" % ESI[1], isjson=True)
     v = es_vtep(out, "vtep_ip", INJ_IP)
     if not v or "active" not in v.get("flags", []) or "esr" in v.get("flags", []):
@@ -214,7 +208,7 @@ def check_es_peer_without_es_route(leaf):
         )
     out = leaf.vtysh_cmd("show evpn es %s json" % ESI[1], isjson=True)
     v = es_vtep(out, "vtep", INJ_IP)
-    if not v or "dfAlgorithm" in v:
+    if not v or v["esRoute"]:
         return "%s zebra ES 1: expected %s without ES route: %s" % (
             leaf.name,
             INJ_IP,
@@ -293,7 +287,7 @@ def test_several_df_elections():
     leaf2 = tgen.gears["leaf2"]
     inject(tgen, ead_routes() + [es_route([[DF_ALG_PREF, 200], [DF_ALG_PREF, 100]])])
     expect(check_path_dfs, leaf2, 2)
-    expect(check_es_peer, leaf2, "service-carving", 0, count=60)
+    expect(check_es_peer, leaf2, "modulo", 0, count=60)
     expect(check_df, leaf2, False, count=60)
 
 
@@ -304,7 +298,7 @@ def test_equal_df_elections():
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     inject(tgen, ead_routes() + [es_route([[DF_ALG_PREF, 300], [DF_ALG_PREF, 300]])])
-    expect(check_es_peer, leaf2, "service-carving", 0, count=60)
+    expect(check_es_peer, leaf2, "modulo", 0, count=60)
     expect(check_df, leaf2, False, count=60)
 
     inject(tgen, ead_routes() + [es_route([[DF_ALG_PREF, 100]])])
@@ -405,7 +399,7 @@ def test_equal_df_elections_reflected():
         )
         expect(check_reflected_dfs, recorder, 2, count=60)
         expect(check_path_dfs, leaf2, 2, count=60)
-        expect(check_es_peer, leaf2, "service-carving", 0, RR_VTEP, count=60)
+        expect(check_es_peer, leaf2, "modulo", 0, RR_VTEP, count=60)
         expect(check_df, leaf2, False, count=60)
 
         injector.start(ead_routes(RR_VTEP) + [es_route([[DF_ALG_PREF, 100]], RR_VTEP)])
@@ -467,7 +461,7 @@ def test_equal_df_elections_multipath():
     try:
         recorder.start()
         cases = (
-            ([[DF_ALG_PREF, 300], [DF_ALG_PREF, 300]], "service-carving", 0, False),
+            ([[DF_ALG_PREF, 300], [DF_ALG_PREF, 300]], "modulo", 0, False),
             ([[DF_ALG_PREF, 100]], "preference", 100, True),
         )
         for dfs, alg, pref, df in cases:
@@ -604,7 +598,7 @@ def test_es_route_after_ead_routes():
 
     reload_injector(tgen, ead_routes() + [es_route([])])
     expect(check_injected, leaf2, 3, count=60)
-    expect(check_es_peer, leaf2, "service-carving", 0, count=60)
+    expect(check_es_peer, leaf2, "modulo", 0, count=60)
     expect(check_df, leaf2, False, count=60)
 
 
@@ -618,7 +612,7 @@ def test_es_route_withdrawn():
     inject(tgen, [es_route([])])
     reload_injector(tgen, [es_route([])] + ead_routes())
     expect(check_injected, leaf2, 3, count=60)
-    expect(check_es_peer, leaf2, "service-carving", 0, count=60)
+    expect(check_es_peer, leaf2, "modulo", 0, count=60)
     expect(check_df, leaf2, False, count=60)
 
     reload_injector(tgen, ead_routes())

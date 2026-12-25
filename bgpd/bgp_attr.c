@@ -1358,7 +1358,7 @@ unsigned int attrhash_key_make(const void *p)
 	MIX3(attr->nh_ifindex, attr->nh_lla_ifindex, attr->distance);
 	MIX(attr->bh_type);
 	MIX(bgp_attr_get_otc(attr));
-	MIX3(bgp_attr_get_mm_seqnum(attr), bgp_attr_get_df_alg(attr), bgp_attr_get_df_pref(attr));
+	MIX(bgp_attr_get_mm_seqnum(attr));
 	MIX(attr->encap_tunneltype);
 	MIX(bgp_attr_get_pmsi_tnl_type(attr));
 	if (bgp_attr_get_pmsi_tnl_type(attr) == PMSI_TNLTYPE_INGR_REPL)
@@ -1412,8 +1412,6 @@ bool attrhash_cmp(const void *p1, const void *p2)
 		    bgp_attr_get_es_flags(attr1) == bgp_attr_get_es_flags(attr2) &&
 		    bgp_attr_get_mm_seqnum(attr1) == bgp_attr_get_mm_seqnum(attr2) &&
 		    bgp_attr_get_mm_sync_seqnum(attr1) == bgp_attr_get_mm_sync_seqnum(attr2) &&
-		    bgp_attr_get_df_pref(attr1) == bgp_attr_get_df_pref(attr2) &&
-		    bgp_attr_get_df_alg(attr1) == bgp_attr_get_df_alg(attr2) &&
 		    attr1->nh_ifindex == attr2->nh_ifindex &&
 		    attr1->nh_lla_ifindex == attr2->nh_lla_ifindex &&
 		    attr1->nh_flags == attr2->nh_flags && attr1->distance == attr2->distance &&
@@ -3451,9 +3449,7 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 	const bgp_size_t length = args->length;
 	bool proxy = false;
 	struct ecommunity *ecomm;
-	bgp_encap_types tun_type = BGP_ENCAP_TYPE_VXLAN;/*Default tunnel type*/
-	uint8_t df_alg = EVPN_MH_DF_ALG_SERVICE_CARVING;
-	uint16_t df_pref = 0;
+	bgp_encap_types tun_type = BGP_ENCAP_TYPE_VXLAN; /*Default tunnel type*/
 	unsigned int count[ECOMMUNITY_EVPN_ONCE_MAX] = {};
 	struct ethaddr rmac;
 	unsigned short len;
@@ -3484,16 +3480,6 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 	if (!bgp_attr_get_ecommunity(attr))
 		return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR,
 					  args->total);
-
-	/*
-	 * The DF election algorithm and preference of the ES route. Several DF
-	 * Election communities read as none: algorithm 0, no capabilities (RFC
-	 * 8584 2.2).
-	 */
-	if (count[ECOMMUNITY_EVPN_ONCE_DF_ELECTION] <= 1)
-		df_pref = bgp_attr_df_pref_from_ec(attr, &df_alg);
-	bgp_attr_set_df_pref(attr, df_pref);
-	bgp_attr_set_df_alg(attr, df_alg);
 
 	/* Extract MAC mobility sequence number, if any. */
 	bgp_attr_set_mm_seqnum(attr, bgp_attr_mac_mobility_seqnum(attr));

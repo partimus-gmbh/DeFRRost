@@ -81,6 +81,8 @@ extern bool bgp_gr_work_open(struct bgp *bgp, afi_t afi, safi_t safi);
  * repeats itself: what ends that work has to tell nobody.
  */
 extern void bgp_gr_words_ask(void);
+/* The table has not ended its own wait for the neighbors after a restart. */
+extern bool bgp_gr_table_waits(struct bgp *bgp, afi_t afi, safi_t safi);
 /*
  * Whether the configuration is read as far as a restart of bgpd waits for it:
  * mgmtd's first one is applied, and the load of the files has ended or its time

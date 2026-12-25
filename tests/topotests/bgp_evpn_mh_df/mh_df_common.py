@@ -49,7 +49,7 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.evpn import evpn_zebra_es
+from lib.evpn import evpn_df_preference, evpn_zebra_es
 from lib.evpn_segment import preference_ok
 from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
@@ -375,7 +375,7 @@ def set_pref(tgen, leaf, pref):
     preference_ok(tgen.gears[leaf], ES_IF, pref)
 
     def _check():
-        got = evpn_zebra_es(tgen.gears[leaf], ESI).get("dfPreference")
+        got = evpn_df_preference(tgen.gears[leaf], ESI)
         return (
             None
             if got == pref
@@ -860,7 +860,7 @@ def case_node_frames_once(tgen, es_leaves, leaf):
 
 def restore_prefs(tgen, es_leaves):
     for leaf in es_leaves:
-        if evpn_zebra_es(tgen.gears[leaf], ESI).get("dfPreference") != PREF[leaf]:
+        if evpn_df_preference(tgen.gears[leaf], ESI) != PREF[leaf]:
             set_pref(tgen, leaf, PREF[leaf])
     expect(check_roles, tgen, es_leaves, "leaf1", count=60)
 

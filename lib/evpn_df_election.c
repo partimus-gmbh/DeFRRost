@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/evpn_df_election.h"
+
+/* EVPN, DF Election (RFC 8584 section 2.2) */
+#define SAY_TYPE    0x06
+#define SAY_SUBTYPE 0x06
+/* the three bits in front of it are not part of the algorithm */
+#define SAY_ALG_BITS 0x1f
+
+#define LOW_31_BITS 0x7fffffffU
+
+static bool has_preference(uint8_t alg)
+{
+	return alg == EVPN_DF_ALG_HIGHEST || alg == EVPN_DF_ALG_LOWEST;
+}
+
+bool evpn_df_say_decode(const uint8_t *octets, struct evpn_df_say *say)
+{
+	if (octets[0] != SAY_TYPE || octets[1] != SAY_SUBTYPE)
+		return false;
+	say->alg = octets[2] & SAY_ALG_BITS;
+	say->caps = octets[3] << 8 | octets[4];
+	say->pref = has_preference(say->alg) ? octets[6] << 8 | octets[7] : 0;
+	return true;
+}
+
+void evpn_df_say_encode(const struct evpn_df_say *say, uint8_t *octets)
+{
+	const uint16_t pref = has_preference(say->alg) ? say->pref : 0;
+
+	octets[0] = SAY_TYPE;
+	octets[1] = SAY_SUBTYPE;
+	octets[2] = say->alg & SAY_ALG_BITS;
+	octets[3] = say->caps >> 8;
+	octets[4] = say->caps & 0xff;
+	octets[5] = 0;
+	octets[6] = pref >> 8;
+	octets[7] = pref & 0xff;
+}
+
+/* The CRC-32 of Ethernet, four bits at a time. */
+static uint32_t crc32_octet(uint32_t crc, uint8_t octet)
+{
+	static const uint32_t rest[16] = {
+		0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4,
+		0x4db26158, 0x5005713c, 0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c,
+		0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
+	};
+
+	crc = rest[(crc ^ octet) & 0xf] ^ crc >> 4;
+	return rest[(crc ^ octet >> 4) & 0xf] ^ crc >> 4;
+}
+
+uint32_t evpn_df_digest(const esi_t *esi, uint32_t v)
+{
+	uint32_t crc = UINT32_MAX;
+
+	for (int shift = 24; shift >= 0; shift -= 8)
+		crc = crc32_octet(crc, v >> shift & 0xff);
+	for (unsigned int i = 0; i < sizeof(esi->val); i++)
+		crc = crc32_octet(crc, esi->val[i]);
+	return ~crc & LOW_31_BITS;
+}
+
+/* The generator of RFC 8584 section 3.2, modulo 2^31. */
+static uint32_t next_random(uint32_t seed)
+{
+	return (1103515245U * seed + 12345U) & LOW_31_BITS;
+}
+
+uint32_t evpn_df_weight(uint32_t digest, const struct ipaddr *originator)
+{
+	uint32_t low;
+
+	if (IS_IPADDR_V4(originator))
+		low = originator->ipaddr_v4.s_addr;
+	else
+		memcpy(&low, &originator->ipaddr_v6.s6_addr[12], sizeof(low));
+	return next_random(next_random(ntohl(low)) ^ digest);
+}
+
+/* The algorithm in use, and why. */
+static void agree(const struct evpn_df_member *members, unsigned int count,
+		  struct evpn_df_answer *answer)
+{
+	const struct evpn_df_say *first = &members[0].say;
+	bool algs_differ = false;
+
+	for (unsigned int i = 1; i < count; i++) {
+		algs_differ |= members[i].say.alg != first->alg;
+		answer->caps_differ |= members[i].say.caps ^ first->caps;
+	}
+
+	if (algs_differ)
+		answer->reason = EVPN_DF_ALGS_DIFFER;
+	else if (first->alg > EVPN_DF_ALG_LOWEST)
+		answer->reason = EVPN_DF_ALG_UNKNOWN;
+	else if (first->alg == EVPN_DF_ALG_HRW && answer->caps_differ)
+		answer->reason = EVPN_DF_HRW_CAPS_DIFFER;
+	else {
+		answer->reason = EVPN_DF_AGREED;
+		answer->alg = first->alg;
+	}
+}
+
+/* The member with this ordinal in the order of the addresses, without the one left out. */
+static unsigned int at_ordinal(const struct evpn_df_member *members, unsigned int count,
+			       unsigned int left_out, unsigned int ordinal)
+{
+	unsigned int lower;
+
+	for (unsigned int i = 0; i < count; i++) {
+		if (i == left_out)
+			continue;
+		lower = 0;
+		for (unsigned int j = 0; j < count; j++)
+			lower += j != left_out &&
+				 ipaddr_cmp(&members[j].originator, &members[i].originator) < 0;
+		if (lower == ordinal)
+			return i;
+	}
+	return EVPN_DF_NONE;
+}
+
+static void elect_modulo(const struct evpn_df_member *members, unsigned int count, uint32_t v,
+			 struct evpn_df_answer *answer)
+{
+	answer->forwarder = at_ordinal(members, count, EVPN_DF_NONE, v % count);
+	if (count > 1)
+		answer->backup = at_ordinal(members, count, answer->forwarder, v % (count - 1));
+}
+
+/* The highest rank wins, of equal ones the lower address, and the next one is the backup. */
+static void elect_ranked(const struct evpn_df_member *members, unsigned int count,
+			 const esi_t *esi, uint32_t v, bool lowest, struct evpn_df_answer *answer)
+{
+	const bool hrw = answer->alg == EVPN_DF_ALG_HRW;
+	const uint32_t digest = hrw ? evpn_df_digest(esi, v) : 0;
+	uint32_t rank, first = 0, second = 0;
+
+	for (unsigned int i = 0; i < count; i++) {
+		const struct evpn_df_say *say = &members[i].say;
+		const struct ipaddr *address = &members[i].originator;
+
+		if (hrw)
+			rank = evpn_df_weight(digest, address);
+		else
+			rank = (uint32_t)(lowest ? UINT16_MAX - say->pref : say->pref) << 1 |
+			       CHECK_FLAG(say->caps, EVPN_DF_CAP_DONT_PREEMPT) >> 15;
+
+		if (answer->forwarder == EVPN_DF_NONE || rank > first ||
+		    (rank == first &&
+		     ipaddr_cmp(address, &members[answer->forwarder].originator) < 0)) {
+			answer->backup = answer->forwarder;
+			second = first;
+			answer->forwarder = i;
+			first = rank;
+		} else if (answer->backup == EVPN_DF_NONE || rank > second ||
+			   (rank == second &&
+			    ipaddr_cmp(address, &members[answer->backup].originator) < 0)) {
+			answer->backup = i;
+			second = rank;
+		}
+	}
+}
+
+void evpn_df_elect(const struct evpn_df_member *members, unsigned int count, const esi_t *esi,
+		   uint32_t v, bool lowest_here, struct evpn_df_answer *answer)
+{
+	*answer = (struct evpn_df_answer){
+		.alg = EVPN_DF_ALG_MODULO,
+		.reason = EVPN_DF_NO_MEMBER,
+		.forwarder = EVPN_DF_NONE,
+		.backup = EVPN_DF_NONE,
+	};
+	if (!count)
+		return;
+
+	agree(members, count, answer);
+	if (answer->alg == EVPN_DF_ALG_MODULO)
+		elect_modulo(members, count, v, answer);
+	else
+		elect_ranked(members, count, esi, v,
+			     answer->alg == EVPN_DF_ALG_LOWEST || lowest_here, answer);
+}

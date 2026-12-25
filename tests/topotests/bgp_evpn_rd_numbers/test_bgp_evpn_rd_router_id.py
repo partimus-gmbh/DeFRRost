@@ -21,7 +21,9 @@ RDs, the RDs of all others are automatic. hostbond1 is a segment in bd100:
 - lo gets 10.0.0.1: all of it is there and at r2, the endpoint of the
   devices without a local address is 10.0.0.1;
 - the session down, lo gets 10.0.0.7 in place of 10.0.0.1: the endpoint
-  follows and nothing is left under 10.0.0.1.
+  follows and nothing is left under 10.0.0.1;
+- vxlan100 is made again without a local address: the segment, whose originator
+  it was, goes with the router ID too.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -44,6 +46,7 @@ from rd_numbers_lib import (
     add_subnet,
     add_vni,
     add_vrf,
+    esi,
     expect,
     has_rd,
     no_rd_of,
@@ -154,6 +157,26 @@ def follow(router, what, address):
     return check
 
 
+def segment_from(router, address):
+    """A check: router's table has one ES route of hostbond1, with address as the
+    originator and as the next hop."""
+
+    def check():
+        out = show(router, "show bgp l2vpn evpn route detail json")
+        found = []
+        for routes in (out or {}).values():
+            for route, entry in routes.items() if isinstance(routes, dict) else ():
+                parts = route.strip("[]").split("]:[")
+                if parts[0] != "4" or esi(1) not in parts:
+                    continue
+                for path in sum(entry.get("paths", []), []):
+                    hops = [hop.get("ip") for hop in path.get("nexthops", [])]
+                    found.append([parts[-1]] + hops)
+        return None if found == [[address, address]] else found or "no route"
+
+    return check
+
+
 def used(r1):
     out = show(r1, "show bgp vrfs default json") or {}
     return out.get("default", {}).get("routerId")
@@ -202,17 +225,23 @@ def test_endpoint_is_the_first_router_id(tgen, what):
         expect(follow(router, what, "10.0.0.1"), "%s at %s" % (what, name), count=20)
 
 
+def router_id_moves(r1, r2, old, new):
+    """The session down, new in place of old on lo: bgpd takes it at once. Then
+    the session is up again."""
+    edits_ok(r2, [r2_session(r2, LINK["r1"], False)])
+    expect(session(r1, LINK["r2"], up=False), "r1's session stays up")
+    r1.cmd_raises("ip addr add %s/32 dev lo" % new)
+    r1.cmd_raises("ip addr del %s/32 dev lo" % old)
+    expect(lambda: None if used(r1) == new else used(r1), "the router ID")
+    edits_ok(r2, [r2_session(r2, LINK["r1"], True)])
+    expect(session(r2, LINK["r1"]), "no session", count=90)
+
+
 def test_router_id_changed_without_a_session(tgen):
     """The session down, 10.0.0.7 in place of 10.0.0.1 on lo: bgpd takes it at
     once. Nothing is left under 10.0.0.1."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    edits_ok(r2, [r2_session(r2, LINK["r1"], False)])
-    expect(session(r1, LINK["r2"], up=False), "r1's session stays up")
-    r1.cmd_raises("ip addr add 10.0.0.7/32 dev lo")
-    r1.cmd_raises("ip addr del 10.0.0.1/32 dev lo")
-    expect(lambda: None if used(r1) == "10.0.0.7" else used(r1), "the router ID")
-    edits_ok(r2, [r2_session(r2, LINK["r1"], True)])
-    expect(session(r2, LINK["r1"]), "no session", count=90)
+    router_id_moves(r1, r2, "10.0.0.1", "10.0.0.7")
     expect(has_rd(r2, "imet", "10.0.0.7:100"), "bd100")
     expect(has_rd(r2, "prefix 10.10.1.0", "10.0.0.7:4001"), "RED")
     expect(segment_under(r2, 1), "hostbond1")
@@ -226,6 +255,23 @@ def test_endpoint_follows_the_router_id(tgen, what):
     for name in ("r2", "r1"):
         router = tgen.gears[name]
         expect(follow(router, what, "10.0.0.7"), "%s at %s" % (what, name), count=20)
+
+
+def test_segment_without_a_local_address(tgen):
+    """No VXLAN device of r1 has a local address any more: the segment stays, and
+    its routes are from the router ID, also when that is another one."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    expect(segment_from(r2, VTEP), "with vxlan100's address")
+    r1.cmd_raises("ip link del vxlan100")
+    r1.cmd_raises("ip link add vxlan100 type vxlan id 100 dstport 4789 nolearning")
+    r1.cmd_raises("ip link set vxlan100 master br100 addrgenmode none")
+    r1.cmd_raises("ip link set vxlan100 up")
+    for router in (r1, r2):
+        expect(segment_from(router, "10.0.0.7"), "at %s" % router.name, count=20)
+    router_id_moves(r1, r2, "10.0.0.7", "10.0.0.3")
+    for router in (r1, r2):
+        expect(segment_from(router, "10.0.0.3"), "at %s" % router.name, count=20)
+        expect(no_rd_of(router, "10.0.0.7"), "left at %s" % router.name, count=20)
 
 
 def test_memory_leaks(tgen):

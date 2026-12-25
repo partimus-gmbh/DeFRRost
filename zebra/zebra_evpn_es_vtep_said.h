@@ -9,9 +9,9 @@
 #define _ZEBRA_EVPN_ES_VTEP_SAID_H
 
 /*
- * bgpd says two facts of a VTEP: its ES route is there, with what the DF
- * election needs, and it is a next hop of the segment. A restarted bgpd knows
- * the ES route long before it can know the next hop. A word without a fact
+ * bgpd says two facts of a VTEP: its ES route is there, so it sends for the
+ * segment, and it is a next hop of it. A restarted bgpd knows the ES route long
+ * before it can know the next hop. A word without a fact
  * means "none" from the session that said the fact, and from a later one "not
  * known yet": the fact stays until the stale sweep takes what that session did
  * not say again.
@@ -22,8 +22,6 @@ struct zevpn_es_vtep_facts {
 
 	bool es_route;
 	uint32_t es_route_session;
-	uint8_t df_alg;
-	uint16_t df_pref;
 
 	bool next_hop;
 	uint32_t next_hop_session;
@@ -41,8 +39,6 @@ struct zevpn_es_vtep_word {
 	uint32_t session;
 
 	bool es_route;
-	uint8_t df_alg;
-	uint16_t df_pref;
 
 	bool next_hop;
 	bool single_active;

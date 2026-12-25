@@ -3289,10 +3289,10 @@ def _evpn_es_brief(es):
         if not isinstance(vtep, dict):
             continue
         vteps.append(
-            "vtep={vtep} nh={nh} dfPref={pref}".format(
+            "vtep={vtep} nh={nh} esRoute={route}".format(
                 vtep=vtep.get("vtep", vtep.get("vtep_ip")),
                 nh=vtep.get("nexthopId"),
-                pref=vtep.get("dfPreference"),
+                route=vtep.get("esRoute"),
             )
         )
     return "esi={esi} flags={flags} nhg={nhg} vniCount={vni}\n  {vteps}".format(
@@ -3316,6 +3316,28 @@ def evpn_bgp_es(router, esi):
     """
     output = router.vtysh_cmd("show bgp l2vpn evpn es {} json".format(esi), isjson=True)
     return output if isinstance(output, dict) else {}
+
+
+def evpn_bgp_es(router, esi):
+    """Return ``show bgp l2vpn evpn es <esi> json`` as a dict, ``{}`` for an
+    unknown ESI."""
+    found = router.vtysh_cmd("show bgp l2vpn evpn es %s json" % esi, isjson=True)
+    return found if isinstance(found, dict) else {}
+
+
+def evpn_df_preferences(router, esi):
+    """{VTEP: the DF preference its ES route says}, of the other nodes of the
+    segment that have such a route."""
+    return {
+        vtep["vtep_ip"]: vtep["dfPreference"]
+        for vtep in evpn_bgp_es(router, esi).get("vteps", [])
+        if "dfPreference" in vtep
+    }
+
+
+def evpn_df_preference(router, esi):
+    "The DF preference router itself has for the segment, None without an entry."
+    return evpn_bgp_es(router, esi).get("election", {}).get("preference")
 
 
 def evpn_zebra_es(router, esi):

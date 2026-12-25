@@ -50,6 +50,8 @@ CASES = [
     "the remote EVPN adds a session queued go with its close",
     "the remote EVPN deletes a session queued stay after its close",
     "the next session's queued EVPN work stays at the old one's close",
+    "a replay waits for the words of the session before",
+    "it goes on when that session closes and takes them",
     "the labels a session queued go with its graceful end",
     "the labels a session queued go with its end",
     "the label manager session's close closes the ordinary session first",

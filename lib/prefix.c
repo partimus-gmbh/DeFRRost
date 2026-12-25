@@ -1477,29 +1477,6 @@ char *esi_to_str(const esi_t *esi, char *buf, int size)
 	return ptr;
 }
 
-char *evpn_es_df_alg2str(uint8_t df_alg, char *buf, int buf_len)
-{
-	switch (df_alg) {
-	case EVPN_MH_DF_ALG_SERVICE_CARVING:
-		snprintf(buf, buf_len, "service-carving");
-		break;
-
-	case EVPN_MH_DF_ALG_HRW:
-		snprintf(buf, buf_len, "HRW");
-		break;
-
-	case EVPN_MH_DF_ALG_PREF:
-		snprintf(buf, buf_len, "preference");
-		break;
-
-	default:
-		snprintf(buf, buf_len, "unknown %u", df_alg);
-		break;
-	}
-
-	return buf;
-}
-
 bool ipv4_ietf_unicast_valid(const struct in_addr *addr)
 {
 	/* New reserved ranges:

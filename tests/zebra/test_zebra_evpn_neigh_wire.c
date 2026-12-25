@@ -166,8 +166,8 @@ static void segment_new(void)
 	esi_t mine = own;
 
 	zebra_evpn_if_init(zif);
-	zebra_evpn_es_attach(zif, &mine, EVPN_MH_DF_PREF_DEFAULT);
-	zebra_evpn_remote_es_add(&own, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 0, 0, 1);
+	zebra_evpn_es_attach(zif, &mine);
+	zebra_evpn_remote_es_add(&own, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 1);
 }
 
 static uint32_t sequence;
