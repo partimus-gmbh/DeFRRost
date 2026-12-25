@@ -2687,6 +2687,7 @@ tests_bgpd_test_bgp_nht_neighbor_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_nht_neighbor_LDADD = $(BGP_TEST_LDADD)
 # the zebra connection and the state machine (test_bgp_nht_neighbor.h says what each does)
 tests_bgpd_test_bgp_nht_neighbor_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_set_socket_ttl \
 	-Wl,--wrap=zclient_send_rnh_id \
 	-Wl,--wrap=bgp_zebra_num_connects \
 	-Wl,--wrap=bgp_fsm_nht_update \

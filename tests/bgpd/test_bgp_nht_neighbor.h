@@ -39,6 +39,8 @@ extern void __wrap_bgp_fsm_nht_update(struct peer_connection *connection, struct
 extern void __real_bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
 				      bool has_valid_nexthops, bool was_up);
 extern enum connect_result __wrap_bgp_connect(struct peer_connection *connection);
+extern int __real_bgp_set_socket_ttl(struct peer_connection *connection);
+extern int __wrap_bgp_set_socket_ttl(struct peer_connection *connection);
 extern int __wrap_bgp_getsockname(struct peer_connection *connection);
 extern bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size,
 						 bool label_auto);
