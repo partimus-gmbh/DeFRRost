@@ -418,6 +418,14 @@ a line with an error refuses the whole load and is named with its line
 number. A replace removes configuration the file does not contain, also
 configuration that no line of a file can express.
 
+A written file does not say which values were set to their default. A value
+that was set explicitly to its default, for example IS-IS ``metric-style
+wide``, is written as nothing. Loading the written file as a replace keeps the
+value as it is and drops the mark that it was set. In the other direction,
+IS-IS writes its three LSP timers together on one ``lsp-timers`` line, so a
+file that set only one of them sets all three when the written file is loaded,
+two of them to their defaults.
+
 A load or a reload is refused while the global candidate holds uncommitted
 changes: commit or discard them first.
 
