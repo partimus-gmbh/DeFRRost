@@ -209,7 +209,8 @@ static void undeclared_now(struct undeclared *u)
 
 	memset(u, 0, sizeof(*u));
 	darr_foreach_p (inventory, e)
-		*darr_append(u->declared) = e->vni;
+		if (e->key.kind != ZEVPN_INST_CONSUMER)
+			*darr_append(u->declared) = e->vni;
 	vnis_sort(u->declared);
 	zevpn_dev_walk(device_add, u);
 	if (u->carriers)

@@ -138,7 +138,7 @@ CASES += [
     "inventory: a vpls of the vrf entry default, the underlay, is not one without a tenant",
     "inventory: a vpls of the tenant RED",
     "inventory: the L3VNI of the vrf entry RED",
-    "inventory: an l3vpn domain entry without l3vni has no instance",
+    "inventory: an l3vpn domain entry without l3vni has none of its own",
     "inventory: a vpls and a vrf entry of one name are two keys",
     "inventory: RED's Linux VRF set to BLUE, the vpls and the vrf entry follow",
     "inventory: unvalidated, a vpls whose tenant has no vrf entry is skipped",

@@ -24,6 +24,7 @@
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_consumer_wire.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_router.h"
@@ -85,6 +86,19 @@ static uint64_t zevpn_incarnation_next = 1;
  * pass for what is told under the one declared after it.
  */
 static uint64_t zevpn_selection_last;
+
+static const char *zevpn_kind_name(enum zevpn_inst_kind kind)
+{
+	switch (kind) {
+	case ZEVPN_INST_L2:
+		return "L2";
+	case ZEVPN_INST_L3:
+		return "L3";
+	case ZEVPN_INST_CONSUMER:
+		return "consumer";
+	}
+	return "unknown";
+}
 
 static const char *const zevpn_act_names[] = {
 	[ZEVPN_ACT_WITHDRAW] = "withdraw", [ZEVPN_ACT_RETIRE] = "retire",
@@ -171,9 +185,9 @@ void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *do
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		darr_foreach_p (acts, a)
 			zlog_debug("EVPN domain: %s %s instance %s/%s, VNI %u, tenant %s, Linux VRF %s",
-				   zevpn_act_names[a->kind],
-				   a->key.kind == ZEVPN_INST_L2 ? "L2" : "L3", a->key.domain,
-				   a->key.entry, a->vni, a->tenant[0] ? a->tenant : "-",
+				   zevpn_act_names[a->kind], zevpn_kind_name(a->key.kind),
+				   a->key.domain, a->key.entry, a->vni,
+				   a->tenant[0] ? a->tenant : "-",
 				   a->linux_vrf[0] ? a->linux_vrf : "-");
 	darr_free(acts);
 
@@ -485,9 +499,15 @@ static void zevpn_l3_state(const struct zebra_evpn_why *why, const struct zevpn_
 		st->reason = "Linux VRF not taken up yet";
 }
 
-static const char *zevpn_kind_name(enum zevpn_inst_kind kind)
+static void zevpn_consumer_state(const struct zebra_evpn_why *why,
+				 const struct zevpn_inst_entry *e, struct zevpn_entry_state *st)
 {
-	return kind == ZEVPN_INST_L2 ? "L2" : "L3";
+	const struct vrf *vrf = zevpn_vrf_usable(e->linux_vrf);
+	const struct zevpn_consumer *consumer = vrf ? zevpn_consumer_in(vrf->vrf_id) : NULL;
+
+	st->reason = zevpn_domain_reason(why);
+	if (!st->reason)
+		st->reason = zevpn_word_name(consumer ? consumer->held.word : ZEVPN_PLACE_NO_VRF);
 }
 
 static void zevpn_show_entry(struct vty *vty, json_object *json_list,
@@ -496,8 +516,10 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 	json_object *j, *json_endpoint;
 
 	if (!json_list) {
-		vty_out(vty, "  %s %s/%s VNI %u", zevpn_kind_name(e->key.kind), e->key.domain,
-			e->key.entry, e->vni);
+		vty_out(vty, "  %s %s/%s", zevpn_kind_name(e->key.kind), e->key.domain,
+			e->key.entry);
+		if (e->vni)
+			vty_out(vty, " VNI %u", e->vni);
 		if (e->tenant[0])
 			vty_out(vty, " tenant %s", e->tenant);
 		/* an L2 entry without a tenant has none */
@@ -526,7 +548,8 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 	json_object_string_add(j, "kind", zevpn_kind_name(e->key.kind));
 	json_object_string_add(j, "domain", e->key.domain);
 	json_object_string_add(j, "entry", e->key.entry);
-	json_object_int_add(j, "vni", e->vni);
+	if (e->vni)
+		json_object_int_add(j, "vni", e->vni);
 	if (e->tenant[0])
 		json_object_string_add(j, "tenant", e->tenant);
 	if (e->linux_vrf[0])
@@ -660,10 +683,17 @@ void zebra_evpn_domain_show(struct vty *vty, bool uj)
 	if (zevpn_domain)
 		darr_foreach_p (zevpn_domain->inventory, e) {
 			memset(&st, 0, sizeof(st));
-			if (e->key.kind == ZEVPN_INST_L2)
+			switch (e->key.kind) {
+			case ZEVPN_INST_L2:
 				zevpn_l2_state(&why, e, &st);
-			else
+				break;
+			case ZEVPN_INST_L3:
 				zevpn_l3_state(&why, e, &st);
+				break;
+			case ZEVPN_INST_CONSUMER:
+				zevpn_consumer_state(&why, e, &st);
+				break;
+			}
 			zevpn_show_entry(vty, list, e, &st);
 		}
 	if (json)

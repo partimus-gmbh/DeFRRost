@@ -47,6 +47,11 @@ enum zevpn_inst_kind {
 	ZEVPN_INST_L2,
 	/* an entry of a vrf entry's l3vpn/domain with evpn/l3vni */
 	ZEVPN_INST_L3,
+	/*
+	 * and one without: its tenant takes EVPN routes and has no VNI. No instance
+	 * follows from it, see zebra_evpn_consumer_wire.h.
+	 */
+	ZEVPN_INST_CONSUMER,
 };
 
 /*
@@ -73,11 +78,11 @@ struct zevpn_inst_endpoint {
 /* An entry of the inventory, one declared instance. */
 struct zevpn_inst_entry {
 	struct zevpn_inst_key key;
-	/* fixed: the VNI (L2) or the L3VNI (L3) */
+	/* fixed: the VNI (L2) or the L3VNI (L3), 0 for a consumer */
 	vni_t vni;
-	/* fixed: the vrf entry the vpls names, "" for none and always for L3 */
+	/* fixed: the vrf entry the vpls names, "" for none and always for the other kinds */
 	char tenant[ZEVPN_INST_NAMSIZ];
-	/* realization: the tenant's Linux VRF (L2), the vrf entry's (L3) */
+	/* realization: the tenant's Linux VRF (L2), the vrf entry's (L3, a consumer) */
 	char linux_vrf[ZEVPN_INST_NAMSIZ];
 	/* settings (L2): remote VTEPs get no flooded frames, the subnets are announced */
 	bool flood_disable;

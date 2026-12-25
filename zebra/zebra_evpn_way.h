@@ -39,10 +39,12 @@ enum evpn_way {
 	EVPN_WAY_TABLE_DEVICE,
 	/* or that of the instance which has the downstream VNI on this node */
 	EVPN_WAY_TARGET_DEVICE,
+	/* the named tenant takes routes without an L3VNI: the one device that it has */
+	EVPN_WAY_CONSUMER_DEVICE,
 
 	/* none: the number that the next hop names leads to no VRF that is up */
 	EVPN_WAY_NO_VRF,
-	/* the VRF has no L3 instance, and the next hop needs one */
+	/* the VRF has no L3 instance, and takes no routes without one either */
 	EVPN_WAY_NO_L3VNI,
 	/* the instance has another VNI than the next hop names */
 	EVPN_WAY_VNI_MISMATCH,
@@ -50,6 +52,10 @@ enum evpn_way {
 	EVPN_WAY_L3VNI_DOWN,
 	/* nobody has a single VXLAN device for the downstream VNI */
 	EVPN_WAY_NO_DEVICE,
+	/* the tenant without an L3VNI has no device, enum zevpn_word says why, */
+	EVPN_WAY_CONSUMER_DOWN,
+	/* or one whose address cannot reach a VTEP of this family */
+	EVPN_WAY_CONSUMER_FAMILY,
 };
 
 /* All of it as it is now, nothing an earlier decision chose */
@@ -66,6 +72,13 @@ struct evpn_way_facts {
 	/* which is up */
 	bool up;
 
+	/* the VRF has none and takes routes without it, */
+	bool consumer;
+	/* has its device, */
+	bool consumer_up;
+	/* and the VTEP is of the family of the device's address, if that has one */
+	bool consumer_reaches;
+
 	/* who offers a single VXLAN device: an instance that is up on one */
 	bool named_device;
 	bool table_device;
@@ -76,16 +89,18 @@ struct evpn_way_facts {
  * The tenant comes first, for a downstream VNI too: nobody lends a device to
  * a next hop whose tenant is gone, is down or has another VNI by now. The
  * named instance's own device goes before any other, its table of next hops
- * has the neighbor on that one.
+ * has the neighbor on that one. A tenant without an L3VNI has its device or no way:
+ * what other tenants have says nothing about it.
  */
 extern enum evpn_way evpn_way_decide(const struct evpn_way_facts *facts);
 
 /*
  * Whether a next hop that names the VNI own holds its VTEP in the tenant's
  * instance, which has l3vni (0: there is none), and brings it a router MAC.
- * Its way out, or that it has none, does not matter.
+ * consumer: the tenant takes routes without one, and holds them itself. Its way
+ * out, or that it has none, does not matter.
  */
-extern bool evpn_way_holds(vni_t l3vni, vni_t own);
+extern bool evpn_way_holds(vni_t l3vni, bool consumer, vni_t own);
 
 /* What next hops take from an instance. One that is not up offers nothing. */
 struct evpn_way_offer {

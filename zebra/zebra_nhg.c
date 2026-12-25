@@ -36,6 +36,7 @@
 #include "zebra/zebra_dvni_src.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_consumer_wire.h"
 #include "zebra/zebra_evpn_way.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_trace.h"
@@ -2375,13 +2376,28 @@ static const struct zebra_l3vni *l3vni_lends(const struct zebra_l3vni *zl3vni)
 	return zl3vni && zl3vni_oper_up(zl3vni) && IS_ZL3VNI_SVD_BACKED(zl3vni) ? zl3vni : NULL;
 }
 
+/* Whether a VTEP can be reached from source. One without an address is not known not to be. */
+static bool nexthop_evpn_reaches(const struct nexthop *nexthop, const struct ipaddr *source)
+{
+	struct nexthop probe = { .type = nexthop->type, .gate = nexthop->gate };
+
+	dvni_src_set(&probe, source);
+	return probe.tunnel_src_status != NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH;
+}
+
+/* What a next hop with a way out leaves by, no interface without one */
+struct evpn_way_by {
+	const struct interface *ifp;
+	/* the local address of a VXLAN device */
+	const struct ipaddr *source;
+};
+
 /*
- * The way out of a next hop that names its L3 instance, for a route in a table
- * of table_vrf_id, from zebra's state of now. by is the instance that it leaves
- * by, NULL if there is none.
+ * The way out of a next hop that names its tenant, for a route in a table of
+ * table_vrf_id, from zebra's state of now.
  */
 static enum evpn_way nexthop_evpn_way(const struct nexthop *nexthop, vrf_id_t table_vrf_id,
-				      const struct zebra_l3vni **by)
+				      struct evpn_way_by *by)
 {
 	const struct vrf *vrf = vrf_lookup_by_id(nexthop->named_vrf_id);
 	const struct zebra_l3vni *named = zl3vni_from_vrf(nexthop->named_vrf_id);
@@ -2389,44 +2405,60 @@ static enum evpn_way nexthop_evpn_way(const struct nexthop *nexthop, vrf_id_t ta
 	vni_t vni = 0;
 	bool downstream = nexthop_evpn_label_vni(nexthop, &vni);
 	const struct zebra_l3vni *target = l3vni_lends(downstream ? zl3vni_lookup(vni) : NULL);
+	const struct zevpn_consumer *consumer = named ? NULL
+						      : zevpn_consumer_in(nexthop->named_vrf_id);
+	const struct zebra_l3vni *instance = NULL;
 	const struct evpn_way_facts facts = {
 		.own = nexthop->named_own.vni,
 		.target = downstream,
 		.vrf = vrf && vrf_is_enabled(vrf),
 		.l3vni = named ? named->vni : 0,
 		.up = named && zl3vni_oper_up(named),
+		.consumer = consumer,
+		.consumer_up = consumer && consumer->device,
+		.consumer_reaches = consumer &&
+				    nexthop_evpn_reaches(nexthop, &consumer->held.source),
 		.named_device = l3vni_lends(named),
 		.table_device = table,
 		.target_device = target,
 	};
 	enum evpn_way way = evpn_way_decide(&facts);
 
+	*by = (struct evpn_way_by){};
 	switch (way) {
 	case EVPN_WAY_SVI:
+		*by = (struct evpn_way_by){ named->binding->svi_if, &named->pair.source };
+		break;
 	case EVPN_WAY_NAMED_DEVICE:
-		*by = named;
+		instance = named;
 		break;
 	case EVPN_WAY_TABLE_DEVICE:
-		*by = table;
+		instance = table;
 		break;
 	case EVPN_WAY_TARGET_DEVICE:
-		*by = target;
+		instance = target;
+		break;
+	case EVPN_WAY_CONSUMER_DEVICE:
+		*by = (struct evpn_way_by){ consumer->device, &consumer->held.source };
 		break;
 	case EVPN_WAY_NO_VRF:
 	case EVPN_WAY_NO_L3VNI:
 	case EVPN_WAY_VNI_MISMATCH:
 	case EVPN_WAY_L3VNI_DOWN:
 	case EVPN_WAY_NO_DEVICE:
-		*by = NULL;
+	case EVPN_WAY_CONSUMER_DOWN:
+	case EVPN_WAY_CONSUMER_FAMILY:
 		break;
 	}
+	if (instance)
+		*by = (struct evpn_way_by){ instance->binding->vxlan_if, &instance->pair.source };
 	return way;
 }
 
 const char *zebra_nhg_evpn_no_way(const struct nexthop *nexthop, const struct route_node *rn)
 {
 	const struct rib_table_info *info = srcdest_rnode_table_info(rn);
-	const struct zebra_l3vni *by;
+	struct evpn_way_by by;
 
 	/* one that a route map or the limit of paths took out has an interface */
 	if (!CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_EVPN_NAMED) ||
@@ -2444,6 +2476,11 @@ const char *zebra_nhg_evpn_no_way(const struct nexthop *nexthop, const struct ro
 		return zevpn_word_name(zl3vni_down_reason(zl3vni_from_vrf(nexthop->named_vrf_id)));
 	case EVPN_WAY_NO_DEVICE:
 		return "no-device";
+	case EVPN_WAY_CONSUMER_DOWN:
+		return zevpn_word_name(zevpn_consumer_in(nexthop->named_vrf_id)->held.word);
+	case EVPN_WAY_CONSUMER_FAMILY:
+		return "family-mismatch";
+	case EVPN_WAY_CONSUMER_DEVICE:
 	case EVPN_WAY_SVI:
 	case EVPN_WAY_NAMED_DEVICE:
 	case EVPN_WAY_TABLE_DEVICE:
@@ -2463,16 +2500,14 @@ const char *zebra_nhg_evpn_no_way(const struct nexthop *nexthop, const struct ro
  */
 static bool nexthop_evpn_resolve(struct nexthop *nexthop, vrf_id_t table_vrf_id)
 {
-	const struct zebra_l3vni *by;
+	struct evpn_way_by by;
 	enum evpn_way way = nexthop_evpn_way(nexthop, table_vrf_id, &by);
-	const struct interface *ifp = NULL;
+	const struct interface *ifp = by.ifp;
 
-	if (by)
-		ifp = way == EVPN_WAY_SVI ? by->binding->svi_if : by->binding->vxlan_if;
 	nexthop->ifindex = ifp ? ifp->ifindex : 0;
 	nexthop->vrf_id = ifp ? ifp->vrf->vrf_id : nexthop->named_vrf_id;
 	if (nexthop->nh_label)
-		dvni_src_set(nexthop, ifp ? &by->pair.source : NULL);
+		dvni_src_set(nexthop, ifp ? by.source : NULL);
 
 	if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 		zlog_debug("nexthop %pNHv of VRF %s(%u) VNI %u: way out %d by %s, tunnel source %s",
@@ -4889,15 +4924,15 @@ static bool nhg_member_decide(struct nexthop *member)
 	bool was = nhg_has_in_use(member), held = false, rmac = false;
 	const struct interface *svi = NULL;
 	ifindex_t had = member->ifindex;
-	const struct zebra_l3vni *by;
+	struct evpn_way_by by;
 	struct ipaddr leaf;
 	bool way;
 
 	way = nexthop_evpn_way(member, VRF_UNKNOWN, &by) == EVPN_WAY_SVI;
 	if (way && nexthop_leaf(member, &leaf))
-		held = zl3vni_leaf_held(by, &leaf, &rmac);
+		held = zl3vni_leaf_held(zl3vni_from_vrf(member->named_vrf_id), &leaf, &rmac);
 	if (nhg_member_used(way, held, rmac))
-		svi = by->binding->svi_if;
+		svi = by.ifp;
 
 	member->ifindex = svi ? svi->ifindex : 0;
 	member->vrf_id = svi ? svi->vrf->vrf_id : member->named_vrf_id;

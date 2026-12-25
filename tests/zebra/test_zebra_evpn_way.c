@@ -31,7 +31,7 @@ static bool fits(int row, int value)
 /* a combination that zebra can have: without an L3VNI no VNI fits and no device is its own */
 static bool possible(const struct way_row *f)
 {
-	if (f->instance == INSTANCE_NONE)
+	if (f->instance == INSTANCE_NONE || (f->vrf && f->instance >= CONSUMER_UP))
 		return f->own != OWN_FITS && !f->named_device;
 	return f->vrf && (f->instance == INSTANCE_UP || !f->named_device);
 }
@@ -64,7 +64,7 @@ static bool holds_row(int instance, int own)
 static bool sound(const struct way_row *f, enum evpn_way out)
 {
 	bool tenant = f->vrf && f->instance == INSTANCE_UP && f->own == OWN_FITS;
-	bool bare = f->vrf && f->instance == INSTANCE_NONE && f->own == OWN_NONE;
+	bool consumer = f->vrf && f->instance >= CONSUMER_UP && f->own == OWN_NONE;
 
 	switch (out) {
 	case EVPN_WAY_SVI:
@@ -72,20 +72,28 @@ static bool sound(const struct way_row *f, enum evpn_way out)
 	case EVPN_WAY_NAMED_DEVICE:
 		return tenant && f->target && f->named_device && holds_row(f->instance, f->own);
 	case EVPN_WAY_TABLE_DEVICE:
-		return (tenant || bare) && f->target && !f->named_device && f->table_device;
+		return tenant && f->target && !f->named_device && f->table_device;
 	case EVPN_WAY_TARGET_DEVICE:
-		return (tenant || bare) && f->target && !f->named_device && !f->table_device &&
+		return tenant && f->target && !f->named_device && !f->table_device &&
 		       f->target_device;
 	case EVPN_WAY_NO_VRF:
 		return !f->vrf;
 	case EVPN_WAY_NO_L3VNI:
-		return f->vrf && f->instance == INSTANCE_NONE;
+		return f->vrf && (f->instance == INSTANCE_NONE || f->instance >= CONSUMER_UP);
 	case EVPN_WAY_VNI_MISMATCH:
-		return f->instance != INSTANCE_NONE && f->own != OWN_FITS;
+		return (f->instance == INSTANCE_DOWN || f->instance == INSTANCE_UP) &&
+		       f->own != OWN_FITS;
 	case EVPN_WAY_L3VNI_DOWN:
 		return f->instance == INSTANCE_DOWN;
 	case EVPN_WAY_NO_DEVICE:
 		return f->target && !f->named_device && !f->table_device && !f->target_device;
+	case EVPN_WAY_CONSUMER_DEVICE:
+		return consumer && f->target && f->instance == CONSUMER_UP &&
+		       holds_row(f->instance, f->own);
+	case EVPN_WAY_CONSUMER_DOWN:
+		return consumer && f->instance == CONSUMER_DOWN;
+	case EVPN_WAY_CONSUMER_FAMILY:
+		return consumer && f->instance == CONSUMER_FAMILY;
 	}
 	return false;
 }
@@ -101,8 +109,11 @@ static struct evpn_way_facts facts_of(const struct way_row *f)
 					    : OTHER_VNI,
 		.target = f->target,
 		.vrf = f->vrf,
-		.l3vni = f->instance == INSTANCE_NONE ? 0 : OWN_VNI,
+		.l3vni = f->instance == INSTANCE_DOWN || f->instance == INSTANCE_UP ? OWN_VNI : 0,
 		.up = f->instance == INSTANCE_UP,
+		.consumer = f->instance >= CONSUMER_UP,
+		.consumer_up = f->instance == CONSUMER_UP || f->instance == CONSUMER_FAMILY,
+		.consumer_reaches = f->instance != CONSUMER_FAMILY,
 		.named_device = f->named_device,
 		.table_device = f->table_device,
 		.target_device = f->target_device,
@@ -142,8 +153,9 @@ static void decisions(void)
 				right = right && sound(&f, way_rows[row].out);
 				facts = facts_of(&f);
 				same = same && evpn_way_decide(&facts) == way_rows[row].out;
-				same = same && evpn_way_holds(facts.l3vni, facts.own) ==
-						       holds_row(instance, own);
+				same = same &&
+				       evpn_way_holds(facts.l3vni, facts.consumer, facts.own) ==
+					       holds_row(instance, own);
 			}
 	for (size_t i = 0; i < array_size(used); i++)
 		all = all && used[i];
@@ -331,6 +343,10 @@ static struct decided result_of(const struct world *w, enum evpn_way way)
 	case EVPN_WAY_VNI_MISMATCH:
 	case EVPN_WAY_L3VNI_DOWN:
 	case EVPN_WAY_NO_DEVICE:
+	/* red never takes routes without an L3VNI */
+	case EVPN_WAY_CONSUMER_DEVICE:
+	case EVPN_WAY_CONSUMER_DOWN:
+	case EVPN_WAY_CONSUMER_FAMILY:
 		break;
 	}
 	return d;
@@ -413,7 +429,7 @@ static void route_decide(struct zebra *z, const struct world *w, size_t r)
 
 static void route_settle(struct zebra *z, const struct world *w, size_t r)
 {
-	z->holds[r] = z->there[r] && evpn_way_holds(w->vni, routes[r].own);
+	z->holds[r] = z->there[r] && evpn_way_holds(w->vni, false, routes[r].own);
 }
 
 static void walk_routes(struct zebra *z, const struct world *w, unsigned int work, bool red)

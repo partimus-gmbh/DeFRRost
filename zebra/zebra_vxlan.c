@@ -56,6 +56,7 @@
 #include "zebra/zebra_evpn_full.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_claim.h"
+#include "zebra/zebra_evpn_consumer_wire.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_trace.h"
@@ -86,7 +87,9 @@ static int zl3vni_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh *n);
 static struct zebra_neigh *svd_nh_add(struct interface *svd_if, const struct ipaddr *vtep_ip,
 				      const struct ethaddr *rmac);
 static void svd_nh_del(struct zebra_neigh *n);
-static void zl3vni_nh_svd_release(struct zebra_l3vni *zl3vni, struct zebra_neigh *n);
+static void nh_svd_release(vni_t vni, struct zebra_neigh *n);
+static struct zebra_neigh *_nh_lookup(struct zebra_neigh_db_head *table,
+				      const struct interface *svd_if, const struct ipaddr *ip);
 
 /* l3-vni rmac related APIs */
 static void zl3vni_print_rmac_hash(struct hash_bucket *, void *);
@@ -218,33 +221,31 @@ static int host_rb_entry_compare(const struct host_rb_entry *hle1, const struct 
 RB_GENERATE(host_rb_tree_entry, host_rb_entry, hl_entry, host_rb_entry_compare);
 
 /*
- * The paths through the next hop n of zl3vni that the prefix of hle has, over
+ * The paths through the next hop n of tenant that the prefix of hle has, over
  * all tables with a route to it. Returns the first entry of the next prefix.
  */
-static struct host_rb_entry *nh_prefix_paths(const struct zebra_l3vni *zl3vni,
-					     const struct zebra_neigh *n,
+static struct host_rb_entry *nh_prefix_paths(vrf_id_t tenant, const struct zebra_neigh *n,
 					     struct host_rb_entry *hle, uint32_t *paths)
 {
 	const struct prefix *p = &hle->holder.p;
 
 	*paths = 0;
 	do {
-		*paths += rib_evpn_next_hop_paths(zl3vni->vrf_id, &n->ip, &hle->holder, NULL, NULL);
+		*paths += rib_evpn_next_hop_paths(tenant, &n->ip, &hle->holder, NULL, NULL);
 		hle = RB_NEXT(host_rb_tree_entry, hle);
 	} while (hle && !host_prefix_compare(p, &hle->holder.p));
 	return hle;
 }
 
-/* The prefixes with a path through the next hop n of zl3vni, and their paths */
-static uint32_t nh_prefix_count(const struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
-				uint32_t *paths)
+/* The prefixes with a path through the next hop n of tenant, and their paths */
+static uint32_t nh_prefix_count(vrf_id_t tenant, struct zebra_neigh *n, uint32_t *paths)
 {
 	struct host_rb_entry *hle = RB_MIN(host_rb_tree_entry, &n->host_rb);
 	uint32_t count = 0, of_prefix;
 
 	*paths = 0;
 	for (; hle; count++) {
-		hle = nh_prefix_paths(zl3vni, n, hle, &of_prefix);
+		hle = nh_prefix_paths(tenant, n, hle, &of_prefix);
 		*paths += of_prefix;
 	}
 	return count;
@@ -264,16 +265,29 @@ static void svd_nh_paths_iter(struct hash_bucket *bucket, void *arg)
 
 	if (!n || n->svd_nh != ctx->svd_nh)
 		return;
-	nh_prefix_count(zl3vni, n, &paths);
+	nh_prefix_count(zl3vni->vrf_id, n, &paths);
 	ctx->paths += paths;
 }
 
-/* The paths of all L3VNIs that need this neighbor of a single VXLAN device */
+static void svd_nh_paths_consumer(vrf_id_t tenant, struct zebra_neigh_db_head *hops, void *arg)
+{
+	struct svd_paths_ctx *ctx = arg;
+	struct zebra_neigh *n = _nh_lookup(hops, NULL, &ctx->svd_nh->ip);
+	uint32_t paths;
+
+	if (!n || n->svd_nh != ctx->svd_nh)
+		return;
+	nh_prefix_count(tenant, n, &paths);
+	ctx->paths += paths;
+}
+
+/* The paths of all tenants that need this neighbor of a single VXLAN device */
 static uint32_t svd_nh_paths(const struct zebra_neigh *svd_nh)
 {
 	struct svd_paths_ctx ctx = { .svd_nh = svd_nh };
 
 	hash_iterate(zrouter.l3vni_table, svd_nh_paths_iter, &ctx);
+	zevpn_consumers_hops_walk(svd_nh_paths_consumer, &ctx);
 	return ctx.paths;
 }
 
@@ -453,10 +467,11 @@ static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh
 			vty_out(vty, "  VXLAN device: %s\n", n->svd_if->name);
 			vty_out(vty, "  Refcount: %u\n", svd_nh_paths(n));
 		} else {
-			vty_out(vty, "  Refcount: %u\n", nh_prefix_count(zl3vni, n, &paths));
+			vty_out(vty, "  Refcount: %u\n",
+				nh_prefix_count(zl3vni->vrf_id, n, &paths));
 			vty_out(vty, "  Prefixes:\n");
 			for (hle = RB_MIN(host_rb_tree_entry, &n->host_rb); hle; hle = next) {
-				next = nh_prefix_paths(zl3vni, n, hle, &paths);
+				next = nh_prefix_paths(zl3vni->vrf_id, n, hle, &paths);
 				vty_out(vty, "    %pFX (paths: %u)\n", &hle->holder.p, paths);
 			}
 		}
@@ -470,9 +485,10 @@ static void zl3vni_print_nh(const struct zebra_l3vni *zl3vni, struct zebra_neigh
 		if (!zl3vni)
 			json_object_int_add(json, "refCount", svd_nh_paths(n));
 		else {
-			json_object_int_add(json, "refCount", nh_prefix_count(zl3vni, n, &paths));
+			json_object_int_add(json, "refCount",
+					    nh_prefix_count(zl3vni->vrf_id, n, &paths));
 			for (hle = RB_MIN(host_rb_tree_entry, &n->host_rb); hle; hle = next) {
-				next = nh_prefix_paths(zl3vni, n, hle, &paths);
+				next = nh_prefix_paths(zl3vni->vrf_id, n, hle, &paths);
 				json_prefix = json_object_new_object();
 				json_object_string_add(json_prefix, "prefix",
 						       prefix2str(&hle->holder.p, buf2,
@@ -1451,7 +1467,7 @@ static int zl3vni_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
 {
 	struct host_rb_entry *hle;
 
-	zl3vni_nh_svd_release(zl3vni, n);
+	nh_svd_release(zl3vni->vni, n);
 
 	while (!RB_EMPTY(host_rb_tree_entry, &n->host_rb)) {
 		hle = RB_ROOT(host_rb_tree_entry, &n->host_rb);
@@ -1577,26 +1593,22 @@ static void zl3vni_remote_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh 
 }
 
 /*
- * The SVD neighbor of the L3VNI next hop n, whose L3VNI is on a single VXLAN
- * device: made with the router MAC of n, or updated to that of the route to
- * host_prefix, if that names one. The next hop holds one reference to it,
- * however many routes use the next hop.
+ * The neighbor of a tenant's next hop n on the single VXLAN device svd_if: made
+ * with the router MAC of n, or updated to that of the route to host_prefix, if
+ * that names one. The next hop holds one reference to it, however many routes
+ * use the next hop. vni: the tenant's L3VNI, 0 for one without.
  */
-static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
-			       const struct ethaddr *rmac, const struct prefix *host_prefix)
+static void nh_svd_hold(struct interface *svd_if, vrf_id_t tenant, vni_t vni, struct zebra_neigh *n,
+			const struct ethaddr *rmac, const struct prefix *host_prefix)
 {
 	const struct ipaddr *vtep_ip = &n->ip;
 	struct zebra_neigh *nh;
 	bool changed = false;
 
-	/* SVD backed VNI check */
-	if (!IS_ZL3VNI_SVD_BACKED(zl3vni))
-		return;
-
 	/* Create the SVD next hop entry, or update its mac, if necessary. */
-	nh = n->svd_nh ? n->svd_nh : svd_nh_lookup(zl3vni->binding->vxlan_if, vtep_ip);
+	nh = n->svd_nh ? n->svd_nh : svd_nh_lookup(svd_if, vtep_ip);
 	if (!nh) {
-		nh = svd_nh_add(zl3vni->binding->vxlan_if, vtep_ip, &n->emac);
+		nh = svd_nh_add(svd_if, vtep_ip, &n->emac);
 	} else if (memcmp(&nh->emac, rmac, ETH_ALEN) != 0 && !is_zero_mac(rmac)) {
 		/*
 		 * The same VTEP-IP is advertising a different RMAC for a
@@ -1606,19 +1618,16 @@ static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n
 		 * MAC per VTEP.
 		 */
 		flog_warn(EC_ZEBRA_EVPN_RMAC_CONFLICT,
-			  "SVD L3VNI %u: VTEP %pIA advertised conflicting RMAC (old %pEA, new %pEA) for prefix %pFX; per-VTEP neighbor table can only store one RMAC, cross-VRF routed traffic may be blackholed. Use a single shared system MAC per VTEP.",
-			  zl3vni->vni, vtep_ip, &nh->emac, rmac, host_prefix);
+			  "SVD VRF %s L3VNI %u: VTEP %pIA advertised conflicting RMAC (old %pEA, new %pEA) for prefix %pFX; per-VTEP neighbor table can only store one RMAC, cross-VRF routed traffic may be blackholed. Use a single shared system MAC per VTEP.",
+			  vrf_id_to_name(tenant), vni, vtep_ip, &nh->emac, rmac, host_prefix);
 
-		if (IS_ZEBRA_DEBUG_VXLAN) {
-			struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(zl3vni->vrf_id);
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("SVD RMAC change(%pEA --> %pEA) for nexthop %pIA, (%s:%u)%pFX refcnt %u",
+				   &nh->emac, rmac, vtep_ip, vrf_id_to_name(tenant), tenant,
+				   host_prefix, nh->refcnt);
 
-			zlog_debug("SVD RMAC change(%pEA --> %pEA) for nexthop %pIA, (%s:%u:%u)%pFX refcnt %u",
-				   &nh->emac, rmac, vtep_ip, zvrf_name(zvrf), zl3vni->vrf_id,
-				   zvrf ? zvrf->table_id : 0, host_prefix, nh->refcnt);
-		}
-
-		frrtrace(5, frr_zebra, remote_nh_add_rmac_change, zl3vni->vni, &nh->emac, rmac,
-			 vtep_ip, nh->refcnt);
+		frrtrace(5, frr_zebra, remote_nh_add_rmac_change, vni, &nh->emac, rmac, vtep_ip,
+			 nh->refcnt);
 
 		memcpy(&nh->emac, rmac, ETH_ALEN);
 		changed = true;
@@ -1640,11 +1649,21 @@ static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n
 		zneigh_kick_on(nh->svd_if, &nh->ip);
 }
 
+static void zl3vni_nh_svd_hold(struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
+			       const struct ethaddr *rmac, const struct prefix *host_prefix)
+{
+	/* SVD backed VNI check */
+	if (IS_ZL3VNI_SVD_BACKED(zl3vni))
+		nh_svd_hold(zl3vni->binding->vxlan_if, zl3vni->vrf_id, zl3vni->vni, n, rmac,
+			    host_prefix);
+}
+
 /*
- * Release the reference the L3VNI next hop n holds to the SVD neighbor of
- * its address; the last reference deletes it, and its row in the kernel goes.
+ * Release the reference that the next hop n of a tenant holds to the SVD
+ * neighbor of its address; the last reference deletes it, and its row in the
+ * kernel goes.
  */
-static void zl3vni_nh_svd_release(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
+static void nh_svd_release(vni_t vni, struct zebra_neigh *n)
 {
 	struct zebra_neigh *nh = n->svd_nh;
 	const struct interface *svd_if;
@@ -1657,8 +1676,8 @@ static void zl3vni_nh_svd_release(struct zebra_l3vni *zl3vni, struct zebra_neigh
 		nh->refcnt--;
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("L3VNI %u SVD NH Del refcnt (%u) for nexthop %pIA", zl3vni->vni,
-			   nh->refcnt, &n->ip);
+		zlog_debug("L3VNI %u SVD NH Del refcnt (%u) for nexthop %pIA", vni, nh->refcnt,
+			   &n->ip);
 
 	/* Last refcnt on NH, remove it completely. */
 	if (nh->refcnt == 0) {
@@ -2010,7 +2029,7 @@ void zl3vni_svd_release(struct zebra_l3vni *zl3vni)
 	struct zebra_neigh *n;
 
 	frr_each (zebra_neigh_db, zl3vni->nh_table, n)
-		zl3vni_nh_svd_release(zl3vni, n);
+		nh_svd_release(zl3vni->vni, n);
 }
 
 /*
@@ -2033,6 +2052,83 @@ void zl3vni_svd_hold(struct zebra_l3vni *zl3vni, bool write)
 		if (write && n->svd_nh)
 			zneigh_kick_on(n->svd_nh->svd_if, &n->ip);
 	}
+}
+
+/* The next hop leaves the table, nobody has it and it has no neighbor any more */
+static void consumer_hop_free(struct zebra_neigh_db_head *hops, struct zebra_neigh *n)
+{
+	struct host_rb_entry *hle;
+
+	nh_svd_release(0, n);
+	while ((hle = RB_ROOT(host_rb_tree_entry, &n->host_rb))) {
+		RB_REMOVE(host_rb_tree_entry, &n->host_rb, hle);
+		XFREE(MTYPE_HOST_PREFIX, hle);
+	}
+	zebra_neigh_db_del(hops, n);
+	XFREE(MTYPE_L3NEIGH, n);
+}
+
+void zebra_vxlan_hops_end(struct zebra_neigh_db_head *hops)
+{
+	struct zebra_neigh *n;
+
+	frr_each_safe (zebra_neigh_db, hops, n)
+		consumer_hop_free(hops, n);
+}
+
+void zebra_vxlan_hops_release(struct zebra_neigh_db_head *hops)
+{
+	struct zebra_neigh *n;
+
+	frr_each (zebra_neigh_db, hops, n)
+		nh_svd_release(0, n);
+}
+
+void zebra_vxlan_hops_hold(struct zebra_neigh_db_head *hops, vrf_id_t tenant,
+			   struct interface *svd_if, bool write)
+{
+	const struct host_rb_entry *hle;
+	struct zebra_neigh *n;
+
+	frr_each (zebra_neigh_db, hops, n) {
+		hle = RB_ROOT(host_rb_tree_entry, &n->host_rb);
+		if (!n->svd_nh)
+			nh_svd_hold(svd_if, tenant, 0, n, &n->emac, &hle->holder.p);
+		if (write)
+			zneigh_kick_on(svd_if, &n->ip);
+	}
+}
+
+/*
+ * holder has the next hop of a tenant without an L3VNI, whose next hops are hops
+ * and have their neighbors on svd_if (NULL: it has no device now).
+ */
+static void consumer_route_add(struct zebra_neigh_db_head *hops, struct interface *svd_if,
+			       vrf_id_t tenant, const struct ethaddr *rmac,
+			       const struct ipaddr *vtep_ip, const struct evpn_nh_holder *holder,
+			       uint32_t session)
+{
+	struct zebra_neigh *n = _nh_lookup(hops, NULL, vtep_ip);
+
+	if (!n)
+		n = _nh_add(hops, NULL, vtep_ip, rmac);
+	else if (!is_zero_mac(rmac) && session >= zl3vni_nh_session(n))
+		n->emac = *rmac;
+	rb_find_or_add_host(&n->host_rb, holder, session);
+	if (svd_if)
+		nh_svd_hold(svd_if, tenant, 0, n, &n->emac, &holder->p);
+}
+
+static void consumer_route_del(struct zebra_neigh_db_head *hops, const struct ipaddr *vtep_ip,
+			       const struct evpn_nh_holder *holder)
+{
+	struct zebra_neigh *n = _nh_lookup(hops, NULL, vtep_ip);
+
+	if (!n)
+		return;
+	rb_delete_host(&n->host_rb, holder);
+	if (RB_EMPTY(host_rb_tree_entry, &n->host_rb))
+		consumer_hop_free(hops, n);
 }
 
 struct l3vni_walk_ctx {
@@ -2209,7 +2305,7 @@ static void zl3vni_route_add(struct zebra_l3vni *zl3vni, const struct ethaddr *r
 	if (is_l3vni_oper_up(zl3vni))
 		zl3vni_nh_svd_hold(zl3vni, nh, rmac, &holder->p);
 	else if (nh->svd_nh && !is_zero_mac(rmac) && memcmp(&nh->svd_nh->emac, rmac, ETH_ALEN))
-		zl3vni_nh_svd_release(zl3vni, nh);
+		nh_svd_release(zl3vni->vni, nh);
 
 	/*
 	 * add the rmac - remote rmac to be installed is against the
@@ -2240,24 +2336,31 @@ static void zl3vni_route_del(struct zebra_l3vni *zl3vni, const struct ipaddr *vt
 	zl3vni_leaf_changed(zl3vni, vtep_ip, served);
 }
 
-/* The next hop of a route of the RIB: the L3VNI is the one its VRF has now. */
+/* The next hop of a route of the RIB: the L3VNI, or that there is none, is what its VRF has now. */
 void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 				    const struct ipaddr *vtep_ip,
 				    const struct evpn_nh_holder *holder, uint32_t session)
 {
 	struct zebra_l3vni *zl3vni = zl3vni_from_vrf(vrf_id);
+	struct zevpn_consumer *consumer = zl3vni ? NULL : zevpn_consumer_in(vrf_id);
 
 	if (zl3vni)
 		zl3vni_route_add(zl3vni, rmac, vtep_ip, holder, session);
+	else if (consumer)
+		consumer_route_add(consumer->hops, consumer->device, vrf_id, rmac, vtep_ip, holder,
+				   session);
 }
 
 void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
 				    const struct evpn_nh_holder *holder)
 {
 	struct zebra_l3vni *zl3vni = zl3vni_from_vrf(vrf_id);
+	struct zevpn_consumer *consumer = zl3vni ? NULL : zevpn_consumer_in(vrf_id);
 
 	if (zl3vni)
 		zl3vni_route_del(zl3vni, vtep_ip, holder);
+	else if (consumer)
+		consumer_route_del(consumer->hops, vtep_ip, holder);
 }
 
 const struct interface *zebra_vxlan_l3vni_svi(vrf_id_t tenant, vni_t l3vni)
@@ -5008,6 +5111,7 @@ static void zebra_evpn_model_change(bool for_all)
 	zevpn_l3_run_starts(&l3);
 	zevpn_model_settings_apply();
 	zevpn_l2_pass_starts(&l2, !moved);
+	zevpn_consumers_due();
 	zevpn_look_due();
 	zebra_evpn_es_ports_release();
 	zevpn_pass_before_read = false;
@@ -5176,6 +5280,7 @@ void zebra_evpn_vrf_changed(struct vrf *vrf)
 	if (!all)
 		zevpn_l2_walk(zevpn_due_in, vrf);
 	zevpn_l3_run_starts(&run);
+	zevpn_consumers_due();
 	zevpn_look_due();
 }
 
@@ -5274,6 +5379,7 @@ void zebra_vxlan_terminate(void)
 {
 	struct zebra_neigh *n;
 
+	zevpn_consumers_terminate();
 	while ((n = zebra_neigh_db_pop(svd_nh_table)))
 		svd_nh_del_terminate(n);
 

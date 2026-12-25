@@ -11,7 +11,7 @@
  * are on it.
  *
  * Which device that is and what a change of it asks for is computed here without
- * I/O from what is there now. zebra_evpn_tenant.c gathers that and does it.
+ * I/O from what is there now. zebra_evpn_consumer_wire.c gathers that and does it.
  */
 
 #ifndef _ZEBRA_EVPN_CONSUMER_H
