@@ -420,6 +420,107 @@ TestZebraServicesEntry.okfail(
 TestZebraServicesEntry.okfail("the first delivery of a MAC answers, wherever they go")
 TestZebraServicesEntry.okfail("without a delivery nobody answers")
 TestZebraServicesEntry.okfail("and no element is kept for its key")
+TestZebraServicesEntry.okfail(
+    "an address changes hands, to external-vrrp, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to external-vrrp, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, to external-vrrp, an add is out"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to external-vrrp, an add is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, to external-vrrp, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to external-vrrp, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, to all-active, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to all-active, the address is in"
+)
+TestZebraServicesEntry.okfail("an address changes hands, to all-active, an add is out")
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to all-active, an add is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, to all-active, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to all-active, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, the set goes, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set goes, the address is in"
+)
+TestZebraServicesEntry.okfail("an address changes hands, the set goes, an add is out")
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set goes, an add is out"
+)
+TestZebraServicesEntry.okfail("an address changes hands, the set goes, a delete is out")
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set goes, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, the set has another MAC, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set has another MAC, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, the set has another MAC, an add is out"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set has another MAC, an add is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, the set has another MAC, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set has another MAC, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address of another length leaves and comes back: it goes with the length it has"
+)
+TestZebraServicesEntry.okfail(
+    "an address of another length leaves and comes back: it comes back with it"
+)
+TestZebraServicesEntry.okfail(
+    "an address of another length leaves and comes back: nothing is known of a device that ended"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address of another length leaves and comes back: it goes with the length it has"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address of another length leaves and comes back: it comes back with it"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address of another length leaves and comes back: nothing is known of a device that ended"
+)
+TestZebraServicesEntry.okfail(
+    "a set with an address of another length goes and comes back: it goes with the length it has"
+)
+TestZebraServicesEntry.okfail(
+    "a set with an address of another length goes and comes back: it comes back with it"
+)
+TestZebraServicesEntry.okfail(
+    "a set with an address of another length goes and comes back: nothing is known of a device that ended"
+)
+TestZebraServicesEntry.okfail(
+    "an external-vrrp set elsewhere: the device has the address"
+)
+TestZebraServicesEntry.okfail(
+    "an external-vrrp set elsewhere: it goes with its own set"
+)
+TestZebraServicesEntry.okfail("an all-active set elsewhere: the device has the address")
+TestZebraServicesEntry.okfail("an all-active set elsewhere: it goes with its own set")
 TestZebraServicesEntry.okfail("two sets with one MAC on one SVI")
 TestZebraServicesEntry.okfail("the bridge begins to filter by VLAN")
 TestZebraServicesEntry.okfail("the bridge began to filter while zebra was away")

@@ -1119,6 +1119,7 @@ tests_zebra_test_zebra_services_entry_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_
 	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=dplane_tc_filter_read \
 	-Wl,--wrap=zebra_tc_filters_known \
 	-Wl,--wrap=zebra_tc_filters_known_on -Wl,--wrap=dplane_intf_addr_request \
+	-Wl,--wrap=dplane_ctx_get_req_id \
 	-Wl,--wrap=zebra_if_pd_set -Wl,--wrap=zebra_evpn_adv_vni_ready \
 	-Wl,--wrap=zserv_find_client -Wl,--wrap=zserv_send_message
 tests_zebra_test_zebra_services_entry_LDADD = \

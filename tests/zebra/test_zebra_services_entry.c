@@ -65,6 +65,7 @@ __typeof__(zebra_tc_filters_known) __wrap_zebra_tc_filters_known;
 __typeof__(zebra_tc_filters_known_on) __wrap_zebra_tc_filters_known_on;
 __typeof__(dplane_tc_filter_read) __wrap_dplane_tc_filter_read;
 __typeof__(dplane_intf_addr_request) __wrap_dplane_intf_addr_request;
+__typeof__(dplane_ctx_get_req_id) __real_dplane_ctx_get_req_id, __wrap_dplane_ctx_get_req_id;
 __typeof__(zebra_if_pd_set) __wrap_zebra_if_pd_set;
 __typeof__(zebra_evpn_adv_vni_ready) __wrap_zebra_evpn_adv_vni_ready;
 __typeof__(zserv_find_client) __wrap_zserv_find_client;
@@ -132,12 +133,61 @@ enum zebra_dplane_result __wrap_dplane_tc_filter_read(ifindex_t ifindex)
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
+/*
+ * One address of a set in the kernel, for the cases that take each request for it,
+ * its answer and the kernel's messages apart
+ */
+enum writer {
+	NOT_THERE,
+	/* zebra's add, done while the set was a vrrp set */
+	ZEBRAS,
+	/* zebra's add, done when it was none any more */
+	ZEBRAS_LATE,
+	ANOTHERS,
+};
+
+static struct {
+	bool on;
+	struct connected *c;
+	enum writer writer;
+	/* what the kernel has told of it and zebra has not read: there, or gone */
+	bool told[32];
+	unsigned int n_told;
+	/* the request that is out, and its answer once the kernel has got to it */
+	uint32_t req;
+	bool install, answered;
+	/* the length it was asked with */
+	uint8_t len;
+	int error;
+	struct zreq_track *track;
+	/* the set is a vrrp set. If not, zebra may take the address off */
+	bool vrrp, may_take;
+	const char *wrong;
+} hand;
+
 enum zebra_dplane_result __wrap_dplane_intf_addr_request(const struct interface *ifp,
 							 const struct connected *ifc, bool install,
 							 bool nodad, uint32_t req_id,
 							 struct zreq_track *track)
 {
+	if (!hand.on)
+		return ZEBRA_DPLANE_REQUEST_QUEUED;
+	assert(ifp == hand.c->ifp && !hand.req);
+	if (install && !hand.vrrp)
+		hand.wrong = "zebra adds the address of a set that is no vrrp set";
+	if (!install && !hand.vrrp && !hand.may_take)
+		hand.wrong = "zebra takes off what it has not put there late";
+	hand.req = req_id;
+	hand.install = install;
+	hand.len = ifc->address->prefixlen;
+	hand.answered = false;
+	hand.track = zreq_track_carry(track);
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+uint32_t __wrap_dplane_ctx_get_req_id(const struct zebra_dplane_ctx *ctx)
+{
+	return hand.on ? hand.req : __real_dplane_ctx_get_req_id(ctx);
 }
 
 /* The kernel does it at once */
@@ -538,7 +588,8 @@ static bool kernel_answers(int error)
 	struct zsvc_kobj *first = NULL, **i;
 
 	darr_foreach_p (zsvc_kobjs, i)
-		if ((*i)->req.op && (!first || (*i)->req.op < first->req.op))
+		if ((*i)->req.op && (!first || (*i)->req.op < first->req.op) &&
+		    !(hand.on && (*i)->kind == ZSVC_KA))
 			first = *i;
 	if (!first && !n_rows)
 		return false;
@@ -1373,8 +1424,8 @@ static void address_heard(struct connected *c, bool there)
 		SET_FLAG(c->conf, ZEBRA_IFC_REAL);
 	else
 		UNSET_FLAG(c->conf, ZEBRA_IFC_REAL);
-	zebra_services_addr_seen(c->ifp, c->address, there,
-				 c->address->family == AF_INET6 ? ZEBRA_IFA_NODAD : 0);
+	c->flags = c->address->family == AF_INET6 ? ZEBRA_IFA_NODAD : 0;
+	zebra_services_addr_seen(c->ifp, c->address, there, c->flags);
 }
 
 /*
@@ -2071,6 +2122,444 @@ static void addresses_leave(void)
 	address_leaves("an address leaves a set, refused once", ADDRESS_LEAVES, false, true);
 }
 
+/* ---- an address changes hands ---- */
+
+/* what becomes of the vrrp set whose address zebra holds */
+enum change {
+	TO_EXTERNAL,
+	TO_ALL_ACTIVE,
+	/* nobody has the device any more */
+	SET_GONE,
+	MAC_MOVED,
+	CHANGE_MAX,
+};
+
+static const char *const change_names[] = {
+	[TO_EXTERNAL] = "to external-vrrp",
+	[TO_ALL_ACTIVE] = "to all-active",
+	[SET_GONE] = "the set goes",
+	[MAC_MOVED] = "the set has another MAC",
+};
+
+/* zebra's request for the address that is out at the change */
+enum out {
+	NOTHING_OUT,
+	ADD_OUT,
+	DELETE_OUT,
+	OUT_MAX,
+};
+
+static const char *const out_names[] = { "the address is in", "an add is out", "a delete is out" };
+
+enum hand_step {
+	/* the kernel gets to the request: does it, or refuses it */
+	H_DONE,
+	H_REFUSED,
+	/* its answer comes, or never does */
+	H_ANSWER,
+	H_LOST,
+	/* zebra reads the kernel's next message */
+	H_TOLD,
+	/* somebody else, who does what the kernel lets him */
+	H_OTHER_ADDS,
+	H_OTHER_TAKES,
+	H_PASS,
+	/* the set is a vrrp set again, or none again */
+	H_TURN,
+	HAND_STEP_MAX,
+};
+
+static const char *const hand_step_names[] = {
+	[H_DONE] = "done",
+	[H_REFUSED] = "refused",
+	[H_ANSWER] = "answer",
+	[H_LOST] = "lost",
+	[H_TOLD] = "told",
+	[H_OTHER_ADDS] = "another adds",
+	[H_OTHER_TAKES] = "another takes",
+	[H_PASS] = "pass",
+	[H_TURN] = "turn",
+};
+
+static void hand_tell(bool there)
+{
+	assert(hand.n_told < array_size(hand.told));
+	hand.told[hand.n_told++] = there;
+}
+
+static void hand_pass(void)
+{
+	pass_later();
+	while (kernel_answers(0))
+		pass();
+}
+
+/* The set is a vrrp set, or what comes of it */
+static void hand_set(enum change change, bool vrrp)
+{
+	struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
+	bool ipv6 = hand.c->address->family == AF_INET6;
+
+	hand.vrrp = vrrp;
+	/* an add that is out can still come in, whatever the kernel says of others */
+	hand.may_take = change >= SET_GONE || (hand.req && hand.install);
+	if (vrrp && hand.writer == ZEBRAS_LATE)
+		hand.writer = ZEBRAS;
+	set->redundancy = vrrp || change >= SET_GONE ? ZSVC_VRRP
+			  : change == TO_EXTERNAL    ? ZSVC_EXTERNAL_VRRP
+						     : ZSVC_ALL_ACTIVE;
+	bds[0].vpls->vrrp_sets = set->redundancy == ZSVC_VRRP;
+	bds[0].vpls->external_sets = set->redundancy == ZSVC_EXTERNAL_VRRP;
+	set->has4 = !ipv6 && (vrrp || change != SET_GONE);
+	set->has6 = ipv6 && (vrrp || change != SET_GONE);
+	set->mac4 = set->mac6 = !vrrp && change == MAC_MOVED ? plain_mac : kernel.mac;
+}
+
+/* False: there is nothing for the step to do */
+static bool hand_do(enum change change, enum hand_step step)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	switch (step) {
+	case H_DONE:
+		if (!hand.req || hand.answered)
+			return false;
+		zreq_track_sent(hand.track);
+		hand.answered = true;
+		hand.error = 0;
+		if (hand.install && hand.writer != NOT_THERE) {
+			hand.error = EEXIST;
+		} else if (hand.install) {
+			hand.writer = hand.vrrp ? ZEBRAS : ZEBRAS_LATE;
+			hand_tell(true);
+		} else if (hand.writer != NOT_THERE) {
+			hand.writer = NOT_THERE;
+			hand_tell(false);
+		} else {
+			hand.error = EADDRNOTAVAIL;
+		}
+		return true;
+	case H_REFUSED:
+		if (!hand.req || hand.answered)
+			return false;
+		zreq_track_sent(hand.track);
+		hand.answered = true;
+		hand.error = EBUSY;
+		return true;
+	case H_ANSWER:
+		if (!hand.answered)
+			return false;
+		ctx = dplane_ctx_alloc();
+		dplane_ctx_set_op(ctx, hand.install ? DPLANE_OP_ADDR_INSTALL
+						    : DPLANE_OP_ADDR_UNINSTALL);
+		dplane_ctx_set_status(ctx, hand.error ? ZEBRA_DPLANE_REQUEST_FAILURE
+						      : ZEBRA_DPLANE_REQUEST_SUCCESS);
+		dplane_ctx_set_errno(ctx, hand.error);
+		zebra_services_addr_result(ctx);
+		dplane_ctx_fini(&ctx);
+		zreq_track_dropped(&hand.track);
+		hand.req = 0;
+		hand.answered = false;
+		/* it did not come in, or it is off again */
+		if (change < SET_GONE && (hand.install ? hand.error : hand.error != EBUSY))
+			hand.may_take = false;
+		return true;
+	case H_LOST:
+		if (!hand.req)
+			return false;
+		zreq_track_dropped(&hand.track);
+		hand.req = 0;
+		hand.answered = false;
+		/* zebra looks after it when its time comes, before anything else happens */
+		hand_pass();
+		return true;
+	case H_TOLD:
+		if (!hand.n_told)
+			return false;
+		address_heard(hand.c, hand.told[0]);
+		memmove(&hand.told[0], &hand.told[1], sizeof(hand.told) - sizeof(hand.told[0]));
+		hand.n_told--;
+		return true;
+	case H_OTHER_ADDS:
+		if (hand.writer != NOT_THERE)
+			return false;
+		hand.writer = ANOTHERS;
+		hand_tell(true);
+		return true;
+	case H_OTHER_TAKES:
+		if (hand.writer == NOT_THERE)
+			return false;
+		hand.writer = NOT_THERE;
+		hand_tell(false);
+		return true;
+	case H_PASS:
+		hand_pass();
+		return true;
+	case H_TURN:
+		hand_set(change, !hand.vrrp);
+		hand_pass();
+		return true;
+	case HAND_STEP_MAX:
+		break;
+	}
+	return false;
+}
+
+/* The kernel does what it is asked and tells of it, until nothing is asked any more */
+static void hand_quiet(enum change change)
+{
+	bool more;
+
+	do {
+		more = hand_do(change, H_DONE);
+		more = hand_do(change, H_ANSWER) || more;
+		while (hand_do(change, H_TOLD))
+			more = true;
+		hand_pass();
+	} while (more || hand.req);
+}
+
+/* A node that serves a vrrp set or begins to, with out what is asked about its address */
+static void hand_begin(enum out out, bool ipv6)
+{
+	const struct start s = { ipv6 ? &vrrp_mac6 : &addr, 1, .vrrp = true, .ipv6 = ipv6 };
+
+	memset(&hand, 0, sizeof(hand));
+	begin(&s);
+	hand.on = true;
+	hand.vrrp = true;
+	hand.c = bds[0].addrs[0];
+	hand_quiet(TO_EXTERNAL);
+	assert(hand.writer == NOT_THERE && elects(0, true));
+	hand_pass();
+	assert(hand.req && hand.install);
+	if (out == ADD_OUT)
+		return;
+	hand_quiet(TO_EXTERNAL);
+	assert(hand.writer == ZEBRAS && advertised(0));
+	if (out == NOTHING_OUT)
+		return;
+	assert(elects(0, false));
+	hand_pass();
+	hand_pass();
+	assert(hand.req && !hand.install);
+}
+
+static bool hand_counts(void)
+{
+	return zsvc_if_has_addr(hand.c->ifp, hand.c->address->family, &hand.c->address->u.prefix,
+				0, false);
+}
+
+/* What is wrong at any time, NULL: nothing */
+static const char *hand_moment_wrong(enum change change)
+{
+	if (hand.wrong)
+		return hand.wrong;
+	if (change < SET_GONE && !hand.vrrp && hand.writer == ZEBRAS_LATE && hand_counts())
+		return "the set serves with an address that zebra added late";
+	return NULL;
+}
+
+/* The same when all is answered and told */
+static const char *hand_end_wrong(enum change change)
+{
+	struct zsvc_kobj key = {
+		.kind = ZSVC_KA,
+		.ifindex = hand.c->ifp->ifindex,
+		.addr = *hand.c->address,
+	};
+	const struct zsvc_kobj *o = zsvc_kobj_find(&key);
+	const char *wrong = hand_moment_wrong(change);
+
+	if (wrong)
+		return wrong;
+	if (o && o->req.op)
+		return "a request is out";
+	if (hand.vrrp)
+		return hand.writer == NOT_THERE ? "the vrrp set has no address" : NULL;
+	if (o && o->claimed)
+		return "zebra holds the address still";
+	if (hand.writer == ZEBRAS_LATE)
+		return "what zebra added late is there";
+	if (change >= SET_GONE && hand.writer == ZEBRAS)
+		return "what zebra added is there and no set has it";
+	if (change < SET_GONE && hand_counts() != (hand.writer != NOT_THERE))
+		return "zebra does not know whether the address is there";
+	return NULL;
+}
+
+/*
+ * The set changes, and then each sequence of steps_max steps happens, after which
+ * the kernel answers and tells all that is left
+ */
+static void changes_hands(enum change change, enum out out, bool ipv6, unsigned int steps_max)
+{
+	unsigned long walks = 1, done = 0;
+	const char *wrong = NULL;
+	char what[128];
+
+	for (unsigned int i = 0; i < steps_max; i++)
+		walks *= HAND_STEP_MAX;
+	for (unsigned long w = 0; !wrong && w < walks;) {
+		/* the walks that share the steps up to here, the first step weighs most */
+		unsigned long share = walks;
+		bool idle = false;
+
+		hand_begin(out, ipv6);
+		hand_set(change, false);
+		hand_pass();
+		while (!wrong && !idle && share > 1) {
+			share /= HAND_STEP_MAX;
+			/* other walks have the same steps without it */
+			idle = !hand_do(change, w / share % HAND_STEP_MAX);
+			wrong = hand_moment_wrong(change);
+		}
+		if (!idle && !wrong) {
+			done++;
+			hand_quiet(change);
+			if (hand.vrrp && elects(0, true))
+				hand_quiet(change);
+			wrong = hand_end_wrong(change);
+		}
+		if (wrong) {
+			printf("  %s, behind", wrong);
+			for (unsigned long s = walks / HAND_STEP_MAX; s >= share;
+			     s /= HAND_STEP_MAX)
+				printf(" %s,", hand_step_names[w / s % HAND_STEP_MAX]);
+			printf(" writer %d\n", hand.writer);
+		}
+		if (hand.track)
+			zreq_track_dropped(&hand.track);
+		hand_set(change, true);
+		services_reset();
+		/* on to the first one that differs in a step that was done */
+		w += share;
+	}
+	hand.on = false;
+	printf("%lu sequences\n", done);
+	snprintfrr(what, sizeof(what), "an %s changes hands, %s, %s",
+		   ipv6 ? "IPv6 address" : "address", change_names[change], out_names[out]);
+	say(what, !wrong && done);
+}
+
+/*
+ * A set of another bridge domain has the same MAC and the same address. It stands
+ * on a device of its own, so it keeps nothing on this one.
+ */
+static void same_mac_elsewhere(enum zsvc_redundancy redundancy, const char *name)
+{
+	const struct start s = { &addr, 2, 3, .vrrp = true };
+	struct zsvc_anycast *here = &bds[0].vpls->anycasts[0], *there = &bds[1].vpls->anycasts[0];
+	const struct connected *c;
+	char what[128];
+
+	begin(&s);
+	filtering(true);
+	bds[1].vpls->vrrp_sets = 0;
+	bds[1].vpls->external_sets = redundancy == ZSVC_EXTERNAL_VRRP;
+	there->redundancy = redundancy;
+	*darr_append(there->addr4) = here->addr4[0];
+	work();
+	(void)elects(0, true);
+	work();
+	c = bds[0].addrs[1];
+	snprintfrr(what, sizeof(what), "%s: the device has the address", name);
+	say(what, CHECK_FLAG(c->conf, ZEBRA_IFC_REAL));
+
+	here->has4 = false;
+	bds[0].vpls->vrrp_sets = 0;
+	work();
+	snprintfrr(what, sizeof(what), "%s: it goes with its own set", name);
+	say(what, !CHECK_FLAG(c->conf, ZEBRA_IFC_REAL));
+	darr_pop(there->addr4);
+	services_reset();
+}
+
+/*
+ * The device has an address of the set with a length that no subnet gives. It
+ * leaves, by itself or with its set, all is answered, and it comes back: with the
+ * same length. The end of the device ends that.
+ */
+static void length_is_kept(bool set_leaves, bool ipv6, const char *name)
+{
+	const struct start s = { ipv6 ? &vrrp_mac6 : &addr, 1, .vrrp = true, .ipv6 = ipv6 };
+	struct zsvc_anycast *set = &bds[0].vpls->anycasts[0];
+	const struct in6_addr old6 = set->addr6[0];
+	const struct in_addr old4 = set->addr4[0];
+	const uint8_t len = ipv6 ? 64 : 24;
+	uint8_t old_len;
+	char what[128];
+
+	memset(&hand, 0, sizeof(hand));
+	begin(&s);
+	hand.on = true;
+	hand.vrrp = true;
+	hand.c = bds[0].addrs[0];
+	old_len = hand.c->address->prefixlen;
+	hand.c->address->prefixlen = len;
+	hand_quiet(TO_EXTERNAL);
+	hand_do(TO_EXTERNAL, H_OTHER_ADDS);
+	hand_do(TO_EXTERNAL, H_TOLD);
+	assert(elects(0, true));
+	hand_quiet(TO_EXTERNAL);
+	assert(hand.writer == ANOTHERS && advertised(0));
+
+	if (set_leaves) {
+		hand_set(SET_GONE, false);
+	} else {
+		darr_reset(set->addr4);
+		darr_reset(set->addr6);
+	}
+	hand_pass();
+	snprintfrr(what, sizeof(what), "%s: it goes with the length it has", name);
+	say(what, hand.req && !hand.install && hand.len == len);
+	hand_quiet(SET_GONE);
+	assert(hand.writer == NOT_THERE);
+
+	if (set_leaves) {
+		hand_set(SET_GONE, true);
+	} else {
+		*darr_append(set->addr4) = old4;
+		*darr_append(set->addr6) = old6;
+	}
+	hand_pass();
+	(void)elects(0, true);
+	for (unsigned int i = 0; !hand.req && i < 4; i++)
+		hand_pass();
+	snprintfrr(what, sizeof(what), "%s: it comes back with it", name);
+	say(what, hand.req && hand.install && hand.len == len);
+	hand_quiet(TO_EXTERNAL);
+
+	hand_set(SET_GONE, false);
+	hand_quiet(SET_GONE);
+	zebra_services_if_gone(hand.c->ifp);
+	snprintfrr(what, sizeof(what), "%s: nothing is known of a device that ended", name);
+	say(what, !zsvc_kobj_find(&(struct zsvc_kobj){
+			  .kind = ZSVC_KA,
+			  .ifindex = hand.c->ifp->ifindex,
+			  .addr = *hand.c->address,
+		  }));
+	hand_set(SET_GONE, true);
+	hand.c->address->prefixlen = old_len;
+	hand.on = false;
+	services_reset();
+}
+
+static void addresses_change_hands(void)
+{
+	for (enum change change = 0; change < CHANGE_MAX; change++)
+		for (enum out out = 0; out < OUT_MAX; out++) {
+			changes_hands(change, out, false, 5);
+			changes_hands(change, out, true, 3);
+		}
+	length_is_kept(false, false, "an address of another length leaves and comes back");
+	length_is_kept(false, true, "an IPv6 address of another length leaves and comes back");
+	length_is_kept(true, false, "a set with an address of another length goes and comes back");
+	same_mac_elsewhere(ZSVC_EXTERNAL_VRRP, "an external-vrrp set elsewhere");
+	same_mac_elsewhere(ZSVC_ALL_ACTIVE, "an all-active set elsewhere");
+}
+
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
 int main(int argc, char **argv)
@@ -2124,6 +2613,7 @@ int main(int argc, char **argv)
 	every_key();
 	/* each refusal of the many below is a warning */
 	zlog_startup_end();
+	addresses_change_hands();
 	one_svi();
 	filtering_changes(false, false, false, false, "the bridge begins to filter by VLAN");
 	filtering_changes(true, false, false, false,
