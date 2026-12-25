@@ -69,9 +69,6 @@ from irb_router_advertisement_source_common import (
 )
 
 
-# runs on a classic bgpd, with the files under classic/
-CLASSIC_BGPD = True
-
 pytestmark = pytestmark + [
     pytest.mark.skip(
         reason="needs a form the model has not built: two bridge domains swapping their VNIs in one commit"

@@ -10,16 +10,11 @@ owns it. r1 runs a model bgpd.
 
 - RED's service L3VNI 4002 retired while EVPN goes off (the whole domain
   removed) becomes a local L2VNI that zebra does not announce to bgpd.
-- show evpn json reports the legacy l3vni-id the model ignores also while
-  EVPN is off.
 - GREEN's service L3VNI 4003 that becomes GREEN's bridge domain in one
   commit while EVPN is on is an L2VNI with its device's multicast group and
   the group's (S,G) and (*,G) entries.
-- no vrf BLUE, while BLUE's kernel device stays, erases BLUE's legacy
-  l3vni-id that the model bgpd suspends.
 
-r1 has VRF RED with the device of 4002, VRF BLUE with the device of 4001,
-VRF GREEN with the device of 4003 and the multicast group 239.1.1.43, and the
+r1 has VRF RED with the device of 4002, VRF GREEN with the device of 4003 and the multicast group 239.1.1.43, and the
 device of VNI 100. r2 is a VTEP.
 
 The tests run in order and each starts from the state the one before left.
@@ -32,7 +27,6 @@ import pytest
 from lib import topotest
 from lib.evpn import evpn_zebra_replay_barrier
 from lib.mgmt_edit import (
-    config,
     edit_ok,
     edits_ok,
     vrf_edits,
@@ -54,7 +48,6 @@ from evpn_mode_lib import (
     check_evpn_on,
     check_vni_type,
     evpn_counters,
-    evpn_show,
     expect,
     log_count,
     log_length,
@@ -70,7 +63,6 @@ pytestmark = [
 
 SG = "zebra VxLAN multicast group"
 RETIRED_4002 = "Adding L2-VNI 4002 - transition from L3-VNI"
-LEGACY_BLUE = "configure terminal\nvrf BLUE\nvni 4001\nexit-vrf\n"
 MODEL_BGP = {
     "frr-bgp:bgp": {
         "autonomous-system": 65000,
@@ -128,10 +120,8 @@ def tgen(request):
         add_vni(router, 100)
     r1 = tgen.gears["r1"]
     add_vrf(r1, "RED", 10)
-    add_vrf(r1, "BLUE", 20)
     add_vrf(r1, "GREEN", 30)
     add_vni(r1, 4002, "RED")
-    add_vni(r1, 4001, "BLUE")
     r1.cmd_raises("ip link add br4003 type bridge")
     r1.cmd_raises("ip link set br4003 master GREEN")
     r1.cmd_raises(
@@ -207,20 +197,6 @@ def test_domain_removal_retires_l3vni_unannounced(tgen):
     assert after == before, (after, before)
 
 
-def test_ignored_legacy_reported_while_off(tgen):
-    """A model bgpd without a domain (EVPN off) and BLUE's legacy l3vni-id:
-    show evpn json says the record is ignored and nothing else."""
-    r1 = tgen.gears["r1"]
-    config(r1, LEGACY_BLUE)
-    expect(
-        lambda: topotest.json_cmp(
-            evpn_show(r1),
-            {"legacyL3vniIgnored": [{"vrf": "BLUE", "vni": 4001}]},
-            exact=True,
-        )
-    )
-
-
 def test_l3_to_l2_takes_the_mcast_group(tgen):
     """EVPN on, GREEN's service L3VNI 4003 on a device with the group
     239.1.1.43, then its bridge domain: 4003 is an L2VNI with the group,
@@ -251,25 +227,6 @@ def test_l3_to_l2_takes_the_mcast_group(tgen):
         zebra_allocations(r1, SG),
         entries,
     )
-
-
-def test_no_vrf_erases_a_suspended_record(tgen):
-    """EVPN on, BLUE's legacy l3vni-id, which the model bgpd suspends.
-    no vrf BLUE: the record goes (no longer reported ignored)."""
-    r1 = tgen.gears["r1"]
-    expect(
-        check_evpn_on,
-        r1,
-        evpnMode="model",
-        legacyL3vniIgnored=[{"vrf": "BLUE", "vni": 4001}],
-    )
-    config(r1, "configure terminal\nno vrf BLUE\n")
-    expect(
-        lambda: None
-        if "legacyL3vniIgnored" not in evpn_show(r1)
-        else "still ignored: %s" % evpn_show(r1)
-    )
-    expect(check_vni_type, r1, 4001, None)
 
 
 def test_memory_leaks(tgen):

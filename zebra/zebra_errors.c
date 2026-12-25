@@ -883,12 +883,6 @@ static struct log_ref ferr_zebra_err[] = {
 		.suggestion = "Check system memory availability. Reduce RA workload if memory is constrained.",
 	},
 	{
-		.code = EC_ZEBRA_VXLAN_FLOOD_CONTROL_NON_EVPN,
-		.title = "VXLAN flood control on non-EVPN VRF",
-		.description = "EVPN flood control configured on a non-EVPN VRF",
-		.suggestion = "Move EVPN flood control configuration to an EVPN-enabled VRF.",
-	},
-	{
 		.code = EC_ZEBRA_GR_DISCONNECT_FAIL,
 		.title = "Graceful restart disconnect handling failed",
 		.description = "Graceful restart enabled but disconnect event handler failed",

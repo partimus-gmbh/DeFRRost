@@ -144,8 +144,8 @@ def test_each_backend_takes_the_paths_of_its_modules(tgen):
     has: the BGP below a vrf entry goes to bgpd, the static routes below it
     (module frr-static) to staticd, the vrf entry to bgpd, staticd and
     zebra, staticd for the VRF the entry binds its routes to. zebra's
-    settings of a VRF (module frr-zebra) go to zebra, not to staticd,
-    which subscribes to the VRFs and has no frr-zebra."""
+    settings of a VRF (module frr-router) go to zebra, not to staticd,
+    which subscribes to the VRFs and has no frr-router."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -156,7 +156,7 @@ def test_each_backend_takes_the_paths_of_its_modules(tgen):
     assert "staticd" in config_takers(r1, L3VPN + "/linux-vrf")
     vrf = "/frr-vrf:lib/vrf[name='default']"
     assert "staticd" in config_takers(r1, vrf)
-    assert config_takers(r1, vrf + "/frr-zebra:zebra/l3vni-id") == ["zebra"]
+    assert config_takers(r1, L3VPN + "/frr-router:router/router-id") == ["zebra"]
 
 
 def test_a_root_query_lists_every_configuration_backend(tgen):

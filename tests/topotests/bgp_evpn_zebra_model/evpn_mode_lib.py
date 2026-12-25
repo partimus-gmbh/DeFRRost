@@ -6,12 +6,10 @@
 
 """
 What the zebra EVPN modules of bgp_evpn_zebra_model share: zebra takes EVPN on
-and the VNIs from the mode the connected bgpd states, classic
-(advertise-all-vni, as upstream) or model (the domain and the bridge domains of
-frr-services).
+and the VNIs from the model mode the connected bgpd states (the domain and the
+bridge domains of frr-services).
 
-r1 is the router under test, r2 a classic VTEP with advertise-all-vni and
-every VNI, the remote view: r1's RT-3 of a VNI shows at r2 as the remote
+r1 is the router under test, r2 a VTEP of a model bgpd, the remote view: r1's RT-3 of a VNI shows at r2 as the remote
 VTEP 10.0.0.1 of that VNI. Both have traditional VXLAN devices, one bridge
 br<vni> per VNI.
 """
@@ -143,8 +141,8 @@ def check_vni_type(router, vni, kind):
 
 def check_no_l2(router, vni):
     """zebra has vni as its L3VNI and not as an L2VNI (an
-    absent VNI is no evidence of the L3 phase; a model bgpd's zebra does
-    not realize a legacy l3vni-id at all, check_vni_type(None) says that)."""
+    absent VNI is no evidence of the L3 phase, check_vni_type(None) says
+    that)."""
     out = zebra_vni(router, vni)
     if out.get("type") == "L3":
         return None
@@ -170,13 +168,13 @@ def check_r1_at_r2(tgen, vni, present):
     return "VNI %d at r2: remote VTEPs %s" % (vni, vteps)
 
 
-# what show evpn json reports also while EVPN is off: the owners the mode ignores
-IGNORED_REPORTS = ("legacyL3vniIgnored", "servicesEvpnIgnored")
+# what show evpn json reports also while EVPN is off: what the mode does not apply
+IGNORED_REPORTS = ("servicesEvpnIgnored",)
 
 
 def check_evpn_off(router):
-    """zebra has EVPN off: show evpn json has nothing but the ignored-owner
-    reports (IGNORED_REPORTS)."""
+    """zebra has EVPN off: show evpn json has nothing but the reports of
+    what is not applied (IGNORED_REPORTS)."""
     out = strict_json(router, "show evpn json")
     if out is None:
         return "show evpn json gave no JSON answer"
@@ -185,8 +183,8 @@ def check_evpn_off(router):
 
 
 def check_evpn_on(router, **fields):
-    """zebra has EVPN on, with fields of show evpn json: evpnMode (classic,
-    model), advertiseAllVni, declaredDomain, declaredVxlanEnabled."""
+    """zebra has EVPN on, with fields of show evpn json: evpnMode (model),
+    declaredDomain, declaredVxlanEnabled."""
     out = router.vtysh_cmd("show evpn json", isjson=True)
     if out == {}:
         return "EVPN off, %s expected" % fields
