@@ -11,13 +11,20 @@ class TestZebraRouteChoice(frrtest.TestMultiOut):
 
 # the cases of test_zebra_route_choice.c, in the order it runs them
 OBJECTS_ONLY = (
+    "the device of its group moves to its VRF, up all the time",
+    "the device of its group moves to its VRF, down and up",
     "objects of another program, the link flaps",
     "a group replaced before the answer",
     "a group replaced after a refusal",
     "a group replaced, its new member lost",
     "a leaf let go while a member waits",
 )
-for mode in ("IPv4, objects", "IPv6, objects", "IPv4, next hops in the routes"):
+for mode in (
+    "IPv4, objects",
+    "IPv6, objects",
+    "IPv4, next hops in the routes",
+    "IPv6, next hops in the routes",
+):
     for case in (
         "denied in a group, back comes an address",
         "denied alone, back comes an address",
@@ -44,6 +51,20 @@ for mode in ("IPv4, objects", "IPv6, objects", "IPv4, next hops in the routes"):
         "the gateway's own subnet goes, it is in a wider subnet of a device that comes",
         "the gateway's own subnet goes, it is in a wider subnet that is added to its own device",
         "the gateway's own subnet goes, it is nowhere else",
+        "its device is new, up already",
+        "its device is new and configured, up already",
+        "its device is new, up already, then another link flaps",
+        "its device is new and configured, up already, then another link flaps",
+        "its device is new, up already, then it gets an address",
+        "its device is new and configured, up already, then it gets an address",
+        "its device is new, down, then its link comes",
+        "its device is new and configured, down, then its link comes",
+        "its device moves to its VRF, up all the time",
+        "its device moves to its VRF, down and up",
+        "its device moves to its VRF and is down there",
+        "its device is new and held protodown",
+        "its device is held protodown and gets an address",
+        "many devices are new, one walk",
         "lost in the kernel, then a better one",
         "lost in the kernel, then one for the FIB and a better one",
         "lost in the kernel, then a better one and one for the FIB",
