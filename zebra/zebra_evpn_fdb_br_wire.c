@@ -19,6 +19,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_fdb_read_wire.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -634,9 +635,8 @@ void zfdb_br_kick_bridge(const struct interface *br_if)
 }
 
 /* Where zebra has the MAC as one of this node, or that it has it otherwise */
-static struct zfdb_br_has has_of(struct zebra_evpn *zevpn, const struct ethaddr *mac)
+static struct zfdb_br_has has_of(struct zebra_mac *zmac)
 {
-	struct zebra_mac *zmac = zebra_evpn_mac_lookup(zevpn, mac);
 	const struct interface *port;
 
 	if (!zmac)
@@ -647,30 +647,55 @@ static struct zfdb_br_has has_of(struct zebra_evpn *zevpn, const struct ethaddr 
 	return (struct zfdb_br_has){ .local = true, .port = port ? port->ifindex : 0 };
 }
 
-bool zfdb_br_row_heard(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac,
-		       const struct zfdb_br_word *word)
+struct interface *zfdb_row_bridge(const struct dplane_fdb_row *row)
 {
-	const struct zfdb_br_known known = zfdb_br_known(br_if, vlan, mac);
-	struct zebra_evpn *zevpn = zfdb_br_listener(br_if, vlan);
-	const struct zfdb_br_has has = zevpn ? has_of(zevpn, mac) : (struct zfdb_br_has){};
+	struct interface *br_if = row->bridge
+					  ? if_lookup_by_index_per_ns(zebra_ns_get(), row->bridge)
+					  : NULL;
+
+	return br_if && br_if->info && IS_ZEBRA_IF_BRIDGE(br_if) ? br_if : NULL;
+}
+
+struct zfdb_br_about zfdb_br_about(const struct interface *br_if, vlanid_t vlan,
+				   const struct ethaddr *mac)
+{
+	struct zfdb_br_about about = {
+		.br_if = br_if,
+		.vlan = vlan,
+		.mac = *mac,
+		.zevpn = zfdb_br_listener(br_if, vlan),
+	};
+
+	if (about.zevpn) {
+		/* a set whose devices have changed can have the MAC by now */
+		zebra_evpn_adv_settle(about.zevpn);
+		about.zmac = zebra_evpn_mac_lookup(about.zevpn, mac);
+	}
+	return about;
+}
+
+bool zfdb_br_row_heard(const struct zfdb_br_about *about, const struct zfdb_br_word *word)
+{
+	const struct zfdb_br_known known = zfdb_br_known(about->br_if, about->vlan, &about->mac);
+	const struct zfdb_br_has has = has_of(about->zmac);
 	enum zfdb_br_heard heard = zfdb_br_heard(word, &known, &has);
 
 	/* what is no host's word leaves zebra and the kernel apart: a row of nobody's too */
-	if (heard != ZFDB_BR_HEARD_ECHO && (known.object || (zevpn && heard != ZFDB_BR_HEARD_HOST)))
-		zfdb_br_kick(br_if, vlan, mac, 0, heard == ZFDB_BR_HEARD_AGAIN);
-	return zevpn && heard == ZFDB_BR_HEARD_HOST;
+	if (heard != ZFDB_BR_HEARD_ECHO &&
+	    (known.object || (about->zevpn && heard != ZFDB_BR_HEARD_HOST)))
+		zfdb_br_kick(about->br_if, about->vlan, &about->mac, 0,
+			     heard == ZFDB_BR_HEARD_AGAIN);
+	return about->zevpn && heard == ZFDB_BR_HEARD_HOST;
 }
 
-bool zfdb_br_row_gone(const struct interface *br_if, vlanid_t vlan, const struct ethaddr *mac,
-		      const struct interface *port)
+bool zfdb_br_row_gone(const struct zfdb_br_about *about, ifindex_t port)
 {
-	const struct zfdb_br_known known = zfdb_br_known(br_if, vlan, mac);
-	struct zebra_evpn *zevpn = zfdb_br_listener(br_if, vlan);
-	const struct zfdb_br_has has = zevpn ? has_of(zevpn, mac) : (struct zfdb_br_has){};
-	bool ends = zfdb_br_heard_end(port->ifindex, &known, &has);
+	const struct zfdb_br_known known = zfdb_br_known(about->br_if, about->vlan, &about->mac);
+	const struct zfdb_br_has has = has_of(about->zmac);
+	bool ends = zfdb_br_heard_end(port, &known, &has);
 
 	if (known.object || (has.local && !ends))
-		zfdb_br_kick(br_if, vlan, mac, 0, false);
+		zfdb_br_kick(about->br_if, about->vlan, &about->mac, 0, false);
 	return ends;
 }
 

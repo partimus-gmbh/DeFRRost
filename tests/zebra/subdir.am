@@ -1089,6 +1089,31 @@ EXTRA_DIST += \
 	tests/zebra/test_evpn_l3_place.h \
 	# end
 
+# what zebra makes of the rows of its bridges, from the kernel's message on
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_learn_wire
+endif
+tests_zebra_test_zebra_evpn_learn_wire_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_learn_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_learn_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
+	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
+	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
+	-Wl,--wrap=dplane_tagged_enqueue -Wl,--wrap=zebra_evpn_vni_admitted \
+	-Wl,--wrap=dplane_ctx_mac_get_of_read \
+	-Wl,--wrap=zevpn_vlan_at -Wl,--wrap=zebra_evpn_mac_lookup
+tests_zebra_test_zebra_evpn_learn_wire_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_learn_wire_SOURCES = \
+	tests/zebra/test_zebra_evpn_learn_wire.c \
+	tests/zebra/test_zebra_evpn_bgpd.c \
+	tests/zebra/test_zebra_evpn_bgpd.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_learn_wire.py \
+	# end
+
 # what zebra's neighbor table makes of the kernel's messages, all of zebra but
 # its main()
 if ZEBRA

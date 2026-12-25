@@ -45,6 +45,7 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -1676,6 +1677,41 @@ static void orders(const char *letters, unsigned int n)
 
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
+/* A device has changed: whose addresses are looked at again */
+static void device_asks(const char *name, struct interface *ifp, const char *want)
+{
+	const char *got;
+
+	settle();
+	assert(!evpn->adv.pending && !evpn2->adv.pending);
+	zebra_evpn_adv_schedule_if(ifp);
+	got = evpn->adv.pending && evpn2->adv.pending ? "both"
+	      : evpn->adv.pending		      ? "bd100"
+	      : evpn2->adv.pending		      ? "bd200"
+						      : "none";
+	printf("a device changes, %s: %s\n", name, strmatch(got, want) ? "OK" : "failed");
+	if (!strmatch(got, want)) {
+		printf("  got: %s\n  want: %s\n", got, want);
+		failed = 1;
+	}
+}
+
+/* An SVI is the device of a VLAN over a bridge that filters, or a bridge that does not */
+static void svi_changes(void)
+{
+	struct interface *above = dev_new("macvlan10", ZEBRA_IF_MACVLAN);
+
+	zebra_if_link_set(above->info, svi10);
+	device_asks("the SVI of a bridge domain", svi10, "bd100");
+	device_asks("the SVI of another one", svi20, "bd200");
+	device_asks("a macvlan on the SVI", above, "bd100");
+	device_asks("the SVI of a tenant alone", svi30, "none");
+	device_asks("a bridge that filters", br, "none");
+	filtering(false);
+	device_asks("a bridge that does not filter", br, "bd100");
+	device_asks("a VLAN device on it", svi20, "none");
+}
+
 int main(int argc, char **argv)
 {
 	static const char *const addresses[] = { "198.51.100.1", "2001:db8::1" };
@@ -1769,6 +1805,9 @@ int main(int argc, char **argv)
 		alone(more_than_are_out);
 		orders("HCTO", 0);
 	}
+
+	ipv6 = false;
+	alone(svi_changes);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

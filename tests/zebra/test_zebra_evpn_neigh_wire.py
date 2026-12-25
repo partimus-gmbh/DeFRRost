@@ -146,3 +146,14 @@ for family in ("IPv4", "IPv6"):
             "%s, both start again, %s, the next hop" % (family, order)
         )
         TestZebraEvpnNeighWire.okfail("%s, both start again, %s" % (family, order))
+
+for case in [
+    "the SVI of a bridge domain",
+    "the SVI of another one",
+    "a macvlan on the SVI",
+    "the SVI of a tenant alone",
+    "a bridge that filters",
+    "a bridge that does not filter",
+    "a VLAN device on it",
+]:
+    TestZebraEvpnNeighWire.okfail("a device changes, %s" % case)

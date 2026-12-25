@@ -2656,41 +2656,6 @@ void zebra_vxlan_print_nh_all_l3vni(struct vty *vty, bool use_json)
 		vty_json(vty, json);
 }
 
-/*
- * Display L3 VNI information (VTY command handler).
- */
-void zebra_vxlan_print_l3vni(struct vty *vty, vni_t vni, bool use_json)
-{
-	void *args[2];
-	json_object *json = NULL;
-	struct zebra_l3vni *zl3vni = NULL;
-
-	if (use_json)
-		json = json_object_new_object();
-
-	if (!zebra_evpn_on()) {
-		if (use_json)
-			vty_json_empty(vty, json);
-		return;
-	}
-
-	zl3vni = zl3vni_lookup(vni);
-	if (!zl3vni) {
-		if (use_json)
-			vty_json_empty(vty, json);
-		else
-			vty_out(vty, "%% VNI %u does not exist\n", vni);
-		return;
-	}
-
-	args[0] = vty;
-	args[1] = json;
-	zl3vni_print(zl3vni, (void *)args);
-
-	if (use_json)
-		vty_json(vty, json);
-}
-
 void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 			       json_object *json_vrfs)
 {
@@ -4089,95 +4054,47 @@ int zebra_vxlan_check_readd_vtep(struct interface *ifp, vni_t vni, struct ipaddr
  * sending with the MAC or one zebra wrote for a peer before, does not make
  * it a host's, nor does the entry going.
  */
-static bool zebra_vxlan_mac_is_irb(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
-				   const struct interface *ifp, const char *what)
+static bool zebra_vxlan_mac_is_irb(const struct zfdb_br_about *about, const char *what)
 {
-	struct zebra_mac *mac = zebra_evpn_mac_lookup(zevpn, macaddr);
-
-	if (!mac || !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ||
-	    !CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
+	if (!about->zmac || !CHECK_FLAG(about->zmac->flags, ZEBRA_MAC_LOCAL) ||
+	    !CHECK_FLAG(about->zmac->flags, ZEBRA_MAC_IRB))
 		return false;
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("VNI %u: ignoring local MAC %s of IRB MAC %pEA on %s", zevpn->vni, what,
-			   macaddr, ifp->name);
+		zlog_debug("VNI %u: ignoring local MAC %s of IRB MAC %pEA in %s",
+			   about->zevpn->vni, what, &about->mac, about->br_if->name);
 	return true;
 }
 
 /*
  * Handle local MAC delete (on a port or VLAN corresponding to this VNI).
  */
-int zebra_vxlan_local_mac_del(struct interface *ifp, struct interface *br_if,
-			      struct ethaddr *macaddr, vlanid_t vid)
+int zebra_vxlan_local_mac_del(const struct zfdb_br_about *about)
 {
-	struct zebra_evpn *zevpn;
-	struct zebra_mac *mac;
-
-	/* We are interested in MACs only on ports or (port, VLAN) that
-	 * map to a VNI.
-	 */
-	zevpn = zfdb_br_listener(br_if, vid);
-	if (!zevpn)
+	/* only a local entry of an instance ends */
+	if (!about->zmac || !CHECK_FLAG(about->zmac->flags, ZEBRA_MAC_LOCAL))
 		return 0;
-	if (!zevpn->binding->vxlan_if) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI %u hash %p doesn't have intf upon local MAC DEL",
-				   zevpn->vni, zevpn);
-		return -1;
-	}
-
-	/* If entry doesn't exist, nothing to do. */
-	mac = zebra_evpn_mac_lookup(zevpn, macaddr);
-	if (!mac)
+	if (zebra_vxlan_mac_is_irb(about, "DEL"))
 		return 0;
 
-	/* Is it a local entry? */
-	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
-		return 0;
-	if (zebra_vxlan_mac_is_irb(zevpn, macaddr, ifp, "DEL"))
-		return 0;
-
-	return zebra_evpn_del_local_mac(zevpn, mac, false);
+	return zebra_evpn_del_local_mac(about->zevpn, about->zmac, false);
 }
 
 /*
  * Handle local MAC add (on a port or VLAN corresponding to this VNI).
  */
-int zebra_vxlan_local_mac_add_update(struct interface *ifp,
-				     struct interface *br_if,
-				     struct ethaddr *macaddr, vlanid_t vid,
-					 bool sticky, bool local_inactive,
-					 bool dp_static)
+int zebra_vxlan_local_mac_add_update(const struct zfdb_br_about *about, struct interface *ifp,
+				     bool sticky, bool local_inactive, bool dp_static)
 {
-	struct zebra_evpn *zevpn;
-
 	assert(ifp);
 
-	/* We are interested in MACs only on ports or (port, VLAN) that
-	 * map to an EVPN.
-	 */
-	zevpn = zfdb_br_listener(br_if, vid);
-	if (!zevpn) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"        Add/Update %sMAC %pEA intf %s(%u) VID %u, could not find EVPN",
-				sticky ? "sticky " : "", macaddr,
-				ifp->name, ifp->ifindex, vid);
+	/* only ports and VLANs that map to an L2 instance have hosts */
+	if (!about->zevpn)
 		return 0;
-	}
-
-	if (!zevpn->binding->vxlan_if) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"        VNI %u hash %p doesn't have intf upon local MAC ADD",
-				zevpn->vni, zevpn);
-		return -1;
-	}
-	zebra_evpn_adv_settle(zevpn);
-	if (zebra_vxlan_mac_is_irb(zevpn, macaddr, ifp, "ADD"))
+	if (zebra_vxlan_mac_is_irb(about, "ADD"))
 		return 0;
 
-	return zebra_evpn_add_update_local_mac(zevpn, ifp, macaddr, vid, sticky, local_inactive,
-					       dp_static, NULL);
+	return zebra_evpn_add_update_local_mac(about->zevpn, ifp, &about->mac, about->vlan, sticky,
+					       local_inactive, dp_static, about->zmac);
 }
 
 /*
@@ -5404,30 +5321,6 @@ void zebra_vxlan_disable(void)
 	zebra_evpn_mh_terminate();
 }
 
-/* get the l3vni svi ifindex */
-ifindex_t get_l3vni_svi_ifindex(vrf_id_t vrf_id)
-{
-	struct zebra_l3vni *zl3vni = NULL;
-
-	zl3vni = zl3vni_from_vrf(vrf_id);
-	if (!zl3vni || !is_l3vni_oper_up(zl3vni))
-		return 0;
-
-	return zl3vni->binding->svi_if->ifindex;
-}
-
-/* get the l3vni vxlan ifindex */
-ifindex_t get_l3vni_vxlan_ifindex(vrf_id_t vrf_id)
-{
-	struct zebra_l3vni *zl3vni = NULL;
-
-	zl3vni = zl3vni_from_vrf(vrf_id);
-	if (!zl3vni || !is_l3vni_oper_up(zl3vni))
-		return 0;
-
-	return zl3vni->binding->vxlan_if->ifindex;
-}
-
 /* get the l3vni vni */
 vni_t get_l3vni_vni(vrf_id_t vrf_id)
 {
@@ -5438,18 +5331,6 @@ vni_t get_l3vni_vni(vrf_id_t vrf_id)
 		return 0;
 
 	return zl3vni->vni;
-}
-
-/* is the vrf l3vni SVD backed? */
-bool is_vrf_l3vni_svd_backed(vrf_id_t vrf_id)
-{
-	struct zebra_l3vni *zl3vni = NULL;
-
-	zl3vni = zl3vni_from_vrf(vrf_id);
-	if (!zl3vni || !is_l3vni_oper_up(zl3vni))
-		return false;
-
-	return IS_ZL3VNI_SVD_BACKED(zl3vni);
 }
 
 /************************** vxlan SG cache management ************************/

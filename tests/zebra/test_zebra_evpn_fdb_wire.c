@@ -1346,6 +1346,8 @@ static void holds(const char *name, bool ok)
 /* What the kernel says of a row on an access port: "gone", or its marks */
 static void row_told(struct interface *port, const char *marks)
 {
+	const struct zebra_if *zif = port->info;
+	const struct dplane_fdb_row of = { .bridge = zif->brslave_info.bridge_ifindex };
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 	bool is_static = strstr(marks, "static");
 
@@ -1363,6 +1365,7 @@ static void row_told(struct interface *port, const char *marks)
 		dplane_ctx_mac_set_ndm_state(ctx, NUD_PERMANENT);
 	if (strstr(marks, "self"))
 		dplane_ctx_mac_set_ndm_flags(ctx, NTF_SELF);
+	dplane_ctx_mac_set_row(ctx, &of);
 	zebra_neigh_dplane_update(ctx);
 	dplane_ctx_fini(&ctx);
 }
@@ -3034,8 +3037,11 @@ static struct dplane_fdb_row to_vtep(uint8_t last)
 
 static struct dplane_fdb_row on_port(const struct interface *port)
 {
+	const struct zebra_if *zif = port->info;
+
 	return (struct dplane_fdb_row){
 		.of = DPLANE_FDB_ROW_OF_BRIDGE,
+		.bridge = zif->brslave_info.bridge_ifindex,
 		.br = { .port = port->ifindex, .extern_learn = true },
 	};
 }
