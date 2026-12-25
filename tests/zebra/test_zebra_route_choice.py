@@ -77,6 +77,9 @@ for mode in (
         "the map changes while a static route waits",
         "lost in the kernel while a new one waits",
         "a refused replacement for who tracks it",
+        "a source of a gateway for who tracks it",
+        "a source of a gateway, echoed by the kernel",
+        "a source of a gateway, copied by an imported table",
     ) + (OBJECTS_ONLY if "objects" in mode else ()):
         TestZebraRouteChoice.okfail("%s: %s" % (mode, case))
 

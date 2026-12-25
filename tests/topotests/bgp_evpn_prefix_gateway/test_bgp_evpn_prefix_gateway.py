@@ -464,6 +464,62 @@ def test_leaf_that_bgpd_does_not_see(fabric):
         _hide_from_bgpd(r1, None)
 
 
+def _marked(router, net):
+    "Whether zebra has net in vrf-blue as a route that may lead to a gateway."
+    shown = router.vtysh_cmd("show ip route vrf {} {} json".format(VRF, net))
+    for entry in json.loads(shown or "{}").get(net, []):
+        if entry.get("protocol") == "bgp" and entry.get("installed"):
+            return entry.get("gatewaySource", False)
+    return None
+
+
+def _answered(router, gateway):
+    "What zebra answered bgpd about the route to gateway in vrf-blue."
+    shown = router.vtysh_cmd("show bgp vrf {} nexthop json".format(VRF))
+    table = json.loads(shown).get(FAMILY[_version(gateway)], {})
+    entry = table.get(gateway + " evpn-gateway-ip", {})
+    return entry.get("resolvedPrefix"), entry.get("gatewaySource")
+
+
+@pytest.mark.parametrize("segment", [False, True], ids=["one-leaf", "segment"])
+def test_host_route_is_a_source(fabric, segment):
+    """The host route of a MAC/IP route may lead to a gateway, the same route of
+    an IP prefix route may not. zebra has the word with the route, bgpd with the
+    answer about the gateway, also when the word is all that changes."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateway, net = "10.20.0.17", "100.8.0.0/24"
+    route = gateway + "/32"
+    more = {}
+    if segment:
+        more["esi"] = SEGMENT
+        leaves.announce(
+            "a", [{"type": "segment", "esi": SEGMENT}], **{"esi-label": True}
+        )
+        leaves.announce("a", [{"type": "evi", "esi": SEGMENT, "l2vni": L2VNI}])
+    leaves.announce("a", [host(gateway, **more)])
+    leaves.announce("c", [prefix(net, gateway)])
+    _expect_kernel(r1, route, over_l3vni("a"), "host route")
+    ok, got = topotest.run_and_expect(
+        lambda: (_marked(r1, route), _answered(r1, gateway)),
+        (True, (route, "yes")),
+        count=30,
+        wait=1,
+    )
+    assert ok, "of a MAC/IP route: {}".format(got)
+
+    leaves.announce("a", [prefix(route)])
+    leaves.withdraw("a", [host(gateway, **more)])
+    ok, got = topotest.run_and_expect(
+        lambda: (_marked(r1, route), _answered(r1, gateway)[1]),
+        (False, None),
+        count=30,
+        wait=1,
+    )
+    assert ok, "of an IP prefix route: {}".format(got)
+    _expect_kernel(r1, route, over_l3vni("a"), "host route of an IP prefix route")
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()

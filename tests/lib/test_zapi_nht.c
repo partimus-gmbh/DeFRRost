@@ -115,7 +115,7 @@ static void requests(void)
 				ok = ok && length == stream_get_endp(s) &&
 				     length == stream_get_getp(s) &&
 				     marker == ZEBRA_HEADER_MARKER && version == ZSERV_VERSION &&
-				     version == 9 && vrf_id == 12 && command_read == command &&
+				     version == 10 && vrf_id == 12 && command_read == command &&
 				     connected == !!(f & 1) && resolve == !!(f & 2) &&
 				     safi == SAFI_UNICAST && family == p->family &&
 				     plen == p->prefixlen &&
@@ -216,7 +216,7 @@ static bool header_at(struct stream *s, size_t off, const struct zapi_nht_answer
 	for (int i = 0; i < 4; i++)
 		change = change << 8 | d[off + 10 + i];
 	return d[off] == want->flags && id == want->id && d[off + 9] == want->producer &&
-	       change == want->change &&
+	       change == want->change && d[off + 14] == want->source &&
 	       !memcmp(d + off + ZAPI_NHT_ANSWER_HEADER_SIZE, STREAM_DATA(t), stream_get_endp(t)) &&
 	       (size_t)(d[0] << 8 | d[1]) == len;
 }
@@ -265,7 +265,7 @@ static bool decodes(struct stream *s, const struct prefix *match,
 		return true;
 	if (!prefix_same(&m, match) || got.flags != want->flags || got.id != want->id ||
 	    got.producer != want->producer || got.change != want->change ||
-	    nhr.srte_color != today.srte_color)
+	    got.source != want->source || nhr.srte_color != today.srte_color)
 		return false;
 	if (nhr.type != today.type || nhr.instance != today.instance ||
 	    nhr.distance != today.distance || nhr.metric != today.metric ||
@@ -307,6 +307,7 @@ static void rib_answers(void)
 	re.metric = 20;
 	re.nhe = &nhe;
 	SET_FLAG(re.status, ROUTE_ENTRY_INSTALLED);
+	SET_FLAG(re.flags, ZEBRA_FLAG_GATEWAY_SOURCE);
 	rnh.node = rn;
 	rnh.safi = SAFI_UNICAST;
 	rnh.resolved_route = resolved;
@@ -321,6 +322,7 @@ static void rib_answers(void)
 			.flags = ZAPI_NHT_CONNECTED,
 			.id = rnh.id,
 			.change = rnh.change,
+			.source = ZAPI_NHT_SOURCE_YES,
 			.producer = c ? ZAPI_NHT_PRODUCER_POLICY_DOWN : ZAPI_NHT_PRODUCER_RIB,
 		};
 

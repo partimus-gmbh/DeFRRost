@@ -41,6 +41,7 @@
 
 #include "zebra/connected.h"
 #include "zebra/interface.h"
+#include "zebra/redistribute.h"
 #include "zebra/rib.h"
 #include "zebra/router-id.h"
 #include "zebra/rt.h"
@@ -1348,10 +1349,18 @@ static bool group_replaced_and_a_member_lost(void)
 /* A client that tracks the subject, and how often zebra answered it */
 static struct zserv tracker = { .proto = ZEBRA_ROUTE_BGP };
 static unsigned int answers;
+static struct zapi_nht_answer last_answer;
 
 int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
 {
-	answers += client == &tracker;
+	struct zapi_route route;
+	struct prefix match;
+
+	if (client == &tracker) {
+		answers++;
+		stream_set_getp(msg, ZEBRA_HEADER_SIZE);
+		assert(zapi_nexthop_update_decode(msg, &match, &route, &last_answer));
+	}
 	stream_free(msg);
 	return 0;
 }
@@ -1500,6 +1509,107 @@ static bool tracked_until_the_kept_route_goes(void)
 	zebra_remove_rnh_client(tracked(), &tracker);
 	route_goes(ZEBRA_ROUTE_BGP);
 	zrouter.zav.v6_rr_semantics = false;
+	return good;
+}
+
+/* the daemon's route with a word on whether it may lead to a gateway */
+static void daemon_marks(devices_t by, uint32_t session, uint32_t flags)
+{
+	struct nexthop_group nhg = {};
+	struct route_entry *re;
+
+	re = zebra_rib_route_entry_new(subject_vrf, ZEBRA_ROUTE_BGP, 0, flags, 0, SUBJECT_TABLE, 0,
+				       0, 20, 0);
+	re->session = session;
+	gateways_on(&nhg, by);
+	rib_add_multipath(afi, SAFI_UNICAST, &subject, NULL, re, &nhg, false, false);
+	nexthops_free(nhg.nexthop);
+}
+
+static bool told_is(enum zapi_nht_source want, const char *when)
+{
+	if (last_answer.source == want)
+		return true;
+	printf("  %s: source is to be %u, is %u\n", when, want, last_answer.source);
+	return false;
+}
+
+/* The mark of the route that the kernel has goes with each answer, also when it changes alone */
+static bool mark_is_told(void)
+{
+	bool good;
+
+	daemon_marks(DEVICE_BIT(A), 1, ZEBRA_FLAG_GATEWAY_SOURCE);
+	assert(rest());
+	tracking_starts();
+	good = told_is(ZAPI_NHT_SOURCE_YES, "marked");
+	daemon_marks(DEVICE_BIT(A), 1, 0);
+	good = rest() && good && answers == 1 && told_is(ZAPI_NHT_SOURCE_NO, "not marked");
+	daemon_marks(DEVICE_BIT(A), 1, ZEBRA_FLAG_GATEWAY_SOURCE);
+	good = rest() && good && answers == 2 && told_is(ZAPI_NHT_SOURCE_YES, "marked again");
+	/* the next hops did not change */
+	good = good && tracked()->change == last_answer.change;
+	route_goes(ZEBRA_ROUTE_BGP);
+	good = good && told_is(ZAPI_NHT_SOURCE_NO, "no route");
+	/* what the kernel has at zebra's start */
+	daemon_marks(DEVICE_BIT(A), RIB_SESSION_KERNEL, 0);
+	good = rest() && good && told_is(ZAPI_NHT_SOURCE_UNKNOWN, "read from the kernel");
+	zebra_remove_rnh_client(tracked(), &tracker);
+	route_goes(ZEBRA_ROUTE_BGP);
+	return good;
+}
+
+/* the entry that the kernel's echo of a route by these devices leaves */
+static enum zapi_nht_source mark_behind_an_echo(devices_t by)
+{
+	enum zapi_nht_source source;
+
+	zrouter.zav.asic_offloaded = true;
+	daemon_marks(by, RIB_SESSION_KERNEL, ZEBRA_FLAG_SELFROUTE | ZEBRA_FLAG_OFFLOADED);
+	assert(rest() && entry());
+	zrouter.zav.asic_offloaded = false;
+	source = zebra_rnh_source(entry());
+	route_goes(ZEBRA_ROUTE_BGP);
+	return source;
+}
+
+/*
+ * An echo takes the place of the entry it is of, and has its mark. Another
+ * entry can have come since: what is echoed is of nobody knows which mark then.
+ */
+static bool mark_of_an_echo(void)
+{
+	bool good;
+
+	daemon_marks(DEVICE_BIT(A), 1, ZEBRA_FLAG_GATEWAY_SOURCE);
+	assert(rest());
+	good = mark_behind_an_echo(DEVICE_BIT(A)) == ZAPI_NHT_SOURCE_YES;
+	daemon_marks(DEVICE_BIT(A), 1, 0);
+	assert(rest());
+	good = mark_behind_an_echo(DEVICE_BIT(A)) == ZAPI_NHT_SOURCE_NO && good;
+	daemon_marks(DEVICE_BIT(B), 1, ZEBRA_FLAG_GATEWAY_SOURCE);
+	assert(rest());
+	return mark_behind_an_echo(DEVICE_BIT(A)) == ZAPI_NHT_SOURCE_UNKNOWN && good;
+}
+
+/* The copy that an imported table makes of a route is no source, in no VRF */
+static bool mark_stays_out_of_a_copy(void)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(subject_vrf);
+	struct route_entry *re;
+	bool good = false;
+
+	daemon_marks(DEVICE_BIT(A), 1, ZEBRA_FLAG_GATEWAY_SOURCE);
+	assert(rest());
+	assert(!zebra_add_import_table_entry(zvrf, SAFI_UNICAST, node(), entry(), NULL));
+	assert(rest());
+	RNODE_FOREACH_RE (node(), re)
+		if (re->type == ZEBRA_ROUTE_TABLE)
+			good = zebra_rnh_source(re) == ZAPI_NHT_SOURCE_NO;
+	RNODE_FOREACH_RE (node(), re)
+		if (re->type == ZEBRA_ROUTE_TABLE)
+			SET_FLAG(re->status, ROUTE_ENTRY_REMOVED);
+	route_goes(ZEBRA_ROUTE_BGP);
 	return good;
 }
 
@@ -1966,6 +2076,10 @@ static void every_case(const char *mode)
 	     map_changes_while_queued(ZEBRA_ROUTE_STATIC));
 	says(mode, "lost in the kernel while a new one waits", lost_while_queued());
 	says(mode, "a refused replacement for who tracks it", tracked_over_a_refused_route());
+	says(mode, "a source of a gateway for who tracks it", mark_is_told());
+	says(mode, "a source of a gateway, echoed by the kernel", mark_of_an_echo());
+	says(mode, "a source of a gateway, copied by an imported table",
+	     mark_stays_out_of_a_copy());
 	/* a daemon's group is an object */
 	if (!kernel.objects)
 		return;
