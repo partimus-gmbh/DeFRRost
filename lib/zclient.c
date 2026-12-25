@@ -5077,21 +5077,17 @@ enum zclient_send_status zclient_send_opaque(struct zclient *zclient,
 	struct stream *s;
 	uint16_t flags = 0;
 
-	/* Check buffer size */
-	if (STREAM_SIZE(zclient->obuf) <
-	    (ZEBRA_HEADER_SIZE + sizeof(type) + datasize))
-		return ZCLIENT_SEND_FAILURE;
-
 	s = zclient->obuf;
 
 	zapi_opaque_init(zclient, type, flags);
+	stream_bound_begin(s, ZAPI_MESSAGE_MAX);
 
 	/* Send opaque data */
 	if (datasize > 0)
 		stream_write(s, data, datasize);
 
-	/* Put length into the header at the start of the stream. */
-	stream_putw_at(s, 0, stream_get_endp(s));
+	if (zapi_message_end(s, ZEBRA_OPAQUE_MESSAGE) < 0)
+		return ZCLIENT_SEND_FAILURE;
 
 	return zclient_send_message(zclient);
 }
@@ -5109,24 +5105,20 @@ zclient_send_opaque_unicast(struct zclient *zclient, uint32_t type,
 	struct stream *s;
 	uint16_t flags = 0;
 
-	/* Check buffer size */
-	if (STREAM_SIZE(zclient->obuf) <
-	    (ZEBRA_HEADER_SIZE + sizeof(struct zapi_opaque_msg) + datasize))
-		return ZCLIENT_SEND_FAILURE;
-
 	s = zclient->obuf;
 
 	/* Common init */
 	if (zapi_opaque_unicast_init(zclient, type, flags, proto, instance, session_id) ==
 	    ZCLIENT_SEND_FAILURE)
 		return ZCLIENT_SEND_FAILURE;
+	stream_bound_begin(s, ZAPI_MESSAGE_MAX);
 
 	/* Send opaque data */
 	if (datasize > 0)
 		stream_write(s, data, datasize);
 
-	/* Put length into the header at the start of the stream. */
-	stream_putw_at(s, 0, stream_get_endp(s));
+	if (zapi_message_end(s, ZEBRA_OPAQUE_MESSAGE) < 0)
+		return ZCLIENT_SEND_FAILURE;
 
 	return zclient_send_message(zclient);
 }
