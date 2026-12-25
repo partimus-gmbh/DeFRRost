@@ -3251,9 +3251,27 @@ const struct lyd_node *bgp_model_underlay_bgp(const struct lyd_node *node)
 	return vrf ? bgp_model_tenant_bgp(vrf) : NULL;
 }
 
+/* Whether the vrf entry of inst (the BGP of an entry) is of type one or two. */
+static bool instance_type_is(const struct lyd_node *inst, const char *one, const char *two)
+{
+	const struct lyd_node *vrf = lyd_parent(inst);
+	const char *type = yang_dnode_exists(vrf, "type") ? yang_dnode_get_string(vrf, "type")
+							  : "plain";
+
+	return !strcmp(type, one) || !strcmp(type, two);
+}
+
 bool bgp_model_is_underlay(const struct lyd_node *inst)
 {
 	if (!strcmp(inst->schema->name, "view"))
+		return false;
+	/*
+	 * The model lets a domain name an entry of these types alone, so an
+	 * entry of another type has the answer in itself. The domain and the
+	 * entry it names are found by a walk over the top level of the tree,
+	 * which a tenant must not cost.
+	 */
+	if (!is_vrf_default(lyd_parent(inst)) && !instance_type_is(inst, "underlay", "shared"))
 		return false;
 	return lyd_parent(inst) == bgp_model_underlay(inst);
 }
@@ -4223,16 +4241,6 @@ static int vpn_import_validate(const struct lyd_node *tree, char *errmsg, size_t
 	}
 	bgp_model_vpn_sources_free(&sources);
 	return ret;
-}
-
-/* Whether the vrf entry of inst (the BGP of an entry) is of type one or two. */
-static bool instance_type_is(const struct lyd_node *inst, const char *one, const char *two)
-{
-	const struct lyd_node *vrf = lyd_parent(inst);
-	const char *type = yang_dnode_exists(vrf, "type") ? yang_dnode_get_string(vrf, "type")
-							  : "plain";
-
-	return !strcmp(type, one) || !strcmp(type, two);
 }
 
 /*

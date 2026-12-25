@@ -544,7 +544,11 @@ extern unsigned int bgp_model_instance_kind(const struct lyd_node *inst);
  */
 extern const struct lyd_node *bgp_model_underlay(const struct lyd_node *node);
 extern const struct lyd_node *bgp_model_underlay_bgp(const struct lyd_node *node);
-/* Whether inst (as bgp_model_instance_kind()) is the BGP of the underlay vrf. */
+/*
+ * Whether inst (as bgp_model_instance_kind()) is the BGP of the underlay vrf.
+ * Asked for every instance: one of type plain or tenant has the answer in its
+ * own entry.
+ */
 extern bool bgp_model_is_underlay(const struct lyd_node *inst);
 
 /*
