@@ -1778,10 +1778,6 @@ static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
 	case DPLANE_OP_ADDR_UNINSTALL:
 		return netlink_put_address_update_msg(bth, ctx);
 
-	case DPLANE_OP_MAC_INSTALL:
-	case DPLANE_OP_MAC_DELETE:
-		return netlink_put_mac_update_msg(bth, ctx);
-
 	case DPLANE_OP_NH_FDB_INSTALL:
 	case DPLANE_OP_NH_FDB_DELETE:
 		return netlink_put_nh_fdb_update_msg(bth, ctx);
@@ -1827,6 +1823,9 @@ static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
 	case DPLANE_OP_FDB_DEV_SET:
 	case DPLANE_OP_INTF_PROTODOWN_READ:
 	case DPLANE_OP_FDB_BR_SET:
+	/* news for a remote FIB: the kernel's rows have the two above */
+	case DPLANE_OP_MAC_INSTALL:
+	case DPLANE_OP_MAC_DELETE:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TC_FILTER_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:

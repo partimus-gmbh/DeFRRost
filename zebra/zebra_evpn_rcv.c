@@ -366,10 +366,11 @@ static enum zebra_evpn_rcv_reason zebra_evpn_rcv_classify(struct zebra_evpn *zev
 	*quiet = false;
 	*ifname = NULL;
 	/*
-	 * A MAC whose bridge entry this node holds for a set: the peer serves
-	 * the same set, also before the engine holds the MAC.
+	 * A MAC that this node announces for a set: the peer serves the same
+	 * set. Up to then the peer's route is let in. Its row waits beneath the
+	 * bridge's own entry, and is at hand when the set gives the MAC up.
 	 */
-	if (delivery == ZSVC_MAC_ENTRY || delivery == ZSVC_MAC_READY) {
+	if (delivery == ZSVC_MAC_READY) {
 		*quiet = true;
 		return ZEBRA_EVPN_RCV_UNIQUE_MAC;
 	}

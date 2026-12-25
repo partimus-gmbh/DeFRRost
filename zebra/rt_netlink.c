@@ -4284,25 +4284,19 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data, size
 			  ? RTM_NEWNEIGH : RTM_DELNEIGH;
 
 	update_flags = dplane_ctx_mac_get_update_flags(ctx);
-	if (update_flags & DPLANE_MAC_REMOTE) {
-		flags = NTF_MASTER | NTF_SELF;
-		state = NUD_REACHABLE;
-		if (dplane_ctx_mac_is_sticky(ctx)) {
-			/* NUD_NOARP prevents the entry from expiring */
-			state |= NUD_NOARP;
-			/* sticky the entry from moving */
-			flags |= NTF_STICKY;
-		} else {
-			flags |= NTF_EXT_LEARNED;
-		}
-		if (update_flags & DPLANE_MAC_SELF_ONLY)
-			flags &= ~NTF_MASTER;
+	assert(update_flags & DPLANE_MAC_REMOTE);
+	flags = NTF_MASTER | NTF_SELF;
+	state = NUD_REACHABLE;
+	if (dplane_ctx_mac_is_sticky(ctx)) {
+		/* NUD_NOARP prevents the entry from expiring */
+		state |= NUD_NOARP;
+		/* sticky the entry from moving */
+		flags |= NTF_STICKY;
 	} else {
-		/* bridge fdb add MAC dev BRIDGE self local [vlan VID] */
-		assert(update_flags & DPLANE_MAC_BRIDGE_LOCAL);
-		flags = NTF_SELF;
-		state = NUD_PERMANENT;
+		flags |= NTF_EXT_LEARNED;
 	}
+	if (update_flags & DPLANE_MAC_SELF_ONLY)
+		flags &= ~NTF_MASTER;
 
 	nhg_id = dplane_ctx_mac_get_nhg_id(ctx);
 	vtep_ip = *(dplane_ctx_mac_get_vtep_ip(ctx));
@@ -4317,13 +4311,12 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data, size
 		else
 			vid_buf[0] = '\0';
 
-		zlog_debug("Tx %s family %s IF %s(%u)%s %sMAC %pEA dst %pIA nhg %u%s%s%s seq %d",
+		zlog_debug("Tx %s family %s IF %s(%u)%s %sMAC %pEA dst %pIA nhg %u%s%s seq %d",
 			   nl_msg_type_to_str(cmd), nl_family_to_str(AF_BRIDGE),
 			   dplane_ctx_get_ifname(ctx), dplane_ctx_get_ifindex(ctx), vid_buf,
 			   dplane_ctx_mac_is_sticky(ctx) ? "sticky " : "", mac, &vtep_ip, nhg_id,
 			   (update_flags & DPLANE_MAC_REMOTE) ? " rem" : "",
 			   (update_flags & DPLANE_MAC_SELF_ONLY) ? " self_only" : "",
-			   (update_flags & DPLANE_MAC_BRIDGE_LOCAL) ? " bridge_local" : "",
 			   /* netlink_batch_add_msg() stamps this seq on the
 			    * message, so a kernel error for it can be matched
 			    * to this line (the kernel text carries no MAC).
@@ -4773,23 +4766,6 @@ static ssize_t netlink_neigh_msg_encoder(struct zebra_dplane_ctx *ctx,
 	return ret;
 }
 
-/*
- * Update MAC, using dataplane context object.
- */
-
-/* the bridge's own entry of a gateway: a MAC's other rows have kernel_fdb_set() */
-static ssize_t netlink_macfdb_kernel_encoder(struct zebra_dplane_ctx *ctx, void *data,
-					     size_t datalen)
-{
-	return netlink_macfdb_update_ctx(ctx, data, datalen);
-}
-
-enum netlink_msg_status netlink_put_mac_update_msg(struct nl_batch *bth,
-						   struct zebra_dplane_ctx *ctx)
-{
-	return netlink_batch_add_msg(bth, ctx, netlink_macfdb_kernel_encoder, false);
-}
-
 enum netlink_msg_status
 netlink_put_neigh_update_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
 {
@@ -5182,6 +5158,7 @@ static size_t netlink_fdb_br_encode(const struct dplane_fdb_br *br, enum zfdb_br
 {
 	const struct zfdb_br_row *put = &br->op.put;
 	struct ndmsg *ndm = NLMSG_DATA(&req->n);
+	bool entry;
 
 	memset(req, 0, sizeof(*req));
 	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(*ndm));
@@ -5198,8 +5175,10 @@ static size_t netlink_fdb_br_encode(const struct dplane_fdb_br *br, enum zfdb_br
 		return req->n.nlmsg_len;
 	}
 
-	ndm->ndm_ifindex = br->op.port;
-	ndm->ndm_flags = br->op.port == br->key.ifindex ? NTF_SELF : NTF_MASTER;
+	/* the bridge's own entry is one of the bridge as a device */
+	entry = msg == ZFDB_BR_MSG_PUT ? put->on_bridge : br->op.port == br->key.ifindex;
+	ndm->ndm_ifindex = entry ? br->key.ifindex : br->op.port;
+	ndm->ndm_flags = entry ? NTF_SELF : NTF_MASTER;
 	if (!nl_attr_put8(&req->n, sizeof(*req), NDA_PROTOCOL, RTPROT_ZEBRA))
 		return 0;
 	if (msg == ZFDB_BR_MSG_DELETE) {
@@ -5209,7 +5188,8 @@ static size_t netlink_fdb_br_encode(const struct dplane_fdb_br *br, enum zfdb_br
 
 	req->n.nlmsg_type = RTM_NEWNEIGH;
 	req->n.nlmsg_flags |= NLM_F_CREATE | NLM_F_REPLACE;
-	ndm->ndm_state = NUD_REACHABLE | (put->state == ZFDB_BR_ROW_STATIC ? NUD_NOARP : 0);
+	ndm->ndm_state = entry ? NUD_PERMANENT
+			       : NUD_REACHABLE | (put->state == ZFDB_BR_ROW_STATIC ? NUD_NOARP : 0);
 	ndm->ndm_flags |= (put->sticky ? NTF_STICKY : 0) |
 			  (put->extern_learn ? NTF_EXT_LEARNED : 0);
 	if (put->watched &&
@@ -5303,6 +5283,8 @@ ssize_t netlink_fdb_br_say_encode(const struct dplane_fdb_br *br, const struct z
 {
 	const struct zfdb_br_told *row = &say->row;
 	bool net = row->what == ZFDB_BR_NET;
+	/* the bridge's own entry has neither marks nor a port */
+	bool own = row->what == ZFDB_BR_OWN;
 	/* a delete names no mark and no group, and on a port no address */
 	bool sticky = say->install && net && row->sticky;
 	bool is_static = say->install && !net && say->is_static;
@@ -5318,16 +5300,18 @@ ssize_t netlink_fdb_br_say_encode(const struct dplane_fdb_br *br, const struct z
 	n->nlmsg_type = say->install ? RTM_NEWNEIGH : RTM_DELNEIGH;
 	n->nlmsg_flags = NLM_F_REQUEST | (say->install ? NLM_F_CREATE | NLM_F_REPLACE : 0);
 	ndm->ndm_family = AF_BRIDGE;
-	ndm->ndm_ifindex = row->port;
-	ndm->ndm_state = NUD_REACHABLE | (sticky || is_static ? NUD_NOARP : 0);
-	ndm->ndm_flags = (say->bridge ? NTF_MASTER : 0) | (say->device ? NTF_SELF : 0);
+	ndm->ndm_ifindex = own ? br->key.ifindex : row->port;
+	ndm->ndm_state = own ? NUD_PERMANENT
+			     : NUD_REACHABLE | (sticky || is_static ? NUD_NOARP : 0);
+	ndm->ndm_flags = own ? NTF_SELF
+			     : (say->bridge ? NTF_MASTER : 0) | (say->device ? NTF_SELF : 0);
 	if (net)
 		ndm->ndm_flags |= sticky ? NTF_STICKY : NTF_EXT_LEARNED;
 
 	if (!nl_attr_put8(n, datalen, NDA_PROTOCOL, RTPROT_ZEBRA) ||
 	    !nl_attr_put(n, datalen, NDA_LLADDR, &br->key.mac, ETH_ALEN))
 		return 0;
-	if ((!net || say->clears) &&
+	if (((!net && !own) || say->clears) &&
 	    !netlink_fdb_put_activity(n, datalen,
 				      (is_static || inactive ? FDB_NOTIFY_BIT : 0) |
 					      (inactive ? FDB_NOTIFY_INACTIVE_BIT : 0)))

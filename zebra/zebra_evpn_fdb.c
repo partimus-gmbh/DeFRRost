@@ -425,8 +425,6 @@ static void dev_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zf
 
 	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
 		ev.wish = calls->wish(table->arg, &entry->key);
-	if (kind == ZFDB_EV_SEND && calls->asleep)
-		ev.asleep = calls->asleep(table->arg, &entry->key);
 	zfdb_table_step(table, entry, &ev.base, &todo);
 	if (todo.send)
 		zfdb_table_queued(table, entry,

@@ -2400,7 +2400,7 @@ static void tag_route(int n, int routed)
 	free_results(r, n);
 }
 
-/* The services' bridge-local entry, news for a remote FIB and a kernel FDB notification: no class */
+/* News for a remote FIB and a kernel FDB notification: no class */
 static void untagged_mac_results(void)
 {
 	struct zebra_dplane_ctx *notif = dplane_ctx_alloc();
@@ -2408,11 +2408,9 @@ static void untagged_mac_results(void)
 	tag_class();
 	fk_clear(fk_default);
 	tag_ngot = 0;
-	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac, 77) ==
-	       ZEBRA_DPLANE_REQUEST_QUEUED);
 	assert(dplane_rem_mac_net_del(&tag_vxlan, &tag_br, &tag_mac, 9, &tag_vtep) ==
 	       ZEBRA_DPLANE_REQUEST_QUEUED);
-	tag_route(2, 0);
+	tag_route(1, 0);
 	/* a notification is built from a fresh context, as netlink parsing does */
 	dplane_ctx_set_op(notif, DPLANE_OP_NEIGH_INSTALL);
 	assert(!zevpn_req_route(notif));
@@ -4531,34 +4529,30 @@ static void fdb_dev_order(void)
 {
 	static const uint16_t types[] = {
 		RTM_NEWTFILTER,				    /* the gate */
-		RTM_NEWNEXTHOP, RTM_NEWNEIGH,		    /* a group, the bridge's row */
+		RTM_NEWNEXTHOP,				    /* a group */
 		RTM_NEWNEIGH,	RTM_GETNEIGH, RTM_NEWNEIGH, /* an operation */
 		RTM_GETNEIGH,				    /* the table */
-		RTM_DELNEXTHOP, RTM_NEWNEIGH,		    /* a group, the bridge's row */
+		RTM_DELNEXTHOP,				    /* a group */
 		RTM_DELNEIGH,				    /* an operation */
 	};
 	static const struct fdb_word words[] = { { EEXIST }, { 0, fdb_row_address }, { 0 }, { 0 } };
 	const struct zfdb_dev_wish a = fdb_wish_address("10.0.0.3"), none = {};
 	const struct fk_msg *log = fk[FK_OUT].log;
-	struct zebra_dplane_ctx *r[8];
+	struct zebra_dplane_ctx *r[6];
 
 	fdb_reset(words, array_size(words));
 	gate_hold();
 	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac, 0) ==
-	       ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_send(&a, false, 1);
 	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac, 0) ==
-	       ZEBRA_DPLANE_REQUEST_QUEUED);
 	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_send(&none, true, 2);
 	gate_open();
-	take_results(r, 8);
+	take_results(r, 6);
 	assert(fk[FK_OUT].nlog == array_size(types));
 	for (size_t i = 0; i < array_size(types); i++)
 		assert(log[i].type == types[i]);
-	free_results(r, 8);
+	free_results(r, 6);
 }
 
 /*
@@ -4777,17 +4771,6 @@ static void fdb_many_neigh(uint8_t mac)
 	       ZEBRA_DPLANE_REQUEST_QUEUED);
 }
 
-/* The bridge's own entry of a gateway */
-static void fdb_many_bridge(uint8_t mac, bool add)
-{
-	struct ethaddr addr = fdb_key.mac;
-
-	addr.octet[5] = mac;
-	assert(dplane_bridge_local_mac_update(add ? DPLANE_OP_MAC_INSTALL : DPLANE_OP_MAC_DELETE,
-					      &tag_br, 10, &addr,
-					      0) == ZEBRA_DPLANE_REQUEST_QUEUED);
-}
-
 /* How the operation on the MAC ended, which has one result among the n */
 static enum zfdb_dev_outcome fdb_many_outcome(struct zebra_dplane_ctx **r, int n, uint8_t mac)
 {
@@ -4911,30 +4894,15 @@ static void fdb_dev_together_order(void)
 	gate_hold();
 	fdb_many_send(1, 3, false);
 	fdb_many_send(2, 3, false);
-	fdb_many_bridge(1, true);
 	fdb_many_send(1, 0, false);
 	gate_open();
-	take_results(r, 5);
-	assert(fdb_nmany == 5);
+	take_results(r, 4);
+	assert(fdb_nmany == 4);
 	assert(m[0].mac == 1 && m[1].mac == 2 && m[0].send == m[1].send);
-	assert(m[2].other && m[2].send > m[1].send);
-	assert(m[3].mac == 1 && m[3].type == RTM_GETNEIGH && m[4].type == RTM_DELNEIGH);
+	assert(m[2].send > m[1].send);
+	assert(m[2].mac == 1 && m[2].type == RTM_GETNEIGH && m[3].type == RTM_DELNEIGH);
 	assert(!fdb_macs[1].vtep && fdb_macs[2].vtep == 3);
-	free_results(r, 5);
-
-	/* the bridge's rows go first where they were queued first */
-	fdb_many_reset();
-	fdb_macs[1].vtep = fdb_macs[2].vtep = 3;
-	gate_hold();
-	fdb_many_bridge(1, false);
-	fdb_many_bridge(2, false);
-	fdb_many_send(1, 0, true);
-	fdb_many_send(2, 0, true);
-	gate_open();
-	take_results(r, 5);
-	assert(fdb_nmany == 4 && m[0].other && m[1].other && !m[2].other && !m[3].other);
-	assert(m[2].send == m[3].send);
-	free_results(r, 5);
+	free_results(r, 4);
 
 	/* a neighbor is passed */
 	fdb_many_reset();
@@ -4947,33 +4915,20 @@ static void fdb_dev_together_order(void)
 	assert(fdb_nmany == 3 && m[0].send == m[1].send && !m[1].other && m[2].other);
 	free_results(r, 4);
 
-	/* an entry of the bridge is not */
-	fdb_many_reset();
-	gate_hold();
-	fdb_many_send(1, 3, false);
-	fdb_many_bridge(1, true);
-	fdb_many_send(2, 3, false);
-	gate_open();
-	take_results(r, 4);
-	assert(fdb_nmany == 3 && !m[0].other && m[1].other && !m[2].other);
-	assert(m[0].send < m[1].send && m[1].send < m[2].send);
-	free_results(r, 4);
-
 	/* a group passes no operation and is passed by none */
 	fdb_many_reset();
 	fdb_macs[1].vtep = 2;
 	gate_hold();
 	fdb_many_send(1, 0, true);
-	fdb_many_bridge(1, true);
 	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_many_send(2, 3, false);
 	gate_open();
-	take_results(r, 5);
-	assert(fk[FK_OUT].nlog == 5);
-	assert(log[1].type == RTM_DELNEIGH && log[2].type == RTM_NEWNEIGH);
-	assert(log[3].type == RTM_DELNEXTHOP && log[4].type == RTM_NEWNEIGH);
+	take_results(r, 4);
+	assert(fk[FK_OUT].nlog == 4);
+	assert(log[1].type == RTM_DELNEIGH && log[2].type == RTM_DELNEXTHOP);
+	assert(log[3].type == RTM_NEWNEIGH);
 	assert(fdb_macs[2].vtep == 3);
-	free_results(r, 5);
+	free_results(r, 4);
 }
 
 static bool fail_puts(const struct nlmsghdr *h)
@@ -5161,6 +5116,10 @@ enum fib_word {
 	FIB_PORT_AGES,
 	FIB_PORT_AGES_INACTIVE,
 	FIB_PORT_GONE,
+	/* the bridge's own entry of a gateway's MAC */
+	FIB_ENTRY,
+	FIB_ENTRY_NO_VLAN,
+	FIB_ENTRY_GONE,
 	FIB_WORDS,
 };
 
@@ -5199,6 +5158,12 @@ static const char *const fib_bytes[FIB_WORDS] = {
 		"640000001c000105000000000000000007000000150000000200040005000c000b0000000a000200020000000901000010000e800500010003000000040002001400010000000000000000000000000000000000060005000a0000000800090016000000",
 	[FIB_PORT_GONE] =
 		"640000001d000100000000000000000007000000150000000200040005000c000b0000000a000200020000000901000010000e800500010000000000040002001400010000000000000000000000000000000000060005000a0000000800090016000000",
+	[FIB_ENTRY] =
+		"540000001c000105000000000000000007000000160000008000020005000c000b0000000a00020002000000090100001400010000000000000000000000000000000000060005000a0000000800090016000000",
+	[FIB_ENTRY_NO_VLAN] =
+		"4c0000001c000105000000000000000007000000160000008000020005000c000b0000000a000200020000000901000014000100000000000000000000000000000000000800090016000000",
+	[FIB_ENTRY_GONE] =
+		"540000001d000100000000000000000007000000160000008000020005000c000b0000000a00020002000000090100001400010000000000000000000000000000000000060005000a0000000800090016000000",
 };
 
 static void fib_compare(size_t word, const void *data, size_t len)
@@ -5306,7 +5271,7 @@ static uint16_t br_note(const struct nlmsghdr *h)
 	       (ndm->ndm_ifindex == 22 ? NTF_SELF : NTF_MASTER));
 	assert(!!(h->nlmsg_flags & NLM_F_CREATE) == put &&
 	       !!(h->nlmsg_flags & NLM_F_REPLACE) == put);
-	assert(!!(ndm->ndm_state & NUD_REACHABLE) == put);
+	assert(!!(ndm->ndm_state & (NUD_REACHABLE | NUD_PERMANENT)) == put);
 	if (tb[NDA_FDB_EXT_ATTRS]) {
 		netlink_parse_rtattr_nested(nfea, NFEA_MAX, tb[NDA_FDB_EXT_ATTRS]);
 		assert(put && nfea[NFEA_ACTIVITY_NOTIFY] && nfea[NFEA_DONT_REFRESH]);
@@ -5314,7 +5279,8 @@ static uint16_t br_note(const struct nlmsghdr *h)
 		assert(notify & FDB_NOTIFY_BIT);
 	}
 	snprintfrr(br_asked + strlen(br_asked), sizeof(br_asked) - strlen(br_asked),
-		   "%s p%d v%u%s%s%s%s%s, ", put ? "put" : "del", ndm->ndm_ifindex, vlan,
+		   "%s p%d v%u%s%s%s%s%s%s, ", put ? "put" : "del", ndm->ndm_ifindex, vlan,
+		   ndm->ndm_state & NUD_PERMANENT ? " local" : "",
 		   ndm->ndm_state & NUD_NOARP ? " static" : "",
 		   ndm->ndm_flags & NTF_STICKY ? " sticky" : "",
 		   ndm->ndm_flags & NTF_EXT_LEARNED ? " learned" : "", notify ? " watched" : "",
@@ -5468,6 +5434,25 @@ static void fdb_br_messages(void)
 		  { { .row = { .port = 7, .state = ZFDB_BR_ROW_LOCAL } } },
 		  "look v10, ",
 		  ZFDB_BR_REFUSED },
+		/* a gateway set asks for it, or gives it up */
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 }, .gateway = ZFDB_GW_ASK_ON },
+		  { { 0 } },
+		  "put p22 v10 local, ",
+		  ZFDB_BR_OWN_ENTRY },
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21 }, .gateway = ZFDB_GW_ASK_ON },
+		  { { EINVAL }, { ENOENT }, { 0 } },
+		  "put p22 v10 local, look v10, put p21 v10 learned, ",
+		  ZFDB_BR_STANDS },
+		{ { .wish = { .want = ZFDB_BR_NET, .port = 21, .sticky = true },
+		    .gateway = ZFDB_GW_ASK_OFF },
+		  { { .row = { .port = 22, .state = ZFDB_BR_ROW_LOCAL } }, { 0 } },
+		  "look v10, put p21 v10 static sticky, ",
+		  ZFDB_BR_STANDS },
+		{ { .gateway = ZFDB_GW_ASK_OFF },
+		  { { .row = { .port = 22, .state = ZFDB_BR_ROW_LOCAL } }, { 0 } },
+		  "look v0, del p22 v0, ",
+		  ZFDB_BR_NO_ROW,
+		  .no_vlan = true },
 		/* on a port, with and without a VLAN */
 		{ { .wish = { .want = ZFDB_BR_ACCESS, .port = 7 } },
 		  { { .row = host }, { 0 } },
@@ -5662,8 +5647,7 @@ static void br_many_is(const char *want)
 
 /*
  * Operations of both kinds go to the kernel together, those on the devices'
- * rows in front. One that may touch the row of another one, and one behind
- * an entry of the bridge itself, begins anew.
+ * rows in front. One that may touch the row of another one begins anew.
  */
 static void fdb_br_together(void)
 {
@@ -5731,18 +5715,17 @@ static void fdb_br_together(void)
 	br_many_is("d1+ b1? b1+ d1-");
 	free_results(r, 4);
 
-	/* a neighbor is passed, an entry of a gateway is not and passes none */
+	/* a neighbor is passed, the row of the same MAC is not */
 	fdb_many_reset();
 	gate_hold();
 	br_many_send(1, 10);
 	fdb_many_neigh(5);
 	br_many_send(2, 10);
-	fdb_many_bridge(1, true);
 	br_many_send(1, 10);
 	gate_open();
-	take_results(r, 6);
-	br_many_is("b1?b2? b1+b2+ b5+b1+ b1? b1+");
-	free_results(r, 6);
+	take_results(r, 5);
+	br_many_is("b1?b2? b1+b2+ b5+ b1? b1+");
+	free_results(r, 5);
 
 	/* the answer to the second look is lost: the first one goes on */
 	fdb_many_reset();
@@ -5845,6 +5828,8 @@ static void fib_br_words(void)
 				   group = { .to = ZFDB_DEV_TO_GROUP, .group = 77 };
 	const struct zfdb_br_told nothing = {}, port = { .what = ZFDB_BR_ACCESS, .port = 21 };
 	const struct zfdb_br_told net = { .what = ZFDB_BR_NET, .port = 21, .vni = 9, .to = v4 };
+	const struct zfdb_br_told own = { .what = ZFDB_BR_OWN };
+	const struct zfdb_br_wish entry = { .want = ZFDB_BR_OWN };
 	struct zfdb_br_told net_v6 = net, net_group = net, net_sticky = net;
 	const struct zfdb_br_wish to = { .want = ZFDB_BR_NET, .port = 21, .vni = 9, .to = v4 };
 	const struct zfdb_br_wish none = {}, on = { .want = ZFDB_BR_ACCESS, .port = 21 },
@@ -5878,6 +5863,12 @@ static void fib_br_words(void)
 		{ &port, &host, .n = 1, .say = { FIB_PORT_AGES } },
 		{ &port, &host_inactive, .n = 1, .say = { FIB_PORT_AGES_INACTIVE } },
 		{ &port, &none, .n = 1, .say = { FIB_PORT_GONE } },
+		{ &nothing, &entry, .n = 1, .say = { FIB_ENTRY } },
+		{ &nothing, &entry, .no_vlan = true, .n = 1, .say = { FIB_ENTRY_NO_VLAN } },
+		{ &net, &entry, .n = 2, .say = { FIB_NET_GONE, FIB_ENTRY } },
+		{ &port, &entry, .n = 2, .say = { FIB_PORT_GONE, FIB_ENTRY } },
+		{ &own, &to, .n = 2, .say = { FIB_ENTRY_GONE, FIB_NET } },
+		{ &own, &none, .n = 1, .say = { FIB_ENTRY_GONE } },
 	};
 	bool said[FIB_WORDS] = {};
 
@@ -5920,6 +5911,8 @@ static enum {
 	FRONT_SKIP_ENDS,
 } front;
 static int behind;
+/* so many passes of the pthread take longer than its share of the time */
+static _Atomic int front_slow;
 
 static bool front_skips_end(struct zebra_dplane_ctx *ctx)
 {
@@ -5934,6 +5927,10 @@ static int front_process(struct zebra_dplane_provider *prov)
 {
 	struct zebra_dplane_ctx *ctx;
 
+	if (front_slow) {
+		front_slow--;
+		usleep(2 * EVENT_YIELD_TIME_SLOT);
+	}
 	while ((ctx = dplane_provider_dequeue_in_ctx(prov))) {
 		if (front == FRONT_SKIP || (front == FRONT_SKIP_ENDS && front_skips_end(ctx)))
 			dplane_ctx_set_skip_kernel(ctx);
@@ -6050,8 +6047,7 @@ static void fdb_dev_other_providers(void)
 		behind = 0;
 		fdb_reset(i ? refused : taken, i ? 2 : 1);
 		fdb_send(&a, false, 1);
-		assert(dplane_bridge_local_mac_update(DPLANE_OP_MAC_INSTALL, &tag_br, 10, &tag_mac,
-						      0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		fdb_many_neigh(5);
 		take_results(r, 2);
 		assert(behind == (i ? 1 : 2));
 		free_results(r, 2);
@@ -6069,6 +6065,24 @@ static void fdb_dev_other_providers(void)
 		free_results(r, 1);
 	}
 	front = FRONT_PASS;
+}
+
+/* What is done is answered in its own pass, also when each pass is a slow one. */
+static void slow_passes_answer(void)
+{
+	static const struct fdb_word taken[] = { { 0 } };
+	const struct zfdb_dev_wish a = fdb_wish_address("10.0.0.3");
+	struct zebra_dplane_ctx *r[1];
+
+	fdb_reset(taken, 1);
+	front_slow = 10;
+	fdb_send(&a, false, 1);
+	take_results(r, 1);
+	assert(dplane_ctx_get_fdb_dev(r[0])->result.outcome == ZFDB_DEV_STANDS);
+	/* one can have begun before the operation came */
+	assert(front_slow >= 8);
+	front_slow = 0;
+	free_results(r, 1);
 }
 
 /*
@@ -6500,6 +6514,7 @@ static const struct {
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },
+	{ "slow_passes_answer", slow_passes_answer },
 	{ "fdb_dev_skipped_order", fdb_dev_skipped_order },
 	{ "fdb_br_other_providers", fdb_br_other_providers },
 };

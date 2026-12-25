@@ -28,6 +28,7 @@
 #define _ZEBRA_EVPN_FDB_BR_H
 
 #include "zebra/zebra_evpn_fdb.h"
+#include "zebra/zebra_evpn_fdb_gw.h"
 #include "zebra/zebra_evpn_fdb_obj.h"
 
 #ifdef __cplusplus
@@ -60,16 +61,20 @@ enum zfdb_br_want {
 	ZFDB_BR_HOST,
 	/* zebra lets go: its row on a VXLAN port goes, a static one ages */
 	ZFDB_BR_RELEASE,
+	/* the bridge's own entry: for a remote FIB alone. A set asks for it beside the wish */
+	ZFDB_BR_OWN,
 };
 
 struct zfdb_br_wish {
 	enum zfdb_br_want want : 8;
+	/* what a gateway set asks. The rest is the row beneath, that of the other owners */
+	enum zfdb_gw_ask gateway : 8;
 	/* net */
-	bool sticky;
+	bool sticky : 1;
 	/* access and host: nobody has spoken there */
-	bool inactive;
+	bool inactive : 1;
 	/* release: zebra has a host on a port that is not in the bridge. It is gone */
-	bool host_gone;
+	bool host_gone : 1;
 	/* net, access and host */
 	union {
 		struct zfdb_br_place;
@@ -78,16 +83,6 @@ struct zfdb_br_wish {
 	/* net: the device's row, for what a remote FIB is told */
 	vni_t vni;
 	struct zfdb_dev_wish to;
-};
-
-/* The bridge's own entry for a gateway's MAC, which has the same key */
-enum zfdb_br_gateway {
-	/* none is wanted, or none can come */
-	ZFDB_BR_GATEWAY_NONE = 0,
-	/* wanted, and its add has no answer yet */
-	ZFDB_BR_GATEWAY_COMES,
-	/* wanted and there */
-	ZFDB_BR_GATEWAY_IN,
 };
 
 /* What an instance that speaks for the key has about the MAC */
@@ -123,7 +118,6 @@ struct zfdb_br_facts {
 	bool stopping;
 	/* the key has no VLAN and the bridge filters by VLAN */
 	bool no_vlan;
-	enum zfdb_br_gateway gateway;
 	/* the L2 instance and the L3 instance of the VLAN */
 	struct zfdb_br_claim l2;
 	struct zfdb_br_claim l3;
@@ -158,7 +152,7 @@ enum zfdb_br_msg {
 	ZFDB_BR_MSG_END = 0,
 	/* read the row by its key */
 	ZFDB_BR_MSG_LOOK,
-	/* write op->put */
+	/* write op->put: a local row on the bridge is its own entry */
 	ZFDB_BR_MSG_PUT,
 	/* take the row away if it is on op->port */
 	ZFDB_BR_MSG_DELETE,
@@ -167,7 +161,7 @@ enum zfdb_br_msg {
 };
 
 /* The most messages one operation sends */
-#define ZFDB_BR_MSG_MAX 6
+#define ZFDB_BR_MSG_MAX 7
 
 struct zfdb_br_answer {
 	/* a device that was asked for is a row here */
@@ -194,16 +188,21 @@ enum zfdb_br_outcome {
 	ZFDB_BR_NOT_KNOWN,
 	/* the kernel was not asked */
 	ZFDB_BR_NO_KERNEL,
-};
+	/* the bridge's own entry is there, as a gateway set asks */
+	ZFDB_BR_OWN_ENTRY,
+} __attribute__((packed));
 
+/* Each object has one: the widths are for its size */
 struct zfdb_br_result {
-	enum zfdb_br_outcome outcome : 8;
+	enum zfdb_br_outcome outcome;
 	/* stands: nobody has spoken there, also if the wish says otherwise */
-	bool inactive;
+	bool inactive : 1;
 	/* the row to unlearn may still be there */
-	bool unlearn_again;
+	bool unlearn_again : 1;
 	/* refused, no place: the errno of the write, 0 for a local row. Not known: the last */
-	int err;
+	int16_t err;
+	/* the put of the own entry was refused with this errno, and the outcome is the row beneath */
+	int16_t own_err;
 };
 
 extern bool zfdb_br_failed(enum zfdb_br_outcome outcome);
@@ -212,12 +211,17 @@ extern const char *zfdb_br_outcome_name(enum zfdb_br_outcome outcome);
 enum zfdb_br_phase {
 	ZFDB_BR_PHASE_START = 0,
 	ZFDB_BR_PHASE_UNLEARN,
+	/* write the bridge's own entry, whatever is there */
+	ZFDB_BR_PHASE_PUT_ENTRY,
 	ZFDB_BR_PHASE_DELETE_OWN,
 	ZFDB_BR_PHASE_LOOK,
 	/* what the port of the row is that was found */
 	ZFDB_BR_PHASE_KIND,
 	/* a row that a put cannot turn into the wish, or that has to go */
 	ZFDB_BR_PHASE_DELETE_FOUND,
+	/* the own entry goes: a sticky destination takes its place, else it is deleted */
+	ZFDB_BR_PHASE_PUT_OVER_ENTRY,
+	ZFDB_BR_PHASE_DELETE_ENTRY,
 	ZFDB_BR_PHASE_PUT,
 	/* zebra's row that a refused put has left */
 	ZFDB_BR_PHASE_DELETE_REFUSED,
@@ -229,6 +233,8 @@ enum zfdb_br_phase {
 
 struct zfdb_br_operation {
 	struct zfdb_br_wish wish;
+	/* that of the wish, but for a refused put of the own entry that waits for its pause */
+	enum zfdb_gw_ask gateway;
 	/* the VXLAN port on which the last answer left zebra's row, or 0 */
 	ifindex_t own;
 	/*
@@ -327,7 +333,7 @@ extern bool zfdb_br_heard_end(ifindex_t port, const struct zfdb_br_known *known,
 
 /* The last thing it was told of the key, whole: the names may be gone by the end */
 struct zfdb_br_told {
-	/* NONE: nothing, NET: a destination, ACCESS: a port */
+	/* NONE: nothing, NET: a destination, ACCESS: a port, OWN: the bridge's own entry */
 	enum zfdb_br_want what : 8;
 	bool sticky;
 	bool inactive;
@@ -373,14 +379,20 @@ struct zfdb_br_obj {
 		struct zfdb_obj base;
 	};
 	/* read the MAC once the key is settled or ends */
-	bool read_again;
+	bool read_again : 1;
+	/* the operation that is out goes in the pause of a refused own entry, without its put */
+	bool in_pause : 1;
+	/* the gateway's record knows that no frame finds the key's row */
+	bool gw_sleeps : 1;
+	struct zfdb_br_result last;
+	/* what a gateway set asks of the row, NULL as for most */
+	struct zfdb_gw *gw;
 	/* places are asked for whether they hold at each sending, see zfdb_br_places_hold() */
 	struct zfdb_br_place own;
 	struct zfdb_br_place before[ZFDB_BR_BEFORE];
 	/* the row has to go from this port, and the one an operation has with it */
 	struct zfdb_br_place unlearn;
 	struct zfdb_br_place unlearn_out;
-	struct zfdb_br_result last;
 	struct zfdb_br_wish sent;
 	/* the caller sets it to what zfdb_br_do tells, once the operation is queued */
 	struct zfdb_br_told told;
@@ -408,7 +420,10 @@ struct zfdb_br_event {
 	ifindex_t vxlan[ZFDB_BR_BEFORE];
 	bool shared;
 	bool port_lives;
-	/* asleep for want of a VLAN: the key with the VLAN tells of the MAC now */
+	/*
+	 * send, answer: the key has no VLAN and the bridge filters. The key with
+	 * the VLAN tells of the MAC now
+	 */
 	bool no_vlan;
 	/* answer: a router MAC needs the object, not asked while a row is wished */
 	bool keep;
@@ -456,6 +471,10 @@ struct zfdb_br_calls {
 	 */
 	void (*wish)(void *arg, const struct zfdb_key *key, const struct zfdb_br_told *told,
 		     struct zfdb_br_event *send);
+	/* whether the key has no VLAN and the bridge filters, asked for one with a gateway's record */
+	bool (*no_vlan)(void *arg, const struct zfdb_key *key);
+	/* whether the MAC is the bridge's own address */
+	bool (*own_address)(void *arg, const struct zfdb_key *key);
 	/* queue the operation with its words: its number, 0 if it could not be queued */
 	uint32_t (*send)(void *arg, const struct zfdb_key *key, struct zfdb_br_do *todo);
 	/* a router MAC needs the object */
@@ -467,7 +486,7 @@ struct zfdb_br_calls {
 	 * host's is not in the bridge: it is gone if zebra still has it there
 	 */
 	void (*host_ends)(void *arg, const struct zfdb_key *key, ifindex_t port);
-	/* the first refusal with this errno in the table */
+	/* the first refusal with this errno in the table, of the row beneath or of an own entry */
 	void (*refused)(void *arg, const struct zfdb_key *key, const struct zfdb_br_wish *wish,
 			int err);
 	/* the bridge has ended: a remote FIB is to hear the last words about this */
@@ -492,6 +511,22 @@ extern void zfdb_br_table_take_in(struct zfdb_table *table, const struct zfdb_ke
 				  const struct zfdb_br_told *told);
 extern void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key,
 				 uint32_t request, const struct zfdb_br_result *result);
+/*
+ * A gateway set asks for the bridge's own entry of its MAC: ON, OFF or WAIT.
+ * Or a filter of an earlier zebra goes, see zfdb_gw_event_kind. What follows
+ * is sent now, or in the event that takes the answer to the operation that is
+ * out: it does not wait behind the keys that are due. The answer is whether
+ * the step is confirmed.
+ */
+extern bool zfdb_br_table_ask(struct zfdb_table *table, const struct zfdb_key *key,
+			      enum zfdb_gw_event_kind kind);
+/* A pass over all sets has ended: what none has asked for ends */
+extern void zfdb_br_table_pass_ends(struct zfdb_table *table);
+/* The kernel says that the bridge's own entry is there, or is gone */
+extern void zfdb_br_table_entry_heard(struct zfdb_table *table, const struct zfdb_key *key,
+				      bool there);
+/* The records there are */
+extern unsigned int zfdb_br_table_gateways(const struct zfdb_table *table);
 extern const struct zfdb_br_obj *zfdb_br_table_find(struct zfdb_table *table,
 						    const struct zfdb_key *key);
 /* What the table knows of the key when a word of the kernel is heard */

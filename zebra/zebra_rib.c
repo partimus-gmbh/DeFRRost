@@ -6198,11 +6198,6 @@ static void rib_process_dplane_results(struct event *event)
 				rib_process_sys_route(ctx);
 				break;
 
-			case DPLANE_OP_MAC_INSTALL:
-			case DPLANE_OP_MAC_DELETE:
-				zebra_vxlan_handle_result(ctx);
-				break;
-
 			case DPLANE_OP_NH_FDB_INSTALL:
 			case DPLANE_OP_NH_FDB_DELETE:
 				zebra_evpn_l2_nh_dplane_result(ctx);
@@ -6267,6 +6262,8 @@ static void rib_process_dplane_results(struct event *event)
 				break;
 
 			/* Some op codes not handled here */
+			case DPLANE_OP_MAC_INSTALL:
+			case DPLANE_OP_MAC_DELETE:
 			case DPLANE_OP_VTEP_ADD:
 			case DPLANE_OP_VTEP_DELETE:
 			case DPLANE_OP_BR_PORT_UPDATE:
