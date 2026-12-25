@@ -32,6 +32,7 @@
 #include "bgpd/bgp_flowspec_util.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_import_pass.h"
+#include "bgpd/bgp_ra_pass.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -189,6 +190,13 @@ static enum bgp_nht_reach bgp_nht_entry_reach(const struct bgp_nexthop_cache *bn
 	return BGP_NHT_REACH_NONE;
 }
 
+/* The next hops of bnc changed: the interfaces its neighbors need are theirs */
+static void bgp_nht_entry_next_hops_changed(const struct bgp_nexthop_cache *bnc)
+{
+	if (!LIST_EMPTY(&bnc->peers))
+		bgp_ra_schedule();
+}
+
 static void bgp_nht_entry_drop(struct bgp_nexthop_cache *bnc)
 {
 	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_DEVICE_DOWN);
@@ -196,6 +204,7 @@ static void bgp_nht_entry_drop(struct bgp_nexthop_cache *bnc)
 	bnc->nexthop_num = 0;
 	bnc_nexthop_free(bnc);
 	bnc->nexthop = NULL;
+	bgp_nht_entry_next_hops_changed(bnc);
 }
 
 /* zebra's answer does not count for the entry any more */
@@ -493,6 +502,7 @@ void peer_nh_map(struct peer *peer, struct bgp_nexthop_cache *bnc)
 	if (peer->nht_entry)
 		LIST_REMOVE(peer, nht_thread);
 	peer->nht_entry = bnc;
+	bgp_ra_schedule();
 	if (bnc)
 		LIST_INSERT_HEAD(&bnc->peers, peer, nht_thread);
 	else
@@ -520,39 +530,6 @@ static void bgp_nht_peer_hold(struct peer *peer, struct bgp_nexthop_cache *bnc)
 void bgp_nht_peer_release(struct peer *peer)
 {
 	bgp_nht_peer_hold(peer, NULL);
-}
-
-/*
- * A numbered peer with extended next hop turns on IPv6 RAs on the
- * interfaces its address resolves over, so that IPv4 routes over its
- * IPv6 next hops work. The entry's nexthops are zebra's last answer.
- */
-static void bgp_nht_peer_radv(const struct peer *peer)
-{
-	const struct bgp_nexthop_cache *bnc = peer->nht_entry;
-	struct nexthop *nhop;
-	struct interface *ifp;
-
-	if (!bnc || peer->ifp || !CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE) ||
-	    CHECK_FLAG(bnc->bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA) || bnc->prefix.family != AF_INET6)
-		return;
-
-	for (nhop = bnc->nexthop; nhop; nhop = nhop->next) {
-		if (nhop->type == NEXTHOP_TYPE_BLACKHOLE)
-			continue;
-		ifp = if_lookup_by_index(nhop->ifindex, nhop->vrf_id);
-		if (ifp)
-			zclient_send_interface_radv_req(bgp_zclient, nhop->vrf_id, ifp, true,
-							BGP_UNNUM_DEFAULT_RA_INTERVAL);
-	}
-}
-
-static void bgp_nht_entry_radv(const struct bgp_nexthop_cache *bnc)
-{
-	const struct peer *peer;
-
-	LIST_FOREACH (peer, &bnc->peers, nht_thread)
-		bgp_nht_peer_radv(peer);
 }
 
 /*
@@ -840,12 +817,6 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 	} else if (peer) {
 		/* the entry asks already, so its request is held before the old one goes */
 		bgp_nht_peer_hold(peer, bnc);
-		/*
-		 * Zebra sends no new answer for an entry it has answered
-		 * already: start the RAs its answer starts.
-		 */
-		if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID))
-			bgp_nht_peer_radv(peer);
 	}
 
 	/*
@@ -1006,7 +977,6 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 		}
 		bnc_nexthop_free(bnc);
 		bnc->nexthop = nhlist_head;
-		bgp_nht_entry_radv(bnc);
 
 		/*
 		 * Gateway IP nexthop is L3 reachable. Mark it as
@@ -1049,6 +1019,7 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 		bnc->nexthop = NULL;
 	}
 
+	bgp_nht_entry_next_hops_changed(bnc);
 	evaluate_paths(bnc);
 }
 
@@ -1078,8 +1049,6 @@ static void bgp_nht_entry_device(struct bgp_nexthop_cache *bnc, bool up)
 			  step.next == BGP_NHT_REACH_DEVICE_DOWN);
 		if (step.next == BGP_NHT_REACH_ANSWERED) {
 			bgp_nht_entry_reachable(bnc);
-			/* for a neighbor that came while the device was down */
-			bgp_nht_entry_radv(bnc);
 		} else {
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
@@ -1154,6 +1123,7 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 			bnc->nexthop_num = 0;
 		}
 
+		bgp_nht_entry_next_hops_changed(bnc);
 		evaluate_paths(bnc);
 	}
 }
@@ -2039,26 +2009,5 @@ void bgp_nht_register_nexthops(struct bgp *bgp)
 			bgp_nht_entry_ask(bnc);
 		frr_each (bgp_nexthop_cache, &bgp->import_check_table[afi], bnc)
 			bgp_nht_entry_ask(bnc);
-	}
-}
-
-void bgp_nht_reg_enhe_cap_intfs(struct peer *peer)
-{
-	bgp_nht_peer_radv(peer);
-}
-
-void bgp_nht_dereg_enhe_cap_intfs(struct peer *peer)
-{
-	const struct bgp_nexthop_cache *bnc = peer->nht_entry;
-	struct nexthop *nhop;
-	struct interface *ifp;
-
-	if (!bnc || peer->ifp || bnc->prefix.family != AF_INET6)
-		return;
-
-	for (nhop = bnc->nexthop; nhop; nhop = nhop->next) {
-		ifp = if_lookup_by_index(nhop->ifindex, nhop->vrf_id);
-		if (ifp)
-			zclient_send_interface_radv_req(bgp_zclient, nhop->vrf_id, ifp, 0, 0);
 	}
 }

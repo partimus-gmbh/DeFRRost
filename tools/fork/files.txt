@@ -140,6 +140,8 @@ bgpd/bgp_profile.c
 bgpd/bgp_profile.h
 bgpd/bgp_ra.c
 bgpd/bgp_ra.h
+bgpd/bgp_ra_pass.c
+bgpd/bgp_ra_pass.h
 bgpd/bgp_rd_entry.c
 bgpd/bgp_rd_entry.h
 bgpd/bgp_rd_index.c

@@ -49,6 +49,7 @@
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_ra_pass.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_regex.h"
@@ -10373,6 +10374,7 @@ static void bgp_config_finish(struct event *t)
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
 		hook_call(bgp_config_end, bgp);
 	SET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
+	bgp_ra_settle_wait();
 	bgp_gr_vrfs_look();
 	/* a wait that the load alone let open does not come any more */
 	bgp_gr_ask();
@@ -10382,6 +10384,7 @@ static void bgp_config_finish(struct event *t)
 /* mgmtd was late: a load can have ended before its first configuration came */
 static int bgp_config_arrived(void)
 {
+	bgp_ra_settle_wait();
 	bgp_gr_vrfs_look();
 	return 0;
 }

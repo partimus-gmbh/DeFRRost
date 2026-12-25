@@ -1587,6 +1587,7 @@ static void restart_expiry_case(bool dynamic, uint32_t llgr_stale_time)
 int main(void)
 {
 	model_process_startup();
+	bgp_if_init();
 
 	instance_end_case("selection deferral timer", SELECT_DEFERRAL);
 	instance_end_case("route selection timer", ROUTE_SELECT);
