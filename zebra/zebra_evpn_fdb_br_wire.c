@@ -99,9 +99,14 @@ static void speaker_l2(struct zebra_evpn *zevpn, void *arg)
 		walk->found.l2 = zevpn;
 }
 
+/* One that serves goes first, then the lowest VNI */
 static void speaker_l3(struct zebra_l3vni *zl3vni, struct speakers_walk *walk)
 {
-	if (walk->found.l3 && walk->found.l3->vni < zl3vni->vni)
+	const struct zebra_l3vni *found = walk->found.l3;
+	bool serves = zl3vni->held.place.word == ZEVPN_PLACE_UP;
+	bool found_serves = found && found->held.place.word == ZEVPN_PLACE_UP;
+
+	if (found && (found_serves != serves ? found_serves : found->vni < zl3vni->vni))
 		return;
 	if (stands_at(zl3vni->binding, walk->br_if, walk->vlan))
 		walk->found.l3 = zl3vni;
