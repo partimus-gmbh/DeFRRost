@@ -29,6 +29,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_own_wire.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_evpn_req.h"
 #include "zebra/zebra_evpn_undeclared_wire.h"
 #include "zebra/zebra_nhg.h"
@@ -1448,6 +1449,7 @@ void zevpn_port_segment(ifindex_t ifindex)
 
 	if (dev)
 		port_settle(dev);
+	zneigh_segment_here();
 }
 
 void zebra_evpn_es_dp_port(const struct zebra_evpn_es *es, struct zevpn_dp_vlans *vlans)
