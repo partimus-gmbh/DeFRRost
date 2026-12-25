@@ -53,6 +53,7 @@
 #include "bgpd/bgp_model_neighbor.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_profile.h"
+#include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_commit_hold.h"
@@ -2330,6 +2331,14 @@ int bgp_model_transaction_applied(const struct nb_transaction_applied_args *args
 	policy_hold_dispatch(args->changes, args->old_tree);
 	bgp_commit_hold_release();
 	bgp_model_evpn_requests();
+	/*
+	 * The configuration decides whether the EVPN wait can still open: the
+	 * mode of the EVPN instance and of its neighbors, its neighbors, which
+	 * instance it is. A tree that changed any of them ends the wait that can
+	 * no longer open.
+	 */
+	if (tree)
+		bgp_gr_evpn_wait_check();
 	/* the cost of a commit of the tree, its policy and release included */
 	if (tree)
 		applied_in(&commit_start, "the commit");
