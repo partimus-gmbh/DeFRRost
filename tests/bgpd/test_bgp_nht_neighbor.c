@@ -744,6 +744,34 @@ static void instance_many_case(void)
 	end();
 }
 
+/*
+ * The routes of a neighbor that is deleted go behind it, and their peer is
+ * read until then. Its interface can go first: it is not in the list any more
+ * by which bgp_ifp_destroy() finds who points to one.
+ */
+static void deleted_neighbor_case(void)
+{
+	struct interface *ifp;
+	struct peer *peer;
+
+	begin("a deleted neighbor points to no interface");
+	fixture("");
+	peer = peer_lock(neighbor(NEIGHBOR));
+	ifp = if_get_by_name("eth8", RED_ID, "RED");
+	if_set_index(ifp, 88);
+	peer->ifp = ifp;
+	peer->nexthop.ifp = ifp;
+	peer->nexthop.link_ifp = ifp;
+	committed("", "");
+	check("the interface of its configuration", !peer->ifp);
+	check("that of its session", !peer->nexthop.ifp);
+	check("that of its link", !peer->nexthop.link_ifp);
+	peer_unlock(peer);
+	if_set_index(ifp, IFINDEX_INTERNAL);
+	if_delete(&ifp);
+	end();
+}
+
 static void instance_delete_case(void)
 {
 	begin("the instance's connected check ends in the commit that deletes neighbors");
@@ -1475,6 +1503,7 @@ int main(void)
 	rules_on_session_case();
 	instance_many_case();
 	instance_delete_case();
+	deleted_neighbor_case();
 	loss_beside_change_case();
 	learned_case(65001, false, "a neighbor with automatic AS that is internal");
 	learned_case(65009, true, "a neighbor with automatic AS that is external");

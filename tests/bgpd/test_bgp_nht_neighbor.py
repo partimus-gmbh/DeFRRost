@@ -18,6 +18,7 @@ CASES = [
     "each of these settings on a session that is up",
     "the instance's connected check ends with many neighbors",
     "the instance's connected check ends in the commit that deletes neighbors",
+    "a deleted neighbor points to no interface",
     "the connected route is lost in the round that ends the check",
     "a neighbor with automatic AS that is internal",
     "a neighbor with automatic AS that is external",
