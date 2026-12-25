@@ -13,6 +13,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_copy.h"
+#include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_route.h"
@@ -124,6 +125,7 @@ struct bgp_dest *bgp_path_info_reap(struct bgp_dest *dest, struct bgp_path_info 
 	/* a destination without paths has nothing left to select */
 	if (!bgp_dest_get_bgp_path_info(dest))
 		bgp_path_dest_selection_taken(dest);
+	bgp_damp_path_reaped(pi);
 	bgp_path_info_unlock(pi);
 	return bgp_dest_unlock_node(dest);
 }
@@ -145,6 +147,7 @@ struct bgp_dest *bgp_path_info_reap_unsorted(struct bgp_dest *dest, struct bgp_p
 	if (pi->peer)
 		pi->peer->stat_pfx_loc_rib--;
 	hook_call(bgp_snmp_update_stats, dest, pi, false);
+	bgp_damp_path_reaped(pi);
 	bgp_path_info_unlock(pi);
 
 	return bgp_dest_unlock_node(dest);
