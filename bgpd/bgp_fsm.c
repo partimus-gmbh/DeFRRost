@@ -132,6 +132,7 @@ static void bgp_peer_nht_requested(struct event *event)
 
 void bgp_peer_nht_request(struct peer *peer)
 {
+	bgp_nht_input_changed(peer->bgp, peer, BGP_NHT_INPUT_CONNECTED);
 	/* peer_nh_map() cancels it with the entry, so the peer is there when it runs */
 	if (peer->nht_entry)
 		event_add_event(bm->master, bgp_peer_nht_requested, peer, 0, &peer->t_nht_request);
