@@ -135,6 +135,23 @@ static void test_write_full(void)
 	stream_free(s);
 }
 
+static void test_put_ipv4_full(void)
+{
+	struct stream *s = stream_new_expandable(INITIAL_SIZE);
+	uint8_t first[INITIAL_SIZE];
+	uint32_t address = htonl(0xc0000201);
+	bool ok;
+
+	fill_pattern(first, sizeof(first), 0x00);
+	stream_put(s, first, sizeof(first));
+
+	ok = stream_put_ipv4(s, address) == sizeof(address) &&
+	     stream_get_endp(s) == INITIAL_SIZE + sizeof(address) &&
+	     memcmp(STREAM_DATA(s) + INITIAL_SIZE, &address, sizeof(address)) == 0;
+	report("stream_put_ipv4-expand-full", ok, s, INITIAL_SIZE + sizeof(address));
+	stream_free(s);
+}
+
 int main(void)
 {
 	test_put_empty();
@@ -143,6 +160,7 @@ int main(void)
 	test_put_full();
 	test_write_empty();
 	test_write_full();
+	test_put_ipv4_full();
 
 	return failures ? 1 : 0;
 }

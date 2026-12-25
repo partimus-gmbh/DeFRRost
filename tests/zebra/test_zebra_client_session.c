@@ -891,6 +891,138 @@ static void longest_messages(void)
 	zclient_free(zclient);
 }
 
+/* the route that a lookup finds, and zebra's answer, while a case asks */
+static bool asks;
+static struct route_entry *found;
+static struct route_node found_at;
+static struct stream *answer;
+
+__typeof__(rib_match) __real_rib_match, __wrap_rib_match;
+
+struct route_entry *__wrap_rib_match(afi_t afi, safi_t safi, vrf_id_t vrf_id,
+				     const union g_addr *addr, struct route_node **rn_out)
+{
+	if (!asks)
+		return __real_rib_match(afi, safi, vrf_id, addr, rn_out);
+	*rn_out = &found_at;
+	return found;
+}
+
+__typeof__(zserv_send_message) __real_zserv_send_message, __wrap_zserv_send_message;
+
+int __wrap_zserv_send_message(struct zserv *client, struct stream *msg)
+{
+	if (!asks)
+		return __real_zserv_send_message(client, msg);
+	stream_free(answer);
+	answer = msg;
+	return 0;
+}
+
+/* the next hops in the answer, each one as it is in the route, -1 where a part is missing */
+static int hops_answered(const struct nexthop *hops, size_t opaque)
+{
+	struct stream *s = answer;
+	uint16_t length, count;
+	struct in6_addr gate;
+	uint32_t more, vrf_id;
+	ifindex_t ifindex;
+	uint8_t type;
+
+	if (!s)
+		return -1;
+	STREAM_GETW(s, length);
+	if (length != stream_get_endp(s))
+		return -1;
+	/* the header, the address, the distance, the metric, the length and the type */
+	STREAM_FORWARD_GETP(s, ZEBRA_HEADER_SIZE - 2 + 2 + 16 + 1 + 4 + 2 + 4);
+	STREAM_GETL(s, more);
+	if (more != opaque)
+		return -1;
+	STREAM_FORWARD_GETP(s, opaque);
+	STREAM_GETW(s, count);
+	for (unsigned int i = 0; i < count; i++) {
+		STREAM_GETL(s, vrf_id);
+		STREAM_GETC(s, type);
+		STREAM_GET(&gate, s, sizeof(gate));
+		STREAM_GETL(s, ifindex);
+		if (vrf_id != VRF_DEFAULT || type != hops[i].type || ifindex != hops[i].ifindex ||
+		    memcmp(&gate, &hops[i].gate.ipv6, sizeof(gate)))
+			return -1;
+	}
+	return STREAM_READABLE(s) ? -1 : count;
+
+stream_failure:
+	return -1;
+}
+
+/*
+ * The answer to a lookup has each next hop of the route, as many as a client takes:
+ * it was told how many there can be, and drops an answer with more.
+ */
+static void longest_lookup_answers(void)
+{
+	static const struct {
+		const char *name;
+		unsigned int hops, answered;
+		size_t opaque;
+	} cases[] = {
+		{ "a lookup is answered with one next hop", 1, 1, 0 },
+		{ "a lookup is answered with 64 next hops", 64, 64, 0 },
+		{ "a lookup is answered with all next hops", MULTIPATH_NUM, MULTIPATH_NUM,
+		  ZAPI_MESSAGE_OPAQUE_LENGTH },
+		{ "a lookup is answered with no more than a client takes", 3000, MULTIPATH_NUM, 0 },
+	};
+	static struct nexthop hops[3000];
+	struct zserv *client = session(ZEBRA_ROUTE_PIM, 0, 0, true);
+	struct nhg_hash_entry nhe = { .nhg.nexthop = &hops[0] };
+	struct route_entry re = { .type = ZEBRA_ROUTE_BGP, .nhe = &nhe };
+	struct ipaddr address = { .ipa_type = IPADDR_V6 };
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	uint32_t can = zrouter.zav.multipath_num;
+
+	default_vrf();
+	zrouter.zav.multipath_num = MULTIPATH_NUM;
+	SET_FLAG(re.status, ROUTE_ENTRY_INSTALLED);
+	found_at.p.family = AF_INET6;
+	found = &re;
+	address.ipaddr_v6.s6_addr[0] = 0x20;
+	zclient_create_header(s, ZEBRA_NEXTHOP_LOOKUP, VRF_DEFAULT);
+	stream_put_ipaddr(s, &address);
+	stream_putc(s, SAFI_UNICAST);
+	stream_putw_at(s, 0, stream_get_endp(s));
+
+	asks = true;
+	for (size_t i = 0; i < array_size(cases); i++) {
+		memset(hops, 0, sizeof(hops));
+		for (unsigned int n = 0; n < cases[i].hops; n++) {
+			hops[n].type = NEXTHOP_TYPE_IPV6_IFINDEX;
+			hops[n].vrf_id = VRF_DEFAULT;
+			hops[n].ifindex = n + 1;
+			hops[n].gate.ipv6.s6_addr[14] = n >> 8;
+			hops[n].gate.ipv6.s6_addr[15] = n;
+			SET_FLAG(hops[n].flags, NEXTHOP_FLAG_ACTIVE);
+			if (n + 1 < cases[i].hops)
+				hops[n].next = &hops[n + 1];
+		}
+		if (cases[i].opaque) {
+			re.opaque = calloc(1, sizeof(*re.opaque) + cases[i].opaque);
+			re.opaque->length = cases[i].opaque;
+		}
+		say(client, s);
+		check(cases[i].name,
+		      hops_answered(hops, cases[i].opaque) == (int)cases[i].answered);
+		free(re.opaque);
+		re.opaque = NULL;
+	}
+	asks = false;
+	stream_free(answer);
+	answer = NULL;
+	stream_free(s);
+	zrouter.zav.multipath_num = can;
+	unlist(client);
+}
+
 /* what client says of EVPN: a host, a peer of a segment and a path of a gateway MAC */
 struct evpn_words {
 	struct ethaddr host, gateway;
@@ -1927,6 +2059,7 @@ int main(int argc, char **argv)
 	handed_over_restart_sweeps_evpn_state();
 	what_a_life_said_goes_with_it();
 	longest_messages();
+	longest_lookup_answers();
 	sweeps_of_more_than_one_turn();
 	peer_of_a_segment_over_a_restart();
 	every_word_that_waits_over_the_end();
