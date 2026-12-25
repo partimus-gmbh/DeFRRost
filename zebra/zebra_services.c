@@ -4105,8 +4105,8 @@ static void zsvc_delivery_addr(struct zsvc_delivery *d, const struct zsvc_vpls *
 }
 
 /*
- * The addresses of r are what the pass wants: one no longer wanted is
- * left as it is on the device. The length of each is the subnet's, else
+ * The addresses of r are what the pass wants: one no longer wanted goes
+ * with what no realization asks for (zsvc_kobj_release()). The length of each is the subnet's, else
  * the one last seen on the device, else that of a host address.
  */
 static void zsvc_real_addrs(struct zsvc_real *r, const struct prefix *want)
@@ -4572,11 +4572,68 @@ static bool zsvc_tc_orphan(struct zsvc_kobj *o, struct interface *ifp)
 	return true;
 }
 
+/* Whether mac is one of set's: a part's, or a device's of its VRRP instances. */
+static bool zsvc_set_has_mac(const struct zsvc_anycast *set, const struct ethaddr *mac)
+{
+	struct zsvc_vrrp_devs insts[2];
+	uint n;
+
+	if ((set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN)) ||
+	    (set->has6 && !memcmp(mac, &set->mac6, ETH_ALEN)))
+		return true;
+	if (set->redundancy != ZSVC_VRRP)
+		return false;
+	n = zsvc_vrrp_instances(set, insts);
+	for (uint i = 0; i < n; i++)
+		for (uint j = 0; j < insts[i].n; j++)
+			if (!memcmp(mac, insts[i].macs[j], ETH_ALEN))
+				return true;
+	return false;
+}
+
+/* Whether the set has the address, of whatever length p says */
+static bool zsvc_set_has_addr(const struct zsvc_anycast *set, const struct prefix *p)
+{
+	if (p->family == AF_INET) {
+		for (uint i = 0; i < darr_len(set->addr4); i++)
+			if (IPV4_ADDR_SAME(&set->addr4[i], &p->u.prefix4))
+				return true;
+		return false;
+	}
+	for (uint i = 0; i < darr_len(set->addr6); i++)
+		if (IPV6_ADDR_SAME(&set->addr6[i], &p->u.prefix6))
+			return true;
+	return set->has_ll && IPV6_ADDR_SAME(&set->ll, &p->u.prefix6);
+}
+
 /*
- * An object no realization asked for in this pass is released: a filter
- * and an entry zebra wanted go, an address stays as it is. False once it can
- * go: its release is confirmed and no operation of it is outstanding. An
- * address stays known while its device has a length to remember.
+ * Whether a set whose devices zebra does not hold has the address of o on
+ * ifp, which has the set's MAC: the operator or an outside program decides
+ * the addresses there, and it counts on those that are there already.
+ */
+static bool zsvc_addr_let_go(const struct zsvc_kobj *o, const struct interface *ifp)
+{
+	const struct zsvc_anycast *set;
+	struct zsvc_vpls *vpls;
+
+	if (ifp->hw_addr_len != ETH_ALEN)
+		return false;
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls)
+		darr_foreach_p (vpls->anycasts, set)
+			if (set->redundancy != ZSVC_VRRP &&
+			    zsvc_set_has_mac(set, (const struct ethaddr *)ifp->hw_addr) &&
+			    zsvc_set_has_addr(set, &o->addr))
+				return true;
+	return false;
+}
+
+/*
+ * An object no realization asked for in this pass is released: what zebra
+ * wanted there goes, whoever gave up on it, a step, a delivery or a set.
+ * False once it can go: its release is confirmed and no operation of it is
+ * outstanding. An address that has gone is nobody's from then on, also when
+ * somebody else puts it there. It stays known while its device has a length
+ * to remember.
  */
 static bool zsvc_kobj_release(struct zsvc_kobj *o, struct interface *ifp)
 {
@@ -4584,15 +4641,21 @@ static bool zsvc_kobj_release(struct zsvc_kobj *o, struct interface *ifp)
 	case ZSVC_KF:
 		if (!o->claimed)
 			return zsvc_tc_orphan(o, ifp);
-		o->want = 0;
 		break;
 	case ZSVC_KA:
-		return o->req.op || o->seen_len;
+		if (!o->claimed || zsvc_addr_let_go(o, ifp)) {
+			o->claimed = false;
+			return o->req.op || o->seen_len;
+		}
+		break;
 	}
-	if (zsvc_kobj_confirmed(o))
-		return false;
-	zsvc_kobj_push(o, ifp);
-	return true;
+	o->want = 0;
+	if (!zsvc_kobj_confirmed(o)) {
+		zsvc_kobj_push(o, ifp);
+		return true;
+	}
+	o->claimed = false;
+	return o->kind == ZSVC_KA && o->seen_len;
 }
 
 /*
@@ -4956,25 +5019,6 @@ static void zsvc_kobj_refusal(const struct zsvc_kobj *o, char *buf, size_t len)
 	snprintfrr(buf, len, "the kernel refused %s (%s), retrying%s",
 		   zsvc_kobj_str(o, o->error_want, what, sizeof(what)), safe_strerror(o->error),
 		   leaves);
-}
-
-/* Whether mac is one of set's: a part's, or a device's of its VRRP instances. */
-static bool zsvc_set_has_mac(const struct zsvc_anycast *set, const struct ethaddr *mac)
-{
-	struct zsvc_vrrp_devs insts[2];
-	uint n;
-
-	if ((set->has4 && !memcmp(mac, &set->mac4, ETH_ALEN)) ||
-	    (set->has6 && !memcmp(mac, &set->mac6, ETH_ALEN)))
-		return true;
-	if (set->redundancy != ZSVC_VRRP)
-		return false;
-	n = zsvc_vrrp_instances(set, insts);
-	for (uint i = 0; i < n; i++)
-		for (uint j = 0; j < insts[i].n; j++)
-			if (!memcmp(mac, insts[i].macs[j], ETH_ALEN))
-				return true;
-	return false;
 }
 
 /* The first refused or lost operation of r's objects, NULL if none. */
