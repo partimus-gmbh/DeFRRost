@@ -19,6 +19,7 @@
 #include "lib/command.h"
 #include "lib/darr.h"
 #include "lib/frrevent.h"
+#include "lib/json.h"
 #include "lib/memory.h"
 #include "lib/printfrr.h"
 #include "lib/privs.h"
@@ -1807,17 +1808,22 @@ static void device_record_cost(void)
 
 /* zebra's end: the records go, every later context is refused */
 /* What a user sees of "show evpn device" */
-static char *device_show(void)
+static char *device_show_by(const char *cmd)
 {
 	struct vty *vty = vty_new();
 	char *out;
 
 	vty->type = VTY_TERM;
 	vty->node = VIEW_NODE;
-	assert(cmd_execute(vty, "show evpn device", NULL, 0) == CMD_SUCCESS);
+	assert(cmd_execute(vty, cmd, NULL, 0) == CMD_SUCCESS);
 	out = buffer_getstr(vty->obuf);
 	vty_close(vty);
 	return out;
+}
+
+static char *device_show(void)
+{
+	return device_show_by("show evpn device");
 }
 
 /* The one line of a device in the text show, by its name */
@@ -1850,8 +1856,11 @@ static bool device_count(const char *out, const char *head, const char *name, ui
 /* An update that changes nothing but IFF_UP and IFF_RUNNING shows in the text */
 static void device_record_text(void)
 {
-	static const char *const changes[ZEVPN_DEV_CHANGES] = { "attachment", "kind",  "name",
-								"slaveType",  "flags", "link" };
+	static const char *const changes[ZEVPN_DEV_CHANGES] = {
+		"attachment", "kind",	       "name",	  "slaveType",	   "flags",
+		"link",	      "mac",	       "vlanId",  "vlanFiltering", "vxlanMode",
+		"vni",	      "sourceAddress", "udpPort", "remoteAddress",
+	};
 	const struct zevpn_dev_stats *st = zevpn_dev_stats();
 	char down[256] = "", up[256] = "";
 	bool lines, counts = true;
@@ -1893,6 +1902,171 @@ static void device_record_text(void)
 		 device_count(out, "Unseen masters:", "resolverVisits", st->visits);
 	check("text: so are the counters of families and of unseen masters", counts);
 	XFREE(MTYPE_TMP, out);
+}
+
+/* A NEW with the facts its message says */
+static void rec_facts(ifindex_t ifindex, const char *name, enum zebra_iftype kind,
+		      const struct zevpn_link_facts *facts)
+{
+	struct zebra_dplane_ctx *ctx = dev_ctx(DPLANE_OP_INTF_INSTALL, AF_UNSPEC, ifindex, name,
+					       kind, ZEBRA_IF_SLAVE_NONE, 0, 0, false);
+
+	dplane_ctx_set_ifp_link_facts(ctx, facts);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+#define NSHOWN 8
+
+/* The facts in the order of both outputs */
+static const char *const shown_keys[NSHOWN] = {
+	"mac", "vlanId",	"vlanFiltering", "vxlanMode",
+	"vni", "sourceAddress", "udpPort",	 "remoteAddress",
+};
+
+/* The device's object in the JSON show has the keys of want with its values and no other */
+static bool device_json_is(const char *name, const char *const want[NSHOWN])
+{
+	char *out = device_show_by("show evpn device json");
+	json_object *js = json_tokener_parse(out), *devs, *d, *v;
+	bool found = false, same = true;
+
+	assert(js && json_object_object_get_ex(js, "devices", &devs));
+	for (size_t i = 0; i < json_object_array_length(devs) && !found; i++) {
+		d = json_object_array_get_idx(devs, i);
+		json_object_object_get_ex(d, "name", &v);
+		found = !strcmp(json_object_get_string(v), name);
+		for (int k = 0; found && k < NSHOWN; k++) {
+			bool has = json_object_object_get_ex(d, shown_keys[k], &v);
+
+			if (has != !!want[k] ||
+			    (has && strcmp(json_object_to_json_string(v), want[k])))
+				same = false;
+		}
+		if (found && !same)
+			printf("json: %s\n", json_object_to_json_string(d));
+	}
+	json_object_put(js);
+	XFREE(MTYPE_TMP, out);
+	return found && same;
+}
+
+/* The device's line in the text show ends with the same facts */
+static bool device_text_is(const char *name, const char *const want[NSHOWN])
+{
+	char *out = device_show(), line[512] = "", end[256] = "";
+	bool found = device_line(out, name, line, sizeof(line));
+	size_t n = 0, len = strlen(line);
+
+	XFREE(MTYPE_TMP, out);
+	for (int k = 0; k < NSHOWN; k++) {
+		const char *w = want[k];
+		int quoted = w && *w == '"';
+
+		if (!w)
+			continue;
+		if (!strcmp(w, "null"))
+			w = "none";
+		n += snprintfrr(end + n, sizeof(end) - n, "%s %s %.*s", n ? "," : "",
+				shown_keys[k], (int)strlen(w) - 2 * quoted, w + quoted);
+	}
+	if (found && len > n && line[len - n - 1] == ' ' && !strcmp(line + len - n, end))
+		return true;
+	printf("text: \"%s\", not \"%s\"\n", line, end);
+	return false;
+}
+
+static bool device_shows(const char *name, const char *const want[NSHOWN])
+{
+	bool json = device_json_is(name, want), text = device_text_is(name, want);
+
+	return json && text;
+}
+
+#define UNKNOWN "\"unknown\""
+
+/* What a message says of a VXLAN device reaches its record, the counters and the show */
+static void device_record_vxlan_facts(void)
+{
+	static const char *const told[NSHOWN] = {
+		"\"02:00:00:00:00:09\"", NULL,	 NULL,	 "\"perVni\"", "5301",
+		"\"10.0.0.1\"",		 "4789", "null",
+	};
+	static const char *const single[NSHOWN] = {
+		"\"02:00:00:00:00:09\"", NULL,	 NULL,	 "\"single\"", "null",
+		"\"2001:db8::1\"",	 "4789", "null",
+	};
+	static const char *const untold[NSHOWN] = { UNKNOWN, NULL,    NULL,    UNKNOWN,
+						    UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN };
+	const uint32_t changed = ZEVPN_DEV_CHG_VXLAN_MODE | ZEVPN_DEV_CHG_VNI |
+				 ZEVPN_DEV_CHG_SOURCE;
+	const struct zevpn_dev_stats *st = zevpn_dev_stats();
+	struct zevpn_link_facts f = {
+		.mac_fact = ZEVPN_FACT_VALUE,
+		.mac = { { 2, 0, 0, 0, 0, 9 } },
+		.vxlan_mode = ZEVPN_VXLAN_MODE_PER_VNI,
+		.vni_fact = ZEVPN_FACT_VALUE,
+		.vni = 5301,
+		.source_fact = ZEVPN_FACT_VALUE,
+		.source = { .ipa_type = IPADDR_V4, .ipaddr_v4.s_addr = htonl(0x0a000001) },
+		.udp_port_fact = ZEVPN_FACT_VALUE,
+		.udp_port = 4789,
+		.remote_fact = ZEVPN_FACT_NONE,
+	};
+	uint64_t before[ZEVPN_DEV_CHANGES];
+	struct zevpn_dev_record r;
+	bool ok = true;
+
+	rec_facts(5301, "fvxdev", ZEBRA_IF_VXLAN, &f);
+	check("facts: a VXLAN device's are in its record and in both outputs",
+	      rec_of(5301, &r) && r.facts.vni == 5301 && r.facts.udp_port == 4789 &&
+		      device_shows("fvxdev", told));
+
+	f.vxlan_mode = ZEVPN_VXLAN_MODE_SINGLE;
+	f.vni_fact = ZEVPN_FACT_NONE;
+	f.vni = 0;
+	f.source.ipa_type = IPADDR_V6;
+	assert(inet_pton(AF_INET6, "2001:db8::1", &f.source.ipaddr_v6) == 1);
+	memcpy(before, st->changes, sizeof(before));
+	rec_facts(5301, "fvxdev", ZEBRA_IF_VXLAN, &f);
+	for (int i = 0; i < ZEVPN_DEV_CHANGES; i++)
+		ok = ok && st->changes[i] == before[i] + CHECK_FLAG(changed >> i, 1);
+	check("facts: a change counts under each changed fact and no other", ok);
+	check("facts: a single VXLAN device shows no VNI and its IPv6 source",
+	      device_shows("fvxdev", single));
+
+	memset(&f, 0, sizeof(f));
+	rec_facts(5301, "fvxdev", ZEBRA_IF_VXLAN, &f);
+	check("facts: a message that says none of them leaves unknown in both outputs",
+	      device_shows("fvxdev", untold));
+}
+
+/* A device shows the facts of its kind only, whatever its message says */
+static void device_record_kind_facts(void)
+{
+	static const char *const on[NSHOWN] = { "null", NULL, "true" };
+	static const char *const off[NSHOWN] = { "null", NULL, "false" };
+	static const char *const untold[NSHOWN] = { UNKNOWN, NULL, UNKNOWN };
+	static const char *const id[NSHOWN] = { "null", "0" };
+	static const char *const address[NSHOWN] = { "null" };
+	struct zevpn_link_facts f = { .mac_fact = ZEVPN_FACT_NONE,
+				      .filtering = ZEVPN_FILTERING_ON,
+				      .vlan_id_fact = ZEVPN_FACT_VALUE };
+	bool ok;
+
+	rec_facts(5302, "fbrdev", ZEBRA_IF_BRIDGE, &f);
+	ok = device_shows("fbrdev", on);
+	f.filtering = ZEVPN_FILTERING_OFF;
+	rec_facts(5302, "fbrdev", ZEBRA_IF_BRIDGE, &f);
+	ok = device_shows("fbrdev", off) && ok;
+	rec_facts(5303, "fvldev", ZEBRA_IF_VLAN, &f);
+	rec_facts(5304, "fdmdev", ZEBRA_IF_DUMMY, &f);
+	check("facts: a device shows its kind's only: a bridge its filtering, a VLAN device its id",
+	      device_shows("fvldev", id) && device_shows("fdmdev", address) && ok);
+	memset(&f, 0, sizeof(f));
+	rec_facts(5302, "fbrdev", ZEBRA_IF_BRIDGE, &f);
+	check("facts: a bridge whose message does not say its filtering shows unknown, not false",
+	      device_shows("fbrdev", untold));
 }
 
 static void device_record_terminate(void)
@@ -1962,6 +2136,8 @@ int main(int argc, char **argv)
 	device_record_intake_alone();
 	device_record_cost();
 	device_record_text();
+	device_record_vxlan_facts();
+	device_record_kind_facts();
 	device_record_terminate();
 
 	printf("end.\n");

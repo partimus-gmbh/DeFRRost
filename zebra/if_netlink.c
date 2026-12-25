@@ -58,6 +58,7 @@
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_device.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/netconf_netlink.h"
 #include "zebra/zebra_trace.h"
@@ -566,6 +567,176 @@ static void netlink_interface_update_l2info(struct zebra_dplane_ctx *ctx,
 	case ZEBRA_IF_DUMMY:
 		break;
 	}
+}
+
+/*
+ * The attributes of a nest by type. True if the nest was read to its end:
+ * the walk stops at the first malformed attribute, so only then is an
+ * attribute that was not found one that the message does not have.
+ */
+static bool netlink_parse_whole_nest(struct rtattr **tb, int max, struct rtattr *nest)
+{
+	struct rtattr *rta = RTA_DATA(nest);
+	int len = RTA_PAYLOAD(nest);
+
+	netlink_parse_rtattr_nested(tb, max, nest);
+	while (RTA_OK(rta, len))
+		rta = RTA_NEXT(rta, len);
+	return len <= 0;
+}
+
+static bool rta_holds(const struct rtattr *rta, size_t len)
+{
+	return rta && RTA_PAYLOAD(rta) >= len;
+}
+
+/* The Ethernet address. Another kind of link has none in an address of another length */
+static void netlink_mac_fact(const struct rtattr *address, unsigned short hw_type,
+			     struct zevpn_link_facts *facts)
+{
+	if (!address)
+		return;
+	if (RTA_PAYLOAD(address) != ETH_ALEN) {
+		if (hw_type != ARPHRD_ETHER)
+			facts->mac_fact = ZEVPN_FACT_NONE;
+		return;
+	}
+	memcpy(&facts->mac, RTA_DATA(address), ETH_ALEN);
+	facts->mac_fact = is_zero_mac(&facts->mac) ? ZEVPN_FACT_NONE : ZEVPN_FACT_VALUE;
+}
+
+static void netlink_bridge_facts(struct rtattr *link_data, struct zevpn_link_facts *facts)
+{
+	struct rtattr *attr[IFLA_BR_MAX + 1];
+	uint8_t filtering;
+
+	netlink_parse_rtattr_nested(attr, IFLA_BR_MAX, link_data);
+	if (!rta_holds(attr[IFLA_BR_VLAN_FILTERING], sizeof(filtering)))
+		return;
+	filtering = *(uint8_t *)RTA_DATA(attr[IFLA_BR_VLAN_FILTERING]);
+	if (filtering == 0)
+		facts->filtering = ZEVPN_FILTERING_OFF;
+	else if (filtering == 1)
+		facts->filtering = ZEVPN_FILTERING_ON;
+}
+
+static void netlink_vlan_facts(struct rtattr *link_data, struct zevpn_link_facts *facts)
+{
+	struct rtattr *attr[IFLA_VLAN_MAX + 1];
+	vlanid_t vid;
+
+	netlink_parse_rtattr_nested(attr, IFLA_VLAN_MAX, link_data);
+	if (!rta_holds(attr[IFLA_VLAN_ID], sizeof(vid)))
+		return;
+	vid = *(vlanid_t *)RTA_DATA(attr[IFLA_VLAN_ID]);
+	/* the last id is reserved */
+	if (vid >= VLANID_MAX)
+		return;
+	facts->vlan_id_fact = ZEVPN_FACT_VALUE;
+	facts->vlan_id = vid;
+}
+
+/*
+ * The source: of LOCAL and LOCAL6 the first that is there answers alone,
+ * also with a zero address or a wrong length.
+ */
+static void netlink_vxlan_source_fact(struct rtattr *const *attr, bool whole,
+				      struct zevpn_link_facts *facts)
+{
+	const struct rtattr *local = attr[IFLA_VXLAN_LOCAL], *local6 = attr[IFLA_VXLAN_LOCAL6];
+
+	if (local) {
+		if (RTA_PAYLOAD(local) != sizeof(struct in_addr))
+			return;
+		ipaddr_set_v4(&facts->source, *(struct in_addr *)RTA_DATA(local));
+	} else if (!whole) {
+		/* a LOCAL may be behind the malformed attribute */
+		return;
+	} else if (local6) {
+		if (RTA_PAYLOAD(local6) != sizeof(struct in6_addr))
+			return;
+		ipaddr_set_v6(&facts->source, (struct in6_addr *)RTA_DATA(local6));
+	}
+	if (ipaddr_is_zero(&facts->source)) {
+		memset(&facts->source, 0, sizeof(facts->source));
+		facts->source_fact = ZEVPN_FACT_NONE;
+	} else
+		facts->source_fact = ZEVPN_FACT_VALUE;
+}
+
+/* The VNI and the remote of a device that carries one VNI */
+static void netlink_vxlan_vni_facts(struct rtattr *const *attr, bool whole,
+				    struct zevpn_link_facts *facts)
+{
+	const struct rtattr *group = attr[IFLA_VXLAN_GROUP];
+	vni_t vni;
+
+	if (rta_holds(attr[IFLA_VXLAN_ID], sizeof(vni))) {
+		vni = *(vni_t *)RTA_DATA(attr[IFLA_VXLAN_ID]);
+		if (vni == 0)
+			facts->vni_fact = ZEVPN_FACT_NONE;
+		else if (vni <= VNI_MAX) {
+			facts->vni_fact = ZEVPN_FACT_VALUE;
+			facts->vni = vni;
+		}
+	}
+	if (group) {
+		if (RTA_PAYLOAD(group) != sizeof(facts->remote))
+			return;
+		facts->remote = *(struct in_addr *)RTA_DATA(group);
+		facts->remote_fact = facts->remote.s_addr == INADDR_ANY ? ZEVPN_FACT_NONE
+									: ZEVPN_FACT_VALUE;
+	} else if (whole)
+		facts->remote_fact = ZEVPN_FACT_NONE;
+}
+
+static void netlink_vxlan_facts(struct rtattr *link_data, struct zevpn_link_facts *facts)
+{
+	struct rtattr *attr[IFLA_VXLAN_MAX + 1];
+	bool whole = netlink_parse_whole_nest(attr, IFLA_VXLAN_MAX, link_data);
+	uint16_t port;
+
+	if (rta_holds(attr[IFLA_VXLAN_COLLECT_METADATA], sizeof(uint8_t)))
+		facts->vxlan_mode = *(uint8_t *)RTA_DATA(attr[IFLA_VXLAN_COLLECT_METADATA])
+					    ? ZEVPN_VXLAN_MODE_SINGLE
+					    : ZEVPN_VXLAN_MODE_PER_VNI;
+	switch (facts->vxlan_mode) {
+	case ZEVPN_VXLAN_MODE_PER_VNI:
+		netlink_vxlan_vni_facts(attr, whole, facts);
+		break;
+	case ZEVPN_VXLAN_MODE_SINGLE:
+		facts->vni_fact = ZEVPN_FACT_NONE;
+		facts->remote_fact = ZEVPN_FACT_NONE;
+		break;
+	case ZEVPN_VXLAN_MODE_UNKNOWN:
+		break;
+	}
+	netlink_vxlan_source_fact(attr, whole, facts);
+	if (rta_holds(attr[IFLA_VXLAN_PORT], sizeof(port))) {
+		port = ntohs(*(uint16_t *)RTA_DATA(attr[IFLA_VXLAN_PORT]));
+		facts->udp_port_fact = port ? ZEVPN_FACT_VALUE : ZEVPN_FACT_NONE;
+		facts->udp_port = port;
+	}
+}
+
+/*
+ * What the message says of the device's address and its kind's own data,
+ * each fact by itself. The L2 info of the context cannot say "unknown".
+ */
+static void netlink_interface_link_facts(struct zebra_dplane_ctx *ctx, enum zebra_iftype zif_type,
+					 unsigned short hw_type, const struct rtattr *address,
+					 struct rtattr *link_data)
+{
+	struct zevpn_link_facts facts = {};
+
+	netlink_mac_fact(address, hw_type, &facts);
+	if (link_data && zif_type == ZEBRA_IF_BRIDGE)
+		netlink_bridge_facts(link_data, &facts);
+	else if (link_data && zif_type == ZEBRA_IF_VLAN)
+		netlink_vlan_facts(link_data, &facts);
+	else if (link_data && zif_type == ZEBRA_IF_VXLAN)
+		netlink_vxlan_facts(link_data, &facts);
+	dplane_ctx_set_ifp_link_facts(ctx, &facts);
 }
 
 static int
@@ -1431,6 +1602,8 @@ int netlink_link_change(struct nlmsghdr *h, int startup, void *arg)
 		 * additional actions. */
 		netlink_interface_update_l2info(ctx, zif_type, linkinfo[IFLA_INFO_DATA], 1,
 						link_other_ns);
+		netlink_interface_link_facts(ctx, zif_type, ifi->ifi_type, tb[IFLA_ADDRESS],
+					     linkinfo[IFLA_INFO_DATA]);
 	} else {
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug("RTM_DELLINK for %s(%u), enqueuing to zebra",

@@ -30,6 +30,7 @@
 #include "zebra/interface.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_tc.h"
+#include "zebra/zebra_evpn_device.h"
 #include "zebra/zebra_trace.h"
 #include "printfrr.h"
 
@@ -239,6 +240,8 @@ struct dplane_intf_info {
 	bool link_other_ns;
 	/* a VXLAN or GRE kind's data, which holds its link, was read in full */
 	bool typed_link_read;
+	/* all unknown but in an install the kernel's link message made */
+	struct zevpn_link_facts link_facts;
 	int32_t mtu;
 	vrf_id_t vrf_id;
 	enum zebra_slave_iftype zif_slave_type;
@@ -1669,6 +1672,21 @@ bool dplane_ctx_get_ifp_typed_link_read(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.intf.typed_link_read;
+}
+
+void dplane_ctx_set_ifp_link_facts(struct zebra_dplane_ctx *ctx,
+				   const struct zevpn_link_facts *facts)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	ctx->u.intf.link_facts = *facts;
+}
+
+const struct zevpn_link_facts *dplane_ctx_get_ifp_link_facts(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.intf.link_facts;
 }
 
 void dplane_ctx_set_ifp_desc(struct zebra_dplane_ctx *ctx, const char *desc)

@@ -16,6 +16,10 @@ sends its port a NEWLINK without master before the bridge's DELLINK, a rename
 of a device that is up is a NEWLINK of the same index, a move to another
 namespace is a DELLINK here, the dump and the events carry AF_UNSPEC or
 AF_BRIDGE and never AF_INET6, a VXLAN device's NEWLINK has no IFLA_LINK.
+A NEWLINK of a VXLAN device, a bridge or a VLAN device always has its kind's
+data with the mode and the port, the filtering or the VLAN id. A switch of the
+filtering is told by a NEWLINK of the bridge. A VXLAN device's zero source or
+remote is told by leaving the attribute out, its port in network order.
 """
 
 import json
@@ -215,6 +219,104 @@ def test_vxlan_has_no_generic_link():
     fact("ipShowKeys", True, RECORDS["vxlan_link_other_ns"]["ipShow"])
     assert vx and other
     assert fact("vxlanHasNoGenericLink", links == ["None"], links), links
+
+
+def news(case=None, name=None):
+    """The NEWLINKs of AF_UNSPEC of one case or of all, the dumps included."""
+    return [
+        m
+        for c in ([case] if case else RECORDS)
+        for m in msgs_of(c, name=name)
+        if m["type"] == "NEWLINK" and m["family"] == AF_UNSPEC
+    ]
+
+
+def test_filtering_switch_is_told():
+    told = [m["raw"].get("vlanFiltering") for m in news("bridge_filtering", "br20")]
+    switches = [v for i, v in enumerate(told) if i == 0 or v != told[i - 1]]
+    made_on = {m["raw"].get("vlanFiltering") for m in news("bridge_filtering", "br21")}
+    assert fact(
+        "filteringSwitchIsTold",
+        switches == ["00", "01", "00"] and made_on == {"01"},
+        {"br20": told, "br21": sorted(made_on, key=str)},
+    ), told
+
+
+def test_kind_data_is_complete():
+    counts = {"vxlan": 0, "bridge": 0, "vlan": 0}
+    bad = []
+    for m in news():
+        if m["kind"] not in counts:
+            continue
+        counts[m["kind"]] += 1
+        raw = m["raw"]
+        if m["kind"] == "vxlan":
+            whole = (
+                m["collectMetadata"] in (0, 1)
+                and m["vni"] is not None
+                and len(raw.get("port") or "") == 4
+            )
+        elif m["kind"] == "bridge":
+            whole = raw.get("vlanFiltering") in ("00", "01")
+        else:
+            whole = len(raw.get("vlanId") or "") == 4
+        if not m["infoData"] or not whole or len(m["address"] or "") != 12:
+            bad.append(m)
+    assert all(counts.values()), counts
+    assert fact("kindDataIsComplete", not bad, {"messages": counts, "bad": bad}), bad
+
+
+def test_vlan_ids_are_told():
+    want = {"l20.0": 0, "l20.4094": 4094}
+    told = {
+        name: {
+            int.from_bytes(bytes.fromhex(m["raw"]["vlanId"]), sys.byteorder)
+            for m in news("vlan_ids", name)
+        }
+        for name in want
+    }
+    evidence = {name: sorted(v) for name, v in told.items()}
+    assert fact(
+        "vlanIdsAreTold", told == {n: {v} for n, v in want.items()}, evidence
+    ), evidence
+
+
+def test_vxlan_data_forms():
+    v4, v4b, v6 = "0a000001", "0a000002", "20010db8" + "0" * 23 + "1"
+    # mode, VNI, port, local, local6, group, group6
+    want = {
+        "vx20": [(0, 20, 4789, v4) + (None,) * 3, (0, 20, 4789, v4b) + (None,) * 3],
+        "vx21": [(0, 21, 14789) + (None,) * 4],
+        "vx22": [(0, 22, 4789, None, v6, None, None)],
+        "vx23": [(0, 23, 4789, v4, None, "0a000009", None)],
+        "vx24": [(0, 24, 4789, None, None, "ef010101", None)],
+        "vx25": [(0, 25, 4789, None, v6, None, v6[:-1] + "9")],
+        # no port asked is the driver's own port, never 0
+        "vx26": [(0, 26, 8472) + (None,) * 4],
+        "vx27": [(0, 27, 4789) + (None,) * 4],
+        "vx28": [(0, 0, 4790) + (None,) * 4],
+        "svd20": [(1, 0, 4791, v4) + (None,) * 3],
+        "svd21": [(1, 0, 4792) + (None,) * 4],
+    }
+    told = {}
+    for name in want:
+        forms = []
+        for m in news("vxlan_data", name):
+            raw = m["raw"]
+            form = (
+                m["collectMetadata"],
+                m["vni"],
+                int.from_bytes(bytes.fromhex(raw["port"]), "big"),
+                raw["local"],
+                raw["local6"],
+                raw["group"],
+                raw["group6"],
+            )
+            if not forms or forms[-1] != form:
+                forms.append(form)
+        told[name] = forms
+    bad = {n: told[n] for n in want if told[n] != want[n]}
+    assert fact("vxlanDataForms", not bad, told), bad
 
 
 def test_write_facts(logdir):
