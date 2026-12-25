@@ -16,6 +16,8 @@ for case in [
     "refused deletes: ran to its end",
     "a group's change is refused, one of its members has left",
     "a refused change: ran to its end",
+    "a next hop is deleted, that its group has lost it is not heard",
+    "a lost message: ran to its end",
     "a segment comes and goes, its numbers are used again",
     "numbers: ran to its end",
 ]:
@@ -39,5 +41,7 @@ for case in [
     "the other segment first: ran to its end",
     "what an old zebra left is swept",
     "the sweep: ran to its end",
+    "another program's next hop at the sweep",
+    "the sweep and another program: ran to its end",
 ]:
     TestZebraEvpnL2Nhg.okfail(case)

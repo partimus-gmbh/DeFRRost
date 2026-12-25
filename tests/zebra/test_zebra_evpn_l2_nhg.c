@@ -357,6 +357,27 @@ static void change_is_refused(void)
 	      "its next hop stays");
 }
 
+/* Of what a next hop's end does, zebra hears the one message: that it is gone */
+static void group_is_not_heard(void)
+{
+	struct dplane_nh_fdb_told told = { .of_zebra = true, .deleted = true };
+	struct zebra_dplane_ctx *ctx;
+	char got[128];
+
+	peer_comes(1, 2);
+	peer_comes(1, 3);
+	kernel_runs();
+	told.number = next_hop_of(3);
+	assert(!kernel_delete(told.number));
+	ctx = dplane_nh_fdb_told_ctx(&told);
+	zebra_evpn_nh_told(ctx);
+	dplane_ctx_fini(&ctx);
+	kernel_runs();
+	peers_text(1, got, sizeof(got));
+	check("a next hop is deleted, that its group has lost it is not heard", got,
+	      "es1 192.0.2.2 192.0.2.3");
+}
+
 static void numbers_come_back(void)
 {
 	uint32_t highest = 0;
@@ -495,6 +516,27 @@ static void sweep_waits(void)
 	      "it waits for a read of the FDB");
 }
 
+/* What another program has at a number of zebra's range is no old thing of zebra */
+static void sweep_leaves_others(void)
+{
+	const struct dplane_nh_fdb_told told = {
+		.number = EVPN_NH_ID_TYPE_BIT | 9,
+		.read = true,
+		.found.what = ZNH_HOP,
+		.found.gateway = vtep_of(9),
+	};
+	const struct znh_wish is = { .what = ZNH_HOP, .gateway = vtep_of(9) };
+	struct zebra_dplane_ctx *ctx = dplane_nh_fdb_told_ctx(&told);
+
+	assert(!kernel_put(told.number, &is, ZFDB_DEV_MSG_CREATE));
+	zebra_evpn_nh_told(ctx);
+	dplane_ctx_fini(&ctx);
+	sweep();
+	kernel_runs();
+	check("another program's next hop at the sweep",
+	      kernel_find(told.number) ? "it stays" : "it is deleted", "it stays");
+}
+
 /* bgpd tells the segments in its own order: the one that is not local comes first */
 static void other_segment_first(void)
 {
@@ -571,6 +613,7 @@ int main(int argc, char **argv)
 	in_child("waiting deletes", deletes_wait);
 	in_child("refused deletes", deletes_are_refused);
 	in_child("a refused change", change_is_refused);
+	in_child("a lost message", group_is_not_heard);
 	in_child("numbers", numbers_come_back);
 	in_child("read, configured, swept, a peer", read_first_sweep_first);
 	in_child("read, configured, a peer, swept", read_first_sweep_late);
@@ -578,6 +621,7 @@ int main(int argc, char **argv)
 	in_child("configured, read, a peer, swept", configured_first_sweep_late);
 	in_child("the other segment first", other_segment_first);
 	in_child("the sweep", sweep_waits);
+	in_child("the sweep and another program", sweep_leaves_others);
 
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);
