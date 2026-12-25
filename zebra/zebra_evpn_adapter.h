@@ -298,6 +298,11 @@ DECLARE_HOOK(zevpn_dev_changed, (ifindex_t ifindex, const struct zevpn_dev_intak
 
 /* The record of ifindex, NULL for none. It is good until the next message */
 extern const struct zevpn_dev_record *zevpn_dev_record_of(ifindex_t ifindex);
+/*
+ * Whether the tunnels of the VXLAN device start in another namespace, as its last
+ * message says: no instance has such a device. This is the one answer to that.
+ */
+extern bool zevpn_dev_link_is_away(const struct interface *vxlan);
 
 /* Every record, by ascending index */
 extern void zevpn_dev_walk(void (*fn)(const struct zevpn_dev_record *record, void *arg), void *arg);

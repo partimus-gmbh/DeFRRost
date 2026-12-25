@@ -178,7 +178,6 @@ struct zebra_l2info_vxlan {
 				 * linked with VXLAN, IFINDEX_INTERNAL if it is
 				 * in another network namespace
 				 */
-	bool link_other_ns;	/* the link is in another namespace */
 };
 
 struct zebra_l2info_bondslave {

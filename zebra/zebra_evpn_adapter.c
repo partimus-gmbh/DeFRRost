@@ -1681,6 +1681,13 @@ const struct zevpn_dev_record *zevpn_dev_record_of(ifindex_t ifindex)
 	return dev_record(ifindex, NULL);
 }
 
+bool zevpn_dev_link_is_away(const struct interface *vxlan)
+{
+	const struct zevpn_dev_record *record = zevpn_dev_record_of(vxlan->ifindex);
+
+	return record && record->link_state == ZEVPN_LINK_OTHER_NS;
+}
+
 int64_t zevpn_dev_live_incarnation(ifindex_t ifindex)
 {
 	const struct zevpn_dev *dev = dev_find(ifindex);

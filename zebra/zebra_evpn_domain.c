@@ -438,7 +438,7 @@ static void zevpn_l2_state(const struct zebra_evpn_why *why, const struct zevpn_
 		return;
 	}
 	zif = c.ifp[0]->info;
-	if (!zif || zif->l2info.vxl.link_other_ns) {
+	if (!zif || zevpn_dev_link_is_away(c.ifp[0])) {
 		st->reason = "sole carrier linked in another namespace";
 		return;
 	}

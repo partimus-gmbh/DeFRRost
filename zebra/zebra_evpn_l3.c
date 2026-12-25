@@ -355,18 +355,10 @@ static struct interface *carrier_find(const struct zevpn_l3_round *round, vni_t 
 		if (carrier->device)
 			return (struct interface *)carrier->device;
 	}
-	/* a device whose link was away when it was made is not named there */
+	/* a device whose link is away is not named there */
 	zebra_vxlan_vni_carriers(vni, NULL, &found);
 	*count = found.count;
 	return found.count == 1 ? found.ifp[0] : NULL;
-}
-
-/* As the last message of the device has it: its tunnels start in another namespace */
-static bool link_is_away(const struct interface *vxlan)
-{
-	const struct zevpn_dev_record *record = zevpn_dev_record_of(vxlan->ifindex);
-
-	return record && record->link_state == ZEVPN_LINK_OTHER_NS;
 }
 
 struct svi_search {
@@ -458,7 +450,7 @@ static struct zevpn_l3_facts zevpn_l3_facts(const struct zebra_l3vni *zl3vni,
 	vnip = zebra_vxlan_if_vni_find(zif, zl3vni->vni);
 	f.vxlan.id = if_id(vxlan);
 	f.vxlan.up = if_is_operative(vxlan);
-	f.vxlan.link_other_ns = link_is_away(vxlan);
+	f.vxlan.link_other_ns = zevpn_dev_link_is_away(vxlan);
 	f.vxlan.single = IS_ZEBRA_VXLAN_IF_SVD(zif);
 	f.vxlan.vlan = vnip->access_vlan;
 	f.vxlan.blocked = vnip->vlan_blocked;

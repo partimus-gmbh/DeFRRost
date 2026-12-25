@@ -331,8 +331,10 @@ static struct interface *vxlan_new(const char *name, vni_t vni, vlanid_t vid, bo
 
 	zif->l2info.vxl.vni_info.vni.vni = vni;
 	zif->l2info.vxl.vni_info.vni.access_vlan = vid;
-	zif->l2info.vxl.link_other_ns = foreign;
-	link_told(vx);
+	if (foreign)
+		link_told_away(vx);
+	else
+		link_told(vx);
 	zebra_vxlan_if_add(vx);
 	return vx;
 }

@@ -195,9 +195,7 @@ void zebra_vxlan_vni_carriers(vni_t vni, const struct interface *except,
  */
 static bool vni_device_eligible(const struct interface *ifp)
 {
-	const struct zebra_if *zif = ifp->info;
-
-	return zif && !zif->l2info.vxl.link_other_ns;
+	return ifp->info && !zevpn_dev_link_is_away(ifp);
 }
 
 void zebra_vxlan_carrier_set(struct zevpn_l2_carrier *c, const struct interface *ifp)

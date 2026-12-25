@@ -2701,7 +2701,7 @@ static void link_lower_links(void)
 	assert(dplane_ctx_get_ifp_zif_type(ctx) == ZEBRA_IF_VXLAN);
 	assert(dplane_ctx_get_ifp_link_ifindex(ctx) == IFINDEX_INTERNAL);
 	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->ifindex_link == 7);
-	assert(!dplane_ctx_get_ifp_vxlan_info(ctx)->link_other_ns);
+	assert(!dplane_ctx_get_ifp_link_other_ns(ctx));
 	dplane_ctx_fini(&ctx);
 
 	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 37, "gre1", true);
@@ -2733,7 +2733,7 @@ static void link_other_namespace(void)
 	lm_check_new(ctx, 38, AF_UNSPEC);
 	assert(dplane_ctx_get_ifp_link_ifindex(ctx) == IFINDEX_INTERNAL);
 	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->ifindex_link == IFINDEX_INTERNAL);
-	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->link_other_ns);
+	assert(dplane_ctx_get_ifp_link_other_ns(ctx));
 	dplane_ctx_fini(&ctx);
 
 	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 39, "gre2", true);
@@ -2753,7 +2753,7 @@ static void link_other_namespace(void)
 	assert(dplane_ctx_get_ifp_link_ifindex(ctx) == IFINDEX_INTERNAL);
 	dplane_ctx_fini(&ctx);
 
-	/* no IFLA_INFO_DATA: the VXLAN info stays empty, the other namespace unmarked */
+	/* no IFLA_INFO_DATA: the VXLAN info stays empty, the other namespace is told all the same */
 	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 41, "vxlan1002", true);
 	lm_u32(&m, IFLA_LINK_NETNSID, 1);
 	lm_kinds(&m, "vxlan", NULL);
@@ -2761,7 +2761,7 @@ static void link_other_namespace(void)
 	lm_check_new(ctx, 41, AF_UNSPEC);
 	assert(dplane_ctx_get_ifp_link_ifindex(ctx) == IFINDEX_INTERNAL);
 	assert(dplane_ctx_get_ifp_vxlan_info(ctx)->ifindex_link == IFINDEX_INTERNAL);
-	assert(!dplane_ctx_get_ifp_vxlan_info(ctx)->link_other_ns);
+	assert(dplane_ctx_get_ifp_link_other_ns(ctx));
 	dplane_ctx_fini(&ctx);
 
 	/* no VNI: the parse of the data stops before the link */
