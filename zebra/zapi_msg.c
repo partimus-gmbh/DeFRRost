@@ -2477,11 +2477,18 @@ static void zread_route_del(ZAPI_HANDLER_ARGS)
 	/* a client that names an EVPN next hop means what goes to that leaf */
 	if (CHECK_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP) && api.nexthop_num == 1 &&
 	    CHECK_FLAG(api.nexthops[0].flags, ZAPI_NEXTHOP_FLAG_EVPN)) {
-		struct nexthop *leaf = nexthop_from_zapi_nexthop(&api.nexthops[0]);
+		struct nexthop_group *leaf = NULL;
 
-		rib_delete_by_leaf(afi, api.safi, zvrf_id(zvrf), api.type, api.instance,
-				   &api.prefix, table_id, leaf, zserv_client_number(client));
-		nexthop_free(leaf);
+		/* read as the next hops of a route are: it is compared with one */
+		if (zapi_read_nexthops(client, &api.prefix, api.nexthops, api.flags, api.message,
+				       api.nexthop_num, 0, &leaf, NULL)) {
+			/* a route is kept without the VNI that is its tenant's own */
+			nexthop_list_set_evpn_dvni(leaf, get_l3vni_vni(zvrf_id(zvrf)));
+			rib_delete_by_leaf(afi, api.safi, zvrf_id(zvrf), api.type, api.instance,
+					   &api.prefix, table_id, leaf->nexthop,
+					   zserv_client_number(client));
+			nexthop_group_delete(&leaf);
+		}
 	} else {
 		rib_delete(afi, api.safi, zvrf_id(zvrf), api.type, api.instance, api.flags,
 			   &api.prefix, src_p, NULL, 0, table_id, api.metric, api.distance, false);

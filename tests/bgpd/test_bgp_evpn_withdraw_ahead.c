@@ -13,7 +13,9 @@
  * bd100 with VNI 100 is a bridge domain of the tenant RED with L3VNI 4000. The
  * leaves' routes come as UPDATEs of one neighbor, a route reflector. Told is
  * what zebra hears of the host in the wait: its MAC, its address (both of the
- * bridge domain) and its host route in RED.
+ * bridge domain) and its host route in RED. A map of RED's table can have given
+ * zebra's route a next hop that is not the leaf the host is on, so with one no
+ * host route goes ahead.
  */
 
 #include <zebra.h>
@@ -24,6 +26,7 @@
 #include "ipaddr.h"
 #include "prefix.h"
 #include "printfrr.h"
+#include "routemap.h"
 #include "sockunion.h"
 #include "stream.h"
 #include "vrf.h"
@@ -32,6 +35,7 @@
 #include "zclient.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_af_cfg.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_attr_evpn.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -151,6 +155,8 @@ enum zclient_send_status __wrap_zclient_route_send(uint8_t cmd, struct zclient *
 		    nh->type != (v6 ? NEXTHOP_TYPE_IPV6_IFINDEX : NEXTHOP_TYPE_IPV4_IFINDEX))
 			snprintfrr(leaf, sizeof(leaf), "on %u next hops, the first of type %d",
 				   api->nexthop_num, nh->type);
+		else if (nh->label_num != 1 || nh->vrf_id != RED_ID || is_zero_mac(&nh->rmac))
+			snprintfrr(leaf, sizeof(leaf), "without its VNI, tenant or router MAC");
 		else
 			inet_ntop(AF_INET, &ip, leaf, sizeof(leaf));
 	}
@@ -504,6 +510,51 @@ static void prefix_goes(const struct route *r)
 	withdraw(&prefix);
 }
 
+/* RED's tables have the map of that name, NULL: none any more */
+static void table_map(const char *name)
+{
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+		if (name)
+			bgp_af_table_map_set(red, afi, SAFI_UNICAST, name);
+		else if (red->table_map[afi][SAFI_UNICAST].name)
+			bgp_af_table_map_unset(red, afi, SAFI_UNICAST);
+	turn();
+}
+
+static void goes_under_a_denying_map(const struct route *r)
+{
+	table_map("DENY");
+	withdraw(r);
+}
+
+static void goes_under_a_next_hop_map(const struct route *r)
+{
+	table_map("ELSEWHERE");
+	withdraw(r);
+}
+
+static void goes_under_a_metric_map(const struct route *r)
+{
+	table_map("METRIC");
+	withdraw(r);
+}
+
+static void goes_before_a_map(const struct route *r)
+{
+	withdraw(r);
+	drain(base);
+	drain(red);
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+		bgp_af_table_map_set(red, afi, SAFI_UNICAST, "ELSEWHERE");
+}
+
+static void goes_behind_a_map(const struct route *r)
+{
+	table_map("ELSEWHERE");
+	table_map(NULL);
+	withdraw(r);
+}
+
 static void nothing(const struct route *r)
 {
 }
@@ -532,6 +583,16 @@ static const struct {
 	{ "the next hop to its leaf is lost", loses_its_next_hop, "", NULL },
 	{ "a commit adds an import route target", one_more_target, "", NULL },
 	{ "a leaf withdraws a prefix", prefix_goes, "", "" },
+	{ "its leaf withdraws it, a map of the table denies it", goes_under_a_denying_map,
+	  "-address 192.0.2.2, -MAC 192.0.2.2", "" },
+	{ "its leaf withdraws it, a map of the table sets the next hop", goes_under_a_next_hop_map,
+	  "-address 192.0.2.2, -MAC 192.0.2.2", "" },
+	{ "its leaf withdraws it, a map of the table sets the metric", goes_under_a_metric_map,
+	  "-address 192.0.2.2, -MAC 192.0.2.2", "" },
+	{ "its leaf withdraws it, a map of the table comes before zebra hears it",
+	  goes_before_a_map, "-address 192.0.2.2, -MAC 192.0.2.2", "" },
+	{ "its leaf withdraws it, the map of the table went", goes_behind_a_map,
+	  "-address 192.0.2.2, -MAC 192.0.2.2, -route 192.0.2.2", "" },
 };
 
 /*
@@ -640,6 +701,7 @@ static void clean_up(const struct route *r)
 	struct ipaddr ip, no_ip = {};
 
 	session(true, true);
+	table_map(NULL);
 	given("an address of a route", !str2ipaddr(r->address, &ip));
 	bgp_evpn_local_macip_del(base, L2VNI, &host_mac, &ip, ZEBRA_NEIGH_ACTIVE);
 	bgp_evpn_local_macip_del(base, L2VNI, &host_mac, &no_ip, ZEBRA_NEIGH_ACTIVE);
@@ -762,6 +824,21 @@ static void vrf_end(const char *name)
 		bgp_unlock(held);
 }
 
+static void table_maps(void)
+{
+	struct route_map_index *index;
+
+	route_map_index_get(route_map_get("DENY"), RMAP_DENY, 10);
+	index = route_map_index_get(route_map_get("ELSEWHERE"), RMAP_PERMIT, 10);
+	given("a map with next hops",
+	      route_map_add_set(index, "ip next-hop", "192.0.2.9") == RMAP_COMPILE_SUCCESS &&
+		      route_map_add_set(index, "ipv6 next-hop global", "::ffff:192.0.2.9") ==
+			      RMAP_COMPILE_SUCCESS);
+	index = route_map_index_get(route_map_get("METRIC"), RMAP_PERMIT, 10);
+	given("a map with a metric",
+	      route_map_add_set(index, "metric", "7") == RMAP_COMPILE_SUCCESS);
+}
+
 static void start(void)
 {
 	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
@@ -808,6 +885,7 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	model_process_startup();
 	start();
+	table_maps();
 
 	host_cases();
 	back_host_cases();

@@ -3081,6 +3081,40 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 }
 
 /*
+ * Whether the route goes to leaf and nowhere else. One address can be the leaf
+ * of two tenants or behind two VNIs, so all that names an EVPN next hop has to
+ * be the same: VTEP, tenant, VNI and router MAC. The MAC because a map of the
+ * client can have given the route by another leaf this address, and the MAC
+ * stayed that leaf's. A route whose leaf changed it meanwhile stays until the
+ * client is complete. The weight and the device are no names.
+ */
+static bool route_goes_to_leaf_only(const struct route_entry *re, const struct nexthop *leaf)
+{
+	const struct nexthop *nh = re->nhe->nhg.nexthop;
+	struct nexthop *said;
+	bool same;
+
+	if (!nh || nh->next)
+		return false;
+	/* the kernel tells no VNI: by a tenant's SVI it is the tenant's own */
+	if (re->session == RIB_SESSION_KERNEL)
+		return !leaf->nh_label && nexthop_same_no_labels(nh, leaf);
+	if (!CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN))
+		return false;
+
+	/* as the client said it, without what zebra chose to reach it */
+	said = nexthop_dup_no_recurse(nh, NULL);
+	said->vrf_id = said->named_vrf_id;
+	said->weight = leaf->weight;
+	said->tunnel_src_status = NEXTHOP_TUNNEL_SRC_NONE;
+	memset(&said->tunnel_src, 0, sizeof(said->tunnel_src));
+	memset(&said->rmap_src, 0, sizeof(said->rmap_src));
+	same = nexthop_same_no_ifindex(said, leaf) && !memcmp(&said->rmac, &leaf->rmac, ETH_ALEN);
+	nexthop_free(said);
+	return same;
+}
+
+/*
  * Whether the deletion is about the route. One that names a leaf is a word
  * about what goes to that leaf: the session's own route is meant in any case,
  * one an earlier session left, or the kernel had, only if it goes nowhere else.
@@ -3088,12 +3122,8 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 static bool early_route_delete_means(const struct zebra_early_route *ere,
 				     const struct route_entry *re)
 {
-	const struct nexthop *nh = re->nhe->nhg.nexthop;
-
-	if (!ere->leaf || re->session >= ere->re->session)
-		return true;
-	return nh && !nh->next && nh->type == ere->leaf->type &&
-	       !nexthop_g_addr_cmp(nh->type, &nh->gate, &ere->leaf->gate);
+	return !ere->leaf || re->session >= ere->re->session ||
+	       route_goes_to_leaf_only(re, ere->leaf);
 }
 
 static void process_subq_early_route_delete(struct zebra_early_route *ere)

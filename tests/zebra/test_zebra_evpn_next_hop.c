@@ -2447,37 +2447,73 @@ static const char *const sayer_names[SAYERS] = {
 	[SAID_BY_NONE] = "of none",
 };
 
-/* the next hop of a host's route on a leaf, whose address IPv6 has as a mapped one */
-static struct nexthop *leaf_nexthop(int family, const char *leaf)
+/* where a host's route goes to: 0 and NULL are what the leaf that withdraws the host has */
+struct host_hop {
+	const char *leaf;
+	bool in_blue;
+	vni_t vni;
+	const char *rmac;
+	uint64_t weight;
+};
+
+static struct interface *blue_svi;
+
+/* the next hop of a host's route, IPv6 has the leaf's address as a mapped one */
+static struct nexthop *host_nexthop(int family, const struct host_hop *hop)
 {
-	struct nexthop *nh = evpn_nexthop(leaf, red_svi, RED_ID, RMAC_A);
+	struct nexthop *nh =
+		evpn_nexthop(hop->leaf ? hop->leaf : VTEP, hop->in_blue ? blue_svi : red_svi,
+			     hop->in_blue ? BLUE_ID : RED_ID, hop->rmac ? hop->rmac : RMAC_A);
 	struct in_addr ip = nh->gate.ipv4;
+	mpls_label_t label;
 
 	if (family == AF_INET6) {
 		nh->type = NEXTHOP_TYPE_IPV6_IFINDEX;
 		ipv4_to_ipv4_mapped_ipv6(&nh->gate.ipv6, ip);
 	}
+	vni2label(hop->vni ? hop->vni : RED_L3VNI, &label);
+	nexthop_add_labels(nh, ZEBRA_LSP_EVPN, 1, &label);
+	if (hop->weight)
+		nh->weight = hop->weight;
 	return nh;
 }
 
-/* the route of a host in RED on the leaves, as the session said it */
-static void host_said(struct prefix *p, uint32_t session, const char *leaf, const char *second)
+/* the same as the kernel says it: a gateway on a device, nothing of EVPN */
+static struct nexthop *host_nexthop_of_kernel(int family, const struct host_hop *hop)
 {
+	struct nexthop *nh = host_nexthop(family, hop);
+
+	if (hop->vni && !hop->in_blue)
+		nh->ifindex = if_lookup_by_name("vx-red", VRF_DEFAULT)->ifindex;
+	nexthop_del_labels(nh);
+	UNSET_FLAG(nh->flags, NEXTHOP_FLAG_EVPN);
+	memset(&nh->rmac, 0, sizeof(nh->rmac));
+	nh->named_vrf_id = VRF_DEFAULT;
+	nh->weight = 1;
+	return nh;
+}
+
+/* the route of a host in RED, as the session said it or the kernel has it */
+static void host_said(struct prefix *p, uint32_t session, const struct host_hop *hop,
+		      const struct host_hop *second)
+{
+	struct nexthop *(*nexthop)(int family, const struct host_hop *hop) =
+		session == RIB_SESSION_KERNEL ? host_nexthop_of_kernel : host_nexthop;
 	struct route_entry *re = zebra_rib_route_entry_new(RED_ID, ZEBRA_ROUTE_BGP, 0,
 							   ZEBRA_FLAG_EVPN_ROUTE, 0, RED_TABLE, 0,
 							   0, 200, 0);
 	struct nexthop_group *ng = nexthop_group_new();
 
 	re->session = session;
-	nexthop_group_add_sorted(ng, leaf_nexthop(p->family, leaf));
+	nexthop_group_add_sorted(ng, nexthop(p->family, hop));
 	if (second)
-		nexthop_group_add_sorted(ng, leaf_nexthop(p->family, second));
+		nexthop_group_add_sorted(ng, nexthop(p->family, second));
 	rib_add_multipath(family2afi(p->family), SAFI_UNICAST, p, NULL, re, ng, false, true);
 	queue_settle();
 }
 
 /* bgpd's session withdraws the host's route, and names the leaf it is about, or none */
-static void host_withdrawn(struct zserv *bgpd, const struct prefix *p, const char *leaf)
+static void host_withdrawn(struct zserv *bgpd, const struct prefix *p, const struct host_hop *leaf)
 {
 	struct stream_fifo *fifo = stream_fifo_new();
 	struct stream *s = stream_new(ZEBRA_MAX_PACKET_SIZ);
@@ -2490,10 +2526,12 @@ static void host_withdrawn(struct zserv *bgpd, const struct prefix *p, const cha
 	api.safi = SAFI_UNICAST;
 	api.prefix = *p;
 	if (leaf) {
-		nh = leaf_nexthop(p->family, leaf);
+		nh = host_nexthop(p->family, leaf);
 		SET_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP);
 		api.nexthop_num = 1;
 		zapi_nexthop_from_nexthop(&api.nexthops[0], nh);
+		/* not copied by it, bgpd sets it by itself */
+		api.nexthops[0].rmac = nh->rmac;
 	}
 	assert(zapi_route_encode(ZEBRA_ROUTE_DELETE, s, &api) >= 0);
 	stream_fifo_push(fifo, s);
@@ -2524,19 +2562,34 @@ static bool host_there(const struct prefix *p)
 /*
  * A leaf withdraws a host. What bgpd's session said goes, whatever leaf it
  * names: that is its word about its own route. What an ended session left, or
- * the kernel, goes if the leaf is the only one it points to. Without a leaf the
- * route is meant, whose ever it is.
+ * the kernel, goes if it has one next hop and that is the leaf's: one address
+ * can be a leaf in two tenants, or have another VNI or router MAC. The kernel
+ * tells those two of no route: one on the tenant's SVI has the tenant's VNI, one
+ * with another VNI is on the VXLAN device. Without a leaf the route is meant,
+ * whose ever it is.
  */
 static void withdrawn_hosts(const char *device)
 {
+	static const struct host_hop its = {}, other = { .leaf = "192.0.2.12" },
+				     in_blue = { .in_blue = true, .vni = BLUE_L3VNI },
+				     other_vni = { .vni = BLUE_L3VNI },
+				     other_rmac = { .rmac = RMAC_B }, weighted = { .weight = 9 };
 	static const struct {
-		const char *name, *second, *named;
-		bool stays;
+		const char *name;
+		const struct host_hop *hop, *second, *named;
+		bool stays, kernel_stays;
 	} cases[] = {
-		{ "on the leaf that withdraws it", NULL, VTEP, false },
-		{ "on another leaf", NULL, "192.0.2.12", true },
-		{ "on the leaf that withdraws it and another one", "192.0.2.12", VTEP, true },
-		{ "with no leaf named", NULL, NULL, false },
+		{ "on the leaf that withdraws it", &its, NULL, &its, false, false },
+		{ "on another leaf", &its, NULL, &other, true, true },
+		{ "on the leaf that withdraws it and another one", &its, &other, &its, true, true },
+		{ "on that leaf in another tenant", &in_blue, NULL, &its, true, true },
+		{ "on that leaf by another VNI", &its, NULL, &other_vni, true, true },
+		{ "on that leaf by the VNI of another tenant", &other_vni, NULL, &its, true, true },
+		{ "on that leaf by the other VNI it names", &other_vni, NULL, &other_vni, false,
+		  true },
+		{ "on that leaf with another router MAC", &other_rmac, NULL, &its, true, false },
+		{ "on that leaf with a weight", &weighted, NULL, &its, false, false },
+		{ "with no leaf named", &its, NULL, NULL, false, false },
 	};
 	static const char *const hosts[] = { "10.9.0.1/32", "fd00:9::1/128" };
 	struct zserv *bgpd = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
@@ -2545,12 +2598,17 @@ static void withdrawn_hosts(const char *device)
 
 	declare_red();
 	svi_up(red_svi, true);
+	blue_svi = svi_new("svi-blue", BLUE_ID, BLUE_VLAN);
+	svi_up(blue_svi, true);
 	vxlan_up(vx, true);
 	bgpd->number += 2;
 	for (unsigned int f = 0; f < array_size(hosts); f++)
 		for (enum sayer sayer = 0; sayer < SAYERS; sayer++)
 			for (unsigned int i = 0; i < array_size(cases); i++) {
-				bool stays = sayer != SAYS_NOW && cases[i].stays, said;
+				bool stays = sayer == SAID_BEFORE    ? cases[i].stays
+					     : sayer == SAID_BY_NONE ? cases[i].kernel_stays
+								     : false;
+				bool said;
 				struct prefix p;
 
 				str2prefix(hosts[f], &p);
@@ -2558,7 +2616,7 @@ static void withdrawn_hosts(const char *device)
 					  sayer == SAYS_NOW	 ? bgpd->number
 					  : sayer == SAID_BEFORE ? bgpd->number - 1
 								 : RIB_SESSION_KERNEL,
-					  VTEP, cases[i].second);
+					  cases[i].hop, cases[i].second);
 				said = host_there(&p);
 				host_withdrawn(bgpd, &p, cases[i].named);
 				snprintfrr(title, sizeof(title), "%s: %s host route %s, %s", device,
