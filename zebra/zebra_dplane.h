@@ -281,11 +281,6 @@ enum dplane_op_e {
 #define DPLANE_MAC_REMOTE (1 << 0)
 /* Address the VXLAN device's own FDB only (NTF_SELF), not the bridge's */
 #define DPLANE_MAC_SELF_ONLY (1 << 1)
-/*
- * The bridge's own local entry (NTF_SELF on the bridge, permanent): the
- * bridge hands frames for the MAC up its own stack and floods them nowhere
- */
-#define DPLANE_MAC_BRIDGE_LOCAL (1 << 2)
 
 /* Neigh update flags - dplane_neigh_info.update_flags */
 #define DPLANE_NEIGH_REMOTE       (1 << 0)
@@ -1204,15 +1199,6 @@ enum zebra_dplane_result
 dplane_tunnel_notify_enqueue(enum dplane_tunnel_notify_e notify_type, bool startup, uint8_t family,
 			     ifindex_t ifindex, vni_t vni_start, vni_t vni_end,
 			     const struct in_addr *mcast_grp, const struct in6_addr *mcast_grp6);
-
-/*
- * The bridge's own local entry of mac in VLAN vid (0: none), added or
- * deleted. req_id comes back with the result (dplane_ctx_get_req_id()).
- */
-enum zebra_dplane_result dplane_bridge_local_mac_update(enum dplane_op_e op,
-							const struct interface *br_ifp,
-							vlanid_t vid, const struct ethaddr *mac,
-							uint32_t req_id);
 
 /* News for a remote FIB alone: a device's row that has none in the bridge goes */
 enum zebra_dplane_result dplane_rem_mac_net_del(const struct interface *ifp,

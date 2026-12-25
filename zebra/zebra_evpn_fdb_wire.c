@@ -135,23 +135,6 @@ static const struct zevpn_binding *binding_of(const struct zfdb_key *key, bool l
 	return binding && claim_bound(binding, key) ? binding : NULL;
 }
 
-/*
- * The bridge's entry of a gateway is on its way: until the kernel has it, the
- * bridge's row to the device stays, and frames need the device's row.
- */
-static bool call_asleep(void *arg, const struct zfdb_key *key)
-{
-	const struct zevpn_binding *binding = binding_of(key, false) ?: binding_of(key, true);
-	struct zevpn_facts facts;
-
-	if (!binding || zebra_router_in_shutdown())
-		return false;
-	facts = zevpn_dev_facts(binding->vxlan_if, key->vni);
-	return facts.gap == ZEVPN_GAP_NONE &&
-	       zsvc_bridge_entry(facts.br_ifp->ifindex, facts.fdb_vid, &key->mac, NULL) ==
-		       ZFDB_BR_GATEWAY_COMES;
-}
-
 /* Without the device's row the bridge has none either */
 static void call_turned(void *arg, const struct zfdb_key *key)
 {
@@ -233,7 +216,6 @@ static const struct zfdb_dev_calls calls = {
 	.wake = zfdb_rows_look,
 	.wake_at = call_wake_at,
 	.refused = call_refused,
-	.asleep = call_asleep,
 	.turned = call_turned,
 };
 

@@ -30,6 +30,16 @@ VLAN tunnel mapping and on one VXLAN device for each VNI.
   without a VLAN alone. So the copy of a host that talks ages, and tells its
   VLAN. Frames follow the row without a VLAN. When filtering is on, they
   follow the copy, also one that was left on the host's old port.
+- The bridge's own entry takes the place of any row in one step, and a sticky
+  row on a port that of the own entry. ext_learn of the row before stays on
+  both. The put is refused while the bridge has not the VLAN, and the row
+  before stays. An own entry stays when the VLAN leaves the bridge.
+- Without filtering the own entry has a copy in each VLAN of the bridge.
+  Filtering on or off tells nothing and changes none. A delete that names no
+  VLAN takes them all, also while the bridge filters.
+- The kernel makes the own entry of the bridge's address. Once deleted, the
+  bridge gets no frame for its address until the entry is put back, or the
+  address is another one for a moment.
 """
 
 import json
@@ -51,6 +61,11 @@ TRACKED, STATIC = ["notify"], ["static", "notify"]
 EXT = ["ext", "bare"]
 AGEING = ["cmd", "ip link set br0 type bridge ageing_time 200"]
 FILTER = "ip link set br0 type bridge vlan_filtering %d"
+# a peer's MAC that does not move, and one that does
+PEER_STICKY, PEER = ["static", "sticky", "bare"], EXT
+ON_BRIDGE = "bridge vlan %s vid %d dev br0 self"
+ADDRESS = "ip link set br0 address %s"
+M, BR0 = "00:00:5e:00:02:02", "02:00:00:00:00:01"
 
 # The steps, each with its answer (the errno, or where frames go), what the
 # kernel told, and the rows after it. None: as before the step.
@@ -276,6 +291,100 @@ CASES = {
         (["goes"], ["h1"], [], None),
         (["delete", "p1"], 0, ["DEL p1 100 static notify"], ["p2 - static notify"]),
         (["goes"], ["h1", "h2"], [], None),
+    ],
+    "own, over a peer's rows": [
+        (
+            ["put", "vxlan0", PEER_STICKY],
+            0,
+            ["NEW vxlan0 100 static sticky"],
+            ["vxlan0 100 static sticky"],
+        ),
+        (["own"], 0, ["NEW br0 100 local"], ["br0 100 local"]),
+        (["own"], 0, [], None),
+        (
+            ["put", "vxlan0", PEER_STICKY],
+            0,
+            ["NEW vxlan0 100 static sticky"],
+            ["vxlan0 100 static sticky"],
+        ),
+        (["disown"], ENOENT, [], None),
+        (["delete", "vxlan0"], 0, ["DEL vxlan0 100 static sticky"], []),
+        (["put", "vxlan0", PEER], 0, ["NEW vxlan0 100 ext"], ["vxlan0 100 ext"]),
+        (["own"], 0, ["NEW br0 100 local ext"], ["br0 100 local ext"]),
+        (
+            ["put", "vxlan0", PEER_STICKY],
+            0,
+            ["NEW vxlan0 100 static sticky ext"],
+            ["vxlan0 100 static sticky ext"],
+        ),
+    ],
+    "own, the bridge has not the VLAN": [
+        (["cmd", ON_BRIDGE % ("del", 100)], None, [], []),
+        (["own"], EINVAL, [], []),
+        (["speak", "h1"], None, ["NEW p1 100"], ["p1 100"]),
+        (["own"], EINVAL, [], None),
+        (
+            ["put", "vxlan0", PEER_STICKY],
+            0,
+            ["NEW vxlan0 100 static sticky"],
+            ["vxlan0 100 static sticky"],
+        ),
+        (["own"], EINVAL, [], None),
+        (["cmd", ON_BRIDGE % ("add", 100)], None, [], None),
+        (["own"], 0, ["NEW br0 100 local"], ["br0 100 local"]),
+        (["cmd", ON_BRIDGE % ("del", 100)], None, [], None),
+        (["own"], EINVAL, [], None),
+        (["disown"], 0, ["DEL br0 100 local"], []),
+    ],
+    "own, filtering switched": [
+        (["cmd", ON_BRIDGE % ("add", 200)], None, [], []),
+        (["cmd", FILTER % 0], None, [], []),
+        (
+            ["own", 0],
+            0,
+            ["NEW br0 - local", "NEW br0 100 local", "NEW br0 200 local"],
+            ["br0 - local", "br0 100 local", "br0 200 local"],
+        ),
+        (["cmd", FILTER % 1], None, [], None),
+        (["disown"], 0, ["DEL br0 100 local"], ["br0 - local", "br0 200 local"]),
+        (
+            ["own"],
+            0,
+            ["NEW br0 100 local"],
+            ["br0 - local", "br0 100 local"] + ["br0 200 local"],
+        ),
+        (
+            ["disown", 0],
+            0,
+            ["DEL br0 - local", "DEL br0 100 local", "DEL br0 200 local"],
+            [],
+        ),
+        (["disown", 0], ENOENT, [], None),
+    ],
+    "own, the bridge's address": [
+        (["up"], [], [], []),
+        (
+            ["cmd", ADDRESS % M],
+            None,
+            ["NEW br0 - local", "NEW br0 100 local"],
+            ["br0 - local", "br0 100 local"],
+        ),
+        (["up"], ["br0"], [], None),
+        (["disown"], 0, ["DEL br0 100 local"], ["br0 - local"]),
+        (["up"], [], [], None),
+        (["cmd", ADDRESS % M], None, [], None),
+        (["up"], [], [], None),
+        (["own"], 0, ["NEW br0 100 local"], ["br0 - local", "br0 100 local"]),
+        (["up"], ["br0"], [], None),
+        (["disown"], 0, ["DEL br0 100 local"], ["br0 - local"]),
+        (["cmd", ADDRESS % BR0], None, ["DEL br0 - local"], []),
+        (
+            ["cmd", ADDRESS % M],
+            None,
+            ["NEW br0 - local", "NEW br0 100 local"],
+            ["br0 - local", "br0 100 local"],
+        ),
+        (["up"], ["br0"], [], None),
     ],
 }
 
