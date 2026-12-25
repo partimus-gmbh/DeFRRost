@@ -13,6 +13,7 @@ class TestEvpnFdbGw(frrtest.TestMultiOut):
 CASES = [
     "record: every state and event has a rule, and every rule counts",
     "record: since when a word is asked, and the errno of a refusal",
+    "record: since when the kernel has a request for it",
     "record: every order of words, passes, answers and messages",
     "faults: each is found",
 ]
