@@ -1588,6 +1588,26 @@ nodist_tests_bgpd_test_bgp_evpn_local_deferred_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_local_deferred.py
 
+# the routes a neighbor has by the UPDATEs that were made for it
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_neighbor_routes
+endif
+tests_bgpd_test_bgp_neighbor_routes_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_neighbor_routes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_neighbor_routes_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_neighbor_routes_SOURCES = \
+	tests/bgpd/test_bgp_neighbor_routes.c \
+	tests/bgpd/test_bgp_schema.c \
+	tests/bgpd/test_bgp_schema.h \
+	# end
+nodist_tests_bgpd_test_bgp_neighbor_routes_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_neighbor_routes.py
+
 # the outbound maximum of a neighbor and the count it is held against
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_prefix_out_count

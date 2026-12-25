@@ -36,7 +36,11 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.common_config import required_linux_kernel_version
+from lib.common_config import (
+    kill_router_daemons,
+    required_linux_kernel_version,
+    start_router_daemons,
+)
 from lib.mgmt_edit import config_loads_ok, edits_ok, typed_merge, vrf_entry, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
@@ -345,6 +349,42 @@ def test_l3vni_moves_to_the_other_device(remote):
     _expect(remote, "red is back", {"svd1": mac, "svd2": mac}, TENANTS)
     _advertise(remote, "blue", False)
     _expect(remote, "blue is withdrawn", {"svd1": mac, "svd2": None}, ["red"])
+
+
+def test_devices_go_down_and_up_without_bgpd():
+    """The same while bgpd of pe1 is away for a graceful restart: nobody sends
+    a route again, what a device gets when it is up is what zebra has. A tenant
+    whose device was down forwards again when bgpd is back. The last of the
+    cases: one after it would test as well how bgpd selects its routes after a
+    restart"""
+    tgen = get_topogen()
+    pe1 = tgen.gears["pe1"]
+    remotes = {"pe2": _two_macs("pe2"), "pe3": _two_macs("pe3")}
+    for remote, macs in remotes.items():
+        _start(remote, macs, ("red", "blue"))
+    want = {remote: _by_device(macs) for remote, macs in remotes.items()}
+    good = []
+
+    def look():
+        got = {remote: _neighbors(remote) for remote in remotes}
+        if got != want:
+            good.clear()
+            return got
+        good.append(got)
+        return want if len(good) >= READS else "%d good looks" % len(good)
+
+    kill_router_daemons(tgen, "pe1", ["bgpd"])
+    for remote, macs in remotes.items():
+        _expect(remote, "bgpd is down", _by_device(macs), TENANTS)
+    for data in TENANTS.values():
+        device = data["device"]
+        _at_once(pe1, ["ip link set %s down" % device, "ip link set %s up" % device])
+        good.clear()
+        ok, got = topotest.run_and_expect(look, want, count=40, wait=1)
+        assert ok, "%s was down: %s, not %s" % (device, got, want)
+    start_router_daemons(tgen, "pe1", ["bgpd"])
+    for remote, macs in remotes.items():
+        _expect(remote, "bgpd is back", _by_device(macs), TENANTS, count=90)
 
 
 def test_memory_leak():

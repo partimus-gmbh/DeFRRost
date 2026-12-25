@@ -16,6 +16,9 @@
  * An open wait ends by the End-of-RIB of the neighbors or by its timer. A
  * route that goes, or that the kernel got, is no end of it: it must leave
  * the timer alone, for with no End-of-RIB to come nothing else ends the wait.
+ *
+ * A tenant can lose its L3VNI while it waits. It holds no imports then, but
+ * its tables waited: the end of the EVPN wait completes them all the same.
  */
 
 #include <zebra.h>
@@ -36,6 +39,8 @@
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
+
+#define RED_L3VNI 4001
 
 static struct bgp_master test_bm;
 static struct bgp evpn, red, blue;
@@ -98,6 +103,7 @@ static void reset(void)
 	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
 	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
 	bm->bgp_evpn = &evpn;
+	red.l3vni = RED_L3VNI;
 }
 
 /* the wait of a table opened and ended by End-of-RIB, its paths selected */
@@ -240,6 +246,167 @@ static void evpn_wait_ends_behind_own(bool suppress)
 	}
 }
 
+/* what RED waits for with its own neighbors, before the EVPN wait ends */
+enum tenant { NEIGHBOR_WITH_ROUTE, NEIGHBOR, NO_NEIGHBOR, NEVER_OPENED, TENANTS };
+
+/* what happens to RED in the EVPN wait, and that wait's end */
+enum red_event { RED_END_OF_RIB, RED_WITHDRAWAL, RED_VRF_GOES, EVPN_WAIT_ENDS, RED_EVENTS };
+
+/* the tables of RED with a route of its neighbor each */
+static struct bgp_dest *red_routes(afi_t afi)
+{
+	struct prefix p = { .family = afi2family(afi), .prefixlen = 16 };
+
+	red.rib[afi][SAFI_UNICAST] = bgp_table_init(&red, afi, SAFI_UNICAST);
+	return bgp_node_get(red.rib[afi][SAFI_UNICAST], &p);
+}
+
+/* the route-select timer of RED fired: every deferred route is selected */
+static void red_selects(afi_t afi, struct bgp_dest *dest)
+{
+	struct graceful_restart_info *gr_info = &red.gr_info[afi][SAFI_UNICAST];
+
+	if (!gr_info->t_route_select)
+		return;
+	bgp_dest_defer_end(dest);
+	bgp_do_deferred_path_selection(&red, afi, SAFI_UNICAST);
+}
+
+/* the wait of each family without imports of EVPN routes ends, nothing is deferred */
+static void red_other_families_end(void)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI_GR (afi, safi) {
+		if (safi == SAFI_UNICAST || !red.gr_info[afi][safi].af_enabled)
+			continue;
+		red.gr_info[afi][safi].select_defer_over = true;
+		bgp_process_gr_deferral_complete(&red, afi, safi);
+	}
+}
+
+static void red_happens(enum red_event now, enum tenant tenant, struct bgp_dest *dest[])
+{
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		switch (now) {
+		case RED_END_OF_RIB:
+			/* a neighbor without graceful restart ends the wait too */
+			if (tenant != NO_NEIGHBOR)
+				bgp_gr_check_path_select(&red, afi, SAFI_UNICAST);
+			break;
+		case RED_WITHDRAWAL:
+			if (tenant != NEIGHBOR_WITH_ROUTE)
+				break;
+			/* a route that goes stays deferred while the timer runs */
+			if (!BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING((&red), afi, SAFI_UNICAST))
+				bgp_dest_defer_end(dest[afi]);
+			bgp_dest_decrement_gr_fib_install_pending_count(dest[afi]);
+			break;
+		case RED_VRF_GOES:
+		case EVPN_WAIT_ENDS:
+		case RED_EVENTS:
+			break;
+		}
+	}
+
+	if (now == RED_VRF_GOES) {
+		red.l3vni = 0;
+		/* the end of the commit */
+		bgp_gr_evpn_wait_check();
+	}
+	if (now == EVPN_WAIT_ENDS) {
+		wait_done(&evpn, AFI_L2VPN, SAFI_EVPN);
+		bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	}
+	for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+		red_selects(afi, dest[afi]);
+}
+
+/*
+ * RED goes through each of the events once, in every order: then its tables
+ * are complete and nothing of RED holds up the restart of the daemon.
+ */
+static void red_every_order(enum tenant tenant, bool suppress, bool daemon_restarts)
+{
+	static const char *const names[] = { "End-of-RIB", "withdrawal", "the IP-VRF goes",
+					     "the EVPN wait ends" };
+	int orders = RED_EVENTS * RED_EVENTS * RED_EVENTS * RED_EVENTS;
+
+	for (int order = 0; order < orders; order++) {
+		struct bgp_dest *dest[AFI_MAX] = {};
+		char what[160] = "RED complete after";
+		unsigned int seen = 0;
+
+		for (int i = 0, rest = order; i < RED_EVENTS; i++, rest /= RED_EVENTS)
+			SET_FLAG(seen, 1U << (rest % RED_EVENTS));
+		if (seen != (1U << RED_EVENTS) - 1)
+			continue;
+
+		reset();
+		if (!daemon_restarts)
+			UNSET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
+		if (suppress)
+			SET_FLAG(red.flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+		evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+		evpn.gr_route_sync_pending = true;
+		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++)
+			dest[afi] = red_routes(afi);
+		if (tenant == NO_NEIGHBOR)
+			bgp_gr_peerless_start(&red);
+		else if (tenant != NEVER_OPENED)
+			bgp_gr_start_all_deferral_timers(&red);
+		if (tenant == NEIGHBOR_WITH_ROUTE) {
+			bgp_dest_defer(dest[AFI_IP]);
+			bgp_dest_defer(dest[AFI_IP6]);
+		}
+		red_other_families_end();
+
+		for (int i = 0, rest = order; i < RED_EVENTS; i++, rest /= RED_EVENTS) {
+			strlcat(what, i ? ", " : ": ", sizeof(what));
+			strlcat(what, names[rest % RED_EVENTS], sizeof(what));
+			red_happens(rest % RED_EVENTS, tenant, dest);
+		}
+		due(what,
+		    completed(&red, AFI_IP, SAFI_UNICAST) && completed(&red, AFI_IP6, SAFI_UNICAST),
+		    true);
+		due("RED pending", red.gr_route_sync_pending, false);
+		due("the daemon's restart over", !!CHECK_FLAG(bm->flags, BM_FLAG_GR_COMPLETE),
+		    daemon_restarts);
+
+		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			bgp_dest_unlock_node(dest[afi]);
+			bgp_table_finish(&red.rib[afi][SAFI_UNICAST]);
+		}
+	}
+}
+
+static void red_every_way(enum tenant tenant)
+{
+	for (int way = 0; way < 4; way++)
+		red_every_order(tenant, way & 1, way & 2);
+}
+
+/*
+ * The end of the EVPN wait leaves a tenant alone whose own wait is still to
+ * come, and one that is being deleted: zebra hears of its end.
+ */
+static void evpn_wait_end_leaves(bool deleted)
+{
+	reset();
+	evpn.gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled = true;
+	red.l3vni = 0;
+	if (deleted) {
+		bgp_gr_peerless_start(&red);
+		red.gr_info[AFI_IP][SAFI_UNICAST].route_sync_tier2 = false;
+		SET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	}
+	wait_done(&evpn, AFI_L2VPN, SAFI_EVPN);
+	bgp_process_gr_deferral_complete(&evpn, AFI_L2VPN, SAFI_EVPN);
+	due("RED IPv4 complete", completed(&red, AFI_IP, SAFI_UNICAST), false);
+	UNSET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+}
+
 int main(void)
 {
 	master = event_master_create(NULL);
@@ -247,7 +414,7 @@ int main(void)
 	bm->master = master;
 	bm->bgp = list_new();
 	instance(&evpn, "VRF default", BGP_INSTANCE_TYPE_DEFAULT, VRF_DEFAULT, 4000);
-	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3, 4001);
+	instance(&red, "VRF RED", BGP_INSTANCE_TYPE_VRF, 3, RED_L3VNI);
 	instance(&blue, "VRF BLUE", BGP_INSTANCE_TYPE_VRF, 4, 0);
 
 	begin("no EVPN instance holds no table");
@@ -397,6 +564,30 @@ int main(void)
 
 	begin("an open wait can end in every order of events");
 	every_order();
+	end();
+
+	begin("a tenant with a route completes in every order of events");
+	red_every_way(NEIGHBOR_WITH_ROUTE);
+	end();
+
+	begin("a tenant whose neighbor sent nothing completes in every order");
+	red_every_way(NEIGHBOR);
+	end();
+
+	begin("a tenant without neighbors completes in every order");
+	red_every_way(NO_NEIGHBOR);
+	end();
+
+	begin("a tenant that ended its wait unopened completes in every order");
+	red_every_way(NEVER_OPENED);
+	end();
+
+	begin("the end of the EVPN wait leaves a tenant still to open");
+	evpn_wait_end_leaves(false);
+	end();
+
+	begin("the end of the EVPN wait leaves a tenant being deleted");
+	evpn_wait_end_leaves(true);
 	end();
 
 	reset();

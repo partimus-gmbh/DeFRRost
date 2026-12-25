@@ -12,6 +12,7 @@
 #include "bgp_evpn.h"
 #include "bgp_route.h"
 #include "bgpd.h"
+#include "bgp_updgrp.h"
 
 static const struct bgp_addpath_strategy_names strat_names[BGP_ADDPATH_MAX] = {
 	{
@@ -133,12 +134,17 @@ void bgp_addpath_free_info_data(struct bgp_addpath_info_data *d,
 }
 
 /*
- * Return the addpath ID used to send a particular route, to a particular peer,
- * in a particular AFI/SAFI.
+ * The addpath ID a path is sent to a peer with in the session's family
+ * afi/safi, which also names its outbound record. A peer that takes no
+ * additional paths, whatever it is set to get, has one route per prefix: all
+ * its paths have the ID IDALLOC_INVALID, so each takes the place of the last.
  */
 uint32_t bgp_addpath_id_for_peer(struct peer *peer, afi_t afi, safi_t safi,
 				struct bgp_addpath_info_data *d)
 {
+	if (!bgp_addpath_encode_tx(peer, afi, safi))
+		return IDALLOC_INVALID;
+
 	/* the slot of the addpath type (bgp_cfg_safi()) */
 	safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
 

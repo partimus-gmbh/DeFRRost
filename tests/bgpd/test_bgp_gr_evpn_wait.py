@@ -27,5 +27,11 @@ for case in [
     "the end of the EVPN wait selects the imports",
     "the end of the EVPN wait selects the imports, fib suppress",
     "an open wait can end in every order of events",
+    "a tenant with a route completes in every order of events",
+    "a tenant whose neighbor sent nothing completes in every order",
+    "a tenant without neighbors completes in every order",
+    "a tenant that ended its wait unopened completes in every order",
+    "the end of the EVPN wait leaves a tenant still to open",
+    "the end of the EVPN wait leaves a tenant being deleted",
 ]:
     TestBgpGrEvpnWait.okfail("gr evpn wait, %s" % case)
