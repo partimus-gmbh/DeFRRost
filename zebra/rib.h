@@ -552,6 +552,15 @@ int zebra_rib_queue_evpn_route_del(vni_t l3vni, uint64_t incarnation, const stru
 extern void zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work);
 
 /*
+ * The table of rn is the default VRF's again, and that VRF lends the device of
+ * a downstream VNI from here on: an entry whose next hops name their tenants is
+ * decided again. False for any other entry, nothing is done with it. One on a
+ * group of a daemon is what the daemon says. The other way round a VRF that
+ * starts asks for a look at all that is in its tables.
+ */
+extern bool rib_evpn_way_moved(struct route_node *rn, struct route_entry *re);
+
+/*
  * bgpd's own hold on the next hop vtep_ip of a tenant ended. Behind the words
  * that wait already zebra looks at it once (zebra_vxlan_evpn_leaf_look()).
  */

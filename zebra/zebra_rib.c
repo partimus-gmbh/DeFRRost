@@ -4125,6 +4125,19 @@ void zebra_rib_queue_evpn_leaf_look(vrf_id_t tenant, const struct ipaddr *vtep_i
 	mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
+bool rib_evpn_way_moved(struct route_node *rn, struct route_entry *re)
+{
+	const struct nexthop *nh = re->nhe ? re->nhe->nhg.nexthop : NULL;
+
+	while (nh && !CHECK_FLAG(nh->flags, NEXTHOP_FLAG_EVPN_NAMED))
+		nh = nh->next;
+	if (!nh || PROTO_OWNED(re->nhe))
+		return false;
+	SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+	rib_queue_add(rn);
+	return true;
+}
+
 void zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work)
 {
 	struct evpn_look *look, key = { .tenant = tenant };

@@ -342,8 +342,9 @@ static void zebra_vrf_disable_update_vrfid(struct zebra_vrf *zvrf, afi_t afi, sa
 			    (re->type == ZEBRA_ROUTE_KERNEL ||
 			     CHECK_FLAG(re->flags, ZEBRA_FLAG_TABLEID))) {
 				nexthop_vrf_update(rn, re, VRF_DEFAULT);
-				if (CHECK_FLAG(re->flags, ZEBRA_FLAG_TABLEID))
-					/* reinstall routes */
+				/* reinstall routes, now or once they are decided again */
+				if (!rib_evpn_way_moved(rn, re) &&
+				    CHECK_FLAG(re->flags, ZEBRA_FLAG_TABLEID))
 					rib_install_kernel(rn, re, NULL);
 				rn_delete = false;
 			} else
