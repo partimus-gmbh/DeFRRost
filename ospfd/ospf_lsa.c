@@ -2724,7 +2724,8 @@ void ospf_external_lsa_refresh_default(struct ospf *ospf)
 	}
 }
 
-void ospf_external_lsa_refresh_type(struct ospf *ospf, uint8_t type, uint8_t instance, int force)
+void ospf_external_lsa_refresh_type(struct ospf *ospf, uint8_t type, unsigned short instance,
+				    int force)
 {
 	struct ospf_external *ext;
 	struct route_node *rn;

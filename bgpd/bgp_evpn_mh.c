@@ -2446,6 +2446,34 @@ static bool bgp_evpn_is_valid_bgp_path(struct bgp_path_info *pi)
 		pi->sub_type == BGP_ROUTE_NORMAL);
 }
 
+/*
+ * The attribute of a received MAC/IP path says whether its segment is local to
+ * this node. The segment changes at any time, also while the path is no valid
+ * one, is not linked to it or lies stored, so every import settles it.
+ */
+void bgp_evpn_path_es_local_settle(struct bgp_path_info *pi)
+{
+	bool is_local;
+	struct attr attr;
+	uint16_t es_flags;
+
+	if (pi->type != ZEBRA_ROUTE_BGP || pi->sub_type != BGP_ROUTE_NORMAL)
+		return;
+
+	is_local = bgp_evpn_is_esi_local_and_non_bypass(bgp_evpn_attr_get_esi(pi->attr));
+	if (bgp_evpn_attr_is_local_es(pi->attr) == is_local)
+		return;
+
+	bgp_attr_dup_into(&attr, pi->attr);
+	es_flags = bgp_attr_get_es_flags(&attr);
+	if (is_local)
+		SET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
+	else
+		UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
+	bgp_attr_set_es_flags(&attr, es_flags);
+	bgp_path_attr_set(pi->net, pi, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_LOCAL);
+}
+
 /* If an ES is no longer local (or becomes local) we need to re-install
  * paths using that ES as destination. This is needed as the criteria
  * for best path selection has changed.
@@ -2456,10 +2484,6 @@ static void bgp_evpn_mac_update_on_es_local_chg(struct bgp_evpn_es *es,
 	struct listnode *node;
 	struct bgp_path_es_info *es_info;
 	struct bgp_path_info *pi;
-	bool tmp_local;
-	struct attr *attr_new;
-	struct attr attr_tmp;
-	uint16_t es_flags;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("update paths linked to es %s on chg to %s",
@@ -2472,11 +2496,7 @@ static void bgp_evpn_mac_update_on_es_local_chg(struct bgp_evpn_es *es,
 		if (!bgp_evpn_is_valid_bgp_path(pi))
 			continue;
 
-		if (!pi->attr)
-			continue;
-
-		tmp_local = !!(bgp_attr_get_es_flags(pi->attr) & ATTR_ES_IS_LOCAL);
-		if (tmp_local == is_local)
+		if (!pi->attr || bgp_evpn_attr_is_local_es(pi->attr) == is_local)
 			continue;
 
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
@@ -2484,15 +2504,7 @@ static void bgp_evpn_mac_update_on_es_local_chg(struct bgp_evpn_es *es,
 				   bgp_dest_get_prefix(pi->net), es->esi_str,
 				   is_local ? "local" : "non-local");
 
-		bgp_attr_dup_into(&attr_tmp, pi->attr);
-		es_flags = bgp_attr_get_es_flags(&attr_tmp);
-		if (is_local)
-			SET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
-		else
-			UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
-		bgp_attr_set_es_flags(&attr_tmp, es_flags);
-		attr_new = bgp_attr_intern(&attr_tmp);
-		bgp_path_attr_set(pi->net, pi, attr_new, BGP_PATH_ATTR_SET_LOCAL);
+		/* the import takes the segment as it is now */
 		bgp_evpn_import_type2_route(pi, 1);
 	}
 }

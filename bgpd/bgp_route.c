@@ -6733,12 +6733,11 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 	bgp_attr_dup_into(&new_attr, attr);
 	/*
-	 * If bgp_update is called with soft_reconfig set then
-	 * attr is interned. In this case, do not overwrite the
-	 * attr->evpn_overlay with evpn directly. Instead memcpy
-	 * evpn to new_atr.evpn_overlay before it is interned.
+	 * The EVPN overlay of a route that is not stored goes to new_attr
+	 * here. That of a stored one is part of attr, at the receive (above)
+	 * and at a replay, and new_attr has it as its copy.
 	 */
-	if (evpn && afi == AFI_L2VPN && (soft_reconfig || !bgp_adj_in_needed(peer, afi, safi))) {
+	if (evpn && afi == AFI_L2VPN && !bgp_adj_in_needed(peer, afi, safi)) {
 		bgp_attr_set_evpn_overlay(&new_attr, evpn);
 		evpn = NULL;
 		p_evpn = NULL;
@@ -7676,24 +7675,15 @@ static void bgp_soft_reconfig_table_update(struct peer *peer,
 					   struct bgp_adj_in *ain, afi_t afi,
 					   safi_t safi, struct prefix_rd *prd)
 {
-	struct bgp_path_info *pi;
 	uint8_t num_labels;
 	mpls_label_t *label_pnt;
-	struct bgp_route_evpn *bre = NULL;
-
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->peer == peer)
-			break;
 
 	num_labels = ain->labels ? ain->labels->num_labels : 0;
 	label_pnt = num_labels ? &ain->labels->label[0] : NULL;
 
-	if (pi)
-		bre = bgp_attr_get_evpn_overlay(pi->attr);
-
-	bgp_update(peer, bgp_dest_get_prefix(dest), ain->addpath_rx_id,
-		   ain->attr, afi, safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, prd,
-		   label_pnt, num_labels, 1, bre, NULL);
+	/* the stored attribute holds the EVPN overlay, no other one is given */
+	bgp_update(peer, bgp_dest_get_prefix(dest), ain->addpath_rx_id, ain->attr, afi, safi,
+		   ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, prd, label_pnt, num_labels, 1, NULL, NULL);
 }
 
 static void bgp_soft_reconfig_table(struct peer *peer, afi_t afi, safi_t safi,

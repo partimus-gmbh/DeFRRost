@@ -6,6 +6,7 @@
 """
 refused() of lib/mgmt_edit.py takes a refusal only from mgmtd: a line a
 parser rejected never reached it, also where it holds the expected text.
+only_running_busy() tells a refusal that a new try may end from every other.
 """
 
 import os
@@ -17,7 +18,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../../"))
 
 # pylint: disable=C0413
-from lib.mgmt_edit import refused
+from lib.mgmt_edit import only_running_busy, refused, rejections
 
 
 class Node:
@@ -50,3 +51,34 @@ def test_a_refusal_needs_its_message():
     out = "% Configuration failed.\n\nError: something else\n"
     with pytest.raises(AssertionError):
         refused(Node(), "the edit", 0, out, MESSAGE)
+
+
+LOCKED = "% could not lock running DS"
+FAILED = "% Failed to apply configuration data."
+
+
+@pytest.mark.parametrize(
+    "holder",
+    [
+        "",
+        ": held by mgmtd for the initial configuration of a backend",
+        ": held by vty session 7",
+    ],
+)
+def test_an_edit_refused_for_the_lock_may_be_tried_again(holder):
+    out = "r1# configure terminal\n%s%s\n%s\n" % (LOCKED, holder, FAILED)
+    assert only_running_busy(rejections(out))
+
+
+@pytest.mark.parametrize(
+    "out",
+    [
+        "",
+        FAILED,
+        "% Unknown command: interface lo",
+        LOCKED + "\n% Unknown command: interface lo\n" + FAILED,
+        "% could not lock candidate DS: held by vty session 7\n" + FAILED,
+    ],
+)
+def test_another_refusal_is_final(out):
+    assert not only_running_busy(rejections(out))

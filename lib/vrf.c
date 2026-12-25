@@ -242,7 +242,7 @@ struct vrf *vrf_update(vrf_id_t new_vrf_id, const char *name)
 		vrf_disable(vrf);
 
 
-		RB_REMOVE(vrf_id_head, &vrfs_by_id, vrf);
+		RB_REMOVE_MEMBER(vrf_id_head, &vrfs_by_id, vrf);
 		vrf->vrf_id = new_vrf_id;
 		RB_INSERT(vrf_id_head, &vrfs_by_id, vrf);
 
@@ -270,7 +270,7 @@ void vrf_delete(struct vrf *vrf)
 		vrf_disable(vrf);
 
 	if (vrf->vrf_id != VRF_UNKNOWN) {
-		RB_REMOVE(vrf_id_head, &vrfs_by_id, vrf);
+		RB_REMOVE_MEMBER(vrf_id_head, &vrfs_by_id, vrf);
 		vrf->vrf_id = VRF_UNKNOWN;
 	}
 

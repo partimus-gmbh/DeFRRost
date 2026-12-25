@@ -526,6 +526,14 @@ int _rb_check(const struct rb_type *, void *, unsigned long);
 #define RB_INSERT(_name, _head, _elm)	_name##_RB_INSERT(_head, _elm)
 #define RB_REMOVE(_name, _head, _elm)	_name##_RB_REMOVE(_head, _elm)
 #define RB_FIND(_name, _head, _key)	_name##_RB_FIND(_head, _key)
+/*
+ * RB_REMOVE() works on the links of the element: with one the tree does not
+ * hold (RB_INSERT() refused it, its key is taken) it corrupts the tree.
+ * RB_REMOVE_MEMBER() removes the element only if the tree gives it for its
+ * key, and is NULL otherwise.
+ */
+#define RB_REMOVE_MEMBER(_name, _head, _elm)                                                      \
+	(RB_FIND(_name, _head, _elm) == (_elm) ? RB_REMOVE(_name, _head, _elm) : NULL)
 #define RB_NFIND(_name, _head, _key)	_name##_RB_NFIND(_head, _key)
 #define RB_ROOT(_name, _head)		_name##_RB_ROOT(_head)
 #define RB_EMPTY(_name, _head)		_name##_RB_EMPTY(_head)
