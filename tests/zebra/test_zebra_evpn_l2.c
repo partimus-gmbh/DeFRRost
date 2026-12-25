@@ -54,6 +54,7 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_es_conf.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
+#include "zebra/zebra_evpn_look.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -1587,6 +1588,160 @@ static void subnet_off_rows(void)
 		     sent_pos(first, ZEBRA_L3VNI_ADD, RED_L3VNI));
 	check("subnets off: it is gone", bgpd_sent_prefix(RED_ID, "10.1.0.0/24") ? "no" : "yes",
 	      "yes");
+}
+
+/* What one edit can change of a bridge domain with an SVI in RED, its tenant and its domain */
+struct edit {
+	const char *tenant;
+	bool subnet, floods, l3vni, freezes;
+};
+
+/* RED's l3vpn block, the moves of an address, the tenant, the leaves of the EVPN block */
+#define EDIT_JSON                                                                                 \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"},"                           \
+	"{\"name\":\"BLUE\",\"type\":\"tenant\"},{\"name\":\"RED\",\"type\":\"tenant\"%s}],"      \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\","   \
+	"\"transport\":{\"vxlan\":{}},"                                                           \
+	"\"evpn\":{\"duplicate-address-detection\":{\"max-moves\":%d}}}],"                        \
+	"\"vpls\":[{\"name\":\"bd1\",%s%s%s\"domain\":[{\"name\":\"dc\","                         \
+	"\"evpn\":{\"vni\":101%s%s}}]}]}}"
+
+static void declare_edit(const struct edit *e)
+{
+	static char json[1 << 12];
+
+	snprintfrr(json, sizeof(json), EDIT_JSON, e->l3vni ? L3VPN_JSON("dc") : "",
+		   e->freezes ? 10 : 5, e->tenant ? "\"vrf\":\"" : "", e->tenant ? e->tenant : "",
+		   e->tenant ? "\"," : "", e->subnet ? SUBNET_JSON : "",
+		   e->floods ? "" : ",\"flooding\":\"disable\"");
+	declare_json(json);
+	zebra_settle();
+}
+
+/* How often zebra has looked where an instance of a kind stands */
+static unsigned int l2_looks, l3_looks;
+
+__typeof__(zevpn_stand_now) __real_zevpn_stand_now, __wrap_zevpn_stand_now;
+
+struct zevpn_stand __wrap_zevpn_stand_now(const struct zevpn_binding *binding,
+					  struct zevpn_devices *devs)
+{
+	if (binding->kind == ZEVPN_INST_L2)
+		l2_looks++;
+	else
+		l3_looks++;
+	return __real_zevpn_stand_now(binding, devs);
+}
+
+/*
+ * What bgpd hears of a commit from `from` to `to`, "+" for a start or a new
+ * content, "-" for an end and "=" for nothing, and the looks at the L2 and the L3
+ * instance: "101 +, 4001 =, subnet -, looks 1 1"
+ */
+static const char *edit_text(const struct edit *from, const struct edit *to)
+{
+	static const struct {
+		const char *name;
+		uint16_t starts, ends;
+	} of[] = {
+		{ "101", ZEBRA_VNI_ADD, ZEBRA_VNI_DEL },
+		{ "4001", ZEBRA_L3VNI_ADD, ZEBRA_L3VNI_DEL },
+		{ "subnet", ZEBRA_IP_PREFIX_ROUTE_ADD, ZEBRA_IP_PREFIX_ROUTE_DEL },
+	};
+	static char text[256];
+	unsigned int first;
+	bool told;
+
+	declare_edit(from);
+	first = sent_count();
+	l2_looks = l3_looks = 0;
+	declare_edit(to);
+	text[0] = '\0';
+	for (size_t i = 0; i < array_size(of); i++) {
+		strlcat(text, of[i].name, sizeof(text));
+		strlcat(text, " ", sizeof(text));
+		told = false;
+		for (unsigned int at = first; at < sent_count(); at++) {
+			if (sent_at(at)->command != of[i].starts &&
+			    sent_at(at)->command != of[i].ends)
+				continue;
+			strlcat(text, sent_at(at)->command == of[i].starts ? "+" : "-",
+				sizeof(text));
+			told = true;
+		}
+		strlcat(text, told ? ", " : "=, ", sizeof(text));
+	}
+	snprintfrr(text + strlen(text), sizeof(text) - strlen(text), "looks %u %u", l2_looks,
+		   l3_looks);
+	return text;
+}
+
+/*
+ * One edit has one end: whatever it changes, bgpd hears of a thing that it ends
+ * and that it starts, in this order and each once, and an instance has one look.
+ */
+static void edit_rows(void)
+{
+	static const char *const tenants[] = { NULL, "RED", "BLUE" };
+	static const struct edit is = {
+		.tenant = "RED", .subnet = true, .floods = true, .l3vni = true
+	};
+	struct edit to, all[3 * 8];
+	unsigned int n = 0, wrong = 0;
+	char example[512] = "none";
+
+	routed_devices(true);
+	declare_edit(&is);
+	kernel_reads_end();
+	zebra_settle();
+
+	to = is;
+	to.subnet = false;
+	check("edit: the subnets are switched off", edit_text(&is, &to),
+	      "101 =, 4001 =, subnet -, looks 1 1");
+	check("edit: the subnets are switched on", edit_text(&to, &is),
+	      "101 =, 4001 =, subnet +, looks 1 1");
+	to = is;
+	to.floods = false;
+	check("edit: no flooding", edit_text(&is, &to), "101 =, 4001 =, subnet =, looks 1 1");
+	check("edit: flooding", edit_text(&to, &is), "101 =, 4001 =, subnet =, looks 1 1");
+	to = is;
+	to.freezes = true;
+	check("edit: when an address is a duplicate", edit_text(&is, &to),
+	      "101 =, 4001 =, subnet =, looks 1 1");
+	to = is;
+	to.l3vni = false;
+	check("edit: the tenant's L3VNI goes", edit_text(&is, &to),
+	      "101 =, 4001 -, subnet =, looks 1 1");
+	check("edit: the tenant's L3VNI comes", edit_text(&to, &is),
+	      "101 =, 4001 +, subnet =, looks 1 1");
+	to = is;
+	to.tenant = "BLUE";
+	check("edit: another tenant", edit_text(&is, &to), "101 -, 4001 =, subnet -, looks 1 1");
+	check("edit: the tenant of its SVI", edit_text(&to, &is),
+	      "101 +, 4001 =, subnet +, looks 1 1");
+	to = is;
+	to.tenant = NULL;
+	check("edit: no tenant", edit_text(&is, &to), "101 -, 4001 =, subnet -, looks 1 1");
+
+	for (size_t t = 0; t < array_size(tenants); t++)
+		for (unsigned int bits = 0; bits < 8; bits++)
+			all[n++] = (struct edit){ .tenant = tenants[t],
+						  .subnet = bits & 1,
+						  .floods = bits & 2,
+						  .l3vni = bits & 4 };
+	for (unsigned int a = 0; a < n; a++)
+		for (unsigned int b = 0; b < n; b++) {
+			const char *text = edit_text(&all[a], &all[b]);
+
+			if (!strstr(text, "+-") && !strstr(text, "++") && !strstr(text, "--") &&
+			    l2_looks <= 1 && l3_looks <= 1)
+				continue;
+			if (!wrong++)
+				snprintfrr(example, sizeof(example), "not from %u to %u: %s", a, b,
+					   text);
+		}
+	check("edit: from each declaration to each other one, each has one end", example, "none");
 }
 
 /* ------------------------------------------------------------------ */
@@ -5127,6 +5282,7 @@ int main(int argc, char **argv)
 	in_child("full read, hosts: ran to the end", replay_hosts_rows);
 	in_child("Linux VRF: ran to the end", linux_vrf_rows);
 	in_child("subnets off: ran to the end", subnet_off_rows);
+	in_child("edit: ran to the end", edit_rows);
 	in_child("VLAN: ran to the end", vlan_rows);
 	in_child("map: ran to the end", device_map_rows);
 	in_child("bridge late: ran to the end", device_bridge_late_rows);

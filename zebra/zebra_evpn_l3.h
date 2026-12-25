@@ -55,7 +55,11 @@ struct zevpn_l3_run {
 extern void zevpn_l3_run_plan(struct zevpn_l3_run *run, struct zebra_vrf *held,
 			      struct zebra_vrf *asked, const struct vrf *vrf);
 extern void zevpn_l3_run_ends(struct zevpn_l3_run *run);
-/* the set takes the entries' values too, also where the plan has no action; run ends */
+/*
+ * The set takes the entries' values too, also where the plan has no action; run ends.
+ * It marks and does not look: the caller has zevpn_look_due() behind all that the event
+ * changes, so an instance does not stand on half of it in between.
+ */
 extern void zevpn_l3_run_starts(struct zevpn_l3_run *run);
 
 /*
