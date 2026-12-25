@@ -5,9 +5,9 @@
 
 /*
  * A host of this node in the table of bd100, while the selection waits for
- * the end of a graceful restart. A local route ends by zebra's word or by a
- * selection that ran and took a peer's route, never by a selection that
- * waits. The one that runs at the end of the wait judges it.
+ * the end of a graceful restart. A local route ends by zebra's word alone. It
+ * is announced until a selection runs and takes a peer's route, never less by a
+ * selection that waits. The one that runs at the end of the wait judges it.
  *
  * The host is taken through every sequence of STEPS events:
  *
@@ -135,6 +135,8 @@ static struct {
 	bool a, b;
 	/* the number of the local route, 0: there is none */
 	uint32_t local;
+	/* a selection took a peer's route, and zebra has not said the host since */
+	bool beaten;
 	bool waits;
 	/* the route the last selection took */
 	enum who selected;
@@ -390,6 +392,7 @@ static void local_tell(uint32_t number)
 	esi_t esi = *host_esi();
 
 	now.local = number;
+	now.beaten = false;
 	now.row = LOCAL;
 	now.row_number = number;
 	now.row_inactive = false;
@@ -569,10 +572,9 @@ static void check(enum step step, enum who row_before)
 
 	if (!waits) {
 		now.selected = winner();
-		/* the selection ran: the route of a host that lost goes, a static one stays */
-		if (now.selected != LOCAL && now.kind != K_STATIC)
-			now.local = 0;
-		row = now.local ? LOCAL : now.selected;
+		/* the selection ran: a host that lost is announced no more, but for a static one */
+		now.beaten = now.selected != LOCAL && now.kind != K_STATIC;
+		row = now.local && !now.beaten ? LOCAL : now.selected;
 		due("selected", selected, now.selected);
 	} else if (step == S_LOCAL_1 || step == S_LOCAL_3) {
 		row = LOCAL;
@@ -584,7 +586,7 @@ static void check(enum step step, enum who row_before)
 		row = NONE;
 	}
 	due("the local route in the bridge domain", local_in_bd(), !!now.local);
-	due("the local route in the global table", local_in_global(), !!now.local);
+	due("the local route in the global table", local_in_global(), now.local && !now.beaten);
 	/* what is queued can meet a row that changed: what counts is what is there in the end */
 	if (now.slow && (!queue_empty() || waits))
 		return;
