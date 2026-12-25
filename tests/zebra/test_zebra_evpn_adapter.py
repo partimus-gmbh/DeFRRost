@@ -18,7 +18,7 @@ CASES = [
     "mark: equal between two answers without a counted change, also over same-value and SVI writes",
     "mark: greater after a detach and reattach, a VLAN changed and back, a VLAN unmapped and mapped again",
     "pull: EVPN off answers its gap whatever instance exists, a VNI without one answers no instance",
-    "mark: the EVPN table's setter takes a value only when the effective table changes, also undone",
+    "mark: the EVPN table's setter takes a value only when the selection changes, also undone",
     "install: without a VXLAN device -1, after the frozen-MAC decision",
     "table: another table's close ends its instance there, the selected instance of its VNI stays, the one binding left",
     "table: another table's close ends its instance with none selected for its VNI, no binding left",

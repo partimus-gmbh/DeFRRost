@@ -102,6 +102,19 @@ struct zebra_vxlan_vni {
 	vlanid_t access_vlan; /* Access VLAN - for VLAN-aware bridge. */
 	struct in_addr mcast_grp;
 	uint16_t flags;
+	/*
+	 * The device's reference on the access VLAN (zebra_evpn_vl_vxl_ref())
+	 * is given back while the VNI has the VLAN. Moved by
+	 * zebra_vxlan_if_vlan_give() and zebra_vxlan_if_vlan_take() alone, and
+	 * gone with the VLAN.
+	 */
+	bool vlan_given_back;
+	/*
+	 * The kernel blocks the access VLAN on the device's port, moved by its
+	 * messages alone (zevpn_vlan_blocked()), whether EVPN is on or not. A
+	 * device per VNI is told of no state of its VLAN and has none.
+	 */
+	bool vlan_blocked;
 };
 
 struct zebra_vxlan_vni_array {

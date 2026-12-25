@@ -348,6 +348,9 @@ extern void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 				  struct zebra_if *vxlan_zif);
 extern void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 				    struct zebra_if *vxlan_zif);
+/* Whether the VLAN vid of vxlan_zif's bridge names another VNI than vni_id, one that is carried. */
+extern bool zebra_evpn_vl_other_vni_holds(uint16_t vid, vni_t vni_id,
+					  const struct zebra_if *vxlan_zif);
 extern void zebra_evpn_vl_mbr_ref(uint16_t vid, struct zebra_if *zif);
 extern void zebra_evpn_vl_mbr_deref(uint16_t vid, struct zebra_if *zif);
 extern void zebra_evpn_es_send_all_to_client(bool add);

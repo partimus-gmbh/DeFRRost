@@ -25,6 +25,7 @@
 #include "zebra/rib.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_domain.h"
+#include "zebra/zebra_evpn_l3.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
@@ -105,6 +106,14 @@ void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *do
 	zevpn_domain->inventory = after;
 }
 
+const struct zevpn_inst_entry *zevpn_inventory_applied(bool *transport)
+{
+	bool applied = zevpn_domain && zebra_evpn_model_mode();
+
+	*transport = applied && zevpn_domain->enabled;
+	return applied ? zevpn_domain->inventory : NULL;
+}
+
 void zevpn_domain_terminate(void)
 {
 	zevpn_domain_free();
@@ -161,8 +170,6 @@ struct zevpn_entry_state {
 	const char *reason;
 	/* with "several carriers" */
 	unsigned int carriers;
-	/* with "in another VRF": the instance's VRF */
-	char other_vrf[VRF_NAMSIZ + 16];
 	/* L2: an instance in the selected table */
 	bool has_instance;
 	bool ready;
@@ -296,28 +303,21 @@ static void zevpn_l3_state(const struct zevpn_show_ctx *ctx, const struct zevpn_
 		st->reason = "transport disabled";
 		return;
 	}
-	vrf = vrf_lookup_by_name(e->linux_vrf);
-	if (!vrf || !vrf_is_enabled(vrf)) {
-		st->reason = "Linux VRF not active";
-		return;
-	}
-	if (!zebra_evpn_l3vni_admitted(e->vni)) {
-		st->reason = "refused";
-		return;
-	}
 	zl3vni = zl3vni_lookup(e->vni);
-	if (!zl3vni) {
-		st->reason = "no instance";
+	/* live, also in a VRF the kernel renamed since */
+	if (zl3vni && zebra_evpn_l3vni_admitted(e->vni)) {
+		down = zl3vni_down_reason(zl3vni);
+		if (down != ZL3VNI_UP)
+			st->reason = zl3vni_down_reason2str(down);
 		return;
 	}
-	if (zl3vni->vrf_id != VRF_UNKNOWN && zl3vni->vrf_id != vrf->vrf_id) {
-		st->reason = "in another VRF";
-		zevpn_name_of_vrf(zl3vni->vrf_id, st->other_vrf, sizeof(st->other_vrf));
-		return;
-	}
-	down = zl3vni_down_reason(zl3vni);
-	if (down != ZL3VNI_UP)
-		st->reason = zl3vni_down_reason2str(down);
+	vrf = vrf_lookup_by_name(e->linux_vrf);
+	if (!vrf || !vrf_is_enabled(vrf))
+		st->reason = "Linux VRF not active";
+	else if (!zevpn_vrf_usable(e->linux_vrf))
+		st->reason = "Linux VRF not found by its id";
+	else
+		st->reason = "Linux VRF not taken up yet";
 }
 
 /* An instance zebra holds outside the inventory or the selected table. */
@@ -419,8 +419,6 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 			vty_out(vty, "%s", st->reason);
 		if (st->carriers)
 			vty_out(vty, " (%u)", st->carriers);
-		if (st->other_vrf[0])
-			vty_out(vty, " (%s)", st->other_vrf);
 		vty_out(vty, "\n");
 		if (e->key.kind == ZEVPN_INST_L2)
 			vty_out(vty, "    ZEVPN_READY_FOR_BGP %s, tenant VRF %s%s%s\n",
@@ -446,8 +444,6 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 		json_object_string_add(j, "reason", st->reason);
 	if (st->carriers)
 		json_object_int_add(j, "carriers", st->carriers);
-	if (st->other_vrf[0])
-		json_object_string_add(j, "instanceVrf", st->other_vrf);
 	if (e->key.kind == ZEVPN_INST_L2) {
 		if (st->has_instance) {
 			json_object_boolean_add(j, "readyForBgp", st->ready);

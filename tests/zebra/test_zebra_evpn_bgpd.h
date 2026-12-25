@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What zebra sends to bgpd about EVPN, for the unit programs that link
+ * zebra, in two forms:
+ * - the record: every message whole and in order, as text;
+ * - a small model of the bgpd that reads them, fed at
+ *   zserv_send_message() by the linker's wrap (--wrap=NAME, see
+ *   tests/zebra/subdir.am). It keeps apart what bgpd keeps apart: the VRFs
+ *   it knows, a BGP instance and the VRF it is linked to, whether its own
+ *   EVPN is on, a declared IP-VRF, the binding zebra gave it, the L3VNI
+ *   published, the prefixes cached, and a full replay asked, answered and
+ *   echoed.
+ * The model asks zebra for nothing by itself: a case that needs a request
+ * makes it (bgpd_ask_all(), bgpd_ask_ipvrf(), bgpd_sync()).
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _FRR_TEST_ZEBRA_EVPN_BGPD_H
+#define _FRR_TEST_ZEBRA_EVPN_BGPD_H
+
+#include <zebra.h>
+
+#include "lib/vrf.h"
+#include "lib/vxlan.h"
+
+#include "zebra/zebra_dplane.h"
+
+struct stream;
+struct zserv;
+
+struct interface;
+struct zebra_dplane_ctx;
+struct zebra_ns;
+
+extern int __wrap_zserv_send_message(struct zserv *client, struct stream *msg);
+/* the kernel's tables of a full replay: asked of nobody, ended by kernel_reads_end() */
+extern enum zebra_dplane_result __wrap_dplane_fdb_read(struct zebra_ns *zns, uint32_t read);
+extern enum zebra_dplane_result __wrap_dplane_neigh_read(struct zebra_ns *zns, uint32_t read);
+extern uint32_t __wrap_dplane_ctx_get_evpn_replay_read(const struct zebra_dplane_ctx *ctx);
+
+/* the shared next hops of a single VXLAN device look at it again: counted, then done */
+extern void __wrap_zebra_nhg_svd_changed(const struct interface *ifp);
+extern void __real_zebra_nhg_svd_changed(const struct interface *ifp);
+extern unsigned int svd_notices(void);
+
+/* The reads zebra asked for end well, those it asks for then too. */
+extern void kernel_reads_end(void);
+/* zebra runs the events that are due */
+extern void zebra_settle(void);
+
+/* The record */
+struct sent {
+	const struct zserv *to;
+	uint16_t command;
+	vrf_id_t vrf_id;
+	/* of the messages about a VNI */
+	vni_t vni;
+	/* the command, the VRF of the header and the body */
+	char text[256];
+};
+
+/* the messages so far, sent_at(i) for i below it */
+extern unsigned int sent_count(void);
+extern const struct sent *sent_at(unsigned int i);
+/*
+ * The EVPN messages from the first one on, joined by "; ": those of a
+ * VRF, a VNI, an L3VNI, a prefix and the replay. Others are left out.
+ */
+extern void sent_text(unsigned int first, char *buf, size_t size);
+
+/* A session of proto bgp as zebra lists it, the newest is the one the model reads. */
+extern struct zserv *bgpd_connect(void);
+/* the session ends: the model reads nothing until the next one */
+extern void bgpd_disconnect(struct zserv *client);
+/* the same with what zebra does at a session's end, gr: with graceful restart */
+extern void bgpd_close(struct zserv *client, bool gr);
+
+/* bgpd's configuration: EVPN on in the underlay's VRF (NULL: off), an instance, an IP-VRF */
+extern void bgpd_evpn_set(const char *underlay);
+extern void bgpd_instance_set(const char *vrf, bool there);
+/* l3vni 0: not declared */
+extern void bgpd_ipvrf_set(const char *vrf, vni_t l3vni);
+
+/* bgpd's requests, given to zebra's handlers. bgpd_sync(): of the full replay it took last. */
+extern void bgpd_ask_all(void);
+extern void bgpd_ask_ipvrf(const char *vrf, vni_t vni);
+extern void bgpd_sync(void);
+
+/*
+ * What bgpd holds for the VRF: "no instance", or its published L3VNI and
+ * its prefixes, as "L3VNI 4001, 10.1.0.0/24", "-" for nothing.
+ */
+extern void bgpd_holds_text(const char *vrf, char *buf, size_t size);
+/* whether zebra's binding of the VRF's IP-VRF is there, apart from what is published */
+extern bool bgpd_bound(const char *vrf);
+/* whether a full replay asked is not answered yet */
+extern bool bgpd_replay_out(void);
+/* whether bgpd holds the subnet p in the VRF of the id, with a link to it or without */
+extern bool bgpd_sent_prefix(vrf_id_t vrf_id, const char *p);
+
+#endif /* _FRR_TEST_ZEBRA_EVPN_BGPD_H */

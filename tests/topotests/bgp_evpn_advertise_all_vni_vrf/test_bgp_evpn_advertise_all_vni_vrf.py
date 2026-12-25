@@ -1029,28 +1029,28 @@ def test_underlay_vrf_deleted_and_created():
 
 
 def test_domain_underlay_renamed_and_back():
-    """The kernel renames the underlay VRF and back, no commit between: the
-    domain is off while no VRF has the underlay's name, the EVPN VRF shown
-    under its new name, and on again with the name back."""
+    """The kernel renames the underlay VRF and back, no commit and no event of
+    another VRF between: EVPN runs on in the VRF it runs in, shown under its
+    new name as not the underlay's, and as before with the name back."""
     tgen = _routers_have_failure()
 
     pe = tgen.gears["pe1"]
     pe.run(f"ip link set dev {UNDERLAY_VRF} down")
     pe.run(f"ip link set dev {UNDERLAY_VRF} name {UNDERLAY_VRF}2")
-    off = {
-        "state": "off",
-        "reason": "underlay VRF not active",
+    away = {
+        "state": "on",
+        "reason": None,
         "evpnVrf.selection": "live",
         "evpnVrf.name": UNDERLAY_VRF + "2",
         "evpnVrf.isUnderlay": False,
     }
     _, renamed = topotest.run_and_expect(
-        lambda: _domain_view(pe, list(off)), off, count=10, wait=1
+        lambda: _domain_view(pe, list(away)), away, count=10, wait=1
     )
     pe.run(f"ip link set dev {UNDERLAY_VRF}2 name {UNDERLAY_VRF}")
     pe.run(f"ip link set dev {UNDERLAY_VRF} up")
     _expect_underlay_works(tgen)
-    assert renamed == off, f"pe1: EVPN domain {renamed}, wanted {off}"
+    assert renamed == away, f"pe1: EVPN domain {renamed}, wanted {away}"
     _expect_domain(pe, DOMAIN_ON)
 
 
@@ -1272,10 +1272,10 @@ def test_domain_tenant_linux_vrf_changed():
     )
 
 
-def test_domain_underlay_flap_leaves_an_instance_outside():
+def test_domain_underlay_flap_leaves_nothing_outside():
     """The underlay VRF is deleted and made again while RED has its L3VNI:
-    the L3VNI's VNI is left as an L2 instance in the default VRF's table,
-    outside the EVPN VRF and declared by no bridge domain."""
+    the L3 instance is live again, the same one, and no instance is outside
+    the EVPN VRF or undeclared."""
     tgen = _routers_have_failure()
 
     pe = tgen.gears["pe1"]
@@ -1291,24 +1291,85 @@ def test_domain_underlay_flap_leaves_an_instance_outside():
         "state": "off"
     }, f"pe1: EVPN domain {off} while its underlay was gone"
     _expect_domain(pe, DOMAIN_ON)
-    want = {
-        "kind": "L2",
-        "vni": 4001,
-        "vrf": "default",
-        "outsideEvpnVrf": True,
-        "undeclared": True,
-    }
+    _expect_domain(
+        pe,
+        {"state": "live", "incarnation": INCARNATIONS.get("RED")},
+        "L3",
+        RED,
+        count=60,
+    )
     dom = _domain(pe)
     assert dom is not None, "pe1: show evpn domain json does not answer"
-    assert want in dom.get("strays", []), f"pe1: strays {dom.get('strays')}"
+    assert not dom.get("strays"), f"pe1: strays {dom.get('strays')}"
+
+
+def test_domain_underlay_renamed_then_deleted():
+    """The kernel renames the underlay VRF, deletes it under its new name and
+    makes it again: EVPN goes off with it and on in the new one, the L3
+    instance is live again."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    config = PE_CONFIG["pe1"]
+    pe.run(f"ip link set dev {UNDERLAY_VRF} down")
+    pe.run(f"ip link set dev {UNDERLAY_VRF} name {UNDERLAY_VRF}2")
+    pe.run(f"ip link del {UNDERLAY_VRF}2")
+    off = {"state": "off", "evpnVrf.selection": "none"}
+    _, gone = topotest.run_and_expect(
+        lambda: _domain_view(pe, list(off)), off, count=30, wait=1
+    )
+    _prepare_underlay_linux(pe, config)
+    _wait_for_underlay_address(pe, config)
+    _expect_underlay_works(tgen)
+    assert gone == off, f"pe1: EVPN domain {gone}, wanted {off}"
+    _expect_domain(pe, DOMAIN_ON)
+    _expect_domain(pe, {"state": "live"}, "L3", RED, count=60)
+
+
+def test_domain_vrf_renamed_into_the_underlay():
+    """The underlay VRF is made under another name, renamed to its own, and
+    then an unrelated VRF comes: EVPN is on in it, and no VNI is in the
+    default VRF."""
+    tgen = _routers_have_failure()
+
+    pe = tgen.gears["pe1"]
+    config = PE_CONFIG["pe1"]
+    pe.run(f"ip link del {UNDERLAY_VRF}")
+    off = {"state": "off", "evpnVrf.selection": "none"}
+    _, gone = topotest.run_and_expect(
+        lambda: _domain_view(pe, list(off)), off, count=30, wait=1
+    )
+    assert gone == off, f"pe1: EVPN domain {gone}, wanted {off}"
+    pe.run(f"ip link add X type vrf table {UNDERLAY_TABLE}")
+    pe.run("ip link set dev X up")
+    _, seen = topotest.run_and_expect(
+        lambda: "X" in pe.vtysh_cmd("show vrf"), True, count=30, wait=1
+    )
+    assert seen, "pe1: zebra does not know the VRF X"
+    pe.run("ip link set dev X down")
+    pe.run(f"ip link set dev X name {UNDERLAY_VRF}")
+    pe.run(f"ip link set dev {UNDERLAY_VRF} up")
+    _linux_vrf(pe, "OTHER", 1105)
+    _expect_domain(pe, {"state": "on", "evpnVrf.name": UNDERLAY_VRF})
+    dom = _domain(pe)
+    assert dom is not None, "pe1: show evpn domain json does not answer"
+    assert not dom.get("strays"), f"pe1: strays {dom.get('strays')}"
+    # the devices back in it, as a new underlay VRF gets them
+    pe.run(f"ip link del {UNDERLAY_VRF}")
+    pe.run("ip link del OTHER")
+    _prepare_underlay_linux(pe, config)
+    _wait_for_underlay_address(pe, config)
+    _expect_underlay_works(tgen)
+    _expect_domain(pe, DOMAIN_ON)
 
 
 def test_domain_tenant_linux_vrf_renamed():
     """The kernel renames RED2 to RED3 and a new VRF RED2 comes: RED's L3
-    instance sits in another VRF than its Linux VRF, RED3. bgpd and staticd
-    know RED2 by the number RED3 has now: each ends once, zebra and mgmtd run
-    on. New ones take mgmtd's configuration and zebra's VRFs, and EVPN runs
-    again."""
+    instance is bound to the new one, and down, as its SVI is in RED3. bgpd
+    and staticd know RED2 by the number RED3 has now: each ends once, zebra
+    and mgmtd run on. New ones take mgmtd's configuration and zebra's VRFs,
+    and EVPN runs again. Then the vrf entry names RED3: the instance is live
+    there, the same one."""
     tgen = _routers_have_failure()
 
     pe = tgen.gears["pe1"]
@@ -1328,17 +1389,32 @@ def test_domain_tenant_linux_vrf_renamed():
     _expect_domain(pe, DOMAIN_ON)
     _expect_domain(
         pe,
-        {"state": "pending", "reason": "in another VRF", "instanceVrf": "RED3"},
+        {"state": "pending", "reason": "vrf-mismatch", "linuxVrf": "RED2"},
         "L3",
         RED,
+    )
+    edit_ok(
+        pe,
+        "merge",
+        vrf_xpath(RED),
+        {"frr-vrf:vrf": [{"name": RED, "type": "tenant", "linux-vrf": "RED3"}]},
+    )
+    _expect_domain(
+        pe,
+        {
+            "state": "live",
+            "linuxVrf": "RED3",
+            "incarnation": INCARNATIONS.get("RED"),
+        },
+        "L3",
+        RED,
+        count=60,
     )
 
 
 def test_domain_cases_removed():
     """bd200 and the vrf entry RED go, bd200's devices with them: EVPN runs
-    on. The devices of RED's L3VNI and its VRFs stay until zebra ends: the
-    L2 instance the underlay's flap left in the default VRF's table holds
-    them, and zebra keeps such an instance past its device's delete."""
+    on, and no instance is left of what RED declared."""
     tgen = _routers_have_failure()
 
     pe = tgen.gears["pe1"]
@@ -1347,6 +1423,9 @@ def test_domain_cases_removed():
         pe.run(f"ip link del {dev}")
     _expect_underlay_works(tgen)
     _expect_domain(pe, DOMAIN_ON)
+    dom = _domain(pe)
+    assert dom is not None, "pe1: show evpn domain json does not answer"
+    assert not dom.get("strays"), f"pe1: strays {dom.get('strays')}"
 
 
 RT_MAP = "RT5"

@@ -853,20 +853,6 @@ TRACEPOINT_LOGLEVEL(frr_zebra, vxlan_vni_state_change, TRACE_INFO)
 
 TRACEPOINT_EVENT(
 	frr_zebra,
-	zebra_vxlan_handle_vni_transition,
-	TP_ARGS(
-		vni_t, vni,
-		uint8_t, loc),
-	TP_FIELDS(
-		ctf_integer(vni_t, vni, vni)
-		ctf_integer(uint8_t, location, loc)
-	)
-)
-
-TRACEPOINT_LOGLEVEL(frr_zebra, zebra_vxlan_handle_vni_transition, TRACE_INFO)
-
-TRACEPOINT_EVENT(
-	frr_zebra,
 	zebra_vxlan_remote_macip_add,
 	TP_ARGS(
 		const struct ethaddr *, mac,

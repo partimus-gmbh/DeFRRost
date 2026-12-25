@@ -40,6 +40,16 @@ CASES = [
     "plan: the counter across an empty inventory and back",
     "plan: the actions read the same after both inventories are overwritten",
     "plan: every case, those with two keys of one VNI among them",
+    "a VRF is usable with all of its four facts alone",
+    "binding: every world from nothing",
+    "binding: every event in every world",
+    "binding: every sequence of two events",
+    "binding: every world to every world in one run",
+    "binding: the domain renamed ends each instance and starts another",
+    "VLAN: every message on a VLAN that is blocked and one that is not",
+    "VLAN: every sequence of six messages, the last that says it counts",
+    "VLAN reference: every event on every state",
+    "VLAN reference: every sequence of eight events counts the device once at most",
 ]
 
 for case in CASES:
