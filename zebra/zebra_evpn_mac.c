@@ -294,17 +294,23 @@ int zebra_evpn_rem_mac_uninstall(struct zebra_evpn *zevpn,
 	if (!facts.zif || !facts.br_ifp || !facts.vnip)
 		return -1;
 
-	/* without a VLAN the entry would apply to every VLAN of the port */
-	if (facts.vlan_unmapped) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI %u has no VLAN, MAC %pEA not changed in the kernel",
-				   zevpn->vni, &mac->macaddr);
-		return -1;
-	}
-
 	/* a local MAC has its port in the VTEP's place */
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
 		vtep_ip = mac->fwd_info.r_vtep_ip;
+
+	/*
+	 * A VNI without a VLAN is written nothing for, so its entries are from
+	 * before the bridge began to filter, and have no VLAN either. A delete
+	 * without one takes the MAC from every VLAN of the port. That is right
+	 * for a device of one VNI. On a single device those are the VLANs of
+	 * other VNIs: there the device's own entry goes, by the VNI, and the
+	 * bridge's stays, which no frame finds while the bridge filters.
+	 */
+	if (facts.vlan_unmapped && IS_ZEBRA_VXLAN_IF_SVD(facts.zif)) {
+		res = dplane_rem_mac_net_del(facts.ifp, facts.br_ifp, &mac->macaddr,
+					     facts.vnip->vni, &vtep_ip);
+		return res == ZEBRA_DPLANE_REQUEST_FAILURE ? -1 : 0;
+	}
 
 	res = dplane_rem_mac_del(facts.ifp, facts.br_ifp, facts.fdb_vid, &mac->macaddr,
 				 facts.vnip->vni, &vtep_ip);

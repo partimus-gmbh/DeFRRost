@@ -283,6 +283,8 @@ static int if_zebra_delete_hook(struct interface *ifp)
 		zebra_evpn_mac_ifp_del(ifp);
 
 		zebra_l2_unmap_slave_from_bond(zebra_if);
+		zebra_l2_port_bridge_set(zebra_if, NULL);
+		zebra_l2_bridge_ports_release(zebra_if);
 
 		if_nhg_dependents_release(ifp);
 		nhg_connected_tree_free(&zebra_if->nhg_dependents);
@@ -309,12 +311,10 @@ static int if_zebra_delete_hook(struct interface *ifp)
 				zebra_if->link_ifindex = IFINDEX_INTERNAL;
 			}
 			/*
-			 * Master pointers are caches of an ifp that is about
-			 * to be freed; the ifindex stays as-is so that the
-			 * linkage is re-established if the master reappears.
+			 * The pointer to a master is a cache of an ifp that is
+			 * about to be freed; the ifindex stays as-is so that
+			 * the linkage is re-established if it reappears.
 			 */
-			if (zebra_if->brslave_info.br_if == ifp)
-				zebra_if->brslave_info.br_if = NULL;
 			if (zebra_if->bondslave_info.bond_if == ifp)
 				zebra_if->bondslave_info.bond_if = NULL;
 		}
@@ -783,8 +783,8 @@ void if_delete_update(struct interface **pifp)
 		zebra_if_kind_release(zif);
 		zif->zif_type = ZEBRA_IF_OTHER;
 		zif->zif_slave_type = ZEBRA_IF_SLAVE_NONE;
-		memset(&zif->brslave_info, 0,
-		       sizeof(struct zebra_l2info_brslave));
+		zebra_l2_port_bridge_set(zif, NULL);
+		zif->brslave_info.bridge_ifindex = IFINDEX_INTERNAL;
 		zebra_evpn_mac_ifp_del(ifp);
 	}
 

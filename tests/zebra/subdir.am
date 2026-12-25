@@ -442,6 +442,19 @@ tests_zebra_test_zebra_evpn_full_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_full.py \
 	# end
+# who has a routing table, while VRFs and routes into it by its number come and go
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_vrf_table
+endif
+tests_zebra_test_zebra_vrf_table_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_vrf_table_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_vrf_table_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_vrf_table_SOURCES = tests/zebra/test_zebra_vrf_table.c
+EXTRA_DIST += \
+	tests/zebra/test_zebra_vrf_table.py \
+	# end
 # the order of a VRF's tables addressed by an explicit table id
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_otable
@@ -613,6 +626,23 @@ tests_zebra_test_zebra_evpn_adapter_SOURCES = tests/zebra/test_zebra_evpn_adapte
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_adapter.py \
 	# end
+# which devices are asked when an event is about one bridge
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_l2_ports
+endif
+tests_zebra_test_zebra_l2_ports_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_l2_ports_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_l2_ports_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=if_is_operative
+tests_zebra_test_zebra_l2_ports_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_l2_ports_SOURCES = \
+	tests/zebra/test_zebra_l2_ports.c \
+	tests/zebra/test_zebra_l2_ports.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_l2_ports.py \
+	# end
 # which L2 instances zebra holds, by the declaration, the underlay VRF and the devices
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_l2
@@ -621,6 +651,9 @@ tests_zebra_test_zebra_evpn_l2_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_l2_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
 	-Wl,--wrap=zebra_evpn_add -Wl,--wrap=zebra_evpn_del \
+	-Wl,--wrap=dplane_rem_mac_add -Wl,--wrap=dplane_rem_mac_del \
+	-Wl,--wrap=dplane_rem_mac_net_del \
+	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=dplane_ctx_get_macfdb_read_ifindex \

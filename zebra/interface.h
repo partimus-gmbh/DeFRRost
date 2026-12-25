@@ -151,6 +151,9 @@ struct zebra_if {
 	 * be a pointer to a dynamically allocd struct.
 	 */
 	struct zebra_l2info_brslave brslave_info;
+	/* the entry in its bridge's ports, and the ports of a bridge */
+	struct zebra_brports_item brport_item;
+	struct zebra_brports_head brports[1];
 
 	struct zebra_l2info_bondslave bondslave_info;
 	struct zebra_l2info_bond bond_info;

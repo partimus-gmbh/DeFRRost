@@ -44,11 +44,12 @@ struct zebra_l3vni {
 	 */
 	struct zevpn_ep_pair pair;
 	/*
-	 * bgpd was told of it in this session, with the pair, and not of its
-	 * end since. It says what has to be withdrawn, whether the L3VNI is up
+	 * The bgpd session that was told of it, with the pair, by its number
+	 * (the generation in zebra/zserv.h). 0: of its end since, or nobody.
+	 * zl3vni_told() says what has to be withdrawn, whether the L3VNI is up
 	 * says what may be announced.
 	 */
-	bool told;
+	uint32_t told_session;
 
 	/* list of L2 VNIs associated with the L3 VNI */
 	struct list *l2vnis;
@@ -217,6 +218,11 @@ extern enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3v
  * the interfaces: only the shows ask for that.
  */
 extern bool zl3vni_oper_up(const struct zebra_l3vni *zl3vni);
+/*
+ * Whether the bgpd of now has the L3VNI. The end of a session needs no step
+ * here, and an old one that closes late takes nothing from its successor.
+ */
+extern bool zl3vni_told(const struct zebra_l3vni *zl3vni);
 /* Whether nothing but the pair it has to hold keeps it from being up. */
 extern bool zl3vni_up_but_for_pair(const struct zebra_l3vni *zl3vni);
 

@@ -127,7 +127,7 @@ static void devs_make(struct devs *d, ifindex_t br_index, ifindex_t vx_index, vn
 	d->vx_zif.l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	d->vx_zif.l2info.vxl.vni_info.vni.vni = vni;
 	d->vx_zif.l2info.vxl.vni_info.vni.access_vlan = vid;
-	d->vx_zif.brslave_info.br_if = &d->br;
+	zebra_l2_port_bridge_set(&d->vx_zif, &d->br);
 	d->vx_zif.brslave_info.bridge_ifindex = br_index;
 }
 
@@ -349,7 +349,7 @@ static void enslave(struct interface *ifp, struct interface *br)
 
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = br->ifindex;
-	zif->brslave_info.br_if = br;
+	zebra_l2_port_bridge_set(zif, br);
 }
 
 /* A traditional VXLAN device of vni, mapped to vid in br */
