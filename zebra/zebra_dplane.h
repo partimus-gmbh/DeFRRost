@@ -1419,6 +1419,8 @@ enum zebra_dplane_result dplane_srv6_encap_srcaddr_set(const struct in6_addr *ad
  */
 enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns, uint32_t evpn_replay);
 enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns, uint32_t evpn_replay);
+/* A read of a whole table: it is done in turns */
+bool dplane_ctx_reads_table(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_evpn_replay_read(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx);
 /*
@@ -1735,6 +1737,8 @@ void dplane_provider_enqueue_out_ctx(struct zebra_dplane_provider *prov,
 
 /* Enqueue a context directly to zebra main. */
 void dplane_provider_enqueue_to_zebra(struct zebra_dplane_ctx *ctx);
+/* zebra has done a part of the results it had: a read's rows may go on. Any pthread */
+void dplane_results_taken(void);
 
 /* Enqueue a context list to zebra main. */
 void dplane_provider_enqueue_ctx_list_to_zebra(struct dplane_ctx_list_head *batch_list);

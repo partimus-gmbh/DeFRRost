@@ -6345,6 +6345,7 @@ static void rib_process_dplane_results(struct event *event)
 #endif
 
 	meta_queue_resume();
+	dplane_results_taken();
 
 	if (work_left_to_do)
 		dplane_results_event_add();

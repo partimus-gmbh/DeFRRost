@@ -51,6 +51,18 @@ extern void interface_list_second(struct zebra_ns *zns);
 extern void kernel_init(struct zebra_ns *zns);
 extern void kernel_terminate(struct zebra_ns *zns, bool complete);
 extern void kernel_read_macfdb(struct zebra_dplane_ctx *ctx);
+/*
+ * One turn of the read of a whole table (dplane_ctx_reads_table()): none waits
+ * for the kernel, and the thread writes between two of them. True: the read
+ * ended, its result is in ctx. One read at a time, the same ctx until it ended.
+ */
+extern bool kernel_read_table_turn(struct zebra_dplane_ctx *ctx, bool room);
+/* The next turn hands on rows, and without room it does nothing */
+extern bool kernel_read_table_waits(bool room);
+/* The read under way is of this table, and zebra's own writes to it wait */
+extern bool kernel_read_table_still(bool neighbors);
+/* Drop the read that is under way, if any */
+extern void kernel_read_table_stop(void);
 extern void kernel_read_neigh(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_port_vlans(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_intf_protodown(struct zebra_dplane_ctx *ctx);

@@ -33,6 +33,7 @@
 #include "zebra/rt.h"
 #include "zebra/debug.h"
 #include "zebra/kernel_netlink.h"
+#include "zebra/netlink_walk.h"
 #include "zebra/rt_netlink.h"
 #include "zebra/if_netlink.h"
 #include "zebra/rule_netlink.h"
@@ -420,6 +421,7 @@ static int dplane_netlink_information_fetch(struct nlmsghdr *h, int startup, voi
 	case RTM_NEWNEIGH:
 	case RTM_DELNEIGH:
 	case RTM_GETNEIGH:
+		netlink_table_read_told(h);
 		return netlink_neigh_change(h);
 
 	case RTM_NEWQDISC:
@@ -1166,136 +1168,238 @@ int netlink_parse_read(netlink_parse_filter_t filter, struct nlsock *nl,
 	return netlink_reply_finish(&r, r.ret);
 }
 
-/*
- * A read whose error can pass: it missed part of its table, the kernel
- * could not start the dump now, or the dump of an earlier read still runs
- * on the socket (the kernel has one dump per socket). Reading it again can
- * help, whichever way the error came, as an error message, in the dump's
- * end or from the socket.
- */
-static bool netlink_read_incomplete(int nl_err)
-{
-	return dplane_read_errno_can_pass(-nl_err);
-}
-
-/*
- * A read of a table failed before the kernel ended the dump: the kernel
- * goes on with the dump as the socket is read and refuses another one
- * until then. Take what is left of the dump of seq off the socket,
- * without waiting for it.
- */
-static void netlink_table_settle(struct nlsock *nl, uint32_t seq)
-{
-	int errors = 0;
-
-	while (errors < NETLINK_TABLE_TRIES) {
-		ssize_t len = recv(nl->sock, nl->buf, nl->buflen, MSG_DONTWAIT);
-		struct nlmsghdr *h;
-
-		if (len < 0) {
-			if (errno == EINTR)
-				continue;
-			if (errno == EWOULDBLOCK || errno == EAGAIN)
-				return;
-			/* the dump's next error, it may still go on */
-			errors++;
-			continue;
-		}
-		for (h = (struct nlmsghdr *)nl->buf; len > 0 && NLMSG_OK(h, (size_t)len);
-		     h = NLMSG_NEXT(h, len))
-			if (h->nlmsg_type == NLMSG_DONE && h->nlmsg_seq == seq)
-				return;
-	}
-}
-
-/* The entries of one read of a table, kept until the read is known whole. */
-struct netlink_table_buf {
-	char *data;
-	size_t len, size;
-};
-
-static int netlink_table_collect(struct nlmsghdr *h, int startup, void *arg)
-{
-	struct netlink_table_buf *b = arg;
-	size_t len = NLMSG_ALIGN(h->nlmsg_len);
-
-	if (b->len + len > b->size) {
-		b->size = MAX(MAX(b->size * 2, b->len + len), (size_t)NL_RCV_PKT_BUF_SIZE);
-		b->data = XREALLOC(MTYPE_NL_BUF, b->data, b->size);
-	}
-	memset(b->data + b->len, 0, len);
-	memcpy(b->data + b->len, h, h->nlmsg_len);
-	b->len += len;
-	return 0;
-}
-
-/*
- * The one error of the read rd, whose request went out with the result
- * sent: 0 or a negative errno. See netlink_read_entry().
- */
-static int netlink_read_reply(netlink_parse_filter_t filter, struct nlsock *nl,
-			      const struct zebra_dplane_info *dp_info, struct netlink_read *rd,
-			      int sent, bool startup, void *arg)
+int netlink_read_entry(netlink_parse_filter_t filter, struct nlsock *nl,
+		       const struct zebra_dplane_info *dp_info, struct netlink_read *rd, int sent)
 {
 	int nl_err = 0;
 
 	if (sent < 0)
 		return rd->sock_err ? -rd->sock_err : -EINVAL;
-	netlink_parse_read(filter, nl, dp_info, rd, startup, arg, &nl_err);
+	netlink_parse_read(filter, nl, dp_info, rd, false, NULL, &nl_err);
 	return nl_err ? nl_err : netlink_read_result(rd);
 }
 
-int netlink_read_entry(netlink_parse_filter_t filter, struct nlsock *nl,
-		       const struct zebra_dplane_info *dp_info, struct netlink_read *rd, int sent)
+/* The read of a table that is under way */
+struct netlink_table_walk {
+	struct netlink_table table;
+	struct zebra_dplane_info dp_info;
+	struct netlink_walk walk;
+	/* the dump on the socket and its reply */
+	struct netlink_read rd;
+	struct netlink_parse_error_arg error_arg;
+	struct netlink_reply reply;
+	int nl_err;
+	unsigned int settle_errors;
+	/* the entries, those of dumps that ended whole up to kept, handed on up to given */
+	char *data;
+	size_t len, size, kept, given;
+};
+
+static int netlink_table_collect(struct nlmsghdr *h, int startup, void *arg)
 {
-	return netlink_read_reply(filter, nl, dp_info, rd, sent, false, NULL);
+	struct netlink_table_walk *w = arg;
+	size_t len = NLMSG_ALIGN(h->nlmsg_len);
+
+	if (w->len + len > w->size) {
+		w->size = MAX(MAX(w->size * 2, w->len + len), (size_t)NL_RCV_PKT_BUF_SIZE);
+		w->data = XREALLOC(MTYPE_NL_BUF, w->data, w->size);
+	}
+	memset(w->data + w->len, 0, len);
+	memcpy(w->data + w->len, h, h->nlmsg_len);
+	w->len += len;
+	return 0;
+}
+
+struct netlink_table_walk *netlink_table_walk_begin(const struct netlink_table *t)
+{
+	struct netlink_table_walk *w = XCALLOC(MTYPE_NL_BUF, sizeof(*w));
+
+	w->table = *t;
+	w->dp_info = *t->dp_info;
+	w->table.dp_info = &w->dp_info;
+	w->walk.most = t->once ? 1 : NETLINK_TABLE_TRIES;
+	netlink_walk_step(&w->walk, NETLINK_WALK_EV_BEGIN, 0, false);
+	return w;
+}
+
+void netlink_table_walk_end(struct netlink_table_walk **w)
+{
+	XFREE(MTYPE_NL_BUF, (*w)->data);
+	XFREE(MTYPE_NL_BUF, *w);
+}
+
+void netlink_table_walk_row_went(struct netlink_table_walk *w)
+{
+	netlink_walk_step(&w->walk, NETLINK_WALK_EV_ROW_WENT, 0, false);
+}
+
+bool netlink_table_walk_still(const struct netlink_table_walk *w)
+{
+	return netlink_walk_still(&w->walk);
+}
+
+/* A dump gave no table */
+static void netlink_table_failed(struct netlink_table_walk *w, enum netlink_walk_event ev, int err)
+{
+	const struct netlink_table *t = &w->table;
+	bool can_pass = dplane_read_errno_can_pass(-err);
+
+	netlink_walk_step(&w->walk, ev, err, can_pass);
+	if (w->walk.state == NETLINK_WALK_SETTLE || !can_pass || t->once)
+		return;
+	if (w->walk.state != NETLINK_WALK_OVER)
+		zlog_info("%s: read %u of %s did not get the kernel's whole table (%s)%s",
+			  t->nl->name, w->walk.asked, t->what, safe_strerror(-err),
+			  w->walk.state == NETLINK_WALK_ASK ? ", reading it again" : "");
+	else
+		flog_warn(EC_ZEBRA_NETLINK_BAD_SEQUENCE,
+			  "%s: none of %u reads of %s got the kernel's whole table (%s), none of it is taken",
+			  t->nl->name, w->walk.asked, t->what, safe_strerror(-err));
+}
+
+static void netlink_table_ask(struct netlink_table_walk *w)
+{
+	const struct netlink_table *t = &w->table;
+
+	w->len = w->kept;
+	w->nl_err = 0;
+	w->settle_errors = 0;
+	w->rd = (struct netlink_read){ .seq = t->seq + w->walk.asked,
+				       .expect = NETLINK_EXPECT_TABLE };
+	w->error_arg = (struct netlink_parse_error_arg){ .nl = t->nl, .is_cmd = w->dp_info.is_cmd };
+	w->reply = (struct netlink_reply){
+		.name = t->nl->name,
+		.proto = t->nl->proto,
+		.filter = netlink_table_collect,
+		.arg = w,
+		.startup = t->startup,
+		.error = netlink_reply_error,
+		.error_arg = &w->error_arg,
+		.nl_err = &w->nl_err,
+		.rd = &w->rd,
+	};
+	if (t->request(t, &w->rd) >= 0) {
+		netlink_walk_step(&w->walk, NETLINK_WALK_EV_ASKED, 0, false);
+		return;
+	}
+	if (t->answered)
+		*t->answered = false;
+	netlink_table_failed(w, NETLINK_WALK_EV_NOT_ASKED,
+			     w->rd.sock_err ? -w->rd.sock_err : -EINVAL);
+}
+
+static void netlink_table_take(struct netlink_table_walk *w)
+{
+	const struct netlink_table *t = &w->table;
+	bool done = true;
+	int ret, err, status = netlink_read_datagram(t->nl, &w->reply, &done, &ret);
+
+	if (status > 0 && !done)
+		return;
+	if (status == -1)
+		w->rd.sock_err = errno;
+	/* nothing waits, or the socket's error: what came is all there is */
+	if (status <= 0)
+		netlink_reply_finish(&w->reply, -1);
+	if (t->answered)
+		*t->answered = w->rd.answered;
+	err = w->nl_err ? w->nl_err : netlink_read_result(&w->rd);
+	if (!err) {
+		w->kept = w->len;
+		netlink_walk_step(&w->walk, NETLINK_WALK_EV_WHOLE, 0, false);
+		return;
+	}
+	/*
+	 * Before its end the kernel goes on with a dump as the socket is read and
+	 * refuses another one until then. After its answer, or on a socket that
+	 * refuses, there is none.
+	 */
+	netlink_table_failed(w,
+			     !w->rd.done && dplane_read_errno_can_pass(-err)
+				     ? NETLINK_WALK_EV_BROKEN
+				     : NETLINK_WALK_EV_FAILED,
+			     err);
+}
+
+/* Take a datagram of a dump that failed, without waiting for it */
+static void netlink_table_settle(struct netlink_table_walk *w)
+{
+	struct nlsock *nl = w->table.nl;
+	ssize_t len = recv(nl->sock, nl->buf, nl->buflen, MSG_DONTWAIT);
+	bool over = false;
+
+	if (len < 0) {
+		if (errno == EINTR)
+			return;
+		/* the dump's next error: it may still go on */
+		over = errno == EWOULDBLOCK || errno == EAGAIN ||
+		       ++w->settle_errors == NETLINK_TABLE_TRIES;
+	}
+	for (struct nlmsghdr *h = (struct nlmsghdr *)nl->buf; len > 0 && NLMSG_OK(h, (size_t)len);
+	     h = NLMSG_NEXT(h, len))
+		over = over || (h->nlmsg_type == NLMSG_DONE && h->nlmsg_seq == w->rd.seq);
+	if (over)
+		netlink_table_failed(w, NETLINK_WALK_EV_SETTLED, w->walk.err);
+}
+
+/* The entries handed on in one turn */
+#define NETLINK_TABLE_GIVE 256
+
+static void netlink_table_give(struct netlink_table_walk *w)
+{
+	const struct netlink_table *t = &w->table;
+
+	for (int n = 0; n < NETLINK_TABLE_GIVE && w->given < w->kept; n++) {
+		struct nlmsghdr *h = (struct nlmsghdr *)(w->data + w->given);
+
+		w->given += NLMSG_ALIGN(h->nlmsg_len);
+		if (t->filter(h, t->startup, t->filter_arg) < 0 && IS_ZEBRA_DEBUG_KERNEL)
+			zlog_debug("%s: an entry of %s was not taken", t->nl->name, t->what);
+	}
+	if (w->given == w->kept)
+		netlink_walk_step(&w->walk, NETLINK_WALK_EV_GIVEN, 0, false);
+}
+
+bool netlink_table_walk_waits(const struct netlink_table_walk *w, bool room)
+{
+	return netlink_walk_next(&w->walk, room) == NETLINK_WALK_PAUSE;
+}
+
+bool netlink_table_walk_turn(struct netlink_table_walk *w, bool room, int *err)
+{
+	switch (netlink_walk_next(&w->walk, room)) {
+	case NETLINK_WALK_ASK:
+		netlink_table_ask(w);
+		break;
+	case NETLINK_WALK_TAKE:
+		netlink_table_take(w);
+		break;
+	case NETLINK_WALK_SETTLE:
+		netlink_table_settle(w);
+		break;
+	case NETLINK_WALK_LISTEN:
+		/* between two turns the caller has taken what the kernel told */
+		netlink_walk_step(&w->walk, NETLINK_WALK_EV_LISTENED, 0, false);
+		break;
+	case NETLINK_WALK_GIVE:
+		netlink_table_give(w);
+		break;
+	case NETLINK_WALK_PAUSE:
+	case NETLINK_WALK_OVER:
+		break;
+	}
+	*err = w->walk.err;
+	return w->walk.state == NETLINK_WALK_OVER;
 }
 
 int netlink_table_read(const struct netlink_table *t)
 {
-	const int most = t->once ? 1 : NETLINK_TABLE_TRIES;
-	struct netlink_table_buf b = {};
-	int err = 0;
+	struct netlink_table_walk *w = netlink_table_walk_begin(t);
+	int err;
 
-	for (int tries = 0; tries < most; tries++) {
-		struct netlink_read rd = { .seq = t->seq + tries, .expect = NETLINK_EXPECT_TABLE };
-		int sent;
-
-		b.len = 0;
-		sent = t->request(t, &rd);
-		err = netlink_read_reply(netlink_table_collect, t->nl, t->dp_info, &rd, sent,
-					 t->startup, &b);
-		if (t->answered)
-			*t->answered = rd.answered;
-		if (!err) {
-			/* the whole table: now its entries count */
-			for (size_t at = 0; at < b.len;) {
-				struct nlmsghdr *h = (struct nlmsghdr *)(b.data + at);
-
-				if (t->filter(h, t->startup, t->filter_arg) < 0 &&
-				    IS_ZEBRA_DEBUG_KERNEL)
-					zlog_debug("%s: an entry of %s was not taken", t->nl->name,
-						   t->what);
-				at += NLMSG_ALIGN(h->nlmsg_len);
-			}
-			break;
-		}
-		/* the kernel's answer, or a socket that refuses: no other read changes it */
-		if (!netlink_read_incomplete(err))
-			break;
-		if (!rd.done)
-			netlink_table_settle(t->nl, rd.seq);
-		if (t->once)
-			break;
-		if (tries + 1 < NETLINK_TABLE_TRIES)
-			zlog_info("%s: read %d of %s did not get the kernel's whole table (%s), reading it again",
-				  t->nl->name, tries + 1, t->what, safe_strerror(-err));
-		else
-			flog_warn(EC_ZEBRA_NETLINK_BAD_SEQUENCE,
-				  "%s: none of %d reads of %s got the kernel's whole table (%s), none of it is taken",
-				  t->nl->name, NETLINK_TABLE_TRIES, t->what, safe_strerror(-err));
-	}
-	XFREE(MTYPE_NL_BUF, b.data);
+	while (!netlink_table_walk_turn(w, true, &err))
+		;
+	netlink_table_walk_end(&w);
 	return err;
 }
 
@@ -2069,7 +2173,7 @@ void kernel_init(struct zebra_ns *zns)
 	ext_groups = RTNLGRP_TUNNEL;
 
 	/* ----------------------------------------------------------------
-	 * Create netlink sockets. The first three are critical (fatal on
+	 * Create netlink sockets. The first four are critical (fatal on
 	 * failure). The generic netlink socket is optional (warn-only).
 	 * ----------------------------------------------------------------
 	 */
@@ -2082,6 +2186,10 @@ void kernel_init(struct zebra_ns *zns)
 			       false) < 0)
 		frr_exit_with_buffer_flush(-1);
 	zns->netlink_dplane_out.ctx_seq = true;
+
+	if (kernel_init_nlsock(&zns->netlink_dplane_read, "netlink-dp-read", 0, NULL, 0,
+			       NETLINK_ROUTE, false) < 0)
+		frr_exit_with_buffer_flush(-1);
 
 	if (kernel_init_nlsock(&zns->netlink_dplane_in, "netlink-dp-in", dplane_groups,
 			       &ext_groups, 1, NETLINK_ROUTE, false) < 0)
@@ -2108,6 +2216,7 @@ void kernel_init(struct zebra_ns *zns)
 	/* Enable extended ACK on command and dplane output sockets */
 	netlink_enable_ext_ack(zns->netlink_cmd.sock, "cmd");
 	netlink_enable_ext_ack(zns->netlink_dplane_out.sock, "dp");
+	netlink_enable_ext_ack(zns->netlink_dplane_read.sock, "dp-read");
 
 	/* Enable extended ACK on generic netlink socket (uses flog_err
 	 * per original behavior — protocol-level failures are significant).
@@ -2141,6 +2250,7 @@ void kernel_init(struct zebra_ns *zns)
 	 */
 	netlink_set_nonblock(&zns->netlink_cmd);
 	netlink_set_nonblock(&zns->netlink_dplane_out);
+	netlink_set_nonblock(&zns->netlink_dplane_read);
 	netlink_set_nonblock(&zns->netlink_dplane_in);
 
 	if (zns->ge_netlink_cmd.sock >= 0)
@@ -2154,6 +2264,7 @@ void kernel_init(struct zebra_ns *zns)
 	if (rcvbufsize) {
 		netlink_recvbuf(&zns->netlink_cmd, rcvbufsize);
 		netlink_recvbuf(&zns->netlink_dplane_out, rcvbufsize);
+		netlink_recvbuf(&zns->netlink_dplane_read, rcvbufsize);
 		netlink_recvbuf(&zns->netlink_dplane_in, rcvbufsize);
 
 		if (zns->ge_netlink_cmd.sock >= 0)
@@ -2199,8 +2310,10 @@ void kernel_terminate(struct zebra_ns *zns, bool complete)
 	/* During zebra shutdown, we need to leave the dataplane socket
 	 * around until all work is done.
 	 */
-	if (complete)
+	if (complete) {
 		kernel_nlsock_fini(&zns->netlink_dplane_out);
+		kernel_nlsock_fini(&zns->netlink_dplane_read);
+	}
 }
 
 /*

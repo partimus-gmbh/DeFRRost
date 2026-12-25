@@ -19,6 +19,9 @@ tests_zebra_test_netlink_dplane_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_netlink_dplane_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_netlink_dplane_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=zebra_rib_dplane_results_count \
+	# end
 tests_zebra_test_netlink_dplane_SOURCES = tests/zebra/test_netlink_dplane.c
 tests_zebra_test_lm_plugin_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_lm_plugin_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -572,6 +575,20 @@ tests_zebra_test_zebra_evpn_full_SOURCES = \
 	# end
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_full.py \
+	# end
+# the read of a whole kernel table in turns, in every order
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_netlink_walk
+endif
+tests_zebra_test_netlink_walk_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_netlink_walk_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_netlink_walk_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_netlink_walk_SOURCES = \
+	tests/zebra/test_netlink_walk.c \
+	zebra/netlink_walk.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_netlink_walk.py \
 	# end
 # the reads of a bridge's forwarding table: which VLANs share one, in every order
 if ZEBRA

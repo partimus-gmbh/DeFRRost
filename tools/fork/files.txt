@@ -572,6 +572,7 @@ tests/zebra/test_fec_label.c
 tests/zebra/test_label_chunks.c
 tests/zebra/test_netlink_dplane.c
 tests/zebra/test_netlink_dump.c
+tests/zebra/test_netlink_walk.c
 tests/zebra/test_nhg_evpn_labels.c
 tests/zebra/test_nhg_resolved.c
 tests/zebra/test_rib_update.c
@@ -663,6 +664,8 @@ vtysh/vtysh_mdcli.h
 zebra/connected_rules.c
 zebra/connected_rules.h
 zebra/netlink_reply.c
+zebra/netlink_walk.c
+zebra/netlink_walk.h
 zebra/zebra_backend.h
 zebra/zebra_bd_tenant.c
 zebra/zebra_bd_tenant.h
