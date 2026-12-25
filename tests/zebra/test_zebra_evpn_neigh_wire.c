@@ -2046,6 +2046,16 @@ static void remote_row_told(uint8_t last, const struct ethaddr *mac, uint16_t st
 	settle();
 }
 
+/* The host is at a port here, the kernel has its row in the bridge */
+static struct zebra_mac *mac_at_port(const struct ethaddr *addr)
+{
+	struct zebra_mac *mac = zebra_evpn_mac_add(evpn, addr);
+
+	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
+	mac->fwd_info.local.ifindex = bond->ifindex;
+	return mac;
+}
+
 /* The kernel hears the hosts of other nodes */
 static void comes_with_the_address(void)
 {
@@ -2075,8 +2085,7 @@ static void comes_with_the_address(void)
 	check("another node's host says that it has the address", "remote a");
 	rows("the row is as before", "svi10 1 remote a, svi30 3 remote c, 1 heard");
 
-	mac = zebra_evpn_mac_add(evpn, &mac_b);
-	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
+	mac = mac_at_port(&mac_b);
 	remote_row_told(1, &mac_b, NUD_STALE);
 	check("a host here says it", "local b not active");
 	rows("the row is the kernel's", "svi10 1 host b, svi30 3 remote c");
@@ -2095,6 +2104,31 @@ static void comes_with_the_address(void)
 	settle();
 	check("the route ends", "none");
 	rows("nothing is left", "");
+}
+
+/* A peer of the segment has the MAC, it is at no port here that can have it */
+static void mac_of_a_peer(void)
+{
+	struct zebra_mac *mac;
+	bool ok;
+
+	clean();
+	zrouter.zav.neigh_mark = true;
+	peer_has(9, &mac_b);
+	route_in(evpn, 1, &mac_a, 0);
+	mac_route_in(evpn, &mac_a);
+	settle();
+	mac = zebra_evpn_mac_lookup(evpn, &mac_b);
+	ok = mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) &&
+	     zebra_evpn_mac_place(mac).at == ZFDB_PLACE_NETWORK;
+	printf("%s, the MAC of a peer is local without a port: %s\n", ipv6 ? "IPv6" : "IPv4",
+	       ok ? "OK" : "failed");
+	failed |= !ok;
+	ip = host(1);
+	remote_row_told(1, &mac_b, NUD_STALE);
+	check("a host with the MAC of a peer says it", "remote a");
+	remote_row_told(1, &mac_b, NUD_REACHABLE);
+	check("the kernel hears it again", "remote a");
 }
 
 /* A binding that no host here can take is not up for one: the kernel keeps the MAC */
@@ -2323,6 +2357,7 @@ int main(int argc, char **argv)
 		alone(refused_host);
 		alone(moves_and_returns);
 		alone(comes_with_the_address);
+		alone(mac_of_a_peer);
 		alone(bound_address);
 		alone(kernel_without_the_mark);
 		alone(gateway_lets_go_late);

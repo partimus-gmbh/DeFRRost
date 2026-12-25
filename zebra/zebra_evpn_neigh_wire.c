@@ -455,11 +455,12 @@ void zneigh_show(struct vty *vty, struct json_object *json, const struct zevpn_b
 
 /* ---- the messages ---- */
 
+/* A MAC that only a peer of its segment has is local too, without a port that can have it */
 static bool mac_is_here(struct zebra_evpn *zevpn, const struct ethaddr *mac)
 {
-	const struct zebra_mac *zmac = zebra_evpn_mac_lookup(zevpn, mac);
+	struct zebra_mac *zmac = zebra_evpn_mac_lookup(zevpn, mac);
 
-	return zmac && CHECK_FLAG(zmac->flags, ZEBRA_MAC_LOCAL);
+	return zmac && zebra_evpn_mac_place(zmac).at == ZFDB_PLACE_PORT;
 }
 
 /* What the L2 instance makes of the row */
