@@ -151,6 +151,12 @@ static inline void zebra_evpn_sweep_row_ends(unsigned int *left)
 void zebra_evpn_name(const struct zebra_evpn *zevpn, struct zapi_evpn_name *name);
 void zebra_evpn_name_put(struct stream *s, const struct zebra_evpn *zevpn);
 
+/*
+ * The kernel has deleted the device with this index, and no interface has it
+ * any more: the hosts that the instances have on it end, and their addresses.
+ */
+void zebra_evpn_index_deleted(ifindex_t ifindex);
+
 void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt);
 /* zevpn_l2_walk() of the shows of all VNIs: arg the vty and the json, struct zebra_evpn_show in detail */
 void zebra_evpn_print_one(struct zebra_evpn *zevpn, void *arg);

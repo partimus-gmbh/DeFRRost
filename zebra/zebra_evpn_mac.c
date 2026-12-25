@@ -307,6 +307,23 @@ void zebra_evpn_mac_port_changed(const struct zebra_if *zif)
 		zebra_evpn_mac_fwd_changed(mac);
 }
 
+void zebra_evpn_mac_port_deleted(const struct zebra_if *zif)
+{
+	const struct zebra_evpn_es *es = zif->es_info.es;
+	struct list *const lists[] = { zif->mac_list, es ? es->mac_list : NULL };
+	struct listnode *node, *nnode;
+	struct zebra_mac *mac;
+
+	for (size_t i = 0; i < array_size(lists); i++) {
+		if (!lists[i])
+			continue;
+		for (ALL_LIST_ELEMENTS(lists[i], node, nnode, mac))
+			if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) &&
+			    !CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
+				zebra_evpn_del_local_mac(mac->zevpn, mac, false);
+	}
+}
+
 /* A route is there: both rows are written at once, what else it brings goes behind them */
 static void zebra_evpn_mac_write(struct zebra_mac *mac)
 {
