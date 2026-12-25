@@ -605,6 +605,191 @@ def test_consumer_leaked_on(r3):
     _expect_sent(r3, "mleak", 1)
 
 
+# Prefix routes with a gateway IP, the host of that address is resolved in meta
+
+# r1's routes by its own host, and by a host that r3 has itself
+BEHIND_HOST = {"198.51.100.0/24": "10.1.1.10", "2001:db8:b1::/64": "2001:db8:a1::10"}
+BEHIND_BD = {"198.51.101.0/24": "10.3.0.10"}
+RESOLVE = SERVICES + "/domain[name='dc']/evpn/resolve-gateway-ip"
+
+
+@pytest.fixture(name="gateways")
+def fixture_gateways(tgen):
+    "r1 announces BEHIND_HOST and BEHIND_BD with their gateways."
+    r1 = tgen.gears["r1"]
+    rows = {**BEHIND_HOST, **BEHIND_BD}
+    entry = "/" + L3VPN + "/domain[name='dc']/evpn/ip-prefix-routes/%s/gateway-ip"
+    family = "/frr-bgp:bgp/address-family/%s-unicast/redistribute[protocol='kernel']"
+    families = {}
+    for name in ("ipv4", "ipv6"):
+        families[name + "-unicast"] = {"redistribute": [{"protocol": "kernel"}]}
+    routes = {name: {"gateway-ip": "enable"} for name in ("ipv4", "ipv6")}
+    tenant = {
+        "name": "tenant",
+        "type": "tenant",
+        L3VPN: {"domain": [{"name": "dc", "evpn": {"ip-prefix-routes": routes}}]},
+        "frr-bgp:bgp": {"address-family": families},
+    }
+    edits_ok(r1, [("merge", vrf_xpath("tenant"), {VRF_LIST: [tenant]})])
+    command = "ip route %s vrf tenant %s via %s dev vlan10 onlink"
+    _run(r1, [command % ("add", *row) for row in rows.items()])
+    yield r1
+    _run(r1, [command % ("del", *row) for row in rows.items()])
+    edits_ok(
+        r1,
+        [
+            ("remove", vrf_xpath("tenant", path % name), None)
+            for name in ("ipv4", "ipv6")
+            for path in (entry, family)
+        ],
+    )
+
+
+@pytest.fixture(name="resolving")
+def fixture_resolving(r3):
+    "meta imports from r1, r3 resolves gateway IPs."
+    edits_ok(r3, _entry("meta", IMPORT_BOTH) + _resolve(True))
+    yield r3
+    edits_ok(r3, _resolve(False))
+
+
+def _resolve(enabled):
+    domain = {"name": "dc", "evpn": {"resolve-gateway-ip": "enable"}}
+    if enabled:
+        return [("merge", SERVICES, {SERVICES_TOP: {"domain": [domain]}})]
+    return [("remove", RESOLVE, None)]
+
+
+def _leaves_by(router, vrf, prefix):
+    "The devices that zebra sends prefix to in vrf."
+    family = "ipv6" if ":" in prefix else "ip"
+    output = router.vtysh_cmd(
+        "show %s route vrf %s %s json" % (family, vrf, prefix), isjson=True
+    )
+    return {
+        nexthop["interfaceName"]
+        for route in (output or {}).get(prefix, [])
+        for nexthop in route.get("nexthops", [])
+        if nexthop.get("fib") and "interfaceName" in nexthop
+    }
+
+
+def _expect_gateway(router, prefix, device):
+    "prefix of meta is valid and leaves by device, None: it is neither."
+    _expect(
+        lambda: _paths(router, "meta", prefix),
+        int(device is not None),
+        prefix + " valid",
+    )
+    _expect(
+        lambda: _leaves_by(router, "meta", prefix),
+        {device} if device else set(),
+        prefix + " in zebra",
+    )
+
+
+def test_gateway_behind_a_host(gateways, resolving):
+    """The gateway is r1's host, whose route meta imports: the prefixes are sent as
+    that host is. Without the host's route they are not, though a prefix covers it."""
+    for prefix in BEHIND_HOST:
+        _expect_gateway(resolving, prefix, "vxlan48")
+    _run(
+        gateways,
+        [
+            "nft add table inet g",
+            "nft 'add chain inet g pre { type filter hook prerouting priority -300 ; }'",
+            "nft add rule inet g pre iifname vlan300 ip daddr 198.51.100.1 counter",
+        ],
+    )
+    try:
+        _expect(
+            lambda: _behind_host(gateways, resolving), PINGS, "pings by the gateway"
+        )
+    finally:
+        _run(gateways, ["nft delete table inet g"])
+
+    host = "10.1.1.10 lladdr 02:00:00:00:01:10 dev vlan10"
+    _run(gateways, ["ip neigh del " + host])
+    _expect(lambda: _paths(resolving, "meta", HOSTS[1][0]), 0, "the host in meta")
+    assert _paths(resolving, "meta", "10.1.1.0/24") == 1, "no prefix covers the host"
+    _expect_gateway(resolving, "198.51.100.0/24", None)
+    _run(gateways, ["ip neigh add %s nud reachable" % host])
+    _expect_gateway(resolving, "198.51.100.0/24", "vxlan48")
+
+
+def _behind_host(r1, r3):
+    "The pings to a host behind the gateway that r1 took out of its tunnel."
+
+    def packets():
+        rules = json.loads(r1.cmd_raises("nft -j list table inet g"))["nftables"]
+        return sum(
+            expr["counter"]["packets"]
+            for item in rules
+            for expr in item.get("rule", {}).get("expr", [])
+            if "counter" in expr
+        )
+
+    before = packets()
+    r3.cmd("ip vrf exec meta ping -c %d -i 0.2 -W 1 198.51.100.1" % PINGS)
+    return packets() - before
+
+
+def test_gateway_needs_the_setting(gateways, resolving):
+    "resolve-gateway-ip decides about routes that are there already."
+    for enabled in (False, True):
+        edits_ok(resolving, _resolve(enabled))
+        for prefix in BEHIND_HOST:
+            _expect_gateway(resolving, prefix, "vxlan48" if enabled else None)
+    assert gateways.name == "r1"
+
+
+def test_gateway_on_a_bridge_domain(gateways, resolving):
+    "The gateway is a host of a bridge domain that meta has on r3."
+    vpls = {"name": "bd131", "vrf": "meta"}
+    vpls["domain"] = [{"name": "dc", "evpn": {"vni": 131}}]
+    host = "10.3.0.10 lladdr 02:00:00:00:03:10 dev vlan31"
+    _run(
+        resolving,
+        [
+            "bridge vlan add vid 31 dev br48 self",
+            "bridge vlan add dev vxlan48 vid 31",
+            "bridge vlan add dev vxlan48 vid 31 tunnel_info id 131",
+            "ip link add link br48 name vlan31 type vlan id 31",
+            "ip link set dev vlan31 master meta",
+            "ip address add 10.3.0.1/24 dev vlan31",
+            "ip link set dev vlan31 up",
+            "ip link add port31 type dummy",
+            "ip link set dev port31 master br48",
+            "bridge vlan add dev port31 vid 31 pvid untagged",
+            "ip link set dev port31 up",
+            "bridge fdb add 02:00:00:00:03:10 dev port31 master static vlan 31",
+        ],
+    )
+    try:
+        edits_ok(resolving, [("merge", SERVICES, {SERVICES_TOP: {"vpls": [vpls]}})])
+        for prefix in BEHIND_BD:
+            _expect_gateway(resolving, prefix, None)
+        _run(resolving, ["ip neigh add %s nud reachable" % host])
+        for prefix in BEHIND_BD:
+            _expect_gateway(resolving, prefix, "vlan31")
+        _run(resolving, ["ip neigh del " + host])
+        for prefix in BEHIND_BD:
+            _expect_gateway(resolving, prefix, None)
+    finally:
+        edits_ok(resolving, [("remove", SERVICES + "/vpls[name='bd131']", None)])
+        _run(
+            resolving,
+            [
+                "ip link del dev port31",
+                "ip link del dev vlan31",
+                "bridge vlan del dev vxlan48 vid 31 tunnel_info id 131",
+                "bridge vlan del dev vxlan48 vid 31",
+                "bridge vlan del vid 31 dev br48 self",
+            ],
+        )
+    assert gateways.name == "r1"
+
+
 # The L3VNI goes and comes back
 
 
