@@ -18,6 +18,7 @@
 #include "srv6.h"
 #include "iana_afi.h"
 #include "asn.h"
+#include "bgpd/bgp_zebra_slot.h"
 
 PREDECL_LIST(zebra_announce);
 PREDECL_LIST(zebra_l2_vni);
@@ -33,6 +34,12 @@ struct bgp_bp_install_node {
 	enum bgp_bp_install_type type;
 	void *ptr;
 	bool early_queue;
+
+	/* a route: what the slot holds, the path of the last change and the one to tell first */
+	struct bgp_zebra_slot slot;
+	struct bgp_path_info *path;
+	struct bgp_path_info *first;
+	struct evpn_bd *vpn;
 };
 
 /* For union sockunion.  */

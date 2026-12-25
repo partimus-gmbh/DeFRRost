@@ -14,7 +14,9 @@
  * - the peer's route A comes and goes, B too, a second one under another
  *   RD. A has the MAC mobility sequence number 2, B has 0;
  * - zebra tells the host as local with the sequence number 1, or 3, or
- *   tells that it is gone;
+ *   tells that it is gone, or that it is inactive: the row of the address
+ *   stays without its MAC, any peer's route takes it, and zebra has nothing
+ *   to tell of it then;
  * - the RD of bd100 changes: its routes go from the global table and come
  *   again from the bridge domain's;
  * - the segment of the host goes into LACP bypass, or leaves it;
@@ -22,11 +24,10 @@
  *
  * After each event the bridge domain's table and the global table hold the
  * local route as due, and zebra has the row of the route that won: "row" is
- * what it would hold, given what bgpd told it. bgpd queues one word for each
- * destination, a later one takes the place of an earlier one: the queue goes
- * out behind each event, on a segment also only behind every second one. What
- * zebra knows of a peer that has the host of the segment too goes with the last
- * peer's route.
+ * what it would hold, given what bgpd told it. The queue to zebra is bgpd's
+ * own: it goes out behind each event, or only behind every second one, and
+ * then what zebra has counts when it is out. What zebra knows of a peer that
+ * has the host of the segment too goes with the last peer's route.
  *
  * Every sequence begins in the wait, with A selected before it or with no
  * route. It runs for a MAC, for an address, for an address whose routes are
@@ -93,6 +94,8 @@ enum step {
 	S_RD,
 	S_WAIT,
 	S_END,
+	/* an address only */
+	S_LOCAL_INACTIVE,
 	/* on a segment only */
 	S_BYPASS,
 	S_COUNT
@@ -109,6 +112,7 @@ static const char *const step_names[S_COUNT] = {
 	[S_RD] = "RD changes",
 	[S_WAIT] = "wait",
 	[S_END] = "end",
+	[S_LOCAL_INACTIVE] = "local inactive",
 	[S_BYPASS] = "bypass",
 };
 
@@ -128,20 +132,17 @@ static struct {
 	bool waits;
 	/* the route the last selection took */
 	enum who selected;
-	/* the row of zebra, and whether it knows of a peer beside a local one */
+	/* the row of zebra, the number of a local one, and whether it knows of a peer beside it */
 	enum who row;
+	uint32_t row_number;
+	/* the MAC of a local row went, the address stays: zebra took its word back */
+	bool row_inactive;
 	bool peer;
 	/* the segment is in bypass */
 	bool bypass;
 	/* the queue goes out behind every second event */
 	bool slow;
 } now;
-
-/* the word that bgpd has queued for the host */
-static struct {
-	struct bgp_path_info *pi;
-	bool install;
-} queued;
 
 static char bad[512];
 /* the events of a sequence up to the one that went wrong */
@@ -176,43 +177,56 @@ static enum who who_is(const struct bgp_path_info *pi)
 
 /*
  * A route with an address is one for the MAC too, in its own table: only the
- * host's own row counts here. A word about a local route is about its peers
- * on the segment: no row changes hands.
+ * host's own row counts here.
  */
-void __wrap_bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info *info,
-				    struct bgp *of, bool install, struct evpn_bd *vpn, bool is_sync)
+static bool of_the_host(const struct prefix_evpn *p)
 {
-	const struct prefix_evpn *p = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
-
-	if (is_evpn_prefix_ipaddr_none(p) != (now.kind == K_MAC))
-		return;
-	bgp_path_info_lock(info);
-	if (queued.pi)
-		bgp_path_info_unlock(queued.pi);
-	queued.pi = info;
-	queued.install = install;
+	return p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE &&
+	       is_evpn_prefix_ipaddr_none(p) == (now.kind == K_MAC);
 }
 
-/* The queue goes out: the word says what the path is now (evpn_zebra_install()). */
-static void queue_out(void)
-{
-	enum who who = who_is(queued.pi);
+/* zebra gave an active local row to a peer's route, and has not told so yet */
+static bool row_taken;
 
-	if (!queued.pi)
-		return;
-	if (!queued.install) {
-		now.peer = false;
-		if (now.row != LOCAL && who != LOCAL)
-			now.row = NONE;
-	} else if (who == LOCAL) {
-		if (bgp_evpn_attr_is_sync(queued.pi->attr))
+/* A word about a local route is about its peers on the segment: no row changes hands. */
+enum zclient_send_status __wrap_evpn_zebra_install(struct bgp *of, struct evpn_bd *vpn,
+						   const struct prefix_evpn *p,
+						   struct bgp_path_info *pi)
+{
+	enum who who = who_is(pi);
+
+	if (!of_the_host(p))
+		return ZCLIENT_SEND_SUCCESS;
+	if (who == LOCAL) {
+		if (bgp_evpn_attr_is_sync(pi->attr))
 			now.peer = true;
-	} else if (!(now.kind == K_STATIC && now.local)) {
+	} else if (now.kind == K_STATIC && now.row == LOCAL) {
 		/* a static row is configuration of this node, no peer takes it */
+	} else if (now.row != LOCAL || now.row_inactive ||
+		   now.row_number <= bgp_attr_get_mm_seqnum(pi->attr)) {
+		row_taken |= now.row == LOCAL && !now.row_inactive;
+		now.row_inactive = false;
 		now.row = who;
 	}
-	bgp_path_info_unlock(queued.pi);
-	queued.pi = NULL;
+	return ZCLIENT_SEND_SUCCESS;
+}
+
+enum zclient_send_status __wrap_evpn_zebra_uninstall(struct bgp *of, struct evpn_bd *vpn,
+						     const struct prefix_evpn *p,
+						     struct bgp_path_info *pi, bool is_sync)
+{
+	if (!of_the_host(p))
+		return ZCLIENT_SEND_SUCCESS;
+	now.peer = false;
+	if (now.row != LOCAL && who_is(pi) != LOCAL)
+		now.row = NONE;
+	return ZCLIENT_SEND_SUCCESS;
+}
+
+static bool queue_empty(void)
+{
+	return !zebra_announce_count(&bm->zebra_announce_head) &&
+	       !zebra_announce_count(&bm->zebra_announce_early_head);
 }
 
 static void given(const char *what, bool holds)
@@ -360,6 +374,8 @@ static void local_tell(uint32_t number)
 
 	now.local = number;
 	now.row = LOCAL;
+	now.row_number = number;
+	now.row_inactive = false;
 	bgp_evpn_local_macip_add(bgp, VNI, &host_mac, &ip,
 				 now.kind == K_STATIC ? ZEBRA_MACIP_TYPE_STICKY : 0, 0, number,
 				 &esi);
@@ -372,7 +388,40 @@ static void local_gone(void)
 	now.local = 0;
 	if (now.row == LOCAL)
 		now.row = NONE;
+	now.row_inactive = false;
 	bgp_evpn_local_macip_del(bgp, VNI, &host_mac, &ip, ZEBRA_NEIGH_ACTIVE);
+}
+
+static void local_inactive(void)
+{
+	struct ipaddr ip = host_ip();
+
+	now.local = 0;
+	now.row_inactive = now.row == LOCAL;
+	bgp_evpn_local_macip_del(bgp, VNI, &host_mac, &ip, ZEBRA_NEIGH_ACTIVE);
+}
+
+/* The row as bgpd can know it: an inactive one is none of its hosts. */
+static enum who row_told(void)
+{
+	return now.row_inactive ? NONE : now.row;
+}
+
+/* The queue goes out. */
+static void queue_out(void)
+{
+	while (bm->t_bgp_zebra_route) {
+		void (*serve)(struct event *event) = bm->t_bgp_zebra_route->func;
+
+		event_cancel(&bm->t_bgp_zebra_route);
+		serve(NULL);
+		if (row_taken) {
+			/* a local route that bgpd still has, or has again, ends by zebra's word */
+			row_taken = false;
+			local_gone();
+			drain();
+		}
+	}
 }
 
 /* The bridge domain and its segment. */
@@ -510,16 +559,16 @@ static void check(enum step step, enum who row_before)
 		due("selected", selected, now.selected);
 	} else if (step == S_LOCAL_1 || step == S_LOCAL_3) {
 		row = LOCAL;
-	} else if (step == S_LOCAL_GOES && row == LOCAL) {
+	} else if ((step == S_LOCAL_GOES || step == S_LOCAL_INACTIVE) && row == LOCAL) {
 		/* a route taken before the wait is the best there is */
 		row = now.selected == LOCAL ? NONE : now.selected;
 	}
 	due("the local route in the bridge domain", local_in_bd(), !!now.local);
 	due("the local route in the global table", local_in_global(), !!now.local);
-	/* a queued word can meet a row that changed: what counts is that none is left */
-	if (now.slow && (queued.pi || waits || now.a || now.b || now.local))
+	/* what is queued can meet a row that changed: what counts is what is there in the end */
+	if (now.slow && (!queue_empty() || waits))
 		return;
-	due("the row of zebra", now.row, now.slow ? NONE : row);
+	due("the row of zebra", row_told(), row);
 	if (!waits && !now.a && !now.b)
 		due("a peer in the row of zebra", now.peer, false);
 }
@@ -530,7 +579,7 @@ static void check(enum step step, enum who row_before)
  */
 static bool step_do(enum step step, bool keep)
 {
-	enum who row = now.row;
+	enum who row = row_told();
 
 	switch (step) {
 	case S_A_COMES:
@@ -564,7 +613,16 @@ static bool step_do(enum step step, bool keep)
 			return false;
 		local_gone();
 		break;
+	case S_LOCAL_INACTIVE:
+		/* a word that is late is what it is about */
+		if (!now.local || !now.slow || now.kind == K_MAC || now.kind == K_STATIC)
+			return false;
+		local_inactive();
+		break;
 	case S_RD:
+		/* nothing for zebra: the late queue has it on a segment alone */
+		if (now.slow && now.kind != K_SEGMENT)
+			return false;
 		rd_changes();
 		break;
 	case S_BYPASS:
@@ -635,14 +693,13 @@ static bool sequence_run(const enum step *steps, bool selected_before)
 
 static void sequence_cases(void)
 {
-	/* the slow queue for a host on a segment, which no selection evicts */
-	for (size_t run = 0; run <= K_COUNT; run++) {
+	for (size_t run = 0; run < 2 * K_COUNT; run++) {
 		size_t total = 2, ran = 0, wrong = 0;
 		char first[1024] = "";
 		size_t kinds;
 
-		now.slow = run == K_COUNT;
-		now.kind = now.slow ? K_SEGMENT : run;
+		now.slow = run >= K_COUNT;
+		now.kind = run % K_COUNT;
 		kinds = now.kind == K_SEGMENT ? S_COUNT : S_BYPASS;
 		for (size_t i = 0; i < STEPS; i++)
 			total *= kinds;
