@@ -271,14 +271,15 @@ enum zebra_dplane_result __wrap_dplane_rem_neigh_delete(const struct interface *
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
 }
 
-/* How often zebra has decided where RED's L3VNI stands */
-static unsigned int looks;
+/* How often zebra has decided where RED's L3VNI stands, and where any instance does */
+static unsigned int looks, all_looks;
 
 __typeof__(zevpn_place_decide) __real_zevpn_place_decide;
 __typeof__(zevpn_place_decide) __wrap_zevpn_place_decide;
 
 struct zevpn_place __wrap_zevpn_place_decide(const struct zevpn_place_facts *facts)
 {
+	all_looks++;
 	if (facts->tenant && facts->tenant->vrf_id == RED_ID)
 		looks++;
 	return __real_zevpn_place_decide(facts);
@@ -306,6 +307,65 @@ struct typed_rb_entry *__wrap_typed_rb_next(const struct typed_rb_entry *entry)
 	return __real_typed_rb_next(entry);
 }
 
+static void place_text(char *text, size_t len, vni_t vni, const struct zevpn_place *p,
+		       const struct zevpn_told *told, const struct zevpn_ep_pair *pair)
+{
+	size_t at = strlen(text);
+
+	snprintfrr(text + at, len - at,
+		   "%u: word %d, on %d/%" PRId64 ", %d/%" PRId64
+		   "%s, stay %u, VLAN %u, SVI %d/%" PRId64
+		   "%s, MAC-VLAN %d, told %d %u %d %pEA %pEA, pair %d %pIA %pI4\n",
+		   vni, p->word, p->vxlan.ifindex, p->vxlan.incarnation, p->bridge.ifindex,
+		   p->bridge.incarnation, p->filters ? " filters" : "", p->stay, p->vlan,
+		   p->svi.ifindex, p->svi.incarnation, p->svi_up ? " up" : "", p->macvlan,
+		   told->there, told->content.vrf_id, told->content.svi, &told->content.svi_mac,
+		   &told->content.anycast_mac, pair->held, &pair->source, &pair->group);
+}
+
+/* Where each instance stands, and what bgpd has of it */
+static void stands(char *text, size_t len)
+{
+	static const vni_t vnis[] = { L2VNI, OTHER_L2, L3VNI, OTHER_L3 };
+	const struct zebra_l3vni *l3;
+	const struct zebra_evpn *l2;
+
+	text[0] = '\0';
+	for (size_t i = 0; i < array_size(vnis); i++) {
+		l2 = zebra_evpn_lookup(vnis[i]);
+		l3 = zl3vni_lookup(vnis[i]);
+		if (l2)
+			place_text(text, len, vnis[i], &l2->held, &l2->told, &l2->pair);
+		if (l3)
+			place_text(text, len, vnis[i], &l3->held.place, &l3->told, &l3->pair);
+	}
+}
+
+/*
+ * Who changes a device marks the instances that a look can find elsewhere for
+ * it, and no other one. So a look at all of them finds nothing that is new.
+ */
+static void nothing_missed(void)
+{
+	const unsigned int counts[] = { looks, all_looks, steps, binds };
+	char before[2048], now[2048], said[sizeof(done)];
+
+	stands(before, sizeof(before));
+	strlcpy(said, done, sizeof(said));
+	zevpn_due_all(false);
+	zevpn_look_due();
+	stands(now, sizeof(now));
+	if (!strmatch(before, now) || !strmatch(said, done)) {
+		failed = 1;
+		printf("an instance was not marked, it stood at\n%sand stands at\n%stold \"%s\" and \"%s\"\n",
+		       before, now, said, done);
+	}
+	looks = counts[0];
+	all_looks = counts[1];
+	steps = counts[2];
+	binds = counts[3];
+}
+
 /* zebra runs until nothing is due, the kernel takes each row it is asked for */
 static void settle(void)
 {
@@ -316,6 +376,8 @@ static void settle(void)
 		fdb_answer(&ctx);
 		zebra_settle();
 	}
+	nothing_missed();
+	zebra_settle();
 }
 
 static void start_over(void)
@@ -926,6 +988,72 @@ static void one_of_many(void)
 		check(questions[i].name, steps <= alone[i] ? "as many steps as alone" : got,
 		      "as many steps as alone");
 	}
+}
+
+static void bds_declared(void);
+
+static void check_looks(const char *name, unsigned int want)
+{
+	char got[32], wanted[32];
+
+	snprintfrr(got, sizeof(got), "%u looks", all_looks);
+	snprintfrr(wanted, sizeof(wanted), "%u looks", want);
+	check(name, got, wanted);
+	settle();
+	all_looks = 0;
+}
+
+/*
+ * The kernel tells of the bridge too when a port enters or leaves, or a VLAN of
+ * a port changes, and of all VLANs of a port in one message. An instance has a
+ * look only if something is another one that a look reads.
+ */
+static void messages_for_others(void)
+{
+	static struct says port = { "port", HOST_PORT, ZEBRA_IF_OTHER, .in = BR };
+	struct port_vlan vlans[] = { { .vlan = VLAN, .vni = L3VNI },
+				     { .vlan = OTHER_VID, .vni = OTHER_L3 },
+				     { .vlan = OTHER_VID - 1, .vni = L2VNI },
+				     { .vlan = OTHER_VID - 2, .vni = OTHER_L2 } };
+
+	bds_declared();
+	vx.vni = 0;
+	svi2.vrf = BLUE_ID;
+	svi2.vlan = OTHER_VID;
+	says(&br);
+	says(&svi);
+	says(&svi2);
+	says(&vx);
+	vlans_say(&vx, vlans, 4);
+	serves(L3VNI);
+	serves(OTHER_L3);
+	settle();
+	assert(zebra_evpn_lookup(L2VNI) && zebra_evpn_lookup(OTHER_L2));
+	all_looks = 0;
+
+	says(&port);
+	says(&br);
+	one_vlan(&port, VLAN, 0);
+	one_vlan(&br, VLAN, 0);
+	check_looks("for others: a port enters the bridge", 0);
+	port.in = 0;
+	says(&port);
+	says(&br);
+	check_looks("for others: it leaves", 0);
+	says(&vx);
+	vlans_say(&vx, vlans, 4);
+	check_looks("for others: the VXLAN device is told of again", 0);
+	vlans[3].vlan--;
+	vlans_say(&vx, vlans, 4);
+	check_looks("for others: another VLAN for one VNI of its four", 1);
+	says(&svi);
+	check_looks("for others: an SVI is told of again", 0);
+	svi.mac = 0x77;
+	says(&svi);
+	check_looks("for others: the SVI has another MAC", 1);
+	br.down = true;
+	says(&br);
+	check_looks("for others: the bridge goes down, which each of the four reads", 4);
 }
 
 /* Two VNIs on one VLAN of a bridge, each with a device of its own */
@@ -2356,9 +2484,10 @@ static void l2_walks(void)
 		pid = fork();
 		assert(pid >= 0);
 		if (!pid) {
+			failed = 0;
 			one_walk();
 			fflush(NULL);
-			_exit(0);
+			_exit(failed ? 3 : 0);
 		}
 		waitpid(pid, &status, 0);
 		if (!WIFEXITED(status) || WEXITSTATUS(status))
@@ -2473,6 +2602,7 @@ int main(int argc, char **argv)
 	in_child("SVI of another tenant: the case ran to its end", svi_of_another_tenant);
 	in_child("second SVI: the case ran to its end", second_svi);
 	in_child("one of many: the case ran to its end", one_of_many);
+	in_child("for others: the case ran to its end", messages_for_others);
 	in_child("two VNIs of a VLAN: the case ran to its end", two_on_a_vlan_in_order);
 	in_child("two VNIs of a VLAN, the other one first: the case ran to its end",
 		 two_on_a_vlan_other_first);
