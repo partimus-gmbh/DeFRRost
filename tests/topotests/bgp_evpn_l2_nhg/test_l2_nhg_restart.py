@@ -267,3 +267,42 @@ def test_another_programs_next_hops_stay(tgen, pe1):
         for segment in ("es1", "es2"):
             carrier(pe2, segment, True)
         delete_next_hop(pe1, *(i for i in numbers if i in next_hops(pe1)))
+
+
+def test_a_number_of_the_zebra_before_is_no_place_for_others(tgen, pe1):
+    """A limit the manual names. While a graceful start waits for its sweep, another
+    program writes at the number of a next hop that the zebra before had: the sweep
+    takes it away. A free number of zebra's range and one out of it stay."""
+    other, first = "192.0.2.99", 1 << 28
+    before = len(log_of(pe1))
+
+    def swept():
+        log = log_of(pe1)[before:]
+        return None if "Sweeping the RIB" in log else "it has not run"
+
+    there = next_hops(pe1)
+    old, free = [first + i for i in range(100, 132) if first + i not in there][:2]
+    beside = 4000000000
+    kill(pe1, "zebra")
+    run(pe1, "ip nexthop add id %d via 10.0.0.2 fdb proto zebra" % old)
+    try:
+        start_daemon(pe1, "zebra", "-K%d" % GRACE)
+        load_classic(pe1)
+        # bgpd is asked for its routes behind the read of the kernel's next hops
+        has_peers(pe1)
+        for number in (old, free, beside):
+            run(pe1, "ip nexthop replace id %d via %s fdb" % (number, other))
+        there = next_hops(pe1)
+        wrote = [there.get(n, {}).get("gateway") for n in (old, free, beside)]
+        assert wrote == [other] * 3, "the other program has written: %s" % wrote
+        assert swept(), "the sweep was over before the other program wrote"
+        expect(swept, "the sweep", GRACE + 30)
+
+        def left():
+            there = next_hops(pe1)
+            got = [n for n in (old, free, beside) if n in there]
+            return None if got == [free, beside] else "of the numbers %s are left" % got
+
+        expect(rests(left), "what the other program has behind the sweep")
+    finally:
+        delete_next_hop(pe1, *(n for n in (old, free, beside) if n in next_hops(pe1)))
