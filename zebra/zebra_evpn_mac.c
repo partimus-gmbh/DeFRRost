@@ -585,15 +585,14 @@ static char *zebra_evpn_mac_state_dump(uint32_t flags, bool duplicate, char *buf
 		return buf;
 	}
 
-	snprintfrr(buf, len, "%s%s%s%s%s%s%s%s%s%s%s%s",
+	snprintfrr(buf, len, "%s%s%s%s%s%s%s%s%s%s",
 		   CHECK_FLAG(flags, ZEBRA_MAC_LOCAL) ? "LOC " : "",
 		   CHECK_FLAG(flags, ZEBRA_MAC_REMOTE) ? "REM " : "",
 		   CHECK_FLAG(flags, ZEBRA_MAC_AUTO) ? "AUTO " : "",
 		   CHECK_FLAG(flags, ZEBRA_MAC_STICKY) ? "STICKY " : "",
-		   CHECK_FLAG(flags, ZEBRA_MAC_REMOTE_RMAC) ? "REM Router " : "",
 		   CHECK_FLAG(flags, ZEBRA_MAC_IRB) ? "IRB " : "",
 		   CHECK_FLAG(flags, ZEBRA_MAC_REMOTE_DEF_GW) ? "REM DEF GW " : "",
-		   duplicate ? "DUP " : "", CHECK_FLAG(flags, ZEBRA_MAC_FPM_SENT) ? "FPM " : "",
+		   duplicate ? "DUP " : "",
 		   CHECK_FLAG(flags, ZEBRA_MAC_ES_PEER_ACTIVE) ? "PEER Active " : "",
 		   CHECK_FLAG(flags, ZEBRA_MAC_ES_PEER_PROXY) ? "PROXY " : "",
 		   CHECK_FLAG(flags, ZEBRA_MAC_LOCAL_INACTIVE) ? "LOC Inactive " : "");

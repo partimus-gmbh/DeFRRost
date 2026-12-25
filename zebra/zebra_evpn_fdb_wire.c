@@ -88,7 +88,7 @@ static bool claim_mac(const struct zfdb_key *key, struct zfdb_dev_claim *claim)
 static bool claim_router_mac(const struct zfdb_key *key, struct zfdb_dev_claim *claim)
 {
 	struct zebra_l3vni *zl3vni = zl3vni_lookup(key->vni);
-	const struct zebra_mac *zrmac;
+	const struct zebra_rmac *zrmac;
 
 	zrmac = zl3vni && zl3vni->rmac_table ? zl3vni_rmac_lookup(zl3vni, &key->mac) : NULL;
 	if (!zrmac)
@@ -96,8 +96,7 @@ static bool claim_router_mac(const struct zfdb_key *key, struct zfdb_dev_claim *
 
 	claim->owner = ZFDB_DEV_OWNER_ROUTER_MAC;
 	claim->bound = claim_bound(zl3vni->binding, key) && zevpn_has_place(zl3vni->binding);
-	if (CHECK_FLAG(zrmac->flags, ZEBRA_MAC_REMOTE))
-		claim->place = ZFDB_DEV_PLACE_REMOTE;
+	claim->place = ZFDB_DEV_PLACE_REMOTE;
 	claim->vtep = zl3vni_rmac_row(zl3vni, zrmac);
 	return true;
 }
@@ -368,7 +367,7 @@ static void kick_mac(struct hash_bucket *bucket, void *arg)
 
 static void kick_router_mac(struct hash_bucket *bucket, void *arg)
 {
-	const struct zebra_mac *zrmac = bucket->data;
+	const struct zebra_rmac *zrmac = bucket->data;
 	const struct kick_walk *walk = arg;
 
 	zfdb_dev_kick(walk->ifp, walk->vni, &zrmac->macaddr);

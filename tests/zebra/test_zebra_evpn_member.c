@@ -4408,8 +4408,7 @@ static void order_state(char *buf, size_t size)
 	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, &restored_host);
 	const struct zebra_vtep *vtep = zebra_evpn_vtep_find(zevpn, &restored_vtep);
 	const struct zebra_mac *mac = order_mac();
-	const struct zebra_mac *rmac =
-		hash_lookup(l3->rmac_table, &(struct zebra_mac){ .macaddr = restored_rmac });
+	const struct zebra_rmac *rmac = zl3vni_rmac_lookup(l3, &restored_rmac);
 	const uint8_t *byte;
 	int len;
 
@@ -4435,8 +4434,7 @@ static void order_state(char *buf, size_t size)
 	len += snprintfrr(buf + len, size - len, " flooding %d",
 			  zebra_evpn_flooding_head_end(zevpn));
 	if (rmac)
-		len += snprintfrr(buf + len, size - len, " router MAC %x %d", rmac->flags,
-				  !rmac->session);
+		len += snprintfrr(buf + len, size - len, " router MAC %d", !rmac->session);
 	frr_each (zebra_neigh_db, l3->nh_table, n)
 		len += snprintfrr(buf + len, size - len, " next hop %d %d",
 				  !!RB_EMPTY(host_rb_tree_entry, &n->host_rb),
