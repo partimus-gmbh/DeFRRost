@@ -10,7 +10,8 @@
  * on the segment.
  *
  * The events come the way they come in the daemon: what zebra says of the
- * segment, of its EVIs and of the VNIs, a commit (route targets of a bridge
+ * segment, of its EVIs and of the VNIs, with an address of this node or with none,
+ * for which the router ID stands, a commit (route targets of a bridge
  * domain, the settings of the domain's multihoming, the router ID), and the
  * neighbor's ES route that has this node's own originator address, as UPDATE
  * octets through the parsers.
@@ -65,6 +66,8 @@ static const vni_t vnis[EVIS] = { 100, 200 };
 
 #define ADDRESSES 2
 static const char *const addresses[ADDRESSES] = { "192.0.2.1", "192.0.2.3" };
+/* the VXLAN device has none: that of the router ID is taken, for the segment as for a VNI */
+#define WITHOUT_ADDRESS ADDRESSES
 
 /* What the events have written: the facts. */
 static struct {
@@ -88,6 +91,12 @@ static struct {
 	.targets = { 1, 1 },
 	.limit = 128,
 };
+
+/* The address the routes of the segment have to be under. */
+static const char *address_of_now(void)
+{
+	return addresses[now.address == WITHOUT_ADDRESS ? now.router : now.address];
+}
 
 /* The stand-ins. */
 
@@ -334,6 +343,8 @@ static const struct event_of {
 	{ ROUTER, 1 },
 	{ ENTRY, 0 },
 	{ ENTRY, 1 },
+	{ SEGMENT, 100, WITHOUT_ADDRESS, true, false },
+	{ SEGMENT, 100, WITHOUT_ADDRESS, false, false },
 	{ FOREIGN_COMES, 0 },
 	{ FOREIGN_COMES, 1 },
 	{ FOREIGN_GOES, 0 },
@@ -366,7 +377,9 @@ static void happens(const struct event_of *event)
 			now.df_pref = event->value;
 			configured();
 		}
-		str2ipaddr(addresses[event->address], &itself);
+		str2ipaddr(event->address == WITHOUT_ADDRESS ? "0.0.0.0"
+							     : addresses[event->address],
+			   &itself);
 		bgp_evpn_local_es_add(base, &segment, itself, event->up, event->value,
 				      event->bypass);
 		now.local = true;
@@ -550,7 +563,7 @@ static bool route_right(struct bgp_table *table, const struct prefix_evpn *p,
 		return false;
 	if (!due)
 		return true;
-	inet_pton(AF_INET, addresses[now.address], &itself);
+	inet_pton(AF_INET, address_of_now(), &itself);
 	*attr = pi->attr;
 	return IPV4_ADDR_SAME(&pi->attr->mp_nexthop_global_in, &itself) &&
 	       (!global || attrhash_cmp(global->attr, pi->attr));
@@ -571,7 +584,7 @@ static bool routes_right(bool behind_the_pass)
 	struct ipaddr itself;
 	struct evpn_bd *bd;
 
-	str2ipaddr(addresses[now.address], &itself);
+	str2ipaddr(address_of_now(), &itself);
 	if (now.local && (!es || !es->es_base_frag))
 		return say("no segment");
 	if (now.local) {
@@ -647,7 +660,7 @@ static bool own_selected(void)
 
 	if (!es)
 		return true;
-	str2ipaddr(addresses[now.address], &itself);
+	str2ipaddr(address_of_now(), &itself);
 	build_evpn_type4_prefix(&p, &segment, itself);
 	dest = bgp_node_lookup(es->route_table, (struct prefix *)&p);
 	pi = own_path(dest);
@@ -724,7 +737,7 @@ static void check(const char *name, bool ok)
 /* No segment, both VNIs, the settings unset. */
 static void start_over(void)
 {
-	static const size_t order[] = { 8, 14, 18, 20, 21, 23, 26, 29, 30 };
+	static const size_t order[] = { 8, 14, 18, 20, 21, 23, 26, 31, 32 };
 
 	for (size_t i = 0; i < array_size(order); i++)
 		happens(&events[order[i]]);
@@ -902,11 +915,13 @@ int main(int argc, char **argv)
 		{ "the entry comes after the segment", { 25, 0, 9, 10, 26 }, 5 },
 		{ "the entry comes while the port is down", { 25, 2, 9, 26, 0 }, 5 },
 	}, foreign[] = {
-		{ "a route with our address is there first", { 27, 0, 9 }, 3 },
-		{ "it comes behind ours", { 0, 9, 27 }, 3 },
-		{ "it goes", { 27, 0, 9, 29 }, 4 },
-		{ "ours goes and comes beside it", { 27, 0, 9, 2, 0 }, 5 },
-		{ "our address becomes that of another route", { 28, 0, 9, 5, 0 }, 5 },
+		{ "the VXLAN device loses its address", { 0, 9, 27 }, 3 },
+		{ "without an address the router ID moves", { 27, 9, 24 }, 3 },
+		{ "a route with our address is there first", { 29, 0, 9 }, 3 },
+		{ "it comes behind ours", { 0, 9, 29 }, 3 },
+		{ "it goes", { 29, 0, 9, 31 }, 4 },
+		{ "ours goes and comes beside it", { 29, 0, 9, 2, 0 }, 5 },
+		{ "our address becomes that of another route", { 30, 0, 9, 5, 0 }, 5 },
 	};
 
 	model_process_startup();

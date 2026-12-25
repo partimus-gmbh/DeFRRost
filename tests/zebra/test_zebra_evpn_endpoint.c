@@ -66,6 +66,7 @@ enum fault {
 	FAULT_BASE_WITHOUT_SOURCE,
 	FAULT_BASE_LOSES_SOURCE,
 	FAULT_SEGMENT_BEFORE_VNIS,
+	FAULT_SEGMENT_NEEDS_ADDRESS,
 	FAULT_WALKS_END,
 	/* router MACs */
 	FAULT_LEAVE_BY_FORM = FAULT_WALKS_END,
@@ -99,6 +100,7 @@ static const char *const fault_names[FAULTS] = {
 	[FAULT_BASE_WITHOUT_SOURCE] = "an instance without a source becomes the base",
 	[FAULT_BASE_LOSES_SOURCE] = "one that loses its source next becomes the base",
 	[FAULT_SEGMENT_BEFORE_VNIS] = "a segment is deleted before its VNIs",
+	[FAULT_SEGMENT_NEEDS_ADDRESS] = "a segment without an address is not announced",
 	[FAULT_LEAVE_BY_FORM] = "the next hop that leaves is compared in the kernel's form",
 	[FAULT_ADD_SAME_FORM] = "an add with the same form does not change the choice",
 	[FAULT_SURVIVOR_SAME_FORM] = "a survivor with the same form does not change the choice",
@@ -269,7 +271,10 @@ struct world {
 	/* the segments' base (1 up, 0 for none), their originator, one local segment */
 	uint8_t base;
 	uint8_t originator;
+	/* an L2 instance serves */
+	uint8_t overlay;
 	uint8_t es_ready;
+	/* 0: not told, else 1 + the source */
 	uint8_t told_es;
 	uint8_t pim[SOURCES][GROUPS];
 	/* one router MAC: the next hops as sent (a set), the chosen one, the row */
@@ -514,8 +519,8 @@ static void told_es_add(void)
 {
 	if (w->session == SESSION_AWAY)
 		return;
-	must("in between: no segment is announced without an address", w->originator != SRC_NONE);
-	w->told_es = w->originator;
+	must("in between: no segment is announced while no instance serves", w->overlay);
+	w->told_es = 1 + w->originator;
 }
 
 static void told_es_del(void)
@@ -552,7 +557,8 @@ static void evi_re_eval(unsigned int i)
 
 static void es_re_eval(void)
 {
-	uint8_t ready = w->originator != SRC_NONE;
+	uint8_t ready = w->overlay &&
+			(w->originator != SRC_NONE || !on(FAULT_SEGMENT_NEEDS_ADDRESS));
 
 	if (w->es_ready == ready)
 		return;
@@ -569,18 +575,40 @@ static void es_re_eval(void)
 		told_es_del();
 }
 
+static void originator_set(uint8_t source, bool overlay)
+{
+	w->originator = source;
+	w->overlay = overlay;
+	if (overlay && w->es_ready && (source || !on(FAULT_SEGMENT_NEEDS_ADDRESS)))
+		told_es_add();
+	else
+		es_re_eval();
+}
+
 static void base_ask(unsigned int i);
 
-static void base_release(void)
+static bool an_l2_serves(void)
 {
-	w->base = 0;
-	for (unsigned int j = 0; j < walk->instances && !w->base; j++)
+	for (unsigned int i = 0; i < walk->instances; i++)
+		if (!is_l3(i) && w->inst[i].ready)
+			return true;
+	return false;
+}
+
+/* no base: another one, or else no address, and an overlay or none */
+static void base_seek(void)
+{
+	bool lost = w->originator != SRC_NONE;
+	bool overlay;
+
+	for (unsigned int j = 0; lost && j < walk->instances && !w->base; j++)
 		if (!is_l3(j))
 			base_ask(j);
-	if (w->base || !w->originator)
+	if (w->base)
 		return;
-	w->originator = SRC_NONE;
-	es_re_eval();
+	overlay = an_l2_serves();
+	if (lost || overlay != w->overlay)
+		originator_set(SRC_NONE, overlay);
 }
 
 static void base_ask(unsigned int i)
@@ -610,20 +638,16 @@ static void base_ask(unsigned int i)
 	case ZEVPN_EP_BASE_NONE:
 		break;
 	case ZEVPN_EP_BASE_RELEASE:
-		base_release();
+		w->base = 0;
+		base_seek();
 		break;
 	case ZEVPN_EP_BASE_IS:
 		if (w->base != i + 1)
 			must("in between: no instance becomes the base whose source goes",
 			     !one_bridge(i) || d->source != SRC_NONE);
 		w->base = i + 1;
-		if (w->originator == in->source)
-			break;
-		w->originator = in->source;
-		if (w->es_ready)
-			told_es_add();
-		else
-			es_re_eval();
+		if (w->originator != in->source)
+			originator_set(in->source, true);
 		break;
 	}
 }
@@ -636,6 +660,8 @@ static void ready_set(unsigned int i, bool ready)
 		return;
 	w->inst[i].ready = ready;
 	base_ask(i);
+	if (!w->base)
+		base_seek();
 	evi_re_eval(i);
 }
 
@@ -1201,7 +1227,7 @@ static void completed_told(unsigned int i)
 		must("completed: an L2 instance is marked as announced exactly if it is",
 		     is_l3(i) || in->ready == in->told || in->late);
 		must("completed: bgpd has the segment's VNIs that are announced",
-		     is_l3(i) || in->told_evi == (w->originator && in->ready));
+		     is_l3(i) || in->told_evi == in->ready);
 	}
 	must("completed: no L2 instance that is down is marked as announced",
 	     !in->ready || known || in->late);
@@ -1244,8 +1270,10 @@ static void completed_base(void)
 	} else {
 		must("completed: without a base there is no originator", !w->originator);
 	}
-	must("completed: bgpd has the segment with the originator",
-	     w->session != SESSION_LIVE || w->told_es == w->originator);
+	must("completed: an overlay is there exactly if an instance serves",
+	     w->overlay == an_l2_serves());
+	must("completed: bgpd has the segment while an instance serves, with the originator or none",
+	     w->session != SESSION_LIVE || w->told_es == (w->overlay ? 1 + w->originator : 0));
 }
 
 static void completed_rmac(unsigned int i)
@@ -1618,7 +1646,8 @@ static const struct walk walks[] = {
 			 FIND(FAULT_NO_WAIT) | FIND(FAULT_NUMBER_ALONE) |
 			 FIND(FAULT_BIND_TAKES_PAIR) | FIND(FAULT_SENDER_DOES_NOT_ASK) |
 			 FIND(FAULT_LATE_BRIDGE_WAKES_NOBODY) | FIND(FAULT_BASE_KEPT) |
-			 FIND(FAULT_BASE_WITHOUT_SOURCE) | FIND(FAULT_SEGMENT_BEFORE_VNIS),
+			 FIND(FAULT_BASE_WITHOUT_SOURCE) | FIND(FAULT_SEGMENT_BEFORE_VNIS) |
+			 FIND(FAULT_SEGMENT_NEEDS_ADDRESS),
 	},
 	{
 		.name = "an L2 instance, every source and group",
@@ -1665,7 +1694,8 @@ static const struct walk walks[] = {
 		.sources = SET(SRC_NONE) | SET(SRC_A) | SET(SRC_B),
 		.groups = SET(GRP_NONE),
 		.bridges = SET(BR_NONE) | SET(BR_X),
-		.finds = FIND(FAULT_BASE_KEPT) | FIND(FAULT_BASE_WITHOUT_SOURCE),
+		.finds = FIND(FAULT_BASE_KEPT) | FIND(FAULT_BASE_WITHOUT_SOURCE) |
+			 FIND(FAULT_SEGMENT_NEEDS_ADDRESS),
 	},
 	{
 		.name = "an L2 instance that goes from device to device",

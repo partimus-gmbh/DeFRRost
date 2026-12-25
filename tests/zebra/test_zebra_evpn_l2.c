@@ -2124,8 +2124,40 @@ static void base_address_rows(void)
 	check("no address: a word again", segment_df(zif), "forwards");
 	vxlan_no_address(vx, 102);
 	check_base("no address: the base loses its own", "none");
-	check("no address: the base loses its own, its EVI is announced no more", segment_df(zif),
-	      "blocks");
+	check("no address: the base loses its own, its EVI stays and forwards", segment_df(zif),
+	      "forwards");
+}
+
+/* No VXLAN device of the node has had an address: its segment is told while an instance serves. */
+static void base_never_rows(void)
+{
+	esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
+	struct interface *bond = port_new();
+	struct zebra_if *zif = bond->info;
+	unsigned int first;
+
+	vxlan_from("vx101", 101, 11, NULL);
+	zif->zif_type = ZEBRA_IF_BOND;
+	zebra_evpn_if_init(zif);
+	zebra_evpn_es_attach(zif, &esi);
+	zebra_evpn_vl_mbr_ref(11, zif);
+
+	first = sent_count();
+	kernel_reads_end();
+	check_segment("never an address: no instance, no segment", first,
+		      "+0 -0 segment, +0 -0 VNI");
+	first = sent_count();
+	declare(BD("bd1", "101"));
+	kernel_reads_end();
+	check_base("never an address: there is no base", "none");
+	check_segment("never an address: bgpd has the segment", first, "+1 -0 segment, +1 -0 VNI");
+	segment_word(zif->es_info.es, 101);
+	check("never an address: bgpd says that this node forwards", segment_df(zif), "forwards");
+	first = sent_count();
+	declare("");
+	check_segment("never an address: the last instance ends, and the segment", first,
+		      "+0 -1 segment, +0 -1 VNI");
+	check("never an address: nobody is left to forward for", segment_df(zif), "blocks");
 }
 
 /* the answers to requests for all from first on, "DONE vrf 0 all vni 0 ..." without their start */
@@ -4447,7 +4479,7 @@ static void ep_filter_single_host_rows(void)
 /* Another case of the segment, with a bgpd or without one */
 static bool ep_no_bgpd;
 
-/* The segment's originator is empty: its VNIs go before it, and nothing is let out for them. */
+/* The segment's originator is empty: it stays with bgpd while an instance serves, also with none. */
 static void ep_segment_rows(void)
 {
 	struct interface *vx101 = vxlan_new("vx101", 101, 11, false);
@@ -4466,23 +4498,19 @@ static void ep_segment_rows(void)
 
 	first = sent_count();
 	ep_source(vx101, 101, false, NULL);
-	check_ep("segment: the last address goes, its VNI's delete is before its own", first,
-		 ep_no_bgpd ? "" : "-evi, -es, +101 0.0.0.0 0.0.0.0 svi 0 vrf 0");
+	check_ep("segment: the last address goes, both are told again without one", first,
+		 ep_no_bgpd ? "" : "+es, +101 0.0.0.0 0.0.0.0 svi 0 vrf 0");
 	check_base("segment: no base without an address", "none");
-	check("segment: nothing is let out without one", ep_df(), "blocks");
+	check("segment: bgpd takes its router ID, and this node forwards on", ep_df(), "forwards");
 
 	ep_source(vx102, 102, false, "192.0.2.5");
 	check_base("segment: an address comes, its instance is the base", "102 192.0.2.5");
-	check("segment: bgpd has said nothing of its new life", ep_df(), "blocks");
-	if (!ep_no_bgpd) {
-		segment_word(ep_es, 101);
-		check("segment: it has", ep_df(), "forwards");
-	}
+	check("segment: with another address too", ep_df(), "forwards");
 
 	/* the one with the address goes down, the one without stays */
 	vxlan_up(vx102, false);
 	check_base("segment: the base goes down, another one has no address", "none");
-	check("segment: nothing is let out then either", ep_df(), "blocks");
+	check("segment: the instance without one forwards on", ep_df(), "forwards");
 
 	vxlan_up(vx102, true);
 	if (ep_no_bgpd) {
@@ -4491,8 +4519,7 @@ static void ep_segment_rows(void)
 		return;
 	}
 	check_base("segment: it comes up and is the base", "102 192.0.2.5");
-	segment_word(ep_es, 101);
-	check("segment: this node forwards again", ep_df(), "forwards");
+	check("segment: this node forwards still", ep_df(), "forwards");
 	vxlan_up(vx101, false);
 	check("segment: its EVI goes down before the last one", ep_df(), "blocks");
 	vxlan_up(vx102, false);
@@ -5516,6 +5543,7 @@ int main(int argc, char **argv)
 	printf("-- the device without an address first\n");
 	no_address_first = true;
 	in_child("no address, the device without one first: ran to the end", base_address_rows);
+	in_child("never an address: ran to the end", base_never_rows);
 	in_child("underlay renamed, all asked for: ran to the end", replay_underlay_renamed_rows);
 	in_child("nobody asks: ran to the end", nobody_asks_rows);
 	in_child("asked early: ran to the end", many_asked_early_rows);

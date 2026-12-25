@@ -32,6 +32,8 @@ for case in [
     "the entry comes while the port is down",
     "the domain goes and comes back",
     "every event behind every other one",
+    "the VXLAN device loses its address",
+    "without an address the router ID moves",
     "a route with our address is there first",
     "it comes behind ours",
     "it goes",
