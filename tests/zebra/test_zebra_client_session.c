@@ -84,8 +84,8 @@ static void check(const char *name, bool ok)
 static unsigned int flushes;
 static bool flush_can_answer;
 
-extern void __real_zebra_vxlan_evpn_replay_sync_flush(void);
-void __wrap_zebra_vxlan_evpn_replay_sync_flush(void);
+__typeof__(zebra_vxlan_evpn_replay_sync_flush) __real_zebra_vxlan_evpn_replay_sync_flush;
+__typeof__(zebra_vxlan_evpn_replay_sync_flush) __wrap_zebra_vxlan_evpn_replay_sync_flush;
 
 void __wrap_zebra_vxlan_evpn_replay_sync_flush(void)
 {

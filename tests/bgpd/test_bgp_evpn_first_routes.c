@@ -273,7 +273,16 @@ static void walk(const struct world *from, unsigned int events)
 
 static void walk_all(void)
 {
-	struct world w;
+	/* the only one that gave its routes goes while a new one is awaited */
+	static const unsigned int loss[] = {
+		COMES_UP,
+		GIVES_END_OF_RIB,
+		TO_THE_LIMIT,
+		2 * OF_A_NEIGHBOR + IS_CONFIGURED,
+		2 * OF_A_NEIGHBOR + COMES_UP,
+		GOES_DOWN,
+	};
+	struct world w, lost;
 
 	/* two neighbors are there from the start, a third can come */
 	for (unsigned int graceful = 0; graceful < 1 << NEIGHBORS && !found; graceful++) {
@@ -284,7 +293,13 @@ static void walk_all(void)
 			w.neighbors[i].configured = w.now;
 		}
 		look(&w);
+		lost = w;
 		walk(&w, EVENTS);
+		/* that is as deep as the walk, so what comes behind it is one of its own */
+		for (unsigned int i = 0; i < array_size(loss); i++)
+			if (!happens(&lost, loss[i]) && !fault)
+				bad("the loss is not what it was");
+		walk(&lost, EVENTS - 2);
 	}
 }
 
