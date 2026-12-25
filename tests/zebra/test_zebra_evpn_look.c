@@ -1969,6 +1969,33 @@ static void l2_svi_down(void)
 	check("L2 SVI up again: with its rows", rows_of(FAR), "br 99, svi");
 }
 
+/*
+ * Another device has the name of the SVI before anything is said of the SVI: it
+ * is an interface without a name until then, and the instance has none.
+ */
+static void l2_svi_loses_its_name(void)
+{
+	const struct says other = { .name = svi.name, .index = 40, .kind = ZEBRA_IF_OTHER };
+
+	l2_is_up(false);
+	says(&other);
+	check_told("L2 name of the SVI taken: told once, no end", "add 101 on none in default");
+	check("L2 name of the SVI taken: the address on it goes at once", neigh_kind(L2VNI, NEAR),
+	      "none");
+	check("L2 name of the SVI taken: its host stays", mac_kind(L2VNI, NEAR), "local");
+	check("L2 name of the SVI taken: the one behind the VTEP has its MAC", rows_of(FAR),
+	      "br 99");
+	l2_start_over();
+	svi.name = "svi-old";
+	says(&svi);
+	check_told("L2 SVI under its new name: told once", "add 101 on svi-old");
+	check_reads("L2 SVI under its new name: its neighbors are read, and no more", 0, 1);
+	local_neigh(SVI, NEAR);
+	settle();
+	check("L2 SVI under its new name: the address is back", neigh_kind(L2VNI, NEAR), "local");
+	check("L2 SVI under its new name: the rows are on it", rows_of(FAR), "br 99, svi-old");
+}
+
 static void l2_second_svi(void)
 {
 	const struct ipaddr ip = host_ip(NEAR);
@@ -3770,6 +3797,7 @@ int main(int argc, char **argv)
 		 l2_takes_the_vlan_of_an_end);
 	in_child("L2 undeclared: the case ran to its end", l2_undeclared);
 	in_child("L2 SVI down: the case ran to its end", l2_svi_down);
+	in_child("L2 name of the SVI taken: the case ran to its end", l2_svi_loses_its_name);
 	in_child("L2 second SVI: the case ran to its end", l2_second_svi);
 	in_child("L2 SVI of another tenant: the case ran to its end", l2_svi_of_another_tenant);
 	in_child("L2 segment: the case ran to its end", l2_segment);
