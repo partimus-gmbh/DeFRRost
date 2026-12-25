@@ -221,6 +221,25 @@ module frr-zebra {
       "Type for VTEP flood type.";
   }
 
+  typedef static-mpls-label {
+    type union {
+      type rt-types:mpls-label-general-use;
+      type enumeration {
+        enum "explicit-null" {
+          description
+            "The explicit null label of the address family: 0 for IPv4,
+             2 for IPv6.";
+        }
+        enum "implicit-null" {
+          description
+            "The implicit null label: the label is popped.";
+        }
+      }
+    }
+    description
+      "A label of zebra's static MPLS configuration.";
+  }
+
   /* PREF64 only accepts specific prefix lengths */
   typedef pref64-prefix {
     type inet:ipv6-prefix {
@@ -3358,6 +3377,156 @@ module frr-zebra {
         "The Lua script that runs when zebra processes the results of the
          dataplane (the hook call on_rib_process_dplane_results), named
          by its file name in the script directory without .lua.";
+    }
+    container mpls {
+      description
+        "Static MPLS configuration of the default VRF.";
+      list static-lsp {
+        key "in-label";
+        description
+          "A static label switched path: the label it takes in, and the
+           nexthops it forwards to.";
+        leaf in-label {
+          type rt-types:mpls-label-general-use;
+          description
+            "The incoming label.";
+        }
+        list nexthop {
+          key "address";
+          min-elements 1;
+          description
+            "A nexthop of the label switched path. A path has one at
+             least.";
+          leaf address {
+            type inet:ip-address-no-zone;
+            description
+              "The gateway address of the nexthop.";
+          }
+          leaf out-label {
+            type static-mpls-label;
+            mandatory true;
+            description
+              "The outgoing label.";
+          }
+        }
+      }
+      list fec-binding {
+        key "prefix";
+        description
+          "A static binding of a label to a FEC, a prefix. zebra tells the
+           label to the clients that register the FEC.";
+        leaf prefix {
+          type inet:ip-prefix;
+          description
+            "The prefix of the FEC.";
+        }
+        leaf label {
+          type static-mpls-label;
+          mandatory true;
+          must ". = 'explicit-null' or . = 'implicit-null' or "
+             + "count(../../fec-binding[label = current()]) = 1" {
+            error-message "The label is bound to another prefix already.";
+          }
+          description
+            "The label bound to the prefix. A label other than a null
+             label is bound to one prefix only.";
+        }
+      }
+      container global-label-block {
+        presence
+          "Use the block below instead of the default, 8000 to 50000.";
+        description
+          "The global label block: the labels that label indexes of
+           FECs derive from.";
+        must "end >= start" {
+          error-message "The end of the label block is below its start.";
+        }
+        leaf start {
+          type rt-types:mpls-label-general-use;
+          mandatory true;
+          description
+            "The first label of the block.";
+        }
+        leaf end {
+          type rt-types:mpls-label-general-use;
+          mandatory true;
+          description
+            "The last label of the block.";
+        }
+      }
+      container dynamic-label-block {
+        presence
+          "Give dynamic label chunks from the block below only, instead
+           of from all labels.";
+        description
+          "The block of labels the label manager gives dynamic chunks
+           from.";
+        must "end >= start" {
+          error-message "The end of the label block is below its start.";
+        }
+        leaf start {
+          type rt-types:mpls-label-general-use;
+          mandatory true;
+          description
+            "The first label of the block.";
+        }
+        leaf end {
+          type rt-types:mpls-label-general-use;
+          mandatory true;
+          description
+            "The last label of the block.";
+        }
+      }
+      list pseudowire {
+        key "name";
+        description
+          "A static pseudowire. It is enabled when it has its labels and
+           a neighbor. While another protocol, LDP, holds a pseudowire of
+           the name, the static one waits for the name.";
+        leaf name {
+          type string {
+            length "1..15";
+            pattern '[!-.0-9;->@-~]+';
+            pattern '\.\.?' {
+              modifier invert-match;
+            }
+          }
+          description
+            "The name of the pseudowire's interface: printable ASCII
+             without white space, '/', ':' and '?', and not '.' or
+             '..', so that it is an interface name the kernel takes
+             (its characters are its bytes) and one word of the CLI.";
+        }
+        container labels {
+          presence
+            "The pseudowire has its labels.";
+          description
+            "The pseudowire's labels.";
+          leaf local {
+            type rt-types:mpls-label-general-use;
+            mandatory true;
+            description
+              "The local label: the label the neighbor sends with.";
+          }
+          leaf remote {
+            type rt-types:mpls-label-general-use;
+            mandatory true;
+            description
+              "The remote label: the label sent to the neighbor.";
+          }
+        }
+        leaf neighbor {
+          type inet:ip-address-no-zone;
+          description
+            "The address of the remote end of the pseudowire.";
+        }
+        leaf control-word {
+          type boolean;
+          default "true";
+          description
+            "Include the control word in the pseudowire's packets.";
+        }
+      }
     }
     leaf ptm-enable {
       if-feature ptm-bfd;

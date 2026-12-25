@@ -6,6 +6,7 @@
 
 #include "command.h"
 #include "frrdistance.h"
+#include "mpls.h"
 #include "northbound_cli.h"
 #include "vrf.h"
 
@@ -511,6 +512,380 @@ static void zebra_on_rib_process_script_cli_write(struct vty *vty, const struct 
 	vty_out(vty, "zebra on-rib-process script %s\n", yang_dnode_get_string(dnode, NULL));
 }
 #endif
+
+#define ZEBRA_MPLS_XPATH "/frr-zebra:zebra/mpls"
+
+/* An address of the CLI in the form the datastore keeps it */
+static bool zebra_cli_address(struct vty *vty, const char *text, char *buf, size_t size)
+{
+	struct ipaddr addr;
+
+	if (str2ipaddr(text, &addr)) {
+		vty_out(vty, "%% Malformed address %s\n", text);
+		return false;
+	}
+	ipaddr2str(&addr, buf, size);
+	return true;
+}
+
+DEFPY_YANG (mpls_static_lsp,
+	    mpls_static_lsp_cmd,
+	    "mpls lsp (16-1048575)$in_label <A.B.C.D|X:X::X:X>$nexthop <(16-1048575)|explicit-null|implicit-null>$out_label",
+	    MPLS_STR
+	    "Establish label switched path\n"
+	    "Incoming MPLS label\n"
+	    "IPv4 gateway address\n"
+	    "IPv6 gateway address\n"
+	    "Outgoing MPLS label\n"
+	    "Use Explicit-Null label\n"
+	    "Use Implicit-Null label\n")
+{
+	char address[INET6_ADDRSTRLEN];
+	char xpath[XPATH_MAXLEN];
+
+	if (!zebra_cli_address(vty, nexthop_str, address, sizeof(address)))
+		return CMD_WARNING_CONFIG_FAILED;
+
+	snprintfrr(xpath, sizeof(xpath),
+		   ZEBRA_MPLS_XPATH "/static-lsp[in-label='%s']/nexthop[address='%s']/out-label",
+		   in_label_str, address);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, out_label);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+DEFPY_YANG (no_mpls_static_lsp,
+	    no_mpls_static_lsp_cmd,
+	    "no mpls lsp (16-1048575)$in_label [<A.B.C.D|X:X::X:X>$nexthop [<(16-1048575)|explicit-null|implicit-null>]]",
+	    NO_STR
+	    MPLS_STR
+	    "Establish label switched path\n"
+	    "Incoming MPLS label\n"
+	    "IPv4 gateway address\n"
+	    "IPv6 gateway address\n"
+	    "Outgoing MPLS label\n"
+	    "Use Explicit-Null label\n"
+	    "Use Implicit-Null label\n")
+{
+	char address[INET6_ADDRSTRLEN];
+	char lsp[XPATH_MAXLEN];
+	char xpath[XPATH_MAXLEN];
+	const struct lyd_node *dnode;
+
+	snprintfrr(lsp, sizeof(lsp), ZEBRA_MPLS_XPATH "/static-lsp[in-label='%s']", in_label_str);
+	if (!nexthop_str) {
+		nb_cli_enqueue_change(vty, lsp, NB_OP_DESTROY, NULL);
+		return nb_cli_apply_changes(vty, NULL);
+	}
+
+	if (!zebra_cli_address(vty, nexthop_str, address, sizeof(address)))
+		return CMD_WARNING_CONFIG_FAILED;
+
+	/* the last nexthop of a path takes the path with it */
+	dnode = yang_dnode_get(vty->candidate_config->dnode, lsp);
+	if (dnode && yang_dnode_count(dnode, "nexthop") == 1 &&
+	    yang_dnode_existsf(dnode, "nexthop[address='%s']", address)) {
+		nb_cli_enqueue_change(vty, lsp, NB_OP_DESTROY, NULL);
+		return nb_cli_apply_changes(vty, NULL);
+	}
+
+	snprintfrr(xpath, sizeof(xpath),
+		   ZEBRA_MPLS_XPATH "/static-lsp[in-label='%s']/nexthop[address='%s']",
+		   in_label_str, address);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_static_lsp_nexthop_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						    bool show_defaults)
+{
+	vty_out(vty, "mpls lsp %u %s %s\n", yang_dnode_get_uint32(dnode, "../in-label"),
+		yang_dnode_get_string(dnode, "address"), yang_dnode_get_string(dnode, "out-label"));
+}
+
+DEFPY_YANG (mpls_label_bind,
+	    mpls_label_bind_cmd,
+	    "mpls label bind <A.B.C.D/M|X:X::X:X/M>$prefix <(16-1048575)|implicit-null|explicit-null>$label",
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Establish FEC to label binding\n"
+	    "IPv4 prefix\n"
+	    "IPv6 prefix\n"
+	    "MPLS Label to bind\n"
+	    "Use Implicit-Null Label\n"
+	    "Use Explicit-Null Label\n")
+{
+	char xpath[XPATH_MAXLEN];
+	struct prefix p;
+
+	prefix_copy(&p, prefix);
+	apply_mask(&p);
+	snprintfrr(xpath, sizeof(xpath), ZEBRA_MPLS_XPATH "/fec-binding[prefix='%pFX']/label", &p);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, label);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+DEFPY_YANG (no_mpls_label_bind,
+	    no_mpls_label_bind_cmd,
+	    "no mpls label bind <A.B.C.D/M|X:X::X:X/M>$prefix [<(16-1048575)|implicit-null|explicit-null>]",
+	    NO_STR
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Establish FEC to label binding\n"
+	    "IPv4 prefix\n"
+	    "IPv6 prefix\n"
+	    "MPLS Label to bind\n"
+	    "Use Implicit-Null Label\n"
+	    "Use Explicit-Null Label\n")
+{
+	char xpath[XPATH_MAXLEN];
+	struct prefix p;
+
+	prefix_copy(&p, prefix);
+	apply_mask(&p);
+	snprintfrr(xpath, sizeof(xpath), ZEBRA_MPLS_XPATH "/fec-binding[prefix='%pFX']", &p);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_fec_binding_cli_write(struct vty *vty, const struct lyd_node *dnode,
+					     bool show_defaults)
+{
+	vty_out(vty, "mpls label bind %s %s\n", yang_dnode_get_string(dnode, "prefix"),
+		yang_dnode_get_string(dnode, "label"));
+}
+
+/* A label block of the CLI, start and end, at xpath: the default range deletes it */
+static int zebra_cli_label_block(struct vty *vty, const char *xpath, long start, long end,
+				 long default_start, long default_end)
+{
+	char leaf[XPATH_MAXLEN];
+	/* the change keeps a pointer to its value until the apply */
+	char start_value[16];
+	char end_value[16];
+
+	if (start == default_start && end == default_end) {
+		nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+		return nb_cli_apply_changes(vty, NULL);
+	}
+
+	snprintfrr(leaf, sizeof(leaf), "%s/start", xpath);
+	snprintfrr(start_value, sizeof(start_value), "%ld", start);
+	nb_cli_enqueue_change(vty, leaf, NB_OP_MODIFY, start_value);
+	snprintfrr(leaf, sizeof(leaf), "%s/end", xpath);
+	snprintfrr(end_value, sizeof(end_value), "%ld", end);
+	nb_cli_enqueue_change(vty, leaf, NB_OP_MODIFY, end_value);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+DEFPY_YANG (mpls_label_global_block,
+	    mpls_label_global_block_cmd,
+	    "mpls label global-block (16-1048575)$start (16-1048575)$end",
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Configure global label block\n"
+	    "Start label\n"
+	    "End label\n")
+{
+	return zebra_cli_label_block(vty, ZEBRA_MPLS_XPATH "/global-label-block", start, end,
+				     MPLS_DEFAULT_MIN_SRGB_LABEL, MPLS_DEFAULT_MAX_SRGB_LABEL);
+}
+
+DEFPY_YANG (no_mpls_label_global_block,
+	    no_mpls_label_global_block_cmd,
+	    "no mpls label global-block [(16-1048575) (16-1048575)]",
+	    NO_STR
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Configure global label block\n"
+	    "Start label\n"
+	    "End label\n")
+{
+	nb_cli_enqueue_change(vty, ZEBRA_MPLS_XPATH "/global-label-block", NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_global_label_block_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						    bool show_defaults)
+{
+	vty_out(vty, "mpls label global-block %u %u\n", yang_dnode_get_uint32(dnode, "start"),
+		yang_dnode_get_uint32(dnode, "end"));
+}
+
+DEFPY_YANG (mpls_label_dynamic_block,
+	    mpls_label_dynamic_block_cmd,
+	    "mpls label dynamic-block (16-1048575)$start (16-1048575)$end",
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Configure dynamic label block\n"
+	    "Start label\n"
+	    "End label\n")
+{
+	return zebra_cli_label_block(vty, ZEBRA_MPLS_XPATH "/dynamic-label-block", start, end,
+				     MPLS_LABEL_UNRESERVED_MIN, MPLS_LABEL_MAX);
+}
+
+DEFPY_YANG (no_mpls_label_dynamic_block,
+	    no_mpls_label_dynamic_block_cmd,
+	    "no mpls label dynamic-block [(16-1048575) (16-1048575)]",
+	    NO_STR
+	    MPLS_STR
+	    "Label configuration\n"
+	    "Configure dynamic label block\n"
+	    "Start label\n"
+	    "End label\n")
+{
+	nb_cli_enqueue_change(vty, ZEBRA_MPLS_XPATH "/dynamic-label-block", NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_dynamic_label_block_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						     bool show_defaults)
+{
+	vty_out(vty, "mpls label dynamic-block %u %u\n", yang_dnode_get_uint32(dnode, "start"),
+		yang_dnode_get_uint32(dnode, "end"));
+}
+
+DEFPY_YANG_NOSH (pseudowire_if,
+		 pseudowire_if_cmd,
+		 "pseudowire IFNAME$ifname",
+		 "Static pseudowire configuration\n"
+		 "Pseudowire name\n")
+{
+	char xpath[XPATH_MAXLEN];
+	int ret;
+
+	snprintfrr(xpath, sizeof(xpath), ZEBRA_MPLS_XPATH "/pseudowire[name='%s']", ifname);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
+	ret = nb_cli_apply_changes(vty, NULL);
+	if (ret == CMD_SUCCESS)
+		VTY_PUSH_XPATH(PW_NODE, xpath);
+
+	return ret;
+}
+
+DEFPY_YANG (no_pseudowire_if,
+	    no_pseudowire_if_cmd,
+	    "no pseudowire IFNAME$ifname",
+	    NO_STR
+	    "Static pseudowire configuration\n"
+	    "Pseudowire name\n")
+{
+	char xpath[XPATH_MAXLEN];
+
+	snprintfrr(xpath, sizeof(xpath), ZEBRA_MPLS_XPATH "/pseudowire[name='%s']", ifname);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_pseudowire_cli_write(struct vty *vty, const struct lyd_node *dnode,
+					    bool show_defaults)
+{
+	vty_out(vty, "pseudowire %s\n", yang_dnode_get_string(dnode, "name"));
+}
+
+static void zebra_mpls_pseudowire_cli_write_end(struct vty *vty, const struct lyd_node *dnode)
+{
+	vty_out(vty, "exit\n!\n");
+}
+
+DEFPY_YANG (pseudowire_labels,
+	    pseudowire_labels_cmd,
+	    "[no] mpls label local (16-1048575)$local remote (16-1048575)$remote",
+	    NO_STR
+	    "MPLS L2VPN PW command\n"
+	    "MPLS L2VPN static labels\n"
+	    "Local pseudowire label\n"
+	    "Local pseudowire label\n"
+	    "Remote pseudowire label\n"
+	    "Remote pseudowire label\n")
+{
+	if (no) {
+		nb_cli_enqueue_change(vty, "./labels", NB_OP_DESTROY, NULL);
+	} else {
+		nb_cli_enqueue_change(vty, "./labels/local", NB_OP_MODIFY, local_str);
+		nb_cli_enqueue_change(vty, "./labels/remote", NB_OP_MODIFY, remote_str);
+	}
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_pseudowire_labels_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						   bool show_defaults)
+{
+	vty_out(vty, " mpls label local %u remote %u\n", yang_dnode_get_uint32(dnode, "local"),
+		yang_dnode_get_uint32(dnode, "remote"));
+}
+
+DEFPY_YANG (pseudowire_neighbor,
+	    pseudowire_neighbor_cmd,
+	    "[no] neighbor <A.B.C.D|X:X::X:X>$address",
+	    NO_STR
+	    "Specify the IPv4 or IPv6 address of the remote endpoint\n"
+	    "IPv4 address\n"
+	    "IPv6 address\n")
+{
+	char text[INET6_ADDRSTRLEN];
+
+	if (no) {
+		nb_cli_enqueue_change(vty, "./neighbor", NB_OP_DESTROY, NULL);
+	} else {
+		if (!zebra_cli_address(vty, address_str, text, sizeof(text)))
+			return CMD_WARNING_CONFIG_FAILED;
+		nb_cli_enqueue_change(vty, "./neighbor", NB_OP_MODIFY, text);
+	}
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_pseudowire_neighbor_cli_write(struct vty *vty, const struct lyd_node *dnode,
+						     bool show_defaults)
+{
+	vty_out(vty, " neighbor %s\n", yang_dnode_get_string(dnode, NULL));
+}
+
+DEFPY_YANG (pseudowire_control_word,
+	    pseudowire_control_word_cmd,
+	    "control-word <exclude|include>$cword",
+	    "Control-word options\n"
+	    "Exclude control-word in pseudowire packets\n"
+	    "Include control-word in pseudowire packets\n")
+{
+	nb_cli_enqueue_change(vty, "./control-word", NB_OP_MODIFY,
+			      strmatch(cword, "include") ? "true" : "false");
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+DEFPY_YANG (no_pseudowire_control_word,
+	    no_pseudowire_control_word_cmd,
+	    "no control-word [<exclude|include>]",
+	    NO_STR
+	    "Control-word options\n"
+	    "Exclude control-word in pseudowire packets\n"
+	    "Include control-word in pseudowire packets\n")
+{
+	nb_cli_enqueue_change(vty, "./control-word", NB_OP_DESTROY, NULL);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+static void zebra_mpls_pseudowire_control_word_cli_write(struct vty *vty,
+							 const struct lyd_node *dnode,
+							 bool show_defaults)
+{
+	if (!yang_dnode_get_bool(dnode, NULL))
+		vty_out(vty, " control-word exclude\n");
+	else if (show_defaults)
+		vty_out(vty, " control-word include\n");
+}
 
 DEFPY_YANG (ip_zebra_import_table_distance,
 	    ip_zebra_import_table_distance_cmd,
@@ -3146,6 +3521,39 @@ const struct frr_yang_module_info frr_zebra_cli_info = {
 		},
 #endif
 		{
+			.xpath = "/frr-zebra:zebra/mpls/static-lsp/nexthop",
+			.cbs.cli_show = zebra_mpls_static_lsp_nexthop_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/fec-binding",
+			.cbs.cli_show = zebra_mpls_fec_binding_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/global-label-block",
+			.cbs.cli_show = zebra_mpls_global_label_block_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/dynamic-label-block",
+			.cbs.cli_show = zebra_mpls_dynamic_label_block_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire",
+			.cbs.cli_show = zebra_mpls_pseudowire_cli_write,
+			.cbs.cli_show_end = zebra_mpls_pseudowire_cli_write_end,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire/labels",
+			.cbs.cli_show = zebra_mpls_pseudowire_labels_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire/neighbor",
+			.cbs.cli_show = zebra_mpls_pseudowire_neighbor_cli_write,
+		},
+		{
+			.xpath = "/frr-zebra:zebra/mpls/pseudowire/control-word",
+			.cbs.cli_show = zebra_mpls_pseudowire_control_word_cli_write,
+		},
+		{
 			.xpath = "/frr-zebra:zebra/zapi-packets",
 			.cbs.cli_show = zebra_zapi_packets_cli_write,
 		},
@@ -3406,6 +3814,13 @@ const struct frr_yang_module_info frr_zebra_cli_info = {
 	}
 };
 
+static struct cmd_node pw_node = {
+	.name = "pw",
+	.node = PW_NODE,
+	.parent_node = CONFIG_NODE,
+	.prompt = "%s(config-pw)# ",
+};
+
 struct cmd_node link_params_node = {
 	.name = "link-params",
 	.node = LINK_PARAMS_NODE,
@@ -3515,6 +3930,22 @@ void zebra_cli_init(void)
 #ifdef HAVE_SCRIPTING
 	install_element(CONFIG_NODE, &zebra_on_rib_process_script_cmd);
 #endif
+	install_element(CONFIG_NODE, &mpls_static_lsp_cmd);
+	install_element(CONFIG_NODE, &no_mpls_static_lsp_cmd);
+	install_element(CONFIG_NODE, &mpls_label_bind_cmd);
+	install_element(CONFIG_NODE, &no_mpls_label_bind_cmd);
+	install_element(CONFIG_NODE, &mpls_label_global_block_cmd);
+	install_element(CONFIG_NODE, &no_mpls_label_global_block_cmd);
+	install_element(CONFIG_NODE, &mpls_label_dynamic_block_cmd);
+	install_element(CONFIG_NODE, &no_mpls_label_dynamic_block_cmd);
+	install_node(&pw_node);
+	install_default(PW_NODE);
+	install_element(CONFIG_NODE, &pseudowire_if_cmd);
+	install_element(CONFIG_NODE, &no_pseudowire_if_cmd);
+	install_element(PW_NODE, &pseudowire_labels_cmd);
+	install_element(PW_NODE, &pseudowire_neighbor_cmd);
+	install_element(PW_NODE, &pseudowire_control_word_cmd);
+	install_element(PW_NODE, &no_pseudowire_control_word_cmd);
 	install_element(CONFIG_NODE, &zebra_zapi_packets_cmd);
 	install_element(CONFIG_NODE, &zebra_workqueue_timer_cmd);
 	install_element(CONFIG_NODE, &ip_zebra_import_table_distance_cmd);

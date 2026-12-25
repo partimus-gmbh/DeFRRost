@@ -11,7 +11,6 @@
 #include <netinet/in.h>
 
 #include "lib/hook.h"
-#include "lib/qobj.h"
 #include "lib/if.h"
 #include "lib/pw.h"
 #include "lib/nexthop.h"
@@ -23,11 +22,12 @@ extern "C" {
 
 struct zebra_dplane_ctx;
 struct zebra_vrf;
+struct lyd_node;
 
 #define PW_INSTALL_RETRY_INTERVAL	30
 
 struct zebra_pw {
-	RB_ENTRY(zebra_pw) pw_entry, static_pw_entry;
+	RB_ENTRY(zebra_pw) pw_entry;
 	vrf_id_t vrf_id;
 	char ifname[IFNAMSIZ];
 	ifindex_t ifindex;
@@ -44,15 +44,11 @@ struct zebra_pw {
 	struct zserv *client;
 	struct rnh *rnh;
 	struct event *install_retry_timer;
-	QOBJ_FIELDS;
 };
-DECLARE_QOBJ_TYPE(zebra_pw);
 
 RB_HEAD(zebra_pw_head, zebra_pw);
 RB_PROTOTYPE(zebra_pw_head, zebra_pw, pw_entry, zebra_pw_compare);
 
-RB_HEAD(zebra_static_pw_head, zebra_pw);
-RB_PROTOTYPE(zebra_static_pw_head, zebra_pw, static_pw_entry, zebra_pw_compare);
 
 DECLARE_HOOK(pw_install, (struct zebra_pw * pw), (pw));
 DECLARE_HOOK(pw_uninstall, (struct zebra_pw * pw), (pw));
@@ -64,6 +60,9 @@ void zebra_pw_change(struct zebra_pw *pw, ifindex_t ifindex, int type, int af,
 		     union g_addr *nexthop, uint32_t local_label, uint32_t remote_label,
 		     uint8_t flags, union pw_protocol_fields *data);
 struct zebra_pw *zebra_pw_find(struct zebra_vrf *zvrf, const char *ifname);
+void zebra_pw_static_apply(const struct lyd_node *dnode);
+void zebra_pw_static_del(const char *ifname);
+void zebra_pw_client_del(struct zebra_vrf *zvrf, struct zebra_pw *pw);
 void zebra_pw_update(struct zebra_pw *pw);
 void zebra_pw_install_failure(struct zebra_pw *pw, int pwstatus);
 void zebra_pw_init_vrf(struct zebra_vrf *zvrf);

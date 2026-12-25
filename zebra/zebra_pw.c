@@ -12,6 +12,8 @@
 #include "vrf.h"
 #include "lib/json.h"
 #include "printfrr.h"
+#include "northbound.h"
+#include "yang.h"
 
 #include "zebra/debug.h"
 #include "zebra/rib.h"
@@ -22,8 +24,6 @@
 #include "zebra/zebra_pw.h"
 
 DEFINE_MTYPE_STATIC(LIB, PW, "Pseudowire");
-
-DEFINE_QOBJ_TYPE(zebra_pw);
 
 DEFINE_HOOK(pw_install, (struct zebra_pw * pw), (pw));
 DEFINE_HOOK(pw_uninstall, (struct zebra_pw * pw), (pw));
@@ -44,7 +44,6 @@ static inline int zebra_pw_compare(const struct zebra_pw *a,
 }
 
 RB_GENERATE(zebra_pw_head, zebra_pw, pw_entry, zebra_pw_compare)
-RB_GENERATE(zebra_static_pw_head, zebra_pw, static_pw_entry, zebra_pw_compare)
 
 struct zebra_pw *zebra_pw_add(struct zebra_vrf *zvrf, const char *ifname,
 			      uint8_t protocol, struct zserv *client)
@@ -66,10 +65,6 @@ struct zebra_pw *zebra_pw_add(struct zebra_vrf *zvrf, const char *ifname,
 	pw->flags = F_PSEUDOWIRE_CWORD;
 
 	RB_INSERT(zebra_pw_head, &zvrf->pseudowires, pw);
-	if (pw->protocol == ZEBRA_ROUTE_STATIC) {
-		RB_INSERT(zebra_static_pw_head, &zvrf->static_pseudowires, pw);
-		QOBJ_REG(pw, zebra_pw);
-	}
 
 	return pw;
 }
@@ -93,8 +88,6 @@ void zebra_pw_del(struct zebra_vrf *zvrf, struct zebra_pw *pw)
 
 	/* unlink and release memory */
 	RB_REMOVE(zebra_pw_head, &zvrf->pseudowires, pw);
-	if (pw->protocol == ZEBRA_ROUTE_STATIC)
-		RB_REMOVE(zebra_static_pw_head, &zvrf->static_pseudowires, pw);
 
 	XFREE(MTYPE_PW, pw);
 }
@@ -130,6 +123,91 @@ struct zebra_pw *zebra_pw_find(struct zebra_vrf *zvrf, const char *ifname)
 	struct zebra_pw pw;
 	strlcpy(pw.ifname, ifname, sizeof(pw.ifname));
 	return (RB_FIND(zebra_pw_head, &zvrf->pseudowires, &pw));
+}
+
+/*
+ * The static pseudowire of dnode, an entry of /frr-zebra:zebra/mpls/pseudowire,
+ * takes the entry's settings. While a client's pseudowire holds the name, the
+ * static one waits: zebra_pw_client_del() gives it the name.
+ */
+void zebra_pw_static_apply(const struct lyd_node *dnode)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	const char *ifname = yang_dnode_get_string(dnode, "name");
+	uint32_t local_label = MPLS_NO_LABEL;
+	uint32_t remote_label = MPLS_NO_LABEL;
+	union g_addr nexthop = {};
+	struct ipaddr addr;
+	struct zebra_pw *pw;
+	uint8_t flags = 0;
+	int af = AF_UNSPEC;
+
+	if (!zvrf)
+		return;
+
+	pw = zebra_pw_find(zvrf, ifname);
+	if (pw && pw->protocol != ZEBRA_ROUTE_STATIC) {
+		zlog_warn("static pseudowire %s waits for its name, %s holds it", ifname,
+			  zebra_route_string(pw->protocol));
+		return;
+	}
+	if (!pw)
+		pw = zebra_pw_add(zvrf, ifname, ZEBRA_ROUTE_STATIC, NULL);
+
+	if (yang_dnode_exists(dnode, "labels")) {
+		local_label = yang_dnode_get_uint32(dnode, "labels/local");
+		remote_label = yang_dnode_get_uint32(dnode, "labels/remote");
+	}
+	if (yang_dnode_exists(dnode, "neighbor")) {
+		yang_dnode_get_ip(&addr, dnode, "neighbor");
+		if (IS_IPADDR_V4(&addr)) {
+			af = AF_INET;
+			nexthop.ipv4 = addr.ipaddr_v4;
+		} else {
+			af = AF_INET6;
+			nexthop.ipv6 = addr.ipaddr_v6;
+		}
+	}
+	if (yang_dnode_get_bool(dnode, "control-word"))
+		SET_FLAG(flags, F_PSEUDOWIRE_CWORD);
+
+	zebra_pw_change(pw, pw->ifindex, pw->type, af, &nexthop, local_label, remote_label, flags,
+			&pw->data);
+}
+
+/* The static pseudowire ifname goes, a client's one of the name stays */
+void zebra_pw_static_del(const char *ifname)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+	struct zebra_pw *pw;
+
+	if (!zvrf)
+		return;
+
+	pw = zebra_pw_find(zvrf, ifname);
+	if (pw && pw->protocol == ZEBRA_ROUTE_STATIC)
+		zebra_pw_del(zvrf, pw);
+}
+
+/*
+ * A client's pseudowire goes. A static pseudowire of the configuration that
+ * waited for the name takes it, unless zebra shuts down: then nothing new
+ * is set up for the dataplane.
+ */
+void zebra_pw_client_del(struct zebra_vrf *zvrf, struct zebra_pw *pw)
+{
+	char ifname[IFNAMSIZ];
+	const struct lyd_node *dnode;
+
+	strlcpy(ifname, pw->ifname, sizeof(ifname));
+	zebra_pw_del(zvrf, pw);
+
+	if (zebra_router_in_shutdown() || zvrf_id(zvrf) != VRF_DEFAULT || !running_config->dnode)
+		return;
+	dnode = yang_dnode_getf(running_config->dnode,
+				"/frr-zebra:zebra/mpls/pseudowire[name='%s']", ifname);
+	if (dnode)
+		zebra_pw_static_apply(dnode);
 }
 
 static int zebra_pw_enabled(struct zebra_pw *pw)
@@ -354,7 +432,7 @@ static int zebra_pw_client_close(struct zserv *client)
 		RB_FOREACH_SAFE (pw, zebra_pw_head, &zvrf->pseudowires, tmp) {
 			if (pw->client != client)
 				continue;
-			zebra_pw_del(zvrf, pw);
+			zebra_pw_client_del(zvrf, pw);
 		}
 	}
 
@@ -369,7 +447,6 @@ static void zebra_pw_init(void)
 void zebra_pw_init_vrf(struct zebra_vrf *zvrf)
 {
 	RB_INIT(zebra_pw_head, &zvrf->pseudowires);
-	RB_INIT(zebra_static_pw_head, &zvrf->static_pseudowires);
 }
 
 void zebra_pw_exit_vrf(struct zebra_vrf *zvrf)
@@ -386,159 +463,6 @@ void zebra_pw_exit_vrf(struct zebra_vrf *zvrf)
 void zebra_pw_terminate(void)
 {
 	hook_unregister(zserv_client_close, zebra_pw_client_close);
-}
-
-DEFUN_NOSH (pseudowire_if,
-	    pseudowire_if_cmd,
-	    "pseudowire IFNAME",
-	    "Static pseudowire configuration\n"
-	    "Pseudowire name\n")
-{
-	struct zebra_vrf *zvrf;
-	struct zebra_pw *pw;
-	const char *ifname;
-	int idx = 0;
-
-	zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-
-	argv_find(argv, argc, "IFNAME", &idx);
-	ifname = argv[idx]->arg;
-
-	pw = zebra_pw_find(zvrf, ifname);
-	if (pw && pw->protocol != ZEBRA_ROUTE_STATIC) {
-		vty_out(vty, "%% Pseudowire is not static\n");
-		return CMD_WARNING;
-	}
-
-	if (!pw)
-		pw = zebra_pw_add(zvrf, ifname, ZEBRA_ROUTE_STATIC, NULL);
-	VTY_PUSH_CONTEXT(PW_NODE, pw);
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (no_pseudowire_if,
-       no_pseudowire_if_cmd,
-       "no pseudowire IFNAME",
-       NO_STR
-       "Static pseudowire configuration\n"
-       "Pseudowire name\n")
-{
-	struct zebra_vrf *zvrf;
-	struct zebra_pw *pw;
-	const char *ifname;
-	int idx = 0;
-
-	zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-
-	argv_find(argv, argc, "IFNAME", &idx);
-	ifname = argv[idx]->arg;
-
-	pw = zebra_pw_find(zvrf, ifname);
-	if (pw) {
-		if (pw->protocol != ZEBRA_ROUTE_STATIC) {
-			vty_out(vty, "%% Pseudowire is not static\n");
-			return CMD_WARNING;
-		}
-		zebra_pw_del(zvrf, pw);
-	}
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (pseudowire_labels,
-       pseudowire_labels_cmd,
-       "[no] mpls label local (16-1048575) remote (16-1048575)",
-       NO_STR
-       "MPLS L2VPN PW command\n"
-       "MPLS L2VPN static labels\n"
-       "Local pseudowire label\n"
-       "Local pseudowire label\n"
-       "Remote pseudowire label\n"
-       "Remote pseudowire label\n")
-{
-	VTY_DECLVAR_CONTEXT(zebra_pw, pw);
-	int idx = 0;
-	mpls_label_t local_label, remote_label;
-
-	if (argv_find(argv, argc, "no", &idx)) {
-		local_label = MPLS_NO_LABEL;
-		remote_label = MPLS_NO_LABEL;
-	} else {
-		argv_find(argv, argc, "local", &idx);
-		local_label = atoi(argv[idx + 1]->arg);
-		argv_find(argv, argc, "remote", &idx);
-		remote_label = atoi(argv[idx + 1]->arg);
-	}
-
-	zebra_pw_change(pw, pw->ifindex, pw->type, pw->af, &pw->nexthop,
-			local_label, remote_label, pw->flags, &pw->data);
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (pseudowire_neighbor,
-       pseudowire_neighbor_cmd,
-       "[no] neighbor <A.B.C.D|X:X::X:X>",
-       NO_STR
-       "Specify the IPv4 or IPv6 address of the remote endpoint\n"
-       "IPv4 address\n"
-       "IPv6 address\n")
-{
-	VTY_DECLVAR_CONTEXT(zebra_pw, pw);
-	int idx = 0;
-	const char *address;
-	int af;
-	union g_addr nexthop;
-
-	af = AF_UNSPEC;
-	memset(&nexthop, 0, sizeof(nexthop));
-
-	if (!argv_find(argv, argc, "no", &idx)) {
-		argv_find(argv, argc, "neighbor", &idx);
-		address = argv[idx + 1]->arg;
-
-		if (inet_pton(AF_INET, address, &nexthop.ipv4) == 1)
-			af = AF_INET;
-		else if (inet_pton(AF_INET6, address, &nexthop.ipv6) == 1)
-			af = AF_INET6;
-		else {
-			vty_out(vty, "%% Malformed address\n");
-			return CMD_WARNING;
-		}
-	}
-
-	zebra_pw_change(pw, pw->ifindex, pw->type, af, &nexthop,
-			pw->local_label, pw->remote_label, pw->flags,
-			&pw->data);
-
-	return CMD_SUCCESS;
-}
-
-DEFUN (pseudowire_control_word,
-       pseudowire_control_word_cmd,
-       "[no] control-word <exclude|include>",
-       NO_STR
-       "Control-word options\n"
-       "Exclude control-word in pseudowire packets\n"
-       "Include control-word in pseudowire packets\n")
-{
-	VTY_DECLVAR_CONTEXT(zebra_pw, pw);
-	int idx = 0;
-	uint8_t flags = 0;
-
-	if (argv_find(argv, argc, "no", &idx))
-		flags = F_PSEUDOWIRE_CWORD;
-	else {
-		argv_find(argv, argc, "control-word", &idx);
-		if (argv[idx + 1]->text[0] == 'i')
-			flags = F_PSEUDOWIRE_CWORD;
-	}
-
-	zebra_pw_change(pw, pw->ifindex, pw->type, pw->af, &pw->nexthop,
-			pw->local_label, pw->remote_label, flags, &pw->data);
-
-	return CMD_SUCCESS;
 }
 
 DEFUN (show_pseudowires,
@@ -608,6 +532,8 @@ static void vty_show_mpls_pseudowire_detail(struct vty *vty)
 			vty_out(vty, "  Remote Label: %s\n", "-");
 		vty_out(vty, "  Protocol: %s\n",
 			zebra_route_string(pw->protocol));
+		vty_out(vty, "  Control Word: %s\n",
+			CHECK_FLAG(pw->flags, F_PSEUDOWIRE_CWORD) ? "include" : "exclude");
 		if (pw->protocol == ZEBRA_ROUTE_LDP)
 			vty_out(vty, "  VC-ID: %u\n", pw->data.ldp.pwid);
 		vty_out(vty, "  Status: %s \n",
@@ -665,6 +591,7 @@ static void vty_show_mpls_pseudowire(struct zebra_pw *pw, json_object *json_pws)
 		json_object_string_add(json_pw, "remoteLabel", "-");
 	json_object_string_add(json_pw, "protocol",
 			       zebra_route_string(pw->protocol));
+	json_object_boolean_add(json_pw, "controlWord", CHECK_FLAG(pw->flags, F_PSEUDOWIRE_CWORD));
 	if (pw->protocol == ZEBRA_ROUTE_LDP)
 		json_object_int_add(json_pw, "vcId", pw->data.ldp.pwid);
 	json_object_string_add(
@@ -732,64 +659,8 @@ DEFUN(show_pseudowires_detail, show_pseudowires_detail_cmd,
 	return CMD_SUCCESS;
 }
 
-/* Pseudowire configuration write function. */
-static int zebra_pw_config(struct vty *vty)
-{
-	int write = 0;
-	struct zebra_vrf *zvrf;
-	struct zebra_pw *pw;
-
-	zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-
-	RB_FOREACH (pw, zebra_static_pw_head, &zvrf->static_pseudowires) {
-		vty_out(vty, "pseudowire %s\n", pw->ifname);
-		if (pw->local_label != MPLS_NO_LABEL
-		    && pw->remote_label != MPLS_NO_LABEL)
-			vty_out(vty, " mpls label local %u remote %u\n",
-				pw->local_label, pw->remote_label);
-		else
-			vty_out(vty,
-				" ! Incomplete config, specify the static MPLS labels\n");
-
-		if (pw->af != AF_UNSPEC) {
-			char buf[INET6_ADDRSTRLEN];
-			inet_ntop(pw->af, &pw->nexthop, buf, sizeof(buf));
-			vty_out(vty, " neighbor %s\n", buf);
-		} else
-			vty_out(vty,
-				" ! Incomplete config, specify a neighbor address\n");
-
-		if (!(pw->flags & F_PSEUDOWIRE_CWORD))
-			vty_out(vty, " control-word exclude\n");
-
-		vty_out(vty, "exit\n");
-		vty_out(vty, "!\n");
-		write = 1;
-	}
-
-	return write;
-}
-
-static int zebra_pw_config(struct vty *vty);
-static struct cmd_node pw_node = {
-	.name = "pw",
-	.node = PW_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-pw)# ",
-	.config_write = zebra_pw_config,
-};
-
 void zebra_pw_vty_init(void)
 {
-	install_node(&pw_node);
-	install_default(PW_NODE);
-
-	install_element(CONFIG_NODE, &pseudowire_if_cmd);
-	install_element(CONFIG_NODE, &no_pseudowire_if_cmd);
-	install_element(PW_NODE, &pseudowire_labels_cmd);
-	install_element(PW_NODE, &pseudowire_neighbor_cmd);
-	install_element(PW_NODE, &pseudowire_control_word_cmd);
-
 	install_element(VIEW_NODE, &show_pseudowires_cmd);
 	install_element(VIEW_NODE, &show_pseudowires_detail_cmd);
 
