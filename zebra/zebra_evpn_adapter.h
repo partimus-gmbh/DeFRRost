@@ -389,7 +389,8 @@ extern void zevpn_req_on_room(uint8_t cls, void (*room)(void *arg));
  * A request of class cls: its id, 0 when it was refused, in which case nothing
  * was published and no result comes. This one is about zebra's own tc filters
  * at the hooks of the device ifindex: filter for a put and a delete, else
- * NULL. The answer is in dplane_ctx_get_tc_own() of the result's context.
+ * NULL. The answer is in dplane_ctx_get_tc_own() of the result's context: ENODATA
+ * when the kernel was not asked, as the device ended first.
  */
 extern uint32_t zevpn_req_tc(uint8_t cls, enum dplane_tc_own_ask ask, ifindex_t ifindex,
 			     const struct zebra_tc_own *filter);
@@ -419,12 +420,12 @@ extern uint32_t zevpn_req_fdb_br(uint8_t cls, const struct zfdb_key *key,
 extern uint32_t zevpn_req_neigh(uint8_t cls, const struct zfdb_key *key,
 				const struct zneigh_wish *wish);
 
-/* Where the request id for a row is on its way. One for a filter is always in the queue */
+/* Where the request id is on its way */
 extern struct zreq_look zevpn_req_look(uint8_t cls, uint32_t id);
 
 /*
  * The requester lost interest in id: its result is counted and dropped. The
- * kernel gets the request all the same, unless the device of its row ends first.
+ * kernel gets the request all the same, unless its device ends first.
  */
 extern void zevpn_req_forget(uint8_t cls, uint32_t id);
 
