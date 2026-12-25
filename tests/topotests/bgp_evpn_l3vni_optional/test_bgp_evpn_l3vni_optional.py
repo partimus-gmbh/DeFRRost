@@ -30,6 +30,7 @@ Every VTEP has one single VXLAN device, vxlan48 with 10.10.10.<n>.
 
 import json
 import os
+import signal
 import sys
 
 import pytest
@@ -48,6 +49,7 @@ from lib.topolog import logger
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 PINGS = 3
+ZEBRA_PID = "/var/run/frr/zebra.pid"
 L3VPN = "frr-services:l3vpn"
 # what the remote VTEP n announces: IP prefix routes, MAC/IP routes
 PREFIXES = {n: ("203.0.11%d.0/24" % n, "2001:db8:11%d::/64" % n) for n in (1, 2)}
@@ -547,6 +549,46 @@ def test_consumer_neighbor(tgen, r3):
     )
     edits_ok(r3, _entry("meta", {}))
     _expect(lambda: _neighbor(r3, 1), [], "the neighbor after meta's last route")
+
+
+# What makes the kernel drop the neighbors of vxlan48, which is behind it as before
+LOSSES = {
+    "flap": 3 * ("link set dev vxlan48 down", "link set dev vxlan48 up"),
+    "mac": (
+        "link set dev vxlan48 address 02:00:00:00:00:99",
+        "link set dev vxlan48 address %s",
+    ),
+    "neighbors": (
+        "neigh del 10.10.10.1 dev vxlan48",
+        "neigh del 10.10.10.2 dev vxlan48",
+    ),
+}
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_neighbors_the_kernel_dropped(tgen, r3, loss):
+    """vxlan48 loses its neighbors and is again what it was, all before zebra reads
+    the first message of it. meta has its neighbor of r1 back, green its of r2."""
+    edits_ok(r3, _entry("meta", IMPORT_BOTH))
+    _expect_sent(r3, "meta", 1)
+    _expect_sent(r3, "green", 2)
+    macs = {n: [_router_mac(tgen.gears["r%d" % n])] for n in (1, 2)}
+    for n in (1, 2):
+        _expect(lambda n=n: _neighbor(r3, n), macs[n], "r3's neighbor of r%d" % n)
+    own = json.loads(r3.cmd_raises("ip -j link show dev vxlan48"))[0]["address"]
+
+    assert r3.signal_locked_pidfile(ZEBRA_PID, signal.SIGSTOP)
+    try:
+        _run(r3, ["ip " + line.replace("%s", own) for line in LOSSES[loss]])
+        dropped = {n: _neighbor(r3, n) for n in (1, 2)}
+    finally:
+        assert r3.signal_locked_pidfile(ZEBRA_PID, signal.SIGCONT)
+    assert dropped == {1: [], 2: []}, "the kernel kept the neighbors"
+
+    for n, vrf in ((1, "meta"), (2, "green")):
+        _expect(lambda n=n: _neighbor(r3, n), macs[n], "r3's neighbor of r%d again" % n)
+        _expect_sent(r3, vrf, n)
+        _expect_arrives(tgen, vrf, n)
 
 
 def test_consumer_packets_arrive(tgen, r3):
