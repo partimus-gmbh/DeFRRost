@@ -1961,7 +1961,6 @@ static void order_segment_rows(void)
 	set_up(bond, true);
 	zebra_evpn_if_init(zif);
 	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
-	event_cancel(&zif->es_info.es->df_delay_timer);
 	declare(BD("bd1", "101"));
 	kernel_reads_end();
 	check_base("segments: the base", "101 192.0.2.1");
@@ -2056,7 +2055,6 @@ static void base_address_rows(void)
 	zif->zif_type = ZEBRA_IF_BOND;
 	zebra_evpn_if_init(zif);
 	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
-	event_cancel(&zif->es_info.es->df_delay_timer);
 	zebra_evpn_vl_mbr_ref(12, zif);
 	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
 	zebra_evpn_remote_es_add(&esi, &peer,
@@ -4311,7 +4309,6 @@ static void ep_segment(void)
 	zebra_evpn_if_init(zif);
 	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
 	ep_es = zif->es_info.es;
-	event_cancel(&ep_es->df_delay_timer);
 	zebra_evpn_vl_mbr_ref(11, zif);
 	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
 	zebra_evpn_remote_es_add(&esi, &peer,

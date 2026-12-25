@@ -2720,7 +2720,6 @@ static void l2_segment(void)
 	l2_start_over();
 	zif = if_now(BOND)->info;
 	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
-	event_cancel(&zif->es_info.es->df_delay_timer);
 	check_told("L2 segment: told with its instance", "segment; segment in 101");
 	l2_start_over();
 

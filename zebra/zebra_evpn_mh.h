@@ -95,12 +95,14 @@ struct zebra_evpn_es {
 	 */
 	uint64_t df_number;
 
-	/* When a new ES is configured it is held in a non-DF state
-	 * for 3 seconds. This allows the peer Type-4 routes to be
-	 * imported before running the DF election.
+	/*
+	 * The EVIs that bgpd was told of, and those it said this node forwards
+	 * for. moved: they changed and the filters were not told yet. Written by
+	 * zebra_evpn_es_evi_count() alone.
 	 */
-#define ZEBRA_EVPN_MH_DF_DELAY_TIME 3 /* seconds */
-	struct event *df_delay_timer;
+	unsigned int df_evis;
+	unsigned int df_forwarding;
+	bool df_moved;
 
 	/* read with zebra_evpn_es_role() */
 	struct zevpn_role_answer role;
@@ -146,6 +148,9 @@ struct zebra_evpn_es_evi {
 	struct evpn_df_said df_said;
 	/* the VLAN ID that bgpd was told, by which the EVI is elected */
 	vlanid_t df_vid;
+	/* how it stands in the counts of the segment */
+	bool df_counted;
+	bool df_forwards;
 
 	/* memory used for adding the es_evi to
 	 * es_evi->zevpn->es_evi_rb_tree
@@ -420,6 +425,15 @@ extern void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number
  * session of now of an EVI says whether it holds one, so that comes behind them.
  */
 extern bool zebra_evpn_df_words_ahead(void);
+/*
+ * For the filters of the segment's port, both written whole: the VLANs of its EVIs,
+ * and those among them that this node forwards for. An EVI in a bridge without
+ * VLANs is in neither, then the role of the segment is that of each EVI.
+ */
+extern void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es,
+				     struct zebra_tc_vlans *answers, struct zebra_tc_vlans *evis);
+/* Each VLAN of the port is closed both ways unless it is opened. No all-active segment asks. */
+extern bool zebra_evpn_es_dp_closed(const struct zebra_evpn_es *es);
 extern void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn);
 extern void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS);
 /*

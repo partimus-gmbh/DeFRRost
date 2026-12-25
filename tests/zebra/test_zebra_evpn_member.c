@@ -2429,7 +2429,6 @@ static struct interface *segment_port_new(const esi_t *segment)
 	zebra_evpn_if_init(zif);
 	zebra_evpn_es_attach(zif, &esi, EVPN_MH_DF_PREF_DEFAULT);
 	assert(zif->es_info.es);
-	event_cancel(&zif->es_info.es->df_delay_timer);
 	return port;
 }
 

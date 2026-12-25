@@ -197,9 +197,6 @@ static void segment_new(void)
 
 static void delay_over(void)
 {
-	struct zebra_evpn_es *es = port->es_info.es;
-
-	event_cancel(&es->df_delay_timer);
 	/* what asks for an election without another effect */
 	zebra_evpn_es_df_pref_update(port->es_info.es, EVPN_MH_DF_PREF_DEFAULT + 1);
 	zebra_evpn_es_df_pref_update(port->es_info.es, EVPN_MH_DF_PREF_DEFAULT);
@@ -445,7 +442,6 @@ static void configured_first_rows(void)
 	zebra_evpn_es_attach(port, &mine, WEAK + 1);
 	es = port->es_info.es;
 	assert(es);
-	event_cancel(&es->df_delay_timer);
 	told[0] = '\0';
 	bridge_set(bridge);
 	check("configured first: the bond comes and is in bypass", "open, 0 peers, group");

@@ -163,6 +163,8 @@ static void dp_fact_es(const struct zebra_evpn_es *es)
 	fact->port_known = rec && !strcmp(rec->name, ifp->name);
 	fact->role = *zebra_evpn_es_role(es, NULL);
 	zebra_evpn_es_dp_port(es, &fact->vlans);
+	zebra_evpn_es_dp_answers(es, &fact->vlans.answers, &fact->vlans.evis);
+	fact->closed = zebra_evpn_es_dp_closed(es);
 	fact->changes = es->dp_changes.now;
 	fact->changes_began = es->dp_changes.began;
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
