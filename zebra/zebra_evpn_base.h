@@ -20,6 +20,7 @@
 #include "zebra/zebra_evpn_rcv.h"
 
 PREDECL_HASH(zebra_neigh_db);
+PREDECL_RBTREE_UNIQ(zebra_neigh_wait);
 
 struct zevpn_binding;
 
