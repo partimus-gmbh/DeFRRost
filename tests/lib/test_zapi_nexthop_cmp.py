@@ -20,5 +20,6 @@ for case in (
     "a name is read as it was sent, one that says nothing is refused",
     "a nexthop with a name and a label is refused",
     "a gateway with a name is refused",
+    "an interface with a name is refused",
 ):
     TestZapiNexthopCmp.okfail(case)

@@ -1779,7 +1779,7 @@ static void rmac_sweeps(const char *device)
  * Routes hold one next hop and the mapped form of a second, a segment the
  * second as IPv4: that one is chosen, and it is the one the sweep ends.
  */
-/* over svi to the leaves of nh in the mask */
+/* the leaves of nh in the mask, in the tenant whose SVI is svi */
 static struct nexthop_group *leaves_group(struct interface *svi, const char *const *nh,
 					  unsigned int mask)
 {
@@ -1793,7 +1793,6 @@ static struct nexthop_group *leaves_group(struct interface *svi, const char *con
 		assert(str2ipaddr(nh[i], &leaf) == 0);
 		hop = nexthop_new();
 		hop->vrf_id = svi->vrf->vrf_id;
-		hop->ifindex = svi->ifindex;
 		hop->weight = 1;
 		SET_FLAG(hop->flags, NEXTHOP_FLAG_ONLINK);
 		if (IS_IPADDR_V4(&leaf)) {
@@ -3342,6 +3341,7 @@ static void host_withdrawn(struct zserv *bgpd, const struct prefix *p, const str
 		zapi_nexthop_from_nexthop(&api.nexthops[0], nh);
 		/* not copied by it, bgpd sets them by itself: the VNI is in the name */
 		api.nexthops[0].rmac = nh->rmac;
+		api.nexthops[0].ifindex = 0;
 		SET_FLAG(api.nexthops[0].flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
 		api.nexthops[0].evpn.own = nh->named_own;
 		api.nexthops[0].evpn.target =
@@ -3425,6 +3425,7 @@ static void host_sent(const struct prefix *p, bool evpn, bool named)
 	zapi_nexthop_from_nexthop(hop, nh);
 	hop->rmac = nh->rmac;
 	if (named) {
+		hop->ifindex = 0;
 		SET_FLAG(hop->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
 		hop->evpn.own = nh->named_own;
 		hop->evpn.target = evpn_wire_id_vni(BLUE_L3VNI);

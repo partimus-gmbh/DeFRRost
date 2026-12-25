@@ -52,6 +52,7 @@ static struct zapi_nexthop named(vni_t own, vni_t target)
 	SET_FLAG(nh.flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
 	nh.evpn.own = evpn_wire_id_vni(own);
 	nh.evpn.target = evpn_wire_id_vni(target);
+	nh.ifindex = 0;
 	return nh;
 }
 
@@ -73,6 +74,7 @@ static void test_names(void)
 	unsigned int i, j;
 
 	evpn_nexthop(&unnamed, 0);
+	unnamed.ifindex = 0;
 	unnamed.label_num = 0;
 	unnamed.label_type = ZEBRA_LSP_NONE;
 	for (i = 0; i < 9; i++) {
@@ -101,6 +103,9 @@ static void test_names(void)
 	one = named(3000, 0);
 	one.type = NEXTHOP_TYPE_IPV4;
 	result("a gateway with a name is refused", !sent_and_read(&one, &back));
+	one = named(3000, 0);
+	one.ifindex = 7;
+	result("an interface with a name is refused", !sent_and_read(&one, &back));
 }
 
 int main(int argc, char **argv)

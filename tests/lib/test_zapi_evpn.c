@@ -317,7 +317,7 @@ static void test_hop_flags(void)
 		struct zapi_nexthop nh = {
 			.type = NEXTHOP_TYPE_IPV4_IFINDEX,
 			.flags = of_flags[i],
-			.ifindex = 7,
+			.ifindex = CHECK_FLAG(of_flags[i], ZAPI_NEXTHOP_FLAG_EVPN_NAMED) ? 0 : 7,
 			.evpn = { .own = evpn_wire_id_vni(5000), .target = evpn_wire_id_vni(5000) },
 		};
 		struct zapi_nexthop back = {};

@@ -237,7 +237,7 @@ static struct told_group told_group[8];
 static size_t told_neighbors, told_groups;
 /* no group ever named a VTEP without a neighbor */
 static bool told_in_order;
-/* each member of a group named RED's L3VNI, and brought no router MAC */
+/* each member of a group named RED's L3VNI, and brought no interface and no router MAC */
 static bool told_by_name = true;
 static unsigned int members_said;
 
@@ -314,8 +314,9 @@ enum zclient_send_status __wrap_zclient_nhg_send(struct zclient *zclient, int cm
 			ipaddr_set_v4(&g->member[j], nh->gate.ipv4);
 		members_said++;
 		if (!CHECK_FLAG(nh->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED) ||
-		    CHECK_FLAG(nh->flags, ZAPI_NEXTHOP_FLAG_EVPN) || nh->vrf_id != RED_ID ||
-		    nh->evpn.own.vni != L3VNI || nh->evpn.target.encap != EVPN_ENCAP_NONE)
+		    CHECK_FLAG(nh->flags, ZAPI_NEXTHOP_FLAG_EVPN) || nh->ifindex ||
+		    nh->vrf_id != RED_ID || nh->evpn.own.vni != L3VNI ||
+		    nh->evpn.target.encap != EVPN_ENCAP_NONE)
 			told_by_name = false;
 	}
 	if (i == told_groups)
@@ -1602,9 +1603,8 @@ static void own_site_cases(void)
 }
 
 /*
- * The L3VNI's message comes again. With another number of its SVI everything
- * zebra has of RED names the old one: it goes out again, once, whether a copy
- * keeps a community or not.
+ * The L3VNI's message comes again. Nothing that zebra has of RED names the SVI,
+ * so with another number of it nothing goes out again.
  */
 static void svi_number_cases(void)
 {
@@ -1613,12 +1613,11 @@ static void svi_number_cases(void)
 	static const struct {
 		const char *name;
 		ifindex_t number;
-		unsigned int replays;
 	} adds[] = {
-		{ "the same number", 1000, 0 },
-		{ "another number", 1001, 1 },
-		{ "the other number again", 1001, 0 },
-		{ "the first number", 1000, 1 },
+		{ "the same number", 1000 },
+		{ "another number", 1001 },
+		{ "the other number again", 1001 },
+		{ "the first number", 1000 },
 	};
 	char name[200];
 	bool quiet;
@@ -1633,9 +1632,7 @@ static void svi_number_cases(void)
 		quiet = work_queue_empty(red->process_queue);
 		snprintfrr(name, sizeof(name), "the L3VNI is added with %s of its SVI",
 			   adds[i].name);
-		check(name, quiet && replays[0] == adds[i].replays &&
-				    replays[1] == adds[i].replays &&
-				    replays[2] == adds[i].replays &&
+		check(name, quiet && !replays[0] && !replays[1] && !replays[2] &&
 				    red->l3vni_svi_ifindex == adds[i].number);
 		drain_all();
 	}
