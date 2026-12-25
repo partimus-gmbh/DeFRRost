@@ -491,6 +491,7 @@ tests/lib/test_event_execute_threads.c
 tests/lib/test_evpn_es_forward.c
 tests/lib/test_filter_rules.c
 tests/lib/test_frrstr_xpath.c
+tests/lib/test_hash_tables.c
 tests/lib/test_key_chain_refs.c
 tests/lib/test_keychain_model.c
 tests/lib/test_keychain_time.c

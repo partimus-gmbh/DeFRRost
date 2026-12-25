@@ -162,6 +162,7 @@ frr_northbound*
 /lib/northbound/test_yang_xpathf
 /lib/cxxcompat
 /lib/fuzz_zlog
+/lib/test_hash_tables
 /lib/test_assert
 /lib/test_atomhash_fast
 /lib/test_atomhash_slow
