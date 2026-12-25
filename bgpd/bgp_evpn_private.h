@@ -1120,8 +1120,7 @@ static inline bool bgp_evpn_is_path_local(struct bgp *bgp,
 			&& pi->sub_type == BGP_ROUTE_STATIC);
 }
 
-extern void bgp_evpn_install_uninstall_default_route(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-						     struct bgp_path_info *originator, bool add);
+extern void bgp_evpn_install_uninstall_default_route(struct bgp *bgp_vrf, afi_t afi, bool add);
 extern void bgp_evpn_l2vni_regenerate_effective_import_rts(struct bgp *bgp, struct evpn_bd *vpn);
 extern void bgp_evpn_l2vni_regenerate_effective_export_rts(struct bgp *bgp, struct evpn_bd *vpn);
 /*

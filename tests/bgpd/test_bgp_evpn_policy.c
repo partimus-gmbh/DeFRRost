@@ -79,7 +79,7 @@ static const char *const callee_name[C_N] = {
 	[C_FLOOD] = "bgp_evpn_flood_control_change",
 	[C_VRF_RD_WITHDRAW] = "bgp_evpn_handle_vrf_rd_change(withdraw)",
 	[C_VRF_RD_ADVERTISE] = "bgp_evpn_handle_vrf_rd_change(advertise)",
-	[C_VRF_ROUTES] = "update_advertise_vrf_routes",
+	[C_VRF_ROUTES] = "bgp_evpn_type5_vrf_pass",
 	[C_VNI_ROUTES] = "update_routes_for_vni",
 	[C_EAD_RX] = "bgp_evpn_switch_ead_evi_rx",
 	[C_EAD_TX] = "bgp_evpn_switch_ead_evi_tx",
@@ -138,7 +138,7 @@ void __wrap_bgp_evpn_handle_vrf_rd_change(struct bgp *bgp_vrf, int withdraw)
 	count(withdraw ? C_VRF_RD_WITHDRAW : C_VRF_RD_ADVERTISE, bgp_vrf);
 }
 
-void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf)
+void __wrap_bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf)
 {
 	count(C_VRF_ROUTES, bgp_vrf);
 }

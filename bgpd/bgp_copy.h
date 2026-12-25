@@ -6,7 +6,7 @@
 /*
  * The record of the copies of a source path: for each path that copies
  * hold through extra->vrfleak->parent, the list of those copies. A copy of
- * one of the four kinds below holds its source through that reference
+ * one of the first four kinds below holds its source through that reference
  * (bgp_path_info_leak_parent_set()). Its link, in its extra->vrfleak, is on
  * the record of its source from the set of the reference to the reap of the
  * copy from its table (bgp_copy_reap()), or to the free of the copy's extra
@@ -17,6 +17,12 @@
  * free of its source while copies still list it. The passes of the VPN
  * exports and of the VRF imports (bgp_mplsvpn.c) find the copies of a path
  * by it, the audit and the show of this file read it.
+ *
+ * The fifth kind holds nothing: the IP prefix route a tenant makes from a
+ * path of its unicast table. Its link is in its extra->evpn->type5. It goes on
+ * the record at the route's add to the EVPN table and leaves it at the reap
+ * of the route or of the source, whichever comes first
+ * (bgp_evpn_type5_source_reap()).
  *
  * The copy and record pointers of a link and the source pointer of a
  * record hold nothing. They stay valid because each writer runs at a reap
@@ -46,14 +52,16 @@ enum bgp_copy_kind {
 	BGP_COPY_EVPN_IMPORT,
 	/* an EVPN path imported into the table of an Ethernet segment */
 	BGP_COPY_ES_IMPORT,
+	/* the IP prefix route (type 5) of a path of a tenant's unicast table */
+	BGP_COPY_TYPE5_EXPORT,
 };
-#define BGP_COPY_KINDS (BGP_COPY_ES_IMPORT + 1)
+#define BGP_COPY_KINDS (BGP_COPY_TYPE5_EXPORT + 1)
 
 PREDECL_DLIST(bgp_copy_links);
 PREDECL_DLIST(bgp_copy_sources);
 
 /*
- * The link of one copy, in the copy's extra->vrfleak. It is on a record
+ * The link of one copy, in the copy's extra->vrfleak or extra->evpn->type5. It is on a record
  * exactly while record is set. All zero is on no record.
  */
 struct bgp_copy_link {
@@ -110,6 +118,9 @@ extern void bgp_copy_unlink(struct bgp_copy_link *link);
 extern void bgp_copy_reap(struct bgp_dest *dest, struct bgp_path_info *pi);
 /* A VPN export copy takes over the key of another transport. */
 extern void bgp_copy_retag(struct bgp_copy_link *link, uint8_t transport);
+/* The first copy of kind on source's record, its link, or NULL. */
+extern struct bgp_copy_link *bgp_copy_first(const struct bgp_path_info *source,
+					    enum bgp_copy_kind kind);
 /* source's record lists a copy of kind. */
 extern bool bgp_copy_has_kind(const struct bgp_path_info *source, enum bgp_copy_kind kind);
 /*
@@ -145,6 +156,9 @@ extern struct bgp_copy_sources_head *bgp_copy_sources(void);
  * that can free, never follows a reference to a source: it compares its
  * value. It reads a copy's destination through the copy: a linked copy is
  * in its table. It writes only the marks of the records and links, never 0.
+ * Then the question which IP prefix routes each instance should have is
+ * asked again (bgp_evpn_type5_not_as_due()), which makes the attributes to
+ * compare with and gives them back.
  */
 struct bgp_copy_audit {
 	/* errors of the current state, each due zero */
@@ -156,6 +170,9 @@ struct bgp_copy_audit {
 	uint32_t record_count;	    /* A: a record's count is not the links walked */
 	uint32_t record_empty;	    /* A: a record without a link */
 	uint32_t export_key;	    /* A: two VPN export copies not removed of one key */
+	uint32_t type5_twice;	    /* A: a second live IP prefix route of a source */
+	uint32_t type5_instance;    /* A: one whose publisher does not own the source's table */
+	uint32_t type5_rd;	    /* A: a live one under an RD the tenant does not have */
 	uint32_t numbers;	    /* A: the process-wide numbers are not the walked */
 	uint32_t copy_link_copy;    /* B: the link of a copy names another path */
 	uint32_t copy_unwalked;	    /* B: the link or its record not walked by A */
@@ -164,6 +181,9 @@ struct bgp_copy_audit {
 	uint32_t kind_table;	    /* B: a link's kind its copy's table cannot hold */
 	uint32_t path_record;	    /* B: a path's copies names a record of another source */
 	uint32_t import_twice;	    /* B: a second live VRF import of a source in a table */
+	uint32_t type5_sourceless;  /* B: a live IP prefix route whose source is gone */
+	uint32_t type5_unsourced;   /* B: a live one without a path that nothing publishes */
+	uint32_t type5_not_as_due;  /* a source whose IP prefix route is not the due one */
 	/* events since start, each due zero */
 	uint32_t relinks;
 	uint32_t sources_freed;

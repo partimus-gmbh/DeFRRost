@@ -138,60 +138,6 @@ static bool evpn_hold_rec_alive(const struct bgp_evpn_hold_rec *rec)
 	       !CHECK_FLAG(rec->bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
 }
 
-/*
- * The paths of p in table (the unicast table of bgp_vrf, or one RD table of
- * its VPN table) as the arrival path and the advertise walk export them
- * (bgp_evpn_type5_path_exported(), the first one of an RD table of VPN):
- * exported, else their routes withdrawn.
- */
-static void type5_reconcile_table(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-				  struct bgp_table *table, const struct prefix *p)
-{
-	struct bgp_path_info *pi;
-	struct bgp_dest *dest;
-	bool done = false;
-
-	if (!table)
-		return;
-	dest = bgp_node_lookup(table, p);
-	if (!dest)
-		return;
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		/* a path that never goes into EVPN has no route to withdraw */
-		if (!is_route_injectable_into_evpn_non_supp(bgp_vrf, afi, safi, pi))
-			continue;
-		if (!done && bgp_evpn_type5_path_exported(bgp_vrf, afi, safi, pi)) {
-			bgp_evpn_export_type5_route(bgp_vrf, dest, pi, afi, safi);
-			done = safi == SAFI_MPLS_VPN ||
-			       advertise_type5_routes_bestpath(bgp_vrf, afi, safi);
-			continue;
-		}
-		bgp_evpn_withdraw_type5_route(bgp_vrf, pi, p, afi, safi);
-	}
-	bgp_dest_unlock_node(dest);
-}
-
-void bgp_evpn_hold_type5_reconcile(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
-{
-	struct bgp_table *vpn = bgp_vrf->rib[afi][SAFI_MPLS_VPN];
-	struct bgp_table *rd_table;
-	struct bgp_rd_iter rd_it;
-	bool unsourced;
-
-	type5_reconcile_table(bgp_vrf, afi, SAFI_UNICAST, bgp_vrf->rib[afi][SAFI_UNICAST], p);
-	if (vpn)
-		for (rd_table = bgp_rd_first(&rd_it, vpn); rd_table; rd_table = bgp_rd_next(&rd_it))
-			type5_reconcile_table(bgp_vrf, afi, SAFI_MPLS_VPN, rd_table, p);
-
-	/* the route without a source path: zebra's prefix, the default route */
-	unsourced = bgp_evpn_type5_unsourced_published(bgp_vrf, afi, p);
-	if (unsourced)
-		bgp_evpn_advertise_type5_route(bgp_vrf, NULL, p, NULL, afi, SAFI_UNICAST, 0);
-	else
-		/* it takes bgp_vrf's own route only, none of another VRF's */
-		bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, p, afi, SAFI_UNICAST);
-}
-
 static void evpn_hold_rec_free(struct bgp_evpn_hold_rec *rec)
 {
 	afi_t afi;
@@ -212,13 +158,13 @@ static void evpn_hold_release_vrf(struct bgp_evpn_hold_rec *rec)
 	afi_t afi;
 
 	if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VRF_ADVERTISE))
-		update_advertise_vrf_routes(rec->bgp);
+		bgp_evpn_type5_vrf_pass(rec->bgp);
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		if (!rec->type5[afi])
 			continue;
 		for (rn = route_top(rec->type5[afi]); rn; rn = route_next(rn))
 			if (rn->info)
-				bgp_evpn_hold_type5_reconcile(rec->bgp, afi, &rn->p);
+				bgp_evpn_type5_prefix_ask(rec->bgp, afi, &rn->p);
 	}
 	if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VRF_RT2_RECEIVE))
 		bgp_evpn_vrf_rt2_receive_apply(rec->bgp);

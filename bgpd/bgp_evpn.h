@@ -35,23 +35,13 @@ static inline int is_evpn_enabled(void)
 /*
  * Whether the paths of afi and safi of bgp_vrf are sources of its IP prefix
  * routes: the best path (this one), every path (gateway-ip, the one
- * below). Only the unicast and the VPN families are: a path of another
- * SAFI of the AFI (multicast, labeled unicast) comes through the same
- * arrival code and is no source, whatever is advertised.
+ * below). Only the unicast family is: a path of another SAFI of the AFI
+ * (VPN, multicast, labeled unicast) comes through the same arrival code and
+ * is no source, whatever is advertised.
  */
 static inline int advertise_type5_routes_bestpath(const struct bgp *bgp_vrf, afi_t afi, safi_t safi)
 {
 	uint16_t flags = bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN];
-
-	if (safi == SAFI_MPLS_VPN) {
-		if (afi == AFI_IP && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV4_VPN))
-			return 1;
-
-		if (afi == AFI_IP6 && CHECK_FLAG(flags, BGP_L2VPN_EVPN_ADV_IPV6_VPN))
-			return 1;
-
-		return 0;
-	}
 
 	if (safi != SAFI_UNICAST || !bgp_vrf->l3vni)
 		return 0;
@@ -192,17 +182,65 @@ static inline bool evpn_resolve_overlay_index(void)
 	return bgp ? bgp->resolve_overlay_index : false;
 }
 
-extern void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *originator,
-					   const struct prefix *p, const struct attr *src_attr,
-					   afi_t afi, safi_t safi, uint32_t addpath_id);
-extern void bgp_evpn_withdraw_type5_route(struct bgp *bgp_vrf,
-					  const struct bgp_path_info *originator,
-					  const struct prefix *p, afi_t afi, safi_t safi);
-extern void bgp_evpn_withdraw_type5_routes(struct bgp *bgp_vrf, afi_t afi,
-					   safi_t safi);
-extern void bgp_evpn_withdraw_imported_type5_leaked_routes(struct bgp *bgp_vrf, afi_t afi);
-extern void bgp_evpn_advertise_type5_routes(struct bgp *bgp_vrf, afi_t afi,
-					    safi_t safi);
+/*
+ * The selection of dest, a destination of a unicast table of bgp_vrf, has
+ * run: every path of it gets the IP prefix route it should have now, or loses
+ * the one it has (bgp_evpn_type5_wanted()). Other tables have none. It
+ * changes no path of dest but for a note, and not their order. Held, the
+ * prefix is recorded. The changes of the paths are read from their marks
+ * (BGP_PATH_ATTR_CHANGED), so it runs before the selection takes them.
+ * mark_taken is the path whose mark it has taken before, or NULL.
+ */
+extern void bgp_evpn_type5_dest_selected(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
+					 struct bgp_dest *dest,
+					 const struct bgp_path_info *mark_taken);
+/*
+ * dest is marked while a graceful restart defers its selection. In gateway
+ * mode nothing hangs on the selection, and a peer that keeps no routes over
+ * the restart would wait for the slowest neighbor of the tenant: the route is
+ * asked for now. In best path mode it waits.
+ *
+ * changed is the path that dest is marked for, and only that one is asked: in
+ * gateway mode the route of a path hangs on no other path of dest. The marks
+ * of the paths (BGP_PATH_ATTR_CHANGED) stay for the whole deferral, so asking
+ * all of them at each event would make every attribute again each time. NULL
+ * where the event names no path: all of them are asked.
+ */
+extern void bgp_evpn_type5_dest_deferred(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
+					 struct bgp_dest *dest, struct bgp_path_info *changed);
+/* The IP prefix routes of p are asked again: of its paths and the one without a path. */
+extern void bgp_evpn_type5_prefix_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
+/* The one without a path: there while zebra or default-originate publishes p. */
+extern void bgp_evpn_type5_unsourced_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
+/*
+ * Every IP prefix route of bgp_vrf is asked again, whatever the modes of its
+ * families are: of its unicast paths, of the prefixes of zebra and of
+ * default-originate. What a route hangs on changed for all of them at once: a
+ * setting of the export, the L3VNI, the RD, the instance that has the EVPN
+ * table. A route that stays wanted is written in place. Held, the tenant is
+ * recorded.
+ */
+extern void bgp_evpn_type5_vrf_pass(struct bgp *bgp_vrf);
+/*
+ * The export of a family goes off: none of its routes that were made from a
+ * path is left, also in a hold and while the selection of a path waits.
+ */
+extern void bgp_evpn_type5_sources_remove(struct bgp *bgp_vrf, afi_t afi);
+/*
+ * For the audit (bgp_copy.h): the paths of the family and the prefixes
+ * published without one whose IP prefix route is not what a pass would make
+ * now. It asks as the pass does and writes nothing. A selection that waits is
+ * passed over, in best path mode one that is deferred too, and in a hold all.
+ */
+extern uint32_t bgp_evpn_type5_not_as_due(struct bgp *bgp_vrf, afi_t afi);
+/* The same: route, one without a path, is published by its tenant, under its RD. */
+extern bool bgp_evpn_type5_unsourced_due(const struct bgp_path_info *route);
+/*
+ * pi, a path of the table of dest, is being reaped: the IP prefix routes made
+ * from it lose their link, the live one is removed. Nothing else would find
+ * them, and the selection of dest runs behind the reap or not at all.
+ */
+extern void bgp_evpn_type5_source_reap(struct bgp_dest *dest, struct bgp_path_info *pi);
 extern void bgp_evpn_vrf_delete(struct bgp *bgp_vrf);
 extern void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);
 extern char *bgp_evpn_label2str(mpls_label_t *label, uint8_t num_labels,
@@ -232,16 +270,8 @@ extern int bgp_nlri_parse_evpn(struct peer *peer, struct attr *attr, const struc
 extern int bgp_evpn_import_route(struct bgp *bgp, afi_t afi, safi_t safi,
 				 const struct prefix *p,
 				 struct bgp_path_info *ri);
-extern int bgp_evpn_unimport_route(struct bgp *bgp, afi_t afi, safi_t safi,
-				   const struct prefix *p,
+extern int bgp_evpn_unimport_route(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
 				   struct bgp_path_info *ri);
-extern void bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest,
-					struct bgp_path_info *pi, afi_t afi, safi_t safi);
-extern void bgp_evpn_export_type5_path(struct bgp *bgp, struct bgp_dest *dest,
-				       struct bgp_path_info *pi, afi_t afi, safi_t safi,
-				       uint32_t addpath_id);
-extern void bgp_evpn_unexport_type5_route(struct bgp *bgp, const struct bgp_dest *dest,
-					  const struct bgp_path_info *pi, afi_t afi, safi_t safi);
 extern void
 bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 						struct ecommunity *old_soo,
@@ -286,8 +316,6 @@ extern void bgp_evpn_zebra_sync_forget(struct bgp *bgp);
  */
 extern bool bgp_evpn_type5_unsourced_published(struct bgp *bgp_vrf, afi_t afi,
 					       const struct prefix *p);
-/* One of those sources stopped publishing p: the route goes unless the other publishes it. */
-extern void bgp_evpn_type5_unsourced_withdraw(struct bgp *bgp_vrf, const struct prefix *p);
 extern int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 				  struct ipaddr *originator_ip,
 				  vrf_id_t tenant_vrf_id,
@@ -299,7 +327,6 @@ extern void bgp_evpn_cleanup(struct bgp *bgp);
 extern void bgp_evpn_init(struct bgp *bgp);
 extern int bgp_evpn_get_type5_prefixlen(const struct prefix *pfx);
 extern bool bgp_evpn_is_prefix_nht_supported(const struct prefix *pfx);
-extern void update_advertise_vrf_routes(struct bgp *bgp_vrf);
 extern void bgp_evpn_show_remote_ip_hash(struct hash_bucket *bucket,
 					 void *args);
 extern void bgp_evpn_show_vni_svi_hash(struct hash_bucket *bucket, void *args);
@@ -314,14 +341,7 @@ extern mpls_label_t *bgp_evpn_path_info_labels_get_l3vni(mpls_label_t *labels,
 							 uint8_t num_labels);
 extern vni_t bgp_evpn_path_info_get_l3vni(const struct bgp_path_info *pi);
 extern bool bgp_evpn_path_is_dvni(const struct bgp *bgp_vrf, const struct bgp_path_info *pi);
-extern bool bgp_evpn_mpath_has_dvni(const struct bgp *bgp_vrf,
-				    struct bgp_path_info *mpinfo);
-extern bool is_route_injectable_into_evpn(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-					  struct bgp_path_info *pi);
-extern bool is_route_injectable_into_evpn_non_supp(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
-						   struct bgp_path_info *pi);
-extern void bgp_aggr_supp_withdraw_from_evpn(struct bgp *bgp, afi_t afi,
-					     safi_t safi);
+extern bool bgp_evpn_mpath_has_dvni(const struct bgp *bgp_vrf, struct bgp_path_info *mpinfo);
 
 extern enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct evpn_bd *vpn,
 						   const struct prefix_evpn *p,
