@@ -388,6 +388,7 @@ void zfdb_dev_kick_instance(const struct zevpn_binding *binding, const struct in
 	struct zfdb_key key;
 	struct hash *macs;
 
+	zfdb_br_listeners_changed();
 	walk.vni = binding->kind == ZEVPN_INST_L2 ? binding->inst.l2->vni : binding->inst.l3->vni;
 	key = key_of(ifp, walk.vni, NULL);
 	if (!table || !key.incarnation)

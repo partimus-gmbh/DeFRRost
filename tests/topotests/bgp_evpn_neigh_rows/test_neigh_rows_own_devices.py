@@ -12,6 +12,11 @@ carries both VNIs. Here the VLAN of the VNI is the port's untagged one, and it
 changes in one step: no message says that the old VLAN has no VNI. hm is on a
 segment of both leaves and sends through leaf2, so leaf1 has synchronized rows
 for it on vlan100. No row there has a mark of zebra's after the change.
+
+Before that VNI 200 is in the VLAN too, for a while and twice. zebra's table of
+the bridge's VLANs keeps the first VNI of a VLAN, and names none once that has
+left. VNI 100 has the VLAN all the same: a host in the VLAN is heard as one of
+its own.
 """
 
 import os
@@ -29,6 +34,7 @@ from lib import topotest
 from lib.topogen import get_topogen
 
 from irb_mh_common import (
+    HOSTS,
     VNIS,
     check_bgp_up,
     configure,
@@ -36,12 +42,13 @@ from irb_mh_common import (
     mode2_dataplane,
     start,
 )
-from irb_edge_common import LEAF_LO
+from irb_edge_common import LEAF_LO, host_mac
 from neigh_rows_segment import VNI, check_no_mark, everybody_speaks
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 OTHER_VLAN = 150
+OTHER_VNI = 200
 
 
 def dataplane(leaf):
@@ -74,17 +81,64 @@ def teardown_module(_mod):
     get_topogen().stop_topology()
 
 
-def test_vni_gets_another_vlan():
-    "See the module's description."
+def vlan_of(leaf, vni, vlan):
+    "The VLAN of the VNI in one step, zebra has read the message of it."
+    leaf.cmd_raises("bridge vlan add vid %d dev vxlan%d pvid untagged" % (vlan, vni))
+
+    def check():
+        out = leaf.vtysh_cmd("show interface vxlan%d json" % vni, isjson=True)
+        vnis = out["vxlan%d" % vni].get("vxlanId", {})
+        got = vnis.get(str(vni), {}).get("accessVlanId")
+        return None if got == vlan else "VLAN of VNI %d: %s" % (vni, got)
+
+    expect(check, count=20)
+
+
+def mac_type(leaf, mac, want):
+    "Whose MAC it is in VNI 100, as zebra has it. want None: it has not."
+    out = leaf.vtysh_cmd("show evpn mac vni %d json" % VNI, isjson=True)
+    got = out.get("macs", {}).get(mac, {}).get("type")
+    return None if got == want else "%s: %s is %s" % (leaf.name, mac, got)
+
+
+def host_comes(tgen):
+    "h1 is in the VLAN of VNI 100 now, and the bridge has learned it there."
+    leaf1, h1 = tgen.gears["leaf1"], tgen.gears["h1"]
+    port, mac = HOSTS["h1"]["port"], host_mac(h1)
+    leaf1.cmd_raises("bridge vlan add vid %d dev %s pvid untagged" % (VNI, port))
+
+    def learned():
+        # to its gateway: to a host leaf1 would ask for that one's MAC itself
+        h1.cmd("ping -c 1 -W 1 10.0.%d.1" % OTHER_VNI)
+        out = leaf1.cmd_raises("bridge fdb show br bridge dev %s vlan %d" % (port, VNI))
+        return None if mac in out else "no row of %s: %s" % (mac, out)
+
+    expect(learned, count=10)
+
+
+def test_host_in_a_vlan_that_has_had_two_vnis():
+    "The VNI that came first has left, and a host comes into the VLAN."
     tgen = get_topogen()
     leaf1 = tgen.gears["leaf1"]
     expect(check_bgp_up, tgen, count=60)
     configure(tgen, 2)
     everybody_speaks(tgen)
     leaf1.cmd_raises("bridge vlan add vid %d dev bridge self" % OTHER_VLAN)
-    leaf1.cmd_raises(
-        "bridge vlan add vid %d dev vxlan%d pvid untagged" % (OTHER_VLAN, VNI)
-    )
+    vlan_of(leaf1, VNI, OTHER_VLAN)
+    expect(check_no_mark, leaf1, count=20)
+    vlan_of(leaf1, OTHER_VNI, VNI)
+    vlan_of(leaf1, VNI, VNI)
+    for vlan in (OTHER_VNI, VNI, OTHER_VNI):
+        vlan_of(leaf1, OTHER_VNI, vlan)
+    host_comes(tgen)
+    expect(mac_type, leaf1, host_mac(tgen.gears["h1"]), "local", count=10)
+
+
+def test_vni_gets_another_vlan():
+    "See the module's description."
+    tgen = get_topogen()
+    leaf1 = tgen.gears["leaf1"]
+    vlan_of(leaf1, VNI, OTHER_VLAN)
     expect(check_no_mark, leaf1, count=20)
 
 
