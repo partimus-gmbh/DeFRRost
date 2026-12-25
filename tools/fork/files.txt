@@ -411,6 +411,8 @@ tests/zebra/test_zebra_evpn_adapter.c
 tests/zebra/test_zebra_evpn_binding.c
 tests/zebra/test_zebra_evpn_full.c
 tests/zebra/test_zebra_evpn_inst.c
+tests/zebra/test_zebra_evpn_member.c
+tests/zebra/test_zebra_evpn_member.h
 tests/zebra/test_zebra_evpn_req.c
 tests/zebra/test_zebra_nht_no_vrf.c
 tests/zebra/test_zebra_nht_no_vrf.h

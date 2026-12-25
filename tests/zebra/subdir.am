@@ -366,3 +366,20 @@ tests_zebra_test_zebra_evpn_adapter_SOURCES = tests/zebra/test_zebra_evpn_adapte
 EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_adapter.py \
 	# end
+# which bridge domain is routed, by its tenant, its SVI and the setting of its subnets
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_member
+endif
+tests_zebra_test_zebra_evpn_member_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_member_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_member_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message
+tests_zebra_test_zebra_evpn_member_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_member_SOURCES = \
+	tests/zebra/test_zebra_evpn_member.c \
+	tests/zebra/test_zebra_evpn_member.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_member.py \
+	# end

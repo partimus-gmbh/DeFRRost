@@ -481,8 +481,32 @@ index space as every other automatic RD.
 A bridge domain is linked to the L3VNI of its own VRF only, and only through
 its SVI. A bridge domain without an SVI is L2 only: zebra reports its VNI in the
 default VRF whichever VRF its ``vrf`` names, and it is linked to no L3VNI, also
-not to the default VRF's. A bridge domain without ``vrf`` is a pure layer 2
-bridge domain and takes no ``irb``.
+not to the default VRF's.
+
+A bridge domain without ``vrf`` is a pure layer 2 bridge domain, also where
+its SVI is in the default VRF: zebra makes it a member of no L3VNI and
+announces none of its subnets. A bridge domain that is routed in the default
+VRF names it, with ``vrf default``. Without ``vrf`` a commit with an ``irb`` or
+with ``advertise-subnet-prefix-route enable`` is refused. The SVI of a bridge
+domain without ``vrf`` belongs in the default VRF. After a commit that changes
+or removes ``vrf``, bgpd withdraws the VNI with its MAC/IP routes for as long
+as the SVI is still in the old VRF. One thing still follows the SVI alone:
+where the default VRF has an L3VNI, bgpd puts it into the MAC/IP routes of a
+bridge domain without ``vrf`` whose SVI is in the default VRF.
+
+.. note::
+
+   Before an upgrade from a version that took
+   ``advertise-subnet-prefix-route enable`` without ``vrf``, run
+   ``tools/vrf-migrate/migrate.py --write FILE...`` of the FRR source on
+   every stored configuration file. It writes ``vrf default`` where a bridge
+   domain needs it. mgmtd refuses a stored configuration with the setting and
+   without ``vrf`` as a whole, not only its EVPN part: after a cold start
+   everything mgmtd holds is missing, and a daemon that already runs keeps the
+   state it had. The tool reads files with a ``yang-config json`` section
+   (:ref:`md-cli-persistence`). It covers neither JSON files of the MD-CLI nor
+   its rollback records: the commit of a rollback to a record with the setting
+   and without ``vrf`` is refused until ``vrf`` is added by hand.
 
 Two things are left to the operator when the default VRF has an IP-VRF. FRR
 has no guard for either. In model mode an EVPN neighbor has no inbound
@@ -3069,7 +3093,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 
    Each declared instance (``instances``) is listed by its kind (``L2``, a
    vpls in the domain with a VNI, or ``L3``, a vrf entry's L3VNI), domain and
-   entry, with its VNI, tenant, Linux VRF and incarnation. The incarnation
+   entry, with its VNI, tenant, Linux VRF and incarnation. A vpls without
+   ``vrf`` has no tenant and no Linux VRF: both are left out (in JSON the keys
+   ``tenant`` and ``linuxVrf``). The incarnation
    is a number that changes exactly when the VNI or the tenant changes or
    the instance is declared anew, a change of the Linux VRF keeps it. The
    state is ``live``, or ``pending`` with the first reason that holds: the

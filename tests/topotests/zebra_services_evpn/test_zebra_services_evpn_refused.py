@@ -9,6 +9,7 @@ No EVPN setting of frr-services is taken and ignored.
 - Every EVPN service leaf that no daemon applies (the rows of
   zebra/zebra_services_model.c that are not built) is refused by the path
   of the leaf, the IP-VRF entry of a tenant in a domain also bare.
+- The subnet routes of a bridge domain without a vrf are refused.
 - One domain only; a VNI once per domain, over the bridge domains and
   the L3VNIs.
 - A domain has exactly one transport, written as one container.
@@ -250,6 +251,10 @@ SUBNET_NO_L3VNI = (
     "subnet routes are IP prefix routes of the tenant's IP-VRF: "
     "write l3vni in the entry of this domain of the l3vpn block of the vpls's vrf"
 )
+SUBNET_NO_VRF = (
+    "advertise-subnet-prefix-route needs vrf: "
+    "the subnets are IP prefix routes of the tenant VRF."
+)
 TENANT_NO_AS = (
     "vrf t1: the BGP of a vrf needs an AS: "
     "write autonomous-system in it or in vrf default"
@@ -280,6 +285,29 @@ CASES += [
             }
         },
         ONE_DOMAIN,
+    ),
+    (
+        # the model refuses it, before any rule of a daemon
+        "bd-subnet-route-without-vrf",
+        {
+            MODULE: {
+                "vpls": [
+                    {
+                        "name": "bd2",
+                        "domain": [
+                            {
+                                "name": "dc",
+                                "evpn": {
+                                    "vni": 200,
+                                    "advertise-subnet-prefix-route": "enable",
+                                },
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+        SUBNET_NO_VRF,
     ),
     (
         # an l3vni gives the tenant BGP, which needs an AS

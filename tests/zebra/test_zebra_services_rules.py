@@ -83,7 +83,7 @@ CASES += [
     "underlay: an entry of type tenant is refused",
     "inventory: no tree, no instance",
     "inventory: no domain, no instance",
-    "inventory: a vpls without a tenant, in the default VRF",
+    "inventory: a vpls without a tenant is in no Linux VRF",
     "inventory: a vpls of the vrf entry default, the underlay, is not one without a tenant",
     "inventory: a vpls of the tenant RED",
     "inventory: the L3VNI of the vrf entry RED",

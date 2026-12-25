@@ -455,11 +455,11 @@ static struct zevpn_inst_entry entry_of(struct zevpn_inst_key key, vni_t vni, co
 	return e;
 }
 
-/* The Linux VRF of a tenant: T's is T, or T2 after its change. */
+/* The Linux VRF of a tenant: T's is T, or T2 after its change, none without a tenant. */
 static const char *linux_of(const char *tenant, bool changed)
 {
 	if (!tenant[0])
-		return "default";
+		return "";
 	return changed ? "T2" : "T";
 }
 
@@ -776,7 +776,7 @@ static void plan_rows(void)
 	bool ok;
 
 	/* VNI 100 moves from the vpls RED to the vrf entry RED */
-	before[0] = entry_of(bd, V1, "", "default", 4);
+	before[0] = entry_of(bd, V1, "", "", 4);
 	after[0] = entry_of(red, V1, "", "RED", 0);
 	zevpn_commit_plan(before, 1, NULL, after, 1, &acts);
 	ok = darr_len(acts) == 2 && acts[0].kind == ZEVPN_ACT_RETIRE &&
