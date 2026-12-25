@@ -46,6 +46,12 @@ struct zebra_l3vni {
 
 	/* vrf_id */
 	vrf_id_t vrf_id;
+	/*
+	 * The number of the time for which it has that VRF, 0 while it has none. What
+	 * bgpd told of a next hop waits under it: it goes with the tenant, as
+	 * the next hops do that zebra has.
+	 */
+	uint64_t tenancy;
 
 	/* The devices it is realized on, see zebra_evpn_adapter.h */
 	const struct zevpn_binding *binding;

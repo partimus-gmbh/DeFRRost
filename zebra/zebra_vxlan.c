@@ -2247,33 +2247,41 @@ void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_i
 		zl3vni_route_del(zl3vni, vtep_ip, holder);
 }
 
-/* The L3VNI that bgpd named, in the life that it was told for. */
-static struct zebra_l3vni *zl3vni_of_life(vni_t l3vni, uint64_t incarnation)
+uint64_t zebra_vxlan_l3vni_tenancy(vni_t l3vni, uint64_t incarnation)
+{
+	const struct zebra_l3vni *zl3vni = zl3vni_lookup(l3vni);
+
+	return zl3vni && zl3vni->incarnation == incarnation ? zl3vni->tenancy : 0;
+}
+
+/* The L3VNI that bgpd named, in the tenancy that it was told for. */
+static struct zebra_l3vni *zl3vni_of_tenancy(vni_t l3vni, uint64_t tenancy)
 {
 	struct zebra_l3vni *zl3vni = zl3vni_lookup(l3vni);
 
-	return zl3vni && zl3vni->incarnation == incarnation ? zl3vni : NULL;
+	return zl3vni && zl3vni->tenancy == tenancy ? zl3vni : NULL;
 }
 
 /*
  * The next hop of a segment, of the L3VNI that bgpd named. One that lost its
  * VRF was flushed with that and takes none until it has one again: bgpd tells
- * it anew then. What bgpd ends is ended all the same.
+ * all anew then. What it told for an earlier tenancy is nothing by now, like
+ * what was flushed.
  */
-void zebra_vxlan_evpn_l3vni_nh_add(vni_t l3vni, uint64_t incarnation, const struct ethaddr *rmac,
+void zebra_vxlan_evpn_l3vni_nh_add(vni_t l3vni, uint64_t tenancy, const struct ethaddr *rmac,
 				   const struct ipaddr *vtep_ip,
 				   const struct evpn_nh_holder *holder, uint32_t session)
 {
-	struct zebra_l3vni *zl3vni = zl3vni_of_life(l3vni, incarnation);
+	struct zebra_l3vni *zl3vni = zl3vni_of_tenancy(l3vni, tenancy);
 
 	if (zl3vni)
 		zl3vni_route_add(zl3vni, rmac, vtep_ip, holder, session);
 }
 
-void zebra_vxlan_evpn_l3vni_nh_del(vni_t l3vni, uint64_t incarnation, const struct ipaddr *vtep_ip,
+void zebra_vxlan_evpn_l3vni_nh_del(vni_t l3vni, uint64_t tenancy, const struct ipaddr *vtep_ip,
 				   const struct evpn_nh_holder *holder)
 {
-	struct zebra_l3vni *zl3vni = zl3vni_of_life(l3vni, incarnation);
+	struct zebra_l3vni *zl3vni = zl3vni_of_tenancy(l3vni, tenancy);
 
 	if (zl3vni)
 		zl3vni_route_del(zl3vni, vtep_ip, holder);

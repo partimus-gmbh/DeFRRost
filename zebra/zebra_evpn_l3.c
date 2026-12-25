@@ -498,6 +498,7 @@ void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
 
 static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_action *act)
 {
+	static uint64_t tenancies;
 	struct zebra_l3vni *zl3vni = item->zl3vni;
 	struct vrf *vrf = vrf_lookup_by_id(act->vrf.id);
 	struct zebra_vrf *zvrf;
@@ -511,6 +512,7 @@ static void zevpn_l3_gain(struct zevpn_l3_item *item, const struct zevpn_l3_acti
 	item->elem.vrf = act->vrf;
 	item->elem.selection = act->selection;
 	zl3vni->vrf_id = vrf->vrf_id;
+	zl3vni->tenancy = ++tenancies;
 	zvrf->l3vni = zl3vni->vni;
 	zebra_rib_queue_evpn_look(zl3vni->vrf_id, EVPN_LOOK_TENANT | EVPN_LOOK_SETTLE);
 }
@@ -529,6 +531,7 @@ static void zevpn_l3_loss(struct zevpn_l3_item *item)
 	list_delete_all_node(zl3vni->l2vnis);
 	zvrf->l3vni = 0;
 	zl3vni->vrf_id = VRF_UNKNOWN;
+	zl3vni->tenancy = 0;
 	item->vrf = NULL;
 	item->elem.vrf = (struct zevpn_vrf_ref){};
 	item->elem.selection = (struct zevpn_vrf_ref){};

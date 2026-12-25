@@ -215,6 +215,8 @@ struct wq_evpn_wrapper {
 	 * the instance the message named.
 	 */
 	uint64_t incarnation;
+	/* and zebra_vxlan_l3vni_tenancy() then, of a next hop (VRFROUTE) */
+	uint64_t tenancy;
 	/* and zebra_evpn_publication() then, of what it adds to an L2 instance */
 	uint32_t publication;
 	/* zebra_evpn_selection_number() when it was queued */
@@ -2783,10 +2785,10 @@ static void process_subq_evpn(struct listnode *lnode)
 		struct evpn_nh_holder holder = { .p = w->prefix, .vrf_id = VRF_UNKNOWN };
 
 		if (w->add_p)
-			zebra_vxlan_evpn_l3vni_nh_add(w->vni, w->incarnation, &w->macaddr, &w->ip,
+			zebra_vxlan_evpn_l3vni_nh_add(w->vni, w->tenancy, &w->macaddr, &w->ip,
 						      &holder, w->session);
 		else
-			zebra_vxlan_evpn_l3vni_nh_del(w->vni, w->incarnation, &w->ip, &holder);
+			zebra_vxlan_evpn_l3vni_nh_del(w->vni, w->tenancy, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_ES) {
 		if (w->add_p)
 			zebra_evpn_remote_es_add(&w->esi, &w->ip, w->flags, w->df_alg, w->df_pref,
@@ -4070,7 +4072,7 @@ int zebra_rib_queue_evpn_route_add(vni_t l3vni, uint64_t incarnation, const stru
 	w->type = WQ_EVPN_WRAPPER_TYPE_VRFROUTE;
 	w->add_p = true;
 	w->vni = l3vni;
-	w->incarnation = incarnation;
+	w->tenancy = zebra_vxlan_l3vni_tenancy(l3vni, incarnation);
 	w->macaddr = *rmac;
 	w->ip = *vtep_ip;
 	w->prefix = *host_prefix;
@@ -4093,7 +4095,7 @@ int zebra_rib_queue_evpn_route_del(vni_t l3vni, uint64_t incarnation, const stru
 	w->type = WQ_EVPN_WRAPPER_TYPE_VRFROUTE;
 	w->add_p = false;
 	w->vni = l3vni;
-	w->incarnation = incarnation;
+	w->tenancy = zebra_vxlan_l3vni_tenancy(l3vni, incarnation);
 	w->ip = *vtep_ip;
 	w->prefix = *host_prefix;
 	w->session = zserv_client_number(client);

@@ -280,11 +280,16 @@ extern void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr
 					   const struct evpn_nh_holder *holder, uint32_t session);
 extern void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
 					   const struct evpn_nh_holder *holder);
-/* bgpd's word on the next hop of a segment, of the L3VNI it named */
-extern void zebra_vxlan_evpn_l3vni_nh_add(vni_t l3vni, uint64_t incarnation,
+/*
+ * The number of the time for which the L3VNI of that incarnation has its VRF, 0
+ * if it has none.
+ */
+extern uint64_t zebra_vxlan_l3vni_tenancy(vni_t l3vni, uint64_t incarnation);
+/* bgpd's word on the next hop of a segment, of the L3VNI it named, told for that tenancy */
+extern void zebra_vxlan_evpn_l3vni_nh_add(vni_t l3vni, uint64_t tenancy,
 					  const struct ethaddr *rmac, const struct ipaddr *vtep_ip,
 					  const struct evpn_nh_holder *holder, uint32_t session);
-extern void zebra_vxlan_evpn_l3vni_nh_del(vni_t l3vni, uint64_t incarnation,
+extern void zebra_vxlan_evpn_l3vni_nh_del(vni_t l3vni, uint64_t tenancy,
 					  const struct ipaddr *vtep_ip,
 					  const struct evpn_nh_holder *holder);
 /*
