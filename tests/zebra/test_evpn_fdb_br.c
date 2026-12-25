@@ -150,6 +150,8 @@ struct knl {
 	bool unread;
 	/* such a row was deleted for nobody */
 	bool lost;
+	/* or its host was active, and zebra wrote that it is not */
+	bool hushed;
 	/* told and not read yet */
 	uint8_t n_msg;
 	bool overrun;
@@ -194,6 +196,9 @@ static void knl_put_one(struct knl *k, int vlan, const struct zfdb_br_row *put)
 		if (!memcmp(&now, old, sizeof(now)) && now.state != STA)
 			return;
 	}
+	if (k->there[vlan] && vlan == k->filtering && k->unread && old->port <= PORT_C &&
+	    old->port == now.port && now.inactive && !(old->watched && old->inactive))
+		k->hushed = true;
 	if (now.port > PORT_C && vlan == k->filtering)
 		k->unread = false;
 	k->there[vlan] = true;
@@ -1044,7 +1049,7 @@ struct work {
 	int key;
 	/* W_READ: that of the VLAN for an instance that serves anew */
 	bool vlan;
-	/* W_DEVICE: the row comes */
+	/* W_DEVICE: the row comes. W_OPERATION: the instance was withdrawn while it was out */
 	bool on;
 	/* sent since zebra stops */
 	bool stop;
@@ -1556,7 +1561,7 @@ static void operate(struct world *w, struct work *work)
 {
 	struct item answer = { .kind = I_ANSWER, .key = work->key, .forgotten = work->forgotten };
 	struct zfdb_br_row *row = &w->k.row[work->key], was = *row;
-	bool there = w->k.there[work->key], put_failed = false;
+	bool there = w->k.there[work->key], put_failed = false, hushed = w->k.hushed;
 	int behind = w->n_item;
 	enum zfdb_br_msg msg = next_msg(&work->op, work->begun ? &work->first : NULL);
 
@@ -1575,6 +1580,9 @@ static void operate(struct world *w, struct work *work)
 	    was.port <= PORT_C && !put_failed && !work->op.unlearn &&
 	    (!w->k.there[work->key] || row->port != was.port))
 		wrong(w, "the stop took a host's row");
+	/* the limit: a host speaks and its instance is withdrawn while an operation is out */
+	if (work->on)
+		w->k.hushed = hushed;
 	answer.result = work->op.result;
 	w->gap |= zfdb_br_failed(answer.result.outcome) && !w->k.copies;
 	collect(w);
@@ -2089,9 +2097,12 @@ static bool event_outside(struct world *w, int event)
 		bool goes = false;
 
 		/* a host that ended before goes with the operation that is out */
-		for (int i = 0; i < w->n_work; i++)
-			goes |= w->work[i].kind == W_OPERATION &&
-				w->work[i].op.wish.want == ZFDB_BR_NONE;
+		for (int i = 0; i < w->n_work; i++) {
+			if (w->work[i].kind != W_OPERATION)
+				continue;
+			goes |= w->work[i].op.wish.want == ZFDB_BR_NONE;
+			w->work[i].on = true;
+		}
 
 		w->route = ROUTE_NONE;
 		w->local = w->inactive = false;
@@ -2155,6 +2166,8 @@ static void world_always(struct world *w)
 
 	if (w->k.lost)
 		wrong(w, "the row of a host that nobody has read was deleted");
+	if (w->k.hushed)
+		wrong(w, "a host that nobody has read was written as not active");
 
 	if (leads && !w->k_dev[there->port == NET2]) {
 		if (!w->gap && !w->refused && !w->stopping && !w->k.copies)
@@ -2378,8 +2391,8 @@ static void pack_world(struct packed *p, const struct world *w)
 
 	pack(p, BITS(w->local, w->inactive, w->filtering, w->router) |
 			BITS(w->refused, w->gateway, w->stopping, w->stopped) << 4);
-	pack(p,
-	     BITS(w->read_fails, w->k.unread, w->k.lost, false) | w->gap << 6 | w->no_group << 7);
+	pack(p, BITS(w->read_fails, w->k.unread, w->k.lost, w->k.hushed) | w->gap << 6 |
+			w->no_group << 7);
 	pack(p, w->reads << 1 | w->read_due);
 	pack(p, BITS(dev_is_due(w, 0), dev_is_due(w, 1), w->k_dev[0], w->k_dev[1]));
 	pack(p, BITS(w->stray | w->nobody, w->dev[0], w->dev[1], false) |
