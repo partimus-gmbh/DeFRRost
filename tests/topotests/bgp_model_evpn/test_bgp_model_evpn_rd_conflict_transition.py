@@ -17,13 +17,15 @@ VTEP of VNI 100 whose bridge holds static entries of two hosts
 (dummy devices in br100): r2's RT-2 routes, which r1 imports into its
 zebra as remote MACs.
 
-bd100's rd auto-index is set to the index of the segment's fragment: bd100
-is in RD conflict, and r1's zebra keeps r2's MAC through the change: bgpd
-neither withdraws nor installs it again (zebra's log between the commit
-and the import of a new MAC holds no delete of it). The segment is
-removed: its fragment gives the index back, bd100 gets it with no commit
-in between, and r2 has bd100's RT-3 under the RD of that index. bd100's
-rd auto-index is removed: bd100 originates under 10.0.0.1:100 again.
+bd100 is given the configured RD 10.0.0.1:300, the automatic RD of bd300
+(VNI 300, no device): bgpd runs with zebra's router ID, so the commit
+accepts it, bd100 is in RD conflict, and r1's zebra keeps r2's MAC through
+the change: bgpd neither withdraws nor installs it again (zebra's log
+between the commit and the import of a new MAC holds no delete of it).
+Then bd100's rd auto-index is the number the segment's fragment has: bd100
+originates under it, the segment has its routes under another RD. The
+segment is removed: bd100 stays there. bd100's rd auto-index is removed:
+bd100 originates under 10.0.0.1:100 again.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -53,15 +55,16 @@ BD_RD = "10.0.0.1:100"
 # the segment of r1's hostbond1: type 3, es-sys-mac and es-id of r1's frr.conf
 ESI = "03:44:38:39:ff:ff:01:00:00:01"
 EAD_EVI_TAG = "[1]:[0]:"
+EAD_ES_TAG = "[1]:[4294967295]:"
 # hosts behind r2 that never send: static entries in r2's bridge
 MAC1 = "00:00:5e:00:53:31"
 MAC2 = "00:00:5e:00:53:32"
 BD_ENTRY = ROOT + "/vpls[name='bd100']/domain[name='dc']"
 
+# the base instance without a router-id: bgpd takes zebra's, 10.0.0.1
 BASE = {
     "frr-bgp:bgp": {
         "autonomous-system": 65000,
-        "router-id": "10.0.0.1",
         "neighbor-defaults": {
             "timers": {"connect-retry": 1},
             "address-family": {
@@ -74,10 +77,15 @@ BASE = {
 }
 
 
-def services(evpn):
-    "The domain dc and the tenant RED with bd100, its entry's evpn evpn."
-    bd100 = {"name": "bd100", "domain": [{"name": "dc", "evpn": evpn}]}
-    return join({MODULE: {"domain": [DC]}}, tenant("RED", vpls=[bd100]))
+def services(evpn, *vnis):
+    """The domain dc and the tenant RED with bd100, its entry's evpn evpn, and
+    a bridge domain without a device for each VNI of vnis."""
+    vpls = [{"name": "bd100", "domain": [{"name": "dc", "evpn": evpn}]}]
+    for vni in vnis:
+        vpls.append(
+            {"name": "bd%d" % vni, "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
+        )
+    return join({MODULE: {"domain": [DC]}}, tenant("RED", vpls=vpls))
 
 
 def add_vni(router, vni, vrf=None):
@@ -207,6 +215,11 @@ def ead_evi_rds(tgen):
     return r1_rds_at_r2(tgen, "ead", lambda p: p.startswith(EAD_EVI_TAG) and ESI in p)
 
 
+def ead_es_rds(tgen):
+    "The RDs of r1's EAD per ES routes of the segment at r2."
+    return r1_rds_at_r2(tgen, "ead", lambda p: p.startswith(EAD_ES_TAG) and ESI in p)
+
+
 def rt3_rds(tgen):
     "The RDs of r1's RT-3 routes at r2."
     return r1_rds_at_r2(tgen, "multicast", lambda p: True)
@@ -325,15 +338,15 @@ def test_bridge_domain_with_segment(tgen):
 
 
 def test_conflict_withdraws_and_keeps_imports(tgen):
-    """bd100's rd auto-index takes the fragment's index: r2 loses the EAD
+    """bd100's RD is written as the automatic one of bd300: r2 loses the EAD
     per EVI route under 10.0.0.1:100 and the RT-3; bd100 stays live,
     r1's zebra keeps MAC1 and gets r2's new host MAC2. Between the commit
     and MAC2's import zebra got no delete of MAC1: what bd100 imported
     was neither withdrawn nor installed again."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    index = int(FRAGMENT["rd"].split(":")[1])
+    rd = {"ipv4": {"administrator": LO["r1"], "assigned-number": 300}}
     at = zebra_log_size(r1)
-    edits_ok(r1, with_base(services({"vni": VNI, "rd": {"auto-index": index}}), BASE))
+    edits_ok(r1, with_base(services({"vni": VNI, "rd": rd}, 300), BASE))
     expect(
         rds_are("EAD-EVI of r1", lambda: ead_evi_rds(tgen), []),
         "the EAD per EVI route stays under the RD bd100 lost",
@@ -347,7 +360,7 @@ def test_conflict_withdraws_and_keeps_imports(tgen):
             r1,
             inKernel="True",
             modelReason="RD conflict",
-            rdConflict={"rd": FRAGMENT["rd"], "heldBy": "an ES fragment"},
+            rdConflict={"rd": "10.0.0.1:300", "heldBy": "vpls bd300"},
         ),
         "bd100 not live in RD conflict",
     )
@@ -366,28 +379,58 @@ def test_conflict_withdraws_and_keeps_imports(tgen):
     )
 
 
-def test_blocker_gone_gives_the_index(tgen):
-    """The segment is removed: its fragment gives the index back, bd100
-    gets it with no commit in between, r2 has bd100's RT-3 under the RD
-    of that index and no EAD per EVI route; both MACs stay."""
+def test_takes_the_number_of_the_segment(tgen):
+    """bd100's rd auto-index is the number of the segment's fragment: r2 has
+    bd100's RT-3 and EAD per EVI route under that RD, the segment's EAD per
+    ES route under another one of r1 alone; both MACs stay."""
     r1 = tgen.gears["r1"]
-    config(r1, "configure terminal\ninterface hostbond1\nno evpn mh es-id 1\n")
+    index = int(FRAGMENT["rd"].split(":")[1])
+    edits_ok(r1, with_base(services({"vni": VNI, "rd": {"auto-index": index}}), BASE))
     expect(
         rds_are("RT-3 of r1", lambda: rt3_rds(tgen), [FRAGMENT["rd"]]),
-        "bd100 does not originate under the freed index",
+        "bd100 does not originate under the segment's number",
         count=90,
     )
-    expect(vni_has(r1, inKernel="True", modelReason="none"), "bd100 still blocked")
+    expect(vni_has(r1, inKernel="True", modelReason="none"), "bd100 blocked")
     expect(
-        rds_are("EAD-EVI of r1", lambda: ead_evi_rds(tgen), []),
-        "an EAD per EVI route without the segment",
+        rds_are("EAD-EVI of r1", lambda: ead_evi_rds(tgen), [FRAGMENT["rd"]]),
+        "the EAD per EVI route is not under bd100's RD",
+    )
+
+    def moved():
+        rds = ead_es_rds(tgen)
+        if rds is None:
+            return "no answer of r2's bgpd"
+        if len(rds) != 1 or rds[0] == FRAGMENT["rd"]:
+            return "EAD per ES route of the segment under %s" % rds
+        return None
+
+    expect(moved, "the segment did not give its number to bd100")
+    for mac in (MAC1, MAC2):
+        expect(zebra_mac_remote(r1, mac), "r1 lost r2's %s" % mac)
+
+
+def test_segment_removed(tgen):
+    """The segment is removed: bd100 keeps its number, r2 has its RT-3 under
+    it and no EAD route of r1; both MACs stay."""
+    r1 = tgen.gears["r1"]
+    config(r1, "configure terminal\ninterface hostbond1\nno evpn mh es-id 1\n")
+    for what, get in (("EAD-EVI", ead_evi_rds), ("EAD per ES", ead_es_rds)):
+        expect(
+            rds_are("%s of r1" % what, lambda get=get: get(tgen), []),
+            "an %s route without the segment" % what,
+            count=90,
+        )
+    expect(
+        rds_are("RT-3 of r1", lambda: rt3_rds(tgen), [FRAGMENT["rd"]]),
+        "bd100 left its number with the segment",
     )
     for mac in (MAC1, MAC2):
         expect(zebra_mac_remote(r1, mac), "r1 lost r2's %s" % mac)
 
 
 def test_rd_back_to_the_vni(tgen):
-    """bd100's rd removed: it claims 100 again and originates under
+    """bd100's rd removed: it has 100 again and originates under
     10.0.0.1:100 alone; both MACs stay."""
     r1 = tgen.gears["r1"]
     edits_ok(r1, with_base(services({"vni": VNI}), BASE))
