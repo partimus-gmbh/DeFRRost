@@ -301,6 +301,7 @@ static void has_vlan(bool has)
 	zif->l2info.br.bridge.vlan_aware = has;
 	zif = vx->info;
 	zif->l2info.vxl.vni_info.vni.access_vlan = has ? 10 : 0;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 }
 
 /* The routes of a peer give its router MAC, behind the VTEP */
@@ -405,6 +406,7 @@ int main(int argc, char **argv)
 	zif = vx->info;
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	zif->l2info.vxl.vni_info.vni.vni = 300;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	in_bridge(true);
 	has_vlan(true);
 	lives(vx);

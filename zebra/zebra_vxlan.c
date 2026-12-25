@@ -994,8 +994,6 @@ static int zvni_map_to_svi_ns(struct interface *tmp_if, void *_in_param)
 
 	assert(in_param);
 
-	/* TODO: Optimize with a hash. */
-
 	/* Check oper status of the SVI. */
 	if (!tmp_if || !if_is_operative(tmp_if))
 		goto done;
@@ -1041,7 +1039,8 @@ struct interface *zvni_map_to_svi(vlanid_t vid, struct interface *br_if)
 	in_param.br_if = br_if;
 
 	/* Identify corresponding VLAN interface. */
-	zebra_ns_ifp_walk_all(zvni_map_to_svi_ns, &in_param);
+	if (vid)
+		zebra_l2_uppers_walk(br_if->ifindex, vid, zvni_map_to_svi_ns, &in_param);
 
 	return in_param.ret_ifp;
 }
@@ -5009,7 +5008,7 @@ static void zevpn_replay_ipvrf(const struct zapi_evpn_name *name)
 	struct zebra_l3vni *zl3vni = zl3vni_of_name(name);
 
 	if (zl3vni)
-		zevpn_l3_look(zl3vni, true, NULL);
+		zevpn_l3_look(zl3vni, true);
 }
 
 /*

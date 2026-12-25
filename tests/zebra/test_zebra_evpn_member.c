@@ -193,6 +193,7 @@ static void devices_make(void)
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	zif->l2info.vxl.vni_info.vni.vni = BD_VNI;
 	zif->l2info.vxl.vni_info.vni.access_vlan = BD_VLAN;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bridge->ifindex;
 	zebra_l2_port_bridge_set(zif, bridge);
@@ -210,6 +211,7 @@ static struct interface *svi_new(vrf_id_t vrf_id)
 	zif->link = bridge;
 	zif->link_ifindex = bridge->ifindex;
 	zif->l2info.vl.vid = BD_VLAN;
+	zebra_l2_upper_set(zif);
 	SET_FLAG(svi->status, ZEBRA_INTERFACE_ACTIVE);
 	svi->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
 	assert(if_is_operative(svi));
@@ -524,6 +526,7 @@ static struct interface *l3_svi_new(const char *name, vlanid_t vid, vrf_id_t vrf
 	zif->link = bridge;
 	zif->link_ifindex = bridge->ifindex;
 	zif->l2info.vl.vid = vid;
+	zebra_l2_upper_set(zif);
 	svi->hw_addr[0] = 0x02;
 	svi->hw_addr[5] = vid;
 	svi->hw_addr_len = ETH_ALEN;
@@ -1538,6 +1541,7 @@ static void readdressed_rows(void)
 	zif = vrr->info;
 	zif->link = red_l3svi;
 	zif->link_ifindex = red_l3svi->ifindex;
+	zebra_l2_upper_set(zif);
 	vrr->hw_addr[0] = 0x02;
 	vrr->hw_addr[5] = 0x99;
 	vrr->hw_addr_len = ETH_ALEN;
@@ -1777,8 +1781,8 @@ static void default_vrf_rows(void)
 
 	vxlan_new("vx-l3", false, DFLT_L3VNI, L3_VLAN);
 	svi = dev_new("svi-l3", ZEBRA_IF_VLAN, VRF_DEFAULT);
-	((struct zebra_if *)svi->info)->link = bridge;
 	((struct zebra_if *)svi->info)->l2info.vl.vid = L3_VLAN;
+	zebra_if_update_link(svi, bridge->ifindex);
 	set_up(svi, false);
 	declare_json("{\"frr-vrf:vrf\":[" DEFAULT_L3_JSON
 		     "],\"frr-services:services\":{\"domain\":[" DOMAIN_JSON "]}}");

@@ -542,6 +542,7 @@ static struct interface *vxlan_new(const char *name, vni_t vni)
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	zif->l2info.vxl.vni_info.vni.vni = vni;
 	zif->l2info.vxl.vni_info.vni.access_vlan = 10;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = br->ifindex;
 	zebra_l2_port_bridge_set(zif, br);
@@ -2319,6 +2320,7 @@ static void vni_has_vlan(vlanid_t vlan)
 
 	zebra_evpn_vl_vxl_deref(br_vlan, 100, zif);
 	zif->l2info.vxl.vni_info.vni.access_vlan = vlan;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	zebra_evpn_vl_vxl_ref(vlan, 100, zif);
 	zfdb_br_kick_vlan(br, br_vlan);
 	zfdb_dev_kick_instance(evpn->binding, vx);
@@ -2573,9 +2575,9 @@ static void br_second_vni(void)
 	zebra_evpn_vl_vxl_ref(10, 100, vx->info);
 	vlan_leaves_twice(10, first->info);
 	zfdb_dev_kick_instance(evpn->binding, vx);
+	walks = 0;
 	row_told(access_port, "learned");
 	check_br("a host in a VLAN that another VNI has left", "", "p1", "none");
-	walks = 0;
 	row_told(access_port, "gone");
 	check_br("it ages where another VNI has left", "", "none", "none");
 	row_told(access_port, "learned");
@@ -2584,8 +2586,8 @@ static void br_second_vni(void)
 
 	/* most VLANs without a VNI have no instance, and many hosts */
 	br_vlan = 40;
-	row_told(access_port, "learned");
 	walks = 0;
+	row_told(access_port, "learned");
 	row_told(access_port, "gone");
 	row_told(access_port, "learned");
 	holds("nor one in a VLAN without an instance", !walks);
@@ -3256,8 +3258,10 @@ static struct interface *single_new(void)
 	struct zebra_if *zif = ifp->info;
 	struct hash *table = zebra_vxlan_vni_table_create();
 
-	for (unsigned int i = 0; i < array_size(vnis); i++)
+	for (unsigned int i = 0; i < array_size(vnis); i++) {
 		(void)hash_get(table, &vnis[i], zebra_vxlan_vni_alloc);
+		zebra_vxlan_if_vni_written(zif, &vnis[i]);
+	}
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_SVD;
 	zif->l2info.vxl.vni_info.vni_table = table;
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
@@ -3461,6 +3465,7 @@ static void vlan_there(bool there)
 	zif->l2info.br.bridge.vlan_aware = !there;
 	zif = vx->info;
 	zif->l2info.vxl.vni_info.vni.access_vlan = there ? 10 : 0;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	no_vlan = !there;
 }
 

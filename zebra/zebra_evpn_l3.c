@@ -35,7 +35,6 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_vxlan_private.h"
 
-DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_L3_ROUND, "L3VNI looks of one event");
 
 /*
  * An instance of the set. vrf is the object elem.vrf names, safe to follow
@@ -207,23 +206,9 @@ static void zevpn_l3_member_add(struct zebra_evpn *zevpn, void *arg)
 
 /* ---- the look ---- */
 
-/* From here on a round reads the interfaces once */
-#define ROUND_FEW 8
-
-/* A VLAN device and the bridge it is on */
-struct vlan_dev {
-	ifindex_t bridge;
-	struct zevpn_l3_vlan_if dev;
-};
-
-struct zevpn_l3_round {
-	/* of all instances: the devices with a VNI, by VNI, and what can be an SVI or on one */
-	bool all;
-	struct zevpn_l2_carrier *carriers;
-	/* by bridge and VLAN (darr), and by the device they are on (darr) */
-	struct vlan_dev *vlan_devs;
-	struct zevpn_l3_macvlan_if *macvlan_devs;
-	/* what the facts of the instance in hand point to (darr) */
+/* What can be the SVI of an instance, and the MAC-VLANs on that: its facts point to it (darr) */
+struct l3_svis {
+	const struct interface *bridge;
 	struct zevpn_l3_vlan_if *vlan_ifs;
 	struct zevpn_l3_macvlan_if *macvlan_ifs;
 };
@@ -262,171 +247,33 @@ static struct zevpn_l3_macvlan_if macvlan_if_of(struct interface *ifp)
 	};
 }
 
-static int round_take(struct interface *ifp, void *arg)
+static int macvlan_take(struct interface *ifp, void *arg)
 {
-	struct zevpn_l3_round *round = arg;
-	const struct zebra_if *zif = ifp->info;
+	struct l3_svis *svis = arg;
 
-	if (!zif || !zif->link)
-		return ZNS_WALK_CONTINUE;
-	if (zif->zif_type == ZEBRA_IF_VLAN)
-		*darr_append(round->vlan_devs) = (struct vlan_dev){
-			.bridge = zif->link->ifindex,
-			.dev = vlan_if_of(ifp),
-		};
-	else if (zif->zif_type == ZEBRA_IF_MACVLAN)
-		*darr_append(round->macvlan_devs) = macvlan_if_of(ifp);
+	if (IS_ZEBRA_IF_MACVLAN(ifp) && ((const struct zebra_if *)ifp->info)->link)
+		*darr_append(svis->macvlan_ifs) = macvlan_if_of(ifp);
 	return ZNS_WALK_CONTINUE;
 }
 
-static int vlan_dev_cmp(const void *a, const void *b)
+static int vlan_take(struct interface *ifp, void *arg)
 {
-	const struct vlan_dev *x = a, *y = b;
+	struct l3_svis *svis = arg;
 
-	return numcmp(x->bridge, y->bridge) ?: numcmp(x->dev.vlan, y->dev.vlan);
-}
-
-static int macvlan_dev_cmp(const void *a, const void *b)
-{
-	const struct zevpn_l3_macvlan_if *x = a, *y = b;
-
-	return numcmp(x->lower, y->lower);
-}
-
-/* The first of the sorted n that is not in front of key */
-static unsigned int first_of(const void *sorted, unsigned int n, size_t size, const void *key,
-			     int (*cmp)(const void *a, const void *b))
-{
-	unsigned int from = 0, to = n;
-
-	while (from < to) {
-		unsigned int mid = from + (to - from) / 2;
-
-		if (cmp((const char *)sorted + mid * size, key) < 0)
-			from = mid + 1;
-		else
-			to = mid;
-	}
-	return from;
-}
-
-struct zevpn_l3_round *zevpn_l3_round_begin(unsigned int looks)
-{
-	struct zevpn_l3_round *round = XCALLOC(MTYPE_ZEVPN_L3_ROUND, sizeof(*round));
-
-	if (looks <= ROUND_FEW)
-		return round;
-	round->all = true;
-	round->carriers = zebra_vxlan_carriers_all();
-	zebra_ns_ifp_walk_all(round_take, round);
-	if (darr_len(round->vlan_devs))
-		qsort(round->vlan_devs, darr_len(round->vlan_devs), sizeof(*round->vlan_devs),
-		      vlan_dev_cmp);
-	if (darr_len(round->macvlan_devs))
-		qsort(round->macvlan_devs, darr_len(round->macvlan_devs),
-		      sizeof(*round->macvlan_devs), macvlan_dev_cmp);
-	return round;
-}
-
-void zevpn_l3_round_end(struct zevpn_l3_round **round)
-{
-	darr_free((*round)->carriers);
-	darr_free((*round)->vlan_devs);
-	darr_free((*round)->macvlan_devs);
-	darr_free((*round)->vlan_ifs);
-	darr_free((*round)->macvlan_ifs);
-	XFREE(MTYPE_ZEVPN_L3_ROUND, *round);
-}
-
-/* The one device that has the VNI, NULL if there is none or if it is not alone */
-static struct interface *carrier_find(const struct zevpn_l3_round *round, vni_t vni,
-				      unsigned int *count)
-{
-	const struct zevpn_l2_carrier *carrier;
-	struct zebra_vni_carriers found;
-
-	if (round->all) {
-		carrier = zevpn_l2_carrier_find(round->carriers, darr_len(round->carriers), vni);
-		*count = !carrier || carrier->kind == ZEVPN_L2_CARRIER_NONE ? 0
-			 : carrier->kind == ZEVPN_L2_CARRIER_SEVERAL	    ? 2
-									    : 1;
-		if (*count != 1)
-			return NULL;
-		if (carrier->device)
-			return (struct interface *)carrier->device;
-	}
-	/* a device whose link is away is not named there */
-	zebra_vxlan_vni_carriers(vni, NULL, &found);
-	*count = found.count;
-	return found.count == 1 ? found.ifp[0] : NULL;
-}
-
-struct svi_search {
-	struct zevpn_l3_round *round;
-	const struct interface *bridge;
-	vlanid_t vlan;
-};
-
-/* The same for one bridge and VLAN: its VLAN devices, and the MAC-VLANs on them or on it */
-static int svi_take(struct interface *ifp, void *arg)
-{
-	const struct svi_search *search = arg;
-	const struct zebra_if *zif = ifp->info, *on;
-
-	if (!zif || !zif->link)
+	if (!IS_ZEBRA_IF_VLAN(ifp) || ((const struct zebra_if *)ifp->info)->link != svis->bridge)
 		return ZNS_WALK_CONTINUE;
-	if (zif->zif_type == ZEBRA_IF_VLAN) {
-		if (zif->link == search->bridge && zif->l2info.vl.vid == search->vlan)
-			*darr_append(search->round->vlan_ifs) = vlan_if_of(ifp);
-		return ZNS_WALK_CONTINUE;
-	}
-	if (zif->zif_type != ZEBRA_IF_MACVLAN)
-		return ZNS_WALK_CONTINUE;
-	on = zif->link->info;
-	if (zif->link == search->bridge ||
-	    (on && on->zif_type == ZEBRA_IF_VLAN && on->link == search->bridge &&
-	     on->l2info.vl.vid == search->vlan))
-		*darr_append(search->round->macvlan_ifs) = macvlan_if_of(ifp);
+	*darr_append(svis->vlan_ifs) = vlan_if_of(ifp);
+	zebra_l2_uppers_walk(ifp->ifindex, 0, macvlan_take, svis);
 	return ZNS_WALK_CONTINUE;
-}
-
-static void macvlans_on(struct zevpn_l3_round *round, ifindex_t lower)
-{
-	const struct zevpn_l3_macvlan_if key = { .lower = lower };
-	unsigned int n = darr_len(round->macvlan_devs);
-
-	for (unsigned int i = first_of(round->macvlan_devs, n, sizeof(key), &key, macvlan_dev_cmp);
-	     i < n && round->macvlan_devs[i].lower == lower; i++)
-		*darr_append(round->macvlan_ifs) = round->macvlan_devs[i];
-}
-
-/* What can be the SVI of the VLAN on the bridge, and the MAC-VLANs on that */
-static void svis_find(struct zevpn_l3_round *round, struct interface *bridge, vlanid_t vlan)
-{
-	struct svi_search search = { .round = round, .bridge = bridge, .vlan = vlan };
-	const struct vlan_dev key = { .bridge = bridge->ifindex, .dev.vlan = vlan };
-	unsigned int n = darr_len(round->vlan_devs);
-
-	if (!round->all) {
-		zebra_ns_ifp_walk_all(svi_take, &search);
-		return;
-	}
-	macvlans_on(round, bridge->ifindex);
-	for (unsigned int i = first_of(round->vlan_devs, n, sizeof(key), &key, vlan_dev_cmp);
-	     i < n && !vlan_dev_cmp(&round->vlan_devs[i], &key); i++) {
-		*darr_append(round->vlan_ifs) = round->vlan_devs[i].dev;
-		macvlans_on(round, round->vlan_devs[i].dev.id.ifindex);
-	}
 }
 
 /*
  * What zebra has of the instance's VNI now, and of the interfaces it can stand
- * on, for zevpn_l3_decide(). It holds until the next one of the round. This is
- * the one place that accepts a device for an L3 instance: a reason why it is not
- * fit is a fact here and a word there.
+ * on, for zevpn_l3_decide(). It holds as long as svis. This is the one place
+ * that accepts a device for an L3 instance: a reason why it is not fit is a fact
+ * here and a word there.
  */
-static struct zevpn_l3_facts zevpn_l3_facts(const struct zebra_l3vni *zl3vni,
-					    struct zevpn_l3_round *round)
+static struct zevpn_l3_facts zevpn_l3_facts(const struct zebra_l3vni *zl3vni, struct l3_svis *svis)
 {
 	struct zevpn_l3_facts f = {
 		.evpn = is_evpn_enabled(),
@@ -434,20 +281,21 @@ static struct zevpn_l3_facts zevpn_l3_facts(const struct zebra_l3vni *zl3vni,
 		/* the bound VRF is the one its id leads to */
 		.tenant = zl3vni->vrf_id == VRF_UNKNOWN ? NULL : vrf_lookup_by_id(zl3vni->vrf_id),
 	};
+	struct zebra_vni_carriers carriers;
 	const struct zebra_vxlan_vni *vnip;
 	struct interface *vxlan, *bridge;
 	const struct zebra_if *zif;
 
-	darr_reset(round->vlan_ifs);
-	darr_reset(round->macvlan_ifs);
 	if (!f.tenant)
 		return f;
-	vxlan = carrier_find(round, zl3vni->vni, &f.carriers);
-	if (!vxlan)
+	zebra_vxlan_vni_carriers(zl3vni->vni, NULL, &carriers);
+	f.carriers = carriers.count;
+	if (carriers.count != 1)
 		return f;
 
+	vxlan = carriers.ifp[0];
+	vnip = carriers.vnip[0];
 	zif = vxlan->info;
-	vnip = zebra_vxlan_if_vni_find(zif, zl3vni->vni);
 	f.vxlan.id = if_id(vxlan);
 	f.vxlan.up = if_is_operative(vxlan);
 	f.vxlan.link_other_ns = zevpn_dev_link_is_away(vxlan);
@@ -462,11 +310,13 @@ static struct zevpn_l3_facts zevpn_l3_facts(const struct zebra_l3vni *zl3vni,
 	f.bridge.filters = IS_ZEBRA_IF_BRIDGE_VLAN_AWARE((const struct zebra_if *)bridge->info);
 	f.bridge.up = if_is_operative(bridge);
 	f.bridge.vrf = bridge->vrf;
-	svis_find(round, bridge, f.vxlan.vlan);
-	f.vlan_ifs = round->vlan_ifs;
-	f.n_vlan_ifs = darr_len(round->vlan_ifs);
-	f.macvlan_ifs = round->macvlan_ifs;
-	f.n_macvlan_ifs = darr_len(round->macvlan_ifs);
+	svis->bridge = bridge;
+	zebra_l2_uppers_walk(bridge->ifindex, f.vxlan.vlan, vlan_take, svis);
+	zebra_l2_uppers_walk(bridge->ifindex, 0, macvlan_take, svis);
+	f.vlan_ifs = svis->vlan_ifs;
+	f.n_vlan_ifs = darr_len(svis->vlan_ifs);
+	f.macvlan_ifs = svis->macvlan_ifs;
+	f.n_macvlan_ifs = darr_len(svis->macvlan_ifs);
 	return f;
 }
 
@@ -476,9 +326,10 @@ static struct interface *if_of(struct zevpn_l3_if id)
 }
 
 static struct zevpn_l3_stand stand_now(const struct zebra_l3vni *zl3vni,
-				       struct zevpn_l3_round *round, struct zevpn_l3_devices *devs)
+				       struct zevpn_l3_devices *devs)
 {
-	const struct zevpn_l3_facts facts = zevpn_l3_facts(zl3vni, round);
+	struct l3_svis svis = {};
+	const struct zevpn_l3_facts facts = zevpn_l3_facts(zl3vni, &svis);
 	struct zevpn_l3_stand now = { .place = zevpn_l3_decide(&facts) };
 	const struct zevpn_l3_place *place = &now.place;
 
@@ -497,6 +348,8 @@ static struct zevpn_l3_stand stand_now(const struct zebra_l3vni *zl3vni,
 		now.svi_vrf = devs->svi->vrf;
 		memcpy(&now.svi_mac, devs->svi->hw_addr, ETH_ALEN);
 	}
+	darr_free(svis.vlan_ifs);
+	darr_free(svis.macvlan_ifs);
 	return now;
 }
 
@@ -534,14 +387,13 @@ static void stand_log(const struct zebra_l3vni *zl3vni)
 		 b->mac_vlan_if ? b->mac_vlan_if->name : "NIL");
 }
 
-void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked, struct zevpn_l3_round *round)
+void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked)
 {
-	struct zevpn_l3_round *own = round ? NULL : zevpn_l3_round_begin(1);
 	const struct zevpn_binding *b = zl3vni->binding;
 	const struct zevpn_l3_stand held = zl3vni->held;
 	const struct interface *before = b->vxlan_if;
 	struct zevpn_l3_devices devs;
-	struct zevpn_l3_stand now = stand_now(zl3vni, round ? round : own, &devs);
+	struct zevpn_l3_stand now = stand_now(zl3vni, &devs);
 	struct zevpn_l3_moves moves = zevpn_l3_moves(&held, &now);
 	enum zevpn_l3_word *word = &zl3vni->held.place.word;
 
@@ -582,8 +434,6 @@ void zevpn_l3_look(struct zebra_l3vni *zl3vni, bool asked, struct zevpn_l3_round
 	zl3vni_tell(zl3vni, asked);
 	if (moves.offer && (devs.vxlan || before))
 		zebra_nhg_svd_changed(devs.vxlan ? devs.vxlan : before);
-	if (own)
-		zevpn_l3_round_end(&own);
 }
 
 void zevpn_l3_let_go(struct zebra_l3vni *zl3vni, const struct interface *ifp)
@@ -678,7 +528,7 @@ static void zevpn_l3_loss(struct zevpn_l3_item *item)
 	item->elem.vrf = (struct zevpn_vrf_ref){};
 	item->elem.selection = (struct zevpn_vrf_ref){};
 	/* every loss is told in front of every gain: bgpd takes an L3VNI for one VRF alone */
-	zevpn_l3_look(zl3vni, false, NULL);
+	zevpn_l3_look(zl3vni, false);
 }
 
 static void zevpn_l3_make(const struct zevpn_l3_action *act)
