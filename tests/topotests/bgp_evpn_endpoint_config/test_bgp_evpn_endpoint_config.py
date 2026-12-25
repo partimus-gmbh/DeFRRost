@@ -475,7 +475,7 @@ def test_instance_serves_on_any_device(data, record, announced):
 
 def _bd100_gone(pe1, pe2, h1, h2):
     return (
-        _vni(pe1, 100, "vtepIp"),
+        _vni(pe1, 100, "state", "downReason"),
         _next_hops(pe2, 2, HOST_MAC["h1"]),
         _next_hops(pe2, 3, "[%s]" % SOURCE[100]),
         [r.get("dst") for r in _fdb(pe2, "vx100", ZERO_MAC)],
@@ -496,7 +496,7 @@ def test_bridge_domain_of_a_refused_device():
     beside the refused one it is one of two carriers"""
     pe1, pe2, h1, h2 = _gears()
     want = (
-        (None,),
+        ("Down", "link-other-namespace"),
         [],
         [],
         [],
@@ -520,9 +520,7 @@ def test_bridge_domain_of_a_refused_device():
             )
         finally:
             pe1.cmd_raises("ip link del vx100c")
-        _expect(
-            functools.partial(_vni, pe1, 100, "vtepIp"), (None,), "bd100 refused again"
-        )
+        _expect_down(100, "link-other-namespace")
 
 
 def test_l3vni_of_a_refused_device():
@@ -532,7 +530,7 @@ def test_l3vni_of_a_refused_device():
 
     def lost():
         return (
-            _vni(pe1, 500, "state", "vxlanIntf"),
+            _vni(pe1, 500, "state", "downReason"),
             _next_hops(pe2, 5, NETWORK["pe1"]),
             _red_route(pe1, NETWORK["pe2"]),
             _next_hops(pe2, 2, HOST_MAC["h1"]),
@@ -545,7 +543,7 @@ def test_l3vni_of_a_refused_device():
         )
 
     want = (
-        ("Down", "None"),
+        ("Down", "link-other-namespace"),
         [],
         [],
         [SOURCE[100]],
@@ -612,12 +610,12 @@ def test_refused_device_is_shown():
     pe1 = _gears()[0]
     with _replaced(100) as name:
         _expect(lambda: _device(pe1, name).get("name"), name, "zebra has the device")
-        _expect(functools.partial(_vni, pe1, 100, "vtepIp"), (None,), "bd100 refused")
         _expect(
-            functools.partial(_vni, pe1, 100, "vni", "state", "downReason"),
-            (100, "Down", "link-other-namespace"),
+            functools.partial(
+                _vni, pe1, 100, "vni", "state", "downReason", "vxlanInterface"
+            ),
+            (100, "Down", "link-other-namespace", name),
             "bd100 with its refused device",
-            count=10,
         )
 
 
@@ -831,17 +829,14 @@ def test_graceful_start_removes_old_rows(vni, refused):
     _expect_served("before zebra stops")
     replaced = contextlib.nullcontext("vx%d" % vni)
     beside = contextlib.nullcontext()
+    reason = "link-other-namespace" if refused == "link" else "endpoint-address"
     if refused == "link":
         replaced = _replaced(vni)
     elif refused:
         beside = _endpoints({"a": ("10.0.0.77", 4789)}, {vni: "a"})
     with beside, replaced as name:
-        if refused == "endpoint":
-            _expect_down(vni, "endpoint-address")
-        elif refused:
-            state = "state" if vni == 500 else "vtepIp"
-            want = "Down" if vni == 500 else None
-            _expect(functools.partial(_vni, pe1, vni, state), (want,), "refused")
+        if refused:
+            _expect_down(vni, reason)
         try:
             with _zebra_away(pe1, "-K10"):
                 pe1.cmd_raises(
@@ -871,8 +866,8 @@ def test_graceful_start_removes_old_rows(vni, refused):
             pe1.run("bridge fdb del %s dev %s dst %s self" % (ZERO_MAC, name, OLD_VTEP))
             with _zebra_away(pe1):
                 pass
-            if refused == "endpoint":
-                _expect_down(vni, "endpoint-address")
+            if refused:
+                _expect_down(vni, reason)
     _expect_served("after zebra started as before")
 
 

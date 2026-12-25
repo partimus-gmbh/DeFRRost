@@ -830,7 +830,7 @@ static void device_rows(void)
 	check_told("devices: made again, it starts", first, "end 101, start 101");
 }
 
-/* A device whose link is in another namespace carries the VNI and is not used. */
+/* A device whose link is in another namespace is the instance's, which does not serve there. */
 static void device_foreign_rows(void)
 {
 	struct interface *vx, *own;
@@ -841,11 +841,11 @@ static void device_foreign_rows(void)
 	first = sent_count();
 	vx = vxlan_new("vx101", 101, 11, true);
 	declare(BD("bd1", "101") "," BD("bd2", "102"));
-	check_held("foreign: no instance on it", "101 none; 102 none");
+	check_held("foreign: an instance has it", "101 0 MACs, 0 VTEPs; 102 none");
 	own = vxlan_new("vx101b", 101, 21, false);
-	check_held("foreign: nor beside one of its own", "101 none; 102 none");
+	check_held("foreign: none beside one of its own", "101 none; 102 none");
 	vxlan_free(own);
-	check_held("foreign: nor when that one goes", "101 none; 102 none");
+	check_held("foreign: again when that one goes", "101 0 MACs, 0 VTEPs; 102 none");
 	check_told("foreign: nothing is told", first, "");
 	own = vxlan_new("vx101b", 101, 21, false);
 	vxlan_free(vx);

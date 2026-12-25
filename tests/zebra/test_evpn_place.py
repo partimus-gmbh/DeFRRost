@@ -98,6 +98,8 @@ CASES = [
     "fault: a look runs before a message is applied to its end",
     "fault: the source that waits for the bridge is told with an endpoint",
     "fault: a device that is not the endpoint's is none",
+    "fault: a device with its link in another namespace is none",
+    "fault: rows are written on a device that may not be used",
     "fault: nobody is looked at behind another endpoint",
 ]
 
