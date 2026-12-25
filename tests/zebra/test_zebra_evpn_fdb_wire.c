@@ -271,17 +271,24 @@ static const char *mac_text(const struct zfdb_key *key)
 }
 
 __typeof__(dplane_tagged_enqueue) __wrap_dplane_tagged_enqueue;
-__typeof__(dplane_nh_fdb_del) __wrap_dplane_nh_fdb_del;
-__typeof__(dplane_nh_fdb_add) __wrap_dplane_nh_fdb_add;
-__typeof__(dplane_nhg_fdb_add) __wrap_dplane_nhg_fdb_add;
 
 /* What is asked for the rows of neighbors is no matter of the cases here */
 static struct dplane_ctx_list_head neighbors_asked;
+/* Nor is each request for a next hop or a group one of a row */
+static struct dplane_ctx_list_head things_asked;
+
+static void thing_asked(const struct dplane_nh_fdb_set *set);
 
 void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
 	if (dplane_ctx_get_op(*ctx) == DPLANE_OP_NEIGH_SET) {
 		dplane_ctx_enqueue_tail(&neighbors_asked, *ctx);
+		*ctx = NULL;
+		return;
+	}
+	if (dplane_ctx_get_op(*ctx) == DPLANE_OP_NH_FDB_SET) {
+		thing_asked(dplane_ctx_get_nh_fdb_set(*ctx));
+		dplane_ctx_enqueue_tail(&things_asked, *ctx);
 		*ctx = NULL;
 		return;
 	}
@@ -301,31 +308,6 @@ void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 	*ctx = NULL;
 }
 
-enum zebra_dplane_result __wrap_dplane_nh_fdb_add(uint32_t nh_id, const struct ipaddr *vtep_ip)
-{
-	unsigned int at = fdb_nh_of(0);
-
-	fdb_nhs[at].id = nh_id;
-	fdb_nhs[at].last = ntohl(vtep_ip->ipaddr_v4.s_addr) & 0xff;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_nhg_fdb_add(uint32_t nhg_id, uint32_t nh_cnt,
-						   const struct nh_grp *nh_ids)
-{
-	unsigned int at = fdb_nh_of(nhg_id);
-
-	if (fdb_nhs[at].id != nhg_id)
-		at = fdb_nh_of(0);
-	fdb_nhs[at].id = nhg_id;
-	fdb_nhs[at].n = nh_cnt;
-	for (uint32_t i = 0; i < nh_cnt; i++)
-		fdb_nhs[at].members[i] = nh_ids[i].id;
-	if (names_groups)
-		op("group to %s", group_text(nhg_id));
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
 /* The kernel ends a group with its last nexthop, and the rows that name it */
 static void fdb_nh_ends(uint32_t nh_id)
 {
@@ -342,12 +324,45 @@ static void fdb_nh_ends(uint32_t nh_id)
 		memset(&fdb_nhs[at], 0, sizeof(fdb_nhs[at]));
 }
 
-enum zebra_dplane_result __wrap_dplane_nh_fdb_del(uint32_t nh_id)
+static void thing_asked(const struct dplane_nh_fdb_set *set)
 {
-	fdb_nh_ends(nh_id);
-	if (zebra_evpn_mh_is_fdb_nh(nh_id) && CHECK_FLAG(nh_id, EVPN_NHG_ID_TYPE_BIT))
-		op("group ends");
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
+	const struct znh_wish *wish = &set->op.wish;
+	unsigned int at = fdb_nh_of(set->number);
+
+	if (wish->what == ZNH_NONE) {
+		fdb_nh_ends(set->number);
+		if (set->op.kind == ZNH_GROUP)
+			op("group ends");
+		return;
+	}
+	if (fdb_nhs[at].id != set->number)
+		at = fdb_nh_of(0);
+	fdb_nhs[at].id = set->number;
+	fdb_nhs[at].last = ntohl(wish->gateway.ipaddr_v4.s_addr) & 0xff;
+	fdb_nhs[at].n = wish->n;
+	memcpy(fdb_nhs[at].members, wish->members, wish->n * sizeof(wish->members[0]));
+	if (names_groups && wish->what == ZNH_GROUP)
+		op("group to %s", group_text(set->number));
+}
+
+static void things_answered(void)
+{
+	size_t n = dplane_ctx_queue_count(&things_asked);
+
+	while (n--) {
+		struct zebra_dplane_ctx *ctx = dplane_ctx_dequeue(&things_asked);
+		struct znh_operation *op = &dplane_ctx_get_nh_fdb_set(ctx)->op;
+
+		op->result.outcome = op->wish.what == ZNH_NONE ? ZNH_ENDED : ZNH_STANDS;
+		zevpn_req_route(ctx);
+		dplane_ctx_fini(&ctx);
+	}
+}
+
+/* Something waits for its answer */
+static bool open_asked(void)
+{
+	return n_asked || dplane_ctx_queue_count(&things_asked);
 }
 
 __typeof__(zsvc_vni_default_gateway_as_static) __wrap_zsvc_vni_default_gateway_as_static;
@@ -452,6 +467,8 @@ static void answer(void)
 
 	while ((neighbor = dplane_ctx_dequeue(&neighbors_asked)))
 		fdb_answer(&neighbor);
+	things_answered();
+	n = n_asked;
 	/* an answer can bring the next operation at once */
 	memcpy(now, asked, n * sizeof(now[0]));
 	n_asked = 0;
@@ -494,7 +511,7 @@ static void check(const char *name, const char *want_ops, const char *want_row,
 
 	/* a refusal of the device's row sends the bridge's once more */
 	work();
-	for (i = 0; i < 3 && n_asked; i++) {
+	for (i = 0; i < 4 && open_asked(); i++) {
 		answer();
 		work();
 	}
@@ -863,8 +880,8 @@ static void one_change(void)
 	/* no VTEP counts for it any more, the group is there */
 	UNSET_FLAG(mac()->es->flags, ZEBRA_EVPNES_REMOTE);
 	route(7, 0, zero_esi);
-	check("the row leaves the group before it ends",
-	      "dev .7, br net, group ends, dev .7, br net", ".7", "settled");
+	check("the row leaves the group before it ends", "dev .7, br net, group ends", ".7",
+	      "settled");
 	route_goes();
 	check("the last route goes", "br none, dev none", "none", "none");
 
@@ -874,8 +891,7 @@ static void one_change(void)
 	UNSET_FLAG(mac()->es->flags, ZEBRA_EVPNES_REMOTE);
 	/* all that is due is sent in the middle, when it has no segment and still an address */
 	zebra_evpn_mac_del(evpn, mac());
-	check("the segment ends with the MAC", "dev .7, br net, group ends, br none, dev none",
-	      "none", "none");
+	check("the segment ends with the MAC", "br none, dev none, group ends", "none", "none");
 }
 
 static void default_gateway(void)
@@ -1242,11 +1258,9 @@ static void both_in_turns(void)
 	answer();
 	many_hosts(0, false);
 	segment_vtep(&far, 7, false);
-	result("turns: only the rows of a group go in front of its end", n_asked == 2);
-	result("turns: the bridge's row that leads there goes first",
-	       n_asked == 2 && dplane_ctx_get_op(asked[0]) == DPLANE_OP_FDB_BR_SET &&
-		       dplane_ctx_get_op(asked[1]) == DPLANE_OP_FDB_DEV_SET);
 	work();
+	result("turns: a group whose rows wait for their turn does not end",
+	       !dplane_ctx_queue_count(&things_asked));
 	result("turns: the others wait for their turn",
 	       n_asked > ZFDB_OUT_MAX - ZFDB_OUT_EACH && n_asked <= ZFDB_OUT_MAX);
 	route_goes();
@@ -2118,7 +2132,7 @@ static unsigned int fdb_nh_count(bool groups)
 static void settle(void)
 {
 	work();
-	for (unsigned int i = 0; i < 4 && n_asked; i++) {
+	for (unsigned int i = 0; i < 5 && open_asked(); i++) {
 		answer();
 		work();
 	}
@@ -2166,8 +2180,7 @@ static void one_node_forwards(void)
 	member(&far, 7, true);
 	member(&far, 8, true);
 	said(7, &far);
-	check_goes("a node reports a host",
-		   "group to .7, group to .7 .8, group to .7, dev group, br net", ".7");
+	check_goes("a node reports a host", "group to .7 .8, group to .7, dev group, br net", ".7");
 	said(8, &far);
 	check_goes("the other node reports it", "group to .8, dev group, br net, group ends", ".8");
 	segment_vtep(&far, 8, false);
@@ -2203,7 +2216,7 @@ static void one_node_forwards(void)
 	check_goes("its route goes", "br none, dev none, group ends", "none");
 	segment_vtep(&far, 7, false);
 	segment_vtep(&far, 8, false);
-	check_goes("the segment goes", "group to .8, group ends", "none");
+	check_goes("the segment goes", "group ends", "none");
 
 	said(7, &far);
 	check_goes("a host before the nodes", "br none, dev none", "none");
@@ -2214,8 +2227,7 @@ static void one_node_forwards(void)
 	check_goes("the reporter comes", "group to .7 .8, group to .7", ".7");
 	segment_vtep(&far, 7, false);
 	segment_vtep(&far, 8, false);
-	check_goes("both nodes leave",
-		   "group to .8, group to .8, group ends, br none, dev none, group ends", "none");
+	check_goes("both nodes leave", "group ends, br none, dev none, group ends", "none");
 	withdrawn(7);
 	settle();
 	ops[0] = '\0';
@@ -2243,8 +2255,7 @@ static void own_segment_all_active(void)
 		   "br none, dev none", "none");
 	member(&own, 7, true);
 	member(&own, 8, true);
-	check_goes("the peers are next hops", "group to .7, group to .7 .8, dev group, br net",
-		   ".7 .8");
+	check_goes("the peers are next hops", "group to .7 .8, dev group, br net", ".7 .8");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	zebra_evpn_es_if_oper_state_change(bond->info, true);
 	segment_vtep(&own, 7, false);
@@ -4072,6 +4083,7 @@ int main(int argc, char **argv)
 	nb_init(zrouter.master, modules, array_size(modules), false);
 	zebra_if_init();
 	dplane_ctx_q_init(&neighbors_asked);
+	dplane_ctx_q_init(&things_asked);
 	zebra_dplane_init(no_results);
 	zebra_rib_init();
 	dplane_set_in_queue_limit(UINT32_MAX, true);
@@ -4097,8 +4109,8 @@ int main(int argc, char **argv)
 	evpn->key = (struct zevpn_inst_key){ ZEVPN_INST_L2, "dc", "bd100" };
 	l2_on_vxlan(evpn, vx);
 
-	zfdb_rows_group_ends(1);
-	result("nothing is sent before there is a row", !n_asked);
+	zfdb_rows_take();
+	result("nothing is sent before there is a row", !open_asked());
 
 	one_node_forwards();
 	every_order("every order of four events", 4, EACH_ALONE);

@@ -54,11 +54,6 @@ extern void zfdb_dev_send_first(const struct interface *ifp, vni_t vni, const st
 extern void zfdb_rows_look(void *arg);
 /* One turn, now. The event that is planned does it */
 extern void zfdb_rows_take(void);
-/*
- * The nexthop group is about to end: the kernel drops the rows that name it and
- * says nothing. Those that are to go elsewhere go in front of that.
- */
-extern void zfdb_rows_group_ends(uint32_t group);
 
 /* The object of the MAC's row on the device, NULL if there is none */
 extern const struct zfdb_dev_obj *zfdb_dev_find(const struct interface *ifp, vni_t vni,

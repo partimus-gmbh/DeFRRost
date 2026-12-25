@@ -25,6 +25,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh_wire.h"
+#include "zebra/zebra_evpn_nhg_wire.h"
 #include "zebra/zebra_evpn_own_wire.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
@@ -462,6 +463,7 @@ static const struct zfdb_br_calls calls = {
 	.host_ends = call_host_ends,
 	.refused = call_refused,
 	.ended = call_ended,
+	.names = zebra_evpn_group_named,
 };
 
 static struct zfdb_gw gw_of(const struct zfdb_key *key)

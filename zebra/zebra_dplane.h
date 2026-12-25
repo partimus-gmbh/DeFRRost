@@ -234,9 +234,8 @@ enum dplane_op_e {
 	/* Incoming kernel tunnel (VXLAN VNI filter) events */
 	DPLANE_OP_TUNNEL_NOTIFY,
 
-	/* EVPN-MH FDB (L2) nexthop update */
-	DPLANE_OP_NH_FDB_INSTALL,
-	DPLANE_OP_NH_FDB_DELETE,
+	/* the kernel told of a number of EVPN-MH, or it was read at the start */
+	DPLANE_OP_NH_FDB_NOTIFY,
 
 	/* the VLANs of up to DPLANE_PORT_VLAN_PORTS bridge ports, each read twice */
 	DPLANE_OP_PORT_VLAN_READ,
@@ -787,11 +786,6 @@ const struct nexthop *dplane_ctx_get_nhe_nh(const struct zebra_dplane_ctx *ctx);
 uint16_t dplane_ctx_get_nhe_label_count(const struct zebra_dplane_ctx *ctx);
 const mpls_label_t *dplane_ctx_get_nhe_labels(const struct zebra_dplane_ctx *ctx);
 
-/* Accessors for EVPN-MH FDB (L2) nexthop / nexthop-group information */
-uint32_t dplane_ctx_get_fdb_nh_id(const struct zebra_dplane_ctx *ctx);
-const struct ipaddr *dplane_ctx_get_fdb_nh_vtep_ip(const struct zebra_dplane_ctx *ctx);
-const struct nh_grp *dplane_ctx_get_fdb_nh_grp(const struct zebra_dplane_ctx *ctx);
-uint16_t dplane_ctx_get_fdb_nh_grp_count(const struct zebra_dplane_ctx *ctx);
 
 /* Accessors for LSP information */
 
@@ -1418,16 +1412,20 @@ struct zebra_dplane_ctx *dplane_tagged_nh_fdb_set_ctx(uint32_t number,
 						      uint8_t tag_class, uint32_t tag_id);
 struct dplane_nh_fdb_set *dplane_ctx_get_nh_fdb_set(struct zebra_dplane_ctx *ctx);
 
-/*
- * Enqueue EVPN-MH FDB (L2) nexthop / nexthop-group operations for the
- * dataplane. These program the per-VTEP FDB nexthops and per-ES nexthop
- * groups used for EVPN multihoming fast failover.
- */
-enum zebra_dplane_result dplane_nh_fdb_add(uint32_t nh_id, const struct ipaddr *vtep_ip);
-enum zebra_dplane_result dplane_nhg_fdb_add(uint32_t nhg_id, uint32_t nh_cnt,
-					    const struct nh_grp *nh_ids);
-/* Deletes are id-only and shared by the single-nexthop and group cases. */
-enum zebra_dplane_result dplane_nh_fdb_del(uint32_t id);
+/* What the kernel says of a number that is zebra's for them, whoever has it */
+struct dplane_nh_fdb_told {
+	uint32_t number;
+	/* the read at the start has found it, else it is a message */
+	bool read;
+	/* it is there, with zebra's protocol */
+	bool of_zebra;
+	bool deleted;
+	struct znh_found found;
+};
+
+/* A context with it for zebra: DPLANE_OP_NH_FDB_NOTIFY */
+struct zebra_dplane_ctx *dplane_nh_fdb_told_ctx(const struct dplane_nh_fdb_told *told);
+const struct dplane_nh_fdb_told *dplane_ctx_get_nh_fdb_told(const struct zebra_dplane_ctx *ctx);
 
 /*
  * Enqueue evpn neighbor updates for the dataplane.

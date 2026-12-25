@@ -1212,6 +1212,12 @@ static bool br_holds(void *arg, const struct zfdb_br_place *place)
 	return br_calls(ask->table)->holds(ask->table->arg, ask->key, place);
 }
 
+/* The group that a remote FIB was told: it is held until other words are queued */
+static uint32_t br_told_group(const struct zfdb_br_told *told)
+{
+	return told->what == ZFDB_BR_NET && told->to.to == ZFDB_DEV_TO_GROUP ? told->to.group : 0;
+}
+
 static void br_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind)
 {
 	const struct zfdb_br_calls *calls = br_calls(table);
@@ -1236,19 +1242,13 @@ static void br_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfd
 			obj->told = todo.tells;
 		zfdb_table_queued(table, entry, request);
 	}
+	if (entry)
+		zfdb_table_names(table, entry, br_told_group(&obj->told));
 	if (todo.read)
 		calls->read(table->arg, &key);
 }
 
-static bool br_to_group(const struct zfdb_entry *entry, uint32_t group)
-{
-	const struct zfdb_br_wish *sent = &container_of(entry, struct br_entry, entry)->obj.sent;
-
-	return sent->want == ZFDB_BR_NET && sent->to.to == ZFDB_DEV_TO_GROUP &&
-	       sent->to.group == group;
-}
-
-static void br_ended(struct zfdb_table *table, const struct zfdb_entry *entry)
+static void br_ended(struct zfdb_table *table, struct zfdb_entry *entry)
 {
 	const struct zfdb_br_told *told = &container_of(entry, struct br_entry, entry)->obj.told;
 
@@ -1263,7 +1263,6 @@ static const struct zfdb_kind br_kind = {
 	.step = br_step,
 	.doubt = br_doubt,
 	.send = br_send,
-	.to_group = br_to_group,
 	.ended = br_ended,
 	.waits = true,
 };
@@ -1293,10 +1292,12 @@ void zfdb_br_table_send_first(struct zfdb_table *table, const struct zfdb_key *k
 	struct zfdb_entry *entry = zfdb_table_entry(table, key);
 	const struct zfdb_br_obj *obj = entry ? br_obj(entry) : NULL;
 
-	if (obj && obj->state == ZFDB_OUT && obj->sent.want == ZFDB_BR_NET)
+	if (obj && obj->state == ZFDB_OUT && obj->sent.want == ZFDB_BR_NET) {
+		zfdb_table_front(table);
 		br_send(table, entry, ZFDB_EV_PASS);
-	else
+	} else {
 		zfdb_table_send_key(table, key);
+	}
 }
 
 void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key, uint32_t request,

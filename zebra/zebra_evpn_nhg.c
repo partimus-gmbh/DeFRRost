@@ -284,7 +284,7 @@ enum zfdb_dev_msg znh_next(struct znh_operation *op, const struct znh_answer *an
 /* ---- the object ---- */
 
 /* The thing is there, if not with all members */
-static bool is_there(enum znh_outcome outcome)
+bool znh_is_there(enum znh_outcome outcome)
 {
 	return outcome == ZNH_STANDS || outcome == ZNH_MADE || outcome == ZNH_CHANGED ||
 	       outcome == ZNH_KEPT;
@@ -295,7 +295,7 @@ static void obj_judge(const struct znh_obj *obj, enum znh_outcome outcome, struc
 {
 	bool wished = obj->sent.what != ZNH_NONE;
 
-	base->stands = is_there(outcome) && outcome != ZNH_KEPT;
+	base->stands = znh_is_there(outcome) && outcome != ZNH_KEPT;
 	switch (outcome) {
 	case ZNH_ENDED:
 		base->ends = true;
@@ -324,7 +324,7 @@ static void obj_judge(const struct znh_obj *obj, enum znh_outcome outcome, struc
 static void obj_answered(struct znh_obj *obj, const struct znh_event *ev, bool changed,
 			 struct znh_do *todo)
 {
-	bool there = is_there(ev->outcome);
+	bool there = znh_is_there(ev->outcome);
 
 	obj->last = ev->outcome;
 	obj->err = ev->err;

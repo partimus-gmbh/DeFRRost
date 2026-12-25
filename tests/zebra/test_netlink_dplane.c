@@ -4412,6 +4412,18 @@ static struct zfdb_dev_wish fdb_wish_address(const char *text)
 	return wish;
 }
 
+/* zebra asks for the next hop to tag_vtep at a number, or for its end */
+static void next_hop_send(bool wished)
+{
+	struct znh_operation op = { .kind = ZNH_HOP };
+	struct zebra_dplane_ctx *ctx;
+
+	if (wished)
+		op.wish = (struct znh_wish){ .what = ZNH_HOP, .gateway = tag_vtep };
+	ctx = dplane_tagged_nh_fdb_set_ctx(EVPN_NH_ID_TYPE_BIT | 41, &op, 1, 4100);
+	dplane_tagged_enqueue(&ctx);
+}
+
 static void fdb_send(const struct zfdb_dev_wish *wish, bool ours, uint32_t id)
 {
 	struct zebra_dplane_ctx *ctx = dplane_tagged_fdb_dev_ctx(&fdb_key, wish, ours, 1, id);
@@ -4659,9 +4671,9 @@ static void fdb_dev_order(void)
 
 	fdb_reset(words, array_size(words));
 	gate_hold();
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	fdb_send(&a, false, 1);
-	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(false);
 	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_send(&none, true, 2);
 	gate_open();
@@ -4698,11 +4710,11 @@ static void fdb_dev_group_ends(void)
 
 	fdb_reset(words, array_size(words));
 	gate_hold();
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	fdb_send(&group, false, 1);
 	fdb_send(&none, true, 2);
-	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(false);
+	next_hop_send(true);
 	fdb_send(&group, false, 3);
 	gate_open();
 	take_results(r, 7);
@@ -5039,18 +5051,18 @@ static void fdb_dev_together_order(void)
 	assert(fdb_nmany == 3 && m[0].send == m[1].send && !m[1].other && m[2].other);
 	free_results(r, 4);
 
-	/* a group passes no operation and is passed by none */
+	/* what may take rows along ends behind all rows that are sent with it */
 	fdb_many_reset();
 	fdb_macs[1].vtep = 2;
 	gate_hold();
 	fdb_many_send(1, 0, true);
-	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(false);
 	fdb_many_send(2, 3, false);
 	gate_open();
 	take_results(r, 4);
 	assert(fk[FK_OUT].nlog == 4);
-	assert(log[1].type == RTM_DELNEIGH && log[2].type == RTM_DELNEXTHOP);
-	assert(log[3].type == RTM_NEWNEIGH);
+	assert(log[1].type == RTM_NEWNEIGH && log[2].type == RTM_DELNEIGH);
+	assert(log[3].type == RTM_DELNEXTHOP);
 	assert(fdb_macs[2].vtep == 3);
 	free_results(r, 4);
 }
@@ -6982,7 +6994,8 @@ static bool front_skips_end(struct zebra_dplane_ctx *ctx)
 		return dplane_ctx_get_fdb_dev(ctx)->wish.to == ZFDB_DEV_TO_NONE;
 	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET)
 		return dplane_ctx_get_fdb_br(ctx)->op.wish.want == ZFDB_BR_NONE;
-	return dplane_ctx_get_op(ctx) == DPLANE_OP_NH_FDB_DELETE;
+	return dplane_ctx_get_op(ctx) == DPLANE_OP_NH_FDB_SET &&
+	       znh_may_delete(&dplane_ctx_get_nh_fdb_set(ctx)->op);
 }
 
 static int front_process(struct zebra_dplane_provider *prov)
@@ -7213,14 +7226,15 @@ static void fdb_dev_skipped_order(void)
 	fdb_many_reset();
 	gate_hold();
 	fdb_many_send(1, 3, false);
-	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(false);
 	fdb_many_send(2, 3, false);
 	gate_open();
 	take_results(r, 4);
 	assert(fdb_answer(r[1], 1).outcome == ZFDB_DEV_STANDS);
-	assert(dplane_ctx_get_op(r[2]) == DPLANE_OP_NH_FDB_DELETE);
-	assert(fdb_answer(r[3], 2).outcome == ZFDB_DEV_STANDS);
-	assert(fdb_nmany == 2 && fdb_many[0].send < fdb_many[1].send);
+	assert(fdb_answer(r[2], 2).outcome == ZFDB_DEV_STANDS);
+	/* what ends goes behind the rows */
+	assert(dplane_ctx_get_op(r[3]) == DPLANE_OP_NH_FDB_SET);
+	assert(fdb_nmany == 2 && fdb_many[0].send == fdb_many[1].send);
 	free_results(r, 4);
 
 	/* the removal of MAC 2 is skipped, then it has a VTEP and none again */
@@ -7737,7 +7751,7 @@ static enum turns_kind turns_kind_of(const struct zebra_dplane_ctx *ctx)
 		return TURNS_MAC;
 	if (op == DPLANE_OP_NEIGH_SET)
 		return TURNS_WRITTEN;
-	if (op == DPLANE_OP_NH_FDB_INSTALL || op == DPLANE_OP_NH_FDB_DELETE)
+	if (op == DPLANE_OP_NH_FDB_SET)
 		return TURNS_GROUP;
 	if (op == DPLANE_OP_INTF_INSTALL)
 		return TURNS_LINK;
@@ -7857,12 +7871,11 @@ static void others_during_table_read(void)
 	turns.goes_on = true;
 	turns_read();
 	fdb_send(&wish, false, 1);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	turns_until(TURNS_GROUP, 1);
 	assert(!turns_got[TURNS_READ]);
 	turns_look(1, 0, true);
-	assert(dplane_nh_fdb_del(41) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(false);
 	lm_init(&m, RTM_NEWLINK, AF_UNSPEC, 31, "port31", true);
 	pthread_mutex_lock(&fk_mtx);
 	fk_reply(&fk[FK_IN], RTM_NEWLINK, 0, 0, &m.ifi, m.h.nlmsg_len - NLMSG_HDRLEN);
@@ -7877,13 +7890,12 @@ static void others_during_table_read(void)
 	assert(!turns_got[TURNS_READ]);
 	turns_look(1, 0, false);
 	turns_until(TURNS_MAC, 1);
-	turns_until(TURNS_GROUP, 3);
+	turns_until(TURNS_GROUP, 2);
 	turns_until(TURNS_WRITTEN, 1);
 	turns_until(TURNS_READ, 1);
-	turns_look(3, 1, false);
-	/* the group's end, then the new one of its number */
-	assert(fk[FK_OUT].log[fk[FK_OUT].nlog - 1].type == RTM_NEWNEXTHOP);
-	assert(fk[FK_OUT].log[fk[FK_OUT].nlog - 2].type == RTM_DELNEXTHOP);
+	turns_look(2, 1, false);
+	/* what ends goes behind the rows */
+	assert(fk[FK_OUT].log[fk[FK_OUT].nlog - 1].type == RTM_DELNEXTHOP);
 	turns_over();
 }
 
@@ -8093,7 +8105,7 @@ static void rows_need_room(void)
 		pthread_cond_wait(&fk_cond, &fk_mtx);
 	pthread_mutex_unlock(&fk_mtx);
 	for (int i = 1; i <= 5; i++) {
-		assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		next_hop_send(true);
 		turns_until(TURNS_GROUP, i);
 	}
 	assert(!turns_got[TURNS_ROW] && !turns_got[TURNS_READ]);
@@ -8115,7 +8127,7 @@ static void start_during_table_read(void)
 	assert(dplane_neigh_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	turns_read_runs();
 	assert(dplane_tc_qdisc_read(zebra_ns_get(), true) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	turns_until(TURNS_GROUP, 1);
 	assert(!turns_got[TURNS_READ] && !turns_got[TURNS_START]);
 	turns_look(1, 0, false);
@@ -8140,7 +8152,7 @@ static void writes_stay_in_order_at_start(void)
 	turns_read_runs();
 	assert(dplane_tc_qdisc_read(zebra_ns_get(), true) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_many_neigh(1);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	turns_until(TURNS_GROUP, 1);
 	turns_look(1, 0, false);
 	pthread_mutex_lock(&fk_mtx);
@@ -8148,12 +8160,12 @@ static void writes_stay_in_order_at_start(void)
 		pthread_cond_wait(&fk_cond, &fk_mtx);
 	pthread_mutex_unlock(&fk_mtx);
 	for (int i = 2; i <= 5; i++) {
-		assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+		next_hop_send(true);
 		turns_until(TURNS_GROUP, i);
 	}
 	assert(!turns_got[TURNS_READ]);
 	assert(dplane_rem_neigh_delete(&tag_br, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	turns_until(TURNS_GROUP, 6);
 	atomic_store(&results_waiting, 0);
 	dplane_results_taken();
@@ -8233,7 +8245,7 @@ static void writes_around_waiting_table_read(void)
 	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
 	fdb_send(&wish, false, 2);
 	/* another table, and nothing waits for it */
-	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	next_hop_send(true);
 	turns_until(TURNS_GROUP, 1);
 	turns_look(1, 0, false);
 	turns_until(TURNS_MAC, 2);

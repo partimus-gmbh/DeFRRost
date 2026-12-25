@@ -14,6 +14,8 @@ for case in [
     "waiting deletes: ran to its end",
     "a segment comes, the deletes of the one before are refused",
     "refused deletes: ran to its end",
+    "a group's change is refused, one of its members has left",
+    "a refused change: ran to its end",
     "a segment comes and goes, its numbers are used again",
     "numbers: ran to its end",
 ]:
@@ -35,8 +37,6 @@ for order in [
 for case in [
     "configured, read, swept, the other segment's peer, a peer",
     "the other segment first: ran to its end",
-    "a group's change is refused, one of its members has left",
-    "a refused change: ran to its end",
     "what an old zebra left is swept",
     "the sweep: ran to its end",
 ]:

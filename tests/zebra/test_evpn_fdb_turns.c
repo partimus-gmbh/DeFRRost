@@ -64,7 +64,6 @@ static struct {
 
 	/* in a turn and at a group's end: what a send may not do */
 	bool in_turn;
-	bool group_ends;
 	/* sent since it was last set to 0 */
 	unsigned int sends;
 	const char *wrong;
@@ -127,25 +126,6 @@ static int key_nr(const struct zfdb_entry *entry)
 	return entry->key.mac.octet[4] << 8 | entry->key.mac.octet[5];
 }
 
-/* every other wish of a key has the group */
-static bool row_to_group(const struct zfdb_entry *entry, uint32_t group)
-{
-	int h = container_of(entry, struct row, entry)->half;
-
-	return b.half[h].key[key_nr(entry)].sent % 2 == 1;
-}
-
-/* A row of the table that was sent last with the group is due */
-static bool group_due(int h)
-{
-	const struct zfdb_entry *entry;
-
-	frr_each (zfdb_due_const, &b.half[h].table.due, entry)
-		if (row_to_group(entry, 1))
-			return true;
-	return false;
-}
-
 static struct zfdb_key key_of(int h, int key)
 {
 	struct zfdb_key k = { .ifindex = 1, .incarnation = 1, .vni = 1 };
@@ -182,10 +162,6 @@ static void row_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zf
 	for (int before = 0; before < h && b.in_turn && !b.taken; before++)
 		if (zfdb_due_count(&b.half[before].table.due))
 			wrong("a row goes in front of those of a table before its own");
-	if (b.group_ends && !b.taken && (h == NEIGH || !row_to_group(entry, 1)))
-		wrong("a row of no group goes at a group's end");
-	if (b.group_ends && !b.taken && h && group_due(0))
-		wrong("a device's row goes in front of a bridge's at a group's end");
 	if (!zfdb_table_step(table, entry, &ev, &todo))
 		return;
 	if (!todo.send)
@@ -229,7 +205,6 @@ static const struct zfdb_kind kinds[TABLES] = {
 		.free = row_free,
 		.step = row_step,
 		.send = row_send,
-		.to_group = row_to_group,
 		.waits = true,
 	},
 	{
@@ -238,7 +213,6 @@ static const struct zfdb_kind kinds[TABLES] = {
 		.free = row_free,
 		.step = row_step,
 		.send = row_send,
-		.to_group = row_to_group,
 	},
 	{
 		.is_key = row_is_key,
@@ -382,7 +356,6 @@ enum {
 	E_FAILS,
 	E_REFUSE,
 	E_TIMER,
-	E_GROUP,
 	E_STOP,
 	E_MAX,
 };
@@ -429,13 +402,6 @@ static bool event(int e)
 		if (!b.timer)
 			return false;
 		timer();
-		return true;
-	case E_GROUP:
-		b.group_ends = true;
-		zfdb_turns_group(&b.turns, 1);
-		b.group_ends = false;
-		if (group_due(0) || group_due(1))
-			wrong("a row of the group is due behind its end");
 		return true;
 	default:
 		if (b.half[0].table.stopped)
@@ -544,16 +510,6 @@ static bool walk(int *events, int n, int depth, unsigned int out_max, bool along
 			return false;
 	}
 	return true;
-}
-
-/* Both rows of a key were sent with the group, and are to go elsewhere */
-static void test_group(void)
-{
-	static const int events[] = { E_KICK, E_KICK + KEYS, E_TURN, E_OK,
-				      E_KICK, E_KICK + KEYS, E_GROUP };
-	bool can = run(events, array_size(events), ONLY(2), false, true);
-
-	check("group: the bridge's row goes in front of the device's at its end", can && !b.wrong);
 }
 
 /* ---- many keys ---- */
@@ -852,10 +808,10 @@ int main(int argc, char **argv)
 		bool along;
 		unsigned long sequences;
 	} walks[] = {
-		{ "every sequence of five events, one may be out", ONLY(1), false, 329153 },
-		{ "every sequence of five events, two may be out", ONLY(2), false, 331912 },
+		{ "every sequence of five events, one may be out", ONLY(1), false, 220984 },
+		{ "every sequence of five events, two may be out", ONLY(2), false, 223433 },
 		{ "every sequence of five events, a row takes another one along", ZFDB_OUT_EACH,
-		  true, 329254 },
+		  true, 221075 },
 	};
 	int events[8];
 
@@ -869,7 +825,6 @@ int main(int argc, char **argv)
 			printf("%lu sequences and not %lu\n", sequences, walks[i].sequences);
 		check(walks[i].name, ok && sequences == walks[i].sequences);
 	}
-	test_group();
 	test_many();
 	things_in_front();
 	return failures ? 1 : 0;

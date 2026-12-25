@@ -119,6 +119,8 @@ enum znh_outcome {
 	ZNH_NO_KERNEL,
 };
 
+/* The thing is there, if not with all members */
+extern bool znh_is_there(enum znh_outcome outcome);
 /* The wish is not there, or nobody can say */
 extern bool znh_failed(enum znh_outcome outcome);
 /* The name of an outcome, as the show has it */

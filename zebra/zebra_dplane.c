@@ -108,20 +108,6 @@ struct dplane_nexthop_info {
 };
 
 /*
- * EVPN-MH FDB (L2) nexthop / nexthop-group info for the dataplane.
- *
- * A single FDB nexthop carries the remote VTEP ip (NHA_GATEWAY); an FDB
- * nexthop-group carries the member nh ids (NHA_GROUP). Both use a single
- * kernel id space, stored in 'id'. This payload is POD - nothing to free.
- */
-struct dplane_fdb_nh_info {
-	uint32_t id;
-	struct ipaddr vtep_ip;
-	struct nh_grp nh_grp[ES_VTEP_MAX_CNT];
-	uint16_t nh_grp_count;
-};
-
-/*
  * Optional extra info about interfaces used in route updates' nexthops.
  */
 struct dplane_intf_extra {
@@ -389,7 +375,6 @@ struct dplane_rule_info {
 	struct dplane_ctx_rule old;
 };
 
-
 /*
  * Network interface configuration info - aligned with netlink's NETCONF
  * info. The flags values are public, in the dplane.h file...
@@ -611,7 +596,6 @@ struct zebra_dplane_ctx {
 		struct dplane_intf_info intf;
 		struct dplane_vlan_info vlan_info;
 		struct dplane_mac_info macinfo;
-		struct dplane_fdb_nh_info fdb_nh;
 		struct dplane_neigh_info neigh;
 		struct dplane_rule_info rule;
 		struct dplane_tc_qdisc_info tc_qdisc;
@@ -634,6 +618,7 @@ struct zebra_dplane_ctx {
 		struct dplane_fdb_br fdb_br;
 		struct dplane_neigh_set neigh_set;
 		struct dplane_nh_fdb_set nh_fdb_set;
+		struct dplane_nh_fdb_told nh_fdb_told;
 		struct dplane_tc_qdisc_notify_info tc_qdisc_notify;
 		struct dplane_tc_filter_notify_info tc_filter_notify;
 		struct dplane_tunnel_notify_info tunnel_notify;
@@ -834,13 +819,11 @@ static struct zebra_dplane_globals {
 
 } zdplane_info;
 
-
 /*
  * Lock and unlock for interactions with the zebra 'core' pthread
  */
 #define DPLANE_LOCK() pthread_mutex_lock(&zdplane_info.dg_mutex)
 #define DPLANE_UNLOCK() pthread_mutex_unlock(&zdplane_info.dg_mutex)
-
 
 /*
  * Lock and unlock for individual providers
@@ -1046,8 +1029,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 
 	case DPLANE_OP_MAC_INSTALL:
 	case DPLANE_OP_MAC_DELETE:
-	case DPLANE_OP_NH_FDB_INSTALL:
-	case DPLANE_OP_NH_FDB_DELETE:
+	case DPLANE_OP_NH_FDB_NOTIFY:
 	case DPLANE_OP_NEIGH_INSTALL:
 	case DPLANE_OP_NEIGH_UPDATE:
 	case DPLANE_OP_NEIGH_DELETE:
@@ -1390,10 +1372,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 	case DPLANE_OP_NH_DELETE:
 		return "NH_DELETE";
 
-	case DPLANE_OP_NH_FDB_INSTALL:
-		return "NH_FDB_INSTALL";
-	case DPLANE_OP_NH_FDB_DELETE:
-		return "NH_FDB_DELETE";
+	case DPLANE_OP_NH_FDB_NOTIFY:
+		return "NH_FDB_NOTIFY";
 
 	case DPLANE_OP_LSP_INSTALL:
 		return "LSP_INSTALL";
@@ -2595,7 +2575,6 @@ dplane_ctx_tc_filter_get_src_port_min(const struct zebra_dplane_ctx *ctx)
 	return ctx->u.tc_filter.src_port_min;
 }
 
-
 uint16_t
 dplane_ctx_tc_filter_get_src_port_max(const struct zebra_dplane_ctx *ctx)
 {
@@ -2619,7 +2598,6 @@ dplane_ctx_tc_filter_get_dst_port_min(const struct zebra_dplane_ctx *ctx)
 
 	return ctx->u.tc_filter.dst_port_min;
 }
-
 
 uint16_t
 dplane_ctx_tc_filter_get_dst_port_max(const struct zebra_dplane_ctx *ctx)
@@ -2970,31 +2948,6 @@ const mpls_label_t *dplane_ctx_get_nhe_labels(const struct zebra_dplane_ctx *ctx
 {
 	DPLANE_CTX_VALID(ctx);
 	return ctx->u.rinfo.nhe.nh_labels;
-}
-
-/* Accessors for EVPN-MH FDB (L2) nexthop / nexthop-group information */
-uint32_t dplane_ctx_get_fdb_nh_id(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-	return ctx->u.fdb_nh.id;
-}
-
-const struct ipaddr *dplane_ctx_get_fdb_nh_vtep_ip(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-	return &ctx->u.fdb_nh.vtep_ip;
-}
-
-const struct nh_grp *dplane_ctx_get_fdb_nh_grp(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-	return ctx->u.fdb_nh.nh_grp;
-}
-
-uint16_t dplane_ctx_get_fdb_nh_grp_count(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-	return ctx->u.fdb_nh.nh_grp_count;
 }
 
 /* Accessors for LSP information */
@@ -3356,7 +3309,6 @@ const struct prefix *dplane_ctx_get_intf_addr(
 	return &(ctx->u.intf.prefix);
 }
 
-
 /* Accessors for SRv6 encapsulation source address information */
 const struct in6_addr *
 dplane_ctx_get_srv6_encap_srcaddr(const struct zebra_dplane_ctx *ctx)
@@ -3560,14 +3512,12 @@ void dplane_ctx_mac_set_nhg_id(struct zebra_dplane_ctx *ctx, uint32_t nhg_id)
 	ctx->u.macinfo.nhg_id = nhg_id;
 }
 
-
 void dplane_ctx_mac_set_is_sticky(struct zebra_dplane_ctx *ctx, bool is_sticky)
 {
 	DPLANE_CTX_VALID(ctx);
 
 	ctx->u.macinfo.is_sticky = is_sticky;
 }
-
 
 void dplane_ctx_mac_set_local_inactive(struct zebra_dplane_ctx *ctx, bool local_inactive)
 {
@@ -3645,7 +3595,6 @@ void dplane_ctx_mac_set_vtep_ip(struct zebra_dplane_ctx *ctx, const struct ipadd
 
 	ctx->u.macinfo.vtep_ip = *vtep_ip;
 }
-
 
 void dplane_ctx_mac_set_ndm_state(struct zebra_dplane_ctx *ctx, uint16_t ndm_state)
 {
@@ -4289,7 +4238,6 @@ void dplane_ctx_set_netconf_rp_filter(struct zebra_dplane_ctx *ctx, bool told)
 	ctx->u.netconf.rp_filter = told;
 }
 
-
 /*
  * Retrieve the limit on the number of pending, unprocessed updates.
  */
@@ -4475,6 +4423,13 @@ struct dplane_neigh_set *dplane_ctx_get_neigh_set(struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return &ctx->u.neigh_set;
+}
+
+const struct dplane_nh_fdb_told *dplane_ctx_get_nh_fdb_told(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.nh_fdb_told;
 }
 
 struct dplane_nh_fdb_set *dplane_ctx_get_nh_fdb_set(struct zebra_dplane_ctx *ctx)
@@ -5509,7 +5464,6 @@ dplane_ctx_ipset_entry_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 	return AOK;
 }
 
-
 /*
  * Enqueue a new update,
  * and ensure an event is active for the dataplane pthread.
@@ -5870,7 +5824,6 @@ enum zebra_dplane_result dplane_sys_route_add(struct route_node *rn,
 	if (!zdplane_info.dg_sys_route_notifs)
 		return ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-
 	if (rn == NULL || re == NULL)
 		return ret;
 
@@ -5996,79 +5949,6 @@ enum zebra_dplane_result dplane_nexthop_delete(struct nhg_hash_entry *nhe)
 		ret = dplane_nexthop_update_internal(nhe, DPLANE_OP_NH_DELETE);
 
 	return ret;
-}
-
-/*
- * Common helper to enqueue an EVPN-MH FDB (L2) nexthop / nexthop-group op.
- */
-static enum zebra_dplane_result fdb_nh_update_common(enum dplane_op_e op, uint32_t id,
-						     const struct ipaddr *vtep_ip, uint32_t nh_cnt,
-						     const struct nh_grp *nh_ids)
-{
-	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
-	struct zebra_dplane_ctx *ctx;
-	int ret;
-
-	/* ctx is zero-initialized by dplane_ctx_alloc()'s XCALLOC. */
-	ctx = dplane_ctx_alloc();
-	ctx->zd_op = op;
-	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
-
-	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
-
-	ctx->u.fdb_nh.id = id;
-	if (vtep_ip)
-		ctx->u.fdb_nh.vtep_ip = *vtep_ip;
-	if (nh_cnt > ES_VTEP_MAX_CNT)
-		nh_cnt = ES_VTEP_MAX_CNT;
-	if (nh_cnt)
-		memcpy(ctx->u.fdb_nh.nh_grp, nh_ids, nh_cnt * sizeof(struct nh_grp));
-	ctx->u.fdb_nh.nh_grp_count = nh_cnt;
-
-	if (IS_ZEBRA_DEBUG_DPLANE_DETAIL)
-		zlog_debug("init fdb-nh ctx %s: id 0x%x cnt %u", dplane_op2str(op), id, nh_cnt);
-
-	ret = dplane_update_enqueue(ctx);
-
-	atomic_fetch_add_explicit(&zdplane_info.dg_nh_fdb_in, 1, memory_order_relaxed);
-
-	if (ret == AOK)
-		result = ZEBRA_DPLANE_REQUEST_QUEUED;
-	else {
-		atomic_fetch_add_explicit(&zdplane_info.dg_nh_fdb_errors, 1, memory_order_relaxed);
-		dplane_ctx_free(&ctx);
-	}
-
-	return result;
-}
-
-/*
- * Enqueue an EVPN-MH FDB (L2) single-nexthop add/update.
- */
-enum zebra_dplane_result dplane_nh_fdb_add(uint32_t nh_id, const struct ipaddr *vtep_ip)
-{
-	return fdb_nh_update_common(DPLANE_OP_NH_FDB_INSTALL, nh_id, vtep_ip, 0, NULL);
-}
-
-/*
- * Enqueue an EVPN-MH FDB (L2) nexthop / nexthop-group delete. A delete is
- * id-only, so a single entry point covers both the single-nexthop and the
- * nexthop-group case (both live in the same kernel id space).
- */
-enum zebra_dplane_result dplane_nh_fdb_del(uint32_t id)
-{
-	return fdb_nh_update_common(DPLANE_OP_NH_FDB_DELETE, id, NULL, 0, NULL);
-}
-
-/*
- * Enqueue an EVPN-MH FDB (L2) nexthop-group add/update. This shares the
- * install op with the single-nexthop case; a non-zero nh_cnt selects the
- * group (NHA_GROUP) encoding.
- */
-enum zebra_dplane_result dplane_nhg_fdb_add(uint32_t nhg_id, uint32_t nh_cnt,
-					    const struct nh_grp *nh_ids)
-{
-	return fdb_nh_update_common(DPLANE_OP_NH_FDB_INSTALL, nhg_id, NULL, nh_cnt, nh_ids);
 }
 
 /*
@@ -6696,6 +6576,16 @@ struct zebra_dplane_ctx *dplane_tagged_neigh_set_ctx(const struct zfdb_key *key,
 		.wish = *wish,
 		.result.outcome = ZFDB_DEV_NOT_KNOWN,
 	};
+	return ctx;
+}
+
+struct zebra_dplane_ctx *dplane_nh_fdb_told_ctx(const struct dplane_nh_fdb_told *told)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+
+	ctx->zd_op = DPLANE_OP_NH_FDB_NOTIFY;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	ctx->u.nh_fdb_told = *told;
 	return ctx;
 }
 
@@ -8265,12 +8155,9 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 			   dplane_op2str(dplane_ctx_get_op(ctx)));
 		break;
 
-	case DPLANE_OP_NH_FDB_INSTALL:
-	case DPLANE_OP_NH_FDB_DELETE:
-		zlog_debug("ID (0x%x) Dplane fdb-nh update ctx %p op %s cnt %u",
-			   dplane_ctx_get_fdb_nh_id(ctx), ctx,
-			   dplane_op2str(dplane_ctx_get_op(ctx)),
-			   dplane_ctx_get_fdb_nh_grp_count(ctx));
+	case DPLANE_OP_NH_FDB_NOTIFY:
+		zlog_debug("Dplane %s, id 0x%x%s", dplane_op2str(dplane_ctx_get_op(ctx)),
+			   ctx->u.nh_fdb_told.number, ctx->u.nh_fdb_told.deleted ? " deleted" : "");
 		break;
 
 	case DPLANE_OP_LSP_INSTALL:
@@ -8559,8 +8446,6 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 				memory_order_relaxed);
 		break;
 
-	case DPLANE_OP_NH_FDB_INSTALL:
-	case DPLANE_OP_NH_FDB_DELETE:
 	case DPLANE_OP_NH_FDB_SET:
 		if (res != ZEBRA_DPLANE_REQUEST_SUCCESS)
 			atomic_fetch_add_explicit(&zdplane_info.dg_nh_fdb_errors, 1,
@@ -8799,7 +8684,6 @@ static enum kernel_dplane_table kernel_dplane_table_of(const struct zebra_dplane
 	case DPLANE_OP_VTEP_DELETE:
 	case DPLANE_OP_FDB_DEV_SET:
 	case DPLANE_OP_FDB_BR_SET:
-	case DPLANE_OP_NH_FDB_DELETE: /* the kernel ends the rows that name it */
 	case DPLANE_OP_FDB_READ:
 		return KERNEL_DPLANE_FDB;
 	case DPLANE_OP_NH_FDB_SET:
@@ -8838,17 +8722,8 @@ static unsigned int kernel_dplane_waiting[KERNEL_DPLANE_NEIGHBORS + 1];
 static bool kernel_dplane_stays_behind(const struct zebra_dplane_ctx *ctx)
 {
 	enum kernel_dplane_table table = kernel_dplane_table_of(ctx);
-	struct zebra_dplane_ctx *other;
 
-	if (table != KERNEL_DPLANE_NO_TABLE)
-		return kernel_dplane_waiting[table];
-	if (dplane_ctx_get_op(ctx) != DPLANE_OP_NH_FDB_INSTALL)
-		return false;
-	/* it passes the rows, the end of an older group of its number it does not */
-	frr_each (dplane_ctx_list, &kernel_dplane_table_writes, other)
-		if (dplane_ctx_get_op(other) == DPLANE_OP_NH_FDB_DELETE)
-			return true;
-	return false;
+	return table != KERNEL_DPLANE_NO_TABLE && kernel_dplane_waiting[table];
 }
 
 /* ctx was put to what waits. False: it need not wait */
@@ -9043,14 +8918,11 @@ struct kernel_dplane_fdb {
 
 static bool kernel_dplane_fdb_failed(const struct zebra_dplane_ctx *ctx)
 {
-	switch (dplane_ctx_get_op(ctx)) {
-	case DPLANE_OP_NEIGH_SET:
-		return zfdb_dev_failed(ctx->u.neigh_set.result.outcome);
-	case DPLANE_OP_NH_FDB_SET:
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_NH_FDB_SET)
 		return znh_failed(ctx->u.nh_fdb_set.op.result.outcome);
-	default:
-		return zfdb_dev_failed(ctx->u.fdb_dev.result.outcome);
-	}
+	return zfdb_dev_failed(dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET
+				       ? ctx->u.neigh_set.result.outcome
+				       : ctx->u.fdb_dev.result.outcome);
 }
 
 /* All but the bridges' rows: a refused operation is a failed context */
@@ -10089,7 +9961,6 @@ static void zebra_dplane_init_internal(void)
 	frr_with_mutex (&zdplane_info.dg_mutex) {
 		dplane_ctx_list_init(&zdplane_info.dg_update_list);
 	}
-
 
 	zdplane_info.dg_updates_per_cycle = DPLANE_DEFAULT_NEW_WORK;
 

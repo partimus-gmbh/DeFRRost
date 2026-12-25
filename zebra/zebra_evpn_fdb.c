@@ -429,20 +429,17 @@ static void dev_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zf
 	struct zfdb_dev_event ev = { .kind = kind };
 	bool ours = obj->ours;
 	struct zfdb_do todo;
+	uint32_t request;
 
 	if (kind != ZFDB_EV_STOP || obj->state != ZFDB_SETTLED || obj->asleep)
 		ev.wish = calls->wish(table->arg, &entry->key);
 	zfdb_table_step(table, entry, &ev.base, &todo);
-	if (todo.send)
-		zfdb_table_queued(table, entry,
-				  calls->send(table->arg, &entry->key, &ev.wish, ours));
-}
-
-static bool dev_to_group(const struct zfdb_entry *entry, uint32_t group)
-{
-	const struct zfdb_dev_wish *sent = &container_of(entry, struct dev_entry, entry)->obj.sent;
-
-	return sent->to == ZFDB_DEV_TO_GROUP && sent->group == group;
+	if (!todo.send)
+		return;
+	request = calls->send(table->arg, &entry->key, &ev.wish, ours);
+	zfdb_table_queued(table, entry, request);
+	if (request)
+		zfdb_table_names(table, entry, ev.wish.to == ZFDB_DEV_TO_GROUP ? ev.wish.group : 0);
 }
 
 static const struct zfdb_kind dev_kind = {
@@ -452,7 +449,6 @@ static const struct zfdb_kind dev_kind = {
 	.step = dev_step,
 	.doubt = dev_doubt,
 	.send = dev_send,
-	.to_group = dev_to_group,
 };
 
 void zfdb_dev_table_init(struct zfdb_table *table, const struct zfdb_dev_calls *calls, void *arg)

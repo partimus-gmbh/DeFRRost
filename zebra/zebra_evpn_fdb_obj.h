@@ -181,6 +181,8 @@ struct zfdb_entry {
 	struct zfdb_obj *obj;
 	/* which of two with the same next try waits for longer */
 	uint64_t order;
+	/* the group that it holds, 0 for none. See zfdb_table_names() */
+	uint32_t group;
 	struct zfdb_rows_item rows_item;
 	/* it is due or on hold, never both */
 	union {
@@ -212,10 +214,8 @@ struct zfdb_kind {
 	void (*doubt)(struct zfdb_entry *entry);
 	/* read the wish and send it, by zfdb_table_step() and zfdb_table_queued() */
 	void (*send)(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind);
-	/* the row that was sent last goes to the group, or leads to one that does. NULL: none can */
-	bool (*to_group)(const struct zfdb_entry *entry, uint32_t group);
 	/* the device of the entry has ended, whatever is out: the entry goes behind this. Or NULL */
-	void (*ended)(struct zfdb_table *table, const struct zfdb_entry *entry);
+	void (*ended)(struct zfdb_table *table, struct zfdb_entry *entry);
 	/* see zfdb_event */
 	bool waits;
 };
@@ -233,6 +233,11 @@ struct zfdb_calls {
 	 * planned stays if it is early enough, a later one is moved up.
 	 */
 	void (*wake_at)(void *arg, int64_t when);
+	/*
+	 * An entry holds the group now in place of the group was, 0 for none.
+	 * The new one is held first. NULL: no group is known
+	 */
+	void (*names)(void *arg, uint32_t now, uint32_t was);
 };
 
 /* The errnos that are told apart, any other is counted with the last one */
@@ -356,13 +361,6 @@ extern void zfdb_turns_look(struct zfdb_turns *turns);
  * The neighbors are the last: one without the rows of its MAC leads nowhere.
  */
 extern void zfdb_turns_take(struct zfdb_turns *turns);
-/*
- * The nexthop group ends: what is due and was sent with the group last goes
- * now, whatever is out. The bridge's rows go first here too. No neighbor
- * names a group.
- */
-extern void zfdb_turns_group(struct zfdb_turns *turns, uint32_t group);
-
 extern size_t zfdb_table_count(const struct zfdb_table *table);
 /* An operation is to be sent, or waits for the end of a pause */
 extern bool zfdb_table_has_due(const struct zfdb_table *table);
@@ -390,6 +388,11 @@ extern void zfdb_table_setup(struct zfdb_table *table, const struct zfdb_kind *k
 extern struct zfdb_entry *zfdb_table_entry(struct zfdb_table *table, const struct zfdb_key *key);
 /* The one behind entry, or the first one behind NULL */
 extern struct zfdb_entry *zfdb_table_next(struct zfdb_table *table, struct zfdb_entry *entry);
+/*
+ * What was queued for the entry last names the group, 0 for none. A group that is
+ * held does not end. The table lets it go with the entry.
+ */
+extern void zfdb_table_names(struct zfdb_table *table, struct zfdb_entry *entry, uint32_t group);
 /* Send what goes in front of an operation of the table, see zfdb_turns_things() */
 extern void zfdb_table_front(struct zfdb_table *table);
 /* The entry behind the kick, NULL if there is none */

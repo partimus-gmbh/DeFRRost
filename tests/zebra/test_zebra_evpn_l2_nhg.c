@@ -46,7 +46,10 @@
 #include "zebra/table_manager.h"
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_nhg_wire.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
@@ -89,25 +92,13 @@ static void check(const char *name, const char *got, const char *want)
  * each. With keeps_all the kernel refuses to delete anything, with
  * refuses_changes it takes no other members for a group that is there.
  */
-#define MEMBERS_MAX 4
-
 struct thing {
 	uint32_t id;
-	struct ipaddr gateway;
-	unsigned int n_members;
-	uint32_t members[MEMBERS_MAX];
-};
-
-struct request {
-	struct thing thing;
-	bool delete;
-	/* zebra's sweep: no answer for the segments' code */
-	bool sweep;
-	enum zebra_dplane_result result;
+	struct znh_wish is;
 };
 
 static struct thing kernel[64];
-static struct request requests[64];
+static struct zebra_dplane_ctx *requests[64];
 static unsigned int n_requests;
 static bool keeps_all, refuses_changes;
 /* a group of the kernel has lost a member by the end of a next hop */
@@ -124,141 +115,122 @@ static struct thing *kernel_find(uint32_t id)
 }
 
 /* A deleted next hop leaves its groups, and an empty group goes. */
-static void kernel_delete(uint32_t id)
+static int kernel_delete(uint32_t id)
 {
 	struct thing *t = kernel_find(id);
 
+	if (keeps_all)
+		return -EPERM;
 	if (!t)
-		return;
+		return -ENOENT;
 	t->id = 0;
 	for (unsigned int i = 0; i < array_size(kernel); i++) {
 		unsigned int left = 0;
 
 		t = &kernel[i];
-		if (!t->id || !t->n_members)
+		if (!t->id || t->is.what != ZNH_GROUP)
 			continue;
-		for (unsigned int m = 0; m < t->n_members; m++)
-			member_cut |= t->members[m] == id;
-		for (unsigned int m = 0; m < t->n_members; m++)
-			if (t->members[m] != id)
-				t->members[left++] = t->members[m];
-		t->n_members = left;
+		for (unsigned int m = 0; m < t->is.n; m++)
+			member_cut |= t->is.members[m] == id;
+		for (unsigned int m = 0; m < t->is.n; m++)
+			if (t->is.members[m] != id)
+				t->is.members[left++] = t->is.members[m];
+		t->is.n = left;
 		if (!left)
 			t->id = 0;
 	}
+	return 0;
 }
 
-static bool kernel_put(const struct thing *wish)
+static int kernel_put(uint32_t id, const struct znh_wish *wish, enum zfdb_dev_msg msg)
 {
-	struct thing *t;
+	struct thing *t = kernel_find(id);
 
-	for (unsigned int m = 0; m < wish->n_members; m++)
+	for (unsigned int m = 0; m < wish->n; m++)
 		if (!kernel_find(wish->members[m]))
-			return false;
-	t = kernel_find(wish->id);
-	if (t && t->n_members && refuses_changes)
-		return false;
+			return -EINVAL;
+	if (t && msg == ZFDB_DEV_MSG_CREATE)
+		return -EEXIST;
+	if (!t && msg == ZFDB_DEV_MSG_PUT)
+		return -ENOENT;
+	if (t && (t->is.what != wish->what || (t->is.what == ZNH_GROUP && refuses_changes)))
+		return -EINVAL;
 	if (!t)
 		t = kernel_find(0);
 	assert(t);
-	*t = *wish;
-	return true;
+	*t = (struct thing){ .id = id, .is = *wish };
+	return 0;
+}
+
+static struct znh_answer kernel_says(uint32_t id, const struct znh_operation *op,
+				     enum zfdb_dev_msg msg)
+{
+	struct znh_answer answer = { .kind = ZFDB_DEV_ANSWER_ROW };
+	const struct thing *t = kernel_find(id);
+
+	if (msg == ZFDB_DEV_MSG_LOOK && t) {
+		answer.found.what = t->is.what;
+		answer.found.gateway = t->is.gateway;
+		answer.found.members.n = t->is.n;
+		memcpy(answer.found.members.ids, t->is.members, t->is.n * sizeof(uint32_t));
+		return answer;
+	}
+	if (msg == ZFDB_DEV_MSG_LOOK)
+		answer.err = ENOENT;
+	else if (msg == ZFDB_DEV_MSG_DELETE)
+		answer.err = -kernel_delete(id);
+	else
+		answer.err = -kernel_put(id, &op->put, msg);
+	answer.kind = answer.err ? ZFDB_DEV_ANSWER_ERROR : ZFDB_DEV_ANSWER_TAKEN;
+	return answer;
+}
+
+/* zebra sends what is due, and the kernel does not answer yet */
+static void zebra_sends(void)
+{
+	zfdb_rows_take();
 }
 
 static void kernel_runs(void)
 {
-	for (unsigned int i = 0; i < n_requests; i++) {
-		struct request *r = &requests[i];
-		bool done = true;
+	struct zebra_dplane_ctx *now[array_size(requests)];
+	unsigned int n;
 
-		if (r->delete && keeps_all)
-			done = false;
-		else if (r->delete)
-			kernel_delete(r->thing.id);
-		else
-			done = kernel_put(&r->thing);
-		r->result = done ? ZEBRA_DPLANE_REQUEST_SUCCESS : ZEBRA_DPLANE_REQUEST_FAILURE;
+	for (zebra_sends(); n_requests; zebra_sends()) {
+		n = n_requests;
+		memcpy(now, requests, sizeof(now));
+		n_requests = 0;
+		for (unsigned int i = 0; i < n; i++) {
+			struct dplane_nh_fdb_set *set = dplane_ctx_get_nh_fdb_set(now[i]);
+			enum zfdb_dev_msg msg = znh_next(&set->op, NULL);
+			struct znh_answer answer;
+
+			while (msg != ZFDB_DEV_MSG_END) {
+				answer = kernel_says(set->number, &set->op, msg);
+				msg = znh_next(&set->op, &answer);
+			}
+		}
+		for (unsigned int i = 0; i < n; i++) {
+			zevpn_req_route(now[i]);
+			dplane_ctx_fini(&now[i]);
+		}
 	}
-	for (unsigned int i = 0; i < n_requests; i++)
-		if (!requests[i].sweep)
-			zebra_evpn_l2_nh_dplane_result((struct zebra_dplane_ctx *)&requests[i]);
-	n_requests = 0;
-}
-
-static struct request *request_new(uint32_t id)
-{
-	struct request *r = &requests[n_requests++];
-
-	assert(n_requests < array_size(requests));
-	memset(r, 0, sizeof(*r));
-	r->thing.id = id;
-	return r;
 }
 
 /* zebra's requests to the dataplane, in place of its own functions (-Wl,--wrap) */
-enum zebra_dplane_result __wrap_dplane_nh_fdb_add(uint32_t nh_id, const struct ipaddr *vtep_ip)
+void __wrap_dplane_tagged_enqueue(struct zebra_dplane_ctx **ctx)
 {
-	request_new(nh_id)->thing.gateway = *vtep_ip;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_nhg_fdb_add(uint32_t nhg_id, uint32_t nh_cnt,
-						   const struct nh_grp *nh_ids)
-{
-	struct thing *t = &request_new(nhg_id)->thing;
-
-	assert(nh_cnt <= MEMBERS_MAX);
-	for (t->n_members = 0; t->n_members < nh_cnt; t->n_members++)
-		t->members[t->n_members] = nh_ids[t->n_members].id;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-enum zebra_dplane_result __wrap_dplane_nh_fdb_del(uint32_t id)
-{
-	request_new(id)->delete = true;
-	return ZEBRA_DPLANE_REQUEST_QUEUED;
+	assert(dplane_ctx_get_op(*ctx) == DPLANE_OP_NH_FDB_SET);
+	assert(n_requests < array_size(requests));
+	requests[n_requests++] = *ctx;
+	*ctx = NULL;
 }
 
 enum zebra_dplane_result __wrap_dplane_nexthop_delete(struct nhg_hash_entry *nhe)
 {
-	struct request *r = request_new(nhe->id);
-
 	/* the dataplane holds back the end of an FDB next hop or group, not that of a route's */
 	passes_read |= zebra_evpn_mh_is_fdb_nh(nhe->id);
-	r->delete = true;
-	r->sweep = true;
 	return ZEBRA_DPLANE_REQUEST_QUEUED;
-}
-
-/* zebra reads an answer: each context it gets here is a request of the model */
-static const struct request *request_of(const struct zebra_dplane_ctx *ctx)
-{
-	return (const struct request *)ctx;
-}
-
-enum dplane_op_e __wrap_dplane_ctx_get_op(const struct zebra_dplane_ctx *ctx)
-{
-	return request_of(ctx)->delete ? DPLANE_OP_NH_FDB_DELETE : DPLANE_OP_NH_FDB_INSTALL;
-}
-
-enum zebra_dplane_result __wrap_dplane_ctx_get_status(const struct zebra_dplane_ctx *ctx)
-{
-	return request_of(ctx)->result;
-}
-
-uint32_t __wrap_dplane_ctx_get_fdb_nh_id(const struct zebra_dplane_ctx *ctx)
-{
-	return request_of(ctx)->thing.id;
-}
-
-const struct ipaddr *__wrap_dplane_ctx_get_fdb_nh_vtep_ip(const struct zebra_dplane_ctx *ctx)
-{
-	return &request_of(ctx)->thing.gateway;
-}
-
-uint16_t __wrap_dplane_ctx_get_fdb_nh_grp_count(const struct zebra_dplane_ctx *ctx)
-{
-	return request_of(ctx)->thing.n_members;
 }
 
 /* The segments, by their last octet, and bgpd's word for a peer of one. */
@@ -307,13 +279,15 @@ static uint32_t next_hop_of(uint8_t host)
 {
 	struct ipaddr vtep = vtep_of(host);
 
-	for (unsigned int i = n_requests; i--;)
-		if (!requests[i].delete && !requests[i].thing.n_members &&
-		    ipaddr_is_same(&requests[i].thing.gateway, &vtep))
-			return requests[i].thing.id;
+	for (unsigned int i = n_requests; i--;) {
+		const struct dplane_nh_fdb_set *set = dplane_ctx_get_nh_fdb_set(requests[i]);
+
+		if (set->op.wish.what == ZNH_HOP && ipaddr_is_same(&set->op.wish.gateway, &vtep))
+			return set->number;
+	}
 	for (unsigned int i = 0; i < array_size(kernel); i++)
-		if (kernel[i].id && !kernel[i].n_members &&
-		    ipaddr_is_same(&kernel[i].gateway, &vtep))
+		if (kernel[i].id && kernel[i].is.what == ZNH_HOP &&
+		    ipaddr_is_same(&kernel[i].is.gateway, &vtep))
 			return kernel[i].id;
 	return 0;
 }
@@ -325,9 +299,9 @@ static void peers_text(uint8_t segment, char *buf, size_t size)
 	const struct thing *group = id ? kernel_find(id) : NULL;
 
 	snprintfrr(buf, size, "es%u", segment);
-	for (unsigned int m = 0; group && m < group->n_members; m++)
+	for (unsigned int m = 0; group && m < group->is.n; m++)
 		snprintfrr(buf + strlen(buf), size - strlen(buf), " %pIA",
-			   &kernel_find(group->members[m])->gateway);
+			   &kernel_find(group->is.members[m])->is.gateway);
 	if (!group)
 		strlcat(buf, " no group", size);
 }
@@ -347,7 +321,10 @@ static void next_segment(const char *name, bool refused)
 	keeps_all = refused;
 	if (refused)
 		kernel_runs();
+	else
+		zebra_sends();
 	peer_comes(2, 3);
+	zebra_sends();
 	assert(kernel_find(group) && kernel_find(next_hop));
 	snprintfrr(got, sizeof(got), "%s group, %s next hop",
 		   group_of(2) == group ? "the first one's" : "another",
@@ -387,8 +364,8 @@ static void numbers_come_back(void)
 	for (unsigned int i = 0; i < 1000; i++) {
 		peer_comes(1, 2);
 		kernel_runs();
-		highest = MAX(highest, group_of(1) & EVPN_NH_ID_VAL_MASK);
-		highest = MAX(highest, next_hop_of(2) & EVPN_NH_ID_VAL_MASK);
+		highest = MAX(highest, group_of(1) & (EVPN_NH_ID_MAX - 1));
+		highest = MAX(highest, next_hop_of(2) & (EVPN_NH_ID_MAX - 1));
 		peer_goes(1, 2);
 		kernel_runs();
 	}
@@ -413,32 +390,43 @@ static void segment_configured(void)
 /* zebra's start reads a group and its next hop, which the zebra before had made. */
 static void start_reads(void)
 {
-	struct thing old_nh = { .id = EVPN_NH_ID_TYPE_BIT | 2, .gateway = vtep_of(9) };
-	struct thing old_group = {
-		.id = EVPN_NHG_ID_TYPE_BIT | 1,
-		.n_members = 1,
-		.members = { EVPN_NH_ID_TYPE_BIT | 2 },
+	struct dplane_nh_fdb_told nh = {
+		.number = EVPN_NH_ID_TYPE_BIT | 2,
+		.read = true,
+		.of_zebra = true,
+		.found = { .what = ZNH_HOP, .gateway = vtep_of(9) },
 	};
-	struct nexthop nh = {
-		.type = NEXTHOP_TYPE_IPV4,
-		.vrf_id = VRF_DEFAULT,
-		.gate.ipv4 = old_nh.gateway.ipaddr_v4,
+	struct dplane_nh_fdb_told group = {
+		.number = EVPN_NHG_ID_TYPE_BIT | 1,
+		.read = true,
+		.of_zebra = true,
+		.found = { .what = ZNH_GROUP, .members = { .n = 1, .ids = { nh.number } } },
 	};
-	struct nh_grp members[] = { { .id = old_nh.id, .weight = 1 } };
+	const struct znh_wish was_nh = { .what = ZNH_HOP, .gateway = nh.found.gateway };
+	const struct znh_wish was_group = {
+		.what = ZNH_GROUP,
+		.n = 1,
+		.members = { nh.number },
+	};
+	struct zebra_dplane_ctx *ctx;
 
-	assert(kernel_put(&old_nh) && kernel_put(&old_group));
-	zebra_nhg_kernel_find(old_nh.id, &nh, NULL, 0, VRF_DEFAULT, AFI_IP, ZEBRA_ROUTE_NHG, true,
-			      NULL);
-	zebra_nhg_kernel_find(old_group.id, NULL, members, 1, VRF_DEFAULT, AFI_UNSPEC,
-			      ZEBRA_ROUTE_NHG, true, NULL);
-	assert(zebra_nhg_lookup_id(old_nh.id) && zebra_nhg_lookup_id(old_group.id));
+	assert(!kernel_put(nh.number, &was_nh, ZFDB_DEV_MSG_CREATE));
+	assert(!kernel_put(group.number, &was_group, ZFDB_DEV_MSG_CREATE));
+	/* the group first: a read has no order */
+	ctx = dplane_nh_fdb_told_ctx(&group);
+	zebra_evpn_nh_told(ctx);
+	dplane_ctx_fini(&ctx);
+	ctx = dplane_nh_fdb_told_ctx(&nh);
+	zebra_evpn_nh_told(ctx);
+	dplane_ctx_fini(&ctx);
 }
 
 static void sweep(void)
 {
 	zebra_router_sweep_nhgs();
+	zebra_evpn_nh_sweep();
 	kernel_runs();
-	assert(!zebra_nhg_lookup_id(EVPN_NHG_ID_TYPE_BIT | 1));
+	assert(!kernel_find(EVPN_NHG_ID_TYPE_BIT | 1) && !kernel_find(EVPN_NH_ID_TYPE_BIT | 2));
 }
 
 static void both_have_theirs(const char *name)

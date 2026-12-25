@@ -4896,6 +4896,7 @@ static void segment_rename_rows(void)
 	if_set_index(bond, index);
 	zebra_ns_link_ifp(zebra_ns_get(), bond);
 	segment_peer_told(VRF_DEFAULT, true);
+	zfdb_rows_take();
 	port_told[0] = '\0';
 	set_up(bond, false);
 	check_port("renamed bond: before", "");
@@ -4934,7 +4935,7 @@ static const char *segment_own(const esi_t *esi)
 		return "none";
 	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL))
 		return "local";
-	if ((es->flags & ~ZEBRA_EVPNES_NHG_ACTIVE) == ZEBRA_EVPNES_REMOTE)
+	if (es->flags == ZEBRA_EVPNES_REMOTE)
 		return "remote alone";
 	return "with a flag of a local one";
 }

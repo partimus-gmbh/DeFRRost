@@ -214,6 +214,17 @@ void zfdb_table_setup(struct zfdb_table *table, const struct zfdb_kind *kind,
 	zfdb_held_init(&table->held);
 }
 
+void zfdb_table_names(struct zfdb_table *table, struct zfdb_entry *entry, uint32_t group)
+{
+	uint32_t was = entry->group;
+
+	if (was == group)
+		return;
+	entry->group = group;
+	if (table->calls->names)
+		table->calls->names(table->arg, group, was);
+}
+
 bool zfdb_table_step(struct zfdb_table *table, struct zfdb_entry *entry, struct zfdb_event *ev,
 		     struct zfdb_do *todo)
 {
@@ -235,6 +246,7 @@ bool zfdb_table_step(struct zfdb_table *table, struct zfdb_entry *entry, struct 
 
 	state = entry->obj->state;
 	if (state == ZFDB_NONE) {
+		zfdb_table_names(table, entry, 0);
 		zfdb_rows_del(&table->rows, entry);
 		table->kind->free(entry);
 		return false;
@@ -564,22 +576,6 @@ void zfdb_turns_take(struct zfdb_turns *turns)
 		table_wake_at(turns->groups);
 	}
 	zfdb_turns_look(turns);
-}
-
-static void table_send_group(struct zfdb_table *table, uint32_t group)
-{
-	struct zfdb_entry *entry;
-
-	frr_each_safe (zfdb_due, &table->due, entry)
-		if (table->kind->to_group(entry, group))
-			table_send(table, entry);
-	table_wake_at(table);
-}
-
-void zfdb_turns_group(struct zfdb_turns *turns, uint32_t group)
-{
-	table_send_group(turns->bridge, group);
-	table_send_group(turns->device, group);
 }
 
 void zfdb_table_device_ended(struct zfdb_table *table, ifindex_t ifindex, int64_t incarnation)
