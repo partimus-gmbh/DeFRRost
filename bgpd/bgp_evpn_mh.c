@@ -808,9 +808,9 @@ static int bgp_evpn_type4_route_delete(struct bgp *bgp,
 }
 
 /* Process remote/received EVPN type-4 route (advertise or withdraw)  */
-int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi,
-		struct attr *attr, uint8_t *pfx, int psize,
-		uint32_t addpath_id)
+int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
+				 uint8_t *pfx, int psize, uint32_t addpath_id,
+				 enum evpn_nlri_pass pass, struct evpn_nlri_error *err)
 {
 	esi_t esi;
 	uint8_t ipaddr_len;
@@ -821,12 +821,9 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi,
 	/* Type-4 route should be either 23 or 35 bytes
 	 *  RD (8), ESI (10), ip-len (1), ip (4 or 16)
 	 */
-	if (psize != BGP_EVPN_TYPE4_V4_PSIZE &&
-			psize != BGP_EVPN_TYPE4_V6_PSIZE) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-				"%u:%s - Rx EVPN Type-4 NLRI with invalid length %d",
-				peer->bgp->vrf_id, peer->host, psize);
-		return -1;
+	if (psize < EVPN_TYPE4_KEY_SIZE) {
+		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
+		return EVPN_NLRI_MALFORMED;
 	}
 
 	/* Make prefix_rd */
@@ -843,11 +840,14 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi,
 	ipaddr_len = *pfx++;
 
 	/* Validate */
-	if (psize != 19 + (ipaddr_len / 8)) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-			 "%u:%s - Rx EVPN Type-4 NLRI with invalid IP address length %d",
-			 peer->bgp->vrf_id, peer->host, ipaddr_len);
-		return -1;
+	if (ipaddr_len != IPV4_MAX_BITLEN && ipaddr_len != IPV6_MAX_BITLEN) {
+		snprintfrr(err->text, sizeof(err->text), "IP address length %u", ipaddr_len);
+		return EVPN_NLRI_MALFORMED;
+	}
+	if (psize < EVPN_TYPE4_KEY_SIZE + (ipaddr_len / 8)) {
+		snprintfrr(err->text, sizeof(err->text),
+			   "IP address length %u in an NLRI of %d octets", ipaddr_len, psize);
+		return EVPN_NLRI_MALFORMED;
 	}
 
 	if (ipaddr_len == IPV4_MAX_BITLEN) {
@@ -856,15 +856,15 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi,
 	} else if (ipaddr_len == IPV6_MAX_BITLEN) {
 		SET_IPADDR_V6(&vtep_ip);
 		IPV6_ADDR_COPY(&vtep_ip.ipaddr_v6, (struct in6_addr *)pfx);
-	} else {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-			 "%u:%s - Rx EVPN Type-4 NLRI with unsupported IP address length %d",
-			 peer->bgp->vrf_id, peer->host, ipaddr_len);
-		return -1;
 	}
 
 	build_evpn_type4_prefix(&p, &esi, vtep_ip);
+	if (psize != EVPN_TYPE4_KEY_SIZE + (ipaddr_len / 8))
+		return bgp_evpn_nlri_keyed_malformed(peer, afi, safi, &p, &prd, addpath_id, psize,
+						     pass, err);
 	/* Process the route. */
+	if (pass == EVPN_NLRI_VALIDATE)
+		return 0;
 	if (attr) {
 		bgp_update(peer, (struct prefix *)&p, addpath_id, attr, afi,
 			   safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, NULL,
@@ -1297,9 +1297,9 @@ static void bgp_evpn_local_type1_evi_route_del(struct bgp *bgp,
 /*
  * Process received EVPN type-1 route (advertise or withdraw).
  */
-int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi,
-		struct attr *attr, uint8_t *pfx, int psize,
-		uint32_t addpath_id)
+int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
+				 uint8_t *pfx, int psize, uint32_t addpath_id,
+				 enum evpn_nlri_pass pass, struct evpn_nlri_error *err)
 {
 	struct prefix_rd prd;
 	esi_t esi;
@@ -1308,11 +1308,9 @@ int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi,
 	struct ipaddr vtep_ip = {};
 	struct prefix_evpn p;
 
-	if (psize != BGP_EVPN_TYPE1_PSIZE) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-				"%u:%s - Rx EVPN Type-1 NLRI with invalid length %d",
-				peer->bgp->vrf_id, peer->host, psize);
-		return -1;
+	if (psize < EVPN_TYPE1_KEY_SIZE) {
+		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
+		return EVPN_NLRI_MALFORMED;
 	}
 
 	/* Make prefix_rd */
@@ -1330,15 +1328,22 @@ int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi,
 	eth_tag = ntohl(eth_tag);
 	pfx += EVPN_ETH_TAG_BYTES;
 
-	memcpy(&label[0], pfx, BGP_LABEL_BYTES);
-
 	/* EAD route prefix doesn't include the nexthop in the global
 	 * table
 	 */
 	vtep_ip.ipa_type = IPADDR_V4;
 	vtep_ip.ipaddr_v4.s_addr = INADDR_ANY;
 	build_evpn_type1_prefix(&p, eth_tag, &esi, vtep_ip);
+	if (psize != BGP_EVPN_TYPE1_PSIZE)
+		return bgp_evpn_nlri_keyed_malformed(peer, afi, safi, &p, &prd, addpath_id, psize,
+						     pass, err);
+
+	/* The label stands behind the key */
+	memcpy(&label[0], pfx, BGP_LABEL_BYTES);
+
 	/* Process the route. */
+	if (pass == EVPN_NLRI_VALIDATE)
+		return 0;
 	if (attr) {
 		bgp_update(peer, (struct prefix *)&p, addpath_id, attr, afi, safi, ZEBRA_ROUTE_BGP,
 			   BGP_ROUTE_NORMAL, &prd, &label[0], 1, 0, NULL, NULL);

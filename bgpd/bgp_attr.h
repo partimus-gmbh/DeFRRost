@@ -36,6 +36,8 @@
 
 /* BGP attribute header must bigger than 2. */
 #define BGP_ATTR_MIN_LEN        3       /* Attribute flag, type length. */
+/* AFI and SAFI of an MP_UNREACH_NLRI, its size without a route */
+#define BGP_MP_UNREACH_MIN_SIZE 3
 #define BGP_ATTR_DEFAULT_WEIGHT 32768
 
 /* Valid lengths for mp_nexthop_len */

@@ -1729,6 +1729,18 @@ struct peer {
 	 */
 	struct timeval mac_mobility_warned;
 	unsigned int mac_mobility_unlogged;
+	/*
+	 * Malformed EVPN routes received from the peer (the list is at
+	 * bgp_nlri_parse_evpn()): their count, the last log line about one
+	 * and the routes since then that were not logged.
+	 */
+	struct {
+		uint32_t count;
+		struct timeval logged;
+		unsigned int unlogged;
+	} evpn_malformed;
+	/* Address families whose routes from the peer are ignored, or NULL */
+	struct peer_af_rx_disabled *af_rx_disabled[AFI_MAX][SAFI_MAX];
 	time_t readtime;     /* Last read time */
 	time_t resettime;    /* Last reset time */
 
@@ -2781,6 +2793,30 @@ extern enum bgp_peer_sort peer_sort_lookup(struct peer *peer);
 
 extern enum bgp_peer_active peer_active(struct peer_connection *connection);
 extern bool peer_active_nego(struct peer *peer);
+
+/*
+ * "AFI/SAFI disable" (RFC 4760 section 7, RFC 7606 section 2): the routes
+ * the peer sent in an address family were deleted and the ones it sends
+ * later are ignored, until the session ends. The session, the other
+ * address families and what bgpd sends in this one go on.
+ *
+ * peer_af_rx_disable() enters the state and deletes the routes,
+ * peer_af_rx_disable_end_all() leaves it when the session stops. Everything
+ * that takes routes from a peer asks peer_af_rx_disabled(): the NLRIs of a
+ * received UPDATE (bgp_update_receive_one()), the replay of the
+ * Adj-RIB-In (bgp_soft_reconfig_in()) and the request for the routes again
+ * (bgp_route_refresh_send()).
+ */
+struct peer_af_rx_disabled {
+	/* Monotonic time the state was entered */
+	time_t since;
+	/* What the peer sent, for the operator */
+	char reason[192];
+};
+
+extern bool peer_af_rx_disabled(const struct peer *peer, afi_t afi, safi_t safi);
+extern void peer_af_rx_disable(struct peer *peer, afi_t afi, safi_t safi, const char *reason);
+extern void peer_af_rx_disable_end_all(struct peer *peer);
 extern bool peer_afc_received(struct peer *peer);
 extern bool peer_afc_advertised(struct peer *peer);
 extern void bgp_recalculate_all_bestpaths(struct bgp *bgp);

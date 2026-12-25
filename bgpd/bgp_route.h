@@ -897,7 +897,24 @@ extern void bgp_soft_reconfig_table_task_cancel(const struct bgp *bgp,
  * and return true.  If it is not return false; and do nothing
  */
 extern bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi);
+/* What a clear of a peer's routes does with each path */
+enum bgp_clear_disposition {
+	/*
+	 * Remove it, or keep it as stale while a graceful restart or an
+	 * enhanced route refresh of the peer is under way
+	 */
+	BGP_CLEAR_REMOVE_OR_STALE,
+	/* Remove it, whatever the peer's session is doing */
+	BGP_CLEAR_REMOVE,
+};
+
 extern void bgp_clear_route(struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * bgp_clear_route() for routes that must go (RFC 4760 section 7,
+ * peer_af_rx_disable()): none is kept as stale. The disposition travels
+ * with each queued node, so the worker does not ask the session again.
+ */
+extern void bgp_clear_route_remove(struct peer *peer, afi_t afi, safi_t safi);
 extern void bgp_clear_route_all(struct peer *peer);
 extern bool bgp_clear_node_queue_drain(struct peer *peer);
 /* Clear routes for a batch of peers */
