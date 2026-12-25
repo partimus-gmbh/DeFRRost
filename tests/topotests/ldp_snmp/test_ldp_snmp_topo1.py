@@ -119,19 +119,12 @@ def setup_module(mod):
 
     # For all registered routers, load the zebra configuration file
     for rname, router in router_list.items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
+        daemons = ["zebra"]
         # Don't start isisd and ldpd in the CE nodes
         if router.name[0] == "r":
-            router.load_config(
-                TopoRouter.RD_ISIS, os.path.join(CWD, "{}/isisd.conf".format(rname))
-            )
-            router.load_config(
-                TopoRouter.RD_LDP,
-                os.path.join(CWD, "{}/ldpd.conf".format(rname)),
-                "-M snmp",
-            )
+            daemons += ["isisd", ("ldpd", "-M snmp")]
+        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)), daemons)
+        if router.name[0] == "r":
             router.load_config(
                 TopoRouter.RD_SNMP,
                 os.path.join(CWD, "{}/snmpd.conf".format(rname)),
@@ -352,6 +345,18 @@ def test_r1_ldp_hello_adjacency_table():
 
 # Memory leak test template
 # disabling memory leak
+def test_no_agentx_without_the_module():
+    "A daemon without the SNMP module accepts 'no agentx': AgentX is not on there."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    out = tgen.gears["ce1"].cmd(
+        'vtysh -c "configure terminal" -c "no agentx" 2>&1; echo rc=$?'
+    )
+    assert "rc=0" in out, "ce1 runs zebra without the SNMP module:\n" + out
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()

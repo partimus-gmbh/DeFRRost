@@ -30,10 +30,13 @@ import _clippy
 frr_top_src = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 # vtysh needs to know which daemon(s) to send commands to.  For lib/, this is
-# not quite obvious...
+# not quite obvious.  An entry with configuration commands names every daemon
+# whose startup calls the init function that installs them: a daemon missing
+# here does not get them from an integrated frr.conf.  fabricd is built from
+# isisd's sources and calls what isisd calls outside the FABRICD guards.
 
 daemon_flags = {
-    "lib/libagentx.c": "VTYSH_ISISD|VTYSH_OSPFD|VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_ZEBRA",
+    "lib/libagentx.c": "VTYSH_ISISD|VTYSH_FABRICD|VTYSH_OSPFD|VTYSH_OSPF6D|VTYSH_BGPD|VTYSH_LDPD|VTYSH_ZEBRA",
     "lib/filter.c": "VTYSH_ACL_SHOW",
     "lib/host_cli.c": "VTYSH_NON_MGMTD",
     "lib/if.c": "VTYSH_INTERFACE",
@@ -46,7 +49,7 @@ daemon_flags = {
     "lib/nexthop_group.c": "VTYSH_NH_GROUP",
     "lib/resolver.c": "VTYSH_BGPD",
     "lib/routemap.c": "VTYSH_RMAP_SHOW",
-    "lib/spf_backoff.c": "VTYSH_ISISD",
+    "lib/spf_backoff.c": "VTYSH_ISISD|VTYSH_FABRICD",
     "lib/event.c": "VTYSH_ALL",
     "lib/vrf.c": "VTYSH_VRF",
     "lib/vty.c": "VTYSH_ALL",

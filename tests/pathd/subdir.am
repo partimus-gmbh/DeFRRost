@@ -1,0 +1,17 @@
+if !PATHD
+PYTEST_IGNORE += --ignore=pathd/
+endif
+PATHD_TEST_LDADD = pathd/libpath.a $(ALL_TESTS_LDADD) -lm
+
+if PATHD
+check_PROGRAMS += tests/pathd/test_srte_policy_name
+endif
+tests_pathd_test_srte_policy_name_CFLAGS = $(TESTS_CFLAGS)
+tests_pathd_test_srte_policy_name_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_pathd_test_srte_policy_name_LDADD = $(PATHD_TEST_LDADD)
+tests_pathd_test_srte_policy_name_SOURCES = tests/pathd/test_srte_policy_name.c
+nodist_tests_pathd_test_srte_policy_name_SOURCES = yang/frr-pathd.yang.c
+EXTRA_DIST += \
+	tests/pathd/test_srte_policy_name.py \
+	tests/pathd/test_srte_policy_name.refout \
+	# end
