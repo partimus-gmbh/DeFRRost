@@ -20,9 +20,12 @@
 
 #include <zebra.h>
 
+#include "lib/buffer.h"
 #include "lib/evpn_es_forward.h"
+#include "lib/hash.h"
 #include "lib/linklist.h"
 #include "lib/privs.h"
+#include "lib/vty.h"
 #include "lib/vxlan.h"
 
 #include "bgpd/bgpd.h"
@@ -568,6 +571,87 @@ static void setters_check(void)
 	check("attributes without a bit are another word than none", ok);
 }
 
+/* The show. */
+
+static unsigned int shown_key(const void *vpn)
+{
+	return ((const struct evpn_bd *)vpn)->vni;
+}
+
+static bool shown_same(const void *a, const void *b)
+{
+	return shown_key(a) == shown_key(b);
+}
+
+/* The show of the first bridge domain says so of its one segment. */
+static bool shown(bool json, const char *says)
+{
+	struct vty *vty = vty_new();
+	char *text;
+	bool found;
+
+	bgp_evpn_es_evi_show_vni(vty, bds[0]->vni, json, true);
+	text = buffer_getstr(vty->obuf);
+	buffer_reset(vty->obuf);
+	found = strstr(text, says);
+	if (!found)
+		printf("not \"%s\" in: %s\n", says, text);
+	XFREE(MTYPE_TMP, text);
+	vty_close(vty);
+	return found;
+}
+
+static void show_check(void)
+{
+	static struct bgp bgp;
+	struct truth to = { .bd = { true, true }, .single = true };
+	bool ok;
+
+	bgp.evpn_bd_hash = hash_create(shown_key, shown_same, "Shown VNIs");
+	to.says[0][0] = to.says[0][1] = PRIMARY;
+	to.says[1][0] = to.says[1][1] = PRIMARY;
+	truth_set(&to);
+	hash_get(bgp.evpn_bd_hash, bds[0], hash_alloc_intern);
+	bm->bgp_evpn = &bgp;
+	check("shown: the lowest of two that say they are primary",
+	      shown(true, "\"reason\":\"lowest-primary\"") &&
+		      shown(false, "192.0.2.11 (lowest of 2 that say they are primary)"));
+
+	event_run(&(struct event_of){ NODE_SAYS, 0, 1, NEITHER });
+	ok = seam.queued && shown(true, "\"first\":\"192.0.2.11\"") &&
+	     shown(true, "\"reason\":\"due\"") &&
+	     shown(false, "192.0.2.11, as before a change that waits for its turn");
+	check("shown: the bit of a node goes, the word is as before", ok);
+	turn_run();
+	check("shown: the one that says it is primary",
+	      shown(true, "\"reason\":\"primary\"") &&
+		      shown(false, "192.0.2.11 (says it is primary)"));
+
+	event_run(&(struct event_of){ NODE_SAYS, 0, 0, NEITHER });
+	ok = shown(true, "\"first\":\"192.0.2.11\"") && shown(true, "\"reason\":\"due\"");
+	turn_run();
+	check("shown: the last primary goes, and then the reporter",
+	      ok && shown(true, "\"reason\":\"reporter\""));
+
+	event_run(&(struct event_of){ NODE_SAYS, 0, 0, PRIMARY });
+	ok = shown(true, "\"reason\":\"due\"") &&
+	     shown(false, "no node, as before a change that waits for its turn");
+	turn_run();
+	check("shown: the first primary comes, no word is kept before it",
+	      ok && shown(true, "\"reason\":\"primary\""));
+
+	event_run(&(struct event_of){ MODE });
+	turn_run();
+	event_run(&(struct event_of){ MODE });
+	ok = shown(true, "\"reason\":\"due\"");
+	turn_run();
+	check("shown: the segment is single-active again",
+	      ok && shown(true, "\"reason\":\"primary\""));
+
+	bm->bgp_evpn = NULL;
+	hash_clean_and_free(&bgp.evpn_bd_hash, NULL);
+}
+
 static void slices_check(void)
 {
 	enum { MANY = BGP_EVPN_ES_WORDS_TURN_WORDS + 10 };
@@ -647,6 +731,7 @@ int main(void)
 	events_make();
 	events_check();
 	setters_check();
+	show_check();
 	slices_check();
 	sources_check();
 	truth_set(&nothing);
