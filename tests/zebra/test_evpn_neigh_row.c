@@ -69,6 +69,8 @@ enum fault {
 	FAULT_BELL_ENDS_THE_PAUSE,
 	FAULT_ALWAYS_REACHABLE,
 	FAULT_MARK_STAYS,
+	FAULT_NOT_ASKED,
+	FAULT_QUESTION_IS_TAKEN,
 	FAULT_STATE_COMPARED,
 	FAULT_DELETE_WITHOUT_LOOK,
 	FAULT_ANY_PROTOCOL,
@@ -216,6 +218,8 @@ enum wish_name {
 	W_NONE_NOT_A,
 	W_KERNEL,
 	W_KERNEL_NOT_A,
+	/* nobody knows whether the host is there */
+	W_KERNEL_ASKED,
 	W_EMPTY,
 	W_REMOTE_A,
 	W_REMOTE_B,
@@ -264,6 +268,7 @@ static struct zneigh_wish wish_of(enum wish_name name)
 		wish.want = name == W_EMPTY    ? ZNEIGH_WANT_EMPTY
 			    : name >= W_KERNEL ? ZNEIGH_WANT_KERNEL
 					       : ZNEIGH_WANT_NONE;
+		wish.ask = name == W_KERNEL_ASKED;
 		return wish;
 	}
 	wish.want = wants_remote(name) ? ZNEIGH_WANT_REMOTE : ZNEIGH_WANT_SYNC;
@@ -340,15 +345,21 @@ static const struct wish_line {
 	bool of_next_hop, of_entry;
 	/* a refused MAC counts */
 	bool refusal;
+	/* only if zebra ends, or if it knows the row in this service */
+	bool at_stop, if_known;
+	/* the kernel asks the host */
+	bool ask;
 } wish_lines[] = {
 	{ 1, X, X, X, X, X, X, ZNEIGH_WANT_REMOTE, .of_next_hop = true },
-	{ 0, 0, X, X, X, X, X, ZNEIGH_WANT_NONE },
+	{ 0, 0, X, X, X, X, X, ZNEIGH_WANT_NONE, .at_stop = true },
+	{ 0, 0, X, X, X, X, X, ZNEIGH_WANT_KERNEL, .ask = true },
 	{ 0, 1, 1, X, X, X, X, ZNEIGH_WANT_EMPTY },
 	{ 0, 1, 0, ZNEIGH_KIND_REMOTE, 0, 1, X, ZNEIGH_WANT_REMOTE, .of_entry = true },
 	{ 0, 1, 0, ZNEIGH_KIND_REMOTE, X, X, X, ZNEIGH_WANT_NONE, .refusal = true },
 	{ 0, 1, 0, ZNEIGH_KIND_LOCAL, X, 1, 1, ZNEIGH_WANT_SYNC, .of_entry = true },
 	{ 0, 1, 0, ZNEIGH_KIND_LOCAL, X, X, X, ZNEIGH_WANT_KERNEL, .refusal = true },
-	{ 0, 1, 0, ZNEIGH_KIND_NONE, X, X, X, ZNEIGH_WANT_NONE, .refusal = true },
+	{ 0, 1, 0, ZNEIGH_KIND_NONE, X, X, X, ZNEIGH_WANT_NONE, .refusal = true, .if_known = true },
+	{ 0, 1, 0, ZNEIGH_KIND_NONE, X, X, X, ZNEIGH_WANT_KERNEL, .refusal = true, .ask = true },
 };
 
 static bool fits(int line, int value)
@@ -359,7 +370,7 @@ static bool fits(int line, int value)
 enum { L3_NONE, L3_NO_NEXT_HOP, L3_NO_MAC, L3_OTHER_VRF, L3_NEXT_HOP, L3_MAX };
 
 /* One set of what the tables have for each number */
-#define FACTS_L2 (2 * 3 << 8)
+#define FACTS_L2 (2 * 2 * 2 * 3 << 8)
 
 static struct zneigh_facts facts_of(unsigned int n, int l3)
 {
@@ -370,7 +381,9 @@ static struct zneigh_facts facts_of(unsigned int n, int l3)
 		.next_hop = l3 >= L3_NO_MAC,
 		.next_hop_mac = mac_of(l3 == L3_NO_MAC || l3 < L3_NO_MAC ? NO_MAC : C),
 		.kind = (n >> 8) % 3,
-		.given_up = n >> 8 >= 3,
+		.given_up = (n >> 8) / 3 & 1,
+		.stopping = (n >> 8) / 3 & 2,
+		.known = (n >> 8) / 3 & 4,
 		.peer_active = bits & 2,
 		.peer_proxy = bits & 4,
 		.active = bits & 8,
@@ -395,10 +408,11 @@ static bool wish_line_right(const struct zneigh_facts *facts, int l3)
 		 fits(line->gateway, facts->gateway) && fits(line->kind, facts->kind) &&
 		 fits(line->frozen, facts->frozen) &&
 		 fits(line->has_mac, mac_number(&facts->mac) != NO_MAC) &&
-		 fits(line->peer, facts->peer_active || facts->peer_proxy)))
+		 fits(line->peer, facts->peer_active || facts->peer_proxy) &&
+		 (!line->at_stop || facts->stopping) && (!line->if_known || facts->known)))
 		line++;
 
-	if (got.want != line->want ||
+	if (got.want != line->want || got.ask != line->ask ||
 	    mac_number(&got.refused) != (line->refusal && goes ? B : NO_MAC))
 		return false;
 	if (line->of_next_hop)
@@ -671,6 +685,9 @@ static enum zfdb_dev_msg next(struct zneigh_operation *op, const struct zneigh_a
 	}
 	if (fault == FAULT_ALWAYS_REACHABLE && op->write.synced)
 		op->write.state = NUD_REACHABLE;
+	if (op->write.state == NUD_PROBE &&
+	    fault == (op->write.synced ? FAULT_QUESTION_IS_TAKEN : FAULT_NOT_ASKED))
+		op->write.state = NUD_STALE;
 	return msg;
 }
 
@@ -760,6 +777,8 @@ static const struct krow found_rows[] = {
 	{ true, true, false, false, RTPROT_ZEBRA, A, NUD_FAILED },
 	{ true, false, true, false, RTPROT_ZEBRA, A, NUD_FAILED },
 	{ true, true, false, false, OTHER_PROTOCOL, A, NUD_FAILED },
+	/* the kernel asks the host of a row that was let go */
+	{ true, false, false, false, RTPROT_ZEBRA, A, NUD_PROBE },
 };
 
 static bool wants_row(enum wish_name name)
@@ -794,8 +813,12 @@ static bool operation_right(const struct krow *found, const struct krow *k, enum
 		return false;
 
 	/* the host of a row that stays has answered as before, and is a router if it was one */
-	if (!wants_remote(name) && k->there && k->mac && k->mac == found->mac &&
-	    found->state == NUD_REACHABLE && k->state != NUD_REACHABLE)
+	if (!wants_remote(name) && name != W_KERNEL_ASKED && k->there && k->mac &&
+	    k->mac == found->mac && found->state == NUD_REACHABLE && k->state != NUD_REACHABLE)
+		return false;
+	/* and one that the kernel asks is still asked */
+	if (!wants_remote(name) && k->there && k->mac == found->mac && found->state == NUD_PROBE &&
+	    k->state != NUD_PROBE)
 		return false;
 	if (name >= W_SYNC_A_ACTIVE && t->result.outcome == ZFDB_DEV_STANDS &&
 	    k->router != (found->there && found->router))
@@ -810,6 +833,10 @@ static bool operation_right(const struct krow *found, const struct krow *k, enum
 	case ZFDB_DEV_LEFT:
 		/* a synchronized row that is the kernel's now is the same but for the mark */
 		if (krow_zebras(found) && (k->mac != found->mac || k->router != found->router))
+			return false;
+		/* no other row is written: the kernel asks for this one, or it could stay for good */
+		if (name == W_KERNEL_ASKED &&
+		    (krow_zebras(found) ? k->state != NUD_PROBE : !krow_same(found, k)))
 			return false;
 		return !wants_row(name) && k->there && row_right(k, name) && !t->result.replaced;
 	case ZFDB_DEV_REFUSED:
@@ -967,6 +994,9 @@ static const struct {
 	{ 2, W_KERNEL_NOT_A, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 14, W_KERNEL_NOT_A, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 15, W_KERNEL_NOT_A, "", "LP", ZFDB_DEV_LEFT },
+	{ 10, W_KERNEL_ASKED, "", "LP", ZFDB_DEV_LEFT },
+	{ 2, W_KERNEL_ASKED, "", "L", ZFDB_DEV_LEFT },
+	{ 5, W_KERNEL_ASKED, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 1, W_EMPTY, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 18, W_EMPTY, "", "LD", ZFDB_DEV_NO_ROW },
 	{ 1, W_NONE, "", "L", ZFDB_DEV_LEFT },
@@ -2305,6 +2335,8 @@ static const struct {
 	{ FAULT_ALWAYS_REACHABLE, "each synchronized row is written as one that answers",
 	  operations_right },
 	{ FAULT_MARK_STAYS, "the mark is not taken off", operations_right },
+	{ FAULT_NOT_ASKED, "nobody asks the host of a row that is let go", operations_right },
+	{ FAULT_QUESTION_IS_TAKEN, "a peer's word ends the kernel's question", operations_right },
 	{ FAULT_DELETE_WITHOUT_LOOK, "a row is deleted without a look", operations_right },
 	{ FAULT_REFUSED_UNMARK_DELETES, "the row goes if its mark cannot be taken off",
 	  operations_right },
@@ -2340,8 +2372,8 @@ int main(int argc, char **argv)
 	       walked_facts, walked_news, walked_starts, walked_paths, walked_writers,
 	       walked_orders, walked_states, walked_sayings);
 	check("the walks have the size they were written for",
-	      walked_facts == 15360 && walked_news == 19440 && walked_starts == 330 &&
-		      walked_paths == 8510 && walked_writers == 180212 &&
+	      walked_facts == 61440 && walked_news == 19440 && walked_starts == 368 &&
+		      walked_paths == 8968 && walked_writers == 190848 &&
 		      walked_states == 322447 && walked_sayings == 111010);
 
 	quiet = true;

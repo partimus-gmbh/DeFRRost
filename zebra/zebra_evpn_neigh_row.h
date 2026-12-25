@@ -110,8 +110,13 @@ struct zneigh_facts {
 	bool next_hop;
 	struct ethaddr next_hop_mac;
 
-	/* an L2 instance has the SVI */
+	/* zebra ends, and its tables with it */
+	bool stopping;
+	/* an L2 instance has the SVI, in this service (struct zebra_evpn) */
 	bool has_l2;
+	uint32_t service;
+	/* zfdb_row_known(): an address that it lacks has ended */
+	bool known;
 	/* the address is a gateway set's */
 	bool gateway;
 	/* a duplicate that is held still */
@@ -165,6 +170,12 @@ struct zneigh_wish {
 	struct ethaddr mac;
 	/* none and kernel: a row with this MAC goes, whoever wrote it. Zero for none */
 	struct ethaddr refused;
+	/*
+	 * kernel: nobody knows whether the host is still there. A row that loses its
+	 * mark is written in NUD_PROBE: the kernel asks the host, and without an
+	 * answer the row ends. Left as it is it could stay for good
+	 */
+	bool ask;
 };
 
 extern struct zneigh_wish zneigh_wish(const struct zneigh_facts *facts);
@@ -268,6 +279,8 @@ struct zneigh_obj {
 	struct zfdb_dev_result last;
 	/* the wish that was sent last */
 	struct zneigh_wish sent;
+	/* the service of the L2 instance that a row was last wished in, 0: none */
+	uint32_t service;
 	/* the MACs that were sent last, the last one first */
 	struct ethaddr wrote[ZNEIGH_WROTE];
 	/* the MAC the row had last, by a message or an answer. Zero: nothing is known of it */
@@ -287,6 +300,8 @@ struct zneigh_event {
 	bool start_over;
 	/* send and stop */
 	struct zneigh_wish wish;
+	/* send: the service of the L2 instance, 0 without one */
+	uint32_t service;
 	/* answer */
 	struct zfdb_dev_result result;
 };
