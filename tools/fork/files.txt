@@ -371,6 +371,8 @@ tests/bgpd/test_bgp_evpn_es_want.c
 tests/bgpd/test_bgp_evpn_es_word.c
 tests/bgpd/test_bgp_evpn_first_routes.c
 tests/bgpd/test_bgp_evpn_gateway_judge.c
+tests/bgpd/test_bgp_evpn_handover_records.c
+tests/bgpd/test_bgp_evpn_handover_records.h
 tests/bgpd/test_bgp_evpn_imet_receive.c
 tests/bgpd/test_bgp_evpn_immutable.c
 tests/bgpd/test_bgp_evpn_immutable.h
