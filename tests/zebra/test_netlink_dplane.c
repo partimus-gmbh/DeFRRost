@@ -7066,6 +7066,7 @@ enum turns_kind {
 	TURNS_GROUP,	/* the answer to the write of a group */
 	TURNS_LINK,	/* the kernel's message about a link */
 	TURNS_START,	/* the read of the qdiscs at the start, or that all is read */
+	TURNS_GATE,	/* the write that gate_hold() stops */
 	TURNS_KINDS,
 };
 static int turns_got[TURNS_KINDS], turns_place[TURNS_KINDS], turns_places;
@@ -7165,6 +7166,8 @@ static enum turns_kind turns_kind_of(const struct zebra_dplane_ctx *ctx)
 		assert(dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS);
 		return TURNS_READ;
 	}
+	if (op == DPLANE_OP_TC_FILTER_ADD)
+		return TURNS_GATE;
 	if (op == DPLANE_OP_FDB_DEV_SET)
 		return TURNS_MAC;
 	if (op == DPLANE_OP_NEIGH_SET)
@@ -7533,6 +7536,51 @@ static void writes_between_table_reads(void)
 	turns_over();
 }
 
+/*
+ * A write that is queued behind a read is written behind its dump, also if both
+ * are taken in one pass. What was queued in front of the read is in the dump.
+ */
+static void writes_around_queued_table_read(void)
+{
+	const struct zfdb_dev_wish wish = fdb_wish_address("10.0.0.3");
+
+	turns_begin();
+	gate_hold();
+	fdb_send(&wish, false, 1);
+	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_send(&wish, false, 2);
+	fdb_send(&wish, false, 3);
+	gate_open();
+	turns_until(TURNS_MAC, 3);
+	assert(turns_got[TURNS_READ] == 1 && turns.asked == 1);
+	assert(!turns.at_write);
+	assert(turns.rows_before == 1 && turns.rows == 3);
+	assert(turns_place[TURNS_READ] < turns_place[TURNS_MAC]);
+	turns_over();
+}
+
+/* The same for a read that has to wait for the one before it */
+static void writes_around_waiting_table_read(void)
+{
+	const struct zfdb_dev_wish wish = fdb_wish_address("10.0.0.3");
+
+	turns_begin();
+	turns.goes_on = true;
+	turns_read();
+	fdb_send(&wish, false, 1);
+	assert(dplane_fdb_read(zebra_ns_get(), 0) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	fdb_send(&wish, false, 2);
+	/* another table, and nothing waits for it */
+	assert(dplane_nh_fdb_add(41, &tag_vtep) == ZEBRA_DPLANE_REQUEST_QUEUED);
+	turns_until(TURNS_GROUP, 1);
+	turns_look(1, 0, false);
+	turns_until(TURNS_MAC, 2);
+	assert(turns_got[TURNS_READ] == 2 && turns.asked == 2);
+	assert(turns.rows_before == 1 && turns.rows == 2);
+	assert(turns_place[TURNS_READ] < turns_place[TURNS_MAC]);
+	turns_over();
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -7637,6 +7685,8 @@ static const struct {
 	{ "row_leaves_during_table_read", row_leaves_during_table_read },
 	{ "table_reads_one_by_one", table_reads_one_by_one },
 	{ "writes_between_table_reads", writes_between_table_reads },
+	{ "writes_around_queued_table_read", writes_around_queued_table_read },
+	{ "writes_around_waiting_table_read", writes_around_waiting_table_read },
 	{ "rows_need_room", rows_need_room },
 	{ "start_during_table_read", start_during_table_read },
 	{ "writes_stay_in_order_at_start", writes_stay_in_order_at_start },
