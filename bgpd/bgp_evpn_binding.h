@@ -41,10 +41,12 @@ struct bgp_evpn_binding_path {
 	bool own;
 	/* out: the address is bound to the MAC of the path */
 	bool bound;
+	/* out: the first path that binds the address to its MAC, one for each MAC that is bound */
+	bool binds;
 };
 
 /*
- * Sets bound in each of the n paths of an address. honor: I is read at all.
+ * Sets bound and binds in each of the n paths of an address. honor: I is read at all.
  * True: received routes with I bind the address to more than one MAC. The cost
  * is n for each MAC that is bound, and n where none is.
  */

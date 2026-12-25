@@ -215,25 +215,23 @@ void bgp_evpn_immutable_setting_changed(struct bgp *bgp, struct evpn_bd *vpn)
 
 /*
  * The path that stands for the MAC of path i, in the order of the selection:
- * the selected one, else the first that binds it. NULL where i is not it, or
- * the MAC is not one of the conflict.
+ * the selected one, else the one that binds it. NULL where i is not it, or the
+ * MAC is not bound.
  */
 static const struct bgp_path_info *conflict_mac(const struct immutable_address *address,
 						unsigned int i)
 {
 	const struct bgp_evpn_binding_path *paths = address->paths;
-	const struct bgp_path_info *pi, *stands = NULL;
+	const struct bgp_path_info *pi;
 
+	if (!paths[i].bound)
+		return NULL;
 	for (unsigned int k = 0; k < address->walk.count; k++) {
-		if (memcmp(&paths[k].mac, &paths[i].mac, ETH_ALEN))
-			continue;
 		pi = address->walk.paths[k];
-		if (bgp_path_is_selected(pi) && paths[k].bound)
+		if (bgp_path_is_selected(pi) && !memcmp(&paths[k].mac, &paths[i].mac, ETH_ALEN))
 			return k == i ? pi : NULL;
-		if (!stands && paths[k].usable && paths[k].immutable)
-			stands = pi;
 	}
-	return stands == address->walk.paths[i] ? stands : NULL;
+	return paths[i].binds ? address->walk.paths[i] : NULL;
 }
 
 /* One line, if the bridge domain has one left in this minute. */

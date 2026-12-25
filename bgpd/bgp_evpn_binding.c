@@ -9,10 +9,12 @@
 
 #include "bgpd/bgp_evpn_binding.h"
 
-static void binding_mark(struct bgp_evpn_binding_path *paths, size_t n, const struct ethaddr *mac)
+/* The path by binds the address to its MAC, for all paths of the MAC. */
+static void binding_mark(struct bgp_evpn_binding_path *paths, size_t n, size_t by)
 {
+	paths[by].binds = true;
 	for (size_t i = 0; i < n; i++)
-		if (!memcmp(&paths[i].mac, mac, ETH_ALEN))
+		if (!memcmp(&paths[i].mac, &paths[by].mac, ETH_ALEN))
 			paths[i].bound = true;
 }
 
@@ -21,20 +23,20 @@ bool bgp_evpn_binding_judge(struct bgp_evpn_binding_path *paths, size_t n, bool 
 	unsigned int macs = 0;
 
 	for (size_t i = 0; i < n; i++)
-		paths[i].bound = false;
+		paths[i].bound = paths[i].binds = false;
 	if (!honor)
 		return false;
 	for (size_t i = 0; i < n; i++) {
 		if (paths[i].own || !paths[i].usable || !paths[i].immutable || paths[i].bound)
 			continue;
 		macs++;
-		binding_mark(paths, n, &paths[i].mac);
+		binding_mark(paths, n, i);
 	}
 	if (!macs)
 		return false;
 	for (size_t i = 0; i < n; i++)
 		if (paths[i].own && paths[i].usable && !paths[i].bound)
-			binding_mark(paths, n, &paths[i].mac);
+			binding_mark(paths, n, i);
 	return macs > 1;
 }
 

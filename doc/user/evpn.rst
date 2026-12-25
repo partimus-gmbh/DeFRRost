@@ -2745,7 +2745,8 @@ default:
            MAC 02:00:00:00:00:01 VTEP 192.0.2.2 sequence 0
 
   The address of an anycast gateway can be in it: the other nodes with the
-  gateway announce it with I, and so does the peer that claims it.
+  gateway announce it with I, and so does the peer that claims it. The MAC
+  of this node's own gateway is listed with them.
 
 A host of this node that lost its address to such a route has it again when
 the peer's route is gone and the host speaks. That holds after a change to
