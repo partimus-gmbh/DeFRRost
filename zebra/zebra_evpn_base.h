@@ -55,6 +55,8 @@ struct zebra_evpn {
 	struct zevpn_inst_key key;
 	char tenant[ZEVPN_INST_NAMSIZ];
 	uint64_t incarnation;
+	/* of its going out to bgpd (ZEVPN_READY_FOR_BGP), see zebra_evpn_publication() */
+	uint32_t publication;
 	uint64_t selection;
 
 	/* ES flags */

@@ -585,6 +585,26 @@ static void zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn,
 	zserv_send_message(client, s);
 }
 
+/* One count for all: an instance made again with its entry is none that was there before */
+static uint32_t publication_next(void)
+{
+	static uint32_t last;
+
+	/* 0 is none */
+	if (!++last)
+		last = 1;
+	return last;
+}
+
+uint32_t zebra_evpn_publication(vni_t vni, uint64_t incarnation)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+
+	if (!zevpn || zevpn->incarnation != incarnation || !zebra_evpn_send_to_client_ok(zevpn))
+		return 0;
+	return zevpn->publication;
+}
+
 void zebra_evpn_tell(struct zebra_evpn *zevpn, bool asked)
 {
 	const struct zevpn_content now = zebra_evpn_content(zevpn);
@@ -622,6 +642,7 @@ void zebra_evpn_tell(struct zebra_evpn *zevpn, bool asked)
 		if (zebra_neigh_db_count(zevpn->neigh_table) || hashcount(zevpn->mac_table))
 			zebra_evpn_adv_settle(zevpn);
 		SET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+		zevpn->publication = publication_next();
 		/* once the EVPN is sent the ES-EVIs can also be replayed
 		 * to BGP
 		 */
@@ -800,6 +821,10 @@ int zebra_evpn_vtep_install(struct zebra_evpn *zevpn, struct zebra_vtep *zvtep)
 				   zevpn);
 		return -1;
 	}
+
+	/* it goes with the instance, and comes with what bgpd tells behind the next VNI_ADD */
+	if (!zebra_evpn_send_to_client_ok(zevpn))
+		return 0;
 
 	if (zebra_evpn_flooding_head_end(zevpn) &&
 	    (zvtep->flood_control == VXLAN_FLOOD_HEAD_END_REPL)) {

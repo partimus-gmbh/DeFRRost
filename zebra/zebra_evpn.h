@@ -177,6 +177,12 @@ vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn);
  * (zebra_evpn_send_to_client_ok()): until then no host of it goes to BGP.
  */
 void zebra_evpn_tell(struct zebra_evpn *zevpn, bool asked);
+/*
+ * The number of the time for which BGP has the instance of that incarnation, 0 if
+ * it has not. No two times of any instances have one number. What BGP adds to an instance is for the time in which it said so: at a
+ * withdrawal it takes all back, and behind the next VNI_ADD it says all anew.
+ */
+uint32_t zebra_evpn_publication(vni_t vni, uint64_t incarnation);
 /* The end, to a BGP that was told of it. Its published state ends in any case. */
 int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn);
 struct zebra_vtep *zebra_evpn_vtep_find(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
