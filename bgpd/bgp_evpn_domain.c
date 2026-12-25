@@ -146,6 +146,27 @@ void bgp_evpn_domain_update_end(void)
 	}
 }
 
+static size_t links_compared;
+
+bool bgp_evpn_domain_vrf_linked(const char *vrf)
+{
+	const struct bgp_evpn_domain_link *link;
+	const struct bgp_evpn_domain *dom;
+
+	for (dom = bgp_evpn_domain_first(); dom; dom = bgp_evpn_domain_next(dom))
+		darr_foreach_p (dom->links, link) {
+			links_compared++;
+			if (strmatch(link->vrf, vrf))
+				return true;
+		}
+	return false;
+}
+
+size_t bgp_evpn_domain_links_compared(void)
+{
+	return links_compared;
+}
+
 void bgp_evpn_domain_terminate(void)
 {
 	struct bgp_evpn_domain *dom;
