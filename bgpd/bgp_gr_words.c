@@ -710,6 +710,11 @@ static bool config_loaded(void)
 	       !mgmt_be_client_config_awaited(NULL);
 }
 
+bool bgp_gr_load_over(void)
+{
+	return CHECK_FLAG(bm->flags, BM_FLAG_LOAD_OVER) && !mgmt_be_client_config_awaited(NULL);
+}
+
 void bgp_gr_vrf_look(struct vrf *vrf)
 {
 	const struct bgp *bgp = vrf->info;
@@ -793,9 +798,10 @@ static void work_ended(struct bgp *bgp)
 static void words_look_again(struct event *e);
 
 /*
- * All tables that wait for open work, and all words at once: what zebra can be
- * told of a wait, and each word that is due. While a table or a word waits for
- * open work alone the next look comes by itself, with a pause between.
+ * All tables that wait for open work, the restart of all of bgpd, and all words
+ * at once: what zebra can be told of a wait, and each word that is due. While a
+ * table or a word waits for open work alone, or bgpd restarts, the next look
+ * comes by itself, with a pause between.
  */
 static void look_at_all(bool by_itself)
 {
@@ -813,6 +819,7 @@ static void look_at_all(bool by_itself)
 		FOREACH_AFI_SAFI_GR (afi, safi)
 			again |= bgp_gr_answers_look(bgp, afi, safi);
 	}
+	again |= bgp_gr_restart_look();
 
 	owed = zebra_words_owed();
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
@@ -842,7 +849,7 @@ static void look_at_all(bool by_itself)
 	if (!bm->gr_look_pause)
 		return;
 	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-		zlog_debug("Graceful restart waits for zebra, the next look in %u ms",
+		zlog_debug("Graceful restart waits for zebra or for a table, the next look in %u ms",
 			   bm->gr_look_pause);
 	event_add_timer_msec(bm->master, words_look_again, NULL, bm->gr_look_pause,
 			     &bm->t_gr_look_again);

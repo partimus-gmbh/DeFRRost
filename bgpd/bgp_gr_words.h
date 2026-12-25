@@ -81,6 +81,13 @@ extern bool bgp_gr_work_open(struct bgp *bgp, afi_t afi, safi_t safi);
  * repeats itself: what ends that work has to tell nobody.
  */
 extern void bgp_gr_words_ask(void);
+/*
+ * Whether the configuration is read as far as a restart of bgpd waits for it:
+ * mgmtd's first one is applied, and the load of the files has ended or its time
+ * is up. What a load that did not end leaves out nobody knows, so what zebra is
+ * told of the VRFs without an instance does not go by this (bgp_gr_vrf_look()).
+ */
+extern bool bgp_gr_load_over(void);
 
 /*
  * The one look at every instance, by what stands now: the record that zebra has

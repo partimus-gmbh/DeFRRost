@@ -18,7 +18,7 @@ look at what zebra was told and at what r1 advertises:
   kinds of neighbors;
 - the restart of the whole daemon (bgpd -K) is over when no instance waits
   any more, also when the last one that waited was deleted. Until then r1
-  advertises nothing;
+  advertises nothing. It opens no wait of an instance whose own is over;
 - the domain dc, and with it the family L2VPN EVPN, moves from vrf default
   to BLUE while both wait: each of them tells zebra the end of what it
   announced, and RED, which holds the imports, waits for BLUE.
@@ -82,6 +82,8 @@ AWAY = {}
 SUPPRESS = pytest.mark.parametrize(
     "suppress", [False, True], ids=["plain", "fib-suppress"]
 )
+# how r1's bgpd is started: the restart of the whole daemon, or of its instances alone
+DAEMON = pytest.mark.parametrize("options", ["-K", ""], ids=["daemon", "instances"])
 
 
 @pytest.fixture(scope="module")
@@ -153,11 +155,12 @@ def blue_up(tgen):
     return check
 
 
-def restart(tgen, eor, options="", up=("default", "BLUE")):
-    """r1's bgpd restarts with options. Of r2's instances those in eor send
-    their End-of-RIB, the others hold it back. Returns with the sessions
-    of the VRFs up Established, zebra's log from the start of bgpd on: its
-    record of a graceful restart keeps "complete" from one to the next."""
+def restart(tgen, eor, options="", up=("default", "BLUE"), load=True):
+    """r1's bgpd restarts with options, load as start_bgpd() has it. Of r2's
+    instances those in eor send their End-of-RIB, the others hold it back.
+    Returns with the sessions of the VRFs up Established, zebra's log from the
+    start of bgpd on: its record of a graceful restart keeps "complete" from one
+    to the next."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     for vrf in ("default", "BLUE"):
         r2_end_of_rib(r2, vrf in eor, vrf)
@@ -167,7 +170,7 @@ def restart(tgen, eor, options="", up=("default", "BLUE")):
     log = Log(r1, "zebra")
     r1.net.daemons_options["bgpd"] = (old + " " + options).strip()
     try:
-        start_bgpd(r1)
+        start_bgpd(r1, load)
     finally:
         r1.net.daemons_options["bgpd"] = old
     if "default" in up:
@@ -297,87 +300,6 @@ def test_multihop_neighbor_away_sleeps(suppress):
     assert used < 1, "%.1f s of processor time in 5 s" % used
 
 
-def test_daemon_restart_waits_for_the_timer(tgen):
-    """bgpd -K while r2 is away in vrf default: the restart is not
-    over before the wait of vrf default ended by its timer, r1 advertises
-    nothing to r2 in BLUE. Then it does. The wait of BLUE can open and end
-    before that of vrf default opens at the end of bgpd's configuration."""
-    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    select_defer(r1, DEFAULT_BGP, 40)
-    r2.cmd_raises("ip link set r2-eth0 down")
-    try:
-        log = restart(tgen, eor=("default", "BLUE"), options="-K", up=("BLUE",))
-        expect(told(log, "BLUE", "complete", "ipv4"), "BLUE's own wait", count=20)
-        complete = told(log, "default", "complete", "ipv4")
-        assert complete() is not None, "vrf default does not wait"
-        assert (
-            r2_has(tgen, NET_BLUE, "BLUE")() is not None
-        ), "advertised before the restart is over"
-        expect(complete, "the timer", count=60)
-        expect(r2_has(tgen, NET_BLUE, "BLUE"), "after the restart", count=30)
-    finally:
-        r2.cmd_raises("ip link set r2-eth0 up")
-        expect(session_up(tgen), "the session with r2 back", count=60)
-        select_defer(r1, DEFAULT_BGP, LONG)
-
-
-def test_daemon_restart_ends_with_a_deleted_instance(tgen):
-    """bgpd -K, BLUE is the last instance that waits and is deleted: the
-    restart is over and r1 advertises its network in vrf default."""
-    r1 = tgen.gears["r1"]
-    log = restart(tgen, eor=("default",), options="-K")
-    complete = told(log, "default", "complete", "ipv4", "l2vpn")
-    expect(complete, "vrf default's own wait", count=30)
-    assert r2_has(tgen, NET_DEFAULT)() is not None, "the restart is over before"
-    edit_ok(r1, "remove", BLUE_BGP)
-    try:
-        expect(r2_has(tgen, NET_DEFAULT), "BLUE's instance is deleted", count=30)
-    finally:
-        edit_ok(r1, "merge", BLUE, blue(r1))
-        expect(blue_up(tgen), "BLUE's session", count=60)
-
-
-def test_daemon_restart_ends_without_the_new_underlay(tgen):
-    """bgpd -K, BLUE's instance is made after the load and gets the domain dc,
-    and no neighbor of it comes: RED waits for BLUE's EVPN table no longer
-    than BLUE's startup window lasts, and the restart is over. r2 is away until
-    vrf default's timer ended its wait: no table has a deferred route of it."""
-    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    select_defer(r1, DEFAULT_BGP, 40)
-    for link in ("r2-eth0", "r2-eth1"):
-        r2.cmd_raises("ip link set %s down" % link)
-    edit_ok(r1, "remove", BLUE_BGP)
-    family = {"address-family": {"l2vpn-evpn": {"admin-state": "enable"}}}
-    try:
-        log = restart(tgen, eor=("default", "BLUE"), options="-K", up=())
-        expect(told(log, "default", "pending", "ipv4"), "the wait", count=10)
-        expect(told(log, "RED", "pending", "ipv4"), "RED's wait", count=10)
-        assert told(log, "RED", "complete", "ipv4")() is not None, "RED is complete"
-        entry = blue(r1)
-        gr = entry[VRF_LIST][0]["frr-bgp:bgp"]["graceful-restart"]
-        gr["restart-time"] = SHORT
-        move_to_blue(r1, first=[("merge", BLUE, entry)])
-        expect(told(log, "default", "complete", "ipv4"), "the timer", count=60)
-        r2.cmd_raises("ip link set r2-eth0 up")
-        expect(session_up(tgen), "the session with r2 back", count=60)
-        expect(r2_has(tgen, NET_DEFAULT), "the restart is over", count=SHORT + 30)
-        expect(told(log, "RED", "complete", "ipv4"), "RED's wait", count=10)
-    finally:
-        for link in ("r2-eth0", "r2-eth1"):
-            r2.cmd_raises("ip link set %s up" % link)
-        select_defer(r1, DEFAULT_BGP, LONG)
-        back = {"domain": [{"name": "dc", "underlay-vrf": "default"}]}
-        edits = [
-            ("merge", "/frr-services:services", {"frr-services:services": back}),
-            ("merge", DEFAULT_BGP, {"frr-bgp:bgp": {"neighbor-defaults": family}}),
-            ("remove", BLUE_BGP, None),
-        ]
-        edits_ok(r1, edits)
-        edit_ok(r1, "merge", BLUE, blue(r1))
-        expect(blue_up(tgen), "BLUE's session", count=60)
-        expect(session_up(tgen), "the session", count=60)
-
-
 def move_to_blue(r1, *extra, first=()):
     """The domain dc of r1 moves from vrf default to BLUE, and with it the
     family of the neighbors, in one commit with the edits extra, those of first
@@ -391,6 +313,158 @@ def move_to_blue(r1, *extra, first=()):
         ("merge", BLUE_BGP, {"frr-bgp:bgp": {"neighbor-defaults": family}}),
     ]
     edits_ok(r1, list(first) + edits + list(extra))
+
+
+def back_from_blue(r1):
+    "The domain dc is in vrf default again, and BLUE as test_start made it."
+    doc = {"domain": [{"name": "dc", "underlay-vrf": "default"}]}
+    family = {"address-family": {"l2vpn-evpn": {"admin-state": "enable"}}}
+    edits = [
+        ("merge", "/frr-services:services", {"frr-services:services": doc}),
+        ("merge", DEFAULT_BGP, {"frr-bgp:bgp": {"neighbor-defaults": family}}),
+        ("remove", BLUE_BGP, None),
+    ]
+    edits_ok(r1, edits)
+    edit_ok(r1, "merge", BLUE, blue(r1))
+
+
+@DAEMON
+def test_daemon_restart_waits_for_the_timer(tgen, options):
+    """r2 is away in vrf default. bgpd -K: the restart is not over before the
+    wait of vrf default ended by its timer, r1 advertises nothing to r2 in BLUE.
+    Then it does. The wait of BLUE can open and end before that of vrf default
+    opens at the end of bgpd's configuration. Without -K nothing holds BLUE's
+    network back."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    select_defer(r1, DEFAULT_BGP, 60)
+    r2.cmd_raises("ip link set r2-eth0 down")
+    try:
+        log = restart(tgen, eor=("default", "BLUE"), options=options, up=("BLUE",))
+        expect(told(log, "BLUE", "complete", "ipv4"), "BLUE's own wait", count=20)
+        complete = told(log, "default", "complete", "ipv4")
+        assert complete() is not None, "vrf default does not wait"
+        if options:
+            assert (
+                r2_has(tgen, NET_BLUE, "BLUE")() is not None
+            ), "advertised before the restart is over"
+            expect(complete, "the timer", count=80)
+            expect(r2_has(tgen, NET_BLUE, "BLUE"), "after the restart", count=30)
+        else:
+            expect(r2_has(tgen, NET_BLUE, "BLUE"), "BLUE's network", count=20)
+            assert complete() is not None, "vrf default waited no longer than BLUE"
+    finally:
+        r2.cmd_raises("ip link set r2-eth0 up")
+        expect(session_up(tgen), "the session with r2 back", count=60)
+        select_defer(r1, DEFAULT_BGP, LONG)
+
+
+@DAEMON
+def test_daemon_restart_ends_with_a_deleted_instance(tgen, options):
+    """BLUE is the last instance that waits. bgpd -K: it is deleted, then the
+    restart is over and r1 advertises its network in vrf default. Without -K
+    that one does not wait for BLUE."""
+    r1 = tgen.gears["r1"]
+    log = restart(tgen, eor=("default",), options=options)
+    complete = told(log, "default", "complete", "ipv4", "l2vpn")
+    expect(complete, "vrf default's own wait", count=30)
+    if not options:
+        expect(r2_has(tgen, NET_DEFAULT), "r1's network", count=20)
+        assert told(log, "BLUE", "complete", "ipv4")() is not None, "BLUE is complete"
+        return
+    assert r2_has(tgen, NET_DEFAULT)() is not None, "the restart is over before"
+    edit_ok(r1, "remove", BLUE_BGP)
+    try:
+        expect(r2_has(tgen, NET_DEFAULT), "BLUE's instance is deleted", count=30)
+    finally:
+        edit_ok(r1, "merge", BLUE, blue(r1))
+        expect(blue_up(tgen), "BLUE's session", count=60)
+
+
+def test_daemon_restart_ends_without_the_new_underlay(tgen):
+    """bgpd -K, BLUE's instance is made after the load and gets the domain dc,
+    and no neighbor of it comes: RED and the restart wait for BLUE's EVPN
+    table as long as its selection deferral lasts. A start of bgpd that finds this
+    configuration waits as long. r2 is away until vrf default's timer ended its
+    wait: no table has a deferred route of it."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    select_defer(r1, DEFAULT_BGP, 40)
+    for link in ("r2-eth0", "r2-eth1"):
+        r2.cmd_raises("ip link set %s down" % link)
+    edit_ok(r1, "remove", BLUE_BGP)
+    try:
+        log = restart(tgen, eor=("default", "BLUE"), options="-K", up=())
+        expect(told(log, "default", "pending", "ipv4"), "the wait", count=10)
+        expect(told(log, "RED", "pending", "ipv4"), "RED's wait", count=10)
+        assert told(log, "RED", "complete", "ipv4")() is not None, "RED is complete"
+        entry = blue(r1)
+        gr = entry[VRF_LIST][0]["frr-bgp:bgp"]["graceful-restart"]
+        gr["restart-time"] = SHORT
+        gr["select-defer-time"] = 60
+        move_to_blue(r1, first=[("merge", BLUE, entry)])
+        for made in ("in the restart", "before it"):
+            expect(told(log, "default", "complete", "ipv4"), "the timer", count=60)
+            assert told(log, "RED", "complete", "ipv4")() is not None, (
+                "RED did not wait for BLUE, made %s" % made
+            )
+            r2.cmd_raises("ip link set r2-eth0 up")
+            expect(session_up(tgen), "the session with r2 back", count=60)
+            expect(told(log, "RED", "complete", "ipv4"), "BLUE's timer", count=60)
+            expect(r2_has(tgen, NET_DEFAULT), "the restart is over", count=20)
+            if made == "before it":
+                break
+            r2.cmd_raises("ip link set r2-eth0 down")
+            # frr.conf has the domain in vrf default, mgmtd has what stands
+            log = restart(
+                tgen, eor=("default", "BLUE"), options="-K", up=(), load=False
+            )
+    finally:
+        for link in ("r2-eth0", "r2-eth1"):
+            r2.cmd_raises("ip link set %s up" % link)
+        select_defer(r1, DEFAULT_BGP, LONG)
+        back_from_blue(r1)
+        expect(blue_up(tgen), "BLUE's session", count=60)
+        expect(session_up(tgen), "the session", count=60)
+
+
+@DAEMON
+def test_restart_opens_no_wait_behind_the_window(tgen, options):
+    """BLUE's instance is made after the load, no neighbor of it comes, and its
+    startup window ends. Then it gets the domain dc while vrf default still waits.
+    No wait of BLUE opens any more, so RED is complete, whether the rest of bgpd
+    still restarts (bgpd -K) or not. The restart ends with vrf default's timer."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    select_defer(r1, DEFAULT_BGP, MOVE_TIME)
+    for link in ("r2-eth0", "r2-eth1"):
+        r2.cmd_raises("ip link set %s down" % link)
+    edit_ok(r1, "remove", BLUE_BGP)
+    try:
+        log = restart(tgen, eor=("default", "BLUE"), options=options, up=())
+        expect(told(log, "RED", "pending", "ipv4"), "RED's wait", count=10)
+        bgpd = Log(r1, "bgpd")
+        entry = blue(r1)
+        bgp = entry[VRF_LIST][0]["frr-bgp:bgp"]
+        bgp["graceful-restart"]["restart-time"] = SHORT
+        # shut down first: enabling it starts the window with the short restart time
+        bgp["admin-state"] = "disable"
+        edit_ok(r1, "merge", BLUE, entry)
+        edit_ok(r1, "remove", BLUE_BGP + "/admin-state")
+        expect(bgpd.has("VRF BLUE: Startup timer expired"), "the window", count=40)
+        red_complete = told(log, "RED", "complete", "ipv4")
+        assert red_complete() is not None, "RED does not wait for vrf default"
+        move_to_blue(r1)
+        expect(red_complete, "BLUE has no wait to come", count=20)
+        complete = told(log, "default", "complete", "ipv4")
+        expect(complete, "vrf default's timer", count=MOVE_TIME)
+        r2.cmd_raises("ip link set r2-eth0 up")
+        expect(session_up(tgen), "the session with r2 back", count=60)
+        expect(r2_has(tgen, NET_DEFAULT), "the restart is over", count=20)
+    finally:
+        for link in ("r2-eth0", "r2-eth1"):
+            r2.cmd_raises("ip link set %s up" % link)
+        select_defer(r1, DEFAULT_BGP, LONG)
+        back_from_blue(r1)
+        expect(blue_up(tgen), "BLUE's session", count=60)
+        expect(session_up(tgen), "the session", count=60)
 
 
 def test_domain_moves_during_the_wait(tgen):

@@ -2002,7 +2002,7 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json, 
 				json_object_array_add(json_grs, json_gr);
 			}
 			json_object_boolean_add(json, "grRouteSyncPending",
-						bgp->gr_route_sync_pending);
+						bgp_gr_tables_open(bgp));
 			json_object_object_add(json, "grs", json_grs);
 		}
 		bgp_gr_words_show(vty, bgp, json);
@@ -2253,7 +2253,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp, json_ob
 								gr_info->t_select_deferral));
 				}
 				vty_out(vty, "Route sync with zebra %s\n",
-					bgp->gr_route_sync_pending ? "pending" : "completed");
+					bgp_gr_tables_open(bgp) ? "pending" : "completed");
 			}
 			bgp_gr_words_show(vty, bgp, NULL);
 			vty_out(vty, "GR Restart Time Configured: %ds\n", bgp->restart_time);
@@ -10364,7 +10364,11 @@ static void bgp_config_finish(struct event *t)
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
 		hook_call(bgp_config_end, bgp);
+	SET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
 	bgp_gr_vrfs_look();
+	/* a wait that the load alone let open does not come any more */
+	bgp_gr_ask();
+	bgp_gr_evpn_wait_check();
 }
 
 /* mgmtd was late: a load can have ended before its first configuration came */
@@ -10380,6 +10384,9 @@ static void bgp_config_end_timeout(struct event *t)
 		 BGP_PRE_CONFIG_MAX_WAIT_SECONDS);
 	SET_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED);
 	bgp_config_finish(t);
+	/* no end mark comes that starts those outside of the load */
+	if (bgp_in_graceful_restart())
+		bgp_gr_start_peers();
 }
 
 /*

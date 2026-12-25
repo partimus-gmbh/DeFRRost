@@ -208,14 +208,13 @@ static void begin(const char *name)
 		FOREACH_AFI_SAFI_GR (afi, safi)
 			bgp_gr_info_timers_cancel(&all[i]->gr_info[afi][safi]);
 		memset(all[i]->gr_info, 0, sizeof(all[i]->gr_info));
-		all[i]->gr_route_sync_pending = false;
 		all[i]->global_gr_present_state = GLOBAL_GR;
 		all[i]->present_zebra_gr_state = ZEBRA_GR_DISABLE;
 		all[i]->gr_mode_written = false;
 		all[i]->l3vni = 0;
 		list_delete_all_node(all[i]->peer);
 	}
-	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART);
+	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_RESTART | BM_FLAG_LOAD_OVER);
 	UNSET_FLAG(bm->flags, BM_FLAG_GR_COMPLETE);
 	bm->bgp_evpn = &dflt;
 	bgp_zclient = &session;
@@ -379,11 +378,13 @@ static void a_tenant(void)
 	end();
 
 	begin("a tenant that follows waits for the EVPN routes");
+	UNSET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
 	red.global_gr_present_state = GLOBAL_HELPER;
 	red.l3vni = 4001;
 	bgp_gr_commit_ends();
 	zebra_hears("at the start", "record@0 record@3");
-	due("a wait of RED can open", bgp_gr_wait_can_open(&red), true);
+	due("a wait of RED can open in the load", bgp_gr_wait_can_open(&red), true);
+	SET_FLAG(bm->flags, BM_FLAG_LOAD_OVER);
 	wait_opens(&dflt, AFI_L2VPN, SAFI_EVPN);
 	bgp_gr_peerless_start(&red);
 	zebra_hears("in the wait", "waits/evpn@0 waits/ipv4@3 waits/ipv6@3");
@@ -524,6 +525,8 @@ static void behind_the_sources(void)
 	end();
 
 	red_waits_for_default("the import goes in the wait");
+	/* the look would open the EVPN wait of an instance with the role */
+	bm->bgp_evpn = NULL;
 	awaited.afc[AFI_IP][SAFI_UNICAST] = 1;
 	SET_FLAG(awaited.af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_GR_WAIT_EOR);
 	listnode_add(dflt.peer, &awaited);
