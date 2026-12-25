@@ -29,6 +29,9 @@ import time
 
 MAGIC = b"FRR-vlan"
 BODY = struct.Struct("!8sIH")
+# <asm-generic/socket.h>, and room for the frames of 4,000 VLANs at once
+SO_RCVBUFFORCE = 33
+ROOM = 64 << 20
 # an Ethernet type for local experiments, IEEE 802
 EXPERIMENT = 0x88B5
 BROADCAST = b"\xff" * 6
@@ -46,6 +49,7 @@ def listen(path, *ports):
     sockets = {}
     for port in ports:
         sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+        sock.setsockopt(socket.SOL_SOCKET, SO_RCVBUFFORCE, ROOM)
         sock.bind((port, 0))
         sockets[sock] = port
     with open(path, "w", encoding="utf-8") as out:

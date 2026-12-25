@@ -503,36 +503,41 @@ def test_how_long_two_are_open(tgen, count):
         no_new_vlans(tgen, new)
 
 
-@pytest.mark.parametrize("count", (1000,))
+@pytest.mark.parametrize("count", (1000, 3970))
 def test_a_start_beside_a_forwarder(tgen, count):
     """leaf1 starts with count VLANs on the segment and takes over from leaf2, which has
     the lower preference. Each of them opens when leaf2 has the routes for it: none is
     open at both, however long the routes of all take."""
     lab.start(tgen)
-    new = range(1001, 1001 + count)
+    new = range(4095 - count, 4095)
+    every = 250 if count <= 1000 else 1000
     ports = {name: "h1-eth%d" % at for at, name in enumerate(PAIR)}
     stopped = False
     try:
         new_vlans(tgen, new)
         for name, word in (("leaf1", "forwarder"), ("leaf2", "not forwarder")):
             topotest.expect_within(
-                lambda at=name: told(tgen.gears[at], new), {word: count}, 120, name
+                lambda at=name: told(tgen.gears[at], new),
+                {word: count},
+                120 + count // 10,
+                name,
             )
         kill_router_daemons(tgen, "leaf1", ["bgpd", "zebra"], save_config=False)
         stopped = True
         topotest.expect_within(
-            lambda: told(tgen.gears["leaf2"], new), {"forwarder": count}, 60, "leaf2"
+            lambda: told(tgen.gears["leaf2"], new), {"forwarder": count}, 120, "leaf2"
         )
-        with lab.Stream(tgen, {vlan: vlan + 5000 for vlan in new}, 250) as stream:
+        with lab.Stream(tgen, {vlan: vlan + 5000 for vlan in new}, every) as stream:
             topotest.expect_within(
-                lambda: stream.steady(ports["leaf2"]), None, 60, "leaf2 forwards all"
+                lambda: stream.steady(ports["leaf2"]), None, 120, "leaf2 forwards all"
             )
             before = len(stream.rounds()[new[0]])
             start_router_daemons(tgen, "leaf1", ["zebra", "bgpd"])
             stopped = False
             topotest.expect_within(
-                lambda: stream.steady(ports["leaf1"]), None, 180, "leaf1 forwards all"
+                lambda: stream.steady(ports["leaf1"]), None, 300, "leaf1 forwards all"
             )
+            assert not stream.lost()
             seen = {vlan: got[before:] for vlan, got in stream.rounds().items()}
         opened = {
             vlan: next(at for at, had in enumerate(got) if ports["leaf1"] in had)

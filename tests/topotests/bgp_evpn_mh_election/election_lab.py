@@ -26,6 +26,7 @@ leaf, from the address of no member, and the hosts say where it came out.
 import collections
 import json
 import os
+import re
 import shlex
 import signal
 import time
@@ -392,6 +393,7 @@ class Stream:
 
     def __init__(self, tgen, vlans, every):
         self.path = tgen.heard["h1"]
+        self.host = tgen.gears["h1"]
         self.vlans, self.every = vlans, every
         tgen.probes += 1
         self.first = tgen.probes << 16
@@ -413,6 +415,11 @@ class Stream:
     def __exit__(self, *_):
         self.sender.send_signal(signal.SIGTERM)
         self.sender.wait(timeout=10)
+
+    def lost(self):
+        "How many frames h1 had no room for, they look as if no leaf had sent them."
+        sockets = self.host.cmd_raises("ss -0 -m")
+        return sum(map(int, re.findall(r",d(\d+)\)", sockets)))
 
     def rounds(self):
         "{VLAN: for each round so far the ports of h1 that had it}, but for the last ones."
