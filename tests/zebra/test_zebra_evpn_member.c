@@ -786,6 +786,41 @@ static void subnet_off_with_l3vni(void)
 	if_delete(&svi);
 }
 
+/*
+ * The subnet is the SVI's and routed by the tenant's L3VNI, which is on another
+ * device: it is announced while that of the bridge domain is down, and while the
+ * bridge domain comes on it.
+ */
+static void subnet_with_device_down(void)
+{
+	struct interface *svi = svi_new(RED_ID), *vx = if_lookup_by_name("vx", VRF_DEFAULT);
+	unsigned int first = sent_count();
+	char want[256];
+
+	declare_red(RED_JSON, RED_BD_JSON("bd100", "100"));
+	zebra_settle();
+	first = sent_count();
+	vxlan_up(vx, false);
+	check_sent("device down: the subnet stays, the VNI alone ends", first,
+		   "VNI_DEL vrf 0 vni 100");
+	first = sent_count();
+	vxlan_up(vx, true);
+	snprintfrr(want, sizeof(want), BD_ADD_FMT, svi->ifindex);
+	check_sent("device up: the VNI is back, the subnet was there", first, want);
+	declare_red(RED_JSON, "");
+	vxlan_up(vx, false);
+	first = sent_count();
+	declare_red(RED_JSON, RED_BD_JSON("bd100", "100"));
+	check_sent("declared with its device down: the subnet is announced", first,
+		   "PREFIX_ADD vrf 10 " SUBNET_TEXT);
+	first = sent_count();
+	svi_up(svi, false);
+	check_sent("its SVI down: the subnet ends", first, "PREFIX_DEL vrf 10 " SUBNET_TEXT);
+	declare_red(RED_JSON, "");
+	vxlan_up(vx, true);
+	if_delete(&svi);
+}
+
 /* Two bridge domains with one prefix: the last one deletes it. */
 static void late_tenant_two_domains(void)
 {
@@ -5546,6 +5581,7 @@ int main(int argc, char **argv)
 	late_tenant();
 	late_tenant_two_domains();
 	subnet_off_with_l3vni();
+	subnet_with_device_down();
 	other_name_asked();
 	late_tenant_evpn_off();
 	vlan_reference(false);

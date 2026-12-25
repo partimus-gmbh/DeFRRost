@@ -281,6 +281,17 @@ struct zevpn_place __wrap_zevpn_place_decide(const struct zevpn_place_facts *fac
 
 /* How often zebra went on to the next one of a sorted table, the interfaces are one */
 static unsigned int steps;
+/* how often the devices of an instance were written */
+static unsigned int binds;
+
+__typeof__(zevpn_bind) __real_zevpn_bind, __wrap_zevpn_bind;
+
+void __wrap_zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_devices *to,
+		       bool other_device)
+{
+	binds++;
+	__real_zevpn_bind(binding, to, other_device);
+}
 
 __typeof__(typed_rb_next) __real_typed_rb_next, __wrap_typed_rb_next;
 
@@ -1478,6 +1489,129 @@ static void l2_other_bridge_at_once(void)
 	      "none");
 }
 
+/* zebra's record of the devices is told, and no handler of the interface has run yet */
+static void record_told(const struct says *s, enum dplane_op_e op)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	struct zevpn_link_facts f = { .filtering = ZEVPN_FILTERING_ON };
+
+	dplane_ctx_set_op(ctx, op);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, s->name);
+	dplane_ctx_set_ifindex(ctx, s->index);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_zif_type(ctx, s->kind);
+	dplane_ctx_set_ifp_flags(ctx, IFF_UP | IFF_RUNNING | IFF_LOWER_UP);
+	dplane_ctx_set_ifp_master_ifindex(ctx, s->in);
+	dplane_ctx_set_ifp_zif_slave_type(ctx, s->in ? ZEBRA_IF_SLAVE_BRIDGE : ZEBRA_IF_SLAVE_NONE);
+	dplane_ctx_set_ifp_link_facts(ctx, &f);
+	zevpn_dev_intake(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/*
+ * Another bridge has the index and the interface of the one the instance is on, and
+ * the instance had no look since: it is not on that one, although the VLAN names it.
+ */
+static void l2_bridge_made_anew(void)
+{
+	l2_is_up(false);
+	check("L2 bridge made anew: the instance speaks for the VLAN",
+	      zfdb_br_listener(if_now(BR), VLAN) ? "it" : "nobody", "it");
+	record_told(&br, DPLANE_OP_INTF_DELETE);
+	record_told(&br, DPLANE_OP_INTF_INSTALL);
+	check("L2 bridge made anew: nobody does before the look",
+	      zfdb_br_listener(if_now(BR), VLAN) ? "it" : "nobody", "nobody");
+	check("L2 bridge made anew: also for a row",
+	      zfdb_br_speakers(if_now(BR), VLAN).l2 ? "it" : "nobody", "nobody");
+}
+
+/* What "show evpn domain" gives as the reason of the VNI's entry */
+static const char *domain_reason(vni_t vni)
+{
+	json_object *json, *list = NULL, *value;
+	struct vty *vty = vty_new();
+	static char said[64];
+	char *out;
+
+	vty->type = VTY_TERM;
+	zebra_evpn_domain_show(vty, true);
+	out = buffer_getstr(vty->obuf);
+	json = json_tokener_parse(out);
+	XFREE(MTYPE_TMP, out);
+	strlcpy(said, "none", sizeof(said));
+	json_object_object_get_ex(json, "instances", &list);
+	for (size_t i = 0; list && i < json_object_array_length(list); i++) {
+		json_object *e = json_object_array_get_idx(list, i);
+
+		if (json_object_object_get_ex(e, "vni", &value) &&
+		    json_object_get_int64(value) == vni &&
+		    json_object_object_get_ex(e, "reason", &value))
+			strlcpy(said, json_object_get_string(value), sizeof(said));
+	}
+	json_object_put(json);
+	vty_close(vty);
+	return said;
+}
+
+/* A second device gets the VNI, and the instance had no look since: both shows have the word of the last one */
+static void l2_one_reason(void)
+{
+	struct zebra_vxlan_vni *vnip;
+
+	l2_is_up(false);
+	vx2.vni = OTHER_L2;
+	says(&vx2);
+	settle();
+	check("L2 one reason: it serves", domain_reason(L2VNI), "none");
+	vnip = zebra_vxlan_if_vni_find(if_now(VX2)->info, 0);
+	vnip->vni = L2VNI;
+	zebra_vxlan_if_vni_written(if_now(VX2)->info, vnip);
+	check("L2 one reason: a second carrier, the VNI's show", reason(L2VNI), "Up");
+	check("L2 one reason: and the domain's", domain_reason(L2VNI), "none");
+}
+
+/* zebra's record of the device has another bridge than the interface: the endpoint has no pair */
+static void l2_unsettled(void)
+{
+	struct says other = vx;
+
+	other.in = BR_TWO;
+	vx.vni = L2VNI;
+	says(&br);
+	says(&svi);
+	says(&vx);
+	one_vlan(&vx, VLAN, 0);
+	record_told(&other, DPLANE_OP_INTF_INSTALL);
+	bds_declared();
+	settle();
+	check("L2 unsettled: that is the reason", reason(L2VNI), "bridge-unsettled");
+	binds = 0;
+	zevpn_due(zebra_evpn_lookup(L2VNI)->binding);
+	zevpn_look_due();
+	check("L2 unsettled: another look writes nothing", binds ? "again" : "nothing", "nothing");
+}
+
+/* The VRF of the tenant comes last, the instance and the SVI are there */
+static void l2_tenant_comes_last(void)
+{
+	struct vrf *vrf = vrf_lookup_by_id(RED_ID);
+	const struct zebra_l3vni *zl3vni;
+
+	l2_is_up(false);
+	vrf_disable(vrf);
+	zebra_evpn_vrf_changed(vrf);
+	settle();
+	vrf_enable(vrf);
+	zebra_evpn_vrf_changed(vrf);
+	settle();
+	zl3vni = zl3vni_lookup(L3VNI);
+	check("L2 tenant comes last: its L3VNI has the instance",
+	      zl3vni && listnode_lookup(zl3vni->l2vnis, zebra_evpn_lookup(L2VNI)) ? "there"
+										  : "missing",
+	      "there");
+}
+
 /* The single device's map with both VNIs, VLAN 0 leaves one out */
 static void l2_map(vlanid_t of_l2, vlanid_t of_other)
 {
@@ -1585,6 +1719,24 @@ static void l2_takes_the_vlan_of_an_end(void)
 					.other_told = "del 102",
 					.rows = "br 98, svi2",
 					.other_rows = "none" });
+}
+
+/* zebra lets the instance go, the device stays: a zebra that starts now has it at its VLAN */
+static void l2_undeclared(void)
+{
+	l2_is_up(false);
+	at_start(vlan_named("br", VLAN), "101 of 1");
+	tenants_declared(true);
+	/* one VNI, which is no instance's */
+	check("L2 undeclared: the VLAN has the device", vlan_named("br", VLAN), "0 of 1");
+	bds_declared();
+	l2_serves(L2VNI);
+	vx.down = true;
+	says(&vx);
+	settle();
+	tenants_declared(true);
+	check("L2 undeclared while the device is down: so it has", vlan_named("br", VLAN),
+	      "0 of 1");
 }
 
 static void l2_svi_down(void)
@@ -2024,11 +2176,16 @@ int main(int argc, char **argv)
 	in_child("L2 other VLAN without bgpd: the case ran to its end", l2_other_vlan_without_bgpd);
 	in_child("L2 other bridge: the case ran to its end", l2_other_bridge);
 	in_child("L2 other bridge at once: the case ran to its end", l2_other_bridge_at_once);
+	in_child("L2 bridge made anew: the case ran to its end", l2_bridge_made_anew);
+	in_child("L2 one reason: the case ran to its end", l2_one_reason);
+	in_child("L2 unsettled: the case ran to its end", l2_unsettled);
+	in_child("L2 tenant comes last: the case ran to its end", l2_tenant_comes_last);
 	in_child("L2 exchange: the case ran to its end", l2_exchange);
 	in_child("L2 takes the VLAN another one leaves: the case ran to its end",
 		 l2_takes_the_vlan_left);
 	in_child("L2 takes the VLAN of a VNI that goes: the case ran to its end",
 		 l2_takes_the_vlan_of_an_end);
+	in_child("L2 undeclared: the case ran to its end", l2_undeclared);
 	in_child("L2 SVI down: the case ran to its end", l2_svi_down);
 	in_child("L2 second SVI: the case ran to its end", l2_second_svi);
 	in_child("L2 SVI of another tenant: the case ran to its end", l2_svi_of_another_tenant);

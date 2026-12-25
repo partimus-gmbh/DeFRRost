@@ -1304,7 +1304,7 @@ check_PROGRAMS += tests/zebra/test_zebra_evpn_look
 endif
 tests_zebra_test_zebra_evpn_look_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_look_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_evpn_look_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+tests_zebra_test_zebra_evpn_look_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message -Wl,--wrap=zevpn_bind \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
 	-Wl,--wrap=dplane_tagged_enqueue \

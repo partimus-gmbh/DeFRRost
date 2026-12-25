@@ -758,6 +758,12 @@ for case in [
     "name taken: the old port goes, and the host with it",
     "name taken: the new devices are there",
     "name taken: ran to the end",
+    "new name: the host is there with its address",
+    "new name: another device takes the old one, the address goes",
+    "new name: the neighbors on the device are read",
+    "new name: it is the instance's SVI",
+    "new name: the address is back, with its route",
+    "new name: ran to the end",
 ]:
     TestZebraEvpnL2.okfail(case)
 

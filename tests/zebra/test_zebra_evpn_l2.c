@@ -4795,6 +4795,74 @@ static void name_taken_rows(void)
 	      "yes");
 }
 
+/* The kernel tells of the VLAN device ifindex of VLAN 11, which is in the tenant's VRF */
+static void kernel_svi(const char *name, ifindex_t ifindex)
+{
+	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
+	uint8_t mac[ETH_ALEN] = { 0x02, 0, 0, 0, 0, 11 };
+	struct zebra_l2info_vlan vlan = { .vid = 11 };
+	struct zevpn_link_facts f = {
+		.mac_fact = ZEVPN_FACT_VALUE,
+		.vlan_id_fact = ZEVPN_FACT_VALUE,
+		.vlan_id = 11,
+	};
+
+	memcpy(&f.mac, mac, ETH_ALEN);
+	dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
+	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
+	dplane_ctx_set_ifname(ctx, name);
+	dplane_ctx_set_ifindex(ctx, ifindex);
+	dplane_ctx_set_ifp_vrf_id(ctx, RED_ID);
+	dplane_ctx_set_ifp_family(ctx, AF_UNSPEC);
+	dplane_ctx_set_ifp_hw_addr(ctx, ETH_ALEN, mac);
+	dplane_ctx_set_ifp_flags(ctx, IFF_UP | IFF_RUNNING | IFF_LOWER_UP);
+	dplane_ctx_set_ifp_master_ifindex(ctx, RED_ID);
+	dplane_ctx_set_ifp_zif_slave_type(ctx, ZEBRA_IF_SLAVE_VRF);
+	dplane_ctx_set_ifp_zif_type(ctx, ZEBRA_IF_VLAN);
+	dplane_ctx_set_ifp_vlan_info(ctx, &vlan);
+	dplane_ctx_set_ifp_typed_link_read(ctx, true);
+	dplane_ctx_set_ifp_link_ifindex(ctx, bridge->ifindex);
+	dplane_ctx_set_ifp_link_facts(ctx, &f);
+	zebra_if_dplane_result(ctx);
+	dplane_ctx_fini(&ctx);
+}
+
+/* The device whose name was taken says its new one: it was not deleted, and is the SVI again */
+static void name_taken_new_name(void)
+{
+	struct interface *svi;
+	unsigned int bridges;
+	ifindex_t on_svi;
+	char got[32];
+
+	both_told(true);
+	host_port = port_new();
+	svi = svi_new("svi11", 11, RED_ID, "10.1.0.254/24");
+	mac_told(11, 1);
+	neigh_told(svi, 1);
+	on_svi = svi->ifindex;
+	check_bgpd_has("new name: the host is there with its address", 101,
+		       "there: 02:00:00:00:01:01, 02:00:00:00:01:01 10.1.0.1");
+	kernel_link(DPLANE_OP_INTF_INSTALL, "svi11", 901);
+	check_bgpd_has("new name: another device takes the old one, the address goes", 101,
+		       "there: 02:00:00:00:01:01");
+	host_reads_end(0);
+
+	kernel_svi("svi11-new", on_svi);
+	zebra_settle();
+	bridges = bridge_reads_out();
+	snprintfrr(got, sizeof(got), "%u", host_reads_end(0) - bridges);
+	check("new name: the neighbors on the device are read", got, "1");
+	svi = if_lookup_by_index(on_svi, RED_ID);
+	check("new name: it is the instance's SVI",
+	      zebra_evpn_lookup(101)->binding->svi_if == svi && svi ? svi->name : "another",
+	      "svi11-new");
+	/* what the kernel answers */
+	neigh_told(svi, 1);
+	check_bgpd_has("new name: the address is back, with its route", 101,
+		       "there: 02:00:00:00:01:01, 02:00:00:00:01:01 10.1.0.1");
+}
+
 /* zebra's modules with its callbacks, as zebra/main.c has them */
 static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
 
@@ -4946,6 +5014,7 @@ int main(int argc, char **argv)
 	printf("-- a device that goes in front of its rows\n");
 	in_child("rows behind their device: ran to the end", device_before_rows);
 	in_child("name taken: ran to the end", name_taken_rows);
+	in_child("new name: ran to the end", name_taken_new_name);
 
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
