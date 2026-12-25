@@ -303,6 +303,41 @@ static void if_update_state_add(struct interface *ifp)
 					NULL, ifp->name);
 }
 
+/*
+ * The interfaces of all VRFs by their name. VRFs can have the same one: the
+ * order of those is not told.
+ */
+static int if_names_cmp(const struct interface *a, const struct interface *b)
+{
+	return if_cmp_name_func(a->name, b->name);
+}
+
+DECLARE_RBTREE_NONUNIQ(if_names, struct interface, names_item, if_names_cmp);
+static struct if_names_head if_names = INIT_RBTREE_NONUNIQ(if_names);
+
+/* ifp gets its name in vrf: it is among the names of the VRF and of all */
+static void if_name_enter(struct vrf *vrf, struct interface *ifp)
+{
+	if (RB_INSERT(if_name_head, &vrf->ifaces_by_name, ifp)) {
+		flog_err(EC_LIB_INTERFACE,
+			 "%s(%s): corruption detected -- interface with this name exists already in VRF %s!",
+			 __func__, ifp->name, vrf->name);
+		return;
+	}
+	if_names_add(&if_names, ifp);
+}
+
+static void if_name_leave(struct vrf *vrf, struct interface *ifp)
+{
+	if (!RB_REMOVE_MEMBER(if_name_head, &vrf->ifaces_by_name, ifp)) {
+		flog_err(EC_LIB_INTERFACE,
+			 "%s(%s): corruption detected -- interface with this name doesn't exist in VRF %s!",
+			 __func__, ifp->name, vrf->name);
+		return;
+	}
+	if_names_del(&if_names, ifp);
+}
+
 static struct interface *if_create_name(const char *name, struct vrf *vrf)
 {
 	struct interface *ifp;
@@ -328,7 +363,7 @@ void if_update_to_new_vrf(struct interface *ifp, vrf_id_t vrf_id)
 	old_vrf = ifp->vrf;
 
 	if (ifp->name[0] != '\0') {
-		IFNAME_RB_REMOVE(old_vrf, ifp);
+		if_name_leave(old_vrf, ifp);
 		if_update_state_remove(ifp);
 	}
 
@@ -339,7 +374,7 @@ void if_update_to_new_vrf(struct interface *ifp, vrf_id_t vrf_id)
 	ifp->vrf = vrf;
 
 	if (ifp->name[0] != '\0') {
-		IFNAME_RB_INSERT(vrf, ifp);
+		if_name_enter(vrf, ifp);
 		if_update_state_add(ifp);
 		if_update_state(ifp);
 	}
@@ -371,7 +406,7 @@ void if_delete(struct interface **ifp)
 	struct interface *ptr = *ifp;
 	struct vrf *vrf = ptr->vrf;
 
-	IFNAME_RB_REMOVE(vrf, ptr);
+	if_name_leave(vrf, ptr);
 	if (ptr->ifindex != IFINDEX_INTERNAL)
 		IFINDEX_RB_REMOVE(vrf, ptr);
 
@@ -490,19 +525,18 @@ struct interface *if_lookup_by_name_vrf(const char *name, struct vrf *vrf)
 
 struct interface *if_lookup_by_name_all_vrf(const char *name)
 {
-	struct vrf *vrf;
-	struct interface *ifp;
+	struct interface key, *ifp, *first = NULL;
 
 	if (!name || strnlen(name, IFNAMSIZ) == IFNAMSIZ)
 		return NULL;
 
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		ifp = if_lookup_by_name_vrf(name, vrf);
-		if (ifp)
-			return ifp;
-	}
-
-	return NULL;
+	strlcpy(key.name, name, sizeof(key.name));
+	/* of several with the name that of the first VRF by name, none of a VRF without one */
+	for (ifp = if_names_find_gteq(&if_names, &key); ifp && !if_names_cmp(ifp, &key);
+	     ifp = if_names_next(&if_names, ifp))
+		if (ifp->vrf->name[0] && (!first || strcmp(ifp->vrf->name, first->vrf->name) < 0))
+			first = ifp;
+	return first;
 }
 
 static struct interface *if_lookup_by_index_all_vrf(ifindex_t ifindex)
@@ -728,14 +762,14 @@ static void if_set_name(struct interface *ifp, const char *name)
 		return;
 
 	if (ifp->name[0] != '\0') {
-		IFNAME_RB_REMOVE(ifp->vrf, ifp);
+		if_name_leave(ifp->vrf, ifp);
 		if_update_state_remove(ifp);
 	}
 
 	strlcpy(ifp->name, name, sizeof(ifp->name));
 
 	if (ifp->name[0] != '\0') {
-		IFNAME_RB_INSERT(ifp->vrf, ifp);
+		if_name_enter(ifp->vrf, ifp);
 		if_update_state_add(ifp);
 	}
 }
