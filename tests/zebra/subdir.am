@@ -942,6 +942,20 @@ tests_zebra_test_evpn_place_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_place.py \
 	# end
+# which instance has a VLAN of a bridge, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_vlan
+endif
+tests_zebra_test_evpn_vlan_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_vlan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_vlan_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_vlan_SOURCES = \
+	tests/zebra/test_evpn_vlan.c \
+	zebra/zebra_evpn_vlan.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_vlan.py \
+	# end
 # a kernel device's record by its index, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_device
