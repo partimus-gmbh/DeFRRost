@@ -455,14 +455,15 @@ def monitor_lines(node, prefix, change, done):
     )
 
     def mark(n):
-        node.run(
-            "ip route add 192.0.2.%d/32 dev lo && ip route del 192.0.2.%d/32 dev lo"
-            % (n, n)
-        )
-        expect(
-            "the monitor saw mark %d" % n,
-            lambda: os.path.exists(log) and "192.0.2.%d " % n in open(log).read(),
-        )
+        # said until it is seen: the monitor can start to listen behind the first one
+        def seen():
+            node.run(
+                "ip route add 192.0.2.%d/32 dev lo && ip route del 192.0.2.%d/32 dev lo"
+                % (n, n)
+            )
+            return os.path.exists(log) and "192.0.2.%d " % n in open(log).read()
+
+        expect("the monitor saw mark %d" % n, seen)
 
     try:
         mark(201)
