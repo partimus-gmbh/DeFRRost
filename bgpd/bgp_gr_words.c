@@ -469,9 +469,15 @@ static struct bgp_gr_due word_facts(struct bgp *bgp, afi_t afi, safi_t safi,
 	if (hearer == BGP_GR_NEIGHBORS) {
 		due.feeds_owing = feeds_owing(bgp, afi, safi, open);
 		due.installing = install_awaited(bgp, afi, safi);
-		/* it runs on when the last answer comes, for routes behind that */
-		if (bgp_gr_word_waits_for_install(&due) &&
-		    !event_is_scheduled(gr_info->t_late_install))
+		/*
+		 * The time is that of the installation alone. What a feed that
+		 * is still open brings has a time of its own behind it.
+		 */
+		if (due.feeds_open || due.feeds_owing)
+			gr_info->late_install_over = false;
+		if (!bgp_gr_word_waits_for_install(&due))
+			bgp_gr_timer_cancel(&gr_info->t_late_install);
+		else if (!event_is_scheduled(gr_info->t_late_install))
 			(void)bgp_gr_timer_start(bgp, afi, safi, &gr_info->t_late_install);
 	} else {
 		due.work_open = work_open_for(bgp, afi, safi, open);

@@ -522,8 +522,9 @@ struct graceful_restart_info {
 	bool own_served;
 	/*
 	 * End-of-RIB waits for the installation of routes that were selected
-	 * behind the own wait of the table, once and for so long. zebra did not
-	 * answer in that time, or not in that of t_fib_install.
+	 * behind the own wait of the table, for so long: while nothing else
+	 * holds it. zebra did not answer in that time, or not in that of
+	 * t_fib_install; that says nothing of the routes an open feed brings.
 	 */
 	struct event *t_late_install;
 	bool late_install_over;
