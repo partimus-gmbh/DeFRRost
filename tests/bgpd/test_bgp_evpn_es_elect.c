@@ -138,6 +138,16 @@ bool __wrap_bgp_evpn_first_routes_in(void)
 	return first_routes_in || __real_bgp_evpn_first_routes_in();
 }
 
+/* and only one that is new did not, where they are not in */
+static bool first_routes_heard;
+
+bool __real_bgp_evpn_first_routes_heard(void);
+bool __wrap_bgp_evpn_first_routes_heard(void);
+bool __wrap_bgp_evpn_first_routes_heard(void)
+{
+	return first_routes_heard || __real_bgp_evpn_first_routes_heard();
+}
+
 /* What a case stands on, not under test: without it the case says nothing. */
 static void given(const char *what, bool holds)
 {
@@ -1815,6 +1825,32 @@ static bool single_active_waits_for_first_routes(void)
 	       zebra_heard("100 open 9, 200 open 9");
 }
 
+/* A neighbor is configured: what is open stays open, and what comes to this node waits for it. */
+static bool single_active_and_a_new_neighbor(void)
+{
+	bool right;
+
+	first_routes_in = first_routes_heard = true;
+	segment_comes(false);
+	leaves = SINGLE_ACTIVE;
+	given("the mode", configured(""));
+	zebra_names_segment(9, true);
+	settled();
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	first_routes(false);
+	right = zebra_heard("") && !waits();
+	zebra_names_evi(1, 10, EVPN_DF_OLDER_NONE);
+	settled();
+	right &= zebra_heard("200 not 10") && !waits();
+	first_routes(true);
+	right &= zebra_heard("") && wait_ends() && zebra_heard("200 open 10");
+	/* and the last session goes */
+	first_routes_heard = false;
+	first_routes(false);
+	return right && zebra_heard("100 not 9, 200 not 10");
+}
+
 /* A single-active segment opens each EVI by its word, behind a wait each time. */
 static bool single_active_opens(void)
 {
@@ -3100,6 +3136,8 @@ int main(int argc, char **argv)
 		{ "single-active opens behind a wait each time", single_active_opens },
 		{ "a single-active EVI waits for the first routes",
 		  single_active_waits_for_first_routes },
+		{ "an open single-active EVI stays open for a new neighbor",
+		  single_active_and_a_new_neighbor },
 		{ "a single-active EVI waits for the table behind a restart",
 		  single_active_waits_for_the_table, true },
 		{ "a disabled segment is shut and begins anew", disabled_is_shut },
@@ -3114,7 +3152,7 @@ int main(int argc, char **argv)
 		ac_influenced = "";
 		if (!cases[i].ac_df)
 			ac_influenced = AC_OFF;
-		first_routes_in = false;
+		first_routes_in = first_routes_heard = false;
 		start_over();
 		check(cases[i].name, cases[i].holds());
 	}

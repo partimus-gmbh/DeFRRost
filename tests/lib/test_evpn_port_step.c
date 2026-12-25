@@ -1563,18 +1563,20 @@ static void test_say(void)
 
 	ok = true;
 	for (enum evpn_es_entry entry = 0; entry <= EVPN_ES_ENTRY_DISABLED; entry++)
-		for (unsigned int bits = 0; bits < 8; bits++) {
+		for (unsigned int bits = 0; bits < 16; bits++) {
 			const struct evpn_port_evi_facts facts = {
 				.entry = entry,
 				.elected = bits & 1,
 				.differs = bits & 2,
 				.first_routes = bits & 4,
+				.open = bits & 8,
 			};
 			enum evpn_df_word want = EVPN_DF_WORD_NOT;
 
 			if (!entry && facts.elected && !facts.differs)
 				want = EVPN_DF_WORD_FORWARDER;
-			if (entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && bits == 5)
+			/* a peer that is new closes nothing, and is waited for before more opens */
+			if (entry == EVPN_ES_ENTRY_SINGLE_ACTIVE && (bits & 3) == 1 && bits & 12)
 				want = EVPN_DF_WORD_OPEN;
 			ok &= evpn_port_evi_word(&facts) == want;
 		}
