@@ -23,6 +23,7 @@ extern "C" {
 PREDECL_DLIST(zevpn_bindings);
 PREDECL_RBTREE_UNIQ(zevpn_places);
 PREDECL_DLIST(zevpn_moved);
+PREDECL_DLIST(zevpn_dues);
 
 struct zevpn_binding {
 	/* on the adapter's list of every live binding */
@@ -61,8 +62,8 @@ struct zevpn_binding {
 	struct zevpn_moved_item moved_item;
 	/* the devices that the VRF of its tunnels followed from at the last look */
 	struct zevpn_ep_chain chain;
-	/* something it stands on may have changed, see zevpn_due() */
-	bool due;
+	/* among those of which something that they stand on may have changed, see zevpn_due() */
+	struct zevpn_dues_item due_item;
 	/* bgpd has asked, it is told in any case */
 	bool asked;
 
