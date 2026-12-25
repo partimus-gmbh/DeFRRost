@@ -196,6 +196,17 @@ TestZebraServicesEntry.okfail("a request is lost: the answer counts")
 TestZebraServicesEntry.okfail("a message from before the request: the answer counts")
 TestZebraServicesEntry.okfail("a message beside the request: nothing is known")
 TestZebraServicesEntry.okfail("a message beside the request: it is asked again")
+TestZebraServicesEntry.okfail("a device ends behind a request: it was asked for")
+TestZebraServicesEntry.okfail("a device ends behind a request: it is taken back")
+TestZebraServicesEntry.okfail("another filter beside a delete: nothing is known")
+TestZebraServicesEntry.okfail("another filter beside a delete: it is asked again")
+TestZebraServicesEntry.okfail("an address is taken off: the node was ready")
+TestZebraServicesEntry.okfail("an address is taken off: it was advertised")
+TestZebraServicesEntry.okfail("an address is taken off: the node still serves")
+TestZebraServicesEntry.okfail("an address is taken off: it is not advertised")
+TestZebraServicesEntry.okfail("an address is taken off: the kernel refuses it")
+TestZebraServicesEntry.okfail("an address is taken off: it is back")
+TestZebraServicesEntry.okfail("a refusal: what becomes of the frames")
 TestZebraServicesEntry.okfail("no clear answer about the entry: not late after 4 s")
 TestZebraServicesEntry.okfail(
     "no clear answer about the entry: late 11 s after the first request"
@@ -214,6 +225,42 @@ TestZebraServicesEntry.okfail(
     "the entry is to go while its put is late: the delete is late too"
 )
 TestZebraServicesEntry.okfail("the entry is to go while its put is late: it has gone")
+TestZebraServicesEntry.okfail("an address leaves a set: the device has it")
+TestZebraServicesEntry.okfail("an address leaves a set: it goes")
+TestZebraServicesEntry.okfail(
+    "an address leaves a set: one that somebody puts there stays"
+)
+TestZebraServicesEntry.okfail("a set goes: the device has it")
+TestZebraServicesEntry.okfail("a set goes: it goes")
+TestZebraServicesEntry.okfail("a set goes: one that somebody puts there stays")
+TestZebraServicesEntry.okfail("a set leaves vrrp: the device has it")
+TestZebraServicesEntry.okfail("a set leaves vrrp: it stays")
+TestZebraServicesEntry.okfail("a set leaves vrrp: one that somebody puts there stays")
+TestZebraServicesEntry.okfail("an IPv6 address leaves a set: the device has it")
+TestZebraServicesEntry.okfail("an IPv6 address leaves a set: it goes")
+TestZebraServicesEntry.okfail(
+    "an IPv6 address leaves a set: one that somebody puts there stays"
+)
+TestZebraServicesEntry.okfail("a set with an IPv6 address goes: the device has it")
+TestZebraServicesEntry.okfail("a set with an IPv6 address goes: it goes")
+TestZebraServicesEntry.okfail(
+    "a set with an IPv6 address goes: one that somebody puts there stays"
+)
+TestZebraServicesEntry.okfail(
+    "a set with an IPv6 address leaves vrrp: the device has it"
+)
+TestZebraServicesEntry.okfail("a set with an IPv6 address leaves vrrp: it stays")
+TestZebraServicesEntry.okfail(
+    "a set with an IPv6 address leaves vrrp: one that somebody puts there stays"
+)
+TestZebraServicesEntry.okfail(
+    "an address leaves a set, refused once: the device has it"
+)
+TestZebraServicesEntry.okfail("an address leaves a set, refused once: it goes")
+TestZebraServicesEntry.okfail(
+    "an address leaves a set, refused once: one that somebody puts there stays"
+)
+TestZebraServicesEntry.okfail("a refusal behind an answer that was not clear")
 TestZebraServicesEntry.okfail("a filter that drops some frames: the node was ready")
 TestZebraServicesEntry.okfail(
     "a filter that drops some frames: the node waits if it may drop"
@@ -374,6 +421,107 @@ TestZebraServicesEntry.okfail(
 TestZebraServicesEntry.okfail("the first delivery of a MAC answers, wherever they go")
 TestZebraServicesEntry.okfail("without a delivery nobody answers")
 TestZebraServicesEntry.okfail("and no element is kept for its key")
+TestZebraServicesEntry.okfail(
+    "an address changes hands, to external-vrrp, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to external-vrrp, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, to external-vrrp, an add is out"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to external-vrrp, an add is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, to external-vrrp, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to external-vrrp, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, to all-active, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to all-active, the address is in"
+)
+TestZebraServicesEntry.okfail("an address changes hands, to all-active, an add is out")
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to all-active, an add is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, to all-active, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, to all-active, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, the set goes, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set goes, the address is in"
+)
+TestZebraServicesEntry.okfail("an address changes hands, the set goes, an add is out")
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set goes, an add is out"
+)
+TestZebraServicesEntry.okfail("an address changes hands, the set goes, a delete is out")
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set goes, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, the set has another MAC, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set has another MAC, the address is in"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, the set has another MAC, an add is out"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set has another MAC, an add is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address changes hands, the set has another MAC, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address changes hands, the set has another MAC, a delete is out"
+)
+TestZebraServicesEntry.okfail(
+    "an address of another length leaves and comes back: it goes with the length it has"
+)
+TestZebraServicesEntry.okfail(
+    "an address of another length leaves and comes back: it comes back with it"
+)
+TestZebraServicesEntry.okfail(
+    "an address of another length leaves and comes back: nothing is known of a device that ended"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address of another length leaves and comes back: it goes with the length it has"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address of another length leaves and comes back: it comes back with it"
+)
+TestZebraServicesEntry.okfail(
+    "an IPv6 address of another length leaves and comes back: nothing is known of a device that ended"
+)
+TestZebraServicesEntry.okfail(
+    "a set with an address of another length goes and comes back: it goes with the length it has"
+)
+TestZebraServicesEntry.okfail(
+    "a set with an address of another length goes and comes back: it comes back with it"
+)
+TestZebraServicesEntry.okfail(
+    "a set with an address of another length goes and comes back: nothing is known of a device that ended"
+)
+TestZebraServicesEntry.okfail(
+    "an external-vrrp set elsewhere: the device has the address"
+)
+TestZebraServicesEntry.okfail(
+    "an external-vrrp set elsewhere: it goes with its own set"
+)
+TestZebraServicesEntry.okfail("an all-active set elsewhere: the device has the address")
+TestZebraServicesEntry.okfail("an all-active set elsewhere: it goes with its own set")
 TestZebraServicesEntry.okfail("two sets with one MAC on one SVI")
 TestZebraServicesEntry.okfail("the bridge begins to filter by VLAN")
 TestZebraServicesEntry.okfail("the bridge began to filter while zebra was away")

@@ -1753,6 +1753,21 @@ static void nl_batch_fail_msgs(struct nl_batch *bth, int err_errno)
 	}
 }
 
+/*
+ * The message m goes to the kernel now. Of one that was withdrawn since it was
+ * encoded the kernel gets a message that it passes over, and at most confirms.
+ * The rest of the batch and the answers to it stay as they are.
+ */
+static void nl_batch_to_kernel(struct nl_batch *bth, const struct netlink_batch_msg *m)
+{
+	if (!dplane_ctx_is_withdrawn(m->owner)) {
+		dplane_ctx_to_kernel(m->owner);
+		return;
+	}
+	((struct nlmsghdr *)((char *)bth->buf + m->offset))->nlmsg_type = NLMSG_NOOP;
+	dplane_ctx_set_status(m->owner, ZEBRA_DPLANE_REQUEST_FAILURE);
+}
+
 static void nl_batch_send(struct nl_batch *bth)
 {
 	struct zebra_dplane_ctx *ctx;
@@ -1769,7 +1784,7 @@ static void nl_batch_send(struct nl_batch *bth)
 
 		/* not when they were encoded: a full batch was sent and answered since */
 		for (size_t i = 0; bth->tracked && i < bth->msgcnt; i++)
-			dplane_ctx_to_kernel(bth->msgs[i].owner);
+			nl_batch_to_kernel(bth, &bth->msgs[i]);
 
 		/*
 		 * Through the messages' records, like a kernel error: they
@@ -2000,6 +2015,13 @@ void kernel_update_multi(struct dplane_ctx_list_head *ctx_list)
 		 * correct FIFO position when the batch is drained.
 		 */
 		if (dplane_ctx_is_skip_kernel(ctx)) {
+			dplane_ctx_enqueue_tail(&(batch.ctx_list), ctx);
+			continue;
+		}
+
+		/* in its place, so what is behind it stays in order */
+		if (dplane_ctx_is_withdrawn(ctx)) {
+			dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
 			dplane_ctx_enqueue_tail(&(batch.ctx_list), ctx);
 			continue;
 		}
