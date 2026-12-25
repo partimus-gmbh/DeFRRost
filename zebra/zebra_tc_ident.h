@@ -125,8 +125,9 @@ enum zebra_tc_match {
 	/* flower: decapsulated from a tunnel whose source is tunnel_src */
 	ZEBRA_TC_MATCH_TUNNEL_SRC,
 	/*
-	 * flower: a VLAN ID, and the EtherType the tag has to have. Without
-	 * the type (0) the kernel takes the filter and matches any VLAN.
+	 * flower: a VLAN ID in a tag of 802.1Q. The write has to name the type
+	 * too: without it the kernel takes the filter and matches any VLAN. It
+	 * tells the ID only of a filter that had a type, and never which.
 	 */
 	ZEBRA_TC_MATCH_VLAN,
 	/* flower: the whole destination MAC */
@@ -153,7 +154,6 @@ struct zebra_tc_content {
 	enum zebra_tc_match match;
 	struct ipaddr tunnel_src;
 	vlanid_t vid;
-	uint16_t vlan_ethtype;
 	struct ethaddr mac;
 	uint32_t fw_mask;
 

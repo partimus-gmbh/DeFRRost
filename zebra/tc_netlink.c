@@ -1150,7 +1150,8 @@ static bool tc_own_put_match(struct nlmsghdr *n, size_t datalen, const struct ze
 		       nl_attr_put(n, datalen, TCA_FLOWER_KEY_ENC_IPV6_SRC_MASK, &whole,
 				   IPV6_MAX_BYTELEN);
 	case ZEBRA_TC_MATCH_VLAN:
-		return nl_attr_put16(n, datalen, TCA_FLOWER_KEY_ETH_TYPE, htons(c->vlan_ethtype)) &&
+		/* the kernel takes the ID in the order of the host and tells it so */
+		return nl_attr_put16(n, datalen, TCA_FLOWER_KEY_ETH_TYPE, htons(ETH_P_8021Q)) &&
 		       nl_attr_put16(n, datalen, TCA_FLOWER_KEY_VLAN_ID, c->vid);
 	case ZEBRA_TC_MATCH_MARK:
 		return nl_attr_put32(n, datalen, TCA_FW_MASK, c->fw_mask);
@@ -1403,11 +1404,6 @@ static void tc_look_flower(struct zebra_tc_seen *seen, struct rtattr **o)
 			if (!tc_look_u32(o[t], &flags) || CHECK_FLAG(flags, TCA_CLS_FLAGS_SKIP_SW))
 				return;
 			continue;
-		case TCA_FLOWER_KEY_ETH_TYPE:
-			if (RTA_PAYLOAD(o[t]) < sizeof(c->vlan_ethtype) ||
-			    !o[TCA_FLOWER_KEY_VLAN_ID])
-				return;
-			continue;
 		case TCA_FLOWER_KEY_ETH_DST:
 		case TCA_FLOWER_KEY_ENC_IPV4_SRC:
 		case TCA_FLOWER_KEY_ENC_IPV6_SRC:
@@ -1453,10 +1449,6 @@ static void tc_look_flower(struct zebra_tc_seen *seen, struct rtattr **o)
 			return;
 		memcpy(&vid, RTA_DATA(key), sizeof(vid));
 		c->vid = vid;
-		if (o[TCA_FLOWER_KEY_ETH_TYPE]) {
-			memcpy(&vid, RTA_DATA(o[TCA_FLOWER_KEY_ETH_TYPE]), sizeof(vid));
-			c->vlan_ethtype = ntohs(vid);
-		}
 	}
 	c->match = match;
 }

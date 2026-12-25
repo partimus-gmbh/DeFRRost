@@ -146,8 +146,6 @@ static bool own_fill(struct zebra_tc_own *own, const struct tc_row *r, enum tc_f
 	case ZEBRA_TC_ROW_OVERLAY_ACCEPT:
 		c->match = ZEBRA_TC_MATCH_VLAN;
 		c->vid = number;
-		/* without it the kernel takes the filter and matches any VLAN */
-		c->vlan_ethtype = ETH_P_8021Q;
 		c->act = ZEBRA_TC_ACT_PASS;
 		break;
 	case ZEBRA_TC_ROW_TAGGED_DROP:
@@ -267,8 +265,7 @@ enum zebra_tc_fit zebra_tc_fits(const struct zebra_tc_own *own, const struct zeb
 	    w->match != s->match || w->act != s->act)
 		return ZEBRA_TC_FIT_OTHER;
 	if (!ipaddr_is_same(&w->tunnel_src, &s->tunnel_src) || w->vid != s->vid ||
-	    w->vlan_ethtype != s->vlan_ethtype || memcmp(&w->mac, &s->mac, sizeof(w->mac)) ||
-	    w->fw_mask != s->fw_mask)
+	    memcmp(&w->mac, &s->mac, sizeof(w->mac)) || w->fw_mask != s->fw_mask)
 		return ZEBRA_TC_FIT_OTHER;
 	if (w->chain != s->chain || w->mark != s->mark || w->mark_mask != s->mark_mask)
 		return ZEBRA_TC_FIT_OTHER;
