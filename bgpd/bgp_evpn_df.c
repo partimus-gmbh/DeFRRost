@@ -1615,7 +1615,7 @@ static void df_told_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
 
 /*
  * Who stands for the EVI, and which route of one that does not is missing. Of one whose
- * routes are not known neither can be said.
+ * routes are not known neither can be said, but that it stands where no route is asked for.
  */
 static void df_stand_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
 			  const struct df_members *m, json_object *json)
@@ -1637,13 +1637,15 @@ static void df_stand_show(struct vty *vty, const struct bgp_evpn_es_evi *es_evi,
 			if (known) {
 				json_object_boolean_add(json_one, "adPerEs", routes.per_es);
 				json_object_boolean_add(json_one, "adPerEvi", routes.per_evi);
-				json_object_boolean_add(json_one, "stands", stands);
 			}
+			if (known || stands)
+				json_object_boolean_add(json_one, "stands", stands);
 			json_object_array_add(json_list, json_one);
 			continue;
 		}
 		if (!known) {
-			vty_out(vty, "  %pIA routes not selected yet\n", &m->members[i].originator);
+			vty_out(vty, "  %pIA%s routes not selected yet\n",
+				&m->members[i].originator, stands ? " stands," : "");
 			continue;
 		}
 		vty_out(vty, "  %pIA%s", &m->members[i].originator,

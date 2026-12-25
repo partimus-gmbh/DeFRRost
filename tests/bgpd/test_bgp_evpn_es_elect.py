@@ -57,6 +57,7 @@ for case in [
     "an EVI is not forgotten for the route of another",
     "an EVI waits for its import",
     "a node counts until its routes can be seen",
+    "a node that stands without its routes is shown so",
     "zebra is told in two messages",
     "zebra is told into the socket's buffer",
     "the connection breaks between two EVIs",
