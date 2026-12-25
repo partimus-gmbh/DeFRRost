@@ -2657,7 +2657,7 @@ static void send_mac_alone(void)
 static void withdraw_unsaid_address(void)
 {
 	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
-				 &restored_vtep);
+				 &restored_vtep, 1);
 	queue_settle();
 }
 
@@ -3001,6 +3001,114 @@ static void restored_l3_late_rows(void)
 }
 
 
+/* bgpd's session withdraws a host of the leaf vtep: the MAC with an address, then the MAC alone */
+static void withdraws_address(uint32_t session, const struct ethaddr *mac, const struct ipaddr *ip,
+			      struct ipaddr vtep)
+{
+	const struct zserv bgpd = { .proto = ZEBRA_ROUTE_BGP, .number = session };
+
+	zebra_rib_queue_evpn_rem_macip_del(BD_VNI, mac, ip, &vtep, &bgpd);
+	queue_settle();
+}
+
+static void withdraws_macip(uint32_t session, const struct ethaddr *mac, struct ipaddr vtep)
+{
+	const struct ipaddr no_ip = { .ipa_type = IPADDR_NONE };
+
+	withdraws_address(session, mac, &restored_host, vtep);
+	withdraws_address(session, mac, &no_ip, vtep);
+}
+
+/* the ended session said the host on a segment of other nodes */
+static void say_macip_on_segment(void)
+{
+	static const esi_t segment = { { 0x00, 9, 9, 9, 9, 9, 9, 9, 9, 9 } };
+	struct ipaddr no_vtep = { .ipa_type = IPADDR_V4 };
+
+	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, 0, NULL, 0, 0, 0, &no_vtep, &segment,
+				 &restored_vtep, 1);
+	zebra_evpn_rem_macip_add(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host, 0, 0, 0,
+				 &no_vtep, &segment, &restored_vtep, 1);
+	queue_settle();
+}
+
+static void host_talks_here(void);
+
+/*
+ * A leaf withdraws a host in the wait of a bgpd that restarted. What its
+ * session said goes, whatever leaf it names. What an ended session said, or
+ * the kernel had, goes only if it points to that leaf, on the MAC it names. A
+ * MAC/IP route makes the leaf's flood entry too, which is no part of the host.
+ */
+static void withdrawn_macip_rows(void)
+{
+	struct ethaddr other_mac = restored_mac;
+	struct ipaddr other, other_host;
+	unsigned int left = UINT_MAX;
+
+	other_mac.octet[5]++;
+	assert(!str2ipaddr("192.0.2.12", &other));
+	assert(!str2ipaddr("10.1.0.30", &other_host));
+	graceful_start();
+
+	say_macip_on_segment();
+	withdraws_macip(2, &restored_mac, restored_vtep);
+	check_restored("a host on a segment, a leaf withdraws it as its own", "MAC neighbor");
+	zebra_evpn_rcv_sweep(zebra_evpn_lookup(BD_VNI), 1, &left);
+	queue_settle();
+	check_restored("a host on a segment, the sweep takes it", "none");
+
+	say_macip();
+	withdraws_macip(2, &restored_mac, other);
+	check_restored("a host of an ended session, another leaf withdraws it",
+		       "flood MAC neighbor");
+	withdraws_macip(2, &other_mac, restored_vtep);
+	check_restored("a host of an ended session, withdrawn with another MAC",
+		       "flood MAC neighbor");
+	withdraws_address(2, &restored_mac, &other_host, restored_vtep);
+	check_restored("a host of an ended session, an address zebra does not have is withdrawn",
+		       "flood MAC neighbor");
+	withdraws_macip(2, &restored_mac, restored_vtep);
+	check_restored("a host of an ended session, its leaf withdraws it", "flood");
+
+	say_macip();
+	withdraws_macip(1, &restored_mac, other);
+	check_restored("a host of the session, withdrawn for another leaf", "flood");
+}
+
+/* the same of a host whose rows the kernel had, before any session said it */
+static void withdrawn_macip_restored_rows(void)
+{
+	struct ethaddr other_mac = restored_mac;
+	struct ipaddr other, other_host;
+	const struct zebra_mac *mac;
+
+	other_mac.octet[5]++;
+	assert(!str2ipaddr("192.0.2.12", &other));
+	assert(!str2ipaddr("10.1.0.30", &other_host));
+	graceful_start();
+
+	restore_all();
+	withdraws_macip(2, &restored_mac, other);
+	check_restored("a host of no session, another leaf withdraws it", ALL_RESTORED);
+	withdraws_macip(2, &other_mac, restored_vtep);
+	check_restored("a host of no session, withdrawn with another MAC", ALL_RESTORED);
+	withdraws_address(2, &restored_mac, &other_host, restored_vtep);
+	check_restored("a host of no session, an address zebra does not have is withdrawn",
+		       ALL_RESTORED);
+	withdraws_macip(2, &restored_mac, restored_vtep);
+	check_restored("a host of no session, its leaf withdraws it", "flood router-MAC next-hop");
+
+	say_macip();
+	host_talks_here();
+	withdraws_macip(2, &restored_mac, restored_vtep);
+	check_restored("a host that is here now, the leaf it was on withdraws it",
+		       "flood MAC router-MAC next-hop");
+	mac = zebra_evpn_mac_lookup(zebra_evpn_lookup(BD_VNI), &restored_mac);
+	check("a host that is here now, its MAC is a local one",
+	      mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ? "local" : "not local", "local");
+}
+
 /* the kernel's own neighbor on the restored MAC, a second address of its host */
 static void local_neighbor_told(void)
 {
@@ -3073,7 +3181,7 @@ static void static_mac_ends(bool restored, bool neighbor, const char *ended, con
 	if (restored)
 		grace_ends();
 	else
-		zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep);
+		zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep, 1);
 	check_moved(ended, first, neighbor ? "held, not told" : "none, not told");
 	host_talks_here();
 	check_moved(local, first, "local, told");
@@ -3118,11 +3226,11 @@ static void static_mac_address_last_rows(void)
 				 &restored_vtep, 1);
 	local_neighbor_told();
 	first = sent_count();
-	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep);
+	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep, 1);
 	check_moved("a peer's static MAC, its address withdrawn last: that one holds it first",
 		    first, "remote, not told");
 	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
-				 &restored_vtep);
+				 &restored_vtep, 1);
 	check_moved("a peer's static MAC, its address withdrawn last: the neighbor holds it",
 		    first, "held, not told");
 	host_talks_here();
@@ -3317,7 +3425,7 @@ static bool may_withdraw_mac(void)
 static void withdraw_mac(void)
 {
 	walked.mac = false;
-	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep);
+	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, 0, NULL, &restored_vtep, 1);
 }
 
 /* also one that was never said, when the peer took it back while bgpd still held the word */
@@ -3325,7 +3433,7 @@ static void withdraw_address(void)
 {
 	walked.address = false;
 	zebra_evpn_rem_macip_del(BD_VNI, &restored_mac, IPV4_MAX_BYTELEN, &restored_host,
-				 &restored_vtep);
+				 &restored_vtep, 1);
 }
 
 static bool may_lose_mac(void)
@@ -3979,6 +4087,9 @@ int main(int argc, char **argv)
 	in_child("restored, MAC/IP said: the cases ran to their end", restored_macip_said_rows);
 	in_child("restored, prefix said: the cases ran to their end", restored_prefix_said_rows);
 	in_child("restored, all said: the cases ran to their end", restored_all_said_rows);
+	in_child("a withdrawn host: the cases ran to their end", withdrawn_macip_rows);
+	in_child("a withdrawn host of no session: the cases ran to their end",
+		 withdrawn_macip_restored_rows);
 	in_child("restored, flood deleted: the cases ran to their end",
 		 restored_flood_deleted_rows);
 	in_child("restored behind a MAC/IP route: the cases ran to their end",

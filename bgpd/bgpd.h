@@ -38,6 +38,8 @@ struct bgp_bp_install_node {
 	enum bgp_bp_install_type type;
 	void *ptr;
 	bool early_queue;
+	/* a withdrawal in front of a selection that waits (bgp_zebra_route_withdraw_ahead()) */
+	bool ahead;
 
 	/* a route: what the slot holds, the path of the last change and the one to tell first */
 	struct bgp_zebra_slot slot;
