@@ -23,6 +23,8 @@ Following functionality is covered:
     PE1 advertises these prefixes to PE2 as EVPN type-5 routes.
     Gateway IP for these EVPN type-5 routes is host1 IP.
     Host1 MAC/IP is advertised by PE1 as EVPN type-2 route
+    The kernel of PE1 knows host1's IPv6 address as that of a router only if PE1 asked
+    for it before host1 did, so any communities are right on its type-2 route.
 
 Following testcases are covered:
 TC_1:
@@ -198,7 +200,7 @@ def setup_module(mod):
             )
         )
         pe.cmd_raises("ip link add name br1000 type bridge stp_state 0")
-        pe.cmd_raises("ip link set dev vxlan1000 master br100")
+        pe.cmd_raises("ip link set dev vxlan1000 master br1000")
         shutdown_bringup_interface_in_kernel(tgen, name, "br1000", True)
         shutdown_bringup_interface_in_kernel(tgen, name, "vxlan1000", True)
         pe.cmd_raises("ip link set dev br1000 master vrf-blue")
@@ -274,6 +276,7 @@ def evpn_gateway_ip_show_op_check(trigger=" "):
 
     show_commands = {
         "bgp_vni_routes": "show bgp l2vpn evpn route vni 100 json",
+        "bgp_vni_macs": "show bgp vni 100 type macip mac json",
         "bgp_vrf_ipv4": "show bgp vrf vrf-blue ipv4 json",
         "bgp_vrf_ipv6": "show bgp vrf vrf-blue ipv6 json",
         "zebra_vrf_ipv4": "show ip route vrf vrf-blue json",
@@ -317,11 +320,6 @@ def test_evpn_gateway_ip_basic_topo(request):
     tgen = get_topogen()
     tc_name = request.node.name
     write_test_header(tc_name)
-
-    # Temporarily Disabled
-    tgen.set_error(
-        "%s: Failing under new micronet framework, please debug and re-enable", tc_name
-    )
 
     kernelv = platform.release()
     if topotest.version_cmp(kernelv, "4.15") < 0:

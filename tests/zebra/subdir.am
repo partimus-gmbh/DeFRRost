@@ -942,6 +942,20 @@ tests_zebra_test_evpn_place_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_evpn_place.py \
 	# end
+# which instance has a VLAN of a bridge, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_vlan
+endif
+tests_zebra_test_evpn_vlan_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_vlan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_vlan_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_vlan_SOURCES = \
+	tests/zebra/test_evpn_vlan.c \
+	zebra/zebra_evpn_vlan.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_vlan.py \
+	# end
 # a kernel device's record by its index, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_device
@@ -1247,6 +1261,7 @@ endif
 tests_zebra_test_zebra_evpn_l2_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_l2_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=zevpn_port_blocked \
 	-Wl,--wrap=zebra_evpn_add -Wl,--wrap=zebra_evpn_del \
 	-Wl,--wrap=dplane_tagged_enqueue -Wl,--wrap=dplane_rem_mac_net_del \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
@@ -1256,7 +1271,8 @@ tests_zebra_test_zebra_evpn_l2_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_mes
 	-Wl,--wrap=dplane_ctx_get_neigh_read_ifindex \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
 	-Wl,--wrap=dplane_br_port_update -Wl,--wrap=_event_add_timer_msec \
-	-Wl,--wrap=dplane_vtep_add -Wl,--wrap=zevpn_stand_now
+	-Wl,--wrap=dplane_vtep_add -Wl,--wrap=dplane_vtep_delete \
+	-Wl,--wrap=zevpn_stand_now
 tests_zebra_test_zebra_evpn_l2_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
@@ -1276,6 +1292,7 @@ endif
 tests_zebra_test_zebra_evpn_member_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_evpn_member_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_member_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=zevpn_port_blocked \
 	-Wl,--wrap=dplane_vtep_add -Wl,--wrap=dplane_vtep_delete \
 	-Wl,--wrap=dplane_rem_mac_net_del -Wl,--wrap=_event_add_timer \
 	-Wl,--wrap=_event_add_event -Wl,--wrap=zebra_evpn_sweep_rows \
@@ -1310,7 +1327,10 @@ tests_zebra_test_zebra_evpn_look_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_m
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
 	-Wl,--wrap=dplane_tagged_enqueue \
 	-Wl,--wrap=dplane_rem_neigh_add -Wl,--wrap=dplane_rem_neigh_delete \
-	-Wl,--wrap=zevpn_place_decide -Wl,--wrap=typed_rb_next \
+	-Wl,--wrap=zevpn_place_decide -Wl,--wrap=zevpn_claim_now -Wl,--wrap=typed_rb_next \
+	-Wl,--wrap=clock_gettime -Wl,--wrap=_event_add_timer_msec \
+	-Wl,--wrap=dplane_port_vlan_read -Wl,--wrap=dplane_ctx_get_port_vlans \
+	-Wl,--wrap=dplane_ctx_get_port_vlan_read_usec \
 	-Wl,--wrap=dplane_fdb_read_for_bridge -Wl,--wrap=dplane_neigh_read_for_vlan \
 	-Wl,--wrap=dplane_ctx_get_macfdb_read_ifindex -Wl,--wrap=dplane_ctx_get_macfdb_read_number \
 	-Wl,--wrap=dplane_ctx_get_neigh_read_ifindex

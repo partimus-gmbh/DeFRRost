@@ -48,6 +48,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
+#include "zebra/zebra_evpn_claim.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_trace.h"
@@ -92,6 +93,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 		vty_out(vty, " Tenant VRF: %s\n", vrf_id_to_name(zevpn->vrf_id));
 		vty_out(vty, " State: %s%s%s%s\n", down ? "Down" : "Up", down ? " (" : "",
 			down ? down : "", down ? ")" : "");
+		zevpn_vlan_claims_show(zevpn->binding, vty, NULL);
 	} else {
 		json_object_int_add(json, "vni", zevpn->vni);
 		json_object_string_add(json, "type", "L2");
@@ -103,6 +105,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt)
 		json_object_string_add(json, "state", down ? "Down" : "Up");
 		if (down)
 			json_object_string_add(json, "downReason", down);
+		zevpn_vlan_claims_show(zevpn->binding, NULL, json);
 	}
 
 	if (!zevpn->binding->vxlan_if) { // unexpected
@@ -398,7 +401,8 @@ void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
 	bool ready = zebra_evpn_send_to_client_ok(zevpn);
 
 	zebra_evpn_subnets_resend(zevpn);
-	zevpn_l2_look(zevpn, true);
+	zevpn_due_asked(zevpn->binding);
+	zevpn_look_due();
 	/*
 	 * After the first add a READY ES-EVI is sent again, which no evaluation does:
 	 * the flag does not change.
@@ -438,16 +442,6 @@ void zebra_evpn_l3vni_membership_sync(struct zebra_evpn *zevpn)
 		listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
 	else
 		listnode_delete(zl3vni->l2vnis, zevpn);
-}
-
-/* The L2VNI that has the hosts of the VLAN of the SVI on its bridge */
-struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp, struct interface *br_if)
-{
-	const struct zebra_if *zif = ifp->info;
-
-	if (!br_if || !br_if->info)
-		return NULL;
-	return zfdb_br_listener(br_if, IS_ZEBRA_IF_VLAN(ifp) ? zif->l2info.vl.vid : 0);
 }
 
 int zebra_evpn_list_cmp(void *p1, void *p2)

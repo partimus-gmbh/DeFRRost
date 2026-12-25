@@ -256,8 +256,7 @@ extern void zebra_vxlan_print_nh_all_l3vni(struct vty *vty, bool use_json);
 extern void zebra_vxlan_print_l3vni(struct vty *vty, vni_t vni, bool use_json);
 extern void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 				      json_object *json_vrfs);
-extern void zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if);
-extern void zebra_vxlan_svi_down(struct interface *ifp, struct interface *link_if);
+extern void zebra_vxlan_svi_up(struct interface *ifp);
 /*
  * What the kernel did to the rows of the neighbors on an SVI, whatever the looks at
  * the instances find: it is up again or has another MAC, or it is in another VRF.
@@ -314,7 +313,6 @@ extern int zebra_vxlan_clear_dup_detect_vni(struct zebra_vrf *zvrf, vni_t vni);
 
 extern void zebra_evpn_init(void);
 extern int vni_list_cmp(void *p1, void *p2);
-extern void zebra_vlan_dplane_result(struct zebra_dplane_ctx *ctx);
 extern void zebra_tunnel_dplane_result(struct zebra_dplane_ctx *ctx);
 /*
  * Graceful restart: restore a flood entry zebra finds on the VXLAN device ifp

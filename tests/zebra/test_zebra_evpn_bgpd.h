@@ -121,6 +121,13 @@ extern unsigned int bridge_reads_out(void);
 /* zebra runs the events that are due */
 extern void zebra_settle(void);
 
+/*
+ * The kernel has the VLANs first to last of a port in this state from now on, and
+ * its answer was read. For a program that wraps zevpn_port_blocked(): its devices
+ * have no records, by which zebra asks for the VLANs of a port.
+ */
+extern void vlans_told(const struct interface *port, vlanid_t first, vlanid_t last, uint8_t state);
+
 /* The record */
 struct sent {
 	const struct zserv *to;

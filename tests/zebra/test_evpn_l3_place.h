@@ -38,6 +38,40 @@ static inline struct zevpn_devices devices_of(struct interface *vxlan, vni_t vni
 	return to;
 }
 
+static inline vni_t binding_vni_of(const struct zevpn_binding *b)
+{
+	return b->kind == ZEVPN_INST_L2 ? b->inst.l2->vni : b->inst.l3->vni;
+}
+
+/*
+ * It claims the VLAN of these devices, or the bridge without filtering, and has it if
+ * nobody else of its kind does: as a round of zebra would leave it, without the round.
+ */
+static inline void place_claimed(const struct zevpn_binding *b, struct zevpn_devices *to)
+{
+	struct zevpn_vlan *was = b->claims, *vlan = NULL;
+	const struct zevpn_binding *other = NULL;
+
+	if (to->vxlan && to->bridge && to->bridge->info && zevpn_vlan_at(to->bridge, 0)) {
+		if (!to->filters)
+			vlan = zevpn_vlan_at(to->bridge, 0);
+		else if (to->vlan)
+			vlan = &zebra_evpn_acc_vl_get(to->vlan, to->bridge)->place;
+	}
+	if (was != vlan) {
+		zevpn_vlan_claim((struct zevpn_binding *)b, vlan);
+		if (was && was->kinds[b->kind].state.holder == binding_vni_of(b)) {
+			was->kinds[b->kind].state.holder = 0;
+			other = zevpn_vlan_first(was, b->kind);
+			if (other && !zevpn_vlan_next(other))
+				was->kinds[b->kind].state.holder = binding_vni_of(other);
+		}
+	}
+	if (vlan && !vlan->kinds[b->kind].state.holder)
+		vlan->kinds[b->kind].state.holder = binding_vni_of(b);
+	to->has = vlan && !zevpn_vlan_taken(b);
+}
+
 static inline struct zevpn_devices l3_devices(const struct zebra_l3vni *zl3vni)
 {
 	const struct zevpn_binding *b = zl3vni->binding;
@@ -47,6 +81,7 @@ static inline struct zevpn_devices l3_devices(const struct zebra_l3vni *zl3vni)
 		.bridge = b->bridge_if,
 		.filters = b->filters,
 		.vlan = b->vid,
+		.has = b->has,
 		.svi = b->svi_if,
 		.macvlan = b->mac_vlan_if,
 	};
@@ -63,6 +98,8 @@ static inline void l3_on_vxlan(struct zebra_l3vni *zl3vni, struct interface *vxl
 	to.macvlan = b->mac_vlan_if;
 	if (before)
 		zfdb_dev_kick_instance(b, before);
+	place_claimed(b, &to);
+	zl3vni->held.place.has = to.has;
 	zevpn_bind(b, &to, before != vxlan);
 	zevpn_ep_look(b);
 	if (vxlan) {
@@ -91,7 +128,7 @@ static inline struct zevpn_if_id if_now(const struct interface *ifp)
 }
 
 /* An L2 instance has these devices and serves there, as its look would leave it */
-static inline void l2_on(struct zebra_evpn *zevpn, const struct zevpn_devices *to)
+static inline void l2_on(struct zebra_evpn *zevpn, struct zevpn_devices *to)
 {
 	const struct zevpn_binding *b = zevpn->binding;
 	struct interface *before = b->vxlan_if;
@@ -101,6 +138,8 @@ static inline void l2_on(struct zebra_evpn *zevpn, const struct zevpn_devices *t
 	if (before)
 		zfdb_dev_kick_instance(b, before);
 	zneigh_kick_instance(b);
+	place_claimed(b, to);
+	zevpn->held.has = to->has;
 	zevpn->held.vlan = to->vlan;
 	zevpn->held.filters = to->filters;
 	zevpn->held.vxlan = if_now(to->vxlan);
@@ -112,6 +151,10 @@ static inline void l2_on(struct zebra_evpn *zevpn, const struct zevpn_devices *t
 			   : to->filters && !to->vlan ? ZEVPN_PLACE_NO_VLAN
 						      : ZEVPN_PLACE_UP;
 	zevpn_bind(b, to, false);
+	if (zevpn->held.word == ZEVPN_PLACE_UP)
+		zebra_evpn_acc_bd_follow(zevpn, to->bridge, to->vlan);
+	else
+		zebra_evpn_acc_bd_follow(zevpn, NULL, 0);
 	zevpn_ep_look(b);
 	if (to->vxlan)
 		zfdb_dev_kick_instance(b, to->vxlan);
@@ -126,11 +169,11 @@ static inline void l2_on(struct zebra_evpn *zevpn, const struct zevpn_devices *t
 static inline void l2_on_svi(struct zebra_evpn *zevpn, struct interface *svi)
 {
 	const struct zevpn_binding *b = zevpn->binding;
-	const struct zevpn_devices to = { .vxlan = b->vxlan_if,
-					  .bridge = b->bridge_if,
-					  .filters = b->filters,
-					  .vlan = b->vid,
-					  .svi = svi };
+	struct zevpn_devices to = { .vxlan = b->vxlan_if,
+				    .bridge = b->bridge_if,
+				    .filters = b->filters,
+				    .vlan = b->vid,
+				    .svi = svi };
 
 	l2_on(zevpn, &to);
 	zevpn->vrf_id = zebra_evpn_svi_vrf_id(zevpn);
@@ -140,11 +183,11 @@ static inline void l2_on_svi(struct zebra_evpn *zevpn, struct interface *svi)
 static inline void l2_on_vlan(struct zebra_evpn *zevpn, vlanid_t vlan)
 {
 	const struct zevpn_binding *b = zevpn->binding;
-	const struct zevpn_devices to = { .vxlan = b->vxlan_if,
-					  .bridge = b->bridge_if,
-					  .filters = b->filters,
-					  .vlan = vlan,
-					  .svi = zvni_map_to_svi(vlan, b->bridge_if) };
+	struct zevpn_devices to = { .vxlan = b->vxlan_if,
+				    .bridge = b->bridge_if,
+				    .filters = b->filters,
+				    .vlan = vlan,
+				    .svi = zvni_map_to_svi(vlan, b->bridge_if) };
 
 	l2_on(zevpn, &to);
 }
@@ -152,12 +195,9 @@ static inline void l2_on_vlan(struct zebra_evpn *zevpn, vlanid_t vlan)
 /* It is where its VXLAN device is now, NULL: nowhere */
 static inline void l2_on_vxlan(struct zebra_evpn *zevpn, struct interface *vxlan)
 {
-	const struct zevpn_devices to = devices_of(vxlan, zevpn->vni);
+	struct zevpn_devices to = devices_of(vxlan, zevpn->vni);
 
 	l2_on(zevpn, &to);
-	/* the VLAN names it */
-	if (vxlan)
-		zebra_evpn_vxl_evpn_set(vxlan->info, zevpn);
 }
 
 static inline void instance_follows(const struct zevpn_binding *b, const struct interface *vxlan)
@@ -178,7 +218,6 @@ static inline void device_moved(const struct interface *vxlan)
 static inline void l2_freed(struct zebra_evpn *zevpn)
 {
 	l2_on_vxlan(zevpn, NULL);
-	zebra_evpn_acc_bd_evpn_release(zevpn);
 	zebra_evpn_del(zevpn);
 }
 

@@ -397,9 +397,7 @@ static void svi_up(struct interface *svi, bool up)
 {
 	set_up(svi, up);
 	if (up)
-		zebra_vxlan_svi_up(svi, bridge);
-	else
-		zebra_vxlan_svi_down(svi, bridge);
+		zebra_vxlan_svi_up(svi);
 	device_looked_at(svi);
 }
 
@@ -1691,12 +1689,11 @@ static void rmac_sweeps(const char *device)
 		mac_writes[0] = '\0';
 		zebra_evpn_stale_entries_cleanup(restart);
 		sweep_wrote(device, family, "a sweep ends a segment's, a route's is left", first);
+		/* an instance whose device is down has no rows, they come back with it */
 		vxlan_up(vx, false);
-		device_rows_settle();
-		mac_writes[0] = '\0';
+		sweep_wrote(device, family, "then the device goes down", gone_first);
 		vxlan_up(vx, true);
-		/* a remote FIB is told nothing again */
-		sweep_wrote(device, family, "then the device was down", "");
+		sweep_wrote(device, family, "then it is up again", first);
 		route_hold(nh[0], false);
 		sweep_wrote(device, family, "then the route's leaves", gone_first);
 		zl3vni_remote_flush(zl3vni);
@@ -2388,9 +2385,10 @@ static void device_rows(const char *device)
 	check_devices("each has a router MAC of its own", vx, RMAC_A ", " RMAC_B);
 	device_bounce(red);
 	check_devices("a router MAC of its own, the first was down", vx, RMAC_A ", " RMAC_B);
+	/* the first one has taken its reference again */
 	check_show("two devices", "the show has both", 0,
-		   "{\"vx-red\":" SHOWN("1") "},\"vx-blue\":{\"ip\":\"" VTEP
-					     "\",\"routerMac\":\"" RMAC_B "\",\"refCount\":1}}");
+		   "{\"vx-blue\":{\"ip\":\"" VTEP "\",\"routerMac\":\"" RMAC_B
+		   "\",\"refCount\":1},\"vx-red\":" SHOWN("1") "}}");
 	tenant_add(blue_svi, BLUE_TABLE, RMAC_A);
 	check_devices("the second one's router MAC changes", vx, RMAC_A ", " RMAC_A);
 	tenant_add(blue_svi, BLUE_TABLE, RMAC_B);

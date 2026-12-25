@@ -20,9 +20,11 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_binding.h"
+#include "zebra/zebra_evpn_claim.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_l3.h"
+#include "zebra/zebra_evpn_look.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_own_wire.h"
 #include "zebra/zebra_evpn_req.h"
@@ -48,12 +50,18 @@ static int place_cmp(const struct zevpn_binding *a, const struct zevpn_binding *
 
 DECLARE_RBTREE_UNIQ(zevpn_places, struct zevpn_binding, place_item, place_cmp);
 DECLARE_DLIST(zevpn_moved, struct zevpn_binding, moved_item);
+DECLARE_DLIST(zevpn_dues, struct zevpn_binding, due_item);
 
 /* every live binding, usable before zebra's EVPN init */
 static struct zevpn_bindings_head bindings = INIT_DLIST(bindings);
 /* the L2 ones that are at a place, and those whose routes are to be asked for a new one */
 static struct zevpn_places_head places = INIT_RBTREE_UNIQ(places);
 static struct zevpn_moved_head moved = INIT_DLIST(moved);
+/* one for each kind */
+static struct zevpn_dues_head dues[] = {
+	[ZEVPN_INST_L2] = INIT_DLIST(dues[ZEVPN_INST_L2]),
+	[ZEVPN_INST_L3] = INIT_DLIST(dues[ZEVPN_INST_L3]),
+};
 
 /* the change mark's counter and the selection's value */
 static uint64_t mark_counter;
@@ -117,6 +125,9 @@ void zevpn_binding_end(const struct zevpn_binding **binding)
 		zevpn_places_del(&places, gone);
 	if (zevpn_moved_anywhere(gone))
 		zevpn_moved_del(&moved, gone);
+	if (zevpn_dues_anywhere(gone))
+		zevpn_dues_del(&dues[gone->kind], gone);
+	zevpn_vlan_claim(gone, NULL);
 	XFREE(MTYPE_ZEVPN_BINDING, gone);
 	*binding = NULL;
 }
@@ -496,9 +507,18 @@ void zevpn_bind(const struct zevpn_binding *binding, const struct zevpn_devices 
 	b->bridge_incarnation = to->bridge ? zevpn_dev_live_incarnation(to->bridge->ifindex) : 0;
 	b->filters = to->filters;
 	b->vid = to->vlan;
+	b->has = to->has;
 	b->svi_if = to->svi;
 	b->mac_vlan_if = to->macvlan;
+	/* of a bridge that ends nobody claims anything any more */
+	if (!to->bridge)
+		zevpn_vlan_claim(b, NULL);
 	l2_settle(b);
+}
+
+bool zevpn_has_place(const struct zevpn_binding *binding)
+{
+	return binding->has;
 }
 
 void zevpn_source_settle(void)
@@ -547,8 +567,6 @@ void zevpn_free_walk(const struct interface *ifp)
 
 /* for who marks and has no zevpn_look_due() behind it */
 static struct event *look_event;
-/* somebody has marked an instance, or asked, behind the last look at the marked ones */
-static bool any_due;
 
 static void look_event_run(struct event *event)
 {
@@ -557,7 +575,6 @@ static void look_event_run(struct event *event)
 
 void zevpn_look_ask(void)
 {
-	any_due = true;
 	/* at its end zebra takes every tenant away, there is nothing behind that */
 	if (!zebra_router_in_shutdown())
 		event_add_event(zrouter.master, look_event_run, NULL, 0, &look_event);
@@ -565,7 +582,10 @@ void zevpn_look_ask(void)
 
 void zevpn_due(const struct zevpn_binding *binding)
 {
-	writable(binding)->due = true;
+	struct zevpn_binding *b = writable(binding);
+
+	if (!zevpn_dues_anywhere(b))
+		zevpn_dues_add_tail(&dues[b->kind], b);
 	zevpn_look_ask();
 }
 
@@ -588,6 +608,12 @@ void zevpn_due_all(bool asked)
 		b->asked |= asked;
 		zevpn_due(b);
 	}
+}
+
+void zevpn_due_asked(const struct zevpn_binding *binding)
+{
+	writable(binding)->asked = true;
+	zevpn_due(binding);
 }
 
 struct zevpn_if_facts zevpn_if_facts_of(ifindex_t ifindex)
@@ -660,7 +686,7 @@ static void touched(const struct zevpn_if_facts *before, const struct zevpn_if_f
 	    (!IS_ZEBRA_VXLAN_IF_SVD(zif) || VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table))
 		zebra_vxlan_if_vni_iterate(zif, due_vni_of, NULL);
 	frr_each (zevpn_bindings, &bindings, b)
-		if (!b->due && (stands_on(b, now) || stands_on(b, before)))
+		if (!zevpn_dues_anywhere(b) && (stands_on(b, now) || stands_on(b, before)))
 			zevpn_due(b);
 }
 
@@ -680,33 +706,41 @@ void zevpn_message_applied(const struct zevpn_if_facts *before, const struct zev
 		touched(before, &now);
 }
 
-static void look_due_of(enum zevpn_inst_kind kind)
+static void claims_of(enum zevpn_inst_kind kind)
 {
 	struct zevpn_binding *b;
-	bool asked;
 
-	/* no look makes or ends an instance */
-	frr_each (zevpn_bindings, &bindings, b) {
-		if (!b->due || b->kind != kind)
-			continue;
-		asked = b->asked;
-		b->due = b->asked = false;
-		if (kind == ZEVPN_INST_L3)
-			zevpn_l3_look(b->inst.l3, asked);
-		else
-			zevpn_l2_look(b->inst.l2, asked);
-	}
+	frr_each (zevpn_dues, &dues[kind], b)
+		zevpn_vlan_claim(b, zevpn_claim_now(b));
 }
 
 void zevpn_look_due(void)
 {
-	if (!any_due)
+	struct zevpn_dues_head l2 = INIT_DLIST(l2), l3 = INIT_DLIST(l3);
+	struct zevpn_binding *b;
+	bool asked;
+
+	/* what an instance needs at zebra's end goes on without a round */
+	if (zebra_router_in_shutdown())
 		return;
-	any_due = false;
+	claims_of(ZEVPN_INST_L3);
+	claims_of(ZEVPN_INST_L2);
+	zevpn_vlans_step();
+	/* those marked so far have their turn now */
 	event_cancel(&look_event);
-	/* a tenant's bridge domains find its L3VNI as it stands now */
-	look_due_of(ZEVPN_INST_L3);
-	look_due_of(ZEVPN_INST_L2);
+	zevpn_dues_swap_all(&dues[ZEVPN_INST_L3], &l3);
+	zevpn_dues_swap_all(&dues[ZEVPN_INST_L2], &l2);
+	/* no look makes or ends an instance. A tenant's bridge domains find its L3VNI as it is now */
+	while ((b = zevpn_dues_pop(&l3))) {
+		asked = b->asked;
+		b->asked = false;
+		zevpn_l3_look(b->inst.l3, asked);
+	}
+	while ((b = zevpn_dues_pop(&l2))) {
+		asked = b->asked;
+		b->asked = false;
+		zevpn_l2_look(b->inst.l2, asked);
+	}
 	zebra_evpn_es_base_settle();
 }
 
@@ -1076,6 +1110,7 @@ void zevpn_adapter_terminate(void)
 	struct zevpn_binding *binding;
 
 	event_cancel(&look_event);
+	zevpn_vlans_stop();
 	while ((binding = zevpn_bindings_pop(&bindings)))
 		XFREE(MTYPE_ZEVPN_BINDING, binding);
 
@@ -1365,6 +1400,32 @@ static struct zevpn_port_read port_read(ifindex_t ifindex, const struct dplane_p
 	return read;
 }
 
+/* The states of the VLANs on a VXLAN device's port, as it was seen and as it is */
+struct port_states {
+	const struct zevpn_port_facts *before, *now;
+};
+
+static int due_of_state(struct zebra_if *zif, struct zebra_vxlan_vni *vnip, void *arg)
+{
+	const struct port_states *s = arg;
+
+	if (vnip && zevpn_port_blocks(s->before, vnip->access_vlan) !=
+			    zevpn_port_blocks(s->now, vnip->access_vlan))
+		zevpn_due_vni(vnip->vni);
+	return 0;
+}
+
+/* An answer is about to be taken: whose VLAN is blocked now, or is no longer, has a look */
+static void states_applied(ifindex_t ifindex, const struct port_states *states)
+{
+	struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
+	struct zebra_if *zif = ifp ? ifp->info : NULL;
+
+	if (zif && zif->zif_type == ZEBRA_IF_VXLAN &&
+	    (!IS_ZEBRA_VXLAN_IF_SVD(zif) || VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table))
+		zebra_vxlan_if_vni_iterate(zif, due_of_state, (void *)states);
+}
+
 /* What the question that was sent at that time brought for one of its ports */
 static void port_answered(const struct dplane_port_vlan *answer, bool any_reached, int64_t sent,
 			  int64_t now)
@@ -1390,6 +1451,8 @@ static void port_answered(const struct dplane_port_vlan *answer, bool any_reache
 	if (event.type == ZEVPN_PORT_EV_TAKEN) {
 		event.facts = first.facts;
 		memset(&first.facts, 0, sizeof(first.facts));
+		states_applied(id.ifindex, &(struct port_states){ .before = &dev->port->facts,
+								  .now = &event.facts });
 	}
 	out = zevpn_port_step(dev->port, &event, sent, now);
 	zevpn_port_facts_free(&first.facts);
@@ -1414,6 +1477,7 @@ static void question_back(const struct dplane_port_vlan *answers, unsigned int c
 	for (unsigned int i = 0; i < count; i++)
 		port_answered(&answers[i], any_reached, sent, now);
 	ports_wake();
+	zevpn_look_due();
 }
 
 void zevpn_port_answer(struct zebra_dplane_ctx *ctx)
@@ -1475,6 +1539,13 @@ bool zevpn_port_view_of(ifindex_t ifindex, struct zevpn_port_view *view)
 		.refused = dev->port_refused,
 	};
 	return true;
+}
+
+bool zevpn_port_blocked(ifindex_t ifindex, vlanid_t vlan)
+{
+	const struct zevpn_dev *dev = dev_find(ifindex);
+
+	return dev && dev->port && zevpn_port_blocks(&dev->port->facts, vlan);
 }
 
 static void devs_clear(void)

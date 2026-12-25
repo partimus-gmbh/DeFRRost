@@ -151,6 +151,7 @@ static void zebra_l2_bridge_if_vlan_table_destroy(struct zebra_if *zif)
 					NULL);
 	zebra_l2_bridge_vlan_table_destroy(br->vlan_table);
 	br->vlan_table = NULL;
+	zevpn_vlan_end(&br->place);
 }
 
 /*
@@ -161,9 +162,11 @@ void zebra_l2_bridge_if_vlan_table_free(struct zebra_if *zif)
 {
 	struct zebra_l2_bridge_if *br = BRIDGE_FROM_ZEBRA_IF(zif);
 
-	if (br->vlan_table)
-		zebra_l2_bridge_vlan_table_destroy(br->vlan_table);
+	if (!br->vlan_table)
+		return;
+	zebra_l2_bridge_vlan_table_destroy(br->vlan_table);
 	br->vlan_table = NULL;
+	zevpn_vlan_end(&br->place);
 }
 
 static int zebra_l2_bridge_if_vlan_table_create(struct zebra_if *zif)
@@ -175,6 +178,7 @@ static int zebra_l2_bridge_if_vlan_table_create(struct zebra_if *zif)
 		br->vlan_table = zebra_l2_bridge_vlan_table_create();
 		if (!br->vlan_table)
 			return -ENOMEM;
+		zevpn_vlan_start(&br->place, zif->ifp, 0);
 	}
 
 	return 0;
@@ -252,18 +256,6 @@ zebra_l2_bridge_if_vlan_find(const struct zebra_if *zif, vlanid_t vid)
 		assert(bvl->vid == vid);
 
 	return bvl;
-}
-
-vni_t zebra_l2_bridge_if_vni_find(const struct zebra_if *zif, vlanid_t vid)
-{
-	vni_t vni_id = 0;
-	struct zebra_l2_bridge_vlan *bvlan;
-
-	bvlan = zebra_l2_bridge_if_vlan_find(zif, vid);
-	if (bvlan && bvlan->access_bd && bvlan->access_bd->vni)
-		vni_id = bvlan->access_bd->vni;
-
-	return vni_id;
 }
 
 void zebra_l2_bridge_if_vlan_iterate(struct zebra_if *zif,
